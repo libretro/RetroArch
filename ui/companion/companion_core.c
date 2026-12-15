@@ -209,10 +209,14 @@ struct companion_core
    char *opt_open;
    size_t opt_open_len;
 #ifdef HAVE_MENU
-   /* The menu action list last built, and which of its entries show */
-   file_list_t *actions;
-   uint8_t action_idx[32];
-   uint8_t action_count;
+   /* Each menu action list as last built and which of its entries show;
+    * the entries' calls go to the one built last. An INFO entry's value
+    * is written here and lent out (companion_core_actions_file). */
+   file_list_t *actions[COMPANION_ACTIONS_COUNT];
+   uint8_t action_idx[COMPANION_ACTIONS_COUNT][32];
+   uint8_t action_count[COMPANION_ACTIONS_COUNT];
+   uint8_t action_list;
+   char action_file[COMPANION_ACTIONS_COUNT][PATH_MAX_LENGTH];
 #endif
    unsigned opt_serial;
    retro_atomic_int_t opt_changed;
@@ -478,7 +482,11 @@ void companion_core_free(companion_core_t *core)
    free(core->opt_rows);
    free(core->opt_open);
 #ifdef HAVE_MENU
-   file_list_free(core->actions);
+   {
+      unsigned l;
+      for (l = 0; l < COMPANION_ACTIONS_COUNT; l++)
+         file_list_free(core->actions[l]);
+   }
 #endif
    free(core);
 }
@@ -957,15 +965,18 @@ void companion_core_option_category_set_open(companion_core_t *core,
    }
 }
 
-uint32_t companion_core_option_extras_hash(companion_core_t *core)
+uint32_t companion_core_option_extras(companion_core_t *core,
+      companion_option_extras_t *ex)
 {
    size_t i, j, len;
    const char *layer;
    uint32_t hash = 2166136261u;
-   hash = (hash ^ (uint32_t)companion_core_actions_build(core,
-            COMPANION_ACTIONS_CORE_OPTIONS)) * 16777619u;
-   hash = (hash ^ (uint32_t)companion_core_actions_build(core,
-            COMPANION_ACTIONS_OVERRIDES)) * 16777619u;
+   ex->options   = companion_core_actions_file(core,
+         COMPANION_ACTIONS_CORE_OPTIONS, &ex->options_label, &ex->options_file);
+   ex->overrides = companion_core_actions_file(core,
+         COMPANION_ACTIONS_OVERRIDES, &ex->overrides_label, &ex->overrides_file);
+   hash = (hash ^ (uint32_t)ex->options) * 16777619u;
+   hash = (hash ^ (uint32_t)ex->overrides) * 16777619u;
    for (i = 0; (len = companion_core_override_layer(core, i, &layer)); i++)
    {
       for (j = 0; j < len; j++)
@@ -1080,50 +1091,56 @@ size_t companion_core_actions_build(companion_core_t *core,
 {
 #ifdef HAVE_MENU
    size_t i;
+   file_list_t *list;
+   uint8_t *count, *idx;
    settings_t *settings = config_get_ptr();
-   if (!core)
+   if (!core || (unsigned)which >= COMPANION_ACTIONS_COUNT)
       return 0;
-   if (core->actions)
-      file_list_deinitialize(core->actions);
-   else if (!(core->actions = (file_list_t*)calloc(1, sizeof(*core->actions))))
+   if (core->actions[which])
+      file_list_deinitialize(core->actions[which]);
+   else if (!(core->actions[which] = (file_list_t*)calloc(1,
+               sizeof(file_list_t))))
       return 0;
-   core->action_count = 0;
+   list              = core->actions[which];
+   count             = &core->action_count[which];
+   idx               = core->action_idx[which];
+   *count            = 0;
+   core->action_list = (uint8_t)which;
 
    switch (which)
    {
       case COMPANION_ACTIONS_CORE_OPTIONS:
-         menu_displaylist_parse_core_option_override_list(core->actions,
+         menu_displaylist_parse_core_option_override_list(list,
                settings->bools.quick_menu_show_core_options_flush);
          break;
       case COMPANION_ACTIONS_OVERRIDES:
-         menu_displaylist_build_list(core->actions, settings,
+         menu_displaylist_build_list(list, settings,
                DISPLAYLIST_OPTIONS_OVERRIDES, true);
          break;
       case COMPANION_ACTIONS_SHADER_PRESETS:
-         menu_displaylist_build_list(core->actions, settings,
+         menu_displaylist_build_list(list, settings,
                DISPLAYLIST_SHADER_PRESET_MANAGER, true);
          break;
       case COMPANION_ACTIONS_REMAPS:
-         menu_displaylist_parse_remap_file_manager_list(core->actions,
+         menu_displaylist_parse_remap_file_manager_list(list,
                settings->bools.remap_save_on_exit);
          break;
    }
 
-   for (i = 0; i < core->actions->size
-         && core->action_count < ARRAY_SIZE(core->action_idx); i++)
+   for (i = 0; i < list->size && *count < ARRAY_SIZE(core->action_idx[0]); i++)
    {
       const rarch_setting_t *setting;
       const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
-         core->actions->list[i].actiondata;
+         list->list[i].actiondata;
       if (!cbs)
          continue;
       /* A setting with a value has its own widget in every companion;
        * an action setting (Save Core Overrides) runs from the list */
       setting = menu_setting_find_enum(cbs->enum_idx);
       if (!setting || setting->type == ST_ACTION)
-         core->action_idx[core->action_count++] = (uint8_t)i;
+         idx[(*count)++] = (uint8_t)i;
    }
-   return core->action_count;
+   return *count;
 #else
    (void)core;
    (void)which;
@@ -1131,16 +1148,42 @@ size_t companion_core_actions_build(companion_core_t *core,
 #endif
 }
 
+size_t companion_core_actions_file(companion_core_t *core,
+      enum companion_action_list which, const char **label, const char **file)
+{
+   size_t i, n = companion_core_actions_build(core, which);
+   *label = NULL;
+   *file  = NULL;
+#ifdef HAVE_MENU
+   for (i = 0; i < n; i++)
+   {
+      enum companion_action_kind kind;
+      const char *l = companion_core_action(core, i, &kind,
+            core->action_file[which], sizeof(core->action_file[which]));
+      if (l && kind == COMPANION_ACTION_INFO)
+      {
+         *label = l;
+         *file  = core->action_file[which];
+         break;
+      }
+   }
+#else
+   (void)i;
+#endif
+   return n;
+}
+
 #ifdef HAVE_MENU
 static const menu_file_list_cbs_t *companion_core_action_cbs(
       companion_core_t *core, size_t i, size_t *idx)
 {
-   if (!core || !core->actions || i >= core->action_count)
+   const file_list_t *list = core ? core->actions[core->action_list] : NULL;
+   if (!list || i >= core->action_count[core->action_list])
       return NULL;
-   *idx = core->action_idx[i];
-   if (*idx >= core->actions->size)
+   *idx = core->action_idx[core->action_list][i];
+   if (*idx >= list->size)
       return NULL;
-   return (const menu_file_list_cbs_t*)core->actions->list[*idx].actiondata;
+   return (const menu_file_list_cbs_t*)list->list[*idx].actiondata;
 }
 
 static enum companion_action_kind companion_core_action_kind(
@@ -1179,7 +1222,7 @@ const char *companion_core_action(companion_core_t *core, size_t i,
       *s = '\0';
    if (!cbs)
       return NULL;
-   item = &core->actions->list[idx];
+   item = &core->actions[core->action_list]->list[idx];
    k    = companion_core_action_kind(cbs->enum_idx);
    if (kind)
       *kind = k;
@@ -1191,13 +1234,15 @@ const char *companion_core_action(companion_core_t *core, size_t i,
          {
             char shown[NAME_MAX_LENGTH];
             unsigned w = 0;
-            cbs->action_get_value(core->actions, &w, item->type,
+            cbs->action_get_value(core->actions[core->action_list], &w,
+                  item->type,
                   (unsigned)idx, item->label, s, len, item->path,
                   shown, sizeof(shown));
          }
       }
       else if (cbs->action_sublabel)
-         cbs->action_sublabel(core->actions, item->type, (unsigned)idx,
+         cbs->action_sublabel(core->actions[core->action_list], item->type,
+               (unsigned)idx,
                item->label, item->path, s, len);
    }
    return item->path;
@@ -1278,7 +1323,7 @@ bool companion_core_action_run(companion_core_t *core, size_t i,
       case COMPANION_ACTION_RUN:
          break;
    }
-   item = &core->actions->list[idx];
+   item = &core->actions[core->action_list]->list[idx];
    /* An action setting (Save Core Overrides) runs by the setting itself:
     * its list callback runs whatever setting the menu has selected */
    if (     (setting = menu_setting_find_enum(cbs->enum_idx))

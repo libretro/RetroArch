@@ -4324,59 +4324,33 @@ static bool qt_companion_action_run(QWidget *parent, QAction *action)
 }
 
 /* "<the list's in-use entry>: <file>" and the list's button */
+/* A list's row: its file in effect (@n entries, @label and @path from
+ * companion_core_actions_file) and the button that opens the list */
 static QHBoxLayout *qt_companion_actions_row(QWidget *owner,
-      enum companion_action_list which, const char *text, QLabel **file)
+      enum companion_action_list which, const char *text, size_t n,
+      const char *label, const char *path, QLabel **file)
 {
-   size_t i, n;
-   char value[NAME_MAX_LENGTH];
-   companion_core_t *core = ui_companion_qt_core();
-   QHBoxLayout *row       = new QHBoxLayout();
-   *file                  = NULL;
-   n                      = companion_core_actions_build(core, which);
+   QHBoxLayout *row = NULL;
+   *file            = NULL;
    if (!n)
-   {
-      delete row;
       return NULL;
-   }
-   for (i = 0; i < n; i++)
+   row = new QHBoxLayout();
+   if (label && path)
    {
-      enum companion_action_kind kind;
-      const char *label = companion_core_action(core, i, &kind,
-            value, sizeof(value));
-      if (label && kind == COMPANION_ACTION_INFO)
-      {
-         *file = new QLabel(QString::fromUtf8(value), owner);
-         (*file)->setProperty("actionList", (int)which);
-         row->addWidget(new QLabel(QString::fromUtf8(label)
-                  + QLatin1String(":"), owner));
-         row->addWidget(*file);
-         break;
-      }
+      *file = new QLabel(QString::fromUtf8(path), owner);
+      row->addWidget(new QLabel(QString::fromUtf8(label)
+               + QLatin1String(":"), owner));
+      row->addWidget(*file);
    }
    row->addStretch(1);
    row->addWidget(qt_companion_actions_button(owner, which, text));
    return row;
 }
 
-static void qt_companion_actions_refresh(QLabel *file)
+static void qt_companion_actions_refresh(QLabel *file, const char *path)
 {
-   size_t i, n;
-   char value[NAME_MAX_LENGTH];
-   companion_core_t *core = ui_companion_qt_core();
-   if (!file)
-      return;
-   n = companion_core_actions_build(core,
-         (enum companion_action_list)file->property("actionList").toInt());
-   for (i = 0; i < n; i++)
-   {
-      enum companion_action_kind kind;
-      if (     companion_core_action(core, i, &kind, value, sizeof(value))
-            && kind == COMPANION_ACTION_INFO)
-      {
-         file->setText(QString::fromUtf8(value));
-         return;
-      }
-   }
+   if (file && path)
+      file->setText(QString::fromUtf8(path));
 }
 
 /* the window whose capture of a controller button is under way */
@@ -4752,11 +4726,11 @@ static void controls_title_row(QFormLayout *form, QWidget *contents,
 static bool controls_rows(ControlsDialog *dialog, QFormLayout *form,
       QWidget *contents, const companion_controls_t *c)
 {
-   size_t i;
+   size_t cursor = 0;
    companion_controls_row_t r;
    bool any = false;
 
-   for (i = 0; companion_controls_row(c, i, &r); i++)
+   while (companion_controls_row_next(c, &cursor, &r, true))
    {
       QString mapped       = QString::fromUtf8(r.mapped);
       QHBoxLayout *row     = new QHBoxLayout();
@@ -4821,10 +4795,13 @@ void ControlsDialog::buildLayout()
 #ifdef HAVE_MENU
       QFormLayout *form           = new QFormLayout();
       QLabel *file                = NULL;
+      const char *label, *path;
+      size_t remaps               = companion_core_actions_file(
+            ui_companion_qt_core(), COMPANION_ACTIONS_REMAPS, &label, &path);
       QHBoxLayout *manage         = qt_companion_actions_row(this,
             COMPANION_ACTIONS_REMAPS,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_REMAP_FILE_MANAGER_LIST),
-            &file);
+            remaps, label, path, &file);
 
       m_remapLabel = file;
       if (manage)
@@ -4889,7 +4866,13 @@ void ControlsDialog::refreshRows()
       buildLayout();
       return;
    }
-   qt_companion_actions_refresh(m_remapLabel);
+   if (m_remapLabel)
+   {
+      const char *label, *path;
+      companion_core_actions_file(ui_companion_qt_core(),
+            COMPANION_ACTIONS_REMAPS, &label, &path);
+      qt_companion_actions_refresh(m_remapLabel, path);
+   }
    buttons = m_scrollArea->widget()->findChildren<QPushButton*>();
    for (i = 0; i < buttons.size(); i++)
    {
@@ -5016,19 +4999,34 @@ void CoreOptionsDialog::refresh()
 {
    companion_core_t *core = ui_companion_qt_core();
    unsigned serial;
+   companion_option_extras_t ex;
+   uint32_t extras;
    companion_core_option_rows(core, &serial);
+   /* the Manage and Overrides lists built once, for both paths */
+   extras = companion_core_option_extras(core, &ex);
    if (     !m_layoutBuilt
          || serial != m_serial
-         || companion_core_option_extras_hash(core) != m_buildExtrasHash)
-      buildLayout();
+         || extras != m_buildExtrasHash)
+      buildLayoutWith(&ex, extras);
    else
    {
       companion_core_option_take_changed(core);
-      syncOptions();
+      syncOptionsWith(&ex, extras);
    }
 }
 
 void CoreOptionsDialog::syncOptions()
+{
+   companion_option_extras_t ex;
+   uint32_t extras;
+   if (!isVisible())
+      return;
+   extras = companion_core_option_extras(ui_companion_qt_core(), &ex);
+   syncOptionsWith(&ex, extras);
+}
+
+void CoreOptionsDialog::syncOptionsWith(const companion_option_extras_t *ex,
+      uint32_t extras)
 {
    int i;
    unsigned serial;
@@ -5040,7 +5038,7 @@ void CoreOptionsDialog::syncOptions()
    companion_core_option_rows(core, &serial);
    if (serial != m_serial)
    {
-      buildLayout();
+      buildLayoutWith(ex, extras);
       return;
    }
    combos = findChildren<QComboBox*>(QLatin1String("coreOptionComboBox"));
@@ -5055,8 +5053,8 @@ void CoreOptionsDialog::syncOptions()
          combos[i]->blockSignals(false);
       }
    }
-   qt_companion_actions_refresh(m_optionsFile);
-   qt_companion_actions_refresh(m_overrideFile);
+   qt_companion_actions_refresh(m_optionsFile, ex->options_file);
+   qt_companion_actions_refresh(m_overrideFile, ex->overrides_file);
 }
 
 void CoreOptionsDialog::onCoreOptionComboBoxCurrentIndexChanged(int index)
@@ -5137,6 +5135,14 @@ void CoreOptionsDialog::addOptionRow(QFormLayout *form,
 
 void CoreOptionsDialog::buildLayout()
 {
+   companion_option_extras_t ex;
+   uint32_t extras = companion_core_option_extras(ui_companion_qt_core(), &ex);
+   buildLayoutWith(&ex, extras);
+}
+
+void CoreOptionsDialog::buildLayoutWith(const companion_option_extras_t *ex,
+      uint32_t extras)
+{
    size_t r, n;
    companion_option_row_t row;
    QFormLayout *form      = NULL;
@@ -5150,7 +5156,7 @@ void CoreOptionsDialog::buildLayout()
 
    if ((header = qt_companion_actions_row(this, COMPANION_ACTIONS_CORE_OPTIONS,
                msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_OPTION_OVERRIDE_LIST),
-               &file)))
+               ex->options, ex->options_label, ex->options_file, &file)))
       m_layout->addLayout(header);
    m_optionsFile = file;
 
@@ -5208,7 +5214,7 @@ void CoreOptionsDialog::buildLayout()
 
    if ((header = qt_companion_actions_row(this, COMPANION_ACTIONS_OVERRIDES,
                msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QUICK_MENU_OVERRIDE_OPTIONS),
-               &file)))
+               ex->overrides, ex->overrides_label, ex->overrides_file, &file)))
    {
       size_t i, len;
       const char *layer;
@@ -5231,7 +5237,7 @@ void CoreOptionsDialog::buildLayout()
    }
 
    m_overrideFile = file;
-   m_buildExtrasHash = companion_core_option_extras_hash(core);
+   m_buildExtrasHash = extras;
    m_layoutBuilt     = true;
 
    m_layout->addItem(new QSpacerItem(20, 20,

@@ -617,10 +617,19 @@ bool        companion_core_option_category_open(companion_core_t *core,
       const char *key);
 void        companion_core_option_category_set_open(companion_core_t *core,
       const char *key, bool open);
-/* What a Core Options window shows besides the options, hashed (FNV-1a):
- * which of the Manage and Overrides lists are there and the override
- * files in effect. A change means the window is laid out again. */
-uint32_t    companion_core_option_extras_hash(companion_core_t *core);
+/* What a Core Options window shows besides the options: each list built
+ * once, its entry count and file in effect (companion_core_actions_file).
+ * Returned, hashed (FNV-1a): which lists are there and the override files
+ * in effect. A change means the window is laid out again. */
+typedef struct companion_option_extras
+{
+   size_t      options;     /* Manage Core Options entries */
+   size_t      overrides;   /* Overrides entries */
+   const char *options_label, *options_file;
+   const char *overrides_label, *overrides_file;
+} companion_option_extras_t;
+uint32_t    companion_core_option_extras(companion_core_t *core,
+      companion_option_extras_t *ex);
 /* ui_companion_driver_notify_core_options() glue, from any thread:
  * true when this is the first mark since the last take, so the
  * frontend posts itself one wake for any number of changes. */
@@ -641,6 +650,7 @@ enum companion_action_list
    COMPANION_ACTIONS_SHADER_PRESETS,
    COMPANION_ACTIONS_REMAPS
 };
+#define COMPANION_ACTIONS_COUNT 4
 
 enum companion_action_kind
 {
@@ -652,6 +662,12 @@ enum companion_action_kind
 
 size_t      companion_core_actions_build(companion_core_t *core,
       enum companion_action_list which);
+/* List @which built anew; its entry count. The file in effect (its INFO
+ * entry, if any): @label borrowed from the list, @file lent from the
+ * companion core, both valid until @which is built again. */
+size_t      companion_core_actions_file(companion_core_t *core,
+      enum companion_action_list which, const char **label,
+      const char **file);
 /* Entry @i's label and kind. An INFO entry's value goes to @s (when
  * given); otherwise @s gets the entry's help text. */
 const char *companion_core_action(companion_core_t *core, size_t i,

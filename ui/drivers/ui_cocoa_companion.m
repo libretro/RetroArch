@@ -379,6 +379,9 @@ typedef struct ui_companion_cocoa_wimp ui_companion_cocoa_wimp_t;
    rarch_setting_t *ctlSetting[3 * (COMPANION_CONTROLS_SETTINGS_MAX + 1)];
    enum msg_hash_enums ctlHeading[3 * (COMPANION_CONTROLS_SETTINGS_MAX + 1)];
    size_t ctlRows;
+   /* where the input row last asked for starts: the table asks in order */
+   NSInteger ctlHintRow;
+   size_t ctlHintCursor;
    NSTabView *browserTabs;            /* Playlists | File Browser */
    NSButton *brUp, *brStart, *brDownloads; /* Qt's browser toolbar */
    NSScrollView *playlistsScroll;
@@ -4922,6 +4925,7 @@ static const char *cc_thumb_subdir(int t)
       NSScrollView *sv;
       CGFloat top;
       companion_controls_init(&ctl);
+      ctlHintRow = -1;
       ctlWindow = [self makeTableWindow:msg_hash_to_str(
                MENU_ENUM_LABEL_VALUE_CORE_INPUT_REMAPPING_OPTIONS)
          columns:[NSArray arrayWithObjects:@"Input", @"Mapped To", nil]
@@ -5171,9 +5175,23 @@ static const char *cc_thumb_subdir(int t)
 }
 
 - (BOOL)ctlInputRow:(NSInteger)row into:(companion_controls_row_t*)dst
+      mapped:(BOOL)mapped
 {
-   return row >= 0 && !ctl.settings_page
-      && companion_controls_row(&ctl, (size_t)row, dst);
+   size_t cursor = 0;
+   NSInteger i   = 0;
+   if (row < 0 || ctl.settings_page)
+      return NO;
+   if (ctlHintRow >= 0 && row >= ctlHintRow)
+   {
+      i      = ctlHintRow;
+      cursor = ctlHintCursor;
+   }
+   for (; i < row; i++)
+      if (!companion_controls_row_next(&ctl, &cursor, NULL, false))
+         return NO;
+   ctlHintRow    = row;
+   ctlHintCursor = cursor;
+   return companion_controls_row_next(&ctl, &cursor, dst, mapped ? true : false);
 }
 
 - (rarch_setting_t*)ctlSettingRow:(NSInteger)row
@@ -5186,7 +5204,7 @@ static const char *cc_thumb_subdir(int t)
 {
    companion_controls_row_t r;
    (void)sender;
-   if ([self ctlInputRow:[self actionRowIn:ctlTable] into:&r])
+   if ([self ctlInputRow:[self actionRowIn:ctlTable] into:&r mapped:NO])
    {
       companion_controls_detect_start(&ctl, r.descriptor, r.keyboard);
       [ctlTable reloadData];
@@ -5197,7 +5215,7 @@ static const char *cc_thumb_subdir(int t)
 {
    companion_controls_row_t r;
    (void)sender;
-   if ([self ctlInputRow:[self actionRowIn:ctlTable] into:&r])
+   if ([self ctlInputRow:[self actionRowIn:ctlTable] into:&r mapped:NO])
    {
       companion_controls_detect_stop(&ctl);
       companion_controls_clear(&ctl, r.descriptor, r.keyboard);
@@ -5214,7 +5232,7 @@ static const char *cc_thumb_subdir(int t)
    (void)sender;
    if ((setting = [self ctlSettingRow:row]))
       companion_msetting_reset(setting);
-   else if ([self ctlInputRow:row into:&r] && r.has_default)
+   else if ([self ctlInputRow:row into:&r mapped:NO] && r.has_default)
    {
       companion_controls_detect_stop(&ctl);
       companion_controls_set_default(&ctl, r.descriptor);
@@ -5271,6 +5289,8 @@ static const char *cc_thumb_subdir(int t)
 
 - (NSInteger)ctlRowCount
 {
+   /* the table reloads: the rows may be others now */
+   ctlHintRow = -1;
    if (ctl.settings_page)
       return (NSInteger)ctlRows;
    if (companion_controls_kind(&ctl) == COMPANION_CONTROLS_NONE)
@@ -5320,7 +5340,7 @@ static const char *cc_thumb_subdir(int t)
                MENU_ENUM_LABEL_VALUE_QT_CONTROLS_NO_MAPPING));
    {
       companion_controls_row_t r;
-      if (![self ctlInputRow:row into:&r])
+      if (![self ctlInputRow:row into:&r mapped:value])
          return @"";
       if (!value)
          return BOXSTRING(r.label);

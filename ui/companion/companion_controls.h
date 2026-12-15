@@ -127,6 +127,11 @@ enum companion_controls_kind companion_controls_kind(
 size_t companion_controls_row_count(const companion_controls_t *c);
 bool companion_controls_row(const companion_controls_t *c, size_t i,
       companion_controls_row_t *row);
+/* The rows in order without a scan from the first for each: *@cursor
+ * starts at 0 and is moved on past the row given; false past the last.
+ * @mapped: whether the row's mapped text is wanted, or only its label. */
+bool companion_controls_row_next(const companion_controls_t *c,
+      size_t *cursor, companion_controls_row_t *row, bool mapped);
 void companion_controls_mapped_text(const companion_controls_t *c,
       unsigned descriptor, bool keyboard, char *s, size_t len);
 

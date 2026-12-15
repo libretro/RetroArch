@@ -1736,6 +1736,34 @@ static void test_action_lists(void)
       path_clear(RARCH_PATH_CONFIG_OVERRIDE);
       CHECK(companion_core_override_layer(c, 0, &layer) == 0, "none loaded");
    }
+
+   /* A list's file in effect: its label borrowed from that list, the file
+    * lent by the core; both stay while another list is built. A Core
+    * Options window's extras build each of its two lists once. */
+   {
+      extern int stub_list_builds;
+      const char *l1, *f1, *l2, *f2;
+      companion_option_extras_t ex;
+      char saved[64];
+      uint32_t h;
+      n = companion_core_actions_file(c, COMPANION_ACTIONS_REMAPS, &l1, &f1);
+      CHECK(n == 4 && l1 && f1 && *f1, "the remap file in effect");
+      strlcpy(saved, l1 ? l1 : "", sizeof(saved));
+      companion_core_actions_file(c, COMPANION_ACTIONS_OVERRIDES, &l2, &f2);
+      CHECK(l1 && f2 && f1 != f2 && string_is_equal(l1, saved),
+            "the remap list stays while the overrides are built");
+      stub_list_builds = 0;
+      h = companion_core_option_extras(c, &ex);
+      CHECK(stub_list_builds == 2 && ex.options == 3 && ex.overrides == 4
+            && ex.options_file && string_is_equal(ex.options_file, "in_use.cfg")
+            && ex.overrides_label,
+            "extras: each list built once (%d builds)", stub_list_builds);
+      CHECK(companion_core_option_extras(c, &ex) == h, "extras: stable");
+      path_set(RARCH_PATH_CONFIG_OVERRIDE, "/cfg/core/core.cfg");
+      CHECK(companion_core_option_extras(c, &ex) != h,
+            "extras: an override file in effect changes them");
+      path_clear(RARCH_PATH_CONFIG_OVERRIDE);
+   }
    companion_core_free(c);
 }
 

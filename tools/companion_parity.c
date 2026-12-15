@@ -116,7 +116,7 @@ static const char *const features[][2] = {
    { "window hand-off",    "companion_core_prepare_show_window" },
    /* the Controls window: the port's inputs, a button pressed to set
     * one, and its settings page */
-   { "controls window",    "companion_controls_row" },
+   { "controls window",    "companion_controls_row_next" },
    { "controls detect",    "companion_controls_detect_iterate" },
    { "controls settings",  "companion_controls_settings" },
    /* Core Options categories open and close, the state shared */

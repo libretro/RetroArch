@@ -127,6 +127,10 @@ typedef CW_AW(NMLVDISPINFOA, NMLVDISPINFOW)     cw_nmlvdispinfo_t;
 typedef CW_AW(NMLVGETINFOTIPA, NMLVGETINFOTIPW) cw_nmlvgetinfotip_t;
 typedef CW_AW(LVITEMA, LVITEMW)                 cw_lvitem_t;
 
+/* Characters of a string converted on the stack; a longer one takes
+ * the heap */
+#define CW_TEXT_STACK 256
+
 /* A malloc'd copy of @utf8 in the native string type */
 static cw_tchar *cw_t(const char *utf8)
 {
@@ -147,8 +151,22 @@ static void cw_t_into(cw_tchar *dst, int cap, const char *utf8)
       return;
 #ifdef LEGACY_WIN32
    {
-      char *local = utf8_to_local_string_alloc(utf8);
-      if (local)
+      /* through UTF-16 on the stack, as utf8_to_local_string_alloc goes
+       * through the heap; Windows 95 has no UTF-8 and takes it as is */
+      wchar_t wide[CW_TEXT_STACK];
+      char   *local;
+      if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, CW_TEXT_STACK) > 0)
+      {
+         if (WideCharToMultiByte(CP_ACP, 0, wide, -1, dst, cap, NULL, NULL) > 0)
+            return;
+      }
+      else if (GetLastError() != ERROR_INSUFFICIENT_BUFFER)
+      {
+         strlcpy(dst, utf8, (size_t)cap);
+         return;
+      }
+      dst[0] = 0;
+      if ((local = utf8_to_local_string_alloc(utf8)))
       {
          strlcpy(dst, local, (size_t)cap);
          free(local);
@@ -194,26 +212,27 @@ static const cw_tchar *cw_t_lend(const char *utf8, cw_tchar *buf, int cap,
 /* Native @src into a UTF-8 buffer of @cap bytes */
 static void cw_u8_into(char *dst, size_t cap, const cw_tchar *src)
 {
-   char *u8;
    if (!dst || !cap)
       return;
    dst[0] = '\0';
    if (!src)
       return;
 #ifdef LEGACY_WIN32
-   u8 = local_to_utf8_string_alloc(src);
+   /* into @dst, through the stack */
+   local_to_utf8_string(src, dst, cap);
 #else
    /* straight into @dst; only one that does not fit goes through a copy */
-   if (WideCharToMultiByte(CP_UTF8, 0, src, -1, dst, (int)cap, NULL, NULL))
-      return;
-   dst[0] = '\0';
-   u8 = utf16_to_utf8_string_alloc(src);
-#endif
-   if (u8)
+   if (!WideCharToMultiByte(CP_UTF8, 0, src, -1, dst, (int)cap, NULL, NULL))
    {
-      strlcpy(dst, u8, cap);
-      free(u8);
+      char *u8 = utf16_to_utf8_string_alloc(src);
+      dst[0]   = '\0';
+      if (u8)
+      {
+         strlcpy(dst, u8, cap);
+         free(u8);
+      }
    }
+#endif
 }
 
 /* A malloc'd UTF-8 copy of native @src */
@@ -1256,8 +1275,6 @@ static LRESULT CALLBACK cw_def_window_proc(HWND hwnd, UINT msg,
    return CW_AW(DefWindowProcA, DefWindowProcW)(hwnd, msg, wparam, lparam);
 }
 
-#define CW_TEXT_STACK 256
-
 static void cw_set_text(HWND hwnd, const char *utf8)
 {
    cw_tchar  buf[CW_TEXT_STACK];
@@ -1308,31 +1325,29 @@ static LRESULT cw_send_text(HWND hwnd, UINT msg, WPARAM wparam,
 static LRESULT cw_lv_item(HWND lv, UINT msg, WPARAM wparam,
       const LVITEMA *it)
 {
+   LRESULT   r;
+   cw_tchar  buf[CW_TEXT_STACK];
+   cw_tchar *heap = NULL;
 #ifdef LEGACY_WIN32
-   LRESULT r;
    LVITEMA a  = *it;
-   char   *t  = NULL;
    if ((a.mask & LVIF_TEXT) && a.pszText && a.pszText != LPSTR_TEXTCALLBACKA)
-      a.pszText = t = utf8_to_local_string_alloc(a.pszText);
+      a.pszText = (LPSTR)cw_t_lend(a.pszText, buf, CW_TEXT_STACK, &heap);
    r = SendMessageA(lv, msg, wparam, (LPARAM)&a);
-   free(t);
-   return r;
 #else
-   LRESULT  r;
    LVITEMW  w;
-   wchar_t *t = NULL;
    memcpy(&w, it, sizeof(w) < sizeof(*it) ? sizeof(w) : sizeof(*it));
    if (it->mask & LVIF_TEXT)
    {
       if (it->pszText == LPSTR_TEXTCALLBACKA)
          w.pszText = LPSTR_TEXTCALLBACKW;
       else if (it->pszText)
-         w.pszText = t = utf8_to_utf16_string_alloc(it->pszText);
+         w.pszText = (LPWSTR)cw_t_lend(it->pszText, buf, CW_TEXT_STACK,
+               &heap);
    }
    r = SendMessageW(lv, cw_msg(msg), wparam, (LPARAM)&w);
-   free(t);
-   return r;
 #endif
+   free(heap);
+   return r;
 }
 
 /* A list view column message, @c built with UTF-8 text */
@@ -1438,6 +1453,7 @@ static int cw_draw_text(HDC hdc, const char *utf8, int len, RECT *rc,
  * path, or with OFN_ALLOWMULTISELECT the directory and then each file,
  * each NUL-terminated and the list ended by an empty one. @filter is
  * ASCII, its pairs NUL-separated and the list ending in two NULs. */
+/* @dir may be @out: it is read before anything is written there */
 static bool cw_open_file(HWND owner, const char *filter, const char *title,
       const char *dir, bool save, DWORD flags, char *out, size_t cap)
 {
@@ -1828,7 +1844,7 @@ typedef struct ui_companion_win32_wimp
    HWND cores_status;  /* its status bar */
    HWND opts_hwnd, opts_body, opts_tips; /* Core Options (Qt's dialog) */
    WNDPROC opts_combo_proc;            /* the drop-downs' original procedure */
-   uint32_t opts_extras;               /* companion_core_option_extras_hash() at the last layout */
+   uint32_t opts_extras;               /* companion_core_option_extras() at the last layout */
    unsigned opts_serial;               /* the option layout it shows */
    int opts_scroll, opts_height;       /* body offset and height, px */
    bool opts_built;
@@ -4490,8 +4506,8 @@ static void cw_filter(char *out, size_t len, const char *pattern)
 static void cw_actions_run(ui_companion_win32_wimp_t *w, HWND owner,
       size_t i)
 {
-   char arg[PATH_MAX_LENGTH];
-   char dir[PATH_MAX_LENGTH];
+   /* the folder to start in, then the file picked, in one buffer */
+   char path[PATH_MAX_LENGTH];
    char pattern[32];
    char filter[64];
    enum companion_action_kind kind;
@@ -4505,24 +4521,27 @@ static void cw_actions_run(ui_companion_win32_wimp_t *w, HWND owner,
       companion_core_action_run(w->core, i, NULL);
       return;
    }
-   ext = companion_core_action_browse(w->core, i, dir, sizeof(dir));
+   ext = companion_core_action_browse(w->core, i, path, sizeof(path));
    snprintf(pattern, sizeof(pattern), "*.%s", (ext && *ext) ? ext : "*");
    cw_filter(filter, sizeof(filter), pattern);
-   if (!cw_open_file(owner, filter, label, dir,
+   if (!cw_open_file(owner, filter, label, path,
             kind == COMPANION_ACTION_NAME,
             OFN_PATHMUSTEXIST | OFN_HIDEREADONLY
             | (kind == COMPANION_ACTION_NAME ? OFN_OVERWRITEPROMPT
-               : OFN_FILEMUSTEXIST), arg, sizeof(arg)))
+               : OFN_FILEMUSTEXIST), path, sizeof(path)))
       return;
    if (kind == COMPANION_ACTION_NAME)
    {
-      /* the entry saves under its own folder: only the name is kept */
-      char name[NAME_MAX_LENGTH];
-      fill_pathname_base(name, arg, sizeof(name));
-      path_remove_extension(name);
-      strlcpy(arg, name, sizeof(arg));
+      /* the entry saves under its own folder: only the name is kept,
+       * moved down in place */
+      const char *base = path_basename(path);
+      if (base != path)
+         memmove(path, base, strlen(base) + 1);
+      if (strlen(path) >= NAME_MAX_LENGTH)
+         path[NAME_MAX_LENGTH - 1] = '\0';
+      path_remove_extension(path);
    }
-   companion_core_action_run(w->core, i, arg);
+   companion_core_action_run(w->core, i, path);
 }
 
 static void cw_actions_popup(ui_companion_win32_wimp_t *w, HWND owner,
@@ -4596,23 +4615,14 @@ static HWND cw_opts_ctl(ui_companion_win32_wimp_t *w, const char *cls,
 }
 
 /* "<label>: <file>" for the file in use by action list @which */
-static bool cw_opts_file(ui_companion_win32_wimp_t *w,
-      enum companion_action_list which, char *text, size_t len)
+/* "label: file" of a list's file in effect; false when it has none */
+static bool cw_file_text(const char *label, const char *file,
+      char *text, size_t len)
 {
-   size_t i, n = companion_core_actions_build(w->core, which);
-   char value[PATH_MAX_LENGTH];
-   for (i = 0; i < n; i++)
-   {
-      enum companion_action_kind kind;
-      const char *label = companion_core_action(w->core, i, &kind,
-            value, sizeof(value));
-      if (label && kind == COMPANION_ACTION_INFO)
-      {
-         snprintf(text, len, "%s: %s", label, value);
-         return true;
-      }
-   }
-   return false;
+   if (!label || !file)
+      return false;
+   snprintf(text, len, "%s: %s", label, file);
+   return true;
 }
 
 /* The option's own description, on hover */
@@ -4725,7 +4735,8 @@ static LRESULT CALLBACK cw_opts_combo_proc(HWND hwnd, UINT msg, WPARAM wparam,
 }
 
 /* Lays the whole window out again from the companion's rows */
-static void cw_opts_build(ui_companion_win32_wimp_t *w)
+static void cw_opts_build(ui_companion_win32_wimp_t *w,
+      const companion_option_extras_t *ex, uint32_t extras)
 {
    RECT rc;
    HWND c;
@@ -4758,9 +4769,9 @@ static void cw_opts_build(ui_companion_win32_wimp_t *w)
 
    y  = m;
    bw = CW_S(w, 170);
-   if (companion_core_actions_build(w->core, COMPANION_ACTIONS_CORE_OPTIONS))
+   if (ex->options)
    {
-      if (cw_opts_file(w, COMPANION_ACTIONS_CORE_OPTIONS, text, sizeof(text)))
+      if (cw_file_text(ex->options_label, ex->options_file, text, sizeof(text)))
          cw_opts_ctl(w, "STATIC", text, SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX
                | SS_ENDELLIPSIS, 0, IDC_CW_OPTS_FILE, m, y,
                width - 3 * m - bw, h);
@@ -4834,7 +4845,7 @@ static void cw_opts_build(ui_companion_win32_wimp_t *w)
       y += pitch;
    }
 
-   if (companion_core_actions_build(w->core, COMPANION_ACTIONS_OVERRIDES))
+   if (ex->overrides)
    {
       int i;
       y += m / 2;
@@ -4842,7 +4853,8 @@ static void cw_opts_build(ui_companion_win32_wimp_t *w)
             m, y, width - 2 * m, 2);
       y += m;
       bw = CW_S(w, 110);
-      if (cw_opts_file(w, COMPANION_ACTIONS_OVERRIDES, text, sizeof(text)))
+      if (cw_file_text(ex->overrides_label, ex->overrides_file, text,
+               sizeof(text)))
          cw_opts_ctl(w, "STATIC", text, SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX
                | SS_ENDELLIPSIS, 0, IDC_CW_OPTS_OVR_FILE, m, y,
                width - 3 * m - bw, h);
@@ -4868,7 +4880,7 @@ static void cw_opts_build(ui_companion_win32_wimp_t *w)
    }
 
    w->opts_height = y + m;
-   w->opts_extras = companion_core_option_extras_hash(w->core);
+   w->opts_extras = extras;
    w->opts_built  = true;
    cw_opts_scroll_to(w, w->opts_scroll);
    SendMessageA(w->opts_body, WM_SETREDRAW, TRUE, 0);
@@ -4877,7 +4889,8 @@ static void cw_opts_build(ui_companion_win32_wimp_t *w)
 }
 
 /* The values and file names as they are now, without laying out again */
-static void cw_opts_sync(ui_companion_win32_wimp_t *w)
+static void cw_opts_sync(ui_companion_win32_wimp_t *w,
+      const companion_option_extras_t *ex)
 {
    size_t r, n;
    HWND c;
@@ -4900,10 +4913,12 @@ static void cw_opts_sync(ui_companion_win32_wimp_t *w)
          SendMessageA(c, CB_SETCURSEL, now, 0);
    }
    if (     (c = GetDlgItem(w->opts_body, IDC_CW_OPTS_FILE))
-         && cw_opts_file(w, COMPANION_ACTIONS_CORE_OPTIONS, text, sizeof(text)))
+         && cw_file_text(ex->options_label, ex->options_file, text,
+            sizeof(text)))
       cw_set_text(c, text);
    if (     (c = GetDlgItem(w->opts_body, IDC_CW_OPTS_OVR_FILE))
-         && cw_opts_file(w, COMPANION_ACTIONS_OVERRIDES, text, sizeof(text)))
+         && cw_file_text(ex->overrides_label, ex->overrides_file, text,
+            sizeof(text)))
       cw_set_text(c, text);
 }
 
@@ -4912,17 +4927,21 @@ static void cw_opts_sync(ui_companion_win32_wimp_t *w)
 static void cw_opts_refresh(ui_companion_win32_wimp_t *w)
 {
    unsigned serial;
+   uint32_t extras;
+   companion_option_extras_t ex;
    if (!w->opts_body)
       return;
    companion_core_option_rows(w->core, &serial);
+   /* the Manage and Overrides lists built once, for both paths */
+   extras = companion_core_option_extras(w->core, &ex);
    if (     !w->opts_built
          || serial != w->opts_serial
-         || companion_core_option_extras_hash(w->core) != w->opts_extras)
-      cw_opts_build(w);
+         || extras != w->opts_extras)
+      cw_opts_build(w, &ex, extras);
    else
    {
       companion_core_option_take_changed(w->core);
-      cw_opts_sync(w);
+      cw_opts_sync(w, &ex);
    }
 }
 
@@ -5163,8 +5182,10 @@ static void cw_opts_command(ui_companion_win32_wimp_t *w, int id, int code,
    {
       if (code == BN_CLICKED)
       {
+         companion_option_extras_t ex;
          companion_core_option_reset(w->core, row.option);
-         cw_opts_sync(w);
+         companion_core_option_extras(w->core, &ex);
+         cw_opts_sync(w, &ex);
       }
    }
    else if (code == CBN_SELCHANGE)
@@ -5583,7 +5604,7 @@ static void cw_ctl_sync_setting(ui_companion_win32_wimp_t *w, size_t si)
 /* The text of the bind buttons as it is now */
 static void cw_ctl_sync(ui_companion_win32_wimp_t *w)
 {
-   size_t r, n, s;
+   size_t r, n, s, cursor = 0;
    char text[COMPANION_CONTROLS_BIND_LEN];
    HWND c;
    if (!w->ctl_body)
@@ -5600,15 +5621,20 @@ static void cw_ctl_sync(ui_companion_win32_wimp_t *w)
    for (r = 0; r < n; r++)
    {
       companion_controls_row_t row;
-      if (!companion_controls_row(&w->ctl, r, &row))
+      if (!companion_controls_row_next(&w->ctl, &cursor, &row, true))
          break;
       if (!(c = GetDlgItem(w->ctl_body, IDC_CW_CTL_ROW_FIRST + 3 * (int)r)))
          continue;
       cw_set_text(c, cw_ctl_bind_text(w, &row));
    }
-   if (     (c = GetDlgItem(w->ctl_body, IDC_CW_CTL_FILE))
-         && cw_opts_file(w, COMPANION_ACTIONS_REMAPS, text, sizeof(text)))
-      cw_set_text(c, text);
+   if ((c = GetDlgItem(w->ctl_body, IDC_CW_CTL_FILE)))
+   {
+      const char *label, *file;
+      companion_core_actions_file(w->core, COMPANION_ACTIONS_REMAPS,
+            &label, &file);
+      if (cw_file_text(label, file, text, sizeof(text)))
+         cw_set_text(c, text);
+   }
 }
 
 static void cw_ctl_build_ports(ui_companion_win32_wimp_t *w, int *y, int width)
@@ -5688,7 +5714,7 @@ static void cw_ctl_build_ports(ui_companion_win32_wimp_t *w, int *y, int width)
 
 static void cw_ctl_build_rows(ui_companion_win32_wimp_t *w, int *y, int width)
 {
-   size_t r, n;
+   size_t r, n, cursor = 0;
    char core[NAME_MAX_LENGTH], who[NAME_MAX_LENGTH + 64];
    HWND c;
    int m     = CW_S(w, 8);
@@ -5727,7 +5753,7 @@ static void cw_ctl_build_rows(ui_companion_win32_wimp_t *w, int *y, int width)
    {
       companion_controls_row_t row;
       int id = IDC_CW_CTL_ROW_FIRST + 3 * (int)r;
-      if (!companion_controls_row(&w->ctl, r, &row))
+      if (!companion_controls_row_next(&w->ctl, &cursor, &row, true))
          break;
       cw_ctl_ctl(w, "STATIC", row.label, SS_LEFT | SS_CENTERIMAGE
             | SS_NOPREFIX | SS_ENDELLIPSIS, 0, IDC_CW_CTL_LABEL,
@@ -5898,9 +5924,11 @@ static void cw_ctl_build(ui_companion_win32_wimp_t *w)
    }
    else
    {
-      if (companion_core_actions_build(w->core, COMPANION_ACTIONS_REMAPS))
+      const char *label, *file;
+      if (companion_core_actions_file(w->core, COMPANION_ACTIONS_REMAPS,
+               &label, &file))
       {
-         if (cw_opts_file(w, COMPANION_ACTIONS_REMAPS, text, sizeof(text)))
+         if (cw_file_text(label, file, text, sizeof(text)))
             cw_ctl_ctl(w, "STATIC", text, SS_LEFT | SS_CENTERIMAGE
                   | SS_NOPREFIX | SS_ENDELLIPSIS, 0, IDC_CW_CTL_FILE, m, y,
                   width - 3 * m - 2 * bw, h);

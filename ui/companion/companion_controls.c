@@ -286,96 +286,110 @@ void companion_controls_mapped_text(const companion_controls_t *c,
 
 /* The @i'th row of a joypad: the inputs the core describes, in the
  * menu's order. */
-static bool controls_joypad_row(const companion_controls_t *c, size_t i,
-      companion_controls_row_t *row)
+/* The next joypad row from scan position *@cursor: the inputs the core
+ * describes, in the menu's order */
+static bool controls_joypad_next(const companion_controls_t *c,
+      size_t *cursor, companion_controls_row_t *row, bool mapped)
 {
-   unsigned j;
+   size_t j;
    unsigned port            = companion_controls_mapped_port(c);
    rarch_system_info_t *sys = &runloop_state_get_ptr()->system;
 
-   for (j = 0; j < RARCH_CUSTOM_BIND_LIST_END; j++)
+   for (j = *cursor; j < RARCH_CUSTOM_BIND_LIST_END; j++)
    {
       unsigned d       = (j < RARCH_ANALOG_BIND_LIST_END)
-         ? input_config_bind_order[j] : j;
+         ? input_config_bind_order[j] : (unsigned)j;
       const char *desc = sys->input_desc_btn[port][d];
 
       if (!desc || !*desc)
          continue;
-      if (i--)
-         continue;
-      if (row)
+      *cursor = j + 1;
+      if (!row)
+         return true;
+      row->label = desc;
+      /* the sticks' and the rest past the buttons, by direction */
+      if (d >= RARCH_FIRST_CUSTOM_BIND)
       {
-         row->label = desc;
-         /* the sticks' and the rest past the buttons, by direction */
-         if (d >= RARCH_FIRST_CUSTOM_BIND)
+         size_t _len = strlcpy(row->label_buf, desc,
+               sizeof(row->label_buf));
+         if (_len + 1 < sizeof(row->label_buf))
          {
-            size_t _len = strlcpy(row->label_buf, desc,
-                  sizeof(row->label_buf));
-            if (_len + 1 < sizeof(row->label_buf))
-            {
-               row->label_buf[_len++] = (d % 2) == 0 ? '+' : '-';
-               row->label_buf[_len]   = '\0';
-            }
-            row->label = row->label_buf;
+            row->label_buf[_len++] = (d % 2) == 0 ? '+' : '-';
+            row->label_buf[_len]   = '\0';
          }
-         row->descriptor  = d;
-         row->keyboard    = false;
-         row->has_default = d < RARCH_ANALOG_BIND_LIST_END;
+         row->label = row->label_buf;
+      }
+      row->descriptor  = d;
+      row->keyboard    = false;
+      row->has_default = d < RARCH_ANALOG_BIND_LIST_END;
+      row->mapped[0]   = '\0';
+      if (mapped)
          companion_controls_mapped_text(c, d, false,
                row->mapped, sizeof(row->mapped));
-      }
       return true;
    }
+   *cursor = j;
    return false;
 }
 
 #ifdef HAVE_MENU
 /* A keyboard device's: a row per key, set as a joypad's are. There is
  * no default: unmapped is the menu's. */
-static bool controls_keyboard_row(const companion_controls_t *c, size_t i,
-      companion_controls_row_t *row)
+static bool controls_keyboard_next(const companion_controls_t *c,
+      size_t *cursor, companion_controls_row_t *row, bool mapped)
 {
-   unsigned k;
+   size_t k;
 
-   for (k = 0; k < RARCH_MAX_KEYS; k++)
+   for (k = *cursor; k < RARCH_MAX_KEYS; k++)
    {
       unsigned key     = key_descriptors[k].key;
       const char *name = key_descriptors[k].desc;
 
       if (!name || !*name || key == RETROK_FIRST)
          continue;
-      if (i--)
-         continue;
-      if (row)
-      {
-         row->label       = name;
-         row->descriptor  = key;
-         row->keyboard    = true;
-         row->has_default = false;
+      *cursor = k + 1;
+      if (!row)
+         return true;
+      row->label       = name;
+      row->descriptor  = key;
+      row->keyboard    = true;
+      row->has_default = false;
+      row->mapped[0]   = '\0';
+      if (mapped)
          companion_controls_mapped_text(c, key, true,
                row->mapped, sizeof(row->mapped));
-      }
       return true;
    }
+   *cursor = k;
    return false;
 }
 #endif
 
-bool companion_controls_row(const companion_controls_t *c, size_t i,
-      companion_controls_row_t *row)
+bool companion_controls_row_next(const companion_controls_t *c,
+      size_t *cursor, companion_controls_row_t *row, bool mapped)
 {
    switch (companion_controls_kind(c))
    {
       case COMPANION_CONTROLS_JOYPAD:
-         return controls_joypad_row(c, i, row);
+         return controls_joypad_next(c, cursor, row, mapped);
 #ifdef HAVE_MENU
       case COMPANION_CONTROLS_KEYBOARD:
-         return controls_keyboard_row(c, i, row);
+         return controls_keyboard_next(c, cursor, row, mapped);
 #endif
       default:
          break;
    }
    return false;
+}
+
+bool companion_controls_row(const companion_controls_t *c, size_t i,
+      companion_controls_row_t *row)
+{
+   size_t cursor = 0;
+   while (i--)
+      if (!companion_controls_row_next(c, &cursor, NULL, false))
+         return false;
+   return companion_controls_row_next(c, &cursor, row, true);
 }
 
 size_t companion_controls_row_count(const companion_controls_t *c)

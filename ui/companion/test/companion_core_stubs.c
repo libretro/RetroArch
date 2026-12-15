@@ -383,9 +383,12 @@ static void stub_list_add(file_list_t *list, const char *text,
    cbs->action_sublabel  = stub_action_sublabel;
    list->list[list->size - 1].actiondata = cbs;
 }
+/* menu lists built, for the tests that count them */
+int stub_list_builds;
 unsigned menu_displaylist_parse_core_option_override_list(file_list_t *list,
       bool show_core_options_flush)
 {
+   stub_list_builds++;
    stub_list_add(list, "Options File", MENU_ENUM_LABEL_CORE_OPTION_OVERRIDE_INFO);
    stub_list_add(list, "Save Game Options", MENU_ENUM_LABEL_GAME_SPECIFIC_CORE_OPTIONS_CREATE);
    if (show_core_options_flush)
@@ -396,6 +399,7 @@ unsigned menu_displaylist_parse_core_option_override_list(file_list_t *list,
 unsigned menu_displaylist_parse_remap_file_manager_list(file_list_t *list,
       bool remap_save_on_exit)
 {
+   stub_list_builds++;
    (void)remap_save_on_exit;
    stub_list_add(list, "Remap File", MENU_ENUM_LABEL_REMAP_FILE_INFO);
    stub_list_add(list, "Load", MENU_ENUM_LABEL_REMAP_FILE_LOAD);
@@ -406,6 +410,7 @@ unsigned menu_displaylist_parse_remap_file_manager_list(file_list_t *list,
 unsigned menu_displaylist_build_list(file_list_t *list, settings_t *settings,
       enum menu_displaylist_ctl_state type, bool include_everything)
 {
+   stub_list_builds++;
    (void)settings; (void)include_everything;
    if (type == DISPLAYLIST_OPTIONS_OVERRIDES)
    {

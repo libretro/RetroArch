@@ -926,6 +926,8 @@ private slots:
    void onActionTriggered(QAction *action);
 private:
    void addOptionRow(QFormLayout *form, const companion_option_row_t *row);
+   void buildLayoutWith(const companion_option_extras_t *ex, uint32_t extras);
+   void syncOptionsWith(const companion_option_extras_t *ex, uint32_t extras);
    QPointer<QVBoxLayout> m_layout;
    QPointer<QScrollArea> m_scrollArea;
    QPointer<QLabel> m_optionsFile;
