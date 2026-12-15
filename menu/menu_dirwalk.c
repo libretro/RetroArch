@@ -24,6 +24,7 @@
 #include "../libretro-common/vfs/vfs_implementation_smb.h"
 #endif
 #include <lists/dir_list.h>
+#include <lists/retro_msort.h>
 #include <lists/string_list.h>
 #include <queues/task_queue.h>
 #include <string/stdstring.h>
@@ -35,12 +36,13 @@
 /* Sorting a large completed listing is itself a stall: qsort of a
  * 40k-entry directory costs ~15ms of main-thread time, well past the
  * shared window.  Above the synchronous threshold the sort runs as a
- * resumable bottom-up mergesort on the task: fixed-size runs are
- * qsorted one or more per window, then merge passes proceed with the
- * budget consulted every batch of copied elements.  The comparator
- * comes from dir_list_sort_cmp(), so the ordering is exactly the one
- * dir_list_sort() produces (equal-comparing entries excepted, whose
- * relative order qsort never specified).
+ * resumable bottom-up mergesort on the task (libretro-common's
+ * retro_msort): fixed-size runs are qsorted one or more per window,
+ * then merge passes proceed with the budget consulted every batch of
+ * copied elements.  The comparator comes from dir_list_sort_cmp(), so
+ * the ordering is exactly the one dir_list_sort() produces
+ * (equal-comparing entries excepted, whose relative order qsort never
+ * specified).
  *
  * The constants are compile-overridable so the oracle can drive the
  * machinery deterministically with tiny values; production defaults
@@ -57,13 +59,6 @@
 #ifndef MENU_DIRWALK_PREVIEW_ENTRIES
 #define MENU_DIRWALK_PREVIEW_ENTRIES 256
 #endif
-
-enum
-{
-   MENU_DIRWALK_PHASE_WALK = 0,
-   MENU_DIRWALK_PHASE_SORT_RUNS,
-   MENU_DIRWALK_PHASE_SORT_MERGE
-};
 
 /* Identity of a request.  Strings are owned copies. */
 typedef struct
@@ -91,15 +86,8 @@ typedef struct
    retro_atomic_ptr_t preview;
 #endif
    dir_list_sort_cmp_t cmp;         /* NULL when sort_mode is NONE */
-   struct string_list_elem *scratch;
-   size_t run_pos;                  /* SORT_RUNS: next run start */
-   size_t width;                    /* SORT_MERGE: current run width */
-   size_t pair_base;                /* SORT_MERGE: pair being merged */
-   size_t a_pos;                    /* SORT_MERGE: intra-merge cursors */
-   size_t b_pos;
-   size_t o_pos;
+   retro_msort_t *sort;             /* the stepped sort, once the walk ends */
    size_t sort_shift;               /* dir_list_sort_shift() while sorting */
-   unsigned phase;
    unsigned sort_mode;
    unsigned tag;
    unsigned generation;
@@ -112,7 +100,6 @@ typedef struct
    bool open_pending;
    bool include_dirs, include_hidden, include_compressed;
 #endif
-   bool src_is_scratch;             /* which buffer holds the runs */
    bool ok;
 } menu_dirwalk_task_state_t;
 
@@ -201,8 +188,9 @@ static bool menu_dirwalk_sort_begin(menu_dirwalk_task_state_t *state)
    if (!state->cmp || n <= 1)
       return true;   /* nothing to do */
 
-   if (!(state->scratch = (struct string_list_elem*)malloc(
-         n * sizeof(*state->scratch))))
+   if (!(state->sort = retro_msort_new(state->list->elems, n,
+         sizeof(*state->list->elems), state->cmp,
+         MENU_DIRWALK_SORT_RUN, MENU_DIRWALK_SORT_BATCH)))
    {
       menu_dirwalk_sort(state->list, state->sort_mode);
       return true;
@@ -210,11 +198,7 @@ static bool menu_dirwalk_sort_begin(menu_dirwalk_task_state_t *state)
 
    /* The folder path every entry shares is left out of the compares
     * until the sort ends */
-   state->sort_shift    = dir_list_sort_shift(state->list);
-   state->phase         = MENU_DIRWALK_PHASE_SORT_RUNS;
-   state->run_pos       = 0;
-   state->width         = 0;
-   state->src_is_scratch = false;
+   state->sort_shift = dir_list_sort_shift(state->list);
    return false;      /* phases remain */
 }
 
@@ -223,107 +207,13 @@ static bool menu_dirwalk_sort_begin(menu_dirwalk_task_state_t *state)
 static bool menu_dirwalk_sort_step(menu_dirwalk_task_state_t *state,
       nbio_budget_t *b)
 {
-   struct string_list_elem *elems = state->list->elems;
-   size_t n                       = state->list->size;
-
-   if (state->phase == MENU_DIRWALK_PHASE_SORT_RUNS)
-   {
-      /* qsort fixed-length runs in place; each run is bounded work */
-      while (state->run_pos < n)
-      {
-         size_t run = n - state->run_pos;
-         if (run > MENU_DIRWALK_SORT_RUN)
-            run = MENU_DIRWALK_SORT_RUN;
-         qsort(elems + state->run_pos, run, sizeof(*elems), state->cmp);
-         state->run_pos += run;
-         if (state->run_pos < n && b && !menu_dirwalk_within_budget(b))
-            return false;
-      }
-      if (n <= MENU_DIRWALK_SORT_RUN)
-      {
-         /* single run: already fully ordered */
-         dir_list_sort_unshift(state->list, state->sort_shift);
-         state->sort_shift = 0;
-         return true;
-      }
-      state->phase     = MENU_DIRWALK_PHASE_SORT_MERGE;
-      state->width     = MENU_DIRWALK_SORT_RUN;
-      state->pair_base = 0;
-      state->a_pos     = 0;
-      state->b_pos     = 0;
-      state->o_pos     = 0;
-   }
-
-   /* Bottom-up merge passes, resumable at element granularity. */
-   for (;;)
-   {
-      struct string_list_elem *src = state->src_is_scratch
-            ? state->scratch : elems;
-      struct string_list_elem *dst = state->src_is_scratch
-            ? elems : state->scratch;
-
-      while (state->pair_base < n)
-      {
-         size_t a_end = state->pair_base + state->width;
-         size_t b_end = state->pair_base + (state->width << 1);
-         size_t batch = 0;
-
-         if (a_end > n)
-            a_end = n;
-         if (b_end > n)
-            b_end = n;
-
-         /* Fresh pair: initialise cursors */
-         if (state->o_pos == 0 && state->a_pos == 0 && state->b_pos == 0)
-         {
-            state->a_pos = state->pair_base;
-            state->b_pos = a_end;
-            state->o_pos = state->pair_base;
-         }
-
-         while (state->o_pos < b_end)
-         {
-            if (   state->a_pos < a_end
-                && (   state->b_pos >= b_end
-                    || state->cmp(&src[state->a_pos],
-                                  &src[state->b_pos]) <= 0))
-               dst[state->o_pos++] = src[state->a_pos++];
-            else
-               dst[state->o_pos++] = src[state->b_pos++];
-
-            if (++batch >= MENU_DIRWALK_SORT_BATCH)
-            {
-               batch = 0;
-               if (b && !menu_dirwalk_within_budget(b))
-                  return false;
-            }
-         }
-
-         state->pair_base = b_end;
-         state->a_pos     = 0;
-         state->b_pos     = 0;
-         state->o_pos     = 0;
-
-         if (state->pair_base < n && b && !menu_dirwalk_within_budget(b))
-            return false;
-      }
-
-      state->src_is_scratch = !state->src_is_scratch;
-      state->width        <<= 1;
-      state->pair_base      = 0;
-
-      if (state->width >= n)
-      {
-         if (state->src_is_scratch)
-            memcpy(elems, state->scratch, n * sizeof(*elems));
-         dir_list_sort_unshift(state->list, state->sort_shift);
-         state->sort_shift = 0;
-         return true;
-      }
-
-      if (b && !menu_dirwalk_within_budget(b))
-         return false;
-   }
+   if (!retro_msort_step(state->sort, b ? menu_dirwalk_within_budget : NULL, b))
+      return false;
+   retro_msort_free(state->sort);
+   state->sort = NULL;
+   dir_list_sort_unshift(state->list, state->sort_shift);
+   state->sort_shift = 0;
+   return true;
 }
 
 /* ------------------------------------------------------------------ */
@@ -464,7 +354,7 @@ static void menu_dirwalk_task_run(retro_task_t *task)
       nbio_budget_t b;
       task_nbio_slice_open(&b);
 
-      if (state->phase == MENU_DIRWALK_PHASE_WALK)
+      if (!state->sort)
       {
          r = state->iter
                ? dir_list_iter_step(state->iter, menu_dirwalk_within_budget, &b)
@@ -576,24 +466,15 @@ static void menu_dirwalk_task_free(retro_task_t *task)
    free(state->request_dir);
    free(state->request_ext);
 #endif
+   /* A sort stopped part way: retro_msort_free() leaves every string
+    * in the listing exactly once, then they move back from past the
+    * folder path */
+   retro_msort_free(state->sort);
    if (state->list)
    {
-      /* A merge pass stopped part way through writing back into the
-       * listing's own array leaves it half overwritten, some strings
-       * in it twice and some not at all; the pass's source, the
-       * scratch array, holds every one exactly once. */
-      if (     state->scratch
-            && state->phase == MENU_DIRWALK_PHASE_SORT_MERGE
-            && state->src_is_scratch)
-         memcpy(state->list->elems, state->scratch,
-               state->list->size * sizeof(*state->list->elems));
-      /* ...and a sort stopped part way, its strings moved past the
-       * folder path */
       dir_list_sort_unshift(state->list, state->sort_shift);
       string_list_free(state->list);
    }
-   if (state->scratch)
-      free(state->scratch);
 #ifdef RETRO_ATOMIC_HAS_PTR
    free(retro_atomic_load_acquire_ptr(&state->preview));
 #endif
@@ -645,7 +526,6 @@ static bool menu_dirwalk_task_push(dir_list_iter_t *iter,
 #endif
    state->list       = list;
    state->cmp        = menu_dirwalk_cmp(sort_mode);
-   state->phase      = MENU_DIRWALK_PHASE_WALK;
    state->sort_mode  = sort_mode;
    state->tag        = tag;
    state->generation = dirwalk_st.generation;

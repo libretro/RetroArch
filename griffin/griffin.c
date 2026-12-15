@@ -1527,6 +1527,7 @@ FILE
 #include "../libretro-common/file/file_path_io.c"
 #include "../file_path_special.c"
 #include "../libretro-common/lists/dir_list.c"
+#include "../libretro-common/lists/retro_msort.c"
 #include "../libretro-common/lists/string_list.c"
 #include "../libretro-common/lists/nested_list.c"
 #include "../libretro-common/memory/mempool.c"
