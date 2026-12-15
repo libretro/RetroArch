@@ -16,6 +16,7 @@ SOURCES_C := \
 	state_rewind_test.c \
 	$(LIBRETRO_COMM_DIR)/features/features_cpu.c \
 	$(LIBRETRO_COMM_DIR)/memmap/memalign.c \
+	$(LIBRETRO_COMM_DIR)/time/rtime.c \
 	$(LIBRETRO_COMM_DIR)/compat/compat_strl.c
 
 CFLAGS += -Wall $(INCDIRS) -DRARCH_INTERNAL -DHAVE_REWIND -DHAVE_THREADS -DHAVE_CONFIGFILE -DHAVE_MENU -D_GNU_SOURCE
@@ -33,6 +34,11 @@ OBJS := $(call sample_objs,$(SOURCES_C:.c=.o))
 
 all: $(TARGET)
 
+preempt_history_fragment.c: $(CORE_DIR)/runahead.c
+	sed -n '/===== BEGIN preempt rewind history =====/,/===== END preempt rewind history =====/p' $< > $@
+
+state_rewind_test.o: preempt_history_fragment.c preempt_history_test.h
+
 %.o: %.c
 	$(CC) $(INCDIRS) $(CFLAGS) $(flags) -c -o$@ $<
 
@@ -49,6 +55,6 @@ check: $(TARGET)
 clean:
 	rm -rf $(SAMPLE_OBJDIR)
 	rm -f $(OBJS)
-	rm -f $(TARGET)
+	rm -f $(TARGET) preempt_history_fragment.c
 
 .PHONY: clean all check

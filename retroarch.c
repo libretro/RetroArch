@@ -5080,6 +5080,9 @@ bool command_event(enum event_command cmd, void *data)
                {
                   state_manager_event_init(&runloop_st->rewind_st,
                         (unsigned)rewind_buf_size);
+#ifdef HAVE_RUNAHEAD
+                  preempt_rewind_init(runloop_st);
+#endif
                }
             }
          }

@@ -16,9 +16,16 @@
 #include <string.h>
 #include <stdint.h>
 #include <signal.h>
+#ifndef _WIN32
 #include <unistd.h>
+#endif
 
 #include "../../state_manager.c"
+#include "../../runahead.h"
+#include "preempt_history_test.h"
+#define runloop_state_t rewind_test_runloop_t
+#include "preempt_history_fragment.c"
+#undef runloop_state_t
 
 static unsigned failures = 0;
 #define CHECK(cond, ...) do { if (!(cond)) { printf("      FAIL: "); printf(__VA_ARGS__); printf("\n"); failures++; } } while (0)
@@ -49,31 +56,48 @@ static size_t   core_state_size = sizeof(core_state);
 static unsigned core_serialize_calls, core_unserialize_calls;
 static bool     core_supports_rewind = true;
 static bool     core_serialize_fails;
+static size_t   rewind_core_offset;
 static core_info_t fake_core_info;
 
 bool core_info_get_current_core(core_info_t **core) { *core = &fake_core_info; return true; }
 bool core_info_current_supports_rewind(void) { return core_supports_rewind; }
-size_t content_get_serialized_size_rewind(void) { return core_state_size; }
+size_t content_get_serialized_size_rewind(void) { return core_state_size + rewind_core_offset; }
 bool content_serialize_state_rewind(void *buffer, size_t buffer_size)
 {
    core_serialize_calls++;
-   if (core_serialize_fails || buffer_size < core_state_size) return false;
-   memcpy(buffer, core_state, core_state_size);
+   if (core_serialize_fails)
+   {
+      memset(buffer, 0xCC, buffer_size);
+      return false;
+   }
+   if (buffer_size < core_state_size + rewind_core_offset) return false;
+   memset(buffer, 0xA5, rewind_core_offset);
+   memcpy((uint8_t*)buffer + rewind_core_offset, core_state, core_state_size);
    return true;
 }
 const void *content_rewind_state_core(const void *state, size_t len,
       size_t *core_size)
 {
-   if (len < core_state_size) return NULL;
+   if (len < core_state_size + rewind_core_offset) return NULL;
    *core_size = core_state_size;
-   return state;
+   return (const uint8_t*)state + rewind_core_offset;
 }
 static bool     core_refuses_state;
 bool content_deserialize_state(const void *data, size_t size)
 {
    core_unserialize_calls++;
-   if (core_refuses_state || size < core_state_size) return false;
-   memcpy(core_state, data, core_state_size);
+   if (core_refuses_state || size < core_state_size + rewind_core_offset) return false;
+   memcpy(core_state, (const uint8_t*)data + rewind_core_offset, core_state_size);
+   return true;
+}
+
+static bool serialization_save(void *data, size_t size, bool *owned)
+{
+   (void)owned;
+   fallback_saves++;
+   if (size != core_state_size)
+      return false;
+   memcpy(data, core_state, size);
    return true;
 }
 
@@ -157,7 +181,9 @@ static void t_long_skip_u32(void)
    block_free(a); block_free(b);
 }
 
+#ifndef _WIN32
 static void alarm_fail(int sig) { (void)sig; printf("      FAIL: find_change did not terminate\n"); _exit(1); }
+#endif
 static void t_sentinel_terminates(void)
 {
    size_t bs = 4096;
@@ -165,15 +191,19 @@ static void t_sentinel_terminates(void)
    size_t got;
    printf("   sentinel_terminates: equal blocks differ only at the sentinel\n");
    memset(a, 0xA5, bs); memset(b, 0xA5, bs);
+#ifndef _WIN32
    signal(SIGALRM, alarm_fail);
    alarm(1);
+#endif
 #ifdef STATE_MANAGER_HAVE_AVX2_SCAN
    got = find_change((const uint16_t*)a, (const uint16_t*)b,
          state_manager_scan_tier());
 #else
    got = find_change((const uint16_t*)a, (const uint16_t*)b, 0);
 #endif
+#ifndef _WIN32
    alarm(0);
+#endif
    CHECK(got >= bs / 2 && got <= bs / 2 + 4, "find_change on equal blocks stopped at word %u, sentinel is at %u",
          (unsigned)got, (unsigned)(bs / 2 + 3));
    block_free(a); block_free(b);
@@ -932,6 +962,187 @@ static void t_empty_history_hotkey(void)
    state_manager_event_deinit(&rs, NULL);
 }
 
+static void t_preempt_leases(void)
+{
+   unsigned frames;
+   printf("   preempt_leases: shared history survives rotation, rewind and teardown\n");
+   rewind_core_offset = 16;
+   for (frames = 1; frames <= MAX_RUNAHEAD_FRAMES; frames++)
+   {
+      rewind_test_runloop_t loop;
+      preempt_t preempt;
+      uint8_t want[MAX_RUNAHEAD_FRAMES] = {0};
+      unsigned frame, i, before = fallback_saves;
+      char s[64];
+      unsigned t = 0;
+      memset(&loop, 0, sizeof(loop));
+      memset(&preempt, 0, sizeof(preempt));
+      loop.preempt_data = &preempt;
+      preempt.frames = frames;
+      preempt.state_size = core_state_size = sizeof(core_state) - (frames % 2);
+      memset(core_state, 0, sizeof(core_state));
+      core_serialize_fails = (frames % 2) != 0;
+      state_manager_event_init(&loop.rewind_st, 65536);
+      core_serialize_fails = false;
+      CHECK(loop.rewind_st.state != NULL, "no rewind manager");
+      if (!loop.rewind_st.state)
+         return;
+      preempt_rewind_init(&loop);
+      CHECK(preempt.rewind_pool != NULL, "no shared pool");
+      if (!preempt.rewind_pool)
+      {
+         state_manager_event_deinit(&loop.rewind_st, NULL);
+         return;
+      }
+      CHECK(preempt.rewind_pool->count == frames + 2, "unexpected pool size");
+      loop.rewind_st.flags |= STATE_MGR_REWIND_ST_FLAG_DEFER_PUSH;
+      state_manager_check_rewind(&loop.rewind_st, NULL, false, 1, false, s, sizeof(s), &t);
+      for (frame = 1; frame <= 40; frame++)
+      {
+         unsigned slot = (frame - 1) % frames;
+         preempt.start_ptr = slot;
+         memset(core_state, (int)frame, sizeof(core_state));
+         state_manager_check_rewind(&loop.rewind_st, NULL, false, 1, false, s, sizeof(s), &t);
+         CHECK(preempt_save_state(&preempt, &loop), "save %u failed", frame);
+         want[slot] = (uint8_t)frame;
+         CHECK(preempt.buffer[slot] == loop.rewind_st.state->thisblock + rewind_core_offset,
+               "save %u copied instead of borrowing", frame);
+         for (i = 0; i < frames; i++)
+            if (want[i])
+               CHECK(((uint8_t*)preempt.buffer[i])[0] == want[i]
+                     && ((uint8_t*)preempt.buffer[i])[core_state_size - 1] == want[i],
+                     "retained frame in slot %u changed at save %u", i, frame);
+      }
+      CHECK(fallback_saves == before, "shared saves serialized twice");
+      preempt.start_ptr = 0;
+      core_serialize_fails = true;
+      memset(core_state, 77, sizeof(core_state));
+      loop.rewind_st.flags |= STATE_MGR_REWIND_ST_FLAG_PUSH_PENDING;
+      CHECK(preempt_save_state(&preempt, &loop), "partially written save lost its fallback");
+      core_serialize_fails = false;
+      want[0] = 77;
+      CHECK(fallback_saves == before + 1, "failed rewind save did not serialize its fallback");
+      CHECK(state_manager_rewind_steps(&loop.rewind_st, 2) == 2,
+            "rewind failed with leased history");
+      for (i = 0; i < frames; i++)
+         CHECK(((uint8_t*)preempt.buffer[i])[0] == want[i], "rewind changed slot %u", i);
+      /* Replay replaces one slot in place without touching its neighbours. */
+      CHECK(preempt_prepare_state(&preempt, 0), "no replay slot");
+      memset(core_state, 99, sizeof(core_state));
+      CHECK(serialization_save(preempt.buffer[0], preempt.state_size,
+               &preempt.state_owned[0]), "replay save failed");
+      want[0] = 99;
+      state_manager_event_deinit(&loop.rewind_st, NULL);
+      for (i = 0; i < frames; i++)
+         CHECK(((uint8_t*)preempt.buffer[i])[0] == want[i], "teardown changed slot %u", i);
+      preempt.start_ptr = 0;
+      CHECK(preempt_save_state(&preempt, &loop), "save after rewind deinit failed");
+      preempt_state_free(&preempt);
+   }
+   rewind_core_offset = 0;
+}
+
+static void t_lease_fallbacks(void)
+{
+   rewind_test_runloop_t loop;
+   preempt_t preempt;
+   struct state_manager_pool *old;
+   unsigned before;
+   memset(&loop, 0, sizeof(loop));
+   memset(&preempt, 0, sizeof(preempt));
+   loop.preempt_data = &preempt;
+   preempt.frames = 2;
+   preempt.state_size = core_state_size = sizeof(core_state);
+   memset(core_state, 7, sizeof(core_state));
+   state_manager_event_init(&loop.rewind_st, 65536);
+   CHECK(loop.rewind_st.state != NULL, "no rewind manager");
+   if (!loop.rewind_st.state)
+      return;
+   CHECK(!state_manager_reserve_leases(&loop.rewind_st, UINT16_MAX, core_state_size),
+         "an invalid reserve was accepted");
+   preempt_rewind_init(&loop);
+   CHECK(preempt.rewind_pool != NULL, "no shared pool");
+   if (!preempt.rewind_pool)
+   {
+      state_manager_event_deinit(&loop.rewind_st, NULL);
+      return;
+   }
+   old = preempt.rewind_pool;
+   /* Failed serialization repeats for a movie, then saves into the writable lease. */
+   bsv_movie_inited = true;
+   core_serialize_fails = true;
+   loop.rewind_st.flags |= STATE_MGR_REWIND_ST_FLAG_PUSH_PENDING;
+   before = fallback_saves;
+   CHECK(preempt_save_state(&preempt, &loop), "fallback save failed");
+   CHECK(fallback_saves == before + 1 && ((uint8_t*)preempt.buffer[0])[0] == 7,
+         "failed rewind save lost its fallback");
+   core_serialize_fails = false;
+   bsv_movie_inited = false;
+   /* New rewind storage declines an old pool's lend and uses the copy fallback. */
+   state_manager_event_deinit(&loop.rewind_st, NULL);
+   state_manager_event_init(&loop.rewind_st, 65536);
+   memset(core_state, 8, sizeof(core_state));
+   loop.rewind_st.flags |= STATE_MGR_REWIND_ST_FLAG_PUSH_PENDING;
+   before = fallback_saves;
+   CHECK(preempt_save_state(&preempt, &loop), "copy fallback failed");
+   CHECK(fallback_saves == before && preempt.rewind_pool == old
+         && ((uint8_t*)preempt.buffer[0])[0] == 8, "pool mismatch did not copy the save");
+   preempt_rewind_init(&loop);
+   CHECK(preempt.rewind_pool != old && preempt.frame_count == 0
+         && !preempt.buffer[0], "rewind reinit did not retire the old pool");
+   /* Consumer teardown first leaves the manager's working blocks alive. */
+   preempt_state_free(&preempt);
+   loop.rewind_st.flags |= STATE_MGR_REWIND_ST_FLAG_PUSH_PENDING;
+   CHECK(state_manager_push_deferred(&loop.rewind_st, NULL, 0) == false,
+         "a NULL copy destination was accepted");
+   CHECK(state_manager_rewind_steps(&loop.rewind_st, 1) == 1,
+         "consumer teardown freed the manager's blocks");
+   state_manager_event_deinit(&loop.rewind_st, NULL);
+}
+
+static void rewind_test_managed_release(void) {}
+
+static void t_preempt_declined(void)
+{
+   rewind_test_runloop_t loop;
+   preempt_t preempt;
+   unsigned before;
+   memset(&loop, 0, sizeof(loop));
+   memset(&preempt, 0, sizeof(preempt));
+   loop.preempt_data = &preempt;
+   preempt.frames = 2;
+   preempt.state_size = core_state_size = sizeof(core_state);
+   preempt.buffer[0] = malloc(2 * core_state_size);
+   CHECK(preempt.buffer[0] != NULL, "no fallback slab");
+   if (!preempt.buffer[0])
+      return;
+   preempt.buffer[1] = (uint8_t*)preempt.buffer[0] + core_state_size;
+   preempt_rewind_init(&loop);
+   CHECK(!preempt.rewind_pool, "sharing was accepted without rewind");
+   memset(core_state, 22, sizeof(core_state));
+   before = fallback_saves;
+   CHECK(preempt_save_state(&preempt, &loop) && fallback_saves == before + 1,
+         "a declined pool lost the ordinary save");
+   state_manager_event_init(&loop.rewind_st, 65536);
+   serialization_interface.release = rewind_test_managed_release;
+   preempt_rewind_init(&loop);
+   CHECK(!preempt.rewind_pool, "a managed core was lent a byte snapshot");
+   loop.rewind_st.flags |= STATE_MGR_REWIND_ST_FLAG_PUSH_PENDING;
+   before = fallback_saves;
+   CHECK(preempt_save_state(&preempt, &loop) && fallback_saves == before + 1,
+         "managed save did not use its own serializer");
+   CHECK(loop.rewind_st.flags & STATE_MGR_REWIND_ST_FLAG_PUSH_PENDING,
+         "managed save consumed the deferred rewind push");
+   serialization_interface.release = NULL;
+   preempt.frame_count = 20;
+   preempt_rewind_init(&loop);
+   CHECK(preempt.rewind_pool && !preempt.buffer[0] && preempt.frame_count == 0,
+         "enabling rewind did not replace the fallback slab");
+   CHECK(preempt_save_state(&preempt, &loop), "promoted history could not save");
+   preempt_state_free(&preempt);
+   state_manager_event_deinit(&loop.rewind_st, NULL);
+}
+
 int main(void)
 {
    printf("state_rewind:\n");
@@ -952,6 +1163,9 @@ int main(void)
    t_failed_serialize_movie();
    t_failed_serialize_movie_no_base();
    t_empty_history_hotkey();
+   t_preempt_leases();
+   t_lease_fallbacks();
+   t_preempt_declined();
    t_pathological_state_size();
    t_decompress_oob();
    t_decompress_atomic();

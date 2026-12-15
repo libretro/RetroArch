@@ -23,6 +23,9 @@
 #include <retro_common_api.h>
 
 #include "core.h"
+#ifdef HAVE_REWIND
+#include "state_manager.h"
+#endif
 
 #define MAX_RUNAHEAD_FRAMES 12
 
@@ -30,6 +33,10 @@ typedef struct preemptive_frames_data
 {
    /* Savestate buffer */
    void* buffer[MAX_RUNAHEAD_FRAMES];
+#ifdef HAVE_REWIND
+   struct state_manager_pool *rewind_pool;
+   struct state_manager_lease rewind_lease[MAX_RUNAHEAD_FRAMES];
+#endif
    size_t state_size;
 
    /* Frame count since buffer init/reset */
@@ -86,6 +93,9 @@ void runahead_set_load_content_info(
 void runahead_secondary_core_destroy(void *data);
 
 bool preempt_init(void *data);
+#ifdef HAVE_REWIND
+void preempt_rewind_init(void *data);
+#endif
 void preempt_deinit(void *data);
 
 /* Whether the normal frame ran, excluding replay. */

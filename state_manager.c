@@ -46,6 +46,16 @@
 /* Keep it off unless you're chasing a core bug, it slows things down. */
 #define STRICT_BUF_SIZE 0
 
+struct state_manager_pool
+{
+   uint8_t *blocks;
+   unsigned *holds;
+   size_t stride;
+   size_t blocksize;
+   unsigned count;
+   unsigned refs;
+};
+
 /* A dirty run of this many words or more is copied with memcpy; a
  * shorter one by the loop, which for the few-word runs that dominate
  * a delta costs less than a call. */
@@ -749,6 +759,125 @@ static INLINE size_t read_size_t(const void *ptr)
    return ret;
 }
 
+static struct state_manager_pool *state_manager_pool_new(
+      size_t blocksize, size_t stride, unsigned count)
+{
+   struct state_manager_pool *pool;
+   size_t bytes, meta;
+   unsigned i;
+   if (!state_manager_size_mul(count, sizeof(unsigned), &meta)
+         || !state_manager_size_add(meta, sizeof(*pool), &meta)
+         || !state_manager_size_mul(count, stride, &bytes))
+      return NULL;
+   if (!(pool = (struct state_manager_pool*)calloc(1, meta)))
+      return NULL;
+   if (!(pool->blocks = (uint8_t*)memalign_alloc(64, bytes)))
+   {
+      free(pool);
+      return NULL;
+   }
+   memset(pool->blocks, 0, bytes);
+   pool->holds     = (unsigned*)(pool + 1);
+   pool->stride    = stride;
+   pool->blocksize = blocksize;
+   pool->count     = count;
+   pool->refs      = 1;
+   for (i = 0; i < count; i++)
+      ((uint16_t*)(pool->blocks + i * stride))[blocksize / 2 + 3] = (uint16_t)i;
+   return pool;
+}
+
+void state_manager_pool_release(struct state_manager_pool *pool)
+{
+   if (pool && !--pool->refs)
+   {
+      memalign_free(pool->blocks);
+      free(pool);
+   }
+}
+
+void state_manager_lease_release(struct state_manager_lease *lease)
+{
+   struct state_manager_pool *pool = lease->pool;
+   if (!pool)
+      return;
+   pool->holds[lease->slot]--;
+   lease->pool = NULL;
+   lease->data = NULL;
+   state_manager_pool_release(pool);
+}
+
+bool state_manager_lease_acquire(struct state_manager_pool *pool,
+      struct state_manager_lease *lease, size_t size)
+{
+   unsigned i;
+   if (!pool || lease->pool || size > pool->blocksize)
+      return false;
+   for (i = 0; i < pool->count; i++)
+      if (!pool->holds[i])
+      {
+         pool->holds[i] = 1;
+         pool->refs++;
+         lease->pool = pool;
+         lease->slot = i;
+         lease->data = pool->blocks + i * pool->stride;
+         return true;
+      }
+   return false;
+}
+
+/* A reader keeps its bytes; only a rewind needs to copy them before writing. */
+static bool state_manager_writable(state_manager_t *state,
+      uint8_t **block, bool preserve)
+{
+   struct state_manager_pool *pool = state->pool;
+   unsigned slot = (unsigned)((*block - pool->blocks) / pool->stride);
+   unsigned i;
+   if (pool->holds[slot] == 1)
+      return true;
+   for (i = 0; i < pool->count; i++)
+      if (!pool->holds[i])
+      {
+         uint8_t *next = pool->blocks + i * pool->stride;
+         if (preserve)
+            memcpy(next, *block, pool->blocksize);
+         pool->holds[slot]--;
+         pool->holds[i] = 1;
+         *block = next;
+         return true;
+      }
+   return false;
+}
+
+struct state_manager_pool *state_manager_reserve_leases(
+      struct state_manager_rewind_state *rewind_st,
+      unsigned count, size_t core_size)
+{
+   state_manager_t *state;
+   struct state_manager_pool *pool, *old;
+   if (!rewind_st || !(state = rewind_st->state) || !count
+         || count > UINT16_MAX - 2 || !core_size
+         || core_size > state->blocksize)
+      return NULL;
+   old = state->pool;
+   if (old->count < count + 2)
+   {
+      if (old->refs != 1 || !(pool = state_manager_pool_new(
+                  state->blocksize, old->stride, count + 2)))
+         return NULL;
+      /* Only the ring's base is live; the other slot is scratch. */
+      if (state->thisblock_initialized)
+         memcpy(pool->blocks, state->thisblock, state->blocksize);
+      pool->holds[0]   = pool->holds[1] = 1;
+      state->pool      = pool;
+      state->thisblock = pool->blocks;
+      state->nextblock = pool->blocks + pool->stride;
+      state_manager_pool_release(old);
+   }
+   state->pool->refs++;
+   return state->pool;
+}
+
 static void state_manager_free(state_manager_t *state)
 {
    if (!state)
@@ -756,15 +885,13 @@ static void state_manager_free(state_manager_t *state)
 
    if (state->data)
       free(state->data);
-   /* thisblock and nextblock share a single allocation;
-    * after pointer swaps, either could point to the base.
-    * Free whichever has the lower address. */
-   if (state->thisblock || state->nextblock)
+   if (state->pool)
    {
-      uint8_t *base = state->thisblock;
-      if (state->nextblock && (!base || state->nextblock < base))
-         base = state->nextblock;
-      memalign_free(base);
+      struct state_manager_pool *pool = state->pool;
+      pool->holds[(state->thisblock - pool->blocks) / pool->stride]--;
+      pool->holds[(state->nextblock - pool->blocks) / pool->stride]--;
+      state_manager_pool_release(pool);
+      state->pool = NULL;
    }
 #if STRICT_BUF_SIZE
    if (state->debugblock)
@@ -780,7 +907,6 @@ static state_manager_t *state_manager_new(
       size_t state_size, size_t buffer_size)
 {
    size_t max_comp_size, block_size, alloc_size, single_block_alloc;
-   uint8_t *block_buf     = NULL;
    uint8_t *state_data    = NULL;
    state_manager_t *state = (state_manager_t*)calloc(1, sizeof(*state));
 
@@ -831,23 +957,16 @@ static state_manager_t *state_manager_new(
    single_block_alloc &= ~(size_t)63;
    if (!state_manager_size_mul(single_block_alloc, 2, &alloc_size))
       goto error;
-   block_buf          = (uint8_t*)memalign_alloc(64, alloc_size);
-
-   if (!block_buf)
+   state->pool = state_manager_pool_new(block_size, single_block_alloc, 2);
+   if (!state->pool)
       goto error;
-   memset(block_buf, 0, alloc_size);
-
-   /* Set up sentinel bytes.
-    * thisblock gets uniq=0 (already zero from the memset).
-    * nextblock gets uniq=1. */
-   ((uint16_t*)block_buf)[block_size / sizeof(uint16_t) + 3] = 0;
-   ((uint16_t*)(block_buf + single_block_alloc))[block_size / sizeof(uint16_t) + 3] = 1;
+   state->pool->holds[0] = state->pool->holds[1] = 1;
 
    state->blocksize   = block_size;
    state->maxcompsize = max_comp_size;
    state->data        = state_data;
-   state->thisblock   = block_buf;
-   state->nextblock   = block_buf + single_block_alloc;
+   state->thisblock   = state->pool->blocks;
+   state->nextblock   = state->pool->blocks + single_block_alloc;
    state->capacity    = buffer_size;
 
    state->head        = state->data + sizeof(size_t);
@@ -863,8 +982,7 @@ static state_manager_t *state_manager_new(
 error:
    if (state_data)
       free(state_data);
-   if (block_buf)
-      memalign_free(block_buf);
+   state_manager_pool_release(state->pool);
    free(state);
 
    return NULL;
@@ -901,6 +1019,12 @@ static bool state_manager_pop(state_manager_t *state, const void **data)
          || start > state->capacity - sizeof(size_t))
       return false;
    compressed                   = state->data + start + sizeof(size_t);
+   if (!state_manager_writable(state, &state->thisblock, true))
+   {
+      *data = NULL;
+      return false;
+   }
+   *data                        = state->thisblock;
    out                          = state->thisblock;
 
    /* The record runs from its start to the size_t that pointed here;
@@ -916,7 +1040,7 @@ static bool state_manager_pop(state_manager_t *state, const void **data)
    return true;
 }
 
-static void state_manager_push_where(state_manager_t *state, void **data)
+static bool state_manager_push_where(state_manager_t *state, void **data)
 {
    /* We need to ensure we have an uncompressed copy of the last
     * pushed state, or we could end up applying a 'patch' to wrong
@@ -932,10 +1056,14 @@ static void state_manager_push_where(state_manager_t *state, void **data)
       }
    }
 
+   *data = NULL;
+   if (!state_manager_writable(state, &state->nextblock, false))
+      return false;
    *data = state->nextblock;
 #if STRICT_BUF_SIZE
    *data = state->debugblock;
 #endif
+   return true;
 }
 
 /* With @repeat, for a state that did not serialize, the record changes
@@ -949,7 +1077,8 @@ static void state_manager_push_do(state_manager_t *state, bool repeat)
       return;
 
 #if STRICT_BUF_SIZE
-   memcpy(state->nextblock, state->debugblock, state->debugsize);
+   if (!repeat)
+      memcpy(state->nextblock, state->debugblock, state->debugsize);
 #endif
 
    if (state->thisblock_valid)
@@ -1091,9 +1220,8 @@ void state_manager_event_init(
       return;
    }
 
-   state_manager_push_where(rewind_st->state, &state);
-
-   if (content_serialize_state_rewind(state, rewind_st->size))
+   if (state_manager_push_where(rewind_st->state, &state)
+         && content_serialize_state_rewind(state, rewind_st->size))
       state_manager_push_do(rewind_st->state, false);
 }
 
@@ -1147,9 +1275,9 @@ void state_manager_event_deinit(
  *
  * Checks if rewind toggle/hold was being pressed and/or held.
  **/
-bool state_manager_push_deferred(
+bool state_manager_push_deferred_lend(
       struct state_manager_rewind_state *rewind_st,
-      void *core, size_t core_size)
+      void *core, size_t core_size, struct state_manager_lease *lease)
 {
    void *state         = NULL;
    const void *block;
@@ -1162,7 +1290,8 @@ bool state_manager_push_deferred(
    if (!rewind_st->state)
       return false;
 
-   state_manager_push_where(rewind_st->state, &state);
+   if (!state_manager_push_where(rewind_st->state, &state))
+      return false;
    if (!content_serialize_state_rewind(state, rewind_st->size))
    {
       if (retroarch_ctl(RARCH_CTL_BSV_MOVIE_IS_INITED, NULL))
@@ -1177,8 +1306,31 @@ bool state_manager_push_deferred(
                &block_size))
          || block_size != core_size)
       return false;
+#if !STRICT_BUF_SIZE
+   if (lease && lease->pool == rewind_st->state->pool)
+   {
+      struct state_manager_pool *pool = lease->pool;
+      unsigned slot = (unsigned)(((uint8_t*)state - pool->blocks) / pool->stride);
+      pool->holds[slot]++;
+      pool->refs++;
+      state_manager_lease_release(lease);
+      lease->pool = pool;
+      lease->slot = slot;
+      lease->data = (void*)block;
+      return true;
+   }
+#else
+   (void)lease;
+#endif
    memcpy(core, block, core_size);
    return true;
+}
+
+bool state_manager_push_deferred(
+      struct state_manager_rewind_state *rewind_st,
+      void *core, size_t core_size)
+{
+   return state_manager_push_deferred_lend(rewind_st, core, core_size, NULL);
 }
 
 int state_manager_rewind_steps(
@@ -1340,9 +1492,8 @@ bool state_manager_check_rewind(
          else
          {
             void *state = NULL;
-            state_manager_push_where(rewind_st->state, &state);
-
-            if (content_serialize_state_rewind(state, rewind_st->size))
+            if (state_manager_push_where(rewind_st->state, &state)
+                  && content_serialize_state_rewind(state, rewind_st->size))
                state_manager_push_do(rewind_st->state, false);
             else if (retroarch_ctl(RARCH_CTL_BSV_MOVIE_IS_INITED, NULL))
                state_manager_push_do(rewind_st->state, true);

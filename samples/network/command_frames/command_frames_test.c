@@ -176,7 +176,14 @@ int main(int argc, char **argv)
       settings->bools.run_ahead_enabled=false;
       settings->bools.preemptive_frames_enable=true;
       preempt_deinit(loop);
+#ifdef HAVE_REWIND
+      settings->bools.rewind_enable=true;
+      CHECK(command_event(CMD_EVENT_REWIND_INIT,NULL));
+#endif
       if (!preempt_init(loop)) return 2;
+#ifdef HAVE_REWIND
+      CHECK(loop->preempt_data->rewind_pool != NULL);
+#endif
       base=*state; before=calls; reply[0]=0;
       if (!command_run_frames(&cmd,"3")) return 2;
       for (i=0;i<3;i++) runloop_iterate();
@@ -203,6 +210,10 @@ int main(int argc, char **argv)
       }
       CHECK(command_release_input(&cmd,""));
       preempt_deinit(loop);
+#ifdef HAVE_REWIND
+      settings->bools.rewind_enable=false;
+      CHECK(command_event(CMD_EVENT_REWIND_DEINIT,NULL));
+#endif
    }
 
    /* STATE answers as STATE, not as the command it runs */

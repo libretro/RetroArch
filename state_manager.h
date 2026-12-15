@@ -46,8 +46,19 @@ enum state_manager_rewind_st_flags
    STATE_MGR_REWIND_ST_FLAG_PUSH_PENDING          = (1 << 6)
 };
 
+struct state_manager_pool;
+
+/* Main-thread lease: the pool owns storage until this is released. */
+struct state_manager_lease
+{
+   struct state_manager_pool *pool;
+   void *data;
+   unsigned slot;
+};
+
 struct state_manager
 {
+   struct state_manager_pool *pool;
    uint8_t *data;
    /* Reading and writing is done here here. */
    uint8_t *head;
@@ -149,6 +160,22 @@ int state_manager_rewind_steps(
 bool state_manager_push_deferred(
       struct state_manager_rewind_state *rewind_st,
       void *core, size_t core_size);
+
+/* Configuration-time reserve; caller releases the returned pool reference.
+ * Its slots replace the caller's history allocation. NULL declines sharing. */
+struct state_manager_pool *state_manager_reserve_leases(
+      struct state_manager_rewind_state *rewind_st,
+      unsigned count, size_t core_size);
+void state_manager_pool_release(struct state_manager_pool *pool);
+void state_manager_lease_release(struct state_manager_lease *lease);
+/* Acquires writable storage without allocating. Release the old lease first. */
+bool state_manager_lease_acquire(struct state_manager_pool *pool,
+      struct state_manager_lease *lease, size_t size);
+/* Replaces a writable lease with the serialized block when its pool matches;
+ * otherwise copies into @core. Failure leaves the writable lease available. */
+bool state_manager_push_deferred_lend(
+      struct state_manager_rewind_state *rewind_st,
+      void *core, size_t core_size, struct state_manager_lease *lease);
 
 RETRO_END_DECLS
 
