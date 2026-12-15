@@ -8450,16 +8450,30 @@ static void config_set_video_screen_inset(config_file_t *conf,
       config_unset(conf, key);
 }
 
-/**
- * config_load:
- * @path                : path to be read from.
- * @set_defaults        : set default values first before
- *                        reading the values from the config file
- *
- * Loads a config file and reads all the values into memory.
- *
- */
-static bool config_load_file(const char *path, settings_t *settings)
+/* The configuration file at @path, or the default one */
+static config_file_t *config_open_file(const char *path)
+{
+   config_file_t *conf = path
+         ? config_file_new_from_path_to_string(path)
+         : open_default_config_file();
+
+#if TARGET_OS_TV
+   if (!conf && path && string_is_equal(path, path_get(RARCH_PATH_CONFIG)))
+   {
+      /* Sometimes the OS decides it needs to reclaim disk space
+       * by emptying the cache, which is the only disk space we
+       * have access to, other than NSUserDefaults. */
+      conf = open_userdefaults_config_file();
+   }
+#endif
+   return conf;
+}
+
+/* Reads @conf, which config_open_file() opened from @path, into
+ * @settings and frees it. @without_overrides leaves the active
+ * overrides out, for a comparison with them. */
+static bool config_load_conf(config_file_t *conf, const char *path,
+      settings_t *settings, bool without_overrides)
 {
    unsigned i;
    char tmp_str[PATH_MAX_LENGTH];
@@ -8472,7 +8486,6 @@ static bool config_load_file(const char *path, settings_t *settings)
    char* libretro_video_filter_directory           = NULL;
    char* libretro_video_shader_directory           = NULL;
    static bool first_load                          = true;
-   bool without_overrides                          = false;
    unsigned msg_color                              = 0;
    char override_username[PATH_MAX_LENGTH];
    bool override_username_set                      = false;
@@ -8491,29 +8504,9 @@ static bool config_load_file(const char *path, settings_t *settings)
    struct config_size_setting *size_settings       = NULL;
    struct config_array_setting *array_settings     = NULL;
    struct config_path_setting *path_settings       = NULL;
-   config_file_t *conf                             = NULL;
    uint32_t rarch_flags                            = retroarch_get_flags();
 
    tmp_str[0]                                      = '\0';
-
-   /* Override config comparison must be compared to config before overrides */
-   if (string_is_equal(path, "without-overrides"))
-   {
-      path              = path_get(RARCH_PATH_CONFIG);
-      without_overrides = true;
-   }
-
-   conf = (path) ? config_file_new_from_path_to_string(path) : open_default_config_file();
-
-#if TARGET_OS_TV
-   if (!conf && path && string_is_equal(path, path_get(RARCH_PATH_CONFIG)))
-   {
-      /* Sometimes the OS decides it needs to reclaim disk space
-       * by emptying the cache, which is the only disk space we
-       * have access to, other than NSUserDefaults. */
-      conf = open_userdefaults_config_file();
-   }
-#endif
 
    if (!conf)
    {
@@ -9363,7 +9356,7 @@ static bool config_load_file(const char *path, settings_t *settings)
 #endif
 #endif
 
-   /* The "without-overrides" load (config_save_overrides) is a
+   /* The @without_overrides load (config_save_overrides) is a
     * comparison-only pass to obtain the pre-override baseline; it must
     * not mutate runtime directory state. Without this guard, saving an
     * override would reset the live save directory to the base config
@@ -9546,6 +9539,18 @@ static bool config_load_file(const char *path, settings_t *settings)
    /* each port's deadzones, from the settings now loaded */
    input_driver_deadzones_refresh();
    return true;
+}
+
+/**
+ * config_load_file:
+ * @path                : path to be read from.
+ *
+ * Loads a config file and reads all the values into memory.
+ *
+ */
+static bool config_load_file(const char *path, settings_t *settings)
+{
+   return config_load_conf(config_open_file(path), path, settings, false);
 }
 
 /* A core's screens file, named as validate_per_core_options names its
@@ -12139,6 +12144,8 @@ int8_t config_save_overrides(enum override_type type,
    input_config_binds_copy_t *input_override_binds = NULL;
    input_plays_as_copy_t *input_override_plays_as  = NULL;
    config_file_t *conf                         = NULL;
+   config_file_t *base_conf                    = NULL;
+   const char *path_config                     = NULL;
    settings_t *settings                        = NULL;
    struct config_bool_setting *bool_settings   = NULL;
    struct config_bool_setting *bool_overrides  = NULL;
@@ -12234,8 +12241,45 @@ int8_t config_save_overrides(enum override_type type,
    input_config_binds_copy_take(input_override_binds);
 
    /* Load the original config file in memory */
-   config_load_file(
-         "without-overrides", settings);
+   path_config = path_get(RARCH_PATH_CONFIG);
+   base_conf   = config_open_file(path_config);
+
+   /* savefile_directory and savestate_directory are backed by a single
+    * global runtime buffer (dir_get_ptr) rather than a per-settings
+    * field, so populate_settings_path() returns the same pointer for
+    * both 'settings' (base) and 'overrides' (live). The generic path
+    * diff below is therefore blind to changes in these two dirs
+    * (issue #18809). Read the pre-override baseline straight from the
+    * on-disk config so the live dirs can be diffed against it explicitly.
+    * "default" is resolved the same way the loader does, so an unchanged
+    * default does not register as a spurious change. The command-line
+    * --save/--savestate overrides mirror the loader's gate: when set,
+    * the dir cannot be applied from an override on load, so leave it to
+    * the (no-op) generic comparison instead. */
+   base_savefile[0]  = '\0';
+   base_savestate[0] = '\0';
+   if (base_conf)
+   {
+      if (config_get_path(base_conf, "savefile_directory",
+               base_savefile, sizeof(base_savefile))
+            && string_is_equal(base_savefile, "default"))
+         strlcpy(base_savefile, g_defaults.dirs[DEFAULT_DIR_SRAM],
+               sizeof(base_savefile));
+      if (config_get_path(base_conf, "savestate_directory",
+               base_savestate, sizeof(base_savestate))
+            && string_is_equal(base_savestate, "default"))
+         strlcpy(base_savestate, g_defaults.dirs[DEFAULT_DIR_SAVESTATE],
+               sizeof(base_savestate));
+   }
+   config_path_strip_trailing_slash(base_savefile);
+   config_path_strip_trailing_slash(base_savestate);
+
+   /* Read before the load merges anything into it, and frees it */
+   config_load_conf(base_conf, path_config, settings, true);
+   savefile_cmdline  = retroarch_override_setting_is_set(
+         RARCH_OVERRIDE_SETTING_SAVE_PATH, NULL);
+   savestate_cmdline = retroarch_override_setting_is_set(
+         RARCH_OVERRIDE_SETTING_STATE_PATH, NULL);
 
    bool_settings       = populate_settings_bool(settings,   &bool_settings_size);
    tmp_i               = SETTINGS_BOOL_COUNT_MAX;
@@ -12264,45 +12308,6 @@ int8_t config_save_overrides(enum override_type type,
    path_settings       = populate_settings_path(settings,   &path_settings_size);
    tmp_i               = SETTINGS_PATH_COUNT_MAX;
    path_overrides      = populate_settings_path(overrides,  &tmp_i);
-
-   /* savefile_directory and savestate_directory are backed by a single
-    * global runtime buffer (dir_get_ptr) rather than a per-settings
-    * field, so populate_settings_path() returns the same pointer for
-    * both 'settings' (base) and 'overrides' (live). The generic path
-    * diff below is therefore blind to changes in these two dirs
-    * (issue #18809). Read the pre-override baseline straight from the
-    * on-disk config so the live dirs can be diffed against it explicitly.
-    * "default" is resolved the same way the loader does, so an unchanged
-    * default does not register as a spurious change. The command-line
-    * --save/--savestate overrides mirror the loader's gate: when set,
-    * the dir cannot be applied from an override on load, so leave it to
-    * the (no-op) generic comparison instead. */
-   base_savefile[0]    = '\0';
-   base_savestate[0]   = '\0';
-   savefile_cmdline    = retroarch_override_setting_is_set(
-         RARCH_OVERRIDE_SETTING_SAVE_PATH, NULL);
-   savestate_cmdline   = retroarch_override_setting_is_set(
-         RARCH_OVERRIDE_SETTING_STATE_PATH, NULL);
-   {
-      config_file_t *base_conf = config_file_new_from_path_to_string(
-            path_get(RARCH_PATH_CONFIG));
-      if (base_conf)
-      {
-         if (config_get_path(base_conf, "savefile_directory",
-                  base_savefile, sizeof(base_savefile))
-               && string_is_equal(base_savefile, "default"))
-            strlcpy(base_savefile, g_defaults.dirs[DEFAULT_DIR_SRAM],
-                  sizeof(base_savefile));
-         if (config_get_path(base_conf, "savestate_directory",
-                  base_savestate, sizeof(base_savestate))
-               && string_is_equal(base_savestate, "default"))
-            strlcpy(base_savestate, g_defaults.dirs[DEFAULT_DIR_SAVESTATE],
-                  sizeof(base_savestate));
-         config_file_free(base_conf);
-      }
-      config_path_strip_trailing_slash(base_savefile);
-      config_path_strip_trailing_slash(base_savestate);
-   }
 
    if (conf->flags & CONF_FILE_FLG_MODIFIED)
       RARCH_LOG("[Override] Looking for changed settings...\n");
