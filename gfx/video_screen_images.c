@@ -91,9 +91,8 @@ static uint32_t *video_screen_images_alloc(unsigned dims)
          * VIDEO_SCALE_H(dims) * sizeof(uint32_t));
 }
 
-/* Whether @data points into a slot of either store; its screen and slot */
-static bool video_screen_images_find(const void *data, unsigned *screen,
-      int *slot)
+/* A core-owned source must not alias a slot of either instance. */
+static bool video_screen_images_contains(const void *data)
 {
    unsigned o, s;
    int i;
@@ -110,11 +109,7 @@ static bool video_screen_images_find(const void *data, unsigned *screen,
                   * VIDEO_SCALE_H(dims) * sizeof(uint32_t);
             if (     store[s].slot[i]
                   && (uintptr_t)data - (uintptr_t)store[s].slot[i] < len)
-            {
-               *screen = s;
-               *slot   = i;
                return true;
-            }
          }
       }
    }
@@ -127,6 +122,16 @@ static void video_screen_images_copy(uint32_t *dst,
 {
    unsigned x, y;
    const uint8_t *src = (const uint8_t*)im->data;
+   if (     im->format == RETRO_PIXEL_FORMAT_XRGB8888
+         && im->pitch == im->width * sizeof(uint32_t))
+   {
+      if (rgba)
+         conv_argb8888_abgr8888(dst, src,
+               (int)(im->width * im->height), 1, 0, 0);
+      else
+         memcpy(dst, src, im->pitch * im->height);
+      return;
+   }
    for (y = 0; y < im->height; y++, src += im->pitch, dst += im->width)
    {
       if (im->format == RETRO_PIXEL_FORMAT_RGB565)
@@ -269,7 +274,6 @@ bool video_screen_images_set(const struct retro_video_views *in,
       const struct retro_video_screen_image *im;
       const video_screen_images_screen_t *scr = &store[s];
       unsigned dims;
-      unsigned found;
       int kept;
       int slot;
       if (!(map->image & (1u << s)))
@@ -289,16 +293,16 @@ bool video_screen_images_set(const struct retro_video_views *in,
          out |= 1u << s;
          continue;
       }
-      if (!video_screen_images_find(im->data, &found, &slot))
+      slot = video_screen_images_with(scr, VIDEO_SCREEN_IMAGES_LENT);
+      if (slot < 0 || im->data != scr->slot[slot])
       {
+         if (video_screen_images_contains(im->data))
+            return false;
          copy |= 1u << s;
          continue;
       }
       /* Only the caller's lend for this screen, as it was lent */
-      if (     found != s
-            || !(scr->slot_flags[slot] & VIDEO_SCREEN_IMAGES_LENT)
-            || im->data   != scr->slot[slot]
-            || dims       != scr->slot_dims[slot]
+      if (     dims       != scr->slot_dims[slot]
             || im->format != RETRO_PIXEL_FORMAT_XRGB8888
             || im->pitch  != im->width * sizeof(uint32_t))
          return false;
