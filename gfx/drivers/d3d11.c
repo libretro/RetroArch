@@ -1017,20 +1017,108 @@ static INLINE d3d11_shader_t *d3d11_sprite_font_shader(d3d11_video_t *d3d11)
 
 
 #ifdef HAVE_DXGI_HDR
-/* The back buffer: the last shader pass's format, which the content
- * composite reads it as; with no preset, the UI layer's 8 bits. Either
+/* The back buffer: the active preset's last-pass format, which the
+ * content composite reads it as; with no active preset, 8 bits for SDR
+ * or R16G16B16A16_FLOAT for HDR10/FP16 sources (keeping 10-bit PQ and
+ * linear values lossless as well as full UI alpha precision). Either
  * way R16G16B16A16_FLOAT once the menu has drawn a texture wider than
- * eight bits (D3D11_ST_FLAG_UI_WIDE): the float holds every value the
- * narrower formats would, so the content composite reads it the same,
- * and the UI's alpha keeps all its steps. */
-static DXGI_FORMAT d3d11_back_buffer_format(d3d11_video_t *d3d11)
+ * eight bits (D3D11_ST_FLAG_UI_WIDE). */
+static DXGI_FORMAT d3d11_back_buffer_format(d3d11_video_t *d3d11,
+      bool shader_active)
 {
    if (d3d11->flags & D3D11_ST_FLAG_UI_WIDE)
       return DXGI_FORMAT_R16G16B16A16_FLOAT;
-   if (d3d11->chain.shader_preset && d3d11->chain.shader_preset->passes)
+   if (     shader_active
+         && d3d11->chain.shader_preset
+         && d3d11->chain.shader_preset->passes)
       return glslang_format_to_dxgi(
             d3d11->chain.pass[d3d11->chain.shader_preset->passes - 1].semantics.format);
+   if (d3d11->flags & (D3D11_ST_FLAG_SOURCE_FP16 | D3D11_ST_FLAG_SOURCE_HDR10))
+      return DXGI_FORMAT_R16G16B16A16_FLOAT;
    return DXGI_FORMAT_R8G8B8A8_UNORM;
+}
+
+static enum glslang_format d3d11_hdr_content_format(
+      const d3d11_video_t *d3d11, bool shader_active, bool *linear_scrgb)
+{
+   const struct video_shader *preset = shader_active
+      ? d3d11->chain.shader_preset : NULL;
+   int shader_hdr_mode               = video_shader_get_hdr_mode(preset);
+   enum glslang_format fmt           = SLANG_FORMAT_UNKNOWN;
+   bool linear                       = false;
+
+   /* Only a format declared by the shader (#pragma format) denotes
+    * shader-owned HDR encoding; preset FBO flags do not. */
+   if (     preset && preset->passes
+         && d3d11->chain.pass[preset->passes - 1].semantics.explicit_format)
+      fmt = d3d11->chain.pass[preset->passes - 1].semantics.format;
+
+   if (fmt == SLANG_FORMAT_UNKNOWN
+#ifdef D3D11_FRAME_IMPORT
+         && !d3d11->movie_texture
+#endif
+      )
+   {
+      if (d3d11->flags & D3D11_ST_FLAG_SOURCE_FP16)
+      {
+         fmt    = SLANG_FORMAT_R16G16B16A16_SFLOAT;
+         linear = true;
+      }
+      else if (d3d11->flags & D3D11_ST_FLAG_SOURCE_HDR10)
+         fmt = SLANG_FORMAT_A2B10G10R10_UNORM_PACK32;
+   }
+
+   fmt = glslang_hdr_output_encoding(preset, fmt);
+   if (shader_hdr_mode == 2)
+      linear = true;
+   else if (shader_hdr_mode >= 0)
+      linear = false;
+
+   if (linear_scrgb)
+      *linear_scrgb = linear;
+   return fmt;
+}
+
+static void d3d11_hdr_content_ubo(const d3d11_video_t *d3d11,
+      bool shader_active, unsigned out_mode,
+      float *inverse_tonemap, float *hdr10, unsigned *hdr_mode)
+{
+   bool linear_scrgb = false;
+   enum glslang_format fmt = d3d11_hdr_content_format(
+         d3d11, shader_active, &linear_scrgb);
+
+   if (out_mode == 2) /* scRGB */
+   {
+      *inverse_tonemap = 0.0f;
+      *hdr10           = 0.0f;
+      if (fmt == SLANG_FORMAT_R16G16B16A16_SFLOAT)
+         *hdr_mode     = 0;
+      else if (fmt == SLANG_FORMAT_A2B10G10R10_UNORM_PACK32)
+         *hdr_mode     = 3;
+      else
+         *hdr_mode     = 2;
+   }
+   else /* HDR10 */
+   {
+      if (fmt == SLANG_FORMAT_A2B10G10R10_UNORM_PACK32)
+      {
+         *inverse_tonemap = 0.0f;
+         *hdr10           = 0.0f;
+         *hdr_mode        = 0;
+      }
+      else if (fmt == SLANG_FORMAT_R16G16B16A16_SFLOAT)
+      {
+         *inverse_tonemap = 0.0f;
+         *hdr10           = 0.0f;
+         *hdr_mode        = linear_scrgb ? 4 : 0;
+      }
+      else
+      {
+         *inverse_tonemap = 1.0f;
+         *hdr10           = 1.0f;
+         *hdr_mode        = 0;
+      }
+   }
 }
 #endif
 
@@ -3759,6 +3847,44 @@ static void d3d11_set_hdr10(d3d11_video_t* d3d11, bool hdr10)
          d3d11->chain.pass[i].hdr10     = hdr10 ? 1.0f : 0.0f;
    }
 }
+
+static void d3d11_hdr_apply_preset(d3d11_video_t *d3d11)
+{
+   settings_t *settings         = config_get_ptr();
+   unsigned menu_hdr_mode       = d3d11->hdr_mode_latched;
+   enum glslang_format last_fmt =
+      (d3d11->chain.shader_preset && d3d11->chain.shader_preset->passes)
+      ? d3d11->chain.pass[d3d11->chain.shader_preset->passes - 1].semantics.format
+      : SLANG_FORMAT_UNKNOWN;
+   float inv, h10;
+   unsigned hm;
+
+   d3d11_hdr_content_ubo(d3d11, true, menu_hdr_mode, &inv, &h10, &hm);
+   d3d11->hdr.ubo_values.hdr_mode = hm;
+   d3d11_set_hdr_inverse_tonemap(d3d11, inv > 0.0f);
+   d3d11_set_hdr10(d3d11, h10 > 0.0f);
+
+   if (menu_hdr_mode == 2) /* scRGB */
+   {
+      if (hm == 2 && last_fmt == SLANG_FORMAT_R8G8B8A8_UNORM)
+      {
+         d3d11_set_hdr_scanlines(d3d11, false);
+         settings->bools.video_hdr_scanlines = false;
+      }
+      d3d11->flags |= D3D11_ST_FLAG_RESIZE_CHAIN;
+   }
+   else /* HDR10 */
+   {
+      if (inv == 0.0f && h10 == 0.0f)
+         d3d11->flags |= D3D11_ST_FLAG_RESIZE_CHAIN;
+      else if (last_fmt == SLANG_FORMAT_R8G8B8A8_UNORM)
+      {
+         d3d11_set_hdr_scanlines(d3d11, false);
+         settings->bools.video_hdr_scanlines = false;
+         d3d11->flags |= D3D11_ST_FLAG_RESIZE_CHAIN;
+      }
+   }
+}
 #endif
 #endif
 
@@ -4510,82 +4636,7 @@ static bool d3d11_shader_load_step(void *data,
 
 #ifdef HAVE_DXGI_HDR
    if (d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE)
-   {
-      settings_t *settings        = config_get_ptr();
-      unsigned menu_hdr_mode      = d3d11->hdr_mode_latched;
-      enum glslang_format last_fmt =
-         (d3d11->chain.shader_preset && d3d11->chain.shader_preset->passes)
-         ? d3d11->chain.pass[d3d11->chain.shader_preset->passes - 1].semantics.format
-         : SLANG_FORMAT_UNKNOWN;
-
-      /* Only a format the shader declared itself (#pragma format)
-       * means the shader performed its own HDR encode.  A format
-       * derived from preset FBO flags (float_framebuffer /
-       * rgb10_framebuffer) carries no such intent and must not put
-       * the driver into passthrough. */
-      enum glslang_format last_hdr_fmt =
-         (     d3d11->chain.shader_preset && d3d11->chain.shader_preset->passes
-            && d3d11->chain.pass[d3d11->chain.shader_preset->passes - 1].semantics.explicit_format)
-         ? last_fmt : SLANG_FORMAT_UNKNOWN;
-
-      if ((d3d11->flags & D3D11_ST_FLAG_SOURCE_FP16)
-            && last_hdr_fmt == SLANG_FORMAT_UNKNOWN)
-         last_hdr_fmt = SLANG_FORMAT_R16G16B16A16_SFLOAT;
-
-      /* A core supplying PQ has the same effect as a final shader pass
-       * that emits PQ: the samples must not be encoded again. */
-      if (     (d3d11->flags & D3D11_ST_FLAG_SOURCE_HDR10)
-            && last_hdr_fmt == SLANG_FORMAT_UNKNOWN)
-         last_hdr_fmt = SLANG_FORMAT_A2B10G10R10_UNORM_PACK32;
-
-      last_hdr_fmt = glslang_hdr_output_encoding(
-            d3d11->chain.shader_preset, last_hdr_fmt);
-
-      if (menu_hdr_mode == 2)
-      {
-         d3d11_set_hdr_inverse_tonemap(d3d11, false);
-         d3d11_set_hdr10(d3d11, false);
-
-         if (last_hdr_fmt == SLANG_FORMAT_R16G16B16A16_SFLOAT)
-            d3d11->hdr.ubo_values.hdr_mode = 0;
-         else if (last_hdr_fmt == SLANG_FORMAT_A2B10G10R10_UNORM_PACK32)
-            d3d11->hdr.ubo_values.hdr_mode = 3;
-         else
-         {
-            d3d11->hdr.ubo_values.hdr_mode = 2;
-            if (last_fmt == SLANG_FORMAT_R8G8B8A8_UNORM)
-            {
-               d3d11_set_hdr_scanlines(d3d11, false);
-               settings->bools.video_hdr_scanlines = false;
-            }
-         }
-         d3d11->flags |= D3D11_ST_FLAG_RESIZE_CHAIN;
-      }
-      else
-      {
-         if (last_hdr_fmt == SLANG_FORMAT_A2B10G10R10_UNORM_PACK32
-               || last_hdr_fmt == SLANG_FORMAT_R16G16B16A16_SFLOAT)
-         {
-            d3d11_set_hdr_inverse_tonemap(d3d11, false);
-            d3d11_set_hdr10(d3d11, false);
-            d3d11->flags |= D3D11_ST_FLAG_RESIZE_CHAIN;
-         }
-         else if (last_fmt == SLANG_FORMAT_R8G8B8A8_UNORM)
-         {
-            d3d11_set_hdr_inverse_tonemap(d3d11, true);
-            d3d11_set_hdr10(d3d11, true);
-            d3d11_set_hdr_scanlines(d3d11, false);
-            settings->bools.video_hdr_scanlines = false;
-            d3d11->flags |= D3D11_ST_FLAG_RESIZE_CHAIN;
-         }
-         else
-         {
-            d3d11_set_hdr_inverse_tonemap(d3d11, true);
-            d3d11_set_hdr10(d3d11, true);
-         }
-         d3d11->hdr.ubo_values.hdr_mode = 0;
-      }
-   }
+      d3d11_hdr_apply_preset(d3d11);
 #endif
 
    d3d11->flags |= D3D11_ST_FLAG_INIT_HISTORY | D3D11_ST_FLAG_RESIZE_RTS;
@@ -4889,18 +4940,14 @@ static bool d3d11_gfx_set_shader(void* data, enum rarch_shader_type type, const 
 #ifdef HAVE_DXGI_HDR
       if (d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE)
       {
-         if (d3d11->hdr_mode_latched == 2) /* scRGB */
-         {
-            d3d11_set_hdr_inverse_tonemap(d3d11, false);
-            d3d11_set_hdr10(d3d11, false);
-            d3d11->hdr.ubo_values.hdr_mode = 2;
-         }
-         else /* HDR10 */
-         {
-            d3d11_set_hdr_inverse_tonemap(d3d11, true);
-            d3d11_set_hdr10(d3d11, true);
-            d3d11->hdr.ubo_values.hdr_mode = 0;
-         }
+         float inv, h10;
+         unsigned hm;
+
+         d3d11_hdr_content_ubo(d3d11, false, d3d11->hdr_mode_latched,
+               &inv, &h10, &hm);
+         d3d11->hdr.ubo_values.hdr_mode = hm;
+         d3d11_set_hdr_inverse_tonemap(d3d11, inv > 0.0f);
+         d3d11_set_hdr10(d3d11, h10 > 0.0f);
       }
 #endif /* HAVE_DXGI_HDR */
 
@@ -4926,83 +4973,7 @@ static bool d3d11_gfx_set_shader(void* data, enum rarch_shader_type type, const 
 
 #ifdef HAVE_DXGI_HDR
    if (d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE)
-   {
-      settings_t *settings        = config_get_ptr();
-      unsigned menu_hdr_mode      = d3d11->hdr_mode_latched;
-      enum glslang_format last_fmt = (d3d11->chain.shader_preset && d3d11->chain.shader_preset->passes)
-         ? d3d11->chain.pass[d3d11->chain.shader_preset->passes - 1].semantics.format
-         : SLANG_FORMAT_UNKNOWN;
-
-      /* Only a format the shader declared itself (#pragma format)
-       * means the shader performed its own HDR encode.  A format
-       * derived from preset FBO flags (float_framebuffer /
-       * rgb10_framebuffer) carries no such intent and must not put
-       * the driver into passthrough. */
-      enum glslang_format last_hdr_fmt =
-         (     d3d11->chain.shader_preset && d3d11->chain.shader_preset->passes
-            && d3d11->chain.pass[d3d11->chain.shader_preset->passes - 1].semantics.explicit_format)
-         ? last_fmt : SLANG_FORMAT_UNKNOWN;
-
-      if ((d3d11->flags & D3D11_ST_FLAG_SOURCE_FP16)
-            && last_hdr_fmt == SLANG_FORMAT_UNKNOWN)
-         last_hdr_fmt = SLANG_FORMAT_R16G16B16A16_SFLOAT;
-
-      last_hdr_fmt = glslang_hdr_output_encoding(
-            d3d11->chain.shader_preset, last_hdr_fmt);
-
-      if (menu_hdr_mode == 2) /* scRGB */
-      {
-         /* scRGB: legacy inverse tonemap / PQ encoding never used */
-         d3d11_set_hdr_inverse_tonemap(d3d11, false);
-         d3d11_set_hdr10(d3d11, false);
-
-         if (last_hdr_fmt == SLANG_FORMAT_R16G16B16A16_SFLOAT)
-            d3d11->hdr.ubo_values.hdr_mode = 0; /* passthrough: already scRGB */
-         else if (last_hdr_fmt == SLANG_FORMAT_A2B10G10R10_UNORM_PACK32)
-            d3d11->hdr.ubo_values.hdr_mode = 3; /* PQ->scRGB at Point 2 */
-         else
-         {
-            d3d11->hdr.ubo_values.hdr_mode = 2; /* sRGB->scRGB */
-            if (last_fmt == SLANG_FORMAT_R8G8B8A8_UNORM)
-            {
-               d3d11_set_hdr_scanlines(d3d11, false);
-               settings->bools.video_hdr_scanlines = false;
-            }
-         }
-         d3d11->flags |= D3D11_ST_FLAG_RESIZE_CHAIN;
-      }
-      else /* HDR10 */
-      {
-         if (last_hdr_fmt == SLANG_FORMAT_A2B10G10R10_UNORM_PACK32)
-         {
-            /* Shader emits HDR10 PQ: passthrough */
-            d3d11_set_hdr_inverse_tonemap(d3d11, false);
-            d3d11_set_hdr10(d3d11, false);
-            d3d11->flags |= D3D11_ST_FLAG_RESIZE_CHAIN;
-         }
-         else if (last_hdr_fmt == SLANG_FORMAT_R16G16B16A16_SFLOAT)
-         {
-            /* Shader emits RGBA16F: passthrough, HW quantises */
-            d3d11_set_hdr_inverse_tonemap(d3d11, false);
-            d3d11_set_hdr10(d3d11, false);
-            d3d11->flags |= D3D11_ST_FLAG_RESIZE_CHAIN;
-         }
-         else if (last_fmt == SLANG_FORMAT_R8G8B8A8_UNORM)
-         {
-            d3d11_set_hdr_inverse_tonemap(d3d11, true);
-            d3d11_set_hdr10(d3d11, true);
-            d3d11_set_hdr_scanlines(d3d11, false);
-            settings->bools.video_hdr_scanlines = false;
-            d3d11->flags |= D3D11_ST_FLAG_RESIZE_CHAIN;
-         }
-         else
-         {
-            d3d11_set_hdr_inverse_tonemap(d3d11, true);
-            d3d11_set_hdr10(d3d11, true);
-         }
-         d3d11->hdr.ubo_values.hdr_mode = 0;
-      }
-   }
+      d3d11_hdr_apply_preset(d3d11);
 #endif /* HAVE_DXGI_HDR */
 
    if (!d3d11_load_luts(d3d11))
@@ -5543,7 +5514,7 @@ static bool d3d11_init_swapchain(d3d11_video_t* d3d11,
    memset(&d3d11->back_buffer, 0, sizeof(d3d11->back_buffer));
    d3d11->back_buffer.desc.Width              = width;
    d3d11->back_buffer.desc.Height             = height;
-   d3d11->back_buffer.desc.Format             = d3d11_back_buffer_format(d3d11);
+   d3d11->back_buffer.desc.Format             = d3d11_back_buffer_format(d3d11, false);
    d3d11->back_buffer_req                     = d3d11->back_buffer.desc.Format;
    d3d11->back_buffer.desc.BindFlags          = D3D11_BIND_RENDER_TARGET;
    d3d11_release_texture(&d3d11->back_buffer);
@@ -5670,6 +5641,15 @@ static void *d3d11_gfx_init(const video_info_t* video)
    else
       d3d11->flags &= ~D3D11_ST_FLAG_VSYNC;
 
+   if (video->source_hdr10)
+      d3d11->flags |=  D3D11_ST_FLAG_SOURCE_HDR10;
+   else
+      d3d11->flags &= ~D3D11_ST_FLAG_SOURCE_HDR10;
+   if (video->source_fp16)
+      d3d11->flags |=  D3D11_ST_FLAG_SOURCE_FP16;
+   else
+      d3d11->flags &= ~D3D11_ST_FLAG_SOURCE_FP16;
+
 #ifdef __WINRT__
    if (!d3d11_init_swapchain(d3d11,
             VIDEO_SCALE_W(d3d11->vp.full_dims),
@@ -5727,20 +5707,6 @@ static void *d3d11_gfx_init(const video_info_t* video)
       d3d11->flags       |=  D3D11_ST_FLAG_KEEP_ASPECT;
    else
       d3d11->flags       &= ~D3D11_ST_FLAG_KEEP_ASPECT;
-
-   /* Both 10-bit formats upload through the same packed 2-10-10-10
-    * texture; they differ only in how the samples are interpreted
-    * downstream.  A PQ frame is already in the swapchain's encoding --
-    * the same state a shader preset emitting HDR10 leaves us in -- so it
-    * takes that existing passthrough path rather than a new one. */
-   if (video->source_hdr10)
-      d3d11->flags       |=  D3D11_ST_FLAG_SOURCE_HDR10;
-   else
-      d3d11->flags       &= ~D3D11_ST_FLAG_SOURCE_HDR10;
-   if (video->source_fp16)
-      d3d11->flags |= D3D11_ST_FLAG_SOURCE_FP16;
-   else
-      d3d11->flags &= ~D3D11_ST_FLAG_SOURCE_FP16;
 
    if (video->source_fp16
          && (!(d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE)
@@ -5813,18 +5779,10 @@ static void *d3d11_gfx_init(const video_info_t* video)
          settings->uints.video_hdr_subpixel_layout;
       d3d11->hdr.ubo_values.expand_gamut    =
          settings->uints.video_hdr_expand_gamut;
-      if (d3d11->hdr_mode_latched == 2) /* scRGB */
-      {
-         d3d11->hdr.ubo_values.inverse_tonemap = 0.0f;
-         d3d11->hdr.ubo_values.hdr10           = 0.0f;
-         d3d11->hdr.ubo_values.hdr_mode        = 2;
-      }
-      else /* HDR10 */
-      {
-         d3d11->hdr.ubo_values.inverse_tonemap = 1.0f;
-         d3d11->hdr.ubo_values.hdr10           = 1.0f;
-         d3d11->hdr.ubo_values.hdr_mode        = 0;
-      }
+      d3d11_hdr_content_ubo(d3d11, false, d3d11->hdr_mode_latched,
+            &d3d11->hdr.ubo_values.inverse_tonemap,
+            &d3d11->hdr.ubo_values.hdr10,
+            &d3d11->hdr.ubo_values.hdr_mode);
 
       desc.ByteWidth                       = sizeof(dxgi_hdr_uniform_t);
       desc.Usage                           = D3D11_USAGE_DYNAMIC;
@@ -8746,8 +8704,8 @@ static DXGI_FORMAT d3d11_window_format(const struct d3d11_window *win)
 
 #ifdef HAVE_DXGI_HDR
 /* What the views draw this frame, by the main window's HDR pass: SDR,
- * PQ-encoded HDR10 or linear scRGB, the same reading that pass makes of
- * the back buffer, @bb_format */
+ * PQ-encoded HDR10 or linear scRGB, matching the content encoding
+ * resolved for the back buffer. */
 enum d3d11_views_content
 {
    D3D11_VIEWS_CONTENT_SDR = 0,
@@ -8756,21 +8714,20 @@ enum d3d11_views_content
 };
 
 static unsigned d3d11_views_content(const d3d11_video_t *d3d11,
-      int shader_hdr_mode, DXGI_FORMAT bb_format)
+      bool shader_active)
 {
+   enum glslang_format fmt;
+   bool linear_scrgb = false;
    if (!(d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE))
       return D3D11_VIEWS_CONTENT_SDR;
-   if (d3d11->chain_bit_depth == DXGI_SWAPCHAIN_BIT_DEPTH_16) /* scRGB */
-   {
-      if (shader_hdr_mode == 2)
-         return D3D11_VIEWS_CONTENT_LINEAR;
-      if (shader_hdr_mode == 0)
-         return D3D11_VIEWS_CONTENT_SDR;
-      return (bb_format == DXGI_FORMAT_R10G10B10A2_UNORM)
-         ? D3D11_VIEWS_CONTENT_PQ : D3D11_VIEWS_CONTENT_SDR;
-   }
-   return shader_hdr_mode <= 0
-      ? D3D11_VIEWS_CONTENT_SDR : D3D11_VIEWS_CONTENT_PQ;
+   fmt = d3d11_hdr_content_format(d3d11, shader_active, &linear_scrgb);
+   if (fmt == SLANG_FORMAT_A2B10G10R10_UNORM_PACK32)
+      return D3D11_VIEWS_CONTENT_PQ;
+   if (fmt == SLANG_FORMAT_R16G16B16A16_SFLOAT)
+      return (linear_scrgb
+            || d3d11->chain_bit_depth == DXGI_SWAPCHAIN_BIT_DEPTH_16)
+         ? D3D11_VIEWS_CONTENT_LINEAR : D3D11_VIEWS_CONTENT_PQ;
+   return D3D11_VIEWS_CONTENT_SDR;
 }
 
 /* Window @w's HDR mode for this frame, by its display's setting and
@@ -9634,7 +9591,10 @@ static bool d3d11_gfx_frame_body(
    int shader_hdr_mode = video_info->shader_active
       ? video_shader_get_hdr_mode(d3d11->chain.shader_preset) : -1;
    bool video_hdr_enable          = video_info->hdr_mode > 0;
-   DXGI_FORMAT back_buffer_format = d3d11->chain.shader_preset && d3d11->chain.shader_preset->passes ? glslang_format_to_dxgi(d3d11->chain.pass[d3d11->chain.shader_preset->passes - 1].semantics.format) : d3d11->chain_formats[d3d11->chain_bit_depth];
+   DXGI_FORMAT back_buffer_format = (video_info->shader_active
+         && d3d11->chain.shader_preset && d3d11->chain.shader_preset->passes)
+      ? glslang_format_to_dxgi(d3d11->chain.pass[d3d11->chain.shader_preset->passes - 1].semantics.format)
+      : d3d11->chain_formats[d3d11->chain_bit_depth];
    /* Only use a back buffer when the shader's final pass format has LOWER
     * precision than the swapchain. Higher precision (e.g. RGBA16F shader
     * writing to a 10-bit HDR10 swapchain) is just a precision downsize
@@ -9806,13 +9766,15 @@ static bool d3d11_gfx_frame_body(
          if (     !d3d11->back_buffer.handle
                || d3d11->back_buffer.desc.Width  != video_width
                || d3d11->back_buffer.desc.Height != video_height
-               || d3d11->back_buffer_req != d3d11_back_buffer_format(d3d11))
+               || d3d11->back_buffer_req != d3d11_back_buffer_format(
+                     d3d11, video_info->shader_active))
          {
             d3d11_release_texture(&d3d11->back_buffer);
             memset(&d3d11->back_buffer, 0, sizeof(d3d11->back_buffer));
             d3d11->back_buffer.desc.Width     = video_width;
             d3d11->back_buffer.desc.Height    = video_height;
-            d3d11->back_buffer.desc.Format    = d3d11_back_buffer_format(d3d11);
+            d3d11->back_buffer.desc.Format    = d3d11_back_buffer_format(
+                  d3d11, video_info->shader_active);
             d3d11->back_buffer_req            = d3d11->back_buffer.desc.Format;
             d3d11->back_buffer.desc.BindFlags = D3D11_BIND_RENDER_TARGET;
             d3d11_init_texture(d3d11->device, &d3d11->back_buffer);
@@ -10222,6 +10184,22 @@ static bool d3d11_gfx_frame_body(
    if ((d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE)
          && use_back_buffer)
    {
+      DXGI_FORMAT want_fmt = d3d11_back_buffer_format(
+            d3d11, video_info->shader_active);
+      if (     !d3d11->back_buffer.handle
+            || d3d11->back_buffer.desc.Width  != video_width
+            || d3d11->back_buffer.desc.Height != video_height
+            || d3d11->back_buffer_req         != want_fmt)
+      {
+         d3d11_release_texture(&d3d11->back_buffer);
+         memset(&d3d11->back_buffer, 0, sizeof(d3d11->back_buffer));
+         d3d11->back_buffer.desc.Width     = video_width;
+         d3d11->back_buffer.desc.Height    = video_height;
+         d3d11->back_buffer.desc.Format    = want_fmt;
+         d3d11->back_buffer_req            = want_fmt;
+         d3d11->back_buffer.desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+         d3d11_init_texture(d3d11->device, &d3d11->back_buffer);
+      }
       context->lpVtbl->OMSetRenderTargets(context, 1,
             &d3d11->back_buffer.rt_view, NULL);
       context->lpVtbl->ClearRenderTargetView(context,
@@ -10260,19 +10238,11 @@ static bool d3d11_gfx_frame_body(
              * frame did; re-reading settings here was redundant and
              * a live read from the video thread. */
 
-            if (video_info->hdr_mode == 2) /* scRGB */
-            {
-               bool emits_hdr16 = shader_hdr_mode == 2
-                  || (shader_hdr_mode < 0
-                  && (d3d11->flags & D3D11_ST_FLAG_SOURCE_FP16))
-                  || (d3d11->chain.shader_preset
-                  && d3d11->chain.shader_preset->passes
-                  && (back_buffer_format == DXGI_FORMAT_R16G16B16A16_FLOAT));
-               d3d11->hdr.ubo_values.inverse_tonemap  = 0.0f;
-               d3d11->hdr.ubo_values.hdr10            = 0.0f;
-               /* Shader already outputs scRGB: passthrough; SDR: convert */
-               d3d11->hdr.ubo_values.hdr_mode         = emits_hdr16 ? 0 : 2;
-            }
+            d3d11_hdr_content_ubo(d3d11, video_info->shader_active,
+                  d3d11_hdr_output_mode(d3d11),
+                  &d3d11->hdr.ubo_values.inverse_tonemap,
+                  &d3d11->hdr.ubo_values.hdr10,
+                  &d3d11->hdr.ubo_values.hdr_mode);
 
             {
                D3D11_MAPPED_SUBRESOURCE mapped_ubo;
@@ -10401,26 +10371,11 @@ static bool d3d11_gfx_frame_body(
 
          d3d11->hdr.ubo_values.scanlines           = 0.0f;
 
-         if (video_info->hdr_mode == 2) /* scRGB */
-         {
-            d3d11->hdr.ubo_values.inverse_tonemap  = 0.0f;
-            d3d11->hdr.ubo_values.hdr10            = 0.0f;
-            /* Back buffer contains shader output:
-             * A2B10G10R10 (PQ) -> hdr_mode 3 (PQ->scRGB)
-             * R8G8B8A8 (SDR)   -> hdr_mode 2 (sRGB->scRGB) */
-            d3d11->hdr.ubo_values.hdr_mode         =
-               shader_hdr_mode == 2 ? 0 :
-               (shader_hdr_mode == 0 ? 2 :
-               ((back_buffer_format == DXGI_FORMAT_R10G10B10A2_UNORM) ? 3 : 2));
-         }
-         else /* HDR10 */
-         {
-            /* SDR is encoded; a preset that emits HDR10, which views
-             * now bring through here, goes through as it is */
-            d3d11->hdr.ubo_values.inverse_tonemap  = shader_hdr_mode <= 0 ? 1.0f : 0.0f;
-            d3d11->hdr.ubo_values.hdr10            = shader_hdr_mode <= 0 ? 1.0f : 0.0f;
-            d3d11->hdr.ubo_values.hdr_mode         = 0;
-         }
+         d3d11_hdr_content_ubo(d3d11, video_info->shader_active,
+               d3d11_hdr_output_mode(d3d11),
+               &d3d11->hdr.ubo_values.inverse_tonemap,
+               &d3d11->hdr.ubo_values.hdr10,
+               &d3d11->hdr.ubo_values.hdr_mode);
 
          {
             D3D11_MAPPED_SUBRESOURCE mapped_ubo;
@@ -10493,9 +10448,11 @@ static bool d3d11_gfx_frame_body(
       /* The UI layer takes the format the menu has asked for, before
        * it is drawn into: the content composite is done with it. */
       if (     d3d11->back_buffer.handle
-            && d3d11->back_buffer_req != d3d11_back_buffer_format(d3d11))
+            && d3d11->back_buffer_req != d3d11_back_buffer_format(
+                  d3d11, video_info->shader_active))
       {
-         d3d11->back_buffer_req         = d3d11_back_buffer_format(d3d11);
+         d3d11->back_buffer_req         = d3d11_back_buffer_format(
+               d3d11, video_info->shader_active);
          d3d11->back_buffer.desc.Format = d3d11->back_buffer_req;
          d3d11_release_texture(&d3d11->back_buffer);
          d3d11_init_texture(d3d11->device, &d3d11->back_buffer);
@@ -10672,7 +10629,7 @@ static bool d3d11_gfx_frame_body(
          /* Menu/overlay composite: use menu_nits for SDR menu brightness */
          d3d11->hdr.ubo_values.paper_white_nits    = d3d11->hdr.menu_nits;
 
-         if (video_info->hdr_mode == 2) /* scRGB: menu source is SDR */
+         if (d3d11_hdr_output_mode(d3d11) == 2) /* scRGB: menu source is SDR */
          {
             d3d11->hdr.ubo_values.inverse_tonemap  = 0.0f;
             d3d11->hdr.ubo_values.hdr10            = 0.0f;
@@ -10752,7 +10709,7 @@ static bool d3d11_gfx_frame_body(
          && !(d3d11->flags & D3D11_ST_FLAG_FRAME_DUPE_LOCK))
       d3d11_windows_draw(d3d11, video_info, views, view_chains, &views_src,
 #ifdef HAVE_DXGI_HDR
-            d3d11_views_content(d3d11, shader_hdr_mode, back_buffer_format)
+            d3d11_views_content(d3d11, video_info->shader_active)
 #else
             0
 #endif
