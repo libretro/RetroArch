@@ -311,6 +311,69 @@ static unsigned check_back_keeps_row(const char *what, size_t at)
    return kept ? 0 : 1;
 }
 
+static void check_open_database(const char *rdb_name)
+{
+   menu_dbinfo_cache_free();
+   menu_entries_append(selection_buf(), rdb_name,
+         MENU_ENUM_LABEL_DATABASE_MANAGER_LIST_STR,
+         MENU_ENUM_LABEL_DATABASE_MANAGER_LIST, FILE_TYPE_RDB, 0, 0, NULL);
+   generic_action_ok_displaylist_push(rdb_name, NULL,
+         MENU_ENUM_LABEL_DATABASE_MANAGER_LIST_STR, 0, 0, 0,
+         ACTION_OK_DL_DATABASE_MANAGER_LIST);
+   menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+}
+
+/* A frame as the menu runs one: the work, then the rest of 1/60 s, so
+ * the per-frame window opens again as it does at 60 Hz */
+static void check_paced_frame(void)
+{
+   retro_time_t t = cpu_features_get_time_usec(), d;
+   check_frame(MENU_ACTION_NOOP);
+   if ((d = cpu_features_get_time_usec() - t) < 16667)
+      usleep((useconds_t)(16667 - d));
+}
+
+/* The database view's load abandoned after each number of frames it
+ * takes: in the read, the sort and the moves into order alike. Every
+ * stop must leave each record freed once (run under valgrind or ASan
+ * to see it), and the view must load whole after. */
+static unsigned check_database_cancel(const char *rdb_name)
+{
+   unsigned frames = 0, k, i;
+   size_t rows;
+   /* The steps under the frame budget are the main thread's */
+   bool threaded = task_queue_is_threaded();
+   if (threaded)
+      task_queue_unset_threaded();
+   check_open_database(rdb_name);
+   check_paced_frame();
+   while (list_loading() && frames < 400)
+   {
+      check_paced_frame();
+      frames++;
+   }
+   back_to_main();
+   for (k = 0; k <= frames; k++)
+   {
+      check_open_database(rdb_name);
+      for (i = 0; i <= k; i++)
+         check_paced_frame();
+      menu_dbinfo_cancel_task();
+      back_to_main();
+      for (i = 0; i < 4; i++)
+         task_queue_check();
+   }
+   check_open_database(rdb_name);
+   check_settle();
+   rows = selection_buf() ? selection_buf()->size : 0;
+   printf("%s database cancel: stopped after 0 to %u frames, then %u rows\n",
+         rows == BENCH_ENTRIES ? "pass" : "FAIL", frames, (unsigned)rows);
+   back_to_main();
+   if (threaded)
+      task_queue_set_threaded();
+   return rows == BENCH_ENTRIES ? 0 : 1;
+}
+
 static unsigned check_lists(const char *folder, const char *lpl,
       const char *rdb_name, const char *archive)
 {
@@ -334,6 +397,7 @@ static unsigned check_lists(const char *folder, const char *lpl,
          ACTION_OK_DL_DATABASE_MANAGER_LIST);
    menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
    failures += check_back_keeps_row("database", 15000);
+   failures += check_database_cancel(rdb_name);
    if (archive)
    {
       generic_action_ok_displaylist_push(NULL, archive,

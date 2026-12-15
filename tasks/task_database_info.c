@@ -48,7 +48,11 @@ typedef struct db_info_handle
    /* Then the sort by name, a share of the window a step */
    struct db_info_sort_key *db_keys;
    retro_msort_t *db_sort;
+   /* Then the records moved into the sorted order, a share of the
+    * window a step */
+   database_info_reorder_t db_reorder;
    bool db_read_done;
+   bool db_sort_begun;
    char *path;
    char *query;   /* NULL = unfiltered */
    unsigned generation;   /* stale-completion guard */
@@ -144,6 +148,8 @@ static void free_db_info_handle(db_info_handle_t *db)
       free(db->query);
       db->query = NULL;
    }
+   /* Moves stopped part way: each record back in the list once */
+   database_info_list_reorder_abort(db->db_list, &db->db_reorder);
    if (db->db_list)
    {
       database_info_list_free(db->db_list);
@@ -206,48 +212,98 @@ static db_info_sort_key_t *db_info_sort_keys(database_info_list_t *db_list)
    return NULL;
 }
 
-/* Puts the records in the order of the sorted @keys and frees them.
- * Only the keys were sorted; the records move once each, in place,
- * cycle by cycle. */
-static void db_info_sort_apply(database_info_list_t *db_list,
-      db_info_sort_key_t *keys)
+/* Puts the records in the order of the sorted keys and frees them,
+ * @budget_cb (NULL: no budget) asked between batches of moves: true
+ * once done. */
+static bool db_info_sort_apply_step(db_info_handle_t *db,
+      bool (*budget_cb)(void *ud), void *ud)
 {
-   size_t i, n = db_list->count;
-   /* keys[j].index is the record that belongs at j; (size_t)-1 once
-    * j holds it. */
-   for (i = 0; i < n; i++)
-   {
-      size_t j = i, k;
-      database_info_t held;
-      if (keys[i].index == (size_t)-1)
-         continue;
-      held = db_list->list[i];
-      while ((k = keys[j].index) != i)
-      {
-         db_list->list[j] = db_list->list[k];
-         keys[j].index    = (size_t)-1;
-         j                = k;
-      }
-      db_list->list[j] = held;
-      keys[j].index    = (size_t)-1;
-   }
-   free(keys);
+   if (!database_info_list_reorder_step(db->db_list, &db->db_reorder,
+            &db->db_keys[0].index, sizeof(*db->db_keys), budget_cb, ud))
+      return false;
+   free(db->db_keys);
+   db->db_keys = NULL;
+   return true;
 }
 
 /* Sorts the records by name here, on the task thread, so the menu
  * appends rows in order rather than sorting them on the main thread. */
-static void db_info_sort_by_name(database_info_list_t *db_list)
+static void db_info_sort_by_name(db_info_handle_t *db)
 {
-   db_info_sort_key_t *keys = db_info_sort_keys(db_list);
-   if (!keys)
+   if (!(db->db_keys = db_info_sort_keys(db->db_list)))
       return;
-   qsort(keys, db_list->count, sizeof(*keys), db_info_sort_cmp);
-   db_info_sort_apply(db_list, keys);
+   qsort(db->db_keys, db->db_list->count, sizeof(*db->db_keys),
+         db_info_sort_cmp);
+   db_info_sort_apply_step(db, NULL, NULL);
 }
 
 static bool db_info_within_budget(void *ud)
 {
    return task_nbio_slice_within_budget(ud, 0, 0);
+}
+
+/* The read, the sort and the moves into order on the main thread,
+ * in one share of the frame's window for whatever phases this frame
+ * reaches: a phase that ends with the window spent leaves the next to
+ * the next frame. 0 to come back, 1 when done, -1 when the read could
+ * not begin. */
+static int db_info_step_main(db_info_handle_t *db, const char *query)
+{
+   nbio_budget_t b;
+   int r = 0;
+   task_nbio_slice_open(&b);
+   if (!db->db_read_done)
+   {
+      if (     !db->db_read
+            && !(db->db_read = database_info_list_read_begin(
+                  db->path, query, 0)))
+      {
+         r = -1;
+         goto end;
+      }
+      if (!(r = database_info_list_read_step(db->db_read,
+               db_info_within_budget, &b)))
+         goto end;
+      if (r < 0)
+         database_info_list_read_abort(db->db_read);
+      else
+         db->db_list = database_info_list_read_end(db->db_read);
+      db->db_read      = NULL;
+      db->db_read_done = true;
+      r                = 0;
+      if (!db_info_within_budget(&b))
+         goto end;
+   }
+   if (!db->db_sort_begun)
+   {
+      /* The sort too goes a share of the window at a time; without
+       * memory for it, qsort() in one go */
+      db->db_sort_begun = true;
+      if (     (db->db_keys = db_info_sort_keys(db->db_list))
+            && !(db->db_sort = retro_msort_new(db->db_keys,
+                  db->db_list->count, sizeof(*db->db_keys),
+                  db_info_sort_cmp, 0, 0)))
+         qsort(db->db_keys, db->db_list->count,
+               sizeof(*db->db_keys), db_info_sort_cmp);
+      if (!db_info_within_budget(&b))
+         goto end;
+   }
+   if (db->db_sort)
+   {
+      if (!retro_msort_step(db->db_sort, db_info_within_budget, &b))
+         goto end;
+      retro_msort_free(db->db_sort);
+      db->db_sort = NULL;
+      if (!db_info_within_budget(&b))
+         goto end;
+   }
+   if (     db->db_keys
+         && !db_info_sort_apply_step(db, db_info_within_budget, &b))
+      goto end;
+   r = 1;
+end:
+   task_nbio_slice_close(&b);
+   return r;
 }
 
 static void task_database_info_handler(retro_task_t *task)
@@ -270,55 +326,15 @@ static void task_database_info_handler(retro_task_t *task)
             if (task_queue_is_threaded())
             {
                db->db_list = database_info_list_new(db->path, query);
-               db_info_sort_by_name(db->db_list);
+               db_info_sort_by_name(db);
             }
             else
             {
-               int r;
-               nbio_budget_t b;
-               if (!db->db_read_done)
-               {
-                  if (     !db->db_read
-                        && !(db->db_read = database_info_list_read_begin(
-                              db->path, query, 0)))
-                     goto finished;
-                  task_nbio_slice_open(&b);
-                  r = database_info_list_read_step(db->db_read,
-                        db_info_within_budget, &b);
-                  task_nbio_slice_close(&b);
-                  if (!r)
-                     return;
-                  if (r < 0)
-                     database_info_list_read_abort(db->db_read);
-                  else
-                     db->db_list = database_info_list_read_end(db->db_read);
-                  db->db_read      = NULL;
-                  db->db_read_done = true;
-                  /* The sort too goes a share of the window at a time;
-                   * without memory for it, qsort() in one go */
-                  if (     (db->db_keys = db_info_sort_keys(db->db_list))
-                        && !(db->db_sort = retro_msort_new(db->db_keys,
-                              db->db_list->count, sizeof(*db->db_keys),
-                              db_info_sort_cmp, 0, 0)))
-                     qsort(db->db_keys, db->db_list->count,
-                           sizeof(*db->db_keys), db_info_sort_cmp);
-               }
-               if (db->db_sort)
-               {
-                  task_nbio_slice_open(&b);
-                  r = retro_msort_step(db->db_sort, db_info_within_budget,
-                        &b);
-                  task_nbio_slice_close(&b);
-                  if (!r)
-                     return;
-                  retro_msort_free(db->db_sort);
-                  db->db_sort = NULL;
-               }
-               if (db->db_keys)
-               {
-                  db_info_sort_apply(db->db_list, db->db_keys);
-                  db->db_keys = NULL;
-               }
+               int r = db_info_step_main(db, query);
+               if (!r)
+                  return;
+               if (r < 0)
+                  goto finished;
             }
             task_set_progress(task, 100);
          }

@@ -1126,6 +1126,41 @@ static char *read_names(const char *path, bool by_field)
    return (char*)out.data;
 }
 
+static bool reorder_never(void *ud) { (void)ud; return false; }
+
+/* @n records named R00000.., and the order that reverses them in long
+ * cycles: a random permutation from @seed */
+static database_info_list_t *reorder_fixture(size_t n, size_t *order,
+      unsigned seed)
+{
+   size_t i;
+   database_info_list_t *list = (database_info_list_t*)calloc(1, sizeof(*list));
+   list->list  = (database_info_t*)calloc(n, sizeof(*list->list));
+   list->count = n;
+   for (i = 0; i < n; i++)
+   {
+      char name[16];
+      snprintf(name, sizeof(name), "R%05u", (unsigned)i);
+      list->list[i].name = strdup(name);
+      order[i]           = i;
+   }
+   for (i = n - 1; i > 0; i--)
+   {
+      size_t j, t;
+      seed = seed * 1103515245u + 12345u;
+      j        = (seed >> 8) % (i + 1);
+      t        = order[i];
+      order[i] = order[j];
+      order[j] = t;
+   }
+   return list;
+}
+
+static int reorder_name_index(const database_info_t *rec)
+{
+   return rec->name ? atoi(rec->name + 1) : -1;
+}
+
 int main(int argc, char **argv)
 {
    const char *dir = (argc > 1) ? argv[1] : "/tmp";
@@ -1426,6 +1461,58 @@ int main(int argc, char **argv)
       }
       else
          check(false, "string-field read, across windows", "fixture");
+   }
+
+   /* Records moved into a sorted order a batch of moves at a time end
+    * in that order; stopped at any point and abandoned, every record is
+    * in the list exactly once (and ASan sees each freed once) */
+   {
+      size_t n = 3000, i, *order = (size_t*)malloc(n * sizeof(size_t));
+      size_t *want = (size_t*)malloc(n * sizeof(size_t));
+      unsigned steps = 0, stops, bad_abort = 0;
+      bool in_order = true;
+      database_info_list_t *list = reorder_fixture(n, order, 7);
+      database_info_reorder_t r;
+      memcpy(want, order, n * sizeof(size_t));
+      memset(&r, 0, sizeof(r));
+      while (!database_info_list_reorder_step(list, &r, order,
+               sizeof(size_t), reorder_never, NULL))
+         steps++;
+      for (i = 0; i < n; i++)
+         if (reorder_name_index(&list->list[i]) != (int)want[i])
+            in_order = false;
+      {
+         char detail[64];
+         snprintf(detail, sizeof(detail), "%u records, %u steps",
+               (unsigned)n, steps);
+         check(in_order && steps > 10, "records reordered in steps", detail);
+      }
+      database_info_list_free(list);
+      free(list);
+      for (stops = 1; stops < steps; stops += 1 + stops / 4)
+      {
+         unsigned k;
+         unsigned char *seen = (unsigned char*)calloc(n, 1);
+         list = reorder_fixture(n, order, 7);
+         memset(&r, 0, sizeof(r));
+         for (k = 0; k < stops; k++)
+            database_info_list_reorder_step(list, &r, order,
+                  sizeof(size_t), reorder_never, NULL);
+         database_info_list_reorder_abort(list, &r);
+         for (i = 0; i < n; i++)
+         {
+            int x = reorder_name_index(&list->list[i]);
+            if (x < 0 || (size_t)x >= n || seen[x]++)
+               bad_abort++;
+         }
+         free(seen);
+         database_info_list_free(list);
+         free(list);
+      }
+      check(!bad_abort, "reorder abandoned part way", bad_abort
+            ? "a record lost or twice" : "each record once");
+      free(order);
+      free(want);
    }
 
    database_info_crc_index_free(cia);

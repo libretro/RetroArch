@@ -2215,6 +2215,65 @@ static void database_info_fields_free(database_info_t *info)
    info->md5                  = NULL;
 }
 
+/* Moves between budget checks */
+#define DATABASE_INFO_REORDER_BATCH 64
+#define DATABASE_INFO_ORDER(order, stride, j) \
+   (*(size_t*)((char*)(order) + (j) * (stride)))
+
+bool database_info_list_reorder_step(database_info_list_t *list,
+      database_info_reorder_t *r, size_t *order, size_t stride,
+      bool (*budget_cb)(void *userdata), void *userdata)
+{
+   size_t i, moves = 0;
+   if (!list || !r || !order)
+      return true;
+   for (i = r->start; i < list->count; i++)
+   {
+      size_t j, k;
+      if (!r->in_cycle)
+      {
+         if (DATABASE_INFO_ORDER(order, stride, i) == (size_t)-1)
+            continue;
+         r->held     = list->list[i];
+         r->at       = i;
+         r->in_cycle = true;
+      }
+      j = r->at;
+      while ((k = DATABASE_INFO_ORDER(order, stride, j)) != i)
+      {
+         if (     budget_cb
+               && !(++moves % DATABASE_INFO_REORDER_BATCH)
+               && !budget_cb(userdata))
+         {
+            r->at    = j;
+            r->start = i;
+            return false;
+         }
+         /* Position j's record is the held one or a copy of the one
+          * moved on from it: overwritten, nothing lost */
+         list->list[j]                        = list->list[k];
+         DATABASE_INFO_ORDER(order, stride, j) = (size_t)-1;
+         j                                    = k;
+      }
+      list->list[j]                        = r->held;
+      DATABASE_INFO_ORDER(order, stride, j) = (size_t)-1;
+      r->in_cycle                          = false;
+   }
+   r->start = list->count;
+   return true;
+}
+
+void database_info_list_reorder_abort(database_info_list_t *list,
+      database_info_reorder_t *r)
+{
+   /* Where the cycle has got to is a copy of the record moved on from
+    * there: the held one goes over it */
+   if (list && r && r->in_cycle)
+      list->list[r->at] = r->held;
+   if (r)
+      r->in_cycle = false;
+}
+
 void database_info_list_free(database_info_list_t *database_info_list)
 {
    size_t i;
