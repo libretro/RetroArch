@@ -106,6 +106,7 @@ TEST_RWAV_SRC = test/formats/test_rwav.c formats/wav/rwav.c
 
 TEST_RJPEG = test/formats/test_rjpeg
 TEST_RJPEG_SRC = test/formats/test_rjpeg.c formats/jpeg/rjpeg.c \
+		formats/image/image_cms.c \
 		streams/file_stream.c vfs/vfs_implementation.c file/file_path.c \
 		string/rstrtod.c \
 		file/file_path_io.c features/features_cpu.c \

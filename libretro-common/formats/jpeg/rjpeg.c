@@ -27,6 +27,8 @@
  * CMYK/YCCK with all common chroma subsamplings, restart markers, and
  * BGRA/RGBA output with SIMD IDCT, upsampling and colour conversion.
  *
+ * An ICC profile in APP2 (matrix/TRC, RGB or grey) takes the output to
+ * sRGB, a row at a time as it is made.
  * What it does not implement: arithmetic entropy coding, hierarchical
  * and lossless JPEG modes, 12-bit precision, and encoding.
  *
@@ -61,7 +63,12 @@
 #include <retro_inline.h>
 #include <boolean.h>
 #include <formats/image.h>
+#include <formats/image_cms.h>
 #include <formats/rjpeg.h>
+
+/* APP2 chunks of an ICC profile kept: a megabyte, far past any
+ * matrix/TRC profile */
+#define RJPEG_ICC_CHUNKS 16
 #include <features/features_cpu.h>
 
 /* Header-parse modes for rjpeg_decode_jpeg_header: SCAN_LOAD parses and
@@ -305,6 +312,12 @@ struct rjpeg_jpeg_s
    /* A JFIF APP0 segment was seen: its colour space is YCbCr whatever
     * else the file says. */
    int      jfif;
+   /* APP2 ICC_PROFILE chunks where they lie in the file, by sequence
+    * number, of icc_count; and the transform made from them */
+   const uint8_t *icc_at[RJPEG_ICC_CHUNKS];
+   uint16_t       icc_len[RJPEG_ICC_CHUNKS];
+   unsigned       icc_count;
+   image_cms_t   *cms;
    /* Three components holding R, G and B rather than Y, Cb and Cr -
     * decided once the markers are in (rjpeg_is_rgb), as libjpeg does:
     * JFIF means YCbCr; else Adobe's transform 0 means RGB; else the
@@ -2753,6 +2766,22 @@ static int rjpeg_process_marker(rjpeg_jpeg *z, int m)
             && z->img_buffer[3] == 'F'
             && z->img_buffer[4] == 0)
          z->jfif = 1;
+      /* ICC_PROFILE\0, sequence number, count, then the chunk: noted
+       * where it lies when all of it is here */
+      if (     m == JPEG_MARKER_APP2
+            && n > 14
+            && z->img_buffer_end - z->img_buffer >= n
+            && !memcmp(z->img_buffer, "ICC_PROFILE", 12))
+      {
+         unsigned seq = z->img_buffer[12], cnt = z->img_buffer[13];
+         if (     seq >= 1 && seq <= cnt && cnt <= RJPEG_ICC_CHUNKS
+               && (!z->icc_count || z->icc_count == cnt))
+         {
+            z->icc_count        = cnt;
+            z->icc_at[seq - 1]  = z->img_buffer + 14;
+            z->icc_len[seq - 1] = (uint16_t)(n - 14);
+         }
+      }
 
       if (z->img_buffer + n > z->img_buffer_end)
          z->img_buffer = z->img_buffer_end;
@@ -4283,9 +4312,22 @@ static void rjpeg_setup_jpeg(rjpeg_jpeg *j)
 }
 
 /* clean up the temporary component buffers */
+/* The profile's chunks forgotten and its transform let go, for the
+ * next image */
+static void rjpeg_icc_reset(rjpeg_jpeg *j)
+{
+   image_cms_free(j->cms);
+   j->cms       = NULL;
+   j->icc_count = 0;
+   memset(j->icc_at, 0, sizeof(j->icc_at));
+}
+
 static void rjpeg_cleanup_jpeg(rjpeg_jpeg *j)
 {
    int i;
+
+   image_cms_free(j->cms);
+   j->cms = NULL;
 
    if (j->spare_arena)
    {
@@ -4475,6 +4517,7 @@ static void rjpeg_iter_init(rjpeg_t *rjpeg, rjpeg_jpeg *j)
    j->app14_transform = -1;   /* no Adobe APP14 seen yet */
    j->jfif            = 0;
    j->rgb             = 0;
+   rjpeg_icc_reset(j);
 
    /* Context fields embedded in j */
    j->img_buffer          = (uint8_t*)rjpeg->buff_data;
@@ -4511,6 +4554,7 @@ bool rjpeg_start(rjpeg_t *rjpeg)
 
    j->spare_arena      = NULL;
    j->spare_arena_size = 0;
+   j->cms              = NULL;
    rjpeg_iter_init(rjpeg, j);
    return true;
 }
@@ -4550,6 +4594,47 @@ bool rjpeg_is_valid(rjpeg_t *rjpeg)
  * to the largest component (1 or 2 for all common JPEGs; anything else
  * falls back to the generic box resampler).  Returns 0 on allocation
  * failure. */
+/* The APP2 profile to sRGB, NULL when it changes nothing or cannot be
+ * used.  One chunk, nearly every file, is read where it lies; more
+ * are joined once, in order, and let go once the tables are made. */
+static void rjpeg_cms_begin(rjpeg_jpeg *j)
+{
+   struct image_cms_space sp;
+   const uint8_t *p   = NULL;
+   uint8_t       *own = NULL;
+   size_t         len = 0;
+   unsigned       i;
+
+   image_cms_free(j->cms);
+   j->cms = NULL;
+   if (!j->icc_count || (j->img_n != 1 && j->img_n != 3))
+      return;
+   for (i = 0; i < j->icc_count; i++)
+   {
+      if (!j->icc_at[i])
+         return;
+      len += j->icc_len[i];
+   }
+   if (j->icc_count == 1)
+      p = j->icc_at[0];
+   else
+   {
+      size_t at = 0;
+      if (!(own = (uint8_t*)malloc(len)))
+         return;
+      for (i = 0; i < j->icc_count; i++)
+      {
+         memcpy(own + at, j->icc_at[i], j->icc_len[i]);
+         at += j->icc_len[i];
+      }
+      p = own;
+   }
+   if (     image_cms_icc_is_gray(p, len) == (j->img_n == 1)
+         && image_cms_space_from_icc(&sp, p, len))
+      j->cms = image_cms_new(&sp, 0);
+   free(own);
+}
+
 static int rjpeg_resample_setup(rjpeg_jpeg *j, rjpeg_resample *res)
 {
    int k;
@@ -4568,6 +4653,7 @@ static int rjpeg_resample_setup(rjpeg_jpeg *j, rjpeg_resample *res)
                &&  j->img_comp[1].id == 'G'
                &&  j->img_comp[2].id == 'B';
    }
+   rjpeg_cms_begin(j);
 
    for (k = 0; k < decode_n; ++k)
    {
@@ -4846,6 +4932,10 @@ static void rjpeg_output_rows(rjpeg_jpeg *z, rjpeg_resample *res,
             }
          }
       }
+
+      /* To sRGB in place, the row still in cache */
+      if (z->cms)
+         image_cms_row_bytes(z->cms, out, z->img_x, supports_rgba);
 
       if (rows && rows->done)
          rows->done(rows->user, jj, out);
@@ -5682,6 +5772,7 @@ int rjpeg_process_image(rjpeg_t *rjpeg, void **buf_data,
             free(proc);
             return IMAGE_PROCESS_ERROR;
          }
+         j->cms = NULL;
 
          /* Zero only fields that need init */
          memset(j->img_comp, 0, sizeof(j->img_comp));
@@ -5716,6 +5807,7 @@ int rjpeg_process_image(rjpeg_t *rjpeg, void **buf_data,
          j->app14_transform  = -1;   /* no Adobe APP14 seen yet */
          j->jfif             = 0;
          j->rgb              = 0;
+         rjpeg_icc_reset(j);
 
          if (!rjpeg_decode_jpeg_image(j))
          {
@@ -6049,6 +6141,7 @@ bool rjpeg_decode_rows(rjpeg_t *rjpeg, const uint8_t *data, size_t len,
          return false;
       j->spare_arena      = NULL;
       j->spare_arena_size = 0;
+      j->cms              = NULL;
       rjpeg->kept_j       = j;
    }
 

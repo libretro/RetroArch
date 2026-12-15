@@ -2082,7 +2082,7 @@ jobs:
     name: task_queue samples under mingw-w64 + Wine
     runs-on: ubuntu-latest
     env:
-      APT_PKGS: build-essential gcc-mingw-w64-x86-64 wine wine64
+      APT_PKGS: build-essential gcc-mingw-w64-x86-64 libz-mingw-w64-dev wine wine64
     timeout-minutes: 15
 
     steps:
@@ -2143,6 +2143,25 @@ jobs:
             else
               rc=$?
               printf '::error title=Test failed under Wine::%s exited with status %d\n' "$t" "$rc"
+              fails=$((fails+1))
+            fi
+          done
+          [[ $fails -eq 0 ]]
+
+      - name: Build the image decoder samples for Windows
+        shell: bash
+        working-directory: libretro-common/samples/formats
+        run: |
+          set -u
+          # The decoders' tests are required to build for Windows too;
+          # jpeg, jpeg_encode and one png test did not link there
+          # (retro_sleep_us lives in time/rtime.c on Win32) and nothing
+          # noticed.
+          fails=0
+          for d in bmp jpeg jpeg_encode png image_cms; do
+            printf '\n[build] %s\n' "$d"
+            if ! ( cd "$d" && make clean && make CC=x86_64-w64-mingw32-gcc all ); then
+              printf '::error title=mingw build failed::%s does not build for Windows\n' "$d"
               fails=$((fails+1))
             fi
           done

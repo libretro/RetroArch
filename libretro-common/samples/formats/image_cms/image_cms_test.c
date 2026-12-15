@@ -17,6 +17,7 @@
 #include <formats/image.h>
 #include <formats/image_cms.h>
 #include <formats/rpng.h>
+#include <formats/rjpeg.h>
 
 static int failures = 0;
 
@@ -26,6 +27,7 @@ static int failures = 0;
 } while (0)
 
 #include "icc_fixtures.h"
+#include "jpeg_fixtures.h"
 
 /* LittleCMS's result for some pixels of each: in R,G,B then out */
 static const int pin_p3[12][6] = { {0,0,0,0,0,0}, {64,64,64,64,64,64}, {200,200,200,200,200,200}, {255,255,255,255,255,255}, {51,219,32,0,223,0}, {52,254,45,0,255,0}, {101,218,226,5,221,228}, {154,226,195,130,228,193}, {234,89,51,253,75,29}, {100,182,163,64,184,162}, {198,25,59,216,0,53}, {190,154,255,197,152,255} };
@@ -725,6 +727,175 @@ static void test_apng(void)
    free(b.p);
 }
 
+/* ---- JPEG: APP2 profiles ----------------------------------------- */
+
+enum { J_FACADE = 0, J_PROCESS, J_FRONTIER, J_ROWS, J_LENT, J_WAYS };
+static const char *const jway[J_WAYS] = {
+   "start/iterate/process", "process alone", "7-byte frontier",
+   "rjpeg_set_rows", "rjpeg_decode_rows into lent rows" };
+
+struct jseen { uint8_t *img; unsigned w, h, told; };
+
+static bool jseen_size(void *u, unsigned w, unsigned h)
+{
+   struct jseen *s = (struct jseen*)u;
+   s->w   = w;
+   s->h   = h;
+   s->img = (uint8_t*)calloc((size_t)w * h, 4);
+   return s->img != NULL;
+}
+
+static uint8_t *jseen_row(void *u, unsigned y)
+{
+   struct jseen *s = (struct jseen*)u;
+   return s->img + (size_t)y * s->w * 4;
+}
+
+static void jseen_done(void *u, unsigned y, const uint8_t *px)
+{
+   struct jseen *s = (struct jseen*)u;
+   if (y < s->h)
+   {
+      if (px != s->img + (size_t)y * s->w * 4)
+         memcpy(s->img + (size_t)y * s->w * 4, px, (size_t)s->w * 4);
+      s->told++;
+   }
+}
+
+/* @jpg decoded one way, as R,G,B,A or B,G,R,A bytes */
+static uint8_t *jdecode(const uint8_t *jpg, size_t len, int way, bool rgba,
+      unsigned *w, unsigned *h)
+{
+   rjpeg_t *r    = rjpeg_alloc();
+   void    *out  = NULL;
+   int      ret  = IMAGE_PROCESS_NEXT, guard = 0;
+   size_t   avail = 7;
+   struct rjpeg_rows rows;
+   struct jseen      seen;
+   uint8_t *copy = (uint8_t*)malloc(len);
+
+   memcpy(copy, jpg, len);
+   memset(&seen, 0, sizeof(seen));
+   rows.size = jseen_size;
+   rows.row  = (way == J_LENT) ? jseen_row : NULL;
+   rows.done = jseen_done;
+   rows.user = &seen;
+
+   if (way == J_LENT)
+   {
+      bool ok = rjpeg_decode_rows(r, copy, len, rgba, &rows, w, h);
+      rjpeg_free(r);
+      free(copy);
+      if (!ok || seen.told != *h)
+      {
+         free(seen.img);
+         return NULL;
+      }
+      return seen.img;
+   }
+
+   rjpeg_set_buf_ptr(r, copy, len);
+   /* Started once its header is here, as image_loader does */
+   while (way == J_FRONTIER && avail < len && !rjpeg_header_ready(copy, avail))
+      avail = avail + 7 < len ? avail + 7 : len;
+   if (way == J_FRONTIER)
+      rjpeg_set_avail(r, avail);
+   if (way == J_ROWS)
+      rjpeg_set_rows(r, &rows);
+   rjpeg_set_out_rgba(r, rgba);
+   if (way != J_PROCESS)
+   {
+      if (!rjpeg_start(r))
+         ret = IMAGE_PROCESS_ERROR;
+      while (ret != IMAGE_PROCESS_ERROR && ++guard < 1000000)
+      {
+         if (rjpeg_iterate_image(r))
+            continue;
+         if (way == J_FRONTIER && rjpeg_need_more(r) && avail < len)
+         {
+            avail = avail + 7 < len ? avail + 7 : len;
+            rjpeg_set_avail(r, avail);
+            continue;
+         }
+         break;
+      }
+   }
+   while (ret != IMAGE_PROCESS_ERROR && ++guard < 2000000)
+   {
+      ret = rjpeg_process_image(r, &out, len, w, h, rgba);
+      if (ret == IMAGE_PROCESS_WAIT && way == J_FRONTIER && avail < len)
+      {
+         avail = avail + 7 < len ? avail + 7 : len;
+         rjpeg_set_avail(r, avail);
+      }
+      else if (ret != IMAGE_PROCESS_NEXT)
+         break;
+   }
+   rjpeg_free(r);
+   free(copy);
+   if (ret != IMAGE_PROCESS_END)
+   {
+      free(out);
+      free(seen.img);
+      return NULL;
+   }
+   if (way == J_ROWS)
+   {
+      free(out);
+      if (seen.told != *h)
+      {
+         free(seen.img);
+         return NULL;
+      }
+      return seen.img;
+   }
+   return (uint8_t*)out;
+}
+
+/* @tagged decodes as @plain put through @icc (none: unchanged), every
+ * way and in both byte orders */
+static void jpeg_case(const char *name, const uint8_t *tagged, size_t tlen,
+      const uint8_t *plain, size_t plen, const uint8_t *icc, size_t icc_len)
+{
+   image_cms_t *cms = icc ? cms_of(icc, icc_len, 0) : NULL;
+   int way, k;
+   for (way = 0; way < J_WAYS; way++)
+      for (k = 0; k < 2; k++)
+      {
+         bool     rgba = k == 0;
+         unsigned w = 0, h = 0, pw = 0, ph = 0;
+         uint8_t *got = jdecode(tagged, tlen, way, rgba, &w, &h);
+         uint8_t *ref = jdecode(plain, plen, way, rgba, &pw, &ph);
+         char     what[192];
+         bool     ok  = got && ref && w == pw && h == ph
+                     && (!icc || cms);
+         if (ok && cms)
+            image_cms_row_bytes(cms, ref, (size_t)w * h, rgba);
+         ok = ok && !memcmp(got, ref, (size_t)w * h * 4);
+         snprintf(what, sizeof(what), "%s, %s (%s)", name, jway[way],
+               rgba ? "RGBA" : "BGRA");
+         CHECK(ok, what);
+         free(got);
+         free(ref);
+      }
+   image_cms_free(cms);
+}
+
+static void test_jpeg(void)
+{
+   jpeg_case("JPEG P3 profile", jpg_rgb_p3, sizeof(jpg_rgb_p3),
+         jpg_rgb, sizeof(jpg_rgb), icc_p3, sizeof(icc_p3));
+   jpeg_case("JPEG P3 profile in three chunks out of order",
+         jpg_rgb_p3_split, sizeof(jpg_rgb_p3_split),
+         jpg_rgb, sizeof(jpg_rgb), icc_p3, sizeof(icc_p3));
+   jpeg_case("Progressive JPEG P3 profile", jpg_prog_p3, sizeof(jpg_prog_p3),
+         jpg_prog, sizeof(jpg_prog), icc_p3, sizeof(icc_p3));
+   jpeg_case("Grey JPEG grey profile", jpg_gray_g16, sizeof(jpg_gray_g16),
+         jpg_gray, sizeof(jpg_gray), icc_gray, sizeof(icc_gray));
+   jpeg_case("Grey JPEG with an RGB profile: left as it is", jpg_gray_p3,
+         sizeof(jpg_gray_p3), jpg_gray, sizeof(jpg_gray), NULL, 0);
+}
+
 int main(void)
 {
    test_pins("Display P3 (v4 para)", icc_p3, sizeof(icc_p3), pin_p3);
@@ -737,6 +908,7 @@ int main(void)
    test_malformed();
    test_png();
    test_apng();
+   test_jpeg();
 
    if (failures)
    {

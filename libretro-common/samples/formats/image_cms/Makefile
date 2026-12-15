@@ -9,6 +9,7 @@ SOURCES := \
 	$(LIBRETRO_COMM_DIR)/formats/image/image_cms.c \
 	$(LIBRETRO_COMM_DIR)/formats/png/rpng.c \
 	$(LIBRETRO_COMM_DIR)/formats/png/rpng_apng.c \
+	$(LIBRETRO_COMM_DIR)/formats/jpeg/rjpeg.c \
 	$(LIBRETRO_COMM_DIR)/streams/trans_stream.c \
 	$(LIBRETRO_COMM_DIR)/streams/trans_stream_pipe.c \
 	$(LIBRETRO_COMM_DIR)/streams/trans_stream_deflate.c \
@@ -20,7 +21,7 @@ SOURCES := \
 
 OBJS := $(call sample_objs,$(SOURCES:.c=.o))
 
-CFLAGS += -Wall -pedantic -std=gnu99 -g1 -DHAVE_ZLIB -DHAVE_RPNG \
+CFLAGS += -Wall -pedantic -std=gnu99 -g1 -DHAVE_ZLIB -DHAVE_RPNG -DHAVE_RJPEG \
           -I$(LIBRETRO_COMM_DIR)/include
 LDFLAGS += -lz
 

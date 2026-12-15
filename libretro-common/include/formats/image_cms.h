@@ -115,6 +115,11 @@ void image_cms_free(image_cms_t *cms);
 void image_cms_row(const image_cms_t *cms, uint32_t *px, size_t n,
       bool rgba);
 
+/* @n pixels of four bytes in place, alpha kept: R,G,B,A with @rgba,
+ * else B,G,R,A, on any host */
+void image_cms_row_bytes(const image_cms_t *cms, uint8_t *px, size_t n,
+      bool rgba);
+
 /* @n R,G,B,A byte quads from @src to RGBA words at @dst, converted on
  * the way (@src may not be 4-byte aligned) */
 void image_cms_row_rgba8(const image_cms_t *cms, uint32_t *dst,

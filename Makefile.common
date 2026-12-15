@@ -2621,8 +2621,8 @@ ifeq ($(HAVE_RBMP), 1)
    OBJ += $(LIBRETRO_COMM_DIR)/formats/bmp/rbmp.o
 endif
 
-# Colour spaces to sRGB, for rpng and rbmp: once whichever is built
-ifneq ($(filter 1,$(HAVE_RPNG) $(HAVE_RBMP)),)
+# Colour spaces to sRGB, for rpng, rjpeg and rbmp: once whichever is built
+ifneq ($(filter 1,$(HAVE_RPNG) $(HAVE_RJPEG) $(HAVE_RBMP)),)
    OBJ += $(LIBRETRO_COMM_DIR)/formats/image/image_cms.o
 endif
 
