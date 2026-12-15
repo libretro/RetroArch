@@ -2673,6 +2673,80 @@ int menu_enum_index_find(menu_label_index_t *ix,
    return -1;
 }
 
+/* The last row bound, for the next one appended to the same list.
+ * The binders read neither a row's path nor its index, so a row of
+ * the same type, entry, setting and label as the row before it, under
+ * the same menu, is bound the way that one was: a folder's rows are
+ * nearly all alike. Main thread, as every bind is. */
+static struct
+{
+   const file_list_t *list;
+   const menu_ctx_driver_t *driver;
+   const rarch_setting_t *setting;
+   menu_file_list_cbs_t bound;
+   size_t idx;
+   unsigned type;
+   enum msg_hash_enums enum_idx;
+   char menu_lbl[64];
+   bool valid;
+} menu_cbs_last;
+
+static bool menu_cbs_reuse(const menu_ctx_driver_t *menu_driver_ctx,
+      const file_list_t *list, menu_file_list_cbs_t *cbs,
+      const char *label, unsigned type, size_t idx, const char *menu_lbl)
+{
+   const menu_file_list_cbs_t *b = &menu_cbs_last.bound;
+   if (     !menu_cbs_last.valid
+         || menu_cbs_last.list     != list
+         || menu_cbs_last.idx + 1  != idx
+         || menu_cbs_last.driver   != menu_driver_ctx
+         || menu_cbs_last.type     != type
+         || menu_cbs_last.enum_idx != cbs->enum_idx
+         || menu_cbs_last.setting  != cbs->setting
+         || !list->list[idx - 1].label
+         || strcmp(list->list[idx - 1].label, label)
+         || strcmp(menu_cbs_last.menu_lbl, menu_lbl))
+      return false;
+   cbs->action_iterate       = b->action_iterate;
+   cbs->action_deferred_push = b->action_deferred_push;
+   cbs->action_select        = b->action_select;
+   cbs->action_get_title     = b->action_get_title;
+   cbs->action_ok            = b->action_ok;
+   cbs->action_cancel        = b->action_cancel;
+   cbs->action_scan          = b->action_scan;
+   cbs->action_start         = b->action_start;
+   cbs->action_drag          = b->action_drag;
+   cbs->action_drop          = b->action_drop;
+   cbs->action_info          = b->action_info;
+   cbs->action_left          = b->action_left;
+   cbs->action_right         = b->action_right;
+   cbs->action_label         = b->action_label;
+   cbs->action_sublabel      = b->action_sublabel;
+   cbs->action_get_value     = b->action_get_value;
+   cbs->sublabel_enum        = b->sublabel_enum;
+   cbs->title_enum           = b->title_enum;
+   cbs->title_variant        = b->title_variant;
+   menu_cbs_last.idx         = idx;
+   return true;
+}
+
+static void menu_cbs_remember(const menu_ctx_driver_t *menu_driver_ctx,
+      const file_list_t *list, const menu_file_list_cbs_t *cbs,
+      unsigned type, size_t idx, const char *menu_lbl, size_t menu_lbl_len)
+{
+   menu_cbs_last.valid = menu_lbl_len < sizeof(menu_cbs_last.menu_lbl);
+   if (!menu_cbs_last.valid)
+      return;
+   memcpy(menu_cbs_last.menu_lbl, menu_lbl, menu_lbl_len + 1);
+   menu_cbs_last.list     = list;
+   menu_cbs_last.driver   = menu_driver_ctx;
+   menu_cbs_last.setting  = cbs->setting;
+   menu_cbs_last.bound    = *cbs;
+   menu_cbs_last.idx      = idx;
+   menu_cbs_last.type     = type;
+   menu_cbs_last.enum_idx = cbs->enum_idx;
+}
+
 static void menu_cbs_init(
       struct menu_state *menu_st,
       const menu_ctx_driver_t *menu_driver_ctx,
@@ -2697,6 +2771,10 @@ static void menu_cbs_init(
       menu_lbl = menu_list->list[menu_list->size - 1].label;
 
    if (!label || !menu_lbl)
+      return;
+
+   if (menu_cbs_reuse(menu_driver_ctx, list, cbs, label, type, idx,
+            menu_lbl))
       return;
 
    menu_lbl_len = strlen(menu_lbl);
@@ -2768,6 +2846,9 @@ static void menu_cbs_init(
 
    if (menu_driver_ctx && menu_driver_ctx->bind_init)
       menu_driver_ctx->bind_init(cbs, path, label, type, idx);
+
+   menu_cbs_remember(menu_driver_ctx, list, cbs, type, idx, menu_lbl,
+         menu_lbl_len);
 }
 
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
