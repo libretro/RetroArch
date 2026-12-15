@@ -4933,7 +4933,8 @@ static bool manual_scan_end_flush_tick(
           * this is an m3u whose previous entries were just deleted.
           * The checked playlist_push() would re-scan the entire
           * playlist for the same answer. */
-         playlist_push_unchecked(manual_scan->flush_playlist, &entry);
+         playlist_push_unchecked_dedup(manual_scan->flush_playlist,
+               &entry, manual_scan->flush_dedup);
          manual_scan->flush_added++;
          /* A present m3u is replaced, not added. */
          if (entry_present)

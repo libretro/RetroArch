@@ -1941,6 +1941,95 @@ static size_t order_model_push(unsigned *model, size_t n, size_t cap,
    return n + 1;
 }
 
+/* ------------------------------------------------------------------ */
+/* dedup push: an entry pushed after its dedup check takes the check's */
+/* path ID rather than resolving its path again, and ends the same as */
+/* one pushed after the check the usual way: same entries, same paths, */
+/* found by later checks and by playlist_entry_exists().              */
+/* ------------------------------------------------------------------ */
+
+static void lane_dedup_push(void)
+{
+   static const char *paths[] = { "/games/dd/a.bin", "/games/dd/b.zip",
+      "/games/dd/c.zip#inner.bin", "/games/dd/./d.bin", "/games/dd/a.bin",
+      "/games/dd/e.7z", "/games/dd/c.zip#inner.bin", "/games/dd/f.bin",
+      "/games/dd/c.zip#other.bin", "/games/dd/b.zip" };
+   unsigned had = failures;
+   playlist_config_t config;
+   char pa[512], pb[512];
+   playlist_t *a, *b;
+   playlist_dedup_t *da, *db;
+   size_t i;
+
+   snprintf(pa, sizeof(pa), "%s/dedup_a.lpl", fixture_dir);
+   snprintf(pb, sizeof(pb), "%s/dedup_b.lpl", fixture_dir);
+   config_defaults(&config, pa);
+   a = playlist_init(&config);
+   config_defaults(&config, pb);
+   b = playlist_init(&config);
+   da = playlist_dedup_init();
+   db = playlist_dedup_init();
+   CHECK(a && b && da && db, "dedup push: setup");
+   if (!a || !b || !da || !db)
+      goto done;
+   playlist_dedup_seed_step(da, a, NULL, NULL);
+   playlist_dedup_seed_step(db, b, NULL, NULL);
+   for (i = 0; i < sizeof(paths) / sizeof(paths[0]); i++)
+   {
+      struct playlist_entry e;
+      char path[256];
+      bool fa, fb;
+      memset(&e, 0, sizeof(e));
+      strlcpy(path, paths[i], sizeof(path));
+      e.path      = path;
+      e.label     = path + 10;
+      e.core_path = (char*)"DETECT";
+      e.core_name = (char*)"DETECT";
+      fa = playlist_dedup_check_add(da, a, path, true);
+      fb = playlist_dedup_check_add(db, b, path, true);
+      CHECK(fa == fb, "dedup push: %s found %d and %d", path, fa, fb);
+      if (!fa)
+      {
+         playlist_push_unchecked(a, &e);
+         /* every other one through a copy of the path: not the string
+          * the check was given, so pushed the usual way */
+         if (i & 1)
+         {
+            char copy[256];
+            strlcpy(copy, path, sizeof(copy));
+            e.path = copy;
+            playlist_push_unchecked_dedup(b, &e, db);
+         }
+         else
+            playlist_push_unchecked_dedup(b, &e, db);
+      }
+   }
+   CHECK(playlist_size(a) == playlist_size(b) && playlist_size(a) == 7,
+         "dedup push: %u and %u entries", (unsigned)playlist_size(a),
+         (unsigned)playlist_size(b));
+   for (i = 0; i < playlist_size(a) && i < playlist_size(b); i++)
+   {
+      const struct playlist_entry *x = NULL, *y = NULL;
+      playlist_get_index(a, i, &x);
+      playlist_get_index(b, i, &y);
+      CHECK(x && y && x->path && y->path && !strcmp(x->path, y->path),
+            "dedup push: entry %u is %s and %s", (unsigned)i,
+            x && x->path ? x->path : "-", y && y->path ? y->path : "-");
+   }
+   for (i = 0; i < sizeof(paths) / sizeof(paths[0]); i++)
+      CHECK(     playlist_entry_exists(a, paths[i])
+            &&   playlist_entry_exists(b, paths[i])
+            &&   playlist_dedup_check_add(db, b, paths[i], false),
+            "dedup push: %s not found after", paths[i]);
+done:
+   playlist_dedup_free(da);
+   playlist_dedup_free(db);
+   playlist_free(a);
+   playlist_free(b);
+   if (failures == had)
+      fprintf(stderr, "[pass] dedup pushes resolve each path once and match\n");
+}
+
 static void lane_push_order(void)
 {
    unsigned had = failures;
@@ -2307,6 +2396,7 @@ int main(int argc, char *argv[])
    lane_push_runtime_survives_failed_copy();
    lane_push_starts_without_thumbnail_flags();
    lane_push_order();
+   lane_dedup_push();
    lane_write_steps();
    lane_sort();
 

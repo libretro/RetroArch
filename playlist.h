@@ -515,6 +515,18 @@ bool playlist_dedup_check_add(playlist_dedup_t *dedup,
 
 void playlist_dedup_free(playlist_dedup_t *dedup);
 
+/**
+ * playlist_push_unchecked_dedup:
+ *
+ * playlist_push_unchecked() of the entry whose path (the same string,
+ * by pointer) was given to the last playlist_dedup_check_add() on
+ * @dedup, found absent and recorded: the path is not resolved again,
+ * the record's path ID is copied. Any other entry is pushed as
+ * playlist_push_unchecked() pushes it.
+ **/
+bool playlist_push_unchecked_dedup(playlist_t *playlist,
+      const struct playlist_entry *entry, playlist_dedup_t *dedup);
+
 char *playlist_get_conf_path(playlist_t *playlist);
 
 uint32_t playlist_get_size(playlist_t *playlist);
