@@ -5,10 +5,12 @@ TARGET_TEST2 := rbmp_encode_test
 
 LIBRETRO_COMM_DIR := ../../..
 
-# rpng and rjpeg decode BI_PNG/BI_JPEG payloads; rbmp.o is shared by
-# both targets, so both link them
+# rpng and rjpeg decode BI_PNG/BI_JPEG payloads and image_cms takes
+# colour spaces to sRGB; rbmp.o is shared by both targets, so both
+# link them
 EMBED_SOURCES := \
 	$(LIBRETRO_COMM_DIR)/formats/png/rpng.c \
+	$(LIBRETRO_COMM_DIR)/formats/image/image_cms.c \
 	$(LIBRETRO_COMM_DIR)/formats/jpeg/rjpeg.c
 
 # What they need, which the encode test already has

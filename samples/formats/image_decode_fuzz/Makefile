@@ -8,6 +8,7 @@ LIBRETRO_COMM_DIR := $(REPO_ROOT)/libretro-common
 # Both decoders are self-contained; nothing else is needed.
 SOURCES := image_decode_fuzz_test.c \
            $(LIBRETRO_COMM_DIR)/formats/bmp/rbmp.c \
+           $(LIBRETRO_COMM_DIR)/formats/image/image_cms.c \
            $(LIBRETRO_COMM_DIR)/formats/tga/rtga.c \
            $(LIBRETRO_COMM_DIR)/formats/gif/rgif.c \
            $(LIBRETRO_COMM_DIR)/formats/dds/rdds.c \

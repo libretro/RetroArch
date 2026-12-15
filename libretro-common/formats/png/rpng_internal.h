@@ -80,6 +80,16 @@ void  rpng_pool_release(struct rpng_pool *pool);
 bool rpng_add_idat_spans(rpng_t *rpng, const uint8_t *base,
       const struct rpng_ext_span *v, int n);
 
+struct image_cms;
+
+/* The transform to sRGB from the colour chunks before @buf's first
+ * IDAT, NULL when there is none to make (image_cms_free it) */
+struct image_cms *rpng_cms_from_png(const uint8_t *buf, size_t len);
+
+/* Rows through @cms, borrowed until the decode ends, instead of what
+ * the PNG's own chunks give; before the first rpng_process_image */
+void rpng_lend_cms(rpng_t *rpng, const struct image_cms *cms);
+
 struct png_ihdr
 {
    uint32_t width;

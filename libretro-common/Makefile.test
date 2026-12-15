@@ -120,6 +120,7 @@ TEST_RWEBM_AUDIO_LIBS = -lm
 
 TEST_RPNG = test/formats/test_rpng
 TEST_RPNG_SRC = test/formats/test_rpng.c formats/png/rpng.c \
+		formats/image/image_cms.c \
 		streams/trans_stream.c streams/trans_stream_deflate.c \
 		encodings/encoding_deflate.c encodings/encoding_crc32.c \
 		features/features_cpu.c \

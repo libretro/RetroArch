@@ -49,6 +49,7 @@ SRCS="ui/companion/companion_thumbs.c \
       $LC/memmap/memmap.c \
       $LC/formats/tga/rtga.c \
       $LC/formats/png/rpng.c \
+      $LC/formats/image/image_cms.c \
       $LC/formats/png/rpng_apng.c \
       $LC/streams/trans_stream.c \
       $LC/streams/trans_stream_pipe.c \

@@ -30,9 +30,13 @@
  * APNG animation streaming lives in rpng_apng.c and a PNG encoder in
  * rpng_encode.c.
  *
- * What it does not implement: colour management (gAMA/cHRM/iCCP and
- * other ancillary chunks are skipped), 16-bit-per-channel output
- * beyond the XRGB2101010 path, and MNG/JNG.
+ * Colour management: an image tagged with iCCP (matrix/TRC
+ * profiles), cHRM or gAMA is converted to sRGB - a palette once,
+ * other pixels a row at a time as they are made; sRGB, cICP and
+ * untagged images are left as they are.
+ *
+ * What it does not implement: 16-bit-per-channel output beyond the
+ * XRGB2101010 path, and MNG/JNG.
  */
 
 #ifdef DEBUG
@@ -97,6 +101,7 @@
 #include <formats/image.h>
 #include <formats/rpng.h>
 #include <streams/trans_stream.h>
+#include <formats/image_cms.h>
 
 #include "rpng_internal.h"
 
@@ -156,6 +161,10 @@ enum png_chunk_type
    PNG_CHUNK_cICP,
    PNG_CHUNK_cLLI,
    PNG_CHUNK_mDCV,
+   PNG_CHUNK_gAMA,
+   PNG_CHUNK_cHRM,
+   PNG_CHUNK_sRGB,
+   PNG_CHUNK_iCCP,
    PNG_CHUNK_IEND
 };
 
@@ -328,6 +337,16 @@ struct rpng_process
    bool supports_rgba;
    bool want_10bit;
    struct rpng_pool *pool;   /* the rpng's, if it has one              */
+   const image_cms_t *cms;   /* rpng's, for rows other than a palette's */
+};
+
+enum rpng_colour
+{
+   RPNG_COLOUR_GAMA = (1 << 0),
+   RPNG_COLOUR_CHRM = (1 << 1),
+   RPNG_COLOUR_SRGB = (1 << 2),
+   RPNG_COLOUR_ICCP = (1 << 3),
+   RPNG_COLOUR_CICP = (1 << 4)
 };
 
 enum rpng_flags
@@ -369,6 +388,15 @@ struct rpng
    uint16_t trns_key[3]; /* RPNG_FLAG_TRNS_KEY */
    /* Populated from cICP / cLLI / mDCV when present (RPNG_FLAG_HAS_HDR). */
    struct rpng_hdr_metadata hdr;
+   /* Colour chunks before IDAT (RPNG_COLOUR_*), the iCCP profile's
+    * compressed body where it lies, and the transform made from them */
+   const uint8_t *iccp;
+   uint32_t       iccp_len;
+   uint32_t       gama;
+   uint32_t       chrm[8];
+   image_cms_t   *cms;
+   const image_cms_t *cms_lent;  /* rpng_lend_cms */
+   uint8_t        colour;
    uint8_t flags;
    bool supports_rgba;
    /* rpng_set_output: the caller's memory the image decodes into, and its
@@ -2859,6 +2887,15 @@ static void rpng_reverse_filter_convert_line(uint32_t *data,
                data, decoded, ihdr->width, ihdr->depth);
          break;
       case PNG_IHDR_COLOR_RGBA:
+#if !defined(MSB_FIRST)
+         /* Where the line is the RGBA words byte for byte, converted
+          * as it is copied rather than copied then converted */
+         if (pngp->cms && ihdr->depth == 8 && pngp->supports_rgba)
+         {
+            image_cms_row_rgba8(pngp->cms, data, decoded, ihdr->width);
+            return;
+         }
+#endif
 #if defined(RPNG_SSSE3)
          if (pngp->ssse3 && ihdr->depth == 8 && !pngp->supports_rgba)
          {
@@ -2870,6 +2907,17 @@ static void rpng_reverse_filter_convert_line(uint32_t *data,
                data, decoded, ihdr->width, ihdr->depth,
                pngp->supports_rgba);
          break;
+   }
+
+   /* To sRGB in place, the line still in cache; a palette was done
+    * once at the start and has no transform here */
+   if (pngp->cms)
+   {
+      if (     pngp->want_10bit && ihdr->depth == 16
+            && ihdr->color_type == PNG_IHDR_COLOR_RGB)
+         image_cms_row_2101010(pngp->cms, data, ihdr->width);
+      else
+         image_cms_row(pngp->cms, data, ihdr->width, pngp->supports_rgba);
    }
 
    if (pngp->flags & RPNG_PROCESS_FLAG_TRNS_KEY)
@@ -2951,7 +2999,8 @@ static INLINE int rpng_unfilter_direct(const struct png_ihdr *ihdr,
    return    ihdr->color_type == PNG_IHDR_COLOR_RGBA
           && ihdr->depth      == 8
           && !ihdr->interlace
-          && pngp->supports_rgba;
+          && pngp->supports_rgba
+          && !pngp->cms;
 #else
    (void)ihdr;
    (void)pngp;
@@ -3952,6 +4001,14 @@ static enum png_chunk_type rpng_read_chunk_header(
       return PNG_CHUNK_cLLI;
    if (tag == 0x6D444356) /* "mDCV" */
       return PNG_CHUNK_mDCV;
+   if (tag == 0x67414D41) /* "gAMA" */
+      return PNG_CHUNK_gAMA;
+   if (tag == 0x6348524D) /* "cHRM" */
+      return PNG_CHUNK_cHRM;
+   if (tag == 0x73524742) /* "sRGB" */
+      return PNG_CHUNK_sRGB;
+   if (tag == 0x69434350) /* "iCCP" */
+      return PNG_CHUNK_iCCP;
 
    return PNG_CHUNK_NOOP;
 }
@@ -4204,6 +4261,7 @@ bool rpng_iterate_image(rpng_t *rpng)
             rpng->hdr.matrix_coefficients   = buf[2];
             rpng->hdr.video_full_range_flag = buf[3];
             rpng->flags |= RPNG_FLAG_HAS_HDR;
+            rpng->colour |= RPNG_COLOUR_CICP;
          }
          break;
 
@@ -4240,6 +4298,39 @@ bool rpng_iterate_image(rpng_t *rpng)
             rpng->hdr.min_luminance  = (float)rpng_dword_be(buf + 20) / 10000.0f;
             rpng->hdr.write_mdcv     = 1;
             rpng->flags |= RPNG_FLAG_HAS_HDR;
+         }
+         break;
+
+      /* The colour chunks: noted before IDAT, malformed ones ignored */
+      case PNG_CHUNK_gAMA:
+         if (!(rpng->flags & RPNG_FLAG_HAS_IDAT) && chunk_size == 4)
+         {
+            rpng->gama    = rpng_dword_be(buf + 8);
+            rpng->colour |= RPNG_COLOUR_GAMA;
+         }
+         break;
+
+      case PNG_CHUNK_cHRM:
+         if (!(rpng->flags & RPNG_FLAG_HAS_IDAT) && chunk_size == 32)
+         {
+            int c;
+            for (c = 0; c < 8; c++)
+               rpng->chrm[c] = rpng_dword_be(buf + 8 + c * 4);
+            rpng->colour |= RPNG_COLOUR_CHRM;
+         }
+         break;
+
+      case PNG_CHUNK_sRGB:
+         if (!(rpng->flags & RPNG_FLAG_HAS_IDAT))
+            rpng->colour |= RPNG_COLOUR_SRGB;
+         break;
+
+      case PNG_CHUNK_iCCP:
+         if (!(rpng->flags & RPNG_FLAG_HAS_IDAT) && chunk_size >= 3)
+         {
+            rpng->iccp     = buf + 8;
+            rpng->iccp_len = chunk_size;
+            rpng->colour  |= RPNG_COLOUR_ICCP;
          }
          break;
 
@@ -4327,6 +4418,101 @@ bool rpng_set_rows(rpng_t *rpng, const struct rpng_out_rows *rows)
    return true;
 }
 
+/* iCCP's profile comes out whole within this or is not used: the
+ * matrix/TRC profiles image_cms takes are a few KiB */
+#define RPNG_ICC_MAX 65536
+
+/* The transform from the image's colour chunks to sRGB, by the PNG
+ * order of precedence (cICP, iCCP, sRGB, then cHRM and gAMA); NULL
+ * when there is nothing to change or a chunk cannot be used */
+static image_cms_t *rpng_cms_new(rpng_t *rpng)
+{
+   struct image_cms_space sp;
+   bool     gray  = !(rpng->ihdr.color_type & PNG_IHDR_COLOR_RGB);
+   unsigned flags = (     rpng->want_10bit && rpng->ihdr.depth == 16
+                       && rpng->ihdr.color_type == PNG_IHDR_COLOR_RGB)
+                  ? IMAGE_CMS_10BIT : 0;
+
+   if (rpng->colour & (RPNG_COLOUR_CICP | RPNG_COLOUR_SRGB))
+      return NULL;
+   image_cms_space_srgb(&sp);
+
+   if (rpng->colour & RPNG_COLOUR_ICCP)
+   {
+      /* Name, its 0, method 0, then the zlib stream; inflated once
+       * into a buffer the curves are read from until the tables are
+       * made, then let go */
+      const struct trans_stream_backend *be =
+         trans_stream_get_zlib_inflate_backend();
+      const uint8_t *p   = rpng->iccp;
+      const uint8_t *end = rpng->iccp + rpng->iccp_len;
+      image_cms_t   *cms = NULL;
+      uint8_t       *icc;
+      void          *st;
+      uint32_t       rd  = 0, wn = 0;
+      enum trans_stream_error err = TRANS_STREAM_ERROR_OTHER;
+
+      while (p < end && *p)
+         p++;
+      if (end - p < 3 || p[1] != 0)
+         return NULL;
+      p += 2;
+      if (!be || !be->stream_new || !(st = be->stream_new()))
+         return NULL;
+      if ((icc = (uint8_t*)malloc(RPNG_ICC_MAX)))
+      {
+         be->set_in(st, p, (uint32_t)(end - p));
+         be->set_out(st, icc, RPNG_ICC_MAX);
+         if (     be->trans(st, true, &rd, &wn, &err)
+               && err == TRANS_STREAM_ERROR_NONE
+               && image_cms_icc_is_gray(icc, wn) == gray
+               && image_cms_space_from_icc(&sp, icc, wn))
+            cms = image_cms_new(&sp, flags);
+         free(icc);
+      }
+      be->stream_free(st);
+      return cms;
+   }
+
+   if (rpng->colour & RPNG_COLOUR_CHRM && !gray)
+   {
+      double xy[8];
+      int    c;
+      for (c = 0; c < 8; c++)
+         xy[c] = rpng->chrm[c] / 100000.0;
+      if (!image_cms_space_set_primaries(&sp, xy))
+         return NULL;
+   }
+   /* gAMA holds the encoding exponent; a missing one with cHRM is
+    * sRGB's curve */
+   if (rpng->colour & RPNG_COLOUR_GAMA && rpng->gama)
+      image_cms_space_set_gamma(&sp, 100000.0 / rpng->gama);
+   if (!(rpng->colour & (RPNG_COLOUR_GAMA | RPNG_COLOUR_CHRM)))
+      return NULL;
+   return image_cms_new(&sp, flags);
+}
+
+image_cms_t *rpng_cms_from_png(const uint8_t *buf, size_t len)
+{
+   image_cms_t *cms = NULL;
+   rpng_t      *r   = rpng_alloc();
+   if (r && rpng_set_buf_ptr(r, (void*)buf, len) && rpng_start(r))
+   {
+      while (!(r->flags & RPNG_FLAG_HAS_IDAT) && rpng_iterate_image(r))
+         ;
+      if (r->colour)
+         cms = rpng_cms_new(r);
+   }
+   rpng_free(r);
+   return cms;
+}
+
+void rpng_lend_cms(rpng_t *rpng, const image_cms_t *cms)
+{
+   if (rpng && !rpng->process)
+      rpng->cms_lent = cms;
+}
+
 int rpng_process_image(rpng_t *rpng,
       void **_data, size_t len, unsigned *width, unsigned *height,
       bool supports_rgba)
@@ -4338,6 +4524,19 @@ int rpng_process_image(rpng_t *rpng,
    if (!rpng->process)
    {
       struct rpng_process *process;
+
+      /* The colour space once, on the palette (still ARGB here) where
+       * there is one, else kept for the rows */
+      const image_cms_t *cms = rpng->cms_lent;
+      if (!cms && rpng->colour && !rpng->cms)
+         cms = rpng->cms = rpng_cms_new(rpng);
+      if (cms && (rpng->flags & RPNG_FLAG_HAS_PLTE))
+      {
+         image_cms_row(cms, rpng->palette, 256, false);
+         image_cms_free(rpng->cms);
+         rpng->cms = NULL;
+         cms       = NULL;
+      }
 
       /* Pre-swizzle palette entries for ABGR output.
        * The palette was assembled as ARGB during PLTE chunk parsing;
@@ -4364,6 +4563,7 @@ int rpng_process_image(rpng_t *rpng,
       rpng->process = process;
       rpng->process->supports_rgba = supports_rgba;
       rpng->process->want_10bit    = rpng->want_10bit;
+      rpng->process->cms           = cms;
       return IMAGE_PROCESS_NEXT;
    }
 
@@ -4467,6 +4667,7 @@ void rpng_free(rpng_t *rpng)
 
    free(rpng->rows_buf);
    free(rpng->rows_even);
+   image_cms_free(rpng->cms);
 
    if (rpng->idat_buf.v)
       free(rpng->idat_buf.v);

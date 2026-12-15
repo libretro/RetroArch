@@ -29,12 +29,12 @@
  * images, top-down and bottom-up row order, with all-alpha-zero
  * detection for 32-bit files that leave the alpha channel empty.
  * Embedded PNG/JPEG payloads (BI_PNG/BI_JPEG) go to rpng/rjpeg
- * where they lie in the file, when those are built.
+ * where they lie in the file, when those are built.  A V4/V5 header's
+ * colour space (calibrated RGB, or an embedded ICC profile read where
+ * it lies) is converted to sRGB: a palette once, other pixels a row
+ * at a time as they are made.
  * A matching encoder (24/32-bit uncompressed) lives in
- * rbmp_encode.c.
- *
- * What it does not implement: colour management from the V4/V5
- * header extensions (the fields are skipped). */
+ * rbmp_encode.c. */
 
 #include <stdio.h>
 #include <stdint.h>
@@ -47,6 +47,7 @@
 #include <retro_inline.h>
 
 #include <formats/image.h>
+#include <formats/image_cms.h>
 #include <formats/rbmp.h>
 #ifdef HAVE_RPNG
 #include <formats/rpng.h>
@@ -58,6 +59,10 @@
 #if defined(HAVE_RPNG) || defined(HAVE_RJPEG)
 #define RBMP_HAVE_EMBED
 #endif
+
+/* bV4CSType */
+#define RBMP_LCS_CALIBRATED_RGB 0
+#define RBMP_LCS_EMBEDDED       0x4D424544u /* 'MBED' */
 
 /* biCompression values of the embedded payloads */
 #define RBMP_BI_JPEG 4
@@ -118,7 +123,10 @@ struct rbmp
    uint32_t      *rows_row;
    size_t         rows_row_w;
    bool           rows_opaque;
-   bool           rows_wait;    /* begin wants the whole file first */
+   bool           rows_wait;    /* begin wants more of the file first */
+   /* The file's colour space to sRGB, for truecolour rows (a palette
+    * is converted at begin and needs none); NULL: nothing to do */
+   image_cms_t   *cms;
 #ifdef RBMP_HAVE_EMBED
    /* BI_JPEG/BI_PNG: the payload's decoder over the file where it
     * lies, at embed_off; embed_step 0 header, 1 iterate, 2 process */
@@ -353,6 +361,50 @@ static bool rbmp_embed_begin(rbmp_t *bmp, int compress, int offset,
 #endif
 }
 
+/* The V4/V5 colour space to sRGB in bmp->cms, NULL when there is
+ * nothing to change or the space is broken (the image is then left
+ * as it is).  False while an embedded profile is still to arrive. */
+static bool rbmp_cms_begin(rbmp_t *bmp, uint32_t type,
+      const double *xyz, const double *gamma, uint32_t off, uint32_t size)
+{
+   struct image_cms_space sp;
+   int c;
+
+   image_cms_free(bmp->cms);
+   bmp->cms = NULL;
+   image_cms_space_srgb(&sp);
+   if (type == RBMP_LCS_EMBEDDED)
+   {
+      /* Placed from the V5 header's start, the file's 14th byte, and
+       * read there */
+      size_t total = (size_t)(bmp->true_end - bmp->buff_data);
+      size_t start = 14 + (size_t)off;
+      if (!size || start > total || size > total - start)
+         return true;
+      if (bmp->s.img_buffer_end < bmp->buff_data + start + size)
+         return false;
+      if (!image_cms_space_from_icc(&sp, bmp->buff_data + start, size))
+         return true;
+   }
+   else if (type == RBMP_LCS_CALIBRATED_RGB)
+   {
+      /* No endpoints: sRGB's primaries; no gamma: sRGB's curve */
+      for (c = 0; c < 9 && xyz[c] == 0.0; c++) { }
+      if (c < 9 && !image_cms_space_set_endpoints(&sp, xyz))
+         return true;
+      for (c = 0; c < 3; c++)
+      {
+         struct image_cms_space g;
+         image_cms_space_set_gamma(&g, gamma[c]);
+         sp.curve[c] = g.curve[c];
+      }
+   }
+   else
+      return true;
+   bmp->cms = image_cms_new(&sp, 0);
+   return true;
+}
+
 static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
 {
    rbmp_context *s = &bmp->s;
@@ -360,6 +412,13 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
    int bpp, flip_vertically, pad, offset, hsz;
    int psize=0,i,j,width,rle=0;
    unsigned int mr=0,mg=0,mb=0,ma=0;
+   /* V4/V5 colour space; any other value of cs_type than these two
+    * (sRGB, the system's, a linked profile) is left as sRGB */
+   uint32_t cs_type = 0x73524742u, cs_off = 0, cs_size = 0;
+   double   cs_xyz[9], cs_gamma[3];
+
+   memset(cs_xyz, 0, sizeof(cs_xyz));
+   memset(cs_gamma, 0, sizeof(cs_gamma));
 
    /* Corrupt BMP? */
    if (rbmp_get8(s) != 'B' || rbmp_get8(s) != 'M')
@@ -491,26 +550,19 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
          mg = (uint32_t)RBMP_GET32LE(s);
          mb = (uint32_t)RBMP_GET32LE(s);
          ma = (uint32_t)RBMP_GET32LE(s);
-         /* Discard color space */
-         rbmp_get16le(s);
-         rbmp_get16le(s);
-         for (i = 0; i < 12; ++i)
-         {
-            /* Discard color space parameters */
-            rbmp_get16le(s);
-            rbmp_get16le(s);
-         }
+         cs_type = (uint32_t)RBMP_GET32LE(s);
+         /* Endpoints (FXPT2DOT30), then gamma (16.16) */
+         for (i = 0; i < 9; ++i)
+            cs_xyz[i] = (double)(uint32_t)RBMP_GET32LE(s) / 1073741824.0;
+         for (i = 0; i < 3; ++i)
+            cs_gamma[i] = (double)(uint32_t)RBMP_GET32LE(s) / 65536.0;
          if (hsz == 124)
          {
-            /* Discard rendering intent */
+            /* intent, then the profile's place from the header */
             rbmp_get16le(s);
             rbmp_get16le(s);
-            /* Discard offset of profile data */
-            rbmp_get16le(s);
-            rbmp_get16le(s);
-            /* Discard size of profile data */
-            rbmp_get16le(s);
-            rbmp_get16le(s);
+            cs_off  = (uint32_t)RBMP_GET32LE(s);
+            cs_size = (uint32_t)RBMP_GET32LE(s);
             /* Discard reserved */
             rbmp_get16le(s);
             rbmp_get16le(s);
@@ -612,6 +664,13 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
     * not from the first; with only a prefix here, begin waits for the
     * rest (nothing is taken before this point, so it starts again),
     * the caller not yet asked anything. */
+   if (!rbmp_cms_begin(bmp, cs_type, cs_xyz, cs_gamma, cs_off, cs_size))
+   {
+      /* Its profile lies past the frontier: from the start once here */
+      bmp->rows_wait = true;
+      return false;
+   }
+
    bmp->rows_opaque = false;
    if (bmp->rows)
    {
@@ -705,6 +764,15 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
        * whatever the previous image on this handle left there. */
       for (; i < (1 << bpp) && i < 256; ++i)
          pal32[i] = 0xFF000000u;
+
+      /* The colour space once, on the palette, rather than a pixel at
+       * a time */
+      if (bmp->cms)
+      {
+         image_cms_row(bmp->cms, pal32, (size_t)i, supports_rgba);
+         image_cms_free(bmp->cms);
+         bmp->cms = NULL;
+      }
 
       rbmp_skip(s, offset - 14 - hsz - psize * (hsz == 12 ? 3 : 4));
       if (bpp == 1)
@@ -1124,7 +1192,7 @@ static void rbmp_raw_rows(rbmp_t *bmp, int nrows)
     * into rows_row and handed over from there */
    bool lend            =  bmp->rows && bmp->rows->done
                         && easy == 2 && !supports_rgba
-                        && !bmp->rows_opaque;
+                        && !bmp->rows_opaque && !bmp->cms;
    int j                = bmp->row;
    int last             = j + nrows;
    ptrdiff_t row_bytes  = rbmp_row_bytes(bmp);
@@ -1370,6 +1438,9 @@ static void rbmp_raw_rows(rbmp_t *bmp, int nrows)
          }
          rbmp_skip(s, pad);
 row_done:
+         /* To sRGB in place, while the row is still in cache */
+         if (bmp->cms)
+            image_cms_row(bmp->cms, dst, s->img_x, supports_rgba);
          /* rbmp_set_rows: the row to its caller */
          if (bmp->rows)
             rbmp_row_out(bmp, dst_row, dst);
@@ -1564,6 +1635,8 @@ static void rbmp_proc_reset(rbmp_t *rbmp)
    rbmp->output_image = NULL;
    rbmp->phase        = RBMP_PHASE_IDLE;
    rbmp->rows         = NULL;
+   image_cms_free(rbmp->cms);
+   rbmp->cms          = NULL;
 #ifdef RBMP_HAVE_EMBED
    rbmp_embed_free(rbmp);
 #endif
@@ -1796,6 +1869,8 @@ int rbmp_process_image(rbmp_t *rbmp, void **buf_data,
    rbmp->output_image = NULL;   /* ownership -> caller */
    rbmp->phase        = RBMP_PHASE_IDLE;
    rbmp->rows         = NULL;
+   image_cms_free(rbmp->cms);
+   rbmp->cms          = NULL;
    return IMAGE_PROCESS_END;
 }
 

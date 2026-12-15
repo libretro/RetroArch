@@ -36,9 +36,13 @@
 #include <boolean.h>
 #include <formats/rbmp.h>
 #include <formats/image.h>
+#include <formats/image_cms.h>
 #ifdef HAVE_RPNG
 #include <formats/rpng.h>
 #endif
+
+#define ICC_FIXTURES_P3_ONLY
+#include "../image_cms/icc_fixtures.h"
 #ifdef HAVE_RJPEG
 #include <formats/rjpeg.h>
 #endif
@@ -1228,6 +1232,175 @@ static void test_embedded(void)
 }
 #endif
 
+/* ---- V4/V5 colour spaces ----------------------------------------- */
+
+#define CS_SRGB 0x73524742u
+#define CS_MBED 0x4D424544u
+
+/* A 124-byte-header BMP of @bpp (8: a 256-entry palette, 24, or 32
+ * BI_RGB), its colour space @cs with endpoints/gamma as stored
+ * (FXPT2DOT30, 16.16), and @icc after the pixels when given.  @v3
+ * makes the same pixels under a 40-byte header instead. */
+static size_t make_v5(uint8_t *f, unsigned w, unsigned h, unsigned bpp,
+      uint32_t cs, const uint32_t *xyz, const uint32_t *gam,
+      const uint8_t *icc, size_t icc_len, int v3)
+{
+   unsigned hsz  = v3 ? 40 : 124, x, y, i;
+   unsigned pal  = bpp == 8 ? 1024 : 0;
+   unsigned row  = ((w * bpp + 31) / 32) * 4;
+   size_t   off  = 14 + hsz + pal, end;
+   memset(f, 0, off);
+   f[0] = 'B'; f[1] = 'M';
+   put32le(f + 10, (uint32_t)off);
+   put32le(f + 14, hsz);
+   put32le(f + 18, w);
+   put32le(f + 22, h);
+   put16le(f + 26, 1);
+   put16le(f + 28, (uint16_t)bpp);
+   if (!v3)
+   {
+      put32le(f + 14 + 56, cs);
+      for (i = 0; i < 9 && xyz; i++)
+         put32le(f + 14 + 60 + 4 * i, xyz[i]);
+      for (i = 0; i < 3 && gam; i++)
+         put32le(f + 14 + 96 + 4 * i, gam[i]);
+   }
+   for (i = 0; i < pal / 4; i++)
+   {
+      f[14 + hsz + 4 * i]     = (uint8_t)(i * 3);
+      f[14 + hsz + 4 * i + 1] = (uint8_t)(i * 7 + 11);
+      f[14 + hsz + 4 * i + 2] = (uint8_t)(255 - i);
+   }
+   for (y = 0; y < h; y++)
+      for (x = 0; x < row; x++)
+         f[off + (size_t)y * row + x] =
+            (uint8_t)((x * 29u + y * 61u + x * y) & 0xFF);
+   end = off + (size_t)row * h;
+   if (icc && !v3)
+   {
+      /* Placed from the header's start, as V5 places it */
+      put32le(f + 14 + 112, (uint32_t)(end - 14));
+      put32le(f + 14 + 116, (uint32_t)icc_len);
+      memcpy(f + end, icc, icc_len);
+      end += icc_len;
+   }
+   return end;
+}
+
+static image_cms_t *cms_from(const uint32_t *xyz, const uint32_t *gam)
+{
+   struct image_cms_space sp;
+   double   e[9];
+   int      i;
+   image_cms_space_srgb(&sp);
+   for (i = 0; i < 9; i++)
+      e[i] = xyz[i] / 1073741824.0;
+   image_cms_space_set_endpoints(&sp, e);
+   for (i = 0; i < 3; i++)
+   {
+      struct image_cms_space g;
+      image_cms_space_set_gamma(&g, gam[i] / 65536.0);
+      sp.curve[i] = g.curve[i];
+   }
+   return image_cms_new(&sp, 0);
+}
+
+/* @name decodes as the same pixels under a plain header, put through
+ * @cms (none: unchanged), whole, a few bytes at a time and as rows */
+static void cs_case(const char *name, unsigned bpp, uint32_t cs,
+      const uint32_t *xyz, const uint32_t *gam, const uint8_t *icc,
+      size_t icc_len, const image_cms_t *cms, bool rgba)
+{
+   static uint8_t f[1 << 16], g[1 << 16];
+   uint32_t *got = NULL, *plain = NULL, *part = NULL;
+   unsigned  w = 23, h = 9, ow = 0, oh = 0, pw = 0, ph = 0;
+   size_t    n = (size_t)w * h, len, glen;
+   struct rbmp_rows rows;
+   struct rows_seen seen;
+   int       bad = 0, rc;
+
+   len  = make_v5(f, w, h, bpp, cs, xyz, gam, icc, icc_len, 0);
+   glen = make_v5(g, w, h, bpp, cs, xyz, gam, NULL, 0, 1);
+   rc   = rows_decode(f, len, rgba, 0, NULL, &got, &ow, &oh);
+   if (rows_decode(g, glen, rgba, 0, NULL, &plain, &pw, &ph)
+         != IMAGE_PROCESS_END || rc != IMAGE_PROCESS_END || !got || !plain)
+      bad |= 1;
+   else
+   {
+      if (cms)
+         image_cms_row(cms, plain, n, rgba);
+      if (memcmp(got, plain, n * 4))
+         bad |= 2;
+   }
+   rc = rows_decode(f, len, rgba, 7, NULL, &part, &pw, &ph);
+   if (rc != IMAGE_PROCESS_END || !part || !got || memcmp(part, got, n * 4))
+      bad |= 4;
+   free(part);
+   part = NULL;
+   memset(&seen, 0, sizeof(seen));
+   rows.size = seen_size;
+   rows.done = seen_done;
+   rows.user = &seen;
+   rc = rows_decode(f, len, rgba, 7, &rows, &part, &pw, &ph);
+   if (     rc != IMAGE_PROCESS_END || part || seen.told != h || !seen.img
+#ifndef MSB_FIRST
+         || !got || memcmp(seen.img, got, n * 4)
+#endif
+         )
+      bad |= 8;
+   free(seen.img);
+   free(part);
+   free(got);
+   free(plain);
+   if (bad)
+   {
+      printf("[ERROR] %s: failed checks 0x%x\n", name, bad);
+      failures++;
+   }
+   else
+      printf("[SUCCESS] %s\n", name);
+}
+
+static void test_colour_space(void)
+{
+   /* P3's primaries in XYZ (D65), FXPT2DOT30, and gamma 1.8 */
+   static const uint32_t p3[9] = {
+      0x1F23FA7Au, 0x0EA784EEu, 0x00000000u,
+      0x1100B311u, 0x2C4571A6u, 0x02E3233Du,
+      0x0CAF978Du, 0x0513096Cu, 0x42CFFC0Bu };
+   static const uint32_t g18[3] = { 0x1CCCD, 0x1CCCD, 0x1CCCD };
+   static const uint32_t g10[3] = { 0x10000, 0x10000, 0x10000 };
+   static const uint32_t zero[9] = { 0 };
+   image_cms_t *c18 = cms_from(p3, g18);
+   image_cms_t *c10 = cms_from(zero, g10);
+   image_cms_t *icc = NULL;
+   {
+      struct image_cms_space sp;
+      if (image_cms_space_from_icc(&sp, icc_p3, sizeof(icc_p3)))
+         icc = image_cms_new(&sp, 0);
+   }
+
+   cs_case("BMP V5 sRGB: as a plain header", 24, CS_SRGB, NULL, NULL,
+         NULL, 0, NULL, true);
+   cs_case("BMP V5 calibrated, nothing given: as a plain header", 24, 0,
+         zero, zero, NULL, 0, NULL, true);
+   cs_case("BMP V5 calibrated P3 at gamma 1.8", 24, 0, p3, g18, NULL, 0,
+         c18, true);
+   cs_case("BMP V5 calibrated P3 at gamma 1.8 (ARGB)", 24, 0, p3, g18,
+         NULL, 0, c18, false);
+   cs_case("BMP V5 palette at gamma 1.0: the palette through it", 8, 0,
+         zero, g10, NULL, 0, c10, true);
+   cs_case("BMP V5 embedded P3 profile after the pixels", 24, CS_MBED,
+         NULL, NULL, icc_p3, sizeof(icc_p3), icc, true);
+   cs_case("BMP V5 32-bit ARGB rows with a profile: not lent unconverted",
+         32, CS_MBED, NULL, NULL, icc_p3, sizeof(icc_p3), icc, false);
+   cs_case("BMP V5 embedded profile cut short: as a plain header", 24,
+         CS_MBED, NULL, NULL, icc_p3, 100, NULL, true);
+   image_cms_free(c18);
+   image_cms_free(c10);
+   image_cms_free(icc);
+}
+
 int main(void)
 {
    test_img_y_int_min();
@@ -1248,6 +1421,7 @@ int main(void)
 #if defined(HAVE_RPNG) || defined(HAVE_RJPEG)
    test_embedded();
 #endif
+   test_colour_space();
 
    if (failures)
    {

@@ -174,6 +174,7 @@ ANIM_WINDOW_SOURCES := preview_anim_window_test.c \
            $(LIBRETRO_COMM_DIR)/formats/image_texture.c $(LIBRETRO_COMM_DIR)/streams/image_texture_file.c \
            $(LIBRETRO_COMM_DIR)/formats/image_transfer.c \
            $(LIBRETRO_COMM_DIR)/formats/png/rpng.c \
+           $(LIBRETRO_COMM_DIR)/formats/image/image_cms.c \
            $(LIBRETRO_COMM_DIR)/formats/png/rpng_apng.c \
            $(LIBRETRO_COMM_DIR)/formats/vp8/rvp8.c \
            $(LIBRETRO_COMM_DIR)/formats/webp/rwebp.c \
@@ -371,6 +372,7 @@ BLIT_BANDS_SOURCES := preview_blit_bands_test.c \
 BENCH_SOURCES := preview_decode_bench.c $(filter-out preview_blit_bands_test.c,$(BLIT_BANDS_SOURCES)) \
                  $(LIBRETRO_COMM_DIR)/formats/image_transfer.c \
                  $(LIBRETRO_COMM_DIR)/formats/png/rpng.c \
+                 $(LIBRETRO_COMM_DIR)/formats/image/image_cms.c \
                  $(LIBRETRO_COMM_DIR)/formats/png/rpng_apng.c \
                  $(LIBRETRO_COMM_DIR)/encodings/encoding_deflate.c \
                  $(LIBRETRO_COMM_DIR)/encodings/encoding_crc32.c \

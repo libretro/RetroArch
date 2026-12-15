@@ -416,6 +416,10 @@ jobs:
             rtga_test
             rbmp_test
             rbmp_encode_test
+            # Colour spaces to sRGB, pinned to LittleCMS, through rpng
+            # (gAMA/cHRM/sRGB/iCCP/cICP, every colour type, Adam7, rows,
+            # APNG) and left alone where nothing would change.
+            image_cms_test
             # Every 16-bit input through each pixconv converter, with
             # SSE2, with MMX only, and with no SIMD at all; the wide
             # build also runs each AVX2 / AVX-512 tier the runner has.
