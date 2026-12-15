@@ -2677,7 +2677,9 @@ int menu_enum_index_find(menu_label_index_t *ix,
  * The binders read neither a row's path nor its index, so a row of
  * the same type, entry, setting and label as the row before it, under
  * the same menu, is bound the way that one was: a folder's rows are
- * nearly all alike. Main thread, as every bind is. */
+ * nearly all alike; a playlist's rows are bound with no label (see
+ * menu_cbs_init), so they are all alike. Main thread, as every bind
+ * is. */
 static struct
 {
    const file_list_t *list;
@@ -2703,8 +2705,9 @@ static bool menu_cbs_reuse(const menu_ctx_driver_t *menu_driver_ctx,
          || menu_cbs_last.type     != type
          || menu_cbs_last.enum_idx != cbs->enum_idx
          || menu_cbs_last.setting  != cbs->setting
-         || !list->list[idx - 1].label
-         || strcmp(list->list[idx - 1].label, label)
+         || (   cbs->enum_idx != MENU_ENUM_LABEL_PLAYLIST_ENTRY
+             && (   !list->list[idx - 1].label
+                 || strcmp(list->list[idx - 1].label, label)))
          || strcmp(menu_cbs_last.menu_lbl, menu_lbl))
       return false;
    cbs->action_iterate       = b->action_iterate;
@@ -2772,6 +2775,16 @@ static void menu_cbs_init(
 
    if (!label || !menu_lbl)
       return;
+
+   /* A playlist row's label is its content path, never a menu label:
+    * the binders are given none, so a path that happens to spell a
+    * menu label ("history", say) binds no handler of that label, and
+    * every row of a playlist binds alike. */
+   if (cbs->enum_idx == MENU_ENUM_LABEL_PLAYLIST_ENTRY)
+   {
+      label   = "";
+      lbl_len = 0;
+   }
 
    if (menu_cbs_reuse(menu_driver_ctx, list, cbs, label, type, idx,
             menu_lbl))
