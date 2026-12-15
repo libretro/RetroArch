@@ -297,6 +297,7 @@ OBJ += \
        $(LIBRETRO_COMM_DIR)/compat/compat_strldup.o \
        $(LIBRETRO_COMM_DIR)/lists/file_list.o \
        $(LIBRETRO_COMM_DIR)/lists/dir_list.o \
+       $(LIBRETRO_COMM_DIR)/lists/retro_msort.o \
        $(LIBRETRO_COMM_DIR)/file/retro_dirent.o \
        $(LIBRETRO_COMM_DIR)/file/file_watch.o \
        $(LIBRETRO_COMM_DIR)/streams/stdin_stream.o \
@@ -342,10 +343,13 @@ OBJ += \
        gfx/video_driver.o \
        gfx/common/video_mode_select.o \
        gfx/video_views.o \
+       gfx/video_screen_prefs.o \
        gfx/gfx_display.o \
        gfx/gfx_animation.o \
        gfx/gfx_instrument.o \
        gfx/gfx_surface.o \
+       gfx/video_screen_images.o \
+       gfx/video_screen_shaders.o \
        gfx/gfx_thumbnail.o \
        gfx/gfx_thumbnail_match.o \
        gfx/gfx_thumbnail_results.o \
@@ -2618,6 +2622,12 @@ endif
 ifeq ($(HAVE_RBMP), 1)
    DEFINES += -DHAVE_RBMP
    OBJ += $(LIBRETRO_COMM_DIR)/formats/bmp/rbmp.o
+endif
+
+# Colour spaces to sRGB, for rpng, rjpeg, rbmp and rwebp: once whichever
+# is built
+ifneq ($(filter 1,$(HAVE_RPNG) $(HAVE_RJPEG) $(HAVE_RBMP) $(HAVE_RWEBP)),)
+   OBJ += $(LIBRETRO_COMM_DIR)/formats/image/image_cms.o
 endif
 
 ifeq ($(HAVE_RWEBP), 1)

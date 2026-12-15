@@ -294,6 +294,42 @@ void playlist_init_cached_defer_abort(void);
  */
 void playlist_free(playlist_t *playlist);
 
+/* An entry's strings, as a reader on another thread needs them */
+typedef struct playlist_lend_row
+{
+   const char *path;
+   const char *label;
+   const char *crc32;
+   const char *db_name;
+   const char *core_path;
+} playlist_lend_row_t;
+
+typedef struct playlist_lend
+{
+   playlist_lend_row_t *rows; /* One per entry, in playlist order */
+   size_t count;
+   struct file_list_strings *held; /* The playlist's store, held */
+   struct file_list_strings *own;  /* Strings set after load, copied */
+} playlist_lend_t;
+
+/**
+ * playlist_lend:
+ * @playlist           : Playlist handle.
+ *
+ * Lends the entries' strings to a reader on any thread, so it need not
+ * read and parse the file again. Strings read from the file are lent
+ * as they are, with a hold on the store they lie in; only strings set
+ * since (an update, a history push) are copied. Call on the thread
+ * that owns @playlist; the lend stays good whatever happens to the
+ * playlist after, freed or changed.
+ *
+ * Returns: the lend, freed with playlist_lend_free() on any thread,
+ * or NULL on allocation failure.
+ **/
+playlist_lend_t *playlist_lend(playlist_t *playlist);
+
+void playlist_lend_free(playlist_lend_t *lend);
+
 /**
  * playlist_clear:
  * @playlist        	   : Playlist handle.
@@ -340,6 +376,17 @@ void playlist_get_index(playlist_t *playlist,
  **/
 void playlist_delete_index(playlist_t *playlist,
       size_t idx);
+
+/**
+ * playlist_delete_marked:
+ * @playlist            : Playlist handle.
+ * @marks               : One byte per entry; non-zero deletes it.
+ *
+ * Deletes every marked entry in one pass, the others keeping their
+ * order: what deleting them one at a time would leave, without moving
+ * the rest of the list for each.
+ **/
+void playlist_delete_marked(playlist_t *playlist, const uint8_t *marks);
 
 /**
  * playlist_delete_by_path:
@@ -468,11 +515,44 @@ bool playlist_dedup_check_add(playlist_dedup_t *dedup,
 
 void playlist_dedup_free(playlist_dedup_t *dedup);
 
+/**
+ * playlist_push_unchecked_dedup:
+ *
+ * playlist_push_unchecked() of the entry whose path (the same string,
+ * by pointer) was given to the last playlist_dedup_check_add() on
+ * @dedup, found absent and recorded: the path is not resolved again,
+ * the record's path ID is copied. Any other entry is pushed as
+ * playlist_push_unchecked() pushes it.
+ **/
+bool playlist_push_unchecked_dedup(playlist_t *playlist,
+      const struct playlist_entry *entry, playlist_dedup_t *dedup);
+
 char *playlist_get_conf_path(playlist_t *playlist);
 
 uint32_t playlist_get_size(playlist_t *playlist);
 
 void playlist_write_file(playlist_t *playlist);
+
+/* playlist_write_file() a batch of entries at a time, for a task that
+ * must not hold a frame for a large playlist. playlist_write_begin()
+ * opens the temporary and writes the header, or returns NULL when
+ * there is nothing to write (as playlist_write_file() skips) or it
+ * cannot open. playlist_write_step() writes entries, consulting
+ * @budget_cb between them (at least one a call); 1 when all are out,
+ * 0 to be called again. playlist_write_end() finishes the file and
+ * moves it over the playlist's, as playlist_write_file() does; true
+ * when it did. playlist_write_abort() drops the temporary, leaving the
+ * file as it was. @playlist must not change between begin and end. */
+typedef struct playlist_write playlist_write_t;
+
+playlist_write_t *playlist_write_begin(playlist_t *playlist);
+
+int playlist_write_step(playlist_write_t *w, playlist_t *playlist,
+      bool (*budget_cb)(void *userdata), void *userdata);
+
+bool playlist_write_end(playlist_write_t *w, playlist_t *playlist);
+
+void playlist_write_abort(playlist_write_t *w);
 
 void playlist_write_runtime_file(playlist_t *playlist);
 
@@ -491,6 +571,16 @@ playlist_t *playlist_get_cached(void);
  *   a simple method for ensuring that files
  *   are always kept synced with user settings */
 bool playlist_init_cached(const playlist_config_t *config);
+
+/* Main thread. @playlist, which has just written the file the cache
+ * holds, becomes the cache, instead of that file being read and parsed
+ * back. Returns true when it took @playlist over; false, leaving it to
+ * the caller, when there is no cache, the configs differ or @playlist
+ * has changes it did not write. */
+bool playlist_cached_adopt(playlist_t *playlist);
+
+/* True while @playlist has changes its file does not have */
+bool playlist_is_modified(const playlist_t *playlist);
 
 void command_playlist_push_write(
       playlist_t *playlist,
@@ -511,6 +601,28 @@ bool playlist_index_is_valid(playlist_t *playlist, size_t idx,
  * and core paths */
 bool playlist_index_entries_are_equal(
       playlist_t *playlist, size_t idx_a, size_t idx_b);
+
+/* Finds the duplicates a front-to-back pass deletes: each entry
+ * playlist_index_entries_are_equal() to one after it. A hash of the
+ * content paths stands in for comparing every pair; each candidate is
+ * still checked with playlist_index_entries_are_equal() itself, so the
+ * entries found are the same.
+ *
+ * playlist_dup_scan_new() sizes it for @playlist as it is, which must
+ * not change until the scan is done. playlist_dup_scan_step() marks
+ * @marks[i] for each duplicate (one byte per entry, zeroed by the
+ * caller), consulting @budget_cb between entries (at least one entry
+ * a call); 1 when done, 0 to be called again. Out of memory, the scan
+ * compares every pair instead, with the same result. */
+typedef struct playlist_dup_scan playlist_dup_scan_t;
+
+playlist_dup_scan_t *playlist_dup_scan_new(playlist_t *playlist);
+
+int playlist_dup_scan_step(playlist_dup_scan_t *scan,
+      playlist_t *playlist, uint8_t *marks,
+      bool (*budget_cb)(void *userdata), void *userdata);
+
+void playlist_dup_scan_free(playlist_dup_scan_t *scan);
 
 void playlist_get_crc32(playlist_t *playlist, size_t idx,
       const char **crc32);

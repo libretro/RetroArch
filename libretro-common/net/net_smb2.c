@@ -63,6 +63,7 @@
 #define STATUS_NO_MORE_FILES            0x80000006
 #define STATUS_OBJECT_NAME_NOT_FOUND    0xc0000034
 #define STATUS_OBJECT_NAME_COLLISION    0xc0000035
+#define STATUS_OBJECT_PATH_NOT_FOUND    0xc000003a
 #define STATUS_LOGON_FAILURE            0xc000006d
 
 #define DIALECT_202 0x0202
@@ -1912,7 +1913,11 @@ static int rsmb_create(struct rsmb_ctx *c, const char *path,
       return -1;
    if (c->status != STATUS_SUCCESS || rlen < 88)
    {
-      rsmb_err(c, c->status == STATUS_OBJECT_NAME_NOT_FOUND ? "not found" : "open refused");
+      int missing =  c->status == STATUS_OBJECT_NAME_NOT_FOUND
+                  || c->status == STATUS_OBJECT_PATH_NOT_FOUND;
+      rsmb_err(c, missing ? "not found" : "open refused");
+      if (missing)
+         return -ENOENT;
       return c->status == STATUS_OBJECT_NAME_COLLISION ? -EEXIST : -1;
    }
    memcpy(fid, r + 64, 16);
@@ -2277,9 +2282,11 @@ int rsmb_stat(struct rsmb_ctx *c, const char *path, struct rsmb_stat *st)
    uint8_t  fid[16];
    uint64_t size = 0;
    int      is_dir = 0;
-   if (rsmb_create(c, path, SMB2_FILE_READ_ATTRIBUTES | SMB2_SYNCHRONIZE, SMB2_FILE_OPEN, 0,
-            fid, &size, &is_dir) != 0)
-      return -1;
+   int      rc     = rsmb_create(c, path,
+         SMB2_FILE_READ_ATTRIBUTES | SMB2_SYNCHRONIZE, SMB2_FILE_OPEN, 0,
+         fid, &size, &is_dir);
+   if (rc != 0)
+      return rc;
    /* mtime from the CREATE reply: LastWriteTime at offset 32 */
    st->size   = size;
    st->is_dir = is_dir;

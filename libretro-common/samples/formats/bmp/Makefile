@@ -5,14 +5,32 @@ TARGET_TEST2 := rbmp_encode_test
 
 LIBRETRO_COMM_DIR := ../../..
 
+# rpng and rjpeg decode BI_PNG/BI_JPEG payloads and image_cms takes
+# colour spaces to sRGB; rbmp.o is shared by both targets, so both
+# link them
+EMBED_SOURCES := \
+	$(LIBRETRO_COMM_DIR)/formats/png/rpng.c \
+	$(LIBRETRO_COMM_DIR)/formats/image/image_cms.c \
+	$(LIBRETRO_COMM_DIR)/formats/jpeg/rjpeg.c
+
+# What they need, which the encode test already has
 SOURCES := \
 	rbmp_test.c \
-	$(LIBRETRO_COMM_DIR)/formats/bmp/rbmp.c
+	$(LIBRETRO_COMM_DIR)/formats/bmp/rbmp.c \
+	$(EMBED_SOURCES) \
+	$(LIBRETRO_COMM_DIR)/streams/trans_stream.c \
+	$(LIBRETRO_COMM_DIR)/streams/trans_stream_pipe.c \
+	$(LIBRETRO_COMM_DIR)/streams/trans_stream_deflate.c \
+	$(LIBRETRO_COMM_DIR)/encodings/encoding_deflate.c \
+	$(LIBRETRO_COMM_DIR)/encodings/encoding_crc32.c \
+	$(LIBRETRO_COMM_DIR)/features/features_cpu.c \
+	$(LIBRETRO_COMM_DIR)/time/rtime.c
 
 # The encode round-trip test drives the pure encoder, the memory-stream
 # variant and the path adapter, so it needs the intfstream/file stack.
 TEST2_SOURCES := \
 	rbmp_encode_test.c \
+	$(EMBED_SOURCES) \
 	$(LIBRETRO_COMM_DIR)/formats/bmp/rbmp.c \
 	$(LIBRETRO_COMM_DIR)/formats/bmp/rbmp_encode.c \
 	$(LIBRETRO_COMM_DIR)/file/rbmp_file.c \
@@ -44,7 +62,7 @@ TEST2_SOURCES := \
 OBJS := $(call sample_objs,$(SOURCES:.c=.o))
 TEST2_OBJS := $(call sample_objs,$(TEST2_SOURCES:.c=.o))
 
-CFLAGS += -Wall -pedantic -std=gnu99 -g1 -I$(LIBRETRO_COMM_DIR)/include
+CFLAGS += -Wall -pedantic -std=gnu99 -g1 -DHAVE_RPNG -DHAVE_RJPEG -I$(LIBRETRO_COMM_DIR)/include
 
 # The samples workflow passes SANITIZER=address,undefined to every
 # sample dir.  Without this block the variable was accepted and

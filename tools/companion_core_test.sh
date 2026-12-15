@@ -48,6 +48,7 @@ SRCS="ui/companion/companion_core.c \
       $LC/formats/video_player.c \
       $LC/formats/data_transfer.c $LC/streams/data_transfer_file.c \
       $LC/formats/png/rpng.c \
+      $LC/formats/image/image_cms.c \
       $LC/formats/png/rpng_apng.c \
       $LC/formats/png/rpng_encode.c \
       $LC/file/rpng_file.c \

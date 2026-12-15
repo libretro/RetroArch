@@ -409,6 +409,8 @@ void *savefile_ptr_get_console(unsigned console)
 bool audio_driver_jump_fade_begin(void) { return false; }
 void audio_driver_jump_fade_end(bool ramped) { (void)ramped; }
 
+void runloop_savestate_files_changed(void) { }
+
 bool runloop_get_savestate_path(char *path, size_t len, int slot)
 {
    snprintf(path, len, "save_state_io_test_auto_%d.state", slot);

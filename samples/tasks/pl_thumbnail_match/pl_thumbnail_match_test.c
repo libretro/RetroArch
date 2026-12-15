@@ -983,7 +983,8 @@ static void count_leftovers(retro_task_t *task, retro_time_t took)
    pl_thumb_match_t *m = (pl_thumb_match_t*)task->state;
    if (     task->handler == task_pl_thumbnail_match_handler && m
          && m->status == PL_THUMB_MATCH_DONE
-         && (     m->dir || m->index || m->playlist || m->want || m->hits
+         && (     m->dir || m->index || m->want || m->hits
+               || (m->lend && !(m->flags & PL_THUMB_MATCH_FLAG_THEN_RESOLVE))
                || m->rdbs || m->system_art || m->scratch || m->scan))
       leftovers++;
 }
@@ -3410,7 +3411,7 @@ static void measure_item(retro_task_t *task, retro_time_t took)
    }
    if (!(m->flags & PL_THUMB_MATCH_FLAG_RESOLVE))
       return;
-   if (m->status > PL_THUMB_MATCH_RESOLVE && m->playlist)
+   if (m->status > PL_THUMB_MATCH_RESOLVE && m->lend)
       kept_playlist++;
    if (     m->status > PL_THUMB_MATCH_RDB
          && (m->want || m->rdbs || m->system_art || m->scan))
@@ -3572,6 +3573,78 @@ static void lane_bounded(void)
             (unsigned)all_reads, index_items, t1_items);
 }
 
+/* A push with the playlist lends its strings: the resolve neither reads
+ * nor parses the file, and a string set after the load (copied, as the
+ * playlist may free it) outlives the playlist. */
+static void lane_lend(void)
+{
+   char hist[128];
+   char hist_cache[128];
+   struct playlist_entry update;
+   playlist_t *playlist;
+   unsigned had = failures;
+   /* 3 KB of paths, kept off the stack */
+   playlist_config_t *config = (playlist_config_t*)calloc(1,
+         sizeof(*config));
+
+   if (!config)
+   {
+      CHECK(false, "OOM for the lend lane config");
+      return;
+   }
+   fixture_init();
+   fill_pathname_join_special(hist, FIX, FILE_PATH_CONTENT_HISTORY,
+         sizeof(hist));
+   strlcpy(hist_cache, hist, sizeof(hist_cache));
+   strlcat(hist_cache, ".thumbs", sizeof(hist_cache));
+   filestream_delete(hist_cache);
+   write_text(hist, "{\"version\": \"1.5\", \"items\": ["
+         "{\"path\": \"/roms/smb.nes\", \"label\": \"not yet\", "
+         "\"core_path\": \"" HIST_CORE "\", \"core_name\": \"NES\", "
+         "\"crc32\": \"\", \"db_name\": \"\"}, "
+         "{\"path\": \"/roms/" SYS "/kid.nes\", \"label\": \"Kid Icarus (U)\", "
+         "\"core_path\": \"/cores/other_libretro.so\", "
+         "\"core_name\": \"Other\", \"crc32\": \"\", \"db_name\": \"\"}]}\n");
+   config->capacity = 8192;
+   playlist_config_set_path(config, hist);
+   hist_core.databases = (char*)SYS "|Nintendo - Family Computer Disk System";
+
+   task_queue_init(false, NULL);
+   playlist = playlist_init(config);
+   CHECK(playlist && playlist_size(playlist) == 2, "lend: history loads");
+   memset(&update, 0, sizeof(update));
+   update.label = (char*)"super mario bros";
+   playlist_update(playlist, 0, &update);
+   /* What the file says no longer counts */
+   write_text(hist, "not a playlist\n");
+   CHECK(task_push_pl_thumbnail_match(config, playlist, thumbs_dir, "",
+         false, true), "lend: push history");
+   playlist_free(playlist);
+   run(0);
+   CHECK(string_is_equal(find_box("/roms/smb.nes", "super mario bros", SYS),
+         "Super Mario Bros. (World).png"),
+         "lend: the label set after the load, from the lend");
+   CHECK(string_is_equal(find_box("/roms/" SYS "/kid.nes", "Kid Icarus (U)",
+         SYS), "Kid Icarus (USA).png"),
+         "lend: a string read from the file, borrowed");
+
+   /* Without the playlist the task reads the file, which is not one */
+   gfx_thumbnail_results_deinit();
+   filestream_delete(hist_cache);
+   CHECK(task_push_pl_thumbnail_match(config, NULL, thumbs_dir, "",
+         false, true), "lend: push without the playlist");
+   run(0);
+   CHECK(!find_box("/roms/" SYS "/kid.nes", "Kid Icarus (U)", SYS),
+         "lend: no playlist given, the file is read");
+   hist_core.databases = NULL;
+   task_queue_deinit();
+   gfx_thumbnail_results_deinit();
+   filestream_delete(hist_cache);
+   free(config);
+   if (failures == had)
+      fprintf(stderr, "[pass] lend\n");
+}
+
 int main(void)
 {
    shim_vfs();
@@ -3594,6 +3667,7 @@ int main(void)
    lane_evict_resolve();
    lane_load_first();
    lane_history();
+   lane_lend();
    lane_pacing();
    lane_t1();
    lane_download_note();

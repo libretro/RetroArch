@@ -8,6 +8,8 @@ LIBRETRO_COMM_DIR := $(CORE_DIR)/libretro-common
 SOURCES_C := \
 	$(CORE_DIR)/samples/playlist/playlist_parity_test.c \
 	$(CORE_DIR)/playlist.c \
+	$(CORE_DIR)/libretro-common/lists/file_list.c \
+	$(CORE_DIR)/libretro-common/compat/compat_strcasestr.c \
 	$(CORE_DIR)/verbosity.c \
 	$(CORE_DIR)/samples/ui_companion_log_stub.c \
 	$(LIBRETRO_COMM_DIR)/formats/json/rjson.c \

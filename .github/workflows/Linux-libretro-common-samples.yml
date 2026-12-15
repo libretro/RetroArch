@@ -416,6 +416,10 @@ jobs:
             rtga_test
             rbmp_test
             rbmp_encode_test
+            # Colour spaces to sRGB, pinned to LittleCMS, through rpng
+            # (gAMA/cHRM/sRGB/iCCP/cICP, every colour type, Adam7, rows,
+            # APNG) and left alone where nothing would change.
+            image_cms_test
             # Every 16-bit input through each pixconv converter, with
             # SSE2, with MMX only, and with no SIMD at all; the wide
             # build also runs each AVX2 / AVX-512 tier the runner has.
@@ -542,6 +546,10 @@ jobs:
             # A writer updates a record two million times while three
             # threads copy it: no copy torn, none going back.
             retro_seqlock_test
+            # The same over two copies behind one stamp: each copy is the
+            # update its stamp names, and a writer stopped part way holds
+            # no reader up.
+            retro_seqlatch_test
             # Twenty threads change one record two million times in all
             # while three copy it: no change lost, no copy torn.
             retro_cas_record_test
@@ -2078,7 +2086,7 @@ jobs:
     name: task_queue samples under mingw-w64 + Wine
     runs-on: ubuntu-latest
     env:
-      APT_PKGS: build-essential gcc-mingw-w64-x86-64 wine wine64
+      APT_PKGS: build-essential gcc-mingw-w64-x86-64 libz-mingw-w64-dev wine wine64
     timeout-minutes: 15
 
     steps:
@@ -2139,6 +2147,25 @@ jobs:
             else
               rc=$?
               printf '::error title=Test failed under Wine::%s exited with status %d\n' "$t" "$rc"
+              fails=$((fails+1))
+            fi
+          done
+          [[ $fails -eq 0 ]]
+
+      - name: Build the image decoder samples for Windows
+        shell: bash
+        working-directory: libretro-common/samples/formats
+        run: |
+          set -u
+          # The decoders' tests are required to build for Windows too;
+          # jpeg, jpeg_encode and one png test did not link there
+          # (retro_sleep_us lives in time/rtime.c on Win32) and nothing
+          # noticed.
+          fails=0
+          for d in bmp jpeg jpeg_encode png image_cms; do
+            printf '\n[build] %s\n' "$d"
+            if ! ( cd "$d" && make clean && make CC=x86_64-w64-mingw32-gcc all ); then
+              printf '::error title=mingw build failed::%s does not build for Windows\n' "$d"
               fails=$((fails+1))
             fi
           done
@@ -2445,6 +2472,126 @@ jobs:
       - name: Save ccache
         # Only master's pushes keep a cache: pull requests restore
         # master's, so one push does not evict the next one's.
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/master'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ matrix.arch }}-${{ github.sha }}
+
+  libco-cross:
+    name: Cross-arch libco and link_sched (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    env:
+      APT_PKGS: build-essential ${{ matrix.apt_pkgs }} qemu-user ccache
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            cc: aarch64-linux-gnu-gcc
+            apt_pkgs: gcc-aarch64-linux-gnu
+            qemu: qemu-aarch64
+            sysroot: /usr/aarch64-linux-gnu
+          - arch: armv7-arm
+            cc: arm-linux-gnueabihf-gcc -marm
+            apt_pkgs: gcc-arm-linux-gnueabihf
+            qemu: qemu-arm
+            sysroot: /usr/arm-linux-gnueabihf
+          - arch: armv7-thumb
+            cc: arm-linux-gnueabihf-gcc -mthumb
+            apt_pkgs: gcc-arm-linux-gnueabihf
+            qemu: qemu-arm
+            sysroot: /usr/arm-linux-gnueabihf
+          - arch: ppc64le
+            cc: powerpc64le-linux-gnu-gcc
+            apt_pkgs: gcc-powerpc64le-linux-gnu
+            qemu: qemu-ppc64le
+            sysroot: /usr/powerpc64le-linux-gnu
+          - arch: riscv64
+            cc: riscv64-linux-gnu-gcc
+            apt_pkgs: gcc-riscv64-linux-gnu
+            qemu: qemu-riscv64
+            sysroot: /usr/riscv64-linux-gnu
+          - arch: s390x
+            cc: s390x-linux-gnu-gcc
+            apt_pkgs: gcc-s390x-linux-gnu
+            qemu: qemu-s390x
+            sysroot: /usr/s390x-linux-gnu
+          - arch: loongarch64
+            cc: loongarch64-linux-gnu-gcc
+            apt_pkgs: gcc-loongarch64-linux-gnu
+            qemu: qemu-loongarch64
+            sysroot: /usr/loongarch64-linux-gnu
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Apt cache key
+        id: apt
+        run: sh .github/workflows/scripts/apt-cache-key.sh "$APT_PKGS"
+
+      - name: Restore apt cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.apt-cache
+          key: ${{ steps.apt.outputs.key }}
+          restore-keys: ${{ steps.apt.outputs.prefix }}
+
+      - name: Install dependencies
+        timeout-minutes: 20
+        run: sh .github/workflows/scripts/apt-install.sh $APT_PKGS
+
+      - name: Save apt cache
+        if: env.APT_CACHE_SAVE == '1'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.apt-cache
+          key: ${{ steps.apt.outputs.key }}
+
+      - name: Link with lld
+        run: sh .github/workflows/scripts/use-lld.sh
+
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ matrix.arch }}-${{ github.sha }}
+          restore-keys: |
+            ccache-${{ github.workflow }}-${{ github.job }}-${{ matrix.arch }}-
+
+      - name: Enable ccache
+        run: |
+          set -eu
+          export CCACHE_DIR="$HOME/.ccache"
+          echo "CCACHE_DIR=$CCACHE_DIR" >> "$GITHUB_ENV"
+          echo "/usr/lib/ccache" >> "$GITHUB_PATH"
+          ccache -M 250M
+          ccache -z
+
+      - name: Build and run libco context_test for ${{ matrix.arch }}
+        shell: bash
+        working-directory: libretro-common/samples/libco/context
+        run: |
+          set -euo pipefail
+          make clean
+          make CC="${{ matrix.cc }}" RUNNER="${{ matrix.qemu }} -L ${{ matrix.sysroot }}" check
+
+      - name: Build and run link_sched_test for ${{ matrix.arch }}
+        shell: bash
+        working-directory: libretro-common/samples/link/link_sched_test
+        run: |
+          set -euo pipefail
+          make clean
+          make CC="${{ matrix.cc }}" RUNNER="${{ matrix.qemu }} -L ${{ matrix.sysroot }}" check
+
+      - name: ccache statistics
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: ccache -sv
+
+      - name: Save ccache
         if: success() && github.event_name == 'push' && github.ref == 'refs/heads/master'
         uses: actions/cache/save@v4
         with:

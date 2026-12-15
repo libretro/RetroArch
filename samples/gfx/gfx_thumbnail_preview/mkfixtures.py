@@ -22,6 +22,11 @@ from webm_audio_padding import pad as pad_webm_audio, insert_void
 
 CONTAINERS = {b'moov', b'trak', b'mdia', b'minf', b'stbl', b'edts', b'udta'}
 
+# The moov after the media, as ffmpeg writes an MP4 unless told
+# otherwise - said here, since a build or wrapper whose default is
+# +faststart would turn every "trailing moov" fixture into a leading one
+TRAILING_MOOV = ['-movflags', '-faststart']
+
 
 def parse(buf, start, end):
     out, pos = [], start
@@ -66,6 +71,37 @@ def rewrite(buf, start, end, shift):
 def boxes(path):
     buf = open(path, 'rb').read()
     return buf, {t: (p, s, h) for (p, s, t, h) in parse(buf, 0, len(buf))}
+
+
+def top_boxes(path):
+    """The file's top-level box types in order, read from headers only
+    (the padded fixtures are gigabytes, mostly a sparse hole)."""
+    out, pos = [], 0
+    size = os.path.getsize(path)
+    with open(path, 'rb') as f:
+        while pos + 8 <= size:
+            f.seek(pos)
+            h = f.read(16)
+            sz, typ = struct.unpack('>I4s', h[:8])
+            if sz == 1:
+                sz = struct.unpack('>Q', h[8:16])[0]
+            elif sz == 0:
+                sz = size - pos
+            if sz < 8:
+                break
+            out.append(typ)
+            pos += sz
+    return out
+
+
+def check_layout(path, moov_first):
+    """One moov, on the side of the media the fixture is named for"""
+    t = top_boxes(path)
+    if t.count(b'moov') != 1 or b'mdat' not in t \
+          or (t.index(b'moov') < t.index(b'mdat')) != moov_first:
+        raise SystemExit('%s: boxes %s, wanted the moov %s the media'
+                         % (path, [x.decode() for x in t],
+                            'before' if moov_first else 'after'))
 
 
 def audio_large_packet(src, dst, packet_bytes=3 * 1024 * 1024):
@@ -125,7 +161,7 @@ def seed(dst, secs, w, h, vbr):
         '-f', 'lavfi', '-i', 'sine=f=440:r=48000',
         '-t', str(secs), '-c:v', 'libx264', '-preset', 'ultrafast',
         '-b:v', vbr, '-pix_fmt', 'yuv420p',
-        '-c:a', 'aac', '-b:a', '64k', '-ac', '2', dst])
+        '-c:a', 'aac', '-b:a', '64k', '-ac', '2'] + TRAILING_MOOV + [dst])
 
 
 def trailing_padded(src, dst, target):
@@ -134,17 +170,21 @@ def trailing_padded(src, dst, target):
     mp, ms, mh = bx[b'mdat']
     vp, vs, vh = bx[b'moov']
     payload = buf[mp + mh:mp + ms]
-    pad = target - (mp + 16 + len(payload) + vs)
+    # What came before the media, less any moov there: that one's
+    # offsets would point into the pad
+    head = b''.join(buf[p:p + n] for (p, n, t, h) in parse(buf, 0, mp)
+                    if t != b'moov')
+    pad = target - (len(head) + 16 + len(payload) + vs)
     if pad <= 0:
         raise SystemExit('target too small')
-    shift = (16 - mh) + pad
+    shift = (len(head) + 16 + pad) - (mp + mh)
     newmoov = rewrite(buf, vp + vh, vp + vs, shift)
     newmoov = struct.pack('>I', len(newmoov) + 8) + b'moov' + newmoov
     with open(dst, 'wb') as o:
-        o.write(buf[:mp])
+        o.write(head)
         o.write(struct.pack('>I', 1) + b'mdat'
                 + struct.pack('>Q', 16 + pad + len(payload)))
-        o.seek(mp + 16 + pad)
+        o.seek(len(head) + 16 + pad)
         o.write(payload)
         o.write(newmoov)
 
@@ -408,7 +448,7 @@ def main():
         '-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=30', '-t', '1',
         '-c:v', 'libx265', '-x265-params', 'wpp=1:log-level=none',
         '-b:v', '400k', '-pix_fmt', 'yuv420p', '-tag:v', 'hvc1', '-an',
-        j('hevc_wpp.mp4')])
+        *TRAILING_MOOV, j('hevc_wpp.mp4')])
     # Two seconds with three non-reference B-frames between every
     # pair of references and no B-pyramid, so about two thirds of the
     # pictures are ones nothing predicts from. The catch-up oracle
@@ -420,14 +460,14 @@ def main():
         '-c:v', 'libx264', '-preset', 'veryfast', '-bf', '3',
         '-b-pyramid', 'none', '-g', '30', '-x264-params', 'b-adapt=0',
         '-pix_fmt', 'yuv420p', '-an',
-        j('bframes_h264.mp4')])
+        *TRAILING_MOOV, j('bframes_h264.mp4')])
     subprocess.check_call([
         'ffmpeg', '-v', 'error', '-y',
         '-f', 'lavfi', '-i', 'testsrc2=s=160x120:r=30', '-t', '2',
         '-c:v', 'libx265', '-x265-params',
         'bframes=3:b-pyramid=0:b-adapt=0:keyint=30:log-level=none',
         '-pix_fmt', 'yuv420p', '-tag:v', 'hvc1', '-an',
-        j('bframes_hevc.mp4')])
+        *TRAILING_MOOV, j('bframes_hevc.mp4')])
     # HEVC without the wavefront, taller than one CTB row and with a
     # partial last row, SAO and deblocking on: the decoder's row hook
     # runs on this one - the loop filters a CTB row behind the decode
@@ -438,7 +478,7 @@ def main():
         '-c:v', 'libx265', '-x265-params',
         'wpp=0:frame-threads=1:sao=1:deblock=1:bframes=3:b-pyramid=1:keyint=30:log-level=none',
         '-pix_fmt', 'yuv420p', '-tag:v', 'hvc1', '-an',
-        j('hevc_nowpp.mp4')])
+        *TRAILING_MOOV, j('hevc_nowpp.mp4')])
     # Interlaced H.264 (x264's MBAFF), B-frames and CABAC: pair
     # scanning in the decoder, and with pictures in flight the rows of
     # a MBAFF picture published only at its completion.
@@ -448,7 +488,7 @@ def main():
         '-c:v', 'libx264', '-preset', 'veryfast', '-bf', '3', '-g', '30',
         '-x264-params', 'tff=1:b-adapt=0',
         '-pix_fmt', 'yuv420p', '-an',
-        j('mbaff_h264.mp4')])
+        *TRAILING_MOOV, j('mbaff_h264.mp4')])
     # Prepared WebM audio: both codecs, including pause-before-adoption.
     for codec, name in [('libopus', 'audio_seek_opus.weba'),
                         ('libvorbis', 'audio_seek_vorbis.weba')]:
@@ -515,7 +555,8 @@ def main():
                            '-f', 'lavfi', '-i', 'sine=f=440:r=48000',
                            '-map', '0:v', '-map', '1:a', '-c:v', 'copy',
                            '-c:a', 'aac', '-b:a', '64k', '-ac', '2',
-                           '-shortest', j('trailing_large.mp4')])
+                           '-shortest'] + TRAILING_MOOV
+                          + [j('trailing_large.mp4')])
     # trailing moov at 7.28 GB, co64 offsets past 4 GiB
     trailing_padded(j('seed_4k.mp4'), j('trailing_huge.mp4'), BIG)
     # leading moov at 7.28 GB, media past 4 GiB
@@ -524,6 +565,9 @@ def main():
     for f in ('seed_4k.mp4',):
         if os.path.exists(j(f)):
             os.unlink(j(f))
+    for f in ('trailing_small.mp4', 'trailing_large.mp4', 'trailing_huge.mp4'):
+        check_layout(j(f), False)
+    check_layout(j('leading_huge.mp4'), True)
     for f in sorted(os.listdir(out)):
         if f.endswith(('.mp4', '.webp', '.png')):
             p = j(f)

@@ -39,6 +39,7 @@
 
 #include <check.h>
 #include <stdarg.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -782,6 +783,244 @@ START_TEST (test_set_label_replaces_shared_empty)
 }
 END_TEST
 
+/* --- String store (file_list_set_strings) ------------------------------
+ *
+ * AddressSanitizer and LeakSanitizer catch what these cannot assert: a
+ * store string handed to free(), or a heap string the list no longer
+ * frees. */
+
+static file_list_t *store_list_new(size_t block_size)
+{
+   file_list_t *list = (file_list_t*)calloc(1, sizeof(*list));
+   ck_assert_ptr_nonnull(list);
+   ck_assert(file_list_set_strings(list, block_size));
+   return list;
+}
+
+START_TEST (test_store_rows_survive_clear_and_rebuild)
+{
+   int pass, i;
+   char path[64], label[64];
+   file_list_t *list = store_list_new(256);
+   for (pass = 0; pass < 3; pass++)
+   {
+      for (i = 0; i < 5000; i++)
+      {
+         snprintf(path,  sizeof(path),  "/content/game %d.bin", i + pass);
+         snprintf(label, sizeof(label), "Game %d", i);
+         ck_assert(file_list_append(list, path, label, 0, 0, 0));
+      }
+      for (i = 0; i < 5000; i++)
+      {
+         snprintf(path,  sizeof(path),  "/content/game %d.bin", i + pass);
+         snprintf(label, sizeof(label), "Game %d", i);
+         ck_assert_str_eq(list->list[i].path,  path);
+         ck_assert_str_eq(list->list[i].label, label);
+      }
+      file_list_clear(list);
+      ck_assert_uint_eq(list->size, 0);
+   }
+   file_list_free(list);
+}
+END_TEST
+
+START_TEST (test_store_set_label_and_alt)
+{
+   file_list_t *list = store_list_new(0);
+   ck_assert(file_list_append(list, "path", "first", 0, 0, 0));
+   file_list_set_label_at_offset(list, 0, "second");
+   file_list_set_alt_at_offset(list, 0, "alt one");
+   file_list_set_alt_at_offset(list, 0, "alt two");
+   ck_assert_str_eq(list->list[0].label, "second");
+   ck_assert_str_eq(list->list[0].alt,   "alt two");
+   file_list_free(list);
+}
+END_TEST
+
+START_TEST (test_store_frees_label_written_directly)
+{
+   /* A menu driver relabels an entry by writing its own heap string
+    * after file_list_free_label(): it must still be freed */
+   file_list_t *list = store_list_new(0);
+   ck_assert(file_list_append(list, "path", "label", 0, 0, 0));
+   file_list_free_label(list, 0);
+   list->list[0].label = strdup("written directly");
+   ck_assert_ptr_nonnull(list->list[0].label);
+   file_list_clear(list);
+   ck_assert(file_list_append(list, "path", "label", 0, 0, 0));
+   file_list_free_label(list, 0);
+   list->list[0].label = strdup("written directly, freed on deinit");
+   file_list_free(list);
+}
+END_TEST
+
+START_TEST (test_store_takes_owned_paths)
+{
+   file_list_t *list = store_list_new(0);
+   char *owned       = strdup("/owned/path");
+   ck_assert_ptr_nonnull(owned);
+   ck_assert(file_list_append_owned(list, owned, "label", 0, 0, 0));
+   ck_assert_ptr_eq(list->list[0].path, owned);
+   file_list_free(list);
+}
+END_TEST
+
+static const char store_static_table[] = "lent label";
+
+START_TEST (test_store_lends_static_strings)
+{
+   file_list_t *list = store_list_new(0);
+   ck_assert(file_list_add_static_strings(store_static_table,
+            sizeof(store_static_table)));
+   ck_assert(file_list_append(list, "path", store_static_table, 0, 0, 0));
+   ck_assert_ptr_eq(list->list[0].label, store_static_table);
+   file_list_free(list);
+}
+END_TEST
+
+START_TEST (test_store_pop_then_clear)
+{
+   int i;
+   file_list_t *list = store_list_new(64);
+   for (i = 0; i < 100; i++)
+      ck_assert(file_list_append(list, "a path long enough", "label",
+               0, 0, 0));
+   for (i = 0; i < 40; i++)
+      file_list_pop(list, NULL);
+   ck_assert_uint_eq(list->size, 60);
+   ck_assert_str_eq(list->list[59].path, "a path long enough");
+   file_list_clear(list);
+   file_list_free(list);
+}
+END_TEST
+
+START_TEST (test_store_moves_with_the_list)
+{
+   /* The menu hands a built list over by struct copy */
+   file_list_t *from = store_list_new(0);
+   file_list_t *to   = (file_list_t*)calloc(1, sizeof(*to));
+   ck_assert_ptr_nonnull(to);
+   ck_assert(file_list_append(from, "moved path", "moved label", 0, 0, 0));
+   *to = *from;
+   memset(from, 0, sizeof(*from));
+   ck_assert_str_eq(to->list[0].path, "moved path");
+   file_list_free(from);
+   file_list_free(to);
+}
+END_TEST
+
+START_TEST (test_store_big_string_own_block)
+{
+   char big[3000];
+   file_list_t *list = store_list_new(256);
+   memset(big, 'x', sizeof(big) - 1);
+   big[sizeof(big) - 1] = '\0';
+   ck_assert(file_list_append(list, "small before", "", 0, 0, 0));
+   ck_assert(file_list_append(list, big, "", 0, 0, 0));
+   ck_assert(file_list_append(list, "small after", "", 0, 0, 0));
+   ck_assert_str_eq(list->list[0].path, "small before");
+   ck_assert_str_eq(list->list[1].path, big);
+   ck_assert_str_eq(list->list[2].path, "small after");
+   file_list_clear(list);
+   ck_assert(file_list_append(list, big, "", 0, 0, 0));
+   ck_assert_str_eq(list->list[0].path, big);
+   file_list_free(list);
+}
+END_TEST
+
+START_TEST (test_store_set_on_a_list_with_rows)
+{
+   file_list_t *list = (file_list_t*)calloc(1, sizeof(*list));
+   ck_assert_ptr_nonnull(list);
+   ck_assert(file_list_append(list, "heap before", "heap label", 0, 0, 0));
+   ck_assert(file_list_set_strings(list, 0));
+   ck_assert(file_list_set_strings(list, 0));
+   ck_assert(file_list_append(list, "store after", "store label", 0, 0, 0));
+   ck_assert_str_eq(list->list[0].path, "heap before");
+   ck_assert_str_eq(list->list[1].path, "store after");
+   file_list_free(list);
+}
+END_TEST
+
+START_TEST (test_store_deinitialize_then_reuse)
+{
+   file_list_t list;
+   memset(&list, 0, sizeof(list));
+   ck_assert(file_list_set_strings(&list, 0));
+   ck_assert(file_list_append(&list, "a", "b", 0, 0, 0));
+   ck_assert(file_list_deinitialize(&list));
+   ck_assert_ptr_null(list.strings);
+   ck_assert(file_list_append(&list, "plain", "copies", 0, 0, 0));
+   ck_assert(file_list_deinitialize(&list));
+}
+END_TEST
+
+
+START_TEST (test_strings_public_dup_has_release)
+{
+   char heap_copy[16];
+   struct file_list_strings *st = file_list_strings_new(64);
+   char *a, *b;
+   ck_assert_ptr_nonnull(st);
+   a = file_list_strings_dup(st, "first string");
+   b = file_list_strings_dup(st, "second string");
+   ck_assert_ptr_nonnull(a);
+   ck_assert_ptr_nonnull(b);
+   ck_assert_str_eq(a, "first string");
+   ck_assert_str_eq(b, "second string");
+   ck_assert(file_list_strings_has(st, a));
+   ck_assert(file_list_strings_has(st, b));
+   strcpy(heap_copy, "not in it");
+   ck_assert(!file_list_strings_has(st, heap_copy));
+   ck_assert_ptr_null(file_list_strings_dup(st, NULL));
+   /* by length: the same copy, the length taken on trust */
+   {
+      char *c = file_list_strings_dup_len(st, "third", 5);
+      ck_assert_ptr_nonnull(c);
+      ck_assert_str_eq(c, "third");
+      ck_assert(file_list_strings_has(st, c));
+      ck_assert_ptr_null(file_list_strings_dup_len(st, NULL, 0));
+      ck_assert_ptr_null(file_list_strings_dup_len(NULL, "x", 1));
+   }
+   ck_assert(!file_list_strings_has(NULL, a));
+   file_list_strings_release(st);
+   file_list_strings_release(NULL);
+}
+END_TEST
+
+START_TEST (test_strings_retained_outlive_owner)
+{
+   struct file_list_strings *st = file_list_strings_new(0);
+   char *a = file_list_strings_dup(st, "kept by a second holder");
+   file_list_strings_retain(st);
+   file_list_strings_release(st);   /* the owner lets go */
+   ck_assert_str_eq(a, "kept by a second holder");
+   file_list_strings_release(st);   /* the last one out frees it */
+}
+END_TEST
+
+START_TEST (test_strings_held_store_survives_list_clear)
+{
+   file_list_t *list = store_list_new(0);
+   struct file_list_strings *held;
+   const char *row;
+   ck_assert(file_list_append(list, "row held by a task", "", 0, 0, 0));
+   held = list->strings;
+   row  = list->list[0].path;
+   file_list_strings_retain(held);
+   file_list_clear(list);
+   /* The list moved on to a store of its own; the held one is intact */
+   ck_assert_ptr_ne(list->strings, held);
+   ck_assert(file_list_append(list, "a new row", "", 0, 0, 0));
+   ck_assert_str_eq(row, "row held by a task");
+   ck_assert_str_eq(list->list[0].path, "a new row");
+   file_list_free(list);
+   ck_assert_str_eq(row, "row held by a task");
+   file_list_strings_release(held);
+}
+END_TEST
+
+
 Suite *create_suite(void)
 {
    Suite *s       = suite_create(SUITE_NAME);
@@ -818,6 +1057,19 @@ Suite *create_suite(void)
    tcase_add_test(tc_core, test_set_label_across_empty_and_nonempty);
    tcase_add_test(tc_core, test_set_alt_across_empty_and_nonempty);
    tcase_add_test(tc_core, test_insert_shares_empty_too);
+   tcase_add_test(tc_core, test_store_rows_survive_clear_and_rebuild);
+   tcase_add_test(tc_core, test_store_set_label_and_alt);
+   tcase_add_test(tc_core, test_store_frees_label_written_directly);
+   tcase_add_test(tc_core, test_store_takes_owned_paths);
+   tcase_add_test(tc_core, test_store_lends_static_strings);
+   tcase_add_test(tc_core, test_store_pop_then_clear);
+   tcase_add_test(tc_core, test_store_moves_with_the_list);
+   tcase_add_test(tc_core, test_store_big_string_own_block);
+   tcase_add_test(tc_core, test_store_set_on_a_list_with_rows);
+   tcase_add_test(tc_core, test_store_deinitialize_then_reuse);
+   tcase_add_test(tc_core, test_strings_public_dup_has_release);
+   tcase_add_test(tc_core, test_strings_retained_outlive_owner);
+   tcase_add_test(tc_core, test_strings_held_store_survives_list_clear);
 
    suite_add_tcase(s, tc_core);
    return s;

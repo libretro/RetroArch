@@ -310,6 +310,7 @@ CRYPTO
 #include "../gfx/video_driver.c"
 #include "../gfx/common/video_mode_select.c"
 #include "../gfx/video_views.c"
+#include "../gfx/video_screen_prefs.c"
 #if defined(HAVE_VIDEO_WINDOWS)
 #include "../gfx/video_windows.c"
 #endif
@@ -618,6 +619,10 @@ VIDEO IMAGE
 #endif
 #ifdef HAVE_RBMP
 #include "../libretro-common/formats/bmp/rbmp.c"
+#endif
+#if defined(HAVE_RPNG) || defined(HAVE_RJPEG) || defined(HAVE_RBMP) \
+      || defined(HAVE_RWEBP)
+#include "../libretro-common/formats/image/image_cms.c"
 #endif
 #ifdef HAVE_RWEBP
 #include "../libretro-common/formats/webp/rwebp.c"
@@ -1392,6 +1397,8 @@ DRIVERS
 #include "../gfx/gfx_display.c"
 #include "../gfx/gfx_instrument.c"
 #include "../gfx/gfx_surface.c"
+#include "../gfx/video_screen_images.c"
+#include "../gfx/video_screen_shaders.c"
 #include "../gfx/gfx_thumbnail.c"
 #include "../gfx/gfx_thumbnail_match.c"
 #include "../gfx/gfx_thumbnail_results.c"
@@ -1527,6 +1534,7 @@ FILE
 #include "../libretro-common/file/file_path_io.c"
 #include "../file_path_special.c"
 #include "../libretro-common/lists/dir_list.c"
+#include "../libretro-common/lists/retro_msort.c"
 #include "../libretro-common/lists/string_list.c"
 #include "../libretro-common/lists/nested_list.c"
 #include "../libretro-common/memory/mempool.c"

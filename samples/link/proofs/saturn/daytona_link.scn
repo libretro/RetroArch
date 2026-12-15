@@ -1,0 +1,22 @@
+# Two Saturns race each other in Daytona USA Circuit Edition's LINK BATTLE
+# over the Link Cable. Both go through the title screen to the main menu
+# and choose LINK BATTLE, console 1 a moment after console 0, as two players
+# do; with both choosing on the same frame the two consoles call out on the
+# same cycle and neither answers. Console 1 finds console 0 waiting, and the
+# two go through course, car, delay time, laps and slow car boost together,
+# then race: each holds the accelerator (B) and taps left through the
+# turns, and both finish the first lap.
+system sys
+console 0 core=saturn rom=daytona
+console 1 core=saturn rom=daytona
+input 0 0 daytona_link_c0.inp
+input 1 0 daytona_link_c1.inp
+0 cable 0:0 1:0
+3200 checkpoint wait
+4100 checkpoint cars
+6500 save mid
+6500 checkpoint racing
+7400 checkpoint race
+8600 checkpoint late
+9500 checkpoint lap2
+9501 end

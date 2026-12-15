@@ -38,6 +38,7 @@ SOURCES := image_decode_slice_test.c \
            $(LIBRETRO_COMM_DIR)/formats/image_texture_set.c \
            $(LIBRETRO_COMM_DIR)/formats/image_transfer.c \
            $(LIBRETRO_COMM_DIR)/formats/png/rpng.c \
+           $(LIBRETRO_COMM_DIR)/formats/image/image_cms.c \
            $(LIBRETRO_COMM_DIR)/formats/png/rpng_apng.c \
            $(LIBRETRO_COMM_DIR)/gfx/scaler/pixconv.c \
            $(LIBRETRO_COMM_DIR)/gfx/scaler/scaler.c \

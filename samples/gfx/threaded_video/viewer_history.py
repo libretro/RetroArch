@@ -107,8 +107,10 @@ typedef struct {
 } d3d12_texture_t;
 struct d3d12_media_version {d3d12_texture_t texture;unsigned refs;uint64_t read_serial;};
 typedef struct { int history_size; } preset;
+typedef struct { int history_size; } slang_lent_t;
 typedef struct {
    preset *shader_preset;
+   slang_lent_t *lent;
    d3d12_texture_t history[4];
    gfx_media_history_t *media_history;
    d3d12_texture_t *media_owner;
@@ -457,6 +459,23 @@ int main(void)
    c.history[gfx_media_history_ring_target(&c.history_ring,false)].handle=NULL;
    assert(!draw(&v,&c,&t) && !c.history_made);
    assert(draw(&v,&c,&t) && c.history_made);
+   /* A screen's own chain keeps the history its lent state asks for,
+    * not its preset's */
+   {
+      d3d12_filter_chain_t own;
+      preset none={0};
+      slang_lent_t lent={2};
+      unsigned order[6];
+      struct retro_video_view view;
+      memset(&own,0,sizeof(own));memset(&view,0,sizeof(view));
+      own.shader_preset=&none;own.lent=&lent;
+      gfx_media_history_ring_init(&own.history_ring,order,3);
+      view.width=t.desc.Width;view.height=t.desc.Height;before=allocated;
+      d3d12_views_chain_frame(&v,&own,&view,VIDEO_SCALE_PACK(800,600),t.handle,
+            VIDEO_SCALE_PACK(view.width,view.height),false,true);
+      assert(own.history_shared && allocated==before+3);
+      for(i=0;i<3;i++)d3d12_release_texture(&v,&own.history[i]);
+   }
    test_pool();
    test_planar_pool();
    test_import_pool();
@@ -475,7 +494,7 @@ b = d3d.index("   chain->media_history = NULL;", a)
 d3d_fixture = d3d_fixture.replace("\nDRAW_BODY\n", "\n" + d3d[a:b] + "\n")
 
 d3d_fixture = d3d_fixture.replace("\nUPLOAD\n", function(d3d, "static void d3d12_upload_texture(D3D12GraphicsCommandList"))
-d3d_fixture = d3d_fixture.replace("\nFRAME\n", function(d3d, "static bool d3d12_views_chain_frame("))
+d3d_fixture = d3d_fixture.replace("\nFRAME\n", function(d3d, "static int d3d12_chain_history(") + function(d3d, "static bool d3d12_views_chain_frame("))
 
 metal = (root / "gfx/drivers/metal.m").read_text(encoding="utf-8")
 method = function(metal[metal.index("@implementation FrameView"):],
@@ -578,11 +597,15 @@ typedef struct { unsigned format,width,height,usage; } Descriptor;
 #define MTLTextureUsageShaderRead 1
 #define MTLTextureUsageShaderWrite 2
 typedef struct { gpu *view;float4 size_data; } texture_t;
+typedef struct { unsigned passes,history_size; } preset;
+typedef struct { int history_size; } slang_lent_t;
 typedef struct {
    bool media;
    gfx_media_history_ring_t *history_ring;
    struct { bool valid; texture_t texture[4];float4 output_size; } frame;
    struct { float viewer_colour_rows[12]; } pass[1];
+   const preset *shader;
+   slang_lent_t *lent;
 } engine_t;
 typedef struct {
    engine_t engine;
@@ -596,7 +619,6 @@ typedef struct {
    unsigned rt_frame_dims,rt_vp_dims;
 } metal_view_chain_t;
 typedef struct { bool hdrEnabled;float menuNits;Command *blitCommandBuffer; } Context;
-typedef struct { unsigned passes,history_size; } preset;
 typedef struct {
    engine_t engine;
    preset *shader;
@@ -702,7 +724,7 @@ static void test_borrowed_pool(void)
    memset(&self,0,sizeof(self));memset(&c,0,sizeof(c));
    memset(&t,0,sizeof(t));memset(&other,0,sizeof(other));
    memset(&image,0,sizeof(image));
-   self.shader=&p;self.context=&ctx;self.pendingMem=-1;
+   self.shader=&p;c.engine.shader=&p;self.context=&ctx;self.pendingMem=-1;
    gfx_media_history_ring_init(&c.history_ring,storage,3);
    t.texture=new_texture(2,2,MTLPixelFormatRGBA16Float);
    t.texture->value=100;t._mediaHistory.managed=true;t._mediaBorrowable=true;
@@ -786,7 +808,7 @@ int main(void)
    unsigned i,before,storage[6];
    assert(pixels);
    memset(&self,0,sizeof(self));memset(&c,0,sizeof(c));memset(&t,0,sizeof(t));
-   self.shader=&p;self.context=&ctx;self.pendingMem=-1;
+   self.shader=&p;c.engine.shader=&p;self.context=&ctx;self.pendingMem=-1;
    gfx_media_history_ring_init(&c.history_ring,storage,3);
    c.engine.history_ring=&c.history_ring;
    t.texture=new_texture(320,240,1);t.texture->value=19;t._mediaHistory.managed=true;
@@ -868,7 +890,7 @@ int main(void)
    return 0;
 }
 '''
-metal_fixture = metal_fixture.replace("\nMETAL_HELPERS\n", function(metal, "static const void *metal_history_data(") + function(metal, "static texture_t *metal_history_texture("))
+metal_fixture = metal_fixture.replace("\nMETAL_HELPERS\n", function(metal, "static const void *metal_history_data(") + function(metal, "static texture_t *metal_history_texture(") + function(metal, "static unsigned metal_engine_history("))
 metal_fixture = metal_fixture.replace("\nWRITABLE\n", writable)
 metal_fixture = metal_fixture.replace("\nPLANAR\n", planar).replace("\nUPDATE\n", update).replace("\nMETHOD\n", method)
 
@@ -938,8 +960,9 @@ static void update_plane(struct context *c,gpu *g,unsigned sub,const D3D11_BOX *
 static struct ctx_vtbl context_vtbl={copy_region,map,unmap,mips,update_plane};
 static struct context context={&context_vtbl};
 typedef struct {gpu *handle,*view,*rt_view;D3D11ShaderResourceView *media_versions;unsigned media_version_count;bool media_borrowable;D3D11_TEXTURE2D_DESC desc;float4 size_data;gfx_media_history_t media_history;} d3d11_texture_t;
-typedef struct {unsigned history_size;} preset;
-typedef struct {preset *shader_preset;d3d11_texture_t history[4];struct {float values[12];} frame_rect;bool history_made,history_borrowed;d3d11_texture_t *media_owner;gfx_media_history_t *media_history;uintptr_t media_source;gpu *frame_view;unsigned rt_frame_dims,rt_vp_dims,frame_format;float4 output_size;} d3d11_chain_t;
+typedef struct {int history_size;} preset;
+typedef struct {int history_size;} slang_lent_t;
+typedef struct {preset *shader_preset;slang_lent_t *lent;d3d11_texture_t history[4];struct {float values[12];} frame_rect;bool history_made,history_borrowed;d3d11_texture_t *media_owner;gfx_media_history_t *media_history;uintptr_t media_source;gpu *frame_view;unsigned rt_frame_dims,rt_vp_dims,frame_format;float4 output_size;} d3d11_chain_t;
 struct device;
 struct device_vtbl { int (*CreateUnorderedAccessView)(struct device*,gpu*,const void*,gpu**); };
 struct device { struct device_vtbl *lpVtbl; };
@@ -1173,7 +1196,7 @@ d3d11_fixture = d3d11_fixture.replace('\nUNLOAD\n', function(d3d11[d3d11.rindex(
 
 d3d11_fixture = d3d11_fixture.replace('\nPLANAR\n', function(d3d11, 'static D3D11UnorderedAccessView d3d11_planar_writable(') + function(d3d11, 'static enum video_texture_update d3d11_planar_update('))
 
-d3d11_fixture = d3d11_fixture.replace('\nCHAIN\n', function(d3d11, 'static void d3d11_views_chain_frame('))
+d3d11_fixture = d3d11_fixture.replace('\nCHAIN\n', function(d3d11, 'static int d3d11_chain_history(') + function(d3d11, 'static void d3d11_views_chain_frame('))
 a = d3d11.index('   gfx_media_history_begin(', d3d11.index('static bool gfx_display_d3d11_media_shader_draw('))
 b = d3d11.index('   chain->mvp_last_pass', a)
 d3d11_fixture = d3d11_fixture.replace('\nDRAW\n', d3d11[a:b])

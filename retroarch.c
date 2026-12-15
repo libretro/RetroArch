@@ -229,6 +229,7 @@
 #include "verbosity.h"
 
 #include "gfx/video_driver.h"
+#include "gfx/video_screen_images.h"
 #ifdef HAVE_TEMPORAL_UPSCALER
 #include "gfx/video_upscaler.h"
 #endif
@@ -2220,6 +2221,9 @@ void driver_uninit(int flags, enum driver_lifetime_flags lifetime_flags)
    }
 #endif
 
+   if (flags & DRIVER_VIDEO_MASK)
+      video_screen_images_driver_free();
+
 #ifdef HAVE_MENU
    if (flags & DRIVER_MENU_MASK)
    {
@@ -3295,7 +3299,12 @@ static void ram_state_to_file(void)
 
 enum rarch_content_type path_is_media_type(const char *path)
 {
-   const char *ext;
+   return path_is_media_type_ext(path, path ? path_get_extension(path) : "");
+}
+
+enum rarch_content_type path_is_media_type_ext(const char *path,
+      const char *ext)
+{
    char ext_lower[16];
 
    if (!path || !*path)
@@ -3327,7 +3336,6 @@ enum rarch_content_type path_is_media_type(const char *path)
          break;
    }
 
-   ext = path_get_extension(path);
    if (!ext || !*ext)
       return RARCH_CONTENT_NONE;
 
@@ -7236,6 +7244,14 @@ void retroarch_save_for_suspend(void)
     * background, e.g. swiped away from Recents. No-op when no core
     * with options is loaded. */
    runloop_core_options_save();
+#ifdef HAVE_CONFIGFILE
+   /* The running core's screen choices, likewise */
+   {
+      video_driver_state_t *video_st = video_state_get_ptr();
+      config_save_video_screen_prefs(video_st->screen_prefs.library_name,
+            &video_st->screen_prefs, &video_st->screen_shaders);
+   }
+#endif
 
    if (settings->bools.config_save_on_exit)
    {

@@ -312,7 +312,19 @@ void string_list_join_concat_special(char *s, size_t len,
  * Treats any character in @delim as a separator (same as strtok).
  * Returns the number of non-empty tokens.
  */
-static size_t string_count_tokens(const char *str, const char *delim)
+/* @delim as a table: is_delim[c] set for each of its octets, so a
+ * split asks once per character with a load, not a strchr() call */
+static void string_delim_table(unsigned char *is_delim, const char *delim)
+{
+   memset(is_delim, 0, 256);
+   while (*delim)
+      is_delim[(unsigned char)*delim++] = 1;
+}
+
+/* Tokens of @str between runs of @is_delim characters; its length into
+ * @len when not NULL */
+static size_t string_count_tokens_table(const char *str,
+      const unsigned char *is_delim, size_t *len)
 {
    size_t count   = 0;
    bool   in_tok  = false;
@@ -320,7 +332,7 @@ static size_t string_count_tokens(const char *str, const char *delim)
 
    for (; *p != '\0'; p++)
    {
-      if (strchr(delim, (unsigned char)*p))
+      if (is_delim[(unsigned char)*p])
          in_tok = false;
       else if (!in_tok)
       {
@@ -329,7 +341,16 @@ static size_t string_count_tokens(const char *str, const char *delim)
       }
    }
 
+   if (len)
+      *len = (size_t)(p - str);
    return count;
+}
+
+static size_t string_count_tokens(const char *str, const char *delim)
+{
+   unsigned char is_delim[256];
+   string_delim_table(is_delim, delim);
+   return string_count_tokens_table(str, is_delim, NULL);
 }
 
 struct string_list *string_split(const char *str, const char *delim)
@@ -371,12 +392,13 @@ struct string_list *string_split_packed(const char *str, const char *delim)
    char *out;
    const char *p;
    struct string_list *list;
+   unsigned char is_delim[256];
 
    if (!str || !delim)
       return NULL;
 
-   n    = string_count_tokens(str, delim);
-   slen = strlen(str);
+   string_delim_table(is_delim, delim);
+   n    = string_count_tokens_table(str, is_delim, &slen);
    head = sizeof(*list) + n * sizeof(struct string_list_elem);
    if (n > (SIZE_MAX - sizeof(*list)) / sizeof(struct string_list_elem)
          || slen >= SIZE_MAX - head)
@@ -394,10 +416,10 @@ struct string_list *string_split_packed(const char *str, const char *delim)
    {
       const char *tok;
 
-      while (*p && strchr(delim, *p))
+      while (*p && is_delim[(unsigned char)*p])
          p++;
       tok = p;
-      while (*p && !strchr(delim, *p))
+      while (*p && !is_delim[(unsigned char)*p])
          p++;
 
       memcpy(out, tok, (size_t)(p - tok));

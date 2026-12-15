@@ -2077,7 +2077,8 @@ static bool input_driver_button_combo_hold(
       unsigned mode,
       unsigned button,
       retro_time_t current_time,
-      input_bits_t *p_input)
+      unsigned combo_pad,
+      bool combo_enabler)
 {
    rarch_timer_t *timer           = &input_driver_st.combo_timers[mode];
    runloop_state_t *runloop_st    = runloop_state_get_ptr();
@@ -2085,20 +2086,20 @@ static bool input_driver_button_combo_hold(
 
    /* Flag current press when button and 'enable_hotkey' are the same,
     * because 'input_hotkey_block_delay' clears the combo button bit. */
-   if (     BIT256_GET_PTR(p_input, RARCH_ENABLE_HOTKEY)
-         && BIT256_GET_PTR(p_input, button))
+   if (     combo_enabler
+         && (combo_pad & (1u << button)))
       enable_hotkey_dupe = true;
 
    /* Ignore press if 'enable_hotkey' is not the combo button. */
-   if (      BIT256_GET_PTR(p_input, RARCH_ENABLE_HOTKEY)
-         && !BIT256_GET_PTR(p_input, button)
+   if (      combo_enabler
+         && !(combo_pad & (1u << button))
          && !enable_hotkey_dupe)
       return false;
 
    /* Allow using the same button for 'enable_hotkey' if set,
     * and stop timer if holding fast-forward or slow-motion */
-   if (     !BIT256_GET_PTR(p_input, button)
-         && !( BIT256_GET_PTR(p_input, RARCH_ENABLE_HOTKEY)
+   if (     !(combo_pad & (1u << button))
+         && !( combo_enabler
             && !(input_driver_st.flags & INP_FLAG_BLOCK_HOTKEY)
             && !(runloop_st->flags & RUNLOOP_FLAG_SLOWMOTION)
             && !(runloop_st->flags & RUNLOOP_FLAG_FASTMOTION))
@@ -2212,10 +2213,14 @@ static const uint16_t input_combo_pad[INPUT_COMBO_LAST] = {
    /* INPUT_COMBO_L2_R2 */              (1 << RETRO_DEVICE_ID_JOYPAD_L2)   | (1 << RETRO_DEVICE_ID_JOYPAD_R2)
 };
 
-bool input_driver_button_combo(
+/* A combination, from what it reads of the frame: the RetroPad's
+ * buttons and whether Hotkey Enable is down. Nothing else of the
+ * frame's bits is looked at, so nothing else is handed over. */
+static bool input_driver_button_combo_pad(
       unsigned mode,
       retro_time_t current_time,
-      input_bits_t *p_input)
+      unsigned combo_pad,
+      bool combo_enabler)
 {
    uint16_t pad;
 
@@ -2223,12 +2228,24 @@ bool input_driver_button_combo(
       return false;
    if (mode == INPUT_COMBO_HOLD_START)
       return input_driver_button_combo_hold(
-            INPUT_COMBO_HOLD_START, RETRO_DEVICE_ID_JOYPAD_START, current_time, p_input);
+            INPUT_COMBO_HOLD_START, RETRO_DEVICE_ID_JOYPAD_START,
+            current_time, combo_pad, combo_enabler);
    if (mode == INPUT_COMBO_HOLD_SELECT)
       return input_driver_button_combo_hold(
-            INPUT_COMBO_HOLD_SELECT, RETRO_DEVICE_ID_JOYPAD_SELECT, current_time, p_input);
+            INPUT_COMBO_HOLD_SELECT, RETRO_DEVICE_ID_JOYPAD_SELECT,
+            current_time, combo_pad, combo_enabler);
    pad = input_combo_pad[mode];
-   return pad && (p_input->data[0] & pad) == pad;
+   return pad && (combo_pad & pad) == pad;
+}
+
+bool input_driver_button_combo(
+      unsigned mode,
+      retro_time_t current_time,
+      input_bits_t *p_input)
+{
+   return input_driver_button_combo_pad(mode, current_time,
+         p_input->data[0] & 0xFFFF,
+         BIT256_GET_PTR(p_input, RARCH_ENABLE_HOTKEY) != 0);
 }
 
 /* The two settings, looked at once a frame with the ports gone
@@ -2247,7 +2264,7 @@ bool input_driver_button_combo(
 INPUT_NOINLINE static void input_combos_frame(
       input_driver_state_t *input_st,
       unsigned menu_combo, unsigned quit_combo,
-      input_bits_t *bits)
+      input_bits_t *bits, retro_time_t now_us)
 {
    if (menu_combo != INPUT_COMBO_NONE && menu_combo < INPUT_COMBO_LAST)
    {
@@ -2256,12 +2273,13 @@ INPUT_NOINLINE static void input_combos_frame(
                      || menu_combo == INPUT_COMBO_HOLD_SELECT;
       if (timed || (bits->data[0] & pad) == pad)
       {
-         input_bits_t in = *bits;
+         unsigned held = bits->data[0] & 0xFFFF;
 #ifdef HAVE_OVERLAY
-         input_driver_menu_combo_source_gate(&in);
+         held &= ~(unsigned)input_overlay_menu_combo_only(bits);
 #endif
-         if (input_driver_button_combo(menu_combo,
-                  timed ? cpu_features_get_time_usec() : 0, &in))
+         if (input_driver_button_combo_pad(menu_combo,
+                  timed ? now_us : 0, held,
+                  BIT256_GET_PTR(bits, RARCH_ENABLE_HOTKEY) != 0))
             BIT256_SET_PTR(bits, RARCH_MENU_TOGGLE);
       }
    }
@@ -2272,15 +2290,14 @@ INPUT_NOINLINE static void input_combos_frame(
                      || quit_combo == INPUT_COMBO_HOLD_SELECT;
       if (timed || (bits->data[0] & pad) == pad)
       {
-         input_bits_t in = *bits;
+         /* What is held back does not count; the hold never takes
+          * Hotkey Enable (input_driver_hold_take()). */
+         unsigned held = bits->data[0] & 0xFFFF;
          if (input_st->held_bits_phase & INPUT_HELD_PHASE)
-         {
-            unsigned w;
-            for (w = 0; w < ARRAY_SIZE(in.data); w++)
-               in.data[w] &= ~input_st->held_bits.data[w];
-         }
-         if (input_driver_button_combo(quit_combo,
-                  timed ? cpu_features_get_time_usec() : 0, &in))
+            held &= ~input_st->held_bits.data[0];
+         if (input_driver_button_combo_pad(quit_combo,
+                  timed ? now_us : 0, held,
+                  BIT256_GET_PTR(bits, RARCH_ENABLE_HOTKEY) != 0))
             BIT256_SET_PTR(bits, RARCH_QUIT_KEY);
       }
    }
@@ -14312,33 +14329,34 @@ static bool input_overlay_want_hidden(void)
    return hide;
 }
 
-void input_driver_menu_combo_source_gate(input_bits_t *bits)
+/* The RetroPad buttons of @bits that only the overlay holds, when the
+ * overlay has a menu button of its own: those do not count towards the
+ * menu's combination. Read in place, a word at a time. */
+uint16_t input_overlay_menu_combo_only(const input_bits_t *bits)
 {
-   unsigned i;
    size_t d;
    input_driver_state_t *input_st = &input_driver_st;
    input_overlay_t *ol            = input_st->overlay_ptr;
-   uint16_t only                  = 0;
+   uint16_t only;
 
    if (!ol || !ol->active)
-      return;
+      return 0;
    /* the buttons the overlay alone holds */
-   for (i = 0; i < 16; i++)
-      if (     BIT256_GET_PTR(bits, i)
-            && BIT256_GET(INPUT_OVERLAY_ST(ol)->buttons, i)
-            && !(input_st->system_buttons_not_overlay & (1u << i)))
-         only |= (uint16_t)(1u << i);
+   only = (uint16_t)(bits->data[0]
+         & INPUT_OVERLAY_ST(ol)->buttons.data[0]
+         & ~(uint32_t)input_st->system_buttons_not_overlay);
    if (!only)
-      return;
+      return 0;
    /* (looked for only now, with such a button held) */
    for (d = 0; d < ol->active->size; d++)
       if (BIT256_GET(ol->active->descs[d].button_mask, RARCH_MENU_TOGGLE))
-         break;
-   if (d == ol->active->size)
-      return;
-   for (i = 0; i < 16; i++)
-      if (only & (1u << i))
-         BIT256_CLEAR_PTR(bits, i);
+         return only;
+   return 0;
+}
+
+void input_driver_menu_combo_source_gate(input_bits_t *bits)
+{
+   bits->data[0] &= ~(uint32_t)input_overlay_menu_combo_only(bits);
 }
 
 void input_overlay_check_mouse_cursor(void)
@@ -16008,7 +16026,8 @@ unsigned input_entry_capture_seconds_left(void)
 }
 
 /* A frame of it, with the RetroPad's buttons the frame's input holds. */
-INPUT_NOINLINE static void input_entry_capture_frame(input_bits_t *bits)
+INPUT_NOINLINE static void input_entry_capture_frame(input_bits_t *bits,
+      retro_time_t now_us)
 {
    unsigned held = bits->data[0] & 0xffff;
    unsigned i;
@@ -16021,8 +16040,7 @@ INPUT_NOINLINE static void input_entry_capture_frame(input_bits_t *bits)
       if (!held)
       {
          input_entry_capture.released = true;
-         input_entry_capture.deadline = cpu_features_get_time_usec()
-            + INPUT_ENTRY_CAPTURE_USEC;
+         input_entry_capture.deadline = now_us + INPUT_ENTRY_CAPTURE_USEC;
       }
       return;
    }
@@ -16033,7 +16051,7 @@ INPUT_NOINLINE static void input_entry_capture_frame(input_bits_t *bits)
    }
    if (!input_entry_capture.seen)
    {
-      if (cpu_features_get_time_usec() >= input_entry_capture.deadline)
+      if (now_us >= input_entry_capture.deadline)
          input_entry_capture_end("Nothing was pressed: the combination is as it was.");
       return;
    }
@@ -16606,7 +16624,7 @@ INPUT_NOINLINE static void input_entries_frame(
       input_driver_state_t *input_st,
       const input_device_driver_t *joypad,
       unsigned port, bool device_merge,
-      input_bits_t *p_new_state)
+      input_bits_t *p_new_state, retro_time_t now_us)
 {
    unsigned i;
    unsigned n               = 0;
@@ -16703,10 +16721,9 @@ INPUT_NOINLINE static void input_entries_frame(
        * is not down until they have been for its time */
       if (e->hold)
       {
-         retro_time_t now = cpu_features_get_time_usec();
          if (!input_entries.since[i])
-            input_entries.since[i] = now ? now : 1;
-         if (now - input_entries.since[i]
+            input_entries.since[i] = now_us ? now_us : 1;
+         if (now_us - input_entries.since[i]
                < (retro_time_t)e->hold * 100000)
          {
             timed |= (uint16_t)(1u << i);
@@ -18204,7 +18221,7 @@ bool input_driver_hold_bits(input_bits_t *bits)
       else
          input_held_focused = 0;
       if (     input_held_focused < 3
-            && cpu_features_get_time_usec() < input_held_deadline)
+            && input_st->collect_time_us < input_held_deadline)
       {
          bool enabler = BIT256_GET_PTR(bits, RARCH_ENABLE_HOTKEY) != 0;
          BIT256_CLEAR_ALL_PTR(bits);
@@ -20924,16 +20941,16 @@ INPUT_NOINLINE static void input_entries_work_frame(
       input_driver_state_t *input_st,
       const input_device_driver_t *joypad,
       unsigned hotkey_port, bool device_merge,
-      input_bits_t *current_bits)
+      input_bits_t *current_bits, retro_time_t now_us)
 {
    /* (one being assigned by pressing takes the pad's buttons first:
     * on an empty row there can be one with no entries yet) */
    if (input_entries.work & 2)
-      input_entry_capture_frame(current_bits);
+      input_entry_capture_frame(current_bits, now_us);
    if (input_entries.work & 1)
    {
       input_entries_frame(input_st, joypad, hotkey_port,
-            device_merge, current_bits);
+            device_merge, current_bits, now_us);
       if (input_entries.command_count)
          input_entries_commands();
    }
@@ -21044,7 +21061,8 @@ INPUT_NOINLINE static uint16_t input_enabler_tap_first(
 
 INPUT_NOINLINE static void input_enabler_tap_frame(
       input_driver_state_t *input_st, unsigned delay_ms,
-      unsigned hotkey_port, bool menu_alive, const input_bits_t *bits)
+      unsigned hotkey_port, bool menu_alive, const input_bits_t *bits,
+      retro_time_t now_us)
 {
    uint32_t down     = input_enabler_tap.down;
    uint32_t hot      = input_enabler_tap.hot;
@@ -21099,7 +21117,7 @@ INPUT_NOINLINE static void input_enabler_tap_frame(
             if (down & bit)
             {
                t->state  = ENABLER_TAP_HELD;
-               t->since  = cpu_features_get_time_usec();
+               t->since  = now_us;
                t->frames = 1;
             }
             break;
@@ -21117,7 +21135,7 @@ INPUT_NOINLINE static void input_enabler_tap_frame(
             {
                if (t->frames < 0xffff)
                   t->frames++;
-               if (cpu_features_get_time_usec() - t->since
+               if (now_us - t->since
                      >= (retro_time_t)delay_ms * 1000)
                   t->state = ENABLER_TAP_PASS;
             }
@@ -21224,6 +21242,9 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
 #endif
 
    input_st->system_buttons_not_overlay = 0;
+   /* The iteration's one clock reading: what is timed here, and the
+    * hold after it, go by it instead of reading the clock again */
+   input_st->collect_time_us            = runloop_state_get_ptr()->iter_time;
 
 #ifdef HAVE_MENU
    /* While the menu is open its settings write binds, remaps and
@@ -21612,7 +21633,7 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
                || (mp && (held & mp) == mp)
                || (qp && (held & qp) == qp))
             input_combos_frame(input_st, menu_combo, quit_combo,
-                  current_bits);
+                  current_bits, input_st->collect_time_us);
       }
    }
 
@@ -21622,7 +21643,8 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
     * when there are none. */
    if (input_entries.work)
       input_entries_work_frame(input_st, joypad, hotkey_port,
-            settings->bools.input_hotkey_device_merge, current_bits);
+            settings->bools.input_hotkey_device_merge, current_bits,
+            input_st->collect_time_us);
 
    if (settings->uints.input_hotkey_tap_delay)
       input_enabler_tap_frame(input_st, settings->uints.input_hotkey_tap_delay,
@@ -21632,7 +21654,7 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
 #else
             false,
 #endif
-            current_bits);
+            current_bits, input_st->collect_time_us);
    else
    {
       /* nothing kept for when it is turned on */

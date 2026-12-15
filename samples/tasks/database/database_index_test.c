@@ -46,6 +46,8 @@
 #include "../../../configuration.h"
 #include "../../../verbosity.h"
 #include "../../../database_info.h"
+#include "../../../libretro-db/libretrodb.h"
+#include "../../../libretro-db/rmsgpack_dom.h"
 
 /* The scanner objects this links against expect these; lifted from
  * main.c in this directory, which provides the same set. */
@@ -153,6 +155,15 @@ void *dir_list_new_special(const char *input_dir, unsigned type,
 
 static int failures = 0;
 static int checks   = 0;
+
+/* Yields between every other record */
+static bool budget_flip;
+static bool flip_budget(void *ud)
+{
+   (void)ud;
+   budget_flip = !budget_flip;
+   return budget_flip;
+}
 
 static void check(int ok, const char *what, const char *detail)
 {
@@ -1008,6 +1019,367 @@ static void check_setfp_index(const char *dir)
    database_info_crc_index_free(idx);
 }
 
+/* Odd records for the string-field read: the field missing, empty,
+ * not a string, repeated, under keys that are not strings or are too
+ * long, beside nested values, long, with a NUL in it, and a record that
+ * is not a map at all. */
+static int write_db_names(const char *path)
+{
+   buf_t body;
+   char  longname[301];
+   memset(&body, 0, sizeof(body));
+   memset(longname, 'L', 300);
+   longname[300] = '\0';
+
+   bfixmap(&body, 1); bfixstr(&body, "name"); bfixstr(&body, "Plain");
+   bfixmap(&body, 3); bfixstr(&body, "crc"); bbin(&body, "\1\2\3\4", 4);
+      bfixstr(&body, "name"); bfixstr(&body, "After crc");
+      bfixstr(&body, "size"); buint16(&body, 300);
+   bfixmap(&body, 0);
+   bfixmap(&body, 2); bfixstr(&body, "name"); bfixstr(&body, "");
+      bfixstr(&body, "name"); bfixstr(&body, "Second");
+   bfixmap(&body, 1); bfixstr(&body, "name"); buint8(&body, 5);
+   bfixmap(&body, 2); bfixstr(&body, "name"); buint8(&body, 5);
+      bfixstr(&body, "name"); bfixstr(&body, "Typed later");
+   bfixmap(&body, 2); buint16(&body, 0x1234); bfixstr(&body, "v");
+      bfixstr(&body, "name"); bfixstr(&body, "After int key");
+   bfixmap(&body, 1); bbin(&body, "name", 4); bfixstr(&body, "Bin key");
+   bfixmap(&body, 2); bfixstr(&body, "tags");
+      bfixmap(&body, 1); bfixstr(&body, "a");
+      bbyte(&body, 0x92); bbyte(&body, 1); buint16(&body, 2);
+      bfixstr(&body, "name"); bfixstr(&body, "Nested");
+   bfixmap(&body, 1); bfixstr(&body, "name");
+      bbyte(&body, 0xda); bbyte(&body, 300 >> 8); bbyte(&body, 300 & 0xff);
+      bput(&body, longname, 300);
+   bfixmap(&body, 1); bfixstr(&body, "name"); bbyte(&body, 0xa5);
+      bput(&body, "Ab\0cd", 5);
+   bfixmap(&body, 1); bfixstr(&body, "name"); bbyte(&body, 0xd9);
+      bbyte(&body, 40); bput(&body, "0123456789012345678901234567890123456789", 40);
+   bbyte(&body, 0x92); bbyte(&body, 1); bbyte(&body, 2);
+   bfixmap(&body, 2); bfixstr(&body, "names"); bfixstr(&body, "x");
+      bfixstr(&body, "nam"); bfixstr(&body, "y");
+   bfixmap(&body, 2);
+      bbyte(&body, 0xd9); bbyte(&body, 70); bput(&body, longname, 70);
+      bfixstr(&body, "v");
+      bfixstr(&body, "name"); bfixstr(&body, "After long key");
+   bfixmap(&body, 1); bfixstr(&body, "name"); bfixstr(&body, "Last");
+   return write_rdb(path, &body);
+}
+
+/* Every record's "name" from @path, one per line ("-" for none), with
+ * how the read ended: through the string-field read, or the record
+ * read whole and its first non-empty string name strdup()ed */
+static char *read_names(const char *path, bool by_field)
+{
+   buf_t out;
+   libretrodb_t *db = libretrodb_new();
+   libretrodb_cursor_t *cur = libretrodb_cursor_new();
+   char end[32];
+   int rv = -1;
+   memset(&out, 0, sizeof(out));
+   if (db && cur && !libretrodb_open(path, db, false)
+         && !libretrodb_cursor_open(db, cur, NULL))
+   {
+      for (;;)
+      {
+         char *name = NULL;
+         if (by_field)
+            rv = libretrodb_cursor_read_string_field(cur, "name", &name);
+         else
+         {
+            struct rmsgpack_dom_value item;
+            if ((rv = libretrodb_cursor_read_item(cur, &item)) == 0)
+            {
+               unsigned i;
+               if (item.type == RDT_MAP)
+                  for (i = 0; i < item.val.map.len; i++)
+                  {
+                     struct rmsgpack_dom_value *k = &item.val.map.items[i].key;
+                     struct rmsgpack_dom_value *v = &item.val.map.items[i].value;
+                     if (     k->type == RDT_STRING
+                           && k->val.string.len == 4
+                           && !memcmp(k->val.string.buff, "name", 4)
+                           && v->type == RDT_STRING
+                           && v->val.string.buff
+                           && *v->val.string.buff)
+                     {
+                        name = strdup(v->val.string.buff);
+                        break;
+                     }
+                  }
+               rmsgpack_dom_value_free(&item);
+            }
+         }
+         if (rv != 0)
+            break;
+         bput(&out, name ? name : "-", strlen(name ? name : "-"));
+         bbyte(&out, '\n');
+         free(name);
+      }
+      libretrodb_cursor_close(cur);
+      libretrodb_close(db);
+   }
+   snprintf(end, sizeof(end), "end %s", rv == EOF ? "eof" : rv < 0 ? "error" : "?");
+   bput(&out, end, strlen(end) + 1);
+   if (cur) libretrodb_cursor_free(cur);
+   if (db) libretrodb_free(db);
+   return (char*)out.data;
+}
+
+static bool reorder_never(void *ud) { (void)ud; return false; }
+
+/* @n records named R00000.., and the order that reverses them in long
+ * cycles: a random permutation from @seed */
+static database_info_list_t *reorder_fixture(size_t n, size_t *order,
+      unsigned seed)
+{
+   size_t i;
+   database_info_list_t *list = (database_info_list_t*)calloc(1, sizeof(*list));
+   list->list  = (database_info_t*)calloc(n, sizeof(*list->list));
+   list->count = n;
+   for (i = 0; i < n; i++)
+   {
+      char name[16];
+      snprintf(name, sizeof(name), "R%05u", (unsigned)i);
+      list->list[i].name = strdup(name);
+      order[i]           = i;
+   }
+   for (i = n - 1; i > 0; i--)
+   {
+      size_t j, t;
+      seed = seed * 1103515245u + 12345u;
+      j        = (seed >> 8) % (i + 1);
+      t        = order[i];
+      order[i] = order[j];
+      order[j] = t;
+   }
+   return list;
+}
+
+static int reorder_name_index(const database_info_t *rec)
+{
+   return rec->name ? atoi(rec->name + 1) : -1;
+}
+
+/* @count records of twelve fields, as real databases have them; the
+ * developer is "Dev NN" for NN = i % 50, the year 1990 + i % 20 */
+static int write_db_rich(const char *path, int count)
+{
+   buf_t body;
+   int   i;
+   memset(&body, 0, sizeof(body));
+   for (i = 0; i < count; i++)
+   {
+      char name[64], dev[16];
+      uint8_t crc[4];
+      sprintf(name, "Game Title %05d (USA)", i);
+      sprintf(dev, "Dev %02d", i % 50);
+      crc[0] = (uint8_t)(i >> 24); crc[1] = (uint8_t)(i >> 16);
+      crc[2] = (uint8_t)(i >> 8);  crc[3] = (uint8_t)i;
+      bfixmap(&body, 12);
+      bfixstr(&body, "name");        bfixstr(&body, name);
+      bfixstr(&body, "description"); bfixstr(&body, name);
+      bfixstr(&body, "genre");       bfixstr(&body, "Action");
+      bfixstr(&body, "rom_name");    bfixstr(&body, "Game Title (USA).sfc");
+      bfixstr(&body, "size");        buint16(&body, (uint16_t)(1000 + i));
+      bfixstr(&body, "crc");         bbin(&body, crc, 4);
+      bfixstr(&body, "serial");      bbin(&body, "SNS-ABCE", 8);
+      bfixstr(&body, "developer");   bfixstr(&body, dev);
+      bfixstr(&body, "publisher");   bfixstr(&body, "Some Publisher Inc.");
+      bfixstr(&body, "releaseyear"); buint16(&body, (uint16_t)(1990 + i % 20));
+      bfixstr(&body, "releasemonth"); bbyte(&body, (uint8_t)(1 + i % 12));
+      bfixstr(&body, "users");       bbyte(&body, 2);
+   }
+   return write_rdb(path, &body);
+}
+
+/* The records @query picks from @path, as a line each of their names,
+ * and how the walk ended: through a cursor with the query (the field
+ * walk), or every record read whole and filtered with
+ * libretrodb_query_filter() (the reference) */
+static char *read_query_names(const char *path, const char *query,
+      bool fast)
+{
+   buf_t out;
+   libretrodb_t *db = libretrodb_new();
+   libretrodb_cursor_t *cur = libretrodb_cursor_new();
+   libretrodb_query_t *q = NULL;
+   const char *err = NULL;
+   char end[32];
+   int rv = -1;
+   memset(&out, 0, sizeof(out));
+   if (db && cur && !libretrodb_open(path, db, false)
+         && (q = (libretrodb_query_t*)libretrodb_query_compile(db, query,
+               strlen(query), &err)) && !err
+         && !libretrodb_cursor_open(db, cur, fast ? q : NULL))
+   {
+      for (;;)
+      {
+         struct rmsgpack_dom_value item;
+         struct rmsgpack_dom_value *name;
+         if ((rv = libretrodb_cursor_read_item(cur, &item)) != 0)
+            break;
+         if (fast || libretrodb_query_filter(q, &item))
+         {
+            {
+               unsigned i;
+               name = NULL;
+               if (item.type == RDT_MAP)
+                  for (i = 0; i < item.val.map.len && !name; i++)
+                     if (     item.val.map.items[i].key.type == RDT_STRING
+                           && !strcmp(item.val.map.items[i].key.val.string.buff,
+                              "name")
+                           && item.val.map.items[i].value.type == RDT_STRING)
+                        name = &item.val.map.items[i].value;
+            }
+            bput(&out, name ? name->val.string.buff : "-",
+                  strlen(name ? name->val.string.buff : "-"));
+            bbyte(&out, '\n');
+         }
+         rmsgpack_dom_value_free(&item);
+      }
+      libretrodb_cursor_close(cur);
+      libretrodb_close(db);
+   }
+   if (q)
+      libretrodb_query_free(q);
+   snprintf(end, sizeof(end), "end %s", rv == EOF ? "eof" : rv < 0 ? "error" : "?");
+   bput(&out, end, strlen(end) + 1);
+   if (cur) libretrodb_cursor_free(cur);
+   if (db) libretrodb_free(db);
+   return (char*)out.data;
+}
+
+/* What the index walk reports, a line per record */
+static int scan_line(void *ctx, const uint8_t *key, size_t key_len,
+      const uint8_t *key2, size_t key2_len, const char *name,
+      size_t name_len, uint64_t offset, const uint64_t *aux)
+{
+   buf_t *out = (buf_t*)ctx;
+   char   line[600];
+   size_t i, n = 0;
+   n += (size_t)snprintf(line + n, sizeof(line) - n, "@%u k", (unsigned)offset);
+   for (i = 0; key && i < key_len && n < 300; i++)
+      n += (size_t)snprintf(line + n, sizeof(line) - n, "%02x", key[i]);
+   n += (size_t)snprintf(line + n, sizeof(line) - n, " s");
+   for (i = 0; key2 && i < key2_len && n < 400; i++)
+      n += (size_t)snprintf(line + n, sizeof(line) - n, "%02x", key2[i]);
+   n += (size_t)snprintf(line + n, sizeof(line) - n, " n%u:%.*s a%s%u\n",
+         (unsigned)name_len, name ? (int)(name_len > 40 ? 40 : name_len) : 1,
+         name ? name : "-", aux ? "" : "-", aux ? (unsigned)*aux : 0);
+   bput(out, line, n);
+   return 0;
+}
+
+static char *scan_lines(const char *path)
+{
+   buf_t out;
+   libretrodb_t *db = libretrodb_new();
+   libretrodb_scan_t *scan = NULL;
+   int rv = -1;
+   char end[32];
+   memset(&out, 0, sizeof(out));
+   if (db && !libretrodb_open(path, db, false)
+         && (scan = libretrodb_scan_begin(db, "crc", "serial", "size", "name")))
+   {
+      while ((rv = libretrodb_scan_step(scan, 7, scan_line, &out)) == 1)
+         ;
+      snprintf(end, sizeof(end), "end %d %d", rv,
+            rv == 0 ? (int)libretrodb_scan_complete(scan) : -1);
+      libretrodb_scan_end(scan);
+      libretrodb_close(db);
+   }
+   else
+      snprintf(end, sizeof(end), "end open");
+   bput(&out, end, strlen(end) + 1);
+   if (db) libretrodb_free(db);
+   return (char*)out.data;
+}
+
+
+/* Records with every field a crc lookup can fill, in odd shapes: each
+ * keyed on crc 0xF1E1D000 + i */
+static int write_db_fields(const char *path)
+{
+   buf_t body;
+   int   i;
+   memset(&body, 0, sizeof(body));
+   for (i = 0; i < 6; i++)
+   {
+      uint8_t crc[4];
+      uint32_t c = 0xF1E1D000u + (uint32_t)i;
+      crc[0] = (uint8_t)(c >> 24); crc[1] = (uint8_t)(c >> 16);
+      crc[2] = (uint8_t)(c >> 8);  crc[3] = (uint8_t)c;
+      switch (i)
+      {
+         case 0: /* every field, the usual way */
+            bfixmap(&body, 9);
+            bfixstr(&body, "name");     bfixstr(&body, "Every Field");
+            bfixstr(&body, "crc");      bbin(&body, crc, 4);
+            bfixstr(&body, "serial");   bbin(&body, "SER-0", 5);
+            bfixstr(&body, "size");     buint16(&body, 4321);
+            bfixstr(&body, "md5");      bbin(&body, "0123456789abcdef", 16);
+            bfixstr(&body, "sha1");     bbin(&body, "0123456789abcdefghij", 20);
+            bfixstr(&body, "rom_name"); bfixstr(&body, "every.bin");
+            bfixstr(&body, "region");   bfixstr(&body, "Europe");
+            bfixstr(&body, "genre");    bfixstr(&body, "Action");
+            break;
+         case 1: /* serial and region as strings, size a fixint,
+                    nested values between */
+            bfixmap(&body, 6);
+            bfixstr(&body, "tags"); bfixmap(&body, 1); bfixstr(&body, "a");
+               bbyte(&body, 0x92); bbyte(&body, 1); buint16(&body, 2);
+            bfixstr(&body, "crc");      bbin(&body, crc, 4);
+            bfixstr(&body, "serial");   bfixstr(&body, "SER-1");
+            bfixstr(&body, "size");     bbyte(&body, 77);
+            bfixstr(&body, "region");   bbin(&body, "Japan", 5);
+            bfixstr(&body, "name");     bfixstr(&body, "Strings");
+            break;
+         case 2: /* the wrong types: none taken */
+            bfixmap(&body, 6);
+            bfixstr(&body, "crc");      bbin(&body, crc, 4);
+            bfixstr(&body, "name");     bbin(&body, "binname", 7);
+            bfixstr(&body, "rom_name"); buint8(&body, 3);
+            bfixstr(&body, "md5");      bfixstr(&body, "notbinary");
+            bfixstr(&body, "size");     bfixstr(&body, "big");
+            bfixstr(&body, "serial");   buint16(&body, 9);
+            break;
+         case 3: /* empty strings, a key that is not a string */
+            bfixmap(&body, 5);
+            buint16(&body, 0x1234);     bfixstr(&body, "v");
+            bfixstr(&body, "crc");      bbin(&body, crc, 4);
+            bfixstr(&body, "name");     bfixstr(&body, "");
+            bfixstr(&body, "serial");   bbin(&body, "", 0);
+            bfixstr(&body, "rom_name"); bfixstr(&body, "after.bin");
+            break;
+         case 4: /* a short crc, size uint32 */
+            bfixmap(&body, 4);
+            bfixstr(&body, "crc");      bbin(&body, crc, 4);
+            bfixstr(&body, "name");     bfixstr(&body, "Short");
+            bfixstr(&body, "size");     bbyte(&body, 0xce); bbyte(&body, 1);
+               bbyte(&body, 2); bbyte(&body, 3); bbyte(&body, 4);
+            bfixstr(&body, "sha1");     bbin(&body, "\1\2\3", 3);
+            break;
+         default: /* the crc alone */
+            bfixmap(&body, 1);
+            bfixstr(&body, "crc");      bbin(&body, crc, 4);
+            break;
+      }
+   }
+   return write_rdb(path, &body);
+}
+
+/* A record's fields as text */
+static void fields_line(const database_info_t *r, char *out, size_t len)
+{
+   snprintf(out, len, "%s|%08x|%s|%u|%s|%s|%s|%s|%d%d%d",
+         r->name ? r->name : "-", (unsigned)r->crc32,
+         r->serial ? r->serial : "-", (unsigned)r->size,
+         r->md5 ? r->md5 : "-", r->sha1 ? r->sha1 : "-",
+         r->rom_name ? r->rom_name : "-", r->region ? r->region : "-",
+         r->analog_supported, r->rumble_supported, r->coop_supported);
+}
+
 int main(int argc, char **argv)
 {
    const char *dir = (argc > 1) ? argv[1] : "/tmp";
@@ -1115,6 +1487,425 @@ int main(int argc, char **argv)
                database_info_crc_index_bytes(ample) ? "non-zero" : "zero");
       }
       database_info_crc_index_free(ample);
+   }
+
+   /* A database view read a record at a time, yielding between every
+    * other one, is the list the one-shot read gives: the names-only
+    * browse and a query alike. */
+   {
+      static const char *queries[] = { NULL, "{'name':'Alpha 007'}",
+         "{'name':'nothing'}" };
+      unsigned q;
+      for (q = 0; q < sizeof(queries) / sizeof(queries[0]); q++)
+      {
+         database_info_list_t *one = database_info_list_new(path_a,
+               queries[q]);
+         database_info_list_t *got_list = NULL;
+         database_info_list_read_t *r = database_info_list_read_begin(
+               path_a, queries[q], 0);
+         unsigned steps = 0;
+         int rr = -1;
+         bool same;
+         char detail[96];
+         budget_flip = false;
+         while (r && !(rr = database_info_list_read_step(r,
+               flip_budget, NULL)))
+            steps++;
+         if (r && rr > 0)
+            got_list = database_info_list_read_end(r);
+         else
+            database_info_list_read_abort(r);
+         same = one && got_list && one->count == got_list->count;
+         if (same)
+         {
+            size_t i;
+            for (i = 0; i < one->count; i++)
+               if (strcmp(one->list[i].name ? one->list[i].name : "",
+                     got_list->list[i].name ? got_list->list[i].name : ""))
+                  same = false;
+         }
+         snprintf(detail, sizeof(detail), "%u records, %u steps",
+               got_list ? (unsigned)got_list->count : 0, steps);
+         check(same && steps > 10,
+               queries[q] ? "stepped read, query" : "stepped read, names",
+               detail);
+         if (one) { database_info_list_free(one); free(one); }
+         if (got_list) { database_info_list_free(got_list); free(got_list); }
+      }
+      /* More records than the read first has room for: it grows, and
+       * the records read are the one-shot read's, every field of them
+       * set (valgrind's memcheck reads them all freeing the lists) */
+      {
+         static const char *grow_queries[] = { NULL,
+            "{'name':glob('Sized*')}" };
+         char grow_path[1024];
+         sprintf(grow_path, "%s/grow.rdb", dir);
+         if (write_db_sizes(grow_path, 600, 7, 19))
+         {
+            for (q = 0; q < 2; q++)
+            {
+               database_info_list_t *one = database_info_list_new(
+                     grow_path, grow_queries[q]);
+               database_info_list_t *got_list = NULL;
+               database_info_list_read_t *r = database_info_list_read_begin(
+                     grow_path, grow_queries[q], 0);
+               int rr = -1;
+               bool same;
+               char detail[96];
+               budget_flip = false;
+               while (r && !(rr = database_info_list_read_step(r,
+                     flip_budget, NULL)))
+                  ;
+               if (r && rr > 0)
+                  got_list = database_info_list_read_end(r);
+               else
+                  database_info_list_read_abort(r);
+               same = one && got_list && one->count == got_list->count
+                  && one->count == 600;
+               if (same)
+               {
+                  size_t i;
+                  for (i = 0; i < one->count; i++)
+                     if (     strcmp(one->list[i].name ? one->list[i].name : "",
+                                 got_list->list[i].name ? got_list->list[i].name : "")
+                           || one->list[i].size != got_list->list[i].size
+                           || one->list[i].crc32 != got_list->list[i].crc32
+                           || one->list[i].serial || got_list->list[i].serial)
+                        same = false;
+               }
+               snprintf(detail, sizeof(detail), "%u records",
+                     got_list ? (unsigned)got_list->count : 0);
+               check(same, grow_queries[q] ? "stepped read grows, query"
+                     : "stepped read grows, names", detail);
+               if (one) { database_info_list_free(one); free(one); }
+               if (got_list) { database_info_list_free(got_list); free(got_list); }
+            }
+         }
+         else
+            check(false, "stepped read grows", "fixture");
+      }
+      /* Abandoned part way: freed, nothing leaks (LSan) */
+      {
+         database_info_list_read_t *r = database_info_list_read_begin(
+               path_a, NULL, 0);
+         budget_flip = false;
+         check(r && !database_info_list_read_step(r, flip_budget, NULL),
+               "stepped read stops part way", r ? "yes" : "no read");
+         database_info_list_read_abort(r);
+      }
+   }
+
+   /* The string-field read gives each record the name the whole
+    * record's read gave, odd records included, and ends the same way:
+    * at the end, and on a database cut short at every byte past its
+    * header */
+   {
+      char names_path[1024], cut_path[1024];
+      sprintf(names_path, "%s/names.rdb", dir);
+      sprintf(cut_path, "%s/names_cut.rdb", dir);
+      if (write_db_names(names_path))
+      {
+         char *a = read_names(names_path, true);
+         char *b = read_names(names_path, false);
+         unsigned cuts = 0, same_cuts = 0;
+         FILE *f;
+         long size = 0;
+         char *whole = NULL;
+         check(a && b && !strcmp(a, b) && strstr(a,
+                  "Plain\nAfter crc\n-\nSecond\n-\nTyped later\n"
+                  "After int key\n-\nNested\nLLLL")
+               && strstr(a, "L\nAb\n0123456789012345678901234567890123456789"
+                  "\n-\n-\nAfter long key\nLast\nend eof"),
+               "string-field read, odd records", a && strstr(a, "Plain")
+               ? "same names" : "differ");
+         free(a);
+         free(b);
+         if ((f = fopen(names_path, "rb")))
+         {
+            fseek(f, 0, SEEK_END);
+            size = ftell(f);
+            fseek(f, 0, SEEK_SET);
+            if (     (whole = (char*)malloc((size_t)size))
+                  && fread(whole, 1, (size_t)size, f) != (size_t)size)
+            {
+               free(whole);
+               whole = NULL;
+            }
+            fclose(f);
+         }
+         /* Cut inside the records (the header still points at the
+          * metadata, which is gone: the reads must stop, not run on) */
+         if (whole)
+         {
+            long c;
+            for (c = 17; c < size - 8; c++)
+            {
+               FILE *g = fopen(cut_path, "wb");
+               if (!g)
+                  break;
+               fwrite(whole, 1, (size_t)c, g);
+               fclose(g);
+               a = read_names(cut_path, true);
+               b = read_names(cut_path, false);
+               cuts++;
+               if (a && b && !strcmp(a, b))
+                  same_cuts++;
+               else if (same_cuts + 1 == cuts)
+                  printf("        cut at %ld:\n%s\n--- whole read:\n%s\n", c,
+                        a ? a : "", b ? b : "");
+               free(a);
+               free(b);
+            }
+            free(whole);
+         }
+         {
+            char detail[64];
+            snprintf(detail, sizeof(detail), "%u of %u cuts", same_cuts, cuts);
+            check(cuts && same_cuts == cuts, "string-field read, cut short",
+                  detail);
+         }
+      }
+      else
+         check(false, "string-field read", "fixture");
+      /* Records across many of the reader's 64 KiB windows */
+      sprintf(names_path, "%s/names_big.rdb", dir);
+      if (write_db_sizes(names_path, 8000, 7, 19))
+      {
+         char *a = read_names(names_path, true);
+         char *b = read_names(names_path, false);
+         check(a && b && !strcmp(a, b) && strstr(a, "Sized 7999\nend eof"),
+               "string-field read, across windows", "8000 records");
+         free(a);
+         free(b);
+      }
+      else
+         check(false, "string-field read, across windows", "fixture");
+   }
+
+   /* Records moved into a sorted order a batch of moves at a time end
+    * in that order; stopped at any point and abandoned, every record is
+    * in the list exactly once (and ASan sees each freed once) */
+   {
+      size_t n = 3000, i, *order = (size_t*)malloc(n * sizeof(size_t));
+      size_t *want = (size_t*)malloc(n * sizeof(size_t));
+      unsigned steps = 0, stops, bad_abort = 0;
+      bool in_order = true;
+      database_info_list_t *list = reorder_fixture(n, order, 7);
+      database_info_reorder_t r;
+      memcpy(want, order, n * sizeof(size_t));
+      memset(&r, 0, sizeof(r));
+      while (!database_info_list_reorder_step(list, &r, order,
+               sizeof(size_t), reorder_never, NULL))
+         steps++;
+      for (i = 0; i < n; i++)
+         if (reorder_name_index(&list->list[i]) != (int)want[i])
+            in_order = false;
+      {
+         char detail[64];
+         snprintf(detail, sizeof(detail), "%u records, %u steps",
+               (unsigned)n, steps);
+         check(in_order && steps > 10, "records reordered in steps", detail);
+      }
+      database_info_list_free(list);
+      free(list);
+      for (stops = 1; stops < steps; stops += 1 + stops / 4)
+      {
+         unsigned k;
+         unsigned char *seen = (unsigned char*)calloc(n, 1);
+         list = reorder_fixture(n, order, 7);
+         memset(&r, 0, sizeof(r));
+         for (k = 0; k < stops; k++)
+            database_info_list_reorder_step(list, &r, order,
+                  sizeof(size_t), reorder_never, NULL);
+         database_info_list_reorder_abort(list, &r);
+         for (i = 0; i < n; i++)
+         {
+            int x = reorder_name_index(&list->list[i]);
+            if (x < 0 || (size_t)x >= n || seen[x]++)
+               bad_abort++;
+         }
+         free(seen);
+         database_info_list_free(list);
+         free(list);
+      }
+      check(!bad_abort, "reorder abandoned part way", bad_abort
+            ? "a record lost or twice" : "each record once");
+      free(order);
+      free(want);
+   }
+
+   /* A query walks each record's fields and reads only those it names;
+    * the records it picks are the ones the query picks from the records
+    * read whole: odd records, many records, and a database cut short */
+   {
+      static const char *rich_queries[] = { "{'developer':'Dev 07'}",
+         "{'developer':'Dev 07','releaseyear':1997}",
+         "{'releaseyear':1997,'developer':'Dev 07'}",
+         "{'name':glob('Game Title 001*')}", "{'developer':'Nobody'}",
+         "{'size':1500}", "{'crc':b'00000064'}" };
+      /* Not a field the record names twice: there the walk has always
+       * taken the first, the whole-record filter otherwise */
+      static const char *odd_queries[] = { "{'name':'After int key'}",
+         "{'name':'Nested'}", "{'name':glob('A*')}",
+         "{'name':'Plain','size':300}", "{'size':300}", "{'v':'x'}",
+         "{'tags':'x'}", "{'name':'After long key'}" };
+      char rich_path[1024], odd_path[1024], cut_path[1024];
+      unsigned qi, same = 0, total = 0;
+      sprintf(rich_path, "%s/rich_q.rdb", dir);
+      sprintf(odd_path, "%s/names.rdb", dir);
+      sprintf(cut_path, "%s/rich_q_cut.rdb", dir);
+      if (write_db_rich(rich_path, 3000) && write_db_names(odd_path))
+      {
+         for (qi = 0; qi < sizeof(rich_queries) / sizeof(*rich_queries); qi++)
+         {
+            char *a = read_query_names(rich_path, rich_queries[qi], true);
+            char *b = read_query_names(rich_path, rich_queries[qi], false);
+            total++;
+            if (a && b && !strcmp(a, b))
+               same++;
+            else
+               printf("        %s:\n%.200s\n--- whole read:\n%.200s\n",
+                     rich_queries[qi], a ? a : "", b ? b : "");
+            free(a);
+            free(b);
+         }
+         for (qi = 0; qi < sizeof(odd_queries) / sizeof(*odd_queries); qi++)
+         {
+            char *a = read_query_names(odd_path, odd_queries[qi], true);
+            char *b = read_query_names(odd_path, odd_queries[qi], false);
+            total++;
+            if (a && b && !strcmp(a, b))
+               same++;
+            else
+               printf("        %s:\n%s\n--- whole read:\n%s\n",
+                     odd_queries[qi], a ? a : "", b ? b : "");
+            free(a);
+            free(b);
+         }
+         /* Cut short every 37 octets through the first records */
+         {
+            FILE *f = fopen(rich_path, "rb");
+            char *whole = (char*)malloc(16 + 37 * 300);
+            size_t got = f ? fread(whole, 1, 16 + 37 * 300, f) : 0;
+            size_t c;
+            if (f)
+               fclose(f);
+            for (c = 17; c < got; c += 37)
+            {
+               FILE *g = fopen(cut_path, "wb");
+               char *a, *b;
+               if (!g)
+                  break;
+               fwrite(whole, 1, c, g);
+               fclose(g);
+               a = read_query_names(cut_path, "{'developer':'Dev 01'}", true);
+               b = read_query_names(cut_path, "{'developer':'Dev 01'}", false);
+               total++;
+               if (a && b && !strcmp(a, b))
+                  same++;
+               else if (same + 1 == total)
+                  printf("        cut at %u:\n%s\n--- whole read:\n%s\n",
+                        (unsigned)c, a ? a : "", b ? b : "");
+               free(a);
+               free(b);
+            }
+            free(whole);
+         }
+         {
+            char detail[64];
+            snprintf(detail, sizeof(detail), "%u of %u", same, total);
+            check(total > 300 && same == total,
+                  "query field walk, same records", detail);
+         }
+      }
+      else
+         check(false, "query field walk", "fixture");
+   }
+
+   /* The index walk reports what each record holds: the first binary
+    * crc and serial, string name and unsigned size, a key that is not a
+    * string stepped over whole with its value, and a record that is not
+    * a map ending the walk with an error */
+   {
+      static const char want_names[] =
+         "@16 k s n5:Plain a-0\n"
+         "@28 k01020304 s n9:After crc a300\n"
+         "@63 k s n0: a-0\n"
+         "@90 k s n11:Typed later a-0\n"
+         "@115 k s n13:After int key a-0\n"
+         "@155 k s n6:Nested a-0\n"
+         "@490 k s n5:Ab a-0\n"
+         "@502 k s n40:0123456789012345678901234567890123456789 a-0\n"
+         "end -1 -1";
+      char p1[1024], p2[1024];
+      unsigned lines = 0;
+      char *a, *q;
+      bool names_ok, rich_ok;
+      sprintf(p1, "%s/names.rdb", dir);
+      sprintf(p2, "%s/rich_q.rdb", dir);
+      a        = scan_lines(p1);
+      names_ok = a && !strcmp(a, want_names);
+      if (!names_ok)
+         printf("        %s\n", a ? a : "");
+      free(a);
+      a = scan_lines(p2);
+      for (q = a; q && (q = strchr(q, '\n')); q++)
+         lines++;
+      rich_ok = a && lines == 3000
+         && !strncmp(a, "@16 k00000000 s534e532d41424345 n22:Game Title "
+               "00000 (USA) a1000\n", 59)
+         && strstr(a, "n22:Game Title 02999 (USA) a3999\nend 0 ");
+      free(a);
+      check(names_ok && rich_ok, "index walk, every field read",
+            "odd records, 3000 records");
+   }
+
+   /* A crc lookup reads only the fields asked for from the record, in
+    * place: they are what the query path fills from the record read
+    * whole, every field and every mask alike */
+   {
+      static const unsigned masks[] = { DB_EXTRACT_SCAN_FIELDS,
+         DB_EXTRACT_NAME, DB_EXTRACT_SIZE | DB_EXTRACT_MD5,
+         DB_EXTRACT_NAME | DB_EXTRACT_CRC | DB_EXTRACT_SERIAL
+            | DB_EXTRACT_SIZE | DB_EXTRACT_MD5 | DB_EXTRACT_SHA1
+            | DB_EXTRACT_ROM_NAME | DB_EXTRACT_REGION };
+      char fpath[1024];
+      unsigned same = 0, total = 0, m, i;
+      database_info_crc_index_t *fidx;
+      sprintf(fpath, "%s/fields.rdb", dir);
+      if (write_db_fields(fpath) && (fidx = crc_index_new(fpath, 0)))
+      {
+         for (m = 0; m < sizeof(masks) / sizeof(*masks); m++)
+            for (i = 0; i < 6; i++)
+            {
+               char q[64], a[512], b[512];
+               database_info_list_t *x = database_info_list_new_crc(fidx,
+                     fpath, 0xF1E1D000u + i, 0, masks[m]);
+               database_info_list_t *y;
+               snprintf(q, sizeof(q), "{'crc':b'%08X'}", 0xF1E1D000u + i);
+               y = database_info_list_new_filtered(fpath, q, masks[m]);
+               a[0] = b[0] = '\0';
+               if (x && x->count == 1)
+                  fields_line(&x->list[0], a, sizeof(a));
+               if (y && y->count == 1)
+                  fields_line(&y->list[0], b, sizeof(b));
+               total++;
+               if (*a && !strcmp(a, b))
+                  same++;
+               else
+                  printf("        mask %x record %u:\n        %s\n        %s\n",
+                        masks[m], i, a, b);
+               if (x) { database_info_list_free(x); free(x); }
+               if (y) { database_info_list_free(y); free(y); }
+            }
+         database_info_crc_index_free(fidx);
+      }
+      {
+         char detail[64];
+         snprintf(detail, sizeof(detail), "%u of %u", same, total);
+         check(total == 24 && same == total, "crc lookup fills as the query",
+               detail);
+      }
    }
 
    database_info_crc_index_free(cia);

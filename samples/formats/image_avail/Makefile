@@ -9,6 +9,7 @@ LIBRETRO_COMM_DIR := $(REPO_ROOT)/libretro-common
 SOURCES := image_avail_test.c \
            $(LIBRETRO_COMM_DIR)/formats/tga/rtga.c \
            $(LIBRETRO_COMM_DIR)/formats/bmp/rbmp.c \
+           $(LIBRETRO_COMM_DIR)/formats/image/image_cms.c \
            $(LIBRETRO_COMM_DIR)/formats/png/rpng.c \
            $(LIBRETRO_COMM_DIR)/formats/png/rpng_apng.c \
            $(LIBRETRO_COMM_DIR)/formats/jpeg/rjpeg.c \

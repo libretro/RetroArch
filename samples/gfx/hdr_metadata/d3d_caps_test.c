@@ -12,6 +12,9 @@
 #endif
 #define D3D11_ST_FLAG_HDR_ENABLE (1u << 11)
 #define D3D12_ST_FLAG_HDR_ENABLE (1u << 11)
+#define D3D11_ST_FLAG_SOURCE_HDR10 (1u << 18)
+#define D3D11_ST_FLAG_SOURCE_FP16 (1u << 21)
+#define D3D12_ST_FLAG_SOURCE_HDR10 (1u << 17)
 #define D3D_FEATURE_LEVEL_11_0 11
 #define D3D11_FORMAT_SUPPORT_TEXTURE2D 1u
 #define D3D12_FORMAT_SUPPORT1_TEXTURE2D 1u
@@ -22,7 +25,8 @@
 typedef unsigned UINT;
 typedef enum { DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_BC1_UNORM,
    DXGI_FORMAT_BC2_UNORM, DXGI_FORMAT_BC3_UNORM,
-   DXGI_FORMAT_BC7_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT,
+   DXGI_FORMAT_BC7_UNORM, DXGI_FORMAT_BC4_UNORM, DXGI_FORMAT_BC5_UNORM,
+   DXGI_FORMAT_R16G16B16A16_FLOAT,
    DXGI_FORMAT_B5G6R5_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM,
    DXGI_FORMAT_B8G8R8X8_UNORM } DXGI_FORMAT;
 typedef struct { DXGI_FORMAT Format; unsigned Support1, Support2; }
@@ -132,6 +136,8 @@ int main(void)
    CHECK(queries == 0);
    CHECK(query(&v, TEXTURE_GPU_FORMAT_BC1));
    CHECK(!query(&v, TEXTURE_GPU_FORMAT_BC7));
+   CHECK(!query(&v, TEXTURE_GPU_FORMAT_BC4));
+   CHECK(!query(&v, TEXTURE_GPU_FORMAT_BC5));
    worker = sthread_create(rebuild, &v);
    CHECK(worker);
    for (i = 0; i < 200000; i++)
@@ -143,6 +149,18 @@ int main(void)
    v.flags = 0;
    publish(&v);
    CHECK(!query(&v, TEXTURE_GPU_FORMAT_SCRGB));
+   /* No views from an HDR10 frame, nor on D3D11 from an scRGB one */
+   CHECK(retro_atomic_load_acquire_int(&v.views.allowed));
+#if TEST_D3D == 11
+   v.flags = D3D11_ST_FLAG_SOURCE_HDR10;
+   publish(&v);
+   CHECK(!retro_atomic_load_acquire_int(&v.views.allowed));
+   v.flags = D3D11_ST_FLAG_SOURCE_FP16;
+#else
+   v.flags = D3D12_ST_FLAG_SOURCE_HDR10;
+#endif
+   publish(&v);
+   CHECK(!retro_atomic_load_acquire_int(&v.views.allowed));
    printf("PASS: D3D%d published capabilities; %u observations\n",
          TEST_D3D, observed);
    return 0;

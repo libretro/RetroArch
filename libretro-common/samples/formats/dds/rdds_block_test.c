@@ -246,6 +246,46 @@ int main(void)
    ok &= check_image("BC2", "DXT3", 16, rdds_decode_block_bc2, 37, 29);
    ok &= check_image("BC3", "DXT5", 16, rdds_decode_block_bc3, 64, 64);
    ok &= check_image("BC3", "DXT5", 16, rdds_decode_block_bc3, 37, 29);
+   /* Signed BC4/BC5 (BC4S/BC5S): endpoints are two's complement,
+    * -127..127, shown as value + 128 (-1.0 -> 1, 0.0 -> 128, +1.0 -> 255).
+    * Read as unsigned, -127 (0x81) came out 129 and 0 stayed 0. */
+   {
+      static const struct { const char *fourcc; unsigned bs; uint8_t blk[16]; uint32_t want; } s[] = {
+         /* red -127 (0x81), all indices 0; B and A as for a missing channel */
+         { "BC4S",  8, { 0x81, 0x00 }, 0xFF808001u },
+         /* red 0, green +127, all indices 0 */
+         { "BC5S", 16, { 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0x7F, 0x00 }, 0xFF80FF80u },
+         /* red -127, green -64 (0xC0), all indices 0 */
+         { "BC5S", 16, { 0x81, 0x00, 0, 0, 0, 0, 0, 0, 0xC0, 0x00 }, 0xFF804001u },
+         /* red -128 (0x80) is -1.0 like -127, so 1 */
+         { "BC4S",  8, { 0x80, 0x00 }, 0xFF808001u },
+         /* red -128/-127 both -1.0: 4-value mode, index 7 is +1.0 -> 255 */
+         { "BC4S",  8, { 0x80, 0x81, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, 0xFF8080FFu },
+         /* same mode, index 6 (0b110 in every texel) is -1.0 -> 1, not 0 */
+         { "BC4S",  8, { 0x00, 0x7F, 0xB6, 0x6D, 0xDB, 0xB6, 0x6D, 0xDB }, 0xFF808001u },
+      };
+      int k;
+      for (k = 0; k < (int)(sizeof(s) / sizeof(s[0])); k++)
+      {
+         size_t    len;
+         uint8_t  *dds = make_dds(4, 4, s[k].fourcc, s[k].bs, &len);
+         unsigned  iw, ih, i, bad = 0;
+         uint32_t *img;
+         memcpy(dds + 128, s[k].blk, s[k].bs);
+         img = decode_image(dds, len, true, &iw, &ih);
+         if (!img || iw != 4 || ih != 4)
+            bad = 16;
+         else
+            for (i = 0; i < 16; i++)
+               bad += img[i] != s[k].want;
+         printf("  %s: %s signed endpoints -> 0x%08X (%u wrong, got 0x%08X)\n",
+               bad ? "FAIL" : "ok", s[k].fourcc, (unsigned)s[k].want, bad,
+               img ? (unsigned)img[0] : 0u);
+         ok &= !bad;
+         free(img);
+         free(dds);
+      }
+   }
    printf(ok ? "rdds blocks: ok\n" : "rdds blocks: FAILED\n");
    return ok ? 0 : 1;
 }

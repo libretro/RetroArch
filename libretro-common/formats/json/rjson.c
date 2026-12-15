@@ -61,6 +61,8 @@
 #include <retro_inline.h> /* INLINE - was reached transitively
                             * through the stream headers before the
                             * I/O adapters moved out */
+#include <compat/intrinsics.h> /* compat_ctz */
+#include <retro_endianness.h> /* LSB_FIRST */
 #include <formats/rjson.h>
 #include <string/rstrtod.h>
 #include <compat/posix_string.h>

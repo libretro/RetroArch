@@ -10,6 +10,8 @@ LIBRETRO_COMM_DIR := $(REPO_ROOT)/libretro-common
 SOURCES := pl_thumbnail_match_test.c \
            $(REPO_ROOT)/tasks/task_nbio_slice.c \
            $(REPO_ROOT)/playlist.c \
+           $(REPO_ROOT)/libretro-common/lists/file_list.c \
+           $(REPO_ROOT)/libretro-common/compat/compat_strcasestr.c \
            $(REPO_ROOT)/verbosity.c \
            $(REPO_ROOT)/samples/ui_companion_log_stub.c \
            $(LIBRETRO_COMM_DIR)/queues/task_queue.c \

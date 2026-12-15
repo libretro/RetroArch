@@ -76,7 +76,7 @@ int main(int argc, char **argv)
    CHECK(rsmb_mkdir(c, "rsmb_test_dir") == 0, "mkdir");
    CHECK(rsmb_mkdir(c, "rsmb_test_dir") == -EEXIST, "mkdir existing directory");
    CHECK(rsmb_stat(c, "rsmb_test_dir", &st) == 0 && st.is_dir, "stat directory");
-   CHECK(rsmb_mkdir(c, "no_such_parent/child") == -1, "mkdir missing parent");
+   CHECK(rsmb_mkdir(c, "no_such_parent/child") == -ENOENT, "mkdir missing parent");
    CHECK(rsmb_unlink(c, "rsmb_test_dir") == 0, "remove directory");
 
    for (i = 0; i < sizeof(big); i++)
@@ -89,7 +89,9 @@ int main(int argc, char **argv)
    CHECK(rsmb_stat(c, "rsmb_test.bin", &st) == 0, "stat");
    CHECK(st.size == sizeof(big) && !st.is_dir, "stat size");
    CHECK(rsmb_stat(c, "/", &st) == 0 && st.is_dir, "stat root");
-   CHECK(rsmb_stat(c, "no_such_file", &st) != 0, "stat missing");
+   CHECK(rsmb_stat(c, "no_such_file", &st) == -ENOENT, "stat missing");
+   CHECK(rsmb_stat(c, "no_such_dir/file", &st) == -ENOENT,
+         "stat in missing directory");
 
    f = rsmb_open(c, "/rsmb_test.bin", RSMB_O_RDONLY);
    CHECK(f, "open");

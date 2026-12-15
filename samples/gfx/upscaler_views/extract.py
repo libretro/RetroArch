@@ -91,7 +91,7 @@ vk_hw_lvl = re.search(
     r'if\s*\([^;]*?!vk->views\.upscaled[^;]*?\)\s*views_in_place\s*=\s*vulkan_hw_level_view\(',
     vk_frame_m, flags=re.S)
 vk_inplace_match = re.search(
-    r'else\s+if\s*\(\s*views\s*&&\s*views_in_place\s*\)\s*\{', vk_frame_m)
+    r'if\s*\(\s*views_in_place\s*\)\s*\{', vk_frame_m)
 vk_inplace_ok = (
     vk_hw_lvl is not None
     and vk_inplace_match is not None

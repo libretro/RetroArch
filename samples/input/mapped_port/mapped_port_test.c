@@ -3794,6 +3794,8 @@ static void t_collect(input_bits_t *bits)
    if (st->flags & INP_FLAG_KB_MAPPING_BLOCKED)
       st->flags |= INP_FLAG_BLOCK_HOTKEY;
    memset(bits, 0, sizeof(*bits));
+   /* a frame's one clock reading, as the run loop takes it */
+   runloop_st.iter_time = cpu_features_get_time_usec();
    input_driver_collect_system_input(st, &settings, bits);
 }
 

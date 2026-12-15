@@ -217,6 +217,236 @@ static fixture_t fx_bmp(unsigned w, unsigned h, int bpp, int top_down,
    return f;
 }
 
+/* RLE8 (bpp 8) or RLE4 (bpp 4), bottom-up, each row a different mix
+ * of encoded runs, absolute runs (odd lengths padded), deltas and
+ * end-of-line, with end-of-bitmap before the last row */
+static fixture_t fx_bmp_rle(unsigned w, unsigned h, int bpp)
+{
+   fixture_t f;
+   unsigned  pal_len = 1u << bpp;
+   unsigned  off     = 14 + 40 + pal_len * 4;
+   size_t    cap     = off + (size_t)h * (w * 2 + 16) + 2;
+   uint8_t  *p       = (uint8_t*)calloc(1, cap);
+   uint8_t  *d       = p + off;
+   unsigned  i, y;
+
+   p[0] = 'B'; p[1] = 'M';
+   p[10] = (uint8_t)off; p[11] = (uint8_t)(off >> 8);
+   p[14] = 40;
+   p[18] = (uint8_t)w; p[19] = (uint8_t)(w >> 8);
+   p[22] = (uint8_t)h; p[23] = (uint8_t)(h >> 8);
+   p[26] = 1;
+   p[28] = (uint8_t)bpp;
+   p[30] = (bpp == 8) ? 1 : 2;
+   for (i = 0; i < pal_len; i++)
+   {
+      p[54 + i * 4 + 0] = (uint8_t)(i * 7);
+      p[54 + i * 4 + 1] = (uint8_t)(i * 11 + 3);
+      p[54 + i * 4 + 2] = (uint8_t)(i * 5 + 9);
+   }
+   for (y = 0; y + 1 < h; y++)
+   {
+      unsigned x = 0;
+      while (x < w)
+      {
+         unsigned k = (x * 13u + y * 7u) % 4u, n, j;
+         if (k == 0 || w - x < 3)
+         {
+            n = (w - x < 5) ? w - x : 5;          /* encoded run */
+            *d++ = (uint8_t)n;
+            *d++ = (uint8_t)(x * 3 + y);
+         }
+         else if (k == 1 && w - x > 4)
+         {
+            n = 3;                                /* delta: skip right */
+            *d++ = 0; *d++ = 2; *d++ = (uint8_t)n; *d++ = 0;
+         }
+         else
+         {
+            unsigned bytes;
+            n = (w - x < 7) ? w - x : 7;          /* absolute, odd */
+            if (n < 3)
+               n = 3;
+            *d++ = 0;
+            *d++ = (uint8_t)n;
+            bytes = (bpp == 8) ? n : (n + 1) / 2;
+            for (j = 0; j < bytes; j++)
+               *d++ = (uint8_t)(x * 5 + y * 3 + j * 29);
+            if (bytes & 1)
+               *d++ = 0;
+         }
+         x += n;
+      }
+      *d++ = 0; *d++ = 0;                         /* end of line */
+   }
+   *d++ = 0; *d++ = 1;                            /* end of bitmap */
+
+   f.buf = p;
+   f.len = (size_t)(d - p);
+   return f;
+}
+
+static void put32be(uint8_t *p, uint32_t v)
+{
+   p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16);
+   p[2] = (uint8_t)(v >> 8);  p[3] = (uint8_t)v;
+}
+
+/* A BMP header (BI_PNG or BI_JPEG) followed by its payload */
+static fixture_t fx_bmp_embed(unsigned w, unsigned h, unsigned kind,
+      const uint8_t *payload, size_t plen)
+{
+   fixture_t f;
+   size_t    len = 54 + plen;
+   uint8_t  *p   = (uint8_t*)calloc(1, len);
+
+   p[0] = 'B'; p[1] = 'M';
+   p[2] = (uint8_t)len; p[3] = (uint8_t)(len >> 8);
+   p[10] = 54;
+   p[14] = 40;
+   p[18] = (uint8_t)w; p[19] = (uint8_t)(w >> 8);
+   p[22] = (uint8_t)h; p[23] = (uint8_t)(h >> 8);
+   p[26] = 1;
+   p[30] = (uint8_t)kind;
+   p[34] = (uint8_t)plen; p[35] = (uint8_t)(plen >> 8);
+   memcpy(p + 54, payload, plen);
+   f.buf = p;
+   f.len = len;
+   return f;
+}
+
+static uint8_t fx_png_px(unsigned x, unsigned y, unsigned c)
+{
+   if (c == 3)
+      return (uint8_t)(((x + y) % 3) ? 255 : 128);
+   return (uint8_t)(x * 19 + y * 37 + c * 61);
+}
+
+/* BI_PNG: an RGBA PNG made here, rows filtered None and Sub in turn,
+ * in two IDAT chunks so the wall can fall between them */
+static fixture_t fx_bmp_png(unsigned w, unsigned h)
+{
+   static const uint8_t sig[8] = { 137, 'P', 'N', 'G', 13, 10, 26, 10 };
+   size_t    raw_len = (size_t)h * (1 + w * 4);
+   uLongf    zlen    = compressBound((uLong)raw_len);
+   uint8_t  *raw     = (uint8_t*)malloc(raw_len);
+   uint8_t  *z       = (uint8_t*)malloc(zlen);
+   uint8_t  *png     = (uint8_t*)malloc(8 + 25 + 2 * 12 + zlen + 12);
+   uint8_t  *q       = png;
+   size_t    half;
+   unsigned  x, y, c;
+   fixture_t f;
+
+   for (y = 0; y < h; y++)
+   {
+      uint8_t *r = raw + (size_t)y * (1 + w * 4);
+      r[0] = (uint8_t)(y & 1);
+      for (x = 0; x < w; x++)
+         for (c = 0; c < 4; c++)
+         {
+            uint8_t v = fx_png_px(x, y, c);
+            /* Sub: the difference from the pixel to the left */
+            if ((y & 1) && x)
+               v = (uint8_t)(v - fx_png_px(x - 1, y, c));
+            r[1 + x * 4 + c] = v;
+         }
+   }
+   compress2(z, &zlen, raw, (uLong)raw_len, 9);
+
+   memcpy(q, sig, 8); q += 8;
+   put32be(q, 13); memcpy(q + 4, "IHDR", 4);
+   put32be(q + 8, w); put32be(q + 12, h);
+   q[16] = 8; q[17] = 6; q[18] = 0; q[19] = 0; q[20] = 0;
+   put32be(q + 21, (uint32_t)crc32(0, q + 4, 17)); q += 25;
+   half = zlen / 2;
+   put32be(q, (uint32_t)half); memcpy(q + 4, "IDAT", 4);
+   memcpy(q + 8, z, half);
+   put32be(q + 8 + half, (uint32_t)crc32(0, q + 4, (uInt)(4 + half)));
+   q += 12 + half;
+   put32be(q, (uint32_t)(zlen - half)); memcpy(q + 4, "IDAT", 4);
+   memcpy(q + 8, z + half, zlen - half);
+   put32be(q + 8 + zlen - half,
+         (uint32_t)crc32(0, q + 4, (uInt)(4 + zlen - half)));
+   q += 12 + zlen - half;
+   put32be(q, 0); memcpy(q + 4, "IEND", 4);
+   put32be(q + 8, (uint32_t)crc32(0, q + 4, 4)); q += 12;
+
+   f = fx_bmp_embed(w, h, 5, png, (size_t)(q - png));
+   free(raw);
+   free(z);
+   free(png);
+   return f;
+}
+
+/* BI_JPEG: 13x7 baseline, 4:2:0, made by PIL (no encoder here) */
+static const uint8_t embed_jpg[] = {
+   0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
+   0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xdb, 0x00, 0x43,
+   0x00, 0x03, 0x02, 0x02, 0x03, 0x02, 0x02, 0x03, 0x03, 0x03, 0x03, 0x04,
+   0x03, 0x03, 0x04, 0x05, 0x08, 0x05, 0x05, 0x04, 0x04, 0x05, 0x0a, 0x07,
+   0x07, 0x06, 0x08, 0x0c, 0x0a, 0x0c, 0x0c, 0x0b, 0x0a, 0x0b, 0x0b, 0x0d,
+   0x0e, 0x12, 0x10, 0x0d, 0x0e, 0x11, 0x0e, 0x0b, 0x0b, 0x10, 0x16, 0x10,
+   0x11, 0x13, 0x14, 0x15, 0x15, 0x15, 0x0c, 0x0f, 0x17, 0x18, 0x16, 0x14,
+   0x18, 0x12, 0x14, 0x15, 0x14, 0xff, 0xdb, 0x00, 0x43, 0x01, 0x03, 0x04,
+   0x04, 0x05, 0x04, 0x05, 0x09, 0x05, 0x05, 0x09, 0x14, 0x0d, 0x0b, 0x0d,
+   0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
+   0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
+   0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
+   0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
+   0x14, 0x14, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x07, 0x00, 0x0d, 0x03,
+   0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xff, 0xc4, 0x00,
+   0x1f, 0x00, 0x00, 0x01, 0x05, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00,
+   0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05,
+   0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0xff, 0xc4, 0x00, 0xb5, 0x10, 0x00,
+   0x02, 0x01, 0x03, 0x03, 0x02, 0x04, 0x03, 0x05, 0x05, 0x04, 0x04, 0x00,
+   0x00, 0x01, 0x7d, 0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21,
+   0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07, 0x22, 0x71, 0x14, 0x32, 0x81,
+   0x91, 0xa1, 0x08, 0x23, 0x42, 0xb1, 0xc1, 0x15, 0x52, 0xd1, 0xf0, 0x24,
+   0x33, 0x62, 0x72, 0x82, 0x09, 0x0a, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x25,
+   0x26, 0x27, 0x28, 0x29, 0x2a, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a,
+   0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x53, 0x54, 0x55, 0x56,
+   0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a,
+   0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x83, 0x84, 0x85, 0x86,
+   0x87, 0x88, 0x89, 0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99,
+   0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xb2, 0xb3,
+   0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6,
+   0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9,
+   0xda, 0xe1, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf1,
+   0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xff, 0xc4, 0x00,
+   0x1f, 0x01, 0x00, 0x03, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+   0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05,
+   0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0xff, 0xc4, 0x00, 0xb5, 0x11, 0x00,
+   0x02, 0x01, 0x02, 0x04, 0x04, 0x03, 0x04, 0x07, 0x05, 0x04, 0x04, 0x00,
+   0x01, 0x02, 0x77, 0x00, 0x01, 0x02, 0x03, 0x11, 0x04, 0x05, 0x21, 0x31,
+   0x06, 0x12, 0x41, 0x51, 0x07, 0x61, 0x71, 0x13, 0x22, 0x32, 0x81, 0x08,
+   0x14, 0x42, 0x91, 0xa1, 0xb1, 0xc1, 0x09, 0x23, 0x33, 0x52, 0xf0, 0x15,
+   0x62, 0x72, 0xd1, 0x0a, 0x16, 0x24, 0x34, 0xe1, 0x25, 0xf1, 0x17, 0x18,
+   0x19, 0x1a, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x35, 0x36, 0x37, 0x38, 0x39,
+   0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x53, 0x54, 0x55,
+   0x56, 0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69,
+   0x6a, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x82, 0x83, 0x84,
+   0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97,
+   0x98, 0x99, 0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa,
+   0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4,
+   0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7,
+   0xd8, 0xd9, 0xda, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea,
+   0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xff, 0xda, 0x00,
+   0x0c, 0x03, 0x01, 0x00, 0x02, 0x11, 0x03, 0x11, 0x00, 0x3f, 0x00, 0xf3,
+   0xaf, 0x87, 0xbf, 0xb1, 0xdd, 0x81, 0x8a, 0xd9, 0x9e, 0xda, 0x19, 0x64,
+   0x90, 0xe1, 0x53, 0x70, 0x19, 0xe9, 0x92, 0x4f, 0xe3, 0x5e, 0xe3, 0xa4,
+   0x7e, 0xc8, 0x9a, 0x72, 0x69, 0x90, 0xb0, 0x82, 0xd1, 0x43, 0x7f, 0x12,
+   0xa8, 0x01, 0xb8, 0x1e, 0xa1, 0x8f, 0x7f, 0x6f, 0xc6, 0x8a, 0x2b, 0xf1,
+   0x9c, 0xf7, 0x88, 0xf1, 0xd8, 0x4c, 0xb2, 0x53, 0xa5, 0xcb, 0x78, 0xc6,
+   0x2e, 0xf6, 0xd6, 0xff, 0x00, 0xb8, 0x6d, 0xb7, 0xbe, 0xbe, 0xd1, 0xf5,
+   0xd9, 0x2b, 0x5b, 0xde, 0xe6, 0xf9, 0xff, 0x00, 0x0c, 0x78, 0xcf, 0x3b,
+   0x94, 0x15, 0xeb, 0xbf, 0xea, 0xff, 0x00, 0xe4, 0x7f, 0xff, 0xd9,
+};
+
+static fixture_t fx_bmp_jpg(void)
+{
+   return fx_bmp_embed(13, 7, 4, embed_jpg, sizeof(embed_jpg));
+}
+
 /* ---- the two decodes --------------------------------------------- */
 
 typedef enum { CODEC_TGA, CODEC_BMP } codec_t;
@@ -454,6 +684,10 @@ int main(void)
       f = fx_bmp(23, 11, 16, 0, 0);   compare("BMP 16bpp",           f, steps[s]); fx_free(&f);
       f = fx_bmp(23, 11,  8, 0, 200); compare("BMP 8bpp indexed",    f, steps[s]); fx_free(&f);
       f = fx_bmp(22, 11,  4, 0, 16);  compare("BMP 4bpp indexed",    f, steps[s]); fx_free(&f);
+      f = fx_bmp_rle(37, 13, 8);      compare("BMP RLE8",            f, steps[s]); fx_free(&f);
+      f = fx_bmp_rle(37, 13, 4);      compare("BMP RLE4",            f, steps[s]); fx_free(&f);
+      f = fx_bmp_png(19, 9);          compare("BMP BI_PNG",          f, steps[s]); fx_free(&f);
+      f = fx_bmp_jpg();               compare("BMP BI_JPEG",         f, steps[s]); fx_free(&f);
       codec = CODEC_TGA;
    }
 
@@ -464,7 +698,7 @@ int main(void)
     * restore whole-file loading).  Both directions are checked by
     * walking the prefix length up one byte at a time. */
    {
-      struct { const char *name; fixture_t f; int bmp; } cases[6];
+      struct { const char *name; fixture_t f; int bmp; } cases[10];
       unsigned c;
       cases[0].name = "TGA raw 32bpp";   cases[0].f = fx_tga_raw(31, 17, 32, 0);   cases[0].bmp = 0;
       cases[1].name = "TGA RLE 24bpp";   cases[1].f = fx_tga_rle(29, 13, 24);      cases[1].bmp = 0;
@@ -472,9 +706,13 @@ int main(void)
       cases[3].name = "BMP 24bpp";       cases[3].f = fx_bmp(31, 17, 24, 0, 0);    cases[3].bmp = 1;
       cases[4].name = "BMP 8bpp";        cases[4].f = fx_bmp(23, 11, 8, 0, 200);   cases[4].bmp = 1;
       cases[5].name = "BMP 4bpp";        cases[5].f = fx_bmp(22, 11, 4, 0, 16);    cases[5].bmp = 1;
+      cases[6].name = "BMP RLE8";        cases[6].f = fx_bmp_rle(37, 13, 8);       cases[6].bmp = 1;
+      cases[7].name = "BMP RLE4";        cases[7].f = fx_bmp_rle(37, 13, 4);       cases[7].bmp = 1;
+      cases[8].name = "BMP BI_PNG";      cases[8].f = fx_bmp_png(19, 9);           cases[8].bmp = 1;
+      cases[9].name = "BMP BI_JPEG";     cases[9].f = fx_bmp_jpg();                cases[9].bmp = 1;
 
       printf("-- header_ready agrees with the decoder --\n");
-      for (c = 0; c < 6; c++)
+      for (c = 0; c < 10; c++)
       {
          fixture_t f  = cases[c].f;
          size_t   n   = 0;
@@ -550,15 +788,18 @@ int main(void)
     *
     * Both orderings must decode exactly as the untouched path does. */
    {
-      struct { const char *name; fixture_t f; int bmp; } cs[4];
+      struct { const char *name; fixture_t f; int bmp; } cs[7];
       unsigned c;
       cs[0].name = "TGA raw 32bpp"; cs[0].f = fx_tga_raw(31, 17, 32, 0);   cs[0].bmp = 0;
       cs[1].name = "TGA indexed";   cs[1].f = fx_tga_indexed(23, 11, 200); cs[1].bmp = 0;
       cs[2].name = "BMP 24bpp";     cs[2].f = fx_bmp(31, 17, 24, 0, 0);    cs[2].bmp = 1;
       cs[3].name = "BMP 8bpp";      cs[3].f = fx_bmp(23, 11, 8, 0, 200);   cs[3].bmp = 1;
+      cs[4].name = "BMP RLE8";      cs[4].f = fx_bmp_rle(37, 13, 8);       cs[4].bmp = 1;
+      cs[5].name = "BMP BI_PNG";    cs[5].f = fx_bmp_png(19, 9);           cs[5].bmp = 1;
+      cs[6].name = "BMP BI_JPEG";   cs[6].f = fx_bmp_jpg();                cs[6].bmp = 1;
 
       printf("-- frontier set before the first process() call --\n");
-      for (c = 0; c < 4; c++)
+      for (c = 0; c < 7; c++)
       {
          fixture_t f = cs[c].f;
          size_t    avails[2];
@@ -643,7 +884,7 @@ int main(void)
     * gets many partial raises.  Both must land on the same pixels as
     * the untouched whole-buffer decode. */
    {
-      struct { const char *name; fixture_t f; int bmp; } cs[4];
+      struct { const char *name; fixture_t f; int bmp; } cs[7];
       static const size_t chunks[] = { 0, 1, 64, 4096 };
       unsigned c, q;
 
@@ -651,9 +892,12 @@ int main(void)
       cs[1].name = "TGA RLE 24bpp"; cs[1].f = fx_tga_rle(29, 13, 24);      cs[1].bmp = 0;
       cs[2].name = "BMP 24bpp";     cs[2].f = fx_bmp(31, 17, 24, 0, 0);    cs[2].bmp = 1;
       cs[3].name = "BMP 8bpp";      cs[3].f = fx_bmp(23, 11, 8, 0, 200);   cs[3].bmp = 1;
+      cs[4].name = "BMP RLE4";      cs[4].f = fx_bmp_rle(37, 13, 4);       cs[4].bmp = 1;
+      cs[5].name = "BMP BI_PNG";    cs[5].f = fx_bmp_png(19, 9);           cs[5].bmp = 1;
+      cs[6].name = "BMP BI_JPEG";   cs[6].f = fx_bmp_jpg();                cs[6].bmp = 1;
 
       printf("-- task_image call sequence replayed --\n");
-      for (c = 0; c < 4; c++)
+      for (c = 0; c < 7; c++)
       {
          fixture_t f  = cs[c].f;
          unsigned  w0 = 0, h0 = 0;

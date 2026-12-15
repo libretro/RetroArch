@@ -51,11 +51,19 @@ static int dir_list_casecmp(const char *s1, const char *s2, size_t n)
 {
    for (; n; n--)
    {
-      int c1 = tolower((unsigned char)*s1);
-      int c2 = tolower((unsigned char)*s2);
+      int c1 = (unsigned char)*s1;
+      int c2 = (unsigned char)*s2;
+      /* Equal bytes fold equal: only a difference needs tolower(), so
+       * the folder path every entry of a listing starts with costs a
+       * byte compare a character, not two library calls */
       if (c1 != c2)
-         return c1 - c2;
-      if (c1 == '\0')
+      {
+         c1 = tolower(c1);
+         c2 = tolower(c2);
+         if (c1 != c2)
+            return c1 - c2;
+      }
+      else if (c1 == '\0')
          return 0;
       s1++;
       s2++;
@@ -159,6 +167,223 @@ dir_list_sort_cmp_t dir_list_sort_cmp(bool dir_first, bool ignore_ext)
    return dir_first ? qstrcmp_dir : qstrcmp_plain;
 }
 
+static bool dir_list_is_separator(char c)
+{
+#ifdef _WIN32
+   return c == '/' || c == '\\';
+#else
+   return c == '/';
+#endif
+}
+
+size_t dir_list_sort_shift(struct string_list *list)
+{
+   size_t i, len = 0;
+   const char *first;
+
+   if (!list || list->size < 2 || !(first = list->elems[0].data))
+      return 0;
+   /* The first entry's folder, up to and including its last
+    * separator (the one find_ext_dot() starts after) */
+   for (i = 0; first[i]; i++)
+      if (dir_list_is_separator(first[i]))
+         len = i + 1;
+   for (i = 1; i < list->size && len; i++)
+   {
+      const char *s = list->elems[i].data;
+      size_t j      = 0;
+      if (!s)
+         return 0;
+      while (j < len && s[j] == first[j])
+         j++;
+      if (j < len)
+      {
+         /* Back to the last separator both share */
+         while (j && !dir_list_is_separator(first[j - 1]))
+            j--;
+         len = j;
+      }
+   }
+   if (len)
+      for (i = 0; i < list->size; i++)
+         list->elems[i].data += len;
+   return len;
+}
+
+void dir_list_sort_unshift(struct string_list *list, size_t shift)
+{
+   size_t i;
+   if (list && shift)
+      for (i = 0; i < list->size; i++)
+         list->elems[i].data -= shift;
+}
+
+/* What a sort key carries in front of it: the string it stands for
+ * and where that string's extension starts. A record is this, then
+ * the key, padded to the next record. */
+typedef struct dir_list_sort_key_head
+{
+   char *data;
+   size_t ext;
+} dir_list_sort_key_head_t;
+
+struct dir_list_sort_keys
+{
+   char *mem;
+   char *rec;                /* where the next key goes */
+   size_t filled;            /* entries keyed, from the first */
+   unsigned char fold[256];
+};
+
+#define DIR_LIST_SORT_KEY_HEAD(key) \
+   ((dir_list_sort_key_head_t*)((key) - sizeof(dir_list_sort_key_head_t)))
+#define DIR_LIST_SORT_KEY_RECORD(len) \
+   ((sizeof(dir_list_sort_key_head_t) + (len) + 1 \
+     + sizeof(dir_list_sort_key_head_t) - 1) \
+     / sizeof(dir_list_sort_key_head_t) * sizeof(dir_list_sort_key_head_t))
+/* Entries keyed between budget checks */
+#define DIR_LIST_SORT_KEY_BATCH 64
+
+dir_list_sort_keys_t *dir_list_sort_keys_new(struct string_list *list)
+{
+   size_t i, total = 0;
+   dir_list_sort_keys_t *keys;
+
+   if (!list || list->size < 2)
+      return NULL;
+   for (i = 0; i < list->size; i++)
+   {
+      size_t rlen;
+      if (!list->elems[i].data)
+         return NULL;
+      rlen = DIR_LIST_SORT_KEY_RECORD(strlen(list->elems[i].data));
+      if (total > (size_t)-1 - rlen)
+         return NULL;
+      total += rlen;
+   }
+   if (!(keys = (dir_list_sort_keys_t*)malloc(sizeof(*keys))))
+      return NULL;
+   if (!(keys->mem = (char*)malloc(total)))
+   {
+      free(keys);
+      return NULL;
+   }
+   keys->rec    = keys->mem;
+   keys->filled = 0;
+   /* Folded as dir_list_casecmp() folds a differing byte */
+   for (i = 0; i < 256; i++)
+      keys->fold[i] = (unsigned char)tolower((int)i);
+   return keys;
+}
+
+bool dir_list_sort_keys_fill(struct string_list *list,
+      dir_list_sort_keys_t *keys, bool (*budget_cb)(void *ud), void *ud)
+{
+   size_t i;
+   if (!list || !keys)
+      return true;
+   for (i = keys->filled; i < list->size; i++)
+   {
+      char *data                     = list->elems[i].data;
+      dir_list_sort_key_head_t *head = (dir_list_sort_key_head_t*)keys->rec;
+      char *key                      = keys->rec + sizeof(*head);
+      size_t j;
+      if (     budget_cb
+            && i > keys->filled
+            && (i - keys->filled) % DIR_LIST_SORT_KEY_BATCH == 0
+            && !budget_cb(ud))
+      {
+         keys->filled = i;
+         return false;
+      }
+      for (j = 0; data[j]; j++)
+         key[j] = (char)keys->fold[(unsigned char)data[j]];
+      key[j]     = '\0';
+      head->data = data;
+      head->ext  = (size_t)(find_ext_dot(data) - data);
+      list->elems[i].data = key;
+      keys->rec += DIR_LIST_SORT_KEY_RECORD(j);
+   }
+   keys->filled = list->size;
+   return true;
+}
+
+void dir_list_sort_keys_free(struct string_list *list,
+      dir_list_sort_keys_t *keys)
+{
+   size_t i;
+   if (!keys)
+      return;
+   /* Keyed in part: the first ones, still in their places. Keyed
+    * whole: all, in whatever order the sort has left them. */
+   if (list)
+      for (i = 0; i < keys->filled && i < list->size; i++)
+         list->elems[i].data = DIR_LIST_SORT_KEY_HEAD(
+               list->elems[i].data)->data;
+   free(keys->mem);
+   free(keys);
+}
+
+static int qstrcmp_key(const void *a_, const void *b_)
+{
+   const struct string_list_elem *a = (const struct string_list_elem*)a_;
+   const struct string_list_elem *b = (const struct string_list_elem*)b_;
+   return strcmp(a->data, b->data);
+}
+
+static int qstrcmp_key_noext(const void *a_, const void *b_)
+{
+   const struct string_list_elem *a = (const struct string_list_elem*)a_;
+   const struct string_list_elem *b = (const struct string_list_elem*)b_;
+   size_t la = DIR_LIST_SORT_KEY_HEAD(a->data)->ext;
+   size_t lb = DIR_LIST_SORT_KEY_HEAD(b->data)->ext;
+   int rv    = memcmp(a->data, b->data, la < lb ? la : lb);
+   if (rv != 0)
+      return rv;
+   if (la != lb)
+      return (la < lb) ? -1 : 1;
+   return 0;
+}
+
+static int qstrcmp_key_dir(const void *a_, const void *b_)
+{
+   const struct string_list_elem *a = (const struct string_list_elem*)a_;
+   const struct string_list_elem *b = (const struct string_list_elem*)b_;
+   if (a->attr.i != b->attr.i)
+      return b->attr.i - a->attr.i;
+   return strcmp(a->data, b->data);
+}
+
+static int qstrcmp_key_dir_noext(const void *a_, const void *b_)
+{
+   const struct string_list_elem *a = (const struct string_list_elem*)a_;
+   const struct string_list_elem *b = (const struct string_list_elem*)b_;
+   if (a->attr.i != b->attr.i)
+      return b->attr.i - a->attr.i;
+   return qstrcmp_key_noext(a, b);
+}
+
+dir_list_sort_cmp_t dir_list_sort_keys_cmp(bool dir_first, bool ignore_ext)
+{
+   if (ignore_ext)
+      return dir_first ? qstrcmp_key_dir_noext : qstrcmp_key_noext;
+   return dir_first ? qstrcmp_key_dir : qstrcmp_key;
+}
+
+/* qsort() through the keys when they can be had, else as before */
+static void dir_list_sort_by(struct string_list *list, bool dir_first,
+      bool ignore_ext)
+{
+   size_t shift = dir_list_sort_shift(list);
+   dir_list_sort_keys_t *keys = dir_list_sort_keys_new(list);
+   dir_list_sort_keys_fill(list, keys, NULL, NULL);
+   qsort(list->elems, list->size, sizeof(struct string_list_elem),
+         keys ? dir_list_sort_keys_cmp(dir_first, ignore_ext)
+              : dir_list_sort_cmp(dir_first, ignore_ext));
+   dir_list_sort_keys_free(list, keys);
+   dir_list_sort_unshift(list, shift);
+}
+
 /**
  * dir_list_sort:
  * @list      : pointer to the directory listing.
@@ -169,8 +394,7 @@ dir_list_sort_cmp_t dir_list_sort_cmp(bool dir_first, bool ignore_ext)
 void dir_list_sort(struct string_list *list, bool dir_first)
 {
    if (list)
-      qsort(list->elems, list->size, sizeof(struct string_list_elem),
-            dir_list_sort_cmp(dir_first, false));
+      dir_list_sort_by(list, dir_first, false);
 }
 
 /**
@@ -183,8 +407,7 @@ void dir_list_sort(struct string_list *list, bool dir_first)
 void dir_list_sort_ignore_ext(struct string_list *list, bool dir_first)
 {
    if (list)
-      qsort(list->elems, list->size, sizeof(struct string_list_elem),
-            dir_list_sort_cmp(dir_first, true));
+      dir_list_sort_by(list, dir_first, true);
 }
 
 /**
@@ -309,11 +532,12 @@ static int dir_list_read_ctx(size_t dir_len, struct dir_list_ctx *ctx)
       }
       else
       {
-         const char *file_ext    = path_get_extension(name);
-
          attr.i                  = RARCH_FILETYPE_UNSET;
 
-         if (string_list_find_elem_prefix(ctx->ext_list, ".", file_ext))
+         /* No list, no match: the extension is not needed */
+         if (     ctx->ext_list
+               && string_list_find_elem_prefix(ctx->ext_list, ".",
+                     path_get_extension(name)))
             attr.i            = RARCH_PLAIN_FILE;
          else
          {
@@ -594,11 +818,12 @@ int dir_list_iter_step(dir_list_iter_t *iter,
       }
       else
       {
-         const char *file_ext    = path_get_extension(name);
-
          attr.i                  = RARCH_FILETYPE_UNSET;
 
-         if (string_list_find_elem_prefix(iter->ext_list_ptr, ".", file_ext))
+         /* No list, no match: the extension is not needed */
+         if (     iter->ext_list_ptr
+               && string_list_find_elem_prefix(iter->ext_list_ptr, ".",
+                     path_get_extension(name)))
             attr.i            = RARCH_PLAIN_FILE;
          else
          {

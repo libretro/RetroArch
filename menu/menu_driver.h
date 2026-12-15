@@ -135,6 +135,7 @@ enum menu_settings_type
    MENU_SETTING_DROPDOWN_ITEM_RESOLUTION,
    MENU_SETTING_DROPDOWN_ITEM_CRT_SUPER_RESOLUTION,
    MENU_SETTING_DROPDOWN_ITEM_HEADSET_REFRESH_RATE,
+   MENU_SETTING_DROPDOWN_ITEM_VIDEO_SCREEN_SHADER,
    MENU_SETTING_DROPDOWN_ITEM_VIDEO_SHADER_PARAM,
    MENU_SETTING_DROPDOWN_ITEM_VIDEO_SHADER_PRESET_PARAM,
    MENU_SETTING_DROPDOWN_ITEM_VIDEO_SHADER_NUM_PASS,
@@ -976,6 +977,20 @@ const char *menu_entries_selection_label(size_t i);
  * MENU_SAVESTATE_ROW_NONE for any other row. */
 int menu_savestate_row_slot(size_t i, int current_slot,
       bool *slot_dropdown);
+
+/* Builds the thumbnail path of @state_slot of the running content's
+ * states into @s - the path a driver keeps - only when the slot or the
+ * content's state name differs from what *@key says @s holds, or
+ * @force is set; true when it did. Moving between rows of the same
+ * slot then builds and copies nothing. A driver that empties @s sets
+ * *@key to 0. */
+bool menu_savestate_thumbnail_path_update(char *s, size_t len,
+      uint64_t *key, int state_slot, bool force);
+
+/* The path keyed by @key is known to name no file: the state folder's
+ * last walk, still current, saw no thumbnail for its slot. A driver
+ * treats it as a missing file without asking the disk. */
+bool menu_savestate_thumbnail_known_missing(uint64_t key);
 
 size_t menu_update_fullscreen_thumbnail_label(
       char *s, size_t len,

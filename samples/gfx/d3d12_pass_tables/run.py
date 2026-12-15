@@ -5,6 +5,7 @@ installed, each against a fake heap that records which pass every slot
 was made for."""
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import tempfile
@@ -39,8 +40,23 @@ set_shader_at = source.index('static bool d3d12_gfx_set_shader(')
 set_shader_at = source.index('if (!d3d12->filter.pass[i].pipe)', set_shader_at)
 set_shader = between(source, '#ifdef HAVE_DXGI_HDR\n', '\n      }\n', set_shader_at)
 
+def heap_size(name):
+    """The size d3d12_init_descriptors() gives heap @name, on one line"""
+    at = source.index('d3d12->desc.' + name + '.desc.NumDescriptors =', init_at)
+    expr = source[source.index('=', at) + 1:source.index(';', at)]
+    return ' '.join(re.sub(r'/\*.*?\*/', ' ', expr, flags=re.S).split())
+
+
+libretro = (root / 'libretro-common/include/libretro.h').read_text()
+heaps = ''.join(re.search(r'^#define ' + n + r' .*$', text, re.M)[0] + '\n'
+                for n, text in (('RETRO_VIDEO_VIEWS_MAX', libretro),
+                                ('D3D12_SAMPLER_HEAP_SIZE', source)))
+heaps += '#define SRV_SLOTS (%s)\n#define SAMPLER_SLOTS (%s)\n' % (
+    heap_size('srv_heap'), heap_size('sampler_heap'))
+
 with tempfile.TemporaryDirectory() as directory:
     tmp = Path(directory)
+    (tmp / 'heaps.inc').write_text(heaps)
     (tmp / 'alloc.inc').write_text(alloc)
     (tmp / 'init.inc').write_text(init)
     # Each block without the closing brace of the loop it ends

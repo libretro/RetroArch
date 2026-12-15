@@ -1659,6 +1659,10 @@ unsigned menu_displaylist_explore(file_list_t *list, settings_t *settings)
    unsigned previous_type       = (depth > 1 ? stack_top[depth - 2].type : 0);
    unsigned current_cat         = current_type - EXPLORE_TYPE_FIRSTCATEGORY;
 
+   /* Rows' strings go into blocks the list owns, not a strdup() each:
+    * a view lists every game of a category */
+   file_list_set_strings(list, 0);
+
    /* overwrite the menu title function with our custom one */
    /* depth 1 is never popped so we can only do this on sub menus */
    if (depth > 1)

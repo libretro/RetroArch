@@ -35,22 +35,26 @@ gives its own. Repositories named RetroXR/... are on github.com, branch
 Defined by Gambatte (libretro/gambatte-libretro#292). A bus joins two ports.
 A tick is half a Game Boy CPU cycle at normal speed, 8388608 Hz.
 
-Every message is 8 bytes, sent to every peer (`RETRO_LINK_BROADCAST`) and
-stamped at the sender's promise. A message of another length is ignored.
+Every message is 8 bytes, sent to every peer (`RETRO_LINK_BROADCAST`). A
+message of another length or kind is ignored.
 
-| Byte | STATE | CLOCK |
-| --- | --- | --- |
-| 0 | 1 | 2 |
-| 1 | The sender's index on the bus | The sender's index on the bus |
-| 2 | SB if ARMED, else 0xFF | The byte the sender shifts out |
-| 3 | Bit 0, ARMED: SC bit 7 is set and no transfer is running | Bit 1, FAST: the Game Boy Color's 262144 Hz rate |
-| 4-7 | 0 | 0 |
+| Byte | STATE | CLOCK | REPLY |
+| --- | --- | --- | --- |
+| 0 | 1 | 2 | 3 |
+| 1 | The sender's index on the bus | The sender's index on the bus | The sender's index on the bus |
+| 2 | 0 | The byte the sender shifts out | The byte the sender shifts out |
+| 3 | Bit 0, ARMED: SC bit 7 is set and no transfer is running | Bit 1, FAST: the Game Boy Color's 262144 Hz rate | 0 |
+| 4 | 0 | A sequence number | The sequence number of the CLOCK answered |
+| 5-6 | 0 | Ticks from the stamp to the end of the sender's transfer, little-endian | 0 |
+| 7 | 0 | 0 | 0 |
 
-A port sends STATE when byte 2 or 3 would change. The end on the internal
-clock sends CLOCK as it starts a transfer and receives byte 2 of the peer's
-last STATE. A peer that is ARMED once its clock reaches the CLOCK's stamp
-receives that CLOCK's byte 2. A transfer lasts 8192 ticks, or 256 when FAST,
-and a CLOCK not taken within that is dropped.
+A port sends STATE when ARMED changes. The end on the internal clock sends
+CLOCK as it starts a transfer. Its transfer ends at the CLOCK's landing tick
+plus bytes 5-6. A peer that is ARMED when the CLOCK lands sends REPLY with
+its own byte and takes the CLOCK's, if the REPLY's stamp is more than 8
+ticks before that end; otherwise it takes no part. The clocking end shifts
+in the byte of a REPLY that answers its CLOCK and lands before its transfer
+ends, and 0xFF if none does.
 
 ## gba-joy
 

@@ -19,6 +19,8 @@ SOURCES := pl_manager_budget_test.c \
            $(REPO_ROOT)/tasks/task_playlist_manager.c \
            $(REPO_ROOT)/tasks/task_nbio_slice.c \
            $(REPO_ROOT)/playlist.c \
+           $(REPO_ROOT)/libretro-common/lists/file_list.c \
+           $(REPO_ROOT)/libretro-common/compat/compat_strcasestr.c \
            $(LIBRETRO_COMM_DIR)/queues/task_queue.c \
            $(LIBRETRO_COMM_DIR)/rthreads/rthreads.c \
            $(LIBRETRO_COMM_DIR)/rthreads/retro_eventcount.c \

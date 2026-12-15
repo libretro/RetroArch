@@ -28,7 +28,8 @@ def function(source, name):
 
 
 parts = [function(driver, name) for name in
-         ('vulkan_views_retire', 'vulkan_window_image_target',
+         ('vulkan_views_retire', 'vulkan_views_free_retired',
+          'vulkan_views_retire_chain', 'vulkan_window_image_target',
           'vulkan_views_make',
           'vulkan_views_hdr_direct', 'vulkan_views_preset_hdr',
           'vulkan_views_fp16_update', 'vulkan_views_chain_target',
@@ -37,29 +38,67 @@ parts = [function(driver, name) for name in
           'vulkan_views_target_pass', 'vulkan_views_target_premult',
           'vulkan_views_target_stock', 'vulkan_views_target_hdr',
           'vulkan_views_target_stock_hdr',
-          'vulkan_views_targets_free', 'vulkan_window_encodes',
+          'vulkan_views_targets_free', 'vulkan_views_own_moved',
+          'vulkan_window_encodes',
           'vulkan_window_needs_image', 'vulkan_window_ui_direct_ok',
           'vulkan_window_stock',
           'vulkan_window_output_stale', 'vulkan_window_buffers',
           'vulkan_window_kept_wanted', 'vulkan_window_pass_for',
           'vulkan_window_output', 'vulkan_window_acquire',
           'vulkan_window_present')]
-for name in ('VV_FN', 'VV_DRV', 'VV_TARGET', 'VV_TARGET_MAKE',
-             'VV_TARGET_RETIRE'):
-    match = re.search(r'^#define ' + name + r'(?:\(|\s).*$', driver, re.M)
+for name in ('VV_FN', 'VV_DRV', 'VV_CHAIN', 'VV_PER_SCREEN',
+             'VV_CREATE_STOCK', 'VV_RETIRE_CHAIN', 'VV_SYNC_PARAMS',
+             'VV_TARGET', 'VV_TARGET_MAKE', 'VV_TARGET_RETIRE',
+             'VV_OWN_RETIRE', 'VV_OWN_FREE'):
+    match = re.search(r'^#define ' + name + r'(?:\(|[ \t]|$).*$', driver,
+                      re.M)
     if not match:
         raise RuntimeError('binding missing: ' + name)
     parts.append(match[0])
 parts.append(function(shared, 'VV_FN(target_ensure)'))
 parts.append(function(shared, 'VV_FN(target_drop)'))
 parts.append(function(driver, 'vulkan_window_image_ensure'))
+parts.append(function(driver, 'vulkan_views_vp'))
+parts.append(function(driver, 'vulkan_views_sci'))
+parts.append(function(driver, 'vulkan_xr_inset'))
+parts.append(function(driver, 'vulkan_views_target_use'))
+parts.append(function(driver, 'vulkan_views_image_passes'))
 parts.append(function(driver, 'vulkan_xr_draw_screen'))
 parts.append(function(driver, 'vulkan_xr_slot_ensure'))
 parts.append(function(driver, 'vulkan_xr_copy_ui'))
+parts.append(function(driver, 'vulkan_xr_eye_views'))
 parts.append(function(driver, 'vulkan_xr_draw_projection'))
-parts.append(function(driver, 'vulkan_xr_draw'))
+parts.append(function(driver, 'vulkan_xr_same'))
+parts.append(function(driver, 'vulkan_xr_keep'))
 parts.append(function(driver, 'vulkan_xr_stock'))
+parts.append(function(driver, 'vulkan_xr_stock_screens'))
+parts.append(function(driver, 'vulkan_xr_draw'))
 parts.append(function(driver, 'vulkan_xr_pick_format'))
+parts.append(function(driver, 'vulkan_window_repeat'))
+parts.append(function(driver, 'vulkan_views_allowed'))
+parts.append(function(driver, 'vulkan_views_stock'))
+parts.append(function(driver, 'vulkan_views_direct_ok'))
+parts.append(function(driver, 'vulkan_views_hdr_drawable'))
+parts.append(function(driver, 'vulkan_views_whole'))
+parts.append(function(shared, 'VV_FN(pick_chains)'))
+parts.append(function(driver, 'vulkan_views_own_drawable'))
+parts.append(function(driver, 'vulkan_views_prepare'))
+parts.append(function(shared, 'VV_FN(imaged)'))
+parts.append(function(shared, 'VV_FN(windows_images_wanted)'))
+parts.append('#define HAVE_VIDEO_WINDOWS\n'
+             + function(driver, 'vulkan_views_windows_images_wanted')
+             + '\n#undef HAVE_VIDEO_WINDOWS')
+parts.append(function(driver, 'vulkan_views_own_retire'))
+for name in ('own_of', 'own_built', 'image_own_of', 'image_built',
+             'own_pending_find', 'own_retire', 'image_retire', 'own_adopt',
+             'image_adopt', 'own_take', 'own_want', 'own_hold',
+             'xr_own_ready', 'xr_image_ready', 'xr_chained', 'xr_own_take',
+             'xr_own_settle'):
+    parts.append(function(shared, 'VV_FN(' + name + ')'))
+for name in ('vulkan_views_own_writes_hdr',
+             'vulkan_views_own_fail', 'vulkan_views_own_retarget',
+             'vulkan_xr_own_take', 'vulkan_xr_own_settle'):
+    parts.append(function(driver, name))
 # The test's stock_rect_hdr_frag stands in for the shader the maker holds
 blob = ('   static const uint32_t stock_rect_hdr_frag[] =\n'
         '#include "vulkan_shaders/stock_rect_hdr.frag.inc"\n'

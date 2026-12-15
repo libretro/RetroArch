@@ -31,7 +31,7 @@ CSRCS="ui/companion/companion_core.c \
        $LC/formats/image_texture_scale.c $LC/formats/image/image_yuv_blit.c $LC/gfx/scaler/scaler.c $LC/gfx/scaler/scaler_filter.c \
        $LC/gfx/scaler/scaler_int.c $LC/gfx/scaler/pixconv.c \
        $LC/formats/video_player.c \
-       $LC/formats/data_transfer.c $LC/streams/data_transfer_file.c $LC/formats/png/rpng.c $LC/formats/png/rpng_apng.c \
+       $LC/formats/data_transfer.c $LC/streams/data_transfer_file.c $LC/formats/png/rpng.c $LC/formats/png/rpng_apng.c $LC/formats/image/image_cms.c \
        $LC/formats/png/rpng_encode.c $LC/file/rpng_file.c $LC/formats/tga/rtga.c $LC/memmap/memmap.c $LC/memory/mem_stats.c \
        $LC/streams/file_stream.c $LC/streams/file_stream_transforms.c $LC/streams/interface_stream.c \
        $LC/streams/memory_stream.c $LC/streams/rzip_stream.c $LC/streams/trans_stream.c \

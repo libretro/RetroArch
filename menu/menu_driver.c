@@ -481,11 +481,12 @@ static bool menu_should_pop_stack(const char *label)
  **/
 size_t menu_file_browser_stem_length(const char *path)
 {
+   /* path_get_extension(), on the basename found once */
    const char *name = path_basename(path);
-   const char *ext  = path_get_extension(path);
+   const char *dot  = strrchr(name, '.');
 
-   return (*ext && ext > name + 1)
-         ? (size_t)(ext - path - 1) : strlen(path);
+   return (dot && dot[1] && dot > name)
+         ? (size_t)(dot - path) : strlen(path);
 }
 
 /* Rewrites the drawn label only; the entry path is left alone. */
@@ -1342,6 +1343,7 @@ static menu_list_t *menu_list_new(const menu_ctx_driver_t *menu_driver_ctx)
       list->menu_stack[i]->capacity       = 0;
       list->menu_stack[i]->size           = 0;
       list->menu_stack[i]->userdata_free  = NULL;
+      list->menu_stack[i]->strings        = NULL;
       list->menu_stack[i]->actiondata_free = menu_entries_cbs_free;
    }
 
@@ -1361,6 +1363,7 @@ static menu_list_t *menu_list_new(const menu_ctx_driver_t *menu_driver_ctx)
       list->selection_buf[i]->capacity       = 0;
       list->selection_buf[i]->size           = 0;
       list->selection_buf[i]->userdata_free  = NULL;
+      list->selection_buf[i]->strings        = NULL;
       list->selection_buf[i]->actiondata_free = menu_entries_cbs_free;
    }
 
@@ -2288,10 +2291,15 @@ MENU_NOINLINE static bool menu_input_get_headset_hw_state(
       /* With views the quad is the UI, one eye's when that is drawn
        * per eye; without, the whole window. */
       if (layout)
+      {
+         /* A window that shows no screen has no ui_dims */
+         unsigned ui_dims = layout->num_placements
+            ? layout->ui_dims : video_driver_get_output_dims();
          menu_input_views_fb_point(p_disp, layout,
-               u * (float)VIDEO_SCALE_W(layout->ui_dims),
-               v * (float)VIDEO_SCALE_H(layout->ui_dims),
+               u * (float)VIDEO_SCALE_W(ui_dims),
+               v * (float)VIDEO_SCALE_H(ui_dims),
                &x, &y);
+      }
       else
       {
          struct video_viewport vp = {0};
@@ -2671,6 +2679,83 @@ int menu_enum_index_find(menu_label_index_t *ix,
    return -1;
 }
 
+/* The last row bound, for the next one appended to the same list.
+ * The binders read neither a row's path nor its index, so a row of
+ * the same type, entry, setting and label as the row before it, under
+ * the same menu, is bound the way that one was: a folder's rows are
+ * nearly all alike; a playlist's rows are bound with no label (see
+ * menu_cbs_init), so they are all alike. Main thread, as every bind
+ * is. */
+static struct
+{
+   const file_list_t *list;
+   const menu_ctx_driver_t *driver;
+   const rarch_setting_t *setting;
+   menu_file_list_cbs_t bound;
+   size_t idx;
+   unsigned type;
+   enum msg_hash_enums enum_idx;
+   char menu_lbl[64];
+   bool valid;
+} menu_cbs_last;
+
+static bool menu_cbs_reuse(const menu_ctx_driver_t *menu_driver_ctx,
+      const file_list_t *list, menu_file_list_cbs_t *cbs,
+      const char *label, unsigned type, size_t idx, const char *menu_lbl)
+{
+   const menu_file_list_cbs_t *b = &menu_cbs_last.bound;
+   if (     !menu_cbs_last.valid
+         || menu_cbs_last.list     != list
+         || menu_cbs_last.idx + 1  != idx
+         || menu_cbs_last.driver   != menu_driver_ctx
+         || menu_cbs_last.type     != type
+         || menu_cbs_last.enum_idx != cbs->enum_idx
+         || menu_cbs_last.setting  != cbs->setting
+         || (   cbs->enum_idx != MENU_ENUM_LABEL_PLAYLIST_ENTRY
+             && (   !list->list[idx - 1].label
+                 || strcmp(list->list[idx - 1].label, label)))
+         || strcmp(menu_cbs_last.menu_lbl, menu_lbl))
+      return false;
+   cbs->action_iterate       = b->action_iterate;
+   cbs->action_deferred_push = b->action_deferred_push;
+   cbs->action_select        = b->action_select;
+   cbs->action_get_title     = b->action_get_title;
+   cbs->action_ok            = b->action_ok;
+   cbs->action_cancel        = b->action_cancel;
+   cbs->action_scan          = b->action_scan;
+   cbs->action_start         = b->action_start;
+   cbs->action_drag          = b->action_drag;
+   cbs->action_drop          = b->action_drop;
+   cbs->action_info          = b->action_info;
+   cbs->action_left          = b->action_left;
+   cbs->action_right         = b->action_right;
+   cbs->action_label         = b->action_label;
+   cbs->action_sublabel      = b->action_sublabel;
+   cbs->action_get_value     = b->action_get_value;
+   cbs->sublabel_enum        = b->sublabel_enum;
+   cbs->title_enum           = b->title_enum;
+   cbs->title_variant        = b->title_variant;
+   menu_cbs_last.idx         = idx;
+   return true;
+}
+
+static void menu_cbs_remember(const menu_ctx_driver_t *menu_driver_ctx,
+      const file_list_t *list, const menu_file_list_cbs_t *cbs,
+      unsigned type, size_t idx, const char *menu_lbl, size_t menu_lbl_len)
+{
+   menu_cbs_last.valid = menu_lbl_len < sizeof(menu_cbs_last.menu_lbl);
+   if (!menu_cbs_last.valid)
+      return;
+   memcpy(menu_cbs_last.menu_lbl, menu_lbl, menu_lbl_len + 1);
+   menu_cbs_last.list     = list;
+   menu_cbs_last.driver   = menu_driver_ctx;
+   menu_cbs_last.setting  = cbs->setting;
+   menu_cbs_last.bound    = *cbs;
+   menu_cbs_last.idx      = idx;
+   menu_cbs_last.type     = type;
+   menu_cbs_last.enum_idx = cbs->enum_idx;
+}
+
 static void menu_cbs_init(
       struct menu_state *menu_st,
       const menu_ctx_driver_t *menu_driver_ctx,
@@ -2695,6 +2780,20 @@ static void menu_cbs_init(
       menu_lbl = menu_list->list[menu_list->size - 1].label;
 
    if (!label || !menu_lbl)
+      return;
+
+   /* A playlist row's label is its content path, never a menu label:
+    * the binders are given none, so a path that happens to spell a
+    * menu label ("history", say) binds no handler of that label, and
+    * every row of a playlist binds alike. */
+   if (cbs->enum_idx == MENU_ENUM_LABEL_PLAYLIST_ENTRY)
+   {
+      label   = "";
+      lbl_len = 0;
+   }
+
+   if (menu_cbs_reuse(menu_driver_ctx, list, cbs, label, type, idx,
+            menu_lbl))
       return;
 
    menu_lbl_len = strlen(menu_lbl);
@@ -2766,6 +2865,9 @@ static void menu_cbs_init(
 
    if (menu_driver_ctx && menu_driver_ctx->bind_init)
       menu_driver_ctx->bind_init(cbs, path, label, type, idx);
+
+   menu_cbs_remember(menu_driver_ctx, list, cbs, type, idx, menu_lbl,
+         menu_lbl_len);
 }
 
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
@@ -3698,6 +3800,7 @@ bool menu_driver_search_filter_enabled(const char *label, unsigned type)
                        || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_PREPEND_STR)
                        || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_APPEND_STR)
                        || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_SHADER_PASS_STR)
+                       || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SHADER_LIST_STR)
                        /* > Cheat files */
                        || string_is_equal(label, MENU_ENUM_LABEL_CHEAT_FILE_LOAD_STR)
                        || string_is_equal(label, MENU_ENUM_LABEL_CHEAT_FILE_LOAD_APPEND_STR)
@@ -10331,6 +10434,46 @@ int menu_savestate_row_slot(size_t i, int current_slot,
    return MENU_SAVESTATE_ROW_NONE;
 }
 
+/* Set in every key menu_savestate_thumbnail_path_update() stores, so
+ * a zeroed key never matches */
+#define MENU_SAVESTATE_THUMBNAIL_KEY_VALID   0x80000000u
+/* Set when the state folder's last walk saw no thumbnail for the
+ * slot: part of the key, so the thumbnail turning up changes it */
+#define MENU_SAVESTATE_THUMBNAIL_KEY_MISSING 0x40000000u
+
+bool menu_savestate_thumbnail_path_update(char *s, size_t len,
+      uint64_t *key, int state_slot, bool force)
+{
+   const char *name   = runloop_state_get_ptr()->name.savestate;
+   uint32_t name_hash = 5381;
+   uint64_t next_key;
+   bool present;
+   const char *c;
+
+   for (c = name; *c; c++)
+      name_hash = name_hash * 33 + (uint8_t)*c;
+
+   /* Slots run from -1 (Auto): +1 keeps the low word positive */
+   next_key = ((uint64_t)name_hash << 32)
+            | MENU_SAVESTATE_THUMBNAIL_KEY_VALID
+            | (uint32_t)(state_slot + 1);
+   if (     runloop_state_slot_thumbnail_known(name, state_slot, &present)
+         && !present)
+      next_key |= MENU_SAVESTATE_THUMBNAIL_KEY_MISSING;
+
+   if (!force && *key == next_key)
+      return false;
+
+   *key = next_key;
+   gfx_savestate_thumbnail_get_path(s, len, name, state_slot);
+   return true;
+}
+
+bool menu_savestate_thumbnail_known_missing(uint64_t key)
+{
+   return (key & MENU_SAVESTATE_THUMBNAIL_KEY_MISSING) != 0;
+}
+
 size_t menu_update_fullscreen_thumbnail_label(
       char *s, size_t len,
       bool is_quick_menu, const char *title)
@@ -10359,7 +10502,7 @@ size_t menu_update_fullscreen_thumbnail_label(
       size_t _len = strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_STATE_SLOT),
             len);
       if (slot < 0)
-         _len += snprintf(s + _len, len - _len, " %s", "Auto");
+         _len += strlcpy(s + _len, " Auto", len - _len);
       else
          _len += snprintf(s + _len, len - _len, " %d", slot);
 

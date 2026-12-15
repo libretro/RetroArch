@@ -780,6 +780,10 @@ typedef struct
    /* When the devices were last read, on cpu_features_get_time_usec()'s
     * clock; 0 while nothing asks for it. See input_driver_poll(). */
    retro_time_t poll_time_us;
+   /* The run loop's clock reading for the iteration, as input was
+    * collected: what is timed in the collection and the hold that
+    * follows it go by this, not a clock read of their own. */
+   retro_time_t collect_time_us;
    /* The input driver left running across a video driver restart, from
     * the video driver's teardown until its start-up hands it back.
     * input_driver_keep_for_video_restart(). */
@@ -1801,7 +1805,10 @@ unsigned input_pointer_capture_reasons(void);
  * shown has a menu button of its own. A thumb resting on two overlay
  * buttons otherwise opens the menu by accident, on an overlay that
  * has a button for that anyway (issue #19472). An overlay with no
- * menu button is left alone: the combination is its only way in. */
+ * menu button is left alone: the combination is its only way in.
+ * input_overlay_menu_combo_only() names those buttons, read in place;
+ * the gate takes them out. */
+uint16_t input_overlay_menu_combo_only(const input_bits_t *bits);
 void input_driver_menu_combo_source_gate(input_bits_t *bits);
 
 /* What kind of window a video driver put up, for the input driver that

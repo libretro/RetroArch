@@ -18,6 +18,7 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <memory/mempool.h>
 #include <retro_miscellaneous.h>
 #include <retro_inline.h>
 #include <retro_atomic.h>
@@ -783,6 +784,9 @@ struct ozone_handle
    char icons_path_default[PATH_MAX_LENGTH];
    char tab_path[PATH_MAX_LENGTH];
    char savestate_thumbnail_file_path[PATH_MAX_LENGTH];
+   /* Slot and state name the path above was built for: see
+    * menu_savestate_thumbnail_path_update() */
+   uint64_t savestate_thumbnail_key;
 
    char thumbnails_left_status_prev;
    char thumbnails_right_status_prev;
@@ -4440,17 +4444,16 @@ static bool ozone_is_main_menu_explore(void)
 
 static void ozone_update_savestate_thumbnail_path(void *data, unsigned i)
 {
-   /* Off the frame: a path is over this tree's four thousand bytes
-    * of stack. This runs when the selection moves, not every frame.
-    * The row's label is read in place, and the old path is compared
-    * where it is kept, so nothing else is copied. */
+   /* Off the frame and off the heap: the path is built straight into
+    * the one this driver keeps, and only when the slot or the
+    * content's state name changed, not on every selection move.
+    * The row's label is read in place. */
    settings_t *settings     = config_get_ptr();
    ozone_handle_t *ozone    = (ozone_handle_t*)data;
    bool force               = (i & MENU_SAVESTATE_THUMBNAIL_FORCE_RELOAD) ? true : false;
    const char *label;
    bool slot_dropdown;
    int state_slot;
-   char *path;
 
    if (!ozone)
       return;
@@ -4472,6 +4475,7 @@ static void ozone_update_savestate_thumbnail_path(void *data, unsigned i)
          || (ozone->flags & OZONE_FLAG_IS_STATE_SLOT)))
    {
       ozone->savestate_thumbnail_file_path[0] = '\0';
+      ozone->savestate_thumbnail_key = 0;
       return;
    }
    ozone->flags &= ~(OZONE_FLAG_WANT_THUMBNAIL_BAR
@@ -4489,27 +4493,24 @@ static void ozone_update_savestate_thumbnail_path(void *data, unsigned i)
          || !label || !*label)
    {
       ozone->savestate_thumbnail_file_path[0] = '\0';
+      ozone->savestate_thumbnail_key = 0;
       return;
    }
 
    if (     (state_slot = menu_savestate_row_slot(i,
                settings->ints.state_slot, &slot_dropdown))
-               != MENU_SAVESTATE_ROW_NONE
-         && (path = (char*)malloc(PATH_MAX_LENGTH)))
+               != MENU_SAVESTATE_ROW_NONE)
    {
       if (slot_dropdown)
          ozone->flags |= OZONE_FLAG_IS_STATE_SLOT;
 
-      gfx_savestate_thumbnail_get_path(path, PATH_MAX_LENGTH,
-            runloop_state_get_ptr()->name.savestate, state_slot);
-
-      if (force || !string_is_equal(path, ozone->savestate_thumbnail_file_path))
+      if (menu_savestate_thumbnail_path_update(
+            ozone->savestate_thumbnail_file_path,
+            sizeof(ozone->savestate_thumbnail_file_path),
+            &ozone->savestate_thumbnail_key, state_slot, force))
       {
-         strlcpy(ozone->savestate_thumbnail_file_path, path,
-               sizeof(ozone->savestate_thumbnail_file_path));
          gfx_thumbnail_reset(&ozone->thumbnails.savestate);
       }
-      free(path);
 
       ozone->flags |= OZONE_FLAG_WANT_THUMBNAIL_BAR
                     | OZONE_FLAG_FULLSCREEN_THUMBNAILS_AVAILABLE;
@@ -4521,7 +4522,10 @@ static void ozone_update_savestate_thumbnail_path(void *data, unsigned i)
             NULL);
    }
    else
+   {
       ozone->savestate_thumbnail_file_path[0] = '\0';
+      ozone->savestate_thumbnail_key = 0;
+   }
 
    if (     ((ozone->show_thumbnail_bar) != ((ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR) > 0)
          && (!(ozone->flags & OZONE_FLAG_PENDING_HIDE_THUMBNAIL_BAR))))
@@ -4540,10 +4544,18 @@ static void ozone_update_savestate_thumbnail_image(void *data)
    if (!*ozone->savestate_thumbnail_file_path)
       gfx_thumbnail_reset(&ozone->thumbnails.savestate);
    else if (ozone->thumbnails.savestate.status == GFX_THUMBNAIL_STATUS_UNKNOWN)
-      gfx_thumbnail_request_file(
-            ozone->savestate_thumbnail_file_path,
-            &ozone->thumbnails.savestate,
-            upscale_threshold);
+   {
+      /* A slot the state folder's walk saw without a thumbnail is
+       * missing without a stat */
+      if (menu_savestate_thumbnail_known_missing(
+               ozone->savestate_thumbnail_key))
+         gfx_thumbnail_set_missing(&ozone->thumbnails.savestate);
+      else
+         gfx_thumbnail_request_file(
+               ozone->savestate_thumbnail_file_path,
+               &ozone->thumbnails.savestate,
+               upscale_threshold);
+   }
 
    ozone->thumbnails.savestate.flags |= GFX_THUMB_FLAG_CORE_ASPECT | GFX_THUMB_FLAG_BG_ONLY;
 }
@@ -5161,6 +5173,29 @@ static void ozone_leave_sidebar(ozone_handle_t *ozone,
 #endif
 }
 
+/* Nodes come from a pool, not one malloc() per list entry: a list's
+ * nodes are taken and given back as it is built and cleared, and a
+ * large playlist reaches libc a few dozen times instead of once per
+ * row. Every node goes back through ozone_free_node(), the
+ * userdata_free hook of each list holding one. Lists can outlive the
+ * driver, so once it is freed the pool is released by the last node
+ * back. Main thread only. */
+static mempool_t ozone_node_pool;
+static bool      ozone_node_pool_ready;
+static bool      ozone_node_pool_release;
+
+static void ozone_node_pool_release_if_idle(void)
+{
+   if (     ozone_node_pool_ready
+         && ozone_node_pool_release
+         && !ozone_node_pool.live)
+   {
+      mempool_deinit(&ozone_node_pool);
+      ozone_node_pool_ready   = false;
+      ozone_node_pool_release = false;
+   }
+}
+
 static void ozone_free_node(ozone_node_t *node)
 {
    if (!node)
@@ -5181,7 +5216,8 @@ static void ozone_free_node(ozone_node_t *node)
 
    node->fullpath = NULL;
 
-   free(node);
+   mempool_free(&ozone_node_pool, node);
+   ozone_node_pool_release_if_idle();
 }
 
 /* file_list_t::userdata_free hook; see the matching comment on
@@ -5747,7 +5783,16 @@ static void ozone_context_destroy_horizontal_list(ozone_handle_t *ozone)
 
 static ozone_node_t *ozone_alloc_node(void)
 {
-   ozone_node_t *node   = (ozone_node_t*)malloc(sizeof(*node));
+   ozone_node_t *node;
+   if (!ozone_node_pool_ready)
+   {
+      mempool_init(&ozone_node_pool, sizeof(ozone_node_t), 256);
+      ozone_node_pool_ready = true;
+   }
+   ozone_node_pool_release = false;
+   /* Pool blocks keep their previous contents: every field is set
+    * below, as it was after malloc() */
+   node = (ozone_node_t*)mempool_alloc(&ozone_node_pool);
    if (!node)
       return NULL;
    node->position_y     = 0;
@@ -5782,6 +5827,7 @@ static void ozone_context_reset_horizontal_list(ozone_handle_t *ozone)
          /* Store the new node in the list, which owns and frees it.
           * Otherwise it is only reachable from playlist_db_node_map,
           * which does not free its values, or from nothing at all. */
+         ozone->horizontal_list.userdata_free    = ozone_free_node_cb;
          ozone->horizontal_list.list[i].userdata = node;
       }
 
@@ -10724,6 +10770,7 @@ static void *ozone_init(void **userdata, bool video_is_threaded)
    ozone->fullscreen_thumbnail_selection        = 0;
    ozone->fullscreen_thumbnail_label[0]         = '\0';
    ozone->savestate_thumbnail_file_path[0]      = '\0';
+   ozone->savestate_thumbnail_key = 0;
 
    ozone->thumbnails.pending                    = OZONE_PENDING_THUMBNAIL_NONE;
    ozone->thumbnails.stream_delay               = OZONE_THUMBNAIL_STREAM_DELAY;
@@ -10893,6 +10940,11 @@ static void ozone_free(void *data)
 
    ozone_omarchy_alive = false;
    ozone_omarchy_publish(NULL);
+
+   /* Lists still holding nodes give them back later; the last one
+    * back releases the pool */
+   ozone_node_pool_release = true;
+   ozone_node_pool_release_if_idle();
 }
 
 static void ozone_update_thumbnail_image(void *data)

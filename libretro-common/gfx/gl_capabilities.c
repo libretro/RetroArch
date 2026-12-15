@@ -396,6 +396,15 @@ bool gl_check_capability(enum gl_capability_enum enum_idx)
       case GL_CAPS_TEX_BC7:
          return gl_query_extension("ARB_texture_compression_bptc")
              || gl_query_extension("EXT_texture_compression_bptc");
+      /* RGTC carries both; core in desktop GL 3.0 */
+      case GL_CAPS_TEX_BC4:
+      case GL_CAPS_TEX_BC5:
+#ifndef HAVE_OPENGLES
+         if (major >= 3)
+            return true;
+#endif
+         return gl_query_extension("ARB_texture_compression_rgtc")
+             || gl_query_extension("EXT_texture_compression_rgtc");
       case GL_CAPS_NONE:
       default:
          break;

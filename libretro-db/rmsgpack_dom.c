@@ -504,6 +504,23 @@ int rmsgpack_dom_read_with(intfstream_t *fd, struct rmsgpack_dom_value *out, str
    return rv;
 }
 
+int rmsgpack_dom_read_from(struct rmsgpack_src *rd,
+      struct rmsgpack_dom_value *out)
+{
+   int rv;
+   struct rmsgpack_dom_reader_state s;
+   s.i        = 0;
+   s.growable = false;
+   s.capacity = MAX_DEPTH;
+   s.stack    = (struct rmsgpack_dom_value **)alloca(MAX_DEPTH*sizeof(struct rmsgpack_dom_value *));
+   /* Claimed before the read, as rmsgpack_dom_read_with() does */
+   out->type   = RDT_NULL;
+   s.stack[0]  = out;
+   if ((rv = rmsgpack_reader_read(rd, &dom_reader_callbacks, &s)) < 0)
+      rmsgpack_dom_value_free(out);
+   return rv;
+}
+
 struct rmsgpack_dom_reader_state *rmsgpack_dom_reader_state_new(void)
 {
    struct rmsgpack_dom_reader_state *s = (struct rmsgpack_dom_reader_state *)calloc(1,

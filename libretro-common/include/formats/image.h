@@ -315,6 +315,16 @@ struct image_row_sink
    void  (*release)(void *state);
 };
 
+/* With a NULL begin, the sink is the first member of this type.
+ * A sink that owns its output may return dimensions and NULL pixels
+ * from finish, keeping the storage outside the texture_image. */
+struct image_row_sink_context
+{
+   struct image_row_sink sink;
+   void *(*begin_context)(void *user, unsigned width, unsigned height);
+   void *user;
+};
+
 /* Before image_loader_start: where the decoder has a row decode (PNG,
  * JPEG, TGA, BMP, lossy WebP) the rows go to @sink with @cap instead of a full-size surface,
  * the decode running in its steps and against the frontier as ever;

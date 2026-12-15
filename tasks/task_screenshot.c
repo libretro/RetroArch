@@ -543,10 +543,16 @@ static void task_screenshot_callback(retro_task_t *task,
             state->shotname, state->filename);
 #endif
 
+   /* A state's new thumbnail is on disk: what the last walk of the
+    * state folder knew of its slots is out of date, as after the state
+    * itself was written (its thumbnail is written after it) */
+   if (     (state->flags & SS_TASK_FLAG_SAVESTATE)
+         && (state->flags & SS_TASK_FLAG_WRITTEN))
+      runloop_savestate_files_changed();
+
 #ifdef HAVE_MENU
-   /* A state's new thumbnail is on disk: reload it under the menu,
-    * which a save from the menu does not leave. Other screenshots
-    * leave the menu alone. */
+   /* Reload it under the menu, which a save from the menu does not
+    * leave. Other screenshots leave the menu alone. */
    if (     (state->flags & SS_TASK_FLAG_SAVESTATE)
          && (state->flags & SS_TASK_FLAG_WRITTEN))
       command_event_refresh_savestate_thumbnail();

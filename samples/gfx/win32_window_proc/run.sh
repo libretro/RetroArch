@@ -40,7 +40,7 @@ cd "$root"
 objs=""
 for src in "$dir/win32_window_proc_test.c" "$dir/win32_window_proc_stubs.c" \
       gfx/common/win32_common.c libretro-common/encodings/encoding_utf.c \
-      libretro-common/compat/compat_strl.c; do
+      libretro-common/compat/compat_strl.c libretro-common/string/stdstring.c; do
    obj="$dir/$(basename "$src" .c).o"
    "$CC" $FLAGS -c -o "$obj" "$src"
    objs="$objs $obj"

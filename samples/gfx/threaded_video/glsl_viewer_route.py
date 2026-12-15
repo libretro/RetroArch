@@ -35,7 +35,13 @@ fixture = r'''
 static const char *video_driver_get_ident(void) { return "glcore"; }
 #define string_is_equal(a,b) (!strcmp(a,b))
 typedef struct { struct { bool active; } chain; } gl3_t;
-typedef struct { const char *preset_path; } shader_load_deferred_t;
+struct video_shader { int passes; };
+typedef struct
+{
+   const char *preset_path;
+   unsigned type;
+   const struct video_shader *lent;
+} shader_load_deferred_t;
 typedef struct { int unused; } gl3_deferred_state_t;
 static int video_shader_parse_type(const char *p)
 { return !strcmp(p,"test.slangp") ? RARCH_SHADER_SLANG : 0; }
@@ -43,13 +49,21 @@ FUNCTIONS
 int main(void)
 {
    gl3_t gl = {{false}};
-   shader_load_deferred_t d = {"test.glslp"};
+   struct video_shader preset = {1};
+   shader_load_deferred_t d = {"test.glslp", 0, NULL};
    assert(!gl3_shader_load_begin(&gl,&d));
    d.preset_path = "test.slangp";
    assert(gl3_shader_load_begin(&gl,&d));
    gl.chain.active = true;
    assert(!gl3_shader_load_begin(&gl,&d));
    assert(!gl3_shader_load_begin(NULL,&d));
+   /* A screen's preset routes by its parsed type, beside any chain */
+   d.preset_path = "test.glslp";
+   d.type = RARCH_SHADER_SLANG;
+   d.lent = &preset;
+   assert(gl3_shader_load_begin(&gl,&d));
+   d.type = 0;
+   assert(!gl3_shader_load_begin(&gl,&d));
 CONTEXT_CHECKS
    puts("PASS GLSL/Slang context capabilities and loader routing");
    return 0;

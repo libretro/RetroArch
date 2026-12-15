@@ -51,6 +51,7 @@
 #include <boolean.h>
 #include <formats/image.h>
 #include <formats/rpng.h>
+#include <formats/image_cms.h>
 
 #include "rpng_internal.h"
 
@@ -106,6 +107,9 @@ struct rpng_apng_stream
     * palette images; store their full-chunk byte ranges. */
    size_t         plte_off, plte_len;   /* 0 len => absent */
    size_t         trns_off, trns_len;
+   /* The file's colour space to sRGB, made once from its own chunks
+    * and lent to every frame's decode; NULL: nothing to change */
+   image_cms_t   *cms;
 
    struct apng_frame *frames;
    int       num_frames;
@@ -188,6 +192,7 @@ void rpng_apng_stream_close(rpng_apng_stream_t *s)
    free(s->canvas);
    free(s->prev_save);
    free(s->synth);
+   image_cms_free(s->cms);
    rpng_pool_release(&s->pool);
    free(s);
 }
@@ -460,6 +465,7 @@ rpng_apng_stream_t *rpng_apng_stream_open(const uint8_t *buf, size_t len)
       rpng_apng_stream_close(s);
       return NULL;
    }
+   s->cms = rpng_cms_from_png(buf, len);
    if (s->independent == 1)
       return s; /* a private canvas is needed only if no output is lent */
    s->canvas = (uint32_t*)calloc(
@@ -519,6 +525,8 @@ rpng_apng_stream_t *rpng_apng_stream_open_avail(const uint8_t *buf,
          *need_more = 1;
       return NULL;
    }
+   /* Its colour chunks precede the first frame's data, here by now */
+   s->cms = rpng_cms_from_png(buf, avail);
    if (s->independent == 1)
       return s; /* a private canvas is needed only if no output is lent */
    s->canvas = (uint32_t*)calloc(
@@ -687,6 +695,7 @@ static uint32_t *apng_decode_frame(rpng_apng_stream_t *s,
       return NULL;   /* png is the stream's reusable scratch: not freed */
    }
    while (rpng_iterate_image(r)) ;
+   rpng_lend_cms(r, s->cms);
    if (!rpng_add_idat_spans(r, s->buf, f->parts, f->num_parts))
    {
       rpng_free(r);

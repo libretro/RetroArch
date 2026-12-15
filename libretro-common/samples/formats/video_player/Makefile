@@ -63,6 +63,7 @@ WEBP_SOURCES := webp_canvas_test.c \
  $(LIBRETRO_COMM_DIR)/formats/video_player.c \
  $(LIBRETRO_COMM_DIR)/formats/image_transfer.c \
  $(LIBRETRO_COMM_DIR)/formats/webp/rwebp.c \
+ $(LIBRETRO_COMM_DIR)/formats/image/image_cms.c \
  $(LIBRETRO_COMM_DIR)/formats/vp8/rvp8.c \
  $(LIBRETRO_COMM_DIR)/formats/image/image_blit_bands.c \
  $(filter-out video_player_test.c $(LIBRETRO_COMM_DIR)/formats/video_player.c,$(SOURCES))

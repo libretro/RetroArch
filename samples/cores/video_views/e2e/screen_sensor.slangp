@@ -1,0 +1,3 @@
+shaders = 1
+shader0 = screen_sensor.slang
+filter_linear0 = false

@@ -354,6 +354,21 @@ invalid_utf8:
    }
 }
 
+#ifndef _rJSON_WORD_ONES
+/* A word's worth of bytes at a time: _rJSON_WORD_ONES is 0x01 in every
+ * byte, _rJSON_WORD_HIGHS 0x80. The tests below are exact as to whether
+ * any byte matches, though not as to which one. */
+#define _rJSON_WORD_ONES  (((size_t)-1) / 255)
+#define _rJSON_WORD_HIGHS (_rJSON_WORD_ONES * 0x80)
+/* Nonzero if any byte of w is '"', '\\' or below 0x20 */
+#define _rJSON_WORD_STOPS(w) \
+   (  ((((w) ^ (_rJSON_WORD_ONES * '"'))  - _rJSON_WORD_ONES) \
+         & ~((w) ^ (_rJSON_WORD_ONES * '"'))) \
+    | ((((w) ^ (_rJSON_WORD_ONES * '\\')) - _rJSON_WORD_ONES) \
+         & ~((w) ^ (_rJSON_WORD_ONES * '\\'))) \
+    | (((w) - (_rJSON_WORD_ONES * 0x20)) & ~(w)))
+#endif
+
 static enum rjson_type _rjson_read_string(rjson_t *json)
 {
    const unsigned char *p    = json->input_p, *raw = p;
@@ -369,14 +384,42 @@ static enum rjson_type _rjson_read_string(rjson_t *json)
    {
       if (_rJSON_LIKELY(p != end))
       {
-         unsigned char c = *p;
-         if (_rJSON_LIKELY(c != '"' && c != '\\' && c >= 0x20))
+         unsigned char c;
+         /* Skip the plain run a word at a time, and leave the byte
+          * that ends it to the checks below. */
+         while ((size_t)(end - p) >= sizeof(size_t))
          {
-            /* handle most common case first, it's faster */
+            size_t w, stops;
+            memcpy(&w, p, sizeof(w));
+            if ((stops = _rJSON_WORD_STOPS(w) & _rJSON_WORD_HIGHS))
+            {
+#ifdef LSB_FIRST
+               /* The lowest flagged byte is the first stop: a test
+                * can flag a byte wrongly only above a true match. */
+               unsigned at = (sizeof(size_t) == 8
+                     ? (unsigned)compat_ctz_u64((uint64_t)stops)
+                     : (unsigned)compat_ctz((unsigned)stops)) >> 3;
+               if (at && (w & _rJSON_WORD_HIGHS
+                        & (((size_t)1 << (at << 3)) - 1)))
+                  utf8mask = 0x80;
+               p += at;
+#endif
+               break;
+            }
+            if (w & _rJSON_WORD_HIGHS)
+               utf8mask = 0x80;
+            p += sizeof(w);
+         }
+         /* The rest of the run, shorter than a word */
+         while (     p != end
+               && (c = *p) != '"' && c != '\\' && c >= 0x20)
+         {
             utf8mask |= c;
             p++;
          }
-         else if (c == '"')
+         if (p == end)
+            continue;
+         if (c == '"')
          {
             json->input_p = p + 1;
 #ifdef RJSON_BORROWED

@@ -131,11 +131,13 @@ if [ ! -s "$ld_line" ]; then
 fi
 
 # calloc() through the harness (its __wrap_calloc), for the lanes that
-# fail an allocation, and the clock (__wrap_cpu_features_get_time_usec)
-# for the lanes that move it themselves; Apple's linker has no --wrap,
-# and the harness leaves those lanes out there.
+# fail an allocation, the clock (__wrap_cpu_features_get_time_usec)
+# for the lanes that move it themselves, and the slang offers ring for
+# the screen shader lanes, which count who touches it; Apple's linker
+# has no --wrap, and the harness leaves those lanes out there.
 rm -f $out/threaded_video_test $out/threaded_video_test.exe
 wrap="-Wl,--wrap=calloc -Wl,--wrap=cpu_features_get_time_usec"
+wrap="$wrap -Wl,--wrap=slang_blob_offer -Wl,--wrap=slang_blob_offers_release"
 [ "$(uname -s)" = Darwin ] && wrap=""
 sed -e "s#$objdir/retroarch\.o#$out/retroarch_nomain.o $out/harness_main.o $cocoa_objs#" \
     -e "s#-o retroarch #$wrap -o $out/threaded_video_test #" \

@@ -24,16 +24,17 @@
  *
  * What it implements: Windows BMP with core (12-byte) and
  * BITMAPINFOHEADER/V4/V5 (40/56/108/124-byte) headers, 1/4/8-bit
- * palettised, 16-bit with arbitrary channel bitfields, and 24/32-bit
+ * palettised (4/8-bit also RLE4/RLE8 compressed), 16-bit with
+ * arbitrary channel bitfields, and 24/32-bit
  * images, top-down and bottom-up row order, with all-alpha-zero
  * detection for 32-bit files that leave the alpha channel empty.
+ * Embedded PNG/JPEG payloads (BI_PNG/BI_JPEG) go to rpng/rjpeg
+ * where they lie in the file, when those are built.  A V4/V5 header's
+ * colour space (calibrated RGB, or an embedded ICC profile read where
+ * it lies) is converted to sRGB: a palette once, other pixels a row
+ * at a time as they are made.
  * A matching encoder (24/32-bit uncompressed) lives in
- * rbmp_encode.c.
- *
- * What it does not implement: RLE4/RLE8 compression (rejected up
- * front), embedded PNG/JPEG payloads (BI_PNG/BI_JPEG), and colour
- * management from the V4/V5 header extensions (the fields are
- * skipped). */
+ * rbmp_encode.c. */
 
 #include <stdio.h>
 #include <stdint.h>
@@ -46,7 +47,26 @@
 #include <retro_inline.h>
 
 #include <formats/image.h>
+#include <formats/image_cms.h>
 #include <formats/rbmp.h>
+#ifdef HAVE_RPNG
+#include <formats/rpng.h>
+#endif
+#ifdef HAVE_RJPEG
+#include <formats/rjpeg.h>
+#endif
+
+#if defined(HAVE_RPNG) || defined(HAVE_RJPEG)
+#define RBMP_HAVE_EMBED
+#endif
+
+/* bV4CSType */
+#define RBMP_LCS_CALIBRATED_RGB 0
+#define RBMP_LCS_EMBEDDED       0x4D424544u /* 'MBED' */
+
+/* biCompression values of the embedded payloads */
+#define RBMP_BI_JPEG 4
+#define RBMP_BI_PNG  5
 
 /* truncate int to byte without warnings */
 #define RBMP_BYTECAST(x)  ((unsigned char) ((x) & 255))
@@ -68,6 +88,9 @@ struct rbmp
    uint32_t      pal32[256];     /* palette modes: entry -> pixel */
    unsigned int  mr, mg, mb, ma;
    int bpp, flip_vertically, pad, width, easy;
+   /* RLE4/RLE8: column the next row starts at, blank rows still to
+    * write before it, and whether the data has ended */
+   int rle_x, rle_skip, rle_done;
    int rshift, gshift, bshift, ashift;
    int rcount, gcount, bcount, acount;
    /* Bitmask modes whose channels are each a contiguous run of at most
@@ -100,7 +123,24 @@ struct rbmp
    uint32_t      *rows_row;
    size_t         rows_row_w;
    bool           rows_opaque;
-   bool           rows_wait;    /* begin wants the whole file first */
+   bool           rows_wait;    /* begin wants more of the file first */
+   /* The file's colour space to sRGB, for truecolour rows (a palette
+    * is converted at begin and needs none); NULL: nothing to do */
+   image_cms_t   *cms;
+#ifdef RBMP_HAVE_EMBED
+   /* BI_JPEG/BI_PNG: the payload's decoder over the file where it
+    * lies, at embed_off; embed_step 0 header, 1 iterate, 2 process */
+   void          *embed;
+   size_t         embed_off;
+   int            embed_kind;
+   int            embed_step;
+#ifdef HAVE_RPNG
+   struct rpng_out_rows embed_png_rows;
+#endif
+#ifdef HAVE_RJPEG
+   struct rjpeg_rows    embed_jpg_rows;
+#endif
+#endif
 };
 
 static INLINE unsigned char rbmp_get8(rbmp_context *s)
@@ -259,6 +299,8 @@ static bool rbmp_build_lut(unsigned char *lut, unsigned char *lo_out,
 #define RBMP_PHASE_PAL   1
 #define RBMP_PHASE_RAW   2
 #define RBMP_PHASE_FIXUP 3
+#define RBMP_PHASE_RLE   4
+#define RBMP_PHASE_EMBED 5
 
 /* Output texels per call; see rtga.c for the sizing argument.  BMP runs
  * 200-600 Mtexel/s depending on depth, so 64K texels is well under a
@@ -288,13 +330,95 @@ static void rbmp_default_masks(int bpp, unsigned *mr, unsigned *mg,
    }
 }
 
+/* BI_JPEG/BI_PNG: the payload is a whole file of its own from the
+ * pixel offset to the end; its decoder starts in the embed phase */
+static bool rbmp_embed_begin(rbmp_t *bmp, int compress, int offset,
+      int hsz)
+{
+#ifdef RBMP_HAVE_EMBED
+   size_t total = (size_t)(bmp->true_end - bmp->buff_data);
+#ifndef HAVE_RPNG
+   if (compress == RBMP_BI_PNG)
+      return false;
+#endif
+#ifndef HAVE_RJPEG
+   if (compress == RBMP_BI_JPEG)
+      return false;
+#endif
+   if (offset < 14 + hsz || (size_t)offset >= total)
+      return false;
+   bmp->embed_off  = (size_t)offset;
+   bmp->embed_kind = compress;
+   bmp->embed_step = 0;
+   bmp->phase      = RBMP_PHASE_EMBED;
+   return true;
+#else
+   (void)bmp;
+   (void)compress;
+   (void)offset;
+   (void)hsz;
+   return false;
+#endif
+}
+
+/* The V4/V5 colour space to sRGB in bmp->cms, NULL when there is
+ * nothing to change or the space is broken (the image is then left
+ * as it is).  False while an embedded profile is still to arrive. */
+static bool rbmp_cms_begin(rbmp_t *bmp, uint32_t type,
+      const double *xyz, const double *gamma, uint32_t off, uint32_t size)
+{
+   struct image_cms_space sp;
+   int c;
+
+   image_cms_free(bmp->cms);
+   bmp->cms = NULL;
+   image_cms_space_srgb(&sp);
+   if (type == RBMP_LCS_EMBEDDED)
+   {
+      /* Placed from the V5 header's start, the file's 14th byte, and
+       * read there */
+      size_t total = (size_t)(bmp->true_end - bmp->buff_data);
+      size_t start = 14 + (size_t)off;
+      if (!size || start > total || size > total - start)
+         return true;
+      if (bmp->s.img_buffer_end < bmp->buff_data + start + size)
+         return false;
+      if (!image_cms_space_from_icc(&sp, bmp->buff_data + start, size))
+         return true;
+   }
+   else if (type == RBMP_LCS_CALIBRATED_RGB)
+   {
+      /* No endpoints: sRGB's primaries; no gamma: sRGB's curve */
+      for (c = 0; c < 9 && xyz[c] == 0.0; c++) { }
+      if (c < 9 && !image_cms_space_set_endpoints(&sp, xyz))
+         return true;
+      for (c = 0; c < 3; c++)
+      {
+         struct image_cms_space g;
+         image_cms_space_set_gamma(&g, gamma[c]);
+         sp.curve[c] = g.curve[c];
+      }
+   }
+   else
+      return true;
+   bmp->cms = image_cms_new(&sp, 0);
+   return true;
+}
+
 static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
 {
    rbmp_context *s = &bmp->s;
    uint32_t *output;
    int bpp, flip_vertically, pad, offset, hsz;
-   int psize=0,i,j,width;
+   int psize=0,i,j,width,rle=0;
    unsigned int mr=0,mg=0,mb=0,ma=0;
+   /* V4/V5 colour space; any other value of cs_type than these two
+    * (sRGB, the system's, a linked profile) is left as sRGB */
+   uint32_t cs_type = 0x73524742u, cs_off = 0, cs_size = 0;
+   double   cs_xyz[9], cs_gamma[3];
+
+   memset(cs_xyz, 0, sizeof(cs_xyz));
+   memset(cs_gamma, 0, sizeof(cs_gamma));
 
    /* Corrupt BMP? */
    if (rbmp_get8(s) != 'B' || rbmp_get8(s) != 'M')
@@ -354,9 +478,16 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
    {
       int compress = (uint32_t)RBMP_GET32LE(s);
 
-      /* RLE (1, 2) and embedded JPEG/PNG (4, 5) are not decoded. */
-      if (compress == 1 || compress == 2 || compress == 4 || compress == 5)
-         return false;
+      if (compress == RBMP_BI_JPEG || compress == RBMP_BI_PNG)
+         return rbmp_embed_begin(bmp, compress, offset, hsz);
+      /* RLE8 (1) is 8-bit and RLE4 (2) 4-bit only, and always
+       * bottom-up */
+      if (compress == 1 || compress == 2)
+      {
+         if (bpp != (compress == 1 ? 8 : 4) || !flip_vertically)
+            return false;
+         rle = 1;
+      }
 
       /* discard sizeof */
       rbmp_get16le(s);
@@ -419,26 +550,19 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
          mg = (uint32_t)RBMP_GET32LE(s);
          mb = (uint32_t)RBMP_GET32LE(s);
          ma = (uint32_t)RBMP_GET32LE(s);
-         /* Discard color space */
-         rbmp_get16le(s);
-         rbmp_get16le(s);
-         for (i = 0; i < 12; ++i)
-         {
-            /* Discard color space parameters */
-            rbmp_get16le(s);
-            rbmp_get16le(s);
-         }
+         cs_type = (uint32_t)RBMP_GET32LE(s);
+         /* Endpoints (FXPT2DOT30), then gamma (16.16) */
+         for (i = 0; i < 9; ++i)
+            cs_xyz[i] = (double)(uint32_t)RBMP_GET32LE(s) / 1073741824.0;
+         for (i = 0; i < 3; ++i)
+            cs_gamma[i] = (double)(uint32_t)RBMP_GET32LE(s) / 65536.0;
          if (hsz == 124)
          {
-            /* Discard rendering intent */
+            /* intent, then the profile's place from the header */
             rbmp_get16le(s);
             rbmp_get16le(s);
-            /* Discard offset of profile data */
-            rbmp_get16le(s);
-            rbmp_get16le(s);
-            /* Discard size of profile data */
-            rbmp_get16le(s);
-            rbmp_get16le(s);
+            cs_off  = (uint32_t)RBMP_GET32LE(s);
+            cs_size = (uint32_t)RBMP_GET32LE(s);
             /* Discard reserved */
             rbmp_get16le(s);
             rbmp_get16le(s);
@@ -518,7 +642,17 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
 
       if (data_off >= total)
          return false;
-      if (row_bytes > (total - data_off) / (size_t)s->img_y)
+      if (rle)
+      {
+         /* A run gives at most 255 pixels for 2 bytes.  End-of-line,
+          * delta and end-of-bitmap leave pixels undefined, so allow
+          * twice that, and refuse a file that leaves most of a large
+          * image undefined rather than allocating it. */
+         if (     (size_t)s->img_x * (size_t)s->img_y / 255
+               >  total - data_off)
+            return false;
+      }
+      else if (row_bytes > (total - data_off) / (size_t)s->img_y)
          return false;
    }
 
@@ -530,6 +664,13 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
     * not from the first; with only a prefix here, begin waits for the
     * rest (nothing is taken before this point, so it starts again),
     * the caller not yet asked anything. */
+   if (!rbmp_cms_begin(bmp, cs_type, cs_xyz, cs_gamma, cs_off, cs_size))
+   {
+      /* Its profile lies past the frontier: from the start once here */
+      bmp->rows_wait = true;
+      return false;
+   }
+
    bmp->rows_opaque = false;
    if (bmp->rows)
    {
@@ -624,6 +765,15 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
       for (; i < (1 << bpp) && i < 256; ++i)
          pal32[i] = 0xFF000000u;
 
+      /* The colour space once, on the palette, rather than a pixel at
+       * a time */
+      if (bmp->cms)
+      {
+         image_cms_row(bmp->cms, pal32, (size_t)i, supports_rgba);
+         image_cms_free(bmp->cms);
+         bmp->cms = NULL;
+      }
+
       rbmp_skip(s, offset - 14 - hsz - psize * (hsz == 12 ? 3 : 4));
       if (bpp == 1)
          width = (s->img_x + 7) >> 3;
@@ -638,9 +788,12 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
 
       pad = (-width)&3;
 
-      bmp->width = width;
-      bmp->pad   = pad;
-      bmp->phase = RBMP_PHASE_PAL;
+      bmp->width    = width;
+      bmp->pad      = pad;
+      bmp->phase    = rle ? RBMP_PHASE_RLE : RBMP_PHASE_PAL;
+      bmp->rle_x    = 0;
+      bmp->rle_skip = 0;
+      bmp->rle_done = 0;
       (void)i;
       (void)j;
       return true;
@@ -897,6 +1050,120 @@ row_done:
    bmp->s.img_buffer     = ctx.img_buffer;
 }
 
+/* RLE8/RLE4: whole rows, bottom-up.  Pixels the data leaves out
+ * (end of line, delta, end of bitmap) are transparent black. */
+static void rbmp_rle_rows(rbmp_t *bmp, int nrows)
+{
+   rbmp_context *s      = &bmp->s;
+   const uint32_t *pal  = bmp->pal32;
+   int n                = (int)s->img_x;
+   int j                = bmp->row;
+   int last             = j + nrows;
+
+   /* A row can end anywhere in the data: wait for the whole file */
+   if (bmp->avail_set && s->img_buffer_end < bmp->true_end)
+      return;
+   if (last > (int)s->img_y)
+      last = (int)s->img_y;
+
+   for (; j < last; ++j)
+   {
+      int dst_row   = (int)s->img_y - 1 - j;
+      uint32_t *dst = bmp->rows ? bmp->rows_row
+                    : bmp->output_image + (size_t)dst_row * (size_t)n;
+      int x         = bmp->rle_x;
+      /* Pixels up to f are written; gaps are cleared as runs pass
+       * them, not the row cleared and written over */
+      int f         = 0;
+
+      if (bmp->rle_skip > 0)
+         bmp->rle_skip--;
+      else
+      {
+         bmp->rle_x = 0;
+         while (!bmp->rle_done)
+         {
+            int c, v, k;
+            if (s->img_buffer_end - s->img_buffer < 2)
+            {
+               bmp->rle_done = 1;
+               break;
+            }
+            c = s->img_buffer[0];
+            v = s->img_buffer[1];
+            s->img_buffer += 2;
+            if (c)
+            {
+               /* Encoded run: c pixels of index v (RLE4: the two
+                * nibbles of v in turn) */
+               uint32_t hi = pal[bmp->bpp == 8 ? v : v >> 4];
+               uint32_t lo = pal[bmp->bpp == 8 ? v : v & 15];
+               if (x > f)
+                  memset(dst + f, 0, (size_t)(x - f) * sizeof(uint32_t));
+               for (k = 0; k < c && x < n; ++k, ++x)
+                  dst[x] = (k & 1) ? lo : hi;
+               f = x;
+               continue;
+            }
+            if (v == 0) /* end of line */
+               break;
+            if (v == 1) /* end of bitmap */
+            {
+               bmp->rle_done = 1;
+               break;
+            }
+            if (v == 2) /* delta: right dx, up dy */
+            {
+               int dx, dy;
+               if (s->img_buffer_end - s->img_buffer < 2)
+               {
+                  bmp->rle_done = 1;
+                  break;
+               }
+               dx = s->img_buffer[0];
+               dy = s->img_buffer[1];
+               s->img_buffer += 2;
+               /* Clamped: deltas alone would otherwise carry x past
+                * INT_MAX and negative, writing before the row */
+               x  = (dx < n - x) ? x + dx : n;
+               if (dy)
+               {
+                  bmp->rle_x    = x;
+                  bmp->rle_skip = dy - 1;
+                  break;
+               }
+               continue;
+            }
+            /* Absolute run: v indices, padded to a 16-bit boundary */
+            {
+               int bytes = (bmp->bpp == 8) ? v : (v + 1) >> 1;
+               const unsigned char *p = s->img_buffer;
+               if (s->img_buffer_end - s->img_buffer < bytes)
+               {
+                  bmp->rle_done = 1;
+                  break;
+               }
+               if (x > f)
+                  memset(dst + f, 0, (size_t)(x - f) * sizeof(uint32_t));
+               for (k = 0; k < v && x < n; ++k, ++x)
+                  dst[x] = pal[bmp->bpp == 8 ? p[k]
+                        : (k & 1) ? p[k >> 1] & 15 : p[k >> 1] >> 4];
+               s->img_buffer += bytes + (bytes & 1);
+               if (s->img_buffer > s->img_buffer_end)
+                  s->img_buffer = s->img_buffer_end;
+               f = x;
+            }
+         }
+      }
+      if (f < n)
+         memset(dst + f, 0, (size_t)(n - f) * sizeof(uint32_t));
+      if (bmp->rows)
+         rbmp_row_out(bmp, dst_row, dst);
+   }
+
+   bmp->row = j;
+}
+
 /* Direct and bitmask modes (bpp >= 16): whole rows. */
 static void rbmp_raw_rows(rbmp_t *bmp, int nrows)
 {
@@ -925,7 +1192,7 @@ static void rbmp_raw_rows(rbmp_t *bmp, int nrows)
     * into rows_row and handed over from there */
    bool lend            =  bmp->rows && bmp->rows->done
                         && easy == 2 && !supports_rgba
-                        && !bmp->rows_opaque;
+                        && !bmp->rows_opaque && !bmp->cms;
    int j                = bmp->row;
    int last             = j + nrows;
    ptrdiff_t row_bytes  = rbmp_row_bytes(bmp);
@@ -1171,6 +1438,9 @@ static void rbmp_raw_rows(rbmp_t *bmp, int nrows)
          }
          rbmp_skip(s, pad);
 row_done:
+         /* To sRGB in place, while the row is still in cache */
+         if (bmp->cms)
+            image_cms_row(bmp->cms, dst, s->img_x, supports_rgba);
          /* rbmp_set_rows: the row to its caller */
          if (bmp->rows)
             rbmp_row_out(bmp, dst_row, dst);
@@ -1208,6 +1478,152 @@ static bool rbmp_needs_fixup(const rbmp_t *bmp)
 /* Abandon an in-flight decode.  The END path clears output_image
  * first, transferring ownership, so this only frees what nobody
  * received. */
+#ifdef RBMP_HAVE_EMBED
+static void rbmp_embed_free(rbmp_t *bmp)
+{
+#ifdef HAVE_RPNG
+   if (bmp->embed && bmp->embed_kind == RBMP_BI_PNG)
+      rpng_free((rpng_t*)bmp->embed);
+#endif
+#ifdef HAVE_RJPEG
+   if (bmp->embed && bmp->embed_kind == RBMP_BI_JPEG)
+      rjpeg_free((rjpeg_t*)bmp->embed);
+#endif
+   bmp->embed = NULL;
+}
+
+/* The payload's frontier, from the file's */
+static size_t rbmp_embed_avail(const rbmp_t *bmp)
+{
+   size_t have = (size_t)(bmp->s.img_buffer_end - bmp->buff_data);
+   return (have > bmp->embed_off) ? have - bmp->embed_off : 0;
+}
+
+/* The payload's decoder, given the payload where it lies in the file
+ * and the caller's rows as they are: started once its header is
+ * here, iterated, then processed, a step per call */
+static int rbmp_embed_process(rbmp_t *bmp, void **buf_data,
+      unsigned *width, unsigned *height, bool supports_rgba)
+{
+   uint8_t *p     = bmp->buff_data + bmp->embed_off;
+   size_t   len   = (size_t)(bmp->true_end - p);
+   size_t   have  = rbmp_embed_avail(bmp);
+   bool     whole = bmp->s.img_buffer_end >= bmp->true_end;
+   bool     more  = false;
+   bool     ok    = false;
+   int      ret   = IMAGE_PROCESS_ERROR;
+
+   bmp->need_more = false;
+
+   if (bmp->embed_step == 0)
+   {
+#ifdef HAVE_RPNG
+      if (bmp->embed_kind == RBMP_BI_PNG)
+         ok = rpng_header_ready(p, have);
+#endif
+#ifdef HAVE_RJPEG
+      if (bmp->embed_kind == RBMP_BI_JPEG)
+         ok = rjpeg_header_ready(p, have);
+#endif
+      if (!ok)
+      {
+         if (whole)
+            return IMAGE_PROCESS_ERROR;
+         bmp->need_more = true;
+         return IMAGE_PROCESS_WAIT;
+      }
+      ok = false;
+#ifdef HAVE_RPNG
+      if (bmp->embed_kind == RBMP_BI_PNG)
+      {
+         rpng_t *png = rpng_alloc();
+         if (!(bmp->embed = png) || !rpng_set_buf_ptr(png, p, len))
+            return IMAGE_PROCESS_ERROR;
+         if (!whole)
+            rpng_set_avail(png, have);
+         if (bmp->rows)
+         {
+            bmp->embed_png_rows.size = bmp->rows->size;
+            bmp->embed_png_rows.done = bmp->rows->done;
+            bmp->embed_png_rows.user = bmp->rows->user;
+            rpng_set_rows(png, &bmp->embed_png_rows);
+         }
+         ok = rpng_start(png);
+      }
+#endif
+#ifdef HAVE_RJPEG
+      if (bmp->embed_kind == RBMP_BI_JPEG)
+      {
+         rjpeg_t *jpg = rjpeg_alloc();
+         if (!(bmp->embed = jpg) || !rjpeg_set_buf_ptr(jpg, p, len))
+            return IMAGE_PROCESS_ERROR;
+         if (!whole)
+            rjpeg_set_avail(jpg, have);
+         rjpeg_set_out_rgba(jpg, supports_rgba);
+         if (bmp->rows)
+         {
+            bmp->embed_jpg_rows.size = bmp->rows->size;
+            bmp->embed_jpg_rows.row  = NULL;
+            bmp->embed_jpg_rows.done = bmp->rows->done;
+            bmp->embed_jpg_rows.user = bmp->rows->user;
+            rjpeg_set_rows(jpg, &bmp->embed_jpg_rows);
+         }
+         ok = rjpeg_start(jpg);
+      }
+#endif
+      if (!ok)
+         return IMAGE_PROCESS_ERROR;
+      bmp->embed_step = 1;
+      return IMAGE_PROCESS_NEXT;
+   }
+
+   if (bmp->embed_step == 1)
+   {
+#ifdef HAVE_RPNG
+      if (bmp->embed_kind == RBMP_BI_PNG)
+      {
+         if (rpng_iterate_image((rpng_t*)bmp->embed))
+            return IMAGE_PROCESS_NEXT;
+         more = rpng_need_more((const rpng_t*)bmp->embed);
+         ok   = rpng_is_valid((rpng_t*)bmp->embed);
+      }
+#endif
+#ifdef HAVE_RJPEG
+      if (bmp->embed_kind == RBMP_BI_JPEG)
+      {
+         if (rjpeg_iterate_image((rjpeg_t*)bmp->embed))
+            return IMAGE_PROCESS_NEXT;
+         more = rjpeg_need_more((const rjpeg_t*)bmp->embed);
+         ok   = rjpeg_is_valid((rjpeg_t*)bmp->embed);
+      }
+#endif
+      if (more)
+      {
+         bmp->need_more = true;
+         return IMAGE_PROCESS_WAIT;
+      }
+      if (!ok)
+         return IMAGE_PROCESS_ERROR;
+      bmp->embed_step = 2;
+      return IMAGE_PROCESS_NEXT;
+   }
+
+#ifdef HAVE_RPNG
+   if (bmp->embed_kind == RBMP_BI_PNG)
+      ret = rpng_process_image((rpng_t*)bmp->embed, buf_data, len,
+            width, height, supports_rgba);
+#endif
+#ifdef HAVE_RJPEG
+   if (bmp->embed_kind == RBMP_BI_JPEG)
+      ret = rjpeg_process_image((rjpeg_t*)bmp->embed, buf_data, len,
+            width, height, supports_rgba);
+#endif
+   if (ret == IMAGE_PROCESS_WAIT)
+      bmp->need_more = true;
+   return ret;
+}
+#endif
+
 static void rbmp_proc_reset(rbmp_t *rbmp)
 {
    /* Unconditional: rbmp_begin() allocates output_image before it
@@ -1219,6 +1635,11 @@ static void rbmp_proc_reset(rbmp_t *rbmp)
    rbmp->output_image = NULL;
    rbmp->phase        = RBMP_PHASE_IDLE;
    rbmp->rows         = NULL;
+   image_cms_free(rbmp->cms);
+   rbmp->cms          = NULL;
+#ifdef RBMP_HAVE_EMBED
+   rbmp_embed_free(rbmp);
+#endif
 }
 
 /* A slice that produced no rows while the file still has bytes to
@@ -1280,6 +1701,17 @@ void rbmp_set_avail(rbmp_t *rbmp, size_t avail)
                           : rbmp->buff_data + rbmp->avail_req;
       if (wall > rbmp->s.img_buffer_end)
          rbmp->s.img_buffer_end = wall;
+#ifdef RBMP_HAVE_EMBED
+      /* The payload's decoder sees the same frontier, from its start */
+#ifdef HAVE_RPNG
+      if (rbmp->embed && rbmp->embed_kind == RBMP_BI_PNG)
+         rpng_set_avail((rpng_t*)rbmp->embed, rbmp_embed_avail(rbmp));
+#endif
+#ifdef HAVE_RJPEG
+      if (rbmp->embed && rbmp->embed_kind == RBMP_BI_JPEG)
+         rjpeg_set_avail((rjpeg_t*)rbmp->embed, rbmp_embed_avail(rbmp));
+#endif
+#endif
    }
 }
 
@@ -1367,6 +1799,24 @@ int rbmp_process_image(rbmp_t *rbmp, void **buf_data,
       return IMAGE_PROCESS_NEXT;
    }
 
+#ifdef RBMP_HAVE_EMBED
+   if (rbmp->phase == RBMP_PHASE_EMBED)
+   {
+      int ret = rbmp_embed_process(rbmp, buf_data, width, height,
+            supports_rgba);
+      if (ret == IMAGE_PROCESS_END)
+      {
+         /* The image, or with rbmp_set_rows none, is the caller's */
+         rbmp_embed_free(rbmp);
+         rbmp->phase = RBMP_PHASE_IDLE;
+         rbmp->rows  = NULL;
+      }
+      else if (ret < 0)
+         rbmp_proc_reset(rbmp);
+      return ret;
+   }
+#endif
+
    *width  = rbmp->s.img_x;
    *height = rbmp->s.img_y;
 
@@ -1375,7 +1825,16 @@ int rbmp_process_image(rbmp_t *rbmp, void **buf_data,
    if (rows < 1)
       rows = 1;
 
-   if (rbmp->phase == RBMP_PHASE_PAL)
+   if (rbmp->phase == RBMP_PHASE_RLE)
+   {
+      int before = rbmp->row;
+      rbmp_rle_rows(rbmp, rows);
+      if (rbmp_stalled(rbmp, before, rbmp->fixup_k))
+         return IMAGE_PROCESS_WAIT;
+      if (rbmp->row < (int)rbmp->s.img_y)
+         return IMAGE_PROCESS_NEXT;
+   }
+   else if (rbmp->phase == RBMP_PHASE_PAL)
    {
       int before = rbmp->row;
       rbmp_pal_rows(rbmp, rows);
@@ -1410,6 +1869,8 @@ int rbmp_process_image(rbmp_t *rbmp, void **buf_data,
    rbmp->output_image = NULL;   /* ownership -> caller */
    rbmp->phase        = RBMP_PHASE_IDLE;
    rbmp->rows         = NULL;
+   image_cms_free(rbmp->cms);
+   rbmp->cms          = NULL;
    return IMAGE_PROCESS_END;
 }
 

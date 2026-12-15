@@ -803,6 +803,9 @@ typedef struct materialui_handle
    char sysicons_path[PATH_MAX_LENGTH];
    char icons_path[PATH_MAX_LENGTH];
    char savestate_thumbnail_file_path[PATH_MAX_LENGTH];
+   /* Slot and state name the path above was built for: see
+    * menu_savestate_thumbnail_path_update() */
+   uint64_t savestate_thumbnail_key;
 } materialui_handle_t;
 
 static void hex32_to_rgba_normalized(uint32_t hex, float* rgba, float alpha)
@@ -2539,16 +2542,15 @@ static void materialui_update_fullscreen_thumbnail_label(
 
 static void materialui_update_savestate_thumbnail_path(void *data, unsigned i)
 {
-   /* Off the frame: a path is over this tree's four thousand bytes
-    * of stack. This runs when the selection moves, not every frame.
-    * The row's label is read in place, and the old path is compared
-    * where it is kept, so nothing else is copied. */
+   /* Off the frame and off the heap: the path is built straight into
+    * the one this driver keeps, and only when the slot or the
+    * content's state name changed, not on every selection move.
+    * The row's label is read in place. */
    settings_t *settings     = config_get_ptr();
    materialui_handle_t *mui = (materialui_handle_t*)data;
    bool force               = (i & MENU_SAVESTATE_THUMBNAIL_FORCE_RELOAD) ? true : false;
    bool slot_dropdown;
    int state_slot;
-   char *path;
 
    if (!mui)
       return;
@@ -2558,28 +2560,26 @@ static void materialui_update_savestate_thumbnail_path(void *data, unsigned i)
    if (     !settings->bools.savestate_thumbnail_enable
          || (state_slot = menu_savestate_row_slot(i,
                settings->ints.state_slot, &slot_dropdown))
-               == MENU_SAVESTATE_ROW_NONE
-         || !(path = (char*)malloc(PATH_MAX_LENGTH)))
+               == MENU_SAVESTATE_ROW_NONE)
    {
       mui->savestate_thumbnail_file_path[0] = '\0';
+      mui->savestate_thumbnail_key = 0;
       return;
    }
 
-   gfx_savestate_thumbnail_get_path(path, PATH_MAX_LENGTH,
-         runloop_state_get_ptr()->name.savestate, state_slot);
-
-   /* Must let invalid be empty here as opposed to other drivers
-    * in order to see the missing image placeholder in normal list */
-   if (!path_is_valid(path))
-      path[0] = '\0';
-
-   if (force || !string_is_equal(path, mui->savestate_thumbnail_file_path))
+   if (menu_savestate_thumbnail_path_update(
+         mui->savestate_thumbnail_file_path,
+         sizeof(mui->savestate_thumbnail_file_path),
+         &mui->savestate_thumbnail_key, state_slot, force))
    {
-      strlcpy(mui->savestate_thumbnail_file_path, path,
-            sizeof(mui->savestate_thumbnail_file_path));
+      /* Must let invalid be empty here as opposed to other drivers
+       * in order to see the missing image placeholder in normal list */
+      if (     menu_savestate_thumbnail_known_missing(
+                  mui->savestate_thumbnail_key)
+            || !path_is_valid(mui->savestate_thumbnail_file_path))
+         mui->savestate_thumbnail_file_path[0] = '\0';
       gfx_thumbnail_reset(&mui->thumbnails.savestate);
    }
-   free(path);
 
    materialui_update_fullscreen_thumbnail_label(mui);
 }
@@ -10183,6 +10183,7 @@ static void *materialui_init(void **userdata, bool video_is_threaded)
 
    /* Savestate thumbnail empty */
    mui->savestate_thumbnail_file_path[0]       = '\0';
+   mui->savestate_thumbnail_key = 0;
 
    /* Ensure status bar has sane initial values */
    mui->status_bar.height                      = 0;
@@ -10819,6 +10820,7 @@ static void materialui_populate_entries(void *data, const char *path,
                || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN_STR)
                || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN_DETECT_CORE_STR)
                || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_STR)
+               || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SHADER_LIST_STR)
                || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_SHADER_PASS_STR)
                || string_is_equal(label, MENU_ENUM_LABEL_CHEAT_FILE_LOAD_STR)
                || string_is_equal(label, MENU_ENUM_LABEL_CHEAT_FILE_LOAD_APPEND_STR)
@@ -12699,6 +12701,7 @@ static void materialui_list_insert(void *userdata,
          case MENU_SETTING_DROPDOWN_ITEM_RESOLUTION:
          case MENU_SETTING_DROPDOWN_ITEM_CRT_SUPER_RESOLUTION:
          case MENU_SETTING_DROPDOWN_ITEM_HEADSET_REFRESH_RATE:
+         case MENU_SETTING_DROPDOWN_ITEM_VIDEO_SCREEN_SHADER:
          case MENU_SETTING_DROPDOWN_ITEM_VIDEO_SHADER_PARAM:
          case MENU_SETTING_DROPDOWN_ITEM_VIDEO_SHADER_PRESET_PARAM:
          case MENU_SETTING_DROPDOWN_ITEM_VIDEO_SHADER_NUM_PASS:

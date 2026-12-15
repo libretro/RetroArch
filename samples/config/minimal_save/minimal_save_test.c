@@ -5,6 +5,7 @@
  * the config path), and those rows were then compared with themselves,
  * so a user's value was never written and the session lost it. */
 #include "../../../configuration.c"
+#include "../../../gfx/video_screen_prefs.c"
 #include "../../../libretro-common/compat/compat_strl.c"
 #include "../../../gfx/video_views.c"
 
@@ -165,6 +166,8 @@ void config_set_path(config_file_t *conf, const char *entry, const char *val)
 { (void)conf; key_put(entry, val); }
 size_t config_set_int(config_file_t *conf, const char *entry, int val)
 { (void)conf; key_putu(entry, (unsigned long)val); return 0; }
+size_t config_set_uint(config_file_t *conf, const char *entry, unsigned val)
+{ (void)conf; key_putu(entry, val); return 0; }
 size_t config_set_hex(config_file_t *conf, const char *entry, unsigned val)
 { (void)conf; key_putu(entry, val); return 0; }
 size_t config_set_uint64(config_file_t *conf, const char *entry, uint64_t val)

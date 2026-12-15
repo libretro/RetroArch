@@ -16,6 +16,7 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <memory/mempool.h>
 #include <stdlib.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -556,6 +557,9 @@ typedef struct xmb_handle
     * deferred rebuild. */
    char last_font_path[PATH_MAX_LENGTH];
    char savestate_thumbnail_file_path[PATH_MAX_LENGTH];
+   /* Slot and state name the path above was built for: see
+    * menu_savestate_thumbnail_path_update() */
+   uint64_t savestate_thumbnail_key;
    char fullscreen_thumbnail_label[NAME_MAX_LENGTH];
 
    char thumbnails_left_status_prev;
@@ -761,6 +765,29 @@ const char* xmb_theme_ident(void)
    return "monochrome";
 }
 
+/* Nodes come from a pool, not one malloc() per list entry: a list's
+ * nodes are taken and given back as it is built and cleared, and a
+ * large playlist reaches libc a few dozen times instead of once per
+ * row. Every node goes back through xmb_free_node(), the
+ * userdata_free hook of each list holding one. Lists can outlive the
+ * driver, so once it is freed the pool is released by the last node
+ * back. Main thread only. */
+static mempool_t xmb_node_pool;
+static bool      xmb_node_pool_ready;
+static bool      xmb_node_pool_release;
+
+static void xmb_node_pool_release_if_idle(void)
+{
+   if (     xmb_node_pool_ready
+         && xmb_node_pool_release
+         && !xmb_node_pool.live)
+   {
+      mempool_deinit(&xmb_node_pool);
+      xmb_node_pool_ready   = false;
+      xmb_node_pool_release = false;
+   }
+}
+
 /* NOTE: This exists because calloc()ing xmb_node_t is expensive
  * when you can have big lists like MAME and fba playlists.
  *
@@ -774,7 +801,16 @@ const char* xmb_theme_ident(void)
  * xmb_node_icons_get(). */
 static xmb_node_t *xmb_alloc_node(void)
 {
-   xmb_node_t *node = (xmb_node_t*)malloc(sizeof(*node));
+   xmb_node_t *node;
+   if (!xmb_node_pool_ready)
+   {
+      mempool_init(&xmb_node_pool, sizeof(xmb_node_t), 256);
+      xmb_node_pool_ready = true;
+   }
+   xmb_node_pool_release = false;
+   /* Pool blocks keep their previous contents: every field is set
+    * below, as it was after malloc() */
+   node = (xmb_node_t*)mempool_alloc(&xmb_node_pool);
 
    if (!node)
       return NULL;
@@ -861,7 +897,8 @@ static void xmb_free_node(xmb_node_t *node)
    if (node->console_name)
       free(node->console_name);
 
-   free(node);
+   mempool_free(&xmb_node_pool, node);
+   xmb_node_pool_release_if_idle();
 }
 
 /* file_list_t::userdata_free hook.  Installed wherever a node is put
@@ -2199,16 +2236,15 @@ static void xmb_update_dynamic_wallpaper(xmb_handle_t *xmb, bool reset)
 
 static void xmb_update_savestate_thumbnail_path(void *data, unsigned i)
 {
-   /* Off the frame: a path is over this tree's four thousand bytes
-    * of stack. This runs when the selection moves, not every frame.
-    * The row's label is read in place, and the old path is compared
-    * where it is kept, so nothing else is copied. */
+   /* Off the frame and off the heap: the path is built straight into
+    * the one this driver keeps, and only when the slot or the
+    * content's state name changed, not on every selection move.
+    * The row's label is read in place. */
    xmb_handle_t *xmb        = (xmb_handle_t*)data;
    settings_t *settings     = config_get_ptr();
    bool force               = (i & MENU_SAVESTATE_THUMBNAIL_FORCE_RELOAD) ? true : false;
    bool slot_dropdown;
    int state_slot;
-   char *path;
 
    if (!xmb || xmb->skip_thumbnail_reset)
       return;
@@ -2220,6 +2256,7 @@ static void xmb_update_savestate_thumbnail_path(void *data, unsigned i)
    if (!((xmb->is_quick_menu && menu_is_running_quick_menu()) || xmb->is_state_slot))
    {
       xmb->savestate_thumbnail_file_path[0] = '\0';
+      xmb->savestate_thumbnail_key = 0;
       return;
    }
    xmb->fullscreen_thumbnails_available = false;
@@ -2227,26 +2264,23 @@ static void xmb_update_savestate_thumbnail_path(void *data, unsigned i)
    if (     !settings->bools.savestate_thumbnail_enable
          || (state_slot = menu_savestate_row_slot(i,
                settings->ints.state_slot, &slot_dropdown))
-               == MENU_SAVESTATE_ROW_NONE
-         || !(path = (char*)malloc(PATH_MAX_LENGTH)))
+               == MENU_SAVESTATE_ROW_NONE)
    {
       xmb->savestate_thumbnail_file_path[0] = '\0';
+      xmb->savestate_thumbnail_key = 0;
       return;
    }
 
    if (slot_dropdown)
       xmb->is_state_slot = true;
 
-   gfx_savestate_thumbnail_get_path(path, PATH_MAX_LENGTH,
-         runloop_state_get_ptr()->name.savestate, state_slot);
-
-   if (force || !string_is_equal(path, xmb->savestate_thumbnail_file_path))
+   if (menu_savestate_thumbnail_path_update(
+         xmb->savestate_thumbnail_file_path,
+         sizeof(xmb->savestate_thumbnail_file_path),
+         &xmb->savestate_thumbnail_key, state_slot, force))
    {
-      strlcpy(xmb->savestate_thumbnail_file_path, path,
-            sizeof(xmb->savestate_thumbnail_file_path));
       gfx_thumbnail_reset(&xmb->thumbnails.savestate);
    }
-   free(path);
 
    xmb->fullscreen_thumbnails_available = true;
 
@@ -2698,10 +2732,18 @@ static void xmb_update_savestate_thumbnail_image(void *data)
    if (!*xmb->savestate_thumbnail_file_path)
       gfx_thumbnail_reset(&xmb->thumbnails.savestate);
    else if (xmb->thumbnails.savestate.status == GFX_THUMBNAIL_STATUS_UNKNOWN)
-      gfx_thumbnail_request_file(
-            xmb->savestate_thumbnail_file_path,
-            &xmb->thumbnails.savestate,
-            upscale_threshold);
+   {
+      /* A slot the state folder's walk saw without a thumbnail is
+       * missing without a stat */
+      if (menu_savestate_thumbnail_known_missing(
+               xmb->savestate_thumbnail_key))
+         gfx_thumbnail_set_missing(&xmb->thumbnails.savestate);
+      else
+         gfx_thumbnail_request_file(
+               xmb->savestate_thumbnail_file_path,
+               &xmb->thumbnails.savestate,
+               upscale_threshold);
+   }
 
    xmb->thumbnails.savestate.flags |= GFX_THUMB_FLAG_CORE_ASPECT | GFX_THUMB_FLAG_BG_ONLY;
 }
@@ -10394,6 +10436,7 @@ static void *xmb_init(void **userdata, bool video_is_threaded)
    xmb->fullscreen_thumbnail_selection        = 0;
    xmb->fullscreen_thumbnail_label[0]         = '\0';
    xmb->savestate_thumbnail_file_path[0]      = '\0';
+   xmb->savestate_thumbnail_key = 0;
 
    xmb->thumbnails.pending                    = XMB_PENDING_THUMBNAIL_NONE;
    gfx_thumbnail_set_stream_delay(-1.0f);
@@ -10489,6 +10532,11 @@ static void xmb_free(void *data)
 
       menu_screensaver_free(xmb->screensaver);
    }
+
+   /* Lists still holding nodes give them back later; the last one
+    * back releases the pool */
+   xmb_node_pool_release = true;
+   xmb_node_pool_release_if_idle();
 }
 
 static void xmb_context_bg_destroy(xmb_handle_t *xmb)

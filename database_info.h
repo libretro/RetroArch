@@ -268,7 +268,50 @@ void database_info_index_job_free(database_info_index_job_t *job);
 database_info_list_t *database_info_list_new_filtered(const char *rdb_path,
       const char *query, unsigned fields);
 
+/* database_info_list_new_filtered() a record at a time, for a task
+ * that must not hold a frame for a large database. _begin() opens it,
+ * or returns NULL as the one-shot read would fail. _step() reads
+ * records, consulting @budget_cb between them (at least one a call):
+ * 1 when all are read, 0 to be called again, -1 on failure. _end()
+ * hands the list over (NULL where the one-shot read gave NULL) and
+ * frees the read; _abort() frees it with what it read. */
+typedef struct database_info_list_read database_info_list_read_t;
+
+database_info_list_read_t *database_info_list_read_begin(
+      const char *rdb_path, const char *query, unsigned fields);
+
+int database_info_list_read_step(database_info_list_read_t *r,
+      bool (*budget_cb)(void *userdata), void *userdata);
+
+database_info_list_t *database_info_list_read_end(
+      database_info_list_read_t *r);
+
+void database_info_list_read_abort(database_info_list_read_t *r);
+
 void database_info_list_free(database_info_list_t *list);
+
+/* Puts a list's records into a new order, in place: the index at
+ * @order + j * @stride (a size_t) is the record that belongs at j, and
+ * becomes (size_t)-1 once j holds it. Each record moves once, cycle by
+ * cycle, @budget_cb (NULL: none) asked every batch of moves whether to
+ * go on; true once all are in place. @r starts zeroed. Stopped inside a
+ * cycle, one record is out of the list in @r: before the list is used
+ * or freed without finishing, _reorder_abort() puts it back, so each
+ * record is in the list once, if not in order. */
+typedef struct database_info_reorder
+{
+   database_info_t held;
+   size_t start;
+   size_t at;
+   bool in_cycle;
+} database_info_reorder_t;
+
+bool database_info_list_reorder_step(database_info_list_t *list,
+      database_info_reorder_t *r, size_t *order, size_t stride,
+      bool (*budget_cb)(void *userdata), void *userdata);
+
+void database_info_list_reorder_abort(database_info_list_t *list,
+      database_info_reorder_t *r);
 
 database_info_handle_t *database_info_dir_init(const char *dir,
       enum database_type type, char* file_exts,

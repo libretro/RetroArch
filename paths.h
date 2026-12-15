@@ -88,6 +88,11 @@ bool path_is_empty(enum rarch_path_type type);
 
 enum rarch_content_type path_is_media_type(const char *path);
 
+/* path_is_media_type() with @path's path_get_extension() already in
+ * hand */
+enum rarch_content_type path_is_media_type_ext(const char *path,
+      const char *ext);
+
 RETRO_END_DECLS
 
 #endif

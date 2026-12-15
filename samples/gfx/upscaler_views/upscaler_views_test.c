@@ -253,12 +253,13 @@ typedef struct
    VkViewport           vk_vp;
    struct
    {
+      VkPipeline pipeline;
       VkRect2D scissor;
       unsigned dirty;
    } tracker;
    struct
    {
-      VkPipeline stock_rect;
+      VkPipeline stock_rect, stock_rect_blend;
    } pipelines;
    struct
    {
@@ -281,7 +282,8 @@ typedef struct
    } hw;
    struct
    {
-      VkPipeline               stock_pipeline;
+      VkPipeline               stock_pipeline, blend_pipeline;
+      unsigned                 target, alpha;
       video_views_map_t        scaled;
       const video_views_map_t *map;
       bool                     upscaled;
@@ -494,6 +496,7 @@ typedef struct
 #define ROOT_ID_UBO       0
 #define ROOT_ID_TEXTURE_T 1
 #define ROOT_ID_SAMPLER_T 2
+#define RARCH_FILTER_LINEAR 2
 #define RARCH_FILTER_UNSPEC  0
 #define RARCH_FILTER_NEAREST 1
 #define RARCH_WRAP_EDGE      0
@@ -559,6 +562,7 @@ typedef struct
 
 typedef struct
 {
+   bool lent;
    d3d12_shader_preset_t *shader_preset;
    d3d12_pass_t           pass[4];
    d3d12_texture_t        history[4];
@@ -571,6 +575,7 @@ struct d3d12_sw_src { int dummy; };
 struct d3d12_views_draw
 {
    const video_frame_info_t   *video_info;
+   D3D12_GPU_DESCRIPTOR_HANDLE src;
    D3D12_CPU_DESCRIPTOR_HANDLE target;
    unsigned                    src_dims;
 };
@@ -581,7 +586,7 @@ struct d3d12_views_src
    D3D12Resource               res;
    D3D12_GPU_DESCRIPTOR_HANDLE view;
    const struct d3d12_sw_src  *sw;
-   bool                        direct;
+   unsigned                    direct;
    bool                        in_place;
    bool                        fresh;
    bool                        one_subframe;
@@ -609,7 +614,7 @@ typedef struct
       uintptr_t sl_rootSignature;
    } desc;
    struct { unsigned next; } bloom;
-   D3D12_GPU_DESCRIPTOR_HANDLE samplers[2][1];
+   D3D12_GPU_DESCRIPTOR_HANDLE samplers[3][1];
    struct
    {
       video_views_chains_t     chains;
@@ -618,6 +623,8 @@ typedef struct
       video_views_target_t     canvas_target;
       video_views_target_t     ui_target;
       D3D12PipelineState       rect;
+      bool                     blended;
+      D3D12PipelineState       rect_alpha;
       D3D12PipelineState       anaglyph;
       D3D12PipelineState       interlaced;
       DXGI_FORMAT              format;
@@ -739,9 +746,12 @@ static void d3d12_views_build_chains(d3d12_video_t *d3d12)
 static bool d3d12_vv_pick_chains(d3d12_video_t *d3d12,
       video_views_chains_t *vc, const video_views_map_t *map,
       const video_views_layout_t *layout, bool stock, bool all_areas,
-      unsigned dims, d3d12_filter_chain_t **chains, video_views_rect_t *rects)
+      unsigned dims, d3d12_filter_chain_t **chains, video_views_rect_t *rects,
+      video_views_picks_t *picks)
 {
    unsigned i;
+   memset(picks, 0, sizeof(*picks));
+   picks->stocked = stock ? 3u : 0;
    (void)d3d12; (void)layout; (void)all_areas; (void)dims;
    if (!map || !map->num_views)
       return false;
@@ -803,19 +813,20 @@ static void d3d12_views_quad(d3d12_video_t *d3d12, D3D12PipelineState pipe,
 
 static void d3d12_views_draw_direct(d3d12_video_t *d3d12,
       const struct d3d12_views_draw *d, unsigned view,
-      const video_views_rect_t *dst, const video_views_rect_t *cut);
+      const video_views_rect_t *dst, const video_views_rect_t *cut, bool nearest);
 
 static void d3d12_vv_draw_placements(d3d12_video_t *d3d12,
       const struct d3d12_views_draw *d, const video_views_layout_t *layout,
-      d3d12_filter_chain_t **chains, bool all_areas, unsigned dims, bool direct)
+      d3d12_filter_chain_t **chains, bool all_areas, unsigned dims,
+      const video_views_picks_t *picks, unsigned direct)
 {
    unsigned i;
-   (void)chains; (void)all_areas; (void)dims;
+   (void)picks; (void)chains; (void)all_areas; (void)dims;
    if (!direct)
       return;
    for (i = 0; i < layout->num_placements; i++)
       d3d12_views_draw_direct(d3d12, d, layout->placements[i].view,
-            &layout->placements[i].dst, &layout->placements[i].dst);
+            &layout->placements[i].dst, &layout->placements[i].dst, false);
 }
 
 static void stub_set_cbv(D3D12GraphicsCommandList c, unsigned s,
@@ -854,6 +865,9 @@ static const d3d12_cmd_vtbl_t fake_cmd_vtbl = {
 };
 
 /* Extracted shipping functions from gfx/drivers/vulkan.c and gfx/drivers/d3d12.c */
+#define vkCmdSetBlendConstants(cmd, values) ((void)(values))
+#define d3d12_chain_history(c) ((c)->shader_preset->history_size)
+#define d3d12_own_filter(driver, chain, nearest) ((void)0)
 #include "driver_code.inc"
 
 /* ---- Helpers to build a 2-screen 640x480 test map ---- */
@@ -913,6 +927,7 @@ static void test_vulkan_upscaled_views(void)
    CHECK(VULKAN_INPLACE_SCALED == 1);
 
    memset(&vk, 0, sizeof(vk));
+   vk.pipelines.stock_rect = (VkPipeline)1;
    memset(&hw_img, 0, sizeof(hw_img));
    memset(&vk_rec, 0, sizeof(vk_rec));
    make_two_screen_info(&info, out_dims);
@@ -1000,8 +1015,8 @@ static void test_vulkan_upscaled_views(void)
    dst.pos           = 0;
    dst.dims          = VIDEO_SCALE_PACK(640, 480);
 
-   vulkan_views_draw_direct(&vk, &dctx, 0, &dst, &dst);
-   vulkan_views_draw_direct(&vk, &dctx, 1, &dst, &dst);
+   vulkan_views_draw_direct(&vk, &dctx, 0, &dst, &dst, false);
+   vulkan_views_draw_direct(&vk, &dctx, 1, &dst, &dst, false);
    CHECK(vk_rec.draw_calls == 2);
    CHECK_NEAR(vk_rec.draw_u0[0], 0.0);
    CHECK_NEAR(vk_rec.draw_v0[0], 0.0);
@@ -1026,8 +1041,8 @@ static void test_vulkan_upscaled_views(void)
    CHECK(input.dims == out_dims);
    CHECK(vulkan_views_src_dims(&vk, NULL, 0) == out_dims);
    direct_tex.dims = input.dims;
-   vulkan_views_draw_direct(&vk, &dctx, 0, &dst, &dst);
-   vulkan_views_draw_direct(&vk, &dctx, 1, &dst, &dst);
+   vulkan_views_draw_direct(&vk, &dctx, 0, &dst, &dst, false);
+   vulkan_views_draw_direct(&vk, &dctx, 1, &dst, &dst, false);
    CHECK(vk_rec.draw_calls == 2);
    CHECK_NEAR(vk_rec.draw_u0[0], 0.0);
    CHECK_NEAR(vk_rec.draw_uw[0], 0.5);
@@ -1065,8 +1080,8 @@ static void test_vulkan_upscaled_views(void)
    CHECK(vk_rec.copy_regions[1].srcOffset.x == 320
          && vk_rec.copy_regions[1].srcOffset.y == 240);
    direct_tex.dims = input.dims;
-   vulkan_views_draw_direct(&vk, &dctx, 0, &dst, &dst);
-   vulkan_views_draw_direct(&vk, &dctx, 1, &dst, &dst);
+   vulkan_views_draw_direct(&vk, &dctx, 0, &dst, &dst, false);
+   vulkan_views_draw_direct(&vk, &dctx, 1, &dst, &dst, false);
    CHECK_NEAR(vk_rec.draw_uw[0], 0.5);
    CHECK_NEAR(vk_rec.draw_u0[1], 0.5);
 
@@ -1109,7 +1124,9 @@ static void test_d3d12_upscaled_views(void)
    video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
    struct d3d12_views_src vsrc;
    D3D12_CPU_DESCRIPTOR_HANDLE rtv;
-   bool blend, direct, in_place, ok;
+   bool blend, copies, in_place, ok;
+   unsigned direct;
+   video_views_picks_t picks;
    unsigned render_dims = VIDEO_SCALE_PACK(640, 480);
    unsigned out_dims    = VIDEO_SCALE_PACK(1280, 960);
    unsigned up_dims;
@@ -1150,16 +1167,16 @@ static void test_d3d12_upscaled_views(void)
    d3d12.views.frame_dims = up_dims;
 
    ok = d3d12_views_setup(&d3d12, &info, RETRO_HW_FRAME_BUFFER_VALID,
-         &blend, &direct, &in_place, chains, rects);
+         false, &blend, &direct, &in_place, &copies, chains, rects, &picks);
    CHECK(ok && direct && !blend);
    /* Caller's video_info->views stays untouched at render dims */
    CHECK(info.views.views[0].width == 320 && info.views.views[1].x == 320);
 
    vsrc.res    = (D3D12Resource)0x7002;
-   vsrc.direct = true;
+   vsrc.direct = direct;
    vsrc.fresh  = true;
    d3d12_views_render(&d3d12, &info, &info.views_layout, out_dims,
-         &d3d12.views.canvas, chains, rects, rtv, false, &vsrc);
+         &d3d12.views.canvas, chains, &picks, rects, rtv, false, &vsrc);
    CHECK(d3d_rec.cb_calls == 2);
    CHECK_NEAR(d3d_rec.cb_rect[0][0], 0.0);
    CHECK_NEAR(d3d_rec.cb_rect[0][1], 0.0);
@@ -1173,6 +1190,8 @@ static void test_d3d12_upscaled_views(void)
    /* 2. Fresh upscaled HW frame: preset copy path */
    preset.passes             = 1;
    preset.history_size       = 1;
+   view_chain_objs[0].shader_preset = &preset;
+   view_chain_objs[1].shader_preset = &preset;
    d3d12.filter.shader_preset = &preset;
    info.shader_active        = true;
    d3d_rec.chain_frame_calls = 0;
@@ -1180,12 +1199,12 @@ static void test_d3d12_upscaled_views(void)
    d3d_rec.chain_wants_copy  = true;
 
    ok = d3d12_views_setup(&d3d12, &info, RETRO_HW_FRAME_BUFFER_VALID,
-         &blend, &direct, &in_place, chains, rects);
+         false, &blend, &direct, &in_place, &copies, chains, rects, &picks);
    CHECK(ok && !direct && !in_place);
    vsrc.direct   = false;
    vsrc.in_place = false;
    d3d12_views_render(&d3d12, &info, &info.views_layout, out_dims,
-         &d3d12.views.canvas, chains, rects, rtv, false, &vsrc);
+         &d3d12.views.canvas, chains, &picks, rects, rtv, false, &vsrc);
    CHECK(d3d_rec.chain_frame_calls == 2);
    CHECK(d3d_rec.chain_views[0].x == 0 && d3d_rec.chain_views[0].y == 0
          && d3d_rec.chain_views[0].width == 640
@@ -1204,13 +1223,12 @@ static void test_d3d12_upscaled_views(void)
    /* 3. Repeat frame (frame == NULL, same video_info) -> still scaled, no double scale */
    info.shader_active = false;
    d3d_rec.cb_calls   = 0;
-   ok = d3d12_views_setup(&d3d12, &info, NULL, &blend, &direct, &in_place,
-         chains, rects);
+   ok = d3d12_views_setup(&d3d12, &info, NULL, false, &blend, &direct, &in_place, &copies, chains, rects, &picks);
    CHECK(ok && direct);
-   vsrc.direct = true;
+   vsrc.direct = direct;
    vsrc.fresh  = false;
    d3d12_views_render(&d3d12, &info, &info.views_layout, out_dims,
-         &d3d12.views.canvas, chains, rects, rtv, false, &vsrc);
+         &d3d12.views.canvas, chains, &picks, rects, rtv, false, &vsrc);
    CHECK(d3d_rec.cb_calls == 2);
    CHECK_NEAR(d3d_rec.cb_rect[0][2], 0.5);
    CHECK_NEAR(d3d_rec.cb_rect[1][0], 0.5);
@@ -1226,10 +1244,10 @@ static void test_d3d12_upscaled_views(void)
    d3d12.views.frame_dims = up_dims;
    d3d_rec.cb_calls       = 0;
    ok = d3d12_views_setup(&d3d12, &info, RETRO_HW_FRAME_BUFFER_VALID,
-         &blend, &direct, &in_place, chains, rects);
+         false, &blend, &direct, &in_place, &copies, chains, rects, &picks);
    CHECK(ok && direct);
    d3d12_views_render(&d3d12, &info, &info.views_layout, out_dims,
-         &d3d12.views.canvas, chains, rects, rtv, false, &vsrc);
+         &d3d12.views.canvas, chains, &picks, rects, rtv, false, &vsrc);
    CHECK(d3d_rec.cb_calls == 2);
    CHECK_NEAR(d3d_rec.cb_rect[0][2], 0.5);
    CHECK_NEAR(d3d_rec.cb_rect[1][0], 0.5);
@@ -1244,21 +1262,20 @@ static void test_d3d12_upscaled_views(void)
    d3d12.views.frame_dims = up_dims;
    d3d_rec.cb_calls       = 0;
    ok = d3d12_views_setup(&d3d12, &info, RETRO_HW_FRAME_BUFFER_VALID,
-         &blend, &direct, &in_place, chains, rects);
+         false, &blend, &direct, &in_place, &copies, chains, rects, &picks);
    CHECK(ok && direct);
    d3d12_views_render(&d3d12, &info, &info.views_layout, out_dims,
-         &d3d12.views.canvas, chains, rects, rtv, false, &vsrc);
+         &d3d12.views.canvas, chains, &picks, rects, rtv, false, &vsrc);
    CHECK(d3d_rec.cb_calls == 2);
    CHECK_NEAR(d3d_rec.cb_rect[0][2], 0.5);
    CHECK_NEAR(d3d_rec.cb_rect[1][0], 0.5);
 
    /* Repeat after declined frame */
    d3d_rec.cb_calls = 0;
-   ok = d3d12_views_setup(&d3d12, &info, NULL, &blend, &direct, &in_place,
-         chains, rects);
+   ok = d3d12_views_setup(&d3d12, &info, NULL, false, &blend, &direct, &in_place, &copies, chains, rects, &picks);
    CHECK(ok && direct);
    d3d12_views_render(&d3d12, &info, &info.views_layout, out_dims,
-         &d3d12.views.canvas, chains, rects, rtv, false, &vsrc);
+         &d3d12.views.canvas, chains, &picks, rects, rtv, false, &vsrc);
    CHECK(d3d_rec.cb_calls == 2);
    CHECK_NEAR(d3d_rec.cb_rect[0][2], 0.5);
    CHECK_NEAR(d3d_rec.cb_rect[1][0], 0.5);
@@ -1274,7 +1291,7 @@ static void test_d3d12_upscaled_views(void)
    d3d12.views.frame_dims    = up_dims;
    info.views.views[0].width = 700;
    ok = d3d12_views_setup(&d3d12, &info, RETRO_HW_FRAME_BUFFER_VALID,
-         &blend, &direct, &in_place, chains, rects);
+         false, &blend, &direct, &in_place, &copies, chains, rects, &picks);
    CHECK(!ok);
 
    /* 7. Zero-extent non-NULL frame after upscaled frame keeps upscaler state
@@ -1288,11 +1305,10 @@ static void test_d3d12_upscaled_views(void)
    d3d12_upscale_input(&d3d12, &cmd_obj, RETRO_HW_FRAME_BUFFER_VALID, &up_dims);
    CHECK(d3d12.ngx_in_dims == render_dims && d3d12.ngx_out.texture != NULL);
    d3d_rec.cb_calls = 0;
-   ok = d3d12_views_setup(&d3d12, &info, NULL, &blend, &direct, &in_place,
-         chains, rects);
+   ok = d3d12_views_setup(&d3d12, &info, NULL, false, &blend, &direct, &in_place, &copies, chains, rects, &picks);
    CHECK(ok && direct);
    d3d12_views_render(&d3d12, &info, &info.views_layout, out_dims,
-         &d3d12.views.canvas, chains, rects, rtv, false, &vsrc);
+         &d3d12.views.canvas, chains, &picks, rects, rtv, false, &vsrc);
    CHECK(d3d_rec.cb_calls == 2);
    CHECK_NEAR(d3d_rec.cb_rect[0][2], 0.5);
    CHECK_NEAR(d3d_rec.cb_rect[1][0], 0.5);
@@ -1306,12 +1322,11 @@ static void test_d3d12_upscaled_views(void)
    d3d12.views.src_dims   = render_dims;
    d3d12.views.frame_dims = render_dims;
    d3d_rec.cb_calls       = 0;
-   ok = d3d12_views_setup(&d3d12, &info, NULL, &blend, &direct, &in_place,
-         chains, rects);
+   ok = d3d12_views_setup(&d3d12, &info, NULL, false, &blend, &direct, &in_place, &copies, chains, rects, &picks);
    CHECK(ok && direct);
    CHECK(d3d12.views.map == NULL);
    d3d12_views_render(&d3d12, &info, &info.views_layout, out_dims,
-         &d3d12.views.canvas, chains, rects, rtv, false, &vsrc);
+         &d3d12.views.canvas, chains, &picks, rects, rtv, false, &vsrc);
    CHECK(d3d_rec.cb_calls == 2);
    CHECK_NEAR(d3d_rec.cb_rect[0][2], 0.5);
    CHECK_NEAR(d3d_rec.cb_rect[1][0], 0.5);

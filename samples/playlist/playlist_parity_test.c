@@ -1941,6 +1941,95 @@ static size_t order_model_push(unsigned *model, size_t n, size_t cap,
    return n + 1;
 }
 
+/* ------------------------------------------------------------------ */
+/* dedup push: an entry pushed after its dedup check takes the check's */
+/* path ID rather than resolving its path again, and ends the same as */
+/* one pushed after the check the usual way: same entries, same paths, */
+/* found by later checks and by playlist_entry_exists().              */
+/* ------------------------------------------------------------------ */
+
+static void lane_dedup_push(void)
+{
+   static const char *paths[] = { "/games/dd/a.bin", "/games/dd/b.zip",
+      "/games/dd/c.zip#inner.bin", "/games/dd/./d.bin", "/games/dd/a.bin",
+      "/games/dd/e.7z", "/games/dd/c.zip#inner.bin", "/games/dd/f.bin",
+      "/games/dd/c.zip#other.bin", "/games/dd/b.zip" };
+   unsigned had = failures;
+   playlist_config_t config;
+   char pa[512], pb[512];
+   playlist_t *a, *b;
+   playlist_dedup_t *da, *db;
+   size_t i;
+
+   snprintf(pa, sizeof(pa), "%s/dedup_a.lpl", fixture_dir);
+   snprintf(pb, sizeof(pb), "%s/dedup_b.lpl", fixture_dir);
+   config_defaults(&config, pa);
+   a = playlist_init(&config);
+   config_defaults(&config, pb);
+   b = playlist_init(&config);
+   da = playlist_dedup_init();
+   db = playlist_dedup_init();
+   CHECK(a && b && da && db, "dedup push: setup");
+   if (!a || !b || !da || !db)
+      goto done;
+   playlist_dedup_seed_step(da, a, NULL, NULL);
+   playlist_dedup_seed_step(db, b, NULL, NULL);
+   for (i = 0; i < sizeof(paths) / sizeof(paths[0]); i++)
+   {
+      struct playlist_entry e;
+      char path[256];
+      bool fa, fb;
+      memset(&e, 0, sizeof(e));
+      strlcpy(path, paths[i], sizeof(path));
+      e.path      = path;
+      e.label     = path + 10;
+      e.core_path = (char*)"DETECT";
+      e.core_name = (char*)"DETECT";
+      fa = playlist_dedup_check_add(da, a, path, true);
+      fb = playlist_dedup_check_add(db, b, path, true);
+      CHECK(fa == fb, "dedup push: %s found %d and %d", path, fa, fb);
+      if (!fa)
+      {
+         playlist_push_unchecked(a, &e);
+         /* every other one through a copy of the path: not the string
+          * the check was given, so pushed the usual way */
+         if (i & 1)
+         {
+            char copy[256];
+            strlcpy(copy, path, sizeof(copy));
+            e.path = copy;
+            playlist_push_unchecked_dedup(b, &e, db);
+         }
+         else
+            playlist_push_unchecked_dedup(b, &e, db);
+      }
+   }
+   CHECK(playlist_size(a) == playlist_size(b) && playlist_size(a) == 7,
+         "dedup push: %u and %u entries", (unsigned)playlist_size(a),
+         (unsigned)playlist_size(b));
+   for (i = 0; i < playlist_size(a) && i < playlist_size(b); i++)
+   {
+      const struct playlist_entry *x = NULL, *y = NULL;
+      playlist_get_index(a, i, &x);
+      playlist_get_index(b, i, &y);
+      CHECK(x && y && x->path && y->path && !strcmp(x->path, y->path),
+            "dedup push: entry %u is %s and %s", (unsigned)i,
+            x && x->path ? x->path : "-", y && y->path ? y->path : "-");
+   }
+   for (i = 0; i < sizeof(paths) / sizeof(paths[0]); i++)
+      CHECK(     playlist_entry_exists(a, paths[i])
+            &&   playlist_entry_exists(b, paths[i])
+            &&   playlist_dedup_check_add(db, b, paths[i], false),
+            "dedup push: %s not found after", paths[i]);
+done:
+   playlist_dedup_free(da);
+   playlist_dedup_free(db);
+   playlist_free(a);
+   playlist_free(b);
+   if (failures == had)
+      fprintf(stderr, "[pass] dedup pushes resolve each path once and match\n");
+}
+
 static void lane_push_order(void)
 {
    unsigned had = failures;
@@ -2039,6 +2128,222 @@ static void lane_push_order(void)
       printf("  [pass] pushes keep the newest first, bump, evict and delete as a list would\n");
 }
 
+/* A write a batch at a time is byte for byte the one-shot write, in
+ * each format; one abandoned part way leaves the file as it was and no
+ * temporary behind. */
+static bool write_steps_flip;
+static bool write_steps_budget(void *ud)
+{
+   (void)ud;
+   write_steps_flip = !write_steps_flip;
+   return write_steps_flip;
+}
+
+static void write_steps_fixture(const char *path)
+{
+   unsigned i;
+   FILE *f = fopen(path, "wb");
+   if (!f)
+      return;
+   fprintf(f, "{\"version\": \"1.5\", \"base_content_directory\": \"/r\","
+         " \"scan_content_dir\": \"/r\", \"scan_file_exts\": \"nes\","
+         " \"scan_database_name\": \"T\", \"scan_search_recursively\": true,"
+         " \"label_display_mode\": 1, \"sort_mode\": 1, \"items\": [");
+   for (i = 0; i < 200; i++)
+   {
+      fprintf(f, "%s{\"path\": \"/r/g%u.nes\", \"label\": \"Game \\u00e9 %u\","
+            " \"core_path\": \"DETECT\", \"core_name\": \"DETECT\","
+            " \"crc32\": \"%08X|crc\", \"db_name\": \"T.lpl\"",
+            i ? ", " : "", i, i, i * 2654435761u);
+      if (i % 7 == 0)
+         fprintf(f, ", \"entry_slot\": %u", i % 5 + 1);
+      if (i % 11 == 0)
+         fprintf(f, ", \"subsystem_ident\": \"sgb\", \"subsystem_name\":"
+               " \"S \\\"GB\\\"\", \"subsystem_roms\": [\"/r/a%u.gb\", \"\","
+               " \"/r/b.sgb\"]", i);
+      fprintf(f, "}");
+   }
+   fprintf(f, "]}\n");
+   fclose(f);
+}
+
+static playlist_t *write_steps_load(playlist_config_t *config,
+      const char *src, const char *path, unsigned format)
+{
+   long len;
+   char *data = slurp(src, &len);
+   playlist_t *pl;
+   FILE *f    = fopen(path, "wb");
+   if (f)
+   {
+      if (data)
+         fwrite(data, 1, (size_t)len, f);
+      fclose(f);
+   }
+   free(data);
+   config_defaults(config, path);
+   config->capacity   = 1000;
+   config->old_format = format == 1;
+   config->compress   = format == 2;
+   playlist_config_set_path(config, path);
+   if ((pl = playlist_init(config)))
+      playlist_set_default_core_path(pl, "/c/new_libretro.so");
+   return pl;
+}
+
+static void lane_write_steps(void)
+{
+   char src[512], one[512], step[512], tmp[520];
+   unsigned format;
+   unsigned had = failures;
+
+   snprintf(src,  sizeof(src),  "%s/ws_src.lpl",  fixture_dir);
+   snprintf(one,  sizeof(one),  "%s/ws_one.lpl",  fixture_dir);
+   snprintf(step, sizeof(step), "%s/ws_step.lpl", fixture_dir);
+   snprintf(tmp,  sizeof(tmp),  "%s.tmp", step);
+   write_steps_fixture(src);
+
+   for (format = 0; format < 3; format++)
+   {
+      playlist_config_t c1, c2;
+      playlist_t *a = write_steps_load(&c1, src, one, format);
+      playlist_t *b = write_steps_load(&c2, src, step, format);
+      playlist_write_t *w;
+      char *da, *db, *before;
+      long la, lb, lbefore;
+      unsigned calls = 0;
+
+      CHECK(a && b && playlist_size(b) == 200, "write steps: load");
+      if (!a || !b)
+      {
+         playlist_free(a);
+         playlist_free(b);
+         return;
+      }
+      playlist_write_file(a);
+      w = playlist_write_begin(b);
+      CHECK(w != NULL, "write steps: begin (format %u)", format);
+      while (!playlist_write_step(w, b, write_steps_budget, NULL))
+         calls++;
+      CHECK(calls > 10, "write steps: %u calls", calls);
+      CHECK(playlist_write_end(w, b), "write steps: end (format %u)", format);
+      CHECK(!playlist_is_modified(b), "write steps: saved");
+      da = slurp(one, &la);
+      db = slurp(step, &lb);
+      CHECK(da && db && la == lb && !memcmp(da, db, (size_t)la),
+            "write steps: format %u differs (%ld vs %ld bytes)", format,
+            la, lb);
+      free(da);
+      free(db);
+
+      /* Abandoned part way */
+      before = slurp(step, &lbefore);
+      playlist_set_default_core_path(b, "/c/other_libretro.so");
+      w = playlist_write_begin(b);
+      CHECK(w && !playlist_write_step(w, b, write_steps_budget, NULL),
+            "write steps: a step that stops");
+      playlist_write_abort(w);
+      db = slurp(step, &lb);
+      CHECK(before && db && lb == lbefore && !memcmp(before, db,
+               (size_t)lb), "write steps: an abort changed the file");
+      CHECK(!path_is_valid(tmp), "write steps: an abort left %s", tmp);
+      CHECK(playlist_is_modified(b), "write steps: unsaved after abort");
+      free(before);
+      free(db);
+      playlist_free(a);
+      playlist_free(b);
+   }
+   if (failures == had)
+      fprintf(stderr, "[pass] write steps lane\n");
+}
+
+/* playlist_qsort() leaves a playlist in name order alone (the menu
+ * sorts it at every open), and still sorts one that is not. */
+static const char *sort_key(const struct playlist_entry *e, char *buf,
+      size_t len)
+{
+   if (e->label && *e->label)
+      return e->label;
+   buf[0] = '\0';
+   if (e->path && *e->path)
+      fill_pathname(buf, path_basename_nocompression(e->path), "", len);
+   return buf;
+}
+
+static void lane_sort(void)
+{
+   static const char *labels[] = { "Alpha", "alpha", "Beta", "", "gamma",
+      "Delta", "beta" };
+   unsigned had = failures;
+   char path[512];
+   char *doc;
+   size_t _len = 0, i, n = 200;
+   unsigned round;
+   playlist_config_t config;
+   uint32_t x = 99;
+
+   snprintf(path, sizeof(path), "%s/sort.lpl", fixture_dir);
+   if (!(doc = (char*)malloc(64 * 1024)))
+      return;
+   for (round = 0; round < 2; round++)
+   {
+      playlist_t *pl;
+      const struct playlist_entry *e;
+      const char **before;
+      _len = (size_t)snprintf(doc, 64 * 1024,
+            "{\n  \"version\": \"1.5\",\n  \"items\": [\n");
+      for (i = 0; i < n; i++)
+      {
+         x = x * 1664525u + 1013904223u;
+         _len += (size_t)snprintf(doc + _len, 64 * 1024 - _len,
+               "    { \"path\": \"/g/%c%03u.bin\", \"label\": \"%s\" }%s\n",
+               'a' + (x >> 28) % 5, (unsigned)i,
+               labels[(x >> 8) % (sizeof(labels) / sizeof(labels[0]))],
+               (i + 1 < n) ? "," : "");
+      }
+      _len += (size_t)snprintf(doc + _len, 64 * 1024 - _len, "  ]\n}\n");
+      CHECK(write_whole(path, doc), "sort: fixture write");
+      config_defaults(&config, path);
+      config.capacity = 1000;
+      if (!(pl = playlist_init(&config)))
+      {
+         CHECK(false, "sort: init failed");
+         break;
+      }
+      playlist_qsort(pl);
+      for (i = 1; i < playlist_size(pl); i++)
+      {
+         char ba[256], bb[256];
+         const struct playlist_entry *a = NULL, *b = NULL;
+         playlist_get_index(pl, i - 1, &a);
+         playlist_get_index(pl, i, &b);
+         CHECK(strcasecmp(sort_key(a, ba, sizeof(ba)),
+                  sort_key(b, bb, sizeof(bb))) <= 0,
+               "sort: entries %u and %u out of order", (unsigned)i - 1,
+               (unsigned)i);
+      }
+      /* Sorted: a second sort moves nothing */
+      before = (const char**)malloc(n * sizeof(*before));
+      for (i = 0; before && i < n; i++)
+      {
+         playlist_get_index(pl, i, &e);
+         before[i] = e->path;
+      }
+      playlist_qsort(pl);
+      for (i = 0; before && i < n; i++)
+      {
+         playlist_get_index(pl, i, &e);
+         CHECK(e->path == before[i], "sort: a sorted playlist moved at %u",
+               (unsigned)i);
+      }
+      free(before);
+      playlist_free(pl);
+   }
+   free(doc);
+   if (failures == had)
+      fprintf(stderr, "[pass] sort lane\n");
+}
+
 int main(int argc, char *argv[])
 {
    char cmd[600];
@@ -2091,6 +2396,9 @@ int main(int argc, char *argv[])
    lane_push_runtime_survives_failed_copy();
    lane_push_starts_without_thumbnail_flags();
    lane_push_order();
+   lane_dedup_push();
+   lane_write_steps();
+   lane_sort();
 
 #ifdef _WIN32
    {

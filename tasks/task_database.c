@@ -673,6 +673,14 @@ typedef struct manual_scan_handle
    playlist_t **group_playlists;
    /* The member being opened, validated, filled or written. */
    size_t group_index;
+   /* A playlist write in flight, a batch of entries a gather, so a
+    * large playlist holds no frame: the write, its playlist and
+    * whether that is freed once written. scan_write_playlist is set
+    * from the start to the end, scan_write only while entries are
+    * going out. */
+   playlist_write_t *scan_write;
+   playlist_t *scan_write_playlist;
+   bool scan_write_frees;
 } manual_scan_handle_t;
 
 enum scan_verdict
@@ -4638,6 +4646,44 @@ static void task_database_cleanup_state(database_state_handle_t *db_state)
  * false when yielding. */
 static bool manual_scan_walk_within_budget(void *ud);
 
+static bool manual_scan_within_budget(void *ud)
+{
+   return task_nbio_slice_within_budget(ud, 0, 0);
+}
+
+/* Drives the playlist write in flight under @b; true once there is
+ * none left, the playlist freed if it was handed over to be. */
+static bool manual_scan_write_tick(manual_scan_handle_t *manual_scan,
+      nbio_budget_t *b)
+{
+   if (!manual_scan->scan_write_playlist)
+      return true;
+   if (manual_scan->scan_write)
+   {
+      if (!playlist_write_step(manual_scan->scan_write,
+            manual_scan->scan_write_playlist, manual_scan_within_budget, b))
+         return false;
+      playlist_write_end(manual_scan->scan_write,
+            manual_scan->scan_write_playlist);
+      manual_scan->scan_write = NULL;
+   }
+   if (manual_scan->scan_write_frees)
+      playlist_free(manual_scan->scan_write_playlist);
+   manual_scan->scan_write_playlist = NULL;
+   manual_scan->scan_write_frees    = false;
+   return true;
+}
+
+/* Starts writing @playlist, as playlist_write_file() would, to go on
+ * in manual_scan_write_tick(); @frees hands the playlist over. */
+static void manual_scan_write_start(manual_scan_handle_t *manual_scan,
+      playlist_t *playlist, bool frees)
+{
+   manual_scan->scan_write_playlist = playlist;
+   manual_scan->scan_write_frees    = frees;
+   manual_scan->scan_write          = playlist_write_begin(playlist);
+}
+
 static bool manual_scan_end_flush_tick(
    manual_scan_handle_t* manual_scan, bool single_playlist)
 {
@@ -4672,6 +4718,13 @@ static bool manual_scan_end_flush_tick(
       return true;   /* scratch allocation failed on a previous gather */
 
    task_nbio_slice_open(&b);
+
+   /* The previous group's playlist goes out first */
+   if (!manual_scan_write_tick(manual_scan, &b))
+   {
+      task_nbio_slice_close(&b);
+      return false;
+   }
 
    /* Process results, grouping by playlist.  A group takes one pass
     * per member, so each is indexed and sorted once however their
@@ -4716,15 +4769,22 @@ static bool manual_scan_end_flush_tick(
       /* Check if we need to switch to a different playlist */
       else if (!single_playlist && (!manual_scan->flush_group || !string_is_equal(manual_scan->flush_group, group_key)))
       {
-         /* Write and close previous playlist if any.  One blocking
-          * write per group. */
+         /* Write and close previous playlist if any, a batch of
+          * entries a gather: this result is taken up again once it
+          * is out, so a group that comes round again reads what was
+          * written. */
          if (manual_scan->flush_playlist)
          {
             RARCH_LOG("[Scanner] Added %u entries to \"%s\".\n", manual_scan->flush_added, manual_scan->flush_group);
-            playlist_write_file(manual_scan->flush_playlist);
-            playlist_free(manual_scan->flush_playlist);
+            manual_scan_write_start(manual_scan,
+                  manual_scan->flush_playlist, true);
             manual_scan->flush_playlist = NULL;
             manual_scan->flush_added = 0;
+            if (!manual_scan_write_tick(manual_scan, &b))
+            {
+               task_nbio_slice_close(&b);
+               return false;
+            }
          }
          playlist_dedup_free(manual_scan->flush_dedup);
          manual_scan->flush_dedup = NULL;
@@ -4873,7 +4933,8 @@ static bool manual_scan_end_flush_tick(
           * this is an m3u whose previous entries were just deleted.
           * The checked playlist_push() would re-scan the entire
           * playlist for the same answer. */
-         playlist_push_unchecked(manual_scan->flush_playlist, &entry);
+         playlist_push_unchecked_dedup(manual_scan->flush_playlist,
+               &entry, manual_scan->flush_dedup);
          manual_scan->flush_added++;
          /* A present m3u is replaced, not added. */
          if (entry_present)
@@ -4907,17 +4968,21 @@ static bool manual_scan_end_flush_tick(
       /* Ensure playlist is alphabetically sorted (matches manual scan behavior) */
       playlist_set_sort_mode(manual_scan->flush_playlist, PLAYLIST_SORT_MODE_DEFAULT);
       playlist_qsort(manual_scan->flush_playlist);
+      /* Write and free whatever this flush opened.  Only the
+       * single-playlist path borrows manual_scan->playlist, which the
+       * handle teardown owns; comparing the handles says that exactly,
+       * where the previous string compare against playlist_file also
+       * matched the playlist this flush had opened itself and leaked
+       * it.  A group's members are written after. */
       if (!manual_scan->group)
-         playlist_write_file(manual_scan->flush_playlist);
-      /* Free whatever this flush opened.  Only the single-playlist
-       * path borrows manual_scan->playlist, which the handle teardown
-       * owns; comparing the handles says that exactly, where the
-       * previous string compare against playlist_file also matched
-       * the playlist this flush had opened itself and leaked it. */
-      if (   manual_scan->flush_playlist != manual_scan->playlist
-          && !manual_scan->group)
-         playlist_free(manual_scan->flush_playlist);
+         manual_scan_write_start(manual_scan, manual_scan->flush_playlist,
+               manual_scan->flush_playlist != manual_scan->playlist);
       manual_scan->flush_playlist = NULL;
+   }
+   if (!manual_scan_write_tick(manual_scan, &b))
+   {
+      task_nbio_slice_close(&b);
+      return false;
    }
 
    playlist_dedup_free(manual_scan->flush_dedup);
@@ -4933,22 +4998,31 @@ static bool manual_scan_end_flush_tick(
 }
 
 /* Writes every member of a group scan, new entries or not, yielding
- * between members; true once all are written. */
+ * between members and within a large one; true once all are written. */
 static bool manual_scan_group_write_tick(manual_scan_handle_t *manual_scan)
 {
    nbio_budget_t b;
 
    task_nbio_slice_open(&b);
-   while (manual_scan->group_index < manual_scan->group->size)
+   for (;;)
    {
+      /* The member in flight first, a batch of entries a gather */
+      if (!manual_scan_write_tick(manual_scan, &b))
+      {
+         task_nbio_slice_close(&b);
+         return false;
+      }
+      if (manual_scan->group_index >= manual_scan->group->size)
+         break;
       /* The window's floor grants the first */
       if (!task_nbio_slice_within_budget(&b, 0, 0))
       {
          task_nbio_slice_close(&b);
          return false;
       }
-      playlist_write_file(
-            manual_scan->group_playlists[manual_scan->group_index++]);
+      manual_scan_write_start(manual_scan,
+            manual_scan->group_playlists[manual_scan->group_index++],
+            false);
    }
    task_nbio_slice_close(&b);
    return true;
@@ -5008,6 +5082,13 @@ static void free_manual_content_scan_handle(manual_scan_handle_t *manual_scan)
        && !manual_scan->group)
       playlist_free(manual_scan->flush_playlist);
    manual_scan->flush_playlist = NULL;
+
+   /* ...or mid-write: the file stays as it was */
+   playlist_write_abort(manual_scan->scan_write);
+   manual_scan->scan_write = NULL;
+   if (manual_scan->scan_write_frees)
+      playlist_free(manual_scan->scan_write_playlist);
+   manual_scan->scan_write_playlist = NULL;
 
    /* The dedup index owns all of its state; order relative to the
     * playlist frees is immaterial. */

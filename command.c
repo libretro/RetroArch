@@ -7320,6 +7320,109 @@ static bool command_slot_index(const char *suffix, bool zero_suffix,
 
 #define COMMAND_STATE_SLOT_WORDS 32
 
+/* Writes each present slot's modification time into @mtimes[slot + 1]
+ * for slots -1 (Auto) to @count - 1, and 0 for a slot with no file.
+ * One walk of the state folder in place of a stat per slot: the
+ * folder's own entries carry the times (free on Windows, one fstatat
+ * for a matching entry on POSIX) and an absent slot costs nothing.
+ * The same walk sets bit slot + 1 of @png_bits, when given, for each
+ * slot whose thumbnail (the state's name + ".png") is there.
+ * Returns the number of slots found. */
+size_t command_event_savestate_slot_mtimes(const char *name_savestate,
+      int64_t *mtimes, uint8_t *png_bits, int count)
+{
+   char state_dir[DIR_MAX_LENGTH];
+   const char *state_base;
+   size_t name_len;
+   size_t base_len;
+   size_t found = 0;
+   struct RDIR *dir;
+
+   memset(mtimes, 0, (size_t)(count + 1) * sizeof(*mtimes));
+   if (png_bits)
+      memset(png_bits, 0, ((size_t)count + 1 + 7) / 8);
+   if (!name_savestate || !*name_savestate || count < 0)
+      return 0;
+
+   name_len   = strlen(name_savestate);
+   state_base = name_savestate + name_len;
+   while (     state_base > name_savestate
+         && state_base[-1] != '/' && state_base[-1] != '\\')
+      state_base--;
+   base_len   = name_savestate + name_len - state_base;
+   fill_pathname_basedir(state_dir, name_savestate, sizeof(state_dir));
+   if (!(dir = retro_opendir_include_hidden(state_dir, true)))
+      return 0;
+   if (retro_dirent_error(dir))
+   {
+      retro_closedir(dir);
+      return 0;
+   }
+
+   while (retro_readdir(dir))
+   {
+      int slot;
+      unsigned idx;
+      size_t suffix_len;
+      char png_suffix[16];
+      bool png          = false;
+      int64_t mtime     = 0;
+      const char *name  = retro_dirent_get_name(dir);
+      const char *suffix;
+      if (!name || strncmp(name, state_base, base_len))
+         continue;
+      suffix            = name + base_len;
+      suffix_len        = strlen(suffix);
+      /* "<state><suffix>.png" is the thumbnail of the state with that
+       * suffix: its slot is read from what precedes ".png" */
+      if (     suffix_len >= STRLEN_CONST(".png")
+            && string_is_equal(suffix + suffix_len - STRLEN_CONST(".png"),
+               ".png"))
+      {
+         suffix_len    -= STRLEN_CONST(".png");
+         if (!png_bits || suffix_len >= sizeof(png_suffix))
+            continue;
+         memcpy(png_suffix, suffix, suffix_len);
+         png_suffix[suffix_len] = '\0';
+         suffix         = png_suffix;
+         png            = true;
+      }
+      if (string_is_equal(suffix, ".auto"))
+         slot = -1;
+      else if (     command_slot_index(suffix, false, &idx)
+               && idx < (unsigned)count)
+         slot = (int)idx;
+      else
+         continue;
+      if (retro_dirent_is_dir(dir, NULL))
+         continue;
+      if (png)
+      {
+         png_bits[(slot + 1) >> 3] |= (uint8_t)(1u << ((slot + 1) & 7));
+         continue;
+      }
+      /* A backend with no time in its entries is asked by path */
+      if (     !(retro_dirent_stat(dir, NULL, &mtime)
+               & RETRO_VFS_STAT_IS_VALID)
+            || mtime <= 0)
+      {
+         char path[PATH_MAX_LENGTH];
+         size_t _len = strlcpy(path, state_dir, sizeof(path));
+         if (_len && _len < sizeof(path) - 1
+               && path[_len - 1] != '/' && path[_len - 1] != '\\')
+            path[_len++] = PATH_DEFAULT_SLASH_C();
+         if (_len < sizeof(path))
+            strlcpy(path + _len, name, sizeof(path) - _len);
+         if (!path_get_mtime(path, &mtime))
+            continue;
+      }
+      mtimes[slot + 1] = mtime;
+      found++;
+   }
+   retro_closedir(dir);
+   return found;
+}
+
 /* Restores an existing slot and optionally finds one excess state to
  * prune.  @name_savestate's first @name_len characters are the state
  * name (the rest, if any, a slot suffix).  The folder is read entry

@@ -6815,7 +6815,7 @@ libretro_vfs_implementation_dir *retro_vfs_opendir_impl(
       const char *name, bool include_hidden)
 {
 #if defined(_WIN32)
-   char path_buf[1024];
+   char *path_buf;
    size_t _len;
 #if defined(LEGACY_WIN32) || defined(LEGACY_WIN32_RUNTIME)
    char *path_local   = NULL;
@@ -6901,7 +6901,15 @@ libretro_vfs_implementation_dir *retro_vfs_opendir_impl(
 #endif
 
 #if defined(_WIN32)
-   _len = strlcpy(path_buf, name, sizeof(path_buf));
+   /* The path, a separator and the "*" the search appends */
+   _len = strlen(name);
+   if (!(path_buf = (char*)malloc(_len + 3)))
+   {
+      free(rdir->orig_path);
+      free(rdir);
+      return NULL;
+   }
+   memcpy(path_buf, name, _len);
    /* Non-NT platforms don't like extra slashes in the path */
    if (path_buf[_len - 1] != '\\')
       path_buf [_len++]    = '\\';
@@ -6934,6 +6942,7 @@ libretro_vfs_implementation_dir *retro_vfs_opendir_impl(
    if (path_wide)
       free(path_wide);
 #endif
+   free(path_buf);
 
 #elif defined(VITA)
    rdir->directory       = sceIoDopen(name);

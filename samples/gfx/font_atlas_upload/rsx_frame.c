@@ -122,7 +122,8 @@ int main(void)
    assert(rsx_get_current_software_framebuffer(&gcm, &fb));
    assert(fb.data == mem[3] && fb.pitch == 8 * 4);
    assert(fb.format == RETRO_PIXEL_FORMAT_XRGB8888);
-   assert(fb.memory_flags == RETRO_MEMORY_TYPE_CACHED);
+   /* RSX local memory: slow for the PPU to read back, not cached */
+   assert(!(fb.memory_flags & RETRO_MEMORY_TYPE_CACHED));
 
    /* The serial wraps: still in order */
    gcm.texture[3].fence   = 2;

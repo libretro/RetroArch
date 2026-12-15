@@ -168,6 +168,7 @@ bool android_get_vfs_authorized_locations(
 #include "gfx/gfx_display.h"
 #include "gfx/gfx_thumbnail.h"
 #include "gfx/video_filter.h"
+#include "gfx/video_screen_images.h"
 
 #include "input/input_osk.h"
 
@@ -5148,7 +5149,21 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          if (!data)
             return false;
          *(unsigned*)data = video_driver_views_status();
+         /* A session takes each console's views alone */
+         if (core_session_pending() >= 2)
+            *(unsigned*)data &= RETRO_VIDEO_VIEWS_STATUS_PRESENTS
+                  | RETRO_VIDEO_VIEWS_STATUS_STEREO
+                  | RETRO_VIDEO_VIEWS_STATUS_HMD;
          break;
+
+      case RETRO_ENVIRONMENT_GET_VIDEO_SCREEN_BUFFER:
+         /* A session's consoles would share one store */
+         if (!data || core_session_pending() >= 2)
+            return false;
+         return video_screen_images_lend(
+               (struct retro_video_screen_buffer*)data,
+               (video_driver_views_status()
+                & RETRO_VIDEO_VIEWS_STATUS_IMAGES) != 0);
 
       case RETRO_ENVIRONMENT_GET_JIT_CAPABLE:
          {
@@ -6430,7 +6445,14 @@ void runloop_event_deinit_core(void)
    }
 
    video_driver_cached_frame_retire();
+#ifdef HAVE_CONFIGFILE
+   config_save_video_screen_prefs(video_st->screen_prefs.library_name,
+         &video_st->screen_prefs, &video_st->screen_shaders);
+#endif
+   memset(&video_st->screen_prefs, 0, sizeof(video_st->screen_prefs));
+   /* After the prefs: the rows it publishes have the global values */
    video_driver_clear_views();
+   video_screen_shaders_unload(&video_st->screen_shaders);
    /* The next content gets its own headset notice. */
    video_st->headset_notice_hz = 0;
 
@@ -6531,8 +6553,11 @@ static bool runloop_path_init_subsystem(runloop_state_t *runloop_st)
          sys_info->subsystem.size,
          path_get(RARCH_PATH_SUBSYSTEM))))
    {
+      /* No list when a subsystem was asked for with no content
+       * (--subsystem with no files): the content load then says the
+       * files are missing, rather than this reading through NULL */
       unsigned num_content = MIN(info->num_roms,
-            subsystem_path_empty
+            (subsystem_path_empty || !runloop_st->subsystem_fullpaths)
             ? 0
             : (unsigned)runloop_st->subsystem_fullpaths->size);
 
@@ -7581,27 +7606,31 @@ bool runloop_event_init_core(
    if (!sys_info->info.library_version)
       sys_info->info.library_version = "v0";
 
-   _len = strlcpy(
-         video_st->title_buf,
-         msg_hash_to_str(MSG_PROGRAM),
-         sizeof(video_st->title_buf));
-
-   if (sys_info->info.library_name && *sys_info->info.library_name)
+   /* "<program> <core name> <core version>", cut at the buffer's end:
+    * strlcpy() returns what it was given, and a core's long name used
+    * as an index wrote past title_buf and then copied the version with
+    * a wrapped, unbounded size */
    {
-      video_st->title_buf[  _len] = ' ';
-      video_st->title_buf[++_len] = '\0';
-      _len += strlcpy(video_st->title_buf + _len,
-            sys_info->info.library_name,
-            sizeof(video_st->title_buf)   - _len);
-   }
+      int part;
+      const char *parts[2];
+      const size_t title_size = sizeof(video_st->title_buf);
 
-   if (sys_info->info.library_version && *sys_info->info.library_version)
-   {
-      video_st->title_buf[  _len] = ' ';
-      video_st->title_buf[++_len] = '\0';
-      strlcpy(video_st->title_buf        + _len,
-            sys_info->info.library_version,
-            sizeof(video_st->title_buf)  - _len);
+      parts[0] = sys_info->info.library_name;
+      parts[1] = sys_info->info.library_version;
+
+      if ((_len = strlcpy(video_st->title_buf,
+                  msg_hash_to_str(MSG_PROGRAM), title_size)) >= title_size)
+         _len = title_size - 1;
+
+      for (part = 0; part < 2; part++)
+      {
+         if (!parts[part] || !*parts[part] || _len + 3 > title_size)
+            continue;
+         video_st->title_buf[_len++] = ' ';
+         if ((_len += strlcpy(video_st->title_buf + _len, parts[part],
+                     title_size - _len)) >= title_size)
+            _len = title_size - 1;
+      }
    }
 
    if (!sys_info->info.valid_extensions)
@@ -7627,6 +7656,23 @@ bool runloop_event_init_core(
    if (auto_overrides_enable)
       config_load_override(&runloop_st->system);
 #endif
+
+   /* The core's own screen choices, over its overrides */
+   memset(&video_st->screen_prefs, 0, sizeof(video_st->screen_prefs));
+   video_st->screen_prefs.core_loaded = (type != CORE_TYPE_DUMMY);
+   if (video_st->screen_prefs.core_loaded)
+   {
+      strlcpy(video_st->screen_prefs.library_name,
+            sys_info->info.library_name,
+            sizeof(video_st->screen_prefs.library_name));
+#ifdef HAVE_CONFIGFILE
+      if (config_load_video_screen_prefs(video_st->screen_prefs.library_name,
+               &video_st->screen_prefs, &video_st->screen_shaders))
+         video_screen_shaders_prepare(&video_st->screen_shaders,
+               video_st->screen_prefs.values, RETRO_VIDEO_SCREENS_MAX,
+               settings->paths.directory_video_shader);
+#endif
+   }
 
    /* Cannot access these settings-related parameters
     * until *after* config overrides have been loaded */
@@ -7724,6 +7770,8 @@ bool runloop_event_init_core(
    if (!event_init_content(runloop_st, settings, input_st))
    {
       runloop_st->flags &= ~RUNLOOP_FLAG_CORE_RUNNING;
+      memset(&video_st->screen_prefs, 0, sizeof(video_st->screen_prefs));
+      video_screen_shaders_unload(&video_st->screen_shaders);
       return false;
    }
 
@@ -7734,6 +7782,8 @@ bool runloop_event_init_core(
    if (!runloop_event_load_core(runloop_st, poll_type_behavior))
    {
       runloop_reset_auto_state_load(runloop_st);
+      memset(&video_st->screen_prefs, 0, sizeof(video_st->screen_prefs));
+      video_screen_shaders_unload(&video_st->screen_shaders);
       return false;
    }
 
@@ -8781,6 +8831,82 @@ static struct runloop_slot_date_cache
    char     text[71];
 } runloop_slot_date_cache;
 
+/* Every slot's modification time from the last walk of the state
+ * folder, kept until a state is written or deleted (files_gen), the
+ * content's state name changes or more slots are wanted than were
+ * walked. Reopening the slot dropdown, or a slot hotkey after it was
+ * open, reads the disk again only when something there changed. */
+static struct runloop_slot_mtime_table
+{
+   int64_t  mtimes[SAVESTATE_SLOT_COUNT_MAX + 1];
+   /* Bit slot + 1: the slot's thumbnail was there at the walk */
+   uint8_t  png_bits[(SAVESTATE_SLOT_COUNT_MAX + 1 + 7) / 8];
+   size_t   found;
+   uint32_t name_hash;
+   int      files_gen;
+   int      count;
+} runloop_slot_mtime_table;
+
+static uint32_t runloop_savestate_name_hash(const char *name_savestate)
+{
+   uint32_t name_hash = 5381;
+   const char *c;
+   for (c = name_savestate; c && *c; c++)
+      name_hash = name_hash * 33 + (uint8_t)*c;
+   return name_hash;
+}
+
+static bool runloop_slot_mtime_table_valid(
+      const struct runloop_slot_mtime_table *table,
+      int files_gen, uint32_t name_hash, int count)
+{
+   return     table->count     >= count
+           && table->count     >  0
+           && table->files_gen == files_gen
+           && table->name_hash == name_hash;
+}
+
+const int64_t *runloop_state_slot_mtimes(const char *name_savestate,
+      int count, size_t *found)
+{
+   struct runloop_slot_mtime_table *table = &runloop_slot_mtime_table;
+   /* Read before the walk: a state finished during it moves the
+    * counter on, and the next call walks again */
+   int files_gen      = retro_atomic_load_acquire_int(
+         &runloop_savestate_files_gen);
+   uint32_t name_hash = runloop_savestate_name_hash(name_savestate);
+
+   if (count > SAVESTATE_SLOT_COUNT_MAX)
+      count = SAVESTATE_SLOT_COUNT_MAX;
+   if (!runloop_slot_mtime_table_valid(table, files_gen, name_hash, count))
+   {
+      table->found     = command_event_savestate_slot_mtimes(
+            name_savestate, table->mtimes, table->png_bits, count);
+      table->count     = count;
+      table->files_gen = files_gen;
+      table->name_hash = name_hash;
+   }
+   if (found)
+      *found = table->found;
+   return table->mtimes;
+}
+
+bool runloop_state_slot_thumbnail_known(const char *name_savestate,
+      int state_slot, bool *present)
+{
+   const struct runloop_slot_mtime_table *table = &runloop_slot_mtime_table;
+   int files_gen = retro_atomic_load_acquire_int(
+         &runloop_savestate_files_gen);
+
+   if (     state_slot < -1
+         || !runloop_slot_mtime_table_valid(table, files_gen,
+               runloop_savestate_name_hash(name_savestate), state_slot + 1))
+      return false;
+   *present = (table->png_bits[(state_slot + 1) >> 3]
+         >> ((state_slot + 1) & 7)) & 1;
+   return true;
+}
+
 /* Writes ": <date>", @path's modification time in the menu's
  * date/time style, at @s; nothing (and 0) when there is no file or no
  * room. A time-only style still gets the date, which is what tells
@@ -8788,12 +8914,21 @@ static struct runloop_slot_date_cache
 size_t runloop_state_path_append_date(char *s, size_t len,
       const char *path, const settings_t *settings)
 {
-   struct tm tm_;
    int64_t mtime;
+   if (len < 4 || !path_get_mtime(path, &mtime))
+      return 0;
+   return runloop_state_mtime_append_date(s, len, mtime, settings);
+}
+
+/* runloop_state_path_append_date() for a time already read */
+size_t runloop_state_mtime_append_date(char *s, size_t len,
+      int64_t mtime, const settings_t *settings)
+{
+   struct tm tm_;
    time_t t;
    size_t _len;
 
-   if (len < 4 || !path_get_mtime(path, &mtime))
+   if (len < 4)
       return 0;
 
    t = (time_t)mtime;
@@ -8849,12 +8984,9 @@ VIDEO_NOINLINE size_t runloop_state_slot_append_date(
    char path[PATH_MAX_LENGTH];
    int files_gen      = retro_atomic_load_acquire_int(
          &runloop_savestate_files_gen);
-   uint32_t name_hash = 5381;
+   uint32_t name_hash = runloop_savestate_name_hash(name_savestate);
    uint32_t style_key = 0;
-   const char *c;
 
-   for (c = name_savestate; c && *c; c++)
-      name_hash = name_hash * 33 + (uint8_t)*c;
 #ifdef HAVE_MENU
    style_key = settings->uints.menu_timedate_style
       | (settings->uints.menu_timedate_date_separator << 16);
@@ -8872,11 +9004,24 @@ VIDEO_NOINLINE size_t runloop_state_slot_append_date(
       cache->name_hash = name_hash;
       cache->style_key = style_key;
       cache->text[0]   = '\0';
-      cache->len       = (uint8_t)(runloop_savestate_name_slot_path(
-               path, sizeof(path), name_savestate, state_slot)
-         ? runloop_state_path_append_date(cache->text,
-               sizeof(cache->text), path, settings)
-         : 0);
+      /* A slot the last folder walk covered still has that time: no
+       * path and no stat */
+      if (     state_slot >= -1
+            && runloop_slot_mtime_table_valid(&runloop_slot_mtime_table,
+               files_gen, name_hash, state_slot + 1))
+      {
+         int64_t mtime = runloop_slot_mtime_table.mtimes[state_slot + 1];
+         cache->len    = (uint8_t)(mtime
+            ? runloop_state_mtime_append_date(cache->text,
+               sizeof(cache->text), mtime, settings)
+            : 0);
+      }
+      else
+         cache->len    = (uint8_t)(runloop_savestate_name_slot_path(
+                  path, sizeof(path), name_savestate, state_slot)
+            ? runloop_state_path_append_date(cache->text,
+                  sizeof(cache->text), path, settings)
+            : 0);
    }
 
    if (!cache->len || len <= cache->len)
@@ -9436,14 +9581,18 @@ static enum runloop_state_enum runloop_check_state(
 #endif
 
 #ifdef HAVE_MENU
+   /* With the menu closed too: the desktop companion shows these rows */
+   menu_setting_video_screens_shown();
    if (menu_st->flags & MENU_ST_FLAG_ALIVE)
    {
       enum menu_action action;
-      static input_bits_t old_input = {{0}};
+      /* last frame's buttons and hotkeys: only the words are kept */
+      static uint32_t menu_old_bits[ARRAY_SIZE(current_bits.data)];
       /* the time of the poll whose bits arrive next frame */
       static retro_time_t input_poll_time_us;
       bool focused                  = false;
-      input_bits_t trigger_input    = current_bits;
+      /* only its words are filled: menu_event() reads no more */
+      input_bits_t trigger_input;
       unsigned screensaver_timeout  = settings->uints.menu_screensaver_timeout;
 
       /* Get current time */
@@ -9458,17 +9607,21 @@ static enum runloop_state_enum runloop_check_state(
 
       input_driver_poll_between_frames(cbs->poll_cb);
 
-      bits_clear_bits(trigger_input.data, old_input.data,
-            ARRAY_SIZE(trigger_input.data));
-
-      /* 'trigger_input' is fully derived at this point, so record
-       * the input state now rather than at the end of the block.
-       * Several pending-action paths below (config replace, quick
-       * menu, startup page, close content) return early, which
-       * would otherwise leave 'old_input' holding a stale baseline
-       * and cause a still-held button to be re-reported as a fresh
-       * press on the following frame */
-      old_input                 = current_bits;
+      /* What is newly down, and this frame kept as the next one's
+       * last, in one pass. Recorded here, not at the end of the
+       * block: several pending-action paths below (config replace,
+       * quick menu, startup page, close content) return early, which
+       * would otherwise leave 'menu_old_bits' a stale baseline and a
+       * still-held button re-reported as a fresh press next frame */
+      {
+         unsigned w;
+         for (w = 0; w < ARRAY_SIZE(menu_old_bits); w++)
+         {
+            uint32_t cur              = current_bits.data[w];
+            trigger_input.data[w]     = cur & ~menu_old_bits[w];
+            menu_old_bits[w]          = cur;
+         }
+      }
 
       action                    = (enum menu_action)menu_event(
             settings,
@@ -9897,7 +10050,7 @@ static enum runloop_state_enum runloop_check_state(
             audio_driver_menu_sample(display_rate ? current_time : 0);
       }
 
-      /* Note: 'old_input' is recorded earlier, immediately after
+      /* Note: 'menu_old_bits' is recorded earlier, immediately after
        * 'trigger_input' is derived */
 
       /* Handle dialog confirmed event */
@@ -10522,7 +10675,7 @@ static enum runloop_state_enum runloop_check_state(
          state_slot++;
          /* Wrap-around to 0 */
          /* Slot count starts from 0 therefore slot size must be -1 */
-         if (state_slot > (int)settings->uints.savestate_slot_size - 1)
+         if (state_slot > SETTINGS_SAVESTATE_SLOT_SIZE(settings) - 1)
             state_slot = 0;
       }
       else if (slot_decrease && !old_slot_decrease)
@@ -10983,6 +11136,7 @@ int runloop_iterate(void)
 
    /* Tick deferred shader compilation (one pass per frame) */
    video_driver_shader_deferred_tick();
+   video_driver_screen_shaders_tick();
 
 #ifdef HAVE_OPENXR
    video_driver_headset_poll();
@@ -11327,6 +11481,8 @@ int runloop_iterate(void)
           (runloop_st->core_options && runloop_st->core_options->updated))
          serialization_clear_history();
 
+      if (!want_runahead)
+         video_screen_images_show_main();
       if (want_runahead)
          frame_advanced = runahead_run(
                runloop_st,

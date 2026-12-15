@@ -222,6 +222,7 @@ bool retro_eventcount_commit_wait_timeout(retro_eventcount_t *ec, int key,
 /* No threaded wrapper here: a texture is always released on the thread
  * that draws */
 bool video_thread_is_video_thread(void) { return true; }
+void frontend_ps3_sysutil_pump(void) { }
 void gcmResetFlipStatus(void)
 {
    fake_flip_status = 1;

@@ -31,6 +31,7 @@
 #endif
 
 #include <retro_common_api.h>
+#include <boolean.h>
 
 #include "query.h"
 #include "rmsgpack_dom.h"
@@ -158,6 +159,27 @@ void libretrodb_query_free(void *q);
 
 int libretrodb_cursor_read_item(libretrodb_cursor_t *cursor,
       struct rmsgpack_dom_value *out);
+
+/* The next record's string @field, as a malloc()ed copy in *@out, or
+ * NULL when the record has none (or only an empty one): what reading
+ * the record with libretrodb_cursor_read_item() and strdup()ing the
+ * field would give, but with no query the record's other values are
+ * stepped over unread rather than built and freed. 0 when a record
+ * was read, EOF at the end, -1 on a read error (*@out NULL); with a
+ * query, LIBRETRODB_CURSOR_YIELD as libretrodb_cursor_read_item(). */
+int libretrodb_cursor_read_string_field(libretrodb_cursor_t *cursor,
+      const char *field, char **out);
+
+/* What libretrodb_cursor_read_item() returns, with no record read,
+ * when the budget set below ran out while a query passed over records
+ * that do not match: call it again to go on from the next one. */
+#define LIBRETRODB_CURSOR_YIELD 1
+
+/* @budget_cb, if not NULL, is consulted after each record a query
+ * passes over; once it returns false, the read returns
+ * LIBRETRODB_CURSOR_YIELD. A read with no query is one record anyway. */
+void libretrodb_cursor_set_budget(libretrodb_cursor_t *cursor,
+      bool (*budget_cb)(void *userdata), void *userdata);
 
 RETRO_END_DECLS
 

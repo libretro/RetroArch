@@ -59,7 +59,15 @@ typedef struct pl_manager_handle
    size_t m3u_index;
    playlist_config_t playlist_config; /* size_t alignment */
    playlist_parse_t *parse;           /* in-flight playlist read */
+   /* One byte per entry: deleted at the end of the pass */
+   uint8_t *pl_manager_marks;
+   playlist_dup_scan_t *pl_manager_dup_scan;
+   /* The write in progress; begun even when nothing needed writing */
+   playlist_write_t *pl_manager_write;
+   bool pl_manager_write_begun;
    enum pl_manager_status status;
+   /* Its changes went to the file: the file is this playlist */
+   bool pl_manager_written;
 } pl_manager_handle_t;
 
 /* Per-frame I/O window, consulted between batches of parse work.
@@ -116,6 +124,37 @@ static int pl_manager_parse_step(pl_manager_handle_t *pl_manager)
 /* Utility Functions */
 /*********************/
 
+/* Writes the playlist under the shared window, a batch of entries a
+ * step, so a large one holds no frame. Returns 1 once the write is
+ * done (or there was nothing to write), 0 while it goes on. */
+static int pl_manager_write_step(pl_manager_handle_t *pl_manager)
+{
+   nbio_budget_t b;
+   int r;
+
+   if (!pl_manager->pl_manager_write_begun)
+   {
+      pl_manager->pl_manager_write_begun = true;
+      pl_manager->pl_manager_write       =
+         playlist_write_begin(pl_manager->playlist);
+   }
+   if (!pl_manager->pl_manager_write)
+      return 1;
+
+   task_nbio_slice_open(&b);
+   r = playlist_write_step(pl_manager->pl_manager_write,
+         pl_manager->playlist, pl_manager_within_budget, &b);
+   task_nbio_slice_close(&b);
+   if (!r)
+      return 0;
+
+   /* Its changes went to the file only if it moved into place */
+   pl_manager->pl_manager_written = playlist_write_end(
+         pl_manager->pl_manager_write, pl_manager->playlist);
+   pl_manager->pl_manager_write   = NULL;
+   return 1;
+}
+
 static void free_pl_manager_handle(pl_manager_handle_t *pl_manager)
 {
    if (!pl_manager)
@@ -148,6 +187,14 @@ static void free_pl_manager_handle(pl_manager_handle_t *pl_manager)
       pl_manager->playlist = NULL;
    }
 
+   free(pl_manager->pl_manager_marks);
+   pl_manager->pl_manager_marks = NULL;
+   playlist_dup_scan_free(pl_manager->pl_manager_dup_scan);
+   pl_manager->pl_manager_dup_scan = NULL;
+   /* Cancelled part way through the write: the file stays as it was */
+   playlist_write_abort(pl_manager->pl_manager_write);
+   pl_manager->pl_manager_write = NULL;
+
    free(pl_manager);
    pl_manager = NULL;
 }
@@ -172,12 +219,23 @@ static void cb_task_pl_manager(
    /* If the playlist manager task has modified the
     * currently cached playlist, then it must be re-cached
     * (otherwise changes will be lost if the currently
-    * cached playlist is saved to disk for any reason...) */
-   if (string_is_equal(
-         pl_manager->playlist_config.path,
-         playlist_get_conf_path(cached_playlist)))
+    * cached playlist is saved to disk for any reason...).
+    * A task that changed nothing, or failed to write its
+    * changes, left the file, and so the cache, as it was. */
+   if (     pl_manager->pl_manager_written
+         && string_is_equal(
+            pl_manager->playlist_config.path,
+            playlist_get_conf_path(cached_playlist)))
    {
       playlist_config_t playlist_config;
+
+      /* What the task wrote is the playlist it holds: that
+       * becomes the cache, with no read back of the file */
+      if (playlist_cached_adopt(pl_manager->playlist))
+      {
+         pl_manager->playlist = NULL;
+         return;
+      }
 
       /* Copy configuration of cached playlist
        * (could use pl_manager->playlist_config,
@@ -253,18 +311,46 @@ static void task_pl_manager_reset_cores_handler(retro_task_t *task)
          break;
       case PL_MANAGER_ITERATE_ENTRY_RESET_CORE:
          {
+            nbio_budget_t b;
             const struct playlist_entry *entry = NULL;
+            bool progressed                    = false;
 
-            /* Get current entry */
-            playlist_get_index(
-                  pl_manager->playlist, pl_manager->list_index, &entry);
+            /* As many entries as the frame's window has room for */
+            task_nbio_slice_open(&b);
+            while (pl_manager->list_index < pl_manager->list_size)
+            {
+               struct playlist_entry update_entry = {0};
+               if (progressed && !pl_manager_within_budget(&b))
+                  break;
+               progressed = true;
 
+               /* Get current entry */
+               playlist_get_index(
+                     pl_manager->playlist, pl_manager->list_index, &entry);
+
+               if (entry)
+               {
+                  /* Reset core association
+                   * > The update function reads our entry as const,
+                   *   so these casts are safe */
+                  update_entry.core_path = (char*)"DETECT";
+                  update_entry.core_name = (char*)"DETECT";
+
+                  playlist_update(
+                        pl_manager->playlist, pl_manager->list_index,
+                        &update_entry);
+               }
+
+               /* Increment entry index */
+               pl_manager->list_index++;
+            }
+            task_nbio_slice_close(&b);
+
+            /* Update progress display: the last entry of the batch */
             if (entry)
             {
                size_t _len;
                char task_title[128];
-               struct playlist_entry update_entry = {0};
-               /* Update progress display */
                task_free_title(task);
                _len = strlcpy(task_title,
                      msg_hash_to_str(MSG_PLAYLIST_MANAGER_RESETTING_CORES),
@@ -277,30 +363,20 @@ static void task_pl_manager_reset_cores_handler(retro_task_t *task)
                         sizeof(task_title) - _len);
 
                task_set_title(task, strdup(task_title));
-               task_set_progress(task, (pl_manager->list_index * 100) / pl_manager->list_size);
-
-               /* Reset core association
-                * > The update function reads our entry as const,
-                *   so these casts are safe */
-               update_entry.core_path = (char*)"DETECT";
-               update_entry.core_name = (char*)"DETECT";
-
-               playlist_update(
-                     pl_manager->playlist, pl_manager->list_index, &update_entry);
             }
+            task_set_progress(task, (pl_manager->list_index * 100) / pl_manager->list_size);
 
-            /* Increment entry index */
-            pl_manager->list_index++;
             if (pl_manager->list_index >= pl_manager->list_size)
                pl_manager->status = PL_MANAGER_END;
          }
          break;
       case PL_MANAGER_END:
+         /* Save playlist changes to disk, a batch of entries a step */
+         if (!pl_manager_write_step(pl_manager))
+            break;
          {
             size_t _len;
             char task_title[128];
-            /* Save playlist changes to disk */
-            playlist_write_file(pl_manager->playlist);
             /* Update progress display */
             task_free_title(task);
             _len = strlcpy(task_title,
@@ -532,44 +608,58 @@ static void task_pl_manager_clean_playlist_handler(retro_task_t *task)
          break;
       case PL_MANAGER_ITERATE_ENTRY_VALIDATE:
          {
-            const struct playlist_entry *entry = NULL;
-            bool entry_deleted                 = false;
+            nbio_budget_t b;
+            bool progressed = false;
+
+            /* Invalid entries are marked and deleted together at the
+             * end, rather than each moving the rest of the list */
+            if (     !pl_manager->pl_manager_marks
+                  && !(pl_manager->pl_manager_marks = (uint8_t*)calloc(
+                        pl_manager->list_size, 1)))
+               goto task_finished;
+
+            task_nbio_slice_open(&b);
+            while (pl_manager->list_index < pl_manager->list_size)
+            {
+               const struct playlist_entry *entry = NULL;
+               if (progressed && !pl_manager_within_budget(&b))
+                  break;
+               progressed = true;
+
+               /* Get current entry */
+               playlist_get_index(
+                     pl_manager->playlist, pl_manager->list_index, &entry);
+
+               if (entry)
+               {
+                  /* Check whether playlist content exists on
+                   * the filesystem */
+                  if (!playlist_content_path_is_valid(entry->path))
+                     /* Invalid content - delete entry */
+                     pl_manager->pl_manager_marks[pl_manager->list_index] = 1;
+                  /* Content is valid - check if core is valid */
+                  else
+                     pl_manager_validate_core_association(
+                           pl_manager->playlist, pl_manager->list_index,
+                           entry->core_path, entry->core_name);
+               }
+
+               pl_manager->list_index++;
+            }
+            task_nbio_slice_close(&b);
 
             /* Update progress display */
             task_set_progress(task, (pl_manager->list_index * 100) / pl_manager->list_size);
 
-            /* Get current entry */
-            playlist_get_index(
-                  pl_manager->playlist, pl_manager->list_index, &entry);
-
-            if (entry)
-            {
-               /* Check whether playlist content exists on
-                * the filesystem */
-               if (!playlist_content_path_is_valid(entry->path))
-               {
-                  /* Invalid content - delete entry */
-                  playlist_delete_index(pl_manager->playlist, pl_manager->list_index);
-                  entry_deleted = true;
-
-                  /* Update list_size */
-                  pl_manager->list_size = playlist_size(pl_manager->playlist);
-               }
-               /* Content is valid - check if core is valid */
-               else
-                  pl_manager_validate_core_association(
-                        pl_manager->playlist, pl_manager->list_index,
-                        entry->core_path, entry->core_name);
-            }
-
-            /* Increment entry index *if* current entry still
-             * exists (i.e. if entry was deleted, current index
-             * will already point to the *next* entry) */
-            if (!entry_deleted)
-               pl_manager->list_index++;
-
             if (pl_manager->list_index >= pl_manager->list_size)
-               pl_manager->status = PL_MANAGER_VALIDATE_END;
+            {
+               playlist_delete_marked(pl_manager->playlist,
+                     pl_manager->pl_manager_marks);
+               free(pl_manager->pl_manager_marks);
+               pl_manager->pl_manager_marks = NULL;
+               pl_manager->list_size = playlist_size(pl_manager->playlist);
+               pl_manager->status    = PL_MANAGER_VALIDATE_END;
+            }
          }
          break;
       case PL_MANAGER_VALIDATE_END:
@@ -589,38 +679,41 @@ static void task_pl_manager_clean_playlist_handler(retro_task_t *task)
          break;
       case PL_MANAGER_ITERATE_ENTRY_CHECK_DUPLICATE:
          {
-            bool entry_deleted = false;
-            size_t i;
+            nbio_budget_t b;
+            int r;
 
-            /* Update progress display */
-            task_set_progress(task, (pl_manager->list_index * 100) / pl_manager->list_size);
-
-            /* Check whether the content + core paths of the
-             * current entry match those of any subsequent
-             * entry */
-            for (i = pl_manager->list_index + 1; i < pl_manager->list_size; i++)
+            /* An entry with the same content + core paths as any
+             * entry after it is deleted: found through a hash of the
+             * content paths rather than by comparing every pair, and
+             * deleted together at the end */
+            if (     !pl_manager->pl_manager_dup_scan
+                  && (     !(pl_manager->pl_manager_marks = (uint8_t*)calloc(
+                              pl_manager->list_size, 1))
+                        || !(pl_manager->pl_manager_dup_scan =
+                              playlist_dup_scan_new(pl_manager->playlist))))
             {
-               if (playlist_index_entries_are_equal(pl_manager->playlist,
-                     pl_manager->list_index, i))
-               {
-                  /* Duplicate found - delete entry */
-                  playlist_delete_index(pl_manager->playlist, pl_manager->list_index);
-                  entry_deleted = true;
-
-                  /* Update list_size */
-                  pl_manager->list_size = playlist_size(pl_manager->playlist);
-                  break;
-               }
+               /* Keep what the validate pass did */
+               pl_manager->status = PL_MANAGER_END;
+               break;
             }
 
-            /* Increment entry index *if* current entry still
-             * exists (i.e. if entry was deleted, current index
-             * will already point to the *next* entry) */
-            if (!entry_deleted)
-               pl_manager->list_index++;
+            task_nbio_slice_open(&b);
+            r = playlist_dup_scan_step(pl_manager->pl_manager_dup_scan,
+                  pl_manager->playlist, pl_manager->pl_manager_marks,
+                  pl_manager_within_budget, &b);
+            task_nbio_slice_close(&b);
 
-            if (pl_manager->list_index + 1 >= pl_manager->list_size)
-               pl_manager->status = PL_MANAGER_CHECK_DUPLICATE_END;
+            if (r > 0)
+            {
+               playlist_delete_marked(pl_manager->playlist,
+                     pl_manager->pl_manager_marks);
+               free(pl_manager->pl_manager_marks);
+               pl_manager->pl_manager_marks    = NULL;
+               playlist_dup_scan_free(pl_manager->pl_manager_dup_scan);
+               pl_manager->pl_manager_dup_scan = NULL;
+               pl_manager->list_size = playlist_size(pl_manager->playlist);
+               pl_manager->status    = PL_MANAGER_CHECK_DUPLICATE_END;
+            }
          }
          break;
       case PL_MANAGER_CHECK_DUPLICATE_END:
@@ -640,20 +733,24 @@ static void task_pl_manager_clean_playlist_handler(retro_task_t *task)
          break;
       case PL_MANAGER_ITERATE_FETCH_M3U:
          {
-            const struct playlist_entry *entry = NULL;
+            nbio_budget_t b;
+            bool progressed = false;
 
-            /* Update progress display */
-            task_set_progress(task, (pl_manager->list_index * 100) / pl_manager->list_size);
-
-            /* Get current entry */
-            playlist_get_index(
-                  pl_manager->playlist, pl_manager->list_index, &entry);
-
-            if (entry)
+            task_nbio_slice_open(&b);
+            while (pl_manager->list_index < pl_manager->list_size)
             {
+               const struct playlist_entry *entry = NULL;
+               if (progressed && !pl_manager_within_budget(&b))
+                  break;
+               progressed = true;
+
+               /* Get current entry */
+               playlist_get_index(
+                     pl_manager->playlist, pl_manager->list_index, &entry);
+
                /* If this is an M3U file, add it to the
                 * M3U list for later processing */
-               if (rm3u_is_m3u_filestream(entry->path))
+               if (entry && rm3u_is_m3u_filestream(entry->path))
                {
                   union string_list_elem_attr attr;
                   attr.i = 0;
@@ -663,10 +760,14 @@ static void task_pl_manager_clean_playlist_handler(retro_task_t *task)
                   string_list_append(
                         pl_manager->m3u_list, entry->path, attr);
                }
-            }
 
-            /* Increment entry index */
-            pl_manager->list_index++;
+               /* Increment entry index */
+               pl_manager->list_index++;
+            }
+            task_nbio_slice_close(&b);
+
+            /* Update progress display */
+            task_set_progress(task, (pl_manager->list_index * 100) / pl_manager->list_size);
 
             if (pl_manager->list_index >= pl_manager->list_size)
             {
@@ -721,11 +822,12 @@ static void task_pl_manager_clean_playlist_handler(retro_task_t *task)
          }
          break;
       case PL_MANAGER_END:
+         /* Save playlist changes to disk, a batch of entries a step */
+         if (!pl_manager_write_step(pl_manager))
+            break;
          {
             size_t _len;
             char task_title[128];
-            /* Save playlist changes to disk */
-            playlist_write_file(pl_manager->playlist);
             /* Update progress display */
             task_free_title(task);
 

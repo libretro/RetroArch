@@ -1,0 +1,7 @@
+shaders = 1
+shader0 = screen_lut.glsl
+filter_linear0 = false
+textures = ScreenLut
+ScreenLut = screen_lut.png
+ScreenLut_linear = false
+LUT_MIX = 1.0

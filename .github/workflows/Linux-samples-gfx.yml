@@ -1555,6 +1555,8 @@ jobs:
           CFLAGS='-fsanitize=thread -fno-omit-frame-pointer' python3 run.py
           CFLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer' python3 vulkan_mode.py
           CC=x86_64-w64-mingw32-gcc RUNNER=wine WINEDEBUG=-all python3 vulkan_mode.py
+          CFLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer' python3 d3d_mode.py
+          CC=x86_64-w64-mingw32-gcc RUNNER=wine WINEDEBUG=-all python3 d3d_mode.py
           CFLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer' python3 ownership.py
           python3 readers.py
           python3 menu_display_list.py

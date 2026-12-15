@@ -1298,7 +1298,7 @@ libretro_vfs_implementation_dir* retro_vfs_opendir_impl(
     const char* name, bool include_hidden)
 {
     size_t _len;
-    char path_buf[1024];
+    char* path_buf;
     wchar_t* path_wide = NULL;
     libretro_vfs_implementation_dir* rdir;
 
@@ -1311,8 +1311,6 @@ libretro_vfs_implementation_dir* retro_vfs_opendir_impl(
         return NULL;
 
     rdir->orig_path = strdup(name);
-
-    _len = strlcpy(path_buf, name, sizeof(path_buf));
 
 #ifdef HAVE_SMBCLIENT
     if (name[0]=='s' && name[1]=='m' && name[2]=='b' &&
@@ -1332,6 +1330,16 @@ libretro_vfs_implementation_dir* retro_vfs_opendir_impl(
     }
 #endif
 
+    /* The path, a separator and the "*" the search appends */
+    _len = strlen(name);
+    if (!(path_buf = (char*)malloc(_len + 3)))
+    {
+        free(rdir->orig_path);
+        free(rdir);
+        return NULL;
+    }
+    memcpy(path_buf, name, _len);
+
     /* Non-NT platforms don't like extra slashes in the path */
     if (path_buf[_len - 1] != '\\')
         path_buf[_len++]   = '\\';
@@ -1340,6 +1348,7 @@ libretro_vfs_implementation_dir* retro_vfs_opendir_impl(
     path_buf[_len + 1]     = '\0';
 
     path_wide              = utf8_to_utf16_string_alloc(path_buf);
+    free(path_buf);
     rdir->directory        = FindFirstFileExFromAppW(
           path_wide, FindExInfoStandard, &rdir->entry,
           FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);

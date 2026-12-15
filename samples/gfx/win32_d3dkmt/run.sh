@@ -43,6 +43,7 @@ objs=""
 for src in "$dir/win32_d3dkmt_test.c" "$stubs/win32_window_proc_stubs.c" \
       libretro-common/encodings/encoding_utf.c \
       libretro-common/compat/compat_strl.c \
+      libretro-common/string/stdstring.c \
       libretro-common/rthreads/rthreads.c \
       libretro-common/rthreads/retro_eventcount.c \
       libretro-common/features/features_cpu.c \

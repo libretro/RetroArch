@@ -69,9 +69,12 @@ int main(void)
    struct video *DRIVER = &video;
    struct deferred deferred = { &preset };
    struct deferred *ds = &deferred;
+   /* the chain a loader builds into: the main one here */
+   struct chain *c = &video.CHAIN;
    unsigned i = 0;
    assert(SLANG_SEMANTIC_PAPER_WHITE_ALIAS == 26);
    (void)ds;
+   (void)c;
    video.CHAIN.shader_preset = &preset;
    {
    struct map semantics_map = { {
@@ -92,7 +95,8 @@ with tempfile.TemporaryDirectory(prefix="retroarch-slang-bindings-") as temporar
     for driver, chain in (("d3d10", "chain"), ("d3d11", "chain"), ("d3d12", "filter")):
         source = (root / f"gfx/drivers/{driver}.c").read_text(encoding="utf-8")
         pattern = (r"\{\n(?P<bindings>\s*(?:i ==|&d3d10->mvp)[^}]*?current_subframe[^}]*?)"
-                   r"\n\s*\}\n\s*\};(?P<after>.*?)if \(!slang_process\(")
+                   r"\n\s*\}\n\s*\};(?P<after>.*?)"
+                   r"(?:if \(!slang_process\(|\? slang_process_lent\()")
         loaders = list(re.finditer(pattern, source, re.S))
         assert len(loaders) == 2, (driver, len(loaders))
         for lane, loader in enumerate(loaders):

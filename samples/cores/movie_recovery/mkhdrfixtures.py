@@ -101,6 +101,9 @@ with tempfile.TemporaryDirectory(prefix="movie-hdr-fixtures-") as temporary:
                 # frames, dropping the output options; x265 carries its own
                 '-vf', 'setparams=color_primaries=' + args.primaries + ':color_trc=' + tag]
             command[command.index('-c:a') + 1] = 'libopus'
+        else:
+            # The moov after the media, whatever ffmpeg's default
+            command[-1:-1] = ['-movflags', '-faststart']
         subprocess.run(command,check=True)
         if args.max_cll:
             movie.write_bytes(mp4_add_clli(movie.read_bytes(), args.max_cll))
