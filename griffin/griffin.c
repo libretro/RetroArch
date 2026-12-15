@@ -2023,8 +2023,8 @@ MENU
 #endif
 #endif
 
-#if defined(HAVE_RGUI) || (defined(HAVE_PIX16) && defined(HAVE_LANGEXTRA))
-#include "../menu/drivers/rgui_bitmapfont.c"
+#ifdef HAVE_LANGEXTRA
+#include "../gfx/bitmapfont_langextra.c"
 #endif
 #ifdef HAVE_RGUI
 #include "../menu/drivers/rgui.c"

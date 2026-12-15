@@ -35643,6 +35643,8 @@ const char *msg_hash_get_wideglyph_str(void);
 
 const char *get_user_language_iso639_1(bool limit);
 
+unsigned msg_hash_get_user_language(void);
+
 RETRO_END_DECLS
 
 #endif

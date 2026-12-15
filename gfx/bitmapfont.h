@@ -62,4 +62,24 @@ bool bitmapfont_build_rows(bitmapfont_lut_t *font,
 
 void bitmapfont_free_lut(bitmapfont_lut_t *font);
 
+
+#ifdef HAVE_LANGEXTRA
+#define FONT_6X10_WIDTH  6
+#define FONT_6X10_HEIGHT 10
+#define FONT_6X10_HEIGHT_BASELINE_OFFSET 8
+#define FONT_6X10_WIDTH_STRIDE (FONT_6X10_WIDTH)
+#define FONT_6X10_HEIGHT_STRIDE (FONT_6X10_HEIGHT + 1)
+#define FONT_6X10_OFFSET(x) ((x) * ((FONT_6X10_HEIGHT * FONT_6X10_WIDTH + 7) / 8))
+
+bitmapfont_lut_t *bitmapfont_6x10_load(unsigned language);
+
+#define FONT_10X10_WIDTH  10
+#define FONT_10X10_HEIGHT 10
+#define FONT_10X10_HEIGHT_BASELINE_OFFSET 8
+#define FONT_10X10_WIDTH_STRIDE (FONT_10X10_WIDTH + 1)
+#define FONT_10X10_HEIGHT_STRIDE (FONT_10X10_HEIGHT + 1)
+
+bitmapfont_lut_t *bitmapfont_10x10_load(unsigned language);
+#endif
+
 #endif
