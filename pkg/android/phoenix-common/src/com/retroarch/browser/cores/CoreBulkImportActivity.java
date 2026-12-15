@@ -11,6 +11,8 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  *
@@ -181,22 +183,102 @@ public final class CoreBulkImportActivity extends Activity{
 
 
    /**
-    * Start if we have permissions granted
+    * Once storage permission is granted, lists the cores found and asks the
+    * user to confirm before importing, so no app can install cores silently
     */
    private void startupPermissionResolved(boolean granted){
-      if (granted)
-         startImport();
-      else
+      File   dir     = new File(mCoresDir);
+      File   destDir = new File(getApplicationInfo().dataDir, "cores");
+      File[] files;
+      final List<File> cores = new ArrayList<File>();
+      StringBuilder list     = new StringBuilder();
+      String shownDir;
+
+      if (!granted)
       {
          Log.e("CoreBulkImportActivity", "Storage permission denied");
          finish();
+         return;
       }
+
+      files = dir.listFiles();
+
+      if (files == null)
+      {
+         setResult(RESULT_CANCELED);
+         showFinishPopUp("Error while reading " + mCoresDir);
+         return;
+      }
+
+      for (int i = 0; i < files.length; i++)
+      {
+         if (!files[i].isFile() || !files[i].getName().endsWith(".so"))
+            continue;
+
+         cores.add(files[i]);
+         list.append("\n- ").append(files[i].getName());
+
+         if (new File(destDir, files[i].getName()).exists())
+            list.append(" (replaces installed core)");
+      }
+
+      if (cores.isEmpty())
+      {
+         setResult(RESULT_CANCELED);
+         showFinishPopUp("No cores found in " + mCoresDir);
+         return;
+      }
+
+      /* Show the real path so "../" tricks can't disguise the source */
+      try
+      {
+         shownDir = dir.getCanonicalPath();
+      }
+      catch (IOException e)
+      {
+         shownDir = dir.getAbsolutePath();
+      }
+
+      android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
+        .setTitle("Import cores")
+        .setMessage("Import these cores from " + shownDir + "?\n" + list
+           + "\n\nCores run with RetroArch's permissions. Only import cores from sources you trust.")
+        .setPositiveButton("Import", new android.content.DialogInterface.OnClickListener()
+        {
+          @Override
+          public void onClick(android.content.DialogInterface dialog, int which)
+          {
+            startImport(cores);
+          }
+        })
+        .setNegativeButton(android.R.string.cancel, new android.content.DialogInterface.OnClickListener()
+        {
+          @Override
+          public void onClick(android.content.DialogInterface dialog, int which)
+          {
+            setResult(RESULT_CANCELED);
+            finish();
+          }
+        })
+        .setOnCancelListener(new android.content.DialogInterface.OnCancelListener()
+        {
+          @Override
+          public void onCancel(android.content.DialogInterface dialog)
+          {
+            setResult(RESULT_CANCELED);
+            finish();
+          }
+        })
+        .show();
+
+      /* Ignore taps while another app draws over the dialog (tapjacking) */
+      dialog.getWindow().getDecorView().setFilterTouchesWhenObscured(true);
    }
 
-   /** Import the cores and show a pop up to the user when it finishes */
-   private void startImport(){
+   /** Import the confirmed cores and show a pop up to the user when it finishes */
+   private void startImport(final List<File> cores){
 
-      Log.i("CoreBulkImportActivity", "Importing cores from " + mCoresDir);
+      Log.i("CoreBulkImportActivity", "Importing " + cores.size() + " cores from " + mCoresDir);
 
       new Thread(new Runnable() {
          @Override
@@ -209,19 +291,12 @@ public final class CoreBulkImportActivity extends Activity{
 
             synchronized (sImportLock)
             {
-               result = importCores(new File(mCoresDir));
+               result = importCores(cores);
             }
 
             runOnUiThread(new Runnable() {
                @Override
                public void run() {
-                  if (result == null)
-                  {
-                     setResult(RESULT_CANCELED);
-                     showFinishPopUp("Error while reading " + mCoresDir);
-                     return;
-                  }
-
                   String message = "Imported " + result[0] + " cores";
 
                   if (result[1] > 0)
@@ -235,28 +310,20 @@ public final class CoreBulkImportActivity extends Activity{
       }, "RetroArch-core-bulk-import").start();
    }
 
-   /* Regular copy loop while checking the file extension */
-   private int[] importCores(File dir){
+   /* Copies the cores the user confirmed into the cores directory */
+   private int[] importCores(List<File> cores){
 
-      File[] cores = dir.listFiles();
       File destDir = new File(getApplicationInfo().dataDir, "cores");
       int imported = 0;
       int failed   = 0;
 
-      if (cores == null)
-         return null;
-
       if (!destDir.exists())
          destDir.mkdirs();
 
-
-      for (int i = 0; i < cores.length; i++)
+      for (int i = 0; i < cores.size(); i++)
       {
-         File src  = cores[i];
+         File src  = cores.get(i);
          File dest = new File(destDir, src.getName());
-
-         if (!src.isFile() || !src.getName().endsWith(".so"))
-            continue;
 
          if (copy(src, dest))
             imported++;
