@@ -778,6 +778,119 @@ static void test_set_rows(void)
    free(file);
 }
 
+/* RLE8 / RLE4 with every code: encoded and absolute runs (odd counts
+ * padded), delta, end of line, end of bitmap.  Pixels the data leaves
+ * out are transparent black. */
+static uint32_t rle_pal(int i)
+{
+   return 0xFF000000u | ((uint32_t)i << 16) | ((uint32_t)(0x40 + i) << 8)
+        | (uint32_t)(0x80 + i);
+}
+
+static size_t make_rle_bmp(uint8_t *file, unsigned w, unsigned h,
+      uint16_t bpp, const uint8_t *data, size_t n)
+{
+   size_t i;
+   unsigned colors = 1u << bpp;
+   size_t off      = 54 + 4 * colors;
+   make_bmp_header(file, w, h, bpp, bpp == 8 ? 1 : 2);
+   put32le(file + 10, (uint32_t)off);
+   for (i = 0; i < colors; i++)
+   {
+      file[54 + 4 * i]     = (uint8_t)i;
+      file[54 + 4 * i + 1] = (uint8_t)(0x40 + i);
+      file[54 + 4 * i + 2] = (uint8_t)(0x80 + i);
+      file[54 + 4 * i + 3] = 0;
+   }
+   memcpy(file + off, data, n);
+   return off + n;
+}
+
+static int rle_check(const char *name, uint8_t *file, size_t len,
+      unsigned w, unsigned h, const int *want)
+{
+   uint32_t *out = NULL, *part = NULL;
+   unsigned ow = 0, oh = 0, pw = 0, ph = 0, i;
+   struct rbmp_rows rows;
+   struct rows_seen seen;
+   int rc, bad = 0;
+
+   rc = rows_decode(file, len, true, 0, NULL, &out, &ow, &oh);
+   if (rc == IMAGE_PROCESS_END && out && ow == w && oh == h)
+      for (i = 0; i < w * h; i++)
+         if (out[i] != (want[i] < 0 ? 0u : rle_pal(want[i])))
+            bad++;
+   if (rc != IMAGE_PROCESS_END || !out || ow != w || oh != h || bad)
+   {
+      printf("[ERROR] %s: rc=%d w=%u h=%u wrong pixels=%d\n",
+            name, rc, ow, oh, bad);
+      free(out);
+      return 1;
+   }
+
+   /* The same over a growing frontier, and as rows */
+   rc = rows_decode(file, len, true, 7, NULL, &part, &pw, &ph);
+   if (rc != IMAGE_PROCESS_END || !part || memcmp(part, out, w * h * 4))
+      bad++;
+   memset(&seen, 0, sizeof(seen));
+   rows.size = seen_size;
+   rows.done = seen_done;
+   rows.user = &seen;
+   free(part);
+   rc = rows_decode(file, len, true, 7, &rows, &part, &pw, &ph);
+   if (     rc != IMAGE_PROCESS_END || part || seen.told != h || !seen.img
+#ifndef MSB_FIRST
+         || memcmp(seen.img, out, w * h * 4)
+#endif
+         )
+      bad++;
+   free(seen.img);
+   free(part);
+   free(out);
+   if (bad)
+   {
+      printf("[ERROR] %s: partial or row decode differs\n", name);
+      return 1;
+   }
+   printf("[SUCCESS] %s\n", name);
+   return 0;
+}
+
+static void test_rle(void)
+{
+   /* 6x4, bottom row first: run, odd absolute run, end of line; run,
+    * delta to x 4 one row up; run, end of line; run, end of bitmap */
+   static const uint8_t rle8[] = {
+      3, 1,  0, 3, 2, 3, 4, 0,  0, 0,
+      2, 5,  0, 2, 2, 1,
+      2, 6,  0, 0,
+      2, 7,  0, 1
+   };
+   static const int want8[] = {
+       7,  7, -1, -1, -1, -1,
+      -1, -1, -1, -1,  6,  6,
+       5,  5, -1, -1, -1, -1,
+       1,  1,  1,  2,  3,  4
+   };
+   /* 5x2: run alternating the two nibbles, end of line; absolute run
+    * of 3, end of bitmap */
+   static const uint8_t rle4[] = {
+      5, 0x12,  0, 0,
+      0, 3, 0x34, 0x50,  0, 1
+   };
+   static const int want4[] = {
+       3,  4,  5, -1, -1,
+       1,  2,  1,  2,  1
+   };
+   uint8_t file[1200];
+   size_t len;
+
+   len = make_rle_bmp(file, 6, 4, 8, rle8, sizeof(rle8));
+   failures += rle_check("BMP RLE8", file, len, 6, 4, want8);
+   len = make_rle_bmp(file, 5, 2, 4, rle4, sizeof(rle4));
+   failures += rle_check("BMP RLE4", file, len, 5, 2, want4);
+}
+
 int main(void)
 {
    test_img_y_int_min();
@@ -792,6 +905,7 @@ int main(void)
    test_bi_rgb_v5_header();
    test_short_rows_not_left_unwritten();
    test_set_rows();
+   test_rle();
 
    if (failures)
    {

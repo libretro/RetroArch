@@ -24,14 +24,15 @@
  *
  * What it implements: Windows BMP with core (12-byte) and
  * BITMAPINFOHEADER/V4/V5 (40/56/108/124-byte) headers, 1/4/8-bit
- * palettised, 16-bit with arbitrary channel bitfields, and 24/32-bit
+ * palettised (4/8-bit also RLE4/RLE8 compressed), 16-bit with
+ * arbitrary channel bitfields, and 24/32-bit
  * images, top-down and bottom-up row order, with all-alpha-zero
  * detection for 32-bit files that leave the alpha channel empty.
  * A matching encoder (24/32-bit uncompressed) lives in
  * rbmp_encode.c.
  *
- * What it does not implement: RLE4/RLE8 compression (rejected up
- * front), embedded PNG/JPEG payloads (BI_PNG/BI_JPEG), and colour
+ * What it does not implement: embedded PNG/JPEG payloads
+ * (BI_PNG/BI_JPEG), and colour
  * management from the V4/V5 header extensions (the fields are
  * skipped). */
 
@@ -68,6 +69,9 @@ struct rbmp
    uint32_t      pal32[256];     /* palette modes: entry -> pixel */
    unsigned int  mr, mg, mb, ma;
    int bpp, flip_vertically, pad, width, easy;
+   /* RLE4/RLE8: column the next row starts at, blank rows still to
+    * write before it, and whether the data has ended */
+   int rle, rle_x, rle_skip, rle_done;
    int rshift, gshift, bshift, ashift;
    int rcount, gcount, bcount, acount;
    /* Bitmask modes whose channels are each a contiguous run of at most
@@ -259,6 +263,7 @@ static bool rbmp_build_lut(unsigned char *lut, unsigned char *lo_out,
 #define RBMP_PHASE_PAL   1
 #define RBMP_PHASE_RAW   2
 #define RBMP_PHASE_FIXUP 3
+#define RBMP_PHASE_RLE   4
 
 /* Output texels per call; see rtga.c for the sizing argument.  BMP runs
  * 200-600 Mtexel/s depending on depth, so 64K texels is well under a
@@ -293,7 +298,7 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
    rbmp_context *s = &bmp->s;
    uint32_t *output;
    int bpp, flip_vertically, pad, offset, hsz;
-   int psize=0,i,j,width;
+   int psize=0,i,j,width,rle=0;
    unsigned int mr=0,mg=0,mb=0,ma=0;
 
    /* Corrupt BMP? */
@@ -354,9 +359,16 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
    {
       int compress = (uint32_t)RBMP_GET32LE(s);
 
-      /* RLE (1, 2) and embedded JPEG/PNG (4, 5) are not decoded. */
-      if (compress == 1 || compress == 2 || compress == 4 || compress == 5)
+      /* Embedded JPEG/PNG (4, 5) are not decoded.  RLE8 (1) is
+       * 8-bit and RLE4 (2) 4-bit only, and always bottom-up. */
+      if (compress == 4 || compress == 5)
          return false;
+      if (compress == 1 || compress == 2)
+      {
+         if (bpp != (compress == 1 ? 8 : 4) || !flip_vertically)
+            return false;
+         rle = 1;
+      }
 
       /* discard sizeof */
       rbmp_get16le(s);
@@ -518,7 +530,17 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
 
       if (data_off >= total)
          return false;
-      if (row_bytes > (total - data_off) / (size_t)s->img_y)
+      if (rle)
+      {
+         /* A run gives at most 255 pixels for 2 bytes.  End-of-line,
+          * delta and end-of-bitmap leave pixels undefined, so allow
+          * twice that, and refuse a file that leaves most of a large
+          * image undefined rather than allocating it. */
+         if (     (size_t)s->img_x * (size_t)s->img_y / 255
+               >  total - data_off)
+            return false;
+      }
+      else if (row_bytes > (total - data_off) / (size_t)s->img_y)
          return false;
    }
 
@@ -638,9 +660,13 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
 
       pad = (-width)&3;
 
-      bmp->width = width;
-      bmp->pad   = pad;
-      bmp->phase = RBMP_PHASE_PAL;
+      bmp->width    = width;
+      bmp->pad      = pad;
+      bmp->phase    = rle ? RBMP_PHASE_RLE : RBMP_PHASE_PAL;
+      bmp->rle      = rle;
+      bmp->rle_x    = 0;
+      bmp->rle_skip = 0;
+      bmp->rle_done = 0;
       (void)i;
       (void)j;
       return true;
@@ -895,6 +921,108 @@ row_done:
 
    bmp->row              = j;
    bmp->s.img_buffer     = ctx.img_buffer;
+}
+
+/* RLE8/RLE4: whole rows, bottom-up.  Pixels the data leaves out
+ * (end of line, delta, end of bitmap) are transparent black. */
+static void rbmp_rle_rows(rbmp_t *bmp, int nrows)
+{
+   rbmp_context *s      = &bmp->s;
+   const uint32_t *pal  = bmp->pal32;
+   int n                = (int)s->img_x;
+   int j                = bmp->row;
+   int last             = j + nrows;
+
+   /* A row can end anywhere in the data: wait for the whole file */
+   if (bmp->avail_set && s->img_buffer_end < bmp->true_end)
+      return;
+   if (last > (int)s->img_y)
+      last = (int)s->img_y;
+
+   for (; j < last; ++j)
+   {
+      int dst_row   = (int)s->img_y - 1 - j;
+      uint32_t *dst = bmp->rows ? bmp->rows_row
+                    : bmp->output_image + (size_t)dst_row * (size_t)n;
+      int x         = bmp->rle_x;
+
+      memset(dst, 0, (size_t)n * sizeof(uint32_t));
+      if (bmp->rle_skip > 0)
+         bmp->rle_skip--;
+      else
+      {
+         bmp->rle_x = 0;
+         while (!bmp->rle_done)
+         {
+            int c, v, k;
+            if (s->img_buffer_end - s->img_buffer < 2)
+            {
+               bmp->rle_done = 1;
+               break;
+            }
+            c = s->img_buffer[0];
+            v = s->img_buffer[1];
+            s->img_buffer += 2;
+            if (c)
+            {
+               /* Encoded run: c pixels of index v (RLE4: the two
+                * nibbles of v in turn) */
+               uint32_t hi = pal[bmp->bpp == 8 ? v : v >> 4];
+               uint32_t lo = pal[bmp->bpp == 8 ? v : v & 15];
+               for (k = 0; k < c && x < n; ++k, ++x)
+                  dst[x] = (k & 1) ? lo : hi;
+               continue;
+            }
+            if (v == 0) /* end of line */
+               break;
+            if (v == 1) /* end of bitmap */
+            {
+               bmp->rle_done = 1;
+               break;
+            }
+            if (v == 2) /* delta: right dx, up dy */
+            {
+               int dx, dy;
+               if (s->img_buffer_end - s->img_buffer < 2)
+               {
+                  bmp->rle_done = 1;
+                  break;
+               }
+               dx = s->img_buffer[0];
+               dy = s->img_buffer[1];
+               s->img_buffer += 2;
+               x += dx;
+               if (dy)
+               {
+                  bmp->rle_x    = x;
+                  bmp->rle_skip = dy - 1;
+                  break;
+               }
+               continue;
+            }
+            /* Absolute run: v indices, padded to a 16-bit boundary */
+            {
+               int bytes = (bmp->bpp == 8) ? v : (v + 1) >> 1;
+               const unsigned char *p = s->img_buffer;
+               if (s->img_buffer_end - s->img_buffer < bytes)
+               {
+                  bmp->rle_done = 1;
+                  break;
+               }
+               for (k = 0; k < v && x < n; ++k, ++x)
+                  dst[x] = pal[bmp->bpp == 8 ? p[k]
+                        : (k & 1) ? p[k >> 1] & 15 : p[k >> 1] >> 4];
+               s->img_buffer += bytes + (bytes & 1);
+               if (s->img_buffer > s->img_buffer_end)
+                  s->img_buffer = s->img_buffer_end;
+            }
+         }
+      }
+      if (bmp->rows)
+         rbmp_row_out(bmp, dst_row, dst);
+   }
+
+   bmp->row = j;
 }
 
 /* Direct and bitmask modes (bpp >= 16): whole rows. */
@@ -1375,7 +1503,16 @@ int rbmp_process_image(rbmp_t *rbmp, void **buf_data,
    if (rows < 1)
       rows = 1;
 
-   if (rbmp->phase == RBMP_PHASE_PAL)
+   if (rbmp->phase == RBMP_PHASE_RLE)
+   {
+      int before = rbmp->row;
+      rbmp_rle_rows(rbmp, rows);
+      if (rbmp_stalled(rbmp, before, rbmp->fixup_k))
+         return IMAGE_PROCESS_WAIT;
+      if (rbmp->row < (int)rbmp->s.img_y)
+         return IMAGE_PROCESS_NEXT;
+   }
+   else if (rbmp->phase == RBMP_PHASE_PAL)
    {
       int before = rbmp->row;
       rbmp_pal_rows(rbmp, rows);
