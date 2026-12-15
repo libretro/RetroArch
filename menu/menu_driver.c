@@ -1342,6 +1342,7 @@ static menu_list_t *menu_list_new(const menu_ctx_driver_t *menu_driver_ctx)
       list->menu_stack[i]->capacity       = 0;
       list->menu_stack[i]->size           = 0;
       list->menu_stack[i]->userdata_free  = NULL;
+      list->menu_stack[i]->strings        = NULL;
       list->menu_stack[i]->actiondata_free = menu_entries_cbs_free;
    }
 
@@ -1361,6 +1362,7 @@ static menu_list_t *menu_list_new(const menu_ctx_driver_t *menu_driver_ctx)
       list->selection_buf[i]->capacity       = 0;
       list->selection_buf[i]->size           = 0;
       list->selection_buf[i]->userdata_free  = NULL;
+      list->selection_buf[i]->strings        = NULL;
       list->selection_buf[i]->actiondata_free = menu_entries_cbs_free;
    }
 

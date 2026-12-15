@@ -5165,6 +5165,10 @@ static menu_staged_rows_t *menu_staged_rows_start(uint8_t kind,
       menu_staged_rows_retire();
       return NULL;
    }
+   /* Rows' strings go into blocks the list owns, not a strdup() each
+    * (and a free() each when it is cleared or retired): sized from the
+    * row count, the store grows past it as needed */
+   file_list_set_strings(&rows->list, size * 64);
    return rows;
 }
 
@@ -5358,6 +5362,8 @@ static int menu_displaylist_parse_playlist(
          return menu_staged_rows_first_batch(rows, info_list);
       }
 
+      /* Rows' strings go into blocks the list owns, not a strdup() each */
+      file_list_set_strings(info_list, list_size * 64);
       file_list_reserve(info_list, list_size);
       for (i = 0; i < list_size; i++)
          if (menu_displaylist_playlist_row(info_list, playlist, i, &ctx) > 0)
