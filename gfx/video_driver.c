@@ -5885,11 +5885,10 @@ static unsigned video_driver_screen_resolve(
       const video_driver_state_t *video_st, const settings_t *settings,
       unsigned screen, video_screen_values_t *out)
 {
-   video_screen_values_t global;
-   video_driver_screen_global(settings, screen, &global);
+   video_driver_screen_global(settings, screen, out);
    return video_screen_prefs_resolve(
          video_st->screen_prefs.in_use ? &video_st->screen_prefs : NULL,
-         &video_st->views_screens, &global, screen, out);
+         &video_st->views_screens, out, screen, out);
 }
 
 /* Main thread: each screen's values for this frame */

@@ -170,7 +170,8 @@ unsigned video_screen_prefs_resolve(const video_screen_prefs_t *prefs,
    unsigned set      = 0;
    unsigned defaults = 0;
 
-   *out = *global;
+   if (out != global)
+      *out = *global;
    if (screen >= RETRO_VIDEO_VIEWS_MAX)
       return 0;
    if (prefs)

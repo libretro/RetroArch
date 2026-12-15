@@ -125,7 +125,7 @@ typedef struct video_screen_prefs
  * SHARP and Integer Scale On for INTEGER. A LAYER's Display is "" unless
  * it is Off, and its show gives no default. Returns the
  * VIDEO_SCREEN_PREF_BIT()s whose value is the core's default. @prefs and
- * @screens may be NULL. */
+ * @screens may be NULL. @out may be @global for in-place resolution. */
 unsigned video_screen_prefs_resolve(const video_screen_prefs_t *prefs,
       const video_views_screens_t *screens,
       const video_screen_values_t *global, unsigned screen,
