@@ -130,7 +130,6 @@ static uint64_t harness_link_late;
 /* "order": b.bin's and c.bin's list, port 0 of max_ports 2 */
 static struct retro_link_port_info harness_link_info;
 static const struct retro_link_port_info *harness_link_list[2];
-static uint8_t harness_link_payload[RETRO_LINK_MAX_PAYLOAD];
 /* set by the harness: the next retro_run sends SET_SYSTEM_AV_INFO with
  * base and max at grow (W x H when only grow_rate is set) at grow_rate
  * Hz (else 44100), or SET_GEOMETRY with base at geom, and clears them */
@@ -765,13 +764,9 @@ static void *harness_thread_call(void *arg)
 
 static void harness_link_take(void)
 {
-   size_t len = sizeof(harness_link_payload);
    while (harness_link.recv_msg(harness_link_port, NULL, NULL,
-            harness_link_payload, &len))
-   {
+            NULL, NULL))
       harness_link_received++;
-      len = sizeof(harness_link_payload);
-   }
 }
 
 /* A tick a frame on port 0, attached in frame harness_link_late, where
