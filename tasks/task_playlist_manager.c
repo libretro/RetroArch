@@ -62,6 +62,9 @@ typedef struct pl_manager_handle
    /* One byte per entry: deleted at the end of the pass */
    uint8_t *pl_manager_marks;
    playlist_dup_scan_t *pl_manager_dup_scan;
+   /* The write in progress; begun even when nothing needed writing */
+   playlist_write_t *pl_manager_write;
+   bool pl_manager_write_begun;
    enum pl_manager_status status;
    /* Its changes went to the file: the file is this playlist */
    bool pl_manager_written;
@@ -121,6 +124,37 @@ static int pl_manager_parse_step(pl_manager_handle_t *pl_manager)
 /* Utility Functions */
 /*********************/
 
+/* Writes the playlist under the shared window, a batch of entries a
+ * step, so a large one holds no frame. Returns 1 once the write is
+ * done (or there was nothing to write), 0 while it goes on. */
+static int pl_manager_write_step(pl_manager_handle_t *pl_manager)
+{
+   nbio_budget_t b;
+   int r;
+
+   if (!pl_manager->pl_manager_write_begun)
+   {
+      pl_manager->pl_manager_write_begun = true;
+      pl_manager->pl_manager_write       =
+         playlist_write_begin(pl_manager->playlist);
+   }
+   if (!pl_manager->pl_manager_write)
+      return 1;
+
+   task_nbio_slice_open(&b);
+   r = playlist_write_step(pl_manager->pl_manager_write,
+         pl_manager->playlist, pl_manager_within_budget, &b);
+   task_nbio_slice_close(&b);
+   if (!r)
+      return 0;
+
+   /* Its changes went to the file only if it moved into place */
+   pl_manager->pl_manager_written = playlist_write_end(
+         pl_manager->pl_manager_write, pl_manager->playlist);
+   pl_manager->pl_manager_write   = NULL;
+   return 1;
+}
+
 static void free_pl_manager_handle(pl_manager_handle_t *pl_manager)
 {
    if (!pl_manager)
@@ -157,6 +191,9 @@ static void free_pl_manager_handle(pl_manager_handle_t *pl_manager)
    pl_manager->pl_manager_marks = NULL;
    playlist_dup_scan_free(pl_manager->pl_manager_dup_scan);
    pl_manager->pl_manager_dup_scan = NULL;
+   /* Cancelled part way through the write: the file stays as it was */
+   playlist_write_abort(pl_manager->pl_manager_write);
+   pl_manager->pl_manager_write = NULL;
 
    free(pl_manager);
    pl_manager = NULL;
@@ -334,16 +371,12 @@ static void task_pl_manager_reset_cores_handler(retro_task_t *task)
          }
          break;
       case PL_MANAGER_END:
+         /* Save playlist changes to disk, a batch of entries a step */
+         if (!pl_manager_write_step(pl_manager))
+            break;
          {
             size_t _len;
             char task_title[128];
-            /* Save playlist changes to disk */
-            {
-               bool modified = playlist_is_modified(pl_manager->playlist);
-               playlist_write_file(pl_manager->playlist);
-               pl_manager->pl_manager_written = modified
-                  && !playlist_is_modified(pl_manager->playlist);
-            }
             /* Update progress display */
             task_free_title(task);
             _len = strlcpy(task_title,
@@ -789,16 +822,12 @@ static void task_pl_manager_clean_playlist_handler(retro_task_t *task)
          }
          break;
       case PL_MANAGER_END:
+         /* Save playlist changes to disk, a batch of entries a step */
+         if (!pl_manager_write_step(pl_manager))
+            break;
          {
             size_t _len;
             char task_title[128];
-            /* Save playlist changes to disk */
-            {
-               bool modified = playlist_is_modified(pl_manager->playlist);
-               playlist_write_file(pl_manager->playlist);
-               pl_manager->pl_manager_written = modified
-                  && !playlist_is_modified(pl_manager->playlist);
-            }
             /* Update progress display */
             task_free_title(task);
 

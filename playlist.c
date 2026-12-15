@@ -2384,13 +2384,321 @@ static void playlist_cached_after_write(playlist_t *written)
 #endif
 }
 
-void playlist_write_file(playlist_t *playlist)
+/* An incremental playlist write: the file is opened and the header
+ * written at begin, entries go out a batch per step, and the temporary
+ * replaces the playlist file at end. */
+struct playlist_write
 {
-   size_t i, _len;
-   intfstream_t *file = NULL;
-   bool compressed    = false;
-   bool wrote_ok      = false;
+   intfstream_t *file;
+   rjsonwriter_t *writer;    /* NULL for the old format */
+   size_t write_pos;         /* next entry to write */
+   bool write_compressed;
+   bool write_ok;            /* every step so far went out */
    char write_path[PATH_MAX_LENGTH];
+};
+
+static void playlist_write_json_header(rjsonwriter_t *writer,
+      const playlist_t *playlist)
+{
+   rjsonwriter_raw(writer, "{\n", 2);
+
+   rjsonwriter_add_spaces(writer, 2);
+   rjsonwriter_add_string(writer, "version");
+   rjsonwriter_raw(writer, ": ", 2);
+   rjsonwriter_add_string(writer, "1.5");
+   rjsonwriter_raw(writer, ",\n", 2);
+
+   rjsonwriter_add_spaces(writer, 2);
+   rjsonwriter_add_string(writer, "default_core_path");
+   rjsonwriter_raw(writer, ": ", 2);
+   rjsonwriter_add_string(writer, playlist->default_core_path);
+   rjsonwriter_raw(writer, ",\n", 2);
+
+   rjsonwriter_add_spaces(writer, 2);
+   rjsonwriter_add_string(writer, "default_core_name");
+   rjsonwriter_raw(writer, ": ", 2);
+   rjsonwriter_add_string(writer, playlist->default_core_name);
+   rjsonwriter_raw(writer, ",\n", 2);
+
+   if (playlist->base_content_directory && *playlist->base_content_directory)
+   {
+      rjsonwriter_add_spaces(writer, 2);
+      rjsonwriter_add_string(writer, "base_content_directory");
+      rjsonwriter_raw(writer, ": ", 2);
+      rjsonwriter_add_string(writer, playlist->base_content_directory);
+      rjsonwriter_raw(writer, ",\n", 2);
+   }
+
+   rjsonwriter_add_spaces(writer, 2);
+   rjsonwriter_add_string(writer, "label_display_mode");
+   rjsonwriter_raw(writer, ": ", 2);
+   rjsonwriter_rawf(writer, "%d", (int)playlist->label_display_mode);
+   rjsonwriter_raw(writer, ",\n", 2);
+
+   rjsonwriter_add_spaces(writer, 2);
+   rjsonwriter_add_string(writer, "right_thumbnail_mode");
+   rjsonwriter_raw(writer, ": ", 2);
+   rjsonwriter_rawf(writer, "%d", (int)playlist->right_thumbnail_mode);
+   rjsonwriter_raw(writer, ",\n", 2);
+
+   rjsonwriter_add_spaces(writer, 2);
+   rjsonwriter_add_string(writer, "left_thumbnail_mode");
+   rjsonwriter_raw(writer, ": ", 2);
+   rjsonwriter_rawf(writer, "%d", (int)playlist->left_thumbnail_mode);
+   rjsonwriter_raw(writer, ",\n", 2);
+
+   rjsonwriter_add_spaces(writer, 2);
+   rjsonwriter_add_string(writer, "thumbnail_match_mode");
+   rjsonwriter_raw(writer, ": ", 2);
+   rjsonwriter_rawf(writer, "%d", (int)playlist->thumbnail_match_mode);
+   rjsonwriter_raw(writer, ",\n", 2);
+
+   rjsonwriter_add_spaces(writer, 2);
+   rjsonwriter_add_string(writer, "sort_mode");
+   rjsonwriter_raw(writer, ": ", 2);
+   rjsonwriter_rawf(writer, "%d", (int)playlist->sort_mode);
+   rjsonwriter_raw(writer, ",\n", 2);
+
+   if (playlist->scan_record.content_dir && *playlist->scan_record.content_dir)
+   {
+      rjsonwriter_add_spaces(writer, 2);
+      rjsonwriter_add_string(writer, "scan_content_dir");
+      rjsonwriter_raw(writer, ": ", 2);
+      rjsonwriter_add_string(writer, playlist->scan_record.content_dir);
+      rjsonwriter_raw(writer, ",\n", 2);
+
+      rjsonwriter_add_spaces(writer, 2);
+      rjsonwriter_add_string(writer, "scan_file_exts");
+      rjsonwriter_raw(writer, ": ", 2);
+      rjsonwriter_add_string(writer, playlist->scan_record.file_exts);
+      rjsonwriter_raw(writer, ",\n", 2);
+
+      rjsonwriter_add_spaces(writer, 2);
+      rjsonwriter_add_string(writer, "scan_dat_file_path");
+      rjsonwriter_raw(writer, ": ", 2);
+      rjsonwriter_add_string(writer, playlist->scan_record.dat_file_path);
+      rjsonwriter_raw(writer, ",\n", 2);
+
+      rjsonwriter_add_spaces(writer, 2);
+      rjsonwriter_add_string(writer, "scan_database_name");
+      rjsonwriter_raw(writer, ":", 1);
+      rjsonwriter_raw(writer, " ", 1);
+      rjsonwriter_add_string(writer, playlist->scan_record.database_name);
+      rjsonwriter_raw(writer, ",", 1);
+      rjsonwriter_raw(writer, "\n", 1);
+
+      rjsonwriter_add_spaces(writer, 2);
+      rjsonwriter_add_string(writer, "scan_search_recursively");
+      rjsonwriter_raw(writer, ": ", 2);
+      {
+         bool value = playlist->scan_record.search_recursively;
+         rjsonwriter_raw(writer, (value ? "true" : "false"), (value ? 4 : 5));
+      }
+      rjsonwriter_raw(writer, ",\n", 2);
+
+      rjsonwriter_add_spaces(writer, 2);
+      rjsonwriter_add_string(writer, "scan_search_archives");
+      rjsonwriter_raw(writer, ": ", 2);
+      {
+         bool value = playlist->scan_record.search_archives;
+         rjsonwriter_raw(writer, (value ? "true" : "false"), (value ? 4 : 5));
+      }
+      rjsonwriter_raw(writer, ",\n", 2);
+
+      rjsonwriter_add_spaces(writer, 2);
+      rjsonwriter_add_string(writer, "scan_filter_dat_content");
+      rjsonwriter_raw(writer, ": ", 2);
+      {
+         bool value = playlist->scan_record.filter_dat_content;
+         rjsonwriter_raw(writer, (value ? "true" : "false"), (value ? 4 : 5));
+      }
+      rjsonwriter_raw(writer, ",\n", 2);
+
+      rjsonwriter_add_spaces(writer, 2);
+      rjsonwriter_add_string(writer, "scan_omit_db_ref");
+      rjsonwriter_raw(writer, ":", 1);
+      rjsonwriter_raw(writer, " ", 1);
+      {
+         bool value = playlist->scan_record.omit_db_ref;
+         rjsonwriter_raw(writer, (value ? "true" : "false"), (value ? 4 : 5));
+      }
+      rjsonwriter_raw(writer, ",", 1);
+      rjsonwriter_raw(writer, "\n", 1);
+
+      rjsonwriter_add_spaces(writer, 2);
+      rjsonwriter_add_string(writer, "scan_overwrite_playlist");
+      rjsonwriter_raw(writer, ": ", 2);
+      {
+         bool value = playlist->scan_record.overwrite_playlist;
+         rjsonwriter_raw(writer, (value ? "true" : "false"), (value ? 4 : 5));
+      }
+      rjsonwriter_raw(writer, ",\n", 2);
+
+      rjsonwriter_add_spaces(writer, 2);
+      rjsonwriter_add_string(writer, "scan_db_usage");
+      rjsonwriter_raw(writer, ":", 1);
+      rjsonwriter_raw(writer, " ", 1);
+      rjsonwriter_rawf(writer, "%d", (int)playlist->scan_record.db_usage);
+      rjsonwriter_raw(writer, ",", 1);
+      rjsonwriter_raw(writer, "\n", 1);
+   }
+
+   rjsonwriter_add_spaces(writer, 2);
+   rjsonwriter_add_string(writer, "items");
+   rjsonwriter_raw(writer, ": ", 2);
+   rjsonwriter_raw(writer, "[", 1);
+   rjsonwriter_raw(writer, "\n", 1);
+}
+
+static void playlist_write_json_entry(rjsonwriter_t *writer,
+      const playlist_t *playlist, const struct playlist_entry *entry,
+      bool last)
+{
+   rjsonwriter_add_spaces(writer, 4);
+   rjsonwriter_raw(writer, "{", 1);
+
+   rjsonwriter_raw(writer, "\n", 1);
+   rjsonwriter_add_spaces(writer, 6);
+   rjsonwriter_add_string(writer, "path");
+   rjsonwriter_raw(writer, ": ", 2);
+   rjsonwriter_add_string(writer, entry->path);
+   rjsonwriter_raw(writer, ",", 1);
+
+   rjsonwriter_raw(writer, "\n", 1);
+   rjsonwriter_add_spaces(writer, 6);
+   rjsonwriter_add_string(writer, "label");
+   rjsonwriter_raw(writer, ": ", 2);
+   rjsonwriter_add_string(writer, entry->label);
+   rjsonwriter_raw(writer, ",", 1);
+
+   rjsonwriter_raw(writer, "\n", 1);
+   rjsonwriter_add_spaces(writer, 6);
+   rjsonwriter_add_string(writer, "core_path");
+   rjsonwriter_raw(writer, ": ", 2);
+   rjsonwriter_add_string(writer, entry->core_path);
+   rjsonwriter_raw(writer, ",", 1);
+
+   rjsonwriter_raw(writer, "\n", 1);
+   rjsonwriter_add_spaces(writer, 6);
+   rjsonwriter_add_string(writer, "core_name");
+   rjsonwriter_raw(writer, ": ", 2);
+   rjsonwriter_add_string(writer, entry->core_name);
+   rjsonwriter_raw(writer, ",", 1);
+
+   rjsonwriter_raw(writer, "\n", 1);
+   rjsonwriter_add_spaces(writer, 6);
+   rjsonwriter_add_string(writer, "crc32");
+   rjsonwriter_raw(writer, ": ", 2);
+   rjsonwriter_add_string(writer, entry->crc32);
+   rjsonwriter_raw(writer, ",", 1);
+
+   rjsonwriter_raw(writer, "\n", 1);
+   rjsonwriter_add_spaces(writer, 6);
+   rjsonwriter_add_string(writer, "db_name");
+   rjsonwriter_raw(writer, ": ", 2);
+   rjsonwriter_add_string(writer, entry->db_name);
+
+   /* Conditional rows must add "," first */
+
+   /* Typecast required because playlist_entry.entry_slot is unsigned,
+    * and 0 and -1 are redundant, but runloop.entry_state_slot is int16_t
+    * and must be able to be negative, because 0 is a valid slot */
+   if (     (int)PLAYLIST_ENTRY_SLOT(entry) > 0
+         && !strstr(playlist->config.path, FILE_PATH_BUILTIN))
+   {
+      rjsonwriter_raw(writer, ",", 1);
+      rjsonwriter_raw(writer, "\n", 1);
+      rjsonwriter_add_spaces(writer, 6);
+      rjsonwriter_add_string(writer, "entry_slot");
+      rjsonwriter_raw(writer, ": ", 2);
+      rjsonwriter_rawf(writer, "%d",
+            (int)PLAYLIST_ENTRY_SLOT(entry));
+   }
+
+   if (entry->subsystem_ident && *entry->subsystem_ident)
+   {
+      rjsonwriter_raw(writer, ",", 1);
+      rjsonwriter_raw(writer, "\n", 1);
+      rjsonwriter_add_spaces(writer, 6);
+      rjsonwriter_add_string(writer, "subsystem_ident");
+      rjsonwriter_raw(writer, ": ", 2);
+      rjsonwriter_add_string(writer, entry->subsystem_ident);
+   }
+
+   if (entry->subsystem_name && *entry->subsystem_name)
+   {
+      rjsonwriter_raw(writer, ",", 1);
+      rjsonwriter_raw(writer, "\n", 1);
+      rjsonwriter_add_spaces(writer, 6);
+      rjsonwriter_add_string(writer, "subsystem_name");
+      rjsonwriter_raw(writer, ": ", 2);
+      rjsonwriter_add_string(writer, entry->subsystem_name);
+   }
+
+   if (  entry->subsystem_roms &&
+         entry->subsystem_roms->size > 0)
+   {
+      unsigned j;
+
+      rjsonwriter_raw(writer, ",", 1);
+      rjsonwriter_raw(writer, "\n", 1);
+      rjsonwriter_add_spaces(writer, 6);
+      rjsonwriter_add_string(writer, "subsystem_roms");
+      rjsonwriter_raw(writer, ": ", 2);
+      rjsonwriter_raw(writer, "[", 1);
+      rjsonwriter_raw(writer, "\n", 1);
+
+      for (j = 0; j < entry->subsystem_roms->size; j++)
+      {
+         const struct string_list *roms = entry->subsystem_roms;
+         rjsonwriter_add_spaces(writer, 8);
+         rjsonwriter_add_string(writer,
+               (roms->elems[j].data && *roms->elems[j].data)
+               ? roms->elems[j].data
+               : "");
+
+         if (j < entry->subsystem_roms->size - 1)
+         {
+            rjsonwriter_raw(writer, ",", 1);
+            rjsonwriter_raw(writer, "\n", 1);
+         }
+      }
+
+      rjsonwriter_raw(writer, "\n", 1);
+      rjsonwriter_add_spaces(writer, 6);
+      rjsonwriter_raw(writer, "]", 1);
+   }
+
+   rjsonwriter_raw(writer, "\n", 1);
+
+   rjsonwriter_add_spaces(writer, 4);
+   rjsonwriter_raw(writer, "}", 1);
+
+   if (!last)
+      rjsonwriter_raw(writer, ",", 1);
+
+   rjsonwriter_raw(writer, "\n", 1);
+}
+
+#ifdef RARCH_INTERNAL
+static void playlist_write_old_entry(playlist_write_t *w,
+      const struct playlist_entry *entry)
+{
+   intfstream_printf(w->file, "%s\n%s\n%s\n%s\n%s\n%s\n",
+         entry->path      ? entry->path      : "",
+         entry->label     ? entry->label     : "",
+         entry->core_path ? entry->core_path : "",
+         entry->core_name ? entry->core_name : "",
+         entry->crc32     ? entry->crc32     : "",
+         entry->db_name   ? entry->db_name   : ""
+         );
+}
+#endif
+
+playlist_write_t *playlist_write_begin(playlist_t *playlist)
+{
+   size_t _len;
+   playlist_write_t *w;
 
    /* Playlist will be written if any of the
     * following are true:
@@ -2400,12 +2708,18 @@ void playlist_write_file(playlist_t *playlist)
     * > Current playlist compression status does
     *   not match requested */
 #if defined(HAVE_COMPRESSION)
-   bool pl_compressed   = ((playlist->flags & CNT_PLAYLIST_FLG_COMPRESSED) > 0);
+   bool pl_compressed;
 #endif
-   bool pl_old_fmt      = ((playlist->flags & CNT_PLAYLIST_FLG_OLD_FMT)    > 0);
+   bool pl_old_fmt;
 
-   if (   !playlist
-       || !*playlist->config.path
+   if (!playlist)
+      return NULL;
+#if defined(HAVE_COMPRESSION)
+   pl_compressed = ((playlist->flags & CNT_PLAYLIST_FLG_COMPRESSED) > 0);
+#endif
+   pl_old_fmt    = ((playlist->flags & CNT_PLAYLIST_FLG_OLD_FMT)    > 0);
+
+   if (   !*playlist->config.path
        /* a header alone would replace the file's entries with none */
        || (playlist->flags & CNT_PLAYLIST_FLG_HEADER_ONLY)
        || !( (playlist->flags & CNT_PLAYLIST_FLG_MOD)
@@ -2414,7 +2728,10 @@ void playlist_write_file(playlist_t *playlist)
 #endif
           || (pl_old_fmt    != playlist->config.old_format)
           ))
-      return;
+      return NULL;
+
+   if (!(w = (playlist_write_t*)calloc(1, sizeof(*w))))
+      return NULL;
 
    /* Write beside the target and move it into place at the end, rather
     * than truncating the real file and filling it in.  A crash, a power
@@ -2423,53 +2740,121 @@ void playlist_write_file(playlist_t *playlist)
     * window is tens of milliseconds on every scan and every favourite
     * added.  The temporary sits in the same directory so the move stays
     * within one filesystem. */
-   _len = strlcpy(write_path, playlist->config.path, sizeof(write_path));
-   if (_len + STRLEN_CONST(".tmp") >= sizeof(write_path))
+   _len = strlcpy(w->write_path, playlist->config.path, sizeof(w->write_path));
+   if (_len + STRLEN_CONST(".tmp") >= sizeof(w->write_path))
    {
       RARCH_ERR("[Playlist] Path too long to write safely: \"%s\".\n",
             playlist->config.path);
-      return;
+      free(w);
+      return NULL;
    }
-   strlcpy_lit(write_path + _len, ".tmp", sizeof(write_path) - _len);
+   strlcpy_lit(w->write_path + _len, ".tmp", sizeof(w->write_path) - _len);
 
 #if defined(HAVE_COMPRESSION)
    if (playlist->config.compress)
-      file = intfstream_open_rzip_file(write_path,
+      w->file = intfstream_open_rzip_file(w->write_path,
             RETRO_VFS_FILE_ACCESS_WRITE);
    else
 #endif
-      file = intfstream_open_file(write_path,
+      w->file = intfstream_open_file(w->write_path,
             RETRO_VFS_FILE_ACCESS_WRITE,
             RETRO_VFS_FILE_ACCESS_HINT_NONE);
 
-   if (!file)
+   if (!w->file)
    {
-      RARCH_ERR("[Playlist] Failed to write to file: \"%s\".\n", write_path);
-      return;
+      RARCH_ERR("[Playlist] Failed to write to file: \"%s\".\n", w->write_path);
+      free(w);
+      return NULL;
    }
 
    /* Get current file compression state */
-   compressed = intfstream_is_compressed(file);
+   w->write_compressed = intfstream_is_compressed(w->file);
+   w->write_ok         = true;
 
 #ifdef RARCH_INTERNAL
    if (playlist->config.old_format)
+      return w;
+#endif
+   if (!(w->writer = rjsonwriter_open_intfstream(w->file)))
    {
-      for (i = 0, _len = playlist->entries_len; i < _len; i++)
-         intfstream_printf(file, "%s\n%s\n%s\n%s\n%s\n%s\n",
-               playlist->entries[i].path      ? playlist->entries[i].path      : "",
-               playlist->entries[i].label     ? playlist->entries[i].label     : "",
-               playlist->entries[i].core_path ? playlist->entries[i].core_path : "",
-               playlist->entries[i].core_name ? playlist->entries[i].core_name : "",
-               playlist->entries[i].crc32     ? playlist->entries[i].crc32     : "",
-               playlist->entries[i].db_name   ? playlist->entries[i].db_name   : ""
-               );
+      RARCH_ERR("[Playlist] Failed to create JSON writer.\n");
+      w->write_ok = false;
+      return w;
+   }
+   /*  When compressing playlists, human readability
+    *   is not a factor - can skip all indentation
+    *   and new line characters */
+   if (w->write_compressed)
+      rjsonwriter_set_options(w->writer, RJSONWRITER_OPTION_SKIP_WHITESPACE);
+   playlist_write_json_header(w->writer, playlist);
+   return w;
+}
 
-      /* Add metadata lines
-       * > We add these at the end of the file to prevent
-       *   breakage if the playlist is loaded with an older
-       *   version of RetroArch */
+int playlist_write_step(playlist_write_t *w, playlist_t *playlist,
+      bool (*budget_cb)(void *userdata), void *userdata)
+{
+   bool progressed = false;
+
+   if (!w || !playlist || !w->write_ok)
+      return 1;
+
+   while (w->write_pos < playlist->entries_len)
+   {
+      const struct playlist_entry *entry;
+      if (progressed && budget_cb && !budget_cb(userdata))
+         return 0;
+      progressed = true;
+      entry      = &playlist->entries[w->write_pos++];
+#ifdef RARCH_INTERNAL
+      if (!w->writer)
+      {
+         playlist_write_old_entry(w, entry);
+         continue;
+      }
+#endif
+      playlist_write_json_entry(w->writer, playlist, entry,
+            w->write_pos == playlist->entries_len);
+   }
+   return 1;
+}
+
+void playlist_write_abort(playlist_write_t *w)
+{
+   if (!w)
+      return;
+   if (w->writer)
+      rjsonwriter_free(w->writer);
+   intfstream_close(w->file);
+   free(w->file);
+   filestream_delete(w->write_path);
+   free(w);
+}
+
+bool playlist_write_end(playlist_write_t *w, playlist_t *playlist)
+{
+   bool committed = false;
+
+   if (!w)
+      return false;
+   /* Stopped part way: nothing replaces the file */
+   if (!playlist || (w->write_ok && w->write_pos < playlist->entries_len))
+   {
+      playlist_write_abort(w);
+      return false;
+   }
+
+#ifdef RARCH_INTERNAL
+   /* Add metadata lines
+    * > We add these at the end of the file to prevent
+    *   breakage if the playlist is loaded with an older
+    *   version of RetroArch.
+    * intfstream_printf reports nothing useful per call here, so the
+    * old format's success is "we reached the end without bailing" -
+    * the same guarantee it gave before, now made explicit because
+    * the temporary is only moved into place on success. */
+   if (!w->writer && w->write_ok)
       intfstream_printf(
-            file,
+            w->file,
             "default_core_path = \"%s\"\n"
             "default_core_name = \"%s\"\n"
             "label_display_mode = \"%d\"\n"
@@ -2480,327 +2865,32 @@ void playlist_write_file(playlist_t *playlist)
             playlist->label_display_mode,
             playlist->right_thumbnail_mode, playlist->left_thumbnail_mode,
             playlist->sort_mode);
-
-      /* intfstream_printf reports nothing useful per call here, so the
-       * old format's success is "we reached the end without bailing" -
-       * the same guarantee it gave before, now made explicit because
-       * the temporary is only moved into place on success. */
-      wrote_ok          = true;
-   }
-   else
 #endif
+   if (w->writer)
    {
-      rjsonwriter_t* writer = rjsonwriter_open_intfstream(file);
-      if (!writer)
-      {
-         RARCH_ERR("[Playlist] Failed to create JSON writer.\n");
-         goto end;
-      }
-      /*  When compressing playlists, human readability
-       *   is not a factor - can skip all indentation
-       *   and new line characters */
-      if (compressed)
-         rjsonwriter_set_options(writer, RJSONWRITER_OPTION_SKIP_WHITESPACE);
-
-      rjsonwriter_raw(writer, "{\n", 2);
-
-      rjsonwriter_add_spaces(writer, 2);
-      rjsonwriter_add_string(writer, "version");
-      rjsonwriter_raw(writer, ": ", 2);
-      rjsonwriter_add_string(writer, "1.5");
-      rjsonwriter_raw(writer, ",\n", 2);
-
-      rjsonwriter_add_spaces(writer, 2);
-      rjsonwriter_add_string(writer, "default_core_path");
-      rjsonwriter_raw(writer, ": ", 2);
-      rjsonwriter_add_string(writer, playlist->default_core_path);
-      rjsonwriter_raw(writer, ",\n", 2);
-
-      rjsonwriter_add_spaces(writer, 2);
-      rjsonwriter_add_string(writer, "default_core_name");
-      rjsonwriter_raw(writer, ": ", 2);
-      rjsonwriter_add_string(writer, playlist->default_core_name);
-      rjsonwriter_raw(writer, ",\n", 2);
-
-      if (playlist->base_content_directory && *playlist->base_content_directory)
-      {
-         rjsonwriter_add_spaces(writer, 2);
-         rjsonwriter_add_string(writer, "base_content_directory");
-         rjsonwriter_raw(writer, ": ", 2);
-         rjsonwriter_add_string(writer, playlist->base_content_directory);
-         rjsonwriter_raw(writer, ",\n", 2);
-      }
-
-      rjsonwriter_add_spaces(writer, 2);
-      rjsonwriter_add_string(writer, "label_display_mode");
-      rjsonwriter_raw(writer, ": ", 2);
-      rjsonwriter_rawf(writer, "%d", (int)playlist->label_display_mode);
-      rjsonwriter_raw(writer, ",\n", 2);
-
-      rjsonwriter_add_spaces(writer, 2);
-      rjsonwriter_add_string(writer, "right_thumbnail_mode");
-      rjsonwriter_raw(writer, ": ", 2);
-      rjsonwriter_rawf(writer, "%d", (int)playlist->right_thumbnail_mode);
-      rjsonwriter_raw(writer, ",\n", 2);
-
-      rjsonwriter_add_spaces(writer, 2);
-      rjsonwriter_add_string(writer, "left_thumbnail_mode");
-      rjsonwriter_raw(writer, ": ", 2);
-      rjsonwriter_rawf(writer, "%d", (int)playlist->left_thumbnail_mode);
-      rjsonwriter_raw(writer, ",\n", 2);
-
-      rjsonwriter_add_spaces(writer, 2);
-      rjsonwriter_add_string(writer, "thumbnail_match_mode");
-      rjsonwriter_raw(writer, ": ", 2);
-      rjsonwriter_rawf(writer, "%d", (int)playlist->thumbnail_match_mode);
-      rjsonwriter_raw(writer, ",\n", 2);
-
-      rjsonwriter_add_spaces(writer, 2);
-      rjsonwriter_add_string(writer, "sort_mode");
-      rjsonwriter_raw(writer, ": ", 2);
-      rjsonwriter_rawf(writer, "%d", (int)playlist->sort_mode);
-      rjsonwriter_raw(writer, ",\n", 2);
-
-      if (playlist->scan_record.content_dir && *playlist->scan_record.content_dir)
-      {
-         rjsonwriter_add_spaces(writer, 2);
-         rjsonwriter_add_string(writer, "scan_content_dir");
-         rjsonwriter_raw(writer, ": ", 2);
-         rjsonwriter_add_string(writer, playlist->scan_record.content_dir);
-         rjsonwriter_raw(writer, ",\n", 2);
-
-         rjsonwriter_add_spaces(writer, 2);
-         rjsonwriter_add_string(writer, "scan_file_exts");
-         rjsonwriter_raw(writer, ": ", 2);
-         rjsonwriter_add_string(writer, playlist->scan_record.file_exts);
-         rjsonwriter_raw(writer, ",\n", 2);
-
-         rjsonwriter_add_spaces(writer, 2);
-         rjsonwriter_add_string(writer, "scan_dat_file_path");
-         rjsonwriter_raw(writer, ": ", 2);
-         rjsonwriter_add_string(writer, playlist->scan_record.dat_file_path);
-         rjsonwriter_raw(writer, ",\n", 2);
-
-         rjsonwriter_add_spaces(writer, 2);
-         rjsonwriter_add_string(writer, "scan_database_name");
-         rjsonwriter_raw(writer, ":", 1);
-         rjsonwriter_raw(writer, " ", 1);
-         rjsonwriter_add_string(writer, playlist->scan_record.database_name);
-         rjsonwriter_raw(writer, ",", 1);
-         rjsonwriter_raw(writer, "\n", 1);
-
-         rjsonwriter_add_spaces(writer, 2);
-         rjsonwriter_add_string(writer, "scan_search_recursively");
-         rjsonwriter_raw(writer, ": ", 2);
-         {
-            bool value = playlist->scan_record.search_recursively;
-            rjsonwriter_raw(writer, (value ? "true" : "false"), (value ? 4 : 5));
-         }
-         rjsonwriter_raw(writer, ",\n", 2);
-
-         rjsonwriter_add_spaces(writer, 2);
-         rjsonwriter_add_string(writer, "scan_search_archives");
-         rjsonwriter_raw(writer, ": ", 2);
-         {
-            bool value = playlist->scan_record.search_archives;
-            rjsonwriter_raw(writer, (value ? "true" : "false"), (value ? 4 : 5));
-         }
-         rjsonwriter_raw(writer, ",\n", 2);
-
-         rjsonwriter_add_spaces(writer, 2);
-         rjsonwriter_add_string(writer, "scan_filter_dat_content");
-         rjsonwriter_raw(writer, ": ", 2);
-         {
-            bool value = playlist->scan_record.filter_dat_content;
-            rjsonwriter_raw(writer, (value ? "true" : "false"), (value ? 4 : 5));
-         }
-         rjsonwriter_raw(writer, ",\n", 2);
-
-         rjsonwriter_add_spaces(writer, 2);
-         rjsonwriter_add_string(writer, "scan_omit_db_ref");
-         rjsonwriter_raw(writer, ":", 1);
-         rjsonwriter_raw(writer, " ", 1);
-         {
-            bool value = playlist->scan_record.omit_db_ref;
-            rjsonwriter_raw(writer, (value ? "true" : "false"), (value ? 4 : 5));
-         }
-         rjsonwriter_raw(writer, ",", 1);
-         rjsonwriter_raw(writer, "\n", 1);
-
-         rjsonwriter_add_spaces(writer, 2);
-         rjsonwriter_add_string(writer, "scan_overwrite_playlist");
-         rjsonwriter_raw(writer, ": ", 2);
-         {
-            bool value = playlist->scan_record.overwrite_playlist;
-            rjsonwriter_raw(writer, (value ? "true" : "false"), (value ? 4 : 5));
-         }
-         rjsonwriter_raw(writer, ",\n", 2);
-
-         rjsonwriter_add_spaces(writer, 2);
-         rjsonwriter_add_string(writer, "scan_db_usage");
-         rjsonwriter_raw(writer, ":", 1);
-         rjsonwriter_raw(writer, " ", 1);
-         rjsonwriter_rawf(writer, "%d", (int)playlist->scan_record.db_usage);
-         rjsonwriter_raw(writer, ",", 1);
-         rjsonwriter_raw(writer, "\n", 1);
-      }
-
-      rjsonwriter_add_spaces(writer, 2);
-      rjsonwriter_add_string(writer, "items");
-      rjsonwriter_raw(writer, ": ", 2);
-      rjsonwriter_raw(writer, "[", 1);
-      rjsonwriter_raw(writer, "\n", 1);
-
-      for (i = 0, _len = playlist->entries_len; i < _len; i++)
-      {
-         rjsonwriter_add_spaces(writer, 4);
-         rjsonwriter_raw(writer, "{", 1);
-
-         rjsonwriter_raw(writer, "\n", 1);
-         rjsonwriter_add_spaces(writer, 6);
-         rjsonwriter_add_string(writer, "path");
-         rjsonwriter_raw(writer, ": ", 2);
-         rjsonwriter_add_string(writer, playlist->entries[i].path);
-         rjsonwriter_raw(writer, ",", 1);
-
-         rjsonwriter_raw(writer, "\n", 1);
-         rjsonwriter_add_spaces(writer, 6);
-         rjsonwriter_add_string(writer, "label");
-         rjsonwriter_raw(writer, ": ", 2);
-         rjsonwriter_add_string(writer, playlist->entries[i].label);
-         rjsonwriter_raw(writer, ",", 1);
-
-         rjsonwriter_raw(writer, "\n", 1);
-         rjsonwriter_add_spaces(writer, 6);
-         rjsonwriter_add_string(writer, "core_path");
-         rjsonwriter_raw(writer, ": ", 2);
-         rjsonwriter_add_string(writer, playlist->entries[i].core_path);
-         rjsonwriter_raw(writer, ",", 1);
-
-         rjsonwriter_raw(writer, "\n", 1);
-         rjsonwriter_add_spaces(writer, 6);
-         rjsonwriter_add_string(writer, "core_name");
-         rjsonwriter_raw(writer, ": ", 2);
-         rjsonwriter_add_string(writer, playlist->entries[i].core_name);
-         rjsonwriter_raw(writer, ",", 1);
-
-         rjsonwriter_raw(writer, "\n", 1);
-         rjsonwriter_add_spaces(writer, 6);
-         rjsonwriter_add_string(writer, "crc32");
-         rjsonwriter_raw(writer, ": ", 2);
-         rjsonwriter_add_string(writer, playlist->entries[i].crc32);
-         rjsonwriter_raw(writer, ",", 1);
-
-         rjsonwriter_raw(writer, "\n", 1);
-         rjsonwriter_add_spaces(writer, 6);
-         rjsonwriter_add_string(writer, "db_name");
-         rjsonwriter_raw(writer, ": ", 2);
-         rjsonwriter_add_string(writer, playlist->entries[i].db_name);
-
-         /* Conditional rows must add "," first */
-
-         /* Typecast required because playlist_entry.entry_slot is unsigned,
-          * and 0 and -1 are redundant, but runloop.entry_state_slot is int16_t
-          * and must be able to be negative, because 0 is a valid slot */
-         if (     (int)PLAYLIST_ENTRY_SLOT(&playlist->entries[i]) > 0
-               && !strstr(playlist->config.path, FILE_PATH_BUILTIN))
-         {
-            rjsonwriter_raw(writer, ",", 1);
-            rjsonwriter_raw(writer, "\n", 1);
-            rjsonwriter_add_spaces(writer, 6);
-            rjsonwriter_add_string(writer, "entry_slot");
-            rjsonwriter_raw(writer, ": ", 2);
-            rjsonwriter_rawf(writer, "%d",
-                  (int)PLAYLIST_ENTRY_SLOT(&playlist->entries[i]));
-         }
-
-         if (playlist->entries[i].subsystem_ident && *playlist->entries[i].subsystem_ident)
-         {
-            rjsonwriter_raw(writer, ",", 1);
-            rjsonwriter_raw(writer, "\n", 1);
-            rjsonwriter_add_spaces(writer, 6);
-            rjsonwriter_add_string(writer, "subsystem_ident");
-            rjsonwriter_raw(writer, ": ", 2);
-            rjsonwriter_add_string(writer, playlist->entries[i].subsystem_ident);
-         }
-
-         if (playlist->entries[i].subsystem_name && *playlist->entries[i].subsystem_name)
-         {
-            rjsonwriter_raw(writer, ",", 1);
-            rjsonwriter_raw(writer, "\n", 1);
-            rjsonwriter_add_spaces(writer, 6);
-            rjsonwriter_add_string(writer, "subsystem_name");
-            rjsonwriter_raw(writer, ": ", 2);
-            rjsonwriter_add_string(writer, playlist->entries[i].subsystem_name);
-         }
-
-         if (  playlist->entries[i].subsystem_roms &&
-               playlist->entries[i].subsystem_roms->size > 0)
-         {
-            unsigned j;
-
-            rjsonwriter_raw(writer, ",", 1);
-            rjsonwriter_raw(writer, "\n", 1);
-            rjsonwriter_add_spaces(writer, 6);
-            rjsonwriter_add_string(writer, "subsystem_roms");
-            rjsonwriter_raw(writer, ": ", 2);
-            rjsonwriter_raw(writer, "[", 1);
-            rjsonwriter_raw(writer, "\n", 1);
-
-            for (j = 0; j < playlist->entries[i].subsystem_roms->size; j++)
-            {
-               const struct string_list *roms = playlist->entries[i].subsystem_roms;
-               rjsonwriter_add_spaces(writer, 8);
-               rjsonwriter_add_string(writer,
-                     (roms->elems[j].data && *roms->elems[j].data)
-                     ? roms->elems[j].data
-                     : "");
-
-               if (j < playlist->entries[i].subsystem_roms->size - 1)
-               {
-                  rjsonwriter_raw(writer, ",", 1);
-                  rjsonwriter_raw(writer, "\n", 1);
-               }
-            }
-
-            rjsonwriter_raw(writer, "\n", 1);
-            rjsonwriter_add_spaces(writer, 6);
-            rjsonwriter_raw(writer, "]", 1);
-         }
-
-         rjsonwriter_raw(writer, "\n", 1);
-
-         rjsonwriter_add_spaces(writer, 4);
-         rjsonwriter_raw(writer, "}", 1);
-
-         if (i < _len - 1)
-            rjsonwriter_raw(writer, ",", 1);
-
-         rjsonwriter_raw(writer, "\n", 1);
-      }
-
-      rjsonwriter_add_spaces(writer, 2);
-      rjsonwriter_raw(writer, "]\n", 2);
-      rjsonwriter_raw(writer, "}\n", 2);
+      rjsonwriter_add_spaces(w->writer, 2);
+      rjsonwriter_raw(w->writer, "]\n", 2);
+      rjsonwriter_raw(w->writer, "}\n", 2);
 
       /* The writer's own failure is the signal that the temporary is
        * incomplete; without it a short write would be moved over a
        * good playlist. */
-      if (!rjsonwriter_free(writer))
+      if (!rjsonwriter_free(w->writer))
+      {
          RARCH_ERR("[Playlist] Failed to write to file: \"%s\".\n",
                playlist->config.path);
-      else
-         wrote_ok = true;
+         w->write_ok = false;
+      }
+      w->writer = NULL;
    }
 
-end:
-   intfstream_close(file);
-   free(file);
+   intfstream_close(w->file);
+   free(w->file);
 
    /* Only now does the new content replace the old one.  If anything
     * above failed, the temporary is discarded and the playlist on disk
     * is exactly what it was. */
-   if (wrote_ok && filestream_rename(write_path, playlist->config.path) == 0)
+   if (w->write_ok && filestream_rename(w->write_path, playlist->config.path) == 0)
    {
       /* These three are the whole reason this function runs at all:
        * the early return above skips the write unless the dirty bit
@@ -2819,7 +2909,7 @@ end:
 
       playlist->flags     &= ~CNT_PLAYLIST_FLG_MOD;
 
-      if (compressed)
+      if (w->write_compressed)
          playlist->flags  |=  (CNT_PLAYLIST_FLG_COMPRESSED);
       else
          playlist->flags  &= ~(CNT_PLAYLIST_FLG_COMPRESSED);
@@ -2827,13 +2917,25 @@ end:
       RARCH_LOG("[Playlist] Written to file: \"%s\".\n",
             playlist->config.path);
       playlist_cached_after_write(playlist);
+      committed = true;
    }
    else
    {
-      filestream_delete(write_path);
+      filestream_delete(w->write_path);
       RARCH_ERR("[Playlist] Failed to write to file: \"%s\".\n",
             playlist->config.path);
    }
+   free(w);
+   return committed;
+}
+
+void playlist_write_file(playlist_t *playlist)
+{
+   playlist_write_t *w = playlist_write_begin(playlist);
+   if (!w)
+      return;
+   playlist_write_step(w, playlist, NULL, NULL);
+   playlist_write_end(w, playlist);
 }
 
 /**

@@ -521,6 +521,27 @@ uint32_t playlist_get_size(playlist_t *playlist);
 
 void playlist_write_file(playlist_t *playlist);
 
+/* playlist_write_file() a batch of entries at a time, for a task that
+ * must not hold a frame for a large playlist. playlist_write_begin()
+ * opens the temporary and writes the header, or returns NULL when
+ * there is nothing to write (as playlist_write_file() skips) or it
+ * cannot open. playlist_write_step() writes entries, consulting
+ * @budget_cb between them (at least one a call); 1 when all are out,
+ * 0 to be called again. playlist_write_end() finishes the file and
+ * moves it over the playlist's, as playlist_write_file() does; true
+ * when it did. playlist_write_abort() drops the temporary, leaving the
+ * file as it was. @playlist must not change between begin and end. */
+typedef struct playlist_write playlist_write_t;
+
+playlist_write_t *playlist_write_begin(playlist_t *playlist);
+
+int playlist_write_step(playlist_write_t *w, playlist_t *playlist,
+      bool (*budget_cb)(void *userdata), void *userdata);
+
+bool playlist_write_end(playlist_write_t *w, playlist_t *playlist);
+
+void playlist_write_abort(playlist_write_t *w);
+
 void playlist_write_runtime_file(playlist_t *playlist);
 
 void playlist_qsort(playlist_t *playlist);

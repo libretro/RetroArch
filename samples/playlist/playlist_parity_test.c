@@ -2039,6 +2039,135 @@ static void lane_push_order(void)
       printf("  [pass] pushes keep the newest first, bump, evict and delete as a list would\n");
 }
 
+/* A write a batch at a time is byte for byte the one-shot write, in
+ * each format; one abandoned part way leaves the file as it was and no
+ * temporary behind. */
+static bool write_steps_flip;
+static bool write_steps_budget(void *ud)
+{
+   (void)ud;
+   write_steps_flip = !write_steps_flip;
+   return write_steps_flip;
+}
+
+static void write_steps_fixture(const char *path)
+{
+   unsigned i;
+   FILE *f = fopen(path, "wb");
+   if (!f)
+      return;
+   fprintf(f, "{\"version\": \"1.5\", \"base_content_directory\": \"/r\","
+         " \"scan_content_dir\": \"/r\", \"scan_file_exts\": \"nes\","
+         " \"scan_database_name\": \"T\", \"scan_search_recursively\": true,"
+         " \"label_display_mode\": 1, \"sort_mode\": 1, \"items\": [");
+   for (i = 0; i < 200; i++)
+   {
+      fprintf(f, "%s{\"path\": \"/r/g%u.nes\", \"label\": \"Game \\u00e9 %u\","
+            " \"core_path\": \"DETECT\", \"core_name\": \"DETECT\","
+            " \"crc32\": \"%08X|crc\", \"db_name\": \"T.lpl\"",
+            i ? ", " : "", i, i, i * 2654435761u);
+      if (i % 7 == 0)
+         fprintf(f, ", \"entry_slot\": %u", i % 5 + 1);
+      if (i % 11 == 0)
+         fprintf(f, ", \"subsystem_ident\": \"sgb\", \"subsystem_name\":"
+               " \"S \\\"GB\\\"\", \"subsystem_roms\": [\"/r/a%u.gb\", \"\","
+               " \"/r/b.sgb\"]", i);
+      fprintf(f, "}");
+   }
+   fprintf(f, "]}\n");
+   fclose(f);
+}
+
+static playlist_t *write_steps_load(playlist_config_t *config,
+      const char *src, const char *path, unsigned format)
+{
+   long len;
+   char *data = slurp(src, &len);
+   playlist_t *pl;
+   FILE *f    = fopen(path, "wb");
+   if (f)
+   {
+      if (data)
+         fwrite(data, 1, (size_t)len, f);
+      fclose(f);
+   }
+   free(data);
+   config_defaults(config, path);
+   config->capacity   = 1000;
+   config->old_format = format == 1;
+   config->compress   = format == 2;
+   playlist_config_set_path(config, path);
+   if ((pl = playlist_init(config)))
+      playlist_set_default_core_path(pl, "/c/new_libretro.so");
+   return pl;
+}
+
+static void lane_write_steps(void)
+{
+   char src[512], one[512], step[512], tmp[520];
+   unsigned format;
+   unsigned had = failures;
+
+   snprintf(src,  sizeof(src),  "%s/ws_src.lpl",  fixture_dir);
+   snprintf(one,  sizeof(one),  "%s/ws_one.lpl",  fixture_dir);
+   snprintf(step, sizeof(step), "%s/ws_step.lpl", fixture_dir);
+   snprintf(tmp,  sizeof(tmp),  "%s.tmp", step);
+   write_steps_fixture(src);
+
+   for (format = 0; format < 3; format++)
+   {
+      playlist_config_t c1, c2;
+      playlist_t *a = write_steps_load(&c1, src, one, format);
+      playlist_t *b = write_steps_load(&c2, src, step, format);
+      playlist_write_t *w;
+      char *da, *db, *before;
+      long la, lb, lbefore;
+      unsigned calls = 0;
+
+      CHECK(a && b && playlist_size(b) == 200, "write steps: load");
+      if (!a || !b)
+      {
+         playlist_free(a);
+         playlist_free(b);
+         return;
+      }
+      playlist_write_file(a);
+      w = playlist_write_begin(b);
+      CHECK(w != NULL, "write steps: begin (format %u)", format);
+      while (!playlist_write_step(w, b, write_steps_budget, NULL))
+         calls++;
+      CHECK(calls > 10, "write steps: %u calls", calls);
+      CHECK(playlist_write_end(w, b), "write steps: end (format %u)", format);
+      CHECK(!playlist_is_modified(b), "write steps: saved");
+      da = slurp(one, &la);
+      db = slurp(step, &lb);
+      CHECK(da && db && la == lb && !memcmp(da, db, (size_t)la),
+            "write steps: format %u differs (%ld vs %ld bytes)", format,
+            la, lb);
+      free(da);
+      free(db);
+
+      /* Abandoned part way */
+      before = slurp(step, &lbefore);
+      playlist_set_default_core_path(b, "/c/other_libretro.so");
+      w = playlist_write_begin(b);
+      CHECK(w && !playlist_write_step(w, b, write_steps_budget, NULL),
+            "write steps: a step that stops");
+      playlist_write_abort(w);
+      db = slurp(step, &lb);
+      CHECK(before && db && lb == lbefore && !memcmp(before, db,
+               (size_t)lb), "write steps: an abort changed the file");
+      CHECK(!path_is_valid(tmp), "write steps: an abort left %s", tmp);
+      CHECK(playlist_is_modified(b), "write steps: unsaved after abort");
+      free(before);
+      free(db);
+      playlist_free(a);
+      playlist_free(b);
+   }
+   if (failures == had)
+      fprintf(stderr, "[pass] write steps lane\n");
+}
+
 int main(int argc, char *argv[])
 {
    char cmd[600];
@@ -2091,6 +2220,7 @@ int main(int argc, char *argv[])
    lane_push_runtime_survives_failed_copy();
    lane_push_starts_without_thumbnail_flags();
    lane_push_order();
+   lane_write_steps();
 
 #ifdef _WIN32
    {
