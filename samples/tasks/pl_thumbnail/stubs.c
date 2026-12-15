@@ -24,12 +24,13 @@ void runloop_msg_queue_push(const char *msg, size_t len,
 
 gfx_thumbnail_path_data_t *gfx_thumbnail_path_init(void)
 { return (gfx_thumbnail_path_data_t*)calloc(1, sizeof(gfx_thumbnail_path_data_t)); }
+extern bool stub_thumbnails_resolve;
 bool gfx_thumbnail_set_system(gfx_thumbnail_path_data_t *path_data,
       const char *system, playlist_t *playlist)
-{ (void)path_data; (void)system; (void)playlist; return false; }
+{ (void)path_data; (void)system; (void)playlist; return stub_thumbnails_resolve; }
 bool gfx_thumbnail_set_content_playlist(gfx_thumbnail_path_data_t *path_data,
       playlist_t *playlist, size_t idx)
-{ (void)path_data; (void)playlist; (void)idx; return false; }
+{ (void)path_data; (void)playlist; (void)idx; return stub_thumbnails_resolve; }
 void gfx_thumbnail_dir_config_capture(gfx_thumbnail_dir_config_t *cfg)
 { (void)cfg; }
 bool gfx_thumbnail_update_path_cfg(gfx_thumbnail_path_data_t *path_data,

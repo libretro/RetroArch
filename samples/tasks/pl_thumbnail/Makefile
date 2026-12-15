@@ -9,6 +9,7 @@ LIBRETRO_COMM_DIR := $(REPO_ROOT)/libretro-common
 # the test; the task queue is the real one.  task_get_flags() is wrapped
 # so the test can count the handler's passes.
 SOURCES := pl_thumbnail_wait_test.c stubs.c \
+           $(REPO_ROOT)/tasks/task_nbio_slice.c \
            $(LIBRETRO_COMM_DIR)/queues/task_queue.c \
            $(LIBRETRO_COMM_DIR)/rthreads/rthreads.c \
            $(LIBRETRO_COMM_DIR)/rthreads/retro_eventcount.c \

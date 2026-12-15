@@ -122,11 +122,21 @@ void net_http_urlencode_full(char *dst, const char *src, size_t len)
 void task_window_progress_cb(retro_task_t *task) { (void)task; }
 
 static retro_atomic_int_t playlists_freed;
-playlist_t *playlist_init(const playlist_config_t *config)
-{ (void)config; return (playlist_t*)malloc(1); }
+playlist_parse_t *playlist_parse_begin(const playlist_config_t *config)
+{ (void)config; return (playlist_parse_t*)malloc(1); }
+int playlist_parse_step(playlist_parse_t *p,
+      bool (*budget_cb)(void *userdata), void *userdata)
+{ (void)p; (void)budget_cb; (void)userdata; return 1; }
+playlist_t *playlist_parse_end(playlist_parse_t *p)
+{ free(p); return (playlist_t*)malloc(1); }
+void playlist_parse_abort(playlist_parse_t *p) { free(p); }
 void playlist_free(playlist_t *playlist)
 { free(playlist); retro_atomic_fetch_add_int(&playlists_freed, 1); }
-size_t playlist_size(playlist_t *playlist) { (void)playlist; return 0; }
+/* A lane sets these for a playlist of entries that take no transfer */
+size_t stub_playlist_entries;
+bool stub_thumbnails_resolve;
+size_t playlist_size(playlist_t *playlist)
+{ (void)playlist; return stub_playlist_entries; }
 
 /* ---- counting the handler's passes ---- */
 
@@ -351,6 +361,48 @@ static void lane_finished_unthreaded(void)
             "its handle outlives the handler\n");
 }
 
+static bool download_running(retro_task_t *task, void *data)
+{
+   (void)data;
+   return task->handler == task_pl_thumbnail_download_handler;
+}
+
+/* Entries that take no transfer (here: no thumbnail path resolves) go
+ * as many to a step as the window has room for, not a step a
+ * thumbnail type each. */
+static void lane_batched(void)
+{
+   unsigned           had    = failures;
+   unsigned           ticks  = 0;
+   task_finder_data_t find_data;
+   playlist_config_t  config;
+
+   memset(&config, 0, sizeof(config));
+   strlcpy(config.path, "Lane.lpl", sizeof(config.path));
+   stub_playlist_entries   = 1000;
+   stub_thumbnails_resolve = true;
+   retro_atomic_store_release_int(&transfers_pushed, 0);
+   task_queue_init(false, NULL);
+   CHECK(task_push_pl_thumbnail_download("Lane System", &config,
+         "/thumbs"), "the batched download was not pushed");
+   find_data.func     = download_running;
+   find_data.userdata = NULL;
+   while (task_queue_find(&find_data) && ticks < 100000)
+   {
+      task_queue_check();
+      ticks++;
+   }
+   task_queue_deinit();
+   stub_playlist_entries   = 0;
+   stub_thumbnails_resolve = false;
+   CHECK(retro_atomic_load_acquire_int(&transfers_pushed) == 0,
+         "%d transfers", retro_atomic_load_acquire_int(&transfers_pushed));
+   /* One a step was 1 + 5 a entry */
+   CHECK(ticks < 200, "1000 entries took %u steps", ticks);
+   if (failures == had)
+      fprintf(stderr, "[pass] batched: 1000 entries in %u steps\n", ticks);
+}
+
 int main(void)
 {
    task_queue_init(true, NULL);
@@ -359,6 +411,7 @@ int main(void)
    lane_finished();
    task_queue_deinit();
    lane_finished_unthreaded();
+   lane_batched();
 
    if (failures)
    {

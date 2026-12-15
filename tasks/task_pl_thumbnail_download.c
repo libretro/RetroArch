@@ -47,6 +47,7 @@
 enum pl_thumb_status
 {
    PL_THUMB_BEGIN = 0,
+   PL_THUMB_PARSE,
    PL_THUMB_ITERATE_ENTRY,
    PL_THUMB_ITERATE_TYPE,
    PL_THUMB_END
@@ -69,6 +70,8 @@ typedef struct pl_thumb_handle
    char *playlist_path;
    char *dir_thumbnails;
    playlist_t *playlist;
+   /* The playlist read in flight, a share of the window a step */
+   playlist_parse_t *pl_thumb_parse;
    gfx_thumbnail_path_data_t *thumbnail_path_data;
    retro_task_t *http_task;
    /* The file the transfer in flight writes, lent to its callback */
@@ -392,6 +395,12 @@ static void free_pl_thumb_handle(pl_thumb_handle_t *pl_thumb)
       pl_thumb->playlist = NULL;
    }
 
+   if (pl_thumb->pl_thumb_parse)
+   {
+      playlist_parse_abort(pl_thumb->pl_thumb_parse);
+      pl_thumb->pl_thumb_parse = NULL;
+   }
+
    if (pl_thumb->thumbnail_path_data)
    {
       free(pl_thumb->thumbnail_path_data);
@@ -414,26 +423,23 @@ static void task_pl_thumb_free(retro_task_t *task)
 /* Playlist Thumbnail Download */
 /*******************************/
 
-static void task_pl_thumbnail_download_handler(retro_task_t *task)
+static bool pl_thumb_within_budget(void *ud)
 {
-   uint8_t flg;
-   pl_thumb_handle_t *pl_thumb = NULL;
+   return task_nbio_slice_within_budget(ud, 0, 0);
+}
+
+enum pl_thumb_step
+{
+   PL_THUMB_STEP_ON = 0,  /* more to do this step, if the window has room */
+   PL_THUMB_STEP_YIELD,   /* waiting: a transfer, or the window */
+   PL_THUMB_STEP_DONE
+};
+
+/* One state of the pass; @b is the step's share of the window. */
+static enum pl_thumb_step pl_thumb_step(retro_task_t *task,
+      pl_thumb_handle_t *pl_thumb, nbio_budget_t *b)
+{
    enum playlist_thumbnail_name_flags next_flag = PLAYLIST_THUMBNAIL_FLAG_INVALID;
-
-   if (!task)
-      goto task_finished;
-
-   if (!(pl_thumb = (pl_thumb_handle_t*)task->state))
-      goto task_finished;
-
-   flg = task_get_flags(task);
-
-   if ((flg & RETRO_TASK_FLG_CANCELLED) > 0)
-   {
-      if (pl_thumb_http_pending(task, pl_thumb))
-         return;
-      goto task_finished;
-   }
 
    switch (pl_thumb->status)
    {
@@ -442,8 +448,31 @@ static void task_pl_thumbnail_download_handler(retro_task_t *task)
          if (!path_is_valid(pl_thumb->playlist_config.path))
             goto task_finished;
 
-         if (!(pl_thumb->playlist = playlist_init(&pl_thumb->playlist_config)))
+         if (!(pl_thumb->pl_thumb_parse = playlist_parse_begin(
+               &pl_thumb->playlist_config)))
             goto task_finished;
+
+         pl_thumb->status = PL_THUMB_PARSE;
+         break;
+      case PL_THUMB_PARSE:
+         {
+            /* Read under the shared window, not in one blocking call */
+            int r = playlist_parse_step(pl_thumb->pl_thumb_parse,
+                  pl_thumb_within_budget, b);
+            if (!r)
+               return PL_THUMB_STEP_YIELD;
+            if (r < 0)
+            {
+               playlist_parse_abort(pl_thumb->pl_thumb_parse);
+               pl_thumb->pl_thumb_parse = NULL;
+               goto task_finished;
+            }
+            pl_thumb->playlist       = playlist_parse_end(
+                  pl_thumb->pl_thumb_parse);
+            pl_thumb->pl_thumb_parse = NULL;
+            if (!pl_thumb->playlist)
+               goto task_finished;
+         }
 
          pl_thumb->list_size = playlist_size(pl_thumb->playlist);
 
@@ -495,7 +524,7 @@ static void task_pl_thumbnail_download_handler(retro_task_t *task)
           * at a time... */
 
          if (pl_thumb_http_pending(task, pl_thumb))
-            break;
+            return PL_THUMB_STEP_YIELD;
 
          /* Check whether all thumbnail types have been processed */
          /* TODO/FIXME - turn 3 into 4 when we re-enable Named_Logos for fetching */
@@ -538,7 +567,48 @@ static void task_pl_thumbnail_download_handler(retro_task_t *task)
          goto task_finished;
    }
 
-   return;
+   return PL_THUMB_STEP_ON;
+
+task_finished:
+   return PL_THUMB_STEP_DONE;
+}
+
+static void task_pl_thumbnail_download_handler(retro_task_t *task)
+{
+   uint8_t flg;
+   nbio_budget_t b;
+   enum pl_thumb_step r;
+   pl_thumb_handle_t *pl_thumb = NULL;
+
+   if (!task)
+      goto task_finished;
+
+   if (!(pl_thumb = (pl_thumb_handle_t*)task->state))
+      goto task_finished;
+
+   flg = task_get_flags(task);
+
+   if ((flg & RETRO_TASK_FLG_CANCELLED) > 0)
+   {
+      if (pl_thumb_http_pending(task, pl_thumb))
+         return;
+      goto task_finished;
+   }
+
+   /* Entries whose thumbnails are all there already, or that cannot
+    * have any, take no transfer: as many of them as the window has
+    * room for go in one step, rather than a step a thumbnail type
+    * each. A transfer started ends the step. */
+   task_nbio_slice_open(&b);
+   do
+   {
+      r = pl_thumb_step(task, pl_thumb, &b);
+   } while (   r == PL_THUMB_STEP_ON
+            && !pl_thumb->http_task
+            && pl_thumb_within_budget(&b));
+   task_nbio_slice_close(&b);
+   if (r != PL_THUMB_STEP_DONE)
+      return;
 
 task_finished:
    /* Here, not in cleanup on the main thread; the finder reads only
