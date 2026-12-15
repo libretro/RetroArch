@@ -1973,13 +1973,12 @@ typedef struct video_screen_shown_box
 typedef struct video_views_redraw
 {
    video_views_map_t core;
-   video_views_map_t frame;
-   /* views_core_gen as core was published */
+   /* Scaling changes only the views. The rest belongs to core. */
+   struct retro_video_view scaled[RETRO_VIDEO_VIEWS_MAX];
+   unsigned core_dims;
    unsigned core_gen;
    video_screen_values_t resolved[RETRO_VIDEO_VIEWS_MAX];
-#ifdef HAVE_VIDEO_WINDOWS
    bool presented;
-#endif
 } video_views_redraw_t;
 
 #define VIDEO_VIEWS_REDRAW_WORDS \

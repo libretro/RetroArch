@@ -5800,7 +5800,6 @@ void video_driver_clear_views(void)
    memset(&video_st->views_frame,  0, sizeof(video_st->views_frame));
    memset(&video_st->views_layout, 0, sizeof(video_st->views_layout));
    memset(&video_st->views_screens, 0, sizeof(video_st->views_screens));
-   video_screen_images_clear();
    video_driver_views_publish_names(video_st);
    video_st->views_frame_dims   = 0;
    video_st->views_gen++;
@@ -5818,6 +5817,11 @@ void video_driver_clear_views(void)
       video_driver_screens_publish(video_st,
             video_driver_screens_insets(video_st));
    }
+#ifdef HAVE_THREADS
+   /* Withdraw the redraw's texture references before retiring them. */
+   video_driver_views_core_publish(video_st);
+#endif
+   video_screen_images_clear();
    video_st->headset_view     = VIDEO_HEADSET_VIEW_IMMERSIVE;
 #ifdef HAVE_VIDEO_WINDOWS
    /* The next content starts with no closes */
@@ -7127,7 +7131,7 @@ static VIDEO_NOINLINE const video_windows_frame_t *video_driver_windows_frame(
       out->core       = *core;
       out->core_gen   = rd ? rd->core_gen : video_st->views_core_gen;
    }
-   out->core_dims     = video_st->views_frame_dims;
+   out->core_dims     = rd ? rd->core_dims : video_st->views_frame_dims;
    /* Only the app thread takes display lists and lays out the UI; a
     * redraw keeps the last route */
    memset(out->window_ui, 0, sizeof(out->window_ui));
@@ -7392,7 +7396,8 @@ static VIDEO_NOINLINE void video_driver_views_core_publish(
    if (pub->core_gen != video_st->views_core_gen)
    {
       pub->core     = video_st->views_core;
-      pub->frame    = video_st->views_frame;
+      memcpy(pub->scaled, video_st->views_frame.views, sizeof(pub->scaled));
+      pub->core_dims = video_st->views_frame_dims;
       pub->core_gen = video_st->views_core_gen;
       changed       = true;
    }
@@ -7401,13 +7406,11 @@ static VIDEO_NOINLINE void video_driver_views_core_publish(
       memcpy(pub->resolved, video_st->screens_resolved, sizeof(pub->resolved));
       changed = true;
    }
-#ifdef HAVE_VIDEO_WINDOWS
    if (pub->presented != video_st->views_presented)
    {
       pub->presented = video_st->views_presented;
       changed = true;
    }
-#endif
    if (!changed)
       return;
    retro_seqlatch_publish(&video_st->views_redraw_box.seq,
@@ -7551,7 +7554,7 @@ static VIDEO_NOINLINE void video_driver_views_frame(
    bool windows = false;
    video_views_map_t *core = &video_st->views_core;
    const video_views_map_t *laid = core;
-   const video_views_map_t *frame = &video_st->views_frame;
+   bool was_presented;
    const video_screen_values_t *resolved = video_st->screens_resolved;
    unsigned screen;
 #ifdef HAVE_THREADS
@@ -7563,7 +7566,7 @@ static VIDEO_NOINLINE void video_driver_views_frame(
    {
       const video_views_redraw_t *rd = video_driver_views_redraw(video_st);
       laid     = &rd->core;
-      frame    = &rd->frame;
+      was_presented = rd->presented;
       resolved = rd->resolved;
    }
 #endif
@@ -7571,15 +7574,18 @@ static VIDEO_NOINLINE void video_driver_views_frame(
    windows     = settings->bools.video_windows_enable;
 #endif
    if (!redraw)
+   {
+      was_presented = video_st->views_presented;
       video_driver_screens_resolve(video_st, settings);
+   }
    for (screen = 0; screen < RETRO_VIDEO_VIEWS_MAX; screen++)
    {
       video_info->headset_screens[screen] = resolved[screen].xr;
       video_views_xr_normalize(&video_info->headset_screens[screen]);
    }
    /* The core's map, or one its frames are cut into */
-   map         = &video_st->views;
-   if (!map->num_views)
+   map         = redraw ? laid : &video_st->views;
+   if (!redraw && !map->num_views)
       map      = video_driver_views_split(video_st, settings, core_dims,
             data && render_frame && !redraw);
    flags.flags = 0;
@@ -7588,7 +7594,7 @@ static VIDEO_NOINLINE void video_driver_views_frame(
    allowed     = map->num_views
       && BIT32_GET(flags.flags, GFX_CTX_FLAGS_VIDEO_VIEWS);
    video_info->windows = NULL;
-   presented   = allowed && video_st->views_presented;
+   presented   = allowed && was_presented;
    /* Snapshotted again only when the map or a size changed */
    if (allowed && data && render_frame && !redraw)
    {
@@ -7657,7 +7663,18 @@ static VIDEO_NOINLINE void video_driver_views_frame(
             | video_info->windows->plan.hidden_mask) : 0;
       /* Laid out from the core's own map: a CPU filter's scaling must
        * not change a view's shape. The indices match the scaled map. */
-      video_info->views = *frame;
+#ifdef HAVE_THREADS
+      if (redraw)
+      {
+         const size_t offset = offsetof(video_views_map_t, num_views);
+         memcpy(video_info->views.views, video_st->views_redraw.scaled,
+               sizeof(video_info->views.views));
+         memcpy((unsigned char*)&video_info->views + offset,
+               (const unsigned char*)laid + offset, sizeof(*laid) - offset);
+      }
+      else
+#endif
+         video_info->views = video_st->views_frame;
 #ifdef HAVE_OPENXR
       /* An accepted tracked map's eyes, while the headset tracks. */
       if (     !redraw && vr_saved_valid

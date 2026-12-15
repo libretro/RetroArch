@@ -17165,8 +17165,7 @@ static void test_screen_shader_lifecycle(void)
          CHECK(   !video_st->views_core.own_preset[s]
                && !video_st->views_frame.own_preset[s]);
 #ifdef HAVE_THREADS
-      CHECK(   !video_st->views_published.core.own_preset[slot]
-            && !video_st->views_published.frame.own_preset[slot]);
+      CHECK(!video_st->views_published.core.own_preset[slot]);
 #endif
       video_st->data = &window_test_driver;
       video_st->poke = &window_test_poke;
