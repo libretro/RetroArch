@@ -56,6 +56,7 @@
 #include <stdarg.h>
 #include <stdint.h>
 #include <string.h>
+#include <time.h>
 #include <ctype.h>
 #include <math.h>
 #include <locale.h>
@@ -10336,7 +10337,11 @@ bool retroarch_main_init_core(int argc, char *argv[],
           * the log does not stop mid-list on a CPU that reports a lot
           * of them. */
          char str[192];
+         char timestamp[64];
          int len;
+         time_t now;
+         struct tm tm_now;
+
          retroarch_get_capabilities(RARCH_CAPABILITIES_CPU, str, sizeof(str));
 
          len = snprintf(str_output, sizeof(str_output),
@@ -10349,8 +10354,22 @@ bool retroarch_main_init_core(int argc, char *argv[],
             FILE_PATH_LOG_INFO " Git: %s\n",
             retroarch_git_version);
 #endif
+         len += snprintf(str_output + len, sizeof(str_output) - len,
+            FILE_PATH_LOG_INFO " Built: " __DATE__ "\n");
+
+         now = time(NULL);
+#ifdef _WIN32
+         localtime_s(&tm_now, &now);
+#elif defined(__ORBIS__)
+         tm_now = *localtime(&now);
+#else
+         localtime_r(&now, &tm_now);
+#endif
+         strftime(timestamp, sizeof(timestamp), "%b %d %Y %H:%M:%S", &tm_now);
+
          snprintf(str_output + len, sizeof(str_output) - len,
-               FILE_PATH_LOG_INFO " Built: " __DATE__ "\n");
+            FILE_PATH_LOG_INFO " Started: %s\n", timestamp);
+
          RARCH_LOG_OUTPUT("%s", str_output);
       }
 
@@ -10434,8 +10453,7 @@ bool retroarch_main_init_core(int argc, char *argv[],
             int major = 0, minor = 0;
             frontend->get_name(name, sizeof(name));
             frontend->get_os(osbuf, sizeof(osbuf), &major, &minor);
-            RARCH_LOG_OUTPUT(FILE_PATH_LOG_INFO
-                  " Running on: %s (%s %d.%d)\n",
+            RARCH_LOG_OUTPUT("Running on: %s (%s %d.%d)\n",
                   name, osbuf, major, minor);
          }
       }
