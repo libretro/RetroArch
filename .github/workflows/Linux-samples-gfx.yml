@@ -3433,6 +3433,21 @@ jobs:
              timeout 60 ./integer_scale_axis_test
           make clean
 
+      - name: Build and run viewport_fold_test (ASan + UBSan)
+        shell: bash
+        working-directory: samples/gfx/viewport_fold
+        run: |
+          set -eu
+          # video_viewport_fold_area(), pulled out of gfx/video_driver.c
+          # by extract_fold.awk: half folded, a wide picture keeps above
+          # the fold, stacked screens and custom viewports keep the
+          # whole window.
+          make clean SANITIZER=address,undefined && make -j$(nproc) all SANITIZER=address,undefined
+          test -x viewport_fold_test
+          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1 \
+             timeout 60 ./viewport_fold_test
+          make clean
+
       - name: Build and run set_rotation_deferred_test (ASan + UBSan)
         shell: bash
         working-directory: samples/gfx/set_rotation_deferred

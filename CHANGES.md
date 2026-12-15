@@ -78,6 +78,7 @@
 - INPUT/UDEV: Add wiimote sensor capabilities
 - IOS: Fix external keyboards
 - IOS: Add pd777 core
+- IOS: iPhone Duo: the picture is sized for the inner display, and half folded like a laptop the game keeps above the fold with the touch controls below it
 - LAKKA: RetroFlag specific options for safe shutdown and reset
 - LIBRETRO: ROM memory type added
 - LIBRETRO: Sensor interface clarifications

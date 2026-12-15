@@ -188,6 +188,7 @@ struct video_vp_param_snap
     * these, so a reader added outside the #if has to fail the build
     * rather than pick up whatever the stack held. */
    float    bias_portrait_x, bias_portrait_y;
+   unsigned fold;        /* VIDEO_SCALE_PACK(top, bottom) */
 #endif
    unsigned rotation, core_req_rotation;
    unsigned aspect_ratio_idx, si_scaling, si_axis;
@@ -8701,6 +8702,7 @@ void video_driver_publish_vp_params(void)
          video_float_bits(settings->floats.video_vp_bias_portrait_x);
    v[VIDEO_VP_SLOT_BIAS_PORTRAIT_Y] =
          video_float_bits(settings->floats.video_vp_bias_portrait_y);
+   v[VIDEO_VP_SLOT_FOLD]            = (int)video_st->display_fold;
 #endif
 
    /* Compare before writing. This runs once per frame as the catch-all,
@@ -8784,6 +8786,7 @@ static void video_driver_read_vp_params(struct video_vp_param_snap *ps)
                video_bits_float(v[VIDEO_VP_SLOT_BIAS_PORTRAIT_X]);
          ps->bias_portrait_y   =
                video_bits_float(v[VIDEO_VP_SLOT_BIAS_PORTRAIT_Y]);
+         ps->fold              = (unsigned)v[VIDEO_VP_SLOT_FOLD];
 #endif
          return;
       }
@@ -8801,6 +8804,22 @@ unsigned video_driver_get_rotation_snapshot(void)
    return video_driver_read_vp_rotation(false);
 }
 
+#if defined(RARCH_MOBILE)
+/* The area a picture keeps to: above the fold while the display is half
+ * folded, unless it is taller than wide (screens stacked), which stays
+ * whole and centred, its seam on the fold. */
+static unsigned video_viewport_fold_area(unsigned full_dims, unsigned fold,
+      unsigned aspect_ratio_idx, float aspect)
+{
+   if (     fold
+         && VIDEO_SCALE_W(fold) < VIDEO_SCALE_H(full_dims)
+         && aspect_ratio_idx != ASPECT_RATIO_CUSTOM
+         && aspect >= 1.0f)
+      return VIDEO_SCALE_PACK(VIDEO_SCALE_W(full_dims), VIDEO_SCALE_W(fold));
+   return full_dims;
+}
+#endif
+
 void video_driver_update_viewport(
       struct video_viewport* vp, bool force_full, bool keep_aspect, bool y_down)
 {
@@ -8811,6 +8830,7 @@ void video_driver_update_viewport(
    video_driver_state_t *video_st  = &video_driver_st;
    const gfx_ctx_driver_t *ctx     = &video_st->current_video_context;
    void *ctx_data                  = (void*)video_st->context_data;
+   unsigned dims                   = vp->full_dims;
 
    vp->pos  = VIDEO_POS_PACK(0, 0);
    vp->dims = vp->full_dims;
@@ -8897,24 +8917,52 @@ void video_driver_update_viewport(
    }
 #endif
 
+#if defined(RARCH_MOBILE)
+   dims     = video_viewport_fold_area(vp->full_dims, ps.fold,
+         ps.aspect_ratio_idx, video_driver_aspect_ratio);
+   vp->dims = dims;
+#endif
+
    if (video_scale_integer && !force_full)
       video_viewport_get_scaled_integer(video_st,
             &ps,
             vp,
-            vp->full_dims,
+            dims,
             video_driver_aspect_ratio, keep_aspect, y_down, rotation);
    else if (keep_aspect && !force_full)
    {
       /* Calculate device_aspect, using translate_aspect if available
        * (e.g. for SD TV detection on Raspberry Pi) */
-      float device_aspect = (float)VIDEO_SCALE_W(vp->full_dims) / VIDEO_SCALE_H(vp->full_dims);
+      float device_aspect = (float)VIDEO_SCALE_W(dims) / VIDEO_SCALE_H(dims);
       if (ctx->translate_aspect)
          device_aspect = ctx->translate_aspect(ctx_data,
-            VIDEO_SCALE_W(vp->full_dims), VIDEO_SCALE_H(vp->full_dims));
-      video_viewport_get_scaled_aspect(&ps, vp, vp->full_dims,
+            VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims));
+      video_viewport_get_scaled_aspect(&ps, vp, dims,
             y_down, device_aspect, video_driver_aspect_ratio);
    }
+
+#if defined(RARCH_MOBILE)
+   /* Bottom-up origin: the area above the fold is the top of the window */
+   if (dims != vp->full_dims && !y_down)
+      vp->pos = VIDEO_POS_PACK(VIDEO_POS_X(vp->pos), VIDEO_POS_Y(vp->pos)
+            + (int)VIDEO_SCALE_H(vp->full_dims) - (int)VIDEO_SCALE_H(dims));
+#endif
 }
+
+#if defined(RARCH_MOBILE)
+void video_driver_set_display_fold(unsigned top, unsigned bottom)
+{
+   video_driver_state_t *video_st = &video_driver_st;
+   unsigned fold                  = VIDEO_SCALE_PACK(top, bottom);
+   if (fold == video_st->display_fold)
+      return;
+   video_st->display_fold = fold;
+   /* Published before the poke, so the resize it asks for reads it */
+   if (config_get_ptr())
+      video_driver_publish_vp_params();
+   video_driver_apply_state_changes();
+}
+#endif
 
 void video_driver_restore_cached(void *settings_data)
 {

@@ -909,10 +909,53 @@ retro_time_t cocoa_last_vblank_time(void)
    }
 }
 
+/* Where the display folds across its width (iPhone Duo half open and
+ * held like a laptop); nothing when it folds like a book or lies flat */
+- (void)updateDisplayFold
+{
+#if defined(RARCH_MOBILE)
+   unsigned top = 0, bottom = 0;
+   UIView *render = [apple_platform renderView];
+   /* Reserved regions are iOS / tvOS 27.1; only active ones are listed,
+    * and a division is active only while half open */
+   if (render && apple_runtime_available(0, APPLE_RUNTIME_VER(27, 1, 0),
+            APPLE_RUNTIME_VER(27, 1, 0)))
+   {
+      id region;
+      float scale = [render contentScaleFactor];
+      id kind     = apple_rt_get_id(apple_rt_class("UIViewReservedRegionKind"),
+            sel_registerName("divisionRegionKind"));
+      NSArray *all = ((id (*)(id, SEL, id, NSUInteger))objc_msgSend)(
+            self.view, sel_registerName("reservedRegionsOfKind:options:"),
+            kind, (NSUInteger)0);
+      for (region in all)
+      {
+         /* A CGRect is returned in memory everywhere but arm64 */
+         CGRect frame = [self.view convertRect:apple_rt_get_large_struct(
+               CGRect, region, sel_registerName("frame")) toView:render];
+         if (frame.size.width > frame.size.height && frame.origin.y > 0)
+         {
+            top    = (unsigned)(frame.origin.y * scale);
+            bottom = (unsigned)((frame.origin.y + frame.size.height) * scale);
+         }
+      }
+   }
+   video_driver_set_display_fold(top, bottom);
+#endif
+}
+
+/* UIKit runs this again when a region read here changes */
+- (void)updateViewConstraints
+{
+   [self updateDisplayFold];
+   [super updateViewConstraints];
+}
+
 - (void)viewDidLayoutSubviews
 {
    [super viewDidLayoutSubviews];
    [self publishWindowScreen];
+   [self updateDisplayFold];
    [[RetroArch_iOS get] layoutRenderView];
 #if defined(HAVE_OPENGL)
    /* Runs on the main thread; refresh the published backing size so a
