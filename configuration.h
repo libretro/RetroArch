@@ -604,6 +604,7 @@ typedef struct settings
 #endif
       int input_turbo_bind;
       int media_player_subtitle_delay;
+      int menu_changed_setting_source;
    } ints;
 
    struct

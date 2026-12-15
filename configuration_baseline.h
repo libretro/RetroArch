@@ -25,7 +25,7 @@ void config_baseline_menu_open(void);
 /* Any thread drawing the menu. False when this setting cannot be
  * compared or no baseline is built; never builds one itself. */
 bool config_baseline_compare_setting(const struct settings *current,
-      const struct rarch_setting *setting, bool *differs);
+      const struct rarch_setting *setting, int source, bool *differs);
 #endif
 
 RETRO_END_DECLS

@@ -7001,18 +7001,20 @@ static void config_migrate_leaderboards(settings_t *settings, const char *value)
 
 #ifdef HAVE_MENU
 /* Menu comparison baseline: the global configuration as the loader
- * would leave it, so the menu can tint a value that differs from it.
+ * would leave it, or the defaults it is loaded over, so the menu can
+ * tint a value that differs from the one picked.
  *
  * Built on the main thread only - on menu open when the file changed
  * on disk, and when the global configuration is saved or reloaded
  * while the menu is up - and read by whichever thread draws the menu,
- * which under threaded video is the video thread.  Two slots are
+ * which under threaded video is the video thread.  The slots are
  * allocated on the first build and live until retroarch_config_deinit(),
  * which runs after the video thread is gone.  A build fills the slot
  * that is not live and publishes it with a release store, so a reader
  * never touches freed memory, and never a slot being filled unless two
  * builds land inside one menu_entry_get() - at worst one frame of
- * wrong tint, never a fault.
+ * wrong tint, never a fault.  The defaults have one slot, refilled in
+ * place by config_load(), under the same bound.
  *
  * Everything a comparison needs is resolved at build time: numeric
  * values sit in a sorted table of packed keys, strings are normalised
@@ -7094,8 +7096,10 @@ typedef struct config_baseline
 static config_baseline_t *config_baseline_slots;
 static int64_t config_baseline_mtime;
 static bool config_baseline_stale = true;
-/* 0: no baseline; otherwise the live slot plus one */
-static retro_atomic_int_t config_baseline_live;
+/* By enum menu_changed_setting_source. 0: no baseline; otherwise the
+ * slot to compare with plus one */
+static retro_atomic_int_t
+      config_baseline_live[MENU_CHANGED_SETTING_SOURCE_LAST];
 
 static bool config_baseline_add(config_baseline_t *baseline,
       const settings_t *scratch, const void *ptr, size_t size,
@@ -7650,8 +7654,9 @@ static void config_baseline_update(config_file_t *conf)
    config_baseline_stale = false;
    if (!path_get_mtime(path, &config_baseline_mtime))
       config_baseline_mtime = -1;
-   /* No defaults taken: config_load() has not run */
-   if (!config_baseline_slots)
+   /* No defaults taken: config_load() has not run, or had no memory */
+   if (!retro_atomic_load_acquire_int(
+            &config_baseline_live[MENU_CHANGED_SETTING_SOURCE_DEFAULT]))
       return;
    if (!conf)
    {
@@ -7659,14 +7664,17 @@ static void config_baseline_update(config_file_t *conf)
          own = config_file_new_from_path_to_string(path);
       if (!own)
       {
-         retro_atomic_store_release_int(&config_baseline_live, 0);
+         retro_atomic_store_release_int(
+               &config_baseline_live[MENU_CHANGED_SETTING_SOURCE_CONFIG], 0);
          return;
       }
       conf = own;
    }
-   live = retro_atomic_load_acquire_int(&config_baseline_live);
+   live = retro_atomic_load_acquire_int(
+         &config_baseline_live[MENU_CHANGED_SETTING_SOURCE_CONFIG]);
    slot = &config_baseline_slots[(live == 1) ? 1 : 0];
-   retro_atomic_store_release_int(&config_baseline_live,
+   retro_atomic_store_release_int(
+         &config_baseline_live[MENU_CHANGED_SETTING_SOURCE_CONFIG],
          config_baseline_build(slot, conf,
                &config_baseline_slots[CONFIG_BASELINE_SLOT_DEFAULTS])
          ? (int)(slot - config_baseline_slots) + 1 : 0);
@@ -7703,9 +7711,13 @@ static void config_baseline_capture_defaults(void)
 {
    config_file_t *empty;
    config_baseline_stale = true;
-   /* Before any slot goes live, so nothing draws from them yet; a
-    * reload with the menu up would retire the live slot first */
-   retro_atomic_store_release_int(&config_baseline_live, 0);
+   /* Retired first: on a reload the menu may be up. The slots stay
+    * allocated whatever happens here, as the video thread may be in
+    * the middle of a comparison. */
+   retro_atomic_store_release_int(
+         &config_baseline_live[MENU_CHANGED_SETTING_SOURCE_CONFIG], 0);
+   retro_atomic_store_release_int(
+         &config_baseline_live[MENU_CHANGED_SETTING_SOURCE_DEFAULT], 0);
    if (!config_baseline_slots)
    {
       config_baseline_slots = (config_baseline_t*)
@@ -7716,20 +7728,22 @@ static void config_baseline_capture_defaults(void)
    }
    if (!(empty = config_file_new_alloc()))
       return;
-   if (!config_baseline_build(
+   if (config_baseline_build(
             &config_baseline_slots[CONFIG_BASELINE_SLOT_DEFAULTS],
             empty, NULL))
-   {
-      free(config_baseline_slots);
-      config_baseline_slots = NULL;
-   }
+      retro_atomic_store_release_int(
+            &config_baseline_live[MENU_CHANGED_SETTING_SOURCE_DEFAULT],
+            CONFIG_BASELINE_SLOT_DEFAULTS + 1);
    config_file_free(empty);
 }
 
 /* After the drivers, so no thread can still be drawing the menu */
 static void config_baseline_deinit(void)
 {
-   retro_atomic_store_release_int(&config_baseline_live, 0);
+   retro_atomic_store_release_int(
+         &config_baseline_live[MENU_CHANGED_SETTING_SOURCE_CONFIG], 0);
+   retro_atomic_store_release_int(
+         &config_baseline_live[MENU_CHANGED_SETTING_SOURCE_DEFAULT], 0);
    free(config_baseline_slots);
    config_baseline_slots = NULL;
    config_baseline_stale = true;
@@ -7753,9 +7767,26 @@ static int config_baseline_search(const uint32_t *keys, size_t stride,
          ? (int)lo : -1;
 }
 
+/* Two path values that differ as text: a save leaves out a trailing
+ * separator and writes an empty path as "default", and neither of
+ * those is a change. */
+static bool config_baseline_path_differs(const char *a, const char *b)
+{
+   size_t a_len = strlen(a);
+   size_t b_len = strlen(b);
+   if (     (!a_len || string_is_equal(a, "default"))
+         && (!b_len || string_is_equal(b, "default")))
+      return false;
+   if (a_len > 1 && PATH_CHAR_IS_SLASH(a[a_len - 1]) && a[a_len - 2] != ':')
+      a_len--;
+   if (b_len > 1 && PATH_CHAR_IS_SLASH(b[b_len - 1]) && b[b_len - 2] != ':')
+      b_len--;
+   return a_len != b_len || memcmp(a, b, a_len) != 0;
+}
+
 /* Any thread drawing the menu */
 bool config_baseline_compare_setting(const struct settings *current,
-      const struct rarch_setting *setting, bool *differs)
+      const struct rarch_setting *setting, int source, bool *differs)
 {
    enum config_baseline_type type;
    const config_baseline_t *baseline;
@@ -7764,9 +7795,10 @@ bool config_baseline_compare_setting(const struct settings *current,
    uintptr_t start, at;
    int live, idx;
 
-   if (!current || !setting || !differs)
+   if (     !current || !setting || !differs
+         || (unsigned)source >= MENU_CHANGED_SETTING_SOURCE_LAST)
       return false;
-   live = retro_atomic_load_acquire_int(&config_baseline_live);
+   live = retro_atomic_load_acquire_int(&config_baseline_live[source]);
    if (!live)
       return false;
    baseline = &config_baseline_slots[live - 1];
@@ -7809,6 +7841,7 @@ bool config_baseline_compare_setting(const struct settings *current,
       case ST_STRING:
       case ST_STRING_OPTIONS:
          {
+            const char *base;
             const char *str = setting->value.target.string;
             at              = (uintptr_t)str;
             if (     !str
@@ -7823,9 +7856,11 @@ bool config_baseline_compare_setting(const struct settings *current,
             if (idx < 0)
                return false;
             /* As the loader cuts it to the field */
-            *differs = strncmp(str,
-                  baseline->pool + baseline->strs[idx].str_pool_offset,
-                  setting->size - 1) != 0;
+            base     = baseline->pool + baseline->strs[idx].str_pool_offset;
+            *differs = strncmp(str, base, setting->size - 1) != 0;
+            if (     *differs
+                  && at - (uintptr_t)&current->paths < sizeof(current->paths))
+               *differs = config_baseline_path_differs(str, base);
             return true;
          }
       case ST_BIND:
