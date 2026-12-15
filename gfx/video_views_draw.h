@@ -56,6 +56,8 @@
  *                                   1-255, 255 solid. Undefined: solid.
  *   VV_FILL(drv, ctx, cut, alpha)   @cut filled black at @alpha, for a
  *                                   blank inset. Undefined: not drawn.
+ *   VV_VIEW_AT(drv, ctx, v)         select view v from the borrowed chains;
+ *                                  NULL chains select no views
  *   VV_FILL_AT(drv, ctx, i)         whether this call fills placement
  *                                   @i, a blank inset. Undefined: every
  *                                   one
@@ -348,6 +350,9 @@ static void VV_FN(draw_placements)(VV_DRV *drv, const VV_DRAW *ctx,
             || (!fill && (   (p->flags & VIDEO_VIEWS_PLACEMENT_BLANK)
 #ifdef VV_IMAGE
                           || (image && !image_map->image_tex[p->view])
+#endif
+#ifdef VV_VIEW_AT
+                          || (!image && (!chains || !VV_VIEW_AT(drv, ctx, p->view)))
 #endif
                           || (!image && !chains[p->view])))
             || !video_views_visible(layout, p, dims, &cut))
@@ -1397,6 +1402,7 @@ static bool VV_FN(image_build)(VV_DRV *drv, video_views_own_t *own,
 #undef VV_PASS
 #undef VV_ALPHA
 #undef VV_FILL
+#undef VV_VIEW_AT
 #undef VV_FILL_AT
 #undef VV_IMAGE_MAP
 #undef VV_IMAGE

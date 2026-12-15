@@ -6007,6 +6007,7 @@ struct gl2_views_draw
    GLuint target;
    unsigned target_height;
    unsigned frame_count;
+   unsigned views;  /* view placements drawn by this call */
    unsigned images; /* screens whose image placements are drawn */
    unsigned fills; /* blank insets filled, bit i placement i */
 };
@@ -6069,6 +6070,7 @@ static void *gl2_views_image_create(gl2_t *gl, unsigned s);
       &(p)->mvp)
 #define VV_ALPHA(p, d, a)               gl2_views_alpha(a)
 #define VV_FILL(p, d, c, a)             gl2_views_fill(p, d, c, a)
+#define VV_VIEW_AT(p, d, i)             (((d)->views >> (i)) & 1u)
 #define VV_FILL_AT(p, d, i)             (((d)->fills >> (i)) & 1u)
 #define VV_IMAGE_MAP(p, d)              (&(d)->video_info->views)
 #define VV_IMAGE(p, d, s, r, c, n, ch)  gl2_views_draw_image(p, d, s, r, c, \
@@ -7416,7 +7418,6 @@ static void gl2_views_image_draw(gl2_t *gl, struct gl2_views_draw *d,
       const video_views_picks_t *picks, bool blend)
 {
    unsigned j, depth;
-   void *one[RETRO_VIDEO_VIEWS_MAX];
    struct retro_video_view v;
    const video_views_map_t *map = &d->video_info->views;
    unsigned i                   = RETRO_VIDEO_VIEWS_MAX + s;
@@ -7491,10 +7492,8 @@ static void gl2_views_image_draw(gl2_t *gl, struct gl2_views_draw *d,
    if (ready)
    {
       gl2_views_preset_view(gl, d->video_info, i, vp_dims, d->frame_count);
-      for (j = 0; j < RETRO_VIDEO_VIEWS_MAX; j++)
-         one[j] = NULL;
       d->images = 1u << s;
-      gl2_vv_draw_placements(gl, d, layout, one, all_areas, target_dims,
+      gl2_vv_draw_placements(gl, d, layout, NULL, all_areas, target_dims,
             picks, 0, blend);
       d->images = 0;
       if (depth > 1)
@@ -7549,6 +7548,7 @@ static void gl2_views_render(gl2_t *gl,
    d.target        = blend ? canvas->fbo : 0;
    d.target_height = VIDEO_SCALE_H(target_dims);
    d.frame_count   = frame_count;
+   d.views         = ~0u;
    d.images        = chained ? 0 : ~0u;
    d.fills         = chained ? 0 : ~0u;
 
@@ -7567,10 +7567,9 @@ static void gl2_views_render(gl2_t *gl,
             blend || !layout->offscreen, target_dims, picks, direct, blend);
    else
    {
-      unsigned j, k, vdepth;
+      unsigned k, vdepth;
       bool ready;
       gl2_views_own_t *own;
-      void *one[RETRO_VIDEO_VIEWS_MAX];
       unsigned n                  = layout->num_placements;
       unsigned started            = 0;
       unsigned pictured           = 0;
@@ -7602,10 +7601,8 @@ static void gl2_views_render(gl2_t *gl,
                      | VIDEO_VIEWS_PLACEMENT_INSET))
                == (VIDEO_VIEWS_PLACEMENT_BLANK | VIDEO_VIEWS_PLACEMENT_INSET))
          {
-            for (j = 0; j < RETRO_VIDEO_VIEWS_MAX; j++)
-               one[j] = NULL;
             d.fills = 1u << (k - n);
-            gl2_vv_draw_placements(gl, &d, layout, one,
+            gl2_vv_draw_placements(gl, &d, layout, NULL,
                   blend || !layout->offscreen, target_dims, picks, 0, blend);
             d.fills = 0;
             continue;
@@ -7624,10 +7621,8 @@ static void gl2_views_render(gl2_t *gl,
                      target_dims, picks, blend);
                continue;
             }
-            for (j = 0; j < RETRO_VIDEO_VIEWS_MAX; j++)
-               one[j] = NULL;
             d.images = 1u << i;
-            gl2_vv_draw_placements(gl, &d, layout, one,
+            gl2_vv_draw_placements(gl, &d, layout, NULL,
                   blend || !layout->offscreen, target_dims, picks, 0, blend);
             d.images = 0;
             continue;
@@ -7636,11 +7631,10 @@ static void gl2_views_render(gl2_t *gl,
                || (started & (1u << i)))
             continue;
          started |= 1u << i;
-         for (j = 0; j < RETRO_VIDEO_VIEWS_MAX; j++)
-            one[j] = (j == i) ? chains[i] : NULL;
+         d.views = 1u << i;
          if (direct & (1u << i))
          {
-            gl2_vv_draw_placements(gl, &d, layout, one,
+            gl2_vv_draw_placements(gl, &d, layout, chains,
                   blend || !layout->offscreen, target_dims, picks, direct,
                   blend);
             continue;
@@ -7691,7 +7685,7 @@ static void gl2_views_render(gl2_t *gl,
          {
             gl2_views_preset_view(gl, video_info, i, rects[i].dims,
                   frame_count);
-            gl2_vv_draw_placements(gl, &d, layout, one,
+            gl2_vv_draw_placements(gl, &d, layout, chains,
                   blend || !layout->offscreen, target_dims, picks, 0, blend);
 #ifdef HAVE_GLSL
             if (gl->views.in_place_tex)
