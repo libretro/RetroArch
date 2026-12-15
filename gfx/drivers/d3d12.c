@@ -12113,29 +12113,22 @@ static bool d3d12_gfx_frame_body(void *data, const void *frame,
       video_frame_info_t *info);
 
 #ifdef HAVE_DXGI_HDR
-/* What the views draw this frame, by the main window's HDR pass: SDR,
- * PQ-encoded HDR10 or linear scRGB. The same reading that pass makes
- * of the back buffer, which is in the views' format. */
+/* Match the source encoding used by the main HDR pass. */
 static unsigned d3d12_views_content(const d3d12_video_t *d3d12,
-      int shader_hdr_mode)
+      bool shader_active)
 {
-   DXGI_FORMAT format = d3d12_views_format(d3d12);
+   enum glslang_format fmt;
+   bool linear_scrgb = false;
    if (!(d3d12->flags & D3D12_ST_FLAG_HDR_ENABLE))
       return D3D12_VIEWS_CONTENT_SDR;
-   if (d3d12->chain.bit_depth == DXGI_SWAPCHAIN_BIT_DEPTH_16) /* scRGB */
-   {
-      if (shader_hdr_mode == 2)
-         return D3D12_VIEWS_CONTENT_LINEAR;
-      if (shader_hdr_mode == 0)
-         return D3D12_VIEWS_CONTENT_SDR;
-      if (     (d3d12->flags & D3D12_ST_FLAG_SOURCE_FP16)
-            && format == DXGI_FORMAT_R16G16B16A16_FLOAT)
-         return D3D12_VIEWS_CONTENT_LINEAR;
-      return (format == DXGI_FORMAT_R10G10B10A2_UNORM)
-         ? D3D12_VIEWS_CONTENT_PQ : D3D12_VIEWS_CONTENT_SDR;
-   }
-   return shader_hdr_mode <= 0
-      ? D3D12_VIEWS_CONTENT_SDR : D3D12_VIEWS_CONTENT_PQ;
+   fmt = d3d12_hdr_content_format(d3d12, shader_active, &linear_scrgb);
+   if (fmt == SLANG_FORMAT_A2B10G10R10_UNORM_PACK32)
+      return D3D12_VIEWS_CONTENT_PQ;
+   if (fmt == SLANG_FORMAT_R16G16B16A16_SFLOAT)
+      return (linear_scrgb
+            || d3d12->chain.bit_depth == DXGI_SWAPCHAIN_BIT_DEPTH_16)
+         ? D3D12_VIEWS_CONTENT_LINEAR : D3D12_VIEWS_CONTENT_PQ;
+   return D3D12_VIEWS_CONTENT_SDR;
 }
 #endif
 
@@ -12220,23 +12213,6 @@ static DXGI_FORMAT d3d12_window_format(const d3d12_video_t *d3d12,
 }
 
 #ifdef HAVE_DXGI_HDR
-static unsigned d3d12_window_content(const d3d12_video_t *d3d12,
-      bool shader_active)
-{
-   enum glslang_format fmt;
-   bool linear_scrgb = false;
-   if (!(d3d12->flags & D3D12_ST_FLAG_HDR_ENABLE))
-      return D3D12_VIEWS_CONTENT_SDR;
-   fmt = d3d12_hdr_content_format(d3d12, shader_active, &linear_scrgb);
-   if (fmt == SLANG_FORMAT_A2B10G10R10_UNORM_PACK32)
-      return D3D12_VIEWS_CONTENT_PQ;
-   if (fmt == SLANG_FORMAT_R16G16B16A16_SFLOAT)
-      return (linear_scrgb
-            || d3d12->chain.bit_depth == DXGI_SWAPCHAIN_BIT_DEPTH_16)
-         ? D3D12_VIEWS_CONTENT_LINEAR : D3D12_VIEWS_CONTENT_PQ;
-   return D3D12_VIEWS_CONTENT_SDR;
-}
-
 /* Window @w's HDR mode for this frame, by its display's setting and
  * whether that display is in HDR (asked of its output once it is made,
  * moved or its settings change), and its outcome published where it
@@ -12888,7 +12864,7 @@ static VIDEO_NOINLINE void d3d12_windows_record(d3d12_video_t *d3d12,
    D3D12GraphicsCommandList cmd   = d3d12->queue.cmd;
    const video_windows_frame_t *f = video_info->windows;
 #ifdef HAVE_DXGI_HDR
-   unsigned content               = d3d12_window_content(d3d12,
+   unsigned content               = d3d12_views_content(d3d12,
          video_info->shader_active);
 #else
    unsigned content               = 0;
@@ -13767,7 +13743,7 @@ recording_resize_deferred:;
    memset(&view_picks, 0, sizeof(view_picks));
    views = d3d12_views_setup(d3d12, video_info, frame,
 #ifdef HAVE_DXGI_HDR
-         d3d12_views_content(d3d12, shader_hdr_mode)
+         d3d12_views_content(d3d12, video_info->shader_active)
             != D3D12_VIEWS_CONTENT_SDR, &views_blend,
 #else
          false, &views_blend,

@@ -9300,25 +9300,22 @@ static void d3d11_menu_texture_draw(d3d11_video_t *d3d11)
 #endif
 
 #ifdef HAVE_DXGI_HDR
-/* What the views draw this frame, by the main window's HDR pass: SDR,
- * PQ-encoded HDR10 or linear scRGB, the same reading that pass makes of
- * the back buffer, @bb_format */
+/* Match the source encoding used by the main HDR pass. */
 static unsigned d3d11_views_content(const d3d11_video_t *d3d11,
-      int shader_hdr_mode, DXGI_FORMAT bb_format)
+      bool shader_active)
 {
+   enum glslang_format fmt;
+   bool linear_scrgb = false;
    if (!(d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE))
       return D3D11_VIEWS_CONTENT_SDR;
-   if (d3d11->chain_bit_depth == DXGI_SWAPCHAIN_BIT_DEPTH_16) /* scRGB */
-   {
-      if (shader_hdr_mode == 2)
-         return D3D11_VIEWS_CONTENT_LINEAR;
-      if (shader_hdr_mode == 0)
-         return D3D11_VIEWS_CONTENT_SDR;
-      return (bb_format == DXGI_FORMAT_R10G10B10A2_UNORM)
-         ? D3D11_VIEWS_CONTENT_PQ : D3D11_VIEWS_CONTENT_SDR;
-   }
-   return shader_hdr_mode <= 0
-      ? D3D11_VIEWS_CONTENT_SDR : D3D11_VIEWS_CONTENT_PQ;
+   fmt = d3d11_hdr_content_format(d3d11, shader_active, &linear_scrgb);
+   if (fmt == SLANG_FORMAT_A2B10G10R10_UNORM_PACK32)
+      return D3D11_VIEWS_CONTENT_PQ;
+   if (fmt == SLANG_FORMAT_R16G16B16A16_SFLOAT)
+      return (linear_scrgb
+            || d3d11->chain_bit_depth == DXGI_SWAPCHAIN_BIT_DEPTH_16)
+         ? D3D11_VIEWS_CONTENT_LINEAR : D3D11_VIEWS_CONTENT_PQ;
+   return D3D11_VIEWS_CONTENT_SDR;
 }
 #endif
 
@@ -9391,23 +9388,6 @@ static DXGI_FORMAT d3d11_window_format(const struct d3d11_window *win)
 }
 
 #ifdef HAVE_DXGI_HDR
-static unsigned d3d11_window_content(const d3d11_video_t *d3d11,
-      bool shader_active)
-{
-   enum glslang_format fmt;
-   bool linear_scrgb = false;
-   if (!(d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE))
-      return D3D11_VIEWS_CONTENT_SDR;
-   fmt = d3d11_hdr_content_format(d3d11, shader_active, &linear_scrgb);
-   if (fmt == SLANG_FORMAT_A2B10G10R10_UNORM_PACK32)
-      return D3D11_VIEWS_CONTENT_PQ;
-   if (fmt == SLANG_FORMAT_R16G16B16A16_SFLOAT)
-      return (linear_scrgb
-            || d3d11->chain_bit_depth == DXGI_SWAPCHAIN_BIT_DEPTH_16)
-         ? D3D11_VIEWS_CONTENT_LINEAR : D3D11_VIEWS_CONTENT_PQ;
-   return D3D11_VIEWS_CONTENT_SDR;
-}
-
 /* Window @w's HDR mode for this frame, by its display's setting and
  * whether that display is in HDR (asked of its output once it is made,
  * moved or its settings change), and its outcome published where it
@@ -10804,7 +10784,7 @@ static bool d3d11_gfx_frame_body(
    memset(&view_picks, 0, sizeof(view_picks));
    views = d3d11_views_setup(d3d11, video_info, frame,
 #ifdef HAVE_DXGI_HDR
-         d3d11_views_content(d3d11, shader_hdr_mode, back_buffer_format)
+         d3d11_views_content(d3d11, video_info->shader_active)
             != D3D11_VIEWS_CONTENT_SDR, &views_blend,
 #else
          false, &views_blend,
@@ -11121,7 +11101,7 @@ static bool d3d11_gfx_frame_body(
          || !d3d11->chain.shader_preset->passes;
 #ifdef HAVE_DXGI_HDR
       views_src.hdr          = !views_src.stock
-         && d3d11_views_content(d3d11, shader_hdr_mode, back_buffer_format)
+         && d3d11_views_content(d3d11, video_info->shader_active)
             != D3D11_VIEWS_CONTENT_SDR;
 #else
       views_src.hdr          = false;
@@ -11516,7 +11496,7 @@ static bool d3d11_gfx_frame_body(
          && !(d3d11->flags & D3D11_ST_FLAG_FRAME_DUPE_LOCK))
       d3d11_windows_draw(d3d11, video_info, views, view_chains, &views_src,
 #ifdef HAVE_DXGI_HDR
-            d3d11_window_content(d3d11, video_info->shader_active)
+            d3d11_views_content(d3d11, video_info->shader_active)
 #else
             0
 #endif
