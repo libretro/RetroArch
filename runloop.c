@@ -6531,8 +6531,11 @@ static bool runloop_path_init_subsystem(runloop_state_t *runloop_st)
          sys_info->subsystem.size,
          path_get(RARCH_PATH_SUBSYSTEM))))
    {
+      /* No list when a subsystem was asked for with no content
+       * (--subsystem with no files): the content load then says the
+       * files are missing, rather than this reading through NULL */
       unsigned num_content = MIN(info->num_roms,
-            subsystem_path_empty
+            (subsystem_path_empty || !runloop_st->subsystem_fullpaths)
             ? 0
             : (unsigned)runloop_st->subsystem_fullpaths->size);
 

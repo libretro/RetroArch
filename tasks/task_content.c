@@ -1934,7 +1934,8 @@ static void content_file_set_attributes(
    {
       size_t i;
 
-      for (i = 0; i < subsystem->size; i++)
+      /* A subsystem that takes no content may have no list */
+      for (i = 0; subsystem && i < subsystem->size; i++)
       {
          union string_list_elem_attr attr;
 
