@@ -79,7 +79,10 @@ enum content_playlist_flags
    CNT_PLAYLIST_FLG_COMPRESSED = (1 << 2),
    CNT_PLAYLIST_FLG_CACHED_EXT = (1 << 3),
    /* read by playlist_parse_begin_header(): no entries, never written */
-   CNT_PLAYLIST_FLG_HEADER_ONLY = (1 << 4)
+   CNT_PLAYLIST_FLG_HEADER_ONLY = (1 << 4),
+   /* An entry string was set other than by reading the file: the
+    * entries' strings are no longer all in the store */
+   CNT_PLAYLIST_FLG_STRINGS_SET = (1 << 5)
 };
 
 struct content_playlist
@@ -100,7 +103,8 @@ struct content_playlist
     * blocks the playlist owns, not a strdup() each. Strings set later
     * (an update, a rename) are strdup()ed as before, so a long session
     * does not grow it; one replaced is left in its block. Released
-    * with the playlist. NULL until the first is read. */
+    * with the playlist, or by the last playlist_lend() still holding
+    * it. NULL until the first is read. */
    struct file_list_strings *strings;
 
    playlist_manual_scan_record_t scan_record; /* ptr alignment */
@@ -688,6 +692,7 @@ static char *playlist_str_read(playlist_t *playlist, const char *s)
             ? playlist->file_size : (1 << 20)));
    if ((out = file_list_strings_dup(playlist->strings, s)))
       return out;
+   playlist->flags |= CNT_PLAYLIST_FLG_STRINGS_SET;
    return strdup(s);
 }
 
@@ -1261,7 +1266,7 @@ void playlist_dedup_free(playlist_dedup_t *dedup)
  *
  * Returns: true when the field now holds a copy of @src.
  **/
-static bool playlist_entry_replace_str(const playlist_t *playlist,
+static bool playlist_entry_replace_str(playlist_t *playlist,
       char **dst, const char *src)
 {
    char *replacement = strdup(src);
@@ -1269,6 +1274,7 @@ static bool playlist_entry_replace_str(const playlist_t *playlist,
    if (!replacement)
       return false;
 
+   playlist->flags |= CNT_PLAYLIST_FLG_STRINGS_SET;
    /* One read from the file stays in the store until it goes */
    playlist_str_free(playlist, *dst);
    *dst = replacement;
@@ -1552,6 +1558,7 @@ bool playlist_push_runtime(playlist_t *playlist,
 
    memset(&playlist->entries[0], 0, sizeof(struct playlist_entry));
 
+   playlist->flags                     |= CNT_PLAYLIST_FLG_STRINGS_SET;
    playlist->entries[0].path            = new_path;
    playlist->entries[0].path_id         = path_id;
    playlist->entries[0].core_path       = new_core_path;
@@ -1889,6 +1896,8 @@ static bool playlist_push_new_entry(playlist_t *playlist,
       PLAYLIST_SET_RUNTIME_STATUS(&playlist->entries[0],
             PLAYLIST_RUNTIME_UNKNOWN);
 
+      /* Set, not read from the file: outside the store */
+      playlist->flags                        |= CNT_PLAYLIST_FLG_STRINGS_SET;
       if (path_id->real_path && *path_id->real_path)
          playlist->entries[0].path            = strdup(path_id->real_path);
       playlist->entries[0].path_id            = path_id;
@@ -2054,18 +2063,21 @@ bool playlist_push(playlist_t *playlist,
       if (     !playlist->entries[i].label
             && (entry->label && *entry->label))
       {
+         playlist->flags                 |= CNT_PLAYLIST_FLG_STRINGS_SET;
          playlist->entries[i].label       = strdup(entry->label);
          entry_updated                    = true;
       }
       if (     !playlist->entries[i].crc32
             && (entry->crc32 && *entry->crc32))
       {
+         playlist->flags                 |= CNT_PLAYLIST_FLG_STRINGS_SET;
          playlist->entries[i].crc32       = strdup(entry->crc32);
          entry_updated                    = true;
       }
       if (     !playlist->entries[i].db_name
             && (entry->db_name && *entry->db_name))
       {
+         playlist->flags                 |= CNT_PLAYLIST_FLG_STRINGS_SET;
          playlist->entries[i].db_name     = strdup(entry->db_name);
          entry_updated                    = true;
       }
@@ -2856,6 +2868,79 @@ void playlist_free(playlist_t *playlist)
    free(playlist);
 }
 
+playlist_lend_t *playlist_lend(playlist_t *playlist)
+{
+   size_t i;
+   const struct file_list_strings *store;
+   playlist_lend_t *lend;
+   bool all_stored;
+
+   if (!playlist)
+      return NULL;
+   if (!(lend = (playlist_lend_t*)calloc(1, sizeof(*lend))))
+      return NULL;
+   if (     playlist->entries_len
+         && !(lend->rows = (playlist_lend_row_t*)malloc(
+               playlist->entries_len * sizeof(*lend->rows))))
+   {
+      free(lend);
+      return NULL;
+   }
+   store      = playlist->strings;
+   all_stored = store && !(playlist->flags & CNT_PLAYLIST_FLG_STRINGS_SET);
+   if (store)
+   {
+      file_list_strings_retain(playlist->strings);
+      lend->held = playlist->strings;
+   }
+   for (i = 0; i < playlist->entries_len; i++)
+   {
+      const struct playlist_entry *entry = &playlist->entries[i];
+      playlist_lend_row_t *row           = &lend->rows[i];
+      const char *src[5];
+      const char **dst[5];
+      unsigned j;
+
+      src[0] = entry->path;      dst[0] = &row->path;
+      src[1] = entry->label;     dst[1] = &row->label;
+      src[2] = entry->crc32;     dst[2] = &row->crc32;
+      src[3] = entry->db_name;   dst[3] = &row->db_name;
+      src[4] = entry->core_path; dst[4] = &row->core_path;
+      for (j = 0; j < 5; j++)
+      {
+         const char *s = src[j];
+         /* Lent as they are, unless set after load: those may be
+          * freed by the next update, so they are copied */
+         if (     s && *s && !all_stored
+               && !file_list_strings_has(store, s))
+         {
+            if (     !lend->own
+                  && !(lend->own = file_list_strings_new(0)))
+               goto error;
+            if (!(s = file_list_strings_dup(lend->own, s)))
+               goto error;
+         }
+         *dst[j] = s;
+      }
+   }
+   lend->count = playlist->entries_len;
+   return lend;
+
+error:
+   playlist_lend_free(lend);
+   return NULL;
+}
+
+void playlist_lend_free(playlist_lend_t *lend)
+{
+   if (!lend)
+      return;
+   file_list_strings_release(lend->held);
+   file_list_strings_release(lend->own);
+   free(lend->rows);
+   free(lend);
+}
+
 /**
  * playlist_clear:
  * @playlist           : Playlist handle.
@@ -2879,6 +2964,7 @@ void playlist_clear(playlist_t *playlist)
    /* No entry is left to point into the store */
    file_list_strings_release(playlist->strings);
    playlist->strings     = NULL;
+   playlist->flags      &= ~CNT_PLAYLIST_FLG_STRINGS_SET;
 }
 
 /**

@@ -145,7 +145,9 @@ typedef struct pl_thumb_match
    rjson_t *json;
    rjsonwriter_t *writer;
    playlist_parse_t *parse;
-   playlist_t *playlist;
+   /* The entries' strings: lent by the menu's playlist at the push,
+    * or by the task's own parse when it had none */
+   playlist_lend_t *lend;
    pl_thumb_match_entry_t *entries;
    char **systems;
    pl_thumb_match_core_t *cores;
@@ -202,7 +204,7 @@ static const char *const pl_thumb_match_keys[4] =
 static bool pl_thumb_match_push(const playlist_config_t *config,
       const char *dir_thumbnails, const char *dir_database, uint16_t flags,
       uint32_t cache_crc, pl_thumb_match_core_t *cores, size_t core_count,
-      gfx_thumbnail_results_save_t *save);
+      playlist_lend_t *lend, gfx_thumbnail_results_save_t *save);
 
 static void pl_thumb_match_cores_free(pl_thumb_match_core_t *cores,
       size_t count)
@@ -288,8 +290,8 @@ static void pl_thumb_match_drop_playlist(pl_thumb_match_t *m)
    if (m->parse)
       playlist_parse_abort(m->parse);
    m->parse = NULL;
-   playlist_free(m->playlist);
-   m->playlist = NULL;
+   playlist_lend_free(m->lend);
+   m->lend  = NULL;
    free(m->entries);
    m->entries     = NULL;
    m->entry_count = 0;
@@ -502,20 +504,29 @@ static void pl_thumb_match_cache_sort(pl_thumb_match_t *m)
 
 static void pl_thumb_match_playlist(pl_thumb_match_t *m, nbio_budget_t *b)
 {
-   int r;
-   if (!m->parse && !(m->parse = playlist_parse_begin(&m->playlist_config)))
+   /* Lent at the push: no read and no parse */
+   if (!m->lend)
    {
-      pl_thumb_match_fail(m);
-      return;
+      int r;
+      playlist_t *playlist;
+      if (     !m->parse
+            && !(m->parse = playlist_parse_begin(&m->playlist_config)))
+      {
+         pl_thumb_match_fail(m);
+         return;
+      }
+      if (!(r = playlist_parse_step(m->parse, pl_thumb_match_within, b)))
+         return;
+      playlist = playlist_parse_end(m->parse);
+      m->parse = NULL;
+      /* The lend holds the parsed strings on; the rest goes now */
+      if (r > 0 && playlist)
+         m->lend = playlist_lend(playlist);
+      playlist_free(playlist);
    }
-   if (!(r = playlist_parse_step(m->parse, pl_thumb_match_within, b)))
-      return;
-   m->playlist = playlist_parse_end(m->parse);
-   m->parse    = NULL;
-   if (     r < 0
-         || !m->playlist
+   if (     !m->lend
          || !(m->entries = (pl_thumb_match_entry_t*)calloc(
-               playlist_size(m->playlist) + 1, sizeof(*m->entries))))
+               m->lend->count + 1, sizeof(*m->entries))))
    {
       pl_thumb_match_fail(m);
       return;
@@ -647,7 +658,7 @@ static bool pl_thumb_match_anchor(pl_thumb_match_t *m,
       m->rdbs[m->rdb_count++] = copy;
    }
    if (!m->want && !(m->want = (const pl_thumb_match_anchor_t**)malloc(
-         playlist_size(m->playlist) * sizeof(*m->want))))
+         m->lend->count * sizeof(*m->want))))
       return false;
    e->anchor.rdb            = i;
    m->want[m->want_count++] = &e->anchor;
@@ -856,10 +867,10 @@ static void pl_thumb_match_key(pl_thumb_match_t *m)
 {
    unsigned i;
    pl_thumb_match_entry_t *e;
-   const char *db_name                = NULL;
-   const struct playlist_entry *entry = NULL;
+   const char *db_name             = NULL;
+   const playlist_lend_row_t *entry;
 
-   if (m->pos >= playlist_size(m->playlist))
+   if (m->pos >= m->lend->count)
    {
       m->cur_system = 0;
       m->cur_type   = 0;
@@ -874,8 +885,8 @@ static void pl_thumb_match_key(pl_thumb_match_t *m)
 #endif
       return;
    }
-   playlist_get_index(m->playlist, m->pos++, &entry);
-   if (!entry || string_is_empty(entry->path))
+   entry = &m->lend->rows[m->pos++];
+   if (string_is_empty(entry->path))
       return;
    /* As in the menu (gfx_thumbnail_get_content_dir), a core that names
     * no database leaves the content's folder name. */
@@ -894,7 +905,11 @@ static void pl_thumb_match_key(pl_thumb_match_t *m)
    }
    else
    {
-      playlist_get_db_name(m->playlist, m->pos - 1, &db_name);
+      /* As playlist_get_db_name(): a collection's own name stands in;
+       * history and favourites took the cores' above */
+      db_name = string_is_empty(entry->db_name)
+         ? path_basename_nocompression(m->playlist_config.path)
+         : entry->db_name;
       if (!gfx_thumbnail_system_name(m->name, sizeof(m->name), db_name))
          return;
    }
@@ -1465,7 +1480,7 @@ static void pl_thumb_match_drain(bool allow_non_png, retro_task_t *self)
             | (allow_non_png ? PL_THUMB_MATCH_FLAG_ALLOW_NON_PNG : 0)
             | (gfx_thumbnail_results_other_regions()
                ? PL_THUMB_MATCH_FLAG_OTHER_REGIONS : 0)),
-            0, NULL, 0, &save);
+            0, NULL, 0, NULL, &save);
 }
 
 /* Matched under a region rule the store has dropped since. A push for
@@ -1484,9 +1499,10 @@ static void pl_thumb_match_rematch(pl_thumb_match_t *m)
                     ? PL_THUMB_MATCH_FLAG_THEN_RESOLVE : 0)
                  | (gfx_thumbnail_results_other_regions()
                     ? PL_THUMB_MATCH_FLAG_OTHER_REGIONS : 0)),
-         0, m->cores, m->core_count, NULL);
+         0, m->cores, m->core_count, m->lend, NULL);
    m->cores      = NULL;
    m->core_count = 0;
+   m->lend       = NULL;
 }
 
 static void pl_thumb_match_install(pl_thumb_match_t *m)
@@ -1521,7 +1537,7 @@ static void pl_thumb_match_install(pl_thumb_match_t *m)
       return;
    if (m->flags & PL_THUMB_MATCH_FLAG_THEN_RESOLVE)
    {
-      /* The resolve takes the cores and the cache's crc over */
+      /* The resolve takes the cores, the lend and the cache's crc over */
       pl_thumb_match_push(&m->playlist_config, m->dir_thumbnails,
             m->dir_database,
             (uint16_t)((m->flags & (PL_THUMB_MATCH_FLAG_ALLOW_NON_PNG
@@ -1530,9 +1546,10 @@ static void pl_thumb_match_install(pl_thumb_match_t *m)
                                   | PL_THUMB_MATCH_FLAG_CACHE_FOUND))
                     | PL_THUMB_MATCH_FLAG_RESOLVE
                     | PL_THUMB_MATCH_FLAG_SUMMED),
-            m->cache_crc, m->cores, m->core_count, NULL);
+            m->cache_crc, m->cores, m->core_count, m->lend, NULL);
       m->cores      = NULL;
       m->core_count = 0;
+      m->lend       = NULL;
    }
    if (changed)
    {
@@ -1561,12 +1578,12 @@ static void task_pl_thumbnail_match_cleanup(retro_task_t *task)
       pl_thumb_match_free((pl_thumb_match_t*)task->state);
 }
 
-/* Takes @cores and @save's contents over, also on failure. A save
- * needs no @config: it never reads the playlist. */
+/* Takes @cores, @lend and @save's contents over, also on failure. A
+ * save needs no @config: it never reads the playlist. */
 static bool pl_thumb_match_push(const playlist_config_t *config,
       const char *dir_thumbnails, const char *dir_database, uint16_t flags,
       uint32_t cache_crc, pl_thumb_match_core_t *cores, size_t core_count,
-      gfx_thumbnail_results_save_t *save)
+      playlist_lend_t *lend, gfx_thumbnail_results_save_t *save)
 {
    size_t _len;
    retro_task_t *task  = task_init();
@@ -1613,6 +1630,7 @@ static bool pl_thumb_match_push(const playlist_config_t *config,
    m->cache_crc   = cache_crc;
    m->cores       = cores;
    m->core_count  = core_count;
+   m->lend        = lend;
 
    task->handler  = task_pl_thumbnail_match_handler;
    task->state    = m;
@@ -1625,6 +1643,7 @@ static bool pl_thumb_match_push(const playlist_config_t *config,
 error:
    free(task);
    pl_thumb_match_cores_free(cores, core_count);
+   playlist_lend_free(lend);
    if (m)
    {
       gfx_thumbnail_results_free(m->results);
@@ -1687,6 +1706,7 @@ bool task_push_pl_thumbnail_match(const playlist_config_t *playlist_config,
    uint16_t flags               = 0;
    size_t core_count            = 0;
    pl_thumb_match_core_t *cores = NULL;
+   playlist_lend_t *lend        = NULL;
 
    if (     !playlist_config || !*playlist_config->path
          || !dir_thumbnails  || !*dir_thumbnails)
@@ -1721,12 +1741,21 @@ bool task_push_pl_thumbnail_match(const playlist_config_t *playlist_config,
       flags |= PL_THUMB_MATCH_FLAG_RESOLVE;
    else if (need & GFX_THUMBNAIL_RESULTS_RESOLVE)
       flags |= PL_THUMB_MATCH_FLAG_THEN_RESOLVE;
-   if (     !collection && playlist
+   if (     playlist
          && (flags & (PL_THUMB_MATCH_FLAG_RESOLVE
                     | PL_THUMB_MATCH_FLAG_THEN_RESOLVE)))
-      core_count = pl_thumb_match_cores(playlist, &cores);
+   {
+      if (!collection)
+         core_count = pl_thumb_match_cores(playlist, &cores);
+      /* The resolve borrows the strings the menu already read, instead
+       * of reading and parsing the file a second time. A playlist
+       * other than this one leaves it to the parse. */
+      if (string_is_equal(playlist_get_conf_path(playlist),
+            playlist_config->path))
+         lend = playlist_lend(playlist);
+   }
    return pl_thumb_match_push(playlist_config, dir_thumbnails,
-         dir_database, flags, 0, cores, core_count, NULL);
+         dir_database, flags, 0, cores, core_count, lend, NULL);
 }
 
 /* An index of one name, so the whole finalize is a few tiny steps. */

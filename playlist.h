@@ -294,6 +294,42 @@ void playlist_init_cached_defer_abort(void);
  */
 void playlist_free(playlist_t *playlist);
 
+/* An entry's strings, as a reader on another thread needs them */
+typedef struct playlist_lend_row
+{
+   const char *path;
+   const char *label;
+   const char *crc32;
+   const char *db_name;
+   const char *core_path;
+} playlist_lend_row_t;
+
+typedef struct playlist_lend
+{
+   playlist_lend_row_t *rows; /* One per entry, in playlist order */
+   size_t count;
+   struct file_list_strings *held; /* The playlist's store, held */
+   struct file_list_strings *own;  /* Strings set after load, copied */
+} playlist_lend_t;
+
+/**
+ * playlist_lend:
+ * @playlist           : Playlist handle.
+ *
+ * Lends the entries' strings to a reader on any thread, so it need not
+ * read and parse the file again. Strings read from the file are lent
+ * as they are, with a hold on the store they lie in; only strings set
+ * since (an update, a history push) are copied. Call on the thread
+ * that owns @playlist; the lend stays good whatever happens to the
+ * playlist after, freed or changed.
+ *
+ * Returns: the lend, freed with playlist_lend_free() on any thread,
+ * or NULL on allocation failure.
+ **/
+playlist_lend_t *playlist_lend(playlist_t *playlist);
+
+void playlist_lend_free(playlist_lend_t *lend);
+
 /**
  * playlist_clear:
  * @playlist        	   : Playlist handle.
