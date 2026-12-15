@@ -47,6 +47,8 @@ TEST_FILE_LIST = test/lists/test_file_list
 TEST_DIR_LIST_SORT = test/lists/test_dir_list_sort
 TEST_RETRO_MSORT = test/lists/test_retro_msort
 TEST_RETRO_MSORT_SRC = test/lists/test_retro_msort.c lists/retro_msort.c
+TEST_STRING_SPLIT = test/lists/test_string_split
+TEST_STRING_SPLIT_SRC = test/lists/test_string_split.c lists/string_list.c compat/compat_strl.c string/stdstring.c encodings/encoding_utf.c
 TEST_DIR_LIST_SORT_SRC = test/lists/test_dir_list_sort.c lists/dir_list.c \
 		     lists/string_list.c file/retro_dirent.c file/file_path.c \
 		     file/file_path_io.c vfs/vfs_implementation.c \
@@ -541,6 +543,9 @@ unit-tests:
 	# resumable sort
 	$(CC) $(TEST_UNIT_CFLAGS) $(TEST_RETRO_MSORT_SRC) $(LIBCHECK_LIBS) -o $(TEST_RETRO_MSORT)
 	$(TEST_RETRO_MSORT)
+	# string split
+	$(CC) $(TEST_UNIT_CFLAGS) $(TEST_STRING_SPLIT_SRC) $(LIBCHECK_LIBS) -o $(TEST_STRING_SPLIT)
+	$(TEST_STRING_SPLIT)
 	# strl
 	$(CC) $(TEST_UNIT_CFLAGS) $(TEST_STRL_SRC) $(LIBCHECK_LIBS) -o $(TEST_STRL)
 	$(TEST_STRL)
@@ -803,7 +808,7 @@ clean:
 	rm -f *.gcda *.gcno
 	rm -f $(TEST_STDSTRING) $(TEST_UTILS) $(TEST_HASH) \
 	      $(TEST_CRYPTO) $(TEST_KEYCHAIN) test/crypto/test_crypto_aarch64 test/crypto/test_crypto_arm test/crypto/test_crypto_mipsel \
-	      $(TEST_LINKED_LIST) $(TEST_FILE_LIST) $(TEST_DIR_LIST_SORT) $(TEST_RETRO_MSORT) $(TEST_MEMPOOL) \
+	      $(TEST_LINKED_LIST) $(TEST_FILE_LIST) $(TEST_DIR_LIST_SORT) $(TEST_RETRO_MSORT) $(TEST_STRING_SPLIT) $(TEST_MEMPOOL) \
 	      $(TEST_MENU_STR) $(TEST_STRL) \
 	      $(TEST_GENERIC_QUEUE) \
 	      $(TEST_RPNG) $(TEST_RWAV) $(TEST_RJPEG) $(TEST_RWEBM_AUDIO)
