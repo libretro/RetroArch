@@ -1169,6 +1169,58 @@ int main(int argc, char **argv)
          if (one) { database_info_list_free(one); free(one); }
          if (got_list) { database_info_list_free(got_list); free(got_list); }
       }
+      /* More records than the read first has room for: it grows, and
+       * the records read are the one-shot read's, every field of them
+       * set (valgrind's memcheck reads them all freeing the lists) */
+      {
+         static const char *grow_queries[] = { NULL,
+            "{'name':glob('Sized*')}" };
+         char grow_path[1024];
+         sprintf(grow_path, "%s/grow.rdb", dir);
+         if (write_db_sizes(grow_path, 600, 7, 19))
+         {
+            for (q = 0; q < 2; q++)
+            {
+               database_info_list_t *one = database_info_list_new(
+                     grow_path, grow_queries[q]);
+               database_info_list_t *got_list = NULL;
+               database_info_list_read_t *r = database_info_list_read_begin(
+                     grow_path, grow_queries[q], 0);
+               int rr = -1;
+               bool same;
+               char detail[96];
+               budget_flip = false;
+               while (r && !(rr = database_info_list_read_step(r,
+                     flip_budget, NULL)))
+                  ;
+               if (r && rr > 0)
+                  got_list = database_info_list_read_end(r);
+               else
+                  database_info_list_read_abort(r);
+               same = one && got_list && one->count == got_list->count
+                  && one->count == 600;
+               if (same)
+               {
+                  size_t i;
+                  for (i = 0; i < one->count; i++)
+                     if (     strcmp(one->list[i].name ? one->list[i].name : "",
+                                 got_list->list[i].name ? got_list->list[i].name : "")
+                           || one->list[i].size != got_list->list[i].size
+                           || one->list[i].crc32 != got_list->list[i].crc32
+                           || one->list[i].serial || got_list->list[i].serial)
+                        same = false;
+               }
+               snprintf(detail, sizeof(detail), "%u records",
+                     got_list ? (unsigned)got_list->count : 0);
+               check(same, grow_queries[q] ? "stepped read grows, query"
+                     : "stepped read grows, names", detail);
+               if (one) { database_info_list_free(one); free(one); }
+               if (got_list) { database_info_list_free(got_list); free(got_list); }
+            }
+         }
+         else
+            check(false, "stepped read grows", "fixture");
+      }
       /* Abandoned part way: freed, nothing leaks (LSan) */
       {
          database_info_list_read_t *r = database_info_list_read_begin(

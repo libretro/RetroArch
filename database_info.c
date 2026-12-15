@@ -2003,8 +2003,8 @@ database_info_list_read_t *database_info_list_read_begin(
    if (     !(r->db    = libretrodb_new())
          || !(r->cur   = libretrodb_cursor_new())
          || database_cursor_open(r->db, r->cur, rdb_path, query) != 0
-         || !(r->items = (database_info_t*)calloc(r->capacity,
-               sizeof(*r->items))))
+         || !(r->items = (database_info_t*)malloc(r->capacity
+               * sizeof(*r->items))))
    {
       database_info_list_read_abort(r);
       return NULL;
@@ -2018,11 +2018,11 @@ static bool database_info_list_read_room(database_info_list_read_t *r)
    database_info_t *grown;
    if (r->count < r->capacity)
       return true;
+   /* Left unset: a slot is written whole when its record is added,
+    * and only the records added are ever read or freed */
    if (!(grown = (database_info_t*)realloc(r->items,
          r->capacity * 2 * sizeof(*grown))))
       return false;
-   /* Zeroed, so freeing unset fields is safe */
-   memset(grown + r->capacity, 0, r->capacity * sizeof(*grown));
    r->items     = grown;
    r->capacity *= 2;
    return true;
