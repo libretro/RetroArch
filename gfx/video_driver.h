@@ -1969,8 +1969,7 @@ typedef struct video_screen_shown_box
    retro_atomic_int_t words[2 * VIDEO_SCREEN_SHOWN_WORDS];
 } video_screen_shown_box_t;
 
-/* What the threaded redraw draws with, as one main-thread frame left
- * it: views_core, views_frame, screens_resolved and screens_routed */
+/* One frame's maps and settings, including whether its routes apply. */
 typedef struct video_views_redraw
 {
    video_views_map_t core;
@@ -1979,7 +1978,7 @@ typedef struct video_views_redraw
    unsigned core_gen;
    video_screen_values_t resolved[RETRO_VIDEO_VIEWS_MAX];
 #ifdef HAVE_VIDEO_WINDOWS
-   char routed[RETRO_VIDEO_VIEWS_MAX][VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+   bool presented;
 #endif
 } video_views_redraw_t;
 

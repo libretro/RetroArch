@@ -7018,6 +7018,20 @@ static void video_driver_windows_hdr(const settings_t *settings,
    }
 }
 
+/* Borrow the display from the same snapshot as the inset's base. */
+static const char *video_driver_screen_route(const video_views_map_t *core,
+      const video_screen_values_t *resolved, bool presented, unsigned s)
+{
+   if (presented)
+   {
+      if (core->left_out & (1u << s))
+         return VIDEO_WINDOW_DISPLAY_OFF;
+      if (core->over & (1u << s))
+         s = VIDEO_VIEWS_NIBBLE(core->base, s);
+   }
+   return resolved[s].display;
+}
+
 /* This frame's windows, with or without content views, or NULL while
  * they are off or the driver has none; @now is the frame's clock
  * sample. Not inlined: the frame's stack has no room to spare. */
@@ -7088,7 +7102,8 @@ static VIDEO_NOINLINE const video_windows_frame_t *video_driver_windows_frame(
 #endif
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
    {
-      const char *display            = rd ? rd->routed[i]
+      const char *display            = rd
+         ? video_driver_screen_route(&rd->core, rd->resolved, rd->presented, i)
          : video_st->screens_routed[i];
       const video_screen_values_t *v = rd ? &rd->resolved[i]
          : &video_st->screens_resolved[i];
@@ -7323,18 +7338,11 @@ static VIDEO_NOINLINE void video_driver_screens_route(
 {
    unsigned s;
    const video_views_map_t *core = &video_st->views_core;
-   unsigned left_out             = presented ? core->left_out : 0;
-   unsigned over                 = presented ? core->over     : 0;
-   video_st->screens_routed_over = over;
+   video_st->screens_routed_over = presented ? core->over : 0;
    for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
-   {
-      unsigned from = (over & (1u << s))
-         ? VIDEO_VIEWS_NIBBLE(core->base, s) : s;
-      strlcpy(video_st->screens_routed[s], (left_out & (1u << s))
-            ? VIDEO_WINDOW_DISPLAY_OFF
-            : video_st->screens_resolved[from].display,
+      strlcpy(video_st->screens_routed[s], video_driver_screen_route(core,
+               video_st->screens_resolved, presented, s),
             sizeof(video_st->screens_routed[s]));
-   }
 }
 #endif
 
@@ -7394,9 +7402,9 @@ static VIDEO_NOINLINE void video_driver_views_core_publish(
       changed = true;
    }
 #ifdef HAVE_VIDEO_WINDOWS
-   if (memcmp(pub->routed, video_st->screens_routed, sizeof(pub->routed)))
+   if (pub->presented != video_st->views_presented)
    {
-      memcpy(pub->routed, video_st->screens_routed, sizeof(pub->routed));
+      pub->presented = video_st->views_presented;
       changed = true;
    }
 #endif
@@ -7676,10 +7684,10 @@ static VIDEO_NOINLINE void video_driver_views_frame(
    }
    if (redraw)
       return;
+   video_st->views_presented = presented;
 #ifdef HAVE_THREADS
    video_driver_views_core_publish(video_st);
 #endif
-   video_st->views_presented = presented;
    /* The menu's rows: this frame's arrangement; a kept map's as last
     * published, until a frame arranges again; with no map, the values'
     * own */
