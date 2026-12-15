@@ -16,6 +16,7 @@
 
 #include <memory/mem_stats.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <limits.h>
 #include <math.h>
@@ -7430,38 +7431,6 @@ static VIDEO_NOINLINE void video_driver_screen_shaders_failed(
    }
 }
 
-/* @from's masks, arrangement and images, without its views */
-static void video_driver_views_take_arrangement(video_views_map_t *to,
-      const video_views_map_t *from)
-{
-   to->no_input = from->no_input;
-   to->viewless = from->viewless;
-   to->left_out = from->left_out;
-   to->blank    = from->blank;
-   to->over     = from->over;
-   to->base     = from->base;
-   to->anchor   = from->anchor;
-   to->image    = from->image;
-   to->nearest  = from->nearest;
-   to->integer  = from->integer;
-   to->integer_core = from->integer_core;
-   to->unshaded = from->unshaded;
-   to->own      = from->own;
-   to->own_slot = from->own_slot;
-   to->own_report = from->own_report;
-   to->rules_out = from->rules_out;
-   to->layer    = from->layer;
-   to->upright  = from->upright;
-   memcpy(to->opacity,      from->opacity,      sizeof(to->opacity));
-   memcpy(to->size,         from->size,         sizeof(to->size));
-   memcpy(to->image_dims,   from->image_dims,   sizeof(to->image_dims));
-   memcpy(to->image_aspect, from->image_aspect, sizeof(to->image_aspect));
-   memcpy(to->image_tex,    from->image_tex,    sizeof(to->image_tex));
-   memcpy(to->image_gen,    from->image_gen,    sizeof(to->image_gen));
-   memcpy(to->own_preset,   from->own_preset,   sizeof(to->own_preset));
-   memcpy(to->own_gen,      from->own_gen,      sizeof(to->own_gen));
-}
-
 /* Main thread: views_core's masks and arrangement for a frame that
  * @arranged, which the screens' settings can move on any frame, its
  * images on a frame drawn (@upload), and views_frame's copy;
@@ -7476,12 +7445,14 @@ static VIDEO_NOINLINE void video_driver_views_arrange(
       bool upload, bool presented, bool shader_active)
 {
    unsigned drawn;
-   video_views_map_t was, now;
+   /* Scaling changes only the views. The frame still holds the previous
+    * arrangement until the new one is published below. */
+   const size_t offset = offsetof(video_views_map_t, no_input);
+   const size_t bytes  = sizeof(video_views_map_t) - offset;
+   unsigned char *frame = (unsigned char*)&video_st->views_frame + offset;
    video_views_map_t *core = &video_st->views_core;
    if (!arranged && !upload)
       return;
-   memset(&was, 0, sizeof(was));
-   video_driver_views_take_arrangement(&was, core);
    if (arranged)
    {
       if (repeat)
@@ -7533,11 +7504,11 @@ static VIDEO_NOINLINE void video_driver_views_arrange(
       video_screen_images_frame(core, presented
             ? core->image & ~(core->left_out | core->blank) : 0, nearest);
    }
-   memset(&now, 0, sizeof(now));
-   video_driver_views_take_arrangement(&now, core);
-   if (memcmp(&was, &now, sizeof(was)))
+   if (memcmp(frame, (const unsigned char*)core + offset, bytes))
+   {
+      memcpy(frame, (const unsigned char*)core + offset, bytes);
       video_st->views_core_gen++;
-   video_driver_views_take_arrangement(&video_st->views_frame, core);
+   }
 }
 
 /* Fills the frame's views and layout. A repeated frame (no data), or one
@@ -7620,8 +7591,9 @@ static VIDEO_NOINLINE void video_driver_views_frame(
          {
             video_st->views_core       = *map;
             video_st->views_frame_dims = core_dims;
-            video_st->views_core_gen++;
          }
+         /* A failed snapshot clears the frame's arrangement too. */
+         video_st->views_core_gen++;
          video_st->views_snap_map   = map;
          video_st->views_snap_gen   = video_st->views_gen;
          video_st->views_snap_core  = core_dims;
