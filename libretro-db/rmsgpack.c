@@ -456,13 +456,12 @@ static void rmsgpack_src_done(struct rmsgpack_src *s)
    s->p    = s->end = NULL;
 }
 
-/* Whether @len octets at the position are lent */
-static bool rmsgpack_src_window(struct rmsgpack_src *s, size_t len)
+/* Whether @len octets at the position are lent: a new window when
+ * the one lent runs short */
+static bool rmsgpack_src_window_more(struct rmsgpack_src *s, size_t len)
 {
    const uint8_t *ptr = NULL;
    int64_t        n;
-   if ((size_t)(s->end - s->p) >= len)
-      return true;
    if (!s->view)
       return false;
    if (     s->lent
@@ -481,6 +480,13 @@ static bool rmsgpack_src_window(struct rmsgpack_src *s, size_t len)
    s->p   = ptr;
    s->end = ptr + n;
    return (size_t)n >= len;
+}
+
+static INLINE bool rmsgpack_src_window(struct rmsgpack_src *s, size_t len)
+{
+   if ((size_t)(s->end - s->p) >= len)
+      return true;
+   return rmsgpack_src_window_more(s, len);
 }
 
 /* @len octets at the position into @dst, and past them */
@@ -757,6 +763,17 @@ static int rmsgpack_src_skip_value(struct rmsgpack_src *s, unsigned depth)
    uint8_t type;
    if (depth >= RMSGPACK_MAX_DEPTH || rmsgpack_src_byte(s, &type) == -1)
       return -1;
+   /* A positive fixint or a fixstr in the window, most of what a
+    * record holds, without the call */
+   if (type < _MPF_FIXMAP)
+      return 0;
+   if (     type >= _MPF_FIXSTR && type < _MPF_NIL
+         && (size_t)(type - _MPF_FIXSTR) <= (size_t)(s->end - s->p))
+   {
+      s->p   += type - _MPF_FIXSTR;
+      s->pos += type - _MPF_FIXSTR;
+      return 0;
+   }
    return rmsgpack_src_skip_typed(s, type, depth + 1);
 }
 
@@ -922,6 +939,132 @@ fail:
    rmsgpack_src_done(&s);
    free(*out);
    *out = NULL;
+   return -1;
+}
+
+int rmsgpack_reader_read(rmsgpack_reader_t *rd,
+      struct rmsgpack_read_callbacks *callbacks, void *data)
+{
+   return rmsgpack_src_value(rd, callbacks, data, 0);
+}
+
+int rmsgpack_read_map_select(intfstream_t *fd, uint64_t max_pairs,
+      int (*want)(void *ud, const char *key, size_t key_len),
+      int (*take)(void *ud, const char *key, size_t key_len,
+         rmsgpack_reader_t *rd),
+      void *ud)
+{
+   struct rmsgpack_src s;
+   uint64_t pairs = 0, i;
+   uint8_t  type;
+   bool     skip_rest = false;
+
+   rmsgpack_src_init(&s, fd);
+   if (rmsgpack_src_byte(&s, &type) == -1)
+      goto fail;
+   if (type == _MPF_NIL)
+   {
+      rmsgpack_src_done(&s);
+      return 1;
+   }
+   if (type >= _MPF_FIXMAP && type < _MPF_FIXARRAY)
+      pairs = type - _MPF_FIXMAP;
+   else if (type == _MPF_MAP16 || type == _MPF_MAP32)
+   {
+      if (rmsgpack_src_uint(&s, &pairs,
+               (size_t)2 << (type - _MPF_MAP16)) == -1)
+         goto fail;
+   }
+   else
+   {
+      rmsgpack_src_done(&s);
+      return 2;
+   }
+   if (pairs > max_pairs)
+   {
+      rmsgpack_src_done(&s);
+      return 2;
+   }
+
+   for (i = 0; i < pairs; i++)
+   {
+      char     key[64];
+      uint64_t len = 0;
+      int      str;
+
+      if (skip_rest)
+      {
+         if (     rmsgpack_src_skip_value(&s, 0) < 0
+               || rmsgpack_src_skip_value(&s, 0) < 0)
+            goto fail;
+         continue;
+      }
+
+      /* A string key short enough to name a field is offered; any
+       * other key, and its value, is stepped over */
+      if (     rmsgpack_src_byte(&s, &type) == -1
+            || (str = rmsgpack_src_str_len(&s, type, &len)) < 0)
+         goto fail;
+      if (!str)
+      {
+         if (     rmsgpack_src_skip_typed(&s, type, 1) < 0
+               || rmsgpack_src_skip_value(&s, 0) < 0)
+            goto fail;
+         continue;
+      }
+      if (len >= sizeof(key))
+      {
+         if (     rmsgpack_src_skip(&s, len) < 0
+               || rmsgpack_src_skip_value(&s, 0) < 0)
+            goto fail;
+         continue;
+      }
+      /* Asked in the window where it can be; kept, NUL-terminated,
+       * for the taker, which may move the window */
+      if (rmsgpack_src_window(&s, (size_t)len))
+      {
+         const uint8_t *kp = s.p;
+         s.p   += len;
+         s.pos += len;
+         if (!want(ud, (const char*)kp, (size_t)len))
+         {
+            if (rmsgpack_src_skip_value(&s, 0) < 0)
+               goto fail;
+            continue;
+         }
+         memcpy(key, kp, (size_t)len);
+         key[len] = '\0';
+      }
+      else
+      {
+         if (rmsgpack_src_read(&s, key, (size_t)len) == -1)
+            goto fail;
+         key[len] = '\0';
+         if (!want(ud, key, (size_t)len))
+         {
+            if (rmsgpack_src_skip_value(&s, 0) < 0)
+               goto fail;
+            continue;
+         }
+      }
+
+      /* The value is the taker's to read, from the same window */
+      switch (take(ud, key, (size_t)len, &s))
+      {
+         case 0:
+            break;
+         case 1:
+            skip_rest = true;
+            break;
+         default:
+            goto fail;
+      }
+   }
+   rmsgpack_src_done(&s);
+   return 0;
+
+fail:
+   rmsgpack_src_done(&s);
    return -1;
 }
 

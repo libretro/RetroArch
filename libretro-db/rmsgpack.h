@@ -76,4 +76,28 @@ int rmsgpack_skip_value(intfstream_t *fd);
 int rmsgpack_read_string_field(intfstream_t *fd, const char *field,
       size_t field_len, char **out);
 
+/* A value being read in place, handed to a rmsgpack_read_map_select()
+ * taker: rmsgpack_reader_read() reads the one value at its position,
+ * as rmsgpack_read() reads one from a stream. */
+typedef struct rmsgpack_src rmsgpack_reader_t;
+
+struct rmsgpack_read_callbacks;
+int rmsgpack_reader_read(rmsgpack_reader_t *rd,
+      struct rmsgpack_read_callbacks *callbacks, void *data);
+
+/* The next value, a map of at most @max_pairs pairs, walked a pair at
+ * a time over the stream's window: @want is asked of each string key
+ * shorter than 64 octets (not NUL-terminated) whether its value is
+ * wanted. A wanted value is @take's to read through @rd, with the key
+ * NUL-terminated; @take returns 0 to go on, 1 to have the rest of the
+ * map stepped over, -1 on an error. Every other key and value is
+ * stepped over as rmsgpack_skip_value() does. 0 once the map is walked
+ * (the stream after it), 1 for a nil, 2 for a value that is not a map
+ * or holds more pairs (the stream anywhere in it), -1 on an error. */
+int rmsgpack_read_map_select(intfstream_t *fd, uint64_t max_pairs,
+      int (*want)(void *ud, const char *key, size_t key_len),
+      int (*take)(void *ud, const char *key, size_t key_len,
+         rmsgpack_reader_t *rd),
+      void *ud);
+
 #endif

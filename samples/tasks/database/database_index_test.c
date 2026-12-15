@@ -1161,6 +1161,95 @@ static int reorder_name_index(const database_info_t *rec)
    return rec->name ? atoi(rec->name + 1) : -1;
 }
 
+/* @count records of twelve fields, as real databases have them; the
+ * developer is "Dev NN" for NN = i % 50, the year 1990 + i % 20 */
+static int write_db_rich(const char *path, int count)
+{
+   buf_t body;
+   int   i;
+   memset(&body, 0, sizeof(body));
+   for (i = 0; i < count; i++)
+   {
+      char name[64], dev[16];
+      uint8_t crc[4];
+      sprintf(name, "Game Title %05d (USA)", i);
+      sprintf(dev, "Dev %02d", i % 50);
+      crc[0] = (uint8_t)(i >> 24); crc[1] = (uint8_t)(i >> 16);
+      crc[2] = (uint8_t)(i >> 8);  crc[3] = (uint8_t)i;
+      bfixmap(&body, 12);
+      bfixstr(&body, "name");        bfixstr(&body, name);
+      bfixstr(&body, "description"); bfixstr(&body, name);
+      bfixstr(&body, "genre");       bfixstr(&body, "Action");
+      bfixstr(&body, "rom_name");    bfixstr(&body, "Game Title (USA).sfc");
+      bfixstr(&body, "size");        buint16(&body, (uint16_t)(1000 + i));
+      bfixstr(&body, "crc");         bbin(&body, crc, 4);
+      bfixstr(&body, "serial");      bbin(&body, "SNS-ABCE", 8);
+      bfixstr(&body, "developer");   bfixstr(&body, dev);
+      bfixstr(&body, "publisher");   bfixstr(&body, "Some Publisher Inc.");
+      bfixstr(&body, "releaseyear"); buint16(&body, (uint16_t)(1990 + i % 20));
+      bfixstr(&body, "releasemonth"); bbyte(&body, (uint8_t)(1 + i % 12));
+      bfixstr(&body, "users");       bbyte(&body, 2);
+   }
+   return write_rdb(path, &body);
+}
+
+/* The records @query picks from @path, as a line each of their names,
+ * and how the walk ended: through a cursor with the query (the field
+ * walk), or every record read whole and filtered with
+ * libretrodb_query_filter() (the reference) */
+static char *read_query_names(const char *path, const char *query,
+      bool fast)
+{
+   buf_t out;
+   libretrodb_t *db = libretrodb_new();
+   libretrodb_cursor_t *cur = libretrodb_cursor_new();
+   libretrodb_query_t *q = NULL;
+   const char *err = NULL;
+   char end[32];
+   int rv = -1;
+   memset(&out, 0, sizeof(out));
+   if (db && cur && !libretrodb_open(path, db, false)
+         && (q = (libretrodb_query_t*)libretrodb_query_compile(db, query,
+               strlen(query), &err)) && !err
+         && !libretrodb_cursor_open(db, cur, fast ? q : NULL))
+   {
+      for (;;)
+      {
+         struct rmsgpack_dom_value item;
+         struct rmsgpack_dom_value *name;
+         if ((rv = libretrodb_cursor_read_item(cur, &item)) != 0)
+            break;
+         if (fast || libretrodb_query_filter(q, &item))
+         {
+            {
+               unsigned i;
+               name = NULL;
+               if (item.type == RDT_MAP)
+                  for (i = 0; i < item.val.map.len && !name; i++)
+                     if (     item.val.map.items[i].key.type == RDT_STRING
+                           && !strcmp(item.val.map.items[i].key.val.string.buff,
+                              "name")
+                           && item.val.map.items[i].value.type == RDT_STRING)
+                        name = &item.val.map.items[i].value;
+            }
+            bput(&out, name ? name->val.string.buff : "-",
+                  strlen(name ? name->val.string.buff : "-"));
+            bbyte(&out, '\n');
+         }
+         rmsgpack_dom_value_free(&item);
+      }
+      libretrodb_cursor_close(cur);
+      libretrodb_close(db);
+   }
+   if (q)
+      libretrodb_query_free(q);
+   snprintf(end, sizeof(end), "end %s", rv == EOF ? "eof" : rv < 0 ? "error" : "?");
+   bput(&out, end, strlen(end) + 1);
+   if (cur) libretrodb_cursor_free(cur);
+   if (db) libretrodb_free(db);
+   return (char*)out.data;
+}
+
 int main(int argc, char **argv)
 {
    const char *dir = (argc > 1) ? argv[1] : "/tmp";
@@ -1513,6 +1602,94 @@ int main(int argc, char **argv)
             ? "a record lost or twice" : "each record once");
       free(order);
       free(want);
+   }
+
+   /* A query walks each record's fields and reads only those it names;
+    * the records it picks are the ones the query picks from the records
+    * read whole: odd records, many records, and a database cut short */
+   {
+      static const char *rich_queries[] = { "{'developer':'Dev 07'}",
+         "{'developer':'Dev 07','releaseyear':1997}",
+         "{'releaseyear':1997,'developer':'Dev 07'}",
+         "{'name':glob('Game Title 001*')}", "{'developer':'Nobody'}",
+         "{'size':1500}", "{'crc':b'00000064'}" };
+      /* Not a field the record names twice: there the walk has always
+       * taken the first, the whole-record filter otherwise */
+      static const char *odd_queries[] = { "{'name':'After int key'}",
+         "{'name':'Nested'}", "{'name':glob('A*')}",
+         "{'name':'Plain','size':300}", "{'size':300}", "{'v':'x'}",
+         "{'tags':'x'}", "{'name':'After long key'}" };
+      char rich_path[1024], odd_path[1024], cut_path[1024];
+      unsigned qi, same = 0, total = 0;
+      sprintf(rich_path, "%s/rich_q.rdb", dir);
+      sprintf(odd_path, "%s/names.rdb", dir);
+      sprintf(cut_path, "%s/rich_q_cut.rdb", dir);
+      if (write_db_rich(rich_path, 3000) && write_db_names(odd_path))
+      {
+         for (qi = 0; qi < sizeof(rich_queries) / sizeof(*rich_queries); qi++)
+         {
+            char *a = read_query_names(rich_path, rich_queries[qi], true);
+            char *b = read_query_names(rich_path, rich_queries[qi], false);
+            total++;
+            if (a && b && !strcmp(a, b))
+               same++;
+            else
+               printf("        %s:\n%.200s\n--- whole read:\n%.200s\n",
+                     rich_queries[qi], a ? a : "", b ? b : "");
+            free(a);
+            free(b);
+         }
+         for (qi = 0; qi < sizeof(odd_queries) / sizeof(*odd_queries); qi++)
+         {
+            char *a = read_query_names(odd_path, odd_queries[qi], true);
+            char *b = read_query_names(odd_path, odd_queries[qi], false);
+            total++;
+            if (a && b && !strcmp(a, b))
+               same++;
+            else
+               printf("        %s:\n%s\n--- whole read:\n%s\n",
+                     odd_queries[qi], a ? a : "", b ? b : "");
+            free(a);
+            free(b);
+         }
+         /* Cut short every 37 octets through the first records */
+         {
+            FILE *f = fopen(rich_path, "rb");
+            char *whole = (char*)malloc(16 + 37 * 300);
+            size_t got = f ? fread(whole, 1, 16 + 37 * 300, f) : 0;
+            size_t c;
+            if (f)
+               fclose(f);
+            for (c = 17; c < got; c += 37)
+            {
+               FILE *g = fopen(cut_path, "wb");
+               char *a, *b;
+               if (!g)
+                  break;
+               fwrite(whole, 1, c, g);
+               fclose(g);
+               a = read_query_names(cut_path, "{'developer':'Dev 01'}", true);
+               b = read_query_names(cut_path, "{'developer':'Dev 01'}", false);
+               total++;
+               if (a && b && !strcmp(a, b))
+                  same++;
+               else if (same + 1 == total)
+                  printf("        cut at %u:\n%s\n--- whole read:\n%s\n",
+                        (unsigned)c, a ? a : "", b ? b : "");
+               free(a);
+               free(b);
+            }
+            free(whole);
+         }
+         {
+            char detail[64];
+            snprintf(detail, sizeof(detail), "%u of %u", same, total);
+            check(total > 300 && same == total,
+                  "query field walk, same records", detail);
+         }
+      }
+      else
+         check(false, "query field walk", "fixture");
    }
 
    database_info_crc_index_free(cia);

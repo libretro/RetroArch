@@ -1068,6 +1068,62 @@ int libretrodb_cursor_read_string_field(libretrodb_cursor_t *cursor,
    return 0;
 }
 
+/* The query's fields, for the record walk: up to this many by name
+ * here, past it by asking the query */
+#define LIBRETRODB_SELECT_MAX_FIELDS 8
+
+typedef struct libretrodb_cursor_select
+{
+   libretrodb_query_t *query;
+   const char *names[LIBRETRODB_SELECT_MAX_FIELDS];
+   uint32_t lens[LIBRETRODB_SELECT_MAX_FIELDS];
+   int num_qfields;
+   int conditions_met;
+   int rejected;
+} libretrodb_cursor_select_t;
+
+/* Whether the query names @key: what libretrodb_query_eval_field()
+ * says with no value, without a call per key */
+static int libretrodb_select_want(void *ud, const char *key, size_t key_len)
+{
+   libretrodb_cursor_select_t *sel = (libretrodb_cursor_select_t*)ud;
+   int i;
+   if (sel->num_qfields > LIBRETRODB_SELECT_MAX_FIELDS)
+      return libretrodb_query_eval_field(sel->query, key,
+            (uint32_t)key_len, NULL) == 1;
+   for (i = 0; i < sel->num_qfields; i++)
+      if (     sel->lens[i] == key_len
+            && !memcmp(sel->names[i], key, key_len))
+         return 1;
+   return 0;
+}
+
+/* A field the query names: its value evaluated. 1 once the record is
+ * decided either way, so the rest of it is stepped over */
+static int libretrodb_select_take(void *ud, const char *key, size_t key_len,
+      rmsgpack_reader_t *rd)
+{
+   libretrodb_cursor_select_t *sel = (libretrodb_cursor_select_t*)ud;
+   struct rmsgpack_dom_value field_val;
+   int eval_result;
+   if (rmsgpack_dom_read_from(rd, &field_val) < 0)
+      return -1;
+   eval_result = libretrodb_query_eval_field(sel->query, key,
+         (uint32_t)key_len, &field_val);
+   rmsgpack_dom_value_free(&field_val);
+   if (eval_result == 0)
+   {
+      /* Condition failed - reject this record */
+      sel->rejected = 1;
+      return 1;
+   }
+   /* All conditions satisfied: the remaining fields are not
+    * query-relevant */
+   if (eval_result == 1 && ++sel->conditions_met >= sel->num_qfields)
+      return 1;
+   return 0;
+}
+
 int libretrodb_cursor_read_item(libretrodb_cursor_t *cursor,
       struct rmsgpack_dom_value *out)
 {
@@ -1089,140 +1145,55 @@ int libretrodb_cursor_read_item(libretrodb_cursor_t *cursor,
       return 0;
    }
 
-   /* --- Fast path: folded field-level scan + inline evaluation --- */
+   /* --- Fast path: field-level scan + inline evaluation --- */
    {
-      int num_qfields;
+      libretrodb_cursor_select_t sel;
 
-      num_qfields = libretrodb_query_get_filter_fields(
-            cursor->query, NULL, NULL, 0);
+      sel.query       = cursor->query;
+      sel.num_qfields = libretrodb_query_get_filter_fields(
+            cursor->query, sel.names, sel.lens,
+            LIBRETRODB_SELECT_MAX_FIELDS);
 
       /* If we can't extract field names (non-table query),
        * fall back to the full DOM path */
-      if (num_qfields <= 0)
+      if (sel.num_qfields <= 0)
          goto slow_path;
 
       for (;;)
       {
-         int32_t  map_len;
-         int32_t  i;
-         int64_t  record_start;
-         int      conditions_met   = 0;
-         int      rejected         = 0;
-         int      skip_rest        = 0;
-         int      error            = 0;
-
          /* Remember where this record starts so we can rewind
           * if the query matches */
-         record_start = intfstream_tell(cursor->fd);
+         int64_t record_start = intfstream_tell(cursor->fd);
          if (record_start < 0)
             return -1;
 
-         /* Read the map header */
-         map_len = rmsgpack_read_map_header(cursor->fd);
-
-         if (map_len == -2)
+         /* Each field is read over the stream's window: the keys
+          * the query names have their values parsed and evaluated
+          * inline, the rest are stepped over */
+         sel.conditions_met = 0;
+         sel.rejected       = 0;
+         switch (rmsgpack_read_map_select(cursor->fd,
+                  CURSOR_MAX_MAP_FIELDS, libretrodb_select_want,
+                  libretrodb_select_take, &sel))
          {
-            /* nil sentinel — end of records */
-            cursor->eof = 1;
-            return EOF;
+            case 1:
+               /* nil sentinel - end of records */
+               cursor->eof = 1;
+               return EOF;
+            case 2:
+               /* Not a map, or too many fields for the fast path:
+                * this one record the slow way, then on as before */
+               intfstream_seek(cursor->fd, record_start,
+                     RETRO_VFS_SEEK_POSITION_START);
+               goto slow_path_single;
+            case 0:
+               break;
+            default:
+               return -1;
          }
-
-         if (map_len < 0 || map_len > CURSOR_MAX_MAP_FIELDS)
-         {
-            /* Not a map, or too many fields for fast path.
-             * Rewind and fall through to slow path for this
-             * one record, then continue with fast path. */
-            intfstream_seek(cursor->fd, record_start,
-                  RETRO_VFS_SEEK_POSITION_START);
-            goto slow_path_single;
-         }
-
-         /* Scan fields: for each key-value pair, read the key into
-          * a stack buffer, check if the query cares, and either skip
-          * the value or parse + evaluate it immediately inline. */
-         for (i = 0; i < map_len; i++)
-         {
-            char     key_buf[64];
-            int32_t  key_len;
-
-            if (skip_rest)
-            {
-               /* Already decided — skip both key and value */
-               if (  rmsgpack_skip_value(cursor->fd) < 0
-                  || rmsgpack_skip_value(cursor->fd) < 0)
-               { error = 1; break; }
-               continue;
-            }
-
-            /* Read the key string into stack buffer */
-            key_len = rmsgpack_read_key_string(
-                  cursor->fd, key_buf, sizeof(key_buf));
-
-            if (key_len < 0)
-            {
-               /* Key read failed — skip value and continue */
-               if (rmsgpack_skip_value(cursor->fd) < 0)
-               { error = 1; break; }
-               continue;
-            }
-
-            /* Evaluate this field against the query inline.
-             * eval_field returns:
-             *   -1 = field not in query (skip it)
-             *    0 = condition failed (reject record)
-             *    1 = condition passed */
-            {
-               struct rmsgpack_dom_value field_val;
-               int eval_result;
-
-               /* Peek: is this field in the query at all?
-                * Check before parsing the value to avoid
-                * unnecessary DOM allocation */
-               eval_result = libretrodb_query_eval_field(
-                     cursor->query, key_buf, (uint32_t)key_len,
-                     NULL);
-
-               if (eval_result == -1)
-               {
-                  /* Field not in query — skip value entirely */
-                  if (rmsgpack_skip_value(cursor->fd) < 0)
-                  { error = 1; break; }
-                  continue;
-               }
-
-               /* Field IS in query — parse value and evaluate */
-               if (rmsgpack_dom_read(cursor->fd, &field_val) < 0)
-               { error = 1; break; }
-
-               eval_result = libretrodb_query_eval_field(
-                     cursor->query, key_buf, (uint32_t)key_len,
-                     &field_val);
-
-               rmsgpack_dom_value_free(&field_val);
-
-               if (eval_result == 0)
-               {
-                  /* Condition failed — reject this record.
-                   * Skip remaining fields to advance to next record. */
-                  rejected  = 1;
-                  skip_rest = 1;
-               }
-               else if (eval_result == 1)
-               {
-                  conditions_met++;
-                  /* If all conditions satisfied, we can also skip
-                   * remaining fields (they're not query-relevant) */
-                  if (conditions_met >= num_qfields)
-                     skip_rest = 1;
-               }
-            }
-         }
-
-         if (error)
-            return -1;
 
          /* Reject: all conditions not met, or explicit mismatch */
-         if (rejected || conditions_met < num_qfields)
+         if (sel.rejected || sel.conditions_met < sel.num_qfields)
          {
             /* A sparse query passes over most of the database: a
              * caller with a budget gets the call back between them */
@@ -1517,6 +1488,10 @@ libretrodb_cursor_t *libretrodb_cursor_new(void)
    dbc->eof                 = 0;
    dbc->query               = NULL;
    dbc->db                  = NULL;
+   /* No budget until one is set: a query read before
+    * libretrodb_cursor_set_budget() called whatever was here */
+   dbc->budget_cb           = NULL;
+   dbc->budget_ud           = NULL;
 
    return dbc;
 }
