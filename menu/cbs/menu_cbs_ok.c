@@ -1249,6 +1249,31 @@ int generic_action_ok_displaylist_push(
 
          info_path          = parent_dir;
          break;
+#ifdef HAVE_OVERLAY_EDITOR
+      case ACTION_OK_DL_OVERLAY_EDITOR:
+         filebrowser_clear_type();
+         info.directory_ptr = idx;
+         info_label         = MENU_ENUM_LABEL_START_OVERLAY_EDITOR_STR;
+         info.enum_idx      = MENU_ENUM_LABEL_START_OVERLAY_EDITOR;
+         dl_type            = DISPLAYLIST_FILE_BROWSER_SELECT_FILE;
+         {
+            char expanded[PATH_MAX_LENGTH];
+            fill_pathname_expand_special(expanded,
+                  settings->paths.path_overlay, sizeof(expanded));
+#ifdef HAVE_COMPRESSION
+            {
+               char *delim = (char*)path_get_archive_delim(expanded);
+               if (delim)
+                  *delim = '\0';
+            }
+#endif
+            action_ok_get_file_browser_start_path(expanded,
+                  settings->paths.directory_overlay,
+                  parent_dir, sizeof(parent_dir), true);
+         }
+         info_path = parent_dir;
+         break;
+#endif
       case ACTION_OK_DL_OSK_OVERLAY_PRESET:
          filebrowser_clear_type();
             info.directory_ptr = idx;
@@ -4972,6 +4997,59 @@ static int action_ok_load_core_deferred(const char *path,
 DEFAULT_ACTION_OK_START_BUILTIN_CORE(action_ok_start_net_retropad_core, CORE_TYPE_NETRETROPAD)
 DEFAULT_ACTION_OK_START_BUILTIN_CORE(action_ok_start_video_processor_core, CORE_TYPE_VIDEO_PROCESSOR)
 
+#ifdef HAVE_OVERLAY_EDITOR
+static int action_ok_file_load_overlay_editor(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   char *new_path;
+   const char *menu_path;
+   content_ctx_info_t content_info;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   menu_list_t *menu_list     = menu_st->entries.list;
+   file_list_t *menu_stack    = MENU_LIST_GET(menu_list, 0);
+
+   if (!menu_stack || !menu_stack->size)
+      return -1;
+   menu_path = menu_stack->list[menu_stack->size - 1].path;
+   if (string_is_empty(menu_path))
+      return -1;
+   new_path = (char*)malloc(PATH_MAX_LENGTH);
+   if (!new_path)
+   {
+      RARCH_ERR("[Overlay editor] Failed to allocate a content path.\n");
+      return -1;
+   }
+   fill_pathname_expand_special(new_path, menu_path, PATH_MAX_LENGTH);
+   fill_pathname_join_special(new_path, new_path, path, PATH_MAX_LENGTH);
+   if (strstr(new_path, "://")
+#ifdef HAVE_COMPRESSION
+         || path_get_archive_delim(new_path)
+#endif
+         )
+   {
+      const char *msg = msg_hash_to_str(MSG_FAILED_TO_LOAD_CONTENT);
+      RARCH_ERR("[Overlay editor] Only local files are supported: %s\n", new_path);
+      runloop_msg_queue_push(msg, strlen(msg), 2, 180, false, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+      free(new_path);
+      return -1;
+   }
+   content_info.argc        = 0;
+   content_info.argv        = NULL;
+   content_info.args        = NULL;
+   content_info.environ_get = NULL;
+   if (!task_push_load_builtin_core_content(new_path, &content_info,
+            CORE_TYPE_OVERLAY_EDITOR))
+   {
+      free(new_path);
+      return -1;
+   }
+   menu_driver_set_last_start_content(menu_st, new_path);
+   free(new_path);
+   return 0;
+}
+#endif
+
 #if defined(HAVE_FFMPEG) || defined(HAVE_MPV) || defined(HAVE_WEBMPLAYER)
 static int action_ok_file_load_ffmpeg(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx)
@@ -7704,6 +7782,9 @@ STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_push_generic_list, ACTION_OK_DL_GENERIC)
 STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_audio_dsp_plugin, ACTION_OK_DL_AUDIO_DSP_PLUGIN)
 STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_video_filter, ACTION_OK_DL_VIDEO_FILTER)
 STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_overlay_preset, ACTION_OK_DL_OVERLAY_PRESET)
+#ifdef HAVE_OVERLAY_EDITOR
+STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_overlay_editor, ACTION_OK_DL_OVERLAY_EDITOR)
+#endif
 STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_osk_overlay_preset, ACTION_OK_DL_OSK_OVERLAY_PRESET)
 STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_rpl_entry, ACTION_OK_DL_RPL_ENTRY)
 STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_open_archive, ACTION_OK_DL_OPEN_ARCHIVE)
@@ -10560,6 +10641,9 @@ static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
          {MENU_ENUM_LABEL_CORE_LIST_UNLOAD,                    action_ok_unload_core},
          {MENU_ENUM_LABEL_START_CORE,                          action_ok_start_core},
          {MENU_ENUM_LABEL_START_NET_RETROPAD,                  action_ok_start_net_retropad_core},
+#ifdef HAVE_OVERLAY_EDITOR
+         {MENU_ENUM_LABEL_START_OVERLAY_EDITOR,                action_ok_overlay_editor},
+#endif
          {MENU_ENUM_LABEL_START_VIDEO_PROCESSOR,               action_ok_start_video_processor_core},
          {MENU_ENUM_LABEL_OPEN_ARCHIVE_DETECT_CORE,            action_ok_open_archive_detect_core},
          {MENU_ENUM_LABEL_OPEN_ARCHIVE,                        action_ok_open_archive},
@@ -10800,6 +10884,9 @@ static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
          {MENU_ENUM_LABEL_AUDIO_DSP_PLUGIN,                    action_ok_audio_dsp_plugin},
          {MENU_ENUM_LABEL_VIDEO_FILTER,                        action_ok_video_filter},
          {MENU_ENUM_LABEL_OVERLAY_PRESET,                      action_ok_overlay_preset},
+#ifdef HAVE_OVERLAY_EDITOR
+         {MENU_ENUM_LABEL_START_OVERLAY_EDITOR,                action_ok_overlay_editor},
+#endif
          {MENU_ENUM_LABEL_OSK_OVERLAY_PRESET,                  action_ok_osk_overlay_preset},
          {MENU_ENUM_LABEL_REMAP_FILE_LOAD,                     action_ok_remap_file},
          {MENU_ENUM_LABEL_OVERRIDE_FILE_LOAD,                  action_ok_override_file},
@@ -11320,7 +11407,12 @@ static int menu_cbs_init_bind_ok_compare_type(menu_file_list_cbs_t *cbs,
             BIND_ACTION_OK(cbs, action_ok_set_path_video_font);
             break;
          case FILE_TYPE_OVERLAY:
-            BIND_ACTION_OK(cbs, action_ok_set_path_overlay);
+#ifdef HAVE_OVERLAY_EDITOR
+            if (string_is_equal(menu_label, MENU_ENUM_LABEL_START_OVERLAY_EDITOR_STR))
+               BIND_ACTION_OK(cbs, action_ok_file_load_overlay_editor);
+            else
+#endif
+               BIND_ACTION_OK(cbs, action_ok_set_path_overlay);
             break;
          case FILE_TYPE_OSK_OVERLAY:
             BIND_ACTION_OK(cbs, action_ok_set_path_osk_overlay);

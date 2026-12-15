@@ -1,0 +1,19 @@
+LIBRETRO_COMMON_DIR := $(CORE_DIR)/../../libretro-common
+
+CFLAGS += -I$(LIBRETRO_COMMON_DIR)/include -DHAVE_ZLIB
+
+COMMON_SOURCES_C := $(LIBRETRO_COMMON_DIR)/formats/png/rpng.c \
+	$(LIBRETRO_COMMON_DIR)/streams/trans_stream.c \
+	$(LIBRETRO_COMMON_DIR)/streams/trans_stream_zlib.c \
+	$(LIBRETRO_COMMON_DIR)/streams/trans_stream_pipe.c \
+	$(LIBRETRO_COMMON_DIR)/streams/trans_stream_deflate.c \
+	$(LIBRETRO_COMMON_DIR)/encodings/encoding_deflate.c \
+	$(LIBRETRO_COMMON_DIR)/encodings/encoding_crc32.c \
+	$(LIBRETRO_COMMON_DIR)/compat/compat_strl.c \
+	$(LIBRETRO_COMMON_DIR)/features/features_cpu.c \
+	$(LIBRETRO_COMMON_DIR)/time/rtime.c
+
+SOURCES_C := $(CORE_DIR)/libretro.c \
+	$(CORE_DIR)/overlay.c \
+	$(CORE_DIR)/text.c \
+	$(COMMON_SOURCES_C)

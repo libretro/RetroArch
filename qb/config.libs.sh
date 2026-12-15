@@ -1171,6 +1171,10 @@ if [ "$HAVE_DEBUG" = 'yes' ]; then
 fi
 
 check_enabled V4L2 VIDEOPROCESSOR 'video processor' 'Video4linux2 is' true
+check_platform 'Linux Win32 Darwin' OVERLAY_EDITOR 'The overlay editor is' true
+check_enabled OVERLAY OVERLAY_EDITOR 'overlay editor' 'Overlay support is' false
+check_enabled RPNG OVERLAY_EDITOR 'overlay editor' 'PNG support is' false
+check_enabled THREADS OVERLAY_EDITOR 'overlay editor' 'Threads are' false
 
 if [ "$HAVE_CXX11" = 'yes' ]; then
    if [ "$OS" = 'Linux' ]; then

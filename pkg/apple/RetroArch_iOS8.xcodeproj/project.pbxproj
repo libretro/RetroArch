@@ -7,6 +7,9 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		EDE010000000000000000001 /* libretro.c in Sources */ = {isa = PBXBuildFile; fileRef = EDE000000000000000000001 /* libretro.c */; settings = {COMPILER_FLAGS = "-DRARCH_INTERNAL -DHAVE_OVERLAY_EDITOR"; }; };
+		EDE010000000000000000002 /* overlay.c in Sources */ = {isa = PBXBuildFile; fileRef = EDE000000000000000000002 /* overlay.c */; };
+		EDE010000000000000000003 /* text.c in Sources */ = {isa = PBXBuildFile; fileRef = EDE000000000000000000003 /* text.c */; };
 		041939EE22A0F4E400684552 /* GCDWebServerResponse.m in Sources */ = {isa = PBXBuildFile; fileRef = 041939CC22A0F4E400684552 /* GCDWebServerResponse.m */; };
 		041939EF22A0F4E400684552 /* GCDWebServerRequest.m in Sources */ = {isa = PBXBuildFile; fileRef = 041939CF22A0F4E400684552 /* GCDWebServerRequest.m */; };
 		041939F022A0F4E400684552 /* GCDWebServerFunctions.m in Sources */ = {isa = PBXBuildFile; fileRef = 041939D222A0F4E400684552 /* GCDWebServerFunctions.m */; };
@@ -24,7 +27,7 @@
 		041939FC22A0F4E400684552 /* GCDWebUploader.bundle in Resources */ = {isa = PBXBuildFile; fileRef = 041939EB22A0F4E400684552 /* GCDWebUploader.bundle */; };
 		041939FD22A0F4E400684552 /* GCDWebUploader.m in Sources */ = {isa = PBXBuildFile; fileRef = 041939ED22A0F4E400684552 /* GCDWebUploader.m */; };
 		04306A8524A2C580002CAEFE /* libz.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = 04306A8424A2C57F002CAEFE /* libz.tbd */; };
-		501232CA192E5FC40063A359 /* griffin.c in Sources */ = {isa = PBXBuildFile; fileRef = 501232C9192E5FC40063A359 /* griffin.c */; };
+		501232CA192E5FC40063A359 /* griffin.c in Sources */ = {isa = PBXBuildFile; fileRef = 501232C9192E5FC40063A359 /* griffin.c */; settings = {COMPILER_FLAGS = "-DHAVE_OVERLAY_EDITOR"; }; };
 		501881EC184BAD6D006F665D /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 501881EB184BAD6D006F665D /* AVFoundation.framework */; };
 		501881EE184BB54C006F665D /* CoreMedia.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 501881ED184BB54C006F665D /* CoreMedia.framework */; };
 		5041BAF41A9D40D000A77A33 /* GameController.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 963C3C33186E3DED00A6EB1E /* GameController.framework */; settings = {ATTRIBUTES = (Weak, ); }; };
@@ -47,6 +50,9 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		EDE000000000000000000001 /* libretro.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = libretro.c; path = ../../cores/libretro-overlay-editor/libretro.c; sourceTree = SOURCE_ROOT; };
+		EDE000000000000000000002 /* overlay.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = overlay.c; path = ../../cores/libretro-overlay-editor/overlay.c; sourceTree = SOURCE_ROOT; };
+		EDE000000000000000000003 /* text.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = text.c; path = ../../cores/libretro-overlay-editor/text.c; sourceTree = SOURCE_ROOT; };
 		041939CA22A0F4E400684552 /* GCDWebServerFunctions.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = GCDWebServerFunctions.h; sourceTree = "<group>"; };
 		041939CB22A0F4E400684552 /* GCDWebServerPrivate.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = GCDWebServerPrivate.h; sourceTree = "<group>"; };
 		041939CC22A0F4E400684552 /* GCDWebServerResponse.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = GCDWebServerResponse.m; sourceTree = "<group>"; };
@@ -314,6 +320,9 @@
 			children = (
 				50521A431AA23BF500185CC9 /* griffin_objc.m */,
 				501232C9192E5FC40063A359 /* griffin.c */,
+				EDE000000000000000000001 /* libretro.c */,
+				EDE000000000000000000002 /* overlay.c */,
+				EDE000000000000000000003 /* text.c */,
 			);
 			name = griffin;
 			sourceTree = "<group>";
@@ -404,6 +413,9 @@
 				041939F422A0F4E400684552 /* GCDWebServerFileResponse.m in Sources */,
 				041939F122A0F4E400684552 /* GCDWebServer.m in Sources */,
 				501232CA192E5FC40063A359 /* griffin.c in Sources */,
+				EDE010000000000000000001 /* libretro.c in Sources */,
+				EDE010000000000000000002 /* overlay.c in Sources */,
+				EDE010000000000000000003 /* text.c in Sources */,
 				041939F222A0F4E400684552 /* GCDWebServerConnection.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

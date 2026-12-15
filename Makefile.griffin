@@ -965,6 +965,7 @@ else ifeq (qnx,$(platform))
    INCLUDE += -Ilibretro-common/include -Igfx/include -Ideps -Ideps/rcheevos/include -I.
    LIBS += -lEGL -lbps -lscreen -lsocket -lm -lGLESv2 -lOpenAL
 else ifneq (,$(findstring unix,$(platform)))
+   HAVE_OVERLAY_EDITOR      ?= 1
    HAVE_SCREENSHOTS         := 1
    HAVE_REWIND              := 1
    HAVE_AUDIOMIXER          := 1
@@ -1019,6 +1020,13 @@ else
 endif
 
 OBJ = griffin/griffin.o  $(PLATOBJS)
+
+ifeq ($(HAVE_OVERLAY_EDITOR), 1)
+   CFLAGS += -DHAVE_OVERLAY_EDITOR
+   OBJ += cores/libretro-overlay-editor/libretro.o \
+          cores/libretro-overlay-editor/overlay.o \
+          cores/libretro-overlay-editor/text.o
+endif
 
 ifeq ($(HAVE_GRIFFIN_CPP), 1)
    OBJ += griffin/griffin_cpp.o

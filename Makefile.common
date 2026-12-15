@@ -1183,6 +1183,13 @@ ifeq ($(HAVE_OVERLAY), 1)
           led/drivers/led_overlay.o
 endif
 
+ifeq ($(HAVE_OVERLAY_EDITOR), 1)
+   DEFINES += -DHAVE_OVERLAY_EDITOR
+   OBJ += cores/libretro-overlay-editor/libretro.o \
+          cores/libretro-overlay-editor/overlay.o \
+          cores/libretro-overlay-editor/text.o
+endif
+
 OBJ += gfx/drivers_font_renderer/stb.o \
        $(LIBRETRO_COMM_DIR)/gfx/font/rtt.o
 

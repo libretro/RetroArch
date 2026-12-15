@@ -69,6 +69,11 @@ bool task_push_start_builtin_core(content_ctx_info_t *content_info,
       retro_task_callback_t cb,
       void *user_data);
 
+#ifdef HAVE_OVERLAY_EDITOR
+bool task_push_load_builtin_core_content(const char *fullpath,
+      content_ctx_info_t *content_info, enum rarch_core_type type);
+#endif
+
 bool task_push_start_current_core(content_ctx_info_t *content_info);
 
 bool task_push_start_dummy_core(content_ctx_info_t *content_info);
