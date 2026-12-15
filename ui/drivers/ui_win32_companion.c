@@ -308,6 +308,7 @@ typedef BOOL    (WINAPI *cw_set_window_theme_t)(HWND, LPCWSTR, LPCWSTR);
 typedef HRESULT (WINAPI *cw_dwm_set_attribute_t)(HWND, DWORD, LPCVOID, DWORD);
 typedef int     (WINAPI *cw_set_preferred_app_mode_t)(int);
 typedef void    (WINAPI *cw_flush_menu_themes_t)(void);
+typedef LONG    (WINAPI *cw_rtl_get_version_t)(OSVERSIONINFOW*);
 
 static struct
 {
@@ -315,7 +316,6 @@ static struct
    uint32_t      rgb[COMPANION_COLOR_COUNT]; /* 0xRRGGBB */
    uint32_t      highlight;                  /* what the system has */
    HBRUSH        brush[COMPANION_COLOR_COUNT];
-   DWORD         tick;
    bool          loaded;
    cw_set_window_theme_t        set_window_theme;
    cw_dwm_set_attribute_t       dwm_set_attribute;
@@ -381,6 +381,27 @@ static bool cw_theme_is_class(HWND hwnd, const char *cls)
    return string_is_equal_case_insensitive(name, cls);
 }
 
+/* The Windows build, which GetVersionEx hides from unmanifested apps */
+static DWORD cw_windows_build(void)
+{
+   OSVERSIONINFOW vi;
+   HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+   cw_rtl_get_version_t get = ntdll
+      ? (cw_rtl_get_version_t)GetProcAddress(ntdll, "RtlGetVersion") : NULL;
+   memset(&vi, 0, sizeof(vi));
+   vi.dwOSVersionInfoSize = sizeof(vi);
+   if (!get || get(&vi) != 0 || vi.dwMajorVersion < 10)
+      return 0;
+   return vi.dwBuildNumber;
+}
+
+static bool cw_theme_is_companion(HWND hwnd)
+{
+   char name[64];
+   return GetClassNameA(hwnd, name, sizeof(name))
+      && !strncmp(name, "RetroArchCompanion", 18);
+}
+
 static void cw_theme_load(void)
 {
    HMODULE ux, dwm;
@@ -393,12 +414,16 @@ static void cw_theme_load(void)
    {
       cw_theme.set_window_theme = (cw_set_window_theme_t)
          GetProcAddress(ux, "SetWindowTheme");
-      /* Windows 10 1903's preferred app mode and menu theme flush,
-       * only exported by ordinal */
-      cw_theme.set_app_mode = (cw_set_preferred_app_mode_t)
-         GetProcAddress(ux, MAKEINTRESOURCEA(135));
-      cw_theme.flush_menu_themes = (cw_flush_menu_themes_t)
-         GetProcAddress(ux, MAKEINTRESOURCEA(136));
+      /* Only exported by ordinal, and only these functions from 1903
+       * (18362) on: 1809 has another signature there, older builds
+       * other functions altogether */
+      if (cw_windows_build() >= 18362)
+      {
+         cw_theme.set_app_mode = (cw_set_preferred_app_mode_t)
+            GetProcAddress(ux, MAKEINTRESOURCEA(135));
+         cw_theme.flush_menu_themes = (cw_flush_menu_themes_t)
+            GetProcAddress(ux, MAKEINTRESOURCEA(136));
+      }
    }
    if (dwm)
       cw_theme.dwm_set_attribute = (cw_dwm_set_attribute_t)
@@ -610,7 +635,7 @@ static void cw_theme_paint_button(HWND hwnd, HDC hdc)
 static LRESULT CALLBACK cw_theme_button_proc(HWND hwnd, UINT msg,
       WPARAM wparam, LPARAM lparam)
 {
-   WNDPROC orig = (WNDPROC)GetPropW(hwnd, CW_PROP_ORIG);
+   WNDPROC orig = (WNDPROC)(UINT_PTR)GetPropW(hwnd, CW_PROP_ORIG);
    LONG    type = GetWindowLongW(hwnd, GWL_STYLE);
    LRESULT res;
 
@@ -722,7 +747,7 @@ static void cw_theme_paint_tabs(HWND hwnd, HDC hdc)
 static LRESULT CALLBACK cw_theme_tab_proc(HWND hwnd, UINT msg,
       WPARAM wparam, LPARAM lparam)
 {
-   WNDPROC orig = (WNDPROC)GetPropW(hwnd, CW_PROP_ORIG);
+   WNDPROC orig = (WNDPROC)(UINT_PTR)GetPropW(hwnd, CW_PROP_ORIG);
    if (!orig)
       return DefWindowProcW(hwnd, msg, wparam, lparam);
    if (msg == WM_NCDESTROY)
@@ -749,7 +774,7 @@ static LRESULT CALLBACK cw_theme_tab_proc(HWND hwnd, UINT msg,
 
 static void cw_theme_chain(HWND hwnd, UINT msg, WNDPROC *orig)
 {
-   *orig = (WNDPROC)GetPropW(hwnd, CW_PROP_ORIG);
+   *orig = (WNDPROC)(UINT_PTR)GetPropW(hwnd, CW_PROP_ORIG);
    if (msg == WM_NCDESTROY && *orig)
    {
       RemovePropW(hwnd, CW_PROP_ORIG);
@@ -889,7 +914,7 @@ static void cw_theme_subclass(HWND hwnd, WNDPROC proc)
    if (GetPropW(hwnd, CW_PROP_ORIG))
       return;
    prev = (WNDPROC)SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)proc);
-   SetPropW(hwnd, CW_PROP_ORIG, (HANDLE)prev);
+   SetPropW(hwnd, CW_PROP_ORIG, (HANDLE)(UINT_PTR)prev);
 }
 
 /* One control (or one of our own windows' children) to the theme */
@@ -960,10 +985,15 @@ static void cw_theme_top(HWND hwnd)
          | RDW_ALLCHILDREN);
 }
 
+/* The companion's windows and what they own: not RetroArch's own
+ * window or dialogs, which share the thread */
 static BOOL CALLBACK cw_theme_top_cb(HWND hwnd, LPARAM lparam)
 {
+   HWND owner = GetWindow(hwnd, GW_OWNER);
    (void)lparam;
-   cw_theme_top(hwnd);
+   if (     cw_theme_is_companion(hwnd)
+         || (owner && cw_theme_is_companion(owner)))
+      cw_theme_top(hwnd);
    return TRUE;
 }
 
@@ -1006,17 +1036,6 @@ static void cw_theme_update(bool force)
    for (i = 0; i < COMPANION_COLOR_COUNT; i++)
       if (old[i])
          DeleteObject(old[i]);
-}
-
-/* Per frame: a change of the setting or of Windows' is picked up
- * within half a second */
-static void cw_theme_poll(void)
-{
-   DWORD now = GetTickCount();
-   if (cw_theme.brush[0] && now - cw_theme.tick < 500)
-      return;
-   cw_theme.tick = now;
-   cw_theme_update(false);
 }
 
 /* Every window and control, as it is made */
@@ -1180,7 +1199,6 @@ static void cw_theme_glyph(HDC hdc, const RECT *r, bool close)
 #define cw_color(index) GetSysColor(index)
 #define cw_brush(index) GetSysColorBrush(index)
 static void cw_theme_update(bool force) { (void)force; }
-static void cw_theme_poll(void) { }
 static void cw_theme_new_window(HWND hwnd) { (void)hwnd; }
 static bool cw_is_dark(void) { return false; }
 static void cw_theme_strip(HDC hdc, const RECT *r) { (void)hdc; (void)r; }
@@ -1791,7 +1809,6 @@ typedef struct ui_companion_win32_wimp
    int shp_scroll, shp_height;         /* body offset and height, px */
    bool shp_built, shp_syncing;
    uint32_t shp_structure;             /* companion_core_shader_structure() at the last layout */
-   DWORD shp_tick;                     /* when the shader was last checked for a change */
    rarch_setting_t *shp_top[CW_SHP_TOP_MAX];
    RECT shp_group[CW_SHP_PASS_MAX];    /* each pass's box in the body, empty if not shown */
    float quick_menu_opacity;
@@ -7081,6 +7098,8 @@ static void cw_set_fill(ui_companion_win32_wimp_t *w)
       it.pszText  = buf;
       cw_lv_item(w->set_list, LVM_SETITEMTEXTA, (WPARAM)i, &it);
    }
+   /* after every edit: the theme and highlight are among them */
+   cw_theme_update(false);
 }
 
 static void cw_set_activate(ui_companion_win32_wimp_t *w, int item)
@@ -8229,6 +8248,11 @@ static LRESULT CALLBACK cw_wndproc(HWND hwnd, UINT msg,
 
    switch (msg)
    {
+      case WM_SETTINGCHANGE:
+      case WM_SYSCOLORCHANGE:
+         /* Windows' app theme ("ImmersiveColorSet") or colours */
+         cw_theme_update(false);
+         break;
       case CW_WM_LOG_LINE:
          cw_log_commit(w, (const char*)lparam);
          free((char*)lparam);
@@ -9662,7 +9686,6 @@ static void ui_companion_win32_wimp_iterate(void *data)
    if (!w)
       return;
    companion_core_iterate(w->core, COMPANION_WIN32_ITER_US);
-   cw_theme_poll();
    opacity = companion_core_quick_menu_opacity();
    if (w->quick_menu_opacity != opacity)
    {
@@ -9674,17 +9697,6 @@ static void ui_companion_win32_wimp_iterate(void *data)
    if (w->ctl_hwnd && w->ctl.detecting
          && companion_controls_detect_iterate(&w->ctl))
       cw_ctl_refresh(w);
-   /* Passes or parameters changed under the Shader Options window */
-   if (w->shp_hwnd && w->shp_built && IsWindowVisible(w->shp_hwnd))
-   {
-      DWORD now = GetTickCount();
-      if (now - w->shp_tick >= 250)
-      {
-         w->shp_tick = now;
-         if (w->shp_structure != companion_core_shader_structure(w->core))
-            cw_shp_refresh(w);
-      }
-   }
 
    /* Thumbnails: request what is on screen, install what finished. */
    if (IsWindowVisible(w->hwnd))
@@ -9720,6 +9732,12 @@ static void ui_companion_win32_wimp_event_command(void *data,
             cw_dock_store(w);
             cw_geometry_store(w);
          }
+         break;
+      /* the shader changed, here or in the menu: as Qt's dialog */
+      case CMD_EVENT_SHADERS_APPLY_CHANGES:
+      case CMD_EVENT_SHADER_PRESET_LOADED:
+         if (w->shp_hwnd && IsWindowVisible(w->shp_hwnd))
+            cw_shp_post_refresh(w);
          break;
       default:
          break;
