@@ -344,6 +344,65 @@ static void lane_cancel_during_parse(void)
       fprintf(stderr, "[pass] cancel-during-parse lane\n");
 }
 
+/* A clean that changed the cached playlist hands its own playlist over
+ * as the cache instead of the file being read back; one that changed
+ * nothing leaves the cache alone. */
+static void lane_adopt(void)
+{
+   char path[512];
+   playlist_config_t config;
+   playlist_t *cached;
+   struct playlist_entry update;
+   const struct playlist_entry *entry = NULL;
+   unsigned ticks                     = 0;
+   unsigned had                       = failures;
+
+   snprintf(path, sizeof(path), "%s/test.lpl", fixture_dir);
+   /* Content exists for the first 64: the clean deletes 16 and writes */
+   if (!write_playlist(path, 80))
+   {
+      CHECK(false, "fixture write failed");
+      return;
+   }
+   task_queue_init(false, NULL);
+   clock_now  = 0;
+   clock_step = 0;
+   config_for(&config, path);
+   CHECK(playlist_init_cached(&config), "adopt: the playlist is cached");
+   CHECK(task_push_pl_manager_clean_playlist(&config), "adopt: push");
+   while (queue_busy() && ticks++ < 100000)
+      task_queue_check();
+   cached = playlist_get_cached();
+   CHECK(cached && playlist_size(cached) == 64,
+         "adopt: the cache holds the cleaned playlist (%u entries)",
+         cached ? (unsigned)playlist_size(cached) : 0);
+   CHECK(cached && !playlist_is_modified(cached),
+         "adopt: the cache holds what the file does");
+   CHECK(surviving_entries() == 64, "adopt: the file was cleaned");
+   /* Its size stamp is the file it wrote, so asking again keeps it */
+   CHECK(playlist_init_cached(&config) && playlist_get_cached() == cached,
+         "adopt: the adopted cache is reused");
+
+   /* Nothing to clean: the cache is not replaced by a read of the file,
+    * so a change made to it in memory is still there */
+   memset(&update, 0, sizeof(update));
+   update.label = (char*)"in memory only";
+   playlist_update(cached, 0, &update);
+   CHECK(task_push_pl_manager_clean_playlist(&config), "adopt: push again");
+   ticks = 0;
+   while (queue_busy() && ticks++ < 100000)
+      task_queue_check();
+   CHECK(playlist_get_cached() == cached,
+         "adopt: a clean that changed nothing leaves the cache");
+   playlist_get_index(playlist_get_cached(), 0, &entry);
+   CHECK(entry && string_is_equal(entry->label, "in memory only"),
+         "adopt: nothing was read back");
+   playlist_free_cached();
+   task_queue_deinit();
+   if (failures == had)
+      fprintf(stderr, "[pass] adopt lane\n");
+}
+
 int main(void)
 {
    char cmd[600];
@@ -366,6 +425,7 @@ int main(void)
    lane_pacing();
    lane_exhausted_window_progresses();
    lane_cancel_during_parse();
+   lane_adopt();
 
    snprintf(cmd, sizeof(cmd), "rm -rf %s", fixture_dir);
    if (system(cmd) != 0) { }

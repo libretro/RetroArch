@@ -60,6 +60,8 @@ typedef struct pl_manager_handle
    playlist_config_t playlist_config; /* size_t alignment */
    playlist_parse_t *parse;           /* in-flight playlist read */
    enum pl_manager_status status;
+   /* Its changes went to the file: the file is this playlist */
+   bool pl_manager_written;
 } pl_manager_handle_t;
 
 /* Per-frame I/O window, consulted between batches of parse work.
@@ -172,12 +174,23 @@ static void cb_task_pl_manager(
    /* If the playlist manager task has modified the
     * currently cached playlist, then it must be re-cached
     * (otherwise changes will be lost if the currently
-    * cached playlist is saved to disk for any reason...) */
-   if (string_is_equal(
-         pl_manager->playlist_config.path,
-         playlist_get_conf_path(cached_playlist)))
+    * cached playlist is saved to disk for any reason...).
+    * A task that changed nothing, or failed to write its
+    * changes, left the file, and so the cache, as it was. */
+   if (     pl_manager->pl_manager_written
+         && string_is_equal(
+            pl_manager->playlist_config.path,
+            playlist_get_conf_path(cached_playlist)))
    {
       playlist_config_t playlist_config;
+
+      /* What the task wrote is the playlist it holds: that
+       * becomes the cache, with no read back of the file */
+      if (playlist_cached_adopt(pl_manager->playlist))
+      {
+         pl_manager->playlist = NULL;
+         return;
+      }
 
       /* Copy configuration of cached playlist
        * (could use pl_manager->playlist_config,
@@ -300,7 +313,12 @@ static void task_pl_manager_reset_cores_handler(retro_task_t *task)
             size_t _len;
             char task_title[128];
             /* Save playlist changes to disk */
-            playlist_write_file(pl_manager->playlist);
+            {
+               bool modified = playlist_is_modified(pl_manager->playlist);
+               playlist_write_file(pl_manager->playlist);
+               pl_manager->pl_manager_written = modified
+                  && !playlist_is_modified(pl_manager->playlist);
+            }
             /* Update progress display */
             task_free_title(task);
             _len = strlcpy(task_title,
@@ -725,7 +743,12 @@ static void task_pl_manager_clean_playlist_handler(retro_task_t *task)
             size_t _len;
             char task_title[128];
             /* Save playlist changes to disk */
-            playlist_write_file(pl_manager->playlist);
+            {
+               bool modified = playlist_is_modified(pl_manager->playlist);
+               playlist_write_file(pl_manager->playlist);
+               pl_manager->pl_manager_written = modified
+                  && !playlist_is_modified(pl_manager->playlist);
+            }
             /* Update progress display */
             task_free_title(task);
 

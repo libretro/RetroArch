@@ -4384,6 +4384,31 @@ static bool playlist_config_matches(const playlist_config_t *a,
         && (a->autofix_paths       == b->autofix_paths);
 }
 
+bool playlist_is_modified(const playlist_t *playlist)
+{
+   return playlist && (playlist->flags & CNT_PLAYLIST_FLG_MOD);
+}
+
+bool playlist_cached_adopt(playlist_t *playlist)
+{
+   /* Unsaved changes (a failed write) would make the cache
+    * disagree with its file */
+   if (     !playlist || !playlist_cached
+         || (playlist->flags & CNT_PLAYLIST_FLG_MOD)
+         || !playlist_config_matches(&playlist_cached->config,
+               &playlist->config))
+      return false;
+   /* Its own write may already have marked the old cache stale */
+   playlist_cached_apply_writes();
+   /* Written on another thread, as the playlist it is: its stamp is
+    * the file it just wrote, with no read back to take it */
+   playlist->file_size   = path_get_size(playlist->config.path);
+   playlist_free_cached();
+   playlist_cached       = playlist;
+   playlist_cached_stale = false;
+   return true;
+}
+
 /* True while a deferred cached init is part way through a read. */
 bool playlist_init_cached_pending(void)
 {

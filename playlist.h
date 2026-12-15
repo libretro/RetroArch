@@ -528,6 +528,16 @@ playlist_t *playlist_get_cached(void);
  *   are always kept synced with user settings */
 bool playlist_init_cached(const playlist_config_t *config);
 
+/* Main thread. @playlist, which has just written the file the cache
+ * holds, becomes the cache, instead of that file being read and parsed
+ * back. Returns true when it took @playlist over; false, leaving it to
+ * the caller, when there is no cache, the configs differ or @playlist
+ * has changes it did not write. */
+bool playlist_cached_adopt(playlist_t *playlist);
+
+/* True while @playlist has changes its file does not have */
+bool playlist_is_modified(const playlist_t *playlist);
+
 void command_playlist_push_write(
       playlist_t *playlist,
       const struct playlist_entry *entry);
