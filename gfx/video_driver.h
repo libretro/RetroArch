@@ -1977,7 +1977,11 @@ typedef struct video_views_redraw
    struct retro_video_view scaled[RETRO_VIDEO_VIEWS_MAX];
    unsigned core_dims;
    unsigned core_gen;
+#ifdef HAVE_VIDEO_WINDOWS
    video_screen_values_t resolved[RETRO_VIDEO_VIEWS_MAX];
+#else
+   video_screen_xr_t xr[RETRO_VIDEO_VIEWS_MAX];
+#endif
    bool presented;
 } video_views_redraw_t;
 

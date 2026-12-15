@@ -7401,11 +7401,27 @@ static VIDEO_NOINLINE void video_driver_views_core_publish(
       pub->core_gen = video_st->views_core_gen;
       changed       = true;
    }
+#ifdef HAVE_VIDEO_WINDOWS
    if (memcmp(pub->resolved, video_st->screens_resolved, sizeof(pub->resolved)))
    {
       memcpy(pub->resolved, video_st->screens_resolved, sizeof(pub->resolved));
       changed = true;
    }
+#else
+   /* Without window routing only headset placement survives layout. */
+   {
+      unsigned s;
+      for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
+      {
+         const video_screen_xr_t *xr = &video_st->screens_resolved[s].xr;
+         if (memcmp(&pub->xr[s], xr, sizeof(*xr)))
+         {
+            memcpy(&pub->xr[s], xr, sizeof(*xr));
+            changed = true;
+         }
+      }
+   }
+#endif
    if (pub->presented != video_st->views_presented)
    {
       pub->presented = video_st->views_presented;
@@ -7555,19 +7571,18 @@ static VIDEO_NOINLINE void video_driver_views_frame(
    video_views_map_t *core = &video_st->views_core;
    const video_views_map_t *laid = core;
    bool was_presented;
-   const video_screen_values_t *resolved = video_st->screens_resolved;
    unsigned screen;
 #ifdef HAVE_THREADS
+   const video_views_redraw_t *rd = NULL;
    /* A Win32 window drag has the video thread redraw the cached frame
     * beside the main thread, whose state this is: it lays out what was
     * last presented and writes none of it. */
    redraw      = video_thread_is_video_thread();
    if (redraw)
    {
-      const video_views_redraw_t *rd = video_driver_views_redraw(video_st);
+      rd       = video_driver_views_redraw(video_st);
       laid     = &rd->core;
       was_presented = rd->presented;
-      resolved = rd->resolved;
    }
 #endif
 #ifdef HAVE_VIDEO_WINDOWS
@@ -7580,7 +7595,15 @@ static VIDEO_NOINLINE void video_driver_views_frame(
    }
    for (screen = 0; screen < RETRO_VIDEO_VIEWS_MAX; screen++)
    {
-      video_info->headset_screens[screen] = resolved[screen].xr;
+      video_info->headset_screens[screen] =
+#ifdef HAVE_THREADS
+#ifdef HAVE_VIDEO_WINDOWS
+         rd ? rd->resolved[screen].xr :
+#else
+         rd ? rd->xr[screen] :
+#endif
+#endif
+         video_st->screens_resolved[screen].xr;
       video_views_xr_normalize(&video_info->headset_screens[screen]);
    }
    /* The core's map, or one its frames are cut into */
