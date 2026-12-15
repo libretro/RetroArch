@@ -561,6 +561,11 @@ static void t_pathological_state_size(void)
    CHECK(state_manager_new(wraps_in_block_pair, 1 << 20) == NULL,
          "state_manager_new accepted a size whose two working blocks do not fit");
 
+   CHECK(state_manager_pool_new(16, (size_t)-1 & ~(size_t)63, 1) == NULL,
+         "pool metadata and payload exceeded the addressable size");
+   CHECK(state_manager_pool_new(16, ((size_t)-1 & ~(size_t)63) - 64, 1) == NULL,
+         "pool allocation left no room for the aligned allocator's header");
+
    /* Ordinary sizes still answer, and still answer the same thing. */
    {
       size_t ss  = 4096;

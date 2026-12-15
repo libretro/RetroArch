@@ -767,16 +767,18 @@ static struct state_manager_pool *state_manager_pool_new(
    unsigned i;
    if (!state_manager_size_mul(count, sizeof(unsigned), &meta)
          || !state_manager_size_add(meta, sizeof(*pool), &meta)
+         || !state_manager_size_add(meta, 63, &meta)
          || !state_manager_size_mul(count, stride, &bytes))
       return NULL;
-   if (!(pool = (struct state_manager_pool*)calloc(1, meta)))
+   meta &= ~(size_t)63;
+   if (!state_manager_size_add(meta, bytes, &bytes)
+         || bytes > (size_t)-1 - 64 - sizeof(uintptr_t))
       return NULL;
-   if (!(pool->blocks = (uint8_t*)memalign_alloc(64, bytes)))
-   {
-      free(pool);
+   if (!(pool = (struct state_manager_pool*)memalign_alloc(64, bytes)))
       return NULL;
-   }
-   memset(pool->blocks, 0, bytes);
+   /* Prefault the arena before it can enter the frame path. */
+   memset(pool, 0, bytes);
+   pool->blocks    = (uint8_t*)pool + meta;
    pool->holds     = (unsigned*)(pool + 1);
    pool->stride    = stride;
    pool->blocksize = blocksize;
@@ -790,10 +792,7 @@ static struct state_manager_pool *state_manager_pool_new(
 void state_manager_pool_release(struct state_manager_pool *pool)
 {
    if (pool && !--pool->refs)
-   {
-      memalign_free(pool->blocks);
-      free(pool);
-   }
+      memalign_free(pool);
 }
 
 void state_manager_lease_release(struct state_manager_lease *lease)
