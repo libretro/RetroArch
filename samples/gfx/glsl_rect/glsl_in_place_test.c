@@ -46,6 +46,9 @@ static unsigned uniform_lookups;
 #include <EGL/egl.h>
 #endif
 
+/* What a pass's file reads as, for a preset of files; NULL none */
+static const char *file_source;
+
 /* The frontend shader_glsl.c refers to */
 void RARCH_LOG(const char *fmt, ...)  { (void)fmt; }
 void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
@@ -83,7 +86,14 @@ enum rarch_shader_type video_shader_get_type_from_ext(const char *ext,
 bool video_shader_load_preset_into_shader(const char *path,
       struct video_shader *shader) { (void)path; (void)shader; return false; }
 bool video_shader_source_read(const char *path, char **buf, int64_t *len)
-{ (void)path; (void)buf; (void)len; return false; }
+{
+   (void)path;
+   if (!file_source || !(*buf = strdup(file_source)))
+      return false;
+   if (len)
+      *len = (int64_t)strlen(file_source);
+   return true;
+}
 
 static int fails;
 
@@ -700,6 +710,160 @@ static void test_parameters(void)
    free_glsl(glsl);
 }
 
+/* A screen's own instance of a lent preset, built, its first pass
+ * rewritten and freed, leaves the preset as it was, byte for byte */
+static void test_lent_preset(void)
+{
+   void *inst;
+   struct video_shader *preset = (struct video_shader*)
+      calloc(1, sizeof(*preset));
+   struct video_shader *before = (struct video_shader*)
+      malloc(sizeof(*preset));
+   printf("[glsl_in_place] a lent preset\n");
+   preset->passes = 1;
+   snprintf(preset->pass[0].source.path,
+         sizeof(preset->pass[0].source.path), "%s", "lent.glsl");
+   memcpy(before, preset, sizeof(*preset));
+   file_source = shader_orig;
+   inst        = gl_glsl_init_lent(preset);
+   CHECK(inst != NULL, "an instance is built from it");
+   if (inst)
+   {
+      CHECK(gl_glsl_in_place(inst, GL_NEAREST, GL_CLAMP_TO_EDGE),
+            "its first pass is rewritten from the instance's own text");
+      gl_glsl_deinit(inst);
+   }
+   file_source = NULL;
+   CHECK(!memcmp(before, preset, sizeof(*preset)),
+         "the preset is unchanged");
+   free(before);
+   free(preset);
+}
+
+/* Stepped build of a 2-pass lent preset, mid-build cancel, and pass
+ * failure: one pass a step, finalized on the last, clean cancel */
+static void test_lent_preset_stepped(void)
+{
+   void *inst;
+   glsl_shader_data_t *g;
+   int rc;
+   struct video_shader *preset = (struct video_shader*)
+      calloc(1, sizeof(*preset));
+   struct video_shader *before = (struct video_shader*)
+      malloc(sizeof(*preset));
+
+   printf("[glsl_in_place] a lent preset, stepped\n");
+   while (glGetError() != GL_NO_ERROR)
+      ;
+
+   CHECK(gl_glsl_init_lent_begin(NULL) == NULL,
+         "begin with NULL preset returns NULL");
+   CHECK(gl_glsl_init_lent_step(NULL) == -1,
+         "step with NULL state returns -1");
+   gl_glsl_init_lent_cancel(NULL);
+
+   preset->passes = 2;
+   snprintf(preset->pass[0].source.path,
+         sizeof(preset->pass[0].source.path), "%s", "lent0.glsl");
+   snprintf(preset->pass[1].source.path,
+         sizeof(preset->pass[1].source.path), "%s", "lent1.glsl");
+   memcpy(before, preset, sizeof(*preset));
+
+   /* Full 2-pass stepped build */
+   file_source = shader_blur;
+   inst        = gl_glsl_init_lent_begin(preset);
+   CHECK(inst != NULL, "stepped begin succeeds");
+   if (inst)
+   {
+      g = (glsl_shader_data_t*)inst;
+      CHECK(g->prg[0].id != 0 && !g->prg[1].id && !g->prg[2].id,
+            "begin compiles stock only");
+      rc = gl_glsl_init_lent_step(inst);
+      CHECK(rc == 0 && g->prg[1].id != 0 && !g->prg[2].id,
+            "step 1 returns 0 and compiles pass 0");
+      file_source = shader_orig;
+      rc = gl_glsl_init_lent_step(inst);
+      CHECK(rc == 0 && g->prg[2].id != 0,
+            "step 2 returns 0 and compiles pass 1");
+      rc = gl_glsl_init_lent_step(inst);
+      CHECK(rc == 1 && g->prg[3].id == g->prg[0].id
+            && g->prg[VIDEO_SHADER_STOCK_BLEND].id != 0,
+            "step 3 returns 1 and finalizes");
+      CHECK(gl_glsl_in_place(inst, GL_NEAREST, GL_CLAMP_TO_EDGE)
+            && g->in_place.count == 2,
+            "in-place rewrite succeeds from stepped lent source");
+      gl_glsl_deinit(inst);
+   }
+   CHECK(!memcmp(before, preset, sizeof(*preset)),
+         "stepped lent preset is unchanged");
+   CHECK(glGetError() == GL_NO_ERROR,
+         "stepped build and deinit leave no GL error");
+
+   /* Mid-build cancel immediately after begin */
+   file_source = shader_blur;
+   inst        = gl_glsl_init_lent_begin(preset);
+   CHECK(inst != NULL, "immediate cancel: begin succeeds");
+   gl_glsl_init_lent_cancel(inst);
+   CHECK(glGetError() == GL_NO_ERROR,
+         "immediate cancel leaves no GL error");
+
+   /* Mid-build cancel after step 1 (with LUT declared before load_luts) */
+   preset->luts = 1;
+   snprintf(preset->lut[0].id, sizeof(preset->lut[0].id), "%s", "LutTex");
+   memcpy(before, preset, sizeof(*preset));
+   file_source = shader_blur;
+   inst        = gl_glsl_init_lent_begin(preset);
+   rc          = inst ? gl_glsl_init_lent_step(inst) : -1;
+   CHECK(inst != NULL && rc == 0,
+         "mid-build cancel: step 1 succeeds");
+   gl_glsl_init_lent_cancel(inst);
+   CHECK(glGetError() == GL_NO_ERROR,
+         "mid-build cancel after step 1 leaves no GL error");
+   CHECK(!memcmp(before, preset, sizeof(*preset)),
+         "mid-build cancel leaves preset unchanged");
+   preset->luts = 0;
+   memset(preset->lut, 0, sizeof(preset->lut));
+   memcpy(before, preset, sizeof(*preset));
+
+   /* Pass 1 compile failure returns -1 without freeing build; cancel cleans */
+   file_source = shader_blur;
+   inst        = gl_glsl_init_lent_begin(preset);
+   rc          = inst ? gl_glsl_init_lent_step(inst) : -1;
+   CHECK(inst != NULL && rc == 0,
+         "pass 1 compile fail: step 1 succeeds");
+   if (inst)
+   {
+      file_source = "not valid glsl";
+      rc = gl_glsl_init_lent_step(inst);
+      CHECK(rc == -1, "pass 1 compile failure returns -1");
+      gl_glsl_init_lent_cancel(inst);
+   }
+   CHECK(glGetError() == GL_NO_ERROR,
+         "pass 1 compile failure cancel leaves no GL error");
+
+   /* Pass 1 read failure returns -1 without freeing build; cancel cleans */
+   file_source = shader_blur;
+   inst        = gl_glsl_init_lent_begin(preset);
+   rc          = inst ? gl_glsl_init_lent_step(inst) : -1;
+   CHECK(inst != NULL && rc == 0,
+         "pass 1 read fail: step 1 succeeds");
+   if (inst)
+   {
+      file_source = NULL;
+      rc = gl_glsl_init_lent_step(inst);
+      CHECK(rc == -1, "pass 1 read failure returns -1");
+      gl_glsl_init_lent_cancel(inst);
+   }
+   CHECK(glGetError() == GL_NO_ERROR,
+         "pass 1 read failure cancel leaves no GL error");
+   CHECK(!memcmp(before, preset, sizeof(*preset)),
+         "failed build leaves preset unchanged");
+
+   file_source = NULL;
+   free(before);
+   free(preset);
+}
+
 int main(int argc,char **argv)
 {
    bool planar_only=argc==2 && !strcmp(argv[1],"--planar-only");
@@ -777,6 +941,8 @@ int main(int argc,char **argv)
    test_parameters();
    test_kept(shader_prev, "a preset reading earlier frames keeps its copy");
    test_kept(shader_fetch, "one fetching the frame's texels keeps its copy");
+   test_lent_preset();
+   test_lent_preset_stepped();
    }
 
 #ifdef _WIN32

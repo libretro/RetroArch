@@ -161,10 +161,11 @@ static HWND native_sdl_hwnd(SDL_Window *win)
 
 /* The nested KWin the harness may run this under, which can also act
  * on a Wayland window */
-static bool native_sdl_kwin(unsigned screen, const char *body)
+static bool native_sdl_kwin(const video_window_request_t *request,
+      const char *body)
 {
 #ifdef HAVE_WAYLAND
-   return native_wl_kwin(screen, body);
+   return native_wl_kwin(request, body);
 #else
    return false;
 #endif
@@ -390,8 +391,8 @@ static bool native_sdl_main_intact(void *data, const native_sdl_main_t *was)
           && now.rect.w  == was->rect.w && now.rect.h == was->rect.h;
 }
 
-/* Windows named for 'screen' */
-static unsigned native_sdl_titled(unsigned screen)
+/* Windows titled for 'request' */
+static unsigned native_sdl_titled(const video_window_request_t *request)
 {
    char want[64];
    unsigned found = 0;
@@ -401,7 +402,7 @@ static unsigned native_sdl_titled(unsigned screen)
 #else
    Uint32 i;
 #endif
-   snprintf(want, sizeof(want), "RetroArch - Screen %u", screen + 1);
+   video_window_title(request, want, sizeof(want));
 #ifdef HAVE_SDL3
    for (i = 0; list && i < count; i++)
       found += strcmp(SDL_GetWindowTitle(list[i]), want) == 0;
@@ -508,7 +509,8 @@ static void native_sdl_user(SDL_Window *win, int x, int y, int w, int h)
 }
 
 /* Closed as its close button would: through the window system */
-static bool native_sdl_close(SDL_Window *win, unsigned screen, bool main)
+static bool native_sdl_close(SDL_Window *win,
+      const video_window_request_t *request, bool main)
 {
 #ifdef HAVE_X11
    Display *dpy;
@@ -523,14 +525,15 @@ static bool native_sdl_close(SDL_Window *win, unsigned screen, bool main)
    if (native_sdl_hwnd(win))
       return PostMessage(native_sdl_hwnd(win), WM_CLOSE, 0, 0) != 0;
 #endif
-   return native_sdl_kwin(screen, main ? "if (m) m.closeWindow();"
+   return native_sdl_kwin(request, main ? "if (m) m.closeWindow();"
          : "w.closeWindow();");
 }
 
 /* Gives the keyboard focus to the window, through the window manager;
  * false where no window can have it (a desktop that is never shown,
  * where SDL, going by the foreground window, reports no focus at all) */
-static bool native_sdl_activate(SDL_Window *win, unsigned screen, bool main)
+static bool native_sdl_activate(SDL_Window *win,
+      const video_window_request_t *request, bool main)
 {
 #ifdef HAVE_X11
    Display *dpy;
@@ -549,7 +552,7 @@ static bool native_sdl_activate(SDL_Window *win, unsigned screen, bool main)
       return GetForegroundWindow() == native_sdl_hwnd(win);
    }
 #endif
-   return native_sdl_kwin(screen, main ? "if (m) workspace.activeWindow = m;"
+   return native_sdl_kwin(request, main ? "if (m) workspace.activeWindow = m;"
          : "workspace.activeWindow = w;");
 }
 
@@ -565,8 +568,7 @@ static bool native_sdl_focus(const gfx_ctx_driver_t *ctx, void *data,
    /* a window manager may have given it the focus already */
    if (on && window->focused)
    {
-      CHECK(native_sdl_activate(primary,
-               video_window_title_screen(request), true));
+      CHECK(native_sdl_activate(primary, request, true));
       while (window->focused && cpu_features_get_time_usec() < deadline)
       {
          seen |= native_window_drain(ctx, data, request);
@@ -574,7 +576,7 @@ static bool native_sdl_focus(const gfx_ctx_driver_t *ctx, void *data,
       }
    }
    if (!native_sdl_activate(on ? (SDL_Window*)window->surface : primary,
-            video_window_title_screen(request), !on))
+            request, !on))
    {
       fprintf(stderr, "native sdl: no focus to give here\n");
       return false;
@@ -1133,14 +1135,15 @@ static void native_sdl_mouse(const gfx_ctx_driver_t *ctx, void *data,
 }
 
 /* Back from minimised: a Wayland client cannot ask for it */
-static bool native_sdl_unminimise(SDL_Window *win, unsigned screen)
+static bool native_sdl_unminimise(SDL_Window *win,
+      const video_window_request_t *request)
 {
    if (!native_sdl_driver("wayland"))
    {
       SDL_RestoreWindow(win);
       return true;
    }
-   return native_sdl_kwin(screen,
+   return native_sdl_kwin(request,
          "w.minimized = false; workspace.activeWindow = w;");
 }
 
@@ -1693,7 +1696,7 @@ static bool native_sdl_kwin_send(const gfx_ctx_driver_t *ctx, void *data,
          " for (var i = 0; m && i < o.length; i++)"
          " if (o[i].geometry.x == %d && o[i].geometry.y == %d)"
          " workspace.sendClientToScreen(m, o[i]);", r.x, r.y);
-   if (!native_sdl_kwin(video_window_title_screen(request), script))
+   if (!native_sdl_kwin(request, script))
       return false;
    deadline = cpu_features_get_time_usec() + 3000000;
    while (native_sdl_display_of(primary) != to)
@@ -3710,9 +3713,9 @@ static void native_sdl_lifecycle(const gfx_ctx_driver_t *ctx, void *data,
    CHECK(secondary && secondary != primary);
    CHECK(SDL_GetWindowFlags(secondary) & (ctx->windows->bind_gl
          ? SDL_WINDOW_OPENGL : SDL_WINDOW_VULKAN));
-   CHECK(native_sdl_titled(video_window_title_screen(request)) == 1);
+   CHECK(native_sdl_titled(request) == 1);
    native_window_titles(SDL_GetWindowTitle(secondary),
-         SDL_GetWindowTitle(primary), video_window_title_screen(request));
+         SDL_GetWindowTitle(primary), request);
 #ifdef HAVE_X11
    {
       Display *dpy, *main_dpy;
@@ -3720,8 +3723,7 @@ static void native_sdl_lifecycle(const gfx_ctx_driver_t *ctx, void *data,
       if (     native_sdl_x11(secondary, &dpy, &xwin)
             && native_sdl_x11(primary, &main_dpy, &main_xwin))
       {
-         native_x11_titles(dpy, main_xwin, xwin,
-               video_window_title_screen(request));
+         native_x11_titles(dpy, main_xwin, xwin, request);
          native_x11_identity(dpy, main_xwin, xwin);
       }
    }
@@ -3729,7 +3731,7 @@ static void native_sdl_lifecycle(const gfx_ctx_driver_t *ctx, void *data,
 #ifdef NATIVE_WIN32
    if (native_sdl_hwnd(secondary) && native_sdl_hwnd(primary))
       native_w32_titles(native_sdl_hwnd(primary), native_sdl_hwnd(secondary),
-            video_window_title_screen(request));
+            request);
 #endif
    /* After a restart, what was queued for the last lifetime's window
     * (a close and a resize) has to reach nothing */
@@ -3923,8 +3925,7 @@ static void native_sdl_lifecycle(const gfx_ctx_driver_t *ctx, void *data,
       ctx->windows->update(data, window, request);
       seen |= native_window_settle(ctx, data, request, 50000);
       CHECK(window->presentable == !minimised);
-      CHECK(native_sdl_unminimise(secondary,
-            video_window_title_screen(request)));
+      CHECK(native_sdl_unminimise(secondary, request));
       if (minimised)
          seen |= native_window_wait(ctx, data, request, window,
                NATIVE_EVENT(RESUME), 0);
@@ -4048,9 +4049,8 @@ static void native_sdl_lifecycle(const gfx_ctx_driver_t *ctx, void *data,
          CHECK(!ctx->has_focus(data));
       /* ... and the closed window reports nothing more */
       SDL_SetWindowSize(secondary, 200, 200);
-      native_sdl_activate(secondary, video_window_title_screen(request),
-            false);
-      native_sdl_activate(primary, video_window_title_screen(request), true);
+      native_sdl_activate(secondary, request, false);
+      native_sdl_activate(primary, request, true);
       CHECK(!native_window_settle(ctx, data, request, 100000));
       native_sdl_replace(ctx, data, request, window);
       secondary = (SDL_Window*)window->surface;
@@ -4058,8 +4058,7 @@ static void native_sdl_lifecycle(const gfx_ctx_driver_t *ctx, void *data,
 
    /* Closed by the window system: CLOSE, the window still there, and no
     * quit while the main window is up */
-   if (mapped && native_sdl_close(secondary,
-            video_window_title_screen(request), false))
+   if (mapped && native_sdl_close(secondary, request, false))
    {
       native_window_wait(ctx, data, request, window, NATIVE_EVENT(CLOSE), 0);
       CHECK(native_window_closed_user);
@@ -4072,8 +4071,7 @@ static void native_sdl_lifecycle(const gfx_ctx_driver_t *ctx, void *data,
    /* The main window's own close still quits with a secondary up, which
     * keeps SDL from quitting by itself; the secondary stays as it is */
    if (     (placed || ctx->windows->bind_gl)
-         && native_sdl_close(primary, video_window_title_screen(request),
-               true))
+         && native_sdl_close(primary, request, true))
    {
       seen = 0;
       CHECK(native_sdl_wait_quit(ctx, data, request, &seen));
@@ -4085,8 +4083,7 @@ static void native_sdl_lifecycle(const gfx_ctx_driver_t *ctx, void *data,
    /* ... and a close request SDL took while the secondary was up, so
     * sent no quit for, still quits once the secondary has gone */
    if (     (placed || ctx->windows->bind_gl)
-         && native_sdl_close(primary, video_window_title_screen(request),
-               true))
+         && native_sdl_close(primary, request, true))
    {
       unsigned dims = 0;
       bool quit     = false;
@@ -4102,16 +4099,18 @@ static void native_sdl_lifecycle(const gfx_ctx_driver_t *ctx, void *data,
 
    /* Game Screen 1's window on a spare id: titled for its screen */
    {
-      video_window_request_t spare;
+      video_window_request_t spare, id;
       video_window_native_t one;
       native_window_spare(request, &spare);
+      id         = spare;
+      id.screens = 0;
       memset(&one, 0, sizeof(one));
       CHECK(ctx->windows->create(data, &spare, &one));
-      CHECK(native_sdl_titled(0) == 1);
-      CHECK(native_sdl_titled(spare.screen) == 0);
+      CHECK(native_sdl_titled(&spare) == 1);
+      CHECK(native_sdl_titled(&id) == 0);
       if (one.surface)
          native_window_titles(SDL_GetWindowTitle((SDL_Window*)one.surface),
-               SDL_GetWindowTitle(primary), 0);
+               SDL_GetWindowTitle(primary), &spare);
       ctx->windows->destroy(data, &one);
       CHECK(!native_window_settle(ctx, data, &spare, 50000));
    }
@@ -4136,12 +4135,12 @@ static void native_sdl_lifecycle(const gfx_ctx_driver_t *ctx, void *data,
    CHECK(!ctx->windows->create(data, &other, &invalid));
    CHECK(!invalid.state && !invalid.surface && !invalid.display);
    CHECK(!native_window_settle(ctx, data, request, 200000));
-   CHECK(native_sdl_titled(video_window_title_screen(request)) == 0);
+   CHECK(native_sdl_titled(request) == 0);
    CHECK(ctx->windows->create(data, request, window));
    CHECK(!ctx->windows->create(data, request, &invalid));
    CHECK(!invalid.state && !invalid.surface);
    native_window_wait(ctx, data, request, window, NATIVE_EVENT(RESUME), 0);
-   CHECK(native_sdl_titled(video_window_title_screen(request)) == 1);
+   CHECK(native_sdl_titled(request) == 1);
    /* Made where its saved bounds are, frame or not */
    if (placed)
       native_sdl_wait_rect_at(ctx, data, request, window, native_sdl_expect(

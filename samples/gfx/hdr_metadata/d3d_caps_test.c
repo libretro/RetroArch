@@ -12,6 +12,9 @@
 #endif
 #define D3D11_ST_FLAG_HDR_ENABLE (1u << 11)
 #define D3D12_ST_FLAG_HDR_ENABLE (1u << 11)
+#define D3D11_ST_FLAG_SOURCE_HDR10 (1u << 18)
+#define D3D11_ST_FLAG_SOURCE_FP16 (1u << 21)
+#define D3D12_ST_FLAG_SOURCE_HDR10 (1u << 17)
 #define D3D_FEATURE_LEVEL_11_0 11
 #define D3D11_FORMAT_SUPPORT_TEXTURE2D 1u
 #define D3D12_FORMAT_SUPPORT1_TEXTURE2D 1u
@@ -146,6 +149,18 @@ int main(void)
    v.flags = 0;
    publish(&v);
    CHECK(!query(&v, TEXTURE_GPU_FORMAT_SCRGB));
+   /* No views from an HDR10 frame, nor on D3D11 from an scRGB one */
+   CHECK(retro_atomic_load_acquire_int(&v.views.allowed));
+#if TEST_D3D == 11
+   v.flags = D3D11_ST_FLAG_SOURCE_HDR10;
+   publish(&v);
+   CHECK(!retro_atomic_load_acquire_int(&v.views.allowed));
+   v.flags = D3D11_ST_FLAG_SOURCE_FP16;
+#else
+   v.flags = D3D12_ST_FLAG_SOURCE_HDR10;
+#endif
+   publish(&v);
+   CHECK(!retro_atomic_load_acquire_int(&v.views.allowed));
    printf("PASS: D3D%d published capabilities; %u observations\n",
          TEST_D3D, observed);
    return 0;

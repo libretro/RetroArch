@@ -2759,8 +2759,8 @@ void video_shader_copy_for_menu(struct video_shader *dst,
       video_shader_watch_preset_files(dst, NULL, NULL);
 }
 
-bool video_shader_load_preset_into_shader(const char *path,
-      struct video_shader *shader)
+static bool video_shader_load_preset_internal(const char *path,
+      struct video_shader *shader, bool watch)
 {
    char *path_to_ref;
    bool ret                                     = true;
@@ -2800,7 +2800,7 @@ bool video_shader_load_preset_into_shader(const char *path,
    {
       /* Load the config from the shader chain from the first reference into the shader */
       video_shader_load_root_config_into_shader(root_conf, shader);
-      if (config_get_ptr()->bools.video_shader_watch_files)
+      if (watch && config_get_ptr()->bools.video_shader_watch_files)
          video_shader_watch_preset_files(shader, NULL, NULL);
       goto end;
    }
@@ -2875,7 +2875,7 @@ bool video_shader_load_preset_into_shader(const char *path,
 
    /* Watch the whole chain: the originally loaded preset and every
     * intermediate reference, so editing any of them live-reloads. */
-   if (config_get_ptr()->bools.video_shader_watch_files)
+   if (watch && config_get_ptr()->bools.video_shader_watch_files)
       video_shader_watch_preset_files(shader, path, override_paths_list);
 
    /* Step through the references and apply overrides for each one
@@ -2918,6 +2918,18 @@ end:
    }
 
    return ret;
+}
+
+bool video_shader_load_preset_into_shader(const char *path,
+      struct video_shader *shader)
+{
+   return video_shader_load_preset_internal(path, shader, true);
+}
+
+bool video_shader_load_preset_unwatched(const char *path,
+      struct video_shader *shader)
+{
+   return video_shader_load_preset_internal(path, shader, false);
 }
 
 const char *video_shader_type_to_str(enum rarch_shader_type type)
@@ -4175,8 +4187,7 @@ bool video_shader_apply_shader(
       d->step_any_thread = false;
       strlcpy(d->preset_path, preset_path, sizeof(d->preset_path));
 
-      if (!video_st->threaded)
-         video_driver_shader_deferred_take(d, true);
+      video_driver_shader_deferred_release(d);
       if (video_st->current_video->shader_load_begin(
                video_st->data, d))
       {
@@ -4229,6 +4240,7 @@ bool video_shader_apply_shader(
       if ((video_st->current_video->set_shader(
                   video_st->data, type, preset_path)))
       {
+         video_screen_shaders_main_changed(&video_st->screen_shaders);
          if (preset_path && *preset_path)
          {
             if (runloop_st->runtime_shader_preset_path != preset_path)

@@ -1,0 +1,5 @@
+shaders = 2
+shader0 = screen_a.slang
+alias0 = Same
+shader1 = screen_a.slang
+alias1 = Same

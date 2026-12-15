@@ -1212,6 +1212,10 @@ MSG_HASH(
    "deferred_video_screen_settings_list"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SHADER_LIST,
+   "deferred_video_screen_shader_list"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_DEFERRED_VIDEO_DLSS_NR_SETTINGS_LIST,
    "deferred_video_dlss_nr_settings_list"
    )
@@ -1238,6 +1242,30 @@ MSG_HASH(
 MSG_HASH(
    MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY,
    "video_screen%u_display"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VIDEO_SCREEN_CORNER,
+   "video_screen%u_corner"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VIDEO_SCREEN_SIZE,
+   "video_screen%u_size"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VIDEO_SCREEN_OPACITY,
+   "video_screen%u_opacity"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER,
+   "video_screen%u_shader"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VIDEO_SCREEN_FILTER,
+   "video_screen%u_filter"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VIDEO_SCREEN_INTEGER,
+   "video_screen%u_integer"
    )
 MSG_HASH(
    MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_FULLSCREEN,
