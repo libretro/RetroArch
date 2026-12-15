@@ -545,6 +545,9 @@ typedef struct d3d12_upscaler d3d12_upscaler_t;
 typedef struct
 {
    D3D12Resource               handle;
+   struct { unsigned Width, Height, MipLevels; DXGI_FORMAT Format; } desc;
+   struct { float x, y, z, w; } size_data;
+   void *srv_heap;
    D3D12_CPU_DESCRIPTOR_HANDLE rt_view;
    D3D12_GPU_DESCRIPTOR_HANDLE gpu_descriptor[1];
 } d3d12_texture_t;
@@ -605,6 +608,8 @@ struct test_fence { struct test_fence_ops *lpVtbl; uint64_t done; };
 
 typedef struct
 {
+   void *device;
+   struct { const void *src; } upload;
    D3D12Resource          hw_render_texture;
    DXGI_FORMAT            hw_render_texture_format;
    d3d12_upscaler_t      *ngx;
@@ -630,6 +635,7 @@ typedef struct
    } queue;
    struct
    {
+      int srv_heap;
       uintptr_t sl_rootSignature;
    } desc;
    struct { unsigned next; } bloom;
@@ -914,7 +920,49 @@ static bool vulkan_filter_chain_reads_in_place(vulkan_filter_chain_t *c)
    return c->reads;
 }
 
+static unsigned storage_allocs, storage_drops;
+#define GFX_INSTR_INC(x) ((void)0)
+
+static void d3d12_release_texture(d3d12_video_t *d, d3d12_texture_t *t)
+{
+   (void)d;
+   CHECK(t->handle != NULL);
+   storage_drops++;
+}
+
+static void d3d12_init_texture(void *device, d3d12_texture_t *t)
+{
+   (void)device;
+   storage_allocs++;
+   t->handle = t;
+}
+
 #include "driver_code.inc"
+
+static void test_frame_storage(void)
+{
+   d3d12_video_t d;
+   d3d12_texture_t *t = &d.filter.history[0];
+   memset(&d, 0, sizeof(d));
+   t->desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+   t->handle = t;
+   d.upload.src = t;
+   d3d12_frame_storage(&d, 1280, 960, true);
+   CHECK(!t->handle && !d.upload.src && storage_drops == 1);
+   CHECK(t->desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM);
+   CHECK(t->size_data.x == 1280 && t->size_data.y == 960);
+   CHECK_NEAR(t->size_data.z, 1.0 / 1280);
+   CHECK_NEAR(t->size_data.w, 1.0 / 960);
+   d3d12_frame_storage(&d, 1920, 1080, true);
+   CHECK(!storage_allocs && storage_drops == 1);
+   CHECK(t->desc.Width == 1920 && t->desc.Height == 1080);
+   d3d12_frame_storage(&d, 1920, 1080, false);
+   CHECK(t->handle && storage_allocs == 1);
+   d3d12_frame_storage(&d, 1920, 1080, false);
+   CHECK(storage_allocs == 1 && storage_drops == 1);
+   d3d12_frame_storage(&d, 640, 480, false);
+   CHECK(storage_allocs == 2 && storage_drops == 2);
+}
 
 static void test_output_retirement(void)
 {
@@ -1461,6 +1509,7 @@ int main(void)
    CHECK(vulkan_views_borrow_mask(chains, 3, 2, true) == 2);
    CHECK(vulkan_views_borrow_mask(chains, 3, 2, false) == 0);
    CHECK(vulkan_views_borrow_mask(chains, 2, 2, false) == 2);
+   test_frame_storage();
    test_output_retirement();
    test_vulkan_upscaled_views();
    test_d3d12_upscaled_views();

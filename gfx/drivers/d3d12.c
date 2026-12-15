@@ -8479,6 +8479,42 @@ error:
    return NULL;
 }
 
+/* A direct draw uses the front slot's size uniforms and format, but
+ * its resource and SRV come from the lender. A later copy or software
+ * upload needs storage even when the dimensions have not changed. */
+static void d3d12_frame_storage(d3d12_video_t *d3d12,
+      unsigned width, unsigned height, bool borrowed)
+{
+   d3d12_texture_t *front = &d3d12->filter.history[0];
+   if (front->handle && (borrowed || front->desc.Width != width
+            || front->desc.Height != height))
+   {
+      DXGI_FORMAT format = front->desc.Format;
+      d3d12_release_texture(d3d12, front);
+      /* Immediate release, unlike retirement, leaves the old pointers. */
+      memset(front, 0, sizeof(*front));
+      front->desc.Format = format;
+      front->desc.MipLevels = 1;
+   }
+   if (front->handle)
+      return;
+
+   front->desc.Width  = width;
+   front->desc.Height = height;
+   front->srv_heap    = &d3d12->desc.srv_heap;
+   d3d12->upload.src  = NULL;
+   if (borrowed)
+   {
+      front->size_data.x = (float)width;
+      front->size_data.y = (float)height;
+      front->size_data.z = 1.0f / width;
+      front->size_data.w = 1.0f / height;
+      return;
+   }
+   GFX_INSTR_INC(GFX_INSTR_FRAME_TEX_CREATE);
+   d3d12_init_texture(d3d12->device, front);
+}
+
 static void d3d12_chain_init_history(d3d12_video_t *d3d12,
       d3d12_filter_chain_t *c, unsigned width, unsigned height)
 {
@@ -13452,119 +13488,10 @@ recording_resize_deferred:;
    {
       DXGI_FORMAT source_format = frame == RETRO_HW_FRAME_BUFFER_VALID
          ? d3d12->hw_render_texture_format : d3d12->format;
-      if (d3d12->filter.history[0].desc.Format != source_format)
-      {
-         d3d12->filter.history[0].desc.Width  = width;
-         d3d12->filter.history[0].desc.Height = height;
-         d3d12->filter.history[0].desc.Format = source_format;
-         d3d12_release_texture(d3d12, &d3d12->filter.history[0]);
-         d3d12_init_texture(d3d12->device, &d3d12->filter.history[0]);
-
-         d3d12->flags |= D3D12_ST_FLAG_INIT_HISTORY;
-      }
-
-      if (d3d12->filter.shader_preset)
-      {
-         /* the loaded LUTs, an unread one has nothing to upload */
-         for (i = 0; i < d3d12->filter.shader_preset->luts; i++)
-            if (d3d12->filter.luts[i].dirty)
-               d3d12_upload_texture(cmd, &d3d12->filter.luts[i],
-                     d3d12);
-
-         if (     (d3d12->filter.history[0].desc.Width  != width)
-               || (d3d12->filter.history[0].desc.Height != height))
-            d3d12->flags |= D3D12_ST_FLAG_RESIZE_RTS;
-
-#ifdef D3D12_ROLLING_SCANLINE_SIMULATION
-         /* Rolling scanline subframes draw each pass in bands over
-          * what the earlier subframes left: every pass keeps its own
-          * target while they are on (d3d12_chain_borrow_target()). */
-         {
-            bool banded = video_info->shader_subframes > 1
-               && video_info->scan_subframes;
-            if (banded != d3d12->filter.rt_banded)
-            {
-               d3d12->filter.rt_banded = banded;
-               if (!banded || d3d12->filter.rt_shared)
-                  d3d12->flags |= D3D12_ST_FLAG_RESIZE_RTS;
-            }
-         }
-#endif
-
-         if (d3d12->flags & D3D12_ST_FLAG_RESIZE_RTS)
-         {
-            /* Release all Render Targets (RT) first to avoid memory fragmentation */
-            for (i = 0; i < d3d12->filter.shader_preset->passes; i++)
-            {
-               d3d12_pass_release_rt(d3d12, &d3d12->filter.pass[i]);
-               d3d12->filter.pass[i].rt.handle = NULL;
-               d3d12_release_texture(d3d12, &d3d12->filter.pass[i].feedback);
-               d3d12->filter.pass[i].feedback.handle = NULL;
-            }
-         }
-
-         if (d3d12->filter.shader_preset->history_size)
-         {
-            if (d3d12->flags & D3D12_ST_FLAG_INIT_HISTORY)
-            {
-               d3d12_frame_remap(d3d12, &d3d12->filter.history[0],
-                     frame != RETRO_HW_FRAME_BUFFER_VALID);
-               d3d12_chain_init_history(d3d12, &d3d12->filter, width, height);
-               d3d12->flags &= ~D3D12_ST_FLAG_INIT_HISTORY;
-               d3d12->upload.src = NULL;
-            }
-            else
-            {
-               int k;
-               /* TODO/FIXME: what about frame-duping ?
-                * maybe clone d3d12_texture_t with AddRef */
-               d3d12_texture_t tmp =
-                  d3d12->filter.history[d3d12->filter.shader_preset->history_size];
-               for (k = d3d12->filter.shader_preset->history_size; k > 0; k--)
-                  d3d12->filter.history[k] = d3d12->filter.history[k - 1];
-               d3d12->filter.history[0] = tmp;
-               d3d12->upload.src        = NULL;
-            }
-
-            /* History rotation moves texture[0] to a history slot,
-             * but the SW framebuffer the core wrote into lives in
-             * d3d12->sw_fb, not in any of the rotated d3d12_texture_t
-             * slots, so the GPU upload below sources from the lent
-             * buffer regardless of which physical texture is in the
-             * front slot. */
-         }
-      }
-
-      /* Either no history, or we moved a texture of a different size in the front slot */
-      if (     d3d12->filter.history[0].desc.Width  != width
-            || d3d12->filter.history[0].desc.Height != height)
-      {
-         d3d12->filter.history[0].desc.Width  = width;
-         d3d12->filter.history[0].desc.Height = height;
-         d3d12->filter.history[0].srv_heap    = &d3d12->desc.srv_heap;
-         d3d12->upload.src                    = NULL;
-         GFX_INSTR_INC(GFX_INSTR_FRAME_TEX_CREATE);
-         d3d12_release_texture(d3d12, &d3d12->filter.history[0]);
-         d3d12_init_texture(d3d12->device, &d3d12->filter.history[0]);
-
-         /* texture[0] was recreated, but the SW framebuffer the
-          * core wrote into lives in d3d12->sw_fb and is unaffected
-          * by texture lifecycle.  sw_fb.layout's Footprint is
-          * identical to a fresh texture[0].layout for the same
-          * width/height/format (both come from GetCopyableFootprints
-          * with the same description), so the GPU copy below is
-          * correct without further bookkeeping. */
-      }
-
-      d3d12_frame_remap(d3d12, &d3d12->filter.history[0],
-            frame != RETRO_HW_FRAME_BUFFER_VALID);
-
-      if (d3d12->flags & D3D12_ST_FLAG_RESIZE_RTS)
-      {
-         d3d12_chain_init_render_targets(d3d12, &d3d12->filter, width,
-               height, &d3d12->vp);
-         d3d12->flags &= ~D3D12_ST_FLAG_RESIZE_RTS;
-      }
+      d3d12_texture_t *front = &d3d12->filter.history[0];
+      bool history = d3d12->filter.shader_preset
+         && d3d12->filter.shader_preset->history_size;
+      bool borrowed;
 
       /* A frame that arrives any other way is drawn from
        * filter.history[0] as always, which is its size. */
@@ -13607,6 +13534,103 @@ recording_resize_deferred:;
 #endif
       }
       d3d12->hw_direct.eligible        = false;
+
+      borrowed = false;
+#ifdef HAVE_TEMPORAL_UPSCALER
+      borrowed = !history && d3d12->hw_direct.current
+         && d3d12->hw_direct.current == d3d12->ngx_out.texture;
+#endif
+      if (front->desc.Width != width || front->desc.Height != height)
+         d3d12->flags |= D3D12_ST_FLAG_RESIZE_RTS;
+      if (front->desc.Format != source_format)
+      {
+         front->desc.Format = source_format;
+         d3d12->flags |= D3D12_ST_FLAG_INIT_HISTORY;
+         d3d12->upload.src = NULL;
+         /* History initialization allocates every slot, including the
+          * front. Do not allocate it twice on a format change. */
+         if (!history)
+            front->desc.Width = 0;
+      }
+
+      if (d3d12->filter.shader_preset)
+      {
+         /* the loaded LUTs, an unread one has nothing to upload */
+         for (i = 0; i < d3d12->filter.shader_preset->luts; i++)
+            if (d3d12->filter.luts[i].dirty)
+               d3d12_upload_texture(cmd, &d3d12->filter.luts[i],
+                     d3d12);
+
+#ifdef D3D12_ROLLING_SCANLINE_SIMULATION
+         /* Rolling scanline subframes draw each pass in bands over
+          * what the earlier subframes left: every pass keeps its own
+          * target while they are on (d3d12_chain_borrow_target()). */
+         {
+            bool banded = video_info->shader_subframes > 1
+               && video_info->scan_subframes;
+            if (banded != d3d12->filter.rt_banded)
+            {
+               d3d12->filter.rt_banded = banded;
+               if (!banded || d3d12->filter.rt_shared)
+                  d3d12->flags |= D3D12_ST_FLAG_RESIZE_RTS;
+            }
+         }
+#endif
+
+         if (d3d12->flags & D3D12_ST_FLAG_RESIZE_RTS)
+         {
+            /* Release all Render Targets (RT) first to avoid memory fragmentation */
+            for (i = 0; i < d3d12->filter.shader_preset->passes; i++)
+            {
+               d3d12_pass_release_rt(d3d12, &d3d12->filter.pass[i]);
+               d3d12->filter.pass[i].rt.handle = NULL;
+               d3d12_release_texture(d3d12, &d3d12->filter.pass[i].feedback);
+               d3d12->filter.pass[i].feedback.handle = NULL;
+            }
+         }
+
+         if (d3d12->filter.shader_preset->history_size)
+         {
+            if (d3d12->flags & D3D12_ST_FLAG_INIT_HISTORY)
+            {
+               front->srv_mapping = frame != RETRO_HW_FRAME_BUFFER_VALID
+                  && source_format == DXGI_FORMAT_R10G10B10A2_UNORM
+                  ? D3D12_FRAME_MAPPING_2101010 : 0;
+               d3d12_chain_init_history(d3d12, &d3d12->filter, width, height);
+               d3d12->flags &= ~D3D12_ST_FLAG_INIT_HISTORY;
+               d3d12->upload.src = NULL;
+            }
+            else
+            {
+               int k;
+               /* TODO/FIXME: what about frame-duping ?
+                * maybe clone d3d12_texture_t with AddRef */
+               d3d12_texture_t tmp =
+                  d3d12->filter.history[d3d12->filter.shader_preset->history_size];
+               for (k = d3d12->filter.shader_preset->history_size; k > 0; k--)
+                  d3d12->filter.history[k] = d3d12->filter.history[k - 1];
+               d3d12->filter.history[0] = tmp;
+               d3d12->upload.src        = NULL;
+            }
+
+            /* History rotation moves texture[0] to a history slot,
+             * but the SW framebuffer the core wrote into lives in
+             * d3d12->sw_fb, not in any of the rotated d3d12_texture_t
+             * slots, so the GPU upload below sources from the lent
+             * buffer regardless of which physical texture is in the
+             * front slot. */
+         }
+      }
+
+      d3d12_frame_storage(d3d12, width, height, borrowed);
+      d3d12_frame_remap(d3d12, front, frame != RETRO_HW_FRAME_BUFFER_VALID);
+
+      if (d3d12->flags & D3D12_ST_FLAG_RESIZE_RTS)
+      {
+         d3d12_chain_init_render_targets(d3d12, &d3d12->filter, width,
+               height, &d3d12->vp);
+         d3d12->flags &= ~D3D12_ST_FLAG_RESIZE_RTS;
+      }
 
       if (frame == RETRO_HW_FRAME_BUFFER_VALID && d3d12->hw_direct.current)
       {
