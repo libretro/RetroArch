@@ -1297,6 +1297,89 @@ static char *scan_lines(const char *path)
 }
 
 
+/* Records with every field a crc lookup can fill, in odd shapes: each
+ * keyed on crc 0xF1E1D000 + i */
+static int write_db_fields(const char *path)
+{
+   buf_t body;
+   int   i;
+   memset(&body, 0, sizeof(body));
+   for (i = 0; i < 6; i++)
+   {
+      uint8_t crc[4];
+      uint32_t c = 0xF1E1D000u + (uint32_t)i;
+      crc[0] = (uint8_t)(c >> 24); crc[1] = (uint8_t)(c >> 16);
+      crc[2] = (uint8_t)(c >> 8);  crc[3] = (uint8_t)c;
+      switch (i)
+      {
+         case 0: /* every field, the usual way */
+            bfixmap(&body, 9);
+            bfixstr(&body, "name");     bfixstr(&body, "Every Field");
+            bfixstr(&body, "crc");      bbin(&body, crc, 4);
+            bfixstr(&body, "serial");   bbin(&body, "SER-0", 5);
+            bfixstr(&body, "size");     buint16(&body, 4321);
+            bfixstr(&body, "md5");      bbin(&body, "0123456789abcdef", 16);
+            bfixstr(&body, "sha1");     bbin(&body, "0123456789abcdefghij", 20);
+            bfixstr(&body, "rom_name"); bfixstr(&body, "every.bin");
+            bfixstr(&body, "region");   bfixstr(&body, "Europe");
+            bfixstr(&body, "genre");    bfixstr(&body, "Action");
+            break;
+         case 1: /* serial and region as strings, size a fixint,
+                    nested values between */
+            bfixmap(&body, 6);
+            bfixstr(&body, "tags"); bfixmap(&body, 1); bfixstr(&body, "a");
+               bbyte(&body, 0x92); bbyte(&body, 1); buint16(&body, 2);
+            bfixstr(&body, "crc");      bbin(&body, crc, 4);
+            bfixstr(&body, "serial");   bfixstr(&body, "SER-1");
+            bfixstr(&body, "size");     bbyte(&body, 77);
+            bfixstr(&body, "region");   bbin(&body, "Japan", 5);
+            bfixstr(&body, "name");     bfixstr(&body, "Strings");
+            break;
+         case 2: /* the wrong types: none taken */
+            bfixmap(&body, 6);
+            bfixstr(&body, "crc");      bbin(&body, crc, 4);
+            bfixstr(&body, "name");     bbin(&body, "binname", 7);
+            bfixstr(&body, "rom_name"); buint8(&body, 3);
+            bfixstr(&body, "md5");      bfixstr(&body, "notbinary");
+            bfixstr(&body, "size");     bfixstr(&body, "big");
+            bfixstr(&body, "serial");   buint16(&body, 9);
+            break;
+         case 3: /* empty strings, a key that is not a string */
+            bfixmap(&body, 5);
+            buint16(&body, 0x1234);     bfixstr(&body, "v");
+            bfixstr(&body, "crc");      bbin(&body, crc, 4);
+            bfixstr(&body, "name");     bfixstr(&body, "");
+            bfixstr(&body, "serial");   bbin(&body, "", 0);
+            bfixstr(&body, "rom_name"); bfixstr(&body, "after.bin");
+            break;
+         case 4: /* a short crc, size uint32 */
+            bfixmap(&body, 4);
+            bfixstr(&body, "crc");      bbin(&body, crc, 4);
+            bfixstr(&body, "name");     bfixstr(&body, "Short");
+            bfixstr(&body, "size");     bbyte(&body, 0xce); bbyte(&body, 1);
+               bbyte(&body, 2); bbyte(&body, 3); bbyte(&body, 4);
+            bfixstr(&body, "sha1");     bbin(&body, "\1\2\3", 3);
+            break;
+         default: /* the crc alone */
+            bfixmap(&body, 1);
+            bfixstr(&body, "crc");      bbin(&body, crc, 4);
+            break;
+      }
+   }
+   return write_rdb(path, &body);
+}
+
+/* A record's fields as text */
+static void fields_line(const database_info_t *r, char *out, size_t len)
+{
+   snprintf(out, len, "%s|%08x|%s|%u|%s|%s|%s|%s|%d%d%d",
+         r->name ? r->name : "-", (unsigned)r->crc32,
+         r->serial ? r->serial : "-", (unsigned)r->size,
+         r->md5 ? r->md5 : "-", r->sha1 ? r->sha1 : "-",
+         r->rom_name ? r->rom_name : "-", r->region ? r->region : "-",
+         r->analog_supported, r->rumble_supported, r->coop_supported);
+}
+
 int main(int argc, char **argv)
 {
    const char *dir = (argc > 1) ? argv[1] : "/tmp";
@@ -1775,6 +1858,54 @@ int main(int argc, char **argv)
       free(a);
       check(names_ok && rich_ok, "index walk, every field read",
             "odd records, 3000 records");
+   }
+
+   /* A crc lookup reads only the fields asked for from the record, in
+    * place: they are what the query path fills from the record read
+    * whole, every field and every mask alike */
+   {
+      static const unsigned masks[] = { DB_EXTRACT_SCAN_FIELDS,
+         DB_EXTRACT_NAME, DB_EXTRACT_SIZE | DB_EXTRACT_MD5,
+         DB_EXTRACT_NAME | DB_EXTRACT_CRC | DB_EXTRACT_SERIAL
+            | DB_EXTRACT_SIZE | DB_EXTRACT_MD5 | DB_EXTRACT_SHA1
+            | DB_EXTRACT_ROM_NAME | DB_EXTRACT_REGION };
+      char fpath[1024];
+      unsigned same = 0, total = 0, m, i;
+      database_info_crc_index_t *fidx;
+      sprintf(fpath, "%s/fields.rdb", dir);
+      if (write_db_fields(fpath) && (fidx = crc_index_new(fpath, 0)))
+      {
+         for (m = 0; m < sizeof(masks) / sizeof(*masks); m++)
+            for (i = 0; i < 6; i++)
+            {
+               char q[64], a[512], b[512];
+               database_info_list_t *x = database_info_list_new_crc(fidx,
+                     fpath, 0xF1E1D000u + i, 0, masks[m]);
+               database_info_list_t *y;
+               snprintf(q, sizeof(q), "{'crc':b'%08X'}", 0xF1E1D000u + i);
+               y = database_info_list_new_filtered(fpath, q, masks[m]);
+               a[0] = b[0] = '\0';
+               if (x && x->count == 1)
+                  fields_line(&x->list[0], a, sizeof(a));
+               if (y && y->count == 1)
+                  fields_line(&y->list[0], b, sizeof(b));
+               total++;
+               if (*a && !strcmp(a, b))
+                  same++;
+               else
+                  printf("        mask %x record %u:\n        %s\n        %s\n",
+                        masks[m], i, a, b);
+               if (x) { database_info_list_free(x); free(x); }
+               if (y) { database_info_list_free(y); free(y); }
+            }
+         database_info_crc_index_free(fidx);
+      }
+      {
+         char detail[64];
+         snprintf(detail, sizeof(detail), "%u of %u", same, total);
+         check(total == 24 && same == total, "crc lookup fills as the query",
+               detail);
+      }
    }
 
    database_info_crc_index_free(cia);

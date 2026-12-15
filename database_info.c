@@ -27,6 +27,7 @@
 #include <streams/interface_stream.h>
 
 #include "libretro-db/libretrodb.h"
+#include "libretro-db/rmsgpack.h"
 
 #include "core_info.h"
 #include "database_info.h"
@@ -583,6 +584,134 @@ static int database_cursor_iterate(libretrodb_cursor_t *cur,
  *
  * Returns 0 when the record was a map and was extracted, 1 otherwise.
  * Does not free @item; the caller owns it. */
+/* One field of a record, @str (@str_len octets) its key, into
+ * @db_info if @fields asks for it */
+static void database_info_fill_field(database_info_t *db_info,
+      unsigned fields, const char *str, size_t str_len,
+      const struct rmsgpack_dom_value *val)
+{
+   switch (str_len)
+   {
+      case 3:
+         if ((fields & DB_EXTRACT_CRC) && memcmp(str, "crc", 3) == 0)
+         {
+            if (val->type == RDT_BINARY)
+            {
+               switch (val->val.binary.len)
+               {
+                  case 1:  db_info->crc32 = *(uint8_t*)val->val.binary.buff; break;
+                  case 2:  db_info->crc32 = swap_if_little16(*(uint16_t*)val->val.binary.buff); break;
+                  case 4:  db_info->crc32 = swap_if_little32(*(uint32_t*)val->val.binary.buff); break;
+                  default: db_info->crc32 = 0; break;
+               }
+            }
+         }
+         else if ((fields & DB_EXTRACT_MD5) && memcmp(str, "md5", 3) == 0)
+         {
+            if (val->type == RDT_BINARY)
+               db_info->md5 = bin_to_hex_alloc(
+                     (uint8_t*)val->val.binary.buff, val->val.binary.len);
+         }
+         break;
+
+      case 4:
+         if ((fields & DB_EXTRACT_NAME) && memcmp(str, "name", 4) == 0)
+         {
+            /* Gate on the stored type: string.buff, binary.buff and
+             * map.items share an offset in the union, so a
+             * mistyped field otherwise strdup()s the wrong kind of
+             * data straight into the playlist label.  Matches the
+             * md5/sha1 handling above. */
+            if (val->type == RDT_STRING)
+            {
+               const char *vs = val->val.string.buff;
+               if (vs && *vs)
+                  db_info->name = strdup(vs);
+            }
+         }
+         else if ((fields & DB_EXTRACT_SIZE) && memcmp(str, "size", 4) == 0)
+         {
+            if (val->type == RDT_UINT)
+               db_info->size = val->val.uint_;
+            else if (val->type == RDT_INT && val->val.int_ >= 0)
+               db_info->size = (uint64_t)val->val.int_;
+         }
+         else if ((fields & DB_EXTRACT_SHA1) && memcmp(str, "sha1", 4) == 0)
+         {
+            if (val->type == RDT_BINARY)
+               db_info->sha1 = bin_to_hex_alloc(
+                     (uint8_t*)val->val.binary.buff, val->val.binary.len);
+         }
+         break;
+
+      case 6:
+         if ((fields & DB_EXTRACT_SERIAL) && memcmp(str, "serial", 6) == 0)
+         {
+            /* Stored as binary in every shipped database; see the
+             * note on val_string in database_info_fill_from_dom's
+             * sibling above. */
+            if (val->type == RDT_STRING || val->type == RDT_BINARY)
+            {
+               const char *vs = val->val.string.buff;
+               if (vs && *vs)
+                  db_info->serial = strdup(vs);
+            }
+         }
+         else if (   (fields & DB_EXTRACT_REGION)
+                  && memcmp(str, "region", 6) == 0)
+         {
+            if (val->type == RDT_STRING || val->type == RDT_BINARY)
+            {
+               const char *vs = val->val.string.buff;
+               if (vs && *vs)
+                  db_info->region = strdup(vs);
+            }
+         }
+         break;
+
+      case 8:
+         if (   (fields & DB_EXTRACT_ROM_NAME)
+             && memcmp(str, "rom_name", 8) == 0)
+         {
+            if (val->type == RDT_STRING)
+            {
+               const char *vs = val->val.string.buff;
+               if (vs && *vs)
+                  db_info->rom_name = strdup(vs);
+            }
+         }
+         break;
+
+      default:
+         break;
+   }
+}
+
+/* Whether database_info_fill_field() takes the field named @str under
+ * @fields, so a record walk need read only those values */
+static int database_info_field_wanted(unsigned fields, const char *str,
+      size_t str_len)
+{
+   switch (str_len)
+   {
+      case 3:
+         return    ((fields & DB_EXTRACT_CRC) && !memcmp(str, "crc", 3))
+                || ((fields & DB_EXTRACT_MD5) && !memcmp(str, "md5", 3));
+      case 4:
+         return    ((fields & DB_EXTRACT_NAME) && !memcmp(str, "name", 4))
+                || ((fields & DB_EXTRACT_SIZE) && !memcmp(str, "size", 4))
+                || ((fields & DB_EXTRACT_SHA1) && !memcmp(str, "sha1", 4));
+      case 6:
+         return    ((fields & DB_EXTRACT_SERIAL) && !memcmp(str, "serial", 6))
+                || ((fields & DB_EXTRACT_REGION) && !memcmp(str, "region", 6));
+      case 8:
+         return (fields & DB_EXTRACT_ROM_NAME) && !memcmp(str, "rom_name", 8);
+      default:
+         break;
+   }
+   return 0;
+}
+
 static int database_info_fill_from_dom(struct rmsgpack_dom_value *item,
       database_info_t *db_info, unsigned fields)
 {
@@ -599,111 +728,11 @@ static int database_info_fill_from_dom(struct rmsgpack_dom_value *item,
    {
       struct rmsgpack_dom_value *key = &item->val.map.items[i].key;
       struct rmsgpack_dom_value *val = &item->val.map.items[i].value;
-      const char *str;
-      size_t      str_len;
 
-      if (!key || !val || key->type != RDT_STRING)
+      if (!key || !val || key->type != RDT_STRING || !key->val.string.buff)
          continue;
-
-      if (!(str = key->val.string.buff))
-         continue;
-      str_len = key->val.string.len;
-
-      switch (str_len)
-      {
-         case 3:
-            if ((fields & DB_EXTRACT_CRC) && memcmp(str, "crc", 3) == 0)
-            {
-               if (val->type == RDT_BINARY)
-               {
-                  switch (val->val.binary.len)
-                  {
-                     case 1:  db_info->crc32 = *(uint8_t*)val->val.binary.buff; break;
-                     case 2:  db_info->crc32 = swap_if_little16(*(uint16_t*)val->val.binary.buff); break;
-                     case 4:  db_info->crc32 = swap_if_little32(*(uint32_t*)val->val.binary.buff); break;
-                     default: db_info->crc32 = 0; break;
-                  }
-               }
-            }
-            else if ((fields & DB_EXTRACT_MD5) && memcmp(str, "md5", 3) == 0)
-            {
-               if (val->type == RDT_BINARY)
-                  db_info->md5 = bin_to_hex_alloc(
-                        (uint8_t*)val->val.binary.buff, val->val.binary.len);
-            }
-            break;
-
-         case 4:
-            if ((fields & DB_EXTRACT_NAME) && memcmp(str, "name", 4) == 0)
-            {
-               /* Gate on the stored type: string.buff, binary.buff and
-                * map.items share an offset in the union, so a
-                * mistyped field otherwise strdup()s the wrong kind of
-                * data straight into the playlist label.  Matches the
-                * md5/sha1 handling above. */
-               if (val->type == RDT_STRING)
-               {
-                  const char *vs = val->val.string.buff;
-                  if (vs && *vs)
-                     db_info->name = strdup(vs);
-               }
-            }
-            else if ((fields & DB_EXTRACT_SIZE) && memcmp(str, "size", 4) == 0)
-            {
-               if (val->type == RDT_UINT)
-                  db_info->size = val->val.uint_;
-               else if (val->type == RDT_INT && val->val.int_ >= 0)
-                  db_info->size = (uint64_t)val->val.int_;
-            }
-            else if ((fields & DB_EXTRACT_SHA1) && memcmp(str, "sha1", 4) == 0)
-            {
-               if (val->type == RDT_BINARY)
-                  db_info->sha1 = bin_to_hex_alloc(
-                        (uint8_t*)val->val.binary.buff, val->val.binary.len);
-            }
-            break;
-
-         case 6:
-            if ((fields & DB_EXTRACT_SERIAL) && memcmp(str, "serial", 6) == 0)
-            {
-               /* Stored as binary in every shipped database; see the
-                * note on val_string in database_info_fill_from_dom's
-                * sibling above. */
-               if (val->type == RDT_STRING || val->type == RDT_BINARY)
-               {
-                  const char *vs = val->val.string.buff;
-                  if (vs && *vs)
-                     db_info->serial = strdup(vs);
-               }
-            }
-            else if (   (fields & DB_EXTRACT_REGION)
-                     && memcmp(str, "region", 6) == 0)
-            {
-               if (val->type == RDT_STRING || val->type == RDT_BINARY)
-               {
-                  const char *vs = val->val.string.buff;
-                  if (vs && *vs)
-                     db_info->region = strdup(vs);
-               }
-            }
-            break;
-
-         case 8:
-            if (   (fields & DB_EXTRACT_ROM_NAME)
-                && memcmp(str, "rom_name", 8) == 0)
-            {
-               if (val->type == RDT_STRING)
-               {
-                  const char *vs = val->val.string.buff;
-                  if (vs && *vs)
-                     db_info->rom_name = strdup(vs);
-               }
-            }
-            break;
-
-         default:
-            break;
-      }
+      database_info_fill_field(db_info, fields, key->val.string.buff,
+            key->val.string.len, val);
    }
 
    return 0;
@@ -957,6 +986,58 @@ static int db_index_read_at(intfstream_t *fd, uint64_t offset,
             RETRO_VFS_SEEK_POSITION_START) < 0)
       return -1;
    return (rmsgpack_dom_read(fd, out) < 0) ? -1 : 0;
+}
+
+static void database_info_fields_free(database_info_t *info);
+
+/* The fields @fields asks for, of the record at @offset, read in
+ * place: only their values are parsed, every other one is stepped
+ * over. What database_info_fill_from_dom() would fill from the record
+ * read whole. 0 when filled, 1 when the record is not a map, -1 on a
+ * read error (@db_info left empty). */
+typedef struct db_index_fill
+{
+   database_info_t *db_info;
+   unsigned fields;
+} db_index_fill_t;
+
+static int db_index_fill_want(void *ud, const char *key, size_t key_len)
+{
+   return database_info_field_wanted(((db_index_fill_t*)ud)->fields,
+         key, key_len);
+}
+
+static int db_index_fill_take(void *ud, const char *key, size_t key_len,
+      rmsgpack_reader_t *rd)
+{
+   db_index_fill_t *f = (db_index_fill_t*)ud;
+   struct rmsgpack_dom_value val;
+   if (rmsgpack_dom_read_from(rd, &val) < 0)
+      return -1;
+   database_info_fill_field(f->db_info, f->fields, key, key_len, &val);
+   rmsgpack_dom_value_free(&val);
+   return 0;
+}
+
+static int db_index_fill_at(intfstream_t *fd, uint64_t offset,
+      database_info_t *db_info, unsigned fields)
+{
+   db_index_fill_t f;
+   int rv;
+   if (intfstream_seek(fd, (int64_t)offset,
+            RETRO_VFS_SEEK_POSITION_START) < 0)
+      return -1;
+   f.db_info                 = db_info;
+   f.fields                  = fields;
+   db_info->analog_supported = -1;
+   db_info->rumble_supported = -1;
+   db_info->coop_supported   = -1;
+   if ((rv = rmsgpack_read_map_select(fd, ~(uint64_t)0,
+               db_index_fill_want, db_index_fill_take, &f)) == 0)
+      return 0;
+   database_info_fields_free(db_info);
+   memset(db_info, 0, sizeof(*db_info));
+   return rv == 2 ? 1 : -1;
 }
 
 static void db_index_stream_close(intfstream_t *fd)
@@ -1308,14 +1389,9 @@ database_info_list_t *database_info_list_new_crc(
    }
 
    for (i = 0; i < found; i++)
-   {
-      struct rmsgpack_dom_value item;
-      if (db_index_read_at(idx->fd, hits[i].offset, &item) != 0)
-         continue;
-      if (database_info_fill_from_dom(&item, &items[kept], fields) == 0)
+      if (db_index_fill_at(idx->fd, hits[i].offset, &items[kept],
+               fields) == 0)
          kept++;
-      rmsgpack_dom_value_free(&item);
-   }
 
    list->list  = items;
    list->count = kept;
