@@ -3295,7 +3295,12 @@ static void ram_state_to_file(void)
 
 enum rarch_content_type path_is_media_type(const char *path)
 {
-   const char *ext;
+   return path_is_media_type_ext(path, path ? path_get_extension(path) : "");
+}
+
+enum rarch_content_type path_is_media_type_ext(const char *path,
+      const char *ext)
+{
    char ext_lower[16];
 
    if (!path || !*path)
@@ -3327,7 +3332,6 @@ enum rarch_content_type path_is_media_type(const char *path)
          break;
    }
 
-   ext = path_get_extension(path);
    if (!ext || !*ext)
       return RARCH_CONTENT_NONE;
 

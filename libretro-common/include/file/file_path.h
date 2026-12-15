@@ -85,6 +85,10 @@ void path_linked_list_add_path(struct path_linked_list *in_path_linked_list, cha
  **/
 bool path_is_compressed_file(const char *path);
 
+/* path_is_compressed_file() for an extension already found with
+ * path_get_extension() */
+bool path_extension_is_compressed(const char *ext);
+
 /**
  * path_contains_compressed_file:
  * @path               : path

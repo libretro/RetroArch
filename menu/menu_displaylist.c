@@ -704,6 +704,7 @@ static int filebrowser_append_row(file_list_t *info_list,
    enum rarch_content_type path_type = RARCH_CONTENT_NONE;
    enum msg_file_type file_type      = FILE_TYPE_NONE;
    const char *file_path             = source_path;
+   const char *ext;
 
    if (!file_path || !*file_path)
       return 0;
@@ -746,6 +747,9 @@ static int filebrowser_append_row(file_list_t *info_list,
             MENU_ENUM_LABEL_FILE_BROWSER_DIRECTORY,
             FILE_TYPE_DIRECTORY) ? 1 : -1;
 
+   /* The extension, found once for the checks below */
+   ext = path_get_extension(file_path);
+
    /* Resolve base file type */
    switch (attr)
    {
@@ -762,12 +766,12 @@ static int filebrowser_append_row(file_list_t *info_list,
                : (enum msg_file_type)type_default;
 
          if (   type == DISPLAYLIST_CORES_DETECTED
-             && path_is_compressed_file(file_path))
+             && path_extension_is_compressed(ext))
             file_type = FILE_TYPE_CARCHIVE;
          break;
    }
 
-   path_type = path_is_media_type(file_path);
+   path_type = path_is_media_type_ext(file_path, ext);
 
    if (filebrowser_type == FILEBROWSER_SELECT_COLLECTION)
       file_type = FILE_TYPE_PLAYLIST_COLLECTION;

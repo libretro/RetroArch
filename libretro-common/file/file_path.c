@@ -314,7 +314,11 @@ char *path_remove_extension(char *s)
  **/
 bool path_is_compressed_file(const char *path)
 {
-   const char *ext = path_get_extension(path);
+   return path_extension_is_compressed(path_get_extension(path));
+}
+
+bool path_extension_is_compressed(const char *ext)
+{
    if (!ext)
       return false;
    switch (tolower((unsigned char)ext[0]))
