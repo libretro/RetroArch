@@ -1250,6 +1250,53 @@ static char *read_query_names(const char *path, const char *query,
    return (char*)out.data;
 }
 
+/* What the index walk reports, a line per record */
+static int scan_line(void *ctx, const uint8_t *key, size_t key_len,
+      const uint8_t *key2, size_t key2_len, const char *name,
+      size_t name_len, uint64_t offset, const uint64_t *aux)
+{
+   buf_t *out = (buf_t*)ctx;
+   char   line[600];
+   size_t i, n = 0;
+   n += (size_t)snprintf(line + n, sizeof(line) - n, "@%u k", (unsigned)offset);
+   for (i = 0; key && i < key_len && n < 300; i++)
+      n += (size_t)snprintf(line + n, sizeof(line) - n, "%02x", key[i]);
+   n += (size_t)snprintf(line + n, sizeof(line) - n, " s");
+   for (i = 0; key2 && i < key2_len && n < 400; i++)
+      n += (size_t)snprintf(line + n, sizeof(line) - n, "%02x", key2[i]);
+   n += (size_t)snprintf(line + n, sizeof(line) - n, " n%u:%.*s a%s%u\n",
+         (unsigned)name_len, name ? (int)(name_len > 40 ? 40 : name_len) : 1,
+         name ? name : "-", aux ? "" : "-", aux ? (unsigned)*aux : 0);
+   bput(out, line, n);
+   return 0;
+}
+
+static char *scan_lines(const char *path)
+{
+   buf_t out;
+   libretrodb_t *db = libretrodb_new();
+   libretrodb_scan_t *scan = NULL;
+   int rv = -1;
+   char end[32];
+   memset(&out, 0, sizeof(out));
+   if (db && !libretrodb_open(path, db, false)
+         && (scan = libretrodb_scan_begin(db, "crc", "serial", "size", "name")))
+   {
+      while ((rv = libretrodb_scan_step(scan, 7, scan_line, &out)) == 1)
+         ;
+      snprintf(end, sizeof(end), "end %d %d", rv,
+            rv == 0 ? (int)libretrodb_scan_complete(scan) : -1);
+      libretrodb_scan_end(scan);
+      libretrodb_close(db);
+   }
+   else
+      snprintf(end, sizeof(end), "end open");
+   bput(&out, end, strlen(end) + 1);
+   if (db) libretrodb_free(db);
+   return (char*)out.data;
+}
+
+
 int main(int argc, char **argv)
 {
    const char *dir = (argc > 1) ? argv[1] : "/tmp";
@@ -1690,6 +1737,44 @@ int main(int argc, char **argv)
       }
       else
          check(false, "query field walk", "fixture");
+   }
+
+   /* The index walk reports what each record holds: the first binary
+    * crc and serial, string name and unsigned size, a key that is not a
+    * string stepped over whole with its value, and a record that is not
+    * a map ending the walk with an error */
+   {
+      static const char want_names[] =
+         "@16 k s n5:Plain a-0\n"
+         "@28 k01020304 s n9:After crc a300\n"
+         "@63 k s n0: a-0\n"
+         "@90 k s n11:Typed later a-0\n"
+         "@115 k s n13:After int key a-0\n"
+         "@155 k s n6:Nested a-0\n"
+         "@490 k s n5:Ab a-0\n"
+         "@502 k s n40:0123456789012345678901234567890123456789 a-0\n"
+         "end -1 -1";
+      char p1[1024], p2[1024];
+      unsigned lines = 0;
+      char *a, *q;
+      bool names_ok, rich_ok;
+      sprintf(p1, "%s/names.rdb", dir);
+      sprintf(p2, "%s/rich_q.rdb", dir);
+      a        = scan_lines(p1);
+      names_ok = a && !strcmp(a, want_names);
+      if (!names_ok)
+         printf("        %s\n", a ? a : "");
+      free(a);
+      a = scan_lines(p2);
+      for (q = a; q && (q = strchr(q, '\n')); q++)
+         lines++;
+      rich_ok = a && lines == 3000
+         && !strncmp(a, "@16 k00000000 s534e532d41424345 n22:Game Title "
+               "00000 (USA) a1000\n", 59)
+         && strstr(a, "n22:Game Title 02999 (USA) a3999\nend 0 ");
+      free(a);
+      check(names_ok && rich_ok, "index walk, every field read",
+            "odd records, 3000 records");
    }
 
    database_info_crc_index_free(cia);

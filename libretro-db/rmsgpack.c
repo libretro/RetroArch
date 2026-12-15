@@ -948,6 +948,68 @@ int rmsgpack_reader_read(rmsgpack_reader_t *rd,
    return rmsgpack_src_value(rd, callbacks, data, 0);
 }
 
+/* The value at @rd as a binary of at most @cap octets, into @dst: 0,
+ * or 1 with the value stepped over when it is anything else or longer,
+ * or -1 on a read error */
+int rmsgpack_reader_bin(rmsgpack_reader_t *rd, void *dst, size_t cap,
+      uint64_t *len)
+{
+   uint8_t  type;
+   uint64_t n = 0;
+   if (rmsgpack_src_byte(rd, &type) == -1)
+      return -1;
+   if (type < _MPF_BIN8 || type > _MPF_BIN32)
+      return rmsgpack_src_skip_typed(rd, type, 1) < 0 ? -1 : 1;
+   if (rmsgpack_src_uint(rd, &n, (size_t)1 << (type - _MPF_BIN8)) == -1)
+      return -1;
+   if (n > cap)
+      return rmsgpack_src_skip(rd, n) < 0 ? -1 : 1;
+   if (n > rmsgpack_src_left(rd) || rmsgpack_src_read(rd, dst, (size_t)n) == -1)
+      return -1;
+   *len = n;
+   return 0;
+}
+
+/* The value at @rd as a string shorter than @cap octets, into @dst and
+ * NUL-terminated: as rmsgpack_reader_bin() */
+int rmsgpack_reader_str(rmsgpack_reader_t *rd, char *dst, size_t cap,
+      uint64_t *len)
+{
+   uint8_t  type;
+   uint64_t n = 0;
+   int      str;
+   if (     rmsgpack_src_byte(rd, &type) == -1
+         || (str = rmsgpack_src_str_len(rd, type, &n)) < 0)
+      return -1;
+   if (!str)
+      return rmsgpack_src_skip_typed(rd, type, 1) < 0 ? -1 : 1;
+   if (n >= cap)
+      return rmsgpack_src_skip(rd, n) < 0 ? -1 : 1;
+   if (n > rmsgpack_src_left(rd) || rmsgpack_src_read(rd, dst, (size_t)n) == -1)
+      return -1;
+   dst[n] = '\0';
+   *len   = n;
+   return 0;
+}
+
+/* The value at @rd as an unsigned integer (a positive fixint or uint
+ * 8 to 64): as rmsgpack_reader_bin() */
+int rmsgpack_reader_uint(rmsgpack_reader_t *rd, uint64_t *v)
+{
+   uint8_t type;
+   if (rmsgpack_src_byte(rd, &type) == -1)
+      return -1;
+   if (type < _MPF_FIXMAP)
+   {
+      *v = type;
+      return 0;
+   }
+   if (type >= _MPF_UINT8 && type <= _MPF_UINT64)
+      return rmsgpack_src_uint(rd, v,
+            (size_t)1 << (type - _MPF_UINT8)) == -1 ? -1 : 0;
+   return rmsgpack_src_skip_typed(rd, type, 1) < 0 ? -1 : 1;
+}
+
 int rmsgpack_read_map_select(intfstream_t *fd, uint64_t max_pairs,
       int (*want)(void *ud, const char *key, size_t key_len),
       int (*take)(void *ud, const char *key, size_t key_len,
