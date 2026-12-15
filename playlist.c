@@ -683,17 +683,24 @@ static void playlist_str_free(const playlist_t *playlist, char *s)
 
 /* A string read from the file: into the store, sized from the file on
  * first use, or strdup()ed when no block can be had */
-static char *playlist_str_read(playlist_t *playlist, const char *s)
+/* @s[@len] is its terminator */
+static char *playlist_str_read_len(playlist_t *playlist, const char *s,
+      size_t len)
 {
    char *out;
    if (!playlist->strings)
       playlist->strings = file_list_strings_new((size_t)(
             playlist->file_size > 0 && playlist->file_size < (1 << 20)
             ? playlist->file_size : (1 << 20)));
-   if ((out = file_list_strings_dup(playlist->strings, s)))
+   if ((out = file_list_strings_dup_len(playlist->strings, s, len)))
       return out;
    playlist->flags |= CNT_PLAYLIST_FLG_STRINGS_SET;
    return strdup(s);
+}
+
+static char *playlist_str_read(playlist_t *playlist, const char *s)
+{
+   return playlist_str_read_len(playlist, s, strlen(s));
 }
 
 static void playlist_free_entry(const playlist_t *playlist,
@@ -3244,8 +3251,8 @@ static bool JSONStringHandler(void *context, const char *pValue, size_t len)
                && (pValue && *pValue))
          {
             playlist_str_free(pCtx->playlist, *pCtx->current_string_val);
-            *pCtx->current_string_val = playlist_str_read(pCtx->playlist,
-                  pValue);
+            *pCtx->current_string_val = playlist_str_read_len(
+                  pCtx->playlist, pValue, len);
          }
       }
    }
@@ -3372,6 +3379,10 @@ static bool JSONBoolHandler(void *context, bool value)
    return true;
 }
 
+/* A member name against a literal, by its length first: no call */
+#define PLAYLIST_JSON_KEY_IS(lit) \
+   (len == sizeof(lit) - 1 && !memcmp(pValue, lit, sizeof(lit) - 1))
+
 static bool JSONObjectMemberHandler(void *context, const char *pValue, size_t len)
 {
    JSONContext *pCtx = (JSONContext *)context;
@@ -3394,55 +3405,55 @@ static bool JSONObjectMemberHandler(void *context, const char *pValue, size_t le
             switch (pValue[0])
             {
                case 'c':
-                     if (!strcmp(pValue, "core_name"))
+                     if (PLAYLIST_JSON_KEY_IS("core_name"))
                         pCtx->current_string_val = &pCtx->current_entry->core_name;
-                     else if (!strcmp(pValue, "core_path"))
+                     else if (PLAYLIST_JSON_KEY_IS("core_path"))
                         pCtx->current_string_val = &pCtx->current_entry->core_path;
-                     else if (!strcmp(pValue, "crc32"))
+                     else if (PLAYLIST_JSON_KEY_IS("crc32"))
                         pCtx->current_string_val = &pCtx->current_entry->crc32;
                      break;
                case 'd':
-                     if (!strcmp(pValue, "db_name"))
+                     if (PLAYLIST_JSON_KEY_IS("db_name"))
                         pCtx->current_string_val = &pCtx->current_entry->db_name;
                      break;
                case 'e':
-                     if (!strcmp(pValue, "entry_slot"))
+                     if (PLAYLIST_JSON_KEY_IS("entry_slot"))
                         pCtx->current_entry_packed_val = PLAYLIST_JSON_PACKED_ENTRY_SLOT;
                      break;
                case 'l':
-                     if (!strcmp(pValue, "label"))
+                     if (PLAYLIST_JSON_KEY_IS("label"))
                         pCtx->current_string_val = &pCtx->current_entry->label;
-                     else if (!strcmp(pValue, "last_played_day"))
+                     else if (PLAYLIST_JSON_KEY_IS("last_played_day"))
                         pCtx->current_entry_packed_val = PLAYLIST_JSON_PACKED_LAST_PLAYED_DAY;
-                     else if (!strcmp(pValue, "last_played_hour"))
+                     else if (PLAYLIST_JSON_KEY_IS("last_played_hour"))
                         pCtx->current_entry_packed_val = PLAYLIST_JSON_PACKED_LAST_PLAYED_HOUR;
-                     else if (!strcmp(pValue, "last_played_minute"))
+                     else if (PLAYLIST_JSON_KEY_IS("last_played_minute"))
                         pCtx->current_entry_packed_val = PLAYLIST_JSON_PACKED_LAST_PLAYED_MINUTE;
-                     else if (!strcmp(pValue, "last_played_month"))
+                     else if (PLAYLIST_JSON_KEY_IS("last_played_month"))
                         pCtx->current_entry_packed_val = PLAYLIST_JSON_PACKED_LAST_PLAYED_MONTH;
-                     else if (!strcmp(pValue, "last_played_second"))
+                     else if (PLAYLIST_JSON_KEY_IS("last_played_second"))
                         pCtx->current_entry_packed_val = PLAYLIST_JSON_PACKED_LAST_PLAYED_SECOND;
-                     else if (!strcmp(pValue, "last_played_year"))
+                     else if (PLAYLIST_JSON_KEY_IS("last_played_year"))
                         pCtx->current_entry_packed_val = PLAYLIST_JSON_PACKED_LAST_PLAYED_YEAR;
                      break;
                case 'p':
-                     if (!strcmp(pValue, "path"))
+                     if (PLAYLIST_JSON_KEY_IS("path"))
                         pCtx->current_string_val = &pCtx->current_entry->path;
                      break;
                case 'r':
-                     if (!strcmp(pValue, "runtime_hours"))
+                     if (PLAYLIST_JSON_KEY_IS("runtime_hours"))
                         pCtx->current_entry_packed_val = PLAYLIST_JSON_PACKED_RUNTIME_HOURS;
-                     else if (!strcmp(pValue, "runtime_minutes"))
+                     else if (PLAYLIST_JSON_KEY_IS("runtime_minutes"))
                         pCtx->current_entry_packed_val = PLAYLIST_JSON_PACKED_RUNTIME_MINUTES;
-                     else if (!strcmp(pValue, "runtime_seconds"))
+                     else if (PLAYLIST_JSON_KEY_IS("runtime_seconds"))
                         pCtx->current_entry_packed_val = PLAYLIST_JSON_PACKED_RUNTIME_SECONDS;
                      break;
                case 's':
-                     if (!strcmp(pValue, "subsystem_ident"))
+                     if (PLAYLIST_JSON_KEY_IS("subsystem_ident"))
                         pCtx->current_string_val = &pCtx->current_entry->subsystem_ident;
-                     else if (!strcmp(pValue, "subsystem_name"))
+                     else if (PLAYLIST_JSON_KEY_IS("subsystem_name"))
                         pCtx->current_string_val = &pCtx->current_entry->subsystem_name;
-                     else if (!strcmp(pValue, "subsystem_roms"))
+                     else if (PLAYLIST_JSON_KEY_IS("subsystem_roms"))
                         pCtx->flags |= (JSON_CTX_FLG_IN_SUBSYSTEM_CONTENT);
                      break;
             }

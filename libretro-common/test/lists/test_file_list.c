@@ -973,6 +973,15 @@ START_TEST (test_strings_public_dup_has_release)
    strcpy(heap_copy, "not in it");
    ck_assert(!file_list_strings_has(st, heap_copy));
    ck_assert_ptr_null(file_list_strings_dup(st, NULL));
+   /* by length: the same copy, the length taken on trust */
+   {
+      char *c = file_list_strings_dup_len(st, "third", 5);
+      ck_assert_ptr_nonnull(c);
+      ck_assert_str_eq(c, "third");
+      ck_assert(file_list_strings_has(st, c));
+      ck_assert_ptr_null(file_list_strings_dup_len(st, NULL, 0));
+      ck_assert_ptr_null(file_list_strings_dup_len(NULL, "x", 1));
+   }
    ck_assert(!file_list_strings_has(NULL, a));
    file_list_strings_release(st);
    file_list_strings_release(NULL);

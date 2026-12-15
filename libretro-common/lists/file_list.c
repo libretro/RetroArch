@@ -210,6 +210,14 @@ char *file_list_strings_dup(struct file_list_strings *strings,
    return file_list_strings_copy(strings, s, strlen(s));
 }
 
+char *file_list_strings_dup_len(struct file_list_strings *strings,
+      const char *s, size_t len)
+{
+   if (!strings || !s)
+      return NULL;
+   return file_list_strings_copy(strings, s, len);
+}
+
 bool file_list_strings_has(const struct file_list_strings *strings,
       const char *s)
 {

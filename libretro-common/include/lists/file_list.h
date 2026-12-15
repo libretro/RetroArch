@@ -224,7 +224,9 @@ bool file_list_set_strings(file_list_t *list, size_t block_size);
  *
  * file_list_strings_new() makes one (@block_size 0 for the default),
  * with its creator holding it; file_list_strings_dup() copies a string
- * into it (NULL when no block could be had: copy it yourself) and only
+ * into it (NULL when no block could be had: copy it yourself), as does
+ * file_list_strings_dup_len() for a string whose length is known
+ * (@s[@len] its terminator), and only
  * its holder adds to it, from one thread; file_list_strings_has() says
  * whether a pointer is in it, so its owner knows not to free() it.
  * Its strings are never freed or rewritten one by one: they live as
@@ -238,6 +240,8 @@ bool file_list_set_strings(file_list_t *list, size_t block_size);
 struct file_list_strings *file_list_strings_new(size_t block_size);
 char *file_list_strings_dup(struct file_list_strings *strings,
       const char *s);
+char *file_list_strings_dup_len(struct file_list_strings *strings,
+      const char *s, size_t len);
 bool file_list_strings_has(const struct file_list_strings *strings,
       const char *s);
 void file_list_strings_retain(struct file_list_strings *strings);
