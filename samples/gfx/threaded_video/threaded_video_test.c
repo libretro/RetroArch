@@ -15031,8 +15031,16 @@ static void lane_surface_planar(void)
          {
             enum gfx_surface_submit_result r = GFX_SURFACE_SUBMIT_FAILED;
             unsigned slot = k & 1;
-            for (tries = 0; tries < 16 && (s->inflight
-                     || !gfx_surface_slot_writable(s, slot)); tries++)
+            /* Frames, then real time: a slot comes back when the GPU
+             * says its copy ran, which a slow GPU (CI's paravirtual
+             * Metal) takes longer than 16 unpaced frames to say */
+            retro_time_t until = __real_cpu_features_get_time_usec()
+               + 2000000;
+            for (tries = 0; (s->inflight
+                     || !gfx_surface_slot_writable(s, slot))
+                  && (tries < 16
+                     || __real_cpu_features_get_time_usec() < until);
+                  tries++)
                run_frames(1);
             if (nv12)
             {
@@ -15048,7 +15056,8 @@ static void lane_surface_planar(void)
                      f[(j * 32 + i) * 2 + 1] = v[j * PS + i];
                   }
             }
-            for (tries = 0; tries < 16; tries++)
+            for (tries = 0; tries < 16
+                  || __real_cpu_features_get_time_usec() < until; tries++)
             {
                if (nv12)
                   r = gfx_surface_submit(s, slot, false);
@@ -15072,7 +15081,9 @@ static void lane_surface_planar(void)
                   "surface planar lane: %s %s submit %u returned %d",
                   threaded ? "threaded" : "direct", nv12 ? "NV12" : "I420",
                   k, r);
-            for (tries = 0; tries < 16 && s->inflight; tries++)
+            for (tries = 0; s->inflight && (tries < 16
+                     || __real_cpu_features_get_time_usec() < until);
+                  tries++)
                run_frames(1);
             if (k == 0)
                first = s->handle;

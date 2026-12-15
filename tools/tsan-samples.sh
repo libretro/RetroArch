@@ -42,8 +42,12 @@ while read -r dir bin args; do
    else
       echo "FAIL  $dir/$bin"
       printf '%s\n' "$out" | grep -E -A12 'WARNING: ThreadSanitizer' | head -30 | sed 's/^/      /'
-      [ -n "$(printf '%s\n' "$out" | grep 'WARNING: ThreadSanitizer')" ] \
-         || printf '%s\n' "$out" | tail -n 8 | sed 's/^/      /'
+      if [ -z "$(printf '%s\n' "$out" | grep 'WARNING: ThreadSanitizer')" ]; then
+         # A test's own failure can be printed long before its last
+         # lines: show those first
+         printf '%s\n' "$out" | grep -E '^ *FAIL' | head -10 | sed 's/^/      /'
+         printf '%s\n' "$out" | tail -n 8 | sed 's/^/      /'
+      fi
       fail=1
    fi
 done < "$list"
