@@ -1096,38 +1096,102 @@ static void test_webp(void)
 
 /* Each SIMD row function against the scalar formula, every length
  * 0-37 so the four-wide loop and its tail are both crossed */
+/* A word's channels as R, G, B, A bytes, by value, for either layout */
+static void rows_rgba8_of(uint8_t *o, const uint32_t *w, size_t n, bool rgba)
+{
+   size_t i;
+   for (i = 0; i < n; i++, o += 4)
+   {
+      o[0] = (uint8_t)(w[i] >> (rgba ? 0 : 16));
+      o[1] = (uint8_t)(w[i] >> 8);
+      o[2] = (uint8_t)(w[i] >> (rgba ? 16 : 0));
+      o[3] = (uint8_t)(w[i] >> 24);
+   }
+}
+
+static uint32_t rows_swap_rb(uint32_t w)
+{
+   return (w & 0xFF00FF00u) | ((w >> 16) & 0xFFu) | ((w & 0xFFu) << 16);
+}
+
 static void test_rows_exact(void)
 {
-   image_cms_t *cms = cms_of(icc_adobe, sizeof(icc_adobe), 0);
+   /* With a matrix, and with curves only */
+   image_cms_t *cms[2];
+   image_cms_t *c10[2];
    uint32_t src[37], a[37], b[37], want[37];
-   uint8_t  by[37 * 4];
+   uint8_t  by[37 * 4], s8[37 * 4];
    size_t   n, i;
-   int      bad = 0;
-   for (i = 0; i < 37; i++)
-      src[i] = (uint32_t)(i * 2654435761u) | 0x80000000u;
-   for (n = 0; cms && n <= 37; n++)
+   int      bad = 0, k, rgba;
+   struct image_cms_space sp;
+   cms[0] = cms_of(icc_adobe, sizeof(icc_adobe), 0);
+   /* Curves only, a different one per channel */
+   image_cms_space_srgb(&sp);
+   sp.has_matrix = false;
+   for (k = 0; k < 3; k++)
    {
-      for (i = 0; i < n; i++)
-      {
-         /* Every pixel alone: the scalar tail */
-         want[i] = src[i];
-         image_cms_row(cms, &want[i], 1, true);
-      }
-      memcpy(a, src, n * 4);
-      image_cms_row(cms, a, n, true);
-      image_cms_row_rgba8(cms, b, (const uint8_t*)src, n);
-      memcpy(by, src, n * 4);
-      image_cms_row_bytes(cms, by, n, true);
-      if (memcmp(a, want, n * 4))
-         bad |= 1;
-#ifndef MSB_FIRST
-      if (memcmp(b, want, n * 4) || memcmp(by, want, n * 4))
-         bad |= 2;
-#endif
+      memset(sp.curve[k].p, 0, sizeof(sp.curve[k].p));
+      sp.curve[k].type = IMAGE_CMS_CURVE_PARA;
+      sp.curve[k].p[0] = 1.6 + 0.3 * k;
+      sp.curve[k].p[1] = 1.0;
    }
-   CHECK(cms && !bad, "Row transforms, every length 0-37: four at a time "
-         "equals one at a time");
-   image_cms_free(cms);
+   cms[1] = image_cms_new(&sp, 0);
+   c10[0] = cms_of(icc_adobe, sizeof(icc_adobe), IMAGE_CMS_10BIT);
+   c10[1] = image_cms_new(&sp, IMAGE_CMS_10BIT);
+   for (i = 0; i < 37; i++)
+      src[i] = (uint32_t)(i * 2654435761u) ^ 0x80000000u;
+   for (k = 0; k < 2; k++)
+      for (rgba = 0; rgba < 2; rgba++)
+         for (n = 0; cms[k] && n <= 37; n++)
+         {
+            /* The reference: one pixel at a time through the RGBA8
+             * reader, which takes channels by value */
+            rows_rgba8_of(s8, src, n, rgba != 0);
+            for (i = 0; i < n; i++)
+            {
+               image_cms_row_rgba8(cms[k], &want[i], s8 + i * 4, 1);
+               if (!rgba)
+                  want[i] = rows_swap_rb(want[i]);
+            }
+            memcpy(a, src, n * 4);
+            image_cms_row(cms[k], a, n, rgba != 0);
+            if (memcmp(a, want, n * 4))
+               bad |= 1 << (k * 4);
+            if (rgba)
+            {
+               image_cms_row_rgba8(cms[k], b, s8, n);
+               if (memcmp(b, want, n * 4))
+                  bad |= 2 << (k * 4);
+            }
+#ifndef MSB_FIRST
+            memcpy(by, src, n * 4);
+            image_cms_row_bytes(cms[k], by, n, rgba != 0);
+            if (memcmp(by, want, n * 4))
+               bad |= 4 << (k * 4);
+#endif
+         }
+   CHECK(cms[0] && cms[1] && !bad, "Row transforms, matrix and curves, "
+         "both layouts, every length 0-37: equal one pixel at a time");
+   bad = 0;
+   for (k = 0; k < 2; k++)
+      for (n = 0; c10[k] && n <= 37; n++)
+      {
+         for (i = 0; i < n; i++)
+         {
+            want[i] = src[i];
+            image_cms_row_2101010(c10[k], &want[i], 1);
+         }
+         memcpy(a, src, n * 4);
+         image_cms_row_2101010(c10[k], a, n);
+         if (memcmp(a, want, n * 4))
+            bad = 1;
+      }
+   CHECK(c10[0] && c10[1] && !bad, "10-bit rows, matrix and curves, "
+         "every length 0-37: equal one pixel at a time");
+   image_cms_free(cms[0]);
+   image_cms_free(cms[1]);
+   image_cms_free(c10[0]);
+   image_cms_free(c10[1]);
 }
 
 int main(void)
