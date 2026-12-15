@@ -208,6 +208,7 @@ struct video_shader *menu_shader_get(void)
       test_shader.parameters[1].desc[0] = '\0';   /* no desc: id shows */
       test_shader.parameters[1].minimum = 0.0f; test_shader.parameters[1].maximum = 10.0f;
       test_shader.parameters[1].step = 1.0f; test_shader.parameters[1].initial = 2.0f;
+      test_shader.parameters[1].pass = 1;
       video_shader_param_set(&test_shader.parameters[1], 2.0f);
       test_shader.passes = 3;
       strlcpy(test_shader.pass[0].source.path, "a.slang", sizeof(test_shader.pass[0].source.path));
@@ -413,6 +414,18 @@ unsigned menu_displaylist_build_list(file_list_t *list, settings_t *settings,
       stub_list_add(list, "Save As", MENU_ENUM_LABEL_OVERRIDE_FILE_SAVE_AS);
       stub_list_add(list, "Save Game", MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG_OVERRIDE_GAME);
    }
+   else if (type == DISPLAYLIST_INPUT_TURBO_FIRE_SETTINGS_LIST)
+   {
+      stub_list_add(list, "Turbo", MENU_ENUM_LABEL_INPUT_TURBO_ENABLE);
+      stub_list_add(list, "Period", MENU_ENUM_LABEL_INPUT_TURBO_PERIOD);
+   }
+   else if (type == DISPLAYLIST_INPUT_HAPTIC_FEEDBACK_SETTINGS_LIST)
+      stub_list_add(list, "Strength", MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN);
+   else if (type == DISPLAYLIST_INPUT_SETTINGS_LIST)
+   {
+      stub_list_add(list, "Other", MENU_ENUM_LABEL_INPUT_TURBO_ENABLE);
+      stub_list_add(list, "Deadzone", MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE);
+   }
    else if (type == DISPLAYLIST_SHADER_PRESET_MANAGER)
    {
       stub_list_add(list, "Watch", MENU_ENUM_LABEL_SHADER_WATCH_FOR_CHANGES);
@@ -425,19 +438,90 @@ unsigned menu_displaylist_build_list(file_list_t *list, settings_t *settings,
 /* As in the menu's table: Watch is a value, the Save Game override an
  * action setting */
 static rarch_setting_t stub_watch_setting;
+/* The shader settings of the Shader Options window, in its order:
+ * enable, save reference, watch, remember folder, simulated input
+ * resolution. The test reads the values here. */
+bool stub_shader_flags[5];
+static rarch_setting_t stub_shader_settings[5];
 static rarch_setting_t stub_save_game_setting;
 /* The simulated input resolution's width and height: 16..1920 and
  * 16..1080, 320x240 by default */
 static rarch_setting_t stub_sim_w_setting;
 static rarch_setting_t stub_sim_h_setting;
-bool menu_setting_reset_to_default(rarch_setting_t *setting)
+/* The Controls settings page's entries: a check box, an integer, a
+ * combo (0, 25 .. 100) and a slider (0.00 .. 1.00) */
+static bool stub_turbo;
+static unsigned stub_period, stub_gain;
+static float stub_deadzone;
+static rarch_setting_t stub_turbo_setting, stub_period_setting,
+   stub_gain_setting, stub_deadzone_setting;
+static size_t stub_gain_repr(rarch_setting_t *s, char *out, size_t len)
+{
+   return (size_t)snprintf(out, len, "%u%%", setting_uint_get(s));
+}
+static const setting_actions_t stub_gain_actions =
+   { NULL, NULL, NULL, NULL, NULL, NULL, NULL, stub_gain_repr };
+int stub_setting_changes;
+void setting_generic_handle_change(rarch_setting_t *setting)
 {
    (void)setting;
-   return false;
+   stub_setting_changes++;
+}
+bool menu_setting_reset_to_default(rarch_setting_t *setting)
+{
+   if (setting == &stub_turbo_setting)
+      stub_turbo = false;
+   else if (setting == &stub_deadzone_setting)
+      stub_deadzone = 0.0f;
+   else
+      return false;
+   return true;
+}
+static rarch_setting_t *stub_controls_setting(enum msg_hash_enums enum_idx)
+{
+   stub_turbo_setting.type = ST_BOOL;
+   stub_turbo_setting.ui_type = ST_UI_TYPE_CHECKBOX;
+   stub_turbo_setting.value.target.boolean = &stub_turbo;
+   stub_period_setting.type = ST_UINT;
+   stub_period_setting.ui_type = ST_UI_TYPE_UINT_SPINBOX;
+   stub_period_setting.flags = SD_FLAG_ENFORCE_MINRANGE | SD_FLAG_ENFORCE_MAXRANGE;
+   stub_period_setting.min = 1;
+   stub_period_setting.max = 100;
+   stub_period_setting.step = 1;
+   stub_period_setting.value.target.unsigned_integer = &stub_period;
+   stub_gain_setting.type = ST_UINT;
+   stub_gain_setting.ui_type = ST_UI_TYPE_UINT_COMBOBOX;
+   stub_gain_setting.flags = SD_FLAG_ENFORCE_MINRANGE | SD_FLAG_ENFORCE_MAXRANGE;
+   stub_gain_setting.min = 0;
+   stub_gain_setting.max = 100;
+   stub_gain_setting.step = 25;
+   stub_gain_setting.actions = &stub_gain_actions;
+   stub_gain_setting.value.target.unsigned_integer = &stub_gain;
+   stub_deadzone_setting.type = ST_FLOAT;
+   stub_deadzone_setting.ui_type = ST_UI_TYPE_FLOAT_SLIDER_AND_SPINBOX;
+   stub_deadzone_setting.flags = SD_FLAG_ENFORCE_MINRANGE | SD_FLAG_ENFORCE_MAXRANGE;
+   stub_deadzone_setting.min = 0.0f;
+   stub_deadzone_setting.max = 1.0f;
+   stub_deadzone_setting.step = 0.01f;
+   stub_deadzone_setting.aux.rounding_fraction = "%.2f";
+   stub_deadzone_setting.value.target.fraction = &stub_deadzone;
+   switch (enum_idx)
+   {
+      case MENU_ENUM_LABEL_INPUT_TURBO_ENABLE:     return &stub_turbo_setting;
+      case MENU_ENUM_LABEL_INPUT_TURBO_PERIOD:     return &stub_period_setting;
+      case MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN:      return &stub_gain_setting;
+      case MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE:  return &stub_deadzone_setting;
+      default: break;
+   }
+   return NULL;
 }
 rarch_setting_t *menu_setting_find_enum(enum msg_hash_enums enum_idx)
 {
+   rarch_setting_t *controls = stub_controls_setting(enum_idx);
+   if (controls)
+      return controls;
    stub_watch_setting.type     = ST_BOOL;
+   stub_watch_setting.value.target.boolean = &stub_shader_flags[2];
    stub_save_game_setting.type = ST_ACTION;
    stub_sim_w_setting.type     = ST_UINT;
    stub_sim_w_setting.min      = 16;
@@ -449,6 +533,25 @@ rarch_setting_t *menu_setting_find_enum(enum msg_hash_enums enum_idx)
    stub_sim_h_setting.default_value.unsigned_integer = 240;
    if (enum_idx == MENU_ENUM_LABEL_SHADER_WATCH_FOR_CHANGES)
       return &stub_watch_setting;
+   {
+      static const enum msg_hash_enums shader_labels[5] = {
+         MENU_ENUM_LABEL_VIDEO_SHADERS_ENABLE,
+         MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_REFERENCE,
+         MENU_ENUM_LABEL_SHADER_WATCH_FOR_CHANGES,
+         MENU_ENUM_LABEL_VIDEO_SHADER_REMEMBER_LAST_DIR,
+         MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES
+      };
+      unsigned k;
+      for (k = 0; k < 5; k++)
+         if (enum_idx == shader_labels[k] && k != 2)
+         {
+            stub_shader_settings[k].type = ST_BOOL;
+            stub_shader_settings[k].short_description = "Shader flag";
+            stub_shader_settings[k].value.target.boolean =
+               &stub_shader_flags[k];
+            return &stub_shader_settings[k];
+         }
+   }
    if (enum_idx == MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG_OVERRIDE_GAME)
       return &stub_save_game_setting;
    if (enum_idx == MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES_WIDTH)
@@ -470,6 +573,81 @@ int menu_action_handle_setting(rarch_setting_t *setting,
    stub_handle_setting_save_game = (setting == &stub_save_game_setting);
    return 0;
 }
+/* The Controls window's input: the port's remap tables are the
+ * settings', a bind is called "Btn<id>", and the test holds buttons
+ * through stub_held. */
+uint32_t stub_held;
+struct key_desc key_descriptors[RARCH_MAX_KEYS];
+const unsigned input_config_bind_order[24] = {
+   0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+   12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23 };
+static const struct input_bind_label stub_no_names;
+unsigned input_remapping_user_port(unsigned user)
+{
+   return test_settings.uints.input_remap_ports[user];
+}
+void input_first_press_set_by_hand(unsigned user) { (void)user; }
+void input_remapping_update_port_map(void) { }
+void input_config_set_remap_id(unsigned user, unsigned id, unsigned remap)
+{
+   test_settings.uints.input_remap_ids[user][id] = remap;
+}
+uint32_t input_driver_user_controls_bound(unsigned user)
+{
+   (void)user;
+   return stub_held;
+}
+unsigned libretro_device_get_size(unsigned *devices, size_t size,
+      unsigned port)
+{
+   (void)size; (void)port;
+   devices[0] = RETRO_DEVICE_NONE;
+   devices[1] = RETRO_DEVICE_JOYPAD;
+   devices[2] = RETRO_DEVICE_ANALOG;
+   return 3;
+}
+unsigned input_config_get_device(unsigned port)
+{
+   return test_settings.uints.input_libretro_device[port];
+}
+void menu_setting_libretro_device_set(unsigned port, unsigned device)
+{
+   test_settings.uints.input_libretro_device[port] = device;
+}
+const char *menu_setting_libretro_device_name(unsigned port, unsigned device)
+{
+   (void)port;
+   return device == RETRO_DEVICE_NONE ? "None"
+      : device == RETRO_DEVICE_JOYPAD ? "RetroPad" : "RetroPad w/ Analog";
+}
+const char *input_config_get_device_display_name(unsigned port)
+{ (void)port; return "Test Pad"; }
+const char *input_config_get_device_name(unsigned port)
+{ (void)port; return "Test Pad"; }
+size_t input_config_get_device_tag(unsigned port, bool slot_shown,
+      char *s, size_t len)
+{ (void)port; (void)slot_shown; (void)s; (void)len; return 0; }
+bool input_config_get_device_autoconfigured(unsigned port)
+{ (void)port; return true; }
+const struct retro_keybind *input_config_get_bind_auto(unsigned port,
+      unsigned id)
+{ (void)port; return &stub_user_binds[id]; }
+const struct input_bind_label *input_config_bind_names(unsigned user,
+      unsigned id)
+{ (void)user; (void)id; return &stub_no_names; }
+const struct input_bind_label *input_autoconf_bind_names(unsigned port,
+      unsigned id)
+{ (void)port; (void)id; return &stub_no_names; }
+size_t input_config_get_bind_string(void *settings_data, char *s,
+      const struct retro_keybind *bind, const struct retro_keybind *auto_bind,
+      const struct input_bind_label *label,
+      const struct input_bind_label *auto_label, bool show_auto, size_t len)
+{
+   (void)settings_data; (void)auto_bind; (void)label; (void)auto_label;
+   (void)show_auto;
+   return (size_t)snprintf(s, len, "Btn%u", (unsigned)(bind - stub_user_binds));
+}
+
 char stub_remap_loaded[PATH_MAX_LENGTH];
 char stub_remap_saved_as[NAME_MAX_LENGTH];
 bool menu_remap_file_load(const char *path)

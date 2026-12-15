@@ -227,6 +227,58 @@ static HWND find_class_window(const char *cls)
    return FindWindowA(cls, NULL);
 }
 
+static COLORREF class_brush_color(HWND hwnd)
+{
+   LOGBRUSH lb;
+   HBRUSH   hb = (HBRUSH)GetClassLongPtrA(hwnd, GCLP_HBRBACKGROUND);
+   if ((ULONG_PTR)hb < 32)
+      return GetSysColor((int)(ULONG_PTR)hb - 1);
+   return GetObject(hb, sizeof(lb), &lb) ? lb.lbColor : (COLORREF)-1;
+}
+
+static COLORREF reply_brush_color(HWND parent, UINT msg, HWND ctl, COLORREF *text)
+{
+   LOGBRUSH lb;
+   HDC      dc = GetDC(NULL);
+   HBRUSH   hb = (HBRUSH)SendMessageA(parent, msg, (WPARAM)dc, (LPARAM)ctl);
+   *text       = GetTextColor(dc);
+   ReleaseDC(NULL, dc);
+   return GetObject(hb, sizeof(lb), &lb) ? lb.lbColor : (COLORREF)-1;
+}
+
+typedef struct { HWND found; } find_button_t;
+static BOOL CALLBACK find_check_cb(HWND h, LPARAM lp)
+{
+   char cls[32];
+   GetClassNameA(h, cls, sizeof(cls));
+   if (!strcmp(cls, "Button") && (GetWindowLongA(h, GWL_STYLE) & BS_TYPEMASK) == BS_AUTOCHECKBOX)
+   {
+      ((find_button_t*)lp)->found = h;
+      return FALSE;
+   }
+   return TRUE;
+}
+
+/* The pixel of a button, as it paints itself, at its right edge:
+ * what is behind a check box's text */
+static COLORREF button_back_pixel(HWND btn)
+{
+   RECT    rc;
+   HDC     dc  = GetDC(NULL);
+   HDC     mem = CreateCompatibleDC(dc);
+   HBITMAP bmp;
+   COLORREF px;
+   GetClientRect(btn, &rc);
+   bmp = CreateCompatibleBitmap(dc, rc.right, rc.bottom);
+   SelectObject(mem, bmp);
+   SendMessageA(btn, WM_PRINTCLIENT, (WPARAM)mem, PRF_CLIENT);
+   px = GetPixel(mem, rc.right - 2, 2);
+   DeleteDC(mem);
+   DeleteObject(bmp);
+   ReleaseDC(NULL, dc);
+   return px;
+}
+
 int main(void)
 {
    char root[512];
@@ -391,33 +443,160 @@ int main(void)
       pump(data, 300);
       ow = find_class_window("RetroArchCompanionCoreOptions");
       CHECK(ow && IsWindowVisible(ow), "Core Options window shown");
-      ol = ow ? GetDlgItem(ow, 50101 + 0) : NULL; /* not a dialog id: find the list by class */
-      (void)ol;
-      ol = ow ? FindWindowExA(ow, NULL, "SysListView32", NULL) : NULL;
-      CHECK(ol && SendMessageA(ol, LVM_GETITEMCOUNT, 0, 0) == 2, "2 options listed");
-      if (ol)
       {
-         lv_text(ol, 0, 1, buf, sizeof(buf));
-         CHECK(string_is_equal(buf, "Fast"), "value label (got %s)", buf);
-         ListView_SetItemState(ol, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+         HWND body  = ow ? FindWindowExA(ow, NULL, "RetroArchCompanionCoreOptionsBody", NULL) : NULL;
+         HWND combo = body ? GetDlgItem(body, IDC_CW_OPTS_ROW_FIRST) : NULL;
+         HWND reset = body ? GetDlgItem(body, IDC_CW_OPTS_ROW_FIRST + 1) : NULL;
+         CHECK(combo && GetDlgItem(body, IDC_CW_OPTS_ROW_FIRST + 2), "a drop-down for each of the 2 options");
+         if (combo && reset)
          {
-            NMHDR nm; nm.hwndFrom = ol; nm.idFrom = GetDlgCtrlID(ol); nm.code = NM_DBLCLK;
-            SendMessageA(ow, WM_NOTIFY, nm.idFrom, (LPARAM)&nm);
+            CHECK(SendMessageA(combo, CB_GETCOUNT, 0, 0) == 2, "the option's 2 values listed");
+            CHECK(SendMessageA(combo, CB_GETCURSEL, 0, 0) == 1, "the default selected");
+            SendMessageA(combo, CB_SETCURSEL, 0, 0);
+            SendMessageA(ow, WM_COMMAND, MAKEWPARAM(IDC_CW_OPTS_ROW_FIRST, CBN_SELCHANGE), (LPARAM)combo);
+            CHECK(companion_core_option_current(peek->core, 0) == 0, "choosing a value sets the option");
+            SendMessageA(ow, WM_COMMAND, MAKEWPARAM(IDC_CW_OPTS_ROW_FIRST + 1, BN_CLICKED), (LPARAM)reset);
+            CHECK(companion_core_option_current(peek->core, 0) == 1
+                  && SendMessageA(combo, CB_GETCURSEL, 0, 0) == 1, "Reset puts the default back");
          }
-         lv_text(ol, 0, 1, buf, sizeof(buf));
-         CHECK(string_is_equal(buf, "Slow"), "double-click cycles (got %s)", buf);
+      }
+      if (ow) ShowWindow(ow, SW_HIDE);
+      /* Controls: the rows of the pad, then the settings page */
+      {
+         rarch_system_info_t *sys = &runloop_state_get_ptr()->system;
+         unsigned k;
+         for (k = 0; k < RARCH_CUSTOM_BIND_LIST_END; k++)
+            test_settings.uints.input_remap_ids[0][k] = RARCH_UNMAPPED;
+         test_settings.uints.input_libretro_device[0] = RETRO_DEVICE_JOYPAD;
+         test_settings.uints.input_remap_ports[0]     = 0;
+         memset(sys->input_desc_btn, 0, sizeof(sys->input_desc_btn));
+         sys->input_desc_btn[0][RETRO_DEVICE_ID_JOYPAD_B] = "Jump";
+         sys->input_desc_btn[0][RETRO_DEVICE_ID_JOYPAD_A] = "Shoot";
+      }
+      send_command(hwnd, IDM_CW_CONTROLS);
+      pump(data, 300);
+      ow = find_class_window("RetroArchCompanionControls");
+      CHECK(ow && IsWindowVisible(ow), "Controls window shown");
+      {
+         HWND body = ow ? FindWindowExA(ow, NULL, "RetroArchCompanionControlsBody", NULL) : NULL;
+         HWND bind = body ? GetDlgItem(body, IDC_CW_CTL_ROW_FIRST) : NULL;
+         HWND page = body ? GetDlgItem(body, IDC_CW_CTL_PAGE) : NULL;
+         char before[128], after[128];
+         CHECK(bind && GetDlgItem(body, IDC_CW_CTL_ROW_FIRST + 3)
+               && !GetDlgItem(body, IDC_CW_CTL_ROW_FIRST + 6), "a row for each of the 2 inputs");
+         CHECK(body && GetDlgItem(body, IDC_CW_CTL_PORT) && GetDlgItem(body, IDC_CW_CTL_DEVICE),
+               "port and device type drop-downs");
+         if (bind)
+         {
+            GetWindowTextA(bind, before, sizeof(before));
+            SendMessageA(ow, WM_COMMAND, MAKEWPARAM(IDC_CW_CTL_ROW_FIRST + 2, BN_CLICKED),
+                  (LPARAM)GetDlgItem(body, IDC_CW_CTL_ROW_FIRST + 2));
+            GetWindowTextA(bind, after, sizeof(after));
+            CHECK(!string_is_equal(before, after) && string_starts_with(after, "Btn"),
+                  "Default maps the pad's input (%s -> %s)", before, after);
+            SendMessageA(ow, WM_COMMAND, MAKEWPARAM(IDC_CW_CTL_ROW_FIRST + 1, BN_CLICKED),
+                  (LPARAM)GetDlgItem(body, IDC_CW_CTL_ROW_FIRST + 1));
+            GetWindowTextA(bind, after, sizeof(after));
+            CHECK(string_is_equal(before, after), "Clear unmaps it (%s)", after);
+            SendMessageA(ow, WM_COMMAND, MAKEWPARAM(IDC_CW_CTL_ROW_FIRST, BN_CLICKED), (LPARAM)bind);
+            GetWindowTextA(bind, after, sizeof(after));
+            CHECK(!string_is_equal(before, after), "a click waits for a button (%s)", after);
+         }
+         if (page)
+         {
+            SendMessageA(ow, WM_COMMAND, MAKEWPARAM(IDC_CW_CTL_PAGE, BN_CLICKED), (LPARAM)page);
+            pump(data, 300);
+            body = FindWindowExA(ow, NULL, "RetroArchCompanionControlsBody", NULL);
+            CHECK(body && GetDlgItem(body, IDC_CW_CTL_ROW_FIRST)
+                  && !GetDlgItem(body, IDC_CW_CTL_ROW_FIRST + 3 * 4 + 12),
+                  "the settings page replaces the rows");
+            CHECK(body && GetDlgItem(body, IDC_CW_CTL_ROW_FIRST + 1), "each setting has a Reset");
+         }
       }
       if (ow) ShowWindow(ow, SW_HIDE);
       send_command(hwnd, IDM_CW_SHADER_PARAMS);
       pump(data, 300);
       ow = find_class_window("RetroArchCompanionShaderParams");
-      CHECK(ow && IsWindowVisible(ow), "Shader Parameters window shown");
-      ol = ow ? FindWindowExA(ow, NULL, "SysListView32", NULL) : NULL;
-      CHECK(ol && SendMessageA(ol, LVM_GETITEMCOUNT, 0, 0) == 2, "2 parameters listed");
-      if (ol)
+      CHECK(ow && IsWindowVisible(ow), "Shader Options window shown");
       {
-         lv_text(ol, 0, 2, buf, sizeof(buf));
-         CHECK(string_is_equal(buf, "0 .. 1 (step 0.05)"), "range column (got %s)", buf);
+         extern bool stub_shader_flags[5];
+         companion_shader_pass_t pass;
+         HWND body = ow ? FindWindowExA(ow, NULL, "RetroArchCompanionShaderParamsBody", NULL) : NULL;
+         HWND bar  = body ? GetDlgItem(body, IDC_CW_SHP_PARAM_FIRST) : NULL;
+         HWND edit = body ? GetDlgItem(body, IDC_CW_SHP_PARAM_FIRST + 2) : NULL;
+         HWND c;
+         int i, groups = 0;
+         for (i = 0; body && i < 4; i++)
+            if (GetDlgItem(body, IDC_CW_SHP_PASS_FIRST + 4 * i))
+               groups++;
+         CHECK(groups == 3, "a group for each of the 3 passes (got %d)", groups);
+         CHECK(bar && edit && GetDlgItem(body, IDC_CW_SHP_PARAM_FIRST + 1)
+               && GetDlgItem(body, IDC_CW_SHP_PARAM_FIRST + 4)
+               && !GetDlgItem(body, IDC_CW_SHP_PARAM_FIRST + 8),
+               "a slider, value and Reset for each of the 2 parameters");
+         if (bar && edit)
+         {
+            SendMessageA(bar, TBM_SETPOS, TRUE, 100);
+            SendMessageA(ow, WM_HSCROLL, 0, (LPARAM)bar);
+            GetWindowTextA(edit, buf, sizeof(buf));
+            CHECK(companion_core_shader_param_current(peek->core, 0) == 1.0f
+                  && string_is_equal(buf, "1.00"), "the slider sets the value (got %s)", buf);
+            SendMessageA(ow, WM_COMMAND, MAKEWPARAM(IDC_CW_SHP_PARAM_FIRST + 1, BN_CLICKED),
+                  (LPARAM)GetDlgItem(body, IDC_CW_SHP_PARAM_FIRST + 1));
+            GetWindowTextA(edit, buf, sizeof(buf));
+            CHECK(companion_core_shader_param_current(peek->core, 0) == 0.5f
+                  && SendMessageA(bar, TBM_GETPOS, 0, 0) == 50
+                  && string_is_equal(buf, "0.50"), "Reset puts the initial value back (got %s)", buf);
+            SetWindowTextA(edit, "0.25");
+            CHECK(companion_core_shader_param_current(peek->core, 0) == 0.25f
+                  && SendMessageA(bar, TBM_GETPOS, 0, 0) == 25, "a typed value sets it and moves the slider");
+         }
+         c = body ? GetDlgItem(body, IDC_CW_SHP_PASS_FIRST) : NULL;
+         if (c)
+         {
+            SendMessageA(c, CB_SETCURSEL, 1, 0);
+            SendMessageA(ow, WM_COMMAND, MAKEWPARAM(IDC_CW_SHP_PASS_FIRST, CBN_SELCHANGE), (LPARAM)c);
+            CHECK(companion_core_shader_pass(peek->core, 0, &pass) && pass.filter == 1,
+                  "the filter drop-down sets the pass's filter");
+         }
+         c = body ? GetDlgItem(body, IDC_CW_SHP_PASS_FIRST + 4 + 2) : NULL;
+         if (c)
+         {
+            SendMessageA(ow, WM_COMMAND, MAKEWPARAM(IDC_CW_SHP_PASS_FIRST + 6, BN_CLICKED), (LPARAM)c);
+            pump(data, 300);
+            CHECK(companion_core_shader_pass(peek->core, 0, &pass) && strstr(pass.path, "b.slang"),
+                  "Up moves the pass earlier");
+            body = FindWindowExA(ow, NULL, "RetroArchCompanionShaderParamsBody", NULL);
+            c = body ? GetDlgItem(body, IDC_CW_SHP_PASS_FIRST + 3) : NULL;
+            CHECK(c != NULL, "the groups are laid out again");
+            if (c)
+            {
+               SendMessageA(ow, WM_COMMAND, MAKEWPARAM(IDC_CW_SHP_PASS_FIRST + 3, BN_CLICKED), (LPARAM)c);
+               pump(data, 300);
+               CHECK(companion_core_shader_pass(peek->core, 0, &pass) && strstr(pass.path, "a.slang"),
+                     "Down moves it back");
+            }
+         }
+         body = FindWindowExA(ow, NULL, "RetroArchCompanionShaderParamsBody", NULL);
+         c = body ? GetDlgItem(body, IDC_CW_SHP_TOP_FIRST) : NULL;
+         CHECK(c && GetDlgItem(body, IDC_CW_SHP_SIM_W) && GetDlgItem(body, IDC_CW_SHP_LOAD)
+               && GetDlgItem(body, IDC_CW_SHP_SAVE) && GetDlgItem(body, IDC_CW_SHP_REMOVE)
+               && GetDlgItem(body, IDC_CW_SHP_APPLY), "settings, simulated resolution and the buttons");
+         if (c)
+         {
+            SendMessageA(c, BM_SETCHECK, BST_CHECKED, 0);
+            SendMessageA(ow, WM_COMMAND, MAKEWPARAM(IDC_CW_SHP_TOP_FIRST, BN_CLICKED), (LPARAM)c);
+            CHECK(stub_shader_flags[0], "the enable check box sets the setting");
+            CHECK(IsWindowEnabled(GetDlgItem(body, IDC_CW_SHP_TOP_FIRST + 1)),
+                  "the others follow it");
+         }
+         if (body && GetDlgItem(body, IDC_CW_SHP_APPLY))
+         {
+            int before = stub_calls_shader_apply;
+            SendMessageA(ow, WM_COMMAND, MAKEWPARAM(IDC_CW_SHP_APPLY, BN_CLICKED),
+                  (LPARAM)GetDlgItem(body, IDC_CW_SHP_APPLY));
+            CHECK(stub_calls_shader_apply == before + 1, "Apply applies the shader");
+         }
       }
       if (ow) ShowWindow(ow, SW_HIDE);
       send_command(hwnd, IDM_CW_OPTIONS);
@@ -926,6 +1105,65 @@ int main(void)
                (unsigned)companion_core_entry_count(p3->core), (unsigned)before);
          SetCurrentDirectoryA(cwd);
          ui_companion_wimp_win32.deinit(d3);
+      }
+   }
+
+   /* The dark theme: what the setting calls for, on the windows and the
+    * controls, and back to the system's when it is switched off */
+   {
+      void *d4;
+      struct wimp_peek *p4;
+      HWND h4, st, ed, so, chk;
+      COLORREF text;
+      find_button_t fb;
+      const COLORREF WIN = RGB(0x35, 0x35, 0x35), INPUT = RGB(0x19, 0x19, 0x19);
+
+      test_settings.uints.desktop_menu_theme = 1;
+      d4 = ui_companion_wimp_win32.init();
+      CHECK(d4 != NULL, "driver init with the dark theme");
+      if (d4)
+      {
+         p4 = (struct wimp_peek*)d4;
+         h4 = p4->hwnd;
+         ui_companion_wimp_win32.toggle(d4, true);
+         pump(d4, 300);
+         CHECK(class_brush_color(h4) == WIN, "dark: window background (%06lx)", (unsigned long)class_brush_color(h4));
+         st = CreateWindowA("STATIC", "x", WS_CHILD, 0, 0, 10, 10, h4, NULL, NULL, NULL);
+         ed = CreateWindowA("EDIT", "x", WS_CHILD, 0, 0, 10, 10, h4, NULL, NULL, NULL);
+         CHECK(reply_brush_color(h4, WM_CTLCOLORSTATIC, st, &text) == WIN
+               && text == RGB(255, 255, 255), "dark: static text on the window colour");
+         CHECK(reply_brush_color(h4, WM_CTLCOLOREDIT, ed, &text) == INPUT
+               && text == RGB(255, 255, 255), "dark: edit box on the input colour");
+         EnableWindow(st, FALSE);
+         reply_brush_color(h4, WM_CTLCOLORSTATIC, st, &text);
+         CHECK(text == RGB(0x7f, 0x7f, 0x7f), "dark: disabled text");
+         DestroyWindow(st);
+         DestroyWindow(ed);
+
+         /* a check box of the Shader Options window paints in it */
+         send_command(h4, IDM_CW_SHADER_PARAMS);
+         pump(d4, 300);
+         so = find_class_window("RetroArchCompanionShaderParams");
+         fb.found = NULL;
+         if (so)
+            EnumChildWindows(so, find_check_cb, (LPARAM)&fb);
+         chk = fb.found;
+         CHECK(chk != NULL, "shader window has a check box");
+         if (chk)
+            CHECK(button_back_pixel(chk) == WIN, "dark: check box painted on the window colour (%06lx)",
+                  (unsigned long)button_back_pixel(chk));
+
+         test_settings.uints.desktop_menu_theme = 0;
+         pump(d4, 900);
+         CHECK(class_brush_color(h4) == GetSysColor(COLOR_BTNFACE), "back to the system's colours (%06lx)", (unsigned long)class_brush_color(h4));
+         if (chk)
+            CHECK(button_back_pixel(chk) != WIN, "check box is the system's again");
+
+         test_settings.uints.desktop_menu_theme = 1;
+         pump(d4, 900);
+         CHECK(class_brush_color(h4) == WIN, "and dark again");
+         test_settings.uints.desktop_menu_theme = 0;
+         ui_companion_wimp_win32.deinit(d4);
       }
    }
 

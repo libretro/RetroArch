@@ -113,7 +113,30 @@ static const char *const features[][2] = {
    { "options dialog",     "companion_core_setting_count" },
    { "file browser",       "companion_core_browse_open" },
    { "pick core on run",   "companion_core_entry_needs_core" },
-   { "window hand-off",    "companion_core_prepare_show_window" }
+   { "window hand-off",    "companion_core_prepare_show_window" },
+   /* the Controls window: the port's inputs, a button pressed to set
+    * one, and its settings page */
+   { "controls window",    "companion_controls_row" },
+   { "controls detect",    "companion_controls_detect_iterate" },
+   { "controls settings",  "companion_controls_settings" },
+   /* Core Options categories open and close, the state shared */
+   { "option categories",  "companion_core_option_category_open" },
+   { "shader title",       "companion_core_shader_title" },
+   { "shader reset pass",  "companion_core_shader_param_reset_pass" },
+   { "shader param kind",  "companion_core_shader_param_kind" },
+   /* a shader loaded or changed elsewhere reaches an open window */
+   { "shader follows menu", "CMD_EVENT_SHADER_PRESET_LOADED" },
+   /* desktop_menu_theme resolved the same way everywhere */
+   { "theme",              "companion_theme_is_dark" }
+};
+
+/* No frontend reads a clock: a per-frame poll on one (the theme and
+ * the shader were once checked every few hundred ms) belongs on the
+ * event that ends it. */
+static const char *const clocks[] = {
+   "GetTickCount", "GetTickCount64", "timeGetTime",
+   "QueryPerformanceCounter", "cpu_features_get_time_usec",
+   "CFAbsoluteTimeGetCurrent", "mach_absolute_time", "QElapsedTimer"
 };
 
 /* (backend, feature) pairs that are intentionally absent, with a
@@ -266,6 +289,87 @@ static int check_main_loops(void)
    return 0;
 }
 
+/* Every ui/companion source Makefile.common builds is in griffin.c too:
+ * the MSVC and Xcode builds compile through griffin, and a missing one
+ * links nowhere but there. */
+static int check_griffin(void)
+{
+   char *mk  = ck_read_file("Makefile.common", NULL);
+   char *gr  = ck_read_file("griffin/griffin.c", NULL);
+   const char *p;
+   int missing = 0;
+   if (!mk || !gr)
+   {
+      fprintf(stderr, "companion_parity: cannot read Makefile.common or griffin/griffin.c\n");
+      exit(1);
+   }
+   for (p = mk; (p = strstr(p, "ui/companion/")); p++)
+   {
+      char name[128], want[160];
+      size_t n = 0;
+      const char *q = p + 13;
+      while (n + 1 < sizeof(name) && (CK_IS_WORD(q[n]) || q[n] == '.'))
+      {
+         name[n] = q[n];
+         n++;
+      }
+      name[n] = '\0';
+      if (n < 3 || strcmp(name + n - 2, ".o"))
+         continue;
+      name[n - 1] = 'c';
+      snprintf(want, sizeof(want), "#include \"../ui/companion/%s\"", name);
+      if (!strstr(gr, want))
+      {
+         fprintf(stderr, "error: griffin/griffin.c lacks %s\n", want);
+         missing++;
+      }
+   }
+   free(mk);
+   free(gr);
+   if (missing)
+      exit(1);
+   printf("griffin builds every companion source: ok\n");
+   return 0;
+}
+
+static int check_clocks(void)
+{
+   size_t b, c;
+   int found = 0;
+   for (b = 0; b < 3; b++)
+      for (c = 0; c < COUNT(clocks); c++)
+         if (uses(b, clocks[c]))
+         {
+            fprintf(stderr, "error: the %s companion reads a clock (%s)\n",
+                  backends[b], clocks[c]);
+            found++;
+         }
+   if (found)
+      exit(1);
+   printf("no companion frontend reads a clock: ok\n");
+   return 0;
+}
+
+/* uxtheme's dark mode entry points have no names: their ordinals mean
+ * them only from Windows 10 1903 on, so each is resolved behind the
+ * build check */
+static int check_ordinals(void)
+{
+   const char *t = texts[1][0], *p, *gate;
+   if (!t)
+      return 0;
+   gate = strstr(t, "cw_windows_build() >=");
+   for (p = t; (p = strstr(p, "MAKEINTRESOURCEA(13")); p++)
+      if (!gate || gate > p || p - gate > 400)
+      {
+         fprintf(stderr, "error: ui_win32_companion.c resolves a uxtheme"
+               " ordinal outside the Windows build check\n");
+         exit(1);
+      }
+   printf("uxtheme ordinals behind the build check: ok\n");
+   return 0;
+}
+
 int main(int argc, char **argv)
 {
    int want_list = 0, gaps = 0;
@@ -330,7 +434,8 @@ int main(int argc, char **argv)
             " pair to waivers[] in tools/companion_parity.c with a reason.\n");
       return 1;
    }
-   if (check_main_loops())
+   if (check_main_loops() || check_griffin() || check_clocks()
+         || check_ordinals())
       return 1;
    printf("companion parity: %lu features, all 3 backends agree\n",
          (unsigned long)COUNT(features));

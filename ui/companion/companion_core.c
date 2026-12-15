@@ -205,6 +205,9 @@ struct companion_core
    } *opt_rows;
    size_t opt_rows_count;
    size_t opt_rows_cap;
+   /* Keys of the categories shown open, NUL-separated end to end */
+   char *opt_open;
+   size_t opt_open_len;
 #ifdef HAVE_MENU
    /* The menu action list last built, and which of its entries show */
    file_list_t *actions;
@@ -473,6 +476,7 @@ void companion_core_free(companion_core_t *core)
    if (core->delete_done)
       string_list_free(core->delete_done);
    free(core->opt_rows);
+   free(core->opt_open);
 #ifdef HAVE_MENU
    file_list_free(core->actions);
 #endif
@@ -903,6 +907,72 @@ size_t companion_core_option_rows(companion_core_t *core, unsigned *serial)
    if (serial)
       *serial = core->opt_serial;
    return core->opt_rows_count;
+}
+
+/* The offset of @key in the open list, or (size_t)-1 */
+static size_t companion_core_opt_open_find(const companion_core_t *core,
+      const char *key)
+{
+   size_t i = 0;
+   while (i < core->opt_open_len)
+   {
+      if (string_is_equal(core->opt_open + i, key))
+         return i;
+      i += strlen(core->opt_open + i) + 1;
+   }
+   return (size_t)-1;
+}
+
+bool companion_core_option_category_open(companion_core_t *core,
+      const char *key)
+{
+   return core && key && companion_core_opt_open_find(core, key) != (size_t)-1;
+}
+
+void companion_core_option_category_set_open(companion_core_t *core,
+      const char *key, bool open)
+{
+   size_t at, len;
+   if (!core || !key || !*key)
+      return;
+   at = companion_core_opt_open_find(core, key);
+   if (!open)
+   {
+      if (at == (size_t)-1)
+         return;
+      len = strlen(core->opt_open + at) + 1;
+      memmove(core->opt_open + at, core->opt_open + at + len,
+            core->opt_open_len - at - len);
+      core->opt_open_len -= len;
+   }
+   else if (at == (size_t)-1)
+   {
+      char *buf;
+      len = strlen(key) + 1;
+      if (!(buf = (char*)realloc(core->opt_open, core->opt_open_len + len)))
+         return;
+      memcpy(buf + core->opt_open_len, key, len);
+      core->opt_open     = buf;
+      core->opt_open_len += len;
+   }
+}
+
+uint32_t companion_core_option_extras_hash(companion_core_t *core)
+{
+   size_t i, j, len;
+   const char *layer;
+   uint32_t hash = 2166136261u;
+   hash = (hash ^ (uint32_t)companion_core_actions_build(core,
+            COMPANION_ACTIONS_CORE_OPTIONS)) * 16777619u;
+   hash = (hash ^ (uint32_t)companion_core_actions_build(core,
+            COMPANION_ACTIONS_OVERRIDES)) * 16777619u;
+   for (i = 0; (len = companion_core_override_layer(core, i, &layer)); i++)
+   {
+      for (j = 0; j < len; j++)
+         hash = (hash ^ (uint8_t)layer[j]) * 16777619u;
+      hash = (hash ^ 0xffu) * 16777619u;
+   }
+   return hash;
 }
 
 bool companion_core_option_row(companion_core_t *core, size_t r,
@@ -1343,6 +1413,144 @@ void companion_core_shader_param_reset(companion_core_t *core, size_t i)
    if (!s || i >= s->num_parameters)
       return;
    companion_core_shader_param_store(s, i, s->parameters[i].initial);
+}
+
+enum companion_shader_param_kind companion_core_shader_param_kind(
+      companion_core_t *core, size_t i)
+{
+   const struct video_shader_parameter *p;
+   struct video_shader *s = companion_core_shader();
+   (void)core;
+   if (!s || i >= s->num_parameters)
+      return COMPANION_SHADER_PARAM_NONE;
+   p = &s->parameters[i];
+   if (p->minimum == p->maximum)
+      return COMPANION_SHADER_PARAM_HEADING;
+   if (p->minimum == 0.0f && p->maximum == p->minimum + p->step)
+      return COMPANION_SHADER_PARAM_CHECK;
+   if (p->step == (float)(long)p->step)
+      return COMPANION_SHADER_PARAM_INT;
+   return COMPANION_SHADER_PARAM_FLOAT;
+}
+
+int companion_core_shader_param_pass(companion_core_t *core, size_t i)
+{
+   struct video_shader *s = companion_core_shader();
+   (void)core;
+   return (s && i < s->num_parameters) ? s->parameters[i].pass : -1;
+}
+
+unsigned companion_core_shader_param_slider(companion_core_t *core, size_t i)
+{
+   const struct video_shader_parameter *p;
+   struct video_shader *s = companion_core_shader();
+   double pos;
+   (void)core;
+   if (!s || i >= s->num_parameters
+         || s->parameters[i].maximum == s->parameters[i].minimum)
+      return 0;
+   p   = &s->parameters[i];
+   pos = ((double)video_shader_param_get(p) - p->minimum)
+      * COMPANION_SHADER_SLIDER_MAX / ((double)p->maximum - p->minimum);
+   if (pos < 0.0)
+      pos = 0.0;
+   if (pos > COMPANION_SHADER_SLIDER_MAX)
+      pos = COMPANION_SHADER_SLIDER_MAX;
+   return (unsigned)(pos + 0.5);
+}
+
+void companion_core_shader_param_set_slider(companion_core_t *core,
+      size_t i, unsigned pos)
+{
+   const struct video_shader_parameter *p;
+   struct video_shader *s = companion_core_shader();
+   double v;
+   if (!s || i >= s->num_parameters)
+      return;
+   p = &s->parameters[i];
+   v = p->minimum + (double)pos * ((double)p->maximum - p->minimum)
+      / COMPANION_SHADER_SLIDER_MAX;
+   if (p->step > 0.0f)
+   {
+      double n = v / p->step;
+      v = (double)(long)(n < 0.0 ? n - 0.5 : n + 0.5) * p->step;
+   }
+   companion_core_shader_param_set(core, i, (float)v);
+}
+
+void companion_core_shader_param_reset_pass(companion_core_t *core, int pass)
+{
+   size_t i;
+   struct video_shader *s = companion_core_shader();
+   for (i = 0; s && i < s->num_parameters; i++)
+      if (pass < 0 || s->parameters[i].pass == pass)
+         companion_core_shader_param_reset(core, i);
+}
+
+void companion_core_shader_pass_name(companion_core_t *core, size_t i,
+      char *s, size_t len)
+{
+   struct video_shader *shader = companion_core_shader();
+   (void)core;
+   if (!len)
+      return;
+   s[0] = '\0';
+   if (!shader || i >= shader->passes)
+      return;
+   strlcpy(s, path_basename(shader->pass[i].source.path), len);
+   path_remove_extension(s);
+}
+
+void companion_core_shader_title(companion_core_t *core, char *s, size_t len)
+{
+   const char *preset = companion_core_shader_path(core);
+   if (*preset)
+      snprintf(s, len, "%s: %s", msg_hash_to_str(
+               MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_FILE_INFO),
+            path_basename_nocompression(preset));
+   else
+      strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SHADER_OPTIONS), len);
+}
+
+static uint32_t companion_fnv(uint32_t hash, const void *data, size_t len)
+{
+   const uint8_t *b = (const uint8_t*)data;
+   size_t i;
+   for (i = 0; i < len; i++)
+      hash = (hash ^ b[i]) * 16777619u;
+   return hash;
+}
+
+static uint32_t companion_fnv_str(uint32_t hash, const char *s)
+{
+   if (s)
+      hash = companion_fnv(hash, s, strlen(s));
+   return (hash ^ 0xffu) * 16777619u;
+}
+
+uint32_t companion_core_shader_structure(companion_core_t *core)
+{
+   size_t i;
+   uint32_t hash          = 2166136261u;
+   struct video_shader *s = companion_core_shader();
+   hash = companion_fnv_str(hash, companion_core_shader_path(core));
+   if (!s)
+      return hash;
+   hash = companion_fnv(hash, &s->passes, sizeof(s->passes));
+   for (i = 0; i < s->passes; i++)
+      hash = companion_fnv_str(hash, s->pass[i].source.path);
+   hash = companion_fnv(hash, &s->num_parameters, sizeof(s->num_parameters));
+   for (i = 0; i < s->num_parameters; i++)
+   {
+      const struct video_shader_parameter *p = &s->parameters[i];
+      hash = companion_fnv_str(hash, p->id);
+      hash = companion_fnv_str(hash, p->desc);
+      hash = companion_fnv(hash, &p->pass, sizeof(p->pass));
+      hash = companion_fnv(hash, &p->minimum, sizeof(p->minimum));
+      hash = companion_fnv(hash, &p->maximum, sizeof(p->maximum));
+      hash = companion_fnv(hash, &p->step, sizeof(p->step));
+   }
+   return hash;
 }
 
 const char *companion_core_shader_path(companion_core_t *core)
@@ -5314,6 +5522,65 @@ bool companion_window_row_parse(const char *s, companion_rect_t *r)
    r->pos  = VIDEO_POS_PACK((int)v[0], (int)v[1]);
    r->dims = VIDEO_SCALE_PACK((unsigned)v[2], (unsigned)v[3]);
    return true;
+}
+
+bool companion_theme_is_dark(unsigned theme, bool system_dark)
+{
+   return theme == COMPANION_THEME_DARK
+      || (theme == COMPANION_THEME_SYSTEM && system_dark);
+}
+
+bool companion_theme_parse_color(const char *s, uint32_t *rgb)
+{
+   uint32_t v = 0;
+   size_t   n = 0;
+   if (!s)
+      return false;
+   if (*s == '#')
+      s++;
+   for (; s[n]; n++)
+   {
+      if (!isxdigit((unsigned char)s[n]))
+         return false;
+      v = (v << 4) | (uint32_t)(s[n] <= '9' ? s[n] - '0' : (s[n] | 0x20) - 'a' + 10);
+   }
+   if (n == 3)
+      v = ((v >> 8) & 0xf) * 0x110000 + ((v >> 4) & 0xf) * 0x1100 + (v & 0xf) * 0x11;
+   else if (n != 6)
+      return false;
+   *rgb = v;
+   return true;
+}
+
+uint32_t companion_theme_color(enum companion_color color,
+      uint32_t highlight_fallback)
+{
+   /* The values of the dark style sheet of the Qt frontend */
+   switch (color)
+   {
+      case COMPANION_COLOR_WINDOW:         return 0x353535;
+      case COMPANION_COLOR_PANEL:          return 0x424242;
+      case COMPANION_COLOR_INPUT:          return 0x191919;
+      case COMPANION_COLOR_TEXT:           return 0xffffff;
+      case COMPANION_COLOR_DISABLED:       return 0x7f7f7f;
+      case COMPANION_COLOR_BORDER:         return 0x505050;
+      case COMPANION_COLOR_BUTTON:         return 0x464646;
+      case COMPANION_COLOR_BUTTON_HOT:     return 0x5a5a5a;
+      case COMPANION_COLOR_BUTTON_DOWN:    return 0x2d2d2d;
+      case COMPANION_COLOR_HIGHLIGHT_TEXT: return 0xffffff;
+      case COMPANION_COLOR_HIGHLIGHT:
+         {
+            uint32_t rgb;
+            settings_t *settings = config_get_ptr();
+            if (settings && companion_theme_parse_color(
+                     settings->arrays.desktop_menu_highlight_color, &rgb))
+               return rgb;
+         }
+         return highlight_fallback;
+      default:
+         break;
+   }
+   return 0;
 }
 
 void companion_core_notify_refresh(companion_core_t *core)
