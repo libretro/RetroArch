@@ -82,6 +82,11 @@ typedef struct file_list
     * -- file_list_pop() on the menu stack, among others -- free()d the
     * node and leaked the strings inside it. */
    void (*userdata_free)(void *userdata);
+
+   /* Optional store for the list's strings: see file_list_set_strings().
+    * NULL, as every file_list_t in tree is created, keeps one strdup()
+    * per path, label and alt, as before. */
+   struct file_list_strings *strings;
 } file_list_t;
 
 void *file_list_get_userdata_at_offset(const file_list_t *list,
@@ -186,6 +191,32 @@ void file_list_set_label_at_offset(file_list_t *list, size_t index,
  * which case strings in it are copied as before.
  */
 bool file_list_add_static_strings(const char *s, size_t len);
+
+/**
+ * file_list_set_strings:
+ * @list               : list to give a string store
+ * @block_size         : bytes in its first block; 0 for the default
+ *
+ * Gives @list a store for its strings: from here every path, label and
+ * alt it copies goes into blocks the list owns, one bump each, instead
+ * of a strdup() each and a free() each when it is cleared.  For lists
+ * built from many rows and cleared whole - a playlist, a database
+ * view.  A string replaced or popped stays in its block until the list
+ * is cleared; clearing keeps the largest block for the next build, and
+ * file_list_free()/file_list_deinitialize() release them all.
+ *
+ * Strings in a registered static range, empty strings and paths handed
+ * over by file_list_append_owned() are not copied in, and a string that
+ * reached the list any other way is still free()d: only the store's own
+ * bytes are skipped.  Moving the whole struct to another list moves the
+ * store with it.  Do not use it on a list that is pushed and popped
+ * without ever being cleared, such as a menu stack: popped strings
+ * would pile up.  Calling it again on a list that has one is a no-op.
+ *
+ * @return false if the store could not be allocated; the list then
+ * copies its strings as before.
+ */
+bool file_list_set_strings(file_list_t *list, size_t block_size);
 
 void file_list_sort_on_alt(file_list_t *list);
 
