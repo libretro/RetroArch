@@ -378,6 +378,17 @@ void playlist_delete_index(playlist_t *playlist,
       size_t idx);
 
 /**
+ * playlist_delete_marked:
+ * @playlist            : Playlist handle.
+ * @marks               : One byte per entry; non-zero deletes it.
+ *
+ * Deletes every marked entry in one pass, the others keeping their
+ * order: what deleting them one at a time would leave, without moving
+ * the rest of the list for each.
+ **/
+void playlist_delete_marked(playlist_t *playlist, const uint8_t *marks);
+
+/**
  * playlist_delete_by_path:
  * @playlist            : Playlist handle.
  * @search_path         : Content path.
@@ -557,6 +568,28 @@ bool playlist_index_is_valid(playlist_t *playlist, size_t idx,
  * and core paths */
 bool playlist_index_entries_are_equal(
       playlist_t *playlist, size_t idx_a, size_t idx_b);
+
+/* Finds the duplicates a front-to-back pass deletes: each entry
+ * playlist_index_entries_are_equal() to one after it. A hash of the
+ * content paths stands in for comparing every pair; each candidate is
+ * still checked with playlist_index_entries_are_equal() itself, so the
+ * entries found are the same.
+ *
+ * playlist_dup_scan_new() sizes it for @playlist as it is, which must
+ * not change until the scan is done. playlist_dup_scan_step() marks
+ * @marks[i] for each duplicate (one byte per entry, zeroed by the
+ * caller), consulting @budget_cb between entries (at least one entry
+ * a call); 1 when done, 0 to be called again. Out of memory, the scan
+ * compares every pair instead, with the same result. */
+typedef struct playlist_dup_scan playlist_dup_scan_t;
+
+playlist_dup_scan_t *playlist_dup_scan_new(playlist_t *playlist);
+
+int playlist_dup_scan_step(playlist_dup_scan_t *scan,
+      playlist_t *playlist, uint8_t *marks,
+      bool (*budget_cb)(void *userdata), void *userdata);
+
+void playlist_dup_scan_free(playlist_dup_scan_t *scan);
 
 void playlist_get_crc32(playlist_t *playlist, size_t idx,
       const char **crc32);

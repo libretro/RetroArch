@@ -876,6 +876,34 @@ void playlist_delete_index(playlist_t *playlist,
    playlist->flags |= CNT_PLAYLIST_FLG_MOD;
 }
 
+void playlist_delete_marked(playlist_t *playlist, const uint8_t *marks)
+{
+   size_t i, write_idx;
+   size_t _len;
+
+   if (!playlist || !marks)
+      return;
+
+   _len = playlist->entries_len;
+   for (i = 0, write_idx = 0; i < _len; i++)
+   {
+      if (marks[i])
+      {
+         playlist_free_entry(playlist, &playlist->entries[i]);
+         continue;
+      }
+      if (write_idx != i)
+         playlist->entries[write_idx] = playlist->entries[i];
+      write_idx++;
+   }
+
+   if (write_idx != _len)
+   {
+      playlist->entries_len = write_idx;
+      playlist->flags      |= CNT_PLAYLIST_FLG_MOD;
+   }
+}
+
 /**
  * playlist_delete_by_path:
  * @playlist            : Playlist handle.
@@ -4692,6 +4720,136 @@ bool playlist_index_entries_are_equal(
       return playlist_core_path_equal(
             real_core_path_a, entry_b->core_path, &playlist->config);
    }
+}
+
+/* An entry under one of its content path's hashes: hash and index
+ * packed in one word, index + 1 so that 0 is an empty slot */
+#define PLAYLIST_DUP_SLOT(hash, idx) \
+   (((uint64_t)(hash) << 32) | (uint64_t)((uint32_t)(idx) + 1))
+#define PLAYLIST_DUP_SLOT_HASH(slot) ((uint32_t)((slot) >> 32))
+#define PLAYLIST_DUP_SLOT_IDX(slot)  ((size_t)(uint32_t)(slot) - 1)
+
+struct playlist_dup_scan
+{
+   uint64_t *dup_scan_table;  /* NULL: compare every pair */
+   size_t dup_scan_mask;      /* slot count - 1 */
+   size_t dup_scan_left;      /* entries [0, left) still to scan */
+};
+
+playlist_dup_scan_t *playlist_dup_scan_new(playlist_t *playlist)
+{
+   size_t cap;
+   size_t n                   = playlist ? playlist->entries_len : 0;
+   playlist_dup_scan_t *scan  = (playlist_dup_scan_t*)calloc(1,
+         sizeof(*scan));
+
+   if (!scan)
+      return NULL;
+   scan->dup_scan_left = n;
+   if (n >= (size_t)UINT32_MAX / 4)
+      return scan;
+   /* Two slots an entry at most, kept at half load or below */
+   for (cap = 64; cap < n * 4; cap <<= 1);
+   if ((scan->dup_scan_table = (uint64_t*)calloc(cap, sizeof(uint64_t))))
+      scan->dup_scan_mask = cap - 1;
+   return scan;
+}
+
+void playlist_dup_scan_free(playlist_dup_scan_t *scan)
+{
+   if (!scan)
+      return;
+   free(scan->dup_scan_table);
+   free(scan);
+}
+
+/* An entry after @idx, under @hash, that @idx is equal to */
+static bool playlist_dup_scan_probe(const playlist_dup_scan_t *scan,
+      playlist_t *playlist, size_t idx, uint32_t hash)
+{
+   size_t pos = (size_t)hash & scan->dup_scan_mask;
+   uint64_t slot;
+   while ((slot = scan->dup_scan_table[pos]))
+   {
+      if (     PLAYLIST_DUP_SLOT_HASH(slot) == hash
+            && playlist_index_entries_are_equal(playlist, idx,
+               PLAYLIST_DUP_SLOT_IDX(slot)))
+         return true;
+      pos = (pos + 1) & scan->dup_scan_mask;
+   }
+   return false;
+}
+
+static void playlist_dup_scan_place(playlist_dup_scan_t *scan,
+      size_t idx, uint32_t hash)
+{
+   size_t pos = (size_t)hash & scan->dup_scan_mask;
+   while (scan->dup_scan_table[pos])
+      pos = (pos + 1) & scan->dup_scan_mask;
+   scan->dup_scan_table[pos] = PLAYLIST_DUP_SLOT(hash, idx);
+}
+
+int playlist_dup_scan_step(playlist_dup_scan_t *scan,
+      playlist_t *playlist, uint8_t *marks,
+      bool (*budget_cb)(void *userdata), void *userdata)
+{
+   bool progressed = false;
+
+   if (!scan || !playlist || !marks)
+      return 1;
+
+   /* From the back: entry i is a duplicate when it equals any entry
+    * after it, all of them still there when a front-to-back pass
+    * reaches i, deleted later or not */
+   while (scan->dup_scan_left > 0)
+   {
+      size_t i = scan->dup_scan_left - 1;
+      struct playlist_entry *entry;
+
+      if (progressed && budget_cb && !budget_cb(userdata))
+         return 0;
+      progressed = true;
+      scan->dup_scan_left = i;
+      if (i >= playlist->entries_len)
+         continue;
+
+      if (!scan->dup_scan_table)
+      {
+         size_t j;
+         for (j = i + 1; j < playlist->entries_len; j++)
+            if (playlist_index_entries_are_equal(playlist, i, j))
+            {
+               marks[i] = 1;
+               break;
+            }
+         continue;
+      }
+
+      entry = &playlist->entries[i];
+      if (!entry->path_id)
+         entry->path_id = playlist_path_id_init(entry->path);
+      /* No real path matches nothing (playlist_path_ids_match) */
+      if (     !entry->path_id
+            || !entry->path_id->real_path
+            || !*entry->path_id->real_path)
+         continue;
+
+      /* An equal content path has the same real path hash, or, for
+       * the fuzzy archive match, the same parent archive hash, a
+       * bare archive's being its real path's */
+      if (     playlist_dup_scan_probe(scan, playlist, i,
+                  entry->path_id->real_path_hash)
+            || (     playlist_dedup_two_hashes(entry->path_id)
+                  && playlist_dup_scan_probe(scan, playlist, i,
+                     entry->path_id->archive_path_hash)))
+         marks[i] = 1;
+
+      playlist_dup_scan_place(scan, i, entry->path_id->real_path_hash);
+      if (playlist_dedup_two_hashes(entry->path_id))
+         playlist_dup_scan_place(scan, i,
+               entry->path_id->archive_path_hash);
+   }
+   return 1;
 }
 
 void playlist_get_crc32(playlist_t *playlist, size_t idx,
