@@ -154,6 +154,13 @@ static char *command_reply_alloc(command_t *cmd, size_t len, bool *lent)
 static bool command_queue_ended;
 #endif
 
+static void command_post_state_saved(void)
+{
+#if defined(HAVE_GFX_WIDGETS) && defined(HAVE_SCREENSHOTS)
+   gfx_widget_state_slot_show(dispwidget_get_ptr(), NULL, NULL);
+#endif
+}
+
 static void command_post_state_loaded(void)
 {
 #ifdef HAVE_COMMAND
@@ -181,9 +188,7 @@ static void command_post_state_loaded(void)
         video_st->frame_time_count = 0;
    }
 #if defined(HAVE_GFX_WIDGETS) && defined(HAVE_SCREENSHOTS)
-   {
-      gfx_widget_state_slot_show(dispwidget_get_ptr(), NULL, NULL);
-   }
+   gfx_widget_state_slot_show(dispwidget_get_ptr(), NULL, NULL);
 #endif
 }
 
@@ -8185,6 +8190,9 @@ bool command_event_main_state(unsigned cmd)
                /* false for a save turned away, so the caller can take
                 * back the slot it advanced for it */
                ret      = queued;
+
+               if (ret)
+                  command_post_state_saved();
             }
             break;
          case CMD_EVENT_LOAD_STATE:

@@ -10697,7 +10697,7 @@ static enum runloop_state_enum runloop_check_state(
 
 #if defined(HAVE_GFX_WIDGETS) && defined(HAVE_SCREENSHOTS)
          slot_widget = dispwidget_get_ptr()->active
-            && settings->bools.savestate_thumbnail_enable;
+               && settings->bools.savestate_thumbnail_enable;
 #endif
          /* The slot widget's caption is the slot and its date; a
           * message names the setting first. Either is written in
@@ -10706,7 +10706,7 @@ static enum runloop_state_enum runloop_check_state(
          if (!slot_widget)
          {
             _len  = strlcpy(msg, msg_hash_to_str(MSG_STATE_SLOT), sizeof(msg));
-            _len += strlcpy(msg + _len, ": ", sizeof(msg) - _len);
+            _len += strlcpy(msg + _len, " ", sizeof(msg) - _len);
          }
          if (_len < sizeof(msg))
          {
