@@ -532,11 +532,12 @@ static int dir_list_read_ctx(size_t dir_len, struct dir_list_ctx *ctx)
       }
       else
       {
-         const char *file_ext    = path_get_extension(name);
-
          attr.i                  = RARCH_FILETYPE_UNSET;
 
-         if (string_list_find_elem_prefix(ctx->ext_list, ".", file_ext))
+         /* No list, no match: the extension is not needed */
+         if (     ctx->ext_list
+               && string_list_find_elem_prefix(ctx->ext_list, ".",
+                     path_get_extension(name)))
             attr.i            = RARCH_PLAIN_FILE;
          else
          {
@@ -817,11 +818,12 @@ int dir_list_iter_step(dir_list_iter_t *iter,
       }
       else
       {
-         const char *file_ext    = path_get_extension(name);
-
          attr.i                  = RARCH_FILETYPE_UNSET;
 
-         if (string_list_find_elem_prefix(iter->ext_list_ptr, ".", file_ext))
+         /* No list, no match: the extension is not needed */
+         if (     iter->ext_list_ptr
+               && string_list_find_elem_prefix(iter->ext_list_ptr, ".",
+                     path_get_extension(name)))
             attr.i            = RARCH_PLAIN_FILE;
          else
          {

@@ -481,11 +481,12 @@ static bool menu_should_pop_stack(const char *label)
  **/
 size_t menu_file_browser_stem_length(const char *path)
 {
+   /* path_get_extension(), on the basename found once */
    const char *name = path_basename(path);
-   const char *ext  = path_get_extension(path);
+   const char *dot  = strrchr(name, '.');
 
-   return (*ext && ext > name + 1)
-         ? (size_t)(ext - path - 1) : strlen(path);
+   return (dot && dot[1] && dot > name)
+         ? (size_t)(dot - path) : strlen(path);
 }
 
 /* Rewrites the drawn label only; the entry path is left alone. */

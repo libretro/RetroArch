@@ -507,29 +507,28 @@ static void menu_displaylist_dirwalk_refresh(unsigned tag)
 }
 
 /* One file entry of the current view, with its name length
- * (sans extension) worked out once before sorting. */
+ * (sans extension) worked out once, and in the table the hash of
+ * its folded stem, so a probe past another stem compares two words. */
 typedef struct menu_file_browser_stem
 {
    menu_file_list_cbs_t *cbs;
    const char *path;
-   size_t len;
+   uint32_t len;
+   uint32_t hash;
 } menu_file_browser_stem_t;
 
-static int menu_file_browser_compare_stems(const void *a_, const void *b_)
+/* Same stem but for case: the table's notion of a duplicate */
+static bool menu_file_browser_stems_equal(const menu_file_browser_stem_t *a,
+      const menu_file_browser_stem_t *b)
 {
-   const menu_file_browser_stem_t *a = (const menu_file_browser_stem_t*)a_;
-   const menu_file_browser_stem_t *b = (const menu_file_browser_stem_t*)b_;
-   size_t n = (a->len < b->len) ? a->len : b->len;
-   size_t k;
-
-   for (k = 0; k < n; k++)
-   {
-      int ca = TOLOWER(a->path[k]);
-      int cb = TOLOWER(b->path[k]);
-      if (ca != cb)
-         return ca - cb;
-   }
-   return (a->len < b->len) ? -1 : (a->len != b->len);
+   uint32_t k;
+   if (a->hash != b->hash || a->len != b->len)
+      return false;
+   for (k = 0; k < a->len; k++)
+      if (     a->path[k] != b->path[k]
+            && TOLOWER(a->path[k]) != TOLOWER(b->path[k]))
+         return false;
+   return true;
 }
 
 /* Open-addressed stem table, @cap a power of two at least twice the
@@ -538,22 +537,24 @@ static int menu_file_browser_compare_stems(const void *a_, const void *b_)
 static void menu_file_browser_stem_insert(menu_file_browser_stem_t *stems,
       size_t cap, const menu_file_browser_stem_t *stem)
 {
-   size_t k, bucket;
-   uint32_t hash = 2166136261u;
-   for (k = 0; k < stem->len; k++)
-      hash = (hash ^ (uint8_t)TOLOWER(stem->path[k])) * 16777619u;
-   bucket = hash & (cap - 1);
+   size_t bucket;
+   uint32_t k;
+   menu_file_browser_stem_t st = *stem;
+   st.hash = 2166136261u;
+   for (k = 0; k < st.len; k++)
+      st.hash = (st.hash ^ (uint8_t)TOLOWER(st.path[k])) * 16777619u;
+   bucket = st.hash & (cap - 1);
    while (stems[bucket].cbs)
    {
-      if (!menu_file_browser_compare_stems(stem, &stems[bucket]))
+      if (menu_file_browser_stems_equal(&st, &stems[bucket]))
       {
-         stem->cbs->file_extension_state           = MENU_FILE_BROWSER_EXTENSION_STATE_HINT;
-         stems[bucket].cbs->file_extension_state   = MENU_FILE_BROWSER_EXTENSION_STATE_HINT;
+         st.cbs->file_extension_state            = MENU_FILE_BROWSER_EXTENSION_STATE_HINT;
+         stems[bucket].cbs->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HINT;
          return;
       }
       bucket = (bucket + 1) & (cap - 1);
    }
-   stems[bucket] = *stem;
+   stems[bucket] = st;
 }
 
 /* Smallest power of two holding @count at half load;
@@ -625,7 +626,7 @@ static void menu_file_browser_prepare_extensions(
          menu_file_browser_stem_t st;
          st.cbs  = (menu_file_list_cbs_t*)list->list[i].actiondata;
          st.path = list->list[i].path;
-         st.len  = menu_file_browser_stem_length(st.path);
+         st.len  = (uint32_t)menu_file_browser_stem_length(st.path);
          st.cbs->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HIDDEN;
          menu_file_browser_stem_insert(stems, cap, &st);
       }
@@ -1167,7 +1168,7 @@ static void menu_filebrowser_row_extension(menu_filebrowser_rows_t *rows)
    if (!rows->stems)
       return;
    stem.path = rows->list.list[idx].path;
-   stem.len  = menu_file_browser_stem_length(stem.path);
+   stem.len  = (uint32_t)menu_file_browser_stem_length(stem.path);
    stem.cbs->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HIDDEN;
    menu_file_browser_stem_insert(rows->stems, rows->stem_cap, &stem);
 }
