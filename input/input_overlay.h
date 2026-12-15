@@ -488,6 +488,7 @@ struct input_overlay
    unsigned next_index;
 
    uint8_t flags;
+   bool allow_animated_images;
 };
 
 /* Holds general layout information for an

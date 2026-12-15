@@ -14395,7 +14395,8 @@ static void input_overlay_loaded_move_images(input_overlay_t *ol,
    /* The animated images' file bytes, and a stream over each: the
     * pack owns both from here, and frees them with the images. A
     * pack with no animation allocates nothing. */
-   if (anim_list && anim_list->size >= ol->num_images)
+   if (ol->allow_animated_images && anim_list
+         && anim_list->size >= ol->num_images)
    {
       size_t animated = 0;
       for (i = 0; i < ol->num_images; i++)
@@ -14419,9 +14420,10 @@ static void input_overlay_loaded_move_images(input_overlay_t *ol,
             if (!src)
                continue;
             ol->anim_data[i]   = src->data;
+            src->data          = NULL;
             ol->anim_len[i]    = src->len;
             ol->anim_stream[i] = rpng_apng_stream_open(
-                  (const uint8_t*)src->data, src->len);
+                  (const uint8_t*)ol->anim_data[i], src->len);
             if (ol->anim_stream[i])
             {
                rpng_apng_stream_t *st = (rpng_apng_stream_t*)ol->anim_stream[i];
@@ -14474,7 +14476,13 @@ static void input_overlay_loaded_move_images(input_overlay_t *ol,
    }
    if (anim_list)
       for (i = 0; i < anim_list->size; i++)
-         free(anim_list->elems[i].attr.p);
+      {
+         overlay_anim_src_t *src =
+            (overlay_anim_src_t*)anim_list->elems[i].attr.p;
+         if (src)
+            free(src->data);
+         free(src);
+      }
 #endif
 }
 
@@ -14542,6 +14550,8 @@ static void input_overlay_loaded(retro_task_t *task,
    ol->active      = data->active;
    ol->path        = data->overlay_path;
    ol->num_images  = data->image_list->size;
+   ol->allow_animated_images =
+      config_get_ptr()->bools.input_overlay_allow_animated_images;
    ol->next_index  = (unsigned)((ol->index + 1) % ol->size);
    ol->flags      |= INPUT_OVERLAY_ALIVE;
    if (data->flags & OVERLAY_LOADER_IS_OSK)
@@ -14733,6 +14743,7 @@ void input_overlay_init(void)
    bool want_hidden               = input_overlay_want_hidden();
    bool overlay_shown             = ol
          && (ol->flags & INPUT_OVERLAY_ENABLE)
+         && ol->allow_animated_images == settings->bools.input_overlay_allow_animated_images
          && string_is_equal(path_overlay, ol->path);
    /* A cached pack is reusable only while it still has something to
     * upload from: the pixels are released once they are on the GPU,
@@ -14740,6 +14751,7 @@ void input_overlay_init(void)
     * from its path instead. */
    bool overlay_cached            = ol_cache
          && (ol_cache->flags & INPUT_OVERLAY_ALIVE)
+         && ol_cache->allow_animated_images == settings->bools.input_overlay_allow_animated_images
          && string_is_equal(path_overlay, ol_cache->path)
          && input_overlay_has_source(ol_cache);
    bool overlay_hidden            = !ol && overlay_cached;

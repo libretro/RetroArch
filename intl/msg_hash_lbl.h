@@ -1664,6 +1664,10 @@ MSG_HASH(
    "overlay_show_mouse_cursor"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_INPUT_OVERLAY_ALLOW_ANIMATED_IMAGES,
+   "input_overlay_allow_animated_images"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_INPUT_OVERLAY_AUTO_ROTATE,
    "input_overlay_auto_rotate"
    )
