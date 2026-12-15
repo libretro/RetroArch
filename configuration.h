@@ -266,7 +266,7 @@ typedef struct settings
       unsigned replay_checkpoint_interval;
       unsigned replay_max_keep;
       unsigned savestate_max_keep;
-      unsigned savestate_slot_count;
+      unsigned savestate_slot_size;
       unsigned save_compression_codec;
       unsigned network_cmd_port;
       unsigned mcp_server_port;
@@ -1648,9 +1648,9 @@ typedef struct settings
 #define SAVESTATE_SLOT_COUNT_MAX 1000
 /* A hand-edited 0 or a count past SAVESTATE_SLOT_COUNT_MAX reads as
  * the maximum: the slot dropdown's date table has that many rows */
-#define SETTINGS_SAVESTATE_SLOT_COUNT(s) \
-   (((s)->uints.savestate_slot_count - 1u < SAVESTATE_SLOT_COUNT_MAX) \
-    ? (int)(s)->uints.savestate_slot_count : SAVESTATE_SLOT_COUNT_MAX)
+#define SETTINGS_SAVESTATE_SLOT_SIZE(s) \
+   (((s)->uints.savestate_slot_size - 1u < SAVESTATE_SLOT_COUNT_MAX) \
+    ? (int)(s)->uints.savestate_slot_size : SAVESTATE_SLOT_COUNT_MAX)
 
 /**
  * config_get_default_camera:

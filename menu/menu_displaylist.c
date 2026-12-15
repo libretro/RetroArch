@@ -15816,7 +15816,7 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_SAVESTATES_IN_CONTENT_DIR_ENABLE,   PARSE_ONLY_BOOL, true},
                {MENU_ENUM_LABEL_SAVESTATE_AUTO_SAVE,                PARSE_ONLY_BOOL, true},
                {MENU_ENUM_LABEL_SAVESTATE_AUTO_LOAD,                PARSE_ONLY_BOOL, true},
-               {MENU_ENUM_LABEL_SAVESTATE_SLOT_COUNT,               PARSE_ONLY_UINT, true},
+               {MENU_ENUM_LABEL_SAVESTATE_SLOT_SIZE,               PARSE_ONLY_UINT, true},
                {MENU_ENUM_LABEL_SAVESTATE_THUMBNAIL_ENABLE,         PARSE_ONLY_BOOL, true},
 #if defined(HAVE_COMPRESSION)
                {MENU_ENUM_LABEL_SAVESTATE_FILE_COMPRESSION,         PARSE_ONLY_BOOL, true},
@@ -19544,7 +19544,7 @@ static bool menu_displaylist_ctl_internal(
                      && settings->bools.quick_menu_show_save_load_state)
                {
                   int i;
-                  int i_max = count = SETTINGS_SAVESTATE_SLOT_COUNT(settings);
+                  int i_max = count = SETTINGS_SAVESTATE_SLOT_SIZE(settings);
                   size_t found;
                   /* Every slot's time from one walk of the state
                    * folder, kept until a state changes and lent rather

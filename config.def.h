@@ -1805,7 +1805,7 @@
 
 /* Number of state slots: the hotkeys, the menu and the slot
  * dropdown stop at the last one */
-#define DEFAULT_SAVESTATE_SLOT_COUNT 1000
+#define DEFAULT_SAVESTATE_SLOT_SIZE 1000
 
 /* Take screenshots for save states */
 #if defined(__x86_64__) || defined(_M_X64)

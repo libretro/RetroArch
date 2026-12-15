@@ -42,9 +42,9 @@ S_UINT_EX(savestate_max_keep, SAVESTATE_MAX_KEEP,
       DEFAULT_SAVESTATE_MAX_KEEP, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, 999, 1, 0, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
       "Save State: Maximum Auto-Increment to Keep",
       "Limit the number of save states that will be created when 'Increment Index Automatically' is enabled. If limit is exceeded when saving a new state, the existing state with the lowest index will be deleted. A value of '0' means unlimited states will be recorded.")
-S_UINT_EX(savestate_slot_count, SAVESTATE_SLOT_COUNT,
-      "savestate_slot_count",
-      DEFAULT_SAVESTATE_SLOT_COUNT, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 1, 1000, 1, 0, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+S_UINT_EX(savestate_slot_size, SAVESTATE_SLOT_SIZE,
+      "savestate_slot_size",
+      DEFAULT_SAVESTATE_SLOT_SIZE, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 1, 1000, 1, 0, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
       "Save State: Slot Size",
       "Number of save state slots the slot hotkeys and the State Slot setting cycle through.")
 /* Descriptor and configuration rows are #ifdef HAVE_BSV_MOVIE; the string

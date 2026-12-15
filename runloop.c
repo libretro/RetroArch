@@ -10627,7 +10627,7 @@ static enum runloop_state_enum runloop_check_state(
          state_slot++;
          /* Wrap-around to 0 */
          /* Slot count starts from 0 therefore slot size must be -1 */
-         if (state_slot > SETTINGS_SAVESTATE_SLOT_COUNT(settings) - 1)
+         if (state_slot > SETTINGS_SAVESTATE_SLOT_SIZE(settings) - 1)
             state_slot = 0;
       }
       else if (slot_decrease && !old_slot_decrease)

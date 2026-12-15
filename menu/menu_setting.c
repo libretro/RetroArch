@@ -13212,7 +13212,7 @@ static void general_write_handler(rarch_setting_t *setting)
 /* State Slot's range ends at the last slot Slot Size allows; a
  * selected slot past it moves to that last slot. An auto-indexed slot
  * counts on past the limit by design and is left alone. */
-static void savestate_slot_count_change_handler(rarch_setting_t *setting)
+static void savestate_slot_size_change_handler(rarch_setting_t *setting)
 {
    settings_t *settings = config_get_ptr();
    rarch_setting_t *slot_setting;
@@ -13223,7 +13223,7 @@ static void savestate_slot_count_change_handler(rarch_setting_t *setting)
 
    general_write_handler(setting);
 
-   slot_last = SETTINGS_SAVESTATE_SLOT_COUNT(settings) - 1;
+   slot_last = SETTINGS_SAVESTATE_SLOT_SIZE(settings) - 1;
    if ((slot_setting = menu_setting_find_enum(MENU_ENUM_LABEL_STATE_SLOT)))
       slot_setting->max = (float)slot_last;
 
@@ -16583,7 +16583,7 @@ static void settings_build_main_menu(
                   if ((*list)[mm_row].enum_idx == MENU_ENUM_LABEL_STATE_SLOT)
                   {
                      (*list)[mm_row].max = (float)
-                        (SETTINGS_SAVESTATE_SLOT_COUNT(settings) - 1);
+                        (SETTINGS_SAVESTATE_SLOT_SIZE(settings) - 1);
                      break;
                   }
                }
@@ -17424,9 +17424,9 @@ static void settings_build_saving(
                ADD_DESC(sav_desc_0);
                for (sav_end = list_info->index; sav_row < sav_end; sav_row++)
                {
-                  if ((*list)[sav_row].enum_idx == MENU_ENUM_LABEL_SAVESTATE_SLOT_COUNT)
+                  if ((*list)[sav_row].enum_idx == MENU_ENUM_LABEL_SAVESTATE_SLOT_SIZE)
                      SETTINGS_ACTION_SET(change, &(*list)[sav_row],
-                           savestate_slot_count_change_handler)
+                           savestate_slot_size_change_handler)
                }
             }
             ADD_DESC(saving2_desc_0);
