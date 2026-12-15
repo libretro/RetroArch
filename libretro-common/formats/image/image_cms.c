@@ -777,6 +777,7 @@ static int cms_round(double v)
 image_cms_t *image_cms_new(const struct image_cms_space *s, unsigned flags)
 {
    double   m[9], lin[3][256];
+   const double *lc[3];
    bool     matrix = false;
    unsigned c, v, code;
    int      i;
@@ -809,9 +810,10 @@ image_cms_t *image_cms_new(const struct image_cms_space *s, unsigned flags)
    /* Most profiles give the three channels one curve: made once */
    for (c = 0; c < 3; c++)
    {
+      lc[c] = lin[c];
       if (c && cms_curve_same(&s->curve[c], &s->curve[0]))
       {
-         memcpy(lin[c], lin[0], sizeof(lin[0]));
+         lc[c] = lc[0];
          continue;
       }
       for (v = 0; v < 256; v++)
@@ -823,8 +825,8 @@ image_cms_t *image_cms_new(const struct image_cms_space *s, unsigned flags)
       bool same = true;
       for (c = 0; c < 3 && same; c++)
          for (v = 0; v < 256; v++)
-            if (     (v   && lin[c][v] <  cms_srgb_mid[v - 1])
-                  || (v < 255 && lin[c][v] >= cms_srgb_mid[v]))
+            if (     (v   && lc[c][v] <  cms_srgb_mid[v - 1])
+                  || (v < 255 && lc[c][v] >= cms_srgb_mid[v]))
             {
                same = false;
                break;
@@ -849,8 +851,8 @@ image_cms_t *image_cms_new(const struct image_cms_space *s, unsigned flags)
    for (c = 0; c < 3; c++)
       for (v = 0; v < 256; v++)
       {
-         cms->in[c][v]     = (uint16_t)cms_round(lin[c][v] * CMS_LIN_ONE);
-         cms->direct[c][v] = (uint8_t)cms_code(lin[c][v]);
+         cms->in[c][v]     = (uint16_t)cms_round(lc[c][v] * CMS_LIN_ONE);
+         cms->direct[c][v] = (uint8_t)cms_code(lc[c][v]);
       }
    /* Light to code in one walk up the boundaries */
    for (i = 0, code = 0; i <= CMS_LIN_ONE; i++)
