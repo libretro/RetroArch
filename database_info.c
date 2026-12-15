@@ -223,10 +223,12 @@ static int database_cursor_iterate(libretrodb_cursor_t *cur,
       database_info_t *db_info)
 {
    size_t i;
+   int rv;
    struct rmsgpack_dom_value item;
 
-   if (libretrodb_cursor_read_item(cur, &item) != 0)
-      return -1;
+   /* 2: a budget ran out between records, none read */
+   if ((rv = libretrodb_cursor_read_item(cur, &item)) != 0)
+      return rv == LIBRETRODB_CURSOR_YIELD ? 2 : -1;
 
    if (item.type != RDT_MAP)
    {
@@ -717,8 +719,8 @@ static int database_cursor_iterate_filtered(libretrodb_cursor_t *cur,
    if (fields == 0)
       return database_cursor_iterate(cur, db_info);
 
-   if (libretrodb_cursor_read_item(cur, &item) != 0)
-      return -1;
+   if ((rv = libretrodb_cursor_read_item(cur, &item)) != 0)
+      return rv == LIBRETRODB_CURSOR_YIELD ? 2 : -1;
 
    rv = database_info_fill_from_dom(&item, db_info, fields);
    rmsgpack_dom_value_free(&item);
@@ -877,125 +879,6 @@ void database_info_free(database_info_handle_t *db)
       string_list_free(db->list);*/
 }
 
-/**
- * database_info_list_new_names_only:
- *
- * Fast path for loading just game names from an .rdb file.
- * Used by the Database Manager browse list which only needs names.
- * Reads each record's map header, scans for the "name" key using
- * field-level skip, extracts just the name string, skips everything
- * else. ~10x less work per record than the full extraction path.
- */
-static database_info_list_t *database_info_list_new_names_only(
-      const char *rdb_path)
-{
-   libretrodb_t *db            = libretrodb_new();
-   libretrodb_cursor_t *cur    = libretrodb_cursor_new();
-   database_info_list_t *list  = NULL;
-   database_info_t *items      = NULL;
-   size_t count                = 0;
-   size_t capacity             = 0;
-
-   if (!db || !cur)
-      goto end;
-
-   if (database_cursor_open(db, cur, rdb_path, NULL) != 0)
-      goto end;
-
-   list = (database_info_list_t*)malloc(sizeof(*list));
-   if (!list)
-      goto end;
-
-   list->count = 0;
-   list->list  = NULL;
-
-   /* Initial capacity — avoids realloc churn for small databases
-    * and reduces it for large ones */
-   capacity = 256;
-   items    = (database_info_t*)calloc(capacity, sizeof(*items));
-   if (!items)
-   {
-      free(list);
-      list = NULL;
-      goto end;
-   }
-
-   for (;;)
-   {
-      struct rmsgpack_dom_value item;
-
-      if (libretrodb_cursor_read_item(cur, &item) != 0)
-         break;
-
-      if (item.type == RDT_MAP)
-      {
-         unsigned i;
-         char *found_name = NULL;
-
-         /* Scan the DOM for the "name" field only */
-         for (i = 0; i < item.val.map.len; i++)
-         {
-            struct rmsgpack_dom_value *k = &item.val.map.items[i].key;
-            struct rmsgpack_dom_value *v = &item.val.map.items[i].value;
-
-            if (  k->type == RDT_STRING
-               && k->val.string.len == 4
-               && memcmp(k->val.string.buff, "name", 4) == 0
-               && v->type == RDT_STRING
-               && v->val.string.buff
-               && *v->val.string.buff)
-            {
-               found_name = strdup(v->val.string.buff);
-               break;
-            }
-         }
-
-         if (found_name)
-         {
-            /* Grow array geometrically */
-            if (count >= capacity)
-            {
-               database_info_t *new_items;
-               capacity *= 2;
-               new_items = (database_info_t*)realloc(
-                     items, capacity * sizeof(*items));
-               if (!new_items)
-               {
-                  free(found_name);
-                  rmsgpack_dom_value_free(&item);
-                  break;
-               }
-               items = new_items;
-               /* Zero the new portion so free() on unset
-                * fields is safe */
-               memset(&items[count], 0,
-                     (capacity - count) * sizeof(*items));
-            }
-
-            memset(&items[count], 0, sizeof(items[count]));
-            items[count].name = found_name;
-            count++;
-         }
-      }
-
-      rmsgpack_dom_value_free(&item);
-   }
-
-   list->list  = items;
-   list->count = count;
-
-end:
-   if (db)
-   {
-      libretrodb_cursor_close(cur);
-      libretrodb_close(db);
-      libretrodb_free(db);
-   }
-   if (cur)
-      libretrodb_cursor_free(cur);
-
-   return list;
-}
 
 
 /* ------------------------------------------------------------------
@@ -2067,186 +1950,291 @@ database_info_list_t *database_info_list_new(
    return database_info_list_new_filtered(rdb_path, query, 0);
 }
 
+/* A database read a record at a time, for a caller that must not
+ * hold a frame for a large database. */
+static void database_info_fields_free(database_info_t *info);
+
+struct database_info_list_read
+{
+   libretrodb_t *db;
+   libretrodb_cursor_t *cur;
+   database_info_t *items;
+   size_t count;
+   size_t capacity;
+   unsigned fields;
+   /* No query: only the names, for the Database Manager's browse.
+    * Each record's map is scanned for the "name" key alone, about a
+    * tenth of the work of the full extraction. */
+   bool names_only;
+   bool failed;
+};
+
+void database_info_list_read_abort(database_info_list_read_t *r)
+{
+   size_t i;
+   if (!r)
+      return;
+   for (i = 0; i < r->count; i++)
+      database_info_fields_free(&r->items[i]);
+   free(r->items);
+   if (r->db)
+   {
+      libretrodb_cursor_close(r->cur);
+      libretrodb_close(r->db);
+      libretrodb_free(r->db);
+   }
+   if (r->cur)
+      libretrodb_cursor_free(r->cur);
+   free(r);
+}
+
+database_info_list_read_t *database_info_list_read_begin(
+      const char *rdb_path, const char *query, unsigned fields)
+{
+   database_info_list_read_t *r = (database_info_list_read_t*)calloc(1,
+         sizeof(*r));
+   if (!r)
+      return NULL;
+   r->fields     = fields;
+   r->names_only = !query;
+   /* Initial capacity: no realloc churn for a small database, less
+    * for a large one */
+   r->capacity   = r->names_only ? 256 : 64;
+   if (     !(r->db    = libretrodb_new())
+         || !(r->cur   = libretrodb_cursor_new())
+         || database_cursor_open(r->db, r->cur, rdb_path, query) != 0
+         || !(r->items = (database_info_t*)calloc(r->capacity,
+               sizeof(*r->items))))
+   {
+      database_info_list_read_abort(r);
+      return NULL;
+   }
+   return r;
+}
+
+/* Room for one more record, growing geometrically */
+static bool database_info_list_read_room(database_info_list_read_t *r)
+{
+   database_info_t *grown;
+   if (r->count < r->capacity)
+      return true;
+   if (!(grown = (database_info_t*)realloc(r->items,
+         r->capacity * 2 * sizeof(*grown))))
+      return false;
+   /* Zeroed, so freeing unset fields is safe */
+   memset(grown + r->capacity, 0, r->capacity * sizeof(*grown));
+   r->items     = grown;
+   r->capacity *= 2;
+   return true;
+}
+
+int database_info_list_read_step(database_info_list_read_t *r,
+      bool (*budget_cb)(void *userdata), void *userdata)
+{
+   bool progressed = false;
+
+   if (!r || r->failed)
+      return -1;
+
+   for (;;)
+   {
+      if (progressed && budget_cb && !budget_cb(userdata))
+         return 0;
+      progressed = true;
+
+      if (r->names_only)
+      {
+         unsigned i;
+         char *found_name = NULL;
+         struct rmsgpack_dom_value item;
+
+         if (libretrodb_cursor_read_item(r->cur, &item) != 0)
+            return 1;
+         if (item.type == RDT_MAP)
+         {
+            /* Scan the DOM for the "name" field only */
+            for (i = 0; i < item.val.map.len; i++)
+            {
+               struct rmsgpack_dom_value *k = &item.val.map.items[i].key;
+               struct rmsgpack_dom_value *v = &item.val.map.items[i].value;
+
+               if (  k->type == RDT_STRING
+                  && k->val.string.len == 4
+                  && memcmp(k->val.string.buff, "name", 4) == 0
+                  && v->type == RDT_STRING
+                  && v->val.string.buff
+                  && *v->val.string.buff)
+               {
+                  found_name = strdup(v->val.string.buff);
+                  break;
+               }
+            }
+         }
+         rmsgpack_dom_value_free(&item);
+         if (!found_name)
+            continue;
+         /* Out of memory: the names so far, as the read always gave */
+         if (!database_info_list_read_room(r))
+         {
+            free(found_name);
+            return 1;
+         }
+         memset(&r->items[r->count], 0, sizeof(r->items[r->count]));
+         r->items[r->count++].name = found_name;
+      }
+      else
+      {
+         database_info_t db_info;
+         int ret;
+         memset(&db_info, 0, sizeof(db_info));
+         /* A sparse query passes over many records a read: it gets the
+          * budget too, between them */
+         libretrodb_cursor_set_budget(r->cur, budget_cb, userdata);
+         ret = database_cursor_iterate_filtered(r->cur, &db_info,
+               r->fields);
+         libretrodb_cursor_set_budget(r->cur, NULL, NULL);
+         if (ret == -1)
+            return 1;
+         if (ret == 2)
+            return 0;
+         if (ret != 0)
+            continue;
+         if (!database_info_list_read_room(r))
+         {
+            database_info_fields_free(&db_info);
+            r->failed = true;
+            return -1;
+         }
+         memcpy(&r->items[r->count++], &db_info, sizeof(db_info));
+      }
+   }
+}
+
+database_info_list_t *database_info_list_read_end(
+      database_info_list_read_t *r)
+{
+   database_info_list_t *list;
+   if (!r)
+      return NULL;
+   if (     r->failed
+         || !(list = (database_info_list_t*)malloc(sizeof(*list))))
+   {
+      database_info_list_read_abort(r);
+      return NULL;
+   }
+   list->list  = r->items;
+   list->count = r->count;
+   r->items    = NULL;
+   r->count    = 0;
+   database_info_list_read_abort(r);
+   return list;
+}
+
 database_info_list_t *database_info_list_new_filtered(
       const char *rdb_path, const char *query, unsigned fields)
 {
-   int ret                                  = 0;
-   unsigned k                               = 0;
-   unsigned capacity                        = 0;
-   database_info_t *database_info           = NULL;
-   database_info_list_t *database_info_list = NULL;
-   libretrodb_t *db                         = libretrodb_new();
-   libretrodb_cursor_t *cur                 = libretrodb_cursor_new();
-
-   if (!db || !cur)
-      goto end;
-
-   /* Fast path: name-only extraction for Database Manager browse
-    * (NULL query = unfiltered scan, only name is used by caller) */
-   if (!query)
+   database_info_list_read_t *r = database_info_list_read_begin(rdb_path,
+         query, fields);
+   if (!r)
+      return NULL;
+   if (database_info_list_read_step(r, NULL, NULL) < 0)
    {
-      /* Free the db/cur we just allocated — the fast path
-       * creates its own */
-      libretrodb_free(db);
-      libretrodb_cursor_free(cur);
-      return database_info_list_new_names_only(rdb_path);
+      database_info_list_read_abort(r);
+      return NULL;
    }
+   return database_info_list_read_end(r);
+}
 
-   if ((database_cursor_open(db, cur, rdb_path, query) != 0))
-      goto end;
+/* Frees one record's strings, leaving it empty */
+static void database_info_fields_free(database_info_t *info)
+{
 
-   database_info_list = (database_info_list_t*)
-      malloc(sizeof(*database_info_list));
+   if (info->name)
+      free(info->name);
+   if (info->rom_name)
+      free(info->rom_name);
+   if (info->serial)
+      free(info->serial);
+   if (info->genre)
+      free(info->genre);
+   if (info->category)
+      free(info->category);
+   if (info->language)
+      free(info->language);
+   if (info->region)
+      free(info->region);
+   if (info->score)
+      free(info->score);
+   if (info->media)
+      free(info->media);
+   if (info->controls)
+      free(info->controls);
+   if (info->artstyle)
+      free(info->artstyle);
+   if (info->gameplay)
+      free(info->gameplay);
+   if (info->narrative)
+      free(info->narrative);
+   if (info->pacing)
+      free(info->pacing);
+   if (info->perspective)
+      free(info->perspective);
+   if (info->setting)
+      free(info->setting);
+   if (info->visual)
+      free(info->visual);
+   if (info->vehicular)
+      free(info->vehicular);
+   if (info->tags)
+      free(info->tags);
+   if (info->description)
+      free(info->description);
+   if (info->publisher)
+      free(info->publisher);
+   if (info->developer)
+      free(info->developer);
+   if (info->origin)
+      free(info->origin);
+   if (info->franchise)
+      free(info->franchise);
+   if (info->edge_magazine_review)
+      free(info->edge_magazine_review);
 
-   if (!database_info_list)
-      goto end;
+   if (info->cero_rating)
+      free(info->cero_rating);
+   if (info->pegi_rating)
+      free(info->pegi_rating);
+   if (info->enhancement_hw)
+      free(info->enhancement_hw);
+   if (info->elspa_rating)
+      free(info->elspa_rating);
+   if (info->esrb_rating)
+      free(info->esrb_rating);
+   if (info->bbfc_rating)
+      free(info->bbfc_rating);
+   if (info->sha1)
+      free(info->sha1);
+   if (info->md5)
+      free(info->md5);
 
-   database_info_list->count  = 0;
-   database_info_list->list   = NULL;
-
-   /* Pre-allocate with geometric growth instead of realloc-by-one */
-   capacity      = 64;
-   database_info = (database_info_t*)calloc(capacity, sizeof(*database_info));
-   if (!database_info)
-   {
-      free(database_info_list);
-      database_info_list = NULL;
-      goto end;
-   }
-
-   while (ret != -1)
-   {
-      database_info_t db_info = {0};
-      ret = database_cursor_iterate_filtered(cur, &db_info, fields);
-
-      if (ret == 0)
-      {
-         /* Grow geometrically when full */
-         if (k >= capacity)
-         {
-            database_info_t *new_ptr;
-            capacity *= 2;
-            new_ptr = (database_info_t*)realloc(
-                  database_info, capacity * sizeof(*database_info));
-
-            if (!new_ptr)
-            {
-            if (db_info.bbfc_rating)
-               free(db_info.bbfc_rating);
-            if (db_info.cero_rating)
-               free(db_info.cero_rating);
-            if (db_info.description)
-               free(db_info.description);
-            if (db_info.edge_magazine_review)
-               free(db_info.edge_magazine_review);
-            if (db_info.elspa_rating)
-               free(db_info.elspa_rating);
-            if (db_info.enhancement_hw)
-               free(db_info.enhancement_hw);
-            if (db_info.esrb_rating)
-               free(db_info.esrb_rating);
-            if (db_info.franchise)
-               free(db_info.franchise);
-            if (db_info.genre)
-               free(db_info.genre);
-            if (db_info.category)
-               free(db_info.category);
-            if (db_info.language)
-               free(db_info.language);
-            if (db_info.region)
-               free(db_info.region);
-            if (db_info.score)
-               free(db_info.score);
-            if (db_info.media)
-               free(db_info.media);
-            if (db_info.controls)
-               free(db_info.controls);
-            if (db_info.artstyle)
-               free(db_info.artstyle);
-            if (db_info.gameplay)
-               free(db_info.gameplay);
-            if (db_info.narrative)
-               free(db_info.narrative);
-            if (db_info.pacing)
-               free(db_info.pacing);
-            if (db_info.perspective)
-               free(db_info.perspective);
-            if (db_info.setting)
-               free(db_info.setting);
-            if (db_info.visual)
-               free(db_info.visual);
-            if (db_info.vehicular)
-               free(db_info.vehicular);
-            if (db_info.tags)
-               free(db_info.tags);
-            if (db_info.developer)
-               free(db_info.developer);
-            if (db_info.name)
-               free(db_info.name);
-            if (db_info.origin)
-               free(db_info.origin);
-            if (db_info.pegi_rating)
-               free(db_info.pegi_rating);
-            if (db_info.publisher)
-               free(db_info.publisher);
-            if (db_info.rom_name)
-               free(db_info.rom_name);
-            if (db_info.serial)
-               free(db_info.serial);
-            if (db_info.md5)
-               free(db_info.md5);
-            if (db_info.sha1)
-               free(db_info.sha1);
-
-            db_info.name                 = NULL;
-            db_info.rom_name             = NULL;
-            db_info.serial               = NULL;
-            db_info.genre                = NULL;
-            db_info.description          = NULL;
-            db_info.publisher            = NULL;
-            db_info.developer            = NULL;
-            db_info.origin               = NULL;
-            db_info.franchise            = NULL;
-            db_info.edge_magazine_review = NULL;
-            db_info.cero_rating          = NULL;
-            db_info.pegi_rating          = NULL;
-            db_info.enhancement_hw       = NULL;
-            db_info.elspa_rating         = NULL;
-            db_info.esrb_rating          = NULL;
-            db_info.bbfc_rating          = NULL;
-            db_info.sha1                 = NULL;
-            db_info.md5                  = NULL;
-
-            database_info_list_free(database_info_list);
-            free(database_info);
-            free(database_info_list);
-            database_info_list = NULL;
-            goto end;
-         }
-
-         database_info = new_ptr;
-         }
-
-         memcpy(&database_info[k], &db_info, sizeof(db_info));
-
-         k++;
-      }
-   }
-
-   database_info_list->list  = database_info;
-   database_info_list->count = k;
-
-end:
-   if (db)
-   {
-      libretrodb_cursor_close(cur);
-      libretrodb_close(db);
-      libretrodb_free(db);
-   }
-   if (cur)
-      libretrodb_cursor_free(cur);
-
-   return database_info_list;
+   info->name                 = NULL;
+   info->rom_name             = NULL;
+   info->serial               = NULL;
+   info->genre                = NULL;
+   info->description          = NULL;
+   info->publisher            = NULL;
+   info->developer            = NULL;
+   info->origin               = NULL;
+   info->franchise            = NULL;
+   info->edge_magazine_review = NULL;
+   info->cero_rating          = NULL;
+   info->pegi_rating          = NULL;
+   info->enhancement_hw       = NULL;
+   info->elspa_rating         = NULL;
+   info->esrb_rating          = NULL;
+   info->bbfc_rating          = NULL;
+   info->sha1                 = NULL;
+   info->md5                  = NULL;
 }
 
 void database_info_list_free(database_info_list_t *database_info_list)
@@ -2257,96 +2245,7 @@ void database_info_list_free(database_info_list_t *database_info_list)
       return;
 
    for (i = 0; i < database_info_list->count; i++)
-   {
-      database_info_t *info = &database_info_list->list[i];
-
-      if (info->name)
-         free(info->name);
-      if (info->rom_name)
-         free(info->rom_name);
-      if (info->serial)
-         free(info->serial);
-      if (info->genre)
-         free(info->genre);
-      if (info->category)
-         free(info->category);
-      if (info->language)
-         free(info->language);
-      if (info->region)
-         free(info->region);
-      if (info->score)
-         free(info->score);
-      if (info->media)
-         free(info->media);
-      if (info->controls)
-         free(info->controls);
-      if (info->artstyle)
-         free(info->artstyle);
-      if (info->gameplay)
-         free(info->gameplay);
-      if (info->narrative)
-         free(info->narrative);
-      if (info->pacing)
-         free(info->pacing);
-      if (info->perspective)
-         free(info->perspective);
-      if (info->setting)
-         free(info->setting);
-      if (info->visual)
-         free(info->visual);
-      if (info->vehicular)
-         free(info->vehicular);
-      if (info->tags)
-         free(info->tags);
-      if (info->description)
-         free(info->description);
-      if (info->publisher)
-         free(info->publisher);
-      if (info->developer)
-         free(info->developer);
-      if (info->origin)
-         free(info->origin);
-      if (info->franchise)
-         free(info->franchise);
-      if (info->edge_magazine_review)
-         free(info->edge_magazine_review);
-
-      if (info->cero_rating)
-         free(info->cero_rating);
-      if (info->pegi_rating)
-         free(info->pegi_rating);
-      if (info->enhancement_hw)
-         free(info->enhancement_hw);
-      if (info->elspa_rating)
-         free(info->elspa_rating);
-      if (info->esrb_rating)
-         free(info->esrb_rating);
-      if (info->bbfc_rating)
-         free(info->bbfc_rating);
-      if (info->sha1)
-         free(info->sha1);
-      if (info->md5)
-         free(info->md5);
-
-      info->name                 = NULL;
-      info->rom_name             = NULL;
-      info->serial               = NULL;
-      info->genre                = NULL;
-      info->description          = NULL;
-      info->publisher            = NULL;
-      info->developer            = NULL;
-      info->origin               = NULL;
-      info->franchise            = NULL;
-      info->edge_magazine_review = NULL;
-      info->cero_rating          = NULL;
-      info->pegi_rating          = NULL;
-      info->enhancement_hw       = NULL;
-      info->elspa_rating         = NULL;
-      info->esrb_rating          = NULL;
-      info->bbfc_rating          = NULL;
-      info->sha1                 = NULL;
-      info->md5                  = NULL;
-   }
+      database_info_fields_free(&database_info_list->list[i]);
 
    free(database_info_list->list);
 }

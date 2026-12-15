@@ -118,9 +118,22 @@ struct libretrodb_cursor
    intfstream_t *fd;
    libretrodb_query_t *query;
    libretrodb_t *db;
+   /* libretrodb_cursor_set_budget(): consulted between the records a
+    * query passes over */
+   bool (*budget_cb)(void *userdata);
+   void *budget_ud;
    int is_valid;
    int eof;
 };
+
+void libretrodb_cursor_set_budget(libretrodb_cursor_t *cursor,
+      bool (*budget_cb)(void *userdata), void *userdata)
+{
+   if (!cursor)
+      return;
+   cursor->budget_cb = budget_cb;
+   cursor->budget_ud = userdata;
+}
 
 static int libretrodb_validate_document(const struct rmsgpack_dom_value *doc)
 {
@@ -1160,7 +1173,14 @@ int libretrodb_cursor_read_item(libretrodb_cursor_t *cursor,
 
          /* Reject: all conditions not met, or explicit mismatch */
          if (rejected || conditions_met < num_qfields)
+         {
+            /* A sparse query passes over most of the database: a
+             * caller with a budget gets the call back between them */
+            if (     cursor->budget_cb
+                  && !cursor->budget_cb(cursor->budget_ud))
+               return LIBRETRODB_CURSOR_YIELD;
             continue;
+         }
 
          /* Match! Rewind and do a full DOM parse so the caller
           * gets the complete record */
@@ -1194,6 +1214,9 @@ slow_path_single:
          if (!libretrodb_query_filter(cursor->query, out))
          {
             rmsgpack_dom_value_free(out);
+            if (     cursor->budget_cb
+                  && !cursor->budget_cb(cursor->budget_ud))
+               return LIBRETRODB_CURSOR_YIELD;
             continue;
          }
       }

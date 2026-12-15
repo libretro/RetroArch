@@ -31,6 +31,7 @@
 #endif
 
 #include <retro_common_api.h>
+#include <boolean.h>
 
 #include "query.h"
 #include "rmsgpack_dom.h"
@@ -158,6 +159,17 @@ void libretrodb_query_free(void *q);
 
 int libretrodb_cursor_read_item(libretrodb_cursor_t *cursor,
       struct rmsgpack_dom_value *out);
+
+/* What libretrodb_cursor_read_item() returns, with no record read,
+ * when the budget set below ran out while a query passed over records
+ * that do not match: call it again to go on from the next one. */
+#define LIBRETRODB_CURSOR_YIELD 1
+
+/* @budget_cb, if not NULL, is consulted after each record a query
+ * passes over; once it returns false, the read returns
+ * LIBRETRODB_CURSOR_YIELD. A read with no query is one record anyway. */
+void libretrodb_cursor_set_budget(libretrodb_cursor_t *cursor,
+      bool (*budget_cb)(void *userdata), void *userdata);
 
 RETRO_END_DECLS
 

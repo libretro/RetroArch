@@ -154,6 +154,15 @@ void *dir_list_new_special(const char *input_dir, unsigned type,
 static int failures = 0;
 static int checks   = 0;
 
+/* Yields between every other record */
+static bool budget_flip;
+static bool flip_budget(void *ud)
+{
+   (void)ud;
+   budget_flip = !budget_flip;
+   return budget_flip;
+}
+
 static void check(int ok, const char *what, const char *detail)
 {
    checks++;
@@ -1115,6 +1124,60 @@ int main(int argc, char **argv)
                database_info_crc_index_bytes(ample) ? "non-zero" : "zero");
       }
       database_info_crc_index_free(ample);
+   }
+
+   /* A database view read a record at a time, yielding between every
+    * other one, is the list the one-shot read gives: the names-only
+    * browse and a query alike. */
+   {
+      static const char *queries[] = { NULL, "{'name':'Alpha 007'}",
+         "{'name':'nothing'}" };
+      unsigned q;
+      for (q = 0; q < sizeof(queries) / sizeof(queries[0]); q++)
+      {
+         database_info_list_t *one = database_info_list_new(path_a,
+               queries[q]);
+         database_info_list_t *got_list = NULL;
+         database_info_list_read_t *r = database_info_list_read_begin(
+               path_a, queries[q], 0);
+         unsigned steps = 0;
+         int rr = -1;
+         bool same;
+         char detail[96];
+         budget_flip = false;
+         while (r && !(rr = database_info_list_read_step(r,
+               flip_budget, NULL)))
+            steps++;
+         if (r && rr > 0)
+            got_list = database_info_list_read_end(r);
+         else
+            database_info_list_read_abort(r);
+         same = one && got_list && one->count == got_list->count;
+         if (same)
+         {
+            size_t i;
+            for (i = 0; i < one->count; i++)
+               if (strcmp(one->list[i].name ? one->list[i].name : "",
+                     got_list->list[i].name ? got_list->list[i].name : ""))
+                  same = false;
+         }
+         snprintf(detail, sizeof(detail), "%u records, %u steps",
+               got_list ? (unsigned)got_list->count : 0, steps);
+         check(same && steps > 10,
+               queries[q] ? "stepped read, query" : "stepped read, names",
+               detail);
+         if (one) { database_info_list_free(one); free(one); }
+         if (got_list) { database_info_list_free(got_list); free(got_list); }
+      }
+      /* Abandoned part way: freed, nothing leaks (LSan) */
+      {
+         database_info_list_read_t *r = database_info_list_read_begin(
+               path_a, NULL, 0);
+         budget_flip = false;
+         check(r && !database_info_list_read_step(r, flip_budget, NULL),
+               "stepped read stops part way", r ? "yes" : "no read");
+         database_info_list_read_abort(r);
+      }
    }
 
    database_info_crc_index_free(cia);
