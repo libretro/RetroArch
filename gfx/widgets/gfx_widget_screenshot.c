@@ -513,6 +513,18 @@ static void gfx_widget_screenshot_iterate(
       state->y            = 0.0f;
       state->texture_dims = state->texture ? state->texture->dims : 0;
 
+      /* Fallback to cache dimension for keeping the layout static */
+      if (!state->texture_dims)
+      {
+         unsigned cache_dims = 0;
+
+         video_driver_cached_frame_info(&cache_dims, NULL, NULL);
+
+         state->texture_dims = VIDEO_SCALE_PACK(
+               VIDEO_SCALE_W(cache_dims),
+               VIDEO_SCALE_H(cache_dims));
+      }
+
       state->dims   = VIDEO_SCALE_PACK(VIDEO_SCALE_W(dims),
             font_regular->line_height * 4);
 
