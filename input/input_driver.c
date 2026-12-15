@@ -7982,9 +7982,14 @@ enum retro_key input_config_translate_str_to_rk(const char *str, size_t len)
    size_t i;
    if (len == 1 && ISALPHA((int)*str))
       return (enum retro_key)(RETROK_a + (TOLOWER((int)*str) - (int)'a'));
+   /* What most binds in a configuration file say */
+   if (*str == 'n' && string_is_equal(str, "nul"))
+      return RETROK_UNKNOWN;
    for (i = 0; input_config_key_map[i].str; i++)
    {
-      if (string_is_equal_noncase(input_config_key_map[i].str, str))
+      /* A first letter that differs in more than its case decides it */
+      if (     !((input_config_key_map[i].str[0] ^ *str) & ~0x20)
+            && string_is_equal_noncase(input_config_key_map[i].str, str))
          return input_config_key_map[i].key;
    }
    return RETROK_UNKNOWN;

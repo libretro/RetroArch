@@ -84,11 +84,11 @@ size_t fill_pathname_join_delim(char *s, const char *dir, const char *path,
       const char delim, size_t len)
 { (void)delim; return fill_pathname_join(s, dir, path, len); }
 
-/* Binds: none of it is under test */
+/* Binds: a button is a plain number here */
 static struct retro_keybind binds[MAX_USERS][RARCH_BIND_LIST_END];
 struct retro_keybind *input_config_binds[MAX_USERS];
 bool input_config_parse_joykey(const char *s, uint16_t *joykey)
-{ (void)s; (void)joykey; return false; }
+{ *joykey = (uint16_t)atoi(s); return true; }
 bool input_config_parse_joyaxis(const char *s, uint32_t *joyaxis)
 { (void)s; (void)joyaxis; return false; }
 enum retro_key input_config_translate_str_to_rk(const char *str, size_t len)
@@ -118,6 +118,17 @@ static bool differs_from(const rarch_setting_t *setting, int source)
    return differs;
 }
 
+/* Whether the button of @user's bind @id differs from the file's */
+static bool bind_differs(unsigned user, unsigned id)
+{
+   rarch_setting_t setting;
+   memset(&setting, 0, sizeof(setting));
+   setting.type         = ST_BIND;
+   setting.index_offset = user;
+   setting.bind_type    = MENU_SETTINGS_BIND_BEGIN + id;
+   return differs_from(&setting, MENU_CHANGED_SETTING_SOURCE_CONFIG);
+}
+
 static void path_case(const char *what, char *field, size_t size,
       const char *value, bool want)
 {
@@ -145,7 +156,11 @@ int main(void)
    bool differs = false;
 
    for (i = 0; i < MAX_USERS; i++)
-      input_config_binds[i] = binds[i];
+   {
+      RETRO_KEYBIND_SET_VALID(&binds[i][RETRO_DEVICE_ID_JOYPAD_A], true);
+      binds[i][RETRO_DEVICE_ID_JOYPAD_A].joykey = 1;
+      input_config_binds[i]                     = binds[i];
+   }
    retroarch_config_init();
    st = config_get_ptr();
    if (!st)
@@ -174,6 +189,9 @@ int main(void)
    if (!(conf = config_file_new_alloc()))
       return 2;
    config_set_string(conf, "video_vsync", "false");
+   config_set_string(conf, "app_icon", "flat");
+   config_set_string(conf, "input_player1_a_btn", "7");
+   config_set_string(conf, "input_player16_a_btn", "9");
    config_baseline_update(conf);
    config_file_free(conf);
 
@@ -186,6 +204,20 @@ int main(void)
          differs_from(&setting, MENU_CHANGED_SETTING_SOURCE_DEFAULT), true);
    expect("saved value, config source",
          differs_from(&setting, MENU_CHANGED_SETTING_SOURCE_CONFIG), false);
+
+   /* The first and the last user the file names, and one it does not */
+   expect("bind of user 1",
+         bind_differs(0, RETRO_DEVICE_ID_JOYPAD_A), true);
+   expect("bind of a user not in the file",
+         bind_differs(1, RETRO_DEVICE_ID_JOYPAD_A), false);
+   expect("bind of user 16",
+         bind_differs(MAX_USERS - 1, RETRO_DEVICE_ID_JOYPAD_A), true);
+   binds[0][RETRO_DEVICE_ID_JOYPAD_A].joykey             = 7;
+   binds[MAX_USERS - 1][RETRO_DEVICE_ID_JOYPAD_A].joykey = 9;
+   expect("bind of user 1 as saved",
+         bind_differs(0, RETRO_DEVICE_ID_JOYPAD_A), false);
+   expect("bind of user 16 as saved",
+         bind_differs(MAX_USERS - 1, RETRO_DEVICE_ID_JOYPAD_A), false);
 
    /* A hand-edited value outside the range tints nothing */
    if (     config_baseline_compare_setting(st, &setting, -1, &differs)
@@ -212,6 +244,25 @@ int main(void)
          sizeof(st->paths.app_icon), "default", false);
    path_case("icon picked", st->paths.app_icon,
          sizeof(st->paths.app_icon), "flat", true);
+
+   /* A string the file has comes from it, one it has not from the
+    * defaults */
+   setting.type                = ST_STRING;
+   setting.size                = sizeof(st->paths.app_icon);
+   setting.value.target.string = st->paths.app_icon;
+   expect("icon not as saved",
+         differs_from(&setting, MENU_CHANGED_SETTING_SOURCE_CONFIG), true);
+   strlcpy(st->paths.app_icon, "flat", sizeof(st->paths.app_icon));
+   expect("icon as saved",
+         differs_from(&setting, MENU_CHANGED_SETTING_SOURCE_CONFIG), false);
+   setting.size                = sizeof(st->paths.network_buildbot_assets_url);
+   setting.value.target.string = st->paths.network_buildbot_assets_url;
+   expect("url the file leaves alone",
+         differs_from(&setting, MENU_CHANGED_SETTING_SOURCE_CONFIG), false);
+   strlcpy(st->paths.network_buildbot_assets_url, "http://other/",
+         sizeof(st->paths.network_buildbot_assets_url));
+   expect("url changed since",
+         differs_from(&setting, MENU_CHANGED_SETTING_SOURCE_CONFIG), true);
 
    retroarch_config_deinit();
    if (failures)

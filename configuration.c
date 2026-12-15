@@ -7145,12 +7145,12 @@ static int config_baseline_string_cmp(const void *a, const void *b)
 }
 
 /* The loader's own reads, for the numeric types that have no row
- * helper of theirs to call */
+ * helper of theirs to call. No @conf: the defaults are being taken. */
 static void config_baseline_read_bool(config_file_t *conf,
       const char *key, bool *value)
 {
    bool tmp = false;
-   if (config_get_bool(conf, key, &tmp))
+   if (conf && config_get_bool(conf, key, &tmp))
       *value = tmp;
 }
 
@@ -7158,7 +7158,7 @@ static void config_baseline_read_uint(config_file_t *conf,
       const char *key, unsigned *value)
 {
    int tmp = 0;
-   if (config_get_int(conf, key, &tmp))
+   if (conf && config_get_int(conf, key, &tmp))
       *value = (tmp < 0 && string_is_equal(key,
                "audio_wasapi_sh_buffer_length")) ? 0 : (unsigned)tmp;
 }
@@ -7167,7 +7167,7 @@ static void config_baseline_read_float(config_file_t *conf,
       const char *key, float *value)
 {
    float tmp = 0.0f;
-   if (config_get_float(conf, key, &tmp))
+   if (conf && config_get_float(conf, key, &tmp))
       *value = tmp;
 }
 
@@ -7219,26 +7219,54 @@ static bool config_baseline_string_normalize(const char *key,
    return true;
 }
 
+static int config_baseline_search(const uint32_t *keys, size_t stride,
+      uint32_t count, uint32_t key);
+static void input_config_set_mouse_button(struct retro_keybind *bind,
+      const char *value);
+
+/* What the file leaves alone is read from @defaults' own pool, or from
+ * @field when the defaults themselves are being taken */
 static void config_baseline_add_string(config_baseline_t *baseline,
+      const config_baseline_t *defaults,
       const settings_t *scratch, const char *field, const char *key,
       config_file_t *conf, bool is_path)
 {
    size_t len;
+   const char *fallback = field;
    struct config_baseline_string *str;
    /* Read, normalised and kept in place at the end of the pool, which
     * only counts it once it is known to fit */
    char *value = baseline->pool + baseline->pool_used;
    size_t room = CONFIG_BASELINE_POOL_SIZE - baseline->pool_used;
 
+   /* A path kept outside settings_t is never compared */
+   if (     (uintptr_t)field <  (uintptr_t)scratch
+         || (uintptr_t)field >= (uintptr_t)(scratch + 1))
+      return;
    if (room > PATH_MAX_LENGTH)
       room = PATH_MAX_LENGTH;
    if (!room || baseline->str_count >= CONFIG_BASELINE_STRING_MAX)
       return;
-   strlcpy(value, field, room);
-   if (is_path)
-      config_get_path(conf, key, value, room);
+   if (conf && config_get_entry(conf, key))
+   {
+      if (is_path)
+         config_get_path(conf, key, value, room);
+      else
+         config_get_array(conf, key, value, room);
+   }
    else
-      config_get_array(conf, key, value, room);
+   {
+      if (defaults)
+      {
+         int idx  = config_baseline_search(
+               &defaults->strs[0].str_field_offset,
+               sizeof(defaults->strs[0]), defaults->str_count,
+               (uint32_t)((uintptr_t)field - (uintptr_t)scratch));
+         fallback = (idx < 0) ? "" : defaults->pool
+               + defaults->strs[idx].str_pool_offset;
+      }
+      strlcpy(value, fallback, room);
+   }
    if (!config_baseline_string_normalize(key, value, room))
       return;
    len = strlen(value) + 1;
@@ -7252,62 +7280,88 @@ static void config_baseline_add_string(config_baseline_t *baseline,
    baseline->pool_used  += (uint32_t)len;
 }
 
+/* Reads each bind of @conf over the defaults @baseline->binds starts
+ * from. A key is the previous one with another ending, and its value is
+ * read in place in @conf; the labels are never compared. A user no key
+ * of the file names keeps the defaults. */
 static void config_baseline_read_binds(config_baseline_t *baseline,
-      config_file_t *conf, const struct retro_keybind *const *defaults)
+      config_file_t *conf)
 {
    unsigned user;
+   const struct config_entry_list *list;
+   const uint32_t all = (uint32_t)((((uint64_t)1) << MAX_USERS) - 1);
+   /* The first one has the hotkeys too, which carry no number */
+   uint32_t named     = 1;
+
+   for (list = conf->entries; list && named != all; list = list->next)
+   {
+      if (     !list->key
+            || strncmp(list->key, "input_player",
+                  STRLEN_CONST("input_player")))
+         continue;
+      user = (unsigned)atoi(list->key + STRLEN_CONST("input_player"));
+      if (user >= 1 && user <= MAX_USERS)
+         named |= (uint32_t)1 << (user - 1);
+   }
+
    for (user = 0; user < MAX_USERS; user++)
    {
       unsigned i;
+      char key[64];
+      char prefix[2][16];
+      size_t prefix_len[2];
+
+      if (!(named & ((uint32_t)1 << user)))
+         continue;
+
+      prefix[0][0]  = '\0';
+      prefix[1][0]  = '\0';
+      input_config_get_prefix(prefix[0], sizeof(prefix[0]), user, false);
+      input_config_get_prefix(prefix[1], sizeof(prefix[1]), user, true);
+      prefix_len[0] = strlen(prefix[0]);
+      prefix_len[1] = strlen(prefix[1]);
+
       for (i = 0; i < RARCH_BIND_LIST_END; i++)
       {
+         size_t _len;
          const struct input_bind_map *map;
          struct config_entry_list *entry;
          struct retro_keybind *bind = &baseline->binds[user][i];
-         struct input_bind_label label = { NULL, NULL };
-         char prefix[16];
-         char key[NAME_MAX_LENGTH];
 
-         *bind = defaults[user][i];
          if (!RETRO_KEYBIND_VALID(bind) || !input_config_bind_map_get_valid(i))
             continue;
-         map = (const struct input_bind_map*)INPUT_CONFIG_BIND_MAP_GET(i);
-         if (!map->base)
+         map  = (const struct input_bind_map*)INPUT_CONFIG_BIND_MAP_GET(i);
+         if (!map->base || !prefix_len[map->meta ? 1 : 0])
             continue;
-         prefix[0] = '\0';
-         input_config_get_prefix(prefix, sizeof(prefix), user, map->meta);
-         if (!*prefix)
+         _len = prefix_len[map->meta ? 1 : 0];
+         memcpy(key, prefix[map->meta ? 1 : 0], _len);
+         key[_len++] = '_';
+         _len += strlcpy(key + _len, map->base, sizeof(key) - _len);
+         if (_len >= sizeof(key) - STRLEN_CONST("_axis"))
             continue;
-         fill_pathname_join_delim(key, prefix, map->base, '_', sizeof(key));
+
          entry = config_get_entry(conf, key);
          if (entry && entry->value && *entry->value)
             RETRO_KEYBIND_SET_KEY(bind, input_config_translate_str_to_rk(
                   entry->value, strlen(entry->value)));
-         input_config_parse_joy_button(key, conf, prefix, map->base,
-               bind, &label);
-         input_config_parse_joy_axis(key, conf, prefix, map->base,
-               bind, &label);
-         input_config_parse_mouse_button(key, conf, prefix,
-               map->base, bind);
-         if (label.joykey)
-            free(label.joykey);
-         if (label.joyaxis)
-            free(label.joyaxis);
+         strlcpy_lit(key + _len, "_btn", sizeof(key) - _len);
+         if ((entry = config_get_entry(conf, key)) && entry->value)
+            input_config_parse_joykey(entry->value, &bind->joykey);
+         strlcpy_lit(key + _len, "_axis", sizeof(key) - _len);
+         if ((entry = config_get_entry(conf, key)) && entry->value)
+            input_config_parse_joyaxis(entry->value, &bind->joyaxis);
+         strlcpy_lit(key + _len, "_mbtn", sizeof(key) - _len);
+         if ((entry = config_get_entry(conf, key)) && entry->value)
+            input_config_set_mouse_button(bind, entry->value);
       }
    }
 }
 
-static int config_baseline_search(const uint32_t *keys, size_t stride,
-      uint32_t count, uint32_t key);
-
-/* Writes every value @defaults registered back into @scratch.  Strings
- * go in at the size each row recorded for its field. */
+/* Writes every number @defaults registered back into @scratch.  Its
+ * strings are read where they are. */
 static void config_baseline_apply_defaults(
-      const config_baseline_t *defaults, settings_t *scratch,
-      const struct config_array_setting *arrays, int array_count,
-      const struct config_path_setting *paths, int path_count)
+      const config_baseline_t *defaults, settings_t *scratch)
 {
-   int i;
    uint32_t j;
    for (j = 0; j < defaults->num_count; j++)
    {
@@ -7336,33 +7390,10 @@ static void config_baseline_apply_defaults(
             break;
       }
    }
-   for (i = 0; i < array_count; i++)
-   {
-      int idx = config_baseline_search(&defaults->strs[0].str_field_offset,
-            sizeof(defaults->strs[0]), defaults->str_count,
-            (uint32_t)((uintptr_t)arrays[i].ptr - (uintptr_t)scratch));
-      if (idx >= 0)
-         strlcpy(arrays[i].ptr, defaults->pool
-               + defaults->strs[idx].str_pool_offset, arrays[i].array_len);
-   }
-   for (i = 0; i < path_count; i++)
-   {
-      int idx;
-      if (     (uintptr_t)paths[i].ptr <  (uintptr_t)scratch
-            || (uintptr_t)paths[i].ptr >= (uintptr_t)(scratch + 1))
-         continue;
-      idx = config_baseline_search(&defaults->strs[0].str_field_offset,
-            sizeof(defaults->strs[0]), defaults->str_count,
-            (uint32_t)((uintptr_t)paths[i].ptr - (uintptr_t)scratch));
-      if (idx >= 0)
-         strlcpy(paths[i].ptr, defaults->pool
-               + defaults->strs[idx].str_pool_offset, paths[i].path_len);
-   }
 }
 
-/* Fills @baseline from @conf over @defaults, or over the live settings
- * when @defaults is NULL - which is how the defaults themselves are
- * taken, from an empty configuration, before any file is loaded */
+/* Fills @baseline from @conf over @defaults. With neither, takes the
+ * live settings as they are: the defaults, before any file is loaded */
 static bool config_baseline_build(config_baseline_t *baseline,
       config_file_t *conf, const config_baseline_t *defaults)
 {
@@ -7409,8 +7440,7 @@ static bool config_baseline_build(config_baseline_t *baseline,
    if (!bools || !ints || !uints || !sizes || !floats || !arrays || !paths)
       goto end;
    if (defaults)
-      config_baseline_apply_defaults(defaults, scratch,
-            arrays, array_count, paths, path_count);
+      config_baseline_apply_defaults(defaults, scratch);
 
    for (i = 0; i < (unsigned)bool_count; i++)
    {
@@ -7439,6 +7469,7 @@ static bool config_baseline_build(config_baseline_t *baseline,
          type = CONFIG_BASELINE_INT_LO;
       if (     config_baseline_add(baseline, scratch, ints[i].ptr,
                   sizeof(*ints[i].ptr), type)
+            && conf
             && config_get_int(conf, ints[i].ident, &value))
          cfg_int_set(&ints[i], value);
    }
@@ -7453,7 +7484,7 @@ static bool config_baseline_build(config_baseline_t *baseline,
                sizeof(*uints[i].ptr), type))
       {
          int value = 0;
-         if (config_get_int(conf, uints[i].ident, &value))
+         if (conf && config_get_int(conf, uints[i].ident, &value))
             cfg_uint_set(&uints[i], (value < 0 && string_is_equal(
                         uints[i].ident, "audio_wasapi_sh_buffer_length"))
                   ? 0 : (unsigned)value);
@@ -7476,7 +7507,7 @@ static bool config_baseline_build(config_baseline_t *baseline,
                sizeof(*sizes[i].ptr), CONFIG_BASELINE_SIZE))
       {
          size_t tmp = 0;
-         if (config_get_size_t(conf, sizes[i].ident, &tmp))
+         if (conf && config_get_size_t(conf, sizes[i].ident, &tmp))
             *sizes[i].ptr = tmp;
          /* As the loader: a small rewind_buffer_size is in megabytes */
          if (     string_is_equal(sizes[i].ident, "rewind_buffer_size")
@@ -7516,10 +7547,14 @@ static bool config_baseline_build(config_baseline_t *baseline,
       values[3] = &scratch->uints.input_device_reservation_type[i];
       for (j = 0; j < ARRAY_SIZE(values); j++)
       {
-         snprintf(key, sizeof(key), "input_player%u_%s", i + 1, suffixes[j]);
-         if (config_baseline_add(baseline, scratch, values[j],
-                  sizeof(*values[j]), CONFIG_BASELINE_UINT))
+         if (     config_baseline_add(baseline, scratch, values[j],
+                  sizeof(*values[j]), CONFIG_BASELINE_UINT)
+               && conf)
+         {
+            snprintf(key, sizeof(key), "input_player%u_%s", i + 1,
+                  suffixes[j]);
             config_baseline_read_uint(conf, key, values[j]);
+         }
       }
    }
 #ifdef HAVE_NETWORKGAMEPAD
@@ -7527,10 +7562,13 @@ static bool config_baseline_build(config_baseline_t *baseline,
    {
       char key[64];
       bool *value = &scratch->bools.network_remote_enable_user[i];
-      snprintf(key, sizeof(key), "network_remote_enable_user_p%u", i + 1);
-      if (config_baseline_add(baseline, scratch, value, sizeof(*value),
-               CONFIG_BASELINE_BOOL))
+      if (     config_baseline_add(baseline, scratch, value, sizeof(*value),
+               CONFIG_BASELINE_BOOL)
+            && conf)
+      {
+         snprintf(key, sizeof(key), "network_remote_enable_user_p%u", i + 1);
          config_baseline_read_bool(conf, key, value);
+      }
    }
 #endif
    for (i = 0; i < MAX_LEDS; i++)
@@ -7551,27 +7589,37 @@ static bool config_baseline_build(config_baseline_t *baseline,
             sizeof(float), CONFIG_BASELINE_FLOAT);
       config_baseline_add(baseline, scratch, &scratch->floats.video_msg_color_b,
             sizeof(float), CONFIG_BASELINE_FLOAT);
-      if (config_get_hex(conf, "video_message_color", &msg_color))
+      if (conf && config_get_hex(conf, "video_message_color", &msg_color))
          config_set_message_color(scratch, msg_color);
    }
 
    config_normalize_video_scalars(scratch);
    config_normalize_speed_scalars(scratch);
-   config_migrate_favorites_size(conf, scratch);
-   config_migrate_confirm_quit(conf, scratch);
+   if (conf)
+   {
+      config_migrate_favorites_size(conf, scratch);
+      config_migrate_confirm_quit(conf, scratch);
+   }
 #ifdef HAVE_CHEEVOS
    {
       char value[PATH_MAX_LENGTH];
       strlcpy(value, scratch->arrays.cheevos_leaderboards_enable,
             sizeof(value));
-      config_get_array(conf, "cheevos_leaderboards_enable", value, sizeof(value));
+      if (conf)
+         config_get_array(conf, "cheevos_leaderboards_enable", value,
+               sizeof(value));
       config_migrate_leaderboards(scratch, value);
    }
 #endif
 
-   /* Numeric values are taken once every migration has run */
-   qsort(baseline->num_keys, baseline->num_count,
-         sizeof(baseline->num_keys[0]), config_baseline_key_cmp);
+   /* Numeric values are taken once every migration has run. Every
+    * build registers the same rows: the defaults have the sorted keys */
+   if (defaults && defaults->num_count == baseline->num_count)
+      memcpy(baseline->num_keys, defaults->num_keys,
+            baseline->num_count * sizeof(baseline->num_keys[0]));
+   else
+      qsort(baseline->num_keys, baseline->num_count,
+            sizeof(baseline->num_keys[0]), config_baseline_key_cmp);
    for (i = 0; i < baseline->num_count; i++)
    {
       const char *field = (const char*)scratch + (baseline->num_keys[i] >> 4);
@@ -7609,7 +7657,7 @@ static bool config_baseline_build(config_baseline_t *baseline,
 
    for (i = 0; i < (unsigned)array_count; i++)
       if (arrays[i].flags & CFG_BOOL_FLG_HANDLE)
-         config_baseline_add_string(baseline, scratch, arrays[i].ptr,
+         config_baseline_add_string(baseline, defaults, scratch, arrays[i].ptr,
                arrays[i].ident, conf, false);
    for (i = 0; i < (unsigned)path_count; i++)
       if (   (paths[i].flags & CFG_BOOL_FLG_HANDLE)
@@ -7617,18 +7665,19 @@ static bool config_baseline_build(config_baseline_t *baseline,
           || string_is_equal(paths[i].ident, "libretro_directory")
 #endif
          )
-         config_baseline_add_string(baseline, scratch, paths[i].ptr,
+         config_baseline_add_string(baseline, defaults, scratch, paths[i].ptr,
                paths[i].ident, conf, true);
    qsort(baseline->strs, baseline->str_count, sizeof(baseline->strs[0]),
          config_baseline_string_cmp);
 
-   {
-      const struct retro_keybind *bind_defaults[MAX_USERS];
+   if (defaults)
+      memcpy(baseline->binds, defaults->binds, sizeof(baseline->binds));
+   else
       for (i = 0; i < MAX_USERS; i++)
-         bind_defaults[i] = defaults
-               ? defaults->binds[i] : input_config_bind(i, 0);
-      config_baseline_read_binds(baseline, conf, bind_defaults);
-   }
+         memcpy(baseline->binds[i], input_config_bind(i, 0),
+               sizeof(baseline->binds[i]));
+   if (conf)
+      config_baseline_read_binds(baseline, conf);
    ret = true;
 
 end:
@@ -7709,7 +7758,6 @@ void config_baseline_menu_open(void)
 /* Main thread, from config_load() with the defaults in place */
 static void config_baseline_capture_defaults(void)
 {
-   config_file_t *empty;
    config_baseline_stale = true;
    /* Retired first: on a reload the menu may be up. The slots stay
     * allocated whatever happens here, as the video thread may be in
@@ -7726,15 +7774,12 @@ static void config_baseline_capture_defaults(void)
       if (!config_baseline_slots)
          return;
    }
-   if (!(empty = config_file_new_alloc()))
-      return;
    if (config_baseline_build(
             &config_baseline_slots[CONFIG_BASELINE_SLOT_DEFAULTS],
-            empty, NULL))
+            NULL, NULL))
       retro_atomic_store_release_int(
             &config_baseline_live[MENU_CHANGED_SETTING_SOURCE_DEFAULT],
             CONFIG_BASELINE_SLOT_DEFAULTS + 1);
-   config_file_free(empty);
 }
 
 /* After the drivers, so no thread can still be drawing the menu */
@@ -8527,6 +8572,14 @@ static bool config_load_file(const char *path, settings_t *settings)
          return true;
       return false;
    }
+
+#ifdef HAVE_MENU
+   /* Lent while it is still the file as it is on disk: the credentials
+    * and any appended files are merged into it below */
+   if (     config_baseline_stale
+         && (!path || string_is_equal(path, path_get(RARCH_PATH_CONFIG))))
+      config_baseline_update(conf);
+#endif
 
    bool_settings    = populate_settings_bool  (settings, &bool_settings_size);
    float_settings   = populate_settings_float (settings, &float_settings_size);
@@ -12827,7 +12880,9 @@ bool config_replace(bool config_replace_save_on_exit, char *path)
 
    path_set(RARCH_PATH_CONFIG, path);
 #if defined(HAVE_CONFIGFILE) && defined(HAVE_MENU)
-   config_baseline_global_changed(NULL);
+   /* The load that follows lends its own read of the file; until then
+    * the live settings are still the ones the baseline goes with */
+   config_baseline_stale = true;
 #endif
 
    retroarch_ctl(RARCH_CTL_UNSET_BLOCK_CONFIG_READ, NULL);
@@ -13491,11 +13546,61 @@ void input_config_set_autoconfig_binds(unsigned port, void *data)
    input_config_binds_changed();
 }
 
+static void input_config_set_mouse_button(struct retro_keybind *bind,
+      const char *value)
+{
+   RETRO_KEYBIND_SET_MBUTTON(bind, NO_BTN);
+
+   if (value[0] == 'w')
+   {
+      switch (value[1])
+      {
+         case 'u':
+            RETRO_KEYBIND_SET_MBUTTON(bind, RETRO_DEVICE_ID_MOUSE_WHEELUP);
+            break;
+         case 'd':
+            RETRO_KEYBIND_SET_MBUTTON(bind, RETRO_DEVICE_ID_MOUSE_WHEELDOWN);
+            break;
+         case 'h':
+            switch (value[2])
+            {
+               case 'u':
+                  RETRO_KEYBIND_SET_MBUTTON(bind, RETRO_DEVICE_ID_MOUSE_HORIZ_WHEELUP);
+                  break;
+               case 'd':
+                  RETRO_KEYBIND_SET_MBUTTON(bind, RETRO_DEVICE_ID_MOUSE_HORIZ_WHEELDOWN);
+                  break;
+            }
+            break;
+      }
+   }
+   else
+   {
+      switch (atoi(value))
+      {
+         case 1:
+            RETRO_KEYBIND_SET_MBUTTON(bind, RETRO_DEVICE_ID_MOUSE_LEFT);
+            break;
+         case 2:
+            RETRO_KEYBIND_SET_MBUTTON(bind, RETRO_DEVICE_ID_MOUSE_RIGHT);
+            break;
+         case 3:
+            RETRO_KEYBIND_SET_MBUTTON(bind, RETRO_DEVICE_ID_MOUSE_MIDDLE);
+            break;
+         case 4:
+            RETRO_KEYBIND_SET_MBUTTON(bind, RETRO_DEVICE_ID_MOUSE_BUTTON_4);
+            break;
+         case 5:
+            RETRO_KEYBIND_SET_MBUTTON(bind, RETRO_DEVICE_ID_MOUSE_BUTTON_5);
+            break;
+      }
+   }
+}
+
 void input_config_parse_mouse_button(char *s,
       void *conf_data, const char *prefix,
       const char *btn, void *bind_data)
 {
-   int val;
    char tmp[64], key[64];
    config_file_t *conf        = (config_file_t*)conf_data;
    struct retro_keybind *bind = (struct retro_keybind*)bind_data;
@@ -13505,55 +13610,7 @@ void input_config_parse_mouse_button(char *s,
    fill_pathname_join_delim(key, s, "mbtn", '_', sizeof(key));
 
    if (config_get_array(conf, key, tmp, sizeof(tmp)))
-   {
-      RETRO_KEYBIND_SET_MBUTTON(bind, NO_BTN);
-
-      if (tmp[0]=='w')
-      {
-         switch (tmp[1])
-         {
-            case 'u':
-               RETRO_KEYBIND_SET_MBUTTON(bind, RETRO_DEVICE_ID_MOUSE_WHEELUP);
-               break;
-            case 'd':
-               RETRO_KEYBIND_SET_MBUTTON(bind, RETRO_DEVICE_ID_MOUSE_WHEELDOWN);
-               break;
-            case 'h':
-               switch (tmp[2])
-               {
-                  case 'u':
-                     RETRO_KEYBIND_SET_MBUTTON(bind, RETRO_DEVICE_ID_MOUSE_HORIZ_WHEELUP);
-                     break;
-                  case 'd':
-                     RETRO_KEYBIND_SET_MBUTTON(bind, RETRO_DEVICE_ID_MOUSE_HORIZ_WHEELDOWN);
-                     break;
-               }
-               break;
-         }
-      }
-      else
-      {
-         val = atoi(tmp);
-         switch (val)
-         {
-            case 1:
-               RETRO_KEYBIND_SET_MBUTTON(bind, RETRO_DEVICE_ID_MOUSE_LEFT);
-               break;
-            case 2:
-               RETRO_KEYBIND_SET_MBUTTON(bind, RETRO_DEVICE_ID_MOUSE_RIGHT);
-               break;
-            case 3:
-               RETRO_KEYBIND_SET_MBUTTON(bind, RETRO_DEVICE_ID_MOUSE_MIDDLE);
-               break;
-            case 4:
-               RETRO_KEYBIND_SET_MBUTTON(bind, RETRO_DEVICE_ID_MOUSE_BUTTON_4);
-               break;
-            case 5:
-               RETRO_KEYBIND_SET_MBUTTON(bind, RETRO_DEVICE_ID_MOUSE_BUTTON_5);
-               break;
-         }
-      }
-   }
+      input_config_set_mouse_button(bind, tmp);
 }
 
 void input_config_parse_joy_axis(char *s,
