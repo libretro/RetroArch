@@ -29,6 +29,7 @@
 #include <file/file_path.h>
 #include <file/archive_file.h>
 #include <lists/string_list.h>
+#include <lists/file_list.h>
 #include <formats/rjson.h>
 #include <formats/rjson_stream.h>
 #include <retro_atomic.h>
@@ -94,6 +95,13 @@ struct content_playlist
    struct playlist_entry *entries_mem;
    size_t entries_len;
    size_t entries_cap;
+
+   /* Entry strings read from the file: copied one after another into
+    * blocks the playlist owns, not a strdup() each. Strings set later
+    * (an update, a rename) are strdup()ed as before, so a long session
+    * does not grow it; one replaced is left in its block. Released
+    * with the playlist. NULL until the first is read. */
+   struct file_list_strings *strings;
 
    playlist_manual_scan_record_t scan_record; /* ptr alignment */
    playlist_config_t config;                  /* size_t alignment */
@@ -661,7 +669,30 @@ static bool playlist_entries_fit(playlist_t *playlist, size_t n)
    return true;
 }
 
-static void playlist_free_entry(struct playlist_entry *entry);
+/* An entry string the playlist read from its file lies in its store
+ * and goes with it; any other is the entry's own allocation */
+static void playlist_str_free(const playlist_t *playlist, char *s)
+{
+   if (s && !(playlist && file_list_strings_has(playlist->strings, s)))
+      free(s);
+}
+
+/* A string read from the file: into the store, sized from the file on
+ * first use, or strdup()ed when no block can be had */
+static char *playlist_str_read(playlist_t *playlist, const char *s)
+{
+   char *out;
+   if (!playlist->strings)
+      playlist->strings = file_list_strings_new((size_t)(
+            playlist->file_size > 0 && playlist->file_size < (1 << 20)
+            ? playlist->file_size : (1 << 20)));
+   if ((out = file_list_strings_dup(playlist->strings, s)))
+      return out;
+   return strdup(s);
+}
+
+static void playlist_free_entry(const playlist_t *playlist,
+      struct playlist_entry *entry);
 
 /* Room for a new first entry: what is before the first where there is
  * some, else the entries moved into an allocation with as much room
@@ -705,14 +736,14 @@ static bool playlist_entries_push_front(playlist_t *playlist)
    {
       if (!full)
          return false;
-      playlist_free_entry(&playlist->entries[len - 1]);
+      playlist_free_entry(playlist, &playlist->entries[len - 1]);
       memmove(playlist->entries + 1, playlist->entries,
             (len - 1) * sizeof(*playlist->entries));
       return true;
    }
    if (full)
    {
-      playlist_free_entry(&playlist->entries[len - 1]);
+      playlist_free_entry(playlist, &playlist->entries[len - 1]);
       playlist->entries_len--;
    }
    playlist->entries--;
@@ -760,31 +791,22 @@ void playlist_get_index(playlist_t *playlist,
  *
  * Frees playlist entry.
  **/
-static void playlist_free_entry(struct playlist_entry *entry)
+static void playlist_free_entry(const playlist_t *playlist,
+      struct playlist_entry *entry)
 {
    if (!entry)
       return;
 
-   if (entry->path)
-      free(entry->path);
-   if (entry->label)
-      free(entry->label);
-   if (entry->core_path)
-      free(entry->core_path);
-   if (entry->core_name)
-      free(entry->core_name);
-   if (entry->db_name)
-      free(entry->db_name);
-   if (entry->crc32)
-      free(entry->crc32);
-   if (entry->subsystem_ident)
-      free(entry->subsystem_ident);
-   if (entry->subsystem_name)
-      free(entry->subsystem_name);
-   if (entry->runtime_str)
-      free(entry->runtime_str);
-   if (entry->last_played_str)
-      free(entry->last_played_str);
+   playlist_str_free(playlist, entry->path);
+   playlist_str_free(playlist, entry->label);
+   playlist_str_free(playlist, entry->core_path);
+   playlist_str_free(playlist, entry->core_name);
+   playlist_str_free(playlist, entry->db_name);
+   playlist_str_free(playlist, entry->crc32);
+   playlist_str_free(playlist, entry->subsystem_ident);
+   playlist_str_free(playlist, entry->subsystem_name);
+   playlist_str_free(playlist, entry->runtime_str);
+   playlist_str_free(playlist, entry->last_played_str);
    if (entry->subsystem_roms)
       string_list_free(entry->subsystem_roms);
    if (entry->path_id)
@@ -838,7 +860,7 @@ void playlist_delete_index(playlist_t *playlist,
    /* Free unwanted entry */
    entry_to_delete = (struct playlist_entry *)(playlist->entries + idx);
    if (entry_to_delete)
-      playlist_free_entry(entry_to_delete);
+      playlist_free_entry(playlist, entry_to_delete);
 
    /* Shift remaining entries to fill the gap */
    memmove(playlist->entries + idx, playlist->entries + idx + 1,
@@ -881,7 +903,7 @@ void playlist_delete_by_path(playlist_t *playlist,
             &playlist->entries[i], &playlist->config))
       {
          /* Free the matching entry */
-         playlist_free_entry(&playlist->entries[i]);
+         playlist_free_entry(playlist, &playlist->entries[i]);
          deleted_any = true;
          continue;
       }
@@ -1239,15 +1261,16 @@ void playlist_dedup_free(playlist_dedup_t *dedup)
  *
  * Returns: true when the field now holds a copy of @src.
  **/
-static bool playlist_entry_replace_str(char **dst, const char *src)
+static bool playlist_entry_replace_str(const playlist_t *playlist,
+      char **dst, const char *src)
 {
    char *replacement = strdup(src);
 
    if (!replacement)
       return false;
 
-   if (*dst)
-      free(*dst);
+   /* One read from the file stays in the store until it goes */
+   playlist_str_free(playlist, *dst);
    *dst = replacement;
 
    return true;
@@ -1265,7 +1288,7 @@ void playlist_update(playlist_t *playlist, size_t idx,
 
    if (update_entry->path && (update_entry->path != entry->path))
    {
-      if (playlist_entry_replace_str(&entry->path, update_entry->path))
+      if (playlist_entry_replace_str(playlist, &entry->path, update_entry->path))
       {
          /* The id describes the path that was just replaced. It is
           * dropped only where the replacement landed; a path left as it
@@ -1282,31 +1305,31 @@ void playlist_update(playlist_t *playlist, size_t idx,
 
    if (update_entry->label && (update_entry->label != entry->label))
    {
-      if (playlist_entry_replace_str(&entry->label, update_entry->label))
+      if (playlist_entry_replace_str(playlist, &entry->label, update_entry->label))
          playlist->flags |= CNT_PLAYLIST_FLG_MOD;
    }
 
    if (update_entry->core_path && (update_entry->core_path != entry->core_path))
    {
-      if (playlist_entry_replace_str(&entry->core_path, update_entry->core_path))
+      if (playlist_entry_replace_str(playlist, &entry->core_path, update_entry->core_path))
          playlist->flags |= CNT_PLAYLIST_FLG_MOD;
    }
 
    if (update_entry->core_name && (update_entry->core_name != entry->core_name))
    {
-      if (playlist_entry_replace_str(&entry->core_name, update_entry->core_name))
+      if (playlist_entry_replace_str(playlist, &entry->core_name, update_entry->core_name))
          playlist->flags |= CNT_PLAYLIST_FLG_MOD;
    }
 
    if (update_entry->db_name && (update_entry->db_name != entry->db_name))
    {
-      if (playlist_entry_replace_str(&entry->db_name, update_entry->db_name))
+      if (playlist_entry_replace_str(playlist, &entry->db_name, update_entry->db_name))
          playlist->flags |= CNT_PLAYLIST_FLG_MOD;
    }
 
    if (update_entry->crc32 && (update_entry->crc32 != entry->crc32))
    {
-      if (playlist_entry_replace_str(&entry->crc32, update_entry->crc32))
+      if (playlist_entry_replace_str(playlist, &entry->crc32, update_entry->crc32))
          playlist->flags |= CNT_PLAYLIST_FLG_MOD;
    }
 }
@@ -1324,7 +1347,7 @@ void playlist_update_runtime(playlist_t *playlist, size_t idx,
 
    if (update_entry->path && (update_entry->path != entry->path))
    {
-      if (playlist_entry_replace_str(&entry->path, update_entry->path))
+      if (playlist_entry_replace_str(playlist, &entry->path, update_entry->path))
       {
          if (entry->path_id)
          {
@@ -1339,7 +1362,7 @@ void playlist_update_runtime(playlist_t *playlist, size_t idx,
 
    if (update_entry->core_path && (update_entry->core_path != entry->core_path))
    {
-      if (playlist_entry_replace_str(&entry->core_path, update_entry->core_path)
+      if (playlist_entry_replace_str(playlist, &entry->core_path, update_entry->core_path)
             && register_update)
          playlist->flags   |= CNT_PLAYLIST_FLG_MOD;
    }
@@ -1416,14 +1439,14 @@ void playlist_update_runtime(playlist_t *playlist, size_t idx,
 
    if (update_entry->runtime_str && (update_entry->runtime_str != entry->runtime_str))
    {
-      if (playlist_entry_replace_str(&entry->runtime_str, update_entry->runtime_str)
+      if (playlist_entry_replace_str(playlist, &entry->runtime_str, update_entry->runtime_str)
             && register_update)
          playlist->flags   |= CNT_PLAYLIST_FLG_MOD;
    }
 
    if (update_entry->last_played_str && (update_entry->last_played_str != entry->last_played_str))
    {
-      if (playlist_entry_replace_str(&entry->last_played_str,
+      if (playlist_entry_replace_str(playlist, &entry->last_played_str,
                update_entry->last_played_str)
             && register_update)
          playlist->flags    |= CNT_PLAYLIST_FLG_MOD;
@@ -2821,12 +2844,15 @@ void playlist_free(playlist_t *playlist)
          struct playlist_entry *entry = &playlist->entries[i];
 
          if (entry)
-            playlist_free_entry(entry);
+            playlist_free_entry(playlist, entry);
       }
 
       free(playlist->entries_mem);
    }
 
+   /* A task borrowing the entry strings may hold the store on: the
+    * last one out frees it */
+   file_list_strings_release(playlist->strings);
    free(playlist);
 }
 
@@ -2847,9 +2873,12 @@ void playlist_clear(playlist_t *playlist)
       struct playlist_entry *entry = &playlist->entries[i];
 
       if (entry)
-         playlist_free_entry(entry);
+         playlist_free_entry(playlist, entry);
    }
    playlist->entries_len = 0;
+   /* No entry is left to point into the store */
+   file_list_strings_release(playlist->strings);
+   playlist->strings     = NULL;
 }
 
 /**
@@ -2998,9 +3027,9 @@ static bool JSONStringHandler(void *context, const char *pValue, size_t len)
                && len
                && (pValue && *pValue))
          {
-            if (*pCtx->current_string_val)
-                free(*pCtx->current_string_val);
-             *pCtx->current_string_val = strdup(pValue);
+            playlist_str_free(pCtx->playlist, *pCtx->current_string_val);
+            *pCtx->current_string_val = playlist_str_read(pCtx->playlist,
+                  pValue);
          }
       }
    }
@@ -3012,9 +3041,9 @@ static bool JSONStringHandler(void *context, const char *pValue, size_t len)
                && len
                && (pValue && *pValue))
          {
-            /* handle any top-level playlist metadata here */
-            if (*pCtx->current_string_val)
-                free(*pCtx->current_string_val);
+            /* handle any top-level playlist metadata here: few, and
+             * strdup()ed as the playlist's own fields always are */
+            playlist_str_free(pCtx->playlist, *pCtx->current_string_val);
             *pCtx->current_string_val = strdup(pValue);
          }
       }
@@ -3356,7 +3385,7 @@ static void playlist_parse_close_io(playlist_parse_t *p)
             && p->context.current_entry ==
                   p->playlist->entries + p->playlist->entries_len)
       {
-         playlist_free_entry(p->context.current_entry);
+         playlist_free_entry(p->playlist, p->context.current_entry);
          p->context.current_entry = NULL;
       }
       rjson_free(p->parser);
@@ -3393,7 +3422,7 @@ static void playlist_rebase_scan_record(playlist_t *playlist,
             playlist->base_content_directory, oldref_len,
             playlist->config.base_content_directory, newref_len,
             sizeof(tmp));
-      playlist_entry_replace_str(&playlist->scan_record.content_dir, tmp);
+      playlist_entry_replace_str(playlist, &playlist->scan_record.content_dir, tmp);
    }
    if (playlist->scan_record.dat_file_path && *playlist->scan_record.dat_file_path)
    {
@@ -3403,7 +3432,7 @@ static void playlist_rebase_scan_record(playlist_t *playlist,
             playlist->base_content_directory, oldref_len,
             playlist->config.base_content_directory, newref_len,
             sizeof(tmp));
-      playlist_entry_replace_str(&playlist->scan_record.dat_file_path, tmp);
+      playlist_entry_replace_str(playlist, &playlist->scan_record.dat_file_path, tmp);
    }
 }
 
@@ -3581,7 +3610,7 @@ stopped:
    if (     p->context.current_entry
          && p->context.current_entry ==
                playlist->entries + playlist->entries_len)
-      playlist_free_entry(p->context.current_entry);
+      playlist_free_entry(playlist, p->context.current_entry);
 
    playlist_parse_enter_autofix(p);
    return (p->phase == PLAYLIST_PARSE_PHASE_ERROR) ? -1 : 1;
@@ -3642,22 +3671,22 @@ static int playlist_parse_step_old(playlist_parse_t *p,
 
          /* Path */
          if (*line_buf[0])
-            entry->path      = strdup(line_buf[0]);
+            entry->path      = playlist_str_read(playlist, line_buf[0]);
          /* Label */
          if (*line_buf[1])
-            entry->label     = strdup(line_buf[1]);
+            entry->label     = playlist_str_read(playlist, line_buf[1]);
          /* Core_path */
          if (*line_buf[2])
-            entry->core_path = strdup(line_buf[2]);
+            entry->core_path = playlist_str_read(playlist, line_buf[2]);
          /* Core_name */
          if (*line_buf[3])
-            entry->core_name = strdup(line_buf[3]);
+            entry->core_name = playlist_str_read(playlist, line_buf[3]);
          /* CRC32 */
          if (*line_buf[4])
-            entry->crc32     = strdup(line_buf[4]);
+            entry->crc32     = playlist_str_read(playlist, line_buf[4]);
          /* db_name */
          if (*line_buf[5])
-            entry->db_name   = strdup(line_buf[5]);
+            entry->db_name   = playlist_str_read(playlist, line_buf[5]);
          continue;
       }
       /* If fewer than 'PLAYLIST_ENTRIES' lines were
@@ -3811,7 +3840,7 @@ static int playlist_parse_step_autofix(playlist_parse_t *p,
          /* A path that cannot be replaced keeps the one it had. The
           * entry stays usable under its old base directory, which is
           * better than losing the path it was found by. */
-         if (!playlist_entry_replace_str(&entry->path, tmp_entry_path))
+         if (!playlist_entry_replace_str(playlist, &entry->path, tmp_entry_path))
             continue;
 
          /* Fix subsystem roms paths*/
@@ -3897,6 +3926,7 @@ static playlist_parse_t *playlist_parse_begin_ex(
    playlist->entries_mem                    = NULL;
    playlist->entries_len                    = 0;
    playlist->entries_cap                    = 0;
+   playlist->strings                        = NULL;
    playlist->label_display_mode             = LABEL_DISPLAY_MODE_DEFAULT;
    playlist->right_thumbnail_mode           = PLAYLIST_THUMBNAIL_MODE_DEFAULT;
    playlist->left_thumbnail_mode            = PLAYLIST_THUMBNAIL_MODE_DEFAULT;

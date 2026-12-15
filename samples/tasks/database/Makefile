@@ -99,6 +99,7 @@ SOURCES_C := \
 	$(CORE_DIR)/core_info.c \
 	$(CORE_DIR)/msg_hash.c \
 	$(CORE_DIR)/playlist.c \
+	$(CORE_DIR)/libretro-common/lists/file_list.c \
 	$(CORE_DIR)/manual_content_scan.c \
 	$(CORE_DIR)/verbosity.c \
 	$(CORE_DIR)/samples/ui_companion_log_stub.c \
