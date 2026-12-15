@@ -75,6 +75,9 @@ __asm__ (
       "  stfd 31, 328(4)\n"
 #endif
 #if defined(__ALTIVEC__) || defined(__VSX__)
+      "  mfvscr 0\n"
+      "  li 5, 528\n"
+      "  stvx 0, 4, 5\n"
       "  li 5, 336\n"
       "  stvx 20, 4, 5\n"
       "  li 5, 352\n"
@@ -124,7 +127,7 @@ __asm__ (
       "  mtcr 0\n"
 #if !defined(_SOFT_FLOAT) && !defined(__NO_FPRS__)
       "  lfd 0, 184(3)\n"
-      "  mtfsf 0xff, 0\n"
+      "  mtfsf 0xff, 0, 1, 0\n"
       "  lfd 14, 192(3)\n"
       "  lfd 15, 200(3)\n"
       "  lfd 16, 208(3)\n"
@@ -145,6 +148,9 @@ __asm__ (
       "  lfd 31, 328(3)\n"
 #endif
 #if defined(__ALTIVEC__) || defined(__VSX__)
+      "  li 5, 528\n"
+      "  lvx 0, 3, 5\n"
+      "  mtvscr 0\n"
       "  li 5, 336\n"
       "  lvx 20, 3, 5\n"
       "  li 5, 352\n"
@@ -212,7 +218,7 @@ cothread_t co_create(unsigned int size, void (*entrypoint)(void))
       return NULL;
 
    ptr = (uint64_t*)handle;
-   memset(ptr, 0, 66 * sizeof(*ptr));
+   memset(ptr, 0, 68 * sizeof(*ptr));
 
    sp = (uintptr_t)ptr + (size_t)size + 1024 - 32;
    memset((void*)sp, 0, 32);
@@ -223,6 +229,10 @@ cothread_t co_create(unsigned int size, void (*entrypoint)(void))
    ptr[1]  = toc;
    ptr[20] = (uint64_t)(uintptr_t)co_entry;
    ptr[22] = (uint64_t)(uintptr_t)entrypoint;
+#if defined(__ALTIVEC__) || defined(__VSX__)
+   __asm__ __volatile__("mfvscr 0\n\tstvx 0, 0, %0"
+         : : "r"(&ptr[66]) : "v0", "memory");
+#endif
 #if !defined(_SOFT_FLOAT) && !defined(__NO_FPRS__)
    __asm__ __volatile__("mffs %0" : "=f"(fpscr));
    memcpy(&ptr[23], &fpscr, sizeof(fpscr));
