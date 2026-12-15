@@ -899,6 +899,39 @@ static void t_failed_serialize_movie_no_base(void)
    state_manager_event_deinit(&rs, NULL);
 }
 
+static void t_empty_history_hotkey(void)
+{
+   struct state_manager_rewind_state rs;
+   char s[64];
+   unsigned t = 0, calls;
+   memset(&rs, 0, sizeof(rs));
+   core_state_size = sizeof(core_state);
+   core_refuses_state = false;
+   memset(core_state, 0x55, sizeof(core_state));
+   core_serialize_fails = true;
+   state_manager_event_init(&rs, 1 << 20);
+   CHECK(rs.state != NULL, "no rewind buffer");
+   if (!rs.state)
+   {
+      core_serialize_fails = false;
+      return;
+   }
+   calls = core_unserialize_calls;
+   state_manager_check_rewind(&rs, NULL, false, 1, false, s, sizeof(s), &t);
+   state_manager_check_rewind(&rs, NULL, true, 1, false, s, sizeof(s), &t);
+   CHECK(core_unserialize_calls == calls && core_state[0] == 0x55,
+         "empty history restored an uninitialized block");
+   core_serialize_fails = false;
+   rewind_push_mark(&rs, 7);
+   state_manager_check_rewind(&rs, NULL, true, 1, false, s, sizeof(s), &t);
+   CHECK(core_unserialize_calls == calls + 1 && core_state[0] == 7,
+         "rewind did not recover after the first successful save");
+   core_state[0] = 9;
+   state_manager_check_rewind(&rs, NULL, true, 1, false, s, sizeof(s), &t);
+   CHECK(core_state[0] == 7, "the oldest valid state was not retained");
+   state_manager_event_deinit(&rs, NULL);
+}
+
 int main(void)
 {
    printf("state_rewind:\n");
@@ -918,6 +951,7 @@ int main(void)
    t_failed_serialize_push();
    t_failed_serialize_movie();
    t_failed_serialize_movie_no_base();
+   t_empty_history_hotkey();
    t_pathological_state_size();
    t_decompress_oob();
    t_decompress_atomic();
