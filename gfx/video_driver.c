@@ -7544,6 +7544,8 @@ static VIDEO_NOINLINE void video_driver_views_frame(
    video_views_map_t *core = &video_st->views_core;
    const video_views_map_t *laid = core;
    const video_views_map_t *frame = &video_st->views_frame;
+   const video_screen_values_t *resolved = video_st->screens_resolved;
+   unsigned screen;
 #ifdef HAVE_THREADS
    /* A Win32 window drag has the video thread redraw the cached frame
     * beside the main thread, whose state this is: it lays out what was
@@ -7554,6 +7556,7 @@ static VIDEO_NOINLINE void video_driver_views_frame(
       const video_views_redraw_t *rd = video_driver_views_redraw(video_st);
       laid     = &rd->core;
       frame    = &rd->frame;
+      resolved = rd->resolved;
    }
 #endif
 #ifdef HAVE_VIDEO_WINDOWS
@@ -7561,19 +7564,11 @@ static VIDEO_NOINLINE void video_driver_views_frame(
 #endif
    if (!redraw)
       video_driver_screens_resolve(video_st, settings);
-#ifdef HAVE_THREADS
-   else
+   for (screen = 0; screen < RETRO_VIDEO_VIEWS_MAX; screen++)
    {
-      /* One copy for the headset and the views */
-      unsigned i;
-      for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
-      {
-         video_info->headset_screens[i] =
-               video_st->views_redraw.resolved[i].xr;
-         video_views_xr_normalize(&video_info->headset_screens[i]);
-      }
+      video_info->headset_screens[screen] = resolved[screen].xr;
+      video_views_xr_normalize(&video_info->headset_screens[screen]);
    }
-#endif
    /* The core's map, or one its frames are cut into */
    map         = &video_st->views;
    if (!map->num_views)
@@ -10365,9 +10360,7 @@ void video_driver_ff_frameskip_decide(retro_time_t now)
    video_st->ff_last_time = now;
 }
 
-/* Resolved here, not read from screens_resolved: this frame's fill
- * comes later. A redraw's come from its views' copy, in
- * video_driver_views_frame. */
+/* Standalone callers have no views pass to supply the screen settings. */
 static void video_driver_headset_screens(
       video_driver_state_t *video_st, const settings_t *settings,
       video_screen_xr_t *screens)
@@ -10400,7 +10393,7 @@ static void video_driver_headset_menu(const settings_t *settings,
    video_views_xr_normalize(menu);
 }
 
-void video_driver_build_info(video_frame_info_t *video_info)
+static void video_driver_build_info_base(video_frame_info_t *video_info)
 {
    video_viewport_settings_t *custom_vp             = NULL;
    runloop_state_t *runloop_st             = runloop_state_get_ptr();
@@ -10463,8 +10456,6 @@ void video_driver_build_info(video_frame_info_t *video_info)
    video_info->bfi_dark_frames             = settings->uints.video_bfi_dark_frames;
    video_info->shader_subframes            = video_st->headset_interval
       ? 1 : settings->uints.video_shader_subframes;
-   video_driver_headset_screens(video_st, settings,
-         video_info->headset_screens);
    video_driver_headset_menu(settings, &video_info->headset_menu);
    video_info->headset_menu_placed         = settings->bools.video_openxr_menu_placed;
    video_info->headset_menu_follow         = settings->bools.video_openxr_menu_follow;
@@ -10822,6 +10813,13 @@ void video_driver_build_info(video_frame_info_t *video_info)
    video_info->userdata                      = video_st->data;
 #endif
 
+}
+
+void video_driver_build_info(video_frame_info_t *video_info)
+{
+   video_driver_build_info_base(video_info);
+   video_driver_headset_screens(&video_driver_st, config_get_ptr(),
+         video_info->headset_screens);
 }
 
 /**
@@ -13072,7 +13070,7 @@ static void video_driver_frame_present(const void *data, unsigned width,
 
    core_dims = dims;
 
-   video_driver_build_info(&video_info);
+   video_driver_build_info_base(&video_info);
    video_info.frame_time  = new_time;
    video_info.frame_mark  = new_mark;
    recording_gpu_frame_info(&video_info, true);
