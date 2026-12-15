@@ -71,7 +71,7 @@ struct rbmp
    int bpp, flip_vertically, pad, width, easy;
    /* RLE4/RLE8: column the next row starts at, blank rows still to
     * write before it, and whether the data has ended */
-   int rle, rle_x, rle_skip, rle_done;
+   int rle_x, rle_skip, rle_done;
    int rshift, gshift, bshift, ashift;
    int rcount, gcount, bcount, acount;
    /* Bitmask modes whose channels are each a contiguous run of at most
@@ -663,7 +663,6 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
       bmp->width    = width;
       bmp->pad      = pad;
       bmp->phase    = rle ? RBMP_PHASE_RLE : RBMP_PHASE_PAL;
-      bmp->rle      = rle;
       bmp->rle_x    = 0;
       bmp->rle_skip = 0;
       bmp->rle_done = 0;
@@ -991,7 +990,9 @@ static void rbmp_rle_rows(rbmp_t *bmp, int nrows)
                dx = s->img_buffer[0];
                dy = s->img_buffer[1];
                s->img_buffer += 2;
-               x += dx;
+               /* Clamped: deltas alone would otherwise carry x past
+                * INT_MAX and negative, writing before the row */
+               x  = (dx < n - x) ? x + dx : n;
                if (dy)
                {
                   bmp->rle_x    = x;

@@ -891,6 +891,96 @@ static void test_rle(void)
    failures += rle_check("BMP RLE4", file, len, 5, 2, want4);
 }
 
+/* RLE refused where the format does not define it: top-down, and a
+ * compression that does not match the depth */
+static void test_rle_refused(void)
+{
+   static const uint8_t data[] = { 2, 1, 0, 1 };
+   uint8_t  file[1200];
+   uint32_t *out = NULL;
+   unsigned w = 0, h = 0;
+   size_t   len;
+   int      rc;
+
+   len = make_rle_bmp(file, 2, 1, 8, data, sizeof(data));
+   put32le(file + 22, (uint32_t)-1);
+   rc  = rows_decode(file, len, true, 0, NULL, &out, &w, &h);
+   free(out);
+   if (rc == IMAGE_PROCESS_END)
+   {
+      printf("[ERROR] BMP top-down RLE8 decoded\n");
+      failures++;
+   }
+   else
+      printf("[SUCCESS] BMP top-down RLE8 refused\n");
+
+   len = make_rle_bmp(file, 2, 1, 8, data, sizeof(data));
+   put32le(file + 30, 2);
+   out = NULL;
+   rc  = rows_decode(file, len, true, 0, NULL, &out, &w, &h);
+   free(out);
+   if (rc == IMAGE_PROCESS_END)
+   {
+      printf("[ERROR] BMP 8bpp RLE4 decoded\n");
+      failures++;
+   }
+   else
+      printf("[SUCCESS] BMP 8bpp RLE4 refused\n");
+}
+
+/* Deltas within one row add up past INT_MAX: 16843009 x 255 is
+ * 0xFFFFFFFF, so an unclamped column ends at -1 and the run after
+ * it writes before the row, then over pixel 0.  Clamped, the run
+ * lands past the width and the row stays blank. */
+static void test_rle_delta_clamp(void)
+{
+   const size_t ndelta = 16843009u;
+   const size_t off    = 54 + 1024;
+   const size_t len    = off + ndelta * 4 + 2;
+   uint8_t  *file      = (uint8_t*)calloc(1, len);
+   uint8_t  *d;
+   uint32_t *out       = NULL;
+   unsigned  w = 0, h = 0, i, bad = 0;
+   size_t    k;
+   int       rc;
+
+   if (!file)
+   {
+      printf("[ERROR] BMP RLE8 delta clamp: no memory\n");
+      failures++;
+      return;
+   }
+   make_bmp_header(file, 16, 1, 8, 1);
+   put32le(file + 10, (uint32_t)off);
+   for (k = 0; k < 256; k++)
+      file[54 + 4 * k] = 0x41;
+   d = file + off;
+   for (k = 0; k < ndelta; k++, d += 4)
+   {
+      d[0] = 0;
+      d[1] = 2;
+      d[2] = 255;
+      d[3] = 0;
+   }
+   d[0] = 2;
+   d[1] = 7;
+
+   rc = rows_decode(file, len, true, 0, NULL, &out, &w, &h);
+   if (rc == IMAGE_PROCESS_END && out && w == 16 && h == 1)
+      for (i = 0; i < 16; i++)
+         if (out[i])
+            bad++;
+   if (rc != IMAGE_PROCESS_END || !out || bad)
+   {
+      printf("[ERROR] BMP RLE8 delta clamp: rc=%d nonblank=%u\n", rc, bad);
+      failures++;
+   }
+   else
+      printf("[SUCCESS] BMP RLE8 deltas past INT_MAX stay in the row\n");
+   free(out);
+   free(file);
+}
+
 int main(void)
 {
    test_img_y_int_min();
@@ -906,6 +996,8 @@ int main(void)
    test_short_rows_not_left_unwritten();
    test_set_rows();
    test_rle();
+   test_rle_refused();
+   test_rle_delta_clamp();
 
    if (failures)
    {
