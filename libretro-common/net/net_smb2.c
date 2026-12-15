@@ -1913,9 +1913,10 @@ static int rsmb_create(struct rsmb_ctx *c, const char *path,
       return -1;
    if (c->status != STATUS_SUCCESS || rlen < 88)
    {
-      rsmb_err(c, c->status == STATUS_OBJECT_NAME_NOT_FOUND ? "not found" : "open refused");
-      if (     c->status == STATUS_OBJECT_NAME_NOT_FOUND
-            || c->status == STATUS_OBJECT_PATH_NOT_FOUND)
+      int missing =  c->status == STATUS_OBJECT_NAME_NOT_FOUND
+                  || c->status == STATUS_OBJECT_PATH_NOT_FOUND;
+      rsmb_err(c, missing ? "not found" : "open refused");
+      if (missing)
          return -ENOENT;
       return c->status == STATUS_OBJECT_NAME_COLLISION ? -EEXIST : -1;
    }

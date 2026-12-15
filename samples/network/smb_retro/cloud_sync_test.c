@@ -2,7 +2,8 @@
  * VFS connects privately on another, as during a scan. libsmb2 keeps
  * every context on one global list, so both must make and drop them
  * through the VFS's locked wrappers; the libsmb2 TSan lane reports
- * any that does not. Same arguments as
+ * any that does not. A first sync then finds no server manifest,
+ * which must read as absent rather than fail. Same arguments as
  * vfs_test; expects rsmb_test.bin to exist. */
 #include <stdio.h>
 #include <stdarg.h>
@@ -71,6 +72,38 @@ static void stater(void *arg)
          stat_bad++;
 }
 
+/* A first sync: no manifest.server and no subdirectory yet */
+static int first_sync_bad(void)
+{
+   static const char *missing[] = {
+      "manifest.server", "rsmb_no_such_dir/manifest.server" };
+   bool ok = false;
+   int  bad = 0;
+   unsigned i;
+   smb_sync_begin(on_done, &ok);
+   if (!ok)
+      return 1;
+   for (i = 0; i < sizeof(missing) / sizeof(missing[0]); i++)
+   {
+      ok = false;
+      smb_read(missing[i], "cloud_sync_test.tmp", on_done, &ok);
+      if (!ok)
+      {
+         fprintf(stderr, "FAIL: read of missing %s\n", missing[i]);
+         bad++;
+      }
+      ok = false;
+      smb_free(missing[i], on_done, &ok);
+      if (!ok)
+      {
+         fprintf(stderr, "FAIL: free of missing %s\n", missing[i]);
+         bad++;
+      }
+   }
+   smb_sync_end(on_done, &ok);
+   return bad;
+}
+
 int main(int argc, char **argv)
 {
    struct smb_settings cfg;
@@ -123,6 +156,11 @@ int main(int argc, char **argv)
       if (t[i])
          sthread_join(t[i]);
    retro_vfs_file_close_smb(&held);
+   if (first_sync_bad())
+   {
+      smb_shutdown();
+      return 1;
+   }
    smb_shutdown();
 
    if (!t[0] || !t[1] || sync_bad || stat_bad)
@@ -131,6 +169,6 @@ int main(int argc, char **argv)
             sync_bad, ROUNDS, stat_bad, ROUNDS * 2);
       return 1;
    }
-   printf("PASS: cloud sync beside private VFS connections\n");
+   printf("PASS: cloud sync beside private VFS connections, first sync\n");
    return 0;
 }
