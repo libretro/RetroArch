@@ -2060,6 +2060,7 @@ int retro_vfs_stat_smb(const char *path, int64_t *size)
    /* a connection for this one call */
    if (!(smb_context = smb_take(share, &slot)))
       return 0;
+   memset(&st, 0, sizeof(st));
    if (smb2_stat(smb_context, rel_path, &st) < 0)
    {
       if ((fresh = smb_heal(smb_context, slot, share, &dead)))
