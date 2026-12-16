@@ -8413,6 +8413,11 @@ static void materialui_hide_fullscreen_thumbnails(
 {
    uintptr_t alpha_tag = (uintptr_t)&mui->fullscreen_thumbnail_alpha;
 
+   /* Back may close the viewer before the finger lifts. Do not pass
+    * that release through to the browser underneath. */
+   if ((mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS) && mui->pointer_press_active)
+      materialui_cancel_pointer_press(mui);
+
 #ifdef HAVE_AUDIOMIXER
    if ((mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS) && mui->browser_thumbnail.music_player
          && !menu_media_controls_settings_active(&mui->media))
@@ -12362,11 +12367,14 @@ static int materialui_pointer_down(void *userdata,
    if (mui->ignore_launch_press)
       return 0;
 
-   if ((mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
-         && mui->media.controls.target.user)
+   if (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
    {
-      gfx_media_controls_pointer(&mui->media.controls, (int)x, (int)y,
-            true, true, menu_driver_get_current_time());
+      mui->pointer_press_active = true;
+      mui->pointer_press_in_preview = false;
+      mui->pointer_press_cancelled = false;
+      if (mui->media.controls.target.user)
+         gfx_media_controls_pointer(&mui->media.controls, (int)x, (int)y,
+               true, true, menu_driver_get_current_time());
       return 0;
    }
 
@@ -12663,7 +12671,8 @@ static int materialui_pointer_up(void *userdata,
    {
       mui->pointer_press_active = false;
       if (mui->pointer_press_cancelled
-            || ((gesture == MENU_INPUT_GESTURE_TAP || gesture == MENU_INPUT_GESTURE_SHORT_PRESS)
+            || (!(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+               && (gesture == MENU_INPUT_GESTURE_TAP || gesture == MENU_INPUT_GESTURE_SHORT_PRESS)
                && mui->pointer_press_in_preview != materialui_in_preview_pane(mui, x, y)))
       {
          materialui_end_scrollbar_drag(mui);

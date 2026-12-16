@@ -641,7 +641,17 @@ int main(int argc,char **argv)
             materialui_pointer_down(viewer, right * 4 / 5, y, 0, NULL, NULL, 0);
             test_release(viewer, right * 4 / 5, y);
             CHECK("tapping the preview opens the selected file", test_showing(viewer));
+            render(menu_st);
+            materialui_pointer_down(viewer, right * 4 / 5, y, 0, NULL, NULL, 0);
             test_action(viewer, MENU_ACTION_CANCEL);
+            render(menu_st);
+            CHECK("gamepad Back closes the viewer during a press",
+                  !test_showing(viewer));
+            test_release(viewer, right * 4 / 5, y);
+            CHECK("releasing the viewer press cannot reopen the preview",
+                  !test_showing(viewer));
+            if (test_showing(viewer))
+               test_action(viewer, MENU_ACTION_CANCEL);
          }
          config_get_ptr()->uints.gfx_thumbnails = 0;
          config_get_ptr()->uints.menu_left_thumbnails = 0;
