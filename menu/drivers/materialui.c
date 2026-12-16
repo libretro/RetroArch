@@ -4784,6 +4784,7 @@ static void materialui_browser_update(materialui_handle_t *mui,
    gfx_media_playback_state_t state;
    bool viewing = opening || (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS);
    bool music_view;
+   bool music_placeholder = false;
    mui->browser_preview = false;
    /* A missing browser file will never publish a playback target.
     * Release the selection so navigation can load another file. */
@@ -4818,10 +4819,11 @@ static void materialui_browser_update(materialui_handle_t *mui,
          {
             directory = parent;
             name = item->path;
-            /* Music previews load embedded artwork through the image task.
-             * Only an explicit open should start the music player. */
+            /* A mixed folder may already have a pane. Its music icon
+             * can open a track even when no artwork reader exists. */
+            music_placeholder = music && !task_image_art_path(name);
             mui->browser_preview = (type != IMAGE_TYPE_NONE
-                  || (music && task_image_art_path(name)))
+                  || (music && (!music_placeholder || mui->browser_pane_width)))
                && mui->list_view_type == MUI_LIST_VIEW_DEFAULT
                && !(mui->flags & (MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS
                      | MUI_FLAG_SHOW_SCREENSAVER))
@@ -4891,7 +4893,7 @@ static void materialui_browser_update(materialui_handle_t *mui,
       {
          retro_time_t now = menu_driver_get_current_time();
          retro_time_t delay = (retro_time_t)(mui->thumbnail_stream_delay * 1000.0f);
-         if (!mui->browser_preview)
+         if (!mui->browser_preview || music_placeholder)
          {
             mui->browser_preview_due = 0;
             return;

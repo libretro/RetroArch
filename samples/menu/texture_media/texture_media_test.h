@@ -1446,6 +1446,24 @@ int main(int argc,char **argv)
          list->list[0].path = (char*)"track.wav";
          CHECK("audio without an artwork loader leaves the list full width",
                !materialui_browser_pane_width(viewer, menu_st));
+         if (menu_media_music_supported(list->list[0].path))
+         {
+            /* A neighbouring album or movie already reserved the pane. */
+            unsigned pane = viewer->browser_pane_width;
+            size_t selected = menu_st->selection_ptr;
+            menu_st->selection_ptr = 0;
+            viewer->browser_pane_width = 400;
+            materialui_browser_update(viewer, menu_st, false);
+            materialui_pointer_down(viewer, 1000, 360, 0, NULL, NULL, 0);
+            CHECK("a WAV placeholder accepts a pane press without loading artwork",
+                  viewer->pointer_press_in_preview && !viewer->pointer_press_cancelled
+                  && !viewer->browser_preview_due && !viewer->browser_thumbnail.music_player
+                  && viewer->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
+            materialui_cancel_pointer_press(viewer);
+            test_release(viewer, 1000, 360);
+            viewer->browser_pane_width = pane;
+            menu_st->selection_ptr = selected;
+         }
          list->list[0].path = (char*)"track.FLAC";
          if (menu_media_music_supported(list->list[0].path))
          {
