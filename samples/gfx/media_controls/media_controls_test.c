@@ -691,6 +691,27 @@ static void transport(void)
    gfx_media_controls_pointer(&c, 1, 1, true, true, 4000022);
    gfx_media_controls_release(&c, x, y, 4000022);
    CHECK(f.seeks == before); /* picture drag cannot acquire the timeline */
+   /* A temporary loss of the timeline must not revive an old drag. */
+   gfx_media_controls_pointer(&c, x, y, true, true, 4000022);
+   CHECK(c.dragging);
+   f.state.seekable = false;
+   CHECK(gfx_media_controls_update(&c, &target, 640, 480, 4000022));
+   CHECK(!c.dragging && c.release_inhibit);
+   f.state.seekable = true;
+   gfx_media_controls_release(&c, x, y, 4000022);
+   CHECK(f.seeks == before);
+   CHECK(gfx_media_controls_update(&c, &target, 640, 480, 4000022));
+   gfx_media_controls_pointer(&c, x, y, false, true, 4000022);
+   gfx_media_controls_pointer(&c, x, y, true, true, 4000022);
+   CHECK(c.dragging);
+   f.state.duration_us = 0;
+   CHECK(gfx_media_controls_action(&c, GFX_MEDIA_FOCUS, 4000022));
+   CHECK(!c.dragging && c.row_focus);
+   f.state.duration_us = 100000000;
+   gfx_media_controls_release(&c, x, y, 4000022);
+   CHECK(f.seeks == before);
+   gfx_media_controls_pointer(&c, x, y, false, true, 4000022);
+   CHECK(gfx_media_controls_action(&c, GFX_MEDIA_UNFOCUS, 4000022));
    /* A held gesture belongs to the layout where it started. */
    gfx_media_controls_pointer(&c, x, y, true, true, 4000022);
    CHECK(gfx_media_controls_update(&c, &target, 640, 480, 4000022));
@@ -1334,6 +1355,10 @@ static void audio_toolbar(bool shaders)
    CHECK(gfx_media_controls_update(&controls, &target, 640, 480, 1));
    CHECK(controls.layout.button_count == 9 + (shaders ? 1u : 0u));
    CHECK(gfx_media_controls_action(&controls, GFX_MEDIA_FOCUS, 2));
+   controls.focus = 7;
+   player.state.seekable = false;
+   CHECK(!gfx_media_controls_action(&controls, GFX_MEDIA_ACTIVATE, 2));
+   CHECK(!audio_calls && !opened && !controls.subtitle_requested);
    /* Subtitles and Shaders follow the optional audio selector. */
    controls.focus = 8;
    player.state.seekable = false;

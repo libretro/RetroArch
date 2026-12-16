@@ -379,6 +379,20 @@ void gfx_media_controls_configure(gfx_media_controls_t *c,
    c->configured = true;
 }
 
+static bool gfx_media_refresh_playback(gfx_media_controls_t *c,
+      const gfx_media_target_t *target, int64_t now)
+{
+   if (!target->state(target->user, now, &c->playback))
+   {
+      gfx_media_controls_reset(c);
+      return false;
+   }
+   /* A drag cannot span a gap in the seekable timeline. */
+   if (c->dragging && (!c->playback.seekable || c->playback.duration_us <= 0))
+      gfx_media_cancel_pointer(c);
+   return true;
+}
+
 static int64_t gfx_media_drag_position(const gfx_media_controls_t *c, int x)
 {
    int offset = x - c->layout.timeline.x;
@@ -462,11 +476,8 @@ bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t
       c->last_activity = now;
       c->visible = true;
    }
-   if (!target->state(target->user, now, &c->playback))
-   {
-      gfx_media_controls_reset(c);
+   if (!gfx_media_refresh_playback(c, target, now))
       return false;
-   }
    count = gfx_media_base_buttons(target)
       + (target->subtitle_tracks ? 1 : 0)
       + (c->playback.seekable && gfx_media_audio_count(target) > 1 ? 1 : 0);
@@ -612,11 +623,8 @@ bool gfx_media_controls_action(gfx_media_controls_t *c,
       enum gfx_media_action action, int64_t now)
 {
    if (!c || !c->target.user) return false;
-   if (!c->target.state(c->target.user, now, &c->playback))
-   {
-      gfx_media_controls_reset(c);
+   if (!gfx_media_refresh_playback(c, &c->target, now))
       return false;
-   }
    c->visible = true;
    c->last_activity = now;
    if (c->target.image && action != GFX_MEDIA_FOCUS
@@ -700,11 +708,8 @@ void gfx_media_controls_release(gfx_media_controls_t *c, int x, int y,
    int i;
    if (!c || !c->target.user) return;
    if (c->release_inhibit) return;
-   if (!c->target.state(c->target.user, now, &c->playback))
-   {
-      gfx_media_controls_reset(c);
+   if (!gfx_media_refresh_playback(c, &c->target, now) || c->release_inhibit)
       return;
-   }
    c->visible = true; c->last_activity = now;
    if (c->dragging || (!c->held && gfx_media_inside(&c->layout.timeline, x, y)))
    {
