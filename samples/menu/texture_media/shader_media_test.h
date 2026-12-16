@@ -40,6 +40,8 @@ static bool media_shader_wait(struct menu_state *menu_st,
    for (tick = 0; tick < 300; tick++)
    {
       task_queue_check();
+      /* as the runloop does for a load built over frames */
+      video_driver_shader_deferred_tick();
       menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(),
             config_get_ptr(), MENU_ACTION_NOOP, cpu_features_get_time_usec());
       render(menu_st);
@@ -71,6 +73,15 @@ static void media_shader_check(struct menu_state *menu_st, test_viewer_t *viewer
    CHECK("preset reload preserves the visible image texture without a copy",
          test_showing(viewer) && thumbnail->texture == texture
          && thumbnail->status == GFX_THUMBNAIL_STATUS_AVAILABLE);
+   command_event(CMD_EVENT_SHADER_TOGGLE, NULL);
+   CHECK("shader toggle does not refresh unrelated browser entries",
+         !(menu_st->flags & MENU_ST_FLAG_ENTRIES_NEED_REFRESH));
+   CHECK("shader toggle shows the picture unshaded",
+         media_shader_wait(menu_st, 255, 0, 0));
+   command_event(CMD_EVENT_SHADER_TOGGLE, NULL);
+   CHECK("shader toggle shades the same picture again",
+         media_shader_wait(menu_st, 0, 0, 255)
+         && test_showing(viewer) && thumbnail->texture == texture);
    CHECK("disabling the preset succeeds", menu_shader_manager_set_preset(
             menu_shader_get(), video_shader_parse_type(reload), NULL, true));
    CHECK("disabling the preset preserves browser entries",
@@ -91,10 +102,36 @@ static void media_shader_check(struct menu_state *menu_st, test_viewer_t *viewer
       stack->list[stack->size - 1].label = label;
       menu_st->flags &= ~MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
    }
-   CHECK("menu toggle dismisses the fullscreen viewer", command_event(CMD_EVENT_MENU_TOGGLE, NULL));
-   CHECK("menu toggle reveals the browser without closing the menu",
-         !test_showing(viewer) && (menu_st->flags & MENU_ST_FLAG_ALIVE));
-   CHECK("ordinary menu keeps normal toggle behavior", !menu_driver_dismiss_fullscreen());
+   {
+      file_list_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
+      size_t depth = stack->size;
+      unsigned tick;
+      CHECK("the picture has its Shaders toolbar",
+            viewer->media.controls.target.image
+            && viewer->media.controls.layout.button_count == 1);
+      CHECK("menu toggle is the viewer's", command_event(CMD_EVENT_MENU_TOGGLE, NULL));
+      CHECK("menu toggle opens the picture's shader options",
+            viewer->media.settings_open && !test_showing(viewer)
+            && (menu_st->flags & MENU_ST_FLAG_ALIVE)
+            && stack->size == depth + 1
+            && string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_SHADER_OPTIONS_STR));
+      CHECK("shader options keep normal toggle behavior", !menu_driver_dismiss_fullscreen());
+      for (tick = 0; tick < 300 && !test_showing(viewer); tick++)
+      {
+         task_queue_check();
+         menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(),
+               config_get_ptr(), tick ? MENU_ACTION_NOOP : MENU_ACTION_CANCEL,
+               cpu_features_get_time_usec());
+         render(menu_st);
+      }
+      CHECK("Back from the shader options returns to the same picture",
+            test_showing(viewer) && stack->size == depth
+            && thumbnail->texture == texture
+            && thumbnail->status == GFX_THUMBNAIL_STATUS_AVAILABLE);
+      CHECK("Back then leaves the viewer", test_action(viewer, MENU_ACTION_CANCEL)
+            == MENU_ACTION_NOOP && !test_showing(viewer));
+   }
 }
 #else
 static void media_shader_check(struct menu_state *menu_st, test_viewer_t *viewer)

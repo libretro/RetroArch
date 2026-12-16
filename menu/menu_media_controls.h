@@ -12,6 +12,9 @@ typedef struct menu_media_controls
 {
    gfx_media_playback_state_t resume;
    char *resume_path;
+   /* The file a driver's own browser shows, where it keeps one apart
+    * from the menu's thumbnail paths; borrowed, main thread */
+   const char *picture_path;
    struct menu_media_queue *queue;
    void *settings_user;
    void (*settings_hide)(void *user);
@@ -50,6 +53,9 @@ void menu_media_controls_thumbnail(menu_media_controls_t *media,
       int64_t now);
 bool menu_media_controls_action(menu_media_controls_t *media,
       enum menu_action action, int64_t now);
+/* Opens the shader options of the picture shown, which no key of its
+ * viewer reaches. False when there is no such picture. */
+bool menu_media_controls_picture_shaders(menu_media_controls_t *media);
 bool menu_media_controls_release(menu_media_controls_t *media,
       unsigned x, unsigned y, int64_t now);
 void menu_media_controls_cancel(menu_media_controls_t *media);

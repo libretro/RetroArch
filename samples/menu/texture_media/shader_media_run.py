@@ -9,6 +9,8 @@ import zlib
 
 p = argparse.ArgumentParser()
 p.add_argument('--video-driver', choices=('glcore', 'vulkan', 'gl'), default='glcore')
+p.add_argument('--deferred', action='store_true',
+               help='load the external preset over frames, as RetroArch does by default')
 a, extra = p.parse_known_args()
 root = Path(__file__).resolve().parents[3]
 slang = '''#version 450
@@ -61,4 +63,5 @@ with tempfile.TemporaryDirectory(prefix='media-shaders-') as tmp:
     subprocess.run([sys.executable, str(root / 'samples/menu/rgui_media/run.py'), str(image),
                     '--external', '--driver', 'ozone', '--video-driver', a.video_driver,
                     '--shader-preset', str(dst / ('invert.' + ext + 'p')),
-                    '--shader-reload', str(dst / ('blue.' + ext + 'p'))] + extra, check=True)
+                    '--shader-reload', str(dst / ('blue.' + ext + 'p'))]
+                   + (['--shader-deferred'] if a.deferred else []) + extra, check=True)

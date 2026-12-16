@@ -279,3 +279,6 @@ bool menu_shader_manager_set_preset_from_live(
    (void)live;
    return true;
 }
+
+/* No page of this harness lists the shader. */
+bool menu_shader_manager_refresh(void) { return false; }

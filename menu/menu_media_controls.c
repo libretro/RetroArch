@@ -154,6 +154,42 @@ static bool menu_media_controls_shaders(void *user)
    return menu_media_controls_open_settings(user, true);
 }
 
+static bool menu_media_controls_image_state(void *user, int64_t now,
+      gfx_media_playback_state_t *out)
+{
+   gfx_thumbnail_t *thumbnail = (gfx_thumbnail_t*)user;
+   (void)now;
+   memset(out, 0, sizeof(*out));
+   out->dims   = thumbnail->dims;
+   out->paused = true;
+   return retro_atomic_load_acquire_int(&thumbnail->status)
+      == GFX_THUMBNAIL_STATUS_AVAILABLE;
+}
+
+/* The picture a viewer shows as itself: artwork shown for an entry
+ * keeps every key for its browser. */
+static gfx_thumbnail_t *menu_media_controls_picture(
+      const menu_media_controls_t *media,
+      gfx_thumbnail_t *primary, gfx_thumbnail_t *secondary)
+{
+   const gfx_thumbnail_path_data_t *paths =
+      menu_state_get_ptr()->thumbnail_path_data;
+   const char *path = media->picture_path;
+   gfx_thumbnail_t *picture;
+   if ((!path || !*path) && paths)
+      path = paths->content_path;
+   if (!path || !*path)
+      return NULL;
+   picture = gfx_thumbnail_has_file(primary, path) ? primary
+      : gfx_thumbnail_has_file(secondary, path) ? secondary
+      : NULL;
+   if (     !picture
+         || retro_atomic_load_acquire_int(&picture->status)
+            != GFX_THUMBNAIL_STATUS_AVAILABLE)
+      return NULL;
+   return picture;
+}
+
 bool menu_media_controls_settings_active(const menu_media_controls_t *media)
 {
    return media->settings_open || media->settings_returning;
@@ -323,6 +359,10 @@ bool menu_media_controls_update(menu_media_controls_t *media,
       }
    }
    media->controls.statusbars_hidden = bars_hidden;
+   /* A picture's toolbar goes with its status bars: hidden bars leave
+    * the picture the whole viewport. */
+   if (media->controls.target.image)
+      media->controls.visible = !bars_hidden;
    gfx_media_controls_publish(&media->controls, &media->mailbox);
    menu_media_display_publish(media, false);
    return bars_changed || subtitle_changed;
@@ -370,6 +410,18 @@ void menu_media_controls_thumbnail(menu_media_controls_t *media,
       gfx_thumbnail_set_repeat(primary, true);
       gfx_thumbnail_set_repeat(secondary, true);
    }
+   if (shown && !target.user)
+   {
+      gfx_thumbnail_t *picture = menu_media_controls_picture(media,
+            primary, secondary);
+      if (picture)
+      {
+         target.user     = picture;
+         target.identity = (const void*)picture->texture;
+         target.state    = menu_media_controls_image_state;
+         target.image    = true;
+      }
+   }
    menu_media_controls_update(media, &target, width, height, pointer, now);
 }
 
@@ -403,6 +455,24 @@ bool menu_media_controls_action(
    /* Still images keep the viewer's directional file navigation. */
    if (image_navigation)
       return false;
+   /* A picture's toolbar holds Shaders alone: confirm on it is the
+    * only key that is not the viewer's. */
+   if (media->controls.target.image)
+   {
+      if (action == MENU_ACTION_CANCEL || action == MENU_ACTION_SELECT)
+      {
+         menu_media_display_publish(media, true);
+         gfx_media_controls_cancel(&media->controls);
+      }
+      else if (action == MENU_ACTION_OK
+            && gfx_media_controls_action(&media->controls,
+               GFX_MEDIA_ACTIVATE, now))
+      {
+         gfx_media_controls_publish(&media->controls, &media->mailbox);
+         return true;
+      }
+      return false;
+   }
    switch (action)
    {
       case MENU_ACTION_OK: command = GFX_MEDIA_ACTIVATE; break;
@@ -425,10 +495,23 @@ bool menu_media_controls_action(
    return true;
 }
 
+bool menu_media_controls_picture_shaders(menu_media_controls_t *media)
+{
+   const gfx_media_target_t *target = &media->controls.target;
+   return target->user && target->image && target->shaders
+      && target->shaders(target->settings_user);
+}
+
 bool menu_media_controls_release(menu_media_controls_t *media,
       unsigned x, unsigned y, int64_t now)
 {
+   const gfx_media_rect_t *panel = &media->controls.layout.panel;
    if (!media->controls.target.user) return false;
+   /* Off a picture's toolbar the click is the viewer's. */
+   if (     media->controls.target.image
+         && (   (int)x <  panel->x || (int)x >= panel->x + panel->w
+             || (int)y <  panel->y || (int)y >= panel->y + panel->h))
+      return false;
    gfx_media_controls_release(&media->controls, (int)x, (int)y, now);
    gfx_media_controls_publish(&media->controls, &media->mailbox);
    return true;

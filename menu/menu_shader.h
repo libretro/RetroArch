@@ -64,6 +64,10 @@ bool menu_shader_manager_set_preset_from_live(
       struct video_shader *menu_shader,
       const struct video_shader *live_shader);
 
+/* Asks for the entries again on a page that lists the shader, and
+ * says whether this is one. */
+bool menu_shader_manager_refresh(void);
+
 bool menu_shader_manager_set_preset(
       struct video_shader *menu_shader,
       enum rarch_shader_type type,

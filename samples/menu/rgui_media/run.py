@@ -10,6 +10,7 @@ p.add_argument('--cold-reset',action='store_true',help='reinitialize video while
 p.add_argument('--audio-latency',type=int)
 p.add_argument('--shader-preset', help='invert preset for the red-image shader regression')
 p.add_argument('--shader-reload', help='blue preset applied through the external shader manager')
+p.add_argument('--shader-deferred', action='store_true', help='build the reloaded preset over frames, as the default configuration does')
 p.add_argument('--audio-sync',choices=['true','false'])
 p.add_argument('--validation',action='store_true',help='enable Vulkan validation and fail on any VUID')
 p.add_argument('--video-decoder',type=int,choices=range(8),help='verify a saved hardware decoder selection (0=Off, 1=Auto, 2=Vulkan, 3=D3D11VA, 4=VideoToolbox, 5=VA-API, 6=MediaCodec, 7=NVDEC)')
@@ -94,7 +95,7 @@ with tempfile.TemporaryDirectory(prefix='rgui-media-') as temp:
                 libretro_info_path=temp, core_info_cache_enable='false')
  values.update(video_driver=a.video_driver,video_threaded='true' if a.threaded else 'false',video_vsync='false',pause_nonactive='false',video_hw_decode='1')
  if a.video_decoder is not None:values['video_hw_decode']=str(a.video_decoder)
- if a.shader_preset:values.update(video_shader_enable='true',video_shader_delay='0',video_shader_deferred_loading='false',video_hdr_enable='false',log_verbosity='true')
+ if a.shader_preset:values.update(video_shader_enable='true',video_shader_delay='0',video_shader_deferred_loading='true' if a.shader_deferred else 'false',video_hdr_enable='false',log_verbosity='true')
  if a.continuous:values['media_player_continuous']='true'
  if a.history_image:values.update(history_list_enable='true',menu_content_show_images='true',content_image_history_directory=temp)
  if a.require_cadence:values.update(media_player_crt_switch='true',crt_switch_resolution='1' if os.environ.get('MEDIA_TEST_CRT_ENGINE') else '0',crt_switch_resolution_super='0')

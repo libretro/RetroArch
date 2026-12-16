@@ -4443,8 +4443,8 @@ void video_shader_toggle(settings_t *settings, bool write)
    if (!write && video_driver_test_all_flags(GFX_CTX_FLAGS_FAST_TOGGLE_SHADERS))
       menu_shdr->flags            |=  SHDR_FLAG_TEMPORARY;
 
-   menu_st->flags                 |=  MENU_ST_FLAG_ENTRIES_NEED_REFRESH
-                                   |  MENU_ST_FLAG_PREVENT_POPULATE;
+   if (menu_shader_manager_refresh())
+      menu_st->flags              |=  MENU_ST_FLAG_PREVENT_POPULATE;
 #endif
 
    command_event(CMD_EVENT_SHADERS_APPLY_CHANGES, NULL);

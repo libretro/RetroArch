@@ -8617,6 +8617,31 @@ static bool display_menu_libretro(
       old_pressed3                              = pressed3; \
    }
 
+#if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
+/* One site for the game's frames and a fullscreen viewer's: a key
+ * held across the two is one press. */
+static VIDEO_NOINLINE void runloop_shader_hotkeys(const input_bits_t *bits)
+{
+   static bool old_next   = false;
+   static bool old_prev   = false;
+   static bool old_toggle = false;
+   bool next              = BIT256_GET_PTR(bits, RARCH_SHADER_NEXT);
+   bool prev              = BIT256_GET_PTR(bits, RARCH_SHADER_PREV);
+   bool toggle            = BIT256_GET_PTR(bits, RARCH_SHADER_TOGGLE);
+
+   if (next && !old_next)
+      command_event(CMD_EVENT_SHADER_NEXT, NULL);
+   else if (prev && !old_prev)
+      command_event(CMD_EVENT_SHADER_PREV, NULL);
+   else if (toggle && !old_toggle)
+      command_event(CMD_EVENT_SHADER_TOGGLE, NULL);
+
+   old_next               = next;
+   old_prev               = prev;
+   old_toggle             = toggle;
+}
+#endif
+
 static void runloop_pause_toggle(
       bool pause_pressed, bool old_pause_pressed,
       bool focused, bool old_focus)
@@ -10322,7 +10347,14 @@ static enum runloop_state_enum runloop_check_state(
 #ifdef HAVE_MENU
    /* Stop checking the rest of the hotkeys if menu is alive */
    if (menu_st->flags & MENU_ST_FLAG_ALIVE)
+   {
+#if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
+      /* A fullscreen viewer's picture is drawn through the shader */
+      if (!display_kb && menu_driver_fullscreen_viewer())
+         runloop_shader_hotkeys(&current_bits);
+#endif
       return RUNLOOP_STATE_MENU;
+   }
 #endif
 
 #ifdef HAVE_NETWORKING
@@ -10839,10 +10871,7 @@ static enum runloop_state_enum runloop_check_state(
 
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
    /* Check shader hotkeys */
-   HOTKEY_CHECK3(
-         RARCH_SHADER_NEXT,   CMD_EVENT_SHADER_NEXT,
-         RARCH_SHADER_PREV,   CMD_EVENT_SHADER_PREV,
-         RARCH_SHADER_TOGGLE, CMD_EVENT_SHADER_TOGGLE);
+   runloop_shader_hotkeys(&current_bits);
 
    {
       /* Check shader hold hotkey */

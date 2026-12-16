@@ -883,6 +883,11 @@ bool menu_driver_drop(struct string_list *payload);
  * Decodes @list in place. */
 bool menu_driver_drop_uri_list(char *list);
 
+/* Whether a picture, a movie or artwork fills the screen. */
+bool menu_driver_fullscreen_viewer(void);
+
+/* The menu toggle's answer to a fullscreen viewer: a picture's shader
+ * options, or back to the list it was opened from. */
 bool menu_driver_dismiss_fullscreen(void);
 
 int generic_menu_entry_action(void *userdata, menu_entry_t *entry, size_t i, enum menu_action action);

@@ -2409,13 +2409,14 @@ void video_driver_shader_deferred_tick(void)
                      menu_shader_manager_set_preset_from_live(
                            shader, live.data);
                   else
+                  {
                      video_shader_load_preset_into_shader(
                            d->preset_path, shader);
+                     menu_shader_manager_refresh();
+                  }
                   shader->flags &= ~SHDR_FLAG_MODIFIED;
                }
 #endif
-               menu_state_get_ptr()->flags |=
-                  MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
             }
 #endif
          }

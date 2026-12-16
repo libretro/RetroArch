@@ -157,8 +157,15 @@ bool gfx_thumbnail_take_completed(gfx_thumbnail_t *t)
  * opens files here, and every other lane must not reach them. */
 static bool viewer_opening;
 static unsigned viewer_requests;
+/* The thumbnail that shows the selected file itself */
+static const gfx_thumbnail_t *picture_file;
 bool gfx_thumbnail_has_file(const gfx_thumbnail_t *t, const char *path)
-{ (void)t; (void)path; if (!viewer_opening) abort(); return false; }
+{
+   (void)path;
+   if (picture_file) return t == picture_file;
+   if (!viewer_opening) abort();
+   return false;
+}
 void gfx_thumbnail_reset(gfx_thumbnail_t *t)
 { (void)t; if (!viewer_opening) abort(); }
 void gfx_thumbnail_request_file(const char *path, gfx_thumbnail_t *t, unsigned n)
@@ -1879,6 +1886,129 @@ cleanup:
    free(media);
 }
 
+/* A picture shown as itself has a Shaders toolbar that takes nothing
+ * from its viewer but a confirm on it and the clicks that land on it. */
+static void picture_shaders(void)
+{
+   static gfx_thumbnail_path_data_t paths;
+   static gfx_display_ctx_driver_t context;
+   menu_media_controls_t *media = (menu_media_controls_t*)calloc(1, sizeof(*media));
+   gfx_thumbnail_t *primary = (gfx_thumbnail_t*)calloc(1, sizeof(*primary));
+   gfx_thumbnail_t *secondary = (gfx_thumbnail_t*)calloc(1, sizeof(*secondary));
+   menu_list_t lists;
+   file_list_t *stack[1], *selection[1];
+   gfx_media_rect_t button;
+   unsigned i, side, opened = settings_opened;
+   const enum menu_action viewer_keys[] = {
+      MENU_ACTION_START, MENU_ACTION_SCAN, MENU_ACTION_INFO,
+      MENU_ACTION_SEARCH, MENU_ACTION_SCROLL_UP, MENU_ACTION_SCROLL_DOWN,
+      MENU_ACTION_UP, MENU_ACTION_DOWN, MENU_ACTION_LEFT,
+      MENU_ACTION_RIGHT, MENU_ACTION_OK, MENU_ACTION_CANCEL
+   };
+   memset(&lists, 0, sizeof(lists));
+   stack[0] = (file_list_t*)calloc(1, sizeof(file_list_t));
+   selection[0] = (file_list_t*)calloc(1, sizeof(file_list_t));
+   CHECK(media && primary && secondary && stack[0] && selection[0]);
+   if (!media || !primary || !secondary || !stack[0] || !selection[0])
+      goto cleanup;
+   lists.menu_stack = stack; lists.menu_stack_size = 1;
+   lists.selection_buf = selection; lists.selection_buf_size = 1;
+   test_menu.entries.list = &lists;
+   test_menu.selection_ptr = 0;
+   CHECK(file_list_append(stack[0], "/pictures", "", FILE_TYPE_DIRECTORY, 0, 0));
+   CHECK(file_list_append(selection[0], "a.png", "", FILE_TYPE_IMAGEVIEWER, 0, 0));
+   snprintf(paths.content_path, sizeof(paths.content_path), "/pictures/a.png");
+   test_menu.thumbnail_path_data = &paths;
+   context.media_shader_draw = thumbnail_shader_draw;
+   test_display.dispctx = &context;
+   test_settings.uints.media_player_controls_timeout = 3;
+   static_thumbnail_navigation = true;
+   media->settings_hide = settings_hide;
+   media->settings_show = settings_show;
+   media->settings_user = &test_menu;
+   for (side = 0; side < 2; side++)
+   {
+      gfx_thumbnail_t *picture = side ? secondary : primary;
+      gfx_thumbnail_t *other = side ? primary : secondary;
+      retro_atomic_store_release_int(&picture->status, GFX_THUMBNAIL_STATUS_AVAILABLE);
+      retro_atomic_store_release_int(&other->status, GFX_THUMBNAIL_STATUS_UNKNOWN);
+      picture->texture = 1;
+      picture->dims = VIDEO_SCALE_PACK(320, 240);
+      /* Artwork for an entry: no target, whatever the driver draws */
+      picture_file = other;
+      menu_media_controls_thumbnail(media, primary, secondary, true,
+            640, 480, NULL, 1000000);
+      CHECK(!media->controls.target.user);
+      CHECK(!menu_media_controls_picture_shaders(media));
+      /* The picture itself */
+      picture_file = picture;
+      menu_media_controls_thumbnail(media, primary, secondary, true,
+            640, 480, NULL, 1000000);
+      CHECK(media->controls.target.user == picture);
+      CHECK(media->controls.target.image);
+      CHECK(media->controls.layout.button_count == 1);
+      CHECK(media->controls.visible);
+      for (i = 0; i < sizeof(viewer_keys) / sizeof(viewer_keys[0]); i++)
+         CHECK(!menu_media_controls_action(media, viewer_keys[i], 1000001));
+      CHECK(settings_opened == opened);
+      /* A click off the toolbar is the viewer's, one on Shaders is not */
+      button = media->controls.layout.buttons[0];
+      CHECK(!menu_media_controls_release(media, 320, 100, 1000002));
+      gfx_media_controls_pointer(&media->controls, 0, 0, false, true, 1000003);
+      gfx_media_controls_pointer(&media->controls, button.x + 1, button.y + 1,
+            true, true, 1000004);
+      CHECK(menu_media_controls_release(media, button.x + 1, button.y + 1,
+               1000005));
+      CHECK(settings_opened == ++opened && media->settings_open);
+      media->settings_open = false;
+      /* The toolbar goes with the status bars and stays away from one
+       * picture to the next */
+      media->statusbars_active = false;
+      menu_media_controls_thumbnail(media, primary, secondary, true,
+            640, 480, NULL, 2000000);
+      CHECK(media->controls.visible);
+      menu_media_controls_thumbnail(media, primary, secondary, true,
+            640, 480, NULL, 6000000);
+      CHECK(!media->controls.visible);
+      picture->texture = 2;
+      menu_media_controls_action(media, MENU_ACTION_DOWN, 6000001);
+      menu_media_controls_thumbnail(media, primary, secondary, true,
+            640, 480, NULL, 6000002);
+      CHECK(media->controls.target.identity == (const void*)2);
+      CHECK(!media->controls.visible);
+      /* The menu toggle's way in, toolbar on screen or not */
+      CHECK(menu_media_controls_picture_shaders(media));
+      CHECK(settings_opened == ++opened && media->settings_open);
+      media->settings_open = false;
+      /* Without a shader draw the picture is the viewer's alone */
+      context.media_shader_draw = NULL;
+      menu_media_controls_thumbnail(media, primary, secondary, true,
+            640, 480, NULL, 6000003);
+      CHECK(!media->controls.target.user);
+      CHECK(!menu_media_controls_picture_shaders(media));
+      context.media_shader_draw = thumbnail_shader_draw;
+      menu_media_controls_thumbnail(media, primary, secondary, false,
+            640, 480, NULL, 6000004);
+      CHECK(!media->controls.target.user);
+   }
+   menu_media_controls_cancel(media);
+cleanup:
+   picture_file = NULL;
+   static_thumbnail_navigation = false;
+   test_display.dispctx = NULL;
+   test_menu.thumbnail_path_data = NULL;
+   test_menu.entries.list = NULL;
+   if (stack[0])
+      file_list_deinitialize(stack[0]);
+   if (selection[0])
+      file_list_deinitialize(selection[0]);
+   free(stack[0]);
+   free(selection[0]);
+   free(primary);
+   free(secondary);
+   free(media);
+}
+
 static void statusbars(void)
 {
    menu_media_controls_t *m = (menu_media_controls_t*)calloc(1, sizeof(*m));
@@ -2012,6 +2142,7 @@ int main(void)
    settings_button();
    shader_toolbar();
    image_navigation();
+   picture_shaders();
    held_file_navigation();
    windowed_statusbars();
    media_panel_fill();

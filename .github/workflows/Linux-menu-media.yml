@@ -197,8 +197,16 @@ jobs:
         run: |
           set -eu
           for driver in ozone xmb materialui; do
-            xvfb-run -a python3 samples/menu/texture_media/shader_media_run.py --c89 --video-driver gl --driver "$driver"
-            xvfb-run -a python3 samples/menu/texture_media/shader_media_run.py --c89 --video-driver glcore --driver "$driver"
+            for load in '' --deferred; do
+              xvfb-run -a python3 samples/menu/texture_media/shader_media_run.py --c89 --video-driver gl --driver "$driver" $load
+              xvfb-run -a python3 samples/menu/texture_media/shader_media_run.py --c89 --video-driver glcore --driver "$driver" $load
+            done
+          done
+      - name: Picture shaders over the command port, toggle and hotkeys
+        run: |
+          set -eu
+          for driver in ozone xmb glui; do
+            xvfb-run -a python3 samples/menu/texture_media/picture_shaders_e2e.py ./retroarch --driver "$driver"
           done
       - name: Generate moving VP8 fixture
         run: |

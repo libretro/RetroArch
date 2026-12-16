@@ -3044,19 +3044,21 @@ void menu_driver_get_last_shader_pass_path(
          directory, file_name);
 }
 
-static void menu_shader_manager_refresh(void)
+bool menu_shader_manager_refresh(void)
 {
    const char *label = NULL;
    menu_entries_get_last_stack(NULL, &label, NULL, NULL, NULL);
    /* External preset changes do not change a browser's entries or media. */
-   if (label && (
+   if (!(label && (
             string_is_equal(label, MENU_ENUM_LABEL_SHADER_OPTIONS_STR)
          || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_SHADER_PARAMETERS_STR)
          || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_PARAMETERS_STR)
          || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_VIDEO_SHADER_PARAMETER_STR)
          || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_VIDEO_SHADER_PRESET_PARAMETER_STR)
-         || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_VIDEO_SHADER_NUM_PASSES_STR)))
-      menu_driver_state.flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+         || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_VIDEO_SHADER_NUM_PASSES_STR))))
+      return false;
+   menu_driver_state.flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   return true;
 }
 
 static int menu_shader_manager_clear_num_passes_internal(
@@ -9285,14 +9287,23 @@ static int generic_menu_iterate(
    return 0;
 }
 
+bool menu_driver_fullscreen_viewer(void)
+{
+   struct menu_state *menu_st = &menu_driver_state;
+   return menu_st->driver_ctx && menu_st->driver_ctx->environ_cb
+      && menu_st->driver_ctx->environ_cb(
+            MENU_ENVIRON_QUERY_FULLSCREEN_THUMBNAILS, NULL, menu_st->userdata) == 0;
+}
+
 bool menu_driver_dismiss_fullscreen(void)
 {
    struct menu_state *menu_st = &menu_driver_state;
    menu_entry_t entry;
-   if (!menu_st->driver_ctx || !menu_st->driver_ctx->environ_cb
-         || menu_st->driver_ctx->environ_cb(
-            MENU_ENVIRON_QUERY_FULLSCREEN_THUMBNAILS, NULL, menu_st->userdata) != 0)
+   if (!menu_driver_fullscreen_viewer())
       return false;
+   if (menu_st->driver_ctx->environ_cb(
+            MENU_ENVIRON_FULLSCREEN_PICTURE_SHADERS, NULL, menu_st->userdata) == 0)
+      return true;
    MENU_ENTRY_INITIALIZE(entry);
    menu_entry_get(&entry, 0, menu_st->selection_ptr, NULL, true);
    menu_entry_action(&entry, menu_st->selection_ptr, MENU_ACTION_CANCEL);

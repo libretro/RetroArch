@@ -4955,6 +4955,7 @@ static void materialui_render(void *data,
       mui->media.settings_user = mui;
       mui->media.settings_hide = materialui_media_settings_hide;
       mui->media.settings_show = materialui_media_settings_show;
+      mui->media.picture_path  = mui->browser_path;
       mui->media.statusbar_width = VIDEO_SCALE_W(mui->nav_bar_layout_dims);
       mui->media.statusbar_height = VIDEO_SCALE_H(mui->nav_bar_layout_dims);
       menu_media_controls_thumbnail(&mui->media, primary, secondary, shown,
@@ -11355,6 +11356,8 @@ static int materialui_environ(enum menu_environ_cb type, void *data,
    {
       case MENU_ENVIRON_QUERY_FULLSCREEN_THUMBNAILS:
          return (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS) ? 0 : -1;
+      case MENU_ENVIRON_FULLSCREEN_PICTURE_SHADERS:
+         return menu_media_controls_picture_shaders(&mui->media) ? 0 : -1;
       case MENU_ENVIRON_ENABLE_MOUSE_CURSOR:
          mui->flags     |=  MUI_FLAG_SHOW_MOUSE;
          break;
