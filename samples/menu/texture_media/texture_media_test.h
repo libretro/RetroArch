@@ -1387,9 +1387,14 @@ int main(int argc,char **argv)
                   viewer->pointer_press_active && viewer->pointer_press_cancelled
                   && !(viewer->pointer.flags & MENU_INP_PTR_FLG_DRAGGED)
                   && menu_st->input_state.pointer.y_accel == 0.0f);
+            CHECK("a cancelled dialog drag cannot highlight Back",
+                  !materialui_header_action_highlighted(viewer, 0));
+            menu_st->input_state.pointer.flags = 0;
             test_release(viewer, 20, 200);
-            CHECK("releasing a dismissed dialog drag clears the press",
-                  !viewer->pointer_press_active);
+            materialui_render(viewer, VIDEO_SCALE_PACK(640, 480), false);
+            CHECK("releasing a dismissed dialog drag restores hover",
+                  !viewer->pointer_press_active
+                  && materialui_header_action_highlighted(viewer, 0));
          }
          menu_st->input_state.pointer.type = MENU_POINTER_DISABLED;
          viewer->ignore_launch_press = true;
