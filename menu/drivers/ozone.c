@@ -10372,6 +10372,11 @@ static enum menu_action ozone_more_input(ozone_handle_t *ozone,
       ozone->more_pointer_pos = ozone->pointer.pos;
    switch (action)
    {
+      case MENU_ACTION_ACCESSIBILITY_SPEAK_TITLE:
+      case MENU_ACTION_ACCESSIBILITY_SPEAK_TITLE_LABEL:
+      case MENU_ACTION_ACCESSIBILITY_SPEAK_LABEL:
+         ozone_more_speak(ozone, action != MENU_ACTION_ACCESSIBILITY_SPEAK_LABEL);
+         return MENU_ACTION_NOOP;
       case MENU_ACTION_UP:
          if (ozone->more_selection)
             ozone->more_selection--;

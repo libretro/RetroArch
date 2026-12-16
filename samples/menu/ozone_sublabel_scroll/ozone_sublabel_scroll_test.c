@@ -930,6 +930,34 @@ int main(int argc, char *argv[])
                   "outside dismissal changes the covered menu", 0, 0);
             frontend_st->current_frontend_ctx = saved_frontend;
          }
+         speech_count = 0;
+         CHECK(ozone_open_more(ozone, menu_st), "repeat-speech panel does not open", 0, 0);
+         ozone_menu_entry_action(ozone, &ozone->draw_entry.entry, saved_selection,
+               MENU_ACTION_ACCESSIBILITY_SPEAK_LABEL);
+         CHECK(speech_count == 2 && string_is_equal(speech_text, "Search"),
+               "repeat label does not announce the selected panel action", 0, 0);
+         ozone_more_input(ozone, menu_st, MENU_ACTION_DOWN);
+         ozone_menu_entry_action(ozone, &ozone->draw_entry.entry, saved_selection,
+               MENU_ACTION_ACCESSIBILITY_SPEAK_LABEL);
+         CHECK(speech_count == 4 && string_is_equal(speech_text, "Info"),
+               "repeat label announces the covered entry after navigation", 0, 0);
+         ozone_menu_entry_action(ozone, &ozone->draw_entry.entry, saved_selection,
+               MENU_ACTION_ACCESSIBILITY_SPEAK_TITLE);
+         CHECK(speech_count == 5 && string_is_equal(speech_text, "More. Info"),
+               "repeat title omits the panel context", 0, 0);
+         ozone_menu_entry_action(ozone, &ozone->draw_entry.entry, saved_selection,
+               MENU_ACTION_ACCESSIBILITY_SPEAK_TITLE_LABEL);
+         CHECK(speech_count == 6 && string_is_equal(speech_text, "More. Info"),
+               "repeat title and label omits panel focus", 0, 0);
+         CHECK(ozone->more_open && ozone->more_selection == 1
+               && menu_st->selection_ptr == saved_selection,
+               "repeat narration closes the panel or moves selection", 0, 0);
+         access_st->enabled = false;
+         settings->bools.accessibility_enable = false;
+         ozone_more_input(ozone, menu_st, MENU_ACTION_ACCESSIBILITY_SPEAK_LABEL);
+         CHECK(speech_count == 6 && ozone->more_open,
+               "disabled narrator receives repeat speech", 0, 0);
+         ozone_more_input(ozone, menu_st, MENU_ACTION_CANCEL);
          settings->bools.accessibility_enable = saved_enabled;
          settings->uints.accessibility_narrator_speech_speed = saved_rate;
          access_st->enabled = saved_runtime;
