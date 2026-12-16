@@ -8282,10 +8282,12 @@ static void materialui_hide_fullscreen_thumbnails(
    {
       gfx_animation_ctx_entry_t animation_entry;
 
-      /* Configure fade out animation */
+      /* Back can interrupt a fade-in. Scale the duration to the
+       * opacity remaining, just as when reopening the viewer. */
       animation_entry.easing_enum  = EASING_OUT_QUAD;
       animation_entry.tag          = alpha_tag;
-      animation_entry.duration     = gfx_thumb_get_ptr()->fade_duration;
+      animation_entry.duration     = gfx_thumb_get_ptr()->fade_duration
+            * mui->fullscreen_thumbnail_alpha;
       animation_entry.target_value = 0.0f;
       animation_entry.subject      = &mui->fullscreen_thumbnail_alpha;
       animation_entry.cb           = NULL;

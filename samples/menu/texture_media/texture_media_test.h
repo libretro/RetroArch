@@ -924,6 +924,23 @@ int main(int argc,char **argv)
       test_prepare(viewer);
       test_action(viewer, MENU_ACTION_OK);
       CHECK("movie viewer reopened", test_showing(viewer));
+      if (!native_gpu)
+      {
+         unsigned dims = VIDEO_SCALE_PACK(640, 480);
+         gfx_animation_update(menu_st->current_time_us, false, 1.0f, dims);
+         viewer->fullscreen_thumbnail_alpha = 0.4f;
+         test_action(viewer, MENU_ACTION_CANCEL);
+         menu_st->current_time_us += 30000;
+         gfx_animation_update(menu_st->current_time_us, false, 1.0f, dims);
+         CHECK("Back fades smoothly from partial opacity",
+               viewer->fullscreen_thumbnail_alpha > 0.0f
+               && viewer->fullscreen_thumbnail_alpha < 0.4f);
+         menu_st->current_time_us += 31000;
+         gfx_animation_update(menu_st->current_time_us, false, 1.0f, dims);
+         CHECK("Back finishes a 40 percent fade in 60 ms",
+               viewer->fullscreen_thumbnail_alpha == 0.0f);
+         test_action(viewer, MENU_ACTION_OK);
+      }
       viewer->fullscreen_thumbnail_alpha = 1.0f;
       test_action(viewer, MENU_ACTION_CANCEL);
       CHECK("Back starts fading the current movie", !test_showing(viewer)
