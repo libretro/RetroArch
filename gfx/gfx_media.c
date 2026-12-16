@@ -490,8 +490,9 @@ bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t
       c->layout.buttons[i].w = bw + (i == count - 1 ? extra : 0);
       c->layout.buttons[i].h = unit;
    }
-   /* Auto-hide runs before the next pointer sample. */
-   if (layout_changed && c->hover >= 0)
+   /* A visible toolbar can move under a stationary pointer before
+    * auto-hide runs. Ignore coordinates from a cancelled gesture. */
+   if (layout_changed && c->visible && !c->release_inhibit)
       gfx_media_update_hover(c, c->last_x, c->last_y);
    if (!c->hide_seconds) c->visible = true;
    if (c->hide_seconds && !c->playback.paused && !c->playback.seeking && !c->row_focus

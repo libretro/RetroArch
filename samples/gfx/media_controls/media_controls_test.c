@@ -651,12 +651,16 @@ static void transport(void)
    /* A stationary pointer must not pin the old toolbar after rotation. */
    gfx_media_controls_pointer(&c, c.layout.buttons[0].x + 1,
          c.layout.buttons[0].y + 1, false, true, 1010);
+   CHECK(gfx_media_controls_update(&c, &target, 480, 640, 1011));
+   CHECK(c.hover == -1 && c.visible);
+   CHECK(gfx_media_controls_update(&c, &target, 640, 480, 1012));
+   CHECK(c.hover == 0 && c.visible);
    CHECK(gfx_media_controls_update(&c, &target, 640, 480, 4000010));
    CHECK(c.hover == 0 && c.visible);
    CHECK(gfx_media_controls_update(&c, &target, 480, 640, 4000010));
    CHECK(c.hover == -1 && !c.visible && !c.release_inhibit);
    CHECK(gfx_media_controls_update(&c, &target, 640, 480, 4000010));
-   CHECK(!c.visible);
+   CHECK(!c.visible && c.hover == -1);
    gfx_media_controls_pointer(&c, 1, 1, false, true, 4000011);
    CHECK(c.visible);
    CHECK(gfx_media_controls_update(&c, &target, 640, 480, 4000012));
