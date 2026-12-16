@@ -5169,7 +5169,14 @@ static void materialui_render(void *data,
       mui->media.statusbar_width = VIDEO_SCALE_W(mui->nav_bar_layout_dims);
       mui->media.statusbar_height = VIDEO_SCALE_H(mui->nav_bar_layout_dims);
       if (mui->pointer_blocked)
+      {
+         /* Cancel before feeding the masked pointer to the transport.
+          * Otherwise it sees a lost release and rejects the next tap
+          * until another idle frame arrives. */
+         if (mui->media.controls.held)
+            gfx_media_controls_cancel_pointer(&mui->media.controls);
          controls_pointer.pos = pointer_target;
+      }
       /* Back owns this gesture. Keep the transport idle even when
        * the first frame after pointer down is over the timeline. */
       else if (shown && mui->pointer_press_active && mui->viewer_back_pressed)

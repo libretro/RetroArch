@@ -1815,6 +1815,26 @@ int main(int argc,char **argv)
       materialui_pointer_down(viewer, x, y, 0, NULL, NULL, 0);
       CHECK("the next timeline press is captured", viewer->media.controls.dragging);
       {
+         menu_handle_t *menu = menu_st->driver_data;
+         const char *saved_text = menu->menu_state_text;
+         uint64_t saved_state = menu->state;
+         menu->menu_state_text = "Help";
+         BIT64_SET(menu->state, MENU_STATE_RENDER_MESSAGEBOX);
+         menu_st->input_state.pointer.flags = MENU_INP_PTR_FLG_PRESSED;
+         render(menu_st);
+         CHECK("a message box cancels the scrub without seeking",
+               !viewer->media.controls.dragging && !viewer->media.controls.held
+               && gfx_thumbnail_get_playback_state(test_thumbnail(viewer),
+                  menu_st->current_time_us, &state) && !state.seeking && state.position_us == 0);
+         menu->menu_state_text = saved_text;
+         menu->state = saved_state;
+         menu_st->input_state.pointer.flags = 0;
+         test_release(viewer, x, y);
+         materialui_pointer_down(viewer, x, y, 0, NULL, NULL, 0);
+         CHECK("a fresh scrub works immediately after dialog dismissal",
+               viewer->media.controls.dragging);
+      }
+      {
          gfx_media_controls_t *controls = &viewer->media.controls;
          gfx_media_rect_t play = controls->layout.buttons[0];
          int64_t middle = controls->drag_us;
