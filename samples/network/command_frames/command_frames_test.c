@@ -21,6 +21,7 @@
 #include "../../../network/netplay/netplay.h"
 #include "../../../menu/menu_driver.h"
 #include "../../../verbosity.h"
+#include "../../../disk_control_interface.h"
 static unsigned failures;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %u: %s\n", (unsigned)__LINE__, #c); failures++; } } while (0)
 static bool blocked;
@@ -113,6 +114,18 @@ static void udp_line(const char *line, char *out, size_t cap)
    }
    out[n > 0 ? n : 0] = '\0';
 }
+
+/* a disc drive of three discs, for DISK */
+static bool     test_disk_ejected;
+static bool     test_disk_stuck;
+static unsigned test_disk_index;
+static bool test_disk_set_eject(bool ejected)
+{ if (test_disk_stuck) return false; test_disk_ejected=ejected; return true; }
+static bool test_disk_get_eject(void) { return test_disk_ejected; }
+static unsigned test_disk_get_index(void) { return test_disk_index; }
+static bool test_disk_set_index(unsigned index)
+{ if (!test_disk_ejected) return false; test_disk_index=index; return true; }
+static unsigned test_disk_get_num(void) { return 3; }
 
 int main(int argc, char **argv)
 {
@@ -364,10 +377,60 @@ int main(int argc, char **argv)
    CHECK(!command_core(&cmd,"load /no/such/core.so")
          && !strncmp(reply,"CORE ERROR no core at",21));
    cmd.error=false;
-   /* this core has no disks: the hotkeys would do nothing */
+   /* this core has no disks */
    reply[0]=0;
    CHECK(!command_disk(&cmd,"next")
          && !strcmp(reply,"DISK ERROR this core has no disk control"));
+   cmd.error=false;
+   /* with a disc drive, DISK acts at once and says where it left the
+    * disc - paused too, where the hotkey it used to press was never
+    * read and it answered "pressed" all the same */
+   {
+      struct retro_disk_control_callback dcb;
+      disk_control_interface_t *disk=&runloop_state_get_ptr()->system.disk_control;
+      memset(&dcb,0,sizeof(dcb));
+      dcb.set_eject_state=test_disk_set_eject;
+      dcb.get_eject_state=test_disk_get_eject;
+      dcb.get_image_index=test_disk_get_index;
+      dcb.set_image_index=test_disk_set_index;
+      dcb.get_num_images=test_disk_get_num;
+      disk_control_set_callback(disk,&dcb);
+      bool was_paused=(runloop_state_get_ptr()->flags & RUNLOOP_FLAG_PAUSED) != 0;
+      if (!was_paused)
+         command_event(CMD_EVENT_PAUSE,NULL);
+      CHECK(runloop_state_get_ptr()->flags & RUNLOOP_FLAG_PAUSED);
+      reply[0]=0;
+      CHECK(command_disk(&cmd,"eject") && !strcmp(reply,"DISK eject ejected\n")
+            && test_disk_ejected);
+      reply[0]=0;
+      CHECK(command_disk(&cmd,"next") && !strcmp(reply,"DISK next 2 of 3\n")
+            && test_disk_index == 1);
+      reply[0]=0;
+      CHECK(command_disk(&cmd,"prev") && !strcmp(reply,"DISK prev 1 of 3\n")
+            && test_disk_index == 0);
+      reply[0]=0;
+      CHECK(command_disk(&cmd,"eject") && !strcmp(reply,"DISK eject inserted\n")
+            && !test_disk_ejected);
+      /* a core that refuses is an error, not a press */
+      test_disk_stuck=true;
+      reply[0]=0;
+      CHECK(!command_disk(&cmd,"eject")
+            && !strcmp(reply,"DISK ERROR the core would not eject the disc"));
+      test_disk_stuck=false; cmd.error=false;
+      reply[0]=0;
+      CHECK(!command_disk(&cmd,"spin")
+            && !strcmp(reply,"DISK ERROR one of eject|next|prev"));
+      cmd.error=false;
+      reply[0]=0;
+      CHECK(!command_disk(&cmd,"eject now")
+            && !strcmp(reply,"DISK ERROR nothing after eject"));
+      cmd.error=false;
+      memset(&dcb,0,sizeof(dcb));
+      disk_control_set_callback(disk,&dcb);
+      runloop_state_get_ptr()->pending_disk_control_insert=0;
+      if (!was_paused)
+         command_event(CMD_EVENT_UNPAUSE,NULL);
+   }
    cmd.structured=false;
    cmd.error=false;
    /* and the commands they run, by name, still answer as themselves */

@@ -205,8 +205,10 @@ check('and calling one is an unknown tool',
 # there is no header to carry it on every request.
 schemas = [t['name'] for t in msg['result']['tools'] if t.get('outputSchema')]
 check('the rows commands declare an outputSchema: %d' % len(schemas),
-      'GET_LOG' in schemas and 'INPUT' in schemas
-      and 'GET_PLAYLIST' in schemas)
+      'INPUT' in schemas and 'GET_PLAYLIST' in schemas)
+# The log is prose: a client that shows a reply's structured part alone
+# would be shown none of its lines, so it declares none.
+check('GET_LOG declares no outputSchema', 'GET_LOG' not in schemas)
 # What a model is handed of each tool is its name, description and
 # input schema: that is context a client pays for before it does
 # anything, 12462 bytes at 30 tools, held under 15000. Titles,
@@ -548,8 +550,8 @@ check('and refuses an address nothing maps',
 msg, t, _ = call(220, 'GET_LOG', {})
 check('GET_LOG has lines and NEXT', t and '\nNEXT ' in '\n' + t and '[INFO]' in t)
 sc = msg and msg['result'].get('structuredContent')
-check('GET_LOG answers where it got to, and not the page over again',
-      sc == {'next': int(t.rsplit('NEXT ', 1)[1])} and len(t) > 100)
+check('GET_LOG answers as text alone, so no client is shown less',
+      sc is None and len(t) > 100)
 
 send({'jsonrpc': '2.0', 'id': 230, 'method': 'logging/setLevel',
       'params': {'level': 'info'}})

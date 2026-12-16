@@ -580,8 +580,7 @@ struct cmd_column
 
 /* A line among a reply's rows that is not one of them: a word, and a
  * number ending the line. "MORE 200" says a list was cut short and where to
- * resume, "NEXT 48" where GET_LOG reached, "SKIPPED 12" how many log
- * lines were gone before the first it could give.
+ * resume.
  *
  * @flag is a field the word alone sets true, for a word that can come
  * without a number - a bare "MORE", from a reply with no resume point.
@@ -621,7 +620,9 @@ struct cmd_trailer
  * @columns ends with a row whose @name is NULL, @trailers - when there
  * are any - with one whose @word is. @columns itself is NULL for a
  * reply whose lines are prose and whose trailers are all a client
- * wants: GET_LOG's answer is the log, and the line it reached. */
+ * wants. GET_LOG is not one: its lines are the answer, and a client
+ * that shows a reply's structured part alone would be shown none of
+ * them, so it answers as text and nothing else. */
 struct cmd_rows
 {
    const struct cmd_column  *columns;
@@ -1286,14 +1287,6 @@ static const struct cmd_trailer cmd_trailers_steps[] = {
    { "STEP", NULL, "step", NULL },
    { NULL }
 };
-static const struct cmd_trailer cmd_trailers_log[] = {
-   { "NEXT", NULL, "next",
-      "The line to ask for next, as GET_LOG's since takes it." },
-   { "SKIPPED", NULL, "skipped",
-      "Lines that were asked for but had already left the log.", true },
-   { NULL }
-};
-
 static const struct cmd_rows cmd_rows_option    = { cmd_cols_option, NULL, 1, 0 };
 static const struct cmd_rows cmd_rows_cores     = { cmd_cols_core, cmd_trailers_cut, 0, 0 };
 static const struct cmd_rows cmd_rows_playlists = { cmd_cols_playlist, cmd_trailers_cut, 0, 0 };
@@ -1311,7 +1304,6 @@ static const struct cmd_rows cmd_rows_steps     = { cmd_cols_watch, cmd_trailers
 /* No columns: the lines are the text, and splitting a 60k page into a
  * row apiece would answer with it twice over. What a client cannot read
  * off the text is how far the log got, which is what the trailers say. */
-static const struct cmd_rows cmd_rows_log       = { NULL, cmd_trailers_log, 0, 0 };
 /* "GET_STATUS PLAYING nes,Super Mario Bros.": a comma in the game's
  * name stays in it, as the last field takes the rest */
 static const struct cmd_column cmd_cols_status[] = {
@@ -1387,7 +1379,7 @@ static const struct cmd_action_map action_map[] = {
     * have always asked it. */
    { "GET_CONFIG_PARAM", command_get_config_param, "<param name>", "Report the value of a configuration setting.", CMD_INFO_READ_ONLY | CMD_INFO_NO_TOOL, cmd_params_config },
 #ifdef HAVE_MCP
-   { "GET_LOG",          command_get_log,          "[since]", "The lines RetroArch has logged since a line, where to ask from next (next), and how many asked for were gone (skipped).", CMD_INFO_READ_ONLY, cmd_params_log, &cmd_rows_log },
+   { "GET_LOG",          command_get_log,          "[since]", "The lines RetroArch has logged since a line, then NEXT and the line to ask from next; SKIPPED and a count first where lines asked for were gone.", CMD_INFO_READ_ONLY, cmd_params_log, NULL },
 #endif
    { "RUN_FRAMES",       command_run_frames,       "<count>", "Pause and advance the content some frames; it finishes paused. One request runs nine seconds of frames at most (540 at 60fps), as PRESS, RUN_UNTIL and STEPS do.", 0, cmd_params_run_frames, &cmd_rows_frames },
    { "SET_INPUT",        command_set_input,        "<player> <control>[+<control>...] <value>", "Hold RetroPad buttons or stick axes for the core, over the player's own input, until set again or released. The core is given exactly what is held: opposing directions are not cleaned and the D-Pad is not turned with the picture. Under netplay the player is this machine's, and what is held is sent like a press. Answers with the player, the buttons held and the axes held, none for either where nothing is.", CMD_INFO_NO_TOOL, cmd_params_input, &cmd_rows_input },
@@ -1444,7 +1436,7 @@ static const struct cmd_action_map action_map[] = {
    { "DRIVERS_REINIT", command_drivers_reinit, "No argument", "Restart all drivers.", CMD_INFO_NO_TOOL, NULL },
    { "REINIT",       command_reinit,       "<video|audio|all>", "Restart the video or audio driver, or all drivers.", 0, cmd_params_reinit },
    { "MENU",         command_menu,         "<action> [index] [from <entry>]", "RetroArch's own menu, not a game's. Answers with what it shows after the action: title, a page of entries, the selection. Ozone: left reaches the tabs, up and down pick one, right returns. XMB: left and right switch tabs.", CMD_INFO_DESTRUCTIVE, cmd_params_menu, &cmd_rows_menu },
-   { "DISK",         command_disk,         "<eject|next|prev>", "Eject or insert the virtual disc, or select the next or previous disc image.", 0, cmd_params_disk },
+   { "DISK",         command_disk,         "<eject|next|prev>", "Eject or insert the virtual disc, or select the next or previous disc image; answers ejected or inserted, or the image now selected of how many.", 0, cmd_params_disk },
 };
 
 static const struct cmd_map map[] = {

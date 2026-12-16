@@ -1809,22 +1809,78 @@ bool command_menu(command_t *cmd, const char *arg)
 #endif
 }
 
+/* DISK <eject|next|prev>
+ *
+ * Acts on the disc at once and answers with where it left it, rather
+ * than pressing the hotkey for it: a hotkey is read only while the
+ * content runs, so one pressed while paused - which is how a client
+ * that steps frames leaves it - did nothing and said "pressed". */
 bool command_disk(command_t *cmd, const char *arg)
 {
-   static const struct cmd_choice choices[] = {
-      { "eject", "DISK_EJECT_TOGGLE", false },
-      { "next",  "DISK_NEXT",         false },
-      { "prev",  "DISK_PREV",         false }
+   static const struct { const char *word; enum event_command event; }
+   choices[] = {
+      { "eject", CMD_EVENT_DISK_EJECT_TOGGLE },
+      { "next",  CMD_EVENT_DISK_NEXT },
+      { "prev",  CMD_EVENT_DISK_PREV }
    };
-   /* the hotkeys are pressed regardless; the tool says when they can
-    * do nothing */
-   if (!disk_control_enabled(&runloop_state_get_ptr()->system.disk_control))
+   char   reply[64];
+   size_t i, n;
+   int    _len;
+   const char *rest;
+   bool   quiet                      = false;
+   disk_control_interface_t *disk    =
+      &runloop_state_get_ptr()->system.disk_control;
+
+   if (!disk_control_enabled(disk))
    {
       command_reply_error(cmd, "DISK", "this core has no disk control");
       return false;
    }
-   return command_run_choice(cmd, "DISK", choices, ARRAY_SIZE(choices),
-         COMMAND_DISK_ACTIONS, arg);
+   while (arg && *arg == ' ')
+      arg++;
+   if (!arg)
+      arg = "";
+   for (rest = arg; *rest && *rest != ' '; rest++)
+      ;
+   n = (size_t)(rest - arg);
+   while (*rest == ' ')
+      rest++;
+   for (i = 0; i < ARRAY_SIZE(choices); i++)
+      if (n && !strncmp(arg, choices[i].word, n) && !choices[i].word[n])
+         break;
+   if (i == ARRAY_SIZE(choices))
+   {
+      command_reply_error(cmd, "DISK", "one of %s", COMMAND_DISK_ACTIONS);
+      return false;
+   }
+   if (*rest)
+   {
+      command_reply_error(cmd, "DISK", "nothing after %s", choices[i].word);
+      return false;
+   }
+   if (i == 0)
+   {
+      bool was = disk_control_get_eject_state(disk);
+      command_event(choices[i].event, &quiet);
+      if (disk_control_get_eject_state(disk) == was)
+      {
+         command_reply_error(cmd, "DISK", "the core would not %s the disc",
+               was ? "insert" : "eject");
+         return false;
+      }
+      _len = snprintf(reply, sizeof(reply), "DISK eject %s\n",
+            was ? "inserted" : "ejected");
+   }
+   else
+   {
+      command_event(choices[i].event, &quiet);
+      _len = snprintf(reply, sizeof(reply), "DISK %s %u of %u\n",
+            choices[i].word,
+            disk_control_get_image_index(disk) + 1,
+            disk_control_get_num_images(disk));
+   }
+   cmd->replier(cmd, reply, (size_t)_len);
+   return true;
 }
 
 bool command_reinit(command_t *cmd, const char *arg)
