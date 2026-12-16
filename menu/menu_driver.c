@@ -6245,6 +6245,8 @@ unsigned menu_event(
          video_driver_get_ui_layer_window(VIDEO_WINDOW_UI_MENU);
       menu_input_pointer_hw_state_t mouse_hw_state       = {0};
       menu_input_pointer_hw_state_t touchscreen_hw_state = {0};
+      bool cancel_touch;
+      bool reset_pointer = window != last_window || menu_event_opens;
       bool was_pressed                                   =
          (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT) ? true : false;
 #ifdef HAVE_OPENXR
@@ -6280,6 +6282,13 @@ unsigned menu_event(
       headset_on = menu_input_get_headset_hw_state(p_disp, menu,
             &headset_hw_state);
 #endif
+
+      /* Switching to the mouse for Back would otherwise deliver
+       * a touch release at the mouse position before cancelling. */
+      cancel_touch = was_pressed
+            && menu_input->pointer.type == MENU_POINTER_TOUCHSCREEN
+            && (mouse_hw_state.flags & MENU_INP_PTR_FLG_PRESS_CANCEL)
+            && (mouse_hw_state.flags & MENU_INP_PTR_FLG_ACTIVE);
 
       /* A touch overlapping mouse Back or a left-button release
        * must lift before it can tap the destination screen. */
@@ -6351,20 +6360,21 @@ unsigned menu_event(
       /* A press held as the menu changes window, down where it goes,
        * down as it opens, or let go while it was closed, is no tap or
        * cancel there: dropped until it lifts */
-      if (window != last_window || menu_event_opens)
+      if (cancel_touch || (reset_pointer
+            && (was_pressed || (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT))))
       {
-         if (     was_pressed
-               || (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT))
-         {
-            menu_input->select_inhibit          = true;
-            menu_input->pointer.flags          &= ~(MENU_INP_PTR_FLG_PRESSED
-                                                  | MENU_INP_PTR_FLG_DRAGGED);
-            menu_input->pointer.press_duration  = 0;
-            menu_input->pointer.press_direction = MENU_INPUT_PRESS_DIRECTION_NONE;
-            menu_input->pointer.delta           = 0;
-            menu_input->pointer.y_accel         = 0.0f;
-            menu_event_starts_afresh            = true;
-         }
+         menu_input->select_inhibit          = true;
+         menu_input->pointer.flags          &= ~(MENU_INP_PTR_FLG_PRESSED
+                                               | MENU_INP_PTR_FLG_DRAGGED);
+         menu_input->pointer.press_duration  = 0;
+         menu_input->pointer.press_direction = MENU_INPUT_PRESS_DIRECTION_NONE;
+         menu_input->pointer.delta           = 0;
+         menu_input->pointer.y_accel         = 0.0f;
+         if (reset_pointer)
+            menu_event_starts_afresh = true;
+      }
+      if (reset_pointer)
+      {
          if (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_CANCEL)
             menu_input->cancel_inhibit = true;
          last_window      = window;

@@ -544,6 +544,16 @@ static void lane_reenable_touch(void)
    CHECK(stack_depth() == depth + 1, "disabling the mouse interrupted a valid tap");
    settings->bools.menu_mouse_enable = true;
    frames(3);
+   /* Back can also arrive after the touchscreen began a tap. */
+   held.touch = true;
+   frames(3);
+   CHECK(menu_state_get_ptr()->input_state.pointer.flags & MENU_INP_PTR_FLG_PRESSED,
+         "touch was not held before Back");
+   click(true, 3);
+   CHECK(stack_depth() == depth, "an active touch interfered with Back");
+   held.touch = false;
+   frames(10);
+   CHECK(stack_depth() == depth, "a cancelled touch reopened Settings");
    if (stack_depth() > depth)
       click(true, 3);
    if (had == failures)
