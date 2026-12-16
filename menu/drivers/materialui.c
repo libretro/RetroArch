@@ -8314,11 +8314,17 @@ static void materialui_show_fullscreen_thumbnails(
    gfx_thumbnail_t *secondary_thumbnail = NULL;
    uintptr_t                  alpha_tag = (uintptr_t)&mui->fullscreen_thumbnail_alpha;
 
+   /* Changing files cancels the previous fade in materialui_browser_update().
+    * Reopening the same file can continue from its current opacity. */
+   float start_alpha = (*mui->browser_path &&
+         !(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS) &&
+         mui->fullscreen_thumbnail_selection == selection)
+         ? mui->fullscreen_thumbnail_alpha : 0.0f;
+
    /* Before showing fullscreen thumbnails, must
     * ensure that any existing fullscreen thumbnail
     * view is disabled... */
    materialui_hide_fullscreen_thumbnails(mui, false);
-   gfx_thumbnail_set_stream_delay(0);
 
    /* Sanity check: Return immediately if this is a view
     * mode without thumbnails */
@@ -8332,6 +8338,9 @@ static void materialui_show_fullscreen_thumbnails(
          mui, selection, &primary_thumbnail, &secondary_thumbnail))
       return;
 
+   gfx_thumbnail_set_stream_delay(0);
+   mui->fullscreen_thumbnail_alpha = start_alpha;
+
    /* Menu list must be stationary while fullscreen
     * thumbnails are shown
     * > Kill any existing scroll animation
@@ -8344,7 +8353,7 @@ static void materialui_show_fullscreen_thumbnails(
    /* Configure fade in animation */
    animation_entry.easing_enum  = EASING_OUT_QUAD;
    animation_entry.tag          = alpha_tag;
-   animation_entry.duration     = gfx_thumb_get_ptr()->fade_duration;
+   animation_entry.duration     = gfx_thumb_get_ptr()->fade_duration * (1.0f - start_alpha);
    animation_entry.target_value = 1.0f;
    animation_entry.subject      = &mui->fullscreen_thumbnail_alpha;
    animation_entry.cb           = NULL;

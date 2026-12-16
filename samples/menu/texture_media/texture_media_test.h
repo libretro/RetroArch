@@ -928,6 +928,11 @@ int main(int argc,char **argv)
       test_action(viewer, MENU_ACTION_CANCEL);
       CHECK("Back starts fading the current movie", !test_showing(viewer)
             && viewer->fullscreen_thumbnail_alpha > 0.0f);
+      viewer->fullscreen_thumbnail_alpha = 0.6f;
+      test_action(viewer, MENU_ACTION_OK);
+      CHECK("reopening the same movie reverses its fade without a flash",
+            test_showing(viewer) && viewer->fullscreen_thumbnail_alpha == 0.6f);
+      test_action(viewer, MENU_ACTION_CANCEL);
       menu_st->selection_ptr = next;
       materialui_browser_update(viewer, menu_st, false);
       CHECK("new selection cannot inherit the previous viewer fade",
