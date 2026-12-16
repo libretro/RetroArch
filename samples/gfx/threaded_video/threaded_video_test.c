@@ -325,6 +325,16 @@ static void lane_driver_struct_alloc(void)
 }
 #endif
 
+/* The real clock, wrapped or not (no --wrap on Apple's linker) */
+static retro_time_t harness_real_usec(void)
+{
+#ifdef HARNESS_WRAP_CLOCK
+   return __real_cpu_features_get_time_usec();
+#else
+   return cpu_features_get_time_usec();
+#endif
+}
+
 /* True when HARNESS_VIDEO_DRIVER names a real driver. The lanes that
  * instrument the null driver - fake present reports, fake sizes, fake
  * frame() hooks, heap counting through the null frame path - are
@@ -16038,12 +16048,12 @@ static void lane_surface_planar(void)
             /* Frames, then real time: a slot comes back when the GPU
              * says its copy ran, which a slow GPU (CI's paravirtual
              * Metal) takes longer than 16 unpaced frames to say */
-            retro_time_t until = __real_cpu_features_get_time_usec()
+            retro_time_t until = harness_real_usec()
                + 2000000;
             for (tries = 0; (s->inflight
                      || !gfx_surface_slot_writable(s, slot))
                   && (tries < 16
-                     || __real_cpu_features_get_time_usec() < until);
+                     || harness_real_usec() < until);
                   tries++)
                run_frames(1);
             if (nv12)
@@ -16061,7 +16071,7 @@ static void lane_surface_planar(void)
                   }
             }
             for (tries = 0; tries < 16
-                  || __real_cpu_features_get_time_usec() < until; tries++)
+                  || harness_real_usec() < until; tries++)
             {
                if (nv12)
                   r = gfx_surface_submit(s, slot, false);
@@ -16086,7 +16096,7 @@ static void lane_surface_planar(void)
                   threaded ? "threaded" : "direct", nv12 ? "NV12" : "I420",
                   k, r);
             for (tries = 0; s->inflight && (tries < 16
-                     || __real_cpu_features_get_time_usec() < until);
+                     || harness_real_usec() < until);
                   tries++)
                run_frames(1);
             if (k == 0)
