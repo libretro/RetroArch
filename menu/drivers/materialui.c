@@ -31,6 +31,7 @@
 #include <lists/string_list.h>
 #include <encodings/utf.h>
 #include <retro_inline.h>
+#include <math.h>
 #include <retro_math.h>
 
 #ifdef HAVE_CONFIG_H
@@ -520,7 +521,6 @@ typedef struct
 {
    unsigned width;
    unsigned divider_width;
-   unsigned selection_marker_width;
    size_t   active_menu_tab_index;
    size_t   last_active_menu_tab_index;
    size_t   num_menu_tabs;
@@ -670,6 +670,7 @@ typedef struct materialui_handle
    {
       materialui_playlist_icons_t playlist;  /* ptr alignment */
       gfx_surface_t *bg;
+      gfx_surface_t *selection;
       gfx_surface_t *list[MUI_TEXTURE_LAST];
    } textures;
 
@@ -834,7 +835,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x000000, /* sys_bar_background */
       0x353535, /* title_bar_background */
       0x191919, /* list_background */
-      0x3399FF, /* list_highlighted_background */
+      0x2877C7, /* list_highlighted_background */
       0x282828, /* nav_bar_background */
       0x333333, /* surface_background */
       0x000000, /* thumbnail_background */
@@ -881,7 +882,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x000000, /* sys_bar_background */
       0x353535, /* title_bar_background */
       0x191919, /* list_background */
-      0x39859A, /* list_highlighted_background */
+      0x367E92, /* list_highlighted_background */
       0x282828, /* nav_bar_background */
       0x333333, /* surface_background */
       0x000000, /* thumbnail_background */
@@ -1176,7 +1177,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0xcaae53, /* list_switch_off */
       0xccc5af, /* list_switch_off_background */
       /* Navigation bar icon colours */
-      0xc6a700, /* nav_bar_icon_active */
+      0x917900, /* nav_bar_icon_active */
       0xaeaeae, /* nav_bar_icon_passive */
       0xFFFFFF, /* nav_bar_icon_disabled */
       /* Screensaver */
@@ -1351,7 +1352,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x000000, /* sys_bar_background */
       0x373737, /* title_bar_background */
       0x2D2D2D, /* list_background */
-      0x268C75, /* list_highlighted_background */
+      0x24846E, /* list_highlighted_background */
       0x373737, /* nav_bar_background */
       0x333333, /* surface_background */
       0x0B0B0B, /* thumbnail_background */
@@ -1539,7 +1540,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x000000, /* sys_bar_background */
       0x353535, /* title_bar_background */
       0x191919, /* list_background */
-      0x23A367, /* list_highlighted_background */
+      0x1D8654, /* list_highlighted_background */
       0x282828, /* nav_bar_background */
       0x333333, /* surface_background */
       0x000000, /* thumbnail_background */
@@ -1586,7 +1587,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x000000, /* sys_bar_background */
       0x353535, /* title_bar_background */
       0x191919, /* list_background */
-      0xCE6E1F, /* list_highlighted_background */
+      0xB3601B, /* list_highlighted_background */
       0x282828, /* nav_bar_background */
       0x333333, /* surface_background */
       0x000000, /* thumbnail_background */
@@ -1633,7 +1634,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x000000, /* sys_bar_background */
       0x353535, /* title_bar_background */
       0x191919, /* list_background */
-      0xD16FD8, /* list_highlighted_background */
+      0xA558AB, /* list_highlighted_background */
       0x282828, /* nav_bar_background */
       0x333333, /* surface_background */
       0x000000, /* thumbnail_background */
@@ -1740,7 +1741,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x454545, /* list_switch_off */
       0x414141, /* list_switch_off_background */
       /* Navigation bar icon colours */
-      0xCB1619, /* nav_bar_icon_active */
+      0xE42C30, /* nav_bar_icon_active */
       0xDADADA, /* nav_bar_icon_passive */
       0x000000, /* nav_bar_icon_disabled */
       /* Screensaver */
@@ -1766,15 +1767,15 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0xE60000, /* on_sys_bar */
       0xF00000, /* on_header */
       0xE60000, /* list_text */
-      0xF00000, /* list_text_highlighted */
+      0xFF0000, /* list_text_highlighted */
       0xE60000, /* list_hint_text */
-      0xF00000, /* list_hint_text_highlighted */
+      0xFF0000, /* list_hint_text_highlighted */
       0xE60000, /* status_bar_text */
       /* Background colours */
       0x000000, /* sys_bar_background */
       0x350000, /* title_bar_background */
       0x000000, /* list_background */
-      0x400000, /* list_highlighted_background */
+      0x260000, /* list_highlighted_background */
       0x350000, /* nav_bar_background */
       0x400000, /* surface_background */
       0x250000, /* thumbnail_background */
@@ -2618,8 +2619,39 @@ static void materialui_texture_file_path(unsigned i, void *ud, char *buf,
          materialui_texture_path(i), len);
 }
 
+/* A shared white mask with a stretchable centre. Generate it once
+ * per context so themes only need to supply the tint. */
+#define MUI_CORNER 16
+#define MUI_MASK_SIZE (2 * MUI_CORNER + 2)
+static void materialui_init_selection_mask(materialui_handle_t *mui)
+{
+   unsigned x, y;
+   struct texture_image *img = (struct texture_image*)calloc(1, sizeof(*img));
+   if (!img)
+      return;
+   img->width = img->height = MUI_MASK_SIZE;
+   img->pixels = (uint32_t*)malloc(MUI_MASK_SIZE * MUI_MASK_SIZE * sizeof(uint32_t));
+   if (!img->pixels)
+   {
+      free(img);
+      return;
+   }
+   for (y = 0; y < MUI_MASK_SIZE; y++)
+      for (x = 0; x < MUI_MASK_SIZE; x++)
+      {
+         float dx = MUI_CORNER - MIN(x, MUI_MASK_SIZE - 1 - x) - 0.5f;
+         float dy = MUI_CORNER - MIN(y, MUI_MASK_SIZE - 1 - y) - 0.5f;
+         float coverage = MUI_CORNER + 0.5f - sqrtf(dx * dx + dy * dy);
+         unsigned alpha = (unsigned)(255.0f * MAX(0.0f, MIN(coverage, 1.0f)));
+         img->pixels[y * MUI_MASK_SIZE + x] = (alpha << 24) | 0xffffff;
+      }
+   gfx_surface_submit_image(gfx_surface_still(&mui->textures.selection,
+            gfx_display_texture_filter()), img);
+}
+
 static void materialui_context_reset_textures(materialui_handle_t *mui)
 {
+   materialui_init_selection_mask(mui);
    /* The set decoded across the cores, then up in order */
    gfx_surface_submit_named(mui->textures.list, MUI_TEXTURE_LAST,
          gfx_display_texture_filter(), materialui_texture_file_path,
@@ -5454,7 +5486,7 @@ static void materialui_render_menu_entry_default(
          && mui->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_AVAILABLE
          && mui->browser_thumbnail.texture)
    {
-      unsigned side = MIN(mui->icon_size, node->entry_height) * 5 / 6;
+      unsigned side = MIN(mui->icon_size, node->entry_height) * 3 / 4;
       gfx_thumbnail_draw(userdata, video_dims, &mui->browser_thumbnail,
             entry_x + (int)mui->landscape_optimization.entry_margin
                + (mui->icon_size - side) / 2.0f,
@@ -5466,13 +5498,15 @@ static void materialui_render_menu_entry_default(
    }
    else if (icon_texture)
    {
+      unsigned side = mui->icon_size * 5 / 6;
       materialui_draw_icon(
             userdata, p_disp,
             video_dims,
-            mui->icon_size,
+            side,
             (uintptr_t)icon_texture,
-            entry_x + (int)mui->landscape_optimization.entry_margin,
-            entry_y + (node->entry_height / 2.0f) - (mui->icon_size / 2.0f),
+            entry_x + (int)mui->landscape_optimization.entry_margin
+               + (mui->icon_size - side) / 2.0f,
+            entry_y + (node->entry_height - side) / 2.0f,
             0,
             1,
             mui->colors.list_icon,
@@ -7278,6 +7312,29 @@ MUI_NOINLINE static void materialui_render_landscape_border(
    }
 }
 
+static void materialui_draw_indicator(materialui_handle_t *mui,
+      gfx_display_t *disp, void *userdata, unsigned dims,
+      int x, int y, unsigned width, unsigned height, unsigned radius, float *color)
+{
+   uintptr_t texture = GFX_SURFACE_HANDLE(mui->textures.selection);
+   math_matrix_4x4 mat = {{0}};
+   if (!texture || !radius || !disp->dispctx
+         || y + (int)radius > (int)VIDEO_SCALE_H(dims))
+   {
+      gfx_display_draw_quad(disp, userdata, dims, x, y,
+            VIDEO_SCALE_PACK(width, height), dims, color, NULL);
+      return;
+   }
+   if (!disp->dispctx->handles_transform)
+      gfx_display_rotate_z(disp, &mat, 1.0f, 0.0f, userdata);
+   gfx_display_blend_begin(disp->dispctx, userdata);
+   gfx_display_draw_texture_slice(disp, userdata, dims, x, y + (int)radius,
+         VIDEO_SCALE_PACK(MUI_MASK_SIZE, MUI_MASK_SIZE),
+         VIDEO_SCALE_PACK(width, height), dims, color, MUI_CORNER,
+         (float)radius / MUI_CORNER, texture, &mat);
+   gfx_display_blend_end(disp->dispctx, userdata);
+}
+
 static void materialui_render_selection_highlight(
       materialui_handle_t *mui,
       gfx_display_t *p_disp, void *userdata,
@@ -7314,18 +7371,20 @@ static void materialui_render_selection_highlight(
       highlight_y      = (int)((float)header_height - mui->scroll_y + node->y);
       highlight_height = (int)(node->entry_height + 1.5f);
 
-      /* Draw highlight quad */
-      gfx_display_draw_quad(
-            p_disp,
-            userdata,
-            video_dims,
-            highlight_x,
-            highlight_y,
-            VIDEO_SCALE_PACK((unsigned)highlight_width,
-                  (unsigned)highlight_height),
-            video_dims,
-            highlight_color,
-            NULL);
+      /* Inset the paint only. The whole row remains a touch target. */
+      if (!(mui->flags & MUI_FLAG_SHOW_SELECTION_MARKER_SHADOW)
+            && highlight_width > (int)mui->margin && highlight_height > (int)mui->margin)
+      {
+         int inset = (int)mui->margin / 4;
+         materialui_draw_indicator(mui, p_disp, userdata, video_dims,
+               highlight_x + inset, highlight_y + inset / 2,
+               highlight_width - 2 * inset, highlight_height - 2 * (inset / 2),
+               mui->margin * 3 / 4, highlight_color);
+         return;
+      }
+      gfx_display_draw_quad(p_disp, userdata, video_dims, highlight_x, highlight_y,
+            VIDEO_SCALE_PACK((unsigned)highlight_width, (unsigned)highlight_height),
+            video_dims, highlight_color, NULL);
 
       /* Draw shadow, if required */
       if (mui->flags & MUI_FLAG_SHOW_SELECTION_MARKER_SHADOW)
@@ -7886,6 +7945,29 @@ MUI_NOINLINE static void materialui_render_header(
          TEXT_ALIGN_LEFT, 1.0f, false, 0.0f, false);
 }
 
+/* Keep the destination centred in its original hit box. Invert the
+ * active icon against the theme accent, leaving Back and Resume alone. */
+static void materialui_draw_destination(materialui_handle_t *mui,
+      gfx_display_t *disp, void *userdata, unsigned dims,
+      uintptr_t texture, bool active, float cx, float cy,
+      unsigned width, unsigned height, math_matrix_4x4 *mat)
+{
+   unsigned size = MIN(mui->icon_size, MIN(width, height));
+   if (active)
+   {
+      unsigned w = MIN(size * 4 / 3, width * 9 / 10);
+      unsigned h = size * 3 / 4;
+      materialui_draw_indicator(mui, disp, userdata, dims,
+            (int)(cx - w * 0.5f), (int)(cy - h * 0.5f), w, h,
+            h * MUI_CORNER / MUI_MASK_SIZE, mui->colors.nav_bar_icon_active);
+   }
+   size = size * 5 / 6;
+   materialui_draw_icon(userdata, disp, dims, size, texture,
+         cx - size * 0.5f, cy - size * 0.5f, 0, 1,
+         active ? mui->colors.nav_bar_background : mui->colors.nav_bar_icon_passive,
+         mat);
+}
+
 /* Use separate functions for bottom/right navigation
  * bars. This involves substantial code duplication, but if
  * we try to handle this with a single function then
@@ -7904,11 +7986,6 @@ static void materialui_render_nav_bar_bottom(materialui_handle_t *mui,
    int nav_bar_y                    = (int)video_height - (int)mui->nav_bar.width;
    size_t num_tabs                  = mui->nav_bar.num_menu_tabs + MUI_NAV_BAR_NUM_ACTION_TABS;
    float tab_width                  = (float)video_width / (float)num_tabs;
-   unsigned tab_width_int           = (unsigned)(tab_width + 0.5f);
-   unsigned selection_marker_width  = tab_width_int;
-   unsigned selection_marker_height = mui->nav_bar.selection_marker_width;
-   int selection_marker_y           = (int)video_height - (int)mui->nav_bar.selection_marker_width;
-
    /* Draw navigation bar background */
 
    /* > Background */
@@ -7971,34 +8048,9 @@ static void materialui_render_nav_bar_bottom(materialui_handle_t *mui,
    for (i = 0; i < mui->nav_bar.num_menu_tabs; i++)
    {
       materialui_nav_bar_menu_tab_t *tab = &mui->nav_bar.menu_tabs[i];
-      float *draw_color                  = tab->active ?
-            mui->colors.nav_bar_icon_active : mui->colors.nav_bar_icon_passive;
-
-      /* Draw icon */
-      materialui_draw_icon(
-            userdata, p_disp,
-            video_dims,
-            mui->icon_size,
-            tex_list[tab->texture_index],
-            (((float)i + 1.5f) * tab_width)
-            - ((float)mui->icon_size / 2.0f),
-            nav_bar_y,
-            0,
-            1,
-            draw_color,
-            mymat);
-
-      /* Draw selection marker */
-      gfx_display_draw_quad(
-            p_disp,
-            userdata,
-            video_dims,
-            (int)((i + 1) * tab_width_int),
-            selection_marker_y,
-            VIDEO_SCALE_PACK(selection_marker_width, selection_marker_height),
-            video_dims,
-            draw_color,
-            NULL);
+      materialui_draw_destination(mui, p_disp, userdata, video_dims,
+            tex_list[tab->texture_index], i == mui->nav_bar.active_menu_tab_index,
+            ((float)i + 1.5f) * tab_width, nav_bar_y + nav_bar_height * 0.5f, tab_width, nav_bar_height, mymat);
    }
 }
 
@@ -8017,11 +8069,6 @@ static void materialui_render_nav_bar_right(materialui_handle_t *mui,
    int nav_bar_y                    = 0;
    size_t num_tabs                  = mui->nav_bar.num_menu_tabs + MUI_NAV_BAR_NUM_ACTION_TABS;
    float tab_height                 = (float)video_height / (float)num_tabs;
-   unsigned tab_height_int          = (unsigned)(tab_height + 0.5f);
-   unsigned selection_marker_width  = mui->nav_bar.selection_marker_width;
-   unsigned selection_marker_height = tab_height_int;
-   int selection_marker_x           = (int)video_width - (int)mui->nav_bar.selection_marker_width;
-
    /* Draw navigation bar background */
 
    /* > Background */
@@ -8085,34 +8132,9 @@ static void materialui_render_nav_bar_right(materialui_handle_t *mui,
    for (i = 0; i < mui->nav_bar.num_menu_tabs; i++)
    {
       materialui_nav_bar_menu_tab_t *tab = &mui->nav_bar.menu_tabs[i];
-      float *draw_color                  = tab->active ?
-            mui->colors.nav_bar_icon_active : mui->colors.nav_bar_icon_passive;
-
-      /* Draw icon */
-      materialui_draw_icon(
-            userdata, p_disp,
-            video_dims,
-            mui->icon_size,
-            tex_list[tab->texture_index],
-            nav_bar_x,
-            (((float)i + 1.5f) * tab_height)
-            - ((float)mui->icon_size / 2.0f),
-            0,
-            1,
-            draw_color,
-            mymat);
-
-      /* Draw selection marker */
-      gfx_display_draw_quad(
-            p_disp,
-            userdata,
-            video_dims,
-            selection_marker_x,
-            (int)((i + 1) * tab_height_int),
-            VIDEO_SCALE_PACK(selection_marker_width, selection_marker_height),
-            video_dims,
-            draw_color,
-            NULL);
+      materialui_draw_destination(mui, p_disp, userdata, video_dims,
+            tex_list[tab->texture_index], i == mui->nav_bar.active_menu_tab_index,
+            nav_bar_x + nav_bar_width * 0.5f, ((float)i + 1.5f) * tab_height, nav_bar_width, tab_height, mymat);
    }
 }
 
@@ -10131,7 +10153,6 @@ static void materialui_layout(materialui_handle_t *mui,
     *   width and height to zero */
    mui->nav_bar.width                  = VIDEO_PX(mui->dip_base_unit_size / 3);
    mui->nav_bar.divider_width          = mui->entry_divider_width;
-   mui->nav_bar.selection_marker_width = mui->nav_bar.width / 16;
 
    if (!(mui->flags & MUI_FLAG_LAST_SHOW_NAVBAR))
    {
@@ -10374,6 +10395,8 @@ static void materialui_context_bg_destroy(materialui_handle_t *mui)
 static void materialui_free_textures(materialui_handle_t *mui)
 {
    size_t i;
+   gfx_surface_free(mui->textures.selection);
+   mui->textures.selection = NULL;
    for (i = 0; i < MUI_TEXTURE_LAST; i++)
    {
       gfx_surface_free(mui->textures.list[i]);
