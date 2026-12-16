@@ -4939,14 +4939,28 @@ static void materialui_browser_update(materialui_handle_t *mui,
          && (name = menu_media_selected_history_image(menu_st)))
    {
       mui->browser_name_music = false;
-      fill_pathname_basedir(history_dir, name, sizeof(history_dir));
-      directory = history_dir;
-      name = path_basename(name);
-      same_name = string_is_equal(name, mui->browser_name);
-      type = same_name ? mui->browser_name_type : image_texture_get_type(name);
-      same_directory = string_is_equal(directory, mui->browser_directory);
-      kind = same_directory ? mui->browser_directory_kind
-            : materialui_directory_kind_for_path(directory);
+      /* History supplies the full path on every frame. Reuse its
+       * components only while the selected path still matches. */
+      if (!mui->browser_thumbnail.music_player
+            && string_is_equal(name, mui->browser_path))
+      {
+         directory = mui->browser_directory;
+         name = mui->browser_name;
+         same_directory = same_name = true;
+         type = mui->browser_name_type;
+         kind = mui->browser_directory_kind;
+      }
+      else
+      {
+         fill_pathname_basedir(history_dir, name, sizeof(history_dir));
+         directory = history_dir;
+         name = path_basename(name);
+         same_name = string_is_equal(name, mui->browser_name);
+         type = same_name ? mui->browser_name_type : image_texture_get_type(name);
+         same_directory = string_is_equal(directory, mui->browser_directory);
+         kind = same_directory ? mui->browser_directory_kind
+               : materialui_directory_kind_for_path(directory);
+      }
    }
    if (!directory || !*directory || !name || !*name)
    {
