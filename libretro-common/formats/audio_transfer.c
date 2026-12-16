@@ -1600,6 +1600,9 @@ static uint64_t audio_transfer_ac3_count(struct audio_transfer_ac3 *a)
       return rmp4_index_complete(a->demux) ? (uint64_t)count * 1536 : 0;
    }
 #endif
+   /* Raw input is borrowed only through the admitted prefix. Duration
+    * remains unknown until all headers are resident. */
+   if (a->avail && a->avail < end) return 0;
    while (pos < end)
    {
       rac3_frame_info_t info;

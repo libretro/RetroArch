@@ -119,8 +119,10 @@ bool rac3_frame_crc_ok(const uint8_t *src, size_t frame_bytes);
 /* ---- the decoder -------------------------------------------------- */
 
 /* A decoder for AC-3 (bsid <= 8) and independent E-AC-3 at
- * 32, 44.1 and 48 kHz, including spectral extension. Enhanced coupling,
- * adaptive hybrid transforms and dependent substreams are unsupported.
+ * 32, 44.1 and 48 kHz, including spectral extension and ETSI TS 102 366
+ * V1.4.1 enhanced coupling (amplitude scaling; reserved fields ignored).
+ * Adaptive hybrid transforms and dependent substreams are unsupported.
+ * The older ATSC phase/chaos synthesis model is not used.
  * Frames go in one at a time and
  * come out as interleaved float, one value per channel per sample in
  * the frame's layout, the mask's ascending-bit order - so a 3/2

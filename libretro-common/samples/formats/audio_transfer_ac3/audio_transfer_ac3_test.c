@@ -13,6 +13,8 @@
 #include <math.h>
 
 #include <formats/audio.h>
+#include <formats/rac3.h>
+#include "../ac3/ecpl_fixture.h"
 
 static unsigned failures = 0;
 #define CHECK(cond, ...) do { if (!(cond)) { printf("      FAIL: "); printf(__VA_ARGS__); printf("\n"); failures++; } } while (0)
@@ -186,8 +188,63 @@ static void one(const char *name, const char *lavfi, unsigned channels)
    snprintf(cmd, sizeof(cmd), "rm -f /tmp/at_ac3_%s.ac3 /tmp/at_ac3_%s.f32", name, name); if (system(cmd)) { }
 }
 
+static void ecpl_transfer_test(void)
+{
+   uint8_t *stream = (uint8_t*)malloc(3 * ECPL_TEST_BYTES);
+   uint8_t *prefix = (uint8_t*)malloc(16);
+   float *reference = (float*)malloc(2560*2*sizeof(float));
+   float *out = (float*)malloc(2560*2*sizeof(float));
+   void *ctx = audio_transfer_new(AUDIO_TYPE_AC3);
+   rac3_decoder_t *dec = rac3_decoder_new();
+   rac3_frame_info_t info;
+   size_t n = 0, offset = 0;
+   unsigned i;
+   CHECK(stream && prefix && reference && out && ctx && dec, "ECPL transfer allocation");
+   if (!stream || !prefix || !reference || !out || !ctx || !dec) goto done;
+   ecpl_test_packet(stream, 3, 1, 7, 2, 0, 0);
+   ecpl_test_packet(stream+ECPL_TEST_BYTES, 0, 2, 0, 2, 5, 0);
+   ecpl_test_packet(stream+2*ECPL_TEST_BYTES, 2, 3, 3, 2, 10, 0);
+   for (i = 0; i < 3; i++)
+      offset += rac3_decode_frame(dec, stream+i*ECPL_TEST_BYTES, ECPL_TEST_BYTES, reference+offset*2, &info);
+   CHECK(offset == 2560, "ECPL transfer reference count");
+   memcpy(prefix, stream, 16);
+   audio_transfer_set_buffer_ptr(ctx, AUDIO_TYPE_AC3, prefix, 3*ECPL_TEST_BYTES);
+   audio_transfer_set_avail(ctx, AUDIO_TYPE_AC3, 16);
+   CHECK(audio_transfer_start(ctx, AUDIO_TYPE_AC3), "ECPL start at a short resident allocation");
+   CHECK(audio_transfer_read_f32(ctx, AUDIO_TYPE_AC3, out, 1536, &n) == AUDIO_PROCESS_NEXT && !n,
+         "ECPL waits at the admitted prefix");
+   /* Relocate the borrowed input, then admit exactly one frame. */
+   audio_transfer_set_buffer_ptr(ctx, AUDIO_TYPE_AC3, stream, 3*ECPL_TEST_BYTES);
+   free(prefix); prefix = NULL;
+   audio_transfer_set_avail(ctx, AUDIO_TYPE_AC3, ECPL_TEST_BYTES);
+   audio_transfer_read_f32(ctx, AUDIO_TYPE_AC3, out, 1536, &n);
+   CHECK(n == 1536 && !memcmp(out, reference, n*2*sizeof(float)), "ECPL first frame needs no future bytes");
+   audio_transfer_set_avail(ctx, AUDIO_TYPE_AC3, 0);
+   audio_transfer_read_f32(ctx, AUDIO_TYPE_AC3, out+1536*2, 1024, &n);
+   CHECK(n == 1024 && !memcmp(out, reference, 2560*2*sizeof(float)), "ECPL resumes after input relocation");
+   CHECK(audio_transfer_seek(ctx, AUDIO_TYPE_AC3, 1600), "ECPL legacy seek");
+   audio_transfer_read_f32(ctx, AUDIO_TYPE_AC3, out, 500, &n);
+   CHECK(n == 500 && !memcmp(out, reference+1600*2, n*2*sizeof(float)), "ECPL seek matches playthrough");
+   CHECK(audio_transfer_seek_begin(ctx, AUDIO_TYPE_AC3, 1600), "ECPL bounded seek begin");
+   for (i = 0; i < 100; i++)
+   {
+      int result = audio_transfer_seek_step(ctx, AUDIO_TYPE_AC3);
+      CHECK(result >= 0, "ECPL bounded seek step");
+      if (result) break;
+   }
+   CHECK(i < 100, "ECPL bounded seek completes");
+   audio_transfer_read_f32(ctx, AUDIO_TYPE_AC3, out, 500, &n);
+   CHECK(n == 500 && !memcmp(out, reference+1600*2, n*2*sizeof(float)), "ECPL bounded seek exact output");
+done:
+   printf("   ECPL: native transfer, resident prefix, relocation and seeks\n");
+   audio_transfer_free(ctx, AUDIO_TYPE_AC3); rac3_decoder_free(dec);
+   free(stream); free(prefix); free(reference); free(out);
+}
+
+
 int main(void)
 {
+   ecpl_transfer_test();
    printf("audio_transfer ac3:\n");
    if (system("ffmpeg -version >/dev/null 2>&1") != 0)
    {

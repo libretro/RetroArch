@@ -17,8 +17,8 @@
  * WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-/* An AC-3 decoder, from ATSC A/52:2018 sections 5, 6 and 7 and
- * nothing else: the syntax of section 5.3, exponent decoding of
+/* An AC-3 decoder from ATSC A/52:2018 sections 5, 6 and 7, with
+ * E-AC-3 enhanced coupling from ETSI TS 102 366 V1.4.1 E.2.5: the syntax of section 5.3, exponent decoding of
  * 7.1.3, the parametric bit allocation of 7.2.2 in its seven steps,
  * the mantissas of 7.3, coupling of 7.4, rematrixing of 7.5, dynamic
  * range of 7.7.1, and the transforms of 7.9.4 with the window of
@@ -27,11 +27,12 @@
 /*
  * What it implements: AC-3 decoding and independent E-AC-3 decoding at
  * 32, 44.1 and 48 kHz, with coupling, rematrixing, spectral extension
- * (including attenuation and reusable band coordinates), and PCM output.
+ * (including attenuation and reusable band coordinates), enhanced coupling
+ * (ETSI amplitude scaling), and PCM output.
  *
  * What it does not implement: E-AC-3 dependent-substream assembly,
- * enhanced coupling, adaptive hybrid transforms
- * or reduced-rate decoding.
+ * adaptive hybrid transforms or reduced-rate decoding. ECPL follows ETSI TS 102 366 V1.4.1; the
+ * ATSC-only phase/chaos synthesis model is not used.
  */
 
 #include <stddef.h>
@@ -162,6 +163,9 @@ struct rac3_decoder
       unsigned spxjoin[17], spxsize[17];
       int      spxattencod[RAC3_NCH_MAX];
       float    spxsignal[RAC3_NCH_MAX][17], spxnoise[RAC3_NCH_MAX][17];
+      unsigned ecplinu, ecplbands;
+      unsigned ecpljoin[22], ecplsize[22];
+      uint8_t ecplamp[RAC3_NCH_MAX][22];
       unsigned cplbndstrc_set;   /* a banding read or defaulted this frame */
       bool     ahte;
       unsigned chahtinu[RAC3_NCH_MAX], cplahtinu, lfeahtinu;
@@ -819,6 +823,87 @@ static void rac3_spx_apply(rac3_decoder_t *d)
    }
 }
 
+/* ETSI TS 102 366 V1.4.1 E.1.3.3 and E.2.5. */
+static const unsigned rac3_ecpl_bins[23] =
+   {13,19,25,31,37,49,61,73,85,97,109,121,133,145,157,169,181,193,205,217,229,241,253};
+
+static bool rac3_ecpl_strategy(rac3_decoder_t *d, rac3_br_t *b)
+{
+   unsigned code = br_get(b, 4), begin, end, sb, band;
+   begin = code < 3 ? code * 2 : code < 13 ? code + 2 : code * 2 - 10;
+   end = d->e.spxinu ? (d->e.spxbegf < 6 ? d->e.spxbegf + 5 : d->e.spxbegf * 2) : br_get(b, 4) + 7;
+   if (begin >= end || end > 22) return false;
+   for (sb = 0; sb <= begin || sb <= 8; sb++) d->e.ecpljoin[sb] = 0;
+   if (br_get(b, 1))
+      for (sb = begin + 1 > 9 ? begin + 1 : 9; sb < end; sb++)
+         d->e.ecpljoin[sb] = br_get(b, 1);
+   band = 0;
+   d->e.ecplsize[0] = rac3_ecpl_bins[begin + 1] - rac3_ecpl_bins[begin];
+   for (sb = begin + 1; sb < end; sb++)
+   {
+      unsigned size = rac3_ecpl_bins[sb + 1] - rac3_ecpl_bins[sb];
+      if (sb <= 8 || !d->e.ecpljoin[sb]) d->e.ecplsize[++band] = size;
+      else d->e.ecplsize[band] += size;
+   }
+   d->e.ecplbands = band + 1;
+   d->blk.cplstrtmant = rac3_ecpl_bins[begin];
+   d->blk.cplendmant = rac3_ecpl_bins[end];
+   d->blk.phsflginu = 0;
+   return !b->over;
+}
+
+static bool rac3_ecpl_coordinates(rac3_decoder_t *d, rac3_br_t *b)
+{
+   unsigned ch, band, first = RAC3_NCH_MAX;
+   br_get(b, 1); /* rsvdbit */
+   for (ch = 0; ch < d->nfchans; ch++)
+   {
+      unsigned amplitude, reserved;
+      if (!d->blk.chincpl[ch]) { d->e.firstcplcos[ch] = 1; continue; }
+      if (first == RAC3_NCH_MAX) first = ch;
+      amplitude = d->e.firstcplcos[ch] ? 1 : br_get(b, 1);
+      reserved = ch == first ? 0 : d->e.firstcplcos[ch] ? 1 : br_get(b, 1);
+      d->e.firstcplcos[ch] = 0;
+      if (amplitude)
+         for (band = 0; band < d->e.ecplbands; band++) d->e.ecplamp[ch][band] = br_get(b, 5);
+      if (reserved)
+         for (band = 0; band < d->e.ecplbands; band++)
+         {
+            br_get(b, 9); /* reserved field */
+         }
+      if (ch != first) br_get(b, 1); /* reserved bit */
+   }
+   return first != RAC3_NCH_MAX && !b->over;
+}
+
+/* ETSI TS 102 366 V1.4.1 E.2.5.5 defines amplitude-only decoding.
+ * ATSC A/52:2018 retains an older phase/chaos synthesis description;
+ * those bit positions are reserved in ETSI E.1.3.3.22 and are consumed
+ * above, without affecting PCM. No adjacent-frame lookahead is needed. */
+static void rac3_ecpl_apply(rac3_decoder_t *d)
+{
+   unsigned ch, band;
+   for (ch = 0; ch < d->nfchans; ch++)
+   {
+      unsigned bin = d->blk.cplstrtmant;
+      if (!d->blk.chincpl[ch]) continue;
+      for (band = 0; band < d->e.ecplbands; band++)
+      {
+         static const unsigned mantissa[4] = {27,23,19,16};
+         unsigned code = d->e.ecplamp[ch][band], end = bin + d->e.ecplsize[band];
+         float amplitude = code == 31 ? 0 : code == 0 ? 1.0f :
+            (float)ldexp(mantissa[(code - 1) % 4] / 32.0, -(int)((code - 1) / 4));
+         for (; bin < end; bin++)
+         {
+            float value = d->cplcoef[bin];
+            if (!d->blk.cplbap[bin] && d->blk.dithflag[ch])
+               value = (float)ldexp((double)next_dither(d), -(int)d->blk.cplexps[bin]);
+            d->coef[ch][bin] = value * amplitude;
+         }
+      }
+   }
+}
+
 static bool decode_block(rac3_decoder_t *d, rac3_br_t *b, unsigned blk, float *out, unsigned nchans_out)
 {
    rac3_block_t *k = &d->blk;
@@ -853,42 +938,48 @@ static bool decode_block(rac3_decoder_t *d, rac3_br_t *b, unsigned blk, float *o
       k->cplinu = eac3 ? d->e.cplinu[blk] : br_get(b, 1);
       if (k->cplinu)
       {
-         if (eac3 && br_get(b, 1))
-            return false;   /* ecplinu: enhanced coupling, not implemented */
+         d->e.ecplinu = eac3 ? br_get(b, 1) : 0;
          if (eac3 && d->acmod == 2)
             k->chincpl[0] = k->chincpl[1] = 1;
          else
             for (ch = 0; ch < nfchans; ch++) k->chincpl[ch] = br_get(b, 1);
-         k->phsflginu = (d->acmod == 2) ? br_get(b, 1) : 0;
-         k->cplbegf = br_get(b, 4);
-         k->cplendf = eac3 && d->e.spxinu ? (int)((d->e.spxbegin - 37) / 12) - 3 : (int)br_get(b, 4);
-         if (3 + k->cplendf < (int)k->cplbegf)
-            return false;
-         k->ncplsubnd = 3 + k->cplendf - k->cplbegf;
-         k->cplbndstrc[0] = 0;
-         k->ncplbnd = k->ncplsubnd;
-         if (!eac3 || br_get(b, 1))   /* cplbndstrce */
-            for (bnd = 1; bnd < k->ncplsubnd; bnd++)
-            {
-               k->cplbndstrc[bnd] = br_get(b, 1);
-               k->ncplbnd -= k->cplbndstrc[bnd];
-            }
+         if (d->e.ecplinu)
+         {
+            if (!rac3_ecpl_strategy(d, b)) return false;
+         }
          else
          {
-            /* E-AC-3 Table E2.12: the default banding, by the
-             * sub-band's absolute index, in a frame's first coupled
-             * block; a later block reuses the block before */
-            static const uint8_t defcplbndstrc[18] =
-               { 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 0, 1, 1, 1, 1, 1 };
-            if (blk == 0 || !d->e.cplbndstrc_set)
+            k->phsflginu = (d->acmod == 2) ? br_get(b, 1) : 0;
+            k->cplbegf = br_get(b, 4);
+            k->cplendf = eac3 && d->e.spxinu ? (int)((d->e.spxbegin - 37) / 12) - 3 : (int)br_get(b, 4);
+            if (3 + k->cplendf < (int)k->cplbegf)
+               return false;
+            k->ncplsubnd = 3 + k->cplendf - k->cplbegf;
+            k->cplbndstrc[0] = 0;
+            k->ncplbnd = k->ncplsubnd;
+            if (!eac3 || br_get(b, 1))   /* cplbndstrce */
                for (bnd = 1; bnd < k->ncplsubnd; bnd++)
-                  k->cplbndstrc[bnd] = defcplbndstrc[bnd + k->cplbegf];
-            for (bnd = 1; bnd < k->ncplsubnd; bnd++)
-               k->ncplbnd -= k->cplbndstrc[bnd];
+               {
+                  k->cplbndstrc[bnd] = br_get(b, 1);
+                  k->ncplbnd -= k->cplbndstrc[bnd];
+               }
+            else
+            {
+               /* E-AC-3 Table E2.12: the default banding, by the
+                * sub-band's absolute index, in a frame's first coupled
+                * block; a later block reuses the block before */
+               static const uint8_t defcplbndstrc[18] =
+                  { 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 0, 1, 1, 1, 1, 1 };
+               if (blk == 0 || !d->e.cplbndstrc_set)
+                  for (bnd = 1; bnd < k->ncplsubnd; bnd++)
+                     k->cplbndstrc[bnd] = defcplbndstrc[bnd + k->cplbegf];
+               for (bnd = 1; bnd < k->ncplsubnd; bnd++)
+                  k->ncplbnd -= k->cplbndstrc[bnd];
+            }
+            d->e.cplbndstrc_set = 1;
+            k->cplstrtmant = 37 + 12 * k->cplbegf;
+            k->cplendmant  = 37 + 12 * (k->cplendf + 3);
          }
-         d->e.cplbndstrc_set = 1;
-         k->cplstrtmant = 37 + 12 * k->cplbegf;
-         k->cplendmant  = 37 + 12 * (k->cplendf + 3);
       }
       else
       {
@@ -899,13 +990,18 @@ static bool decode_block(rac3_decoder_t *d, rac3_br_t *b, unsigned blk, float *o
          }
          d->e.firstcplleak = 1;
          k->phsflginu      = 0;
+         d->e.ecplinu = 0;
       }
    }
    else if (blk == 0 && !eac3)
       return false;
    /* coupling coordinates and phase flags: E-AC-3 sends a channel's
     * first set without a flag */
-   if (k->cplinu)
+   if (k->cplinu && d->e.ecplinu)
+   {
+      if (!rac3_ecpl_coordinates(d, b)) return false;
+   }
+   else if (k->cplinu)
    {
       unsigned cplcoe[RAC3_NCH_MAX] = {0};
       for (ch = 0; ch < nfchans; ch++)
@@ -1218,8 +1314,10 @@ static bool decode_block(rac3_decoder_t *d, rac3_br_t *b, unsigned blk, float *o
    if (b->over)
       return false;
 
-   /* 7.4: decoupling */
-   if (k->cplinu)
+   /* ETSI E.2.5, or ordinary A/52 7.4 decoupling. */
+   if (k->cplinu && d->e.ecplinu)
+      rac3_ecpl_apply(d);
+   else if (k->cplinu)
    {
       for (ch = 0; ch < nfchans; ch++)
       {
@@ -1252,9 +1350,9 @@ static bool decode_block(rac3_decoder_t *d, rac3_br_t *b, unsigned blk, float *o
       unsigned nremat = 4, end = k->endmant[0] < k->endmant[1] ? k->endmant[0] : k->endmant[1];
       if (k->cplinu)
       {
-         if (k->cplbegf > 2)      { nremat = 4; bandhi[3] = k->cplstrtmant; }
-         else if (k->cplbegf > 0) { nremat = 3; bandhi[2] = k->cplstrtmant; }
-         else                     { nremat = 2; bandhi[1] = k->cplstrtmant; }
+         nremat = 0;
+         while (nremat < 4 && bandlo[nremat] < k->cplstrtmant) nremat++;
+         if (nremat) bandhi[nremat - 1] = k->cplstrtmant;
       }
       else
          bandhi[3] = end;
@@ -1331,8 +1429,8 @@ static bool decode_block(rac3_decoder_t *d, rac3_br_t *b, unsigned blk, float *o
 
 /* E-AC-3 (Annex E): the bsi and the audio frame header, to the first
  * audio block. Independent streams (and dependent ones' syntax, which
- * only differs in bsi), with spectral extension but without enhanced coupling
- * or the adaptive hybrid transform: what the frame header says of
+ * only differs in bsi), with spectral extension and enhanced coupling but
+ * without the adaptive hybrid transform: what the frame header says of
  * those is read and, where the stream uses them, refused. Returns
  * false on a stream this decoder does not decode. */
 static bool decode_eac3_header(rac3_decoder_t *d, rac3_br_t *b, const rac3_frame_info_t *info)
@@ -1343,6 +1441,11 @@ static bool decode_eac3_header(rac3_decoder_t *d, rac3_br_t *b, const rac3_frame
 
    memset(&d->e, 0, sizeof(d->e));
    for (ch = 0; ch < nfchans; ch++) { d->e.firstspxcos[ch] = 1; d->e.spxattencod[ch] = -1; }
+   {
+      static const uint8_t defaults[22] =
+         {0,0,0,0,0,0,0,0,0,1,0,1,0,1,0,1,1,1,0,1,1,1};
+      for (ch = 0; ch < 22; ch++) d->e.ecpljoin[ch] = defaults[ch];
+   }
    for (ch = 8; ch < 17; ch += 2) d->e.spxjoin[ch] = 1;
    d->e.on = true;
    b->bit  = 16;

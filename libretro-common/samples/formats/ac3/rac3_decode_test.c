@@ -15,6 +15,7 @@
 #include <math.h>
 
 #include <formats/rac3.h>
+#include "ecpl_fixture.h"
 
 static unsigned failures = 0, skipped = 0;
 #define CHECK(cond, ...) do { if (!(cond)) { printf("      FAIL: "); printf(__VA_ARGS__); printf("\n"); failures++; } } while (0)
@@ -194,8 +195,109 @@ static void spx_stream_test(void)
    rac3_decoder_free(d);
 }
 
+/* Every ETSI amplitude is exactly representable by ordinary coupling
+ * coordinates. Identical mantissas in those paired streams must therefore
+ * produce identical PCM, including coordinate reuse and zero-BAP dither. */
+static void ecpl_stream_test(void)
+{
+   static const unsigned samples[4] = {256,512,768,1536};
+   uint8_t *frame = (uint8_t*)malloc(ECPL_TEST_BYTES);
+   uint8_t *ordinary = (uint8_t*)malloc(ECPL_TEST_BYTES);
+   float *pcm = (float*)malloc(1536 * 2 * sizeof(float));
+   float *reference = (float*)malloc(1536 * 2 * sizeof(float));
+   rac3_decoder_t *d = rac3_decoder_new(), *other = rac3_decoder_new();
+   rac3_frame_info_t info;
+   unsigned blocks, amplitude, dither, sequence, i, mode;
+   CHECK(frame && ordinary && pcm && reference && d && other, "ECPL allocation");
+   if (!frame || !ordinary || !pcm || !reference || !d || !other) goto done;
+   for (blocks = 0; blocks < 4; blocks++) for (amplitude = 0; amplitude < 32; amplitude++)
+      for (dither = 0; dither < 2; dither++)
+      {
+         rac3_decoder_reset(d); rac3_decoder_reset(other);
+         for (sequence = 0; sequence < 3; sequence++)
+         {
+            ecpl_test_packet(frame, blocks, sequence, sequence * 7, 1, amplitude, dither);
+            ecpl_test_packet(ordinary, blocks, sequence, 0, 0, amplitude, dither);
+            CHECK(rac3_frame_crc_ok(frame, ECPL_TEST_BYTES), "ECPL generated CRC");
+            CHECK(rac3_decode_frame(d, frame, ECPL_TEST_BYTES, pcm, &info) == samples[blocks],
+                  "ECPL blocks %u amplitude %u dither %u frame %u", blocks, amplitude, dither, sequence);
+            CHECK(rac3_decode_frame(other, ordinary, ECPL_TEST_BYTES, reference, &info) == samples[blocks],
+                  "ordinary coupling reference");
+            CHECK(!memcmp(pcm, reference, samples[blocks]*2*sizeof(float)),
+                  "ECPL equals ordinary coupling blocks %u amplitude %u dither %u frame %u", blocks, amplitude, dither, sequence);
+         }
+      }
+   /* Enhanced coupling also reaches below the minimum ordinary-coupling
+    * frequency, where stereo has zero or one rematrix flags. */
+   for (blocks = 0; blocks < 4; blocks++) for (mode = 2; mode <= 3; mode++)
+   {
+      ecpl_test_packet(frame, blocks, 1, 7, mode, 0, 0);
+      rac3_decoder_reset(d);
+      CHECK(rac3_decode_frame(d, frame, ECPL_TEST_BYTES, pcm, &info) == samples[blocks], "ECPL low-frequency start");
+      CHECK(rac3_decode_frame(d, frame, ECPL_TEST_BYTES, reference, &info) == samples[blocks], "ECPL next frame");
+      rac3_decoder_reset(d);
+      CHECK(rac3_decode_frame(d, frame, ECPL_TEST_BYTES, reference, &info) == samples[blocks]
+            && !memcmp(pcm, reference, samples[blocks]*2*sizeof(float)), "ECPL reset exact output");
+      for (i = 0; i < samples[blocks]*2; i++) CHECK(isfinite(pcm[i]), "ECPL finite output");
+   }
+   for (i = 0; i < ECPL_TEST_BYTES; i++)
+   {
+      rac3_decoder_reset(d);
+      CHECK(!rac3_decode_frame(d, frame, i, pcm, &info), "ECPL truncated frame %u", i);
+   }
+done:
+   printf("   ECPL: amplitude pairs, reserved fields, reuse, dither, low starts and reset\n");
+   free(frame); free(ordinary); free(pcm); free(reference);
+   rac3_decoder_free(d); rac3_decoder_free(other);
+}
+
+
+static void ecpl_ffmpeg_test(void)
+{
+   uint8_t *frame = (uint8_t*)malloc(ECPL_TEST_BYTES);
+   float *pcm = (float*)malloc(1536*2*sizeof(float));
+   rac3_decoder_t *d = rac3_decoder_new();
+   unsigned amplitude;
+   CHECK(frame && pcm && d, "ECPL FFmpeg allocation");
+   if (!frame || !pcm || !d) goto done;
+   for (amplitude = 0; amplitude < 32; amplitude++)
+   {
+      FILE *file;
+      size_t bytes = 0;
+      float *reference;
+      double gain = 0, snr;
+      rac3_frame_info_t info;
+      ecpl_test_packet(frame, 3, 5, 0, 0, amplitude, 0);
+      file = fopen("/tmp/rac3_ecpl_equivalent.eac3", "wb");
+      CHECK(file != NULL, "ECPL FFmpeg fixture file");
+      if (!file) break;
+      CHECK(fwrite(frame, 1, ECPL_TEST_BYTES, file) == ECPL_TEST_BYTES, "ECPL fixture write");
+      fclose(file);
+      CHECK(system("ffmpeg -v error -y -request_sample_fmt fltp -i /tmp/rac3_ecpl_equivalent.eac3 -f f32le -c:a pcm_f32le /tmp/rac3_ecpl_equivalent.f32") == 0,
+            "FFmpeg accepts equivalent ordinary-coupling frame");
+      reference = (float*)read_all("/tmp/rac3_ecpl_equivalent.f32", &bytes);
+      CHECK(reference && bytes == 1536*2*sizeof(float), "FFmpeg equivalent sample count");
+      ecpl_test_packet(frame, 3, 5, 7, 1, amplitude, 0);
+      rac3_decoder_reset(d);
+      CHECK(rac3_decode_frame(d, frame, ECPL_TEST_BYTES, pcm, &info) == 1536, "ECPL oracle decode");
+      if (reference && bytes == 1536*2*sizeof(float))
+      {
+         snr = snr_db(pcm, reference, 1536*2, 1, 0, &gain);
+         CHECK(snr > 90 && fabs(gain-1) < 0.0001, "ECPL amplitude %u equivalent FFmpeg SNR %.1f gain %.6f", amplitude, snr, gain);
+      }
+      free(reference);
+   }
+   printf("   ECPL: all amplitude pairs checked against FFmpeg ordinary coupling\n");
+   remove("/tmp/rac3_ecpl_equivalent.eac3");
+   remove("/tmp/rac3_ecpl_equivalent.f32");
+done:
+   free(frame); free(pcm); rac3_decoder_free(d);
+}
+
+
 int main(void)
 {
+   ecpl_stream_test();
    spx_stream_test();
    printf("rac3 decode:\n");
    if (!have_ffmpeg())
@@ -220,6 +322,7 @@ int main(void)
        * differences; no spectral extension, enhanced coupling or AHT
        * in these streams */
       printf("   E-AC-3:\n");
+      ecpl_ffmpeg_test();
       codec = "eac3";
       stream_case(tone,  48000, 2, 192, "eac3-tone-48k-stereo-192", 30.0);
       stream_case(tone,  48000, 1,  96, "eac3-tone-48k-mono-96",    30.0);

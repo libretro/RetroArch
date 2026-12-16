@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <math.h>
 #include "../../../formats/ac3/rac3_decode.c"
+#include "ecpl_fixture.h"
 
 static unsigned failures = 0;
 #define CHECK(cond, ...) do { if (!(cond)) { printf("      FAIL: "); printf(__VA_ARGS__); printf("\n"); failures++; } } while (0)
@@ -125,6 +126,83 @@ static void spx_reconstruction_test(void)
    rac3_decoder_free(d);
 }
 
+static void ecpl_strategy_test(void)
+{
+   static const unsigned edge[23] =
+      {13,19,25,31,37,49,61,73,85,97,109,121,133,145,157,169,181,193,205,217,229,241,253};
+   rac3_decoder_t *d = rac3_decoder_new();
+   uint8_t data[32];
+   unsigned begin, end, spx, explicit_bands, code, ch, bin;
+   CHECK(d != NULL, "ECPL strategy allocation");
+   if (!d) return;
+   for (spx = 0; spx < 2; spx++) for (begin = 0; begin < 16; begin++)
+      for (end = 0; end < (spx ? 8u : 16u); end++) for (explicit_bands = 0; explicit_bands < 2; explicit_bands++)
+      {
+         rac3_br_t b;
+         unsigned bit = 0, sb, total = 0;
+         unsigned first = begin < 3 ? begin*2 : begin < 13 ? begin+2 : begin*2-10;
+         unsigned last = spx ? (end < 6 ? end+5 : end*2) : end+7;
+         bool valid = first < last;
+         memset(data, 0, sizeof(data));
+         rac3_decoder_reset(d);
+         d->e.spxinu = spx; d->e.spxbegf = end;
+         spx_test_bits(data, &bit, begin, 4);
+         if (!spx) spx_test_bits(data, &bit, end, 4);
+         spx_test_bits(data, &bit, explicit_bands, 1);
+         if (explicit_bands) for (sb = first+1 > 9 ? first+1 : 9; sb < last; sb++)
+            spx_test_bits(data, &bit, 1, 1);
+         b.p = data; b.len = (bit+7)/8; b.bit = 0; b.over = false;
+         CHECK(rac3_ecpl_strategy(d, &b) == valid, "ECPL bounds begin%u end%u SPX%u", begin, end, spx);
+         if (!valid) continue;
+         CHECK(d->blk.cplstrtmant == edge[first] && d->blk.cplendmant == edge[last], "ECPL bin boundaries");
+         for (sb = 0; sb < d->e.ecplbands; sb++) total += d->e.ecplsize[sb];
+         CHECK(total == edge[last]-edge[first], "ECPL bands cover the coupled range");
+         CHECK(b.bit == bit, "ECPL strategy consumes exactly its fields");
+      }
+   /* Independent scalar amplitude oracle, all channels and every code. */
+   d->nfchans = 5; d->e.ecplbands = 1; d->e.ecplsize[0] = 240;
+   d->blk.cplstrtmant = 13; d->blk.cplendmant = 253;
+   for (ch = 0; ch < 5; ch++) d->blk.chincpl[ch] = 1;
+   for (bin = 13; bin < 253; bin++) { d->cplcoef[bin] = (float)sin(bin); d->blk.cplbap[bin] = 15; }
+   for (code = 0; code < 32; code++)
+   {
+      double gain;
+      if (code == 31) gain = 0;
+      else if (!code) gain = 1;
+      else
+      {
+         static const unsigned values[4] = {27,23,19,16};
+         gain = values[(code-1)%4] / 32.0 / pow(2.0, floor((code-1)/4.0));
+      }
+      for (ch = 0; ch < 5; ch++) d->e.ecplamp[ch][0] = code;
+      rac3_ecpl_apply(d);
+      for (ch = 0; ch < 5; ch++) for (bin = 13; bin < 253; bin++)
+         CHECK(fabs(d->coef[ch][bin] - d->cplcoef[bin] * gain) < 0.00000004, "ECPL scalar amplitude %u", code);
+   }
+   /* Fixture quantizers must actually match its literal 16-bit mantissas. */
+   {
+      uint8_t *frame = (uint8_t*)malloc(ECPL_TEST_BYTES);
+      float *pcm = (float*)malloc(1536*2*sizeof(float));
+      rac3_frame_info_t info;
+      CHECK(frame && pcm, "ECPL fixture allocation");
+      if (frame && pcm)
+      {
+         ecpl_test_packet(frame, 3, 1, 0, 2, 0, 0);
+         rac3_decoder_reset(d);
+         CHECK(rac3_decode_frame(d, frame, ECPL_TEST_BYTES, pcm, &info) == 1536, "ECPL fixture syntax");
+         for (bin = 13; bin < 73; bin++)
+         {
+            int value = ((int)((bin*13 + 17 + 5*7)%61) - 30)*32;
+            CHECK(d->blk.cplbap[bin] == 15 && d->cplcoef[bin] == value/32768.0f,
+                  "ECPL literal coefficient bin %u", bin);
+         }
+      }
+      free(frame); free(pcm);
+   }
+   rac3_decoder_free(d);
+}
+
+
 int main(void)
 {
    unsigned b, i;
@@ -159,6 +237,7 @@ int main(void)
       float s = rac3_window[i] * rac3_window[i] + rac3_window[255 - i] * rac3_window[255 - i];
       CHECK(fabsf(s - 1.0f) < 0.0005f, "w[%u]^2 + w[%u]^2 = %f", i, 255 - i, s);
    }
+   ecpl_strategy_test();
    spx_strategy_test();
    spx_reconstruction_test();
    if (failures)

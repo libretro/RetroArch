@@ -35,6 +35,8 @@ OBJS := $(call sample_objs,$(SOURCES_C:.c=.o))
 
 all: $(TARGET)
 
+audio_transfer_ac3_test.o: ../ac3/ecpl_fixture.h
+
 %.o: %.c
 	$(CC) $(INCDIRS) $(CFLAGS) $(flags) -c -o$@ $<
 

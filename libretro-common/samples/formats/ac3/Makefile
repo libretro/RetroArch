@@ -31,6 +31,8 @@ OBJS := $(call sample_objs,$(SOURCES_C:.c=.o))
 
 all: $(TARGET) $(TARGET2) $(TARGET3) $(TARGET4)
 
+$(TARGET2) $(TARGET3): ecpl_fixture.h
+
 $(TARGET4): rac3_encode_test.c $(LIBRETRO_COMM_DIR)/formats/ac3/rac3_frame.c $(LIBRETRO_COMM_DIR)/formats/ac3/rac3_decode.c $(LIBRETRO_COMM_DIR)/formats/ac3/rac3_encode.c
 	$(CC) $(INCDIRS) $(CFLAGS) $(flags) -O2 -o$@ rac3_encode_test.c $(LIBRETRO_COMM_DIR)/formats/ac3/rac3_frame.c $(LIBRETRO_COMM_DIR)/formats/ac3/rac3_decode.c $(LIBRETRO_COMM_DIR)/formats/ac3/rac3_encode.c $(LDFLAGS)
 
