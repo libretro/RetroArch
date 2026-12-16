@@ -1276,7 +1276,7 @@ static int check_rgba16(void)
             put32(dds + 80, 0x40); /* Mask-described 64bpp is unsupported. */
             put32(dds + 88, 64);
             break;
-         case 10: put32(dds + 128, 10); break; /* FLOAT is distinct. */
+         case 10: put32(dds + 128, 13); break; /* SNORM is distinct. */
          default:
             put32(dds + 8, mode == 11 ? 0x1007 : 0x81007);
             put32(dds + 20, 0xFFFFFFFFu);
@@ -1409,7 +1409,7 @@ static int check_half_channels(void)
             case 6: put32(dds + 144, 4); break;
             case 7: put32(dds + 128, two ? 36 : 57); break;
             case 8:
-               put32(dds + 84, 113); /* RGBA half floats are distinct. */
+               put32(dds + 84, 114); /* R32 float is distinct. */
                break;
             default:
                put32(dds + 8, mode == 9 ? 0x1007 : 0x81007);
@@ -1421,6 +1421,145 @@ static int check_half_channels(void)
          free(got); free(dds); free(legacy);
       }
    printf("  %s: R16/RG16 half floats, all bit patterns, SDR/HDR/invalid: %u failures\n",
+         bad ? "FAIL" : "ok", bad);
+   return !bad;
+}
+
+static unsigned half_rgba_code(unsigned value, unsigned c, unsigned set)
+{
+   if (set == 0) return (value + c * 1021) & 65535;
+   if (set == 1) return c == 3 ? 0x3800 : (value + c * 257) % 0x3C01;
+   if (set == 2)
+      return c == 3 ? 0x3400 : (value == 65535 ? 0x4400 - c * 1024 : 0x3800);
+   return c == 3 ? value : 0x3800 - c * 1024;
+}
+
+static void half_rgba_reference(unsigned value, unsigned set, unsigned mode,
+      double rgba[4])
+{
+   unsigned c;
+   double a = mode == 3 ? 1.0 : half_reference(half_rgba_code(value, 3, set));
+   for (c = 0; c < 3; c++)
+   {
+      double v = half_reference(half_rgba_code(value, c, set));
+      if (mode == 2)
+      {
+         v = a > 0.0 ? v / a : 0.0;
+         if (v > 65504.0) v = 65504.0;
+      }
+      rgba[c] = v;
+   }
+   rgba[3] = a > 1.0 ? 1.0 : a;
+}
+
+static int check_half_rgba(void)
+{
+   static const uint32_t format[] = {64,0x40,0,0,0,0};
+   unsigned set, mode, order, value, bad = 0;
+   for (set = 0; set < 4; set++)
+   {
+      size_t len;
+      uint8_t *legacy = make_uncompressed(256, 256, format, 3, &len);
+      if (!legacy) exit(2);
+      put32(legacy + 80, 4); put32(legacy + 84, 113);
+      for (value = 0; value < 65536; value++)
+      {
+         unsigned c;
+         uint8_t *p = legacy + 128 + (value / 256) * 2051 + (value % 256) * 8;
+         for (c = 0; c < 4; c++)
+         {
+            unsigned code = half_rgba_code(value, c, set);
+            p[c * 2] = (uint8_t)code; p[c * 2 + 1] = (uint8_t)(code >> 8);
+         }
+      }
+      for (mode = 0; mode < 5; mode++)
+      {
+         size_t extra = mode == 4 ? 0 : 20;
+         uint8_t *dds = mode == 4 ? legacy : make_dx10(legacy, len, 10, mode);
+         double peak = 0.0;
+         for (value = 0; value < 65536; value++)
+         {
+            unsigned c;
+            double rgba[4];
+            half_rgba_reference(value, set, mode, rgba);
+            for (c = 0; c < 3; c++)
+               if (rgba[c] > peak) peak = rgba[c];
+         }
+         for (order = 0; order < 2; order++)
+         {
+            unsigned w, h;
+            uint32_t *got = decode_image(dds, len + extra - 3, order != 0, &w, &h);
+            if (!got || w != 256 || h != 256) bad++;
+            else
+               for (value = 0; value < 65536; value++)
+               {
+                  double rgba[4];
+                  unsigned c;
+                  uint32_t expected = 0;
+                  int pixel_bad = 0;
+                  half_rgba_reference(value, set, mode, rgba);
+                  for (c = 0; c < 4; c++)
+                  {
+                     double v = rgba[c];
+                     unsigned channel, shift = c == 3 ? 24 : (order ? c : 2 - c) * 8;
+                     if (c < 3 && peak > 1.0)
+                        v = v * (1.0 + v / (peak * peak)) / (1.0 + v);
+                     channel = v >= 1.0 ? 255 : (unsigned)(v * 255.0 + 0.5);
+                     expected |= (uint32_t)channel << shift;
+                     /* Float arithmetic can fall either side of a colour tie. */
+                     if (((got[value] >> shift) & 255) != channel
+                           && (c == 3 || fabs((double)((got[value] >> shift) & 255)
+                                 - v * 255.0) > 0.5001))
+                        pixel_bad = 1;
+                  }
+                  if (pixel_bad)
+                  {
+                     if (bad < 8)
+                        printf("half RGBA set=%u mode=%u value=%u order=%u got=%08X want=%08X peak=%g\n",
+                              set, mode, value, order, (unsigned)got[value], (unsigned)expected, peak);
+                     bad++;
+                  }
+               }
+            free(got);
+         }
+         {
+            unsigned w, h;
+            uint32_t *got = decode_image(dds, len + extra - 4, true, &w, &h);
+            if (got) bad++;
+            free(got);
+         }
+         if (mode != 4) free(dds);
+      }
+      free(legacy);
+   }
+   for (mode = 0; mode < 11; mode++)
+   {
+      size_t len;
+      unsigned w, h;
+      uint8_t *legacy = make_uncompressed(3, 3, format, 0, &len);
+      uint8_t *dds = make_dx10(legacy, len, 10, 0);
+      uint32_t *got;
+      switch (mode)
+      {
+         case 0: put32(dds + 20, 0); break;
+         case 1: put32(dds + 20, 23); break;
+         case 2: put32(dds + 20, 0xFFFFFFFFu); break;
+         case 3: put32(dds + 132, 2); break;
+         case 4: put32(dds + 136, 4); break;
+         case 5: put32(dds + 140, 2); break;
+         case 6: put32(dds + 144, 4); break;
+         case 7: put32(dds + 128, 9); break;
+         case 8: put32(dds + 128, 13); break;
+         default:
+            put32(dds + 8, mode == 9 ? 0x1007 : 0x81007);
+            put32(dds + 20, 0xFFFFFFFFu);
+            break;
+      }
+      got = decode_image(dds, len + 20, true, &w, &h);
+      if ((mode < 9 && got) || (mode >= 9 && !got)) bad++;
+      free(got); free(dds); free(legacy);
+   }
+   printf("  %s: RGBA half floats, all bit patterns, alpha and HDR: %u failures\n",
          bad ? "FAIL" : "ok", bad);
    return !bad;
 }
@@ -1583,6 +1722,7 @@ int main(void)
    ok &= check_rgba16();
    ok &= check_compressed_edges();
    ok &= check_half_channels();
+   ok &= check_half_rgba();
    printf(ok ? "rdds blocks: ok\n" : "rdds blocks: FAILED\n");
    return ok ? 0 : 1;
 }

@@ -76,6 +76,10 @@
  * Negative values and NaNs become zero; positive infinity becomes 65504.
  * Values above 1 use the BC6H image-peak tone map; absent channels stay
  * zero and alpha stays opaque. Both passes are sliced by pixel row.
+ * DX10 RGBA16 FLOAT and legacy FourCC 113 retain alpha clipped to [0,1]
+ * or force opaque alpha. Premultiplied colours are restored and clamped
+ * to 65504 before peak scanning, using stored alpha before its output
+ * clipping. Alpha is excluded from that peak.
  * GPU-native BC1/2/3/4/5/7 uploads can expose the stored mip chain.
  *
  * What it does not implement: CPU decoding of mip levels beyond 0,
@@ -1714,9 +1718,10 @@ static bool rdds_dxgi_masks(uint32_t dxgi, rdds_info_t *out)
    out->rgb_bits = 32;
    switch (dxgi)
    {
+      case 10: /* R16G16B16A16_FLOAT */
       case 54: /* R16_FLOAT */
       case 34: /* R16G16_FLOAT */
-         out->rgb_bits = (dxgi == 54) ? 16 : 32;
+         out->rgb_bits = dxgi == 10 ? 64 : (dxgi == 54 ? 16 : 32);
          out->fp16 = 1;
          break;
       case 11: /* R16G16B16A16_UNORM */
@@ -1903,8 +1908,8 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
          out->fmt = RDDS_FMT_BC5;
       else if (fourcc == RDDS_FOURCC('B','C','5','S'))
          out->fmt = RDDS_FMT_BC5S;
-      else if (fourcc == 111 || fourcc == 112) /* R16F / G16R16F */
-         rdds_dxgi_masks(fourcc == 111 ? 54 : 34, out);
+      else if (fourcc >= 111 && fourcc <= 113) /* half-float R/RG/RGBA */
+         rdds_dxgi_masks(fourcc == 111 ? 54 : (fourcc == 112 ? 34 : 10), out);
       else if (fourcc == 36) /* D3DFMT_A16B16G16R16 */
          rdds_dxgi_masks(11, out);
       else if (fourcc == RDDS_FOURCC('R','G','B','G')
@@ -2095,6 +2100,24 @@ static INLINE float rdds_half_sample(const uint8_t *p)
    return rdds_bcdec__half_to_float_quick((unsigned short)code);
 }
 
+static INLINE void rdds_half_rgba(const rdds_info_t *info,
+      const uint8_t *p, float rgba[4])
+{
+   unsigned c;
+   float a = info->opaque ? 1.0f : rdds_half_sample(p + 6);
+   for (c = 0; c < 3; c++)
+   {
+      float value = rdds_half_sample(p + c * 2);
+      if (info->premul)
+      {
+         value = a > 0.0f ? value / a : 0.0f;
+         if (value > 65504.0f) value = 65504.0f;
+      }
+      rgba[c] = value;
+   }
+   rgba[3] = a > 1.0f ? 1.0f : a;
+}
+
 static void rdds_rows_half_scan(const rdds_info_t *info, const uint8_t *data,
       unsigned y0, unsigned y1, float *maxc)
 {
@@ -2105,11 +2128,21 @@ static void rdds_rows_half_scan(const rdds_info_t *info, const uint8_t *data,
    {
       const uint8_t *p = data + info->data_offset + (size_t)y * info->row_pitch;
       for (x = 0; x < w; x++, p += channels * 2)
-         for (c = 0; c < channels; c++)
+      {
+         if (channels == 4)
          {
-            float value = rdds_half_sample(p + c * 2);
-            if (value > peak) peak = value;
+            float rgba[4];
+            rdds_half_rgba(info, p, rgba);
+            for (c = 0; c < 3; c++)
+               if (rgba[c] > peak) peak = rgba[c];
          }
+         else
+            for (c = 0; c < channels; c++)
+            {
+               float value = rdds_half_sample(p + c * 2);
+               if (value > peak) peak = value;
+            }
+      }
    }
    *maxc = peak;
 }
@@ -2126,15 +2159,23 @@ static void rdds_rows_half_pack(const rdds_info_t *info, const uint8_t *data,
       uint32_t *o = out + (size_t)y * w;
       for (x = 0; x < w; x++, p += bytes)
       {
-         float r = rdds_half_sample(p);
-         float g = bytes == 4 ? rdds_half_sample(p + 2) : 0.0f;
-         if (hdr)
+         float rgba[4];
+         unsigned c;
+         if (bytes == 8)
+            rdds_half_rgba(info, p, rgba);
+         else
          {
-            r = rdds_tonemap(r, inv_white2);
-            g = rdds_tonemap(g, inv_white2);
+            rgba[0] = rdds_half_sample(p);
+            rgba[1] = bytes == 4 ? rdds_half_sample(p + 2) : 0.0f;
+            rgba[2] = 0.0f;
+            rgba[3] = 1.0f;
          }
-         o[x] = rdds_pack(rdds_float_to_u8(r), rdds_float_to_u8(g),
-               0, 255, supports_rgba);
+         if (hdr)
+            for (c = 0; c < 3; c++)
+               rgba[c] = rdds_tonemap(rgba[c], inv_white2);
+         o[x] = rdds_pack(rdds_float_to_u8(rgba[0]),
+               rdds_float_to_u8(rgba[1]), rdds_float_to_u8(rgba[2]),
+               rdds_float_to_u8(rgba[3]), supports_rgba);
       }
    }
 }
