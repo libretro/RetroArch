@@ -4707,6 +4707,19 @@ static void materialui_media_settings_hide(void *user)
    mui->flags |= MUI_FLAG_NEED_COMPUTE;
 }
 
+static void materialui_request_browser_media(materialui_handle_t *mui, bool music_view)
+{
+   mui->browser_preview_due = 0;
+   mui->browser_suspended = false;
+#ifdef HAVE_AUDIOMIXER
+   if (music_view)
+      gfx_thumbnail_request_music_file(mui->browser_path, &mui->browser_thumbnail);
+   else
+#endif
+      gfx_thumbnail_request_file(mui->browser_path, &mui->browser_thumbnail,
+            config_get_ptr()->uints.gfx_thumbnail_upscale_threshold);
+}
+
 static void materialui_browser_update(materialui_handle_t *mui,
       struct menu_state *menu_st, bool opening)
 {
@@ -4727,6 +4740,11 @@ static void materialui_browser_update(materialui_handle_t *mui,
       mui->media.settings_returning = false;
    if (menu_media_controls_settings_active(&mui->media))
    {
+      /* A context reset may have discarded the viewer texture. Reload
+       * its saved path without consulting the settings menu selection. */
+      if (mui->media.settings_returning && viewing && *mui->browser_path
+            && mui->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN)
+         materialui_request_browser_media(mui, menu_media_music_supported(mui->browser_path));
       gfx_thumbnail_animate(&mui->browser_thumbnail, menu_driver_get_current_time());
       return;
    }
@@ -4817,15 +4835,7 @@ static void materialui_browser_update(materialui_handle_t *mui,
          if (now < mui->browser_preview_due)
             return;
       }
-      mui->browser_preview_due = 0;
-      mui->browser_suspended = false;
-#ifdef HAVE_AUDIOMIXER
-      if (music_view)
-         gfx_thumbnail_request_music_file(mui->browser_path, &mui->browser_thumbnail);
-      else
-#endif
-         gfx_thumbnail_request_file(mui->browser_path, &mui->browser_thumbnail,
-               config_get_ptr()->uints.gfx_thumbnail_upscale_threshold);
+      materialui_request_browser_media(mui, music_view);
    }
    if (mui->browser_preview || (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS))
    {

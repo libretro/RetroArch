@@ -1094,6 +1094,15 @@ int main(int argc,char **argv)
 #ifdef TEST_MATERIALUI
    {
       bool hidden = viewer->media.view.statusbars_hidden;
+      if (getenv("MEDIA_TEST_SETTINGS"))
+      {
+         /* A context reset can discard the texture while Settings is open. */
+         gfx_thumbnail_reset(&viewer->browser_thumbnail);
+         viewer->media.settings_returning = true;
+         materialui_browser_update(viewer, menu_st, false);
+         CHECK("settings return requests unloaded browser media",
+               viewer->browser_thumbnail.status != GFX_THUMBNAIL_STATUS_UNKNOWN);
+      }
       viewer->media.view.statusbars_hidden = false;
       materialui_render_fullscreen_thumbnails(viewer, disp_get_ptr(), NULL,
             VIDEO_SCALE_PACK(32, 16), 32, menu_st->selection_ptr);
