@@ -4948,6 +4948,29 @@ static void linebreak_after_colon(char (*str)[NAME_MAX_LENGTH])
    }
 }
 
+/* Returned strings are borrowed from the cached playlist for this call. */
+static const char *ozone_playlist_core_name(const struct playlist_entry *entry,
+      const char *default_core, const char *default_name)
+{
+   const char *core_path;
+   const char *core_name;
+   if (!entry)
+      return NULL;
+   core_path = entry->core_path;
+   core_name = entry->core_name;
+   if (string_is_equal(core_path, FILE_PATH_DETECT)
+         && string_is_equal(core_name, FILE_PATH_DETECT))
+   {
+      core_path = default_core;
+      core_name = default_name;
+   }
+   if (core_name && *core_name && core_path && *core_path
+         && !string_is_equal(core_name, FILE_PATH_DETECT)
+         && !string_is_equal(core_path, FILE_PATH_DETECT))
+      return core_name;
+   return NULL;
+}
+
 /* Dual-context: called from the main thread (sidebar navigation,
  * thumbnail refresh) and from the frame path via
  * ozone_compute_entries_position(); the values arrive as arguments
@@ -5065,22 +5088,26 @@ static void ozone_update_content_metadata(ozone_handle_t *ozone,
       else
          ozone->selection_entry_enumeration[0] = '\0';
 
-      /* Fill core name */
-      if (entry)
+      /* Core metadata is independent of the runtime logging preference. */
       {
-         if (!entry->core_name || !strcmp(entry->core_name, "DETECT"))
-            core_label = msg_hash_to_str(MSG_AUTODETECT);
-         else
-            core_label = entry->core_name;
-      }
-      else
-      {
-         if (     !*menu_st->thumbnail_path_data->content_core_name
-               || string_is_equal(menu_st->thumbnail_path_data->content_core_name, "DETECT"))
-            core_label = msg_hash_to_str(MSG_AUTODETECT);
-         else
+         const struct playlist_entry *metadata_entry = entry;
+         if (!metadata_entry && playlist && playlist_index >= 0
+               && (size_t)playlist_index < playlist_get_size(playlist)
+               && ((ozone->flags2 & OZONE_FLAG2_IS_QUICK_MENU)
+                     || (ozone->flags & OZONE_FLAG_IS_EXPLORE_LIST)
+                     || (list && selection < list_size
+                           && list->list[selection].type == FILE_TYPE_RPL_ENTRY)))
+            playlist_get_index(playlist, playlist_index, &metadata_entry);
+         if (metadata_entry)
+            core_label = ozone_playlist_core_name(metadata_entry,
+                  playlist ? playlist_get_default_core_path(playlist) : NULL,
+                  playlist ? playlist_get_default_core_name(playlist) : NULL);
+         else if (*menu_st->thumbnail_path_data->content_core_name
+               && !string_is_equal(menu_st->thumbnail_path_data->content_core_name, FILE_PATH_DETECT))
             core_label = menu_st->thumbnail_path_data->content_core_name;
       }
+      if (!core_label)
+         core_label = msg_hash_to_str(MSG_AUTODETECT);
 
       _len  = strlcpy(ozone->selection_core_name,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_SUBLABEL_CORE),
@@ -12457,22 +12484,11 @@ static void ozone_cover_sublabel(ozone_cover_t *cover,
 {
    size_t len;
    const char *core_name;
-   const char *core_path;
    cover->sublabel[0] = '\0';
    if (!enabled || !entry)
       return;
-   core_name = entry->core_name;
-   core_path = entry->core_path;
-   if (string_is_equal(core_path, FILE_PATH_DETECT)
-         && string_is_equal(core_name, FILE_PATH_DETECT))
-   {
-      core_path = default_core;
-      core_name = default_name;
-   }
-   if (core_name && *core_name
-         && !string_is_equal(core_name, FILE_PATH_DETECT)
-         && core_path && *core_path
-         && !string_is_equal(core_path, FILE_PATH_DETECT))
+   core_name = ozone_playlist_core_name(entry, default_core, default_name);
+   if (core_name)
       snprintf(cover->sublabel, sizeof(cover->sublabel), "%s %s",
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_SUBLABEL_CORE),
             core_name);

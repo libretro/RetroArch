@@ -485,6 +485,37 @@ int main(int argc, char *argv[])
          render();
          CHECK(ozone->cover_list, "cover list preference not applied", 0, 0);
          {
+            struct playlist_entry association;
+            const struct playlist_entry *selected = NULL;
+            memset(&association, 0, sizeof(association));
+            playlist_set_default_core_path(playlist, "/cores/default.so");
+            playlist_set_default_core_name(playlist, "Playlist Core");
+            menu_st->selection_ptr = 0;
+            ozone_update_content_metadata(ozone, false, false, true, false);
+            CHECK(strstr(ozone->selection_core_name, "Fixture Core") != NULL,
+                  "metadata default overrides an explicit core", 0, 0);
+            association.core_path = FILE_PATH_DETECT;
+            association.core_name = FILE_PATH_DETECT;
+            playlist_update(playlist, 0, &association);
+            ozone_update_content_metadata(ozone, false, false, true, false);
+            CHECK(strstr(ozone->selection_core_name, "Playlist Core") != NULL,
+                  "sidebar omits inherited core with runtime logging disabled", 0, 0);
+            CHECK(strstr(ozone->selection_playtime,
+                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DISABLED)) != NULL,
+                  "core metadata enables disabled runtime information", 0, 0);
+            playlist_get_index(playlist, 0, &selected);
+            CHECK(selected && PLAYLIST_RUNTIME_STATUS(selected) == PLAYLIST_RUNTIME_UNKNOWN,
+                  "core metadata refresh updates disabled runtime state", 0, 0);
+            playlist_set_default_core_path(playlist, FILE_PATH_DETECT);
+            ozone_update_content_metadata(ozone, false, false, true, false);
+            CHECK(strstr(ozone->selection_core_name, msg_hash_to_str(MSG_AUTODETECT)) != NULL,
+                  "unresolved sidebar default is advertised as assigned", 0, 0);
+            association.core_path = "/cores/fixture.so";
+            association.core_name = "Fixture Core";
+            playlist_update(playlist, 0, &association);
+            ozone_update_content_metadata(ozone, false, false, true, false);
+         }
+         {
             ozone_node_t *node = (ozone_node_t*)entries()->list[0].userdata;
             unsigned row_height = ozone->cover_row_height;
             CHECK(node->cover && strstr(node->cover->sublabel, "Fixture Core"),
