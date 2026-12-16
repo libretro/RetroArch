@@ -4,7 +4,7 @@
 #include <formats/rvp9.h>
 #include <formats/rvp9_config.h>
 
-/* Shared 8/10-bit 4:2:0 coded/container admission. No inferred transfer. */
+/* Coded/container colour consistency, independent of decoder capabilities. */
 static INLINE bool rvp9_color_resolve(const rvp9_hdr *header,
       const video_color_metadata_t *container, video_color_metadata_t *out)
 {
@@ -18,13 +18,31 @@ static INLINE bool rvp9_color_resolve(const rvp9_hdr *header,
    if (container)
       color = *container;
    memset(out, 0, sizeof(*out));
-   if (!header || (header->profile != 0 && header->profile != 2)
-         || header->bit_depth != (header->profile == 2 ? 10 : 8)
-         || header->subsampling_x != 1 || header->subsampling_y != 1
+   if (!header || header->profile < 0 || header->profile > 3
+         || (header->profile < 2 ? header->bit_depth != 8
+               : (header->bit_depth != 10 && header->bit_depth != 12))
+         || header->subsampling_x < 0 || header->subsampling_x > 1
+         || header->subsampling_y < 0 || header->subsampling_y > 1
+         || ((header->profile & 1)
+               ? (header->subsampling_x && header->subsampling_y)
+               : (header->subsampling_x != 1 || header->subsampling_y != 1))
          || header->color_range < 0 || header->color_range > 1
-         || header->color_space < 0 || header->color_space > 5
+         || header->color_space < 0 || header->color_space > 7
+         || header->color_space == 6
          || color.range > 2)
       return false;
+   if (header->color_space == 7)
+   {
+      if (header->subsampling_x || header->subsampling_y
+            || !header->color_range || (color.matrix && color.matrix != 2)
+            || (color.range && color.range != 2)
+            || !rvp9_config_merge_value(&color.primaries, 1))
+         return false;
+      color.matrix = 0;
+      color.range = 2;
+      *out = color;
+      return true;
+   }
    matrix = matrices[header->color_space];
    if (header->color_space == 1)
    {

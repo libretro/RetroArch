@@ -118,6 +118,22 @@ int main(void)
    color.primaries = 1;
    assert(!rvp9_color_resolve(&header, &color, &merged));
    assert(!memcmp(&merged, &no_color, sizeof(merged)));
+   memset(&color, 0, sizeof(color));
+   header.profile = 3;
+   header.bit_depth = 12;
+   header.subsampling_y = 0;
+   assert(rvp9_color_resolve(&header, &color, &merged));
+   header.subsampling_x = 0;
+   header.color_space = 7;
+   assert(rvp9_color_resolve(&header, &color, &merged));
+   assert(merged.primaries == 1 && merged.matrix == 0 && merged.range == 2);
+   header.subsampling_x = 1;
+   assert(!rvp9_color_resolve(&header, &color, &merged));
+   header.subsampling_x = 0;
+   header.profile = 1;
+   assert(!rvp9_color_resolve(&header, &color, &merged));
+   header.bit_depth = 8;
+   assert(rvp9_color_resolve(&header, &color, &merged));
    puts("PASS: VP9 vpcC FullBox bounds, profiles/depths/chroma, levels and raw CICP preservation");
    return 0;
 }

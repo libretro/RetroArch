@@ -173,7 +173,7 @@ d3d11_video_decode_test$(EXE): d3d11_video_decode_test.c \
       ../video_fixture_stream.h $(RA)/libretro-common/formats/mp4/rmp4_video.c \
       $(WEBM_DECODERS) \
       $(DEC_OBJS) $(DEPS) $(BACKEND) hevc_device_data.h \
-      $(RA)/libretro-common/formats/vp9/rvp9.c $(RA)/libretro-common/formats/vp9/rvp9_recon.inc \
+      $(RA)/libretro-common/formats/vp9/rvp9.c $(RA)/libretro-common/formats/vp9/rvp9_recon.inc $(RA)/libretro-common/formats/vp9/rvp9_highbd.inc \
       $(RA)/libretro-common/formats/h265/rh265.c
 	$(CC) $(CFLAGS) $(WINFLAGS) -o $@ d3d11_video_decode_test.c \
 	   $(DEC_OBJS) $(RA)/libretro-common/formats/h265/rh265.c \
@@ -218,7 +218,7 @@ hevc_color_stream_test$(EXE): hevc_color_stream_test.c hevc_color_data.h \
 
 d3d11_backpressure_test$(EXE): d3d11_backpressure_test.c \
       d3d11_video_decode_test.c $(DEC_OBJS) $(DEPS) $(BACKEND) $(PLAYER_SOURCES) \
-      $(RA)/libretro-common/formats/vp9/rvp9.c $(RA)/libretro-common/formats/vp9/rvp9_recon.inc
+      $(RA)/libretro-common/formats/vp9/rvp9.c $(RA)/libretro-common/formats/vp9/rvp9_recon.inc $(RA)/libretro-common/formats/vp9/rvp9_highbd.inc
 	$(CC) $(CFLAGS) $(WINFLAGS) -ffunction-sections -fdata-sections -o $@ \
 	   d3d11_backpressure_test.c $(DEC_OBJS) $(PLAYER_SOURCES) \
 	   $(RA)/libretro-common/formats/vp9/rvp9.c \

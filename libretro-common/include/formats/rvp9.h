@@ -1,7 +1,7 @@
 /* rvp9 -- self-contained VP9 video decoder for libretro-common.
  *
- * Decodes VP9 profile 0 (8-bit) and profile 2 (10-bit) 4:2:0 streams:
- * intra and inter frames, all transform sizes and intra/inter modes,
+ * Decodes VP9 profiles 0-3 at 8/10/12 bits, with 4:2:0, 4:2:2,
+ * 4:4:4 or 4:4:0 sampling: intra/inter frames, all transform sizes and modes,
  * switchable interpolation filters, compound prediction, high-precision
  * motion vectors, backward probability adaptation, reference-frame
  * management (including show_existing_frame) and the full loop filter.
@@ -11,16 +11,17 @@
  * or inherited) and all four features - SEG_LVL_ALT_Q, ALT_LF,
  * REF_FRAME and SKIP - in both absolute and delta form.
  *
- * Deliberately unsupported (rvp9_decode_frame returns an error):
- * scaled (different-size) reference frames, profiles 1/3 (4:2:2/4:4:4)
- * and 12-bit reconstruction. Unsupported profiles/depths return -15.
+ * Reference dimensions may differ within VP9's scaling bounds: a current
+ * dimension is at least half and at most sixteen times the reference's.
+ * References must share the coded bit depth and chroma subsampling.
+ * Encoding and error concealment are not implemented.
  * Tiled streams (tile columns and tile rows) decode
  * fully, so encoder defaults at any resolution are covered.
  *
  * Usage: zero-initialise an rvp9_dec (it is large; heap allocation is
  * recommended), feed each coded frame to rvp9_decode_frame(), display
  * the returned frame buffer when show_fb >= 0, and call rvp9_free()
- * when done. Key/intra-only frames may change the frame dimensions.
+ * when done. Frame dimensions may change; a decoder keeps one bit depth.
  *
  * SPDX-License-Identifier: MIT  (RetroArch libretro-common)
  */
@@ -53,7 +54,7 @@ typedef struct
    int intra_only;
    int reset_frame_context;
    int color_space, color_range;
-   int bit_depth;           /* 8/10 decoded; 12 parsed for hardware backends */
+   int bit_depth;           /* 8, 10 or 12 */
    int subsampling_x, subsampling_y;
    int refresh_frame_flags;
    int ref_idx[RVP9_REFS_PER_FRAME];
@@ -206,6 +207,8 @@ typedef struct
 {
    uint8_t *y, *u, *v;
    int      w, h;         /* crop dims */
+   int      ys, uvs;      /* this picture's strides, in samples */
+   int      bit_depth, subsampling_x, subsampling_y;
    int      ref_count;
    int      valid;
 } rvp9_fb;
@@ -252,6 +255,7 @@ typedef struct
     * change mi_cols/mi_rows, so this is what decides whether they still
     * fit */
    int      alloc_mi_cols, alloc_mi_rows;
+   int      alloc_sx, alloc_sy;
    int      ys, uvs;
    int      yw, yh, uvw, uvh;        /* padded plane dims           */
 
@@ -263,8 +267,7 @@ typedef struct
    const uint8_t *cat6_prob;
    int      cat6_bits;
 
-   /* pixel width the frame buffers were allocated for (8 or 10);
-    * set on first frame, streams may not switch mid-way */
+   /* Coded sample depth (8/10/12), fixed for this decoder's sequence. */
    int      fb_bit_depth;
 
    rvp9_tran dqcoeff[32 * 32];
@@ -272,7 +275,7 @@ typedef struct
    /* Reconstruction scratch, kept in the (heap-recommended) decoder
     * state rather than on the stack: several targets run decode on
     * 8 KiB thread stacks.  mc_scratch is the motion-compensation
-    * edge-emulation buffer (worst case is the 10-bit path: a
+    * edge-emulation buffer (worst case is a high-bit-depth path: a
     * 160x160 block of uint16 pixels, 50 KiB); iht_scratch holds the
     * inverse-transform row-pass output for the largest transform;
     * coefficient decoding reuses it before each inverse transform. */
@@ -319,8 +322,10 @@ typedef struct
  * Returns 0 on success, 1 for show_existing_frame, negative on error.
  * On success *show_fb is the index into d->fbs of the frame to display
  * (-1 when the frame is not shown).  The visible picture is the top-left
- * fb->w x fb->h region of d->fbs[*show_fb].y (stride d->ys) with chroma
- * planes .u/.v of (w+1)/2 x (h+1)/2 (stride d->uvs). */
+ * fb->w x fb->h region of fb->y (stride fb->ys). Chroma dimensions are
+ * (w + subsampling_x) >> subsampling_x and likewise for h/subsampling_y;
+ * fb->uvs is the chroma stride. Strides count samples; samples occupy
+ * one byte at depth 8, two bytes at depth 10/12. */
 int rvp9_decode_frame(rvp9_dec *d, const uint8_t *data, size_t len,
       int *show_fb);
 

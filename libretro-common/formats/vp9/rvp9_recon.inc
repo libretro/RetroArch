@@ -11,8 +11,8 @@
  *      partition recursion
  *   3: frame decode body (rvp9_decode_frame_impl)
  *   4: loop filter kernels + convolve/inter prediction + LF frame walk
- * rvp9.c also instantiates these parts with uint16 pixels for 10-bit
- * reconstruction, including SSE2/NEON filter and convolution kernels. */
+ * rvp9.c also instantiates these parts with uint16 pixels for 10/12-bit
+ * reconstruction; the 10-bit instantiation has SSE2/NEON kernels. */
 
 #if RVP9_RECON_PART == 1
 
@@ -158,14 +158,14 @@ static void rvp9_iadst8(const rvp9_tran *input, rvp9_tran *output)
       return;
    }
    /* stage 1 */
-   s0 = (int)(rvp9_cospi64[2]  * x0 + rvp9_cospi64[30] * x1);
-   s1 = (int)(rvp9_cospi64[30] * x0 - rvp9_cospi64[2]  * x1);
-   s2 = (int)(rvp9_cospi64[10] * x2 + rvp9_cospi64[22] * x3);
-   s3 = (int)(rvp9_cospi64[22] * x2 - rvp9_cospi64[10] * x3);
-   s4 = (int)(rvp9_cospi64[18] * x4 + rvp9_cospi64[14] * x5);
-   s5 = (int)(rvp9_cospi64[14] * x4 - rvp9_cospi64[18] * x5);
-   s6 = (int)(rvp9_cospi64[26] * x6 + rvp9_cospi64[6]  * x7);
-   s7 = (int)(rvp9_cospi64[6]  * x6 - rvp9_cospi64[26] * x7);
+   s0 = (rvp9_cospi64[2]  * x0 + rvp9_cospi64[30] * x1);
+   s1 = (rvp9_cospi64[30] * x0 - rvp9_cospi64[2]  * x1);
+   s2 = (rvp9_cospi64[10] * x2 + rvp9_cospi64[22] * x3);
+   s3 = (rvp9_cospi64[22] * x2 - rvp9_cospi64[10] * x3);
+   s4 = (rvp9_cospi64[18] * x4 + rvp9_cospi64[14] * x5);
+   s5 = (rvp9_cospi64[14] * x4 - rvp9_cospi64[18] * x5);
+   s6 = (rvp9_cospi64[26] * x6 + rvp9_cospi64[6]  * x7);
+   s7 = (rvp9_cospi64[6]  * x6 - rvp9_cospi64[26] * x7);
    x0 = rvp9_round_shift(s0 + s4);
    x1 = rvp9_round_shift(s1 + s5);
    x2 = rvp9_round_shift(s2 + s6);
@@ -176,10 +176,10 @@ static void rvp9_iadst8(const rvp9_tran *input, rvp9_tran *output)
    x7 = rvp9_round_shift(s3 - s7);
    /* stage 2 */
    s0 = x0; s1 = x1; s2 = x2; s3 = x3;
-   s4 = (int)( rvp9_cospi64[8]  * x4 + rvp9_cospi64[24] * x5);
-   s5 = (int)( rvp9_cospi64[24] * x4 - rvp9_cospi64[8]  * x5);
-   s6 = (int)(-rvp9_cospi64[24] * x6 + rvp9_cospi64[8]  * x7);
-   s7 = (int)( rvp9_cospi64[8]  * x6 + rvp9_cospi64[24] * x7);
+   s4 = ( rvp9_cospi64[8]  * x4 + rvp9_cospi64[24] * x5);
+   s5 = ( rvp9_cospi64[24] * x4 - rvp9_cospi64[8]  * x5);
+   s6 = (-rvp9_cospi64[24] * x6 + rvp9_cospi64[8]  * x7);
+   s7 = ( rvp9_cospi64[8]  * x6 + rvp9_cospi64[24] * x7);
    x0 = s0 + s2;
    x1 = s1 + s3;
    x2 = s0 - s2;
@@ -189,10 +189,10 @@ static void rvp9_iadst8(const rvp9_tran *input, rvp9_tran *output)
    x6 = rvp9_round_shift(s4 - s6);
    x7 = rvp9_round_shift(s5 - s7);
    /* stage 3 */
-   s2 = (int)(rvp9_cospi64[16] * (x2 + x3));
-   s3 = (int)(rvp9_cospi64[16] * (x2 - x3));
-   s6 = (int)(rvp9_cospi64[16] * (x6 + x7));
-   s7 = (int)(rvp9_cospi64[16] * (x6 - x7));
+   s2 = (rvp9_cospi64[16] * (x2 + x3));
+   s3 = (rvp9_cospi64[16] * (x2 - x3));
+   s6 = (rvp9_cospi64[16] * (x6 + x7));
+   s7 = (rvp9_cospi64[16] * (x6 - x7));
    x2 = rvp9_round_shift(s2);
    x3 = rvp9_round_shift(s3);
    x6 = rvp9_round_shift(s6);
@@ -1411,15 +1411,16 @@ static RVP9_NOINLINE void rvp9_build_intra(rvp9_dec *d, const RVP9_PIXEL *ref, i
     * reconstructed like any other, so a block in the last mi row of a
     * frame whose height is not a multiple of 8 must read them rather
     * than replicating the last visible line. */
-   int frame_width  = plane ? d->mi_cols * 4 : d->mi_cols * 8;
-   int frame_height = plane ? d->mi_rows * 4 : d->mi_rows * 8;
+   int frame_width  = (d->mi_cols * 8) >> (plane ? d->hd.subsampling_x : 0);
+   int frame_height = (d->mi_rows * 8) >> (plane ? d->hd.subsampling_y : 0);
    int x0, y0, i;
-   int ss = plane ? 1 : 0;
+   int sx = plane ? d->hd.subsampling_x : 0;
+   int sy = plane ? d->hd.subsampling_y : 0;
 
    /* mb_to_left/top edge are 0 - mi_col*8*8 etc in libvpx units; the
     * plane-space block origin: */
-   x0 = ((mi_col * 8) >> ss) + x;
-   y0 = ((mi_row * 8) >> ss) + y;
+   x0 = ((mi_col * 8) >> sx) + x;
+   y0 = ((mi_row * 8) >> sy) + y;
 
    if (rvp9_extend_modes[mode] & RVP9_NEED_LEFT)
    {
@@ -1655,7 +1656,7 @@ static void rvp9_build_inter_pred(rvp9_dec *d, int plane, int x, int y,
       int w, int h, const rvp9_mv *mv, const rvp9_fb *ref_fb,
       const int16_t (*kernel)[8], int ref, RVP9_PIXEL *dst_base, int dst_stride,
       int mi_row, int mi_col);
-static rvp9_mv rvp9_average_split_mvs(const rvp9_mi *mi, int ref, int ss,
+static rvp9_mv rvp9_average_split_mvs(const rvp9_mi *mi, int ref, int sx, int sy,
       int block);
 
 /* ==================================================================== */
@@ -1969,6 +1970,15 @@ static void rvp9_decode_block(rvp9_dec *d, int mi_row, int mi_col,
    int y_mis = bh < d->mi_rows - mi_row ? bh : d->mi_rows - mi_row;
    int i, j, plane;
 
+   if (bsize >= 3 && ((d->hd.subsampling_x && !d->hd.subsampling_y
+               && rvp9_mi_h_l2[bsize] > rvp9_mi_w_l2[bsize])
+            || (!d->hd.subsampling_x && d->hd.subsampling_y
+               && rvp9_mi_w_l2[bsize] > rvp9_mi_h_l2[bsize])))
+   {
+      d->corrupted = 1;
+      return;
+   }
+
    d->mb_to_right_edge  = ((d->mi_cols - bw - mi_col) * 8) * 8;
    d->mb_to_bottom_edge = ((d->mi_rows - bh - mi_row) * 8) * 8;
    d->mb_to_left_edge   = -((mi_col * 8) * 8);
@@ -2223,8 +2233,9 @@ modes_done:
          const rvp9_fb *fb = &d->fbs[d->frame_refs[mi->ref_frame[ref] - 1]];
          for (plane = 0; plane < 3; plane++)
          {
-            int ss = plane ? 1 : 0;
-            int n4w = 1 << (bwl - ss), n4h = 1 << (bhl - ss);
+            int sx = plane ? d->hd.subsampling_x : 0;
+            int sy = plane ? d->hd.subsampling_y : 0;
+            int n4w = 1 << (bwl - sx), n4h = 1 << (bhl - sy);
             RVP9_PIXEL *base;
             int stride;
             if (plane == 0)
@@ -2235,16 +2246,17 @@ modes_done:
             else
             {
                base = (RVP9_PIXEL*)(plane == 1 ? d->buf_u : d->buf_v)
-                    + (mi_row * 4) * d->uvs + mi_col * 4;
+                    + ((mi_row * 8) >> sy) * d->uvs + ((mi_col * 8) >> sx);
                stride = d->uvs;
             }
             if (bsize < 3)
             {
-               int bx, by, k = 0;
+               int bx, by;
                for (by = 0; by < n4h; by++)
                   for (bx = 0; bx < n4w; bx++)
                   {
-                     rvp9_mv mv = rvp9_average_split_mvs(mi, ref, ss, k++);
+                     rvp9_mv mv = rvp9_average_split_mvs(mi, ref, sx, sy,
+                           by * n4w + bx);
                      rvp9_build_inter_pred(d, plane, 4 * bx, 4 * by, 4, 4,
                         &mv, fb, kernel, ref, base, stride, mi_row, mi_col);
                   }
@@ -2260,10 +2272,11 @@ modes_done:
    /* --- reconstruction over the three planes --- */
    for (plane = 0; plane < 3; plane++)
    {
-      int ss = plane ? 1 : 0;
+      int sx = plane ? d->hd.subsampling_x : 0;
+      int sy = plane ? d->hd.subsampling_y : 0;
       /* plane block geometry in 4x4 units */
-      int n4w_l2 = bwl - ss;
-      int n4h_l2 = bhl - ss;
+      int n4w_l2 = bwl - sx;
+      int n4h_l2 = bhl - sy;
       int num4w = 1 << n4w_l2;
       int num4h = 1 << n4h_l2;
       int tx_size;
@@ -2281,18 +2294,16 @@ modes_done:
       {
          /* uv tx size: min(tx_size, max tx of the ss block size);
           * sub-8x8 luma -> 4x4 chroma */
-         int ssb = bsize < 3 ? 0 : rvp9_ss_size[bsize];
-         int mt = rvp9_max_tx[ssb];
-         tx_size = mi->tx_size < mt ? mi->tx_size : mt;
+         tx_size = rvp9_chroma_tx(&d->hd, bsize, mi->tx_size);
          base = (RVP9_PIXEL*)(plane == 1 ? d->buf_u : d->buf_v)
-              + (mi_row * 4) * d->uvs + mi_col * 4;
+              + ((mi_row * 8) >> sy) * d->uvs + ((mi_col * 8) >> sx);
          stride = d->uvs;
       }
 
       max_bw = num4w + (d->mb_to_right_edge >= 0 ? 0 :
-               d->mb_to_right_edge >> (5 + ss));
+               d->mb_to_right_edge >> (5 + sx));
       max_bh = num4h + (d->mb_to_bottom_edge >= 0 ? 0 :
-               d->mb_to_bottom_edge >> (5 + ss));
+               d->mb_to_bottom_edge >> (5 + sy));
       d->max_blocks_wide = d->mb_to_right_edge  >= 0 ? 0 : max_bw;
       d->max_blocks_high = d->mb_to_bottom_edge >= 0 ? 0 : max_bh;
 
@@ -2326,8 +2337,8 @@ modes_done:
                const int16_t *nb   = rvp9_nb_tab(tx_size, tx_type);
                const int16_t *dq   = plane ? d->uv_dq[mi->segment_id]
                                            : d->y_dq[mi->segment_id];
-               uint8_t *a = d->above_ctx[plane] + ((mi_col * 2) >> ss) + col;
-               uint8_t *l = d->left_ctx[plane] + ((mi_row * 2 & 15) >> ss) + row;
+               uint8_t *a = d->above_ctx[plane] + ((mi_col * 2) >> sx) + col;
+               uint8_t *l = d->left_ctx[plane] + ((mi_row * 2 & 15) >> sy) + row;
                int ctx, eob, k;
                int blocks = 1 << tx_size;
                int csa = 0, csl = 0;   /* edge-truncation shifts */
@@ -2363,8 +2374,8 @@ modes_done:
             {
                /* skip: zero the entropy contexts for this tx block */
                int k, blocks = 1 << tx_size;
-               uint8_t *a = d->above_ctx[plane] + ((mi_col * 2) >> ss) + col;
-               uint8_t *l = d->left_ctx[plane] + ((mi_row * 2 & 15) >> ss) + row;
+               uint8_t *a = d->above_ctx[plane] + ((mi_col * 2) >> sx) + col;
+               uint8_t *l = d->left_ctx[plane] + ((mi_row * 2 & 15) >> sy) + row;
                for (k = 0; k < blocks; k++) a[k] = 0;
                for (k = 0; k < blocks; k++) l[k] = 0;
             }
@@ -2543,8 +2554,13 @@ static int rvp9_decode_frame_impl(rvp9_dec *d, const uint8_t *data,
          int fb = d->ref_frame_map[hd->ref_idx[i]];
          if (fb < 0 || !d->fbs[fb].valid) return -5;
          d->frame_refs[i] = fb;
-         /* only same-size refs supported (no scaling) */
-         if (d->fbs[fb].w != hd->w || d->fbs[fb].h != hd->h) return -6;
+         if (d->fbs[fb].w > hd->w * 2 || d->fbs[fb].h > hd->h * 2
+               || hd->w > d->fbs[fb].w * 16 || hd->h > d->fbs[fb].h * 16)
+            return -6;
+         if (d->fbs[fb].bit_depth && (d->fbs[fb].bit_depth != hd->bit_depth
+               || d->fbs[fb].subsampling_x != hd->subsampling_x
+               || d->fbs[fb].subsampling_y != hd->subsampling_y))
+            return -6;
       }
 
    /* Before anything is allocated or read from the payload. */
@@ -2555,26 +2571,15 @@ static int rvp9_decode_frame_impl(rvp9_dec *d, const uint8_t *data,
    d->tile_col_start = 0;             /* set per tile before decoding  */
    d->tile_col_end   = d->mi_cols;
 
-   /* Allocate on the first frame, and again whenever the geometry
-    * changes.  A key or intra-only frame may legitimately carry
-    * dimensions different from the last one, and mi_cols/mi_rows were
-    * just taken from its header; everything below is sized from them,
-    * so buffers held over from a smaller picture would be written past
-    * their end.  Inter frames cannot get here with new dimensions -
-    * the reference size check above rejects them. */
+   d->ys = d->mi_cols * 8 + 64;
+   d->uvs = ((d->mi_cols * 8) >> hd->subsampling_x) + 32;
+
+   /* Rebuild frame-local grids without retiring live reference pictures. */
    if (!d->buf_y || d->alloc_mi_cols != d->mi_cols
-         || d->alloc_mi_rows != d->mi_rows)
+         || d->alloc_mi_rows != d->mi_rows
+         || d->alloc_sx != hd->subsampling_x || d->alloc_sy != hd->subsampling_y)
    {
-      size_t ysz, uvsz;
-      /* release the previous geometry; the reference frames sized for
-       * it go with it, so the whole map is invalidated */
-      for (i = 0; i < RVP9_FRAME_BUFS; i++)
-      {
-         rvp9_release_planes(d->fbs[i].y);
-         d->fbs[i].y = d->fbs[i].u = d->fbs[i].v = NULL;
-         d->fbs[i].valid = 0;
-         d->fbs[i].ref_count = 0;
-      }
+      int first = !d->buf_y;
       free(d->mi);        d->mi = NULL;
       free(d->prev_mvs);  d->prev_mvs = NULL;
       free(d->cur_mvs);   d->cur_mvs = NULL;
@@ -2583,17 +2588,6 @@ static int rvp9_decode_frame_impl(rvp9_dec *d, const uint8_t *data,
       free(d->seg_map_prev); d->seg_map_prev = NULL;
       for (i = 0; i < 3; i++)
       { free(d->above_ctx[i]); d->above_ctx[i] = NULL; }
-      d->buf_y = d->buf_u = d->buf_v = NULL;
-      d->ys  = (d->mi_cols * 8) + 64;
-      d->uvs = (d->mi_cols * 4) + 32;
-      ysz  = (size_t)d->ys * (d->mi_rows * 8 + 64);
-      uvsz = (size_t)d->uvs * (d->mi_rows * 4 + 32);
-      for (i = 0; i < RVP9_FRAME_BUFS; i++)
-      {
-         if (!rvp9_picture_alloc(&d->fbs[i], ysz * sizeof(RVP9_PIXEL),
-                  uvsz * sizeof(RVP9_PIXEL))) return -7;
-         d->fb_bit_depth = RVP9_RECON_HBD ? 10 : 8;
-      }
       d->mi = (rvp9_mi*)calloc((size_t)d->mi_cols * d->mi_rows,
          sizeof(rvp9_mi));
       d->prev_mvs = (rvp9_mv_ref*)calloc((size_t)d->mi_cols * d->mi_rows,
@@ -2612,10 +2606,15 @@ static int rvp9_decode_frame_impl(rvp9_dec *d, const uint8_t *data,
           !d->seg_map || !d->seg_map_prev ||
           !d->above_ctx[0] || !d->above_ctx[1] || !d->above_ctx[2])
          return -7;
-      for (i = 0; i < 8; i++) d->ref_frame_map[i] = -1;
-      d->new_fb = -1;
+      if (first)
+      {
+         for (i = 0; i < 8; i++) d->ref_frame_map[i] = -1;
+         d->new_fb = -1;
+      }
       d->alloc_mi_cols = d->mi_cols;
       d->alloc_mi_rows = d->mi_rows;
+      d->alloc_sx = hd->subsampling_x;
+      d->alloc_sy = hd->subsampling_y;
    }
 
    /* pick a free frame buffer for this frame */
@@ -2629,10 +2628,13 @@ static int rvp9_decode_frame_impl(rvp9_dec *d, const uint8_t *data,
             if (rvp9_picture_unheld(&d->fbs[i])) { fb = i; break; }
          }
       if (fb < 0) return -9;
-      if (!rvp9_picture_unheld(&d->fbs[fb]))
+      if (!d->fbs[fb].y || !rvp9_picture_unheld(&d->fbs[fb])
+            || d->fbs[fb].ys != d->ys || d->fbs[fb].uvs != d->uvs
+            || ((d->fbs[fb].h + 7) >> 3) != d->mi_rows
+            || d->fbs[fb].subsampling_y != hd->subsampling_y)
       {
          size_t ysz = (size_t)d->ys * (d->mi_rows * 8 + 64);
-         size_t uvsz = (size_t)d->uvs * (d->mi_rows * 4 + 32);
+         size_t uvsz = (size_t)d->uvs * (((d->mi_rows * 8) >> hd->subsampling_y) + 32);
          /* The codec slot is free but its old pixels remain leased. Replace
           * them without copying or waiting for the consumer. */
          if (!rvp9_picture_alloc(&d->fbs[fb], ysz * sizeof(RVP9_PIXEL),
@@ -2641,13 +2643,19 @@ static int rvp9_decode_frame_impl(rvp9_dec *d, const uint8_t *data,
       d->new_fb = fb;
       d->fbs[fb].w = hd->w;
       d->fbs[fb].h = hd->h;
+      d->fbs[fb].ys = d->ys;
+      d->fbs[fb].uvs = d->uvs;
+      d->fbs[fb].bit_depth = hd->bit_depth;
+      d->fbs[fb].subsampling_x = hd->subsampling_x;
+      d->fbs[fb].subsampling_y = hd->subsampling_y;
+      d->fb_bit_depth = hd->bit_depth;
       d->buf_y = d->fbs[fb].y;
       d->buf_u = d->fbs[fb].u;
       d->buf_v = d->fbs[fb].v;
    }
    d->yw = hd->w; d->yh = hd->h;
-   d->uvw = (hd->w + 1) >> 1;
-   d->uvh = (hd->h + 1) >> 1;
+   d->uvw = (hd->w + hd->subsampling_x) >> hd->subsampling_x;
+   d->uvh = (hd->h + hd->subsampling_y) >> hd->subsampling_y;
 
    d->use_prev_frame_mvs = !hd->error_resilient &&
       hd->w == d->last_w && hd->h == d->last_h &&
@@ -2733,7 +2741,7 @@ static int rvp9_decode_frame_impl(rvp9_dec *d, const uint8_t *data,
    }
 
    /* dequant: table set and cat6 escape width follow the bit depth
-    * (profile 2 streams use the 10/12-bit tables). */
+    * (profiles 2/3 use the 10/12-bit tables). */
    {
       int ydc = rvp9_clamp(hd->base_qindex + hd->y_dc_delta_q, 0, 255);
       int uvdc = rvp9_clamp(hd->base_qindex + hd->uv_dc_delta_q, 0, 255);
@@ -6536,19 +6544,19 @@ static void rvp9_convolve8(rvp9_dec *d, const RVP9_PIXEL *src,
       dst_stride, kernel, y0_q4, y_step_q4, w, h, avg);
 }
 
-/* sf->predict dispatch for the unscaled case (xs = ys = 16). */
+/* A non-unit step needs filtering even when its initial phase is zero. */
 static void rvp9_inter_predict(rvp9_dec *d, const RVP9_PIXEL *src,
       int src_stride,
       RVP9_PIXEL *dst, int dst_stride, int subpel_x, int subpel_y,
       int w, int h, int ref, const int16_t (*kernel)[8], int xs, int ys)
 {
-   if (subpel_x && subpel_y)
+   if ((subpel_x || xs != 16) && (subpel_y || ys != 16))
       rvp9_convolve8(d, src, src_stride, dst, dst_stride, kernel,
          subpel_x, xs, subpel_y, ys, w, h, ref);
-   else if (subpel_x)
+   else if (subpel_x || xs != 16)
       rvp9_convolve_horiz(src, src_stride, dst, dst_stride, kernel,
          subpel_x, xs, w, h, ref);
-   else if (subpel_y)
+   else if (subpel_y || ys != 16)
       rvp9_convolve_vert(src, src_stride, dst, dst_stride, kernel,
          subpel_y, ys, w, h, ref);
    else if (ref)
@@ -6572,7 +6580,7 @@ static void rvp9_build_mc_border(const RVP9_PIXEL *src, int src_stride,
       RVP9_PIXEL *dst, int dst_stride, int x, int y, int b_w, int b_h,
       int w, int h)
 {
-   const RVP9_PIXEL *ref_row = src - x - y * src_stride;
+   const RVP9_PIXEL *ref_row = src;
 
    if (y >= h)
       ref_row += (h - 1) * src_stride;
@@ -6602,54 +6610,81 @@ static void rvp9_build_mc_border(const RVP9_PIXEL *src, int src_stride,
    } while (--b_h);
 }
 
-/* dec_build_inter_predictors, unscaled path only (refs same size). */
+/* Plane prediction with reference scaling in Q14 and sampling in Q4. */
 static void rvp9_build_inter_pred(rvp9_dec *d, int plane, int x, int y,
       int w, int h, const rvp9_mv *mv, const rvp9_fb *ref_fb,
       const int16_t (*kernel)[8], int ref, RVP9_PIXEL *dst_base, int dst_stride,
       int mi_row, int mi_col)
 {
-   int ss = plane ? 1 : 0;
+   int sx = plane ? d->hd.subsampling_x : 0;
+   int sy = plane ? d->hd.subsampling_y : 0;
    RVP9_PIXEL *dst = dst_base + dst_stride * y + x;
    const RVP9_PIXEL *ref_frame = (const RVP9_PIXEL *)
       (plane == 0 ? ref_fb->y : (plane == 1 ? ref_fb->u : ref_fb->v));
-   int frame_width  = plane ? (ref_fb->w + 1) >> 1 : ref_fb->w;
-   int frame_height = plane ? (ref_fb->h + 1) >> 1 : ref_fb->h;
-   int buf_stride   = plane ? d->uvs : d->ys;
+   int frame_width  = plane ? (ref_fb->w + sx) >> sx : ref_fb->w;
+   int frame_height = plane ? (ref_fb->h + sy) >> sy : ref_fb->h;
+   int buf_stride   = plane ? ref_fb->uvs : ref_fb->ys;
    int x0, y0, x0_16, y0_16, subpel_x, subpel_y;
-   rvp9_mv scaled;
+   int scaled_row, scaled_col;
+   int xs = 16, ys = 16;
+   int is_scaled = ref_fb->w != d->hd.w || ref_fb->h != d->hd.h;
    const RVP9_PIXEL *buf_ptr;
 
-   x0 = ((mi_col * 8) >> ss) + x;
-   y0 = ((mi_row * 8) >> ss) + y;
+   x0 = ((mi_col * 8) >> sx) + x;
+   y0 = ((mi_row * 8) >> sy) + y;
    x0_16 = x0 << RVP9_SUBPEL_BITS;
    y0_16 = y0 << RVP9_SUBPEL_BITS;
 
-   scaled.row = (int16_t)(mv->row * (1 << (1 - ss)));
-   scaled.col = (int16_t)(mv->col * (1 << (1 - ss)));
+   scaled_row = (int16_t)(mv->row * (1 << (1 - sy)));
+   scaled_col = (int16_t)(mv->col * (1 << (1 - sx)));
+   if (is_scaled)
+   {
+      int bw = (d->mi[mi_row * d->mi_cols + mi_col].sb_type < 3 ? 8
+            : 8 << rvp9_mi_w_l2[d->mi[mi_row * d->mi_cols + mi_col].sb_type]) >> sx;
+      int bh = (d->mi[mi_row * d->mi_cols + mi_col].sb_type < 3 ? 8
+            : 8 << rvp9_mi_h_l2[d->mi[mi_row * d->mi_cols + mi_col].sb_type]) >> sy;
+      int fx = (ref_fb->w << 14) / d->hd.w;
+      int fy = (ref_fb->h << 14) / d->hd.h;
+      int left = (RVP9_INTERP_EXTEND + bw) * 16;
+      int top = (RVP9_INTERP_EXTEND + bh) * 16;
+      scaled_col = rvp9_clamp(scaled_col,
+            d->mb_to_left_edge * (1 << (1 - sx)) - left,
+            d->mb_to_right_edge * (1 << (1 - sx)) + left - 16);
+      scaled_row = rvp9_clamp(scaled_row,
+            d->mb_to_top_edge * (1 << (1 - sy)) - top,
+            d->mb_to_bottom_edge * (1 << (1 - sy)) + top - 16);
+      x0_16 = (int)(((int64_t)x0_16 * fx) >> 14);
+      y0_16 = (int)(((int64_t)y0_16 * fy) >> 14);
+      x0 = (int)(((int64_t)x0 * fx) >> 14);
+      y0 = (int)(((int64_t)y0 * fy) >> 14);
+      scaled_col = (int)(((int64_t)scaled_col * fx) >> 14)
+            + (int)((((int64_t)(mi_col * 8 + x) * 16 * fx) >> 14) & 15);
+      scaled_row = (int)(((int64_t)scaled_row * fy) >> 14)
+            + (int)((((int64_t)(mi_row * 8 + y) * 16 * fy) >> 14) & 15);
+      xs = (16 * fx) >> 14;
+      ys = (16 * fy) >> 14;
+   }
+   subpel_x = scaled_col & RVP9_SUBPEL_MASK;
+   subpel_y = scaled_row & RVP9_SUBPEL_MASK;
+   x0 += scaled_col >> RVP9_SUBPEL_BITS;
+   y0 += scaled_row >> RVP9_SUBPEL_BITS;
+   x0_16 += scaled_col;
+   y0_16 += scaled_row;
 
-   subpel_x = scaled.col & RVP9_SUBPEL_MASK;
-   subpel_y = scaled.row & RVP9_SUBPEL_MASK;
-   x0 += scaled.col >> RVP9_SUBPEL_BITS;
-   y0 += scaled.row >> RVP9_SUBPEL_BITS;
-   x0_16 += scaled.col;
-   y0_16 += scaled.row;
-
-   buf_ptr = ref_frame + y0 * buf_stride + x0;
-
-   if (scaled.col || scaled.row ||
+   if (is_scaled || scaled_col || scaled_row ||
        (frame_width & 0x7) || (frame_height & 0x7))
    {
-      int y1 = ((y0_16 + (h - 1) * 16) >> RVP9_SUBPEL_BITS) + 1;
-      int x1 = ((x0_16 + (w - 1) * 16) >> RVP9_SUBPEL_BITS) + 1;
+      int y1 = ((y0_16 + (h - 1) * ys) >> RVP9_SUBPEL_BITS) + 1;
+      int x1 = ((x0_16 + (w - 1) * xs) >> RVP9_SUBPEL_BITS) + 1;
       int x_pad = 0, y_pad = 0;
 
-      if (subpel_x)
+      if (subpel_x || xs != 16)
       {
          x0 -= RVP9_INTERP_EXTEND - 1;
          x1 += RVP9_INTERP_EXTEND;
          x_pad = 1;
       }
-      if (subpel_y)
+      if (subpel_y || ys != 16)
       {
          y0 -= RVP9_INTERP_EXTEND - 1;
          y1 += RVP9_INTERP_EXTEND;
@@ -6659,7 +6694,6 @@ static void rvp9_build_inter_pred(rvp9_dec *d, int plane, int x, int y,
       if (x0 < 0 || x0 > frame_width - 1 || x1 < 0 || x1 > frame_width - 1 ||
           y0 < 0 || y0 > frame_height - 1 || y1 < 0 || y1 > frame_height - 1)
       {
-         const RVP9_PIXEL *buf_ptr1 = ref_frame + y0 * buf_stride + x0;
          const int b_w = x1 - x0 + 1;
          const int b_h = y1 - y0 + 1;
          const int border_offset = y_pad * 3 * b_w + x_pad * 3;
@@ -6667,33 +6701,34 @@ static void rvp9_build_inter_pred(rvp9_dec *d, int plane, int x, int y,
           * here -- this runs on 8 KiB thread stacks on some targets. */
          RVP9_PIXEL *mc_buf = (RVP9_PIXEL *)d->mc_scratch;
 
-         rvp9_build_mc_border(buf_ptr1, buf_stride, mc_buf, b_w,
+         rvp9_build_mc_border(ref_frame, buf_stride, mc_buf, b_w,
             x0, y0, b_w, b_h, frame_width, frame_height);
          rvp9_inter_predict(d, mc_buf + border_offset, b_w, dst,
-            dst_stride, subpel_x, subpel_y, w, h, ref, kernel, 16, 16);
+            dst_stride, subpel_x, subpel_y, w, h, ref, kernel, xs, ys);
          return;
       }
    }
+   buf_ptr = ref_frame + (y0 + (subpel_y || ys != 16 ? 3 : 0)) * buf_stride
+         + x0 + (subpel_x || xs != 16 ? 3 : 0);
    rvp9_inter_predict(d, buf_ptr, buf_stride, dst, dst_stride, subpel_x,
-      subpel_y, w, h, ref, kernel, 16, 16);
+      subpel_y, w, h, ref, kernel, xs, ys);
 }
 
 /* average_split_mvs (vp9_reconinter.c): chroma MV for sub-8x8. */
-static rvp9_mv rvp9_average_split_mvs(const rvp9_mi *mi, int ref, int ss,
+static rvp9_mv rvp9_average_split_mvs(const rvp9_mi *mi, int ref, int sx, int sy,
       int block)
 {
    rvp9_mv res;
-   if (!ss)
-      return mi->bmv[block][ref];
-   /* 4:2:0 chroma: average all four (round_mv 4) */
-   {
-      int r = mi->bmv[0][ref].row + mi->bmv[1][ref].row +
-              mi->bmv[2][ref].row + mi->bmv[3][ref].row;
-      int c = mi->bmv[0][ref].col + mi->bmv[1][ref].col +
-              mi->bmv[2][ref].col + mi->bmv[3][ref].col;
-      res.row = (int16_t)((r < 0 ? r - 2 : r + 2) / 4);
-      res.col = (int16_t)((c < 0 ? c - 2 : c + 2) / 4);
-   }
+   int x, y, row = 0, col = 0;
+   int count = 1 << (sx + sy);
+   for (y = 0; y < (1 << sy); y++)
+      for (x = 0; x < (1 << sx); x++)
+      {
+         row += mi->bmv[block + y * 2 + x][ref].row;
+         col += mi->bmv[block + y * 2 + x][ref].col;
+      }
+   res.row = (int16_t)((row < 0 ? row - count / 2 : row + count / 2) / count);
+   res.col = (int16_t)((col < 0 ? col - count / 2 : col + count / 2) / count);
    return res;
 }
 
@@ -7158,6 +7193,55 @@ static void rvp9_filter_horiz_line(RVP9_PIXEL *s, int pitch, unsigned m16,
    }
 }
 
+static void rvp9_filter_chroma(rvp9_dec *d, const rvp9_lf_info *lfi,
+      int mi_row, int mi_col)
+{
+   int sx = d->hd.subsampling_x, sy = d->hd.subsampling_y;
+   int plane, direction, r, c;
+   for (plane = 1; plane <= 2; plane++)
+      for (direction = 0; direction < 2; direction++)
+         for (r = 0; r < 8 && mi_row + r < d->mi_rows; r += 1 << sy)
+            for (c = 0; c < 8 && mi_col + c < d->mi_cols; c += 1 << sx)
+            {
+               const rvp9_mi *mi = d->mi + (mi_row + r) * d->mi_cols + mi_col + c;
+               int tx = rvp9_chroma_tx(&d->hd, mi->sb_type, mi->tx_size);
+               int level = lfi->lvl[mi->segment_id][mi->ref_frame[0]]
+                     [rvp9_mode_lf_lut[mi->mode]];
+               int skip = mi->skip && rvp9_is_inter(mi);
+               int coord = direction ? mi_row + r : mi_col + c;
+               int ss = direction ? sy : sx;
+               int block = 1 << (direction ? rvp9_mi_h_l2[mi->sb_type]
+                     : rvp9_mi_w_l2[mi->sb_type]);
+               int pred_edge = !(coord & (block - 1));
+               int plane_coord = (coord * 8) >> ss;
+               int edge = !(plane_coord & ((4 << tx) - 1)) && (!skip || pred_edge);
+               int width = tx >= 2 ? 16 : tx == 1 || !(plane_coord & 31) ? 8 : 4;
+               int internal = tx == 0 && !skip;
+               RVP9_PIXEL *base = (RVP9_PIXEL*)(plane == 1 ? d->buf_u : d->buf_v)
+                     + (((mi_row + r) * 8) >> sy) * d->uvs
+                     + (((mi_col + c) * 8) >> sx);
+               uint8_t levels[1];
+               if (!level) continue;
+               levels[0] = (uint8_t)level;
+               if (sx && mi_col + c == d->mi_cols - 1)
+                  internal = 0;
+               if (ss && coord == (direction ? d->mi_rows : d->mi_cols) - 1)
+               {
+                  if (width == 16) width = 8;
+                  internal = 0;
+               }
+               if (!coord) edge = 0;
+               if (direction)
+                  rvp9_filter_horiz_line(base, d->uvs, edge && width == 16,
+                        edge && width == 8, edge && width == 4, internal,
+                        lfi->lfthr, levels, 1);
+               else
+                  rvp9_filter_vert_line(base, d->uvs, edge && width == 16,
+                        edge && width == 8, edge && width == 4, internal,
+                        lfi->lfthr, levels, 1);
+            }
+}
+
 static void rvp9_filter_sb(rvp9_dec *d, const rvp9_lf_info *lfi,
       int mi_row, int mi_col, rvp9_lfm *lfm)
 {
@@ -7194,6 +7278,11 @@ static void rvp9_filter_sb(rvp9_dec *d, const rvp9_lf_info *lfi,
          buf += 8 * d->ys;
          m16 >>= 8; m8 >>= 8; m4 >>= 8; m4i >>= 8;
       }
+   }
+   if (!d->hd.subsampling_x || !d->hd.subsampling_y)
+   {
+      rvp9_filter_chroma(d, lfi, mi_row, mi_col);
+      return;
    }
    /* ---- chroma (ss11), applied to both u and v ---- */
    {

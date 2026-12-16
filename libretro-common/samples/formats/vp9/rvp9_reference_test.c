@@ -122,6 +122,18 @@ static int marker_bit_tests(void)
    return 0;
 }
 
+static int highbd_transform_test(void)
+{
+   static const rvp9_tran expected[8] =
+         {668616, 225767, 139029, 103303, 84783, 74316, 68472, 65848};
+   rvp9_tran input[8], output[8];
+   unsigned i;
+   /* libvpx oracle: the ADST8 products exceed the signed 32-bit range. */
+   for (i = 0; i < 8; i++) input[i] = 131072;
+   rvp9_iadst8_12(input, output);
+   return memcmp(output, expected, sizeof(expected)) != 0;
+}
+
 int main(void)
 {
    rvp9_dec *d = (rvp9_dec*)calloc(1, sizeof(*d));
@@ -147,10 +159,9 @@ int main(void)
          if (rvp9_parse_uncompressed(packet, len, &hd, dims)
                || hd.w != dims[slot * 2] || hd.h != dims[slot * 2 + 1])
             return 2;
-         /* Other references deliberately differ: reject scaling before
-          * touching reconstruction, after resolving the selected slot. */
+         /* Legal differing reference sizes reach the payload bounds check. */
          result = rvp9_decode_frame(d, packet, len, &show);
-         if (result != -6 || show != -1 || d->hd.w != hd.w || d->hd.h != hd.h)
+         if (result != -12 || show != -1 || d->hd.w != hd.w || d->hd.h != hd.h)
             return 3;
          dims[slot * 2] = 0;
          if (rvp9_parse_uncompressed(packet, len, &hd, dims) != -9) return 4;
@@ -167,8 +178,19 @@ int main(void)
    len = inter_header(0, 0, 1);
    if (rvp9_parse_uncompressed(packet, len, &hd, NULL) || hd.w != 64 || hd.h != 48)
       return 6;
+   explicit_w = 31;
+   len = inter_header(0, 0, 1);
+   if (rvp9_decode_frame(d, packet, len, &show) != -6) return 17;
+   explicit_w = 1025;
+   len = inter_header(0, 0, 1);
+   if (rvp9_decode_frame(d, packet, len, &show) != -6) return 18;
+   explicit_w = 1024;
+   len = inter_header(0, 0, 1);
+   if (rvp9_decode_frame(d, packet, len, &show) != -12) return 19;
+   explicit_w = 64;
    if (truncated_partition_tests(d)) return 9;
    if (marker_bit_tests()) return 10;
+   if (highbd_transform_test()) return 20;
 
    /* Coded size limit, on both explicitly sized header forms. */
    len = sized_key_header(16832, 16832);

@@ -477,3 +477,5 @@ samples/gfx/gfx_thumbnail_preview/preview_audio_feed_test_ac3
 
 /samples/menu/pix16_media/pix16_media_test
 /samples/menu/pix16_media/pix16_media_test.exe
+/libretro-common/samples/formats/vp9/rvp9_scaled_fixture
+/libretro-common/samples/formats/vp9/rvp9_scaled_fixture.exe

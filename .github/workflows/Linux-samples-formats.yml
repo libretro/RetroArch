@@ -306,7 +306,7 @@ jobs:
     name: VP9 and Matroska codec conformance
     runs-on: ubuntu-latest
     env:
-      APT_PKGS: build-essential ffmpeg clang ccache
+      APT_PKGS: build-essential ffmpeg clang ccache pkg-config libvpx-dev
     timeout-minutes: 20
 
     steps:
@@ -358,7 +358,7 @@ jobs:
       - name: VP9 sessions and WebM GPU dispatch (ASan + UBSan)
         working-directory: libretro-common/samples/formats/vp9
         run: |
-          make check stream-check h26x-check h26x-color-check pixel-check SANITIZER=address,undefined
+          make check stream-check h26x-check h26x-color-check pixel-check scaled-check vp9-stream-check SANITIZER=address,undefined
           make stack-check CC=gcc
           make stack-check CC=clang
           H26X_TEST_THREADS=4 make h26x-check h26x-color-check SANITIZER=address,undefined

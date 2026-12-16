@@ -45,7 +45,7 @@ struct retained_frame
    rvp9_fb fb;
    void *owner;
    void (*release)(void*);
-   unsigned ys, uvs, bytes;
+   unsigned ys, uvs, bytes, sx, sy;
    uint32_t hash;
 };
 
@@ -57,8 +57,8 @@ static uint32_t retained_hash(const struct retained_frame *lease)
    {
       const uint8_t *p = plane == 0 ? lease->fb.y
             : plane == 1 ? lease->fb.u : lease->fb.v;
-      unsigned width = plane ? (lease->fb.w + 1) / 2 : lease->fb.w;
-      unsigned height = plane ? (lease->fb.h + 1) / 2 : lease->fb.h;
+      unsigned width = plane ? (lease->fb.w + lease->sx) >> lease->sx : (unsigned)lease->fb.w;
+      unsigned height = plane ? (lease->fb.h + lease->sy) >> lease->sy : (unsigned)lease->fb.h;
       unsigned stride = plane ? lease->uvs : lease->ys;
       for (y = 0; y < height; y++)
          for (x = 0; x < width * lease->bytes; x++)
@@ -76,7 +76,7 @@ int main(int argc, char **argv)
    int is_vp8 = 0;
    struct retained_frame *held = NULL;
    uint8_t header[32], *data = NULL;
-   unsigned workers, count   = 0, bytes, size;
+   unsigned workers, count   = 0, bytes, size, sx, sy;
    size_t got;
    int ret = 1, show;
 #ifdef HAVE_THREADS
@@ -151,19 +151,22 @@ int main(int argc, char **argv)
          vp8_view.v = (uint8_t*)rvp8_video_plane(vp8, 2, NULL, NULL, NULL);
          fb = &vp8_view;
          bytes = 1;
+         sx = sy = 1;
       }
       else
       {
          fb = &d->fbs[show];
          bytes = d->fb_bit_depth == 8 ? 1 : 2;
-         ys = d->ys;
-         uvs = d->uvs;
+         ys = fb->ys;
+         uvs = fb->uvs;
+         sx = d->hd.subsampling_x;
+         sy = d->hd.subsampling_y;
       }
       if (!write_plane(out, fb->y, fb->w, fb->h, ys, bytes)
             || !write_plane(
-                  out, fb->u, (fb->w + 1) / 2, (fb->h + 1) / 2, uvs, bytes)
+                  out, fb->u, (fb->w + sx) >> sx, (fb->h + sy) >> sy, uvs, bytes)
             || !write_plane(
-                  out, fb->v, (fb->w + 1) / 2, (fb->h + 1) / 2, uvs, bytes))
+                  out, fb->v, (fb->w + sx) >> sx, (fb->h + sy) >> sy, uvs, bytes))
          goto done;
       {
          struct retained_frame *lease =
@@ -182,6 +185,8 @@ int main(int argc, char **argv)
          lease->ys = ys;
          lease->uvs = uvs;
          lease->bytes = bytes;
+         lease->sx = sx;
+         lease->sy = sy;
          lease->hash = retained_hash(lease);
          lease->next = held;
          held = lease;

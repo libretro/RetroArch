@@ -1421,7 +1421,11 @@ static void rwebm_video_blit_generic_rows(const rwebm_blit_ctx_t *c,
             u = ((const uint16_t*)c->u)[at] >> shift;
             v = ((const uint16_t*)c->v)[at] >> shift;
          }
-         dst[i] = rwebm_video_yuv_range_px(y, u, v, k, c->argb, full);
+         if (c->kind == 5)
+            dst[i] = 0xff000000u | ((uint32_t)(c->argb ? v : u) << 16)
+                  | ((uint32_t)y << 8) | (uint32_t)(c->argb ? u : v);
+         else
+            dst[i] = rwebm_video_yuv_range_px(y, u, v, k, c->argb, full);
       }
    }
 }
@@ -1432,6 +1436,7 @@ static void rwebm_video_blit_rows(void *arg, unsigned row0, unsigned rows)
    uint32_t *dst             = c->dst + (size_t)row0 * c->dst_stride;
    switch (c->kind)
    {
+      case 5:
       case 4:
          rwebm_video_blit_generic_rows(c, row0, rows);
          break;
@@ -2909,8 +2914,8 @@ static int rwebm_video_decode_packet(rwebm_video_stream_t *s,
             if (     s->vp9->hd.bit_depth != 8
                   || !s->vp9->hd.subsampling_x || !s->vp9->hd.subsampling_y)
                return -1;
-            return rwebm_video_planar(s, fb->y, s->vp9->ys, fb->u, fb->v,
-                  s->vp9->uvs, fb->w, fb->h, (fb->w + 1) / 2,
+            return rwebm_video_planar(s, fb->y, fb->ys, fb->u, fb->v,
+                  fb->uvs, fb->w, fb->h, (fb->w + 1) / 2,
                   (fb->h + 1) / 2, ct ? ct->matrix_coefficients : 0, 0);
          }
          if (!(dst = rwebm_video_output(s)))
@@ -2924,13 +2929,23 @@ static int rwebm_video_decode_packet(rwebm_video_stream_t *s,
             c.y          = fb->y;
             c.u          = fb->u;
             c.v          = fb->v;
-            c.ys         = s->vp9->ys;
-            c.uvs        = s->vp9->uvs;
+            c.ys         = fb->ys;
+            c.uvs        = fb->uvs;
             c.matrix     = ct ? ct->matrix_coefficients : 0;
             c.transfer   = ct ? ct->transfer_characteristics : 0;
             c.range      = ct ? ct->colour_range : 0;
             c.max_cll    = ct ? ct->max_cll : 0;
-            if (s->vp9->hd.bit_depth == 10)
+            if (fb->bit_depth == 12 || !fb->subsampling_x
+                  || !fb->subsampling_y)
+            {
+               c.kind = s->vp9->hd.color_space == 7 ? 5 : 4;
+               c.argb = s->emit_argb;
+               c.chsh = fb->subsampling_x;
+               c.cvsh = fb->subsampling_y;
+               c.depth = fb->bit_depth;
+               if (!c.range) c.range = s->vp9->hd.color_range ? 2 : 1;
+            }
+            else if (s->vp9->hd.bit_depth == 10)
             {
                /* An HDR source, for a caller that takes linear light
                 * into its own frame: no tone map. */
