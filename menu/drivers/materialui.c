@@ -10584,9 +10584,10 @@ static void materialui_animate_scroll(materialui_handle_t *mui,
     *   potential conflicts */
    menu_input->pointer.y_accel     = 0.0f;
 
-   if (!duration)
+   if (!duration || scroll_pos == mui->scroll_y)
    {
       mui->scroll_y = scroll_pos;
+      materialui_scroll_animation_end(mui);
       return;
    }
 
@@ -10603,8 +10604,11 @@ static void materialui_animate_scroll(materialui_handle_t *mui,
    animation_entry.cb              = materialui_scroll_animation_end;
    animation_entry.userdata        = mui;
 
-   /* Push animation */
-   gfx_animation_push(&animation_entry);
+   if (!gfx_animation_push(&animation_entry))
+   {
+      mui->scroll_y = scroll_pos;
+      materialui_scroll_animation_end(mui);
+   }
 }
 
 static bool materialui_wheel_scroll(void *data, int notches)
@@ -12156,12 +12160,12 @@ static int materialui_pointer_down(void *userdata,
 
 static int materialui_pointer_up_swipe_horz_plain_list(
       materialui_handle_t *mui, menu_entry_t *entry,
-      unsigned height, unsigned header_height, unsigned y,
+      unsigned height, unsigned header_height,
       size_t selection, bool scroll_up)
 {
-   /* A swipe in the top half of the screen ascends/
-    * descends the alphabet */
-   if (y < (height >> 1))
+   /* Choose the shortcut at press time so slight vertical drift
+    * across the midpoint cannot turn a letter jump into a page. */
+   if (VIDEO_POS_Y(mui->pointer_start_pos) < (int)(height >> 1))
       return materialui_menu_entry_action(
             mui, entry, selection,
             scroll_up ? MENU_ACTION_SCROLL_UP : MENU_ACTION_SCROLL_DOWN);
@@ -12176,9 +12180,10 @@ static int materialui_pointer_up_swipe_horz_plain_list(
       float scroll_offset           = (display_height > content_height_fraction) ?
             display_height : content_height_fraction;
 
-      materialui_animate_scroll(
-            mui,
-            mui->scroll_y + (scroll_up ? (scroll_offset * -1.0f) : scroll_offset),
+      float target = mui->scroll_y + (scroll_up ? -scroll_offset : scroll_offset);
+      float limit  = materialui_get_scroll_y_max(mui, height, header_height);
+
+      materialui_animate_scroll(mui, materialui_clamp_scroll(target, limit),
             MUI_ANIM_DURATION_SCROLL);
    }
 
@@ -12572,7 +12577,7 @@ static int materialui_pointer_up(void *userdata,
             if (mui->flags & (MUI_FLAG_IS_PLAYLIST | MUI_FLAG_IS_FILE_LIST |
                   MUI_FLAG_IS_DROPDOWN_LIST))
                return materialui_pointer_up_swipe_horz_plain_list(
-                     mui, entry, height, header_height, y, selection, left);
+                     mui, entry, height, header_height, selection, left);
 
             /* The hover index may have changed during the swipe or
              * stayed on a previous row when pressing empty space. */
