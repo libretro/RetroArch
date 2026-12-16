@@ -180,12 +180,12 @@ ifeq ($(HAVE_SDL2), 1)
    DEFINES += -DHAVE_SDL2
 endif
 
-LDFLAGS := -L. --no-heap-copy -s STACK_SIZE=$(STACK_SIZE) -s INITIAL_MEMORY=$(INITIAL_HEAP) \
+LDFLAGS := -L. -s STACK_SIZE=$(STACK_SIZE) -s INITIAL_MEMORY=$(INITIAL_HEAP) \
            -s EXPORTED_RUNTIME_METHODS=$(EXPORTS) -s EXIT_RUNTIME=1 \
            -s ALLOW_MEMORY_GROWTH=1 -s EXPORTED_FUNCTIONS="$(EXPORTED_FUNCTIONS)" \
            -s MODULARIZE=1 -s EXPORT_ES6=1 -s EXPORT_NAME="libretro_$(subst -,_,$(LIBRETRO))" \
            -s DISABLE_DEPRECATED_FIND_EVENT_TARGET_BEHAVIOR=0 \
-           -s ENVIRONMENT=web,worker -s WASM_BIGINT=1 \
+           -s ENVIRONMENT=web,worker -s INCOMING_MODULE_JS_API='arguments,canvas,dynamicLibraries,elementPointerLock,instantiateWasm,locateFile,monitorRunDependencies,noExitRuntime,noInitialRun,onAbort,onExit,onRuntimeInitialized,postRun,preInit,preRun,print,printErr,setStatus,statusMessage,stderr,stdin,stdout,thisProgram,wasm,websocket,mainScriptUrlOrBlob,preMainLoop,postMainLoop,onFullScreen,wasmMemory,wasmBinary' \
            -s FETCH=1 \
            --extern-pre-js os/emscripten/extern_pre.js \
            --js-library os/emscripten/library_rwebcam.js \
