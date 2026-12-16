@@ -3547,6 +3547,17 @@ static bool materialui_show_sublabel_for_entry(menu_entry_t *entry, bool entry_s
    return show_sublabels && *entry->sublabel && (!current_sel_only || entry_selected);
 }
 
+/* Reserve the same trailing column during measurement and drawing.
+ * On very narrow layouts keep the switch alongside the title only. */
+static bool materialui_has_switch_column(const materialui_handle_t *mui,
+      const menu_entry_t *entry, int width)
+{
+   return mui->list_view_type == MUI_LIST_VIEW_DEFAULT
+         && entry->setting_type == ST_BOOL
+         && config_get_ptr()->bools.menu_materialui_switch_icons
+         && width >= (int)mui->icon_size * 3;
+}
+
 /* > Returns number of lines required to display
  *   the sublabel of entry 'entry_idx' */
 static uint8_t materialui_count_sublabel_lines(
@@ -3576,8 +3587,11 @@ static uint8_t materialui_count_sublabel_lines(
       return 0;
 
    /* Wrap sublabel string to fit available width */
-   sublabel_width_max = usable_width - (int)mui->sublabel_padding -
-         (has_icon ? (int)mui->icon_size : 0);
+   if (has_icon)
+      usable_width -= (int)mui->icon_size;
+   if (materialui_has_switch_column(mui, &entry, usable_width))
+      usable_width -= (int)(mui->icon_size + mui->margin);
+   sublabel_width_max = usable_width - (int)mui->sublabel_padding;
 
    (mui->word_wrap)(
          wrapped_sublabel_str, sizeof(wrapped_sublabel_str),
@@ -5566,6 +5580,7 @@ static void materialui_render_menu_entry_default(
        * > Have to offset the label downwards by half a pixel
        *   (rounded up) */
       int vertical_margin = ((node->entry_height - node->text_height) / 2.0f) - (float)mui->sublabel_gap + 1.0f;
+      int sublabel_width = usable_width - (int)mui->sublabel_padding;
       int sublabel_y;
       char wrapped_sublabel[MENU_LABEL_MAX_LENGTH];
 
@@ -5582,11 +5597,18 @@ static void materialui_render_menu_entry_default(
       value_icon_y = label_y + (mui->dip_base_unit_size / 60.0f) - (mui->font_data.list.line_ascender / 2.0f) - (mui->icon_size / 2.0f);
       sublabel_y   = entry_y + vertical_margin + mui->font_data.list.line_height + (int)mui->sublabel_gap + mui->font_data.hint.line_ascender;
 
+      if (materialui_has_switch_column(mui, entry, usable_width))
+      {
+         sublabel_width -= (int)(mui->icon_size + mui->margin);
+         if (entry_value_type == MUI_ENTRY_VALUE_SWITCH_ON
+               || entry_value_type == MUI_ENTRY_VALUE_SWITCH_OFF)
+            value_icon_y = entry_y + (node->entry_height - mui->icon_size) * 0.5f;
+      }
+
       /* Wrap sublabel string */
       (mui->word_wrap)(wrapped_sublabel, sizeof(wrapped_sublabel),
             entry->sublabel, strlen(entry->sublabel),
-            (int)((usable_width - (int)mui->sublabel_padding)
-               / mui->font_data.hint.glyph_width),
+            sublabel_width / (int)mui->font_data.hint.glyph_width,
             mui->font_data.hint.wideglyph_width, 0);
 
       /* Draw sublabel string
