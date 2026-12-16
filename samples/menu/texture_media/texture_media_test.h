@@ -107,6 +107,16 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
 
    if (!dir)
       return;
+   {
+      char artwork[sizeof("Middle.Dot.png")];
+      CHECK("playlist artwork preserves dots and replaces uppercase extensions",
+            materialui_playlist_artwork_name(artwork, sizeof(artwork), "Middle.Dot.LPL")
+            && string_is_equal(artwork, "Middle.Dot.png"));
+      CHECK("short artwork buffers leave the previous filename intact",
+            !materialui_playlist_artwork_name(artwork, sizeof(artwork) - 1, "Other.Name.lpl")
+            && !materialui_playlist_artwork_name(artwork, 4, "A.lpl")
+            && string_is_equal(artwork, "Middle.Dot.png"));
+   }
    cache->icons = NULL;
    cache->size  = 0;
    for (pass = 0; pass < 2; pass++)

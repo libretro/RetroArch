@@ -2375,6 +2375,20 @@ static void materialui_context_destroy_playlist_icons(materialui_handle_t *mui)
    }
 }
 
+/* The cache holds basenames, so only the last extension needs
+ * replacing. Leave the buffer untouched if the PNG name will not fit. */
+static bool materialui_playlist_artwork_name(char *out, size_t size,
+      const char *name)
+{
+   const char *dot = strrchr(name, '.');
+   size_t stem = dot ? (size_t)(dot - name) : strlen(name);
+   if (size < sizeof(".png") || stem > size - sizeof(".png"))
+      return false;
+   memcpy(out, name, stem);
+   memcpy(out + stem, ".png", sizeof(".png"));
+   return true;
+}
+
 static void materialui_context_reset_playlist_icons(
       materialui_handle_t *mui)
 {
@@ -2396,11 +2410,8 @@ static void materialui_context_reset_playlist_icons(
 
    for (i = 0; i < mui->textures.playlist.size; i++)
    {
-      const char *name = mui->textures.playlist.icons[i].playlist_file;
-      size_t available = sizeof(texpath) - prefix;
-      /* Never request a different file through a truncated name. */
-      if (strlen(name) >= available
-            || fill_pathname(texpath + prefix, name, ".png", available) >= available)
+      if (!materialui_playlist_artwork_name(texpath + prefix,
+               sizeof(texpath) - prefix, mui->textures.playlist.icons[i].playlist_file))
          continue;
       gfx_surface_submit_path(
             gfx_surface_still(&mui->textures.playlist.icons[i].image, filter),
