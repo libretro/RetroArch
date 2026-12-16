@@ -15187,6 +15187,7 @@ static void ozone_draw_more(ozone_handle_t *ozone, const uintptr_t *icons_tex,
    char text[NAME_MAX_LENGTH];
    char range[32];
    int range_width = 0;
+   bool clip_rows = dispctx && dispctx->scissor_begin && dispctx->scissor_end;
    unsigned offset = 0;
    if (!ozone_more_geometry(ozone, dims))
    {
@@ -15269,15 +15270,26 @@ static void ozone_draw_more(ozone_handle_t *ozone, const uintptr_t *icons_tex,
                + ozone->fonts.entries_label.line_centre_offset,
          dims, ozone->theme->text_rgba, TEXT_ALIGN_LEFT,
          1.0f, false, 1.0f, false);
+   font_flush(dims, &ozone->fonts.entries_label);
+   if (ozone->more_selection >= ozone->more_first
+         && ozone->more_selection < ozone->more_count
+         && ozone->more_selection - ozone->more_first < ozone->more_rows)
+      ozone_draw_cursor(ozone, p_disp, userdata, dims,
+            x + ozone->dimensions.spacer_3px,
+            ozone->more_width - ozone->dimensions.spacer_5px,
+            ozone->more_row_height, y + ozone->more_header_height
+                  + (ozone->more_selection - ozone->more_first) * ozone->more_row_height,
+            1.0f, mymat);
+   /* Keep wide glyphs in stepped tickers inside the row's text field. */
+   if (clip_rows)
+      gfx_display_scissor_begin(p_disp, userdata, dims,
+            x + padding, y + ozone->more_header_height,
+            VIDEO_SCALE_PACK(ozone->more_width - padding * 2,
+                  ozone->more_height - ozone->more_header_height));
    for (i = 0; i < ozone->more_rows && i + ozone->more_first < ozone->more_count; i++)
    {
       size_t idx = i + ozone->more_first;
       int row_y = y + ozone->more_header_height + i * ozone->more_row_height;
-      if (idx == ozone->more_selection)
-         ozone_draw_cursor(ozone, p_disp, userdata, dims,
-               x + ozone->dimensions.spacer_3px,
-               ozone->more_width - ozone->dimensions.spacer_5px,
-               ozone->more_row_height, row_y, 1.0f, mymat);
       offset = 0;
       ticker.font = ozone->fonts.footer.font;
       ticker.glyph_width = ozone->fonts.footer.glyph_width;
@@ -15309,8 +15321,9 @@ static void ozone_draw_more(ozone_handle_t *ozone, const uintptr_t *icons_tex,
             dims, ozone->theme->text_rgba, TEXT_ALIGN_LEFT,
             1.0f, false, 1.0f, false);
    }
-   font_flush(dims, &ozone->fonts.entries_label);
    font_flush(dims, &ozone->fonts.footer);
+   if (clip_rows)
+      dispctx->scissor_end(userdata, dims);
 }
 
 static void ozone_frame(void *data, video_frame_info_t *video_info)
