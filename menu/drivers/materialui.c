@@ -12470,6 +12470,16 @@ static bool materialui_hidden_list_at(const materialui_handle_t *mui,
          && x < VIDEO_SCALE_W(mui->last_dims) - VIDEO_SCALE_W(mui->nav_bar_layout_dims);
 }
 
+static bool materialui_outside_list(const materialui_handle_t *mui,
+      unsigned x, unsigned y)
+{
+   return y < disp_get_ptr()->header_height
+      || y >= VIDEO_SCALE_H(mui->last_dims) - VIDEO_SCALE_H(mui->nav_bar_layout_dims)
+            - mui->status_bar.height
+      || x >= VIDEO_SCALE_W(mui->last_dims) - VIDEO_SCALE_W(mui->nav_bar_layout_dims)
+            - mui->browser_pane_width;
+}
+
 static bool materialui_in_preview_pane(const materialui_handle_t *mui,
       unsigned x, unsigned y)
 {
@@ -12551,12 +12561,7 @@ static int materialui_pointer_down(void *userdata,
 
    /* Enable scrollbar dragging, if required */
 
-   mui->pointer_outside_list =
-         y < disp_get_ptr()->header_height
-      || y >= VIDEO_SCALE_H(mui->last_dims) - VIDEO_SCALE_H(mui->nav_bar_layout_dims)
-            - mui->status_bar.height
-      || x >= VIDEO_SCALE_W(mui->last_dims) - VIDEO_SCALE_W(mui->nav_bar_layout_dims)
-            - mui->browser_pane_width;
+   mui->pointer_outside_list = materialui_outside_list(mui, x, y);
    if (mui->pointer_outside_list)
       return 0;
 
@@ -12818,8 +12823,8 @@ static int materialui_pointer_up(void *userdata,
    if (!mui)
       return -1;
 
-   /* A small movement across the divider can still count as a tap
-    * or hold. Do not transfer a press between the pane and the list. */
+   /* A tap or hold must stay in the region where it started.
+    * Crossing a fixed control boundary must not activate a row. */
    if (mui->pointer_press_active)
    {
       mui->pointer_press_active = false;
@@ -12828,7 +12833,8 @@ static int materialui_pointer_up(void *userdata,
                && (gesture == MENU_INPUT_GESTURE_TAP
                   || gesture == MENU_INPUT_GESTURE_SHORT_PRESS
                   || gesture == MENU_INPUT_GESTURE_LONG_PRESS)
-               && mui->pointer_press_in_preview != materialui_in_preview_pane(mui, x, y)))
+               && (mui->pointer_outside_list != materialui_outside_list(mui, x, y)
+                  || mui->pointer_press_in_preview != materialui_in_preview_pane(mui, x, y))))
       {
          materialui_end_scrollbar_drag(mui);
          menu_input->pointer.y_accel = 0.0f;

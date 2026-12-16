@@ -532,13 +532,18 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
          MUSIC_REQUIRE(mui->browser_pane_width && mui->browser_preview);
          x = 1280 - VIDEO_SCALE_W(mui->nav_bar_layout_dims) - mui->browser_pane_width / 2;
          y = (disp_get_ptr()->header_height + 720 - VIDEO_SCALE_H(mui->nav_bar_layout_dims)) / 2;
-         /* A hold that starts in the pane cannot activate the selected row. */
+         /* A hold that starts outside the list cannot activate the selected row. */
          {
             file_list_t *rows = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
             void *saved = rows->list[selected].userdata;
             materialui_node_t row = {0};
             menu_entry_t entry;
-            unsigned row_y = disp_get_ptr()->header_height + 32;
+            unsigned header = disp_get_ptr()->header_height;
+            unsigned row_y = header + 32;
+            unsigned g;
+            static const enum menu_input_pointer_gesture gestures[] = {
+               MENU_INPUT_GESTURE_TAP, MENU_INPUT_GESTURE_SHORT_PRESS, MENU_INPUT_GESTURE_LONG_PRESS
+            };
             unsigned edge = 1280 - VIDEO_SCALE_W(mui->nav_bar_layout_dims) - mui->browser_pane_width;
             /* The null driver does not draw the rows. Supply a hit box. */
             row.y = mui->scroll_y;
@@ -553,6 +558,17 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
             rows->list[selected].userdata = saved;
             MUSIC_REQUIRE(!test_showing(mui) && art_ready(menu_st));
             puts("PASS: holding across the preview divider does not open the track");
+
+            for (g = 0; g < ARRAY_SIZE(gestures); g++)
+            {
+               rows->list[selected].userdata = &row;
+               materialui_pointer_down(mui, edge / 2, header - 2, 0, NULL, NULL, 0);
+               materialui_pointer_up(mui, edge / 2, header + 2, selected,
+                     gestures[g], NULL, &entry, 0);
+               rows->list[selected].userdata = saved;
+               MUSIC_REQUIRE(!test_showing(mui) && art_ready(menu_st));
+            }
+            puts("PASS: taps and holds across the header edge do not open the track");
          }
          /* Changing rows before release must not open either track. */
          materialui_pointer_down(mui, x, y, 0, NULL, NULL, 0);
