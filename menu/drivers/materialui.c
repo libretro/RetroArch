@@ -2511,13 +2511,12 @@ end:
       string_list_free(file_list);
 }
 
-static void materialui_set_node_playlist_icon(
+static void materialui_set_playlist_icon_by_name(
       materialui_handle_t *mui, materialui_node_t* node,
-      const char *playlist_path)
+      const char *playlist_file)
 {
    size_t lo = 0;
    size_t hi = mui->textures.playlist.size;
-   const char *playlist_file = path_basename_nocompression(playlist_path);
 
    if (!playlist_file || !*playlist_file)
       return;
@@ -13489,9 +13488,9 @@ static void materialui_list_insert(void *userdata,
             /* Set defaults */
             node->icon_texture_index = MUI_TEXTURE_PLAYLIST;
             node->icon_type          = MUI_ICON_TYPE_INTERNAL;
-            if (mui->textures.playlist.size >= 1)
-               if (path && *path)
-                  materialui_set_node_playlist_icon(mui, node, path);
+            if (mui->textures.playlist.size && path && *path)
+               materialui_set_playlist_icon_by_name(mui, node,
+                     path_basename_nocompression(path));
             break;
          case FILE_TYPE_RDB:
             node->icon_texture_index = MUI_TEXTURE_DATABASE;
@@ -14228,7 +14227,7 @@ static void materialui_list_insert(void *userdata,
                   else if (string_is_equal(name, FILE_PATH_CONTENT_FAVORITES))
                      node->icon_texture_index = MUI_TEXTURE_ADD_TO_FAVORITES;
                   else if (mui->textures.playlist.size)
-                     materialui_set_node_playlist_icon(mui, node, name);
+                     materialui_set_playlist_icon_by_name(mui, node, name);
                }
             }
             break;

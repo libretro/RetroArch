@@ -116,10 +116,8 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
             cache->size == ARRAY_SIZE(names));
       for (i = 0; i < ARRAY_SIZE(names); i++)
       {
-         char path[PATH_MAX_LENGTH];
-         fill_pathname_join(path, dir, names[i], sizeof(path));
          node.icon_type = MUI_ICON_TYPE_INTERNAL;
-         materialui_set_node_playlist_icon(mui, &node, path);
+         materialui_set_playlist_icon_by_name(mui, &node, names[i]);
          CHECK("playlist path resolves to the matching sorted icon",
                node.icon_type == MUI_ICON_TYPE_PLAYLIST
                && node.icon_texture_index == i && i < cache->size
@@ -127,8 +125,8 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
       }
       node.icon_type = MUI_ICON_TYPE_INTERNAL;
       node.icon_texture_index = MUI_TEXTURE_PLAYLIST;
-      materialui_set_node_playlist_icon(mui, &node, "alpha.lpl");
-      materialui_set_node_playlist_icon(mui, &node, "Missing.lpl");
+      materialui_set_playlist_icon_by_name(mui, &node, "alpha.lpl");
+      materialui_set_playlist_icon_by_name(mui, &node, "Missing.lpl");
       CHECK("unmatched playlist names retain the default icon",
             node.icon_type == MUI_ICON_TYPE_INTERNAL
             && node.icon_texture_index == MUI_TEXTURE_PLAYLIST);
@@ -142,7 +140,7 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
       mui->textures.list[MUI_TEXTURE_PLAYLIST] = &fallback;
       CHECK("standard playlist reserves space before icon upload",
             materialui_reserve_playlist_icon(&node));
-      materialui_set_node_playlist_icon(mui, &node, names[1]);
+      materialui_set_playlist_icon_by_name(mui, &node, names[1]);
       CHECK("custom playlist keeps its column while both textures are missing",
             !materialui_get_playlist_icon(mui, node.icon_texture_index)
             && materialui_reserve_playlist_icon(&node));
@@ -173,7 +171,7 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
          "image_history/content_history.lpl", "content_favorites.lpl",
          "content_image_history.lpl", "content_music_history.lpl",
          "content_video_history.lpl", "music_history_backup_history.lpl",
-         "image_history_video_history.lpl", "Alpha.lpl", "Arcade_favorites.lpl"
+         "image_history_video_history.lpl", "Alpha.lpl", "nested/Arcade_favorites.lpl"
       };
       static const unsigned expected[] = {
          MUI_TEXTURE_HISTORY, MUI_TEXTURE_ADD_TO_FAVORITES,
@@ -210,7 +208,13 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
                item && item->icon_type == MUI_ICON_TYPE_PLAYLIST
                && item->icon_texture_index < cache->size
                && string_is_equal(cache->icons[item->icon_texture_index].playlist_file,
-                  paths[last]));
+                  "Arcade_favorites.lpl"));
+         materialui_list_insert(mui, &rows, "nested/Middle.Dot.lpl",
+               "", "", last, FILE_TYPE_PLAYLIST_COLLECTION);
+         item = (materialui_node_t*)rows.list[last].userdata;
+         CHECK("collection paths resolve to the same sorted icon cache",
+               item && item->icon_type == MUI_ICON_TYPE_PLAYLIST
+               && item->icon_texture_index == 2);
          materialui_free_playlist_icon_list(mui);
       }
       file_list_deinitialize(&rows);
