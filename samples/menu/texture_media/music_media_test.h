@@ -857,6 +857,15 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
          MUSIC_REQUIRE(art_ready(menu_st));
          menu_st->selection_ptr = selected;
 
+         /* Selection can move before pointer-down while the old cover
+          * is still visible, then return before the next redraw. */
+         menu_st->selection_ptr = selected ? 0 : 1;
+         materialui_pointer_down(mui, x, y, 0, NULL, NULL, 0);
+         menu_st->selection_ptr = selected;
+         test_release(mui, x, y);
+         MUSIC_REQUIRE(art_ready(menu_st));
+         puts("PASS: returning to the displayed track cannot revive a stale preview press");
+
          /* This track shares the pane but has no embedded artwork. */
          {
             file_list_t *rows = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);

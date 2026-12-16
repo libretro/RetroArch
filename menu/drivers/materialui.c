@@ -12568,6 +12568,22 @@ static bool materialui_outside_list(const materialui_handle_t *mui,
             - mui->browser_pane_width;
 }
 
+/* Navigation can change the selection before the pane redraws.
+ * Require the displayed file at both ends of a preview tap. */
+static bool materialui_preview_matches_selection(const materialui_handle_t *mui,
+      const struct menu_state *menu_st)
+{
+   menu_list_t *lists = menu_st->entries.list;
+   const file_list_t *rows = lists ? MENU_LIST_GET_SELECTION(lists, 0) : NULL;
+   const file_list_t *stack = lists ? MENU_LIST_GET(lists, 0) : NULL;
+   size_t selection = menu_st->selection_ptr;
+
+   return rows && selection < rows->size && stack && stack->size
+         && rows->list[selection].type != FILE_TYPE_DIRECTORY
+         && string_is_equal(rows->list[selection].path, mui->browser_name)
+         && string_is_equal(stack->list[stack->size - 1].path, mui->browser_directory);
+}
+
 static bool materialui_in_preview_pane(const materialui_handle_t *mui,
       unsigned x, unsigned y)
 {
@@ -12641,7 +12657,8 @@ static int materialui_pointer_down(void *userdata,
    /* Record the list drag origin */
    mui->pointer_press_in_preview = materialui_in_preview_pane(mui, x, y);
    mui->pointer_preview_selection = menu_st->selection_ptr;
-   mui->pointer_press_cancelled = mui->pointer_press_in_preview && !mui->browser_preview;
+   mui->pointer_press_cancelled = mui->pointer_press_in_preview
+         && (!mui->browser_preview || !materialui_preview_matches_selection(mui, menu_st));
    mui->pointer_start_scroll_y = mui->scroll_y;
 
    /* Wait for a row hit before showing feedback. The hover index
@@ -13084,13 +13101,7 @@ static int materialui_pointer_up(void *userdata,
             {
                if (gesture == MENU_INPUT_GESTURE_TAP && mui->browser_preview)
                {
-                  file_list_t *stack = menu_list ? MENU_LIST_GET(menu_list, 0) : NULL;
-                  /* Navigation can change the selection before the pane
-                   * redraws. Only open the file the user actually tapped. */
-                  if (selection >= entries_end || !stack || !stack->size
-                        || !string_is_equal(rows->list[selection].path, mui->browser_name)
-                        || !string_is_equal(stack->list[stack->size - 1].path,
-                              mui->browser_directory))
+                  if (!materialui_preview_matches_selection(mui, menu_st))
                      return 0;
                   /* A tap is an explicit open, even while the preview
                    * is waiting for its stream delay or first frame. */
