@@ -182,6 +182,24 @@ static void render(struct menu_state *menu_st)
    }
 }
 
+#ifdef TEST_MATERIALUI
+/* Dismiss the dialog while the original press is still held. Leave
+ * release to the caller so the next tap can arrive before another frame. */
+static void interrupt_media_press(struct menu_state *menu_st)
+{
+   menu_handle_t *menu = menu_st->driver_data;
+   const char *saved_text = menu->menu_state_text;
+   uint64_t saved_state = menu->state;
+   menu->menu_state_text = "Help";
+   BIT64_SET(menu->state, MENU_STATE_RENDER_MESSAGEBOX);
+   menu_st->input_state.pointer.flags = MENU_INP_PTR_FLG_PRESSED;
+   render(menu_st);
+   menu->menu_state_text = saved_text;
+   menu->state = saved_state;
+   menu_st->input_state.pointer.flags = 0;
+}
+#endif
+
 static void render_subtitles(struct menu_state *menu_st)
 {
    render(menu_st);
@@ -1801,6 +1819,23 @@ int main(int argc,char **argv)
          render(menu_st);
          CHECK("mouse hover returns to Play after release",
                viewer->media.controls.hover == 0);
+         materialui_pointer_down(viewer, px, py, 0, NULL, NULL, 0);
+         interrupt_media_press(menu_st);
+         test_release(viewer, px, py);
+         CHECK("a Play press interrupted by a dialog leaves the movie paused",
+               gfx_thumbnail_get_playback_state(test_thumbnail(viewer),
+                  menu_st->current_time_us, &state) && state.paused);
+         /* No idle frame between the cancelled release and the next tap. */
+         materialui_pointer_down(viewer, px, py, 0, NULL, NULL, 0);
+         test_release(viewer, px, py);
+         CHECK("the first Play tap after dismissal resumes playback",
+               gfx_thumbnail_get_playback_state(test_thumbnail(viewer),
+                  menu_st->current_time_us, &state) && !state.paused);
+         materialui_pointer_down(viewer, px, py, 0, NULL, NULL, 0);
+         test_release(viewer, px, py);
+         CHECK("a second tap pauses playback again",
+               gfx_thumbnail_get_playback_state(test_thumbnail(viewer),
+                  menu_st->current_time_us, &state) && state.paused);
       }
       materialui_pointer_down(viewer, back_x, back_y, 0, NULL, NULL, 0);
       menu_st->input_state.pointer.pos = VIDEO_POS_PACK(x, y);
@@ -1814,26 +1849,15 @@ int main(int argc,char **argv)
             test_showing(viewer) && !viewer->media.controls.release_inhibit);
       materialui_pointer_down(viewer, x, y, 0, NULL, NULL, 0);
       CHECK("the next timeline press is captured", viewer->media.controls.dragging);
-      {
-         menu_handle_t *menu = menu_st->driver_data;
-         const char *saved_text = menu->menu_state_text;
-         uint64_t saved_state = menu->state;
-         menu->menu_state_text = "Help";
-         BIT64_SET(menu->state, MENU_STATE_RENDER_MESSAGEBOX);
-         menu_st->input_state.pointer.flags = MENU_INP_PTR_FLG_PRESSED;
-         render(menu_st);
-         CHECK("a message box cancels the scrub without seeking",
-               !viewer->media.controls.dragging && !viewer->media.controls.held
-               && gfx_thumbnail_get_playback_state(test_thumbnail(viewer),
-                  menu_st->current_time_us, &state) && !state.seeking && state.position_us == 0);
-         menu->menu_state_text = saved_text;
-         menu->state = saved_state;
-         menu_st->input_state.pointer.flags = 0;
-         test_release(viewer, x, y);
-         materialui_pointer_down(viewer, x, y, 0, NULL, NULL, 0);
-         CHECK("a fresh scrub works immediately after dialog dismissal",
-               viewer->media.controls.dragging);
-      }
+      interrupt_media_press(menu_st);
+      CHECK("a message box cancels the scrub without seeking",
+            !viewer->media.controls.dragging && !viewer->media.controls.held
+            && gfx_thumbnail_get_playback_state(test_thumbnail(viewer),
+               menu_st->current_time_us, &state) && !state.seeking && state.position_us == 0);
+      test_release(viewer, x, y);
+      materialui_pointer_down(viewer, x, y, 0, NULL, NULL, 0);
+      CHECK("a fresh scrub works immediately after dialog dismissal",
+            viewer->media.controls.dragging);
       {
          gfx_media_controls_t *controls = &viewer->media.controls;
          gfx_media_rect_t play = controls->layout.buttons[0];
