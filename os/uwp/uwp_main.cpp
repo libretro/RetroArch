@@ -1221,6 +1221,10 @@ extern "C" {
          hstring cpu_id;
          hstring cpu_name;
 
+         /* The CPU does not change: enumerated once */
+         if (win32_cpu_model_name[0])
+            return win32_cpu_model_name;
+
          /* GUID_DEVICE_PROCESSOR: {97FADB10-4E33-40AE-359C-8BEF029DBDD0} */
          hstring if_filter = L"System.Devices.InterfaceClassGuid:=\"{97FADB10-4E33-40AE-359C-8BEF029DBDD0}\"";
 
@@ -1262,8 +1266,9 @@ extern "C" {
 
          if (!cpu_name.empty())
          {
-            wcstombs(win32_cpu_model_name, cpu_name.c_str(), sizeof(win32_cpu_model_name));
-            return win32_cpu_model_name;
+            wcstombs(win32_cpu_model_name, cpu_name.c_str(), sizeof(win32_cpu_model_name) - 1);
+            if (win32_cpu_model_name[0])
+               return win32_cpu_model_name;
          }
       }
       return "Unknown";

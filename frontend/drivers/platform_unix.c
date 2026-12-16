@@ -177,6 +177,7 @@ static size_t android_vfs_authorized_locations_count = 0;
 #define PROC_ACPI_SYSFS_BATTERY_PATH     "/sys/class/power_supply"
 #define PROC_ACPI_AC_ADAPTER_PATH        "/proc/acpi/ac_adapter"
 static char unix_cpu_model_name[64]      = {0};
+static bool unix_cpu_model_read          = false;
 #endif
 
 
@@ -1170,6 +1171,14 @@ void frontend_android_get_name(char *s, size_t len)
 
    if (!s || len == 0)
       return;
+
+   /* In place where the caller has room for any property */
+   if (len >= PROP_VALUE_MAX)
+   {
+      s[0] = '\0';
+      __system_property_get("ro.product.model", s);
+      return;
+   }
 
    __system_property_get("ro.product.model", model);
    strlcpy(s, model, len);
@@ -3077,19 +3086,17 @@ static size_t frontend_unix_get_os(char *s,
 static void frontend_unix_get_lakka_version(char *s,
       size_t len)
 {
-   char version[128];
-   size_t version_len;
-   FILE *command_file = popen("cat /etc/release", "r");
+   FILE *f;
 
-   fgets(version, sizeof(version), command_file);
-   version_len = strlen(version);
-
-   if (version_len > 0 && version[version_len-1] == '\n')
-      version[--version_len] = '\0';
-
-   strlcpy(s, version, len);
-
-   pclose(command_file);
+   if (!len)
+      return;
+   s[0] = '\0';
+   if (!(f = fopen("/etc/release", "r")))
+      return;
+   if (!fgets(s, (int)len, f))
+      s[0] = '\0';
+   s[strcspn(s, "\r\n")] = '\0';
+   fclose(f);
 }
 
 static void frontend_unix_set_screen_brightness(int value)
@@ -4931,8 +4938,13 @@ static const char* frontend_unix_get_cpu_model_name(void)
 #ifdef ANDROID
    return NULL;
 #else
-   cpu_features_get_model_name(unix_cpu_model_name,
-         sizeof(unix_cpu_model_name));
+   /* The CPU does not change: read once, then lent to every caller */
+   if (!unix_cpu_model_read)
+   {
+      cpu_features_get_model_name(unix_cpu_model_name,
+            sizeof(unix_cpu_model_name));
+      unix_cpu_model_read = true;
+   }
    return unix_cpu_model_name;
 #endif
 }

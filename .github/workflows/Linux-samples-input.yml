@@ -644,7 +644,7 @@ jobs:
         run: |
           set -eu
           . "$GITHUB_WORKSPACE/.github/workflows/scripts/wine-server.sh"
-          # The webOS version and Android device names for the log.
+          # The OS, device and CPU names for the log and the menu.
           make -C samples/frontend/os_version clean check SANITIZER=address,undefined
           make -C samples/frontend/os_version clean check CC=x86_64-w64-mingw32-gcc EXE=.exe RUNNER=wine
           make -C samples/frontend/os_version clean

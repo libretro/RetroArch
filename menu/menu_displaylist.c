@@ -4461,7 +4461,6 @@ static unsigned menu_displaylist_parse_system_info(file_list_t *list)
 
    /* CPU Model */
    {
-      /* TODO: this API is prone to leaking memory! */
       const char *cpu_model = frontend_driver_get_cpu_model_name();
       _len            = strlcpy(entry,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_CPU_MODEL),

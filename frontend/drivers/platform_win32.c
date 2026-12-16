@@ -1506,7 +1506,10 @@ static void frontend_win32_detach_console(void)
 
 static const char* frontend_win32_get_cpu_model_name(void)
 {
-   cpu_features_get_model_name(win32_cpu_model_name, sizeof(win32_cpu_model_name));
+   /* The CPU does not change: read once, then lent to every caller */
+   if (!win32_cpu_model_name[0])
+      cpu_features_get_model_name(win32_cpu_model_name,
+            sizeof(win32_cpu_model_name));
    return win32_cpu_model_name;
 }
 
