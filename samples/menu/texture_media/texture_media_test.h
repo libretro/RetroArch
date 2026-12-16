@@ -1602,6 +1602,11 @@ int main(int argc,char **argv)
          gfx_media_controls_t *controls = &viewer->media.controls;
          gfx_media_rect_t play = controls->layout.buttons[0];
          int64_t middle = controls->drag_us;
+         menu_st->input_state.pointer.pos = VIDEO_POS_PACK(x + 1, y);
+         menu_st->input_state.pointer.flags = MENU_INP_PTR_FLG_PRESSED;
+         render(menu_st);
+         CHECK("timeline tap preview stays at the press origin before dragging",
+               controls->dragging && controls->drag_us == middle);
          menu_st->input_state.pointer.pos = VIDEO_POS_PACK(
                play.x + play.w / 2, play.y + play.h / 2);
          menu_st->input_state.pointer.flags = MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED;

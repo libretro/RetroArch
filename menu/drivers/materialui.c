@@ -5119,17 +5119,18 @@ static void materialui_render(void *data,
          controls_pointer.pos = mui->pointer_start_pos;
          controls_pointer.flags &= ~(MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED);
       }
-      /* A captured scrub follows horizontal movement even when the
-       * finger strays over a button. Keep hover on the timeline. */
-      else if (shown && mui->media.controls.dragging
-            && (controls_pointer.flags & MENU_INP_PTR_FLG_PRESSED))
-         controls_pointer.pos = VIDEO_POS_PACK(VIDEO_POS_X(controls_pointer.pos),
-               mui->media.controls.layout.timeline.y);
-      /* The menu dispatches taps at the press origin. Keep feedback
-       * there until a drag cancels button activation. */
+      /* Tap releases use the press origin, including timeline seeks.
+       * Once dragging, only a scrub still tracks horizontal movement. */
       else if (shown && mui->pointer_press_active)
-         controls_pointer.pos = (controls_pointer.flags & MENU_INP_PTR_FLG_DRAGGED)
-               ? VIDEO_POS_PACK(-1, -1) : pointer_target;
+      {
+         if (!(controls_pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
+            controls_pointer.pos = pointer_target;
+         else if (mui->media.controls.dragging)
+            controls_pointer.pos = VIDEO_POS_PACK(VIDEO_POS_X(controls_pointer.pos),
+                  mui->media.controls.layout.timeline.y);
+         else
+            controls_pointer.pos = VIDEO_POS_PACK(-1, -1);
+      }
       menu_media_controls_thumbnail(&mui->media, primary, secondary, shown,
             dims_w, dims_h,
             &controls_pointer, menu_driver_get_current_time());
