@@ -35,23 +35,20 @@ bool autosave_init(bool compress_files, unsigned autosave_interval);
 
 void autosave_deinit(void);
 
-/* A session's consoles 1+; console 0's saves are the functions without
- * _console. */
-struct save_console;
-
-struct save_console *save_console_new(void);
-void save_console_free(struct save_console *save);
-bool event_load_save_files_console(unsigned console,
-      bool is_sram_load_disabled);
-void path_init_savefile_new_console(unsigned console);
+/* A session's console 1+, once its game is loaded: its files join the
+ * save list, after console 0's, until the list is torn down. Autosave
+ * takes them in at its next autosave_init(). */
 void path_init_savefile_rtc_console(unsigned console,
       const char *savefile_path);
-void path_deinit_savefile_console(unsigned console);
+/* Loads that console's files alone */
+bool event_load_save_files_console(unsigned console,
+      bool is_sram_load_disabled);
+
 void savefile_add(const char *path, unsigned type);
 size_t savefile_count_console(unsigned console);
-/* index must be below savefile_count_console(console). */
+/* index must be below savefile_count_console(console); the slot's
+ * memory id, its console in the top bits (RUNLOOP_CONSOLE_MEMORY) */
 unsigned savefile_memory_type(unsigned console, size_t index);
-
 RETRO_END_DECLS
 
 #endif

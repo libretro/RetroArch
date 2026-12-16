@@ -6703,8 +6703,6 @@ static bool runloop_path_init_subsystem(runloop_state_t *runloop_st)
    if (!sys_info || subsystem_path_empty)
       return false;
 
-   path_init_savefile_new();
-
    /* For subsystems, we know exactly which RAM types are supported. */
    /* We'll handle this error gracefully later. */
    if ((info = libretro_find_subsystem_info(
@@ -6783,6 +6781,7 @@ static bool runloop_path_init_subsystem(runloop_state_t *runloop_st)
 static void runloop_path_init_savefile_internal(runloop_state_t *runloop_st)
 {
    path_deinit_savefile();
+   path_init_savefile_new();
    if (!runloop_path_init_subsystem(runloop_st))
       path_init_savefile_rtc(runloop_st->name.savefile);
 }
@@ -12586,35 +12585,45 @@ bool core_set_controller_port_device(retro_ctx_controller_info_t *pad)
    return true;
 }
 
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+/* Consoles 1+ unload before console 0 with their files still in the save
+ * list, which the rest of the close may read: a console that is gone has
+ * no core to ask, so it has no memory. */
+static bool core_get_memory_console(retro_ctx_memory_info_t *info)
+{
+   unsigned console = RUNLOOP_MEMORY_CONSOLE(info->id);
+   unsigned type    = RUNLOOP_MEMORY_TYPE(info->id);
+
+   info->size = 0;
+   info->data = NULL;
+   if (     console < RUNLOOP_CONSOLES
+         && (runloop_state.consoles[console].core.flags
+            & RETRO_CORE_FLAG_GAME_LOADED))
+   {
+      struct retro_core_t *core = &runloop_state.consoles[console].core;
+      CORE_SESSION_CONSOLE_ENTER(&runloop_state, console);
+      info->size  = core->retro_get_memory_size(type);
+      info->data  = core->retro_get_memory_data(type);
+      CORE_SESSION_CONSOLE_LEAVE(&runloop_state, console);
+   }
+   return true;
+}
+#endif
+
 bool core_get_memory(retro_ctx_memory_info_t *info)
 {
    runloop_state_t *runloop_st    = &runloop_state;
    if (!info)
       return false;
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   if (runloop_st->savefile_consoles && RUNLOOP_MEMORY_CONSOLE(info->id))
+      return core_get_memory_console(info);
+#endif
    CORE_SESSION_CONSOLE_ENTER(runloop_st, 0);
    info->size  = runloop_st->current_core.retro_get_memory_size(info->id);
    info->data  = runloop_st->current_core.retro_get_memory_data(info->id);
    CORE_SESSION_CONSOLE_LEAVE(runloop_st, 0);
    return true;
-}
-
-bool core_get_memory_console(unsigned console,
-      retro_ctx_memory_info_t *info)
-{
-#ifdef CORE_INSTANCE_HAVE_CONSOLES
-   if (console && info)
-   {
-      struct retro_core_t *core = &runloop_state.consoles[console].core;
-      CORE_SESSION_CONSOLE_ENTER(&runloop_state, console);
-      info->size  = core->retro_get_memory_size(info->id);
-      info->data  = core->retro_get_memory_data(info->id);
-      CORE_SESSION_CONSOLE_LEAVE(&runloop_state, console);
-      return true;
-   }
-#else
-   (void)console;
-#endif
-   return core_get_memory(info);
 }
 
 bool core_load_game(retro_ctx_load_content_info_t *load_info)

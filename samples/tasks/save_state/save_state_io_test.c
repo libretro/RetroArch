@@ -129,6 +129,7 @@
 #include <compat/strl.h>
 
 #include <retro_common_api.h>
+#include <lists/string_list.h>
 #include <queues/message_queue.h>
 #include <queues/task_queue.h>
 #include <streams/file_stream.h>
@@ -275,6 +276,12 @@ static void ser_dest_note(void *p) { (void)p; ser_dest_calls++; }
 static unsigned core_ser_calls;
 static unsigned core0_unser;
 
+/* The save list, and each console's 8 bytes of save RAM, which its state
+ * loads write over; none outside test_session_sram_kept() */
+static struct string_list *stub_saves;
+static uint8_t stub_sram[3][8];
+#define STUB_SRAM_OF_STATE 0xEE
+
 bool core_serialize(retro_ctx_serialize_info_t *info)
 {
    core_ser_calls++;
@@ -321,26 +328,29 @@ bool core_unserialize(retro_ctx_serialize_info_t *info)
    if (sram_fixture)
       sram_bank = 1;
    memcpy(core_mem, src, core_len);
+   memset(stub_sram[0], STUB_SRAM_OF_STATE, sizeof(stub_sram[0]));
    core0_unser++;
    return true;
 }
 
 bool core_get_memory(retro_ctx_memory_info_t *info)
 {
-   if (info) { info->data = NULL; info->size = 0; }
-   return false;
-}
-
-bool core_get_memory_console(unsigned console,
-      retro_ctx_memory_info_t *info)
-{
-   if (sram_fixture && console < 2 && info->id == 16 + console)
+   unsigned console = RUNLOOP_MEMORY_CONSOLE(info->id);
+   info->data = NULL;
+   info->size = 0;
+   if (     sram_fixture && console < 2
+         && RUNLOOP_MEMORY_TYPE(info->id) == 16 + console)
    {
       info->data = sram_bytes[sram_bank][console];
       info->size = sram_bank ? 4 : 8;
-      return true;
    }
-   return core_get_memory(info);
+   else if (stub_saves && console < 3
+         && RUNLOOP_MEMORY_TYPE(info->id) == RETRO_MEMORY_SAVE_RAM)
+   {
+      info->data = stub_sram[console];
+      info->size = sizeof(stub_sram[console]);
+   }
+   return true;
 }
 
 /* Consoles 1 and 2 of a session of session_pending consoles, answered
@@ -390,6 +400,7 @@ bool core_session_unserialize(unsigned console, const void *data,
    for (i = 0; i < len; i++)
       if (p[i] != session_fill[console])
          return false;
+   memset(stub_sram[console], STUB_SRAM_OF_STATE, sizeof(stub_sram[console]));
    session_unser[console]++;
    session_unser_at[console] = (uintptr_t)data;
    return true;
@@ -410,12 +421,25 @@ video_driver_state_t *video_state_get_ptr(void) { return &stub_video; }
 bool video_driver_cached_frame_is_hw_render(void) { return false; }
 size_t savefile_count_console(unsigned console)
 {
-   return sram_fixture && console < 2 ? 1 : 0;
+   size_t i;
+   size_t n = 0;
+   if (sram_fixture)
+      return console < 2 ? 1 : 0;
+   for (i = 0; stub_saves && i < stub_saves->size; i++)
+      if (RUNLOOP_MEMORY_CONSOLE(stub_saves->elems[i].attr.i) == console)
+         n++;
+   return n;
 }
 unsigned savefile_memory_type(unsigned console, size_t index)
 {
-   (void)index;
-   return 16 + console;
+   size_t i;
+   if (sram_fixture)
+      return RUNLOOP_CONSOLE_MEMORY(console, 16 + console);
+   for (i = 0; i < stub_saves->size; i++)
+      if (     RUNLOOP_MEMORY_CONSOLE(stub_saves->elems[i].attr.i) == console
+            && !index--)
+         break;
+   return (unsigned)stub_saves->elems[i].attr.i;
 }
 bool audio_driver_jump_fade_begin(void) { return false; }
 void audio_driver_jump_fade_end(bool ramped) { (void)ramped; }
@@ -2257,6 +2281,87 @@ static void test_session_blocks(void)
    filestream_delete(auto_path);
 }
 
+static void stub_sram_fill(void)
+{
+   unsigned k;
+   for (k = 0; k < 3; k++)
+      memset(stub_sram[k], (int)k + 1, sizeof(stub_sram[k]));
+}
+
+static bool stub_sram_is(int value0, int value1, int value2)
+{
+   size_t i;
+   for (i = 0; i < sizeof(stub_sram[0]); i++)
+      if (     stub_sram[0][i] != value0 || stub_sram[1][i] != value1
+            || stub_sram[2][i] != value2)
+         return false;
+   return true;
+}
+
+/* With block_sram_overwrite a session state's load, and its undo, leave
+ * every console's save RAM as it was. */
+static void test_session_sram_kept(void)
+{
+   const char *path = "sst_session_sram.state";
+   union string_list_elem_attr attr;
+   unsigned k;
+
+   frontend_reset();
+   core_fill(36);
+   filestream_delete(path);
+   content_reset_savestate_backups();
+   session_failed  = 0;
+   session_pending = 3;
+   stub_saves      = string_list_new();
+   for (k = 0; k < 3; k++)
+   {
+      attr.i = RUNLOOP_CONSOLE_MEMORY(k, RETRO_MEMORY_SAVE_RAM);
+      string_list_append(stub_saves, "unused.srm", attr);
+   }
+   content_save_state(path, true);
+   pump(1000);
+
+   stub_sram_fill();
+   content_load_state(path, false, false);
+   pump(1000);
+   session_check(stub_sram_is(STUB_SRAM_OF_STATE, STUB_SRAM_OF_STATE,
+            STUB_SRAM_OF_STATE),
+         "session sram: a state load did not reach every console");
+
+   stub_settings.bools.block_sram_overwrite = true;
+   stub_sram_fill();
+   content_load_state(path, false, false);
+   pump(1000);
+   session_check(stub_sram_is(1, 2, 3),
+         "session sram: a state load changed a console's save RAM");
+   session_check(content_undo_load_state() && stub_sram_is(1, 2, 3),
+         "session sram: an undone load changed a console's save RAM");
+
+   /* Console 0 without a save of its own */
+   string_list_free(stub_saves);
+   stub_saves = string_list_new();
+   for (k = 1; k < 3; k++)
+   {
+      attr.i = RUNLOOP_CONSOLE_MEMORY(k, RETRO_MEMORY_SAVE_RAM);
+      string_list_append(stub_saves, "unused.srm", attr);
+   }
+   stub_sram_fill();
+   content_load_state(path, false, false);
+   pump(1000);
+   session_check(stub_sram_is(STUB_SRAM_OF_STATE, 2, 3),
+         "session sram: a state load changed a later console's save RAM"
+         " when console 0 had no save");
+
+   if (!session_failed)
+      ok("session sram: every console's save RAM outlives a state load");
+
+   string_list_free(stub_saves);
+   stub_saves      = NULL;
+   session_pending = 0;
+   content_reset_savestate_backups();
+   filestream_delete(path);
+}
+
 static int run_default_lane(void)
 {
    printf("== task_save.c I/O regression oracle ==\n");
@@ -2298,6 +2403,7 @@ static int run_default_lane(void)
 #endif
    test_backup_ownership(false);
    test_session_blocks();
+   test_session_sram_kept();
 
    content_reset_savestate_backups();
    task_queue_deinit();

@@ -43,10 +43,9 @@
  *      write the wrong hash into the local manifest - which is exactly
  *      the state that makes the next diff miss the difference.
  *
- * content_savefile_is_live() reads save.c's file-static lists, every
- * session console's, so the predicate is copied verbatim below rather
- * than linked.  If save.c amends it, the copy here must follow.
- * cloud_manifest_search() is the real one.
+ * content_savefile_is_live() reads a file-static list, so the predicate
+ * is copied verbatim below rather than linked.  If save.c amends it, the
+ * copy here must follow.  cloud_manifest_search() is the real one.
  */
 
 #include <stdio.h>
@@ -54,49 +53,28 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "../../../savefile_list.h"
-#include "../../../tasks/task_cloudsync_manifest.h"
+#include <lists/string_list.h>
 #include <lists/dir_list.h>
 #include <string/stdstring.h>
+
+#include "../../../tasks/task_cloudsync_manifest.h"
 
 /* Stands in for the file-static list in save.c, which
  * path_init_savefile_new() creates at content load and
  * path_deinit_savefile() frees once save RAM has been written out. */
-static struct savefile_list *task_save_files = NULL;
-
-/* As runloop.h */
-#define RUNLOOP_CONSOLES 4
-
-/* Stand in for save.c's accessor: a session's consoles 1+ each hold a
- * list of their own, and none has a record outside a session. */
-static struct savefile_list *console_save_files[RUNLOOP_CONSOLES];
-static unsigned save_console_records;
-
-static unsigned save_console_end(void)
-{
-   return save_console_records ? RUNLOOP_CONSOLES : 1;
-}
-
-static struct savefile_list **save_console_files(unsigned console)
-{
-   return console ? &console_save_files[console] : &task_save_files;
-}
+static struct string_list *task_save_files = NULL;
 
 /* Verbatim copy of save.c::content_savefile_is_live(). */
 static bool content_savefile_is_live(const char *path)
 {
    size_t i;
-   unsigned console;
-   struct savefile_list **files;
 
    if (!task_save_files || string_is_empty(path))
       return false;
 
-   for (console = 0; console < save_console_end(); console++)
-      if ((files = save_console_files(console)) && *files)
-         for (i = 0; i < (*files)->count; i++)
-            if (string_is_equal_noncase(savefile_list_path(*files, i), path))
-               return true;
+   for (i = 0; i < task_save_files->size; i++)
+      if (string_is_equal_noncase(task_save_files->elems[i].data, path))
+         return true;
 
    return false;
 }
@@ -116,6 +94,10 @@ static void check(bool cond, const char *what)
 
 static void test_ownership_window(void)
 {
+   union string_list_elem_attr attr;
+
+   attr.i = 0;
+
    printf("ownership window\n");
 
    /* Before content load there is no list at all. */
@@ -123,12 +105,12 @@ static void test_ownership_window(void)
          "nothing is owned before the save file list exists");
    check(!content_savefile_is_live(NULL), "a NULL path is not owned");
 
-   task_save_files = (struct savefile_list*)calloc(1, sizeof(struct savefile_list));
+   task_save_files = string_list_new();
    check(!content_savefile_is_live("/home/u/saves/foo.srm"),
          "nothing is owned while the list is empty");
 
-   savefile_list_append(&task_save_files, "/home/u/saves/foo.srm", 0);
-   savefile_list_append(&task_save_files, "/home/u/saves/foo.srm.rtc", 0);
+   string_list_append(task_save_files, "/home/u/saves/foo.srm", attr);
+   string_list_append(task_save_files, "/home/u/saves/foo.srm.rtc", attr);
 
    check(content_savefile_is_live("/home/u/saves/foo.srm"),
          "save RAM of the running content is owned");
@@ -148,7 +130,7 @@ static void test_ownership_window(void)
 
    /* The deinit chain writes save RAM out and then frees the list, which
     * is what releases the files to the next sync. */
-   free(task_save_files);
+   string_list_free(task_save_files);
    task_save_files = NULL;
 
    check(!content_savefile_is_live("/home/u/saves/foo.srm"),
@@ -157,35 +139,35 @@ static void test_ownership_window(void)
 
 static void test_console_saves(void)
 {
+   union string_list_elem_attr attr;
+
+   attr.i = 0;
+
    printf("session consoles\n");
 
-   task_save_files = (struct savefile_list*)calloc(1, sizeof(struct savefile_list));
-   savefile_list_append(&task_save_files, "/home/u/saves/a.srm", 0);
-   console_save_files[1] = (struct savefile_list*)calloc(1, sizeof(struct savefile_list));
-   save_console_records  = 1;
-   savefile_list_append(&console_save_files[1],
-         "/home/u/saves/a (P2).srm", 0);
+   task_save_files = string_list_new();
+   string_list_append(task_save_files, "/home/u/saves/a.srm", attr);
+   check(!content_savefile_is_live("/home/u/saves/a (P2).srm"),
+         "console 1's save RAM is not owned before it joins the list");
 
+   attr.i = 1 << 28; /* runloop.h's RUNLOOP_CONSOLE_MEMORY(1, 0) */
+   string_list_append(task_save_files, "/home/u/saves/a (P2).srm", attr);
    check(content_savefile_is_live("/home/u/saves/A (P2).SRM"),
-         "console 1's save RAM is owned while its list exists");
+         "console 1's save RAM is owned while the list exists");
    check(content_savefile_is_live("/home/u/saves/a.srm"),
          "console 0's is owned beside it");
 
-   free(console_save_files[1]);
-   console_save_files[1] = NULL;
-   save_console_records  = 0;
+   string_list_free(task_save_files);
+   task_save_files = NULL;
 
    check(!content_savefile_is_live("/home/u/saves/a (P2).srm"),
-         "console 1's ownership is released once its list is torn down");
-
-   free(task_save_files);
-   task_save_files = NULL;
+         "console 1's ownership is released once the list is torn down");
 }
 
 static void test_manifest_key_lookup(void)
 {
    cloud_manifest_t *manifest;
-   size_t       idx;
+   size_t            idx;
 
    printf("manifest key lookup\n");
 
@@ -198,9 +180,9 @@ static void test_manifest_key_lookup(void)
    }
 
    /* Manifests are sorted by portable key. */
-   cloud_manifest_append(manifest, "/home/u/saves/foo.srm", "saves/foo.srm", NULL);
+   cloud_manifest_append(manifest, "/home/u/saves/foo.srm",     "saves/foo.srm",     NULL);
    cloud_manifest_append(manifest, "/home/u/saves/foo.srm.bak", "saves/foo.srm.bak", NULL);
-   cloud_manifest_append(manifest, "/home/u/states/foo.srm", "states/foo.srm", NULL);
+   cloud_manifest_append(manifest, "/home/u/states/foo.srm",    "states/foo.srm",    NULL);
 
    idx = (size_t)-1;
    check(cloud_manifest_search(manifest, "saves/foo.srm", &idx) && idx == 0,

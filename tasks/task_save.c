@@ -140,7 +140,6 @@ struct sram_block
    void *data;
    size_t size;
    unsigned type;
-   unsigned console;
 };
 
 /* Keep private bytes across unserialize, which may replace core memory. */
@@ -149,12 +148,14 @@ static struct sram_block *content_backup_sram(size_t *num_blocks)
    struct sram_block *blocks;
    unsigned console;
    size_t count = 0, used = 0;
-   if (!savefile_count_console(0) || !config_get_ptr()->bools.block_sram_overwrite)
+   if (!config_get_ptr()->bools.block_sram_overwrite)
+      return NULL;
+   for (console = 0; console < RUNLOOP_CONSOLES; console++)
+      count += savefile_count_console(console);
+   if (!count)
       return NULL;
 
    RARCH_LOG("[SRAM] %s.\n", msg_hash_to_str(MSG_BLOCKING_SRAM_OVERWRITE));
-   for (console = 0; console < RUNLOOP_CONSOLES; console++)
-      count += savefile_count_console(console);
    if (!(blocks = (struct sram_block*)calloc(count, sizeof(*blocks))))
       return NULL;
    for (console = 0; console < RUNLOOP_CONSOLES; console++)
@@ -164,12 +165,11 @@ static struct sram_block *content_backup_sram(size_t *num_blocks)
       {
          retro_ctx_memory_info_t mem = {0};
          mem.id = savefile_memory_type(console, i);
-         core_get_memory_console(console, &mem);
+         core_get_memory(&mem);
          if (mem.data && mem.size && (blocks[used].data = malloc(mem.size)))
          {
             memcpy(blocks[used].data, mem.data, mem.size);
             blocks[used].type    = mem.id;
-            blocks[used].console = console;
             blocks[used].size    = mem.size;
             used++;
          }
@@ -186,7 +186,7 @@ static void content_restore_sram(struct sram_block *blocks, size_t count)
    {
       retro_ctx_memory_info_t mem = {0};
       mem.id = blocks[i].type;
-      core_get_memory_console(blocks[i].console, &mem);
+      core_get_memory(&mem);
       if (mem.data)
          memcpy(mem.data, blocks[i].data, MIN(mem.size, blocks[i].size));
       free(blocks[i].data);
@@ -526,7 +526,7 @@ bool content_undo_load_state(void)
    bool ret                  = false;
    bool captured             = false;
    bool ramped               = false;
-   size_t num_blocks       = 0;
+   size_t num_blocks         = 0;
    void *restore_data        = NULL;
    size_t restore_size       = 0;
    size_t restore_cap        = 0;
