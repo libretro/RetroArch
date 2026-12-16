@@ -12374,9 +12374,12 @@ static int materialui_pointer_down(void *userdata,
    if (mui->ignore_launch_press)
       return 0;
 
+   /* Header feedback uses the press origin in both views. */
+   mui->pointer_start_pos = VIDEO_POS_PACK(x, y);
+   mui->pointer_press_active = true;
+
    if (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
    {
-      mui->pointer_press_active = true;
       mui->pointer_press_in_preview = false;
       mui->pointer_press_cancelled = false;
       if (mui->media.controls.target.user)
@@ -12389,11 +12392,9 @@ static int materialui_pointer_down(void *userdata,
     * direct list dragging */
    materialui_kill_scroll_animation(mui, menu_st);
 
-   /* Get initial pointer location and scroll position */
-   mui->pointer_press_active = true;
+   /* Record the list drag origin */
    mui->pointer_press_in_preview = materialui_in_preview_pane(mui, x, y);
    mui->pointer_press_cancelled = mui->pointer_press_in_preview && !mui->browser_preview;
-   mui->pointer_start_pos      = VIDEO_POS_PACK(x, y);
    mui->pointer_start_scroll_y = mui->scroll_y;
 
    /* Initialise touch feedback animation
