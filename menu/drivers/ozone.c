@@ -6811,7 +6811,7 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
       int text_width = width - box_width - padding * 3;
       int marker_size = VIDEO_PX(30 * ozone->last_scale_factor);
       bool show_current = node && node->cover && node->cover->current_content;
-      bool title_selected = !in_sidebar && i == selection;
+      bool title_selected = !in_sidebar && !ozone->more_open && i == selection;
       char *sublabel = ozone->draw_entry.wrapped_sublabel_str;
       if (!node)
          continue;
