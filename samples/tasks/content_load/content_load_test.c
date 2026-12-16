@@ -2269,12 +2269,23 @@ static void lane_session_load(void)
           "session lane: late failure was not queued");
    {
       unsigned i;
+      bool saw_replacement = false;
       for (i = 0; i < 600 && (task_content_load_pending()
                || core_session_pending()); i++)
+      {
+         if (result.calls && task_content_load_pending())
+         {
+            saw_replacement = true;
+            CHECK(task_content_session_load_pending(),
+                  "session lane: replacement dummy lost the session reservation");
+         }
          pump(1);
+      }
+      CHECK(saw_replacement, "session lane: replacement dummy was not observed");
    }
    CHECK(result.calls == 1 && result.error && !result.up
-         && !task_content_load_pending() && !core_session_pending(),
+         && !task_content_load_pending() && !task_content_session_load_pending()
+         && !core_session_pending(),
           "session lane: console 2 rejection did not complete once with failure");
 
    {

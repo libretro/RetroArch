@@ -86,6 +86,12 @@ bool task_content_load_pending(void);
 /* A staged session owns the next core selection. */
 bool task_content_session_load_pending(void);
 
+#if defined(_WIN32) && defined(HAVE_THREADS)
+/* Native pickers reserve the paths until their load request returns. */
+bool task_content_win32_load_begin(void);
+void task_content_win32_load_end(void);
+#endif
+
 /* Filesystem check for an explicit core path; run from a task handler. */
 bool task_content_explicit_core_exists(const char *path);
 
