@@ -2745,6 +2745,14 @@ ifeq ($(HAVE_V4L2),1)
    ifeq ($(HAVE_VIDEOPROCESSOR),1)
       DEFINES += -DHAVE_VIDEOPROCESSOR
       OBJ += cores/libretro-video-processor/video_processor_v4l2.o
+      # ALSA capture waits for its last reader even without frontend threads.
+      ifeq ($(HAVE_ALSA),1)
+         ifneq ($(HAVE_THREADS),1)
+            OBJ += $(LIBRETRO_COMM_DIR)/rthreads/rthreads.o \
+                   $(LIBRETRO_COMM_DIR)/rthreads/retro_eventcount.o
+            LIBS += -lpthread
+         endif
+      endif
    endif
    DEFINES += -DHAVE_V4L2
    LIBS += $(V4L2_LIBS)

@@ -1177,10 +1177,13 @@ FIFO BUFFER
 ============================================================ */
 #include "../libretro-common/queues/fifo_queue.c"
 #include "../libretro-common/queues/retro_spsc.c"
-/* Native Windows audio workers also need rthreads and eventcounts. */
-#if defined(HAVE_THREADS) || (defined(_WIN32) && !defined(_XBOX) \
+/* Native audio workers and V4L2 capture may need synchronization
+ * even when frontend threading is disabled. */
+#if defined(HAVE_THREADS) || (defined(HAVE_VIDEOPROCESSOR) && defined(HAVE_ALSA)) \
+      || (defined(_WIN32) && !defined(_XBOX) \
       && (defined(HAVE_DSOUND) || defined(HAVE_XAUDIO) || defined(HAVE_WAVEOUT) \
       || defined(HAVE_ASIO)))
+#define GRIFFIN_NEEDS_RTHREADS
 #include "../libretro-common/rthreads/retro_eventcount.c"
 #endif
 #if defined(HAVE_THREADS)
@@ -1881,9 +1884,7 @@ THREAD
 #include "../frontend/thread_elevation/rtkit.c"
 #include "../frontend/thread_elevation/eevdf.c"
 #endif
-#elif defined(_WIN32) && !defined(_XBOX) \
-      && (defined(HAVE_DSOUND) || defined(HAVE_XAUDIO) || defined(HAVE_WAVEOUT) \
-      || defined(HAVE_ASIO))
+#elif defined(GRIFFIN_NEEDS_RTHREADS)
 #include "../libretro-common/rthreads/rthreads.c"
 #endif
 
