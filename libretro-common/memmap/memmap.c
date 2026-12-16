@@ -209,13 +209,13 @@ int mprotect(void *addr, size_t len, int prot)
 
 int memsync(void *start, void *end)
 {
-   size_t len = (char*)end - (char*)start;
 #if defined(_WIN32) && !defined(_XBOX)
    /* Coherent on x86; required on ARM64 Windows, where the JIT's writes
     * are not seen by instruction fetch until this. */
-   return FlushInstructionCache(GetCurrentProcess(), start, len) ? 0 : -1;
+   return FlushInstructionCache(GetCurrentProcess(), start,
+         (char*)end - (char*)start) ? 0 : -1;
 #elif defined(__MACH__) && (defined(__arm__) || defined(__aarch64__))
-   sys_icache_invalidate(start, len);
+   sys_icache_invalidate(start, (char*)end - (char*)start);
    return 0;
 #elif (defined(__arm__) || defined(__aarch64__)) && !defined(__QNX__)
    /* __builtin___clear_cache, not bare __clear_cache: the builtin is
@@ -226,13 +226,13 @@ int memsync(void *start, void *end)
    __builtin___clear_cache((char*)start, (char*)end);
    return 0;
 #elif defined(HAVE_MMAN) && !defined(__EMSCRIPTEN__) && defined(MS_SYNC) && defined(MS_INVALIDATE)
-   return msync(start, len, MS_SYNC | MS_INVALIDATE
+   return msync(start, (char*)end - (char*)start, MS_SYNC | MS_INVALIDATE
 #ifdef __QNX__
          | MS_CACHE_ONLY
 #endif
          );
 #else
-   (void)start; (void)end; (void)len;
+   (void)start; (void)end;
    return 0;
 #endif
 }
