@@ -365,6 +365,13 @@ enum materialui_onscreen_entry_position_type
    MUI_ONSCREEN_ENTRY_CENTRE
 };
 
+enum materialui_scroll_type
+{
+   MUI_SCROLL_SELECTION = 0,
+   MUI_SCROLL_WHEEL,
+   MUI_SCROLL_PAGE
+};
+
 /* Theme colours */
 typedef struct
 {
@@ -751,7 +758,8 @@ typedef struct materialui_handle
    float dip_base_unit_size;
    /* Y position of the vertical scroll */
    float scroll_y;
-   float wheel_target; /* Negative for non-wheel animations */
+   enum materialui_scroll_type scroll_type;
+   float scroll_target;
    float content_height;
    float pointer_start_scroll_y;
    float transition_alpha;
@@ -4161,6 +4169,7 @@ static size_t materialui_auto_select_onscreen_entry(
     * currently scrolling towards it (via an animation),
     * no action is required */
    if (   (mui->flags & MUI_FLAG_SCROLL_ANIMATION_ACTIVE)
+       && mui->scroll_type == MUI_SCROLL_SELECTION
        && (mui->scroll_animation_selection == selection))
       return selection;
 
@@ -4175,8 +4184,8 @@ static size_t materialui_auto_select_onscreen_entry(
          break;
       case MUI_ONSCREEN_ENTRY_CENTRE:
       default:
-         selection = (mui->first_onscreen_entry >> 1) +
-               (mui->last_onscreen_entry >> 1);
+         selection = mui->first_onscreen_entry +
+               (mui->last_onscreen_entry - mui->first_onscreen_entry) / 2;
          break;
    }
 
@@ -10568,7 +10577,7 @@ static void materialui_scroll_animation_end(void *userdata)
 }
 
 static void materialui_animate_scroll(materialui_handle_t *mui,
-      float scroll_pos, float duration, bool wheel)
+      float scroll_pos, float duration, enum materialui_scroll_type type)
 {
    gfx_animation_ctx_entry_t animation_entry;
    struct menu_state *menu_st      = menu_state_get_ptr();
@@ -10595,10 +10604,12 @@ static void materialui_animate_scroll(materialui_handle_t *mui,
    /* Set 'animation active' flag */
    mui->flags                     |= MUI_FLAG_SCROLL_ANIMATION_ACTIVE;
    mui->scroll_animation_selection = menu_st->selection_ptr;
-   mui->wheel_target               = wheel ? scroll_pos : -1.0f;
+   mui->scroll_type                = type;
+   mui->scroll_target               = scroll_pos;
 
    /* Configure animation */
-   animation_entry.easing_enum     = wheel ? EASING_OUT_QUAD : EASING_IN_OUT_QUAD;
+   animation_entry.easing_enum     = type == MUI_SCROLL_WHEEL
+         ? EASING_OUT_QUAD : EASING_IN_OUT_QUAD;
    animation_entry.tag             = animation_tag;
    animation_entry.duration        = duration;
    animation_entry.target_value    = scroll_pos;
@@ -10636,16 +10647,16 @@ static bool materialui_wheel_scroll(void *data, int notches)
     * effect immediately, even during a long fling. */
    base = mui->scroll_y;
    if ((mui->flags & MUI_FLAG_SCROLL_ANIMATION_ACTIVE) &&
-       mui->wheel_target >= 0.0f &&
-       ((notches > 0 && mui->wheel_target > base) ||
-        (notches < 0 && mui->wheel_target < base)))
-      base = mui->wheel_target;
+       mui->scroll_type == MUI_SCROLL_WHEEL &&
+       ((notches > 0 && mui->scroll_target > base) ||
+        (notches < 0 && mui->scroll_target < base)))
+      base = mui->scroll_target;
 
    target = materialui_clamp_scroll(base + (float)notches * mui->dip_base_unit_size,
          scroll_y_max);
    if (!(mui->flags & MUI_FLAG_SCROLL_ANIMATION_ACTIVE) ||
-       target != mui->wheel_target)
-      materialui_animate_scroll(mui, target, MUI_ANIM_DURATION_SCROLL, true);
+       mui->scroll_type != MUI_SCROLL_WHEEL || target != mui->scroll_target)
+      materialui_animate_scroll(mui, target, MUI_ANIM_DURATION_SCROLL, MUI_SCROLL_WHEEL);
    return true;
 }
 
@@ -10726,7 +10737,7 @@ static void materialui_navigation_set(void *data, bool scroll)
    materialui_animate_scroll(
          mui,
          materialui_get_scroll(mui, p_disp),
-         (scroll) ? MUI_ANIM_DURATION_SCROLL : 0, false);
+         (scroll) ? MUI_ANIM_DURATION_SCROLL : 0, MUI_SCROLL_SELECTION);
 }
 
 static void materialui_list_set_selection(void *data, file_list_t *list)
@@ -10746,7 +10757,7 @@ static void materialui_navigation_clear(void *data, bool pending_push)
    if (!mui)
       return;
    menu_st->entries.begin     = 0;
-   materialui_animate_scroll(mui, 0.0f, MUI_ANIM_DURATION_SCROLL_RESET, false);
+   materialui_animate_scroll(mui, 0.0f, MUI_ANIM_DURATION_SCROLL_RESET, MUI_SCROLL_SELECTION);
 }
 
 static void materialui_navigation_set_last(void *data)
@@ -12193,7 +12204,7 @@ static int materialui_pointer_up_swipe_horz_plain_list(
       float limit  = materialui_get_scroll_y_max(mui, height, header_height);
 
       materialui_animate_scroll(mui, materialui_clamp_scroll(target, limit),
-            MUI_ANIM_DURATION_SCROLL, false);
+            MUI_ANIM_DURATION_SCROLL, MUI_SCROLL_PAGE);
    }
 
    return 0;
@@ -12252,7 +12263,7 @@ static int materialui_pointer_up_swipe_horz_default(
             materialui_animate_scroll(
                   mui,
                   mui->pointer_start_scroll_y,
-                  MUI_ANIM_DURATION_SCROLL_RESET, false);
+                  MUI_ANIM_DURATION_SCROLL_RESET, MUI_SCROLL_SELECTION);
       }
 
       return ret;
