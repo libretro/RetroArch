@@ -10164,6 +10164,9 @@ static bool ozone_more_geometry(ozone_handle_t *ozone, unsigned dims)
       ozone->more_rows = ozone->more_count;
    if (ozone->more_selection >= ozone->more_count)
       ozone->more_selection = ozone->more_count - 1;
+   /* A larger viewport must not leave empty rows at the end. */
+   if (ozone->more_first > ozone->more_count - ozone->more_rows)
+      ozone->more_first = ozone->more_count - ozone->more_rows;
    if (ozone->more_selection < ozone->more_first)
       ozone->more_first = ozone->more_selection;
    if (ozone->more_selection >= ozone->more_first + ozone->more_rows)
@@ -10215,7 +10218,8 @@ static enum menu_action ozone_more_input(ozone_handle_t *ozone,
          || menu_st->selection_ptr != ozone->more_target_selection
          || ozone->categories_selection_ptr != ozone->more_target_category
          || ozone->depth != ozone->more_target_depth || !ozone->more_count
-         || ozone->more_selection >= ozone->more_count)
+         || ozone->more_selection >= ozone->more_count
+         || !ozone_more_geometry(ozone, ozone->last_dims))
    {
       ozone->more_open = false;
       return MENU_ACTION_NOOP;
@@ -10223,14 +10227,23 @@ static enum menu_action ozone_more_input(ozone_handle_t *ozone,
    switch (action)
    {
       case MENU_ACTION_UP:
-      case MENU_ACTION_SCROLL_UP:
          if (ozone->more_selection)
             ozone->more_selection--;
          return MENU_ACTION_NOOP;
       case MENU_ACTION_DOWN:
-      case MENU_ACTION_SCROLL_DOWN:
          if (ozone->more_selection + 1 < ozone->more_count)
             ozone->more_selection++;
+         return MENU_ACTION_NOOP;
+      case MENU_ACTION_LEFT:
+      case MENU_ACTION_SCROLL_UP:
+         ozone->more_selection = ozone->more_selection > ozone->more_rows
+               ? ozone->more_selection - ozone->more_rows : 0;
+         return MENU_ACTION_NOOP;
+      case MENU_ACTION_RIGHT:
+      case MENU_ACTION_SCROLL_DOWN:
+         ozone->more_selection += ozone->more_rows;
+         if (ozone->more_selection >= ozone->more_count)
+            ozone->more_selection = ozone->more_count - 1;
          return MENU_ACTION_NOOP;
       case MENU_ACTION_SCROLL_HOME:
          ozone->more_selection = 0;
@@ -14615,9 +14628,14 @@ static void ozone_draw_more(ozone_handle_t *ozone, gfx_display_t *p_disp,
    int x, y;
    gfx_animation_ctx_ticker_smooth_t ticker;
    char text[NAME_MAX_LENGTH];
+   char range[32];
+   int range_width = 0;
    unsigned offset = 0;
    if (!ozone_more_geometry(ozone, dims))
+   {
+      ozone->more_open = false;
       return;
+   }
    x = ozone->more_x;
    y = ozone->more_y;
    ozone_draw_backdrop(userdata, video_info->disp_userdata, dims,
@@ -14625,16 +14643,42 @@ static void ozone_draw_more(ozone_handle_t *ozone, gfx_display_t *p_disp,
    gfx_display_draw_quad(p_disp, userdata, dims, x, y,
          VIDEO_SCALE_PACK(ozone->more_width, ozone->more_height), dims,
          ozone->theme->message_background, NULL);
+   /* The range makes actions beyond the visible rows discoverable. */
+   if (ozone->more_rows < ozone->more_count)
+   {
+      if (ozone->more_rows == 1)
+         snprintf(range, sizeof(range), "%u / %u",
+               (unsigned)ozone->more_first + 1, (unsigned)ozone->more_count);
+      else
+         snprintf(range, sizeof(range), "%u-%u / %u",
+               (unsigned)ozone->more_first + 1,
+               (unsigned)(ozone->more_first + ozone->more_rows),
+               (unsigned)ozone->more_count);
+      range_width = font_driver_get_message_width(
+            ozone->fonts.entries_label.font, range, strlen(range), 1.0f);
+      if (range_width <= 0)
+         range_width = strlen(range) * ozone->fonts.entries_label.glyph_width;
+      if (range_width + padding * 3 >= ozone->more_width)
+         range_width = 0;
+      else
+         gfx_display_draw_text(ozone->fonts.entries_label.font, range,
+               x + ozone->more_width - padding,
+               y + ozone->more_header_height / 2
+                     + ozone->fonts.entries_label.line_centre_offset,
+               dims, ozone->theme->text_rgba, TEXT_ALIGN_RIGHT,
+               1.0f, false, 1.0f, false);
+   }
    ticker.font = ozone->fonts.entries_label.font;
    ticker.font_scale = 1.0f;
-   ticker.glyph_width = ozone->fonts.footer.glyph_width;
+   ticker.glyph_width = ozone->fonts.entries_label.glyph_width;
    ticker.idx = p_anim->ticker_pixel_idx;
    ticker.type_enum = (enum gfx_animation_ticker_type)video_info->menu.ticker_type;
    ticker.spacer = NULL;
    ticker.x_offset = &offset;
    ticker.dst_str_width = NULL;
    ticker.selected = false;
-   ticker.field_width = ozone->more_width - padding * 2;
+   ticker.field_width = ozone->more_width - padding * 2
+         - (range_width ? range_width + padding : 0);
    ticker.src_str = ozone->footer_labels.more.str;
    ticker.dst_str = text;
    ticker.dst_str_len = sizeof(text);
@@ -14655,6 +14699,8 @@ static void ozone_draw_more(ozone_handle_t *ozone, gfx_display_t *p_disp,
                ozone->more_row_height, row_y, 1.0f, mymat);
       offset = 0;
       ticker.font = ozone->fonts.footer.font;
+      ticker.glyph_width = ozone->fonts.footer.glyph_width;
+      ticker.field_width = ozone->more_width - padding * 2;
       ticker.selected = idx == ozone->more_selection;
       ticker.src_str = ozone->more_items[idx].label;
       gfx_animation_ticker_smooth(&ticker);

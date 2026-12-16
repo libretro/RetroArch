@@ -346,6 +346,11 @@ static void check_more(ozone_handle_t *ozone)
    CHECK(ozone_more_pointer_index(ozone, ozone->more_x + 20,
             ozone->more_y + 1) == OZONE_ENTRY_NONE,
          "panel title dispatches an action");
+   CHECK(ozone_more_geometry(ozone, VIDEO_SCALE_PACK(640, 720)),
+         "growing panel does not fit");
+   CHECK(ozone->more_first + ozone->more_rows == ozone->more_count,
+         "growing viewport leaves blank rows below the last action");
+   CHECK(ozone_more_geometry(ozone, ozone->last_dims), "shrinking panel does not fit");
    ozone->more_open = true;
    ozone->flags2 |= OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS;
    CHECK(ozone_wheel_scroll(ozone, -2147483647) && !ozone->more_selection,

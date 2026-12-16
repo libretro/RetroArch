@@ -471,6 +471,35 @@ int main(int argc, char *argv[])
             &ozone->draw_entry.entry, 0);
       CHECK(!ozone->more_open && menu_st->selection_ptr == saved_selection,
             "outside tap reaches covered list", 0, 0);
+      {
+         unsigned saved_dims = ozone->last_dims;
+         size_t idx, page;
+         ozone->more_count = 14;
+         for (idx = 0; idx < ozone->more_count; idx++)
+         {
+            ozone->more_items[idx].label = "Info";
+            ozone->more_items[idx].action = MENU_ACTION_INFO;
+         }
+         CHECK(ozone_open_more(ozone, menu_st), "paging panel does not open", 0, 0);
+         page = ozone->more_rows;
+         CHECK(page && page < ozone->more_count, "paging fixture fits every row", 0, 0);
+         CHECK(ozone_more_input(ozone, menu_st, MENU_ACTION_RIGHT) == MENU_ACTION_NOOP
+               && ozone->more_selection == page, "Right does not advance one page", 0, 0);
+         CHECK(ozone_more_input(ozone, menu_st, MENU_ACTION_SCROLL_UP) == MENU_ACTION_NOOP
+               && !ozone->more_selection, "page up does not return to first action", 0, 0);
+         ozone_more_input(ozone, menu_st, MENU_ACTION_SCROLL_END);
+         ozone_more_input(ozone, menu_st, MENU_ACTION_SCROLL_DOWN);
+         CHECK(ozone->more_selection == 13, "page down passes last action", 0, 0);
+         ozone_more_input(ozone, menu_st, MENU_ACTION_SCROLL_HOME);
+         ozone_more_input(ozone, menu_st, MENU_ACTION_LEFT);
+         CHECK(!ozone->more_selection, "page up passes first action", 0, 0);
+         CHECK(menu_st->selection_ptr == saved_selection,
+               "paging moves covered selection", 0, 0);
+         ozone->last_dims = VIDEO_SCALE_PACK(640, 1);
+         CHECK(ozone_more_input(ozone, menu_st, MENU_ACTION_OK) == MENU_ACTION_NOOP
+               && !ozone->more_open, "invisible panel retains input or dispatches", 0, 0);
+         ozone->last_dims = saved_dims;
+      }
       ozone->more_dispatching = false;
    }
    /* The preference must be present in the actual Appearance list. */
