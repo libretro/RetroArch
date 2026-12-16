@@ -189,6 +189,66 @@ static rh265_video *make_decoder(bool wpp)
    return v;
 }
 
+
+static void make_dependent(unsigned address, bool wpp)
+{
+   memset(rbsp, 0, sizeof(rbsp)); bits = 0;
+   put_bit(0); put_ue(0); put_bit(1); put_bits(address, 2);
+   if (wpp) { put_ue(1); put_ue(0); put_bit(0); }
+   put_ue(0); put_bit(1);
+   while (bits & 7) put_bit(0);
+   nal[0] = 2; nal[1] = 1;
+   memcpy(nal + 2, rbsp, bits / 8);
+   nal_size = 2 + bits / 8;
+}
+
+static void check_dependent(void)
+{
+   rh265_video *v;
+   unsigned wpp;
+   chroma_bias = -1;
+   for (wpp = 0; wpp < 2; wpp++)
+   {
+      v = make_decoder(wpp != 0);
+      v->pps[0].dependent_slice_segments_enabled = 1;
+      make_dependent(1, wpp != 0);
+      assert(rh265_video_get_slice(v, nal, nal_size, &basic) == -1);
+      make_slice(1, false, wpp != 0, true);
+      assert(!rh265_video_get_slice(v, nal, nal_size, &basic));
+      make_dependent(1, wpp != 0);
+      assert(!rh265_video_get_slice(v, nal, nal_size, &basic));
+      assert(basic.dependent_segment && !basic.first_slice_in_pic
+            && basic.slice_segment_address == 1 && basic.slice_type == 1);
+      assert(v->sh_tmp.slice_qp == 27 && v->sh_tmp.luma_w[0][0] == 5
+            && v->sh_tmp.luma_o[0][0] == -3 && v->sh_tmp.rps.num_negative == 1);
+      assert(v->sh_tmp.num_entry_points == (int)wpp);
+      if (wpp) assert(v->sh_tmp.entry_point[0] == 1);
+      make_dependent(2, wpp != 0);
+      assert(!rh265_video_get_slice(v, nal, nal_size, &basic));
+      assert(basic.dependent_segment && basic.slice_segment_address == 2);
+      nal[1] = 2;
+      assert(rh265_video_get_slice(v, nal, nal_size, &basic) == -1);
+      nal[1] = 1;
+      assert(rh265_video_get_slice(v, nal, nal_size, &basic) == -1);
+      make_slice(1, false, wpp != 0, true);
+      assert(!rh265_video_get_slice(v, nal, nal_size, &basic));
+      make_dependent(0, wpp != 0);
+      assert(rh265_video_get_slice(v, nal, nal_size, &basic) == -1);
+      make_slice(1, false, wpp != 0, true);
+      assert(!rh265_video_get_slice(v, nal, nal_size, &basic));
+      v->pps_ver[0]++;
+      make_dependent(1, wpp != 0);
+      assert(rh265_video_get_slice(v, nal, nal_size, &basic) == -1);
+      make_slice(1, false, wpp != 0, true);
+      assert(!rh265_video_get_slice(v, nal, nal_size, &basic));
+      make_dependent(1, wpp != 0);
+      assert(rh265_video_get_slice(v, nal, 2, &basic) == -1);
+      assert(!v->sh_previous_valid);
+      assert(rh265_video_get_slice(v, nal, nal_size, &basic) == -1);
+      rh265_video_close(v);
+   }
+}
+
 static void check_weights(rh265_video *v, unsigned type, bool clipping)
 {
    const rh265_shdr *s = &v->sh_tmp;
@@ -379,6 +439,7 @@ int main(int argc, char **argv)
    assert(!memcmp(&decoded, &empty, sizeof(decoded)));
    rh265_video_close(v);
 #endif
+   check_dependent();
    puts("PASS: HEVC weighted lists, clipped chroma offsets and borrowed "
         "long-slice metadata without pixels or DPB advancement");
    return 0;

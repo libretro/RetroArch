@@ -5,7 +5,7 @@
  * candidates, weighted prediction, the 4x4 DST and 4/8/16/32 inverse
  * DCTs, transform skip, sign-data hiding, cu_qp_delta quantisation
  * groups, explicit scaling lists, transquant bypass, constrained intra
- * prediction, multiple slices, uniform and nonuniform tiles,
+ * prediction, independent and dependent slice segments, uniform and nonuniform tiles,
  * wavefront-coded pictures, the in-loop
  * deblocking filter and sample-adaptive offset. Short- and long-term
  * reference pictures are supported. Pictures decode
@@ -15,7 +15,7 @@
  *
  * Out-of-scope streams are refused at the parameter-set or slice level
  * rather than decoded wrongly: 4:2:2/4:4:4/monochrome, other bit
- * depths, dependent slice segments and PCM. The common hardware wrapper
+ * depths and PCM. The common hardware wrapper
  * still refuses tiled pictures; tile reconstruction is software only.
  *
  * The persistent video API mirrors rh264_video/rvp8_video so a demuxer
@@ -147,7 +147,7 @@ typedef struct rh265_slice_info
 {
    size_t header_bytes, header_bits;
    int nal_type, temporal_id, reference, irap, idr;
-   int first_slice_in_pic, no_output_of_prior_pics, pps_id;
+   int first_slice_in_pic, dependent_segment, no_output_of_prior_pics, pps_id;
    int slice_segment_address, slice_type, pic_output_flag, poc_lsb;
    int short_term_rps_sps_idx, predictor_delta_pocs;
    unsigned short_term_rps_bits;
@@ -163,7 +163,11 @@ typedef struct rh265_slice_info
  * bytes; header bits count unescaped syntax including byte alignment.
  * Headers over 64 KiB are refused. Return 0, -1 malformed/missing input,
  * or -2 unsupported syntax. Failure clears out; payload validity is not
- * established. Long-term metadata includes SPS and slice-signaled entries. */
+ * established. Long-term metadata includes SPS and slice-signaled entries.
+ * Parse segments in bitstream order: dependent headers inherit the preceding
+ * slice header on this owner thread. A first segment starts new history; a
+ * failed header invalidates it. Repeating an access unit from its first
+ * segment is safe. Prediction/CABAC state belongs to the decode path. */
 int rh265_video_get_slice(rh265_video *v, const uint8_t *nal, size_t len,
       rh265_slice_info_t *out);
 

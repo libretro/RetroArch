@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Byte-exact HEVC tile tests. Only FFmpeg is needed; no test encoder."""
+"""Byte-exact HEVC tile and dependent-segment tests. Only FFmpeg is needed; no test encoder."""
 import hashlib
 import os
 from pathlib import Path
@@ -73,7 +73,8 @@ def main():
                                 '-pix_fmt', 'yuv420p10le' if name == 'tenbit'
                                 else 'yuv420p', str(reference)], check=True)
                 expected = reference.read_bytes()
-                if len(expected) != 3 * 770 * 258 * 3 // 2 * (2 if name == 'tenbit' else 1):
+                width, height = (192, 128) if name.startswith('dependent-') else (770, 258)
+                if len(expected) != 3 * width * height * 3 // 2 * (2 if name == 'tenbit' else 1):
                     raise ValueError('Independent decoder did not output three pictures')
             for test in tests:
                 for contexts in (1, 4):

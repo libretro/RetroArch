@@ -543,7 +543,7 @@ static void test_slice_info(void)
    expect("dependent PPS input", rh265_video_set_extradata(v, buf, n), 0);
    memset(&w, 0, sizeof(w)); put1(&w, 0); putue(&w, 0); put1(&w, 1); trailing(&w);
    len = nal(unit, 1, &w);
-   expect("unsupported dependent slice", rh265_video_get_slice(v, unit, len, &out), -2);
+   expect("dependent slice without inherited header", rh265_video_get_slice(v, unit, len, &out), -1);
    slice_pps(&w, 0, 1); lens[1] = nal(units_buf[1], 34, &w);
    sps(&w, F_LT, 8); lens[0] = nal(units_buf[0], 33, &w);
    n = hvcc(buf, units, lens, 2);

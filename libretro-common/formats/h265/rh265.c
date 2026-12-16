@@ -40,7 +40,7 @@
  * (whole-picture vertical then horizontal, 8.7.2, with boundary
  * strengths from prediction and transform edges); sample-adaptive
  * offset, band and edge, classified on the fully deblocked picture
- * (8.7.3); multiple independent slice segments per picture; POC
+ * (8.7.3); independent and dependent slice segments per picture; POC
  * derivation (8.3.1); conformance-window cropping; and both Annex-B
  * (start-code) and length-prefixed HVCC input, with the NAL length
  * size taken from the hvcC extradata when present (default 4).
@@ -100,7 +100,7 @@
  * outside the common hardware wrapper's supported parameter snapshot.
  *
  * What it does not implement: 4:2:2, 4:4:4 and monochrome, bit depths
- * above 10, dependent slice segments, PCM or encoding. Out-of-scope
+ * above 10, PCM or encoding. Out-of-scope
  * streams are refused at the parameter-set or slice level.
  *
  * The CABAC context-init tables, coefficient scan orders and the
@@ -1036,6 +1036,7 @@ static int rh265_tile_layout(const rh265_pps *p, const rh265_sps *s,
 typedef struct
 {
    int first_slice_in_pic;
+   int dependent_segment;
    int pps_id;
    int slice_segment_address;
    int slice_type;
@@ -1145,7 +1146,7 @@ static int rh265_parse_pred_weight_table(rh265_bits *b, rh265_shdr *sh,
  * malformed data, -2 on valid-but-unsupported. */
 static int rh265_parse_slice_header(rh265_bits *b, int nal_type,
       const rh265_sps *s, const rh265_pps *p, rh265_pps *pps_tab,
-      rh265_sps *sps_tab, rh265_shdr *sh)
+      rh265_sps *sps_tab, rh265_shdr *sh, const rh265_shdr *previous)
 {
    int i;
    memset(sh, 0, RH265_SHDR_HEAD);
@@ -1163,12 +1164,26 @@ static int rh265_parse_slice_header(rh265_bits *b, int nal_type,
    if (!sh->first_slice_in_pic)
    {
       int addr_bits;
-      if (p->dependent_slice_segments_enabled && rh265_u1(b))
-         return -2;                     /* dependent slice segments refused */
+      if (p->dependent_slice_segments_enabled)
+         sh->dependent_segment = (int)rh265_u1(b);
       addr_bits = 0;
       while ((1 << addr_bits) < s->pic_size_ctbs) addr_bits++;
       sh->slice_segment_address = (int)rh265_un(b, addr_bits);
-      if (sh->slice_segment_address >= s->pic_size_ctbs) return -1;
+      if (!sh->slice_segment_address || sh->slice_segment_address >= s->pic_size_ctbs) return -1;
+   }
+   if (sh->dependent_segment)
+   {
+      int address = sh->slice_segment_address;
+      if (!previous || previous->pps_id != sh->pps_id
+            || previous->no_output_of_prior_pics != sh->no_output_of_prior_pics)
+         return -1;
+      /* The segment carries its own entry points and extension, while
+       * picture/slice syntax belongs to the preceding independent segment. */
+      memcpy(sh, previous, RH265_SHDR_HEAD);
+      sh->first_slice_in_pic = 0;
+      sh->dependent_segment = 1;
+      sh->slice_segment_address = address;
+      goto segment_tail;
    }
    for (i = 0; i < p->num_extra_slice_header_bits; i++)
       rh265_u1(b);
@@ -1343,6 +1358,7 @@ static int rh265_parse_slice_header(rh265_bits *b, int nal_type,
    if (p->loop_filter_across_slices &&
        (sh->sao_luma || sh->sao_chroma || !sh->deblocking_filter_disabled))
       sh->loop_filter_across_slices = (int)rh265_u1(b);
+segment_tail:
    sh->num_entry_points = 0;
    if (p->tiles_enabled || p->entropy_coding_sync_enabled)
    {
@@ -1905,6 +1921,7 @@ typedef struct
    /* WPP row-context storage (9.3.2.3) */
    uint8_t  wpp_state[RH265_CTX_COUNT];
    uint8_t  wpp_mps[RH265_CTX_COUNT];
+   int wpp_have_save;
 
    /* active bit depth and its per-depth function table */
    int      bd;
@@ -4280,6 +4297,10 @@ struct rh265_video
    rh265_sps  sps_tmp;
    rh265_pps  pps_tmp;
    rh265_shdr sh_tmp;
+   /* Owner-thread header history, separate from worker-owned picture state. */
+   rh265_shdr sh_previous;
+   int sh_previous_valid, sh_previous_type, sh_previous_tid;
+   unsigned sh_previous_pps_ver, sh_previous_sps_ver;
 
    /* WPP row threading (rh265_video_set_thread_pool): the pool and
     * thread count, a shadow decoder per extra thread - a shallow copy
@@ -4814,7 +4835,7 @@ static int rh265_decode_slice_data(rh265_video *v, rh265_dec *d, const uint8_t *
    int end_of_slice = 0;
    int wpp = d->pps->entropy_coding_sync_enabled;
    int substream = 0;
-   int have_save = 0;
+   int have_save = d->sh.dependent_segment ? d->wpp_have_save : 0;
    /* the escaped-domain position of the current unescaped slice-data
     * byte: entry-point offsets count escaped bytes, so each jump adds
     * the coded offset here and translates back by subtracting the
@@ -4829,6 +4850,8 @@ static int rh265_decode_slice_data(rh265_video *v, rh265_dec *d, const uint8_t *
       return -1;
    ctb_ts = rh265_ctb_ts(d, ctb_addr % sps->ctb_w, ctb_addr / sps->ctb_w);
 
+   if (ctb_ts != d->ctb_end) return -1;
+
    /* escaped position of the first slice-data byte */
    esc_base = data_bit / 8;
    while (esc_idx < esc_count && esc_pos[esc_idx] <= esc_base)
@@ -4838,6 +4861,7 @@ static int rh265_decode_slice_data(rh265_video *v, rh265_dec *d, const uint8_t *
    }
 
    rh265_cabac_init_engine(&d->cb, rbsp + data_bit / 8, rbsp + size);
+   if (!d->sh.dependent_segment)
    {
       int init_type = 0;
       if (d->sh.slice_type == RH265_SLICE_P)
@@ -4851,15 +4875,18 @@ static int rh265_decode_slice_data(rh265_video *v, rh265_dec *d, const uint8_t *
    if (sps->scaling_list_enabled)
       d->sl = d->pps->has_scaling ? &d->pps->sl : &sps->sl;
 
-   d->qp_y = d->sh.slice_qp;
-   d->qp_y_pred = d->sh.slice_qp;
-   d->first_qg = 1;
-   d->cu_qp_delta = 0;
-   d->is_cu_qp_delta_coded = 0;
-   d->slice_start_ctb = ctb_addr;
-   d->slice_start_zaddr = rh265_zaddr(d,
-         (ctb_addr % sps->ctb_w) << sps->log2_ctb,
-         (ctb_addr / sps->ctb_w) << sps->log2_ctb);
+   if (!d->sh.dependent_segment)
+   {
+      d->qp_y = d->sh.slice_qp;
+      d->qp_y_pred = d->sh.slice_qp;
+      d->first_qg = 1;
+      d->cu_qp_delta = 0;
+      d->is_cu_qp_delta_coded = 0;
+      d->slice_start_ctb = ctb_addr;
+      d->slice_start_zaddr = rh265_zaddr(d,
+            (ctb_addr % sps->ctb_w) << sps->log2_ctb,
+            (ctb_addr / sps->ctb_w) << sps->log2_ctb);
+   }
    if (d->sh.sao_luma || d->sh.sao_chroma)
       d->sao_wanted = 1;
    while (ctb_addr < sps->pic_size_ctbs)
@@ -4883,7 +4910,7 @@ static int rh265_decode_slice_data(rh265_video *v, rh265_dec *d, const uint8_t *
             (wpp || (tiles && ry == d->tile_bottom - 1));
 
       if (((tiles && tile_start) || (wpp && rx == d->tile_left)) &&
-          ctb_addr != d->slice_start_ctb)
+          ctb_addr != d->sh.slice_segment_address)
       {
          /* CTB-row start (9.3.1): the substream begins at the next
           * entry point, byte-positioned in the unescaped buffer by
@@ -4924,6 +4951,25 @@ static int rh265_decode_slice_data(rh265_video *v, rh265_dec *d, const uint8_t *
           * of a WPP CTB row (8.6.1) */
          d->qp_y_pred = d->sh.slice_qp;
          d->first_qg  = 1;
+      }
+      if (d->sh.dependent_segment && ctb_addr == d->sh.slice_segment_address
+            && ((tiles && tile_start) || (wpp && rx == d->tile_left)))
+      {
+         if (wpp && !tile_start && have_save &&
+               rh265_ctb_avail(d, rx + 1, ry - 1))
+         {
+            memcpy(d->cb.state, d->wpp_state, sizeof(d->cb.state));
+            memcpy(d->cb.mps, d->wpp_mps, sizeof(d->cb.mps));
+         }
+         else
+         {
+            int init_type = d->sh.slice_type == RH265_SLICE_I ? 0
+               : d->sh.slice_type == RH265_SLICE_P
+               ? (d->sh.cabac_init ? 2 : 1) : (d->sh.cabac_init ? 1 : 2);
+            rh265_cabac_init_contexts(&d->cb, d->sh.slice_qp, init_type);
+         }
+         d->qp_y_pred = d->sh.slice_qp;
+         d->first_qg = 1;
       }
       if (tile_start) have_save = 0;
 
@@ -4977,6 +5023,7 @@ static int rh265_decode_slice_data(rh265_video *v, rh265_dec *d, const uint8_t *
       return -1;
    if (substream != d->sh.num_entry_points)
       return -1;
+   d->wpp_have_save = have_save;
    return ctb_ts;
 }
 
@@ -5376,7 +5423,35 @@ static rh265_pic_params *rh265_params_take(rh265_video *v, int sps_id,
    return p;
 }
 
-/* Handle one NAL unit.  Returns 1 when a picture completed, 0 otherwise,
+/* Header inheritance is owned by the submitter, never by a picture worker. */
+static int rh265_parse_segment(rh265_video *v, rh265_bits *b,
+      int type, int tid, rh265_shdr *sh)
+{
+   const rh265_shdr *previous = v->sh_previous_valid
+      && v->sh_previous_type == type && v->sh_previous_tid == tid
+      ? &v->sh_previous : NULL;
+   int ret;
+   if (previous && (!v->pps[previous->pps_id].valid
+         || v->sh_previous_pps_ver != v->pps_ver[previous->pps_id]
+         || v->sh_previous_sps_ver != v->sps_ver[v->pps[previous->pps_id].sps_id]))
+      previous = NULL;
+   ret = rh265_parse_slice_header(b, type, NULL, NULL,
+         v->pps, v->sps, sh, previous);
+   v->sh_previous_valid = ret == 0;
+   if (!ret)
+   {
+      /* Entry points are segment-local; only inherited syntax is retained. */
+      memcpy(&v->sh_previous, sh, RH265_SHDR_HEAD);
+      v->sh_previous.num_entry_points = 0;
+      v->sh_previous_type = type;
+      v->sh_previous_tid = tid;
+      v->sh_previous_pps_ver = v->pps_ver[sh->pps_id];
+      v->sh_previous_sps_ver = v->sps_ver[v->pps[sh->pps_id].sps_id];
+   }
+   return ret;
+}
+
+/* Handle one NAL unit. Returns 1 when a picture completed, 0 otherwise,
  * negative on error. */
 static int rh265_handle_nal(rh265_video *v, const uint8_t *nal, size_t len)
 {
@@ -5470,8 +5545,7 @@ static int rh265_handle_nal(rh265_video *v, const uint8_t *nal, size_t len)
             &esc_pos, &esc_count, 1)))
          return -1;
       rh265_bits_init(&b, rbsp, rbsp_size);
-      ret = rh265_parse_slice_header(&b, nal_type, NULL, NULL,
-            v->pps, v->sps, shp);
+      ret = rh265_parse_segment(v, &b, nal_type, (nal[1] & 7) - 1, shp);
       if (ret == 0)
       {
          const rh265_pps *pps = &v->pps[shp->pps_id];
@@ -5642,7 +5716,7 @@ static int rh265_handle_nal(rh265_video *v, const uint8_t *nal, size_t len)
                ret = rh265_build_ref_lists(v);
             if (ret == 0)
             {
-               if (!shp->first_slice_in_pic)
+               if (!shp->first_slice_in_pic && !shp->dependent_segment)
                   v->cur->slice_seq++;
                if (!rh265_ctx_queue_slice(v, v->cur, rbsp, rbsp_size,
                         b.bitpos, esc_pos, esc_count))
@@ -5979,13 +6053,17 @@ int rh265_video_get_slice(rh265_video *v, const uint8_t *nal, size_t len,
    if (!out) return -1;
    memset(out, 0, sizeof(*out));
    if (!v || !nal || len < 3 || (nal[0] & 0x81) || (nal[1] >> 3)
-         || !(nal[1] & 7)) return -1;
+         || !(nal[1] & 7))
+   {
+      if (v) v->sh_previous_valid = 0;
+      return -1;
+   }
    type = (nal[0] >> 1) & 63;
    if (!(type <= 9 || (type >= 16 && type <= 21))) return -2;
    sh = &v->sh_tmp;
    rh265_bits_init(&b, nal + 2, len - 2 > 65534 ? 65534 : len - 2);
    b.escaped = 1;
-   ret = rh265_parse_slice_header(&b, type, NULL, NULL, v->pps, v->sps, sh);
+   ret = rh265_parse_segment(v, &b, type, (nal[1] & 7) - 1, sh);
    if (ret) return ret;
    out->header_bytes = b.bytepos + 2;
    out->header_bits = b.bitpos;
@@ -5995,6 +6073,7 @@ int rh265_video_get_slice(rh265_video *v, const uint8_t *nal, size_t len,
    out->irap = RH265_IS_IRAP(type);
    out->idr = RH265_IS_IDR(type);
    out->first_slice_in_pic = sh->first_slice_in_pic;
+   out->dependent_segment = sh->dependent_segment;
    out->no_output_of_prior_pics = sh->no_output_of_prior_pics;
    out->pps_id = sh->pps_id;
    out->slice_segment_address = sh->slice_segment_address;
