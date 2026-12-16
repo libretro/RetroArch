@@ -590,12 +590,11 @@ typedef struct
    char last_played_fallback_str[NAME_MAX_LENGTH];
 } materialui_status_bar_t;
 
-/* Contains the file path(s) and texture pointer
+/* Contains the playlist filename and texture pointer
  * of a single playlist icon */
 typedef struct
 {
    char *playlist_file;
-   char *image_file;
    gfx_surface_t *image;
 } materialui_playlist_icon_t;
 
@@ -2377,10 +2376,9 @@ static void materialui_context_reset_playlist_icons(
    for (i = 0; i < mui->textures.playlist.size; i++)
    {
       char texpath[PATH_MAX_LENGTH];
-      const char *image_file =
-            mui->textures.playlist.icons[i].image_file;
-      if (!image_file || !*image_file)
-         continue;
+      char image_file[NAME_MAX_LENGTH];
+      fill_pathname(image_file, mui->textures.playlist.icons[i].playlist_file,
+            ".png", sizeof(image_file));
       fill_pathname_join_special(texpath,
             mui->sysicons_path, image_file,
             sizeof(texpath));
@@ -2396,21 +2394,9 @@ static void materialui_free_playlist_icon_list(materialui_handle_t *mui)
    size_t i;
    materialui_context_destroy_playlist_icons(mui);
    for (i = 0; i < mui->textures.playlist.size; i++)
-   {
+      free(mui->textures.playlist.icons[i].playlist_file);
 
-      /* Free file names */
-      if (mui->textures.playlist.icons[i].playlist_file)
-         free(mui->textures.playlist.icons[i].playlist_file);
-      if (mui->textures.playlist.icons[i].image_file)
-         free(mui->textures.playlist.icons[i].image_file);
-      mui->textures.playlist.icons[i].playlist_file = NULL;
-      mui->textures.playlist.icons[i].image_file    = NULL;
-   }
-
-   /* Free icons array and set list size to zero */
-   if (mui->textures.playlist.icons)
-      free(mui->textures.playlist.icons);
-
+   free(mui->textures.playlist.icons);
    mui->textures.playlist.icons = NULL;
    mui->textures.playlist.size  = 0;
 }
@@ -2469,8 +2455,6 @@ static void materialui_refresh_playlist_icon_list(
    {
       const char *path          = file_list->elems[i].data;
       const char *playlist_file = NULL;
-      char image_file[NAME_MAX_LENGTH];
-
       materialui_playlist_icon_t *icon;
 
       /* dir_list_new_special() is 'well behaved'.
@@ -2493,16 +2477,11 @@ static void materialui_refresh_playlist_icon_list(
           || string_is_equal(playlist_file, FILE_PATH_CONTENT_FAVORITES))
          continue;
 
-      /* Playlist is valid - generate image file name */
-      fill_pathname(image_file, playlist_file,
-            ".png", sizeof(image_file));
-
       icon = &mui->textures.playlist.icons[mui->textures.playlist.size];
       icon->playlist_file = strdup(playlist_file);
       if (!icon->playlist_file)
          continue;
-      icon->image_file = strdup(image_file);
-      icon->image      = NULL;
+      icon->image = NULL;
       mui->textures.playlist.size++;
    }
 
@@ -11744,7 +11723,6 @@ static int materialui_environ(enum menu_environ_cb type, void *data,
             settings_t *settings        = config_get_ptr();
             struct menu_state *menu_st  = menu_state_get_ptr();
             /* Reset playlist icon list */
-            materialui_context_destroy_playlist_icons(mui);
             materialui_refresh_playlist_icon_list(mui,
                   settings->paths.directory_playlist,
                   settings->bools.menu_materialui_icons_enable,
