@@ -12193,7 +12193,6 @@ static int materialui_pointer_up_swipe_horz_default(
    if ((ptr < entries_end) && (ptr == selection))
    {
       struct menu_state *menu_st = menu_state_get_ptr();
-      size_t new_selection       = menu_st->selection_ptr;
       int ret                    = materialui_menu_entry_action(
             mui, entry, selection, action);
 
@@ -12207,7 +12206,7 @@ static int materialui_pointer_up_swipe_horz_default(
        *   > MUI_ENTRY_VALUE_SWITCH_OFF
        * Note: cannot use input (argument) entry, since this
        * will always have a blank value component */
-      if (selection == new_selection)
+      if (selection == menu_st->selection_ptr)
       {
          menu_entry_t last_entry;
          const char *entry_value                           = NULL;
@@ -12414,6 +12413,13 @@ static int materialui_pointer_up(void *userdata,
       mui->flags                 |= MUI_FLAG_OVERSCROLL_ACTIVE;
       return 0;
    }
+
+   /* A swipe starting on fixed controls must not change tabs,
+    * adjust the selected setting or jump through the list. */
+   if (mui->pointer_outside_list &&
+       (gesture == MENU_INPUT_GESTURE_SWIPE_LEFT ||
+        gesture == MENU_INPUT_GESTURE_SWIPE_RIGHT))
+      return 0;
 
    switch (gesture)
    {
