@@ -678,6 +678,23 @@ int main(int argc,char **argv)
             unsigned y = VIDEO_SCALE_H(viewer->last_dims) / 2;
             CHECK("wide preview uses the space beside the list",
                   test_preview_width > right / 3 && test_preview_width < right / 2);
+            {
+               unsigned dims = viewer->last_dims;
+               menu_input_pointer_t saved = menu_st->input_state.pointer;
+               menu_st->input_state.pointer.type = MENU_POINTER_MOUSE;
+               menu_st->input_state.pointer.pos = VIDEO_POS_PACK(right * 4 / 5, y);
+               menu_st->input_state.pointer.flags = MENU_INP_PTR_FLG_PRESSED;
+               materialui_pointer_down(viewer, right * 4 / 5, y, 0, NULL, NULL, 0);
+               materialui_render(viewer, VIDEO_SCALE_PACK(720, 1280), false);
+               materialui_render(viewer, dims, false);
+               menu_st->input_state.pointer = saved;
+               test_release(viewer, right * 4 / 5, y);
+               CHECK("rotating during a preview press leaves the browser open",
+                     !test_showing(viewer));
+               if (test_showing(viewer))
+                  test_action(viewer, MENU_ACTION_CANCEL);
+               render(menu_st);
+            }
             materialui_pointer_down(viewer, right * 4 / 5, y, 0, NULL, NULL, 0);
             test_action(viewer, MENU_ACTION_OK);
             CHECK("gamepad confirm opens the viewer during a preview press",

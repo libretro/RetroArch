@@ -4985,10 +4985,12 @@ static void materialui_render(void *data,
        || (auto_rotate_nav_bar != ((mui->flags &
                 MUI_FLAG_LAST_AUTO_ROTATE_NAVBAR) > 0)))
    {
-      /* Rotation or scaling invalidates the viewer hit boxes. Do not
-       * dispatch the old press against the replacement layout. */
-      if ((mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
-            && mui->pointer_press_active)
+      /* A browser row or preview can move under a held press.
+       * Scrollbar drags preserve their grab point across layout changes. */
+      if (mui->pointer_press_active
+            && ((mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+               || ((mui->flags & MUI_FLAG_IS_FILE_LIST)
+                  && !(mui->flags & MUI_FLAG_SCROLLBAR_DRAGGED))))
          materialui_cancel_pointer_press(mui);
 
       mui->dip_base_unit_size                 = scale_factor * MUI_DIP_BASE_UNIT_SIZE;
