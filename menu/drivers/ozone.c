@@ -7246,6 +7246,7 @@ static void ozone_draw_thumbnail_bar(
    unsigned video_height = VIDEO_SCALE_H(video_dims);
    enum gfx_thumbnail_alignment right_thumbnail_alignment;
    enum gfx_thumbnail_alignment left_thumbnail_alignment;
+   gfx_thumbnail_t *top_thumbnail    = &ozone->thumbnails.right;
    unsigned sidebar_width            = ozone->dimensions.thumbnail_bar_width;
    unsigned thumbnail_width          = sidebar_width - (ozone->dimensions.sidebar_entry_icon_padding * 3);
    int right_thumbnail_y_position    = 0;
@@ -7371,6 +7372,15 @@ static void ozone_draw_thumbnail_bar(
             + (int)(1.5f * (float)ozone->dimensions.sidebar_entry_icon_padding);
 
       right_thumbnail_alignment  = GFX_THUMBNAIL_ALIGN_CENTRE;
+      /* Direct launch opens the left slot before the browser has
+       * populated the right one. Keep drawing that same player. */
+      if ((ozone->flags & OZONE_FLAG_IS_FILE_LIST)
+            && ozone->thumbnails.left.status == GFX_THUMBNAIL_STATUS_AVAILABLE
+            && ozone->thumbnails.right.status != GFX_THUMBNAIL_STATUS_AVAILABLE)
+      {
+         top_thumbnail = &ozone->thumbnails.left;
+         show_right_thumbnail = show_right_thumbnail || show_left_thumbnail;
+      }
       show_left_thumbnail        = false;
 
       if (thumbnail_height > thumbnail_width)
@@ -7462,7 +7472,7 @@ static void ozone_draw_thumbnail_bar(
             (ozone->thumbnails.savestate.status == GFX_THUMBNAIL_STATUS_AVAILABLE ||
              ozone->thumbnails.savestate.status == GFX_THUMBNAIL_STATUS_PENDING)
                   ? &ozone->thumbnails.savestate
-                  : &ozone->thumbnails.right,
+                  : top_thumbnail,
             (float)thumbnail_x_position,
             (float)right_thumbnail_y_position,
             VIDEO_SCALE_PACK(thumbnail_width, thumbnail_height),

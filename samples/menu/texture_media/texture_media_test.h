@@ -29,7 +29,13 @@ static void test_prepare(test_viewer_t *v) { v->is_playlist=v->is_explore_list=f
 static enum menu_action test_action(test_viewer_t *v,enum menu_action a) { return xmb_parse_menu_entry_action(v,a); }
 static int test_release(test_viewer_t *v,unsigned x,unsigned y) { return xmb_pointer_up(v,x,y,0,MENU_INPUT_GESTURE_TAP,NULL,NULL,0); }
 #else
+#include "../../../gfx/gfx_thumbnail.h"
+static void *test_bar_session;
+#define gfx_thumbnail_draw(user, video, thumb, x, y, dims, align, alpha, scale, shadow) \
+   do { test_bar_session = (thumb)->anim_sess; \
+      gfx_thumbnail_draw(user, video, thumb, x, y, dims, align, alpha, scale, shadow); } while (0)
 #include "../../../menu/drivers/ozone.c"
+#undef gfx_thumbnail_draw
 typedef ozone_handle_t test_viewer_t;
 #define TEST_IDENT "ozone"
 static bool test_showing(test_viewer_t *v) { return (v->flags2&OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)!=0; }
@@ -576,6 +582,17 @@ int main(int argc,char **argv)
                media_external_settings_check(menu_st, viewer));
       CHECK("Back closes internal view", test_action(viewer, MENU_ACTION_CANCEL)
             == MENU_ACTION_NOOP && !test_showing(viewer));
+#ifdef TEST_OZONE
+      if (!image && native_gpu && !config_get_ptr()->bools.video_threaded
+            && (viewer->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR))
+      {
+         void *session = test_thumbnail(viewer)->anim_sess;
+         test_bar_session = NULL;
+         render(menu_st);
+         CHECK("Back draws the running movie in the thumbnail bar",
+               session && test_bar_session == session);
+      }
+#endif
       CHECK("cancellation and stale startup acknowledgements stay isolated",
             media_startup_cancellation_check(menu_st, argv[1], startup_token));
       video->poke=old_poke;
