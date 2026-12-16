@@ -5108,10 +5108,9 @@ static void materialui_render(void *data,
              && *MENU_STATE_TEXT(menu_st->driver_data));
    if (dialog_active)
    {
-      /* Dialogs intercept pointer-down. If dismissed by another input
-       * while held, suppress the rest of the gesture through release. */
-      if (mui->pointer.flags & MENU_INP_PTR_FLG_PRESSED)
-         mui->pointer_press_active = true;
+      /* Dialogs intercept both press and release. Keep cancellation
+       * across dismissal only while the pointer is still held. */
+      mui->pointer_press_active = (mui->pointer.flags & MENU_INP_PTR_FLG_PRESSED) != 0;
       materialui_cancel_pointer_press(mui);
    }
    else if (mui->pointer.type == MENU_POINTER_DISABLED)

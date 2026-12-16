@@ -1279,12 +1279,17 @@ int main(int argc,char **argv)
                && viewer->pointer.y_accel == 0.0f
                && menu_st->input_state.pointer.y_accel == 0.0f
                && (menu_st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED));
+         /* The keyboard consumes the release without calling pointer_up. */
+         menu_st->input_state.pointer.flags = 0;
+         materialui_render(viewer, VIDEO_SCALE_PACK(640, 480), false);
+         CHECK("a release handled by the keyboard clears the cancelled press",
+               !viewer->pointer_press_active);
+         menu_st->input_state.pointer.flags = MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED;
          menu_st->flags &= ~MENU_ST_FLAG_INP_DLG_KB_DISPLAY;
          {
             menu_handle_t *menu = menu_st->driver_data;
             const char *saved_text = menu->menu_state_text;
             uint64_t saved_state = menu->state;
-            viewer->pointer_press_active = false;
             menu->menu_state_text = "Help";
             BIT64_SET(menu->state, MENU_STATE_RENDER_MESSAGEBOX);
             viewer->flags |= MUI_FLAG_SCROLLBAR_DRAGGED;
