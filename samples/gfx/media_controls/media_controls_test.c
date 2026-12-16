@@ -155,6 +155,17 @@ bool gfx_thumbnail_take_completed(gfx_thumbnail_t *t)
 { (void)t; return false; }
 /* Thumbnail loads are tested in gfx_thumbnail_anim; only viewer_title
  * opens files here, and every other lane must not reach them. */
+/* As menu_driver.c pops a page */
+void menu_entries_pop_stack(size_t *ptr, size_t idx, bool animate)
+{
+   file_list_t *stack = MENU_LIST_GET(test_menu.entries.list, idx);
+   (void)ptr;
+   if (stack->size > 1)
+      file_list_pop(stack, NULL);
+   if (animate)
+      test_menu.flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+}
+
 static bool viewer_opening;
 static unsigned viewer_requests;
 /* The thumbnail that shows the selected file itself */
@@ -1976,9 +1987,24 @@ static void picture_shaders(void)
             640, 480, NULL, 6000002);
       CHECK(media->controls.target.identity == (const void*)2);
       CHECK(!media->controls.visible);
-      /* The menu toggle's way in, toolbar on screen or not */
+      /* The menu toggle's way in, toolbar on screen or not, and its
+       * way back from any page under the shader options */
       CHECK(menu_media_controls_picture_shaders(media));
       CHECK(settings_opened == ++opened && media->settings_open);
+      CHECK(media->settings_picture);
+      CHECK(!menu_media_controls_picture_shaders(media));
+      CHECK(file_list_append(stack[0], "/shaders", "", 0, 0, 0));
+      CHECK(file_list_append(stack[0], "/parameters", "", 0, 0, 0));
+      CHECK(menu_media_controls_picture_shaders(media));
+      CHECK(stack[0]->size == 1 && settings_opened == opened);
+      CHECK(test_menu.flags & MENU_ST_FLAG_ENTRIES_NEED_REFRESH);
+      test_menu.flags &= ~MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+      /* a movie's page is not the toggle's */
+      CHECK(file_list_append(stack[0], "/settings", "", 0, 0, 0));
+      media->settings_picture = false;
+      CHECK(!menu_media_controls_picture_shaders(media));
+      CHECK(stack[0]->size == 2);
+      file_list_pop(stack[0], NULL);
       media->settings_open = false;
       /* Without a shader draw the picture is the viewer's alone */
       context.media_shader_draw = NULL;

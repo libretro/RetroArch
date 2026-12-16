@@ -7780,7 +7780,7 @@ void command_event_replay_prune(const char *path, unsigned max_keep,
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
 bool command_set_shader(command_t *cmd, const char *arg)
 {
-   enum  rarch_shader_type type = video_shader_parse_type(arg);
+   enum  rarch_shader_type type = RARCH_SHADER_NONE;
    settings_t  *settings        = config_get_ptr();
    bool apply_new_shader        = arg && *arg;
    char abs_arg[PATH_MAX_LENGTH];
@@ -7790,16 +7790,10 @@ bool command_set_shader(command_t *cmd, const char *arg)
 
    if (apply_new_shader)
    {
+      size_t len;
       gfx_ctx_flags_t flags;
       flags.flags     = 0;
       video_context_driver_get_flags(&flags);
-
-      if (!BIT32_GET(flags.flags, video_shader_type_to_flag(type)))
-      {
-         command_reply_error(cmd, "SET_SHADER",
-               "the video driver cannot run this kind of shader");
-         return false;
-      }
 
       /* rebase on shader directory */
       if (!path_is_absolute(arg))
@@ -7807,6 +7801,28 @@ bool command_set_shader(command_t *cmd, const char *arg)
          const char *ref_path = settings->paths.directory_video_shader;
          fill_pathname_join_special(abs_arg, ref_path, arg, sizeof(abs_arg));
          arg = abs_arg;
+      }
+      /* Blanks ending the line are not the preset's name, unless a
+       * file is named so. */
+      len = strlen(arg);
+      if (     len && len < sizeof(abs_arg)
+            && (arg[len - 1] == ' ' || arg[len - 1] == '\t')
+            && !path_is_valid(arg))
+      {
+         if (arg != abs_arg)
+            memcpy(abs_arg, arg, len);
+         while (len && (abs_arg[len - 1] == ' ' || abs_arg[len - 1] == '\t'))
+            len--;
+         abs_arg[len] = '\0';
+         arg          = abs_arg;
+      }
+      type = video_shader_parse_type(arg);
+
+      if (!BIT32_GET(flags.flags, video_shader_type_to_flag(type)))
+      {
+         command_reply_error(cmd, "SET_SHADER",
+               "the video driver cannot run this kind of shader");
+         return false;
       }
       /* drivers fall back to the stock shader for a preset they
        * cannot read, and call that success */

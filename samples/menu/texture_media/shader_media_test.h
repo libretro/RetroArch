@@ -116,7 +116,28 @@ static void media_shader_check(struct menu_state *menu_st, test_viewer_t *viewer
             && stack->size == depth + 1
             && string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_SHADER_OPTIONS_STR));
-      CHECK("shader options keep normal toggle behavior", !menu_driver_dismiss_fullscreen());
+      CHECK("menu toggle on the shader options is the viewer's",
+            command_event(CMD_EVENT_MENU_TOGGLE, NULL) && stack->size == depth);
+      for (tick = 0; tick < 300 && !test_showing(viewer); tick++)
+      {
+         task_queue_check();
+         menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(),
+               config_get_ptr(), MENU_ACTION_NOOP, cpu_features_get_time_usec());
+         render(menu_st);
+      }
+      CHECK("menu toggle returns from the shader options to the same picture",
+            test_showing(viewer) && !viewer->media.settings_open
+            && thumbnail->texture == texture
+            && thumbnail->status == GFX_THUMBNAIL_STATUS_AVAILABLE);
+      for (tick = 0; tick < 300 && !viewer->media.controls.target.image; tick++)
+      {
+         menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(),
+               config_get_ptr(), MENU_ACTION_NOOP, cpu_features_get_time_usec());
+         render(menu_st);
+      }
+      CHECK("menu toggle opens the shader options again",
+            command_event(CMD_EVENT_MENU_TOGGLE, NULL)
+            && viewer->media.settings_open && stack->size == depth + 1);
       for (tick = 0; tick < 300 && !test_showing(viewer); tick++)
       {
          task_queue_check();

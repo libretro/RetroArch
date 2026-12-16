@@ -4,7 +4,8 @@
 Runs a built frontend on a display (xvfb-run -a on a runner) and checks
 what a picture in the fullscreen viewer has to keep doing while it is up:
 
-  - the menu toggle opens its shader options, and Back returns to it;
+  - the menu toggle opens its shader options, and Back or the toggle
+    again returns to it;
   - a preset set from outside (SET_SHADER) is built over frames, the
     default, and the picture is still the viewer's once it is through;
   - the next and previous shader hotkeys reach it, and the toggle
@@ -144,6 +145,18 @@ class Frontend:
             return self.title() == 'Shaders'
         self.wait(what, opened)
 
+    def enter(self, label):
+        """Opens the row named @label, once the page lists it."""
+        def entered():
+            if self.title() == label:
+                return True
+            for line in self.ask('MENU show').splitlines():
+                row = line.split('\t')
+                if len(row) > 1 and row[0].isdigit() and row[1] == label:
+                    self.ask('MENU a ' + row[0])
+            return self.title() == label
+        self.wait('%s opens' % label, entered)
+
     def back(self):
         self.ask('MENU b')
         self.frames(3)
@@ -227,6 +240,16 @@ def main():
                                      % frontend.title())
             frontend.toggle_opens_shaders('Back returns to the picture')
             print('[pass] Back from the shader options returns to the picture')
+            frontend.enter('Shader Parameters')
+            frontend.press('MENU_TOGGLE')
+            frontend.frames(3)
+            if not frontend.title().startswith('Select File'):
+                raise AssertionError('the menu toggle left a page of the '
+                                     'shader options for "%s"'
+                                     % frontend.title())
+            frontend.toggle_opens_shaders('the menu toggle returns to the picture')
+            print('[pass] the menu toggle returns from the shader options '
+                  'to the picture')
             frontend.back()
 
             before = frontend.loads(second)
@@ -243,6 +266,16 @@ def main():
                                        frontend.logged()[-4000:]))
             print('[pass] a preset set over the command port keeps the picture')
             frontend.back()
+
+            before = frontend.loads(first)
+            frontend.press('SET_SHADER ' + str(first) + ' \t')
+            frontend.wait('a preset named with blanks after it is loaded',
+                          lambda: frontend.loads(first) > before)
+            print('[pass] SET_SHADER takes a path with blanks after it')
+            before = frontend.loads(second)
+            frontend.press('SET_SHADER ' + str(second))
+            frontend.wait('the second preset is loaded again',
+                          lambda: frontend.loads(second) > before)
 
             for hotkey, preset in (('SHADER_PREV', first),
                                    ('SHADER_NEXT', second)):
