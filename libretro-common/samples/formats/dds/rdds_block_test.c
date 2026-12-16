@@ -551,8 +551,8 @@ static int check_dx10_channels(void)
          free(legacy);
       }
    {
-      static const unsigned refused[] = {33, 34, 36, 37, 38, 48, 50, 51,
-         52, 53, 54, 55, 57, 58, 59, 60, 62, 63, 64};
+      static const unsigned refused[] = {33, 34, 36, 37, 38, 48, 50,
+         52, 53, 54, 55, 57, 58, 59, 60, 62, 64};
       size_t len;
       uint8_t *legacy = make_uncompressed(1, 1, formats[3] + 1, 0, &len);
       uint8_t *dds = make_dx10(legacy, len, 35, 1);
@@ -697,6 +697,64 @@ static int check_a4b4g4r4(void)
    }
    free(legacy);
    printf("  %s: A4B4G4R4 all 65536 pixels, four alpha modes, two orders: %u failures\n",
+         bad ? "FAIL" : "ok", bad);
+   return !bad;
+}
+
+static int check_snorm_channels(void)
+{
+   static const uint32_t formats[][6] = {
+      {8,0x40,0xFF,0,0,0}, {16,0x40,0xFF,0xFF00,0,0}
+   };
+   unsigned two, alpha, order, bad = 0;
+   for (two = 0; two < 2; two++)
+   {
+      size_t len;
+      unsigned h = two ? 256 : 1, bytes = two ? 2 : 1, value;
+      unsigned pitch = 256 * bytes + 3;
+      uint8_t *legacy = make_uncompressed(256, h, formats[two], 3, &len);
+      if (!legacy) exit(2);
+      for (value = 0; value < 256 * h; value++)
+      {
+         uint8_t *p = legacy + 128 + (value / 256) * pitch + (value % 256) * bytes;
+         p[0] = (uint8_t)value;
+         if (two) p[1] = (uint8_t)(value / 256);
+      }
+      for (alpha = 0; alpha < 4; alpha++)
+      {
+         uint8_t *dds = make_dx10(legacy, len, two ? 51 : 63, alpha);
+         for (order = 0; order < 2; order++)
+         {
+            unsigned w, ih;
+            uint32_t *got = decode_image(dds, len + 20 - 3, order != 0, &w, &ih);
+            if (!got || w != 256 || ih != h) bad++;
+            else
+               for (value = 0; value < 256 * h; value++)
+               {
+                  int r = (int)(value % 256), g = two ? (int)(value / 256) : 0;
+                  uint32_t expected;
+                  if (r >= 128) r -= 256;
+                  if (g >= 128) g -= 256;
+                  if (r < -127) r = -127;
+                  if (g < -127) g = -127;
+                  expected = 0xFF000000u | ((uint32_t)(g + 128) << 8)
+                        | ((uint32_t)(r + 128) << (order ? 0 : 16))
+                        | (128u << (order ? 16 : 0));
+                  if (got[value] != expected) bad++;
+               }
+            free(got);
+         }
+         {
+            unsigned w, ih;
+            uint32_t *got = decode_image(dds, len + 20 - 4, true, &w, &ih);
+            if (got) bad++;
+            free(got);
+         }
+         free(dds);
+      }
+      free(legacy);
+   }
+   printf("  %s: R8/RG8 SNORM, all byte values/pairs and alpha modes: %u failures\n",
          bad ? "FAIL" : "ok", bad);
    return !bad;
 }
@@ -850,6 +908,7 @@ int main(void)
    ok &= check_dx10_channels();
    ok &= check_legacy_alpha();
    ok &= check_a4b4g4r4();
+   ok &= check_snorm_channels();
    printf(ok ? "rdds blocks: ok\n" : "rdds blocks: FAILED\n");
    return ok ? 0 : 1;
 }

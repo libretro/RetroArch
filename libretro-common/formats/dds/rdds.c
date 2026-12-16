@@ -58,12 +58,14 @@
  * R/RG keep absent colour channels zero; 16-bit channels use their high
  * byte. Premultiplied channels are restored to straight alpha; sRGB
  * samples retain their encoding.
+ * R8/RG8 SNORM use the BC4S/BC5S display bias: zero becomes 128, -128
+ * clamps to -127, and absent channels stay at neutral 128.
  * GPU-native BC1/2/3/4/5/7 uploads can expose the stored mip chain.
  *
  * What it does not implement: CPU decoding of mip levels beyond 0,
  * cubemap and volume surfaces, texture arrays, palettised uncompressed
  * formats, other uncompressed DXGI formats (including float, UINT/SINT
- * and SNORM), DX10 uncompressed custom alpha modes, and encoding.
+ * and other SNORM layouts), DX10 uncompressed custom alpha modes, and encoding.
  *
  * NOTE (endianness): all on-disk block and header fields are read
  * through explicit little-endian accessors, so decoding is byte-for-byte
@@ -1577,6 +1579,7 @@ typedef struct
    unsigned rmax, gmax, bmax, amax; /* (1<<bits)-1, precomputed         */
    int      lum;             /* replicate R -> G,B (DDPF_LUMINANCE)     */
    int      premul;
+   int      snorm;
    /* Fast byte-shuffle path for 8-bit byte-aligned channels: sh_[rgba]
     * name the source byte index inside a little-endian texel that feeds
     * each output channel (0xFF = "fill with 255", used for absent alpha).
@@ -1595,6 +1598,7 @@ typedef struct
    unsigned rgb_bits;      /* uncompressed only            */
    int      luminance;     /* DDPF_LUMINANCE set           */
    int      premul;
+   int      snorm;
    uint32_t rmask, gmask, bmask, amask; /* uncompressed only */
 } rdds_info_t;
 
@@ -1684,6 +1688,14 @@ static bool rdds_dxgi_masks(uint32_t dxgi, rdds_info_t *out)
    out->rgb_bits = 32;
    switch (dxgi)
    {
+      case 63: /* R8_SNORM */
+         out->rgb_bits = 8;
+         out->rmask = 0xFF; out->snorm = 1;
+         break;
+      case 51: /* R8G8_SNORM */
+         out->rgb_bits = 16;
+         out->rmask = 0xFF; out->gmask = 0xFF00; out->snorm = 1;
+         break;
       case 61: /* R8_UNORM */
          out->rgb_bits = 8;
          out->rmask = 0xFF;
@@ -1768,6 +1780,7 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
    out->row_pitch   = 0;
    out->luminance   = 0;
    out->premul      = 0;
+   out->snorm       = 0;
    out->rmask = out->gmask = out->bmask = out->amask = 0;
 
    pf_flags         = rdds_rd32(data + 80);
@@ -2561,6 +2574,7 @@ static void rdds_masks_init(const rdds_info_t *info,
    m->ab  = rdds_mask_bits(info->amask, m->as);
    m->lum = 0;
    m->premul = info->premul;
+   m->snorm = info->snorm;
 
    /* Only the 24/32bpp RGB path has a sensible zero-mask default (BGR
     * 8-8-8); 8/16bpp files that omit masks are malformed and left as
@@ -2616,8 +2630,16 @@ static void rdds_masks_init(const rdds_info_t *info,
 static INLINE uint32_t rdds_decode_one(uint32_t px,
       const rdds_rgba_masks_t *m, bool supports_rgba)
 {
-   unsigned r = rdds_scale_to_8((px >> m->rs) & m->rmax, m->rb);
-   unsigned g, b, a;
+   unsigned r, g, b, a;
+   if (m->snorm)
+   {
+      r = (px >> m->rs) & 255;
+      g = m->gb ? (px >> m->gs) & 255 : 0;
+      r = r == 128 ? 1 : r ^ 128;
+      g = g == 128 ? 1 : g ^ 128;
+      return rdds_pack(r, g, 128, 255, supports_rgba);
+   }
+   r = rdds_scale_to_8((px >> m->rs) & m->rmax, m->rb);
    if (m->premul)
    {
       unsigned raw_alpha = (px >> m->as) & m->amax;
@@ -2748,7 +2770,7 @@ static void rdds_rows_uncompressed(const rdds_info_t *info,
             case 2:  px = (uint32_t)p[0] | ((uint32_t)p[1] << 8); break;
             default: px = (uint32_t)p[0]; break;
          }
-         if (premul)
+         if (premul || m->snorm)
          {
             o[x] = rdds_decode_one(px, m, supports_rgba);
             continue;
