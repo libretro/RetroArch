@@ -1550,6 +1550,18 @@ int main(int argc,char **argv)
          gfx_media_rect_t play = viewer->media.controls.layout.buttons[0];
          unsigned px = play.x + play.w / 2;
          unsigned py = play.y + play.h / 2;
+         materialui_pointer_down(viewer, px, viewer->media.controls.layout.panel.y - 10,
+               0, NULL, NULL, 0);
+         menu_st->input_state.pointer.pos = VIDEO_POS_PACK(px, py);
+         menu_st->input_state.pointer.flags = MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED;
+         render(menu_st);
+         CHECK("dragging from the movie onto Play leaves it unhighlighted",
+               viewer->media.controls.hover < 0);
+         menu_st->input_state.pointer.flags = 0;
+         materialui_pointer_up(viewer, px, py, 0, MENU_INPUT_GESTURE_SWIPE_DOWN, NULL, NULL, 0);
+         CHECK("a movie drag ending on Play keeps playback paused",
+               gfx_thumbnail_get_playback_state(test_thumbnail(viewer),
+                  menu_st->current_time_us, &state) && state.paused);
          materialui_pointer_down(viewer, px, py, 0, NULL, NULL, 0);
          CHECK("Play captures the initial press", viewer->media.controls.press_target == 0);
          menu_st->input_state.pointer.pos = VIDEO_POS_PACK(x, y);
