@@ -63,6 +63,8 @@
  * -127/-32767; 16-bit samples round to [-127,127] before the 128 bias.
  * XR-biased RGB10A2 removes its bias/scale and clips to the 8-bit preview
  * range, restoring premultiplied colours before clipping.
+ * DX10 R8G8_B8G8/G8R8_G8B8 UNORM share red/blue between two pixels,
+ * preserve each green value and produce opaque alpha; width must be even.
  * GPU-native BC1/2/3/4/5/7 uploads can expose the stored mip chain.
  *
  * What it does not implement: CPU decoding of mip levels beyond 0,
@@ -1566,7 +1568,7 @@ enum rdds_fmt
    RDDS_FMT_BC6H_UF16,  /* DX10 unsigned HDR             */
    RDDS_FMT_BC6H_SF16,  /* DX10 signed HDR               */
    RDDS_FMT_BC7,        /* DX10 LDR RGBA                 */
-   RDDS_FMT_RGBA        /* uncompressed, mask-described  */
+   RDDS_FMT_RGBA        /* uncompressed                  */
 };
 
 /* Channel decomposition for the uncompressed path, derived from the
@@ -1601,6 +1603,7 @@ typedef struct
    size_t   row_pitch;     /* uncompressed bytes between row starts */
    unsigned rgb_bits;      /* uncompressed only            */
    int      luminance;     /* DDPF_LUMINANCE set           */
+   int      rgb_pair;      /* 1: RGBG, 2: GRGB byte order  */
    int      premul;
    int      snorm;
    int      xrbias;
@@ -1693,6 +1696,11 @@ static bool rdds_dxgi_masks(uint32_t dxgi, rdds_info_t *out)
    out->rgb_bits = 32;
    switch (dxgi)
    {
+      case 68: /* R8G8_B8G8_UNORM */
+      case 69: /* G8R8_G8B8_UNORM */
+         out->rgb_bits = 16;
+         out->rgb_pair = (dxgi == 68) ? 1 : 2;
+         break;
       case 58: /* R16_SNORM */
          out->rgb_bits = 16;
          out->rmask = 0xFFFF; out->snorm = 1;
@@ -1794,6 +1802,7 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
    out->rgb_bits    = 0;
    out->row_pitch   = 0;
    out->luminance   = 0;
+   out->rgb_pair    = 0;
    out->premul      = 0;
    out->snorm       = 0;
    out->xrbias      = 0;
@@ -1907,6 +1916,8 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
    if (out->fmt == RDDS_FMT_RGBA)
    {
       size_t packed = (size_t)out->width * (out->rgb_bits >> 3);
+      if (out->rgb_pair && (out->width & 1u))
+         return false;
       out->row_pitch = (rdds_rd32(data + 8) & RDDS_DDSD_PITCH)
             ? (size_t)rdds_rd32(data + 20) : packed;
       if (out->row_pitch < packed)
@@ -2747,6 +2758,24 @@ static void rdds_rows_uncompressed(const rdds_info_t *info,
    size_t    pitch = info->row_pitch;
    unsigned  x, y;
 
+   if (info->rgb_pair)
+   {
+      unsigned red = (info->rgb_pair == 1) ? 0 : 1;
+      unsigned blue = red + 2, green = red ^ 1u;
+      for (y = y0; y < y1; y++)
+      {
+         const uint8_t *p = data + off + (size_t)y * pitch;
+         uint32_t *o = out + (size_t)y * w;
+         for (x = 0; x < w; x += 2, p += 4)
+         {
+            o[x] = rdds_pack(p[red], p[green], p[blue], 255, supports_rgba);
+            o[x + 1] = rdds_pack(p[red], p[green + 2], p[blue], 255,
+                  supports_rgba);
+         }
+      }
+      return;
+   }
+
    /* Fastest path: 8/16bpp with a prebuilt packed-value table.  The row
     * loop is a single indexed load per texel - no shifts, scales or
     * masks - which makes the narrow formats memory-bound rather than
@@ -2994,11 +3023,11 @@ static bool rdds_begin(rdds_t *rdds, size_t size, bool supports_rgba)
       rdds_masks_init(info, &rdds->m);
       rdds->rows_total = info->height;
       texels_per_row   = (size_t)info->width;
-      /* 8/16bpp: a build-once packed-value table turns the row loop into
-       * a single load per texel.  Skip it for the 24/32bpp shuffle path
+      /* Mask-described 8/16bpp: a packed-value table turns the row loop into
+       * a single load per texel. Skip pairs and the 24/32bpp shuffle path
        * (a 32-bit table would be 16 GiB) and tolerate OOM by falling
        * back to the scalar decode. */
-      if (rdds->m.bpp <= 2)
+      if (rdds->m.bpp <= 2 && !info->rgb_pair)
          rdds->lut = rdds_build_lut(&rdds->m, supports_rgba);
    }
    else

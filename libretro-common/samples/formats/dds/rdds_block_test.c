@@ -882,6 +882,110 @@ static int check_xr_bias(void)
    return !bad;
 }
 
+static int check_rgb_pairs(void)
+{
+   static const uint32_t format[] = {16,0x40,0xF800,0x7E0,0x1F,0};
+   static const unsigned widths[] = {2, 6, 130};
+   static const unsigned heights[] = {1, 3, 129};
+   static const unsigned pads[] = {0, 1, 7, 16};
+   unsigned f, wi, hi, pi, alpha, order, tail, cases = 0, bad = 0;
+   for (f = 0; f < 2; f++)
+      for (wi = 0; wi < 3; wi++)
+         for (hi = 0; hi < 3; hi++)
+            for (pi = 0; pi < 4; pi++)
+            {
+               unsigned w = widths[wi], h = heights[hi], y, pair;
+               size_t len, pitch = (size_t)w * 2 + pads[pi];
+               uint8_t *legacy = make_uncompressed(w, h, format, pads[pi], &len);
+               if (!legacy) exit(2);
+               for (y = 0; y < h; y++)
+                  for (pair = 0; pair < w / 2; pair++)
+                  {
+                     uint8_t *p = legacy + 128 + (size_t)y * pitch + pair * 4;
+                     unsigned red = f ? 1 : 0, green = red ^ 1u;
+                     p[red] = (uint8_t)(pair * 29 + y * 71);
+                     p[red + 2] = (uint8_t)(pair * 61 + y * 37);
+                     p[green] = (uint8_t)(pair * 43 + y * 17);
+                     p[green + 2] = (uint8_t)(255 - p[green]);
+                  }
+               for (alpha = 0; alpha < 4; alpha++)
+               {
+                  uint8_t *dds = make_dx10(legacy, len, 68 + f, alpha);
+                  for (order = 0; order < 2; order++)
+                     for (tail = 0; tail < 2; tail++)
+                     {
+                        unsigned iw, ih, x;
+                        uint32_t *got = decode_image(dds,
+                              len + 20 - (tail ? pads[pi] : 0), order != 0, &iw, &ih);
+                        if (!got || iw != w || ih != h) bad++;
+                        else
+                           for (y = 0; y < h; y++)
+                              for (x = 0; x < w; x++)
+                              {
+                                 unsigned r = ((x / 2) * 29 + y * 71) & 255;
+                                 unsigned b = ((x / 2) * 61 + y * 37) & 255;
+                                 unsigned g = ((x / 2) * 43 + y * 17) & 255;
+                                 uint32_t want;
+                                 if (x & 1u) g = 255 - g;
+                                 want = 0xFF000000u | ((uint32_t)g << 8)
+                                       | ((uint32_t)r << (order ? 0 : 16))
+                                       | ((uint32_t)b << (order ? 16 : 0));
+                                 if (got[(size_t)y * w + x] != want) bad++;
+                              }
+                        cases++;
+                        free(got);
+                     }
+                  {
+                     unsigned iw, ih;
+                     uint32_t *got = decode_image(dds,
+                           len + 20 - pads[pi] - 1, true, &iw, &ih);
+                     if (got) bad++;
+                     free(got);
+                  }
+                  free(dds);
+               }
+               free(legacy);
+            }
+   for (f = 0; f < 2; f++)
+   {
+      unsigned mode;
+      for (mode = 0; mode < 13; mode++)
+      {
+         size_t len;
+         unsigned iw, ih;
+         uint8_t *legacy = make_uncompressed(6, 3, format, 0, &len);
+         uint8_t *dds = make_dx10(legacy, len, 68 + f, 0);
+         uint32_t *got;
+         switch (mode)
+         {
+            case 0: put32(dds + 16, 5); break;
+            case 1: put32(dds + 20, 0); break;
+            case 2: put32(dds + 20, 11); break;
+            case 3: put32(dds + 20, 0xFFFFFFFFu); break;
+            case 4: put32(dds + 132, 2); break;
+            case 5: put32(dds + 136, 4); break;
+            case 6: put32(dds + 140, 0); break;
+            case 7: put32(dds + 140, 2); break;
+            case 8: put32(dds + 144, 4); break;
+            case 9: put32(dds + 144, 7); break;
+            case 10: put32(dds + 16, 1); break;
+            default:
+               put32(dds + 8, mode == 11 ? 0x1007 : 0x81007);
+               put32(dds + 20, 0xFFFFFFFFu);
+               break;
+         }
+         got = decode_image(dds, len + 20, true, &iw, &ih);
+         if ((mode < 11 && got) || (mode >= 11 && !got)) bad++;
+         free(got);
+         free(dds);
+         free(legacy);
+      }
+   }
+   printf("  %s: DX10 RGBG/GRGB pairs, %u comparisons, %u failures\n",
+         bad ? "FAIL" : "ok", cases, bad);
+   return !bad;
+}
+
 int main(void)
 {
    uint8_t out[64];
@@ -1034,6 +1138,7 @@ int main(void)
    ok &= check_snorm_channels();
    ok &= check_snorm16_channels();
    ok &= check_xr_bias();
+   ok &= check_rgb_pairs();
    printf(ok ? "rdds blocks: ok\n" : "rdds blocks: FAILED\n");
    return ok ? 0 : 1;
 }
