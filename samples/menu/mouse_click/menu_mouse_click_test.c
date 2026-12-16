@@ -1,4 +1,4 @@
-/* A mouse in the menu: left click, right click, wheel and movement.
+/* Menu mouse and touchscreen input through the real frame loop.
  *
  * Links the shipping RetroArch objects with only main() replaced and
  * drives the real frame loop, runloop_iterate(), with a scripted input
@@ -71,6 +71,8 @@ struct mouse
 {
    int16_t x, y;
    bool    left, right, wheel_up, wheel_down;
+   int16_t touch_y;
+   bool    touch;
 };
 
 static struct mouse held;     /* what the "user" is doing */
@@ -94,11 +96,20 @@ static int16_t scripted_input_state(
       unsigned port, unsigned device, unsigned idx, unsigned id)
 {
    (void)data; (void)joypad; (void)joypad_info;
-   (void)binds; (void)idx;
+   (void)binds;
 
    if (port != 0)
       return 0;
 
+   if ((device == RETRO_DEVICE_POINTER || device == RARCH_DEVICE_POINTER_SCREEN)
+         && idx == 0)
+   {
+      if (id == RETRO_DEVICE_ID_POINTER_PRESSED)
+         return latched.touch;
+      if (id == RETRO_DEVICE_ID_POINTER_Y)
+         return latched.touch_y;
+      return 0;
+   }
    if (device == RARCH_DEVICE_MOUSE_SCREEN)
    {
       if (id == RETRO_DEVICE_ID_MOUSE_X)
@@ -427,6 +438,59 @@ static void lane_reenable_mouse(bool keep_held)
    CHECK(stack_depth() == depth, "fresh right click did not go back after resume");
 }
 
+static void lane_reenable_touch(void)
+{
+   settings_t *settings = config_get_ptr();
+   int row = entry_index("settings");
+   size_t depth = stack_depth();
+   unsigned height = VIDEO_SCALE_H(disp_get_ptr()->framebuf_dims);
+   unsigned had = failures;
+
+   if (!height || row < 0 || !point_at(0) || !point_at((unsigned)row))
+   {
+      CHECK(false, "could not locate Settings for touchscreen input");
+      return;
+   }
+
+   /* Use the same row, in normalized touchscreen coordinates. */
+   held.touch_y = (int16_t)((int)(((unsigned)held.y * 65535 + height / 2) / height) - 32767);
+   frames(3);
+   held.touch = true;
+   frames(3);
+   CHECK(menu_state_get_ptr()->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN
+         && pointed_entry() == (unsigned)row, "touch did not reach Settings");
+   settings->bools.menu_pointer_enable = false;
+   frames(3);
+   settings->bools.menu_pointer_enable = true;
+   frames(3);
+   held.touch = false;
+   frames(3);
+   CHECK(stack_depth() == depth, "an interrupted touch opened Settings");
+
+   held.touch = true;
+   frames(3);
+   settings->bools.menu_pointer_enable = false;
+   held.touch = false;
+   frames(3);
+   settings->bools.menu_pointer_enable = true;
+   frames(3);
+   CHECK(stack_depth() == depth, "touch polling replayed a missed release");
+
+   held.touch = true;
+   frames(3);
+   settings->bools.menu_mouse_enable = false;
+   frames(2);
+   held.touch = false;
+   frames(10);
+   CHECK(stack_depth() == depth + 1, "disabling the mouse interrupted a valid tap");
+   settings->bools.menu_mouse_enable = true;
+   frames(3);
+   if (stack_depth() > depth)
+      click(true, 3);
+   if (had == failures)
+      fprintf(stderr, "[pass] touchscreen taps survive independent mouse toggles\n");
+}
+
 static void lane_disable_during_drag(void)
 {
    settings_t *settings = config_get_ptr();
@@ -528,6 +592,7 @@ int main(int argc, char *argv[])
    config_get_ptr()->bools.menu_pointer_enable = true;
    lane_reenable_mouse(false);
    lane_reenable_mouse(true);
+   lane_reenable_touch();
    config_get_ptr()->bools.menu_pointer_enable = false;
    lane_disable_during_drag();
 
