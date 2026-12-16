@@ -639,6 +639,16 @@ jobs:
           make -C samples/frontend/android_second_surface clean check CC=x86_64-w64-mingw32-gcc EXE=.exe RUNNER=wine
           make -C samples/frontend/android_second_surface clean
 
+      - name: Build and run os_version_test (ASan + UBSan, mingw + Wine)
+        shell: bash
+        run: |
+          set -eu
+          . "$GITHUB_WORKSPACE/.github/workflows/scripts/wine-server.sh"
+          # The webOS version and Android device names for the log.
+          make -C samples/frontend/os_version clean check SANITIZER=address,undefined
+          make -C samples/frontend/os_version clean check CC=x86_64-w64-mingw32-gcc EXE=.exe RUNNER=wine
+          make -C samples/frontend/os_version clean
+
       - name: Build and run mapped_port_test and mapped_port_openxr_test (ASan + UBSan, mingw + Wine)
         shell: bash
         working-directory: samples/input/mapped_port

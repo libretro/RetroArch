@@ -1146,19 +1146,22 @@ void ANativeActivity_onCreate(ANativeActivity* activity,
 
 void frontend_android_get_manufacturer_model(char *s, size_t len)
 {
-   char manufacturer[PROP_VALUE_MAX] = {0};
-   char model[PROP_VALUE_MAX]        = {0};
+   size_t _len;
 
    if (!s || len == 0)
       return;
 
-   __system_property_get("ro.product.manufacturer", manufacturer);
-   __system_property_get("ro.product.model", model);
+   s[0] = '\0';
+   /* Both properties are read in place, PROP_VALUE_MAX bytes each */
+   if (len < PROP_VALUE_MAX * 2)
+      return;
 
-   if (manufacturer[0])
-      manufacturer[0] = (char)toupper((unsigned char)manufacturer[0]);
-
-   snprintf(s, len, "%s %s", manufacturer, model);
+   __system_property_get("ro.product.manufacturer", s);
+   s[0]      = (char)toupper((unsigned char)s[0]);
+   _len      = strlen(s);
+   s[_len++] = ' ';
+   s[_len]   = '\0';
+   __system_property_get("ro.product.model", s + _len);
 }
 
 void frontend_android_get_name(char *s, size_t len)
@@ -2946,105 +2949,91 @@ static enum frontend_architecture frontend_unix_get_arch(void)
 }
 
 #ifdef WEBOS
-const char *retroarch_get_webos_version(char *s, size_t len,
-                                       int *major, int *minor)
+/* name and release are lent from the file's buffer */
+static bool webos_os_info_member(void *context,
+      const rjson_span_t *name, const rjson_span_t *value)
 {
-   static char pretty[128];
+   rjson_span_t *info = (rjson_span_t*)context;
+   if (value->type != RJSON_STRING)
+      return true;
+   if (rjson_string_equal(name->data, name->length, "webos_name"))
+      info[0] = *value;
+   else if (rjson_string_equal(name->data, name->length, "webos_release"))
+      info[1] = *value;
+   return true;
+}
 
-   FILE *f = fopen("/usr/lib/os-release", "r");
-   if (!f)
+/* val may start with its quote */
+static void webos_parse_version(const char *val, int *major, int *minor)
+{
+   char *end;
+   if (*val == '"' || *val == '\'')
+      val++;
+   *major = (int)strtol(val, &end, 10);
+   *minor = (*end == '.') ? (int)strtol(end + 1, NULL, 10) : 0;
+}
+
+static size_t webos_get_version(char *s, size_t len, int *major, int *minor)
+{
+   char buf[4096];
+   size_t n;
+   size_t _len = 0;
+   FILE *f     = fopen("/usr/lib/os-release", "r");
+
+   if (f)
    {
-      /* fallback to nyx os_info.json */
-      f = fopen("/var/run/nyx/os_info.json", "r");
-      if (!f)
-         return strlcpy_lit(s, "webOS (unknown)", len), "webOS (unknown)";
-
-      /* read whole file into buffer */
-      char buf[4096];
-      size_t n = fread(buf, 1, sizeof(buf)-1, f);
-      fclose(f);
-      buf[n] = '\0';
-
-      rjson_t *json = rjson_open_string(buf, n);
-      enum rjson_type t;
-      const char *key = NULL, *val = NULL;
-      const char *name_str = NULL, *release_str = NULL;
-
-      while ((t = rjson_next(json)) != RJSON_DONE && t != RJSON_ERROR)
+      while (fgets(buf, sizeof(buf), f))
       {
-         if (t == RJSON_STRING)
+         if (!strncmp(buf, "PRETTY_NAME=", 12))
          {
-            key = rjson_get_string(json, NULL);
-            t = rjson_next(json);
-            if (t == RJSON_STRING)
+            char *val = buf + 12;
+            n         = strcspn(val, "\r\n");
+            if (n > 1 && (*val == '"' || *val == '\'') && val[n - 1] == *val)
             {
-               val = rjson_get_string(json, NULL);
-               if (strcmp(key, "webos_name") == 0)
-                  name_str = val;
-               else if (strcmp(key, "webos_release") == 0)
-                  release_str = val;
-            }
-         }
-      }
-      rjson_free(json);
-
-      if (name_str && release_str)
-         snprintf(pretty, sizeof(pretty), "%s %s", name_str, release_str);
-      else if (name_str)
-         snprintf(pretty, sizeof(pretty), "%s", name_str);
-      else
-         snprintf(pretty, sizeof(pretty), "webOS (unknown)");
-
-      if (release_str) {
-         char *endptr = NULL;
-         long maj = strtol(release_str, &endptr, 10);
-         if (major) *major = (int)maj;
-         if (endptr && *endptr == '.' && minor)
-            *minor = (int)strtol(endptr+1, NULL, 10);
-         else if (minor)
-            *minor = 0;
-      }
-
-      return strlcpy(s, pretty, len), pretty;
-   }
-
-   char line[256];
-   while (fgets(line, sizeof(line), f))
-   {
-      if (strncmp(line, "PRETTY_NAME=", 12) == 0)
-      {
-         char *val = line + 12;
-         char *nl = strchr(val, '\n');
-         if (nl) *nl = '\0';
-         if ((val[0] == '"' || val[0] == '\'')) {
-            size_t l = strlen(val);
-            if (l > 1 && val[l-1] == val[0]) {
-               val[l-1] = '\0';
                val++;
+               n -= 2;
+            }
+            val[n] = '\0';
+            _len   = strlcpy(s, val, len);
+         }
+         else if (!strncmp(buf, "VERSION_ID=", 11))
+            webos_parse_version(buf + 11, major, minor);
+      }
+      fclose(f);
+   }
+   else if ((f = fopen("/var/run/nyx/os_info.json", "r")))
+   {
+      rjson_span_t root;
+      rjson_span_t info[2];
+
+      n      = fread(buf, 1, sizeof(buf) - 1, f);
+      buf[n] = '\0';
+      fclose(f);
+      memset(info, 0, sizeof(info));
+
+      if (rjson_read_span(buf, n, &root, webos_os_info_member, info))
+      {
+         if (     info[0].data
+               && !rjson_decode_string(info[0].data, info[0].length,
+                     s, len, &_len))
+            _len = 0;
+         if (info[1].data)
+         {
+            webos_parse_version(info[1].data, major, minor);
+            if (     _len && _len + 1 < len
+                  && rjson_decode_string(info[1].data, info[1].length,
+                     s + _len + 1, len - _len - 1, &n))
+            {
+               s[_len] = ' ';
+               _len   += n + 1;
             }
          }
-         strlcpy(pretty, val, sizeof(pretty));
-      }
-      else if (strncmp(line, "VERSION_ID=", 11) == 0)
-      {
-         char *val = line + 11;
-         char *nl = strchr(val, '\n');
-         if (nl) *nl = '\0';
-         char *endptr = NULL;
-         long maj = strtol(val, &endptr, 10);
-         if (major) *major = (int)maj;
-         if (endptr && *endptr == '.' && minor)
-            *minor = (int)strtol(endptr+1, NULL, 10);
-         else if (minor)
-            *minor = 0;
       }
    }
-   fclose(f);
 
-   if (pretty[0] == '\0')
-      strlcpy_lit(pretty, "webOS (unknown)", sizeof(pretty));
-
-   return strlcpy(s, pretty, len), pretty;
+   if (!_len)
+      _len = strlcpy_lit(s, "webOS (unknown)", len);
+   return _len;
 }
 #endif
 
@@ -3076,7 +3065,7 @@ static size_t frontend_unix_get_os(char *s,
 #elif defined(__HAIKU__)
    _len = strlcpy_lit(s, "Haiku", len);
 #elif defined(WEBOS)
-   _len = strlcpy(s, retroarch_get_webos_version(s, len, major, minor), len);
+   _len = webos_get_version(s, len, major, minor);
 #else
    _len = strlcpy_lit(s, "Linux", len);
 #endif
