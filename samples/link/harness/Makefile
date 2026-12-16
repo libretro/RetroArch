@@ -153,6 +153,7 @@ HARNESS_SOURCES := link_harness.c link_scenario.c link_console.c
 LINK_SOURCES    := $(LRC)/link/link_bus.c $(LRC)/link/link_sched.c
 LIBCO_SOURCES   := $(LRC)/libco/libco.c
 LRC_SOURCES     := \
+	$(LRC)/memmap/memmap.c \
 	$(LRC)/dynamic/dylib.c \
 	$(LRC)/encodings/encoding_utf.c \
 	$(LRC)/encodings/encoding_xxh64.c \

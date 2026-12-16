@@ -25,6 +25,7 @@
 #include <string.h>
 
 #include <libco.h>
+#include <memmap.h>
 #include <retro_atomic.h>
 #include <link/link_sched.h>
 
@@ -54,6 +55,8 @@ struct link_sched_mark   /* one entry of a console's previous advance */
 struct link_sched_console
 {
    cothread_t thread;
+   void *stack;                          /* the guarded stack, NULL for co_create's */
+   size_t stack_len;
    link_sched_run_t run;
    void *user;
    struct retro_link_wait *const *waits; /* the core's list of a parked advance's entries */
@@ -675,7 +678,8 @@ void link_sched_free(link_sched_t *s)
       return;
    for (c = 0; c < s->count; c++)
    {
-      co_delete(s->consoles[c].thread);
+      link_cothread_delete(s->consoles[c].thread, s->consoles[c].stack,
+            s->consoles[c].stack_len);
       free(s->consoles[c].marks);
    }
    free(s->consoles);
@@ -689,14 +693,76 @@ void link_sched_free(link_sched_t *s)
    free(s);
 }
 
+/* A thread's stack where none is asked for: the executable's reserve on
+ * Windows, which is what its main thread has, else 8 MiB */
+static size_t link_cothread_default_stack(void)
+{
+#if defined(_WIN32) && !defined(_XBOX)
+   const unsigned char *image = (const unsigned char*)GetModuleHandleA(NULL);
+   if (image)
+   {
+      const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER*)image;
+      const IMAGE_NT_HEADERS *nt  = (const IMAGE_NT_HEADERS*)
+         (image + dos->e_lfanew);
+      if (     dos->e_magic == IMAGE_DOS_SIGNATURE
+            && nt->Signature == IMAGE_NT_SIGNATURE
+            && nt->OptionalHeader.SizeOfStackReserve)
+         return (size_t)nt->OptionalHeader.SizeOfStackReserve;
+   }
+   return LINK_SCHED_DEFAULT_STACK;
+#else
+   return 8 * 1024 * 1024;
+#endif
+}
+
+cothread_t link_cothread_create(size_t stack_size, void (*entry)(void),
+      void **stack, size_t *stack_len)
+{
+   size_t page = mempagesize();
+   cothread_t thread;
+   unsigned char *base;
+
+   *stack     = NULL;
+   *stack_len = 0;
+   if (!stack_size)
+      stack_size = page ? link_cothread_default_stack()
+                        : LINK_SCHED_DEFAULT_STACK;
+   if (stack_size > UINT_MAX)
+      return NULL;
+   if (page)
+   {
+      size_t len = (stack_size + page - 1) & ~(page - 1);
+      /* the guard: the lowest page, reserved and never committed */
+      if (     len <= UINT_MAX && len + page > len
+            && (base = (unsigned char*)memreserve(len + page)))
+      {
+         if (     memcommit(base + page, len)
+               && (thread = co_derive(base + page, (unsigned)len, entry)))
+         {
+            *stack     = base;
+            *stack_len = len + page;
+            return thread;
+         }
+         memrelease(base, len + page);
+      }
+   }
+   return co_create((unsigned)stack_size, entry);
+}
+
+void link_cothread_delete(cothread_t thread, void *stack, size_t stack_len)
+{
+   if (stack)
+      memrelease(stack, stack_len);
+   else if (thread)
+      co_delete(thread);
+}
+
 int link_sched_add(link_sched_t *s, link_sched_run_t run, void *user, size_t stack_size)
 {
    struct link_sched_console *consoles, *k;
    struct link_sched_stuck *stuck;
    if (!s || !run || s->framing || s->count >= INT_MAX)
       return -1;
-   if (!stack_size)
-      stack_size = LINK_SCHED_DEFAULT_STACK;
    if (stack_size > UINT_MAX)
       return -1;
    if (!(consoles = (struct link_sched_console*)realloc(s->consoles,
@@ -709,7 +775,8 @@ int link_sched_add(link_sched_t *s, link_sched_run_t run, void *user, size_t sta
    s->stuck = stuck;
    k        = &consoles[s->count];
    memset(k, 0, sizeof(*k));
-   if (!(k->thread = co_create((unsigned)stack_size, link_sched_entry)))
+   if (!(k->thread = link_cothread_create(stack_size, link_sched_entry,
+               &k->stack, &k->stack_len)))
       return -1;
    k->run   = run;
    k->user  = user;

@@ -91,6 +91,8 @@ enum core_session_npco_state_t
 static bool core_session_in_retro_run[RUNLOOP_CONSOLES];
 static cothread_t core_session_npco_main;
 static cothread_t core_session_npco_threads[RUNLOOP_CONSOLES];
+static void *core_session_npco_stacks[RUNLOOP_CONSOLES];
+static size_t core_session_npco_stack_lens[RUNLOOP_CONSOLES];
 static unsigned core_session_npco_count;
 static enum core_session_npco_state_t
    core_session_npco_state[RUNLOOP_CONSOLES];
@@ -797,8 +799,12 @@ static void core_session_npco_destroy(void)
    {
       if (core_session_npco_threads[k])
       {
-         co_delete(core_session_npco_threads[k]);
-         core_session_npco_threads[k] = NULL;
+         link_cothread_delete(core_session_npco_threads[k],
+               core_session_npco_stacks[k],
+               core_session_npco_stack_lens[k]);
+         core_session_npco_threads[k]     = NULL;
+         core_session_npco_stacks[k]      = NULL;
+         core_session_npco_stack_lens[k]  = 0;
       }
       core_session_npco_state[k]   = CORE_SESSION_NPCO_DONE;
       core_session_npco_park_q[k]  = 0;
@@ -1553,8 +1559,9 @@ static void core_session_npco_create(void)
    core_session_npco_main = co_active();
    for (k = 0; k < n; k++)
    {
-      core_session_npco_threads[k] = co_create(
-            CORE_SESSION_BUS_STACK, core_session_npco_entry);
+      core_session_npco_threads[k] = link_cothread_create(
+            CORE_SESSION_BUS_STACK, core_session_npco_entry,
+            &core_session_npco_stacks[k], &core_session_npco_stack_lens[k]);
       if (!core_session_npco_threads[k])
       {
          core_session_npco_destroy();

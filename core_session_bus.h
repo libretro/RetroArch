@@ -28,7 +28,7 @@
 #include <link/link_bus.h>
 #include <link/link_sched.h>
 
-/* A sanitizer's frames are larger, and libco's stacks have no guard */
+/* A sanitizer's frames are larger */
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
 #define CORE_SESSION_BUS_STACK 8388608
 #elif defined(__has_feature)
@@ -36,8 +36,9 @@
 #define CORE_SESSION_BUS_STACK 8388608
 #endif
 #endif
+/* else a thread's default, guarded: see link_cothread_create */
 #ifndef CORE_SESSION_BUS_STACK
-#define CORE_SESSION_BUS_STACK LINK_SCHED_DEFAULT_STACK
+#define CORE_SESSION_BUS_STACK 0
 #endif
 
 /* The ports kept of a console's port list */

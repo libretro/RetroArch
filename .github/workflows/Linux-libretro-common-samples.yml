@@ -570,6 +570,8 @@ jobs:
             link_bus_test
             # The link scheduler: consoles on libco cothreads over the bus.
             link_sched_test
+            # Its cothreads' guarded stacks: a fault below one kills a child.
+            link_cothread_test
             rdds_block_test
             faulthandler_test
             memshm_area_test

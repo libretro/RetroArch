@@ -23,6 +23,7 @@
 #ifndef __LIBRETRO_SDK_LINK_SCHED_H
 #define __LIBRETRO_SDK_LINK_SCHED_H
 
+#include <libco.h>
 #include <link/link_bus.h>
 
 RETRO_BEGIN_DECLS
@@ -39,6 +40,9 @@ RETRO_BEGIN_DECLS
  * HAVE_THREADS and RETRO_ATOMIC_HAS_PTR, not on PS2 or PSP). No clock,
  * lock, thread or wait. */
 
+/* A cothread's stack where none is asked for and the platform cannot
+ * reserve memory; where it can, the stack is a thread's default (8 MiB,
+ * on Windows the executable's own reserve) */
 #define LINK_SCHED_DEFAULT_STACK 1048576
 #define LINK_SCHED_SPIN_LIMIT    1024
 
@@ -82,6 +86,16 @@ struct link_sched_stats
 
 link_sched_t *link_sched_new(link_bus_t *bus);
 void link_sched_free(link_sched_t *s);                      /* only after every core's retro_deinit: no core thread may still make a link call */
+/* A cothread on a stack of stack_size bytes (0: a thread's default)
+ * with an inaccessible page below it, so an overflow faults rather than
+ * writing over the heap, where the platform can reserve memory and the
+ * libco backend take it; else co_create's. What link_cothread_delete
+ * is given back goes in *stack and *stack_len (NULL and 0 for
+ * co_create's). NULL on failure. */
+cothread_t link_cothread_create(size_t stack_size, void (*entry)(void),
+      void **stack, size_t *stack_len);
+void link_cothread_delete(cothread_t thread, void *stack, size_t stack_len);
+
 int link_sched_add(link_sched_t *s, link_sched_run_t run, void *user, size_t stack_size); /* console number or -1; 0 = default stack */
 void link_sched_set_pick(link_sched_t *s, enum link_sched_pick pick, uint32_t seed);
 bool link_sched_environment(link_sched_t *s, void *data);   /* RETRO_ENVIRONMENT_GET_LINK_INTERFACE */
