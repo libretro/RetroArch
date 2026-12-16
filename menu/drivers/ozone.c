@@ -10746,6 +10746,18 @@ static enum menu_action ozone_parse_menu_entry_action(
       case MENU_ACTION_RIGHT:
          ozone->flags &= ~OZONE_FLAG_CURSOR_MODE;
 
+         /* Without a sidebar, Right keeps its fast-scroll binding until
+          * the final root entry, where another Right can reach More. */
+         if (ozone->depth == 1 && !ozone->more_dispatching
+               && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
+               && !(ozone->flags2 & (OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS
+                     | OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS))
+               && (ozone->show_sidebar || (selection_total
+                     && selection == selection_total - 1
+                     && !is_current_entry_settings))
+               && ozone_open_more(ozone, menu_st))
+            return MENU_ACTION_NOOP;
+
          if (!ozone->show_sidebar)
             break;
 
@@ -10753,11 +10765,6 @@ static enum menu_action ozone_parse_menu_entry_action(
          {
             if (ozone->depth == 1)
             {
-               if (!ozone->more_dispatching
-                     && !(ozone->flags2 & (OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS
-                           | OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS))
-                     && ozone_open_more(ozone, menu_st))
-                  return MENU_ACTION_NOOP;
                new_action = MENU_ACTION_NOOP;
                ozone_start_cursor_wiggle(ozone, MENU_ACTION_RIGHT);
             }
@@ -13752,6 +13759,7 @@ static void ozone_draw_footer(
    bool menu_core_enable                  = ((video_info->menu.flags & VIDEO_MENU_FLAG_CORE_ENABLE) ? true : false);
    bool input_menu_swap_ok_cancel_buttons = video_info->input_menu_swap_ok_cancel_buttons;
    size_t selection                       = ozone->selection;
+   size_t entries_end                     = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0)->size;
    float *col                             = ozone->theme_dynamic.entries_icon;
    float scale_factor                     = ozone->last_scale_factor;
    float footer_margin                    = 40 * scale_factor;
@@ -14408,7 +14416,10 @@ static void ozone_draw_footer(
             TEXT_ALIGN_LEFT, 1.0f, false, 1.0f, false);
 
       gfx_display_draw_text(ozone->fonts.footer.font,
-            (ozone->depth == 1 && ozone->show_sidebar
+            (ozone->depth == 1
+                  && (ozone->show_sidebar || (entries_end
+                        && selection == entries_end - 1
+                        && !ozone_is_current_entry_settings(selection)))
                   && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
                   && !(ozone->flags2 & (OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS
                         | OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS))) ? ">" : "...",

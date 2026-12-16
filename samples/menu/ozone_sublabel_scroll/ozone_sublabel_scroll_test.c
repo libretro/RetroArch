@@ -452,6 +452,53 @@ int main(int argc, char *argv[])
       ozone->more_items[0].action = MENU_ACTION_SEARCH;
       ozone->more_items[1].label = "Info";
       ozone->more_items[1].action = MENU_ACTION_INFO;
+      {
+         bool saved_sidebar = ozone->show_sidebar;
+         unsigned saved_flags = ozone->flags;
+         unsigned saved_flags2 = ozone->flags2;
+         unsigned saved_depth = ozone->depth;
+         ozone->show_sidebar = false;
+         ozone->depth = 1;
+         ozone->flags &= ~OZONE_FLAG_CURSOR_IN_SIDEBAR;
+         ozone->flags2 &= ~(OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS
+               | OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS);
+         menu_st->selection_ptr = entries()->size - 1;
+         CHECK(ozone_parse_menu_entry_action(ozone, false, false, MENU_ACTION_RIGHT)
+               == MENU_ACTION_NOOP && ozone->more_open,
+               "hidden-sidebar root endpoint cannot open More", 0, 0);
+         ozone_more_input(ozone, menu_st, MENU_ACTION_CANCEL);
+         menu_st->selection_ptr = 0;
+         CHECK(ozone_parse_menu_entry_action(ozone, false, false, MENU_ACTION_RIGHT)
+               == MENU_ACTION_RIGHT && !ozone->more_open,
+               "More replaces hidden-sidebar fast scroll before endpoint", 0, 0);
+         menu_st->selection_ptr = entries()->size - 1;
+         ozone->depth = 2;
+         CHECK(ozone_parse_menu_entry_action(ozone, false, false, MENU_ACTION_RIGHT)
+               == MENU_ACTION_RIGHT && !ozone->more_open,
+               "More replaces submenu Right action", 0, 0);
+         ozone->depth = 1;
+         ozone->more_dispatching = true;
+         CHECK(ozone_parse_menu_entry_action(ozone, false, false, MENU_ACTION_RIGHT)
+               == MENU_ACTION_RIGHT && !ozone->more_open,
+               "overflow Right recursively reopens More", 0, 0);
+         ozone->more_dispatching = false;
+         ozone->flags2 |= OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS;
+         CHECK(ozone_parse_menu_entry_action(ozone, false, false, MENU_ACTION_RIGHT)
+               == MENU_ACTION_RIGHT && !ozone->more_open,
+               "More opens during fullscreen transition", 0, 0);
+         ozone->flags2 &= ~OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS;
+         ozone->show_sidebar = true;
+         menu_st->selection_ptr = 0;
+         CHECK(ozone_parse_menu_entry_action(ozone, false, false, MENU_ACTION_RIGHT)
+               == MENU_ACTION_NOOP && ozone->more_open,
+               "visible-sidebar root cannot open More", 0, 0);
+         ozone_more_input(ozone, menu_st, MENU_ACTION_CANCEL);
+         ozone->show_sidebar = saved_sidebar;
+         ozone->flags = saved_flags;
+         ozone->flags2 = saved_flags2;
+         ozone->depth = saved_depth;
+         menu_st->selection_ptr = saved_selection;
+      }
       CHECK(ozone_open_more(ozone, menu_st), "More does not open", 0, 0);
       ozone->pointer.pos = VIDEO_POS_PACK(200, 200);
       CHECK(ozone_more_input(ozone, menu_st, MENU_ACTION_DOWN) == MENU_ACTION_NOOP
