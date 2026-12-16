@@ -5042,7 +5042,7 @@ static void materialui_render(void *data,
       /* Check whether this is the last on screen entry */
       else if (!last_entry_found)
       {
-         if (entry_y > ((int)dims_h - (int)VIDEO_SCALE_H(mui->nav_bar_layout_dims) - (int)mui->status_bar.height))
+         if (entry_y >= ((int)dims_h - (int)VIDEO_SCALE_H(mui->nav_bar_layout_dims) - (int)mui->status_bar.height))
          {
             /* Current entry is off screen - get index
              * of previous entry */
@@ -5070,7 +5070,7 @@ static void materialui_render(void *data,
          if (((unsigned)pointer_x >  mui->landscape_optimization.border_width) &&
              ((unsigned)pointer_x <  dims_w - mui->browser_pane_width - mui->landscape_optimization.border_width - VIDEO_SCALE_W(mui->nav_bar_layout_dims)) &&
              ((unsigned)pointer_y >= header_height) &&
-             ((unsigned)pointer_y <= dims_h - VIDEO_SCALE_H(mui->nav_bar_layout_dims) - mui->status_bar.height))
+             ((unsigned)pointer_y < dims_h - VIDEO_SCALE_H(mui->nav_bar_layout_dims) - mui->status_bar.height))
          {
             /* Check if pointer is within the bounds of the
              * current entry */
@@ -7489,7 +7489,7 @@ MUI_NOINLINE static void materialui_render_entry_touch_feedback(
          && ((unsigned)VIDEO_POS_X(pointer_target) < video_width - mui->browser_pane_width
                - mui->landscape_optimization.border_width - VIDEO_SCALE_W(mui->nav_bar_layout_dims))
          && ((unsigned)VIDEO_POS_Y(pointer_target) >= header_height)
-         && ((unsigned)VIDEO_POS_Y(pointer_target) <= video_height - VIDEO_SCALE_H(mui->nav_bar_layout_dims) - mui->status_bar.height);
+         && ((unsigned)VIDEO_POS_Y(pointer_target) < video_height - VIDEO_SCALE_H(mui->nav_bar_layout_dims) - mui->status_bar.height);
 
    /* Touch feedback highlight fades in when pointer
     * is held stationary on a menu entry */
