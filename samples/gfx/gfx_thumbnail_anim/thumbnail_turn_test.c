@@ -153,6 +153,31 @@ int gt_thumbnail_turn_test(void)
       }
    }
 
+   /* Ordinary cover art keeps its pixel aspect. A media preview with
+    * an explicit display aspect carries it through the draw snapshot. */
+   for (turns = 0; turns < 2; turns++)
+   {
+      unsigned expected = turns ? VIDEO_SCALE_PACK(100, 50)
+            : VIDEO_SCALE_PACK(50, 100);
+      gfx_thumbnail_init_blank(&th);
+      th.texture = 1;
+      th.dims = VIDEO_SCALE_PACK(30, 60);
+      th.alpha = 1.0f;
+      retro_atomic_store_release_int(&th.display_aspect, turns ? 2 * 65536 : 0);
+      retro_atomic_store_release_int(&th.status, GFX_THUMBNAIL_STATUS_AVAILABLE);
+      turn_draws = 0;
+      gfx_thumbnail_draw(NULL, VIDEO_SCALE_PACK(TURN_VW, TURN_VH), &th,
+            100.0f, 0.0f, VIDEO_SCALE_PACK(100, 100),
+            GFX_THUMBNAIL_ALIGN_CENTRE, 1.0f, 1.0f, NULL);
+      if (turn_draws != 1 || turn_dims != expected)
+      {
+         printf("[FAIL] aspect %u: drawn %ux%u, expected %ux%u\n", turns,
+               VIDEO_SCALE_W(turn_dims), VIDEO_SCALE_H(turn_dims),
+               VIDEO_SCALE_W(expected), VIDEO_SCALE_H(expected));
+         bad = 1;
+      }
+   }
+
    /* A display that reads four fixed vertices draws it unturned */
    ctx.handles_vertex_strip = false;
    gfx_thumbnail_init_blank(&th);

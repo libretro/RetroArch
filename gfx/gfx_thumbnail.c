@@ -2798,6 +2798,7 @@ static void gfx_thumbnail_draw_internal(
       uintptr_t thumb_texture = thumbnail->texture;
       unsigned  thumb_width   = VIDEO_SCALE_W(thumbnail->dims);
       unsigned  thumb_height  = VIDEO_SCALE_H(thumbnail->dims);
+      int       thumb_aspect  = retro_atomic_load_acquire_int(&thumbnail->display_aspect);
       float     thumb_alpha   = thumbnail->alpha;
       uint8_t   thumb_flags   = thumbnail->flags;
 
@@ -2831,6 +2832,7 @@ static void gfx_thumbnail_draw_internal(
           * illegal.  This local is never observed by another
           * thread, so no ordering is required. */
          retro_atomic_int_init(&thumb_snapshot.status, GFX_THUMBNAIL_STATUS_AVAILABLE);
+         retro_atomic_int_init(&thumb_snapshot.display_aspect, thumb_aspect);
          thumb_snapshot.delay_timer = 0.0f;
          gfx_thumbnail_get_draw_dimensions(
                &thumb_snapshot, dims, scale_factor,
