@@ -246,10 +246,25 @@ __asm__ (
 void co_switch_mips(cothread_t handle, cothread_t current);
 void store_gp(gpr_t *s);
 
+/* A block of size bytes, 1024-byte aligned: the context at its base,
+ * the stack down from its top */
+static cothread_t co_lay_out(cothread_t handle, size_t size,
+      void (*entrypoint)(void))
+{
+   gpr_t *ptr = (gpr_t*)handle;
+   memset(ptr, 0, CONTEXT_SIZE);
+   /* Non-volatiles.  */
+   /* ptr[0],..., ptr[7] -> s0,..., s7 */
+   store_gp(&ptr[8]); /* gp */
+   ptr[9] = (gpr_t)(intptr_t)((uintptr_t)ptr + size - 16); /* sp  */
+   /* ptr[10] is fp */
+   ptr[11] = (gpr_t)(intptr_t)entrypoint; /* ra */
+   return handle;
+}
+
 cothread_t co_create(unsigned int size, void (*entrypoint)(void))
 {
    cothread_t handle = 0;
-   gpr_t *ptr;
 
    /* Do not let context overhead or alignment wrap the allocation size. */
    if (size > UINT_MAX - CONTEXT_SIZE - 1023)
@@ -264,16 +279,17 @@ cothread_t co_create(unsigned int size, void (*entrypoint)(void))
 
    if (!handle)
       return handle;
+   return co_lay_out(handle, size, entrypoint);
+}
 
-   ptr = (gpr_t*)handle;
-   memset(ptr, 0, CONTEXT_SIZE);
-   /* Non-volatiles.  */
-   /* ptr[0],..., ptr[7] -> s0,..., s7 */
-   store_gp(&ptr[8]); /* gp */
-   ptr[9] = (gpr_t)(intptr_t)((uintptr_t)ptr + size - 16); /* sp  */
-   /* ptr[10] is fp */
-   ptr[11] = (gpr_t)(intptr_t)entrypoint; /* ra */
-   return handle;
+cothread_t co_derive(void *memory, unsigned int size,
+      void (*entrypoint)(void))
+{
+   if (     !memory || ((uintptr_t)memory & 1023U)
+         || size < CONTEXT_SIZE + 1024U)
+      return 0;
+   return co_lay_out((cothread_t)memory, (size_t)(size & ~1023U),
+         entrypoint);
 }
 
 cothread_t co_active(void)

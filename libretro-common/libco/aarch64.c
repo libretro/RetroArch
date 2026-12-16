@@ -72,10 +72,26 @@ static void co_entry(void)
    abort();
 }
 
+/* A block of total bytes, 1024-byte aligned: the context at its base,
+ * the stack down from its top */
+static cothread_t co_lay_out(cothread_t handle, size_t total,
+      void (*entrypoint)(void))
+{
+   uint64_t *ptr = (uint64_t*)handle;
+   uint64_t fpcr, fpsr;
+   memset(ptr, 0, 23 * sizeof(*ptr));
+   __asm__ __volatile__("mrs %0, fpcr\n\tmrs %1, fpsr"
+         : "=r"(fpcr), "=r"(fpsr));
+   ((uint32_t*)ptr)[16] = (uint32_t)fpcr;
+   ((uint32_t*)ptr)[17] = (uint32_t)fpsr;
+   ptr[20] = (uintptr_t)ptr + total - 16;
+   ptr[21] = (uintptr_t)co_entry;
+   ptr[22] = (uintptr_t)entrypoint;
+   return handle;
+}
+
 cothread_t co_create(unsigned int size, void (*entrypoint)(void))
 {
-   uint64_t *ptr;
-   uint64_t fpcr, fpsr;
    cothread_t handle = NULL;
    if (size > UINT_MAX - 1023U - 512U)
       return NULL;
@@ -88,16 +104,17 @@ cothread_t co_create(unsigned int size, void (*entrypoint)(void))
 #endif
    if (!handle)
       return NULL;
-   ptr = (uint64_t*)handle;
-   memset(ptr, 0, 23 * sizeof(*ptr));
-   __asm__ __volatile__("mrs %0, fpcr\n\tmrs %1, fpsr"
-         : "=r"(fpcr), "=r"(fpsr));
-   ((uint32_t*)ptr)[16] = (uint32_t)fpcr;
-   ((uint32_t*)ptr)[17] = (uint32_t)fpsr;
-   ptr[20] = (uintptr_t)ptr + size + 512 - 16;
-   ptr[21] = (uintptr_t)co_entry;
-   ptr[22] = (uintptr_t)entrypoint;
-   return handle;
+   return co_lay_out(handle, (size_t)size + 512, entrypoint);
+}
+
+cothread_t co_derive(void *memory, unsigned int size,
+      void (*entrypoint)(void))
+{
+   if (     !memory || ((uintptr_t)memory & 1023U)
+         || size < 1024U + 1024U)
+      return NULL;
+   return co_lay_out((cothread_t)memory, (size_t)(size & ~1023U),
+         entrypoint);
 }
 
 cothread_t co_active(void)

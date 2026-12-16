@@ -69,14 +69,38 @@ static void co_entry(void)
    abort();
 }
 
-cothread_t co_create(unsigned int size, void (*entrypoint)(void))
+/* A block of total bytes, 1024-byte aligned: the context at its base,
+ * the stack down from its top */
+static cothread_t co_lay_out(cothread_t handle, size_t total,
+      void (*entrypoint)(void))
 {
-   uint64_t *ptr     = NULL;
-   cothread_t handle = NULL;
+   uint64_t *ptr = (uint64_t*)handle;
    uintptr_t sp;
 #if !defined(__SOFT_FLOAT)
    uint32_t fpc;
 #endif
+
+#if !defined(__SOFT_FLOAT)
+   memset(ptr, 0, 20 * sizeof(*ptr));
+   __asm__ __volatile__("stfpc %0" : "=Q"(fpc));
+   memcpy((char*)ptr + 144, &fpc, sizeof(fpc));
+   ptr[19] = (uint64_t)(uintptr_t)entrypoint;
+#else
+   memset(ptr, 0, 11 * sizeof(*ptr));
+   ptr[10] = (uint64_t)(uintptr_t)entrypoint;
+#endif
+
+   sp     = (uintptr_t)ptr + total - 160;
+   memset((void*)sp, 0, 160);
+   ptr[8] = (uint64_t)(uintptr_t)co_entry;
+   ptr[9] = (uint64_t)sp;
+
+   return handle;
+}
+
+cothread_t co_create(unsigned int size, void (*entrypoint)(void))
+{
+   cothread_t handle = NULL;
 
    if (size > UINT_MAX - 1023U - 512U)
       return NULL;
@@ -90,24 +114,17 @@ cothread_t co_create(unsigned int size, void (*entrypoint)(void))
 
    if (!handle)
       return NULL;
+   return co_lay_out(handle, (size_t)size + 512, entrypoint);
+}
 
-   ptr = (uint64_t*)handle;
-#if !defined(__SOFT_FLOAT)
-   memset(ptr, 0, 20 * sizeof(*ptr));
-   __asm__ __volatile__("stfpc %0" : "=Q"(fpc));
-   memcpy((char*)ptr + 144, &fpc, sizeof(fpc));
-   ptr[19] = (uint64_t)(uintptr_t)entrypoint;
-#else
-   memset(ptr, 0, 11 * sizeof(*ptr));
-   ptr[10] = (uint64_t)(uintptr_t)entrypoint;
-#endif
-
-   sp     = (uintptr_t)ptr + (size_t)size + 512 - 160;
-   memset((void*)sp, 0, 160);
-   ptr[8] = (uint64_t)(uintptr_t)co_entry;
-   ptr[9] = (uint64_t)sp;
-
-   return handle;
+cothread_t co_derive(void *memory, unsigned int size,
+      void (*entrypoint)(void))
+{
+   if (     !memory || ((uintptr_t)memory & 1023U)
+         || size < 1024U + 1024U)
+      return NULL;
+   return co_lay_out((cothread_t)memory, (size_t)(size & ~1023U),
+         entrypoint);
 }
 
 cothread_t co_active(void)

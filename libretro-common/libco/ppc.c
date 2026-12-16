@@ -509,26 +509,75 @@ static const uint32_t libco_ppc_code [] = {
 
 #endif
 
+/* On a descriptor ABI, the block starts with entry's descriptor, its
+ * function pointer the swap routine */
+static uint32_t* co_init_block( uint32_t *t, uintptr_t entry)
+{
+#if LIBCO_PPCDESC
+   /* Copy entry's descriptor */
+   memcpy(t, (void*)entry, sizeof(void*) * 3);
+
+   /* Set function pointer to swap routine */
+#ifdef LIBCO_PPC_ASM
+   *(const void**) t = *(void**) &co_swap_asm;
+#else
+   *(const void**) t = libco_ppc_code;
+#endif
+#else
+   (void)entry;
+#endif
+   return t;
+}
+
 static uint32_t* co_create_( unsigned size, uintptr_t entry)
 {
 	uint32_t *t = (uint32_t*)malloc(size);
 
-#if LIBCO_PPCDESC
    if (t)
-   {
-      /* Copy entry's descriptor */
-      memcpy(t, (void*)entry, sizeof(void*) * 3);
-
-      /* Set function pointer to swap routine */
-#ifdef LIBCO_PPC_ASM
-      *(const void**) t = *(void**) &co_swap_asm;
-#else
-      *(const void**) t = libco_ppc_code;
-#endif
-   }
-	#endif
+      co_init_block(t, entry);
 
 	return t;
+}
+
+/* A block of size bytes: the state at its base, the stack below its
+ * top */
+static cothread_t co_lay_out(uint32_t *t, unsigned size, uintptr_t entry)
+{
+   uintptr_t sp;
+#if LIBCO_PPC64
+   int shift = 16;
+#else
+   int shift = 0;
+#endif
+   /* Save current registers into new thread, so that any special ones will
+      have proper values when thread is begun */
+   CO_SWAP_ASM(t, t);
+
+#if LIBCO_PPCDESC
+   /* Get real address */
+   entry     = (uintptr_t) *(void**)entry;
+#endif
+
+   /* Put stack near end of block, and align */
+   sp        = (uintptr_t) t + size - above_stack;
+   sp       -= sp % stack_align;
+
+   /* On PPC32, we save and restore GPRs as 32 bits. For PPC64, we
+      save and restore them as 64 bits, regardless of the size the ABI
+      uses. So, we manually write pointers at the proper size. We always
+      save and restore at the same address, and since PPC is big-endian,
+      we must put the low byte first on PPC32. */
+
+   /* If uintptr_t is 32 bits, >>32 is undefined behavior, so we do two shifts
+      and don't have to care how many bits uintptr_t is. */
+
+   /* Set up so entry will be called on next swap */
+   t [8]  = (uint32_t) (entry >> shift >> shift);
+   t [9]  = (uint32_t) entry;
+
+   t [10] = (uint32_t) (sp    >> shift >> shift);
+   t [11] = (uint32_t) sp;
+   return t;
 }
 
 cothread_t co_create(unsigned int size, void (*entry_)(void))
@@ -544,44 +593,20 @@ cothread_t co_create(unsigned int size, void (*entry_)(void))
 	}
 
 	if (t)
-   {
-      uintptr_t sp;
-#if LIBCO_PPC64
-      int shift = 16;
-#else
-      int shift = 0;
-#endif
-      /* Save current registers into new thread, so that any special ones will
-         have proper values when thread is begun */
-      CO_SWAP_ASM(t, t);
-
-#if LIBCO_PPCDESC
-      /* Get real address */
-      entry     = (uintptr_t) *(void**)entry;
-#endif
-
-      /* Put stack near end of block, and align */
-      sp        = (uintptr_t) t + size - above_stack;
-      sp       -= sp % stack_align;
-
-      /* On PPC32, we save and restore GPRs as 32 bits. For PPC64, we
-         save and restore them as 64 bits, regardless of the size the ABI
-         uses. So, we manually write pointers at the proper size. We always
-         save and restore at the same address, and since PPC is big-endian,
-         we must put the low byte first on PPC32. */
-
-      /* If uintptr_t is 32 bits, >>32 is undefined behavior, so we do two shifts
-         and don't have to care how many bits uintptr_t is. */
-
-      /* Set up so entry will be called on next swap */
-      t [8]  = (uint32_t) (entry >> shift >> shift);
-      t [9]  = (uint32_t) entry;
-
-      t [10] = (uint32_t) (sp    >> shift >> shift);
-      t [11] = (uint32_t) sp;
-   }
+      co_lay_out(t, size, entry);
 
 	return t;
+}
+
+cothread_t co_derive(void *memory, unsigned int size, void (*entry_)(void))
+{
+	uintptr_t entry = (uintptr_t) entry_;
+
+	if (     !memory || ((uintptr_t)memory & 1023U)
+         || size < state_size + above_stack + stack_align + 1024U
+         || !co_active())
+		return NULL;
+	return co_lay_out(co_init_block((uint32_t*)memory, entry), size, entry);
 }
 
 void co_delete(cothread_t t)

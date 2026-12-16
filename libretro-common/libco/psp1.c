@@ -26,6 +26,16 @@ cothread_t co_create(unsigned int size, void (*entrypoint)(void))
   return (void *) new_thread_id;
 }
 
+/* the backend makes its own stacks */
+cothread_t co_derive(void *memory, unsigned int size,
+      void (*entrypoint)(void))
+{
+   (void)memory;
+   (void)size;
+   (void)entrypoint;
+   return 0;
+}
+
 void co_delete(cothread_t handle)
 {
   SceUID id = (SceUID) handle;

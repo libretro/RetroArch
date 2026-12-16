@@ -62,6 +62,22 @@ cothread_t co_active(void);
 cothread_t co_create(unsigned int, void (*)(void));
 
 /**
+ * co_derive:
+ * @memory             : the cothread's block, context and stack, aligned
+ *                       to 1024 bytes
+ * @size               : the block's size in bytes
+ * @funcptr            : thread entry function callback
+ *
+ * Create a co_thread in memory the caller owns, as co_create lays out
+ * its own: the caller keeps the block for the cothread's life and
+ * releases it after, and never passes the cothread to co_delete.
+ *
+ * Returns: cothread if successful; NULL where the backend cannot (an
+ * OS fiber, a console's thread) or the block is too small.
+ */
+cothread_t co_derive(void*, unsigned int, void (*)(void));
+
+/**
  * co_delete:
  * @cothread           : cothread object
  *

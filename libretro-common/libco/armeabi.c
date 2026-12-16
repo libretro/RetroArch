@@ -93,13 +93,30 @@ static void co_entry(void)
    abort();
 }
 
-cothread_t co_create(unsigned int size, void (*entrypoint)(void))
+/* A block of total bytes, 1024-byte aligned: the context at its base,
+ * the stack down from its top */
+static cothread_t co_lay_out(cothread_t handle, size_t total,
+      void (*entrypoint)(void))
 {
-   uint32_t *ptr     = NULL;
-   cothread_t handle = NULL;
+   uint32_t *ptr = (uint32_t*)handle;
 #ifdef LIBCO_ARM_VFP
    uint32_t fpscr;
+   memset(ptr, 0, 28 * sizeof(*ptr));
+   __asm__ __volatile__("vmrs %0, fpscr" : "=r"(fpscr));
+   ptr[26] = fpscr;
+   ptr[27] = (uint32_t)(uintptr_t)entrypoint;
+#else
+   memset(ptr, 0, 11 * sizeof(*ptr));
+   ptr[10] = (uint32_t)(uintptr_t)entrypoint;
 #endif
+   ptr[8] = (uint32_t)((uintptr_t)ptr + total - 16);
+   ptr[9] = (uint32_t)(uintptr_t)co_entry;
+   return handle;
+}
+
+cothread_t co_create(unsigned int size, void (*entrypoint)(void))
+{
+   cothread_t handle = NULL;
    if (size > UINT_MAX - 1023U - 256U)
       return NULL;
    size              = (size + 1023U) & ~1023U;
@@ -112,20 +129,17 @@ cothread_t co_create(unsigned int size, void (*entrypoint)(void))
 
    if (!handle)
       return NULL;
+   return co_lay_out(handle, (size_t)size + 256, entrypoint);
+}
 
-   ptr = (uint32_t*)handle;
-#ifdef LIBCO_ARM_VFP
-   memset(ptr, 0, 28 * sizeof(*ptr));
-   __asm__ __volatile__("vmrs %0, fpscr" : "=r"(fpscr));
-   ptr[26] = fpscr;
-   ptr[27] = (uint32_t)(uintptr_t)entrypoint;
-#else
-   memset(ptr, 0, 11 * sizeof(*ptr));
-   ptr[10] = (uint32_t)(uintptr_t)entrypoint;
-#endif
-   ptr[8] = (uint32_t)((uintptr_t)ptr + size + 256 - 16);
-   ptr[9] = (uint32_t)(uintptr_t)co_entry;
-   return handle;
+cothread_t co_derive(void *memory, unsigned int size,
+      void (*entrypoint)(void))
+{
+   if (     !memory || ((uintptr_t)memory & 1023U)
+         || size < 1024U + 1024U)
+      return NULL;
+   return co_lay_out((cothread_t)memory, (size_t)(size & ~1023U),
+         entrypoint);
 }
 
 cothread_t co_active(void)

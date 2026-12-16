@@ -119,28 +119,16 @@ static void co_entry(void)
    abort();
 }
 
-cothread_t co_create(unsigned int size, void (*entrypoint)(void))
+/* A block of total bytes, 1024-byte aligned: the context at its base,
+ * the stack down from its top */
+static cothread_t co_lay_out(cothread_t handle, size_t total,
+      void (*entrypoint)(void))
 {
-   uint64_t *ptr     = NULL;
-   cothread_t handle = NULL;
+   uint64_t *ptr = (uint64_t*)handle;
 #if defined(__loongarch_frlen) && (__loongarch_frlen == 64 || __loongarch_frlen == 32)
    uint32_t fcsr;
 #endif
 
-   if (size > UINT_MAX - 1023U - 512U)
-      return NULL;
-   size              = (size + 1023U) & ~1023U;
-#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || (HAVE_POSIX_MEMALIGN >= 1)
-   if (posix_memalign(&handle, 1024, (size_t)size + 512) != 0)
-      return NULL;
-#else
-   handle = memalign(1024, (size_t)size + 512);
-#endif
-
-   if (!handle)
-      return NULL;
-
-   ptr = (uint64_t*)handle;
 #if defined(__loongarch_frlen) && __loongarch_frlen == 64
    memset(ptr, 0, 22 * sizeof(*ptr));
    __asm__ __volatile__("movfcsr2gr %0, $fcsr0" : "=r"(fcsr));
@@ -157,9 +145,38 @@ cothread_t co_create(unsigned int size, void (*entrypoint)(void))
 #endif
 
    ptr[0] = (uint64_t)(uintptr_t)co_entry;
-   ptr[1] = (uint64_t)((uintptr_t)ptr + (size_t)size + 512 - 16);
+   ptr[1] = (uint64_t)((uintptr_t)ptr + total - 16);
 
    return handle;
+}
+
+cothread_t co_create(unsigned int size, void (*entrypoint)(void))
+{
+   cothread_t handle = NULL;
+
+   if (size > UINT_MAX - 1023U - 512U)
+      return NULL;
+   size              = (size + 1023U) & ~1023U;
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || (HAVE_POSIX_MEMALIGN >= 1)
+   if (posix_memalign(&handle, 1024, (size_t)size + 512) != 0)
+      return NULL;
+#else
+   handle = memalign(1024, (size_t)size + 512);
+#endif
+
+   if (!handle)
+      return NULL;
+   return co_lay_out(handle, (size_t)size + 512, entrypoint);
+}
+
+cothread_t co_derive(void *memory, unsigned int size,
+      void (*entrypoint)(void))
+{
+   if (     !memory || ((uintptr_t)memory & 1023U)
+         || size < 1024U + 1024U)
+      return NULL;
+   return co_lay_out((cothread_t)memory, (size_t)(size & ~1023U),
+         entrypoint);
 }
 
 cothread_t co_active(void)

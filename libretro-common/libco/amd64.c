@@ -230,6 +230,58 @@ cothread_t co_active(void)
   return co_active_handle;
 }
 
+/* The one-time setup before the first cothread is made */
+static int co_prepare(void)
+{
+#if !defined(CO_USE_INLINE_ASM) && !defined(CO_STATIC_CODE)
+   if (!retro_atomic_load_acquire_int(&co_ready))
+   {
+      if (!co_init())
+         return 0;
+      retro_atomic_store_release_int(&co_ready, 1);
+   }
+#endif
+   if (!co_active_handle)
+      co_active_handle = &co_active_buffer;
+   return 1;
+}
+
+/* The context's floating-point state and, on Win64, the stack bounds
+ * the TEB takes while the cothread runs */
+static void co_finish(cothread_t handle, unsigned int size)
+{
+   co_init_fp(handle);
+#ifdef _WIN32
+   {
+      uintptr_t *state = (uintptr_t*)((char*)handle + 240);
+      state[0] = 0;
+      state[1] = (uintptr_t)LIBCO_STACK_ALLOCATION(handle);
+      state[2] = (uintptr_t)LIBCO_STACK_TOP(handle,size);
+      state[3] = (uintptr_t)LIBCO_STACK_BOTTOM(handle);
+   }
+#else
+   (void)size;
+#endif
+}
+
+#ifndef __GENODE__
+/* A block of size bytes, 16-byte aligned: the context at its base, the
+ * stack down from its top */
+static cothread_t co_lay_out(cothread_t handle, unsigned int size,
+      void (*entrypoint)(void))
+{
+   long long *p = (long long*)LIBCO_STACK_TOP(handle,size);
+#ifdef _WIN32
+   p -= 4;                                         /* Win64 caller home space */
+#endif
+   *--p = (long long)crash;                           /* crash if entrypoint returns */
+   *--p = (long long)entrypoint;                      /* start of function */
+   *(long long*)handle = (long long)p;                /* stack pointer */
+   co_finish(handle, size);
+   return handle;
+}
+#endif
+
 cothread_t co_create(unsigned int size, void (*entrypoint)(void))
 {
    cothread_t handle;
@@ -239,17 +291,8 @@ cothread_t co_create(unsigned int size, void (*entrypoint)(void))
 #endif
    if (size > UINT_MAX - overhead - 15)
       return NULL;
-#if !defined(CO_USE_INLINE_ASM) && !defined(CO_STATIC_CODE)
-   if (!retro_atomic_load_acquire_int(&co_ready))
-   {
-      if (!co_init())
-         return NULL;
-      retro_atomic_store_release_int(&co_ready, 1);
-   }
-#endif
-
-   if (!co_active_handle)
-      co_active_handle = &co_active_buffer;
+   if (!co_prepare())
+      return NULL;
    size = (size + overhead + 15) & ~15U;
 
 #ifdef __GENODE__
@@ -259,34 +302,32 @@ cothread_t co_create(unsigned int size, void (*entrypoint)(void))
       *--p                = (long long)crash;            /* crash if entrypoint returns */
       *--p                = (long long)entrypoint;       /* start of function */
       *(long long*)handle = (long long)p;                /* stack pointer */
-   }
-#else
-   if ((handle = (cothread_t)LIBCO_CONTEXT_ALLOC(size)))
-   {
-      long long *p = (long long*)LIBCO_STACK_TOP(handle,size);
-#ifdef _WIN32
-      p -= 4;                                         /* Win64 caller home space */
-#endif
-      *--p = (long long)crash;                           /* crash if entrypoint returns */
-      *--p = (long long)entrypoint;                      /* start of function */
-      *(long long*)handle = (long long)p;                /* stack pointer */
-   }
-#endif
-
-   if (handle)
-   {
-      co_init_fp(handle);
-#ifdef _WIN32
-      {
-         uintptr_t *state = (uintptr_t*)((char*)handle + 240);
-         state[0] = 0;
-         state[1] = (uintptr_t)LIBCO_STACK_ALLOCATION(handle);
-         state[2] = (uintptr_t)LIBCO_STACK_TOP(handle,size);
-         state[3] = (uintptr_t)LIBCO_STACK_BOTTOM(handle);
-      }
-#endif
+      co_finish(handle, size);
    }
    return handle;
+#else
+   if ((handle = (cothread_t)LIBCO_CONTEXT_ALLOC(size)))
+      co_lay_out(handle, size, entrypoint);
+   return handle;
+#endif
+}
+
+cothread_t co_derive(void *memory, unsigned int size,
+      void (*entrypoint)(void))
+{
+#ifdef __GENODE__
+   (void)memory; (void)size; (void)entrypoint;
+   return NULL;
+#else
+   unsigned int overhead = CO_STORAGE_BYTES;
+#ifdef _WIN32
+   overhead += 32;
+#endif
+   if (     !memory || ((uintptr_t)memory & 15)
+         || size < overhead + 1024 || !co_prepare())
+      return NULL;
+   return co_lay_out((cothread_t)memory, size & ~15U, entrypoint);
+#endif
 }
 
 void co_delete(cothread_t handle)

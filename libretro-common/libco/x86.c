@@ -135,38 +135,57 @@ cothread_t co_active(void)
    return co_active_handle;
 }
 
-cothread_t co_create(unsigned int size, void (*entrypoint)(void))
+static void co_prepare(void)
 {
-   cothread_t handle;
    if (!co_swap)
    {
       co_init();
       co_swap = (void (fastcall*)(cothread_t, cothread_t))co_swap_function;
    }
-
    if (!co_active_handle)
       co_active_handle = &co_active_buffer;
+}
+
+/* A block of size bytes, 16-byte aligned: the context at its base, the
+ * stack down from its top */
+static cothread_t co_lay_out(cothread_t handle, unsigned int size,
+      void (*entrypoint)(void))
+{
+   long *p        = (long*)((char*)handle + size); /* seek to top of stack */
+#ifdef _WIN32
+   long *seh      = co_seh_chain(p);
+   ((long*)handle)[5] = (long)seh;                 /* SEH chain */
+   ((long*)handle)[6] = (long)p;                   /* stack base */
+   ((long*)handle)[7] = (long)((char*)handle + 256); /* stack limit */
+   ((long*)handle)[8] = (long)handle;              /* deallocation stack */
+   p              = seh;
+#endif
+   *--p           = (long)crash;                   /* crash if entrypoint returns */
+   *--p           = (long)entrypoint;              /* start of function */
+   *(long*)handle = (long)p;                       /* stack pointer */
+   return handle;
+}
+
+cothread_t co_create(unsigned int size, void (*entrypoint)(void))
+{
+   cothread_t handle;
+   co_prepare();
 
    size += 256; /* allocate additional space for storage */
    size &= ~15; /* align stack to 16-byte boundary */
 
    if ((handle = (cothread_t)malloc(size)))
-   {
-      long *p        = (long*)((char*)handle + size); /* seek to top of stack */
-#ifdef _WIN32
-      long *seh      = co_seh_chain(p);
-      ((long*)handle)[5] = (long)seh;                 /* SEH chain */
-      ((long*)handle)[6] = (long)p;                   /* stack base */
-      ((long*)handle)[7] = (long)((char*)handle + 256); /* stack limit */
-      ((long*)handle)[8] = (long)handle;              /* deallocation stack */
-      p              = seh;
-#endif
-      *--p           = (long)crash;                   /* crash if entrypoint returns */
-      *--p           = (long)entrypoint;              /* start of function */
-      *(long*)handle = (long)p;                       /* stack pointer */
-   }
-
+      co_lay_out(handle, size, entrypoint);
    return handle;
+}
+
+cothread_t co_derive(void *memory, unsigned int size,
+      void (*entrypoint)(void))
+{
+   if (!memory || ((unsigned long)memory & 15) || size < 256 + 1024)
+      return NULL;
+   co_prepare();
+   return co_lay_out((cothread_t)memory, size & ~15U, entrypoint);
 }
 
 void co_delete(cothread_t handle)

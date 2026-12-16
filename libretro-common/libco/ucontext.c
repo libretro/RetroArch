@@ -58,6 +58,16 @@ cothread_t co_create(unsigned int heapsize, void (*coentry)(void))
    return (cothread_t)thread;
 }
 
+/* the backend makes its own stacks */
+cothread_t co_derive(void *memory, unsigned int size,
+      void (*entrypoint)(void))
+{
+   (void)memory;
+   (void)size;
+   (void)entrypoint;
+   return 0;
+}
+
 void co_delete(cothread_t cothread)
 {
    if (!cothread)

@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <limits.h>
+#include <stdlib.h>
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -233,6 +234,8 @@ int main(void)
    unsigned i;
    unsigned vector_original = vector_control_get();
    cothread_t bad;
+   unsigned char *block;
+   void *memory;
 #ifdef _WIN32
    SetErrorMode(SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS);
 #endif
@@ -254,6 +257,27 @@ int main(void)
          ++errors;
    }
    co_delete(child);
+   /* The same on a block the caller owns, 1024-aligned as co_derive
+    * asks: a misaligned or too small one is refused */
+   if (!(block = (unsigned char*)malloc(65536 + 2048)))
+      return 2;
+   memory = block + ((1024U - ((uintptr_t)block & 1023U)) & 1023U);
+   if ((bad = co_derive((unsigned char*)memory + 8, 65536, entry)))
+      ++errors;
+   if ((bad = co_derive(memory, 64, entry)))
+      ++errors;
+   if (!(child = co_derive(memory, 65536, entry)))
+      return 2;
+   for (i = 0; i < 1000; ++i)
+   {
+      unsigned result = co_probe(child, UINT64_C(0xfedcba9876543210));
+      errors += result;
+      if (co_active() != parent || (control_get() & MODE_MASK) != PARENT_MODE)
+         ++errors;
+      if ((vector_control_get() & VECTOR_MODE_MASK) != VECTOR_MODE_MASK)
+         ++errors;
+   }
+   free(block);
    control_set(original);
    vector_control_set(vector_original);
    bad = co_create(UINT_MAX, entry);
@@ -268,7 +292,7 @@ int main(void)
       ++errors;
       co_delete(bad);
    }
-   if (visits != 1000)
+   if (visits != 2000)
       ++errors;
    printf("libco context state: %u errors\n", errors);
    return errors != 0;
