@@ -108,6 +108,8 @@ static const struct
    char s_a72ca64c[10];
    char s_8d566802[11];
    char s_911d0106[15];
+   char s_55c53b48[11];
+   char s_f3827f82[13];
    char s_df92f5b5[37];
    char s_d264a13e[20];
    char s_1193e37b[34];
@@ -485,6 +487,9 @@ static const struct
    char s_a1aa4c42[64];
    char s_9cfca240[35];
    char s_b1b24b70[32];
+   char s_05dfeb08[5];
+   char s_ebc4ed29[5];
+   char s_65050bc8[5];
    char s_263efdcf[32];
    char s_676d783e[53];
    char s_f6783947[37];
@@ -645,6 +650,8 @@ static const struct
    "Grey Dark",
    "Grey Light",
    "Solarised Dark",
+   "Configured",
+   "Colour Theme",
    "\"Load Content\" Start-up Notification",
    "Enable 'Okay' Sound",
    "Use Preferred System Colour Theme",
@@ -1111,6 +1118,9 @@ static const struct
    "This core does not support net-play between different platforms",
    "A net-play client has disconnected",
    "Core does not support net-play.",
+   "Okay",
+   "Okay",
+   "Okay",
    "Netplay port mapping successful",
    "Restarting recording due to driver reinitialisation.",
    "Initialising rewind buffer with size",
@@ -1133,7 +1143,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_en_blob_check[
-      (sizeof(msg_hash_en_blob) == (26053u
+      (sizeof(msg_hash_en_blob) == (26092u
 #ifdef HAVE_LAKKA
        + 176u
 #endif
@@ -1311,6 +1321,8 @@ static const msg_hash_id_t msg_hash_en_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_GRAY_DARK,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_GRAY_LIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_SOLARIZED_DARK,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_CHANGED_SETTING_SOURCE_CONFIG,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_PIX16_PALETTE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_SHOW_LOAD_CONTENT_ANIMATION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_SOUND_OK,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_USE_PREFERRED_SYSTEM_COLOR_THEME,
@@ -1687,6 +1699,9 @@ static const msg_hash_id_t msg_hash_en_ids[] =
    (msg_hash_id_t)MSG_NETPLAY_PLATFORM_DEPENDENT,
    (msg_hash_id_t)MSG_NETPLAY_SERVER_HANGUP,
    (msg_hash_id_t)MSG_NETPLAY_UNSUPPORTED,
+   (msg_hash_id_t)MSG_PIX16_BIOS_OK,
+   (msg_hash_id_t)MSG_PIX16_GUIDE_OK,
+   (msg_hash_id_t)MSG_PIX16_OSK_OK,
    (msg_hash_id_t)MSG_PUBLIC_ADDRESS,
    (msg_hash_id_t)MSG_RESTARTING_RECORDING_DUE_TO_DRIVER_REINIT,
    (msg_hash_id_t)MSG_REWIND_INIT,

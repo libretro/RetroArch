@@ -218,6 +218,7 @@ static const struct
    char s_7277e127[22];
    char s_3a9d7557[11];
    char s_d6611158[4];
+   char s_4ad41943[4];
    char s_21d7a1f6[6];
    char s_bcddf275[6];
    char s_7f2380a0[12];
@@ -286,6 +287,11 @@ static const struct
    char s_440540f4[10];
    char s_d16f3816[6];
    char s_c52621db[9];
+   char s_05dfeb08[5];
+   char s_ebc4ed29[5];
+   char s_5a1be1dd[5];
+   char s_40ca8abf[5];
+   char s_65050bc8[5];
    char s_c182bd2e[2];
    char s_9d2c8cfb[10];
    char s_94fc1cd0[17];
@@ -495,6 +501,7 @@ static const struct
    "Rhyngwyneb Defnyddiwr",
    "Defnyddiwr",
    "Dim",
+   "Dim",
    "Lleol",
    "Fideo",
    "Datgysylltu",
@@ -568,6 +575,11 @@ static const struct
    "Rhyngrwyd",
    "Lleol",
    "Dewislen",
+   "Iawn",
+   "Iawn",
+   "BANT",
+   "ARNO",
+   "Iawn",
    "i",
    "Anhysybys",
    "Yn Ailgychwyn...",
@@ -577,7 +589,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_cy_blob_check[
-      (sizeof(msg_hash_cy_blob) == (5238u
+      (sizeof(msg_hash_cy_blob) == (5267u
 #ifdef HAVE_LAKKA
 #ifdef HAVE_RETROFLAG
        + 77u
@@ -792,6 +804,7 @@ static const msg_hash_id_t msg_hash_cy_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_USER_INTERFACE_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_USER_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_TOUCH_HANDS_NONE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_NONE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STREAMING_MODE_LOCAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_TAB,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_WIFI_DISCONNECT,
@@ -860,6 +873,11 @@ static const msg_hash_id_t msg_hash_cy_ids[] =
    (msg_hash_id_t)MSG_INTERNET,
    (msg_hash_id_t)MSG_LOCAL,
    (msg_hash_id_t)MSG_OPENXR_EDIT_TAG_MENU,
+   (msg_hash_id_t)MSG_PIX16_BIOS_OK,
+   (msg_hash_id_t)MSG_PIX16_GUIDE_OK,
+   (msg_hash_id_t)MSG_PIX16_OFF,
+   (msg_hash_id_t)MSG_PIX16_ON,
+   (msg_hash_id_t)MSG_PIX16_OSK_OK,
    (msg_hash_id_t)MSG_TO,
    (msg_hash_id_t)MSG_UNKNOWN,
    (msg_hash_id_t)MSG_VALUE_REBOOTING,

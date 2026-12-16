@@ -648,8 +648,10 @@ static const struct
    char s_69b801ef[11];
    char s_6fc70113[9];
    char s_9c535394[9];
+   char s_1c52cfa7[21];
    char s_34a16f69[15];
    char s_7706edf0[14];
+   char s_4ad41943[8];
    char s_f5911f43[24];
    char s_552163d9[32];
    char s_ef3d53d8[21];
@@ -983,6 +985,8 @@ static const struct
    char s_2dc9eea7[35];
    char s_80528b14[35];
    char s_07b7b10d[8];
+   char s_5a1be1dd[5];
+   char s_40ca8abf[6];
    char s_6095bb1c[32];
    char s_eebb17f1[23];
    char s_bfe46ab9[26];
@@ -1637,8 +1641,10 @@ static const struct
    "Penskalaan",
    "Otomatis",
    "Vertikal",
+   "Skala Bilangan Bulat",
    "Tinggi Jendela",
    "Lebar Jendela",
+   "Tak ada",
    "Tundaan Shader Otomatis",
    "Konteks Bagi-Bagi Peranti Keras",
    "Penyaringan Bilinear",
@@ -2014,6 +2020,8 @@ static const struct
    "Cakram belum disisipkan di kandar.",
    "Hamparan papan ketik belum diatur.",
    "Dijeda.",
+   "MATI",
+   "NYALA",
    "Menghapus cadangan yang usang: ",
    "Capaian Langka Terbuka",
    "Cakram telah dikeluarkan.",
@@ -2034,7 +2042,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_id_blob_check[
-      (sizeof(msg_hash_id_blob) == (26803u
+      (sizeof(msg_hash_id_blob) == (26843u
 #ifdef HAVE_MIST
        + 10u
 #endif
@@ -2779,8 +2787,10 @@ static const msg_hash_id_t msg_hash_id_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALING_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_AUTO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_VERTICAL,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_INTEGER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_WIDTH,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_NONE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_DELAY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHARED_CONTEXT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SMOOTH,
@@ -3114,6 +3124,8 @@ static const msg_hash_id_t msg_hash_id_ids[] =
    (msg_hash_id_t)MSG_NO_DISC_INSERTED,
    (msg_hash_id_t)MSG_OSK_OVERLAY_NOT_SET,
    (msg_hash_id_t)MSG_PAUSED,
+   (msg_hash_id_t)MSG_PIX16_OFF,
+   (msg_hash_id_t)MSG_PIX16_ON,
    (msg_hash_id_t)MSG_PRUNING_CORE_BACKUP_HISTORY,
    (msg_hash_id_t)MSG_RARE_ACHIEVEMENT_UNLOCKED,
    (msg_hash_id_t)MSG_REMOVED_DISK_FROM_TRAY,

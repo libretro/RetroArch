@@ -620,6 +620,7 @@ static const struct
    char s_06f25fc0[25];
    char s_0a176c2e[18];
    char s_f0ce97f7[27];
+   char s_5fffcb7b[7];
    char s_704e200c[7];
    char s_a82728ec[17];
    char s_7ca0c97c[39];
@@ -1109,6 +1110,8 @@ static const struct
 #ifdef _3DS
    char s_fcde5521[37];
 #endif
+   char s_55c53b48[10];
+   char s_437ffcd7[10];
    char s_136eaaf4[29];
    char s_8d3a8b68[6];
    char s_68d27147[16];
@@ -1126,6 +1129,7 @@ static const struct
    char s_ba248c4b[42];
    char s_2696c793[49];
    char s_615c8cdc[17];
+   char s_f3827f82[13];
    char s_35c29e50[45];
    char s_8b835c60[6];
    char s_6f947f94[32];
@@ -1466,6 +1470,10 @@ static const struct
    char s_12b25a4b[40];
    char s_97379d00[22];
    char s_0f1d488a[11];
+   char s_f94c2308[6];
+   char s_f94ce785[6];
+   char s_69fd8e26[10];
+   char s_2434846a[8];
    char s_b3cc8a43[10];
    char s_d10cfac6[53];
    char s_99eec88b[19];
@@ -2324,11 +2332,22 @@ static const struct
    char s_69b801ef[8];
    char s_a40653a7[21];
    char s_52e3d6ea[27];
+   char s_988dcd3a[9];
+   char s_b8631504[20];
+   char s_c5347d17[17];
+   char s_e8f99238[12];
+   char s_8747a8c2[17];
+   char s_70ab8895[14];
    char s_6fc70113[10];
    char s_2c868ae4[12];
    char s_9c535394[10];
+   char s_f97da0df[9];
+   char s_1c52cfa7[16];
+   char s_ed81ad92[13];
+   char s_17b84c50[10];
    char s_34a16f69[14];
    char s_7706edf0[16];
+   char s_4ad41943[7];
    char s_3253994e[6];
    char s_a9c8430e[18];
    char s_f5911f43[32];
@@ -3962,7 +3981,6 @@ static const struct
    char s_1d77112b[17];
    char s_00a5b29d[84];
    char s_2471a06d[19];
-   char s_98e55de8[29];
    char s_03d08020[36];
    char s_e9fb0749[10];
    char s_7d2afbe2[27];
@@ -4061,6 +4079,13 @@ static const struct
    char s_07c4c4ad[32];
    char s_07b7b10d[11];
    char s_a2126da9[58];
+   char s_05dfeb08[5];
+   char s_ebc4ed29[5];
+   char s_a3464c35[14];
+   char s_5a1be1dd[12];
+   char s_40ca8abf[9];
+   char s_65050bc8[5];
+   char s_f9595fa0[1];
    char s_bd039188[22];
    char s_9c7aa654[24];
    char s_e43d27b3[1];
@@ -4147,7 +4172,6 @@ static const struct
    char s_424b76b8[57];
    char s_ae27f3c7[59];
    char s_4ee7da1e[27];
-   char s_a9201ac1[32];
    char s_cc502c99[38];
    char s_06066784[21];
    char s_61df6113[31];
@@ -5019,6 +5043,7 @@ static const struct
    "\305\234an\304\235i bildetojn",
    "Administrilo de datumbazoj",
    "Forigi",
+   "Forigi",
    "Forigi ludliston",
    "Labortabla menuo (bezonas restartigon)",
    "Kuranta kerno",
@@ -5507,6 +5532,8 @@ static const struct
 #ifdef _3DS
    "Aspekto de la malsupra ekrano de 3DS",
 #endif
+   "Konfigura",
+   "Defa\305\255lta",
    "Malebligi envicigan re\304\235imon",
    "Menuo",
    "Publika re\304\235imo",
@@ -5524,6 +5551,7 @@ static const struct
    "Da\305\255rigi enhavon post \305\235an\304\235ado de diskoj",
    "Agordi pasvorton por malebligi publikan re\304\235imon",
    "Lineara filtrilo",
+   "Kolora etoso",
    "Memori elekton kiam \305\235an\304\235ante inter sekcioj",
    "\304\210iam",
    "Nur por \304\211efa menuo kaj agordoj",
@@ -5864,6 +5892,10 @@ static const struct
    "Pa\305\255zi enhavon pro malkonekto de regilo",
    "Rendimentaj nombriloj",
    "Rendimento",
+   "Pluvo",
+   "Ne\304\235o",
+   "Unukanala",
+   "Hazarda",
    "Ludlistoj",
    "Permesi \304\211iujn subtenatajn bildospecojn por bildetoj",
    "Densigi ludlistojn",
@@ -6731,11 +6763,22 @@ static const struct
    "Skalado",
    "Skanlinia sinkronigo",
    "Imito de rulanta skanlinio",
+   "Malsupro",
+   "Malsupre maldekstre",
+   "Malsupre dekstre",
+   "Plej supren",
+   "Supre maldekstre",
+   "Supre dekstre",
    "A\305\255tomata",
    "Horizontala",
    "Vertikala",
+   "Filtrilo",
+   "Entjera skalado",
+   "Maldiafaneco",
+   "Ombrigilo",
    "Fenestra alto",
    "Fenestra lar\304\235o",
+   "Neniom",
    "Skalo",
    "Videaj ombrigiloj",
    "Prokrasti a\305\255tomatan ombrigilon",
@@ -8874,7 +8917,6 @@ static const struct
    "Sendis %s por %s",
    "estas kompilita kontra\305\255 malsama versio de libretro ol \304\211i tiu realigo de libretro.",
    "Fasado de libretro",
-   "\305\234argita stato de spaco: %d.",
    "\305\234argita stato de spaco: A\305\255tomata.",
    "\305\234argante",
    "\305\234argante enhavan dosieron",
@@ -8976,6 +9018,13 @@ static const struct
    "Sukcesis mal\305\235argi transpasojn.",
    "Pa\305\255zitaj.",
    "Via respondotempon estas tro alta por \304\211i tiu gastiganto.",
+   "Bone",
+   "Bone",
+   "\304\210efprocesoro",
+   "Mal\305\235altita",
+   "\305\234altita",
+   "Bone",
+   "",
    "Purigante ludliston: ",
    "Kernoj rekomencigitaj: ",
    "",
@@ -9064,7 +9113,6 @@ static const struct
    "Malsukcesis \305\235argi staton. Anticipado estis malebligita.",
    "Malsukcesis konservi staton. Anticipado estis malebligita.",
    "Konservis konfigura\304\265on en",
-   "Konservis staton en spacon: %d.",
    "Konservis staton en spacon: A\305\255tomata",
    "Sukcesis konservi en",
    "Konservante \304\211efmemoran specon",
@@ -9145,7 +9193,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_eo_blob_check[
-      (sizeof(msg_hash_eo_blob) == (169517u
+      (sizeof(msg_hash_eo_blob) == (169721u
 #ifdef ANDROID
        + 312u
 #endif
@@ -10191,6 +10239,7 @@ static const msg_hash_id_t msg_hash_eo_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CURSOR_MANAGER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CYCLE_THUMBNAILS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DATABASE_MANAGER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DELETE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DELETE_ENTRY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DELETE_PLAYLIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DESKTOP_MENU_ENABLE,
@@ -10680,6 +10729,8 @@ static const msg_hash_id_t msg_hash_eo_ids[] =
 #ifdef _3DS
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_BOTTOM_SETTINGS,
 #endif
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_CHANGED_SETTING_SOURCE_CONFIG,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_CHANGED_SETTING_SOURCE_DEFAULT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_DISABLE_KIOSK_MODE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_DRIVER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_ENABLE_KIOSK_MODE,
@@ -10697,6 +10748,7 @@ static const msg_hash_id_t msg_hash_eo_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_INSERT_DISK_RESUME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_KIOSK_MODE_PASSWORD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_LINEAR_FILTER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_PIX16_PALETTE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_REMEMBER_SELECTION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_REMEMBER_SELECTION_ALWAYS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_REMEMBER_SELECTION_MAIN,
@@ -11037,6 +11089,10 @@ static const msg_hash_id_t msg_hash_eo_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PAUSE_ON_DISCONNECT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PERFCNT_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PERFORMANCE_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_RAIN,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_SNOW,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PIX16_PALETTE_MONO,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PIX16_TRANSITION_RANDOM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLISTS_TAB,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_ALLOW_NON_PNG,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_COMPRESSION,
@@ -11894,11 +11950,22 @@ static const msg_hash_id_t msg_hash_eo_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALING_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCANLINE_SYNC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCAN_SUBFRAMES,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_BOTTOM,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_BOTTOM_LEFT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_BOTTOM_RIGHT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_TOP,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_TOP_LEFT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_TOP_RIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_AUTO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_HORIZONTAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_VERTICAL,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_FILTER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_INTEGER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_OPACITY,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_SHADER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_WIDTH,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_NONE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_XR_SCALE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHADERS_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_DELAY,
@@ -13532,7 +13599,6 @@ static const msg_hash_id_t msg_hash_eo_ids[] =
    (msg_hash_id_t)MSG_LEADERBOARD_SUBMISSION,
    (msg_hash_id_t)MSG_LIBRETRO_ABI_BREAK,
    (msg_hash_id_t)MSG_LIBRETRO_FRONTEND,
-   (msg_hash_id_t)MSG_LOADED_STATE_FROM_SLOT,
    (msg_hash_id_t)MSG_LOADED_STATE_FROM_SLOT_AUTO,
    (msg_hash_id_t)MSG_LOADING,
    (msg_hash_id_t)MSG_LOADING_CONTENT_FILE,
@@ -13631,6 +13697,13 @@ static const msg_hash_id_t msg_hash_eo_ids[] =
    (msg_hash_id_t)MSG_OVERRIDES_UNLOADED_SUCCESSFULLY,
    (msg_hash_id_t)MSG_PAUSED,
    (msg_hash_id_t)MSG_PING_TOO_HIGH,
+   (msg_hash_id_t)MSG_PIX16_BIOS_OK,
+   (msg_hash_id_t)MSG_PIX16_GUIDE_OK,
+   (msg_hash_id_t)MSG_PIX16_INFO_CPU,
+   (msg_hash_id_t)MSG_PIX16_OFF,
+   (msg_hash_id_t)MSG_PIX16_ON,
+   (msg_hash_id_t)MSG_PIX16_OSK_OK,
+   (msg_hash_id_t)MSG_PIX16_WIZ_SYSTEM_NAME,
    (msg_hash_id_t)MSG_PLAYLIST_MANAGER_CLEANING_PLAYLIST,
    (msg_hash_id_t)MSG_PLAYLIST_MANAGER_CORES_RESET,
    (msg_hash_id_t)MSG_PLAYLIST_MANAGER_PLAYLIST_CLEANED,
@@ -13717,7 +13790,6 @@ static const msg_hash_id_t msg_hash_eo_ids[] =
    (msg_hash_id_t)MSG_RUNAHEAD_FAILED_TO_LOAD_STATE,
    (msg_hash_id_t)MSG_RUNAHEAD_FAILED_TO_SAVE_STATE,
    (msg_hash_id_t)MSG_SAVED_NEW_CONFIG_TO,
-   (msg_hash_id_t)MSG_SAVED_STATE_TO_SLOT,
    (msg_hash_id_t)MSG_SAVED_STATE_TO_SLOT_AUTO,
    (msg_hash_id_t)MSG_SAVED_SUCCESSFULLY_TO,
    (msg_hash_id_t)MSG_SAVING_RAM_TYPE,

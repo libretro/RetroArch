@@ -597,8 +597,10 @@ static const struct
    char s_4d7e9b13[20];
    char s_69b801ef[11];
    char s_6fc70113[13];
+   char s_1c52cfa7[20];
    char s_34a16f69[24];
    char s_7706edf0[24];
+   char s_4ad41943[15];
    char s_580e244f[11];
    char s_a9c8430e[36];
    char s_9017e0d3[36];
@@ -816,6 +818,8 @@ static const struct
    char s_543fcabd[20];
    char s_03c57bc8[20];
    char s_c52621db[11];
+   char s_5a1be1dd[11];
+   char s_40ca8abf[9];
    char s_1a5c880d[20];
 } msg_hash_fa_blob =
 {
@@ -1704,8 +1708,10 @@ static const struct
    "\331\205\331\202\333\214\330\247\330\263 \330\265\330\255\333\214\330\255",
    "\331\205\331\202\333\214\330\247\330\263",
    "\330\256\331\210\330\257\332\251\330\247\330\261",
+   "\331\205\331\202\333\214\330\247\330\263 \330\265\330\255\333\214\330\255",
    "\330\247\330\261\330\252\331\201\330\247\330\271 \331\276\331\206\330\254\330\261\331\207",
    "\331\202\330\247\330\271\330\257\331\207\331\224 \331\276\331\206\330\254\330\261\331\207",
+   "\331\207\333\214\332\206\332\251\330\257\330\247\331\205",
    "\331\210\333\214\330\257\333\214\331\210",
    "\330\263\330\247\333\214\331\207\342\200\214\330\262\331\206\342\200\214\331\207\330\247\333\214"
    " \331\210\333\214\330\257\333\214\331\210",
@@ -2373,6 +2379,8 @@ static const struct
    "\330\247\330\252\331\205\330\247\331\205 \331\205\331\207\331\204\330\252",
    "\330\257\330\263\330\252\332\257\330\247\331\207\342\200\214\331\207\330\247",
    "\331\201\331\207\330\261\330\263\330\252",
+   "\330\256\330\247\331\205\331\210\330\264",
+   "\330\261\331\210\330\264\331\206",
    "\330\264\333\214\330\247\330\261 \331\210\330\266\330\271\333\214\330\252",
 };
 
@@ -2380,7 +2388,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_fa_blob_check[
-      (sizeof(msg_hash_fa_blob) == (28024u
+      (sizeof(msg_hash_fa_blob) == (28079u
 #ifdef HAVE_LAKKA
        + 13u
 #endif
@@ -3054,8 +3062,10 @@ static const msg_hash_id_t msg_hash_fa_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALE_INTEGER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALING_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_AUTO,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_INTEGER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_WIDTH,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_NONE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHADERS_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_DIR,
@@ -3273,5 +3283,7 @@ static const msg_hash_id_t msg_hash_fa_ids[] =
    (msg_hash_id_t)MSG_INPUT_BIND_TIMEOUT,
    (msg_hash_id_t)MSG_NETPLAY_CLIENT_DEVICES,
    (msg_hash_id_t)MSG_OPENXR_EDIT_TAG_MENU,
+   (msg_hash_id_t)MSG_PIX16_OFF,
+   (msg_hash_id_t)MSG_PIX16_ON,
    (msg_hash_id_t)MSG_STATE_SLOT,
 };

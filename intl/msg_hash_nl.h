@@ -575,6 +575,7 @@ static const struct
    char s_06f25fc0[17];
    char s_0a176c2e[20];
    char s_f0ce97f7[19];
+   char s_5fffcb7b[12];
    char s_704e200c[12];
    char s_a82728ec[25];
    char s_7ca0c97c[44];
@@ -1042,6 +1043,8 @@ static const struct
 #ifdef _3DS
    char s_fcde5521[30];
 #endif
+   char s_55c53b48[13];
+   char s_437ffcd7[10];
    char s_136eaaf4[24];
    char s_68d27147[21];
    char s_e5b971a0[7];
@@ -1055,6 +1058,7 @@ static const struct
    char s_ba248c4b[43];
    char s_2696c793[56];
    char s_615c8cdc[16];
+   char s_f3827f82[11];
    char s_35c29e50[44];
    char s_8b835c60[7];
    char s_6f947f94[38];
@@ -1373,6 +1377,8 @@ static const struct
    char s_12b25a4b[66];
    char s_97379d00[17];
    char s_0f1d488a[10];
+   char s_f94c2308[6];
+   char s_f94ce785[7];
    char s_b3cc8a43[15];
    char s_d10cfac6[60];
    char s_99eec88b[26];
@@ -2185,9 +2191,17 @@ static const struct
    char s_69b801ef[8];
    char s_a40653a7[24];
    char s_52e3d6ea[28];
+   char s_b8631504[11];
+   char s_c5347d17[12];
+   char s_e8f99238[9];
+   char s_8747a8c2[11];
+   char s_70ab8895[12];
    char s_6fc70113[12];
+   char s_1c52cfa7[27];
+   char s_ed81ad92[14];
    char s_34a16f69[14];
    char s_7706edf0[15];
+   char s_4ad41943[5];
    char s_3253994e[7];
    char s_f5911f43[23];
    char s_55f488d2[14];
@@ -3750,7 +3764,6 @@ static const struct
    char s_1d77112b[21];
    char s_00a5b29d[86];
    char s_2471a06d[24];
-   char s_98e55de8[39];
    char s_03d08020[48];
    char s_e9fb0749[6];
    char s_7d2afbe2[29];
@@ -3847,6 +3860,9 @@ static const struct
    char s_07c4c4ad[30];
    char s_07b7b10d[12];
    char s_a2126da9[35];
+   char s_5a1be1dd[4];
+   char s_40ca8abf[4];
+   char s_f9595fa0[13];
    char s_bd039188[24];
    char s_9c7aa654[15];
    char s_e43d27b3[25];
@@ -3931,7 +3947,6 @@ static const struct
    char s_424b76b8[65];
    char s_ae27f3c7[65];
    char s_4ee7da1e[27];
-   char s_a9201ac1[42];
    char s_cc502c99[44];
    char s_06066784[25];
    char s_61df6113[25];
@@ -4737,6 +4752,7 @@ static const struct
    "Miniaturen wisselen",
    "Database Beheerder",
    "Verwijderen",
+   "Verwijderen",
    "Afspeellijst verwijderen",
    "Bureaublad menu (opnieuw opstarten vereist)",
    "Huidige core",
@@ -5203,6 +5219,8 @@ static const struct
 #ifdef _3DS
    "Uiterlijk onderste 3DS scherm",
 #endif
+   "Configuratie",
+   "Standaard",
    "Kioskmodus uitschakelen",
    "Kioskmodus Activeren",
    "Altijd",
@@ -5216,6 +5234,7 @@ static const struct
    "Content hervatten na wijzigen van schijven",
    "Stel wachtwoord in voor het uitschakelen van Kioskmodus",
    "Lineaire filter",
+   "Kleurthema",
    "Onthoud selectie bij wijzigen van tabbladen",
    "Altijd",
    "Alleen voor hoofdmenu en instellingen",
@@ -5534,6 +5553,8 @@ static const struct
    "Inhoud pauzeren wanneer de verbinding met de controller verbreekt",
    "Prestatie Teller",
    "Prestatie",
+   "Regen",
+   "Sneeuw",
    "Afspeellijsten",
    "Alle ondersteunde afbeeldingstypes voor miniaturen toestaan",
    "Comprimeer afspeellijsten",
@@ -6353,9 +6374,17 @@ static const struct
    "Schalen",
    "Scanlijn Synchronisatie",
    "Rollende scanlijn simulatie",
+   "Linksonder",
+   "Rechtsonder",
+   "Bovenaan",
+   "Linksboven",
+   "Rechtsboven",
    "Automatisch",
+   "Schalen in gehele getallen",
+   "Transparantie",
    "Window Hoogte",
    "Window Breedte",
+   "Geen",
    "Schaal",
    "Auto-Shader Vertraging",
    "Shader passes",
@@ -8358,7 +8387,6 @@ static const struct
    "Diende %s voor %s in",
    "is gecompileerd tegen een andere versie van libretro dan deze libretro implementatie.",
    "Front-end voor libretro",
-   "Onderbrekingspunt geladen van slot: %d",
    "Onderbrekingspunt geladen van slot: Automatisch",
    "Laden",
    "Inhoudsbestand aan het laden",
@@ -8458,6 +8486,9 @@ static const struct
    "Overrides succesvol ontladen.",
    "Gepauzeerd.",
    "Je ping is te hoog voor deze host.",
+   "UIT",
+   "AAN",
+   "Systeem naam",
    "Afspeellijst opruimen: ",
    "Core gereset: ",
    "Afspeellijst opgeruimd: ",
@@ -8547,7 +8578,6 @@ static const struct
    "Onderbrekingspunt aanmaking mislukt. Ren-Ahead is uitgeschakeld.",
    "Onderbrekingspunt aanmaking mislukt. Ren-Ahead is uitgeschakeld.",
    "Configuratie opgeslagen in",
-   "Onderbrekingspunt opgeslagen in slot: %d.",
    "Onderbrekingspunt opgeslagen in slot: Auto.",
    "Met succes opgeslagen in",
    "RAM-type aan het opslaan",
@@ -8626,7 +8656,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_nl_blob_check[
-      (sizeof(msg_hash_nl_blob) == (171547u
+      (sizeof(msg_hash_nl_blob) == (171647u
 #ifdef ANDROID
        + 375u
 #endif
@@ -9630,6 +9660,7 @@ static const msg_hash_id_t msg_hash_nl_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CURSOR_MANAGER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CYCLE_THUMBNAILS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DATABASE_MANAGER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DELETE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DELETE_ENTRY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DELETE_PLAYLIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DESKTOP_MENU_ENABLE,
@@ -10097,6 +10128,8 @@ static const msg_hash_id_t msg_hash_nl_ids[] =
 #ifdef _3DS
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_BOTTOM_SETTINGS,
 #endif
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_CHANGED_SETTING_SOURCE_CONFIG,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_CHANGED_SETTING_SOURCE_DEFAULT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_DISABLE_KIOSK_MODE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_ENABLE_KIOSK_MODE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_FILE_BROWSER_EXTENSION_DISPLAY_ALWAYS,
@@ -10110,6 +10143,7 @@ static const msg_hash_id_t msg_hash_nl_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_INSERT_DISK_RESUME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_KIOSK_MODE_PASSWORD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_LINEAR_FILTER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_PIX16_PALETTE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_REMEMBER_SELECTION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_REMEMBER_SELECTION_ALWAYS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_REMEMBER_SELECTION_MAIN,
@@ -10428,6 +10462,8 @@ static const msg_hash_id_t msg_hash_nl_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PAUSE_ON_DISCONNECT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PERFCNT_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PERFORMANCE_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_RAIN,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_SNOW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLISTS_TAB,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_ALLOW_NON_PNG,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_COMPRESSION,
@@ -11239,9 +11275,17 @@ static const msg_hash_id_t msg_hash_nl_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALING_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCANLINE_SYNC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCAN_SUBFRAMES,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_BOTTOM_LEFT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_BOTTOM_RIGHT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_TOP,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_TOP_LEFT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_TOP_RIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_AUTO,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_INTEGER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_OPACITY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_WIDTH,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_NONE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_XR_SCALE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_DELAY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_NUM_PASSES,
@@ -12804,7 +12848,6 @@ static const msg_hash_id_t msg_hash_nl_ids[] =
    (msg_hash_id_t)MSG_LEADERBOARD_SUBMISSION,
    (msg_hash_id_t)MSG_LIBRETRO_ABI_BREAK,
    (msg_hash_id_t)MSG_LIBRETRO_FRONTEND,
-   (msg_hash_id_t)MSG_LOADED_STATE_FROM_SLOT,
    (msg_hash_id_t)MSG_LOADED_STATE_FROM_SLOT_AUTO,
    (msg_hash_id_t)MSG_LOADING,
    (msg_hash_id_t)MSG_LOADING_CONTENT_FILE,
@@ -12901,6 +12944,9 @@ static const msg_hash_id_t msg_hash_nl_ids[] =
    (msg_hash_id_t)MSG_OVERRIDES_UNLOADED_SUCCESSFULLY,
    (msg_hash_id_t)MSG_PAUSED,
    (msg_hash_id_t)MSG_PING_TOO_HIGH,
+   (msg_hash_id_t)MSG_PIX16_OFF,
+   (msg_hash_id_t)MSG_PIX16_ON,
+   (msg_hash_id_t)MSG_PIX16_WIZ_SYSTEM_NAME,
    (msg_hash_id_t)MSG_PLAYLIST_MANAGER_CLEANING_PLAYLIST,
    (msg_hash_id_t)MSG_PLAYLIST_MANAGER_CORES_RESET,
    (msg_hash_id_t)MSG_PLAYLIST_MANAGER_PLAYLIST_CLEANED,
@@ -12985,7 +13031,6 @@ static const msg_hash_id_t msg_hash_nl_ids[] =
    (msg_hash_id_t)MSG_RUNAHEAD_FAILED_TO_LOAD_STATE,
    (msg_hash_id_t)MSG_RUNAHEAD_FAILED_TO_SAVE_STATE,
    (msg_hash_id_t)MSG_SAVED_NEW_CONFIG_TO,
-   (msg_hash_id_t)MSG_SAVED_STATE_TO_SLOT,
    (msg_hash_id_t)MSG_SAVED_STATE_TO_SLOT_AUTO,
    (msg_hash_id_t)MSG_SAVED_SUCCESSFULLY_TO,
    (msg_hash_id_t)MSG_SAVING_RAM_TYPE,

@@ -161,6 +161,7 @@ static const struct
    char s_06f25fc0[19];
    char s_0a176c2e[25];
    char s_f0ce97f7[25];
+   char s_5fffcb7b[11];
    char s_704e200c[7];
    char s_a82728ec[21];
    char s_328dfd67[14];
@@ -326,6 +327,7 @@ static const struct
    char s_d3574e33[12];
    char s_20999a54[20];
    char s_9da5609f[16];
+   char s_55c53b48[15];
    char s_8d3a8b68[6];
    char s_e5b971a0[8];
    char s_17615fcf[9];
@@ -444,6 +446,9 @@ static const struct
    char s_705eee28[44];
    char s_62af62ac[40];
    char s_0f1d488a[12];
+   char s_f94c2308[7];
+   char s_f94ce785[6];
+   char s_69fd8e26[5];
    char s_b3cc8a43[8];
    char s_99eec88b[22];
    char s_6090802e[8];
@@ -807,6 +812,9 @@ static const struct
    char s_f886ffa5[5];
    char s_4d7e9b13[17];
    char s_69b801ef[7];
+   char s_1c52cfa7[17];
+   char s_ed81ad92[9];
+   char s_17b84c50[13];
    char s_34a16f69[20];
    char s_7706edf0[22];
    char s_580e244f[6];
@@ -1081,6 +1089,11 @@ static const struct
    char s_12552dca[22];
    char s_a181214b[37];
    char s_c52621db[6];
+   char s_05dfeb08[10];
+   char s_ebc4ed29[10];
+   char s_5a1be1dd[4];
+   char s_40ca8abf[4];
+   char s_65050bc8[10];
    char s_bc890b1b[25];
    char s_49a2e6d9[36];
    char s_d6c12228[51];
@@ -1245,6 +1258,7 @@ static const struct
    "Xestor de cursores",
    "Percorrer les miniatures",
    "Xestor de bases de datos",
+   "Desaniciar",
    "Quitar",
    "Desaniciar la llista",
    "Nucleu actual",
@@ -1410,6 +1424,7 @@ static const struct
    "Iconu doble",
    "Resoluci\303\263n interna",
    "Men\303\272 principal",
+   "Configuraci\303\263n",
    "Men\303\272",
    "Siempre",
    "Enxam\303\241s",
@@ -1528,6 +1543,9 @@ static const struct
    "Posar el conten\303\255u cuando'l men\303\272 ta activu",
    "Posar el conten\303\255u cuando nun ta activu",
    "Rindimientu",
+   "Lloviu",
+   "Nieve",
+   "Monu",
    "Llistes",
    "Comprimir les llistes",
    "Llistes",
@@ -1892,6 +1910,9 @@ static const struct
    "90\302\272",
    "Escala d'enteros",
    "Escala",
+   "Escala d'enteros",
+   "Opacid\303\241",
+   "Asolombrador",
    "Altor de la ventana",
    "Llargor de la ventana",
    "Videu",
@@ -2207,6 +2228,11 @@ static const struct
    "Colesti de la partida",
    "Nun hai nenguna miniatura disponible",
    "Men\303\272",
+   "D'acuerdu",
+   "D'acuerdu",
+   "Non",
+   "S\303\255",
+   "D'acuerdu",
    "Volvi primir pa colar\342\200\246",
    "Lleendo la primer pista de datos\342\200\246",
    "Est\303\241u del almacenamientu internu: nam\303\241s llectura",
@@ -2223,7 +2249,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_ast_blob_check[
-      (sizeof(msg_hash_ast_blob) == (25874u
+      (sizeof(msg_hash_ast_blob) == (25995u
 #ifdef HAVE_MIST
        + 20u
 #endif
@@ -2458,6 +2484,7 @@ static const msg_hash_id_t msg_hash_ast_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CURSOR_MANAGER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CYCLE_THUMBNAILS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DATABASE_MANAGER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DELETE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DELETE_ENTRY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DELETE_PLAYLIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DETECT_CORE_LIST_OK_CURRENT_CORE,
@@ -2623,6 +2650,7 @@ static const msg_hash_id_t msg_hash_ast_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_DUAL_ICON,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_ADD_CONTENT_ENTRY_DISPLAY_MAIN_TAB,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_CHANGED_SETTING_SOURCE_CONFIG,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_DRIVER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_FILE_BROWSER_EXTENSION_DISPLAY_ALWAYS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_FILE_BROWSER_EXTENSION_DISPLAY_NEVER,
@@ -2741,6 +2769,9 @@ static const msg_hash_id_t msg_hash_ast_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PAUSE_LIBRETRO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PAUSE_NONACTIVE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PERFORMANCE_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_RAIN,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_SNOW,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PIX16_PALETTE_MONO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLISTS_TAB,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_COMPRESSION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_DIRECTORY,
@@ -3104,6 +3135,9 @@ static const msg_hash_id_t msg_hash_ast_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_ROTATION_90_DEG,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALE_INTEGER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALING_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_INTEGER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_OPACITY,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_SHADER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_WIDTH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SETTINGS,
@@ -3378,6 +3412,11 @@ static const msg_hash_id_t msg_hash_ast_ids[] =
    (msg_hash_id_t)MSG_NETPLAY_YOU_HAVE_LEFT_THE_GAME,
    (msg_hash_id_t)MSG_NO_THUMBNAIL_AVAILABLE,
    (msg_hash_id_t)MSG_OPENXR_EDIT_TAG_MENU,
+   (msg_hash_id_t)MSG_PIX16_BIOS_OK,
+   (msg_hash_id_t)MSG_PIX16_GUIDE_OK,
+   (msg_hash_id_t)MSG_PIX16_OFF,
+   (msg_hash_id_t)MSG_PIX16_ON,
+   (msg_hash_id_t)MSG_PIX16_OSK_OK,
    (msg_hash_id_t)MSG_PRESS_AGAIN_TO_QUIT,
    (msg_hash_id_t)MSG_READING_FIRST_DATA_TRACK,
    (msg_hash_id_t)MSG_READ_ONLY,

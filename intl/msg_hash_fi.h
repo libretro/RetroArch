@@ -494,6 +494,7 @@ static const struct
    char s_06f25fc0[16];
    char s_0a176c2e[21];
    char s_f0ce97f7[21];
+   char s_5fffcb7b[7];
    char s_704e200c[7];
    char s_a82728ec[19];
    char s_7ca0c97c[52];
@@ -918,6 +919,8 @@ static const struct
 #ifdef _3DS
    char s_fcde5521[29];
 #endif
+   char s_55c53b48[11];
+   char s_437ffcd7[7];
    char s_136eaaf4[30];
    char s_8d3a8b68[8];
    char s_68d27147[11];
@@ -934,6 +937,7 @@ static const struct
    char s_03ce40b4[27];
    char s_ba248c4b[42];
    char s_2696c793[53];
+   char s_f3827f82[11];
    char s_35c29e50[52];
    char s_8b835c60[5];
    char s_6f947f94[34];
@@ -1250,6 +1254,9 @@ static const struct
    char s_12b25a4b[49];
    char s_97379d00[23];
    char s_0f1d488a[13];
+   char s_f94c2308[5];
+   char s_f94ce785[9];
+   char s_2434846a[12];
    char s_b3cc8a43[13];
    char s_99eec88b[20];
    char s_6090802e[13];
@@ -2045,9 +2052,19 @@ static const struct
    char s_4d7e9b13[23];
    char s_78585119[9];
    char s_69b801ef[9];
+   char s_b8631504[15];
+   char s_c5347d17[15];
+   char s_e8f99238[10];
+   char s_8747a8c2[16];
+   char s_70ab8895[16];
    char s_6fc70113[14];
+   char s_f97da0df[9];
+   char s_1c52cfa7[23];
+   char s_ed81ad92[12];
+   char s_17b84c50[10];
    char s_34a16f69[16];
    char s_7706edf0[15];
+   char s_4ad41943[12];
    char s_3253994e[7];
    char s_a9c8430e[17];
    char s_f5911f43[32];
@@ -3386,6 +3403,9 @@ static const struct
    char s_07c4c4ad[43];
    char s_07b7b10d[13];
    char s_a2126da9[46];
+   char s_5a1be1dd[5];
+   char s_40ca8abf[10];
+   char s_f9595fa0[20];
    char s_bd039188[25];
    char s_9c7aa654[18];
    char s_e43d27b3[23];
@@ -4050,6 +4070,7 @@ static const struct
    "Kierr\303\244 pienoiskuvia",
    "Tietokannan hallinta",
    "Poista",
+   "Poista",
    "Poista soittolista",
    "Ty\303\266p\303\266yt\303\244valikko (uudelleenk\303\244ynnistys vaaditaan)",
    "Nykyinen ydin",
@@ -4474,6 +4495,8 @@ static const struct
 #ifdef _3DS
    "3DS:n alan\303\244yt\303\266n ulkon\303\244k\303\266",
 #endif
+   "Kokoonpano",
+   "Oletus",
    "Poista kioskitila k\303\244yt\303\266st\303\244",
    "Valikko",
    "Kioskitila",
@@ -4490,6 +4513,7 @@ static const struct
    "Vaihda vierityspainikkeita",
    "Palaa sis\303\244lt\303\266\303\266n levyn vaihdon j\303\244lkeen",
    "Aseta salasana kioskitilan k\303\244yt\303\266st\303\244 poistamiseksi",
+   "V\303\244riteema",
    "Muista valinta v\303\244lilehtien vaihtamisen yhteydess\303\244",
    "Aina",
    "Vain p\303\244\303\244valikkoon ja asetuksiin",
@@ -4806,6 +4830,9 @@ static const struct
    "Keskeyt\303\244 sis\303\244lt\303\266 kun yhteys ohjaimeen katkeaa",
    "Suorituskyvyn laskurit",
    "Suorituskyky",
+   "Sade",
+   "Lumisade",
+   "Satunnainen",
    "Soittolistat",
    "Pakkaa soittolistat",
    "Soittolistat",
@@ -5611,9 +5638,19 @@ static const struct
    "Skaalaa kokonaisluvuin",
    "\303\204lyk\303\244s",
    "Skaalaus",
+   "Vasen alakulma",
+   "Oikea alakulma",
+   "Yl\303\244reuna",
+   "Vasen yl\303\244kulma",
+   "Oikea yl\303\244kulma",
    "Automaattinen",
+   "Suodatin",
+   "Skaalaa kokonaisluvuin",
+   "Peitt\303\244vyys",
+   "Varjostin",
    "Ikkunan korkeus",
    "Ikkunan leveys",
+   "Ei mit\303\244\303\244n",
    "Skaala",
    "Videovarjostimet",
    "Automaattisen varjostimen viive",
@@ -7446,6 +7483,9 @@ static const struct
    "Ladatut ohitukset poistettiin k\303\244yt\303\266st\303\244.",
    "Keskeytetty.",
    "Sinun ping on liian suuri t\303\244lle is\303\244nn\303\244lle.",
+   "POIS",
+   "P\303\204\303\204LL\303\204",
+   "J\303\244rjestelm\303\244n nimi",
    "Siivotaan soittolistaa: ",
    "Nollatut ytimet: ",
    "Soittolista siivottu: ",
@@ -7589,7 +7629,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_fi_blob_check[
-      (sizeof(msg_hash_fi_blob) == (123246u
+      (sizeof(msg_hash_fi_blob) == (123481u
 #ifdef HAVE_LAKKA
        + 257u
 #endif
@@ -8409,6 +8449,7 @@ static const msg_hash_id_t msg_hash_fi_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CURSOR_MANAGER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CYCLE_THUMBNAILS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DATABASE_MANAGER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DELETE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DELETE_ENTRY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DELETE_PLAYLIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DESKTOP_MENU_ENABLE,
@@ -8833,6 +8874,8 @@ static const msg_hash_id_t msg_hash_fi_ids[] =
 #ifdef _3DS
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_BOTTOM_SETTINGS,
 #endif
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_CHANGED_SETTING_SOURCE_CONFIG,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_CHANGED_SETTING_SOURCE_DEFAULT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_DISABLE_KIOSK_MODE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_DRIVER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_ENABLE_KIOSK_MODE,
@@ -8849,6 +8892,7 @@ static const msg_hash_id_t msg_hash_fi_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_INPUT_SWAP_SCROLL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_INSERT_DISK_RESUME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_KIOSK_MODE_PASSWORD,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_PIX16_PALETTE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_REMEMBER_SELECTION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_REMEMBER_SELECTION_ALWAYS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_REMEMBER_SELECTION_MAIN,
@@ -9165,6 +9209,9 @@ static const msg_hash_id_t msg_hash_fi_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PAUSE_ON_DISCONNECT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PERFCNT_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PERFORMANCE_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_RAIN,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_SNOW,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PIX16_TRANSITION_RANDOM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLISTS_TAB,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_COMPRESSION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_DIRECTORY,
@@ -9959,9 +10006,19 @@ static const msg_hash_id_t msg_hash_fi_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALE_INTEGER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALE_INTEGER_SCALING_SMART,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALING_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_BOTTOM_LEFT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_BOTTOM_RIGHT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_TOP,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_TOP_LEFT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_TOP_RIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_AUTO,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_FILTER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_INTEGER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_OPACITY,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_SHADER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_WIDTH,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_NONE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_XR_SCALE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHADERS_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_DELAY,
@@ -11300,6 +11357,9 @@ static const msg_hash_id_t msg_hash_fi_ids[] =
    (msg_hash_id_t)MSG_OVERRIDES_UNLOADED_SUCCESSFULLY,
    (msg_hash_id_t)MSG_PAUSED,
    (msg_hash_id_t)MSG_PING_TOO_HIGH,
+   (msg_hash_id_t)MSG_PIX16_OFF,
+   (msg_hash_id_t)MSG_PIX16_ON,
+   (msg_hash_id_t)MSG_PIX16_WIZ_SYSTEM_NAME,
    (msg_hash_id_t)MSG_PLAYLIST_MANAGER_CLEANING_PLAYLIST,
    (msg_hash_id_t)MSG_PLAYLIST_MANAGER_CORES_RESET,
    (msg_hash_id_t)MSG_PLAYLIST_MANAGER_PLAYLIST_CLEANED,

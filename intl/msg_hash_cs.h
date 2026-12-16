@@ -571,6 +571,7 @@ static const struct
    char s_06f25fc0[17];
    char s_0a176c2e[16];
    char s_f0ce97f7[19];
+   char s_5fffcb7b[8];
    char s_704e200c[10];
    char s_a82728ec[21];
    char s_7ca0c97c[29];
@@ -1031,6 +1032,8 @@ static const struct
 #ifdef _3DS
    char s_fcde5521[29];
 #endif
+   char s_55c53b48[12];
+   char s_437ffcd7[10];
    char s_136eaaf4[25];
    char s_68d27147[16];
    char s_e5b971a0[6];
@@ -1041,6 +1044,7 @@ static const struct
    char s_ba248c4b[37];
    char s_2696c793[47];
    char s_615c8cdc[17];
+   char s_f3827f82[15];
    char s_35c29e50[43];
    char s_8b835c60[6];
    char s_6f947f94[36];
@@ -1348,6 +1352,9 @@ static const struct
    char s_62af62ac[41];
    char s_97379d00[20];
    char s_0f1d488a[7];
+   char s_f94c2308[8];
+   char s_f94ce785[6];
+   char s_2434846a[10];
    char s_b3cc8a43[10];
    char s_d10cfac6[59];
    char s_99eec88b[21];
@@ -2081,10 +2088,20 @@ static const struct
    char s_78585119[8];
    char s_69b801ef[14];
    char s_52e3d6ea[34];
+   char s_988dcd3a[8];
+   char s_b8631504[11];
+   char s_c5347d17[12];
+   char s_e8f99238[8];
+   char s_8747a8c2[14];
+   char s_70ab8895[15];
    char s_2c868ae4[15];
    char s_9c535394[13];
+   char s_f97da0df[6];
+   char s_1c52cfa7[29];
+   char s_ed81ad92[15];
    char s_34a16f69[13];
    char s_7706edf0[14];
+   char s_4ad41943[9];
    char s_3253994e[8];
    char s_a9c8430e[14];
    char s_f5911f43[22];
@@ -3593,6 +3610,9 @@ static const struct
    char s_07c4c4ad[43];
    char s_07b7b10d[7];
    char s_a2126da9[54];
+   char s_5a1be1dd[8];
+   char s_40ca8abf[8];
+   char s_f9595fa0[16];
    char s_bd039188[24];
    char s_9c7aa654[19];
    char s_e43d27b3[22];
@@ -4618,6 +4638,7 @@ static const struct
    "Spr\303\241vce kurzoru",
    "Cyklus miniatur",
    "Spr\303\241vce datab\303\241ze",
+   "Vymazat",
    "Odstranit",
    "Vymaz\303\241n\303\255 playlistu",
    "Menu plochy (nutn\303\275 restart)",
@@ -5083,6 +5104,8 @@ static const struct
 #ifdef _3DS
    "Vzhled spodn\303\255 obrazovky 3DS",
 #endif
+   "Konfigurace",
+   "V\303\275choz\303\255",
    "Zak\303\241zat re\305\276im Prodejna",
    "Re\305\276im prodejna",
    "V\305\276dy",
@@ -5093,6 +5116,7 @@ static const struct
    "Obnoven\303\255 obsahu po v\303\275m\304\233n\304\233 disk\305\257",
    "Nastaven\303\255 hesla pro vypnut\303\255 re\305\276imu prodejna",
    "Line\303\241rn\303\255 filtr",
+   "Barevn\303\275 motiv",
    "Zapamatov\303\241n\303\255 v\303\275b\304\233ru p\305\231i zm\304\233n\304\233 karet",
    "V\305\276dy",
    "Pouze pro hlavn\303\255 menu a nastaven\303\255",
@@ -5403,6 +5427,9 @@ static const struct
    "Pozastaven\303\255 obsahu kdy\305\276 nen\303\255 aktivn\303\255",
    "Po\304\215\303\255tadla v\303\275konu",
    "V\303\275kon",
+   "D\303\251\305\241\305\245",
+   "Sn\303\255h",
+   "N\303\241hodn\303\241",
    "Playlisty",
    "Povolit v\305\241echny podporovan\303\251 typy obr\303\241zk\305\257 pro miniatury",
    "Komprimace playlistu",
@@ -6159,10 +6186,20 @@ static const struct
    "Chytr\303\241",
    "\305\240k\303\241lov\303\241n\303\255",
    "Simulace valiv\303\251 skenovac\303\255 linie",
+   "Spodn\303\255",
+   "Vlevo dole",
+   "Vpravo dole",
+   "Naho\305\231e",
+   "Vlevo naho\305\231e",
+   "Vpravo naho\305\231e",
    "Horizont\303\241ln\303\255",
    "Vertik\303\241ln\303\255",
+   "Filtr",
+   "Celo\304\215\303\255seln\303\251 \305\241k\303\241lov\303\241n\303\255",
+   "Nepr\305\257hlednost",
    "V\303\275\305\241ka okna",
    "\305\240\303\255\305\231ka okna",
+   "\305\275\303\241dn\303\251",
    "\305\240k\303\241la",
    "Shadery videa",
    "Prodleva auto-shaderu",
@@ -8623,6 +8660,9 @@ static const struct
    "P\305\231episov\303\241n\303\255 bylo \303\272sp\304\233\305\241n\304\233 vylo\305\276eno.",
    "Pauza.",
    "V\303\241\305\241 ping je pro tohoto hostitele p\305\231\303\255li\305\241 vysok\303\275.",
+   "Vypnout",
+   "Zapnuto",
+   "N\303\241zev syst\303\251mu",
    "\304\214i\305\241t\304\233n\303\255 playlistu: ",
    "Resetovat j\303\241dra: ",
    "Playlist o\304\215i\305\241t\304\233n: ",
@@ -8796,7 +8836,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_cs_blob_check[
-      (sizeof(msg_hash_cs_blob) == (161146u
+      (sizeof(msg_hash_cs_blob) == (161374u
 #ifdef ANDROID
        + 390u
 #endif
@@ -9714,6 +9754,7 @@ static const msg_hash_id_t msg_hash_cs_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CURSOR_MANAGER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CYCLE_THUMBNAILS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DATABASE_MANAGER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DELETE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DELETE_ENTRY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DELETE_PLAYLIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DESKTOP_MENU_ENABLE,
@@ -10174,6 +10215,8 @@ static const msg_hash_id_t msg_hash_cs_ids[] =
 #ifdef _3DS
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_BOTTOM_SETTINGS,
 #endif
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_CHANGED_SETTING_SOURCE_CONFIG,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_CHANGED_SETTING_SOURCE_DEFAULT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_DISABLE_KIOSK_MODE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_ENABLE_KIOSK_MODE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_FILE_BROWSER_EXTENSION_DISPLAY_ALWAYS,
@@ -10184,6 +10227,7 @@ static const msg_hash_id_t msg_hash_cs_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_INSERT_DISK_RESUME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_KIOSK_MODE_PASSWORD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_LINEAR_FILTER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_PIX16_PALETTE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_REMEMBER_SELECTION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_REMEMBER_SELECTION_ALWAYS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_REMEMBER_SELECTION_MAIN,
@@ -10491,6 +10535,9 @@ static const msg_hash_id_t msg_hash_cs_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PAUSE_NONACTIVE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PERFCNT_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PERFORMANCE_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_RAIN,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_SNOW,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PIX16_TRANSITION_RANDOM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLISTS_TAB,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_ALLOW_NON_PNG,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_COMPRESSION,
@@ -11223,10 +11270,20 @@ static const msg_hash_id_t msg_hash_cs_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALE_INTEGER_SCALING_SMART,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALING_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCAN_SUBFRAMES,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_BOTTOM,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_BOTTOM_LEFT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_BOTTOM_RIGHT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_TOP,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_TOP_LEFT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_TOP_RIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_HORIZONTAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_VERTICAL,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_FILTER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_INTEGER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_OPACITY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_WIDTH,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_NONE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_XR_SCALE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHADERS_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_DELAY,
@@ -12735,6 +12792,9 @@ static const msg_hash_id_t msg_hash_cs_ids[] =
    (msg_hash_id_t)MSG_OVERRIDES_UNLOADED_SUCCESSFULLY,
    (msg_hash_id_t)MSG_PAUSED,
    (msg_hash_id_t)MSG_PING_TOO_HIGH,
+   (msg_hash_id_t)MSG_PIX16_OFF,
+   (msg_hash_id_t)MSG_PIX16_ON,
+   (msg_hash_id_t)MSG_PIX16_WIZ_SYSTEM_NAME,
    (msg_hash_id_t)MSG_PLAYLIST_MANAGER_CLEANING_PLAYLIST,
    (msg_hash_id_t)MSG_PLAYLIST_MANAGER_CORES_RESET,
    (msg_hash_id_t)MSG_PLAYLIST_MANAGER_PLAYLIST_CLEANED,

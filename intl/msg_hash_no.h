@@ -209,6 +209,7 @@ static const struct
    char s_4bcbcc14[30];
    char s_06f25fc0[17];
    char s_f0ce97f7[19];
+   char s_5fffcb7b[6];
    char s_704e200c[6];
    char s_a82728ec[18];
    char s_328dfd67[17];
@@ -389,6 +390,7 @@ static const struct
    char s_d86adca1[14];
    char s_9da5609f[10];
    char s_269e5dff[17];
+   char s_55c53b48[14];
    char s_8d3a8b68[5];
    char s_68d27147[12];
    char s_e5b971a0[7];
@@ -506,6 +508,7 @@ static const struct
    char s_7206ddda[6];
    char s_705eee28[46];
    char s_0f1d488a[7];
+   char s_f94ce785[5];
    char s_b3cc8a43[13];
    char s_6090802e[13];
    char s_fd7b6a38[27];
@@ -870,8 +873,15 @@ static const struct
    char s_6c1369c6[12];
    char s_4d7e9b13[18];
    char s_69b801ef[10];
+   char s_b8631504[20];
+   char s_c5347d17[19];
+   char s_8747a8c2[20];
+   char s_70ab8895[19];
+   char s_1c52cfa7[18];
+   char s_ed81ad92[9];
    char s_34a16f69[13];
    char s_7706edf0[13];
+   char s_4ad41943[6];
    char s_f5911f43[24];
    char s_ef3d53d8[21];
    char s_48431da6[13];
@@ -1258,6 +1268,8 @@ static const struct
    char s_a181214b[34];
    char s_8ab54d62[86];
    char s_c52621db[5];
+   char s_5a1be1dd[3];
+   char s_f9595fa0[11];
    char s_bd039188[23];
    char s_9c7aa654[23];
    char s_ca174246[25];
@@ -1487,6 +1499,7 @@ static const struct
    "Egendefinert oppdateringsrate",
    "Musepekerstyring",
    "Database behandler",
+   "Slett",
    "Fjern",
    "Slett spilleliste",
    "Gjeldende Kjerne",
@@ -1667,6 +1680,7 @@ static const struct
    "Vis minnebruk",
    "Hovedmeny",
    "Spilleliste Meny",
+   "Konfigurasjon",
    "Meny",
    "Kiosk-modus",
    "Alltid",
@@ -1784,6 +1798,7 @@ static const struct
    "Ingen",
    "Sett innholdet p\303\245 pause n\303\245r menyen er aktiv",
    "Ytelse",
+   "Sn\303\270",
    "Spillelister",
    "Spillelister",
    "Tillat fjerning av innlegg",
@@ -2148,8 +2163,15 @@ static const struct
    "Vindu skala",
    "Heltall skalering",
    "Skalering",
+   "Nederst til venstre",
+   "Nederst til h\303\270yre",
+   "\303\230verst til venstre",
+   "\303\230verst til h\303\270yre",
+   "Heltall skalering",
+   "Opasitet",
    "Vindu h\303\270yde",
    "Vindu bredde",
+   "Ingen",
    "Auto-Shader Forsinkelse",
    "Biline\303\246r filtrering",
    "Egendefinert",
@@ -2591,6 +2613,8 @@ static const struct
    "Alle mulige miniatyrbilder nedlastinger ble allerede fors\303\270kt p\303\245 denne spillelisten"
    ".",
    "Meny",
+   "AV",
+   "Systemnavn",
    "Rengj\303\270r spilleliste: ",
    "Kjerner Tilbakestilt: ",
    "Tilbakestiller kjerner: ",
@@ -2623,7 +2647,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_no_blob_check[
-      (sizeof(msg_hash_no_blob) == (29055u
+      (sizeof(msg_hash_no_blob) == (29205u
 #ifdef HAVE_LAKKA
        + 178u
 #endif
@@ -2962,6 +2986,7 @@ static const msg_hash_id_t msg_hash_no_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CRT_SWITCH_RESOLUTION_USE_CUSTOM_REFRESH_RATE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CURSOR_MANAGER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DATABASE_MANAGER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DELETE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DELETE_ENTRY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DELETE_PLAYLIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DETECT_CORE_LIST_OK_CURRENT_CORE,
@@ -3142,6 +3167,7 @@ static const msg_hash_id_t msg_hash_no_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEMORY_SHOW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_ADD_CONTENT_ENTRY_DISPLAY_MAIN_TAB,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_ADD_CONTENT_ENTRY_DISPLAY_PLAYLISTS_TAB,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_CHANGED_SETTING_SOURCE_CONFIG,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_DRIVER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_ENABLE_KIOSK_MODE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_FILE_BROWSER_EXTENSION_DISPLAY_ALWAYS,
@@ -3259,6 +3285,7 @@ static const msg_hash_id_t msg_hash_no_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_HEADER_SEPARATOR_NONE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PAUSE_LIBRETRO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PERFORMANCE_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_SNOW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLISTS_TAB,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_ENTRY_REMOVE,
@@ -3623,8 +3650,15 @@ static const msg_hash_id_t msg_hash_no_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALE_INTEGER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALING_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_BOTTOM_LEFT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_BOTTOM_RIGHT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_TOP_LEFT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_TOP_RIGHT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_INTEGER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_OPACITY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_WIDTH,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_NONE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_DELAY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SMOOTH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STREAMING_MODE_CUSTOM,
@@ -4011,6 +4045,8 @@ static const msg_hash_id_t msg_hash_no_ids[] =
    (msg_hash_id_t)MSG_NO_THUMBNAIL_AVAILABLE,
    (msg_hash_id_t)MSG_NO_THUMBNAIL_DOWNLOAD_POSSIBLE,
    (msg_hash_id_t)MSG_OPENXR_EDIT_TAG_MENU,
+   (msg_hash_id_t)MSG_PIX16_OFF,
+   (msg_hash_id_t)MSG_PIX16_WIZ_SYSTEM_NAME,
    (msg_hash_id_t)MSG_PLAYLIST_MANAGER_CLEANING_PLAYLIST,
    (msg_hash_id_t)MSG_PLAYLIST_MANAGER_CORES_RESET,
    (msg_hash_id_t)MSG_PLAYLIST_MANAGER_RESETTING_CORES,

@@ -459,8 +459,10 @@ static const struct
    char s_4d7e9b13[30];
    char s_69b801ef[17];
    char s_6fc70113[22];
+   char s_1c52cfa7[30];
    char s_34a16f69[23];
    char s_7706edf0[21];
+   char s_4ad41943[4];
    char s_580e244f[7];
    char s_f5911f43[40];
    char s_552163d9[40];
@@ -714,6 +716,7 @@ static const struct
    char s_71d52dde[61];
    char s_c6615fcf[34];
    char s_c52621db[6];
+   char s_5a1be1dd[3];
    char s_a7ae1b42[22];
 } msg_hash_val_blob =
 {
@@ -1173,8 +1176,10 @@ static const struct
    "Escalar usant nombres sencers",
    "Escalat d'imatge",
    "Selecci\303\263 autom\303\240tica",
+   "Escalar usant nombres sencers",
    "Al\303\247ada de la finestra",
    "Ample de la finestra",
+   "Cap",
    "V\303\255deo",
    "Retarda c\303\240rrega autom\303\240tica de shaders",
    "Activar context compartit per maquinari",
@@ -1531,6 +1536,7 @@ static const struct
    "No ha sigut configurat %s (%u/%u) usant l'opci\303\263 secund\303\240ria",
    "No ha sigut configurat %s (%u/%u)",
    "Men\303\272",
+   "No",
    "Esperant al client...",
 };
 
@@ -1538,7 +1544,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_val_blob_check[
-      (sizeof(msg_hash_val_blob) == (25556u
+      (sizeof(msg_hash_val_blob) == (25593u
 #ifdef HAVE_MIST
        + 20u
 #endif
@@ -2080,8 +2086,10 @@ static const msg_hash_id_t msg_hash_val_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALE_INTEGER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALING_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_AUTO,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_INTEGER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_WIDTH,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_NONE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_DELAY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHARED_CONTEXT,
@@ -2335,5 +2343,6 @@ static const msg_hash_id_t msg_hash_val_ids[] =
    (msg_hash_id_t)MSG_DEVICE_NOT_CONFIGURED_FALLBACK_NR,
    (msg_hash_id_t)MSG_DEVICE_NOT_CONFIGURED_NR,
    (msg_hash_id_t)MSG_OPENXR_EDIT_TAG_MENU,
+   (msg_hash_id_t)MSG_PIX16_OFF,
    (msg_hash_id_t)MSG_WAITING_FOR_CLIENT,
 };

@@ -52,6 +52,7 @@ static const struct
    char s_42b8ffbf[13];
    char s_fc6b5794[19];
    char s_c3168ee5[5];
+   char s_f94ce785[7];
    char s_ca981b76[21];
    char s_0d7321f6[9];
    char s_6d04fa26[11];
@@ -99,6 +100,9 @@ static const struct
    char s_440540f4[17];
    char s_e9fb0749[15];
    char s_c52621db[9];
+   char s_05dfeb08[9];
+   char s_ebc4ed29[9];
+   char s_65050bc8[9];
 #ifdef HAVE_LAKKA
    char s_6f6d5b5a[12];
 #endif
@@ -142,6 +146,7 @@ static const struct
    "\320\234\321\203\320\267\321\213\320\272\320\260",
    "\320\243\321\200\321\202\320\260\320\272\320\273\320\260\321\210\321\203",
    "\320\256\320\272",
+   "\320\232\320\260\321\200",
    "\320\245\320\276\321\201\321\203\321\201\321\213\320\271\320\273\321\213\320\272",
    "\320\245\320\260\321\202\320\260",
    "\320\257\321\210\320\265\321\200\322\257",
@@ -190,6 +195,9 @@ static const struct
    "\320\230\320\275\321\202\320\265\321\200\320\275\320\265\321\202",
    "\320\231\323\251\320\272\320\273\323\231\320\275\323\231",
    "\320\234\320\265\320\275\321\216",
+   "\320\257\321\200\320\260\321\200",
+   "\320\257\321\200\320\260\321\200",
+   "\320\257\321\200\320\260\321\200",
 #ifdef HAVE_LAKKA
    "[SSID \320\256\320\272]",
 #endif
@@ -199,7 +207,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_tt_blob_check[
-      (sizeof(msg_hash_tt_blob) == (903u
+      (sizeof(msg_hash_tt_blob) == (937u
 #ifdef HAVE_MICROPHONE
        + 17u
 #endif
@@ -262,6 +270,7 @@ static const msg_hash_id_t msg_hash_tt_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MUSIC_TAB,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NETPLAY_SHARE_DIGITAL_OR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NO,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_SNOW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PRIVACY_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ERROR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_HIDE,
@@ -309,6 +318,9 @@ static const msg_hash_id_t msg_hash_tt_ids[] =
    (msg_hash_id_t)MSG_INTERNET,
    (msg_hash_id_t)MSG_LOADING,
    (msg_hash_id_t)MSG_OPENXR_EDIT_TAG_MENU,
+   (msg_hash_id_t)MSG_PIX16_BIOS_OK,
+   (msg_hash_id_t)MSG_PIX16_GUIDE_OK,
+   (msg_hash_id_t)MSG_PIX16_OSK_OK,
 #ifdef HAVE_LAKKA
    (msg_hash_id_t)MSG_WIFI_EMPTY_SSID,
 #endif

@@ -592,6 +592,7 @@ static const struct
    char s_06f25fc0[20];
    char s_0a176c2e[26];
    char s_f0ce97f7[24];
+   char s_5fffcb7b[4];
    char s_704e200c[8];
    char s_a82728ec[22];
    char s_7ca0c97c[46];
@@ -1068,6 +1069,8 @@ static const struct
 #ifdef _3DS
    char s_fcde5521[27];
 #endif
+   char s_55c53b48[15];
+   char s_437ffcd7[12];
    char s_136eaaf4[34];
    char s_8d3a8b68[6];
    char s_68d27147[11];
@@ -1080,6 +1083,7 @@ static const struct
    char s_ba248c4b[52];
    char s_2696c793[57];
    char s_615c8cdc[19];
+   char s_f3827f82[11];
    char s_35c29e50[43];
    char s_8b835c60[6];
    char s_6f947f94[35];
@@ -1406,6 +1410,9 @@ static const struct
    char s_62af62ac[36];
    char s_97379d00[23];
    char s_0f1d488a[11];
+   char s_f94c2308[8];
+   char s_f94ce785[4];
+   char s_2434846a[9];
    char s_b3cc8a43[18];
    char s_d10cfac6[68];
    char s_99eec88b[33];
@@ -2169,11 +2176,22 @@ static const struct
    char s_f57f6158[17];
    char s_69b801ef[12];
    char s_52e3d6ea[31];
+   char s_988dcd3a[4];
+   char s_b8631504[8];
+   char s_c5347d17[9];
+   char s_e8f99238[5];
+   char s_8747a8c2[9];
+   char s_70ab8895[10];
    char s_6fc70113[9];
    char s_2c868ae4[6];
    char s_9c535394[6];
+   char s_f97da0df[7];
+   char s_1c52cfa7[20];
+   char s_ed81ad92[11];
+   char s_17b84c50[7];
    char s_34a16f69[21];
    char s_7706edf0[20];
+   char s_4ad41943[4];
    char s_3253994e[8];
    char s_a9c8430e[22];
    char s_f5911f43[35];
@@ -3765,6 +3783,12 @@ static const struct
    char s_07c4c4ad[41];
    char s_07b7b10d[16];
    char s_a2126da9[43];
+   char s_05dfeb08[6];
+   char s_ebc4ed29[6];
+   char s_5a1be1dd[7];
+   char s_40ca8abf[6];
+   char s_65050bc8[6];
+   char s_f9595fa0[12];
    char s_bd039188[31];
    char s_9c7aa654[26];
    char s_e43d27b3[29];
@@ -4826,6 +4850,7 @@ static const struct
    "\304\260mle\303\247 Y\303\266neticisi",
    "K\303\274\303\247\303\274k resim d\303\266ng\303\274s\303\274",
    "Veritaban\304\261 Y\303\266neticisi",
+   "Sil",
    "Kald\304\261r",
    "Oynatma Listesini Sil",
    "Masa\303\274st\303\274 Men\303\274s\303\274 (Yeniden ba\305\237lat\304\261lmal\304\261)",
@@ -5307,6 +5332,8 @@ static const struct
 #ifdef _3DS
    "3DS Alt Ekran G\303\266r\303\274n\303\274m\303\274",
 #endif
+   "Yap\304\261land\304\261rma",
+   "Varsay\304\261lan",
    "Kiosk Kipini Devre D\304\261\305\237\304\261 B\304\261rak",
    "Men\303\274",
    "Kiosk Kipi",
@@ -5319,6 +5346,7 @@ static const struct
    "Diskleri De\304\237i\305\237tirdikten Sonra \304\260\303\247eri\304\237e Devam Et",
    "Kiosk Kipini Devre D\304\261\305\237\304\261 B\304\261rakmak i\303\247in Parola Ayarla",
    "Do\304\237rusal S\303\274zge\303\247",
+   "Tema Rengi",
    "Sekmeleri De\304\237i\305\237tirirken Se\303\247imi Hat\304\261rla",
    "Daima",
    "Sadece Ana Men\303\274 ve Ayarlar \304\260\303\247in",
@@ -5650,6 +5678,9 @@ static const struct
    "Etkin De\304\237ilken \304\260\303\247eri\304\237i Duraklat",
    "Performans Saya\303\247lar\304\261",
    "Performans",
+   "Ya\304\237mur",
+   "Kar",
+   "Rastgele",
    "Oynatma Listeleri",
    "K\303\274\303\247\303\274k Resimler i\303\247in Desteklenen T\303\274m Resim T\303\274rlerine "
    "\304\260zin Ver",
@@ -6437,11 +6468,22 @@ static const struct
    "D\303\274\305\237\303\274k \303\226l\303\247ek",
    "\303\226l\303\247ekleme",
    "D\303\266nen tarama \303\247izgisi taklidi",
+   "Alt",
+   "Sol Alt",
+   "Sa\304\237 Alt",
+   "\303\234st",
+   "Sol \303\234st",
+   "Sa\304\237 \303\234st",
    "Otomatik",
    "Yatay",
    "Dikey",
+   "Filtre",
+   "Tam Say\304\261 \303\226l\303\247e\304\237i",
+   "Saydaml\304\261k",
+   "G\303\266lge",
    "Pencere Y\303\274ksekli\304\237i",
    "Pencere Geni\305\237li\304\237i",
+   "Yok",
    "\303\226l\303\247ek",
    "Video G\303\266lgelendirici",
    "Otomatik G\303\266lgelendirici Gecikmesi",
@@ -8998,6 +9040,12 @@ static const struct
    "\303\226zelle\305\237tirme i\305\237lenmemesi ba\305\237ar\304\261l\304\261.",
    "Duraklat\304\261ld\304\261.",
    "Ping bu ana bilgisayar i\303\247in \303\247ok y\303\274ksek.",
+   "Tamam",
+   "Tamam",
+   "KAPALI",
+   "A\303\207IK",
+   "Tamam",
+   "Sistem ad\304\261",
    "Oynatma listesi temizleniyor: ",
    "\303\207ekirdekleri s\304\261f\304\261rla: ",
    "Oynatma listesi temizlendi: ",
@@ -9185,7 +9233,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_tr_blob_check[
-      (sizeof(msg_hash_tr_blob) == (168939u
+      (sizeof(msg_hash_tr_blob) == (169139u
 #ifdef ANDROID
        + 340u
 #endif
@@ -10133,6 +10181,7 @@ static const msg_hash_id_t msg_hash_tr_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CURSOR_MANAGER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CYCLE_THUMBNAILS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DATABASE_MANAGER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DELETE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DELETE_ENTRY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DELETE_PLAYLIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DESKTOP_MENU_ENABLE,
@@ -10609,6 +10658,8 @@ static const msg_hash_id_t msg_hash_tr_ids[] =
 #ifdef _3DS
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_BOTTOM_SETTINGS,
 #endif
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_CHANGED_SETTING_SOURCE_CONFIG,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_CHANGED_SETTING_SOURCE_DEFAULT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_DISABLE_KIOSK_MODE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_DRIVER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_ENABLE_KIOSK_MODE,
@@ -10621,6 +10672,7 @@ static const msg_hash_id_t msg_hash_tr_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_INSERT_DISK_RESUME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_KIOSK_MODE_PASSWORD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_LINEAR_FILTER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_PIX16_PALETTE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_REMEMBER_SELECTION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_REMEMBER_SELECTION_ALWAYS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_REMEMBER_SELECTION_MAIN,
@@ -10947,6 +10999,9 @@ static const msg_hash_id_t msg_hash_tr_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PAUSE_NONACTIVE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PERFCNT_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PERFORMANCE_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_RAIN,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_SNOW,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PIX16_TRANSITION_RANDOM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLISTS_TAB,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_ALLOW_NON_PNG,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_COMPRESSION,
@@ -11709,11 +11764,22 @@ static const msg_hash_id_t msg_hash_tr_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALE_INTEGER_SCALING_UNDERSCALE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALING_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCAN_SUBFRAMES,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_BOTTOM,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_BOTTOM_LEFT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_BOTTOM_RIGHT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_TOP,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_TOP_LEFT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_TOP_RIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_AUTO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_HORIZONTAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_VERTICAL,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_FILTER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_INTEGER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_OPACITY,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_SHADER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_WIDTH,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_NONE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_XR_SCALE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHADERS_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_DELAY,
@@ -13305,6 +13371,12 @@ static const msg_hash_id_t msg_hash_tr_ids[] =
    (msg_hash_id_t)MSG_OVERRIDES_UNLOADED_SUCCESSFULLY,
    (msg_hash_id_t)MSG_PAUSED,
    (msg_hash_id_t)MSG_PING_TOO_HIGH,
+   (msg_hash_id_t)MSG_PIX16_BIOS_OK,
+   (msg_hash_id_t)MSG_PIX16_GUIDE_OK,
+   (msg_hash_id_t)MSG_PIX16_OFF,
+   (msg_hash_id_t)MSG_PIX16_ON,
+   (msg_hash_id_t)MSG_PIX16_OSK_OK,
+   (msg_hash_id_t)MSG_PIX16_WIZ_SYSTEM_NAME,
    (msg_hash_id_t)MSG_PLAYLIST_MANAGER_CLEANING_PLAYLIST,
    (msg_hash_id_t)MSG_PLAYLIST_MANAGER_CORES_RESET,
    (msg_hash_id_t)MSG_PLAYLIST_MANAGER_PLAYLIST_CLEANED,

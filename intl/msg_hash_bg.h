@@ -135,6 +135,7 @@ static const struct
    char s_d9685b01[22];
    char s_e22edcd8[19];
    char s_9da5609f[22];
+   char s_55c53b48[27];
    char s_136eaaf4[43];
    char s_8d3a8b68[9];
    char s_3a0a3fef[47];
@@ -159,6 +160,7 @@ static const struct
    char s_bcdb0c89[11];
    char s_853efa07[19];
    char s_0f1d488a[33];
+   char s_f94c2308[9];
    char s_b3cc8a43[19];
    char s_6090802e[19];
    char s_8d94cfea[19];
@@ -531,6 +533,8 @@ static const struct
    "\320\223\320\273\320\260\320\262\320\275\320\276 \320\274\320\265\320\275\321\216",
    "\320\245\321\200\320\260\320\275\320\270\320\273\320\270\321\211\320\265",
    "\320\223\320\273\320\260\320\262\320\275\320\276 \320\274\320\265\320\275\321\216",
+   "\320\232\320\276\320\275\321\204\320\270\320\263\321\203\321\200\320\270\321\200\320\260\320\275"
+   "\320\265",
    "\320\230\320\267\320\272\320\273\321\216\321\207\320\262\320\260\320\275\320\265 \320\275\320"
    "\260 \321\200\320\265\320\266\320\270\320\274 Kiosk",
    "\320\234\320\265\320\275\321\216",
@@ -563,6 +567,7 @@ static const struct
    "\320\224\320\270\320\275\320\260\320\274\320\270\321\207\320\275\320\276",
    "\320\237\321\200\320\276\320\270\320\267\320\262\320\276\320\264\320\270\321\202\320\265\320\273"
    "\320\275\320\276\321\201\321\202",
+   "\320\224\321\212\320\266\320\264",
    "\320\237\320\273\320\265\320\271\320\273\320\270\321\201\321\202\320\270",
    "\320\237\320\273\320\265\320\271\320\273\320\270\321\201\321\202\320\270",
    "\320\237\320\273\320\265\320\271\320\273\320\270\321\201\321\202\320\270",
@@ -867,7 +872,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_bg_blob_check[
-      (sizeof(msg_hash_bg_blob) == (10741u
+      (sizeof(msg_hash_bg_blob) == (10777u
 #ifdef HAVE_MIST
        + 34u
        + 38u
@@ -1020,6 +1025,7 @@ static const msg_hash_id_t msg_hash_bg_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MAIN_MENU,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_ADD_CONTENT_ENTRY_DISPLAY_MAIN_TAB,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_CHANGED_SETTING_SOURCE_CONFIG,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_DISABLE_KIOSK_MODE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_DRIVER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_FILE_BROWSER_SETTINGS,
@@ -1044,6 +1050,7 @@ static const msg_hash_id_t msg_hash_bg_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_FONT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_HEADER_ICON_DYNAMIC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PERFORMANCE_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_RAIN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLISTS_TAB,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_SETTINGS,

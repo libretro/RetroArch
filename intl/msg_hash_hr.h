@@ -116,6 +116,7 @@ static const struct
    char s_006dbffd[12];
    char s_e22edcd8[7];
    char s_9da5609f[16];
+   char s_55c53b48[14];
    char s_8d3a8b68[9];
    char s_3a0a3fef[20];
    char s_72898bf0[12];
@@ -147,6 +148,7 @@ static const struct
    char s_7f10fcd2[7];
    char s_7206ddda[7];
    char s_0f1d488a[12];
+   char s_2434846a[11];
    char s_b3cc8a43[23];
    char s_6090802e[23];
    char s_1aebff8d[12];
@@ -256,10 +258,12 @@ static const struct
    char s_eb4eab83[7];
    char s_c6d5bcb5[6];
    char s_78585119[8];
+   char s_988dcd3a[6];
    char s_2c868ae4[13];
    char s_9c535394[11];
    char s_34a16f69[15];
    char s_7706edf0[16];
+   char s_4ad41943[7];
    char s_c017f975[11];
    char s_730df420[15];
    char s_bcddf275[12];
@@ -310,6 +314,8 @@ static const struct
    char s_f7e279a6[11];
    char s_c52621db[9];
    char s_3fe94404[13];
+   char s_5a1be1dd[12];
+   char s_f9595fa0[14];
 } msg_hash_hr_blob =
 {
    "Pristupa\304\215nost",
@@ -414,6 +420,7 @@ static const struct
    "ISKLJU\304\214ENO",
    "Mediji",
    "Glavni izbornik",
+   "Konfiguracija",
    "Izbornik",
    "Preglednik datoteka",
    "Omjer slike",
@@ -445,6 +452,7 @@ static const struct
    "Ni\305\241ta",
    "Ni\305\241ta",
    "Performanse",
+   "Nasumi\304\215no",
    "Popisi za reprodukciju",
    "Popisi za reprodukciju",
    "ISKLJU\304\214ENO",
@@ -554,10 +562,12 @@ static const struct
    "Visoka",
    "Niska",
    "Pametno",
+   "Dolje",
    "Horizontalno",
    "Vertikalno",
    "Visina prozora",
    "\305\240irina prozora",
+   "Ni\305\241ta",
    "Automatski",
    "Sinkronizacija",
    "Videozapisi",
@@ -611,13 +621,15 @@ static const struct
    "Prevodilac",
    "Izbornik",
    "Ravno (Flat)",
+   "ISKLJU\304\214ENO",
+   "Naziv sustava",
 };
 
 /* Contiguity check: char members have alignment 1, so any
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_hr_blob_check[
-      (sizeof(msg_hash_hr_blob) == (4342u
+      (sizeof(msg_hash_hr_blob) == (4406u
 #ifdef HAVE_CDROM
 #ifdef HAVE_LAKKA
        + 12u
@@ -763,6 +775,7 @@ static const msg_hash_id_t msg_hash_hr_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_DISABLED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_ADD_CONTENT_ENTRY_DISPLAY_MAIN_TAB,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_CHANGED_SETTING_SOURCE_CONFIG,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_DRIVER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_FILE_BROWSER_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_RGUI_ASPECT_RATIO,
@@ -794,6 +807,7 @@ static const msg_hash_id_t msg_hash_hr_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_HEADER_ICON_NONE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_HEADER_SEPARATOR_NONE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PERFORMANCE_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PIX16_TRANSITION_RANDOM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLISTS_TAB,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_ENTRY_REMOVE_ENABLE_NONE,
@@ -903,10 +917,12 @@ static const msg_hash_id_t msg_hash_hr_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_STREAMING_HIGH_QUALITY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_STREAMING_LOW_QUALITY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALE_INTEGER_SCALING_SMART,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_BOTTOM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_HORIZONTAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_VERTICAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_WIDTH,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_NONE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SWAP_INTERVAL_AUTO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SYNCHRONIZATION_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_TAB,
@@ -957,4 +973,6 @@ static const msg_hash_id_t msg_hash_hr_ids[] =
    (msg_hash_id_t)MSG_COMPILER,
    (msg_hash_id_t)MSG_OPENXR_EDIT_TAG_MENU,
    (msg_hash_id_t)MSG_OPENXR_HEADSET_VIEW_FLAT,
+   (msg_hash_id_t)MSG_PIX16_OFF,
+   (msg_hash_id_t)MSG_PIX16_WIZ_SYSTEM_NAME,
 };

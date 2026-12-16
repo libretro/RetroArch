@@ -381,6 +381,7 @@ static const struct
 #endif
    char s_06f25fc0[24];
    char s_f0ce97f7[37];
+   char s_5fffcb7b[7];
    char s_704e200c[11];
    char s_a82728ec[35];
    char s_328dfd67[28];
@@ -700,6 +701,8 @@ static const struct
    char s_d86adca1[39];
    char s_a17f6a67[59];
    char s_9da5609f[32];
+   char s_55c53b48[19];
+   char s_437ffcd7[19];
    char s_136eaaf4[24];
    char s_8d3a8b68[15];
    char s_68d27147[17];
@@ -907,6 +910,9 @@ static const struct
    char s_2f169651[28];
    char s_97379d00[26];
    char s_0f1d488a[13];
+   char s_f94c2308[7];
+   char s_f94ce785[11];
+   char s_e4338e11[14];
    char s_b3cc8a43[26];
    char s_99eec88b[33];
    char s_6090802e[26];
@@ -1489,9 +1495,14 @@ static const struct
    char s_6c1369c6[26];
    char s_4d7e9b13[16];
    char s_69b801ef[13];
+   char s_e8f99238[9];
    char s_6fc70113[13];
+   char s_f97da0df[13];
+   char s_1c52cfa7[16];
+   char s_17b84c50[22];
    char s_34a16f69[28];
    char s_7706edf0[22];
+   char s_4ad41943[11];
    char s_3253994e[11];
    char s_580e244f[15];
    char s_a9c8430e[26];
@@ -2304,6 +2315,11 @@ static const struct
    char s_7b63412e[39];
    char s_e6ffd274[39];
    char s_07b7b10d[10];
+   char s_05dfeb08[11];
+   char s_ebc4ed29[11];
+   char s_5a1be1dd[11];
+   char s_40ca8abf[11];
+   char s_65050bc8[11];
    char s_bd039188[39];
    char s_9c7aa654[26];
    char s_e43d27b3[44];
@@ -3161,6 +3177,7 @@ static const struct
    "\330\245\330\257\330\247\330\261\330\251 \330\247\331\204\331\205\330\244\330\264\330\261",
    "\331\205\330\257\331\212\330\261 \331\202\330\247\330\271\330\257\330\251 \330\247\331\204\330"
    "\250\331\212\330\247\331\206\330\247\330\252",
+   "\330\255\330\260\331\201",
    "\330\245\330\262\330\247\331\204\330\251",
    "\330\245\330\255\330\260\331\201 \331\202\330\247\330\246\331\205\330\251 \330\247\331\204\330"
    "\252\330\264\330\272\331\212\331\204",
@@ -3636,6 +3653,8 @@ static const struct
    "\330\267\330\247\330\261)",
    "\330\247\331\204\331\202\330\247\330\246\331\205\330\251 \330\247\331\204\330\261\330\246\331"
    "\212\330\263\331\212\331\207",
+   "\330\247\331\204\330\245\330\271\330\257\330\247\330\257\330\247\330\252",
+   "\330\247\331\204\330\247\331\201\330\252\330\261\330\247\330\266\331\212",
    "\330\245\331\212\331\202\330\247\331\201 \331\210\330\266\330\271 Kiosk",
    "\330\247\331\204\331\202\330\247\330\246\331\205\330\251",
    "\331\210\330\266\330\271\331\212\330\251 kiosk",
@@ -3982,6 +4001,9 @@ static const struct
    "\330\271\330\257\330\247\330\257\330\247\330\252 \330\247\331\204\330\243\330\257\330\247\330"
    "\241",
    "\330\247\331\204\330\243\330\257\330\247\330\241",
+   "\331\205\330\267\330\261",
+   "\330\247\331\204\330\253\331\204\330\254",
+   "\330\272\331\212\331\205 \330\250\331\210\331\212",
    "\331\202\331\210\330\247\330\246\331\205 \330\247\331\204\330\252\330\264\330\272\331\212\331"
    "\204",
    "\330\266\330\272\330\267 \331\202\331\210\330\247\330\246\331\205 \330\247\331\204\330\252\330"
@@ -4879,10 +4901,15 @@ static const struct
    "\251",
    "\330\271\330\257\330\257 \330\265\330\255\331\212\330\255",
    "\330\247\331\204\331\202\331\212\330\247\330\263",
+   "\330\243\330\271\331\204\331\211",
    "\330\252\331\204\331\202\330\247\330\246\331\212",
+   "\330\247\331\204\331\201\331\204\330\252\330\261",
+   "\330\271\330\257\330\257 \330\265\330\255\331\212\330\255",
+   "\330\264\331\212\330\257\330\261 \330\247\331\204\330\270\331\204\330\247\331\204",
    "\330\247\330\261\330\252\331\201\330\247\330\271 \330\247\331\204\331\206\330\247\331\201\330"
    "\260\330\251",
    "\330\271\330\261\330\266 \330\247\331\204\331\206\330\247\331\201\330\260\330\251",
+   "\331\204\330\247\330\264\331\212\330\241",
    "\331\205\331\202\331\212\330\247\330\263",
    "\330\247\331\204\331\201\331\212\330\257\331\212\331\210",
    "\330\264\330\261\330\247\330\246\330\255 \330\247\331\204\331\201\331\212\330\257\331\212\331"
@@ -7726,6 +7753,11 @@ static const struct
    "\330\252\331\205 \330\255\331\201\330\270 \330\247\331\204\330\252\330\254\330\247\331\210\330"
    "\262 \330\250\331\206\330\254\330\247\330\255.",
    "\331\205\330\271\331\204\331\202.",
+   "\331\205\331\210\330\247\331\201\331\202",
+   "\331\205\331\210\330\247\331\201\331\202",
+   "\330\247\331\212\331\202\330\247\331\201",
+   "\330\252\330\264\330\272\331\212\331\204",
+   "\331\205\331\210\330\247\331\201\331\202",
    "\330\252\331\206\330\270\331\212\331\201 \331\202\330\247\330\246\331\205\330\251 \330\247\331"
    "\204\330\252\330\264\330\272\331\212\331\204: ",
    "\330\247\330\271\330\247\330\257\330\251 \330\247\331\204\331\206\331\210\330\247\330\251: ",
@@ -7910,7 +7942,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_ar_blob_check[
-      (sizeof(msg_hash_ar_blob) == (106284u
+      (sizeof(msg_hash_ar_blob) == (106487u
 #ifdef HAVE_LAKKA
        + 287u
 #endif
@@ -8491,6 +8523,7 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
 #endif
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CURSOR_MANAGER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DATABASE_MANAGER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DELETE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DELETE_ENTRY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DELETE_PLAYLIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DETECT_CORE_LIST_OK_CURRENT_CORE,
@@ -8810,6 +8843,8 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEMORY_SHOW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEMORY_UPDATE_INTERVAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_ADD_CONTENT_ENTRY_DISPLAY_MAIN_TAB,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_CHANGED_SETTING_SOURCE_CONFIG,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_CHANGED_SETTING_SOURCE_DEFAULT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_DISABLE_KIOSK_MODE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_DRIVER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_ENABLE_KIOSK_MODE,
@@ -9017,6 +9052,9 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PAL60_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PERFCNT_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PERFORMANCE_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_RAIN,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_SNOW,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PIX16_PALETTE_GAMEBOY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLISTS_TAB,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_COMPRESSION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_DIRECTORY,
@@ -9598,9 +9636,14 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALE_INTEGER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALING_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_TOP,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_AUTO,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_FILTER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_INTEGER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_SHADER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_WIDTH,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_NONE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_XR_SCALE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHADERS_ENABLE,
@@ -10411,6 +10454,11 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MSG_OVERRIDES_ERROR_SAVING,
    (msg_hash_id_t)MSG_OVERRIDES_SAVED_SUCCESSFULLY,
    (msg_hash_id_t)MSG_PAUSED,
+   (msg_hash_id_t)MSG_PIX16_BIOS_OK,
+   (msg_hash_id_t)MSG_PIX16_GUIDE_OK,
+   (msg_hash_id_t)MSG_PIX16_OFF,
+   (msg_hash_id_t)MSG_PIX16_ON,
+   (msg_hash_id_t)MSG_PIX16_OSK_OK,
    (msg_hash_id_t)MSG_PLAYLIST_MANAGER_CLEANING_PLAYLIST,
    (msg_hash_id_t)MSG_PLAYLIST_MANAGER_CORES_RESET,
    (msg_hash_id_t)MSG_PLAYLIST_MANAGER_PLAYLIST_CLEANED,
