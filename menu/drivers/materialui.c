@@ -2415,6 +2415,13 @@ static void materialui_free_playlist_icon_list(materialui_handle_t *mui)
    mui->textures.playlist.size  = 0;
 }
 
+static int materialui_compare_playlist_icons(const void *a, const void *b)
+{
+   const materialui_playlist_icon_t *left  = (const materialui_playlist_icon_t*)a;
+   const materialui_playlist_icon_t *right = (const materialui_playlist_icon_t*)b;
+   return strcmp(left->playlist_file, right->playlist_file);
+}
+
 static void materialui_refresh_playlist_icon_list(
       materialui_handle_t *mui,
       const char *dir_playlist,
@@ -2458,20 +2465,13 @@ static void materialui_refresh_playlist_icon_list(
          malloc(file_list->size * sizeof(materialui_playlist_icon_t))))
       goto end;
 
-   mui->textures.playlist.size  = file_list->size;
-
    for (i = 0; i < file_list->size; i++)
    {
       const char *path          = file_list->elems[i].data;
       const char *playlist_file = NULL;
       char image_file[NAME_MAX_LENGTH];
 
-      /* We used malloc() to create the icons
-       * array - ensure struct members are
-       * correctly initialised */
-      mui->textures.playlist.icons[i].playlist_file = NULL;
-      mui->textures.playlist.icons[i].image_file    = NULL;
-      mui->textures.playlist.icons[i].image         = NULL;
+      materialui_playlist_icon_t *icon;
 
       /* dir_list_new_special() is 'well behaved'.
        * - It will only return file paths, not
@@ -2497,10 +2497,19 @@ static void materialui_refresh_playlist_icon_list(
       fill_pathname(image_file, playlist_file,
             ".png", sizeof(image_file));
 
-      /* All good - cache paths */
-      mui->textures.playlist.icons[i].playlist_file = strdup(playlist_file);
-      mui->textures.playlist.icons[i].image_file    = strdup(image_file);
+      icon = &mui->textures.playlist.icons[mui->textures.playlist.size];
+      icon->playlist_file = strdup(playlist_file);
+      if (!icon->playlist_file)
+         continue;
+      icon->image_file = strdup(image_file);
+      icon->image      = NULL;
+      mui->textures.playlist.size++;
    }
+
+   /* Sort only the icon cache, before any node stores an index. */
+   if (mui->textures.playlist.size > 1)
+      qsort(mui->textures.playlist.icons, mui->textures.playlist.size,
+            sizeof(materialui_playlist_icon_t), materialui_compare_playlist_icons);
 
 end:
    if (file_list)
@@ -2511,23 +2520,26 @@ static void materialui_set_node_playlist_icon(
       materialui_handle_t *mui, materialui_node_t* node,
       const char *playlist_path)
 {
-   size_t i;
+   size_t lo = 0;
+   size_t hi = mui->textures.playlist.size;
    const char *playlist_file = path_basename_nocompression(playlist_path);
 
-   /* Search icon list for specified file */
-   for (i = 0; i < mui->textures.playlist.size; i++)
+   if (!playlist_file || !*playlist_file)
+      return;
+
+   while (lo < hi)
    {
-      const char *icon_playlist_file =
-            mui->textures.playlist.icons[i].playlist_file;
-
-      if (!icon_playlist_file || !*icon_playlist_file)
-         continue;
-
-      if (string_is_equal(playlist_file, icon_playlist_file))
+      size_t mid = lo + (hi - lo) / 2;
+      int cmp = strcmp(playlist_file, mui->textures.playlist.icons[mid].playlist_file);
+      if (cmp < 0)
+         hi = mid;
+      else if (cmp > 0)
+         lo = mid + 1;
+      else
       {
-         node->icon_texture_index = (unsigned)i;
+         node->icon_texture_index = (unsigned)mid;
          node->icon_type          = MUI_ICON_TYPE_PLAYLIST;
-         break;
+         return;
       }
    }
 }
