@@ -33,8 +33,11 @@
  * colour space (calibrated RGB, or an embedded ICC profile read where
  * it lies) is converted to sRGB: a palette once, other pixels a row
  * at a time as they are made.
- * What it does not implement: OS/2 extended headers or linked external
- * colour profiles. A matching encoder (24/32-bit uncompressed) lives in
+ * OS/2 2.x 16/64-byte headers accept 1/4/8-bit palettes and 24-bit RGB,
+ * including RLE4/RLE8 with the full header.
+ * What it does not implement: OS/2 Huffman/RLE24 compression, other OS/2
+ * 2.x header lengths or linked external colour profiles. The matching
+ * encoder (24/32-bit uncompressed) lives in
  * rbmp_encode.c. */
 
 #include <stdio.h>
@@ -438,7 +441,8 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
    hsz    = (uint32_t)RBMP_GET32LE(s);
 
    /* BMP type not supported? */
-   if (hsz != 12 && hsz != 40 && hsz != 52 && hsz != 56 && hsz != 108 && hsz != 124)
+   if (hsz != 12 && hsz != 16 && hsz != 40 && hsz != 52
+         && hsz != 56 && hsz != 64 && hsz != 108 && hsz != 124)
       return false;
 
    if (hsz == 12)
@@ -458,6 +462,12 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
 
    bpp = rbmp_get16le(s);
 
+   if ((hsz == 16 || hsz == 64)
+         && (s->img_x > INT_MAX || s->img_y > INT_MAX
+            || (bpp != 1 && bpp != 4 && bpp != 8 && bpp != 24)
+            || offset < 14 + hsz || bmp->true_end - bmp->buff_data < 14 + hsz))
+      return false;
+
    /* img_y can legitimately be a negative int (top-down BMP).
     * Pre-patch the code did abs((int)s->img_y) -- if the uint32
     * happened to be 0x80000000, the cast to int is INT_MIN and
@@ -469,18 +479,19 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
    flip_vertically = ((int) s->img_y) > 0;
    s->img_y        = (uint32_t)abs((int) s->img_y);
 
-   if (hsz == 12)
+   if (hsz == 12 || hsz == 16)
    {
-      /* The palette follows the 12-byte header: 14 + 12 bytes in.
-       * Taking 24 off, as stb_image does, lost the last four entries
-       * of every OS/2 palette and made a 2-entry one negative. */
+      /* Core palettes use triples; OS/2 2.x uses four-byte RGB2 entries. */
       if (bpp < 24)
-         psize = (offset - 14 - 12) / 3;
+         psize = (offset - 14 - hsz) / (hsz == 12 ? 3 : 4);
    }
    else
    {
       int compress = (uint32_t)RBMP_GET32LE(s);
       explicit_alpha = compress == RBMP_BI_ALPHABITFIELDS;
+      /* OS/2 assigns 3 and 4 to Huffman and RLE24, not Windows masks/JPEG. */
+      if (hsz == 64 && compress != 0 && compress != 1 && compress != 2)
+         return false;
 
       if (compress == RBMP_BI_JPEG || compress == RBMP_BI_PNG)
          return rbmp_embed_begin(bmp, compress, offset, hsz);
@@ -512,7 +523,17 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
       rbmp_get16le(s);
       rbmp_get16le(s);
 
-      if (hsz == 40 || hsz == 52 || hsz == 56)
+      if (hsz == 64)
+      {
+         rbmp_skip(s, 4); /* units and reserved */
+         if (rbmp_get16le(s) != 0) /* bottom-up recording only */
+            return false;
+         rbmp_skip(s, 10); /* halftoning metadata */
+         if (RBMP_GET32LE(s) != 0) /* RGB2 colour encoding */
+            return false;
+         rbmp_skip(s, 4); /* application identifier */
+      }
+      else if (hsz == 40 || hsz == 52 || hsz == 56)
       {
          /* V2 embeds RGB masks; V3 also embeds alpha. Only the
           * 40-byte header stores bitfield masks after the header. */

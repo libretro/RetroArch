@@ -927,6 +927,110 @@ static void test_alpha_bitfields(void)
          bad ? "ERROR" : "SUCCESS", cases, bad);
 }
 
+static size_t convert_os2(uint8_t *out, const uint8_t *windows, size_t len,
+      unsigned hsz)
+{
+   unsigned oldoff = (unsigned)windows[10] | ((unsigned)windows[11] << 8);
+   unsigned off = oldoff + hsz - 40;
+   memset(out, 0, 14 + hsz);
+   memcpy(out, windows, 30);
+   if (hsz == 64)
+      memcpy(out + 30, windows + 30, 24);
+   put32le(out + 14, hsz);
+   put32le(out + 10, off);
+   memcpy(out + 14 + hsz, windows + 54, len - 54);
+   put32le(out + 2, (uint32_t)(len + hsz - 40));
+   return len + hsz - 40;
+}
+
+static void test_os2_v2_headers(void)
+{
+   static const unsigned depths[] = {1,4,8,24};
+   static const unsigned sizes[][2] = {{1,1},{3,2},{9,7},{129,129}};
+   unsigned kind, size, header, order, mode, chunk, cases = 0, bad = 0;
+   uint8_t *plain = (uint8_t*)malloc(1 << 17);
+   uint8_t *file = (uint8_t*)malloc(1 << 17);
+   if (!plain || !file) exit(2);
+   for (kind = 0; kind < 4; kind++)
+      for (size = 0; size < 4; size++)
+         for (header = 0; header < 2; header++)
+            for (order = 0; order < 2; order++)
+            {
+               size_t n, len;
+               unsigned w = sizes[size][0], h = sizes[size][1], pw = 0, ph = 0;
+               uint32_t *want = NULL;
+               n = make_rows_bmp(plain, depths[kind], w, h, 0, 0);
+               len = convert_os2(file, plain, n, header ? 64 : 16);
+               if (rows_decode(plain, n, order != 0, 0, NULL, &want, &pw, &ph)
+                     != IMAGE_PROCESS_END || !want)
+                  exit(2);
+               for (mode = 0; mode < 3; mode++)
+                  for (chunk = 0; chunk < 2; chunk++)
+                  {
+                     uint32_t *got = NULL;
+                     unsigned ow = 0, oh = 0, i;
+                     struct rows_seen seen;
+                     struct rbmp_rows rows;
+                     int rc;
+                     memset(&seen, 0, sizeof(seen));
+                     seen.refuse = mode == 2;
+                     rows.size = seen_size; rows.done = seen_done; rows.user = &seen;
+                     rc = rows_decode(file, len, order != 0, chunk ? 1 : 0,
+                           mode ? &rows : NULL, &got, &ow, &oh);
+                     if (rc != IMAGE_PROCESS_END || ow != w || oh != h)
+                        bad++;
+                     else if (mode == 1)
+                     {
+                        if (got || seen.bad || seen.told != h || !seen.img)
+                           bad++;
+                        else
+                           for (i = 0; i < w * h; i++)
+                           {
+                              uint8_t pixel[4];
+                              put32le(pixel, want[i]);
+                              if (memcmp(seen.img + i * 4, pixel, 4)) bad++;
+                           }
+                     }
+                     else if (!got || memcmp(got, want, (size_t)w * h * 4) || seen.told)
+                        bad++;
+                     free(got); free(seen.img);
+                     cases++;
+                  }
+               free(want);
+            }
+   free(plain); free(file);
+   failures += (int)bad;
+   printf("[%s] OS/2 2.x headers: %u decodes, %u failures\n",
+         bad ? "ERROR" : "SUCCESS", cases, bad);
+}
+
+static void test_os2_v2_refused(void)
+{
+   static const unsigned offsets[] = {18,22,28,30,30,30,30,58,70,10,14};
+   static const uint32_t values[] = {0xFFFFFFFFu,0xFFFFFFFFu,16,3,4,5,
+      0xFFFFFFFFu,1,1,54,32};
+   uint8_t plain[64], file[88];
+   unsigned k, w, h, bad = 0;
+   size_t len;
+   make_bmp_hsz(plain, 40, 24, 0);
+   memset(plain + 54, 255, 8);
+   for (k = 0; k < sizeof(offsets) / sizeof(offsets[0]) + 1; k++)
+   {
+      uint32_t *out = NULL;
+      len = convert_os2(file, plain, 62, 64);
+      if (k < sizeof(offsets) / sizeof(offsets[0]))
+         put32le(file + offsets[k], values[k]);
+      else
+         len = 77; /* A full header must be resident even when metadata is zero. */
+      if (rows_decode(file, len, true, 0, NULL, &out, &w, &h)
+            != IMAGE_PROCESS_ERROR)
+         bad++;
+      free(out);
+   }
+   failures += (int)bad;
+   printf("[%s] OS/2 invalid headers: %u failures\n", bad ? "ERROR" : "SUCCESS", bad);
+}
+
 static void test_set_rows(void)
 {
    static const int kinds[] = { 4, 8, 16, 1616, 24, 32, 3232 };
@@ -1111,12 +1215,19 @@ static void test_rle(void)
        1,  2,  1,  2,  1
    };
    uint8_t file[1200];
-   size_t len;
+   size_t len, os2len;
+   uint8_t *os2 = (uint8_t*)malloc(1240);
+   if (!os2) exit(2);
 
    len = make_rle_bmp(file, 6, 4, 8, rle8, sizeof(rle8));
    failures += rle_check("BMP RLE8", file, len, 6, 4, want8);
+   os2len = convert_os2(os2, file, len, 64);
+   failures += rle_check("OS/2 2.x RLE8", os2, os2len, 6, 4, want8);
    len = make_rle_bmp(file, 5, 2, 4, rle4, sizeof(rle4));
    failures += rle_check("BMP RLE4", file, len, 5, 2, want4);
+   os2len = convert_os2(os2, file, len, 64);
+   failures += rle_check("OS/2 2.x RLE4", os2, os2len, 5, 2, want4);
+   free(os2);
 }
 
 /* RLE refused where the format does not define it: top-down, and a
@@ -1632,6 +1743,8 @@ int main(void)
    test_bitfields_v3_header();
    test_v2_header();
    test_alpha_bitfields();
+   test_os2_v2_headers();
+   test_os2_v2_refused();
    test_bi_rgb_v5_header();
    test_short_rows_not_left_unwritten();
    test_set_rows();
