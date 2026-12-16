@@ -27,10 +27,11 @@
  * 3 (greyscale), both raw and RLE-compressed variants, at 8/15/16/24/32
  * bits per pixel, with palettes of 15/16/24/32 bits per entry, all four
  * image origins, legacy two/four-way scanline interleaving, and 32-bit output.
+ * Indexed images accept 8/16-bit indices and nonzero colour-map origins.
  *
  * What it does not implement: the extension and developer areas of
- * TGA 2.0 (footer metadata is ignored), reserved interleave mode 3,
- * and encoding. */
+ * TGA 2.0 (footer metadata is ignored), 15-bit palette indices,
+ * reserved interleave mode 3, and encoding. */
 
 #include <stdio.h>
 #include <stdint.h>
@@ -57,6 +58,7 @@ struct rtga
 {
    uint8_t       *buff_data;
    uint32_t      *output_image;
+   const uint8_t *palette;       /* borrowed from input until decode ends */
    rtga_context   s;             /* stream cursor, latched at begin */
    int width, height, comp, inverted;
    int interleave;
@@ -71,9 +73,7 @@ struct rtga
    int cur_col, cur_row;
    int RLE_count, RLE_repeat, read_next;
    uint32_t pixel;               /* generic path: pixel an RLE run repeats */
-   /* Indexed: palette entry -> finished pixel word.  A TGA index is
-    * one byte, so entries past 255 can never be addressed and 256
-    * words cover every reachable entry. */
+   /* Finished pixels for byte indices; word indices borrow the map. */
    uint32_t pal32[256];
    /* Partial-buffer decode (rtga_set_avail).  s.img_buffer_end is the
     * cursor's hard stop and is set to the resident frontier rather
@@ -165,13 +165,7 @@ static void rtga_skip(rtga_context *s, int n)
       s->img_buffer = s->img_buffer_end;
       return;
    }
-   /* Clamp the advance to the remaining input.  Pre-patch a large
-    * attacker-supplied offset (TGA header byte 1, or palette
-    * start) pushed img_buffer past img_buffer_end, which is
-    * pointer arithmetic outside the allocated object (UB per C99).
-    * All callers of rtga_get8 check "buffer < buffer_end" so the
-    * clamped state parses as EOF and the subsequent header checks
-    * or indexed-palette code fail cleanly. */
+   /* Keep id/unused-map skips inside the resident buffer. */
    remaining = s->img_buffer_end - s->img_buffer;
    if ((ptrdiff_t)n > remaining)
       s->img_buffer = s->img_buffer_end;
@@ -256,11 +250,7 @@ static INLINE uint32_t rtga_assemble(const unsigned char *raw,
         | ((uint32_t)g << 8)  | (uint32_t)b;
 }
 
-/* Precompute each reachable palette entry as the finished pixel word,
- * read straight from the file's colour map: clamp an out-of-range
- * index to 0, gather the entry's bytes, assemble.  pal is the map's
- * first byte and holds palette_len entries, so every entry gathered
- * here (index < palette_len) lies inside it. */
+/* Byte indices retain one lookup per pixel, including the map origin. */
 static void rtga_build_pal32(rtga_t *tga, const unsigned char *pal,
       bool supports_rgba)
 {
@@ -272,27 +262,39 @@ static void rtga_build_pal32(rtga_t *tga, const unsigned char *pal,
 
    for (e = 0; e < 256; e++)
    {
-      unsigned char raw_data[4] = {0};
-      int pal_idx = (e < tga_palette_len) ? e : 0;
-      memcpy(raw_data, pal + pal_idx * entry_bytes, (size_t)entry_bytes);
-      tga->pal32[e] = rtga_assemble(raw_data, tga_comp, rgb16,
+      int pal_idx = e - tga->palette_start;
+      if (pal_idx < 0 || pal_idx >= tga_palette_len)
+         pal_idx = 0;
+      tga->pal32[e] = rtga_assemble(pal + pal_idx * entry_bytes, tga_comp, rgb16,
             supports_rgba);
    }
 }
 
-/* Indexed, non-RLE: one byte in, one table lookup out. */
+static INLINE uint32_t rtga_index_pixel(const rtga_t *tga, rtga_context *s)
+{
+   int index;
+   if (tga->bits_per_pixel == 8)
+      return tga->pal32[rtga_get8(s)];
+   index = rtga_get16le(s) - tga->palette_start;
+   if (index < 0 || index >= tga->palette_len)
+      index = 0;
+   return rtga_assemble(tga->palette + index * ((tga->palette_bits + 7) / 8),
+         tga->comp, tga->rgb16, tga->swap_rb != 0);
+}
+
+/* Indexed, non-RLE. */
 static void rtga_indexed_pixels(rtga_t *tga, int npix)
 {
    rtga_context ctx;
    rtga_context *s     = &ctx;
    uint32_t *dst       = tga->dst;
-   const uint32_t *p32 = tga->pal32;
    int width           = tga->width;
    int right_to_left   = tga->right_to_left;
    int cur_col         = tga->cur_col;
    int cur_row         = tga->cur_row;
    int i               = tga->pixel_i;
    int last            = i + npix;
+   int index_bytes     = tga->bits_per_pixel / 8;
 
    ctx.img_buffer          = tga->s.img_buffer;
    ctx.img_buffer_end      = tga->s.img_buffer_end;
@@ -303,18 +305,16 @@ static void rtga_indexed_pixels(rtga_t *tga, int npix)
    for (; i < last; ++i)
    {
       int dst_row;
-      /* One index per pixel, and past the frontier rtga_get8 hands
-       * back zeros - which are a valid palette entry, so the wall has
-       * to be checked rather than detected after the fact. */
+      /* Do not consume half a word index at the resident frontier. */
       if (     tga->avail_set
             && s->img_buffer_end < tga->true_end
-            && s->img_buffer >= s->img_buffer_end)
+            && s->img_buffer_end - s->img_buffer < index_bytes)
          break;
       dst_row = rtga_output_row(tga, cur_row);
       if (!dst)
          dst = rtga_row(tga, dst_row);
       dst[right_to_left ? width - 1 - cur_col : cur_col]
-            = p32[rtga_get8(s)];
+            = rtga_index_pixel(tga, s);
       if (++cur_col >= width)
       {
          rtga_row_done(tga, dst_row, dst);
@@ -356,7 +356,6 @@ static bool rtga_begin(rtga_t *tga, bool supports_rgba)
    /* Output buffer — always 32bpp ARGB or ABGR */
    uint32_t *output        = NULL;
 
-   (void)tga_palette_start;
    (void)tga_x_origin;
    (void)tga_y_origin;
 
@@ -372,10 +371,7 @@ static bool rtga_begin(rtga_t *tga, bool supports_rgba)
 
    /*   error check.  15 bits per pixel is a truecolour-only depth
     *   (A1R5G5B5 with the attribute bit unused).  An indexed image
-    *   needs its colour map, and its pixel is the palette index,
-    *   which this decoder reads as one byte: a wider index would be
-    *   read a byte at a time and decode as noise, so it is refused
-    *   rather than misread. */
+    *   needs its colour map and an 8- or 16-bit palette index. */
    if (
          (tga_width < 1) || (tga_height < 1) || tga_interleave == 3 ||
          (tga_image_type < 1) || (tga_image_type > 3) ||
@@ -384,7 +380,8 @@ static bool rtga_begin(rtga_t *tga, bool supports_rgba)
           (tga_bits_per_pixel != 24) && (tga_bits_per_pixel != 32) &&
           (tga_bits_per_pixel != 15 || tga_image_type != 2)
          ) ||
-         (tga_image_type == 1 && (!tga_indexed || tga_bits_per_pixel != 8))
+         (tga_image_type == 1 && (!tga_indexed
+             || (tga_bits_per_pixel != 8 && tga_bits_per_pixel != 16)))
       )
       return false;
 
@@ -504,20 +501,18 @@ static bool rtga_begin(rtga_t *tga, bool supports_rgba)
       return true;
    }
 
-   /* Indexed: the colour map goes straight from the file into the
-    * pixel-word table, so nothing downstream reads it again.  Header
-    * checks above have ensured tga_palette_len >= 1 and
-    * tga_palette_bits in {15,16,24,32}, so n is positive and bounded
-    * at 65535 * 4 = 262140 bytes; the cursor still advances over the
-    * whole declared map. */
+   /* Word indices borrow the resident map; byte indices precompute
+    * their small lookup table. The first-entry field is an index,
+    * not a byte offset into the file. */
    if (tga_indexed)
    {
       int n;
-      rtga_skip(s, tga_palette_start);
       n = tga_palette_len * ((tga_palette_bits + 7) / 8);
       if (s->img_buffer_end - s->img_buffer < (ptrdiff_t)n)
          return false;
-      rtga_build_pal32(tga, s->img_buffer, supports_rgba);
+      tga->palette = s->img_buffer;
+      if (tga_bits_per_pixel == 8)
+         rtga_build_pal32(tga, tga->palette, supports_rgba);
       s->img_buffer += n;
    }
 
@@ -747,7 +742,6 @@ static void rtga_generic_pixels(rtga_t *tga, int npix)
    int tga_indexed            = tga->indexed;
    int tga_is_RLE             = tga->is_RLE;
    int tga_bits_per_pixel     = tga->bits_per_pixel;
-   const uint32_t *p32        = tga->pal32;
    uint32_t pixel             = tga->pixel;
    bool supports_rgba         = tga->swap_rb ? true : false;
    int RLE_repeating          = tga->RLE_repeat;
@@ -801,7 +795,7 @@ static void rtga_generic_pixels(rtga_t *tga, int npix)
          if (read_next_pixel)
          {
             if (tga_indexed)
-               pixel = p32[rtga_get8(s)];
+               pixel = rtga_index_pixel(tga, s);
             else
             {
                unsigned char raw_data[4];
@@ -861,6 +855,7 @@ static void rtga_proc_reset(rtga_t *rtga)
 {
    free(rtga->output_image);
    rtga->output_image = NULL;
+   rtga->palette      = NULL;
    rtga->phase        = RTGA_PHASE_IDLE;
    rtga->rows         = NULL;
    rtga->rows_soft    = false;

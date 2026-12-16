@@ -614,26 +614,26 @@ static void test_header_layouts(void)
       printf("[SUCCESS] TGA truecolour with a colour map\n");
    free(out);
 
-   /* Indexed with a 16-bit index, and indexed with no colour map:
+   /* Indexed with a 24-bit index, and indexed with no colour map:
     * both refused rather than decoded as noise. */
    for (i = 0; i < 2; i++)
    {
       memset(file, 0, sizeof(file));
       n = make_tga_header(file, 0, (uint8_t)(i ? 0 : 1), 1, 0,
             (uint16_t)(i ? 0 : 2), (uint8_t)(i ? 0 : 24), 2, 1,
-            (uint8_t)(i ? 8 : 16), 0x20);
+            (uint8_t)(i ? 8 : 24), 0x20);
       n += 16;
       out = NULL;
       rc  = decode_tga(file, (size_t)n, &out, &w, &h);
       if (rc != IMAGE_PROCESS_ERROR)
       {
          printf("[ERROR] TGA indexed %s accepted\n",
-               i ? "without a colour map" : "with a 16-bit index");
+               i ? "without a colour map" : "with a 24-bit index");
          failures++;
       }
       else
          printf("[SUCCESS] TGA indexed %s refused\n",
-               i ? "without a colour map" : "with a 16-bit index");
+               i ? "without a colour map" : "with a 24-bit index");
       free(out);
    }
 }
@@ -1043,6 +1043,113 @@ static void test_horizontal_origin(void)
          bad ? "ERROR" : "SUCCESS", cases, bad);
 }
 
+static void test_palette_indices(void)
+{
+   static const unsigned maps[][3] = {
+      {8, 17, 3}, {8, 200, 20}, {16, 17, 3},
+      {16, 60000, 300}, {16, 0, 65535}, {16, 1, 65535}
+   };
+   static const unsigned depths[] = {15, 16, 24, 32};
+   static const uint16_t rgb16[] = {0x7C00, 0x03E0, 0x001F};
+   uint8_t *file = (uint8_t*)malloc(1 << 20);
+   uint32_t want[35];
+   rtga_t *dec = rtga_alloc();
+   unsigned m, b, rle, origin, mode, rgba, cases = 0, bad = 0;
+   for (m = 0; m < 6; m++)
+      for (b = 0; b < 4; b++)
+         for (rle = 0; rle < 3; rle++)
+            for (origin = 0; origin < 4; origin++)
+               for (mode = 0; mode < 3; mode++)
+                  for (rgba = 0; rgba < 2; rgba++)
+                  {
+                     unsigned bits = maps[m][0], first = maps[m][1];
+                     unsigned count = maps[m][2], bytes = (depths[b] + 7) / 8;
+                     unsigned k, pass, y, x, header;
+                     size_t n;
+                     uint32_t *got = NULL;
+                     unsigned w = 0, h = 0;
+                     int rc;
+                     n = make_tga_header(file, 0, 1, rle ? 9 : 1,
+                           (uint16_t)first, (uint16_t)count, (uint8_t)depths[b],
+                           7, 5, (uint8_t)bits,
+                           (uint8_t)((origin << 4) | (mode << 6)));
+                     for (k = 0; k < count; k++)
+                     {
+                        if (depths[b] <= 16)
+                        {
+                           file[n++] = (uint8_t)rgb16[k % 3];
+                           file[n++] = (uint8_t)(rgb16[k % 3] >> 8);
+                        }
+                        else
+                        {
+                           file[n++] = k % 3 == 2 ? 255 : 0;
+                           file[n++] = k % 3 == 1 ? 255 : 0;
+                           file[n++] = k % 3 == 0 ? 255 : 0;
+                           if (depths[b] == 32)
+                              file[n++] = (uint8_t)(50 + k % 3 * 70);
+                        }
+                     }
+                     header = (unsigned)n;
+                     if (rle == 1)
+                        file[n++] = 34; /* One literal packet crosses rows. */
+                     for (pass = 0; pass < (1u << mode); pass++)
+                        for (y = pass; y < 5; y += 1u << mode)
+                        {
+                           if (rle == 2)
+                              file[n++] = 0x86;
+                           for (x = 0; x < 7; x++)
+                           {
+                              unsigned entry = ((y * 7 + (rle == 2 ? 0 : x))
+                                    * 257) % count;
+                              unsigned index = first + entry;
+                              unsigned dx = origin & 1 ? 6 - x : x;
+                              unsigned dy = origin & 2 ? y : 4 - y;
+                              unsigned a, shift;
+                              if (y == 4)
+                              {
+                                 entry = count - 1;
+                                 index = first + entry;
+                              }
+                              if (first && y == 0 && (rle == 2 || x == 0))
+                              {
+                                 index = 0; /* Outside map: first entry fallback. */
+                                 entry = 0;
+                              }
+                              a = depths[b] == 32 ? 50 + entry % 3 * 70 : 255;
+                              shift = entry % 3 == 1 ? 8
+                                    : ((entry % 3 == 0) == (rgba != 0) ? 0 : 16);
+                              want[dy * 7 + dx] = ((uint32_t)a << 24)
+                                    | (255u << shift);
+                              if (rle == 2 && x)
+                                 continue;
+                              file[n++] = (uint8_t)index;
+                              if (bits == 16)
+                                 file[n++] = (uint8_t)(index >> 8);
+                           }
+                        }
+                     rc = set_rows_decode(file, n, rgba != 0, header + 1,
+                           NULL, &got, &w, &h);
+                     if (rc != IMAGE_PROCESS_END || !got || w != 7 || h != 5
+                           || memcmp(want, got, sizeof(want)))
+                        bad++;
+                     free(got);
+                     bad += compare_rows(dec, file, n, rgba != 0,
+                           "palette index width/origin");
+                     /* A partial colour-map entry is not pixel data. */
+                     got = NULL;
+                     if (decode_tga(file, 18 + count * bytes - 1,
+                              &got, &w, &h) != IMAGE_PROCESS_ERROR)
+                        bad++;
+                     free(got);
+                     cases++;
+                  }
+   rtga_free(dec);
+   free(file);
+   failures += (int)bad;
+   printf("[%s] TGA palette indices: %u cases, %u failures\n",
+         bad ? "ERROR" : "SUCCESS", cases, bad);
+}
+
 int main(void)
 {
    test_malicious_palette_bits();
@@ -1057,6 +1164,7 @@ int main(void)
    test_set_rows();
    test_interleave();
    test_horizontal_origin();
+   test_palette_indices();
 
    if (failures)
    {
