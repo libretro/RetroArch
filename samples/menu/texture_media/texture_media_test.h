@@ -594,6 +594,9 @@ int main(int argc,char **argv)
             && (viewer->flags & MUI_FLAG_IS_FILE_LIST))
       {
          void *session = viewer->browser_thumbnail.anim_sess;
+         bool wide_preview = first_frame && VIDEO_SCALE_W(viewer->last_dims) == 1280
+               && VIDEO_SCALE_H(viewer->last_dims) == 720
+               && viewer->icon_size && viewer->icon_size <= 80;
          config_get_ptr()->uints.gfx_thumbnails = image ? 0 : 3;
          config_get_ptr()->uints.menu_left_thumbnails = image ? 2 : 0;
          /* The previous frame had the selected file above the viewport. */
@@ -605,9 +608,7 @@ int main(int argc,char **argv)
                test_row_thumbnail == &viewer->browser_thumbnail
                && test_row_thumbnail->texture && !viewer->browser_suspended
                && (image || (session && session == test_row_thumbnail->anim_sess)));
-         if (first_frame && VIDEO_SCALE_W(viewer->last_dims) == 1280
-               && VIDEO_SCALE_H(viewer->last_dims) == 720
-               && viewer->icon_size && viewer->icon_size <= 80)
+         if (wide_preview)
          {
             unsigned right = VIDEO_SCALE_W(viewer->last_dims)
                - VIDEO_SCALE_W(viewer->nav_bar_layout_dims);
@@ -625,6 +626,22 @@ int main(int argc,char **argv)
          CHECK("disabled previews leave the file icon in place",
                !viewer->browser_pane_width && !test_row_thumbnail
                && (image || viewer->browser_suspended));
+         if (wide_preview)
+         {
+            unsigned right = VIDEO_SCALE_W(viewer->last_dims)
+                  - VIDEO_SCALE_W(viewer->nav_bar_layout_dims);
+            gfx_thumbnail_reset(&viewer->browser_thumbnail);
+            config_get_ptr()->uints.gfx_thumbnails = 3;
+            render(menu_st);
+            CHECK("new preview is waiting for its stream delay",
+                  viewer->browser_pane_width && viewer->browser_preview
+                  && viewer->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
+            test_release(viewer, right - 1, VIDEO_SCALE_H(viewer->last_dims) / 2);
+            CHECK("tapping a pending preview opens it immediately",
+                  test_showing(viewer)
+                  && viewer->browser_thumbnail.status != GFX_THUMBNAIL_STATUS_UNKNOWN);
+            test_action(viewer, MENU_ACTION_CANCEL);
+         }
       }
 #endif
 #ifdef TEST_OZONE

@@ -12544,9 +12544,15 @@ static int materialui_pointer_up(void *userdata,
             else if (mui->browser_pane_width && x >= width
                   - VIDEO_SCALE_W(mui->nav_bar_layout_dims) - mui->browser_pane_width)
             {
-               if (gesture == MENU_INPUT_GESTURE_TAP
-                     && mui->browser_preview && mui->browser_thumbnail.texture)
-                  materialui_show_fullscreen_thumbnails(mui, menu_st, selection);
+               if (gesture == MENU_INPUT_GESTURE_TAP && mui->browser_preview)
+               {
+                  /* A tap is an explicit open, even while the preview
+                   * is waiting for its stream delay or first frame. */
+                  materialui_browser_update(mui, menu_st, true);
+                  if (mui->browser_preview &&
+                      mui->browser_thumbnail.status != GFX_THUMBNAIL_STATUS_MISSING)
+                     materialui_show_fullscreen_thumbnails(mui, menu_st, selection);
+               }
                return 0;
             }
             /* Tap/press menu item: Activate and/or select item */
