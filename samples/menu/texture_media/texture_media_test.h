@@ -196,6 +196,28 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
          {
             /* Leave exactly enough room for Zulu.png and its terminator. */
             size_t prefix = sizeof(mui->sysicons_path) - sizeof("Zulu.png");
+            if (!native_gpu)
+            {
+               materialui_playlist_icon_t *first = &cache->icons[0];
+               gfx_surface_t *old = gfx_surface_still(&first->image, TEXTURE_FILTER_LINEAR);
+               CHECK("allocate prior playlist artwork", old);
+               if (old)
+               {
+                  /* The memory video driver accepts synthetic handles.
+                   * The fixture directory contains playlists but no PNGs. */
+                  old->handle = 42;
+                  materialui_context_reset_playlist_icons(mui);
+                  for (i = 0; i < 2000 && first->image && first->image->decoding; i++)
+                  {
+                     task_queue_check();
+                     retro_sleep(1);
+                  }
+                  CHECK("missing replacement artwork falls back after decode",
+                        first->image && !first->image->decoding && !first->image->handle
+                        && materialui_get_playlist_icon(mui, 0) ==
+                           GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_PLAYLIST]));
+               }
+            }
             /* A reset can replace an earlier request before it completes. */
             materialui_context_reset_playlist_icons(mui);
             CHECK("prior artwork requests exist before the directory changes",

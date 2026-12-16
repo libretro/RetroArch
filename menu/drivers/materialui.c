@@ -2414,6 +2414,14 @@ static void materialui_context_reset_playlist_icons(
    for (i = 0; i < mui->textures.playlist.size; i++)
    {
       materialui_playlist_icon_t *icon = &mui->textures.playlist.icons[i];
+      /* A failed decode leaves a surface's current texture intact.
+       * Retire old uploads before requesting the replacement. Pending
+       * decodes alone are superseded by the surface generation. */
+      if (icon->image && (icon->image->handle || icon->image->inflight))
+      {
+         gfx_surface_free(icon->image);
+         icon->image = NULL;
+      }
       if (materialui_playlist_artwork_name(texpath + prefix,
                sizeof(texpath) - prefix, icon->playlist_file)
             && gfx_surface_submit_path(gfx_surface_still(&icon->image, filter),
