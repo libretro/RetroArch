@@ -695,6 +695,27 @@ int main(int argc,char **argv)
                   test_action(viewer, MENU_ACTION_CANCEL);
                render(menu_st);
             }
+            {
+               menu_input_pointer_t saved = menu_st->input_state.pointer;
+               menu_st->input_state.pointer.type = MENU_POINTER_MOUSE;
+               menu_st->input_state.pointer.pos = VIDEO_POS_PACK(right * 4 / 5, y);
+               menu_st->input_state.pointer.flags = MENU_INP_PTR_FLG_PRESSED;
+               materialui_pointer_down(viewer, right * 4 / 5, y, 0, NULL, NULL, 0);
+               config_get_ptr()->uints.gfx_thumbnails = 0;
+               config_get_ptr()->uints.menu_left_thumbnails = 0;
+               render(menu_st);
+               CHECK("disabling thumbnails hides the held preview", !viewer->browser_preview);
+               config_get_ptr()->uints.gfx_thumbnails = image ? 0 : 3;
+               config_get_ptr()->uints.menu_left_thumbnails = image ? 2 : 0;
+               render(menu_st);
+               menu_st->input_state.pointer = saved;
+               test_release(viewer, right * 4 / 5, y);
+               CHECK("a restored preview needs a fresh tap",
+                     viewer->browser_preview && !test_showing(viewer));
+               if (test_showing(viewer))
+                  test_action(viewer, MENU_ACTION_CANCEL);
+               render(menu_st);
+            }
             materialui_pointer_down(viewer, right * 4 / 5, y, 0, NULL, NULL, 0);
             test_action(viewer, MENU_ACTION_OK);
             CHECK("gamepad confirm opens the viewer during a preview press",

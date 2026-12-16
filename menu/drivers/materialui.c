@@ -4830,6 +4830,10 @@ static void materialui_browser_update(materialui_handle_t *mui,
       mui->browser_path[0] = mui->browser_directory[0] = mui->browser_name[0] = '\0';
       return;
    }
+   /* A preview that disappears and returns under a held pointer
+    * must require a new tap, even if the filename is unchanged. */
+   if (mui->pointer_press_in_preview && !mui->browser_preview)
+      mui->pointer_press_cancelled = true;
    music_view = viewing
       && menu_media_music_supported(name);
    if (!string_is_equal(directory, mui->browser_directory)
