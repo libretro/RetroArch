@@ -57,7 +57,9 @@ static void check_footer(ozone_handle_t *ozone, unsigned width,
       float end;
       if (!labels[i]->show)
          continue;
-      end = labels[i]->x + labels[i]->width + 36.6f * scale;
+      end = labels[i]->x + (i < 2
+            ? MIN(labels[i]->width, ozone->footer_labels.primary_width)
+            : labels[i]->width) + 36.6f * scale;
       CHECK(labels[i]->x >= 40 * scale, "hint extends past left margin");
       CHECK(end <= width - 40 * scale + 0.1f,
             "hint extends past right margin");
@@ -66,7 +68,8 @@ static void check_footer(ozone_handle_t *ozone, unsigned width,
       for (j = i + 1; j < ARRAY_SIZE(labels); j++)
          if (labels[j]->show)
             CHECK(end <= labels[j]->x || labels[j]->x
-                  + labels[j]->width + 36.6f * scale <= labels[i]->x,
+                  + (j < 2 ? MIN(labels[j]->width, ozone->footer_labels.primary_width)
+                        : labels[j]->width) + 36.6f * scale <= labels[i]->x,
                   "visible hints overlap");
    }
    CHECK(ozone->footer_labels.combo_left.show
@@ -431,6 +434,61 @@ static void check_more_hover(ozone_handle_t *ozone)
    ozone->more_open = false;
 }
 
+static void check_primary_fit(ozone_handle_t *ozone)
+{
+   unsigned swap;
+   for (swap = 0; swap < 2; swap++)
+   {
+      float ok_x, back_x;
+      memset(ozone, 0, sizeof(*ozone));
+      ozone->last_scale_factor = 1;
+      ozone->footer_labels.ok.width = 1000;
+      ozone->footer_labels.confirm[OZONE_CONFIRM_OK].width = 1000;
+      ozone->footer_labels.back.width = 900;
+      ozone->footer_labels.more.width = 90;
+      ozone->footer_labels.search.width = 1000;
+      ozone->footer_labels.search.str = "Search";
+      ozone->footer_labels.search.show = true;
+      ozone_layout_footer(ozone, 640, 40, 35, 1.6f, 51, swap != 0);
+      ok_x = ozone->footer_labels.ok.x;
+      back_x = ozone->footer_labels.back.x;
+      CHECK(ozone->footer_labels.more.show && ozone->more_count == 1,
+            "long primary labels make overflow actions unreachable");
+      CHECK(ozone->footer_labels.more.x >= 40,
+            "More extends past left margin with long primary labels");
+      CHECK(ozone->footer_labels.ok.width == 1000 && ozone->footer_labels.back.width == 900,
+            "fitting footer destroys cached primary label measurements");
+      CHECK(ok_x >= 40 && back_x >= 40
+            && ok_x + ozone->footer_labels.primary_width + 36.6f <= 600.1f
+            && back_x + ozone->footer_labels.primary_width + 36.6f <= 600.1f,
+            "constrained primary controls extend past footer margins");
+      CHECK(ozone->footer_labels.more.x + 126.6f <= (swap ? ok_x : back_x),
+            "More overlaps constrained primary control");
+      CHECK(ozone_footer_action(ozone,
+               (unsigned)(ok_x + ozone->footer_labels.primary_width + 35)) == MENU_ACTION_OK,
+            "constrained confirm text is not clickable");
+      CHECK(ozone_footer_action(ozone,
+               (unsigned)(back_x + ozone->footer_labels.primary_width + 35)) == MENU_ACTION_CANCEL,
+            "constrained Back text is not clickable");
+      CHECK(ozone_footer_action(ozone, (unsigned)((swap ? back_x : ok_x) - 1))
+            == MENU_ACTION_NOOP, "truncated text extends into gap beside next control");
+      ozone->footer_labels.search.show = true;
+      ozone_layout_footer(ozone, 4000, 40, 35, 1.6f, 51, swap != 0);
+      CHECK(ozone->footer_labels.primary_width >= 1000
+            && ozone->footer_labels.search.show && !ozone->footer_labels.more.show,
+            "growing window does not restore full labels and actions");
+      ozone_layout_footer(ozone, 640, 40, 35, 1.6f, 51, swap != 0);
+      CHECK(ozone->footer_labels.ok.x == ok_x && ozone->footer_labels.back.x == back_x,
+            "resizing changes constrained control anchors");
+      ozone->footer_labels.search.show = false;
+      ozone_layout_footer(ozone, 640, 40, 35, 1.6f, 51, swap != 0);
+      CHECK(!ozone->footer_labels.more.show && !ozone->more_count,
+            "footer offers an empty overflow panel");
+      CHECK(ozone->footer_labels.ok.x >= 40 && ozone->footer_labels.back.x >= 40,
+            "primary-only footer is not constrained");
+   }
+}
+
 int main(void)
 {
    static const unsigned widths[] = {320, 640, 1280, 1920};
@@ -452,6 +510,7 @@ int main(void)
    check_cover_wrap(ozone);
    check_more(ozone);
    check_more_hover(ozone);
+   check_primary_fit(ozone);
    free(ozone);
    if (failures)
       return 1;

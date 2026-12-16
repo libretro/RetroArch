@@ -645,6 +645,7 @@ struct ozone_handle
       ozone_footer_label_t help;
       ozone_footer_label_t resume;
       ozone_footer_label_t page_navigation;
+      int primary_width;
    } footer_labels;
 
    struct
@@ -13734,17 +13735,32 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
    labels[12] = &ozone->footer_labels.manage;
    labels[13] = &ozone->footer_labels.metadata_override;
 
-   /* OK and Back stay anchored when Resume appears or disappears. */
-   right->x = (float)video_width - footer_margin - right->width
-         - icon_size - icon_padding_small;
-   left->x  = right->x - left->width - icon_spacer;
-   x        = left->x;
+
    for (i = 0; i < ARRAY_SIZE(labels); i++)
    {
       wanted[i] = labels[i]->show;
       if (wanted[i])
          total += labels[i]->width + icon_spacer;
    }
+   /* Keep cached label widths intact; constrain only their visible text. */
+   ozone->footer_labels.primary_width = right->width > left->width
+         ? right->width : left->width;
+   x = (float)video_width - footer_margin - right->width - left->width
+         - icon_size - icon_padding_small - icon_spacer;
+   if (x - ozone->footer_labels.more.width - icon_spacer < footer_margin)
+   {
+      float cap = ((float)video_width - footer_margin * 2
+            - icon_size - icon_padding_small - icon_spacer) / 2;
+      if (cap * 2 >= ozone->footer_labels.more.width + icon_spacer)
+         cap -= (ozone->footer_labels.more.width + icon_spacer) / 2;
+      ozone->footer_labels.primary_width = cap > 0 ? (int)cap : 0;
+   }
+   /* OK and Back stay anchored when Resume appears or disappears. */
+   right->x = (float)video_width - footer_margin
+         - MIN(right->width, ozone->footer_labels.primary_width)
+         - icon_size - icon_padding_small;
+   left->x = right->x - MIN(left->width, ozone->footer_labels.primary_width) - icon_spacer;
+   x = left->x;
    ozone->footer_labels.more.show = total > x - footer_margin
          && x - ozone->footer_labels.more.width - icon_spacer >= footer_margin;
    if (ozone->footer_labels.more.show)
@@ -13781,9 +13797,47 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
       }
       label->x = x;
    }
+   if (!ozone->more_open && !ozone->more_count)
+      ozone->footer_labels.more.show = false;
    /* The core title must stop before every visible hint. */
    ozone->footer_labels.pad_find.x = x;
    ozone->footer_labels.pad_find.show = false;
+}
+
+static void ozone_draw_footer_primary(ozone_handle_t *ozone,
+      const ozone_footer_label_t *label, unsigned dims, float icon_size,
+      float icon_padding, float baseline)
+{
+   const char *str = label->str;
+   int text_width = label == &ozone->footer_labels.ok
+         ? ozone->footer_labels.confirm[ozone->confirm_action].width : label->width;
+   gfx_animation_ctx_ticker_smooth_t ticker;
+   char text[NAME_MAX_LENGTH];
+   unsigned offset = 0;
+   if (ozone->footer_labels.primary_width <= 0)
+      return;
+   /* Borrow cached text directly unless truncation is required. */
+   if (text_width > ozone->footer_labels.primary_width)
+   {
+      ticker.font = ozone->fonts.footer.font;
+      ticker.font_scale = 1.0f;
+      ticker.glyph_width = ozone->fonts.footer.glyph_width;
+      ticker.idx = 0;
+      ticker.type_enum = TICKER_TYPE_BOUNCE;
+      ticker.spacer = NULL;
+      ticker.x_offset = &offset;
+      ticker.dst_str_width = NULL;
+      ticker.selected = false;
+      ticker.field_width = ozone->footer_labels.primary_width;
+      ticker.src_str = label->str;
+      ticker.dst_str = text;
+      ticker.dst_str_len = sizeof(text);
+      gfx_animation_ticker_smooth(&ticker);
+      str = text;
+   }
+   gfx_display_draw_text(ozone->fonts.footer.font, str,
+         label->x + icon_size + icon_padding, baseline, dims,
+         ozone->theme->text_rgba, TEXT_ALIGN_LEFT, 1.0f, false, 1.0f, false);
 }
 
 static void ozone_draw_footer(
@@ -14215,32 +14269,12 @@ static void ozone_draw_footer(
             false);
 
    /* > Ok */
-   gfx_display_draw_text(
-         ozone->fonts.footer.font,
-         ozone->footer_labels.ok.str,
-         ozone->footer_labels.ok.x + icon_size + icon_padding_small,
-         footer_text_y,
-         video_dims,
-         ozone->theme->text_rgba,
-         TEXT_ALIGN_LEFT,
-         1.0f,
-         false,
-         1.0f,
-         false);
+   ozone_draw_footer_primary(ozone, &ozone->footer_labels.ok, video_dims,
+         icon_size, icon_padding_small, footer_text_y);
 
    /* > Back */
-   gfx_display_draw_text(
-         ozone->fonts.footer.font,
-         ozone->footer_labels.back.str,
-         ozone->footer_labels.back.x + icon_size + icon_padding_small,
-         footer_text_y,
-         video_dims,
-         ozone->theme->text_rgba,
-         TEXT_ALIGN_LEFT,
-         1.0f,
-         false,
-         1.0f,
-         false);
+   ozone_draw_footer_primary(ozone, &ozone->footer_labels.back, video_dims,
+         icon_size, icon_padding_small, footer_text_y);
 
    /* > Search */
    if (ozone->footer_labels.search.show)
@@ -16207,6 +16241,8 @@ static enum menu_action ozone_footer_action(
       ozone_footer_label_t *label = labels[i];
       int text_width = (label == &ozone->footer_labels.ok)
             ? ozone->footer_labels.confirm[ozone->confirm_action].width : label->width;
+      if (label == &ozone->footer_labels.ok || label == &ozone->footer_labels.back)
+         text_width = MIN(text_width, ozone->footer_labels.primary_width);
       if (label->show && x >= label->x
             && x <= label->x + icon_size + text_padding + text_width)
       {
