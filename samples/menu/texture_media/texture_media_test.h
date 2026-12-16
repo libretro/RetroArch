@@ -1355,6 +1355,14 @@ int main(int argc,char **argv)
             uint64_t saved_state = menu->state;
             menu->menu_state_text = "Help";
             BIT64_SET(menu->state, MENU_STATE_RENDER_MESSAGEBOX);
+            viewer->scroll_y = -12.0f;
+            viewer->overscroll_target = 0.0f;
+            viewer->overscroll_velocity = 4.0f;
+            viewer->flags |= MUI_FLAG_OVERSCROLL_ACTIVE;
+            materialui_render(viewer, VIDEO_SCALE_PACK(640, 480), false);
+            CHECK("opening a message box settles the list at the top edge",
+                  !(viewer->flags & MUI_FLAG_OVERSCROLL_ACTIVE)
+                  && viewer->overscroll_velocity == 0.0f && viewer->scroll_y == 0.0f);
             viewer->flags |= MUI_FLAG_SCROLLBAR_DRAGGED;
             menu_st->input_state.pointer.y_accel = 6.0f;
             materialui_render(viewer, VIDEO_SCALE_PACK(640, 480), false);
