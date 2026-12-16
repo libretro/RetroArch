@@ -11652,6 +11652,13 @@ static enum menu_action materialui_parse_menu_entry_action(
    enum menu_action new_action = action;
    struct menu_state *menu_st  = menu_state_get_ptr();
 
+   /* A second activation must not launch again or extend the hold.
+    * Keep fullscreen media controls available during startup. */
+   if (mui->transition_alpha_lock
+         && !(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+         && (action == MENU_ACTION_OK || action == MENU_ACTION_SELECT))
+      return MENU_ACTION_NOOP;
+
    if (!(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
          && (((mui->flags & MUI_FLAG_IS_FILE_LIST)
                && (action == MENU_ACTION_OK || action == MENU_ACTION_SELECT || action == MENU_ACTION_START)

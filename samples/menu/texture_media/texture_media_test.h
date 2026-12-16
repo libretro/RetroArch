@@ -717,6 +717,17 @@ int main(int argc,char **argv)
       materialui_colors_set_transition_alpha(viewer);
       materialui_colors_reset_transition_alpha(viewer);
       CHECK("single-click launch hides the playlist", viewer->transition_alpha == 0.0f);
+      {
+         retro_time_t deadline = viewer->draw_entry_hold_until;
+         menu_st->current_time_us += 10000;
+         CHECK("repeated Select leaves the original launch deadline intact",
+               test_action(viewer, MENU_ACTION_SELECT) == MENU_ACTION_NOOP
+               && viewer->draw_entry_hold_until == deadline);
+         CHECK("repeated OK cannot activate a hidden entry",
+               test_action(viewer, MENU_ACTION_OK) == MENU_ACTION_NOOP
+               && viewer->draw_entry_hold_until == deadline);
+         menu_st->current_time_us -= 10000;
+      }
       test_action(viewer, MENU_ACTION_DOWN);
       CHECK("interrupted launch restores the playlist with fades disabled",
             viewer->transition_alpha == 1.0f && !viewer->transition_alpha_lock
