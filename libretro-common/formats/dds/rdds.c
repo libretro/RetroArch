@@ -50,11 +50,16 @@
  * DDPF_LUMINANCE) at 8, 16, 24 or 32 bits per pixel with arbitrary channel
  * masks, including packed 16-bit RGB and luminance/alpha layouts.
  * Rows may be tightly packed or use a declared DDSD_PITCH byte stride.
+ * DX10 2D UNORM textures also accept RGBA8, BGRA8/BGRX8 (including sRGB
+ * variants), RGB10A2, B5G6R5, B5G5R5A1 and B4G4R4A4, with unknown,
+ * straight or opaque alpha modes. sRGB samples retain their encoding.
  * GPU-native BC1/2/3/4/5/7 uploads can expose the stored mip chain.
  *
  * What it does not implement: CPU decoding of mip levels beyond 0,
  * cubemap and volume surfaces, texture arrays, palettised uncompressed
- * formats, YUV/float non-BC formats, and encoding.
+ * formats, other uncompressed DXGI formats (including float, UINT/SINT
+ * and SNORM), DX10 uncompressed
+ * premultiplied/custom alpha modes, and encoding.
  *
  * NOTE (endianness): all on-disk block and header fields are read
  * through explicit little-endian accessors, so decoding is byte-for-byte
@@ -1668,8 +1673,51 @@ static enum rdds_fmt rdds_from_dxgi(uint32_t dxgi)
    return RDDS_FMT_UNKNOWN;
 }
 
-/* Parse the 128-byte (or 148-byte with DX10) header.  Returns true
- * and fills *out on success. */
+static bool rdds_dxgi_masks(uint32_t dxgi, rdds_info_t *out)
+{
+   out->rgb_bits = 32;
+   switch (dxgi)
+   {
+      case 28: /* R8G8B8A8_UNORM */
+      case 29: /* R8G8B8A8_UNORM_SRGB */
+         out->rmask = 0xFF; out->gmask = 0xFF00;
+         out->bmask = 0xFF0000; out->amask = 0xFF000000u;
+         break;
+      case 87: /* B8G8R8A8_UNORM */
+      case 91: /* B8G8R8A8_UNORM_SRGB */
+      case 88: /* B8G8R8X8_UNORM */
+      case 93: /* B8G8R8X8_UNORM_SRGB */
+         out->rmask = 0xFF0000; out->gmask = 0xFF00;
+         out->bmask = 0xFF;
+         out->amask = (dxgi == 88 || dxgi == 93) ? 0 : 0xFF000000u;
+         break;
+      case 24: /* R10G10B10A2_UNORM */
+         out->rmask = 0x3FF; out->gmask = 0xFFC00;
+         out->bmask = 0x3FF00000; out->amask = 0xC0000000u;
+         break;
+      case 85: /* B5G6R5_UNORM */
+         out->rgb_bits = 16;
+         out->rmask = 0xF800; out->gmask = 0x7E0;
+         out->bmask = 0x1F;
+         break;
+      case 86: /* B5G5R5A1_UNORM */
+         out->rgb_bits = 16;
+         out->rmask = 0x7C00; out->gmask = 0x3E0;
+         out->bmask = 0x1F; out->amask = 0x8000;
+         break;
+      case 115: /* B4G4R4A4_UNORM */
+         out->rgb_bits = 16;
+         out->rmask = 0xF00; out->gmask = 0xF0;
+         out->bmask = 0xF; out->amask = 0xF000;
+         break;
+      default:
+         return false;
+   }
+   out->fmt = RDDS_FMT_RGBA;
+   return true;
+}
+
+/* Parse the 128-byte (or 148-byte with DX10) header. */
 static bool rdds_parse_header(const uint8_t *data, size_t len,
       rdds_info_t *out)
 {
@@ -1688,6 +1736,7 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
    out->width       = rdds_rd32(data + 16);
    out->rgb_bits    = 0;
    out->row_pitch   = 0;
+   out->luminance   = 0;
    out->rmask = out->gmask = out->bmask = out->amask = 0;
 
    pf_flags         = rdds_rd32(data + 80);
@@ -1754,6 +1803,19 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
          dxgi     = rdds_rd32(data + 128); /* dxgiFormat */
          out->fmt = rdds_from_dxgi(dxgi);
          off      = 148;                   /* skip DX10 header */
+         if (out->fmt == RDDS_FMT_UNKNOWN)
+         {
+            uint32_t alpha = rdds_rd32(data + 144) & 7u;
+            if (!rdds_dxgi_masks(dxgi, out))
+               return false;
+            if (rdds_rd32(data + 132) != 3 /* TEXTURE2D */
+                  || (rdds_rd32(data + 136) & 4u) /* TEXTURECUBE */
+                  || rdds_rd32(data + 140) != 1
+                  || (alpha != 0 && alpha != 1 && alpha != 3))
+               return false;
+            if (alpha == 3) /* OPAQUE */
+               out->amask = 0;
+         }
       }
    }
    else if (pf_flags & (RDDS_DDPF_RGB | RDDS_DDPF_LUMINANCE))
@@ -1772,18 +1834,19 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
       if (   out->rgb_bits != 8  && out->rgb_bits != 16
           && out->rgb_bits != 24 && out->rgb_bits != 32)
          return false;
-      {
-         size_t packed = (size_t)out->width * (out->rgb_bits >> 3);
-         out->row_pitch = (rdds_rd32(data + 8) & RDDS_DDSD_PITCH)
-               ? (size_t)rdds_rd32(data + 20) : packed;
-         if (out->row_pitch < packed)
-            return false;
-         /* Only bytes through the last texel are read; trailing row
-          * padding need not be resident. Guard the full strided span. */
-         if ((size_t)(out->height - 1u)
-               > ((size_t)-1 - packed) / out->row_pitch)
-            return false;
-      }
+   }
+   if (out->fmt == RDDS_FMT_RGBA)
+   {
+      size_t packed = (size_t)out->width * (out->rgb_bits >> 3);
+      out->row_pitch = (rdds_rd32(data + 8) & RDDS_DDSD_PITCH)
+            ? (size_t)rdds_rd32(data + 20) : packed;
+      if (out->row_pitch < packed)
+         return false;
+      /* Only bytes through the last texel are read; trailing row
+       * padding need not be resident. Guard the full strided span. */
+      if ((size_t)(out->height - 1u)
+            > ((size_t)-1 - packed) / out->row_pitch)
+         return false;
    }
 
    if (out->fmt == RDDS_FMT_UNKNOWN)
