@@ -950,6 +950,10 @@ for tu in libretro-common/crypto/crypto.c libretro-common/crypto/kdf.c libretro-
    android_clang "android clang/aarch64: $(basename $tu)" "$ANDROID_NET" "$tu"
 done
 android_clang "android clang/aarch64: camera" "-Itools/platform_stubs/android -DHAVE_OPENGLES -DHAVE_OPENGLES2 -DHAVE_CAMERA -DRARCH_INTERNAL -include tools/platform_stubs/android/jni.h -include frontend/drivers/platform_unix.h -include verbosity.h" camera/drivers/android.c
+# The Android native build itself, each ABI, by Android.mk's own compile
+# commands with the NDK the runner carries: griffin as Android builds it
+ndk_out=$(tools/android_ndk_check.sh 2>&1) || fail=1
+printf '%s\n' "$ndk_out"
 # libco.h before libco.c, as in griffin: the backend keeps thread_local
 android_clang "android clang/aarch64: libco after libco.h" "" tools/libco_unity_order.c
 check "libco after libco.h" "" tools/libco_unity_order.c
