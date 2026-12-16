@@ -133,6 +133,30 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
             node.icon_type == MUI_ICON_TYPE_INTERNAL
             && node.icon_texture_index == MUI_TEXTURE_PLAYLIST);
    }
+   if (cache->size == ARRAY_SIZE(names))
+   {
+      gfx_surface_t fallback = {0};
+      gfx_surface_t custom = {0};
+      gfx_surface_t *saved_icon = mui->textures.list[MUI_TEXTURE_PLAYLIST];
+      materialui_playlist_icon_t *icon = &cache->icons[1];
+      fallback.handle = (uintptr_t)&fallback;
+      mui->textures.list[MUI_TEXTURE_PLAYLIST] = &fallback;
+      CHECK("missing playlist artwork uses the standard icon",
+            materialui_get_playlist_icon(mui, 1) == fallback.handle);
+      icon->image = &custom;
+      CHECK("pending playlist artwork keeps the standard icon",
+            materialui_get_playlist_icon(mui, 1) == fallback.handle);
+      custom.handle = (uintptr_t)&custom;
+      CHECK("ready playlist artwork replaces the standard icon",
+            materialui_get_playlist_icon(mui, 1) == custom.handle);
+      CHECK("out-of-range playlist index uses the standard icon",
+            materialui_get_playlist_icon(mui, (unsigned)cache->size) == fallback.handle);
+      custom.handle = 0;
+      CHECK("lost playlist texture restores the standard icon",
+            materialui_get_playlist_icon(mui, 1) == fallback.handle);
+      icon->image = NULL;
+      mui->textures.list[MUI_TEXTURE_PLAYLIST] = saved_icon;
+   }
    materialui_refresh_playlist_icon_list(mui, dir, true, false);
    CHECK("disabling playlist icons clears the cache", !cache->icons && !cache->size);
    {
