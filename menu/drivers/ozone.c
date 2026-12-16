@@ -14669,7 +14669,9 @@ static void ozone_draw_footer(
       usable_width = ozone->footer_labels.pad_find.x;
       usable_width -= footer_margin + (icon_padding * 2);
 
-      if (usable_width > 0)
+      /* A one- or two-character ticker is only a distracting fragment. */
+      if (ozone->fonts.footer.glyph_width > 0
+            && usable_width >= (int)ozone->fonts.footer.glyph_width * 8)
       {
          /* Get core title */
          menu_entries_get_core_title(core_title, sizeof(core_title));
