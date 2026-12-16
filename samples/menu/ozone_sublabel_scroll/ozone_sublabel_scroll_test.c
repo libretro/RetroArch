@@ -675,6 +675,41 @@ int main(int argc, char *argv[])
             CHECK(!((ozone_node_t*)entries()->list[idx].userdata)->cover,
                   "switching to text retains cover resources", 0, 0);
          config_get_ptr()->bools.ozone_playlist_cover_list = false;
+         {
+            size_t saved_size = entries()->size;
+            size_t saved_selection = menu_st->selection_ptr;
+            unsigned saved_flags = ozone->flags;
+            unsigned saved_remember = config_get_ptr()->uints.menu_remember_selection;
+            menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)entries()->list[0].actiondata;
+            enum msg_hash_enums saved_enum = cbs->enum_idx;
+            gfx_surface_t *saved_file = ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_FILE];
+            gfx_surface_t *saved_info = ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_CORE_INFO];
+            entries()->size = 1;
+            menu_st->selection_ptr = 0;
+            cbs->enum_idx = MENU_ENUM_LABEL_PLAYLIST_ENTRY;
+            ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_FILE] = NULL;
+            ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_CORE_INFO] = NULL;
+            config_get_ptr()->uints.menu_remember_selection = MENU_REMEMBER_SELECTION_OFF;
+            ozone->flags |= OZONE_FLAG_CURSOR_IN_SIDEBAR | OZONE_FLAG_NEED_COMPUTE;
+            render();
+            ozone_parse_menu_entry_action(ozone, false, false, MENU_ACTION_RIGHT);
+            CHECK(!(ozone->flags & (OZONE_FLAG_EMPTY_PLAYLIST | OZONE_FLAG_CURSOR_IN_SIDEBAR)),
+                  "missing icons block entry into a single-game text playlist", 0, 0);
+            entries()->list[0].type = MENU_INFO_MESSAGE;
+            cbs->enum_idx = MENU_ENUM_LABEL_NO_PLAYLIST_ENTRIES_AVAILABLE;
+            ozone->flags |= OZONE_FLAG_NEED_COMPUTE;
+            render();
+            CHECK(ozone->flags & OZONE_FLAG_EMPTY_PLAYLIST,
+                  "missing icons make the empty-playlist placeholder navigable", 0, 0);
+            entries()->list[0].type = FILE_TYPE_RPL_ENTRY;
+            entries()->size = saved_size;
+            menu_st->selection_ptr = saved_selection;
+            cbs->enum_idx = saved_enum;
+            ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_FILE] = saved_file;
+            ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_CORE_INFO] = saved_info;
+            config_get_ptr()->uints.menu_remember_selection = saved_remember;
+            ozone->flags = saved_flags | OZONE_FLAG_NEED_COMPUTE;
+         }
          ozone->flags &= ~OZONE_FLAG_IS_PLAYLIST;
          playlist_set_cached_external(NULL);
          playlist_free(playlist);

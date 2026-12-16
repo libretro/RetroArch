@@ -6584,17 +6584,11 @@ static void ozone_compute_entries_position(ozone_handle_t *ozone,
       if (     (ozone->flags & OZONE_FLAG_IS_PLAYLIST)
             && (entries_end == 1))
       {
-         uintptr_t tex;
-         uintptr_t icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_LAST];
          MENU_ENTRY_INITIALIZE(entry);
          entry.flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
          menu_entry_get(&entry, 0, (unsigned)i, NULL, true);
 
-         ozone_icons_snapshot(ozone->icons_textures, icons_tex,
-               OZONE_ENTRIES_ICONS_TEXTURE_LAST);
-         tex = ozone_entries_icon_get_texture(ozone, icons_tex,
-               entry.enum_idx, entry.path, entry.label, entry.type, false);
-         if (tex == icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_CORE_INFO])
+         if (entry.type != FILE_TYPE_RPL_ENTRY)
             ozone->flags      |=  OZONE_FLAG_EMPTY_PLAYLIST;
          else
             ozone->flags      &= ~OZONE_FLAG_EMPTY_PLAYLIST;
