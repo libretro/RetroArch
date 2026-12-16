@@ -3,8 +3,9 @@
 #if defined(TEST_MATERIALUI)
 #include "../../../gfx/gfx_thumbnail.h"
 static gfx_thumbnail_t *test_row_thumbnail;
+static unsigned test_preview_width;
 #define gfx_thumbnail_draw(user, video, thumb, x, y, dims, align, alpha, scale, shadow) \
-   do { test_row_thumbnail = (thumb); \
+   do { test_row_thumbnail = (thumb); test_preview_width = VIDEO_SCALE_W(dims); \
       gfx_thumbnail_draw(user, video, thumb, x, y, dims, align, alpha, scale, shadow); } while (0)
 #include "../../../menu/drivers/materialui.c"
 #undef gfx_thumbnail_draw
@@ -601,12 +602,26 @@ int main(int argc,char **argv)
                test_row_thumbnail == &viewer->browser_thumbnail
                && test_row_thumbnail->texture && !viewer->browser_suspended
                && (image || (session && session == test_row_thumbnail->anim_sess)));
+         if (first_frame && VIDEO_SCALE_W(viewer->last_dims) == 1280
+               && VIDEO_SCALE_H(viewer->last_dims) == 720
+               && viewer->icon_size && viewer->icon_size <= 80)
+         {
+            unsigned right = VIDEO_SCALE_W(viewer->last_dims)
+               - VIDEO_SCALE_W(viewer->nav_bar_layout_dims);
+            unsigned y = VIDEO_SCALE_H(viewer->last_dims) / 2;
+            CHECK("wide preview uses the space beside the list",
+                  test_preview_width > right / 3 && test_preview_width < right / 2);
+            test_release(viewer, right * 4 / 5, y);
+            CHECK("tapping the preview opens the selected file", test_showing(viewer));
+            test_action(viewer, MENU_ACTION_CANCEL);
+         }
          config_get_ptr()->uints.gfx_thumbnails = 0;
          config_get_ptr()->uints.menu_left_thumbnails = 0;
          test_row_thumbnail = NULL;
          render(menu_st);
          CHECK("disabled previews leave the file icon in place",
-               !test_row_thumbnail && (image || viewer->browser_suspended));
+               !viewer->browser_pane_width && !test_row_thumbnail
+               && (image || viewer->browser_suspended));
       }
 #endif
 #ifdef TEST_OZONE
