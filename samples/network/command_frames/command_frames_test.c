@@ -13,6 +13,7 @@
 #include "../../../retroarch.h"
 #include "../../../configuration.h"
 #include "../../../command.h"
+#include "../../../paths.h"
 #include "../../../input/input_driver.h"
 #include "../../../frontend/frontend_driver.h"
 #include "../../../frontend/frontend.h"
@@ -572,6 +573,14 @@ int main(int argc, char **argv)
    /* asking after the core already loaded opens the same library,
     * whose retro_set_environment must not be called mid-session */
    command_load_core(&cmd,argv[1]);
+   /* the blanks a line ends with are not the core's name */
+   {
+      char req[1024];
+      snprintf(req,sizeof(req),"%s \t",argv[1]);
+      reply[0]=0;
+      command_load_core(&cmd,req);
+      CHECK(!strstr(reply,"no core at"));
+   }
    cmd.error=false; reply[0]=0;
    CHECK(command_read_memory(&cmd,"1009 1")
          && !strcmp(reply,"READ_CORE_MEMORY 1009 00\n"));
@@ -1736,29 +1745,51 @@ int main(int argc, char **argv)
    reply[0]=0;
    CHECK(command_steps(&cmd,"|on") && !strcmp(reply,"QUEUED 0\n"));
    /* LOAD_CONTENT paused from no running content: how many frames the
-    * core has run once it answers - 1007 counts them */
+    * core has run once it answers - 1007 counts them. The blanks a line
+    * ends with belong to neither the content's name nor the "on", unless
+    * a file is named with them: then that file is the content. */
    {
-      char line[1024];
-      FILE *f = fopen("command_frames_test.bin", "wb");
-      if (f) { fputs("x", f); fclose(f); }
-      snprintf(line, sizeof(line), "%s|command_frames_test.bin|on", argv[1]);
-      cmd.structured=true;
-      reply[0]=0;
-      CHECK(command_load_content(&cmd,line));
-      for (i=0;i<60 && !reply[0];i++) { runloop_iterate(); task_queue_check(); }
-      CHECK(!strncmp(reply,"LOAD_CONTENT ",13));
-      reply[0]=0;
-      CHECK(command_read_memory(&cmd,"1007 1")
-            && !strcmp(reply,"READ_CORE_MEMORY 1007 01\n"));
-      for (i=0;i<5;i++) runloop_iterate();
-      reply[0]=0;
-      /* and one more, the frame the pause waits for, as a core is
-       * only marked running once it has run one */
-      CHECK(command_read_memory(&cmd,"1007 1")
-            && !strcmp(reply,"READ_CORE_MEMORY 1007 02\n"));
-      CHECK(loop->flags & RUNLOOP_FLAG_PAUSED);
-      cmd.structured=false;
-      remove("command_frames_test.bin");
+      static const char *const forms[] = {
+         "%s|command_frames_test.bin|on",
+         "%s|command_frames_test.bin \t|on \t",
+         "%s|command_frames_test.bin |on"
+      };
+      unsigned form;
+      for (form=0;form<3;form++)
+      {
+         char line[1024];
+         const char *name = form == 2 ? "command_frames_test.bin "
+               : "command_frames_test.bin";
+         const char *loaded;
+         FILE *f = fopen(name, "wb");
+         if (f) { fputs("x", f); fclose(f); }
+         snprintf(line, sizeof(line), forms[form], argv[1]);
+         cmd.structured=true;
+         reply[0]=0;
+         CHECK(command_load_content(&cmd,line));
+         for (i=0;i<60 && !reply[0];i++) { runloop_iterate(); task_queue_check(); }
+         CHECK(!strncmp(reply,"LOAD_CONTENT ",13));
+         loaded = path_get(RARCH_PATH_CONTENT);
+         CHECK(loaded && strlen(loaded) >= strlen(name)
+               && !strcmp(loaded + strlen(loaded) - strlen(name), name));
+         reply[0]=0;
+         CHECK(command_read_memory(&cmd,"1007 1")
+               && !strcmp(reply,"READ_CORE_MEMORY 1007 01\n"));
+         for (i=0;i<5;i++) runloop_iterate();
+         reply[0]=0;
+         /* and one more, the frame the pause waits for, as a core is
+          * only marked running once it has run one */
+         CHECK(command_read_memory(&cmd,"1007 1")
+               && !strcmp(reply,"READ_CORE_MEMORY 1007 02\n"));
+         CHECK(loop->flags & RUNLOOP_FLAG_PAUSED);
+         cmd.structured=false;
+         remove(name);
+         if (form < 2)
+         {
+            command_event(CMD_EVENT_UNLOAD_CORE,NULL);
+            for (i=0;i<8;i++) { runloop_iterate(); task_queue_check(); }
+         }
+      }
    }
    main_exit(NULL); remove(cfg_path);
    printf("command_frames: %s (%u failures)\n",failures?"FAIL":"PASS",failures);

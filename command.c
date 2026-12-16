@@ -192,6 +192,17 @@ static void command_post_state_loaded(void)
 #endif
 }
 
+#if defined(HAVE_COMMAND) || defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
+/* The length of @path without the blanks that end its line */
+static size_t command_path_unblanked(const char *path)
+{
+   size_t len = strlen(path);
+   while (len && (path[len - 1] == ' ' || path[len - 1] == '\t'))
+      len--;
+   return len;
+}
+#endif
+
 #if defined(HAVE_COMMAND)
 
 /* Generic command parse utilities */
@@ -6093,6 +6104,9 @@ bool command_load_core(command_t *cmd, const char* arg)
 #else
    strlcpy(path, arg, sizeof(path));
 #endif
+   /* unless a file is named with them */
+   if (!path_is_valid(path))
+      path[command_path_unblanked(path)] = '\0';
 #ifdef HAVE_CORE_LOAD_CHECK
    if (task_content_warning_waits(path))
    {
@@ -6191,17 +6205,34 @@ bool command_load_content(command_t *cmd, const char* arg)
    /* "|on" or "|off" after the content path: whether to pause once it
     * has loaded. Anything else after a "|" is the path's own. */
    content_path    = sep + 1;
-   if (     (last = strrchr(content_path, '|'))
-         && (string_is_equal(last + 1, "on")
-            || string_is_equal(last + 1, "off")))
+   if ((last = strrchr(content_path, '|')))
    {
-      _len  = (size_t)(last - content_path);
-      pause = string_is_equal(last + 1, "on");
-      if (!(trimmed = (char*)malloc(_len + 1)))
-         return false;
-      memcpy(trimmed, content_path, _len);
+      size_t word  = command_path_unblanked(last + 1);
+      bool on      = word == 2 && !memcmp(last + 1, "on", 2);
+      if (on || (word == 3 && !memcmp(last + 1, "off", 3)))
+      {
+         _len  = (size_t)(last - content_path);
+         pause = on;
+         if (!(trimmed = (char*)malloc(_len + 1)))
+            return false;
+         memcpy(trimmed, content_path, _len);
+         trimmed[_len] = '\0';
+         content_path  = trimmed;
+      }
+   }
+   /* Blanks ending the line are not the content's name, unless a file
+    * is named so. */
+   _len = command_path_unblanked(content_path);
+   if (content_path[_len] && !playlist_content_path_is_valid(content_path))
+   {
+      if (!trimmed)
+      {
+         if (!(trimmed = (char*)malloc(_len + 1)))
+            return false;
+         memcpy(trimmed, content_path, _len);
+         content_path = trimmed;
+      }
       trimmed[_len] = '\0';
-      content_path  = trimmed;
    }
 #if TARGET_OS_IPHONE
    fill_pathname_expand_special(expanded, content_path, sizeof(expanded));
@@ -7804,15 +7835,11 @@ bool command_set_shader(command_t *cmd, const char *arg)
       }
       /* Blanks ending the line are not the preset's name, unless a
        * file is named so. */
-      len = strlen(arg);
-      if (     len && len < sizeof(abs_arg)
-            && (arg[len - 1] == ' ' || arg[len - 1] == '\t')
-            && !path_is_valid(arg))
+      len = command_path_unblanked(arg);
+      if (arg[len] && len < sizeof(abs_arg) && !path_is_valid(arg))
       {
          if (arg != abs_arg)
             memcpy(abs_arg, arg, len);
-         while (len && (abs_arg[len - 1] == ' ' || abs_arg[len - 1] == '\t'))
-            len--;
          abs_arg[len] = '\0';
          arg          = abs_arg;
       }
