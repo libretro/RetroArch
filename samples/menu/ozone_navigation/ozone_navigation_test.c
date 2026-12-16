@@ -390,7 +390,16 @@ static void check_more(ozone_handle_t *ozone)
    CHECK(ozone_more_input(ozone, menu_st, MENU_ACTION_OK) == MENU_ACTION_NOOP
          && !ozone->more_open, "stale context dispatches an action");
    ozone->more_count = 14;
-   CHECK(!ozone_more_geometry(ozone, VIDEO_SCALE_PACK(320, 160)),
+   ozone->last_dims = VIDEO_SCALE_PACK(320, 160);
+   CHECK(ozone_more_geometry(ozone, ozone->last_dims),
+         "header and footer reservations block a panel that fits the window");
+   CHECK(ozone->more_rows == 1 && ozone->more_y >= 15
+         && ozone->more_y + ozone->more_height <= 145,
+         "short-window panel is not fully visible with its margins");
+   CHECK(ozone_more_pointer_index(ozone, ozone->more_x + 20,
+            ozone->more_y + ozone->more_header_height + 1) == ozone->more_selection,
+         "short-window pointer does not reach the visible selected action");
+   CHECK(!ozone_more_geometry(ozone, VIDEO_SCALE_PACK(320, 100)),
          "panel opens without room for one row");
    for (i = 0; i < 14; i++)
       ozone->more_items[i].label = NULL;

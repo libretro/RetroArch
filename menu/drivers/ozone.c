@@ -10221,11 +10221,19 @@ static void ozone_start_cursor_wiggle(
 static bool ozone_more_geometry(ozone_handle_t *ozone, unsigned dims)
 {
    int margin = ozone->dimensions.entry_icon_padding;
+   int top = ozone->dimensions.header_height + margin;
    int available = VIDEO_SCALE_H(dims) - ozone->dimensions.header_height
          - ozone->dimensions.footer_height - margin * 2;
    int maximum_width = (int)VIDEO_SCALE_W(dims) - margin * 2;
    ozone->more_row_height = ozone->fonts.footer.line_height + margin * 2;
    ozone->more_header_height = ozone->fonts.entries_label.line_height + margin * 2;
+   /* The modal can cover the header and footer when their reserved
+    * space would otherwise make every overflow action unreachable. */
+   if (available < ozone->more_header_height + ozone->more_row_height)
+   {
+      top = margin;
+      available = (int)VIDEO_SCALE_H(dims) - margin * 2;
+   }
    if (ozone->more_row_height < 1 || maximum_width <= margin * 2
          || available < ozone->more_header_height + ozone->more_row_height
          || !ozone->more_count)
@@ -10251,8 +10259,7 @@ static bool ozone_more_geometry(ozone_handle_t *ozone, unsigned dims)
    ozone->more_height = ozone->more_header_height
          + ozone->more_rows * ozone->more_row_height;
    ozone->more_x = ((int)VIDEO_SCALE_W(dims) - ozone->more_width) / 2;
-   ozone->more_y = ozone->dimensions.header_height
-         + (available + margin * 2 - ozone->more_height) / 2;
+   ozone->more_y = top + (available - ozone->more_height) / 2;
    return true;
 }
 
