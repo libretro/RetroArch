@@ -5098,6 +5098,7 @@ static void materialui_render(void *data,
       materialui_browser_update(mui, menu_st, false);
    {
       gfx_thumbnail_t *primary = NULL, *secondary = NULL;
+      menu_input_pointer_t controls_pointer = mui->pointer;
       bool shown = (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
          && !(mui->flags & MUI_FLAG_SHOW_SCREENSAVER)
          && !menu_input_dialog_get_display_kb();
@@ -5110,9 +5111,16 @@ static void materialui_render(void *data,
       mui->media.picture_path  = mui->browser_path;
       mui->media.statusbar_width = VIDEO_SCALE_W(mui->nav_bar_layout_dims);
       mui->media.statusbar_height = VIDEO_SCALE_H(mui->nav_bar_layout_dims);
+      /* Back owns this gesture. Keep the transport idle even when
+       * the first frame after pointer down is over the timeline. */
+      if (shown && mui->pointer_press_active && mui->viewer_back_pressed)
+      {
+         controls_pointer.pos = mui->pointer_start_pos;
+         controls_pointer.flags &= ~(MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED);
+      }
       menu_media_controls_thumbnail(&mui->media, primary, secondary, shown,
             dims_w, dims_h,
-            &mui->pointer, menu_driver_get_current_time());
+            &controls_pointer, menu_driver_get_current_time());
    }
 
    /* If menu screensaver is active, update
@@ -12707,8 +12715,6 @@ static int materialui_pointer_up(void *userdata,
          menu_input->pointer.y_accel = 0.0f;
          if (gesture == MENU_INPUT_GESTURE_TAP || gesture == MENU_INPUT_GESTURE_SHORT_PRESS)
             materialui_parse_menu_entry_action(mui, MENU_ACTION_CANCEL);
-         else
-            gfx_media_controls_cancel_pointer(&mui->media.controls);
          return 0;
       }
    }

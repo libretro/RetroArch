@@ -1478,6 +1478,16 @@ int main(int argc,char **argv)
       CHECK("movie controls are active before header Back",
             viewer->media.controls.target.user && !viewer->media.controls.statusbars_hidden);
       materialui_pointer_down(viewer, back_x, back_y, 0, NULL, NULL, 0);
+      menu_st->input_state.pointer.pos = VIDEO_POS_PACK(x, y);
+      menu_st->input_state.pointer.flags = MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED;
+      render(menu_st);
+      CHECK("dragging from Back across the timeline cannot start a seek",
+            !viewer->media.controls.held && !viewer->media.controls.dragging);
+      menu_st->input_state.pointer.flags = 0;
+      materialui_pointer_up(viewer, x, y, 0, MENU_INPUT_GESTURE_SWIPE_RIGHT, NULL, NULL, 0);
+      CHECK("a swipe from Back leaves the next playback tap available",
+            test_showing(viewer) && !viewer->media.controls.release_inhibit);
+      materialui_pointer_down(viewer, back_x, back_y, 0, NULL, NULL, 0);
       test_release(viewer, back_x, back_y);
       config_get_ptr()->uints.media_player_statusbars = bars;
       CHECK("header Back closes the movie without leaving the list",
