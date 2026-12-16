@@ -27,6 +27,9 @@
 
 #include "core_session.h"
 #include "core_session_bus.h"
+#ifdef CORE_SESSION_BUS
+#include <libco.h>
+#endif
 #include "autosave.h"
 #include "command.h"
 #include "content.h"
@@ -73,6 +76,33 @@ static bool core_session_status_given;
 static bool core_session_status_active;
 static unsigned core_session_status_occupancy;
 static bool core_session_status_underrun;
+#ifdef CORE_SESSION_BUS
+/* The frames a console may run past the iteration's own, for a peer
+ * that waits on it */
+#define CORE_SESSION_NPCO_MAX_LEAD 1
+
+enum core_session_npco_state_t
+{
+   CORE_SESSION_NPCO_DONE = 0,
+   CORE_SESSION_NPCO_RUNNING,
+   CORE_SESSION_NPCO_PARKED
+};
+
+static bool core_session_in_retro_run[RUNLOOP_CONSOLES];
+static cothread_t core_session_npco_main;
+static cothread_t core_session_npco_threads[RUNLOOP_CONSOLES];
+static unsigned core_session_npco_count;
+static enum core_session_npco_state_t
+   core_session_npco_state[RUNLOOP_CONSOLES];
+static unsigned core_session_npco_park_q[RUNLOOP_CONSOLES];
+static unsigned core_session_npco_park_n;
+static int core_session_npco_running = -1;
+static uint64_t core_session_npco_iter;
+static uint64_t core_session_npco_started[RUNLOOP_CONSOLES];
+static bool core_session_npco_active;
+static bool core_session_npco_promote;
+static bool core_session_npco_failed;
+#endif
 
 /* For the message: the core's system info is freed before it unloads */
 static void core_session_keep_name(void)
@@ -548,10 +578,62 @@ static void core_session_send_inst(unsigned from, int flags,
       core_session_deliver(runloop_st, to, from, buf, len);
 }
 
+#ifdef CORE_SESSION_BUS
+/* A wait parks only while another console can still move: one parked
+ * as well, or one with a frame left to run. Linked, that frame may be
+ * the next iteration's. */
+static bool core_session_npco_can_park(unsigned console)
+{
+   unsigned n     = core_session_npco_count;
+   uint64_t limit = core_session_npco_iter;
+   unsigned j;
+
+   if (core_session_is_linked)
+      limit += CORE_SESSION_NPCO_MAX_LEAD;
+   for (j = 0; j < n; j++)
+      if (     j != console
+            && (  core_session_npco_state[j] == CORE_SESSION_NPCO_PARKED
+               || core_session_npco_started[j] < limit))
+         return true;
+   return false;
+}
+#endif
+
 static void core_session_poll_receive_inst(unsigned console)
 {
-   if (core_session_link_guard(console))
+   core_session_ring_t *ring;
+
+   if (!core_session_link_guard(console))
+      return;
+   ring = &core_session_rings[console];
+   if (ring->draining)
+      return;
+   if (ring->read < ring->used)
+   {
       core_session_drain(runloop_state_get_ptr(), console);
+      return;
+   }
+#ifdef CORE_SESSION_BUS
+   if (core_session_in_retro_run[console])
+   {
+      if (core_session_npco_active)
+      {
+         if (     core_session_npco_running == (int)console
+               && core_session_npco_can_park(console))
+         {
+            core_session_npco_state[console] = CORE_SESSION_NPCO_PARKED;
+            core_session_npco_park_q[core_session_npco_park_n++] = console;
+            core_session_npco_running = -1;
+            co_switch(core_session_npco_main);
+            core_session_drain(runloop_state_get_ptr(), console);
+         }
+      }
+      else if (   !core_session_npco_failed
+               && core_session_count >= 2
+               && !core_session_bus_get())
+         core_session_npco_promote = true;
+   }
+#endif
 }
 
 #define CORE_SESSION_LINK_CONSOLE(k) \
@@ -684,6 +766,34 @@ static void core_session_link_start(runloop_state_t *runloop_st)
    }
 }
 
+#ifdef CORE_SESSION_BUS
+static void core_session_npco_destroy(void)
+{
+   unsigned k;
+
+   for (k = 0; k < RUNLOOP_CONSOLES; k++)
+   {
+      if (core_session_npco_threads[k])
+      {
+         co_delete(core_session_npco_threads[k]);
+         core_session_npco_threads[k] = NULL;
+      }
+      core_session_npco_state[k]   = CORE_SESSION_NPCO_DONE;
+      core_session_npco_park_q[k]  = 0;
+      core_session_npco_started[k] = 0;
+      core_session_in_retro_run[k] = false;
+   }
+   core_session_npco_main      = NULL;
+   core_session_npco_count     = 0;
+   core_session_npco_park_n    = 0;
+   core_session_npco_running   = -1;
+   core_session_npco_iter      = 0;
+   core_session_npco_active    = false;
+   core_session_npco_promote   = false;
+   core_session_npco_failed    = false;
+}
+#endif
+
 /* Highest first, console 0 last; a stopped console is sent nothing */
 static void core_session_link_stop(runloop_state_t *runloop_st)
 {
@@ -702,6 +812,9 @@ static void core_session_link_stop(runloop_state_t *runloop_st)
          core_session_leave(k);
       }
    }
+#ifdef CORE_SESSION_BUS
+   core_session_npco_destroy();
+#endif
    for (k = 0; k < RUNLOOP_CONSOLES; k++)
    {
       free(core_session_rings[k].data);
@@ -910,6 +1023,15 @@ bool core_session_linked(void)
 {
 #ifdef CORE_SESSION_STARTS
    return core_session_is_linked;
+#else
+   return false;
+#endif
+}
+
+bool core_session_netpacket_cothreads_active(void)
+{
+#ifdef CORE_SESSION_BUS
+   return core_session_npco_active;
 #else
    return false;
 #endif
@@ -1361,6 +1483,9 @@ static void core_session_run_console(unsigned k)
             core_session_status_occupancy, core_session_status_underrun);
    if (k && core_session_console_timed && rec->frame_time.callback)
       rec->frame_time.callback(runloop_st->consoles_frame_time);
+#ifdef CORE_SESSION_BUS
+   core_session_in_retro_run[k] = true;
+#endif
    if (k)
    {
       rec->core.flags &= ~RETRO_CORE_FLAG_INPUT_POLLED;
@@ -1368,6 +1493,9 @@ static void core_session_run_console(unsigned k)
    }
    else
       runloop_st->current_core.retro_run();
+#ifdef CORE_SESSION_BUS
+   core_session_in_retro_run[k] = false;
+#endif
    core_session_leave(k);
 }
 
@@ -1375,6 +1503,120 @@ static void core_session_run_console(unsigned k)
 static void core_session_cothread(void *user)
 {
    core_session_run_console((unsigned)(uintptr_t)user);
+}
+
+static void core_session_npco_entry(void)
+{
+   unsigned k = (unsigned)core_session_npco_running;
+
+   for (;;)
+   {
+      core_session_npco_started[k]++;
+      core_session_run_console(k);
+      core_session_npco_state[k] = CORE_SESSION_NPCO_DONE;
+      core_session_npco_running  = -1;
+      co_switch(core_session_npco_main);
+   }
+}
+
+static void core_session_npco_create(void)
+{
+   unsigned k;
+   unsigned n = core_session_count;
+
+   core_session_npco_promote = false;
+   if (n < 2 || n > RUNLOOP_CONSOLES)
+      return;
+   core_session_npco_main = co_active();
+   for (k = 0; k < n; k++)
+   {
+      core_session_npco_threads[k] = co_create(
+            CORE_SESSION_BUS_STACK, core_session_npco_entry);
+      if (!core_session_npco_threads[k])
+      {
+         core_session_npco_destroy();
+         core_session_npco_failed = true;
+         RARCH_WARN("[Session] Failed to allocate netpacket cothreads.\n");
+         return;
+      }
+      core_session_npco_state[k]   = CORE_SESSION_NPCO_DONE;
+      core_session_npco_started[k] = 0;
+   }
+   core_session_npco_iter    = 0;
+   core_session_npco_park_n  = 0;
+   core_session_npco_running = -1;
+   core_session_npco_count   = n;
+   core_session_npco_active  = true;
+}
+
+/* The parked console at i of the queue, taken off it */
+static unsigned core_session_npco_unpark(unsigned i)
+{
+   unsigned c = core_session_npco_park_q[i];
+
+   core_session_npco_park_n--;
+   for (; i < core_session_npco_park_n; i++)
+      core_session_npco_park_q[i] = core_session_npco_park_q[i + 1];
+   return c;
+}
+
+/* Every console is at a frame's edge on return, none parked: what the
+ * frontend does between iterations finds no retro_run under way. A wait
+ * nothing answers has a peer at its frame's edge run a frame ahead,
+ * which that peer then sits out; with none left to run, the wait
+ * resumes on its empty ring, where it no longer parks. */
+static void core_session_npco_run(void)
+{
+   unsigned n    = core_session_npco_count;
+   uint64_t iter = ++core_session_npco_iter;
+
+   for (;;)
+   {
+      unsigned next = n;
+      unsigned i;
+      unsigned k;
+
+      /* a wait whose packets came */
+      for (i = 0; i < core_session_npco_park_n; i++)
+      {
+         unsigned c = core_session_npco_park_q[i];
+         if (core_session_rings[c].read < core_session_rings[c].used)
+         {
+            next = core_session_npco_unpark(i);
+            break;
+         }
+      }
+      /* the iteration's own frame */
+      if (next == n)
+         for (k = 0; k < n; k++)
+            if (     core_session_npco_state[k] == CORE_SESSION_NPCO_DONE
+                  && core_session_npco_started[k] < iter)
+            {
+               next = k;
+               break;
+            }
+      if (next == n && core_session_npco_park_n > 0)
+      {
+         if (core_session_is_linked)
+            for (k = 0; k < n; k++)
+               if (     core_session_npco_state[k]
+                           == CORE_SESSION_NPCO_DONE
+                     && core_session_npco_started[k]
+                           < iter + CORE_SESSION_NPCO_MAX_LEAD)
+               {
+                  next = k;
+                  break;
+               }
+         if (next == n)
+            next = core_session_npco_unpark(0);
+      }
+      if (next == n)
+         break;
+      core_session_npco_state[next] = CORE_SESSION_NPCO_RUNNING;
+      core_session_npco_running     = (int)next;
+      co_switch(core_session_npco_threads[next]);
+   }
+   core_session_npco_running = -1;
 }
 #endif
 #endif
@@ -1396,6 +1638,15 @@ void core_session_run(void)
    if (core_session_bus_get())
    {
       core_session_bus_run();
+      return;
+   }
+   if (     core_session_npco_promote
+         && !core_session_npco_active
+         && !core_session_npco_failed)
+      core_session_npco_create();
+   if (core_session_npco_active)
+   {
+      core_session_npco_run();
       return;
    }
 #endif

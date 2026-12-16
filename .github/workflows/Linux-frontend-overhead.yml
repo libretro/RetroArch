@@ -220,6 +220,8 @@ jobs:
           # that is a failure here.
           SAN=none make -C samples/runloop/frontend_overhead check | tee frontend-overhead.log
           grep -qF '[pass] link exchange' frontend-overhead.log
+          grep -qF '[pass] session npwait:' frontend-overhead.log
+          grep -qF '[pass] session npwait guard' frontend-overhead.log
           rm -f frontend-overhead.log
           make -C samples/runloop/frontend_overhead clean
 
@@ -290,4 +292,6 @@ jobs:
           SAN=${{ matrix.san }} make -C samples/runloop/frontend_overhead check | tee frontend-overhead.log
           grep -qF '[pass] core instances' frontend-overhead.log
           grep -qF '[pass] link exchange' frontend-overhead.log
+          grep -qF '[pass] session npwait:' frontend-overhead.log
+          grep -qF '[pass] session npwait guard' frontend-overhead.log
           rm -f frontend-overhead.log

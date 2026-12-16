@@ -110,6 +110,14 @@ unsigned harness_reentered;
 unsigned harness_recv_bad;
 unsigned harness_recv_big;
 size_t harness_recv_big_len;
+int harness_wait_reply_in_run;
+unsigned harness_wait_expect;
+unsigned harness_wait_cap;
+unsigned harness_wait_polls;
+unsigned harness_wait_timed_out;
+unsigned harness_empty_polls;
+int harness_poll_in_recv;
+static unsigned harness_wait_seen_recv;
 static retro_netpacket_poll_receive_t harness_poll_fn;
 static unsigned harness_in_send;
 /* {sender, sequence, broadcast}: a sequence per receiver and one for
@@ -285,6 +293,8 @@ static void RETRO_CALLCONV entry_netpacket_receive(const void *buf,
    }
    else
       harness_recv_bad++;
+   if (harness_poll_in_recv && harness_poll_fn)
+      harness_poll_fn();
    if (!harness_send_fn)
       return;
    if (harness_big_send)
@@ -301,8 +311,14 @@ static void RETRO_CALLCONV entry_netpacket_receive(const void *buf,
 static void RETRO_CALLCONV entry_netpacket_stop(void)
 {
    log_entry(HARNESS_ENTRY_netpacket_stop);
-   harness_send_fn = NULL;
-   harness_poll_fn = NULL;
+   harness_send_fn           = NULL;
+   harness_poll_fn           = NULL;
+   harness_wait_seen_recv    = 0;
+   harness_wait_reply_in_run = 0;
+   harness_wait_expect       = 0;
+   harness_wait_cap          = 0;
+   harness_empty_polls       = 0;
+   harness_poll_in_recv      = 0;
 }
 
 #ifndef _WIN32
@@ -691,7 +707,9 @@ void retro_get_system_av_info(struct retro_system_av_info *info)
  * one, and how often it did so from inside retro_run(). */
 static unsigned port_device[8];
 static long     port_device_calls, port_device_calls_in_run;
-static int      in_run;
+/* inside retro_run: for the frontend to find no run under way between
+ * iterations */
+int harness_in_run;
 
 void retro_set_controller_port_device(unsigned port, unsigned device)
 {
@@ -699,7 +717,7 @@ void retro_set_controller_port_device(unsigned port, unsigned device)
    if (port < 8)
       port_device[port] = device;
    port_device_calls++;
-   if (in_run)
+   if (harness_in_run)
       port_device_calls_in_run++;
 }
 
@@ -814,7 +832,7 @@ void retro_run(void)
    if (harness_link_attach)
       harness_link_frame();
    frame_number++;
-   in_run = 1;
+   harness_in_run = 1;
    if (trace_mode)
    {
       unsigned i;
@@ -985,6 +1003,36 @@ void retro_run(void)
       harness_thread_send_to = -1;
       if (harness_poll_in_run && harness_poll_fn)
          harness_poll_fn();
+      if (     harness_wait_reply_in_run
+            && harness_recv_count != harness_wait_seen_recv)
+      {
+         harness_wait_seen_recv = harness_recv_count;
+         harness_send_seq_to(harness_recv_from);
+      }
+      else
+         harness_wait_seen_recv = harness_recv_count;
+      if (harness_empty_polls && harness_poll_fn)
+      {
+         unsigned i;
+         for (i = 0; i < harness_empty_polls; i++)
+            harness_poll_fn();
+      }
+      if (harness_wait_expect > 0 && harness_poll_fn)
+      {
+         unsigned expect     = harness_wait_expect;
+         unsigned cap        = harness_wait_cap;
+         unsigned start_recv = harness_recv_count;
+         unsigned polls      = 0;
+         while (   (harness_recv_count - start_recv) < expect
+                && polls < cap)
+         {
+            harness_poll_fn();
+            polls++;
+            harness_wait_polls++;
+         }
+         if ((harness_recv_count - start_recv) < expect)
+            harness_wait_timed_out++;
+      }
    }
 #ifndef _WIN32
    /* the thread's frame is this run's; its batch follows the run's
@@ -996,7 +1044,7 @@ void retro_run(void)
       sample_cb(0, 0);
       if (!pthread_create(&thread, NULL, harness_thread_call, NULL))
          pthread_join(thread, NULL);
-      in_run = 0;
+      harness_in_run = 0;
       return;
    }
    if (session_mode && harness_reset_unmaps && harness_dupe_next)
@@ -1024,7 +1072,7 @@ void retro_run(void)
       if (entry_log)
          sample_cb(0, 0);
    }
-   in_run = 0;
+   harness_in_run = 0;
 }
 
 void   harness_core_describe(void);
