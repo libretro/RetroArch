@@ -767,6 +767,7 @@ typedef struct materialui_handle
     * pass then keeps the user's scroll position instead of re-deriving it
     * from the selection. */
    bool preserve_scroll_on_compute;
+   bool pointer_outside_list;
 
    /* Colour theme parameters */
    enum materialui_color_theme color_theme;
@@ -4932,8 +4933,13 @@ static void materialui_render(void *data,
     * MENU_ENTRIES_CTL_SET_START */
    scroll_y_max    = materialui_get_scroll_y_max(mui, dims_h, header_height);
    overscroll_max  = materialui_get_overscroll_max(mui, dims_h, header_height);
+   /* A drag belongs to the region where the press began. */
+   if (mui->pointer_outside_list && (mui->pointer.flags & MENU_INP_PTR_FLG_PRESSED))
+      mui->pointer.y_accel = 0.0f;
+
    list_drag_active =
             (mui->pointer.type != MENU_POINTER_DISABLED)
+         && !mui->pointer_outside_list
          && (!(mui->flags & MUI_FLAG_SCROLLBAR_DRAGGED))
          && (!(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS))
          && (mui->pointer.flags & MENU_INP_PTR_FLG_PRESSED)
@@ -7179,7 +7185,7 @@ MUI_NOINLINE static void materialui_render_menu_list(
       bool dragging = (mui->flags & MUI_FLAG_SCROLLBAR_DRAGGED) != 0;
       bool moving = (mui->flags & (MUI_FLAG_SCROLL_ANIMATION_ACTIVE |
             MUI_FLAG_OVERSCROLL_ACTIVE)) || mui->pointer.y_accel != 0.0f ||
-            (mui->pointer.flags & MENU_INP_PTR_FLG_DRAGGED);
+            (!mui->pointer_outside_list && (mui->pointer.flags & MENU_INP_PTR_FLG_DRAGGED));
       unsigned width = mui->scrollbar.width;
       unsigned side = dragging ? width + width / 2
             : moving ? width : MAX(1U, width * 2 / 3);
@@ -12078,6 +12084,15 @@ static int materialui_pointer_down(void *userdata,
    /* > Disable by default (saves checks later) */
    mui->flags &= ~MUI_FLAG_SCROLLBAR_DRAGGED;
 
+   mui->pointer_outside_list =
+         y < disp_get_ptr()->header_height
+      || y >= VIDEO_SCALE_H(mui->last_dims) - VIDEO_SCALE_H(mui->nav_bar_layout_dims)
+            - mui->status_bar.height
+      || x >= VIDEO_SCALE_W(mui->last_dims) - VIDEO_SCALE_W(mui->nav_bar_layout_dims)
+            - mui->browser_pane_width;
+   if (mui->pointer_outside_list)
+      return 0;
+
    /* > Check if scrollbar is enabled
     *   (note: dragging is disabled when showing
     *   fullscreen thumbnails) */
@@ -12086,15 +12101,6 @@ static int materialui_pointer_down(void *userdata,
    {
       int drag_margin_horz;
       int drag_margin_vert;
-      gfx_display_t *p_disp  = disp_get_ptr();
-      unsigned header_height = p_disp->header_height;
-      unsigned height        = VIDEO_SCALE_H(mui->last_dims);
-
-      /* Check whether pointer down event is within
-       * vertical list region */
-      if (   (y < header_height)
-          || (y > height - VIDEO_SCALE_H(mui->nav_bar_layout_dims) - mui->status_bar.height))
-         return 0;
 
       /* Determine horizontal width of scrollbar
        * 'grab box' */
@@ -12381,6 +12387,10 @@ static int materialui_pointer_up(void *userdata,
       materialui_hide_fullscreen_thumbnails(mui, true);
       return 0;
    }
+
+   /* Do not transfer a drag on fixed controls to list inertia. */
+   if (mui->pointer_outside_list)
+      menu_input->pointer.y_accel = 0.0f;
 
    width  = VIDEO_SCALE_W(mui->last_dims);
    height = VIDEO_SCALE_H(mui->last_dims);
