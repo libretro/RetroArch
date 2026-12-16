@@ -10946,6 +10946,11 @@ static bool materialui_wheel_scroll(void *data, int notches)
    if (!mui)
       return false;
 
+   /* Message boxes already block wheel dispatch. Consume keyboard
+    * notches here so they cannot fall through to list navigation. */
+   if (menu_input_dialog_get_display_kb())
+      return true;
+
    /* Let fullscreen controls and pending launches handle Up/Down. */
    if ((mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
          || mui->transition_alpha_lock)

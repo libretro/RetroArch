@@ -1103,6 +1103,12 @@ int main(int argc,char **argv)
             float step = viewer->dip_base_unit_size;
             viewer->content_height = VIDEO_SCALE_H(viewer->last_dims) + 256.0f;
             viewer->dip_base_unit_size = 64.0f;
+            menu_st->flags |= MENU_ST_FLAG_INP_DLG_KB_DISPLAY;
+            CHECK("keyboard consumes wheel input without scrolling the list",
+                  materialui_wheel_scroll(viewer, 1)
+                  && materialui_wheel_scroll(viewer, -1)
+                  && !(viewer->flags & MUI_FLAG_SCROLL_ANIMATION_ACTIVE));
+            menu_st->flags &= ~MENU_ST_FLAG_INP_DLG_KB_DISPLAY;
             menu_st->input_state.pointer.flags |= MENU_INP_PTR_FLG_PRESSED;
             CHECK("wheel keeps the pressed row under the pointer before dragging",
                   materialui_wheel_scroll(viewer, 1)
