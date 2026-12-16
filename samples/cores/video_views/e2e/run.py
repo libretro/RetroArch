@@ -3291,6 +3291,19 @@ def release_display(display):
         TAKEN_DISPLAYS.discard(int(display.lstrip(':')))
 
 
+def xvfb_listening(n):
+    """X11 may expose only the abstract Unix socket, without a pathname."""
+    for address in ('\0/tmp/.X11-unix/X%d' % n, '/tmp/.X11-unix/X%d' % n):
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.settimeout(0.1)
+                client.connect(address)
+                return True
+        except OSError:
+            pass
+    return False
+
+
 def xvfb_start(env, depth=24, width=W):
     """An Xvfb of the window's height, width wide: its process and
     DISPLAY."""
@@ -3303,11 +3316,14 @@ def xvfb_start(env, depth=24, width=W):
                          stderr=subprocess.DEVNULL, env=env,
                          start_new_session=True)
     deadline = time.time() + 10
-    while (p.poll() is None and time.time() < deadline
-           and not os.path.exists('/tmp/.X11-unix/X%d' % n)):
+    ready = False
+    while p.poll() is None and time.time() < deadline:
+        if xvfb_listening(n):
+            ready = True
+            break
         time.sleep(0.1)
     time.sleep(0.5)
-    if p.poll() is not None or not os.path.exists('/tmp/.X11-unix/X%d' % n):
+    if p.poll() is not None or not ready:
         if p.poll() is None:
             p.terminate()
             try:
