@@ -165,6 +165,31 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
       file_list_deinitialize(&rows);
       settings->bools.menu_materialui_icons_enable = icons;
    }
+   {
+      struct menu_state *menu_st = menu_state_get_ptr();
+      file_list_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
+      settings_t *settings = config_get_ptr();
+      bool enabled = settings->bools.menu_materialui_playlist_icons_enable;
+      unsigned refresh = MENU_ST_FLAG_PREVENT_POPULATE | MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+      unsigned saved_refresh = menu_st->flags & refresh;
+      settings->bools.menu_materialui_playlist_icons_enable = false;
+      menu_st->flags &= ~refresh;
+      materialui_environ(MENU_ENVIRON_RESET_HORIZONTAL_LIST, NULL, mui);
+      CHECK("icon reset leaves the file browser alone", !(menu_st->flags & refresh));
+      if (file_list_append(stack, "",
+               msg_hash_to_str(MENU_ENUM_LABEL_DEFERRED_PLAYLIST_MANAGER_LIST),
+               MENU_SETTING_ACTION, 0, 0))
+      {
+         materialui_environ(MENU_ENVIRON_RESET_HORIZONTAL_LIST, NULL, mui);
+         CHECK("icon reset refreshes visible Playlist Manager rows",
+               (menu_st->flags & refresh) == refresh);
+         file_list_pop(stack, NULL);
+      }
+      else
+         CHECK("install Playlist Manager stack entry", false);
+      menu_st->flags = (menu_st->flags & ~refresh) | saved_refresh;
+      settings->bools.menu_materialui_playlist_icons_enable = enabled;
+   }
    *cache = saved;
 }
 #endif

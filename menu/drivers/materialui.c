@@ -11723,6 +11723,9 @@ static int materialui_environ(enum menu_environ_cb type, void *data,
          {
             settings_t *settings        = config_get_ptr();
             struct menu_state *menu_st  = menu_state_get_ptr();
+            const file_list_t *stack    = menu_st->entries.list
+                  ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
+
             /* Reset playlist icon list */
             materialui_refresh_playlist_icon_list(mui,
                   settings->paths.directory_playlist,
@@ -11731,10 +11734,11 @@ static int materialui_environ(enum menu_environ_cb type, void *data,
             if (mui->textures.playlist.size >= 1)
                materialui_context_reset_playlist_icons(mui);
 
-            /* If we are currently viewing the playlists tab,
-             * the menu must be refreshed (since icon indices
-             * may have changed) */
-            if (mui->flags & MUI_FLAG_IS_PLAYLISTS_TAB)
+            /* Both lists store indices into the sorted icon cache. */
+            if ((mui->flags & MUI_FLAG_IS_PLAYLISTS_TAB)
+                  || (stack && stack->size
+                     && string_is_equal(stack->list[stack->size - 1].label,
+                        msg_hash_to_str(MENU_ENUM_LABEL_DEFERRED_PLAYLIST_MANAGER_LIST))))
                menu_st->flags            |=  MENU_ST_FLAG_PREVENT_POPULATE
                                           |  MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
          }
