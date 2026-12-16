@@ -99,7 +99,7 @@ static uint32_t native_background[320 * 240];
 #ifdef TEST_MATERIALUI
 static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
 {
-   static const char *names[] = {"Alpha.lpl", "Middle.Dot.lpl", "Zulu.lpl"};
+   static const char *names[] = {"Alpha.lpl", "Arcade_favorites.lpl", "Middle.Dot.lpl", "Zulu.lpl"};
    materialui_playlist_icons_t saved = mui->textures.playlist;
    materialui_playlist_icons_t *cache = &mui->textures.playlist;
    materialui_node_t node = {0};
@@ -139,11 +139,12 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
       static const char *paths[] = {
          "image_history/content_history.lpl", "content_favorites.lpl",
          "content_image_history.lpl", "content_music_history.lpl",
-         "content_video_history.lpl", "Alpha.lpl"
+         "content_video_history.lpl", "Alpha.lpl", "Arcade_favorites.lpl"
       };
       static const unsigned expected[] = {
          MUI_TEXTURE_HISTORY, MUI_TEXTURE_ADD_TO_FAVORITES,
-         MUI_TEXTURE_IMAGE, MUI_TEXTURE_MUSIC, MUI_TEXTURE_VIDEO, MUI_TEXTURE_PLAYLIST
+         MUI_TEXTURE_IMAGE, MUI_TEXTURE_MUSIC, MUI_TEXTURE_VIDEO,
+         MUI_TEXTURE_PLAYLIST, MUI_TEXTURE_PLAYLIST
       };
       file_list_t rows = {0};
       settings_t *settings = config_get_ptr();
@@ -162,6 +163,22 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
                && item->icon_texture_index == expected[i]);
       }
       CHECK("all playlist manager rows installed", i == ARRAY_SIZE(paths));
+      if (i == ARRAY_SIZE(paths))
+      {
+         materialui_node_t *item;
+         size_t last = rows.size - 1;
+         materialui_refresh_playlist_icon_list(mui, dir, true, true);
+         materialui_list_insert(mui, &rows, paths[last],
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_LIST),
+               "", last, MENU_SETTING_ACTION);
+         item = (materialui_node_t*)rows.list[last].userdata;
+         CHECK("custom favorites playlist uses its own artwork",
+               item && item->icon_type == MUI_ICON_TYPE_PLAYLIST
+               && item->icon_texture_index < cache->size
+               && string_is_equal(cache->icons[item->icon_texture_index].playlist_file,
+                  paths[last]));
+         materialui_free_playlist_icon_list(mui);
+      }
       file_list_deinitialize(&rows);
       settings->bools.menu_materialui_icons_enable = icons;
    }

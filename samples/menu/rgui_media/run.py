@@ -134,7 +134,7 @@ with tempfile.TemporaryDirectory(prefix='rgui-media-') as temp:
  if a.driver=='materialui' and a.video_driver=='null' and fixture.suffix.lower()=='.mp4':
   icons=Path(temp)/'icon-test'
   icons.mkdir()
-  for name in ('Zulu','Alpha','Middle.Dot','content_history','content_favorites'):
+  for name in ('Zulu','Alpha','Middle.Dot','Arcade_favorites','content_history','content_favorites'):
    (icons/(name+'.lpl')).touch()
   env['MEDIA_TEST_PLAYLIST_ICONS']=str(icons)
  if music_previous:

@@ -14122,12 +14122,8 @@ static void materialui_list_insert(void *userdata,
                      else if (strstr(name, "video_history"))
                         node->icon_texture_index = MUI_TEXTURE_VIDEO;
                   }
-                  else if (string_ends_with_size(name, "_favorites.lpl",
-                        len, STRLEN_CONST("_favorites.lpl")))
-                  {
+                  else if (string_is_equal(name, FILE_PATH_CONTENT_FAVORITES))
                      node->icon_texture_index = MUI_TEXTURE_ADD_TO_FAVORITES;
-                     node->icon_type          = MUI_ICON_TYPE_INTERNAL;
-                  }
                   else if (mui->textures.playlist.size)
                      materialui_set_node_playlist_icon(mui, node, name);
                }
