@@ -12425,10 +12425,10 @@ static int materialui_pointer_down(void *userdata,
          gfx_media_controls_t *controls = &mui->media.controls;
          gfx_media_controls_pointer(controls, (int)x, (int)y,
                true, true, menu_driver_get_current_time());
-         /* Hover includes the space between buttons. Remember where
-          * the press began before the next frame updates it. */
-         mui->viewer_toolbar_pressed = controls->target.image
-               && controls->held && controls->hover >= 0;
+         /* Only a timeline scrub should commit on drag release.
+          * Capture toolbar buttons and padding before hover changes. */
+         mui->viewer_toolbar_pressed = controls->held
+               && !controls->dragging && controls->hover >= 0;
       }
       return 0;
    }

@@ -1543,8 +1543,25 @@ int main(int argc,char **argv)
       menu_st->input_state.pointer.flags = 0;
       test_release(viewer, back_x, back_y);
       CHECK("revealing the header cannot trigger Back", test_showing(viewer));
+      render(menu_st);
       CHECK("movie controls are active before header Back",
             viewer->media.controls.target.user && !viewer->media.controls.statusbars_hidden);
+      {
+         gfx_media_rect_t play = viewer->media.controls.layout.buttons[0];
+         unsigned px = play.x + play.w / 2;
+         unsigned py = play.y + play.h / 2;
+         materialui_pointer_down(viewer, px, py, 0, NULL, NULL, 0);
+         CHECK("Play captures the initial press", viewer->media.controls.press_target == 0);
+         menu_st->input_state.pointer.pos = VIDEO_POS_PACK(x, y);
+         menu_st->input_state.pointer.flags = MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED;
+         render(menu_st);
+         menu_st->input_state.pointer.flags = 0;
+         materialui_pointer_up(viewer, px, py, 0, MENU_INPUT_GESTURE_NONE, NULL, NULL, 0);
+         CHECK("dragging away and back to Play keeps the movie paused",
+               gfx_thumbnail_get_playback_state(test_thumbnail(viewer),
+                  menu_st->current_time_us, &state) && state.paused
+               && !viewer->media.controls.held && !viewer->media.controls.release_inhibit);
+      }
       materialui_pointer_down(viewer, back_x, back_y, 0, NULL, NULL, 0);
       menu_st->input_state.pointer.pos = VIDEO_POS_PACK(x, y);
       menu_st->input_state.pointer.flags = MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED;
