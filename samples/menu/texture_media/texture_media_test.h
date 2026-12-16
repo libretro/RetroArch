@@ -1072,6 +1072,17 @@ int main(int argc,char **argv)
          test_action(viewer,MENU_ACTION_OK)==MENU_ACTION_NOOP
          &&test_showing(viewer));
    if(failures)goto media_test_done;
+#ifdef TEST_MATERIALUI
+   {
+      bool hidden = viewer->media.view.statusbars_hidden;
+      viewer->media.view.statusbars_hidden = false;
+      materialui_render_fullscreen_thumbnails(viewer, disp_get_ptr(), NULL,
+            VIDEO_SCALE_PACK(32, 16), 32, menu_st->selection_ptr);
+      CHECK("a collapsed viewport keeps the movie viewer open", test_showing(viewer));
+      viewer->media.view.statusbars_hidden = hidden;
+      if (!test_showing(viewer)) goto media_test_done;
+   }
+#endif
    for(tick=0;tick<2000;tick++)
    {
       render(menu_st);

@@ -8644,12 +8644,37 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
          }
       }
 
-      /* Sanity check */
-      if (   (view_width  < 1)
-          || (view_height < 1)
-          || (thumbnail_box_width  < 1)
-          || (thumbnail_box_height < 1))
-         goto error;
+      /* A resize can temporarily leave no room for the viewer.
+       * Keep its selection and playback until the next usable frame. */
+      if (view_width < 1 || view_height < 1)
+         return;
+
+      /* Set colour alpha values */
+      gfx_display_set_alpha(
+            mui->colors.screen_fade,
+            media_open ? 1.0f
+               : mui->colors.screen_fade_opacity * mui->fullscreen_thumbnail_alpha);
+
+      gfx_display_set_alpha(
+            mui->colors.surface_background,
+            mui->fullscreen_thumbnail_alpha);
+
+      /* Darken background */
+      gfx_display_draw_quad(
+            p_disp,
+            userdata,
+            video_dims,
+            0,
+            mui->media.view.statusbars_hidden ? 0 : header_height,
+            mui->media.view.statusbars_hidden ? video_dims
+               : VIDEO_SCALE_PACK((unsigned)view_width, (unsigned)view_height),
+            video_dims,
+            mui->colors.screen_fade,
+            NULL);
+
+      /* Keep the browser covered even if only the margins fit. */
+      if (thumbnail_box_width < 1 || thumbnail_box_height < 1)
+         return;
 
       /* Get thumbnail draw dimensions
        * > Note: The following code is a bit awkward, since
@@ -8704,29 +8729,6 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
             secondary_thumbnail_x -= primary_padding;
          }
       }
-
-      /* Set colour alpha values */
-      gfx_display_set_alpha(
-            mui->colors.screen_fade,
-            media_open ? 1.0f
-               : mui->colors.screen_fade_opacity * mui->fullscreen_thumbnail_alpha);
-
-      gfx_display_set_alpha(
-            mui->colors.surface_background,
-            mui->fullscreen_thumbnail_alpha);
-
-      /* Darken background */
-      gfx_display_draw_quad(
-            p_disp,
-            userdata,
-            video_dims,
-            0,
-            mui->media.view.statusbars_hidden ? 0 : header_height,
-            mui->media.view.statusbars_hidden ? video_dims
-               : VIDEO_SCALE_PACK((unsigned)view_width, (unsigned)view_height),
-            video_dims,
-            mui->colors.screen_fade,
-            NULL);
 
       /* Draw thumbnails
        * > Primary */
