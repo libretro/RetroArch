@@ -520,6 +520,43 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
       }
       MUSIC_REQUIRE(art_ready(menu_st));
       puts("PASS: closing music restores the browser cover without moving selection");
+#ifdef TEST_MATERIALUI
+      if (!native_gpu)
+      {
+         materialui_handle_t *mui = (materialui_handle_t*)menu_st->userdata;
+         size_t selected = menu_st->selection_ptr;
+         unsigned x, y;
+         materialui_render(mui, VIDEO_SCALE_PACK(1280, 720), false);
+         MUSIC_REQUIRE(mui->browser_pane_width && mui->browser_preview);
+         x = 1280 - VIDEO_SCALE_W(mui->nav_bar_layout_dims) - mui->browser_pane_width / 2;
+         y = (disp_get_ptr()->header_height + 720 - VIDEO_SCALE_H(mui->nav_bar_layout_dims)) / 2;
+         /* Changing rows before release must not open either track. */
+         materialui_pointer_down(mui, x, y, 0, NULL, NULL, 0);
+         menu_st->selection_ptr = selected ? 0 : 1;
+         test_release(mui, x, y);
+         MUSIC_REQUIRE(art_ready(menu_st));
+         menu_st->selection_ptr = selected;
+
+         materialui_pointer_down(mui, x, y, 0, NULL, NULL, 0);
+         test_release(mui, x, y);
+         for (i = 0; i < 4000; i++)
+         {
+            media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
+            if (target_at(menu_st, &target) && target.source_path
+                  && string_is_equal(target.source_path, path)) break;
+         }
+         MUSIC_REQUIRE(i < 4000 && menu_st->selection_ptr == selected);
+         media_music_pump(menu_st, draw, MENU_ACTION_CANCEL);
+         for (i = 0; i < 4000; i++)
+         {
+            media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
+            if (art_ready(menu_st) && retro_atomic_load_acquire_int(&music_frees)
+                  == retro_atomic_load_acquire_int(&music_news)) break;
+         }
+         MUSIC_REQUIRE(i < 4000 && menu_st->selection_ptr == selected);
+         puts("PASS: tapping the album cover opens the selected track and Back restores its cover");
+      }
+#endif
    }
    feeds = retro_atomic_load_acquire_int(&music_feeds);
    frees = (size_t)retro_atomic_load_acquire_int(&music_frees);
