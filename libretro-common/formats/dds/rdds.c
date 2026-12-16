@@ -70,6 +70,8 @@
  * Legacy RGBG/GRGB FourCCs accept the same layouts.
  * DX10 R1_UNORM reads MSB-first red bits with zero G/B and opaque alpha;
  * partial final bytes and padded rows are supported.
+ * DX10 RGBA16 UNORM and legacy FourCC 36 use each channel's high byte;
+ * premultiplied colours are restored at 16-bit precision before output.
  * GPU-native BC1/2/3/4/5/7 uploads can expose the stored mip chain.
  *
  * What it does not implement: CPU decoding of mip levels beyond 0,
@@ -78,10 +80,9 @@
  * and other SNORM layouts), other legacy bump-map layouts,
  * DX10 uncompressed custom alpha modes, and encoding.
  *
- * NOTE (endianness): all on-disk block and header fields are read
- * through explicit little-endian accessors, so decoding is byte-for-byte
- * identical on little- and big-endian hosts (verified on ppc/Wii-class
- * big-endian via cross-run). No native-endian typed loads remain. */
+ * NOTE (endianness): on-disk block and header fields use explicit
+ * little-endian accessors. Known big-endian mismatches remain in
+ * whole-image BC1 and partial BC2/BC3 block output. */
 
 #include <stdint.h>
 #include <stddef.h>
@@ -1585,7 +1586,7 @@ enum rdds_fmt
  * fixup branches. */
 typedef struct
 {
-   unsigned bpp;             /* 0 for R1, otherwise 1..4 bytes per texel */
+   unsigned bpp;             /* whole bytes per texel, 0 for R1        */
    unsigned rs, gs, bs, as;  /* channel shift                           */
    unsigned rb, gb, bb, ab;  /* channel bit width                       */
    unsigned rmax, gmax, bmax, amax; /* (1<<bits)-1, precomputed         */
@@ -1611,6 +1612,7 @@ typedef struct
    unsigned rgb_bits;      /* uncompressed only            */
    int      luminance;     /* DDPF_LUMINANCE set           */
    int      rgb_pair;      /* 1: RGBG, 2: GRGB byte order  */
+   int      opaque;
    int      premul;
    int      snorm;
    int      xrbias;
@@ -1703,6 +1705,9 @@ static bool rdds_dxgi_masks(uint32_t dxgi, rdds_info_t *out)
    out->rgb_bits = 32;
    switch (dxgi)
    {
+      case 11: /* R16G16B16A16_UNORM */
+         out->rgb_bits = 64;
+         break;
       case 66: /* R1_UNORM */
          out->rgb_bits = 1;
          out->rmask = 1;
@@ -1821,6 +1826,7 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
    out->row_pitch   = 0;
    out->luminance   = 0;
    out->rgb_pair    = 0;
+   out->opaque      = 0;
    out->premul      = 0;
    out->snorm       = 0;
    out->xrbias      = 0;
@@ -1882,6 +1888,8 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
          out->fmt = RDDS_FMT_BC5;
       else if (fourcc == RDDS_FOURCC('B','C','5','S'))
          out->fmt = RDDS_FMT_BC5S;
+      else if (fourcc == 36) /* D3DFMT_A16B16G16R16 */
+         rdds_dxgi_masks(11, out);
       else if (fourcc == RDDS_FOURCC('R','G','B','G')
             || fourcc == RDDS_FOURCC('G','R','G','B'))
          rdds_dxgi_masks(fourcc == RDDS_FOURCC('R','G','B','G')
@@ -1904,7 +1912,9 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
                   || rdds_rd32(data + 140) != 1
                   || alpha > 3)
                return false;
-            out->premul = (alpha == 2 && out->amask != 0);
+            out->premul = (alpha == 2
+                  && (out->amask != 0 || out->rgb_bits == 64));
+            out->opaque = (alpha == 3);
             if (alpha == 3) /* OPAQUE */
                out->amask = 0;
          }
@@ -1952,7 +1962,11 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
    }
    if (out->fmt == RDDS_FMT_RGBA)
    {
-      size_t packed = rdds_row_bytes(out);
+      unsigned bytes = out->rgb_bits >> 3;
+      size_t packed;
+      if (bytes && (size_t)out->width > (size_t)-1 / bytes)
+         return false;
+      packed = rdds_row_bytes(out);
       if (out->rgb_pair && (out->width & 1u))
          return false;
       out->row_pitch = (rdds_rd32(data + 8) & RDDS_DDSD_PITCH)
@@ -2627,7 +2641,7 @@ static void rdds_rows_compressed(const rdds_info_t *info,
 static void rdds_masks_init(const rdds_info_t *info,
       rdds_rgba_masks_t *m)
 {
-   m->bpp = info->rgb_bits >> 3; /* 0 for R1, otherwise 1..4 */
+   m->bpp = info->rgb_bits >> 3; /* 0 for R1 */
    m->rs  = rdds_mask_shift(info->rmask);
    m->gs  = rdds_mask_shift(info->gmask);
    m->bs  = rdds_mask_shift(info->bmask);
@@ -2645,7 +2659,7 @@ static void rdds_masks_init(const rdds_info_t *info,
     * 8-8-8); 8/16bpp files that omit masks are malformed and left as
     * decoded (channels stay zero).  Luminance never defaults here - it
     * carries an explicit R (luminance) mask. */
-   if (!info->luminance && m->bpp >= 3
+   if (!info->luminance && (m->bpp == 3 || m->bpp == 4)
          && !info->rmask && !info->gmask && !info->bmask)
    {
       m->bs = 0;  m->gs = 8;  m->rs = 16; m->as = 24;
@@ -2794,6 +2808,34 @@ static void rdds_rows_uncompressed(const rdds_info_t *info,
    size_t    off = info->data_offset;
    size_t    pitch = info->row_pitch;
    unsigned  x, y;
+
+   if (info->rgb_bits == 64)
+   {
+      int opaque = info->opaque;
+      for (y = y0; y < y1; y++)
+      {
+         const uint8_t *p = data + off + (size_t)y * pitch;
+         uint32_t *o = out + (size_t)y * w;
+         for (x = 0; x < w; x++, p += 8)
+         {
+            uint32_t rg = rdds_rd32(p), ba = rdds_rd32(p + 4);
+            unsigned r = rg & 0xFFFF, g = rg >> 16, b = ba & 0xFFFF;
+            unsigned a = opaque ? 65535u : ba >> 16;
+            if (premul)
+            {
+               r = rdds_unpremul(r, a);
+               g = rdds_unpremul(g, a);
+               b = rdds_unpremul(b, a);
+            }
+            else
+            {
+               r >>= 8; g >>= 8; b >>= 8;
+            }
+            o[x] = rdds_pack(r, g, b, a >> 8, supports_rgba);
+         }
+      }
+      return;
+   }
 
    if (info->rgb_bits == 1)
    {

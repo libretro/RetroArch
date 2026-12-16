@@ -1184,6 +1184,112 @@ static int check_bump_headers(void)
    return !bad;
 }
 
+static int check_rgba16(void)
+{
+   static const uint32_t format[] = {64,0x40,0,0,0,0};
+   static const unsigned alphas[] = {0, 1, 255, 256, 32767, 32768, 65534, 65535};
+   size_t len;
+   unsigned value, ai, mode, order, bad = 0;
+   uint8_t *legacy = make_uncompressed(256, 256, format, 3, &len);
+   if (!legacy) exit(2);
+   put32(legacy + 80, 4);
+   put32(legacy + 84, 36);
+   for (ai = 0; ai < 8; ai++)
+   {
+      for (value = 0; value < 65536; value++)
+      {
+         unsigned channels[4], c;
+         uint8_t *p = legacy + 128 + (value / 256) * 2051 + (value % 256) * 8;
+         channels[0] = value; channels[1] = 65535 - value;
+         channels[2] = (value + 257) & 65535; channels[3] = alphas[ai];
+         for (c = 0; c < 4; c++)
+         {
+            p[c * 2] = (uint8_t)channels[c];
+            p[c * 2 + 1] = (uint8_t)(channels[c] >> 8);
+         }
+      }
+      for (mode = 0; mode < 5; mode++)
+      {
+         size_t extra = mode == 4 ? 0 : 20;
+         uint8_t *dds = mode == 4 ? legacy : make_dx10(legacy, len, 11, mode);
+         for (order = 0; order < 2; order++)
+         {
+            unsigned w, h;
+            uint32_t *got = decode_image(dds, len + extra - 3, order != 0, &w, &h);
+            if (!got || w != 256 || h != 256) bad++;
+            else
+               for (value = 0; value < 65536; value++)
+               {
+                  unsigned channels[3], c;
+                  unsigned a = mode == 3 ? 65535 : alphas[ai];
+                  uint32_t expected = (uint32_t)(a / 256) << 24;
+                  channels[0] = value; channels[1] = 65535 - value;
+                  channels[2] = (value + 257) & 65535;
+                  for (c = 0; c < 3; c++)
+                  {
+                     unsigned channel = channels[c] / 256;
+                     if (mode == 2)
+                     {
+                        double scaled = a ? (double)channels[c] * 255.0 / a : 0.0;
+                        channel = scaled >= 255.0 ? 255 : (unsigned)(scaled + 0.5);
+                     }
+                     expected |= (uint32_t)channel << ((order ? c : 2 - c) * 8);
+                  }
+                  if (got[value] != expected) bad++;
+               }
+            free(got);
+         }
+         {
+            unsigned w, h;
+            uint32_t *got = decode_image(dds, len + extra - 4, true, &w, &h);
+            if (got) bad++;
+            free(got);
+         }
+         if (mode != 4) free(dds);
+      }
+   }
+   free(legacy);
+   for (mode = 0; mode < 13; mode++)
+   {
+      size_t size;
+      unsigned w, h;
+      uint8_t *base = make_uncompressed(3, 3, format, 0, &size);
+      uint8_t *dds = make_dx10(base, size, 11, 0);
+      uint32_t *got;
+      switch (mode)
+      {
+         case 0: put32(dds + 20, 0); break;
+         case 1: put32(dds + 20, 23); break;
+         case 2: put32(dds + 20, 0xFFFFFFFFu); break;
+         case 3: put32(dds + 132, 2); break;
+         case 4: put32(dds + 136, 4); break;
+         case 5: put32(dds + 140, 2); break;
+         case 6: put32(dds + 144, 4); break;
+         case 7: put32(dds + 128, 12); break; /* UINT is distinct. */
+         case 8:
+            put32(dds + 16, 0x20000000u);
+            put32(dds + 12, 1);
+            put32(dds + 8, 0x1007);
+            break;
+         case 9:
+            put32(dds + 80, 0x40); /* Mask-described 64bpp is unsupported. */
+            put32(dds + 88, 64);
+            break;
+         case 10: put32(dds + 128, 10); break; /* FLOAT is distinct. */
+         default:
+            put32(dds + 8, mode == 11 ? 0x1007 : 0x81007);
+            put32(dds + 20, 0xFFFFFFFFu);
+            break;
+      }
+      got = decode_image(dds, size + 20, true, &w, &h);
+      if ((mode < 11 && got) || (mode >= 11 && !got)) bad++;
+      free(got); free(dds); free(base);
+   }
+   printf("  %s: RGBA16 UNORM, all channel words, alpha modes and legacy: %u failures\n",
+         bad ? "FAIL" : "ok", bad);
+   return !bad;
+}
+
 int main(void)
 {
    uint8_t out[64];
@@ -1339,6 +1445,7 @@ int main(void)
    ok &= check_rgb_pairs();
    ok &= check_r1();
    ok &= check_bump_headers();
+   ok &= check_rgba16();
    printf(ok ? "rdds blocks: ok\n" : "rdds blocks: FAILED\n");
    return ok ? 0 : 1;
 }
