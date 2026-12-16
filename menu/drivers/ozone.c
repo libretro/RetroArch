@@ -7466,29 +7466,32 @@ border_iterate:
          /* Playlist manager icons */
          else if (ozone->depth == 3 && e->enum_idx == MENU_ENUM_LABEL_PLAYLIST_MANAGER_SETTINGS)
          {
-            if (string_is_equal(e->rich_label, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_HISTORY_TAB)))
+            const char *playlist_path = old_list
+                  ? e->path : selection_buf->list[i].path;
+            const char *playlist_file = !string_is_empty(playlist_path)
+                  ? path_basename_nocompression(playlist_path) : NULL;
+
+            if (string_is_equal(playlist_file, FILE_PATH_CONTENT_HISTORY))
                texture = icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_HISTORY];
-            else if (string_is_equal(e->rich_label, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_FAVORITES_TAB)))
+            else if (string_is_equal(playlist_file, FILE_PATH_CONTENT_FAVORITES))
                texture = icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_FAVORITES];
 #if defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU)
-            else if (string_is_equal(e->rich_label, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGES_TAB)))
+            else if (string_is_equal(playlist_file, FILE_PATH_CONTENT_IMAGE_HISTORY))
                texture = icons_tex[OZONE_TAB_TEXTURE_IMAGE];
 #endif
-            else if (string_is_equal(e->rich_label, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MUSIC_TAB)))
+            else if (string_is_equal(playlist_file, FILE_PATH_CONTENT_MUSIC_HISTORY))
                texture = icons_tex[OZONE_TAB_TEXTURE_MUSIC];
 #if defined(HAVE_FFMPEG) || defined(HAVE_MPV)
-            else if (string_is_equal(e->rich_label, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_TAB)))
+            else if (string_is_equal(playlist_file, FILE_PATH_CONTENT_VIDEO_HISTORY))
                texture = icons_tex[OZONE_TAB_TEXTURE_VIDEO];
 #endif
             else
             {
                ozone_node_t *sidebar_node = NULL;
-               const char *playlist_path = old_list
-                     ? e->path : selection_buf->list[i].path;
 
-               if (ozone->playlist_db_node_map && !string_is_empty(playlist_path))
+               if (ozone->playlist_db_node_map && !string_is_empty(playlist_file))
                   sidebar_node = RHMAP_GET_STR(ozone->playlist_db_node_map,
-                        path_basename_nocompression(playlist_path));
+                        playlist_file);
 
                if (sidebar_node && GFX_SURFACE_HANDLE(sidebar_node->icon))
                   texture = GFX_SURFACE_HANDLE(sidebar_node->icon);
