@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <string.h>
 
-static const uint8_t letters[26][7] = {
+static const uint8_t overlay_editor_letters[26][7] = {
    {14,17,17,31,17,17,17}, {30,17,17,30,17,17,30},
    {14,17,16,16,16,17,14}, {30,17,17,17,17,17,30},
    {31,16,16,30,16,16,31}, {31,16,16,30,16,16,16},
@@ -19,7 +19,7 @@ static const uint8_t letters[26][7] = {
    {17,17,10,4,4,4,4}, {31,1,2,4,8,16,31}
 };
 
-static const uint8_t digits[10][7] = {
+static const uint8_t overlay_editor_digits[10][7] = {
    {14,17,19,21,25,17,14}, {4,12,4,4,4,4,14},
    {14,17,1,2,4,8,31}, {30,1,1,14,1,1,30},
    {2,6,10,18,31,2,2}, {31,16,16,30,1,1,30},
@@ -27,15 +27,15 @@ static const uint8_t digits[10][7] = {
    {14,17,17,14,17,17,14}, {14,17,17,15,1,1,14}
 };
 
-static uint8_t glyph_row(unsigned char c, unsigned row)
+static uint8_t overlay_editor_glyph_row(unsigned char c, unsigned row)
 {
    static const uint8_t unknown[7] = {14,17,1,2,4,0,4};
    if (c >= 'a' && c <= 'z')
       c = (unsigned char)(c - 'a' + 'A');
    if (c >= 'A' && c <= 'Z')
-      return letters[c - 'A'][row];
+      return overlay_editor_letters[c - 'A'][row];
    if (c >= '0' && c <= '9')
-      return digits[c - '0'][row];
+      return overlay_editor_digits[c - '0'][row];
    switch (c)
    {
       case ' ': return 0;
@@ -50,7 +50,7 @@ static uint8_t glyph_row(unsigned char c, unsigned row)
    }
 }
 
-void text_draw_centered_at(uint32_t *pixels, unsigned width, unsigned height,
+void overlay_editor_text_draw_centered_at(uint32_t *pixels, unsigned width, unsigned height,
       unsigned center_y, const char *text)
 {
    size_t length, columns, rows, visible, row, col;
@@ -99,7 +99,7 @@ void text_draw_centered_at(uint32_t *pixels, unsigned width, unsigned height,
             ch = '.';
          for (gy = 0; gy < 7; gy++)
          {
-            uint8_t bits = glyph_row(ch, gy);
+            uint8_t bits = overlay_editor_glyph_row(ch, gy);
             for (gx = 0; gx < 5; gx++)
                if (bits & (1u << (4 - gx)))
                   for (sy = 0; sy < scale; sy++)
@@ -115,8 +115,8 @@ void text_draw_centered_at(uint32_t *pixels, unsigned width, unsigned height,
    }
 }
 
-void text_draw_centered(uint32_t *pixels, unsigned width, unsigned height,
+void overlay_editor_text_draw_centered(uint32_t *pixels, unsigned width, unsigned height,
       const char *text)
 {
-   text_draw_centered_at(pixels, width, height, height / 2, text);
+   overlay_editor_text_draw_centered_at(pixels, width, height, height / 2, text);
 }

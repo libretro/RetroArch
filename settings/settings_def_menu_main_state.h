@@ -48,6 +48,11 @@ S_ACTION_NS(START_NET_RETROPAD,
       "menu_start_net_retropad",
       "Start Remote RetroPad")
 #endif
+#if defined(HAVE_OVERLAY_EDITOR) || defined(SETTINGS_DEF_STRINGS_PASS)
+S_ACTION_NS(START_OVERLAY_EDITOR,
+      "menu_start_overlay_editor",
+      "Start Overlay Editor")
+#endif
 S_ACTION(CONTENT_SETTINGS,
       "quick_menu",
       "Quick Menu",

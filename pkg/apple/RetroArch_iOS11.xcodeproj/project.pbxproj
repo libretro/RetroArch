@@ -7,17 +7,11 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		EDE010000000000000000001 /* libretro.c in Sources */ = {isa = PBXBuildFile; fileRef = EDE000000000000000000001 /* libretro.c */; settings = {COMPILER_FLAGS = "-DRARCH_INTERNAL -DHAVE_OVERLAY_EDITOR"; }; };
-		EDE010000000000000000002 /* overlay.c in Sources */ = {isa = PBXBuildFile; fileRef = EDE000000000000000000002 /* overlay.c */; };
-		EDE010000000000000000003 /* text.c in Sources */ = {isa = PBXBuildFile; fileRef = EDE000000000000000000003 /* text.c */; };
-		EDE020000000000000000001 /* libretro.c in Sources */ = {isa = PBXBuildFile; fileRef = EDE000000000000000000001 /* libretro.c */; settings = {COMPILER_FLAGS = "-DRARCH_INTERNAL -DHAVE_OVERLAY_EDITOR"; }; };
-		EDE020000000000000000002 /* overlay.c in Sources */ = {isa = PBXBuildFile; fileRef = EDE000000000000000000002 /* overlay.c */; };
-		EDE020000000000000000003 /* text.c in Sources */ = {isa = PBXBuildFile; fileRef = EDE000000000000000000003 /* text.c */; };
 		04306A9524A2C8BE002CAEFE /* libz.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = 04306A9424A2C8BE002CAEFE /* libz.tbd */; };
 		04306A9724A2C907002CAEFE /* GameController.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 04306A9624A2C907002CAEFE /* GameController.framework */; };
 		04306A9924A2C911002CAEFE /* AudioToolbox.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 04306A9824A2C911002CAEFE /* AudioToolbox.framework */; };
 		9204BE0D1D319EF300BD49DB /* griffin_objc.m in Sources */ = {isa = PBXBuildFile; fileRef = 50521A431AA23BF500185CC9 /* griffin_objc.m */; };
-		9204BE101D319EF300BD49DB /* griffin.c in Sources */ = {isa = PBXBuildFile; fileRef = 501232C9192E5FC40063A359 /* griffin.c */; settings = {COMPILER_FLAGS = "-DHAVE_OVERLAY_EDITOR"; }; };
+		9204BE101D319EF300BD49DB /* griffin.c in Sources */ = {isa = PBXBuildFile; fileRef = 501232C9192E5FC40063A359 /* griffin.c */; };
 		9204BE131D319EF300BD49DB /* QuartzCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 50C3B1AD1AB1107100F478D3 /* QuartzCore.framework */; };
 		9204BE141D319EF300BD49DB /* GameController.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 963C3C33186E3DED00A6EB1E /* GameController.framework */; settings = {ATTRIBUTES = (Weak, ); }; };
 		9204BE151D319EF300BD49DB /* CoreText.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 696012F119F3389A006A1088 /* CoreText.framework */; };
@@ -40,7 +34,7 @@
 		9222F20B2315DD3D0097C0FD /* retroarch_logo.png in Resources */ = {isa = PBXBuildFile; fileRef = 9222F20A2315DD3D0097C0FD /* retroarch_logo.png */; };
 		926C77E321FD1E6700103EDE /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 926C77E221FD1E6700103EDE /* Assets.xcassets */; };
 		926C77EA21FD20C100103EDE /* griffin_objc.m in Sources */ = {isa = PBXBuildFile; fileRef = 50521A431AA23BF500185CC9 /* griffin_objc.m */; };
-		926C77EB21FD20C400103EDE /* griffin.c in Sources */ = {isa = PBXBuildFile; fileRef = 501232C9192E5FC40063A359 /* griffin.c */; settings = {COMPILER_FLAGS = "-DHAVE_OVERLAY_EDITOR"; }; };
+		926C77EB21FD20C400103EDE /* griffin.c in Sources */ = {isa = PBXBuildFile; fileRef = 501232C9192E5FC40063A359 /* griffin.c */; };
 		929784502200EEE400989A60 /* iOS/Resources/Media.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 69D31DE31A547EC800EF4C92 /* iOS/Resources/Media.xcassets */; };
 		92CC05A221FE3C1700FF79F0 /* GCDWebServerResponse.m in Sources */ = {isa = PBXBuildFile; fileRef = 92CC058221FE3C1700FF79F0 /* GCDWebServerResponse.m */; };
 		92CC05A321FE3C1700FF79F0 /* GCDWebServerResponse.m in Sources */ = {isa = PBXBuildFile; fileRef = 92CC058221FE3C1700FF79F0 /* GCDWebServerResponse.m */; };
@@ -80,9 +74,6 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		EDE000000000000000000001 /* libretro.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = libretro.c; path = ../../cores/libretro-overlay-editor/libretro.c; sourceTree = SOURCE_ROOT; };
-		EDE000000000000000000002 /* overlay.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = overlay.c; path = ../../cores/libretro-overlay-editor/overlay.c; sourceTree = SOURCE_ROOT; };
-		EDE000000000000000000003 /* text.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = text.c; path = ../../cores/libretro-overlay-editor/text.c; sourceTree = SOURCE_ROOT; };
 		04306A9424A2C8BE002CAEFE /* libz.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libz.tbd; path = usr/lib/libz.tbd; sourceTree = SDKROOT; };
 		04306A9624A2C907002CAEFE /* GameController.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = GameController.framework; path = Platforms/AppleTVOS.platform/Developer/SDKs/AppleTVOS13.4.sdk/System/Library/Frameworks/GameController.framework; sourceTree = DEVELOPER_DIR; };
 		04306A9824A2C911002CAEFE /* AudioToolbox.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AudioToolbox.framework; path = Platforms/AppleTVOS.platform/Developer/SDKs/AppleTVOS13.4.sdk/System/Library/Frameworks/AudioToolbox.framework; sourceTree = DEVELOPER_DIR; };
@@ -404,9 +395,6 @@
 			children = (
 				50521A431AA23BF500185CC9 /* griffin_objc.m */,
 				501232C9192E5FC40063A359 /* griffin.c */,
-				EDE000000000000000000001 /* libretro.c */,
-				EDE000000000000000000002 /* overlay.c */,
-				EDE000000000000000000003 /* text.c */,
 			);
 			name = griffin;
 			sourceTree = "<group>";
@@ -566,9 +554,6 @@
 				92CC05A821FE3C1700FF79F0 /* GCDWebServer.m in Sources */,
 				9204BE0D1D319EF300BD49DB /* griffin_objc.m in Sources */,
 				9204BE101D319EF300BD49DB /* griffin.c in Sources */,
-				EDE010000000000000000001 /* libretro.c in Sources */,
-				EDE010000000000000000002 /* overlay.c in Sources */,
-				EDE010000000000000000003 /* text.c in Sources */,
 				92CC05B421FE3C1700FF79F0 /* GCDWebServerURLEncodedFormRequest.m in Sources */,
 				92CC05B021FE3C1700FF79F0 /* GCDWebServerDataResponse.m in Sources */,
 				92CC05C221FE3C6D00FF79F0 /* WebServer.m in Sources */,
@@ -593,9 +578,6 @@
 				92CC05A921FE3C1700FF79F0 /* GCDWebServer.m in Sources */,
 				926C77EA21FD20C100103EDE /* griffin_objc.m in Sources */,
 				926C77EB21FD20C400103EDE /* griffin.c in Sources */,
-				EDE020000000000000000001 /* libretro.c in Sources */,
-				EDE020000000000000000002 /* overlay.c in Sources */,
-				EDE020000000000000000003 /* text.c in Sources */,
 				92CC05B521FE3C1700FF79F0 /* GCDWebServerURLEncodedFormRequest.m in Sources */,
 				92CC05B121FE3C1700FF79F0 /* GCDWebServerDataResponse.m in Sources */,
 				92CC05C321FE3C6D00FF79F0 /* WebServer.m in Sources */,

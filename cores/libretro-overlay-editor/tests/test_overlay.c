@@ -148,7 +148,7 @@ int main(void)
    char dir[] = "/tmp/overlay-test-XXXXXX";
    char cfg[256], included[256], png[256], invalid[256], error[4096];
    char backup1[256], backup2[256], linkpath[256], content[8192], old_content[8192];
-   struct overlay_file file = {0};
+   struct overlay_editor_file file = {0};
    struct retro_game_info game = {0};
    struct retro_system_av_info av;
    struct retro_system_info info;
@@ -183,22 +183,22 @@ int main(void)
       "overlay1_desc0 = \"a,1,0.5,rect,1,0.5\"\n"
       "overlay1_desc0_overlay = \"image.png\"\n"
       "#include \"included.cfg\"\n");
-   assert(overlay_load(&file, cfg, error, sizeof(error)));
+   assert(overlay_editor_load(&file, cfg, error, sizeof(error)));
    assert(file.count == 2 && !strcmp(file.layouts[0].name, "landscape"));
    assert(file.layouts[1].buttons[0].x == 0.5);
    assert(file.layouts[1].buttons[0].rx == 0.5);
    assert(!strcmp(file.layouts[0].buttons[0].binding, "a"));
-   assert(overlay_button_at(&file.layouts[0], 0.5, 0.5) == &file.layouts[0].buttons[0]);
-   overlay_render(&file.layouts[0], pixels, 4, 2);
+   assert(overlay_editor_button_at(&file.layouts[0], 0.5, 0.5) == &file.layouts[0].buttons[0]);
+   overlay_editor_render(&file.layouts[0], pixels, 4, 2);
    assert(pixels[0] == 0x800000 && pixels[3] == 0x00ff00);
    assert(pixels[1] == 0x782800 && pixels[2] == 0x38a700);
    assert(pixels[4] == pixels[0] && pixels[7] == pixels[3]);
-   overlay_free(&file);
+   overlay_editor_file_free(&file);
 
    {
       uint32_t opaque = 0xff00ff00, transparent = 0;
-      struct overlay_button buttons[3] = {0};
-      struct overlay_layout layout = {0};
+      struct overlay_editor_button buttons[3] = {0};
+      struct overlay_editor_layout layout = {0};
       layout.x = 0.25; layout.y = 0.25;
       layout.width = layout.height = 0.5;
       layout.buttons = buttons; layout.count = 3;
@@ -210,15 +210,15 @@ int main(void)
       buttons[1].image.pixels = &transparent;
       buttons[2] = buttons[0];
       buttons[2].image.pixels = NULL;
-      assert(overlay_button_at(&layout, 0.5, 0.5) == &buttons[0]);
+      assert(overlay_editor_button_at(&layout, 0.5, 0.5) == &buttons[0]);
       buttons[0].image.pixels = &transparent;
-      assert(overlay_button_at(&layout, 0.5, 0.5) == &buttons[2]);
+      assert(overlay_editor_button_at(&layout, 0.5, 0.5) == &buttons[2]);
       buttons[0].image.pixels = &opaque;
       buttons[2].rx = 0;
-      assert(overlay_button_at(&layout, 0.5, 0.5) == &buttons[0]);
+      assert(overlay_editor_button_at(&layout, 0.5, 0.5) == &buttons[0]);
       buttons[1].image.pixels = &opaque;
-      assert(overlay_button_at(&layout, 0.5, 0.5) == &buttons[1]);
-      assert(!overlay_button_at(&layout, 0.25, 0.25));
+      assert(overlay_editor_button_at(&layout, 0.5, 0.5) == &buttons[1]);
+      assert(!overlay_editor_button_at(&layout, 0.25, 0.25));
    }
 
    write_file(invalid, "overlays = 1\noverlay0_normalized = true\n"
@@ -226,61 +226,61 @@ int main(void)
          "overlay0_descs = 2\n"
          "overlay0_desc0 = \"a,0.5,0.5,rect,0.5,0.5\"\n"
          "overlay0_desc1 = \"  x|y  ,0.5,0.5,radial,0.5,0.5\"\n");
-   assert(overlay_load(&file, invalid, error, sizeof(error)));
+   assert(overlay_editor_load(&file, invalid, error, sizeof(error)));
    {
       uint32_t image[64];
-      struct overlay_layout *layout = &file.layouts[0];
-      struct overlay_button *rect = &layout->buttons[0];
-      struct overlay_button *radial = &layout->buttons[1];
+      struct overlay_editor_layout *layout = &file.layouts[0];
+      struct overlay_editor_button *rect = &layout->buttons[0];
+      struct overlay_editor_button *radial = &layout->buttons[1];
       uint32_t red = 0xffff0000;
-      assert(rect->hitbox == OVERLAY_HITBOX_RECT);
-      assert(radial->hitbox == OVERLAY_HITBOX_RADIAL);
+      assert(rect->hitbox == OVERLAY_EDITOR_HITBOX_RECT);
+      assert(radial->hitbox == OVERLAY_EDITOR_HITBOX_RADIAL);
       assert(!strcmp(radial->binding, "x|y"));
       layout->count = 1;
-      overlay_render(layout, image, 8, 8);
+      overlay_editor_render(layout, image, 8, 8);
       assert(image[0] == 0 && image[2 * 8 + 2] == 0x008000);
       assert(image[5 * 8 + 5] == 0x008000 && image[6 * 8 + 6] == 0);
-      assert(overlay_button_at(layout, 2.5 / 8, 2.5 / 8) == rect);
+      assert(overlay_editor_button_at(layout, 2.5 / 8, 2.5 / 8) == rect);
       layout->count = 2;
-      overlay_render(layout, image, 8, 8);
+      overlay_editor_render(layout, image, 8, 8);
       assert(image[2 * 8 + 2] == 0x008000);
       assert(image[3 * 8 + 3] == 0x00c000);
-      assert(overlay_button_at(layout, 2.5 / 8, 2.5 / 8) == rect);
-      assert(overlay_button_at(layout, 3.5 / 8, 3.5 / 8) == radial);
+      assert(overlay_editor_button_at(layout, 2.5 / 8, 2.5 / 8) == rect);
+      assert(overlay_editor_button_at(layout, 3.5 / 8, 3.5 / 8) == radial);
       layout->background.pixels = &red;
       layout->background.width = layout->background.height = 1;
       layout->count = 1;
-      overlay_render(layout, image, 8, 8);
+      overlay_editor_render(layout, image, 8, 8);
       assert(image[3 * 8 + 3] == 0x7f8000);
       layout->background.pixels = NULL;
       layout->count = 2;
       radial->x = -0.5;
       radial->y = 0.5;
-      overlay_render(layout, image, 8, 8);
+      overlay_editor_render(layout, image, 8, 8);
       assert(image[3 * 8] == 0x008000);
    }
-   overlay_free(&file);
+   overlay_editor_file_free(&file);
 
    {
       uint32_t image[64 * 32] = {0};
       unsigned lit = 0, index;
-      text_draw_centered(image, 64, 32, "x|y");
+      overlay_editor_text_draw_centered(image, 64, 32, "x|y");
       for (index = 0; index < 64 * 32; index++)
          lit += image[index] == 0xffffff;
       assert(lit > 0);
       assert(image[0] == 0 && image[64 * 32 - 1] == 0);
-      text_draw_centered(image, 6, 8, "overlay_next|retrok_return");
-      text_draw_centered(image, 1, 1, "a");
+      overlay_editor_text_draw_centered(image, 6, 8, "overlay_next|retrok_return");
+      overlay_editor_text_draw_centered(image, 1, 1, "a");
    }
 
    write_file(invalid, "overlays = 1\noverlay0_descs = 1\n"
          "overlay0_desc0 = \"a,0,0,rect,1,1\"\n");
-   assert(!overlay_load(&file, invalid, error, sizeof(error)));
+   assert(!overlay_editor_load(&file, invalid, error, sizeof(error)));
    assert(strstr(error, "Pixel coordinates"));
    write_file(invalid, "overlays = 1\noverlay0_normalized = true\n"
          "overlay0_descs = 1\noverlay0_desc0 = \"a,0,0,rect,1,1\"\n"
          "overlay0_desc0_overlay = \"missing.png\"\n");
-   assert(!overlay_load(&file, invalid, error, sizeof(error)));
+   assert(!overlay_editor_load(&file, invalid, error, sizeof(error)));
    assert(strstr(error, "missing.png"));
 
    for (i = 0; i < sizeof(samples) / sizeof(samples[0]); i++)
@@ -289,7 +289,7 @@ int main(void)
       unsigned layout_index;
       if (access(samples[i], F_OK))
          continue;
-      if (!overlay_load(&file, samples[i], error, sizeof(error)))
+      if (!overlay_editor_load(&file, samples[i], error, sizeof(error)))
       {
          fprintf(stderr, "%s: %s\n", samples[i], error);
          return 1;
@@ -298,15 +298,15 @@ int main(void)
       for (layout_index = 0; layout_index < file.count; layout_index++)
       {
          unsigned pixel, visible = 0;
-         const struct overlay_layout *layout = &file.layouts[layout_index];
+         const struct overlay_editor_layout *layout = &file.layouts[layout_index];
          unsigned w = layout->aspect >= 1 ? 320 : 180;
          unsigned h = layout->aspect >= 1 ? 180 : 320;
-         overlay_render(layout, sample_pixels, w, h);
+         overlay_editor_render(layout, sample_pixels, w, h);
          for (pixel = 0; pixel < w * h; pixel++)
             visible += sample_pixels[pixel] != 0;
          assert(visible > 0);
       }
-      overlay_free(&file);
+      overlay_editor_file_free(&file);
    }
 
    retro_set_environment(environment);
@@ -542,14 +542,14 @@ int main(void)
       "#include \"included.cfg\"\n");
    read_file(cfg, old_content, sizeof(old_content));
    assert(!chmod(cfg, 0600));
-   assert(overlay_load(&file, cfg, error, sizeof(error)));
+   assert(overlay_editor_load(&file, cfg, error, sizeof(error)));
    assert(!strcmp(file.layouts[0].buttons[0].binding, "retrok_a"));
    file.layouts[0].buttons[0].x = 0.75;
    file.layouts[0].buttons[0].y = 0.25;
    file.layouts[0].buttons[0].modified = true;
    file.layouts[1].buttons[0].x = 0.4;
    file.layouts[1].buttons[0].modified = true;
-   assert(overlay_save(&file, error, sizeof(error)));
+   assert(overlay_editor_save(&file, error, sizeof(error)));
    {
       struct stat mode;
       assert(!stat(backup1, &mode) && (mode.st_mode & 0777) == 0600);
@@ -559,8 +559,8 @@ int main(void)
    assert(!strcmp(content, old_content));
    read_file(included, content, sizeof(content));
    assert(strstr(content, "retrok_a,1,0.5"));
-   overlay_free(&file);
-   assert(overlay_load(&file, cfg, error, sizeof(error)));
+   overlay_editor_file_free(&file);
+   assert(overlay_editor_load(&file, cfg, error, sizeof(error)));
    assert(file.layouts[0].buttons[0].x == 0.75);
    assert(file.layouts[0].buttons[0].y == 0.25);
    assert(file.layouts[1].buttons[0].x == 0.4);
@@ -568,37 +568,37 @@ int main(void)
    read_file(cfg, old_content, sizeof(old_content));
    file.layouts[0].buttons[0].x = 0.25;
    file.layouts[0].buttons[0].modified = true;
-   assert(overlay_save(&file, error, sizeof(error)));
+   assert(overlay_editor_save(&file, error, sizeof(error)));
    read_file(backup2, content, sizeof(content));
    assert(!strcmp(content, old_content));
-   overlay_free(&file);
-   assert(overlay_load(&file, cfg, error, sizeof(error)));
+   overlay_editor_file_free(&file);
+   assert(overlay_editor_load(&file, cfg, error, sizeof(error)));
    assert(file.layouts[0].buttons[0].x == 0.25);
    write_file(cfg, "# external change\n");
    file.layouts[0].buttons[0].modified = true;
-   assert(!overlay_save(&file, error, sizeof(error)));
+   assert(!overlay_editor_save(&file, error, sizeof(error)));
    assert(strstr(error, "changed on disk"));
    read_file(cfg, content, sizeof(content));
    assert(!strcmp(content, "# external change\n"));
-   overlay_free(&file);
+   overlay_editor_file_free(&file);
    assert(!unlink(backup1));
    assert(!unlink(backup2));
 
    write_file(cfg,
       "overlays = 1\noverlay0_normalized = true\noverlay0_descs = 0\n");
    assert(!symlink(cfg, linkpath));
-   assert(overlay_load(&file, linkpath, error, sizeof(error)));
-   assert(!overlay_save(&file, error, sizeof(error)));
+   assert(overlay_editor_load(&file, linkpath, error, sizeof(error)));
+   assert(!overlay_editor_save(&file, error, sizeof(error)));
    assert(strstr(error, "symlink"));
-   overlay_free(&file);
+   overlay_editor_file_free(&file);
    assert(!unlink(linkpath));
    write_file(backup1, "existing backup");
-   assert(overlay_load(&file, cfg, error, sizeof(error)));
-   assert(overlay_save(&file, error, sizeof(error)));
+   assert(overlay_editor_load(&file, cfg, error, sizeof(error)));
+   assert(overlay_editor_save(&file, error, sizeof(error)));
    read_file(backup1, content, sizeof(content));
    assert(!strcmp(content, "existing backup"));
    assert(!access(backup2, F_OK));
-   overlay_free(&file);
+   overlay_editor_file_free(&file);
    assert(!unlink(backup1));
    assert(!unlink(backup2));
 
@@ -643,10 +643,10 @@ int main(void)
    assert(strstr(last_message, "Overlay saved"));
    read_file(backup1, content, sizeof(content));
    assert(!strcmp(content, old_content));
-   assert(overlay_load(&file, cfg, error, sizeof(error)));
+   assert(overlay_editor_load(&file, cfg, error, sizeof(error)));
    assert(file.layouts[0].buttons[0].x > 0.59 &&
          file.layouts[0].buttons[0].x < 0.61);
-   overlay_free(&file);
+   overlay_editor_file_free(&file);
    mouse_down = true;
    retro_run();
    mouse_down = false;

@@ -1,4 +1,4 @@
-#if !defined(_WIN32)
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "overlay.h"
@@ -23,18 +23,18 @@
 #include <formats/image.h>
 #include <formats/rpng.h>
 
-#define PATH_LIMIT 4096
-#define LINE_LIMIT 8192
-#define MAX_LAYOUTS 256
-#define MAX_DESCS 4096
+#define OVERLAY_EDITOR_PATH_LIMIT 4096
+#define OVERLAY_EDITOR_LINE_LIMIT 8192
+#define OVERLAY_EDITOR_MAX_LAYOUTS 256
+#define OVERLAY_EDITOR_MAX_DESCS 4096
 
-struct entry
+struct overlay_editor_entry
 {
    char *key, *value;
-   struct entry *next;
+   struct overlay_editor_entry *next;
 };
 
-static void set_error(char *error, size_t size, const char *fmt, ...)
+static void overlay_editor_set_error(char *error, size_t size, const char *fmt, ...)
 {
    va_list args;
    va_start(args, fmt);
@@ -42,7 +42,7 @@ static void set_error(char *error, size_t size, const char *fmt, ...)
    va_end(args);
 }
 
-static char *copy_string(const char *s)
+static char *overlay_editor_copy_string(const char *s)
 {
    size_t n = strlen(s) + 1;
    char *copy = (char*)malloc(n);
@@ -51,7 +51,7 @@ static char *copy_string(const char *s)
    return copy;
 }
 
-static char *trim(char *s)
+static char *overlay_editor_trim(char *s)
 {
    char *end;
    while (isspace((unsigned char)*s))
@@ -62,7 +62,7 @@ static char *trim(char *s)
    return s;
 }
 
-static bool resolve_path(char *out, size_t size, const char *base, const char *path)
+static bool overlay_editor_resolve_path(char *out, size_t size, const char *base, const char *path)
 {
    const char *slash = strrchr(base, '/');
    const char *backslash = strrchr(base, '\\');
@@ -78,11 +78,11 @@ static bool resolve_path(char *out, size_t size, const char *base, const char *p
    return n >= 0 && (size_t)n < size;
 }
 
-static void free_entries(struct entry *entries)
+static void overlay_editor_free_entries(struct overlay_editor_entry *entries)
 {
    while (entries)
    {
-      struct entry *next = entries->next;
+      struct overlay_editor_entry *next = entries->next;
       free(entries->key);
       free(entries->value);
       free(entries);
@@ -90,7 +90,7 @@ static void free_entries(struct entry *entries)
    }
 }
 
-static const char *get_value(const struct entry *entries, const char *key)
+static const char *overlay_editor_get_value(const struct overlay_editor_entry *entries, const char *key)
 {
    for (; entries; entries = entries->next)
       if (!strcmp(entries->key, key))
@@ -98,7 +98,7 @@ static const char *get_value(const struct entry *entries, const char *key)
    return NULL;
 }
 
-static bool read_config(struct entry **entries, const char *path, unsigned depth,
+static bool overlay_editor_read_config(struct overlay_editor_entry **entries, const char *path, unsigned depth,
       char *error, size_t error_size)
 {
    FILE *fp;
@@ -108,53 +108,53 @@ static bool read_config(struct entry **entries, const char *path, unsigned depth
    bool ok = false;
    if (depth > 16)
    {
-      set_error(error, error_size, "Too many nested config includes: %s", path);
+      overlay_editor_set_error(error, error_size, "Too many nested config includes: %s", path);
       return false;
    }
-   line = (char*)malloc(LINE_LIMIT + PATH_LIMIT);
+   line = (char*)malloc(OVERLAY_EDITOR_LINE_LIMIT + OVERLAY_EDITOR_PATH_LIMIT);
    if (!line)
    {
-      set_error(error, error_size, "Out of memory reading %s", path);
+      overlay_editor_set_error(error, error_size, "Out of memory reading %s", path);
       return false;
    }
-   include_path = line + LINE_LIMIT;
+   include_path = line + OVERLAY_EDITOR_LINE_LIMIT;
    fp = fopen(path, "rb");
    if (!fp)
    {
-      set_error(error, error_size, "Cannot open config %s: %s", path, strerror(errno));
+      overlay_editor_set_error(error, error_size, "Cannot open config %s: %s", path, strerror(errno));
       free(line);
       return false;
    }
-   while (fgets(line, LINE_LIMIT, fp))
+   while (fgets(line, OVERLAY_EDITOR_LINE_LIMIT, fp))
    {
       char *key, *value, *eq, *end;
-      struct entry *entry;
+      struct overlay_editor_entry *entry;
       lineno++;
       if (!strchr(line, '\n') && !feof(fp))
       {
-         set_error(error, error_size, "%s:%u: line too long", path, lineno);
+         overlay_editor_set_error(error, error_size, "%s:%u: line too long", path, lineno);
          goto done;
       }
-      key = trim(line);
+      key = overlay_editor_trim(line);
       if (!*key || *key == ';')
          continue;
       if (*key == '#')
       {
          if (!strncmp(key, "#include", 8) && isspace((unsigned char)key[8]))
          {
-            value = trim(key + 8);
+            value = overlay_editor_trim(key + 8);
             if (*value != '"' || !(end = strchr(value + 1, '"')))
             {
-               set_error(error, error_size, "%s:%u: invalid include", path, lineno);
+               overlay_editor_set_error(error, error_size, "%s:%u: invalid include", path, lineno);
                goto done;
             }
             *end = '\0';
-            if (!resolve_path(include_path, PATH_LIMIT, path, value + 1))
+            if (!overlay_editor_resolve_path(include_path, OVERLAY_EDITOR_PATH_LIMIT, path, value + 1))
             {
-               set_error(error, error_size, "%s:%u: include path too long", path, lineno);
+               overlay_editor_set_error(error, error_size, "%s:%u: include path too long", path, lineno);
                goto done;
             }
-            if (!read_config(entries, include_path, depth + 1, error, error_size))
+            if (!overlay_editor_read_config(entries, include_path, depth + 1, error, error_size))
             {
                goto done;
             }
@@ -164,19 +164,19 @@ static bool read_config(struct entry **entries, const char *path, unsigned depth
       eq = strchr(key, '=');
       if (!eq)
       {
-         set_error(error, error_size, "%s:%u: expected key = value", path, lineno);
+         overlay_editor_set_error(error, error_size, "%s:%u: expected key = value", path, lineno);
          goto done;
       }
       *eq = '\0';
-      key = trim(key);
-      value = trim(eq + 1);
+      key = overlay_editor_trim(key);
+      value = overlay_editor_trim(eq + 1);
       if (*value == '"')
       {
          value++;
          end = strchr(value, '"');
          if (!end)
          {
-            set_error(error, error_size, "%s:%u: unterminated value", path, lineno);
+            overlay_editor_set_error(error, error_size, "%s:%u: unterminated value", path, lineno);
             goto done;
          }
          *end = '\0';
@@ -186,11 +186,11 @@ static bool read_config(struct entry **entries, const char *path, unsigned depth
          end = strchr(value, '#');
          if (end)
             *end = '\0';
-         value = trim(value);
+         value = overlay_editor_trim(value);
       }
-      entry = (struct entry*)calloc(1, sizeof(*entry));
-      if (!entry || !(entry->key = copy_string(key)) ||
-            !(entry->value = copy_string(value)))
+      entry = (struct overlay_editor_entry*)calloc(1, sizeof(*entry));
+      if (!entry || !(entry->key = overlay_editor_copy_string(key)) ||
+            !(entry->value = overlay_editor_copy_string(value)))
       {
          if (entry)
          {
@@ -198,7 +198,7 @@ static bool read_config(struct entry **entries, const char *path, unsigned depth
             free(entry->value);
             free(entry);
          }
-         set_error(error, error_size, "Out of memory reading %s", path);
+         overlay_editor_set_error(error, error_size, "Out of memory reading %s", path);
          goto done;
       }
       entry->next = *entries;
@@ -206,7 +206,7 @@ static bool read_config(struct entry **entries, const char *path, unsigned depth
    }
    if (ferror(fp))
    {
-      set_error(error, error_size, "Error reading config %s", path);
+      overlay_editor_set_error(error, error_size, "Error reading config %s", path);
       goto done;
    }
    ok = true;
@@ -216,7 +216,7 @@ done:
    return ok;
 }
 
-static bool read_bytes(const char *path, char **data, size_t *size,
+static bool overlay_editor_read_bytes(const char *path, char **data, size_t *size,
       char *error, size_t error_size)
 {
    FILE *fp = fopen(path, "rb");
@@ -224,14 +224,14 @@ static bool read_bytes(const char *path, char **data, size_t *size,
    char *buffer;
    if (!fp)
    {
-      set_error(error, error_size, "Cannot open %s: %s", path, strerror(errno));
+      overlay_editor_set_error(error, error_size, "Cannot open %s: %s", path, strerror(errno));
       return false;
    }
    if (fseek(fp, 0, SEEK_END) || (length = ftell(fp)) < 0 ||
          fseek(fp, 0, SEEK_SET) || (unsigned long)length >= SIZE_MAX ||
          !(buffer = (char*)malloc((size_t)length + 1)))
    {
-      set_error(error, error_size, "Cannot read %s", path);
+      overlay_editor_set_error(error, error_size, "Cannot read %s", path);
       fclose(fp);
       return false;
    }
@@ -242,7 +242,7 @@ static bool read_bytes(const char *path, char **data, size_t *size,
       if (failed)
       {
          free(buffer);
-         set_error(error, error_size, "Cannot read %s", path);
+         overlay_editor_set_error(error, error_size, "Cannot read %s", path);
          return false;
       }
    }
@@ -252,7 +252,7 @@ static bool read_bytes(const char *path, char **data, size_t *size,
    return true;
 }
 
-static bool parse_uint(const char *s, unsigned limit, unsigned *out)
+static bool overlay_editor_parse_uint(const char *s, unsigned limit, unsigned *out)
 {
    char *end;
    unsigned long n;
@@ -266,7 +266,7 @@ static bool parse_uint(const char *s, unsigned limit, unsigned *out)
    return true;
 }
 
-static bool parse_double(const char *s, double *out)
+static bool overlay_editor_parse_double(const char *s, double *out)
 {
    char *end;
    if (!s || !*s)
@@ -278,7 +278,7 @@ static bool parse_double(const char *s, double *out)
    return !errno && end != s && !*end && isfinite(*out);
 }
 
-static bool parse_bool(const char *s, bool *out)
+static bool overlay_editor_parse_bool(const char *s, bool *out)
 {
    if (!strcmp(s, "true") || !strcmp(s, "1"))
       *out = true;
@@ -289,10 +289,10 @@ static bool parse_bool(const char *s, bool *out)
    return true;
 }
 
-static bool load_image(struct overlay_image *image, const char *cfg,
+static bool overlay_editor_load_image(struct overlay_editor_image *image, const char *cfg,
       const char *name, char *error, size_t error_size)
 {
-   char *path = (char*)malloc(PATH_LIMIT);
+   char *path = (char*)malloc(OVERLAY_EDITOR_PATH_LIMIT);
    FILE *fp = NULL;
    uint8_t *buffer = NULL;
    rpng_t *png = NULL;
@@ -301,12 +301,12 @@ static bool load_image(struct overlay_image *image, const char *cfg,
    bool ok = false;
    if (!path)
    {
-      set_error(error, error_size, "Out of memory loading image");
+      overlay_editor_set_error(error, error_size, "Out of memory loading image");
       return false;
    }
-   if (!resolve_path(path, PATH_LIMIT, cfg, name))
+   if (!overlay_editor_resolve_path(path, OVERLAY_EDITOR_PATH_LIMIT, cfg, name))
    {
-      set_error(error, error_size, "Image path is too long: %s", name);
+      overlay_editor_set_error(error, error_size, "Image path is too long: %s", name);
       free(path);
       return false;
    }
@@ -330,7 +330,7 @@ done:
    {
       free(image->pixels);
       memset(image, 0, sizeof(*image));
-      set_error(error, error_size, "Cannot load PNG image: %s", path);
+      overlay_editor_set_error(error, error_size, "Cannot load PNG image: %s", path);
    }
    if (png)
       rpng_free(png);
@@ -341,7 +341,7 @@ done:
    return ok;
 }
 
-static bool parse_numbers(const char *value, double *numbers, unsigned count)
+static bool overlay_editor_parse_numbers(const char *value, double *numbers, unsigned count)
 {
    unsigned i;
    const char *p = value;
@@ -363,15 +363,15 @@ static bool parse_numbers(const char *value, double *numbers, unsigned count)
    return !*p;
 }
 
-static bool original_unchanged(const struct overlay_file *file,
+static bool overlay_editor_original_unchanged(const struct overlay_editor_file *file,
       char *error, size_t error_size);
 
-void overlay_free(struct overlay_file *file)
+void overlay_editor_file_free(struct overlay_editor_file *file)
 {
    unsigned i, j;
    for (i = 0; i < file->count; i++)
    {
-      struct overlay_layout *layout = &file->layouts[i];
+      struct overlay_editor_layout *layout = &file->layouts[i];
       free(layout->name);
       free(layout->background.pixels);
       for (j = 0; j < layout->count; j++)
@@ -388,126 +388,126 @@ void overlay_free(struct overlay_file *file)
    memset(file, 0, sizeof(*file));
 }
 
-bool overlay_load(struct overlay_file *file, const char *path,
+bool overlay_editor_load(struct overlay_editor_file *file, const char *path,
       char *error, size_t error_size)
 {
-   struct entry *entries = NULL;
-   struct overlay_file loaded = {0};
+   struct overlay_editor_entry *entries = NULL;
+   struct overlay_editor_file loaded = {0};
    const char *value;
    char key[128];
    char *desc = NULL;
    unsigned i, j;
    bool ok = false;
-   if (!(desc = (char*)malloc(LINE_LIMIT)))
+   if (!(desc = (char*)malloc(OVERLAY_EDITOR_LINE_LIMIT)))
    {
-      set_error(error, error_size, "Out of memory loading overlay");
+      overlay_editor_set_error(error, error_size, "Out of memory loading overlay");
       return false;
    }
-   if (!(loaded.path = copy_string(path)) ||
-         !read_bytes(path, &loaded.original, &loaded.original_size, error, error_size))
+   if (!(loaded.path = overlay_editor_copy_string(path)) ||
+         !overlay_editor_read_bytes(path, &loaded.original, &loaded.original_size, error, error_size))
    {
       if (!loaded.path)
-         set_error(error, error_size, "Out of memory loading config path");
+         overlay_editor_set_error(error, error_size, "Out of memory loading config path");
       goto done;
    }
-   if (!read_config(&entries, path, 0, error, error_size))
+   if (!overlay_editor_read_config(&entries, path, 0, error, error_size))
       goto done;
    {
-      struct entry *reversed = NULL;
+      struct overlay_editor_entry *reversed = NULL;
       while (entries)
       {
-         struct entry *next = entries->next;
+         struct overlay_editor_entry *next = entries->next;
          entries->next = reversed;
          reversed = entries;
          entries = next;
       }
       entries = reversed;
    }
-   if (!parse_uint(get_value(entries, "overlays"), MAX_LAYOUTS, &loaded.count) ||
-         !loaded.count || !(loaded.layouts = (struct overlay_layout*)calloc(
+   if (!overlay_editor_parse_uint(overlay_editor_get_value(entries, "overlays"), OVERLAY_EDITOR_MAX_LAYOUTS, &loaded.count) ||
+         !loaded.count || !(loaded.layouts = (struct overlay_editor_layout*)calloc(
             loaded.count, sizeof(*loaded.layouts))))
    {
       loaded.count = 0;
-      set_error(error, error_size, "Invalid overlay count or out of memory");
+      overlay_editor_set_error(error, error_size, "Invalid overlay count or out of memory");
       goto done;
    }
    for (i = 0; i < loaded.count; i++)
    {
-      struct overlay_layout *layout = &loaded.layouts[i];
+      struct overlay_editor_layout *layout = &loaded.layouts[i];
       bool normalized = false;
       double rect[4];
       snprintf(key, sizeof(key), "overlay%u_name", i);
-      value = get_value(entries, key);
-      layout->name = copy_string(value ? value : key);
+      value = overlay_editor_get_value(entries, key);
+      layout->name = overlay_editor_copy_string(value ? value : key);
       if (!layout->name)
       {
-         set_error(error, error_size, "Out of memory loading %s", key);
+         overlay_editor_set_error(error, error_size, "Out of memory loading %s", key);
          goto done;
       }
       layout->aspect = strstr(layout->name, "portrait") ? 9.0 / 16.0 : 16.0 / 9.0;
       snprintf(key, sizeof(key), "overlay%u_aspect_ratio", i);
-      value = get_value(entries, key);
-      if (value && (!parse_double(value, &layout->aspect) ||
+      value = overlay_editor_get_value(entries, key);
+      if (value && (!overlay_editor_parse_double(value, &layout->aspect) ||
                layout->aspect < FLT_MIN || layout->aspect > FLT_MAX))
       {
-         set_error(error, error_size, "Invalid %s", key);
+         overlay_editor_set_error(error, error_size, "Invalid %s", key);
          goto done;
       }
       layout->width = layout->height = 1;
       snprintf(key, sizeof(key), "overlay%u_rect", i);
-      value = get_value(entries, key);
+      value = overlay_editor_get_value(entries, key);
       if (value)
       {
-         if (!parse_numbers(value, rect, 4) || rect[2] <= 0 || rect[3] <= 0)
+         if (!overlay_editor_parse_numbers(value, rect, 4) || rect[2] <= 0 || rect[3] <= 0)
          {
-            set_error(error, error_size, "Invalid %s", key);
+            overlay_editor_set_error(error, error_size, "Invalid %s", key);
             goto done;
          }
          layout->x = rect[0]; layout->y = rect[1];
          layout->width = rect[2]; layout->height = rect[3];
       }
       snprintf(key, sizeof(key), "overlay%u_normalized", i);
-      value = get_value(entries, key);
-      if (value && !parse_bool(value, &normalized))
+      value = overlay_editor_get_value(entries, key);
+      if (value && !overlay_editor_parse_bool(value, &normalized))
       {
-         set_error(error, error_size, "Invalid %s", key);
+         overlay_editor_set_error(error, error_size, "Invalid %s", key);
          goto done;
       }
       snprintf(key, sizeof(key), "overlay%u_overlay", i);
-      value = get_value(entries, key);
-      if (value && *value && !load_image(&layout->background, path, value, error, error_size))
+      value = overlay_editor_get_value(entries, key);
+      if (value && *value && !overlay_editor_load_image(&layout->background, path, value, error, error_size))
          goto done;
       snprintf(key, sizeof(key), "overlay%u_descs", i);
-      if (!parse_uint(get_value(entries, key), MAX_DESCS, &layout->count))
+      if (!overlay_editor_parse_uint(overlay_editor_get_value(entries, key), OVERLAY_EDITOR_MAX_DESCS, &layout->count))
       {
-         set_error(error, error_size, "Invalid or missing %s", key);
+         overlay_editor_set_error(error, error_size, "Invalid or missing %s", key);
          goto done;
       }
-      if (layout->count && !(layout->buttons = (struct overlay_button*)calloc(
+      if (layout->count && !(layout->buttons = (struct overlay_editor_button*)calloc(
                   layout->count, sizeof(*layout->buttons))))
       {
          layout->count = 0;
-         set_error(error, error_size, "Out of memory loading %s", key);
+         overlay_editor_set_error(error, error_size, "Out of memory loading %s", key);
          goto done;
       }
       for (j = 0; j < layout->count; j++)
       {
-         struct overlay_button *button = &layout->buttons[j];
+         struct overlay_editor_button *button = &layout->buttons[j];
          bool desc_normalized = normalized;
          char *tokens[6], *p;
          unsigned k;
          double coords[4];
          snprintf(key, sizeof(key), "overlay%u_desc%u", i, j);
-         value = get_value(entries, key);
-         if (!value || strlen(value) >= LINE_LIMIT)
+         value = overlay_editor_get_value(entries, key);
+         if (!value || strlen(value) >= OVERLAY_EDITOR_LINE_LIMIT)
          {
-            set_error(error, error_size, "Invalid or missing %s", key);
+            overlay_editor_set_error(error, error_size, "Invalid or missing %s", key);
             goto done;
          }
-         button->descriptor = copy_string(value);
+         button->descriptor = overlay_editor_copy_string(value);
          if (!button->descriptor)
          {
-            set_error(error, error_size, "Out of memory loading %s", key);
+            overlay_editor_set_error(error, error_size, "Out of memory loading %s", key);
             goto done;
          }
          strcpy(desc, value);
@@ -521,35 +521,35 @@ bool overlay_load(struct overlay_file *file, const char *path,
             if (p)
                *p++ = '\0';
          }
-         if (k != 6 || (strcmp(trim(tokens[3]), "rect") &&
-                  strcmp(trim(tokens[3]), "radial")) ||
-               !parse_double(trim(tokens[1]), &coords[0]) ||
-               !parse_double(trim(tokens[2]), &coords[1]) ||
-               !parse_double(trim(tokens[4]), &coords[2]) ||
-               !parse_double(trim(tokens[5]), &coords[3]) ||
+         if (k != 6 || (strcmp(overlay_editor_trim(tokens[3]), "rect") &&
+                  strcmp(overlay_editor_trim(tokens[3]), "radial")) ||
+               !overlay_editor_parse_double(overlay_editor_trim(tokens[1]), &coords[0]) ||
+               !overlay_editor_parse_double(overlay_editor_trim(tokens[2]), &coords[1]) ||
+               !overlay_editor_parse_double(overlay_editor_trim(tokens[4]), &coords[2]) ||
+               !overlay_editor_parse_double(overlay_editor_trim(tokens[5]), &coords[3]) ||
                coords[2] < 0 || coords[3] < 0)
          {
-            set_error(error, error_size, "Invalid %s", key);
+            overlay_editor_set_error(error, error_size, "Invalid %s", key);
             goto done;
          }
-         button->binding = copy_string(trim(tokens[0]));
+         button->binding = overlay_editor_copy_string(overlay_editor_trim(tokens[0]));
          if (!button->binding)
          {
-            set_error(error, error_size, "Out of memory loading %s", key);
+            overlay_editor_set_error(error, error_size, "Out of memory loading %s", key);
             goto done;
          }
          snprintf(key, sizeof(key), "overlay%u_desc%u_normalized", i, j);
-         value = get_value(entries, key);
-         if (value && !parse_bool(value, &desc_normalized))
+         value = overlay_editor_get_value(entries, key);
+         if (value && !overlay_editor_parse_bool(value, &desc_normalized))
          {
-            set_error(error, error_size, "Invalid %s", key);
+            overlay_editor_set_error(error, error_size, "Invalid %s", key);
             goto done;
          }
          if (!desc_normalized)
          {
             if (!layout->background.width || !layout->background.height)
             {
-               set_error(error, error_size, "Pixel coordinates require a background image: overlay%u_desc%u", i, j);
+               overlay_editor_set_error(error, error_size, "Pixel coordinates require a background image: overlay%u_desc%u", i, j);
                goto done;
             }
             coords[0] /= layout->background.width;
@@ -560,27 +560,27 @@ bool overlay_load(struct overlay_file *file, const char *path,
          button->normalized = desc_normalized;
          button->x = coords[0]; button->y = coords[1];
          button->rx = coords[2]; button->ry = coords[3];
-         button->hitbox = !strcmp(trim(tokens[3]), "radial")
-            ? OVERLAY_HITBOX_RADIAL : OVERLAY_HITBOX_RECT;
+         button->hitbox = !strcmp(overlay_editor_trim(tokens[3]), "radial")
+            ? OVERLAY_EDITOR_HITBOX_RADIAL : OVERLAY_EDITOR_HITBOX_RECT;
          snprintf(key, sizeof(key), "overlay%u_desc%u_overlay", i, j);
-         value = get_value(entries, key);
-         if (value && *value && !load_image(&button->image, path, value, error, error_size))
+         value = overlay_editor_get_value(entries, key);
+         if (value && *value && !overlay_editor_load_image(&button->image, path, value, error, error_size))
             goto done;
       }
    }
-   if (!original_unchanged(&loaded, error, error_size))
+   if (!overlay_editor_original_unchanged(&loaded, error, error_size))
       goto done;
    *file = loaded;
    memset(&loaded, 0, sizeof(loaded));
    ok = true;
 done:
    free(desc);
-   overlay_free(&loaded);
-   free_entries(entries);
+   overlay_editor_file_free(&loaded);
+   overlay_editor_free_entries(entries);
    return ok;
 }
 
-static FILE *open_unique(char *out, size_t size, const char *path,
+static FILE *overlay_editor_open_unique(char *out, size_t size, const char *path,
       bool backup, char *error, size_t error_size)
 {
    const char *slash = strrchr(path, '/');
@@ -603,7 +603,7 @@ static FILE *open_unique(char *out, size_t size, const char *path,
          n = snprintf(out, size, "%s.tmp-%u", path, i);
       if (n < 0 || (size_t)n >= size)
       {
-         set_error(error, error_size, "Save path is too long");
+         overlay_editor_set_error(error, error_size, "Save path is too long");
          return NULL;
       }
 #if defined(_WIN32)
@@ -618,9 +618,9 @@ static FILE *open_unique(char *out, size_t size, const char *path,
          {
             close(fd);
             if (remove(out))
-               set_error(error, error_size, "Cannot remove temporary file %s", out);
+               overlay_editor_set_error(error, error_size, "Cannot remove temporary file %s", out);
             else
-               set_error(error, error_size, "Cannot open created file %s", out);
+               overlay_editor_set_error(error, error_size, "Cannot open created file %s", out);
             return NULL;
          }
       }
@@ -629,32 +629,32 @@ static FILE *open_unique(char *out, size_t size, const char *path,
          return fp;
       if (errno != EEXIST)
       {
-         set_error(error, error_size, "Cannot create %s: %s", out, strerror(errno));
+         overlay_editor_set_error(error, error_size, "Cannot create %s: %s", out, strerror(errno));
          return NULL;
       }
    }
-   set_error(error, error_size, "No available numbered %s name",
+   overlay_editor_set_error(error, error_size, "No available numbered %s name",
          backup ? "backup" : "temporary file");
    return NULL;
 }
 
-static bool original_unchanged(const struct overlay_file *file,
+static bool overlay_editor_original_unchanged(const struct overlay_editor_file *file,
       char *error, size_t error_size)
 {
    char *current = NULL;
    size_t size = 0;
    bool same;
-   if (!read_bytes(file->path, &current, &size, error, error_size))
+   if (!overlay_editor_read_bytes(file->path, &current, &size, error, error_size))
       return false;
    same = size == file->original_size &&
       !memcmp(current, file->original, size);
    free(current);
    if (!same)
-      set_error(error, error_size, "Config changed on disk; reload before saving");
+      overlay_editor_set_error(error, error_size, "Config changed on disk; reload before saving");
    return same;
 }
 
-bool overlay_save(struct overlay_file *file, char *error, size_t error_size)
+bool overlay_editor_save(struct overlay_editor_file *file, char *error, size_t error_size)
 {
    char *tmp, *backup;
    char *new_content = NULL;
@@ -665,31 +665,31 @@ bool overlay_save(struct overlay_file *file, char *error, size_t error_size)
    bool ok = false, write_failed = false;
    if (!file || !file->path || !file->original)
    {
-      set_error(error, error_size, "No overlay loaded");
+      overlay_editor_set_error(error, error_size, "No overlay loaded");
       return false;
    }
-   if (!original_unchanged(file, error, error_size))
+   if (!overlay_editor_original_unchanged(file, error, error_size))
       return false;
 #if !defined(_WIN32)
    if (lstat(file->path, &st) || !S_ISREG(st.st_mode))
    {
-      set_error(error, error_size, "Save requires a regular CFG file (not a symlink)");
+      overlay_editor_set_error(error, error_size, "Save requires a regular CFG file (not a symlink)");
       return false;
    }
 #endif
    if (stat(file->path, &st))
    {
-      set_error(error, error_size, "Cannot stat %s: %s", file->path, strerror(errno));
+      overlay_editor_set_error(error, error_size, "Cannot stat %s: %s", file->path, strerror(errno));
       return false;
    }
-   tmp = (char*)calloc(2, PATH_LIMIT);
+   tmp = (char*)calloc(2, OVERLAY_EDITOR_PATH_LIMIT);
    if (!tmp)
    {
-      set_error(error, error_size, "Out of memory saving overlay");
+      overlay_editor_set_error(error, error_size, "Out of memory saving overlay");
       return false;
    }
-   backup = tmp + PATH_LIMIT;
-   out = open_unique(tmp, PATH_LIMIT, file->path, false, error, error_size);
+   backup = tmp + OVERLAY_EDITOR_PATH_LIMIT;
+   out = overlay_editor_open_unique(tmp, OVERLAY_EDITOR_PATH_LIMIT, file->path, false, error, error_size);
    if (!out)
    {
       free(tmp);
@@ -698,8 +698,8 @@ bool overlay_save(struct overlay_file *file, char *error, size_t error_size)
    for (i = 0; i < file->count && !write_failed; i++)
       for (j = 0; j < file->layouts[i].count; j++)
       {
-         const struct overlay_layout *layout = &file->layouts[i];
-         const struct overlay_button *button = &layout->buttons[j];
+         const struct overlay_editor_layout *layout = &file->layouts[i];
+         const struct overlay_editor_button *button = &layout->buttons[j];
          const char *first, *second, *third;
          double x, y;
          char coords[128];
@@ -711,7 +711,7 @@ bool overlay_save(struct overlay_file *file, char *error, size_t error_size)
          third = second ? strchr(second + 1, ',') : NULL;
          if (!first || !second || !third)
          {
-            set_error(error, error_size, "Invalid descriptor while saving overlay%u_desc%u", i, j);
+            overlay_editor_set_error(error, error_size, "Invalid descriptor while saving overlay%u_desc%u", i, j);
             goto done;
          }
          x = button->x * (button->normalized ? 1 : layout->background.width);
@@ -721,16 +721,16 @@ bool overlay_save(struct overlay_file *file, char *error, size_t error_size)
                i, j, (int)(first - button->descriptor), button->descriptor, coords, third);
          if (!isfinite(x) || !isfinite(y) || coords_len < 0 ||
                (size_t)coords_len >= sizeof(coords) || line_len < 0 ||
-               line_len >= LINE_LIMIT - 1)
+               line_len >= OVERLAY_EDITOR_LINE_LIMIT - 1)
          {
-            set_error(error, error_size, "Descriptor overlay%u_desc%u cannot be saved", i, j);
+            overlay_editor_set_error(error, error_size, "Descriptor overlay%u_desc%u cannot be saved", i, j);
             goto done;
          }
          if (fprintf(out, "overlay%u_desc%u = \"%.*s,%s%s\"\n",
                   i, j, (int)(first - button->descriptor), button->descriptor,
                   coords, third) < 0)
          {
-            set_error(error, error_size, "Cannot write descriptor overlay%u_desc%u", i, j);
+            overlay_editor_set_error(error, error_size, "Cannot write descriptor overlay%u_desc%u", i, j);
             goto done;
          }
       }
@@ -741,20 +741,20 @@ bool overlay_save(struct overlay_file *file, char *error, size_t error_size)
    out = NULL;
    if (write_failed)
    {
-      set_error(error, error_size, "Cannot write temporary config: %s", strerror(errno));
+      overlay_editor_set_error(error, error_size, "Cannot write temporary config: %s", strerror(errno));
       goto done;
    }
 #if !defined(_WIN32)
    if (chmod(tmp, st.st_mode & 0777))
    {
-      set_error(error, error_size, "Cannot preserve config permissions: %s", strerror(errno));
+      overlay_editor_set_error(error, error_size, "Cannot preserve config permissions: %s", strerror(errno));
       goto done;
    }
 #endif
-   if (!read_bytes(tmp, &new_content, &new_size, error, error_size) ||
-         !original_unchanged(file, error, error_size))
+   if (!overlay_editor_read_bytes(tmp, &new_content, &new_size, error, error_size) ||
+         !overlay_editor_original_unchanged(file, error, error_size))
       goto done;
-   out = open_unique(backup, PATH_LIMIT, file->path, true, error, error_size);
+   out = overlay_editor_open_unique(backup, OVERLAY_EDITOR_PATH_LIMIT, file->path, true, error, error_size);
    if (!out)
       goto done;
    write_failed = fwrite(file->original, 1, file->original_size, out) != file->original_size;
@@ -763,21 +763,21 @@ bool overlay_save(struct overlay_file *file, char *error, size_t error_size)
    out = NULL;
    if (write_failed)
    {
-      set_error(error, error_size, "Cannot write backup %s", backup);
+      overlay_editor_set_error(error, error_size, "Cannot write backup %s", backup);
       if (remove(backup))
-         set_error(error, error_size, "Cannot write or remove incomplete backup %s", backup);
+         overlay_editor_set_error(error, error_size, "Cannot write or remove incomplete backup %s", backup);
       goto done;
    }
 #if !defined(_WIN32)
    if (chmod(backup, st.st_mode & 0777))
    {
-      set_error(error, error_size, "Cannot preserve backup permissions: %s", strerror(errno));
+      overlay_editor_set_error(error, error_size, "Cannot preserve backup permissions: %s", strerror(errno));
       if (remove(backup))
-         set_error(error, error_size, "Cannot remove incomplete backup %s", backup);
+         overlay_editor_set_error(error, error_size, "Cannot remove incomplete backup %s", backup);
       goto done;
    }
 #endif
-   if (!original_unchanged(file, error, error_size))
+   if (!overlay_editor_original_unchanged(file, error, error_size))
       goto done;
 #if defined(_WIN32)
    if (!MoveFileExA(tmp, file->path, MOVEFILE_REPLACE_EXISTING))
@@ -785,7 +785,7 @@ bool overlay_save(struct overlay_file *file, char *error, size_t error_size)
    if (rename(tmp, file->path))
 #endif
    {
-      set_error(error, error_size, "Cannot replace config; backup retained at %s", backup);
+      overlay_editor_set_error(error, error_size, "Cannot replace config; backup retained at %s", backup);
       goto done;
    }
    tmp[0] = '\0';
@@ -799,10 +799,10 @@ bool overlay_save(struct overlay_file *file, char *error, size_t error_size)
    ok = true;
 done:
    if (out && fclose(out))
-      set_error(error, error_size, "Cannot close temporary save file");
+      overlay_editor_set_error(error, error_size, "Cannot close temporary save file");
    if (*tmp && remove(tmp))
    {
-      set_error(error, error_size, "Cannot remove temporary file %s", tmp);
+      overlay_editor_set_error(error, error_size, "Cannot remove temporary file %s", tmp);
       ok = false;
    }
    free(new_content);
@@ -810,7 +810,7 @@ done:
    return ok;
 }
 
-static void sample_image(const struct overlay_image *image, double u, double v,
+static void overlay_editor_sample_image(const struct overlay_editor_image *image, double u, double v,
       unsigned rgba[4])
 {
    double px = fmax(0, fmin(image->width - 1, u * image->width - 0.5));
@@ -836,7 +836,7 @@ static void sample_image(const struct overlay_image *image, double u, double v,
    }
 }
 
-static bool button_contains(const struct overlay_button *button, double x, double y)
+static bool overlay_editor_button_contains(const struct overlay_editor_button *button, double x, double y)
 {
    double dx, dy;
    if (button->rx <= 0 || button->ry <= 0)
@@ -845,10 +845,10 @@ static bool button_contains(const struct overlay_button *button, double x, doubl
    dy = (y - button->y) / button->ry;
    if (dx < -1 || dx >= 1 || dy < -1 || dy >= 1)
       return false;
-   return button->hitbox == OVERLAY_HITBOX_RECT || dx * dx + dy * dy <= 1;
+   return button->hitbox == OVERLAY_EDITOR_HITBOX_RECT || dx * dx + dy * dy <= 1;
 }
 
-struct overlay_button *overlay_button_at(struct overlay_layout *layout,
+struct overlay_editor_button *overlay_editor_button_at(struct overlay_editor_layout *layout,
       double x, double y)
 {
    unsigned i, pass;
@@ -859,12 +859,12 @@ struct overlay_button *overlay_button_at(struct overlay_layout *layout,
       i = layout->count;
       while (i--)
       {
-         struct overlay_button *button = &layout->buttons[i];
+         struct overlay_editor_button *button = &layout->buttons[i];
          double u, v;
          unsigned rgba[4];
          if (pass == 1)
          {
-            if (!button->image.pixels && button_contains(button, local_x, local_y))
+            if (!button->image.pixels && overlay_editor_button_contains(button, local_x, local_y))
                return button;
             continue;
          }
@@ -874,7 +874,7 @@ struct overlay_button *overlay_button_at(struct overlay_layout *layout,
          v = (local_y - (button->y - button->ry)) / (2 * button->ry);
          if (u < 0 || u >= 1 || v < 0 || v >= 1)
             continue;
-         sample_image(&button->image, u, v, rgba);
+         overlay_editor_sample_image(&button->image, u, v, rgba);
          if (rgba[3])
             return button;
       }
@@ -882,8 +882,8 @@ struct overlay_button *overlay_button_at(struct overlay_layout *layout,
    return NULL;
 }
 
-static void draw_image(uint32_t *dst, unsigned width, unsigned height,
-      const struct overlay_image *image, double x, double y, double w, double h)
+static void overlay_editor_draw_image(uint32_t *dst, unsigned width, unsigned height,
+      const struct overlay_editor_image *image, double x, double y, double w, double h)
 {
    int left, top, right, bottom, ix, iy;
    if (!image->pixels || w <= 0 || h <= 0 ||
@@ -903,7 +903,7 @@ static void draw_image(uint32_t *dst, unsigned width, unsigned height,
          unsigned alpha, r, g, b;
          if (u < 0 || u >= 1 || v < 0 || v >= 1)
             continue;
-         sample_image(image, u, v, rgba);
+         overlay_editor_sample_image(image, u, v, rgba);
          alpha = rgba[3];
          old = dst[(size_t)iy * width + ix];
          r = (rgba[2] * alpha + ((old >> 16) & 255) * (255 - alpha) + 127) / 255;
@@ -913,8 +913,8 @@ static void draw_image(uint32_t *dst, unsigned width, unsigned height,
       }
 }
 
-static void draw_hitbox(uint32_t *pixels, unsigned width, unsigned height,
-      const struct overlay_layout *layout, const struct overlay_button *button)
+static void overlay_editor_draw_hitbox(uint32_t *pixels, unsigned width, unsigned height,
+      const struct overlay_editor_layout *layout, const struct overlay_editor_button *button)
 {
    double x = layout->x + (button->x - button->rx) * layout->width;
    double y = layout->y + (button->y - button->ry) * layout->height;
@@ -934,7 +934,7 @@ static void draw_hitbox(uint32_t *pixels, unsigned width, unsigned height,
          double local_y = (((iy + 0.5) / height) - layout->y) / layout->height;
          uint32_t old;
          unsigned r, g, b;
-         if (!button_contains(button, local_x, local_y))
+         if (!overlay_editor_button_contains(button, local_x, local_y))
             continue;
          old = pixels[(size_t)iy * width + ix];
          r = (((old >> 16) & 255) * 127 + 127) / 255;
@@ -944,22 +944,22 @@ static void draw_hitbox(uint32_t *pixels, unsigned width, unsigned height,
       }
 }
 
-void overlay_render(const struct overlay_layout *layout, uint32_t *pixels,
+void overlay_editor_render(const struct overlay_editor_layout *layout, uint32_t *pixels,
       unsigned width, unsigned height)
 {
    unsigned i;
    memset(pixels, 0, (size_t)width * height * sizeof(*pixels));
-   draw_image(pixels, width, height, &layout->background,
+   overlay_editor_draw_image(pixels, width, height, &layout->background,
          layout->x, layout->y, layout->width, layout->height);
    for (i = 0; i < layout->count; i++)
    {
-      const struct overlay_button *button = &layout->buttons[i];
-      draw_image(pixels, width, height, &button->image,
+      const struct overlay_editor_button *button = &layout->buttons[i];
+      overlay_editor_draw_image(pixels, width, height, &button->image,
             layout->x + (button->x - button->rx) * layout->width,
             layout->y + (button->y - button->ry) * layout->height,
             2 * button->rx * layout->width, 2 * button->ry * layout->height);
    }
    for (i = 0; i < layout->count; i++)
       if (!layout->buttons[i].image.pixels)
-         draw_hitbox(pixels, width, height, layout, &layout->buttons[i]);
+         overlay_editor_draw_hitbox(pixels, width, height, layout, &layout->buttons[i]);
 }

@@ -221,9 +221,6 @@ ifneq ($(META_QUEST_BUILD),1)
    HAVE_OVERLAY_EDITOR ?= 1
    ifeq ($(HAVE_OVERLAY_EDITOR),1)
       DEFINES += -DHAVE_OVERLAY_EDITOR
-      LOCAL_SRC_FILES += $(RARCH_DIR)/cores/libretro-overlay-editor/libretro.c \
-                         $(RARCH_DIR)/cores/libretro-overlay-editor/overlay.c \
-                         $(RARCH_DIR)/cores/libretro-overlay-editor/text.c
    endif
 endif
 

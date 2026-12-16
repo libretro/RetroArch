@@ -1023,9 +1023,6 @@ OBJ = griffin/griffin.o  $(PLATOBJS)
 
 ifeq ($(HAVE_OVERLAY_EDITOR), 1)
    CFLAGS += -DHAVE_OVERLAY_EDITOR
-   OBJ += cores/libretro-overlay-editor/libretro.o \
-          cores/libretro-overlay-editor/overlay.o \
-          cores/libretro-overlay-editor/text.o
 endif
 
 ifeq ($(HAVE_GRIFFIN_CPP), 1)
