@@ -1721,6 +1721,139 @@ static int check_float_channels(void)
    return !bad;
 }
 
+static uint32_t packed_float_word(unsigned value, unsigned f, unsigned set)
+{
+   unsigned r, g, b, e;
+   if (!f)
+   {
+      if (set == 0) { r = value % 2048; g = (value * 37 + 7) % 2048; b = (value * 11 + 19) % 1024; }
+      else if (set == 1) { r = value % 961; g = (value * 37 + 7) % 961; b = (value * 11 + 19) % 481; }
+      else if (set == 2)
+      {
+         r = value == 65535 ? 0x7C0 : 0x380;
+         g = value == 65535 ? 0x440 : 0x340;
+         b = value == 65535 ? 0x1E0 : 0x180;
+      }
+      else { r = g = 0x7C1; b = 0x3E1; }
+      return (uint32_t)r | ((uint32_t)g << 11) | ((uint32_t)b << 22);
+   }
+   if (set == 0) { e = (value >> 9) & 31; r = value & 511; g = (value * 37 + 7) & 511; b = 511 - r; }
+   else if (set == 1) { e = 16; r = value % 257; g = (value * 37 + 7) % 257; b = (value * 11 + 19) % 257; }
+   else if (set == 2)
+   {
+      e = value == 65535 ? 31 : 15;
+      r = value == 65535 ? 511 : 256; g = 128; b = 64;
+   }
+   else { e = value & 31; r = g = b = 0; }
+   return (uint32_t)r | ((uint32_t)g << 9) | ((uint32_t)b << 18) | ((uint32_t)e << 27);
+}
+
+static void packed_float_reference(uint32_t word, unsigned f, double rgb[3])
+{
+   if (!f)
+   {
+      rgb[0] = half_reference((word & 0x7FF) << 4);
+      rgb[1] = half_reference(((word >> 11) & 0x7FF) << 4);
+      rgb[2] = half_reference((word >> 22) << 5);
+   }
+   else
+   {
+      int power = (int)(word >> 27) - 24;
+      rgb[0] = ldexp((double)(word & 511), power);
+      rgb[1] = ldexp((double)((word >> 9) & 511), power);
+      rgb[2] = ldexp((double)((word >> 18) & 511), power);
+   }
+}
+
+static int check_packed_floats(void)
+{
+   static const uint32_t format[] = {32,0x40,0,0,0,0};
+   unsigned f, set, mode, order, value, bad = 0;
+   for (f = 0; f < 2; f++)
+      for (set = 0; set < 4; set++)
+      {
+         size_t len;
+         double peak = 0.0;
+         uint8_t *legacy = make_uncompressed(256, 256, format, 3, &len);
+         if (!legacy) exit(2);
+         for (value = 0; value < 65536; value++)
+         {
+            unsigned c;
+            double rgb[3];
+            uint32_t word = packed_float_word(value, f, set);
+            put32(legacy + 128 + (value / 256) * 1027 + (value % 256) * 4, word);
+            packed_float_reference(word, f, rgb);
+            for (c = 0; c < 3; c++) if (rgb[c] > peak) peak = rgb[c];
+         }
+         for (mode = 0; mode < 4; mode++)
+         {
+            uint8_t *dds = make_dx10(legacy, len, f ? 67 : 26, mode);
+            for (order = 0; order < 2; order++)
+            {
+               unsigned w, h;
+               uint32_t *got = decode_image(dds, len + 20 - 3, order != 0, &w, &h);
+               if (!got || w != 256 || h != 256) bad++;
+               else
+                  for (value = 0; value < 65536; value++)
+                  {
+                     double rgb[3];
+                     unsigned c;
+                     int pixel_bad = got[value] >> 24 != 255;
+                     packed_float_reference(packed_float_word(value, f, set), f, rgb);
+                     for (c = 0; c < 3; c++)
+                     {
+                        double v = rgb[c];
+                        unsigned channel = (got[value] >> ((order ? c : 2 - c) * 8)) & 255;
+                        if (peak > 1.0) v = v * (1.0 + v / (peak * peak)) / (1.0 + v);
+                        if (fabs((double)channel - v * 255.0) > 0.5001) pixel_bad = 1;
+                     }
+                     if (pixel_bad) bad++;
+                  }
+               free(got);
+            }
+            {
+               unsigned w, h;
+               uint32_t *got = decode_image(dds, len + 20 - 4, true, &w, &h);
+               if (got) bad++;
+               free(got);
+            }
+            free(dds);
+         }
+         free(legacy);
+      }
+   for (f = 0; f < 2; f++)
+      for (mode = 0; mode < 11; mode++)
+      {
+         size_t len;
+         unsigned w, h;
+         uint8_t *legacy = make_uncompressed(3, 3, format, 0, &len);
+         uint8_t *dds = make_dx10(legacy, len, f ? 67 : 26, 0);
+         uint32_t *got;
+         switch (mode)
+         {
+            case 0: put32(dds + 20, 0); break;
+            case 1: put32(dds + 20, 11); break;
+            case 2: put32(dds + 20, 0xFFFFFFFFu); break;
+            case 3: put32(dds + 132, 2); break;
+            case 4: put32(dds + 136, 4); break;
+            case 5: put32(dds + 140, 2); break;
+            case 6: put32(dds + 144, 4); break;
+            case 7: put32(dds + 128, 25); break;
+            case 8: put32(dds + 128, 39); break;
+            default:
+               put32(dds + 8, mode == 9 ? 0x1007 : 0x81007);
+               put32(dds + 20, 0xFFFFFFFFu);
+               break;
+         }
+         got = decode_image(dds, len + 20, true, &w, &h);
+         if ((mode < 9 && got) || (mode >= 9 && !got)) bad++;
+         free(got); free(dds); free(legacy);
+      }
+   printf("  %s: R11G11B10/RGB9E5, all codes/exponents, SDR/HDR/zero: %u failures\n",
+         bad ? "FAIL" : "ok", bad);
+   return !bad;
+}
+
 int main(void)
 {
    uint8_t out[64];
@@ -1881,6 +2014,7 @@ int main(void)
    ok &= check_half_channels();
    ok &= check_half_rgba();
    ok &= check_float_channels();
+   ok &= check_packed_floats();
    printf(ok ? "rdds blocks: ok\n" : "rdds blocks: FAILED\n");
    return ok ? 0 : 1;
 }

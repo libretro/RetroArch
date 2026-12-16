@@ -84,13 +84,16 @@
  * the same 8-bit HDR preview. Negative values and NaNs become zero;
  * positive infinity becomes max-finite. Premultiplied colour uses unclipped input
  * and alpha before the restored colour is capped at 65504 for tone mapping.
+ * DX10 R11G11B10_FLOAT and R9G9B9E5_SHAREDEXP use the same tone-mapped
+ * RGB preview with opaque alpha. R11 NaNs become zero and positive
+ * infinity becomes 65504; RGB9E5 has no NaN/infinity encodings.
  * GPU-native BC1/2/3/4/5/7 uploads can expose the stored mip chain.
  *
  * What it does not implement: CPU decoding of mip levels beyond 0,
  * cubemap and volume surfaces, texture arrays, palettised uncompressed
- * formats, other uncompressed DXGI formats (including remaining float
- * and SNORM layouts, and UINT/SINT), other legacy bump-map layouts,
- * DX10 uncompressed custom alpha modes, and encoding.
+ * formats, other uncompressed DXGI formats (including UINT/SINT,
+ * typeless, depth/stencil and remaining SNORM layouts), other legacy
+ * bump-map layouts, DX10 uncompressed custom alpha modes, and encoding.
  *
  * NOTE (endianness): on-disk block and header fields use explicit
  * little-endian accessors. Public block decoders write channel bytes;
@@ -1629,7 +1632,8 @@ typedef struct
    int      luminance;     /* DDPF_LUMINANCE set           */
    int      rgb_pair;      /* 1: RGBG, 2: GRGB byte order  */
    int      opaque;
-   int      float_bits;    /* 0, 16 or 32 per component */
+   int      float_bits;    /* 0, otherwise floating-point word width */
+   int      packed_float;  /* DXGI 26 (11/11/10) or 67 (RGB9E5) */
    int      premul;
    int      snorm;
    int      xrbias;
@@ -1722,6 +1726,11 @@ static bool rdds_dxgi_masks(uint32_t dxgi, rdds_info_t *out)
    out->rgb_bits = 32;
    switch (dxgi)
    {
+      case 26: /* R11G11B10_FLOAT */
+      case 67: /* R9G9B9E5_SHAREDEXP */
+         out->float_bits = 32;
+         out->packed_float = (int)dxgi;
+         break;
       case 41: /* R32_FLOAT */
       case 16: /* R32G32_FLOAT */
       case 6:  /* R32G32B32_FLOAT */
@@ -1859,6 +1868,7 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
    out->rgb_pair    = 0;
    out->opaque      = 0;
    out->float_bits  = 0;
+   out->packed_float = 0;
    out->premul      = 0;
    out->snorm       = 0;
    out->xrbias      = 0;
@@ -2155,6 +2165,36 @@ static INLINE void rdds_float_rgba(const rdds_info_t *info,
    rgba[3] = a > 1.0f ? 1.0f : a;
 }
 
+static INLINE float rdds_packed_ufloat(unsigned code, unsigned shift)
+{
+   unsigned half = code << shift;
+   if (half > 0x7C00u) return 0.0f;
+   if (half == 0x7C00u) half = 0x7BFFu;
+   return rdds_bcdec__half_to_float_quick((unsigned short)half);
+}
+
+static INLINE void rdds_packed_float_rgb(const rdds_info_t *info,
+      const uint8_t *p, float rgba[4])
+{
+   uint32_t word = rdds_rd32(p);
+   if (info->packed_float == 26)
+   {
+      rgba[0] = rdds_packed_ufloat(word & 0x7FFu, 4);
+      rgba[1] = rdds_packed_ufloat((word >> 11) & 0x7FFu, 4);
+      rgba[2] = rdds_packed_ufloat(word >> 22, 5);
+   }
+   else
+   {
+      union { uint32_t u; float f; } scale;
+      /* RGB9E5 stores mantissa * 2^(shared exponent - 24). */
+      scale.u = ((word >> 27) + 103u) << 23;
+      rgba[0] = (float)(word & 511u) * scale.f;
+      rgba[1] = (float)((word >> 9) & 511u) * scale.f;
+      rgba[2] = (float)((word >> 18) & 511u) * scale.f;
+   }
+   rgba[3] = 1.0f;
+}
+
 static void rdds_rows_float_scan(const rdds_info_t *info, const uint8_t *data,
       unsigned y0, unsigned y1, float *maxc)
 {
@@ -2167,10 +2207,11 @@ static void rdds_rows_float_scan(const rdds_info_t *info, const uint8_t *data,
       const uint8_t *p = data + info->data_offset + (size_t)y * info->row_pitch;
       for (x = 0; x < w; x++, p += channels * step)
       {
-         if (channels == 4)
+         if (info->packed_float || channels == 4)
          {
             float rgba[4];
-            rdds_float_rgba(info, p, rgba);
+            if (info->packed_float) rdds_packed_float_rgb(info, p, rgba);
+            else rdds_float_rgba(info, p, rgba);
             for (c = 0; c < 3; c++)
                if (rgba[c] > peak) peak = rgba[c];
          }
@@ -2200,7 +2241,9 @@ static void rdds_rows_float_pack(const rdds_info_t *info, const uint8_t *data,
       {
          float rgba[4];
          unsigned c;
-         if (channels == 4)
+         if (info->packed_float)
+            rdds_packed_float_rgb(info, p, rgba);
+         else if (channels == 4)
             rdds_float_rgba(info, p, rgba);
          else
          {
