@@ -1263,6 +1263,24 @@ int main(int argc,char **argv)
          CHECK("disabling pointer input ends the drag without another click",
                !(viewer->flags & MUI_FLAG_SCROLLBAR_DRAGGED)
                && gfx_thumb_get_ptr()->stream_delay == viewer->thumbnail_stream_delay);
+         menu_st->input_state.pointer.type = MENU_POINTER_MOUSE;
+         menu_st->flags |= MENU_ST_FLAG_INP_DLG_KB_DISPLAY;
+         viewer->flags |= MUI_FLAG_SCROLLBAR_DRAGGED;
+         gfx_thumbnail_set_stream_delay(MUI_THUMBNAIL_STREAM_DELAY_SCROLLBAR_DRAG);
+         materialui_render(viewer, VIDEO_SCALE_PACK(640, 480), false);
+         CHECK("opening the keyboard releases the scrollbar and restores thumbnail timing",
+               !(viewer->flags & MUI_FLAG_SCROLLBAR_DRAGGED)
+               && gfx_thumb_get_ptr()->stream_delay == viewer->thumbnail_stream_delay);
+         viewer->pointer_press_active = false;
+         menu_st->input_state.pointer.y_accel = 6.0f;
+         materialui_render(viewer, VIDEO_SCALE_PACK(640, 480), false);
+         CHECK("keyboard drags cannot scroll the underlying menu",
+               !(viewer->pointer.flags & MENU_INP_PTR_FLG_DRAGGED)
+               && viewer->pointer.y_accel == 0.0f
+               && menu_st->input_state.pointer.y_accel == 0.0f
+               && (menu_st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED));
+         menu_st->flags &= ~MENU_ST_FLAG_INP_DLG_KB_DISPLAY;
+         menu_st->input_state.pointer.type = MENU_POINTER_DISABLED;
          viewer->ignore_launch_press = true;
          viewer->media.settings_returning = true;
          materialui_render(viewer, VIDEO_SCALE_PACK(640, 480), false);

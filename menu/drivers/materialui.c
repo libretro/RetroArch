@@ -5099,12 +5099,19 @@ static void materialui_render(void *data,
 
    /* Read pointer state */
    menu_input_get_pointer_state(&mui->pointer);
-   /* Disabled pointer devices skip release dispatch. */
-   if (mui->pointer.type == MENU_POINTER_DISABLED)
+   /* The keyboard owns pointer releases and may interrupt a grab.
+    * Discard list inertia without consuming the keyboard gesture. */
+   if (menu_st->flags & MENU_ST_FLAG_INP_DLG_KB_DISPLAY)
+   {
+      materialui_cancel_pointer_press(mui);
+      menu_input->pointer.y_accel = 0.0f;
+   }
+   else if (mui->pointer.type == MENU_POINTER_DISABLED)
       materialui_cancel_pointer_press(mui);
    /* Keep cancelled gestures out of both scrolling and pressed-state
     * feedback. Leave live input intact for release dispatch. */
-   if (mui->pointer_press_active && mui->pointer_press_cancelled)
+   if ((menu_st->flags & MENU_ST_FLAG_INP_DLG_KB_DISPLAY)
+         || (mui->pointer_press_active && mui->pointer_press_cancelled))
    {
       mui->pointer.flags &= ~(MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED);
       mui->pointer.y_accel = 0.0f;
