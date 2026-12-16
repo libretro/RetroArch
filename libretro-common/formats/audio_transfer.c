@@ -478,8 +478,10 @@ static size_t audio_transfer_ogg_page(const uint8_t *buf, size_t size,
  *     caller's.  ADTS carries no delay signalling, so
  *     that path forces the trim to 0 and is not gapless.  A lost ADTS
  *     sync is reported as end of stream rather than resynchronised.
- *     The ADTS buffer path admits only mono/stereo channel configurations
- *     and decodes one raw_data_block per frame; multi-block ADTS frames
+ *     The ADTS buffer path accepts channel configurations 1-7 (up to
+ *     eight channels), but not configuration 0 with an in-band PCE.
+ *     Configuration 7 uses raac's side/back 7.1 mapping.
+ *     It decodes one raw_data_block per frame; multi-block ADTS frames
  *     are not fully decoded. Header CRC words are skipped, not verified.
  *     Beyond that the scope is raac's: the AAC-LC core (no
  *     Main/SSR/LTP) with raac's SBR upsampling path, whose doubled
@@ -5336,7 +5338,7 @@ bool audio_transfer_start(void *data, enum audio_type_enum type)
             unsigned chcfg = (adts.asc[1] >> 3) & 15;
             if (ac->requested_track)
                return false;
-            if ((adts.asc[0] >> 3) != 2 || chcfg < 1 || chcfg > 2)
+            if ((adts.asc[0] >> 3) != 2 || chcfg < 1 || chcfg > 7)
                return false;
             ac->handle = raac_open(adts.asc, sizeof(adts.asc));
             if (!ac->handle)

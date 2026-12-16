@@ -33,7 +33,15 @@ check: all
 	./$(TARGET)
 clean:
 	rm -f $(TARGET) $(TARGET).exe $(MIXER_TARGET) $(MIXER_TARGET).exe
+	rm -f adts_channels_test adts_channels_test.exe
 .PHONY: all check clean
+
+ADTS_SOURCES := adts_channels_test.c $(filter-out audio_transfer_tracks_test.c,$(SOURCES))
+adts_channels_test: $(ADTS_SOURCES) $(LRC)/include/formats/audio.h $(LRC)/include/formats/raac.h
+	$(CC) $(CFLAGS) -o $@ $(ADTS_SOURCES) $(LDFLAGS)
+adts-check: adts_channels_test
+	python3 check_adts_channels.py ./adts_channels_test
+.PHONY: adts-check
 
 MIXER_SOURCES := $(LRC)/audio/audio_mixer.c $(LRC)/audio/audio_mix.c \
  $(LRC)/audio/conversion/float_to_s16.c $(LRC)/audio/conversion/s16_to_float.c \
