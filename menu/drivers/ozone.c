@@ -7505,7 +7505,7 @@ border_iterate:
                playlist_get_index(playlist_get_cached(),
                      e->entry_idx, &pl_entry);
 
-               if (pl_entry
+               if (ozone->playlist_db_node_map && pl_entry
                      && (pl_entry->db_name && *pl_entry->db_name)
                      && (db_node = RHMAP_GET_STR(ozone->playlist_db_node_map, pl_entry->db_name)))
                {
@@ -7515,16 +7515,18 @@ border_iterate:
                      switch (show_history_icons)
                      {
                         case PLAYLIST_SHOW_HISTORY_ICONS_MAIN:
-                           texture = GFX_SURFACE_HANDLE(db_node->icon);
+                           if (GFX_SURFACE_HANDLE(db_node->icon))
+                              texture = GFX_SURFACE_HANDLE(db_node->icon);
                            break;
                         case PLAYLIST_SHOW_HISTORY_ICONS_CONTENT:
-                           texture = GFX_SURFACE_HANDLE(db_node->content_icon);
+                           if (GFX_SURFACE_HANDLE(db_node->content_icon))
+                              texture = GFX_SURFACE_HANDLE(db_node->content_icon);
                            break;
                         default:
                            break;
                      }
                   }
-                  else
+                  else if (GFX_SURFACE_HANDLE(db_node->content_icon))
                      texture = GFX_SURFACE_HANDLE(db_node->content_icon);
                }
             }
@@ -7558,17 +7560,19 @@ border_iterate:
                      playlist_get_index(playlist_get_cached(),
                            e->entry_idx, &pl_entry);
 
-                     if (pl_entry
+                     if (ozone->playlist_db_node_map && pl_entry
                            && (pl_entry->db_name && *pl_entry->db_name)
                            && (db_node = RHMAP_GET_STR(ozone->playlist_db_node_map, pl_entry->db_name)))
                      {
                         switch (show_history_icons)
                         {
                            case PLAYLIST_SHOW_HISTORY_ICONS_MAIN:
-                              texture = GFX_SURFACE_HANDLE(db_node->icon);
+                              if (GFX_SURFACE_HANDLE(db_node->icon))
+                                 texture = GFX_SURFACE_HANDLE(db_node->icon);
                               break;
                            case PLAYLIST_SHOW_HISTORY_ICONS_CONTENT:
-                              texture = GFX_SURFACE_HANDLE(db_node->content_icon);
+                              if (GFX_SURFACE_HANDLE(db_node->content_icon))
+                                 texture = GFX_SURFACE_HANDLE(db_node->content_icon);
                               break;
                            default:
                               break;
@@ -15835,9 +15839,10 @@ static void ozone_get_playlist_index_header_icon(ozone_handle_t *ozone)
 
    playlist_get_index(playlist_get_cached(), ozone->playlist_index, &pl_entry);
 
-   if (     pl_entry
+   if (     ozone->playlist_db_node_map && pl_entry
          && (pl_entry->db_name && *pl_entry->db_name)
-         && (db_node = RHMAP_GET_STR(ozone->playlist_db_node_map, pl_entry->db_name)))
+         && (db_node = RHMAP_GET_STR(ozone->playlist_db_node_map, pl_entry->db_name))
+         && GFX_SURFACE_HANDLE(db_node->icon))
       ozone->header_icon = GFX_SURFACE_HANDLE(db_node->icon);
 }
 
