@@ -11685,6 +11685,26 @@ static enum menu_action materialui_parse_menu_entry_action(
             || ((mui->flags & MUI_FLAG_IS_PLAYLIST) && *mui->browser_path)))
       return MENU_ACTION_NOOP;
 
+   /* Interrupt the launch before navigation can change the selection
+    * or switch tabs while the list is hidden. */
+   if (mui->transition_alpha_lock)
+   {
+      switch (action)
+      {
+         case MENU_ACTION_UP:
+         case MENU_ACTION_DOWN:
+         case MENU_ACTION_LEFT:
+         case MENU_ACTION_RIGHT:
+         case MENU_ACTION_SCROLL_UP:
+         case MENU_ACTION_SCROLL_DOWN:
+         case MENU_ACTION_CANCEL:
+            materialui_restore_list_alpha(mui, true);
+            return MENU_ACTION_NOOP;
+         default:
+            break;
+      }
+   }
+
    /* Scan user inputs */
    switch (action)
    {
@@ -12025,24 +12045,6 @@ static enum menu_action materialui_parse_menu_entry_action(
       default:
          /* In all other cases, pass through input
           * menu action without intervention */
-         break;
-   }
-
-   switch (new_action)
-   {
-      case MENU_ACTION_UP:
-      case MENU_ACTION_DOWN:
-      case MENU_ACTION_LEFT:
-      case MENU_ACTION_RIGHT:
-      case MENU_ACTION_CANCEL:
-         if (     config_get_ptr()->bools.input_menu_singleclick_playlists
-               && mui->transition_alpha_lock)
-         {
-            materialui_restore_list_alpha(mui, true);
-            new_action = MENU_ACTION_NOOP;
-         }
-         break;
-      default:
          break;
    }
 

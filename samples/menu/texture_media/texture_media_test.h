@@ -721,6 +721,12 @@ int main(int argc,char **argv)
       CHECK("interrupted launch restores the playlist with fades disabled",
             viewer->transition_alpha == 1.0f && !viewer->transition_alpha_lock
             && !viewer->draw_entry_hold_until);
+      test_action(viewer, MENU_ACTION_SELECT);
+      CHECK("alphabet jump interrupts launch before moving",
+            test_action(viewer, MENU_ACTION_SCROLL_DOWN) == MENU_ACTION_NOOP
+            && !viewer->transition_alpha_lock && !viewer->draw_entry_hold_until);
+      CHECK("next alphabet jump reaches the playlist",
+            test_action(viewer, MENU_ACTION_SCROLL_DOWN) == MENU_ACTION_SCROLL_DOWN);
       gfx_thumbnail_set_fade_duration(fade);
       test_action(viewer, MENU_ACTION_SELECT);
       materialui_colors_set_transition_alpha(viewer);
