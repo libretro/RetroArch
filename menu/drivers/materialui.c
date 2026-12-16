@@ -10690,11 +10690,15 @@ static bool materialui_wheel_scroll(void *data, int notches)
    if (!mui)
       return false;
 
-   /* Fullscreen thumbnails swallow all input, and a scrollbar
-    * drag owns scroll_y until it is released. */
-   if (     (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
-         || (mui->flags & MUI_FLAG_SCROLLBAR_DRAGGED))
+   /* Let fullscreen controls and pending launches handle Up/Down. */
+   if ((mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+         || mui->transition_alpha_lock)
       return false;
+
+   /* The scrollbar owns the list until release. Consume the notch
+    * so it cannot fall through to a selection change. */
+   if (mui->flags & MUI_FLAG_SCROLLBAR_DRAGGED)
+      return true;
 
    scroll_y_max = materialui_get_scroll_y_max(mui, VIDEO_SCALE_H(mui->last_dims),
          p_disp->header_height);
@@ -13731,7 +13735,10 @@ static void materialui_toggle(void *userdata, bool menu_on)
    /* A release outside the menu never reaches materialui_pointer_up(). */
    if (!menu_on)
    {
-      /* Stop touch motion without cancelling navigation to a selected row. */
+      /* Stop pointer motion without cancelling navigation to a selected row. */
+      if ((mui->flags & MUI_FLAG_SCROLL_ANIMATION_ACTIVE)
+            && mui->scroll_type == MUI_SCROLL_WHEEL)
+         materialui_kill_scroll_animation(mui, menu_state_get_ptr());
       menu_state_get_ptr()->input_state.pointer.y_accel = 0.0f;
       mui->pointer.y_accel = 0.0f;
       if (mui->flags & MUI_FLAG_OVERSCROLL_ACTIVE)

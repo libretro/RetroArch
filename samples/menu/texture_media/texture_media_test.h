@@ -772,6 +772,11 @@ int main(int argc,char **argv)
             && !viewer->transition_alpha_lock && !viewer->draw_entry_hold_until);
       CHECK("next alphabet jump reaches the playlist",
             test_action(viewer, MENU_ACTION_SCROLL_DOWN) == MENU_ACTION_SCROLL_DOWN);
+      test_action(viewer, MENU_ACTION_SELECT);
+      CHECK("wheel hands a pending launch to directional navigation",
+            !materialui_wheel_scroll(viewer, 1)
+            && test_action(viewer, MENU_ACTION_DOWN) == MENU_ACTION_NOOP
+            && !viewer->transition_alpha_lock);
       {
          size_t selection = menu_st->selection_ptr;
          test_action(viewer, MENU_ACTION_SELECT);
@@ -800,6 +805,8 @@ int main(int argc,char **argv)
       CHECK("reopening discards a launch press released outside the menu",
             !viewer->ignore_launch_press);
       viewer->flags |= MUI_FLAG_SCROLLBAR_DRAGGED;
+      CHECK("scrollbar drag consumes wheel input without directional fallback",
+            materialui_wheel_scroll(viewer, 1));
       gfx_thumbnail_set_stream_delay(MUI_THUMBNAIL_STREAM_DELAY_SCROLLBAR_DRAG);
       materialui_toggle(viewer, false);
       materialui_toggle(viewer, true);
@@ -815,6 +822,21 @@ int main(int argc,char **argv)
          CHECK("closing stops swipe momentum without losing list position",
                menu_st->input_state.pointer.y_accel == 0.0f
                && viewer->scroll_y == 32.0f);
+         materialui_animate_scroll(viewer, 96.0f, MUI_ANIM_DURATION_SCROLL,
+               MUI_SCROLL_WHEEL);
+         CHECK("wheel animation starts", viewer->flags & MUI_FLAG_SCROLL_ANIMATION_ACTIVE);
+         materialui_toggle(viewer, false);
+         materialui_toggle(viewer, true);
+         CHECK("closing stops wheel motion at the visible position",
+               !(viewer->flags & MUI_FLAG_SCROLL_ANIMATION_ACTIVE)
+               && viewer->scroll_y == 32.0f);
+         materialui_animate_scroll(viewer, 96.0f, MUI_ANIM_DURATION_SCROLL,
+               MUI_SCROLL_SELECTION);
+         materialui_toggle(viewer, false);
+         materialui_toggle(viewer, true);
+         CHECK("closing preserves navigation to the selected row",
+               viewer->flags & MUI_FLAG_SCROLL_ANIMATION_ACTIVE);
+         materialui_kill_scroll_animation(viewer, menu_st);
          viewer->scroll_y = -12.0f;
          viewer->pointer.y_accel = 4.0f;
          materialui_pointer_up(viewer, 0, 0, 0, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
