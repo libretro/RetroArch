@@ -3491,13 +3491,31 @@ static bool materialui_osk_pointer_over_textbox(
    return false;
 }
 
+/* Landscape borders extend alongside the status bar. List entries
+ * and the scrollbar use only the space above it. */
+static INLINE unsigned materialui_body_height(const materialui_handle_t *mui,
+      unsigned height, unsigned header_height)
+{
+   unsigned nav = VIDEO_SCALE_H(mui->nav_bar_layout_dims);
+   if (height <= header_height || height - header_height <= nav)
+      return 0;
+   return height - header_height - nav;
+}
+
+static INLINE unsigned materialui_list_view_height(const materialui_handle_t *mui,
+      unsigned height, unsigned header_height)
+{
+   unsigned body = materialui_body_height(mui, height, header_height);
+   return body > mui->status_bar.height ? body - mui->status_bar.height : 0;
+}
+
 /* Initialises scrollbar parameters (width/height) */
 static void materialui_scrollbar_init(
       materialui_handle_t* mui,
       unsigned dims, unsigned header_height)
 {
-   int view_height = (int)VIDEO_SCALE_H(dims) - (int)header_height -
-         (int)VIDEO_SCALE_H(mui->nav_bar_layout_dims) - (int)mui->status_bar.height;
+   int view_height = (int)materialui_list_view_height(mui,
+         VIDEO_SCALE_H(dims), header_height);
    int scrollbar_height;
    int track_height;
 
@@ -3971,15 +3989,6 @@ static void (*materialui_compute_entries_box)(
  * materialui_compute_entries_box() END
  * ============================== */
 
-/* During resize the bars may briefly occupy the entire window. */
-static INLINE float materialui_list_view_height(const materialui_handle_t *mui,
-      unsigned height, unsigned header_height)
-{
-   float available = (float)height - (float)header_height
-         - (float)VIDEO_SCALE_H(mui->nav_bar_layout_dims) - (float)mui->status_bar.height;
-   return available > 0.0f ? available : 0.0f;
-}
-
 /* Compute the scroll value depending on the highlighted entry */
 static float materialui_get_scroll(materialui_handle_t *mui,
       gfx_display_t *p_disp)
@@ -4085,11 +4094,8 @@ static INLINE float materialui_get_overscroll_max(
       materialui_handle_t *mui, unsigned height,
       unsigned header_height)
 {
-   float view_height = (float)height - (float)header_height -
-         (float)VIDEO_SCALE_H(mui->nav_bar_layout_dims) - (float)mui->status_bar.height;
-
-   return (view_height > 0.0f) ?
-         view_height * MUI_OVERSCROLL_MAX_FRACTION : 0.0f;
+   return materialui_list_view_height(mui, height, header_height)
+         * MUI_OVERSCROLL_MAX_FRACTION;
 }
 
 static INLINE float materialui_apply_overscroll(
@@ -5084,8 +5090,7 @@ static void materialui_render(void *data,
        * y position */
       if (mui->flags & MUI_FLAG_SCROLLBAR_DRAGGED)
       {
-         float view_height  = (float)dims_h - (float)header_height -
-               (float)VIDEO_SCALE_H(mui->nav_bar_layout_dims) - (float)mui->status_bar.height;
+         float view_height = materialui_list_view_height(mui, dims_h, header_height);
          float travel = view_height - 2 * mui->scrollbar.width - mui->scrollbar.height;
          int delta = VIDEO_POS_Y(mui->pointer.pos) - VIDEO_POS_Y(mui->pointer_start_pos);
 
@@ -7439,12 +7444,15 @@ MUI_NOINLINE static void materialui_render_landscape_border(
    unsigned video_height = VIDEO_SCALE_H(video_dims);
    if (mui->landscape_optimization.enabled)
    {
-      unsigned border_height = video_height - header_height - VIDEO_SCALE_H(mui->nav_bar_layout_dims);
+      unsigned border_height = materialui_body_height(mui, video_height, header_height);
       int left_x             = x_offset;
       int right_x            = x_offset + (int)video_width -
             (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims) -
             (int)mui->landscape_optimization.border_width;
       int y                  = (int)header_height;
+
+      if (!border_height || !mui->landscape_optimization.border_width)
+         return;
 
       /* Draw left border */
       gfx_display_draw_quad(
@@ -8985,8 +8993,8 @@ static void materialui_colors_reset_transition_alpha(materialui_handle_t *mui)
 static void materialui_update_scrollbar(materialui_handle_t *mui,
       unsigned video_dims, unsigned header_height, int x_offset)
 {
-   int view_height = (int)VIDEO_SCALE_H(video_dims) - (int)header_height -
-      (int)VIDEO_SCALE_H(mui->nav_bar_layout_dims) - (int)mui->status_bar.height;
+   int view_height = (int)materialui_list_view_height(mui,
+         VIDEO_SCALE_H(video_dims), header_height);
    int travel = view_height - 2 * (int)mui->scrollbar.width - (int)mui->scrollbar.height;
    float range = mui->content_height - (float)view_height;
 

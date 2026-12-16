@@ -924,6 +924,20 @@ int main(int argc,char **argv)
                float limit = materialui_get_scroll_y_max(viewer,
                      VIDEO_SCALE_H(viewer->last_dims), disp_get_ptr()->header_height);
                size_t selection = menu_st->selection_ptr;
+               unsigned saved_nav = viewer->nav_bar_layout_dims;
+               unsigned saved_status = viewer->status_bar.height;
+               viewer->nav_bar_layout_dims = VIDEO_SCALE_PACK(0, 24);
+               viewer->status_bar.height = 12;
+               CHECK("landscape borders disappear when the bars fill the window",
+                     !materialui_body_height(viewer, 16, 32)
+                     && !materialui_body_height(viewer, 56, 32)
+                     && !materialui_get_overscroll_max(viewer, 56, 32));
+               CHECK("landscape borders include the status bar but the list excludes it",
+                     materialui_body_height(viewer, 68, 32) == 12
+                     && !materialui_list_view_height(viewer, 68, 32)
+                     && materialui_list_view_height(viewer, 69, 32) == 1);
+               viewer->nav_bar_layout_dims = saved_nav;
+               viewer->status_bar.height = saved_status;
                CHECK("a window shorter than its header has no negative list height",
                      materialui_list_view_height(viewer, 16, 32) == 0.0f
                      && materialui_get_scroll_y_max(viewer, 16, 32) == viewer->content_height);
