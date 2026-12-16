@@ -4804,10 +4804,12 @@ static void materialui_browser_update(materialui_handle_t *mui,
    {
       const struct item_file *item = &list->list[menu_st->selection_ptr];
       enum image_type_enum type = image_texture_get_type(item->path);
+      bool music = item->type != FILE_TYPE_DIRECTORY && type == IMAGE_TYPE_NONE
+            && menu_media_music_supported(item->path);
       if (item->type != FILE_TYPE_DIRECTORY
             && (item->type == FILE_TYPE_IMAGE || item->type == FILE_TYPE_IMAGEVIEWER
                || type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM
-               || menu_media_music_supported(item->path)))
+               || music))
       {
          const char *parent = stack->list[stack->size - 1].path;
          if ((!path_is_compressed_file(parent) && !path_contains_compressed_file(parent))
@@ -4815,7 +4817,9 @@ static void materialui_browser_update(materialui_handle_t *mui,
          {
             directory = parent;
             name = item->path;
-            mui->browser_preview = type != IMAGE_TYPE_NONE
+            /* Music previews load embedded artwork through the image task.
+             * Only an explicit open should start the music player. */
+            mui->browser_preview = (type != IMAGE_TYPE_NONE || music)
                && mui->list_view_type == MUI_LIST_VIEW_DEFAULT
                && !(mui->flags & (MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS
                      | MUI_FLAG_SHOW_SCREENSAVER))
