@@ -77,7 +77,8 @@ bool rjpeg_header_ready(const uint8_t *data, size_t len);
  *   done  row y is written, at px - where row() said, or rjpeg's own
  *         row, valid until the call returns (NULL: not told)
  *
- * Rows come in order, 0 to height - 1, as BGRA, or RGBA with @rgba. */
+ * Rows come in coded order, 0 to height - 1, as BGRA, or RGBA with @rgba.
+ * The shared image loader applies EXIF orientation after row reduction. */
 struct rjpeg_rows
 {
    bool     (*size)(void *user, unsigned width, unsigned height);

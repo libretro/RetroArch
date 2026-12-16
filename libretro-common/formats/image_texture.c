@@ -22,7 +22,9 @@
 
 /*
  * What it implements: texture image loading and lifetime management
- * through compiled image backends.
+ * through compiled image backends, including JPEG/WebP EXIF orientation.
+ * Orientation follows row-based thumbnail reduction and yields between
+ * bounded in-place permutation batches; no second pixel surface is made.
  *
  * What it does not implement: decoding formats whose backend is absent
  * from the build.
@@ -36,6 +38,7 @@
 
 #include <boolean.h>
 #include <formats/image.h>
+#include <formats/image_orientation.h>
 #include <formats/data_transfer.h>
 #ifdef HAVE_RPNG
 #include <formats/rpng.h>
@@ -175,6 +178,10 @@ struct image_loader
    void *abort_ud;
    size_t len;
    size_t avail;
+   size_t orientation_at;
+   unsigned orientation;
+   bool orientation_ready;
+   struct image_orientation_pixels orientation_pixels;
    unsigned width;
    unsigned height;
    enum image_type_enum type;
@@ -467,6 +474,21 @@ static enum image_loader_state image_loader_transferred(image_loader_t *l)
    return IMAGE_LOADER_RUNNING;
 }
 
+static enum image_loader_state image_loader_orient(image_loader_t *l,
+      int64_t (*now)(void), int64_t deadline)
+{
+   int status;
+   l->phase = 2;
+   do
+   {
+      status = image_orientation_pixels_step(&l->orientation_pixels, l->pixels,
+            &l->width, &l->height, l->orientation);
+      if (status) return (l->state = status > 0 ? IMAGE_LOADER_DONE : IMAGE_LOADER_ERROR);
+      if (l->should_abort && l->should_abort(l->abort_ud)) return (l->state = IMAGE_LOADER_ERROR);
+   } while (!now || now() < deadline);
+   return (l->state = IMAGE_LOADER_RUNNING);
+}
+
 enum image_loader_state image_loader_step(image_loader_t *l,
       int64_t (*now)(void), int64_t deadline)
 {
@@ -475,6 +497,29 @@ enum image_loader_state image_loader_step(image_loader_t *l,
    if (l->state == IMAGE_LOADER_DONE || l->state == IMAGE_LOADER_ERROR)
       return l->state;
    l->state = IMAGE_LOADER_RUNNING;
+
+   if (l->phase == 2) return image_loader_orient(l, now, deadline);
+   if (!l->orientation_ready)
+   {
+      int status = 1;
+      if (l->type == IMAGE_TYPE_JPEG || l->type == IMAGE_TYPE_WEBP)
+         do
+         {
+            status = image_orientation_scan(l->buf, l->len, l->avail,
+                  l->type == IMAGE_TYPE_JPEG, &l->orientation_at, &l->orientation);
+            if (l->should_abort && l->should_abort(l->abort_ud)) return (l->state = IMAGE_LOADER_ERROR);
+         } while (!status && !now);
+      if (status < 0) return (l->state = IMAGE_LOADER_WAIT);
+      if (!status) return IMAGE_LOADER_RUNNING;
+      l->orientation_ready = true;
+   }
+   if (l->type == IMAGE_TYPE_WEBP && l->phase == 0)
+   {
+#ifdef HAVE_RWEBP
+      if (l->avail < l->len && !rwebp_still_ready(l->buf, l->avail)) return (l->state = IMAGE_LOADER_WAIT);
+#endif
+      image_transfer_set_buffer_ptr(l->xfer, l->type, (uint8_t*)l->buf, l->avail);
+   }
 
    if (l->phase == 0)
    {
@@ -516,15 +561,14 @@ enum image_loader_state image_loader_step(image_loader_t *l,
          case IMAGE_PROCESS_END:
             if (l->sink_state)
             {
-               if ((l->state = image_loader_rows_finish(l))
-                     != IMAGE_LOADER_RUNNING)
-                  return l->state;
+               if ((l->state = image_loader_rows_finish(l)) != IMAGE_LOADER_RUNNING)
+                  return l->state == IMAGE_LOADER_DONE ? image_loader_orient(l, now, deadline) : l->state;
                /* Decoding again, whole: back to the transfer */
                return image_loader_step(l, now, deadline);
             }
             l->pix10 = image_transfer_is_10bit(l->xfer, l->type);
             l->fp16  = image_transfer_is_fp16(l->xfer, l->type);
-            return (l->state = IMAGE_LOADER_DONE);
+            return image_loader_orient(l, now, deadline);
          default:
             return (l->state = IMAGE_LOADER_ERROR);
       }
@@ -583,6 +627,7 @@ void image_loader_free(image_loader_t *l)
    image_loader_rows_end(l);
    if (l->compressed)
       texture_compressed_free(l->compressed);
+   free(l->orientation_pixels.seen);
    free(l->pixels);
    free(l);
 }

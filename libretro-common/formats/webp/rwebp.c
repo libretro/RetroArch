@@ -31,9 +31,12 @@
  * An ICCP profile (matrix/TRC) takes the output to sRGB, a row at a
  * time as rows are made, and every frame of an animation before it
  * is blended.
- * What it does not implement: encoding, EXIF/XMP metadata (the chunks
- * are skipped), and fragments (an abandoned spec draft). */
+ * EXIF orientation is applied to animation canvases and by the shared
+ * still-image loader. Raw still/row decoder APIs retain coded order.
+ * What it does not implement: encoding, other EXIF/XMP metadata or
+ * fragments (an abandoned spec draft). */
 
+#include <formats/image_orientation.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stddef.h>
@@ -2057,6 +2060,8 @@ struct rwebp_anim_stream
    int       scan_done;   /* nothing left to index */
    int       have_vp8x;
    int       vp8x_flags;
+   unsigned  orientation;
+   int       orientation_seen;
    struct rwebp_anmf_ent *anmf; /* ANMF payload offsets */
    int       num_anmf;
    int       cap_anmf;
@@ -2203,7 +2208,7 @@ static bool rwebp_anim_discard_after(const rwebp_anim_stream_t *s, int frame)
 static bool rwebp_anim_can_lend(const rwebp_anim_stream_t *s)
 {
    int frame = s->cursor;
-   if (!s->num_anmf) return false;
+   if (s->orientation != 1 || !s->num_anmf) return false;
    if (frame >= s->num_anmf)
    {
       if (!s->scan_done) return false;
@@ -2276,6 +2281,17 @@ static void rwebp_anim_scan(rwebp_anim_stream_t *s)
          s->iccp  = buf + body;
          s->iccps = sz;
       }
+      else if (tag == RW_CC('E','X','I','F') && !s->orientation_seen)
+      {
+         unsigned orientation;
+         if (body + sz > s->avail) break;
+         orientation = image_orientation_tiff(buf + body, sz);
+         if (orientation && !s->emitted)
+         {
+            s->orientation = orientation;
+            s->orientation_seen = 1;
+         }
+      }
       else if (tag == RW_CC('A','N','I','M') && sz >= 6)
       {
          const uint8_t *d = buf + body;
@@ -2338,6 +2354,7 @@ rwebp_anim_stream_t *rwebp_anim_stream_open_avail(const uint8_t *buf,
    s->buf      = buf;
    s->len      = len;
    s->avail    = avail;
+   s->orientation = 1;
    s->scan_pos = 12;
    rwebp_anim_scan(s);
 
@@ -2370,6 +2387,12 @@ rwebp_anim_stream_t *rwebp_anim_stream_open_avail(const uint8_t *buf,
       goto ofail;
    }
 
+   /* EXIF may follow the frames. Freeze display geometry before emitting. */
+   if ((s->vp8x_flags & 8) && !s->orientation_seen && !s->scan_done)
+   {
+      if (need_more) *need_more = 1;
+      goto ofail;
+   }
    s->cms = rw_cms_new(s->iccp, s->iccps);
    /* Allocate a private canvas only when a frame actually needs one. */
    return s;
@@ -2429,8 +2452,8 @@ void rwebp_anim_stream_get_info(const rwebp_anim_stream_t *s,
       unsigned *width, unsigned *height, int *num_frames, int *loop_count)
 {
    if (!s) return;
-   if (width)      *width      = (unsigned)s->canvas_w;
-   if (height)     *height     = (unsigned)s->canvas_h;
+   if (width)      *width      = (unsigned)(s->orientation >= 5 ? s->canvas_h : s->canvas_w);
+   if (height)     *height     = (unsigned)(s->orientation >= 5 ? s->canvas_w : s->canvas_h);
    if (num_frames) *num_frames = s->num_anmf;
    if (loop_count) *loop_count = s->loop_count;
 }
@@ -2597,6 +2620,15 @@ const uint32_t *rwebp_anim_stream_next(rwebp_anim_stream_t *s,
       if (swapped)
       {
          uint32_t *old = s->canvas;
+         if (s->orientation != 1)
+         {
+            struct image_orientation_pixels orient;
+            unsigned width = (unsigned)fw, height = (unsigned)fh;
+            int status;
+            memset(&orient, 0, sizeof(orient));
+            do { status = image_orientation_pixels_step(&orient, sub, &width, &height, s->orientation); } while (!status);
+            if (status < 0) { free(orient.seen); free(sub); return NULL; }
+         }
          s->canvas     = sub;
          sub           = old;
       }
@@ -2617,8 +2649,13 @@ const uint32_t *rwebp_anim_stream_next(rwebp_anim_stream_t *s,
           * clear its rectangle (the only region where the disposal
           * state differs from the displayed canvas). */
          for (y = 0; y < s->prev_fh; y++)
-            memset(s->canvas + (size_t)(s->prev_fy + y) * cw + s->prev_fx,
-                  0, (size_t)s->prev_fw * sizeof(uint32_t));
+            if (s->orientation == 1)
+               memset(s->canvas + (size_t)(s->prev_fy + y) * cw + s->prev_fx,
+                     0, (size_t)s->prev_fw * sizeof(uint32_t));
+            else
+               for (x = 0; x < s->prev_fw; x++)
+                  s->canvas[image_orientation_index((size_t)(s->prev_fy + y) * cw + s->prev_fx + x,
+                        (unsigned)cw, (unsigned)ch, s->orientation)] = 0;
       }
 
       if (!swapped)
@@ -2630,7 +2667,14 @@ const uint32_t *rwebp_anim_stream_next(rwebp_anim_stream_t *s,
             /* A fully opaque source blends to a plain copy (the per-pixel
              * fast path in rwebp_blend_px), so frames known opaque at
              * parse time skip the per-pixel loop entirely. */
-            if (no_blend || sub_opaque)
+            if (s->orientation != 1)
+               for (x = 0; x < fw; x++)
+               {
+                  size_t dst = image_orientation_index((size_t)(fy + y) * cw + fx + x,
+                        (unsigned)cw, (unsigned)ch, s->orientation);
+                  s->canvas[dst] = no_blend || sub_opaque ? srow[x] : rwebp_blend_px(srow[x], s->canvas[dst]);
+               }
+            else if (no_blend || sub_opaque)
                memcpy(crow, srow, (size_t)fw * sizeof(uint32_t));
             else
                for (x = 0; x < fw; x++)
@@ -2659,6 +2703,7 @@ frame_done:
 bool rwebp_anim_stream_set_output_stride(rwebp_anim_stream_t *s,
       uint32_t *out, unsigned stride)
 {
+   if (s && out && s->orientation != 1) { s->out = NULL; return false; }
    if (!s || (out && stride && stride < (unsigned)s->canvas_w))
       return false;
    if (out && !rwebp_anim_can_lend(s))
@@ -2702,8 +2747,8 @@ rwebp_anim_t *rwebp_anim_decode(const uint8_t *buf, size_t len)
 
    a = (rwebp_anim_t*)calloc(1, sizeof(*a));
    if (!a) { rwebp_anim_stream_close(s); return NULL; }
-   a->canvas_w   = s->canvas_w;
-   a->canvas_h   = s->canvas_h;
+   a->canvas_w   = s->orientation >= 5 ? s->canvas_h : s->canvas_w;
+   a->canvas_h   = s->orientation >= 5 ? s->canvas_w : s->canvas_h;
    a->loop_count = s->loop_count;
    canvas_px     = (size_t)s->canvas_w * s->canvas_h;
 

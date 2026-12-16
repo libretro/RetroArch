@@ -106,7 +106,7 @@ const uint32_t *rwebp_anim_get_frame(const rwebp_anim_t *anim, int index,
 
 /* Streaming animation iterator. Unlike rwebp_anim_decode, which holds
  * every composited canvas in memory at once, the stream keeps only two
- * canvases plus a BORROWED reference to the caller's file buffer, so
+ * canvas/frame buffers plus a BORROWED reference to the caller's file buffer, so
  * memory use is independent of frame count. The buffer passed to
  * rwebp_anim_stream_open must remain valid and unmodified until
  * rwebp_anim_stream_close. */
@@ -143,6 +143,8 @@ const uint32_t *rwebp_anim_stream_next(rwebp_anim_stream_t *stream,
  * are indexed (so the first frame is resident and the file is known to
  * animate), or one when the whole file is within 'avail'.  Otherwise
  * NULL with *need_more set (may be NULL): retry with a larger prefix.
+ * A VP8X EXIF flag also waits for orientation metadata (or a complete
+ * scan without it) before opening, so display geometry stays fixed.
  * Frames are indexed lazily as the wall advances; a chunk whose bytes
  * are not yet resident is not decoded (next() returns NULL, nothing
  * consumed).  rwebp_anim_stream_open(buf, len) is this with
@@ -182,7 +184,9 @@ void *rwebp_anim_stream_take_pixels(rwebp_anim_stream_t *stream);
  * not need its pixels. Progressive streams may qualify from cached header
  * facts before the complete file arrives. Stride is in pixels (0 = width).
  * Unknown/dependent frames disable the previous lend and return false;
- * invalid strides leave it unchanged. NULL restores cached decoder output. */
+ * invalid strides leave it unchanged. EXIF-transformed frames use the
+ * cached oriented canvas and decline direct output. NULL restores cached
+ * decoder output. */
 bool rwebp_anim_stream_set_output_stride(rwebp_anim_stream_t *stream,
       uint32_t *out, unsigned stride);
 

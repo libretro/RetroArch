@@ -27,6 +27,10 @@
 #include <boolean.h>
 #include <encodings/crc32.h>
 #include <formats/image.h>
+#include <formats/image_orientation.h>
+#include <formats/rwebp.h>
+#include "../image_cms/jpeg_fixtures.h"
+#include "../image_cms/webp_fixtures.h"
 #include <streams/image_texture_file.h>
 
 #define W 24
@@ -343,6 +347,219 @@ static void check_capped(const uint8_t *png, size_t len)
    remove(path);
 }
 
+static void exif16(uint8_t *p, unsigned value, int le)
+{
+   p[le ? 0 : 1] = (uint8_t)value; p[le ? 1 : 0] = (uint8_t)(value >> 8);
+}
+
+static void exif32(uint8_t *p, unsigned value, int le)
+{
+   unsigned i;
+   for (i = 0; i < 4; i++) p[le ? i : 3 - i] = (uint8_t)(value >> (i * 8));
+}
+
+static uint8_t *tag_orientation(const uint8_t *source, size_t len, int jpeg,
+      unsigned orientation, int le, unsigned malformed, size_t *size)
+{
+   uint8_t metadata[32], *out;
+   memset(metadata, 0, sizeof(metadata)); memcpy(metadata, "Exif\0\0", 6);
+   metadata[6] = metadata[7] = le ? 'I' : 'M';
+   exif16(metadata + 8, 42, le); exif32(metadata + 10, 8, le);
+   exif16(metadata + 14, 1, le); exif16(metadata + 16, 0x112, le);
+   exif16(metadata + 18, 3, le); exif32(metadata + 20, 1, le);
+   exif16(metadata + 24, orientation, le);
+   switch (malformed)
+   {
+      case 1: exif32(metadata + 10, 0xFFFFFFFFu, le); break;
+      case 2: exif16(metadata + 18, 4, le); break;
+      case 3: exif32(metadata + 20, 2, le); break;
+      case 4: exif16(metadata + 14, 65535, le); break;
+      case 5: metadata[6] = 'Z'; break;
+   }
+   *size = len + (jpeg ? 36 : 40);
+   out = (uint8_t*)malloc(*size); if (!out) exit(2);
+   if (jpeg)
+   {
+      memcpy(out, source, 2); out[2] = 255; out[3] = 225;
+      out[4] = 0; out[5] = 34; memcpy(out + 6, metadata, 32);
+      memcpy(out + 38, source + 2, len - 2);
+   }
+   else
+   {
+      memcpy(out, source, len); exif32(out + 4, (unsigned)*size - 8, 1);
+      if (len >= 30 && !memcmp(out + 12, "VP8X", 4)) out[20] |= 8;
+      memcpy(out + len, "EXIF", 4); exif32(out + len + 4, 32, 1);
+      memcpy(out + len + 8, metadata, 32);
+   }
+   return out;
+}
+
+/* Destination-to-source table, independent of the forward permutation. */
+static size_t orientation_source(unsigned x, unsigned y, unsigned w, unsigned h, unsigned ori)
+{
+   unsigned sx = x, sy = y;
+   switch (ori)
+   {
+      case 2: sx = w - 1 - x; break;
+      case 3: sx = w - 1 - x; sy = h - 1 - y; break;
+      case 4: sy = h - 1 - y; break;
+      case 5: sx = y; sy = x; break;
+      case 6: sx = y; sy = h - 1 - x; break;
+      case 7: sx = w - 1 - y; sy = h - 1 - x; break;
+      case 8: sx = w - 1 - y; sy = x; break;
+   }
+   return (size_t)sy * w + sx;
+}
+
+static int orientation_matches(const struct texture_image *got, const struct texture_image *ref, unsigned ori)
+{
+   unsigned x, y, w = ori >= 5 ? ref->height : ref->width, h = ori >= 5 ? ref->width : ref->height;
+   if (got->width != w || got->height != h || !got->pixels) return 0;
+   for (y = 0; y < h; y++) for (x = 0; x < w; x++)
+      if (got->pixels[(size_t)y * w + x] != ref->pixels[orientation_source(x, y, ref->width, ref->height, ori)]) return 0;
+   return 1;
+}
+
+static void test_orientation(void)
+{
+   static const uint8_t *sources[] = {jpg_rgb, jpg_prog, webp_lossy_p3, webp_lossless_p3};
+   static const size_t lengths[] = {sizeof(jpg_rgb), sizeof(jpg_prog), sizeof(webp_lossy_p3), sizeof(webp_lossless_p3)};
+   unsigned f, order, ori, le, malformed, cap, bad = 0;
+   for (f = 0; f < 4; f++) for (order = 0; order < 2; order++) for (cap = 0; cap < 2; cap++)
+   {
+      struct texture_image ref;
+      image_texture_request_t req;
+      memset(&req, 0, sizeof(req)); memset(&ref, 0, sizeof(ref)); req.rgba = order != 0;
+      if (!image_texture_load_buffer_sink(NULL, NULL, &ref, f < 2 ? IMAGE_TYPE_JPEG : IMAGE_TYPE_WEBP,
+               sources[f], lengths[f], &req, cap ? 13 : 0,
+               cap ? &image_texture_downscale_sink : NULL)) { bad++; continue; }
+      for (ori = 1; ori <= 8; ori++) for (le = 0; le < 2; le++)
+      {
+         size_t size;
+         uint8_t *tagged = tag_orientation(sources[f], lengths[f], f < 2, ori, le, 0, &size);
+         struct texture_image got;
+         memset(&got, 0, sizeof(got));
+         if (!image_texture_load_buffer_sink(NULL, NULL, &got, f < 2 ? IMAGE_TYPE_JPEG : IMAGE_TYPE_WEBP,
+                  tagged, size, &req, cap ? 13 : 0, cap ? &image_texture_downscale_sink : NULL)
+               || !orientation_matches(&got, &ref, ori)) bad++;
+         image_texture_free(&got); free(tagged);
+      }
+      for (malformed = 0; malformed < 6; malformed++)
+      {
+         size_t size;
+         uint8_t *tagged = tag_orientation(sources[f], lengths[f], f < 2, malformed ? 6 : 9, 1, malformed, &size);
+         struct texture_image got;
+         memset(&got, 0, sizeof(got));
+         if (!image_texture_load_buffer_sink(NULL, NULL, &got, f < 2 ? IMAGE_TYPE_JPEG : IMAGE_TYPE_WEBP,
+                  tagged, size, &req, cap ? 13 : 0, cap ? &image_texture_downscale_sink : NULL)
+               || !orientation_matches(&got, &ref, 1)) bad++;
+         image_texture_free(&got); free(tagged);
+      }
+      image_texture_free(&ref);
+   }
+   for (f = 0; f < 4; f++)
+   {
+      size_t size, avail;
+      uint8_t *tagged = tag_orientation(sources[f], lengths[f], f < 2, 6, 1, 0, &size);
+      image_texture_request_t req;
+      struct texture_image ref, got;
+      image_loader_t *loader;
+      enum image_loader_state status;
+      memset(&req, 0, sizeof(req)); memset(&ref, 0, sizeof(ref)); memset(&got, 0, sizeof(got));
+      if (!image_texture_load_buffer_request(&ref, f < 2 ? IMAGE_TYPE_JPEG : IMAGE_TYPE_WEBP,
+               sources[f], lengths[f], &req, NULL, NULL)) { bad++; free(tagged); continue; }
+      loader = image_loader_new(f < 2 ? IMAGE_TYPE_JPEG : IMAGE_TYPE_WEBP, &req);
+      for (avail = 1; avail < size; avail++)
+         if (image_loader_ready(f < 2 ? IMAGE_TYPE_JPEG : IMAGE_TYPE_WEBP, tagged, avail)) break;
+      if (!loader || !image_loader_start(loader, tagged, size, avail)) bad++;
+      else
+      {
+         status = IMAGE_LOADER_WAIT;
+         for (; avail <= size; avail++)
+         {
+            image_loader_set_avail(loader, avail);
+            do { status = image_loader_step(loader, NULL, 0); } while (status == IMAGE_LOADER_RUNNING);
+            if (status == IMAGE_LOADER_ERROR || status == IMAGE_LOADER_DONE) break;
+         }
+         if (status != IMAGE_LOADER_DONE || !image_loader_finish(loader, &got)
+               || !orientation_matches(&got, &ref, 6)) bad++;
+      }
+      image_loader_free(loader); image_texture_free(&got); image_texture_free(&ref); free(tagged);
+   }
+   {
+      size_t size, at = 0;
+      uint8_t *tagged = tag_orientation(jpg_rgb, sizeof(jpg_rgb), 1, 8, 0, 0, &size);
+      uint8_t *many = (uint8_t*)malloc(size + 160);
+      unsigned marker, ori = 0;
+      struct texture_image ref, got;
+      image_texture_request_t req;
+      int scan;
+      memcpy(many, tagged, 2);
+      for (marker = 0; marker < 40; marker++) { many[2 + marker * 4] = 255; many[3 + marker * 4] = 254; many[4 + marker * 4] = 0; many[5 + marker * 4] = 2; }
+      memcpy(many + 162, tagged + 2, size - 2);
+      scan = image_orientation_scan(tagged, size, 12, 1, &at, &ori);
+      if (scan != -1 || ori) bad++;
+      do { scan = image_orientation_scan(tagged, size, size, 1, &at, &ori); } while (!scan);
+      if (scan != 1 || ori != 8) bad++;
+      memset(&ref, 0, sizeof(ref)); memset(&got, 0, sizeof(got)); memset(&req, 0, sizeof(req));
+      if (!image_texture_load_buffer_request(&ref, IMAGE_TYPE_JPEG, jpg_rgb, sizeof(jpg_rgb), &req, NULL, NULL)
+            || !image_texture_load_buffer_request(&got, IMAGE_TYPE_JPEG, many, size + 160, &req, NULL, NULL)
+            || !orientation_matches(&got, &ref, 8)) bad++;
+      image_texture_free(&ref); image_texture_free(&got); free(many); free(tagged);
+   }
+   CHECK(!bad, "JPEG/WebP orientation: eight transforms, endian variants, row sinks and malformed metadata");
+   {
+      unsigned w = 257, h = 263, x, y, steps = 0;
+      uint32_t *p = (uint32_t*)malloc((size_t)w * h * 4);
+      struct image_orientation_pixels state;
+      int status;
+      memset(&state, 0, sizeof(state));
+      for (x = 0; x < w * h; x++) p[x] = x;
+      do { status = image_orientation_pixels_step(&state, p, &w, &h, 6); steps++; } while (!status);
+      bad = status != 1 || steps <= 1 || w != 263 || h != 257;
+      for (y = 0; y < h; y++) for (x = 0; x < w; x++) if (p[(size_t)y * w + x] != orientation_source(x, y, 257, 263, 6)) bad++;
+      free(p); CHECK(!bad, "orientation permutation resumes a long rectangular cycle across bounded steps");
+   }
+}
+
+static void test_animation_orientation(void)
+{
+   unsigned ori, order, frame, bad = 0;
+   for (ori = 1; ori <= 8; ori++) for (order = 0; order < 2; order++)
+   {
+      size_t size;
+      uint8_t *tagged = tag_orientation(webp_anim_p3, sizeof(webp_anim_p3), 0, ori, 0, 0, &size);
+      rwebp_anim_stream_t *a = rwebp_anim_stream_open(webp_anim_p3, sizeof(webp_anim_p3));
+      rwebp_anim_stream_t *b = rwebp_anim_stream_open(tagged, size), *partial;
+      unsigned aw, ah, bw, bh;
+      int more = 0, ad, bd;
+      const uint32_t *ap, *bp;
+      partial = rwebp_anim_stream_open_avail(tagged, size, sizeof(webp_anim_p3), &more);
+      if (partial || !more) bad++;
+      rwebp_anim_stream_close(partial);
+      if (!a || !b) { bad++; rwebp_anim_stream_close(a); rwebp_anim_stream_close(b); free(tagged); continue; }
+      rwebp_anim_stream_set_argb(a, order); rwebp_anim_stream_set_argb(b, order);
+      rwebp_anim_stream_get_info(a, &aw, &ah, NULL, NULL); rwebp_anim_stream_get_info(b, &bw, &bh, NULL, NULL);
+      if (bw != (ori >= 5 ? ah : aw) || bh != (ori >= 5 ? aw : ah)) bad++;
+      for (frame = 0; frame < 2; frame++)
+      {
+         while ((ap = rwebp_anim_stream_next(a, &ad)) != NULL)
+         {
+            struct texture_image ref, got;
+            bp = rwebp_anim_stream_next(b, &bd);
+            memset(&ref, 0, sizeof(ref)); memset(&got, 0, sizeof(got));
+            ref.pixels = (uint32_t*)ap; ref.width = aw; ref.height = ah;
+            got.pixels = (uint32_t*)bp; got.width = bw; got.height = bh;
+            if (!bp || ad != bd || !orientation_matches(&got, &ref, ori)) bad++;
+         }
+         if (rwebp_anim_stream_next(b, &bd)) bad++;
+         rwebp_anim_stream_rewind(a); rwebp_anim_stream_rewind(b);
+      }
+      rwebp_anim_stream_close(a); rwebp_anim_stream_close(b); free(tagged);
+   }
+   CHECK(!bad, "animated WebP orientation preserves canvas composition, frame delays, channel orders and rewind");
+}
+
 int main(void)
 {
    size_t len = 0, apng_len = 0;
@@ -566,6 +783,8 @@ int main(void)
       CHECK(ok, "image_texture_set_run calls every index exactly once");
    }
 
+   test_orientation();
+   test_animation_orientation();
    image_texture_free(&ref);
    free(png);
    free(apng);

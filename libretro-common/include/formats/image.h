@@ -290,7 +290,9 @@ enum image_loader_state
 bool image_loader_ready(enum image_type_enum type,
       const void *buf, size_t avail);
 
-/* A loader for a still of @type. @req may be NULL for the ordinary
+/* A loader for a still of @type. JPEG/WebP EXIF orientation is applied
+ * after any row-sink reduction; returned dimensions match displayed pixels.
+ * Raw codec row APIs retain coded order. @req may be NULL for the ordinary
  * image. NULL when out of memory. */
 image_loader_t *image_loader_new(enum image_type_enum type,
       const image_texture_request_t *req);
