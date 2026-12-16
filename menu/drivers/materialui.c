@@ -13731,6 +13731,16 @@ static void materialui_toggle(void *userdata, bool menu_on)
    /* A release outside the menu never reaches materialui_pointer_up(). */
    if (!menu_on)
    {
+      /* Stop touch motion without cancelling navigation to a selected row. */
+      menu_state_get_ptr()->input_state.pointer.y_accel = 0.0f;
+      mui->pointer.y_accel = 0.0f;
+      if (mui->flags & MUI_FLAG_OVERSCROLL_ACTIVE)
+      {
+         mui->scroll_y = mui->overscroll_target;
+         mui->overscroll_velocity = 0.0f;
+         mui->flags &= ~MUI_FLAG_OVERSCROLL_ACTIVE;
+      }
+
       mui->ignore_launch_press = false;
       mui->pointer_outside_list = false;
       mui->touch_feedback_alpha = 0.0f;

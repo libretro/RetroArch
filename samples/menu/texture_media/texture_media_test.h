@@ -806,6 +806,27 @@ int main(int argc,char **argv)
       CHECK("reopening ends scrollbar drag and restores thumbnail timing",
             !(viewer->flags & MUI_FLAG_SCROLLBAR_DRAGGED)
             && gfx_thumb_get_ptr()->stream_delay == viewer->thumbnail_stream_delay);
+      {
+         float scroll = viewer->scroll_y;
+         viewer->scroll_y = 32.0f;
+         menu_st->input_state.pointer.y_accel = 6.0f;
+         materialui_toggle(viewer, false);
+         materialui_toggle(viewer, true);
+         CHECK("closing stops swipe momentum without losing list position",
+               menu_st->input_state.pointer.y_accel == 0.0f
+               && viewer->scroll_y == 32.0f);
+         viewer->scroll_y = -12.0f;
+         viewer->pointer.y_accel = 4.0f;
+         materialui_pointer_up(viewer, 0, 0, 0, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+         CHECK("release starts a spring above the first row",
+               viewer->flags & MUI_FLAG_OVERSCROLL_ACTIVE);
+         materialui_toggle(viewer, false);
+         materialui_toggle(viewer, true);
+         CHECK("reopening settles overscroll at the list boundary",
+               !(viewer->flags & MUI_FLAG_OVERSCROLL_ACTIVE)
+               && viewer->overscroll_velocity == 0.0f && viewer->scroll_y == 0.0f);
+         viewer->scroll_y = scroll;
+      }
       config_get_ptr()->bools.input_menu_singleclick_playlists = single_click;
    }
    test_prepare(viewer);
