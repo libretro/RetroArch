@@ -19,6 +19,14 @@
  * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+/*
+ * What it implements: batch image work using GCD, worker threads or a
+ * serial fallback, with worker cleanup hooks.
+ *
+ * What it does not implement: a persistent asynchronous job queue; the
+ * batch completes before return.
+ */
+
 #include <stdlib.h>
 #include <string.h>
 

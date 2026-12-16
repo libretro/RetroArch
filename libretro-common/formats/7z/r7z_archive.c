@@ -45,6 +45,14 @@
  * end of the buffer.
  */
 
+/*
+ * What it implements: 7z reading with Copy, LZMA/LZMA2, Delta, BCJ and
+ * BCJ2, encoded headers, solid folders and empty entries.
+ *
+ * What it does not implement: archive writing, encryption, multi-volume
+ * archives, external streams or arbitrary coder graphs.
+ */
+
 #include <stdlib.h>
 #include <string.h>
 

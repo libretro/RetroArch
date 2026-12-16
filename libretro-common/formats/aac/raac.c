@@ -47,7 +47,7 @@
  * What it does not implement: other object types (Main, SSR, LTP -
  * refused at open), downmixing, LATM/LOAS framing and walking
  * ADTS streams (the caller supplies the AudioSpecificConfig and raw
- * access units, as rmp4 does), and encoding. */
+ * access units, as rmp4 does). AAC-LC encoding lives in raac_encode.c. */
 
 #include <stdlib.h>
 #include <string.h>

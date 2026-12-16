@@ -4,9 +4,15 @@
 
     bitstream.c
 
-    Helper classes for reading/writing at the bit level.
+    Helpers for reading at the bit level.
 
 ***************************************************************************/
+
+/*
+ * What it implements: CHD bitstream reads from supplied buffers.
+ *
+ * What it does not implement: CHD map parsing or compression by itself.
+ */
 
 #include <stdlib.h>
 #include <libchdr/bitstream.h>

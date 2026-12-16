@@ -20,6 +20,15 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+/*
+ * What it implements: GIF first-image decoding with LZW, interlacing,
+ * palettes and transparency into a caller-selected four-byte pixel
+ * order.
+ *
+ * What it does not implement: animated-frame playback, GIF encoding or
+ * application-extension metadata exposure.
+ */
+
 #include <stdlib.h>
 #include <string.h>
 

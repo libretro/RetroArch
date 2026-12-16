@@ -12,16 +12,19 @@
  * the stts/ctts/stss/stsz/stsc/stco|co64 tables to place every sample)
  * - as well as fragmented files (moof/traf/trun with trex defaults),
  * streaming the samples out in file order either way.  Recognised
- * codecs: H.264, VP8, VP9, AAC, Vorbis and Opus.
+ * codecs: H.264, H.265, VP8, VP9, AV1, AC-3, AAC, Vorbis and Opus.
  *
  * The whole input is supplied up front and borrowed, not copied;
  * returned packet pointers alias into it.  Opus setup data is the one
  * exception: the dOps payload is repacked into an OpusHead held by the
  * demuxer (see rmp4.h).
  *
- * What it does not implement: seeking (delivery is file order only),
- * edit lists (elst is ignored, so encoder-delay trimming is the
- * caller's concern), encrypted streams, and muxing.
+ * Edit lists expose an optional leading empty edit and one unity-rate
+ * media edit for startup delay, trim and play length; callers apply them.
+ *
+ * What it does not implement: general edit timelines or non-unity edit
+ * rates, encrypted streams or timestamp-based seek positioning. Samples
+ * are delivered in file order. MP4 writing lives in rmp4_mux.c.
  *
  * SPDX-License-Identifier: MIT  (RetroArch libretro-common)
  */

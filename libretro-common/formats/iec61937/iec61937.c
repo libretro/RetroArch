@@ -17,6 +17,14 @@
  * WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+/*
+ * What it implements: IEC 61937 burst packing and codec-specific
+ * wrappers for compressed audio passthrough.
+ *
+ * What it does not implement: audio decoding, encoding or device
+ * delivery.
+ */
+
 #include <string.h>
 
 #include <formats/iec61937.h>

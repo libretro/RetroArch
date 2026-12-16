@@ -30,6 +30,13 @@
  * caller's buffer.
  */
 
+/*
+ * What it implements: in-place 7z branch conversion and delta decoding.
+ *
+ * What it does not implement: archive parsing, entropy decoding or
+ * filter encoding.
+ */
+
 #include <string.h>
 
 #include <7z/r7z_filters.h>

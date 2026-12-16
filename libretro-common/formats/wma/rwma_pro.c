@@ -1,6 +1,14 @@
 /* MIT: Copyright (c) 2026 Cole Springer and The RetroArch team.
  * C89 adaptation of WaxFlow codec/wmapro (2f448c9435fd).
  * See COPYING.MIT, COPYING.MIT.WaxFlow and PROVENANCE.md. */
+/*
+ * What it implements: WMA Pro packet and raw XMA frame decoding to
+ * borrowed float planes, with raw-XMA history capture/restore.
+ *
+ * What it does not implement: encoding or recovery of the WMA Pro
+ * packet path after a sequence discontinuity.
+ */
+
 #include "rwma_internal.h"
 #include "rwma_mdct.h"
 #include "rwma_pro_data.h"

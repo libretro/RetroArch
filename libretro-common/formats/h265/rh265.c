@@ -89,11 +89,12 @@
  * transform-skip carve-out in 8.6.3 only applies to the
  * range-extension sizes.
  *
- * What it does not implement: 4:2:2,
- * 4:4:4 and monochrome, bit depths above 10, tiles, dependent slice
- * segments, PCM, transquant bypass, constrained intra prediction,
- * and encoding.  Out-of-scope streams are refused at the
- * parameter-set or slice level rather than decoded wrongly.
+ * Transquant bypass reconstructs lossless CU residuals directly, and
+ * constrained intra prediction excludes inter-coded neighbours.
+ *
+ * What it does not implement: 4:2:2, 4:4:4 and monochrome, bit depths
+ * above 10, tiles, dependent slice segments, PCM or encoding. Out-of-scope
+ * streams are refused at the parameter-set or slice level.
  *
  * The CABAC context-init tables, coefficient scan orders and the
  * significance-map context maps are extracted programmatically from
@@ -2169,8 +2170,8 @@ static int rh265_coeff_abs_remaining(rh265_cabac *cb, int rice)
    }
 }
 
-/* residual_coding (7.3.8.11 / 9.3.4.2.5-7), Main profile: no scaling
- * lists, no transquant bypass, no RDPCM, no persistent Rice adaptation.
+/* residual_coding (7.3.8.11 / 9.3.4.2.5-7), with scaling lists and
+ * transquant bypass; no range-extension RDPCM or persistent Rice adaptation.
  * Decodes, dequantises, inverse-transforms and adds one TB. */
 static int rh265_residual_coding(rh265_dec *d, int x0, int y0,
       int log2_size, int scan_idx, int c_idx, int intra_mode)

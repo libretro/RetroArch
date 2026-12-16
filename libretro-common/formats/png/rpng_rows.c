@@ -22,6 +22,14 @@
 
 /* A PNG a row at a time; see <formats/rpng_rows.h>. */
 
+/*
+ * What it implements: incremental PNG scanline decoding with chunk
+ * checks, unfiltering and colour conversion.
+ *
+ * What it does not implement: image encoding; whole-image and APNG
+ * orchestration live in the neighbouring drivers.
+ */
+
 #include <stdlib.h>
 #include <string.h>
 

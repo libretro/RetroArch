@@ -2,6 +2,14 @@
  * SPDX-License-Identifier: MIT
  */
 
+/*
+ * What it implements: PyroWave image reconstruction and encoding over
+ * the coefficient-block layer.
+ *
+ * What it does not implement: network session handling; RPWS framing
+ * lives in rpyrowave_stream.c.
+ */
+
 #include <stdlib.h>
 #include <math.h>
 #include <string.h>

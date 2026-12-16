@@ -33,6 +33,13 @@
  * 2i and 2i+1, never above where the head's octet for block i sat,
  * which has been read by then, so no other buffer is needed. */
 
+/*
+ * What it implements: Wii/GameCube CISO block-map reads, omitted zero
+ * blocks and caller-supplied byte ranges.
+ *
+ * What it does not implement: PSP CSO/ZISO compression or CISO writing.
+ */
+
 #include <stdlib.h>
 #include <string.h>
 

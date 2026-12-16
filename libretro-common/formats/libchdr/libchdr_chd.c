@@ -37,6 +37,14 @@
 
 ***************************************************************************/
 
+/*
+ * What it implements: CHD header, map, metadata and hunk reading
+ * through libchdr, with parent references and compiled codecs.
+ *
+ * What it does not implement: CHD creation, hunk writing or metadata
+ * editing.
+ */
+
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>

@@ -1,4 +1,12 @@
 /* Copyright (C) 2026 The RetroArch team. SPDX-License-Identifier: MIT */
+/*
+ * What it implements: version-1 RPWS configuration, fragmented
+ * video/PCM records and borrowed-buffer stream progress.
+ *
+ * What it does not implement: Pyrolight, Polaris or GameStream session
+ * protocols; RPWS is described in STREAM.md.
+ */
+
 #include <formats/rpyrowave_stream.h>
 #include <stdlib.h>
 #include <string.h>

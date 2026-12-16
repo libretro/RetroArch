@@ -35,6 +35,14 @@
  * assumes a stream is as long as the others imply.
  */
 
+/*
+ * What it implements: BCJ2 reconstruction from its four input streams
+ * with bounded range decoding.
+ *
+ * What it does not implement: 7z container parsing or BCJ2 encoding;
+ * r7z_archive supplies the streams.
+ */
+
 #include <string.h>
 
 #include <7z/r7z_bcj2.h>

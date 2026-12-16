@@ -37,6 +37,13 @@
 
 ***************************************************************************/
 
+/*
+ * What it implements: LZMA and CD-LZMA hunk decompression for libchdr.
+ *
+ * What it does not implement: LZMA compression or standalone archive
+ * parsing.
+ */
+
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>

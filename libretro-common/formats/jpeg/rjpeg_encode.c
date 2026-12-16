@@ -24,6 +24,14 @@
  * the forward DCT is the scaled one of Arai, Agui and Nakajima, its
  * output scaling folded into the quantiser's divisors. */
 
+/*
+ * What it implements: 8-bit baseline JPEG encoding from full-range
+ * BT.601 4:2:0 or 4:2:2 planes.
+ *
+ * What it does not implement: progressive, arithmetic, lossless or
+ * high-bit-depth JPEG encoding.
+ */
+
 #include <string.h>
 
 #include <formats/rjpeg_encode.h>

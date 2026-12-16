@@ -20,6 +20,12 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+/*
+ * What it implements: WebVTT cue parsing and text/entity handling.
+ *
+ * What it does not implement: subtitle rendering or WebVTT encoding.
+ */
+
 #include <float.h>
 #include <limits.h>
 #include <stdlib.h>

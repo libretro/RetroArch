@@ -61,6 +61,14 @@
  * Style: C89, no declarations after statements, no // comments.
  */
 
+/*
+ * What it implements: MPEG program-stream pack/PES parsing and
+ * elementary-payload delivery with timestamps.
+ *
+ * What it does not implement: elementary audio/video decoding or
+ * program-stream muxing.
+ */
+
 #include <stdlib.h>
 #include <string.h>
 

@@ -24,6 +24,15 @@
  * range of 7.7.1, and the transforms of 7.9.4 with the window of
  * 7.33. Section numbers are given where the code follows the text. */
 
+/*
+ * What it implements: AC-3 decoding and independent E-AC-3 decoding at
+ * 32, 44.1 and 48 kHz, with coupling, rematrixing and PCM output.
+ *
+ * What it does not implement: E-AC-3 dependent-substream assembly,
+ * spectral extension, enhanced coupling, adaptive hybrid transforms
+ * or reduced-rate decoding.
+ */
+
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>

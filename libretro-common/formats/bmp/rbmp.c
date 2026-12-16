@@ -33,7 +33,8 @@
  * colour space (calibrated RGB, or an embedded ICC profile read where
  * it lies) is converted to sRGB: a palette once, other pixels a row
  * at a time as they are made.
- * A matching encoder (24/32-bit uncompressed) lives in
+ * What it does not implement: OS/2 extended headers or linked external
+ * colour profiles. A matching encoder (24/32-bit uncompressed) lives in
  * rbmp_encode.c. */
 
 #include <stdio.h>

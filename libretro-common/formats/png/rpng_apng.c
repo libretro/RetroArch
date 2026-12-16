@@ -43,6 +43,13 @@
  * is present.
  */
 
+/*
+ * What it implements: APNG frame streaming and canvas composition using
+ * PNG frame decoding, blend and disposal operations.
+ *
+ * What it does not implement: APNG encoding or MNG/JNG playback.
+ */
+
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>

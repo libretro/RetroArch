@@ -23,6 +23,14 @@
  * SOFTWARE.
  */
 
+/*
+ * What it implements: raw, DVD-Video and Blu-ray LPCM header/layout
+ * handling and sample conversion.
+ *
+ * What it does not implement: compressed audio decoding, resampling or
+ * container demuxing.
+ */
+
 #include <string.h>
 
 #include <formats/rlpcm.h>

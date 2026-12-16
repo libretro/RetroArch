@@ -39,6 +39,14 @@
  * decoder's output is the encoder's input with its polarity inverted;
  * this one keeps the input's polarity, as PPSSPP's decoder does. */
 
+/*
+ * What it implements: mono/stereo ATRAC3 frame decoding, including
+ * joint stereo, s16/float output and history snapshots.
+ *
+ * What it does not implement: ATRAC encoding or whole-container
+ * demuxing; the caller supplies complete frames.
+ */
+
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>

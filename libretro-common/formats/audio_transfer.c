@@ -32,7 +32,8 @@
  * Each codec sits behind its own arm, compiled in by its HAVE_ flag:
  * WAV (rwav), FLAC (rflac), Ogg Vorbis (rvorbis), MP3 (rmp3's stream
  * interface), Opus (ropus), AAC-LC (raac) and tracker modules
- * (rmodtracker).  The arms own whatever adaptation their codec needs -
+ * (rmodtracker), plus the AC-3/E-AC-3, LPCM, ATRAC3/ATRAC3plus/ATRAC9
+ * and WMA paths enabled by their build flags. The arms own codec adaptation -
  * walking Ogg pages into packets, feeding rflac and rmp3 their spans,
  * batching ropus packets, stepping raac access units - so that the
  * caller sees the same four calls whichever format it was handed.

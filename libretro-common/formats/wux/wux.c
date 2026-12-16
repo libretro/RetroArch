@@ -38,6 +38,13 @@
  * name a sector many times; a run of the WUD is one request only
  * where the array keeps its sectors in the same order. */
 
+/*
+ * What it implements: WUX sector-index reads and translation into
+ * caller-supplied WUD byte ranges.
+ *
+ * What it does not implement: WUX writing or WUD content decryption.
+ */
+
 #include <stdlib.h>
 #include <string.h>
 

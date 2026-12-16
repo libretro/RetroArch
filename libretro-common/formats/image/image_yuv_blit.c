@@ -20,6 +20,14 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+/*
+ * What it implements: 8-bit 4:2:0 YUV conversion to/from packed RGB
+ * and to UYVY, with BT.601/709 full/limited-range coefficients.
+ *
+ * What it does not implement: video bitstream parsing or
+ * reconstruction.
+ */
+
 #include <stddef.h>
 #include <string.h>
 

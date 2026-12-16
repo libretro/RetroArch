@@ -31,6 +31,14 @@
  * as loud). B, one number a frame, is searched for the frame's bits;
  * no step is finer than 60 dB under the frame's loudest band. */
 
+/*
+ * What it implements: AAC-LC encoding of mono or stereo PCM with
+ * 1024-sample frames and raw or ADTS output.
+ *
+ * What it does not implement: HE-AAC encoding, multichannel encoding
+ * beyond stereo or LATM/LOAS muxing.
+ */
+
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>

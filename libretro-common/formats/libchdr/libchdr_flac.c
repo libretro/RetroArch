@@ -8,6 +8,14 @@
 
 ***************************************************************************/
 
+/*
+ * What it implements: FLAC sample decoding for CHD through rflac,
+ * including raw-frame streams and byte-order conversion.
+ *
+ * What it does not implement: FLAC encoding or whole CHD container
+ * parsing.
+ */
+
 #include <string.h>
 #include <boolean.h>
 

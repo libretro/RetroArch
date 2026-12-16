@@ -38,6 +38,14 @@
  * A-Z folded to a-z, and archives made by other tools hold directories
  * out of order and names more than once. So does this reader. */
 
+/*
+ * What it implements: ZAR archive tree lookup and block reads with
+ * caller-supplied byte ranges.
+ *
+ * What it does not implement: archive creation in this reader;
+ * zar_write.c provides the writer.
+ */
+
 #include <stdlib.h>
 #include <string.h>
 

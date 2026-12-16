@@ -38,6 +38,14 @@
  * block. See r7z_lzma.h.
  */
 
+/*
+ * What it implements: one-shot LZMA decoding directly into caller-owned
+ * output.
+ *
+ * What it does not implement: incremental input; r7z_lzma_stream
+ * provides that interface.
+ */
+
 #include <string.h>
 
 #include <7z/r7z_lzma.h>

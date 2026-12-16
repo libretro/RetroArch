@@ -27,6 +27,14 @@
  * H.264 (avc1, with its avcC extradata) and H.265 (hvc1/hev1, with
  * hvcC) added to the codec dispatch. */
 
+/*
+ * What it implements: MP4 video-to-image and animation dispatch through
+ * software decoders and available hardware backends.
+ *
+ * What it does not implement: decoding a codec without a compiled
+ * software path or compatible hardware backend.
+ */
+
 #include <stdlib.h>
 #include <string.h>
 

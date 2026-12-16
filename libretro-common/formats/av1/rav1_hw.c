@@ -1,4 +1,12 @@
 /* SPDX-License-Identifier: MIT */
+/*
+ * What it implements: AV1 hardware-backend registration and configured
+ * session opening with output-operation validation.
+ *
+ * What it does not implement: software AV1 reconstruction or encoding;
+ * decoding capabilities depend on the registered backend.
+ */
+
 #include <formats/rav1_hw.h>
 #include <retro_atomic.h>
 

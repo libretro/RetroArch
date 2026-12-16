@@ -20,6 +20,13 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+/*
+ * What it implements: SRT subtitle parsing into timed text cues.
+ *
+ * What it does not implement: subtitle rendering, SRT writing or
+ * styled-text layout.
+ */
+
 #include <stdlib.h>
 #include <string.h>
 #include <formats/rsubtitle_srt.h>

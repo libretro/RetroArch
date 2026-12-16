@@ -1,4 +1,13 @@
 /* Copyright (C) 2026 The RetroArch team. SPDX-License-Identifier: MIT */
+/*
+ * What it implements: DVD program-stream/private-packet handling,
+ * LPCM/AC-3 packet assembly, SPU parsing, IFO navigation tables and VOB
+ * source ranges.
+ *
+ * What it does not implement: DVD virtual-machine command execution,
+ * CSS decryption or disc authoring.
+ */
+
 #include <stdlib.h>
 #include <string.h>
 

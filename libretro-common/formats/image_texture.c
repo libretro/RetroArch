@@ -20,6 +20,14 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+/*
+ * What it implements: texture image loading and lifetime management
+ * through compiled image backends.
+ *
+ * What it does not implement: decoding formats whose backend is absent
+ * from the build.
+ */
+
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>

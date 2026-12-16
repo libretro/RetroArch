@@ -37,6 +37,13 @@
 
 ***************************************************************************/
 
+/*
+ * What it implements: CHD FLAC and CD-FLAC hunk decoding and CD data
+ * reconstruction.
+ *
+ * What it does not implement: FLAC compression or CHD writing.
+ */
+
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>

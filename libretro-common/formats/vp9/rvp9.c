@@ -8,14 +8,14 @@
  * management and the full loop filter), developed and verified
  * byte-identical against libvpx across intra and inter test corpora.
  *
- * What it implements: profile 0 (8-bit 4:2:0) streams, tiled or not,
- * including show-existing-frame and full reference-slot management; see
- * <formats/rvp9.h> for the exact limits and the public API.
+ * What it implements: profile 0 (8-bit) and profile 2 (10-bit) 4:2:0
+ * streams, tiled or not, segmentation maps and all four segment features,
+ * show-existing-frame and reference-slot management; see <formats/rvp9.h>.
  *
- * What it does not implement: profiles 1-3 (10/12-bit and 4:2:2/4:4:4
- * sampling), segmentation, reference-frame scaling (all references must
- * match the frame size), and encoding.  Out-of-scope streams are
- * refused at the header stage.
+ * What it does not implement: profiles 1/3 (4:2:2/4:4:4 sampling),
+ * 12-bit reconstruction, scaled reference frames or encoding. Unsupported
+ * profiles/depths are refused before reconstruction; reference dimensions
+ * are checked when the inter frame's reference slots are resolved.
  *
  * SPDX-License-Identifier: MIT  (RetroArch libretro-common)
  */
@@ -3248,8 +3248,8 @@ int rvp9_decode_frame(rvp9_dec *d, const uint8_t *data, size_t len,
 /* ==================================================================== */
 /* High-bit-depth (10-bit, VP9 profile 2) instantiation of the          */
 /* reconstruction layer: uint16 pixels, int32 transform intermediates   */
-/* (HIGHBD_WRAPLOW), scaled loop-filter domain.  Scalar only; SIMD is   */
-/* compiled out of this copy.  12-bit stays gated (-15) for now.        */
+/* (HIGHBD_WRAPLOW), scaled loop-filter domain, and SSE2/NEON loop     */
+/* filter and convolution kernels. 12-bit reconstruction returns -15. */
 /* ==================================================================== */
 #define RVP9_RECON_HBD   1
 #define RVP9_PIXEL       uint16_t

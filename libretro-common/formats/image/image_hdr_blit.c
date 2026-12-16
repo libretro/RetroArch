@@ -30,6 +30,14 @@
  * names keep the rwebm_video_ prefix for API stability (they are declared in
  * formats/rwebm_video.h and were originally defined there). */
 
+/*
+ * What it implements: HDR image conversion and tone mapping through the
+ * shared image output paths.
+ *
+ * What it does not implement: compressed image decoding or display-
+ * device configuration.
+ */
+
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>

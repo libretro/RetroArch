@@ -32,6 +32,13 @@
  * no obligation to present it whole.
  */
 
+/*
+ * What it implements: incremental LZMA2 chunk framing, state resets and
+ * stored chunks over r7z_lzma_stream.
+ *
+ * What it does not implement: LZMA2 encoding or 7z container parsing.
+ */
+
 #include <string.h>
 
 #include <7z/r7z_lzma2.h>

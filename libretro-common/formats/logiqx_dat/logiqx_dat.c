@@ -20,6 +20,14 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+/*
+ * What it implements: Logiqx XML DAT parsing, game iteration and
+ * indexed exact-name lookup.
+ *
+ * What it does not implement: DAT writing or validation against a
+ * Logiqx DTD.
+ */
+
 #include <stdint.h>
 
 #include <string/stdstring.h>

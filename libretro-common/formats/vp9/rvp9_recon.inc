@@ -11,8 +11,8 @@
  *      partition recursion
  *   3: frame decode body (rvp9_decode_frame_impl)
  *   4: loop filter kernels + convolve/inter prediction + LF frame walk
- * A second, uint16 high-bit-depth instantiation of these parts follows
- * in a later stage. */
+ * rvp9.c also instantiates these parts with uint16 pixels for 10-bit
+ * reconstruction, including SSE2/NEON filter and convolution kernels. */
 
 #if RVP9_RECON_PART == 1
 

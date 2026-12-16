@@ -1,6 +1,13 @@
 /* MIT: Copyright (c) 2026 Cole Springer and The RetroArch team.
  * C89 adaptation of WaxFlow codec/wma, commit 2f448c9435fd.
  * See COPYING.MIT.WaxFlow and PROVENANCE.md. */
+/*
+ * What it implements: WMA1/WMA2 frame decoding with exponent coding,
+ * noise coding, variable blocks and reservoir input.
+ *
+ * What it does not implement: WMA encoding or ASF container parsing.
+ */
+
 #include "rwma_internal.h"
 #include "rwma_mdct.h"
 #include "rwma_standard_data.h"

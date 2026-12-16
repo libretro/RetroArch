@@ -20,6 +20,15 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+/*
+ * What it implements: shared still-image and animation dispatch to
+ * compiled backends, as detailed in the capability table below.
+ *
+ * What it does not implement: capabilities missing from an individual
+ * backend; unsupported calls return that interface's failure or empty
+ * result.
+ */
+
 #include <stdint.h>
 #include <string.h>
 #include <stdlib.h>

@@ -16,6 +16,14 @@
 
 ***************************************************************************/
 
+/*
+ * What it implements: CD sector layout, ECC and EDC helpers for CHD
+ * data.
+ *
+ * What it does not implement: disc image container parsing or optical-
+ * drive I/O.
+ */
+
 #include <string.h>
 
 #include <libchdr/cdrom.h>

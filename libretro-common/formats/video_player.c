@@ -20,6 +20,14 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+/*
+ * What it implements: shared video-player state and codec/container
+ * playback dispatch.
+ *
+ * What it does not implement: a replacement decoder for codecs absent
+ * from the build or the selected hardware backend.
+ */
+
 #include <stdlib.h>
 #include <string.h>
 

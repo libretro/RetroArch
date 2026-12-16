@@ -20,6 +20,13 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+/*
+ * What it implements: uncompressed BMP encoding from pixel data.
+ *
+ * What it does not implement: BMP decoding, RLE encoding or embedded
+ * JPEG/PNG encoding.
+ */
+
 #include <stdlib.h>
 #include <string.h>
 

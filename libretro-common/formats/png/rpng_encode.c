@@ -20,6 +20,13 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+/*
+ * What it implements: PNG encoding from caller-supplied pixels through
+ * the rpng encoder interface.
+ *
+ * What it does not implement: APNG encoding or image decoding.
+ */
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

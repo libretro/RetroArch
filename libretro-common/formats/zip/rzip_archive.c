@@ -20,6 +20,14 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+/*
+ * What it implements: ZIP/ZIP64 central-directory reads and
+ * stored/deflated member extraction from memory or positioned reads.
+ *
+ * What it does not implement: ZIP writing, encrypted members, multi-
+ * disk archives or compression methods other than stored/deflate.
+ */
+
 #include <stdlib.h>
 #include <string.h>
 

@@ -23,6 +23,14 @@
  * SOFTWARE.
  */
 
+/*
+ * What it implements: DTS core and extension frame-header parsing and
+ * conversion of 14/16-bit, big/little-endian core packing.
+ *
+ * What it does not implement: DTS audio synthesis, extension decoding
+ * or encoding.
+ */
+
 #include <string.h>
 
 #include <formats/rdts.h>

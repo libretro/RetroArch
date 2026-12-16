@@ -37,6 +37,13 @@
 
 ***************************************************************************/
 
+/*
+ * What it implements: zlib and CD-zlib hunk decompression for libchdr.
+ *
+ * What it does not implement: zlib compression or whole CHD container
+ * parsing.
+ */
+
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>

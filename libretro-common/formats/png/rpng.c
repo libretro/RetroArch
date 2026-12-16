@@ -25,8 +25,9 @@
  * What it implements: all PNG colour types at their legal bit depths
  * (greyscale 1-16, palette 1-8, RGB / greyscale+alpha / RGBA at 8 and
  * 16 bits), tRNS transparency, Adam7 interlacing, incremental decoding
- * over partially resident buffers (rpng_set_avail), and 32-bit XRGB
- * output with an optional packed-XRGB2101010 path for 16-bit sources.
+ * over partially resident buffers (rpng_set_avail), and packed 32-bit
+ * colour/alpha output in the requested channel order, with an optional
+ * packed-XRGB2101010 path for 16-bit sources.
  * APNG animation streaming lives in rpng_apng.c and a PNG encoder in
  * rpng_encode.c.
  *

@@ -25,6 +25,14 @@
  * each directory's entries sorted, and the footer, whose hash is
  * SHA-256 over the whole file with the hash itself zeroed. */
 
+/*
+ * What it implements: forward ZAR archive construction with compressed
+ * blocks, directory records and footer hashing.
+ *
+ * What it does not implement: in-place archive editing or archive
+ * reading.
+ */
+
 #include <stdlib.h>
 #include <string.h>
 

@@ -73,7 +73,8 @@
  * 4:4:4, and luma and chroma at different depths; SP/SI switching
  * slices; FMO/ASO
  * and redundant pictures; field-coded B and CABAC pictures and
- * field-coded macroblock pairs; encoding.  Out-of-scope streams are
+ * field-coded macroblock pairs. Constrained Baseline encoding lives
+ * in rh264_encode.c. Out-of-scope streams are
  * refused at the parameter-set or slice level rather than decoded
  * wrongly. */
 #include <formats/rh264.h>
@@ -9600,7 +9601,7 @@ static int rh264_video_decode_inter(rh264_video *v, const uint8_t *nal, size_t l
    rh264_bits_init(&b, rbsp, rl);
    if (v->vlc_ready) b.vlc = &v->vlc;
    if (!rh264_parse_slice_header_adv(&b, nut, nri, &v->sps, &v->pps, sh))
-   { if (sh->switching) v->cur->saw_switching = 1; return -1; }   /* unsupported slice type (e.g. B) */
+   { if (sh->switching) v->cur->saw_switching = 1; return -1; }   /* switching slice type */
    if (sh->slice_type != RH264_SLICE_P && sh->slice_type != RH264_SLICE_SP
          && sh->slice_type != RH264_SLICE_B
          && sh->slice_type != RH264_SLICE_I)

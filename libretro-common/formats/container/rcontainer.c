@@ -22,6 +22,14 @@
 
 /* AVI and ASF headers: see formats/rcontainer.h. */
 
+/*
+ * What it implements: AVI/ASF header metadata: stream types,
+ * dimensions, audio format, duration and available bit rates.
+ *
+ * What it does not implement: packet demuxing, decoding, muxing or
+ * OpenDML index-based video bit-rate calculation.
+ */
+
 #include <string.h>
 
 #include <formats/rcontainer.h>

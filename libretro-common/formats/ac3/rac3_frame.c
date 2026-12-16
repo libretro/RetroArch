@@ -22,6 +22,14 @@
  * and content, and the CRC. Written from the standard's text and
  * tables. */
 
+/*
+ * What it implements: AC-3/E-AC-3 sync and frame-header parsing and
+ * AC-3 CRC handling.
+ *
+ * What it does not implement: PCM decoding or encoding; those live in
+ * rac3_decode and rac3_encode.
+ */
+
 #include <string.h>
 
 #include <formats/rac3.h>

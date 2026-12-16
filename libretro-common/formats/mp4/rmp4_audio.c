@@ -21,7 +21,7 @@
  */
 
 /* Decodes the first supported audio track of an MP4 file to interleaved
- * s16 PCM, for the animated-thumbnail preview audio feature.  Mirrors
+ * s16/f32 PCM, for the animated-thumbnail preview audio feature.  Mirrors
  * rwebm_audio.c with the demuxer swapped.
  *
  * Opus ('Opus' sample entry) goes straight through ropus: the demuxer
@@ -32,13 +32,21 @@
  * raac packet by packet, and the track's edit-list media_time - the
  * encoder delay - is dropped from the start of the stream.
  *
- * Vorbis ('mp4a' with the Xiph object type) has no packet-level decoder
- * here, so the packets are wrapped into a well-formed in-memory Ogg
+ * Vorbis ('mp4a' with the Xiph object type) uses the preview helper's
+ * Ogg adapter: packets are wrapped into a well-formed in-memory Ogg
  * stream (one packet per page, correct CRCs, granule positions derived
  * from the container timestamps) and handed to rvorbis.  Granules only
  * influence edge trimming in the puller, so container-derived values
  * are exact enough for preview purposes; the final page's granule is
  * given a small surplus so the decoder never under-delivers the tail. */
+
+/*
+ * What it implements: preview decoding of the first supported MP4 audio
+ * track to interleaved s16/f32, with codec-specific startup trimming.
+ *
+ * What it does not implement: mixing all tracks or general timeline
+ * editing; codec availability follows build flags.
+ */
 
 #include <stdlib.h>
 #include <string.h>

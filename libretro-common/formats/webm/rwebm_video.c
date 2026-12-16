@@ -20,9 +20,17 @@
  * ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-/* WebM video-to-image glue: rwebm demuxer + rvp8/rvp9 decoders exposed
+/* WebM video-to-image glue: rwebm demuxer + compiled video decoders exposed
  * through the still-image and streaming-animation contracts that
  * image_transfer.c dispatches on (see rwebm_video.h). */
+
+/*
+ * What it implements: WebM/Matroska video-to-image and animation
+ * dispatch through compiled software and hardware codec paths.
+ *
+ * What it does not implement: decoding a codec without a compiled
+ * software path or compatible hardware backend.
+ */
 
 #include <stdlib.h>
 #include <string.h>

@@ -1,4 +1,4 @@
-/* rmodtracker -- ProTracker MOD / Scream Tracker 3 S3M / FastTracker 2 XM
+/* rmodtracker -- MOD / S3M / XM / Impulse Tracker IT
  * replayer for libretro-common, with twin output pipelines: the native
  * fixed-point mixer (integer end to end, bit-identical output across
  * compilers, flags and architectures) and a float mixer sharing the
@@ -15,14 +15,16 @@
  * 15-instrument Soundtracker modules),
  * Scream Tracker 3 S3M and FastTracker 2 XM modules with
  * their effect sets, instrument envelopes and 8/16-bit samples --
- * mono everywhere, stereo in S3M -- plus ModPlug 4-bit ADPCM packed
- * samples in XM and S3M, played to interleaved stereo s16 or float at
+ * mono in MOD/XM, stereo also in S3M/IT -- plus ModPlug 4-bit ADPCM packed
+ * samples in XM and S3M; IT sample/instrument mode, IT214/215 compressed
+ * samples and background voices, played to stereo s16 or float at
  * the engine rate, with duration calculation and rewind.
  *
- * What it does not implement: Impulse Tracker (IT) and other later
- * formats including IT's sample compression, and MIDI-style external
- * control. Seeking is forward-walking (a tracker has no seek table)
- * but snapshot-accelerated after the first seek.
+ * What it does not implement: IT sustain loops, panbrello, S9x sound
+ * control or Zxx macros, formats beyond MOD/S3M/XM/IT, or MIDI-style
+ * external control. IT linear slides and some voice/effect semantics
+ * are approximated; see the IT loader's scope below. Seeking walks the
+ * sequencer forward, snapshot-accelerated after the first seek.
  */
 #include <limits.h>
 #include <math.h>
@@ -1030,9 +1032,8 @@ static struct module* module_load_s3m( struct data *data, char *message ) {
  * and fade move the old note aside instead of cutting it, with fade
  * approximated as a release. Note cut (254) is immediate silence.
  *
- * Known divergences, deliberate at this stage: duplicate-check
- * actions (DCT/DCA) are not implemented; linear
- * slide mode is approximated with Amiga periods, so portamento depth
+ * Known divergences: sample duplicate checks use instrument identity;
+ * linear slide mode is approximated with Amiga periods, so portamento depth
  * can differ; sustain loops are ignored in favour of the normal loop;
  * panbrello (Yxy), the S9x sound-control set and Zxx macros are not
  * applied, and the volume column's tone porta uses the engine's rate

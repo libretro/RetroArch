@@ -37,6 +37,14 @@
 
 ***************************************************************************/
 
+/*
+ * What it implements: Zstandard and CD-Zstandard hunk decompression for
+ * libchdr.
+ *
+ * What it does not implement: Zstandard compression or whole CHD
+ * container parsing.
+ */
+
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>

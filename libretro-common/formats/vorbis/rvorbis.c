@@ -1,8 +1,9 @@
 /* rvorbis - Ogg Vorbis decoder (stb_vorbis-derived), memory-resident.
  *
- * Two interfaces in <formats/rvorbis.h> share the decode core.  The
- * pull interface opens a whole file from memory, queries the stream
- * info, pulls interleaved frames and seeks by sample.  The stream
+ * Whole-file, streaming and packet interfaces in <formats/rvorbis.h>
+ * share the decode core. The pull interface opens a whole file from
+ * memory, queries its info, pulls interleaved frames and seeks by sample.
+ * The stream
  * interface (rvorbis_stream_*) decodes from a sliding window instead:
  * the caller presents what bytes it has, rvorbis_stream_process
  * consumes from the front and reports how much, and NEED_IN asks for
@@ -28,7 +29,7 @@
  *                 overlap-add in vorbis_finish_frame.
  *
  * What it implements: Ogg-encapsulated Vorbis I, all residue types and
- * floor type 1, sample-accurate seeking, and interleaved f32 output.
+ * floor type 1, sample-accurate seeking, and interleaved s16/f32 output.
  *
  * Chained Ogg streams - several complete logical bitstreams one after
  * another - play through, link after link, on the streaming interface
@@ -46,16 +47,17 @@
  * such streams are refused with a dedicated error), chained streams on
  * the whole-file interface (rvorbis_open_memory decodes the first link,
  * and its length and seeks answer for that link alone), multiplexed Ogg
- * streams (the first logical stream is decoded), raw unencapsulated
- * Vorbis packets, file/callback I/O (memory only), and encoding.
+ * streams (the first logical stream is decoded), file/callback I/O
+ * (memory only), and encoding. Raw container-delimited packets decode
+ * through rvorbis_open_packets and the packet API.
  */
 /* Two complete pipelines, selected at runtime by which read the mixer
  * calls: rvorbis_get_samples_float_interleaved drives the float
  * pipeline (float MDCT and windowing, SIMD where available, native
  * float out), and rvorbis_get_samples_s16_interleaved drives the s16
  * pipeline (Q28 fixed-point inverse MDCT and windowing straight to the
- * s16 quantisation at the interleave copy).  Uniform Q28 samples with
- * Q27 coefficients: measured maxima across the corpus (including
+ * s16 quantisation at the interleave copy). Uniform Q28 samples with
+ * Q31 coefficients: measured maxima across the corpus (including
  * full-scale square waves) stay below 1.7 at every point of the MDCT,
  * so the +-8 range of Q28 leaves ample headroom with no inter-stage
  * rescaling. */

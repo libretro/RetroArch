@@ -66,6 +66,15 @@
  * bytes that later matches still have to copy from as they were.
  */
 
+/*
+ * What it implements: RAR 1.5-4.x and RAR 5 container reads, stored
+ * members, RAR 2.9/3.6 and RAR 5 decompression and standard filters.
+ *
+ * What it does not implement: older compressed methods, general RAR VM
+ * programs, solid continuation, encryption, multi-volume/SFX archives
+ * or BLAKE2 verification.
+ */
+
 #include <stdlib.h>
 #include <string.h>
 

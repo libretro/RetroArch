@@ -20,6 +20,14 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+/*
+ * What it implements: block YAML mappings/sequences, flow sequences and
+ * escaped scalars to a callback or owned buffer.
+ *
+ * What it does not implement: comment/layout preservation, anchors,
+ * tags or multi-document serialization.
+ */
+
 #include <stdlib.h>
 #include <string.h>
 

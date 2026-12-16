@@ -2,6 +2,14 @@
  * SPDX-License-Identifier: MIT
  */
 
+/*
+ * What it implements: PyroWave GPU work orchestration through the
+ * supplied backend interface.
+ *
+ * What it does not implement: a graphics API backend or a software
+ * fallback inside this file.
+ */
+
 #include <formats/rpyrowave.h>
 #include <formats/rpyrowave_gpu.h>
 #include <string.h>

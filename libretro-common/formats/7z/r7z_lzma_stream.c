@@ -60,6 +60,13 @@
  * is used only inside try_dummy().
  */
 
+/*
+ * What it implements: resumable LZMA decoding with retained dictionary
+ * and partial-symbol input.
+ *
+ * What it does not implement: LZMA encoding or archive framing.
+ */
+
 #include <string.h>
 
 #include <7z/r7z_lzma_stream.h>

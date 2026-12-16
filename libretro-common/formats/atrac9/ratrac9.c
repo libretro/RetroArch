@@ -22,6 +22,15 @@
 
 /* ATRAC9 decoder. */
 
+/*
+ * What it implements: configured ATRAC9 frame decoding to planar or
+ * interleaved s16, s32 or float, WAVE configuration parsing and history
+ * snapshots.
+ *
+ * What it does not implement: ATRAC9 encoding or whole-file container
+ * demuxing.
+ */
+
 #include <stdlib.h>
 #include <string.h>
 

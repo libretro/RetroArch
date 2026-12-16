@@ -29,6 +29,14 @@
  * character by character into the caller's buffer, which is where the
  * value is cut when it does not fit. Nothing is copied but the value. */
 
+/*
+ * What it implements: title, artist, album, genre, track, disc and date
+ * extraction from ID3, APE, Vorbis, MP4, ASF and WAVE tags.
+ *
+ * What it does not implement: tag writing, arbitrary metadata
+ * enumeration or embedded artwork extraction.
+ */
+
 #include <string.h>
 
 #include <formats/rtags.h>

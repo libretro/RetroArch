@@ -19,6 +19,14 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  * THE SOFTWARE.
  */
+/*
+ * What it implements: FLV tag muxing for AVC/AAC and enhanced RTMP
+ * HEVC/AV1, with borrowed media spans.
+ *
+ * What it does not implement: audio/video encoding or the RTMP network
+ * session itself.
+ */
+
 #include <formats/rflv_mux.h>
 #include <formats/rav1_sequence.h>
 #include <stdlib.h>

@@ -40,6 +40,14 @@
  * Style: C89, no declarations after statements, no // comments.
  */
 
+/*
+ * What it implements: MPEG-1 and MPEG-2 8-bit 4:2:0 picture decoding,
+ * including MPEG-2 frame and field pictures.
+ *
+ * What it does not implement: scalable MPEG-2 extensions, other chroma
+ * formats or encoding; unsupported pictures are skipped.
+ */
+
 #include <stdlib.h>
 #include <string.h>
 

@@ -29,6 +29,14 @@
  * buffer; the sizes are checked against what was written as each box
  * closes, and a mismatch fails the close. */
 
+/*
+ * What it implements: seekable MP4 recording of MPEG-4 Part 2, AVC,
+ * MJPEG, AAC and the PCM/u-law sample entries in rmp4_mux.h.
+ *
+ * What it does not implement: fragmented MP4, non-seekable output or
+ * media encoding.
+ */
+
 #include <stdlib.h>
 #include <string.h>
 

@@ -1,16 +1,10 @@
 #ifndef __LIBRETRO_SDK_FORMAT_RMPEG1_TABLES_H
 #define __LIBRETRO_SDK_FORMAT_RMPEG1_TABLES_H
 
-/* MPEG-1 video variable length code tables.
+/* MPEG-1/MPEG-2 video variable length code tables.
  *
- * GENERATED FILE -- do not edit. Regenerate with:
- *
- *   pdftotext -layout h262.pdf h262.txt
- *   tools/rmpeg1/gen_tables.py h262.txt > \
- *       libretro-common/formats/mpeg1/rmpeg1_tables.h
- *
- * from ITU-T Rec. H.262, whose Annex B carries the same tables as
- * ISO/IEC 11172-2 Annex B.
+ * Generated table data from ITU-T Rec. H.262, whose Annex B carries
+ * the same MPEG-1 tables as ISO/IEC 11172-2 Annex B.
  *
  * The generator refuses to emit a table that is not prefix-free, and checks
  * each Kraft sum against its expected value. Both DCT tables come to
@@ -18,8 +12,8 @@
  * unassigned so that no code can emulate a start code prefix. A DCT table
  * summing to exactly 1 would be wrong.
  *
- * Table zero (B.14) is MPEG-1; Table one (B.15) is MPEG-2 only and is
- * deliberately not generated.
+ * Table zero (B.14) serves MPEG-1 and MPEG-2; table one (B.15), also
+ * included below, serves MPEG-2 intra blocks with intra_vlc_format set.
  *
  * MPEG-1 additionally defines macroblock_stuffing, which MPEG-2 removed and
  * H.262 therefore does not list. It is spelled out below rather than parsed.

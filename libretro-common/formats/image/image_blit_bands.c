@@ -20,6 +20,14 @@
  * ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+/*
+ * What it implements: banded image conversion dispatch through caller-
+ * supplied row work.
+ *
+ * What it does not implement: file-format parsing or ownership of the
+ * source image.
+ */
+
 #include <stdlib.h>
 
 #include <formats/image_blit_bands.h>

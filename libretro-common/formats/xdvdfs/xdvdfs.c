@@ -38,6 +38,14 @@
  * a set and the regions - an XBE's certificate holds them, an XEX's
  * execution info and security info. */
 
+/*
+ * What it implements: XDVDFS directory/file reads and selected XBE, XEX
+ * and STFS title metadata.
+ *
+ * What it does not implement: filesystem writing or
+ * execution/decryption of title binaries.
+ */
+
 #include <stdlib.h>
 #include <string.h>
 

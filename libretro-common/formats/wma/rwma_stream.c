@@ -2,6 +2,15 @@
  * ASF field walk adapted from WaxFlow container/asf, commit 2f448c9435fd.
  * Borrowed payload cursor and bounded assembly are original RetroArch code.
  * See COPYING.MIT.WaxFlow and PROVENANCE.md. */
+/*
+ * What it implements: ASF and RIFF/XWMA WMA playback and XMA2 WAVE
+ * stream assembly with bounded compressed carry.
+ *
+ * What it does not implement: arbitrary seeks, encrypted ASF, non-
+ * identity ASF spreading, XMA1/legacy XMA2 headers or embedded loop
+ * regions.
+ */
+
 #include "rwma_internal.h"
 #include <formats/rwma_stream.h>
 

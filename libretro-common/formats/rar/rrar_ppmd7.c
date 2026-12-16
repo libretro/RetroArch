@@ -22,6 +22,13 @@
 
 /* PPMd var.H decoding for RAR 2.9; see rrar_ppmd7.h. */
 
+/*
+ * What it implements: PPMd var.H decoding for RAR 2.9 compressed
+ * blocks.
+ *
+ * What it does not implement: PPMd encoding or archive parsing.
+ */
+
 #include <stdlib.h>
 #include <string.h>
 

@@ -42,6 +42,14 @@
  * decoder crafted or rewritten streams through its public interface and
  * reading off its return codes and output; none comes from its source. */
 
+/*
+ * What it implements: ATRAC3plus frame decoding for up to eight
+ * channels, tones, gain control and s16/float output.
+ *
+ * What it does not implement: encoding, extension channel blocks or the
+ * alternate tone amplitude mode rejected by the parser.
+ */
+
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>

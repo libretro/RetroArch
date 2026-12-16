@@ -2,6 +2,14 @@
  * SPDX-License-Identifier: MIT
  */
 
+/*
+ * What it implements: PyroWave sequence/file/block parsing and
+ * coefficient-block decoding and encoding.
+ *
+ * What it does not implement: complete image reconstruction or network
+ * transport in this layer.
+ */
+
 #include <math.h>
 #include <string.h>
 #include <formats/rpyrowave.h>

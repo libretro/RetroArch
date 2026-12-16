@@ -1,4 +1,12 @@
 /* Copyright (C) 2026 The RetroArch team. SPDX-License-Identifier: MIT */
+/*
+ * What it implements: HEVC SPS conformance-window rewriting for
+ * caller-supplied coded and visible dimensions, preserving NAL escaping.
+ *
+ * What it does not implement: HEVC picture decoding or arbitrary SPS
+ * editing; this helper accepts even-sized 4:2:0 geometry.
+ */
+
 #include <formats/rh265_sps_crop.h>
 #include <stdlib.h>
 #include <string.h>

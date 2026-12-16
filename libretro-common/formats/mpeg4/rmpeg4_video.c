@@ -29,6 +29,15 @@
  * the edge of a field - the choice is the one the encoders in use expect
  * (Xvid, DivX, FFmpeg's), so that their streams decode without drift. */
 
+/*
+ * What it implements: 8-bit rectangular 4:2:0 MPEG-4 Simple/Advanced
+ * Simple and short-header decoding, I/P/B/GMC VOPs, quarter-sample and
+ * interlaced tools.
+ *
+ * What it does not implement: nonrectangular shapes, non-GMC sprites,
+ * scalability, NEWPRED or reduced-resolution VOPs; these are skipped.
+ */
+
 #include <stdlib.h>
 #include <string.h>
 

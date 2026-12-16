@@ -23,6 +23,13 @@
 /* MPEG-4 Part 2 Simple profile encoder. See rmpeg4_encode.h. Written
  * from ISO/IEC 14496-2, the code tables shared with rmpeg4_video. */
 
+/*
+ * What it implements: MPEG-4 Part 2 Simple-profile encoding.
+ *
+ * What it does not implement: Advanced Simple tools, B-VOP encoding or
+ * container muxing.
+ */
+
 #include <stdlib.h>
 #include <string.h>
 

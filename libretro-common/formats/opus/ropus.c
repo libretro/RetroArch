@@ -52,6 +52,14 @@
  *   - channel mapping family 0 only (mono/stereo, no multistream).
  */
 
+/*
+ * What it implements: mono/stereo SILK, CELT and hybrid Opus decoding
+ * to 48 kHz s16 or float.
+ *
+ * What it does not implement: multistream channel mapping, PLC/CNG/FEC
+ * or encoding; transition-crossfade limits are described below.
+ */
+
 #include <stdio.h>
 #include <stdint.h>
 #include <stddef.h>

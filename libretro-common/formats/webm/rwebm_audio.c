@@ -21,20 +21,29 @@
  */
 
 /* Decodes the first supported audio track of a WebM file to interleaved
- * s16 PCM, for the animated-thumbnail preview audio feature.
+ * s16/f32 PCM, for the animated-thumbnail preview audio feature.
  *
  * Opus (A_OPUS) goes straight through ropus: the CodecPrivate is the
  * OpusHead, packets decode independently, pre-skip is dropped from the
  * start of the stream and DiscardPadding from the end of the packets
  * that carry it.
  *
- * Vorbis (A_VORBIS) has no packet-level decoder here, so the packets
+ * Vorbis (A_VORBIS) uses the preview helper's Ogg adapter here: packets
  * are wrapped into a well-formed in-memory Ogg stream (one packet per
  * page, correct CRCs, granule positions derived from the container
  * timestamps) and handed to rvorbis. Granules only influence edge
  * trimming in the puller, so container-derived values are exact enough
  * for preview purposes; the final page's granule is given a small
  * surplus so the decoder never under-delivers the tail. */
+
+/*
+ * What it implements: preview decoding of the first supported WebM
+ * audio track to s16/f32, including Opus startup/end trimming and Vorbis
+ * packet repacking.
+ *
+ * What it does not implement: mixing multiple audio tracks or audio
+ * encoding.
+ */
 
 #include <stdlib.h>
 #include <string.h>

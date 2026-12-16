@@ -19,6 +19,13 @@
  * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+/*
+ * What it implements: integer-factor point upscaling, capped
+ * downscaling and a streaming box-filter row sink for 8/10-bit textures.
+ *
+ * What it does not implement: image decoding or arbitrary filter selection.
+ */
+
 #include <stdint.h>
 #include <limits.h>
 #include <stdlib.h>

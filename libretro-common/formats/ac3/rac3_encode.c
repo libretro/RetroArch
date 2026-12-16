@@ -27,6 +27,14 @@
  * rematrixing, no block switching: everything an encoder may leave
  * out, left out. */
 
+/*
+ * What it implements: AC-3 encoding with long transforms, D15 exponents
+ * and frame CRCs.
+ *
+ * What it does not implement: coupling, rematrixing, block switching or
+ * E-AC-3 encoding.
+ */
+
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>

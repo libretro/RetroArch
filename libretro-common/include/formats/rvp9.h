@@ -1,7 +1,7 @@
 /* rvp9 -- self-contained VP9 video decoder for libretro-common.
  *
- * Decodes VP9 profile 0 (8-bit 4:2:0) video streams: intra and inter
- * frames, all transform sizes and intra/inter prediction modes,
+ * Decodes VP9 profile 0 (8-bit) and profile 2 (10-bit) 4:2:0 streams:
+ * intra and inter frames, all transform sizes and intra/inter modes,
  * switchable interpolation filters, compound prediction, high-precision
  * motion vectors, backward probability adaptation, reference-frame
  * management (including show_existing_frame) and the full loop filter.
@@ -12,16 +12,15 @@
  * REF_FRAME and SKIP - in both absolute and delta form.
  *
  * Deliberately unsupported (rvp9_decode_frame returns an error):
- * scaled (different-size) reference frames, and profiles 1-3
- * (profile 2/3 are the 10/12-bit streams used for HDR; these return
- * -15 specifically so callers can report them as such).
+ * scaled (different-size) reference frames, profiles 1/3 (4:2:2/4:4:4)
+ * and 12-bit reconstruction. Unsupported profiles/depths return -15.
  * Tiled streams (tile columns and tile rows) decode
  * fully, so encoder defaults at any resolution are covered.
  *
  * Usage: zero-initialise an rvp9_dec (it is large; heap allocation is
  * recommended), feed each coded frame to rvp9_decode_frame(), display
  * the returned frame buffer when show_fb >= 0, and call rvp9_free()
- * when done.  Frame dimensions are fixed after the first frame.
+ * when done. Key/intra-only frames may change the frame dimensions.
  *
  * SPDX-License-Identifier: MIT  (RetroArch libretro-common)
  */
@@ -54,7 +53,7 @@ typedef struct
    int intra_only;
    int reset_frame_context;
    int color_space, color_range;
-   int bit_depth;           /* 8; 10/12 for profile 2 (parsed, not yet decodable) */
+   int bit_depth;           /* 8/10 decoded; 12 parsed for hardware backends */
    int subsampling_x, subsampling_y;
    int refresh_frame_flags;
    int ref_idx[RVP9_REFS_PER_FRAME];

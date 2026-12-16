@@ -20,6 +20,14 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+/*
+ * What it implements: PSMF header parsing and MPEG program-stream
+ * demuxing into H.264 payloads and assembled ATRAC3plus frames.
+ *
+ * What it does not implement: H.264/ATRAC3plus decoding or PSMF
+ * authoring.
+ */
+
 #include <stdlib.h>
 #include <string.h>
 

@@ -96,6 +96,13 @@
 
 ***************************************************************************/
 
+/*
+ * What it implements: CHD Huffman table import and symbol decoding.
+ *
+ * What it does not implement: a standalone compressed-file format or
+ * CHD container parsing.
+ */
+
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>

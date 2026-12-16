@@ -29,6 +29,14 @@
  * light -> sRGB code.  Without a matrix the three steps fold into one
  * code -> code table per channel. */
 
+/*
+ * What it implements: matrix/TRC ICC colour transforms and image
+ * colour-space conversion helpers.
+ *
+ * What it does not implement: general ICC LUT-profile processing or
+ * image-file parsing.
+ */
+
 #include <stdint.h>
 #include <stddef.h>
 #include <stdlib.h>

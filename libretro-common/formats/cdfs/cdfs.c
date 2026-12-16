@@ -1,3 +1,11 @@
+/*
+ * What it implements: ISO-9660 directory/file reads, raw-sector layout
+ * detection and cue-sheet parsing over supplied streams.
+ *
+ * What it does not implement: filesystem writing or opening image
+ * paths; path adapters live in streams/cdfs_file.c.
+ */
+
 #include <retro_posix_source.h>
 
 #include <stdio.h>

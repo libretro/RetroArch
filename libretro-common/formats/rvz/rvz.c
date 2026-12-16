@@ -33,6 +33,13 @@
  * table covers - and kept, encrypted, for the reads that follow; raw
  * data is read from the last group decoded. */
 
+/*
+ * What it implements: RVZ/WIA disc reads with caller-supplied ranges
+ * and reconstruction of Wii partition hashes and encrypted sectors.
+ *
+ * What it does not implement: image writing or opening source paths.
+ */
+
 #include <stdlib.h>
 #include <string.h>
 

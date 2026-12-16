@@ -31,6 +31,14 @@
  * once, and every quarter sample position is one of those or the
  * rounded mean of two, as the standard's own derivation is. */
 
+/*
+ * What it implements: H.264 Constrained Baseline encoding with I/P
+ * pictures and CAVLC.
+ *
+ * What it does not implement: CABAC, B-picture or high-bit-depth
+ * encoding.
+ */
+
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>

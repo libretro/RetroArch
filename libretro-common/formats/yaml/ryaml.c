@@ -20,6 +20,14 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+/*
+ * What it implements: block YAML, single-line flow collections,
+ * quoted/block scalars and anchors/aliases.
+ *
+ * What it does not implement: tags, directives, merge keys, multi-
+ * document streams or multiline flow collections; these are rejected.
+ */
+
 #include <stdlib.h>
 #include <string.h>
 

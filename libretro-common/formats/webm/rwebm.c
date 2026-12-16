@@ -5,7 +5,8 @@
  * The decoding glue lives next door: rwebm_audio.c (audio track to PCM)
  * and rwebm_video.c (video track to images).
  *
- * Scope: VP8/VP9/AV1 video, Vorbis/Opus audio and selected Matroska codecs,
+ * What it implements: VP8/VP9/AV1/H.264/H.265 video and
+ * Vorbis/Opus/AAC/FLAC audio track recognition,
  * SimpleBlock/BlockGroup lacing, and a Segment/Cluster/Block layout.  The
  * parser reads the elements it needs (EBML head just far enough to accept
  * the stream, Segment > Info for the timestamp scale and duration,
