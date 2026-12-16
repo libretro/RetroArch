@@ -647,6 +647,19 @@ int main(int argc,char **argv)
             render(menu_st);
             CHECK("gamepad Back closes the viewer during a press",
                   !test_showing(viewer));
+            {
+               menu_input_pointer_t saved = menu_st->input_state.pointer;
+               float before = viewer->scroll_y;
+               menu_st->input_state.pointer.type = MENU_POINTER_MOUSE;
+               menu_st->input_state.pointer.flags |= MENU_INP_PTR_FLG_PRESSED
+                     | MENU_INP_PTR_FLG_DRAGGED;
+               menu_st->input_state.pointer.pos = VIDEO_POS_PACK(right / 4, y + 100);
+               menu_st->input_state.pointer.y_accel = 8.0f;
+               render(menu_st);
+               CHECK("a cancelled viewer drag leaves the browser stationary",
+                     viewer->scroll_y == before);
+               menu_st->input_state.pointer = saved;
+            }
             test_release(viewer, right * 4 / 5, y);
             CHECK("releasing the viewer press cannot reopen the preview",
                   !test_showing(viewer));

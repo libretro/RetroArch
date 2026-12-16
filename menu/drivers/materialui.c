@@ -5128,12 +5128,18 @@ static void materialui_render(void *data,
    scroll_y_max    = materialui_get_scroll_y_max(mui, dims_h, header_height);
    overscroll_max  = materialui_get_overscroll_max(mui, dims_h, header_height);
    /* A drag belongs to the region where the press began. */
+   /* A held gesture cancelled by a view change owns neither the
+    * new list's drag origin nor its inertial scroll. */
+   if (mui->pointer_press_active && mui->pointer_press_cancelled)
+      mui->pointer.y_accel = 0.0f;
+
    if (mui->pointer_outside_list && (mui->pointer.flags & MENU_INP_PTR_FLG_PRESSED))
       mui->pointer.y_accel = 0.0f;
 
    list_drag_active =
             (mui->pointer.type != MENU_POINTER_DISABLED)
          && !mui->transition_alpha_lock && !mui->ignore_launch_press
+         && !(mui->pointer_press_active && mui->pointer_press_cancelled)
          && !mui->pointer_outside_list
          && (!(mui->flags & MUI_FLAG_SCROLLBAR_DRAGGED))
          && (!(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS))
