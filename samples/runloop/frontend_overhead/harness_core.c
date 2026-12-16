@@ -708,7 +708,9 @@ void retro_get_system_av_info(struct retro_system_av_info *info)
  * one, and how often it did so from inside retro_run(). */
 static unsigned port_device[8];
 static long     port_device_calls, port_device_calls_in_run;
-static int      in_run;
+/* inside retro_run: for the frontend to find no run under way between
+ * iterations */
+int harness_in_run;
 
 void retro_set_controller_port_device(unsigned port, unsigned device)
 {
@@ -716,7 +718,7 @@ void retro_set_controller_port_device(unsigned port, unsigned device)
    if (port < 8)
       port_device[port] = device;
    port_device_calls++;
-   if (in_run)
+   if (harness_in_run)
       port_device_calls_in_run++;
 }
 
@@ -835,7 +837,7 @@ void retro_run(void)
    if (harness_link_attach)
       harness_link_frame();
    frame_number++;
-   in_run = 1;
+   harness_in_run = 1;
    if (trace_mode)
    {
       unsigned i;
@@ -1047,7 +1049,7 @@ void retro_run(void)
       sample_cb(0, 0);
       if (!pthread_create(&thread, NULL, harness_thread_call, NULL))
          pthread_join(thread, NULL);
-      in_run = 0;
+      harness_in_run = 0;
       return;
    }
    if (session_mode && harness_reset_unmaps && harness_dupe_next)
@@ -1075,7 +1077,7 @@ void retro_run(void)
       if (entry_log)
          sample_cb(0, 0);
    }
-   in_run = 0;
+   harness_in_run = 0;
 }
 
 void   harness_core_describe(void);

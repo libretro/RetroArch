@@ -72,9 +72,6 @@ bool core_session_linked(void);
 /* Netpacket session promoted onto cothreads on an empty poll_receive(). */
 bool core_session_netpacket_cothreads_active(void);
 
-/* Resume parked netpacket cothreads to a frame edge before non-run calls. */
-void core_session_netpacket_unwind(void);
-
 /* Each iteration, outside every core call and core_run's autosave lock,
  * with the menu up or not: a failed session shows its one message and
  * closes. */
