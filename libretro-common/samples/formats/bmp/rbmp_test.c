@@ -1022,6 +1022,7 @@ static void test_os2_v2_refused(void)
          put32le(file + offsets[k], values[k]);
       else
          len = 77; /* A full header must be resident even when metadata is zero. */
+      if (k == 4) put16le(file + 28, 8); /* RLE24 cannot use palette data. */
       if (rows_decode(file, len, true, 0, NULL, &out, &w, &h)
             != IMAGE_PROCESS_ERROR)
          bad++;
@@ -1232,6 +1233,98 @@ static void test_rle(void)
 
 /* RLE refused where the format does not define it: top-down, and a
  * compression that does not match the depth */
+static void rle24_pixel(uint8_t *p, unsigned id)
+{
+   p[0] = (uint8_t)id;
+   p[1] = (uint8_t)(0x40 + id);
+   p[2] = (uint8_t)(0x80 + id);
+}
+
+static void test_rle24(void)
+{
+   static const unsigned counts[] = {3,4,127,254,255};
+   static const uint8_t delta[] = {
+      3,1,65,129, 0,3,2,66,130,3,67,131,4,68,132,0, 0,0,
+      2,5,69,133, 0,2,2,1, 2,6,70,134, 0,0, 2,7,71,135, 0,1
+   };
+   static const int want_delta[] = {
+      7,7,-1,-1,-1,-1, -1,-1,-1,-1,6,6,
+      5,5,-1,-1,-1,-1, 1,1,1,2,3,4
+   };
+   uint8_t file[1024];
+   unsigned c, order, mode, chunk, cases = 0, bad = 0;
+   size_t n;
+   make_bmp_hsz(file, 64, 24, 4);
+   put32le(file + 18, 6); put32le(file + 22, 4);
+   memcpy(file + 78, delta, sizeof(delta));
+   failures += rle_check("OS/2 RLE24 delta, odd literals and early end",
+         file, 78 + sizeof(delta), 6, 4, want_delta);
+   for (c = 0; c < 5; c++)
+   {
+      unsigned count = counts[c], w = count + 2, k;
+      make_bmp_hsz(file, 64, 24, 4);
+      put32le(file + 18, w); put32le(file + 22, 2);
+      n = 78;
+      file[n++] = 255; rle24_pixel(file + n, 1); n += 3;
+      file[n++] = 0; file[n++] = 0;
+      file[n++] = 0; file[n++] = (uint8_t)count;
+      for (k = 0; k < count; k++)
+      {
+         rle24_pixel(file + n, k % 7 + 1); n += 3;
+      }
+      if (count & 1) file[n++] = 0xA5;
+      file[n++] = 2; rle24_pixel(file + n, 2); n += 3;
+      file[n++] = 0; file[n++] = 1;
+      for (order = 0; order < 2; order++)
+         for (mode = 0; mode < 3; mode++)
+            for (chunk = 0; chunk < 2; chunk++)
+            {
+               uint32_t *got = NULL;
+               unsigned ow = 0, oh = 0, i;
+               struct rows_seen seen;
+               struct rbmp_rows rows;
+               int rc;
+               memset(&seen, 0, sizeof(seen)); seen.refuse = mode == 2;
+               rows.size = seen_size; rows.done = seen_done; rows.user = &seen;
+               rc = rows_decode(file, n, order != 0, chunk ? 1 : 0,
+                     mode ? &rows : NULL, &got, &ow, &oh);
+               if (rc != IMAGE_PROCESS_END || ow != w || oh != 2
+                     || (mode == 1 && (got || seen.bad || seen.told != 2 || !seen.img))
+                     || (mode != 1 && (!got || seen.told)))
+                  bad++;
+               else
+                  for (i = 0; i < w * 2; i++)
+                  {
+                     uint32_t expected;
+                     unsigned x = i % w;
+                     if (i < w) expected = rle_pal(x < count ? x % 7 + 1 : 2);
+                     else expected = x < 255 ? rle_pal(1) : 0;
+                     if (!order)
+                        expected = (expected & 0xFF00FF00u)
+                              | ((expected & 255) << 16) | ((expected >> 16) & 255);
+                     if (mode == 1)
+                     {
+                        uint8_t pixel[4]; put32le(pixel, expected);
+                        if (memcmp(seen.img + i * 4, pixel, 4)) bad++;
+                     }
+                     else if (got[i] != expected) bad++;
+                  }
+               free(got); free(seen.img); cases++;
+            }
+      for (k = 0; k < n; k++)
+      {
+         uint32_t *got = NULL;
+         unsigned ow, oh;
+         int rc = rows_decode(file, k, true, 0, NULL, &got, &ow, &oh);
+         if (rc != IMAGE_PROCESS_END && rc != IMAGE_PROCESS_ERROR) bad++;
+         free(got);
+      }
+   }
+   failures += (int)bad;
+   printf("[%s] OS/2 RLE24: %u decodes, %u failures\n",
+         bad ? "ERROR" : "SUCCESS", cases, bad);
+}
+
 static void test_rle_refused(void)
 {
    static const uint8_t data[] = { 2, 1, 0, 1 };
@@ -1749,6 +1842,7 @@ int main(void)
    test_short_rows_not_left_unwritten();
    test_set_rows();
    test_rle();
+   test_rle24();
    test_rle_refused();
    test_rle_delta_clamp();
 #if defined(HAVE_RPNG) || defined(HAVE_RJPEG)

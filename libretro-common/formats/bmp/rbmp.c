@@ -34,8 +34,8 @@
  * it lies) is converted to sRGB: a palette once, other pixels a row
  * at a time as they are made.
  * OS/2 2.x 16/64-byte headers accept 1/4/8-bit palettes and 24-bit RGB,
- * including RLE4/RLE8 with the full header.
- * What it does not implement: OS/2 Huffman/RLE24 compression, other OS/2
+ * including RLE4/RLE8/RLE24 with the full header.
+ * What it does not implement: OS/2 Huffman compression, other OS/2
  * 2.x header lengths or linked external colour profiles. The matching
  * encoder (24/32-bit uncompressed) lives in
  * rbmp_encode.c. */
@@ -490,10 +490,15 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
       int compress = (uint32_t)RBMP_GET32LE(s);
       explicit_alpha = compress == RBMP_BI_ALPHABITFIELDS;
       /* OS/2 assigns 3 and 4 to Huffman and RLE24, not Windows masks/JPEG. */
-      if (hsz == 64 && compress != 0 && compress != 1 && compress != 2)
-         return false;
+      if (hsz == 64)
+      {
+         if (compress == 4 && bpp == 24)
+            rle = 1;
+         else if (compress != 0 && compress != 1 && compress != 2)
+            return false;
+      }
 
-      if (compress == RBMP_BI_JPEG || compress == RBMP_BI_PNG)
+      if (hsz != 64 && (compress == RBMP_BI_JPEG || compress == RBMP_BI_PNG))
          return rbmp_embed_begin(bmp, compress, offset, hsz);
       if (compress == RBMP_BI_ALPHABITFIELDS
             && ((bpp != 16 && bpp != 32) || hsz == 52))
@@ -773,6 +778,15 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
    bmp->all_a           = explicit_alpha ? 255 : 0;
    bmp->row             = 0;
    bmp->fixup_k         = 0;
+
+   if (rle && bpp == 24)
+   {
+      rbmp_skip(s, offset - (int)(s->img_buffer - s->img_buffer_original));
+      bmp->width = bmp->pad = 0;
+      bmp->phase = RBMP_PHASE_RLE;
+      bmp->rle_x = bmp->rle_skip = bmp->rle_done = 0;
+      return true;
+   }
 
    if (bpp < 16)
    {
@@ -1087,7 +1101,7 @@ row_done:
    bmp->s.img_buffer     = ctx.img_buffer;
 }
 
-/* RLE8/RLE4: whole rows, bottom-up.  Pixels the data leaves out
+/* RLE8/RLE4/RLE24: whole rows, bottom-up.  Pixels the data leaves out
  * (end of line, delta, end of bitmap) are transparent black. */
 static void rbmp_rle_rows(rbmp_t *bmp, int nrows)
 {
@@ -1131,10 +1145,28 @@ static void rbmp_rle_rows(rbmp_t *bmp, int nrows)
             s->img_buffer += 2;
             if (c)
             {
-               /* Encoded run: c pixels of index v (RLE4: the two
-                * nibbles of v in turn) */
-               uint32_t hi = pal[bmp->bpp == 8 ? v : v >> 4];
-               uint32_t lo = pal[bmp->bpp == 8 ? v : v & 15];
+               /* Encoded run: a BGR triplet, an index or alternating nibbles. */
+               uint32_t hi, lo;
+               if (bmp->bpp == 24)
+               {
+                  unsigned g, r;
+                  if (s->img_buffer_end - s->img_buffer < 2)
+                  {
+                     bmp->rle_done = 1;
+                     break;
+                  }
+                  g = s->img_buffer[0]; r = s->img_buffer[1];
+                  s->img_buffer += 2;
+                  hi = 0xFF000000u | ((uint32_t)g << 8)
+                        | (bmp->swap_rb ? ((uint32_t)v << 16) | r
+                              : ((uint32_t)r << 16) | (unsigned)v);
+                  lo = hi;
+               }
+               else
+               {
+                  hi = pal[bmp->bpp == 8 ? v : v >> 4];
+                  lo = pal[bmp->bpp == 8 ? v : v & 15];
+               }
                if (x > f)
                   memset(dst + f, 0, (size_t)(x - f) * sizeof(uint32_t));
                for (k = 0; k < c && x < n; ++k, ++x)
@@ -1171,9 +1203,10 @@ static void rbmp_rle_rows(rbmp_t *bmp, int nrows)
                }
                continue;
             }
-            /* Absolute run: v indices, padded to a 16-bit boundary */
+            /* Absolute run: v pixels, padded to a 16-bit boundary. */
             {
-               int bytes = (bmp->bpp == 8) ? v : (v + 1) >> 1;
+               int bytes = bmp->bpp == 24 ? v * 3 :
+                     ((bmp->bpp == 8) ? v : (v + 1) >> 1);
                const unsigned char *p = s->img_buffer;
                if (s->img_buffer_end - s->img_buffer < bytes)
                {
@@ -1183,11 +1216,19 @@ static void rbmp_rle_rows(rbmp_t *bmp, int nrows)
                if (x > f)
                   memset(dst + f, 0, (size_t)(x - f) * sizeof(uint32_t));
                for (k = 0; k < v && x < n; ++k, ++x)
-                  dst[x] = pal[bmp->bpp == 8 ? p[k]
-                        : (k & 1) ? p[k >> 1] & 15 : p[k >> 1] >> 4];
-               s->img_buffer += bytes + (bytes & 1);
-               if (s->img_buffer > s->img_buffer_end)
-                  s->img_buffer = s->img_buffer_end;
+               {
+                  if (bmp->bpp == 24)
+                  {
+                     const unsigned char *pixel = p + k * 3;
+                     dst[x] = 0xFF000000u | ((uint32_t)pixel[1] << 8)
+                           | (bmp->swap_rb ? ((uint32_t)pixel[0] << 16) | pixel[2]
+                                 : ((uint32_t)pixel[2] << 16) | pixel[0]);
+                  }
+                  else
+                     dst[x] = pal[bmp->bpp == 8 ? p[k]
+                           : (k & 1) ? p[k >> 1] & 15 : p[k >> 1] >> 4];
+               }
+               rbmp_skip(s, bytes + (bytes & 1));
                f = x;
             }
          }
