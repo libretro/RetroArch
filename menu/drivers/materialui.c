@@ -502,6 +502,7 @@ typedef struct
    float x;
    float y;
    enum materialui_node_icon_type icon_type;
+   bool reserve_file_icon;
 } materialui_node_t;
 
 /* This structure holds all runtime parameters
@@ -3721,7 +3722,7 @@ static void materialui_compute_entries_box_default(
          (int)(mui->margin * 2) -
          (int)(mui->landscape_optimization.entry_margin * 2);
    float sum                  = 0;
-   size_t entries_end         = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0)->size : 0;
+   size_t entries_end         = list ? list->size : 0;
 
    if (!list)
       return;
@@ -3753,6 +3754,10 @@ static void materialui_compute_entries_box_default(
       if (!has_icon)
          has_icon = materialui_reserve_inline_preview(mui,
                list->list[i].type, list->list[i].path);
+
+      /* Draw with the same column measured from the real filename.
+       * The rendered entry may only contain a display label. */
+      node->reserve_file_icon = has_icon && (mui->flags & MUI_FLAG_IS_FILE_LIST);
 
       num_sublabel_lines = materialui_count_sublabel_lines(
             mui, usable_width, i, has_icon, i == menu_st->selection_ptr);
@@ -5926,9 +5931,7 @@ static void materialui_render_menu_entry_default(
       usable_width -= mui->icon_size;
    }
    else if (!(entry->flags & MENU_ENTRY_FLAG_CHECKED)
-         && (materialui_reserve_playlist_icon(node)
-            || materialui_reserve_inline_preview(mui, entry_type,
-               *entry->path ? entry->path : entry_label)))
+         && (node->reserve_file_icon || materialui_reserve_playlist_icon(node)))
    {
       entry_margin += mui->icon_size;
       usable_width -= mui->icon_size;
@@ -13361,6 +13364,7 @@ static void materialui_list_insert(void *userdata,
 
    node->icon_type          = MUI_ICON_TYPE_NONE;
    node->icon_texture_index = 0;
+   node->reserve_file_icon  = false;
    node->entry_width        = 0.0f;
    node->entry_height       = 0.0f;
    node->text_height        = 0.0f;
