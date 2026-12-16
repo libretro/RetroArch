@@ -1867,6 +1867,7 @@ typedef struct ui_companion_win32_wimp
    rarch_setting_t *shp_top[CW_SHP_TOP_MAX];
    RECT shp_group[CW_SHP_PASS_MAX];    /* each pass's box in the body, empty if not shown */
    float quick_menu_opacity;
+   unsigned theme_seen; /* desktop_menu_theme last applied */
    HHOOK cycle_hook; /* WH_KEYBOARD, this thread's: the cycle's hotkey */
    HWND set_hwnd, set_list, set_edit;  /* Options (Qt's View > Options) */
    HWND sc_hwnd, sc_list, sc_edit, sc_help; /* Controller Shortcuts */
@@ -9217,6 +9218,7 @@ static bool cw_create_window(ui_companion_win32_wimp_t *w)
    HINSTANCE inst = GetModuleHandleA(NULL);
 
    InitCommonControls();
+   w->theme_seen = config_get_ptr()->uints.desktop_menu_theme;
    cw_theme_update(true);
 
    /* DPI and the system message font at that DPI, before any control is
@@ -9727,6 +9729,12 @@ static void ui_companion_win32_wimp_iterate(void *data)
    if (!w)
       return;
    companion_core_iterate(w->core, COMPANION_WIN32_ITER_US);
+   /* The theme set elsewhere, as in the menu */
+   if (w->theme_seen != config_get_ptr()->uints.desktop_menu_theme)
+   {
+      w->theme_seen = config_get_ptr()->uints.desktop_menu_theme;
+      cw_theme_update(false);
+   }
    opacity = companion_core_quick_menu_opacity();
    if (w->quick_menu_opacity != opacity)
    {
