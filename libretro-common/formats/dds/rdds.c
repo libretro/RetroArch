@@ -65,6 +65,7 @@
  * range, restoring premultiplied colours before clipping.
  * DX10 R8G8_B8G8/G8R8_G8B8 UNORM share red/blue between two pixels,
  * preserve each green value and produce opaque alpha; width must be even.
+ * Legacy RGBG/GRGB FourCCs accept the same layouts.
  * GPU-native BC1/2/3/4/5/7 uploads can expose the stored mip chain.
  *
  * What it does not implement: CPU decoding of mip levels beyond 0,
@@ -1864,6 +1865,10 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
          out->fmt = RDDS_FMT_BC5;
       else if (fourcc == RDDS_FOURCC('B','C','5','S'))
          out->fmt = RDDS_FMT_BC5S;
+      else if (fourcc == RDDS_FOURCC('R','G','B','G')
+            || fourcc == RDDS_FOURCC('G','R','G','B'))
+         rdds_dxgi_masks(fourcc == RDDS_FOURCC('R','G','B','G')
+               ? 68 : 69, out);
       else if (fourcc == RDDS_FOURCC('D','X','1','0'))
       {
          uint32_t dxgi;

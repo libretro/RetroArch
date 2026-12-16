@@ -908,15 +908,28 @@ static int check_rgb_pairs(void)
                      p[green] = (uint8_t)(pair * 43 + y * 17);
                      p[green + 2] = (uint8_t)(255 - p[green]);
                   }
-               for (alpha = 0; alpha < 4; alpha++)
+               for (alpha = 0; alpha < 6; alpha++)
                {
-                  uint8_t *dds = make_dx10(legacy, len, 68 + f, alpha);
+                  size_t extra = alpha < 4 ? 20 : 0;
+                  uint8_t *dds;
+                  if (alpha < 4)
+                     dds = make_dx10(legacy, len, 68 + f, alpha);
+                  else
+                  {
+                     unsigned field;
+                     dds = legacy;
+                     put32(dds + 80, 4); /* DDPF_FOURCC */
+                     memcpy(dds + 84, f ? "GRGB" : "RGBG", 4);
+                     /* FourCC selects the layout; mask fields are unused. */
+                     for (field = 88; field <= 104; field += 4)
+                        put32(dds + field, alpha == 4 ? 0 : 0xDEADBEEFu);
+                  }
                   for (order = 0; order < 2; order++)
                      for (tail = 0; tail < 2; tail++)
                      {
                         unsigned iw, ih, x;
                         uint32_t *got = decode_image(dds,
-                              len + 20 - (tail ? pads[pi] : 0), order != 0, &iw, &ih);
+                              len + extra - (tail ? pads[pi] : 0), order != 0, &iw, &ih);
                         if (!got || iw != w || ih != h) bad++;
                         else
                            for (y = 0; y < h; y++)
@@ -938,11 +951,11 @@ static int check_rgb_pairs(void)
                   {
                      unsigned iw, ih;
                      uint32_t *got = decode_image(dds,
-                           len + 20 - pads[pi] - 1, true, &iw, &ih);
+                           len + extra - pads[pi] - 1, true, &iw, &ih);
                      if (got) bad++;
                      free(got);
                   }
-                  free(dds);
+                  if (alpha < 4) free(dds);
                }
                free(legacy);
             }
@@ -981,7 +994,37 @@ static int check_rgb_pairs(void)
          free(legacy);
       }
    }
-   printf("  %s: DX10 RGBG/GRGB pairs, %u comparisons, %u failures\n",
+   for (f = 0; f < 2; f++)
+   {
+      unsigned mode;
+      for (mode = 0; mode < 8; mode++)
+      {
+         size_t len;
+         unsigned iw, ih;
+         uint8_t *dds = make_uncompressed(6, 3, format, 0, &len);
+         uint32_t *got;
+         put32(dds + 80, 4);
+         memcpy(dds + 84, f ? "GRGB" : "RGBG", 4);
+         switch (mode)
+         {
+            case 0: put32(dds + 16, 5); break;
+            case 1: put32(dds + 16, 1); break;
+            case 2: put32(dds + 20, 0); break;
+            case 3: put32(dds + 20, 11); break;
+            case 4: put32(dds + 20, 0xFFFFFFFFu); break;
+            case 5: memcpy(dds + 84, "RGGB", 4); break;
+            default:
+               put32(dds + 8, mode == 6 ? 0x1007 : 0x81007);
+               put32(dds + 20, 0xFFFFFFFFu);
+               break;
+         }
+         got = decode_image(dds, len, true, &iw, &ih);
+         if ((mode < 6 && got) || (mode >= 6 && !got)) bad++;
+         free(got);
+         free(dds);
+      }
+   }
+   printf("  %s: DX10/legacy RGBG/GRGB pairs, %u comparisons, %u failures\n",
          bad ? "FAIL" : "ok", cases, bad);
    return !bad;
 }
