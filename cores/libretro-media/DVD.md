@@ -14,8 +14,12 @@ cycles audio. Pause and shaders use the same controls as other viewer movies.
 The display ratio follows DVD metadata, including anamorphic video. Elapsed
 and total time describe the current program chain, using cell/NAV metadata
 and PAL/NTSC frame fractions. Nonlinear multi-PGC titles do not have a single
-precomputed duration. Arbitrary time seeks and the +/- seconds controls are
-not available for DVDs.
+precomputed duration. Title playback supports the timeline and +/- seconds
+controls when the disc permits time searches. Seeking finds the preceding
+DVD navigation unit by its cell-relative timestamp, including variable-rate
+titles; resolution is one VOBU (typically about half a second). Seeking while
+paused replaces the still frame and keeps playback paused. Disc menus and
+interleaved-angle titles do not expose time seeking.
 
 The separate built-in media *core* adapter can be built with
 `--enable-webmplayer`, MPEG video support and threads enabled.

@@ -254,6 +254,7 @@ static bool journey(const char *path)
       return false;
    REQUIRE(wait_domain(RDVD_NAV_VMGM, 0, true));
    REQUIRE(wait_border(RDVD_NAV_VMGM, 1));
+   CHECK(!dvd_media_seek(0));
    CHECK(vmgm_border[1] == 0x808080u);
    stale_commands();
    epoch = observed_epoch; route = observed_route; before = pictures;
@@ -275,6 +276,34 @@ static bool journey(const char *path)
    CHECK(((corner >> 0) & 255) > ((corner >> 16) & 255) + 60);
    CHECK(observed_epoch != epoch);
    check_tone(880);
+   CHECK(state.seekable);
+   CHECK(dvd_media_seek(45000));
+   CHECK(!dvd_media_seek(90000));
+   for (i = 0; i < 5000; i++)
+   {
+      run();
+      CHECK(dvd_media_state(&state));
+      if (!state.seeking) break;
+      pause_test_thread();
+   }
+   CHECK(i < 5000 && !state.seek_failed && state.chapter == 1);
+   CHECK(state.position_ticks < 90000);
+   CHECK(dvd_media_pause(true));
+   CHECK(dvd_media_seek(270000));
+   for (i = 0; i < 5000; i++)
+   {
+      run();
+      CHECK(dvd_media_state(&state));
+      if (!state.seeking) break;
+      pause_test_thread();
+   }
+   CHECK(i < 5000 && !state.seek_failed && state.paused && state.chapter == 2);
+   CHECK(state.position_ticks >= 2 * 90000 && state.position_ticks <= 270000);
+   clock = dvd_current->clock;
+   before = pictures;
+   for (i = 0; i < 64; i++) run();
+   CHECK(dvd_current->clock == clock && pictures == before);
+   CHECK(dvd_media_pause(false));
    press(RETRO_DEVICE_ID_JOYPAD_Y);
    REQUIRE(wait_domain(RDVD_NAV_VTS_MENU, 0, true));
    REQUIRE(wait_border(RDVD_NAV_VTS_MENU, 1));

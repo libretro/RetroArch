@@ -39,6 +39,11 @@ bool rdvd_disc_ifo_view(void *opaque, unsigned title_set, rdvd_ifo_t *view);
 /* Opens the location's explicit domain/cell range. Reads stop at that
  * range's EOF; the navigation session chooses the next route/still. */
 bool rdvd_disc_route(rdvd_disc_t *disc, const rdvd_nav_location_t *location);
+/* Owning worker only. Binary-search title VOBU NAV elapsed times inside a
+ * cell, returning the last decode entry at/before cell-relative 90k ticks.
+ * Playback cursor is unchanged; scratch sectors are borrowed during reads. */
+bool rdvd_disc_time_target(rdvd_disc_t *disc, const rdvd_cell_t *cell,
+      uint64_t ticks, uint32_t *sector);
 enum rdvd_disc_error
 {
    RDVD_DISC_ERROR_NONE = 0,

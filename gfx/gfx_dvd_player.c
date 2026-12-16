@@ -27,7 +27,10 @@ typedef struct gfx_dvd_player
    audio_mixer_voice_t *voice;
    size_t serial;
    retro_atomic_size_t read, write;
+   retro_atomic_size_t discard_before;
+   retro_atomic_int_t discard_sequence;
    unsigned input_rate, output_rate, tick_fraction;
+   unsigned discarded_sequence;
    int slot;
    retro_atomic_int_t refs;
    int16_t pcm[DVD_MENU_PCM_FRAMES * 2];
@@ -56,7 +59,21 @@ static size_t gfx_dvd_pcm_begin(void *user, const int16_t **pcm, size_t frames, 
    gfx_dvd_player_t *p = (gfx_dvd_player_t*)user;
    size_t r = retro_atomic_load_relaxed_size(&p->read);
    size_t w = retro_atomic_load_acquire_size(&p->write);
-   size_t span = DVD_MENU_PCM_FRAMES - r % DVD_MENU_PCM_FRAMES;
+   size_t discard;
+   size_t span;
+   unsigned sequence = (unsigned)retro_atomic_load_acquire_int(&p->discard_sequence);
+   if (sequence != p->discarded_sequence)
+   {
+      discard = retro_atomic_load_acquire_size(&p->discard_before);
+      w = retro_atomic_load_acquire_size(&p->write);
+      if (discard - r <= w - r)
+      {
+         r = discard;
+         retro_atomic_store_release_size(&p->read, r);
+      }
+      p->discarded_sequence = sequence;
+   }
+   span = DVD_MENU_PCM_FRAMES - r % DVD_MENU_PCM_FRAMES;
    if (rate != p->output_rate) return 0;
    if (frames > w - r) frames = w - r;
    if (frames > span) frames = span;
@@ -274,12 +291,28 @@ static bool gfx_dvd_state(void *user, int64_t now, gfx_media_playback_state_t *o
    memset(out, 0, sizeof(*out));
    out->position_us = state.position_ticks * 100 / 9;
    out->duration_us = state.duration_ticks * 100 / 9;
+   out->seek_target_us = state.seek_target_ticks * 100 / 9;
+   out->seekable = state.seekable;
+   out->seeking = state.seeking;
+   out->seek_failed = state.seek_failed;
    out->cadence_num = state.rate_num;
    out->cadence_den = state.rate_den;
    out->dims = VIDEO_SCALE_PACK(state.width, state.height);
    out->paused = state.paused;
    return true;
 }
+static bool gfx_dvd_seek(void *user, int64_t target, int64_t now)
+{
+   gfx_dvd_player_t *p = (gfx_dvd_player_t*)user;
+   (void)now;
+   if (p != gfx_dvd_viewer || target < 0 ||
+       !dvd_media_seek((uint64_t)target * 9 / 100)) return false;
+   retro_atomic_store_release_size(&p->discard_before,
+         retro_atomic_load_acquire_size(&p->write));
+   retro_atomic_fetch_add_int(&p->discard_sequence, 1);
+   return true;
+}
+
 static bool gfx_dvd_pause(void *user, bool paused, int64_t now)
 {
    gfx_dvd_player_t *p = (gfx_dvd_player_t*)user;
@@ -307,6 +340,7 @@ void gfx_dvd_player_target(gfx_thumbnail_t *thumbnail, gfx_media_target_t *targe
    target->source_path = p->path;
    target->state = gfx_dvd_state;
    target->pause = gfx_dvd_pause;
+   target->seek = gfx_dvd_seek;
    target->step = gfx_dvd_step;
    target->navigation_user = p;
    target->dvd_command = gfx_dvd_command;

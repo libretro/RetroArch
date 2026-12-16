@@ -102,6 +102,9 @@ void rdvd_nav_vobu_uops(rdvd_nav_session_t *nav, uint32_t mask);
 /* Caller supplies the currently presented domain-relative NAV sector;
  * a later menu call can resume there rather than restarting the cell. */
 bool rdvd_nav_position(rdvd_nav_session_t *nav, uint32_t sector);
+/* Worker-owned title time search: commit a validated cell/VOBU target,
+ * bypassing pre/cell commands and forcing a new decoder epoch. */
+bool rdvd_nav_seek(rdvd_nav_session_t *nav, unsigned cell, uint32_t sector);
 /* Borrowed view/registers expire on the next mutating session operation.
  * audio_kind is enum rdvd_packet_kind (NONE means no audio). */
 const rdvd_nav_view_t *rdvd_nav_view(const rdvd_nav_session_t *nav);

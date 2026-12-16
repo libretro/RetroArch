@@ -579,6 +579,14 @@ static void dvd_transport(void)
    CHECK(f.dvd_buttons == (1u << RETRO_DEVICE_ID_JOYPAD_R3));
    CHECK(menu_media_controls_action(m, MENU_ACTION_INFO, 1009));
    CHECK(f.dvd_buttons == (1u << RETRO_DEVICE_ID_JOYPAD_L3));
+   target.seek = fake_seek;
+   f.state.seekable = true;
+   f.state.paused = false;
+   f.state.position_us = 10000000;
+   menu_media_controls_update(m, &target, 640, 480, NULL, 1010);
+   CHECK(m->controls.playback.seekable);
+   CHECK(gfx_media_controls_action(&m->controls, GFX_MEDIA_SEEK_FORWARD, 1011));
+   CHECK(f.seeks == 1 && f.last_seek > 10000000);
    CHECK(!menu_media_controls_action(m, MENU_ACTION_CANCEL, 1010));
    CHECK(!m->controls.row_focus && !m->controls.held);
    test_settings.bools.media_player_subtitles = subtitles;

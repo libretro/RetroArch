@@ -1007,6 +1007,25 @@ bool rdvd_nav_continue(rdvd_nav_session_t *n, rdvd_nav_action_t *action)
    action->kind = RDVD_NAV_ROUTE;
    return true;
 }
+bool rdvd_nav_seek(rdvd_nav_session_t *n, unsigned number, uint32_t sector)
+{
+   rdvd_cell_t cell;
+   uint64_t start, total;
+   if (!n || !n->started || n->view.location.domain != RDVD_NAV_TITLE ||
+       n->phase == RDVD_NAV_FAILED || n->phase == RDVD_NAV_STOPPED ||
+       n->mode_remaining || (n->view.prohibited & (1u << 5)) ||
+       !rdvd_pgc_timing(&n->view.pgc, number, &start, &total) ||
+       !rdvd_pgc_cell_read(&n->view.pgc, number, &cell) || cell.interleaved ||
+       sector < cell.first_sector || sector > cell.last_vobu_start)
+      return false;
+   n->force_discontinuity = true;
+   if (!rdvd_nav_set_cell(n, number)) return false;
+   n->view.location.first_sector = n->position = sector;
+   n->yielded = false;
+   n->pc = 0;
+   return true;
+}
+
 bool rdvd_nav_control(rdvd_nav_session_t *n, enum rdvd_nav_control command,
                       unsigned value, uint64_t now)
 {

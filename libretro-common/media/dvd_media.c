@@ -19,11 +19,13 @@
 #define DVD_PCI_SLOTS 8
 #define DVD_NAV_VIDEO_SLOTS 2
 #define DVD_CMD_POINTER (1u << 16)
+#define DVD_CMD_SEEK (1u << 17)
 #define DVD_PTS_MASK (((uint64_t)1 << 33) - 1)
 
 typedef struct dvd_navigation_worker dvd_navigation_worker_t;
 typedef struct dvd_command
 {
+   uint64_t target;
    unsigned epoch, route, buttons, x, y;
 } dvd_command_t;
 typedef struct dvd_pci_slot
@@ -69,6 +71,7 @@ typedef struct dvd_media
    retro_atomic_int_t navigation, generation, still, media_epoch, media_valid,
        media_sequence;
    retro_atomic_int_t audio_generation;
+   retro_atomic_int_t seek_complete;
    dvd_command_t commands[DVD_COMMAND_SLOTS];
    dvd_navigation_worker_t *navigation_worker;
    retro_eventcount_t wake;
@@ -87,6 +90,9 @@ typedef struct dvd_media
    int pointer_x, pointer_y;
    unsigned pointer_buttons;
    uint64_t session_ticks;
+   uint64_t seek_target;
+   unsigned seek_start_epoch;
+   bool seeking, seek_failed;
    bool clock_valid, audio_seen, paused, reported;
    bool av_published;
 } dvd_media_t;
@@ -365,7 +371,36 @@ static bool dvd_navigation_command(dvd_navigation_worker_t *w,
    unsigned selected = rdvd_overlay_selected(w->overlay);
    if (command->epoch != view->location.epoch ||
        command->route != view->location.route_id)
+   {
+      if (buttons & DVD_CMD_SEEK)
+         retro_atomic_store_release_int(&w->p->seek_complete, -1);
       return true;
+   }
+   if (buttons & DVD_CMD_SEEK)
+   {
+      unsigned cell;
+      bool success = false;
+      uint64_t start, total, length;
+      uint32_t sector;
+      rdvd_cell_t entry;
+      for (cell = 1; cell <= view->pgc.cells; cell++)
+      {
+         if (!rdvd_pgc_timing(&view->pgc, cell, &start, &total) ||
+             !rdvd_time_read(view->pgc.data + view->pgc.offsets[2] +
+                (cell - 1) * 24 + 4, &length)) break;
+         if (command->target < start || command->target >= start + length)
+            continue;
+         if (view->location.domain == RDVD_NAV_TITLE &&
+             !(view->prohibited & (1u << 5)) &&
+             rdvd_pgc_cell_read(&view->pgc, cell, &entry) &&
+             rdvd_disc_time_target(w->disc, &entry, command->target - start, &sector))
+            success = rdvd_nav_seek(w->nav, cell, sector);
+         break;
+      }
+      retro_atomic_store_release_int(&w->p->seek_complete, success ?
+            (int)rdvd_nav_view(w->nav)->location.epoch : -1);
+      return true;
+   }
    if (buttons & (1u << RETRO_DEVICE_ID_JOYPAD_SELECT))
       rdvd_nav_control(w->nav, RDVD_NAV_TITLE_MENU, 0, w->now);
    else if (buttons & (1u << RETRO_DEVICE_ID_JOYPAD_Y))
@@ -1233,9 +1268,30 @@ bool dvd_media_command(unsigned buttons)
 
 bool dvd_media_pause(bool paused)
 {
-   if (!dvd_current || (dvd_current->presented_uops & (1u << 19)))
+   if (!dvd_current || (paused && (dvd_current->presented_uops & (1u << 19))))
       return false;
    dvd_current->paused = paused;
+   return true;
+}
+
+bool dvd_media_seek(uint64_t ticks)
+{
+   dvd_command_t command;
+   dvd_media_t *p = dvd_current;
+   if (!p || p->seeking || p->presented_domain != RDVD_NAV_TITLE ||
+       !p->presented_duration || (p->presented_uops & (1u << 5)) ||
+       !retro_atomic_load_acquire_int(&p->navigation)) return false;
+   memset(&command, 0, sizeof(command));
+   command.epoch = p->presented_epoch;
+   command.route = p->presented_route;
+   command.buttons = DVD_CMD_SEEK;
+   command.target = ticks < p->presented_duration ? ticks : p->presented_duration - 1;
+   retro_atomic_store_relaxed_int(&p->seek_complete, 0);
+   if (!dvd_command_push(p, &command)) return false;
+   p->seek_target = command.target;
+   p->seek_start_epoch = p->epoch;
+   p->seeking = true;
+   p->seek_failed = false;
    return true;
 }
 
@@ -1243,8 +1299,24 @@ bool dvd_media_state(dvd_media_state_t *state)
 {
    dvd_media_t *p = dvd_current;
    if (!p || !state) return false;
+   if (p->seeking)
+   {
+      int completed = retro_atomic_load_acquire_int(&p->seek_complete);
+      if (completed < 0 || (completed > 0 &&
+            p->presented_epoch != p->seek_start_epoch &&
+            p->presented_epoch == p->epoch))
+      {
+         p->seeking = false;
+         p->seek_failed = completed < 0;
+      }
+   }
    state->position_ticks = p->presented_position;
    state->duration_ticks = p->presented_duration;
+   state->seek_target_ticks = p->seek_target;
+   state->seeking = p->seeking;
+   state->seek_failed = p->seek_failed;
+   state->seekable = p->presented_domain == RDVD_NAV_TITLE &&
+      p->presented_duration && !(p->presented_uops & (1u << 5));
    if (p->clock_valid && p->clock >= p->presented_pts
          && p->clock - p->presented_pts < 90000)
       state->position_ticks += p->clock - p->presented_pts;
@@ -1433,9 +1505,10 @@ void dvd_media_run(retro_environment_t environment, retro_video_refresh_t video,
          }
       }
    }
-   if (!p->paused)
+   if (!p->paused || p->seeking)
    {
-      while (budget && ar != retro_atomic_load_acquire_size(&p->aw))
+      while (!p->paused && (!p->seeking || p->epoch != p->seek_start_epoch) &&
+             budget && ar != retro_atomic_load_acquire_size(&p->aw))
       {
          dvd_audio_slot_t *slot = &p->audio[ar % DVD_AUDIO_SLOTS];
          size_t n = slot->frames - p->audio_offset;

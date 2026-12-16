@@ -22,14 +22,17 @@ bool dvd_media_active(void);
  * be refused while a route is changing. Never call from an audio thread. */
 bool dvd_media_command(unsigned buttons);
 bool dvd_media_pause(bool paused);
+bool dvd_media_seek(uint64_t ticks);
 typedef struct dvd_media_state
 {
    uint64_t position_ticks, duration_ticks;
+   uint64_t seek_target_ticks;
    unsigned width, height, sample_rate;
    unsigned rate_num, rate_den;
    unsigned title, chapter, domain;
    int result;
    bool paused;
+   bool seekable, seeking, seek_failed;
 } dvd_media_state_t;
 bool dvd_media_state(dvd_media_state_t *state);
 void dvd_media_unload(void);
