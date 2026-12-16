@@ -28,6 +28,7 @@
  * arbitrary channel bitfields (including Windows CE BI_ALPHABITFIELDS),
  * and 24/32-bit images, top-down and bottom-up row order, with all-alpha-zero
  * detection for 32-bit files that leave the alpha channel empty.
+ * Windows info headers also accept uncompressed 2-bit Windows CE palettes.
  * Embedded PNG/JPEG payloads (BI_PNG/BI_JPEG) go to rpng/rjpeg
  * where they lie in the file, when those are built.  A V4/V5 header's
  * colour space (calibrated RGB, or an embedded ICC profile read where
@@ -461,6 +462,8 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
       return false;
 
    bpp = rbmp_get16le(s);
+   if (hsz == 12 && bpp == 2)
+      return false;
 
    if ((hsz == 16 || hsz == 64)
          && (s->img_x > INT_MAX || s->img_y > INT_MAX
@@ -489,6 +492,8 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
    {
       int compress = (uint32_t)RBMP_GET32LE(s);
       explicit_alpha = compress == RBMP_BI_ALPHABITFIELDS;
+      if (bpp == 2 && compress != 0)
+         return false;
       /* OS/2 assigns 3 and 4 to Huffman and RLE24, not Windows masks/JPEG. */
       if (hsz == 64)
       {
@@ -828,6 +833,8 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
       rbmp_skip(s, offset - 14 - hsz - psize * (hsz == 12 ? 3 : 4));
       if (bpp == 1)
          width = (s->img_x + 7) >> 3;
+      else if (bpp == 2)
+         width = (s->img_x + 3) >> 2;
       else if (bpp == 4)
          width = (s->img_x + 1) >> 1;
       else if (bpp == 8)
@@ -1020,6 +1027,9 @@ static void rbmp_pal_rows(rbmp_t *bmp, int nrows)
             if (bpp == 8)
                for (i = 0; i < n; ++i)
                   dst[i] = pal32[p[i]];
+            else if (bpp == 2)
+               for (i = 0; i < n; ++i)
+                  dst[i] = pal32[(p[i >> 2] >> (6 - 2 * (i & 3))) & 3];
             else if (bpp == 1)
             {
                /* Both colours in registers and a byte per eight
@@ -1057,6 +1067,19 @@ static void rbmp_pal_rows(rbmp_t *bmp, int nrows)
                   dst[i] = pal32[*p >> 4];
             }
             s->img_buffer += row_bytes;
+            goto row_done;
+         }
+
+         if (bpp == 2)
+         {
+            int v = 0;
+            for (i = 0; i < (int)s->img_x; ++i)
+            {
+               if ((i & 3) == 0)
+                  v = rbmp_get8(s);
+               dst[col++] = pal32[(v >> (6 - 2 * (i & 3))) & 3];
+            }
+            rbmp_skip(s, pad);
             goto row_done;
          }
 

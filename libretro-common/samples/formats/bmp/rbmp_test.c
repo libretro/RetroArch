@@ -1032,6 +1032,115 @@ static void test_os2_v2_refused(void)
    printf("[%s] OS/2 invalid headers: %u failures\n", bad ? "ERROR" : "SUCCESS", bad);
 }
 
+static void test_2bpp(void)
+{
+   static const unsigned headers[] = {40,52,56,108,124};
+   static const unsigned widths[] = {1,2,3,4,5,9,129};
+   static const uint32_t colours[] = {0xFF112233u,0xFFAB7654u,0xFF00E391u,0xFFFFFFFFu};
+   uint8_t *file = (uint8_t*)malloc(8192);
+   unsigned header, size, td, order, mode, chunk, short_pal, cases = 0, bad = 0;
+   if (!file) exit(2);
+   for (header = 0; header < 5; header++)
+      for (size = 0; size < 7; size++)
+         for (td = 0; td < 2; td++)
+            for (short_pal = 0; short_pal < 2; short_pal++)
+               for (order = 0; order < 2; order++)
+               {
+                  unsigned hsz = headers[header], w = widths[size];
+                  unsigned h = size == 6 ? 129 : 3, pal = short_pal ? 2 : 4;
+                  unsigned stride = ((w * 2 + 31) / 32) * 4;
+                  unsigned off = 14 + hsz + pal * 4, x, y;
+                  size_t len = off + (size_t)stride * h;
+                  make_bmp_hsz(file, hsz, 2, 0);
+                  put32le(file + 10, off); put32le(file + 18, w);
+                  put32le(file + 22, td ? (uint32_t)-(int32_t)h : h);
+                  put32le(file + 46, pal);
+                  if (hsz >= 108) put32le(file + 70, 0x73524742u);
+                  for (x = 0; x < pal; x++)
+                     put32le(file + 14 + hsz + x * 4, colours[x] & 0xFFFFFFu);
+                  memset(file + off, 0xA5, len - off);
+                  for (y = 0; y < h; y++)
+                  {
+                     uint8_t *row = file + off + (size_t)y * stride;
+                     memset(row, 0, (w + 3) / 4);
+                     for (x = 0; x < w; x++)
+                        row[x >> 2] |= (uint8_t)(((x + y) & 3) << (6 - 2 * (x & 3)));
+                     if (w & 3) row[w >> 2] |= (uint8_t)((1u << (8 - 2 * (w & 3))) - 1);
+                  }
+                  for (mode = 0; mode < 3; mode++)
+                     for (chunk = 0; chunk < 2; chunk++)
+                     {
+                        uint32_t *got = NULL;
+                        unsigned ow = 0, oh = 0, i;
+                        struct rows_seen seen;
+                        struct rbmp_rows rows;
+                        int rc;
+                        memset(&seen, 0, sizeof(seen)); seen.refuse = mode == 2;
+                        rows.size = seen_size; rows.done = seen_done; rows.user = &seen;
+                        rc = rows_decode(file, len, order != 0, chunk ? 1 : 0,
+                              mode ? &rows : NULL, &got, &ow, &oh);
+                        if (rc != IMAGE_PROCESS_END || ow != w || oh != h
+                              || (mode == 1 && (got || seen.bad || seen.told != h || !seen.img))
+                              || (mode != 1 && (!got || seen.told)))
+                           bad++;
+                        else
+                           for (i = 0; i < w * h; i++)
+                           {
+                              unsigned sy = td ? i / w : h - 1 - i / w;
+                              unsigned index = (i % w + sy) & 3;
+                              uint32_t expected = index < pal ? colours[index] : 0xFF000000u;
+                              if (order)
+                                 expected = (expected & 0xFF00FF00u)
+                                       | ((expected & 255) << 16) | ((expected >> 16) & 255);
+                              if (mode == 1)
+                              {
+                                 uint8_t pixel[4]; put32le(pixel, expected);
+                                 if (memcmp(seen.img + i * 4, pixel, 4)) bad++;
+                              }
+                              else if (got[i] != expected) bad++;
+                           }
+                        free(got); free(seen.img); cases++;
+                     }
+               }
+   {
+      static const uint32_t compressed[] = {1,2,3,4,5,6,0xFFFFFFFFu};
+      unsigned k, w, h;
+      uint32_t *out;
+      make_bmp_hsz(file, 40, 2, 0);
+      put32le(file + 10, 70);
+      memset(file + 54, 0, 20);
+      for (k = 0; k < sizeof(compressed) / sizeof(compressed[0]); k++)
+      {
+         out = NULL;
+         put32le(file + 30, compressed[k]);
+         if (rows_decode(file, 74, true, 0, NULL, &out, &w, &h)
+               != IMAGE_PROCESS_ERROR) bad++;
+         free(out);
+      }
+      put32le(file + 30, 0);
+      for (k = 0; k < 74; k++)
+      {
+         out = NULL;
+         if (rows_decode(file, k, true, 0, NULL, &out, &w, &h)
+               != IMAGE_PROCESS_ERROR) bad++;
+         free(out);
+      }
+      memset(file, 0, 42);
+      file[0] = 'B'; file[1] = 'M';
+      put32le(file + 10, 38); put32le(file + 14, 12);
+      put16le(file + 18, 2); put16le(file + 20, 1);
+      put16le(file + 22, 1); put16le(file + 24, 2);
+      out = NULL;
+      if (rows_decode(file, 42, true, 0, NULL, &out, &w, &h)
+            != IMAGE_PROCESS_ERROR) bad++;
+      free(out);
+   }
+   free(file);
+   failures += (int)bad;
+   printf("[%s] Windows CE 2-bit palettes: %u decodes, %u failures\n",
+         bad ? "ERROR" : "SUCCESS", cases, bad);
+}
+
 static void test_set_rows(void)
 {
    static const int kinds[] = { 4, 8, 16, 1616, 24, 32, 3232 };
@@ -1836,6 +1945,7 @@ int main(void)
    test_bitfields_v3_header();
    test_v2_header();
    test_alpha_bitfields();
+   test_2bpp();
    test_os2_v2_headers();
    test_os2_v2_refused();
    test_bi_rgb_v5_header();
