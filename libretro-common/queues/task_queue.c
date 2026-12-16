@@ -2669,6 +2669,8 @@ static void retro_task_threaded_settle(retro_task_t *task)
       task->when   = cpu_features_get_time_usec() + task->park;
       task->parked = true;
    }
+   else if (task->when) /* its handler's own start time */
+      retro_atomic_fetch_add_int(&tasks_scheduled_count, 1);
    task->park = 0;
    task_place(task);
 }
@@ -2740,6 +2742,12 @@ static void retro_task_threaded_run_main(void)
             task->when   = cpu_features_get_time_usec() + task->park;
             task->parked = true;
             task->park   = 0;
+            task_timed_insert(&task_main_timed, task);
+         }
+         else if (task->when)
+         {
+            task->park = 0;
+            retro_atomic_fetch_add_int(&tasks_scheduled_count, 1);
             task_timed_insert(&task_main_timed, task);
          }
          else

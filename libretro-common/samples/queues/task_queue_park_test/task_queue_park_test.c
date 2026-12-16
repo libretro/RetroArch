@@ -384,6 +384,69 @@ static void lane_horizon(void)
       fprintf(stderr, "[pass] horizon: three passes, none before its deadline\n");
 }
 
+/* -- a handler that sets its own start time -- */
+
+static void reschedule_handler(retro_task_t *task)
+{
+   struct waiter *w  = (struct waiter*)task->user_data;
+   retro_time_t now = cpu_features_get_time_usec();
+   int passes       = retro_atomic_fetch_add_int(&w->passes, 1);
+
+   if (passes && now - w->last_pass + 500 < w->horizon)
+      w->early_passes++;
+   w->last_pass = now;
+   if (passes == 2)
+      task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+   else
+      task->when = now + w->horizon;
+}
+
+/* It runs again at that time and not before, and once it has retired
+ * a wait on the queue finds nothing to wait for. */
+static void lane_reschedule(bool main_thread)
+{
+   struct waiter w;
+   unsigned      had  = failures;
+   retro_time_t  start, took;
+   retro_task_t *task = task_init();
+
+   if (!task)
+      exit(EXIT_FAILURE);
+   retro_atomic_int_init(&w.ready, 0);
+   retro_atomic_int_init(&w.passes, 0);
+   retro_atomic_int_init(&w.retired, 0);
+   w.last_pass     = 0;
+   w.early_passes  = 0;
+   w.horizon       = 20000;
+   w.wake_inside   = 0;
+   w.child         = NULL;
+   w.ident         = task->ident;
+   task->handler   = reschedule_handler;
+   task->callback  = waiter_callback;
+   task->user_data = &w;
+   task->flags    |= RETRO_TASK_FLG_MUTE;
+   if (main_thread)
+      task->flags |= RETRO_TASK_FLG_MAIN_THREAD;
+   task_queue_push(task);
+   pump(&w);
+   CHECK(retro_atomic_load_acquire_int(&w.retired) == 1,
+         "the rescheduled task did not retire before the lane deadline");
+   if (!retro_atomic_load_acquire_int(&w.retired))
+      exit(EXIT_FAILURE);
+   CHECK(retro_atomic_load_acquire_int(&w.passes) == 3,
+         "the rescheduling handler did not run three times");
+   CHECK(w.early_passes == 0,
+         "%u passes ran before the time their handler set", w.early_passes);
+   start = cpu_features_get_time_usec();
+   task_queue_wait_timeout(NULL, NULL, 2000000);
+   took  = cpu_features_get_time_usec() - start;
+   CHECK(took < 500000,
+         "a wait on the idle queue took %lld us", (long long)took);
+   if (failures == had)
+      fprintf(stderr, "[pass] reschedule (%s): three passes, idle after\n",
+            main_thread ? "main thread" : "worker");
+}
+
 /* -- the queue going down with a task parked -- */
 
 /* Deinit does not wait out a parked task's horizon; the task stays on
@@ -450,11 +513,14 @@ int main(void)
    lane_cancel_wakes(true);
    lane_wait_counts_parked();
    lane_horizon();
+   lane_reschedule(false);
+   lane_reschedule(true);
    lane_deinit_while_parked();
    task_queue_deinit();
 
    task_queue_init(false, NULL);
    lane_unthreaded();
+   lane_reschedule(false);
    task_queue_deinit();
 
    if (failures)
