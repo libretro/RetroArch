@@ -1144,6 +1144,23 @@ int main(int argc,char **argv)
          CHECK("a late release cannot open a cancelled preview",
                !test_showing(viewer)
                && viewer->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
+         /* Another input can open the viewer before a late release. */
+         materialui_pointer_down(viewer, 1000, 360, 0, NULL, NULL, 0);
+         materialui_cancel_pointer_press(viewer);
+         viewer->flags |= MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS;
+         materialui_pointer_up(viewer, 800, 360, 0,
+               MENU_INPUT_GESTURE_SWIPE_LEFT, NULL, NULL, 0);
+         CHECK("a cancelled preview swipe cannot dismiss the viewer",
+               test_showing(viewer));
+         viewer->flags &= ~MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS;
+         materialui_pointer_down(viewer, 1000, 360, 0, NULL, NULL, 0);
+         materialui_cancel_pointer_press(viewer);
+         viewer->flags |= MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS;
+         materialui_pointer_up(viewer, 1000, 360, 0,
+               MENU_INPUT_GESTURE_LONG_PRESS, NULL, NULL, 0);
+         CHECK("a cancelled preview hold cannot dismiss the viewer",
+               test_showing(viewer));
+         viewer->flags &= ~MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS;
          viewer->last_dims = dims;
          viewer->browser_pane_width = pane;
       }

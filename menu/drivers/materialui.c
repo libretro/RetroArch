@@ -12660,9 +12660,9 @@ static int materialui_pointer_up(void *userdata,
    if (mui->pointer_press_active)
    {
       mui->pointer_press_active = false;
-      if ((gesture == MENU_INPUT_GESTURE_TAP || gesture == MENU_INPUT_GESTURE_SHORT_PRESS)
-            && (mui->pointer_press_in_preview != materialui_in_preview_pane(mui, x, y)
-               || (mui->pointer_press_in_preview && mui->preview_press_cancelled)))
+      if ((mui->pointer_press_in_preview && mui->preview_press_cancelled)
+            || ((gesture == MENU_INPUT_GESTURE_TAP || gesture == MENU_INPUT_GESTURE_SHORT_PRESS)
+               && mui->pointer_press_in_preview != materialui_in_preview_pane(mui, x, y)))
       {
          materialui_end_scrollbar_drag(mui);
          menu_input->pointer.y_accel = 0.0f;
