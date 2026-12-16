@@ -14969,7 +14969,22 @@ static void ozone_draw_more(ozone_handle_t *ozone, gfx_display_t *p_disp,
       ticker.field_width = ozone->more_width - padding * 2;
       ticker.selected = idx == ozone->more_selection;
       ticker.src_str = ozone->more_items[idx].label;
-      gfx_animation_ticker_smooth(&ticker);
+      if ((video_info->menu.flags & VIDEO_MENU_FLAG_TICKER_SMOOTH)
+            || !ozone->fonts.footer.glyph_width)
+         gfx_animation_ticker_smooth(&ticker);
+      else
+      {
+         gfx_animation_ctx_ticker_t plain;
+         plain.idx = p_anim->ticker_idx;
+         plain.type_enum = ticker.type_enum;
+         plain.spacer = NULL;
+         plain.selected = ticker.selected;
+         plain.len = ticker.field_width / ozone->fonts.footer.glyph_width;
+         plain.str = ticker.src_str;
+         plain.s = text;
+         plain.s_len = sizeof(text);
+         gfx_animation_ticker(&plain);
+      }
       gfx_display_draw_text(ozone->fonts.footer.font, text,
             x + padding + offset, row_y + ozone->more_row_height / 2
                   + ozone->fonts.footer.line_centre_offset,
