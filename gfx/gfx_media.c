@@ -619,8 +619,13 @@ static bool gfx_media_button(gfx_media_controls_t *c, unsigned button, int64_t n
    if (button >= 4)
    {
       unsigned mask = button == 4 ? 1 : 2;
-      return button < 6 && c->target.step && (c->target.directions & mask)
-         && c->target.step(c->target.navigation_user, button == 4 ? -1 : 1);
+      if (button >= 6 || !c->target.step || !(c->target.directions & mask)
+            || !c->target.step(c->target.navigation_user, button == 4 ? -1 : 1))
+         return false;
+      /* The old target may still receive a release before the next frame. */
+      if (c->held)
+         gfx_media_cancel_pointer(c);
+      return true;
    }
    if (!c->playback.seekable) return false;
    if (button == 3)

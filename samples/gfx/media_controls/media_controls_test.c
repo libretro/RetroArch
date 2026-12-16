@@ -924,6 +924,21 @@ static void file_buttons(void)
    gfx_media_controls_pointer(&controls, button->x + 1, button->y + 1, true, true, 10);
    gfx_media_controls_release(&controls, button->x + 1, button->y + 1, 11);
    CHECK(player.last_direction == 1 && player.advances == 3);
+   /* A file step can complete before the next target is published. */
+   player.state.seekable = true;
+   player.state.duration_us = 1000000;
+   target.directions = 1;
+   CHECK(gfx_media_controls_update(&controls, &target, 640, 480, 11));
+   gfx_media_controls_pointer(&controls, 0, 0, false, true, 11);
+   gfx_media_controls_pointer(&controls, 320, controls.layout.timeline.y + 1,
+         true, true, 11);
+   CHECK(controls.dragging);
+   CHECK(!gfx_media_controls_action(&controls, GFX_MEDIA_NEXT_FILE, 11));
+   CHECK(controls.dragging && player.advances == 3);
+   CHECK(gfx_media_controls_action(&controls, GFX_MEDIA_PREVIOUS_FILE, 11));
+   CHECK(!controls.dragging && controls.row_focus && player.advances == 4);
+   gfx_media_controls_release(&controls, 320, controls.layout.timeline.y + 1, 11);
+   CHECK(!player.seeks);
    player.state.paused = true;
    player.state.duration_us = player.state.position_us = 1000000;
    CHECK(gfx_media_controls_action(&controls, GFX_MEDIA_PLAY, 12));
