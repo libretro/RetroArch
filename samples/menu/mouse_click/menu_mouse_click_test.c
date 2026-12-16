@@ -850,14 +850,25 @@ static void lane_resume_mouse_buttons(void)
    frames(3);
    CHECK(stack_depth() == depth + 1, "an ignored right release closed Settings");
 
-   settings->bools.menu_mouse_enable = false;
-   held.left = held.right = true;
-   frames(3);
-   settings->bools.menu_mouse_enable = true;
-   frames(3);
-   /* Both buttons are still ignored. Wheel notches are fresh input. */
+   /* A wheel event during the gap must be discarded. A new notch
+    * on the first resumed poll must work even with both buttons down. */
    if (stack_depth() == depth + 1)
+   {
+      size_t top = menu_state_get_ptr()->entries.begin;
+      settings->bools.menu_mouse_enable = false;
+      held.left = held.right = true;
+      held.wheel_down = true;
+      frames(3);
+      settings->bools.menu_mouse_enable = true;
+      frames(3);
+      CHECK(menu_state_get_ptr()->entries.begin == top,
+            "a disabled wheel notch scrolled Settings on resume");
+
+      settings->bools.menu_mouse_enable = false;
+      frames(3);
+      settings->bools.menu_mouse_enable = true;
       check_settings_wheel();
+   }
    held.right = false;
    frames(3);
    CHECK(stack_depth() == depth + 1, "resuming both buttons closed Settings");
