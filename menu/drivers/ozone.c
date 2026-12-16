@@ -13835,16 +13835,29 @@ OZONE_NOINLINE static void ozone_draw_header(
    {
       gfx_display_ctx_powerstate_t powerstate;
       char msg[12];
+      size_t msg_len;
 
       msg[0] = '\0';
-      menu_display_powerstate(&powerstate, msg, sizeof(msg));
+      msg_len = menu_display_powerstate(&powerstate, msg, sizeof(msg));
 
       if (powerstate.battery_enabled)
       {
          float icon_width = 35 * scale_factor;
          float text_offset = ozone->dimensions.entry_spacing * 2.5f;
+         int text_width = font_driver_get_message_width(ozone->fonts.time.font,
+               msg, msg_len, 1.0f);
          timedate_offset  = header_margin + icon_width + text_offset + ozone->dimensions.entry_spacing * 3;
          status_row_size += timedate_offset;
+         if (text_width > 0)
+         {
+            float text_span = header_margin + icon_width - text_offset + text_width;
+            float icon_span = header_margin + status_icon_size - icon_width;
+            status_row_size = ((text_span > icon_span) ? text_span : icon_span)
+                  + ozone->dimensions.entry_icon_padding;
+            /* The clock icon's right edge must clear the battery text. */
+            if (timedate_offset < status_row_size + icon_width)
+               timedate_offset = status_row_size + icon_width;
+         }
 
          gfx_display_draw_text(
                ozone->fonts.time.font,
