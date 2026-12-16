@@ -6793,9 +6793,8 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
          text_height += padding
                + sublabel_lines * ozone->fonts.entries_sublabel.line_height;
       text_top = y + (height - text_height) / 2;
-      /* Font batches outlive the scissor; keep the whole text block inside it. */
-      if (text_top < top || text_top + text_height > bottom)
-         continue;
+      /* Font batches outlive the scissor. Keep each complete line inside
+       * the viewport without hiding other lines that still fit. */
       MENU_ENTRY_INITIALIZE((*entry));
       entry->flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
       menu_entry_get(entry, 0, (unsigned)i, list, true);
@@ -6829,11 +6828,13 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
          plain.s_len = sizeof(label);
          gfx_animation_ticker(&plain);
       }
-      gfx_display_draw_text(ozone->fonts.entries_label.font, label,
-            x + box_width + padding * 2 + text_offset,
-            text_top + ozone->fonts.entries_label.line_height / 2
-                  + ozone->fonts.entries_label.line_centre_offset,
-            video_dims, color, TEXT_ALIGN_LEFT, 1.0f, false, 1.0f, false);
+      if (text_top >= top
+            && text_top + ozone->fonts.entries_label.line_height <= bottom)
+         gfx_display_draw_text(ozone->fonts.entries_label.font, label,
+               x + box_width + padding * 2 + text_offset,
+               text_top + ozone->fonts.entries_label.line_height / 2
+                     + ozone->fonts.entries_label.line_centre_offset,
+               video_dims, color, TEXT_ALIGN_LEFT, 1.0f, false, 1.0f, false);
       if (sublabel_lines)
       {
          char *line = sublabel;
@@ -6841,6 +6842,8 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
          for (line_idx = 0; line_idx < sublabel_lines; line_idx++)
          {
             char *next = strchr(line, '\n');
+            int line_top = text_top + ozone->fonts.entries_label.line_height
+                  + padding + line_idx * ozone->fonts.entries_sublabel.line_height;
             if (next)
                *next++ = '\0';
             text_offset = 0;
@@ -6857,16 +6860,16 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
             ticker.dst_str = label;
             ticker.dst_str_len = sizeof(label);
             gfx_animation_ticker_smooth(&ticker);
-            gfx_display_draw_text(ozone->fonts.entries_sublabel.font, label,
-                  x + box_width + padding * 2,
-                  text_top + ozone->fonts.entries_label.line_height + padding
-                        + (line_idx * ozone->fonts.entries_sublabel.line_height)
-                        + ozone->fonts.entries_sublabel.line_height / 2
-                        + ozone->fonts.entries_sublabel.line_centre_offset,
-                  video_dims,
-                  COLOR_TEXT_ALPHA(ozone->theme->text_sublabel_rgba,
-                        (unsigned)(alpha * 255)),
-                  TEXT_ALIGN_LEFT, 1.0f, false, 1.0f, false);
+            if (line_top >= top
+                  && line_top + ozone->fonts.entries_sublabel.line_height <= bottom)
+               gfx_display_draw_text(ozone->fonts.entries_sublabel.font, label,
+                     x + box_width + padding * 2,
+                     line_top + ozone->fonts.entries_sublabel.line_height / 2
+                           + ozone->fonts.entries_sublabel.line_centre_offset,
+                     video_dims,
+                     COLOR_TEXT_ALPHA(ozone->theme->text_sublabel_rgba,
+                           (unsigned)(alpha * 255)),
+                     TEXT_ALIGN_LEFT, 1.0f, false, 1.0f, false);
             if (!next)
                break;
             line = next;
