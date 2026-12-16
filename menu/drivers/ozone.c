@@ -478,8 +478,8 @@ typedef struct ozone_node
 {
    char *fullpath;            /* Entry fullpath */
    char *console_name;        /* Console tab name */
-   gfx_surface_t *icon;            /* Console tab icon */
-   gfx_surface_t *content_icon;    /* console content icon */
+   gfx_surface_t *icon;            /* Owned or SHARED_ICON context borrow */
+   gfx_surface_t *content_icon;    /* Owned or SHARED_CONTENT context borrow */
    ozone_cover_t *cover;      /* Lazy, owned by this live node */
    unsigned position_y;       /* Entry position Y */
    /* Entry height, its sublabel line count and its wrap flag share one
@@ -494,6 +494,8 @@ typedef struct ozone_node
 #define OZONE_NODE_SUBLABEL_SHIFT      16
 #define OZONE_NODE_SUBLABEL_MASK       0x00ff0000u
 #define OZONE_NODE_WRAP_BIT            0x01000000u
+#define OZONE_NODE_SHARED_ICON_BIT     0x02000000u
+#define OZONE_NODE_SHARED_CONTENT_BIT  0x04000000u
 
 #define OZONE_NODE_HEIGHT(n)           ((n)->attr & OZONE_NODE_HEIGHT_MASK)
 #define OZONE_NODE_SUBLABEL_LINES(n) \
@@ -666,6 +668,9 @@ struct ozone_handle
    gfx_surface_t *textures[OZONE_THEME_TEXTURE_LAST];
    gfx_surface_t *icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_LAST];
    gfx_surface_t *tab_textures[OZONE_TAB_TEXTURE_LAST];
+   /* Context-owned fallbacks, borrowed by nodes with SHARED attr bits. */
+   gfx_surface_t *playlist_default_icon;
+   gfx_surface_t *playlist_default_content_icon;
    uintptr_t header_icon;
    unsigned header_retired; /* gfx_surface_retired() it was taken at */
 
@@ -3487,6 +3492,10 @@ static void ozone_free_context_textures(ozone_handle_t *ozone)
 {
    unsigned i;
    ozone->header_icon = 0;
+   gfx_surface_free(ozone->playlist_default_icon);
+   gfx_surface_free(ozone->playlist_default_content_icon);
+   ozone->playlist_default_icon = NULL;
+   ozone->playlist_default_content_icon = NULL;
    for (i = 0; i < OZONE_ENTRIES_ICONS_TEXTURE_LAST; i++)
    {
       gfx_surface_free(ozone->icons_textures[i]);
@@ -4437,9 +4446,9 @@ OZONE_NOINLINE static void ozone_draw_sidebar(
 
          gfx_display_set_alpha(col, ozone->animations.alpha);
 
-         /* node->icon holds only a texture the node owns; an entry
-          * without one (an explore view, a playlist icon not landed)
-          * draws the cursor, which stays the icon set's. */
+         /* A playlist owns custom artwork or borrows the context's
+          * fallback. Without either handle it draws the cursor,
+          * which stays the icon set's. */
          {
             uintptr_t icon_tex = GFX_SURFACE_HANDLE(node->icon);
             if (!icon_tex)
@@ -5383,8 +5392,10 @@ static void ozone_free_node(ozone_node_t *node, bool *requests_cancelled)
 
    ozone_free_cover(node, requests_cancelled);
 
-   gfx_surface_free(node->icon);
-   gfx_surface_free(node->content_icon);
+   if (!(node->attr & OZONE_NODE_SHARED_ICON_BIT))
+      gfx_surface_free(node->icon);
+   if (!(node->attr & OZONE_NODE_SHARED_CONTENT_BIT))
+      gfx_surface_free(node->content_icon);
 
    if (node->console_name)
       free(node->console_name);
@@ -5981,10 +5992,13 @@ static void ozone_context_destroy_horizontal_list(ozone_handle_t *ozone)
 
       if (string_is_equal_noncase(path_get_extension(path), "lpl"))
       {
-         gfx_surface_free(node->icon);
-         gfx_surface_free(node->content_icon);
+         if (!(node->attr & OZONE_NODE_SHARED_ICON_BIT))
+            gfx_surface_free(node->icon);
+         if (!(node->attr & OZONE_NODE_SHARED_CONTENT_BIT))
+            gfx_surface_free(node->content_icon);
          node->icon         = NULL;
          node->content_icon = NULL;
+         node->attr &= ~(OZONE_NODE_SHARED_ICON_BIT | OZONE_NODE_SHARED_CONTENT_BIT);
       }
    }
 }
@@ -6019,6 +6033,8 @@ static void ozone_context_reset_horizontal_list(ozone_handle_t *ozone)
 {
    unsigned i;
    bool supports_rgba = gfx_surface_wants_rgba();
+   bool default_icon_submitted = false;
+   bool default_content_submitted = false;
    size_t list_size = ozone_list_get_size(ozone, MENU_LIST_HORIZONTAL);
 
    RHMAP_FREE(ozone->playlist_db_node_map);
@@ -6052,6 +6068,14 @@ static void ozone_context_reset_horizontal_list(ozone_handle_t *ozone)
          /* Add current node to playlist database name map */
          RHMAP_SET_STR(ozone->playlist_db_node_map, path, node);
 
+         /* Context rebuild may already have retired borrowed surfaces.
+          * Drop the aliases before creating or replacing node artwork. */
+         if (node->attr & OZONE_NODE_SHARED_ICON_BIT)
+            node->icon = NULL;
+         if (node->attr & OZONE_NODE_SHARED_CONTENT_BIT)
+            node->content_icon = NULL;
+         node->attr &= ~(OZONE_NODE_SHARED_ICON_BIT | OZONE_NODE_SHARED_CONTENT_BIT);
+
          syslen   = fill_pathname(sysname, path_basename(path), "", sizeof(sysname));
          __len    = fill_pathname_join_special(texturepath,
                ozone->icons_path, sysname,
@@ -6060,14 +6084,24 @@ static void ozone_context_reset_horizontal_list(ozone_handle_t *ozone)
 
          /* If the playlist icon doesn't exist, return default */
          if (!path_is_valid(texturepath))
+         {
+            gfx_surface_free(node->icon);
+            node->icon = NULL;
             fill_pathname_join_special(
                   texturepath, ozone->icons_path, "default.png",
                   sizeof(texturepath));
-
-         /* Load sidebar playlist icons at once */
-         gfx_surface_submit_file(gfx_surface_still(&node->icon,
-               gfx_display_texture_filter()),
-               texturepath, supports_rgba);
+            if (!default_icon_submitted)
+            {
+               gfx_surface_submit_file(gfx_surface_still(&ozone->playlist_default_icon,
+                     gfx_display_texture_filter()), texturepath, supports_rgba);
+               default_icon_submitted = true;
+            }
+            node->icon = ozone->playlist_default_icon;
+            node->attr |= OZONE_NODE_SHARED_ICON_BIT;
+         }
+         else
+            gfx_surface_submit_file(gfx_surface_still(&node->icon,
+                  gfx_display_texture_filter()), texturepath, supports_rgba);
 
          strlcpy_lit(sysname + syslen, "-content.png", sizeof(sysname) - syslen);
          fill_pathname_join_special(
@@ -6075,12 +6109,23 @@ static void ozone_context_reset_horizontal_list(ozone_handle_t *ozone)
                sizeof(texturepath));
 
          if (!path_is_valid(texturepath))
+         {
+            gfx_surface_free(node->content_icon);
+            node->content_icon = NULL;
             fill_pathname_join_delim(texturepath, ozone->icons_path_default,
                   "content.png", '-', sizeof(texturepath));
-
-         gfx_surface_submit_path(gfx_surface_still(&node->content_icon,
-               gfx_display_texture_filter()),
-               texturepath, supports_rgba);
+            if (!default_content_submitted)
+            {
+               gfx_surface_submit_path(gfx_surface_still(&ozone->playlist_default_content_icon,
+                     gfx_display_texture_filter()), texturepath, supports_rgba);
+               default_content_submitted = true;
+            }
+            node->content_icon = ozone->playlist_default_content_icon;
+            node->attr |= OZONE_NODE_SHARED_CONTENT_BIT;
+         }
+         else
+            gfx_surface_submit_path(gfx_surface_still(&node->content_icon,
+                  gfx_display_texture_filter()), texturepath, supports_rgba);
 
          /* Console name */
          console_name = ozone->horizontal_list.list[i].alt
