@@ -13728,6 +13728,18 @@ static void materialui_toggle(void *userdata, bool menu_on)
    if (!mui)
       return;
 
+   /* A release outside the menu never reaches materialui_pointer_up(). */
+   if (!menu_on)
+   {
+      mui->ignore_launch_press = false;
+      mui->pointer_outside_list = false;
+      mui->touch_feedback_alpha = 0.0f;
+      if (mui->flags & MUI_FLAG_SCROLLBAR_DRAGGED)
+         gfx_thumbnail_set_stream_delay(mui->thumbnail_stream_delay);
+      mui->flags &= ~(MUI_FLAG_SCROLLBAR_DRAGGED
+                    | MUI_FLAG_TOUCH_FEEDBACK_UPDATE_SELECTION);
+   }
+
    if (mui->transition_alpha_lock)
       materialui_restore_list_alpha(mui, false);
 

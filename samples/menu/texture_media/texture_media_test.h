@@ -784,10 +784,28 @@ int main(int argc,char **argv)
       test_action(viewer, MENU_ACTION_SELECT);
       materialui_colors_set_transition_alpha(viewer);
       materialui_colors_reset_transition_alpha(viewer);
+      {
+         unsigned dims = viewer->last_dims;
+         viewer->last_dims = VIDEO_SCALE_PACK(1280, 720);
+         materialui_pointer_down(viewer, 640, disp_get_ptr()->header_height + 10,
+               0, NULL, NULL, 0);
+         CHECK("launch press waits for release", viewer->ignore_launch_press);
+         viewer->last_dims = dims;
+      }
       materialui_toggle(viewer, false);
       CHECK("leaving the menu clears the launch hold",
             viewer->transition_alpha == 1.0f && !viewer->transition_alpha_lock
             && !viewer->draw_entry_hold_until);
+      materialui_toggle(viewer, true);
+      CHECK("reopening discards a launch press released outside the menu",
+            !viewer->ignore_launch_press);
+      viewer->flags |= MUI_FLAG_SCROLLBAR_DRAGGED;
+      gfx_thumbnail_set_stream_delay(MUI_THUMBNAIL_STREAM_DELAY_SCROLLBAR_DRAG);
+      materialui_toggle(viewer, false);
+      materialui_toggle(viewer, true);
+      CHECK("reopening ends scrollbar drag and restores thumbnail timing",
+            !(viewer->flags & MUI_FLAG_SCROLLBAR_DRAGGED)
+            && gfx_thumb_get_ptr()->stream_delay == viewer->thumbnail_stream_delay);
       config_get_ptr()->bools.input_menu_singleclick_playlists = single_click;
    }
    test_prepare(viewer);
