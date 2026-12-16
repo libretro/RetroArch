@@ -619,6 +619,31 @@ static void lane_reenable_touch(void)
    CHECK(stack_depth() == depth + 1, "lifting the drag changed the menu");
    if (stack_depth() > depth)
       click(true, 3);
+
+   /* Disable touch mid-drag while the mouse is still available. */
+   CHECK(point_at(0) && point_at((unsigned)row),
+         "could not target Settings before disabling touch");
+   held.touch = true;
+   frames(3);
+   held.touch_y = 0;
+   frames(3);
+   CHECK(menu_state_get_ptr()->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED,
+         "touch was not dragging before disabling input");
+   settings->bools.menu_pointer_enable = false;
+   frames(3);
+   CHECK(!(menu_state_get_ptr()->input_state.pointer.flags &
+            (MENU_INP_PTR_FLG_DRAGGED | MENU_INP_PTR_FLG_PRESSED))
+         && menu_state_get_ptr()->input_state.pointer.y_accel == 0.0f,
+         "disabled touchscreen retained drag state");
+   click(false, 3);
+   CHECK(stack_depth() == depth + 1, "interrupted drag blocked the next mouse click");
+   settings->bools.menu_pointer_enable = true;
+   frames(3);
+   held.touch = false;
+   frames(10);
+   CHECK(stack_depth() == depth + 1, "resuming touch replayed a cancelled drag");
+   if (stack_depth() > depth)
+      click(true, 3);
    if (had == failures)
       fprintf(stderr, "[pass] touchscreen taps survive independent mouse toggles\n");
 }

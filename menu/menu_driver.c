@@ -6065,6 +6065,7 @@ static unsigned input_combo_type_onkeyup_lut[INPUT_COMBO_LAST] =
  * release, Resume first of all, acts on the menu's first frame and
  * shuts it again. A dropped press would otherwise act as it lifts. */
 static bool menu_event_starts_afresh;
+static enum menu_pointer_type menu_press_device = MENU_POINTER_DISABLED;
 
 /* Set as the menu opens, if it was not up: a press held then is dropped
  * as one held across a window change is */
@@ -6161,6 +6162,7 @@ unsigned menu_event(
    unsigned ok_current                             =
             BIT256_GET_PTR(p_input, menu_ok_btn)
          || (   !active_pointer_disabled
+             && menu_input->pointer.type != MENU_POINTER_DISABLED
              && !menu_input->select_inhibit
              && (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT)
              && !menu_driver_state.dialog_st.confirm_cmd
@@ -6220,10 +6222,9 @@ unsigned menu_event(
     * drag state before it can suppress keyboard or controller OK. */
    if (active_pointer_disabled)
    {
-      /* Post-iterate retains the previous press until polling resumes.
-       * Discard its release before accepting a new tap. */
-      if (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT)
-         menu_input->select_inhibit = true;
+      /* Post-iterate may not run until another device clicks.
+       * Forget the old press without inhibiting that fresh click. */
+      menu_press_device                   = MENU_POINTER_DISABLED;
       pointer_hw_state->flags             = 0;
       menu_input->pointer.type            = MENU_POINTER_DISABLED;
       menu_input->pointer.flags           = 0;
@@ -6986,7 +6987,6 @@ MENU_NOINLINE static int menu_input_post_iterate(
    static uint16_t dx_start_left_max               = 0;
    static uint16_t dy_start_up_max                 = 0;
    static uint16_t dy_start_down_max               = 0;
-   static enum menu_pointer_type press_device      = MENU_POINTER_DISABLED;
    static uint8_t press_epoch                      = 0;
    static bool last_cancel_pressed                 = false;
    static bool last_left_pressed                   = false;
@@ -7061,11 +7061,11 @@ MENU_NOINLINE static int menu_input_post_iterate(
 
          /* A mouse click taking over from touch starts at its own
           * position and time, even without an intervening release. */
-         if (press_device != menu_input->pointer.type)
+         if (menu_press_device != menu_input->pointer.type)
          {
             menu_ctx_pointer_t point;
 
-            if (press_device != MENU_POINTER_DISABLED)
+            if (menu_press_device != MENU_POINTER_DISABLED)
             {
                menu_input->pointer.flags &= ~MENU_INP_PTR_FLG_DRAGGED;
                menu_input->pointer.press_duration  = 0;
@@ -7296,7 +7296,7 @@ MENU_NOINLINE static int menu_input_post_iterate(
             last_pos                           = VIDEO_POS_PACK(x, y);
          }
       }
-      else if (press_device != MENU_POINTER_DISABLED)
+      else if (menu_press_device != MENU_POINTER_DISABLED)
       {
          /* Transition from select pressed to select unpressed */
          int16_t x;
@@ -7652,7 +7652,7 @@ MENU_NOINLINE static int menu_input_post_iterate(
       }
    }
 
-   press_device = (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT)
+   menu_press_device = (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT)
          ? menu_input->pointer.type : MENU_POINTER_DISABLED;
    last_cancel_pressed = ((pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_CANCEL) > 0);
    last_left_pressed   = ((pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_LEFT)   > 0);
