@@ -2,7 +2,9 @@
  * their buffers are resized, against a compositor in this process: the
  * compositor's configures count again whatever the scaling, and the
  * surface takes the buffer scale only when it is the whole-scale path
- * and the surface is new enough to take one. */
+ * and the surface is new enough to take one. And the sizes a compositor
+ * names for the floating window, where it still has the splash's on
+ * record. */
 
 #include <stdio.h>
 #include <string.h>
@@ -213,8 +215,29 @@ static void run(uint32_t version)
    wl_display_destroy(comp.dpy);
 }
 
+/* A compositor that mapped the 240x256 splash, saw the window size
+ * itself and names the splash's size once more before it catches up. */
+static void splash_record(void)
+{
+   bool recorded = true;
+
+   CHECK(!wl_configure_names_splash(0, 0, 240, 256, &recorded)
+         && recorded, "a size left to the window ended the record");
+   CHECK(!wl_configure_names_splash(0, 256, 240, 256, &recorded)
+         && recorded, "one axis left to the window ended the record");
+   CHECK(wl_configure_names_splash(240, 256, 240, 256, &recorded)
+         && recorded, "the splash's size, with the splash up, taken as a resize");
+   CHECK(wl_configure_names_splash(240, 256, 240, 256, &recorded)
+         && recorded, "the splash's size named again taken as a resize");
+   CHECK(!wl_configure_names_splash(960, 720, 240, 256, &recorded)
+         && !recorded, "another size left the record standing");
+   CHECK(!wl_configure_names_splash(240, 256, 240, 256, &recorded),
+         "the splash's size refused once another was named");
+}
+
 int main(void)
 {
+   splash_record();
    pthread_mutex_init(&comp.lock, NULL);
    run(4);   /* what the context binds today */
    run(2);   /* older than wl_surface.set_buffer_scale */

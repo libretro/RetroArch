@@ -437,6 +437,8 @@ typedef struct gfx_ctx_wayland_data
    bool configured;
    bool suspended;
    bool ignore_configuration;
+   /* See wl_configure_names_splash() */
+   bool splash_recorded;
    driver_configure_handler_t driver_configure_handler;
    /* State from xdg_toplevel.configure, held until the compositor's
     * xdg_surface.configure marks it current (xdg-shell latching). */

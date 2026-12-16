@@ -1,5 +1,6 @@
 # gfx/common/wayland_resize.h: what the Wayland context drivers do once
-# their buffers are resized, against an in-process compositor.
+# their buffers are resized, against an in-process compositor, and the
+# splash's size on a compositor's record.
 
 TARGET    := wayland_resize_test
 REPO_ROOT := ../../..

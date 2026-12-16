@@ -37,6 +37,7 @@
 #endif
 
 #include "wayland_common.h"
+#include "wayland_resize.h"
 #include "../gfx/video_driver.h"
 #include "../../frontend/frontend_driver.h"
 #include "../../verbosity.h"
@@ -146,6 +147,11 @@ static void xdg_configure_apply(gfx_ctx_wayland_data_t *wl)
       wl->activated = true;
    wl->suspended  = wl->cfg_pending.suspended;
 
+   if (     floating
+         && wl_configure_names_splash(width, height, SPLASH_WINDOW_WIDTH,
+            SPLASH_WINDOW_HEIGHT, &wl->splash_recorded))
+      width = 0;
+
    if (width == 0 || height == 0)
    {
       width  = VIDEO_SCALE_W(wl->floating_dims);
@@ -231,8 +237,13 @@ static void libdecor_frame_handle_configure_common(struct libdecor_frame *frame,
    if (wl->fullscreen == wl->fullscreen_requested)
       wl->fullscreen_pending = false;
 
-   if (!wl->libdecor_configuration_get_content_size(configuration, frame,
-         &width, &height))
+   if (     !wl->libdecor_configuration_get_content_size(configuration,
+            frame, &width, &height)
+         || (     !wl->fullscreen
+               && !wl->maximized
+               && wl_configure_names_splash(width, height,
+                  SPLASH_WINDOW_WIDTH, SPLASH_WINDOW_HEIGHT,
+                  &wl->splash_recorded)))
    {
       width  = VIDEO_SCALE_W(wl->floating_dims);
       height = VIDEO_SCALE_H(wl->floating_dims);
@@ -1179,6 +1190,7 @@ bool gfx_ctx_wl_init_common(
    wl->pending_fractional_scale_num = FRACTIONAL_SCALE_V1_DEN;
    wl->floating_dims                = VIDEO_SCALE_PACK(
          SPLASH_WINDOW_WIDTH, SPLASH_WINDOW_HEIGHT);
+   wl->splash_recorded              = true;
 
    if (!wl->input.dpy)
    {

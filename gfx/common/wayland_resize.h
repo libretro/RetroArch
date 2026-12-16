@@ -39,4 +39,19 @@ static INLINE void wl_surface_resized(struct wl_surface *surface,
    *ignore_configuration = false;
 }
 
+/* Whether the size a configure names for the floating window is the
+ * splash's, still on the compositor's record: the window sized itself
+ * after the splash, so that is no resize. The record holds until the
+ * compositor names another size. */
+static INLINE bool wl_configure_names_splash(int32_t width, int32_t height,
+      int32_t splash_width, int32_t splash_height, bool *splash_recorded)
+{
+   if (!*splash_recorded || width <= 0 || height <= 0)
+      return false;
+   if (width == splash_width && height == splash_height)
+      return true;
+   *splash_recorded = false;
+   return false;
+}
+
 #endif
