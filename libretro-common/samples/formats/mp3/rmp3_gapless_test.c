@@ -8,6 +8,8 @@
  * without the tag decodes as before. Tags built here check the side
  * information offsets (MPEG-1/2, mono, CRC), VBRI and a cut-off tag.
  *
+ * The tag's delay is set to LAME's 576 where the encoder wrote another.
+ *
  * Needs ffmpeg with libmp3lame in PATH; a missing tool is a failure. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -67,6 +69,75 @@ static void put_be32(uint8_t *p, uint32_t v)
    p[3] = (uint8_t)v;
 }
 
+/* LAME's own encoder delay, the same at every rate */
+#define LAME_DELAY 576
+
+/* FFmpeg's CRC of the tag: CRC-16 (0xA001, reflected) over the frame's
+ * first 190 bytes, zero past its end, the CRC field read as zero */
+static unsigned tag_crc(const uint8_t *frame, size_t frame_bytes,
+      size_t crc_at)
+{
+   unsigned c = 0;
+   size_t   i;
+   int      b;
+   for (i = 0; i < 190; i++)
+   {
+      c ^= (i < frame_bytes && (i < crc_at || i >= crc_at + 2))
+         ? frame[i] : 0;
+      for (b = 0; b < 8; b++)
+         c = (c & 1) ? (c >> 1) ^ 0xA001 : c >> 1;
+   }
+   return c & 0xFFFF;
+}
+
+/* The fixture's tag carries LAME's delay. FFmpeg 9.1 writes 47 for
+ * MPEG-2 (576 less the decoder's 529), and its own decoder trims by it:
+ * both decoders would agree on 529 samples of leading silence. The delay
+ * goes back to 576 and the padding to what is left, the CRC with them.
+ * Returns 0 where the tag is not as expected. */
+static int tag_set_lame_delay(uint8_t *mp3, size_t size, unsigned frames)
+{
+   rmp3_vbr_tag tag;
+   size_t   info, lame, next;
+   uint32_t flags;
+   long     padding;
+   if (size < 4 || !rmp3_parse_vbr_tag(mp3, size, &tag) || !tag.has_delay)
+      return 0;
+   if (tag.encoder_delay == LAME_DELAY)
+      return 1;
+   for (info = 4; info + 8 <= size && info < 64; info++)
+      if (!memcmp(mp3 + info, "Info", 4) || !memcmp(mp3 + info, "Xing", 4))
+         break;
+   if (info + 8 > size || info >= 64)
+      return 0;
+   flags = ((uint32_t)mp3[info + 4] << 24) | ((uint32_t)mp3[info + 5] << 16)
+         | ((uint32_t)mp3[info + 6] << 8) | mp3[info + 7];
+   lame  = info + 8 + ((flags & 1) ? 4 : 0) + ((flags & 2) ? 4 : 0)
+         + ((flags & 4) ? 100 : 0) + ((flags & 8) ? 4 : 0);
+   /* The tag frame's body ends in zeros: the next 0xFF is a header */
+   for (next = lame + 36; next + 1 < size; next++)
+      if (mp3[next] == 0xFF && mp3[next + 1] == mp3[1])
+         break;
+   if (next + 1 >= size || !tag.frames
+         || tag_crc(mp3, next, lame + 34)
+         != (((unsigned)mp3[lame + 34] << 8) | mp3[lame + 35]))
+      return 0;
+   padding = (long)tag.frames * (long)tag.frame_samples
+           - LAME_DELAY - (long)frames;
+   if (padding < 0 || padding > 0xFFF)
+      return 0;
+   printf("  (the encoder wrote delay %u, padding %u; set to %u, %ld)\n",
+         (unsigned)tag.encoder_delay, (unsigned)tag.encoder_padding,
+         LAME_DELAY, padding);
+   mp3[lame + 21] = (uint8_t)(LAME_DELAY >> 4);
+   mp3[lame + 22] = (uint8_t)(((LAME_DELAY & 15) << 4) | (padding >> 8));
+   mp3[lame + 23] = (uint8_t)padding;
+   flags          = tag_crc(mp3, next, lame + 34);
+   mp3[lame + 34] = (uint8_t)(flags >> 8);
+   mp3[lame + 35] = (uint8_t)flags;
+   return 1;
+}
+
 /* A stream through ffmpeg: encoded from @frames samples of a sine, and
  * decoded again by ffmpeg, which trims by the tag. */
 static void test_stream(const char *name, const char *args,
@@ -85,13 +156,31 @@ static void test_stream(const char *name, const char *args,
    snprintf(ref_path, sizeof(ref_path), "%s/%s.raw", dir, name);
    if (run("ffmpeg -v error -y -f lavfi -i \"sine=f=440:r=%u,volume=0.5\" "
            "-af atrim=end_sample=%u -ac %u %s -c:a libmp3lame "
-           "-id3v2_version 0 '%s'", rate, frames, channels, args, mp3_path)
-         || run("ffmpeg -v error -y -i '%s' -f s16le '%s'", mp3_path, ref_path))
+           "-id3v2_version 0 '%s'", rate, frames, channels, args, mp3_path))
    {
-      check("ffmpeg encodes and decodes", 0);
+      check("ffmpeg encodes", 0);
       return;
    }
    mp3 = load(mp3_path, &mp3_size);
+   if (!mp3 || !tag_set_lame_delay(mp3, mp3_size, frames))
+   {
+      check("the encoder's tag carries LAME's delay or can be set to it", 0);
+      free(mp3);
+      return;
+   }
+   {
+      FILE *f = fopen(mp3_path, "wb");
+      int   ok = f && fwrite(mp3, 1, mp3_size, f) == mp3_size;
+      if (f)
+         ok = !fclose(f) && ok;
+      if (!ok || run("ffmpeg -v error -y -i '%s' -f s16le '%s'",
+               mp3_path, ref_path))
+      {
+         check("ffmpeg decodes", 0);
+         free(mp3);
+         return;
+      }
+   }
    ref = load(ref_path, &ref_size);
    dec = (rmp3*)calloc(1, sizeof(*dec));
    pcm = (int16_t*)malloc(((size_t)frames + 4096) * channels * sizeof(int16_t));
