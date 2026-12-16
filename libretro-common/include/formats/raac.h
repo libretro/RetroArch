@@ -42,8 +42,9 @@
  * explicitly or implicitly (see raac_frame_len).  Channels are emitted in element transmission
  * order, which for the standard configurations is the ISO order (e.g.
  * 5.1: C, L, R, Ls, Rs, LFE), or in WAVE order on request
- * (raac_set_channel_order); no downmix is applied.  ADTS framing is
- * the caller's, with raac_adts_parse reading its headers.  Not decoded
+ * (raac_set_channel_order); no downmix is applied. ADTS header parsing
+ * is provided by raac_adts_parse; standalone .aac stream playback is
+ * implemented by audio_transfer in <formats/audio.h>. Not decoded
  * (open or decode fails cleanly): other object types (Main, SSR, LTP)
  * and the 960-sample frame length with SBR.
  */

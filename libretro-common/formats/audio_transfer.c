@@ -37,6 +37,8 @@
  * walking Ogg pages into packets, feeding rflac and rmp3 their spans,
  * batching ropus packets, stepping raac access units - so that the
  * caller sees the same four calls whichever format it was handed.
+ * This layer's capability matrix below includes container playback;
+ * individual decoder scope comments describe their elementary APIs.
  *
  * Two ways in.  A buffer is the whole file as it sits on disk, and the
  * type helpers say which arm reads it: audio_transfer_ogg_audio_type
@@ -434,7 +436,7 @@ static size_t audio_transfer_ogg_page(const uint8_t *buf, size_t size,
  *     original input rate.
  *
  * AAC (raac)
- *   Does: three inputs - ADTS buffer (.aac, the AudioSpecificConfig
+ *   Does: four input forms - ADTS buffer (.aac, the AudioSpecificConfig
  *     synthesised from the first header), MP4/M4A buffer (HAVE_RMP4,
  *     packets from rmp4, start trim from the track's edit list),
  *     Matroska buffer (.mka/.mkv, HAVE_RWEBM, the ASC being the
@@ -476,13 +478,15 @@ static size_t audio_transfer_ogg_page(const uint8_t *buf, size_t size,
  *     caller's.  ADTS carries no delay signalling, so
  *     that path forces the trim to 0 and is not gapless.  A lost ADTS
  *     sync is reported as end of stream rather than resynchronised.
+ *     The ADTS buffer path admits only mono/stereo channel configurations
+ *     and decodes one raw_data_block per frame; multi-block ADTS frames
+ *     are not fully decoded. Header CRC words are skipped, not verified.
  *     Beyond that the scope is raac's: the AAC-LC core (no
  *     Main/SSR/LTP) with raac's SBR upsampling path, whose doubled
  *     frame length and output rate this arm follows via
- *     raac_frame_len()/raac_sample_rate(); parametric stereo payloads
- *     are skipped (HE-AAC v2 decodes as v1).  The ADTS header parse
- *     refuses anything outside raac's scope before the decoder is
- *     opened.
+ *     raac_frame_len()/raac_sample_rate(), including raac's HE-AAC v2
+ *     parametric stereo. The ADTS start path requires an AAC-LC core
+ *     configuration before opening the decoder.
  *
  * Across all arms: no file I/O and no ownership of the encoded bytes -
  * buffers are borrowed and must outlive the decoder (rmodtracker copies

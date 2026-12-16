@@ -33,6 +33,9 @@
  *   - a stream with no header at all, whose geometry is recorded
  *     elsewhere -- what a CHD's 'flac' and 'cdfl' hunks are.
  *
+ * Ogg and Matroska framing is handled by audio_transfer in
+ * <formats/audio.h>; this decoder receives native FLAC spans.
+ *
  * The first two used to reach the decoder through read callbacks, which
  * meant a container arm had to lay its packets end to end into one
  * contiguous buffer first and keep that copy for the life of the

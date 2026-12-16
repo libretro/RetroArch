@@ -36,8 +36,7 @@
  * channel configurations 1 through 7 and configuration 0 with an
  * embedded PCE (up to eight output channels, interleaved in element
  * transmission order or WAVE order), HE-AAC SBR and parametric
- * stereo, ADTS header
- * parsing, explicit as well as indexed sampling
+ * stereo, ADTS header parsing, explicit as well as indexed sampling
  * frequencies, M/S and intensity stereo, PNS, TNS, coupling channel
  * elements (dependently and independently switched, up to four
  * concurrent tags), in-stream PCE and DSE elements (skipped), and
@@ -45,9 +44,10 @@
  * pipeline.
  *
  * What it does not implement: other object types (Main, SSR, LTP -
- * refused at open), downmixing, LATM/LOAS framing and walking
- * ADTS streams (the caller supplies the AudioSpecificConfig and raw
- * access units, as rmp4 does). AAC-LC encoding lives in raac_encode.c. */
+ * refused at open), downmixing or LATM/LOAS framing. This decoder takes
+ * an AudioSpecificConfig and raw access units; standalone ADTS (.aac)
+ * stream playback is implemented in formats/audio_transfer.c, alongside
+ * MP4/Matroska playback. AAC-LC encoding lives in raac_encode.c. */
 
 #include <stdlib.h>
 #include <string.h>

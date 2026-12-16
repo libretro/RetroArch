@@ -23,8 +23,10 @@
  * media edit for startup delay, trim and play length; callers apply them.
  *
  * What it does not implement: general edit timelines or non-unity edit
- * rates, encrypted streams or timestamp-based seek positioning. Samples
- * are delivered in file order. MP4 writing lives in rmp4_mux.c.
+ * rates, encrypted streams or a timestamp-to-sample seek operation.
+ * Playback seeks are implemented by rmp4_video.c and audio_transfer.c
+ * using the timing tables and rmp4_select_track_sample. Samples are
+ * delivered in file order. MP4 writing lives in rmp4_mux.c.
  *
  * SPDX-License-Identifier: MIT  (RetroArch libretro-common)
  */

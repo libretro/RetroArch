@@ -21,7 +21,8 @@
  *
  * What it does not implement:
  *
- *  - Ogg-encapsulated FLAC. Only native fLaC streams are accepted.
+ *  - Ogg framing in this decoder. formats/audio_transfer.c implements
+ *    Ogg FLAC and Matroska FLAC playback by feeding native FLAC spans.
  *  - Encoding of any kind.
  *  - Negative LPC coefficient shifts (never emitted by known encoders;
  *    such streams are rejected).
