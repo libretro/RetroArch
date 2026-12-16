@@ -838,6 +838,7 @@ struct audio_transfer_mp3
    int         wall;
    rmp3_stream_t *stream; /* opened decoder, NULL until start() succeeds    */
    size_t      off;      /* consumption cursor: the compressed frontier      */
+   size_t      head;     /* the first frame's byte, past tags in front        */
    unsigned    channels; /* from the first frame's header, read at start()   */
    unsigned    rate;
    int         eof_sent; /* the stream has been told the tail is all there is */
@@ -3696,7 +3697,7 @@ static int64_t audio_transfer_mp3_seek_to(struct audio_transfer_mp3 *m,
    unsigned ch   = m->channels ? m->channels : 1;
 
    rmp3_stream_reset(m->stream);
-   m->off      = 0;
+   m->off      = m->head;
    m->eof_sent = 0;
    while (left)
    {
@@ -4833,6 +4834,20 @@ bool audio_transfer_start(void *data, enum audio_type_enum type)
          if (!m || !m->data)
             return false;
          avail = m->avail && m->avail < m->size ? m->avail : m->size;
+         /* A whole file decodes only its frames: tags at either end can
+          * hold bytes that pass for frames (cover art, an embedded
+          * file). A window's tail is not here to look at. */
+         m->head = 0;
+         if (avail == m->size)
+         {
+            size_t a, b;
+            rmp3_audio_span((const uint8_t*)m->data, m->size, &a, &b);
+            if (a < b)
+            {
+               m->head = a;
+               m->size = avail = b;
+            }
+         }
          if (!(m->stream = rmp3_stream_new()))
             return false;
          /* Walk parse-only until the first frame is located, which is
@@ -4841,7 +4856,7 @@ bool audio_transfer_start(void *data, enum audio_type_enum type)
           * decodes nothing, so the walk costs a scan; a buffer with no
           * frame in it fails here, as the resident open did.  Then back
           * to the head, so the first read decodes from frame one. */
-         m->off      = 0;
+         m->off      = m->head;
          m->eof_sent = 0;
          for (;;)
          {
@@ -4881,18 +4896,19 @@ bool audio_transfer_start(void *data, enum audio_type_enum type)
             }
          }
          rmp3_stream_reset(m->stream);
-         m->off      = 0;
+         m->off      = m->head;
          m->eof_sent = 0;
          m->seek_to  = -1;
          m->limit    = -1;
          {
             uint64_t fr = 0, delay = 0;
-            if (!audio_transfer_mp3_gapless((const uint8_t*)m->data,
-                     avail, &fr, &delay))
+            if (!audio_transfer_mp3_gapless((const uint8_t*)m->data
+                     + m->head, avail - m->head, &fr, &delay))
             {
                /* No header to state a length; count the frames. */
                uint64_t walked = avail == m->size ? audio_transfer_mp3_walk(
-                     (const uint8_t*)m->data, m->size) : 0;
+                     (const uint8_t*)m->data + m->head,
+                     m->size - m->head) : 0;
                if (walked)
                   m->limit = (int64_t)walked;
             }
@@ -8500,7 +8516,7 @@ bool audio_transfer_seek(void *data, enum audio_type_enum type,
          {
             /* Priming can resume after a window refill. */
             rmp3_stream_reset(m->stream);
-            m->off       = 0;
+            m->off       = m->head;
             m->eof_sent  = 0;
             m->wall      = 0;
             m->seek_to   = -1;

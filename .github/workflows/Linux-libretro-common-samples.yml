@@ -268,6 +268,9 @@ jobs:
             rmp3_frame_test
             # rmp3's gapless trimming against ffmpeg's, and its tag parser.
             rmp3_gapless_test
+            # The frames between ID3v2, APE, Lyrics3 and ID3v1 tags that
+            # hold bytes passing for frames.
+            rmp3_tags_test
             # raac_last_size over units followed by more.
             raac_size_test
             # raac's savestates: saved between units, loaded into a new decoder.
@@ -1246,6 +1249,14 @@ jobs:
           for f in id3.mp3 bare.mp3; do
             ffmpeg -nostdin -hide_banner -loglevel error -i "$work/$f" -f f32le -y "$work/$f.f32"
             ./audio_transfer_sniff_test --file "$work/$f" mp3 --pcm "$work/$f.f32"
+          done
+          # The same streams in tags holding copies of their own frames
+          # (ID3v2 in front; APE, Lyrics3 and ID3v1 behind): the samples
+          # of the stream alone
+          make -C ../mp3 -j2 SANITIZER=address,undefined rmp3_tags_test
+          for f in id3.mp3 bare.mp3; do
+            ../mp3/rmp3_tags_test --wrap "$work/$f" "$work/tagged_$f"
+            ./audio_transfer_sniff_test --file "$work/tagged_$f" mp3 --pcm "$work/$f.f32"
           done
           # WMA: the length the ASF header states, as ffprobe reads it
           for f in v1.wma v2.wma; do

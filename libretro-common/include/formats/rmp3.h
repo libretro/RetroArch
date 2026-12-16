@@ -151,12 +151,20 @@ typedef struct
  * frame starting at its header. Returns 1 when the frame is a tag frame. */
 int rmp3_parse_vbr_tag(const uint8_t *frame, size_t frame_bytes, rmp3_vbr_tag *tag);
 
+/* Where the frames of the whole file @data lie: [*start, *end), past
+ * the ID3v2 tags in front and before the ID3v1, APE (v1, v2), Lyrics3
+ * (v1, v2) and appended ID3v2 tags behind, in any order. A file with
+ * none is all frames. */
+void rmp3_audio_span(const uint8_t *data, size_t len, size_t *start,
+      size_t *end);
+
 /* Initializes an MP3 decoder from a block of memory.
  *
  * This does not create a copy of the data. It is up to the application to ensure the buffer remains valid for
  * the lifetime of the rmp3 object.
  *
- * The buffer should contain the contents of the entire MP3 file.
+ * The buffer should contain the contents of the entire MP3 file; only
+ * the frames rmp3_audio_span finds in it are decoded.
  */
 uint32_t rmp3_init_memory(rmp3* pMP3, const void* pData, size_t dataSize);
 

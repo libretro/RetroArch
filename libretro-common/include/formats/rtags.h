@@ -32,7 +32,8 @@
  *     FLAC with one in front) and OpenMG's "ea3" tag (ATRAC in .oma),
  *     in any of their text encodings,
  *     unsynchronised or not; ID3v1 and 1.1 at the end of a file that is
- *     none of the containers below, for what ID3v2 does not give;
+ *     none of the containers below, for what ID3v2 does not give, and
+ *     an APE tag (v1, v2) there for what neither gives;
  *   - Vorbis comments: FLAC, and Vorbis, Opus and FLAC in Ogg;
  *   - MP4 and QuickTime: iTunes items (moov/udta/meta/ilst) and the
  *     older moov/udta strings;
@@ -46,8 +47,10 @@
  * genre's name; ID3v2.3's TYER, TDAT and TIME as "YYYY-MM-DD hh:mm";
  * MP4's trkn and disk as "3" or "3/12"; ASF's numbers in decimal; a
  * Vorbis comment given more than once as its values joined by ';'.
- * Beyond FFmpeg: ASF's WM/Year is the date, and ID3v1 fills what an
- * ID3v2 tag leaves out field by field. Text that is not UTF-8 where
+ * Beyond FFmpeg: ASF's WM/Year is the date, ID3v1 fills what an ID3v2
+ * tag leaves out field by field, and an APE tag, which FFmpeg's MP3
+ * demuxer does not read, what both leave out (its Year is the date; of
+ * a list, the first value). Text that is not UTF-8 where
  * UTF-8 is expected (ID3v1, WAVE, a stray byte) is read as ISO 8859-1.
  *
  * Nothing is allocated, and the input is only read. */

@@ -3,15 +3,20 @@
  *
  * What it implements: MPEG-1/2/2.5 audio layers 1, 2 and 3 including
  * free-format streams, seeking, and both s16 and f32 output from
- * memory-resident files.  Leading tags are stepped over by the
- * frame-sync scan rather than parsed.
+ * memory-resident files.
  *
  * The Xing/Info and VBRI tag frames are read by rmp3_parse_vbr_tag; the
  * pull interface uses them for gapless playback, dropping the tag frame,
  * the encoder delay and padding the LAME extension gives, and the
  * decoder's own delay.  The stream interface leaves that to its caller.
  *
- * What it does not implement: ID3/APE tag parsing, and encoding.
+ * rmp3_audio_span finds the frames between the tags a file carries:
+ * ID3v2 in front; ID3v1, APE, Lyrics3 and an appended ID3v2 behind.
+ * The pull interface decodes only that span, so bytes inside a tag
+ * that pass for frames are never played.  The tags' text is
+ * formats/rtags.h's to read.
+ *
+ * What it does not implement: encoding.
  *
  * Two interfaces share the decode core.  The original pull interface
  * (rmp3_init_memory / rmp3_read_s16 / rmp3_read_f32 /
@@ -2807,6 +2812,101 @@ int rmp3_parse_vbr_tag(const uint8_t *frame, size_t frame_bytes,
    return 1;
 }
 
+static uint32_t rmp3_le32(const uint8_t *p)
+{
+   return (uint32_t)p[0] | ((uint32_t)p[1] << 8)
+        | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+/* An ID3v2 header's tag size, header and footer in; 0 if @p is none */
+static size_t rmp3_id3v2_size(const uint8_t *p, size_t n, const char *magic)
+{
+   if (n < 10 || memcmp(p, magic, 3) || p[3] == 0xFF || p[4] == 0xFF
+         || ((p[6] | p[7] | p[8] | p[9]) & 0x80))
+      return 0;
+   return 10 + (((size_t)p[6] << 21) | ((size_t)p[7] << 14)
+         | ((size_t)p[8] << 7) | p[9]) + ((p[5] & 0x10) ? 10 : 0);
+}
+
+void rmp3_audio_span(const uint8_t *data, size_t len, size_t *start,
+      size_t *end)
+{
+   size_t a = 0, b = len, t;
+   int    more = 1;
+   if (data)
+   {
+      while ((t = rmp3_id3v2_size(data + a, b - a, "ID3")) != 0
+            && t <= b - a)
+         a += t;
+      while (more)
+      {
+         size_t n = b - a;
+         const uint8_t *e = data + b;
+         more = 0;
+         /* ID3v1, with the enhanced block before it */
+         if (n >= 128 && !memcmp(e - 128, "TAG", 3))
+         {
+            b -= 128;
+            if (n >= 128 + 227 && !memcmp(e - 128 - 227, "TAG+", 4))
+               b -= 227;
+            more = 1;
+         }
+         /* APE v1 and v2: the footer's size counts the items and itself,
+          * a v2 header is 32 bytes more */
+         else if (n >= 32 && !memcmp(e - 32, "APETAGEX", 8))
+         {
+            t = rmp3_le32(e - 32 + 12);
+            if (rmp3_le32(e - 32 + 20) & 0x80000000u)
+               t += 32;
+            if (t < 32 || t > n)
+               break;
+            b   -= t;
+            more = 1;
+         }
+         /* Lyrics3 v2: six digits of size before "LYRICS200";
+          * v1 ends "LYRICSEND", 5100 bytes at most after "LYRICSBEGIN" */
+         else if (n >= 15 && !memcmp(e - 9, "LYRICS200", 9))
+         {
+            int i;
+            t = 0;
+            for (i = 0; i < 6; i++)
+            {
+               if (e[-15 + i] < '0' || e[-15 + i] > '9')
+                  break;
+               t = t * 10 + (size_t)(e[-15 + i] - '0');
+            }
+            if (i < 6 || t + 15 > n || t < 11
+                  || memcmp(e - 15 - t, "LYRICSBEGIN", 11))
+               break;
+            b   -= t + 15;
+            more = 1;
+         }
+         else if (n >= 20 && !memcmp(e - 9, "LYRICSEND", 9))
+         {
+            size_t k = n - 9 < 5100 ? n - 9 : 5100;
+            for (t = 11; t <= k; t++)
+               if (!memcmp(e - 9 - t, "LYRICSBEGIN", 11))
+                  break;
+            if (t > k)
+               break;
+            b   -= t + 9;
+            more = 1;
+         }
+         /* ID3v2.4 appended, found by its footer */
+         else if (n >= 20 && (t = rmp3_id3v2_size(e - 10, 10, "3DI")) != 0
+               && t <= n && rmp3_id3v2_size(e - t, t, "ID3") == t)
+         {
+            b   -= t;
+            more = 1;
+         }
+      }
+   }
+   if (start)
+      *start = a;
+   if (end)
+      *end = b;
+}
+
 /* Reads the tag frame at the stream's first frame, if there is one, and
  * sets the reads to skip it and trim what the encoder added. */
 static void rmp3_setup_gapless(rmp3 *pMP3)
@@ -2847,8 +2947,16 @@ uint32_t rmp3_init_memory(rmp3* pMP3, const void* pData, size_t dataSize)
     if (!pData || dataSize == 0)
         return 0;
 
-    pMP3->pData    = (const uint8_t*)pData;
-    pMP3->dataSize = dataSize;
+    /* Only the frames: tags at either end are no audio, and a tag can
+     * hold bytes that pass for frames (cover art, an embedded file) */
+    {
+        size_t start, end;
+        rmp3_audio_span((const uint8_t*)pData, dataSize, &start, &end);
+        if (start >= end)
+            return 0;
+        pMP3->pData    = (const uint8_t*)pData + start;
+        pMP3->dataSize = end - start;
+    }
 
     /* Parse the first frame header to validate the stream and discover
      * its channel count and sample rate, without decoding it: the
