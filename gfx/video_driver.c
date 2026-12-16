@@ -5944,6 +5944,9 @@ static void video_driver_screens_publish(video_driver_state_t *video_st,
       unsigned insets)
 {
    unsigned s;
+   /* A pick published before the next frame reads the driver's types,
+    * not the last frame's */
+   video_st->screen_shaders.types = video_st->screen_presets;
    for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
    {
       video_screen_shown_t *shown   = &video_st->screens_shown[s];
