@@ -914,6 +914,26 @@ int main(int argc,char **argv)
    CHECK("ordinary file retires browser movie and controls",!*viewer->browser_path&&!viewer->media.controls.target.user);
    viewer->first_onscreen_entry=viewer->last_onscreen_entry=1;
    CHECK("ordinary file retains existing activation action",test_action(viewer,MENU_ACTION_OK)==MENU_ACTION_OK&&!test_showing(viewer));
+   {
+      float fade = gfx_thumb_get_ptr()->fade_duration;
+      size_t next = list->size;
+      CHECK("second movie installed", file_list_append(list, "next.mp4", "", FILE_TYPE_MOVIE, 0, 0));
+      menu_st->driver_ctx->list_insert(viewer, list, "next.mp4", directory, "", next, FILE_TYPE_MOVIE);
+      gfx_thumbnail_set_fade_duration(150.0f);
+      menu_st->selection_ptr = 0;
+      test_prepare(viewer);
+      test_action(viewer, MENU_ACTION_OK);
+      CHECK("movie viewer reopened", test_showing(viewer));
+      viewer->fullscreen_thumbnail_alpha = 1.0f;
+      test_action(viewer, MENU_ACTION_CANCEL);
+      CHECK("Back starts fading the current movie", !test_showing(viewer)
+            && viewer->fullscreen_thumbnail_alpha > 0.0f);
+      menu_st->selection_ptr = next;
+      materialui_browser_update(viewer, menu_st, false);
+      CHECK("new selection cannot inherit the previous viewer fade",
+            viewer->fullscreen_thumbnail_alpha == 0.0f);
+      gfx_thumbnail_set_fade_duration(fade);
+   }
    gfx_thumbnail_reset(test_thumbnail(viewer));
 #else
    gfx_thumbnail_reset(&viewer->thumbnails.left);gfx_thumbnail_reset(&viewer->thumbnails.right);

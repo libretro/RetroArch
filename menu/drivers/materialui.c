@@ -4693,6 +4693,11 @@ static void materialui_browser_update(materialui_handle_t *mui,
          || !string_is_equal(name, mui->browser_name)
          || music_view != (mui->browser_thumbnail.music_player != NULL))
    {
+      /* The fading viewer shares the browser texture. Stop drawing
+       * it before the next selection takes over that texture. */
+      if (!(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+            && mui->fullscreen_thumbnail_alpha > 0.0f)
+         materialui_hide_fullscreen_thumbnails(mui, false);
       gfx_thumbnail_reset(&mui->browser_thumbnail);
       mui->browser_suspended = false;
       mui->browser_preview_due = 0;
