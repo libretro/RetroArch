@@ -548,6 +548,7 @@ typedef struct
    int y;
    unsigned width;
    unsigned height;
+   float grab_fraction;
 } materialui_scrollbar_t;
 
 /* This structure is used to cache system bar
@@ -3504,20 +3505,20 @@ static void materialui_scrollbar_init(
    mui->scrollbar.height  = 0;
    mui->scrollbar.x       = 0;
    mui->scrollbar.y       = 0;
-   mui->flags            &= ~(MUI_FLAG_SCROLLBAR_ACTIVE
-                            | MUI_FLAG_SCROLLBAR_DRAGGED);
+   /* Keep ownership until release, even if the track disappears. */
+   mui->flags            &= ~MUI_FLAG_SCROLLBAR_ACTIVE;
 
    /* If current window is too small to show any content
     * (unlikely) or all entries currently fit on a single
     * screen, scrollbar is disabled - can return immediately */
    if (   (view_height <= 0)
        || (mui->content_height <= (float)view_height))
-      return;
+      goto disabled;
 
    /* Leave room for both end insets and at least one pixel of travel. */
    track_height = view_height - 2 * (int)mui->scrollbar.width;
    if (!mui->scrollbar.width || track_height <= (int)mui->scrollbar.width)
-      return;
+      goto disabled;
 
    mui->flags |= MUI_FLAG_SCROLLBAR_ACTIVE;
    scrollbar_height = (int)(track_height * ((float)view_height / mui->content_height));
@@ -3526,8 +3527,23 @@ static void materialui_scrollbar_init(
    mui->scrollbar.height = MIN(track_height - 1,
          MAX(scrollbar_height, MIN(track_height / 2, (int)mui->scrollbar.width * 6)));
 
+   if (mui->flags & MUI_FLAG_SCROLLBAR_DRAGGED)
+   {
+      float travel = track_height - (int)mui->scrollbar.height;
+      float start = (float)VIDEO_POS_Y(mui->pointer_start_pos)
+            - (float)header_height - (float)mui->scrollbar.width
+            - mui->scrollbar.grab_fraction * mui->scrollbar.height;
+      mui->pointer_start_scroll_y = start * ((mui->content_height - view_height) / travel);
+      gfx_thumbnail_set_stream_delay(MUI_THUMBNAIL_STREAM_DELAY_SCROLLBAR_DRAG);
+   }
+
    /* X and Y position are dynamic, and must be
     * set elsewhere */
+   return;
+
+disabled:
+   if (mui->flags & MUI_FLAG_SCROLLBAR_DRAGGED)
+      gfx_thumbnail_set_stream_delay(mui->thumbnail_stream_delay);
 }
 
 /* ==============================
@@ -5043,7 +5059,7 @@ static void materialui_render(void *data,
          int delta = VIDEO_POS_Y(mui->pointer.pos) - VIDEO_POS_Y(mui->pointer_start_pos);
 
          /* Preserve the grab point, even when pressed near either end. */
-         if (travel > 0.0f)
+         if ((mui->flags & MUI_FLAG_SCROLLBAR_ACTIVE) && travel > 0.0f)
             mui->scroll_y = mui->pointer_start_scroll_y +
                   delta * ((mui->content_height - view_height) / travel);
       }
@@ -12290,7 +12306,9 @@ static int materialui_pointer_down(void *userdata,
 
       /* User has 'selected' scrollbar */
 
-      /* > Enable dragging */
+      /* Preserve the relative grab point if the thumb changes size. */
+      mui->scrollbar.grab_fraction = ((float)y - mui->scrollbar.y)
+            / (float)mui->scrollbar.height;
       mui->flags |= MUI_FLAG_SCROLLBAR_DRAGGED;
 
       /* Increase thumbnail stream delay
