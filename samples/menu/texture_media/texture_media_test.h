@@ -1619,6 +1619,19 @@ int main(int argc,char **argv)
       materialui_pointer_up(viewer, back_x, back_y, 0, MENU_INPUT_GESTURE_NONE, NULL, NULL, 0);
       CHECK("releasing a timeline drag over Back keeps the viewer open",
             test_showing(viewer) && !viewer->media.controls.dragging);
+      {
+         unsigned dims = viewer->last_dims;
+         materialui_pointer_down(viewer, back_x, back_y, 0, NULL, NULL, 0);
+         menu_st->input_state.pointer.pos = VIDEO_POS_PACK(back_x, back_y);
+         menu_st->input_state.pointer.flags = MENU_INP_PTR_FLG_PRESSED;
+         materialui_render(viewer, VIDEO_SCALE_PACK(VIDEO_SCALE_H(dims),
+               VIDEO_SCALE_W(dims)), false);
+         materialui_render(viewer, dims, false);
+         menu_st->input_state.pointer.flags = 0;
+         test_release(viewer, back_x, back_y);
+         CHECK("rotating during a Back press keeps the movie open",
+               test_showing(viewer) && menu_st->selection_ptr == selection);
+      }
       materialui_pointer_down(viewer, back_x, back_y, 0, NULL, NULL, 0);
       menu_st->input_state.pointer.pos = VIDEO_POS_PACK(back_x, back_y);
       menu_st->input_state.pointer.flags = MENU_INP_PTR_FLG_PRESSED;
