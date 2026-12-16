@@ -804,6 +804,129 @@ static void test_v2_header(void)
          bad ? "ERROR" : "SUCCESS", cases, bad);
 }
 
+static void test_alpha_bitfields(void)
+{
+   unsigned kind, td, rgba, mode, chunk, header, cases = 0, bad = 0;
+   static const unsigned headers[] = {40, 56, 108, 124};
+   static const unsigned depths[] = {16, 16, 32};
+   static const unsigned chunks[] = {0, 1, 7};
+   for (header = 0; header < 8; header++)
+      for (kind = 0; kind < 3; kind++)
+         for (td = 0; td < 2; td++)
+            for (rgba = 0; rgba < 2; rgba++)
+               for (mode = 0; mode < 3; mode++)
+                  for (chunk = 0; chunk < 3; chunk++)
+                  {
+                     uint8_t file[162];
+                     uint32_t want[6], *out = NULL;
+                     unsigned off = headers[header / 2] == 40 ? 70 : 14 + headers[header / 2];
+                     unsigned bpp = depths[kind], stride = bpp == 32 ? 12 : 8;
+                     unsigned x, y, w = 0, h = 0;
+                     struct rows_seen seen;
+                     struct rbmp_rows rows;
+                     int rc;
+                     memset(file, 0, sizeof(file));
+                     make_bmp_hsz(file, headers[header / 2], (uint16_t)bpp, 6);
+                     put32le(file + 10, off);
+                     put32le(file + 18, 3);
+                     put32le(file + 22, td ? 0xFFFFFFFEu : 2);
+                     put32le(file + 54, kind == 0 ? 0xF00 :
+                           (kind == 1 ? 0x7C00 : 0xFF));
+                     put32le(file + 58, kind == 0 ? 0xF0 :
+                           (kind == 1 ? 0x3E0 : 0xFF00));
+                     put32le(file + 62, kind == 0 ? 0xF :
+                           (kind == 1 ? 0x1F : 0xFF0000));
+                     put32le(file + 66, kind == 0 ? 0xF000 :
+                           (kind == 1 ? 0x8000 : 0xFF000000u));
+                     for (y = 0; y < 2; y++)
+                        for (x = 0; x < 3; x++)
+                        {
+                           unsigned color = (x + y) % 3, a = x * 127 + (x == 2);
+                           unsigned dy = td ? y : 1 - y;
+                           unsigned shift = color == 1 ? 8 :
+                                 ((color == 0) == (rgba != 0) ? 0 : 16);
+                           uint32_t raw;
+                           uint8_t *p = file + off + y * stride + x * (bpp / 8);
+                           if (kind == 0)
+                           {
+                              a = x * 119;
+                              raw = ((uint32_t)(a / 17) << 12) | (15u << ((2 - color) * 4));
+                           }
+                           else if (kind == 1)
+                           {
+                              a = x ? 255 : 0;
+                              raw = (x ? 0x8000 : 0) | (31u << ((2 - color) * 5));
+                           }
+                           else
+                              raw = ((uint32_t)a << 24) | (255u << (color * 8));
+                           if (header & 1)
+                           {
+                              a = 0;
+                              raw &= kind == 0 ? 0xFFF :
+                                    (kind == 1 ? 0x7FFF : 0xFFFFFFu);
+                           }
+                           want[dy * 3 + x] = ((uint32_t)a << 24) | (255u << shift);
+                           if (bpp == 16)
+                              put16le(p, (uint16_t)raw);
+                           else
+                              put32le(p, raw);
+                        }
+                     memset(&seen, 0, sizeof(seen));
+                     seen.refuse = mode == 2;
+                     rows.size = seen_size;
+                     rows.done = seen_done;
+                     rows.user = &seen;
+                     rc = rows_decode(file, off + stride * 2, rgba != 0,
+                           chunks[chunk], mode ? &rows : NULL, &out, &w, &h);
+                     if (rc != IMAGE_PROCESS_END || w != 3 || h != 2)
+                        bad++;
+                     else if (mode == 1)
+                     {
+                        if (out || seen.bad || seen.told != 2 || !seen.img)
+                           bad++;
+                        else
+                           for (x = 0; x < 6; x++)
+                           {
+                              uint8_t expected[4];
+                              put32le(expected, want[x]);
+                              if (memcmp(seen.img + x * 4, expected, 4))
+                                 bad++;
+                           }
+                     }
+                     else if (!out || memcmp(out, want, sizeof(want)) || seen.told)
+                        bad++;
+                     free(out);
+                     free(seen.img);
+                     cases++;
+                  }
+   {
+      uint8_t file[78];
+      unsigned k, w, h;
+      memset(file, 0, sizeof(file));
+      make_bmp_hsz(file, 40, 32, 6);
+      put32le(file + 10, 70);
+      put32le(file + 54, 0xFF);
+      put32le(file + 58, 0xFF00);
+      put32le(file + 62, 0xFF0000);
+      put32le(file + 66, 0xFF000000u);
+      for (k = 0; k < 5; k++)
+      {
+         uint32_t *out = NULL;
+         put16le(file + 28, k == 0 ? 24 : 32);
+         put32le(file + 10, k == 1 ? 66 : 70);
+         put32le(file + 14, k == 2 ? 52 : 40);
+         put32le(file + 66, k == 3 ? 0 : 0xFF000000u);
+         if (rows_decode(file, k == 4 ? 69 : sizeof(file), true, 0,
+                  NULL, &out, &w, &h) != IMAGE_PROCESS_ERROR)
+            bad++;
+         free(out);
+      }
+   }
+   failures += (int)bad;
+   printf("[%s] BMP alpha bitfields: %u decodes, %u failures\n",
+         bad ? "ERROR" : "SUCCESS", cases, bad);
+}
+
 static void test_set_rows(void)
 {
    static const int kinds[] = { 4, 8, 16, 1616, 24, 32, 3232 };
@@ -1508,6 +1631,7 @@ int main(void)
    test_bitfields_40byte_header();
    test_bitfields_v3_header();
    test_v2_header();
+   test_alpha_bitfields();
    test_bi_rgb_v5_header();
    test_short_rows_not_left_unwritten();
    test_set_rows();
