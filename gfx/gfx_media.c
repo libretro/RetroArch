@@ -348,12 +348,19 @@ static unsigned gfx_media_audio_current(const gfx_media_target_t *target)
    return target->audio_track_count;
 }
 
+/* Losing a pointer gesture must not turn gamepad navigation into seeks. */
+static void gfx_media_cancel_pointer(gfx_media_controls_t *c)
+{
+   c->held = c->dragging = false;
+   c->hover = c->press_target = -1;
+   c->release_inhibit = true;
+}
+
 void gfx_media_controls_cancel(gfx_media_controls_t *c)
 {
    if (!c) return;
-   c->held = c->dragging = c->row_focus = false;
-   c->hover = c->press_target = -1;
-   c->release_inhibit = true;
+   gfx_media_cancel_pointer(c);
+   c->row_focus = false;
 }
 
 void gfx_media_controls_reset(gfx_media_controls_t *c)
@@ -438,7 +445,7 @@ bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t
          || c->layout.panel.w != (int)width - 2 * outer
          || c->layout.panel.y + c->layout.panel.h != (int)height - outer
          || c->layout.button_count != (unsigned)count))
-      gfx_media_controls_cancel(c);
+      gfx_media_cancel_pointer(c);
    c->layout.unit = unit;
    c->layout.panel.x = outer;
    c->layout.panel.w = (int)width - 2 * outer;
@@ -601,9 +608,7 @@ void gfx_media_controls_pointer(gfx_media_controls_t *c, int x, int y,
    if (!c || !c->target.user) return;
    if (!valid)
    {
-      c->held = c->dragging = false;
-      c->hover = c->press_target = -1;
-      c->release_inhibit = true;
+      gfx_media_cancel_pointer(c);
       return;
    }
    if (x != c->last_x || y != c->last_y || pressed)
@@ -628,7 +633,7 @@ void gfx_media_controls_pointer(gfx_media_controls_t *c, int x, int y,
    /* Release commands come from the menu's pointer-up edge. A reset or
     * lost release cancels, rather than committing a stale drag later. */
    lost_release = !pressed && c->held;
-   if (lost_release) gfx_media_controls_cancel(c);
+   if (lost_release) gfx_media_cancel_pointer(c);
    c->held = pressed;
    if (!pressed && !lost_release) c->release_inhibit = false;
 }

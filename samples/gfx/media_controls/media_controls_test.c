@@ -629,6 +629,15 @@ static void transport(void)
    CHECK(gfx_media_controls_action(&c, GFX_MEDIA_FOCUS, 1004));
    gfx_media_controls_pointer(&c, 0, 0, false, false, 1004);
    CHECK(c.row_focus); /* gamepad focus survives a disabled mouse */
+   gfx_media_controls_pointer(&c, 2, 2, false, true, 1004);
+   gfx_media_controls_pointer(&c, 2, 2, true, true, 1004);
+   gfx_media_controls_pointer(&c, 2, 2, false, true, 1004);
+   CHECK(c.row_focus && !c.held); /* lost pointer release */
+   gfx_media_controls_pointer(&c, 2, 2, false, true, 1004);
+   gfx_media_controls_pointer(&c, 2, 2, true, true, 1004);
+   CHECK(gfx_media_controls_update(&c, &target, 480, 640, 1004));
+   CHECK(c.row_focus && !c.held && c.visible);
+   CHECK(gfx_media_controls_update(&c, &target, 640, 480, 1004));
    before = f.seeks;
    CHECK(gfx_media_controls_action(&c, GFX_MEDIA_NEXT, 1005));
    CHECK(c.focus == 1 && f.seeks == before);
