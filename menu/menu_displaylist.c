@@ -6427,16 +6427,18 @@ static int menu_displaylist_parse_load_content_settings(
                      MENU_SETTING_ACTION_CORE_OPTIONS, 0, 0, NULL))
                count++;
          }
+      }
 
-         if (settings->bools.quick_menu_show_controls)
-         {
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INPUT_REMAPPING_OPTIONS),
-                     MENU_ENUM_LABEL_CORE_INPUT_REMAPPING_OPTIONS_STR,
-                     MENU_ENUM_LABEL_CORE_INPUT_REMAPPING_OPTIONS,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
-         }
+      if (     settings->bools.quick_menu_show_controls
+            && (   !settings->bools.kiosk_mode_enable
+                || settings->bools.menu_kiosk_mode_from_complexity))
+      {
+         if (menu_entries_append(list,
+                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INPUT_REMAPPING_OPTIONS),
+                  MENU_ENUM_LABEL_CORE_INPUT_REMAPPING_OPTIONS_STR,
+                  MENU_ENUM_LABEL_CORE_INPUT_REMAPPING_OPTIONS,
+                  MENU_SETTING_ACTION, 0, 0, NULL))
+            count++;
       }
 
       if ((!retroarch_ctl(RARCH_CTL_IS_DUMMY_CORE, NULL))
@@ -6586,18 +6588,20 @@ static int menu_displaylist_parse_load_content_settings(
          count++;
       }
 
+      if (     settings->bools.menu_show_overlays
+            && (   !settings->bools.kiosk_mode_enable
+                || settings->bools.menu_kiosk_mode_from_complexity))
+      {
+         if (menu_entries_append(list,
+                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_ONSCREEN_OVERLAY_SETTINGS),
+                  MENU_ENUM_LABEL_ONSCREEN_OVERLAY_SETTINGS_STR,
+                  MENU_ENUM_LABEL_ONSCREEN_OVERLAY_SETTINGS,
+                  MENU_SETTING_ACTION, 0, 0, NULL))
+            count++;
+      }
+
       if (!settings->bools.kiosk_mode_enable)
       {
-         if (settings->bools.menu_show_overlays)
-         {
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_ONSCREEN_OVERLAY_SETTINGS),
-                     MENU_ENUM_LABEL_ONSCREEN_OVERLAY_SETTINGS_STR,
-                     MENU_ENUM_LABEL_ONSCREEN_OVERLAY_SETTINGS,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
-         }
-
          if (settings->bools.menu_show_latency)
          {
             if (menu_entries_append(list,
@@ -6670,7 +6674,9 @@ static int menu_displaylist_parse_load_content_settings(
                || BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_CG)
                || BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_HLSL))
          {
-            if (settings->bools.quick_menu_show_shaders && !settings->bools.kiosk_mode_enable)
+            if (     settings->bools.quick_menu_show_shaders
+                  && (   !settings->bools.kiosk_mode_enable
+                      || settings->bools.menu_kiosk_mode_from_complexity))
             {
                if (menu_entries_append(list,
                         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SHADER_OPTIONS),
@@ -12266,7 +12272,9 @@ unsigned menu_displaylist_build_list(
                      MENU_SETTING_ACTION, 0, 0, NULL))
                count++;
 
-         if (     !settings->bools.kiosk_mode_enable
+         if (     (   !settings->bools.kiosk_mode_enable
+                   || (   type == DISPLAYLIST_MANUAL_CONTENT_SCAN_DIR_LIST
+                       && settings->bools.menu_kiosk_mode_from_complexity))
                && frontend_driver_parse_drive_list(list, true) != 0)
             if (menu_entries_append(list, "/",
                      MENU_ENUM_LABEL_FILE_DETECT_CORE_LIST_PUSH_DIR_STR,
@@ -18756,6 +18764,8 @@ static bool menu_displaylist_ctl_internal(
                struct video_shader *shader = menu_shader_get();
                unsigned pass_count         = shader ? shader->passes : 0;
                bool video_shader_enable    = settings->bools.video_shader_enable;
+               bool simple_mode            = settings->bools.kiosk_mode_enable
+                  && settings->bools.menu_kiosk_mode_from_complexity;
 
                if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(info->list,
                         MENU_ENUM_LABEL_VIDEO_SHADERS_ENABLE,
@@ -18823,7 +18833,8 @@ static bool menu_displaylist_ctl_internal(
 
 #ifdef HAVE_SLANG
                   /* Only slang passes are told the simulated size. */
-                  if (video_driver_test_all_flags(GFX_CTX_FLAGS_SHADERS_SLANG))
+                  if (     !simple_mode
+                        && video_driver_test_all_flags(GFX_CTX_FLAGS_SHADERS_SLANG))
                   {
                      if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(info->list,
                               MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES,
@@ -18853,7 +18864,7 @@ static bool menu_displaylist_ctl_internal(
 
                   _len = strlcpy(buf_tmp, val_shdr, sizeof(buf_tmp));
 
-                  for (i = 0; i < pass_count; i++)
+                  for (i = 0; !simple_mode && i < pass_count; i++)
                   {
                      size_t _len3;
                      size_t _len2 = _len + snprintf(buf_tmp + _len, sizeof(buf_tmp) - _len, " #%u", i);
@@ -20526,7 +20537,8 @@ static bool menu_displaylist_ctl_internal(
                bool show_playlists           = settings->bools.menu_content_show_playlists;
                bool show_add_content         = (settings->uints.menu_content_show_add_entry ==
                      MENU_ADD_CONTENT_ENTRY_DISPLAY_MAIN_TAB)
-                  && !settings->bools.kiosk_mode_enable;
+                  && (   !settings->bools.kiosk_mode_enable
+                      || settings->bools.menu_kiosk_mode_from_complexity);
                bool show_settings = settings->bools.menu_content_show_settings
                   && !settings->bools.kiosk_mode_enable
                   && menu_history_in_main_menu(menu_ident, settings);
@@ -20719,6 +20731,10 @@ static bool menu_displaylist_ctl_internal(
                   if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(info->list,
                         MENU_ENUM_LABEL_SETTINGS, PARSE_ACTION, false) == 0)
                      count++;
+
+               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(info->list,
+                        MENU_ENUM_LABEL_MENU_COMPLEXITY, PARSE_ONLY_INT, false) == 0)
+                  count++;
 
                /* Move password-hidden enablers under Information if visible */
                if (!settings->bools.menu_show_information)

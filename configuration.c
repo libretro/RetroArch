@@ -3081,6 +3081,7 @@ static struct config_bool_setting *populate_settings_bool(
    SETTING_BOOL("preemptive_frames_enable",      &settings->bools.preemptive_frames_enable, true, false, false);
 #if HAVE_MENU
    SETTING_BOOL("kiosk_mode_enable",             &settings->bools.kiosk_mode_enable, true, DEFAULT_KIOSK_MODE_ENABLE, false);
+   SETTING_BOOL("menu_kiosk_mode_from_complexity", &settings->bools.menu_kiosk_mode_from_complexity, true, true, false);
 #endif
    SETTING_BOOL("savestate_thumbnail_enable",    &settings->bools.savestate_thumbnail_enable, true, DEFAULT_SAVESTATE_THUMBNAIL_ENABLE, false);
    SETTING_BOOL("savestates_in_content_dir",     &settings->bools.savestates_in_content_dir, true, DEFAULT_SAVESTATES_IN_CONTENT_DIR, false);
@@ -8717,6 +8718,15 @@ static bool config_load_conf(config_file_t *conf, const char *path,
       if (config_get_bool(conf, bool_settings[i].ident, &tmp))
          *bool_settings[i].ptr = tmp;
    }
+
+#ifdef HAVE_MENU
+   {
+      bool kiosk;
+      if (     config_get_bool(conf, "kiosk_mode_enable", &kiosk)
+            && !config_get_entry(conf, "menu_kiosk_mode_from_complexity"))
+         settings->bools.menu_kiosk_mode_from_complexity = false;
+   }
+#endif
 
    /* audio_threaded_pipeline briefly held off/automatic/on rather than
     * a plain bool, and wrote that as a number. A bool is always saved

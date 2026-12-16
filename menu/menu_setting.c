@@ -8647,6 +8647,26 @@ static size_t setting_get_string_representation_uint_playlist_entry_remove_enabl
    return 0;
 }
 
+static size_t setting_get_string_representation_menu_complexity(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   enum msg_hash_enums label;
+
+   switch (*setting->value.target.integer)
+   {
+      case MENU_COMPLEXITY_SIMPLE:
+         label = MENU_ENUM_LABEL_VALUE_MENU_COMPLEXITY_SIMPLE;
+         break;
+      case MENU_COMPLEXITY_EXPERT:
+         label = MENU_ENUM_LABEL_VALUE_MENU_COMPLEXITY_EXPERT;
+         break;
+      default:
+         label = MENU_ENUM_LABEL_VALUE_MENU_COMPLEXITY_COMPLEX;
+         break;
+   }
+   return strlcpy(s, msg_hash_to_str(label), len);
+}
+
 #ifdef _3DS
 static size_t setting_get_string_representation_uint_video_3ds_display_mode(
       rarch_setting_t *setting, char *s, size_t len)
@@ -12896,6 +12916,12 @@ static void general_read_handler(rarch_setting_t *setting)
 
    switch (setting->enum_idx)
    {
+      case MENU_ENUM_LABEL_MENU_COMPLEXITY:
+         *setting->value.target.integer = settings->bools.kiosk_mode_enable
+            ? MENU_COMPLEXITY_SIMPLE
+            : settings->bools.menu_show_advanced_settings
+               ? MENU_COMPLEXITY_EXPERT : MENU_COMPLEXITY_COMPLEX;
+         break;
       case MENU_ENUM_LABEL_AUDIO_MAX_TIMING_SKEW:
          *setting->value.target.fraction = settings->floats.audio_max_timing_skew;
          break;
@@ -13019,6 +13045,38 @@ static void general_write_handler(rarch_setting_t *setting)
 
    switch (setting->enum_idx)
    {
+      case MENU_ENUM_LABEL_MENU_COMPLEXITY:
+         {
+            int complexity             = *setting->value.target.integer;
+            bool kiosk                 = complexity == MENU_COMPLEXITY_SIMPLE;
+            bool kiosk_changed         = kiosk != settings->bools.kiosk_mode_enable;
+            bool source_changed        = kiosk != settings->bools.menu_kiosk_mode_from_complexity;
+            struct menu_state *menu_st = menu_state_get_ptr();
+
+            configuration_set_bool(settings, settings->bools.kiosk_mode_enable, kiosk);
+            configuration_set_bool(settings, settings->bools.menu_kiosk_mode_from_complexity, kiosk);
+            if (!kiosk)
+            {
+               configuration_set_bool(settings, settings->bools.menu_show_advanced_settings,
+                     complexity == MENU_COMPLEXITY_EXPERT);
+            }
+            menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+            if ((kiosk_changed || source_changed) && menu_st->driver_ctx->environ_cb)
+               menu_st->driver_ctx->environ_cb(MENU_ENVIRON_RESET_HORIZONTAL_LIST,
+                     NULL, menu_st->userdata);
+         }
+         break;
+      case MENU_ENUM_LABEL_MENU_ENABLE_KIOSK_MODE:
+         if (settings->bools.menu_kiosk_mode_from_complexity)
+         {
+            struct menu_state *menu_st = menu_state_get_ptr();
+            configuration_set_bool(settings,
+                  settings->bools.menu_kiosk_mode_from_complexity, false);
+            if (menu_st->driver_ctx->environ_cb)
+               menu_st->driver_ctx->environ_cb(MENU_ENVIRON_RESET_HORIZONTAL_LIST,
+                     NULL, menu_st->userdata);
+         }
+         break;
 #ifdef HAVE_PYROWAVE
       case MENU_ENUM_LABEL_PYROWAVE_DISCOVERY_ENABLE:
          if (!settings->bools.pyrowave_discovery_enable)

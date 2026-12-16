@@ -4321,7 +4321,8 @@ static void xmb_refresh_system_tabs_list(xmb_handle_t *xmb)
 #endif
 
    if (      settings->uints.menu_content_show_add_entry == MENU_ADD_CONTENT_ENTRY_DISPLAY_PLAYLISTS_TAB
-         && !settings->bools.kiosk_mode_enable)
+         && (   !settings->bools.kiosk_mode_enable
+             || settings->bools.menu_kiosk_mode_from_complexity))
       xmb->tabs[++xmb->system_tab_end] = XMB_SYSTEM_TAB_ADD;
 
 #if defined(HAVE_DYNAMIC)

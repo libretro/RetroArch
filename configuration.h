@@ -93,6 +93,13 @@ enum menu_frame_rate_mode
    MENU_FRAME_RATE_CONTENT
 };
 
+enum menu_complexity
+{
+   MENU_COMPLEXITY_SIMPLE = 0,
+   MENU_COMPLEXITY_COMPLEX,
+   MENU_COMPLEXITY_EXPERT
+};
+
 enum video_sdl_display_server_mode
 {
    VIDEO_SDL_DISPLAY_SERVER_OFF = 0,
@@ -557,6 +564,7 @@ typedef struct settings
    struct
    {
       int placeholder;
+      int menu_complexity;
       int netplay_check_frames;
       int location_update_interval_ms;
       int location_update_interval_distance;
@@ -1107,6 +1115,7 @@ typedef struct settings
       bool quick_menu_show_streaming;
       bool quick_menu_show_download_thumbnails;
       bool kiosk_mode_enable;
+      bool menu_kiosk_mode_from_complexity;
 
       bool crt_switch_custom_refresh_enable;
       bool crt_switch_hires_menu;
