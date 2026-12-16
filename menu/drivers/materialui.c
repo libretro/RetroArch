@@ -13300,7 +13300,6 @@ static void materialui_list_insert(void *userdata,
    settings_t *settings     = config_get_ptr();
    materialui_handle_t *mui = (materialui_handle_t*)userdata;
    bool menu_materialui_icons_enable = settings->bools.menu_materialui_icons_enable;
-   bool thumbnail_reset     = false;
 
    if (!mui || !list)
       return;
@@ -13317,39 +13316,11 @@ static void materialui_list_insert(void *userdata,
    {
       node = (materialui_node_t*)malloc(sizeof(materialui_node_t));
 
-      /* NULL-check the malloc: the field writes below
-       * (node->icon_type etc., 24+ lines) unconditionally
-       * dereference node and NULL-deref on OOM.  The existing
-       * 'if (!node) return;' at line ~11290 was dead code -
-       * the dereference at line 11255 crashed first.
-       *
-       * On failure we need to replicate what the 'if (!node)
-       * return;' below was intended to do: store NULL into the
-       * list entry's userdata so subsequent reads see no node
-       * and skip node-specific rendering.  The item stays in
-       * the list but renders without the materialui-specific
-       * node metadata (icons, thumbnails). */
       if (!node)
-      {
-         list->list[i].userdata = NULL;
          return;
-      }
 
-      node->icon_type                        = MUI_ICON_TYPE_NONE;
-      node->icon_texture_index               = 0;
-      node->entry_width                      = 0.0f;
-      node->entry_height                     = 0.0f;
-      node->text_height                      = 0.0f;
-      node->x                                = 0.0f;
-      node->y                                = 0.0f;
-
-      /* Full blank init: the manual field list predated the
-       * animation state and left 'anim'/'anim_buf' as malloc
-       * garbage, which gfx_thumbnail_reset later freed on the
-       * node-reuse path - the Android startup abort in scudo.
-       * gfx_thumbnail_init_blank covers every field, including
-       * the atomically-typed status, and stays correct when
-       * fields are added. */
+      /* Fresh thumbnails own no resources. Initialise their atomic
+       * status and playback state before the first use. */
       gfx_thumbnail_init_blank(&node->thumbnails.primary);
       gfx_thumbnail_init_blank(&node->thumbnails.secondary);
    }
@@ -13359,11 +13330,7 @@ static void materialui_list_insert(void *userdata,
        * existing thumbnail */
       gfx_thumbnail_reset(&node->thumbnails.primary);
       gfx_thumbnail_reset(&node->thumbnails.secondary);
-      thumbnail_reset = true;
    }
-
-   if (!node)
-      return;
 
    node->icon_type          = MUI_ICON_TYPE_NONE;
    node->icon_texture_index = 0;
@@ -13372,12 +13339,6 @@ static void materialui_list_insert(void *userdata,
    node->text_height        = 0.0f;
    node->x                  = 0.0f;
    node->y                  = 0.0f;
-
-   if (!thumbnail_reset)
-   {
-      gfx_thumbnail_reset(&node->thumbnails.primary);
-      gfx_thumbnail_reset(&node->thumbnails.secondary);
-   }
 
    /* Never show icons in certain lists */
    if (string_is_equal(fullpath, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_HOTKEY_BINDS)))

@@ -1081,6 +1081,12 @@ int main(int argc,char **argv)
       CHECK("reopening discards a launch press released outside the menu",
             !viewer->ignore_launch_press);
       {
+         gfx_thumbnail_t blank;
+         blank.file_hash = 123;
+         gfx_thumbnail_init_blank(&blank);
+         CHECK("blank thumbnail has no previous file identity", blank.file_hash == 0);
+      }
+      {
          materialui_scrollbar_t bar = viewer->scrollbar;
          unsigned dims = VIDEO_SCALE_PACK(1280, 720);
          unsigned old_dims = viewer->last_dims;

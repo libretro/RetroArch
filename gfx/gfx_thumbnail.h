@@ -338,6 +338,7 @@ static INLINE void gfx_thumbnail_init_blank(gfx_thumbnail_t *t)
    t->anim_surface    = NULL;
    t->anim_buf_len    = 0;
    t->list_id         = 0;
+   t->file_hash       = 0;
    t->dims            = 0;
    t->alpha           = 0.0f;
    t->delay_timer     = 0.0f;
