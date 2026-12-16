@@ -4215,6 +4215,29 @@ static INLINE void materialui_kill_scroll_animation(
    mui->overscroll_target          = 0.0f;
 }
 
+static void materialui_animate_scroll(materialui_handle_t *mui,
+      float scroll_pos, float duration, enum materialui_scroll_type type);
+
+static void materialui_restore_scroll_anchor(materialui_handle_t *mui,
+      float position, unsigned height, unsigned header_height)
+{
+   float previous = mui->scroll_y;
+   mui->scroll_y = position;
+
+   /* A wheel tween still uses the old row geometry. Carry its remaining
+    * distance forward, but leave an unchanged animation running. */
+   if ((mui->flags & MUI_FLAG_SCROLL_ANIMATION_ACTIVE)
+         && mui->scroll_type == MUI_SCROLL_WHEEL)
+   {
+      float limit = materialui_get_scroll_y_max(mui, height, header_height);
+      float target = materialui_clamp_scroll(
+            mui->scroll_target + (position - previous), limit);
+      if (position != previous || target != mui->scroll_target)
+         materialui_animate_scroll(mui, target, MUI_ANIM_DURATION_SCROLL,
+               MUI_SCROLL_WHEEL);
+   }
+}
+
 /* ==============================
  * materialui_render_process_entry() START
  * ============================== */
@@ -4907,8 +4930,9 @@ static void materialui_render(void *data,
       {
          /* Nothing was added, removed or reordered - only geometry
           * changed - so restore the same view rather than jumping. */
-         mui->scroll_y = materialui_get_entry_top(mui, anchor_idx)
-               + anchor_offset;
+         materialui_restore_scroll_anchor(mui,
+               materialui_get_entry_top(mui, anchor_idx) + anchor_offset,
+               dims_h, header_height);
          mui->preserve_scroll_on_compute = false;
       }
       else

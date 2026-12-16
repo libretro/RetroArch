@@ -861,6 +861,14 @@ int main(int argc,char **argv)
             materialui_kill_scroll_animation(viewer, menu_st);
             viewer->scroll_y = 32.0f;
             materialui_wheel_scroll(viewer, 1);
+            materialui_restore_scroll_anchor(viewer, 112.0f,
+                  VIDEO_SCALE_H(viewer->last_dims), disp_get_ptr()->header_height);
+            CHECK("taller rows preserve remaining wheel travel",
+                  viewer->scroll_y == 112.0f && viewer->scroll_target == 176.0f);
+            materialui_restore_scroll_anchor(viewer, 32.0f,
+                  VIDEO_SCALE_H(viewer->last_dims), disp_get_ptr()->header_height);
+            CHECK("shorter rows shift the wheel target back",
+                  viewer->scroll_target == 96.0f);
             viewer->content_height = height;
             viewer->dip_base_unit_size = step;
          }
