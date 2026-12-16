@@ -243,29 +243,18 @@ fi
 # Link sessions need a libco backend that builds and runs here
 link_backend='#if defined(__amd64__)
 #elif (defined(__powerpc64__) || defined(_ARCH_PPC64)) && defined(_CALL_ELF) && _CALL_ELF == 2
-#if defined(__OpenBSD__)
-#error OpenBSD requires MAP_STACK for coroutine stacks
-#endif
 #elif defined(__i386__) || defined(_ARCH_PPC)
 #if defined(__OpenBSD__) || defined(__NetBSD__)
 #error x86.c and ppc.c make their code writable and executable, which W^X refuses
 #endif
 #elif defined(__riscv) && __riscv_xlen == 64
-#if defined(__OpenBSD__)
-#error OpenBSD requires MAP_STACK for coroutine stacks
-#endif
 #elif defined(__s390x__) || defined(__loongarch_lp64)
-#if defined(__OpenBSD__)
-#error OpenBSD requires MAP_STACK for coroutine stacks
-#endif
 #elif defined(__arm__) || defined(__ARM_EABI__)
-#if defined(__OpenBSD__)
-#error OpenBSD requires MAP_STACK for coroutine stacks
-#elif !defined(__APPLE__) && !defined(__FreeBSD__) && !defined(__NetBSD__)
+#if !defined(__APPLE__) && !defined(__FreeBSD__) && !defined(__NetBSD__) && !defined(__OpenBSD__)
 #include <malloc.h>
 #endif
 #elif defined(__aarch64__) || defined(__mips__)
-#ifndef __APPLE__
+#if !defined(__APPLE__) && !defined(__OpenBSD__)
 #include <malloc.h>
 #endif
 #else

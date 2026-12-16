@@ -133,6 +133,16 @@ size_t mempagesize(void);
 void *memreserve(size_t len);
 
 /**
+ * memreserve_stack:
+ * @len        : bytes, rounded up to the page size
+ *
+ * As memreserve, for a range a thread's stack pointer will run in: on
+ * OpenBSD it is mapped with MAP_STACK, which the kernel requires of a
+ * stack. memcommit, memrearm and memrelease take it as memreserve's.
+ */
+void *memreserve_stack(size_t len);
+
+/**
  * memreserve_at:
  * @hint       : preferred base, or NULL for any.
  * @len        : bytes; rounded up to a page.

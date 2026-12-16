@@ -321,6 +321,40 @@ void *memreserve(size_t len)
 #endif
 }
 
+/* OpenBSD kills a thread whose stack pointer, at a system call or a
+ * page fault, is outside a mapping made with MAP_STACK */
+#if !defined(MEMMAP_STACK_FLAGS) && defined(MEMMAP_HAVE_RESERVE) \
+      && defined(__OpenBSD__) && defined(MAP_STACK)
+#define MEMMAP_STACK_FLAGS MAP_STACK
+#endif
+
+void *memreserve_stack(size_t len)
+{
+#if defined(MEMMAP_HAVE_RESERVE) && defined(MEMMAP_STACK_FLAGS) \
+      && !defined(_WIN32)
+   size_t ps = mempagesize();
+   size_t r;
+   void *m;
+
+   if (!len || !ps)
+      return NULL;
+   r = (len + ps - 1) & ~(ps - 1);
+   /* made writable, as a stack mapping is, then closed like memreserve's */
+   m = mmap(NULL, r, PROT_READ | PROT_WRITE,
+         MAP_PRIVATE | MAP_ANONYMOUS | MEMMAP_STACK_FLAGS, -1, 0);
+   if (m == MAP_FAILED)
+      return NULL;
+   if (mprotect(m, r, PROT_NONE) != 0)
+   {
+      munmap(m, r);
+      return NULL;
+   }
+   return m;
+#else
+   return memreserve(len);
+#endif
+}
+
 /* As memreserve, at a preferred address. The hint is a hint: a taken
  * address gets another, and the caller compares. On Windows the whole
  * reservation is one VirtualAlloc at the hint; on mman platforms an

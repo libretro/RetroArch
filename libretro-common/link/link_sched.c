@@ -734,7 +734,7 @@ cothread_t link_cothread_create(size_t stack_size, void (*entry)(void),
       size_t len = (stack_size + page - 1) & ~(page - 1);
       /* the guard: the lowest page, reserved and never committed */
       if (     len <= UINT_MAX && len + page > len
-            && (base = (unsigned char*)memreserve(len + page)))
+            && (base = (unsigned char*)memreserve_stack(len + page)))
       {
          if (     memcommit(base + page, len)
                && (thread = co_derive(base + page, (unsigned)len, entry)))
