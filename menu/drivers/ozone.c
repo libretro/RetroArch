@@ -12627,14 +12627,13 @@ static void ozone_render(void *data,
       ozone_restart_cursor_animation(ozone);
       if (ozone->reduce_motion)
       {
-         uintptr_t tags[] = {
-            (uintptr_t)ozone,
-            (uintptr_t)MENU_LIST_GET_SELECTION(menu_list, 0),
-            (uintptr_t)&ozone->sidebar_collapsed,
-            (uintptr_t)&ozone->sidebar_offset,
-            (uintptr_t)&ozone->show_thumbnail_bar,
-            (uintptr_t)&ozone->animations.list_alpha
-         };
+         uintptr_t tags[6];
+         tags[0] = (uintptr_t)ozone;
+         tags[1] = (uintptr_t)MENU_LIST_GET_SELECTION(menu_list, 0);
+         tags[2] = (uintptr_t)&ozone->sidebar_collapsed;
+         tags[3] = (uintptr_t)&ozone->sidebar_offset;
+         tags[4] = (uintptr_t)&ozone->show_thumbnail_bar;
+         tags[5] = (uintptr_t)&ozone->animations.list_alpha;
          for (i = 0; i < ARRAY_SIZE(tags); i++)
             gfx_animation_kill_by_tag(&tags[i]);
          ozone->flags2 &= ~OZONE_FLAG2_CURSOR_WIGGLING;
@@ -13734,22 +13733,7 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
       float icon_padding_small, float icon_spacer,
       bool input_menu_swap_ok_cancel_buttons)
 {
-   ozone_footer_label_t *labels[] = {
-      &ozone->footer_labels.resume,
-      &ozone->footer_labels.search,
-      &ozone->footer_labels.cycle_thumbnails,
-      &ozone->footer_labels.random_select,
-      &ozone->footer_labels.clear_setting,
-      &ozone->footer_labels.delete_state,
-      &ozone->footer_labels.scan,
-      &ozone->footer_labels.combo_right,
-      &ozone->footer_labels.combo_left,
-      &ozone->footer_labels.reset_to_default,
-      &ozone->footer_labels.help,
-      &ozone->footer_labels.fullscreen_thumbnails,
-      &ozone->footer_labels.manage,
-      &ozone->footer_labels.metadata_override
-   };
+   ozone_footer_label_t *labels[14];
    static const enum menu_action actions[] = {
       MENU_ACTION_RESUME, MENU_ACTION_SEARCH, MENU_ACTION_SEARCH,
       MENU_ACTION_SCAN, MENU_ACTION_SCAN, MENU_ACTION_SCAN, MENU_ACTION_SCAN,
@@ -13765,6 +13749,21 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
          ? &ozone->footer_labels.ok : &ozone->footer_labels.back;
    float x;
    size_t i;
+
+   labels[0]  = &ozone->footer_labels.resume;
+   labels[1]  = &ozone->footer_labels.search;
+   labels[2]  = &ozone->footer_labels.cycle_thumbnails;
+   labels[3]  = &ozone->footer_labels.random_select;
+   labels[4]  = &ozone->footer_labels.clear_setting;
+   labels[5]  = &ozone->footer_labels.delete_state;
+   labels[6]  = &ozone->footer_labels.scan;
+   labels[7]  = &ozone->footer_labels.combo_right;
+   labels[8]  = &ozone->footer_labels.combo_left;
+   labels[9]  = &ozone->footer_labels.reset_to_default;
+   labels[10] = &ozone->footer_labels.help;
+   labels[11] = &ozone->footer_labels.fullscreen_thumbnails;
+   labels[12] = &ozone->footer_labels.manage;
+   labels[13] = &ozone->footer_labels.metadata_override;
 
    /* OK and Back stay anchored when Resume appears or disappears. */
    right->x = (float)video_width - footer_margin - right->width
@@ -16204,24 +16203,7 @@ static int ozone_list_bind_init(menu_file_list_cbs_t *cbs,
 static enum menu_action ozone_footer_action(
       ozone_handle_t *ozone, unsigned x)
 {
-   ozone_footer_label_t *labels[] = {
-      &ozone->footer_labels.ok,
-      &ozone->footer_labels.back,
-      &ozone->footer_labels.resume,
-      &ozone->footer_labels.search,
-      &ozone->footer_labels.cycle_thumbnails,
-      &ozone->footer_labels.random_select,
-      &ozone->footer_labels.clear_setting,
-      &ozone->footer_labels.delete_state,
-      &ozone->footer_labels.scan,
-      &ozone->footer_labels.combo_right,
-      &ozone->footer_labels.combo_left,
-      &ozone->footer_labels.reset_to_default,
-      &ozone->footer_labels.help,
-      &ozone->footer_labels.fullscreen_thumbnails,
-      &ozone->footer_labels.manage,
-      &ozone->footer_labels.metadata_override
-   };
+   ozone_footer_label_t *labels[16];
    const enum menu_action actions[] = {
       MENU_ACTION_OK, MENU_ACTION_CANCEL, MENU_ACTION_RESUME,
       MENU_ACTION_SEARCH, MENU_ACTION_SEARCH, MENU_ACTION_SCAN,
@@ -16233,6 +16215,23 @@ static enum menu_action ozone_footer_action(
    float icon_size    = 35 * ozone->last_scale_factor;
    float text_padding = 8 * ozone->last_scale_factor / 5;
    size_t i;
+
+   labels[0]  = &ozone->footer_labels.ok;
+   labels[1]  = &ozone->footer_labels.back;
+   labels[2]  = &ozone->footer_labels.resume;
+   labels[3]  = &ozone->footer_labels.search;
+   labels[4]  = &ozone->footer_labels.cycle_thumbnails;
+   labels[5]  = &ozone->footer_labels.random_select;
+   labels[6]  = &ozone->footer_labels.clear_setting;
+   labels[7]  = &ozone->footer_labels.delete_state;
+   labels[8]  = &ozone->footer_labels.scan;
+   labels[9]  = &ozone->footer_labels.combo_right;
+   labels[10] = &ozone->footer_labels.combo_left;
+   labels[11] = &ozone->footer_labels.reset_to_default;
+   labels[12] = &ozone->footer_labels.help;
+   labels[13] = &ozone->footer_labels.fullscreen_thumbnails;
+   labels[14] = &ozone->footer_labels.manage;
+   labels[15] = &ozone->footer_labels.metadata_override;
 
    for (i = 0; i < ARRAY_SIZE(labels); i++)
    {
