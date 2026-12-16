@@ -287,6 +287,41 @@ static uint8_t *make_dx10(const uint8_t *legacy, size_t len,
    return dds;
 }
 
+static uint32_t straight_alpha(uint32_t pixel)
+{
+   unsigned alpha = pixel >> 24;
+   uint32_t result = pixel & 0xFF000000u;
+   unsigned shift;
+   if (!alpha)
+      return 0;
+   for (shift = 0; shift < 24; shift += 8)
+   {
+      double channel = (double)((pixel >> shift) & 255) * 255.0 / alpha;
+      unsigned value = channel >= 255.0 ? 255 : (unsigned)(channel + 0.5);
+      result |= (uint32_t)value << shift;
+   }
+   return result;
+}
+
+static uint32_t straight_rgb10(const uint8_t *p, bool rgba)
+{
+   uint32_t raw = (uint32_t)p[0] | ((uint32_t)p[1] << 8)
+         | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+   unsigned a = raw >> 30, c;
+   uint32_t result = (uint32_t)(a * 85) << 24;
+   if (!a)
+      return 0;
+   for (c = 0; c < 3; c++)
+   {
+      double channel = (double)((raw >> (c * 10)) & 1023)
+            * 3.0 * 255.0 / (1023.0 * a);
+      unsigned value = channel >= 255.0 ? 255 : (unsigned)(channel + 0.5);
+      unsigned shift = (rgba ? c : 2 - c) * 8;
+      result |= (uint32_t)value << shift;
+   }
+   return result;
+}
+
 static int check_dx10_uncompressed(void)
 {
    /* DXGI codes and their legacy mask equivalents, not encoder defaults. */
@@ -302,11 +337,11 @@ static int check_dx10_uncompressed(void)
       {86, 16, 0x41, 0x7C00, 0x3E0, 0x1F, 0x8000},
       {115, 16, 0x41, 0xF00, 0xF0, 0xF, 0xF000}
    };
-   static const uint32_t alphas[] = {0, 1, 3};
+   static const uint32_t alphas[] = {0, 1, 2, 3};
    static const unsigned sizes[][2] = {{1, 1}, {3, 5}, {129, 129}};
    unsigned f, a, sz, pad, order, cases = 0, bad = 0;
    for (f = 0; f < sizeof(formats) / sizeof(formats[0]); f++)
-      for (a = 0; a < 3; a++)
+      for (a = 0; a < 4; a++)
          for (sz = 0; sz < 3; sz++)
             for (pad = 0; pad < 2; pad++)
             {
@@ -329,6 +364,16 @@ static int check_dx10_uncompressed(void)
                   if (want && alphas[a] == 3)
                      for (i = 0; i < w * h; i++)
                         want[i] |= 0xFF000000u;
+                  if (want && alphas[a] == 2)
+                  {
+                     for (i = 0; i < w * h; i++)
+                        if (formats[f][0] == 24)
+                           want[i] = straight_rgb10(legacy + 128
+                                 + (size_t)(i / w) * (w * 4 + (pad ? 7 : 0))
+                                 + (i % w) * 4, order != 0);
+                        else
+                           want[i] = straight_alpha(want[i]);
+                  }
                   if (!want || !got || iw != w || ih != h
                         || memcmp(want, got, (size_t)w * h * 4))
                      bad++;
@@ -355,7 +400,7 @@ static int check_dx10_uncompressed(void)
       uint8_t *dds = make_dx10(legacy, len, 28, 1);
       static const unsigned offsets[] = {128, 128, 132, 136, 140,
          140, 144, 144, 144};
-      static const uint32_t values[] = {30, 2, 4, 4, 0, 2, 2, 4, 7};
+      static const uint32_t values[] = {30, 2, 4, 4, 0, 2, 5, 4, 7};
       for (i = 128; i <= 148; i++)
       {
          uint32_t *got = decode_image(dds, i, true, &w, &h);
@@ -383,6 +428,50 @@ static int check_dx10_uncompressed(void)
    }
    printf("  %s: DX10 uncompressed, %u comparisons, %u failures\n",
          bad ? "FAIL" : "ok", cases, bad);
+   return !bad;
+}
+
+static int check_premultiplied_pixels(void)
+{
+   static const uint8_t input[] = {
+      32, 16, 8, 64, 0, 0, 0, 0, 200, 100, 50, 0,
+      255, 0, 1, 1, 17, 83, 201, 255
+   };
+   static const uint8_t expected[] = {
+      128, 64, 32, 64, 0, 0, 0, 0, 0, 0, 0, 0,
+      255, 0, 255, 1, 17, 83, 201, 255
+   };
+   static const uint32_t format[] = {
+      32, 0x41, 0xFF, 0xFF00, 0xFF0000, 0xFF000000u
+   };
+   size_t len;
+   unsigned order, bad = 0;
+   uint8_t *legacy = make_uncompressed(5, 1, format, 0, &len);
+   uint8_t *dds;
+   if (!legacy)
+      exit(2);
+   memcpy(legacy + 128, input, sizeof(input));
+   dds = make_dx10(legacy, len, 28, 2);
+   for (order = 0; order < 2; order++)
+   {
+      unsigned w, h, i;
+      uint32_t *got = decode_image(dds, len + 20, order != 0, &w, &h);
+      if (!got || w != 5 || h != 1)
+         bad++;
+      else
+         for (i = 0; i < 5; i++)
+         {
+            const uint8_t *p = expected + i * 4;
+            uint32_t want = ((uint32_t)p[3] << 24) | ((uint32_t)p[1] << 8)
+                  | ((uint32_t)p[order ? 2 : 0] << 16) | p[order ? 0 : 2];
+            if (got[i] != want)
+               bad++;
+         }
+      free(got);
+   }
+   free(dds);
+   free(legacy);
+   printf("  %s: DX10 premultiplied alpha pixel values\n", bad ? "FAIL" : "ok");
    return !bad;
 }
 
@@ -531,6 +620,7 @@ int main(void)
    }
    ok &= check_pitch();
    ok &= check_dx10_uncompressed();
+   ok &= check_premultiplied_pixels();
    printf(ok ? "rdds blocks: ok\n" : "rdds blocks: FAILED\n");
    return ok ? 0 : 1;
 }

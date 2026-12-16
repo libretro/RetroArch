@@ -52,14 +52,14 @@
  * Rows may be tightly packed or use a declared DDSD_PITCH byte stride.
  * DX10 2D UNORM textures also accept RGBA8, BGRA8/BGRX8 (including sRGB
  * variants), RGB10A2, B5G6R5, B5G5R5A1 and B4G4R4A4, with unknown,
- * straight or opaque alpha modes. sRGB samples retain their encoding.
+ * straight, premultiplied or opaque alpha modes. Premultiplied channels
+ * are restored to straight alpha; sRGB samples retain their encoding.
  * GPU-native BC1/2/3/4/5/7 uploads can expose the stored mip chain.
  *
  * What it does not implement: CPU decoding of mip levels beyond 0,
  * cubemap and volume surfaces, texture arrays, palettised uncompressed
  * formats, other uncompressed DXGI formats (including float, UINT/SINT
- * and SNORM), DX10 uncompressed
- * premultiplied/custom alpha modes, and encoding.
+ * and SNORM), DX10 uncompressed custom alpha modes, and encoding.
  *
  * NOTE (endianness): all on-disk block and header fields are read
  * through explicit little-endian accessors, so decoding is byte-for-byte
@@ -1572,6 +1572,7 @@ typedef struct
    unsigned rb, gb, bb, ab;  /* channel bit width                       */
    unsigned rmax, gmax, bmax, amax; /* (1<<bits)-1, precomputed         */
    int      lum;             /* replicate R -> G,B (DDPF_LUMINANCE)     */
+   int      premul;
    /* Fast byte-shuffle path for 8-bit byte-aligned channels: sh_[rgba]
     * name the source byte index inside a little-endian texel that feeds
     * each output channel (0xFF = "fill with 255", used for absent alpha).
@@ -1589,6 +1590,7 @@ typedef struct
    size_t   row_pitch;     /* uncompressed bytes between row starts */
    unsigned rgb_bits;      /* uncompressed only            */
    int      luminance;     /* DDPF_LUMINANCE set           */
+   int      premul;
    uint32_t rmask, gmask, bmask, amask; /* uncompressed only */
 } rdds_info_t;
 
@@ -1737,6 +1739,7 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
    out->rgb_bits    = 0;
    out->row_pitch   = 0;
    out->luminance   = 0;
+   out->premul      = 0;
    out->rmask = out->gmask = out->bmask = out->amask = 0;
 
    pf_flags         = rdds_rd32(data + 80);
@@ -1811,8 +1814,9 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
             if (rdds_rd32(data + 132) != 3 /* TEXTURE2D */
                   || (rdds_rd32(data + 136) & 4u) /* TEXTURECUBE */
                   || rdds_rd32(data + 140) != 1
-                  || (alpha != 0 && alpha != 1 && alpha != 3))
+                  || alpha > 3)
                return false;
+            out->premul = (alpha == 2 && out->amask != 0);
             if (alpha == 3) /* OPAQUE */
                out->amask = 0;
          }
@@ -1873,6 +1877,32 @@ static INLINE unsigned rdds_unpremul(unsigned c, unsigned a)
       return 0;
    v = (c * 255u + (a >> 1)) / a;
    return (v > 255u) ? 255u : v;
+}
+
+static INLINE uint32_t rdds_pack_uncompressed(unsigned r, unsigned g,
+      unsigned b, unsigned a, bool supports_rgba, int premul)
+{
+   if (premul)
+   {
+      r = rdds_unpremul(r, a);
+      g = rdds_unpremul(g, a);
+      b = rdds_unpremul(b, a);
+   }
+   return rdds_pack(r, g, b, a, supports_rgba);
+}
+
+/* Accepted DX10 masks have at most ten colour and eight alpha bits. */
+static INLINE unsigned rdds_unpremul_mask(unsigned v, unsigned maxval,
+      unsigned a, unsigned amax)
+{
+   unsigned numerator, denominator;
+   if (!a || !maxval)
+      return 0;
+   numerator = v * amax * 255u;
+   denominator = maxval * a;
+   if (numerator >= denominator * 255u)
+      return 255u;
+   return (numerator + denominator / 2u) / denominator;
 }
 
 static INLINE uint8_t rdds_float_to_u8(float f)
@@ -2494,6 +2524,7 @@ static void rdds_masks_init(const rdds_info_t *info,
    m->bb  = rdds_mask_bits(info->bmask, m->bs);
    m->ab  = rdds_mask_bits(info->amask, m->as);
    m->lum = 0;
+   m->premul = info->premul;
 
    /* Only the 24/32bpp RGB path has a sensible zero-mask default (BGR
     * 8-8-8); 8/16bpp files that omit masks are malformed and left as
@@ -2551,6 +2582,18 @@ static INLINE uint32_t rdds_decode_one(uint32_t px,
 {
    unsigned r = rdds_scale_to_8((px >> m->rs) & m->rmax, m->rb);
    unsigned g, b, a;
+   if (m->premul)
+   {
+      unsigned raw_alpha = (px >> m->as) & m->amax;
+      r = rdds_unpremul_mask((px >> m->rs) & m->rmax, m->rmax,
+            raw_alpha, m->amax);
+      g = rdds_unpremul_mask((px >> m->gs) & m->gmax, m->gmax,
+            raw_alpha, m->amax);
+      b = rdds_unpremul_mask((px >> m->bs) & m->bmax, m->bmax,
+            raw_alpha, m->amax);
+      a = rdds_scale_to_8(raw_alpha, m->ab);
+      return rdds_pack(r, g, b, a, supports_rgba);
+   }
    if (m->lum)
       g = b = r;
    else
@@ -2585,6 +2628,7 @@ static void rdds_rows_uncompressed(const rdds_info_t *info,
       const uint32_t *lut)
 {
    unsigned  bpp = m->bpp;
+   int       premul = m->premul;
    unsigned  rs  = m->rs, gs = m->gs, bs = m->bs, as = m->as;
    unsigned  rb  = m->rb, gb = m->gb, bb = m->bb, ab = m->ab;
    unsigned  rmax = m->rmax, gmax = m->gmax, bmax = m->bmax, amax = m->amax;
@@ -2645,7 +2689,7 @@ static void rdds_rows_uncompressed(const rdds_info_t *info,
          {
             unsigned r = p[sr], g = p[sg], b = p[sb];
             unsigned a = have_a ? p[sa] : 255u;
-            o[x] = rdds_pack(r, g, b, a, supports_rgba);
+            o[x] = rdds_pack_uncompressed(r, g, b, a, supports_rgba, premul);
          }
       }
       return;
@@ -2667,6 +2711,11 @@ static void rdds_rows_uncompressed(const rdds_info_t *info,
                                          | ((uint32_t)p[2] << 16); break;
             case 2:  px = (uint32_t)p[0] | ((uint32_t)p[1] << 8); break;
             default: px = (uint32_t)p[0]; break;
+         }
+         if (premul)
+         {
+            o[x] = rdds_decode_one(px, m, supports_rgba);
+            continue;
          }
          r = rdds_scale_to_8((px >> rs) & rmax, rb);
          if (m->lum)
