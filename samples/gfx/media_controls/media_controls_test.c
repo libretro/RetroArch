@@ -669,6 +669,14 @@ static void transport(void)
    before = f.seeks;
    gfx_media_controls_pointer(&c, x, y, true, true, 4000013);
    CHECK(c.dragging && f.seeks == before);
+   /* Duration estimates can change without another pointer sample. */
+   CHECK(c.drag_us == 50000000);
+   f.state.duration_us = 120000000;
+   CHECK(gfx_media_controls_update(&c, &target, 640, 480, 4000013));
+   CHECK(c.dragging && c.drag_us == 60000000 && f.seeks == before);
+   f.state.duration_us = 100000000;
+   CHECK(gfx_media_controls_update(&c, &target, 640, 480, 4000014));
+   CHECK(c.dragging && c.drag_us == 50000000 && f.seeks == before);
    gfx_media_controls_pointer(&c, x + 30, y, true, true, 4000014);
    CHECK(f.seeks == before); /* drag is local until release */
    gfx_media_controls_release(&c, x, y, 4000015);

@@ -379,20 +379,6 @@ void gfx_media_controls_configure(gfx_media_controls_t *c,
    c->configured = true;
 }
 
-static bool gfx_media_refresh_playback(gfx_media_controls_t *c,
-      const gfx_media_target_t *target, int64_t now)
-{
-   if (!target->state(target->user, now, &c->playback))
-   {
-      gfx_media_controls_reset(c);
-      return false;
-   }
-   /* A drag cannot span a gap in the seekable timeline. */
-   if (c->dragging && (!c->playback.seekable || c->playback.duration_us <= 0))
-      gfx_media_cancel_pointer(c);
-   return true;
-}
-
 static int64_t gfx_media_drag_position(const gfx_media_controls_t *c, int x)
 {
    int offset = x - c->layout.timeline.x;
@@ -401,6 +387,23 @@ static int64_t gfx_media_drag_position(const gfx_media_controls_t *c, int x)
    if (width <= 0 || duration <= 0 || offset <= 0) return 0;
    if (offset >= width) return duration;
    return (duration / width) * offset + (duration % width) * offset / width;
+}
+
+static bool gfx_media_refresh_playback(gfx_media_controls_t *c,
+      const gfx_media_target_t *target, int64_t now)
+{
+   int64_t previous_duration = c->playback.duration_us;
+   if (!target->state(target->user, now, &c->playback))
+   {
+      gfx_media_controls_reset(c);
+      return false;
+   }
+   /* A drag cannot span a gap in the seekable timeline. */
+   if (c->dragging && (!c->playback.seekable || c->playback.duration_us <= 0))
+      gfx_media_cancel_pointer(c);
+   else if (c->dragging && c->playback.duration_us != previous_duration)
+      c->drag_us = gfx_media_drag_position(c, c->last_x);
+   return true;
 }
 
 static void gfx_media_update_hover(gfx_media_controls_t *c, int x, int y)
