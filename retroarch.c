@@ -10308,67 +10308,51 @@ bool retroarch_main_init_core(int argc, char *argv[],
    if (verbosity_enabled)
    {
       {
-         char str_output[384];
          const char *cpu_model  = frontend_driver_get_cpu_model_name();
-         size_t _len = strlcpy_lit(str_output,
-               "=== Build =================================================\n",
-               sizeof(str_output));
 
+         /* TODO/FIXME - localize */
          if (cpu_model && *cpu_model)
-         {
-            /* TODO/FIXME - localize */
-            _len += strlcpy(str_output + _len,
-                  FILE_PATH_LOG_INFO " CPU Model Name: ",
-                  sizeof(str_output)   - _len);
-            _len += strlcpy(str_output + _len,
-                  cpu_model,
-                  sizeof(str_output) - _len);
-            str_output[  _len] = '\n';
-            str_output[++_len] = '\0';
-         }
-
-         RARCH_LOG_OUTPUT("%s", str_output);
+            RARCH_LOG_OUTPUT(
+                  "=== Build =================================================\n"
+                  FILE_PATH_LOG_INFO " CPU Model Name: %s\n", cpu_model);
+         else
+            RARCH_LOG_OUTPUT(
+                  "=== Build =================================================\n");
       }
 
       {
-         char str_output[256];
          /* Wide enough for every name the mask can name at once, so
           * the log does not stop mid-list on a CPU that reports a lot
           * of them. */
          char str[192];
-         int len;
-         retroarch_get_capabilities(RARCH_CAPABILITIES_CPU, str, sizeof(str));
-
-         len = snprintf(str_output, sizeof(str_output),
-            "%s: %s\n"
-            FILE_PATH_LOG_INFO " Version: " PACKAGE_VERSION "\n",
-            msg_hash_to_str(MSG_CAPABILITIES),
-            str);
-#ifdef HAVE_GIT_VERSION
-         len += snprintf(str_output + len, sizeof(str_output) - len,
-            FILE_PATH_LOG_INFO " Git: %s\n",
-            retroarch_git_version);
-#endif
-         snprintf(str_output + len, sizeof(str_output) - len,
-               FILE_PATH_LOG_INFO " Built: " __DATE__ "\n");
-         RARCH_LOG_OUTPUT("%s", str_output);
-      }
-
-      {
          struct tm tm_now;
          time_t now = time(NULL);
+
+         retroarch_get_capabilities(RARCH_CAPABILITIES_CPU, str, sizeof(str));
+
+#ifdef HAVE_GIT_VERSION
+         RARCH_LOG_OUTPUT("%s: %s\n"
+               FILE_PATH_LOG_INFO " Version: " PACKAGE_VERSION "\n"
+               FILE_PATH_LOG_INFO " Git: %s\n",
+               msg_hash_to_str(MSG_CAPABILITIES), str,
+               retroarch_git_version);
+#else
+         RARCH_LOG_OUTPUT("%s: %s\n"
+               FILE_PATH_LOG_INFO " Version: " PACKAGE_VERSION "\n",
+               msg_hash_to_str(MSG_CAPABILITIES), str);
+#endif
 
          memset(&tm_now, 0, sizeof(tm_now));
          rtime_localtime(&now, &tm_now);
          /* No strftime(): LC_TIME may be the host's by a later init */
-         RARCH_LOG_OUTPUT("Started: %04d-%02d-%02d %02d:%02d:%02d\n",
+         RARCH_LOG_OUTPUT("Built: " __DATE__ "\n"
+               FILE_PATH_LOG_INFO " Started: %04d-%02d-%02d %02d:%02d:%02d\n",
                tm_now.tm_year + 1900, tm_now.tm_mon + 1, tm_now.tm_mday,
                tm_now.tm_hour, tm_now.tm_min, tm_now.tm_sec);
       }
 
 #if defined(ANDROID)
       {
-         char str_output[128];
          char manufacturer_model[PROP_VALUE_MAX * 2];
          int32_t major = 0;
          int32_t minor = 0;
@@ -10396,7 +10380,7 @@ bool retroarch_main_init_core(int argc, char *argv[],
          frontend_android_get_manufacturer_model(
             manufacturer_model, sizeof(manufacturer_model));
 
-         snprintf(str_output, sizeof(str_output),
+         RARCH_LOG_OUTPUT(
             "Running on: Android v%d.%d.%d (%s, %s)\n"
             FILE_PATH_LOG_INFO " Device: %s\n",
             major,
@@ -10405,32 +10389,24 @@ bool retroarch_main_init_core(int argc, char *argv[],
             build_type,
             abi,
             manufacturer_model);
-         RARCH_LOG_OUTPUT("%s", str_output);
       }
 #elif defined(WEBOS)
       {
-         char str_output[256];
-         char osbuf[128];
-         int major = 0, minor = 0;
          frontend_state_t *frontend_st = frontend_state_get_ptr();
+         frontend_ctx_driver_t *frontend = frontend_st
+            ? frontend_st->current_frontend_ctx : NULL;
 
-         if (frontend_st)
+         if (frontend && frontend->get_os)
          {
-            frontend_ctx_driver_t *frontend = frontend_st->current_frontend_ctx;
-            if (frontend && frontend->get_os)
-            {
-               frontend->get_os(osbuf, sizeof(osbuf), &major, &minor);
-
+            char osbuf[128];
+            int major = 0, minor = 0;
+            osbuf[0]  = '\0';
+            frontend->get_os(osbuf, sizeof(osbuf), &major, &minor);
 #ifdef __aarch64__
-               const char *arch = " (64-bit)";
+            RARCH_LOG_OUTPUT("Running on: %s (64-bit)\n", osbuf);
 #else
-               const char *arch = " (32-bit)";
+            RARCH_LOG_OUTPUT("Running on: %s (32-bit)\n", osbuf);
 #endif
-               snprintf(str_output, sizeof(str_output),
-                  "Running on: %s%s\n",
-                  osbuf, arch);
-               RARCH_LOG_OUTPUT("%s", str_output);
-            }
          }
       }
 #elif defined(HAVE_LIBNX)
@@ -10452,19 +10428,10 @@ bool retroarch_main_init_core(int argc, char *argv[],
       }
 #endif
 #ifdef HAVE_OPENXR
-      {
-         char str_output[128];
-         strlcpy(str_output, "OpenXR support: enabled\n",
-               sizeof(str_output));
-         RARCH_LOG_OUTPUT("%s", str_output);
-      }
+      RARCH_LOG_OUTPUT("OpenXR support: enabled\n");
 #endif
-      {
-         char str_output[64];
-         snprintf(str_output, sizeof(str_output),
+      RARCH_LOG_OUTPUT(
             "===========================================================\n");
-         RARCH_LOG_OUTPUT("%s", str_output);
-      }
 #ifdef HAVE_LIBNX
       libnx_log_boot_clocks();
 #endif
@@ -11442,16 +11409,12 @@ size_t retroarch_get_capabilities(enum rarch_capabilities type,
                if (!(cpu & simd_names[i].bit))
                   continue;
 
-               /* Stop while the remaining count is still a count.
-                * strlcpy() reports what it would have written, so
-                * adding its return once it has truncated carries _len
-                * past len and turns every later len - _len into a
-                * very large size_t. */
                nlen = strlen(simd_names[i].name);
                if (_len + nlen >= len)
                   break;
 
-               _len += strlcpy(s + _len, simd_names[i].name, len - _len);
+               memcpy(s + _len, simd_names[i].name, nlen + 1);
+               _len += nlen;
             }
          }
          break;
