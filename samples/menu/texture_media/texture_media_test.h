@@ -1050,7 +1050,10 @@ int main(int argc,char **argv)
                !(viewer->flags & MUI_FLAG_SCROLLBAR_DRAGGED)
                && gfx_thumb_get_ptr()->stream_delay == viewer->thumbnail_stream_delay);
          viewer->ignore_launch_press = true;
+         viewer->media.settings_returning = true;
          materialui_render(viewer, VIDEO_SCALE_PACK(640, 480), false);
+         CHECK("closing the viewer ends a pending settings return",
+               !menu_media_controls_settings_active(&viewer->media));
          CHECK("disabled pointer cannot leave a launch press pending",
                !viewer->ignore_launch_press);
          menu_st->input_state.pointer = saved;

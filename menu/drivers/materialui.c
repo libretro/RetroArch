@@ -4910,6 +4910,10 @@ static void materialui_render(void *data,
       return;
 
    menu_media_controls_settings_iterate(&mui->media);
+   /* The viewer may fail to reopen or be dismissed before its media
+    * loads. Stop waiting so browser previews can follow selection again. */
+   if (!(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS))
+      mui->media.settings_returning = false;
 
    /* Check whether screen dimensions, menu scale
     * factor or layout optimisation settings have changed */
