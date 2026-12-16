@@ -1106,6 +1106,16 @@ int main(int argc,char **argv)
                   ? (int)viewer->scrollbar.height + 12 : (int)viewer->scrollbar.height / 2);
             materialui_pointer_down(viewer, viewer->scrollbar.x, grab_y, 0, NULL, NULL, 0);
             CHECK("press grabs the scrollbar", viewer->flags & MUI_FLAG_SCROLLBAR_DRAGGED);
+            if (edge == 0)
+            {
+               CHECK("append movie during scrollbar drag",
+                     file_list_append(list, "later.mp4", "", FILE_TYPE_MOVIE, 0, 0));
+               materialui_list_insert(viewer, list, "later.mp4", "", "",
+                     list->size - 1, FILE_TYPE_MOVIE);
+               CHECK("appending preserves scrollbar capture and thumbnail throttling",
+                     (viewer->flags & MUI_FLAG_SCROLLBAR_DRAGGED)
+                     && gfx_thumb_get_ptr()->stream_delay == MUI_THUMBNAIL_STREAM_DELAY_SCROLLBAR_DRAG);
+            }
             viewer->content_height = 2400.0f;
             materialui_scrollbar_init(viewer, dims, header);
             CHECK("scrollbar keeps the drag when row heights change",
@@ -1118,6 +1128,7 @@ int main(int argc,char **argv)
                   materialui_abs_float(expected - (float)grab_y) <= 1.0f);
             if (edge == 0)
             {
+               file_list_pop(list, NULL);
                /* Simulate a lost release followed by a fresh list press. */
                materialui_pointer_down(viewer, 320, header + 20, 0, NULL, NULL, 0);
                CHECK("new press after a lost release restores thumbnail timing",
