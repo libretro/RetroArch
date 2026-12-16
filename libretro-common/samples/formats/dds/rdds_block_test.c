@@ -335,7 +335,12 @@ static int check_dx10_uncompressed(void)
       {24, 32, 0x41, 0x3FF, 0xFFC00, 0x3FF00000, 0xC0000000},
       {85, 16, 0x40, 0xF800, 0x7E0, 0x1F, 0},
       {86, 16, 0x41, 0x7C00, 0x3E0, 0x1F, 0x8000},
-      {115, 16, 0x41, 0xF00, 0xF0, 0xF, 0xF000}
+      {115, 16, 0x41, 0xF00, 0xF0, 0xF, 0xF000},
+      {61, 8, 0x40, 0xFF, 0, 0, 0},
+      {49, 16, 0x40, 0xFF, 0xFF00, 0, 0},
+      {56, 16, 0x40, 0xFFFF, 0, 0, 0},
+      {35, 32, 0x40, 0xFFFF, 0xFFFF0000, 0, 0},
+      {65, 8, 0x41, 0, 0, 0, 0xFF}
    };
    static const uint32_t alphas[] = {0, 1, 2, 3};
    static const unsigned sizes[][2] = {{1, 1}, {3, 5}, {129, 129}};
@@ -472,6 +477,99 @@ static int check_premultiplied_pixels(void)
    free(dds);
    free(legacy);
    printf("  %s: DX10 premultiplied alpha pixel values\n", bad ? "FAIL" : "ok");
+   return !bad;
+}
+
+static int check_dx10_channels(void)
+{
+   static const uint32_t formats[][7] = {
+      {61, 8, 0x40, 0xFF, 0, 0, 0},
+      {49, 16, 0x40, 0xFF, 0xFF00, 0, 0},
+      {56, 16, 0x40, 0xFFFF, 0, 0, 0},
+      {35, 32, 0x40, 0xFFFF, 0xFFFF0000u, 0, 0},
+      {65, 8, 0x41, 0, 0, 0, 0xFF}
+   };
+   static const unsigned samples[] = {0, 1, 128, 129, 32767, 32768, 65534, 65535};
+   unsigned f, alpha, order, bad = 0, cases = 0;
+   for (f = 0; f < 5; f++)
+      for (alpha = 0; alpha < 4; alpha++)
+      {
+         size_t len;
+         unsigned i, bytes = formats[f][1] / 8;
+         uint8_t *legacy = make_uncompressed(8, 1, formats[f] + 1, 3, &len);
+         uint8_t *dds;
+         if (!legacy)
+            exit(2);
+         for (i = 0; i < 8; i++)
+         {
+            uint8_t *p = legacy + 128 + i * bytes;
+            unsigned value = samples[i], other = 65535 - value;
+            p[0] = (uint8_t)value;
+            if (f == 1)
+               p[1] = (uint8_t)other;
+            if (f == 2 || f == 3)
+               p[1] = (uint8_t)(value >> 8);
+            if (f == 3)
+            {
+               p[2] = (uint8_t)other;
+               p[3] = (uint8_t)(other >> 8);
+            }
+         }
+         dds = make_dx10(legacy, len, formats[f][0], alpha);
+         for (order = 0; order < 2; order++)
+         {
+            unsigned w, h;
+            uint32_t *got = decode_image(dds, len + 20 - 3, order != 0, &w, &h);
+            if (!got || w != 8 || h != 1)
+               bad++;
+            else
+               for (i = 0; i < 8; i++)
+               {
+                  unsigned value = samples[i], other = 65535 - value;
+                  unsigned r = 0, g = 0, a = 255;
+                  uint32_t want;
+                  if (f < 2)
+                     r = value & 255;
+                  else if (f < 4)
+                     r = value / 256;
+                  if (f == 1)
+                     g = other & 255;
+                  if (f == 3)
+                     g = other / 256;
+                  if (f == 4 && alpha != 3)
+                     a = value & 255;
+                  want = ((uint32_t)a << 24) | ((uint32_t)g << 8)
+                        | ((uint32_t)r << (order ? 0 : 16));
+                  if (got[i] != want)
+                     bad++;
+               }
+            free(got);
+            cases++;
+         }
+         free(dds);
+         free(legacy);
+      }
+   {
+      static const unsigned refused[] = {33, 34, 36, 37, 38, 48, 50, 51,
+         52, 53, 54, 55, 57, 58, 59, 60, 62, 63, 64};
+      size_t len;
+      uint8_t *legacy = make_uncompressed(1, 1, formats[3] + 1, 0, &len);
+      uint8_t *dds = make_dx10(legacy, len, 35, 1);
+      unsigned i, w, h;
+      for (i = 0; i < sizeof(refused) / sizeof(refused[0]); i++)
+      {
+         uint32_t *got;
+         put32(dds + 128, refused[i]);
+         got = decode_image(dds, len + 20, true, &w, &h);
+         if (got)
+            bad++;
+         free(got);
+      }
+      free(dds);
+      free(legacy);
+   }
+   printf("  %s: DX10 R/RG/A channel values, %u comparisons, %u failures\n",
+         bad ? "FAIL" : "ok", cases, bad);
    return !bad;
 }
 
@@ -621,6 +719,7 @@ int main(void)
    ok &= check_pitch();
    ok &= check_dx10_uncompressed();
    ok &= check_premultiplied_pixels();
+   ok &= check_dx10_channels();
    printf(ok ? "rdds blocks: ok\n" : "rdds blocks: FAILED\n");
    return ok ? 0 : 1;
 }

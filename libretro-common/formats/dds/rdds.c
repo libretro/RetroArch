@@ -51,9 +51,11 @@
  * masks, including packed 16-bit RGB and luminance/alpha layouts.
  * Rows may be tightly packed or use a declared DDSD_PITCH byte stride.
  * DX10 2D UNORM textures also accept RGBA8, BGRA8/BGRX8 (including sRGB
- * variants), RGB10A2, B5G6R5, B5G5R5A1 and B4G4R4A4, with unknown,
- * straight, premultiplied or opaque alpha modes. Premultiplied channels
- * are restored to straight alpha; sRGB samples retain their encoding.
+ * variants), RGB10A2, R8/RG8/R16/RG16, A8, B5G6R5, B5G5R5A1 and
+ * B4G4R4A4, with unknown, straight, premultiplied or opaque alpha modes.
+ * R/RG keep absent colour channels zero; 16-bit channels use their high
+ * byte. Premultiplied channels are restored to straight alpha; sRGB
+ * samples retain their encoding.
  * GPU-native BC1/2/3/4/5/7 uploads can expose the stored mip chain.
  *
  * What it does not implement: CPU decoding of mip levels beyond 0,
@@ -1680,6 +1682,25 @@ static bool rdds_dxgi_masks(uint32_t dxgi, rdds_info_t *out)
    out->rgb_bits = 32;
    switch (dxgi)
    {
+      case 61: /* R8_UNORM */
+         out->rgb_bits = 8;
+         out->rmask = 0xFF;
+         break;
+      case 49: /* R8G8_UNORM */
+         out->rgb_bits = 16;
+         out->rmask = 0xFF; out->gmask = 0xFF00;
+         break;
+      case 56: /* R16_UNORM */
+         out->rgb_bits = 16;
+         out->rmask = 0xFFFF;
+         break;
+      case 35: /* R16G16_UNORM */
+         out->rmask = 0xFFFF; out->gmask = 0xFFFF0000u;
+         break;
+      case 65: /* A8_UNORM */
+         out->rgb_bits = 8;
+         out->amask = 0xFF;
+         break;
       case 28: /* R8G8B8A8_UNORM */
       case 29: /* R8G8B8A8_UNORM_SRGB */
          out->rmask = 0xFF; out->gmask = 0xFF00;
