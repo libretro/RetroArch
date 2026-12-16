@@ -783,6 +783,7 @@ typedef struct materialui_handle
    bool ignore_launch_press;
    bool pointer_press_active;
    bool pointer_press_in_preview;
+   bool preview_press_cancelled;
 
    /* Colour theme parameters */
    enum materialui_color_theme color_theme;
@@ -4815,6 +4816,7 @@ static void materialui_browser_update(materialui_handle_t *mui,
    }
    if (!directory || !*directory || !name || !*name)
    {
+      mui->preview_press_cancelled = true;
       if (*mui->browser_path)
       {
          gfx_thumbnail_reset(&mui->browser_thumbnail);
@@ -4829,6 +4831,8 @@ static void materialui_browser_update(materialui_handle_t *mui,
          || !string_is_equal(name, mui->browser_name)
          || music_view != (mui->browser_thumbnail.music_player != NULL))
    {
+      /* A redraw can replace the file between press and release. */
+      mui->preview_press_cancelled = true;
       /* The fading viewer shares the browser texture. Stop drawing
        * it before the next selection takes over that texture. */
       if (!(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
@@ -12366,6 +12370,7 @@ static int materialui_pointer_down(void *userdata,
    /* Get initial pointer location and scroll position */
    mui->pointer_press_active = true;
    mui->pointer_press_in_preview = materialui_in_preview_pane(mui, x, y);
+   mui->preview_press_cancelled = !mui->browser_preview;
    mui->pointer_start_pos      = VIDEO_POS_PACK(x, y);
    mui->pointer_start_scroll_y = mui->scroll_y;
 
@@ -12651,7 +12656,8 @@ static int materialui_pointer_up(void *userdata,
    {
       mui->pointer_press_active = false;
       if ((gesture == MENU_INPUT_GESTURE_TAP || gesture == MENU_INPUT_GESTURE_SHORT_PRESS)
-            && mui->pointer_press_in_preview != materialui_in_preview_pane(mui, x, y))
+            && (mui->pointer_press_in_preview != materialui_in_preview_pane(mui, x, y)
+               || (mui->pointer_press_in_preview && mui->preview_press_cancelled)))
       {
          materialui_end_scrollbar_drag(mui);
          menu_input->pointer.y_accel = 0.0f;

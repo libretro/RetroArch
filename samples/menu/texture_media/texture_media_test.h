@@ -1121,6 +1121,19 @@ int main(int argc,char **argv)
                !test_showing(viewer)
                && viewer->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
          viewer->browser_name[0] = initial;
+         {
+            struct item_file *item = &list->list[menu_st->selection_ptr];
+            char *path = item->path;
+            materialui_pointer_down(viewer, 1000, 360, 0, NULL, NULL, 0);
+            item->path = (char*)"replacement.mp4";
+            materialui_browser_update(viewer, menu_st, false);
+            test_release(viewer, 1000, 360);
+            CHECK("a redrawn preview requires a fresh tap",
+                  !test_showing(viewer)
+                  && viewer->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
+            item->path = path;
+            materialui_browser_update(viewer, menu_st, false);
+         }
          viewer->last_dims = dims;
          viewer->browser_pane_width = pane;
       }
