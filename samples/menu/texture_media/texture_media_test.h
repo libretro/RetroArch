@@ -715,6 +715,22 @@ int main(int argc,char **argv)
                if (test_showing(viewer))
                   test_action(viewer, MENU_ACTION_CANCEL);
                render(menu_st);
+               menu_st->input_state.pointer.type = MENU_POINTER_MOUSE;
+               menu_st->input_state.pointer.pos = VIDEO_POS_PACK(right / 4, y);
+               menu_st->input_state.pointer.flags = MENU_INP_PTR_FLG_PRESSED;
+               materialui_pointer_down(viewer, right / 4, y, 0, NULL, NULL, 0);
+               config_get_ptr()->uints.gfx_thumbnails = 0;
+               config_get_ptr()->uints.menu_left_thumbnails = 0;
+               render(menu_st);
+               CHECK("removing the preview cancels a held file list press",
+                     viewer->pointer_press_cancelled
+                     && !(viewer->flags & MUI_FLAG_TOUCH_FEEDBACK_UPDATE_SELECTION));
+               menu_st->input_state.pointer = saved;
+               materialui_pointer_up(viewer, right / 4, y, 0,
+                     MENU_INPUT_GESTURE_NONE, NULL, NULL, 0);
+               config_get_ptr()->uints.gfx_thumbnails = image ? 0 : 3;
+               config_get_ptr()->uints.menu_left_thumbnails = image ? 2 : 0;
+               render(menu_st);
             }
             materialui_pointer_down(viewer, right * 4 / 5, y, 0, NULL, NULL, 0);
             test_action(viewer, MENU_ACTION_OK);

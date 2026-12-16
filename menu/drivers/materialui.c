@@ -5032,7 +5032,15 @@ static void materialui_render(void *data,
          && mui->browser_thumbnails_enabled !=
             (gfx_thumbnail_is_enabled(menu_st->thumbnail_path_data, GFX_THUMBNAIL_RIGHT)
              || gfx_thumbnail_is_enabled(menu_st->thumbnail_path_data, GFX_THUMBNAIL_LEFT)))
+   {
+      /* Toggling thumbnails can reflow rows without a window resize.
+       * Keep fixed controls and scrollbar grabs independent of rows. */
+      if (mui->pointer_press_active && !mui->pointer_outside_list
+            && !(mui->flags & (MUI_FLAG_SCROLLBAR_DRAGGED
+                             | MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)))
+         materialui_cancel_pointer_press(mui);
       materialui_update_list_view(mui, menu_st, settings);
+   }
 
    if (mui->flags & MUI_FLAG_NEED_COMPUTE)
    {
