@@ -12240,12 +12240,14 @@ static int materialui_pointer_up_nav_bar(
    if (mui->nav_bar.location == MUI_NAV_BAR_LOCATION_HIDDEN)
       return 0;
 
-   /* Determine tab 'index' - integer corresponding
-    * to physical location on screen */
+   /* Match the evenly spaced tab centres drawn by both layouts.
+    * Dividing the bar length first loses pixels at each boundary. */
+   if (x >= width || y >= height)
+      return 0;
    if (mui->nav_bar.location == MUI_NAV_BAR_LOCATION_RIGHT)
-      tab_index = y / (height / num_tabs);
+      tab_index = (unsigned)((y * num_tabs) / height);
    else
-      tab_index = x / (width  / num_tabs);
+      tab_index = (unsigned)((x * num_tabs) / width);
 
    /* Check if this is an action tab */
    if ((tab_index == 0) || (tab_index >= num_tabs - 1))
@@ -12394,10 +12396,13 @@ static int materialui_pointer_up(void *userdata,
       case MENU_INPUT_GESTURE_SHORT_PRESS:
          {
             /* Tap/press navigation bar: perform tab-specific action */
-            if (   (y > height - VIDEO_SCALE_H(mui->nav_bar_layout_dims))
-                || (x > width  - VIDEO_SCALE_W(mui->nav_bar_layout_dims)))
+            if (   (y >= height - VIDEO_SCALE_H(mui->nav_bar_layout_dims))
+                || (x >= width  - VIDEO_SCALE_W(mui->nav_bar_layout_dims)))
                return materialui_pointer_up_nav_bar(
                      mui, x, y, width, height, selection, cbs, entry, action);
+            /* The system bar has no title bar actions. */
+            else if (y < mui->sys_bar_height)
+               return 0;
             /* Tap/press header: Menu back/cancel, or search/switch view */
             else if (y < header_height)
             {
@@ -12418,11 +12423,11 @@ static int materialui_pointer_up(void *userdata,
                          VIDEO_SCALE_W(mui->nav_bar_layout_dims);
 
                   /* Check if user has touched search icon */
-                  if (x > width - mui->icon_size - VIDEO_SCALE_W(mui->nav_bar_layout_dims))
+                  if (x >= width - mui->icon_size - VIDEO_SCALE_W(mui->nav_bar_layout_dims))
                      return menu_input_dialog_start_search() ? 0 : -1;
                   /* Check if user has touched switch view icon */
                   else if (switch_view_enabled &&
-                           x > width - (2 * mui->icon_size) - VIDEO_SCALE_W(mui->nav_bar_layout_dims))
+                           x >= width - (2 * mui->icon_size) - VIDEO_SCALE_W(mui->nav_bar_layout_dims))
                   {
                      settings_t *settings = config_get_ptr();
                      if (settings)
