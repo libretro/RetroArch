@@ -389,11 +389,19 @@ static int64_t gfx_media_drag_position(const gfx_media_controls_t *c, int x)
    return (duration / width) * offset + (duration % width) * offset / width;
 }
 
+static void gfx_media_update_hover(gfx_media_controls_t *c, int x, int y)
+{
+   int i;
+   c->hover = gfx_media_inside(&c->layout.panel, x, y) ? (int)c->layout.button_count : -1;
+   for (i = 0; i < (int)c->layout.button_count; i++)
+      if (gfx_media_inside(&c->layout.buttons[i], x, y)) c->hover = i;
+}
+
 bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t *target,
       unsigned width, unsigned height, int64_t now)
 {
    int unit, gap, outer, bw, i, left, count, extra = 0;
-   bool bars_hidden;
+   bool bars_hidden, layout_changed;
    if (!c) return false;
    bars_hidden = c->statusbars_hidden;
    if (!target || !target->user || !target->state || (!target->image && (!target->pause || !target->seek))
@@ -441,10 +449,11 @@ bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t
    outer = bars_hidden ? 0 : gap;
    /* A resize can move the timeline or put a new button under a
     * held pointer. Cancel before replacing the original hit boxes. */
-   if (c->held && (c->layout.panel.x != outer
+   layout_changed = c->layout.panel.x != outer
          || c->layout.panel.w != (int)width - 2 * outer
          || c->layout.panel.y + c->layout.panel.h != (int)height - outer
-         || c->layout.button_count != (unsigned)count))
+         || c->layout.button_count != (unsigned)count;
+   if (layout_changed && c->held)
       gfx_media_cancel_pointer(c);
    c->layout.unit = unit;
    c->layout.panel.x = outer;
@@ -481,6 +490,9 @@ bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t
       c->layout.buttons[i].w = bw + (i == count - 1 ? extra : 0);
       c->layout.buttons[i].h = unit;
    }
+   /* Auto-hide runs before the next pointer sample. */
+   if (layout_changed && c->hover >= 0)
+      gfx_media_update_hover(c, c->last_x, c->last_y);
    if (!c->hide_seconds) c->visible = true;
    if (c->hide_seconds && !c->playback.paused && !c->playback.seeking && !c->row_focus
          && !c->dragging && c->hover < 0 && now > c->last_activity
@@ -603,7 +615,6 @@ bool gfx_media_controls_action(gfx_media_controls_t *c,
 void gfx_media_controls_pointer(gfx_media_controls_t *c, int x, int y,
       bool pressed, bool valid, int64_t now)
 {
-   int i;
    bool lost_release;
    if (!c || !c->target.user) return;
    if (!valid)
@@ -617,9 +628,7 @@ void gfx_media_controls_pointer(gfx_media_controls_t *c, int x, int y,
       c->last_activity = now;
    }
    c->last_x = x; c->last_y = y;
-   c->hover = gfx_media_inside(&c->layout.panel, x, y) ? (int)c->layout.button_count : -1;
-   for (i = 0; i < (int)c->layout.button_count; i++)
-      if (gfx_media_inside(&c->layout.buttons[i], x, y)) c->hover = i;
+   gfx_media_update_hover(c, x, y);
    /* A cancelled press may still be down. Recapturing it would
     * treat the next up sample as a lost release and block a new tap. */
    if (pressed && c->release_inhibit)
