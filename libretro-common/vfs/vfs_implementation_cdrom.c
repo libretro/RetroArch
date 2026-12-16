@@ -216,7 +216,7 @@ void retro_vfs_file_open_cdrom(libretro_vfs_implementation_file *stream,
    {
       char device[] = "\\\\.\\D:";
       device[4] = stream->cdrom->drive;
-      stream->fh = CreateFile(device, GENERIC_READ | GENERIC_WRITE,
+      stream->fh = CreateFileA(device, GENERIC_READ | GENERIC_WRITE,
             FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
             FILE_ATTRIBUTE_NORMAL, NULL);
       if (stream->fh == INVALID_HANDLE_VALUE)

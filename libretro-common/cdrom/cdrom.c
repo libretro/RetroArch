@@ -2337,7 +2337,7 @@ struct string_list* cdrom_get_available_drives(void)
       if (!(drive_mask & (1 << i)))
          continue;
 
-      if (GetDriveType(path) != DRIVE_CDROM)
+      if (GetDriveTypeA(path) != DRIVE_CDROM)
          continue;
 
       /* INQUIRY needs only the device handle; a track or cue path

@@ -111,3 +111,12 @@ clean:
 	rm -f $(TARGET) disc_dump_test$(EXE) dvd_blocks_test$(EXE) $(OBJS) $(DVD_OBJS) $(DUMP_OBJS) $(OBJS:.o=.d) $(DVD_OBJS:.o=.d) $(DUMP_OBJS:.o=.d)
 
 .PHONY: clean
+
+# Drive-letter/device paths are ASCII even when the embedding core uses
+# UNICODE. Compile the real Windows backends to catch generic API macros
+# accidentally passing narrow strings to the W entry points.
+.PHONY: windows-unicode-check
+windows-unicode-check:
+	@case "$$($(CC) -dumpmachine)" in *mingw*) ;; *) echo "Use a mingw-w64 compiler for windows-unicode-check"; exit 1 ;; esac
+	$(CC) $(CFLAGS) -DUNICODE -D_UNICODE -Werror=incompatible-pointer-types -fsyntax-only $(LIBRETRO_COMM_DIR)/cdrom/cdrom.c
+	$(CC) $(CFLAGS) -DUNICODE -D_UNICODE -Werror=incompatible-pointer-types -fsyntax-only $(LIBRETRO_COMM_DIR)/vfs/vfs_implementation_cdrom.c
