@@ -10251,7 +10251,7 @@ static bool ozone_more_geometry(ozone_handle_t *ozone, unsigned dims)
    ozone->more_width = VIDEO_PX(560 * ozone->last_scale_factor);
    if (ozone->more_width > maximum_width)
       ozone->more_width = maximum_width;
-   if (ozone->more_width <= margin * 2)
+   if (ozone->more_width <= margin * 2 + ozone->more_header_height)
       return false;
    ozone->more_height = ozone->more_header_height
          + ozone->more_rows * ozone->more_row_height;
@@ -10286,6 +10286,13 @@ static void ozone_more_speak(ozone_handle_t *ozone, bool opening)
    (void)ozone;
    (void)opening;
 #endif
+}
+
+static bool ozone_more_close_hit(const ozone_handle_t *ozone, int x, int y)
+{
+   return x >= ozone->more_x + ozone->more_width - ozone->more_header_height
+         && x < ozone->more_x + ozone->more_width
+         && y >= ozone->more_y && y < ozone->more_y + ozone->more_header_height;
 }
 
 static size_t ozone_more_pointer_index(ozone_handle_t *ozone, int x, int y)
@@ -14892,13 +14899,16 @@ static void ozone_navigation_alphabet(void *data, size_t *unused)
    ozone_selection_changed(ozone, true);
 }
 
-static void ozone_draw_more(ozone_handle_t *ozone, gfx_display_t *p_disp,
+static void ozone_draw_more(ozone_handle_t *ozone, const uintptr_t *icons_tex,
+      gfx_display_t *p_disp,
       gfx_animation_t *p_anim, const video_frame_info_t *video_info,
       void *userdata, unsigned dims, math_matrix_4x4 *mymat)
 {
    size_t i;
    int padding = ozone->dimensions.entry_icon_padding;
    int x, y;
+   int close_size;
+   gfx_display_ctx_driver_t *dispctx = p_disp->dispctx;
    gfx_animation_ctx_ticker_smooth_t ticker;
    char text[NAME_MAX_LENGTH];
    char range[32];
@@ -14916,6 +14926,30 @@ static void ozone_draw_more(ozone_handle_t *ozone, gfx_display_t *p_disp,
    gfx_display_draw_quad(p_disp, userdata, dims, x, y,
          VIDEO_SCALE_PACK(ozone->more_width, ozone->more_height), dims,
          ozone->theme->message_background, NULL);
+   close_size = ozone->more_header_height - padding * 2;
+   if (ozone->pointer.type == MENU_POINTER_MOUSE
+         && ozone_more_close_hit(ozone, VIDEO_POS_X(ozone->pointer.pos),
+               VIDEO_POS_Y(ozone->pointer.pos)))
+      gfx_display_draw_quad(p_disp, userdata, dims,
+            x + ozone->more_width - ozone->more_header_height, y,
+            VIDEO_SCALE_PACK(ozone->more_header_height, ozone->more_header_height),
+            dims, ozone->theme->selection, NULL);
+   if (icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_CLOSE] && dispctx && dispctx->draw)
+   {
+      gfx_display_blend_begin(dispctx, userdata);
+      ozone_draw_icon(p_disp, userdata, dims, close_size, close_size,
+            icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_CLOSE],
+            x + ozone->more_width - ozone->more_header_height + padding,
+            y + padding, 0.0f, 1.0f, ozone->theme->text, mymat);
+      gfx_display_blend_end(dispctx, userdata);
+   }
+   else
+      gfx_display_draw_text(ozone->fonts.entries_label.font, "x",
+            x + ozone->more_width - ozone->more_header_height / 2,
+            y + ozone->more_header_height / 2
+                  + ozone->fonts.entries_label.line_centre_offset,
+            dims, ozone->theme->text_rgba, TEXT_ALIGN_CENTER,
+            1.0f, false, 1.0f, false);
    /* The range makes actions beyond the visible rows discoverable. */
    if (ozone->more_rows < ozone->more_count)
    {
@@ -14931,11 +14965,11 @@ static void ozone_draw_more(ozone_handle_t *ozone, gfx_display_t *p_disp,
             ozone->fonts.entries_label.font, range, strlen(range), 1.0f);
       if (range_width <= 0)
          range_width = strlen(range) * ozone->fonts.entries_label.glyph_width;
-      if (range_width + padding * 3 >= ozone->more_width)
+      if (range_width + padding * 3 + ozone->more_header_height >= ozone->more_width)
          range_width = 0;
       else
          gfx_display_draw_text(ozone->fonts.entries_label.font, range,
-               x + ozone->more_width - padding,
+               x + ozone->more_width - ozone->more_header_height - padding,
                y + ozone->more_header_height / 2
                      + ozone->fonts.entries_label.line_centre_offset,
                dims, ozone->theme->text_rgba, TEXT_ALIGN_RIGHT,
@@ -14950,7 +14984,7 @@ static void ozone_draw_more(ozone_handle_t *ozone, gfx_display_t *p_disp,
    ticker.x_offset = &offset;
    ticker.dst_str_width = NULL;
    ticker.selected = false;
-   ticker.field_width = ozone->more_width - padding * 2
+   ticker.field_width = ozone->more_width - padding * 2 - ozone->more_header_height
          - (range_width ? range_width + padding : 0);
    ticker.src_str = ozone->footer_labels.more.str;
    ticker.dst_str = text;
@@ -15394,7 +15428,7 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
    font_flush(video_info->dims, &ozone->fonts.footer);
 
    if (ozone->more_open && !video_info->menu.msgbox && !draw_osk)
-      ozone_draw_more(ozone, p_disp, p_anim, video_info, userdata,
+      ozone_draw_more(ozone, icons_tex, p_disp, p_anim, video_info, userdata,
             VIDEO_SCALE_PACK(video_width, video_height), &mymat);
 
    /* Message box & OSK - second layer of text */
@@ -16457,6 +16491,8 @@ static int ozone_pointer_up(void *userdata,
       }
       if (gesture == MENU_INPUT_GESTURE_TAP || gesture == MENU_INPUT_GESTURE_SHORT_PRESS)
       {
+         if (gesture == MENU_INPUT_GESTURE_TAP && ozone_more_close_hit(ozone, x, y))
+            return ozone_menu_entry_action(ozone, entry, selection, MENU_ACTION_CANCEL);
          idx = ozone_more_pointer_index(ozone, x, y);
          if (idx != OZONE_ENTRY_NONE)
          {

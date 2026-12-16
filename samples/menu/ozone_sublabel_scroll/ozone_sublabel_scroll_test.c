@@ -708,6 +708,21 @@ int main(int argc, char *argv[])
             &ozone->draw_entry.entry, 0);
       CHECK(!ozone->more_open && menu_st->selection_ptr == saved_selection,
             "outside tap reaches covered list", 0, 0);
+      ozone->footer_labels.more.show = true;
+      ozone->more_count = 2;
+      CHECK(ozone_open_more(ozone, menu_st), "close control panel does not open", 0, 0);
+      ozone_pointer_up(ozone, ozone->more_x + 1, ozone->more_y + 1, 0,
+            MENU_INPUT_GESTURE_TAP, NULL, &ozone->draw_entry.entry, 0);
+      CHECK(ozone->more_open, "panel title tap dismisses the actions", 0, 0);
+      ozone_pointer_up(ozone, ozone->more_x + ozone->more_width - 1,
+            ozone->more_y + 1, 0, MENU_INPUT_GESTURE_SHORT_PRESS, NULL,
+            &ozone->draw_entry.entry, 0);
+      CHECK(ozone->more_open, "holding close dismisses without a tap", 0, 0);
+      ozone_pointer_up(ozone, ozone->more_x + ozone->more_width - 1,
+            ozone->more_y + 1, 0, MENU_INPUT_GESTURE_TAP, NULL,
+            &ozone->draw_entry.entry, 0);
+      CHECK(!ozone->more_open && menu_st->selection_ptr == saved_selection,
+            "header close does not dismiss without moving the covered selection", 0, 0);
       {
          unsigned saved_dims = ozone->last_dims;
          size_t idx, page;
