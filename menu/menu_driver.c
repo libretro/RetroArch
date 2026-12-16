@@ -6151,6 +6151,7 @@ unsigned menu_event(
    unsigned ok_current                             =
             BIT256_GET_PTR(p_input, menu_ok_btn)
          || (   !pointer_disabled
+             && !menu_input->select_inhibit
              && (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT)
              && !menu_driver_state.dialog_st.confirm_cmd
              && !menu_driver_state.dialog_st.button_count);

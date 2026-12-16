@@ -363,7 +363,7 @@ static void lane_long_press_is_not_a_click(void)
       fprintf(stderr, "[pass] a long press is not a click\n");
 }
 
-static void lane_reenable_mouse(void)
+static void lane_reenable_mouse(bool keep_held)
 {
    settings_t *settings = config_get_ptr();
    int row = entry_index("settings");
@@ -378,11 +378,13 @@ static void lane_reenable_mouse(void)
    held.left = true;
    frames(3);
    settings->bools.menu_mouse_enable = false;
-   held.left = false;
+   held.left = keep_held;
    frames(3);
    settings->bools.menu_mouse_enable = true;
    frames(4);
-   CHECK(stack_depth() == depth, "re-enabling the mouse replayed a missed release");
+   held.left = false;
+   frames(3);
+   CHECK(stack_depth() == depth, "re-enabling the mouse replayed an interrupted press");
    if (stack_depth() == depth)
    {
       click(false, 3);
@@ -406,6 +408,12 @@ static void lane_disable_during_drag(void)
    menu_state_get_ptr()->input_pointer_hw_state.flags |= MENU_INP_PTR_FLG_PRESS_SELECT;
    CHECK(menu_event(settings, &held, &trigger, false) != MENU_ACTION_OK,
          "a stale pointer press activated an entry after disabling the mouse");
+   /* The next hardware poll still reports the interrupted press. */
+   settings->bools.menu_mouse_enable = true;
+   menu_state_get_ptr()->input_pointer_hw_state.flags |= MENU_INP_PTR_FLG_PRESS_SELECT;
+   CHECK(menu_event(settings, &held, &trigger, false) != MENU_ACTION_OK,
+         "a held mouse button generated OK when polling resumed");
+   settings->bools.menu_mouse_enable = false;
    pointer->flags |= MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED;
    pointer->y_accel = 6.0f;
    BIT256_SET_PTR(&held, ok);
@@ -482,7 +490,8 @@ int main(int argc, char *argv[])
    lane_pointer_moves();
    lane_click_wheel_and_back();
    lane_long_press_is_not_a_click();
-   lane_reenable_mouse();
+   lane_reenable_mouse(false);
+   lane_reenable_mouse(true);
    lane_disable_during_drag();
 
    snprintf(cmd, sizeof(cmd), "rm -rf %s", fixture_dir);
