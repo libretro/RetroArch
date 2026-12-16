@@ -311,10 +311,14 @@ static void check_cover_wrap(ozone_handle_t *ozone)
          "Core: An Emulator With a Long Descriptive Name\nLong System Name", 80);
    CHECK(lines <= 2 && ozone_count_lines(ozone->draw_entry.wrapped_sublabel_str) <= 2,
          "embedded newlines exceed the metadata line limit");
-   CHECK(strstr(ozone->draw_entry.wrapped_sublabel_str, "...") != NULL,
-         "truncated metadata has no continuation marker");
+   CHECK(strstr(ozone->draw_entry.wrapped_sublabel_str, "\nLong System Name") != NULL,
+         "wrapping the core consumes the system metadata line");
    CHECK(strncmp(ozone->draw_entry.wrapped_sublabel_str, "Core:", 5) == 0,
          "wrapping discards the associated core first");
+   lines = ozone_cover_wrap_sublabel(ozone,
+         "Core: An Emulator With a Long Descriptive Name", 80);
+   CHECK(lines <= 2 && strstr(ozone->draw_entry.wrapped_sublabel_str, "...") != NULL,
+         "a single metadata field no longer wraps with a continuation marker");
    CHECK(ozone_cover_wrap_sublabel(ozone, "Core: Test", 5) == 0,
          "metadata is shown when a glyph cannot fit");
    CHECK(!*ozone->draw_entry.wrapped_sublabel_str,

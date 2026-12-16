@@ -6717,9 +6717,14 @@ static unsigned ozone_cover_wrap_sublabel(ozone_handle_t *ozone,
    wrapped[0] = '\0';
    if (!source || !*source || !glyph_width || text_width < glyph_width)
       return 0;
-   (ozone->word_wrap)(wrapped, sizeof(ozone->draw_entry.wrapped_sublabel_str),
-         source, strlen(source), text_width / glyph_width,
-         ozone->fonts.entries_sublabel.wideglyph_width, 0);
+   /* Keep core and system on their own lines; the draw ticker fits each
+    * field to its measured width. A single field can use both lines. */
+   if (strchr(source, '\n'))
+      strlcpy(wrapped, source, sizeof(ozone->draw_entry.wrapped_sublabel_str));
+   else
+      (ozone->word_wrap)(wrapped, sizeof(ozone->draw_entry.wrapped_sublabel_str),
+            source, strlen(source), text_width / glyph_width,
+            ozone->fonts.entries_sublabel.wideglyph_width, 0);
    line_end = strchr(wrapped, '\n');
    if (line_end)
    {
