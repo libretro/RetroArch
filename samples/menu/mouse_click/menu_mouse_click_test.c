@@ -363,6 +363,35 @@ static void lane_long_press_is_not_a_click(void)
       fprintf(stderr, "[pass] a long press is not a click\n");
 }
 
+static void lane_reenable_mouse(void)
+{
+   settings_t *settings = config_get_ptr();
+   int row = entry_index("settings");
+   size_t depth = stack_depth();
+
+   if (row < 0 || !point_at(0) || !point_at((unsigned)row))
+   {
+      CHECK(false, "could not point the mouse at Settings before disabling it");
+      return;
+   }
+
+   held.left = true;
+   frames(3);
+   settings->bools.menu_mouse_enable = false;
+   held.left = false;
+   frames(3);
+   settings->bools.menu_mouse_enable = true;
+   frames(4);
+   CHECK(stack_depth() == depth, "re-enabling the mouse replayed a missed release");
+   if (stack_depth() == depth)
+   {
+      click(false, 3);
+      CHECK(stack_depth() == depth + 1, "first fresh click after re-enabling was lost");
+   }
+   if (stack_depth() > depth)
+      click(true, 3);
+}
+
 static void lane_disable_during_drag(void)
 {
    settings_t *settings = config_get_ptr();
@@ -453,6 +482,7 @@ int main(int argc, char *argv[])
    lane_pointer_moves();
    lane_click_wheel_and_back();
    lane_long_press_is_not_a_click();
+   lane_reenable_mouse();
    lane_disable_during_drag();
 
    snprintf(cmd, sizeof(cmd), "rm -rf %s", fixture_dir);

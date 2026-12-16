@@ -6209,6 +6209,10 @@ unsigned menu_event(
     * drag state before it can suppress keyboard or controller OK. */
    if (pointer_disabled)
    {
+      /* Post-iterate retains the previous press until polling resumes.
+       * Discard its release before accepting a new tap. */
+      if (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT)
+         menu_input->select_inhibit = true;
       pointer_hw_state->flags             = 0;
       menu_input->pointer.type            = MENU_POINTER_DISABLED;
       menu_input->pointer.flags           = 0;
