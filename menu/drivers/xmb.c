@@ -129,6 +129,7 @@
  *   any timing fluctuations, resulting in
  *   smooth motion */
 #define XMB_TAB_SWITCH_REPEAT_DELAY (99000)
+#define XMB_ACTION_BAR_TIMEOUT 4000000
 
 /* XMB does not have a clean colour theme
  * implementation. Until this is available,
@@ -384,6 +385,7 @@ typedef struct xmb_handle
     * via a MENU_ACTION_LEFT/MENU_ACTION_RIGHT event */
    retro_time_t last_tab_switch_time; /* uint64_t alignment */
    retro_time_t draw_entry_hold_until;
+   retro_time_t action_bar_last_activity;
    unsigned changed_setting_color;
    struct menu_value_tint_cache changed_tint;
    /* Deadline (us) until which xmb_render() retries
@@ -419,6 +421,7 @@ typedef struct xmb_handle
    xmb_node_t netplay_tab_node;
    menu_input_pointer_t pointer;
    enum menu_action pointer_bar_action;
+   unsigned controls_input; /* 0: initial mode, 1: gamepad/keyboard, 2: pointer */
    menu_media_controls_t media;
 
    /* Touch drag state for direction locking */
@@ -606,6 +609,8 @@ typedef struct xmb_handle
    bool show_thumbnails;
    bool show_mouse;
    bool show_screensaver;
+   bool action_bar_active;
+   bool pointer_action;
    bool show_playlist_tabs;
    bool show_horizontal_list;
    bool use_ps3_layout;
@@ -6704,12 +6709,33 @@ static INLINE bool xmb_fullscreen_thumbnails_available(xmb_handle_t *xmb,
    return ret;
 }
 
+static bool xmb_controls_bar(xmb_handle_t *xmb)
+{
+   settings_t *settings = config_get_ptr();
+   if (settings->bools.menu_xmb_controls_auto && xmb->controls_input)
+      return xmb->controls_input == 2;
+   return settings->uints.menu_xmb_controls == 1;
+}
+
+static void xmb_action_bar_activity(xmb_handle_t *xmb)
+{
+   xmb->action_bar_last_activity = menu_driver_get_current_time();
+   xmb->action_bar_active = xmb_controls_bar(xmb);
+}
+
 static enum menu_action xmb_parse_menu_entry_action(
       xmb_handle_t *xmb, enum menu_action action)
 {
    enum menu_action new_action  = action;
    struct menu_state   *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list       = menu_st->entries.list;
+
+   if (action != MENU_ACTION_NOOP)
+   {
+      if (!xmb->pointer_action)
+         xmb->controls_input = 1;
+      xmb_action_bar_activity(xmb);
+   }
 
    if ((xmb->is_file_list
             || (xmb->is_playlist && action == MENU_ACTION_OK
@@ -6855,6 +6881,18 @@ static enum menu_action xmb_parse_menu_entry_action(
          }
          break;
       case MENU_ACTION_SEARCH:
+         if (!xmb_controls_bar(xmb)
+               && xmb->is_playlist && !xmb->show_fullscreen_thumbnails)
+         {
+            file_list_t *list = menu_list
+                  ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
+            if (list && menu_st->selection_ptr < list->size
+                  && list->list[menu_st->selection_ptr].type == FILE_TYPE_RPL_ENTRY)
+            {
+               new_action = MENU_ACTION_SELECT;
+               break;
+            }
+         }
          /* Save state slot fullscreen toggle */
          if (     !xmb->show_fullscreen_thumbnails
                && (  (xmb->is_state_slot)
@@ -7054,6 +7092,18 @@ static int xmb_menu_entry_action(
    enum menu_action new_action = xmb_parse_menu_entry_action(xmb, action);
    /* Call standard generic_menu_entry_action() function */
    return generic_menu_entry_action(userdata, entry, i, new_action);
+}
+
+static int xmb_pointer_entry_action(xmb_handle_t *xmb, menu_entry_t *entry,
+      size_t selection, enum menu_action action)
+{
+   bool was_pointer = xmb->pointer_action;
+   int ret;
+   xmb->pointer_action = true;
+   xmb->controls_input = 2;
+   ret = xmb_menu_entry_action(xmb, entry, selection, action);
+   xmb->pointer_action = was_pointer;
+   return ret;
 }
 
 static void xmb_layout_common(xmb_handle_t *xmb, float scale_factor, unsigned new_font_size)
@@ -7912,19 +7962,21 @@ static void xmb_action_bar_layout(xmb_handle_t *xmb, unsigned dims,
    menu_file_list_cbs_t *cbs = list && menu_st->selection_ptr < list->size
          ? (menu_file_list_cbs_t*)list->list[menu_st->selection_ptr].actiondata : NULL;
    bool pointer = xmb->pointer.type != MENU_POINTER_DISABLED;
-   bool compact = VIDEO_SCALE_W(dims) <= 320 || VIDEO_SCALE_H(dims) <= 240;
+   retro_time_t now = menu_driver_get_current_time();
 
    bar->count = 0;
    bar->height = 0;
    bar->y = VIDEO_SCALE_H(dims);
    bar->controller_hint = !pointer;
-   if (xmb->show_fullscreen_thumbnails || xmb->show_screensaver
+   if (!xmb_controls_bar(xmb)
+         || !xmb->action_bar_active
+         || now < xmb->action_bar_last_activity
+         || now - xmb->action_bar_last_activity >= XMB_ACTION_BAR_TIMEOUT
+         || xmb->show_fullscreen_thumbnails || xmb->show_screensaver
          || menu_input_dialog_get_display_kb()
-         || *MENU_STATE_TEXT(menu_st->driver_data)
-         || (!pointer && !compact))
+         || *MENU_STATE_TEXT(menu_st->driver_data))
       return;
 
-   if (pointer)
    {
       bar->actions[bar->count] = MENU_ACTION_CANCEL;
       bar->labels[bar->count++] = MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK;
@@ -7936,7 +7988,7 @@ static void xmb_action_bar_layout(xmb_handle_t *xmb, unsigned dims,
       bar->actions[bar->count] = MENU_ACTION_INFO;
       bar->labels[bar->count++] = MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_INFO;
    }
-   if (pointer && cbs)
+   if (cbs)
    {
       if (cbs->setting && cbs->action_start && !xmb->is_quick_menu
             && !xmb->is_state_slot
@@ -7960,6 +8012,33 @@ static void xmb_action_bar_layout(xmb_handle_t *xmb, unsigned dims,
       bar->height = (int)MAX(28.0f, xmb->font_size * 1.6f);
       bar->height = MIN(bar->height, (int)VIDEO_SCALE_H(dims) / 4);
       bar->y = VIDEO_SCALE_H(dims) - bar->height;
+   }
+}
+
+static void xmb_action_bar_update(xmb_handle_t *xmb, unsigned dims)
+{
+   if (xmb->pointer.type != MENU_POINTER_DISABLED
+         && (xmb->pointer.flags & (MENU_INP_PTR_FLG_ACTIVE | MENU_INP_PTR_FLG_PRESSED)))
+      xmb->controls_input = 2;
+   if (xmb_controls_bar(xmb))
+   {
+      xmb_action_bar_t bar;
+      bool mouse_hover;
+      xmb_action_bar_layout(xmb, dims, &bar);
+      mouse_hover = bar.count && xmb->pointer.type == MENU_POINTER_MOUSE
+            && VIDEO_POS_X(xmb->pointer.pos) >= 0
+            && VIDEO_POS_X(xmb->pointer.pos) < (int)VIDEO_SCALE_W(dims)
+            && VIDEO_POS_Y(xmb->pointer.pos) >= bar.y
+            && VIDEO_POS_Y(xmb->pointer.pos) < (int)VIDEO_SCALE_H(dims);
+      if (!xmb->action_bar_active || mouse_hover
+            || (xmb->pointer.flags & (MENU_INP_PTR_FLG_ACTIVE | MENU_INP_PTR_FLG_PRESSED)))
+         xmb_action_bar_activity(xmb);
+      xmb->action_bar_active = true;
+   }
+   else
+   {
+      xmb->action_bar_active = false;
+      xmb->pointer_bar_action = MENU_ACTION_NOOP;
    }
 }
 
@@ -8021,25 +8100,6 @@ static void xmb_draw_action_bar(xmb_handle_t *xmb,
          gfx_display_draw_quad(p_disp, userdata, video_info->dims,
                right - 2, bar.y + 1, VIDEO_SCALE_PACK(1, bar.height - 2),
                video_info->dims, frame, NULL);
-      }
-      if (bar.controller_hint && !xmb->assets_missing)
-      {
-         int size = bar.height * 0.7f;
-         float icon_color[16];
-         unsigned j;
-         for (j = 0; j < 16; j += 4)
-         {
-            icon_color[j] = video_info->menu.font_color_red / 255.0f;
-            icon_color[j + 1] = video_info->menu.font_color_green / 255.0f;
-            icon_color[j + 2] = video_info->menu.font_color_blue / 255.0f;
-            icon_color[j + 3] = xmb->alpha;
-         }
-         xmb_draw_icon(userdata, p_disp, p_disp->dispctx, video_info->dims,
-               false, false, size, size,
-               GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_INPUT_SELECT]),
-               left + 6, bar.y + (bar.height + size) / 2.0f,
-               xmb->alpha, 0, 1, icon_color, 0, NULL);
-         left += size + 6;
       }
       memset(&ticker, 0, sizeof(ticker));
       ticker.idx = anim_get_ptr()->ticker_pixel_idx;
@@ -8207,6 +8267,7 @@ static void xmb_render(void *data,
 
    /* Read pointer state */
    menu_input_get_pointer_state(&xmb->pointer);
+   xmb_action_bar_update(xmb, dims);
    xmb->media.settings_user = xmb;
    xmb->media.settings_hide = xmb_media_settings_hide;
    xmb->media.settings_show = xmb_media_settings_show;
@@ -8452,13 +8513,13 @@ static void xmb_render(void *data,
                /* Note: Direction is inverted, since 'up' should
                 * move list upwards */
                if (pointer_x > margin_right)
-                  xmb_menu_entry_action(xmb, entry, selection, MENU_ACTION_DOWN);
+                  xmb_pointer_entry_action(xmb, entry, selection, MENU_ACTION_DOWN);
                break;
             case MENU_INPUT_PRESS_DIRECTION_DOWN:
                /* Note: Direction is inverted, since 'down' should
                 * move list downwards */
                if (pointer_x > margin_right)
-                  xmb_menu_entry_action(xmb, entry, selection, MENU_ACTION_UP);
+                  xmb_pointer_entry_action(xmb, entry, selection, MENU_ACTION_UP);
                break;
             case MENU_INPUT_PRESS_DIRECTION_LEFT:
                /* Navigate left
@@ -8466,7 +8527,7 @@ static void xmb_render(void *data,
                 * means switching to the 'next' horizontal list,
                 * which is actually a movement to the *right* */
                if (pointer_y < margin_top)
-                  xmb_menu_entry_action(xmb,
+                  xmb_pointer_entry_action(xmb,
                         entry, selection,
                           (xmb->depth == 1)
                         ? MENU_ACTION_RIGHT
@@ -8478,7 +8539,7 @@ static void xmb_render(void *data,
                 * means switching to the 'previous' horizontal list,
                 * which is actually a movement to the *left* */
                if (pointer_y < margin_top)
-                  xmb_menu_entry_action(xmb,
+                  xmb_pointer_entry_action(xmb,
                         entry, selection,
                           (xmb->depth == 1)
                         ? MENU_ACTION_LEFT
@@ -11151,6 +11212,8 @@ static void xmb_toggle(void *userdata, bool menu_on)
       return;
    }
 
+   xmb_action_bar_activity(xmb);
+
    /* Have to reset this, otherwise savestate
     * thumbnail won't update after selecting
     * 'save state' option */
@@ -11294,11 +11357,16 @@ static int xmb_pointer_down(void *userdata,
 
    {
       xmb_action_bar_t bar;
+      bool visible;
+      xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
+      visible = bar.count != 0;
+      xmb->controls_input = 2;
+      xmb_action_bar_activity(xmb);
       xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
       if (bar.count && (int)y >= bar.y)
       {
          xmb->drag_mode = XMB_DRAG_NONE;
-         if (x < VIDEO_SCALE_W(xmb->last_dims))
+         if (visible && x < VIDEO_SCALE_W(xmb->last_dims))
             xmb->pointer_bar_action = bar.actions[
                   x * bar.count / VIDEO_SCALE_W(xmb->last_dims)];
          return 0;
@@ -11405,6 +11473,8 @@ static int xmb_pointer_up(void *userdata,
       xmb_action_bar_t bar;
       enum menu_action pressed = xmb->pointer_bar_action;
       xmb->pointer_bar_action = MENU_ACTION_NOOP;
+      xmb->controls_input = 2;
+      xmb_action_bar_activity(xmb);
       xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
       if (bar.count && (int)y >= bar.y)
       {
@@ -11416,7 +11486,7 @@ static int xmb_pointer_up(void *userdata,
             {
                if (pressed == MENU_ACTION_INFO)
                   return generic_menu_entry_action(xmb, entry, selection, pressed);
-               return xmb_menu_entry_action(xmb, entry, selection, pressed);
+               return xmb_pointer_entry_action(xmb, entry, selection, pressed);
             }
          }
          return 0;
@@ -11454,13 +11524,13 @@ static int xmb_pointer_up(void *userdata,
                   if (tab_delta < 0)
                   {
                      for (i = tab_delta; i < 0; i++)
-                        xmb_menu_entry_action(xmb,
+                        xmb_pointer_entry_action(xmb,
                               tab_entry, menu_st->selection_ptr, MENU_ACTION_LEFT);
                   }
                   else
                   {
                      for (i = 0; i < tab_delta; i++)
-                        xmb_menu_entry_action(xmb,
+                        xmb_pointer_entry_action(xmb,
                               tab_entry, menu_st->selection_ptr, MENU_ACTION_RIGHT);
                   }
 
@@ -11476,14 +11546,14 @@ static int xmb_pointer_up(void *userdata,
          {
             menu_st->selection_ptr = ptr;
             xmb_navigation_set(xmb, false);
-            return xmb_menu_entry_action(xmb, entry, ptr, MENU_ACTION_SELECT);
+            return xmb_pointer_entry_action(xmb, entry, ptr, MENU_ACTION_SELECT);
          }
          break;
       case MENU_INPUT_GESTURE_LONG_PRESS:
          if (ptr < end && ptr == selection)
          {
             if (xmb->is_playlist && entry->type == FILE_TYPE_RPL_ENTRY)
-               return xmb_menu_entry_action(xmb, entry, selection, MENU_ACTION_SELECT);
+               return xmb_pointer_entry_action(xmb, entry, selection, MENU_ACTION_SELECT);
             return generic_menu_entry_action(xmb, entry, selection, MENU_ACTION_INFO);
          }
          break;
@@ -11493,7 +11563,7 @@ static int xmb_pointer_up(void *userdata,
           * means switching to the 'next' horizontal list,
           * which is actually a movement to the *right* */
          if ((int)y > margin_top)
-            xmb_menu_entry_action(xmb, entry, selection,
+            xmb_pointer_entry_action(xmb, entry, selection,
                   (xmb->depth == 1) ? MENU_ACTION_RIGHT : MENU_ACTION_LEFT);
          break;
       case MENU_INPUT_GESTURE_SWIPE_RIGHT:
@@ -11502,13 +11572,13 @@ static int xmb_pointer_up(void *userdata,
           * means switching to the 'previous' horizontal list,
           * which is actually a movement to the *left* */
          if ((int)y > margin_top)
-            xmb_menu_entry_action(xmb, entry, selection,
+            xmb_pointer_entry_action(xmb, entry, selection,
                   (xmb->depth == 1) ? MENU_ACTION_LEFT : MENU_ACTION_RIGHT);
          break;
       case MENU_INPUT_GESTURE_SWIPE_UP:
          /* Swipe up in left margin: ascend alphabet */
          if ((int)x < margin_left)
-            xmb_menu_entry_action(xmb, entry, selection, MENU_ACTION_SCROLL_DOWN);
+            xmb_pointer_entry_action(xmb, entry, selection, MENU_ACTION_SCROLL_DOWN);
          else if ((int)x < margin_right)
          {
             /* Swipe up between left and right margins:
@@ -11540,7 +11610,7 @@ static int xmb_pointer_up(void *userdata,
       case MENU_INPUT_GESTURE_SWIPE_DOWN:
          /* Swipe down in left margin: descend alphabet */
          if ((int)x < margin_left)
-            xmb_menu_entry_action(xmb,
+            xmb_pointer_entry_action(xmb,
                   entry, selection, MENU_ACTION_SCROLL_UP);
          else if ((int)x < margin_right)
          {

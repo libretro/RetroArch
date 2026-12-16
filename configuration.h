@@ -385,6 +385,7 @@ typedef struct settings
       unsigned menu_xmb_animation_horizontal_highlight;
       unsigned menu_xmb_animation_move_up_down;
       unsigned menu_xmb_layout;
+      unsigned menu_xmb_controls;
       unsigned menu_xmb_shader_pipeline;
       unsigned menu_xmb_alpha_factor;
       unsigned menu_xmb_ribbon_opacity;
@@ -1019,6 +1020,7 @@ typedef struct settings
       bool menu_rgui_extended_ascii;
       bool menu_rgui_switch_icons;
       bool menu_rgui_particle_effect_screensaver;
+      bool menu_xmb_controls_auto;
       bool menu_xmb_shadows_enable;
       bool menu_xmb_plastic_effect_enable;
       bool menu_xmb_ribbon_bloom_enable;

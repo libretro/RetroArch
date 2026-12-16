@@ -599,6 +599,8 @@ DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_ozone_truncate_playlist_name,       
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_ozone_sort_after_truncate_playlist_name, MENU_ENUM_SUBLABEL_OZONE_SORT_AFTER_TRUNCATE_PLAYLIST_NAME)
 #endif
 #ifdef HAVE_XMB
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_xmb_controls_auto, MENU_ENUM_SUBLABEL_XMB_CONTROLS_AUTO)
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_xmb_controls, MENU_ENUM_SUBLABEL_XMB_CONTROLS)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_xmb_layout,                            MENU_ENUM_SUBLABEL_XMB_LAYOUT)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_xmb_menu_color_theme,                  MENU_ENUM_SUBLABEL_XMB_MENU_COLOR_THEME)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_xmb_icon_theme,                        MENU_ENUM_SUBLABEL_XMB_THEME)
@@ -3863,6 +3865,16 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
          case MENU_ENUM_LABEL_MENU_XMB_THUMBNAIL_SCALE_FACTOR:
 #ifdef HAVE_XMB
             BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_menu_xmb_thumbnail_scale_factor);
+#endif
+            break;
+         case MENU_ENUM_LABEL_XMB_CONTROLS_AUTO:
+#ifdef HAVE_XMB
+            BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_xmb_controls_auto);
+#endif
+            break;
+         case MENU_ENUM_LABEL_XMB_CONTROLS:
+#ifdef HAVE_XMB
+            BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_xmb_controls);
 #endif
             break;
          case MENU_ENUM_LABEL_XMB_LAYOUT:

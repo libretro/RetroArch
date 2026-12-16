@@ -1380,6 +1380,8 @@ extern const struct msg_hash_us_lbl_blob_s msg_hash_us_lbl_blob;
 #define MENU_ENUM_LABEL_MENU_FONT_COLOR_RED_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_MENU_FONT_COLOR_RED)
 #define MENU_ENUM_LABEL_MENU_FONT_COLOR_GREEN_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_MENU_FONT_COLOR_GREEN)
 #define MENU_ENUM_LABEL_MENU_FONT_COLOR_BLUE_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_MENU_FONT_COLOR_BLUE)
+#define MENU_ENUM_LABEL_XMB_CONTROLS_AUTO_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_XMB_CONTROLS_AUTO)
+#define MENU_ENUM_LABEL_XMB_CONTROLS_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_XMB_CONTROLS)
 #define MENU_ENUM_LABEL_XMB_LAYOUT_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_XMB_LAYOUT)
 #define MENU_ENUM_LABEL_XMB_THEME_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_XMB_THEME)
 #define MENU_ENUM_LABEL_XMB_TITLE_ICONS_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_XMB_TITLE_ICONS)
@@ -3260,6 +3262,8 @@ extern const struct msg_hash_us_lbl_blob_s msg_hash_us_lbl_blob;
 #define MENU_ENUM_LABEL_MENU_FONT_COLOR_RED_STR "menu_font_color_red"
 #define MENU_ENUM_LABEL_MENU_FONT_COLOR_GREEN_STR "menu_font_color_green"
 #define MENU_ENUM_LABEL_MENU_FONT_COLOR_BLUE_STR "menu_font_color_blue"
+#define MENU_ENUM_LABEL_XMB_CONTROLS_AUTO_STR "xmb_controls_auto"
+#define MENU_ENUM_LABEL_XMB_CONTROLS_STR "xmb_controls"
 #define MENU_ENUM_LABEL_XMB_LAYOUT_STR "xmb_layout"
 #define MENU_ENUM_LABEL_XMB_THEME_STR "xmb_theme"
 #define MENU_ENUM_LABEL_XMB_TITLE_ICONS_STR "xmb_title_icons"

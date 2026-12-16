@@ -14,6 +14,7 @@
 
 #include <stdio.h>
 #include "../../../retroarch.h"
+#include "../../../config.def.h"
 
 static unsigned failures;
 static unsigned label_pixels;
@@ -238,6 +239,51 @@ static void xmb_test_render(xmb_handle_t *xmb, file_list_t *list)
    list->list[1].actiondata = NULL;
 }
 
+static void xmb_test_controls_setting(const char *path)
+{
+   rarch_setting_t *settings = menu_setting_new();
+   rarch_setting_t *controls = menu_setting_find_enum(MENU_ENUM_LABEL_XMB_CONTROLS);
+   rarch_setting_t *automatic = menu_setting_find_enum(MENU_ENUM_LABEL_XMB_CONTROLS_AUTO);
+   char name[64];
+   unsigned mode;
+
+   CHECK(settings && controls && controls->type == ST_UINT
+         && controls->value.target.unsigned_integer == &config_get_ptr()->uints.menu_xmb_controls,
+         "Controls must be an editable menu setting bound to the saved config field");
+   CHECK(automatic && automatic->type == ST_BOOL
+         && automatic->value.target.boolean == &config_get_ptr()->bools.menu_xmb_controls_auto,
+         "Auto-Switch Controls must be an editable bool setting");
+   if (controls)
+   {
+      config_get_ptr()->uints.menu_xmb_controls = 0;
+      controls->actions->repr(controls, name, sizeof(name));
+      CHECK(string_is_equal(name, "Contextual (PS3)"), "contextual mode must have a readable choice");
+      config_get_ptr()->uints.menu_xmb_controls = 1;
+      controls->actions->repr(controls, name, sizeof(name));
+      CHECK(string_is_equal(name, "Auto-hiding Bar"), "bar mode must have a readable choice");
+   }
+   if (path)
+      for (mode = 0; mode < 2; mode++)
+      {
+         config_file_t *saved;
+         unsigned value = 2;
+         bool auto_value = false;
+         config_get_ptr()->uints.menu_xmb_controls = mode;
+         config_get_ptr()->bools.menu_xmb_controls_auto = mode == 1;
+         CHECK(config_save_file(path), "save control preference");
+         saved = config_file_new_from_path_to_string(path);
+         CHECK(saved && config_get_uint(saved, "xmb_controls", &value) && value == mode,
+               "both control preferences must persist to the config file");
+         CHECK(saved && config_get_bool(saved, "xmb_controls_auto", &auto_value) && auto_value == (mode == 1),
+               "automatic control switching preference must persist");
+         if (saved)
+            config_file_free(saved);
+      }
+   config_get_ptr()->uints.menu_xmb_controls = DEFAULT_XMB_CONTROLS;
+   config_get_ptr()->bools.menu_xmb_controls_auto = true;
+   menu_setting_free(settings);
+}
+
 static void xmb_test_actions(xmb_handle_t *xmb, file_list_t *list)
 {
    xmb_action_bar_t bar;
@@ -256,11 +302,33 @@ static void xmb_test_actions(xmb_handle_t *xmb, file_list_t *list)
    setting.type = ST_UINT;
    menu_st->selection_ptr = 0;
    list->list[0].actiondata = &cbs;
+   CHECK(config_get_ptr()->bools.menu_xmb_controls_auto, "automatic control switching must default to enabled");
+   config_get_ptr()->bools.menu_xmb_controls_auto = false;
+   CHECK(config_get_ptr()->uints.menu_xmb_controls == DEFAULT_XMB_CONTROLS,
+         "config initialization must apply the platform control default");
+   config_get_ptr()->uints.menu_xmb_controls = 0;
    xmb->last_dims = VIDEO_SCALE_PACK(320, 240);
    xmb->pointer.type = MENU_POINTER_DISABLED;
    xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
-   CHECK(bar.count == 1 && bar.actions[0] == MENU_ACTION_INFO,
-         "small screens must expose Info without inline descriptions");
+   CHECK(bar.count == 0 && bar.height == 0 && bar.y == 240,
+         "contextual mode must leave the entire viewport free, even on compact screens");
+   xmb->pointer.type = MENU_POINTER_MOUSE;
+   xmb_action_bar_update(xmb, xmb->last_dims);
+   xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
+   CHECK(bar.count == 0, "pointer input must not create a bar in contextual mode");
+   xmb->is_playlist = true;
+   list->list[0].type = FILE_TYPE_RPL_ENTRY;
+   CHECK(xmb_parse_menu_entry_action(xmb, MENU_ACTION_SEARCH) == MENU_ACTION_SELECT,
+         "Triangle must open selected content actions in contextual mode");
+   xmb->is_playlist = false;
+   list->list[0].type = FILE_TYPE_PLAIN;
+   config_get_ptr()->uints.menu_xmb_controls = 1;
+   menu_st->current_time_us = 1000000;
+   xmb->pointer.type = MENU_POINTER_DISABLED;
+   xmb_action_bar_update(xmb, xmb->last_dims);
+   xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
+   CHECK(bar.count == 4 && bar.actions[2] == MENU_ACTION_INFO,
+         "bar mode must expose commands after controller input");
    xmb->is_playlist = true;
    xmb->show_thumbnails = true;
    CHECK(xmb_parse_menu_entry_action(xmb, MENU_ACTION_INFO) == MENU_ACTION_INFO
@@ -268,7 +336,7 @@ static void xmb_test_actions(xmb_handle_t *xmb, file_list_t *list)
    xmb->is_playlist = false;
    config_get_ptr()->bools.menu_disable_info_button = true;
    xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
-   CHECK(bar.count == 0, "disabled Info preference must be respected");
+   CHECK(bar.count == 3, "disabled Info preference must be respected");
    config_get_ptr()->bools.menu_disable_info_button = false;
    xmb->pointer.type = MENU_POINTER_TOUCHSCREEN;
    xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
@@ -292,14 +360,89 @@ static void xmb_test_actions(xmb_handle_t *xmb, file_list_t *list)
    xmb_pointer_up(xmb, 160, 150, 0, MENU_INPUT_GESTURE_TAP, &cbs, &entry, 0);
    CHECK(reset_calls == 1 && info_calls == 1,
          "releasing outside the pressed control must not activate a row");
+   menu_st->current_time_us += XMB_ACTION_BAR_TIMEOUT;
+   xmb_action_bar_update(xmb, xmb->last_dims);
+   xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
+   CHECK(bar.count == 0 && bar.height == 0,
+         "idle bar must release its drawing and hit-test space");
+   xmb_pointer_down(xmb, 280, 238, 0, &cbs, &entry, 0);
+   xmb_pointer_up(xmb, 280, 238, 0, MENU_INPUT_GESTURE_TAP, &cbs, &entry, 0);
+   CHECK(reset_calls == 1, "first tap must wake hidden controls without activating them");
+   xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
+   CHECK(bar.count == 4, "touch must wake the bar");
+   xmb->pointer.type = MENU_POINTER_MOUSE;
+   xmb->pointer.pos = VIDEO_POS_PACK(4, bar.y + 4);
+   menu_st->current_time_us += XMB_ACTION_BAR_TIMEOUT - 1;
+   xmb_action_bar_update(xmb, xmb->last_dims);
+   menu_st->current_time_us += 2;
+   xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
+   CHECK(bar.count == 4, "stationary mouse hover over the bar must keep it visible");
+   xmb->pointer.pos = VIDEO_POS_PACK(160, 100);
+   menu_st->current_time_us += XMB_ACTION_BAR_TIMEOUT;
+   xmb_action_bar_update(xmb, xmb->last_dims);
+   xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
+   CHECK(bar.count == 0, "stationary pointer outside the bar must permit hiding");
+   xmb->pointer.flags = MENU_INP_PTR_FLG_ACTIVE;
+   xmb_action_bar_update(xmb, xmb->last_dims);
+   xmb->pointer.flags = 0;
+   xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
+   CHECK(bar.count == 4, "mouse motion must wake the bar");
+   xmb->pointer.type = MENU_POINTER_TOUCHSCREEN;
+   xmb->pointer.flags = MENU_INP_PTR_FLG_PRESSED;
+   menu_st->current_time_us += XMB_ACTION_BAR_TIMEOUT + 1;
+   xmb_action_bar_update(xmb, xmb->last_dims);
+   xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
+   CHECK(bar.count == 4, "held touch must keep controls visible");
+   xmb->pointer.flags = 0;
+   menu_st->current_time_us += XMB_ACTION_BAR_TIMEOUT;
+   xmb_action_bar_update(xmb, xmb->last_dims);
+   xmb_parse_menu_entry_action(xmb, MENU_ACTION_INFO);
+   xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
+   CHECK(bar.count == 4, "gamepad actions must wake the bar");
+   CHECK(xmb_parse_menu_entry_action(xmb, MENU_ACTION_SEARCH) == MENU_ACTION_SEARCH,
+         "bar mode must preserve the Search command");
+   config_get_ptr()->uints.menu_xmb_controls = 0;
+   xmb_action_bar_update(xmb, xmb->last_dims);
+   xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
+   CHECK(bar.count == 0, "switching to contextual controls must hide the bar immediately");
+   config_get_ptr()->uints.menu_xmb_controls = 1;
+   xmb_action_bar_update(xmb, xmb->last_dims);
    xmb->show_fullscreen_thumbnails = true;
    xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
    CHECK(bar.count == 0, "artwork viewer must keep its own controls");
    xmb->show_fullscreen_thumbnails = false;
+   config_get_ptr()->bools.menu_xmb_controls_auto = true;
+   xmb->pointer.type = MENU_POINTER_MOUSE;
+   xmb->pointer.flags = MENU_INP_PTR_FLG_ACTIVE;
+   xmb_action_bar_update(xmb, xmb->last_dims);
+   xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
+   CHECK(bar.count == 4, "mouse activity must select the bar in automatic mode");
+   xmb->pointer.flags = 0;
+   xmb_parse_menu_entry_action(xmb, MENU_ACTION_INFO);
+   xmb_action_bar_update(xmb, xmb->last_dims);
+   xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
+   CHECK(bar.count == 0, "gamepad input must select contextual controls despite a connected mouse");
+   xmb_action_bar_update(xmb, xmb->last_dims);
+   CHECK(!xmb_controls_bar(xmb), "stationary mouse must not override gamepad input");
+   xmb->pointer.type = MENU_POINTER_TOUCHSCREEN;
+   xmb->pointer.flags = MENU_INP_PTR_FLG_PRESSED;
+   xmb_action_bar_update(xmb, xmb->last_dims);
+   xmb->pointer.flags = 0;
+   xmb_pointer_entry_action(xmb, &entry, 0, MENU_ACTION_START);
+   CHECK(xmb_controls_bar(xmb), "pointer-dispatched commands must keep touch controls selected");
+   xmb_parse_menu_entry_action(xmb, MENU_ACTION_INFO);
+   CHECK(!xmb_controls_bar(xmb), "gamepad must switch back after touch");
+   config_get_ptr()->bools.menu_xmb_controls_auto = false;
+   CHECK(xmb_controls_bar(xmb), "disabling auto-switch must restore the manual choice");
+   config_get_ptr()->uints.menu_xmb_controls = 0;
+   xmb->pointer.flags = MENU_INP_PTR_FLG_ACTIVE;
+   xmb_action_bar_update(xmb, xmb->last_dims);
+   CHECK(!xmb_controls_bar(xmb), "manual contextual choice must survive pointer activity");
+   xmb->pointer.flags = 0;
    list->list[0].actiondata = NULL;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
    static menu_handle_t driver;
    static menu_list_t lists;
@@ -314,6 +457,8 @@ int main(void)
    if (!xmb)
       return 1;
    retroarch_config_init();
+   config_set_defaults(config_get_ptr());
+   strlcpy(config_get_ptr()->arrays.menu_driver, "xmb", sizeof(config_get_ptr()->arrays.menu_driver));
    lists.selection_buf = selection;
    lists.selection_buf_size = 1;
    lists.menu_stack = stacks;
@@ -326,6 +471,7 @@ int main(void)
    xmb->tabs[1] = XMB_SYSTEM_TAB_SETTINGS;
    file_list_append(&list, "selected-title", "", FILE_TYPE_PLAIN, 0, 0);
    file_list_append(&list, "other-title", "", FILE_TYPE_PLAIN, 0, 0);
+   xmb_test_controls_setting(argc > 1 ? argv[1] : NULL);
    xmb_test_memory(xmb, &list);
    xmb_test_render(xmb, &list);
    xmb_test_actions(xmb, &list);

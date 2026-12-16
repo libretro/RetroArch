@@ -7522,6 +7522,17 @@ static size_t setting_get_string_representation_uint_xmb_icon_theme(
    return 0;
 }
 
+static size_t setting_get_string_representation_uint_xmb_controls(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   if (setting)
+      return strlcpy(s, msg_hash_to_str(
+            *setting->value.target.unsigned_integer == 1
+            ? MENU_ENUM_LABEL_VALUE_XMB_CONTROLS_BAR
+            : MENU_ENUM_LABEL_VALUE_XMB_CONTROLS_CONTEXTUAL), len);
+   return 0;
+}
+
 static size_t setting_get_string_representation_uint_xmb_layout(
       rarch_setting_t *setting, char *s, size_t len)
 {

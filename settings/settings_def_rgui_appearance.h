@@ -46,6 +46,16 @@ S_UINT_EX_NS(menu_font_color_blue, MENU_FONT_COLOR_BLUE,
 /* The configuration row lives under defined(HAVE_MENU); other passes are
  * unaffected. */
 #if !defined(SETTINGS_DEF_CONFIG_PASS) || (defined(HAVE_MENU))
+S_BOOL(menu_xmb_controls_auto, XMB_CONTROLS_AUTO,
+      "xmb_controls_auto",
+      true, SD_FLAG_NONE, 0, 0,
+      "Auto-Switch Controls",
+      "Switch to the auto-hiding bar after mouse or touch input, and contextual PS3-style controls after gamepad or keyboard input. Disable to always use the selected Controls mode.")
+S_UINT_EX(menu_xmb_controls, XMB_CONTROLS,
+      "xmb_controls",
+      DEFAULT_XMB_CONTROLS, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, 1, 1, 0, setting_action_ok_uint, setting_get_string_representation_uint_xmb_controls, NULL, NULL, NULL, NULL, ST_UI_TYPE_UINT_COMBOBOX,
+      "Controls",
+      "Use contextual controls (Triangle opens content options), or a touch-friendly bar that hides after four seconds without input. Hover over the bar to keep it visible.")
 S_UINT_EX(menu_xmb_layout, XMB_LAYOUT,
       "xmb_layout",
       DEFAULT_XMB_MENU_LAYOUT, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, 2, 1, 0, setting_action_ok_uint, setting_get_string_representation_uint_xmb_layout, NULL, NULL, NULL, NULL, ST_UI_TYPE_UINT_COMBOBOX,
