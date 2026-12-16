@@ -2378,25 +2378,30 @@ static void materialui_context_destroy_playlist_icons(materialui_handle_t *mui)
 static void materialui_context_reset_playlist_icons(
       materialui_handle_t *mui)
 {
-   size_t i;
+   char texpath[PATH_MAX_LENGTH];
+   size_t i, prefix;
    bool supports_rgba;
    enum texture_filter_type filter;
    if (!*mui->sysicons_path || !mui->textures.playlist.size)
       return;
+
+   /* Keep the directory and its platform separator across the batch.
+    * Only the filename changes between submissions. */
+   prefix = fill_pathname_join_special(texpath, mui->sysicons_path, "",
+         sizeof(texpath));
+   if (prefix >= sizeof(texpath) - 1)
+      return;
    supports_rgba = gfx_surface_wants_rgba();
    filter = gfx_display_texture_filter();
 
-   /* Load icons
-    * > Note that missing icons are ignored */
    for (i = 0; i < mui->textures.playlist.size; i++)
    {
-      char texpath[PATH_MAX_LENGTH];
-      char image_file[NAME_MAX_LENGTH];
-      fill_pathname(image_file, mui->textures.playlist.icons[i].playlist_file,
-            ".png", sizeof(image_file));
-      fill_pathname_join_special(texpath,
-            mui->sysicons_path, image_file,
-            sizeof(texpath));
+      const char *name = mui->textures.playlist.icons[i].playlist_file;
+      size_t available = sizeof(texpath) - prefix;
+      /* Never request a different file through a truncated name. */
+      if (strlen(name) >= available
+            || fill_pathname(texpath + prefix, name, ".png", available) >= available)
+         continue;
       gfx_surface_submit_path(
             gfx_surface_still(&mui->textures.playlist.icons[i].image, filter),
             texpath, supports_rgba);

@@ -182,6 +182,19 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
                      (pass ? TEXTURE_FILTER_MIPMAP_LINEAR : TEXTURE_FILTER_LINEAR));
             materialui_context_destroy_playlist_icons(mui);
          }
+         if (cache->size == ARRAY_SIZE(names))
+         {
+            /* Leave exactly enough room for Zulu.png and its terminator. */
+            size_t prefix = sizeof(mui->sysicons_path) - sizeof("Zulu.png");
+            memset(mui->sysicons_path, 'a', prefix);
+            mui->sysicons_path[prefix - 1] = '/';
+            mui->sysicons_path[prefix] = '\0';
+            materialui_context_reset_playlist_icons(mui);
+            CHECK("oversized artwork paths are skipped without losing later icons",
+                  !cache->icons[0].image && !cache->icons[1].image
+                  && !cache->icons[2].image && cache->icons[3].image);
+            materialui_context_destroy_playlist_icons(mui);
+         }
          settings->bools.menu_texture_mipmapping = mip;
          gfx_display_texture_filter();
          strlcpy(mui->sysicons_path, saved_path, sizeof(mui->sysicons_path));
