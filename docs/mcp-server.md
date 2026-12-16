@@ -185,7 +185,7 @@ over.
 
 The replies that are lines of tab-separated fields - `OPTION`,
 `LIST_CORES`, `LIST_PLAYLISTS`, `GET_PLAYLIST`, `CORE_OPTION`,
-`GET_MEMORY_MAP`, `GET_LOG`, `INPUT`, `WATCH`, `RUN_FRAMES`, `PRESS`,
+`GET_MEMORY_MAP`, `INPUT`, `WATCH`, `RUN_FRAMES`, `PRESS`,
 `RUN_UNTIL`, `STEPS` and `MENU` - come
 with `structuredContent` beside the text, so a client is handed the
 rows rather than splitting them itself. Each of those tools declares an
@@ -235,8 +235,6 @@ ending the line, so `PRESS 1 right+a 4` gives `frames: 4`:
 | --- | --- | --- |
 | `MORE` | `more: true` | a list cut short with nowhere to resume |
 | `MORE 200` | `more: true`, `next: 200` | `GET_PLAYLIST`'s next page |
-| `NEXT 48` | `next: 48` | where `GET_LOG` reached |
-| `SKIPPED 12` | `skipped: 12` | log lines gone before the first kept |
 | `RUN_FRAMES 3` | `frames: 3` | the frames `RUN_FRAMES` ran |
 | `PRESS 1 a 4` | `frames: 4` | the frames `PRESS` ran |
 | `MET 12` | `met: 12` | the frames `RUN_UNTIL` ran until the byte met it |
@@ -262,14 +260,13 @@ ending the line, so `PRESS 1 right+a 4` gives `frames: 4`:
 | `PATH Main Menu > Settings` | `path: "Main Menu > Settings"` | the lists above the menu's own, on any line |
 | `MORE 50` | `more: true`, `next: 50` | the menu's next page, as `from` takes it |
 
-`GET_LOG` always says where to go on from, so it carries `next` without
-carrying `more`: a client asks again from `next` and gets whatever has
-been written since.
-
-`GET_LOG` carries no rows: the log is its lines, and a page of them runs
-to 60 kB, so answering with a row apiece would send the whole page
-twice. Its `structuredContent` is the trailers alone - `{"next": 482}`
-- and its `outputSchema` declares only those.
+`GET_LOG` is not among them. The log is its lines, and a page of them
+runs to 60 kB, so a row apiece would send the page twice; and trailers
+alone - `{"next": 482}` - left a client that shows a reply's structured
+part, and not its text, with none of the log at all. So it answers as
+text and declares no `outputSchema`: the lines, then `NEXT` and the
+line to ask from, with `SKIPPED` and a count first where lines were
+gone.
 
 The text is unchanged: a client that reads it and nothing else sees
 exactly what it always did. A game whose name holds a tab is the one
@@ -303,10 +300,13 @@ achievement address, which looks like `READ_CORE_MEMORY`'s system
 address and is not one, and `GET_MEMORY_MAP` answers the addresses
 `READ_CORE_MEMORY` takes.
 
-The disc is the exception: `DISK` steps blind, and a disc swap is part
-of playing a game. It is one tool taking a choice - `DISK next` -
-rather than a tool per hotkey; `MENU`, below, answers with where it
-landed.
+The disc is the exception, as a disc swap is part of playing a game.
+`DISK` is one tool taking a choice - `DISK next` - rather than a tool
+per hotkey, and it does not press them: a hotkey is read only while the
+content runs, and a client that steps frames leaves it paused. It acts
+on the disc at once and answers with where it left it - `DISK eject
+ejected` or `inserted`, `DISK next 2 of 3` - or with `DISK ERROR the
+core would not eject the disc`.
 `REINIT`, `STATE`, `REPLAY`, `CORE`, `INPUT`, `OPTION` and
 `CORE_OPTION` stand for their families likewise: `STATE load 3` is
 `LOAD_STATE_SLOT 3`, `REPLAY seek 600` is `SEEK_REPLAY 600`, `CORE load
@@ -314,10 +314,10 @@ landed.
 and `OPTION show pause` is `GET_OPTION pause`. A reply that is rows -
 `INPUT`'s, `OPTION`'s - is the tool's answer as it is. Each
 answers under its own name - `STATE load 3`,
-`DISK next pressed`, `REPLAY ERROR no replay is playing or recording`,
+`REPLAY halt pressed`, `REPLAY ERROR no replay is playing or recording`,
 and `REINIT audio` for a restart that says nothing itself - while the
 commands sent by name answer as they always have. `DISK` is refused on
-a core with no disk control, where the hotkeys would do nothing. A word
+a core with no disk control. A word
 the tool does not take is invalid params naming the ones it does; on
 the line interfaces it is `STATE ERROR one of
 save|load|checkpoint|rollback|rewind`, and so is
@@ -820,8 +820,8 @@ Over stdio a line past 64 KiB is answered with a parse error and skipped
 to its newline, and a `\r` before the newline is taken as part of it.
 Batch requests are refused as invalid.
 
-Hotkey tools (`QUIT`), and the hotkeys behind `DISK` and `REPLAY
-halt`, press for one frame. `SCREENSHOT` is the exception: it
+Hotkey tools (`QUIT`), and the hotkey behind `REPLAY halt`, press for
+one frame. `SCREENSHOT` is the exception: it
 takes the screenshot at once and answers when it has been written - with the
 picture itself as image content (PNG, up to 4 MiB) and the file's path as
 text, so a client can see the screen without reaching the file - or with
