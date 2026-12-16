@@ -97,6 +97,16 @@ static uint32_t native_background[320 * 240];
    printf("%s: %s\n",passed?"ok":"FAIL",message); if(!passed)failures++; } while(0)
 
 #ifdef TEST_MATERIALUI
+static void wait_playlist_artwork(materialui_playlist_icon_t *icon)
+{
+   unsigned i;
+   for (i = 0; i < 2000 && icon->image && icon->image->decoding; i++)
+   {
+      task_queue_check();
+      retro_sleep(1);
+   }
+}
+
 static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
 {
    static const char *names[] = {"Alpha.lpl", "Arcade_favorites.lpl", "Middle.Dot.lpl", "Zulu.lpl"};
@@ -207,15 +217,35 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
                    * The fixture directory contains playlists but no PNGs. */
                   old->handle = 42;
                   materialui_context_reset_playlist_icons(mui);
-                  for (i = 0; i < 2000 && first->image && first->image->decoding; i++)
-                  {
-                     task_queue_check();
-                     retro_sleep(1);
-                  }
+                  wait_playlist_artwork(first);
                   CHECK("missing replacement artwork falls back after decode",
                         first->image && !first->image->decoding && !first->image->handle
                         && materialui_get_playlist_icon(mui, 0) ==
                            GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_PLAYLIST]));
+#ifdef HAVE_RPNG
+                  {
+                     unsigned saved_uploads = uploads;
+                     uint32_t saved_pixels = uploaded_pixels;
+                     uint32_t saved_hash = media_archive_upload_hash;
+                     fill_pathname_join(mui->sysicons_path, dir, "art",
+                           sizeof(mui->sysicons_path));
+                     materialui_context_reset_playlist_icons(mui);
+                     wait_playlist_artwork(first);
+                     CHECK("a real PNG replaces the fallback after a missing icon",
+                           first->image && !first->image->decoding && first->image->handle
+                           && first->image->dims == VIDEO_SCALE_PACK(2, 1)
+                           && materialui_get_playlist_icon(mui, 0) == first->image->handle);
+                     strlcpy(mui->sysicons_path, dir, sizeof(mui->sysicons_path));
+                     materialui_context_reset_playlist_icons(mui);
+                     wait_playlist_artwork(first);
+                     CHECK("returning to the empty directory clears the uploaded PNG",
+                           first->image && !first->image->decoding && !first->image->handle);
+                     /* Keep later movie upload assertions independent. */
+                     uploads = saved_uploads;
+                     uploaded_pixels = saved_pixels;
+                     media_archive_upload_hash = saved_hash;
+                  }
+#endif
                }
             }
             /* A reset can replace an earlier request before it completes. */

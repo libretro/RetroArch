@@ -136,6 +136,11 @@ with tempfile.TemporaryDirectory(prefix='rgui-media-') as temp:
   icons.mkdir()
   for name in ('Zulu','Alpha','Middle.Dot','Arcade_favorites','content_history','content_favorites'):
    (icons/(name+'.lpl')).touch()
+  # A separate artwork directory lets the same playlist recover after a miss.
+  import base64
+  (icons/'art').mkdir()
+  (icons/'art'/'Alpha.png').write_bytes(base64.b64decode(
+   'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4z8DwHwQBEPgD/U6VwW8AAAAASUVORK5CYII='))
   env['MEDIA_TEST_PLAYLIST_ICONS']=str(icons)
  if music_previous:
   env['MEDIA_TEST_MUSIC_PREVIOUS']=str(music_previous)
