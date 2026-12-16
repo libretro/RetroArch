@@ -1316,7 +1316,18 @@ int main(int argc,char **argv)
                !(viewer->flags & MUI_FLAG_SCROLLBAR_DRAGGED)
                && gfx_thumb_get_ptr()->stream_delay == viewer->thumbnail_stream_delay);
          menu_st->input_state.pointer.type = MENU_POINTER_MOUSE;
+         materialui_animate_scroll(viewer, viewer->scroll_y + 64.0f,
+               MUI_ANIM_DURATION_SCROLL, MUI_SCROLL_WHEEL);
          menu_st->flags |= MENU_ST_FLAG_INP_DLG_KB_DISPLAY;
+         materialui_render(viewer, VIDEO_SCALE_PACK(640, 480), false);
+         CHECK("opening the keyboard stops an in-flight wheel animation",
+               !(viewer->flags & MUI_FLAG_SCROLL_ANIMATION_ACTIVE));
+         materialui_animate_scroll(viewer, viewer->scroll_y + 64.0f,
+               MUI_ANIM_DURATION_SCROLL, MUI_SCROLL_SELECTION);
+         materialui_render(viewer, VIDEO_SCALE_PACK(640, 480), false);
+         CHECK("keyboard preserves navigation to the selected row",
+               viewer->flags & MUI_FLAG_SCROLL_ANIMATION_ACTIVE);
+         materialui_kill_scroll_animation(viewer, menu_st);
          viewer->flags |= MUI_FLAG_SCROLLBAR_DRAGGED;
          gfx_thumbnail_set_stream_delay(MUI_THUMBNAIL_STREAM_DELAY_SCROLLBAR_DRAG);
          materialui_render(viewer, VIDEO_SCALE_PACK(640, 480), false);

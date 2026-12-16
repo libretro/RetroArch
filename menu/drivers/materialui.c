@@ -4273,6 +4273,15 @@ static INLINE void materialui_kill_scroll_animation(
    mui->overscroll_target          = 0.0f;
 }
 
+/* Leave navigation to the selected row running when pointer input stops. */
+static INLINE void materialui_stop_wheel_scroll(
+      materialui_handle_t *mui, struct menu_state *menu_st)
+{
+   if ((mui->flags & MUI_FLAG_SCROLL_ANIMATION_ACTIVE)
+         && mui->scroll_type == MUI_SCROLL_WHEEL)
+      materialui_kill_scroll_animation(mui, menu_st);
+}
+
 static void materialui_animate_scroll(materialui_handle_t *mui,
       float scroll_pos, float duration, enum materialui_scroll_type type);
 
@@ -5108,6 +5117,7 @@ static void materialui_render(void *data,
              && *MENU_STATE_TEXT(menu_st->driver_data));
    if (dialog_active)
    {
+      materialui_stop_wheel_scroll(mui, menu_st);
       /* Dialogs intercept both press and release. Keep cancellation
        * across dismissal only while the pointer is still held. */
       mui->pointer_press_active = (mui->pointer.flags & MENU_INP_PTR_FLG_PRESSED) != 0;
@@ -14086,10 +14096,7 @@ static void materialui_toggle(void *userdata, bool menu_on)
    /* A release outside the menu never reaches materialui_pointer_up(). */
    if (!menu_on)
    {
-      /* Stop pointer motion without cancelling navigation to a selected row. */
-      if ((mui->flags & MUI_FLAG_SCROLL_ANIMATION_ACTIVE)
-            && mui->scroll_type == MUI_SCROLL_WHEEL)
-         materialui_kill_scroll_animation(mui, menu_state_get_ptr());
+      materialui_stop_wheel_scroll(mui, menu_state_get_ptr());
       menu_state_get_ptr()->input_state.pointer.y_accel = 0.0f;
       mui->pointer.y_accel = 0.0f;
       if (mui->flags & MUI_FLAG_OVERSCROLL_ACTIVE)
