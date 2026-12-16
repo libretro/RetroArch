@@ -599,8 +599,16 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
             MUSIC_REQUIRE(MENU_LIST_GET_STACK_SIZE(menu_st->entries.list, 0) == depth);
             materialui_render(mui, VIDEO_SCALE_PACK(1280, 720), false);
             puts("PASS: crossing into Back from an adjacent tab keeps the browser open");
+
+            MUSIC_REQUIRE(mui->sys_bar_height >= 2);
+            materialui_pointer_down(mui, mui->icon_size / 2, mui->sys_bar_height - 2,
+                  0, NULL, NULL, 0);
+            materialui_pointer_up(mui, mui->icon_size / 2, mui->sys_bar_height + 2,
+                  selected, MENU_INPUT_GESTURE_TAP, NULL, &entry, 0);
+            MUSIC_REQUIRE(MENU_LIST_GET_STACK_SIZE(menu_st->entries.list, 0) == depth);
+            puts("PASS: crossing from the system bar into Back keeps the browser open");
          }
-         /* The right navigation bar borders the header search button. */
+         /* Search borders the system bar, navigation bar and title padding. */
          {
             unsigned right = 1280 - VIDEO_SCALE_W(mui->nav_bar_layout_dims);
             unsigned search_y = mui->sys_bar_height + mui->icon_size / 2;
@@ -609,11 +617,17 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
             materialui_pointer_down(mui, right + 2, search_y, 0, NULL, NULL, 0);
             test_release(mui, right - 2, search_y);
             MUSIC_REQUIRE(!menu_input_dialog_get_display_kb());
+            materialui_pointer_down(mui, right - 2, mui->sys_bar_height - 2, 0, NULL, NULL, 0);
+            test_release(mui, right - 2, mui->sys_bar_height + 2);
+            MUSIC_REQUIRE(!menu_input_dialog_get_display_kb());
+            materialui_pointer_down(mui, right - mui->icon_size - 2, search_y, 0, NULL, NULL, 0);
+            test_release(mui, right - mui->icon_size + 2, search_y);
+            MUSIC_REQUIRE(!menu_input_dialog_get_display_kb());
             materialui_pointer_down(mui, right - 2, search_y, 0, NULL, NULL, 0);
             test_release(mui, right - 2, search_y);
             MUSIC_REQUIRE(menu_input_dialog_get_display_kb());
             menu_input_dialog_end();
-            puts("PASS: Search accepts a fresh tap after a press from the navigation bar");
+            puts("PASS: Search opens only when the tap starts and ends on the button");
          }
          /* Changing rows before release must not open either track. */
          materialui_pointer_down(mui, x, y, 0, NULL, NULL, 0);

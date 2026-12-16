@@ -329,6 +329,14 @@ enum materialui_nav_bar_action_tab_type
    MUI_NAV_BAR_ACTION_TAB_RESUME
 };
 
+enum materialui_header_action
+{
+   MUI_HEADER_NONE,
+   MUI_HEADER_BACK,
+   MUI_HEADER_SEARCH,
+   MUI_HEADER_SWITCH_VIEW
+};
+
 /* Defines navigation bar draw locations
  * Note: Only bottom, right and 'hidden'
  * are supported at present... */
@@ -775,6 +783,7 @@ typedef struct materialui_handle
    float overscroll_target;
    uint32_t pointer_start_pos;   /* VIDEO_POS_PACK */
    int pointer_press_nav_tab;
+   enum materialui_header_action pointer_press_header;
    bool transition_alpha_lock;
    /* Set when a pending MUI_FLAG_NEED_COMPUTE was raised by something that
     * did not change the list contents - only entry geometry. The compute
@@ -12471,6 +12480,38 @@ static bool materialui_hidden_list_at(const materialui_handle_t *mui,
          && x < VIDEO_SCALE_W(mui->last_dims) - VIDEO_SCALE_W(mui->nav_bar_layout_dims);
 }
 
+static enum materialui_header_action materialui_header_action_at(
+      const materialui_handle_t *mui, unsigned x, unsigned y)
+{
+   int right = (int)VIDEO_SCALE_W(mui->last_dims) - VIDEO_SCALE_W(mui->nav_bar_layout_dims);
+   int size  = mui->icon_size;
+
+   if ((mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+         || y < mui->sys_bar_height || y >= disp_get_ptr()->header_height
+         || (int)x >= right)
+      return MUI_HEADER_NONE;
+   if (!materialui_header_has_search(mui))
+   {
+      menu_list_t *list = menu_state_get_ptr()->entries.list;
+      return list && MENU_LIST_GET_STACK_SIZE(list, 0) > 1
+            ? MUI_HEADER_BACK : MUI_HEADER_NONE;
+   }
+
+   right -= size;
+   if ((int)x >= right)
+      return MUI_HEADER_SEARCH;
+   if ((mui->flags & MUI_FLAG_IS_PLAYLIST)
+         && (mui->flags & MUI_FLAG_PRIMARY_THUMBNAIL_AVAILABLE))
+   {
+      right -= size;
+      if ((int)x >= right)
+         return MUI_HEADER_SWITCH_VIEW;
+   }
+
+   /* Leave one icon width of padding before the Back target. */
+   return (int)x <= right - size ? MUI_HEADER_BACK : MUI_HEADER_NONE;
+}
+
 static int materialui_nav_tab_at(const materialui_handle_t *mui,
       unsigned x, unsigned y)
 {
@@ -12540,6 +12581,7 @@ static int materialui_pointer_down(void *userdata,
    /* Header feedback uses the press origin in both views. */
    mui->pointer_start_pos = VIDEO_POS_PACK(x, y);
    mui->pointer_press_nav_tab = materialui_nav_tab_at(mui, x, y);
+   mui->pointer_press_header = materialui_header_action_at(mui, x, y);
    mui->pointer_press_active = true;
 
    if (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
@@ -12826,6 +12868,7 @@ static int materialui_pointer_up(void *userdata,
    float scroll_y_max;
    float scroll_y_target;
    int nav_tab = -1;
+   enum materialui_header_action header = MUI_HEADER_NONE;
    bool press = gesture == MENU_INPUT_GESTURE_TAP
          || gesture == MENU_INPUT_GESTURE_SHORT_PRESS
          || gesture == MENU_INPUT_GESTURE_LONG_PRESS;
@@ -12837,7 +12880,10 @@ static int materialui_pointer_up(void *userdata,
       return -1;
 
    if (press)
+   {
       nav_tab = materialui_nav_tab_at(mui, x, y);
+      header  = materialui_header_action_at(mui, x, y);
+   }
 
    /* A tap or hold must stay in the region where it started.
     * Crossing a fixed control boundary must not activate a row. */
@@ -12849,6 +12895,7 @@ static int materialui_pointer_up(void *userdata,
                && press
                && (mui->pointer_outside_list != materialui_outside_list(mui, x, y)
                   || mui->pointer_press_nav_tab != nav_tab
+                  || mui->pointer_press_header != header
                   || mui->pointer_press_in_preview != materialui_in_preview_pane(mui, x, y))))
       {
          materialui_end_scrollbar_drag(mui);
@@ -12972,45 +13019,19 @@ static int materialui_pointer_up(void *userdata,
                return 0;
             if (nav_tab >= 0)
                return materialui_pointer_up_nav_bar(mui, (unsigned)nav_tab, selection, entry);
-            /* The system bar has no title bar actions. */
-            else if (y < mui->sys_bar_height)
-               return 0;
-            /* Tap/press header: Menu back/cancel, or search/switch view */
-            else if (y < header_height)
+            if (y < header_height)
             {
-               if (materialui_header_has_search(mui))
-               {
-                  bool switch_view_enabled  =
-                           (mui->flags & MUI_FLAG_IS_PLAYLIST)
-                        && (mui->flags & MUI_FLAG_PRIMARY_THUMBNAIL_AVAILABLE);
-                  /* Note: We add a little extra padding to minimise
-                   * the risk of accidentally triggering a cancel */
-                  unsigned back_x_threshold =
-                        width -
-                        ((switch_view_enabled ? 3 : 2) * mui->icon_size) -
-                         VIDEO_SCALE_W(mui->nav_bar_layout_dims);
-
-                  /* Check if user has touched search icon */
-                  if (x >= width - mui->icon_size - VIDEO_SCALE_W(mui->nav_bar_layout_dims))
-                     return menu_input_dialog_start_search() ? 0 : -1;
-                  /* Check if user has touched switch view icon */
-                  else if (switch_view_enabled &&
-                           x >= width - (2 * mui->icon_size) - VIDEO_SCALE_W(mui->nav_bar_layout_dims))
-                  {
-                     settings_t *settings = config_get_ptr();
-                     if (settings)
-                        materialui_switch_list_view(mui, menu_st, settings);
-                     return 0;
-                  }
-                  /* Fall back to normal cancel action */
-                  else if (x <= back_x_threshold)
-                     return materialui_menu_entry_action(mui, entry, selection, MENU_ACTION_CANCEL);
-               }
-               /* If this is not a playlist or file list, a tap/press
-                * anywhere on the header triggers a MENU_ACTION_CANCEL
-                * action unless already at root depth */
-               else if (MENU_LIST_GET_STACK_SIZE(menu_st->entries.list, 0) > 1)
+               if (header == MUI_HEADER_SEARCH)
+                  return menu_input_dialog_start_search() ? 0 : -1;
+               if (header == MUI_HEADER_BACK)
                   return materialui_menu_entry_action(mui, entry, selection, MENU_ACTION_CANCEL);
+               if (header == MUI_HEADER_SWITCH_VIEW)
+               {
+                  settings_t *settings = config_get_ptr();
+                  if (settings)
+                     materialui_switch_list_view(mui, menu_st, settings);
+               }
+               return 0;
             }
             else if (mui->browser_pane_width && x >= width
                   - VIDEO_SCALE_W(mui->nav_bar_layout_dims) - mui->browser_pane_width)
