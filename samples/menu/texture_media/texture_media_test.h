@@ -4,6 +4,13 @@
 #include "../../../gfx/gfx_thumbnail.h"
 static gfx_thumbnail_t *test_row_thumbnail;
 static unsigned test_preview_width;
+static unsigned test_shader_taps;
+static bool test_shader_tap(void *user)
+{
+   (void)user;
+   test_shader_taps++;
+   return true;
+}
 #define gfx_thumbnail_draw(user, video, thumb, x, y, dims, align, alpha, scale, shadow) \
    do { test_row_thumbnail = (thumb); test_preview_width = VIDEO_SCALE_W(dims); \
       gfx_thumbnail_draw(user, video, thumb, x, y, dims, align, alpha, scale, shadow); } while (0)
@@ -595,6 +602,27 @@ int main(int argc,char **argv)
                   0, MENU_INPUT_GESTURE_SWIPE_UP, NULL, NULL, 0);
             CHECK("dragging off toolbar padding keeps the picture open",
                   test_showing(viewer) && !controls->held);
+            {
+               bool (*shaders)(void *) = controls->target.shaders;
+               unsigned bx = button.x + button.w / 2;
+               unsigned by = button.y + button.h / 2;
+               controls->target.shaders = test_shader_tap;
+               materialui_pointer_down(viewer, bx, controls->layout.panel.y - 10,
+                     0, NULL, NULL, 0);
+               materialui_pointer_up(viewer, bx, by, 0, MENU_INPUT_GESTURE_SWIPE_DOWN,
+                     NULL, NULL, 0);
+               CHECK("dragging a picture onto the toolbar leaves Shaders closed",
+                     !test_shader_taps && test_showing(viewer));
+               materialui_pointer_down(viewer, bx, by, 0, NULL, NULL, 0);
+               materialui_pointer_up(viewer, bx, by, 0, MENU_INPUT_GESTURE_NONE,
+                     NULL, NULL, 0);
+               CHECK("dragging away and back cannot activate the toolbar",
+                     !test_shader_taps && test_showing(viewer));
+               materialui_pointer_down(viewer, bx, by, 0, NULL, NULL, 0);
+               test_release(viewer, bx, by);
+               CHECK("the next toolbar tap activates Shaders once", test_shader_taps == 1);
+               controls->target.shaders = shaders;
+            }
             materialui_pointer_down(viewer, button.x, controls->layout.panel.y - 10,
                   0, NULL, NULL, 0);
             test_release(viewer, button.x, controls->layout.panel.y - 10);

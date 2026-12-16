@@ -12732,6 +12732,20 @@ static int materialui_pointer_up(void *userdata,
          menu_input->pointer.y_accel = 0.0f;
          return 0;
       }
+      /* A drag can return to the same button. Cancel it before
+       * hit testing, then report pointer-up so the next tap works. */
+      if ((mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+            && mui->viewer_toolbar_pressed
+            && gesture != MENU_INPUT_GESTURE_TAP
+            && gesture != MENU_INPUT_GESTURE_SHORT_PRESS
+            && gesture != MENU_INPUT_GESTURE_LONG_PRESS)
+      {
+         gfx_media_controls_cancel_pointer(&mui->media.controls);
+         gfx_media_controls_pointer(&mui->media.controls, x, y,
+               false, true, menu_driver_get_current_time());
+         menu_input->pointer.y_accel = 0.0f;
+         return 0;
+      }
       if ((mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
             && mui->viewer_back_pressed)
       {
@@ -12757,19 +12771,6 @@ static int materialui_pointer_up(void *userdata,
          && menu_media_controls_release(&mui->media, x, y,
             menu_driver_get_current_time()))
    {
-      menu_input->pointer.y_accel = 0.0f;
-      return 0;
-   }
-
-   /* A release outside the picture toolbar normally dismisses the
-    * viewer. If the toolbar captured the press, finish the drag
-    * without treating it as a new tap on the picture. */
-   if ((mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
-         && mui->media.controls.target.image
-         && mui->media.controls.held && mui->viewer_toolbar_pressed)
-   {
-      gfx_media_controls_release(&mui->media.controls, x, y,
-            menu_driver_get_current_time());
       menu_input->pointer.y_accel = 0.0f;
       return 0;
    }
