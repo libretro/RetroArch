@@ -822,9 +822,25 @@ int main(int argc,char **argv)
          CHECK("closing stops swipe momentum without losing list position",
                menu_st->input_state.pointer.y_accel == 0.0f
                && viewer->scroll_y == 32.0f);
-         materialui_animate_scroll(viewer, 96.0f, MUI_ANIM_DURATION_SCROLL,
-               MUI_SCROLL_WHEEL);
-         CHECK("wheel animation starts", viewer->flags & MUI_FLAG_SCROLL_ANIMATION_ACTIVE);
+         {
+            uint16_t flags = menu_st->input_state.pointer.flags;
+            float height = viewer->content_height;
+            float step = viewer->dip_base_unit_size;
+            viewer->content_height = VIDEO_SCALE_H(viewer->last_dims) + 256.0f;
+            viewer->dip_base_unit_size = 64.0f;
+            menu_st->input_state.pointer.flags |= MENU_INP_PTR_FLG_PRESSED
+                  | MENU_INP_PTR_FLG_DRAGGED;
+            CHECK("wheel cannot start an animation during a list drag",
+                  materialui_wheel_scroll(viewer, 1)
+                  && !(viewer->flags & MUI_FLAG_SCROLL_ANIMATION_ACTIVE));
+            menu_st->input_state.pointer.flags = flags;
+            CHECK("first wheel notch after release scrolls one step",
+                  materialui_wheel_scroll(viewer, 1)
+                  && (viewer->flags & MUI_FLAG_SCROLL_ANIMATION_ACTIVE)
+                  && viewer->scroll_target == 96.0f);
+            viewer->content_height = height;
+            viewer->dip_base_unit_size = step;
+         }
          materialui_toggle(viewer, false);
          materialui_toggle(viewer, true);
          CHECK("closing stops wheel motion at the visible position",

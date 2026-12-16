@@ -10695,9 +10695,11 @@ static bool materialui_wheel_scroll(void *data, int notches)
          || mui->transition_alpha_lock)
       return false;
 
-   /* The scrollbar owns the list until release. Consume the notch
-    * so it cannot fall through to a selection change. */
-   if (mui->flags & MUI_FLAG_SCROLLBAR_DRAGGED)
+   /* A drag owns the list until release. Read the live input flags
+    * since the render snapshot can lag a press or release by a frame.
+    * Consume the notch to avoid falling back to a selection change. */
+   if ((mui->flags & MUI_FLAG_SCROLLBAR_DRAGGED)
+         || (menu_state_get_ptr()->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
       return true;
 
    scroll_y_max = materialui_get_scroll_y_max(mui, VIDEO_SCALE_H(mui->last_dims),
