@@ -5862,6 +5862,15 @@ static size_t ozone_list_get_size(void *data, enum menu_list_type type)
    return 0;
 }
 
+static void ozone_playlist_console_name(char *text, size_t size, const char *path)
+{
+   const char *name = path_basename(path);
+   const char *extension = strrchr(name, '.');
+   size_t stem_length = extension ? (size_t)(extension - name) : strlen(name);
+   /* Strip the actual suffix before truncating a multibyte name. */
+   utf8cpy(text, MIN(stem_length + 1, size), name, stem_length);
+}
+
 static void ozone_init_horizontal_list(ozone_handle_t *ozone, settings_t *settings)
 {
    size_t i, list_size;
@@ -5902,9 +5911,8 @@ static void ozone_init_horizontal_list(ozone_handle_t *ozone, settings_t *settin
          continue;
       }
 
-      fill_pathname(playlist_file_noext,
-            path_basename(playlist_file), "",
-            sizeof(playlist_file_noext));
+      ozone_playlist_console_name(playlist_file_noext,
+            sizeof(playlist_file_noext), playlist_file);
 
       console_name = playlist_file_noext;
 
@@ -15919,7 +15927,8 @@ static void ozone_set_header(ozone_handle_t *ozone)
 
       if (node && node->console_name)
       {
-         strlcpy(ozone->title, node->console_name, sizeof(ozone->title));
+         utf8cpy(ozone->title, sizeof(ozone->title), node->console_name,
+               sizeof(ozone->title));
 
          /* Add current search terms */
          menu_entries_search_append_terms_string(ozone->title, sizeof(ozone->title));
@@ -15943,7 +15952,8 @@ static void ozone_set_header(ozone_handle_t *ozone)
             context = node->console_name;
       }
       if (context && !string_is_equal(context, ozone->title))
-         strlcpy(ozone->title_context, context, sizeof(ozone->title_context));
+         utf8cpy(ozone->title_context, sizeof(ozone->title_context), context,
+               sizeof(ozone->title_context));
    }
 
    ozone_set_header_icon(ozone, header_icon);

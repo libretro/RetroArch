@@ -41,6 +41,99 @@ static void check_metadata_draw(void *data, const char *text, size_t text_len,
       } \
    } while (0)
 
+static int check_short_header(const char *path, const char *label,
+      unsigned type, char *text, size_t size)
+{
+   (void)path;
+   (void)label;
+   (void)type;
+   strlcpy(text, "Short", size);
+   return 0;
+}
+
+static void check_unicode_headers(ozone_handle_t *ozone)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   menu_list_t *saved_list = menu_st->entries.list;
+   settings_t *saved_settings = config_get_ptr();
+   menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)calloc(1, sizeof(*cbs));
+   menu_search_terms_t *search = (menu_search_terms_t*)calloc(1, sizeof(*search));
+   menu_list_t lists;
+   file_list_t stack;
+   file_list_t *stack_ptr = &stack;
+   struct item_file stack_item;
+   struct item_file category_item;
+   ozone_node_t node;
+   char source[NAME_MAX_LENGTH * 2];
+   char title[32];
+   unsigned saved_icon;
+   size_t i;
+   CHECK(cbs && search, "cannot allocate Unicode title fixture");
+   if (!cbs || !search)
+   {
+      free(cbs);
+      free(search);
+      return;
+   }
+   memset(ozone, 0, sizeof(*ozone));
+   memset(&lists, 0, sizeof(lists));
+   memset(&stack, 0, sizeof(stack));
+   memset(&stack_item, 0, sizeof(stack_item));
+   memset(&category_item, 0, sizeof(category_item));
+   memset(&node, 0, sizeof(node));
+   for (i = 0; i + 2 < sizeof(source); i += 2)
+   {
+      source[i] = (char)0xc3;
+      source[i + 1] = (char)0xa9;
+   }
+   source[i] = '\0';
+   ozone_playlist_console_name(title, sizeof(title), source);
+   CHECK(strlen(title) == sizeof(title) - 2,
+         "bounded sidebar playlist name splits a UTF-8 character");
+   ozone_playlist_console_name(title, sizeof(title), "Vendor.System.lpl");
+   CHECK(string_is_equal(title, "Vendor.System"),
+         "playlist stem removes an internal dot");
+   lists.menu_stack = &stack_ptr;
+   lists.menu_stack_size = 1;
+   stack.list = &stack_item;
+   stack.size = 1;
+   stack_item.actiondata = cbs;
+   cbs->search = search;
+   cbs->action_get_title = check_short_header;
+   menu_st->entries.list = &lists;
+   retroarch_config_init();
+   saved_icon = config_get_ptr()->uints.menu_ozone_header_icon;
+   config_get_ptr()->uints.menu_ozone_header_icon = OZONE_HEADER_ICON_NONE;
+   node.console_name = source;
+   category_item.userdata = &node;
+   ozone->horizontal_list.list = &category_item;
+   ozone->horizontal_list.size = 1;
+   ozone->categories_selection_ptr = 1;
+   ozone->depth = 1;
+   ozone_set_header(ozone);
+   CHECK(strlen(ozone->title) == sizeof(ozone->title) - 2,
+         "bounded playlist header splits a UTF-8 character");
+   ozone->depth = 2;
+   ozone_set_header(ozone);
+   CHECK(strlen(ozone->title_context) == sizeof(ozone->title_context) - 2,
+         "bounded context header splits a UTF-8 character");
+   search->size = 1;
+   utf8cpy(search->terms[0], sizeof(search->terms[0]), source,
+         sizeof(search->terms[0]));
+   strlcpy(title, "Title", sizeof(title));
+   menu_entries_search_append_terms_string(title, sizeof(title));
+   CHECK(strlen(title) == sizeof(title) - 2
+         && (unsigned char)title[strlen(title) - 1] == 0xa9,
+         "bounded search header splits a UTF-8 character");
+   config_get_ptr()->uints.menu_ozone_header_icon = saved_icon;
+   if (!saved_settings)
+      retroarch_config_deinit();
+   menu_st->entries.list = saved_list;
+   memset(&ozone->horizontal_list, 0, sizeof(ozone->horizontal_list));
+   free(search);
+   free(cbs);
+}
+
 static void check_footer_font_refresh(ozone_handle_t *ozone)
 {
    font_renderer_t renderer;
@@ -1045,6 +1138,7 @@ int main(void)
    check_more_ticker(ozone);
    check_sidebar_ticker(ozone);
    check_header_ticker(ozone);
+   check_unicode_headers(ozone);
    check_cover_ticker();
    check_primary_fit(ozone);
    check_sidebar_index(ozone);

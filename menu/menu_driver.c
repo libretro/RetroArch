@@ -4411,7 +4411,8 @@ static bool menu_entries_search_push(const char *search_term,
    /* The term is clipped straight into the next free slot, and only
     * counted if no existing term matches it as clipped */
    slot = search->terms[search->size];
-   strlcpy(slot, search_term, sizeof(search->terms[search->size]));
+   utf8cpy(slot, sizeof(search->terms[search->size]), search_term,
+         sizeof(search->terms[search->size]));
 
    for (i = 0; i < search->size; i++)
    {
@@ -4476,11 +4477,9 @@ void menu_entries_search_append_terms_string(char *s, size_t len)
 
       for (i = 0; i < search->size; i++)
       {
-         /* strlcpy() reports the length it was handed rather than the
-          * length it wrote, so an append that truncates would carry
-          * _len past len and leave the next len - _len wrapping to a
-          * very large size_t. Eight terms of MENU_SEARCH_FILTER_MAX_LENGTH
-          * do not fit a title, so this is reached by typing. */
+         /* Stop after a term that cannot fit: carrying its full length
+          * into the next append would wrap len - _len. Eight terms of
+          * MENU_SEARCH_FILTER_MAX_LENGTH do not fit a title. */
          size_t tlen = strlen(search->terms[i]);
 
          if (_len + 3 >= len)
@@ -4490,7 +4489,7 @@ void menu_entries_search_append_terms_string(char *s, size_t len)
 
          if (_len + tlen >= len)
          {
-            strlcpy(s + _len, search->terms[i], len - _len);
+            utf8cpy(s + _len, len - _len, search->terms[i], len - _len);
             break;
          }
 
