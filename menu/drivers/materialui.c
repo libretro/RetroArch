@@ -140,6 +140,9 @@
  * This is reasonably fast, without making slide
  * animations too 'jarring'... */
 #define MUI_ANIM_DURATION_MENU_TRANSITION 200.0f
+#define MUI_ANIM_DURATION_MENU_FADE       150.0f
+#define MUI_ANIM_DURATION_TOUCH_IN         80.0f
+#define MUI_ANIM_DURATION_TOUCH_OUT       100.0f
 
 /* Set a baseline aspect ratio of 4:3 for thumbnail
  * images */
@@ -7471,7 +7474,7 @@ MUI_NOINLINE static void materialui_render_entry_touch_feedback(
 
       /* Update highlight opacity */
       mui->touch_feedback_alpha    = (float)mui->pointer.press_duration
-         / (float)MENU_INPUT_PRESS_TIME_SHORT;
+         / (1000.0f * MUI_ANIM_DURATION_TOUCH_IN);
       if (mui->touch_feedback_alpha > 1.0f)
          mui->touch_feedback_alpha = 1.0f;
    }
@@ -7481,8 +7484,8 @@ MUI_NOINLINE static void materialui_render_entry_touch_feedback(
    else if (mui->touch_feedback_alpha > 0.0f)
    {
       gfx_animation_t *p_anim      = anim_get_ptr();
-      mui->touch_feedback_alpha   -= (p_anim->delta_time * 1000.0f)
-         / (float)MENU_INPUT_PRESS_TIME_SHORT;
+      mui->touch_feedback_alpha   -= p_anim->delta_time
+         / MUI_ANIM_DURATION_TOUCH_OUT;
       if (mui->touch_feedback_alpha < 0.0f)
          mui->touch_feedback_alpha = 0.0f;
    }
@@ -10801,63 +10804,34 @@ static void materialui_init_transition_animation(materialui_handle_t *mui,
    uintptr_t             x_offset_tag  = (uintptr_t)&mui->transition_x_offset;
    unsigned transition_animation       = settings->uints.menu_materialui_transition_animation;
 
-   /* Skip the transition animation on the very first frame after
-    * init: materialui_populate_entries() runs from menu_driver_init
-    * before the first materialui_frame, and this animation zeros
-    * out transition_alpha — which scales the alpha of entry text,
-    * icons, the highlight and other UI chrome but NOT the title
-    * bar or the nav bar.  The result is a few frames of half-
-    * rendered menu (header + nav bar but no entries) until the
-    * alpha animates up to 1.0.
-    *
-    * The menu has no prior state to fade in from at startup, so
-    * skipping the animation here is the right move; matches the
-    * is_first_frame -> animate=false pattern used in ozone. */
-   if (mui->flags & MUI_FLAG_FIRST_FRAME)
-   {
-      mui->transition_alpha    = 1.0f;
-      mui->transition_x_offset = 0.0f;
-      mui->last_stack_size     = stack_size;
-      return;
-   }
-
-   /* If animations are disabled, reset alpha/x offset
-    * values and return immediately */
-   if (transition_animation == MATERIALUI_TRANSITION_ANIM_NONE)
-   {
-      mui->transition_alpha    = 1.0f;
-      mui->transition_x_offset = 0.0f;
-      mui->last_stack_size     = stack_size;
-      return;
-   }
-
-   /* Fade in animation (alpha)
-    * This is *always* used, regardless of the set animation
-    * type */
-
-   /* > Kill any existing animations and set
-    *   initial alpha value */
+   /* Cancel in-flight motion even when the new list appears instantly. */
    gfx_animation_kill_by_tag(&alpha_tag);
+   gfx_animation_kill_by_tag(&x_offset_tag);
+   mui->transition_x_offset = 0.0f;
+
+   /* The first frame has no previous menu to transition from. */
+   if (   (mui->flags & MUI_FLAG_FIRST_FRAME)
+       || transition_animation == MATERIALUI_TRANSITION_ANIM_NONE)
+   {
+      mui->transition_alpha = 1.0f;
+      mui->last_stack_size  = stack_size;
+      return;
+   }
+
+   /* Fade in for all animated transitions. */
    mui->transition_alpha = 0.0f;
 
    /* > Configure animation */
    alpha_entry.easing_enum  = EASING_OUT_QUAD;
    alpha_entry.tag          = alpha_tag;
-   alpha_entry.duration     = MUI_ANIM_DURATION_MENU_TRANSITION;
+   alpha_entry.duration     = MUI_ANIM_DURATION_MENU_FADE;
    alpha_entry.target_value = 1.0f;
    alpha_entry.subject      = &mui->transition_alpha;
    alpha_entry.cb           = NULL;
    alpha_entry.userdata     = NULL;
 
-   /* > Push animation */
-   gfx_animation_push(&alpha_entry);
-
-   /* Slide animation (x offset) */
-
-   /* > Kill any existing animations and set
-    *   initial x offset value */
-   gfx_animation_kill_by_tag(&x_offset_tag);
-   mui->transition_x_offset = 0.0f;
+   if (!gfx_animation_push(&alpha_entry))
+      mui->transition_alpha = 1.0f;
 
    /* >> Menu tab 'reset' action - using navigation
     *    bar to switch directly from low level menu
@@ -10911,7 +10885,7 @@ static void materialui_init_transition_animation(materialui_handle_t *mui,
    if (mui->transition_x_offset != 0.0f)
    {
       /* > Configure animation */
-      x_offset_entry.easing_enum  = EASING_OUT_QUAD;
+      x_offset_entry.easing_enum  = EASING_OUT_CUBIC;
       x_offset_entry.tag          = x_offset_tag;
       x_offset_entry.duration     = MUI_ANIM_DURATION_MENU_TRANSITION;
       x_offset_entry.target_value = 0.0f;
@@ -10920,7 +10894,8 @@ static void materialui_init_transition_animation(materialui_handle_t *mui,
       x_offset_entry.userdata     = NULL;
 
       /* > Push animation */
-      gfx_animation_push(&x_offset_entry);
+      if (!gfx_animation_push(&x_offset_entry))
+         mui->transition_x_offset = 0.0f;
    }
 }
 
