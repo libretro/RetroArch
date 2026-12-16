@@ -11275,6 +11275,11 @@ static void materialui_populate_entries(void *data, const char *path,
    if (!mui || !settings)
       return;
 
+   /* A replacement list can put a different action under the same
+    * coordinates before release, even when its preview is identical. */
+   if (mui->pointer_press_active && !(menu_st->flags & MENU_ST_FLAG_PREVENT_POPULATE))
+      materialui_cancel_pointer_press(mui);
+
    /* Set menu title */
    menu_entries_get_title(mui->menu_title, sizeof(mui->menu_title));
 

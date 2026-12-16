@@ -832,6 +832,26 @@ int main(int argc,char **argv)
             test_action(viewer, MENU_ACTION_CANCEL);
             CHECK("immediate Back clears the viewer without a fade",
                   !test_showing(viewer) && viewer->fullscreen_thumbnail_alpha == 0.0f);
+            render(menu_st);
+            materialui_pointer_down(viewer, right - 1, VIDEO_SCALE_H(viewer->last_dims) / 2,
+                  0, NULL, NULL, 0);
+            CHECK("preview press is live before the replacement list",
+                  viewer->pointer_press_in_preview && !viewer->pointer_press_cancelled);
+            materialui_populate_entries(viewer, viewer->browser_directory,
+                  MENU_ENUM_LABEL_FAVORITES_STR, FILE_TYPE_DIRECTORY);
+            menu_st->input_state.pointer.type = MENU_POINTER_MOUSE;
+            menu_st->input_state.pointer.flags = MENU_INP_PTR_FLG_PRESSED;
+            render(menu_st);
+            menu_st->input_state.pointer.flags = 0;
+            CHECK("replacement list has a visible preview", viewer->browser_preview);
+            test_release(viewer, right - 1, VIDEO_SCALE_H(viewer->last_dims) / 2);
+            CHECK("replacement list cannot inherit the old preview tap",
+                  !test_showing(viewer));
+            materialui_pointer_down(viewer, right - 1, VIDEO_SCALE_H(viewer->last_dims) / 2,
+                  0, NULL, NULL, 0);
+            test_release(viewer, right - 1, VIDEO_SCALE_H(viewer->last_dims) / 2);
+            CHECK("replacement list accepts a fresh preview tap", test_showing(viewer));
+            test_action(viewer, MENU_ACTION_CANCEL);
             gfx_thumbnail_set_fade_duration(fade);
          }
       }
