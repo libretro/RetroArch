@@ -295,6 +295,26 @@ static void check_cover_sublabel(void)
          "core-only subtitle has an empty first line");
    memset(long_name, 'A', sizeof(long_name) - 1);
    long_name[sizeof(long_name) - 1] = '\0';
+   entry.core_name = long_name;
+   entry.db_name = (char*)"Nintendo - Test.lpl";
+   ozone_cover_sublabel(&cover, &entry, true, NULL, NULL);
+   CHECK(strstr(cover.sublabel, "\nNintendo - Test") != NULL,
+         "a long core name displaces the system metadata line");
+   {
+      size_t i;
+      const char *line;
+      for (i = 0; i + 2 < sizeof(long_name); i += 2)
+      {
+         long_name[i] = '\xc3';
+         long_name[i + 1] = '\xa9';
+      }
+      long_name[i] = '\0';
+      ozone_cover_sublabel(&cover, &entry, true, NULL, NULL);
+      line = strchr(cover.sublabel, '\n');
+      CHECK(line && line > cover.sublabel + 1
+            && (unsigned char)line[-2] == 0xc3 && (unsigned char)line[-1] == 0xa9,
+            "bounded core metadata splits a UTF-8 character");
+   }
    entry.db_name = long_name;
    ozone_cover_sublabel(&cover, &entry, true, NULL, NULL);
    CHECK(strlen(cover.sublabel) < sizeof(cover.sublabel),
