@@ -242,12 +242,26 @@ extern void *__libc_realloc(void*, size_t);
 
 static unsigned long heap_calls;
 static bool          heap_counting;
+/* core_session.c's link ring: its packet header, aligned, after the
+ * largest packet */
+struct harness_ring_packet { size_t len; unsigned from; };
+#define HARNESS_RING_SIZE (64 * 1024 \
+      + ((sizeof(struct harness_ring_packet) + 7) & ~(size_t)7))
+/* The link rings made, counted whatever else is */
+static unsigned long heap_ring_allocs;
 /* The input lanes count only while the core is inside input_poll or
  * input_state (the core's harness_core_in_input), not the whole loop. */
 static volatile int *heap_scope;
 #define HEAP_COUNTED() (heap_counting && (!heap_scope || *heap_scope))
 
-void *malloc(size_t n)            { if (HEAP_COUNTED()) heap_calls++; return __libc_malloc(n); }
+void *malloc(size_t n)
+{
+   if (n == HARNESS_RING_SIZE)
+      heap_ring_allocs++;
+   if (HEAP_COUNTED())
+      heap_calls++;
+   return __libc_malloc(n);
+}
 void  free(void *p)               { __libc_free(p); }
 void *calloc(size_t a, size_t b)  { if (HEAP_COUNTED()) heap_calls++; return __libc_calloc(a, b); }
 void *realloc(void *p, size_t n)  { if (HEAP_COUNTED()) heap_calls++; return __libc_realloc(p, n); }
@@ -13861,6 +13875,9 @@ static bool lane_session_logged_by(const void *fmt,
  * dropped. Linked from the first packet, not from start(). */
 static void lane_session_link(void)
 {
+#ifdef HARNESS_COUNT_HEAP
+   unsigned long rings;
+#endif
 #if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
    printf("[skip] session link: no sessions in this build\n");
 #else
@@ -13888,12 +13905,21 @@ static void lane_session_link(void)
    CHECK(!core_session_linked(), "session link: linked by start() alone");
    CHECK(*l[0].client_id == 0 && *l[1].client_id == 1
          && *l[2].client_id == 2, "session link: client ids");
+#ifdef HARNESS_COUNT_HEAP
+   rings = heap_ring_allocs;
+#endif
 
    *l[0].send_to = 2;
    *l[2].reply   = 1;
    run_session_iterations(1);
    CHECK(*l[2].recv_count == 1 && *l[2].recv_from == 0,
          "session link: console 2 missed console 0's packet that iteration");
+#ifdef HARNESS_COUNT_HEAP
+   /* console 2's reply waited for console 0, inside its send */
+   CHECK(heap_ring_allocs == rings + 1,
+         "session link: a reply from inside receive did not make the"
+         " receiver's ring, and that one alone");
+#endif
    CHECK(core_session_linked(),
          "session link: not linked after the first packet");
    CHECK(*l[0].reentered == 0, "session link: a reply re-entered console 0");
@@ -15247,7 +15273,13 @@ static void lane_session_npwait(void)
    unsigned prev_to1;
    unsigned prev_runs[3];
    unsigned prev_resets[3];
+#ifdef HARNESS_COUNT_HEAP
+   unsigned long rings;
+#endif
 
+#ifdef HARNESS_COUNT_HEAP
+   rings = heap_ring_allocs;
+#endif
    for (i = 0; i < 600 && !core_session_up(); i++)
       run_session_iterations(1);
    CHECK(core_session_up(), "session npwait: three consoles did not come up");
@@ -15569,6 +15601,12 @@ static void lane_session_npwait(void)
          && *l[2].recv_bad == 0,
          "session npwait: bad packet in waiting netpacket exchange");
 
+#ifdef HARNESS_COUNT_HEAP
+   /* no reply came from inside a receive: no console's ring was made */
+   CHECK(heap_ring_allocs == rings,
+         "session npwait: a link ring was made with no reply from inside"
+         " a receive");
+#endif
    /* Unload after a wait nothing answered */
    *l[1].wait_expect = 1;
    *l[1].wait_cap    = 8;

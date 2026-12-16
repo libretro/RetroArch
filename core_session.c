@@ -484,9 +484,14 @@ static void core_session_queue(unsigned r, unsigned from, const void *buf,
    core_session_ring_t *ring  = &core_session_rings[r];
    size_t head                = CORE_SESSION_ALIGN(
          sizeof(core_session_packet_t));
-   size_t left                = ring->data
-      ? CORE_SESSION_RING_SIZE - ring->used : 0;
+   size_t left;
    core_session_packet_t *pkt;
+
+   /* made at its first packet: a core that never replies from inside
+    * its receive never has one */
+   if (!ring->data)
+      ring->data = (unsigned char*)malloc(CORE_SESSION_RING_SIZE);
+   left = ring->data ? CORE_SESSION_RING_SIZE - ring->used : 0;
 
    /* len alone first: a huge one would wrap the sum */
    if (len > left || head + CORE_SESSION_ALIGN(len) > left)
@@ -753,9 +758,6 @@ static void core_session_link_start(runloop_state_t *runloop_st)
 #ifdef HAVE_THREADS
    core_session_main_thread = sthread_get_current_thread_id();
 #endif
-   for (k = 0; k < core_session_count; k++)
-      core_session_rings[k].data = (unsigned char*)malloc(
-            CORE_SESSION_RING_SIZE);
 
    core_session_started[0] = true;
    core_session_enter(0);
