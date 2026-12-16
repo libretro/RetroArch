@@ -54,6 +54,10 @@
 
 #include "../../config.def.h"
 #include "../../configuration.h"
+
+#ifdef HAVE_ACCESSIBILITY
+#include "../../accessibility.h"
+#endif
 #include "../../paths.h"
 #include <file/config_file.h>
 #include "../../content.h"
@@ -10185,6 +10189,33 @@ static bool ozone_more_geometry(ozone_handle_t *ozone, unsigned dims)
    return true;
 }
 
+/* Action labels are borrowed from the cached footer for the panel lifetime. */
+static void ozone_more_speak(ozone_handle_t *ozone, bool opening)
+{
+#ifdef HAVE_ACCESSIBILITY
+   settings_t *settings = config_get_ptr();
+   const char *label;
+   char text[512];
+   if (!settings || !ozone->more_open || ozone->more_selection >= ozone->more_count
+         || !is_accessibility_enabled(settings->bools.accessibility_enable,
+               access_state_get_ptr()->enabled))
+      return;
+   label = ozone->more_items[ozone->more_selection].label;
+   if (!label || !*label)
+      return;
+   if (opening)
+   {
+      snprintf(text, sizeof(text), "%s. %s", ozone->footer_labels.more.str, label);
+      label = text;
+   }
+   accessibility_speak_priority(settings->bools.accessibility_enable,
+         settings->uints.accessibility_narrator_speech_speed, label, 10);
+#else
+   (void)ozone;
+   (void)opening;
+#endif
+}
+
 static size_t ozone_more_pointer_index(ozone_handle_t *ozone, int x, int y)
 {
    size_t index;
@@ -10215,8 +10246,11 @@ static void ozone_more_pointer(ozone_handle_t *ozone)
    ozone->more_pointer_pos = ozone->pointer.pos;
    idx = ozone_more_pointer_index(ozone,
          VIDEO_POS_X(ozone->pointer.pos), VIDEO_POS_Y(ozone->pointer.pos));
-   if (idx != OZONE_ENTRY_NONE)
+   if (idx != OZONE_ENTRY_NONE && idx != ozone->more_selection)
+   {
       ozone->more_selection = idx;
+      ozone_more_speak(ozone, false);
+   }
 }
 
 static bool ozone_open_more(ozone_handle_t *ozone, struct menu_state *menu_st)
@@ -10241,12 +10275,14 @@ static bool ozone_open_more(ozone_handle_t *ozone, struct menu_state *menu_st)
    ozone->pointer.y_accel = 0;
    menu_st->input_state.pointer.y_accel = 0;
    ozone->flags2 &= ~OZONE_FLAG2_CURSOR_WIGGLING;
+   ozone_more_speak(ozone, true);
    return true;
 }
 
 static enum menu_action ozone_more_input(ozone_handle_t *ozone,
       struct menu_state *menu_st, enum menu_action action)
 {
+   size_t old_selection = ozone->more_selection;
    if (!ozone->more_open)
       return action;
    if (!menu_st->entries.list
@@ -10267,28 +10303,28 @@ static enum menu_action ozone_more_input(ozone_handle_t *ozone,
       case MENU_ACTION_UP:
          if (ozone->more_selection)
             ozone->more_selection--;
-         return MENU_ACTION_NOOP;
+         break;
       case MENU_ACTION_DOWN:
          if (ozone->more_selection + 1 < ozone->more_count)
             ozone->more_selection++;
-         return MENU_ACTION_NOOP;
+         break;
       case MENU_ACTION_LEFT:
       case MENU_ACTION_SCROLL_UP:
          ozone->more_selection = ozone->more_selection > ozone->more_rows
                ? ozone->more_selection - ozone->more_rows : 0;
-         return MENU_ACTION_NOOP;
+         break;
       case MENU_ACTION_RIGHT:
       case MENU_ACTION_SCROLL_DOWN:
          ozone->more_selection += ozone->more_rows;
          if (ozone->more_selection >= ozone->more_count)
             ozone->more_selection = ozone->more_count - 1;
-         return MENU_ACTION_NOOP;
+         break;
       case MENU_ACTION_SCROLL_HOME:
          ozone->more_selection = 0;
-         return MENU_ACTION_NOOP;
+         break;
       case MENU_ACTION_SCROLL_END:
          ozone->more_selection = ozone->more_count - 1;
-         return MENU_ACTION_NOOP;
+         break;
       case MENU_ACTION_OK:
       case MENU_ACTION_SELECT:
          ozone->more_open = false;
@@ -10307,6 +10343,9 @@ static enum menu_action ozone_more_input(ozone_handle_t *ozone,
       default:
          return MENU_ACTION_NOOP;
    }
+   if (ozone->more_selection != old_selection)
+      ozone_more_speak(ozone, false);
+   return MENU_ACTION_NOOP;
 }
 
 static enum menu_action ozone_parse_menu_entry_action(
@@ -12326,6 +12365,7 @@ static bool ozone_wheel_scroll(void *data, int notches)
 
    if (ozone->more_open)
    {
+      size_t old_selection = ozone->more_selection;
       if (!ozone->more_count || ozone->more_selection >= ozone->more_count)
       {
          ozone->more_open = false;
@@ -12338,6 +12378,8 @@ static bool ozone_wheel_scroll(void *data, int notches)
          ozone->more_selection = 0;
       else
          ozone->more_selection = (size_t)((int)ozone->more_selection + notches);
+      if (ozone->more_selection != old_selection)
+         ozone_more_speak(ozone, false);
       return true;
    }
 
@@ -16222,9 +16264,12 @@ static int ozone_pointer_up(void *userdata,
          idx = ozone_more_pointer_index(ozone, x, y);
          if (idx != OZONE_ENTRY_NONE)
          {
+            bool changed = idx != ozone->more_selection;
             ozone->more_selection = idx;
             if (gesture == MENU_INPUT_GESTURE_TAP)
                return ozone_menu_entry_action(ozone, entry, selection, MENU_ACTION_OK);
+            if (changed)
+               ozone_more_speak(ozone, false);
          }
          else if ((int)x < ozone->more_x || (int)x >= ozone->more_x + ozone->more_width
                || (int)y < ozone->more_y || (int)y >= ozone->more_y + ozone->more_height)

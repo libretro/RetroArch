@@ -24,7 +24,9 @@
  *   samples/menu/ozone_sublabel_scroll/build.sh
  */
 
+#define accessibility_speak_priority ozone_harness_speak
 #include "../../../menu/drivers/ozone.c"
+#undef accessibility_speak_priority
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,6 +51,23 @@
 #else
 #include <unistd.h>
 #define harness_pid() ((long)getpid())
+#endif
+
+#ifdef HAVE_ACCESSIBILITY
+static unsigned speech_count, speech_rate;
+static int speech_priority;
+static char speech_text[512];
+
+/* Capture only the panel's requests; the linked generic menu remains intact. */
+bool ozone_harness_speak(bool enabled, unsigned rate, const char *text, int priority)
+{
+   (void)enabled;
+   speech_count++;
+   speech_rate = rate;
+   speech_priority = priority;
+   strlcpy(speech_text, text, sizeof(speech_text));
+   return true;
+}
 #endif
 
 static unsigned failures       = 0;
@@ -579,6 +598,65 @@ int main(int argc, char *argv[])
                && !ozone->more_open, "invisible panel retains input or dispatches", 0, 0);
          ozone->last_dims = saved_dims;
       }
+#ifdef HAVE_ACCESSIBILITY
+      {
+         settings_t *settings = config_get_ptr();
+         access_state_t *access_st = access_state_get_ptr();
+         bool saved_enabled = settings->bools.accessibility_enable;
+         bool saved_runtime = access_st->enabled;
+         unsigned saved_rate = settings->uints.accessibility_narrator_speech_speed;
+         settings->bools.accessibility_enable = true;
+         access_st->enabled = false;
+         settings->uints.accessibility_narrator_speech_speed = 145;
+         ozone->more_count = 2;
+         ozone->more_items[0].label = "Search";
+         ozone->more_items[1].label = "Info";
+         ozone->footer_labels.more.str = "More";
+         speech_count = 0;
+         CHECK(ozone_open_more(ozone, menu_st), "spoken panel does not open", 0, 0);
+         CHECK(speech_count == 1 && string_is_equal(speech_text, "More. Search")
+               && speech_rate == 145 && speech_priority == 10,
+               "panel opening omits context or narrator preferences", 0, 0);
+         ozone_more_input(ozone, menu_st, MENU_ACTION_NOOP);
+         ozone_more_input(ozone, menu_st, MENU_ACTION_UP);
+         CHECK(speech_count == 1, "idle frame or boundary repeats narration", 0, 0);
+         ozone_more_input(ozone, menu_st, MENU_ACTION_DOWN);
+         CHECK(speech_count == 2 && string_is_equal(speech_text, "Info"),
+               "navigation announces covered entry instead of action", 0, 0);
+         ozone_more_input(ozone, menu_st, MENU_ACTION_DOWN);
+         ozone_wheel_scroll(ozone, -1);
+         CHECK(speech_count == 3 && string_is_equal(speech_text, "Search"),
+               "wheel selection is not spoken once", 0, 0);
+         ozone_wheel_scroll(ozone, -1);
+         CHECK(speech_count == 3, "wheel boundary repeats narration", 0, 0);
+         ozone->pointer.type = MENU_POINTER_MOUSE;
+         ozone->more_pointer_pos = VIDEO_POS_PACK(0, 0);
+         ozone->pointer.pos = VIDEO_POS_PACK(ozone->more_x + 20,
+               ozone->more_y + ozone->more_header_height + ozone->more_row_height + 1);
+         ozone_more_pointer(ozone);
+         ozone_more_pointer(ozone);
+         CHECK(speech_count == 4 && string_is_equal(speech_text, "Info"),
+               "hover selection is not spoken once", 0, 0);
+         ozone_pointer_up(ozone, ozone->more_x + 20,
+               ozone->more_y + ozone->more_header_height + 1, 0,
+               MENU_INPUT_GESTURE_SHORT_PRESS, NULL, &ozone->draw_entry.entry, 0);
+         CHECK(speech_count == 5 && string_is_equal(speech_text, "Search"),
+               "short press selection is not spoken", 0, 0);
+         ozone_more_input(ozone, menu_st, MENU_ACTION_CANCEL);
+         settings->bools.accessibility_enable = false;
+         CHECK(ozone_open_more(ozone, menu_st), "silent panel does not open", 0, 0);
+         ozone_more_input(ozone, menu_st, MENU_ACTION_DOWN);
+         CHECK(speech_count == 5, "disabled narrator receives speech", 0, 0);
+         ozone_more_input(ozone, menu_st, MENU_ACTION_CANCEL);
+         access_st->enabled = true;
+         CHECK(ozone_open_more(ozone, menu_st), "runtime narrator panel does not open", 0, 0);
+         CHECK(speech_count == 6, "runtime narrator enable is ignored", 0, 0);
+         ozone_more_input(ozone, menu_st, MENU_ACTION_CANCEL);
+         settings->bools.accessibility_enable = saved_enabled;
+         settings->uints.accessibility_narrator_speech_speed = saved_rate;
+         access_st->enabled = saved_runtime;
+      }
+#endif
       ozone->more_dispatching = false;
    }
    /* The preference must be present in the actual Appearance list. */
