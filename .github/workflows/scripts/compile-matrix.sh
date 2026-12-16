@@ -50,18 +50,26 @@ trap 'rm -rf "$CM_TMP"' EXIT
 CM_JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
 CM_SEQ=0
 CM_RUN=0
+CM_PIDS=
 cm_spawn() {
    CM_SEQ=$((CM_SEQ + 1))
    cm_out="$CM_TMP/$(printf '%06d' $CM_SEQ)"
    ( fail=0; "$@"; [ "$fail" = 0 ] || : > "$cm_out.fail" ) > "$cm_out.out" 2>&1 &
+   CM_PIDS="$CM_PIDS $!"
    CM_RUN=$((CM_RUN + 1))
+   # a window, not batches: the oldest lane is waited for, so one long
+   # lane (griffin) does not hold a core idle behind it
    if [ "$CM_RUN" -ge "$CM_JOBS" ]; then
-      wait
-      CM_RUN=0
+      set -- $CM_PIDS
+      wait "$1" || :
+      shift
+      CM_PIDS="$*"
+      CM_RUN=$((CM_RUN - 1))
    fi
 }
 cm_flush() {
    wait
+   CM_PIDS=
    CM_RUN=0
    for cm_f in "$CM_TMP"/*.out; do
       [ -e "$cm_f" ] || continue
