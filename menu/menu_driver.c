@@ -6105,6 +6105,7 @@ unsigned menu_event(
    static bool list_started                        = false;
    static bool holding                             = false;
    static unsigned ignored_mouse_buttons           = 0;
+   static unsigned ignored_touch_buttons           = 0;
    static bool mouse_poll_paused                   = false;
    static bool touch_overlaps_click                = false;
    static bool touch_poll_paused                   = false;
@@ -6266,15 +6267,6 @@ unsigned menu_event(
                overlay_active,
                &mouse_hw_state);
 
-      /* Mask buttons held across resume before choosing a device.
-       * Otherwise even an inhibited click can steal a touch or
-       * cancel a drag. Each button becomes usable on release. */
-      if (mouse_poll_paused)
-         ignored_mouse_buttons = MENU_INP_PTR_FLG_PRESS_SELECT
-                               | MENU_INP_PTR_FLG_PRESS_CANCEL;
-      ignored_mouse_buttons &= mouse_hw_state.flags;
-      mouse_hw_state.flags &= ~ignored_mouse_buttons;
-
       /* Read touchscreen
        * Note: Could forgo this if mouse is currently active,
        * but this is 'cleaner' code... (if performance is a
@@ -6288,6 +6280,20 @@ unsigned menu_event(
                pointer_enabled,
                input_touch_scale,
                &touchscreen_hw_state);
+
+      /* Ignore buttons held across resume on their own device.
+       * A global inhibit would also swallow fresh presses from
+       * the other device. Each button becomes usable on release. */
+      if (mouse_poll_paused)
+         ignored_mouse_buttons = MENU_INP_PTR_FLG_PRESS_SELECT
+                               | MENU_INP_PTR_FLG_PRESS_CANCEL;
+      if (touch_poll_paused)
+         ignored_touch_buttons = MENU_INP_PTR_FLG_PRESS_SELECT
+                               | MENU_INP_PTR_FLG_PRESS_CANCEL;
+      ignored_mouse_buttons &= mouse_hw_state.flags;
+      ignored_touch_buttons &= touchscreen_hw_state.flags;
+      mouse_hw_state.flags       &= ~ignored_mouse_buttons;
+      touchscreen_hw_state.flags &= ~ignored_touch_buttons;
 
 #ifdef HAVE_OPENXR
       headset_on = menu_input_get_headset_hw_state(p_disp, menu,
@@ -6355,16 +6361,6 @@ unsigned menu_event(
          memcpy(pointer_hw_state, &mouse_hw_state, sizeof(menu_input_pointer_hw_state_t));
       else if (menu_input->pointer.type == MENU_POINTER_TOUCHSCREEN)
          memcpy(pointer_hw_state, &touchscreen_hw_state, sizeof(menu_input_pointer_hw_state_t));
-
-      /* Ignore a touch already held when touch polling resumes. */
-      if (touch_poll_paused && !(mouse_hw_state.flags & MENU_INP_PTR_FLG_ACTIVE)
-            && (touchscreen_hw_state.flags & MENU_INP_PTR_FLG_ACTIVE))
-      {
-         if (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT)
-            menu_input->select_inhibit = true;
-         if (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_CANCEL)
-            menu_input->cancel_inhibit = true;
-      }
 
       /* A press held as the menu changes window, down where it goes,
        * down as it opens, or let go while it was closed, is no tap or

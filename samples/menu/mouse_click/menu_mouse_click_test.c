@@ -725,6 +725,44 @@ static void lane_touch_after_mouse_drag(void)
    held.touch = false;
    frames(10);
    CHECK(stack_depth() == depth, "resuming the mouse turned a drag into a tap");
+
+   /* A finger held across touch resume must not inhibit the mouse. */
+   CHECK(point_at(0) && point_at((unsigned)row),
+         "could not target Settings before touch resume");
+   settings->bools.menu_pointer_enable = false;
+   held.touch = true;
+   frames(3);
+   settings->bools.menu_pointer_enable = true;
+   frames(3);
+   held.left = true;
+   frames(3);
+   CHECK(pointer->type == MENU_POINTER_MOUSE
+         && (pointer->flags & MENU_INP_PTR_FLG_PRESSED),
+         "resumed touch blocked mouse down");
+   held.left = false;
+   frames(10);
+   CHECK(stack_depth() == depth + 1, "resumed touch swallowed the mouse click");
+   held.touch = false;
+   frames(10);
+   CHECK(stack_depth() == depth + 1, "lifting a resumed touch changed the menu");
+   if (stack_depth() > depth)
+      click(true, 3);
+
+   settings->bools.menu_pointer_enable = false;
+   held.touch = true;
+   frames(3);
+   settings->bools.menu_pointer_enable = true;
+   frames(3);
+   held.left = true;
+   frames(3);
+   held.y = (int16_t)(height * 3 / 4);
+   frames(3);
+   CHECK(pointer->flags & MENU_INP_PTR_FLG_DRAGGED,
+         "resumed touch blocked a mouse drag");
+   held.touch = false;
+   held.left = false;
+   frames(10);
+   CHECK(stack_depth() == depth, "touch resume turned a mouse drag into a click");
    if (had == failures)
       fprintf(stderr, "[pass] touch takes over from a disabled mouse drag\n");
 }
