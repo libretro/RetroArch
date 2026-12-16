@@ -643,6 +643,13 @@ enum materialui_handle_flags
    MUI_FLAG_FIRST_FRAME                     = (1 << 30)
 };
 
+enum materialui_directory_kind
+{
+   MUI_DIRECTORY_NORMAL,
+   MUI_DIRECTORY_ARCHIVE_ROOT,
+   MUI_DIRECTORY_ARCHIVE_MEMBER
+};
+
 typedef struct materialui_handle
 {
    /* Pointer info */
@@ -657,6 +664,7 @@ typedef struct materialui_handle
    bool browser_preview;
    bool browser_thumbnails_enabled;
    bool browser_archived;
+   enum materialui_directory_kind browser_directory_kind;
    unsigned browser_pane_width;
    /* Use common tickers for all text
     * > Simplifies configuration and
@@ -4831,6 +4839,21 @@ static void materialui_request_browser_media(materialui_handle_t *mui, bool musi
             config_get_ptr()->uints.gfx_thumbnail_upscale_threshold);
 }
 
+/* The selected path can change before the next layout pass. Only
+ * reuse archive information for the exact directory we resolved. */
+static enum materialui_directory_kind materialui_directory_kind_for_path(
+      const char *path)
+{
+   if (path && *path)
+   {
+      if (path_is_compressed_file(path))
+         return MUI_DIRECTORY_ARCHIVE_ROOT;
+      if (path_contains_compressed_file(path))
+         return MUI_DIRECTORY_ARCHIVE_MEMBER;
+   }
+   return MUI_DIRECTORY_NORMAL;
+}
+
 static void materialui_browser_update(materialui_handle_t *mui,
       struct menu_state *menu_st, bool opening)
 {
@@ -4842,7 +4865,9 @@ static void materialui_browser_update(materialui_handle_t *mui,
    char history_dir[DIR_MAX_LENGTH];
    gfx_media_playback_state_t state;
    bool viewing = opening || (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS);
-   bool music_view;
+   bool music_view = false;
+   bool same_directory = false;
+   enum materialui_directory_kind kind = MUI_DIRECTORY_NORMAL;
    bool music_placeholder = false;
    mui->browser_preview = false;
    /* A missing browser file will never publish a playback target.
@@ -4873,11 +4898,15 @@ static void materialui_browser_update(materialui_handle_t *mui,
                || music))
       {
          const char *parent = stack->list[stack->size - 1].path;
-         if ((!path_is_compressed_file(parent) && !path_contains_compressed_file(parent))
+         same_directory = string_is_equal(parent, mui->browser_directory);
+         kind = same_directory ? mui->browser_directory_kind
+               : materialui_directory_kind_for_path(parent);
+         if (kind == MUI_DIRECTORY_NORMAL
                || (type != IMAGE_TYPE_NONE && type != IMAGE_TYPE_MP4 && type != IMAGE_TYPE_WEBM))
          {
             directory = parent;
             name = item->path;
+            music_view = viewing && music;
             /* A mixed folder may already have a pane. Its music icon
              * can open a track even when no artwork reader exists. */
             music_placeholder = music && !task_image_art_path(name);
@@ -4900,6 +4929,9 @@ static void materialui_browser_update(materialui_handle_t *mui,
       fill_pathname_basedir(history_dir, name, sizeof(history_dir));
       directory = history_dir;
       name = path_basename(name);
+      same_directory = string_is_equal(directory, mui->browser_directory);
+      kind = same_directory ? mui->browser_directory_kind
+            : materialui_directory_kind_for_path(directory);
    }
    if (!directory || !*directory || !name || !*name)
    {
@@ -4917,9 +4949,7 @@ static void materialui_browser_update(materialui_handle_t *mui,
     * must require a new tap, even if the filename is unchanged. */
    if (mui->pointer_press_in_preview && !mui->browser_preview)
       mui->pointer_press_cancelled = true;
-   music_view = viewing
-      && menu_media_music_supported(name);
-   if (!string_is_equal(directory, mui->browser_directory)
+   if (!same_directory
          || !string_is_equal(name, mui->browser_name)
          || music_view != (mui->browser_thumbnail.music_player != NULL))
    {
@@ -4936,7 +4966,8 @@ static void materialui_browser_update(materialui_handle_t *mui,
       mui->browser_preview_due = 0;
       strlcpy(mui->browser_directory, directory, sizeof(mui->browser_directory));
       strlcpy(mui->browser_name, name, sizeof(mui->browser_name));
-      if (path_is_compressed_file(directory))
+      mui->browser_directory_kind = kind;
+      if (kind == MUI_DIRECTORY_ARCHIVE_ROOT)
          fill_pathname_join_delim(mui->browser_path, directory, name, '#', sizeof(mui->browser_path));
       else
          fill_pathname_join_special(mui->browser_path, directory, name, sizeof(mui->browser_path));
@@ -10411,8 +10442,7 @@ static unsigned materialui_browser_pane_width(materialui_handle_t *mui,
    if (!parent || !*parent)
       return 0;
    /* Compact rows need the same archive check even without a pane. */
-   mui->browser_archived = path_is_compressed_file(parent)
-         || path_contains_compressed_file(parent);
+   mui->browser_archived = materialui_directory_kind_for_path(parent) != MUI_DIRECTORY_NORMAL;
    if (width < rail + 15 * mui->icon_size
          || VIDEO_SCALE_H(mui->last_dims) < 6 * mui->icon_size)
       return 0;

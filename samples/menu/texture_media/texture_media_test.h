@@ -1741,6 +1741,36 @@ int main(int argc,char **argv)
                   materialui_reserve_inline_preview(viewer, FILE_TYPE_MOVIE, list->list[0].path));
             viewer->browser_pane_width = pane;
          }
+         {
+            size_t selected = menu_st->selection_ptr;
+            char *movie = list->list[0].path;
+            menu_st->selection_ptr = 0;
+            viewer->browser_thumbnails_enabled = false;
+            parent->path = (char*)"media.zip";
+            list->list[0].type = FILE_TYPE_IMAGEVIEWER;
+            list->list[0].path = (char*)"first.png";
+            materialui_browser_update(viewer, menu_st, false);
+            list->list[0].path = (char*)"second.png";
+            materialui_browser_update(viewer, menu_st, false);
+            CHECK("another image at the archive root keeps the archive separator",
+                  string_is_equal(viewer->browser_path, "media.zip#second.png"));
+            parent->path = (char*)"media.zip#folder";
+            materialui_browser_update(viewer, menu_st, false);
+            CHECK("an archive subfolder uses a normal path separator",
+                  string_is_equal(viewer->browser_path, "media.zip#folder/second.png")
+                  || string_is_equal(viewer->browser_path, "media.zip#folder\\second.png"));
+            list->list[0].type = FILE_TYPE_MOVIE;
+            list->list[0].path = movie;
+            materialui_browser_update(viewer, menu_st, false);
+            CHECK("switching to a movie inside the same archive clears the path",
+                  !*viewer->browser_path);
+            parent->path = directory;
+            materialui_browser_update(viewer, menu_st, false);
+            CHECK("the same movie resolves outside the archive",
+                  string_is_equal(viewer->browser_name, movie));
+            viewer->browser_thumbnails_enabled = true;
+            menu_st->selection_ptr = selected;
+         }
          list->list[0] = saved;
          list->size = count;
          viewer->last_dims = dims;
