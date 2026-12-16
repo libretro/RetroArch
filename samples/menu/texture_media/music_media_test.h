@@ -608,6 +608,36 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
             MUSIC_REQUIRE(menu_st->selection_ptr == selected && !test_showing(mui));
             puts("PASS: appending a file preserves a press on an existing row");
 
+            /* A new row under a held pointer needs a fresh press. */
+            {
+               unsigned blank_y = 720 - VIDEO_SCALE_H(mui->nav_bar_layout_dims)
+                     - mui->status_bar.height - 32;
+               unsigned added = (unsigned)rows->size;
+               unsigned idx;
+               for (idx = 0; idx < added; idx++)
+                  MUSIC_REQUIRE(!materialui_pointer_on_row(mui->scroll_y, rows,
+                        idx, edge / 2, blank_y, header));
+               materialui_pointer_down(mui, edge / 2, blank_y, 0, NULL, NULL, 0);
+               MUSIC_REQUIRE(!mui->pointer_outside_list && !mui->pointer_press_cancelled);
+               MUSIC_REQUIRE(file_list_append(rows, "new.wav", "", FILE_TYPE_MUSIC, 0, 0));
+               materialui_list_insert(mui, rows, "new.wav", "", "", added, FILE_TYPE_MUSIC);
+               replacement = (materialui_node_t*)rows->list[added].userdata;
+               MUSIC_REQUIRE(replacement);
+               replacement->y = mui->scroll_y + blank_y - header - 32;
+               replacement->entry_width = edge;
+               replacement->entry_height = 64;
+               materialui_pointer_up(mui, edge / 2, blank_y, added,
+                     MENU_INPUT_GESTURE_SHORT_PRESS, NULL, &entry, 0);
+               MUSIC_REQUIRE(menu_st->selection_ptr == selected);
+               materialui_pointer_down(mui, edge / 2, blank_y, 0, NULL, NULL, 0);
+               materialui_pointer_up(mui, edge / 2, blank_y, added,
+                     MENU_INPUT_GESTURE_SHORT_PRESS, NULL, &entry, 0);
+               MUSIC_REQUIRE(menu_st->selection_ptr == added);
+               menu_st->selection_ptr = selected;
+               file_list_pop(rows, NULL);
+               puts("PASS: a file appearing in empty space requires a fresh press");
+            }
+
             /* Sorting the appended item into the tap target invalidates it. */
             rows->list[selected].userdata = &row;
             materialui_pointer_down(mui, edge / 2, row_y, 0, NULL, NULL, 0);
