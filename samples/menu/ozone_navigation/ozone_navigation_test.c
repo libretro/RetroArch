@@ -405,6 +405,76 @@ static void check_more(ozone_handle_t *ozone)
       ozone->more_items[i].label = NULL;
 }
 
+static void check_more_ticker(ozone_handle_t *ozone)
+{
+   gfx_animation_t *p_anim = anim_get_ptr();
+   uint64_t saved_idx = p_anim->ticker_idx;
+   uint64_t saved_pixel_idx = p_anim->ticker_pixel_idx;
+   gfx_animation_ctx_ticker_t plain;
+   gfx_animation_ctx_ticker_smooth_t smooth;
+   char text[64];
+   unsigned offset = 0;
+   memset(ozone, 0, sizeof(*ozone));
+   ozone->more_ticker_selection = OZONE_ENTRY_NONE;
+   ozone->fonts.footer.glyph_width = 8;
+   p_anim->ticker_idx = 1000;
+   p_anim->ticker_pixel_idx = 10000;
+   plain.idx = ozone_more_ticker_index(ozone, p_anim, false);
+   plain.type_enum = TICKER_TYPE_LOOP;
+   plain.spacer = NULL;
+   plain.selected = true;
+   plain.len = 10;
+   plain.str = "Fullscreen thumbnails";
+   plain.s = text;
+   plain.s_len = sizeof(text);
+   gfx_animation_ticker(&plain);
+   CHECK(strncmp(text, "Fullscreen", 10) == 0,
+         "new More focus starts the character ticker inside its label");
+   smooth.idx = ozone_more_ticker_index(ozone, p_anim, true);
+   smooth.font = NULL;
+   smooth.font_scale = 1.0f;
+   smooth.glyph_width = 8;
+   smooth.type_enum = TICKER_TYPE_LOOP;
+   smooth.spacer = NULL;
+   smooth.selected = true;
+   smooth.field_width = 80;
+   smooth.src_str = plain.str;
+   smooth.dst_str = text;
+   smooth.dst_str_len = sizeof(text);
+   smooth.x_offset = &offset;
+   smooth.dst_str_width = NULL;
+   gfx_animation_ticker_smooth(&smooth);
+   CHECK(strncmp(text, "Fullscreen", 10) == 0 && !offset,
+         "new More focus starts the pixel ticker inside its label");
+   p_anim->ticker_idx++;
+   p_anim->ticker_pixel_idx += 8;
+   CHECK(!ozone_more_ticker_index(ozone, p_anim, false)
+         && !ozone_more_ticker_index(ozone, p_anim, true),
+         "new labels move before their beginning can be read");
+   p_anim->ticker_idx += 3;
+   p_anim->ticker_pixel_idx += 24;
+   CHECK(ozone_more_ticker_index(ozone, p_anim, false) == 2
+         && ozone_more_ticker_index(ozone, p_anim, true) == 16,
+         "unchanged focus restarts the label on every frame");
+   ozone->more_selection = 1;
+   CHECK(!ozone_more_ticker_index(ozone, p_anim, false)
+         && !ozone_more_ticker_index(ozone, p_anim, true),
+         "moving focus does not restart both ticker modes");
+   CHECK(p_anim->ticker_idx == 1004 && p_anim->ticker_pixel_idx == 10032,
+         "More focus resets tickers in the covered menu");
+   p_anim->ticker_idx += 4;
+   p_anim->ticker_pixel_idx += 32;
+   ozone->last_scale_factor = 1;
+   ozone->more_open = false;
+   ozone_layout_footer(ozone, 640, 40, 35, 1.6f, 51, false);
+   ozone->more_open = true;
+   CHECK(!ozone_more_ticker_index(ozone, p_anim, false)
+         && !ozone_more_ticker_index(ozone, p_anim, true),
+         "reopening More keeps a previous label's scroll position");
+   p_anim->ticker_idx = saved_idx;
+   p_anim->ticker_pixel_idx = saved_pixel_idx;
+}
+
 static void check_more_hover(ozone_handle_t *ozone)
 {
    int x, y;
@@ -590,6 +660,7 @@ int main(void)
    check_cover_wrap(ozone);
    check_more(ozone);
    check_more_hover(ozone);
+   check_more_ticker(ozone);
    check_primary_fit(ozone);
    free(ozone);
    if (failures)

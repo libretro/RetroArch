@@ -848,6 +848,8 @@ struct ozone_handle
    bool compact_sidebar;
    bool hide_thumbnail_bar;
    bool reduce_motion;
+   uint64_t more_ticker_start;
+   uint64_t more_ticker_pixel_start;
    struct
    {
       const char *label;
@@ -855,6 +857,7 @@ struct ozone_handle
    } more_items[14];
    size_t more_count;
    size_t more_selection;
+   size_t more_ticker_selection;
    size_t more_first;
    size_t more_target_selection;
    size_t more_target_category;
@@ -10290,6 +10293,23 @@ static void ozone_more_speak(ozone_handle_t *ozone, bool opening)
 #endif
 }
 
+static uint64_t ozone_more_ticker_index(ozone_handle_t *ozone,
+      const gfx_animation_t *p_anim, bool smooth)
+{
+   uint64_t index;
+   uint64_t delay = smooth ? (uint64_t)ozone->fonts.footer.glyph_width * 2 : 2;
+   if (ozone->more_ticker_selection != ozone->more_selection)
+   {
+      ozone->more_ticker_selection = ozone->more_selection;
+      ozone->more_ticker_start = p_anim->ticker_idx;
+      ozone->more_ticker_pixel_start = p_anim->ticker_pixel_idx;
+   }
+   index = smooth ? p_anim->ticker_pixel_idx - ozone->more_ticker_pixel_start
+         : p_anim->ticker_idx - ozone->more_ticker_start;
+   /* Hold the beginning for two character steps at the configured speed. */
+   return index > delay ? index - delay : 0;
+}
+
 static bool ozone_more_close_hit(const ozone_handle_t *ozone, int x, int y)
 {
    return x >= ozone->more_x + ozone->more_width - ozone->more_header_height
@@ -11402,6 +11422,7 @@ static void *ozone_init(void **userdata, bool video_is_threaded)
       goto error;
 
    ozone->reduce_motion = settings->bools.ozone_reduce_motion;
+   ozone->more_ticker_selection = OZONE_ENTRY_NONE;
    retro_atomic_ptr_init(&ozone->pending_theme, NULL);
    *userdata = ozone;
 
@@ -13918,7 +13939,10 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
    ozone->footer_labels.more.x = x;
    /* The panel borrows these immutable strings; freeze its actions until closed. */
    if (!ozone->more_open)
+   {
       ozone->more_count = 0;
+      ozone->more_ticker_selection = OZONE_ENTRY_NONE;
+   }
    ozone->footer_labels.ok.show   = true;
    ozone->footer_labels.back.show = true;
    for (i = 0; i < ARRAY_SIZE(labels); i++)
@@ -15014,11 +15038,14 @@ static void ozone_draw_more(ozone_handle_t *ozone, const uintptr_t *icons_tex,
       ticker.src_str = ozone->more_items[idx].label;
       if ((video_info->menu.flags & VIDEO_MENU_FLAG_TICKER_SMOOTH)
             || !ozone->fonts.footer.glyph_width)
+      {
+         ticker.idx = ozone_more_ticker_index(ozone, p_anim, true);
          gfx_animation_ticker_smooth(&ticker);
+      }
       else
       {
          gfx_animation_ctx_ticker_t plain;
-         plain.idx = p_anim->ticker_idx;
+         plain.idx = ozone_more_ticker_index(ozone, p_anim, false);
          plain.type_enum = ticker.type_enum;
          plain.spacer = NULL;
          plain.selected = ticker.selected;
