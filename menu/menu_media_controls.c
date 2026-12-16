@@ -131,7 +131,6 @@ static bool menu_media_controls_open_settings(void *user, bool shaders)
    media->settings_parent = (uintptr_t)stack->list[stack->size - 1].path;
    media->settings_open = true;
    media->settings_picture = media->controls.target.image;
-   media->statusbars_active = false;
    if (generic_action_ok_displaylist_push(NULL, NULL,
             shaders ? msg_hash_to_str(MENU_ENUM_LABEL_SHADER_OPTIONS) : "", 0,
             menu_st->selection_ptr, 0, shaders ? ACTION_OK_DL_PUSH_DEFAULT
@@ -140,6 +139,7 @@ static bool menu_media_controls_open_settings(void *user, bool shaders)
       media->settings_open = false;
       return false;
    }
+   media->statusbars_active = false;
    menu_media_display_publish(media, true);
    gfx_media_controls_reset(&media->controls);
    media->controls.settings_preview = true;

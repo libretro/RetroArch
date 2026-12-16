@@ -976,7 +976,8 @@ static void settings_button(void)
    lists.menu_stack = stack; lists.menu_stack_size = 1;
    test_menu.entries.list = &lists;
    CHECK(file_list_append(stack[0], "/shows", "", FILE_TYPE_DIRECTORY, 0, 0));
-   player.available = true;
+   player.available = player.state.seekable = true;
+   player.state.duration_us = 10000000;
    media.settings_hide = settings_hide;
    media.settings_show = settings_show;
    media.settings_user = &test_menu;
@@ -993,6 +994,10 @@ static void settings_button(void)
       CHECK(media.controls.layout.button_count == 7);
       if (!paused)
       {
+         gfx_media_controls_pointer(&media.controls, 0, 0, false, true, 1);
+         gfx_media_controls_pointer(&media.controls, 320,
+               media.controls.layout.timeline.y + 1, true, true, 1);
+         CHECK(media.controls.dragging);
          media.controls.row_focus = true;
          media.controls.focus = 6;
          CHECK(gfx_media_controls_action(&media.controls, GFX_MEDIA_ACTIVATE, 2));
@@ -1008,6 +1013,7 @@ static void settings_button(void)
       CHECK(settings_opened == paused + 1 && settings_hidden == paused + 1);
       CHECK(player.state.paused == (paused != 0));
       CHECK(!media.controls.held && !media.controls.row_focus);
+      CHECK(!media.controls.dragging && !player.seeks);
       CHECK(gfx_media_controls_consume(&media.mailbox, &view));
       CHECK(view.settings_preview && !view.visible);
       menu_media_controls_context_reset(&media, true);
@@ -1041,10 +1047,14 @@ static void settings_button(void)
       CHECK(gfx_media_controls_consume(&media.mailbox, &view));
       CHECK(!view.settings_preview && view.visible);
    }
+   menu_media_controls_update(&media, &target, 640, 480, NULL, 4000000);
+   CHECK(media.statusbars_active && media.controls.statusbars_hidden);
    settings_refused = true;
-   CHECK(!gfx_media_controls_action(&media.controls, GFX_MEDIA_SETTINGS, 5));
+   CHECK(!gfx_media_controls_action(&media.controls, GFX_MEDIA_SETTINGS, 4000000));
    CHECK(settings_opened == 3 && settings_hidden == 2 && player.state.paused);
    CHECK(!menu_media_controls_settings_active(&media));
+   menu_media_controls_update(&media, &target, 640, 480, NULL, 4000001);
+   CHECK(media.statusbars_active && media.controls.statusbars_hidden);
    settings_refused = false;
    menu_media_controls_cancel(&media);
    file_list_free(stack[0]);
