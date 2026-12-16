@@ -648,6 +648,51 @@ static void lane_reenable_touch(void)
       fprintf(stderr, "[pass] touchscreen taps survive independent mouse toggles\n");
 }
 
+static void lane_touch_after_mouse_drag(void)
+{
+   settings_t *settings = config_get_ptr();
+   menu_input_pointer_t *pointer = &menu_state_get_ptr()->input_state.pointer;
+   unsigned height = VIDEO_SCALE_H(disp_get_ptr()->framebuf_dims);
+   int row = entry_index("settings");
+   size_t depth = stack_depth();
+   unsigned had = failures;
+
+   if (!height || row < 0 || !point_at(0) || !point_at((unsigned)row))
+   {
+      CHECK(false, "could not target Settings before disabling the mouse");
+      return;
+   }
+
+   held.touch_y = (int16_t)((int)(((unsigned)held.y * 65535 + height / 2) / height) - 32767);
+   held.left = true;
+   frames(3);
+   held.y = (int16_t)(height * 3 / 4);
+   frames(3);
+   CHECK(pointer->flags & MENU_INP_PTR_FLG_DRAGGED, "mouse drag did not start");
+
+   /* Touch down on the same poll that stops reading the mouse. */
+   settings->bools.menu_mouse_enable = false;
+   held.touch = true;
+   frames(3);
+   CHECK(pointer->type == MENU_POINTER_TOUCHSCREEN
+         && (pointer->flags & MENU_INP_PTR_FLG_PRESSED)
+         && !(pointer->flags & MENU_INP_PTR_FLG_DRAGGED)
+         && pointed_entry() == (unsigned)row, "touch inherited the mouse drag");
+   held.touch = false;
+   frames(10);
+   CHECK(stack_depth() == depth + 1, "interrupted mouse drag blocked the first tap");
+
+   settings->bools.menu_mouse_enable = true;
+   frames(3);
+   held.left = false;
+   frames(10);
+   CHECK(stack_depth() == depth + 1, "resuming the mouse replayed a cancelled drag");
+   if (stack_depth() > depth)
+      click(true, 3);
+   if (had == failures)
+      fprintf(stderr, "[pass] touch takes over from a disabled mouse drag\n");
+}
+
 static void lane_disable_during_drag(void)
 {
    settings_t *settings = config_get_ptr();
@@ -750,6 +795,7 @@ int main(int argc, char *argv[])
    lane_reenable_mouse(false);
    lane_reenable_mouse(true);
    lane_reenable_touch();
+   lane_touch_after_mouse_drag();
    config_get_ptr()->bools.menu_pointer_enable = false;
    lane_disable_during_drag();
 
