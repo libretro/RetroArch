@@ -1280,6 +1280,23 @@ int main(int argc,char **argv)
                && menu_st->input_state.pointer.y_accel == 0.0f
                && (menu_st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED));
          menu_st->flags &= ~MENU_ST_FLAG_INP_DLG_KB_DISPLAY;
+         {
+            menu_handle_t *menu = menu_st->driver_data;
+            const char *saved_text = menu->menu_state_text;
+            uint64_t saved_state = menu->state;
+            menu->menu_state_text = "Help";
+            BIT64_SET(menu->state, MENU_STATE_RENDER_MESSAGEBOX);
+            viewer->flags |= MUI_FLAG_SCROLLBAR_DRAGGED;
+            menu_st->input_state.pointer.y_accel = 6.0f;
+            materialui_render(viewer, VIDEO_SCALE_PACK(640, 480), false);
+            CHECK("message box releases the scrollbar and isolates the drag",
+                  !(viewer->flags & MUI_FLAG_SCROLLBAR_DRAGGED)
+                  && !(viewer->pointer.flags & MENU_INP_PTR_FLG_DRAGGED)
+                  && menu_st->input_state.pointer.y_accel == 0.0f
+                  && (menu_st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED));
+            menu->menu_state_text = saved_text;
+            menu->state = saved_state;
+         }
          menu_st->input_state.pointer.type = MENU_POINTER_DISABLED;
          viewer->ignore_launch_press = true;
          viewer->media.settings_returning = true;

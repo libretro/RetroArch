@@ -4931,6 +4931,7 @@ static void materialui_render(void *data,
    float scroll_y_max;
    float overscroll_max;
    bool list_drag_active;
+   bool dialog_active;
    bool defer_browser_update;
    uint32_t pointer_target;
    /* c.f. https://gcc.gnu.org/bugzilla/show_bug.cgi?id=323
@@ -5099,9 +5100,13 @@ static void materialui_render(void *data,
 
    /* Read pointer state */
    menu_input_get_pointer_state(&mui->pointer);
-   /* The keyboard owns pointer releases and may interrupt a grab.
-    * Discard list inertia without consuming the keyboard gesture. */
-   if (menu_st->flags & MENU_ST_FLAG_INP_DLG_KB_DISPLAY)
+   /* Match menu_driver's release routing. Drop list inertia but
+    * leave the live gesture available to the dialog. */
+   dialog_active = (menu_st->flags & MENU_ST_FLAG_INP_DLG_KB_DISPLAY)
+         || (menu_st->driver_data
+             && BIT64_GET(menu_st->driver_data->state, MENU_STATE_RENDER_MESSAGEBOX)
+             && *MENU_STATE_TEXT(menu_st->driver_data));
+   if (dialog_active)
    {
       materialui_cancel_pointer_press(mui);
       menu_input->pointer.y_accel = 0.0f;
@@ -5110,7 +5115,7 @@ static void materialui_render(void *data,
       materialui_cancel_pointer_press(mui);
    /* Keep cancelled gestures out of both scrolling and pressed-state
     * feedback. Leave live input intact for release dispatch. */
-   if ((menu_st->flags & MENU_ST_FLAG_INP_DLG_KB_DISPLAY)
+   if (dialog_active
          || (mui->pointer_press_active && mui->pointer_press_cancelled))
    {
       mui->pointer.flags &= ~(MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED);
