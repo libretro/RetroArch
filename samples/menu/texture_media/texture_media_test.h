@@ -1859,6 +1859,22 @@ int main(int argc,char **argv)
       CHECK("a fresh scrub works immediately after dialog dismissal",
             viewer->media.controls.dragging);
       {
+         void *target = viewer->media.controls.target.user;
+         menu_st->flags |= MENU_ST_FLAG_INP_DLG_KB_DISPLAY;
+         menu_st->input_state.pointer.flags = MENU_INP_PTR_FLG_PRESSED;
+         materialui_render(viewer, viewer->last_dims, false);
+         CHECK("keyboard cancels the scrub but keeps the active movie",
+               target && viewer->media.controls.target.user == target
+               && viewer->media.fullscreen && !viewer->media.controls.dragging
+               && !viewer->media.controls.held);
+         menu_st->flags &= ~MENU_ST_FLAG_INP_DLG_KB_DISPLAY;
+         menu_st->input_state.pointer.flags = 0;
+         test_release(viewer, x, y);
+         materialui_pointer_down(viewer, x, y, 0, NULL, NULL, 0);
+         CHECK("the timeline accepts a fresh press as the keyboard closes",
+               viewer->media.controls.dragging);
+      }
+      {
          gfx_media_controls_t *controls = &viewer->media.controls;
          gfx_media_rect_t play = controls->layout.buttons[0];
          int64_t middle = controls->drag_us;

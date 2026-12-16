@@ -5156,9 +5156,10 @@ static void materialui_render(void *data,
    {
       gfx_thumbnail_t *primary = NULL, *secondary = NULL;
       menu_input_pointer_t controls_pointer = mui->pointer;
+      /* The keyboard takes pointer input without closing the viewer.
+       * Keep its playback target and continuous playback queue alive. */
       bool shown = (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
-         && !(mui->flags & MUI_FLAG_SHOW_SCREENSAVER)
-         && !menu_input_dialog_get_display_kb();
+         && !(mui->flags & MUI_FLAG_SHOW_SCREENSAVER);
       if (shown)
          materialui_get_selected_thumbnails(mui, menu_st->selection_ptr,
                &primary, &secondary);
