@@ -10343,6 +10343,16 @@ static void gl3_texture_load(gl3_t *gl, const struct texture_image *ti,
          *id = gl_planar_load_deferred(&gl->planar, ti,
                filter_type != TEXTURE_FILTER_NEAREST
                && filter_type != TEXTURE_FILTER_MIPMAP_NEAREST, true);
+      if (*id)
+      {
+         /* A slang chain samples its source with a mip filter: the one
+          * level this is resolved to has to make it complete */
+         GLint bound = 0;
+         glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+         glBindTexture(GL_TEXTURE_2D, *id);
+         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+         glBindTexture(GL_TEXTURE_2D, (GLuint)bound);
+      }
 #endif
    }
    else

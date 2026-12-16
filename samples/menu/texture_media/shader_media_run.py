@@ -9,6 +9,7 @@ import zlib
 
 p = argparse.ArgumentParser()
 p.add_argument('--video-driver', choices=('glcore', 'vulkan', 'gl'), default='glcore')
+p.add_argument('--movie', help='an orange movie to shade in place of the red picture')
 p.add_argument('--deferred', action='store_true',
                help='load the external preset over frames, as RetroArch does by default')
 a, extra = p.parse_known_args()
@@ -60,8 +61,11 @@ with tempfile.TemporaryDirectory(prefix='media-shaders-') as tmp:
     for name, colour in [('invert', 'vec3(1.0) - ' + sample + '.rgb'), ('blue', sample + '.bgr')]:
         (dst / (name + '.' + ext)).write_text(source.replace('COLOUR', colour))
         (dst / (name + '.' + ext + 'p')).write_text('shaders = "1"\nshader0 = "' + name + '.' + ext + '"\n')
+    if a.movie:
+        image = Path(a.movie).resolve()
     subprocess.run([sys.executable, str(root / 'samples/menu/rgui_media/run.py'), str(image),
                     '--external', '--driver', 'ozone', '--video-driver', a.video_driver,
                     '--shader-preset', str(dst / ('invert.' + ext + 'p')),
                     '--shader-reload', str(dst / ('blue.' + ext + 'p'))]
-                   + (['--shader-deferred'] if a.deferred else []) + extra, check=True)
+                   + (['--shader-deferred'] if a.deferred else [])
+                   + (['--shader-movie'] if a.movie else []) + extra, check=True)

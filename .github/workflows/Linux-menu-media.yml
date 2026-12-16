@@ -212,6 +212,19 @@ jobs:
         run: |
           ffmpeg -v error -y -f lavfi -i "testsrc2=size=320x240:rate=30,hue=h=90*t" -t 3 -c:v libvpx -deadline realtime -cpu-used 8 -g 90 -auto-alt-ref 0 samples/menu/rgui_media/window-toggle.webm
           ffmpeg -v error -y -f lavfi -i "color=orange:size=320x240:rate=30" -t 3 -c:v libvpx -deadline realtime -cpu-used 8 -g 90 -auto-alt-ref 0 samples/menu/rgui_media/settings-preview.webm
+      - name: Movie shaders, toggle and hotkeys as for a picture
+        run: |
+          set -eu
+          movie=samples/menu/rgui_media/settings-preview.webm
+          for driver in ozone xmb materialui; do
+            for load in '' --deferred; do
+              xvfb-run -a python3 samples/menu/texture_media/shader_media_run.py --c89 --video-driver gl --driver "$driver" --movie "$movie" $load
+              xvfb-run -a python3 samples/menu/texture_media/shader_media_run.py --c89 --video-driver glcore --driver "$driver" --movie "$movie" $load
+            done
+          done
+          for driver in ozone xmb glui; do
+            xvfb-run -a python3 samples/menu/texture_media/picture_shaders_e2e.py ./retroarch --driver "$driver" --movie "$movie"
+          done
       - name: External media starts without browser frames and recovers from failure
         run: |
           set -eu

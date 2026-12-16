@@ -10,6 +10,7 @@ p.add_argument('--cold-reset',action='store_true',help='reinitialize video while
 p.add_argument('--audio-latency',type=int)
 p.add_argument('--shader-preset', help='invert preset for the red-image shader regression')
 p.add_argument('--shader-reload', help='blue preset applied through the external shader manager')
+p.add_argument('--shader-movie', action='store_true', help='the shaded fixture is an orange movie, not the red picture')
 p.add_argument('--shader-deferred', action='store_true', help='build the reloaded preset over frames, as the default configuration does')
 p.add_argument('--audio-sync',choices=['true','false'])
 p.add_argument('--validation',action='store_true',help='enable Vulkan validation and fail on any VUID')
@@ -126,6 +127,7 @@ with tempfile.TemporaryDirectory(prefix='rgui-media-') as temp:
  if music_previous:
   env['MEDIA_TEST_MUSIC_PREVIOUS']=str(music_previous)
   env['MEDIA_TEST_MUSIC_NEXT']=str(music_next)
+ if a.shader_movie:env['MEDIA_TEST_SHADER_MOVIE']='1'
  if a.shader_preset:
   env['MEDIA_TEST_SHADER_PRESET']=str(Path(a.shader_preset).resolve())
   env['MEDIA_TEST_SHADER_RELOAD']=str(Path(a.shader_reload).resolve())
