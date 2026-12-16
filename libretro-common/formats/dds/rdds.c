@@ -87,6 +87,7 @@
  * DX10 Y210/Y216 use the same preview with little-endian 16-bit Y/U/Y/V
  * words. Y210 ignores each word's low six bits; Y216 uses all bits.
  * Colour conversion retains that precision until final RGB rounding.
+ * Legacy Y210/Y216 FourCCs select the same layouts and opaque output.
  * DX10 R1_UNORM reads MSB-first red bits with zero G/B and opaque alpha;
  * partial final bytes and padded rows are supported.
  * DX10 RGBA16 UNORM and legacy FourCC 36 use each channel's high byte;
@@ -1980,6 +1981,10 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
          rdds_dxgi_masks(13, out);
       else if (fourcc == 36) /* D3DFMT_A16B16G16R16 */
          rdds_dxgi_masks(11, out);
+      else if (fourcc == RDDS_FOURCC('Y','2','1','0')
+            || fourcc == RDDS_FOURCC('Y','2','1','6'))
+         rdds_dxgi_masks(fourcc == RDDS_FOURCC('Y','2','1','0')
+               ? 108 : 109, out);
       else if (fourcc == RDDS_FOURCC('Y','U','Y','2')
             || fourcc == RDDS_FOURCC('U','Y','V','Y'))
       {

@@ -1088,6 +1088,7 @@ static int check_yuv_pairs(void)
    static const uint32_t formats[][6] = {
       {16,0x40,0xF800,0x7E0,0x1F,0}, {32,0x40,0,0,0,0}
    };
+   static const char *names[] = { "YUY2", "UYVY", "Y210", "Y216" };
    static const unsigned widths[] = {2, 6, 130};
    static const unsigned heights[] = {1, 3, 129};
    static const unsigned pads[] = {0, 1, 7, 16};
@@ -1121,7 +1122,7 @@ static int check_yuv_pairs(void)
                         p[green + 2] = (uint8_t)(255 - p[green]);
                      }
                   }
-               for (alpha = f == 1 ? 4 : 0; alpha < (f >= 2 ? 4 : 6); alpha++)
+               for (alpha = f == 1 ? 4 : 0; alpha < 6; alpha++)
                {
                   size_t extra = alpha < 4 ? 20 : 0;
                   uint8_t *dds;
@@ -1132,7 +1133,7 @@ static int check_yuv_pairs(void)
                      unsigned field;
                      dds = legacy;
                      put32(dds + 80, 4); /* DDPF_FOURCC */
-                     memcpy(dds + 84, f ? "UYVY" : "YUY2", 4);
+                     memcpy(dds + 84, names[f], 4);
                      /* FourCC selects the layout; mask fields are unused. */
                      for (field = 88; field <= 104; field += 4)
                         put32(dds + field, alpha == 4 ? 0 : 0xDEADBEEFu);
@@ -1213,32 +1214,36 @@ static int check_yuv_pairs(void)
          free(legacy);
       }
    }
-   for (f = 0; f < 2; f++)
+   for (f = 0; f < 4; f++)
    {
       unsigned mode;
-      for (mode = 0; mode < 8; mode++)
+      for (mode = 0; mode < 9; mode++)
       {
          size_t len;
          unsigned iw, ih;
-         uint8_t *dds = make_uncompressed(6, 3, formats[0], 0, &len);
+         uint8_t *dds = make_uncompressed(6, 3, formats[f >= 2], 0, &len);
          uint32_t *got;
          put32(dds + 80, 4);
-         memcpy(dds + 84, f ? "UYVY" : "YUY2", 4);
+         memcpy(dds + 84, names[f], 4);
          switch (mode)
          {
             case 0: put32(dds + 16, 5); break;
             case 1: put32(dds + 16, 1); break;
             case 2: put32(dds + 20, 0); break;
-            case 3: put32(dds + 20, 11); break;
+            case 3: put32(dds + 20, f >= 2 ? 23 : 11); break;
             case 4: put32(dds + 20, 0xFFFFFFFFu); break;
-            case 5: memcpy(dds + 84, "YUV2", 4); break;
+            case 5: memcpy(dds + 84, f >= 2 ? "Y212" : "YUV2", 4); break;
+            case 6:
+               put32(dds + 16, 0xFFFFFFFFu / (f >= 2 ? 4 : 2) + 1u);
+               put32(dds + 12, 1); put32(dds + 8, 0x1007);
+               break;
             default:
-               put32(dds + 8, mode == 6 ? 0x1007 : 0x81007);
+               put32(dds + 8, mode == 7 ? 0x1007 : 0x81007);
                put32(dds + 20, 0xFFFFFFFFu);
                break;
          }
          got = decode_image(dds, len, true, &iw, &ih);
-         if ((mode < 6 && got) || (mode >= 6 && !got)) bad++;
+         if ((mode < 7 && got) || (mode >= 7 && !got)) bad++;
          free(got);
          free(dds);
       }
@@ -1312,13 +1317,20 @@ static int check_yuv16_codes(void)
             for (c = 0; c < 4; c++)
             { q[c * 2] = (uint8_t)raw[c]; q[c * 2 + 1] = (uint8_t)(raw[c] >> 8); }
          }
-         for (mode = 0; mode < 4; mode++)
+         for (mode = 0; mode < 5; mode++)
          {
-            uint8_t *dds = make_dx10(base, len, 108 + f, mode);
+            size_t size = mode == 4 ? len : len + 20;
+            uint8_t *dds = mode == 4 ? base : make_dx10(base, len, 108 + f, mode);
+            if (mode == 4)
+            {
+               unsigned field;
+               memcpy(dds + 84, f ? "Y216" : "Y210", 4);
+               for (field = 88; field <= 104; field += 4) put32(dds + field, 0);
+            }
             for (order = 0; order < 2; order++)
             {
                unsigned w, h;
-               uint32_t *got = decode_image(dds, len + 20 - 3, order != 0, &w, &h);
+               uint32_t *got = decode_image(dds, size - 3, order != 0, &w, &h);
                if (!got || w != 512 || h != 256) bad++;
                else
                   for (value = 0; value < 65536; value++)
@@ -1330,7 +1342,7 @@ static int check_yuv16_codes(void)
                   }
                free(got);
             }
-            free(dds);
+            if (dds != base) free(dds);
          }
          free(base);
       }
