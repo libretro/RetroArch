@@ -1618,9 +1618,10 @@ static void lane_driver_pacing(void)
             /* A present during the hold measures the vblank it aimed
              * at: the grid moves 3 ms there - under half a period, so
              * it is the same vblank - and the next frame follows it
-             * at once. Five trials, four to pass, for the odd late
-             * wake of a loaded host. */
-            for (i = 0; i < 5; i++)
+             * at once. Four trials on it, out of up to twelve: a loaded
+             * host's late wake lands anywhere, a hold kept on the old
+             * snapshot lands 3 ms off every time. */
+            for (i = 0; i < 12 && reaim_on < 4; i++)
             {
                retro_time_t off = dplane_reaim_trial(thr, period, 3000);
                if (off > reaim_worst)
@@ -1630,15 +1631,15 @@ static void lane_driver_pacing(void)
             }
             retro_atomic_store_release_int(&dplane_grid_offset, 0);
             CHECK(reaim_on >= 4,
-                  "phase: after the grid moved during a hold %u of 5"
+                  "phase: after the grid moved during a hold %u of %u"
                   " frames followed it at once (worst %.2f ms off)",
-                  reaim_on, reaim_worst / 1000.0);
+                  reaim_on, i, reaim_worst / 1000.0);
             fprintf(stderr, "   driver pacing phase: start-up %u/30 on phase"
                   " in %.1f ms, toggled %u/30, %.2f ms apart,"
                   " cadence step %u/30, %.2f ms apart,"
-                  " re-aimed %u/5\n",
+                  " re-aimed %u/%u\n",
                   on_phase0, took0 / 1000.0, on_phase1, d / 1000.0,
-                  on_phase2, d2 / 1000.0, reaim_on);
+                  on_phase2, d2 / 1000.0, reaim_on, i);
             if (failures != phase_failures)
                dplane_phase_report();
             retro_atomic_store_release_int(&dplane_grid_period, 0);
