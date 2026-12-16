@@ -485,6 +485,48 @@ int main(int argc, char *argv[])
          render();
          CHECK(ozone->cover_list, "cover list preference not applied", 0, 0);
          {
+            unsigned saved_flags = ozone->flags;
+            size_t saved_selection = menu_st->selection_ptr;
+            size_t saved_terms = ozone->num_search_terms_old;
+            bool saved_sidebar = ozone->show_sidebar;
+            unsigned saved_type = entries()->list[0].type;
+            bool saved_runtime = config_get_ptr()->bools.content_runtime_log;
+            bool saved_aggregate = config_get_ptr()->bools.content_runtime_log_aggregate;
+            config_get_ptr()->bools.content_runtime_log = false;
+            config_get_ptr()->bools.content_runtime_log_aggregate = false;
+            ozone->show_sidebar = true;
+            ozone->flags |= OZONE_FLAG_EMPTY_PLAYLIST | OZONE_FLAG_CURSOR_IN_SIDEBAR;
+            ozone->num_search_terms_old = 1;
+            menu_st->selection_ptr = 2;
+            menu_st->flags |= MENU_ST_FLAG_PREVENT_POPULATE;
+            ozone_populate_entries(ozone, "", "", 0);
+            CHECK(!(ozone->flags & (OZONE_FLAG_EMPTY_PLAYLIST | OZONE_FLAG_CURSOR_IN_SIDEBAR))
+                  && menu_st->selection_ptr == 2,
+                  "clearing an empty search does not restore list focus and selection", 0, 0);
+            ozone->flags |= OZONE_FLAG_CURSOR_IN_SIDEBAR;
+            ozone->flags &= ~OZONE_FLAG_EMPTY_PLAYLIST;
+            ozone->num_search_terms_old = 1;
+            menu_st->flags |= MENU_ST_FLAG_PREVENT_POPULATE;
+            ozone_populate_entries(ozone, "", "", 0);
+            CHECK(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR,
+                  "clearing a nonempty search overrides deliberate sidebar focus", 0, 0);
+            entries()->list[0].type = FILE_TYPE_NONE;
+            ozone->flags |= OZONE_FLAG_EMPTY_PLAYLIST;
+            ozone->num_search_terms_old = 1;
+            menu_st->flags |= MENU_ST_FLAG_PREVENT_POPULATE;
+            ozone_populate_entries(ozone, "", "", 0);
+            CHECK(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR,
+                  "clearing a search enters a list that is still empty", 0, 0);
+            entries()->list[0].type = saved_type;
+            ozone->show_sidebar = saved_sidebar;
+            ozone->flags = saved_flags | OZONE_FLAG_NEED_COMPUTE;
+            ozone->num_search_terms_old = saved_terms;
+            menu_st->selection_ptr = saved_selection;
+            ozone_selection_changed(ozone, false);
+            config_get_ptr()->bools.content_runtime_log = saved_runtime;
+            config_get_ptr()->bools.content_runtime_log_aggregate = saved_aggregate;
+         }
+         {
             struct playlist_entry association;
             const struct playlist_entry *selected = NULL;
             memset(&association, 0, sizeof(association));

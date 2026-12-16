@@ -15918,6 +15918,23 @@ static void ozone_populate_entries(
                ozone_update_thumbnail_image(ozone);
             }
 
+            /* Returning from an empty search restores the shared search
+             * selection without applying the per-tab remembered one. */
+            if (num_search_terms < ozone->num_search_terms_old
+                  && (ozone->flags & OZONE_FLAG_EMPTY_PLAYLIST)
+                  && (ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
+            {
+               file_list_t *list = MENU_LIST_GET_SELECTION(menu_list, 0);
+               if (list && list->size && list->list[0].type == FILE_TYPE_RPL_ENTRY)
+               {
+                  ozone->flags &= ~OZONE_FLAG_EMPTY_PLAYLIST;
+                  ozone_leave_sidebar(ozone, ozone_collapse_sidebar,
+                        (uintptr_t)&ozone->animations.cursor_alpha,
+                        MENU_REMEMBER_SELECTION_OFF);
+                  ozone->flags |= OZONE_FLAG_NEED_COMPUTE;
+               }
+            }
+
             /* If we are currently inside an empty
              * playlist, return to the sidebar */
             if (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
