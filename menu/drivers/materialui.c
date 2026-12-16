@@ -10794,6 +10794,13 @@ static bool materialui_wheel_scroll(void *data, int notches)
 
    target = materialui_clamp_scroll(base + (float)notches * mui->dip_base_unit_size,
          scroll_y_max);
+   /* Consume outward notches at rest without searching the animation
+    * queue. A reversal at the edge must still stop pending motion. */
+   if (target == mui->scroll_y
+         && !(mui->flags & (MUI_FLAG_SCROLL_ANIMATION_ACTIVE | MUI_FLAG_OVERSCROLL_ACTIVE))
+         && menu_state_get_ptr()->input_state.pointer.y_accel == 0.0f)
+      return true;
+
    if (!(mui->flags & MUI_FLAG_SCROLL_ANIMATION_ACTIVE) ||
        mui->scroll_type != MUI_SCROLL_WHEEL || target != mui->scroll_target)
       materialui_animate_scroll(mui, target, MUI_ANIM_DURATION_SCROLL, MUI_SCROLL_WHEEL);

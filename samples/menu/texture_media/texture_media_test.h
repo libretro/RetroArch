@@ -923,6 +923,29 @@ int main(int argc,char **argv)
             {
                float limit = materialui_get_scroll_y_max(viewer,
                      VIDEO_SCALE_H(viewer->last_dims), disp_get_ptr()->header_height);
+               size_t selection = menu_st->selection_ptr;
+               viewer->scroll_y = 0.0f;
+               CHECK("outward wheel at the top leaves the list at rest",
+                     materialui_wheel_scroll(viewer, -1)
+                     && viewer->scroll_y == 0.0f
+                     && !(viewer->flags & MUI_FLAG_SCROLL_ANIMATION_ACTIVE)
+                     && menu_st->selection_ptr == selection);
+               CHECK("reversal before the first frame cancels pending wheel travel",
+                     materialui_wheel_scroll(viewer, 1)
+                     && (viewer->flags & MUI_FLAG_SCROLL_ANIMATION_ACTIVE)
+                     && materialui_wheel_scroll(viewer, -1)
+                     && !(viewer->flags & MUI_FLAG_SCROLL_ANIMATION_ACTIVE)
+                     && viewer->scroll_y == 0.0f);
+               viewer->scroll_y = limit;
+               CHECK("outward wheel at the bottom leaves the list at rest",
+                     materialui_wheel_scroll(viewer, 1)
+                     && viewer->scroll_y == limit
+                     && !(viewer->flags & MUI_FLAG_SCROLL_ANIMATION_ACTIVE)
+                     && menu_st->selection_ptr == selection);
+               menu_st->input_state.pointer.y_accel = 6.0f;
+               CHECK("outward wheel at the bottom stops swipe momentum",
+                     materialui_wheel_scroll(viewer, 1)
+                     && menu_st->input_state.pointer.y_accel == 0.0f);
                viewer->scroll_y = limit + 24.0f;
                CHECK("wheel moves a full step inward from bottom overscroll",
                      materialui_wheel_scroll(viewer, -1)
