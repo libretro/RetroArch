@@ -489,6 +489,35 @@ static void check_primary_fit(ozone_handle_t *ozone)
    }
 }
 
+static void check_current_cover(void)
+{
+   struct playlist_entry entry;
+   memset(&entry, 0, sizeof(entry));
+   entry.path = "/roms/one/Game.rom";
+   entry.core_path = "/cores/demo_libretro.so";
+   CHECK(ozone_cover_is_current(&entry, entry.path, entry.core_path, NULL),
+         "loaded content and core do not mark the current cover");
+   CHECK(!ozone_cover_is_current(&entry, NULL, entry.core_path, NULL),
+         "closed content retains a current-cover marker");
+   CHECK(!ozone_cover_is_current(&entry, "", entry.core_path, NULL),
+         "empty active content marks a cover");
+   CHECK(!ozone_cover_is_current(&entry, "/roms/two/Game.rom", entry.core_path, NULL),
+         "same filename in another directory is marked current");
+   CHECK(!ozone_cover_is_current(&entry, entry.path, "/cores/other_libretro.so", NULL),
+         "different associated core is marked current");
+   CHECK(ozone_cover_is_current(&entry, entry.path, "/relocated/demo_libretro.so", NULL),
+         "relocated matching core basename loses the marker");
+   CHECK(!ozone_cover_is_current(&entry, entry.path, NULL, NULL),
+         "missing active core marks a cover");
+   entry.core_path = FILE_PATH_DETECT;
+   CHECK(ozone_cover_is_current(&entry, entry.path, "/cores/demo_libretro.so",
+            "/defaults/demo_libretro.so"), "playlist default core is ignored");
+   CHECK(!ozone_cover_is_current(&entry, entry.path, "/cores/demo_libretro.so",
+            FILE_PATH_DETECT), "unresolved core association marks a cover");
+   CHECK(!ozone_cover_is_current(NULL, entry.path, "/cores/demo_libretro.so", NULL),
+         "missing playlist entry marks a cover");
+}
+
 int main(void)
 {
    static const unsigned widths[] = {320, 640, 1280, 1920};
@@ -507,6 +536,7 @@ int main(void)
    check_motion(ozone);
    check_confirmation(ozone);
    check_cover_sublabel();
+   check_current_cover();
    check_cover_wrap(ozone);
    check_more(ozone);
    check_more_hover(ozone);

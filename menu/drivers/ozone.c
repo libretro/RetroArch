@@ -462,6 +462,7 @@ typedef struct ozone_cover
    gfx_thumbnail_t image;
    /* Owned with the image, so playlist edits cannot invalidate a frame. */
    char sublabel[NAME_MAX_LENGTH];
+   bool current_content;
 } ozone_cover_t;
 
 /* If you change this struct, also change ozone_alloc_node.
@@ -6750,9 +6751,18 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
       int text_height;
       int sublabel_lines = 0;
       int text_width = width - box_width - padding * 3;
+      int marker_size = VIDEO_PX(30 * ozone->last_scale_factor);
+      bool show_current = node && node->cover && node->cover->current_content;
       char *sublabel = ozone->draw_entry.wrapped_sublabel_str;
       if (!node)
          continue;
+      if (show_current)
+      {
+         if (text_width < marker_size + padding + (int)ozone->fonts.entries_label.glyph_width)
+            show_current = false;
+         else
+            text_width -= marker_size + padding;
+      }
       y = top + node->position_y + scroll_y;
       height = OZONE_NODE_HEIGHT(node) - ozone->dimensions.entry_spacing;
       if (y + height < top || y >= bottom)
@@ -6816,6 +6826,16 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
       MENU_ENTRY_INITIALIZE((*entry));
       entry->flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
       menu_entry_get(entry, 0, (unsigned)i, list, true);
+      if (show_current && y + (height - marker_size) / 2 >= top
+            && y + (height + marker_size) / 2 <= bottom)
+      {
+         entry->flags |= MENU_ENTRY_FLAG_CHECKED;
+         gfx_display_set_alpha(ozone->theme_dynamic.entries_checkmark, alpha);
+         ozone_draw_entry_value(ozone, p_disp, userdata, video_dims, entry->value,
+               (unsigned)(x + width - padding - 10 * ozone->last_scale_factor),
+               (unsigned)(y + height / 2 + 7 * ozone->last_scale_factor),
+               (unsigned)(alpha * 255), entry, mymat);
+      }
       if (video_info->menu.flags & VIDEO_MENU_FLAG_TICKER_SMOOTH)
       {
          ticker.font = ozone->fonts.entries_label.font;
@@ -6826,7 +6846,7 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
          ticker.x_offset = &text_offset;
          ticker.dst_str_width = NULL;
          ticker.selected = !in_sidebar && i == selection;
-         ticker.field_width = width - box_width - padding * 3;
+         ticker.field_width = text_width;
          ticker.src_str = *entry->rich_label ? entry->rich_label : entry->path;
          ticker.dst_str = label;
          ticker.dst_str_len = sizeof(label);
@@ -6839,8 +6859,7 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
          plain.type_enum = (enum gfx_animation_ticker_type)video_info->menu.ticker_type;
          plain.spacer = NULL;
          plain.selected = !in_sidebar && i == selection;
-         plain.len = (width - box_width - padding * 3)
-               / ozone->fonts.entries_label.glyph_width;
+         plain.len = text_width / ozone->fonts.entries_label.glyph_width;
          plain.str = *entry->rich_label ? entry->rich_label : entry->path;
          plain.s = label;
          plain.s_len = sizeof(label);
@@ -12457,6 +12476,22 @@ static void ozone_cover_sublabel(ozone_cover_t *cover,
    }
 }
 
+/* Match borrowed playlist/runloop paths without filesystem resolution. */
+static bool ozone_cover_is_current(const struct playlist_entry *entry,
+      const char *content_path, const char *core_path, const char *default_core)
+{
+   const char *entry_core;
+   if (!entry || !content_path || !*content_path || !core_path || !*core_path
+         || !entry->path || !string_is_equal(entry->path, content_path))
+      return false;
+   entry_core = entry->core_path;
+   if (!entry_core || !*entry_core || string_is_equal(entry_core, FILE_PATH_DETECT))
+      entry_core = default_core;
+   return entry_core && *entry_core && !string_is_equal(entry_core, FILE_PATH_DETECT)
+         && string_is_equal(path_basename_nocompression(entry_core),
+               path_basename_nocompression(core_path));
+}
+
 static void ozone_update_covers(ozone_handle_t *ozone,
       file_list_t *list, struct menu_state *menu_st, settings_t *settings)
 {
@@ -12466,6 +12501,9 @@ static void ozone_update_covers(ozone_handle_t *ozone,
    bool have_existing_cover = false;
    size_t first = 0, end = 0;
    playlist_t *playlist = playlist_get_cached();
+   const char *active_content = runloop_content_loaded() ? path_get(RARCH_PATH_CONTENT) : NULL;
+   const char *active_core = active_content ? path_get(RARCH_PATH_CORE) : NULL;
+   const char *default_core = playlist ? playlist_get_default_core_path(playlist) : NULL;
    int top = ozone->dimensions.header_height
          + ozone->dimensions.entry_padding_vertical
          + ozone->dimensions.spacer_1px;
@@ -12529,6 +12567,8 @@ static void ozone_update_covers(ozone_handle_t *ozone,
       }
       playlist_get_index(playlist, list->list[i].entry_idx, &entry);
       ozone_cover_sublabel(node->cover, entry, ozone->cover_sublabels);
+      node->cover->current_content = ozone_cover_is_current(entry,
+            active_content, active_core, default_core);
       gfx_thumbnail_process_stream(ozone->cover_path, anim_get_ptr(),
             GFX_THUMBNAIL_RIGHT, playlist, list->list[i].entry_idx,
             &node->cover->image, true, settings->uints.gfx_thumbnail_upscale_threshold,
