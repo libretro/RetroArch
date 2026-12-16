@@ -1409,7 +1409,7 @@ static int check_half_channels(void)
             case 6: put32(dds + 144, 4); break;
             case 7: put32(dds + 128, two ? 36 : 57); break;
             case 8:
-               put32(dds + 84, 114); /* R32 float is distinct. */
+               put32(dds + 84, 117); /* Reconstructed normals are distinct. */
                break;
             default:
                put32(dds + 8, mode == 9 ? 0x1007 : 0x81007);
@@ -1560,6 +1560,163 @@ static int check_half_rgba(void)
       free(got); free(dds); free(legacy);
    }
    printf("  %s: RGBA half floats, all bit patterns, alpha and HDR: %u failures\n",
+         bad ? "FAIL" : "ok", bad);
+   return !bad;
+}
+
+static uint32_t float_code(unsigned value, unsigned c, unsigned set)
+{
+   static const uint32_t edge[] = {0, 1, 0x7FFFFF, 0x800000, 0x3DCCCCCD,
+      0x3F000000, 0x3F800000, 0x40000000, 0x477FE000, 0x47800000,
+      0x7F7FFFFF, 0x7F800000, 0x7F800001, 0x7FC00000, 0x80000000,
+      0xBF800000, 0xFF800000, 0xFFC00000};
+   if (set == 0) return ((uint32_t)((value + c * 1021) & 65535) << 16)
+         | ((value * 251 + c * 17) & 65535);
+   if (set == 1) return c == 3 ? 0x3F000000u
+         : 0x3F000000u + (((value + c * 257) & 65535) << 7);
+   if (set == 2) return c == 3 ? 0x3E800000u
+         : (value == 65535 ? 0x40800000u - c * 0x800000u : 0x3F000000u);
+   if (set == 3) return edge[(value + c * 5) % (sizeof(edge) / sizeof(edge[0]))];
+   if (value % 3 == 2) return c == 3 || c == 0 ? 1 : 0;
+   return (value % 3 ? 0x71800000u : 0x7F7FFFFFu)
+         - (c == 3 ? 0 : (c + 1) * 0x800000u);
+}
+
+static double float_reference(uint32_t code)
+{
+   unsigned exp = (code >> 23) & 255;
+   uint32_t mantissa = code & 0x7FFFFF;
+   if (code & 0x80000000u) return 0.0;
+   if (exp == 255) return mantissa ? 0.0 : ldexp(16777215.0, 104);
+   if (!exp) return ldexp((double)mantissa, -149);
+   return ldexp((double)(0x800000u + mantissa), (int)exp - 150);
+}
+
+static void float_pixel_reference(unsigned value, unsigned set, unsigned mode,
+      unsigned channels, double rgba[4])
+{
+   unsigned c;
+   double a = channels == 4 && mode != 3
+         ? float_reference(float_code(value, 3, set)) : 1.0;
+   for (c = 0; c < 3; c++)
+   {
+      double v = c < channels ? float_reference(float_code(value, c, set)) : 0.0;
+      if (channels == 4 && mode == 2) v = a > 0.0 ? v / a : 0.0;
+      rgba[c] = v > 65504.0 ? 65504.0 : v;
+   }
+   rgba[3] = a > 1.0 ? 1.0 : a;
+}
+
+static int check_float_channels(void)
+{
+   static const unsigned formats[][3] = {{41,1,114}, {16,2,115}, {6,3,0}, {2,4,116}};
+   unsigned f, set, mode, order, value, bad = 0;
+   for (f = 0; f < 4; f++)
+      for (set = 0; set < 5; set++)
+      {
+         unsigned channels = formats[f][1], bytes = channels * 4;
+         uint32_t format[6] = {0,0x40,0,0,0,0};
+         size_t len;
+         uint8_t *legacy;
+         format[0] = channels * 32;
+         legacy = make_uncompressed(256, 256, format, 3, &len);
+         if (!legacy) exit(2);
+         put32(legacy + 80, 4); put32(legacy + 84, formats[f][2]);
+         for (value = 0; value < 65536; value++)
+         {
+            unsigned c;
+            uint8_t *p = legacy + 128 + (value / 256) * (256 * bytes + 3)
+                  + (value % 256) * bytes;
+            for (c = 0; c < channels; c++) put32(p + c * 4, float_code(value, c, set));
+         }
+         for (mode = 0; mode < (formats[f][2] ? 5u : 4u); mode++)
+         {
+            size_t extra = mode == 4 ? 0 : 20;
+            uint8_t *dds = mode == 4 ? legacy : make_dx10(legacy, len, formats[f][0], mode);
+            double peak = 0.0;
+            for (value = 0; value < 65536; value++)
+            {
+               unsigned c;
+               double rgba[4];
+               float_pixel_reference(value, set, mode, channels, rgba);
+               for (c = 0; c < 3; c++) if (rgba[c] > peak) peak = rgba[c];
+            }
+            for (order = 0; order < 2; order++)
+            {
+               unsigned w, h;
+               uint32_t *got = decode_image(dds, len + extra - 3, order != 0, &w, &h);
+               if (!got || w != 256 || h != 256) bad++;
+               else
+                  for (value = 0; value < 65536; value++)
+                  {
+                     double rgba[4];
+                     unsigned c;
+                     int pixel_bad = 0;
+                     float_pixel_reference(value, set, mode, channels, rgba);
+                     for (c = 0; c < 4; c++)
+                     {
+                        double v = rgba[c];
+                        unsigned channel, shift = c == 3 ? 24 : (order ? c : 2 - c) * 8;
+                        if (c < 3 && peak > 1.0)
+                           v = v * (1.0 + v / (peak * peak)) / (1.0 + v);
+                        channel = (got[value] >> shift) & 255;
+                        if (fabs((double)channel - v * 255.0) > 0.5001) pixel_bad = 1;
+                     }
+                     if (pixel_bad)
+                     {
+                        if (bad < 8) printf("float32 f=%u set=%u mode=%u value=%u got=%08X peak=%g\n",
+                              f, set, mode, value, (unsigned)got[value], peak);
+                        bad++;
+                     }
+                  }
+               free(got);
+            }
+            {
+               unsigned w, h;
+               uint32_t *got = decode_image(dds, len + extra - 4, true, &w, &h);
+               if (got) bad++;
+               free(got);
+            }
+            if (mode != 4) free(dds);
+         }
+         free(legacy);
+      }
+   for (f = 0; f < 4; f++)
+      for (mode = 0; mode < 12; mode++)
+      {
+         uint32_t format[6] = {0,0x40,0,0,0,0};
+         size_t len;
+         unsigned w, h, bytes = formats[f][1] * 4;
+         uint8_t *legacy, *dds;
+         uint32_t *got;
+         format[0] = bytes * 8;
+         legacy = make_uncompressed(3, 3, format, 0, &len);
+         dds = make_dx10(legacy, len, formats[f][0], 0);
+         switch (mode)
+         {
+            case 0: put32(dds + 20, 0); break;
+            case 1: put32(dds + 20, 3 * bytes - 1); break;
+            case 2: put32(dds + 20, 0xFFFFFFFFu); break;
+            case 3: put32(dds + 132, 2); break;
+            case 4: put32(dds + 136, 4); break;
+            case 5: put32(dds + 140, 2); break;
+            case 6: put32(dds + 144, 4); break;
+            case 7: put32(dds + 128, formats[f][0] + 1); break;
+            case 8: put32(dds + 84, 117); break;
+            case 9:
+               put32(dds + 16, 0xFFFFFFFFu / bytes + 1u);
+               put32(dds + 12, 1); put32(dds + 8, 0x1007);
+               break;
+            default:
+               put32(dds + 8, mode == 10 ? 0x1007 : 0x81007);
+               put32(dds + 20, 0xFFFFFFFFu);
+               break;
+         }
+         got = decode_image(dds, len + 20, true, &w, &h);
+         if ((mode < 10 && got) || (mode >= 10 && !got)) bad++;
+         free(got); free(dds); free(legacy);
+      }
+   printf("  %s: float32 DDS, all exponents/signs, alpha and HDR: %u failures\n",
          bad ? "FAIL" : "ok", bad);
    return !bad;
 }
@@ -1723,6 +1880,7 @@ int main(void)
    ok &= check_compressed_edges();
    ok &= check_half_channels();
    ok &= check_half_rgba();
+   ok &= check_float_channels();
    printf(ok ? "rdds blocks: ok\n" : "rdds blocks: FAILED\n");
    return ok ? 0 : 1;
 }

@@ -80,6 +80,10 @@
  * or force opaque alpha. Premultiplied colours are restored and clamped
  * to 65504 before peak scanning, using stored alpha before its output
  * clipping. Alpha is excluded from that peak.
+ * DX10 32-bit FLOAT R/RG/RGB/RGBA and legacy FourCCs 114/115/116 use
+ * the same 8-bit HDR preview. Negative values and NaNs become zero;
+ * positive infinity becomes max-finite. Premultiplied colour uses unclipped input
+ * and alpha before the restored colour is capped at 65504 for tone mapping.
  * GPU-native BC1/2/3/4/5/7 uploads can expose the stored mip chain.
  *
  * What it does not implement: CPU decoding of mip levels beyond 0,
@@ -1625,7 +1629,7 @@ typedef struct
    int      luminance;     /* DDPF_LUMINANCE set           */
    int      rgb_pair;      /* 1: RGBG, 2: GRGB byte order  */
    int      opaque;
-   int      fp16;
+   int      float_bits;    /* 0, 16 or 32 per component */
    int      premul;
    int      snorm;
    int      xrbias;
@@ -1718,11 +1722,19 @@ static bool rdds_dxgi_masks(uint32_t dxgi, rdds_info_t *out)
    out->rgb_bits = 32;
    switch (dxgi)
    {
+      case 41: /* R32_FLOAT */
+      case 16: /* R32G32_FLOAT */
+      case 6:  /* R32G32B32_FLOAT */
+      case 2:  /* R32G32B32A32_FLOAT */
+         out->rgb_bits = dxgi == 41 ? 32 : (dxgi == 16 ? 64
+               : (dxgi == 6 ? 96 : 128));
+         out->float_bits = 32;
+         break;
       case 10: /* R16G16B16A16_FLOAT */
       case 54: /* R16_FLOAT */
       case 34: /* R16G16_FLOAT */
          out->rgb_bits = dxgi == 10 ? 64 : (dxgi == 54 ? 16 : 32);
-         out->fp16 = 1;
+         out->float_bits = 16;
          break;
       case 11: /* R16G16B16A16_UNORM */
          out->rgb_bits = 64;
@@ -1846,7 +1858,7 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
    out->luminance   = 0;
    out->rgb_pair    = 0;
    out->opaque      = 0;
-   out->fp16        = 0;
+   out->float_bits  = 0;
    out->premul      = 0;
    out->snorm       = 0;
    out->xrbias      = 0;
@@ -1908,6 +1920,8 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
          out->fmt = RDDS_FMT_BC5;
       else if (fourcc == RDDS_FOURCC('B','C','5','S'))
          out->fmt = RDDS_FMT_BC5S;
+      else if (fourcc >= 114 && fourcc <= 116) /* float R/RG/RGBA */
+         rdds_dxgi_masks(fourcc == 114 ? 41 : (fourcc == 115 ? 16 : 2), out);
       else if (fourcc >= 111 && fourcc <= 113) /* half-float R/RG/RGBA */
          rdds_dxgi_masks(fourcc == 111 ? 54 : (fourcc == 112 ? 34 : 10), out);
       else if (fourcc == 36) /* D3DFMT_A16B16G16R16 */
@@ -1935,7 +1949,9 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
                   || alpha > 3)
                return false;
             out->premul = (alpha == 2
-                  && (out->amask != 0 || out->rgb_bits == 64));
+                  && (out->amask != 0 || (out->float_bits
+                        ? out->rgb_bits / out->float_bits == 4
+                        : out->rgb_bits == 64)));
             out->opaque = (alpha == 3);
             if (alpha == 3) /* OPAQUE */
                out->amask = 0;
@@ -2100,46 +2116,68 @@ static INLINE float rdds_half_sample(const uint8_t *p)
    return rdds_bcdec__half_to_float_quick((unsigned short)code);
 }
 
-static INLINE void rdds_half_rgba(const rdds_info_t *info,
+static INLINE float rdds_float_sample(const uint8_t *p, unsigned bits)
+{
+   union { uint32_t u; float f; } value;
+   uint32_t code;
+   if (bits == 16) return rdds_half_sample(p);
+   code = rdds_rd32(p);
+   if ((code & 0x80000000u) || code > 0x7F800000u)
+      return 0.0f;
+   value.u = code == 0x7F800000u ? 0x7F7FFFFFu : code;
+   return value.f;
+}
+
+static INLINE float rdds_float_color(const uint8_t *p, unsigned bits)
+{
+   float value = rdds_float_sample(p, bits);
+   return value > 65504.0f ? 65504.0f : value;
+}
+
+static INLINE void rdds_float_rgba(const rdds_info_t *info,
       const uint8_t *p, float rgba[4])
 {
-   unsigned c;
-   float a = info->opaque ? 1.0f : rdds_half_sample(p + 6);
+   unsigned c, step = info->float_bits >> 3;
+   float a = info->opaque ? 1.0f : rdds_float_sample(p + 3 * step,
+         info->float_bits);
    for (c = 0; c < 3; c++)
    {
-      float value = rdds_half_sample(p + c * 2);
+      float value = rdds_float_sample(p + c * step, info->float_bits);
       if (info->premul)
       {
-         value = a > 0.0f ? value / a : 0.0f;
-         if (value > 65504.0f) value = 65504.0f;
+         if (a <= 0.0f) value = 0.0f;
+         /* Bound division before tiny alpha can overflow. */
+         else if (a < 1.0f && value > 65504.0f * a) value = 65504.0f;
+         else value /= a;
       }
-      rgba[c] = value;
+      rgba[c] = value > 65504.0f ? 65504.0f : value;
    }
    rgba[3] = a > 1.0f ? 1.0f : a;
 }
 
-static void rdds_rows_half_scan(const rdds_info_t *info, const uint8_t *data,
+static void rdds_rows_float_scan(const rdds_info_t *info, const uint8_t *data,
       unsigned y0, unsigned y1, float *maxc)
 {
-   unsigned w = info->width, channels = info->rgb_bits >> 4;
+   unsigned w = info->width, channels = info->rgb_bits / info->float_bits;
+   unsigned step = info->float_bits >> 3;
    unsigned x, y, c;
    float peak = *maxc;
    for (y = y0; y < y1; y++)
    {
       const uint8_t *p = data + info->data_offset + (size_t)y * info->row_pitch;
-      for (x = 0; x < w; x++, p += channels * 2)
+      for (x = 0; x < w; x++, p += channels * step)
       {
          if (channels == 4)
          {
             float rgba[4];
-            rdds_half_rgba(info, p, rgba);
+            rdds_float_rgba(info, p, rgba);
             for (c = 0; c < 3; c++)
                if (rgba[c] > peak) peak = rgba[c];
          }
          else
             for (c = 0; c < channels; c++)
             {
-               float value = rdds_half_sample(p + c * 2);
+               float value = rdds_float_color(p + c * step, info->float_bits);
                if (value > peak) peak = value;
             }
       }
@@ -2147,11 +2185,12 @@ static void rdds_rows_half_scan(const rdds_info_t *info, const uint8_t *data,
    *maxc = peak;
 }
 
-static void rdds_rows_half_pack(const rdds_info_t *info, const uint8_t *data,
+static void rdds_rows_float_pack(const rdds_info_t *info, const uint8_t *data,
       uint32_t *out, unsigned y0, unsigned y1, int hdr, float inv_white2,
       bool supports_rgba)
 {
    unsigned w = info->width, bytes = info->rgb_bits >> 3;
+   unsigned step = info->float_bits >> 3, channels = info->rgb_bits / info->float_bits;
    unsigned x, y;
    for (y = y0; y < y1; y++)
    {
@@ -2161,13 +2200,13 @@ static void rdds_rows_half_pack(const rdds_info_t *info, const uint8_t *data,
       {
          float rgba[4];
          unsigned c;
-         if (bytes == 8)
-            rdds_half_rgba(info, p, rgba);
+         if (channels == 4)
+            rdds_float_rgba(info, p, rgba);
          else
          {
-            rgba[0] = rdds_half_sample(p);
-            rgba[1] = bytes == 4 ? rdds_half_sample(p + 2) : 0.0f;
-            rgba[2] = 0.0f;
+            rgba[0] = rdds_float_color(p, info->float_bits);
+            rgba[1] = channels >= 2 ? rdds_float_color(p + step, info->float_bits) : 0.0f;
+            rgba[2] = channels == 3 ? rdds_float_color(p + 2 * step, info->float_bits) : 0.0f;
             rgba[3] = 1.0f;
          }
          if (hdr)
@@ -3236,10 +3275,10 @@ static bool rdds_begin(rdds_t *rdds, size_t size, bool supports_rgba)
       rdds->rows_total = info->height;
       texels_per_row   = (size_t)info->width;
       /* Mask-described 8/16bpp: a packed-value table turns the row loop into
-       * a single load per texel. Skip R1, half floats, pairs and wider pixels
+       * a single load per texel. Skip R1, floats, pairs and wider pixels
        * (a 32-bit table would be 16 GiB) and tolerate OOM by falling
        * back to the scalar decode. */
-      if (rdds->m.bpp && rdds->m.bpp <= 2 && !info->rgb_pair && !info->fp16)
+      if (rdds->m.bpp && rdds->m.bpp <= 2 && !info->rgb_pair && !info->float_bits)
          rdds->lut = rdds_build_lut(&rdds->m, supports_rgba);
    }
    else
@@ -3261,7 +3300,7 @@ static bool rdds_begin(rdds_t *rdds, size_t size, bool supports_rgba)
    rdds->maxc       = 0.0f;
    rdds->inv_white2 = 0.0f;
    rdds->hdr        = 0;
-   rdds->phase      = (is_bc6h || info->fp16) ? RDDS_PHASE_SCAN : RDDS_PHASE_ROWS;
+   rdds->phase      = (is_bc6h || info->float_bits) ? RDDS_PHASE_SCAN : RDDS_PHASE_ROWS;
    return true;
 }
 
@@ -3300,8 +3339,8 @@ int rdds_process_image(rdds_t *rdds, void **buf_data,
 
    if (rdds->phase == RDDS_PHASE_SCAN)
    {
-      if (rdds->info.fp16)
-         rdds_rows_half_scan(&rdds->info, rdds->buff_data,
+      if (rdds->info.float_bits)
+         rdds_rows_float_scan(&rdds->info, rdds->buff_data,
                rdds->cursor, end, &rdds->maxc);
       else
          rdds_rows_bc6h_scan(&rdds->info, rdds->buff_data,
@@ -3321,8 +3360,8 @@ int rdds_process_image(rdds_t *rdds, void **buf_data,
    switch (rdds->info.fmt)
    {
       case RDDS_FMT_RGBA:
-         if (rdds->info.fp16)
-            rdds_rows_half_pack(&rdds->info, rdds->buff_data,
+         if (rdds->info.float_bits)
+            rdds_rows_float_pack(&rdds->info, rdds->buff_data,
                   rdds->output_image, rdds->cursor, end, rdds->hdr,
                   rdds->inv_white2, rdds->swap_rb ? true : false);
          else
