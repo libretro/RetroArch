@@ -812,6 +812,58 @@ static void lane_touch_after_mouse_drag(void)
       fprintf(stderr, "[pass] touch takes over from a disabled mouse drag\n");
 }
 
+static void lane_resume_mouse_buttons(void)
+{
+   settings_t *settings = config_get_ptr();
+   int row = entry_index("settings");
+   size_t depth = stack_depth();
+   unsigned had = failures;
+
+   if (row < 0 || !point_at(0) || !point_at((unsigned)row))
+   {
+      CHECK(false, "could not target Settings before mouse button resume");
+      return;
+   }
+
+   /* Releasing one button must rearm only that button. The click
+    * helper releases both, so drive each edge independently here. */
+   settings->bools.menu_mouse_enable = false;
+   held.left = held.right = true;
+   frames(3);
+   settings->bools.menu_mouse_enable = true;
+   frames(3);
+   held.left = false;
+   frames(3);
+   CHECK(stack_depth() == depth, "an ignored left release opened Settings");
+   held.left = true;
+   frames(3);
+   held.left = false;
+   frames(10);
+   CHECK(stack_depth() == depth + 1, "held Back blocked a fresh left click");
+   held.right = false;
+   frames(3);
+   CHECK(stack_depth() == depth + 1, "an ignored right release closed Settings");
+
+   settings->bools.menu_mouse_enable = false;
+   held.left = held.right = true;
+   frames(3);
+   settings->bools.menu_mouse_enable = true;
+   frames(3);
+   held.right = false;
+   frames(3);
+   CHECK(stack_depth() == depth + 1, "resuming both buttons closed Settings");
+   held.right = true;
+   frames(3);
+   held.right = false;
+   frames(10);
+   CHECK(stack_depth() == depth, "held left button blocked a fresh Back");
+   held.left = false;
+   frames(3);
+   CHECK(stack_depth() == depth, "ignored left release reopened Settings");
+   if (had == failures)
+      fprintf(stderr, "[pass] mouse buttons resume independently\n");
+}
+
 static void lane_disable_during_drag(void)
 {
    settings_t *settings = config_get_ptr();
@@ -915,6 +967,7 @@ int main(int argc, char *argv[])
    lane_reenable_mouse(true);
    lane_reenable_touch();
    lane_touch_after_mouse_drag();
+   lane_resume_mouse_buttons();
    config_get_ptr()->bools.menu_pointer_enable = false;
    lane_disable_during_drag();
 
