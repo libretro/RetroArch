@@ -7592,15 +7592,11 @@ MENU_NOINLINE static int menu_input_post_iterate(
    if (!(pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_CANCEL))
       menu_input->cancel_inhibit = false;
 
-   if (!messagebox_active)
+   /* Block both wheel axes behind overlays, but keep the tilt edge
+    * detectors below in sync while the keyboard or dialog is open. */
+   if (!messagebox_active && !osk_active)
    {
-      /* Up/Down
-       * > Note 1: These always correspond to a mouse wheel, which
-       *   handles differently from other inputs - i.e. we don't
-       *   want a 'last pressed' check
-       * > Note 2: If a message box is currently shown, must
-       *   inhibit input */
-
+      /* Each vertical wheel notch counts, even on consecutive frames. */
       /* > Up */
       if (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_UP)
       {
@@ -7631,17 +7627,7 @@ MENU_NOINLINE static int menu_input_post_iterate(
          }
       }
 
-      /* Left/Right
-       * > Note 1: These also always correspond to a mouse wheel...
-       *   In this case, it's a mouse wheel *tilt* operation, which
-       *   is incredibly annoying because holding a tilt direction
-       *   rapidly toggles the input state. The repeat speed is so
-       *   high that any sort of useable control is impossible - so
-       *   we have to apply a 'low pass' filter by ignoring inputs
-       *   that occur below a certain frequency...
-       * > Note 2: If a message box is currently shown, must
-       *   inhibit input */
-
+      /* A held wheel tilt can toggle rapidly. Rate-limit its edges. */
       /* > Left */
       if (     (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_LEFT)
             && !last_left_pressed)
