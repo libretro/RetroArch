@@ -144,6 +144,18 @@ static video_driver_t scripted_video;
 static bool (*null_frame)(void *, const void *, unsigned, uint64_t,
       unsigned, const char *, video_frame_info_t *);
 
+/* The null context has no physical display. Supply a density so
+ * the menu can distinguish drags from stationary presses. */
+static bool scripted_metrics(void *data, enum display_metric_types type,
+      float *value)
+{
+   (void)data;
+   if (type != DISPLAY_METRIC_DPI)
+      return false;
+   *value = 96.0f;
+   return true;
+}
+
 static void scripted_viewport_info(void *data, struct video_viewport *vp)
 {
    (void)data;
@@ -180,6 +192,7 @@ static void scripted_install(void)
    scripted_video.frame           = scripted_frame;
    scripted_video.viewport_info   = scripted_viewport_info;
    video_st->current_video        = &scripted_video;
+   video_st->current_video_context.get_metrics = scripted_metrics;
 }
 
 /* ------------------------------------------------------------------ */
@@ -582,6 +595,28 @@ static void lane_reenable_touch(void)
    held.touch = false;
    frames(10);
    CHECK(stack_depth() == depth + 1, "touch release changed the mouse selection");
+   if (stack_depth() > depth)
+      click(true, 3);
+
+   /* Drag away from the mouse, then click before lifting the finger. */
+   CHECK(point_at(0) && point_at((unsigned)row),
+         "could not target Settings before touch drag");
+   held.touch = true;
+   frames(3);
+   held.touch_y = 16384;
+   frames(3);
+   CHECK(menu_state_get_ptr()->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED,
+         "finger movement did not start a drag");
+   held.left = true;
+   frames(2);
+   CHECK(!(menu_state_get_ptr()->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED)
+         && pointed_entry() == (unsigned)row, "mouse inherited the touch drag");
+   held.left = false;
+   frames(10);
+   CHECK(stack_depth() == depth + 1, "mouse click after touch drag did not open Settings");
+   held.touch = false;
+   frames(10);
+   CHECK(stack_depth() == depth + 1, "lifting the drag changed the menu");
    if (stack_depth() > depth)
       click(true, 3);
    if (had == failures)
