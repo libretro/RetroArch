@@ -6104,6 +6104,7 @@ unsigned menu_event(
    static bool list_started                        = false;
    static bool holding                             = false;
    static bool mouse_poll_paused                   = false;
+   static bool touch_overlaps_click                = false;
    static bool touch_poll_paused                   = false;
    static unsigned ok_old                          = 0;
    static uint8_t switch_old                       = 0;
@@ -6279,6 +6280,18 @@ unsigned menu_event(
       headset_on = menu_input_get_headset_hw_state(p_disp, menu,
             &headset_hw_state);
 #endif
+
+      /* A finger already down when a mouse click opens another
+       * screen must lift before it can tap the new screen. */
+      if (!(touchscreen_hw_state.flags & MENU_INP_PTR_FLG_PRESS_SELECT))
+         touch_overlaps_click = false;
+      else if (was_pressed && menu_input->pointer.type == MENU_POINTER_MOUSE
+            && (mouse_hw_state.flags & MENU_INP_PTR_FLG_ACTIVE)
+            && !(mouse_hw_state.flags & MENU_INP_PTR_FLG_PRESS_SELECT))
+         touch_overlaps_click = true;
+
+      if (touch_overlaps_click)
+         touchscreen_hw_state.flags &= ~MENU_INP_PTR_FLG_PRESS_SELECT;
 
       /* A mouse move must not mask a quick tap. When a press is
        * already in progress, preserve its device through release

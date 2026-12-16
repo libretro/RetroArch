@@ -506,6 +506,25 @@ static void lane_reenable_touch(void)
    if (stack_depth() > depth)
       click(true, 3);
 
+   /* A contact that started on the previous screen must not
+    * turn into a second tap inside Settings. */
+   CHECK(point_at(0) && point_at((unsigned)row),
+         "could not point at Settings for mouse release");
+   held.left = true;
+   frames(3);
+   held.left = false;
+   held.touch = true;
+   frames(1);
+   CHECK(menu_state_get_ptr()->input_state.pointer.type == MENU_POINTER_MOUSE,
+         "touch stole the mouse release");
+   frames(12);
+   CHECK(stack_depth() == depth + 1, "overlapping touch swallowed the mouse click");
+   held.touch = false;
+   frames(10);
+   CHECK(stack_depth() == depth + 1, "overlapping touch activated a second entry");
+   if (stack_depth() > depth)
+      click(true, 3);
+
    held.touch = true;
    frames(3);
    settings->bools.menu_mouse_enable = false;
