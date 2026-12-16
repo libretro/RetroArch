@@ -1094,6 +1094,19 @@ int main(int argc,char **argv)
                !test_showing(viewer) && !viewer->media.settings_returning
                && menu_st->selection_ptr == selected);
          viewer->browser_name[0] = initial;
+         {
+            struct item_file *item = &list->list[selected];
+            unsigned type = item->type;
+            item->type = FILE_TYPE_DIRECTORY;
+            viewer->media.settings_returning = true;
+            materialui_media_settings_show(viewer);
+            CHECK("a same-name directory cannot reopen the viewer",
+                  !test_showing(viewer) && !viewer->media.settings_returning);
+            materialui_browser_update(viewer, menu_st, false);
+            CHECK("a directory with a movie extension has no preview path",
+                  !*viewer->browser_path && !viewer->browser_preview);
+            item->type = type;
+         }
       }
       anim_get_ptr()->delta_time = delta;
    }

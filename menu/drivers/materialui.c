@@ -4707,7 +4707,7 @@ static void materialui_media_settings_show(void *user)
          for (i = 0; i < list->size; i++)
             if (string_is_equal(list->list[i].path, mui->browser_name))
                break;
-      if (!list || i == list->size)
+      if (!list || i == list->size || list->list[i].type == FILE_TYPE_DIRECTORY)
       {
          /* The original file disappeared. Leave the browser at its
           * current selection without playing the replacement row. */
@@ -4780,9 +4780,10 @@ static void materialui_browser_update(materialui_handle_t *mui,
    {
       const struct item_file *item = &list->list[menu_st->selection_ptr];
       enum image_type_enum type = image_texture_get_type(item->path);
-      if (item->type == FILE_TYPE_IMAGE || item->type == FILE_TYPE_IMAGEVIEWER
-            || type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM
-            || menu_media_music_supported(item->path))
+      if (item->type != FILE_TYPE_DIRECTORY
+            && (item->type == FILE_TYPE_IMAGE || item->type == FILE_TYPE_IMAGEVIEWER
+               || type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM
+               || menu_media_music_supported(item->path)))
       {
          const char *parent = stack->list[stack->size - 1].path;
          if ((!path_is_compressed_file(parent) && !path_contains_compressed_file(parent))
