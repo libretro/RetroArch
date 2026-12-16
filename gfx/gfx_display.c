@@ -1951,22 +1951,30 @@ void gfx_display_draw_cursor(
       dispctx->blend_end(userdata);
 }
 
+void gfx_display_osk_key_rect(unsigned dims, unsigned index,
+      int *x, int *y, int *width, int *height)
+{
+   int w = VIDEO_SCALE_W(dims);
+   int h = VIDEO_SCALE_H(dims);
+   int cell_h = h / 10;
+   int cell_w = MIN(w / 11, cell_h);
+
+   *width  = cell_w;
+   *height = cell_h;
+   *x = w / 2 - (11 * cell_w) / 2 + (int)(index % 11) * cell_w;
+   *y = h / 2 + cell_h / 2 + (int)(index / 11) * h / 10;
+}
+
 /* Returns the OSK key at a given position */
 int gfx_display_osk_ptr_at_pos(void *data, int x, int y,
       unsigned dims)
 {
    unsigned i;
-   int ptr_width  = VIDEO_SCALE_W(dims) / 11;
-   int ptr_height = VIDEO_SCALE_H(dims) / 10;
-
-   if (ptr_width > ptr_height)
-      ptr_width = ptr_height;
 
    for (i = 0; i < 44; i++)
    {
-      int line_y    = (int)((i / 11) * VIDEO_SCALE_H(dims) / 10);
-      int ptr_x     = (int)(VIDEO_SCALE_W(dims) / 2 - (11 * ptr_width) / 2 + (i % 11) * ptr_width);
-      int ptr_y     = (int)(VIDEO_SCALE_H(dims) / 2 + ptr_height * 3 / 2 + line_y - ptr_height);
+      int ptr_x, ptr_y, ptr_width, ptr_height;
+      gfx_display_osk_key_rect(dims, i, &ptr_x, &ptr_y, &ptr_width, &ptr_height);
 
       if (x > ptr_x && x < ptr_x + ptr_width
        && y > ptr_y && y < ptr_y + ptr_height)

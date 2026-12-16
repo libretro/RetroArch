@@ -698,6 +698,10 @@ enum texture_filter_type gfx_display_texture_filter(void);
  * thread; see gfx_display.c. */
 enum texture_filter_type gfx_display_texture_filter_latched(void);
 
+/* Full touch bounds of one key in the 11 by 4 keyboard. */
+void gfx_display_osk_key_rect(unsigned dims, unsigned index,
+      int *x, int *y, int *width, int *height);
+
 /* Returns the OSK key at a given position */
 int gfx_display_osk_ptr_at_pos(void *data, int x, int y,
       unsigned dims);

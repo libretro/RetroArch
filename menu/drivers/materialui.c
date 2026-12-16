@@ -8947,6 +8947,66 @@ static void materialui_animation_list_alpha(materialui_handle_t *mui, bool fade_
    mui->transition_alpha_lock = false;
 }
 
+static void materialui_draw_keyboard(materialui_handle_t *mui,
+      gfx_display_t *disp, void *userdata, unsigned dims,
+      char *grid[], unsigned selected)
+{
+   unsigned i;
+   int height = VIDEO_SCALE_H(dims);
+
+   if (input_osk_native_active())
+      return;
+
+   gfx_display_draw_quad(disp, userdata, dims, 0, height / 2,
+         VIDEO_SCALE_PACK(VIDEO_SCALE_W(dims), height - height / 2),
+         dims, mui->colors.list_background, NULL);
+
+   for (i = 0; i < 44; i++)
+   {
+      int x, y, w, h, gap;
+      const char *label = grid[i];
+      float scale = 1.0f;
+      bool active = i == selected;
+      gfx_display_osk_key_rect(dims, i, &x, &y, &w, &h);
+      /* Inset the key face only. Touch targets keep the full cell. */
+      gap = MIN(w, h) / 16;
+      materialui_draw_indicator(mui, disp, userdata, dims,
+            x + gap, y + gap, w - 2 * gap, h - 2 * gap,
+            (MIN(w, h) - 2 * gap) / (active ? 3 : 5),
+            active ? mui->colors.list_highlighted_background
+                   : mui->colors.surface_background);
+      if (!label || !*label)
+         continue;
+      if (label[0] == ' ' && !label[1])
+      {
+         int mark = MAX(1, MIN(w, h) / 28);
+         int left = x + w / 4;
+         int base = y + h * 2 / 3;
+         int side;
+         /* Raised ends distinguish Space from the adjacent underscore. */
+         gfx_display_draw_quad(disp, userdata, dims, left, base,
+               VIDEO_SCALE_PACK(w / 2, mark), dims, mui->colors.list_icon, NULL);
+         for (side = 0; side < 2; side++)
+            gfx_display_draw_quad(disp, userdata, dims,
+                  left + side * (w / 2 - mark), base - 3 * mark,
+                  VIDEO_SCALE_PACK(mark, 3 * mark), dims, mui->colors.list_icon, NULL);
+         continue;
+      }
+      /* ASCII keyboard pages spell out the action keys. */
+      if (label[1] && w > 4 * gap)
+      {
+         int width = font_driver_get_message_width(mui->font_data.list.font,
+               label, strlen(label), 1.0f);
+         if (width > w - 4 * gap)
+            scale = (float)(w - 4 * gap) / width;
+      }
+      gfx_display_draw_text(mui->font_data.list.font, label,
+            x + w / 2, y + h / 2 + scale * mui->font_data.list.line_centre_offset,
+            dims, active ? mui->colors.list_text_highlighted : mui->colors.list_text,
+            TEXT_ALIGN_CENTER, scale, false, 0.0f, false);
+   }
+}
+
 /* Main function of the menu driver
  * Draws all menu elements */
 static void materialui_frame(void *data, video_frame_info_t *video_info)
@@ -9247,18 +9307,9 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
             video_height / 4, text, true, true,
             &mymat);
 
-      /* Draw onscreen keyboard */
-      {
-         gfx_display_draw_keyboard(
-               p_disp,
-               userdata,
-               video_info->dims,
-               tex_list[MUI_TEXTURE_KEY_HOVER],
-               mui->font_data.list.font,
-               menu_st->osk_grid,
-               input_driver_keyboard_textbox_focus() ? 44 : menu_st->osk_ptr,
-               0xFFFFFFFF);
-      }
+      materialui_draw_keyboard(mui, p_disp, userdata, video_info->dims,
+            menu_st->osk_grid, input_driver_keyboard_textbox_focus()
+               ? 44 : menu_st->osk_ptr);
 
       /* Flush message box & osk text
        * > Message box & osk only use list font */
