@@ -6782,6 +6782,9 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
    int box_width = VIDEO_PX(120 * ozone->last_scale_factor);
    size_t selection = ozone->selection;
    bool in_sidebar = (ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR) != 0;
+   bool list_focused = !in_sidebar && !ozone->more_open
+         && !menu_input_dialog_get_display_kb() && !video_info->menu.msgbox
+         && !(ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS);
    uint32_t color;
 
    if (width <= padding * 3 || !ozone->cover_row_height)
@@ -6811,7 +6814,7 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
       int text_width = width - box_width - padding * 3;
       int marker_size = VIDEO_PX(30 * ozone->last_scale_factor);
       bool show_current = node && node->cover && node->cover->current_content;
-      bool title_selected = !in_sidebar && !ozone->more_open && i == selection;
+      bool title_selected = list_focused && i == selection;
       char *sublabel = ozone->draw_entry.wrapped_sublabel_str;
       if (!node)
          continue;
