@@ -5863,7 +5863,7 @@ static void materialui_render_menu_entry_default(
       unsigned side = MIN(mui->icon_size, node->entry_height) * 3 / 4;
       gfx_thumbnail_draw(userdata, video_dims, &mui->browser_thumbnail,
             entry_x + (int)mui->landscape_optimization.entry_margin
-               + (mui->icon_size - side) / 2.0f,
+               + (mui->margin + mui->icon_size - side) / 2.0f,
             entry_y + (node->entry_height - side) / 2.0f,
             VIDEO_SCALE_PACK(side, side), GFX_THUMBNAIL_ALIGN_CENTRE,
             mui->transition_alpha, 1.0f, NULL);
