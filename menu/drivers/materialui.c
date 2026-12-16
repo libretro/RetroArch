@@ -13206,6 +13206,18 @@ static void materialui_list_insert(void *userdata,
    if (!mui || !list)
       return;
 
+   /* Incremental inserts can replace a row without populate_entries().
+    * A release must not activate the new item at the same coordinates. */
+   if (mui->pointer_press_active && !mui->pointer_press_cancelled
+         && (!mui->pointer_outside_list || mui->pointer_press_in_preview)
+         && !(mui->flags & (MUI_FLAG_SCROLLBAR_DRAGGED
+                          | MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)))
+   {
+      menu_list_t *lists = menu_state_get_ptr()->entries.list;
+      if (lists && list == MENU_LIST_GET_SELECTION(lists, 0))
+         materialui_cancel_pointer_press(mui);
+   }
+
    mui->flags              |= MUI_FLAG_NEED_COMPUTE;
    /* The list itself changed; scroll must be re-derived. */
    mui->preserve_scroll_on_compute = false;

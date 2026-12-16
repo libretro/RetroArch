@@ -537,6 +537,7 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
             file_list_t *rows = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
             void *saved = rows->list[selected].userdata;
             materialui_node_t row = {0};
+            materialui_node_t *replacement;
             menu_entry_t entry;
             unsigned header = disp_get_ptr()->header_height;
             unsigned row_y = header + 32;
@@ -592,6 +593,24 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
             rows->list[selected].userdata = saved;
             MUSIC_REQUIRE(menu_st->selection_ptr == selected && !test_showing(mui));
             puts("PASS: crossing a row edge cannot select or open the track");
+
+            /* An incremental refresh can reuse the same row coordinates. */
+            rows->list[selected].userdata = &row;
+            materialui_pointer_down(mui, edge / 2, row_y, 0, NULL, NULL, 0);
+            rows->list[selected].userdata = NULL;
+            materialui_list_insert(mui, rows, rows->list[selected].path, "", "",
+                  selected, rows->list[selected].type);
+            replacement = (materialui_node_t*)rows->list[selected].userdata;
+            MUSIC_REQUIRE(replacement);
+            replacement->y = row.y;
+            replacement->entry_width = row.entry_width;
+            replacement->entry_height = row.entry_height;
+            materialui_pointer_up(mui, edge / 2, row_y, selected,
+                  MENU_INPUT_GESTURE_TAP, NULL, &entry, 0);
+            free(replacement);
+            rows->list[selected].userdata = saved;
+            MUSIC_REQUIRE(!test_showing(mui) && art_ready(menu_st));
+            puts("PASS: a rebuilt row cannot inherit a pending tap");
          }
          /* A small movement from an adjacent tab must not trigger Back. */
          {
