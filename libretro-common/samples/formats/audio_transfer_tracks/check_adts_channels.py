@@ -18,6 +18,21 @@ def samples(path):
     return values
 
 
+def header_crc(data):
+    # Polynomial division, independent of the decoder's byte/bit recurrence.
+    value = (int.from_bytes(data, "big") << 16) ^ (0xffff << (8 * len(data)))
+    while value.bit_length() > 16:
+        value ^= 0x18005 << (value.bit_length() - 17)
+    return value
+
+
+def fix_header_crc(frame, at=0):
+    count = (frame[at + 6] & 3) + 1
+    if not frame[at + 1] & 1 and count > 1:
+        end = at + 7 + 2 * count
+        frame[end - 2:end] = header_crc(frame[at:end - 2]).to_bytes(2, "big")
+
+
 def pce_prefix(config, reverse=False):
     front = [(0, 0)] if config == 1 else [(1, 0)] if config == 2 else [(0, 0), (1, 0)]
     side = [(1, 1)] if config == 7 else []
@@ -71,8 +86,8 @@ def repack(data, blocks, protected, prefix=b"", channel_config=None):
                 payload.extend(b"\0\0")
         if protected:
             header[1] &= 0xfe
-            # CRC verification is outside the decoder's scope. These
-            # fixtures test positions and CRC-word framing, using zero CRCs.
+            # AAC-block/combined CRCs remain unverified; fill only the
+            # independently checkable multi-block header CRC below.
             header.extend(positions + b"\0\0")
         length = len(header) + len(payload)
         assert length < 8192
@@ -80,11 +95,13 @@ def repack(data, blocks, protected, prefix=b"", channel_config=None):
         header[4] = (length >> 3) & 255
         header[5] = (header[5] & 31) | ((length & 7) << 5)
         header[6] = (header[6] & 0xfc) | (count - 1)
+        fix_header_crc(header)
         result.extend(header + payload)
     return result
 
 
 def main():
+    assert header_crc(b"123456789") == 0xaee7  # CRC-16/CMS check value
     binary = str(Path(sys.argv[1]).resolve())
     # Configuration 7 uses raac's common 7.1 interpretation, as FFmpeg
     # does at normal compliance, rather than the strict wide layout.
@@ -139,6 +156,8 @@ def main():
             zero_position, large_position = protected[:], protected[:]
             zero_position[7:9] = b"\0\0"
             large_position[7:9] = b"\xff\xff"
+            fix_header_crc(zero_position)
+            fix_header_crc(large_position)
             wrong_count = unprotected[:]
             wrong_count[6] &= 0xfc
             length = ((protected[3] & 3) << 11) | (protected[4] << 3) | (protected[5] >> 5)
@@ -148,6 +167,15 @@ def main():
                 path.write_bytes(bad)
                 run(binary, "--reject", str(path))
             print(f"PASS ADTS {layout}: malformed positions, count and truncation", flush=True)
+            first_crc, second_crc = protected[:], protected[:]
+            first_crc[7 + 2 * ((first_crc[6] & 3) + 1) - 1] ^= 1
+            next_frame = ((second_crc[3] & 3) << 11) | (second_crc[4] << 3) | (second_crc[5] >> 5)
+            assert second_crc[next_frame + 6] & 3, "fixture needs a second multi-block frame"
+            second_crc[next_frame + 7 + 2 * ((second_crc[next_frame + 6] & 3) + 1) - 1] ^= 1
+            for index, bad in enumerate((first_crc, second_crc)):
+                path = root / f"bad-header-crc-{index}.aac"
+                path.write_bytes(bad)
+                run(binary, "--reject", str(path))
             clean = stream.read_bytes()
             offsets = []
             cursor = 0
@@ -169,6 +197,12 @@ def main():
                 at += ((compound[at + 3] & 3) << 11) | (compound[at + 4] << 3) | (compound[at + 5] >> 5)
             dirty.write_bytes(compound[:at] + junk + compound[at:])
             run(binary, "--resync", str(stream), str(dirty), "8")
+            for broken in (0, 1):
+                fake = bytearray(compound[:at])
+                start = 0 if not broken else ((fake[3] & 3) << 11) | (fake[4] << 3) | (fake[5] >> 5)
+                fake[start + 7 + 2 * ((fake[start + 6] & 3) + 1) - 1] ^= 1
+                dirty.write_bytes(compound[:at] + junk + fake + b"junk" * 128 + compound[at:])
+                run(binary, "--resync", str(stream), str(dirty), "8")
             second = ((clean[3] & 3) << 11) | (clean[4] << 3) | (clean[5] >> 5)
             corrupt, changed = bytearray(clean), bytearray(clean)
             corrupt[second + 7] |= 0xe0  # END instead of coded audio

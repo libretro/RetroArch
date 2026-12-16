@@ -68,10 +68,11 @@ raac_t *raac_open(const uint8_t *asc, size_t asc_size);
 
 /* Open from the first ADTS header and, for channel configuration 0,
  * its leading PCE. Leading DSE/FIL metadata may precede the PCE, but
- * audio elements may not. size is the resident prefix: seven bytes
- * suffice for configurations 1-7; configuration 0 needs the full PCE.
- * Returns NULL for missing/truncated configuration, mismatched PCE
- * rate/profile, or a layout without an unambiguous WAVE channel map.
+ * audio elements may not. size is the resident prefix. Protected
+ * multi-block headers must be resident for CRC validation; configuration
+ * 0 also needs the full PCE. Other configurations need only seven bytes.
+ * Returns NULL for missing/truncated configuration, bad header CRC,
+ * mismatched PCE rate/profile, or a layout without an unambiguous WAVE map.
  * No frame bytes are retained or decoded. Decode the first block
  * normally afterward. The layout stays fixed until close. */
 raac_t *raac_open_adts(const uint8_t *frame, size_t size);
@@ -160,7 +161,9 @@ int raac_set_channel_order(raac_t *a, enum raac_channel_order order);
  * them back to back, raac_last_size telling where each ends, with
  * CRC words after each block in protected multi-block frames. Their
  * header includes raw_blocks - 1 positions, measured from the first
- * block, then a header CRC. CRC values are not verified here. */
+ * block, then a header CRC. raac_adts_parse reads fields only;
+ * raac_adts_header_crc checks that independent multi-block header CRC.
+ * Single-block and raw-data-block CRCs are not verified. */
 typedef struct raac_adts
 {
    unsigned frame_size;   /* whole frame, header included   */
@@ -172,6 +175,13 @@ typedef struct raac_adts
 /* Parses the header at buf (7 bytes are enough). Returns 0, or -1
  * when buf holds no valid ADTS header. */
 int raac_adts_parse(const uint8_t *buf, size_t size, raac_adts_t *h);
+
+/* Return 1 for a verified protected multi-block header, 0 when there
+ * is no independent header CRC (unprotected or single-block), or -1 for
+ * bad fields, an incomplete multi-block header or a checksum mismatch.
+ * Verification needs the complete protected multi-block header, not payload.
+ * Seven field bytes suffice for 0: no combined header/payload CRC was checked. */
+int raac_adts_header_crc(const uint8_t *frame, size_t size);
 
 /* Return the decoder to its just-opened state (clears the overlap-add
  * history and reseeds the noise generator) so a stream can be decoded

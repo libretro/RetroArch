@@ -268,7 +268,7 @@ int main(int argc, char **argv)
    audio_transfer_set_buffer_ptr(decoder, AUDIO_TYPE_AAC, play_data, play_size);
    audio_transfer_set_avail(decoder, AUDIO_TYPE_AAC, 7);
    assert(raac_adts_parse(play_data, play_size, &header) == 0);
-   if (!config)
+   if (!config || header.header_size > 9)
    {
       assert(!audio_transfer_start(decoder, AUDIO_TYPE_AAC));
       audio_transfer_set_avail(decoder, AUDIO_TYPE_AAC, header.frame_size - 1);

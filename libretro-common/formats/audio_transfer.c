@@ -488,7 +488,9 @@ static size_t audio_transfer_ogg_page(const uint8_t *buf, size_t size,
  *     Configuration 7 uses raac's side/back 7.1 mapping.
  *     It decodes all one to four raw_data_blocks per ADTS frame,
  *     including protected-frame positions and inter-block CRC words.
- *     CRC values are skipped, not verified.
+ *     Independent CRCs on protected multi-block headers are verified.
+ *     Raw-block CRCs and the combined header/payload CRC of single-block
+ *     frames are skipped, not verified.
  *     Beyond that the scope is raac's: the AAC-LC core (no
  *     Main/SSR/LTP) with raac's SBR upsampling path, whose doubled
  *     frame length and output rate this arm follows via
@@ -6549,6 +6551,19 @@ static int audio_transfer_aac_adts_header(struct audio_transfer_aac *ac,
          goto scan_next;
       }
       end = pos + header->frame_size;
+      if (header->header_size > 9)
+      {
+         if (pos + header->header_size > available)
+         {
+            ac->adts_need = pos + header->header_size;
+            return 2;
+         }
+         if (raac_adts_header_crc(ac->buf + pos, available - pos) < 0)
+         {
+            if (!ac->adts_resync) return -1;
+            goto scan_next;
+         }
+      }
       if (ac->adts_resync)
       {
          if (end != ac->buf_size)
@@ -6563,6 +6578,17 @@ static int audio_transfer_aac_adts_header(struct audio_transfer_aac *ac,
             if (raac_adts_parse(ac->buf + end, ac->buf_size - end, &following) < 0
                   || memcmp(following.asc, ac->adts_asc, sizeof(ac->adts_asc)))
                goto scan_next;
+            if (following.header_size > 9)
+            {
+               if (following.header_size > ac->buf_size - end) goto scan_next;
+               if (end + following.header_size > available)
+               {
+                  ac->adts_need = end + following.header_size;
+                  return 2;
+               }
+               if (raac_adts_header_crc(ac->buf + end, available - end) < 0)
+                  goto scan_next;
+            }
          }
          raac_reset(ac->handle);
          ac->adts_resync = 0;

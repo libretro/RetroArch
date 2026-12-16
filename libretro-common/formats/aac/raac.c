@@ -36,7 +36,8 @@
  * channel configurations 1 through 7 and configuration 0 with an
  * ASC or initial ADTS PCE (up to eight output channels, interleaved in element
  * transmission order or WAVE order), HE-AAC SBR and parametric
- * stereo, ADTS header parsing, explicit as well as indexed sampling
+ * stereo, ADTS header parsing and multi-block header CRC verification,
+ * explicit as well as indexed sampling
  * frequencies, M/S and intensity stereo, PNS, TNS, coupling channel
  * elements (dependently and independently switched, up to four
  * concurrent tags), in-stream PCE and DSE elements (skipped), and
@@ -6332,6 +6333,31 @@ int raac_adts_parse(const uint8_t *buf, size_t size, raac_adts_t *h)
    return 0;
 }
 
+static int raac_adts_crc(const uint8_t *frame, size_t size, const raac_adts_t *header)
+{
+   uint16_t crc = 0xffff;
+   unsigned i, bit, end;
+   if (header->header_size <= 9) return 0;
+   if (size < header->header_size) return -1;
+   end = header->header_size - 2;
+   /* The complete fixed/variable header and block-position words. */
+   for (i = 0; i < end; i++)
+   {
+      crc ^= (uint16_t)frame[i] << 8;
+      for (bit = 0; bit < 8; bit++)
+         crc = (crc & 0x8000u) ? (uint16_t)((crc << 1) ^ 0x8005u)
+            : (uint16_t)(crc << 1);
+   }
+   return crc == ((unsigned)frame[end] << 8 | frame[end + 1]) ? 1 : -1;
+}
+
+int raac_adts_header_crc(const uint8_t *frame, size_t size)
+{
+   raac_adts_t header;
+   if (raac_adts_parse(frame, size, &header) < 0) return -1;
+   return raac_adts_crc(frame, size, &header);
+}
+
 static unsigned raac_pce_channel(const raac_t *a, unsigned id, unsigned tag)
 {
    unsigned i;
@@ -6347,6 +6373,7 @@ raac_t *raac_open_adts(const uint8_t *frame, size_t size)
    raac_bits bits;
    size_t payload;
    if (raac_adts_parse(frame, size, &header) < 0) return NULL;
+   if (raac_adts_crc(frame, size, &header) < 0) return NULL;
    if ((header.asc[1] >> 3) & 15)
       return raac_open(header.asc, sizeof(header.asc));
    if (size > header.frame_size) size = header.frame_size;

@@ -11,6 +11,11 @@
 static int fails;
 static float stream_pcm[2048], wave_pcm[2048];
 static int16_t stream_s16[2048], wave_s16[2048];
+static const uint8_t crc_headers[3][15] = {
+   {0xff,0xf0,0x4c,0x80,0x25,0x9f,0xfd,0x00,0x18,0xb6,0xbf},
+   {0xff,0xf0,0x4c,0x80,0x25,0x9f,0xfe,0x00,0x18,0x00,0x30,0xb7,0xa0},
+   {0xff,0xf0,0x4c,0x80,0x25,0x9f,0xff,0x00,0x18,0x00,0x30,0x00,0x48,0x31,0x69}
+};
 
 #define CHECK(cond, what) \
    do { if (!(cond)) { printf("FAIL: %s\n", what); fails++; } } while (0)
@@ -140,7 +145,7 @@ int main(void)
    raac_t     *dec;
    void       *state;
    size_t      state_size;
-   unsigned    cfg, blocks;
+   unsigned    cfg, blocks, bit;
 
    /* headers */
    adts_header(h, 2, 300, 0);
@@ -148,6 +153,33 @@ int main(void)
    CHECK(a.frame_size == 300 && a.header_size == 7 && a.raw_blocks == 1,
          "adts fields");
    CHECK(a.asc[0] == 0x11 && a.asc[1] == 0x90, "adts asc (LC 48k stereo)");
+   CHECK(raac_adts_header_crc(h, 7) == 0, "unprotected header is not CRC-verified");
+   for (blocks = 2; blocks <= 4; blocks++)
+   {
+      size_t header_size = 7 + 2 * blocks;
+      const uint8_t *vector = crc_headers[blocks - 2];
+      CHECK(raac_adts_header_crc(vector, header_size) == 1, "known ADTS header CRC");
+      for (cut = 0; cut < header_size; cut++)
+         CHECK(raac_adts_header_crc(vector, cut) < 0, "truncated CRC header");
+      for (bit = 0; bit < header_size * 8; bit++)
+      {
+         memcpy(h, vector, header_size);
+         h[bit >> 3] ^= (uint8_t)(1u << (bit & 7));
+         CHECK(raac_adts_header_crc(h, header_size) != 1,
+               "header or check-word bit flip cannot remain verified");
+      }
+      dec = raac_open_adts(vector, header_size);
+      CHECK(dec != NULL, "verified ADTS header opens without payload");
+      raac_close(dec);
+      CHECK(raac_open_adts(vector, 7) == NULL, "protected multi-block open needs CRC");
+      memcpy(h, vector, header_size);
+      h[header_size - 1] ^= 1;
+      CHECK(raac_open_adts(h, header_size) == NULL, "open rejects bad header CRC");
+      memcpy(h, vector, header_size);
+      h[header_size] = 0xa5;
+      CHECK(raac_adts_header_crc(h, header_size + 1) == 1,
+            "header check does not claim payload verification");
+   }
    for (blocks = 1; blocks <= 4; blocks++)
    {
       adts_header(h, 2, 300, 1);
@@ -165,6 +197,7 @@ int main(void)
    adts_header(h, 6, 1000, 1);
    CHECK(raac_adts_parse(h, 9, &a) == 0 && a.header_size == 9
          && a.frame_size == 1000, "adts with CRC");
+   CHECK(raac_adts_header_crc(h, 7) == 0, "single-block combined CRC not verified");
    CHECK(raac_adts_parse(h, 6, &a) < 0, "adts too short");
    h[0] = 0xFE;
    CHECK(raac_adts_parse(h, 9, &a) < 0, "adts without sync");
