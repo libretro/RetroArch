@@ -87,6 +87,7 @@
 #include <dirent.h>
 #endif
 #include <queues/task_queue.h>
+#include "../../../autosave.h"
 #include "../../../core.h"
 #include <file/file_path.h>
 #include <string/stdstring.h>
@@ -16145,6 +16146,71 @@ static void lane_session_nosave(void)
 #endif
 }
 
+/* The gone run, --session a.bin b.bin: console 1 unloads with its files
+ * still in the save list, as in a close. No close saves after that; the
+ * lane does, to see that the list's reader finds no memory there. */
+static void lane_session_gone(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   printf("[skip] session gone: no sessions in this build\n");
+#else
+   unsigned had = failures;
+   unsigned i;
+   retro_ctx_memory_info_t mem0;
+   retro_ctx_memory_info_t mem1;
+   uint8_t want[8];
+   uint8_t got[9];
+
+   for (i = 0; i < 600 && !core_session_up(); i++)
+   {
+      runloop_iterate();
+      task_queue_check();
+   }
+   CHECK(core_session_up(), "session gone: console 1 did not come up");
+   if (!core_session_up())
+      return;
+   run_frames(2);
+
+   mem0.id = RETRO_MEMORY_SAVE_RAM;
+   mem1.id = RUNLOOP_CONSOLE_MEMORY(1, RETRO_MEMORY_SAVE_RAM);
+   core_get_memory(&mem0);
+   core_get_memory(&mem1);
+   CHECK(   mem0.size == sizeof(want) && mem1.size == sizeof(want)
+         && *(const uint8_t*)mem0.data == 0
+         && *(const uint8_t*)mem1.data == 1,
+         "session gone: a console's save RAM is not its own");
+   if (failures != had)
+      return;
+
+#ifdef HAVE_THREADS
+   autosave_deinit();
+#endif
+   memset(mem0.data, 0x5A, mem0.size);
+   memset(mem1.data, 0xA5, mem1.size);
+   command_event(CMD_EVENT_SAVE_FILES, NULL);
+   core_session_unload();
+   core_get_memory(&mem1);
+   CHECK(!mem1.data && !mem1.size,
+         "session gone: an unloaded console reports memory");
+   memset(mem0.data, 0x6B, mem0.size);
+   command_event(CMD_EVENT_SAVE_FILES, NULL);
+   memset(want, 0x6B, sizeof(want));
+   CHECK(   lane_session_read_save("a.srm", got, sizeof(got)) == sizeof(want)
+         && !memcmp(got, want, sizeof(want)),
+         "session gone: console 0's save was not written after console 1");
+   memset(want, 0xA5, sizeof(want));
+   CHECK(   lane_session_read_save("b.srm", got, sizeof(got)) == sizeof(want)
+         && !memcmp(got, want, sizeof(want)),
+         "session gone: an unloaded console's save was written over");
+
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   lane_session_close_out();
+   if (failures == had)
+      printf("[pass] session gone: console 0's save was written after"
+            " console 1 unloaded, console 1's left alone\n");
+#endif
+}
+
 /* The gpu run, --session a.bin b.bin from a core that draws with the
  * GPU only, in OpenGL ES 2, which has no blit for the consoles' frames
  * (samples/runloop/session_hw has the ones that do): its game does not load once SET_HW_RENDER is refused, and
@@ -18379,7 +18445,8 @@ int main(int argc, char *argv[])
     * early: a.bin b.bin, closed while console 1 loads; gpu: a.bin b.bin
     * from a core that draws with the GPU only; guard: a.bin b.bin a.bin,
     * b.bin's max past a.bin's, a link packet sent from another thread;
-    * nosave: a.bin b.bin with --sram-mode load-nosave; shutdown: a.bin
+    * nosave: a.bin b.bin with --sram-mode load-nosave; gone: a.bin
+    * b.bin, the saves written again once console 1 is gone; shutdown: a.bin
     * b.bin a.bin, console 2 asks for SHUTDOWN; savedir: a.bin b.bin,
     * console 2's save folder cannot be made; saveclash: a.bin
     * "a (P3).bin" a.bin, console 3's suffixed save name taken; link: the
@@ -18400,6 +18467,8 @@ int main(int argc, char *argv[])
          && !strcmp(session_env, "guard");
    bool        session_nosave = session_mode
          && !strcmp(session_env, "nosave");
+   bool        session_gone  = session_mode
+         && !strcmp(session_env, "gone");
    bool        session_shutdown = session_mode
          && !strcmp(session_env, "shutdown");
    bool        session_savedir = session_mode
@@ -18434,12 +18503,12 @@ int main(int argc, char *argv[])
    {
       if (     !session_run && !session_fail && !session_early
             && !session_gpu && !session_guard && !session_nosave
-            && !session_shutdown && !session_savedir && !session_saveclash
+            && !session_gone && !session_shutdown && !session_savedir && !session_saveclash
             && !session_npwait && !session_npwait_guard && !session_link)
       {
          fprintf(stderr, "HARNESS_SESSION: run, fail, early, gpu, guard,"
-               " nosave, shutdown, savedir, saveclash, npwait, npwait_guard"
-               " or link\n");
+               " nosave, gone, shutdown, savedir, saveclash, npwait,"
+               " npwait_guard or link\n");
          return 1;
       }
 #ifndef HARNESS_LINK_RUNS
@@ -18577,7 +18646,7 @@ int main(int argc, char *argv[])
          }
       }
 #endif
-      if (     session_fail || session_run || session_nosave
+      if (     session_fail || session_run || session_nosave || session_gone
             || session_savedir || session_saveclash)
       {
          char saves[512];
@@ -18638,7 +18707,7 @@ int main(int argc, char *argv[])
          fprintf(cfg, "sort_savestates_by_content_enable = \"false\"\n");
          fprintf(cfg, "rewind_granularity = \"2\"\n");
       }
-      if (     session_fail || session_run || session_nosave
+      if (     session_fail || session_run || session_nosave || session_gone
             || session_savedir || session_saveclash)
       {
          /* autosave on, its files where the lanes look */
@@ -18891,6 +18960,8 @@ int main(int argc, char *argv[])
          lane_session_rewind_early();
          lane_session_nosave();
       }
+      else if (session_gone)
+         lane_session_gone();
       else if (session_npwait)
          lane_session_npwait();
       else if (session_npwait_guard)

@@ -109,7 +109,7 @@ $(SAMPLE_OBJDIR)/%.o: $$(call sample_src,$$*).c
 	@mkdir -p $(@D)
 	$(CC) -c -o $@ $< $(CFLAGS)
 
-cloudsync_savefile_owner_test.o: $(CORE_DIR)/savefile_list.h $(CORE_DIR)/tasks/task_cloudsync_manifest.h
+cloudsync_savefile_owner_test.o: $(CORE_DIR)/tasks/task_cloudsync_manifest.h
 
 $(TARGET): $(OBJS)
 	$(CC) -o $@ $^ $(LDFLAGS)

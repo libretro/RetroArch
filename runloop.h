@@ -227,7 +227,12 @@ typedef struct core_options_callbacks
  * record is an unloaded console. */
 #define RUNLOOP_CONSOLES 4
 
-struct save_console;
+/* A console's memory type, as the save list has it and core_get_memory()
+ * takes it. Console 0's is the core's own type, so code that knows only
+ * plain types never takes another console's memory for it. */
+#define RUNLOOP_CONSOLE_MEMORY(console, type) (((console) << 28) | (type))
+#define RUNLOOP_MEMORY_CONSOLE(id) ((unsigned)(id) >> 28)
+#define RUNLOOP_MEMORY_TYPE(id) ((unsigned)(id) & 0xFFFFFFF)
 
 typedef struct runloop_console
 {
@@ -242,7 +247,6 @@ typedef struct runloop_console
    core_option_manager_t *core_options;
    core_options_callbacks_t core_options_callback;
    content_file_list_t *content;
-   struct save_console *save;
    char *library_path;
    char *savefile;
    char *savefile_dir;
@@ -506,6 +510,9 @@ struct runloop
 
    bool perfcnt_enable;
    bool paused_hotkey;
+   /* The save list has entries of a session's consoles 1+: without them
+    * every memory type is the core's own, however large */
+   bool savefile_consoles;
    /* runloop_sync_vsync_outruns(), as the rates were last set */
    bool vsync_outruns;
 
@@ -1314,10 +1321,6 @@ void runloop_performance_counter_register(
  * on iOS, its EXEC_MEM blocks. Call it after that instance's deinit
  * and before its library is closed. */
 void runloop_instance_release(unsigned slot);
-
-/* As core_get_memory, for a session's console */
-bool core_get_memory_console(unsigned console,
-      retro_ctx_memory_info_t *info);
 
 #if defined(HAVE_RUNAHEAD) && (defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB))
 /* Each console's input callbacks, by console. */

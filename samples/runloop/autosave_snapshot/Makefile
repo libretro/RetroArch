@@ -14,9 +14,7 @@ SOURCES := autosave_snapshot_test.c $(ROOT)/libretro-common/rthreads/rthreads.c 
            $(ROOT)/libretro-common/encodings/encoding_utf.c \
            $(ROOT)/libretro-common/compat/compat_strl.c \
            $(ROOT)/libretro-common/compat/fopen_utf8.c
-# A session's consoles (save_console_get) are compiled in.
 CFLAGS += -std=gnu89 -Wall -Wextra -g -O1 -DHAVE_THREADS \
-          -DHAVE_RUNAHEAD -DHAVE_DYNAMIC \
           -ffunction-sections -fdata-sections \
           -I$(ROOT) -I$(ROOT)/libretro-common/include
 LDFLAGS += -Wl,--gc-sections -Wl,--wrap=filestream_finish_atomic_temp \
@@ -36,7 +34,7 @@ endif
 
 all: $(TARGET)
 
-$(TARGET): $(SOURCES) $(ROOT)/save.c $(ROOT)/autosave.h $(ROOT)/savefile_list.h
+$(TARGET): $(SOURCES) $(ROOT)/save.c $(ROOT)/autosave.h
 	$(CC) $(CFLAGS) $(SOURCES) $(LDFLAGS) $(LDLIBS) -o $@
 
 check: $(TARGET)

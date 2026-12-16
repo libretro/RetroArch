@@ -30,10 +30,11 @@ all:
 # on a.bin b.bin from a core that draws with the GPU only, guard on
 # a.bin b.bin a.bin, b.bin's max past a.bin's, with a link packet sent
 # from another thread, nosave on a.bin b.bin with --sram-mode
-# load-nosave, shutdown on a.bin b.bin a.bin with console 2's SHUTDOWN,
-# savedir on a.bin b.bin where console 2's save folder cannot be made,
-# saveclash on a.bin "a (P3).bin" a.bin, where console 3's suffixed save
-# name is console 2's.
+# load-nosave, gone on a.bin b.bin where the saves are written again
+# after console 1 alone has unloaded, shutdown on a.bin b.bin a.bin with
+# console 2's SHUTDOWN, savedir on a.bin b.bin where console 2's save
+# folder cannot be made, saveclash on a.bin "a (P3).bin" a.bin, where
+# console 3's suffixed save name is console 2's.
 # The session runs' lanes check for leaks after a close, not at exit.
 # Then the link runs, the link test core for each case of
 # lane_link_cases (both, probe, unlisted, stagger and order: the harness
@@ -62,7 +63,7 @@ check: all
 	   ./$(TARGET) > check.log 2>&1; rc=$$?; \
 	   grep -vE '^\[(INFO|DEBUG|WARN|ERROR)\]' check.log; rm -f check.log; \
 	   [ $$rc -eq 0 ] || exit $$rc
-	@for session in run fail early gpu guard nosave shutdown savedir saveclash; do \
+	@for session in run fail early gpu guard nosave gone shutdown savedir saveclash; do \
 	   HARNESS_SESSION=$$session \
 	   ASAN_OPTIONS=detect_leaks=1:leak_check_at_exit=0:abort_on_error=1 \
 	   UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
