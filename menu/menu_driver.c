@@ -6280,7 +6280,13 @@ unsigned menu_event(
             &headset_hw_state);
 #endif
 
-      /* Mouse takes precedence */
+      /* Mouse motion alone must not release a touch at the mouse
+       * position. Keep the touch through its release frame. */
+      if (was_pressed && menu_input->pointer.type == MENU_POINTER_TOUCHSCREEN
+            && mouse_hw_state.flags == MENU_INP_PTR_FLG_ACTIVE)
+         mouse_hw_state.flags = 0;
+
+      /* Mouse buttons and scrolling still take precedence. */
       if (mouse_hw_state.flags & MENU_INP_PTR_FLG_ACTIVE)
          menu_input->pointer.type = MENU_POINTER_MOUSE;
       else if (touchscreen_hw_state.flags & MENU_INP_PTR_FLG_ACTIVE)

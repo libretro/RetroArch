@@ -478,6 +478,10 @@ static void lane_reenable_touch(void)
 
    held.touch = true;
    frames(3);
+   held.x += 8;
+   frames(2);
+   CHECK(menu_state_get_ptr()->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN
+         && stack_depth() == depth, "mouse motion interrupted a held touch");
    settings->bools.menu_mouse_enable = false;
    frames(2);
    held.touch = false;
