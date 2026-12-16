@@ -131,6 +131,8 @@ static void check_footer(ozone_handle_t *ozone, unsigned width,
 
 static void check_columns(ozone_handle_t *ozone)
 {
+   ozone->fonts.sidebar.line_height = 24;
+   ozone->dimensions.sidebar_entry_height = 44;
    ozone->fonts.entries_label.glyph_width = 18;
    ozone->dimensions.entry_padding_horizontal_half = 40;
    ozone->dimensions.entry_icon_size = 46;
@@ -142,6 +144,8 @@ static void check_columns(ozone_handle_t *ozone)
    ozone_fit_columns(ozone, 1280);
    CHECK(!ozone->compact_sidebar, "wide window unnecessarily collapses sidebar");
    CHECK(!ozone->hide_thumbnail_bar, "wide window loses artwork");
+   CHECK(ozone->dimensions.sidebar_entry_height == 44,
+         "normal sidebar text changes the standard row spacing");
    ozone_fit_columns(ozone, 720);
    CHECK(ozone->compact_sidebar, "narrow window keeps oversized sidebar");
    CHECK(720 - 156 - ozone->dimensions.thumbnail_bar_width >= 429,
@@ -149,11 +153,14 @@ static void check_columns(ozone_handle_t *ozone)
    CHECK(!ozone->hide_thumbnail_bar, "usable narrow artwork is hidden");
    ozone->fonts.entries_label.glyph_width = 36;
    ozone->fonts.entries_label.line_height = 56;
+   ozone->fonts.sidebar.line_height = 56;
    ozone->dimensions.spacer_5px = 5;
    ozone_fit_columns(ozone, 720);
    CHECK(ozone->hide_thumbnail_bar, "large type leaves an unusable artwork sliver");
    CHECK(ozone->dimensions.entry_height >= 66,
          "large type overlaps adjacent rows");
+   CHECK(ozone->dimensions.sidebar_entry_height >= 66,
+         "large sidebar type overlaps adjacent categories");
    ozone->flags = 0;
    CHECK(ozone_want_collapse(ozone, false, false),
          "compact navigation does not collapse the sidebar");
