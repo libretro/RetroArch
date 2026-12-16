@@ -13370,7 +13370,10 @@ static void ozone_render(void *data,
          /* Track pointer input, if required */
          if (     (!(ozone->flags2 & OZONE_FLAG2_POINTER_IN_SIDEBAR))
                && first_entry_found
-               && !last_entry_found)
+               && !last_entry_found
+               && VIDEO_POS_Y(ozone->pointer.pos) > ozone->dimensions.header_height
+               && VIDEO_POS_Y(ozone->pointer.pos) < (int)VIDEO_SCALE_H(dims)
+                     - ozone->dimensions.footer_height)
          {
             /* Check whether pointer is within the bounds
              * of the current entry */
@@ -16651,6 +16654,7 @@ static int ozone_pointer_up(void *userdata,
       return 0;
    }
    if ((gesture == MENU_INPUT_GESTURE_TAP || gesture == MENU_INPUT_GESTURE_SHORT_PRESS)
+         && !(ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
          && (int)y > (int)height - ozone->dimensions.footer_height
          && ozone->footer_labels.more.show
          && x >= ozone->footer_labels.more.x

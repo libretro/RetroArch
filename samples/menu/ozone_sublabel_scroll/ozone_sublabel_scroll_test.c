@@ -1102,6 +1102,68 @@ int main(int argc, char *argv[])
    }
 
    {
+      size_t saved_selection = menu_st->selection_ptr;
+      ozone->last_dims = VIDEO_SCALE_PACK(640, 480);
+      ozone->dimensions.footer_height = 80;
+      ozone->footer_labels.more.show = true;
+      ozone->footer_labels.more.x = 320;
+      ozone->footer_labels.more.width = 80;
+      ozone->more_count = 1;
+      ozone->more_open = false;
+      ozone->media.view.statusbars_hidden = true;
+      ozone->flags2 |= OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS
+            | OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS;
+      menu_st->input_state.pointer.y_accel = 3.0f;
+      CHECK(!ozone->media.controls.target.user,
+            "fullscreen footer fixture unexpectedly owns media controls", 0, 0);
+      ozone_pointer_up(ozone, 330, 450, 0, MENU_INPUT_GESTURE_TAP,
+            NULL, &ozone->draw_entry.entry, MENU_ACTION_NOOP);
+      CHECK(!(ozone->flags2 & (OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS
+                  | OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS)) && !ozone->more_open,
+            "hidden More footer intercepts fullscreen artwork dismissal", 0, 0);
+      CHECK(menu_st->selection_ptr == saved_selection
+            && !menu_st->input_state.pointer.y_accel,
+            "fullscreen footer tap changes selection or lends scroll momentum", 0, 0);
+   }
+
+   {
+      size_t idx;
+      unsigned bottom;
+      bool clipped = false;
+      menu_st->selection_ptr = 0;
+      menu_st->input_state.pointer.type = MENU_POINTER_DISABLED;
+      ozone->flags &= ~(OZONE_FLAG_CURSOR_IN_SIDEBAR | OZONE_FLAG_IS_PLAYLIST);
+      ozone->flags |= OZONE_FLAG_NEED_COMPUTE;
+      ozone->animations.scroll_y = 0;
+      render();
+      bottom = VIDEO_SCALE_H(harness_dims) - ozone->dimensions.footer_height;
+      for (idx = 1; idx < entries()->size; idx++)
+      {
+         const ozone_node_t *node = (const ozone_node_t*)entries()->list[idx].userdata;
+         float top = ozone->dimensions.header_height + ozone->dimensions.spacer_1px
+               + ozone->dimensions.entry_padding_vertical + node->position_y
+               + ozone->animations.scroll_y;
+         if (top < bottom && top + OZONE_NODE_HEIGHT(node) > bottom)
+         {
+            clipped = true;
+            break;
+         }
+      }
+      CHECK(clipped, "footer hover fixture has no partially visible row", 0, 0);
+      menu_st->input_state.pointer.type = MENU_POINTER_MOUSE;
+      menu_st->input_state.pointer.flags = 0;
+      menu_st->input_state.pointer.y_accel = 0;
+      menu_st->input_state.pointer.pos = VIDEO_POS_PACK(
+            ozone->dimensions_sidebar_width + ozone->sidebar_offset
+                  + ozone_get_entries_padding(ozone) + 5, bottom);
+      ozone->flags |= OZONE_FLAG_CURSOR_MODE;
+      render();
+      CHECK(menu_st->selection_ptr == 0
+            && ozone->pointer_entries_selection == OZONE_ENTRY_NONE,
+            "a clipped row hover selects content beneath the footer", 0, 0);
+   }
+
+   {
       static const char *const written[] = {
          "harness.cfg", "retroarch-keychain.cfg", "retroarch-keychain.key"
       };
