@@ -24,9 +24,9 @@
  * sources).
  *
  * What it implements: image types 1 (palettised), 2 (truecolour) and
- * 3 (greyscale), both raw and RLE-compressed variants, at 8/16/24/32
- * bits per pixel, with palettes of 8-32 bits per entry, either row
- * origin, legacy two/four-way scanline interleaving, and 32-bit RGBA output.
+ * 3 (greyscale), both raw and RLE-compressed variants, at 8/15/16/24/32
+ * bits per pixel, with palettes of 15/16/24/32 bits per entry, all four
+ * image origins, legacy two/four-way scanline interleaving, and 32-bit output.
  *
  * What it does not implement: the extension and developer areas of
  * TGA 2.0 (footer metadata is ignored), reserved interleave mode 3,
@@ -60,6 +60,7 @@ struct rtga
    rtga_context   s;             /* stream cursor, latched at begin */
    int width, height, comp, inverted;
    int interleave;
+   int right_to_left;
    int indexed, is_RLE, bits_per_pixel;
    int rgb16;                    /* 15/16-bit colour: A1R5G5B5 */
    int palette_len, palette_start, palette_bits;
@@ -287,6 +288,7 @@ static void rtga_indexed_pixels(rtga_t *tga, int npix)
    uint32_t *dst       = tga->dst;
    const uint32_t *p32 = tga->pal32;
    int width           = tga->width;
+   int right_to_left   = tga->right_to_left;
    int cur_col         = tga->cur_col;
    int cur_row         = tga->cur_row;
    int i               = tga->pixel_i;
@@ -311,7 +313,8 @@ static void rtga_indexed_pixels(rtga_t *tga, int npix)
       dst_row = rtga_output_row(tga, cur_row);
       if (!dst)
          dst = rtga_row(tga, dst_row);
-      dst[cur_col] = p32[rtga_get8(s)];
+      dst[right_to_left ? width - 1 - cur_col : cur_col]
+            = p32[rtga_get8(s)];
       if (++cur_col >= width)
       {
          rtga_row_done(tga, dst_row, dst);
@@ -347,6 +350,7 @@ static bool rtga_begin(rtga_t *tga, bool supports_rgba)
    int tga_comp            = tga_bits_per_pixel / 8;
    int tga_inverted        = rtga_get8(s);
    int tga_interleave      = tga_inverted >> 6;
+   int tga_right_to_left   = (tga_inverted >> 4) & 1;
    int tga_map_skip        = 0;
 
    /* Output buffer — always 32bpp ARGB or ABGR */
@@ -481,6 +485,7 @@ static bool rtga_begin(rtga_t *tga, bool supports_rgba)
    tga->comp           = tga_comp;
    tga->inverted       = tga_inverted;
    tga->interleave     = 1 << tga_interleave;
+   tga->right_to_left  = tga_right_to_left;
    tga->indexed        = tga_indexed;
    tga->is_RLE         = tga_is_RLE;
    tga->bits_per_pixel = tga_bits_per_pixel;
@@ -548,6 +553,7 @@ static void rtga_fast_rows(rtga_t *tga, int nrows)
    int tga_height     = tga->height;
    int tga_comp       = tga->comp;
    int rgb16          = tga->rgb16;
+   int right_to_left  = tga->right_to_left;
    int px_bytes       = rgb16 ? 2 : tga_comp;
    bool supports_rgba = tga->swap_rb ? true : false;
    int rs             = supports_rgba ? 0 : 16;
@@ -579,6 +585,7 @@ static void rtga_fast_rows(rtga_t *tga, int nrows)
          if (     dst == tga->own_row
                && tga_comp == 4
                && !rgb16
+               && !right_to_left
                && !supports_rgba)
          {
             if (tga->rows->done)
@@ -594,7 +601,7 @@ static void rtga_fast_rows(rtga_t *tga, int nrows)
             const uint8_t *src = s->img_buffer;
             for (col = 0; col < tga_width; ++col)
             {
-               dst[col] = rtga_rgb16_word(
+               dst[right_to_left ? tga_width - 1 - col : col] = rtga_rgb16_word(
                      src[0] | ((unsigned)src[1] << 8), rs, bs);
                src += 2;
             }
@@ -604,40 +611,33 @@ static void rtga_fast_rows(rtga_t *tga, int nrows)
             const uint8_t *src = s->img_buffer;
             if (supports_rgba)
             {
-               /* TGA BGRA bytes → ABGR uint32: just memcpy on little-endian
-                * since BGRA bytes = uint32 ARGB... no wait:
-                * bytes [B,G,R,A] as little-endian uint32 = A<<24|R<<16|G<<8|B = ARGB.
-                * We need ABGR = A<<24|B<<16|G<<8|R.
-                * So we still need to swap R and B. */
                for (col = 0; col < tga_width; ++col)
                {
                   uint8_t b = src[0], g = src[1], r = src[2], a = src[3];
-                  dst[col] = ((uint32_t)a << 24) | ((uint32_t)b << 16)
+                  dst[right_to_left ? tga_width - 1 - col : col]
+                           = ((uint32_t)a << 24) | ((uint32_t)b << 16)
                            | ((uint32_t)g << 8)  | (uint32_t)r;
                   src += 4;
                }
             }
             else
             {
-               /* !supports_rgba wants each pixel as the uint32 value
-                * ARGB = A<<24|R<<16|G<<8|B.
-                * TGA stores bytes [B,G,R,A]; on a little-endian host those
-                * bytes reinterpreted as a uint32 already equal ARGB, so a
-                * straight memcpy is correct and fast. On a big-endian host
-                * the same bytes would read as BGRA, so we must build the
-                * ARGB value explicitly by shifting. */
+               /* Native BGRA rows can be copied only in file order. */
 #ifndef MSB_FIRST
-               /* Direct memcpy! (little-endian) */
-               memcpy(dst, src, tga_width * 4);
-#else
-               for (col = 0; col < tga_width; ++col)
-               {
-                  uint8_t b = src[0], g = src[1], r = src[2], a = src[3];
-                  dst[col] = ((uint32_t)a << 24) | ((uint32_t)r << 16)
-                           | ((uint32_t)g << 8)  | (uint32_t)b;
-                  src += 4;
-               }
+               if (!right_to_left)
+                  memcpy(dst, src, tga_width * 4);
+               else
 #endif
+               {
+                  for (col = 0; col < tga_width; ++col)
+                  {
+                     uint8_t b = src[0], g = src[1], r = src[2], a = src[3];
+                     dst[right_to_left ? tga_width - 1 - col : col]
+                           = ((uint32_t)a << 24) | ((uint32_t)r << 16)
+                           | ((uint32_t)g << 8)  | (uint32_t)b;
+                     src += 4;
+                  }
+               }
             }
          }
          else /* tga_comp == 3 */
@@ -648,7 +648,8 @@ static void rtga_fast_rows(rtga_t *tga, int nrows)
                for (col = 0; col < tga_width; ++col)
                {
                   uint8_t b = src[0], g = src[1], r = src[2];
-                  dst[col] = 0xFF000000u | ((uint32_t)b << 16)
+                  dst[right_to_left ? tga_width - 1 - col : col]
+                           = 0xFF000000u | ((uint32_t)b << 16)
                            | ((uint32_t)g << 8)  | (uint32_t)r;
                   src += 3;
                }
@@ -658,7 +659,8 @@ static void rtga_fast_rows(rtga_t *tga, int nrows)
                for (col = 0; col < tga_width; ++col)
                {
                   uint8_t b = src[0], g = src[1], r = src[2];
-                  dst[col] = 0xFF000000u | ((uint32_t)r << 16)
+                  dst[right_to_left ? tga_width - 1 - col : col]
+                           = 0xFF000000u | ((uint32_t)r << 16)
                            | ((uint32_t)g << 8)  | (uint32_t)b;
                   src += 3;
                }
@@ -738,6 +740,7 @@ static void rtga_generic_pixels(rtga_t *tga, int npix)
    rtga_context *s            = &ctx;
    uint32_t *dst              = tga->dst;
    int tga_width              = tga->width;
+   int right_to_left          = tga->right_to_left;
    int tga_height             = tga->height;
    int tga_comp               = tga->comp;
    int rgb16                  = tga->rgb16;
@@ -826,7 +829,7 @@ static void rtga_generic_pixels(rtga_t *tga, int npix)
          dst_row = rtga_output_row(tga, cur_row);
          if (!dst)
             dst = rtga_row(tga, dst_row);
-         dst[cur_col] = pixel;
+         dst[right_to_left ? tga_width - 1 - cur_col : cur_col] = pixel;
 
          if (++cur_col >= tga_width)
          {
