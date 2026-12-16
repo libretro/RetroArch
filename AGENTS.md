@@ -294,6 +294,10 @@ If a change touches code already covered by the GitHub CI workflow regression te
 - A workflow construct `ci_local.py` cannot read fails `tools/ci_local.py selftest`, which CI runs; extend the script in the same change.
 - A job's Ubuntu packages go in its `APT_PKGS` and are installed once, through `.github/workflows/scripts/apt-install.sh` and its cache steps; `tools/ci_apt_check.py` fails any other `apt-get` in a runner job.
 
+### Flaky or slow tests
+
+- A test that fails now and then, or takes long enough to hold up the work, is fixed, not rerun: stop retrying it and make it deterministic and fast (a virtual or injected clock in place of real sleeps, a handshake in place of a timed wait, smaller fixtures), in its own commit with the reason in the message.
+
 ### Adding or changing a regression test
 
 - Show the test failing without the fix and passing with it. A test never seen to fail proves nothing.
