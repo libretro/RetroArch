@@ -555,6 +555,36 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
          }
          MUSIC_REQUIRE(i < 4000 && menu_st->selection_ptr == selected);
          puts("PASS: tapping the album cover opens the selected track and Back restores its cover");
+
+         /* This track shares the pane but has no embedded artwork. */
+         {
+            file_list_t *rows = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+            for (selected = 0; selected < rows->size; selected++)
+               if (string_is_equal(rows->list[selected].path, "uncovered.wav")) break;
+            MUSIC_REQUIRE(selected < rows->size);
+         }
+         menu_st->selection_ptr = selected;
+         menu_st->driver_ctx->navigation_set(mui, true);
+         materialui_render(mui, VIDEO_SCALE_PACK(1280, 720), false);
+         MUSIC_REQUIRE(mui->browser_preview && !mui->browser_thumbnail.texture
+               && !mui->browser_thumbnail.music_player && !mui->browser_preview_due);
+         materialui_pointer_down(mui, x, y, 0, NULL, NULL, 0);
+         test_release(mui, x, y);
+         for (i = 0; i < 4000; i++)
+         {
+            media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
+            if (target_at(menu_st, &target) && target.source_path
+                  && string_is_equal(path_basename(target.source_path), "uncovered.wav")
+                  && target.state(target.user, menu_st->current_time_us, &state)
+                  && state.position_us > 0) break;
+         }
+         MUSIC_REQUIRE(i < 4000);
+         media_music_pump(menu_st, draw, MENU_ACTION_CANCEL);
+         for (i = 0; i < 4000 && retro_atomic_load_acquire_int(&music_frees)
+               != retro_atomic_load_acquire_int(&music_news); i++)
+            media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
+         MUSIC_REQUIRE(i < 4000 && !test_showing(mui) && menu_st->selection_ptr == selected);
+         puts("PASS: tapping the WAV icon plays the track and Back retains its selection");
       }
 #endif
    }

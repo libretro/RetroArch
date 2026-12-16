@@ -67,6 +67,13 @@ with tempfile.TemporaryDirectory(prefix='rgui-media-') as temp:
    target=Path(temp)/('track'+str(number)+fixture.suffix)
    try:os.link(fixture,target)
    except OSError:shutil.copyfile(fixture,target)
+  if (a.driver=='materialui' and a.video_driver=='null' and os.environ.get('MEDIA_TEST_MUSIC_ART')
+      and not os.environ.get('MEDIA_TEST_MUSIC_ART_BROWSER')):
+   # Sort after the existing tracks so Previous/Next still exercise the album.
+   import wave
+   with wave.open(str(Path(temp)/'uncovered.wav'),'wb') as wav:
+    wav.setparams((2,2,48000,0,'NONE','not compressed'))
+    wav.writeframes(bytes(48000*4*10))
   music_previous=Path(temp)/('track1'+fixture.suffix)
   music_next=Path(temp)/('track10'+fixture.suffix)
   fixture=Path(temp)/('track2'+fixture.suffix)
