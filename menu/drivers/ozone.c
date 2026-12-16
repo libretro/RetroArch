@@ -393,6 +393,16 @@ static const enum msg_hash_enums ozone_system_tabs_value[OZONE_SYSTEM_TAB_LAST] 
 #endif
 };
 
+enum ozone_confirm_action
+{
+   OZONE_CONFIRM_OK = 0,
+   OZONE_CONFIRM_OPEN,
+   OZONE_CONFIRM_OPTIONS,
+   OZONE_CONFIRM_RUN,
+   OZONE_CONFIRM_RESUME,
+   OZONE_CONFIRM_LAST
+};
+
 /* Container for a footer text label */
 typedef struct
 {
@@ -604,6 +614,7 @@ struct ozone_handle
    struct
    {
       ozone_footer_label_t ok;
+      ozone_footer_label_t confirm[OZONE_CONFIRM_LAST];
       ozone_footer_label_t back;
       ozone_footer_label_t cancel;
       ozone_footer_label_t scan;
@@ -823,6 +834,7 @@ struct ozone_handle
    bool compact_sidebar;
    bool hide_thumbnail_bar;
    bool reduce_motion;
+   enum ozone_confirm_action confirm_action;
    bool cover_list_enabled;
    bool cover_list;
    unsigned cover_row_height;
@@ -11375,15 +11387,23 @@ static void ozone_cache_footer_label(
  * menu language) and calculates pixel widths */
 static void ozone_cache_footer_labels(ozone_handle_t *ozone)
 {
-   /* Just the resume icon or text too?
-    * The former seems better to me. */
-   /* ozone_cache_footer_label(ozone,
-         &ozone->footer_labels.resume,
-         MENU_ENUM_SUBLABEL_RESUME_CONTENT);*/
-
-   ozone_cache_footer_label(ozone,
-         &ozone->footer_labels.ok,
-         MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_OK);
+   static const enum msg_hash_enums confirm_labels[OZONE_CONFIRM_LAST] = {
+      MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_OK,
+      MSG_OZONE_CONFIRM_OPEN,
+      MSG_OZONE_CONFIRM_OPTIONS,
+      MENU_ENUM_LABEL_VALUE_RUN,
+      MENU_ENUM_LABEL_VALUE_RESUME_CONTENT
+   };
+   size_t i;
+   ozone->footer_labels.ok.width = 0;
+   for (i = 0; i < ARRAY_SIZE(confirm_labels); i++)
+   {
+      ozone_footer_label_t *label = &ozone->footer_labels.confirm[i];
+      ozone_cache_footer_label(ozone, label, confirm_labels[i]);
+      if (label->width > ozone->footer_labels.ok.width)
+         ozone->footer_labels.ok.width = label->width;
+   }
+   ozone->footer_labels.ok.str = ozone->footer_labels.confirm[OZONE_CONFIRM_OK].str;
 
    ozone_cache_footer_label(ozone,
          &ozone->footer_labels.back,
@@ -12085,6 +12105,47 @@ static void ozone_update_covers(ozone_handle_t *ozone,
             settings->bools.network_on_demand_thumbnails);
       gfx_thumbnail_animate(node->cover, menu_driver_get_current_time());
    }
+}
+
+static enum ozone_confirm_action ozone_confirm_for_selection(
+      const ozone_handle_t *ozone, const file_list_t *list,
+      size_t selection, bool singleclick_playlists, bool media_preview)
+{
+   const struct item_file *item;
+   const menu_file_list_cbs_t *cbs;
+   if (ozone->flags2 & (OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS
+         | OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS))
+      return OZONE_CONFIRM_OK;
+   if (ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
+      return (ozone->flags & OZONE_FLAG_EMPTY_PLAYLIST)
+            ? OZONE_CONFIRM_OK : OZONE_CONFIRM_OPEN;
+   if (!list || selection >= list->size)
+      return OZONE_CONFIRM_OK;
+   item = &list->list[selection];
+   if (media_preview)
+      return OZONE_CONFIRM_OPEN;
+   cbs = (const menu_file_list_cbs_t*)item->actiondata;
+   if (cbs && cbs->enum_idx == MENU_ENUM_LABEL_RUN)
+      return OZONE_CONFIRM_RUN;
+   if (cbs && cbs->enum_idx == MENU_ENUM_LABEL_RESUME_CONTENT)
+      return OZONE_CONFIRM_RESUME;
+   switch (item->type)
+   {
+      case FILE_TYPE_DIRECTORY:
+      case FILE_TYPE_PLAYLIST_COLLECTION:
+      case FILE_TYPE_CARCHIVE:
+      case FILE_TYPE_IMAGE:
+      case FILE_TYPE_MOVIE:
+      case FILE_TYPE_MUSIC:
+         return OZONE_CONFIRM_OPEN;
+      case FILE_TYPE_RPL_ENTRY:
+         if (ozone->flags & OZONE_FLAG_IS_PLAYLIST)
+            return singleclick_playlists ? OZONE_CONFIRM_RUN : OZONE_CONFIRM_OPTIONS;
+         break;
+      default:
+         break;
+   }
+   return OZONE_CONFIRM_OK;
 }
 
 static void ozone_render(void *data,
@@ -12800,6 +12861,12 @@ static void ozone_render(void *data,
       ozone->flags2                   &= ~OZONE_FLAG2_POINTER_ON_CATEGORY;
    }
 
+   ozone->confirm_action = ozone_confirm_for_selection(ozone,
+         MENU_LIST_GET_SELECTION(menu_list, 0), menu_st->selection_ptr,
+         settings->bools.input_menu_singleclick_playlists,
+         (ozone->flags & OZONE_FLAG_IS_PLAYLIST)
+               && menu_media_selected_history_image(menu_st) != NULL);
+
    ozone_update_covers(ozone, MENU_LIST_GET_SELECTION(menu_list, 0),
          menu_st, settings);
 
@@ -13309,6 +13376,10 @@ static void ozone_draw_footer(
          - (icon_size / 2.0f);
    unsigned separator_margin              = 30 * scale_factor;
    unsigned separator                     = video_info->menu.ozone_header_separator;
+
+   /* Borrow the cached text; the widest variant reserves a stable slot. */
+   ozone->footer_labels.ok.str =
+         ozone->footer_labels.confirm[ozone->confirm_action].str;
 
    footer_margin *= ozone->last_padding_factor;
    if (footer_margin < footer_margin_min)
@@ -15556,8 +15627,10 @@ static enum menu_action ozone_footer_action(
    for (i = 0; i < ARRAY_SIZE(labels); i++)
    {
       ozone_footer_label_t *label = labels[i];
+      int text_width = (label == &ozone->footer_labels.ok)
+            ? ozone->footer_labels.confirm[ozone->confirm_action].width : label->width;
       if (label->show && x >= label->x
-            && x <= label->x + icon_size + text_padding + label->width)
+            && x <= label->x + icon_size + text_padding + text_width)
       {
          enum menu_action action = actions[i];
          if (label == &ozone->footer_labels.fullscreen_thumbnails

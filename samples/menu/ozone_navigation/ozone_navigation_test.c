@@ -173,6 +173,78 @@ static void check_motion(ozone_handle_t *ozone)
          "instant navigation hides focus");
 }
 
+static void check_confirmation(ozone_handle_t *ozone)
+{
+   file_list_t list;
+   struct item_file item;
+   menu_file_list_cbs_t cbs;
+   unsigned swap, kind;
+   float ok_x, back_x;
+   memset(&list, 0, sizeof(list));
+   memset(&item, 0, sizeof(item));
+   memset(&cbs, 0, sizeof(cbs));
+   list.list = &item;
+   list.size = 1;
+   item.actiondata = &cbs;
+   ozone->flags = 0;
+   ozone->flags2 = 0;
+   CHECK(ozone_confirm_for_selection(ozone, NULL, 0, false, false)
+         == OZONE_CONFIRM_OK, "empty selection has a misleading verb");
+   item.type = FILE_TYPE_DIRECTORY;
+   CHECK(ozone_confirm_for_selection(ozone, &list, 0, false, false)
+         == OZONE_CONFIRM_OPEN, "directory confirmation does not say Open");
+   item.type = FILE_TYPE_RPL_ENTRY;
+   ozone->flags = OZONE_FLAG_IS_PLAYLIST;
+   CHECK(ozone_confirm_for_selection(ozone, &list, 0, false, false)
+         == OZONE_CONFIRM_OPTIONS, "playlist options are presented as launch");
+   CHECK(ozone_confirm_for_selection(ozone, &list, 0, true, false)
+         == OZONE_CONFIRM_RUN, "single-click launch does not say Run");
+   CHECK(ozone_confirm_for_selection(ozone, &list, 0, true, true)
+         == OZONE_CONFIRM_OPEN, "media preview is presented as game launch");
+   ozone->flags2 = OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS;
+   CHECK(ozone_confirm_for_selection(ozone, &list, 0, true, false)
+         == OZONE_CONFIRM_OK, "fullscreen viewer advertises game launch");
+   ozone->flags2 = 0;
+   ozone->flags = OZONE_FLAG_CURSOR_IN_SIDEBAR;
+   CHECK(ozone_confirm_for_selection(ozone, &list, 0, true, false)
+         == OZONE_CONFIRM_OPEN, "category confirmation is presented as launch");
+   ozone->flags |= OZONE_FLAG_EMPTY_PLAYLIST;
+   CHECK(ozone_confirm_for_selection(ozone, &list, 0, true, false)
+         == OZONE_CONFIRM_OK, "empty category advertises an unavailable action");
+   ozone->flags = 0;
+   item.type = FILE_TYPE_PLAIN;
+   cbs.enum_idx = MENU_ENUM_LABEL_RESUME_CONTENT;
+   CHECK(ozone_confirm_for_selection(ozone, &list, 0, false, false)
+         == OZONE_CONFIRM_RESUME, "Resume entry has the wrong confirmation");
+   CHECK(ozone_confirm_for_selection(ozone, &list, 2, false, false)
+         == OZONE_CONFIRM_OK, "stale selection reads an entry past the list");
+
+   ozone->last_scale_factor = 1.0f;
+   ozone->footer_labels.ok.width = 100;
+   ozone->footer_labels.back.width = 60;
+   for (kind = 0; kind < OZONE_CONFIRM_LAST; kind++)
+      ozone->footer_labels.confirm[kind].width = 20 + kind * 20;
+   for (swap = 0; swap < 2; swap++)
+   {
+      ozone_layout_footer(ozone, 1280, 40, 35, 1.6f, 51, swap != 0);
+      ok_x = ozone->footer_labels.ok.x;
+      back_x = ozone->footer_labels.back.x;
+      for (kind = 0; kind < OZONE_CONFIRM_LAST; kind++)
+      {
+         ozone->confirm_action = (enum ozone_confirm_action)kind;
+         ozone_layout_footer(ozone, 1280, 40, 35, 1.6f, 51, swap != 0);
+         CHECK(ozone->footer_labels.ok.x == ok_x
+               && ozone->footer_labels.back.x == back_x,
+               "changing the action verb moves primary controls");
+         CHECK(ozone_footer_action(ozone, (unsigned)(ok_x + 5)) == MENU_ACTION_OK,
+               "changing the action verb changes pointer dispatch");
+      }
+      ozone->confirm_action = OZONE_CONFIRM_OK;
+      CHECK(ozone_footer_action(ozone, (unsigned)(ok_x + 62)) == MENU_ACTION_NOOP,
+            "reserved space beyond a short label triggers confirmation");
+   }
+}
+
 int main(void)
 {
    static const unsigned widths[] = {320, 640, 1280, 1920};
@@ -189,6 +261,7 @@ int main(void)
    }
    check_columns(ozone);
    check_motion(ozone);
+   check_confirmation(ozone);
    free(ozone);
    if (failures)
       return 1;

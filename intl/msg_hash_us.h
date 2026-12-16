@@ -34555,6 +34555,14 @@ MSG_HASH(
    "Set Buttons"
    )
 MSG_HASH(
+   MSG_OZONE_CONFIRM_OPEN,
+   "Open"
+   )
+MSG_HASH(
+   MSG_OZONE_CONFIRM_OPTIONS,
+   "Options"
+   )
+MSG_HASH(
    MSG_OZONE_PAGE_NAVIGATION,
    "Left/Right: Page Up/Down"
    )
