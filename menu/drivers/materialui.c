@@ -8517,10 +8517,15 @@ MUI_NOINLINE static void materialui_draw_no_thumbnail_available(
    }
 
    if (caption && mui->fullscreen_thumbnail_alpha >= 0.5f)
+   {
       gfx_display_draw_text(mui->font_data.list.font, label,
             x + width / 2, top + size + line / 2 + mui->font_data.list.line_ascender,
-            video_dims, mui->colors.list_text | (uint8_t)(0xFF * mui->fullscreen_thumbnail_alpha),
+            video_dims, (mui->colors.list_text & 0xFFFFFF00)
+                  | (uint8_t)(0xFF * mui->fullscreen_thumbnail_alpha),
             TEXT_ALIGN_CENTER, 1.0f, false, 0.0f, true);
+      /* The list font was already flushed before the fullscreen layer. */
+      font_flush(video_dims, &mui->font_data.list);
+   }
 }
 
 MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_handle_t *mui,
