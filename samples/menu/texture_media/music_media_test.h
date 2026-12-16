@@ -524,7 +524,9 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
       if (!native_gpu)
       {
          materialui_handle_t *mui = (materialui_handle_t*)menu_st->userdata;
-         size_t selected = menu_st->selection_ptr;
+         const size_t album_row = menu_st->selection_ptr;
+         size_t selected = album_row;
+         int player_count;
          unsigned x, y;
          materialui_render(mui, VIDEO_SCALE_PACK(1280, 720), false);
          MUSIC_REQUIRE(mui->browser_pane_width && mui->browser_preview);
@@ -585,6 +587,25 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
             media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
          MUSIC_REQUIRE(i < 4000 && !test_showing(mui) && menu_st->selection_ptr == selected);
          puts("PASS: tapping the WAV icon plays the track and Back retains its selection");
+
+         /* A press on the icon must not transfer to a newly loaded cover. */
+         player_count = retro_atomic_load_acquire_int(&music_news);
+         materialui_render(mui, VIDEO_SCALE_PACK(1280, 720), false);
+         MUSIC_REQUIRE(mui->browser_preview && !mui->browser_thumbnail.texture
+               && !mui->browser_thumbnail.music_player && !mui->browser_preview_due);
+         materialui_pointer_down(mui, x, y, 0, NULL, NULL, 0);
+         MUSIC_REQUIRE(mui->pointer_press_in_preview && !mui->pointer_press_cancelled);
+         menu_st->selection_ptr = album_row;
+         menu_st->driver_ctx->navigation_set(mui, true);
+         for (i = 0; i < 4000 && !art_ready(menu_st); i++)
+            media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
+         MUSIC_REQUIRE(art_ready(menu_st) && string_is_equal(mui->browser_path, path));
+         test_release(mui, x, y);
+         media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
+         MUSIC_REQUIRE(!test_showing(mui) && art_ready(menu_st)
+               && menu_st->selection_ptr == album_row
+               && retro_atomic_load_acquire_int(&music_news) == player_count);
+         puts("PASS: switching from the WAV icon to an album cover cancels the pending tap");
       }
 #endif
    }
