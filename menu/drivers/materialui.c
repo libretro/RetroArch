@@ -778,6 +778,7 @@ typedef struct materialui_handle
     * from the selection. */
    bool preserve_scroll_on_compute;
    bool pointer_outside_list;
+   bool ignore_launch_press;
 
    /* Colour theme parameters */
    enum materialui_color_theme color_theme;
@@ -4989,13 +4990,15 @@ static void materialui_render(void *data,
 
    list_drag_active =
             (mui->pointer.type != MENU_POINTER_DISABLED)
+         && !mui->transition_alpha_lock && !mui->ignore_launch_press
          && !mui->pointer_outside_list
          && (!(mui->flags & MUI_FLAG_SCROLLBAR_DRAGGED))
          && (!(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS))
          && (mui->pointer.flags & MENU_INP_PTR_FLG_PRESSED)
          && (mui->pointer.flags & MENU_INP_PTR_FLG_DRAGGED);
 
-   if (mui->pointer.type != MENU_POINTER_DISABLED)
+   if (mui->pointer.type != MENU_POINTER_DISABLED
+         && !mui->transition_alpha_lock && !mui->ignore_launch_press)
    {
       /* If user is dragging the scrollbar, scroll
        * location is determined by current pointer
@@ -5097,7 +5100,7 @@ static void materialui_render(void *data,
       /* Track pointer input, if required */
       if (   (first_entry_found)
           && (!last_entry_found)
-          && !mui->transition_alpha_lock
+          && !mui->transition_alpha_lock && !mui->ignore_launch_press
           && (mui->pointer.type != MENU_POINTER_DISABLED)
           && (!(mui->flags & MUI_FLAG_SCROLLBAR_DRAGGED))
           && (!(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)))
@@ -12130,6 +12133,16 @@ static size_t materialui_list_get_selection(void *data)
    return 0;
 }
 
+static bool materialui_hidden_list_at(const materialui_handle_t *mui,
+      unsigned x, unsigned y)
+{
+   return mui->transition_alpha_lock
+         && !(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+         && y >= disp_get_ptr()->header_height
+         && y < VIDEO_SCALE_H(mui->last_dims) - VIDEO_SCALE_H(mui->nav_bar_layout_dims)
+         && x < VIDEO_SCALE_W(mui->last_dims) - VIDEO_SCALE_W(mui->nav_bar_layout_dims);
+}
+
 /* Pointer down event - used to:
  * > Cache the initial pointer x/y position
  * > Initialise touch feedback animations
@@ -12144,6 +12157,12 @@ static int materialui_pointer_down(void *userdata,
 
    if (!mui)
       return -1;
+
+   /* A press on a hidden list must stay inert even if the launch
+    * hold expires before the finger lifts. */
+   mui->ignore_launch_press = materialui_hidden_list_at(mui, x, y);
+   if (mui->ignore_launch_press)
+      return 0;
 
    if ((mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
          && mui->media.controls.target.user)
@@ -12433,6 +12452,13 @@ static int materialui_pointer_up(void *userdata,
    if (!mui)
       return -1;
 
+   if (mui->ignore_launch_press)
+   {
+      mui->ignore_launch_press = false;
+      menu_input->pointer.y_accel = 0.0f;
+      return 0;
+   }
+
    /* Read cached size from mui rather than locking video_st via
     * video_driver_get_output_dims: mui->last_{width,height} is updated
     * every frame in materialui_render. */
@@ -12484,9 +12510,7 @@ static int materialui_pointer_up(void *userdata,
 
    /* Row gestures can change selection before action dispatch.
     * Keep the header and navigation bar available during launch. */
-   if (mui->transition_alpha_lock && y >= header_height
-         && y < height - VIDEO_SCALE_H(mui->nav_bar_layout_dims)
-         && x < width - VIDEO_SCALE_W(mui->nav_bar_layout_dims))
+   if (materialui_hidden_list_at(mui, x, y))
    {
       menu_input->pointer.y_accel = 0.0f;
       return 0;

@@ -745,7 +745,14 @@ int main(int argc,char **argv)
          CHECK("short press cannot select a hidden playlist row",
                menu_st->selection_ptr == 1);
          menu_st->selection_ptr = 1;
+         materialui_pointer_down(viewer, x, y, 0, NULL, NULL, 0);
          test_action(viewer, MENU_ACTION_DOWN);
+         materialui_pointer_up(viewer, x, y, 0, MENU_INPUT_GESTURE_SHORT_PRESS,
+               NULL, NULL, 0);
+         CHECK("press begun during launch stays ignored after the list returns",
+               menu_st->selection_ptr == 1);
+         menu_st->selection_ptr = 1;
+         materialui_pointer_down(viewer, x, y, 0, NULL, NULL, 0);
          materialui_pointer_up(viewer, x, y, 0, MENU_INPUT_GESTURE_SHORT_PRESS,
                NULL, NULL, 0);
          CHECK("visible playlist row accepts the same press",
