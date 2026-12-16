@@ -659,6 +659,14 @@ int main(int argc,char **argv)
 #if defined(TEST_MATERIALUI)
    materialui_browser_update(viewer,menu_st,false);
    CHECK("browser thumbnail resolves in default list view",*viewer->browser_path);
+   /* Simulate scrolling the selected movie above the viewport. */
+   viewer->first_onscreen_entry = viewer->last_onscreen_entry =
+         menu_st->selection_ptr + 1;
+   CHECK("offscreen movie ignores OK, Select and Start",
+         test_action(viewer, MENU_ACTION_OK) == MENU_ACTION_NOOP && !test_showing(viewer)
+         && test_action(viewer, MENU_ACTION_SELECT) == MENU_ACTION_NOOP && !test_showing(viewer)
+         && test_action(viewer, MENU_ACTION_START) == MENU_ACTION_NOOP && !test_showing(viewer));
+   test_prepare(viewer);
 #endif
    CHECK("closed browser does not upload hidden video",uploads==0);
    CHECK("movie activation is consumed before core launch",

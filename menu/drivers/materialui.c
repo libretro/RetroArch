@@ -11608,6 +11608,12 @@ static enum menu_action materialui_parse_menu_entry_action(
                && action == MENU_ACTION_OK
                && menu_media_selected_in_history(menu_st))))
    {
+      /* Media activation runs before the normal list action checks.
+       * Direct launches can precede the first browser layout. */
+      if (!materialui_entry_onscreen(mui, menu_st->selection_ptr)
+            && !menu_driver_media_startup_token())
+         return MENU_ACTION_NOOP;
+
       materialui_browser_update(mui, menu_st, true);
       if (*mui->browser_path)
       {
