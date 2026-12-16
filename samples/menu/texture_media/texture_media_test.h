@@ -615,6 +615,9 @@ int main(int argc,char **argv)
             unsigned y = VIDEO_SCALE_H(viewer->last_dims) / 2;
             CHECK("wide preview uses the space beside the list",
                   test_preview_width > right / 3 && test_preview_width < right / 2);
+            /* A cancelled press may never deliver its release. */
+            materialui_pointer_down(viewer, right * 4 / 5, y, 0, NULL, NULL, 0);
+            materialui_cancel_pointer_press(viewer);
             materialui_pointer_down(viewer, right * 4 / 5, y, 0, NULL, NULL, 0);
             test_release(viewer, right * 4 / 5, y);
             CHECK("tapping the preview opens the selected file", test_showing(viewer));
@@ -1134,6 +1137,13 @@ int main(int argc,char **argv)
             item->path = path;
             materialui_browser_update(viewer, menu_st, false);
          }
+         materialui_pointer_down(viewer, 1000, 360, 0, NULL, NULL, 0);
+         materialui_cancel_pointer_press(viewer);
+         materialui_cancel_pointer_press(viewer);
+         test_release(viewer, 1000, 360);
+         CHECK("a late release cannot open a cancelled preview",
+               !test_showing(viewer)
+               && viewer->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
          viewer->last_dims = dims;
          viewer->browser_pane_width = pane;
       }

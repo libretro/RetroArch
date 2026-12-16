@@ -4243,7 +4243,12 @@ static bool materialui_end_scrollbar_drag(materialui_handle_t *mui)
 
 static void materialui_cancel_pointer_press(materialui_handle_t *mui)
 {
-   mui->pointer_press_active = false;
+   /* Keep a cancelled pane press identifiable until its late release
+    * or the next pointer-down, even across repeated disabled frames. */
+   if (mui->pointer_press_active && mui->pointer_press_in_preview)
+      mui->preview_press_cancelled = true;
+   else
+      mui->pointer_press_active = false;
    mui->ignore_launch_press = false;
    mui->pointer_outside_list = false;
    mui->touch_feedback_alpha = 0.0f;
