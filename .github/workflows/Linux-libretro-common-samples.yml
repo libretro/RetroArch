@@ -664,6 +664,9 @@ jobs:
           # self-contained regression tests came to be compiled every
           # run and never executed.
           declare -a NORUN_TARGETS=(
+            # Creates DVD-named fixtures in the working directory. The
+            # DVD VOB step below runs it in a fresh temporary directory.
+            rdvd_disc_test
             # Benchmarks: C runtime streams (VFS_WIN32_NO_NATIVE)
             # against the stream's own handle, for timing on Windows.
             vfs_native_bench
