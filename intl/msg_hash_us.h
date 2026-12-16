@@ -34575,6 +34575,22 @@ MSG_HASH(
    "Options"
    )
 MSG_HASH(
+   MSG_OZONE_SHOW_DETAILS,
+   "Show details"
+   )
+MSG_HASH(
+   MSG_OZONE_HIDE_DETAILS,
+   "Hide details"
+   )
+MSG_HASH(
+   MSG_OZONE_RANDOM_PLAYLIST,
+   "Random playlist"
+   )
+MSG_HASH(
+   MSG_OZONE_RANDOM_GAME,
+   "Random game"
+   )
+MSG_HASH(
    MSG_OZONE_PAGE_NAVIGATION,
    "Left/Right: Page Up/Down"
    )

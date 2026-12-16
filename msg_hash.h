@@ -35590,6 +35590,11 @@ enum msg_hash_enums
    MSG_PIX16_OSK_UPPER,
    MSG_PIX16_OSK_LOWER,
 
+   MSG_OZONE_SHOW_DETAILS,
+   MSG_OZONE_HIDE_DETAILS,
+   MSG_OZONE_RANDOM_PLAYLIST,
+   MSG_OZONE_RANDOM_GAME,
+
    MSG_LAST,
 
    /* Ensure sizeof(enum) == sizeof(int) */

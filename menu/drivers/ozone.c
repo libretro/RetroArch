@@ -641,6 +641,9 @@ struct ozone_handle
       ozone_footer_label_t scan;
       ozone_footer_label_t clear_setting;
       ozone_footer_label_t random_select;
+      ozone_footer_label_t random_generic;
+      ozone_footer_label_t random_playlist;
+      ozone_footer_label_t random_game;
       ozone_footer_label_t search;
       ozone_footer_label_t delete_state;
       ozone_footer_label_t cycle_thumbnails;
@@ -651,6 +654,9 @@ struct ozone_handle
       ozone_footer_label_t pad_find;     /* two controllers of one name: a press finds one */
       ozone_footer_label_t manage;
       ozone_footer_label_t metadata_override;
+      ozone_footer_label_t toggle_metadata;
+      ozone_footer_label_t show_details;
+      ozone_footer_label_t hide_details;
       ozone_footer_label_t help;
       ozone_footer_label_t resume;
       ozone_footer_label_t page_navigation;
@@ -908,6 +914,7 @@ struct ozone_handle
    bool cover_sublabels;
    bool cover_list_enabled;
    bool cover_list;
+   bool cover_details_open;
    unsigned cover_row_height;
    unsigned cover_thumbnail_type;
    enum playlist_thumbnail_mode cover_playlist_mode;
@@ -2436,6 +2443,39 @@ static unsigned ozone_selected_system_tab(const ozone_handle_t *ozone)
    size_t category = ozone->categories_selection_ptr;
    return category <= ozone->system_tab_end && category < ARRAY_SIZE(ozone->tabs)
          ? ozone->tabs[category] : OZONE_SYSTEM_TAB_LAST;
+}
+
+static bool ozone_uses_cover_details(const ozone_handle_t *ozone)
+{
+   if (!ozone->cover_list || ozone->depth != 1
+         || !(ozone->flags & OZONE_FLAG_IS_PLAYLIST)
+         || ozone->media.settings_open
+         || (ozone->flags2 & OZONE_FLAG2_SELECTION_CORE_IS_VIEWER))
+      return false;
+
+   switch (ozone_selected_system_tab(ozone))
+   {
+#if defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU)
+      case OZONE_SYSTEM_TAB_IMAGES:
+#endif
+      case OZONE_SYSTEM_TAB_MUSIC:
+#if defined(HAVE_FFMPEG) || defined(HAVE_MPV)
+      case OZONE_SYSTEM_TAB_VIDEO:
+#endif
+         return false;
+      default:
+         return true;
+   }
+}
+
+/* A game cover row already supplies its own primary artwork. */
+static bool ozone_thumbnail_bar_wanted(const ozone_handle_t *ozone)
+{
+   if (ozone->hide_thumbnail_bar && !ozone->media.settings_open)
+      return false;
+   if (ozone_uses_cover_details(ozone))
+      return ozone->cover_details_open;
+   return (ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR) != 0;
 }
 
 static uintptr_t ozone_entries_icon_get_texture(
@@ -4742,7 +4782,7 @@ static void ozone_entries_update_thumbnail_bar(ozone_handle_t *ozone,
          && (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
          && ( (!(ozone->show_thumbnail_bar))
             ||  (ozone->flags & OZONE_FLAG_PENDING_HIDE_THUMBNAIL_BAR))
-         && (   (ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR)
+         && (   ozone_thumbnail_bar_wanted(ozone)
             ||  (ozone->flags & OZONE_FLAG_IS_STATE_SLOT))
       )
    {
@@ -4772,7 +4812,7 @@ static void ozone_entries_update_thumbnail_bar(ozone_handle_t *ozone,
    else if ((ozone->hide_thumbnail_bar && !ozone->media.settings_open)
          || (ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
          || ((ozone->show_thumbnail_bar)
-            && (!(ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR))
+            && !ozone_thumbnail_bar_wanted(ozone)
             && (!((ozone->flags2 & OZONE_FLAG2_IS_QUICK_MENU) && !menu_is_running_quick_menu()))
             && (!(ozone->flags & OZONE_FLAG_IS_STATE_SLOT))))
    {
@@ -5831,8 +5871,9 @@ static void ozone_refresh_sidebars(ozone_handle_t *ozone,
    /* Set thumbnail bar position */
    if (     (!ozone->hide_thumbnail_bar || ozone->media.settings_open)
          && ( !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
-         && ( !(ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR)
-            || (ozone->flags & OZONE_FLAG_IS_STATE_SLOT))
+         && (ozone_uses_cover_details(ozone) ? ozone->cover_details_open
+               : (!(ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR)
+                     || (ozone->flags & OZONE_FLAG_IS_STATE_SLOT)))
       )
    {
       ozone->animations.thumbnail_bar_position = ozone->dimensions.thumbnail_bar_width;
@@ -6637,11 +6678,13 @@ static void ozone_compute_entries_position(ozone_handle_t *ozone,
          && menu_show_sublabels && menu_current_sel_only
          && !cursor_in_sidebar && !draw_old_list && sidebar_at_target
          && ozone->cursor_fade_started);
-   bool want_thumbnail_bar       = (ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR)
-         && (!ozone->hide_thumbnail_bar || ozone->media.settings_open);
-   bool show_thumbnail_bar       = ozone->show_thumbnail_bar;
+   selection_buf                 = MENU_LIST_GET_SELECTION(menu_list, 0);
+   ozone->cover_list = ozone->cover_list_enabled
+         && (ozone->flags & OZONE_FLAG_IS_PLAYLIST)
+         && ozone->depth == 1 && selection_buf->size
+         && selection_buf->list[0].type == FILE_TYPE_RPL_ENTRY;
 
-   if (show_thumbnail_bar != want_thumbnail_bar)
+   if (ozone->show_thumbnail_bar != ozone_thumbnail_bar_wanted(ozone))
    {
       if (!(   (ozone->flags & OZONE_FLAG_PENDING_HIDE_THUMBNAIL_BAR)
             && (ozone->flags2 & OZONE_FLAG2_IS_QUICK_MENU)))
@@ -6654,12 +6697,6 @@ static void ozone_compute_entries_position(ozone_handle_t *ozone,
             content_runtime_log, content_runtime_log_aggregate,
             scroll_content_metadata, show_entry_idx);
 
-   selection_buf                 = MENU_LIST_GET_SELECTION(menu_list, 0);
-
-   ozone->cover_list = ozone->cover_list_enabled
-         && (ozone->flags & OZONE_FLAG_IS_PLAYLIST)
-         && ozone->depth == 1 && selection_buf->size
-         && selection_buf->list[0].type == FILE_TYPE_RPL_ENTRY;
    if (ozone->cover_list)
    {
       ozone->flags &= ~OZONE_FLAG_EMPTY_PLAYLIST;
@@ -7832,6 +7869,7 @@ static void ozone_draw_thumbnail_bar(
    bool show_right_thumbnail         = false;
    bool show_left_thumbnail          = false;
    bool show_bg_only                 = false;
+   bool cover_details                = ozone_uses_cover_details(ozone);
    bool thumbnail_background         = ((video_info->menu.flags & VIDEO_MENU_FLAG_THUMBNAIL_BACKGROUND_ENABLE) ? true : false);
    unsigned sidebar_height           = video_height
          - ozone->dimensions.header_height
@@ -7904,7 +7942,8 @@ static void ozone_draw_thumbnail_bar(
 
    /* Thumbnails */
    show_right_thumbnail =
-         (ozone->thumbnails.right.status != GFX_THUMBNAIL_STATUS_MISSING)
+         !cover_details
+         && (ozone->thumbnails.right.status != GFX_THUMBNAIL_STATUS_MISSING)
          && gfx_thumbnail_is_enabled(menu_st->thumbnail_path_data, GFX_THUMBNAIL_RIGHT);
    show_left_thumbnail  =
          (ozone->thumbnails.left.status != GFX_THUMBNAIL_STATUS_MISSING)
@@ -7921,7 +7960,7 @@ static void ozone_draw_thumbnail_bar(
                ozone->thumbnails.savestate.status == GFX_THUMBNAIL_STATUS_AVAILABLE
             || ozone->thumbnails.savestate.status == GFX_THUMBNAIL_STATUS_PENDING;
    }
-   else if (!(ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR))
+   else if (!cover_details && !(ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR))
       return;
    else if (ozone->flags & OZONE_FLAG_NO_THUMBNAIL_AVAILABLE)
    {
@@ -8062,7 +8101,7 @@ static void ozone_draw_thumbnail_bar(
    /* > If we have neither a right thumbnail nor
     *   a left thumbnail to show in its place,
     *   display 'no thumbnail available' message */
-   else if (!show_left_thumbnail)
+   else if (!show_left_thumbnail && !cover_details)
    {
       ozone_draw_no_thumbnail_available(
             ozone,
@@ -8092,6 +8131,8 @@ static void ozone_draw_thumbnail_bar(
          + ozone->dimensions.spacer_1px
          + thumbnail_height
          + (ozone->dimensions.sidebar_entry_icon_padding * 2);
+   if (cover_details && !show_left_thumbnail)
+      bottom_row_y_position = right_thumbnail_y_position;
 
    /* > If we have a left thumbnail, show it */
    if (show_left_thumbnail)
@@ -9412,7 +9453,8 @@ static void ozone_hide_fullscreen_thumbnails(ozone_handle_t *ozone, bool animate
    gfx_animation_kill_by_tag(&alpha_tag);
 
    /* Check whether animations are enabled */
-   if (animate && (ozone->animations.fullscreen_thumbnail_alpha > 0.0f))
+   if (animate && !ozone->reduce_motion
+         && (ozone->animations.fullscreen_thumbnail_alpha > 0.0f))
    {
       gfx_animation_ctx_entry_t animation_entry;
 
@@ -9499,7 +9541,7 @@ static void ozone_show_fullscreen_thumbnails(ozone_handle_t *ozone)
    animation_entry.userdata     = NULL;
 
    /* Push animation */
-   if (menu_driver_media_startup_token())
+   if (ozone->reduce_motion || menu_driver_media_startup_token())
    {
       gfx_animation_kill_by_tag(&alpha_tag);
       ozone->animations.fullscreen_thumbnail_alpha = 1.0f;
@@ -9511,6 +9553,33 @@ static void ozone_show_fullscreen_thumbnails(ozone_handle_t *ozone)
    ozone->fullscreen_thumbnail_selection = (size_t)ozone->selection;
    ozone->flags2 |=  OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS;
    ozone_set_thumbnail_delay(ozone, false);
+}
+
+/* The cover row streams the same right-thumbnail source. Borrow its
+ * ready image for this draw while the fullscreen copy is requested. */
+static gfx_thumbnail_t *ozone_fullscreen_primary_thumbnail(ozone_handle_t *ozone,
+      struct menu_state *menu_st)
+{
+   gfx_thumbnail_path_data_t *path = menu_st->thumbnail_path_data;
+   file_list_t *list;
+   ozone_node_t *node;
+   size_t selection = menu_st->selection_ptr;
+   if ((ozone->thumbnails.right.status == GFX_THUMBNAIL_STATUS_AVAILABLE
+               && ozone->thumbnails.right.alpha >= 1.0f)
+         || !ozone_uses_cover_details(ozone) || !path
+         || ozone->cover_playlist_mode != path->playlist_right_mode
+         || !gfx_thumbnail_is_enabled(path, GFX_THUMBNAIL_RIGHT))
+      return &ozone->thumbnails.right;
+   list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+   if (!list || selection >= list->size
+         || list->list[selection].type != FILE_TYPE_RPL_ENTRY
+         || list->list[selection].entry_idx != path->playlist_index)
+      return &ozone->thumbnails.right;
+   node = (ozone_node_t*)list->list[selection].userdata;
+   if (node && node->cover
+         && node->cover->image.status == GFX_THUMBNAIL_STATUS_AVAILABLE)
+      return &node->cover->image;
+   return &ozone->thumbnails.right;
 }
 
 OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
@@ -9543,7 +9612,8 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
    {
       gfx_display_t *p_disp             = (gfx_display_t*)disp_userdata;
       gfx_thumbnail_t *right_thumbnail  = &ozone->thumbnails.left;
-      gfx_thumbnail_t *left_thumbnail   = &ozone->thumbnails.right;
+      gfx_thumbnail_t *left_thumbnail   = ozone_fullscreen_primary_thumbnail(
+            ozone, menu_state_get_ptr());
       float right_thumbnail_draw_width  = 0.0f;
       float right_thumbnail_draw_height = 0.0f;
       float left_thumbnail_draw_width   = 0.0f;
@@ -10051,6 +10121,19 @@ static void ozone_auto_select_onscreen_entry(
    }
 }
 
+static bool ozone_focused_game_cover(const ozone_handle_t *ozone)
+{
+   return ozone_uses_cover_details(ozone)
+         && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
+         && !(ozone->flags2 & (OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS
+               | OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS));
+}
+
+static bool ozone_cover_details_available(const ozone_handle_t *ozone)
+{
+   return !ozone->hide_thumbnail_bar && ozone_focused_game_cover(ozone);
+}
+
 static INLINE bool ozone_metadata_override_available(ozone_handle_t *ozone,
       unsigned menu_left_thumbnails)
 {
@@ -10069,6 +10152,7 @@ static INLINE bool ozone_metadata_override_available(ozone_handle_t *ozone,
             || (ozone->flags   & OZONE_FLAG_IS_EXPLORE_LIST)
          )
          && (ozone->show_thumbnail_bar)
+         && !ozone_uses_cover_details(ozone)
          && (menu_left_thumbnails)
          && (!(ozone->flags2 & OZONE_FLAG2_SELECTION_CORE_IS_VIEWER))
          && (   ozone->thumbnails.left.status == GFX_THUMBNAIL_STATUS_AVAILABLE ||
@@ -10084,7 +10168,7 @@ static INLINE bool ozone_fullscreen_thumbnails_available(ozone_handle_t *ozone,
 {
    bool ret =
             (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
-         && (ozone->show_thumbnail_bar
+         && (ozone_uses_cover_details(ozone) || ozone->show_thumbnail_bar
                || (ozone->hide_thumbnail_bar
                      && (ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR)))
          && (   gfx_thumbnail_is_enabled(menu_st->thumbnail_path_data, GFX_THUMBNAIL_RIGHT)
@@ -11449,10 +11533,16 @@ static enum menu_action ozone_parse_menu_entry_action(
          }
          break;
       case MENU_ACTION_INFO:
+         if (ozone_cover_details_available(ozone))
+         {
+            ozone->cover_details_open = !ozone->cover_details_open;
+            ozone->flags |= OZONE_FLAG_NEED_COMPUTE;
+            new_action = MENU_ACTION_NOOP;
+         }
          /* If we currently viewing a playlist with
           * dual thumbnails, toggle the content metadata
           * override */
-         if (ozone_metadata_override_available(ozone,
+         else if (ozone_metadata_override_available(ozone,
                   settings->uints.menu_left_thumbnails))
          {
             ozone_toggle_metadata_override(ozone);
@@ -11469,7 +11559,7 @@ static enum menu_action ozone_parse_menu_entry_action(
           *   trigger this message when you just want to
           *   toggle metadata... */
          else if ((ozone->flags & OZONE_FLAG_IS_PLAYLIST)
-               && (ozone->show_thumbnail_bar))
+               && (ozone->show_thumbnail_bar || ozone_uses_cover_details(ozone)))
             new_action = MENU_ACTION_NOOP;
 
          ozone->flags &= ~OZONE_FLAG_CURSOR_MODE;
@@ -11851,8 +11941,7 @@ static void ozone_update_thumbnail_image(void *data)
       ozone->thumbnails.pending = OZONE_PENDING_THUMBNAIL_LEFT;
 
    show_thumbnail_bar = ozone->show_thumbnail_bar;
-   want_thumbnail_bar = (ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR)
-         && (!ozone->hide_thumbnail_bar || ozone->media.settings_open);
+   want_thumbnail_bar = ozone_thumbnail_bar_wanted(ozone);
    if (show_thumbnail_bar != want_thumbnail_bar)
       ozone->flags |= OZONE_FLAG_NEED_COMPUTE;
 
@@ -11904,7 +11993,7 @@ static void ozone_refresh_thumbnail_image(void *data, size_t i)
    /* Only refresh thumbnails if thumbnails are enabled */
    if (     (  gfx_thumbnail_is_enabled(menu_st->thumbnail_path_data, GFX_THUMBNAIL_RIGHT)
             || gfx_thumbnail_is_enabled(menu_st->thumbnail_path_data, GFX_THUMBNAIL_LEFT))
-         && (ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR)
+         && ((ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR) || ozone_uses_cover_details(ozone))
          && (  (ozone->flags2 & OZONE_FLAG2_IS_QUICK_MENU)
             || (ozone->flags  & OZONE_FLAG_IS_PLAYLIST)
             || (ozone->flags  & OZONE_FLAG_IS_EXPLORE_LIST)))
@@ -12053,8 +12142,12 @@ static void ozone_cache_footer_labels(ozone_handle_t *ozone)
          MENU_ENUM_LABEL_VALUE_RESET_TO_DEFAULT_CONFIG);
 
    ozone_cache_footer_label(ozone,
-         &ozone->footer_labels.random_select,
+         &ozone->footer_labels.random_generic,
          MENU_ENUM_LABEL_VALUE_RANDOM_SELECT);
+   ozone_cache_footer_label(ozone,
+         &ozone->footer_labels.random_playlist, MSG_OZONE_RANDOM_PLAYLIST);
+   ozone_cache_footer_label(ozone,
+         &ozone->footer_labels.random_game, MSG_OZONE_RANDOM_GAME);
 
    ozone_cache_footer_label(ozone,
          &ozone->footer_labels.cycle_thumbnails,
@@ -12065,8 +12158,13 @@ static void ozone_cache_footer_labels(ozone_handle_t *ozone)
          MSG_TOGGLE_FULLSCREEN_THUMBNAILS);
 
    ozone_cache_footer_label(ozone,
-         &ozone->footer_labels.metadata_override,
+         &ozone->footer_labels.toggle_metadata,
          MSG_TOGGLE_CONTENT_METADATA);
+
+   ozone_cache_footer_label(ozone,
+         &ozone->footer_labels.show_details, MSG_OZONE_SHOW_DETAILS);
+   ozone_cache_footer_label(ozone,
+         &ozone->footer_labels.hide_details, MSG_OZONE_HIDE_DETAILS);
 
    ozone_cache_footer_label(ozone,
          &ozone->footer_labels.help,
@@ -14153,12 +14251,18 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
    bool wanted[14];
    float total = 0;
    bool combo_hidden = false;
+   bool prioritize_manage = (ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
+         && ozone->footer_labels.manage.show;
+   /* Right opens More from a focused cover row with a visible sidebar. */
+   bool group_cover_actions = ozone->show_sidebar
+         && ozone_focused_game_cover(ozone);
    ozone_footer_label_t *right = input_menu_swap_ok_cancel_buttons
          ? &ozone->footer_labels.back : &ozone->footer_labels.ok;
    ozone_footer_label_t *left = input_menu_swap_ok_cancel_buttons
          ? &ozone->footer_labels.ok : &ozone->footer_labels.back;
    float x;
    size_t i;
+   size_t slot;
 
    labels[0]  = &ozone->footer_labels.resume;
    labels[1]  = &ozone->footer_labels.search;
@@ -14201,7 +14305,10 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
          - icon_size - icon_padding_small;
    left->x = right->x - MIN(left->width, ozone->footer_labels.primary_width) - icon_spacer;
    x = left->x;
-   ozone->footer_labels.more.show = total > x - footer_margin
+   ozone->footer_labels.more.show = (total > x - footer_margin
+         || (group_cover_actions && (ozone->footer_labels.random_select.show
+               || ozone->footer_labels.fullscreen_thumbnails.show
+               || ozone->footer_labels.metadata_override.show)))
          && x - ozone->footer_labels.more.width - icon_spacer >= footer_margin;
    if (ozone->footer_labels.more.show)
       x -= ozone->footer_labels.more.width + icon_spacer;
@@ -14215,15 +14322,25 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
    }
    ozone->footer_labels.ok.show   = true;
    ozone->footer_labels.back.show = true;
-   for (i = 0; i < ARRAY_SIZE(labels); i++)
+   for (slot = 0; slot < ARRAY_SIZE(labels); slot++)
    {
-      ozone_footer_label_t *label = labels[i];
-      float next = x - label->width - icon_spacer;
+      ozone_footer_label_t *label;
+      float next;
+      /* Give Manage the first secondary slot on a collection. */
+      i = slot;
+      if (prioritize_manage && slot <= 12)
+         i = slot ? slot - 1 : 12;
+      label = labels[i];
+      next = x - label->width - icon_spacer;
       if (label == &ozone->footer_labels.combo_right)
          combo_hidden = wanted[i]
                && next - ozone->footer_labels.combo_left.width - icon_spacer
                      < footer_margin;
       label->show = wanted[i] && next >= footer_margin
+            && !(group_cover_actions && ozone->footer_labels.more.show
+                  && (label == &ozone->footer_labels.random_select
+                     || label == &ozone->footer_labels.fullscreen_thumbnails
+                     || label == &ozone->footer_labels.metadata_override))
             && !((label == &ozone->footer_labels.combo_right
                   || label == &ozone->footer_labels.combo_left) && combo_hidden);
       if (label->show)
@@ -14322,6 +14439,7 @@ static void ozone_draw_footer(
          - (icon_size / 2.0f);
    unsigned separator_margin              = 30 * scale_factor;
    unsigned separator                     = video_info->menu.ozone_header_separator;
+   const ozone_footer_label_t *random_label = &ozone->footer_labels.random_generic;
 
    /* Borrow the cached text; the widest variant reserves a stable slot. */
    ozone->footer_labels.ok.str =
@@ -14331,20 +14449,21 @@ static void ozone_draw_footer(
    if (footer_margin < footer_margin_min)
       footer_margin = footer_margin_min;
 
-   /* Button enable states
-    * > Note: Only show 'metadata_override' if
-    *   'fullscreen_thumbnails' is shown. This condition
-    *   should be guaranteed anyway, but enforce it
-    *   here to prevent 'gaps' in the button list in
-    *   the event of unknown errors */
-
    ozone->footer_labels.fullscreen_thumbnails.show =
          ozone_fullscreen_thumbnails_available(ozone, menu_st);
-
-   ozone->footer_labels.metadata_override.show     =
-            ozone->footer_labels.fullscreen_thumbnails.show
-         && ozone_metadata_override_available(ozone,
-                  video_info->menu.left_thumbnails);
+   {
+      bool details = ozone_cover_details_available(ozone);
+      const ozone_footer_label_t *label = &ozone->footer_labels.toggle_metadata;
+      if (details)
+         label = ozone->cover_details_open ? &ozone->footer_labels.hide_details
+               : &ozone->footer_labels.show_details;
+      ozone->footer_labels.metadata_override.str = label->str;
+      ozone->footer_labels.metadata_override.width = label->width;
+      ozone->footer_labels.metadata_override.show = details
+            || (ozone->footer_labels.fullscreen_thumbnails.show
+                  && ozone_metadata_override_available(ozone,
+                        video_info->menu.left_thumbnails));
+   }
 
    if (ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
    {
@@ -14355,12 +14474,21 @@ static void ozone_draw_footer(
       ozone->footer_labels.random_select.show = ozone->show_playlist_tabs
             && ozone->horizontal_list.size
                   > ((tab_selection > ozone->system_tab_end) ? 1u : 0u);
+      /* Saved Explore views share the sidebar but have no playlist map entry. */
+      if (RHMAP_LEN(ozone->playlist_db_node_map) == ozone->horizontal_list.size)
+         random_label = &ozone->footer_labels.random_playlist;
    }
    else
+   {
       ozone->footer_labels.random_select.show = entries_end > 1
          && (  (ozone->flags  & OZONE_FLAG_IS_PLAYLIST)
             || (ozone->flags  & OZONE_FLAG_IS_EXPLORE_LIST)
             || (ozone->flags2 & OZONE_FLAG2_IS_PLAYLISTS_TAB));
+      if (ozone_focused_game_cover(ozone))
+         random_label = &ozone->footer_labels.random_game;
+   }
+   ozone->footer_labels.random_select.str = random_label->str;
+   ozone->footer_labels.random_select.width = random_label->width;
 
    ozone->footer_labels.cycle_thumbnails.show      =
             ozone->footer_labels.fullscreen_thumbnails.show
@@ -15188,6 +15316,11 @@ static void ozone_selection_changed(ozone_handle_t *ozone, bool allow_animation)
          if (update_thumbnails)
             ozone_update_thumbnail_image(ozone);
       }
+      else if (ozone_uses_cover_details(ozone) && ozone->cover_details_open)
+         ozone_update_content_metadata(ozone, settings->bools.content_runtime_log,
+               settings->bools.content_runtime_log_aggregate,
+               settings->bools.ozone_scroll_content_metadata,
+               settings->bools.playlist_show_entry_idx);
 
       ozone_update_savestate_thumbnail_path(ozone, (unsigned)ozone->selection);
       ozone_update_savestate_thumbnail_image(ozone);
@@ -16997,7 +17130,8 @@ static int ozone_pointer_up(void *userdata,
              * upon it if the content metadata toggle is
              * available (i.e. viewing a playlist with dual
              * thumbnails) */
-            if (ozone_metadata_override_available(ozone,
+            if (ozone_cover_details_available(ozone)
+                  || ozone_metadata_override_available(ozone,
                      settings->uints.menu_left_thumbnails))
                return ozone_menu_entry_action(ozone, entry, selection, MENU_ACTION_INFO);
          }

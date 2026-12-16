@@ -427,6 +427,98 @@ static void check_footer(ozone_handle_t *ozone, unsigned width,
          "long translation moves Back");
 }
 
+static void check_cover_details(ozone_handle_t *ozone)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   gfx_thumbnail_path_data_t *saved_path = menu_st->thumbnail_path_data;
+   settings_t *saved_settings = config_get_ptr();
+   gfx_thumbnail_path_data_t *path = gfx_thumbnail_path_init();
+   CHECK(path != NULL, "cannot allocate cover details fixture");
+   if (!path)
+      return;
+   if (!saved_settings)
+      retroarch_config_init();
+   menu_st->thumbnail_path_data = path;
+   path->playlist_left_mode = PLAYLIST_THUMBNAIL_MODE_OFF;
+   path->playlist_right_mode = PLAYLIST_THUMBNAIL_MODE_OFF;
+   memset(ozone, 0, sizeof(*ozone));
+   ozone->depth = 1;
+   ozone->categories_selection_ptr = 1;
+   ozone->flags = OZONE_FLAG_IS_PLAYLIST;
+   ozone->cover_list = true;
+   ozone->dimensions.thumbnail_bar_width = 377;
+   CHECK(ozone_cover_details_available(ozone),
+         "metadata-only cover rows have no Details action");
+   CHECK(!ozone_fullscreen_thumbnails_available(ozone, menu_st),
+         "disabled artwork offers fullscreen");
+   ozone->cover_details_open = true;
+   ozone_entries_update_thumbnail_bar(ozone, false, true, false);
+   CHECK(ozone->show_thumbnail_bar
+         && ozone->animations.thumbnail_bar_position == 377,
+         "opening metadata-only Details does not reserve the pane");
+   ozone->cover_details_open = false;
+   ozone->flags |= OZONE_FLAG_WANT_THUMBNAIL_BAR
+         | OZONE_FLAG_FULLSCREEN_THUMBNAILS_AVAILABLE;
+   path->playlist_right_mode = PLAYLIST_THUMBNAIL_MODE_BOXARTS;
+   ozone_entries_update_thumbnail_bar(ozone, false, true, false);
+   CHECK(!ozone->show_thumbnail_bar && !ozone->animations.thumbnail_bar_position
+         && ozone_fullscreen_thumbnails_available(ozone, menu_st),
+         "closed Details must leave the list wide and fullscreen reachable");
+   path->playlist_right_mode = PLAYLIST_THUMBNAIL_MODE_OFF;
+   path->playlist_left_mode = PLAYLIST_THUMBNAIL_MODE_BOXARTS;
+   CHECK(ozone_fullscreen_thumbnails_available(ozone, menu_st),
+         "closed Details loses fullscreen for left-only artwork");
+   ozone->hide_thumbnail_bar = true;
+   CHECK(!ozone_cover_details_available(ozone)
+         && ozone_fullscreen_thumbnails_available(ozone, menu_st),
+         "narrow layouts must keep fullscreen available without offering a pane");
+   ozone->hide_thumbnail_bar = false;
+   ozone->flags |= OZONE_FLAG_CURSOR_IN_SIDEBAR;
+   CHECK(!ozone_cover_details_available(ozone)
+         && !ozone_fullscreen_thumbnails_available(ozone, menu_st),
+         "sidebar offers actions for an unfocused cover");
+   ozone->flags &= ~OZONE_FLAG_CURSOR_IN_SIDEBAR;
+   ozone->cover_list = false;
+   CHECK(ozone_thumbnail_bar_wanted(ozone),
+         "closed Details suppresses the ordinary list's thumbnail bar");
+   menu_st->thumbnail_path_data = saved_path;
+   free(path);
+   if (!saved_settings)
+      retroarch_config_deinit();
+}
+
+static void check_cover_footer(ozone_handle_t *ozone)
+{
+   memset(ozone, 0, sizeof(*ozone));
+   ozone->cover_list = true;
+   ozone->show_sidebar = true;
+   ozone->depth = 1;
+   ozone->categories_selection_ptr = 1;
+   ozone->flags = OZONE_FLAG_IS_PLAYLIST;
+   ozone->footer_labels.search.show = true;
+   ozone->footer_labels.random_select.show = true;
+   ozone->footer_labels.fullscreen_thumbnails.show = true;
+   ozone->footer_labels.metadata_override.show = true;
+   ozone_layout_footer(ozone, 3840, 40, 35, 1.6f, 51, false);
+   CHECK(ozone->footer_labels.search.show && ozone->footer_labels.more.show
+         && !ozone->footer_labels.random_select.show
+         && !ozone->footer_labels.fullscreen_thumbnails.show
+         && !ozone->footer_labels.metadata_override.show,
+         "wide cover footer does not group secondary game actions");
+   CHECK(ozone->more_count == 3
+         && ozone->more_items[0].action == MENU_ACTION_SCAN
+         && ozone->more_items[1].action == MENU_ACTION_START
+         && ozone->more_items[2].action == MENU_ACTION_INFO,
+         "secondary game actions lose their bindings in More");
+   ozone->flags |= OZONE_FLAG_CURSOR_IN_SIDEBAR;
+   ozone->footer_labels.random_select.show = true;
+   ozone->footer_labels.manage.show = true;
+   ozone_layout_footer(ozone, 3840, 40, 35, 1.6f, 51, false);
+   CHECK(ozone->footer_labels.manage.show
+         && ozone->footer_labels.random_select.show && !ozone->more_count,
+         "sidebar playlist actions are grouped like game actions");
+}
+
 static void check_columns(ozone_handle_t *ozone)
 {
    ozone->fonts.sidebar.line_height = 24;
@@ -1295,6 +1387,8 @@ int main(void)
    check_playlist_header_icon(ozone);
    check_sidebar_name_borrow(ozone);
    check_playlist_category_icons(ozone);
+   check_cover_details(ozone);
+   check_cover_footer(ozone);
    check_cover_ticker();
    check_primary_fit(ozone);
    check_sidebar_index(ozone);
