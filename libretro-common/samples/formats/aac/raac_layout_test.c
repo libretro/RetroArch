@@ -3,11 +3,14 @@
  * WAVE channel order and those that don't. */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <formats/raac.h>
 
 static int fails;
+static float stream_pcm[2048], wave_pcm[2048];
+static int16_t stream_s16[2048], wave_s16[2048];
 
 #define CHECK(cond, what) \
    do { if (!(cond)) { printf("FAIL: %s\n", what); fails++; } } while (0)
@@ -41,18 +44,23 @@ static void adts_header(uint8_t *h, unsigned chcfg, unsigned len, int crc)
    h[6] = 0xFC;
 }
 
-/* An AudioSpecificConfig, LC at 48 kHz, with a PCE carrying @nfront
+/* An ASC or raw-data-block PCE, LC at 48 kHz, carrying @nfront
  * front elements (SCE unless the bit in @front_cpe is set) and one
  * LFE when @lfe. */
-static size_t pce_asc(uint8_t *out, unsigned nfront, unsigned front_cpe, int lfe)
+static size_t pce_config(uint8_t *out, unsigned nfront, unsigned front_cpe,
+      int lfe, int raw)
 {
    bw_t     w;
    unsigned i;
    memset(&w, 0, sizeof(w));
-   put(&w, 2, 5);        /* AAC LC */
-   put(&w, 3, 4);        /* 48 kHz */
-   put(&w, 0, 4);        /* channelConfiguration 0: PCE follows */
-   put(&w, 0, 3);        /* frameLength, dependsOnCore, extension */
+   if (raw) put(&w, 5, 3); /* ID_PCE */
+   else
+   {
+      put(&w, 2, 5);        /* AAC LC */
+      put(&w, 3, 4);        /* 48 kHz */
+      put(&w, 0, 4);        /* channelConfiguration 0: PCE follows */
+      put(&w, 0, 3);        /* frameLength, dependsOnCore, extension */
+   }
    put(&w, 0, 4);        /* element_instance_tag */
    put(&w, 1, 2);        /* object_type */
    put(&w, 3, 4);        /* sampling_frequency_index */
@@ -72,17 +80,66 @@ static size_t pce_asc(uint8_t *out, unsigned nfront, unsigned front_cpe, int lfe
       put(&w, 0, 4);
    w.pos = (w.pos + 7) & ~(size_t)7;
    put(&w, 0, 8);        /* comment_field_bytes */
+   if (raw) put(&w, 7, 3); /* END */
    memcpy(out, w.buf, (w.pos + 7) >> 3);
    return (w.pos + 7) >> 3;
+}
+
+static size_t pce_asc(uint8_t *out, unsigned nfront, unsigned front_cpe, int lfe)
+{
+   return pce_config(out, nfront, front_cpe, lfe, 0);
+}
+
+/* Front/back mono elements with different PNS gains and selectable order. */
+static size_t dual_sce(uint8_t *out, int reverse)
+{
+   bw_t w;
+   unsigned i;
+   memset(&w, 0, sizeof(w));
+   put(&w, 5, 3);
+   put(&w, 0, 4);
+   put(&w, 1, 2);
+   put(&w, 3, 4);
+   put(&w, 1, 4); /* front SCE 0 */
+   put(&w, 0, 4);
+   put(&w, 1, 4); /* back SCE 1 */
+   put(&w, 0, 2);
+   put(&w, 0, 3);
+   put(&w, 0, 4);
+   put(&w, 0, 3);
+   put(&w, 0, 5);
+   put(&w, 1, 5);
+   w.pos = (w.pos + 7) & ~(size_t)7;
+   put(&w, 0, 8);
+   for (i = 0; i < 2; i++)
+   {
+      unsigned tag = reverse ? 1 - i : i;
+      put(&w, 0, 3);
+      put(&w, tag, 4);
+      put(&w, 140 + 20 * tag, 8);
+      put(&w, 0, 4); /* reserved, long window, sine */
+      put(&w, 1, 6);
+      put(&w, 0, 1);
+      put(&w, 13, 4); /* one PNS scalefactor band */
+      put(&w, 1, 5);
+      put(&w, 256, 9);
+      put(&w, 0, 3);
+   }
+   put(&w, 7, 3);
+   memcpy(out, w.buf, (w.pos + 7) / 8);
+   return (w.pos + 7) / 8;
 }
 
 int main(void)
 {
    uint8_t     h[16];
    uint8_t     asc[32];
-   size_t      n;
+   uint8_t     frame[128];
+   size_t      n, cut;
    raac_adts_t a;
    raac_t     *dec;
+   void       *state;
+   size_t      state_size;
    unsigned    cfg, blocks;
 
    /* headers */
@@ -128,6 +185,9 @@ int main(void)
       CHECK(raac_set_channel_order(dec, RAAC_ORDER_STREAM) == 0,
             "back to stream order");
       raac_close(dec);
+      dec = raac_open_adts(h, 7);
+      CHECK(dec != NULL, "ADTS standard configuration from header alone");
+      raac_close(dec);
    }
 
    /* a PCE of C, L/R, LFE maps; one with two front SCEs doesn't */
@@ -142,6 +202,74 @@ int main(void)
    CHECK(dec && raac_channels(dec) == 2, "open PCE C C");
    CHECK(raac_set_channel_order(dec, RAAC_ORDER_WAVE) < 0,
          "no WAVE order for two front centres");
+   raac_close(dec);
+
+   memset(frame, 0, sizeof(frame));
+   n = pce_config(frame + 7, 2, 2, 1, 1);
+   adts_header(frame, 0, (unsigned)n + 7, 0);
+   dec = raac_open_adts(frame, n + 7);
+   CHECK(dec && raac_channels(dec) == 4, "ADTS in-band PCE C L R LFE");
+   CHECK(raac_set_channel_order(dec, RAAC_ORDER_WAVE) == 0, "ADTS PCE WAVE map");
+   state_size = raac_state_size(dec);
+   state = malloc(state_size);
+   CHECK(state != NULL, "PCE state allocation");
+   if (state) raac_save_state(dec, state);
+   raac_close(dec);
+   n = pce_config(frame + 7, 2, 1, 1, 1);
+   adts_header(frame, 0, (unsigned)n + 7, 0);
+   dec = raac_open_adts(frame, n + 7);
+   CHECK(dec != NULL, "alternate PCE tag ordering");
+   if (state) CHECK(raac_load_state(dec, state, state_size) < 0,
+         "PCE state rejects a different tag-to-history mapping");
+   free(state);
+   raac_close(dec);
+   n = pce_config(frame + 7, 2, 2, 1, 1);
+   adts_header(frame, 0, (unsigned)n + 7, 0);
+   for (cut = 0; cut < n + 6; cut++)
+   {
+      dec = raac_open_adts(frame, cut);
+      CHECK(dec == NULL, "ADTS truncated PCE prefix");
+      raac_close(dec);
+   }
+   dec = raac_open_adts(frame, n + 6);
+   CHECK(dec != NULL, "ADTS configuration prefix without audio or END");
+   raac_close(dec);
+   frame[7] &= 0xfe;
+   frame[8] &= 0x7f;
+   CHECK(raac_open_adts(frame, n + 7) == NULL, "ADTS PCE profile mismatch");
+   n = pce_config(frame + 7, 2, 0, 0, 1);
+   adts_header(frame, 0, (unsigned)n + 7, 0);
+   CHECK(raac_open_adts(frame, n + 7) == NULL, "ADTS ambiguous PCE WAVE map");
+   n = pce_config(frame + 7, 5, 31, 0, 1);
+   adts_header(frame, 0, (unsigned)n + 7, 0);
+   CHECK(raac_open_adts(frame, n + 7) == NULL, "ADTS PCE exceeds eight channels");
+
+   n = dual_sce(frame + 7, 1);
+   adts_header(frame, 0, (unsigned)n + 7, 0);
+   dec = raac_open_adts(frame, n + 7);
+   CHECK(dec != NULL, "two distinct PCE mono speakers");
+   for (cfg = 0; dec && cfg < 2; cfg++)
+   {
+      unsigned sample;
+      int nonzero = 0;
+      int reverse = cfg == 0;
+      n = dual_sce(frame + 7, reverse);
+      raac_set_channel_order(dec, RAAC_ORDER_STREAM);
+      CHECK(raac_decode(dec, frame + 7, n) == 1024, "PCE tag-routed frame");
+      raac_copy_f32(dec, 0, 1024, stream_pcm);
+      raac_copy_s16(dec, 0, 1024, stream_s16);
+      raac_set_channel_order(dec, RAAC_ORDER_WAVE);
+      raac_copy_f32(dec, 0, 1024, wave_pcm);
+      raac_copy_s16(dec, 0, 1024, wave_s16);
+      for (sample = 0; sample < 2048; sample++)
+      {
+         unsigned mapped = reverse ? sample ^ 1 : sample;
+         CHECK(stream_pcm[sample] == wave_pcm[mapped], "PCE float order switch");
+         CHECK(stream_s16[sample] == wave_s16[mapped], "PCE s16 order switch");
+         if (stream_s16[sample]) nonzero = 1;
+      }
+      CHECK(nonzero, "PCE ordering fixture has audible samples");
+   }
    raac_close(dec);
 
    printf("raac_layout_test: %s (%d failures)\n", fails ? "FAIL" : "PASS",

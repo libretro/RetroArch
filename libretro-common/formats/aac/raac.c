@@ -34,7 +34,7 @@
  *
  * What it implements: AAC-LC (audio object type 2) raw access units,
  * channel configurations 1 through 7 and configuration 0 with an
- * embedded PCE (up to eight output channels, interleaved in element
+ * ASC or initial ADTS PCE (up to eight output channels, interleaved in element
  * transmission order or WAVE order), HE-AAC SBR and parametric
  * stereo, ADTS header parsing, explicit as well as indexed sampling
  * frequencies, M/S and intensity stereo, PNS, TNS, coupling channel
@@ -1457,6 +1457,10 @@ struct raac
                                       * channel, by the chosen order */
    uint8_t  wave_map[RAAC_MAX_CH];   /* that map for WAVE order      */
    int      has_wave_map;            /* the layout has a WAVE order  */
+   int      pce_layout;
+   enum raac_channel_order channel_order;
+   uint8_t  pce_ids[RAAC_MAX_CH]; /* kind, tag and CPE channel per PCE slot */
+   uint8_t  stream_map[RAAC_MAX_CH]; /* transmission order -> PCE slot */
    int8_t   sbr_map[RAAC_MAX_CH];    /* this frame: SBR slot per
                                       * output channel, -1 if none  */
    int8_t   sbr_map_ch[RAAC_MAX_CH]; /* 0/1: which element channel  */
@@ -5846,6 +5850,21 @@ static void raac_couple_all(raac_t *a, int point, int is_cpe, int tag,
                   ch0, pcm0, pcm1);
 }
 
+/* Alignment is relative to the enclosing raw_data_block. */
+static int raac_skip_dse(raac_bits *b)
+{
+   unsigned align, count;
+   raac_getbits(b, 4);
+   align = raac_getbits(b, 1);
+   count = raac_getbits(b, 8);
+   if (count == 255) count += raac_getbits(b, 8);
+   if (align) b->pos = (b->pos + 7) & ~(size_t)7;
+   if (b->err || b->pos > b->size * 8
+         || count > (b->size * 8 - b->pos) / 8) return -1;
+   b->pos += (size_t)count * 8;
+   return 0;
+}
+
 /* program_config_element (14496-3 4.4.1.1). Parses one PCE, leaving
  * the reader just past it. Writes the number of channel elements the
  * layout lists (SCE, CPE and LFE each count one) and the channel
@@ -5854,9 +5873,9 @@ static void raac_couple_all(raac_t *a, int point, int is_cpe, int tag,
  * truncated. byte_alignment() inside a PCE is
  * relative to the start of the enclosing structure - the ASC or the
  * raw_data_block - and the bit reader's buffer begins there in both
- * callers, so aligning the raw position is correct. */
+ * forms, so aligning the raw position is correct. */
 static int raac_pce(raac_bits *b, int *elems, int *channels,
-      uint8_t *pos)
+      uint8_t *pos, uint8_t *ids)
 {
    int nfront, nside, nback, nlfe, nassoc, ncc;
    int i, n_elems, n_ch;
@@ -5885,7 +5904,11 @@ static int raac_pce(raac_bits *b, int *elems, int *channels,
        * it, as WAVE positions (raac_wave_pos), 0xFF where none fits */
       int     cpe = (int)raac_getbits(b, 1);
       uint8_t p0  = 0xFF, p1 = 0xFF;
-      raac_getbits(b, 4);
+      unsigned tag = raac_getbits(b, 4);
+      if (ids && n_ch < RAAC_MAX_CH)
+         ids[n_ch] = (uint8_t)((cpe ? 32 : 0) | (tag << 1));
+      if (ids && cpe && n_ch + 1 < RAAC_MAX_CH)
+         ids[n_ch + 1] = (uint8_t)(32 | (tag << 1) | 1);
       if (i < nfront)
       {
          if (!cpe)
@@ -5929,7 +5952,11 @@ static int raac_pce(raac_bits *b, int *elems, int *channels,
    }
    n_ch += nlfe;
    for (i = 0; i < nlfe; i++)
-      raac_getbits(b, 4);        /* lfe_element_tag_select     */
+   {
+      unsigned tag = raac_getbits(b, 4);
+      if (ids && n_ch - nlfe + i < RAAC_MAX_CH)
+         ids[n_ch - nlfe + i] = (uint8_t)(96 | (tag << 1));
+   }
    for (i = 0; i < nassoc; i++)
       raac_getbits(b, 4);        /* assoc_data_element_tag     */
    for (i = 0; i < ncc; i++)
@@ -6012,18 +6039,21 @@ static int raac_freq_to_sfi(unsigned freq)
 
 /* ===== public API ===== */
 
-raac_t *raac_open(const uint8_t *asc, size_t asc_size)
+static raac_t *raac_open_config(const uint8_t *asc, size_t asc_size,
+      raac_bits *pce)
 {
    raac_t   *a;
    raac_bits b;
    unsigned  aot, sfi, chcfg, freq, channels, frame_960;
    unsigned  sbr_explicit, ext_freq;
    uint8_t   pos[RAAC_MAX_CH];
+   uint8_t   ids[RAAC_MAX_CH];
    int       i;
 
    if (!asc || asc_size < 2)
       return NULL;
    memset(pos, 0xFF, sizeof(pos));
+   memset(ids, 0xFF, sizeof(ids));
    raac_bits_init(&b, asc, asc_size);
    aot = raac_getbits(&b, 5);
    if (aot == 31)
@@ -6072,16 +6102,19 @@ raac_t *raac_open(const uint8_t *asc, size_t asc_size)
       return NULL;
    if (chcfg == 0)
    {
-      /* the channel layout is deferred to a PCE embedded in the
-       * GASpecificConfig; the frame parser assigns elements to output
-       * channels sequentially, so any coupling-free layout that fits
-       * is decodable */
+      /* PCE slots keep each element's overlap history at a fixed index. */
       int elems = 0, nch = 0;
-      if (raac_pce(&b, &elems, &nch, pos) < 0)
+      if (raac_pce(pce ? pce : &b, &elems, &nch, pos, ids) < 0)
          return NULL;
       if (nch < 1 || nch > RAAC_MAX_CH)
          return NULL;
       channels = (unsigned)nch;
+      for (i = 0; i < nch; i++)
+      {
+         int j;
+         for (j = 0; j < i; j++)
+            if (ids[i] == ids[j]) return NULL;
+      }
    }
    else
    {
@@ -6123,8 +6156,13 @@ raac_t *raac_open(const uint8_t *asc, size_t asc_size)
    a->channels    = channels;
    a->frame_len   = frame_960 ? 960 : 1024;
    a->noise_state = 0x1f2e3d4cu;
+   a->pce_layout = chcfg == 0;
+   memcpy(a->pce_ids, ids, sizeof(ids));
    for (i = 0; i < RAAC_MAX_CH; i++)
+   {
       a->out_map[i] = (uint8_t)i;
+      a->stream_map[i] = (uint8_t)i;
+   }
    a->has_wave_map = raac_make_wave_map(a->wave_map, pos, channels) == 0;
 
    /* output-rate contract, fixed for the life of the instance:
@@ -6226,6 +6264,11 @@ raac_t *raac_open(const uint8_t *asc, size_t asc_size)
    return a;
 }
 
+raac_t *raac_open(const uint8_t *asc, size_t asc_size)
+{
+   return raac_open_config(asc, asc_size, NULL);
+}
+
 unsigned raac_channels(const raac_t *a)    { return a ? a->out_channels : 0; }
 unsigned raac_frame_len(const raac_t *a)
 {
@@ -6244,10 +6287,12 @@ int raac_set_channel_order(raac_t *a, enum raac_channel_order order)
       if (!a->has_wave_map)
          return -1;
       memcpy(a->out_map, a->wave_map, sizeof(a->out_map));
+      a->channel_order = order;
       return 0;
    }
    for (i = 0; i < RAAC_MAX_CH; i++)
-      a->out_map[i] = (uint8_t)i;
+      a->out_map[i] = a->stream_map[i];
+   a->channel_order = RAAC_ORDER_STREAM;
    return 0;
 }
 
@@ -6275,6 +6320,73 @@ int raac_adts_parse(const uint8_t *buf, size_t size, raac_adts_t *h)
    h->asc[0] = (uint8_t)(((profile + 1) << 3) | (sfi >> 1));
    h->asc[1] = (uint8_t)(((sfi & 1) << 7) | (chcfg << 3));
    return 0;
+}
+
+static unsigned raac_pce_channel(const raac_t *a, unsigned id, unsigned tag)
+{
+   unsigned i;
+   if (!a->pce_layout) return a->channels;
+   for (i = 0; i < a->channels; i++)
+      if (a->pce_ids[i] == (id << 5 | tag << 1)) return i;
+   return a->channels;
+}
+
+raac_t *raac_open_adts(const uint8_t *frame, size_t size)
+{
+   raac_adts_t header;
+   raac_bits bits;
+   size_t payload;
+   if (raac_adts_parse(frame, size, &header) < 0) return NULL;
+   if ((header.asc[1] >> 3) & 15)
+      return raac_open(header.asc, sizeof(header.asc));
+   if (size > header.frame_size) size = header.frame_size;
+   if (size <= header.header_size) return NULL;
+   payload = size - header.header_size;
+   if (header.header_size > 9)
+   {
+      unsigned distance = (unsigned)frame[7] << 8 | frame[8];
+      if (distance <= 2 || distance > header.frame_size - header.header_size)
+         return NULL;
+      if (payload > distance - 2) payload = distance - 2;
+   }
+   raac_bits_init(&bits, frame + header.header_size, payload);
+   while (!bits.err)
+   {
+      unsigned id = raac_getbits(&bits, 3);
+      if (bits.err) return NULL;
+      if (id == 5)
+      {
+         raac_bits check = bits;
+         raac_t *decoder;
+         unsigned object_type, sfi;
+         raac_getbits(&check, 4);
+         object_type = raac_getbits(&check, 2) + 1;
+         sfi = raac_getbits(&check, 4);
+         if (check.err || object_type != (unsigned)(frame[2] >> 6) + 1
+               || sfi != ((frame[2] >> 2) & 15)) return NULL;
+         decoder = raac_open_config(header.asc, sizeof(header.asc), &bits);
+         if (decoder && !decoder->has_wave_map)
+         {
+            raac_close(decoder);
+            return NULL;
+         }
+         return decoder;
+      }
+      if (id == 4)
+      {
+         if (raac_skip_dse(&bits) < 0) return NULL;
+      }
+      else if (id == 6)
+      {
+         unsigned count = raac_getbits(&bits, 4);
+         if (count == 15) count = 14 + raac_getbits(&bits, 8);
+         if (bits.err || bits.pos > bits.size * 8
+               || count > (bits.size * 8 - bits.pos) / 8) return NULL;
+         bits.pos += (size_t)count * 8;
+      }
+      else return NULL; /* layout must precede the first audio element */
+   }
+   return NULL;
 }
 
 /* Shared worker: parse and synthesise one access unit into per-channel
@@ -6318,30 +6430,36 @@ static int raac_decode_frame(raac_t *a, const uint8_t *pkt, size_t size,
              * order, which for the standard configurations is the ISO
              * order (e.g. 5.1: SCE C, CPE L/R, CPE Ls/Rs, LFE) */
             unsigned tag = raac_getbits(&b, 4);
-            if (next + 1 > a->channels)
+            unsigned index = a->pce_layout ? raac_pce_channel(a, id, tag) : next;
+            if (next + 1 > a->channels || index >= a->channels || got[index])
                return -1;
-            if (raac_decode_sce(a, &b, &a->ch[next]) < 0)
+            if (raac_decode_sce(a, &b, &a->ch[index]) < 0)
                return -1;
             etab[n_elems].kind = (uint8_t)id;
             etab[n_elems].tag  = (uint8_t)tag;
-            etab[n_elems].ch   = (uint8_t)next;
+            etab[n_elems].ch   = (uint8_t)index;
             n_elems++;
-            got[next] = 1;
+            got[index] = 1;
+            a->stream_map[next] = (uint8_t)index;
             next++;
             break;
          }
          case 1:  /* CPE */
          {
             unsigned tag = raac_getbits(&b, 4);
-            if (next + 2 > a->channels)
+            unsigned index = a->pce_layout ? raac_pce_channel(a, 1, tag) : next;
+            if (next + 2 > a->channels || index + 2 > a->channels
+                  || got[index] || got[index + 1])
                return -1;
-            if (raac_decode_cpe(a, &b, &a->ch[next], &a->ch[next + 1]) < 0)
+            if (raac_decode_cpe(a, &b, &a->ch[index], &a->ch[index + 1]) < 0)
                return -1;
             etab[n_elems].kind = 1;
             etab[n_elems].tag  = (uint8_t)tag;
-            etab[n_elems].ch   = (uint8_t)next;
+            etab[n_elems].ch   = (uint8_t)index;
             n_elems++;
-            got[next] = got[next + 1] = 1;
+            got[index] = got[index + 1] = 1;
+            a->stream_map[next] = (uint8_t)index;
+            a->stream_map[next + 1] = (uint8_t)(index + 1);
             next += 2;
             break;
          }
@@ -6373,25 +6491,10 @@ static int raac_decode_frame(raac_t *a, const uint8_t *pkt, size_t size,
             break;
          }
          case 4:  /* DSE */
-         {
-            unsigned cnt;
-            unsigned align;
-            raac_getbits(&b, 4);          /* element_instance_tag  */
-            align = raac_getbits(&b, 1);  /* data_byte_align_flag  */
-            cnt   = raac_getbits(&b, 8);
-            if (cnt == 255)
-               cnt += raac_getbits(&b, 8);
-            /* byte_alignment() comes after the count fields and only
-             * when the flag asks for it (14496-3 data_stream_element);
-             * it is relative to the start of the raw_data_block, which
-             * is where this bit reader's buffer begins */
-            if (align)
-               b.pos = (b.pos + 7) & ~(size_t)7;
-            b.pos += (size_t)cnt * 8;
+            if (raac_skip_dse(&b) < 0) return -1;
             break;
-         }
          case 5:  /* PCE: parse to keep bit position, contents unused */
-            if (raac_pce(&b, NULL, NULL, NULL) < 0)
+            if (raac_pce(&b, NULL, NULL, NULL, NULL) < 0)
                return -1;
             break;
          case 6:  /* FIL: SBR extension payloads route to the SBR
@@ -6635,6 +6738,8 @@ int raac_decode(raac_t *a, const uint8_t *pkt, size_t size)
       return -1;
    if ((ret = raac_decode_frame(a, pkt, size, a->pcm)) < 0)
       return ret;
+   if (a->pce_layout && a->channel_order == RAAC_ORDER_STREAM)
+      memcpy(a->out_map, a->stream_map, sizeof(a->out_map));
    if (a->sbr_mode)
       ret = raac_upsample_frame(a);
    return ret;
@@ -6651,7 +6756,7 @@ void raac_copy_s16(const raac_t *a, size_t first, size_t count,
    if (!a)
       return;
 #ifdef RAAC_HAVE_S16
-   if (a->out_channels == 2)
+   if (a->out_channels == 2 && a->out_map[0] == 0 && a->out_map[1] == 1)
    {
       const float *l = (a->sbr_mode ? a->qmf[0].out : a->pcm[0]) + first;
       const float *r = (a->sbr_mode ? a->qmf[1].out : a->pcm[1]) + first;
@@ -6706,7 +6811,7 @@ void raac_copy_f32(const raac_t *a, size_t first, size_t count,
    unsigned ch;
    if (!a)
       return;
-   if (a->out_channels == 2)
+   if (a->out_channels == 2 && a->out_map[0] == 0 && a->out_map[1] == 1)
    {
       const float *l = (a->sbr_mode ? a->qmf[0].out : a->pcm[0]) + first;
       const float *r = (a->sbr_mode ? a->qmf[1].out : a->pcm[1]) + first;
@@ -6807,6 +6912,12 @@ static void raac_state_hdr(const raac_t *a, uint32_t *h)
    h[3] = a->sample_rate;
    h[4] = a->frame_len | ((uint32_t)a->sbr_mode << 16);
    h[5] = (uint32_t)(sizeof(raac_ch) ^ (sizeof(raac_sbr) << 16));
+   if (a->pce_layout)
+   {
+      unsigned i;
+      for (i = 0; i < a->channels; i++)
+         h[5] = (h[5] ^ a->pce_ids[i] ^ ((uint32_t)a->wave_map[i] << 8)) * 16777619u;
+   }
 }
 
 size_t raac_state_size(const raac_t *a)

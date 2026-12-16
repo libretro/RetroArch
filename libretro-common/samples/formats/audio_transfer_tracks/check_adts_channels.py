@@ -18,18 +18,49 @@ def samples(path):
     return values
 
 
-def repack(data, blocks, protected):
+def pce_prefix(config, reverse=False):
+    front = [(0, 0)] if config == 1 else [(1, 0)] if config == 2 else [(0, 0), (1, 0)]
+    side = [(1, 1)] if config == 7 else []
+    back = [(0, 1)] if config == 4 else [(1, 1)] if config in (5, 6) else [(1, 2)] if config == 7 else []
+    lfe = [0] if config in (6, 7) else []
+    if reverse:
+        front.reverse()
+    bits = ""
+
+    def put(value, width):
+        nonlocal bits
+        bits += f"{value:0{width}b}"
+
+    for value, width in ((5, 3), (0, 4), (1, 2), (3, 4), (len(front), 4),
+                         (len(side), 4), (len(back), 4), (len(lfe), 2),
+                         (0, 3), (0, 4), (0, 3)):
+        put(value, width)
+    for pair, tag in front + side + back:
+        put(pair, 1)
+        put(tag, 4)
+    for tag in lfe:
+        put(tag, 4)
+    bits += "0" * (-len(bits) % 8)
+    put(0, 8)  # comment_field_bytes
+    return int(bits, 2).to_bytes(len(bits) // 8, "big")
+
+
+def repack(data, blocks, protected, prefix=b"", channel_config=None):
     frames = []
     while data:
         length = ((data[3] & 3) << 11) | (data[4] << 3) | (data[5] >> 5)
         assert data[1] & 1 and data[6] & 3 == 0 and 7 < length <= len(data)
         frames.append((data[:7], data[7:length]))
         data = data[length:]
+    frames[0] = (frames[0][0], prefix + frames[0][1])
     result = bytearray()
     for first in range(0, len(frames), blocks):
         group = frames[first:first + blocks]
         count = len(group)
         header = bytearray(group[0][0])
+        if channel_config is not None:
+            header[2] = (header[2] & 0xfe) | (channel_config >> 2)
+            header[3] = (header[3] & 0x3f) | ((channel_config & 3) << 6)
         payload = bytearray()
         positions = bytearray()
         for index, (_, packet) in enumerate(group):
@@ -60,8 +91,11 @@ def main():
     layouts = ["mono", "stereo", "3.0", "4.0", "5.0", "5.1", "7.1"]
     with tempfile.TemporaryDirectory(prefix="adts-channels-") as temporary:
         root = Path(temporary)
-        for config, layout in enumerate(layouts, 1):
-            channels = config if config < 7 else 8
+        cases = [(config, layout, config if config < 7 else 8, False)
+                 for config, layout in enumerate(layouts, 1)]
+        cases += [(0, layout, config if config < 7 else 8, True)
+                  for config, layout in enumerate(layouts, 1)]
+        for config, layout, channels, pce in cases:
             stream = root / f"{config}.aac"
             actual = root / f"{config}.actual.f32"
             oracle = root / f"{config}.oracle.f32"
@@ -69,10 +103,20 @@ def main():
                              for ch in range(channels))
             run("ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
                 f"aevalsrc={tones}:s=48000:d=0.3:c={layout}", "-c:a", "aac",
-                "-profile:a", "aac_low", "-aac_pns", "0", "-b:a",
+                "-profile:a", "aac_low", "-aac_pns", "0", "-aac_pce", "0", "-b:a",
                 str(channels * 64000), "-f", "adts", str(stream))
+            original_standard = stream.read_bytes()
+            oracle_input = root / "oracle-input.aac"
+            oracle_input.write_bytes(original_standard)
+            standard_config = channels if channels < 8 else 7
+            assert (((original_standard[2] & 1) << 2) | (original_standard[3] >> 6)) == standard_config
+            if pce:
+                stream.write_bytes(repack(original_standard, 1, False,
+                                          pce_prefix(standard_config), 0))
             run(binary, str(stream), str(actual), str(channels), str(config))
-            run("ffmpeg", "-v", "error", "-y", "-strict", "0", "-i", str(stream),
+            # PCE injection changes no audio bits. Use the original's known
+            # WAVE layout: FFmpeg leaves some valid PCE layouts unnamed.
+            run("ffmpeg", "-v", "error", "-y", "-strict", "0", "-i", str(oracle_input),
                 "-c:a", "pcm_f32le", "-f", "f32le", str(oracle))
             left, right = samples(actual), samples(oracle)
             assert len(left) == len(right), (layout, len(left), len(right))
@@ -104,6 +148,28 @@ def main():
                 path.write_bytes(bad)
                 run(binary, "--reject", str(path))
             print(f"PASS ADTS {layout}: malformed positions, count and truncation", flush=True)
+            if pce:
+                original = stream.read_bytes()
+                assert original[7] >> 5 == 5, "fixture must lead with its PCE"
+                # Empty DSE plus eight empty FIL elements: a byte-aligned
+                # prefix preserves the existing PCE's alignment padding.
+                prefix = b"\x80\0" + int("1100000" * 8, 2).to_bytes(7, "big")
+                metadata = root / "metadata.aac"
+                metadata.write_bytes(repack(original, 4, True, prefix))
+                run(binary, str(stream), str(actual), str(channels), "0", str(metadata))
+                reordered = root / "reordered-pce.aac"
+                reordered.write_bytes(repack(original_standard, 4, True,
+                                             pce_prefix(standard_config, True), 0))
+                run(binary, str(stream), str(actual), str(channels), "0", str(reordered))
+                mismatch_profile, mismatch_rate = bytearray(original), bytearray(original)
+                mismatch_profile[7] &= 0xfe
+                mismatch_profile[8] &= 0x7f
+                mismatch_rate[8] &= 0x87
+                for index, bad in enumerate((mismatch_profile, mismatch_rate, original[:8])):
+                    path = root / f"pce-bad-{index}.aac"
+                    path.write_bytes(bad)
+                    run(binary, "--reject", str(path))
+                print(f"PASS ADTS {layout}: PCE, metadata prefix and invalid configuration", flush=True)
 
 
 if __name__ == "__main__":

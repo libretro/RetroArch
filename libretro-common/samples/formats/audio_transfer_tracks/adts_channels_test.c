@@ -28,11 +28,19 @@ static void rejected(uint8_t *data, size_t size, int pce)
 {
    void *decoder = audio_transfer_new(AUDIO_TYPE_AAC);
    uint8_t second = data[2], third = data[3];
+   uint8_t *payload = NULL, first = 0;
    assert(decoder);
    if (pce)
    {
       data[2] &= 0xfe;
       data[3] &= 0x3f;
+      {
+         raac_adts_t header;
+         assert(raac_adts_parse(data, size, &header) == 0);
+         payload = data + header.header_size;
+         first = *payload;
+         *payload |= 0xe0; /* END before a PCE */
+      }
    }
    else data[2] &= 0x3f; /* AAC Main */
    audio_transfer_set_buffer_ptr(decoder, AUDIO_TYPE_AAC, data, size);
@@ -40,6 +48,7 @@ static void rejected(uint8_t *data, size_t size, int pce)
    audio_transfer_free(decoder, AUDIO_TYPE_AAC);
    data[2] = second;
    data[3] = third;
+   if (payload) *payload = first;
 }
 
 static int malformed(const char *path)
@@ -83,7 +92,7 @@ int main(int argc, char **argv)
    config = (unsigned)atoi(argv[4]);
    assert(raac_adts_parse(data, size, &header) == 0);
    assert(((header.asc[1] >> 3) & 15) == config);
-   raw = raac_open(header.asc, sizeof(header.asc));
+   raw = config ? raac_open(header.asc, sizeof(header.asc)) : raac_open_adts(data, size);
    assert(raw && raac_channels(raw) == expected);
    assert(raac_set_channel_order(raw, RAAC_ORDER_WAVE) == 0);
    frames = raac_frame_len(raw);
@@ -153,8 +162,13 @@ int main(int argc, char **argv)
    assert(decoder);
    audio_transfer_set_buffer_ptr(decoder, AUDIO_TYPE_AAC, play_data, play_size);
    audio_transfer_set_avail(decoder, AUDIO_TYPE_AAC, 7);
-   assert(audio_transfer_start(decoder, AUDIO_TYPE_AAC));
    assert(raac_adts_parse(play_data, play_size, &header) == 0);
+   if (!config)
+   {
+      assert(!audio_transfer_start(decoder, AUDIO_TYPE_AAC));
+      audio_transfer_set_avail(decoder, AUDIO_TYPE_AAC, header.frame_size - 1);
+   }
+   assert(audio_transfer_start(decoder, AUDIO_TYPE_AAC));
    for (pass = 0; pass < 2; pass++)
    {
       assert(audio_transfer_read_f32(decoder, AUDIO_TYPE_AAC, scratch, 257, &got)

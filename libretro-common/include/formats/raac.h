@@ -33,7 +33,8 @@
  * lengths,
  * every standard sampling rate as well as explicitly coded ones
  * (samplingFrequencyIndex 15), channel configurations 1 through 7 and
- * configuration 0 with an embedded PCE, up to eight output channels,
+ * configuration 0 with an ASC PCE or a leading ADTS PCE through
+ * raac_open_adts, up to eight output channels,
  * M/S and intensity stereo, PNS, pulse data and TNS.  In-stream PCE
  * and DSE elements are parsed and skipped.  Coupling channel
  * elements are decoded and mixed into their targets, dependently or
@@ -64,6 +65,16 @@ typedef struct raac raac_t;
  * DecoderSpecificInfo payload). Returns NULL when the configuration
  * is malformed or outside the supported scope. */
 raac_t *raac_open(const uint8_t *asc, size_t asc_size);
+
+/* Open from the first ADTS header and, for channel configuration 0,
+ * its leading PCE. Leading DSE/FIL metadata may precede the PCE, but
+ * audio elements may not. size is the resident prefix: seven bytes
+ * suffice for configurations 1-7; configuration 0 needs the full PCE.
+ * Returns NULL for missing/truncated configuration, mismatched PCE
+ * rate/profile, or a layout without an unambiguous WAVE channel map.
+ * No frame bytes are retained or decoded. Decode the first block
+ * normally afterward. The layout stays fixed until close. */
+raac_t *raac_open_adts(const uint8_t *frame, size_t size);
 
 unsigned raac_channels(const raac_t *a);
 
@@ -143,8 +154,8 @@ int raac_set_channel_order(raac_t *a, enum raac_channel_order order);
 /* An ADTS frame header (ISO/IEC 13818-7 / 14496-3 1.A.3.2), for
  * streams that carry raw_data_blocks in ADTS framing. asc is the
  * AudioSpecificConfig to raac_open with (a channel configuration of 0,
- * whose PCE travels in the first raw_data_block, makes raac_open
- * refuse it). A single-block access unit is the frame_size - header_size
+ * whose PCE travels in the first raw_data_block, needs raac_open_adts
+ * instead). A single-block access unit is the frame_size - header_size
  * bytes after the header; a frame of more than one raw_data_block carries
  * them back to back, raac_last_size telling where each ends, with
  * CRC words after each block in protected multi-block frames. Their

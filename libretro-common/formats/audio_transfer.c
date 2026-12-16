@@ -479,7 +479,9 @@ static size_t audio_transfer_ogg_page(const uint8_t *buf, size_t size,
  *     that path forces the trim to 0 and is not gapless.  A lost ADTS
  *     sync is reported as end of stream rather than resynchronised.
  *     The ADTS buffer path accepts channel configurations 1-7 (up to
- *     eight channels), but not configuration 0 with an in-band PCE.
+ *     eight channels), or configuration 0 with a PCE before the first
+ *     audio element and an unambiguous WAVE map. The complete PCE must
+ *     be resident at start; later PCE layout changes are not applied.
  *     Configuration 7 uses raac's side/back 7.1 mapping.
  *     It decodes all one to four raw_data_blocks per ADTS frame,
  *     including protected-frame positions and inter-block CRC words.
@@ -5331,23 +5333,21 @@ bool audio_transfer_start(void *data, enum audio_type_enum type)
       {
          struct audio_transfer_aac *ac = (struct audio_transfer_aac*)data;
          raac_adts_t                adts;
+         size_t                    available;
          if (!ac || (ac->requested_track && ac->setup))
             return false;
+         available = ac->avail && ac->avail < ac->buf_size ? ac->avail : ac->buf_size;
+         if (!ac->setup && ac->buf && available < 7) return false;
          ac->limit = -1;   /* unbounded unless a container says otherwise */
          memset(&ac->time, 0, sizeof(ac->time));
          ac->time.total = -1;
-         /* buffer mode, ADTS stream: the header carries the setup,
-          * so synthesise the AudioSpecificConfig from it (LC only,
-          * matching the decoder's scope) and walk frames in place */
+         /* ADTS headers and a leading PCE supply setup; payload stays borrowed. */
          if (!ac->setup && ac->buf
-               && raac_adts_parse(ac->buf, ac->buf_size, &adts) == 0)
+               && raac_adts_parse(ac->buf, available, &adts) == 0)
          {
-            unsigned chcfg = (adts.asc[1] >> 3) & 15;
             if (ac->requested_track)
                return false;
-            if ((adts.asc[0] >> 3) != 2 || chcfg < 1 || chcfg > 7)
-               return false;
-            ac->handle = raac_open(adts.asc, sizeof(adts.asc));
+            ac->handle = raac_open_adts(ac->buf, available);
             if (!ac->handle)
                return false;
             ac->adts       = 1;
