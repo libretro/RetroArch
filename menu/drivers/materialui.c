@@ -12201,6 +12201,16 @@ static bool materialui_hidden_list_at(const materialui_handle_t *mui,
          && x < VIDEO_SCALE_W(mui->last_dims) - VIDEO_SCALE_W(mui->nav_bar_layout_dims);
 }
 
+static bool materialui_end_scrollbar_drag(materialui_handle_t *mui)
+{
+   if (!(mui->flags & MUI_FLAG_SCROLLBAR_DRAGGED))
+      return false;
+
+   mui->flags &= ~MUI_FLAG_SCROLLBAR_DRAGGED;
+   gfx_thumbnail_set_stream_delay(mui->thumbnail_stream_delay);
+   return true;
+}
+
 /* Pointer down event - used to:
  * > Cache the initial pointer x/y position
  * > Initialise touch feedback animations
@@ -12215,6 +12225,9 @@ static int materialui_pointer_down(void *userdata,
 
    if (!mui)
       return -1;
+
+   /* The previous release may have happened outside the window. */
+   materialui_end_scrollbar_drag(mui);
 
    /* A press on a hidden list must stay inert even if the launch
     * hold expires before the finger lifts. */
@@ -12246,9 +12259,6 @@ static int materialui_pointer_down(void *userdata,
    mui->flags |=  MUI_FLAG_TOUCH_FEEDBACK_UPDATE_SELECTION;
 
    /* Enable scrollbar dragging, if required */
-
-   /* > Disable by default (saves checks later) */
-   mui->flags &= ~MUI_FLAG_SCROLLBAR_DRAGGED;
 
    mui->pointer_outside_list =
          y < disp_get_ptr()->header_height
@@ -12536,18 +12546,10 @@ static int materialui_pointer_up(void *userdata,
       return 0;
    }
 
-   /* All input is ignored if user was previously
-    * dragging the scrollbar */
-   if (mui->flags & MUI_FLAG_SCROLLBAR_DRAGGED)
+   /* Consume the release and prevent drift in the drag direction. */
+   if (materialui_end_scrollbar_drag(mui))
    {
-      /* Must reset scroll acceleration, otherwise
-       * list will continue to 'drift' in drag direction */
       menu_input->pointer.y_accel = 0.0f;
-
-      /* Reset thumbnail stream delay */
-      gfx_thumbnail_set_stream_delay(mui->thumbnail_stream_delay);
-
-      mui->flags &= ~MUI_FLAG_SCROLLBAR_DRAGGED;
       return 0;
    }
 
@@ -13812,10 +13814,8 @@ static void materialui_toggle(void *userdata, bool menu_on)
       mui->ignore_launch_press = false;
       mui->pointer_outside_list = false;
       mui->touch_feedback_alpha = 0.0f;
-      if (mui->flags & MUI_FLAG_SCROLLBAR_DRAGGED)
-         gfx_thumbnail_set_stream_delay(mui->thumbnail_stream_delay);
-      mui->flags &= ~(MUI_FLAG_SCROLLBAR_DRAGGED
-                    | MUI_FLAG_TOUCH_FEEDBACK_UPDATE_SELECTION);
+      materialui_end_scrollbar_drag(mui);
+      mui->flags &= ~MUI_FLAG_TOUCH_FEEDBACK_UPDATE_SELECTION;
    }
 
    if (mui->transition_alpha_lock)

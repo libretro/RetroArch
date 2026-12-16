@@ -840,7 +840,15 @@ int main(int argc,char **argv)
                   ? viewer->scrollbar.height + 12.0f : 0.5f * viewer->scrollbar.height);
             CHECK("resized thumb preserves the grab point including touch margins",
                   materialui_abs_float(expected - (float)grab_y) <= 1.0f);
-            if (edge < 1)
+            if (edge == 0)
+            {
+               /* Simulate a lost release followed by a fresh list press. */
+               materialui_pointer_down(viewer, 320, header + 20, 0, NULL, NULL, 0);
+               CHECK("new press after a lost release restores thumbnail timing",
+                     !(viewer->flags & MUI_FLAG_SCROLLBAR_DRAGGED)
+                     && gfx_thumb_get_ptr()->stream_delay == viewer->thumbnail_stream_delay);
+            }
+            else if (edge < 0)
                materialui_pointer_up(viewer, 0, 0, 0, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
          }
          viewer->margin = margin;
