@@ -245,6 +245,65 @@ static void check_confirmation(ozone_handle_t *ozone)
    }
 }
 
+static void check_cover_sublabel(void)
+{
+   ozone_cover_t cover;
+   struct playlist_entry entry;
+   char long_name[384];
+   memset(&cover, 0, sizeof(cover));
+   memset(&entry, 0, sizeof(entry));
+   entry.db_name = (char*)"Nintendo - Test.lpl";
+   entry.core_name = (char*)"DETECT";
+   entry.core_path = (char*)"DETECT";
+   ozone_cover_sublabel(&cover, &entry, true);
+   CHECK(string_is_equal(cover.sublabel, "Nintendo - Test"),
+         "system subtitle exposes the playlist extension or autodetect marker");
+   entry.core_name = (char*)"Fixture Core";
+   entry.core_path = (char*)"/cores/fixture.so";
+   ozone_cover_sublabel(&cover, &entry, true);
+   CHECK(strstr(cover.sublabel, "Fixture Core") != NULL,
+         "assigned core is missing from the subtitle");
+   CHECK(ozone_count_lines(cover.sublabel) == 2,
+         "system and core do not have separate lines");
+   ozone_cover_sublabel(&cover, &entry, false);
+   CHECK(!*cover.sublabel, "disabled sublabels retain cached text");
+   ozone_cover_sublabel(&cover, NULL, true);
+   CHECK(!*cover.sublabel, "missing playlist entry retains cached text");
+   entry.db_name = NULL;
+   ozone_cover_sublabel(&cover, &entry, true);
+   CHECK(*cover.sublabel && *cover.sublabel != '\n',
+         "core-only subtitle has an empty first line");
+   memset(long_name, 'A', sizeof(long_name) - 1);
+   long_name[sizeof(long_name) - 1] = '\0';
+   entry.db_name = long_name;
+   ozone_cover_sublabel(&cover, &entry, true);
+   CHECK(strlen(cover.sublabel) < sizeof(cover.sublabel),
+         "long playlist metadata is not bounded");
+}
+
+static void check_cover_wrap(ozone_handle_t *ozone)
+{
+   unsigned lines;
+   ozone->word_wrap = word_wrap;
+   ozone->fonts.entries_sublabel.glyph_width = 10;
+   ozone->fonts.entries_sublabel.wideglyph_width = 100;
+   lines = ozone_cover_wrap_sublabel(ozone,
+         "Core: An Emulator With a Long Descriptive Name\nLong System Name", 80);
+   CHECK(lines <= 2 && ozone_count_lines(ozone->draw_entry.wrapped_sublabel_str) <= 2,
+         "embedded newlines exceed the metadata line limit");
+   CHECK(strstr(ozone->draw_entry.wrapped_sublabel_str, "...") != NULL,
+         "truncated metadata has no continuation marker");
+   CHECK(strncmp(ozone->draw_entry.wrapped_sublabel_str, "Core:", 5) == 0,
+         "wrapping discards the associated core first");
+   CHECK(ozone_cover_wrap_sublabel(ozone, "Core: Test", 5) == 0,
+         "metadata is shown when a glyph cannot fit");
+   CHECK(!*ozone->draw_entry.wrapped_sublabel_str,
+         "narrow metadata retains an old wrapped block");
+   ozone->fonts.entries_sublabel.glyph_width = 0;
+   CHECK(ozone_cover_wrap_sublabel(ozone, "Core: Test", 80) == 0,
+         "missing glyph metrics enter the wrapping path");
+}
+
 int main(void)
 {
    static const unsigned widths[] = {320, 640, 1280, 1920};
@@ -262,6 +321,8 @@ int main(void)
    check_columns(ozone);
    check_motion(ozone);
    check_confirmation(ozone);
+   check_cover_sublabel();
+   check_cover_wrap(ozone);
    free(ozone);
    if (failures)
       return 1;

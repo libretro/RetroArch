@@ -453,6 +453,13 @@ typedef struct ozone_theme
    bool loaded;
 } ozone_theme_t;
 
+typedef struct ozone_cover
+{
+   gfx_thumbnail_t image;
+   /* Owned with the image, so playlist edits cannot invalidate a frame. */
+   char sublabel[NAME_MAX_LENGTH];
+} ozone_cover_t;
+
 /* If you change this struct, also change ozone_alloc_node.
    ozone_snapshot_visible() additionally takes a bitwise copy of one
    and clears owned pointers, so anything
@@ -463,7 +470,7 @@ typedef struct ozone_node
    char *console_name;        /* Console tab name */
    gfx_surface_t *icon;            /* Console tab icon */
    gfx_surface_t *content_icon;    /* console content icon */
-   gfx_thumbnail_t *cover;    /* Lazy, owned by this live node */
+   ozone_cover_t *cover;      /* Lazy, owned by this live node */
    unsigned position_y;       /* Entry position Y */
    /* Entry height, its sublabel line count and its wrap flag share one
     * word: an entry taller than 65535 pixels is not an entry, and a
@@ -835,6 +842,7 @@ struct ozone_handle
    bool hide_thumbnail_bar;
    bool reduce_motion;
    enum ozone_confirm_action confirm_action;
+   bool cover_sublabels;
    bool cover_list_enabled;
    bool cover_list;
    unsigned cover_row_height;
@@ -5241,7 +5249,7 @@ static void ozone_free_node(ozone_node_t *node)
 
    if (node->cover)
    {
-      gfx_thumbnail_reset(node->cover);
+      gfx_thumbnail_reset(&node->cover->image);
       free(node->cover);
       node->cover = NULL;
    }
@@ -6434,6 +6442,15 @@ static void ozone_compute_entries_position(ozone_handle_t *ozone,
       ozone->cover_row_height = VIDEO_PX(160 * ozone->last_scale_factor);
       if (ozone->cover_row_height < (unsigned)ozone->dimensions.entry_height)
          ozone->cover_row_height = ozone->dimensions.entry_height;
+      if (ozone->cover_sublabels)
+      {
+         unsigned text_height = ozone->fonts.entries_label.line_height
+               + ozone->fonts.entries_sublabel.line_height * 2
+               + ozone->dimensions.entry_icon_padding * 3
+               + ozone->dimensions.entry_spacing;
+         if (ozone->cover_row_height < text_height)
+            ozone->cover_row_height = text_height;
+      }
    }
 
    if (!selection_buf->size)
@@ -6621,6 +6638,31 @@ compute_sublabel:
    }
 }
 
+static unsigned ozone_cover_wrap_sublabel(ozone_handle_t *ozone,
+      const char *source, unsigned text_width)
+{
+   char *wrapped = ozone->draw_entry.wrapped_sublabel_str;
+   char *line_end;
+   unsigned glyph_width = ozone->fonts.entries_sublabel.glyph_width;
+   wrapped[0] = '\0';
+   if (!source || !*source || !glyph_width || text_width < glyph_width)
+      return 0;
+   (ozone->word_wrap)(wrapped, sizeof(ozone->draw_entry.wrapped_sublabel_str),
+         source, strlen(source), text_width / glyph_width,
+         ozone->fonts.entries_sublabel.wideglyph_width, 0);
+   line_end = strchr(wrapped, '\n');
+   if (line_end)
+   {
+      line_end = strchr(line_end + 1, '\n');
+      if (line_end)
+      {
+         *line_end = '\0';
+         strlcat(wrapped, "...", sizeof(ozone->draw_entry.wrapped_sublabel_str));
+      }
+   }
+   return ozone_count_lines(wrapped);
+}
+
 static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
       const uintptr_t *icons_tex, gfx_display_t *p_disp,
       gfx_animation_t *p_anim, const video_frame_info_t *video_info,
@@ -6662,6 +6704,11 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
       unsigned text_offset = 0;
       int y;
       int height;
+      int text_top;
+      int text_height;
+      int sublabel_lines = 0;
+      int text_width = width - box_width - padding * 3;
+      char *sublabel = ozone->draw_entry.wrapped_sublabel_str;
       if (!node)
          continue;
       y = top + node->position_y + scroll_y;
@@ -6673,8 +6720,8 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
                x + ozone->dimensions.spacer_3px,
                width - ozone->dimensions.spacer_5px, height, y,
                alpha, mymat);
-      if (node->cover && node->cover->status == GFX_THUMBNAIL_STATUS_AVAILABLE)
-         gfx_thumbnail_draw(userdata, video_dims, node->cover,
+      if (node->cover && node->cover->image.status == GFX_THUMBNAIL_STATUS_AVAILABLE)
+         gfx_thumbnail_draw(userdata, video_dims, &node->cover->image,
                x + padding, y + padding,
                VIDEO_SCALE_PACK(box_width, height - padding * 2),
                GFX_THUMBNAIL_ALIGN_CENTRE, alpha, 1.0f, NULL);
@@ -6707,10 +6754,23 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
                   video_dims, color, TEXT_ALIGN_CENTER,
                   1.0f, false, 1.0f, false);
       }
-      /* Fonts are batched after the list scissor ends, so only enqueue
-       * text whose full line fits inside the content area. */
-      if (y + height / 2 - ozone->fonts.entries_label.line_height / 2 < top
-            || y + height / 2 + ozone->fonts.entries_label.line_height / 2 > bottom)
+      if (node->cover && *node->cover->sublabel
+            && (video_info->menu.flags & VIDEO_MENU_FLAG_SHOW_SUBLABELS)
+            && (!(video_info->menu.flags & VIDEO_MENU_FLAG_SHOW_SUBLABELS_CURRENT_SELECTION_ONLY)
+                  || (!in_sidebar && i == selection))
+            && ozone->fonts.entries_sublabel.glyph_width > 0
+            && text_width >= (int)ozone->fonts.entries_sublabel.glyph_width)
+      {
+         sublabel_lines = ozone_cover_wrap_sublabel(ozone,
+               node->cover->sublabel, text_width);
+      }
+      text_height = ozone->fonts.entries_label.line_height;
+      if (sublabel_lines)
+         text_height += padding
+               + sublabel_lines * ozone->fonts.entries_sublabel.line_height;
+      text_top = y + (height - text_height) / 2;
+      /* Font batches outlive the scissor; keep the whole text block inside it. */
+      if (text_top < top || text_top + text_height > bottom)
          continue;
       MENU_ENTRY_INITIALIZE((*entry));
       entry->flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
@@ -6747,8 +6807,47 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
       }
       gfx_display_draw_text(ozone->fonts.entries_label.font, label,
             x + box_width + padding * 2 + text_offset,
-            y + height / 2 + ozone->fonts.entries_label.line_centre_offset,
+            text_top + ozone->fonts.entries_label.line_height / 2
+                  + ozone->fonts.entries_label.line_centre_offset,
             video_dims, color, TEXT_ALIGN_LEFT, 1.0f, false, 1.0f, false);
+      if (sublabel_lines)
+      {
+         char *line = sublabel;
+         int line_idx;
+         for (line_idx = 0; line_idx < sublabel_lines; line_idx++)
+         {
+            char *next = strchr(line, '\n');
+            if (next)
+               *next++ = '\0';
+            text_offset = 0;
+            ticker.font = ozone->fonts.entries_sublabel.font;
+            ticker.font_scale = 1.0f;
+            ticker.idx = p_anim->ticker_pixel_idx;
+            ticker.type_enum = (enum gfx_animation_ticker_type)video_info->menu.ticker_type;
+            ticker.spacer = NULL;
+            ticker.x_offset = &text_offset;
+            ticker.dst_str_width = NULL;
+            ticker.selected = false;
+            ticker.field_width = text_width;
+            ticker.src_str = line;
+            ticker.dst_str = label;
+            ticker.dst_str_len = sizeof(label);
+            gfx_animation_ticker_smooth(&ticker);
+            gfx_display_draw_text(ozone->fonts.entries_sublabel.font, label,
+                  x + box_width + padding * 2,
+                  text_top + ozone->fonts.entries_label.line_height + padding
+                        + (line_idx * ozone->fonts.entries_sublabel.line_height)
+                        + ozone->fonts.entries_sublabel.line_height / 2
+                        + ozone->fonts.entries_sublabel.line_centre_offset,
+                  video_dims,
+                  COLOR_TEXT_ALPHA(ozone->theme->text_sublabel_rgba,
+                        (unsigned)(alpha * 255)),
+                  TEXT_ALIGN_LEFT, 1.0f, false, 1.0f, false);
+            if (!next)
+               break;
+            line = next;
+         }
+      }
    }
 }
 
@@ -11252,7 +11351,7 @@ static void ozone_refresh_thumbnail_image(void *data, size_t i)
       {
          ozone_node_t *node = (ozone_node_t*)list->list[j].userdata;
          if (node && node->cover)
-            gfx_thumbnail_reset(node->cover);
+            gfx_thumbnail_reset(&node->cover->image);
       }
    }
 
@@ -11909,7 +12008,7 @@ static void ozone_context_destroy(void *data)
       {
          ozone_node_t *node = (ozone_node_t*)list->list[i].userdata;
          if (node && node->cover)
-            gfx_thumbnail_reset(node->cover);
+            gfx_thumbnail_reset(&node->cover->image);
       }
    }
 
@@ -12036,6 +12135,31 @@ static bool ozone_wheel_scroll(void *data, int notches)
    return true;
 }
 
+static void ozone_cover_sublabel(ozone_cover_t *cover,
+      const struct playlist_entry *entry, bool enabled)
+{
+   size_t len;
+   cover->sublabel[0] = '\0';
+   if (!enabled || !entry)
+      return;
+   if (entry->core_name && *entry->core_name
+         && !string_is_equal(entry->core_name, "DETECT")
+         && entry->core_path && *entry->core_path
+         && !string_is_equal(entry->core_path, "DETECT"))
+      snprintf(cover->sublabel, sizeof(cover->sublabel), "%s %s",
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_SUBLABEL_CORE),
+            entry->core_name);
+   len = strlen(cover->sublabel);
+   if (entry->db_name && *entry->db_name && len + 1 < sizeof(cover->sublabel))
+   {
+      if (len)
+         cover->sublabel[len++] = '\n';
+      strlcpy(cover->sublabel + len, path_basename_nocompression(entry->db_name),
+            sizeof(cover->sublabel) - len);
+      path_remove_extension(cover->sublabel + len);
+   }
+}
+
 static void ozone_update_covers(ozone_handle_t *ozone,
       file_list_t *list, struct menu_state *menu_st, settings_t *settings)
 {
@@ -12064,7 +12188,7 @@ static void ozone_update_covers(ozone_handle_t *ozone,
       ozone_node_t *node = (ozone_node_t*)list->list[i].userdata;
       if (node && node->cover && (i < first || i >= end))
       {
-         gfx_thumbnail_reset(node->cover);
+         gfx_thumbnail_reset(&node->cover->image);
          free(node->cover);
          node->cover = NULL;
       }
@@ -12088,22 +12212,25 @@ static void ozone_update_covers(ozone_handle_t *ozone,
    for (i = first; i < end; i++)
    {
       ozone_node_t *node = (ozone_node_t*)list->list[i].userdata;
+      const struct playlist_entry *entry = NULL;
       if (!node)
          continue;
       if (node->cover && refresh)
-         gfx_thumbnail_reset(node->cover);
+         gfx_thumbnail_reset(&node->cover->image);
       if (!node->cover)
       {
-         node->cover = (gfx_thumbnail_t*)calloc(1, sizeof(*node->cover));
+         node->cover = (ozone_cover_t*)calloc(1, sizeof(*node->cover));
          if (!node->cover)
             continue;
-         gfx_thumbnail_init_blank(node->cover);
+         gfx_thumbnail_init_blank(&node->cover->image);
       }
+      playlist_get_index(playlist, list->list[i].entry_idx, &entry);
+      ozone_cover_sublabel(node->cover, entry, ozone->cover_sublabels);
       gfx_thumbnail_process_stream(ozone->cover_path, anim_get_ptr(),
             GFX_THUMBNAIL_RIGHT, playlist, list->list[i].entry_idx,
-            node->cover, true, settings->uints.gfx_thumbnail_upscale_threshold,
+            &node->cover->image, true, settings->uints.gfx_thumbnail_upscale_threshold,
             settings->bools.network_on_demand_thumbnails);
-      gfx_thumbnail_animate(node->cover, menu_driver_get_current_time());
+      gfx_thumbnail_animate(&node->cover->image, menu_driver_get_current_time());
    }
 }
 
@@ -12215,6 +12342,14 @@ static void ozone_render(void *data,
                VIDEO_SCALE_H(dims));
          ozone->flags |= OZONE_FLAG_NEED_COMPUTE;
       }
+   }
+
+   if (ozone->cover_sublabels != (settings->bools.menu_show_sublabels
+         && settings->bools.playlist_show_sublabels))
+   {
+      ozone->cover_sublabels = settings->bools.menu_show_sublabels
+            && settings->bools.playlist_show_sublabels;
+      ozone->flags |= OZONE_FLAG_NEED_COMPUTE;
    }
 
    if (ozone->cover_list_enabled != settings->bools.ozone_playlist_cover_list)

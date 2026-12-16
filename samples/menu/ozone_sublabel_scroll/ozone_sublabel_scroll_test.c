@@ -352,8 +352,8 @@ int main(int argc, char *argv[])
       if (playlist)
       {
          memset(&item, 0, sizeof(item));
-         item.core_path = (char*)"DETECT";
-         item.core_name = (char*)"DETECT";
+         item.core_path = (char*)"/cores/fixture.so";
+         item.core_name = (char*)"Fixture Core";
          item.db_name = (char*)"Test.lpl";
          for (idx = 0; idx < entries()->size; idx++)
          {
@@ -365,6 +365,7 @@ int main(int argc, char *argv[])
             entries()->list[idx].entry_idx = idx;
          }
          playlist_set_cached_external(playlist);
+         config_get_ptr()->bools.playlist_show_sublabels = true;
          config_get_ptr()->bools.ozone_playlist_cover_list = true;
          config_get_ptr()->bools.network_on_demand_thumbnails = false;
          ozone->flags |= OZONE_FLAG_IS_PLAYLIST | OZONE_FLAG_NEED_COMPUTE;
@@ -372,6 +373,24 @@ int main(int argc, char *argv[])
          ozone->depth = 1;
          render();
          CHECK(ozone->cover_list, "cover list preference not applied", 0, 0);
+         {
+            ozone_node_t *node = (ozone_node_t*)entries()->list[0].userdata;
+            unsigned row_height = ozone->cover_row_height;
+            CHECK(node->cover && strstr(node->cover->sublabel, "Fixture Core"),
+                  "visible card lacks assigned-core metadata", 0, 0);
+            config_get_ptr()->bools.playlist_show_sublabels = false;
+            render();
+            CHECK(node->cover && !*node->cover->sublabel,
+                  "playlist sublabel preference is ignored", 0, 0);
+            config_get_ptr()->bools.playlist_show_sublabels = true;
+            render();
+            menu_st->selection_ptr = 1;
+            menu_st->driver_ctx->navigation_set(menu_st->userdata, false);
+            render();
+            CHECK(ozone->cover_row_height == row_height,
+                  "selected-only metadata changes card height",
+                  ozone->cover_row_height, row_height);
+         }
          for (idx = 0; idx < entries()->size; idx++)
          {
             ozone_node_t *node = (ozone_node_t*)entries()->list[idx].userdata;
@@ -386,9 +405,9 @@ int main(int argc, char *argv[])
             ozone_node_t *node = (ozone_node_t*)entries()->list[0].userdata;
             if (node->cover)
             {
-               node->cover->status = GFX_THUMBNAIL_STATUS_MISSING;
+               node->cover->image.status = GFX_THUMBNAIL_STATUS_MISSING;
                ozone_refresh_thumbnail_image(ozone, 0);
-               CHECK(node->cover->status == GFX_THUMBNAIL_STATUS_UNKNOWN,
+               CHECK(node->cover->image.status == GFX_THUMBNAIL_STATUS_UNKNOWN,
                      "artwork refresh retains a missing-image placeholder", 0, 0);
             }
          }
