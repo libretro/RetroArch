@@ -562,6 +562,17 @@ bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t
    return true;
 }
 
+static bool gfx_media_button_seek(gfx_media_controls_t *c,
+      int64_t position, int64_t now)
+{
+   if (!c->target.seek(c->target.user, position, now))
+      return false;
+   /* Releasing a pending drag must not undo the newer seek. */
+   if (c->dragging)
+      gfx_media_cancel_pointer(c);
+   return true;
+}
+
 static bool gfx_media_button(gfx_media_controls_t *c, unsigned button, int64_t now)
 {
    int64_t position = c->playback.seek_failed ? c->playback.seek_target_us
@@ -576,7 +587,7 @@ static bool gfx_media_button(gfx_media_controls_t *c, unsigned button, int64_t n
    {
       if (c->playback.paused && c->playback.duration_us > 0
             && c->playback.position_us >= c->playback.duration_us
-            && !c->target.seek(c->target.user, 0, now)) return false;
+            && !gfx_media_button_seek(c, 0, now)) return false;
       return c->target.pause(c->target.user, !c->playback.paused, now);
    }
    if (button == gfx_media_base_buttons(&c->target) && gfx_media_has_audio_button(c))
@@ -615,11 +626,11 @@ static bool gfx_media_button(gfx_media_controls_t *c, unsigned button, int64_t n
    if (button == 3)
    {
       if (!c->target.pause(c->target.user, true, now)) return false;
-      return c->target.seek(c->target.user, 0, now);
+      return gfx_media_button_seek(c, 0, now);
    }
    position = button == 1 ? (position > step ? position - step : 0)
       : position > maximum - step ? maximum : position + step;
-   return c->target.seek(c->target.user, position, now);
+   return gfx_media_button_seek(c, position, now);
 }
 
 bool gfx_media_controls_action(gfx_media_controls_t *c,

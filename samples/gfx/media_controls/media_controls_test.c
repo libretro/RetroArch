@@ -690,6 +690,22 @@ static void transport(void)
    gfx_media_controls_pointer(&c, x, y, true, true, 4000019);
    gfx_media_controls_release(&c, -1000, y, 4000020);
    CHECK(f.last_seek == 0); /* captured drag clamps outside the bar */
+   /* A newer transport command supersedes an unfinished drag. */
+   before = f.seeks;
+   gfx_media_controls_pointer(&c, x, y, true, true, 4000020);
+   CHECK(c.dragging);
+   CHECK(gfx_media_controls_action(&c, GFX_MEDIA_SEEK_FORWARD, 4000020));
+   CHECK(!c.dragging && c.release_inhibit);
+   gfx_media_controls_release(&c, x, y, 4000020);
+   CHECK(f.seeks == before + 1 && f.last_seek == 5000000);
+   gfx_media_controls_pointer(&c, x, y, false, true, 4000020);
+   gfx_media_controls_pointer(&c, x, y, true, true, 4000020);
+   CHECK(c.dragging);
+   CHECK(gfx_media_controls_action(&c, GFX_MEDIA_STOP, 4000020));
+   gfx_media_controls_release(&c, x, y, 4000020);
+   CHECK(f.seeks == before + 2 && f.last_seek == 0 && f.state.paused);
+   gfx_media_controls_pointer(&c, x, y, false, true, 4000020);
+   CHECK(gfx_media_controls_action(&c, GFX_MEDIA_PLAY, 4000020));
    before = f.pauses;
    gfx_media_controls_pointer(&c, 1, 1, true, true, 4000021);
    gfx_media_controls_release(&c, c.layout.buttons[0].x + 1,
