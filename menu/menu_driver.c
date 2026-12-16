@@ -6303,16 +6303,17 @@ unsigned menu_event(
       if (touch_overlaps_click)
          touchscreen_hw_state.flags &= ~MENU_INP_PTR_FLG_PRESS_SELECT;
 
-      /* A mouse move must not mask a quick tap. When a press is
-       * already in progress, preserve its device through release
-       * since a mouse button release also sets ACTIVE alone. */
-      if (mouse_hw_state.flags == MENU_INP_PTR_FLG_ACTIVE
+      /* Motion and wheel input must not mask a tap or release it
+       * at the mouse position. Preserve a mouse press through its
+       * own release, which also reports no buttons down. */
+      if (!(mouse_hw_state.flags & (MENU_INP_PTR_FLG_PRESS_SELECT
+                                  | MENU_INP_PTR_FLG_PRESS_CANCEL))
             && (was_pressed
                ? menu_input->pointer.type == MENU_POINTER_TOUCHSCREEN
                : (touchscreen_hw_state.flags & MENU_INP_PTR_FLG_PRESS_SELECT)))
          mouse_hw_state.flags = 0;
 
-      /* Mouse buttons and scrolling still take precedence. */
+      /* Mouse buttons still take precedence. */
       if (mouse_hw_state.flags & MENU_INP_PTR_FLG_ACTIVE)
          menu_input->pointer.type = MENU_POINTER_MOUSE;
       else if (touchscreen_hw_state.flags & MENU_INP_PTR_FLG_ACTIVE)

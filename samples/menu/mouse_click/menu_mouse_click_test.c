@@ -556,6 +556,21 @@ static void lane_reenable_touch(void)
    CHECK(stack_depth() == depth, "a cancelled touch reopened Settings");
    if (stack_depth() > depth)
       click(true, 3);
+
+   /* Wheel motion must not manufacture a finger lift. */
+   held.touch = true;
+   frames(3);
+   held.wheel_down = true;
+   frames(1);
+   held.wheel_down = false;
+   frames(3);
+   CHECK(menu_state_get_ptr()->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN
+         && stack_depth() == depth, "wheel interrupted a held touch");
+   held.touch = false;
+   frames(10);
+   CHECK(stack_depth() == depth + 1, "wheel changed the touch destination");
+   if (stack_depth() > depth)
+      click(true, 3);
    if (had == failures)
       fprintf(stderr, "[pass] touchscreen taps survive independent mouse toggles\n");
 }
