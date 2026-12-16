@@ -2396,26 +2396,34 @@ static void materialui_context_reset_playlist_icons(
    size_t i, prefix;
    bool supports_rgba;
    enum texture_filter_type filter;
-   if (!*mui->sysicons_path || !mui->textures.playlist.size)
+   if (!mui->textures.playlist.size)
       return;
 
    /* Keep the directory and its platform separator across the batch.
     * Only the filename changes between submissions. */
    prefix = fill_pathname_join_special(texpath, mui->sysicons_path, "",
          sizeof(texpath));
-   if (prefix >= sizeof(texpath) - 1)
+   if (!prefix || prefix >= sizeof(texpath) - 1)
+   {
+      materialui_context_destroy_playlist_icons(mui);
       return;
+   }
    supports_rgba = gfx_surface_wants_rgba();
    filter = gfx_display_texture_filter();
 
    for (i = 0; i < mui->textures.playlist.size; i++)
    {
-      if (!materialui_playlist_artwork_name(texpath + prefix,
-               sizeof(texpath) - prefix, mui->textures.playlist.icons[i].playlist_file))
+      materialui_playlist_icon_t *icon = &mui->textures.playlist.icons[i];
+      if (materialui_playlist_artwork_name(texpath + prefix,
+               sizeof(texpath) - prefix, icon->playlist_file)
+            && gfx_surface_submit_path(gfx_surface_still(&icon->image, filter),
+               texpath, supports_rgba))
          continue;
-      gfx_surface_submit_path(
-            gfx_surface_still(&mui->textures.playlist.icons[i].image, filter),
-            texpath, supports_rgba);
+
+      /* No replacement was queued. Retire any previous request so its
+       * completion cannot restore artwork from the old directory. */
+      gfx_surface_free(icon->image);
+      icon->image = NULL;
    }
 }
 

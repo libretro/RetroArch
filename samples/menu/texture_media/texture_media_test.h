@@ -196,6 +196,10 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
          {
             /* Leave exactly enough room for Zulu.png and its terminator. */
             size_t prefix = sizeof(mui->sysicons_path) - sizeof("Zulu.png");
+            /* A reset can replace an earlier request before it completes. */
+            materialui_context_reset_playlist_icons(mui);
+            CHECK("prior artwork requests exist before the directory changes",
+                  cache->icons[0].image && cache->icons[3].image);
             memset(mui->sysicons_path, 'a', prefix);
             mui->sysicons_path[prefix - 1] = '/';
             mui->sysicons_path[prefix] = '\0';
@@ -203,6 +207,10 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
             CHECK("oversized artwork paths are skipped without losing later icons",
                   !cache->icons[0].image && !cache->icons[1].image
                   && !cache->icons[2].image && cache->icons[3].image);
+            mui->sysicons_path[0] = '\0';
+            materialui_context_reset_playlist_icons(mui);
+            CHECK("clearing the artwork directory drops the last pending icon",
+                  !cache->icons[3].image);
             materialui_context_destroy_playlist_icons(mui);
          }
          settings->bools.menu_texture_mipmapping = mip;
