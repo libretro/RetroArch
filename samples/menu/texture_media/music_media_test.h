@@ -532,6 +532,28 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
          MUSIC_REQUIRE(mui->browser_pane_width && mui->browser_preview);
          x = 1280 - VIDEO_SCALE_W(mui->nav_bar_layout_dims) - mui->browser_pane_width / 2;
          y = (disp_get_ptr()->header_height + 720 - VIDEO_SCALE_H(mui->nav_bar_layout_dims)) / 2;
+         /* A hold that starts in the pane cannot activate the selected row. */
+         {
+            file_list_t *rows = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+            void *saved = rows->list[selected].userdata;
+            materialui_node_t row = {0};
+            menu_entry_t entry;
+            unsigned row_y = disp_get_ptr()->header_height + 32;
+            unsigned edge = 1280 - VIDEO_SCALE_W(mui->nav_bar_layout_dims) - mui->browser_pane_width;
+            /* The null driver does not draw the rows. Supply a hit box. */
+            row.y = mui->scroll_y;
+            row.entry_width = edge;
+            row.entry_height = 64;
+            MENU_ENTRY_INITIALIZE(entry);
+            menu_entry_get(&entry, 0, selected, NULL, true);
+            rows->list[selected].userdata = &row;
+            materialui_pointer_down(mui, edge + 2, row_y, 0, NULL, NULL, 0);
+            materialui_pointer_up(mui, edge - 2, row_y, selected,
+                  MENU_INPUT_GESTURE_LONG_PRESS, NULL, &entry, 0);
+            rows->list[selected].userdata = saved;
+            MUSIC_REQUIRE(!test_showing(mui) && art_ready(menu_st));
+            puts("PASS: holding across the preview divider does not open the track");
+         }
          /* Changing rows before release must not open either track. */
          materialui_pointer_down(mui, x, y, 0, NULL, NULL, 0);
          menu_st->selection_ptr = selected ? 0 : 1;

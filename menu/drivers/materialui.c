@@ -12818,14 +12818,16 @@ static int materialui_pointer_up(void *userdata,
    if (!mui)
       return -1;
 
-   /* A short movement across the divider can still be classified as
-    * a tap. Do not transfer a press between the pane and the list. */
+   /* A small movement across the divider can still count as a tap
+    * or hold. Do not transfer a press between the pane and the list. */
    if (mui->pointer_press_active)
    {
       mui->pointer_press_active = false;
       if (mui->pointer_press_cancelled
             || (!(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
-               && (gesture == MENU_INPUT_GESTURE_TAP || gesture == MENU_INPUT_GESTURE_SHORT_PRESS)
+               && (gesture == MENU_INPUT_GESTURE_TAP
+                  || gesture == MENU_INPUT_GESTURE_SHORT_PRESS
+                  || gesture == MENU_INPUT_GESTURE_LONG_PRESS)
                && mui->pointer_press_in_preview != materialui_in_preview_pane(mui, x, y)))
       {
          materialui_end_scrollbar_drag(mui);
