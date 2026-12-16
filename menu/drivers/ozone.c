@@ -6096,9 +6096,12 @@ static void ozone_context_reset_horizontal_list(ozone_handle_t *ozone)
          else
             node->console_name = strdup(path);
       }
-      else if (string_ends_with_size(ozone->horizontal_list.list[i].label, ".lvw",
-            strlen(ozone->horizontal_list.list[i].label), STRLEN_CONST(".lvw")))
+      else if (string_is_equal_noncase(path_get_extension(
+                  ozone->horizontal_list.list[i].label), "lvw"))
       {
+         const char *view_file = path_basename_nocompression(
+               ozone->horizontal_list.list[i].label);
+         size_t view_len = strlen(view_file) - STRLEN_CONST(".lvw");
          /* Free any previously-set console_name before
           * overwriting; matches the .lpl branch above.
           * ozone_context_reset_horizontal_list is called on
@@ -6106,7 +6109,7 @@ static void ozone_context_reset_horizontal_list(ozone_handle_t *ozone)
           * the console_name from the previous reset leaks. */
          if (node->console_name)
             free(node->console_name);
-         node->console_name = strdup(path + strlen(msg_hash_to_str(MENU_ENUM_LABEL_EXPLORE_VIEW)) + 2);
+         node->console_name = strldup(view_file, view_len + 1);
       }
    }
 }
