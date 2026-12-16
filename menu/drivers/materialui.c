@@ -4263,6 +4263,7 @@ static void materialui_cancel_pointer_press(materialui_handle_t *mui)
       mui->pointer_press_cancelled = true;
    mui->ignore_launch_press = false;
    mui->pointer_outside_list = false;
+   mui->touch_feedback_selection = UINT_MAX;
    mui->touch_feedback_alpha = 0.0f;
    materialui_end_scrollbar_drag(mui);
    mui->flags &= ~MUI_FLAG_TOUCH_FEEDBACK_UPDATE_SELECTION;
@@ -7700,7 +7701,7 @@ static void materialui_render_selection_highlight(
       struct menu_state *menu_st = menu_state_get_ptr();
       menu_list_t *menu_list     = menu_st->entries.list;
       file_list_t *list          = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
-      if (!list || !list->size)
+      if (!list || selection >= list->size)
          return;
 
       if (!(node = (materialui_node_t*)list->list[selection].userdata))
@@ -7789,7 +7790,8 @@ MUI_NOINLINE static void materialui_render_entry_touch_feedback(
     * currently selected for feedback animations */
    if (pointer_active)
       pointer_active =
-         (mui->touch_feedback_selection == menu_input->ptr)
+         (mui->touch_feedback_selection != UINT_MAX)
+         && (mui->touch_feedback_selection == menu_input->ptr)
          && ((unsigned)VIDEO_POS_X(pointer_target) >  mui->landscape_optimization.border_width)
          && ((unsigned)VIDEO_POS_X(pointer_target) < video_width - mui->browser_pane_width
                - mui->landscape_optimization.border_width - VIDEO_SCALE_W(mui->nav_bar_layout_dims))
@@ -10728,7 +10730,7 @@ static void *materialui_init(void **userdata, bool video_is_threaded)
 
    /* Ensure menu animation parameters are properly
     * reset */
-   mui->touch_feedback_selection          = 0;
+   mui->touch_feedback_selection          = UINT_MAX;
    mui->touch_feedback_alpha              = 0.0f;
    mui->transition_alpha                  = 1.0f;
    mui->transition_x_offset               = 0.0f;
@@ -11599,7 +11601,7 @@ static void materialui_populate_entries(void *data, const char *path,
    /* Reset touch feedback parameters
     * (i.e. there should be no leftover highlight
     * animations when switching to a new list) */
-   mui->touch_feedback_selection        = 0;
+   mui->touch_feedback_selection        = UINT_MAX;
    mui->touch_feedback_alpha            = 0.0f;
    mui->flags &= ~MUI_FLAG_TOUCH_FEEDBACK_UPDATE_SELECTION;
 
@@ -12622,10 +12624,9 @@ static int materialui_pointer_down(void *userdata,
    mui->pointer_press_cancelled = mui->pointer_press_in_preview && !mui->browser_preview;
    mui->pointer_start_scroll_y = mui->scroll_y;
 
-   /* Initialise touch feedback animation
-    * > Note: ptr argument is useless here, since it
-    *   has no meaning when handling touch screen input... */
-   mui->touch_feedback_selection        = 0;
+   /* Wait for a row hit before showing feedback. The hover index
+    * can still refer to the previous row when pressing empty space. */
+   mui->touch_feedback_selection        = UINT_MAX;
    mui->touch_feedback_alpha            = 0.0f;
    mui->flags |=  MUI_FLAG_TOUCH_FEEDBACK_UPDATE_SELECTION;
 

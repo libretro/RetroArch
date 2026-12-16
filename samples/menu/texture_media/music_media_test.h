@@ -619,6 +619,20 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
                         idx, edge / 2, blank_y, header));
                materialui_pointer_down(mui, edge / 2, blank_y, 0, NULL, NULL, 0);
                MUSIC_REQUIRE(!mui->pointer_outside_list && !mui->pointer_press_cancelled);
+               /* Empty space can retain the previous hover index. */
+               {
+                  menu_input_pointer_t pointer = mui->pointer;
+                  unsigned hover = menu_st->input_state.ptr;
+                  menu_st->input_state.ptr = 0;
+                  mui->pointer.flags = MENU_INP_PTR_FLG_PRESSED;
+                  mui->pointer.press_duration = MENU_INPUT_PRESS_TIME_SHORT / 2;
+                  materialui_render_entry_touch_feedback(mui, disp_get_ptr(), NULL,
+                        &menu_st->input_state, VIDEO_SCALE_PACK(1280, 720), header, 0, selected);
+                  mui->pointer = pointer;
+                  menu_st->input_state.ptr = hover;
+                  MUSIC_REQUIRE(mui->touch_feedback_alpha == 0.0f);
+                  puts("PASS: pressing empty space does not highlight the first row");
+               }
                MUSIC_REQUIRE(file_list_append(rows, "new.wav", "", FILE_TYPE_MUSIC, 0, 0));
                materialui_list_insert(mui, rows, "new.wav", "", "", added, FILE_TYPE_MUSIC);
                replacement = (materialui_node_t*)rows->list[added].userdata;
