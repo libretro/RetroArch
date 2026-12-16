@@ -48,6 +48,10 @@
 #include "gfx_music_visualizer.h"
 #endif
 #include "gfx_thumbnail.h"
+#ifdef HAVE_MENU_DVD
+#include "gfx_dvd_player.h"
+#include "gfx_media_controls.h"
+#endif
 #include "gfx_thumbnail_results.h"
 #include "../frontend/frontend_driver.h"
 
@@ -1162,6 +1166,10 @@ bool gfx_thumbnail_has_file(const gfx_thumbnail_t *thumbnail, const char *path)
    const gfx_anim_preview_t *session;
    if (!thumbnail || !path || !*path)
       return false;
+#ifdef HAVE_MENU_DVD
+   if (thumbnail->dvd_player)
+      return string_is_equal(gfx_dvd_player_path(thumbnail->dvd_player), path);
+#endif
    if ((session = (const gfx_anim_preview_t*)thumbnail->anim_sess))
       return string_is_equal(session->path, path);
    if (!thumbnail->file_hash)
@@ -1223,6 +1231,15 @@ bool gfx_thumbnail_set_paused(gfx_thumbnail_t *thumbnail, bool paused,
 bool gfx_thumbnail_get_playback_state(gfx_thumbnail_t *thumbnail,
       retro_time_t current_time, gfx_thumbnail_playback_state_t *state)
 {
+#ifdef HAVE_MENU_DVD
+   if (thumbnail && thumbnail->dvd_player)
+   {
+      gfx_media_target_t target;
+      memset(&target, 0, sizeof(target));
+      gfx_dvd_player_target(thumbnail, &target);
+      return target.state(target.user, current_time, state);
+   }
+#endif
    gfx_anim_preview_t *session = NULL;
    gfx_surface_player_t *player = NULL;
 #if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
@@ -1323,6 +1340,14 @@ void gfx_thumbnail_animate(gfx_thumbnail_t *thumbnail,
    enum image_type_enum type;
 
    gfx_thumbnail_anim_reap();
+#ifdef HAVE_MENU_DVD
+   gfx_dvd_player_reap();
+   if (thumbnail && thumbnail->dvd_player)
+   {
+      gfx_dvd_player_poll(thumbnail, now);
+      return;
+   }
+#endif
 #if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
    gfx_music_player_reap();
    if (thumbnail && thumbnail->music_player)
@@ -2249,6 +2274,7 @@ void gfx_thumbnail_reset(gfx_thumbnail_t *thumbnail)
    }
 #endif
    thumbnail->file_hash   = 0;
+   retro_atomic_store_release_int(&thumbnail->display_aspect, 0);
    thumbnail->dims        = 0;
    thumbnail->alpha       = 0.0f;
    thumbnail->delay_timer = 0.0f;
@@ -2649,6 +2675,7 @@ void gfx_thumbnail_get_draw_dimensions(
    float height                   = (float)VIDEO_SCALE_H(dims);
    float thumb_w, thumb_h, dw, dh;
    float thumbnail_aspect;
+   unsigned display_aspect;
    /* thumbnail_aspect / core_aspect: 1 when the core's aspect is not
     * applied, which leaves the sizes below as they are. */
    float core_ratio               = 1.0f;
@@ -2670,8 +2697,11 @@ void gfx_thumbnail_get_draw_dimensions(
     * differences */
    thumb_w          = (float)VIDEO_SCALE_W(thumbnail->dims);
    thumb_h          = (float)VIDEO_SCALE_H(thumbnail->dims);
+   display_aspect = (unsigned)retro_atomic_load_acquire_int(
+         (retro_atomic_int_t*)&thumbnail->display_aspect);
+   if (display_aspect) thumb_w = thumb_h * display_aspect / 65536.0f;
    thumbnail_aspect = thumb_w / thumb_h;
-   if (thumbnail->flags & GFX_THUMB_FLAG_CORE_ASPECT)
+   if (!display_aspect && (thumbnail->flags & GFX_THUMB_FLAG_CORE_ASPECT))
       core_ratio    = (video_st && video_st->av_info.geometry.aspect_ratio > 0)
          ? thumbnail_aspect / video_st->av_info.geometry.aspect_ratio
          : 1.0f;
@@ -3385,6 +3415,10 @@ bool gfx_thumbnail_set_content_image(
        && (path_is_media_type(img_name) != RARCH_CONTENT_MUSIC)
 #endif
        && (image_texture_get_type(img_name) != IMAGE_TYPE_WEBM)
+#ifdef HAVE_MENU_DVD
+       && !(gfx_dvd_player_candidate(img_name)
+          && !string_is_equal_noncase(path_get_extension(img_name), "iso"))
+#endif
        && (image_texture_get_type(img_name) != IMAGE_TYPE_MP4))
       return false;
 

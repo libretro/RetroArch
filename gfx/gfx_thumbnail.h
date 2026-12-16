@@ -267,6 +267,7 @@ typedef struct
     * the decode, a frame ahead on a worker where there is one. */
    void *anim_player;
    void *music_player; /* explicit fullscreen music only; never a preview */
+   void *dvd_player; /* explicit fullscreen DVD viewer */
    void *music_gpu; /* main-owned hold on the displayed scene */
    void *anim_lifetime;
    /* The GPU surface (gfx_surface_t*) the still goes to, and the
@@ -293,6 +294,7 @@ typedef struct
    float alpha;
    float delay_timer;
    retro_atomic_int_t status;
+   retro_atomic_int_t display_aspect; /* Q16 display ratio; zero: square pixels. */
    uint8_t flags;
    uint8_t anim_type;      /* enum image_type_enum of 'anim' */
    uint8_t anim_read_pending; /* adopted nbio read still in flight;
@@ -333,6 +335,8 @@ static INLINE void gfx_thumbnail_init_blank(gfx_thumbnail_t *t)
    t->anim_sess       = NULL;
    t->anim_player     = NULL;
    t->music_player    = NULL;
+   t->dvd_player      = NULL;
+   retro_atomic_int_init(&t->display_aspect, 0);
    t->music_gpu       = NULL;
    t->anim_lifetime   = NULL;
    t->anim_surface    = NULL;

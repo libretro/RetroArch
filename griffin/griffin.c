@@ -1533,10 +1533,13 @@ CORES
 #include "../cores/libretro-ffmpeg/ffmpeg_core.c"
 #endif
 
-#ifdef HAVE_WEBMPLAYER
 #ifdef HAVE_RDVDPLAYER
 #include "../libretro-common/media/dvd_media.c"
 #endif
+#ifdef HAVE_MENU_DVD
+#include "../gfx/gfx_dvd_player.c"
+#endif
+#ifdef HAVE_WEBMPLAYER
 #include "../cores/libretro-media/media_core.c"
 #endif
 

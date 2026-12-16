@@ -4345,6 +4345,17 @@ static int xmb_environ(enum menu_environ_cb type, void *data, void *userdata)
 
    switch (type)
    {
+      case MENU_ENVIRON_OPEN_DVD:
+         if (!menu_media_open_dvd_file(&xmb->thumbnails.left,
+                  &xmb->thumbnails.right, (const char*)data)) return -1;
+         xmb->fullscreen_thumbnail_selection = menu_state_get_ptr()->selection_ptr;
+         xmb->show_fullscreen_thumbnails = true;
+         xmb->want_fullscreen_thumbnails = true;
+         xmb->fullscreen_thumbnails_available = true;
+         xmb->fullscreen_thumbnail_alpha = 1.0f;
+         strlcpy(xmb->fullscreen_thumbnail_label, "DVD",
+               sizeof(xmb->fullscreen_thumbnail_label));
+         return 0;
       case MENU_ENVIRON_QUERY_FULLSCREEN_THUMBNAILS:
          return (xmb->show_fullscreen_thumbnails) ? 0 : -1;
       case MENU_ENVIRON_FULLSCREEN_SHADERS:

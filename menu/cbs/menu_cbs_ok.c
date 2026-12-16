@@ -62,6 +62,7 @@
 #include "../menu_shader.h"
 #endif
 #include "../menu_input.h"
+#include "../menu_media_browser.h"
 
 #include "../../core.h"
 #include "../../configuration.h"
@@ -3568,7 +3569,18 @@ static int action_ok_load_cdrom(const char *path,
    sysinfo = &runloop_state_get_ptr()->system.info;
    if (!cdrom_device_fillcontentpath(cdrom_path, sizeof(cdrom_path), label[0]))
       return -1;
-#ifdef HAVE_RDVDPLAYER
+#ifdef HAVE_MENU_DVD
+   if (string_is_equal_noncase(path_get_extension(cdrom_path), "iso")
+         && (!sysinfo || !sysinfo->library_name || !*sysinfo->library_name))
+   {
+      struct menu_state *menu_st = menu_state_get_ptr();
+      if (menu_st->driver_ctx && menu_st->driver_ctx->environ_cb
+            && menu_st->driver_ctx->environ_cb(MENU_ENVIRON_OPEN_DVD,
+               cdrom_path, menu_st->userdata) == 0)
+         return 0;
+   }
+#endif
+#if defined(HAVE_RDVDPLAYER) && defined(HAVE_WEBMPLAYER)
    if (string_is_equal_noncase(path_get_extension(cdrom_path), "iso")
          && (!sysinfo || !sysinfo->library_name || !*sysinfo->library_name
             || string_is_equal(sysinfo->library_name, "media")))
@@ -5050,7 +5062,7 @@ static int action_ok_file_load_ffmpeg(const char *path,
          sizeof(new_path));
 
    /* TODO/FIXME - should become runtime optional */
-#ifdef HAVE_RDVDPLAYER
+#if defined(HAVE_RDVDPLAYER) && defined(HAVE_WEBMPLAYER)
    if (string_is_equal_noncase(path_get_extension(new_path), "ifo")
          || string_is_equal_noncase(path_get_extension(new_path), "vob"))
       return default_action_ok_load_content_with_core_from_menu(new_path, CORE_TYPE_WEBM);

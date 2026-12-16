@@ -24,6 +24,9 @@
 #include "../playlist.h"
 #include "../audio/audio_driver.h"
 #include "../paths.h"
+#ifdef HAVE_MENU_DVD
+#include "../gfx/gfx_dvd_player.h"
+#endif
 
 struct menu_media_queue
 {
@@ -32,6 +35,21 @@ struct menu_media_queue
    size_t count, position;
    bool music;
 };
+
+bool menu_media_open_dvd_file(gfx_thumbnail_t *primary,
+      gfx_thumbnail_t *secondary, const char *path)
+{
+#ifdef HAVE_MENU_DVD
+   if (!config_get_ptr()->bools.multimedia_builtin_mediaplayer_enable
+         || !gfx_dvd_player_candidate(path)) return false;
+   gfx_thumbnail_reset(secondary);
+   if (primary->dvd_player) gfx_thumbnail_reset(primary);
+   return gfx_dvd_player_open(primary, path);
+#else
+   (void)primary; (void)secondary; (void)path;
+   return false;
+#endif
+}
 
 bool menu_media_music_supported(const char *path)
 {
@@ -298,6 +316,7 @@ bool menu_media_open_selected_file(struct menu_state *menu_st,
    const char *name, *directory;
    enum image_type_enum type;
    bool music = false;
+   bool dvd = false;
    gfx_thumbnail_path_data_t *paths = menu_st ? menu_st->thumbnail_path_data : NULL;
    if (!menu_st || !menu_st->entries.list || !paths || !primary || !secondary) return false;
 #if defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU)
@@ -323,8 +342,24 @@ bool menu_media_open_selected_file(struct menu_state *menu_st,
       && config_get_ptr()->bools.multimedia_builtin_mediaplayer_enable
       && audio_driver_mixer_extension_supported(path_get_extension(name));
 #endif
-   if (!music && (type == IMAGE_TYPE_NONE || type == IMAGE_TYPE_DDS)) return false;
+#ifdef HAVE_MENU_DVD
+   dvd = config_get_ptr()->bools.multimedia_builtin_mediaplayer_enable
+      && gfx_dvd_player_candidate(name)
+      && !string_is_equal_noncase(path_get_extension(name), "iso");
+#endif
+   if (!music && !dvd && (type == IMAGE_TYPE_NONE || type == IMAGE_TYPE_DDS)) return false;
    if (!gfx_thumbnail_set_content_image(paths, directory, name)) return false;
+#ifdef HAVE_MENU_DVD
+   if (dvd)
+   {
+      if (gfx_thumbnail_has_file(primary, paths->content_path) && primary->dvd_player)
+         goto opened;
+      gfx_thumbnail_reset(secondary);
+      if (primary->dvd_player) gfx_thumbnail_reset(primary);
+      if (!gfx_dvd_player_open(primary, paths->content_path)) return false;
+      goto opened;
+   }
+#endif
    if ((!music || primary->music_player)
          && gfx_thumbnail_has_file(primary, paths->content_path))
       gfx_thumbnail_reset(secondary);
@@ -345,6 +380,9 @@ bool menu_media_open_selected_file(struct menu_state *menu_st,
          gfx_thumbnail_request_file(paths->content_path, primary,
                config_get_ptr()->uints.gfx_thumbnail_upscale_threshold);
    }
+#ifdef HAVE_MENU_DVD
+opened:
+#endif
    /* The title goes with the file shown.  Left to the menu drivers, it
     * was only refreshed when the fullscreen view had been asked for
     * with START: Ozone's viewer opened by OK kept the first file's

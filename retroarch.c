@@ -10120,7 +10120,7 @@ enum rarch_core_type retroarch_builtin_core_type(const char *fullpath)
 #endif
    bool builtin_mediaplayer          = settings->bools.multimedia_builtin_mediaplayer_enable;
 
-#ifdef HAVE_RDVDPLAYER
+#if defined(HAVE_RDVDPLAYER) && defined(HAVE_WEBMPLAYER)
    if (builtin_mediaplayer && (string_is_equal_noncase(path_get_extension(fullpath), "ifo")
             || string_is_equal_noncase(path_get_extension(fullpath), "vob")))
       return CORE_TYPE_WEBM;

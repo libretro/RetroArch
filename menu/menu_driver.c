@@ -54,6 +54,9 @@
 #ifdef HAVE_AUDIOMIXER
 #include "../gfx/gfx_music_player.h"
 #endif
+#ifdef HAVE_MENU_DVD
+#include "../gfx/gfx_dvd_player.h"
+#endif
 #ifdef HAVE_PYROWAVE
 #include "../record/record_pyrowave_lan.h"
 #endif
@@ -10011,6 +10014,15 @@ bool menu_driver_media_can_open(const char *path)
    enum image_type_enum type;
    if (!path)
       return false;
+#ifdef HAVE_MENU_DVD
+   if (gfx_dvd_player_candidate(path)
+         && !string_is_equal_noncase(path_get_extension(path), "iso"))
+      return settings->bools.multimedia_builtin_mediaplayer_enable
+         && (string_is_equal(ident, "ozone") || string_is_equal(ident, "xmb"));
+   if (string_starts_with_size(path, "cdrom://", STRLEN_CONST("cdrom://")))
+      return settings->bools.multimedia_builtin_mediaplayer_enable
+         && (string_is_equal(ident, "ozone") || string_is_equal(ident, "xmb"));
+#endif
 #ifdef HAVE_AUDIOMIXER
    if (path_is_media_type(path) == RARCH_CONTENT_MUSIC)
       return settings->bools.multimedia_builtin_mediaplayer_enable
@@ -10050,7 +10062,8 @@ static bool menu_driver_launch_open(const char *path, bool cover)
    }
    memcpy(copy, path, length);
    copy[length] = '\0';
-   if (!path_resolve_realpath(copy, PATH_MAX_LENGTH, false)
+   if ((!string_starts_with_size(copy, "cdrom://", STRLEN_CONST("cdrom://"))
+            && !path_resolve_realpath(copy, PATH_MAX_LENGTH, false))
          || (member && strlcat(copy, member, PATH_MAX_LENGTH) >= PATH_MAX_LENGTH))
    {
       free(copy);
@@ -10077,6 +10090,10 @@ bool menu_driver_media_open(const char *path)
    }
    if (!menu_driver_media_can_open(path))
       return false;
+#ifdef HAVE_MENU_DVD
+   if (gfx_dvd_player_candidate(path))
+      return menu_driver_launch_open(path, false);
+#endif
    return menu_driver_launch_open(path, true);
 }
 
@@ -10104,6 +10121,16 @@ static enum menu_action menu_driver_media_launch(struct menu_state *menu_st,
    if (!menu_media_launch_path || !menu_st->driver_data
          || !menu_st->entries.list || task_content_load_pending())
       return action;
+#ifdef HAVE_MENU_DVD
+   if (gfx_dvd_player_candidate(menu_media_launch_path)
+         && menu_st->driver_ctx && menu_st->driver_ctx->environ_cb)
+   {
+      menu_st->driver_ctx->environ_cb(MENU_ENVIRON_OPEN_DVD,
+            menu_media_launch_path, menu_st->userdata);
+      menu_driver_media_open(NULL);
+      return MENU_ACTION_NOOP;
+   }
+#endif
    if (action != MENU_ACTION_NOOP)
    {
       menu_driver_media_open(NULL);

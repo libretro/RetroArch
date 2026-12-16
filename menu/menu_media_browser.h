@@ -4,6 +4,8 @@
 #include "../gfx/gfx_thumbnail.h"
 RETRO_BEGIN_DECLS
 bool menu_media_music_supported(const char *path);
+bool menu_media_open_dvd_file(gfx_thumbnail_t *primary,
+      gfx_thumbnail_t *secondary, const char *path);
 typedef struct menu_media_queue menu_media_queue_t;
 menu_media_queue_t *menu_media_queue_new(struct menu_state *menu_st);
 void menu_media_queue_free(menu_media_queue_t *queue);

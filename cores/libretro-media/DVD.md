@@ -1,6 +1,24 @@
 # Native DVD playback
 
-Build with `--enable-webmplayer`, MPEG video support and threads enabled.
+The menu's built-in media viewer supports DVDs in XMB and Ozone when MPEG
+video, threads and the audio mixer are enabled. These are enabled by default
+in normal desktop builds; `--enable-webmplayer` is not required for this viewer.
+With no core selected, **Load Disc** opens a physical DVD here. Opening
+`VIDEO_TS.IFO` also uses the viewer. Game ISOs retain their existing
+content-loading path.
+
+The D-pad and menu confirm navigate the disc's menus. Start switches focus
+between the disc and the toolbar. The **DVD** toolbar button opens the root
+menu; previous/next select chapters, **CC** toggles disc subtitles, and Info
+cycles audio. Pause and shaders use the same controls as other viewer movies.
+The display ratio follows DVD metadata, including anamorphic video. Elapsed
+and total time describe the current program chain, using cell/NAV metadata
+and PAL/NTSC frame fractions. Nonlinear multi-PGC titles do not have a single
+precomputed duration. Arbitrary time seeks and the +/- seconds controls are
+not available for DVDs.
+
+The separate built-in media *core* adapter can be built with
+`--enable-webmplayer`, MPEG video support and threads enabled.
 The player uses libretro-common's DVD source, program-stream parser,
 MPEG-2 decoder, AC-3/LPCM decoders and colour conversion. It does not link
 an external DVD engine or use FFmpeg for playback.
@@ -12,9 +30,8 @@ RetroArch settings or global-state dependency. MPEG, AC-3/LPCM and thread
 support are required when linking this optional player.
 
 Open `VIDEO_TS.IFO` to follow the disc's first-play and menu commands.
-With no game core selected,
-**Load Disc** routes a physical DVD to this player. A selected game core
-keeps its existing disc path. An ISO can be opened explicitly using the
+On menu drivers without the DVD viewer, **Load Disc** can use this adapter
+if built. A selected game core keeps its existing disc path. An ISO can be opened explicitly using the
 builtin media core (`-L webm`); game ISOs are not automatically classified
 as movies. Standalone VOB files also play.
 

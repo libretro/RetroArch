@@ -124,6 +124,10 @@
 
 struct audio_mixer_sound
 {
+   void *pcm_user;
+   size_t (*pcm_begin)(void *, const int16_t **, size_t, unsigned);
+   void (*pcm_end)(void *, size_t);
+   void (*pcm_release)(void *);
    audio_mixer_observer_t observer;
    enum audio_mixer_type type;
    unsigned tag;
@@ -1171,6 +1175,22 @@ static bool wav_build_float(audio_mixer_sound_t* sound,
 static bool wav_build_s16(audio_mixer_sound_t* sound,
       const char *resampler_ident, enum resampler_quality quality);
 
+audio_mixer_sound_t *audio_mixer_load_pcm_source(void *user,
+      size_t (*begin)(void *, const int16_t **, size_t, unsigned),
+      void (*end)(void *, size_t),
+      void (*release)(void *))
+{
+   audio_mixer_sound_t *sound;
+   if (!begin || !end || !(sound = (audio_mixer_sound_t*)calloc(1, sizeof(*sound))))
+      return NULL;
+   sound->type        = AUDIO_MIXER_TYPE_PCM_SOURCE;
+   sound->pcm_user    = user;
+   sound->pcm_begin   = begin;
+   sound->pcm_end     = end;
+   sound->pcm_release = release;
+   return sound;
+}
+
 audio_mixer_sound_t* audio_mixer_load_wav(void *buffer, size_t size,
       const char *resampler_ident, enum resampler_quality quality,
       bool want_s16)
@@ -2034,11 +2054,14 @@ void audio_mixer_destroy(audio_mixer_sound_t* sound)
 #endif
          break;
       case AUDIO_MIXER_TYPE_WEBA: /* resolved at load; never stored */
+      case AUDIO_MIXER_TYPE_PCM_SOURCE:
       case AUDIO_MIXER_TYPE_NONE:
          break;
    }
 
    if (sound->observer.release) sound->observer.release(sound->observer.user);
+   /* Live sources have no owned compressed buffer. */
+   if (sound->pcm_release) sound->pcm_release(sound->pcm_user);
    free(sound);
 }
 
@@ -2550,6 +2573,9 @@ audio_mixer_voice_t* audio_mixer_play(audio_mixer_sound_t* sound,
 
       switch (sound->type)
       {
+         case AUDIO_MIXER_TYPE_PCM_SOURCE:
+            res = sound->pcm_begin != NULL;
+            break;
          case AUDIO_MIXER_TYPE_WAV:
             /* float voice: build the float pipeline from the source
              * if it is not there yet (the sound was loaded for s16
@@ -2685,6 +2711,9 @@ audio_mixer_voice_t* audio_mixer_play_s16(audio_mixer_sound_t* sound,
 
       switch (sound->type)
       {
+         case AUDIO_MIXER_TYPE_PCM_SOURCE:
+            res = sound->pcm_begin != NULL;
+            break;
          case AUDIO_MIXER_TYPE_FLAC:
 #ifdef HAVE_RFLAC
             res = audio_mixer_play_stream_s16(sound, voice, repeat, gain,
@@ -3321,6 +3350,40 @@ again:
 
 
 
+static void audio_mixer_mix_pcm(audio_mixer_voice_t *voice, void *output,
+      size_t frames, float volume, int32_t gain, bool s16)
+{
+   size_t offset = 0;
+   while (offset < frames)
+   {
+      size_t i, request = frames - offset, got;
+      const int16_t *pcm = NULL;
+      if (request > 512) request = 512;
+      got = voice->sound->pcm_begin(voice->sound->pcm_user, &pcm, request, s_rate);
+      if (got > request) got = request;
+      if (!got || !pcm) break;
+      if (voice->sound->observer.samples)
+         voice->sound->observer.samples(voice->sound->observer.user, pcm, got, false);
+      if (s16)
+      {
+         int16_t *dst = (int16_t*)output + 2 * offset;
+         const int16_t *base = audio_mixer_base_take(dst, got * 2);
+         for (i = 0; i < got * 2; i++)
+            dst[i] = audio_mixer_sat_s16((int32_t)base[i]
+                  + audio_mixer_gain_s16(pcm[i], gain));
+      }
+      else
+      {
+         float *dst = (float*)output + 2 * offset;
+         for (i = 0; i < got * 2; i++)
+            dst[i] += pcm[i] * (volume / 32768.0f);
+      }
+      voice->sound->pcm_end(voice->sound->pcm_user, got);
+      voice->mixed_frames += got;
+      offset += got;
+   }
+}
+
 void audio_mixer_mix(float* buffer, size_t num_frames,
       float volume_override, bool override)
 {
@@ -3356,6 +3419,9 @@ void audio_mixer_mix(float* buffer, size_t num_frames,
 
       switch (retro_atomic_load_relaxed_int(&voice->type))
       {
+         case AUDIO_MIXER_TYPE_PCM_SOURCE:
+            audio_mixer_mix_pcm(voice, buffer, num_frames, volume, 0, false);
+            break;
          case AUDIO_MIXER_TYPE_WAV:
             audio_mixer_mix_wav(buffer, num_frames, voice, volume);
             break;
@@ -3471,6 +3537,9 @@ void audio_mixer_mix_s16(int16_t* buffer, size_t num_frames,
 
       switch (retro_atomic_load_relaxed_int(&voice->type))
       {
+         case AUDIO_MIXER_TYPE_PCM_SOURCE:
+            audio_mixer_mix_pcm(voice, buffer, num_frames, 0.0f, gain_q16, true);
+            break;
          case AUDIO_MIXER_TYPE_FLAC:
 #ifdef HAVE_RFLAC
             audio_mixer_mix_stream_s16(buffer, num_frames, voice, gain_q16, AUDIO_TYPE_FLAC);

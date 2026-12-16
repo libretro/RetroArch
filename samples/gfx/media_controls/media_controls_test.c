@@ -113,6 +113,7 @@ typedef struct fake_player
    gfx_thumbnail_playback_state_t state;
    int64_t last_seek;
    unsigned seeks, pauses, advances;
+   unsigned dvd_buttons, dvd_calls;
    int last_direction;
    bool available, pause_refused, seek_refused;
 } fake_player_t;
@@ -134,6 +135,13 @@ static bool fake_step(void *user, int direction)
    fake_player_t *f = (fake_player_t*)user;
    f->last_direction = direction;
    f->advances++;
+   return true;
+}
+static bool fake_dvd(void *user, unsigned buttons)
+{
+   fake_player_t *f = (fake_player_t*)user;
+   f->dvd_buttons = buttons;
+   f->dvd_calls++;
    return true;
 }
 
@@ -519,6 +527,54 @@ static void failed_seek_transport(void)
    CHECK(f.last_seek == 20000000);
    CHECK(gfx_media_controls_action(&c, GFX_MEDIA_SEEK_BACK, 3));
    CHECK(f.last_seek == 10000000);
+}
+
+static void dvd_transport(void)
+{
+   menu_media_controls_t *m = (menu_media_controls_t*)calloc(1, sizeof(*m));
+   fake_player_t f;
+   gfx_media_target_t target;
+   bool subtitles = test_settings.bools.media_player_subtitles;
+   CHECK(m != NULL); if (!m) return;
+   memset(&f, 0, sizeof(f)); memset(&target, 0, sizeof(target));
+   f.available = true;
+   f.state.duration_us = 130000000;
+   target.user = target.navigation_user = &f;
+   target.identity = &f;
+   target.state = fake_state; target.pause = fake_pause;
+   target.step = fake_step; target.directions = 3;
+   target.dvd_command = fake_dvd;
+   target.source_path = "cdrom://G:/drive.iso";
+   test_settings.bools.media_player_subtitles = true;
+   m->fullscreen = true;
+   test_menu.scroll.steps = 7;
+   menu_media_controls_update(m, &target, 640, 480, NULL, 1000);
+   CHECK(m->controls.target.user == &f && !m->controls.playback.seekable);
+   dialog_open = true;
+   CHECK(!menu_media_controls_action(m, MENU_ACTION_OK, 1000) && !f.dvd_calls);
+   dialog_open = false;
+   CHECK(menu_media_controls_action(m, MENU_ACTION_DOWN, 1001));
+   CHECK(f.dvd_buttons == (1u << RETRO_DEVICE_ID_JOYPAD_DOWN));
+   CHECK(menu_media_controls_action(m, MENU_ACTION_OK, 1002));
+   CHECK(f.dvd_buttons == (1u << RETRO_DEVICE_ID_JOYPAD_B));
+   CHECK(menu_media_controls_action(m, MENU_ACTION_START, 1003) && m->controls.row_focus);
+   CHECK(gfx_media_controls_action(&m->controls, GFX_MEDIA_ACTIVATE, 1004));
+   CHECK(f.state.paused);
+   CHECK(menu_media_controls_action(m, MENU_ACTION_START, 1005) && !m->controls.row_focus);
+   CHECK(gfx_media_controls_action(&m->controls, GFX_MEDIA_STOP, 1006));
+   CHECK(f.dvd_buttons == (1u << RETRO_DEVICE_ID_JOYPAD_Y));
+   CHECK(gfx_media_controls_action(&m->controls, GFX_MEDIA_NEXT_FILE, 1007));
+   CHECK(f.advances == 1 && f.last_direction == 1);
+   m->controls.subtitle_requested = true;
+   menu_media_controls_update(m, &target, 640, 480, NULL, 1008);
+   CHECK(f.dvd_buttons == (1u << RETRO_DEVICE_ID_JOYPAD_R3));
+   CHECK(menu_media_controls_action(m, MENU_ACTION_INFO, 1009));
+   CHECK(f.dvd_buttons == (1u << RETRO_DEVICE_ID_JOYPAD_L3));
+   CHECK(!menu_media_controls_action(m, MENU_ACTION_CANCEL, 1010));
+   CHECK(!m->controls.row_focus && !m->controls.held);
+   test_settings.bools.media_player_subtitles = subtitles;
+   test_menu.scroll.steps = 0;
+   free(m);
 }
 
 static void menu_transport(void)
@@ -2454,6 +2510,7 @@ int main(void)
    explicit_playback();
    failed_seek_transport();
    menu_transport();
+   dvd_transport();
    file_buttons();
    settings_button();
    shader_toolbar();

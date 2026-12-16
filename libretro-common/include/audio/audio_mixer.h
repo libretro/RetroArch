@@ -65,7 +65,8 @@ enum audio_mixer_type
     * remains the right choice for the short sounds - menu clicks and
     * the like - that want their PCM ready before the first mix. */
    AUDIO_MIXER_TYPE_WAV_STREAM,
-   AUDIO_MIXER_TYPE_WMA
+   AUDIO_MIXER_TYPE_WMA,
+   AUDIO_MIXER_TYPE_PCM_SOURCE
 };
 
 typedef struct audio_mixer_sound audio_mixer_sound_t;
@@ -97,6 +98,15 @@ void audio_mixer_sound_set_observer(audio_mixer_sound_t *sound,
 #define AUDIO_MIXER_SOUND_REPEATED 2
 
 void audio_mixer_init(unsigned rate);
+
+/* Live stereo PCM at the mixer's rate. begin/end run on the mixing thread:
+ * no blocking, allocation or I/O; zero frames means temporarily starved.
+ * user remains owned until sound destruction calls release, if supplied.
+ * begin lends immutable interleaved samples until end consumes them. */
+audio_mixer_sound_t *audio_mixer_load_pcm_source(void *user,
+      size_t (*begin)(void *user, const int16_t **pcm, size_t frames, unsigned rate),
+      void (*end)(void *user, size_t frames),
+      void (*release)(void *user));
 
 void audio_mixer_done(void);
 

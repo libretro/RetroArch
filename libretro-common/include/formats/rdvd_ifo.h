@@ -23,6 +23,12 @@ typedef struct rdvd_pgc
  * must be increasing valid cell numbers. All views borrow immutable input
  * which must remain alive through use. Failure clears the output. */
 bool rdvd_pgc_read(const uint8_t *data, size_t size, rdvd_pgc_t *out);
+/* DVD BCD time, including PAL/NTSC frame fractions, in 90-kHz ticks. */
+bool rdvd_time_read(const uint8_t time[4], uint64_t *ticks);
+/* Current PGC duration and a one-based cell's start within that PGC.
+ * Angle-block timelines are not linear and are refused. */
+bool rdvd_pgc_timing(const rdvd_pgc_t *pgc, unsigned cell,
+      uint64_t *start, uint64_t *duration);
 
 enum rdvd_pgc_command_kind { RDVD_PGC_PRE = 0, RDVD_PGC_POST, RDVD_PGC_CELL };
 typedef struct rdvd_cell

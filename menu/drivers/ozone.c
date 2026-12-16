@@ -16684,6 +16684,14 @@ static int ozone_environ_cb(enum menu_environ_cb type, void *data, void *userdat
 
    switch (type)
    {
+      case MENU_ENVIRON_OPEN_DVD:
+         ozone->flags |= OZONE_FLAG_FULLSCREEN_THUMBNAILS_AVAILABLE;
+         ozone_show_fullscreen_thumbnails(ozone);
+         if (!menu_media_open_dvd_file(&ozone->thumbnails.left,
+                  &ozone->thumbnails.right, (const char*)data)) return -1;
+         strlcpy(ozone->fullscreen_thumbnail_label, "DVD",
+               sizeof(ozone->fullscreen_thumbnail_label));
+         return 0;
       case MENU_ENVIRON_QUERY_FULLSCREEN_THUMBNAILS:
          return (ozone->flags2 & (OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS | OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS)) ? 0 : -1;
       case MENU_ENVIRON_FULLSCREEN_SHADERS:

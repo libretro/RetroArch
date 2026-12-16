@@ -112,6 +112,14 @@
  * fires on a spin. */
 #define WATCHDOG_SECS  30
 
+typedef struct pcm_fixture
+{
+   int16_t samples[16];
+   size_t position, available;
+   unsigned releases, lends, commits;
+   bool lent;
+} pcm_fixture_t;
+
 static const char *current_case = "startup";
 
 #ifdef HAVE_WATCHDOG
@@ -623,6 +631,79 @@ static int check_mix_over(void)
    return bad != 0;
 }
 
+
+
+static size_t pcm_fixture_begin(void *user, const int16_t **pcm,
+      size_t frames, unsigned rate)
+{
+   pcm_fixture_t *p = (pcm_fixture_t*)user;
+   if (rate != MIX_RATE || p->lent) return 0;
+   if (frames > p->available - p->position) frames = p->available - p->position;
+   if (frames > 2) frames = 2; /* Deliberately short ring spans. */
+   *pcm = p->samples + 2 * p->position;
+   if (frames) { p->lent = true; p->lends++; }
+   return frames;
+}
+static void pcm_fixture_end(void *user, size_t frames)
+{
+   pcm_fixture_t *p = (pcm_fixture_t*)user;
+   if (p->lent) p->commits++;
+   p->lent = false;
+   p->position += frames;
+}
+static void pcm_fixture_release(void *user)
+{ ((pcm_fixture_t*)user)->releases++; }
+
+static int check_pcm_source(void)
+{
+   unsigned mode, i;
+   int bad = 0;
+   for (mode = 0; mode < 2; mode++)
+   {
+      pcm_fixture_t p;
+      audio_mixer_sound_t *sound;
+      audio_mixer_voice_t *voice;
+      float floating[16];
+      int16_t fixed[16], base[16];
+      memset(&p, 0, sizeof(p));
+      memset(floating, 0, sizeof(floating));
+      memset(fixed, 0, sizeof(fixed));
+      for (i = 0; i < 16; i++)
+      { p.samples[i] = i & 1 ? -2048 : 1024; base[i] = 100; }
+      sound = audio_mixer_load_pcm_source(&p, pcm_fixture_begin,
+            pcm_fixture_end, pcm_fixture_release);
+      if (!sound) return 1;
+      audio_mixer_sound_set_observer(sound, NULL);
+      bad += p.releases != 0;
+      voice = mode ? audio_mixer_play_s16(sound, false, 0x8000, NULL,
+            RESAMPLER_QUALITY_DONTCARE, NULL)
+         : audio_mixer_play(sound, false, 0.5f, NULL,
+               RESAMPLER_QUALITY_DONTCARE, NULL);
+      if (!voice) { audio_mixer_destroy(sound); return 1; }
+      if (mode) audio_mixer_mix_s16(fixed, 8, 0x10000, false);
+      else audio_mixer_mix(floating, 8, 1.0f, false);
+      bad += p.position != 0; /* Starvation must retain the voice. */
+      p.available = 8;
+      audio_mixer_voice_set_paused(voice, true);
+      if (mode) audio_mixer_mix_s16(fixed, 8, 0x10000, false);
+      else audio_mixer_mix(floating, 8, 1.0f, false);
+      bad += p.position != 0;
+      audio_mixer_voice_set_paused(voice, false);
+      if (mode) audio_mixer_mix_s16_over(fixed, base, 8, 0x10000, false);
+      else audio_mixer_mix(floating, 8, 1.0f, false);
+      for (i = 0; i < 16; i++)
+         if (mode) bad += fixed[i] != (i & 1 ? -924 : 612);
+         else bad += fabs(floating[i] - (i & 1 ? -0.03125f : 0.015625f)) > 0.000001f;
+      bad += p.position != 8 || p.lent || p.lends != 4 || p.commits != 4;
+      audio_mixer_stop(voice);
+      bad += p.releases != 0;
+      audio_mixer_destroy(sound);
+      bad += p.releases != 1;
+   }
+   printf("%s live PCM lends, starvation, pause, float and s16 mixing\n", bad ? "FAIL" : "ok");
+   return bad != 0;
+}
+
 int main(void)
 {
    unsigned char       *wav      = NULL;
@@ -653,6 +734,7 @@ int main(void)
    }
 
    audio_mixer_init(MIX_RATE);
+   fails += check_pcm_source();
 
    current_case = "mix over audio";
    fails += check_mix_over();

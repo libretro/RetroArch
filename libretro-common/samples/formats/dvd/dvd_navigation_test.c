@@ -240,6 +240,7 @@ static void stale_commands(void)
 
 static bool journey(const char *path)
 {
+   dvd_media_state_t state;
    unsigned epoch, route, before, i;
    unsigned initial_failures = failures;
    uint64_t clock;
@@ -268,6 +269,9 @@ static bool journey(const char *path)
    measure(2);
    press(RETRO_DEVICE_ID_JOYPAD_B);
    REQUIRE(wait_domain(RDVD_NAV_TITLE, 2, false));
+   CHECK(dvd_media_state(&state));
+   CHECK(state.duration_ticks == 4 * 90000 + 3600); /* Authored PAL tail frame. */
+   CHECK(state.position_ticks >= 2 * 90000 && state.position_ticks <= state.duration_ticks);
    CHECK(((corner >> 0) & 255) > ((corner >> 16) & 255) + 60);
    CHECK(observed_epoch != epoch);
    check_tone(880);
@@ -279,7 +283,7 @@ static bool journey(const char *path)
    press(RETRO_DEVICE_ID_JOYPAD_DOWN);
    REQUIRE(wait_border(RDVD_NAV_VTS_MENU, 3));
    epoch = observed_epoch;
-   press(RETRO_DEVICE_ID_JOYPAD_B);
+   CHECK(dvd_media_command(1u << RETRO_DEVICE_ID_JOYPAD_B));
    REQUIRE(wait_domain(RDVD_NAV_TITLE, 2, false));
    CHECK(((corner >> 0) & 255) > ((corner >> 16) & 255) + 60);
    CHECK(observed_epoch != epoch);

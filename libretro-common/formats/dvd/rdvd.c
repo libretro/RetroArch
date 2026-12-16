@@ -888,6 +888,52 @@ bool rdvd_pgc_program_cells(const rdvd_pgc_t *pgc, unsigned number,
    return true;
 }
 
+bool rdvd_time_read(const uint8_t time[4], uint64_t *ticks)
+{
+   unsigned i, values[4], code;
+   if (!ticks) return false;
+   *ticks = 0;
+   if (!time) return false;
+   for (i = 0; i < 4; i++)
+   {
+      unsigned v = i == 3 ? time[i] & 63 : time[i];
+      if ((v & 15) > 9 || (v >> 4) > 9) return false;
+      values[i] = (v >> 4) * 10 + (v & 15);
+   }
+   code = time[3] >> 6;
+   if (values[1] > 59 || values[2] > 59 || code == 2
+         || (!code && values[3])
+         || (code == 1 && values[3] >= 25)
+         || (code == 3 && values[3] >= 30)) return false;
+   *ticks = ((uint64_t)values[0] * 3600 + values[1] * 60 + values[2]) * 90000
+      + (uint64_t)values[3] * (code == 1 ? 3600 : 3003);
+   return true;
+}
+
+bool rdvd_pgc_timing(const rdvd_pgc_t *pgc, unsigned cell,
+      uint64_t *start, uint64_t *duration)
+{
+   rdvd_pgc_t p;
+   unsigned i;
+   uint64_t offset = 0, total;
+   if (start) *start = 0;
+   if (duration) *duration = 0;
+   if (!start || !duration || !rdvd_pgc_validate(pgc, &p)
+         || !cell || cell > p.cells || !rdvd_time_read(p.data + 4, &total))
+      return false;
+   for (i = 0; i < cell; i++)
+   {
+      uint64_t length;
+      const uint8_t *play = p.data + p.offsets[2] + i * 24;
+      if ((play[0] & 0x30) || !rdvd_time_read(play + 4, &length)) return false;
+      if (i + 1 < cell) offset += length;
+   }
+   if (offset > total) return false;
+   *start = offset;
+   *duration = total;
+   return true;
+}
+
 bool rdvd_pgc_cell_read(const rdvd_pgc_t *pgc, unsigned number, rdvd_cell_t *out)
 {
    rdvd_pgc_t p;

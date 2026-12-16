@@ -12275,6 +12275,8 @@ static bool audio_driver_mixer_add_stream_internal(
 
       switch (params->type)
       {
+         case AUDIO_MIXER_TYPE_PCM_SOURCE: /* Requires a prepared source. */
+            break;
          case AUDIO_MIXER_TYPE_WAV:
             handle = audio_mixer_load_wav(buf, params->bufsize,
                   audio_driver_st.resampler_ident,

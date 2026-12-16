@@ -30,6 +30,9 @@
 #if !defined(GFX_MEDIA_ONLY) || defined(GFX_MEDIA_WITH_CONTROLS)
 #include "gfx_anim_preview.h"
 #include "gfx_media_controls.h"
+#ifdef HAVE_MENU_DVD
+#include "gfx_dvd_player.h"
+#endif
 #endif
 #if !defined(GFX_MEDIA_ONLY) || defined(GFX_MEDIA_WITH_CPU)
 #include <formats/image_yuv_blit.h>
@@ -461,7 +464,7 @@ bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t
    bool bars_hidden, layout_changed;
    if (!c) return false;
    bars_hidden = c->statusbars_hidden;
-   if (!target || !target->user || !target->state || (!target->image && (!target->pause || !target->seek))
+   if (!target || !target->user || !target->state || (!target->image && (!target->pause || (!target->seek && !target->dvd_command)))
          || width < 96 || height < 96 || width > 65535 || height > 65535)
    {
       gfx_media_controls_reset(c);
@@ -591,6 +594,9 @@ static bool gfx_media_button(gfx_media_controls_t *c, unsigned button, int64_t n
             && !gfx_media_button_seek(c, 0, now)) return false;
       return c->target.pause(c->target.user, !c->playback.paused, now);
    }
+   if (button == 3 && c->target.dvd_command)
+      return c->target.dvd_command(c->target.user,
+            1u << RETRO_DEVICE_ID_JOYPAD_Y);
    if (button == gfx_media_base_buttons(&c->target) && gfx_media_has_audio_button(c))
    {
       unsigned i, current;
@@ -781,6 +787,13 @@ void gfx_media_controls_thumbnail_target(gfx_thumbnail_t *thumbnail, gfx_media_t
    if (!out) return;
    memset(out, 0, sizeof(*out));
    if (!thumbnail) return;
+#ifdef HAVE_MENU_DVD
+   if (thumbnail->dvd_player)
+   {
+      gfx_dvd_player_target(thumbnail, out);
+      return;
+   }
+#endif
    out->user = thumbnail;
    out->identity = thumbnail->anim_sess;
    out->source_path = thumbnail->anim_sess
@@ -825,6 +838,7 @@ void gfx_media_controls_publish(const gfx_media_controls_t *c, gfx_media_mailbox
       v->subtitle_tracks = c->target.subtitle_tracks;
       v->shaders = c->target.shaders != NULL;
       v->image = c->target.image;
+      v->dvd = c->target.dvd_command != NULL;
       v->audio_tracks = gfx_media_has_audio_button(c);
       if (c->target.select_audio && c->target.audio_tracks && c->target.audio_track_count)
       {

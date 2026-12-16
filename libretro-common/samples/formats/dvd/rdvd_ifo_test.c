@@ -655,8 +655,48 @@ static void test_title_target(void)
    pgcit[16 + 238] = 0; vobus[7] = 9;
    CHECK(!rdvd_ifo_title_target(&ifo, &source, 1, 1, 1, 10, &result));
 }
+static void test_playback_time(void)
+{
+   uint8_t time[4] = { 0x02, 0x10, 0x45, 0x52 };
+   uint64_t ticks, start, duration;
+   rdvd_pgc_t pgc;
+   unsigned i;
+   CHECK(rdvd_time_read(time, &ticks));
+   CHECK(ticks == (uint64_t)(2 * 3600 + 10 * 60 + 45) * 90000 + 12 * 3600);
+   time[3] = 0xe9;
+   CHECK(rdvd_time_read(time, &ticks));
+   CHECK(ticks == (uint64_t)(2 * 3600 + 10 * 60 + 45) * 90000 + 29 * 3003);
+   time[3] = 0x65;
+   CHECK(!rdvd_time_read(time, &ticks) && !ticks);
+   time[3] = 0x80;
+   CHECK(!rdvd_time_read(time, &ticks));
+   time[3] = 0x40; time[1] = 0x60;
+   CHECK(!rdvd_time_read(time, &ticks));
+   time[1] = 0x1a;
+   CHECK(!rdvd_time_read(time, &ticks));
+   CHECK(!rdvd_time_read(NULL, &ticks));
+   CHECK(!rdvd_time_read(time, NULL));
+   fixture();
+   bytes[6] = 0x21; bytes[7] = 0x40;
+   for (i = 0; i < 3; i++)
+   {
+      bytes[238 + i * 24 + 6] = (uint8_t)(5 + i * 2);
+      bytes[238 + i * 24 + 7] = 0x40;
+   }
+   CHECK(rdvd_pgc_read(bytes, 354, &pgc));
+   CHECK(rdvd_pgc_timing(&pgc, 1, &start, &duration) && !start && duration == 21 * 90000);
+   CHECK(rdvd_pgc_timing(&pgc, 2, &start, &duration) && start == 5 * 90000);
+   CHECK(rdvd_pgc_timing(&pgc, 3, &start, &duration) && start == 12 * 90000);
+   CHECK(!rdvd_pgc_timing(&pgc, 4, &start, &duration) && !start && !duration);
+   bytes[238] = 0x10;
+   CHECK(!rdvd_pgc_timing(&pgc, 2, &start, &duration));
+   bytes[238] = 0; bytes[238 + 6] = 0x2a;
+   CHECK(!rdvd_pgc_timing(&pgc, 2, &start, &duration));
+}
+
 int main(void)
 {
+   test_playback_time();
    test_bounds();
    test_accessors();
    test_table();

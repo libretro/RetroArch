@@ -2722,10 +2722,17 @@ endif
 ifeq ($(HAVE_WEBMPLAYER), 1)
    DEFINES += -DHAVE_WEBMPLAYER
    OBJ += cores/libretro-media/media_core.o
-   ifeq ($(HAVE_RMPEG1)$(HAVE_THREADS), 11)
-      DEFINES += -DHAVE_RDVDPLAYER
-      OBJ += $(LIBRETRO_COMM_DIR)/media/dvd_media.o
+endif
+
+ifeq ($(HAVE_RMPEG1)$(HAVE_THREADS), 11)
+ifneq ($(filter 1,$(HAVE_WEBMPLAYER) $(HAVE_MENU)),)
+   DEFINES += -DHAVE_RDVDPLAYER
+   OBJ += $(LIBRETRO_COMM_DIR)/media/dvd_media.o
+   ifeq ($(HAVE_MENU)$(HAVE_AUDIOMIXER), 11)
+      DEFINES += -DHAVE_MENU_DVD
+      OBJ += gfx/gfx_dvd_player.o
    endif
+endif
 endif
 
 OBJ += $(LIBRETRO_COMM_DIR)/formats/bmp/rbmp_encode.o \

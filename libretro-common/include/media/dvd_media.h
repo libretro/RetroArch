@@ -17,6 +17,21 @@ bool dvd_media_load(const char *path, retro_environment_t environment);
 bool dvd_media_load_joinable(const char *path, retro_environment_t environment);
 void dvd_media_shutdown(void);
 bool dvd_media_active(void);
+/* Frontend-thread controls for non-core consumers of the shared player.
+ * Button bits use RETRO_DEVICE_ID_JOYPAD_*; commands are bounded and may
+ * be refused while a route is changing. Never call from an audio thread. */
+bool dvd_media_command(unsigned buttons);
+bool dvd_media_pause(bool paused);
+typedef struct dvd_media_state
+{
+   uint64_t position_ticks, duration_ticks;
+   unsigned width, height, sample_rate;
+   unsigned rate_num, rate_den;
+   unsigned title, chapter, domain;
+   int result;
+   bool paused;
+} dvd_media_state_t;
+bool dvd_media_state(dvd_media_state_t *state);
 void dvd_media_unload(void);
 void dvd_media_reset(void);
 void dvd_media_av_info(struct retro_system_av_info *info);

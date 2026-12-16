@@ -305,13 +305,13 @@ bool menu_media_controls_update(menu_media_controls_t *media,
       if (!settings->bools.menu_thumbnail_preview_audio) active.select_audio = NULL;
       type = target->source_path ? image_texture_get_type(target->source_path) : IMAGE_TYPE_NONE;
       active.subtitle_tracks = settings->bools.media_player_subtitles
-         && (type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM);
+         && (active.dvd_command || type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM);
       active.settings_user = media;
       active.settings = active.user ? menu_media_controls_settings : NULL;
       active.shaders = active.user && disp_get_ptr()->dispctx
          && disp_get_ptr()->dispctx->media_shader_draw
          ? menu_media_controls_shaders : NULL;
-      if (media->queue && active.user)
+      if (media->queue && active.user && !active.dvd_command)
       {
          active.navigation_user = media;
          active.step = menu_media_controls_step;
@@ -348,7 +348,9 @@ bool menu_media_controls_update(menu_media_controls_t *media,
       if (media->controls.subtitle_requested)
       {
          media->controls.subtitle_requested = false;
-         if (enabled)
+         if (active.dvd_command)
+            active.dvd_command(active.user, 1u << RETRO_DEVICE_ID_JOYPAD_R3);
+         else if (enabled)
             gfx_media_subtitle_next(media->subtitle);
       }
       subtitle_changed = changed || seeking != media->subtitle_seeking;
@@ -413,6 +415,10 @@ void menu_media_controls_thumbnail(menu_media_controls_t *media,
    }
    else
    {
+#ifdef HAVE_MENU_DVD
+      if (primary->dvd_player) gfx_thumbnail_reset(primary);
+      if (secondary->dvd_player) gfx_thumbnail_reset(secondary);
+#endif
       gfx_thumbnail_set_repeat(primary, true);
       gfx_thumbnail_set_repeat(secondary, true);
    }
@@ -436,12 +442,48 @@ bool menu_media_controls_action(
 {
    enum gfx_media_action command;
    struct menu_state *menu_st = menu_state_get_ptr();
-   bool file_navigation = media->fullscreen && menu_st->scroll.steps
+   bool file_navigation = !media->controls.target.dvd_command
+      && media->fullscreen && menu_st->scroll.steps
       && (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN);
    bool image_navigation = (!media->controls.target.user
          || media->controls.target.image)
       && (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN
          || action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT);
+   if (media->controls.target.dvd_command)
+   {
+      gfx_media_controls_t *c = &media->controls;
+      unsigned id = 16;
+      if (menu_input_dialog_get_display_kb()) return false;
+      if (action == MENU_ACTION_START)
+      {
+         c->row_focus = !c->row_focus;
+         c->visible = true;
+         c->last_activity = now;
+         gfx_media_controls_publish(c, &media->mailbox);
+         return true;
+      }
+      if (!c->row_focus)
+      {
+         switch (action)
+         {
+            case MENU_ACTION_UP: id = RETRO_DEVICE_ID_JOYPAD_UP; break;
+            case MENU_ACTION_DOWN: id = RETRO_DEVICE_ID_JOYPAD_DOWN; break;
+            case MENU_ACTION_LEFT: id = RETRO_DEVICE_ID_JOYPAD_LEFT; break;
+            case MENU_ACTION_RIGHT: id = RETRO_DEVICE_ID_JOYPAD_RIGHT; break;
+            case MENU_ACTION_OK: id = RETRO_DEVICE_ID_JOYPAD_B; break;
+            case MENU_ACTION_SELECT: id = RETRO_DEVICE_ID_JOYPAD_Y; break;
+            case MENU_ACTION_SCROLL_UP: id = RETRO_DEVICE_ID_JOYPAD_L; break;
+            case MENU_ACTION_SCROLL_DOWN: id = RETRO_DEVICE_ID_JOYPAD_R; break;
+            case MENU_ACTION_INFO: id = RETRO_DEVICE_ID_JOYPAD_L3; break;
+            default: break;
+         }
+         if (id < 16)
+         {
+            c->target.dvd_command(c->target.user, 1u << id);
+            return true;
+         }
+      }
+   }
    /* Browsing pictures keeps an already unobstructed view unobstructed.
     * A still image need not have a transport/shader toolbar target. */
    if (action != MENU_ACTION_NOOP
@@ -760,7 +802,7 @@ void menu_media_controls_draw(menu_media_controls_t *media,
    labels[0] = view->playback.paused ? ">" : "||";
    snprintf(seek_back, sizeof(seek_back), "-%u", view->seek_seconds);
    snprintf(seek_forward, sizeof(seek_forward), "+%u", view->seek_seconds);
-   labels[1] = seek_back; labels[2] = seek_forward; labels[3] = "[]";
+   labels[1] = seek_back; labels[2] = seek_forward; labels[3] = view->dvd ? "DVD" : "[]";
    labels[4] = "|<";
    labels[5] = ">|";
    labels[6] = "...";
@@ -780,7 +822,7 @@ void menu_media_controls_draw(menu_media_controls_t *media,
             && i + (view->subtitle_tracks ? 2 : 1) + (view->shaders ? 1 : 0) == view->layout.button_count)
             || (view->subtitle_tracks && i + 1 + (view->shaders ? 1 : 0) == view->layout.button_count)
             || (view->shaders && i + 1 == view->layout.button_count)
-            || i == 6 || (i >= 4
+            || i == 6 || (view->dvd && i == 3) || (i >= 4
             ? (view->directions & (i == 4 ? 1u : 2u)) != 0
             : !i || view->playback.seekable);
       bool focused = (view->row_focus && view->focus == i) || view->hover == (int)i;
