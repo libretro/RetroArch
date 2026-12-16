@@ -615,9 +615,13 @@ void gfx_media_controls_pointer(gfx_media_controls_t *c, int x, int y,
    c->hover = gfx_media_inside(&c->layout.panel, x, y) ? (int)c->layout.button_count : -1;
    for (i = 0; i < (int)c->layout.button_count; i++)
       if (gfx_media_inside(&c->layout.buttons[i], x, y)) c->hover = i;
+   /* A cancelled press may still be down. Recapturing it would
+    * treat the next up sample as a lost release and block a new tap. */
+   if (pressed && c->release_inhibit)
+      return;
    if (pressed && !c->held)
       c->press_target = c->hover >= 0 && c->hover < (int)c->layout.button_count ? c->hover : -1;
-   if (pressed && !c->release_inhibit && !c->held && c->playback.seekable && c->playback.duration_us > 0
+   if (pressed && !c->held && c->playback.seekable && c->playback.duration_us > 0
          && gfx_media_inside(&c->layout.timeline, x, y))
       c->dragging = true;
    if (pressed && c->dragging) c->drag_us = gfx_media_drag_position(c, x);

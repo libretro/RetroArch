@@ -618,6 +618,7 @@ static void transport(void)
    gfx_media_controls_release(&c, c.layout.timeline.x + 2,
          c.layout.timeline.y + 1, 1000);
    CHECK(f.seeks == 0); /* held opener cannot seek */
+   CHECK(!c.held && c.press_target == -1);
    gfx_media_controls_pointer(&c, 0, 0, false, true, 1000);
    CHECK(gfx_media_controls_action(&c, GFX_MEDIA_ACTIVATE, 1001));
    CHECK(f.state.paused && f.pauses == 1);
@@ -679,7 +680,7 @@ static void transport(void)
    gfx_media_controls_release(&c, x, y, 4000022);
    CHECK(!c.dragging && f.seeks == before);
    gfx_media_controls_pointer(&c, x, y, false, true, 4000022);
-   gfx_media_controls_pointer(&c, x, y, false, true, 4000022);
+   CHECK(!c.release_inhibit); /* One up sample must rearm input. */
    before = f.pauses;
    gfx_media_controls_pointer(&c, c.layout.buttons[0].x + 1,
          c.layout.buttons[0].y + 1, true, true, 4000022);
