@@ -42,7 +42,36 @@ show_out() {
    fi
 }
 
-check() {
+# The check lanes run side by side, one per core: each lane's output is
+# kept and printed in the lane's order at the next section header or the
+# end, and a failing lane leaves a mark there that sets the exit status.
+CM_TMP=$(mktemp -d)
+trap 'rm -rf "$CM_TMP"' EXIT
+CM_JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
+CM_SEQ=0
+CM_RUN=0
+cm_spawn() {
+   CM_SEQ=$((CM_SEQ + 1))
+   cm_out="$CM_TMP/$(printf '%06d' $CM_SEQ)"
+   ( fail=0; "$@"; [ "$fail" = 0 ] || : > "$cm_out.fail" ) > "$cm_out.out" 2>&1 &
+   CM_RUN=$((CM_RUN + 1))
+   if [ "$CM_RUN" -ge "$CM_JOBS" ]; then
+      wait
+      CM_RUN=0
+   fi
+}
+cm_flush() {
+   wait
+   CM_RUN=0
+   for cm_f in "$CM_TMP"/*.out; do
+      [ -e "$cm_f" ] || continue
+      cat "$cm_f"
+      [ ! -e "${cm_f%.out}.fail" ] || fail=1
+      rm -f "$cm_f" "${cm_f%.out}.fail"
+   done
+}
+check() { cm_spawn check_run "$@"; }
+check_run() {
    name="$1"; shift
    defs="$1"; shift
    bad=0
@@ -60,6 +89,7 @@ check() {
 AUDIO="libretro-common/formats/audio_transfer.c libretro-common/audio/audio_mixer.c"
 check "wma only" "-DHAVE_RWMA" $AUDIO
 
+cm_flush
 echo "== audio codec combinations =="
 # the sets real platform makefiles select, plus each codec alone and none
 check "wav only (ctr/psp/wiiu)"   "-DHAVE_RWAV"                                   $AUDIO
@@ -94,6 +124,7 @@ check "everything" \
 # complains about is that header: a diagnostic naming a symbol that
 # belongs to some other arm means the chains have drifted apart again.
 echo
+cm_flush
 echo "== mem_stats platform arms =="
 
 # The SDKs are not on a runner, so each arm is compiled against a stub
@@ -624,6 +655,7 @@ arm "linux"      ""         ""
 # calls that compile against a prototype and fail only at link.
 # These lanes are the ones a desktop build does not exercise.
 echo
+cm_flush
 echo "== video drivers: API and threading combinations =="
 
 GLINC="-Igfx/include"
@@ -735,7 +767,8 @@ check "widgets: state lock" "$GLINC -DHAVE_GFX_WIDGETS" \
 # against the macro stand-ins, not the wrapper's prototypes. Syntax
 # only here; the link is the threadless job's.
 NOTHREADS=$(echo "$BASE" | sed 's/-DHAVE_THREADS//')
-check_nothreads() {
+check_nothreads() { cm_spawn check_nothreads_run "$@"; }
+check_nothreads_run() {
    name="$1"; shift
    defs="$1"; shift
    bad=0
@@ -1105,9 +1138,11 @@ check_nothreads "no threads: cloud sync" "$NETDEFS -DHAVE_CLOUDSYNC" \
 # only through menu_driver.h or gfx_widgets.h is green everywhere and
 # absent from a build with both off.
 echo
+cm_flush
 echo "== menu and widget gates =="
 NOMENU=$(echo "$BASE" | sed 's/-DHAVE_MENU//')
-check_gates() {
+check_gates() { cm_spawn check_gates_run "$@"; }
+check_gates_run() {
    name="$1"; shift
    defs="$1"; shift
    bad=0
@@ -1206,6 +1241,7 @@ check_gates "gates: run-ahead, no UI" \
 # names glibc declares under _GNU_SOURCE, and once without them, as on
 # MSVC, so an undeclared sqrtf() or M_PI fails here.
 echo
+cm_flush
 echo "== dsp filters: C89 =="
 DSP=$(ls libretro-common/audio/dsp_filters/*.c)
 check "dsp filters: C89" "$C89 -DHAVE_FILTERS_BUILTIN" $DSP
@@ -1216,6 +1252,7 @@ check "dsp filters: C89, no C99 math declarations" \
 # in OBJ. A tree configured --disable-qt on a Linux host - which is what
 # a desktop job builds - compiles none of it, so a change to a struct it
 # reads is green everywhere until one of those jobs runs.
+cm_flush
 echo "== ui companion: the shared core =="
 COMPANION="ui/companion/companion_core.c ui/companion/companion_thumbs.c \
  ui/companion/companion_dock.c \
@@ -1235,6 +1272,7 @@ check "ui companion: tests" "-DHAVE_RGUI -DHAVE_CONFIGFILE -Iui/companion" \
 # The tree headers the Qt companion includes, read as C++ with Qt's
 # keyword macros: slots, signals and emit are macros there, so a field
 # named slots compiles everywhere but in the Qt build.
+cm_flush
 echo "== tree headers under Qt's keyword macros =="
 QTKW_CXX=${CXX:-g++}
 if command -v "$QTKW_CXX" > /dev/null 2>&1; then
@@ -1268,6 +1306,7 @@ fi
 # driver does, and nothing else here compiles them: this configuration
 # has no Vulkan, no Cg and none of the framebuffer drivers, so a change
 # to those structs is green until a job that does have them runs.
+cm_flush
 echo "== video back ends this configuration does not build =="
 GFXDEFS="-DHAVE_RGUI -DHAVE_OVERLAY -DHAVE_GFX_WIDGETS"
 VK_H=/usr/include/vulkan/vulkan.h
@@ -1295,6 +1334,7 @@ platform_video "x11 shm back end" "$GFXDEFS -DHAVE_X11" "" \
 platform_video "xvideo back end" "$GFXDEFS -DHAVE_X11 -DHAVE_XVIDEO" "" \
    gfx/drivers/xvideo.c "$X11_H"
 
+cm_flush
 echo "== run-ahead: the dynamic-library gates =="
 # The secondary instance exists only with HAVE_DYNAMIC; a build that
 # can load libraries but links its core statically (HAVE_DYLIB alone)
@@ -1305,6 +1345,7 @@ check "runahead: HAVE_DYLIB only"  "$RADEFS -DHAVE_DYLIB"               runahead
 check "runahead: HAVE_DYNAMIC"     "$RADEFS -DHAVE_DYNAMIC"             runahead.c
 check "runahead: both"             "$RADEFS -DHAVE_DYNAMIC -DHAVE_DYLIB" runahead.c
 
+cm_flush
 echo "== core_instance: with and without run-ahead's shadow, and DEBUG =="
 # The slot tables hold one function a slot: two with a shadow, one
 # without; the probe compiles only under DEBUG.
@@ -1436,6 +1477,7 @@ else
    echo "skip  font layout: gdi, d3d8/9/10/11/12 (no MinGW headers)"
 fi
 
+cm_flush
 echo "== unity build: drivers griffin compiles together =="
 # griffin (the MSVC and Xcode builds) includes every driver in one
 # translation unit, where two drivers' file-scope names are
@@ -1447,11 +1489,13 @@ printf '#include "gfx/drivers/gl2.c"\n#include "gfx/drivers/gl3.c"\n#include "gf
 check "unity: gl2 + gl3 + vulkan in one translation unit" \
    "-Igfx/include -DHAVE_OPENGL -DHAVE_OPENGL_CORE -DHAVE_GLSL -DHAVE_VULKAN -DHAVE_SLANG -DHAVE_SHADERPIPELINE -DHAVE_RSLC -DHAVE_GFX_WIDGETS -DHAVE_OVERLAY -DHAVE_X11" \
    "$UNITY_DIR/unity_gfx.c"
+cm_flush   # its lanes read the files about to go
 rm -rf "$UNITY_DIR"
 
 check "image YUV: PS2 C89" "-DPS2 -DRARCH_CONSOLE $HOSTOFF -std=c89" \
    libretro-common/formats/image/image_yuv_blit.c
 
+cm_flush
 echo "== screens' own windows: with HAVE_VIDEO_WINDOWS =="
 # The drivers' window code and the frontend's with GLES2, GLES3 and
 # without threads, which a default desktop build does not compile.
@@ -1486,6 +1530,7 @@ check "windows: vulkan second output" \
 # checked the day it lands, and compiled (not only parsed) for each
 # console's own target triple, which brings that console's __SCE__ and
 # CPU baseline. Host libc headers stand in for the SDK's.
+cm_flush
 echo "== playstation x86 SIMD units =="
 SIMD_PAT='target\("(avx|fma|sse4|bmi|f16c)|_mm256_|_mm512_'
 if git rev-parse --git-dir > /dev/null 2>&1; then
@@ -1528,4 +1573,5 @@ for sce in "ps4 x86_64-scei-ps4 -DORBIS -Itools/platform_stubs/orbis" \
       || echo "ok    $sce_name: SIMD units ($(echo $SIMD_TU | wc -w) files)"
 done
 
+cm_flush
 exit $fail
