@@ -3484,6 +3484,7 @@ static void materialui_scrollbar_init(
    int view_height = (int)VIDEO_SCALE_H(dims) - (int)header_height -
          (int)VIDEO_SCALE_H(mui->nav_bar_layout_dims) - (int)mui->status_bar.height;
    int scrollbar_height;
+   int track_height;
 
    /* Set initial defaults */
    mui->scrollbar.width   = VIDEO_PX(mui->dip_base_unit_size / 36);
@@ -3500,21 +3501,17 @@ static void materialui_scrollbar_init(
        || (mui->content_height <= (float)view_height))
       return;
 
-   /* If we pass the above check, scrollbar is enabled */
-   mui->flags      |= MUI_FLAG_SCROLLBAR_ACTIVE;
+   /* Leave room for both end insets and at least one pixel of travel. */
+   track_height = view_height - 2 * (int)mui->scrollbar.width;
+   if (!mui->scrollbar.width || track_height <= (int)mui->scrollbar.width)
+      return;
 
-   /* Get scrollbar height */
-   scrollbar_height = (int)((float)(view_height * view_height) / mui->content_height);
+   mui->flags |= MUI_FLAG_SCROLLBAR_ACTIVE;
+   scrollbar_height = (int)(track_height * ((float)view_height / mui->content_height));
 
-   /* > Apply vertical padding to improve visual appearance */
-   scrollbar_height -= (int)mui->scrollbar.width * 2;
-
-   /* > If the scrollbar is extremely short, display
-    *   it as a square */
-   if (scrollbar_height < (int)mui->scrollbar.width)
-      scrollbar_height = (int)mui->scrollbar.width;
-
-   mui->scrollbar.height = (unsigned)scrollbar_height;
+   /* Keep a visible grip on long lists without filling a short track. */
+   mui->scrollbar.height = MIN(track_height - 1,
+         MAX(scrollbar_height, MIN(track_height / 2, (int)mui->scrollbar.width * 6)));
 
    /* X and Y position are dynamic, and must be
     * set elsewhere */
@@ -4944,21 +4941,13 @@ static void materialui_render(void *data,
       {
          float view_height  = (float)dims_h - (float)header_height -
                (float)VIDEO_SCALE_H(mui->nav_bar_layout_dims) - (float)mui->status_bar.height;
-         float view_y       = (float)VIDEO_POS_Y(mui->pointer.pos) - (float)header_height;
-         float y_scroll_max = mui->content_height - view_height;
+         float travel = view_height - 2 * mui->scrollbar.width - mui->scrollbar.height;
+         int delta = VIDEO_POS_Y(mui->pointer.pos) - VIDEO_POS_Y(mui->pointer_start_pos);
 
-         /* Scroll position is just fraction of view height
-          * multiplied by y_scroll_max...
-          * ...but to achieve proper synchronisation with the
-          * scrollbar, have to offset y position and limit
-          * view height range... */
-         view_y      -= (float)mui->scrollbar.width + ((float)mui->scrollbar.height / 2.0f);
-         view_height -= (float)((2 * mui->scrollbar.width) + mui->scrollbar.height);
-
-         if (view_height > 0.0f)
-            mui->scroll_y = y_scroll_max * (view_y / view_height);
-         else
-            mui->scroll_y = 0.0f;
+         /* Preserve the grab point, even when pressed near either end. */
+         if (travel > 0.0f)
+            mui->scroll_y = mui->pointer_start_scroll_y +
+                  delta * ((mui->content_height - view_height) / travel);
       }
       /* If fullscreen thumbnail view is enabled,
        * scrolling is disabled - otherwise, follow active
@@ -7212,16 +7201,21 @@ MUI_NOINLINE static void materialui_render_menu_list(
 
    /* Draw scrollbar */
    if (mui->flags & MUI_FLAG_SCROLLBAR_ACTIVE)
-      gfx_display_draw_quad(
-            p_disp,
-            userdata,
-            video_dims,
-            mui->scrollbar.x,
-            mui->scrollbar.y,
-            VIDEO_SCALE_PACK(mui->scrollbar.width, mui->scrollbar.height),
-            video_dims,
-            mui->colors.scrollbar,
-            NULL);
+   {
+      bool dragging = (mui->flags & MUI_FLAG_SCROLLBAR_DRAGGED) != 0;
+      bool moving = (mui->flags & (MUI_FLAG_SCROLL_ANIMATION_ACTIVE |
+            MUI_FLAG_OVERSCROLL_ACTIVE)) || mui->pointer.y_accel != 0.0f ||
+            (mui->pointer.flags & MENU_INP_PTR_FLG_DRAGGED);
+      unsigned width = mui->scrollbar.width;
+      unsigned side = dragging ? width + width / 2
+            : moving ? width : MAX(1U, width * 2 / 3);
+      int x = mui->scrollbar.x + (int)width - (int)side;
+
+      materialui_draw_indicator(mui, p_disp, userdata, video_dims,
+            x, mui->scrollbar.y, side, mui->scrollbar.height,
+            MIN(side, mui->scrollbar.height) * MUI_CORNER / MUI_MASK_SIZE,
+            dragging ? mui->colors.nav_bar_icon_active : mui->colors.scrollbar);
+   }
 }
 
 static size_t materialui_list_get_size(void *data, enum menu_list_type type)
@@ -8873,8 +8867,8 @@ static void materialui_update_scrollbar(materialui_handle_t *mui,
 {
    int view_height = (int)VIDEO_SCALE_H(video_dims) - (int)header_height -
       (int)VIDEO_SCALE_H(mui->nav_bar_layout_dims) - (int)mui->status_bar.height;
-   int y_max       = view_height + (int)header_height -
-      (int)(mui->scrollbar.width + mui->scrollbar.height);
+   int travel = view_height - 2 * (int)mui->scrollbar.width - (int)mui->scrollbar.height;
+   float range = mui->content_height - (float)view_height;
 
    /* Get X position */
    mui->scrollbar.x = x_offset + (int)VIDEO_SCALE_W(video_dims)
@@ -8883,20 +8877,11 @@ static void materialui_update_scrollbar(materialui_handle_t *mui,
       (int)mui->landscape_optimization.border_width -
       (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims);
 
-   /* Get Y position */
-   mui->scrollbar.y = (int)header_height + (int)(mui->scroll_y * (float)view_height / mui->content_height);
-
-   /* > Apply vertical padding to improve visual appearance */
-   mui->scrollbar.y += (int)mui->scrollbar.width;
-
-   /* > Ensure overscroll does not move the scrollbar
-    *   outside the list region */
-   if (mui->scrollbar.y < (int)header_height + (int)mui->scrollbar.width)
-      mui->scrollbar.y = (int)header_height + (int)mui->scrollbar.width;
-
-   /* > Ensure we don't fall off the bottom of the screen... */
-   if (mui->scrollbar.y > y_max)
-      mui->scrollbar.y = y_max;
+   /* Use the actual thumb travel, including when its height is clamped. */
+   mui->scrollbar.y = (int)header_height + (int)mui->scrollbar.width;
+   if (travel > 0 && range > 0.0f)
+      mui->scrollbar.y += (int)(travel *
+            (materialui_clamp_scroll(mui->scroll_y, range) / range) + 0.5f);
 }
 
 /* Entry list fade in/out */
