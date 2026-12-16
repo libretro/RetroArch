@@ -336,6 +336,7 @@ static int check_dx10_uncompressed(void)
       {85, 16, 0x40, 0xF800, 0x7E0, 0x1F, 0},
       {86, 16, 0x41, 0x7C00, 0x3E0, 0x1F, 0x8000},
       {115, 16, 0x41, 0xF00, 0xF0, 0xF, 0xF000},
+      {191, 16, 0x41, 0xF000, 0xF00, 0xF0, 0xF},
       {61, 8, 0x40, 0xFF, 0, 0, 0},
       {49, 16, 0x40, 0xFF, 0xFF00, 0, 0},
       {56, 16, 0x40, 0xFFFF, 0, 0, 0},
@@ -648,6 +649,58 @@ static int check_legacy_alpha(void)
    return !bad;
 }
 
+static int check_a4b4g4r4(void)
+{
+   static const uint32_t format[] = {16,0x41,0xF000,0xF00,0xF0,0xF};
+   size_t len;
+   uint8_t *legacy = make_uncompressed(256, 256, format, 3, &len);
+   unsigned value, alpha, order, bad = 0;
+   if (!legacy) exit(2);
+   for (value = 0; value < 65536; value++)
+   {
+      uint8_t *p = legacy + 128 + (value / 256) * 515 + (value % 256) * 2;
+      p[0] = (uint8_t)value; p[1] = (uint8_t)(value >> 8);
+   }
+   for (alpha = 0; alpha < 4; alpha++)
+   {
+      uint8_t *dds = make_dx10(legacy, len, 191, alpha);
+      for (order = 0; order < 2; order++)
+      {
+         unsigned w, h;
+         uint32_t *got = decode_image(dds, len + 20 - 3, order != 0, &w, &h);
+         if (!got || w != 256 || h != 256)
+            bad++;
+         else
+            for (value = 0; value < 65536; value++)
+            {
+               unsigned a = value % 16, b = (value / 16) % 16;
+               unsigned g = (value / 256) % 16, r = value / 4096;
+               unsigned channels[3], c;
+               uint32_t expected = (uint32_t)(alpha == 3 ? 255 : a * 17) << 24;
+               channels[0] = r; channels[1] = g; channels[2] = b;
+               for (c = 0; c < 3; c++)
+               {
+                  unsigned channel = channels[c] * 17;
+                  unsigned shift = (order ? c : 2 - c) * 8;
+                  if (alpha == 2)
+                  {
+                     double straight = a ? (double)channels[c] * 255.0 / a : 0.0;
+                     channel = straight >= 255.0 ? 255 : (unsigned)(straight + 0.5);
+                  }
+                  expected |= (uint32_t)channel << shift;
+               }
+               if (got[value] != expected) bad++;
+            }
+         free(got);
+      }
+      free(dds);
+   }
+   free(legacy);
+   printf("  %s: A4B4G4R4 all 65536 pixels, four alpha modes, two orders: %u failures\n",
+         bad ? "FAIL" : "ok", bad);
+   return !bad;
+}
+
 int main(void)
 {
    uint8_t out[64];
@@ -796,6 +849,7 @@ int main(void)
    ok &= check_premultiplied_pixels();
    ok &= check_dx10_channels();
    ok &= check_legacy_alpha();
+   ok &= check_a4b4g4r4();
    printf(ok ? "rdds blocks: ok\n" : "rdds blocks: FAILED\n");
    return ok ? 0 : 1;
 }

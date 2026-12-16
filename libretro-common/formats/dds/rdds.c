@@ -53,7 +53,8 @@
  * Rows may be tightly packed or use a declared DDSD_PITCH byte stride.
  * DX10 2D UNORM textures also accept RGBA8, BGRA8/BGRX8 (including sRGB
  * variants), RGB10A2, R8/RG8/R16/RG16, A8, B5G6R5, B5G5R5A1 and
- * B4G4R4A4, with unknown, straight, premultiplied or opaque alpha modes.
+ * B4G4R4A4/A4B4G4R4, with unknown, straight, premultiplied or opaque
+ * alpha modes.
  * R/RG keep absent colour channels zero; 16-bit channels use their high
  * byte. Premultiplied channels are restored to straight alpha; sRGB
  * samples retain their encoding.
@@ -1728,6 +1729,11 @@ static bool rdds_dxgi_masks(uint32_t dxgi, rdds_info_t *out)
          out->rgb_bits = 16;
          out->rmask = 0x7C00; out->gmask = 0x3E0;
          out->bmask = 0x1F; out->amask = 0x8000;
+         break;
+      case 191: /* A4B4G4R4_UNORM: alpha occupies the low nibble. */
+         out->rgb_bits = 16;
+         out->rmask = 0xF000; out->gmask = 0xF00;
+         out->bmask = 0xF0; out->amask = 0xF;
          break;
       case 115: /* B4G4R4A4_UNORM */
          out->rgb_bits = 16;
