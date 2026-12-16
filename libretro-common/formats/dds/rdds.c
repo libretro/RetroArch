@@ -61,6 +61,8 @@
  * R8/RG8/R16/RG16 SNORM use the BC4S/BC5S display bias: zero becomes
  * 128 and absent channels stay neutral. The 8/16-bit minima clamp to
  * -127/-32767; 16-bit samples round to [-127,127] before the 128 bias.
+ * Legacy DDPF_BUMPDUDV V8U8/V16U16 use the same signed RG preview;
+ * only their standard two-channel masks and flags are accepted.
  * XR-biased RGB10A2 removes its bias/scale and clips to the 8-bit preview
  * range, restoring premultiplied colours before clipping.
  * DX10 R8G8_B8G8/G8R8_G8B8 UNORM share red/blue between two pixels,
@@ -73,7 +75,8 @@
  * What it does not implement: CPU decoding of mip levels beyond 0,
  * cubemap and volume surfaces, texture arrays, palettised uncompressed
  * formats, other uncompressed DXGI formats (including float, UINT/SINT
- * and other SNORM layouts), DX10 uncompressed custom alpha modes, and encoding.
+ * and other SNORM layouts), other legacy bump-map layouts,
+ * DX10 uncompressed custom alpha modes, and encoding.
  *
  * NOTE (endianness): all on-disk block and header fields are read
  * through explicit little-endian accessors, so decoding is byte-for-byte
@@ -1551,6 +1554,7 @@ static void rdds_bcdec_bc7(const void* compressedBlock, void* decompressedBlock,
 #define RDDS_DDPF_FOURCC    0x00000004u
 #define RDDS_DDPF_RGB       0x00000040u
 #define RDDS_DDPF_LUMINANCE 0x00020000u
+#define RDDS_DDPF_BUMPDUDV  0x00080000u
 
 #define RDDS_FOURCC(a,b,c,d) \
    (  (uint32_t)(uint8_t)(a)        | ((uint32_t)(uint8_t)(b) << 8) \
@@ -1905,6 +1909,21 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
                out->amask = 0;
          }
       }
+   }
+   else if (pf_flags & RDDS_DDPF_BUMPDUDV)
+   {
+      uint32_t bits = rdds_rd32(data + 88);
+      uint32_t rmask = rdds_rd32(data + 92);
+      uint32_t gmask = rdds_rd32(data + 96);
+      if (pf_flags != RDDS_DDPF_BUMPDUDV
+            || rdds_rd32(data + 100) || rdds_rd32(data + 104))
+         return false;
+      if (bits == 16 && rmask == 0xFF && gmask == 0xFF00)
+         rdds_dxgi_masks(51, out); /* V8U8 -> R8G8_SNORM */
+      else if (bits == 32 && rmask == 0xFFFF && gmask == 0xFFFF0000u)
+         rdds_dxgi_masks(37, out); /* V16U16 -> R16G16_SNORM */
+      else
+         return false;
    }
    else if (pf_flags & RDDS_DDPF_ALPHA)
    {

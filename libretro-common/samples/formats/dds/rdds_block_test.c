@@ -720,13 +720,21 @@ static int check_snorm_channels(void)
          p[0] = (uint8_t)value;
          if (two) p[1] = (uint8_t)(value / 256);
       }
-      for (alpha = 0; alpha < 4; alpha++)
+      for (alpha = 0; alpha < (two ? 5u : 4u); alpha++)
       {
-         uint8_t *dds = make_dx10(legacy, len, two ? 51 : 63, alpha);
+         size_t extra = alpha < 4 ? 20 : 0;
+         uint8_t *dds;
+         if (alpha < 4)
+            dds = make_dx10(legacy, len, two ? 51 : 63, alpha);
+         else
+         {
+            dds = legacy;
+            put32(dds + 80, 0x80000); /* DDPF_BUMPDUDV */
+         }
          for (order = 0; order < 2; order++)
          {
             unsigned w, ih;
-            uint32_t *got = decode_image(dds, len + 20 - 3, order != 0, &w, &ih);
+            uint32_t *got = decode_image(dds, len + extra - 3, order != 0, &w, &ih);
             if (!got || w != 256 || ih != h) bad++;
             else
                for (value = 0; value < 256 * h; value++)
@@ -746,15 +754,15 @@ static int check_snorm_channels(void)
          }
          {
             unsigned w, ih;
-            uint32_t *got = decode_image(dds, len + 20 - 4, true, &w, &ih);
+            uint32_t *got = decode_image(dds, len + extra - 4, true, &w, &ih);
             if (got) bad++;
             free(got);
          }
-         free(dds);
+         if (alpha < 4) free(dds);
       }
       free(legacy);
    }
-   printf("  %s: R8/RG8 SNORM, all byte values/pairs and alpha modes: %u failures\n",
+   printf("  %s: R8/RG8 SNORM and V8U8, all byte values/pairs: %u failures\n",
          bad ? "FAIL" : "ok", bad);
    return !bad;
 }
@@ -788,13 +796,21 @@ static int check_snorm16_channels(void)
          p[0] = (uint8_t)value; p[1] = (uint8_t)(value >> 8);
          if (two) { p[2] = (uint8_t)other; p[3] = (uint8_t)(other >> 8); }
       }
-      for (alpha = 0; alpha < 4; alpha++)
+      for (alpha = 0; alpha < (two ? 5u : 4u); alpha++)
       {
-         uint8_t *dds = make_dx10(legacy, len, two ? 37 : 58, alpha);
+         size_t extra = alpha < 4 ? 20 : 0;
+         uint8_t *dds;
+         if (alpha < 4)
+            dds = make_dx10(legacy, len, two ? 37 : 58, alpha);
+         else
+         {
+            dds = legacy;
+            put32(dds + 80, 0x80000); /* DDPF_BUMPDUDV */
+         }
          for (order = 0; order < 2; order++)
          {
             unsigned w, h;
-            uint32_t *got = decode_image(dds, len + 20 - 3, order != 0, &w, &h);
+            uint32_t *got = decode_image(dds, len + extra - 3, order != 0, &w, &h);
             if (!got || w != 256 || h != 256) bad++;
             else
                for (value = 0; value < 65536; value++)
@@ -810,15 +826,15 @@ static int check_snorm16_channels(void)
          }
          {
             unsigned w, h;
-            uint32_t *got = decode_image(dds, len + 20 - 4, true, &w, &h);
+            uint32_t *got = decode_image(dds, len + extra - 4, true, &w, &h);
             if (got) bad++;
             free(got);
          }
-         free(dds);
+         if (alpha < 4) free(dds);
       }
       free(legacy);
    }
-   printf("  %s: R16/RG16 SNORM, all word values and alpha modes: %u failures\n",
+   printf("  %s: R16/RG16 SNORM and V16U16, all word values: %u failures\n",
          bad ? "FAIL" : "ok", bad);
    return !bad;
 }
@@ -1125,6 +1141,49 @@ static int check_r1(void)
    return !bad;
 }
 
+static int check_bump_headers(void)
+{
+   static const uint32_t formats[][6] = {
+      {16,0x80000,0xFF,0xFF00,0,0},
+      {32,0x80000,0xFFFF,0xFFFF0000u,0,0}
+   };
+   unsigned f, mode, bad = 0;
+   for (f = 0; f < 2; f++)
+      for (mode = 0; mode < 15; mode++)
+      {
+         size_t len;
+         unsigned w, h;
+         uint8_t *dds = make_uncompressed(3, 3, formats[f], 0, &len);
+         uint32_t *got;
+         switch (mode)
+         {
+            case 0: put32(dds + 88, 8); break;
+            case 1: put32(dds + 88, 24); break;
+            case 2: put32(dds + 92, 0); break;
+            case 3: put32(dds + 96, 0); break;
+            case 4: put32(dds + 100, 0xFF0000); break;
+            case 5: put32(dds + 104, 0x8000); break;
+            case 6: put32(dds + 80, 0x80001); break;
+            case 7: put32(dds + 80, 0x80002); break;
+            case 8: put32(dds + 80, 0x80040); break;
+            case 9: put32(dds + 80, 0xA0000); break;
+            case 10: put32(dds + 80, 0xC0000); break;
+            case 11: put32(dds + 20, 0); break;
+            case 12: put32(dds + 20, 3 * (formats[f][0] / 8) - 1); break;
+            default:
+               put32(dds + 8, mode == 13 ? 0x1007 : 0x81007);
+               put32(dds + 20, 0xFFFFFFFFu);
+               break;
+         }
+         got = decode_image(dds, len, true, &w, &h);
+         if ((mode < 13 && got) || (mode >= 13 && !got)) bad++;
+         free(got);
+         free(dds);
+      }
+   printf("  %s: legacy signed bump headers, %u failures\n", bad ? "FAIL" : "ok", bad);
+   return !bad;
+}
+
 int main(void)
 {
    uint8_t out[64];
@@ -1279,6 +1338,7 @@ int main(void)
    ok &= check_xr_bias();
    ok &= check_rgb_pairs();
    ok &= check_r1();
+   ok &= check_bump_headers();
    printf(ok ? "rdds blocks: ok\n" : "rdds blocks: FAILED\n");
    return ok ? 0 : 1;
 }
