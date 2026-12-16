@@ -66,6 +66,8 @@
  * DX10 R8G8_B8G8/G8R8_G8B8 UNORM share red/blue between two pixels,
  * preserve each green value and produce opaque alpha; width must be even.
  * Legacy RGBG/GRGB FourCCs accept the same layouts.
+ * DX10 R1_UNORM reads MSB-first red bits with zero G/B and opaque alpha;
+ * partial final bytes and padded rows are supported.
  * GPU-native BC1/2/3/4/5/7 uploads can expose the stored mip chain.
  *
  * What it does not implement: CPU decoding of mip levels beyond 0,
@@ -1579,7 +1581,7 @@ enum rdds_fmt
  * fixup branches. */
 typedef struct
 {
-   unsigned bpp;             /* 1..4 bytes per texel                    */
+   unsigned bpp;             /* 0 for R1, otherwise 1..4 bytes per texel */
    unsigned rs, gs, bs, as;  /* channel shift                           */
    unsigned rb, gb, bb, ab;  /* channel bit width                       */
    unsigned rmax, gmax, bmax, amax; /* (1<<bits)-1, precomputed         */
@@ -1697,6 +1699,10 @@ static bool rdds_dxgi_masks(uint32_t dxgi, rdds_info_t *out)
    out->rgb_bits = 32;
    switch (dxgi)
    {
+      case 66: /* R1_UNORM */
+         out->rgb_bits = 1;
+         out->rmask = 1;
+         break;
       case 68: /* R8G8_B8G8_UNORM */
       case 69: /* G8R8_G8B8_UNORM */
          out->rgb_bits = 16;
@@ -1781,6 +1787,13 @@ static bool rdds_dxgi_masks(uint32_t dxgi, rdds_info_t *out)
    }
    out->fmt = RDDS_FMT_RGBA;
    return true;
+}
+
+static size_t rdds_row_bytes(const rdds_info_t *info)
+{
+   if (info->rgb_bits == 1)
+      return ((size_t)info->width + 7u) >> 3;
+   return (size_t)info->width * (info->rgb_bits >> 3);
 }
 
 /* Parse the 128-byte (or 148-byte with DX10) header. */
@@ -1920,7 +1933,7 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
    }
    if (out->fmt == RDDS_FMT_RGBA)
    {
-      size_t packed = (size_t)out->width * (out->rgb_bits >> 3);
+      size_t packed = rdds_row_bytes(out);
       if (out->rgb_pair && (out->width & 1u))
          return false;
       out->row_pitch = (rdds_rd32(data + 8) & RDDS_DDSD_PITCH)
@@ -2595,7 +2608,7 @@ static void rdds_rows_compressed(const rdds_info_t *info,
 static void rdds_masks_init(const rdds_info_t *info,
       rdds_rgba_masks_t *m)
 {
-   m->bpp = info->rgb_bits >> 3; /* 1..4 */
+   m->bpp = info->rgb_bits >> 3; /* 0 for R1, otherwise 1..4 */
    m->rs  = rdds_mask_shift(info->rmask);
    m->gs  = rdds_mask_shift(info->gmask);
    m->bs  = rdds_mask_shift(info->bmask);
@@ -2762,6 +2775,21 @@ static void rdds_rows_uncompressed(const rdds_info_t *info,
    size_t    off = info->data_offset;
    size_t    pitch = info->row_pitch;
    unsigned  x, y;
+
+   if (info->rgb_bits == 1)
+   {
+      for (y = y0; y < y1; y++)
+      {
+         const uint8_t *p = data + off + (size_t)y * pitch;
+         uint32_t *o = out + (size_t)y * w;
+         for (x = 0; x < w; x++)
+         {
+            unsigned red = (p[x >> 3] >> (7u - (x & 7u))) & 1u;
+            o[x] = rdds_pack(red * 255u, 0, 0, 255, supports_rgba);
+         }
+      }
+      return;
+   }
 
    if (info->rgb_pair)
    {
@@ -2969,7 +2997,7 @@ static size_t rdds_payload_needed(const rdds_info_t *info)
 
    if (info->fmt == RDDS_FMT_RGBA)
       return (size_t)(info->height - 1u) * info->row_pitch
-           + (size_t)info->width * (size_t)(info->rgb_bits >> 3);
+           + rdds_row_bytes(info);
 
    blocks_x   = (info->width  + 3u) >> 2;
    blocks_y   = (info->height + 3u) >> 2;
@@ -3029,10 +3057,10 @@ static bool rdds_begin(rdds_t *rdds, size_t size, bool supports_rgba)
       rdds->rows_total = info->height;
       texels_per_row   = (size_t)info->width;
       /* Mask-described 8/16bpp: a packed-value table turns the row loop into
-       * a single load per texel. Skip pairs and the 24/32bpp shuffle path
+       * a single load per texel. Skip R1, pairs and the 24/32bpp shuffle path
        * (a 32-bit table would be 16 GiB) and tolerate OOM by falling
        * back to the scalar decode. */
-      if (rdds->m.bpp <= 2 && !info->rgb_pair)
+      if (rdds->m.bpp && rdds->m.bpp <= 2 && !info->rgb_pair)
          rdds->lut = rdds_build_lut(&rdds->m, supports_rgba);
    }
    else
