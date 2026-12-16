@@ -14918,6 +14918,7 @@ static void ozone_draw_footer(
       char core_title_buf[NAME_MAX_LENGTH];
       int usable_width;
       unsigned ticker_x_offset                        = 0;
+      bool clip_core_title                            = false;
       bool use_smooth_ticker                          =
             ((video_info->menu.flags & VIDEO_MENU_FLAG_TICKER_SMOOTH) ? true : false);
       enum gfx_animation_ticker_type menu_ticker_type =
@@ -14972,6 +14973,19 @@ static void ozone_draw_footer(
             gfx_animation_ticker(&ticker);
          }
 
+         clip_core_title = !use_smooth_ticker && dispctx
+               && dispctx->scissor_begin && dispctx->scissor_end
+               && font_driver_get_message_width(ozone->fonts.footer.font,
+                     core_title_buf, strlen(core_title_buf), 1.0f) > usable_width;
+         if (clip_core_title)
+         {
+            /* Other footer hints share this font and remain outside the clip. */
+            font_flush(video_dims, &ozone->fonts.footer);
+            gfx_display_scissor_begin(p_disp, userdata, video_dims, footer_margin,
+                  VIDEO_SCALE_H(video_dims) - ozone->dimensions.footer_height,
+                  VIDEO_SCALE_PACK(usable_width, ozone->dimensions.footer_height));
+         }
+
          /* Draw text */
          gfx_display_draw_text(
                ozone->fonts.footer.font,
@@ -14985,6 +14999,11 @@ static void ozone_draw_footer(
                false,
                1.0f,
                false);
+         if (clip_core_title)
+         {
+            font_flush(video_dims, &ozone->fonts.footer);
+            dispctx->scissor_end(userdata, video_dims);
+         }
       }
    }
 #ifdef HAVE_LIBNX
