@@ -149,6 +149,7 @@ static void check_playlist_header_icon(ozone_handle_t *ozone)
    file_list_t *stack_ptr = &stack;
    struct item_file item;
    struct item_file categories[2];
+   menu_file_list_cbs_t *cbs;
    ozone_node_t nodes[2];
    gfx_surface_t surfaces[3];
    size_t i;
@@ -198,6 +199,30 @@ static void check_playlist_header_icon(ozone_handle_t *ozone)
    ozone_set_header_icon(ozone, OZONE_HEADER_ICON_DYNAMIC);
    CHECK(ozone->header_icon == 3 && !ozone->playlist_db_node_map,
          "empty sidebar lookup loses fallback or allocates a map");
+   cbs = (menu_file_list_cbs_t*)calloc(1, sizeof(*cbs));
+   CHECK(cbs != NULL, "cannot allocate playlist snapshot fixture");
+   if (cbs)
+   {
+      categories[0].type = FILE_TYPE_PLAYLIST_COLLECTION;
+      categories[0].path = "/playlists/Vendor - NES.lpl";
+      categories[1].type = MENU_SETTING_ACTION;
+      categories[1].path = "/playlists/Vendor - Super NES.lpl";
+      categories[1].actiondata = cbs;
+      cbs->enum_idx = MENU_ENUM_LABEL_PLAYLIST_MANAGER_SETTINGS;
+      ozone_snapshot_visible(ozone, &ozone->horizontal_list, 0, 1);
+      categories[0].path = categories[1].path = NULL;
+      CHECK(ozone->entries_old_size == 2,
+            "playlist transition snapshot has the wrong size");
+      if (ozone->entries_old_size == 2)
+      {
+         CHECK(string_is_equal(ozone->entries_old[0].entry.path, "Vendor - NES.lpl"),
+               "playlist transition loses the filename used for its icon");
+         CHECK(string_is_equal(ozone->entries_old[1].entry.path, "Vendor - Super NES.lpl"),
+               "playlist manager transition loses the filename used for its icon");
+      }
+      free(ozone->entries_old);
+      free(cbs);
+   }
    menu_st->entries.list = saved_list;
    memset(ozone, 0, sizeof(*ozone));
 }

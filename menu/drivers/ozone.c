@@ -5491,6 +5491,13 @@ static void ozone_snapshot_visible(ozone_handle_t *ozone,
                       | MENU_ENTRY_FLAG_VALUE_ENABLED
                       | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
       menu_entry_get(&e->entry, 0, i, (void*)src, true);
+      /* Icon lookup needs the filename, independently of display-name
+       * truncation. Preserve it while the outgoing list still owns it. */
+      if ((e->entry.type == FILE_TYPE_PLAYLIST_COLLECTION
+               || e->entry.enum_idx == MENU_ENUM_LABEL_PLAYLIST_MANAGER_SETTINGS)
+            && !string_is_empty(src->list[i].path))
+         strlcpy(e->entry.path, path_basename_nocompression(src->list[i].path),
+               sizeof(e->entry.path));
    }
 
    ozone->entries_old_size = j;
@@ -7473,27 +7480,16 @@ border_iterate:
             else if (string_is_equal(e->rich_label, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_TAB)))
                texture = icons_tex[OZONE_TAB_TEXTURE_VIDEO];
 #endif
-            else if (i < ozone->horizontal_list.size)
+            else
             {
                ozone_node_t *sidebar_node = NULL;
-               unsigned offset            = 0;
+               const char *playlist_path = old_list
+                     ? e->path : selection_buf->list[i].path;
 
-               /* Ignore Explore Views */
-               for (offset = 0; offset < ozone->horizontal_list.size; offset++)
-               {
-                  char playlist_file_noext[NAME_MAX_LENGTH];
-                  fill_pathname(playlist_file_noext,
-                        ozone->horizontal_list.list[offset].path, "",
-                        sizeof(playlist_file_noext));
-                  if (string_is_equal(playlist_file_noext, e->rich_label))
-                     break;
-               }
+               if (ozone->playlist_db_node_map && !string_is_empty(playlist_path))
+                  sidebar_node = RHMAP_GET_STR(ozone->playlist_db_node_map,
+                        path_basename_nocompression(playlist_path));
 
-               /* A missed match leaves offset == size, one entry
-                * past the end of the list. */
-               sidebar_node = (offset < ozone->horizontal_list.size)
-                     ? (ozone_node_t*)file_list_get_userdata_at_offset(&ozone->horizontal_list, offset)
-                     : NULL;
                if (sidebar_node && GFX_SURFACE_HANDLE(sidebar_node->icon))
                   texture = GFX_SURFACE_HANDLE(sidebar_node->icon);
             }
@@ -7535,33 +7531,12 @@ border_iterate:
             else if (ozone->depth == 2 && e->type == FILE_TYPE_PLAYLIST_COLLECTION)
             {
                ozone_node_t *sidebar_node = NULL;
-               size_t offset              = old_list ? ozone->entries_old[i].entry_idx : selection_buf->list[i].entry_idx;
+               const char *playlist_path = old_list
+                     ? e->path : selection_buf->list[i].path;
 
-               /* Search for sorted icon order */
-               if (((video_info->menu.flags & VIDEO_MENU_FLAG_OZONE_SORT_AFTER_TRUNCATE_PLAYLIST_NAME) ? true : false))
-               {
-                  for (offset = 0; offset < ozone->horizontal_list.size; offset++)
-                  {
-                     char playlist_file_noext[NAME_MAX_LENGTH];
-                     fill_pathname(playlist_file_noext,
-                           ozone->horizontal_list.list[offset].path, "",
-                           sizeof(playlist_file_noext));
-                     if (string_is_equal(playlist_file_noext, e->rich_label))
-                        break;
-                  }
-               }
-
-               /* entry_idx is an ordinal assigned when the Playlists
-                * view was pushed; the horizontal list is a snapshot
-                * from init or the last refresh. When playlists appear
-                * or disappear in between (a scan finishing, a playlist
-                * removed) the ordinals of the tail entries run past
-                * the snapshot, and the name-match loop above leaves
-                * offset == size when nothing matches. Either way an
-                * unbounded lookup reads past the end of the list. */
-               sidebar_node = (offset < ozone->horizontal_list.size)
-                     ? (ozone_node_t*)file_list_get_userdata_at_offset(&ozone->horizontal_list, offset)
-                     : NULL;
+               if (ozone->playlist_db_node_map && !string_is_empty(playlist_path))
+                  sidebar_node = RHMAP_GET_STR(ozone->playlist_db_node_map,
+                        path_basename_nocompression(playlist_path));
 
                if (sidebar_node && GFX_SURFACE_HANDLE(sidebar_node->icon))
                   texture = GFX_SURFACE_HANDLE(sidebar_node->icon);
