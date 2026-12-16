@@ -570,6 +570,36 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
             }
             puts("PASS: taps and holds across the header edge do not open the track");
          }
+         /* A small movement from an adjacent tab must not trigger Back. */
+         {
+            size_t depth = MENU_LIST_GET_STACK_SIZE(menu_st->entries.list, 0);
+            unsigned tabs = mui->nav_bar.num_menu_tabs + MUI_NAV_BAR_NUM_ACTION_TABS;
+            unsigned edge = 720 - 720 / tabs;
+            unsigned nav_y;
+            unsigned nav_x = 1280 - VIDEO_SCALE_W(mui->nav_bar_layout_dims) / 2;
+            menu_entry_t entry;
+            MUSIC_REQUIRE(mui->nav_bar.location == MUI_NAV_BAR_LOCATION_RIGHT
+                  && mui->nav_bar.back_tab.enabled);
+            MENU_ENTRY_INITIALIZE(entry);
+            menu_entry_get(&entry, 0, selected, NULL, true);
+            materialui_pointer_down(mui, nav_x, edge - 2, 0, NULL, NULL, 0);
+            materialui_pointer_up(mui, nav_x, edge + 2, selected,
+                  MENU_INPUT_GESTURE_TAP, NULL, &entry, 0);
+            MUSIC_REQUIRE(MENU_LIST_GET_STACK_SIZE(menu_st->entries.list, 0) == depth);
+
+            /* In portrait Back is the first tab on the bottom bar. */
+            materialui_render(mui, VIDEO_SCALE_PACK(720, 1280), false);
+            MUSIC_REQUIRE(mui->nav_bar.location == MUI_NAV_BAR_LOCATION_BOTTOM
+                  && mui->nav_bar.back_tab.enabled);
+            edge = (720 + tabs - 1) / tabs;
+            nav_y = 1280 - VIDEO_SCALE_H(mui->nav_bar_layout_dims) / 2;
+            materialui_pointer_down(mui, edge + 2, nav_y, 0, NULL, NULL, 0);
+            materialui_pointer_up(mui, edge - 2, nav_y, selected,
+                  MENU_INPUT_GESTURE_SHORT_PRESS, NULL, &entry, 0);
+            MUSIC_REQUIRE(MENU_LIST_GET_STACK_SIZE(menu_st->entries.list, 0) == depth);
+            materialui_render(mui, VIDEO_SCALE_PACK(1280, 720), false);
+            puts("PASS: crossing into Back from an adjacent tab keeps the browser open");
+         }
          /* The right navigation bar borders the header search button. */
          {
             unsigned right = 1280 - VIDEO_SCALE_W(mui->nav_bar_layout_dims);

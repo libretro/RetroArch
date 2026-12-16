@@ -774,6 +774,7 @@ typedef struct materialui_handle
    float overscroll_velocity;
    float overscroll_target;
    uint32_t pointer_start_pos;   /* VIDEO_POS_PACK */
+   int pointer_press_nav_tab;
    bool transition_alpha_lock;
    /* Set when a pending MUI_FLAG_NEED_COMPUTE was raised by something that
     * did not change the list contents - only entry geometry. The compute
@@ -787,7 +788,6 @@ typedef struct materialui_handle
    bool viewer_back_pressed;
    bool viewer_toolbar_pressed;
    bool pointer_press_in_preview;
-   bool pointer_press_in_nav_bar;
    bool pointer_press_cancelled;
 
    /* Colour theme parameters */
@@ -12471,11 +12471,24 @@ static bool materialui_hidden_list_at(const materialui_handle_t *mui,
          && x < VIDEO_SCALE_W(mui->last_dims) - VIDEO_SCALE_W(mui->nav_bar_layout_dims);
 }
 
-static bool materialui_in_nav_bar(const materialui_handle_t *mui,
+static int materialui_nav_tab_at(const materialui_handle_t *mui,
       unsigned x, unsigned y)
 {
-   return y >= VIDEO_SCALE_H(mui->last_dims) - VIDEO_SCALE_H(mui->nav_bar_layout_dims)
-      || x >= VIDEO_SCALE_W(mui->last_dims) - VIDEO_SCALE_W(mui->nav_bar_layout_dims);
+   unsigned width  = VIDEO_SCALE_W(mui->last_dims);
+   unsigned height = VIDEO_SCALE_H(mui->last_dims);
+   size_t num_tabs = mui->nav_bar.num_menu_tabs + MUI_NAV_BAR_NUM_ACTION_TABS;
+
+   if (mui->nav_bar.location == MUI_NAV_BAR_LOCATION_HIDDEN
+         || x >= width || y >= height)
+      return -1;
+
+   /* Match the evenly spaced tab centres drawn by both layouts.
+    * Dividing the bar length first loses pixels at each boundary. */
+   if (mui->nav_bar.location == MUI_NAV_BAR_LOCATION_RIGHT)
+      return x >= width - VIDEO_SCALE_W(mui->nav_bar_layout_dims)
+            ? (int)((y * num_tabs) / height) : -1;
+   return y >= height - VIDEO_SCALE_H(mui->nav_bar_layout_dims)
+         ? (int)((x * num_tabs) / width) : -1;
 }
 
 static bool materialui_outside_list(const materialui_handle_t *mui,
@@ -12526,7 +12539,7 @@ static int materialui_pointer_down(void *userdata,
 
    /* Header feedback uses the press origin in both views. */
    mui->pointer_start_pos = VIDEO_POS_PACK(x, y);
-   mui->pointer_press_in_nav_bar = materialui_in_nav_bar(mui, x, y);
+   mui->pointer_press_nav_tab = materialui_nav_tab_at(mui, x, y);
    mui->pointer_press_active = true;
 
    if (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
@@ -12738,25 +12751,9 @@ static int materialui_pointer_up_swipe_horz_default(
 
 static int materialui_pointer_up_nav_bar(
       materialui_handle_t *mui,
-      unsigned x, unsigned y, unsigned width, unsigned height,
-      size_t selection, menu_file_list_cbs_t *cbs,
-      menu_entry_t *entry, unsigned action)
+      unsigned tab_index, size_t selection, menu_entry_t *entry)
 {
-   unsigned tab_index;
    size_t num_tabs = mui->nav_bar.num_menu_tabs + MUI_NAV_BAR_NUM_ACTION_TABS;
-
-   /* If navigation bar is hidden, do nothing */
-   if (mui->nav_bar.location == MUI_NAV_BAR_LOCATION_HIDDEN)
-      return 0;
-
-   /* Match the evenly spaced tab centres drawn by both layouts.
-    * Dividing the bar length first loses pixels at each boundary. */
-   if (x >= width || y >= height)
-      return 0;
-   if (mui->nav_bar.location == MUI_NAV_BAR_LOCATION_RIGHT)
-      tab_index = (unsigned)((y * num_tabs) / height);
-   else
-      tab_index = (unsigned)((x * num_tabs) / width);
 
    /* Check if this is an action tab */
    if ((tab_index == 0) || (tab_index >= num_tabs - 1))
@@ -12828,9 +12825,19 @@ static int materialui_pointer_up(void *userdata,
    materialui_handle_t *mui   = (materialui_handle_t*)userdata;
    float scroll_y_max;
    float scroll_y_target;
+   int nav_tab = -1;
+   bool press = gesture == MENU_INPUT_GESTURE_TAP
+         || gesture == MENU_INPUT_GESTURE_SHORT_PRESS
+         || gesture == MENU_INPUT_GESTURE_LONG_PRESS;
+
+   (void)cbs;
+   (void)action;
 
    if (!mui)
       return -1;
+
+   if (press)
+      nav_tab = materialui_nav_tab_at(mui, x, y);
 
    /* A tap or hold must stay in the region where it started.
     * Crossing a fixed control boundary must not activate a row. */
@@ -12839,11 +12846,9 @@ static int materialui_pointer_up(void *userdata,
       mui->pointer_press_active = false;
       if (mui->pointer_press_cancelled
             || (!(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
-               && (gesture == MENU_INPUT_GESTURE_TAP
-                  || gesture == MENU_INPUT_GESTURE_SHORT_PRESS
-                  || gesture == MENU_INPUT_GESTURE_LONG_PRESS)
+               && press
                && (mui->pointer_outside_list != materialui_outside_list(mui, x, y)
-                  || mui->pointer_press_in_nav_bar != materialui_in_nav_bar(mui, x, y)
+                  || mui->pointer_press_nav_tab != nav_tab
                   || mui->pointer_press_in_preview != materialui_in_preview_pane(mui, x, y))))
       {
          materialui_end_scrollbar_drag(mui);
@@ -12963,9 +12968,10 @@ static int materialui_pointer_up(void *userdata,
       case MENU_INPUT_GESTURE_SHORT_PRESS:
          {
             /* Tap/press navigation bar: perform tab-specific action */
-            if (materialui_in_nav_bar(mui, x, y))
-               return materialui_pointer_up_nav_bar(
-                     mui, x, y, width, height, selection, cbs, entry, action);
+            if (x >= width || y >= height)
+               return 0;
+            if (nav_tab >= 0)
+               return materialui_pointer_up_nav_bar(mui, (unsigned)nav_tab, selection, entry);
             /* The system bar has no title bar actions. */
             else if (y < mui->sys_bar_height)
                return 0;
