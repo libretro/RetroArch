@@ -139,12 +139,13 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
       static const char *paths[] = {
          "image_history/content_history.lpl", "content_favorites.lpl",
          "content_image_history.lpl", "content_music_history.lpl",
-         "content_video_history.lpl", "Alpha.lpl", "Arcade_favorites.lpl"
+         "content_video_history.lpl", "music_history_backup_history.lpl",
+         "image_history_video_history.lpl", "Alpha.lpl", "Arcade_favorites.lpl"
       };
       static const unsigned expected[] = {
          MUI_TEXTURE_HISTORY, MUI_TEXTURE_ADD_TO_FAVORITES,
          MUI_TEXTURE_IMAGE, MUI_TEXTURE_MUSIC, MUI_TEXTURE_VIDEO,
-         MUI_TEXTURE_PLAYLIST, MUI_TEXTURE_PLAYLIST
+         MUI_TEXTURE_HISTORY, MUI_TEXTURE_VIDEO, MUI_TEXTURE_PLAYLIST, MUI_TEXTURE_PLAYLIST
       };
       file_list_t rows = {0};
       settings_t *settings = config_get_ptr();

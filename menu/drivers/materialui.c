@@ -14112,15 +14112,18 @@ static void materialui_list_insert(void *userdata,
                   if (string_ends_with_size(name, "_history.lpl",
                         len, STRLEN_CONST("_history.lpl")))
                   {
-                     node->icon_texture_index = MUI_TEXTURE_HISTORY;
-                     node->icon_type          = MUI_ICON_TYPE_INTERNAL;
-
-                     if (strstr(name, "image_history"))
+                     /* Match the media suffix used by Playlist Manager. */
+                     if (string_ends_with_size(name, "_image_history.lpl",
+                           len, STRLEN_CONST("_image_history.lpl")))
                         node->icon_texture_index = MUI_TEXTURE_IMAGE;
-                     else if (strstr(name, "music_history"))
+                     else if (string_ends_with_size(name, "_music_history.lpl",
+                           len, STRLEN_CONST("_music_history.lpl")))
                         node->icon_texture_index = MUI_TEXTURE_MUSIC;
-                     else if (strstr(name, "video_history"))
+                     else if (string_ends_with_size(name, "_video_history.lpl",
+                           len, STRLEN_CONST("_video_history.lpl")))
                         node->icon_texture_index = MUI_TEXTURE_VIDEO;
+                     else
+                        node->icon_texture_index = MUI_TEXTURE_HISTORY;
                   }
                   else if (string_is_equal(name, FILE_PATH_CONTENT_FAVORITES))
                      node->icon_texture_index = MUI_TEXTURE_ADD_TO_FAVORITES;
