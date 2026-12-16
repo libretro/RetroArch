@@ -4696,6 +4696,22 @@ static void materialui_media_settings_show(void *user)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    materialui_handle_t *mui = (materialui_handle_t*)user;
+   /* A refreshed directory may have inserted rows before the file. */
+   if ((mui->flags & MUI_FLAG_IS_FILE_LIST) && *mui->browser_name)
+   {
+      file_list_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+      size_t i;
+      if (list && menu_st->selection_ptr < list->size
+            && !string_is_equal(list->list[menu_st->selection_ptr].path, mui->browser_name))
+         for (i = 0; i < list->size; i++)
+            if (string_is_equal(list->list[i].path, mui->browser_name))
+            {
+               menu_st->selection_ptr = i;
+               if (menu_st->driver_ctx && menu_st->driver_ctx->navigation_set)
+                  menu_st->driver_ctx->navigation_set(mui, false);
+               break;
+            }
+   }
    materialui_show_fullscreen_thumbnails(mui, menu_st, menu_st->selection_ptr);
    mui->flags |= MUI_FLAG_NEED_COMPUTE;
 }
@@ -10659,6 +10675,17 @@ static void materialui_reset_thumbnails(materialui_handle_t *mui)
    gfx_thumbnail_reset(&mui->thumbnails.camera);
 }
 
+static void materialui_reset_media_context(materialui_handle_t *mui)
+{
+   /* Settings hides the transport, but the browser preview keeps playing.
+    * Sample its current position before the renderer discards it. */
+   if (menu_media_controls_settings_active(&mui->media)
+         && !mui->media.controls.target.user && *mui->browser_path)
+      gfx_media_controls_thumbnail_target(&mui->browser_thumbnail,
+            &mui->media.controls.target);
+   menu_media_controls_context_reset(&mui->media, true);
+}
+
 static void materialui_context_destroy(void *data)
 {
    materialui_handle_t *mui = (materialui_handle_t*)data;
@@ -10669,7 +10696,7 @@ static void materialui_context_destroy(void *data)
    /* Signal the render path to stop using textures/fonts.
     * Under threaded video, materialui_frame() may be mid-render
     * on the video thread when this runs on the main thread. */
-   menu_media_controls_context_reset(&mui->media, true);
+   materialui_reset_media_context(mui);
    mui->context_generation++;
    gfx_thumbnail_reset(&mui->browser_thumbnail);
 
