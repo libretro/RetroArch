@@ -6300,10 +6300,11 @@ unsigned menu_event(
       if (touch_poll_paused)
          ignored_touch_buttons = touchscreen_hw_state.flags
                & (MENU_INP_PTR_FLG_PRESS_SELECT | MENU_INP_PTR_FLG_PRESS_CANCEL);
-      if (ignored_touch_buttons)
+      if (touch_poll_paused || ignored_touch_buttons)
       {
-         /* Motion and release from this contact also count as
-          * activity. Keep mouse focus unless a new button is down. */
+         /* The first sample may retain coordinates from a tap that
+          * ended while polling was paused. Ignore that motion and
+          * any held contact through release, but allow new buttons. */
          ignored_touch_buttons &= touchscreen_hw_state.flags;
          touchscreen_hw_state.flags &= ~ignored_touch_buttons;
          if (!(touchscreen_hw_state.flags

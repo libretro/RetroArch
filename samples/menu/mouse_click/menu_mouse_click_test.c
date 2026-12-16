@@ -753,6 +753,18 @@ static void lane_touch_after_mouse_drag(void)
    CHECK(pointer->type == MENU_POINTER_MOUSE,
          "real mouse movement did not restore mouse focus");
 
+   /* Some drivers retain the last contact position after lift. */
+   settings->bools.menu_pointer_enable = false;
+   held.touch_y = -16384;
+   held.touch = true;
+   frames(3);
+   held.touch = false;
+   frames(3);
+   settings->bools.menu_pointer_enable = true;
+   frames(3);
+   CHECK(pointer->type == MENU_POINTER_MOUSE && stack_depth() == depth,
+         "a completed touch while disabled stole mouse focus on resume");
+
    /* A finger held across touch resume must not inhibit the mouse. */
    CHECK(point_at(0) && point_at((unsigned)row),
          "could not target Settings before touch resume");
