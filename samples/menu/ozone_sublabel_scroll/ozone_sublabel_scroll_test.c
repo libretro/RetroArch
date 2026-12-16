@@ -1207,6 +1207,47 @@ int main(int argc, char *argv[])
             "footer touch restores stale sidebar focus after keyboard navigation", 0, 0);
    }
 
+#ifdef HAVE_AUDIOMIXER
+   {
+      static const enum menu_action actions[] = {
+         MENU_ACTION_SCROLL_HOME, MENU_ACTION_SCROLL_UP,
+         MENU_ACTION_SCROLL_END, MENU_ACTION_SCROLL_DOWN
+      };
+      unsigned saved_mode = menu_st->scroll.mode;
+      size_t settings_tab, i;
+      menu_st->input_state.pointer.type = MENU_POINTER_DISABLED;
+      menu_st->input_state.pointer.flags = 0;
+      menu_st->scroll.mode = MENU_SCROLL_PAGE;
+      for (settings_tab = 0; settings_tab <= ozone->system_tab_end; settings_tab++)
+         if (ozone->tabs[settings_tab] == OZONE_SYSTEM_TAB_SETTINGS)
+            break;
+      CHECK(settings_tab <= ozone->system_tab_end,
+            "sidebar sound fixture has no Settings tab", 0, 0);
+      for (i = 0; i < ARRAY_SIZE(actions); i++)
+      {
+         size_t target = i < 2 ? 0 : ozone->system_tab_end;
+         ozone_sidebar_goto(ozone, 0);
+         ozone_sidebar_goto(ozone, settings_tab);
+         CHECK(target < entries()->size,
+               "sidebar sound fixture lacks a matching list index", 0, 0);
+         menu_st->selection_ptr = target;
+         ozone->flags |= OZONE_FLAG_CURSOR_IN_SIDEBAR;
+         ozone->flags &= ~OZONE_FLAG_CURSOR_MODE;
+         scroll_sound_count = 0;
+         ozone_parse_menu_entry_action(ozone, false, false, actions[i]);
+         CHECK(ozone->categories_selection_ptr == target
+               && scroll_sound_count == 1 && scroll_sound_up == (i < 2),
+               "sidebar jump sound depends on the covered list selection", 0, 0);
+         menu_st->selection_ptr = target ? 0 : 1;
+         scroll_sound_count = 0;
+         ozone_parse_menu_entry_action(ozone, false, false, actions[i]);
+         CHECK(ozone->categories_selection_ptr == target && !scroll_sound_count,
+               "sidebar boundary repeats a scroll sound without moving", 0, 0);
+      }
+      menu_st->scroll.mode = saved_mode;
+   }
+#endif
+
    {
       static const char *const written[] = {
          "harness.cfg", "retroarch-keychain.cfg", "retroarch-keychain.key"
