@@ -22,6 +22,9 @@ SOURCES := \
 	$(LIBRETRO_COMM_DIR)/vfs/vfs_implementation.c
 
 OBJS := $(call sample_objs,$(SOURCES:.c=.o))
+# Exercise optical dispatch without requiring real hardware: only the
+# hybrid object enables CDROM; the test wraps local open with a plain file.
+$(call sample_objs,$(LIBRETRO_COMM_DIR)/vfs/vfs_hybrid.o): CFLAGS += -DHAVE_CDROM
 
 # HAVE_MMAP so the local branch really produces a mapping; without
 # it the zero-copy check has nothing to assert and only reports a skip.
@@ -46,6 +49,7 @@ endif
 LDFLAGS += -Wl,--wrap=calloc
 # and counts the read-ahead hints that reach the local implementation
 LDFLAGS += -Wl,--wrap=retro_vfs_file_prefetch_impl
+LDFLAGS += -Wl,--wrap=retro_vfs_file_open_impl
 
 ifneq ($(SANITIZER),)
    CFLAGS  := -fsanitize=$(SANITIZER) -fno-omit-frame-pointer $(CFLAGS)

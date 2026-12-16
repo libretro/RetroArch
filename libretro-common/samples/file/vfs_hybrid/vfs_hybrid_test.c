@@ -386,6 +386,22 @@ void __wrap_retro_vfs_file_prefetch_impl(
    __real_retro_vfs_file_prefetch_impl(stream, offset, len);
 }
 
+static unsigned optical_attempts;
+libretro_vfs_implementation_file *__real_retro_vfs_file_open_impl(
+      const char *path, unsigned mode, unsigned hints);
+libretro_vfs_implementation_file *__wrap_retro_vfs_file_open_impl(
+      const char *path, unsigned mode, unsigned hints)
+{
+   if (!strncmp(path, "cdrom://test/", 13))
+   {
+      optical_attempts++;
+      if (!strcmp(path, "cdrom://test/drive.iso"))
+         return __real_retro_vfs_file_open_impl("hybrid_optical.bin", mode, hints);
+      return NULL;
+   }
+   return __real_retro_vfs_file_open_impl(path, mode, hints);
+}
+
 int main(void)
 {
    /* ---- 1: a v1 frontend must not have its v2 members called ---- */
@@ -742,6 +758,35 @@ int main(void)
       remove("hybrid_v7.bin");
    }
 
+   {
+      FILE *plain = fopen("hybrid_optical.bin", "wb");
+      RFILE *f;
+      char bytes[5];
+      CHECK(plain != NULL, "optical: create local payload fixture");
+      if (plain) { fwrite("LOCAL", 1, 5, plain); fclose(plain); }
+      fe_reset(7);
+      iface_in_use = &iface_v7;
+      vfs_hybrid_init(env_cb, NULL);
+      f = filestream_open("cdrom://test/drive.iso", RETRO_VFS_FILE_ACCESS_READ, 0);
+      CHECK(f != NULL && optical_attempts == 1 && fe_file_opens == 0,
+            "optical: locally supported URI bypasses frontend VFS");
+      if (f)
+      {
+         CHECK(filestream_read(f, bytes, 5) == 5 && !memcmp(bytes, "LOCAL", 5),
+               "optical: reads use the owning local handle");
+         filestream_close(f);
+      }
+      f = filestream_open("cdrom://test/missing.iso", RETRO_VFS_FILE_ACCESS_READ, 0);
+      CHECK(f != NULL && optical_attempts == 2 && fe_file_opens == 1,
+            "optical: unavailable local drive falls back to frontend");
+      if (f) filestream_close(f);
+      f = filestream_open("content://media/item", RETRO_VFS_FILE_ACCESS_READ, 0);
+      CHECK(f != NULL && optical_attempts == 2 && fe_file_opens == 2,
+            "optical: other URI schemes retain frontend routing");
+      if (f) filestream_close(f);
+      CHECK(fe_files_live == 0, "optical: all frontend handles released");
+      remove("hybrid_optical.bin");
+   }
    if (test_fails)
    {
       printf("== %d FAILURES ==\n", test_fails);

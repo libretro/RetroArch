@@ -25,7 +25,8 @@ Resolution: dispatch per FILE, local-first.
    pre-hybrid behavior.
  - The frontend interface is consulted only when the local open cannot
    possibly succeed or the platform is sandboxed: URI-shaped paths
-   ("scheme://...") always go frontend; on sandboxed platforms a local
+   ("scheme://...") go frontend, except locally supported cdrom:// files;
+   on sandboxed platforms a local
    failure falls through to the frontend. On desktop a plain-path miss
    NEVER touches the frontend, so the loose-file probe cost is exactly
    what it was.
@@ -102,7 +103,11 @@ static struct retro_vfs_file_handle *hyb_open( const char *path, unsigned mode, 
 
 	if ( !path )
 		return NULL;
-	if ( !hyb_is_uri( path ) ) {
+	if ( !hyb_is_uri( path )
+#ifdef HAVE_CDROM
+			|| !strncmp( path, "cdrom://", 8 )
+#endif
+			) {
 		h = retro_vfs_file_open_impl( path, mode, hints );
 		if ( h )
 			be = HYB_LOCAL;
@@ -126,11 +131,14 @@ static struct retro_vfs_file_handle *hyb_open( const char *path, unsigned mode, 
 	f->h = h;
 	f->map_hint = ( hints & RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS )
 		&& mode == RETRO_VFS_FILE_ACCESS_READ;
-	/* strdup is POSIX, not C89: under a strict-C89 toolchain the
+	/* Each local handle, and a frontend with get_path, already owns the
+	 * path until close. Borrow that path instead of duplicating it.
+	 * Only a frontend lacking the accessor needs our fallback snapshot.
+	 * strdup is POSIX, not C89: under a strict-C89 toolchain the
 	   prototype is hidden and the implicit int return truncates the
 	   pointer on LP64.  Copy manually with the headers we already
 	   include. */
-	{
+	if ( be == HYB_FRONT && !hyb_front->get_path ) {
 		size_t path_len = strlen( path ) + 1;
 		f->path = (char *)malloc( path_len );
 		if ( f->path )
