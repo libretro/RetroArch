@@ -823,6 +823,65 @@ static int check_snorm16_channels(void)
    return !bad;
 }
 
+static int check_xr_bias(void)
+{
+   static const uint32_t format[] = {32,0x41,0x3FF,0xFFC00,0x3FF00000,0xC0000000u};
+   size_t len;
+   uint8_t *legacy = make_uncompressed(256, 16, format, 3, &len);
+   unsigned i, alpha, order, bad = 0;
+   if (!legacy) exit(2);
+   for (i = 0; i < 4096; i++)
+   {
+      unsigned code = i % 1024;
+      uint32_t pixel = code | (((code + 17) % 1024) << 10)
+            | ((1023 - code) << 20) | ((uint32_t)(i / 1024) << 30);
+      put32(legacy + 128 + (i / 256) * 1027 + (i % 256) * 4, pixel);
+   }
+   for (alpha = 0; alpha < 4; alpha++)
+   {
+      uint8_t *dds = make_dx10(legacy, len, 89, alpha);
+      for (order = 0; order < 2; order++)
+      {
+         unsigned w, h;
+         uint32_t *got = decode_image(dds, len + 20 - 3, order != 0, &w, &h);
+         if (!got || w != 256 || h != 16) bad++;
+         else
+            for (i = 0; i < 4096; i++)
+            {
+               unsigned code = i % 1024, a = i / 1024, c;
+               unsigned channels[3];
+               uint32_t expected = (uint32_t)(alpha == 3 ? 255 : a * 85) << 24;
+               channels[0] = code; channels[1] = (code + 17) % 1024;
+               channels[2] = 1023 - code;
+               for (c = 0; c < 3; c++)
+               {
+                  /* Scale first to keep half-byte ties exact in double. */
+                  double linear = ((double)channels[c] - 384.0) * 255.0 / 510.0;
+                  unsigned channel, shift = (order ? c : 2 - c) * 8;
+                  if (alpha == 2) linear = a ? linear * 3.0 / a : 0.0;
+                  if (linear <= 0.0) channel = 0;
+                  else if (linear >= 255.0) channel = 255;
+                  else channel = (unsigned)(linear + 0.5);
+                  expected |= (uint32_t)channel << shift;
+               }
+               if (got[i] != expected) bad++;
+            }
+         free(got);
+      }
+      {
+         unsigned w, h;
+         uint32_t *got = decode_image(dds, len + 20 - 4, true, &w, &h);
+         if (got) bad++;
+         free(got);
+      }
+      free(dds);
+   }
+   free(legacy);
+   printf("  %s: XR RGB10A2, all channel codes/alpha values/modes: %u failures\n",
+         bad ? "FAIL" : "ok", bad);
+   return !bad;
+}
+
 int main(void)
 {
    uint8_t out[64];
@@ -974,6 +1033,7 @@ int main(void)
    ok &= check_a4b4g4r4();
    ok &= check_snorm_channels();
    ok &= check_snorm16_channels();
+   ok &= check_xr_bias();
    printf(ok ? "rdds blocks: ok\n" : "rdds blocks: FAILED\n");
    return ok ? 0 : 1;
 }

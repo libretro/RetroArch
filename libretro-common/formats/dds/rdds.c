@@ -61,6 +61,8 @@
  * R8/RG8/R16/RG16 SNORM use the BC4S/BC5S display bias: zero becomes
  * 128 and absent channels stay neutral. The 8/16-bit minima clamp to
  * -127/-32767; 16-bit samples round to [-127,127] before the 128 bias.
+ * XR-biased RGB10A2 removes its bias/scale and clips to the 8-bit preview
+ * range, restoring premultiplied colours before clipping.
  * GPU-native BC1/2/3/4/5/7 uploads can expose the stored mip chain.
  *
  * What it does not implement: CPU decoding of mip levels beyond 0,
@@ -1581,6 +1583,7 @@ typedef struct
    int      lum;             /* replicate R -> G,B (DDPF_LUMINANCE)     */
    int      premul;
    int      snorm;
+   int      xrbias;
    /* Fast byte-shuffle path for 8-bit byte-aligned channels: sh_[rgba]
     * name the source byte index inside a little-endian texel that feeds
     * each output channel (0xFF = "fill with 255", used for absent alpha).
@@ -1600,6 +1603,7 @@ typedef struct
    int      luminance;     /* DDPF_LUMINANCE set           */
    int      premul;
    int      snorm;
+   int      xrbias;
    uint32_t rmask, gmask, bmask, amask; /* uncompressed only */
 } rdds_info_t;
 
@@ -1736,6 +1740,9 @@ static bool rdds_dxgi_masks(uint32_t dxgi, rdds_info_t *out)
          out->bmask = 0xFF;
          out->amask = (dxgi == 88 || dxgi == 93) ? 0 : 0xFF000000u;
          break;
+      case 89: /* R10G10B10_XR_BIAS_A2_UNORM */
+         out->xrbias = 1;
+         /* fallthrough */
       case 24: /* R10G10B10A2_UNORM */
          out->rmask = 0x3FF; out->gmask = 0xFFC00;
          out->bmask = 0x3FF00000; out->amask = 0xC0000000u;
@@ -1789,6 +1796,7 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
    out->luminance   = 0;
    out->premul      = 0;
    out->snorm       = 0;
+   out->xrbias      = 0;
    out->rmask = out->gmask = out->bmask = out->amask = 0;
 
    pf_flags         = rdds_rd32(data + 80);
@@ -2583,6 +2591,7 @@ static void rdds_masks_init(const rdds_info_t *info,
    m->lum = 0;
    m->premul = info->premul;
    m->snorm = info->snorm;
+   m->xrbias = info->xrbias;
 
    /* Only the 24/32bpp RGB path has a sensible zero-mask default (BGR
     * 8-8-8); 8/16bpp files that omit masks are malformed and left as
@@ -2646,6 +2655,17 @@ static INLINE unsigned rdds_snorm_to_8(unsigned raw, unsigned bits)
    return 128u + (unsigned)((value * 127 + 16383) / 32767);
 }
 
+/* XR colour is (code - 384) / 510; divisor is the 2-bit alpha or 3. */
+static INLINE unsigned rdds_xr_to_8(unsigned code, unsigned divisor)
+{
+   unsigned numerator, denominator;
+   if (code <= 384 || !divisor) return 0;
+   numerator = (code - 384) * 765u;
+   denominator = 510u * divisor;
+   if (numerator >= denominator * 255u) return 255;
+   return (numerator + denominator / 2u) / denominator;
+}
+
 /* Decode a single packed texel value through the mask description.  Used
  * to build the 8/16bpp lookup table and by the generic scalar path. */
 static INLINE uint32_t rdds_decode_one(uint32_t px,
@@ -2657,6 +2677,15 @@ static INLINE uint32_t rdds_decode_one(uint32_t px,
       r = rdds_snorm_to_8((px >> m->rs) & m->rmax, m->rb);
       g = rdds_snorm_to_8((px >> m->gs) & m->gmax, m->gb);
       return rdds_pack(r, g, 128, 255, supports_rgba);
+   }
+   if (m->xrbias)
+   {
+      unsigned raw_alpha = m->ab ? (px >> m->as) & m->amax : 3;
+      unsigned divisor = m->premul ? raw_alpha : 3;
+      r = rdds_xr_to_8((px >> m->rs) & m->rmax, divisor);
+      g = rdds_xr_to_8((px >> m->gs) & m->gmax, divisor);
+      b = rdds_xr_to_8((px >> m->bs) & m->bmax, divisor);
+      return rdds_pack(r, g, b, raw_alpha * 85, supports_rgba);
    }
    r = rdds_scale_to_8((px >> m->rs) & m->rmax, m->rb);
    if (m->premul)
@@ -2789,7 +2818,7 @@ static void rdds_rows_uncompressed(const rdds_info_t *info,
             case 2:  px = (uint32_t)p[0] | ((uint32_t)p[1] << 8); break;
             default: px = (uint32_t)p[0]; break;
          }
-         if (premul || m->snorm)
+         if (premul || m->snorm || m->xrbias)
          {
             o[x] = rdds_decode_one(px, m, supports_rgba);
             continue;
