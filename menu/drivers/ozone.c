@@ -14316,10 +14316,10 @@ static void ozone_draw_footer(
                   > ((tab_selection > ozone->system_tab_end) ? 1u : 0u);
    }
    else
-      ozone->footer_labels.random_select.show =
-               (ozone->flags  & OZONE_FLAG_IS_PLAYLIST)
+      ozone->footer_labels.random_select.show = entries_end > 1
+         && (  (ozone->flags  & OZONE_FLAG_IS_PLAYLIST)
             || (ozone->flags  & OZONE_FLAG_IS_EXPLORE_LIST)
-            || (ozone->flags2 & OZONE_FLAG2_IS_PLAYLISTS_TAB);
+            || (ozone->flags2 & OZONE_FLAG2_IS_PLAYLISTS_TAB));
 
    ozone->footer_labels.cycle_thumbnails.show      =
             ozone->footer_labels.fullscreen_thumbnails.show
