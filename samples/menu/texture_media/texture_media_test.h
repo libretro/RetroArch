@@ -229,8 +229,22 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
       unsigned saved_refresh = menu_st->flags & refresh;
       settings->bools.menu_materialui_playlist_icons_enable = false;
       menu_st->flags &= ~refresh;
-      materialui_environ(MENU_ENVIRON_RESET_HORIZONTAL_LIST, NULL, mui);
-      CHECK("icon reset leaves the file browser alone", !(menu_st->flags & refresh));
+      {
+         enum filebrowser_enums saved_type = filebrowser_get_type();
+         uint32_t saved_flags = mui->flags;
+         mui->flags = (saved_flags & ~MUI_FLAG_IS_PLAYLISTS_TAB) | MUI_FLAG_IS_FILE_LIST;
+         filebrowser_set_type(FILEBROWSER_SELECT_FILE);
+         materialui_environ(MENU_ENVIRON_RESET_HORIZONTAL_LIST, NULL, mui);
+         CHECK("icon reset leaves the file browser alone", !(menu_st->flags & refresh));
+         menu_st->flags &= ~refresh;
+         filebrowser_set_type(FILEBROWSER_SELECT_COLLECTION);
+         materialui_environ(MENU_ENVIRON_RESET_HORIZONTAL_LIST, NULL, mui);
+         CHECK("icon reset refreshes collection picker rows",
+               (menu_st->flags & refresh) == refresh);
+         filebrowser_set_type(saved_type);
+         mui->flags = saved_flags;
+         menu_st->flags &= ~refresh;
+      }
       if (file_list_append(stack, "",
                msg_hash_to_str(MENU_ENUM_LABEL_DEFERRED_PLAYLIST_MANAGER_LIST),
                MENU_SETTING_ACTION, 0, 0))

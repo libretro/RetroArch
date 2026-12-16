@@ -11832,8 +11832,11 @@ static int materialui_environ(enum menu_environ_cb type, void *data,
             if (mui->textures.playlist.size >= 1)
                materialui_context_reset_playlist_icons(mui);
 
-            /* Both lists store indices into the sorted icon cache. */
+            /* Collection picker rows also store sorted icon indices
+             * when browsing below the Playlists tab. */
             if ((mui->flags & MUI_FLAG_IS_PLAYLISTS_TAB)
+                  || ((mui->flags & MUI_FLAG_IS_FILE_LIST)
+                     && filebrowser_get_type() == FILEBROWSER_SELECT_COLLECTION)
                   || (stack && stack->size
                      && string_is_equal(stack->list[stack->size - 1].label,
                         msg_hash_to_str(MENU_ENUM_LABEL_DEFERRED_PLAYLIST_MANAGER_LIST))))
