@@ -128,6 +128,8 @@ jobs:
             python3 samples/menu/rgui_media/run.py --c89 --continuous-error --driver "$driver" samples/menu/rgui_media/fixture.mp4
             python3 samples/menu/rgui_media/run.py --c89 --continuous --driver "$driver" samples/menu/rgui_media/folder.mkv
           done
+      - name: MaterialUI folder playback with search open
+        run: MEDIA_TEST_FOLDER_KEYBOARD=1 python3 samples/menu/rgui_media/run.py --c89 --continuous --driver materialui samples/menu/rgui_media/fixture.mp4
       - name: External movies and internal image activation across all menus
         run: |
           ffmpeg -v error -y -f lavfi -i color=c=orange:size=32x32 -frames:v 1 -threads 1 samples/menu/rgui_media/fixture.png
@@ -275,6 +277,8 @@ jobs:
               xvfb-run -a python3 samples/menu/rgui_media/run.py --c89 --continuous-error --video-driver gl --driver "$driver" $threaded samples/menu/rgui_media/window-toggle.webm
             done
           done
+      - name: MaterialUI OpenGL folder playback with search open
+        run: MEDIA_TEST_FOLDER_KEYBOARD=1 xvfb-run -a python3 samples/menu/rgui_media/run.py --c89 --continuous --video-driver gl --driver materialui samples/menu/rgui_media/window-toggle.webm
       - name: External movie settings retain the playing preview
         run: |
           for driver in materialui xmb ozone; do
