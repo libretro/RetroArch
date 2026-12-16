@@ -828,8 +828,11 @@ int main(int argc,char **argv)
             float step = viewer->dip_base_unit_size;
             viewer->content_height = VIDEO_SCALE_H(viewer->last_dims) + 256.0f;
             viewer->dip_base_unit_size = 64.0f;
-            menu_st->input_state.pointer.flags |= MENU_INP_PTR_FLG_PRESSED
-                  | MENU_INP_PTR_FLG_DRAGGED;
+            menu_st->input_state.pointer.flags |= MENU_INP_PTR_FLG_PRESSED;
+            CHECK("wheel keeps the pressed row under the pointer before dragging",
+                  materialui_wheel_scroll(viewer, 1)
+                  && !(viewer->flags & MUI_FLAG_SCROLL_ANIMATION_ACTIVE));
+            menu_st->input_state.pointer.flags |= MENU_INP_PTR_FLG_DRAGGED;
             CHECK("wheel cannot start an animation during a list drag",
                   materialui_wheel_scroll(viewer, 1)
                   && !(viewer->flags & MUI_FLAG_SCROLL_ANIMATION_ACTIVE));
