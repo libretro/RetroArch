@@ -6281,13 +6281,14 @@ unsigned menu_event(
             &headset_hw_state);
 #endif
 
-      /* A finger already down when a mouse click opens another
-       * screen must lift before it can tap the new screen. */
+      /* A touch overlapping mouse Back or a left-button release
+       * must lift before it can tap the destination screen. */
       if (!(touchscreen_hw_state.flags & MENU_INP_PTR_FLG_PRESS_SELECT))
          touch_overlaps_click = false;
-      else if (was_pressed && menu_input->pointer.type == MENU_POINTER_MOUSE
-            && (mouse_hw_state.flags & MENU_INP_PTR_FLG_ACTIVE)
-            && !(mouse_hw_state.flags & MENU_INP_PTR_FLG_PRESS_SELECT))
+      else if ((mouse_hw_state.flags & MENU_INP_PTR_FLG_PRESS_CANCEL)
+            || (was_pressed && menu_input->pointer.type == MENU_POINTER_MOUSE
+               && (mouse_hw_state.flags & MENU_INP_PTR_FLG_ACTIVE)
+               && !(mouse_hw_state.flags & MENU_INP_PTR_FLG_PRESS_SELECT)))
          touch_overlaps_click = true;
 
       if (touch_overlaps_click)

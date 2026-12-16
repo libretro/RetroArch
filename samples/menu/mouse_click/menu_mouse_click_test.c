@@ -522,6 +522,16 @@ static void lane_reenable_touch(void)
    held.touch = false;
    frames(10);
    CHECK(stack_depth() == depth + 1, "overlapping touch activated a second entry");
+   /* Back must not let a simultaneous touch reopen Settings. */
+   held.right = true;
+   held.touch = true;
+   frames(3);
+   held.right = false;
+   frames(8);
+   CHECK(stack_depth() == depth, "overlapping touch blocked right-click Back");
+   held.touch = false;
+   frames(10);
+   CHECK(stack_depth() == depth, "lifting a finger reopened Settings after Back");
    if (stack_depth() > depth)
       click(true, 3);
 
