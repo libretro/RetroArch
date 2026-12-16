@@ -13224,24 +13224,29 @@ static void materialui_list_insert(void *userdata,
       menu_list_t *lists = menu_state_get_ptr()->entries.list;
       if (lists && list == MENU_LIST_GET_SELECTION(lists, 0))
       {
-         /* A tail append leaves existing rows intact. Remember the
-          * original node once, before layout or sorting can move it.
-          * A press on empty space must not activate a new row. */
-         if (!mui->pointer_press_in_preview && list_size + 1 == list->size
-               && !list->list[list_size].userdata)
+         /* A tail append leaves existing rows intact. Preview taps
+          * already check the displayed directory and filename on release. */
+         if (list_size + 1 != list->size || list->list[list_size].userdata)
+            materialui_cancel_pointer_press(mui);
+         else if (!mui->pointer_press_in_preview && !mui->pointer_press_row)
          {
+            /* Remember the original node once, before sorting can move it.
+             * A press on empty space must not activate a new row. */
             size_t idx;
-            for (idx = mui->first_onscreen_entry; !mui->pointer_press_row
-                  && idx <= mui->last_onscreen_entry && idx < list_size; idx++)
+            for (idx = mui->first_onscreen_entry;
+                  idx <= mui->last_onscreen_entry && idx < list_size; idx++)
+            {
                if (materialui_pointer_on_row(mui->pointer_start_scroll_y,
                         list, idx, VIDEO_POS_X(mui->pointer_start_pos),
                         VIDEO_POS_Y(mui->pointer_start_pos), disp_get_ptr()->header_height))
+               {
                   mui->pointer_press_row = (uintptr_t)list->list[idx].userdata;
+                  break;
+               }
+            }
+            if (!mui->pointer_press_row)
+               materialui_cancel_pointer_press(mui);
          }
-         else
-            mui->pointer_press_row = 0;
-         if (!mui->pointer_press_row)
-            materialui_cancel_pointer_press(mui);
       }
    }
 

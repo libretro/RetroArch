@@ -723,8 +723,24 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
          materialui_render(mui, VIDEO_SCALE_PACK(1280, 720), false);
          MUSIC_REQUIRE(mui->browser_preview && !mui->browser_thumbnail.texture
                && !mui->browser_thumbnail.music_player && !mui->browser_preview_due);
-         materialui_pointer_down(mui, x, y, 0, NULL, NULL, 0);
-         test_release(mui, x, y);
+         /* A later file can arrive while the user taps the WAV icon. */
+         {
+            file_list_t *rows = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+            menu_input_pointer_t saved_pointer = menu_st->input_state.pointer;
+            menu_st->input_state.pointer.type = MENU_POINTER_MOUSE;
+            menu_st->input_state.pointer.pos = VIDEO_POS_PACK(x, y);
+            menu_st->input_state.pointer.flags = MENU_INP_PTR_FLG_PRESSED;
+            materialui_pointer_down(mui, x, y, 0, NULL, NULL, 0);
+            MUSIC_REQUIRE(file_list_append(rows, "z-last.wav", "", FILE_TYPE_MUSIC, 0, 0));
+            materialui_list_insert(mui, rows, "z-last.wav", "", "",
+                  rows->size - 1, FILE_TYPE_MUSIC);
+            MUSIC_REQUIRE(!mui->pointer_press_cancelled);
+            materialui_render(mui, VIDEO_SCALE_PACK(1280, 720), false);
+            menu_st->input_state.pointer = saved_pointer;
+            test_release(mui, x, y);
+            file_list_pop(rows, NULL);
+            MUSIC_REQUIRE(test_showing(mui) && menu_st->selection_ptr == selected);
+         }
          for (i = 0; i < 4000; i++)
          {
             media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
@@ -739,7 +755,7 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
                != retro_atomic_load_acquire_int(&music_news); i++)
             media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
          MUSIC_REQUIRE(i < 4000 && !test_showing(mui) && menu_st->selection_ptr == selected);
-         puts("PASS: tapping the WAV icon plays the track and Back retains its selection");
+         puts("PASS: the WAV tap survives an append, plays the track and Back retains its selection");
 
          /* A press on the icon must not transfer to a newly loaded cover. */
          player_count = retro_atomic_load_acquire_int(&music_news);
