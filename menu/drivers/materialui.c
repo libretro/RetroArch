@@ -787,6 +787,7 @@ typedef struct materialui_handle
    bool viewer_back_pressed;
    bool viewer_toolbar_pressed;
    bool pointer_press_in_preview;
+   bool pointer_press_in_nav_bar;
    bool pointer_press_cancelled;
 
    /* Colour theme parameters */
@@ -12470,6 +12471,13 @@ static bool materialui_hidden_list_at(const materialui_handle_t *mui,
          && x < VIDEO_SCALE_W(mui->last_dims) - VIDEO_SCALE_W(mui->nav_bar_layout_dims);
 }
 
+static bool materialui_in_nav_bar(const materialui_handle_t *mui,
+      unsigned x, unsigned y)
+{
+   return y >= VIDEO_SCALE_H(mui->last_dims) - VIDEO_SCALE_H(mui->nav_bar_layout_dims)
+      || x >= VIDEO_SCALE_W(mui->last_dims) - VIDEO_SCALE_W(mui->nav_bar_layout_dims);
+}
+
 static bool materialui_outside_list(const materialui_handle_t *mui,
       unsigned x, unsigned y)
 {
@@ -12518,6 +12526,7 @@ static int materialui_pointer_down(void *userdata,
 
    /* Header feedback uses the press origin in both views. */
    mui->pointer_start_pos = VIDEO_POS_PACK(x, y);
+   mui->pointer_press_in_nav_bar = materialui_in_nav_bar(mui, x, y);
    mui->pointer_press_active = true;
 
    if (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
@@ -12834,6 +12843,7 @@ static int materialui_pointer_up(void *userdata,
                   || gesture == MENU_INPUT_GESTURE_SHORT_PRESS
                   || gesture == MENU_INPUT_GESTURE_LONG_PRESS)
                && (mui->pointer_outside_list != materialui_outside_list(mui, x, y)
+                  || mui->pointer_press_in_nav_bar != materialui_in_nav_bar(mui, x, y)
                   || mui->pointer_press_in_preview != materialui_in_preview_pane(mui, x, y))))
       {
          materialui_end_scrollbar_drag(mui);
@@ -12953,8 +12963,7 @@ static int materialui_pointer_up(void *userdata,
       case MENU_INPUT_GESTURE_SHORT_PRESS:
          {
             /* Tap/press navigation bar: perform tab-specific action */
-            if (   (y >= height - VIDEO_SCALE_H(mui->nav_bar_layout_dims))
-                || (x >= width  - VIDEO_SCALE_W(mui->nav_bar_layout_dims)))
+            if (materialui_in_nav_bar(mui, x, y))
                return materialui_pointer_up_nav_bar(
                      mui, x, y, width, height, selection, cbs, entry, action);
             /* The system bar has no title bar actions. */

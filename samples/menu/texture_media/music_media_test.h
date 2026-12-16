@@ -570,6 +570,21 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
             }
             puts("PASS: taps and holds across the header edge do not open the track");
          }
+         /* The right navigation bar borders the header search button. */
+         {
+            unsigned right = 1280 - VIDEO_SCALE_W(mui->nav_bar_layout_dims);
+            unsigned search_y = mui->sys_bar_height + mui->icon_size / 2;
+            MUSIC_REQUIRE(right < 1280 && materialui_header_has_search(mui)
+                  && !menu_input_dialog_get_display_kb());
+            materialui_pointer_down(mui, right + 2, search_y, 0, NULL, NULL, 0);
+            test_release(mui, right - 2, search_y);
+            MUSIC_REQUIRE(!menu_input_dialog_get_display_kb());
+            materialui_pointer_down(mui, right - 2, search_y, 0, NULL, NULL, 0);
+            test_release(mui, right - 2, search_y);
+            MUSIC_REQUIRE(menu_input_dialog_get_display_kb());
+            menu_input_dialog_end();
+            puts("PASS: Search accepts a fresh tap after a press from the navigation bar");
+         }
          /* Changing rows before release must not open either track. */
          materialui_pointer_down(mui, x, y, 0, NULL, NULL, 0);
          menu_st->selection_ptr = selected ? 0 : 1;
