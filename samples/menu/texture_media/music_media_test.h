@@ -666,33 +666,44 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
                size_t last = mui->last_onscreen_entry;
                unsigned saved_ptr = menu_st->input_state.ptr;
                unsigned added = (unsigned)rows->size;
-               rows->list[selected].userdata = &row;
-               materialui_pointer_down(mui, edge / 2, row_y, 0, NULL, NULL, 0);
-               MUSIC_REQUIRE(file_list_append(rows, "held.wav", "", FILE_TYPE_MUSIC, 0, 0));
-               materialui_list_insert(mui, rows, "held.wav", "", "", added, FILE_TYPE_MUSIC);
-               replacement = (materialui_node_t*)rows->list[added].userdata;
-               MUSIC_REQUIRE(replacement);
-               replacement->y = row.y;
-               replacement->entry_width = row.entry_width;
-               replacement->entry_height = row.entry_height;
-               rows->list[selected].userdata = saved;
-               menu_st->input_state.pointer.type = MENU_POINTER_MOUSE;
-               menu_st->input_state.pointer.pos = VIDEO_POS_PACK(edge / 2, row_y);
-               menu_st->input_state.pointer.flags = MENU_INP_PTR_FLG_PRESSED;
-               menu_st->input_state.pointer.press_duration = MENU_INPUT_PRESS_TIME_SHORT;
-               materialui_render(mui, VIDEO_SCALE_PACK(1280, 720), false);
-               MUSIC_REQUIRE(menu_st->input_state.ptr == added);
-               menu_st->input_state.ptr = saved_ptr;
-               menu_st->input_state.pointer = saved_pointer;
-               mui->pointer = cached_pointer;
-               MUSIC_REQUIRE(menu_st->selection_ptr == selected);
-               materialui_pointer_up(mui, edge / 2, row_y, added,
-                     MENU_INPUT_GESTURE_SHORT_PRESS, NULL, &entry, 0);
-               file_list_pop(rows, NULL);
-               mui->first_onscreen_entry = first;
-               mui->last_onscreen_entry = last;
-               menu_st->entries.begin = begin;
-               MUSIC_REQUIRE(menu_st->selection_ptr == selected);
+               unsigned moved;
+               for (moved = 0; moved < 2; moved++)
+               {
+                  unsigned hovered = moved ? added : (unsigned)selected;
+                  /* Start elsewhere so a valid hold must actively select the row. */
+                  if (!moved)
+                     menu_st->selection_ptr = selected ? 0 : 1;
+                  rows->list[selected].userdata = &row;
+                  materialui_pointer_down(mui, edge / 2, row_y, 0, NULL, NULL, 0);
+                  MUSIC_REQUIRE(file_list_append(rows, "held.wav", "", FILE_TYPE_MUSIC, 0, 0));
+                  materialui_list_insert(mui, rows, "held.wav", "", "", added, FILE_TYPE_MUSIC);
+                  replacement = (materialui_node_t*)rows->list[added].userdata;
+                  MUSIC_REQUIRE(replacement);
+                  replacement->y = row.y + (moved ? 0 : row.entry_height);
+                  replacement->entry_width = row.entry_width;
+                  replacement->entry_height = row.entry_height;
+                  if (moved)
+                     rows->list[selected].userdata = saved;
+                  menu_st->input_state.pointer.type = MENU_POINTER_MOUSE;
+                  menu_st->input_state.pointer.pos = VIDEO_POS_PACK(edge / 2, row_y);
+                  menu_st->input_state.pointer.flags = MENU_INP_PTR_FLG_PRESSED;
+                  menu_st->input_state.pointer.press_duration = MENU_INPUT_PRESS_TIME_SHORT;
+                  materialui_render(mui, VIDEO_SCALE_PACK(1280, 720), false);
+                  MUSIC_REQUIRE(menu_st->input_state.ptr == hovered);
+                  menu_st->input_state.ptr = saved_ptr;
+                  menu_st->input_state.pointer = saved_pointer;
+                  mui->pointer = cached_pointer;
+                  MUSIC_REQUIRE(menu_st->selection_ptr == selected);
+                  materialui_pointer_up(mui, edge / 2, row_y, hovered,
+                        MENU_INPUT_GESTURE_SHORT_PRESS, NULL, &entry, 0);
+                  rows->list[selected].userdata = saved;
+                  file_list_pop(rows, NULL);
+                  mui->first_onscreen_entry = first;
+                  mui->last_onscreen_entry = last;
+                  menu_st->entries.begin = begin;
+                  MUSIC_REQUIRE(menu_st->selection_ptr == selected);
+               }
+               puts("PASS: a stationary hold selects the unchanged row after an append");
                puts("PASS: a new row under a stationary hold cannot take selection");
             }
 
