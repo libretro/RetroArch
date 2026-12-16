@@ -84,6 +84,9 @@
  * range using integer coefficients (298,409,-100,-208,516)/256, rounded
  * and clipped to [0,255]. Each pair shares chroma without interpolation;
  * width must be even. Other matrices and full-range YUV are not selected.
+ * DX10 Y210/Y216 use the same preview with little-endian 16-bit Y/U/Y/V
+ * words. Y210 ignores each word's low six bits; Y216 uses all bits.
+ * Colour conversion retains that precision until final RGB rounding.
  * DX10 R1_UNORM reads MSB-first red bits with zero G/B and opaque alpha;
  * partial final bytes and padded rows are supported.
  * DX10 RGBA16 UNORM and legacy FourCC 36 use each channel's high byte;
@@ -1650,7 +1653,7 @@ typedef struct
    unsigned rgb_bits;      /* uncompressed only            */
    int      luminance;     /* DDPF_LUMINANCE set           */
    int      rgb_pair;      /* 1: RGBG, 2: GRGB byte order  */
-   int      yuv_pair;      /* 1: YUY2, 2: UYVY byte order  */
+   int      yuv_pair;      /* 1: YUY2, 2: UYVY, 3: Y210, 4: Y216 */
    int      opaque;
    int      float_bits;    /* 0, otherwise floating-point word width */
    int      packed_float;  /* DXGI 26 (11/11/10) or 67 (RGB9E5) */
@@ -1781,6 +1784,10 @@ static bool rdds_dxgi_masks(uint32_t dxgi, rdds_info_t *out)
       case 66: /* R1_UNORM */
          out->rgb_bits = 1;
          out->rmask = 1;
+         break;
+      case 108: /* Y210 */
+      case 109: /* Y216 */
+         out->yuv_pair = dxgi == 108 ? 3 : 4;
          break;
       case 107: /* YUY2 */
          out->rgb_bits = 16;
@@ -3118,19 +3125,28 @@ static uint32_t *rdds_build_lut(const rdds_rgba_masks_t *m,
 }
 
 /* Clamp before division so negative signed shifts are never needed. */
-static INLINE unsigned rdds_yuv_clip(int value)
+static INLINE unsigned rdds_yuv_clip(int value, unsigned shift)
 {
    if (value <= 0) return 0;
-   if (value >= 255 * 256) return 255;
-   return (unsigned)value / 256u;
+   if ((unsigned)value >= (255u << shift)) return 255;
+   return (unsigned)value >> shift;
 }
 
 static INLINE uint32_t rdds_yuv_pack(unsigned luma, int red, int green,
       int blue, bool supports_rgba)
 {
    int scaled = 298 * ((int)luma - 16) + 128;
-   return rdds_pack(rdds_yuv_clip(scaled + red),
-         rdds_yuv_clip(scaled + green), rdds_yuv_clip(scaled + blue),
+   return rdds_pack(rdds_yuv_clip(scaled + red, 8),
+         rdds_yuv_clip(scaled + green, 8), rdds_yuv_clip(scaled + blue, 8),
+         255, supports_rgba);
+}
+
+static INLINE uint32_t rdds_yuv16_pack(unsigned luma, int red, int green,
+      int blue, bool supports_rgba)
+{
+   int scaled = 298 * ((int)luma - 4096) + 32768;
+   return rdds_pack(rdds_yuv_clip(scaled + red, 16),
+         rdds_yuv_clip(scaled + green, 16), rdds_yuv_clip(scaled + blue, 16),
          255, supports_rgba);
 }
 
@@ -3199,6 +3215,25 @@ static void rdds_rows_uncompressed(const rdds_info_t *info,
          {
             unsigned red = (p[x >> 3] >> (7u - (x & 7u))) & 1u;
             o[x] = rdds_pack(red * 255u, 0, 0, 255, supports_rgba);
+         }
+      }
+      return;
+   }
+
+   if (info->yuv_pair >= 3)
+   {
+      uint32_t mask = info->yuv_pair == 3 ? 0xFFC0FFC0u : 0xFFFFFFFFu;
+      for (y = y0; y < y1; y++)
+      {
+         const uint8_t *p = data + off + (size_t)y * pitch;
+         uint32_t *o = out + (size_t)y * w;
+         for (x = 0; x < w; x += 2, p += 8)
+         {
+            uint32_t yu = rdds_rd32(p) & mask, yv = rdds_rd32(p + 4) & mask;
+            int u = (int)(yu >> 16) - 32768, v = (int)(yv >> 16) - 32768;
+            int red = 409 * v, green = -100 * u - 208 * v, blue = 516 * u;
+            o[x] = rdds_yuv16_pack(yu & 0xFFFF, red, green, blue, supports_rgba);
+            o[x + 1] = rdds_yuv16_pack(yv & 0xFFFF, red, green, blue, supports_rgba);
          }
       }
       return;

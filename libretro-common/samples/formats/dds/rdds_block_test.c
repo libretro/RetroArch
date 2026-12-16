@@ -1047,7 +1047,7 @@ static int check_rgb_pairs(void)
 }
 
 /* Independent double reference for the documented fixed-point preview. */
-static uint32_t yuv_reference(unsigned y, unsigned u, unsigned v, unsigned order)
+static uint32_t yuv_reference(double y, double u, double v, unsigned order)
 {
    double luma = ((double)y - 16.0) * (298.0 / 256.0);
    double cb = (double)u - 128.0, cr = (double)v - 128.0;
@@ -1066,38 +1066,67 @@ static uint32_t yuv_reference(unsigned y, unsigned u, unsigned v, unsigned order
    return result;
 }
 
+static uint32_t yuv16_reference(unsigned y, unsigned u, unsigned v,
+      unsigned ten_bit, unsigned order)
+{
+   if (ten_bit) { y &= 0xFFC0; u &= 0xFFC0; v &= 0xFFC0; }
+   return yuv_reference(y / 256.0, u / 256.0, v / 256.0, order);
+}
+
+static void yuv16_codes(unsigned value, unsigned set, unsigned raw[4])
+{
+   value &= 65535;
+   raw[0] = value; raw[1] = (value + 257) & 65535;
+   raw[2] = 65535 - value; raw[3] = (value + 32771) & 65535;
+   if (set == 1) raw[1] = raw[3] = 32768;
+   if (set == 2) { raw[0] = 4096; raw[2] = 60160; raw[1] = value; raw[3] = 65535 - value; }
+   if (set == 3) { raw[0] = 32768; raw[2] = 32769; raw[1] = value; raw[3] = 32768; }
+}
+
 static int check_yuv_pairs(void)
 {
-   static const uint32_t format[] = {16,0x40,0xF800,0x7E0,0x1F,0};
+   static const uint32_t formats[][6] = {
+      {16,0x40,0xF800,0x7E0,0x1F,0}, {32,0x40,0,0,0,0}
+   };
    static const unsigned widths[] = {2, 6, 130};
    static const unsigned heights[] = {1, 3, 129};
    static const unsigned pads[] = {0, 1, 7, 16};
    unsigned f, wi, hi, pi, alpha, order, tail, cases = 0, bad = 0;
-   for (f = 0; f < 2; f++)
+   for (f = 0; f < 4; f++)
       for (wi = 0; wi < 3; wi++)
          for (hi = 0; hi < 3; hi++)
             for (pi = 0; pi < 4; pi++)
             {
                unsigned w = widths[wi], h = heights[hi], y, pair;
-               size_t len, pitch = (size_t)w * 2 + pads[pi];
-               uint8_t *legacy = make_uncompressed(w, h, format, pads[pi], &len);
+               size_t len, pitch = (size_t)w * (f >= 2 ? 4 : 2) + pads[pi];
+               uint8_t *legacy = make_uncompressed(w, h, formats[f >= 2], pads[pi], &len);
                if (!legacy) exit(2);
                for (y = 0; y < h; y++)
                   for (pair = 0; pair < w / 2; pair++)
                   {
-                     uint8_t *p = legacy + 128 + (size_t)y * pitch + pair * 4;
-                     unsigned red = f ? 1 : 0, green = red ^ 1u;
-                     p[red] = (uint8_t)(pair * 29 + y * 71);
-                     p[red + 2] = (uint8_t)(pair * 61 + y * 37);
-                     p[green] = (uint8_t)(pair * 43 + y * 17);
-                     p[green + 2] = (uint8_t)(255 - p[green]);
+                     uint8_t *p = legacy + 128 + (size_t)y * pitch + pair * (f >= 2 ? 8 : 4);
+                     if (f >= 2)
+                     {
+                        unsigned raw[4], c;
+                        yuv16_codes(pair + y * (w / 2), 0, raw);
+                        for (c = 0; c < 4; c++)
+                        { p[c * 2] = (uint8_t)raw[c]; p[c * 2 + 1] = (uint8_t)(raw[c] >> 8); }
+                     }
+                     else
+                     {
+                        unsigned red = f ? 1 : 0, green = red ^ 1u;
+                        p[red] = (uint8_t)(pair * 29 + y * 71);
+                        p[red + 2] = (uint8_t)(pair * 61 + y * 37);
+                        p[green] = (uint8_t)(pair * 43 + y * 17);
+                        p[green + 2] = (uint8_t)(255 - p[green]);
+                     }
                   }
-               for (alpha = f ? 4 : 0; alpha < 6; alpha++)
+               for (alpha = f == 1 ? 4 : 0; alpha < (f >= 2 ? 4 : 6); alpha++)
                {
                   size_t extra = alpha < 4 ? 20 : 0;
                   uint8_t *dds;
                   if (alpha < 4)
-                     dds = make_dx10(legacy, len, 107, alpha);
+                     dds = make_dx10(legacy, len, f >= 2 ? 106 + f : 107, alpha);
                   else
                   {
                      unsigned field;
@@ -1119,10 +1148,20 @@ static int check_yuv_pairs(void)
                            for (y = 0; y < h; y++)
                               for (x = 0; x < w; x++)
                               {
-                                 unsigned r = ((x / 2) * 29 + y * 71) & 255;
-                                 unsigned b = ((x / 2) * 61 + y * 37) & 255;
-                                 unsigned g = ((x / 2) * 43 + y * 17) & 255;
-                                 uint32_t want = yuv_reference((x & 1u) ? b : r, g, 255 - g, order);
+                                 uint32_t want;
+                                 if (f >= 2)
+                                 {
+                                    unsigned raw[4];
+                                    yuv16_codes(x / 2 + y * (w / 2), 0, raw);
+                                    want = yuv16_reference(raw[(x & 1u) * 2], raw[1], raw[3], f == 2, order);
+                                 }
+                                 else
+                                 {
+                                    unsigned r = ((x / 2) * 29 + y * 71) & 255;
+                                    unsigned b = ((x / 2) * 61 + y * 37) & 255;
+                                    unsigned g = ((x / 2) * 43 + y * 17) & 255;
+                                    want = yuv_reference((x & 1u) ? b : r, g, 255 - g, order);
+                                 }
                                  if (got[(size_t)y * w + x] != want) bad++;
                               }
                         cases++;
@@ -1139,21 +1178,21 @@ static int check_yuv_pairs(void)
                }
                free(legacy);
             }
-   for (f = 0; f < 1; f++)
+   for (f = 0; f < 3; f++)
    {
       unsigned mode;
       for (mode = 0; mode < 13; mode++)
       {
          size_t len;
          unsigned iw, ih;
-         uint8_t *legacy = make_uncompressed(6, 3, format, 0, &len);
-         uint8_t *dds = make_dx10(legacy, len, 107, 0);
+         uint8_t *legacy = make_uncompressed(6, 3, formats[f != 0], 0, &len);
+         uint8_t *dds = make_dx10(legacy, len, 107 + f, 0);
          uint32_t *got;
          switch (mode)
          {
             case 0: put32(dds + 16, 5); break;
             case 1: put32(dds + 20, 0); break;
-            case 2: put32(dds + 20, 11); break;
+            case 2: put32(dds + 20, f ? 23 : 11); break;
             case 3: put32(dds + 20, 0xFFFFFFFFu); break;
             case 4: put32(dds + 132, 2); break;
             case 5: put32(dds + 136, 4); break;
@@ -1181,7 +1220,7 @@ static int check_yuv_pairs(void)
       {
          size_t len;
          unsigned iw, ih;
-         uint8_t *dds = make_uncompressed(6, 3, format, 0, &len);
+         uint8_t *dds = make_uncompressed(6, 3, formats[0], 0, &len);
          uint32_t *got;
          put32(dds + 80, 4);
          memcpy(dds + 84, f ? "UYVY" : "YUY2", 4);
@@ -1204,7 +1243,7 @@ static int check_yuv_pairs(void)
          free(dds);
       }
    }
-   printf("  %s: DX10/legacy YUY2/UYVY pairs, %u comparisons, %u failures\n",
+   printf("  %s: DX10/legacy packed YUV pairs, %u comparisons, %u failures\n",
          bad ? "FAIL" : "ok", cases, bad);
    return !bad;
 }
@@ -1254,9 +1293,54 @@ static int check_yuv_codes(void)
    return !bad;
 }
 
+static int check_yuv16_codes(void)
+{
+   static const uint32_t format[] = {32,4,0,0,0,0};
+   unsigned f, set, mode, order, value, bad = 0;
+   for (f = 0; f < 2; f++)
+      for (set = 0; set < 4; set++)
+      {
+         size_t len;
+         unsigned pitch = 2051;
+         uint8_t *base = make_uncompressed(512, 256, format, 3, &len);
+         if (!base) exit(2);
+         for (value = 0; value < 65536; value++)
+         {
+            unsigned raw[4], c;
+            uint8_t *q = base + 128 + (value / 256) * pitch + (value % 256) * 8;
+            yuv16_codes(value, set, raw);
+            for (c = 0; c < 4; c++)
+            { q[c * 2] = (uint8_t)raw[c]; q[c * 2 + 1] = (uint8_t)(raw[c] >> 8); }
+         }
+         for (mode = 0; mode < 4; mode++)
+         {
+            uint8_t *dds = make_dx10(base, len, 108 + f, mode);
+            for (order = 0; order < 2; order++)
+            {
+               unsigned w, h;
+               uint32_t *got = decode_image(dds, len + 20 - 3, order != 0, &w, &h);
+               if (!got || w != 512 || h != 256) bad++;
+               else
+                  for (value = 0; value < 65536; value++)
+                  {
+                     unsigned raw[4];
+                     yuv16_codes(value, set, raw);
+                     if (got[value * 2] != yuv16_reference(raw[0], raw[1], raw[3], !f, order)
+                           || got[value * 2 + 1] != yuv16_reference(raw[2], raw[1], raw[3], !f, order)) bad++;
+                  }
+               free(got);
+            }
+            free(dds);
+         }
+         free(base);
+      }
+   printf("  %s: Y210/Y216 all component words and padding bits: %u failures\n", bad ? "FAIL" : "ok", bad);
+   return !bad;
+}
+
 static int check_yuv_vectors(void)
 {
-   static const uint32_t format[] = {16,4,0,0,0,0};
+   static const uint32_t formats[][6] = { {16,4,0,0,0,0}, {32,4,0,0,0,0} };
    static const unsigned samples[][6] = {
       {16,235,128,128,0x000000,0xFFFFFF},
       {81,81,90,240,0xFF0000,0xFF0000},
@@ -1264,21 +1348,28 @@ static int check_yuv_vectors(void)
       {41,41,240,110,0x0000FF,0x0000FF}
    };
    unsigned f, order, pair, bad = 0;
-   for (f = 0; f < 3; f++)
+   for (f = 0; f < 5; f++)
    {
       size_t len, size;
-      uint8_t *base = make_uncompressed(8, 1, format, 0, &len), *dds;
+      uint8_t *base = make_uncompressed(8, 1, formats[f >= 3], 0, &len), *dds;
       unsigned luma = f == 1 ? 1 : 0;
       if (!base) exit(2);
       for (pair = 0; pair < 4; pair++)
       {
-         uint8_t *q = base + 128 + pair * 4;
+         uint8_t *q = base + 128 + pair * (f >= 3 ? 8 : 4);
+         if (f >= 3)
+         {
+            unsigned c, indexes[4] = {0,2,1,3};
+            for (c = 0; c < 4; c++)
+            { q[c * 2] = 0; q[c * 2 + 1] = (uint8_t)samples[pair][indexes[c]]; }
+            continue;
+         }
          q[luma] = (uint8_t)samples[pair][0];
          q[luma + 2] = (uint8_t)samples[pair][1];
          q[luma ^ 1u] = (uint8_t)samples[pair][2];
          q[(luma ^ 1u) + 2] = (uint8_t)samples[pair][3];
       }
-      if (f == 2) { dds = make_dx10(base, len, 107, 0); size = len + 20; }
+      if (f >= 2) { dds = make_dx10(base, len, 105 + f, 0); size = len + 20; }
       else { dds = base; memcpy(dds + 84, f ? "UYVY" : "YUY2", 4); size = len; }
       for (order = 0; order < 2; order++)
       {
@@ -1298,7 +1389,7 @@ static int check_yuv_vectors(void)
       if (dds != base) free(dds);
       free(base);
    }
-   printf("  %s: YUY2/UYVY black/white/colour vectors: %u failures\n", bad ? "FAIL" : "ok", bad);
+   printf("  %s: packed YUV black/white/colour vectors: %u failures\n", bad ? "FAIL" : "ok", bad);
    return !bad;
 }
 
@@ -2636,6 +2727,7 @@ int main(void)
    ok &= check_rgb_pairs();
    ok &= check_yuv_pairs();
    ok &= check_yuv_codes();
+   ok &= check_yuv16_codes();
    ok &= check_yuv_vectors();
    ok &= check_r1();
    ok &= check_bump_headers();
