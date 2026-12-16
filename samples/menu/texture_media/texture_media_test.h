@@ -1581,6 +1581,19 @@ int main(int argc,char **argv)
             test_showing(viewer) && !viewer->media.controls.release_inhibit);
       materialui_pointer_down(viewer, x, y, 0, NULL, NULL, 0);
       CHECK("the next timeline press is captured", viewer->media.controls.dragging);
+      {
+         gfx_media_controls_t *controls = &viewer->media.controls;
+         gfx_media_rect_t play = controls->layout.buttons[0];
+         int64_t middle = controls->drag_us;
+         menu_st->input_state.pointer.pos = VIDEO_POS_PACK(
+               play.x + play.w / 2, play.y + play.h / 2);
+         menu_st->input_state.pointer.flags = MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED;
+         render(menu_st);
+         CHECK("scrubbing across Play does not highlight it", controls->hover != 0);
+         CHECK("scrubbing across Play still tracks horizontal movement",
+               controls->dragging && controls->drag_us < middle);
+         menu_st->input_state.pointer.flags = 0;
+      }
       materialui_pointer_up(viewer, back_x, back_y, 0, MENU_INPUT_GESTURE_NONE, NULL, NULL, 0);
       CHECK("releasing a timeline drag over Back keeps the viewer open",
             test_showing(viewer) && !viewer->media.controls.dragging);
