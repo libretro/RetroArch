@@ -12303,10 +12303,8 @@ static int materialui_pointer_up_nav_bar(
    return 0;
 }
 
-/* Pointer up event */
-/* The last hovered index can outlive a list rebuild or a move
- * into empty space. Validate the release against the current row. */
-static bool materialui_pointer_on_row(const materialui_handle_t *mui,
+/* Check the row at the scroll position associated with the gesture. */
+static bool materialui_pointer_on_row(float scroll_y,
       const file_list_t *list, unsigned ptr, unsigned x, unsigned y,
       unsigned header_height)
 {
@@ -12317,7 +12315,7 @@ static bool materialui_pointer_on_row(const materialui_handle_t *mui,
 
    node = (const materialui_node_t*)list->list[ptr].userdata;
    left = (int)node->x;
-   top  = (int)((float)header_height - mui->scroll_y + node->y);
+   top  = (int)((float)header_height - scroll_y + node->y);
    return (int)x >= left && (int)x < left + node->entry_width
        && (int)y >= top  && (int)y < top + node->entry_height;
 }
@@ -12499,7 +12497,7 @@ static int materialui_pointer_up(void *userdata,
                   break;
                }
 
-               if (!materialui_pointer_on_row(mui, rows, ptr, x, y, header_height))
+               if (!materialui_pointer_on_row(mui->scroll_y, rows, ptr, x, y, header_height))
                   break;
 
                /* Pointer input is valid - perform action */
@@ -12547,7 +12545,7 @@ static int materialui_pointer_up(void *userdata,
              && x > mui->landscape_optimization.border_width
              && x < width - VIDEO_SCALE_W(mui->nav_bar_layout_dims)
                   - mui->browser_pane_width - mui->landscape_optimization.border_width
-             && materialui_pointer_on_row(mui, rows, ptr, x, y, header_height))
+             && materialui_pointer_on_row(mui->scroll_y, rows, ptr, x, y, header_height))
          {
             /* Also set navigation */
             materialui_navigation_set(mui, false);
@@ -12562,61 +12560,35 @@ static int materialui_pointer_up(void *userdata,
          }
          break;
       case MENU_INPUT_GESTURE_SWIPE_LEFT:
-         {
-            /* If we are at the top level and the navigation bar is
-             * enabled, a swipe should just switch between the three
-             * main menu screens
-             * (i.e. we don't care which item is currently selected)
-             * Note: For intuitive behaviour, a *left* swipe should
-             * trigger a *right* navigation event */
-            if ((mui->nav_bar.location != MUI_NAV_BAR_LOCATION_HIDDEN) &&
-                (materialui_list_get_size(mui, MENU_LIST_PLAIN) == 1))
-               return materialui_menu_entry_action(mui, entry, selection, MENU_ACTION_RIGHT);
-            /* If we are displaying a playlist/file list/dropdown list,
-             * swipes are used for fast navigation */
-            else if ((mui->flags & MUI_FLAG_IS_PLAYLIST)
-                  || (mui->flags & MUI_FLAG_IS_FILE_LIST)
-                  || (mui->flags & MUI_FLAG_IS_DROPDOWN_LIST))
-               return materialui_pointer_up_swipe_horz_plain_list(
-                     mui, entry, height, header_height, y,
-                     selection, true);
-            /* If this is the core updater list, swipes are used
-             * to open the core information menu */
-            else if (mui->flags & MUI_FLAG_IS_CORE_UPDATER_LIST)
-               return materialui_menu_entry_action(mui, entry, selection, MENU_ACTION_START);
-         }
-         /* In all other cases, just perform a normal 'left'
-          * navigation event */
-         return materialui_pointer_up_swipe_horz_default(
-               mui, entry, ptr, selection, entries_end, MENU_ACTION_LEFT);
       case MENU_INPUT_GESTURE_SWIPE_RIGHT:
          {
-            /* If we are at the top level and the navigation bar is
-             * enabled, a swipe should just switch between the three
-             * main menu screens
-             * (i.e. we don't care which item is currently selected)
-             * Note: For intuitive behaviour, a *left* swipe should
-             * trigger a *left* navigation event */
-            if ((mui->nav_bar.location != MUI_NAV_BAR_LOCATION_HIDDEN) &&
-                (materialui_list_get_size(mui, MENU_LIST_PLAIN) == 1))
-               return materialui_menu_entry_action(mui, entry, selection, MENU_ACTION_LEFT);
-            /* If we are displaying a playlist/file list/dropdown list,
-             * swipes are used for fast navigation */
-            else if ((mui->flags & MUI_FLAG_IS_PLAYLIST)
-                  || (mui->flags & MUI_FLAG_IS_FILE_LIST)
-                  || (mui->flags & MUI_FLAG_IS_DROPDOWN_LIST))
+            bool left = gesture == MENU_INPUT_GESTURE_SWIPE_LEFT;
+
+            /* Tab and list navigation do not target individual rows. */
+            if (mui->nav_bar.location != MUI_NAV_BAR_LOCATION_HIDDEN &&
+                materialui_list_get_size(mui, MENU_LIST_PLAIN) == 1)
+               return materialui_menu_entry_action(mui, entry, selection,
+                     left ? MENU_ACTION_RIGHT : MENU_ACTION_LEFT);
+            if (mui->flags & (MUI_FLAG_IS_PLAYLIST | MUI_FLAG_IS_FILE_LIST |
+                  MUI_FLAG_IS_DROPDOWN_LIST))
                return materialui_pointer_up_swipe_horz_plain_list(
-                     mui, entry, height, header_height, y,
-                     selection, false);
-            /* If this is the core updater list, swipes are used
-             * to open the core information menu */
-            else if (mui->flags & MUI_FLAG_IS_CORE_UPDATER_LIST)
+                     mui, entry, height, header_height, y, selection, left);
+
+            /* The hover index may have changed during the swipe or
+             * stayed on a previous row when pressing empty space. */
+            if (ptr != selection ||
+                !materialui_pointer_on_row(mui->pointer_start_scroll_y, rows, ptr,
+                     VIDEO_POS_X(mui->pointer_start_pos),
+                     VIDEO_POS_Y(mui->pointer_start_pos), header_height))
+               return 0;
+
+            if (mui->flags & MUI_FLAG_IS_CORE_UPDATER_LIST)
                return materialui_menu_entry_action(mui, entry, selection, MENU_ACTION_START);
+
+            return materialui_pointer_up_swipe_horz_default(
+                  mui, entry, ptr, selection, entries_end,
+                  left ? MENU_ACTION_LEFT : MENU_ACTION_RIGHT);
          }
-         /* In all other cases, just perform a normal 'right'
-          * navigation event */
-         return materialui_pointer_up_swipe_horz_default(
-               mui, entry, ptr, selection, entries_end, MENU_ACTION_RIGHT);
       default:
          /* Ignore input */
          break;
