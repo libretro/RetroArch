@@ -1343,6 +1343,14 @@ static void audio_toolbar(bool shaders)
       controls.focus = 9;
       CHECK(gfx_media_controls_action(&controls, GFX_MEDIA_ACTIVATE, 12));
       CHECK(opened == 1 && audio_calls == 3);
+      CHECK(gfx_media_controls_update(&controls, &target, 320, 240, 13));
+      CHECK(controls.layout.buttons[0].w >= controls.layout.unit);
+      CHECK(controls.layout.buttons[9].w > controls.layout.buttons[0].w);
+      CHECK(controls.layout.buttons[9].x + controls.layout.buttons[9].w <= 320);
+      gfx_media_controls_pointer(&controls, controls.layout.buttons[9].x
+            + controls.layout.buttons[9].w - 1, controls.layout.buttons[9].y + 1,
+            false, true, 14);
+      CHECK(controls.hover == 9);
    }
    gfx_media_controls_reset(&controls);
 }

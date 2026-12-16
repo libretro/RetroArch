@@ -385,7 +385,7 @@ static int64_t gfx_media_drag_position(const gfx_media_controls_t *c, int x)
 bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t *target,
       unsigned width, unsigned height, int64_t now)
 {
-   int unit, gap, outer, bw, i, left, count;
+   int unit, gap, outer, bw, i, left, count, extra = 0;
    bool bars_hidden;
    if (!c) return false;
    bars_hidden = c->statusbars_hidden;
@@ -439,13 +439,25 @@ bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t
    if (c->focus >= (unsigned)count) c->focus = 0;
    bw = (c->layout.panel.w - (count + 1) * gap) / count;
    if (bw > 3 * unit) bw = 3 * unit;
-   left = ((int)width - (count * bw + (count - 1) * gap)) / 2;
+   /* The final Shaders label needs more space than transport symbols.
+    * Keep at least a square target for each neighbour when borrowing. */
+   if (target->shaders && bw >= unit)
+   {
+      int available = c->layout.panel.w - (count + 1) * gap;
+      int remaining = (available - 4 * unit) / (count > 1 ? count - 1 : 1);
+      if (count > 1 && remaining < bw)
+         bw = remaining > unit ? remaining : unit;
+      extra = available - count * bw;
+      if (extra > 4 * unit - bw)
+         extra = 4 * unit - bw;
+   }
+   left = ((int)width - (count * bw + extra + (count - 1) * gap)) / 2;
    for (i = 0; i < count; i++)
    {
       c->layout.buttons[i].x = left + i * (bw + gap);
       c->layout.buttons[i].y = c->layout.panel.y
          + (target->image ? gap : 2 * unit + gap);
-      c->layout.buttons[i].w = bw;
+      c->layout.buttons[i].w = bw + (i == count - 1 ? extra : 0);
       c->layout.buttons[i].h = unit;
    }
    if (!c->hide_seconds) c->visible = true;

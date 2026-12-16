@@ -694,6 +694,17 @@ void menu_media_controls_frame(menu_media_controls_t *media)
    gfx_media_controls_consume(&media->mailbox, &media->view);
 }
 
+/* Keep localized labels inside the same bounds as their hit targets. */
+static float menu_media_fit_text(const font_data_t *font, const char *text,
+      float scale, int width)
+{
+   int measured;
+   if (width <= 0)
+      return 0.0f;
+   measured = font_driver_get_message_width((void*)font, text, strlen(text), scale);
+   return measured > width ? scale * (float)width / measured : scale;
+}
+
 void menu_media_controls_draw(menu_media_controls_t *media,
       gfx_display_t *display, void *userdata, unsigned dims,
       const font_data_t *font)
@@ -730,10 +741,12 @@ void menu_media_controls_draw(menu_media_controls_t *media,
    if (view->audio_track_number)
       snprintf(caption, sizeof(caption), "%s / %s | A%u %s", elapsed, duration,
             view->audio_track_number, view->audio_language);
-   if (!view->image)
+   if (!view->image && view->layout.timeline.w > 0)
       gfx_display_draw_text(font, caption, (float)view->layout.timeline.x,
          (float)(view->layout.panel.y + view->layout.unit), dims,
-         0xffffffffU, TEXT_ALIGN_LEFT, scale, false, 0.0f, false);
+         0xffffffffU, TEXT_ALIGN_LEFT,
+         menu_media_fit_text(font, caption, scale, view->layout.timeline.w),
+         false, 0.0f, false);
    labels[0] = view->playback.paused ? ">" : "||";
    snprintf(seek_back, sizeof(seek_back), "-%u", view->seek_seconds);
    snprintf(seek_forward, sizeof(seek_forward), "+%u", view->seek_seconds);
@@ -761,23 +774,25 @@ void menu_media_controls_draw(menu_media_controls_t *media,
             ? (view->directions & (i == 4 ? 1u : 2u)) != 0
             : !i || view->playback.seekable);
       bool focused = (view->row_focus && view->focus == i) || view->hover == (int)i;
+      float label_scale = scale;
+      if (button->w <= 4)
+         continue;
+      if (button->w < 2 * button->h || strlen(labels[i]) > 2)
+         label_scale = menu_media_fit_text(font, labels[i], scale, button->w - 4);
       menu_media_quad(display, userdata, dims, button,
             focused ? 0.05f : 0.16f, focused ? 0.45f : 0.16f,
             focused ? 0.45f : 0.16f, 1.0f);
       gfx_display_draw_text(font, labels[i], button->x + button->w * 0.5f,
-            button->y + button->h * 0.8f, dims,
+            button->y + button->h * 0.5f + font->size * label_scale * 0.4f, dims,
             enabled ? 0xffffffffU : 0x808080ffU, TEXT_ALIGN_CENTER,
-            scale, false, 0.0f, false);
+            label_scale, false, 0.0f, false);
    }
-   if (view->subtitle_tracks)
+   if (view->subtitle_tracks && view->layout.timeline.w > 0)
    {
       char track[160];
-      int text_width;
-      float track_scale = scale * 0.8f;
+      float track_scale;
       menu_media_controls_subtitle_caption(&media->subtitle_view, track, sizeof(track));
-      text_width = font_driver_get_message_width((void*)font, track, strlen(track), track_scale);
-      if (text_width > view->layout.timeline.w)
-         track_scale *= (float)view->layout.timeline.w / text_width;
+      track_scale = menu_media_fit_text(font, track, scale * 0.8f, view->layout.timeline.w);
       gfx_display_draw_text(font, track, (float)view->layout.timeline.x,
             (float)(view->layout.panel.y + 4 * view->layout.unit), dims,
             0xffffffffU, TEXT_ALIGN_LEFT, track_scale, false, 0.0f, false);
