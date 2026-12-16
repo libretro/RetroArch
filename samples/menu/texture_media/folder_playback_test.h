@@ -93,6 +93,10 @@ static bool media_folder_drive(struct menu_state *menu_st,
       }
       return false;
    }
+#ifdef TEST_MATERIALUI
+   if (getenv("MEDIA_TEST_FOLDER_KEYBOARD") && !menu_input_dialog_start_search())
+      return false;
+#endif
    for (tick = 0; tick < 16000; tick++)
    {
       int status;
@@ -156,6 +160,21 @@ static bool media_folder_drive(struct menu_state *menu_st,
          retro_sleep(1);
       }
    }
+
+#ifdef TEST_MATERIALUI
+   /* Check the natural endpoint before the manual Previous File test. */
+   if (getenv("MEDIA_TEST_FOLDER_KEYBOARD"))
+   {
+      if (!menu_input_dialog_get_display_kb())
+         return false;
+      menu_input_dialog_end();
+      draw(menu_st);
+      if (!shown(viewer) || media->queue != identity
+            || menu_st->selection_ptr != 0 || stage(viewer) != 2)
+         return false;
+      puts("folder playback: closing the keyboard preserves the final movie and queue");
+   }
+#endif
 
    if (getenv("MEDIA_TEST_CADENCE"))
    {
