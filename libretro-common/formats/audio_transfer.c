@@ -164,7 +164,7 @@ static size_t audio_transfer_ogg_page(const uint8_t *buf, size_t size,
  * WAV (rwav)
  *   Does: buffer input; s16 and f32 reads; exact length; seek to any
  *     frame; buffer_tell, hence windowing.  Every format rwav reads:
- *     8-bit unsigned PCM, 16/24/32-bit signed, 32-bit IEEE float,
+ *     8-bit unsigned PCM, 16/24/32-bit signed, 32/64-bit IEEE float,
  *     G.711 a-law and mu-law at eight bits carrying a logarithmic
  *     sixteen, and the MS and IMA/DVI ADPCM layouts at four bits in
  *     blocks that each restate their predictor.  A
@@ -5006,7 +5006,7 @@ bool audio_transfer_start(void *data, enum audio_type_enum type)
           * resident at open */
          if (rwav_parse(&w->wav, w->data, w->size) != RWAV_ITERATE_DONE)
             return false;
-         /* rwav admits 8-, 16- and 24-bit integer PCM, 32-bit IEEE
+         /* rwav admits 8/16/24/32-bit integer PCM, 32/64-bit IEEE
           * float, the two companded eight-bit formats and the two
           * four-bit ADPCM layouts; all of them convert on the way out
           * below, the last four through rwav's own decoder. */
@@ -5014,6 +5014,7 @@ bool audio_transfer_start(void *data, enum audio_type_enum type)
                && w->wav.bitspersample != 8
                && w->wav.bitspersample != 24
                && w->wav.bitspersample != 32
+               && w->wav.bitspersample != 64
                && w->wav.bitspersample != 4)
             return false;
          /* Meaningless for a block-coded payload, which is not
@@ -8015,6 +8016,11 @@ int audio_transfer_read_s16(void *data, enum audio_type_enum type,
             for (i = 0; i < n; i++)
                out[i] = rwav_s24_to_s16(src + i * 3);
          }
+         else if (w->wav.bitspersample == 64)
+         {
+            for (i = 0; i < n; i++)
+               out[i] = rwav_f64_to_s16(src + i * 8);
+         }
          else if (w->wav.bitspersample == 32)
          {
             for (i = 0; i < n; i++)
@@ -8182,6 +8188,11 @@ int audio_transfer_read_f32(void *data, enum audio_type_enum type,
          {
             for (i = 0; i < n; i++)
                out[i] = rwav_s24_to_float(src + i * 3);
+         }
+         else if (w->wav.bitspersample == 64)
+         {
+            for (i = 0; i < n; i++)
+               out[i] = rwav_f64_to_float(src + i * 8);
          }
          else if (w->wav.bitspersample == 32
                && w->wav.format == RWAV_FORMAT_PCM)

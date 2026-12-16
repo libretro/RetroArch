@@ -482,6 +482,8 @@ static float wav_sample_unit(const rwav_t *wav, const uint8_t *src,
    const uint8_t *p = src + (frame * wav->numchannels + c) * w;
    switch (wav->bitspersample)
    {
+      case 64:
+         return rwav_f64_to_float(p);
       case 32:
          return wav->format == RWAV_FORMAT_PCM
                ? rwav_s32_to_float(p) : rwav_f32(p);
@@ -627,12 +629,13 @@ static bool wav_to_float(const rwav_t* wav, const uint8_t* src,
     * through rwav.h's accessors rather than a typed pointer: the data
     * is little-endian whatever the host is, and a data chunk is only
     * guaranteed even-aligned. */
-   if (wav->bitspersample == 32)
+   if (wav->bitspersample == 32 || wav->bitspersample == 64)
    {
+      size_t bytes = wav->bitspersample / 8;
       /* Preserve float samples; scale integer PCM to the same units. */
       if (wav->numchannels == 1)
       {
-         for (i = wav->numsamples; i != 0; i--, src += 4)
+         for (i = wav->numsamples; i != 0; i--, src += bytes)
          {
             float sample = wav_sample_unit(wav, src, 0, 0);
             *f++ = sample;
@@ -641,7 +644,7 @@ static bool wav_to_float(const rwav_t* wav, const uint8_t* src,
       }
       else if (wav->numchannels == 2)
       {
-         for (i = wav->numsamples; i != 0; i--, src += 8)
+         for (i = wav->numsamples; i != 0; i--, src += bytes * 2)
          {
             *f++ = wav_sample_unit(wav, src, 0, 0);
             *f++ = wav_sample_unit(wav, src, 0, 1);
@@ -956,10 +959,13 @@ static bool wav_to_s16(const rwav_t* wav, const uint8_t* src,
          int64_t l = 0, r = 0;
          for (c = 0; c < wav->numchannels; c++)
          {
-            int32_t v = wav->format == RWAV_FORMAT_PCM
-                  && wav->bitspersample == 32
-                  ? rwav_s32_to_s16(src + (i2 * wav->numchannels + c) * 4)
-                  : (int32_t)(wav_sample_unit(wav, src, i2, c) * 32768.0f);
+            int32_t v;
+            if (wav->bitspersample == 64)
+               v = rwav_f64_to_s16(src + (i2 * wav->numchannels + c) * 8);
+            else if (wav->format == RWAV_FORMAT_PCM && wav->bitspersample == 32)
+               v = rwav_s32_to_s16(src + (i2 * wav->numchannels + c) * 4);
+            else
+               v = (int32_t)(wav_sample_unit(wav, src, i2, c) * 32768.0f);
             l += (int64_t)v * co[c][0];
             r += (int64_t)v * co[c][1];
          }
@@ -991,12 +997,14 @@ static bool wav_to_s16(const rwav_t* wav, const uint8_t* src,
     * src points into the caller's file bytes, so the reads go through
     * rwav.h's accessors: little-endian whatever the host is, and a data
     * chunk is only guaranteed even-aligned. */
-   if (wav->bitspersample == 32 && wav->format == RWAV_FORMAT_PCM)
+   if ((wav->bitspersample == 32 && wav->format == RWAV_FORMAT_PCM)
+         || wav->bitspersample == 64)
    {
       size_t n = wav->numsamples * ((wav->numchannels == 2) ? 2 : 1);
       for (i = 0; i < n; i++)
       {
-         int16_t q = rwav_s32_to_s16(src + i * 4);
+         int16_t q = wav->bitspersample == 64
+               ? rwav_f64_to_s16(src + i * 8) : rwav_s32_to_s16(src + i * 4);
          *s++ = q;
          if (wav->numchannels == 1)
             *s++ = q;

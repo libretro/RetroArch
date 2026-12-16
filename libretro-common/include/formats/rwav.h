@@ -26,6 +26,7 @@
 #include <retro_common_api.h>
 #include <retro_inline.h>
 #include <stdint.h>
+#include <float.h>
 #include <string.h>
 #include <retro_endianness.h>
 
@@ -35,7 +36,7 @@ RETRO_BEGIN_DECLS
  * a time so that a reader working straight out of the file's bytes -
  * rather than out of rwav_load's native-order copy - stays correct on a
  * big-endian host and safe where an unaligned load would fault. A data
- * chunk is only guaranteed even-aligned, so a 32-bit sample in one is
+ * chunk is only guaranteed even-aligned, so a 32/64-bit sample in one is
  * not necessarily four-aligned. */
 static INLINE int16_t rwav_s16(const uint8_t *p)
 {
@@ -63,6 +64,57 @@ static INLINE float rwav_f32(const uint8_t *p)
           | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
    return bits.f;
 #endif
+}
+
+static INLINE uint64_t rwav_u64(const uint8_t *p)
+{
+   return (uint64_t)p[0] | ((uint64_t)p[1] << 8)
+         | ((uint64_t)p[2] << 16) | ((uint64_t)p[3] << 24)
+         | ((uint64_t)p[4] << 32) | ((uint64_t)p[5] << 40)
+         | ((uint64_t)p[6] << 48) | ((uint64_t)p[7] << 56);
+}
+
+static INLINE double rwav_f64(const uint8_t *p)
+{
+#ifndef MSB_FIRST
+   double value;
+   memcpy(&value, p, sizeof(value));
+   return value;
+#else
+   union { uint64_t u; double d; } bits;
+   bits.u = rwav_u64(p);
+   return bits.d;
+#endif
+}
+
+static INLINE float rwav_f64_to_float(const uint8_t *p)
+{
+   double value = rwav_f64(p);
+   /* Avoid an out-of-range C conversion when binary64 exceeds f32. */
+   if (value > FLT_MAX || value < -FLT_MAX)
+   {
+      union { uint32_t u; float f; } infinity;
+      infinity.u = value < 0.0 ? 0xFF800000u : 0x7F800000u;
+      return infinity.f;
+   }
+   return (float)value;
+}
+
+/* Non-finite samples become silence; finite samples round and saturate. */
+static INLINE int16_t rwav_f64_to_s16(const uint8_t *p)
+{
+   double value = rwav_f64(p);
+   if (!(value >= -DBL_MAX && value <= DBL_MAX))
+      return 0;
+   if (value >= 1.0)
+      return 32767;
+   if (value <= -1.0)
+      return -32768;
+   value *= 32768.0;
+   value += value >= 0.0 ? 0.5 : -0.5;
+   if (value > 32767.0) value = 32767.0;
+   if (value < -32768.0) value = -32768.0;
+   return (int16_t)(int)value;
 }
 
 /* One 24-bit sample: three little-endian bytes, sign-extended. There is
@@ -120,7 +172,7 @@ static INLINE float rwav_s32_to_float(const uint8_t *p)
 enum rwav_format
 {
    RWAV_FORMAT_PCM = 0,     /* 8, 16, 24 or 32-bit integer             */
-   RWAV_FORMAT_FLOAT,       /* 32-bit IEEE                             */
+   RWAV_FORMAT_FLOAT,       /* 32/64-bit IEEE                          */
    RWAV_FORMAT_ALAW,        /* G.711 A-law, eight bits in, 16 out      */
    RWAV_FORMAT_MULAW,       /* G.711 mu-law                            */
    RWAV_FORMAT_MS_ADPCM,    /* Microsoft ADPCM, four bits, block coded */
@@ -129,7 +181,7 @@ enum rwav_format
 
 typedef struct
 {
-   /* bits per sample: 8/16/24/32 for integer PCM, 32 for IEEE float,
+   /* bits per sample: 8/16/24/32 for integer PCM, 32/64 for IEEE float,
     * eight for the companded formats and four for ADPCM.  Read
     * 'format' to tell those apart. */
    unsigned int bitspersample;
@@ -200,7 +252,7 @@ enum rwav_state rwav_iterate(rwav_iterator_t *iter);
 /**
  * Loads the entire payload in one go, into a buffer rwav owns and
  * rwav_free releases.  Words are put in host order where the format
- * has any - 16/32-bit PCM and 32-bit float; 24-bit stays packed as the
+ * has any - 16/32-bit PCM and 32/64-bit float; 24-bit stays packed as the
  * file stores it, and the companded and block-coded payloads stay
  * coded, there being no host order for a curve or a nibble.  Read
  * those back with rwav_decode_s16, which takes the loaded buffer as
