@@ -72,12 +72,16 @@
  * partial final bytes and padded rows are supported.
  * DX10 RGBA16 UNORM and legacy FourCC 36 use each channel's high byte;
  * premultiplied colours are restored at 16-bit precision before output.
+ * DX10 R16/RG16 FLOAT and legacy FourCCs 111/112 decode half floats.
+ * Negative values and NaNs become zero; positive infinity becomes 65504.
+ * Values above 1 use the BC6H image-peak tone map; absent channels stay
+ * zero and alpha stays opaque. Both passes are sliced by pixel row.
  * GPU-native BC1/2/3/4/5/7 uploads can expose the stored mip chain.
  *
  * What it does not implement: CPU decoding of mip levels beyond 0,
  * cubemap and volume surfaces, texture arrays, palettised uncompressed
- * formats, other uncompressed DXGI formats (including float, UINT/SINT
- * and other SNORM layouts), other legacy bump-map layouts,
+ * formats, other uncompressed DXGI formats (including remaining float
+ * and SNORM layouts, and UINT/SINT), other legacy bump-map layouts,
  * DX10 uncompressed custom alpha modes, and encoding.
  *
  * NOTE (endianness): on-disk block and header fields use explicit
@@ -1617,6 +1621,7 @@ typedef struct
    int      luminance;     /* DDPF_LUMINANCE set           */
    int      rgb_pair;      /* 1: RGBG, 2: GRGB byte order  */
    int      opaque;
+   int      fp16;
    int      premul;
    int      snorm;
    int      xrbias;
@@ -1624,7 +1629,7 @@ typedef struct
 } rdds_info_t;
 
 #define RDDS_PHASE_IDLE 0
-#define RDDS_PHASE_SCAN 1   /* BC6H pass 1: peak channel search */
+#define RDDS_PHASE_SCAN 1   /* float pass 1: peak channel search */
 #define RDDS_PHASE_ROWS 2   /* pack rows into the output surface */
 
 /* Output texels produced per sliced call.  Sized from the slowest
@@ -1647,7 +1652,7 @@ struct rdds
    unsigned    rows_total; /* blocks_y, or height when RGBA */
    unsigned    rows_step;  /* rows per call, from the budget above */
    rdds_rgba_masks_t m;    /* uncompressed only, derived at begin */
-   float       maxc;       /* BC6H pass 1 accumulator */
+   float       maxc;       /* floating-point peak accumulator */
    float       inv_white2;
    int         hdr;
    int         phase;
@@ -1709,6 +1714,11 @@ static bool rdds_dxgi_masks(uint32_t dxgi, rdds_info_t *out)
    out->rgb_bits = 32;
    switch (dxgi)
    {
+      case 54: /* R16_FLOAT */
+      case 34: /* R16G16_FLOAT */
+         out->rgb_bits = (dxgi == 54) ? 16 : 32;
+         out->fp16 = 1;
+         break;
       case 11: /* R16G16B16A16_UNORM */
          out->rgb_bits = 64;
          break;
@@ -1831,6 +1841,7 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
    out->luminance   = 0;
    out->rgb_pair    = 0;
    out->opaque      = 0;
+   out->fp16        = 0;
    out->premul      = 0;
    out->snorm       = 0;
    out->xrbias      = 0;
@@ -1892,6 +1903,8 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
          out->fmt = RDDS_FMT_BC5;
       else if (fourcc == RDDS_FOURCC('B','C','5','S'))
          out->fmt = RDDS_FMT_BC5S;
+      else if (fourcc == 111 || fourcc == 112) /* R16F / G16R16F */
+         rdds_dxgi_masks(fourcc == 111 ? 54 : 34, out);
       else if (fourcc == 36) /* D3DFMT_A16B16G16R16 */
          rdds_dxgi_masks(11, out);
       else if (fourcc == RDDS_FOURCC('R','G','B','G')
@@ -2049,7 +2062,7 @@ static INLINE uint8_t rdds_float_to_u8(float f)
    return (uint8_t)v;
 }
 
-/* Sanitize a decoded BC6H channel: drop NaN, clamp to [0, max-half]. */
+/* Sanitize floating-point colour: drop NaN, clamp to [0, max-half]. */
 static INLINE float rdds_sanitize(float c)
 {
    if (c != c)
@@ -2061,15 +2074,69 @@ static INLINE float rdds_sanitize(float c)
    return c;
 }
 
-/* Extended Reinhard tone-map for BC6H HDR, white-pointed at the image's
- * own peak channel value (passed as inv_white2 = 1/white^2).  With
+/* Extended Reinhard tone-map, white-pointed at the image's peak channel
+ * value (passed as inv_white2 = 1/white^2). With
  * white >= 1 the operator never brightens a value, maps the peak to 1.0,
  * and rolls highlights above 1.0 into range instead of clipping them to
  * white.  Only invoked when the image actually exceeds 1.0, so SDR-range
- * BC6H is quantized unchanged.  c is assumed clamped to [0, 65504]. */
+ * colour is quantized unchanged. c is assumed clamped to [0, 65504]. */
 static INLINE float rdds_tonemap(float c, float inv_white2)
 {
    return c * (1.0f + c * inv_white2) / (1.0f + c);
+}
+
+static INLINE float rdds_half_sample(const uint8_t *p)
+{
+   unsigned code = RDDS_RL16(p);
+   /* Classify bits before float conversion, including with finite-math. */
+   if ((code & 0x8000u) || code > 0x7C00u)
+      return 0.0f;
+   if (code == 0x7C00u) code = 0x7BFFu;
+   return rdds_bcdec__half_to_float_quick((unsigned short)code);
+}
+
+static void rdds_rows_half_scan(const rdds_info_t *info, const uint8_t *data,
+      unsigned y0, unsigned y1, float *maxc)
+{
+   unsigned w = info->width, channels = info->rgb_bits >> 4;
+   unsigned x, y, c;
+   float peak = *maxc;
+   for (y = y0; y < y1; y++)
+   {
+      const uint8_t *p = data + info->data_offset + (size_t)y * info->row_pitch;
+      for (x = 0; x < w; x++, p += channels * 2)
+         for (c = 0; c < channels; c++)
+         {
+            float value = rdds_half_sample(p + c * 2);
+            if (value > peak) peak = value;
+         }
+   }
+   *maxc = peak;
+}
+
+static void rdds_rows_half_pack(const rdds_info_t *info, const uint8_t *data,
+      uint32_t *out, unsigned y0, unsigned y1, int hdr, float inv_white2,
+      bool supports_rgba)
+{
+   unsigned w = info->width, bytes = info->rgb_bits >> 3;
+   unsigned x, y;
+   for (y = y0; y < y1; y++)
+   {
+      const uint8_t *p = data + info->data_offset + (size_t)y * info->row_pitch;
+      uint32_t *o = out + (size_t)y * w;
+      for (x = 0; x < w; x++, p += bytes)
+      {
+         float r = rdds_half_sample(p);
+         float g = bytes == 4 ? rdds_half_sample(p + 2) : 0.0f;
+         if (hdr)
+         {
+            r = rdds_tonemap(r, inv_white2);
+            g = rdds_tonemap(g, inv_white2);
+         }
+         o[x] = rdds_pack(rdds_float_to_u8(r), rdds_float_to_u8(g),
+               0, 255, supports_rgba);
+      }
+   }
 }
 
 /* mask -> shift/scale helper for the uncompressed path */
@@ -3128,10 +3195,10 @@ static bool rdds_begin(rdds_t *rdds, size_t size, bool supports_rgba)
       rdds->rows_total = info->height;
       texels_per_row   = (size_t)info->width;
       /* Mask-described 8/16bpp: a packed-value table turns the row loop into
-       * a single load per texel. Skip R1, pairs and the 24/32bpp shuffle path
+       * a single load per texel. Skip R1, half floats, pairs and wider pixels
        * (a 32-bit table would be 16 GiB) and tolerate OOM by falling
        * back to the scalar decode. */
-      if (rdds->m.bpp && rdds->m.bpp <= 2 && !info->rgb_pair)
+      if (rdds->m.bpp && rdds->m.bpp <= 2 && !info->rgb_pair && !info->fp16)
          rdds->lut = rdds_build_lut(&rdds->m, supports_rgba);
    }
    else
@@ -3153,7 +3220,7 @@ static bool rdds_begin(rdds_t *rdds, size_t size, bool supports_rgba)
    rdds->maxc       = 0.0f;
    rdds->inv_white2 = 0.0f;
    rdds->hdr        = 0;
-   rdds->phase      = is_bc6h ? RDDS_PHASE_SCAN : RDDS_PHASE_ROWS;
+   rdds->phase      = (is_bc6h || info->fp16) ? RDDS_PHASE_SCAN : RDDS_PHASE_ROWS;
    return true;
 }
 
@@ -3192,8 +3259,12 @@ int rdds_process_image(rdds_t *rdds, void **buf_data,
 
    if (rdds->phase == RDDS_PHASE_SCAN)
    {
-      rdds_rows_bc6h_scan(&rdds->info, rdds->buff_data,
-            rdds->cursor, end, &rdds->maxc);
+      if (rdds->info.fp16)
+         rdds_rows_half_scan(&rdds->info, rdds->buff_data,
+               rdds->cursor, end, &rdds->maxc);
+      else
+         rdds_rows_bc6h_scan(&rdds->info, rdds->buff_data,
+               rdds->cursor, end, &rdds->maxc);
       rdds->cursor = end;
       if (rdds->cursor >= rdds->rows_total)
       {
@@ -3209,9 +3280,14 @@ int rdds_process_image(rdds_t *rdds, void **buf_data,
    switch (rdds->info.fmt)
    {
       case RDDS_FMT_RGBA:
-         rdds_rows_uncompressed(&rdds->info, &rdds->m, rdds->buff_data,
-               rdds->output_image, rdds->cursor, end,
-               rdds->swap_rb ? true : false, rdds->lut);
+         if (rdds->info.fp16)
+            rdds_rows_half_pack(&rdds->info, rdds->buff_data,
+                  rdds->output_image, rdds->cursor, end, rdds->hdr,
+                  rdds->inv_white2, rdds->swap_rb ? true : false);
+         else
+            rdds_rows_uncompressed(&rdds->info, &rdds->m, rdds->buff_data,
+                  rdds->output_image, rdds->cursor, end,
+                  rdds->swap_rb ? true : false, rdds->lut);
          break;
       case RDDS_FMT_BC6H_UF16:
       case RDDS_FMT_BC6H_SF16:

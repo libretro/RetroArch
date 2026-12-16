@@ -30,6 +30,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <math.h>
 #include <formats/rdds.h>
 #include <formats/image.h>
 
@@ -551,8 +552,8 @@ static int check_dx10_channels(void)
          free(legacy);
       }
    {
-      static const unsigned refused[] = {33, 34, 36, 38, 48, 50,
-         52, 53, 54, 55, 57, 59, 60, 62, 64};
+      static const unsigned refused[] = {33, 36, 38, 48, 50,
+         52, 53, 55, 57, 59, 60, 62, 64};
       size_t len;
       uint8_t *legacy = make_uncompressed(1, 1, formats[3] + 1, 0, &len);
       uint8_t *dds = make_dx10(legacy, len, 35, 1);
@@ -1309,6 +1310,121 @@ static int check_compressed_edges(void)
    return ok;
 }
 
+static unsigned half_code(unsigned value, unsigned channel, unsigned set)
+{
+   if (set == 0) return channel ? 65535 - value : value;
+   if (set == 1) return channel ? 0x3C00 - (value % 0x3C01) : value % 0x3C01;
+   if (set == 2) return value == 65535 ? (channel ? 0x4000 : 0x4400)
+         : (channel ? 0x3800 : 0x3400);
+   return value % 3 == 0 ? 0x7E00 : (value % 3 == 1 ? 0xFC00 : 0x8000);
+}
+
+static double half_reference(unsigned code)
+{
+   unsigned exp = (code >> 10) & 31, mantissa = code & 1023;
+   if (code & 0x8000) return 0.0;
+   if (exp == 31) return mantissa ? 0.0 : 65504.0;
+   if (!exp) return ldexp((double)mantissa, -24);
+   return ldexp((double)(1024 + mantissa), (int)exp - 25);
+}
+
+static int check_half_channels(void)
+{
+   static const uint32_t formats[][6] = {
+      {16,0x40,0xFFFF,0,0,0}, {32,0x40,0xFFFF,0xFFFF0000u,0,0}
+   };
+   static const double peaks[] = {65504.0, 1.0, 4.0, 0.0};
+   unsigned two, set, mode, order, value, bad = 0;
+   for (two = 0; two < 2; two++)
+      for (set = 0; set < 4; set++)
+      {
+         size_t len;
+         unsigned bytes = two ? 4 : 2, pitch = 256 * bytes + 3;
+         uint8_t *legacy = make_uncompressed(256, 256, formats[two], 3, &len);
+         if (!legacy) exit(2);
+         put32(legacy + 80, 4); put32(legacy + 84, 111 + two);
+         for (value = 0; value < 65536; value++)
+         {
+            unsigned c;
+            uint8_t *p = legacy + 128 + (value / 256) * pitch + (value % 256) * bytes;
+            for (c = 0; c <= two; c++)
+            {
+               unsigned code = half_code(value, c, set);
+               p[c * 2] = (uint8_t)code; p[c * 2 + 1] = (uint8_t)(code >> 8);
+            }
+         }
+         for (mode = 0; mode < 5; mode++)
+         {
+            size_t extra = mode == 4 ? 0 : 20;
+            uint8_t *dds = mode == 4 ? legacy : make_dx10(legacy, len, two ? 34 : 54, mode);
+            for (order = 0; order < 2; order++)
+            {
+               unsigned w, h;
+               uint32_t *got = decode_image(dds, len + extra - 3, order != 0, &w, &h);
+               if (!got || w != 256 || h != 256) bad++;
+               else
+                  for (value = 0; value < 65536; value++)
+                  {
+                     unsigned c;
+                     uint32_t expected = 0xFF000000u;
+                     for (c = 0; c <= two; c++)
+                     {
+                        double v = half_reference(half_code(value, c, set));
+                        unsigned channel;
+                        if (peaks[set] > 1.0)
+                           v = v * (1.0 + v / (peaks[set] * peaks[set])) / (1.0 + v);
+                        channel = v >= 1.0 ? 255 : (unsigned)(v * 255.0 + 0.5);
+                        expected |= (uint32_t)channel << (c ? 8 : (order ? 0 : 16));
+                     }
+                     if (got[value] != expected) bad++;
+                  }
+               free(got);
+            }
+            {
+               unsigned w, h;
+               uint32_t *got = decode_image(dds, len + extra - 4, true, &w, &h);
+               if (got) bad++;
+               free(got);
+            }
+            if (mode != 4) free(dds);
+         }
+         free(legacy);
+      }
+   for (two = 0; two < 2; two++)
+      for (mode = 0; mode < 11; mode++)
+      {
+         size_t len;
+         unsigned w, h;
+         uint8_t *legacy = make_uncompressed(3, 3, formats[two], 0, &len);
+         uint8_t *dds = make_dx10(legacy, len, two ? 34 : 54, 0);
+         uint32_t *got;
+         switch (mode)
+         {
+            case 0: put32(dds + 20, 0); break;
+            case 1: put32(dds + 20, 3 * (two ? 4 : 2) - 1); break;
+            case 2: put32(dds + 20, 0xFFFFFFFFu); break;
+            case 3: put32(dds + 132, 2); break;
+            case 4: put32(dds + 136, 4); break;
+            case 5: put32(dds + 140, 2); break;
+            case 6: put32(dds + 144, 4); break;
+            case 7: put32(dds + 128, two ? 36 : 57); break;
+            case 8:
+               put32(dds + 84, 113); /* RGBA half floats are distinct. */
+               break;
+            default:
+               put32(dds + 8, mode == 9 ? 0x1007 : 0x81007);
+               put32(dds + 20, 0xFFFFFFFFu);
+               break;
+         }
+         got = decode_image(dds, len + 20, true, &w, &h);
+         if ((mode < 9 && got) || (mode >= 9 && !got)) bad++;
+         free(got); free(dds); free(legacy);
+      }
+   printf("  %s: R16/RG16 half floats, all bit patterns, SDR/HDR/invalid: %u failures\n",
+         bad ? "FAIL" : "ok", bad);
+   return !bad;
+}
+
 int main(void)
 {
    uint8_t out[64];
@@ -1466,6 +1582,7 @@ int main(void)
    ok &= check_bump_headers();
    ok &= check_rgba16();
    ok &= check_compressed_edges();
+   ok &= check_half_channels();
    printf(ok ? "rdds blocks: ok\n" : "rdds blocks: FAILED\n");
    return ok ? 0 : 1;
 }
