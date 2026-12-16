@@ -573,7 +573,7 @@ static void check_cover_ticker(void)
       return;
    p_anim->ticker_idx = 1000;
    p_anim->ticker_pixel_idx = 10000;
-   plain.idx = ozone_cover_ticker_index(cover, p_anim, 8, true, false);
+   plain.idx = ozone_cover_ticker_index(cover, p_anim, 8, 80, true, false);
    plain.type_enum = TICKER_TYPE_LOOP;
    plain.spacer = NULL;
    plain.selected = true;
@@ -584,26 +584,41 @@ static void check_cover_ticker(void)
    gfx_animation_ticker(&plain);
    CHECK(strncmp(text, "Chapter 02", 10) == 0,
          "focused cover title does not start at its beginning");
-   CHECK(!ozone_cover_ticker_index(cover, p_anim, 8, true, true),
+   CHECK(!ozone_cover_ticker_index(cover, p_anim, 8, 80, true, true),
          "focused cover pixel ticker does not start at its beginning");
    p_anim->ticker_idx++;
    p_anim->ticker_pixel_idx += 8;
-   CHECK(!ozone_cover_ticker_index(cover, p_anim, 8, true, false)
-         && !ozone_cover_ticker_index(cover, p_anim, 8, true, true),
+   CHECK(!ozone_cover_ticker_index(cover, p_anim, 8, 80, true, false)
+         && !ozone_cover_ticker_index(cover, p_anim, 8, 80, true, true),
          "cover title moves before its beginning can be read");
    p_anim->ticker_idx += 3;
    p_anim->ticker_pixel_idx += 24;
-   CHECK(ozone_cover_ticker_index(cover, p_anim, 8, true, false) == 2
-         && ozone_cover_ticker_index(cover, p_anim, 8, true, true) == 16,
+   CHECK(ozone_cover_ticker_index(cover, p_anim, 8, 80, true, false) == 2
+         && ozone_cover_ticker_index(cover, p_anim, 8, 80, true, true) == 16,
          "focused cover title does not continue scrolling");
-   ozone_cover_ticker_index(cover, p_anim, 8, false, false);
-   CHECK(!ozone_cover_ticker_index(cover, p_anim, 8, true, false)
-         && !ozone_cover_ticker_index(cover, p_anim, 8, true, true),
+   ozone_cover_ticker_index(cover, p_anim, 8, 80, false, false);
+   CHECK(!ozone_cover_ticker_index(cover, p_anim, 8, 80, true, false)
+         && !ozone_cover_ticker_index(cover, p_anim, 8, 80, true, true),
          "returning cover focus keeps a previous scroll position");
    CHECK(p_anim->ticker_idx == 1004 && p_anim->ticker_pixel_idx == 10032,
          "cover focus resets shared ticker counters");
-   CHECK(!ozone_cover_ticker_index(NULL, p_anim, 8, true, true),
+   CHECK(!ozone_cover_ticker_index(NULL, p_anim, 8, 80, true, true),
          "missing cover state cannot display the title beginning");
+   p_anim->ticker_idx += 4;
+   p_anim->ticker_pixel_idx += 32;
+   CHECK(!ozone_cover_ticker_index(cover, p_anim, 8, 100, true, false)
+         && !ozone_cover_ticker_index(cover, p_anim, 8, 100, true, true),
+         "resizing the title field keeps an old scroll position");
+   p_anim->ticker_idx += 4;
+   p_anim->ticker_pixel_idx += 32;
+   CHECK(!ozone_cover_ticker_index(cover, p_anim, 12, 100, true, false)
+         && !ozone_cover_ticker_index(cover, p_anim, 12, 100, true, true),
+         "changing title font size keeps an old scroll position");
+   p_anim->ticker_idx += 4;
+   p_anim->ticker_pixel_idx += 48;
+   CHECK(ozone_cover_ticker_index(cover, p_anim, 12, 100, true, false) == 2
+         && ozone_cover_ticker_index(cover, p_anim, 12, 100, true, true) == 24,
+         "a stable resized title does not resume scrolling");
    p_anim->ticker_idx = saved_idx;
    p_anim->ticker_pixel_idx = saved_pixel_idx;
    free(cover);

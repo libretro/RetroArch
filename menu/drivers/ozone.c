@@ -462,6 +462,8 @@ typedef struct ozone_cover
    gfx_thumbnail_t image;
    uint64_t ticker_start;
    uint64_t ticker_pixel_start;
+   unsigned ticker_width;
+   unsigned ticker_glyph_width;
    /* Owned with the image, so playlist edits cannot invalidate a frame. */
    char sublabel[NAME_MAX_LENGTH];
    bool current_content;
@@ -6767,7 +6769,7 @@ static unsigned ozone_cover_wrap_sublabel(ozone_handle_t *ozone,
 
 static uint64_t ozone_cover_ticker_index(ozone_cover_t *cover,
       const gfx_animation_t *p_anim, unsigned glyph_width,
-      bool selected, bool smooth)
+      unsigned field_width, bool selected, bool smooth)
 {
    uint64_t index;
    uint64_t delay = smooth ? (uint64_t)glyph_width * 2 : 2;
@@ -6778,9 +6780,12 @@ static uint64_t ozone_cover_ticker_index(ozone_cover_t *cover,
       cover->ticker_selected = false;
       return 0;
    }
-   if (!cover->ticker_selected)
+   if (!cover->ticker_selected || cover->ticker_width != field_width
+         || cover->ticker_glyph_width != glyph_width)
    {
       cover->ticker_selected = true;
+      cover->ticker_width = field_width;
+      cover->ticker_glyph_width = glyph_width;
       cover->ticker_start = p_anim->ticker_idx;
       cover->ticker_pixel_start = p_anim->ticker_pixel_idx;
    }
@@ -6933,7 +6938,8 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
          ticker.font = ozone->fonts.entries_label.font;
          ticker.font_scale = 1.0f;
          ticker.idx = ozone_cover_ticker_index(node->cover, p_anim,
-               ozone->fonts.entries_label.glyph_width, title_selected, true);
+               ozone->fonts.entries_label.glyph_width, text_width,
+               title_selected, true);
          ticker.type_enum = (enum gfx_animation_ticker_type)video_info->menu.ticker_type;
          ticker.spacer = NULL;
          ticker.x_offset = &text_offset;
@@ -6949,7 +6955,8 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
       {
          gfx_animation_ctx_ticker_t plain;
          plain.idx = ozone_cover_ticker_index(node->cover, p_anim,
-               ozone->fonts.entries_label.glyph_width, title_selected, false);
+               ozone->fonts.entries_label.glyph_width, text_width,
+               title_selected, false);
          plain.type_enum = (enum gfx_animation_ticker_type)video_info->menu.ticker_type;
          plain.spacer = NULL;
          plain.selected = title_selected;
