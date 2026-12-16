@@ -378,6 +378,12 @@ enum rdvd_decode_result rdvd_decoder_poll(rdvd_decoder_t *d,
                d->anchor_bytes = 0;
             d->anchor_pts = packet.pes.pts;
             d->anchor_pending = true;
+            /* Some muxers timestamp the continuation of a packed 20/24-bit
+             * group. It cannot be split at that byte; keep the sample clock
+             * until an anchor falls on a complete group boundary. */
+            if (packet.dvd.kind == RDVD_PACKET_LPCM && synchronized &&
+                (d->lpcm.used + d->anchor_bytes) % d->lpcm.block_bytes)
+               d->anchor_pending = false;
          }
          if (packet.dvd.kind == RDVD_PACKET_AC3)
          {

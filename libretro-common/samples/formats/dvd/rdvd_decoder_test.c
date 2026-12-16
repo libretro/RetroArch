@@ -267,6 +267,48 @@ static void audio_anchor(void)
    rdvd_decoder_free(d);
 }
 
+static void lpcm_packed_anchor(void)
+{
+   unsigned bits, split;
+   for (bits = 20; bits <= 24; bits += 4)
+   {
+      unsigned block = bits / 2;
+      for (split = 1; split < block; split++)
+      {
+         uint8_t payload[40], packet[64];
+         size_t bytes;
+         rdvd_decoded_t out;
+         rdvd_decoder_t *d = rdvd_decoder_new(0, 0);
+         CHECK(d != NULL);
+         if (!d) return;
+         memset(payload, 0, sizeof(payload));
+         payload[0] = 0xa0; payload[1] = 1; payload[3] = 4;
+         payload[5] = (uint8_t)(bits == 20 ? 0x41 : 0x81);
+         bytes = pes_pts(packet, 0xbd, payload, 7 + split, 90000);
+         CHECK(rdvd_decoder_feed(d, packet, bytes));
+         CHECK(rdvd_decoder_next(d, &out) == RDVD_DECODE_MORE);
+         /* A timestamp inside the retained packing group must not discard
+          * samples or replace the clock established by the first packet. */
+         bytes = pes_pts(packet, 0xbd, payload, 7 + 2 * block - split, 180000);
+         CHECK(rdvd_decoder_feed(d, packet, bytes));
+         CHECK(rdvd_decoder_next(d, &out) == RDVD_DECODE_AUDIO);
+         CHECK(out.frames == 2 && out.pts == 90000);
+         CHECK(rdvd_decoder_next(d, &out) == RDVD_DECODE_AUDIO);
+         CHECK(out.frames == 2 && out.pts == 90003);
+         CHECK(rdvd_decoder_next(d, &out) == RDVD_DECODE_MORE);
+         /* A subsequent correctly aligned anchor still takes effect. */
+         bytes = pes_pts(packet, 0xbd, payload, 7 + block, 270000);
+         CHECK(rdvd_decoder_feed(d, packet, bytes));
+         CHECK(rdvd_decoder_next(d, &out) == RDVD_DECODE_AUDIO);
+         CHECK(out.frames == 2 && out.pts == 270000);
+         CHECK(rdvd_decoder_next(d, &out) == RDVD_DECODE_MORE);
+         rdvd_decoder_flush(d);
+         CHECK(rdvd_decoder_next(d, &out) == RDVD_DECODE_END);
+         rdvd_decoder_free(d);
+      }
+   }
+}
+
 static void deferred_video(const uint8_t *data, size_t size, uint32_t expected)
 {
    uint8_t *packet = (uint8_t *)malloc(size + 14);
@@ -523,6 +565,7 @@ int main(int argc, char **argv)
    lpcm();
    ac3();
    audio_anchor();
+   lpcm_packed_anchor();
    if (argc > 1)
       file(argv[1], argc > 2);
    printf("DVD native decoder: %u failures\n", failures);
