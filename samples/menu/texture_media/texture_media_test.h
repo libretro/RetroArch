@@ -615,6 +615,16 @@ int main(int argc,char **argv)
             unsigned y = VIDEO_SCALE_H(viewer->last_dims) / 2;
             CHECK("wide preview uses the space beside the list",
                   test_preview_width > right / 3 && test_preview_width < right / 2);
+            materialui_pointer_down(viewer, right * 4 / 5, y, 0, NULL, NULL, 0);
+            test_action(viewer, MENU_ACTION_OK);
+            CHECK("gamepad confirm opens the viewer during a preview press",
+                  test_showing(viewer));
+            test_release(viewer, right * 4 / 5, y);
+            CHECK("the old preview release preserves the gamepad viewer",
+                  test_showing(viewer));
+            if (test_showing(viewer))
+               test_action(viewer, MENU_ACTION_CANCEL);
+            render(menu_st);
             /* A cancelled press may never deliver its release. */
             materialui_pointer_down(viewer, right * 4 / 5, y, 0, NULL, NULL, 0);
             materialui_cancel_pointer_press(viewer);

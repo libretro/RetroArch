@@ -8514,6 +8514,10 @@ static void materialui_show_fullscreen_thumbnails(
 
    /* Enable fullscreen thumbnails */
    mui->fullscreen_thumbnail_selection = selection;
+   /* Confirm can open the viewer before a preview press ends.
+    * Its release still belongs to the browser. */
+   if (mui->pointer_press_active && mui->pointer_press_in_preview)
+      mui->preview_press_cancelled = true;
    mui->flags                         |= MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS;
 }
 
