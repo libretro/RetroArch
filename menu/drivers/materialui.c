@@ -4721,6 +4721,17 @@ static bool materialui_get_selected_thumbnails(
       gfx_thumbnail_t **primary_thumbnail,
       gfx_thumbnail_t **secondary_thumbnail);
 
+/* The menu driver dispatches stationary taps and holds at the
+ * press origin. Keep their feedback on that same target even if
+ * the pointer crosses a divider below the drag threshold. */
+static uint32_t materialui_pointer_target(const materialui_handle_t *mui)
+{
+   if (   (mui->pointer.flags & MENU_INP_PTR_FLG_PRESSED)
+       && !(mui->pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
+      return mui->pointer_start_pos;
+   return mui->pointer.pos;
+}
+
 /* Called on each frame. We use this callback to:
  * - Determine current scroll position
  * - Determine index of first/last on-screen entries
@@ -4735,6 +4746,7 @@ static void materialui_render(void *data,
    float scroll_y_max;
    float overscroll_max;
    bool list_drag_active;
+   uint32_t pointer_target;
    /* c.f. https://gcc.gnu.org/bugzilla/show_bug.cgi?id=323
     * On some platforms (e.g. 32-bit x86 without SSE),
     * gcc can produce inconsistent floating point results
@@ -4880,6 +4892,7 @@ static void materialui_render(void *data,
 
    /* Read pointer state */
    menu_input_get_pointer_state(&mui->pointer);
+   pointer_target = materialui_pointer_target(mui);
    materialui_browser_update(mui, menu_st, false);
    {
       gfx_thumbnail_t *primary = NULL, *secondary = NULL;
@@ -5032,8 +5045,8 @@ static void materialui_render(void *data,
           && (!(mui->flags & MUI_FLAG_SCROLLBAR_DRAGGED))
           && (!(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)))
       {
-         int16_t pointer_x = VIDEO_POS_X(mui->pointer.pos);
-         int16_t pointer_y = VIDEO_POS_Y(mui->pointer.pos);
+         int16_t pointer_x = VIDEO_POS_X(pointer_target);
+         int16_t pointer_y = VIDEO_POS_Y(pointer_target);
 
          /* Check if pointer is within the 'list' region of
           * the window (i.e. exclude header, navigation bar,
@@ -7437,6 +7450,7 @@ MUI_NOINLINE static void materialui_render_entry_touch_feedback(
       unsigned header_height, int x_offset,
       size_t current_selection)
 {
+   uint32_t pointer_target = materialui_pointer_target(mui);
    unsigned video_width  = VIDEO_SCALE_W(video_dims);
    unsigned video_height = VIDEO_SCALE_H(video_dims);
    /* Check whether pointer is currently
@@ -7455,11 +7469,11 @@ MUI_NOINLINE static void materialui_render_entry_touch_feedback(
    if (pointer_active)
       pointer_active =
          (mui->touch_feedback_selection == menu_input->ptr)
-         && ((unsigned)VIDEO_POS_X(mui->pointer.pos) >  mui->landscape_optimization.border_width)
-         && ((unsigned)VIDEO_POS_X(mui->pointer.pos) < video_width - mui->browser_pane_width
+         && ((unsigned)VIDEO_POS_X(pointer_target) >  mui->landscape_optimization.border_width)
+         && ((unsigned)VIDEO_POS_X(pointer_target) < video_width - mui->browser_pane_width
                - mui->landscape_optimization.border_width - VIDEO_SCALE_W(mui->nav_bar_layout_dims))
-         && ((unsigned)VIDEO_POS_Y(mui->pointer.pos) >= header_height)
-         && ((unsigned)VIDEO_POS_Y(mui->pointer.pos) <= video_height - VIDEO_SCALE_H(mui->nav_bar_layout_dims) - mui->status_bar.height);
+         && ((unsigned)VIDEO_POS_Y(pointer_target) >= header_height)
+         && ((unsigned)VIDEO_POS_Y(pointer_target) <= video_height - VIDEO_SCALE_H(mui->nav_bar_layout_dims) - mui->status_bar.height);
 
    /* Touch feedback highlight fades in when pointer
     * is held stationary on a menu entry */
@@ -7539,6 +7553,7 @@ static void materialui_draw_header_action(materialui_handle_t *mui,
       gfx_display_t *disp, void *userdata, unsigned dims, uintptr_t texture,
       int x, math_matrix_4x4 *mat)
 {
+   uint32_t pointer_target = materialui_pointer_target(mui);
    int y = mui->sys_bar_height;
    int size = mui->icon_size;
    bool pressed = (mui->pointer.flags & MENU_INP_PTR_FLG_PRESSED) != 0;
@@ -7546,10 +7561,10 @@ static void materialui_draw_header_action(materialui_handle_t *mui,
    if (mui->pointer.type != MENU_POINTER_DISABLED
          && (pressed || mui->pointer.type == MENU_POINTER_MOUSE)
          && !(mui->pointer.flags & MENU_INP_PTR_FLG_DRAGGED)
-         && VIDEO_POS_X(mui->pointer.pos) >= x
-         && VIDEO_POS_X(mui->pointer.pos) < x + size
-         && VIDEO_POS_Y(mui->pointer.pos) >= y
-         && VIDEO_POS_Y(mui->pointer.pos) < y + size)
+         && VIDEO_POS_X(pointer_target) >= x
+         && VIDEO_POS_X(pointer_target) < x + size
+         && VIDEO_POS_Y(pointer_target) >= y
+         && VIDEO_POS_Y(pointer_target) < y + size)
    {
       float color[16];
       int inset = size / 12;
