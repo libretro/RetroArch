@@ -14305,11 +14305,21 @@ static void ozone_draw_footer(
          && ozone_metadata_override_available(ozone,
                   video_info->menu.left_thumbnails);
 
-   ozone->footer_labels.random_select.show         =
-            (ozone->flags  & OZONE_FLAG_IS_PLAYLIST)
-         || (ozone->flags  & OZONE_FLAG_IS_EXPLORE_LIST)
-         || (ozone->flags  & OZONE_FLAG_CURSOR_IN_SIDEBAR)
-         || (ozone->flags2 & OZONE_FLAG2_IS_PLAYLISTS_TAB);
+   if (ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
+   {
+      size_t tab_selection = (ozone->flags & OZONE_FLAG_CURSOR_MODE)
+            ? ozone_get_onscreen_category_selection(ozone)
+            : ozone->categories_selection_ptr;
+      /* Sidebar random selection excludes the current playlist tab. */
+      ozone->footer_labels.random_select.show = ozone->show_playlist_tabs
+            && ozone->horizontal_list.size
+                  > ((tab_selection > ozone->system_tab_end) ? 1u : 0u);
+   }
+   else
+      ozone->footer_labels.random_select.show =
+               (ozone->flags  & OZONE_FLAG_IS_PLAYLIST)
+            || (ozone->flags  & OZONE_FLAG_IS_EXPLORE_LIST)
+            || (ozone->flags2 & OZONE_FLAG2_IS_PLAYLISTS_TAB);
 
    ozone->footer_labels.cycle_thumbnails.show      =
             ozone->footer_labels.fullscreen_thumbnails.show
