@@ -4094,6 +4094,74 @@ static uint64_t ozone_sidebar_ticker_index(ozone_handle_t *ozone,
    return index > delay ? index - delay : 0;
 }
 
+/* Keep the end of a clipped playlist name when its visible beginning also
+ * describes a neighbour. Once a selected ticker moves, show it normally. */
+static void ozone_sidebar_distinguish_name(const file_list_t *list, size_t i,
+      char *text, size_t capacity, font_data_t *font, unsigned width)
+{
+   const ozone_node_t *node = (const ozone_node_t*)list->list[i].userdata;
+   const char *name = node->console_name;
+   const char *suffix;
+   size_t visible = strlen(text);
+   size_t chars, tail_chars, head, tail, length;
+   size_t j;
+
+   if (!visible || !name || !(node->attr & OZONE_NODE_BORROWED_NAME_BIT)
+         || string_is_equal(text, name))
+      return;
+   if (visible >= 3 && !strcmp(text + visible - 3, "..."))
+      visible -= 3;
+   while (visible && text[visible - 1] == ' ')
+      visible--;
+   if (!visible || strncmp(name, text, visible))
+      return;
+   for (j = i ? i - 1 : i; j < list->size && j <= i + 1; j++)
+   {
+      const ozone_node_t *other = (const ozone_node_t*)list->list[j].userdata;
+      if (j != i && other && other->console_name
+            && !strncmp(name, other->console_name, visible)
+            && !string_is_equal(name, other->console_name))
+         break;
+   }
+   if (j == list->size || j > i + 1)
+      return;
+
+   chars = utf8len(text);
+   if (chars < 7)
+      return;
+   tail_chars = (chars - 3) / 2;
+   length = strlen(name);
+   suffix = name + length;
+   for (j = 0; j < tail_chars && suffix > name; j++)
+   {
+      do
+         suffix--;
+      while (suffix > name && ((unsigned char)*suffix & 0xc0) == 0x80);
+   }
+   tail = (size_t)(name + length - suffix);
+   head = utf8skip(text, chars - 3 - tail_chars) - text;
+   /* In smooth mode glyphs can have different advances. Trim the head
+    * until the replacement also fits the actual pixel budget. */
+   if (tail + 3 >= capacity || (font &&
+         font_driver_get_message_width(font, suffix, tail, 1.0f)
+         + font_driver_get_message_width(font, "...", 3, 1.0f) > (int)width))
+      return;
+   for (;;)
+   {
+      if (head + 3 + tail < capacity)
+      {
+         memcpy(text + head, "...", 3);
+         memcpy(text + head + 3, suffix, tail + 1);
+         if (!head || !font || font_driver_get_message_width(font, text,
+                  head + 3 + tail, 1.0f) <= (int)width)
+            break;
+      }
+      do
+         head--;
+      while (head && ((unsigned char)text[head] & 0xc0) == 0x80);
+   }
+}
+
 OZONE_NOINLINE static void ozone_draw_sidebar(
       ozone_handle_t *ozone,
       const uintptr_t *icons_tex,
@@ -4560,6 +4628,11 @@ OZONE_NOINLINE static void ozone_draw_sidebar(
 
                gfx_animation_ticker(&ticker);
             }
+            if (!selected || (use_smooth_ticker ? !ticker_smooth.idx : !ticker.idx))
+               ozone_sidebar_distinguish_name(&ozone->horizontal_list, i,
+                     console_title, sizeof(console_title),
+                     use_smooth_ticker ? ozone->fonts.sidebar.font : NULL,
+                     ticker_field_width);
          }
 
          gfx_display_draw_text_hp(

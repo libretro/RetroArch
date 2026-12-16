@@ -959,6 +959,34 @@ static void check_header_ticker(ozone_handle_t *ozone)
    p_anim->ticker_pixel_idx = saved_pixel_idx;
 }
 
+static void check_sidebar_label_collision(void)
+{
+   struct item_file entries[2] = {{0}};
+   ozone_node_t nodes[2] = {{0}};
+   file_list_t list = {0};
+   char text[64] = "PlayStation Por...";
+   list.list = entries;
+   list.size = 2;
+   entries[0].userdata = &nodes[0];
+   entries[1].userdata = &nodes[1];
+   nodes[0].attr = nodes[1].attr = OZONE_NODE_BORROWED_NAME_BIT;
+   nodes[0].console_name = "PlayStation Portable";
+   nodes[1].console_name = "PlayStation Portable - Minis";
+   ozone_sidebar_distinguish_name(&list, 1, text, sizeof(text), NULL, 0);
+   CHECK(strstr(text, "Minis") && strlen(text) == strlen("PlayStation Por..."),
+         "clipped sidebar label lost the distinguishing suffix");
+   nodes[0].console_name = "Game Boy";
+   strlcpy_lit(text, "PlayStation Por...", sizeof(text));
+   ozone_sidebar_distinguish_name(&list, 1, text, sizeof(text), NULL, 0);
+   CHECK(!strcmp(text, "PlayStation Por..."), "unrelated neighbour changed sidebar text");
+   nodes[0].console_name = "Console Edition Alpha";
+   nodes[1].console_name = "Console Edition Caf\xc3\xa9";
+   strlcpy_lit(text, "Console Ed...", sizeof(text));
+   ozone_sidebar_distinguish_name(&list, 1, text, sizeof(text), NULL, 0);
+   CHECK(strstr(text, "Caf\xc3\xa9") && utf8len(text) == 13,
+         "middle ellipsis split a multibyte playlist name");
+}
+
 static void check_sidebar_ticker(ozone_handle_t *ozone)
 {
    gfx_animation_t *p_anim = anim_get_ptr();
@@ -1382,6 +1410,7 @@ int main(void)
    check_more_hover(ozone);
    check_more_ticker(ozone);
    check_sidebar_ticker(ozone);
+   check_sidebar_label_collision();
    check_header_ticker(ozone);
    check_unicode_headers(ozone);
    check_playlist_header_icon(ozone);
