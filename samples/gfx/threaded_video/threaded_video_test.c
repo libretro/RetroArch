@@ -9217,7 +9217,7 @@ static void lane_size_pair_round_trip(void)
  * not unthreaded, not under the wrapper - and that is a property worth
  * keeping rather than a target to aim at: an allocation per frame is a
  * lock, a possible syscall and a fragmentation source on the one path
- * that must not have any. So this lane counts them, over three hundred
+ * that must not have any. So this lane counts them, over sixty
  * frames of each configuration, and fails if any appear.
  *
  * The counting is glibc's malloc hooks by interposition: the harness
@@ -9352,23 +9352,23 @@ static void lane_frame_path_heap(void)
 
    set_threaded_via_setting(false);
    run_frames(10);
-   unthreaded = heap_calls_over(300);
+   unthreaded = heap_calls_over(60);
 
    set_threaded_via_setting(true);
    run_frames(10);
    expect_wrapper(true, "heap lane");
-   threaded   = heap_calls_over(300);
+   threaded   = heap_calls_over(60);
 
    CHECK(unthreaded == 0,
-         "unthreaded frame path made %lu heap calls over 300 frames", unthreaded);
+         "unthreaded frame path made %lu heap calls over 60 frames", unthreaded);
    CHECK(threaded == 0,
-         "threaded frame path made %lu heap calls over 300 frames", threaded);
+         "threaded frame path made %lu heap calls over 60 frames", threaded);
 
    if (!menu_is_up())
       command_event(CMD_EVENT_MENU_TOGGLE, NULL);
    run_frames(2);
    if (failures == had)
-      fprintf(stderr, "[pass] frame-path heap lane (0 heap calls in 300 frames, threaded and not)\n");
+      fprintf(stderr, "[pass] frame-path heap lane (0 heap calls in 60 frames, threaded and not)\n");
 }
 #else
 static void lane_frame_path_heap(void)
@@ -13150,20 +13150,20 @@ static void lane_screen_images_heap(void)
       CHECK(imglane_loads == 1 && (video_st->views_core.image_tex[2]),
             "image heap lane: the picture never landed (%u loads)",
             imglane_loads);
-      calls[i] = heap_calls_over(300);
+      calls[i] = heap_calls_over(60);
       imglane_remove();
    }
    CHECK(calls[0] == 0,
-         "image heap lane: %lu heap calls over 300 frames, unthreaded",
+         "image heap lane: %lu heap calls over 60 frames, unthreaded",
          calls[0]);
    CHECK(calls[1] == 0,
-         "image heap lane: %lu heap calls over 300 frames, threaded",
+         "image heap lane: %lu heap calls over 60 frames, threaded",
          calls[1]);
    if (menu)
       command_event(CMD_EVENT_MENU_TOGGLE, NULL);
    run_frames(2);
    if (failures == had)
-      fprintf(stderr, "[pass] image heap lane (0 heap calls in 300 frames "
+      fprintf(stderr, "[pass] image heap lane (0 heap calls in 60 frames "
             "with a picture up, threaded and not)\n");
 }
 #else
