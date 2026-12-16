@@ -1179,16 +1179,35 @@ int main(int argc,char **argv)
                materialui_pointer_up(viewer, 0, 0, 0, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
             }
          }
+         /* A temporarily short list hides the thumb, but the same
+          * press still owns it if more results arrive before release. */
+         viewer->content_height = 0.0f;
+         materialui_scrollbar_init(viewer, dims, header);
+         CHECK("hidden scrollbar retains capture without throttling thumbnails",
+               !(viewer->flags & MUI_FLAG_SCROLLBAR_ACTIVE)
+               && (viewer->flags & MUI_FLAG_SCROLLBAR_DRAGGED)
+               && gfx_thumb_get_ptr()->stream_delay == viewer->thumbnail_stream_delay);
+         viewer->content_height = 1800.0f;
+         materialui_scrollbar_init(viewer, dims, header);
+         viewer->scroll_y = viewer->pointer_start_scroll_y;
+         materialui_update_scrollbar(viewer, dims, header, 0);
+         CHECK("returning scrollbar restores the lower grab margin and throttling",
+               (viewer->flags & MUI_FLAG_SCROLLBAR_ACTIVE)
+               && materialui_abs_float((float)viewer->scrollbar.y
+                  + viewer->scrollbar.height + 12.0f - grab_y) <= 1.0f
+               && gfx_thumb_get_ptr()->stream_delay == MUI_THUMBNAIL_STREAM_DELAY_SCROLLBAR_DRAG);
+         viewer->content_height = 0.0f;
+         materialui_scrollbar_init(viewer, dims, header);
+         menu_st->input_state.pointer.y_accel = 8.0f;
+         materialui_pointer_up(viewer, 320, grab_y, 0, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+         CHECK("hidden scrollbar consumes release without launching the movie",
+               !(viewer->flags & MUI_FLAG_SCROLLBAR_DRAGGED)
+               && !viewer->pointer_press_active && !viewer->transition_alpha_lock
+               && !test_showing(viewer) && menu_st->input_state.pointer.y_accel == 0.0f
+               && gfx_thumb_get_ptr()->stream_delay == viewer->thumbnail_stream_delay);
          viewer->margin = margin;
          viewer->scroll_y = scroll;
          viewer->last_dims = old_dims;
-         viewer->content_height = 0.0f;
-         materialui_scrollbar_init(viewer, dims, header);
-         CHECK("disappearing scrollbar restores thumbnail timing",
-               gfx_thumb_get_ptr()->stream_delay == viewer->thumbnail_stream_delay);
-         materialui_pointer_up(viewer, 0, 0, 0, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
-         CHECK("release clears the old scrollbar drag",
-               !(viewer->flags & MUI_FLAG_SCROLLBAR_DRAGGED));
          viewer->scrollbar = bar;
          viewer->content_height = height;
          viewer->dip_base_unit_size = step;
