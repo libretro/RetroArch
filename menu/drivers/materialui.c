@@ -4949,9 +4949,12 @@ static void materialui_render(void *data,
        * post-release inertial scrolling */
       else if (!(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS))
       {
-         if (   (mui->pointer.flags & MENU_INP_PTR_FLG_PRESSED)
-             && (mui->pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
+         if (list_drag_active)
          {
+            /* Scrolling cancels the press. Do not fade the pressed
+             * highlight over moving entries or resume it on release. */
+            mui->touch_feedback_alpha = 0.0f;
+            mui->flags &= ~MUI_FLAG_TOUCH_FEEDBACK_UPDATE_SELECTION;
             mui->flags              &= ~MUI_FLAG_OVERSCROLL_ACTIVE;
             mui->overscroll_velocity = 0.0f;
             mui->scroll_y = materialui_apply_overscroll(
