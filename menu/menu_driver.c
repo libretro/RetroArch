@@ -6280,10 +6280,13 @@ unsigned menu_event(
             &headset_hw_state);
 #endif
 
-      /* Mouse motion alone must not release a touch at the mouse
-       * position. Keep the touch through its release frame. */
-      if (was_pressed && menu_input->pointer.type == MENU_POINTER_TOUCHSCREEN
-            && mouse_hw_state.flags == MENU_INP_PTR_FLG_ACTIVE)
+      /* A mouse move must not mask a quick tap. When a press is
+       * already in progress, preserve its device through release
+       * since a mouse button release also sets ACTIVE alone. */
+      if (mouse_hw_state.flags == MENU_INP_PTR_FLG_ACTIVE
+            && (was_pressed
+               ? menu_input->pointer.type == MENU_POINTER_TOUCHSCREEN
+               : (touchscreen_hw_state.flags & MENU_INP_PTR_FLG_PRESS_SELECT)))
          mouse_hw_state.flags = 0;
 
       /* Mouse buttons and scrolling still take precedence. */

@@ -494,6 +494,18 @@ static void lane_reenable_touch(void)
       click(true, 3);
    CHECK(point_at((unsigned)row), "mouse did not regain control after touch release");
 
+   /* A quick tap can last just one poll while the mouse moves. */
+   held.y = 0;
+   held.touch = true;
+   frames(1);
+   CHECK(menu_state_get_ptr()->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN,
+         "mouse motion masked the initial touch");
+   held.touch = false;
+   frames(10);
+   CHECK(stack_depth() == depth + 1, "mouse motion swallowed a quick tap");
+   if (stack_depth() > depth)
+      click(true, 3);
+
    held.touch = true;
    frames(3);
    settings->bools.menu_mouse_enable = false;
