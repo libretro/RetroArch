@@ -1339,7 +1339,14 @@ static void audio_toolbar(bool shaders)
    player.state.seekable = false;
    CHECK(gfx_media_controls_update(&controls, &target, 640, 480, 2));
    CHECK(controls.focus == 7);
+   /* A state refresh during input must not turn Settings into Audio. */
    player.state.seekable = true;
+   CHECK(gfx_media_controls_action(&controls, GFX_MEDIA_SETTINGS, 2));
+   CHECK(opened == 1 && !audio_calls);
+   opened = 0;
+   gfx_media_controls_publish(&controls, &mailbox);
+   CHECK(gfx_media_controls_consume(&mailbox, &view));
+   CHECK(!view.audio_tracks);
    CHECK(gfx_media_controls_update(&controls, &target, 640, 480, 2));
    CHECK(controls.focus == 8);
    if (shaders)

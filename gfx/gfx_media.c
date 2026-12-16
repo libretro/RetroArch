@@ -402,6 +402,14 @@ static unsigned gfx_media_base_buttons(const gfx_media_target_t *target)
    return target->image ? 0 : target->settings ? 7 : target->step ? 6 : 4;
 }
 
+/* Input can refresh seekability between layout updates. Dispatch and
+ * draw the audio selector only in a slot reserved by the current layout. */
+static bool gfx_media_has_audio_button(const gfx_media_controls_t *c)
+{
+   return c->layout.button_count > gfx_media_base_buttons(&c->target)
+      + (c->target.subtitle_tracks ? 1u : 0u) + (c->target.shaders ? 1u : 0u);
+}
+
 /* Audio, Subtitles and Shaders are appended in that order. Keep the
  * selected action when an earlier button appears or disappears. */
 static unsigned gfx_media_remap_focus(const gfx_media_controls_t *c,
@@ -557,10 +565,12 @@ static bool gfx_media_button(gfx_media_controls_t *c, unsigned button, int64_t n
             && !c->target.seek(c->target.user, 0, now)) return false;
       return c->target.pause(c->target.user, !c->playback.paused, now);
    }
-   if (c->playback.seekable && gfx_media_audio_count(&c->target) > 1
-         && button + (c->target.subtitle_tracks ? 2 : 1) + (c->target.shaders ? 1 : 0) == c->layout.button_count)
+   if (button == gfx_media_base_buttons(&c->target) && gfx_media_has_audio_button(c))
    {
-      unsigned i, current = gfx_media_audio_current(&c->target);
+      unsigned i, current;
+      if (!c->playback.seekable || gfx_media_audio_count(&c->target) < 2)
+         return false;
+      current = gfx_media_audio_current(&c->target);
       for (i = 0; i < c->target.audio_track_count; i++)
       {
          current = current + 1 < c->target.audio_track_count ? current + 1 : 0;
@@ -790,7 +800,7 @@ void gfx_media_controls_publish(const gfx_media_controls_t *c, gfx_media_mailbox
       v->subtitle_tracks = c->target.subtitle_tracks;
       v->shaders = c->target.shaders != NULL;
       v->image = c->target.image;
-      v->audio_tracks = c->playback.seekable && gfx_media_audio_count(&c->target) > 1;
+      v->audio_tracks = gfx_media_has_audio_button(c);
       if (c->target.select_audio && c->target.audio_tracks && c->target.audio_track_count)
       {
          unsigned current = gfx_media_audio_current(&c->target);
