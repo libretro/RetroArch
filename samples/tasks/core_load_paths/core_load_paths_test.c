@@ -32,6 +32,7 @@
 #include "../../../frontend/frontend.h"
 #include "../../../frontend/frontend_driver.h"
 #include "../../../menu/menu_cbs.h"
+#include "../../../menu/menu_displaylist.h"
 #include "../../../menu/menu_driver.h"
 #include "../../../menu/menu_entries.h"
 #include "../../../menu/menu_setting.h"
@@ -3051,6 +3052,49 @@ static void session_park_close(content_ctx_info_t *info, const char *const *roms
       core_warning_choose(CORE_WARNING_CANCEL);
    pump(30);
 }
+
+static const char *session_park_top_label(void)
+{
+   const char *label = NULL;
+   menu_entries_get_last_stack(NULL, &label, NULL, NULL, NULL);
+   return label ? label : "";
+}
+
+static size_t session_park_find_start(void)
+{
+   file_list_t *buf = MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0);
+   size_t i;
+   if (!buf)
+      return (size_t)-1;
+   for (i = 0; i < buf->size; i++)
+   {
+      menu_file_list_cbs_t *cbs =
+         (menu_file_list_cbs_t*)buf->list[i].actiondata;
+      if (cbs && cbs->enum_idx == MENU_ENUM_LABEL_SESSION_START)
+         return i;
+   }
+   return (size_t)-1;
+}
+
+static bool session_park_press_start(void)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   size_t row                 = session_park_find_start();
+   menu_entry_t *entry;
+   if (row == (size_t)-1)
+      return false;
+   entry = (menu_entry_t*)calloc(1, sizeof(*entry));
+   if (!entry)
+      return false;
+   menu_st->selection_ptr  = row;
+   entry->enum_idx         = MSG_UNKNOWN;
+   entry->flags           |= MENU_ENTRY_FLAG_PATH_ENABLED
+                           | MENU_ENTRY_FLAG_LABEL_ENABLED;
+   menu_entry_get(entry, 0, row, NULL, false);
+   menu_entry_action(entry, row, MENU_ACTION_OK);
+   free(entry);
+   return true;
+}
 #endif
 
 static void mode_session_park(void)
@@ -3183,6 +3227,98 @@ static void mode_session_park(void)
          && same_path(core_session_rom(1), roms2[1]),
          "session park: Load Once did not preserve both session ROMs");
    CHECK(bad_runs(), "session park: untrusted core did not run");
+
+   /* Menu-initiated parked session with firmware + untrusted core:
+    * Cancel preserves staged ROMs and keeps Start Session (no Quick Menu);
+    * Load Once preserves d->after (FIRMWARE_ASKED), starts 2-ROM session,
+    * and clears staged ROMs via callback on success. */
+   {
+      unsigned boxes_before;
+      unsigned i;
+
+      warn_reset();
+      if (!(menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE))
+         command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+      menu_session_setup_clear_roms();
+      menu_session_setup_set_core(fwb_core, NULL);
+      menu_session_setup_set_rom(0, game);
+      menu_session_setup_set_rom(1, other);
+      CHECK(generic_action_ok_displaylist_push("", NULL, "", 0, 0, 0,
+               ACTION_OK_DL_SESSION_SETUP) == 0,
+            "session park: could not open Start Session menu");
+      fw_pump(3);
+      CHECK(string_is_equal(session_park_top_label(),
+               MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP_STR),
+            "session park: Start Session not on top");
+      CHECK(session_park_press_start(),
+            "session park: Start Session entry missing");
+
+      CHECK(fw_wait_box(600), "session park: no firmware box on menu launch");
+      fw_answer(MENU_ACTION_OK);
+      CHECK(wait_for(warning_up, 600),
+            "session park: no Security Warning after firmware OK");
+      CHECK(wait_for(is_dummy, 120),
+            "session park: menu launch did not fall back to dummy core");
+      for (i = 0; i < 600 && task_content_load_pending(); i++)
+         fw_pump(1);
+      CHECK(menu_session_setup_count() == 2,
+            "session park: staged ROMs lost while parked");
+      CHECK(string_is_equal(session_park_top_label(),
+               MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP_STR)
+            && !(menu_state_get_ptr()->flags & MENU_ST_FLAG_PENDING_QUICK_MENU),
+            "session park: refused launch flushed Quick Menu");
+
+      check_shown(1, "session park: menu warning screen did not stay");
+      CHECK(answer(CORE_WARNING_CANCEL), "session park: menu Cancel not taken");
+      fw_pump(30);
+      CHECK(!warning_up(), "session park: warning stayed after menu Cancel");
+      CHECK(core_session_pending() == 0 && is_dummy(),
+            "session park: menu Cancel leaked session");
+      CHECK(menu_session_setup_count() == 2
+            && same_path(menu_session_setup_get_rom(0), game)
+            && same_path(menu_session_setup_get_rom(1), other),
+            "session park: Cancel did not preserve staged ROMs");
+      CHECK(string_is_equal(session_park_top_label(),
+               MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP_STR)
+            && !(menu_state_get_ptr()->flags & MENU_ST_FLAG_PENDING_QUICK_MENU),
+            "session park: Cancel flushed Quick Menu");
+
+      /* Re-trigger Start Session from menu, confirm firmware once, then Load Once */
+      CHECK(session_park_press_start(),
+            "session park: Start Session entry missing after Cancel");
+      CHECK(fw_wait_box(600), "session park: no firmware box on retry");
+      fw_answer(MENU_ACTION_OK);
+      boxes_before = fw_boxes;
+      CHECK(wait_for(warning_up, 600),
+            "session park: no Security Warning on retry");
+      CHECK(wait_for(is_dummy, 120),
+            "session park: retry did not fall back to dummy core");
+      fw_pump(30);
+      check_shown(1, "session park: retry warning screen did not stay");
+      CHECK(answer(CORE_WARNING_LOAD_ONCE),
+            "session park: menu Load Once not taken");
+      for (i = 0; i < 600 && !session_up_ready(); i++)
+      {
+         CHECK(!fw_box_up(),
+               "session park: Load Once re-asked firmware (d->after dropped)");
+         fw_pump(1);
+      }
+      CHECK(session_up_ready(),
+            "session park: menu Load Once did not bring up 2-ROM session");
+      CHECK(fw_boxes == boxes_before,
+            "session park: firmware boxes grew after Load Once");
+      CHECK(core_session_pending() == 2
+            && same_path(core_session_rom(0), game)
+            && same_path(core_session_rom(1), other),
+            "session park: menu Load Once session ROM mismatch");
+      CHECK(runs(fwb_core),
+            "session park: menu Load Once did not run fwb_core");
+      CHECK(menu_session_setup_count() == 0,
+            "session park: staged ROMs not cleared on Load Once success");
+      CHECK(!string_is_equal(session_park_top_label(),
+               MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP_STR),
+            "session park: Quick Menu flush did not pop Start Session");
+   }
    CHECK(task_push_load_contentless_core_from_menu(good_core),
          "session park Close: could not clear Load Once");
    CHECK(wait_for(is_plain, 600),
@@ -3243,7 +3379,8 @@ int main(int argc, char *argv[])
                        || string_is_equal(mode, "startup-outside");
    bool verbatim_dot    = string_is_equal(mode, "startup-verbatim-dot");
    bool fw_mode         = string_starts_with_size(mode, "fw-",
-         STRLEN_CONST("fw-"));
+         STRLEN_CONST("fw-"))
+                       || string_is_equal(mode, "session-park");
    bool inited;
    unsigned n;
    size_t i;

@@ -23,6 +23,7 @@
 
 #include "../menu_driver.h"
 #include "../menu_cbs.h"
+#include "../menu_displaylist.h"
 #include "../menu_input.h"
 #include "../menu_setting.h"
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
@@ -926,6 +927,30 @@ static int action_start_core_set_standalone_exempt(
    return 0;
 }
 
+static int action_start_session_slot_clear(
+      const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   if (type >= MENU_SETTINGS_SESSION_SLOT_BASE
+         && type <= MENU_SETTINGS_SESSION_SLOT_LAST)
+      menu_session_setup_clear_rom(type - MENU_SETTINGS_SESSION_SLOT_BASE);
+   menu_st->flags &= ~MENU_ST_FLAG_PREVENT_POPULATE;
+   menu_st->flags |=  MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   return 0;
+}
+
+static int action_start_session_core_clear(
+      const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   menu_session_setup_clear_core();
+   menu_st->flags &= ~MENU_ST_FLAG_PREVENT_POPULATE;
+   menu_st->flags |=  MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   return 0;
+}
+
 static int action_start_lookup_setting(
       const char *path, const char *label,
       unsigned type, size_t idx, size_t entry_idx)
@@ -942,6 +967,12 @@ static int menu_cbs_init_bind_start_compare_label(menu_file_list_cbs_t *cbs)
          case MENU_ENUM_LABEL_CORE_LIST:
          case MENU_ENUM_LABEL_CORE_LIST_UNLOAD:
             BIND_ACTION_START(cbs, action_start_load_core);
+            break;
+         case MENU_ENUM_LABEL_SESSION_ADD_ROM:
+            BIND_ACTION_START(cbs, action_start_session_slot_clear);
+            break;
+         case MENU_ENUM_LABEL_SESSION_CORE:
+            BIND_ACTION_START(cbs, action_start_session_core_clear);
             break;
          case MENU_ENUM_LABEL_RESTART_CONTENT:
             BIND_ACTION_START(cbs, action_start_restart_content);
@@ -1114,10 +1145,18 @@ static int menu_cbs_init_bind_start_compare_type(menu_file_list_cbs_t *cbs,
    {
       BIND_ACTION_START(cbs, action_start_core_setting);
    }
+   else if (   (type >= MENU_SETTINGS_SESSION_SLOT_BASE)
+            && (type <= MENU_SETTINGS_SESSION_SLOT_LAST))
+   {
+      BIND_ACTION_START(cbs, action_start_session_slot_clear);
+   }
    else
    {
       switch (type)
       {
+         case MENU_SETTINGS_SESSION_CORE:
+            BIND_ACTION_START(cbs, action_start_session_core_clear);
+            break;
          case FILE_TYPE_PLAYLIST_COLLECTION:
             BIND_ACTION_START(cbs, action_ok_push_playlist_manager_settings);
             break;

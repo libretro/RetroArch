@@ -24,6 +24,7 @@
 #include "../menu_driver.h"
 #include "../../gfx/gfx_animation.h"
 #include "../menu_cbs.h"
+#include "../menu_displaylist.h"
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
 #include "../menu_shader.h"
 #endif
@@ -2138,6 +2139,45 @@ static size_t menu_action_setting_disp_set_label_input_pad_item(
    return 0;
 }
 
+static size_t menu_action_setting_disp_set_label_session_core(
+      file_list_t* list,
+      unsigned *w, unsigned type, unsigned i,
+      const char *label,
+      char *s, size_t len,
+      const char *path,
+      char *s2, size_t len2)
+{
+   const char *core_name = menu_session_setup_get_core_name();
+   *w = 19;
+   if (path && *path)
+      strlcpy(s2, path, len2);
+   if (core_name && *core_name)
+      return strlcpy(s, core_name, len);
+   return strlcpy(s,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SESSION_NOT_SELECTED), len);
+}
+
+static size_t menu_action_setting_disp_set_label_session_rom(
+      file_list_t* list,
+      unsigned *w, unsigned type, unsigned i,
+      const char *label,
+      char *s, size_t len,
+      const char *path,
+      char *s2, size_t len2)
+{
+   unsigned slot   = (type >= MENU_SETTINGS_SESSION_SLOT_BASE
+         && type <= MENU_SETTINGS_SESSION_SLOT_LAST)
+      ? (type - MENU_SETTINGS_SESSION_SLOT_BASE) : 0;
+   const char *rom = menu_session_setup_get_rom(slot);
+   *w = 19;
+   if (path && *path)
+      strlcpy(s2, path, len2);
+   if (rom && *rom)
+      return strlcpy(s, menu_session_setup_rom_basename(rom), len);
+   return strlcpy(s,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SESSION_EMPTY), len);
+}
+
 /* A screen's Display, as published: a list can draw on another thread */
 static size_t menu_action_setting_disp_set_label_video_screen_settings(
       file_list_t* list,
@@ -2574,6 +2614,14 @@ static int menu_cbs_init_bind_get_string_representation_compare_label(
             BIND_ACTION_GET_VALUE(cbs,
                   menu_action_setting_disp_set_label_manual_content_scan_core_name);
             break;
+         case MENU_ENUM_LABEL_SESSION_CORE:
+            BIND_ACTION_GET_VALUE(cbs,
+                  menu_action_setting_disp_set_label_session_core);
+            break;
+         case MENU_ENUM_LABEL_SESSION_ADD_ROM:
+            BIND_ACTION_GET_VALUE(cbs,
+                  menu_action_setting_disp_set_label_session_rom);
+            break;
 #ifdef HAVE_NETWORKING
          case MENU_ENUM_LABEL_CORE_UPDATER_ENTRY:
             BIND_ACTION_GET_VALUE(cbs,
@@ -2706,6 +2754,11 @@ static int menu_cbs_init_bind_get_string_representation_compare_type(
          MENU_SETTINGS_INPUT_PLAYS_AS_END,
          menu_action_setting_disp_set_label_input_plays_as
       },
+      {
+         MENU_SETTINGS_SESSION_SLOT_BASE,
+         MENU_SETTINGS_SESSION_SLOT_LAST,
+         menu_action_setting_disp_set_label_session_rom
+      },
    };
 
    for (i = 0; i < ARRAY_SIZE(info_list); i++)
@@ -2719,6 +2772,10 @@ static int menu_cbs_init_bind_get_string_representation_compare_type(
 
    switch (type)
    {
+      case MENU_SETTINGS_SESSION_CORE:
+         BIND_ACTION_GET_VALUE(cbs,
+               menu_action_setting_disp_set_label_session_core);
+         break;
       case FILE_TYPE_CORE:
       case FILE_TYPE_DIRECT_LOAD:
          BIND_ACTION_GET_VALUE(cbs,

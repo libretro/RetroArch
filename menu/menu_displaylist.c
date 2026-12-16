@@ -874,7 +874,8 @@ static int filebrowser_append_row(file_list_t *info_list,
                ? FILE_TYPE_VIDEO_FONT
                : (enum msg_file_type)type_default;
 
-         if (   type == DISPLAYLIST_CORES_DETECTED
+         if (   (type == DISPLAYLIST_CORES_DETECTED
+                 || filebrowser_type == FILEBROWSER_SELECT_FILE_SESSION)
              && path_extension_is_compressed(ext))
             file_type = FILE_TYPE_CARCHIVE;
          break;
@@ -887,7 +888,8 @@ static int filebrowser_append_row(file_list_t *info_list,
 
    /* Content Location picks media files as scan content */
    if (     (builtin_mediaplayer_enable || builtin_imageviewer_enable)
-         && filebrowser_type != FILEBROWSER_MANUAL_SCAN_DIR)
+         && filebrowser_type != FILEBROWSER_MANUAL_SCAN_DIR
+         && filebrowser_type != FILEBROWSER_SELECT_FILE_SESSION)
    {
       switch (path_type)
       {

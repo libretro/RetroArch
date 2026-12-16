@@ -1299,6 +1299,10 @@ static int menu_cbs_init_bind_left_compare_label(menu_file_list_cbs_t *cbs,
          {
             case MENU_ENUM_LABEL_SUBSYSTEM_ADD:
             case MENU_ENUM_LABEL_SUBSYSTEM_LOAD:
+            case MENU_ENUM_LABEL_SESSION_CORE:
+            case MENU_ENUM_LABEL_SESSION_ADD_ROM:
+            case MENU_ENUM_LABEL_SESSION_CLEAR:
+            case MENU_ENUM_LABEL_SESSION_START:
             case MENU_ENUM_LABEL_CONNECT_NETPLAY_ROOM:
             case MENU_ENUM_LABEL_EXPLORE_ITEM:
             case MENU_ENUM_LABEL_CONTENTLESS_CORE:

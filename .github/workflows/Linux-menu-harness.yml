@@ -571,7 +571,7 @@ jobs:
             HARNESS_STATE_REVIEW=$lane ./samples/tasks/content_load/content_load_test
           done
           for lane in close-core close-main session-load session-quit \
-            session-close-invalid session-close-valid session-config \
+            session-close-invalid session-close-valid session-config session-menu \
             session-core-file content-reply; do
             HARNESS_STATE_REVIEW=$lane HARNESS_REVIEW_THREADED=1 ./samples/tasks/content_load/content_load_test
           done
