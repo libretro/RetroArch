@@ -10336,7 +10336,9 @@ static enum menu_action ozone_more_input(ozone_handle_t *ozone,
          return ozone->more_items[ozone->more_selection].action;
       case MENU_ACTION_CANCEL:
          ozone->more_open = false;
-         return MENU_ACTION_NOOP;
+         ozone->flags &= ~OZONE_FLAG_CURSOR_MODE;
+         /* Restore spoken focus without applying Back to the covered menu. */
+         return MENU_ACTION_ACCESSIBILITY_SPEAK_LABEL;
       case MENU_ACTION_SEARCH:
       case MENU_ACTION_SCAN:
       case MENU_ACTION_INFO:
@@ -16311,7 +16313,7 @@ static int ozone_pointer_up(void *userdata,
          }
          else if ((int)x < ozone->more_x || (int)x >= ozone->more_x + ozone->more_width
                || (int)y < ozone->more_y || (int)y >= ozone->more_y + ozone->more_height)
-            ozone->more_open = false;
+            return ozone_menu_entry_action(ozone, entry, selection, MENU_ACTION_CANCEL);
       }
       return 0;
    }

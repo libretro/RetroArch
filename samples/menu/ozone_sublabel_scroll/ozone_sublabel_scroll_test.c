@@ -70,6 +70,12 @@ bool ozone_harness_speak(bool enabled, unsigned rate, const char *text, int prio
 }
 #endif
 
+#ifdef HAVE_ACCESSIBILITY
+static bool ozone_harness_focus_speak(int rate, const char *text, int priority)
+{
+   return ozone_harness_speak(true, (unsigned)rate, text, priority);
+}
+#endif
 static unsigned failures       = 0;
 static retro_time_t anim_clock = 1000000;
 static unsigned harness_dims   = 0;
@@ -528,7 +534,8 @@ int main(int argc, char *argv[])
       CHECK(ozone_more_input(ozone, menu_st, MENU_ACTION_OK) == MENU_ACTION_INFO
             && !ozone->more_open, "panel confirmation loses binding", 0, 0);
       CHECK(ozone_open_more(ozone, menu_st), "More does not reopen", 0, 0);
-      CHECK(ozone_more_input(ozone, menu_st, MENU_ACTION_CANCEL) == MENU_ACTION_NOOP
+      CHECK(ozone_more_input(ozone, menu_st, MENU_ACTION_CANCEL)
+            == MENU_ACTION_ACCESSIBILITY_SPEAK_LABEL
             && !ozone->more_open, "Back does not dismiss panel", 0, 0);
       CHECK(ozone_open_more(ozone, menu_st), "More does not reopen", 0, 0);
       menu_st->selection_ptr++;
@@ -652,6 +659,43 @@ int main(int argc, char *argv[])
          CHECK(ozone_open_more(ozone, menu_st), "runtime narrator panel does not open", 0, 0);
          CHECK(speech_count == 6, "runtime narrator enable is ignored", 0, 0);
          ozone_more_input(ozone, menu_st, MENU_ACTION_CANCEL);
+         {
+            static frontend_ctx_driver_t focus_frontend;
+            frontend_state_t *frontend_st = frontend_state_get_ptr();
+            frontend_ctx_driver_t *saved_frontend = frontend_st->current_frontend_ctx;
+            menu_entry_t *entry = &ozone->draw_entry.entry;
+            const char *label;
+            size_t stack_size = MENU_LIST_GET_STACK_SIZE(menu_st->entries.list, 0);
+            focus_frontend.accessibility_speak = ozone_harness_focus_speak;
+            frontend_st->current_frontend_ctx = &focus_frontend;
+            MENU_ENTRY_INITIALIZE((*entry));
+            entry->flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+            menu_entry_get(entry, 0, menu_st->selection_ptr, NULL, true);
+            label = *entry->rich_label ? entry->rich_label : entry->path;
+            speech_count = 0;
+            CHECK(ozone_open_more(ozone, menu_st), "focus panel does not open", 0, 0);
+            ozone->flags |= OZONE_FLAG_CURSOR_MODE;
+            ozone_menu_entry_action(ozone, entry, saved_selection, MENU_ACTION_CANCEL);
+            CHECK(!ozone->more_open && speech_count == 2 && *label
+                  && strstr(speech_text, label),
+                  "Back does not narrate the restored entry", 0, 0);
+            CHECK(!(ozone->flags & OZONE_FLAG_CURSOR_MODE),
+                  "resting pointer can override restored keyboard focus", 0, 0);
+            CHECK(menu_st->selection_ptr == saved_selection
+                  && MENU_LIST_GET_STACK_SIZE(menu_st->entries.list, 0) == stack_size,
+                  "panel Back also backs out of the covered menu", 0, 0);
+            CHECK(ozone_open_more(ozone, menu_st), "focus panel does not reopen", 0, 0);
+            ozone->flags |= OZONE_FLAG_CURSOR_MODE;
+            ozone_pointer_up(ozone, 0, 0, 0, MENU_INPUT_GESTURE_TAP, NULL, entry, 0);
+            CHECK(!ozone->more_open && speech_count == 4 && strstr(speech_text, label),
+                  "outside tap does not narrate the restored entry", 0, 0);
+            CHECK(!(ozone->flags & OZONE_FLAG_CURSOR_MODE),
+                  "outside pointer can override restored focus", 0, 0);
+            CHECK(menu_st->selection_ptr == saved_selection
+                  && MENU_LIST_GET_STACK_SIZE(menu_st->entries.list, 0) == stack_size,
+                  "outside dismissal changes the covered menu", 0, 0);
+            frontend_st->current_frontend_ctx = saved_frontend;
+         }
          settings->bools.accessibility_enable = saved_enabled;
          settings->uints.accessibility_narrator_speech_speed = saved_rate;
          access_st->enabled = saved_runtime;
