@@ -26,7 +26,11 @@
 
 #define audio_driver_mixer_play_scroll_sound ozone_harness_scroll_sound
 #define accessibility_speak_priority ozone_harness_speak
+#include "../../../gfx/gfx_thumbnail.h"
+static void ozone_harness_cancel_requests(void);
+#define gfx_thumbnail_cancel_pending_requests ozone_harness_cancel_requests
 #include "../../../menu/drivers/ozone.c"
+#undef gfx_thumbnail_cancel_pending_requests
 #undef accessibility_speak_priority
 #undef audio_driver_mixer_play_scroll_sound
 
@@ -55,6 +59,17 @@
 #define harness_pid() ((long)getpid())
 #endif
 
+static unsigned cover_cancel_count;
+static ozone_node_t *cover_cancel_expected_node;
+static bool cover_cancel_saw_live;
+
+static void ozone_harness_cancel_requests(void)
+{
+   cover_cancel_count++;
+   if (cover_cancel_expected_node && cover_cancel_expected_node->cover)
+      cover_cancel_saw_live = true;
+   gfx_thumbnail_cancel_pending_requests();
+}
 #ifdef HAVE_AUDIOMIXER
 static unsigned scroll_sound_count;
 static bool scroll_sound_up;
@@ -104,6 +119,61 @@ static unsigned harness_dims   = 0;
 
 #define SCROLL_NEAR(a, b) (fabs((double)(a) - (double)(b)) < 0.5)
 
+static ozone_node_t *pending_cover_node(void)
+{
+   ozone_node_t *node = ozone_alloc_node();
+   if (!node)
+      return NULL;
+   node->cover = (ozone_cover_t*)calloc(1, sizeof(*node->cover));
+   if (!node->cover)
+   {
+      ozone_free_node_cb(node);
+      return NULL;
+   }
+   gfx_thumbnail_init_blank(&node->cover->image);
+   node->cover->image.status = GFX_THUMBNAIL_STATUS_PENDING;
+   return node;
+}
+
+static void check_cover_retirement(void)
+{
+   file_list_t list;
+   ozone_node_t *node = pending_cover_node();
+   unsigned i;
+   CHECK(node, "individual cover fixture allocation failed", 0, 0);
+   if (node)
+   {
+      cover_cancel_count = 0;
+      cover_cancel_saw_live = false;
+      cover_cancel_expected_node = node;
+      ozone_free_node_cb(node);
+      cover_cancel_expected_node = NULL;
+      CHECK(cover_cancel_count == 1 && cover_cancel_saw_live,
+            "individual target freed before requests were invalidated", 0, 0);
+   }
+   memset(&list, 0, sizeof(list));
+   list.userdata_free = ozone_free_node_cb;
+   for (i = 0; i < 2; i++)
+   {
+      if (!file_list_append(&list, "cover", "", FILE_TYPE_RPL_ENTRY, 0, i))
+      {
+         CHECK(false, "cover teardown fixture append failed", 0, 0);
+         break;
+      }
+      list.list[i].userdata = pending_cover_node();
+      CHECK(list.list[i].userdata, "cover teardown fixture allocation failed", 0, 0);
+   }
+   cover_cancel_count = 0;
+   cover_cancel_saw_live = false;
+   cover_cancel_expected_node = list.size ? (ozone_node_t*)list.list[0].userdata : NULL;
+   ozone_list_clear(&list);
+   cover_cancel_expected_node = NULL;
+   CHECK(cover_cancel_count == 1 && cover_cancel_saw_live,
+         "list teardown does not cancel once before freeing covers", 0, 0);
+   for (i = 0; i < list.size; i++)
+      CHECK(!list.list[i].userdata, "list teardown retains freed userdata", 0, 0);
+   file_list_deinitialize(&list);
+}
 static ozone_handle_t *handle(void)
 {
    return (ozone_handle_t*)menu_state_get_ptr()->userdata;
@@ -462,8 +532,17 @@ int main(int argc, char *argv[])
          }
          {
             unsigned saved_dims = ozone->last_dims;
+            cover_cancel_count = 0;
+            ozone_update_covers(ozone, entries(), menu_st, config_get_ptr());
+            CHECK(!cover_cancel_count, "stable cover viewport cancels requests", 0, 0);
+            cover_cancel_expected_node = (ozone_node_t*)entries()->list[ozone->cover_first].userdata;
+            cover_cancel_saw_live = false;
+            cover_cancel_count = 0;
             ozone->last_dims = VIDEO_SCALE_PACK(640, 16);
             ozone_update_covers(ozone, entries(), menu_st, config_get_ptr());
+            cover_cancel_expected_node = NULL;
+            CHECK(cover_cancel_count == 1 && cover_cancel_saw_live,
+                  "eviction does not cancel once before freeing targets", 0, 0);
             CHECK(ozone->cover_first == ozone->cover_end,
                   "short window allocates offscreen artwork", 0, 0);
             ozone->last_dims = saved_dims;
@@ -479,6 +558,8 @@ int main(int argc, char *argv[])
          playlist_free(playlist);
       }
    }
+
+   check_cover_retirement();
 
    /* Overflow navigation never moves the covered entry. */
    {

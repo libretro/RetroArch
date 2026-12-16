@@ -5267,17 +5267,29 @@ static void ozone_node_pool_release_if_idle(void)
    }
 }
 
-static void ozone_free_node(ozone_node_t *node)
+/* The load API may still hold the target pointer after reset. Invalidate
+ * pending loads before freeing it, once for each batch of retired covers. */
+static void ozone_free_cover(ozone_node_t *node, bool *requests_cancelled)
+{
+   if (!node || !node->cover)
+      return;
+   if (!requests_cancelled || !*requests_cancelled)
+   {
+      gfx_thumbnail_cancel_pending_requests();
+      if (requests_cancelled)
+         *requests_cancelled = true;
+   }
+   gfx_thumbnail_reset(&node->cover->image);
+   free(node->cover);
+   node->cover = NULL;
+}
+
+static void ozone_free_node(ozone_node_t *node, bool *requests_cancelled)
 {
    if (!node)
       return;
 
-   if (node->cover)
-   {
-      gfx_thumbnail_reset(&node->cover->image);
-      free(node->cover);
-      node->cover = NULL;
-   }
+   ozone_free_cover(node, requests_cancelled);
 
    gfx_surface_free(node->icon);
    gfx_surface_free(node->content_icon);
@@ -5302,16 +5314,18 @@ static void ozone_free_node(ozone_node_t *node)
  * xmb_free_node_cb(). */
 static void ozone_free_node_cb(void *userdata)
 {
-   ozone_free_node((ozone_node_t*)userdata);
+   ozone_free_node((ozone_node_t*)userdata, NULL);
 }
 
 static void ozone_free_list_nodes(file_list_t *list, bool actiondata)
 {
    unsigned i, size = list ? (unsigned)list->size : 0;
+   bool requests_cancelled = false;
 
    for (i = 0; i < size; ++i)
    {
-      ozone_free_node((ozone_node_t*)file_list_get_userdata_at_offset(list, i));
+      ozone_free_node((ozone_node_t*)file_list_get_userdata_at_offset(list, i),
+            &requests_cancelled);
 
       list->list[i].userdata = NULL;
 
@@ -12444,6 +12458,7 @@ static void ozone_update_covers(ozone_handle_t *ozone,
 {
    size_t i;
    bool refresh;
+   bool requests_cancelled = false;
    size_t first = 0, end = 0;
    playlist_t *playlist = playlist_get_cached();
    int top = ozone->dimensions.header_height
@@ -12466,11 +12481,7 @@ static void ozone_update_covers(ozone_handle_t *ozone,
    {
       ozone_node_t *node = (ozone_node_t*)list->list[i].userdata;
       if (node && node->cover && (i < first || i >= end))
-      {
-         gfx_thumbnail_reset(&node->cover->image);
-         free(node->cover);
-         node->cover = NULL;
-      }
+         ozone_free_cover(node, &requests_cancelled);
    }
    ozone->cover_first = first;
    ozone->cover_end = end;
