@@ -13748,6 +13748,7 @@ OZONE_NOINLINE static void ozone_draw_header(
    int title_width;
    float title_x;
    bool show_context;
+   bool clip_title;
    unsigned separator_margin;
    unsigned separator;
    enum gfx_animation_ticker_type menu_ticker_type;
@@ -13767,6 +13768,8 @@ OZONE_NOINLINE static void ozone_draw_header(
    separator                                = video_info->menu.ozone_header_separator;
    menu_ticker_type                         = (enum gfx_animation_ticker_type)video_info->menu.ticker_type;
    dispctx                                  = p_disp->dispctx;
+   clip_title                               = dispctx && dispctx->scissor_begin
+         && dispctx->scissor_end;
 
    header_margin *= ozone->last_padding_factor;
    if (header_margin < header_margin_min)
@@ -14027,6 +14030,11 @@ OZONE_NOINLINE static void ozone_draw_header(
       gfx_animation_ticker(&ticker);
    }
 
+   /* Stepped tickers count glyphs; wide letters can exceed their field. */
+   if (clip_title)
+      gfx_display_scissor_begin(p_disp, userdata, video_dims, title_x, 0,
+            VIDEO_SCALE_PACK(title_width, ozone->dimensions.header_height));
+
    gfx_display_draw_text(
          ozone->fonts.title.font,
          title,
@@ -14041,6 +14049,11 @@ OZONE_NOINLINE static void ozone_draw_header(
          false,
          1.0f,
          false);
+   if (clip_title)
+   {
+      font_flush(video_dims, &ozone->fonts.title);
+      dispctx->scissor_end(userdata, video_dims);
+   }
 }
 
 /* "Press to Find" left of Manage, while a list of the controllers is
