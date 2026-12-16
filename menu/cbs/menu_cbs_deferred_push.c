@@ -352,7 +352,7 @@ static int general_push(menu_displaylist_info_t *info,
    core_info_list_t *core_list                = NULL;
    settings_t                  *settings      = config_get_ptr();
    menu_handle_t                  *menu       = menu_state_get_ptr()->driver_data;
-#if defined(HAVE_FFMPEG) || defined(HAVE_MPV) || defined (HAVE_AUDIOMIXER)
+#if defined(HAVE_FFMPEG) || defined(HAVE_MPV) || defined (HAVE_AUDIOMIXER) || defined(HAVE_RDVDPLAYER)
    bool multimedia_builtin_mediaplayer_enable = settings->bools.multimedia_builtin_mediaplayer_enable;
 #endif
 #if defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU)
@@ -547,6 +547,10 @@ static int general_push(menu_displaylist_info_t *info,
 #endif
 
    /* Movies the menu previews with the in-tree demuxers */
+#ifdef HAVE_RDVDPLAYER
+   if (multimedia_builtin_mediaplayer_enable && id != PUSH_ARCHIVE_OPEN)
+      string_ext_list_merge_dedup(ext_filter, &_len, ext_size, "ifo|vob");
+#endif
 #if defined(HAVE_RWEBM) || defined(HAVE_RMP4)
    if (id != PUSH_ARCHIVE_OPEN)
    {

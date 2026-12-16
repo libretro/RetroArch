@@ -81,6 +81,11 @@
 #endif
 
 #include "media_hw.h"
+#ifdef HAVE_RDVDPLAYER
+#include "dvd_media.h"
+#include <file/file_path.h>
+#include <string/stdstring.h>
+#endif
 
 #define MEDIA_AUDIO_RATE 48000
 #define MEDIA_AUDIO_CHUNK 256
@@ -1534,6 +1539,9 @@ void MEDIA_CORE_PREFIX(retro_get_system_info)(
    info->library_version  = "v1";
    info->need_fullpath    = true;
    info->valid_extensions = "webm|mkv"
+#ifdef HAVE_RDVDPLAYER
+      "|ifo|vob"
+#endif
 #ifdef HAVE_RMP4
       "|mp4|m4v|mov"
 #endif
@@ -1558,6 +1566,13 @@ void MEDIA_CORE_PREFIX(retro_get_system_av_info)(
       struct retro_system_av_info *info)
 {
    media_player_t *p = &media_player;
+#ifdef HAVE_RDVDPLAYER
+   if (dvd_media_active())
+   {
+      dvd_media_av_info(info);
+      return;
+   }
+#endif
    memset(info, 0, sizeof(*info));
    info->timing.fps            = p->fps;
    info->timing.sample_rate    = (double)media_audio_rate(p);
@@ -1618,6 +1633,13 @@ void MEDIA_CORE_PREFIX(retro_set_input_state)(retro_input_state_t cb)
 void MEDIA_CORE_PREFIX(retro_reset)(void)
 {
    media_player_t *p = &media_player;
+#ifdef HAVE_RDVDPLAYER
+   if (dvd_media_active())
+   {
+      dvd_media_reset();
+      return;
+   }
+#endif
 #ifdef HAVE_RWMA
    if (p->wma_audio_only)
    {
@@ -2602,6 +2624,15 @@ static void media_run_wma(media_player_t *p)
 void MEDIA_CORE_PREFIX(retro_run)(void)
 {
    media_player_t *p = &media_player;
+#ifdef HAVE_RDVDPLAYER
+   if (dvd_media_active())
+   {
+      dvd_media_run(MEDIA_CORE_PREFIX(environ_cb), MEDIA_CORE_PREFIX(video_cb),
+            MEDIA_CORE_PREFIX(audio_batch_cb), MEDIA_CORE_PREFIX(input_poll_cb),
+            MEDIA_CORE_PREFIX(input_state_cb));
+      return;
+   }
+#endif
 #ifdef HAVE_RWMA
    if (p->wma_audio_only)
    {
@@ -3465,6 +3496,16 @@ bool MEDIA_CORE_PREFIX(retro_load_game)(const struct retro_game_info *info)
    if (!info || !info->path)
       return false;
 
+#ifdef HAVE_RDVDPLAYER
+   {
+      const char *extension = path_get_extension(info->path);
+      if (string_is_equal_noncase(extension, "ifo")
+            || string_is_equal_noncase(extension, "vob")
+            || string_is_equal_noncase(extension, "iso"))
+         return dvd_media_load(info->path, MEDIA_CORE_PREFIX(environ_cb));
+   }
+#endif
+
    memset(p, 0, sizeof(*p));
    p->pending_seek_ns = -1;
 #ifdef HAVE_RWMA
@@ -3833,6 +3874,13 @@ bool MEDIA_CORE_PREFIX(retro_load_game_special)(unsigned type,
 
 void MEDIA_CORE_PREFIX(retro_unload_game)(void)
 {
+#ifdef HAVE_RDVDPLAYER
+   if (dvd_media_active())
+   {
+      dvd_media_unload();
+      return;
+   }
+#endif
    media_free_player(&media_player);
 }
 
@@ -3861,6 +3909,9 @@ size_t MEDIA_CORE_PREFIX(retro_get_memory_size)(unsigned id)
 
 size_t MEDIA_CORE_PREFIX(retro_serialize_size)(void)
 {
+#ifdef HAVE_RDVDPLAYER
+   if (dvd_media_active()) return 0;
+#endif
 #ifdef HAVE_RWMA
    if (media_player.wma_audio_only) return 0;
 #endif
@@ -3876,6 +3927,9 @@ bool MEDIA_CORE_PREFIX(retro_serialize)(void *data, size_t size)
    uint64_t clock = (uint64_t)p->play_ns;
    uint64_t audio_pos = 0;
    int i;
+#ifdef HAVE_RDVDPLAYER
+   if (dvd_media_active()) return false;
+#endif
 #ifdef HAVE_RWMA
    if (p->wma_audio_only) return false;
 #endif
@@ -3918,6 +3972,9 @@ bool MEDIA_CORE_PREFIX(retro_unserialize)(const void *data, size_t size)
    const uint8_t *d = (const uint8_t*)data;
    uint64_t v = 0, s = 0, clock = 0, audio_pos = 0;
    int i;
+#ifdef HAVE_RDVDPLAYER
+   if (dvd_media_active()) return false;
+#endif
 #ifdef HAVE_RWMA
    if (p->wma_audio_only) return false;
 #endif

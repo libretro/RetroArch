@@ -126,6 +126,7 @@ int main(void)
    /* A valid file record in a short directory read must not be published. */
    memset(image, 0, 20 * 2048);
    image[16 * 2048 + 158] = 17;
+   image[16 * 2048 + 167] = 8;
    image[17 * 2048] = 38;
    image[17 * 2048 + 2] = 18;
    image[17 * 2048 + 10] = 64;

@@ -662,6 +662,21 @@ VIDEO IMAGE
 #ifdef HAVE_RMPEG1
 #include "../libretro-common/formats/mpeg1/rmpeg1_ps.c"
 #include "../libretro-common/formats/mpeg1/rmpeg1_video.c"
+#include "../libretro-common/formats/dvd/rdvd.c"
+#include "../libretro-common/formats/dvd/rdvd_decoder.c"
+#include "../libretro-common/formats/dvd/rdvd_css.c"
+#include "../libretro-common/formats/dvd/rdvd_keycheck.c"
+#include "../libretro-common/formats/dvd/rdvd_vm.c"
+#include "../libretro-common/formats/dvd/rdvd_nav.c"
+#include "../libretro-common/formats/dvd/rdvd_overlay.c"
+#include "../libretro-common/streams/rdvd_css_disc.c"
+#include "../libretro-common/streams/rdvd_stream.c"
+#include "../libretro-common/streams/rdvd_vfs.c"
+#ifndef HAVE_CHEEVOS
+#include "../libretro-common/formats/cdfs/cdfs.c"
+#include "../libretro-common/streams/cdfs_file.c"
+#endif
+#include "../libretro-common/streams/rdvd_disc.c"
 #endif
 #if defined(HAVE_RVP9) || defined(HAVE_RMP4) || defined(HAVE_RWEBM)
 #include "../libretro-common/formats/image/image_hdr_blit.c"
@@ -1516,6 +1531,9 @@ CORES
 #endif
 
 #ifdef HAVE_WEBMPLAYER
+#ifdef HAVE_RDVDPLAYER
+#include "../cores/libretro-media/dvd_media.c"
+#endif
 #include "../cores/libretro-media/media_core.c"
 #endif
 

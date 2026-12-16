@@ -107,6 +107,18 @@ int cdrom_get_capacity(libretro_vfs_implementation_file *stream,
 int cdrom_read_blocks(libretro_vfs_implementation_file *stream,
       uint32_t lba, uint32_t count, void *s);
 
+enum cdrom_dvd_direction
+{
+   CDROM_DVD_NONE = 0, CDROM_DVD_READ, CDROM_DVD_WRITE
+};
+/* Worker-owned MMC CSS transport. Only authentication REPORT/SEND KEY and
+ * copyright/disc-key READ DVD STRUCTURE requests are accepted. No retries,
+ * cache changes or drive-region writes. Success means an exact transfer;
+ * transferred stays zero on failure. Buffers need not be device-aligned. */
+int cdrom_dvd_command(libretro_vfs_implementation_file *stream,
+      const uint8_t command[12], enum cdrom_dvd_direction direction,
+      void *data, size_t bytes, size_t *transferred);
+
 int cdrom_set_read_speed(libretro_vfs_implementation_file *stream, unsigned speed);
 
 int cdrom_stop(libretro_vfs_implementation_file *stream);

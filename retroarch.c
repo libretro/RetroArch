@@ -3362,6 +3362,9 @@ enum rarch_content_type path_is_media_type_ext(const char *path,
 #if defined(HAVE_WEBMPLAYER) && !defined(HAVE_FFMPEG) && !defined(HAVE_MPV)
       case FILE_TYPE_MKV:
       case FILE_TYPE_WEBM:
+#ifdef HAVE_RDVDPLAYER
+      case FILE_TYPE_VOB:
+#endif
 #ifdef HAVE_RMP4
       /* the built-in player also handles ISO-BMFF containers */
       case FILE_TYPE_MP4:
@@ -10116,6 +10119,12 @@ enum rarch_core_type retroarch_builtin_core_type(const char *fullpath)
    bool builtin_imageviewer          = settings->bools.multimedia_builtin_imageviewer_enable;
 #endif
    bool builtin_mediaplayer          = settings->bools.multimedia_builtin_mediaplayer_enable;
+
+#ifdef HAVE_RDVDPLAYER
+   if (builtin_mediaplayer && (string_is_equal_noncase(path_get_extension(fullpath), "ifo")
+            || string_is_equal_noncase(path_get_extension(fullpath), "vob")))
+      return CORE_TYPE_WEBM;
+#endif
 
    switch (cont_type)
    {

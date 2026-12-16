@@ -176,139 +176,85 @@ uint32_t cdfs_get_first_sector(cdfs_file_t* file)
    return file->track->first_sector_index;
 }
 
-static int cdfs_find_file(cdfs_file_t* file, const char* path)
+static uint32_t cdfs_directory_u32(const uint8_t *p)
+{
+   return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
+          ((uint32_t)p[3] << 24);
+}
+
+static int cdfs_find_file(cdfs_file_t *file, const char *path)
 {
    size_t path_length;
-   int sector;
-   int ret;
-   /* Heap-held, one allocation per path component: this function
-    * recurses per directory level with the sector buffer live in
-    * every frame, so as a local it cost 2 KiB times the path depth
-    * on stacks whose whole budget is 8 KiB.  A shared buffer would
-    * not do -- the recursive call receives this level's buffer as
-    * its path argument. */
-   uint8_t *buffer, *tmp;
-   const char* slash = strrchr(path, '\\');
-
-   if (!(buffer = (uint8_t*)malloc(2048)))
+   uint32_t sector, remaining;
+   uint8_t *buffer;
+   const char *slash = strrchr(path, '\\');
+   const char *forward = strrchr(path, '/');
+   int result = -1;
+   if (forward && (!slash || forward > slash))
+      slash = forward;
+   if (!(buffer = (uint8_t *)malloc(2048)))
       return -1;
-
    if (slash)
    {
-      /* navigate the path to the directory record for the file */
-      const int dir_length = (int)(slash - path);
-      /* buffer is 2048 bytes and gets a NUL at [dir_length], so the
-       * directory component must be shorter than that.  path comes
-       * from the caller; the in-tree caller passes NULL, but this is
-       * a libretro-common entry point other consumers reach with an
-       * arbitrary path, and without this a long component overruns
-       * the stack buffer. */
-      if (dir_length >= 2048)
-         { ret = -1; free(buffer); return ret; }
-      memcpy(buffer, path, dir_length);
-      buffer[dir_length] = '\0';
-
-      sector = cdfs_find_file(file, (const char*)buffer);
-      if (sector < 0)
-         { ret = sector; free(buffer); return ret; }
-
-      path += dir_length + 1;
+      size_t length = (size_t)(slash - path);
+      int found;
+      if (!length || length >= 2048)
+         goto done;
+      memcpy(buffer, path, length);
+      buffer[length] = 0;
+      found = cdfs_find_file(file, (const char *)buffer);
+      if (found < 0 || file->size > UINT32_MAX)
+         goto done;
+      sector = (uint32_t)found;
+      remaining = (uint32_t)file->size;
+      path = slash + 1;
    }
    else
    {
-      int offset;
-
-      /* find the CD information (always 16 frames in) */
       if (!cdfs_read_track_sector(file->track, 16, buffer))
-         { free(buffer); return -1; }
-
-      /* the directory_record starts at 156 bytes into the sector.
-       * the sector containing the root directory contents is a
-       * 3 byte value that is 2 bytes into the directory_record. */
-      offset = 156 + 2;
-      sector = buffer[offset] | (buffer[offset + 1] << 8) | (buffer[offset + 2] << 16);
+         goto done;
+      sector = cdfs_directory_u32(buffer + 158);
+      remaining = cdfs_directory_u32(buffer + 166);
    }
-
-   /* process the contents of the directory */
-   if (!cdfs_read_track_sector(file->track, sector, buffer))
-      { free(buffer); return -1; }
-
    path_length = strlen(path);
-   tmp         = buffer;
-
-   /* The directory record layout (ECMA-119 §9.1) is:
-    *   byte  0:  record length (1 byte; 0 = end of records)
-    *   byte  1:  extended-attr length
-    *   bytes 2-9: location-of-extent (LE+BE) -- we use bytes 2..4
-    *   bytes 10-17: data length (LE+BE) -- we use bytes 10..13
-    *   ...
-    *   byte 32:  filename length
-    *   bytes 33..32+filename_length: filename
-    *
-    * Pre-this-patch the read at tmp[33 + path_length] and the
-    * subsequent reads at tmp[2..4]/tmp[10..13] could run off the
-    * end of the 2048-byte stack buffer when a malformed disc
-    * image had a record positioned (or chained via the
-    * tmp += tmp[0] advance) so that tmp + 33 + path_length lay
-    * past buffer + 2048.  An attacker who can place a
-    * crafted sector at the directory offset gets:
-    *  - a 1-byte info-leak from adjacent stack via the
-    *    tmp[33 + path_length] comparison vs ';' / '\0';
-    *  - filename-length bytes leaked via strncasecmp's
-    *    short-circuit timing;
-    *  - up to 4 bytes of attacker-influenced stack data feeding
-    *    `sector` (tmp[2..4]) and `file->size` (tmp[10..13]),
-    *    redirecting the next intfstream_read.
-    *
-    * The advance "tmp += tmp[0]" itself can land tmp anywhere
-    * up to 255 bytes ahead.  The guard tmp < buffer + sizeof
-    * only catches the case where the loop body re-runs; it does
-    * not protect against a single iteration whose body reads
-    * past the buffer.
-    *
-    * Tighten the guard so the entire record (header through the
-    * byte at offset 33 + path_length) must fit, and require the
-    * record's claimed length to be at least large enough to
-    * cover the filename comparison. */
-   while (   tmp < buffer + 2048
-          && (size_t)(tmp - buffer) + 33 + path_length < 2048)
+   if (!path_length || path_length > 255)
+      goto done;
+   while (remaining)
    {
-      /* The first byte of the record is the length of
-       * the record - if 0, we reached the end of the data */
-      if (!*tmp)
-         break;
-
-      /* Reject records whose claimed length cannot accommodate
-       * the filename comparison below.  A legitimate ECMA-119
-       * directory record has length >= 33 + filename_length
-       * + 1 (the version-separator byte). */
-      if (tmp[0] < 33 + path_length + 1)
-         break;
-
-      /* filename is 33 bytes into the record and
-       * the format is "FILENAME;version" or "DIRECTORY" */
-      if (        (tmp[33 + path_length] == ';'
-               || (tmp[33 + path_length] == '\0'))
-               &&  strncasecmp((const char*)(tmp + 33), path, path_length) == 0)
+      size_t offset = 0, available = remaining > 2048 ? 2048 : remaining;
+      if (sector > INT_MAX ||
+          !cdfs_read_track_sector(file->track, (int)sector, buffer))
+         goto done;
+      while (offset < available && buffer[offset])
       {
-         /* the file size is in bytes 10-13 of the record */
-         file->size =
-              (tmp[10])
-            | (tmp[11] << 8)
-            | (tmp[12] << 16)
-            | ((uint32_t)tmp[13] << 24);
-
-         /* the file contents are in the sector identified
-          * in bytes 2-4 of the record */
-         sector = tmp[2] | (tmp[3] << 8) | (tmp[4] << 16);
-         { ret = sector; free(buffer); return ret; }
+         const uint8_t *record = buffer + offset;
+         size_t length = record[0], name_length;
+         if (length < 33 || length > available - offset)
+            goto done;
+         name_length = record[32];
+         if (!name_length || name_length > length - 33)
+            goto done;
+         /* '.' and '..' are short binary identifiers, not corrupt records.
+          * Files may have a version suffix; directories need no padding. */
+         if ((name_length == path_length ||
+              (name_length > path_length && record[33 + path_length] == ';')) &&
+             !strncasecmp((const char *)record + 33, path, path_length))
+         {
+            uint32_t extent = cdfs_directory_u32(record + 2);
+            if (extent > INT_MAX)
+               goto done;
+            file->size = cdfs_directory_u32(record + 10);
+            result = (int)extent;
+            goto done;
+         }
+         offset += length;
       }
-
-      /* the first byte of the record is the length of the record */
-      tmp += tmp[0];
+      remaining -= (uint32_t)available;
+      sector++;
    }
-
-   { ret = -1; free(buffer); return ret; }
+done:
+   free(buffer);
+   return result;
 }
 
 int cdfs_open_file(cdfs_file_t* file, cdfs_track_t* track, const char* path)

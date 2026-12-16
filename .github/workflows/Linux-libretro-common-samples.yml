@@ -348,6 +348,13 @@ jobs:
             vfs_positional_size_test
             cdrom_cuesheet_overflow_test
             rdvd_h262_test
+            rdvd_decoder_test
+            rdvd_vm_test
+            rdvd_nav_test
+            rdvd_overlay_test
+            rdvd_css_test
+            rdvd_css_disc_test
+            rdvd_keycheck_test
             rdvd_lpcm_test
             rdvd_ac3_test
             rdvd_packet_test
@@ -921,6 +928,15 @@ jobs:
             -f lavfi -i sine=sample_rate=48000 -t 0.4 \
             -c:v mpeg2video -b:v 2000k -c:a ac3 -ac 2 -ar 48000 -f dvd -y "$fixture"
           ./rdvd_packet_test "$fixture"
+          ./rdvd_decoder_test "$fixture"
+          make SANITIZER=address,undefined -f Makefile -f ../../../../cores/libretro-media/dvd_test.mk dvdworker-test
+          ./dvdworker_test "$fixture"
+          sh ../../../../cores/libretro-media/dvd_fixtures.sh ./dvdworker_test
+          python3 ../../../../cores/libretro-media/dvd_content_test.py
+          source_test="$PWD/rdvd_disc_test"
+          source_dir=$(mktemp -d)
+          (cd "$source_dir" && "$source_test")
+          rmdir "$source_dir"
           ./rdvd_vfs_real_test "$fixture"
           reference=$(mktemp --suffix=.f32)
           trap 'rm -f "$fixture" "$reference"' EXIT
@@ -932,7 +948,23 @@ jobs:
             ffmpeg -hide_banner -loglevel error -i "$fixture" -map 0:a:0 \
               -c:a pcm_f32le -f f32le -y "$reference"
             ./rdvd_vfs_real_test "$fixture" "$reference"
+            ./rdvd_decoder_test "$fixture"
           done
+
+      - name: Author and navigate an original DVD menu fixture
+        if: matrix.group == 'formats'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sh .github/workflows/scripts/apt-install.sh dvdauthor genisoimage
+          fixture=$(mktemp -d)
+          trap 'rm -rf "$fixture"' EXIT
+          python3 cores/libretro-media/dvd_menu_fixture.py "$fixture"
+          cd libretro-common/samples/formats/dvd
+          make SANITIZER=address,undefined -f Makefile -f ../../../../cores/libretro-media/dvd_navigation_test.mk dvdnavigation-test
+          timeout 120 ./dvdnavigation_test "$fixture/dvd-menu.iso" "$fixture/dvd/VIDEO_TS"
+          make SANITIZER=address,undefined rdvd_css_disc_setup_test
+          ./rdvd_css_disc_setup_test --image "$fixture/dvd-menu.iso"
 
       - name: Reconstruct progressive H262 I pictures against a reference
         if: matrix.group == 'formats'
@@ -2352,6 +2384,27 @@ jobs:
           . "$GITHUB_WORKSPACE/.github/workflows/scripts/wine-server.sh"
           make CC=x86_64-w64-mingw32-gcc EXE=.exe all
           timeout 120 wine ./rdvd_h262_test.exe
+          timeout 120 wine ./rdvd_decoder_test.exe
+          timeout 120 wine ./rdvd_vm_test.exe
+          timeout 120 wine ./rdvd_nav_test.exe
+          timeout 120 wine ./rdvd_overlay_test.exe
+          timeout 120 wine ./rdvd_css_test.exe
+          timeout 120 wine ./rdvd_css_disc_test.exe
+          timeout 120 wine ./rdvd_keycheck_test.exe
+          make CC=x86_64-w64-mingw32-gcc EXE=.exe -f Makefile -f rdvd_css_disc_test.mk css-win32-test
+          timeout 120 wine ./rdvd_css_win32_test.exe
+          make CC=x86_64-w64-mingw32-gcc EXE=.exe -f Makefile -f ../../../../cores/libretro-media/dvd_test.mk dvdworker-test
+          fixture=$(mktemp --suffix=.vob)
+          trap 'rm -f "$fixture"' EXIT
+          ffmpeg -hide_banner -loglevel error -f lavfi -i color=size=720x576:rate=25 \
+            -f lavfi -i sine=sample_rate=48000 -t 1 \
+            -c:v mpeg2video -b:v 2000k -c:a ac3 -ac 2 -ar 48000 -f dvd -y "$fixture"
+          timeout 120 wine ./dvdworker_test.exe "$(winepath -w "$fixture")"
+          DVD_TEST_WINE=1 sh ../../../../cores/libretro-media/dvd_fixtures.sh ./dvdworker_test.exe
+          source_test="$PWD/rdvd_disc_test.exe"
+          source_dir=$(mktemp -d)
+          (cd "$source_dir" && timeout 120 wine "$source_test")
+          rmdir "$source_dir"
           timeout 120 wine ./rdvd_lpcm_test.exe
           timeout 120 wine ./rdvd_ac3_test.exe
           timeout 120 wine ./rdvd_packet_test.exe

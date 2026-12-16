@@ -314,6 +314,7 @@ static int rmpeg1_ps_parse(rmpeg1_ps_t *ps, const uint8_t *buf,
       uint64_t dts = RMPEG1_PS_NO_PTS;
       uint8_t  type;
       uint8_t  index;
+      uint8_t  scrambling = 0;
       int      stuffing;
 
       if (ps->ended)
@@ -477,6 +478,7 @@ static int rmpeg1_ps_parse(rmpeg1_ps_t *ps, const uint8_t *buf,
          unsigned flags = buf[pos + 1] >> 6;
          size_t   hdr   = pos + 3;
          size_t   hlen  = buf[pos + 2];
+         scrambling = (uint8_t)((buf[pos] >> 4) & 3);
          if (     hdr + hlen > payload_end
                || flags == 1
                || (flags == 2 && hlen < 5)
@@ -565,6 +567,7 @@ static int rmpeg1_ps_parse(rmpeg1_ps_t *ps, const uint8_t *buf,
       out->stream_id = stream_id;
       out->type      = type;
       out->index     = index;
+      out->scrambling = scrambling;
 
       return 1;
    }

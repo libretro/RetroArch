@@ -259,6 +259,13 @@ struct rmpeg1_video
 
    uint32_t  skipped;
    uint32_t  errors;
+   uint32_t  complete_i;
+   uint32_t  protected_i;
+   unsigned  protected_n;
+   uint64_t  protected_start[256], protected_end[256];
+   uint64_t  strict_i_protected;
+   unsigned  strict_i_next;
+   bool      strict_i_bad;
 };
 
 /* --------------------------------------------------------------------- */
@@ -1307,6 +1314,8 @@ static bool decode_inter_macroblock(rmpeg1_video_t *v, unsigned addr,
 
 static bool decode_intra_macroblock(rmpeg1_video_t *v, unsigned addr)
 {
+   uint64_t protected_from = v->abs_base + v->rd + (v->bit ? 1 : 0);
+   unsigned protected_j;
    int16_t  blk[64];
    uint8_t *py, *pcb, *pcr;
    int      i;
@@ -1333,6 +1342,22 @@ static bool decode_intra_macroblock(rmpeg1_video_t *v, unsigned addr)
       return false;
    idct_block(blk, pcr, v->c_stride);
 
+   if (v->coding_type == RMPEG1_PIC_I)
+      for (protected_j = 0; protected_j < v->protected_n; protected_j++)
+      {
+         uint64_t lo = protected_from;
+         uint64_t hi = v->abs_base + v->rd;
+         if (v->protected_start[protected_j] >= hi)
+            break;
+         if (v->protected_end[protected_j] <= lo)
+            continue;
+         if (lo < v->protected_start[protected_j])
+            lo = v->protected_start[protected_j];
+         if (hi > v->protected_end[protected_j])
+            hi = v->protected_end[protected_j];
+         if (hi > lo)
+            v->strict_i_protected += hi - lo;
+      }
    return true;
 }
 
@@ -1544,6 +1569,12 @@ static bool decode_slice(rmpeg1_video_t *v, unsigned vertical_pos, size_t end)
       {
          if (!decode_intra_macroblock(v, v->mb_addr))
             return false;
+         if (v->coding_type == RMPEG1_PIC_I)
+         {
+            if (v->mb_addr != v->strict_i_next)
+               v->strict_i_bad = true;
+            v->strict_i_next = v->mb_addr + 1;
+         }
          /* An intra macroblock breaks both vector prediction chains. */
          v->mv_pred[0][0] = v->mv_pred[0][1] = 0;
          v->mv_pred[1][0] = v->mv_pred[1][1] = 0;
@@ -2102,6 +2133,8 @@ static bool m2_inter_macroblock(rmpeg1_video_t *v, unsigned addr, unsigned flags
 
 static bool m2_intra_macroblock(rmpeg1_video_t *v, unsigned addr, bool field_dct)
 {
+   uint64_t protected_from = v->abs_base + v->rd + (v->bit ? 1 : 0);
+   unsigned protected_j;
    int16_t  blk[64];
    rm2_mb_t m;
    int      i;
@@ -2124,6 +2157,22 @@ static bool m2_intra_macroblock(rmpeg1_video_t *v, unsigned addr, bool field_dct
    if (!m2_intra_block(v, blk, 2))
       return false;
    idct_block(blk, m.cr, m.cs);
+   if (v->coding_type == RMPEG1_PIC_I)
+      for (protected_j = 0; protected_j < v->protected_n; protected_j++)
+      {
+         uint64_t lo = protected_from;
+         uint64_t hi = v->abs_base + v->rd;
+         if (v->protected_start[protected_j] >= hi)
+            break;
+         if (v->protected_end[protected_j] <= lo)
+            continue;
+         if (lo < v->protected_start[protected_j])
+            lo = v->protected_start[protected_j];
+         if (hi > v->protected_end[protected_j])
+            hi = v->protected_end[protected_j];
+         if (hi > lo)
+            v->strict_i_protected += hi - lo;
+      }
    return true;
 }
 
@@ -2320,6 +2369,12 @@ static bool m2_decode_slice(rmpeg1_video_t *v, unsigned vertical_pos, size_t end
       {
          if (!m2_intra_macroblock(v, v->mb_addr, field_dct))
             return false;
+         if (v->coding_type == RMPEG1_PIC_I)
+         {
+            if (v->mb_addr != v->strict_i_next)
+               v->strict_i_bad = true;
+            v->strict_i_next = v->mb_addr + 1;
+         }
          if (!v->m2_conceal)
             m2_reset_pmv(v);
          v->m2_last_ok = false;
@@ -2471,6 +2526,9 @@ static bool parse_picture_header(rmpeg1_video_t *v)
 
    v->picture_supported = !v->mpeg2;
    v->picture_counted = false;
+   v->strict_i_next = 0;
+   v->strict_i_protected = 0;
+   v->strict_i_bad = false;
    v->temporal_ref = temporal_ref;
    v->coding_type  = coding_type;
    v->f_code[0]    = f_code[0];
@@ -2740,11 +2798,15 @@ void rmpeg1_video_reset(rmpeg1_video_t *v)
    v->rd = v->wr = 0;
    v->bit = 0;
    v->abs_base = 0;
+   v->protected_n = 0;
    v->tag_n = 0;
    v->have_fwd = false;
    v->have_bwd = false;
    v->picture_supported = false;
    v->picture_counted = false;
+   v->strict_i_next = 0;
+   v->strict_i_protected = 0;
+   v->strict_i_bad = false;
    v->m2_field_open = false;
    v->m2_second = false;
    v->m2_orphan = false;
@@ -2782,31 +2844,54 @@ static void take_tag(rmpeg1_video_t *v, uint64_t pos)
    }
 }
 
-void rmpeg1_video_set_tag(rmpeg1_video_t *v, uint64_t tag)
+bool rmpeg1_video_try_set_tag(rmpeg1_video_t *v, uint64_t tag)
 {
    uint64_t pos;
    if (!v)
-      return;
+      return false;
    pos = v->abs_base + v->wr;
+   if (v->tag_n && v->tag_val[v->tag_n - 1] == tag)
+      return true;
    if (v->tag_n && v->tag_pos[v->tag_n - 1] == pos)
    {
       v->tag_val[v->tag_n - 1] = tag;
-      return;
+      return true;
    }
    if (v->tag_n == RMPEG1_TAGS)
    {
-      /* more pending than pictures could be: the oldest goes */
-      unsigned n;
-      for (n = 1; n < RMPEG1_TAGS; n++)
+      unsigned old = 0, n;
+      uint64_t parsed = v->abs_base + v->rd;
+      while (old + 1 < v->tag_n && v->tag_pos[old + 1] <= parsed)
+         old++;
+      for (n = old; n < v->tag_n; n++)
       {
-         v->tag_pos[n - 1] = v->tag_pos[n];
-         v->tag_val[n - 1] = v->tag_val[n];
+         v->tag_pos[n - old] = v->tag_pos[n];
+         v->tag_val[n - old] = v->tag_val[n];
       }
-      v->tag_n--;
+      v->tag_n -= old;
    }
+   if (v->tag_n == RMPEG1_TAGS)
+      return false;
    v->tag_pos[v->tag_n] = pos;
    v->tag_val[v->tag_n] = tag;
    v->tag_n++;
+   return true;
+}
+
+void rmpeg1_video_set_tag(rmpeg1_video_t *v, uint64_t tag)
+{
+   unsigned n;
+   if (rmpeg1_video_try_set_tag(v, tag) || !v)
+      return;
+   /* Retain the legacy setter's overflow policy. Lookahead consumers use
+    * the checked entry point so they can apply backpressure instead. */
+   for (n = 1; n < v->tag_n; n++)
+   {
+      v->tag_pos[n - 1] = v->tag_pos[n];
+      v->tag_val[n - 1] = v->tag_val[n];
+   }
+   v->tag_n--;
+   rmpeg1_video_try_set_tag(v, tag);
 }
 
 size_t rmpeg1_video_write(rmpeg1_video_t *v, const uint8_t *data, size_t len)
@@ -3008,6 +3093,19 @@ int rmpeg1_video_decode(rmpeg1_video_t *v, rmpeg1_video_frame_t *out)
                         && v->buf[p + 3] <= RMPEG1_START_SLICE_HI)
                      break;         /* same picture continues */
 
+                  /* A strict content verifier must distinguish a complete
+                   * coded frame from the decoder's useful partial-picture
+                   * output. Field pairs are conservatively not counted. */
+                  if (v->coding_type == RMPEG1_PIC_I
+                        && (!v->mpeg2 || v->m2_structure == RM2_STRUCT_FRAME)
+                        && !v->strict_i_bad
+                        && v->strict_i_next == v->mb_w * v->mb_h)
+                  {
+                     v->complete_i++;
+                     if (v->strict_i_protected >= 16)
+                        v->protected_i++;
+                  }
+
                   if (v->mpeg2 && v->m2_structure != RM2_STRUCT_FRAME)
                   {
                      if (!v->m2_second)
@@ -3075,4 +3173,24 @@ uint32_t rmpeg1_video_skipped(const rmpeg1_video_t *v)
 uint32_t rmpeg1_video_errors(const rmpeg1_video_t *v)
 {
    return v ? v->errors : 0;
+}
+
+uint32_t rmpeg1_video_complete_i(const rmpeg1_video_t *v)
+{
+   return v ? v->complete_i : 0;
+}
+
+bool rmpeg1_video_protect(rmpeg1_video_t *v, uint64_t first, uint64_t end)
+{
+   if (!v || first >= end || v->protected_n >= 256
+         || (v->protected_n && first < v->protected_end[v->protected_n - 1]))
+      return false;
+   v->protected_start[v->protected_n] = first;
+   v->protected_end[v->protected_n++] = end;
+   return true;
+}
+
+uint32_t rmpeg1_video_protected_i(const rmpeg1_video_t *v)
+{
+   return v ? v->protected_i : 0;
 }

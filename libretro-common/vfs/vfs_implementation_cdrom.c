@@ -32,6 +32,8 @@
 
 #if defined(_WIN32) && !defined(_XBOX)
 #include <windows.h>
+#include <winioctl.h>
+#include <ntddcdvd.h>
 #endif
 
 #if defined(__APPLE__)
@@ -271,6 +273,23 @@ int retro_vfs_file_close_cdrom(libretro_vfs_implementation_file *stream)
 {
    int rv = 0;
 #if defined(_WIN32) && !defined(_XBOX)
+   if (stream->fh && stream->fh != INVALID_HANDLE_VALUE
+         && (!stream->cdrom || !stream->cdrom->media_changed))
+   {
+      unsigned agid;
+      /* Release only native sessions established on this control handle.
+       * This also retries cleanup when a preceding CSS release failed. */
+      for (agid = 0; agid < 4; agid++)
+         if (stream->dvd_native_agids & (1U << agid))
+         {
+            DVD_SESSION_ID session = agid;
+            DWORD actual = 0;
+            if (!DeviceIoControl(stream->fh, IOCTL_DVD_END_SESSION,
+                     &session, sizeof(session), NULL, 0, &actual, NULL))
+               rv = -1;
+         }
+      stream->dvd_native_agids = 0;
+   }
    if (!stream->fh || stream->fh == INVALID_HANDLE_VALUE || !CloseHandle(stream->fh))
       rv = -1;
    stream->fh = NULL;

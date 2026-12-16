@@ -600,6 +600,9 @@ enum msg_file_type msg_hash_to_file_type(const char *value)
       /* video containers the built-in WebM/MP4 player handles */
       { "mkv",       FILE_TYPE_MKV },
       { "webm",      FILE_TYPE_WEBM },
+#ifdef HAVE_RDVDPLAYER
+      { "vob",       FILE_TYPE_VOB },
+#endif
 #ifdef HAVE_RMP4
       { "mp4",       FILE_TYPE_MP4 },
       { "m4v",       FILE_TYPE_MP4 },
@@ -632,6 +635,9 @@ enum msg_file_type msg_hash_to_file_type(const char *value)
       { "ps",        FILE_TYPE_PS },
       { "ts",        FILE_TYPE_TS },
       { "mxf",       FILE_TYPE_MXF },
+#endif
+#ifdef HAVE_RDVDPLAYER
+      { "ifo",       FILE_TYPE_VOB },
 #endif
 #if defined(HAVE_FFMPEG) || defined(HAVE_MPV) || defined(HAVE_RWMA)
       { "wma",       FILE_TYPE_WMA },

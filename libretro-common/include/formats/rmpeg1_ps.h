@@ -65,6 +65,7 @@ typedef struct
    uint8_t        stream_id;  /* raw stream_id byte                         */
    uint8_t        type;       /* enum rmpeg1_ps_packet_type                 */
    uint8_t        index;      /* substream number within its type           */
+   uint8_t        scrambling; /* MPEG-2 PES scrambling control, 0 when clear */
 } rmpeg1_ps_packet_t;
 
 /* capacity: internal buffer size in bytes. Pass 0 for the default, which is

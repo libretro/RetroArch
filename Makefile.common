@@ -2703,6 +2703,16 @@ ifeq ($(HAVE_RMPEG1), 1)
    OBJ += $(LIBRETRO_COMM_DIR)/formats/mpeg1/rmpeg1_ps.o \
           $(LIBRETRO_COMM_DIR)/formats/mpeg1/rmpeg1_video.o \
           $(LIBRETRO_COMM_DIR)/formats/dvd/rdvd.o \
+          $(LIBRETRO_COMM_DIR)/formats/dvd/rdvd_decoder.o \
+          $(LIBRETRO_COMM_DIR)/formats/dvd/rdvd_css.o \
+          $(LIBRETRO_COMM_DIR)/formats/dvd/rdvd_keycheck.o \
+          $(LIBRETRO_COMM_DIR)/formats/dvd/rdvd_vm.o \
+          $(LIBRETRO_COMM_DIR)/formats/dvd/rdvd_nav.o \
+          $(LIBRETRO_COMM_DIR)/formats/dvd/rdvd_overlay.o \
+          $(LIBRETRO_COMM_DIR)/streams/rdvd_css_disc.o \
+          $(LIBRETRO_COMM_DIR)/streams/rdvd_disc.o \
+          $(LIBRETRO_COMM_DIR)/formats/cdfs/cdfs.o \
+          $(LIBRETRO_COMM_DIR)/streams/cdfs_file.o \
           $(LIBRETRO_COMM_DIR)/streams/rdvd_stream.o \
           $(LIBRETRO_COMM_DIR)/streams/rdvd_vfs.o
    # MPEG-1 audio is layer II, which rmp3 already decodes; a consumer that
@@ -2712,6 +2722,10 @@ endif
 ifeq ($(HAVE_WEBMPLAYER), 1)
    DEFINES += -DHAVE_WEBMPLAYER
    OBJ += cores/libretro-media/media_core.o
+   ifeq ($(HAVE_RMPEG1)$(HAVE_THREADS), 11)
+      DEFINES += -DHAVE_RDVDPLAYER
+      OBJ += cores/libretro-media/dvd_media.o
+   endif
 endif
 
 OBJ += $(LIBRETRO_COMM_DIR)/formats/bmp/rbmp_encode.o \
@@ -2960,12 +2974,15 @@ ifeq ($(HAVE_NETWORKING), 1)
    ifeq ($(HAVE_CHEEVOS), 1)
       DEFINES += -DHAVE_CHEEVOS -DRC_CLIENT_SUPPORTS_HASH
       INCLUDE_DIRS += -Ideps/rcheevos/include
+      ifneq ($(HAVE_RMPEG1), 1)
+         OBJ += $(LIBRETRO_COMM_DIR)/formats/cdfs/cdfs.o \
+                $(LIBRETRO_COMM_DIR)/streams/cdfs_file.o
+      endif
 
       OBJ += cheevos/cheevos.o \
              cheevos/cheevos_client.o \
              cheevos/cheevos_menu.o \
              cheevos/cheevos_badge.o \
-             $(LIBRETRO_COMM_DIR)/formats/cdfs/cdfs.o $(LIBRETRO_COMM_DIR)/streams/cdfs_file.o \
              deps/rcheevos/src/rc_client.o \
              deps/rcheevos/src/rc_compat.o \
              deps/rcheevos/src/rc_libretro.o \

@@ -3551,6 +3551,8 @@ static int action_ok_load_cdrom(const char *path,
 {
 #ifdef HAVE_CDROM
    struct retro_system_info *sysinfo;
+   char cdrom_path[256];
+   enum rarch_core_type disc_core = CORE_TYPE_PLAIN;
 
    if (!cdrom_drive_has_media(label[0]))
    {
@@ -3564,12 +3566,17 @@ static int action_ok_load_cdrom(const char *path,
    }
 
    sysinfo = &runloop_state_get_ptr()->system.info;
+   if (!cdrom_device_fillcontentpath(cdrom_path, sizeof(cdrom_path), label[0]))
+      return -1;
+#ifdef HAVE_RDVDPLAYER
+   if (string_is_equal_noncase(path_get_extension(cdrom_path), "iso")
+         && (!sysinfo || !sysinfo->library_name || !*sysinfo->library_name
+            || string_is_equal(sysinfo->library_name, "media")))
+      disc_core = CORE_TYPE_WEBM;
+#endif
 
-   if (sysinfo && (sysinfo->library_name && *sysinfo->library_name))
+   if (disc_core != CORE_TYPE_PLAIN || (sysinfo && (sysinfo->library_name && *sysinfo->library_name)))
    {
-      char cdrom_path[256];
-      if (!cdrom_device_fillcontentpath(cdrom_path, sizeof(cdrom_path), label[0]))
-         return -1;
 
       RARCH_LOG("[CDROM] Loading disc from path: \"%s\".\n", cdrom_path);
 
@@ -3586,7 +3593,7 @@ static int action_ok_load_cdrom(const char *path,
          content_info.args        = NULL;
          content_info.environ_get = NULL;
 
-         task_push_load_content_with_core(cdrom_path, &content_info, CORE_TYPE_PLAIN, NULL, NULL);
+         task_push_load_content_with_core(cdrom_path, &content_info, disc_core, NULL, NULL);
       }
 #else
       frontend_driver_set_fork(FRONTEND_FORK_CORE_WITH_ARGS);
@@ -5043,6 +5050,11 @@ static int action_ok_file_load_ffmpeg(const char *path,
          sizeof(new_path));
 
    /* TODO/FIXME - should become runtime optional */
+#ifdef HAVE_RDVDPLAYER
+   if (string_is_equal_noncase(path_get_extension(new_path), "ifo")
+         || string_is_equal_noncase(path_get_extension(new_path), "vob"))
+      return default_action_ok_load_content_with_core_from_menu(new_path, CORE_TYPE_WEBM);
+#endif
 #if defined(HAVE_MPV)
    return default_action_ok_load_content_with_core_from_menu(
          new_path, CORE_TYPE_MPV);

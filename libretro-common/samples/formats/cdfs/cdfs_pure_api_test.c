@@ -236,10 +236,20 @@ static uint8_t *build_raw_iso(size_t *out_len)
    data[156 + 2] = TEST_ROOT_SECTOR & 0xFF;
    data[156 + 3] = (TEST_ROOT_SECTOR >> 8) & 0xFF;
    data[156 + 4] = (TEST_ROOT_SECTOR >> 16) & 0xFF;
+   data[156 + 11] = 8; /* Directory data length: one cooked sector. */
 
    /* Sector 17: root directory with records for README.TXT;1 and the
     * multi-sector BIG.DAT;1 */
    rec    = img + TEST_ROOT_SECTOR * TEST_SECTOR_SIZE + TEST_HEADER_SIZE;
+   /* Real ISO directories begin with the short binary '.' and '..'
+    * identifiers. Neither may terminate a search for a longer name. */
+   rec[0] = 34;
+   rec[32] = 1;
+   rec += 34;
+   rec[0] = 34;
+   rec[32] = 1;
+   rec[33] = 1;
+   rec += 34;
    fn_len = strlen("README.TXT;1");
    rec[0] = (uint8_t)(33 + fn_len + 1); /* record length */
    rec[2] = TEST_FILE_SECTOR & 0xFF;    /* extent sector, LE24 */
@@ -452,8 +462,48 @@ static void test_track_from_stream_null(void)
          "track_from_stream: NULL stream rejected");
 }
 
+static void test_directory_sectors(void)
+{
+   size_t len = 0;
+   uint8_t *img = build_raw_iso(&len);
+   uint8_t *root, *second, *pvd;
+   cdfs_track_t *track;
+   cdfs_file_t file;
+   if (!img) { failures++; return; }
+   pvd = img + 16 * TEST_SECTOR_SIZE + TEST_HEADER_SIZE;
+   root = img + TEST_ROOT_SECTOR * TEST_SECTOR_SIZE + TEST_HEADER_SIZE;
+   second = root + TEST_SECTOR_SIZE;
+   memcpy(second, root, 2048);
+   memset(root, 0, 2048);
+   root[0] = 34; root[32] = 1;
+   pvd[167] = 16; /* Directory spans two cooked sectors. */
+   track = cdfs_track_from_stream(intfstream_open_memory(img,
+            RETRO_VFS_FILE_ACCESS_READ, 0, len), 0, 0);
+   CHECK(track != NULL, "directory: wrap succeeds");
+   if (track)
+   {
+      CHECK(cdfs_open_file(&file, track, "README.TXT"),
+            "directory: skips padding and finds second-sector file");
+      memset(root, 0, 2048);
+      root[0] = 42; root[2] = TEST_ROOT_SECTOR + 1;
+      root[11] = 8; root[25] = 2; root[32] = 8;
+      memcpy(root + 33, "VIDEO_TS", 8);
+      pvd[167] = 8;
+      CHECK(cdfs_open_file(&file, track, "VIDEO_TS/README.TXT"),
+            "directory: forward-slash nested path");
+      CHECK(cdfs_open_file(&file, track, "VIDEO_TS\\README.TXT"),
+            "directory: backslash nested path");
+      second[0] = 255; second[32] = 255;
+      CHECK(!cdfs_open_file(&file, track, "VIDEO_TS/README.TXT"),
+            "directory: invalid identifier extent rejected");
+      cdfs_close_track(track);
+   }
+   free(img);
+}
+
 int main(void)
 {
+   test_directory_sectors();
    test_parse_cue_single_track();
    test_parse_cue_quoted_name_with_spaces();
    test_parse_cue_second_data_track_offset();

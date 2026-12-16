@@ -74,6 +74,11 @@ size_t rmpeg1_video_write(rmpeg1_video_t *v, const uint8_t *data, size_t len);
  * stamps, say. A field pair takes its first field's. 0 until set;
  * rmpeg1_video_reset() forgets those pending. */
 void rmpeg1_video_set_tag(rmpeg1_video_t *v, uint64_t tag);
+/* Checked form for callers buffering pictures ahead of decoding. Equal
+ * adjacent tags coalesce; false retains every queued tag unchanged when
+ * the bounded tag table is full. Decode before retrying, then write the
+ * bytes to which this tag belongs. */
+bool rmpeg1_video_try_set_tag(rmpeg1_video_t *v, uint64_t tag);
 
 /* Decode one picture. Returns 1 and fills *out when a frame is ready, 0 when
  * more input is needed. The frame's planes stay valid until the next call. */
@@ -99,6 +104,19 @@ unsigned rmpeg1_video_aspect_code(const rmpeg1_video_t *v);
 uint32_t rmpeg1_video_skipped(const rmpeg1_video_t *v);
 /* Count of slices abandoned on a bitstream inconsistency. */
 uint32_t rmpeg1_video_errors(const rmpeg1_video_t *v);
+
+/* Fully coded contiguous I frame pictures completed at a real following
+ * start code. Missing/duplicate macroblocks and field-only pictures do not
+ * count. Unlike frame output this never treats concealment as proof. */
+uint32_t rmpeg1_video_complete_i(const rmpeg1_video_t *v);
+
+/* Optional provenance annotations in absolute elementary-stream byte
+ * offsets since reset. At most256 ordered, non-overlapping intervals.
+ * These do not change decoding. protected_i counts only complete frame I
+ * pictures with at least16 coded intra-block bytes in annotated intervals.
+ * Intended for bounded setup-only content validation; reset clears ranges. */
+bool rmpeg1_video_protect(rmpeg1_video_t *v, uint64_t first, uint64_t end);
+uint32_t rmpeg1_video_protected_i(const rmpeg1_video_t *v);
 
 RETRO_END_DECLS
 

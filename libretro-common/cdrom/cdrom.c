@@ -59,6 +59,7 @@
 #include <windows.h>
 #include <winioctl.h>
 #include <ntddscsi.h>
+#include <ntddcdvd.h>
 #endif
 
 #if defined(__APPLE__)
@@ -356,7 +357,8 @@ static int cdrom_send_command_win32(const libretro_vfs_implementation_file *stre
    if (!ioctl_rv || sptd.s.ScsiStatus != 0
          || (sptd.s.DataTransferLength != len
             && (cmd[0] == 0x28 || cmd[0] == 0xB9 || cmd[0] == 0xBE
-               || cmd[0] == 0x25 || (cmd[0] == 0x46 && len == 8))))
+               || cmd[0] == 0x25 || cmd[0] == 0xa3 || cmd[0] == 0xa4 || cmd[0] == 0xad
+               || (cmd[0] == 0x46 && len == 8))))
       return 1;
 
    return 0;
@@ -396,7 +398,8 @@ static int cdrom_send_command_linux(const libretro_vfs_implementation_file *stre
 
    if (rv == -1 || (sgio.info & SG_INFO_CHECK) || (sgio.resid != 0
             && (cmd[0] == 0x28 || cmd[0] == 0xB9 || cmd[0] == 0xBE
-               || cmd[0] == 0x25 || (cmd[0] == 0x46 && len == 8)))
+               || cmd[0] == 0x25 || cmd[0] == 0xa3 || cmd[0] == 0xa4 || cmd[0] == 0xad
+               || (cmd[0] == 0x46 && len == 8)))
          || sgio.status || sgio.host_status || sgio.driver_status)
       return 1;
 
@@ -1720,6 +1723,244 @@ static int cdrom_transfer_blocks(libretro_vfs_implementation_file *stream,
 #endif
    if (rv)
       cdrom_observe_media_change(stream, sense);
+   return rv;
+}
+
+#if defined(_WIN32) && !defined(_XBOX)
+/* Windows' optical class driver tracks DVD sessions separately from SPTI.
+ * Use its documented key IOCTLs for configured RPC-II drives. READ_KEY may
+ * initialize a factory-unset region, so a raw, read-only REPORT_RPC guard
+ * is mandatory before START_SESSION. Never use GET_REGION or SET_RPC. */
+static int cdrom_dvd_command_native_win32(
+      libretro_vfs_implementation_file *stream, const uint8_t cdb[12],
+      void *data, size_t bytes)
+{
+   unsigned format = cdb[10] & 63, agid = cdb[10] >> 6;
+   DWORD actual = 0, ioctl_code = IOCTL_DVD_READ_KEY;
+   DVD_SESSION_ID session;
+   DVD_COPY_PROTECT_KEY *key;
+   union
+   {
+      DVD_COPY_PROTECT_KEY alignment;
+      uint8_t bytes[64];
+   } small_key;
+   uint8_t *storage = small_key.bytes;
+   uint8_t *wire = (uint8_t *)data;
+   size_t length = 0, payload = 0;
+   bool success;
+   if (cdb[0] == 0xa4 && format == 0)
+   {
+      uint8_t rpc_cdb[12] = {0xa4, 0, 0, 0, 0, 0, 0, 0, 0, 8, 8, 0};
+      uint8_t sense[CDROM_MAX_SENSE_BYTES] = {0};
+      uint8_t *rpc;
+      int rv;
+      if (bytes != 8)
+         return 1;
+      rpc = (uint8_t *)memalign_alloc(4096, 8);
+      if (!rpc)
+         return 1;
+      memset(rpc, 0, 8);
+      rv = cdrom_send_command_win32(stream, DIRECTION_IN, rpc, 8,
+            rpc_cdb, sizeof(rpc_cdb), sense, sizeof(sense));
+      /* Unknown, RPC-I and factory-unset drives retain the raw path.
+       * This also prevents Windows' implicit first-region initialization. */
+      success = !rv && !rpc[0] && rpc[1] == 6
+            && (rpc[4] >> 6) != 0 && rpc[6] == 1;
+#ifdef RDVD_CSS_DISC_TEST_TRACE
+      fprintf(stderr, "Native DVD RPC guard result %d length %u type %u scheme %u\n",
+            rv, rpc[1], rpc[4] >> 6, rpc[6]);
+#endif
+      memalign_free(rpc);
+      if (!success)
+         return -1;
+      session = 0;
+      if (!DeviceIoControl(stream->fh, IOCTL_DVD_START_SESSION, NULL, 0,
+               &session, sizeof(session), &actual, NULL))
+      {
+#ifdef RDVD_CSS_DISC_TEST_TRACE
+         fprintf(stderr, "Native DVD START failed %lu\n", (unsigned long)GetLastError());
+#endif
+         return -1;
+      }
+#ifdef RDVD_CSS_DISC_TEST_TRACE
+      fprintf(stderr, "Native DVD START session %lu bytes %lu\n",
+            (unsigned long)session, (unsigned long)actual);
+#endif
+      if (actual != sizeof(session) || session > 3)
+         return 1;
+      if (stream->dvd_native_agids & (1U << session))
+         return 1;
+      stream->dvd_native_agids |= (uint8_t)(1U << session);
+      memset(data, 0, bytes);
+      wire[1] = 6;
+      wire[7] = (uint8_t)(session << 6);
+      return 0;
+   }
+   if (!(stream->dvd_native_agids & (1U << agid))
+         || (cdb[0] == 0xa4 && format == 8)
+         || (cdb[0] == 0xad && cdb[7] != 2))
+      return -1;
+   if (cdb[0] == 0xa4 && format == 63)
+   {
+      session = agid;
+      if (!DeviceIoControl(stream->fh, IOCTL_DVD_END_SESSION, &session,
+               sizeof(session), NULL, 0, &actual, NULL))
+         return 1;
+      stream->dvd_native_agids &= (uint8_t)~(1U << agid);
+      return 0;
+   }
+   if (cdb[0] == 0xad && cdb[7] == 2 && bytes == 2052)
+   {
+      payload = 2048;
+      length = DVD_DISK_KEY_LENGTH;
+   }
+   else if (format == 1 && bytes == 16)
+   {
+      payload = 10;
+      length = DVD_CHALLENGE_KEY_LENGTH;
+   }
+   else if ((format == 2 || format == 3 || format == 4) && bytes == 12)
+   {
+      payload = 5;
+      length = format == 4 ? DVD_TITLE_KEY_LENGTH : DVD_BUS_KEY_LENGTH;
+   }
+   else if (format == 5 && bytes == 8 && cdb[0] == 0xa4)
+   {
+      payload = sizeof(DVD_ASF);
+      length = DVD_ASF_LENGTH;
+   }
+   else
+      return 1;
+   if (length > sizeof(small_key.bytes))
+   {
+      storage = (uint8_t *)malloc(length);
+      if (!storage)
+         return 1;
+   }
+   memset(storage, 0, length);
+   key = (DVD_COPY_PROTECT_KEY *)storage;
+   key->KeyLength = (ULONG)length;
+   key->SessionId = agid;
+   key->KeyType = cdb[0] == 0xad ? DvdDiskKey : (DVD_KEY_TYPE)format;
+   if (cdb[0] == 0xa3)
+   {
+      ioctl_code = IOCTL_DVD_SEND_KEY;
+      memcpy(key->KeyData, wire + 4, payload);
+   }
+   else if (format == 4 && cdb[0] == 0xa4)
+   {
+      uint32_t lba = ((uint32_t)cdb[2] << 24) | ((uint32_t)cdb[3] << 16)
+            | ((uint32_t)cdb[4] << 8) | cdb[5];
+      /* The class driver accepts a byte offset and converts to DVD LBA. */
+      key->Parameters.TitleOffset.QuadPart = (LONGLONG)lba * 2048;
+   }
+   success = DeviceIoControl(stream->fh, ioctl_code, key, (DWORD)length,
+         key, (DWORD)length, &actual, NULL) != 0;
+#ifdef RDVD_CSS_DISC_TEST_TRACE
+   fprintf(stderr, "Native DVD KEY ioctl %lx type %u success %u error %lu bytes %lu\n",
+         (unsigned long)ioctl_code, (unsigned)key->KeyType, success ? 1U : 0U,
+         success ? 0UL : (unsigned long)GetLastError(), (unsigned long)actual);
+#endif
+   if (success && cdb[0] != 0xa3)
+   {
+      success = actual >= offsetof(DVD_COPY_PROTECT_KEY, KeyData) + payload;
+      if (success)
+      {
+         memset(wire, 0, bytes);
+         wire[0] = (uint8_t)((bytes - 2) >> 8);
+         wire[1] = (uint8_t)(bytes - 2);
+         if (cdb[0] == 0xa4 && format == 4)
+         {
+            /* Windows' copyright/sector/CGMS flags occupy bits 6..3;
+             * MMC reports the same fields in bits 7..4. */
+            wire[4] = (uint8_t)((key->KeyFlags & 0x78) << 1);
+            memcpy(wire + 5, key->KeyData, payload);
+         }
+         else if (cdb[0] == 0xa4 && format == 5)
+            wire[7] = ((DVD_ASF *)key->KeyData)->SuccessFlag;
+         else
+            memcpy(wire + 4, key->KeyData, payload);
+      }
+   }
+   memset(storage, 0, length);
+   if (storage != small_key.bytes)
+      free(storage);
+   return success ? 0 : 1;
+}
+#endif
+
+int cdrom_dvd_command(libretro_vfs_implementation_file *stream,
+      const uint8_t command[12], enum cdrom_dvd_direction direction,
+      void *data, size_t bytes, size_t *transferred)
+{
+   unsigned char cdb[12], sense[CDROM_MAX_SENSE_BYTES] = {0};
+   void *aligned = data;
+   CDROM_CMD_Direction dir;
+   unsigned format;
+   int rv = 1;
+   if (!transferred) return 1;
+   *transferred = 0;
+   if (!stream || !command || (bytes && !data) || bytes > 2052
+         || bytes != (((size_t)command[8] << 8) | command[9])) return 1;
+   if (stream->cdrom && stream->cdrom->media_changed) return 1;
+   format = command[10] & 0x3f;
+   if (command[0] == 0xa3)
+   {
+      if (direction != CDROM_DVD_WRITE || (format != 1 && format != 3)) return 1;
+   }
+   else if (command[0] == 0xa4)
+   {
+      if (format == 0x3f)
+      {
+         if (bytes || direction != CDROM_DVD_NONE) return 1;
+      }
+      else if (direction != CDROM_DVD_READ || (format != 0 && format != 1
+               && format != 2 && format != 4 && format != 5 && format != 8)) return 1;
+   }
+   else if (command[0] == 0xad)
+   {
+      if (direction != CDROM_DVD_READ || (command[7] != 1 && command[7] != 2)) return 1;
+   }
+   else return 1;
+#if defined(_WIN32) && !defined(_XBOX)
+   if (stream->fh && stream->fh != INVALID_HANDLE_VALUE)
+   {
+      rv = cdrom_dvd_command_native_win32(stream, command, data, bytes);
+      if (rv >= 0)
+      {
+         if (!rv)
+            *transferred = bytes;
+         return rv;
+      }
+   }
+#endif
+   dir = direction == CDROM_DVD_READ ? DIRECTION_IN
+      : direction == CDROM_DVD_WRITE ? DIRECTION_OUT : DIRECTION_NONE;
+   if (bytes && ((uintptr_t)data & 4095))
+   {
+      /* SCSI pass-through can require adapter alignment. Only this bounded
+       * unaligned fallback copies; aligned caller buffers transfer directly. */
+      aligned = memalign_alloc(4096, bytes);
+      if (!aligned) return 1;
+      if (direction == CDROM_DVD_WRITE) memcpy(aligned, data, bytes);
+   }
+   memcpy(cdb, command, sizeof(cdb));
+#if defined(__linux__) && !defined(ANDROID)
+   if (stream->fp)
+      rv = cdrom_send_command_linux(stream, dir, aligned, bytes, cdb, sizeof(cdb), sense, sizeof(sense));
+#elif defined(_WIN32) && !defined(_XBOX)
+   if (stream->fh && stream->fh != INVALID_HANDLE_VALUE)
+      rv = cdrom_send_command_win32(stream, dir, aligned, bytes, cdb, sizeof(cdb), sense, sizeof(sense));
+#else
+   (void)dir;
+#endif
+   if (rv) cdrom_observe_media_change(stream, sense);
+   else
+   {
+      if (aligned != data && direction == CDROM_DVD_READ) memcpy(data, aligned, bytes);
+      *transferred = bytes;
+   }
+   if (aligned != data) memalign_free(aligned);
    return rv;
 }
 

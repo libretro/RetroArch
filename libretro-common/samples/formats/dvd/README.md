@@ -218,14 +218,73 @@ Run dts_lpcm_test --dvd-only for these deterministic tests without external
 fixture generation. DVD mixer buffer_tell reports the encoded read frontier;
 partially emitted PCM remains in owned carry until consumed or reset.
 
-rmpeg1_video now reconstructs a restricted H.262 subset: progressive 4:2:0
-frame I pictures, linear quantisation, eight-bit intra DC precision, zigzag
-scan and Table B.14 VLCs. It uses 12-bit MPEG-2 escape levels and parity
-mismatch control. Extension units and sequence headers buffer completely
-before parsing; unsupported sequence/picture modes skip reconstruction.
-The test embeds an external-FFmpeg red I picture for every input chunk size
-and unsupported-mode gates, and compares three generated detailed pictures
-against planar reference output (maximum allowed sample difference three).
-P/B prediction, interlace, alternate VLC/scan/quantisation and other extension
-modes remain unsupported. This does not make ordinary DVDs playable. Existing
-decoder-owned planar slots remain borrowed until the next decode call.
+rmpeg1_video reconstructs MPEG-2 Main Profile 4:2:0 I/P/B pictures,
+including interlace, frame/field/dual-prime prediction, alternate VLC/scan,
+quantisation scales and intra DC precision. The MPEG-2 sample suite checks
+progressive, interlaced and coding-tool fixtures against reference output.
+Decoder-owned planar slots remain borrowed until the next decode call.
+
+`rdvd_decoder` combines the native program-stream demuxer, MPEG-2 video,
+AC-3 and DVD LPCM decoders. Feed borrowed program-stream chunks and drain
+video, audio and navigation events before the next feed. Video remains
+planar in display order; interleaved float PCM has a speaker-layout mask.
+Events carry 90-kHz PTS values (or the explicit missing-PTS sentinel) and
+video cadence. Flush at EOF to drain delayed pictures. Reset after a
+discontinuity. Scrambled PES packets return ENCRYPTED rather than being
+passed to the codecs. It supplies no clock, device output or DVD VM.
+
+`rdvd_disc` opens a physical ISO URI, cooked ISO image, VIDEO_TS directory,
+IFO path or standalone VOB on its owning I/O worker. Management images are
+retained for borrowed IFO views. Explicit one-based title/chapter selection
+routes linear cell ranges through up to nine title VOBs, reading directly
+into caller storage. Non-contiguous cells report a decoder discontinuity.
+The legacy linear selector rejects cells requiring VM navigation. The
+metadata-only navigation API instead routes VMGM, VTS menu and title cell
+ranges supplied by `rdvd_nav`, retaining IFO views across domain changes.
+ISO sources require an ISO-9660 bridge. CSS is handled below the demuxer
+by the movie source, with an explicit key provider or owned physical-drive
+authentication, and bounded cancellable title-key recovery. Generic VFS
+reads retain their existing semantics. See `formats/dvd/CSS-PROVENANCE.md`
+for protocol and cipher provenance.
+
+`rdvd_decoder_test` checks I/P/B and interlaced output hashes under bytewise
+and larger feeds, exact LPCM samples, AC-3 framing, timestamp wrap, EOF and
+scrambling errors. Pass a VOB path to additionally decode a real fixture.
+`rdvd_disc_test` checks backup IFO selection, title/chapter routing, a VOB
+boundary, short reads, discontinuity, repeated EOF and failed selection.
+The test creates temporary DVD filenames; run it in an empty directory, as
+`make check` does. These APIs are playback building blocks; adding them does
+not itself provide RetroArch movie playback or PS2 firmware authentication.
+
+
+`rdvd_vm` executes DVD commands with bounded instruction budgets, GPRM
+register/counter modes and SPRM state. `rdvd_nav` supplies first-play,
+menu/title domains, PGC/cell routing, resume state, still and navigation
+timers, user-operation restrictions and stream selection. The owner
+provides a monotonic 90-kHz clock and retained IFO loader; these modules
+perform no device I/O, waiting or frontend calls.
+
+`rdvd_overlay` owns bounded SPU assembly and DVD highlight state. Feed
+selected subpicture packets and PCI, advance the playback clock, and
+render into a final XRGB frame from an immutable base. It supports timed
+subtitles, forced display, menu selection/activation, directional and
+pointer navigation, inherited highlights and command-7 regions.
+
+The DVD sample's `make check` also runs deterministic VM, session,
+overlay and CSS tests. `rdvd_decoder_poll(..., false)` lets an owner drain
+audio/navigation while video remains in the codec's bounded compressed
+window. `NEED_VIDEO` requires draining video before retrying; borrowed
+SPU bytes must be consumed before advancing the decoder. Runtime audio
+selection preserves the demuxer and queued video references.
+
+
+`rdvd_keycheck` validates reuse of a key already obtained independently
+from authentication or recovery. It accepts a bounded sector reader and
+uses only the shared PS/MPEG video decoder. A complete contiguous I-frame
+must consume at least 16 wholly decoded bytes from CSS-protected video
+body intervals, with no decoder errors or skipped pictures. Clear video
+cannot validate encrypted audio or an unrelated encrypted P-picture.
+Missing slices, gaps, duplicate blocks and field-only pictures do not
+supply proof. This content check is not a cryptographic authenticator.
+It runs during preparation or on the movie worker; published emulated
+sector transforms perform no decoding, allocation or I/O.

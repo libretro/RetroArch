@@ -1,3 +1,4 @@
+.DEFAULT_GOAL := all
 TARGET := rdvd_packet_test$(EXE)
 TARGET_TEST := rdvd_highlight_test$(EXE)
 TARGET_TEST2 := rdvd_spu_test$(EXE)
@@ -8,6 +9,12 @@ TARGET_TEST6 := rdvd_vfs_real_test$(EXE)
 TARGET_TEST7 := rdvd_ac3_test$(EXE)
 TARGET_TEST8 := rdvd_lpcm_test$(EXE)
 TARGET_TEST9 := rdvd_h262_test$(EXE)
+TARGET_TEST10 := rdvd_decoder_test$(EXE)
+TARGET_TEST11 := rdvd_disc_test$(EXE)
+TARGET_SOURCE_KEY := rdvd_disc_key_test$(EXE)
+MENU_TARGETS := rdvd_css_disc_test$(EXE) rdvd_vm_test$(EXE) rdvd_nav_test$(EXE) rdvd_overlay_test$(EXE)
+include rdvd_css_test.mk
+include rdvd_keycheck_test.mk
 CC ?= cc
 CFLAGS += -std=c89 -pedantic -Wall -Wextra -Werror -I../../../include
 ifneq ($(SANITIZER),)
@@ -20,7 +27,11 @@ RDVD := ../../../formats/dvd/rdvd.c
 SOURCES := rdvd_packet_test.c $(RDVD) ../../../formats/mpeg1/rmpeg1_ps.c
 DEMUX_PACKET := -DRDVD_ONLY -DRDVD_WITH_DEMUX -DRDVD_WITH_PACKET
 
-all: $(TARGET) $(TARGET_TEST) $(TARGET_TEST2) $(TARGET_TEST3) $(TARGET_TEST4) $(TARGET_TEST5) $(TARGET_TEST6) $(TARGET_TEST7) $(TARGET_TEST8) $(TARGET_TEST9)
+all: $(TARGET_SOURCE_KEY) $(KEYCHECK_TARGET) $(MENU_TARGETS) $(CSS_TARGET) $(TARGET) $(TARGET_TEST) $(TARGET_TEST2) $(TARGET_TEST3) $(TARGET_TEST4) $(TARGET_TEST5) $(TARGET_TEST6) $(TARGET_TEST7) $(TARGET_TEST8) $(TARGET_TEST9) $(TARGET_TEST10) $(TARGET_TEST11)
+
+DECODER_SOURCES := ../../../formats/dvd/rdvd_decoder.c $(RDVD) ../../../formats/mpeg1/rmpeg1_ps.c ../../../formats/mpeg1/rmpeg1_video.c ../../../formats/ac3/rac3_frame.c ../../../formats/ac3/rac3_decode.c ../../../formats/ac3/rac3_encode.c ../../../formats/lpcm/rlpcm.c
+$(TARGET_TEST10): rdvd_decoder_test.c $(DECODER_SOURCES) ../../../include/formats/rdvd_decoder.h ../mpeg2/rmpeg2_fixtures.h
+	$(CC) $(CFLAGS) rdvd_decoder_test.c $(DECODER_SOURCES) -o $@ $(LDFLAGS) -lm
 
 $(TARGET): $(SOURCES) ../../../include/formats/rdvd_demux.h ../../../include/formats/rdvd_packet.h ../../../include/formats/rmpeg1_ps.h
 	$(CC) $(CFLAGS) $(DEMUX_PACKET) $(SOURCES) -o $@ $(LDFLAGS)
@@ -50,6 +61,11 @@ else
 VFS_REAL_LIBS := -lpthread -lrt
 endif
 VFS_REAL_SOURCES := ../../../formats/lpcm/rlpcm.c ../../../formats/ac3/rac3_frame.c ../../../formats/ac3/rac3_decode.c ../../../rthreads/tpool.c ../../../rthreads/retro_eventcount.c ../../../rthreads/rthreads.c ../../../features/features_cpu.c ../../../compat/fopen_utf8.c ../../../compat/compat_strl.c ../../../encodings/encoding_utf.c ../../../file/file_path.c ../../../file/file_path_io.c ../../../file/retro_dirent.c ../../../streams/file_stream.c ../../../string/rstrtod.c ../../../time/rtime.c ../../../vfs/vfs_implementation.c
+DISC_SOURCES := ../../../formats/dvd/rdvd_keycheck.c ../../../formats/mpeg1/rmpeg1_video.c ../../../formats/dvd/rdvd_css.c ../../../streams/rdvd_disc.c ../../../streams/cdfs_file.c ../../../formats/cdfs/cdfs.c ../../../streams/interface_stream.c ../../../streams/memory_stream.c ../../../string/stdstring.c ../../../lists/string_list.c ../../../compat/compat_posix_string.c ../../../compat/compat_strcasestr.c ../../../encodings/encoding_crc32.c ../../../formats/mpeg1/rmpeg1_ps.c
+$(TARGET_TEST11): rdvd_disc_test.c $(DISC_SOURCES) $(VFS_REAL_SOURCES) $(RDVD)
+	$(CC) $(filter-out -std=c89 -Werror,$(CFLAGS)) -std=gnu99 -DHAVE_THREADS rdvd_disc_test.c $(DISC_SOURCES) $(VFS_REAL_SOURCES) $(RDVD) -o $@ $(LDFLAGS) $(VFS_REAL_LIBS) -lm
+$(TARGET_SOURCE_KEY): rdvd_disc_key_test.c rdvd_disc_test.c $(DISC_SOURCES) $(VFS_REAL_SOURCES) $(RDVD)
+	$(CC) $(filter-out -std=c89 -Werror,$(CFLAGS)) -std=gnu99 -DHAVE_THREADS rdvd_disc_key_test.c $(filter-out ../../../streams/rdvd_disc.c,$(DISC_SOURCES)) $(VFS_REAL_SOURCES) $(RDVD) -o $@ $(LDFLAGS) $(VFS_REAL_LIBS) -lm
 $(TARGET_TEST6): $(DVD_STREAM_HEADERS) $(DVD_STREAM_SOURCES) rdvd_vfs_real_test.c ../../../streams/rdvd_vfs.c ../../../queues/retro_spsc.c $(VFS_REAL_SOURCES)
 	$(CC) $(filter-out -std=c89 -Werror,$(CFLAGS)) -std=gnu99 -DHAVE_THREADS $(DVD_STREAM_SOURCES) rdvd_vfs_real_test.c ../../../streams/rdvd_vfs.c ../../../queues/retro_spsc.c $(VFS_REAL_SOURCES) -o $@ $(LDFLAGS) $(VFS_REAL_LIBS) -lm
 
@@ -63,7 +79,20 @@ $(TARGET_TEST8): rdvd_lpcm_test.c $(RDVD) ../../../formats/lpcm/rlpcm.c ../../..
 $(TARGET_TEST9): rdvd_h262_test.c ../../../formats/mpeg1/rmpeg1_video.c ../../../include/formats/rmpeg1_video.h
 	$(CC) $(CFLAGS) rdvd_h262_test.c ../../../formats/mpeg1/rmpeg1_video.c -o $@ $(LDFLAGS)
 
-check: $(TARGET) $(TARGET_TEST) $(TARGET_TEST2) $(TARGET_TEST3) $(TARGET_TEST4) $(TARGET_TEST5) $(TARGET_TEST6) $(TARGET_TEST7) $(TARGET_TEST8) $(TARGET_TEST9)
+check: all
+	./$(KEYCHECK_TARGET)
+	./rdvd_css_disc_test$(EXE)
+	./rdvd_vm_test$(EXE)
+	./rdvd_nav_test$(EXE)
+	./rdvd_overlay_test$(EXE)
+	./$(CSS_TARGET)
+	./$(TARGET_TEST10)
+	@mkdir -p rdvd-disc-fixture
+	cd rdvd-disc-fixture && ../$(TARGET_TEST11)
+	@rmdir rdvd-disc-fixture
+	@mkdir -p rdvd-key-fixture
+	cd rdvd-key-fixture && ../$(TARGET_SOURCE_KEY) --fixtures
+	@rmdir rdvd-key-fixture
 	./$(TARGET)
 	./$(TARGET_TEST)
 	./$(TARGET_TEST2)
@@ -76,6 +105,10 @@ check: $(TARGET) $(TARGET_TEST) $(TARGET_TEST2) $(TARGET_TEST3) $(TARGET_TEST4) 
 	./$(TARGET_TEST9)
 
 clean:
+	rm -f $(KEYCHECK_TARGET) $(MENU_TARGETS) $(CSS_TARGET) rdvd_css_disc_setup_test rdvd_css_disc_setup_test.exe
+	rm -f rdvd_disc_test rdvd_disc_test.exe
+	rm -f rdvd_disc_key_test rdvd_disc_key_test.exe
+	rm -f rdvd_decoder_test rdvd_decoder_test.exe
 	rm -f rdvd_packet_test rdvd_packet_test.exe
 	rm -f rdvd_highlight_test rdvd_highlight_test.exe
 	rm -f rdvd_spu_test rdvd_spu_test.exe
@@ -94,3 +127,19 @@ clean:
 	rm -f rdvd_h262_test rdvd_h262_test.exe
 
 .PHONY: all check clean
+
+rdvd_vm_test$(EXE): rdvd_vm_test.c ../../../formats/dvd/rdvd_vm.c ../../../include/formats/rdvd_vm.h
+	$(CC) $(CFLAGS) rdvd_vm_test.c ../../../formats/dvd/rdvd_vm.c -o $@ $(LDFLAGS)
+
+rdvd_nav_test$(EXE): rdvd_nav_test.c ../../../formats/dvd/rdvd_nav.c ../../../formats/dvd/rdvd_vm.c $(RDVD) ../../../include/formats/rdvd_nav.h
+	$(CC) $(CFLAGS) -DRDVD_ONLY -DRDVD_WITH_IFO -DRDVD_WITH_SOURCE rdvd_nav_test.c ../../../formats/dvd/rdvd_nav.c ../../../formats/dvd/rdvd_vm.c $(RDVD) -o $@ $(LDFLAGS)
+
+rdvd_overlay_test$(EXE): rdvd_overlay_test.c ../../../formats/dvd/rdvd_overlay.c $(RDVD) ../../../include/formats/rdvd_overlay.h
+	$(CC) $(CFLAGS) -DRDVD_ONLY -DRDVD_WITH_PACKET -DRDVD_WITH_SPU rdvd_overlay_test.c ../../../formats/dvd/rdvd_overlay.c $(RDVD) -o $@ $(LDFLAGS)
+
+rdvd_css_disc_test$(EXE): rdvd_css_disc_test.c ../../../streams/rdvd_css_disc.c ../../../formats/dvd/rdvd_css.c ../../../include/streams/rdvd_css_disc.h
+	$(CC) $(CFLAGS) rdvd_css_disc_test.c ../../../formats/dvd/rdvd_css.c -o $@ $(LDFLAGS)
+
+CSS_DISC_SETUP_SOURCES := $(filter-out ../../../streams/rdvd_disc.c,$(DISC_SOURCES)) $(VFS_REAL_SOURCES) ../../../cdrom/cdrom.c ../../../vfs/vfs_implementation_cdrom.c ../../../lists/dir_list.c ../../../memmap/memalign.c ../../../compat/compat_fnmatch.c
+rdvd_css_disc_setup_test$(EXE): rdvd_css_disc_test.c ../../../streams/rdvd_css_disc.c $(CSS_DISC_SETUP_SOURCES)
+	$(CC) $(filter-out -std=c89 -Werror,$(CFLAGS)) -std=gnu99 -DHAVE_THREADS -DHAVE_CDROM rdvd_css_disc_test.c $(sort $(CSS_DISC_SETUP_SOURCES)) -o $@ $(LDFLAGS) $(VFS_REAL_LIBS) $(if $(findstring mingw,$(shell $(CC) -dumpmachine)),-lwinmm) -lm
