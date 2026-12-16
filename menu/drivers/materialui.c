@@ -783,6 +783,7 @@ typedef struct materialui_handle
    bool ignore_launch_press;
    bool pointer_press_active;
    bool viewer_back_pressed;
+   bool viewer_toolbar_pressed;
    bool pointer_press_in_preview;
    bool pointer_press_cancelled;
 
@@ -12394,6 +12395,7 @@ static int materialui_pointer_down(void *userdata,
    if (!mui)
       return -1;
 
+   mui->viewer_toolbar_pressed = false;
    mui->pointer_press_active = false;
    /* The previous release may have happened outside the window. */
    materialui_end_scrollbar_drag(mui);
@@ -12419,8 +12421,15 @@ static int materialui_pointer_down(void *userdata,
       if (mui->viewer_back_pressed)
          return 0;
       if (mui->media.controls.target.user)
-         gfx_media_controls_pointer(&mui->media.controls, (int)x, (int)y,
+      {
+         gfx_media_controls_t *controls = &mui->media.controls;
+         gfx_media_controls_pointer(controls, (int)x, (int)y,
                true, true, menu_driver_get_current_time());
+         /* Hover includes the space between buttons. Remember where
+          * the press began before the next frame updates it. */
+         mui->viewer_toolbar_pressed = controls->target.image
+               && controls->held && controls->hover >= 0;
+      }
       return 0;
    }
 
@@ -12753,11 +12762,11 @@ static int materialui_pointer_up(void *userdata,
    }
 
    /* A release outside the picture toolbar normally dismisses the
-    * viewer. If a button captured the press, finish the drag there
+    * viewer. If the toolbar captured the press, finish the drag
     * without treating it as a new tap on the picture. */
    if ((mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
          && mui->media.controls.target.image
-         && mui->media.controls.held && mui->media.controls.press_target >= 0)
+         && mui->media.controls.held && mui->viewer_toolbar_pressed)
    {
       gfx_media_controls_release(&mui->media.controls, x, y,
             menu_driver_get_current_time());

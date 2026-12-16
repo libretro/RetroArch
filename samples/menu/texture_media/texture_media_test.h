@@ -587,6 +587,21 @@ int main(int argc,char **argv)
                   0, MENU_INPUT_GESTURE_SWIPE_UP, NULL, NULL, 0);
             CHECK("dragging off the image toolbar keeps the picture open",
                   test_showing(viewer) && !controls->held);
+            materialui_pointer_down(viewer, controls->layout.panel.x + 1,
+                  button.y + button.h / 2, 0, NULL, NULL, 0);
+            CHECK("toolbar padding is outside the Shaders button",
+                  controls->held && controls->press_target < 0);
+            materialui_pointer_up(viewer, button.x, controls->layout.panel.y - 10,
+                  0, MENU_INPUT_GESTURE_SWIPE_UP, NULL, NULL, 0);
+            CHECK("dragging off toolbar padding keeps the picture open",
+                  test_showing(viewer) && !controls->held);
+            materialui_pointer_down(viewer, button.x, controls->layout.panel.y - 10,
+                  0, NULL, NULL, 0);
+            test_release(viewer, button.x, controls->layout.panel.y - 10);
+            CHECK("a picture tap after a toolbar drag closes the viewer",
+                  !test_showing(viewer));
+            test_action(viewer, MENU_ACTION_OK);
+            render(menu_st);
          }
       }
 #endif
