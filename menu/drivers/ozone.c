@@ -2431,6 +2431,13 @@ static void ozone_set_background_running_opacity(
    }
 }
 
+static unsigned ozone_selected_system_tab(const ozone_handle_t *ozone)
+{
+   size_t category = ozone->categories_selection_ptr;
+   return category <= ozone->system_tab_end && category < ARRAY_SIZE(ozone->tabs)
+         ? ozone->tabs[category] : OZONE_SYSTEM_TAB_LAST;
+}
+
 static uintptr_t ozone_entries_icon_get_texture(
       ozone_handle_t *ozone,
       const uintptr_t *icons_tex,
@@ -2974,7 +2981,7 @@ static uintptr_t ozone_entries_icon_get_texture(
          return icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_FILE];
       case FILE_TYPE_RPL_ENTRY:
       case FILE_TYPE_PLAYLIST_COLLECTION:
-         switch (ozone->tabs[ozone->categories_selection_ptr])
+         switch (ozone_selected_system_tab(ozone))
          {
             case OZONE_SYSTEM_TAB_MAIN:
                if (string_is_equal(ozone->title, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGES_TAB)))
@@ -4807,7 +4814,7 @@ static bool ozone_is_playlist(ozone_handle_t *ozone, bool depth)
    }
    else
    {
-      switch (ozone->tabs[ozone->categories_selection_ptr])
+      switch (ozone_selected_system_tab(ozone))
       {
          case OZONE_SYSTEM_TAB_MAIN:
             if (ozone_is_main_menu_playlist())
@@ -5326,8 +5333,8 @@ static void ozone_leave_sidebar(ozone_handle_t *ozone,
    if (menu_show_sublabels && menu_current_sel_only)
       ozone->flags                 |= OZONE_FLAG_NEED_COMPUTE;
 
-   if    ((ozone->tabs[ozone->categories_selection_ptr] == OZONE_SYSTEM_TAB_MAIN)
-      || (ozone->tabs[ozone->categories_selection_ptr] == OZONE_SYSTEM_TAB_SETTINGS))
+   if    ((ozone_selected_system_tab(ozone) == OZONE_SYSTEM_TAB_MAIN)
+      || (ozone_selected_system_tab(ozone) == OZONE_SYSTEM_TAB_SETTINGS))
       ozone_main_tab_selected = true;
 
    /* Restore last selection per tab */
@@ -7542,7 +7549,7 @@ border_iterate:
             }
          }
          /* "Main Menu" playlists */
-         else if (ozone->tabs[ozone->categories_selection_ptr] == OZONE_SYSTEM_TAB_MAIN)
+         else if (ozone_selected_system_tab(ozone) == OZONE_SYSTEM_TAB_MAIN)
          {
             if (ozone_is_main_menu_playlist())
             {
@@ -7595,7 +7602,7 @@ border_iterate:
          else if (   e->type == FILE_TYPE_RPL_ENTRY
                   && show_history_icons != PLAYLIST_SHOW_HISTORY_ICONS_DEFAULT)
          {
-            switch (ozone->tabs[ozone->categories_selection_ptr])
+            switch (ozone_selected_system_tab(ozone))
             {
                case OZONE_SYSTEM_TAB_MAIN:
                case OZONE_SYSTEM_TAB_HISTORY:
@@ -9885,7 +9892,7 @@ static void ozone_set_thumbnail_content(void *data, const char *s)
          gfx_thumbnail_set_content_playlist(menu_st->thumbnail_path_data,
                pl, selection);
 
-         switch (ozone->tabs[ozone->categories_selection_ptr])
+         switch (ozone_selected_system_tab(ozone))
          {
 #if defined(HAVE_FFMPEG) || defined(HAVE_MPV)
             case OZONE_SYSTEM_TAB_VIDEO:
@@ -15968,7 +15975,7 @@ static void ozone_set_header(ozone_handle_t *ozone)
       const char *context = NULL;
       if (ozone->categories_selection_ptr <= ozone->system_tab_end)
          context = msg_hash_to_str(ozone_system_tabs_value[
-               ozone->tabs[ozone->categories_selection_ptr]]);
+               ozone_selected_system_tab(ozone)]);
       else if (ozone->categories_selection_ptr - ozone->system_tab_end - 1
             < ozone->horizontal_list.size)
       {
@@ -16047,7 +16054,7 @@ static void ozone_set_header_icon(ozone_handle_t *ozone, uint8_t header_icon)
          /* Sidebar system tabs */
          if (ozone->categories_selection_ptr <= ozone->system_tab_end)
          {
-            size_t tab_texture = ozone->tabs[ozone->categories_selection_ptr];
+            size_t tab_texture = ozone_selected_system_tab(ozone);
             ozone->header_icon = GFX_SURFACE_HANDLE(ozone->tab_textures[tab_texture]);
 
             if (label && !strcmp(label,
@@ -16500,7 +16507,7 @@ static void ozone_populate_entries(
                || gfx_thumbnail_is_enabled(menu_st->thumbnail_path_data, GFX_THUMBNAIL_LEFT)))
       ozone->flags |= OZONE_FLAG_WANT_THUMBNAIL_BAR;
 
-   switch (ozone->tabs[ozone->categories_selection_ptr])
+   switch (ozone_selected_system_tab(ozone))
    {
 #if defined(HAVE_FFMPEG) || defined(HAVE_MPV)
       case OZONE_SYSTEM_TAB_VIDEO:

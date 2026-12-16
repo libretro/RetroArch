@@ -259,6 +259,34 @@ static void check_sidebar_name_borrow(ozone_handle_t *ozone)
    memset(ozone, 0, sizeof(*ozone));
 }
 
+static void check_playlist_category_icons(ozone_handle_t *ozone)
+{
+   uintptr_t icons[OZONE_ENTRIES_ICONS_TEXTURE_LAST];
+   size_t i;
+   memset(ozone, 0, sizeof(*ozone));
+   memset(icons, 0, sizeof(icons));
+   icons[OZONE_ENTRIES_ICONS_TEXTURE_FILE] = 1;
+   icons[OZONE_ENTRIES_ICONS_TEXTURE_IMAGE] = 2;
+   icons[OZONE_ENTRIES_ICONS_TEXTURE_MUSIC] = 3;
+   icons[OZONE_ENTRIES_ICONS_TEXTURE_MOVIE] = 4;
+   for (i = 1; i <= 1024; i++)
+   {
+      ozone->categories_selection_ptr = i;
+      CHECK(ozone_entries_icon_get_texture(ozone, icons, MSG_UNKNOWN,
+               "", "", FILE_TYPE_RPL_ENTRY, false) == 1,
+            "playlist category reads a system-tab icon");
+      CHECK(ozone_entries_icon_get_texture(ozone, icons, MSG_UNKNOWN,
+               "", "", FILE_TYPE_PLAYLIST_COLLECTION, false) == 1,
+            "playlist collection reads a system-tab icon");
+   }
+   ozone->system_tab_end = 1;
+   ozone->tabs[1] = OZONE_SYSTEM_TAB_MUSIC;
+   ozone->categories_selection_ptr = 1;
+   CHECK(ozone_entries_icon_get_texture(ozone, icons, MSG_UNKNOWN,
+            "", "", FILE_TYPE_RPL_ENTRY, false) == 3,
+         "guarded category lookup loses the Music tab icon");
+}
+
 static void check_footer_font_refresh(ozone_handle_t *ozone)
 {
    font_renderer_t renderer;
@@ -1266,6 +1294,7 @@ int main(void)
    check_unicode_headers(ozone);
    check_playlist_header_icon(ozone);
    check_sidebar_name_borrow(ozone);
+   check_playlist_category_icons(ozone);
    check_cover_ticker();
    check_primary_fit(ozone);
    check_sidebar_index(ozone);
