@@ -2524,6 +2524,15 @@ static void materialui_set_node_playlist_icon(
    }
 }
 
+/* Playlist artwork and its fallback can both be awaiting upload.
+ * Keep the label and sublabel aligned across texture changes. */
+static bool materialui_reserve_playlist_icon(const materialui_node_t *node)
+{
+   return node->icon_type == MUI_ICON_TYPE_PLAYLIST
+         || (node->icon_type == MUI_ICON_TYPE_INTERNAL
+            && node->icon_texture_index == MUI_TEXTURE_PLAYLIST);
+}
+
 static uintptr_t materialui_get_playlist_icon(
       materialui_handle_t *mui, unsigned texture_index)
 {
@@ -3698,15 +3707,13 @@ static void materialui_compute_entries_box_default(
       switch (node->icon_type)
       {
          case MUI_ICON_TYPE_INTERNAL:
-            has_icon = GFX_SURFACE_HANDLE(mui->textures.list[node->icon_texture_index]) != 0;
+            has_icon = materialui_reserve_playlist_icon(node)
+                  || GFX_SURFACE_HANDLE(mui->textures.list[node->icon_texture_index]) != 0;
             break;
+         case MUI_ICON_TYPE_PLAYLIST:
          case MUI_ICON_TYPE_MENU_EXPLORE:
          case MUI_ICON_TYPE_MENU_CONTENTLESS_CORE:
             has_icon = true;
-            break;
-         case MUI_ICON_TYPE_PLAYLIST:
-            has_icon = materialui_get_playlist_icon(
-                  mui, node->icon_texture_index) != 0;
             break;
          default:
             break;
@@ -5880,6 +5887,12 @@ static void materialui_render_menu_entry_default(
             mui->colors.list_icon,
             &mymat);
 
+      entry_margin += mui->icon_size;
+      usable_width -= mui->icon_size;
+   }
+   else if (!(entry->flags & MENU_ENTRY_FLAG_CHECKED)
+         && materialui_reserve_playlist_icon(node))
+   {
       entry_margin += mui->icon_size;
       usable_width -= mui->icon_size;
    }

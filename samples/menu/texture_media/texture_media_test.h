@@ -139,8 +139,17 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
       gfx_surface_t custom = {0};
       gfx_surface_t *saved_icon = mui->textures.list[MUI_TEXTURE_PLAYLIST];
       materialui_playlist_icon_t *icon = &cache->icons[1];
-      fallback.handle = (uintptr_t)&fallback;
       mui->textures.list[MUI_TEXTURE_PLAYLIST] = &fallback;
+      CHECK("standard playlist reserves space before icon upload",
+            materialui_reserve_playlist_icon(&node));
+      materialui_set_node_playlist_icon(mui, &node, names[1]);
+      CHECK("custom playlist keeps its column while both textures are missing",
+            !materialui_get_playlist_icon(mui, node.icon_texture_index)
+            && materialui_reserve_playlist_icon(&node));
+      node.icon_type = MUI_ICON_TYPE_NONE;
+      CHECK("iconless rows keep their full text width",
+            !materialui_reserve_playlist_icon(&node));
+      fallback.handle = (uintptr_t)&fallback;
       CHECK("missing playlist artwork uses the standard icon",
             materialui_get_playlist_icon(mui, 1) == fallback.handle);
       icon->image = &custom;
