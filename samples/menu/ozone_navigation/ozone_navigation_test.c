@@ -490,6 +490,76 @@ static void check_more(ozone_handle_t *ozone)
       ozone->more_items[i].label = NULL;
 }
 
+static void check_sidebar_ticker(ozone_handle_t *ozone)
+{
+   gfx_animation_t *p_anim = anim_get_ptr();
+   uint64_t saved_idx = p_anim->ticker_idx;
+   uint64_t saved_pixel_idx = p_anim->ticker_pixel_idx;
+   unsigned dims = VIDEO_SCALE_PACK(640, 480);
+   gfx_animation_ctx_ticker_t plain;
+   char text[64];
+   memset(ozone, 0, sizeof(*ozone));
+   ozone->flags = OZONE_FLAG_CURSOR_IN_SIDEBAR;
+   ozone->fonts.sidebar.glyph_width = 8;
+   p_anim->ticker_idx = 1000;
+   p_anim->ticker_pixel_idx = 10000;
+   plain.idx = ozone_sidebar_ticker_index(ozone, p_anim, dims, false);
+   plain.type_enum = TICKER_TYPE_LOOP;
+   plain.spacer = NULL;
+   plain.selected = true;
+   plain.len = 8;
+   plain.str = "Home Console Games and Extended Library";
+   plain.s = text;
+   plain.s_len = sizeof(text);
+   gfx_animation_ticker(&plain);
+   CHECK(strncmp(text, "Home Con", 8) == 0,
+         "new sidebar focus does not start at the label beginning");
+   CHECK(!ozone_sidebar_ticker_index(ozone, p_anim, dims, true),
+         "new sidebar pixel ticker retains a shared scroll phase");
+   p_anim->ticker_idx++;
+   p_anim->ticker_pixel_idx += 8;
+   CHECK(!ozone_sidebar_ticker_index(ozone, p_anim, dims, false)
+         && !ozone_sidebar_ticker_index(ozone, p_anim, dims, true),
+         "sidebar label moves before its beginning can be read");
+   p_anim->ticker_idx += 3;
+   p_anim->ticker_pixel_idx += 24;
+   CHECK(ozone_sidebar_ticker_index(ozone, p_anim, dims, false) == 2
+         && ozone_sidebar_ticker_index(ozone, p_anim, dims, true) == 16,
+         "stable sidebar focus does not continue scrolling");
+   ozone->categories_selection_ptr++;
+   CHECK(!ozone_sidebar_ticker_index(ozone, p_anim, dims, false),
+         "changing sidebar category keeps an old scroll position");
+   ozone->flags &= ~OZONE_FLAG_CURSOR_IN_SIDEBAR;
+   ozone_sidebar_ticker_index(ozone, p_anim, dims, false);
+   p_anim->ticker_idx += 4;
+   p_anim->ticker_pixel_idx += 32;
+   ozone->flags |= OZONE_FLAG_CURSOR_IN_SIDEBAR;
+   CHECK(!ozone_sidebar_ticker_index(ozone, p_anim, dims, false)
+         && !ozone_sidebar_ticker_index(ozone, p_anim, dims, true),
+         "returning to the sidebar keeps an old scroll position");
+   CHECK(p_anim->ticker_idx == 1008 && p_anim->ticker_pixel_idx == 10064,
+         "sidebar focus resets shared ticker counters");
+   ozone->more_open = true;
+   ozone_sidebar_ticker_index(ozone, p_anim, dims, false);
+   p_anim->ticker_idx += 4;
+   p_anim->ticker_pixel_idx += 32;
+   ozone->more_open = false;
+   CHECK(!ozone_sidebar_ticker_index(ozone, p_anim, dims, false),
+         "closing More keeps a sidebar label's covered scroll phase");
+   p_anim->ticker_idx += 4;
+   p_anim->ticker_pixel_idx += 32;
+   dims = VIDEO_SCALE_PACK(700, 480);
+   CHECK(!ozone_sidebar_ticker_index(ozone, p_anim, dims, true),
+         "resizing the sidebar keeps an old label scroll phase");
+   p_anim->ticker_idx += 4;
+   p_anim->ticker_pixel_idx += 32;
+   ozone->fonts.sidebar.glyph_width = 12;
+   CHECK(!ozone_sidebar_ticker_index(ozone, p_anim, dims, false),
+         "changing sidebar font size keeps an old label scroll phase");
+   p_anim->ticker_idx = saved_idx;
+   p_anim->ticker_pixel_idx = saved_pixel_idx;
+}
+
 static void check_more_ticker(ozone_handle_t *ozone)
 {
    gfx_animation_t *p_anim = anim_get_ptr();
@@ -811,6 +881,7 @@ int main(void)
    check_more(ozone);
    check_more_hover(ozone);
    check_more_ticker(ozone);
+   check_sidebar_ticker(ozone);
    check_cover_ticker();
    check_primary_fit(ozone);
    free(ozone);

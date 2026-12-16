@@ -853,6 +853,16 @@ struct ozone_handle
    bool compact_sidebar;
    bool hide_thumbnail_bar;
    bool reduce_motion;
+   struct
+   {
+      uint64_t start;
+      uint64_t pixel_start;
+      size_t selection;
+      unsigned dims;
+      unsigned glyph_width;
+      bool focused;
+      bool valid;
+   } sidebar_ticker;
    uint64_t more_ticker_start;
    uint64_t more_ticker_pixel_start;
    struct
@@ -3988,6 +3998,33 @@ static INLINE void ozone_text_color_hp(uint32_t rgba, float alpha,
    out[3] = alpha < 0.0f ? 0.0f : (alpha > 1.0f ? 1.0f : alpha);
 }
 
+static uint64_t ozone_sidebar_ticker_index(ozone_handle_t *ozone,
+      const gfx_animation_t *p_anim, unsigned dims, bool smooth)
+{
+   uint64_t index;
+   unsigned glyph_width = ozone->fonts.sidebar.glyph_width;
+   uint64_t delay = smooth ? (uint64_t)glyph_width * 2 : 2;
+   bool focused = (ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR) && !ozone->more_open;
+   if (!ozone->sidebar_ticker.valid
+         || ozone->sidebar_ticker.selection != ozone->categories_selection_ptr
+         || ozone->sidebar_ticker.focused != focused
+         || ozone->sidebar_ticker.dims != dims
+         || ozone->sidebar_ticker.glyph_width != glyph_width)
+   {
+      ozone->sidebar_ticker.valid = true;
+      ozone->sidebar_ticker.selection = ozone->categories_selection_ptr;
+      ozone->sidebar_ticker.focused = focused;
+      ozone->sidebar_ticker.dims = dims;
+      ozone->sidebar_ticker.glyph_width = glyph_width;
+      ozone->sidebar_ticker.start = p_anim->ticker_idx;
+      ozone->sidebar_ticker.pixel_start = p_anim->ticker_pixel_idx;
+   }
+   index = smooth ? p_anim->ticker_pixel_idx - ozone->sidebar_ticker.pixel_start
+         : p_anim->ticker_idx - ozone->sidebar_ticker.start;
+   /* Hold the beginning for two character steps at the configured speed. */
+   return index > delay ? index - delay : 0;
+}
+
 OZONE_NOINLINE static void ozone_draw_sidebar(
       ozone_handle_t *ozone,
       const uintptr_t *icons_tex,
@@ -4047,6 +4084,7 @@ OZONE_NOINLINE static void ozone_draw_sidebar(
 
    if (!ozone->show_sidebar)
    {
+      ozone->sidebar_ticker.valid = false;
       ozone->dimensions_sidebar_width = 0;
       return;
    }
@@ -4054,7 +4092,8 @@ OZONE_NOINLINE static void ozone_draw_sidebar(
    /* Initial ticker configuration */
    if (use_smooth_ticker)
    {
-      ticker_smooth.idx           = p_anim->ticker_pixel_idx;
+      ticker_smooth.idx           = ozone_sidebar_ticker_index(ozone, p_anim,
+            video_dims, true);
       ticker_smooth.font          = ozone->fonts.sidebar.font;
       ticker_smooth.font_scale    = 1.0f;
       ticker_smooth.type_enum     = menu_ticker_type;
@@ -4064,7 +4103,8 @@ OZONE_NOINLINE static void ozone_draw_sidebar(
    }
    else
    {
-      ticker.idx                  = p_anim->ticker_idx;
+      ticker.idx                  = ozone_sidebar_ticker_index(ozone, p_anim,
+            video_dims, false);
       ticker.type_enum            = menu_ticker_type;
       ticker.spacer               = (ozone->font_unicode) ? OZONE_TICKER_SPACER : NULL;
    }
