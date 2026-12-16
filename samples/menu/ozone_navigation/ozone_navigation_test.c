@@ -475,6 +475,55 @@ static void check_more_ticker(ozone_handle_t *ozone)
    p_anim->ticker_pixel_idx = saved_pixel_idx;
 }
 
+static void check_cover_ticker(void)
+{
+   gfx_animation_t *p_anim = anim_get_ptr();
+   uint64_t saved_idx = p_anim->ticker_idx;
+   uint64_t saved_pixel_idx = p_anim->ticker_pixel_idx;
+   ozone_cover_t *cover = (ozone_cover_t*)calloc(1, sizeof(*cover));
+   gfx_animation_ctx_ticker_t plain;
+   char text[64];
+   CHECK(cover != NULL, "cover ticker fixture allocation failed");
+   if (!cover)
+      return;
+   p_anim->ticker_idx = 1000;
+   p_anim->ticker_pixel_idx = 10000;
+   plain.idx = ozone_cover_ticker_index(cover, p_anim, 8, true, false);
+   plain.type_enum = TICKER_TYPE_LOOP;
+   plain.spacer = NULL;
+   plain.selected = true;
+   plain.len = 10;
+   plain.str = "Chapter 02 - A Long Adventure Through the Distant Stars";
+   plain.s = text;
+   plain.s_len = sizeof(text);
+   gfx_animation_ticker(&plain);
+   CHECK(strncmp(text, "Chapter 02", 10) == 0,
+         "focused cover title does not start at its beginning");
+   CHECK(!ozone_cover_ticker_index(cover, p_anim, 8, true, true),
+         "focused cover pixel ticker does not start at its beginning");
+   p_anim->ticker_idx++;
+   p_anim->ticker_pixel_idx += 8;
+   CHECK(!ozone_cover_ticker_index(cover, p_anim, 8, true, false)
+         && !ozone_cover_ticker_index(cover, p_anim, 8, true, true),
+         "cover title moves before its beginning can be read");
+   p_anim->ticker_idx += 3;
+   p_anim->ticker_pixel_idx += 24;
+   CHECK(ozone_cover_ticker_index(cover, p_anim, 8, true, false) == 2
+         && ozone_cover_ticker_index(cover, p_anim, 8, true, true) == 16,
+         "focused cover title does not continue scrolling");
+   ozone_cover_ticker_index(cover, p_anim, 8, false, false);
+   CHECK(!ozone_cover_ticker_index(cover, p_anim, 8, true, false)
+         && !ozone_cover_ticker_index(cover, p_anim, 8, true, true),
+         "returning cover focus keeps a previous scroll position");
+   CHECK(p_anim->ticker_idx == 1004 && p_anim->ticker_pixel_idx == 10032,
+         "cover focus resets shared ticker counters");
+   CHECK(!ozone_cover_ticker_index(NULL, p_anim, 8, true, true),
+         "missing cover state cannot display the title beginning");
+   p_anim->ticker_idx = saved_idx;
+   p_anim->ticker_pixel_idx = saved_pixel_idx;
+   free(cover);
+}
+
 static void check_more_hover(ozone_handle_t *ozone)
 {
    int x, y;
@@ -661,6 +710,7 @@ int main(void)
    check_more(ozone);
    check_more_hover(ozone);
    check_more_ticker(ozone);
+   check_cover_ticker();
    check_primary_fit(ozone);
    free(ozone);
    if (failures)
