@@ -857,6 +857,7 @@ struct ozone_handle
    int more_x, more_y, more_width, more_height;
    int more_row_height, more_header_height;
    size_t more_rows;
+   uint32_t more_pointer_pos;
    bool more_open;
    bool more_dispatching;
 
@@ -10184,6 +10185,40 @@ static bool ozone_more_geometry(ozone_handle_t *ozone, unsigned dims)
    return true;
 }
 
+static size_t ozone_more_pointer_index(ozone_handle_t *ozone, int x, int y)
+{
+   size_t index;
+   if (!ozone_more_geometry(ozone, ozone->last_dims)
+         || x < ozone->more_x || x >= ozone->more_x + ozone->more_width
+         || y < ozone->more_y + ozone->more_header_height
+         || y >= ozone->more_y + ozone->more_height)
+      return OZONE_ENTRY_NONE;
+   index = ozone->more_first
+         + (y - ozone->more_y - ozone->more_header_height) / ozone->more_row_height;
+   return index < ozone->more_count ? index : OZONE_ENTRY_NONE;
+}
+
+/* Keep hover independent of the covered list. Accumulating movement from
+ * an anchor filters jitter without rejecting a slowly moving mouse. */
+static void ozone_more_pointer(ozone_handle_t *ozone)
+{
+   int dx, dy;
+   size_t idx;
+   if (!ozone->more_open || ozone->pointer.type != MENU_POINTER_MOUSE
+         || (ozone->pointer.flags & MENU_INP_PTR_FLG_RESET))
+      return;
+   dx = VIDEO_POS_X(ozone->pointer.pos) - VIDEO_POS_X(ozone->more_pointer_pos);
+   dy = VIDEO_POS_Y(ozone->pointer.pos) - VIDEO_POS_Y(ozone->more_pointer_pos);
+   if (dx <= ozone->pointer_active_delta && dx >= -ozone->pointer_active_delta
+         && dy <= ozone->pointer_active_delta && dy >= -ozone->pointer_active_delta)
+      return;
+   ozone->more_pointer_pos = ozone->pointer.pos;
+   idx = ozone_more_pointer_index(ozone,
+         VIDEO_POS_X(ozone->pointer.pos), VIDEO_POS_Y(ozone->pointer.pos));
+   if (idx != OZONE_ENTRY_NONE)
+      ozone->more_selection = idx;
+}
+
 static bool ozone_open_more(ozone_handle_t *ozone, struct menu_state *menu_st)
 {
    if (!ozone->footer_labels.more.show || !ozone->more_count
@@ -10201,6 +10236,7 @@ static bool ozone_open_more(ozone_handle_t *ozone, struct menu_state *menu_st)
    menu_media_controls_cancel(&ozone->media);
    ozone->more_open = true;
    ozone->more_dispatching = false;
+   ozone->more_pointer_pos = ozone->pointer.pos;
    ozone->wheel_notches = 0;
    ozone->pointer.y_accel = 0;
    menu_st->input_state.pointer.y_accel = 0;
@@ -10224,6 +10260,8 @@ static enum menu_action ozone_more_input(ozone_handle_t *ozone,
       ozone->more_open = false;
       return MENU_ACTION_NOOP;
    }
+   if (action != MENU_ACTION_NOOP)
+      ozone->more_pointer_pos = ozone->pointer.pos;
    switch (action)
    {
       case MENU_ACTION_UP:
@@ -12286,6 +12324,7 @@ static bool ozone_wheel_scroll(void *data, int notches)
          ozone->more_open = false;
          return true;
       }
+      ozone->more_pointer_pos = ozone->pointer.pos;
       if (notches > 0 && (size_t)notches >= ozone->more_count - ozone->more_selection)
          ozone->more_selection = ozone->more_count - 1;
       else if (notches < 0 && notches <= -(int)ozone->more_selection)
@@ -12706,6 +12745,7 @@ static void ozone_render(void *data,
 
    /* Read pointer state */
    menu_input_get_pointer_state(&ozone->pointer);
+   ozone_more_pointer(ozone);
    ozone->media.settings_user = ozone;
    ozone->media.settings_hide = ozone_media_settings_hide;
    ozone->media.settings_show = ozone_media_settings_show;
@@ -12717,7 +12757,8 @@ static void ozone_render(void *data,
             && !menu_input_dialog_get_display_kb(),
          VIDEO_SCALE_W(dims),
          VIDEO_SCALE_H(dims),
-         &ozone->pointer, menu_driver_get_current_time());
+         ozone->more_open ? NULL : &ozone->pointer,
+         menu_driver_get_current_time());
 
    /* y_accel is measured per frame; normalise it to px per
     * 16.667 ms with the measured frame delta so velocity
@@ -14712,19 +14753,6 @@ static void ozone_draw_more(ozone_handle_t *ozone, gfx_display_t *p_disp,
    }
    font_flush(dims, &ozone->fonts.entries_label);
    font_flush(dims, &ozone->fonts.footer);
-}
-
-static size_t ozone_more_pointer_index(ozone_handle_t *ozone, int x, int y)
-{
-   size_t index;
-   if (!ozone_more_geometry(ozone, ozone->last_dims)
-         || x < ozone->more_x || x >= ozone->more_x + ozone->more_width
-         || y < ozone->more_y + ozone->more_header_height
-         || y >= ozone->more_y + ozone->more_height)
-      return OZONE_ENTRY_NONE;
-   index = ozone->more_first
-         + (y - ozone->more_y - ozone->more_header_height) / ozone->more_row_height;
-   return index < ozone->more_count ? index : OZONE_ENTRY_NONE;
 }
 
 static void ozone_frame(void *data, video_frame_info_t *video_info)

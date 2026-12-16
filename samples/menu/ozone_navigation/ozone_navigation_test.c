@@ -372,6 +372,65 @@ static void check_more(ozone_handle_t *ozone)
       ozone->more_items[i].label = NULL;
 }
 
+static void check_more_hover(ozone_handle_t *ozone)
+{
+   int x, y;
+   memset(ozone, 0, sizeof(*ozone));
+   ozone->last_scale_factor = 1;
+   ozone->last_dims = VIDEO_SCALE_PACK(640, 480);
+   ozone->dimensions.header_height = 80;
+   ozone->dimensions.footer_height = 80;
+   ozone->dimensions.entry_icon_padding = 15;
+   ozone->fonts.footer.line_height = 30;
+   ozone->fonts.entries_label.line_height = 30;
+   ozone->pointer_active_delta = 2;
+   ozone->more_count = 8;
+   ozone->more_open = true;
+   CHECK(ozone_more_geometry(ozone, ozone->last_dims), "hover panel does not fit");
+   x = ozone->more_x + 20;
+   y = ozone->more_y + ozone->more_header_height + ozone->more_row_height / 2;
+   ozone->pointer.type = MENU_POINTER_MOUSE;
+   ozone->pointer.pos = ozone->more_pointer_pos = VIDEO_POS_PACK(x, y);
+   ozone->more_selection = 1;
+   ozone_more_pointer(ozone);
+   CHECK(ozone->more_selection == 1, "resting mouse overrides keyboard selection");
+   ozone->pointer.pos = VIDEO_POS_PACK(x + 1, y);
+   ozone_more_pointer(ozone);
+   CHECK(ozone->more_selection == 1, "mouse jitter changes panel selection");
+   ozone->pointer.pos = VIDEO_POS_PACK(x + 3, y);
+   ozone_more_pointer(ozone);
+   CHECK(!ozone->more_selection, "slow accumulated movement does not select hovered row");
+   ozone->pointer.pos = VIDEO_POS_PACK(x, y + ozone->more_row_height);
+   ozone_more_pointer(ozone);
+   CHECK(ozone->more_selection == 1, "hover does not follow mouse to second row");
+   ozone->more_pointer_pos = VIDEO_POS_PACK(x + 3, y);
+   ozone_wheel_scroll(ozone, 1);
+   ozone_more_pointer(ozone);
+   CHECK(ozone->more_selection == 2, "resting mouse reverses wheel navigation");
+   ozone->pointer.pos = VIDEO_POS_PACK(x, ozone->more_y + 1);
+   ozone_more_pointer(ozone);
+   CHECK(ozone->more_selection == 2, "panel title changes selected action");
+   ozone->pointer.pos = VIDEO_POS_PACK(-10, y);
+   ozone_more_pointer(ozone);
+   CHECK(ozone->more_selection == 2, "off-window mouse changes selected action");
+   ozone->pointer.type = MENU_POINTER_TOUCHSCREEN;
+   ozone->pointer.pos = VIDEO_POS_PACK(x, y);
+   ozone_more_pointer(ozone);
+   CHECK(ozone->more_selection == 2, "released touch position acts as mouse hover");
+   ozone->pointer.type = MENU_POINTER_MOUSE;
+   ozone->pointer.flags = MENU_INP_PTR_FLG_RESET;
+   ozone_more_pointer(ozone);
+   CHECK(ozone->more_selection == 2, "reset pointer changes selected action");
+   ozone->pointer.flags = 0;
+   ozone->more_selection = 7;
+   ozone_more_geometry(ozone, ozone->last_dims);
+   ozone->more_pointer_pos = VIDEO_POS_PACK(0, 0);
+   ozone_more_pointer(ozone);
+   CHECK(ozone->more_selection == ozone->more_first,
+         "hover ignores the scrolled viewport offset");
+   ozone->more_open = false;
+}
+
 int main(void)
 {
    static const unsigned widths[] = {320, 640, 1280, 1920};
@@ -392,6 +451,7 @@ int main(void)
    check_cover_sublabel();
    check_cover_wrap(ozone);
    check_more(ozone);
+   check_more_hover(ozone);
    free(ozone);
    if (failures)
       return 1;

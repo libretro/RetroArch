@@ -453,9 +453,12 @@ int main(int argc, char *argv[])
       ozone->more_items[1].label = "Info";
       ozone->more_items[1].action = MENU_ACTION_INFO;
       CHECK(ozone_open_more(ozone, menu_st), "More does not open", 0, 0);
+      ozone->pointer.pos = VIDEO_POS_PACK(200, 200);
       CHECK(ozone_more_input(ozone, menu_st, MENU_ACTION_DOWN) == MENU_ACTION_NOOP
             && ozone->more_selection == 1 && menu_st->selection_ptr == saved_selection,
             "panel navigation moves covered selection", 0, 0);
+      CHECK(ozone->more_pointer_pos == ozone->pointer.pos,
+            "keyboard navigation leaves a stale hover anchor", 0, 0);
       CHECK(ozone_more_input(ozone, menu_st, MENU_ACTION_OK) == MENU_ACTION_INFO
             && !ozone->more_open, "panel confirmation loses binding", 0, 0);
       CHECK(ozone_open_more(ozone, menu_st), "More does not reopen", 0, 0);
