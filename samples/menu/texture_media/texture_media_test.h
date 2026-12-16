@@ -678,6 +678,19 @@ int main(int argc,char **argv)
          && test_action(viewer, MENU_ACTION_SELECT) == MENU_ACTION_NOOP && !test_showing(viewer)
          && test_action(viewer, MENU_ACTION_START) == MENU_ACTION_NOOP && !test_showing(viewer));
    test_prepare(viewer);
+   {
+      float delta = anim_get_ptr()->delta_time;
+      viewer->browser_thumbnails_enabled = true;
+      anim_get_ptr()->delta_time = 10.0f;
+      materialui_browser_update(viewer, menu_st, false);
+      CHECK("brief selection does not open a movie decoder",
+            viewer->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
+      viewer->browser_thumbnails_enabled = false;
+      materialui_browser_update(viewer, menu_st, false);
+      CHECK("hiding a pending preview clears its delay",
+            viewer->browser_thumbnail.delay_timer == 0.0f);
+      anim_get_ptr()->delta_time = delta;
+   }
 #endif
    CHECK("closed browser does not upload hidden video",uploads==0);
    CHECK("movie activation is consumed before core launch",

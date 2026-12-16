@@ -4706,8 +4706,19 @@ static void materialui_browser_update(materialui_handle_t *mui,
     * opening a decoder or queuing an image until it can be shown. */
    if (mui->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN)
    {
-      if (!viewing && !mui->browser_preview)
-         return;
+      /* Skip files passed during rapid navigation. Explicit opens
+       * and already loaded previews never wait for the stream delay. */
+      if (!viewing)
+      {
+         if (!mui->browser_preview)
+         {
+            mui->browser_thumbnail.delay_timer = 0.0f;
+            return;
+         }
+         mui->browser_thumbnail.delay_timer += anim_get_ptr()->delta_time;
+         if (mui->browser_thumbnail.delay_timer < mui->thumbnail_stream_delay)
+            return;
+      }
       mui->browser_suspended = false;
 #ifdef HAVE_AUDIOMIXER
       if (music_view)
