@@ -1262,6 +1262,62 @@ MSG_HASH(
    "Start %s"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_SESSION_CORE,
+   "Core"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_SESSION_CORE,
+   "Select the core to run in this session."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_SESSION_ADD_ROM,
+   "Console"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_SESSION_ADD_ROM,
+   "Select a ROM for this console slot."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_SESSION_CLEAR,
+   "Clear All"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_SESSION_CLEAR,
+   "Clear all staged ROM slots."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_SESSION_START,
+   "Start Session"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_SESSION_START,
+   "Start a multi-console session."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_SESSION_START_WITH_CONTENT,
+   "Start Session with Content"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_SESSION_START_WITH_CONTENT,
+   "Stage this content as Console 1 in a multi-console session."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_SESSION_NOT_SELECTED,
+   "Not Selected"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_SESSION_EMPTY,
+   "Empty"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_SESSION_SLOT_REQUIRED,
+   "Select a ROM for this console slot (Required)."
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_SESSION_START_NO_CORE,
+   "Select a core before starting the session."
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_DISC_INFO_TITLE,
    "Title: %s"
    )

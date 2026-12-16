@@ -19,3 +19,7 @@ S_ACTION(SUBSYSTEM_SETTINGS,
       "subsystem_settings",
       "Subsystems",
       "Access subsystem settings for current content.")
+S_ACTION(SESSION_SETUP,
+      "session_setup",
+      "Start Session",
+      "Start a multi-console session with 2 to 4 ROMs.")

@@ -109,6 +109,7 @@
 #include "../../../input/input_driver.h"
 #include "../../../runahead.h"
 #include "../../../core_session.h"
+#include "../../../file_path_special.h"
 #include "../../../state_manager.h"
 #ifdef HAVE_NETWORKING
 #include "../../../network/netplay/netplay.h"
@@ -2287,6 +2288,425 @@ static void lane_session_load(void)
 #endif
 
 #if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) && defined(HAVE_MENU)
+static void session_setup_dup_id(const char *src_core)
+{
+   core_info_list_t *list = NULL;
+   char dup_dir[432];
+   char dup_info[432];
+   char dup_cores[2][464];
+   char ext_core[432];
+   FILE *file;
+   bool cache_supported = false;
+   unsigned k;
+
+   snprintf(dup_dir, sizeof(dup_dir), "%s/dup_menu_cores", harness_dir);
+   snprintf(dup_info, sizeof(dup_info), "%s/sessdup.info", harness_dir);
+   snprintf(dup_cores[0], sizeof(dup_cores[0]), "%s/sessdup_a.so", dup_dir);
+   snprintf(dup_cores[1], sizeof(dup_cores[1]), "%s/sessdup_b.so", dup_dir);
+   snprintf(ext_core, sizeof(ext_core), "%s/sessdup_a.so", harness_dir);
+
+   CHECK(path_mkdir(dup_dir), "session setup dup id: could not create dir");
+   file = fopen(dup_info, "wb");
+   CHECK(file, "session setup dup id: could not create core info");
+   if (!file)
+   {
+      rmdir(dup_dir);
+      return;
+   }
+   fputs("display_name = \"Session Dup\"\nsupported_extensions = \"bin\"\n",
+         file);
+   fclose(file);
+
+   if (     session_menu_copy_file(dup_cores[0], src_core)
+         && session_menu_copy_file(dup_cores[1], src_core)
+         && session_menu_copy_file(ext_core, src_core))
+   {
+      core_info_deinit_list();
+      core_info_init_list(harness_dir, dup_dir,
+            "so|dll", false, false, &cache_supported);
+      CHECK(core_info_get_list(&list) && list && list->count == 2,
+            "session setup dup id: expected 2 indexed sibling cores");
+
+      for (k = 0; k < 2; k++)
+      {
+         menu_session_setup_set_core(dup_cores[k], NULL);
+         CHECK(string_is_equal(menu_session_setup_get_core_name(), "Session Dup"),
+               "session setup dup id (%u): core name got \"%s\"",
+               k, menu_session_setup_get_core_name());
+         CHECK(string_is_equal(menu_session_setup_supported_exts(), "bin"),
+               "session setup dup id (%u): supported exts got \"%s\"",
+               k, menu_session_setup_supported_exts()
+                     ? menu_session_setup_supported_exts() : "(null)");
+
+         menu_session_setup_set_core(NULL, NULL);
+         CHECK(menu_session_setup_seed_from_playlist("/tmp/pl/dup.bin",
+                   dup_cores[k]),
+               "session setup dup id (%u): playlist seed failed", k);
+         CHECK(!menu_session_setup_core_check_pending(),
+               "session setup dup id (%u): installed sibling missed fast path",
+               k);
+         CHECK(string_is_equal(menu_session_setup_get_core_path(), dup_cores[k])
+               && string_is_equal(menu_session_setup_get_core_name(),
+                     "Session Dup")
+               && string_is_equal(menu_session_setup_supported_exts(), "bin"),
+               "session setup dup id (%u): playlist seed metadata mismatch (%s)",
+               k, menu_session_setup_get_core_name());
+         if (menu_session_setup_core_check_pending())
+            pump(LOAD_FRAMES);
+      }
+
+      menu_session_setup_set_core(ext_core, NULL);
+      CHECK(string_is_equal(menu_session_setup_get_core_name(), "sessdup_a.so")
+            && !menu_session_setup_supported_exts(),
+            "session setup dup id: external namesake matched installed metadata");
+      menu_session_setup_set_core(NULL, NULL);
+      CHECK(menu_session_setup_seed_from_playlist("/tmp/pl/dup.bin", ext_core),
+            "session setup dup id: external namesake playlist seed failed");
+      CHECK(menu_session_setup_core_check_pending(),
+            "session setup dup id: external namesake took installed fast path");
+      pump(LOAD_FRAMES);
+      CHECK(string_is_equal(menu_session_setup_get_core_name(), "sessdup_a.so")
+            && !menu_session_setup_supported_exts(),
+            "session setup dup id: external namesake kept installed metadata");
+   }
+   else
+      CHECK(false, "session setup dup id: could not copy sibling cores");
+
+   menu_session_setup_clear_roms();
+   menu_session_setup_set_core(NULL, NULL);
+   remove(dup_cores[0]);
+   remove(dup_cores[1]);
+   remove(ext_core);
+   remove(dup_info);
+   rmdir(dup_dir);
+   core_info_deinit_list();
+   command_event(CMD_EVENT_CORE_INFO_INIT, NULL);
+}
+
+static void lane_session_setup_staging(void)
+{
+   settings_t *settings = config_get_ptr();
+   char nohw[600];
+   char dir_buf[512];
+   char active_rom[512];
+   char *saved_dir = NULL;
+   const char *packed[CORE_SESSION_MAX];
+   menu_displaylist_info_t info;
+   file_list_t list = {0};
+   file_list_t core_list = {0};
+   content_ctx_info_t ci = {0};
+   FILE *file;
+   unsigned had = failures;
+   unsigned k;
+   enum rarch_core_type saved_core_type;
+   const char *running_core = NULL;
+   const char *rom0 = "/tmp/sess_dir0/game_a.gb";
+   const char *rom1 = "/tmp/sess_dir1/game_b.gb";
+   const char *rom2 = "/tmp/sess_dir2/game_c.gb";
+   const char *rom3 = "/tmp/sess_dir3/game_d.gb";
+   const char *arch = "/tmp/sess_arch/game.zip#inner/red.gb";
+
+   snprintf(active_rom, sizeof(active_rom), "%s/active.bin", harness_dir);
+   file = fopen(active_rom, "wb");
+   CHECK(file, "session setup: could not write the running ROM");
+   if (!file)
+      return;
+   fputs("running ROM", file);
+   fclose(file);
+   open_menu();
+   CHECK(task_push_load_content_with_new_core_from_menu(core_path, active_rom,
+            &ci, CORE_TYPE_PLAIN, NULL, NULL),
+         "session setup: baseline core load failed");
+   pump(LOAD_FRAMES);
+   CHECK(core_is_up() && runloop_state_get_ptr()->current_core_type != CORE_TYPE_DUMMY,
+         "session setup: running core is dummy");
+   running_core = path_get(RARCH_PATH_CORE);
+   CHECK(running_core && *running_core,
+         "session setup: running core path is empty");
+
+   harness_sibling(nohw, sizeof(nohw), "harness_core_nohw.so");
+   saved_dir = strdup(settings->paths.directory_menu_content);
+
+   /* 1. Auto-seeding from running core when empty, without clobbering. */
+   menu_session_setup_set_core(NULL, NULL);
+   menu_session_setup_clear_roms();
+   CHECK(menu_session_setup_get_core_path()[0] == '\0',
+         "session setup: core path not cleared");
+   /* A built-in core leaves the last plain core in RARCH_PATH_CORE. */
+   saved_core_type = runloop_state_get_ptr()->current_core_type;
+   runloop_state_get_ptr()->current_core_type = CORE_TYPE_IMAGEVIEWER;
+   menu_session_setup_seed_from_running_core();
+   runloop_state_get_ptr()->current_core_type = saved_core_type;
+   CHECK(menu_session_setup_get_core_path()[0] == '\0',
+         "session setup: seeded from a built-in core (%s)",
+         menu_session_setup_get_core_path());
+   menu_session_setup_seed_from_running_core();
+   CHECK(string_is_equal(menu_session_setup_get_core_path(), running_core),
+         "session setup: did not auto-seed running core (%s vs %s)",
+         menu_session_setup_get_core_path(), running_core ? running_core : "(null)");
+   CHECK(menu_session_setup_get_core_name()[0] != '\0',
+         "session setup: auto-seeded core name is empty");
+
+   menu_session_setup_set_core(nohw, "Custom NoHW Core");
+   menu_session_setup_seed_from_running_core();
+   CHECK(string_is_equal(menu_session_setup_get_core_path(), nohw)
+         && string_is_equal(menu_session_setup_get_core_name(), "Custom NoHW Core"),
+         "session setup: seed_from_running_core clobbered existing core");
+
+   /* 2. Sparse packing + active slot + core swap preserves staged ROMs. */
+   menu_session_setup_set_active_slot(2);
+   CHECK(menu_session_setup_get_active_slot() == 2,
+         "session setup: active slot not set to 2");
+   menu_session_setup_set_active_slot(CORE_SESSION_MAX);
+   CHECK(menu_session_setup_get_active_slot() == 2,
+         "session setup: out-of-range active slot was accepted");
+
+   CHECK(!menu_session_setup_set_rom(CORE_SESSION_MAX, rom0),
+         "session setup: out-of-range ROM slot was accepted");
+   CHECK(!menu_session_setup_set_rom(0, ""),
+         "session setup: empty ROM path was accepted");
+   CHECK(menu_session_setup_set_rom(0, rom0)
+         && menu_session_setup_set_rom(2, rom2),
+         "session setup: failed to set sparse slots 0 and 2");
+   CHECK(menu_session_setup_count() == 2,
+         "session setup: expected count 2, got %u",
+         menu_session_setup_count());
+   CHECK(menu_session_setup_pack_roms(packed, CORE_SESSION_MAX) == 2
+         && strcmp(packed[0], rom0) == 0
+         && strcmp(packed[1], rom2) == 0,
+         "session setup: sparse pack [0, 2] did not preserve ascending order");
+
+   /* Core swap must preserve staged ROMs. */
+   menu_session_setup_set_core(core_path, NULL);
+   CHECK(string_is_equal(menu_session_setup_get_core_path(), core_path)
+         && menu_session_setup_count() == 2
+         && strcmp(menu_session_setup_get_rom(0), rom0) == 0
+         && strcmp(menu_session_setup_get_rom(2), rom2) == 0,
+         "session setup: core swap clobbered staged ROMs");
+
+   menu_session_setup_clear_rom(0);
+   CHECK(menu_session_setup_count() == 1,
+         "session setup: clearing slot 0 did not yield count 1");
+   CHECK(menu_session_setup_pack_roms(packed, CORE_SESSION_MAX) == 1
+         && strcmp(packed[0], rom2) == 0,
+         "session setup: pack after clearing slot 0 did not shift to slot 2");
+
+   /* 3. Archive basename handling. */
+   CHECK(strcmp(menu_session_setup_rom_basename("dir/game.zip#inner/red.gb"), "red.gb") == 0,
+         "session setup: archive member basename failed (%s)",
+         menu_session_setup_rom_basename("dir/game.zip#inner/red.gb"));
+   CHECK(strcmp(menu_session_setup_rom_basename("dir/blue.gb"), "blue.gb") == 0,
+         "session setup: plain basename failed (%s)",
+         menu_session_setup_rom_basename("dir/blue.gb"));
+   CHECK(strcmp(menu_session_setup_rom_basename(""), "") == 0
+         && strcmp(menu_session_setup_rom_basename(NULL), "") == 0,
+         "session setup: empty/NULL rom_basename failed");
+
+   /* 4. Browse directory resolution (#member stripping & fallback). */
+   menu_session_setup_clear_roms();
+   CHECK(menu_session_setup_set_rom(0, arch)
+         && menu_session_setup_set_rom(2, rom2),
+         "session setup: failed to stage archive + rom2");
+   CHECK(strcmp(menu_session_setup_browse_dir(0, dir_buf, sizeof(dir_buf)),
+            "/tmp/sess_arch/") == 0,
+         "session setup: archive browse_dir got \"%s\"", dir_buf);
+   CHECK(strcmp(menu_session_setup_browse_dir(1, dir_buf, sizeof(dir_buf)),
+            "/tmp/sess_dir2/") == 0,
+         "session setup: fallback browse_dir to recent slot got \"%s\"", dir_buf);
+   menu_session_setup_clear_roms();
+   strlcpy(settings->paths.directory_menu_content, "/tmp/fallback_menu_content",
+         sizeof(settings->paths.directory_menu_content));
+   CHECK(strcmp(menu_session_setup_browse_dir(1, dir_buf, sizeof(dir_buf)),
+            "/tmp/fallback_menu_content") == 0,
+         "session setup: browse_dir fallback to directory_menu_content failed (%s)",
+         dir_buf);
+   CHECK(menu_session_setup_set_rom(0, "game_rel.gb"),
+         "session setup: failed to stage slash-less ROM");
+   CHECK(strcmp(menu_session_setup_browse_dir(0, dir_buf, sizeof(dir_buf)),
+            "/tmp/fallback_menu_content") == 0,
+         "session setup: slash-less ROM browse_dir got \"%s\"", dir_buf);
+   menu_session_setup_clear_roms();
+
+   /* 5. Playlist seeding. */
+   CHECK(menu_session_setup_set_rom(0, rom0)
+         && menu_session_setup_set_rom(1, rom1)
+         && menu_session_setup_set_rom(2, rom2),
+         "session setup: failed to stage 3 ROMs before playlist seed");
+   menu_session_setup_set_core(nohw, NULL);
+   CHECK(menu_session_setup_seed_from_playlist("/tmp/pl/game1.gb", FILE_PATH_DETECT),
+         "session setup: seed_from_playlist with DETECT failed");
+   CHECK(menu_session_setup_count() == 1
+         && strcmp(menu_session_setup_get_rom(0), "/tmp/pl/game1.gb") == 0
+         && menu_session_setup_get_rom(1)[0] == '\0'
+         && menu_session_setup_get_rom(2)[0] == '\0'
+         && string_is_equal(menu_session_setup_get_core_path(), running_core),
+         "session setup: playlist DETECT did not clear old slots or stale core");
+
+   menu_session_setup_set_core(nohw, NULL);
+   CHECK(menu_session_setup_seed_from_playlist("/tmp/pl/game2.gb", "builtin"),
+         "session setup: seed_from_playlist with builtin failed");
+   CHECK(menu_session_setup_count() == 1
+         && strcmp(menu_session_setup_get_rom(0), "/tmp/pl/game2.gb") == 0
+         && string_is_equal(menu_session_setup_get_core_path(), running_core),
+         "session setup: playlist builtin did not clear stale core");
+
+   menu_session_setup_set_core(NULL, NULL);
+   CHECK(menu_session_setup_seed_from_playlist("/tmp/pl/game3.gb", FILE_PATH_DETECT),
+         "session setup: seed_from_playlist with empty core + DETECT failed");
+   CHECK(string_is_equal(menu_session_setup_get_core_path(), running_core),
+         "session setup: playlist DETECT did not auto-seed running core");
+
+   CHECK(menu_session_setup_seed_from_playlist("/tmp/pl/game4.gb",
+            "/missing/deleted_libretro.so"),
+         "session setup: seed_from_playlist with deleted core failed");
+   pump(LOAD_FRAMES);
+   menu_session_setup_seed_from_running_core();
+   CHECK(!*menu_session_setup_get_core_path()
+         && strcmp(menu_session_setup_get_rom(0), "/tmp/pl/game4.gb") == 0,
+         "session setup: deleted playlist core prevented a fresh core choice");
+
+   {
+      playlist_config_t *cfg = (playlist_config_t*)calloc(1, sizeof(*cfg));
+      menu_handle_t *menu = menu_state_get_ptr()->driver_data;
+      struct playlist_entry entry = {0};
+      bool found = false;
+      CHECK(cfg && menu, "session setup: missing playlist or menu state");
+      if (cfg && menu)
+      {
+         snprintf(dir_buf, sizeof(dir_buf), "%s/active.lpl", harness_dir);
+         playlist_config_set_path(cfg, dir_buf);
+         cfg->capacity = 1;
+         CHECK(playlist_init_cached(cfg), "session setup: could not open playlist");
+         entry.path      = active_rom;
+         entry.core_path = (char*)FILE_PATH_DETECT;
+         entry.core_name = (char*)FILE_PATH_DETECT;
+         CHECK(playlist_push(playlist_get_cached(), &entry),
+               "session setup: could not add the running ROM to its playlist");
+         menu->rpl_entry_selection_ptr = 0;
+         strlcpy(menu->deferred_path, active_rom, sizeof(menu->deferred_path));
+         menu_displaylist_info_init(&info);
+         info.list = &list;
+         CHECK(menu_displaylist_ctl(DISPLAYLIST_HORIZONTAL_CONTENT_ACTIONS, &info, settings),
+               "session setup: could not open the running entry's actions");
+         for (k = 0; k < list.size; k++)
+            if (string_is_equal(list.list[k].label,
+                     MENU_ENUM_LABEL_SESSION_START_WITH_CONTENT_STR))
+               found = true;
+         CHECK(found, "session setup: already-playing entry has no Start Session action");
+         menu_displaylist_info_free(&info);
+         menu_entries_clear(&list);
+         playlist_free_cached();
+         menu->deferred_path[0] = '\0';
+      }
+      free(cfg);
+   }
+
+   /* 6. DISPLAYLIST_SESSION_SETUP generation & filebrowser_clear_type(). */
+   menu_session_setup_clear_roms();
+   menu_session_setup_set_core(NULL, NULL);
+   filebrowser_set_type(FILEBROWSER_SELECT_FILE_SESSION);
+   menu_displaylist_info_init(&info);
+   info.list = &list;
+   CHECK(menu_displaylist_ctl(DISPLAYLIST_SESSION_SETUP, &info, settings),
+         "session setup: DISPLAYLIST_SESSION_SETUP failed (0 ROMs)");
+   CHECK(filebrowser_get_type() == FILEBROWSER_NONE,
+         "session setup: DISPLAYLIST_SESSION_SETUP did not clear filebrowser_type");
+   CHECK(string_is_equal(menu_session_setup_get_core_path(), running_core),
+         "session setup: DISPLAYLIST_SESSION_SETUP did not auto-seed core");
+   CHECK(list.size == 5,
+         "session setup: expected 5 rows with 0 ROMs, got %u",
+         (unsigned)list.size);
+   if (list.size == 5)
+   {
+      menu_file_list_cbs_t *cbs0 = (menu_file_list_cbs_t*)list.list[0].actiondata;
+      CHECK(list.list[0].type == MENU_SETTINGS_SESSION_CORE
+            && cbs0 && cbs0->enum_idx == MENU_ENUM_LABEL_SESSION_CORE,
+            "session setup: row 0 is not SESSION_CORE");
+      for (k = 0; k < CORE_SESSION_MAX; k++)
+      {
+         char expected[32];
+         menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)list.list[1 + k].actiondata;
+         snprintf(expected, sizeof(expected), "Console %u", k + 1);
+         CHECK(list.list[1 + k].type == MENU_SETTINGS_SESSION_SLOT_BASE + k
+               && cbs && cbs->enum_idx == MENU_ENUM_LABEL_SESSION_ADD_ROM
+               && list.list[1 + k].path
+               && strcmp(list.list[1 + k].path, expected) == 0,
+               "session setup: slot row %u mismatch (%s, type %u)",
+               k, list.list[1 + k].path ? list.list[1 + k].path : "(null)",
+               list.list[1 + k].type);
+      }
+   }
+   menu_displaylist_info_free(&info);
+
+   /* 1 staged ROM -> adds Clear All (6 rows). */
+   CHECK(menu_session_setup_set_rom(0, rom0), "session setup: stage rom0 failed");
+   menu_displaylist_info_init(&info);
+   info.list = &list;
+   CHECK(menu_displaylist_ctl(DISPLAYLIST_SESSION_SETUP, &info, settings),
+         "session setup: DISPLAYLIST_SESSION_SETUP failed (1 ROM)");
+   CHECK(list.size == 6,
+         "session setup: expected 6 rows with 1 ROM, got %u",
+         (unsigned)list.size);
+   if (list.size == 6)
+   {
+      menu_file_list_cbs_t *cbs5 = (menu_file_list_cbs_t*)list.list[5].actiondata;
+      CHECK(list.list[5].type == MENU_SETTINGS_SESSION_CLEAR
+            && cbs5 && cbs5->enum_idx == MENU_ENUM_LABEL_SESSION_CLEAR,
+            "session setup: row 5 with 1 ROM is not Clear All");
+   }
+   menu_displaylist_info_free(&info);
+
+   /* 2 staged ROMs (sparse 0 and 3) -> Clear All + Start Session (7 rows). */
+   CHECK(menu_session_setup_set_rom(3, rom3), "session setup: stage rom3 failed");
+   menu_displaylist_info_init(&info);
+   info.list = &list;
+   CHECK(menu_displaylist_ctl(DISPLAYLIST_SESSION_SETUP, &info, settings),
+         "session setup: DISPLAYLIST_SESSION_SETUP failed (2 ROMs)");
+   CHECK(list.size == 7,
+         "session setup: expected 7 rows with 2 ROMs, got %u",
+         (unsigned)list.size);
+   if (list.size == 7)
+   {
+      menu_file_list_cbs_t *cbs5 = (menu_file_list_cbs_t*)list.list[5].actiondata;
+      menu_file_list_cbs_t *cbs6 = (menu_file_list_cbs_t*)list.list[6].actiondata;
+      CHECK(list.list[5].type == MENU_SETTINGS_SESSION_CLEAR
+            && cbs5 && cbs5->enum_idx == MENU_ENUM_LABEL_SESSION_CLEAR,
+            "session setup: row 5 with 2 ROMs is not Clear All");
+      CHECK(list.list[6].type == MENU_SETTINGS_SESSION_START
+            && cbs6 && cbs6->enum_idx == MENU_ENUM_LABEL_SESSION_START,
+            "session setup: row 6 with 2 ROMs is not Start Session");
+   }
+   menu_displaylist_info_free(&info);
+
+   /* 7. DISPLAYLIST_SESSION_CORE_LIST builds without error. */
+   menu_displaylist_info_init(&info);
+   info.list = &core_list;
+   CHECK(menu_displaylist_ctl(DISPLAYLIST_SESSION_CORE_LIST, &info, settings),
+         "session setup: DISPLAYLIST_SESSION_CORE_LIST failed");
+   CHECK(core_list.size >= 1,
+         "session setup: DISPLAYLIST_SESSION_CORE_LIST returned 0 rows");
+   menu_displaylist_info_free(&info);
+
+   /* 8. Duplicate core_file_id exact-path metadata resolution. */
+   session_setup_dup_id(core_path);
+
+   file_list_deinitialize(&list);
+   file_list_deinitialize(&core_list);
+   if (saved_dir)
+   {
+      strlcpy(settings->paths.directory_menu_content, saved_dir,
+            sizeof(settings->paths.directory_menu_content));
+      free(saved_dir);
+   }
+   menu_session_setup_clear_roms();
+   menu_session_setup_set_core(NULL, NULL);
+   filebrowser_clear_type();
+   remove(active_rom);
+
+   if (failures == had)
+      fprintf(stderr, "[pass] session-setup-staging lane\n");
+}
+
 static bool session_menu_copy_file(const char *dst_path, const char *src_path)
 {
    char buf[1024];
@@ -6083,6 +6503,9 @@ int main(int argc, char *argv[])
 #if defined(HAVE_DYNAMIC)
    lane_probe_cached();
    lane_session_load();
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_MENU)
+   lane_session_setup_staging();
+#endif
 #endif
    lane_one_at_a_time();
 #if defined(HAVE_DYNAMIC) && defined(HAVE_THREADS)
