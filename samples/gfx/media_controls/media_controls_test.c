@@ -1334,6 +1334,39 @@ static void audio_toolbar(bool shaders)
    CHECK(gfx_media_controls_update(&controls, &target, 640, 480, 1));
    CHECK(controls.layout.button_count == 9 + (shaders ? 1u : 0u));
    CHECK(gfx_media_controls_action(&controls, GFX_MEDIA_FOCUS, 2));
+   /* Subtitles and Shaders follow the optional audio selector. */
+   controls.focus = 8;
+   player.state.seekable = false;
+   CHECK(gfx_media_controls_update(&controls, &target, 640, 480, 2));
+   CHECK(controls.focus == 7);
+   player.state.seekable = true;
+   CHECK(gfx_media_controls_update(&controls, &target, 640, 480, 2));
+   CHECK(controls.focus == 8);
+   if (shaders)
+   {
+      controls.focus = 9;
+      target.subtitle_tracks = false;
+      CHECK(gfx_media_controls_update(&controls, &target, 640, 480, 2));
+      CHECK(controls.focus == 8);
+      target.subtitle_tracks = true;
+      CHECK(gfx_media_controls_update(&controls, &target, 640, 480, 2));
+      CHECK(controls.focus == 9);
+   }
+   /* Replace Audio with Subtitles without changing the button count. */
+   target.subtitle_tracks = false;
+   CHECK(gfx_media_controls_update(&controls, &target, 640, 480, 2));
+   controls.focus = 7;
+   button = &controls.layout.buttons[7];
+   gfx_media_controls_pointer(&controls, 0, 0, false, true, 2);
+   gfx_media_controls_pointer(&controls, button->x + 1, button->y + 1, true, true, 2);
+   player.state.seekable = false;
+   target.subtitle_tracks = true;
+   CHECK(gfx_media_controls_update(&controls, &target, 640, 480, 2));
+   CHECK(!controls.focus && !controls.held && controls.release_inhibit);
+   gfx_media_controls_release(&controls, button->x + 1, button->y + 1, 2);
+   CHECK(!controls.subtitle_requested);
+   player.state.seekable = true;
+   CHECK(gfx_media_controls_update(&controls, &target, 640, 480, 2));
    controls.focus = 6;
    CHECK(gfx_media_controls_action(&controls, GFX_MEDIA_NEXT, 3));
    CHECK(controls.focus == 7);

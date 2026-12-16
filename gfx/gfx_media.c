@@ -397,6 +397,37 @@ static void gfx_media_update_hover(gfx_media_controls_t *c, int x, int y)
       if (gfx_media_inside(&c->layout.buttons[i], x, y)) c->hover = i;
 }
 
+static unsigned gfx_media_base_buttons(const gfx_media_target_t *target)
+{
+   return target->image ? 0 : target->settings ? 7 : target->step ? 6 : 4;
+}
+
+/* Audio, Subtitles and Shaders are appended in that order. Keep the
+ * selected action when an earlier button appears or disappears. */
+static unsigned gfx_media_remap_focus(const gfx_media_controls_t *c,
+      const gfx_media_target_t *target, unsigned count)
+{
+   unsigned old_end = c->layout.button_count;
+   unsigned end     = count;
+   if (c->focus >= old_end || target->image || c->target.image)
+      return 0;
+   if (c->target.shaders)
+   {
+      old_end--;
+      if (c->focus == old_end)
+         return target->shaders ? end - 1 : 0;
+   }
+   if (target->shaders)
+      end--;
+   if (c->target.subtitle_tracks && c->focus == old_end - 1)
+      return target->subtitle_tracks ? end - 1 : 0;
+   if (target->subtitle_tracks)
+      end--;
+   if (c->focus >= gfx_media_base_buttons(&c->target))
+      return end > gfx_media_base_buttons(target) ? end - 1 : 0;
+   return c->focus < gfx_media_base_buttons(target) ? c->focus : 0;
+}
+
 bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t *target,
       unsigned width, unsigned height, int64_t now)
 {
@@ -423,13 +454,12 @@ bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t
       c->last_activity = now;
       c->visible = true;
    }
-   c->target = *target;
    if (!target->state(target->user, now, &c->playback))
    {
       gfx_media_controls_reset(c);
       return false;
    }
-   count = (target->settings ? 7 : target->step ? 6 : 4)
+   count = gfx_media_base_buttons(target)
       + (target->subtitle_tracks ? 1 : 0)
       + (c->playback.seekable && gfx_media_audio_count(target) > 1 ? 1 : 0);
    if (target->shaders) count++;
@@ -452,7 +482,13 @@ bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t
    layout_changed = c->layout.panel.x != outer
          || c->layout.panel.w != (int)width - 2 * outer
          || c->layout.panel.y + c->layout.panel.h != (int)height - outer
-         || c->layout.button_count != (unsigned)count;
+         || c->layout.button_count != (unsigned)count
+         || c->target.subtitle_tracks != target->subtitle_tracks
+         || !!c->target.shaders != !!target->shaders
+         || gfx_media_base_buttons(&c->target) != gfx_media_base_buttons(target);
+   if (layout_changed)
+      c->focus = gfx_media_remap_focus(c, target, (unsigned)count);
+   c->target = *target;
    if (layout_changed && c->held)
       gfx_media_cancel_pointer(c);
    c->layout.unit = unit;
