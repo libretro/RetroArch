@@ -169,6 +169,7 @@ static size_t audio_transfer_ogg_page(const uint8_t *buf, size_t size,
  *     sixteen, and the MS and IMA/DVI ADPCM layouts at four bits in
  *     blocks that each restate their predictor.  A
  *     WAVE_FORMAT_EXTENSIBLE header naming any of them resolves to it,
+ *     as do RF64/BW64 files with a leading ds64 audio-size header,
  *     and rwav walks the chunk list, so LIST, fact, cue and the rest
  *     before the samples are no obstacle.
  *
@@ -3406,6 +3407,14 @@ enum audio_type_enum audio_transfer_sniff_type(const void *buf, size_t len,
    if (len >= 4 && b[0] == 0x1A && b[1] == 0x45 && b[2] == 0xDF && b[3] == 0xA3)
       return audio_transfer_webm_audio_type(b, len);
 
+#ifdef HAVE_RWAV
+   if (len >= 12 && (!memcmp(b, "RF64", 4) || !memcmp(b, "BW64", 4)))
+   {
+      rwav_t header;
+      return rwav_parse(&header, b, len) == RWAV_ITERATE_DONE
+            ? AUDIO_TYPE_WAV : AUDIO_TYPE_NONE;
+   }
+#endif
    if (len >= 12 && !memcmp(b, "RIFF", 4))
    {
       size_t c = 12;

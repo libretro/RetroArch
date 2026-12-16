@@ -20,7 +20,7 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-/* rwav -- minimal RIFF WAVE reader.
+/* rwav -- RIFF/RF64/BW64 WAVE reader.
  *
  * What it implements: WAV files holding integer PCM at 8, 16, 24 or 32
  * bits, IEEE float at 32/64, G.711 a-law or mu-law at 8, or MS or IMA/DVI
@@ -31,6 +31,8 @@
  * its standard first 16, and read further where the format states more
  * (a block size and a frame count for the ADPCM pair, and predictor
  * coefficients for the MS one).
+ * RF64/BW64 resolve 64-bit container and first-data sizes from a mandatory
+ * leading ds64 chunk. Frame counts come from complete payload units.
  *
  * Three ways in.
  *
@@ -66,7 +68,8 @@
  * channels reads as the plain PCM or float it actually holds, and one
  * naming a compressed format reads as that.
  *
- * What it does not implement: writing, and any format not listed above
+ * What it does not implement: writing, multiple data chunks, 64-bit-sized
+ * non-audio chunks, and any format not listed above
  * - which now means the rarer codecs a WAV can nominally carry, GSM
  * and the like, rather than the common compressed ones.  A declared
  * data size larger than the buffer is taken as the buffer's worth
@@ -132,17 +135,49 @@ static enum rwav_state rwav_walk(rwav_t *out, const uint8_t *data,
    size_t   data_off   = 0;
    size_t   data_size  = 0;
    int      found_data = 0;
+   int      extended;
+   uint64_t extended_data = 0;
    size_t   blockalign, avail;
    unsigned tag, channels, bits, rate;
 
    if (len < 12)
       return RWAV_ITERATE_ERROR;
-   if (data[0] != 'R' || data[1] != 'I' || data[2] != 'F' || data[3] != 'F')
+   extended = !memcmp(data, "RF64", 4) || !memcmp(data, "BW64", 4);
+   if (!extended && memcmp(data, "RIFF", 4))
       return RWAV_ITERATE_ERROR;
    if (data[8] != 'W' || data[9] != 'A' || data[10] != 'V' || data[11] != 'E')
       return RWAV_ITERATE_ERROR;
 
-   while (off + 8 <= len)
+   if (extended)
+   {
+      uint32_t size, count;
+      uint64_t riff_size;
+      if (len < 48 || memcmp(data + 12, "ds64", 4))
+         return RWAV_ITERATE_ERROR;
+      size = rwav_u32(data + 16);
+      if (size < 28 || (size_t)size > len - 20)
+         return RWAV_ITERATE_ERROR;
+      count = rwav_u32(data + 44);
+      if (count > (size - 28) / 12)
+         return RWAV_ITERATE_ERROR;
+      extended_data = rwav_u64(data + 28);
+      off = 20 + (size_t)size;
+      if (size & 1)
+      {
+         if (off == len)
+            return RWAV_ITERATE_ERROR;
+         off++;
+      }
+      riff_size = rwav_u32(data + 4);
+      if (riff_size == 0xFFFFFFFFu)
+         riff_size = rwav_u64(data + 20);
+      if (riff_size < (uint64_t)(off - 8))
+         return RWAV_ITERATE_ERROR;
+      if (riff_size < (uint64_t)(len - 8))
+         len = (size_t)riff_size + 8;
+   }
+
+   while (len - off >= 8)
    {
       uint32_t csize = rwav_u32(data + off + 4);
       size_t   body  = off + 8;
@@ -150,10 +185,16 @@ static enum rwav_state rwav_walk(rwav_t *out, const uint8_t *data,
       if (!memcmp(data + off, "data", 4))
       {
          data_off   = body;
-         data_size  = (size_t)csize;
+         if (extended && csize == 0xFFFFFFFFu)
+            data_size = extended_data > (uint64_t)(len - body)
+                  ? len - body : (size_t)extended_data;
+         else
+            data_size = (size_t)csize;
          found_data = 1;
          break;                     /* the payload starts here          */
       }
+      if (extended && csize == 0xFFFFFFFFu)
+         return RWAV_ITERATE_ERROR; /* Non-audio size-table overrides. */
       if (!memcmp(data + off, "fmt ", 4))
       {
          fmt_off  = body;
@@ -161,7 +202,13 @@ static enum rwav_state rwav_walk(rwav_t *out, const uint8_t *data,
       }
       if ((size_t)csize > len - body)
          break;                     /* body runs off the end            */
-      off = body + (size_t)csize + (csize & 1);
+      off = body + (size_t)csize;
+      if (csize & 1)
+      {
+         if (off == len)
+            break;
+         off++;
+      }
    }
 
    if (!found_data || !fmt_off || fmt_size < 16 || fmt_size > len - fmt_off)

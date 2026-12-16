@@ -280,7 +280,7 @@ size_t rwav_decode_s16(const rwav_t *wav, const void *base, size_t frame,
       size_t frames, short *out);
 
 /**
- * Parses the header alone: walks the RIFF chunk list, fills the format
+ * Parses the header alone: walks the RIFF/RF64/BW64 chunk list, fills the format
  * fields, and reports the sample data's size and its byte offset within
  * buf. Allocates nothing and copies nothing - samples is left NULL and
  * there is nothing to free - so the caller converts frames out of its
@@ -296,6 +296,8 @@ size_t rwav_decode_s16(const rwav_t *wav, const void *base, size_t frame,
  * the head resident, and page the rest in behind the read cursor.
  *
  * Returns RWAV_ITERATE_DONE on success.
+ * RF64/BW64 require a leading ds64 chunk; extended non-audio chunk sizes
+ * and multiple data chunks are not decoded.
  */
 enum rwav_state rwav_parse(rwav_t *out, const void *buf, size_t len);
 

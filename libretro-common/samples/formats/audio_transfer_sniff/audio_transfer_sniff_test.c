@@ -100,6 +100,19 @@ static void wave(const char *form, unsigned tag, unsigned sub)
    put("data", 4); put32(8); fill(0, 8);
 }
 
+static void wave64(const char *magic)
+{
+   wave("WAVE", 1, 0);
+   memmove(cur->d + 48, cur->d + 12, cur->n - 12);
+   cur->n += 36;
+   memcpy(cur->d, magic, 4); memset(cur->d + 4, 0xFF, 4);
+   memset(cur->d + 12, 0, 36); memcpy(cur->d + 12, "ds64", 4);
+   cur->d[16] = 28;
+   cur->d[20] = (uint8_t)(cur->n - 8);
+   cur->d[28] = 8;
+   memset(cur->d + cur->n - 12, 0xFF, 4);
+}
+
 /* MPEG-1 layer III, 128 kb/s, 44.1 kHz: 417 bytes a frame */
 static void mp3_frame(void) { put("\xFF\xFB\x90\x00", 4); fill(0, 413); }
 /* ADTS, AAC-LC, 44.1 kHz stereo, 100 bytes a frame */
@@ -124,6 +137,8 @@ static void build(void)
    add("WAVE PCM", AUDIO_TYPE_WAV);              wave("WAVE", 1, 0);
    add("WAVE float", AUDIO_TYPE_WAV);            wave("WAVE", 3, 0);
    add("WAVE extensible PCM", AUDIO_TYPE_WAV);   wave("WAVE", 0xFFFE, 1);
+   add("RF64 PCM", AUDIO_TYPE_WAV);              wave64("RF64");
+   add("BW64 PCM", AUDIO_TYPE_WAV);              wave64("BW64");
    add("WAVE WMA2", AUDIO_TYPE_WMA);             wave("WAVE", 0x0161, 0);
    add("xWMA", AUDIO_TYPE_WMA);                  wave("XWMA", 0x0161, 0);
    add("WAVE MP3, not an arm's", AUDIO_TYPE_NONE); wave("WAVE", 0x0055, 0);

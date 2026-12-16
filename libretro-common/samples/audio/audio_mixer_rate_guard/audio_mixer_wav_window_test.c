@@ -14,11 +14,29 @@ static void put16(unsigned char *p, unsigned v)
 static void put32(unsigned char *p, unsigned v)
 { put16(p,v); put16(p+2,v>>16); }
 struct fixture { unsigned char *data; size_t size, offset, unit, per_unit, frames, channels; };
+static void rf64_fixture(struct fixture *f, unsigned container)
+{
+   size_t payload = f->size - f->offset;
+   f->data = (unsigned char*)realloc(f->data, f->size + 36); assert(f->data);
+   memmove(f->data + 48, f->data + 12, f->size - 12);
+   f->size += 36; f->offset += 36;
+   memcpy(f->data, container == 1 ? "RF64" : "BW64", 4);
+   put32(f->data + 4, 0xFFFFFFFFu);
+   memcpy(f->data + 12, "ds64", 4); put32(f->data + 16, 28);
+   put32(f->data + 20, (unsigned)f->size - 8); put32(f->data + 24, 0);
+   put32(f->data + 28, (unsigned)payload); put32(f->data + 32, 0);
+   memset(f->data + 36, 0, 12); /* sample count/dummy and table length */
+   put32(f->data + f->offset - 4, 0xFFFFFFFFu);
+}
+
 static struct fixture fixture(unsigned format, unsigned bits, unsigned channels)
 {
    struct fixture f;
-   unsigned fmt = format == 17 ? 20 : format == 2 ? 50 : 16;
+   unsigned container = format >> 16;
+   unsigned tag = format & 0xFFFF;
+   unsigned fmt = tag == 17 ? 20 : tag == 2 ? 50 : 16;
    size_t payload, i;
+   format = tag;
    f.offset = 28 + fmt;
    f.channels = channels;
    f.unit = format == 17 || format == 2 ? 8 : channels * bits/8;
@@ -69,6 +87,8 @@ static struct fixture fixture(unsigned format, unsigned bits, unsigned channels)
       else if (bits == 32) put32(p, (unsigned)((int)i * 1234567 - 70000000));
       else { unsigned v=(unsigned)((int)i*12345-700000); p[0]=(unsigned char)v; p[1]=(unsigned char)(v>>8); p[2]=(unsigned char)(v>>16); }
    }
+   if (container)
+      rf64_fixture(&f, container);
    return f;
 }
 static int read_frames(void *x, bool s16, void *out, size_t frames, size_t *got)
@@ -456,6 +476,85 @@ static void float64_iterator_span(void)
    rwav_free(&loaded); free(f.data);
 }
 
+static void rf64_cases(void)
+{
+   static const unsigned formats[][3] = {{1,8,1}, {1,16,2}, {1,24,2},
+      {1,32,2}, {3,32,2}, {3,64,2}, {6,8,1}, {7,8,1}, {17,4,1}, {2,4,1}};
+   static int16_t expected[256], got_i[256], mix_i[128];
+   static float got_f[128], mix_f[128];
+   unsigned container, f, output;
+   for (container = 1; container <= 2; container++)
+      for (f = 0; f < sizeof(formats) / sizeof(formats[0]); f++)
+      {
+         struct fixture plain = fixture(formats[f][0], formats[f][1], formats[f][2]);
+         struct fixture wide = fixture((container << 16) | formats[f][0],
+               formats[f][1], formats[f][2]);
+         rwav_t a, b;
+         size_t skip = 99;
+         assert(rwav_parse(&a, plain.data, plain.size) == RWAV_ITERATE_DONE);
+         assert(rwav_parse(&b, wide.data, wide.size) == RWAV_ITERATE_DONE);
+         assert(b.dataoffset == a.dataoffset + 36 && b.numsamples == a.numsamples);
+         assert(audio_transfer_sniff_type(wide.data, wide.size, &skip) == AUDIO_TYPE_WAV && !skip);
+         assert(rwav_decode_s16(&a, plain.data, 0, plain.frames, expected) == plain.frames);
+         assert(rwav_decode_s16(&b, wide.data, 0, wide.frames, got_i) == wide.frames);
+         assert(!memcmp(expected, got_i, plain.frames * plain.channels * 2));
+         for (output = 0; output < 2; output++)
+            transfer_case((container << 16) | formats[f][0], formats[f][1],
+                  formats[f][2], output != 0);
+         audio_mixer_init(48000);
+         for (output = 0; output < 2; output++)
+         {
+            pcm32_mix(&wide, output != 0, mix_i, mix_f);
+            pcm32_mix(&plain, output != 0, got_i, got_f);
+            if (output) assert(!memcmp(mix_i, got_i, wide.frames * 2 * sizeof(*mix_i)));
+            else same_floats(mix_f, got_f, wide.frames * 2);
+         }
+         audio_mixer_done();
+         free(plain.data); free(wide.data);
+      }
+   for (container = 1; container <= 2; container++)
+   {
+      struct fixture f = fixture((container << 16) | 1, 16, 2);
+      rwav_t header;
+      size_t n;
+      static const unsigned offsets[] = {12,16,16,20,44,52};
+      static const uint32_t values[] = {0,27,0xFFFFFFFFu,0,1,0xFFFFFFFFu};
+      for (n = 0; n <= f.offset; n++)
+         assert(rwav_parse(&header, f.data, n) == RWAV_ITERATE_ERROR);
+      for (n = 0; n < sizeof(offsets) / sizeof(offsets[0]); n++)
+      {
+         unsigned off = offsets[n];
+         unsigned char saved[4];
+         memcpy(saved, f.data + off, 4); put32(f.data + off, values[n]);
+         assert(rwav_parse(&header, f.data, f.size) == RWAV_ITERATE_ERROR);
+         memcpy(f.data + off, saved, 4);
+      }
+      put32(f.data + 28, 8);
+      assert(rwav_parse(&header, f.data, f.size) == RWAV_ITERATE_DONE && header.numsamples == 2);
+      put32(f.data + 32, 1); /* 4 GiB + 8, not eight bytes. */
+      assert(rwav_parse(&header, f.data, f.size) == RWAV_ITERATE_DONE && header.numsamples == f.frames);
+      if (sizeof(size_t) > 4)
+      {
+         uint64_t payload = ((uint64_t)1 << 32) + 8;
+         uint64_t full_riff = payload + f.offset - 8;
+         put32(f.data + 20, (uint32_t)full_riff);
+         put32(f.data + 24, (uint32_t)(full_riff >> 32));
+         /* Header-only parsing permits a logical file span with only
+          * the prefix resident; no large allocation or payload read. */
+         assert(rwav_parse(&header, f.data, (size_t)payload + f.offset) == RWAV_ITERATE_DONE);
+         assert(header.subchunk2size == payload && header.numsamples == payload / 4);
+         put32(f.data + 20, (unsigned)f.size - 8); put32(f.data + 24, 0);
+      }
+      put32(f.data + f.offset - 4, 4); /* Literal size wins over ds64. */
+      assert(rwav_parse(&header, f.data, f.size) == RWAV_ITERATE_DONE && header.numsamples == 1);
+      put32(f.data + f.offset - 4, 0xFFFFFFFFu);
+      put32(f.data + 4, (unsigned)f.offset); /* Literal outer size wins. */
+      assert(rwav_parse(&header, f.data, f.size) == RWAV_ITERATE_DONE && header.numsamples == 2);
+      free(f.data);
+   }
+   puts("PASS: RF64/BW64 sizes, prefixes, malformed ds64, all WAV codecs, sniff, seek, windows and mixers");
+}
+
 int main(void)
 {
    unsigned s16;
@@ -486,6 +585,7 @@ int main(void)
    }
    puts("PASS: float64 WAV precision, finite/non-finite boundaries, raw/extensible headers, owned payload and 1-8 channel mixers");
    float64_iterator_span();
+   rf64_cases();
    puts("PASS: WAV-only resident bounds, short allocations, partial PCM/ADPCM, starvation, growth, rewind and float/S16 mixer resume");
    return 0;
 }
