@@ -5096,6 +5096,7 @@ static void materialui_render(void *data,
       /* Track pointer input, if required */
       if (   (first_entry_found)
           && (!last_entry_found)
+          && !mui->transition_alpha_lock
           && (mui->pointer.type != MENU_POINTER_DISABLED)
           && (!(mui->flags & MUI_FLAG_SCROLLBAR_DRAGGED))
           && (!(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)))
@@ -12477,6 +12478,16 @@ static int materialui_pointer_up(void *userdata,
 
    width  = VIDEO_SCALE_W(mui->last_dims);
    height = VIDEO_SCALE_H(mui->last_dims);
+
+   /* Row gestures can change selection before action dispatch.
+    * Keep the header and navigation bar available during launch. */
+   if (mui->transition_alpha_lock && y >= header_height
+         && y < height - VIDEO_SCALE_H(mui->nav_bar_layout_dims)
+         && x < width - VIDEO_SCALE_W(mui->nav_bar_layout_dims))
+   {
+      menu_input->pointer.y_accel = 0.0f;
+      return 0;
+   }
 
    scroll_y_max    = materialui_get_scroll_y_max(mui, height, header_height);
    scroll_y_target = materialui_clamp_scroll(mui->scroll_y, scroll_y_max);

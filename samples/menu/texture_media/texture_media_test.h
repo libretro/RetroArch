@@ -728,7 +728,34 @@ int main(int argc,char **argv)
                && viewer->draw_entry_hold_until == deadline);
          menu_st->current_time_us -= 10000;
       }
-      test_action(viewer, MENU_ACTION_DOWN);
+      if (folder)
+      {
+         materialui_node_t *row = (materialui_node_t*)list->list[0].userdata;
+         materialui_node_t saved = *row;
+         unsigned dims = viewer->last_dims;
+         unsigned x = 640;
+         unsigned y = disp_get_ptr()->header_height + 10;
+         viewer->last_dims = VIDEO_SCALE_PACK(1280, 720);
+         row->x = x - 5;
+         row->y = viewer->scroll_y;
+         row->entry_width = 20;
+         row->entry_height = 30;
+         materialui_pointer_up(viewer, x, y, 0, MENU_INPUT_GESTURE_SHORT_PRESS,
+               NULL, NULL, 0);
+         CHECK("short press cannot select a hidden playlist row",
+               menu_st->selection_ptr == 1);
+         menu_st->selection_ptr = 1;
+         test_action(viewer, MENU_ACTION_DOWN);
+         materialui_pointer_up(viewer, x, y, 0, MENU_INPUT_GESTURE_SHORT_PRESS,
+               NULL, NULL, 0);
+         CHECK("visible playlist row accepts the same press",
+               menu_st->selection_ptr == 0);
+         menu_st->selection_ptr = 1;
+         viewer->last_dims = dims;
+         *row = saved;
+      }
+      else
+         test_action(viewer, MENU_ACTION_DOWN);
       CHECK("interrupted launch restores the playlist with fades disabled",
             viewer->transition_alpha == 1.0f && !viewer->transition_alpha_lock
             && !viewer->draw_entry_hold_until);
