@@ -141,6 +141,9 @@ def write_cfg(path, d, driver, menu):
         'menu_timedate_enable': 'false',
         'menu_battery_level_enable': 'false',
         'menu_core_enable': 'false',
+        # Static comparisons must not depend on pointer events from a backend.
+        'menu_mouse_enable': 'false',
+        'menu_pointer_enable': 'false',
         'menu_scale_factor': '1.000000',
         'menu_wallpaper': '',
         'menu_dynamic_wallpaper_enable': 'false',
