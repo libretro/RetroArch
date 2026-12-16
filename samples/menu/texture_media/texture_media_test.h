@@ -1768,6 +1768,18 @@ int main(int argc,char **argv)
             materialui_browser_update(viewer, menu_st, false);
             CHECK("the same movie resolves outside the archive",
                   string_is_equal(viewer->browser_name, movie));
+            list->list[0].type = FILE_TYPE_DIRECTORY;
+            materialui_browser_update(viewer, menu_st, false);
+            CHECK("a directory with the cached movie name clears the preview",
+                  !*viewer->browser_path);
+            list->list[0].type = FILE_TYPE_MOVIE;
+            materialui_browser_update(viewer, menu_st, false);
+            CHECK("the movie resolves again after a same-name directory",
+                  string_is_equal(viewer->browser_name, movie));
+            list->list[0].path = (char*)"unsupported.avi";
+            materialui_browser_update(viewer, menu_st, false);
+            CHECK("a replaced movie row does not inherit the previous format",
+                  !*viewer->browser_path);
             viewer->browser_thumbnails_enabled = true;
             menu_st->selection_ptr = selected;
          }

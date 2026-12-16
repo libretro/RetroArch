@@ -665,6 +665,7 @@ typedef struct materialui_handle
    bool browser_thumbnails_enabled;
    bool browser_archived;
    enum materialui_directory_kind browser_directory_kind;
+   enum image_type_enum browser_name_type;
    unsigned browser_pane_width;
    /* Use common tickers for all text
     * > Simplifies configuration and
@@ -4867,6 +4868,8 @@ static void materialui_browser_update(materialui_handle_t *mui,
    bool viewing = opening || (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS);
    bool music_view = false;
    bool same_directory = false;
+   bool same_name = false;
+   enum image_type_enum type = IMAGE_TYPE_NONE;
    enum materialui_directory_kind kind = MUI_DIRECTORY_NORMAL;
    bool music_placeholder = false;
    mui->browser_preview = false;
@@ -4889,13 +4892,16 @@ static void materialui_browser_update(materialui_handle_t *mui,
          && menu_st->selection_ptr < list->size)
    {
       const struct item_file *item = &list->list[menu_st->selection_ptr];
-      enum image_type_enum type = image_texture_get_type(item->path);
-      bool music = item->type != FILE_TYPE_DIRECTORY && type == IMAGE_TYPE_NONE
+      bool music;
+      /* Only the extension lookup is stable across frames. Row type
+       * and music player settings may change under the same name. */
+      same_name = string_is_equal(item->path, mui->browser_name);
+      if (item->type != FILE_TYPE_DIRECTORY)
+         type = same_name ? mui->browser_name_type : image_texture_get_type(item->path);
+      music = item->type != FILE_TYPE_DIRECTORY && type == IMAGE_TYPE_NONE
             && menu_media_music_supported(item->path);
-      if (item->type != FILE_TYPE_DIRECTORY
-            && (item->type == FILE_TYPE_IMAGE || item->type == FILE_TYPE_IMAGEVIEWER
-               || type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM
-               || music))
+      if (item->type == FILE_TYPE_IMAGE || item->type == FILE_TYPE_IMAGEVIEWER
+            || type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM || music)
       {
          const char *parent = stack->list[stack->size - 1].path;
          same_directory = string_is_equal(parent, mui->browser_directory);
@@ -4929,6 +4935,8 @@ static void materialui_browser_update(materialui_handle_t *mui,
       fill_pathname_basedir(history_dir, name, sizeof(history_dir));
       directory = history_dir;
       name = path_basename(name);
+      same_name = string_is_equal(name, mui->browser_name);
+      type = same_name ? mui->browser_name_type : image_texture_get_type(name);
       same_directory = string_is_equal(directory, mui->browser_directory);
       kind = same_directory ? mui->browser_directory_kind
             : materialui_directory_kind_for_path(directory);
@@ -4949,8 +4957,7 @@ static void materialui_browser_update(materialui_handle_t *mui,
     * must require a new tap, even if the filename is unchanged. */
    if (mui->pointer_press_in_preview && !mui->browser_preview)
       mui->pointer_press_cancelled = true;
-   if (!same_directory
-         || !string_is_equal(name, mui->browser_name)
+   if (!same_directory || !same_name
          || music_view != (mui->browser_thumbnail.music_player != NULL))
    {
       /* A redraw can replace the file between press and release. */
@@ -4967,6 +4974,7 @@ static void materialui_browser_update(materialui_handle_t *mui,
       strlcpy(mui->browser_directory, directory, sizeof(mui->browser_directory));
       strlcpy(mui->browser_name, name, sizeof(mui->browser_name));
       mui->browser_directory_kind = kind;
+      mui->browser_name_type = type;
       if (kind == MUI_DIRECTORY_ARCHIVE_ROOT)
          fill_pathname_join_delim(mui->browser_path, directory, name, '#', sizeof(mui->browser_path));
       else
