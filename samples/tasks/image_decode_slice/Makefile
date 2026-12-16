@@ -89,4 +89,4 @@ clean:
 
 .PHONY: clean
 
-$(call sample_objs,$(REPO_ROOT)/tasks/task_image.o) image_decode_slice_test.o: $(REPO_ROOT)/tasks/task_image_art.h
+$(call sample_objs,$(REPO_ROOT)/tasks/task_image.o) image_decode_slice_test.o: $(REPO_ROOT)/tasks/task_image_art.h $(REPO_ROOT)/tasks/task_image_art_path.h

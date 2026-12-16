@@ -59,6 +59,7 @@
 #include "../../input/input_osk.h"
 #include "../../list_special.h"
 #include "../../tasks/tasks_internal.h"
+#include "../../tasks/task_image_art_path.h"
 
 #ifdef HAVE_AUDIOMIXER
 #include "../../audio/audio_driver.h"
@@ -4819,7 +4820,8 @@ static void materialui_browser_update(materialui_handle_t *mui,
             name = item->path;
             /* Music previews load embedded artwork through the image task.
              * Only an explicit open should start the music player. */
-            mui->browser_preview = (type != IMAGE_TYPE_NONE || music)
+            mui->browser_preview = (type != IMAGE_TYPE_NONE
+                  || (music && task_image_art_path(name)))
                && mui->list_view_type == MUI_LIST_VIEW_DEFAULT
                && !(mui->flags & (MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS
                      | MUI_FLAG_SHOW_SCREENSAVER))
@@ -10331,6 +10333,12 @@ static unsigned materialui_browser_pane_width(materialui_handle_t *mui,
    {
       unsigned type = list->list[i].type;
       enum image_type_enum media;
+      /* Keep the layout stable across tracks without opening files
+       * to check whether individual songs contain a cover. */
+      if (!archived && (type == FILE_TYPE_MUSIC || type == FILE_TYPE_PLAIN)
+            && task_image_art_path(list->list[i].path)
+            && menu_media_music_supported(list->list[i].path))
+         return (width - rail) * 2 / 5;
       if (type != FILE_TYPE_PLAIN && type != FILE_TYPE_MOVIE
             && type != FILE_TYPE_IMAGE && type != FILE_TYPE_IMAGEVIEWER)
          continue;

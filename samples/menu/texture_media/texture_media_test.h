@@ -1441,6 +1441,22 @@ int main(int argc,char **argv)
          viewer->last_dims = VIDEO_SCALE_PACK(1280, 720);
          viewer->icon_size = 48;
          list->size = 1;
+#ifdef HAVE_AUDIOMIXER
+         list->list[0].type = FILE_TYPE_MUSIC;
+         list->list[0].path = (char*)"track.wav";
+         CHECK("audio without an artwork loader leaves the list full width",
+               !materialui_browser_pane_width(viewer, menu_st));
+         list->list[0].path = (char*)"track.FLAC";
+         if (menu_media_music_supported(list->list[0].path))
+         {
+            CHECK("an album can use the wide preview pane",
+                  materialui_browser_pane_width(viewer, menu_st) > 0);
+            parent->path = (char*)"media.zip#folder";
+            CHECK("archived music leaves the list full width",
+                  !materialui_browser_pane_width(viewer, menu_st));
+            parent->path = directory;
+         }
+#endif
          list->list[0].type = FILE_TYPE_MOVIE;
          list->list[0].path = (char*)"unsupported.avi";
          CHECK("unsupported movies leave the list full width",
