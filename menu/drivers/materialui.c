@@ -7768,22 +7768,36 @@ MUI_NOINLINE static void materialui_render_entry_touch_feedback(
    }
 }
 
-static void materialui_draw_header_action(materialui_handle_t *mui,
-      gfx_display_t *disp, void *userdata, unsigned dims, uintptr_t texture,
-      int x, math_matrix_4x4 *mat)
+static bool materialui_header_action_highlighted(const materialui_handle_t *mui, int x)
 {
    uint32_t pointer_target = materialui_pointer_target(mui);
    int y = mui->sys_bar_height;
    int size = mui->icon_size;
    bool pressed = (mui->pointer.flags & MENU_INP_PTR_FLG_PRESSED) != 0;
 
-   if (mui->pointer.type != MENU_POINTER_DISABLED
+   /* A press that reveals the viewer header belongs to the media. */
+   if (pressed && (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+         && !mui->viewer_back_pressed)
+      return false;
+
+   return mui->pointer.type != MENU_POINTER_DISABLED
          && (pressed || mui->pointer.type == MENU_POINTER_MOUSE)
          && !(mui->pointer.flags & MENU_INP_PTR_FLG_DRAGGED)
          && VIDEO_POS_X(pointer_target) >= x
          && VIDEO_POS_X(pointer_target) < x + size
          && VIDEO_POS_Y(pointer_target) >= y
-         && VIDEO_POS_Y(pointer_target) < y + size)
+         && VIDEO_POS_Y(pointer_target) < y + size;
+}
+
+static void materialui_draw_header_action(materialui_handle_t *mui,
+      gfx_display_t *disp, void *userdata, unsigned dims, uintptr_t texture,
+      int x, math_matrix_4x4 *mat)
+{
+   int y = mui->sys_bar_height;
+   int size = mui->icon_size;
+   bool pressed = (mui->pointer.flags & MENU_INP_PTR_FLG_PRESSED) != 0;
+
+   if (materialui_header_action_highlighted(mui, x))
    {
       float color[16];
       int inset = size / 12;

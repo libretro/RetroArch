@@ -1471,8 +1471,13 @@ int main(int argc,char **argv)
       config_get_ptr()->uints.media_player_statusbars = 2;
       render(menu_st);
       materialui_pointer_down(viewer, back_x, back_y, 0, NULL, NULL, 0);
+      menu_st->input_state.pointer.pos = VIDEO_POS_PACK(back_x, back_y);
+      menu_st->input_state.pointer.flags = MENU_INP_PTR_FLG_PRESSED;
       config_get_ptr()->uints.media_player_statusbars = 1;
       render(menu_st);
+      CHECK("revealing the header does not highlight Back",
+            !materialui_header_action_highlighted(viewer, 0));
+      menu_st->input_state.pointer.flags = 0;
       test_release(viewer, back_x, back_y);
       CHECK("revealing the header cannot trigger Back", test_showing(viewer));
       CHECK("movie controls are active before header Back",
@@ -1487,7 +1492,18 @@ int main(int argc,char **argv)
       materialui_pointer_up(viewer, x, y, 0, MENU_INPUT_GESTURE_SWIPE_RIGHT, NULL, NULL, 0);
       CHECK("a swipe from Back leaves the next playback tap available",
             test_showing(viewer) && !viewer->media.controls.release_inhibit);
+      materialui_pointer_down(viewer, x, y, 0, NULL, NULL, 0);
+      CHECK("the next timeline press is captured", viewer->media.controls.dragging);
+      materialui_pointer_up(viewer, back_x, back_y, 0, MENU_INPUT_GESTURE_NONE, NULL, NULL, 0);
+      CHECK("releasing a timeline drag over Back keeps the viewer open",
+            test_showing(viewer) && !viewer->media.controls.dragging);
       materialui_pointer_down(viewer, back_x, back_y, 0, NULL, NULL, 0);
+      menu_st->input_state.pointer.pos = VIDEO_POS_PACK(back_x, back_y);
+      menu_st->input_state.pointer.flags = MENU_INP_PTR_FLG_PRESSED;
+      render(menu_st);
+      CHECK("pressing visible Back highlights the arrow",
+            materialui_header_action_highlighted(viewer, 0));
+      menu_st->input_state.pointer.flags = 0;
       test_release(viewer, back_x, back_y);
       config_get_ptr()->uints.media_player_statusbars = bars;
       CHECK("header Back closes the movie without leaving the list",
