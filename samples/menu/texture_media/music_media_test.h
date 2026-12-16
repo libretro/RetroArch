@@ -603,10 +603,23 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
                   rows->size - 1, FILE_TYPE_MUSIC);
             materialui_pointer_up(mui, edge / 2, row_y, selected,
                   MENU_INPUT_GESTURE_SHORT_PRESS, NULL, &entry, 0);
-            rows->list[selected].userdata = saved;
-            file_list_pop(rows, NULL);
             MUSIC_REQUIRE(menu_st->selection_ptr == selected && !test_showing(mui));
             puts("PASS: appending a file preserves a press on an existing row");
+
+            /* Refresh the other row in place during a second press. */
+            menu_st->selection_ptr = selected ? 0 : 1;
+            materialui_pointer_down(mui, edge / 2, row_y, 0, NULL, NULL, 0);
+            mui->touch_feedback_selection = (unsigned)selected;
+            mui->touch_feedback_node = (uintptr_t)&row;
+            mui->touch_feedback_alpha = 0.5f;
+            materialui_list_insert(mui, rows, "later.wav", "", "",
+                  rows->size - 1, FILE_TYPE_MUSIC);
+            materialui_pointer_up(mui, edge / 2, row_y, selected,
+                  MENU_INPUT_GESTURE_SHORT_PRESS, NULL, &entry, 0);
+            rows->list[selected].userdata = saved;
+            file_list_pop(rows, NULL);
+            MUSIC_REQUIRE(menu_st->selection_ptr == selected && mui->touch_feedback_alpha == 0.5f);
+            puts("PASS: refreshing another row preserves the press and highlight");
 
             /* A new row under a held pointer needs a fresh press. */
             {
@@ -755,6 +768,14 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
             materialui_pointer_up(mui, edge / 2, row_y, selected,
                   MENU_INPUT_GESTURE_TAP, NULL, &entry, 0);
 
+            /* Reusing the pressed node itself must still cancel the tap. */
+            materialui_pointer_down(mui, edge / 2, row_y, 0, NULL, NULL, 0);
+            materialui_list_insert(mui, rows, rows->list[selected].path, "", "",
+                  selected, rows->list[selected].type);
+            MUSIC_REQUIRE(mui->pointer_press_cancelled);
+            materialui_pointer_up(mui, edge / 2, row_y, selected,
+                  MENU_INPUT_GESTURE_TAP, NULL, &entry, 0);
+
             /* A released highlight can outlive an in-place row refresh. */
             mui->touch_feedback_selection = (unsigned)selected;
             mui->touch_feedback_node = (uintptr_t)replacement;
@@ -857,6 +878,9 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
             menu_st->input_state.pointer.flags = MENU_INP_PTR_FLG_PRESSED;
             materialui_pointer_down(mui, x, y, 0, NULL, NULL, 0);
             MUSIC_REQUIRE(file_list_append(rows, "z-last.wav", "", FILE_TYPE_MUSIC, 0, 0));
+            materialui_list_insert(mui, rows, "z-last.wav", "", "",
+                  rows->size - 1, FILE_TYPE_MUSIC);
+            /* Refresh the appended row without changing the preview. */
             materialui_list_insert(mui, rows, "z-last.wav", "", "",
                   rows->size - 1, FILE_TYPE_MUSIC);
             MUSIC_REQUIRE(!mui->pointer_press_cancelled);

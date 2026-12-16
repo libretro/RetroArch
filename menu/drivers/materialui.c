@@ -13215,6 +13215,61 @@ static int materialui_pointer_up(void *userdata,
    return 0;
 }
 
+static void materialui_update_press_on_insert(materialui_handle_t *mui,
+      const file_list_t *list, size_t index)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   menu_list_t *lists = menu_st->entries.list;
+   size_t idx;
+
+   if (!lists || list != MENU_LIST_GET_SELECTION(lists, 0))
+      return;
+
+   /* An in-place refresh can reuse both the node and its index. */
+   if (mui->touch_feedback_selection == index)
+      materialui_clear_touch_feedback(mui);
+
+   if (!mui->pointer_press_active || mui->pointer_press_cancelled
+         || (mui->flags & (MUI_FLAG_SCROLLBAR_DRAGGED
+                         | MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)))
+      return;
+
+   if (mui->pointer_outside_list && !mui->pointer_press_in_preview)
+      return;
+
+   /* A new entry inserted before the end can shift existing rows. */
+   if (!list->list[index].userdata && index + 1 != list->size)
+   {
+      materialui_cancel_pointer_press(mui);
+      return;
+   }
+
+   if (mui->pointer_press_in_preview)
+   {
+      /* Release also checks the displayed directory and filename. */
+      if (index == menu_st->selection_ptr)
+         materialui_cancel_pointer_press(mui);
+      return;
+   }
+
+   /* Remember the original row once, before sorting or layout changes.
+    * A press on empty space must not activate a newly appended row. */
+   if (!mui->pointer_press_row)
+      for (idx = mui->first_onscreen_entry;
+            idx <= mui->last_onscreen_entry && idx < list->size; idx++)
+         if (materialui_pointer_on_row(mui->pointer_start_scroll_y,
+                  list, idx, VIDEO_POS_X(mui->pointer_start_pos),
+                  VIDEO_POS_Y(mui->pointer_start_pos), disp_get_ptr()->header_height))
+         {
+            mui->pointer_press_row = (uintptr_t)list->list[idx].userdata;
+            break;
+         }
+
+   if (!mui->pointer_press_row
+         || mui->pointer_press_row == (uintptr_t)list->list[index].userdata)
+      materialui_cancel_pointer_press(mui);
+}
+
 /* The menu system can insert menu entries on the fly.
  * It is used in the shaders UI, the wifi UI,
  * the netplay lobby, etc.
@@ -13236,50 +13291,8 @@ static void materialui_list_insert(void *userdata,
    if (!mui || !list)
       return;
 
-   /* A refreshed entry can reuse the same node and index. Invalidate
-    * its feedback even if the pointer was released before the refresh. */
-   if (mui->touch_feedback_selection == list_size)
-   {
-      menu_list_t *lists = menu_state_get_ptr()->entries.list;
-      if (lists && list == MENU_LIST_GET_SELECTION(lists, 0))
-         materialui_clear_touch_feedback(mui);
-   }
-
-   /* Incremental inserts can replace a row without populate_entries().
-    * A release must not activate the new item at the same coordinates. */
-   if (mui->pointer_press_active && !mui->pointer_press_cancelled
-         && (!mui->pointer_outside_list || mui->pointer_press_in_preview)
-         && !(mui->flags & (MUI_FLAG_SCROLLBAR_DRAGGED
-                          | MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)))
-   {
-      menu_list_t *lists = menu_state_get_ptr()->entries.list;
-      if (lists && list == MENU_LIST_GET_SELECTION(lists, 0))
-      {
-         /* A tail append leaves existing rows intact. Preview taps
-          * already check the displayed directory and filename on release. */
-         if (list_size + 1 != list->size || list->list[list_size].userdata)
-            materialui_cancel_pointer_press(mui);
-         else if (!mui->pointer_press_in_preview && !mui->pointer_press_row)
-         {
-            /* Remember the original node once, before sorting can move it.
-             * A press on empty space must not activate a new row. */
-            size_t idx;
-            for (idx = mui->first_onscreen_entry;
-                  idx <= mui->last_onscreen_entry && idx < list_size; idx++)
-            {
-               if (materialui_pointer_on_row(mui->pointer_start_scroll_y,
-                        list, idx, VIDEO_POS_X(mui->pointer_start_pos),
-                        VIDEO_POS_Y(mui->pointer_start_pos), disp_get_ptr()->header_height))
-               {
-                  mui->pointer_press_row = (uintptr_t)list->list[idx].userdata;
-                  break;
-               }
-            }
-            if (!mui->pointer_press_row)
-               materialui_cancel_pointer_press(mui);
-         }
-      }
-   }
+   if (mui->pointer_press_active || mui->touch_feedback_selection == list_size)
+      materialui_update_press_on_insert(mui, list, list_size);
 
    mui->flags              |= MUI_FLAG_NEED_COMPUTE;
    /* The list itself changed; scroll must be re-derived. */
