@@ -841,6 +841,26 @@ int main(int argc,char **argv)
                   materialui_wheel_scroll(viewer, 1)
                   && (viewer->flags & MUI_FLAG_SCROLL_ANIMATION_ACTIVE)
                   && viewer->scroll_target == 96.0f);
+            CHECK("rapid wheel notches accumulate from the pending target",
+                  materialui_wheel_scroll(viewer, 1) && viewer->scroll_target == 160.0f);
+            CHECK("wheel reversal starts at the visible position",
+                  materialui_wheel_scroll(viewer, -1) && viewer->scroll_target == 0.0f);
+            materialui_kill_scroll_animation(viewer, menu_st);
+            viewer->scroll_y = -24.0f;
+            CHECK("wheel moves a full step inward from top overscroll",
+                  materialui_wheel_scroll(viewer, 1) && viewer->scroll_target == 64.0f);
+            materialui_kill_scroll_animation(viewer, menu_st);
+            {
+               float limit = materialui_get_scroll_y_max(viewer,
+                     VIDEO_SCALE_H(viewer->last_dims), disp_get_ptr()->header_height);
+               viewer->scroll_y = limit + 24.0f;
+               CHECK("wheel moves a full step inward from bottom overscroll",
+                     materialui_wheel_scroll(viewer, -1)
+                     && viewer->scroll_target == limit - 64.0f);
+            }
+            materialui_kill_scroll_animation(viewer, menu_st);
+            viewer->scroll_y = 32.0f;
+            materialui_wheel_scroll(viewer, 1);
             viewer->content_height = height;
             viewer->dip_base_unit_size = step;
          }

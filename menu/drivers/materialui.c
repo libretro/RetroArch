@@ -10709,7 +10709,8 @@ static bool materialui_wheel_scroll(void *data, int notches)
    /* Accumulate rapid notches from the pending wheel destination.
     * Reverse from the visible position so direction changes take
     * effect immediately, even during a long fling. */
-   base = mui->scroll_y;
+   /* Rubber-band displacement must not consume part of a notch. */
+   base = materialui_clamp_scroll(mui->scroll_y, scroll_y_max);
    if ((mui->flags & MUI_FLAG_SCROLL_ANIMATION_ACTIVE) &&
        mui->scroll_type == MUI_SCROLL_WHEEL &&
        ((notches > 0 && mui->scroll_target > base) ||
