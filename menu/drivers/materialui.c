@@ -8284,6 +8284,8 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
    unsigned video_height = VIDEO_SCALE_H(video_dims);
    int startup_token = menu_driver_media_startup_token();
    unsigned margin = mui->media.view.statusbars_hidden ? 0 : mui->margin;
+   bool media_open = *mui->browser_path
+      && (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS);
    if (mui->media.view.statusbars_hidden) header_height = 0;
    if (startup_token
          && (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
@@ -8296,8 +8298,8 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
          && mui->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_MISSING)
       menu_driver_media_startup_ready(startup_token);
 
-   /* Check whether fullscreen thumbnails are visible */
-   if (mui->fullscreen_thumbnail_alpha > 0.0f)
+   /* Cover the browser from the first frame, even while media loads. */
+   if (media_open || mui->fullscreen_thumbnail_alpha > 0.0f)
    {
       int view_width;
       int view_height;
@@ -8471,7 +8473,8 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
       /* Set colour alpha values */
       gfx_display_set_alpha(
             mui->colors.screen_fade,
-            mui->colors.screen_fade_opacity * mui->fullscreen_thumbnail_alpha);
+            media_open ? 1.0f
+               : mui->colors.screen_fade_opacity * mui->fullscreen_thumbnail_alpha);
 
       gfx_display_set_alpha(
             mui->colors.surface_background,
