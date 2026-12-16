@@ -36,7 +36,7 @@
 
 #if defined(__SSE2__)
 #include <emmintrin.h>
-#ifdef _WIN32
+#ifdef _MSC_VER
 #include <intrin.h>
 #endif
 #endif

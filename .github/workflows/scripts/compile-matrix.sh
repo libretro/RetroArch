@@ -950,6 +950,10 @@ for tu in libretro-common/crypto/crypto.c libretro-common/crypto/kdf.c libretro-
    android_clang "android clang/aarch64: $(basename $tu)" "$ANDROID_NET" "$tu"
 done
 android_clang "android clang/aarch64: camera" "-Itools/platform_stubs/android -DHAVE_OPENGLES -DHAVE_OPENGLES2 -DHAVE_CAMERA -DRARCH_INTERNAL -include tools/platform_stubs/android/jni.h -include frontend/drivers/platform_unix.h -include verbosity.h" camera/drivers/android.c
+# griffin as the MSVC 2022 project builds it (its defines, x64 and Win32),
+# by mingw-w64: a header colliding only in the Windows unity build
+msvc_out=$(tools/msvc_griffin_check.sh 2>&1) || fail=1
+printf '%s\n' "$msvc_out"
 # The Android native build itself, each ABI, by Android.mk's own compile
 # commands with the NDK the runner carries: griffin as Android builds it
 ndk_out=$(tools/android_ndk_check.sh 2>&1) || fail=1
