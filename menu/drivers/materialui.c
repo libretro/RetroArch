@@ -783,6 +783,7 @@ typedef struct materialui_handle
    float overscroll_velocity;
    float overscroll_target;
    uint32_t pointer_start_pos;   /* VIDEO_POS_PACK */
+   size_t pointer_preview_selection;
    uintptr_t pointer_press_row;
    int pointer_press_nav_tab;
    enum materialui_header_action pointer_press_header;
@@ -12639,6 +12640,7 @@ static int materialui_pointer_down(void *userdata,
 
    /* Record the list drag origin */
    mui->pointer_press_in_preview = materialui_in_preview_pane(mui, x, y);
+   mui->pointer_preview_selection = menu_st->selection_ptr;
    mui->pointer_press_cancelled = mui->pointer_press_in_preview && !mui->browser_preview;
    mui->pointer_start_scroll_y = mui->scroll_y;
 
@@ -13246,8 +13248,9 @@ static void materialui_update_press_on_insert(materialui_handle_t *mui,
 
    if (mui->pointer_press_in_preview)
    {
-      /* Release also checks the displayed directory and filename. */
-      if (index == menu_st->selection_ptr)
+      /* Selection may move away and back before the next redraw.
+       * Release also checks the displayed directory and filename. */
+      if (index == mui->pointer_preview_selection)
          materialui_cancel_pointer_press(mui);
       return;
    }

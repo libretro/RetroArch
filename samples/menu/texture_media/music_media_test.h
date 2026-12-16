@@ -877,6 +877,19 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
             menu_st->input_state.pointer.pos = VIDEO_POS_PACK(x, y);
             menu_st->input_state.pointer.flags = MENU_INP_PTR_FLG_PRESSED;
             materialui_pointer_down(mui, x, y, 0, NULL, NULL, 0);
+            /* A refresh can temporarily move selection before the next redraw. */
+            player_count = retro_atomic_load_acquire_int(&music_news);
+            MUSIC_REQUIRE(mui->pointer_press_in_preview && !mui->pointer_press_cancelled);
+            menu_st->selection_ptr = album_row;
+            materialui_list_insert(mui, rows, rows->list[selected].path, "", "",
+                  selected, rows->list[selected].type);
+            menu_st->selection_ptr = selected;
+            test_release(mui, x, y);
+            MUSIC_REQUIRE(!test_showing(mui)
+                  && retro_atomic_load_acquire_int(&music_news) == player_count);
+            puts("PASS: refreshing the original preview cancels a tap across selection changes");
+
+            materialui_pointer_down(mui, x, y, 0, NULL, NULL, 0);
             MUSIC_REQUIRE(file_list_append(rows, "z-last.wav", "", FILE_TYPE_MUSIC, 0, 0));
             materialui_list_insert(mui, rows, "z-last.wav", "", "",
                   rows->size - 1, FILE_TYPE_MUSIC);
