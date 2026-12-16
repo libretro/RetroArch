@@ -63,6 +63,9 @@
  * -127/-32767; 16-bit samples round to [-127,127] before the 128 bias.
  * Legacy DDPF_BUMPDUDV V8U8/V16U16 use the same signed RG preview;
  * only their standard two-channel masks and flags are accepted.
+ * Legacy L6V5U5/X8L8V8U8 bump-luminance uses signed U/V as biased R/G
+ * and unsigned luminance as B, with opaque alpha and unused X ignored.
+ * Standard masks/flags are required; 5-bit U/V round to [-127,127].
  * XR-biased RGB10A2 removes its bias/scale and clips to the 8-bit preview
  * range, restoring premultiplied colours before clipping.
  * DX10 R8G8_B8G8/G8R8_G8B8 UNORM share red/blue between two pixels,
@@ -1575,6 +1578,7 @@ static void rdds_bcdec_bc7(const void* compressedBlock, void* decompressedBlock,
 #define RDDS_DDPF_RGB       0x00000040u
 #define RDDS_DDPF_LUMINANCE 0x00020000u
 #define RDDS_DDPF_BUMPDUDV  0x00080000u
+#define RDDS_DDPF_BUMPLUMINANCE 0x00040000u
 
 #define RDDS_FOURCC(a,b,c,d) \
    (  (uint32_t)(uint8_t)(a)        | ((uint32_t)(uint8_t)(b) << 8) \
@@ -1611,7 +1615,7 @@ typedef struct
    unsigned rmax, gmax, bmax, amax; /* (1<<bits)-1, precomputed         */
    int      lum;             /* replicate R -> G,B (DDPF_LUMINANCE)     */
    int      premul;
-   int      snorm;
+   int      snorm;         /* 1: signed R/RG; 2: signed RG, unsigned B */
    int      xrbias;
    /* Fast byte-shuffle path for 8-bit byte-aligned channels: sh_[rgba]
     * name the source byte index inside a little-endian texel that feeds
@@ -1635,7 +1639,7 @@ typedef struct
    int      float_bits;    /* 0, otherwise floating-point word width */
    int      packed_float;  /* DXGI 26 (11/11/10) or 67 (RGB9E5) */
    int      premul;
-   int      snorm;
+   int      snorm;         /* 1: signed R/RG; 2: signed RG, unsigned B */
    int      xrbias;
    uint32_t rmask, gmask, bmask, amask; /* uncompressed only */
 } rdds_info_t;
@@ -1968,6 +1972,21 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
          }
       }
    }
+   else if (pf_flags & RDDS_DDPF_BUMPLUMINANCE)
+   {
+      uint32_t bits = rdds_rd32(data + 88);
+      uint32_t rmask = rdds_rd32(data + 92), gmask = rdds_rd32(data + 96);
+      uint32_t bmask = rdds_rd32(data + 100);
+      if (pf_flags != RDDS_DDPF_BUMPLUMINANCE || rdds_rd32(data + 104))
+         return false;
+      if (!((bits == 16 && rmask == 0x1F && gmask == 0x3E0 && bmask == 0xFC00)
+            || (bits == 32 && rmask == 0xFF && gmask == 0xFF00 && bmask == 0xFF0000)))
+         return false;
+      out->fmt = RDDS_FMT_RGBA;
+      out->rgb_bits = bits;
+      out->rmask = rmask; out->gmask = gmask; out->bmask = bmask;
+      out->snorm = 2;
+   }
    else if (pf_flags & RDDS_DDPF_BUMPDUDV)
    {
       uint32_t bits = rdds_rd32(data + 88);
@@ -2295,11 +2314,7 @@ static INLINE unsigned rdds_scale_to_8(unsigned v, unsigned bits)
       return 0;
    if (bits >= 8)
       return (v >> (bits - 8)) & 0xffu;
-   /* Exact linear expansion to 0..255: maps 0->0 and max->255 with
-    * correct rounding.  For 4/5/6-bit channels this equals the usual
-    * bit-replication (so R5G6B5/A4R4G4B4 stay byte-identical to other
-    * decoders), and for 1/2/3-bit channels it is properly saturated
-    * where plain replication leaves a gap. */
+   /* Linear expansion to 0..255 with nearest-integer rounding. */
    max = (1u << bits) - 1u;
    return (v * 255u + (max >> 1)) / max;
 }
@@ -2893,7 +2908,7 @@ static void rdds_masks_init(const rdds_info_t *info,
           && (m->ab == 0 || (m->ab == 8 && (m->as & 7) == 0))
           &&  m->rs < (m->bpp * 8) && m->gs < (m->bpp * 8)
           &&  m->bs < (m->bpp * 8)
-          && !m->lum)
+          && !m->lum && !m->snorm)
    {
       m->shuffle = 1;
       m->sh_r    = (unsigned char)(m->rs >> 3);
@@ -2909,6 +2924,13 @@ static INLINE unsigned rdds_snorm_to_8(unsigned raw, unsigned bits)
 {
    int32_t value;
    if (!bits) return 128;
+   if (bits == 5)
+   {
+      value = raw >= 16 ? (int32_t)raw - 32 : (int32_t)raw;
+      if (value < -15) value = -15;
+      if (value < 0) return 128u - (unsigned)((-value * 127 + 7) / 15);
+      return 128u + (unsigned)((value * 127 + 7) / 15);
+   }
    if (bits == 8) return raw == 128 ? 1 : raw ^ 128;
    value = raw >= 32768 ? (int32_t)raw - 65536 : (int32_t)raw;
    if (value < -32767) value = -32767;
@@ -2938,7 +2960,8 @@ static INLINE uint32_t rdds_decode_one(uint32_t px,
    {
       r = rdds_snorm_to_8((px >> m->rs) & m->rmax, m->rb);
       g = rdds_snorm_to_8((px >> m->gs) & m->gmax, m->gb);
-      return rdds_pack(r, g, 128, 255, supports_rgba);
+      b = m->snorm == 2 ? rdds_scale_to_8((px >> m->bs) & m->bmax, m->bb) : 128;
+      return rdds_pack(r, g, b, 255, supports_rgba);
    }
    if (m->xrbias)
    {

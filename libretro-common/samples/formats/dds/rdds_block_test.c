@@ -1854,6 +1854,112 @@ static int check_packed_floats(void)
    return !bad;
 }
 
+static unsigned bump_signed_reference(unsigned raw, unsigned bits)
+{
+   int value = (int)raw, limit = (1 << (bits - 1)) - 1, rounded;
+   double scaled;
+   if (value > limit) value -= 1 << bits;
+   if (value < -limit) value = -limit;
+   scaled = (double)value * 127.0 / limit;
+   rounded = scaled < 0.0 ? -(int)(-scaled + 0.5) : (int)(scaled + 0.5);
+   return (unsigned)(rounded + 128);
+}
+
+static int check_bump_luminance(void)
+{
+   static const uint32_t formats[][6] = {
+      {16,0x40000,0x1F,0x3E0,0xFC00,0},
+      {32,0x40000,0xFF,0xFF00,0xFF0000,0}
+   };
+   unsigned f, set, order, value, mode, bad = 0;
+   for (f = 0; f < 2; f++)
+      for (set = 0; set < (f ? 3u : 1u); set++)
+      {
+         size_t len;
+         unsigned bytes = f ? 4 : 2, pitch = 256 * bytes + 3;
+         uint8_t *dds = make_uncompressed(256, 256, formats[f], 3, &len);
+         if (!dds) exit(2);
+         for (value = 0; value < 65536; value++)
+         {
+            uint8_t *p = dds + 128 + (value / 256) * pitch + (value % 256) * bytes;
+            if (!f) { p[0] = (uint8_t)value; p[1] = (uint8_t)(value >> 8); }
+            else
+            {
+               unsigned lum = set == 0 ? value & 255 : (set == 1 ? 255 - (value & 255)
+                     : (value * 37 + (value >> 8) * 71) & 255);
+               put32(p, (value & 65535) | ((uint32_t)lum << 16)
+                     | ((uint32_t)((value * 29 + set * 127) & 255) << 24));
+            }
+         }
+         for (order = 0; order < 2; order++)
+         {
+            unsigned w, h;
+            uint32_t *got = decode_image(dds, len - 3, order != 0, &w, &h);
+            if (!got || w != 256 || h != 256) bad++;
+            else
+               for (value = 0; value < 65536; value++)
+               {
+                  unsigned r = bump_signed_reference(value & (f ? 255 : 31), f ? 8 : 5);
+                  unsigned g = bump_signed_reference((value >> (f ? 8 : 5)) & (f ? 255 : 31), f ? 8 : 5);
+                  unsigned b = (unsigned)((double)(value >> 10) * 255.0 / 63.0 + 0.5);
+                  uint32_t want;
+                  if (f) b = set == 0 ? value & 255 : (set == 1 ? 255 - (value & 255)
+                        : (value * 37 + (value >> 8) * 71) & 255);
+                  want = 0xFF000000u | ((uint32_t)g << 8)
+                        | ((uint32_t)r << (order ? 0 : 16))
+                        | ((uint32_t)b << (order ? 16 : 0));
+                  if (got[value] != want) bad++;
+               }
+            free(got);
+         }
+         {
+            unsigned w, h;
+            uint32_t *got = decode_image(dds, len - 4, true, &w, &h);
+            if (got) bad++;
+            free(got);
+         }
+         free(dds);
+      }
+   for (f = 0; f < 2; f++)
+      for (mode = 0; mode < 17; mode++)
+      {
+         size_t len;
+         unsigned w, h;
+         uint8_t *dds = make_uncompressed(3, 3, formats[f], 0, &len);
+         uint32_t *got;
+         switch (mode)
+         {
+            case 0: put32(dds + 88, 8); break;
+            case 1: put32(dds + 88, 24); break;
+            case 2: put32(dds + 92, 0); break;
+            case 3: put32(dds + 96, 0); break;
+            case 4: put32(dds + 100, 0); break;
+            case 5: put32(dds + 104, 0x8000); break;
+            case 6: put32(dds + 80, 0x40001); break;
+            case 7: put32(dds + 80, 0x40002); break;
+            case 8: put32(dds + 80, 0x40040); break;
+            case 9: put32(dds + 80, 0x60000); break;
+            case 10: put32(dds + 80, 0xC0000); break;
+            case 11: put32(dds + 20, 0); break;
+            case 12: put32(dds + 20, 3 * (formats[f][0] / 8) - 1); break;
+            case 15: put32(dds + 20, 0xFFFFFFFFu); break;
+            case 16:
+               put32(dds + 92, formats[f][3]); put32(dds + 96, formats[f][2]);
+               break;
+            default:
+               put32(dds + 8, mode == 13 ? 0x1007 : 0x81007);
+               put32(dds + 20, 0xFFFFFFFFu);
+               break;
+         }
+         got = decode_image(dds, len, true, &w, &h);
+         if ((got != NULL) != (mode == 13 || mode == 14)) bad++;
+         free(got); free(dds);
+      }
+   printf("  %s: L6V5U5/X8L8V8U8, all words/byte pairs and luminance: %u failures\n",
+         bad ? "FAIL" : "ok", bad);
+   return !bad;
+}
+
 int main(void)
 {
    uint8_t out[64];
@@ -2015,6 +2121,7 @@ int main(void)
    ok &= check_half_rgba();
    ok &= check_float_channels();
    ok &= check_packed_floats();
+   ok &= check_bump_luminance();
    printf(ok ? "rdds blocks: ok\n" : "rdds blocks: FAILED\n");
    return ok ? 0 : 1;
 }
