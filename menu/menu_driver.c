@@ -6118,6 +6118,12 @@ unsigned menu_event(
    menu_handle_t *menu                             = menu_st->driver_data;
    bool menu_mouse_enable                          = settings->bools.menu_mouse_enable;
    bool menu_pointer_enable                        = settings->bools.menu_pointer_enable;
+   bool pointer_disabled                           = (!menu_mouse_enable && !menu_pointer_enable)
+#ifdef HAVE_COCOATOUCH
+         /* Ignore touches from the iOS keyboard while a dialog is open. */
+         || (menu_st->flags & MENU_ST_FLAG_INP_DLG_KB_DISPLAY)
+#endif
+         ;
    bool swap_ok_cancel_btns                        = settings->bools.input_menu_swap_ok_cancel_buttons;
    bool swap_scroll_btns                           = settings->bools.input_menu_swap_scroll_buttons;
    bool menu_scroll_fast                           = settings->bools.menu_scroll_fast;
@@ -6144,7 +6150,8 @@ unsigned menu_event(
          RETRO_DEVICE_ID_JOYPAD_A : RETRO_DEVICE_ID_JOYPAD_B;
    unsigned ok_current                             =
             BIT256_GET_PTR(p_input, menu_ok_btn)
-         || (   (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT)
+         || (   !pointer_disabled
+             && (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT)
              && !menu_driver_state.dialog_st.confirm_cmd
              && !menu_driver_state.dialog_st.button_count);
    unsigned ok_trigger                             = ok_current & ~ok_old;
@@ -6198,27 +6205,25 @@ unsigned menu_event(
       return MENU_ACTION_NOOP;
    }
 
-   /* Clear OK if dragged */
-   if (menu_input->pointer.flags & MENU_INP_PTR_FLG_DRAGGED)
+   /* Disabled devices skip post-iterate release handling. Drop stale
+    * drag state before it can suppress keyboard or controller OK. */
+   if (pointer_disabled)
+   {
+      pointer_hw_state->flags             = 0;
+      menu_input->pointer.type            = MENU_POINTER_DISABLED;
+      menu_input->pointer.flags           = 0;
+      menu_input->pointer.press_duration  = 0;
+      menu_input->pointer.press_direction = MENU_INPUT_PRESS_DIRECTION_NONE;
+      menu_input->pointer.delta           = 0;
+      menu_input->pointer.y_accel         = 0.0f;
+   }
+   else if (menu_input->pointer.flags & MENU_INP_PTR_FLG_DRAGGED)
       ok_current = ok_trigger = ok_trigger_release = 0;
 
-   ok_old                                          = ok_current;
+   ok_old = ok_current;
 
-   /* Get pointer (mouse + touchscreen) input
-    * Note: Must be done regardless of menu screensaver
-    *       state */
-
-   /* > If pointer input is disabled, do nothing */
-   if (!menu_mouse_enable && !menu_pointer_enable)
-      menu_input->pointer.type = MENU_POINTER_DISABLED;
-#ifdef HAVE_COCOATOUCH
-   /* > Also disable when keyboard dialog is active to prevent touch events
-    *   from iOS keyboard (e.g., Return button) from being interpreted as
-    *   menu input that could reopen the keyboard */
-   else if (menu_st->flags & MENU_ST_FLAG_INP_DLG_KB_DISPLAY)
-      menu_input->pointer.type = MENU_POINTER_DISABLED;
-#endif
-   else
+   /* Poll pointer devices even when the screensaver is active. */
+   if (!pointer_disabled)
    {
       static unsigned last_window                        = 0;
       unsigned window                                    =

@@ -363,6 +363,30 @@ static void lane_long_press_is_not_a_click(void)
       fprintf(stderr, "[pass] a long press is not a click\n");
 }
 
+static void lane_disable_during_drag(void)
+{
+   settings_t *settings = config_get_ptr();
+   menu_input_pointer_t *pointer = &menu_state_get_ptr()->input_state.pointer;
+   input_bits_t held = {0};
+   input_bits_t trigger = {0};
+   unsigned ok = settings->bools.input_menu_swap_ok_cancel_buttons
+         ? RETRO_DEVICE_ID_JOYPAD_B : RETRO_DEVICE_ID_JOYPAD_A;
+
+   menu_event(settings, &held, &trigger, false);
+   settings->bools.menu_mouse_enable = false;
+   menu_state_get_ptr()->input_pointer_hw_state.flags |= MENU_INP_PTR_FLG_PRESS_SELECT;
+   CHECK(menu_event(settings, &held, &trigger, false) != MENU_ACTION_OK,
+         "a stale pointer press activated an entry after disabling the mouse");
+   pointer->flags |= MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED;
+   pointer->y_accel = 6.0f;
+   BIT256_SET_PTR(&held, ok);
+   BIT256_SET_PTR(&trigger, ok);
+   CHECK(menu_event(settings, &held, &trigger, false) == MENU_ACTION_OK,
+         "a disabled pointer drag blocked controller OK");
+   CHECK(!(pointer->flags & (MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED))
+         && pointer->y_accel == 0.0f, "disabled pointer kept drag state");
+}
+
 int main(int argc, char *argv[])
 {
    char cmd[700];
@@ -429,6 +453,7 @@ int main(int argc, char *argv[])
    lane_pointer_moves();
    lane_click_wheel_and_back();
    lane_long_press_is_not_a_click();
+   lane_disable_during_drag();
 
    snprintf(cmd, sizeof(cmd), "rm -rf %s", fixture_dir);
    if (system(cmd) != 0) { }
