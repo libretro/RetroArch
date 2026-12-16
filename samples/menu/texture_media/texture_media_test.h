@@ -619,12 +619,16 @@ int main(int argc,char **argv)
             test_action(viewer, MENU_ACTION_OK);
             CHECK("gamepad confirm opens the viewer during a preview press",
                   test_showing(viewer));
+            CHECK("viewer header hides browser search",
+                  !materialui_header_has_search(viewer));
             test_release(viewer, right * 4 / 5, y);
             CHECK("the old preview release preserves the gamepad viewer",
                   test_showing(viewer));
             if (test_showing(viewer))
                test_action(viewer, MENU_ACTION_CANCEL);
             render(menu_st);
+            CHECK("closing the viewer restores browser search",
+                  materialui_header_has_search(viewer));
             materialui_pointer_down(viewer, right / 4, y, 0, NULL, NULL, 0);
             test_action(viewer, MENU_ACTION_OK);
             CHECK("gamepad confirm opens the viewer during a list press",

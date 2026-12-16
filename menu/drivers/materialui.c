@@ -7790,6 +7790,15 @@ static void materialui_draw_header_action(materialui_handle_t *mui,
          0, 1, mui->colors.header_icon, mat);
 }
 
+/* Fullscreen input goes to the viewer. Keep list actions out of
+ * its title bar and give the filename the remaining space. */
+static bool materialui_header_has_search(const materialui_handle_t *mui)
+{
+   return !(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+      && (mui->flags & (MUI_FLAG_IS_PLAYLIST | MUI_FLAG_IS_FILE_LIST
+                     | MUI_FLAG_IS_CORE_UPDATER_LIST));
+}
+
 /* Frame path: runs on the draw thread under threaded video, so the
  * display preferences come from the video_info snapshot the main
  * thread assembled, never the live settings. */
@@ -7816,10 +7825,7 @@ MUI_NOINLINE static void materialui_render_header(
    int sys_bar_text_y                    = (int)(((float)mui->sys_bar_height / 2.0f) + (float)mui->font_data.hint.line_centre_offset);
    int title_x                           = 0;
    bool show_back_icon                   = menu_list ? (MENU_LIST_GET_STACK_SIZE(menu_st->entries.list, 0) > 1) : false;
-   bool show_search_icon                 =
-         (mui->flags & MUI_FLAG_IS_PLAYLIST)
-      || (mui->flags & MUI_FLAG_IS_FILE_LIST)
-      || (mui->flags & MUI_FLAG_IS_CORE_UPDATER_LIST);
+   bool show_search_icon                 = materialui_header_has_search(mui);
    bool show_switch_view_icon            =
          (mui->flags & MUI_FLAG_IS_PLAYLIST)
       && (mui->flags & MUI_FLAG_PRIMARY_THUMBNAIL_AVAILABLE);
@@ -12788,11 +12794,7 @@ static int materialui_pointer_up(void *userdata,
             /* Tap/press header: Menu back/cancel, or search/switch view */
             else if (y < header_height)
             {
-               /* If this is a playlist, file list or core
-                * updater list, enable search functionality */
-               if (     (mui->flags & MUI_FLAG_IS_PLAYLIST)
-                     || (mui->flags & MUI_FLAG_IS_FILE_LIST)
-                     || (mui->flags & MUI_FLAG_IS_CORE_UPDATER_LIST))
+               if (materialui_header_has_search(mui))
                {
                   bool switch_view_enabled  =
                            (mui->flags & MUI_FLAG_IS_PLAYLIST)
