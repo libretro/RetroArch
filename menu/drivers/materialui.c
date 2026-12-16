@@ -638,6 +638,7 @@ typedef struct materialui_handle
    menu_input_pointer_t pointer;                      /* int64_t alignment */
    menu_media_controls_t media;
    gfx_thumbnail_t browser_thumbnail;
+   retro_time_t browser_preview_due;
    char browser_path[PATH_MAX_LENGTH];
    char browser_directory[PATH_MAX_LENGTH];
    char browser_name[PATH_MAX_LENGTH];
@@ -4694,6 +4695,7 @@ static void materialui_browser_update(materialui_handle_t *mui,
    {
       gfx_thumbnail_reset(&mui->browser_thumbnail);
       mui->browser_suspended = false;
+      mui->browser_preview_due = 0;
       strlcpy(mui->browser_directory, directory, sizeof(mui->browser_directory));
       strlcpy(mui->browser_name, name, sizeof(mui->browser_name));
       if (path_is_compressed_file(directory))
@@ -4710,15 +4712,20 @@ static void materialui_browser_update(materialui_handle_t *mui,
        * and already loaded previews never wait for the stream delay. */
       if (!viewing)
       {
+         retro_time_t now = menu_driver_get_current_time();
+         retro_time_t delay = (retro_time_t)(mui->thumbnail_stream_delay * 1000.0f);
          if (!mui->browser_preview)
          {
-            mui->browser_thumbnail.delay_timer = 0.0f;
+            mui->browser_preview_due = 0;
             return;
          }
-         mui->browser_thumbnail.delay_timer += anim_get_ptr()->delta_time;
-         if (mui->browser_thumbnail.delay_timer < mui->thumbnail_stream_delay)
+         /* The preceding frame may have belonged to another file. */
+         if (!mui->browser_preview_due || mui->browser_preview_due > now + delay)
+            mui->browser_preview_due = now + delay;
+         if (now < mui->browser_preview_due)
             return;
       }
+      mui->browser_preview_due = 0;
       mui->browser_suspended = false;
 #ifdef HAVE_AUDIOMIXER
       if (music_view)

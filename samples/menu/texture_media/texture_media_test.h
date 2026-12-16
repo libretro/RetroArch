@@ -681,14 +681,19 @@ int main(int argc,char **argv)
    {
       float delta = anim_get_ptr()->delta_time;
       viewer->browser_thumbnails_enabled = true;
-      anim_get_ptr()->delta_time = 10.0f;
+      anim_get_ptr()->delta_time = 100.0f;
+      materialui_browser_update(viewer, menu_st, false);
+      CHECK("slow preceding frame does not bypass the preview delay",
+            viewer->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
+      menu_st->current_time_us += 49000;
       materialui_browser_update(viewer, menu_st, false);
       CHECK("brief selection does not open a movie decoder",
             viewer->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
+      menu_st->current_time_us -= 49000;
       viewer->browser_thumbnails_enabled = false;
       materialui_browser_update(viewer, menu_st, false);
       CHECK("hiding a pending preview clears its delay",
-            viewer->browser_thumbnail.delay_timer == 0.0f);
+            viewer->browser_preview_due == 0);
       anim_get_ptr()->delta_time = delta;
    }
 #endif
