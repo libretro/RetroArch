@@ -5119,6 +5119,11 @@ static void materialui_render(void *data,
          controls_pointer.pos = mui->pointer_start_pos;
          controls_pointer.flags &= ~(MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED);
       }
+      /* A toolbar drag cannot activate a button on release. Suppress
+       * hover until then, keeping the live pointer and scrubs intact. */
+      else if (shown && mui->pointer_press_active && mui->viewer_toolbar_pressed
+            && (controls_pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
+         controls_pointer.pos = VIDEO_POS_PACK(-1, -1);
       menu_media_controls_thumbnail(&mui->media, primary, secondary, shown,
             dims_w, dims_h,
             &controls_pointer, menu_driver_get_current_time());
