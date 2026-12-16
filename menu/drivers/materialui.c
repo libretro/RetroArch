@@ -12771,6 +12771,14 @@ static int materialui_pointer_up(void *userdata,
             {
                if (gesture == MENU_INPUT_GESTURE_TAP && mui->browser_preview)
                {
+                  file_list_t *stack = menu_list ? MENU_LIST_GET(menu_list, 0) : NULL;
+                  /* Navigation can change the selection before the pane
+                   * redraws. Only open the file the user actually tapped. */
+                  if (selection >= entries_end || !stack || !stack->size
+                        || !string_is_equal(rows->list[selection].path, mui->browser_name)
+                        || !string_is_equal(stack->list[stack->size - 1].path,
+                              mui->browser_directory))
+                     return 0;
                   /* A tap is an explicit open, even while the preview
                    * is waiting for its stream delay or first frame. */
                   materialui_browser_update(mui, menu_st, true);

@@ -1099,6 +1099,22 @@ int main(int argc,char **argv)
       materialui_browser_update(viewer, menu_st, false);
       CHECK("slow preceding frame does not bypass the preview delay",
             viewer->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
+      {
+         unsigned dims = viewer->last_dims;
+         unsigned pane = viewer->browser_pane_width;
+         char initial = viewer->browser_name[0];
+         viewer->last_dims = VIDEO_SCALE_PACK(1280, 720);
+         viewer->browser_pane_width = 480;
+         /* Selection changed before the old preview was redrawn. */
+         viewer->browser_name[0] = '?';
+         test_release(viewer, 1000, 360);
+         CHECK("a stale preview tap cannot open the new selection",
+               !test_showing(viewer)
+               && viewer->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
+         viewer->browser_name[0] = initial;
+         viewer->last_dims = dims;
+         viewer->browser_pane_width = pane;
+      }
       menu_st->current_time_us += 49000;
       materialui_browser_update(viewer, menu_st, false);
       CHECK("brief selection does not open a movie decoder",
