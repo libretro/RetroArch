@@ -9399,10 +9399,10 @@ bool menu_driver_dismiss_fullscreen(void)
 {
    struct menu_state *menu_st = &menu_driver_state;
    menu_entry_t entry;
-   /* into a picture's shader options, or from them back to it */
+   /* into a viewer's shader options, or from its pages back to it */
    if (     menu_st->driver_ctx && menu_st->driver_ctx->environ_cb
          && menu_st->driver_ctx->environ_cb(
-            MENU_ENVIRON_FULLSCREEN_PICTURE_SHADERS, NULL, menu_st->userdata) == 0)
+            MENU_ENVIRON_FULLSCREEN_SHADERS, NULL, menu_st->userdata) == 0)
       return true;
    if (!menu_driver_fullscreen_viewer())
       return false;

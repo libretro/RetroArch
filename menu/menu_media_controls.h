@@ -34,7 +34,6 @@ typedef struct menu_media_controls
    unsigned resume_audio_track; /* demux index + 1; zero automatic */
    bool subtitle_seeking, context_reset; /* main thread */
    bool settings_open, settings_returning; /* main thread */
-   bool settings_picture; /* the page open is a picture's; main thread */
 } menu_media_controls_t;
 
 RETRO_BEGIN_DECLS
@@ -54,10 +53,10 @@ void menu_media_controls_thumbnail(menu_media_controls_t *media,
       int64_t now);
 bool menu_media_controls_action(menu_media_controls_t *media,
       enum menu_action action, int64_t now);
-/* Opens the shader options of the picture shown, which no key of its
- * viewer reaches, or from them returns to the picture. False when
- * there is no such picture. */
-bool menu_media_controls_picture_shaders(menu_media_controls_t *media);
+/* The menu toggle in a viewer: opens the shader options of what is
+ * shown, or from a page the viewer opened returns to it. False where
+ * there is neither. */
+bool menu_media_controls_toggle_shaders(menu_media_controls_t *media);
 bool menu_media_controls_release(menu_media_controls_t *media,
       unsigned x, unsigned y, int64_t now);
 void menu_media_controls_cancel(menu_media_controls_t *media);

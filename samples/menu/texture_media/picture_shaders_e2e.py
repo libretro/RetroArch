@@ -2,12 +2,14 @@
 """A picture opened from the command line, driven over the command port.
 
 Runs a built frontend on a display (xvfb-run -a on a runner) and checks
-what a picture in the fullscreen viewer has to keep doing while it is up:
+what a picture in the fullscreen viewer has to keep doing while it is up,
+or with --movie what a movie has to:
 
   - the menu toggle opens its shader options, and Back or the toggle
     again returns to it;
   - a preset set from outside (SET_SHADER) is built over frames, the
     default, and the picture is still the viewer's once it is through;
+  - SET_SHADER takes a path with blanks after it;
   - the next and previous shader hotkeys reach it, and the toggle
     leaves it up.
 
@@ -179,6 +181,8 @@ def main():
     parser.add_argument('--video-driver', default='glcore')
     parser.add_argument('--driver', default='ozone',
                         help='menu driver: ozone, xmb or glui')
+    parser.add_argument('--movie', type=Path,
+                        help='a movie to open in place of the picture')
     args = parser.parse_args()
     glsl = args.video_driver == 'gl'
     ext = 'glsl' if glsl else 'slang'
@@ -194,6 +198,8 @@ def main():
             + chunk(b'IHDR', struct.pack('>IIBBBBB', 64, 48, 8, 2, 0, 0, 0))
             + chunk(b'IDAT', zlib.compress((b'\0' + b'\xff\0\0' * 64) * 48))
             + chunk(b'IEND', b''))
+        if args.movie:
+            picture = args.movie.resolve()
         presets = work / 'presets'
         presets.mkdir()
         for name, colour in (('a', 'vec3(1.0) - %s.rgb' % sample),

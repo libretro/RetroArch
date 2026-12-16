@@ -2121,6 +2121,74 @@ cleanup:
 
 /* A picture shown as itself has a Shaders toolbar that takes nothing
  * from its viewer but a confirm on it and the clicks that land on it. */
+/* The menu toggle on a movie: into its shader options where the driver
+ * draws media through the shader, and back from any page it opened. */
+static void movie_toggle(void)
+{
+   static gfx_display_ctx_driver_t context;
+   menu_media_controls_t *media = (menu_media_controls_t*)calloc(1, sizeof(*media));
+   gfx_media_target_t target;
+   fake_player_t player;
+   menu_list_t lists;
+   file_list_t *stack[1];
+   unsigned opened = settings_opened;
+   memset(&target, 0, sizeof(target));
+   memset(&player, 0, sizeof(player));
+   memset(&lists, 0, sizeof(lists));
+   stack[0] = (file_list_t*)calloc(1, sizeof(file_list_t));
+   CHECK(media && stack[0]);
+   if (!media || !stack[0])
+      goto cleanup;
+   lists.menu_stack = stack; lists.menu_stack_size = 1;
+   test_menu.entries.list = &lists;
+   CHECK(file_list_append(stack[0], "/shows", "", FILE_TYPE_DIRECTORY, 0, 0));
+   player.available = true;
+   media->settings_hide = settings_hide;
+   media->settings_show = settings_show;
+   media->settings_user = &test_menu;
+   target.user = &player;
+   target.identity = &player;
+   target.state = fake_state;
+   target.pause = fake_pause;
+   target.seek = fake_seek;
+   /* no shader draw: the toggle is left to dismiss the viewer */
+   test_display.dispctx = NULL;
+   menu_media_controls_update(media, &target, 640, 480, NULL, 1);
+   CHECK(!menu_media_controls_toggle_shaders(media));
+   CHECK(settings_opened == opened && !media->settings_open);
+   context.media_shader_draw = thumbnail_shader_draw;
+   test_display.dispctx = &context;
+   menu_media_controls_update(media, &target, 640, 480, NULL, 2);
+   CHECK(menu_media_controls_toggle_shaders(media));
+   CHECK(settings_opened == ++opened && media->settings_open);
+   CHECK(!player.pauses && !player.seeks);
+   CHECK(file_list_append(stack[0], "/shaders", "", 0, 0, 0));
+   CHECK(file_list_append(stack[0], "/parameters", "", 0, 0, 0));
+   CHECK(menu_media_controls_toggle_shaders(media));
+   CHECK(stack[0]->size == 1 && settings_opened == opened);
+   test_menu.flags &= ~MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   /* and from the page its Settings button opened */
+   media->settings_open = false;
+   menu_media_controls_update(media, &target, 640, 480, NULL, 3);
+   media->controls.row_focus = true;
+   media->controls.focus = 6;
+   CHECK(gfx_media_controls_action(&media->controls, GFX_MEDIA_ACTIVATE, 4));
+   CHECK(settings_opened == ++opened && media->settings_open);
+   CHECK(file_list_append(stack[0], "/settings", "", 0, 0, 0));
+   CHECK(menu_media_controls_toggle_shaders(media));
+   CHECK(stack[0]->size == 1 && settings_opened == opened);
+   test_menu.flags &= ~MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   media->settings_open = false;
+   menu_media_controls_cancel(media);
+cleanup:
+   test_display.dispctx = NULL;
+   test_menu.entries.list = NULL;
+   if (stack[0])
+      file_list_deinitialize(stack[0]);
+   free(stack[0]);
+   free(media);
+}
+
 static void picture_shaders(void)
 {
    static gfx_thumbnail_path_data_t paths;
@@ -2172,7 +2240,7 @@ static void picture_shaders(void)
       menu_media_controls_thumbnail(media, primary, secondary, true,
             640, 480, NULL, 1000000);
       CHECK(!media->controls.target.user);
-      CHECK(!menu_media_controls_picture_shaders(media));
+      CHECK(!menu_media_controls_toggle_shaders(media));
       /* The picture itself */
       picture_file = picture;
       menu_media_controls_thumbnail(media, primary, secondary, true,
@@ -2211,23 +2279,15 @@ static void picture_shaders(void)
       CHECK(!media->controls.visible);
       /* The menu toggle's way in, toolbar on screen or not, and its
        * way back from any page under the shader options */
-      CHECK(menu_media_controls_picture_shaders(media));
+      CHECK(menu_media_controls_toggle_shaders(media));
       CHECK(settings_opened == ++opened && media->settings_open);
-      CHECK(media->settings_picture);
-      CHECK(!menu_media_controls_picture_shaders(media));
+      CHECK(!menu_media_controls_toggle_shaders(media));
       CHECK(file_list_append(stack[0], "/shaders", "", 0, 0, 0));
       CHECK(file_list_append(stack[0], "/parameters", "", 0, 0, 0));
-      CHECK(menu_media_controls_picture_shaders(media));
+      CHECK(menu_media_controls_toggle_shaders(media));
       CHECK(stack[0]->size == 1 && settings_opened == opened);
       CHECK(test_menu.flags & MENU_ST_FLAG_ENTRIES_NEED_REFRESH);
       test_menu.flags &= ~MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
-      /* a movie's page is not the toggle's */
-      CHECK(file_list_append(stack[0], "/settings", "", 0, 0, 0));
-      media->settings_picture = false;
-      CHECK(!menu_media_controls_picture_shaders(media));
-      CHECK(stack[0]->size == 2);
-      file_list_pop(stack[0], NULL);
-      media->settings_picture = true;
       menu_media_controls_settings_iterate(media);
       CHECK(media->settings_returning);
       /* A restored picture can be ready without a shader toolbar. */
@@ -2241,7 +2301,7 @@ static void picture_shaders(void)
             640, 480, NULL, 6000003);
       CHECK(!menu_media_controls_settings_active(media));
       CHECK(!media->controls.target.user);
-      CHECK(!menu_media_controls_picture_shaders(media));
+      CHECK(!menu_media_controls_toggle_shaders(media));
       context.media_shader_draw = thumbnail_shader_draw;
       menu_media_controls_thumbnail(media, primary, secondary, false,
             640, 480, NULL, 6000004);
@@ -2399,6 +2459,7 @@ int main(void)
    shader_toolbar();
    image_navigation();
    picture_shaders();
+   movie_toggle();
    held_file_navigation();
    windowed_statusbars();
    media_panel_fill();

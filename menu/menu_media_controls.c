@@ -130,7 +130,6 @@ static bool menu_media_controls_open_settings(void *user, bool shaders)
    media->settings_selection = menu_st->selection_ptr;
    media->settings_parent = (uintptr_t)stack->list[stack->size - 1].path;
    media->settings_open = true;
-   media->settings_picture = media->controls.target.image;
    if (generic_action_ok_displaylist_push(NULL, NULL,
             shaders ? msg_hash_to_str(MENU_ENUM_LABEL_SHADER_OPTIONS) : "", 0,
             menu_st->selection_ptr, 0, shaders ? ACTION_OK_DL_PUSH_DEFAULT
@@ -508,7 +507,7 @@ bool menu_media_controls_action(
    return true;
 }
 
-bool menu_media_controls_picture_shaders(menu_media_controls_t *media)
+bool menu_media_controls_toggle_shaders(menu_media_controls_t *media)
 {
    const gfx_media_target_t *target = &media->controls.target;
    if (media->settings_open)
@@ -516,8 +515,7 @@ bool menu_media_controls_picture_shaders(menu_media_controls_t *media)
       struct menu_state *menu_st = menu_state_get_ptr();
       file_list_t *stack         = menu_st->entries.list
          ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
-      if (     !media->settings_picture
-            || !stack || stack->size <= media->settings_depth)
+      if (!stack || stack->size <= media->settings_depth)
          return false;
       /* settings_iterate() shows the picture once the list is back */
       while (stack->size > media->settings_depth)
@@ -532,7 +530,7 @@ bool menu_media_controls_picture_shaders(menu_media_controls_t *media)
       }
       return true;
    }
-   return target->user && target->image && target->shaders
+   return target->user && target->shaders
       && target->shaders(target->settings_user);
 }
 

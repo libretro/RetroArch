@@ -11661,8 +11661,8 @@ static int pix16_environ(enum menu_environ_cb type, void *data,
    }
    if (type == MENU_ENVIRON_QUERY_FULLSCREEN_THUMBNAILS)
       return pix->media_active ? 0 : -1;
-   if (type == MENU_ENVIRON_FULLSCREEN_PICTURE_SHADERS)
-      return menu_media_controls_picture_shaders(&pix->media) ? 0 : -1;
+   if (type == MENU_ENVIRON_FULLSCREEN_SHADERS)
+      return menu_media_controls_toggle_shaders(&pix->media) ? 0 : -1;
    if (type == MENU_ENVIRON_RESET_HORIZONTAL_LIST)
    {
       RARCH_LOG("[pix16] Playlists changed: rebuilding the systems screen.\n");
