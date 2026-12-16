@@ -867,6 +867,7 @@ struct ozone_handle
    file_list_t *more_target_list;
    int more_target_depth;
    int more_x, more_y, more_width, more_height;
+   int more_label_width;
    int more_row_height, more_header_height;
    size_t more_rows;
    uint32_t more_pointer_pos;
@@ -10293,6 +10294,8 @@ static bool ozone_more_geometry(ozone_handle_t *ozone, unsigned dims)
    if (ozone->more_selection >= ozone->more_first + ozone->more_rows)
       ozone->more_first = ozone->more_selection - ozone->more_rows + 1;
    ozone->more_width = VIDEO_PX(560 * ozone->last_scale_factor);
+   if (ozone->more_width < ozone->more_label_width + margin * 2)
+      ozone->more_width = ozone->more_label_width + margin * 2;
    if (ozone->more_width > maximum_width)
       ozone->more_width = maximum_width;
    if (ozone->more_width <= margin * 2 + ozone->more_header_height)
@@ -13979,6 +13982,7 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
    if (!ozone->more_open)
    {
       ozone->more_count = 0;
+      ozone->more_label_width = 0;
       ozone->more_ticker_selection = OZONE_ENTRY_NONE;
    }
    ozone->footer_labels.ok.show   = true;
@@ -14000,8 +14004,12 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
             && ozone->more_count < ARRAY_SIZE(ozone->more_items))
       {
          size_t idx = ozone->more_count++;
+         int label_width = label->str ? label->width
+               : ozone->footer_labels.confirm[OZONE_CONFIRM_RESUME].width;
          ozone->more_items[idx].label = label->str ? label->str
                : ozone->footer_labels.confirm[OZONE_CONFIRM_RESUME].str;
+         if (ozone->more_label_width < label_width)
+            ozone->more_label_width = label_width;
          ozone->more_items[idx].action = actions[i];
          if (label == &ozone->footer_labels.fullscreen_thumbnails
                && *ozone->savestate_thumbnail_file_path)

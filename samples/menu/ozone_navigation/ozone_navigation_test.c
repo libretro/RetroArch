@@ -355,6 +355,12 @@ static void check_more(ozone_handle_t *ozone)
    CHECK(ozone->more_items[0].action == MENU_ACTION_SEARCH
          && ozone->more_items[1].action == MENU_ACTION_INFO,
          "overflow actions do not retain their bindings");
+   CHECK(ozone_more_geometry(ozone, ozone->last_dims)
+         && ozone->more_width == 610,
+         "long overflow labels do not use the available window width");
+   CHECK(ozone_more_geometry(ozone, VIDEO_SCALE_PACK(1920, 480))
+         && ozone->more_width == 1030,
+         "overflow panel does not fit its labels within their padding");
    CHECK(ozone->footer_labels.more.x + 96.6f <= ozone->footer_labels.back.x,
          "More overlaps Back");
    ozone->more_count = 14;
