@@ -700,6 +700,19 @@ int main(int argc,char **argv)
          test_action(viewer, MENU_ACTION_OK) == MENU_ACTION_NOOP && !test_showing(viewer)
          && test_action(viewer, MENU_ACTION_SELECT) == MENU_ACTION_NOOP && !test_showing(viewer)
          && test_action(viewer, MENU_ACTION_START) == MENU_ACTION_NOOP && !test_showing(viewer));
+   {
+      bool single_click = config_get_ptr()->bools.input_menu_singleclick_playlists;
+      config_get_ptr()->bools.input_menu_singleclick_playlists = true;
+      viewer->flags &= ~MUI_FLAG_IS_FILE_LIST;
+      viewer->flags |= MUI_FLAG_IS_PLAYLIST;
+      CHECK("ignored playlist selection leaves navigation available",
+            test_action(viewer, MENU_ACTION_SELECT) == MENU_ACTION_NOOP
+            && !viewer->transition_alpha_lock && !viewer->draw_entry_hold_until);
+      viewer->first_onscreen_entry = 0;
+      CHECK("Down after ignored activation reaches the playlist",
+            test_action(viewer, MENU_ACTION_DOWN) == MENU_ACTION_DOWN);
+      config_get_ptr()->bools.input_menu_singleclick_playlists = single_click;
+   }
    test_prepare(viewer);
    {
       float delta = anim_get_ptr()->delta_time;

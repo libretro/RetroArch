@@ -11938,17 +11938,10 @@ static enum menu_action materialui_parse_menu_entry_action(
          break;
       case MENU_ACTION_SELECT:
       case MENU_ACTION_OK:
-         /* Select/OK: Perform action on currently
-          * selected item
-          * > This only makes sense if currently
-          *   selected item is on screen. If it
-          *   is off screen, must disable input */
-         {
-            size_t selection           = menu_st->selection_ptr;
-
-            if (!materialui_entry_onscreen(mui, selection))
-               new_action = MENU_ACTION_NOOP;
-         }
+         /* An ignored activation must not arm the single-click
+          * launch transition and consume the next navigation action. */
+         if (!materialui_entry_onscreen(mui, menu_st->selection_ptr))
+            return MENU_ACTION_NOOP;
 
          /* Make transition smoother for single-click playlist launching */
          if (     config_get_ptr()->bools.input_menu_singleclick_playlists
