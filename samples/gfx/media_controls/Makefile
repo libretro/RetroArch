@@ -20,6 +20,9 @@ SOURCES += ../../../gfx/gfx_media_subtitle.c $(LRC)/formats/subtitle/rsubtitle_s
            $(LRC)/string/stdstring.c $(LRC)/encodings/encoding_utf.c
 ifeq ($(THREADS),1)
 CFLAGS += -DHAVE_THREADS
+ifeq ($(MIXER),1)
+CFLAGS += -DHAVE_MENU_DVD
+endif
 SOURCES += ../../../libretro-common/rthreads/rthreads.c
 ifneq ($(OS),Windows_NT)
 LDFLAGS += -lpthread

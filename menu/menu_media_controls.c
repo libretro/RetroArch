@@ -416,8 +416,8 @@ void menu_media_controls_thumbnail(menu_media_controls_t *media,
    else
    {
 #ifdef HAVE_MENU_DVD
-      if (primary->dvd_player) gfx_thumbnail_reset(primary);
-      if (secondary->dvd_player) gfx_thumbnail_reset(secondary);
+      if (primary && primary->dvd_player) gfx_thumbnail_reset(primary);
+      if (secondary && secondary->dvd_player) gfx_thumbnail_reset(secondary);
 #endif
       gfx_thumbnail_set_repeat(primary, true);
       gfx_thumbnail_set_repeat(secondary, true);

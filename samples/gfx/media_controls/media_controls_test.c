@@ -157,6 +157,15 @@ bool gfx_thumbnail_select_audio(gfx_thumbnail_t *t, int index, retro_time_t n)
 bool gfx_thumbnail_seek(gfx_thumbnail_t *t, int64_t p, retro_time_t n)
 { (void)t; (void)p; (void)n; abort(); return false; }
 
+#ifdef HAVE_MENU_DVD
+#include "../../../gfx/gfx_dvd_player.h"
+bool gfx_dvd_player_candidate(const char *path) { (void)path; return false; }
+bool gfx_dvd_player_open(gfx_thumbnail_t *t, const char *path)
+{ (void)t; (void)path; abort(); return false; }
+void gfx_dvd_player_target(gfx_thumbnail_t *t, struct gfx_media_target *target)
+{ (void)t; (void)target; abort(); }
+#endif
+
 bool gfx_thumbnail_set_repeat(gfx_thumbnail_t *t, bool repeat)
 { (void)t; (void)repeat; return false; }
 bool gfx_thumbnail_take_completed(gfx_thumbnail_t *t)
@@ -2145,6 +2154,12 @@ static void still_thumbnail_navigation(void)
    CHECK(media && primary && secondary);
    if (!media || !primary || !secondary)
       goto cleanup;
+   /* MaterialUI renders its first frame with the viewer hidden and
+    * neither thumbnail set. Other layouts may supply just one. */
+   menu_media_controls_thumbnail(media, NULL, NULL, false, 640, 480, NULL, 0);
+   menu_media_controls_thumbnail(media, primary, NULL, false, 640, 480, NULL, 0);
+   menu_media_controls_thumbnail(media, NULL, secondary, false, 640, 480, NULL, 0);
+   CHECK(!media->fullscreen && !media->controls.target.user);
    context.media_shader_draw = thumbnail_shader_draw;
    test_display.dispctx = &context;
    static_thumbnail_navigation = true;
