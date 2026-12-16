@@ -482,6 +482,20 @@ static void lane_reenable_touch(void)
    frames(2);
    CHECK(menu_state_get_ptr()->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN
          && stack_depth() == depth, "mouse motion interrupted a held touch");
+   /* Move off the row on the exact frame the finger lifts. */
+   held.y = 0;
+   held.touch = false;
+   frames(1);
+   CHECK(menu_state_get_ptr()->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN,
+         "mouse motion took over the touch release frame");
+   frames(9);
+   CHECK(stack_depth() == depth + 1, "mouse motion redirected the tap on release");
+   if (stack_depth() > depth)
+      click(true, 3);
+   CHECK(point_at((unsigned)row), "mouse did not regain control after touch release");
+
+   held.touch = true;
+   frames(3);
    settings->bools.menu_mouse_enable = false;
    frames(2);
    held.touch = false;
