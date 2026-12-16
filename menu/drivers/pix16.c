@@ -7982,13 +7982,13 @@ static void pix16_info_build(void)
    const char *cpu                   = frontend_driver_get_cpu_model_name();
    struct video_viewport vp;
    core_info_list_t *cl              = NULL;
-   char v[96], arch[32];
+   char v[96];
+   size_t _len;
 
    pix16_info_n = 0;
 
    pix16_info_add("RETROARCH", PACKAGE_VERSION);   /* the name */
-   snprintf(v, sizeof(v), "%s", __DATE__);
-   pix16_info_add(pix16_msg(MSG_PIX16_INFO_BUILT), v);
+   pix16_info_add(pix16_msg(MSG_PIX16_INFO_BUILT), __DATE__);
    pix16_info_add(pix16_msg(MSG_PIX16_INFO_MENU), "PIX16 V1.0");
 
    v[0] = '\0';
@@ -8001,14 +8001,13 @@ static void pix16_info_build(void)
    }
    pix16_info_add(pix16_msg(MSG_PIX16_INFO_OS), v);
 
-   arch[0] = '\0';
-   frontend_driver_get_cpu_architecture_str(arch, sizeof(arch));
-   snprintf(v, sizeof(v), pix16_msg(MSG_PIX16_INFO_THREADS),
+   _len = snprintf(v, sizeof(v), pix16_msg(MSG_PIX16_INFO_THREADS),
          cpu_features_get_core_amount());
-   if (*arch)
+   /* Every architecture name fits in 8 */
+   if (_len + 1 + 8 <= sizeof(v))
    {
-      strlcat(v, " ", sizeof(v));
-      strlcat(v, arch, sizeof(v));
+      v[_len++] = ' ';
+      frontend_driver_get_cpu_architecture_str(v + _len, sizeof(v) - _len);
    }
    pix16_info_add(pix16_msg(MSG_PIX16_INFO_CPU), v);
    if (cpu && *cpu)

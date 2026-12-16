@@ -107,11 +107,16 @@ void rcheevos_get_user_agent(rcheevos_locals_t *locals,
 
       if (frontend && frontend->get_os)
       {
-         char tmp[64];
-         int major, minor;
-         frontend->get_os(tmp, sizeof(tmp), &major, &minor);
-         snprintf(locals->user_agent_prefix, sizeof(locals->user_agent_prefix),
-            "RetroArch/%s (%s %d.%d)", PACKAGE_VERSION, tmp, major, minor);
+         int major    = 0;
+         int minor    = 0;
+         char *prefix = locals->user_agent_prefix;
+         size_t _len  = strlcpy_lit(prefix, "RetroArch/" PACKAGE_VERSION " (",
+               sizeof(locals->user_agent_prefix));
+         /* 64 leaves room for the version after the name */
+         frontend->get_os(prefix + _len, 64, &major, &minor);
+         _len        += strlen(prefix + _len);
+         snprintf(prefix + _len, sizeof(locals->user_agent_prefix) - _len,
+            " %d.%d)", major, minor);
       }
       else
          snprintf(locals->user_agent_prefix, sizeof(locals->user_agent_prefix),
