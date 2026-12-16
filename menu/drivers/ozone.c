@@ -16191,9 +16191,19 @@ static int ozone_pointer_up(void *userdata,
    if (ozone->more_open)
    {
       size_t idx;
+      /* Captured drags must not lend momentum to the covered list. */
+      menu_input->pointer.y_accel = 0.0f;
+      ozone->pointer.y_accel = 0.0f;
       ozone_more_input(ozone, menu_st, MENU_ACTION_NOOP);
       if (!ozone->more_open)
          return 0;
+      if (gesture == MENU_INPUT_GESTURE_SWIPE_UP
+            || gesture == MENU_INPUT_GESTURE_SWIPE_DOWN)
+      {
+         ozone_more_input(ozone, menu_st, gesture == MENU_INPUT_GESTURE_SWIPE_UP
+               ? MENU_ACTION_SCROLL_DOWN : MENU_ACTION_SCROLL_UP);
+         return 0;
+      }
       if (gesture == MENU_INPUT_GESTURE_TAP || gesture == MENU_INPUT_GESTURE_SHORT_PRESS)
       {
          idx = ozone_more_pointer_index(ozone, x, y);

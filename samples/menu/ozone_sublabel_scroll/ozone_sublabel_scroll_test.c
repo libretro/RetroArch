@@ -498,6 +498,35 @@ int main(int argc, char *argv[])
          CHECK(!ozone->more_selection, "page up passes first action", 0, 0);
          CHECK(menu_st->selection_ptr == saved_selection,
                "paging moves covered selection", 0, 0);
+         ozone->pointer.type = MENU_POINTER_TOUCHSCREEN;
+         ozone->pointer.y_accel = 48.0f;
+         menu_st->input_state.pointer.y_accel = 48.0f;
+         ozone_pointer_up(ozone, 0, 0, 0, MENU_INPUT_GESTURE_SWIPE_UP, NULL,
+               &ozone->draw_entry.entry, 0);
+         CHECK(ozone->more_open && ozone->more_selection == page,
+               "touch swipe up does not advance panel page", 0, 0);
+         CHECK(!ozone->pointer.y_accel && !menu_st->input_state.pointer.y_accel,
+               "captured swipe retains underlying list momentum", 0, 0);
+         ozone_pointer_up(ozone, 0, 0, 0, MENU_INPUT_GESTURE_SWIPE_DOWN, NULL,
+               &ozone->draw_entry.entry, 0);
+         CHECK(ozone->more_open && !ozone->more_selection,
+               "touch swipe down does not return to first panel page", 0, 0);
+         ozone_pointer_up(ozone, 0, 0, 0, MENU_INPUT_GESTURE_SWIPE_DOWN, NULL,
+               &ozone->draw_entry.entry, 0);
+         CHECK(!ozone->more_selection, "touch paging passes first action", 0, 0);
+         ozone_more_input(ozone, menu_st, MENU_ACTION_SCROLL_END);
+         ozone_pointer_up(ozone, 0, 0, 0, MENU_INPUT_GESTURE_SWIPE_UP, NULL,
+               &ozone->draw_entry.entry, 0);
+         CHECK(ozone->more_selection == 13 && menu_st->selection_ptr == saved_selection,
+               "touch paging passes last action or moves covered list", 0, 0);
+         ozone->pointer.y_accel = 32.0f;
+         menu_st->input_state.pointer.y_accel = 32.0f;
+         ozone_pointer_up(ozone, 0, 0, 0, MENU_INPUT_GESTURE_TAP, NULL,
+               &ozone->draw_entry.entry, 0);
+         CHECK(!ozone->more_open && !ozone->pointer.y_accel
+               && !menu_st->input_state.pointer.y_accel,
+               "outside tap lends momentum to covered list", 0, 0);
+         CHECK(ozone_open_more(ozone, menu_st), "More does not reopen", 0, 0);
          ozone->last_dims = VIDEO_SCALE_PACK(640, 1);
          CHECK(ozone_more_input(ozone, menu_st, MENU_ACTION_OK) == MENU_ACTION_NOOP
                && !ozone->more_open, "invisible panel retains input or dispatches", 0, 0);
