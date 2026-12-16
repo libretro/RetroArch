@@ -7580,6 +7580,36 @@ MUI_NOINLINE static void materialui_render_entry_touch_feedback(
    }
 }
 
+static void materialui_draw_header_action(materialui_handle_t *mui,
+      gfx_display_t *disp, void *userdata, unsigned dims, uintptr_t texture,
+      int x, math_matrix_4x4 *mat)
+{
+   int y = mui->sys_bar_height;
+   int size = mui->icon_size;
+   bool pressed = (mui->pointer.flags & MENU_INP_PTR_FLG_PRESSED) != 0;
+
+   if (mui->pointer.type != MENU_POINTER_DISABLED
+         && (pressed || mui->pointer.type == MENU_POINTER_MOUSE)
+         && !(mui->pointer.flags & MENU_INP_PTR_FLG_DRAGGED)
+         && VIDEO_POS_X(mui->pointer.pos) >= x
+         && VIDEO_POS_X(mui->pointer.pos) < x + size
+         && VIDEO_POS_Y(mui->pointer.pos) >= y
+         && VIDEO_POS_Y(mui->pointer.pos) < y + size)
+   {
+      float color[16];
+      int inset = size / 12;
+      int side = size - 2 * inset;
+      memcpy(color, mui->colors.header_icon, sizeof(color));
+      gfx_display_set_alpha(color, pressed ? 0.18f : 0.10f);
+      materialui_draw_indicator(mui, disp, userdata, dims,
+            x + inset, y + inset, side, side,
+            side * MUI_CORNER / MUI_MASK_SIZE, color);
+   }
+
+   materialui_draw_icon(userdata, disp, dims, size, texture, x, y,
+         0, 1, mui->colors.header_icon, mat);
+}
+
 /* Frame path: runs on the draw thread under threaded video, so the
  * display preferences come from the video_info snapshot the main
  * thread assembled, never the live settings. */
@@ -7596,9 +7626,11 @@ MUI_NOINLINE static void materialui_render_header(
 {
    unsigned video_width  = VIDEO_SCALE_W(video_dims);
    char menu_title_buf[NAME_MAX_LENGTH];
-   size_t menu_title_margin              = 0;
+   int menu_title_margin                 = 0;
    int usable_sys_bar_width              = (int)video_width - (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims);
-   int usable_title_bar_width            = usable_sys_bar_width;
+   int title_bar_width                   = usable_sys_bar_width;
+   int usable_title_bar_width;
+   int title_width                       = 0;
    size_t sys_bar_battery_width          = 0;
    size_t sys_bar_clock_width            = 0;
    int sys_bar_text_y                    = (int)(((float)mui->sys_bar_height / 2.0f) + (float)mui->font_data.hint.line_centre_offset);
@@ -7856,81 +7888,31 @@ MUI_NOINLINE static void materialui_render_header(
 
    /* Title bar items */
 
-   /* > Draw 'back' icon, if required */
-   menu_title_margin = mui->margin;
+   menu_title_margin = show_back_icon ? mui->icon_size : mui->margin;
+   usable_title_bar_width = title_bar_width - menu_title_margin;
 
    if (show_back_icon)
-   {
-      menu_title_margin = mui->icon_size;
+      materialui_draw_header_action(mui, p_disp, userdata, video_dims,
+            tex_list[MUI_TEXTURE_BACK], 0, mymat);
 
-      materialui_draw_icon(
-            userdata, p_disp,
-            video_dims,
-            mui->icon_size,
-            tex_list[MUI_TEXTURE_BACK],
-            0,
-            (int)mui->sys_bar_height,
-            0,
-            1,
-            mui->colors.header_icon,
-            mymat);
-   }
-
-   usable_title_bar_width -= menu_title_margin;
-
-   /* > Draw 'search' icon, if required */
    if (show_search_icon)
    {
-      materialui_draw_icon(
-            userdata, p_disp,
-            video_dims,
-            mui->icon_size,
-            tex_list[MUI_TEXTURE_SEARCH],
-            (int)video_width - (int)mui->icon_size - (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims),
-            (int)mui->sys_bar_height,
-            0,
-            1,
-            mui->colors.header_icon,
-            mymat);
-
-      usable_title_bar_width -= mui->icon_size;
-
-      /* > Draw 'switch view' icon, if required
-       *   Note: We can take a shortcut here because
-       *   'switch view' can only be shown if
-       *   'search' is also shown... */
+      int action_x = title_bar_width - (int)mui->icon_size;
+      materialui_draw_header_action(mui, p_disp, userdata, video_dims,
+            tex_list[MUI_TEXTURE_SEARCH], action_x, mymat);
       if (show_switch_view_icon)
       {
-         materialui_draw_icon(
-               userdata, p_disp,
-               video_dims,
-               mui->icon_size,
-               tex_list[MUI_TEXTURE_SWITCH_VIEW],
-               (int)video_width - (2 * (int)mui->icon_size)
-               - (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims),
-               (int)mui->sys_bar_height,
-               0,
-               1,
-               mui->colors.header_icon,
-               mymat);
-
-         usable_title_bar_width -= mui->icon_size;
+         action_x -= (int)mui->icon_size;
+         materialui_draw_header_action(mui, p_disp, userdata, video_dims,
+               tex_list[MUI_TEXTURE_SWITCH_VIEW], action_x, mymat);
       }
+      usable_title_bar_width = action_x - menu_title_margin;
    }
    else
-      usable_title_bar_width -= mui->margin;
+      usable_title_bar_width -= (int)mui->margin;
 
-   /* If landscape optimisation is enabled and we are
-    * drawing a back icon but no search icon (and by
-    * extension, no switch view icon), title maximum
-    * width must be reduced (otherwise cannot centre
-    * properly...) */
-   if (use_landscape_layout)
-      if (show_back_icon && !show_search_icon)
-         usable_title_bar_width -= (mui->icon_size - mui->margin);
-
-   if (usable_title_bar_width <= 0)
-      usable_title_bar_width     = 0;
+   if (usable_title_bar_width < mui->font_data.title.glyph_width)
+      return;
 
    /* > Draw title string */
 
@@ -7948,52 +7930,32 @@ MUI_NOINLINE static void materialui_render_header(
       mui->ticker_smooth.dst_str     = menu_title_buf;
       mui->ticker_smooth.dst_str_len = sizeof(menu_title_buf);
 
-      /* If ticker is not active and landscape
-       * optimisation is enabled, centre the title text */
       if (!gfx_animation_ticker_smooth(&mui->ticker_smooth))
-      {
-         if (use_landscape_layout)
-         {
-            title_x = (int)(usable_title_bar_width - mui->ticker_str_width) >> 1;
-
-            /* Even more trickery required for proper centring
-             * if both search and switch view icons are shown... */
-            if (show_search_icon && show_switch_view_icon)
-               if (mui->ticker_str_width + mui->ticker_x_offset <
-                     usable_title_bar_width - mui->icon_size)
-                  title_x += (int)(mui->icon_size >> 1);
-         }
-      }
+         title_width = (int)mui->ticker_str_width;
+      else
+         title_x = (int)mui->ticker_x_offset;
    }
    else
    {
+      unsigned columns = (unsigned)(usable_title_bar_width /
+            mui->font_data.title.glyph_width);
       mui->ticker.s        = menu_title_buf;
       mui->ticker.s_len    = sizeof(menu_title_buf);
-      mui->ticker.len      = (unsigned)(usable_title_bar_width / mui->font_data.title.glyph_width) - 1;
+      mui->ticker.len      = columns > 1 ? columns - 1 : 1;
       mui->ticker.str      = menu_title;
       mui->ticker.selected = true;
 
-      /* If ticker is not active and landscape
-       * optimisation is enabled, centre the title text */
-      if (!gfx_animation_ticker(&mui->ticker))
-      {
-         if (use_landscape_layout)
-         {
-            int str_width = (int)(utf8len(menu_title_buf) *
-                  mui->font_data.title.glyph_width);
-
-            title_x = (int)(usable_title_bar_width - str_width) >> 1;
-
-            /* Even more trickery required for proper centring
-             * if both search and switch view icons are shown... */
-            if (show_search_icon && show_switch_view_icon)
-               if (str_width < (int)usable_title_bar_width - (int)mui->icon_size)
-                  title_x += (int)(mui->icon_size / 2);
-         }
-      }
+      if (!gfx_animation_ticker(&mui->ticker) && use_landscape_layout)
+         title_width = font_driver_get_message_width(mui->font_data.title.font,
+               menu_title_buf, strlen(menu_title_buf), 1.0f);
    }
 
-   title_x += (int)(mui->ticker_x_offset + menu_title_margin);
+   /* Centre on the bar, clamping to the space between visible actions.
+    * A scrolling title always starts at the leading margin. */
+   if (use_landscape_layout && title_width > 0)
+      title_x = MAX(0, MIN((title_bar_width - title_width) / 2 - menu_title_margin,
+               usable_title_bar_width - title_width));
+   title_x += menu_title_margin;
 
    gfx_display_draw_text(mui->font_data.title.font, menu_title_buf,
          title_x,
