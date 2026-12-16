@@ -924,10 +924,20 @@ int main(int argc,char **argv)
                float limit = materialui_get_scroll_y_max(viewer,
                      VIDEO_SCALE_H(viewer->last_dims), disp_get_ptr()->header_height);
                size_t selection = menu_st->selection_ptr;
+               unsigned caption;
                unsigned saved_nav = viewer->nav_bar_layout_dims;
                unsigned saved_status = viewer->status_bar.height;
                viewer->nav_bar_layout_dims = VIDEO_SCALE_PACK(0, 24);
                viewer->status_bar.height = 12;
+               CHECK("narrow placeholder fits the icon without a clipped caption",
+                     materialui_missing_thumbnail_size(12, 80, 48, 16, 64, &caption) == 12
+                     && !caption);
+               CHECK("short placeholder uses the available height",
+                     materialui_missing_thumbnail_size(96, 15, 48, 16, 64, &caption) == 15
+                     && !caption);
+               CHECK("placeholder reserves a caption and gap when both fit",
+                     materialui_missing_thumbnail_size(96, 40, 48, 16, 64, &caption) == 16
+                     && caption == 24);
                CHECK("landscape borders disappear when the bars fill the window",
                      !materialui_body_height(viewer, 16, 32)
                      && !materialui_body_height(viewer, 56, 32)

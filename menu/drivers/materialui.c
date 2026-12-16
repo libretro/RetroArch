@@ -8458,56 +8458,69 @@ static void materialui_show_fullscreen_thumbnails(
    mui->flags                         |= MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS;
 }
 
-MUI_NOINLINE static void materialui_draw_no_thumbnail_available(
-      materialui_handle_t *mui,
-      gfx_display_t *p_disp,
-      void *userdata,
-      unsigned video_dims,
-      unsigned x_position,
-      unsigned y_position,
-      unsigned view_width,
-      unsigned view_height,
-      math_matrix_4x4 *mymat)
+/* Reserve a line and a gap only when the translated label fits
+ * and leaves at least one line of space for the icon. */
+static unsigned materialui_missing_thumbnail_size(unsigned width,
+      unsigned height, unsigned preferred, unsigned line, int text_width,
+      unsigned *caption)
 {
-   unsigned video_height = VIDEO_SCALE_H(video_dims);
-   gfx_display_ctx_driver_t *dispctx = p_disp->dispctx;
-   unsigned icon_size                = (unsigned)mui->icon_size * 2.00f;
-   uint8_t a8                        = 0xFF * mui->fullscreen_thumbnail_alpha;
+   *caption = 0;
+   if (line && text_width > 0 && (unsigned)text_width <= width
+         && height >= 2 * line + line / 2)
+      *caption = line + line / 2;
+   height -= *caption;
+   if (preferred > width)
+      preferred = width;
+   return preferred > height ? height : preferred;
+}
 
-   y_position += (icon_size / 5.0f);
+MUI_NOINLINE static void materialui_draw_no_thumbnail_available(
+      materialui_handle_t *mui, gfx_display_t *p_disp, void *userdata,
+      unsigned video_dims, unsigned header_height,
+      unsigned view_width, unsigned view_height)
+{
+   const char *label = msg_hash_to_str(MSG_NO_THUMBNAIL_AVAILABLE);
+   unsigned line = mui->font_data.list.line_height;
+   int text_width = mui->font_data.list.font
+         ? font_driver_get_message_width(mui->font_data.list.font,
+               label, strlen(label), 1.0f) : 0;
+   unsigned width = view_width / 3;
+   unsigned height = view_height / 3;
+   unsigned caption, size, x, y, top;
 
-   if (dispctx)
+   if (!width || !height)
+      return;
+
+   if (text_width > 0 && (unsigned)text_width + line <= view_width
+         && (unsigned)text_width + line > width)
+      width = (unsigned)text_width + line;
+   size = materialui_missing_thumbnail_size(width, height,
+         2 * mui->icon_size, line, text_width, &caption);
+   x = (view_width - width) / 2;
+   y = header_height + (view_height - height) / 2;
+   top = y + (height - size - caption) / 2;
+
+   gfx_display_set_alpha(mui->colors.thumbnail_background,
+         mui->fullscreen_thumbnail_alpha);
+   gfx_display_draw_quad(p_disp, userdata, video_dims, x, y,
+         VIDEO_SCALE_PACK(width, height), video_dims,
+         mui->colors.thumbnail_background, NULL);
+
+   if (size && p_disp->dispctx && p_disp->dispctx->draw)
    {
-      gfx_display_set_alpha(
-            mui->colors.missing_thumbnail_icon, mui->fullscreen_thumbnail_alpha);
-
-      if (dispctx->draw)
-         materialui_draw_icon(
-               userdata, p_disp,
-               video_dims,
-               (unsigned)icon_size,
-               GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_IMAGE]),
-               x_position + ((view_width - icon_size) / 2),
-               video_height - y_position - icon_size - ((view_height - icon_size) / 2),
-               0.0f,
-               1.0f,
-               mui->colors.missing_thumbnail_icon,
-               mymat);
+      gfx_display_set_alpha(mui->colors.missing_thumbnail_icon,
+            mui->fullscreen_thumbnail_alpha);
+      materialui_draw_icon(userdata, p_disp, video_dims, size,
+            GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_IMAGE]),
+            x + (width - size) / 2, top, 0.0f, 1.0f,
+            mui->colors.missing_thumbnail_icon, NULL);
    }
 
-   if (mui->fullscreen_thumbnail_alpha >= 0.5f)
-      gfx_display_draw_text(
-         mui->font_data.list.font,
-         msg_hash_to_str(MSG_NO_THUMBNAIL_AVAILABLE),
-         x_position + (view_width / 2),
-         video_height - y_position - ((view_height - icon_size * 1.50f) / 2),
-         video_dims,
-         mui->colors.list_text | (a8 << 0),
-         TEXT_ALIGN_CENTER,
-         1.0f,
-         false,
-         0.0f,
-         true);
+   if (caption && mui->fullscreen_thumbnail_alpha >= 0.5f)
+      gfx_display_draw_text(mui->font_data.list.font, label,
+            x + width / 2, top + size + line / 2 + mui->font_data.list.line_ascender,
+            video_dims, mui->colors.list_text | (uint8_t)(0xFF * mui->fullscreen_thumbnail_alpha),
+            TEXT_ALIGN_CENTER, 1.0f, false, 0.0f, true);
 }
 
 MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_handle_t *mui,
@@ -8808,36 +8821,8 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
       /* Show "No thumbnail available" */
       if (     !show_primary_thumbnail
             && !show_secondary_thumbnail)
-      {
-         unsigned bg_w = video_width  / 3.0f;
-         unsigned bg_h = video_height / 3.0f;
-
-         gfx_display_set_alpha(
-               mui->colors.thumbnail_background, mui->fullscreen_thumbnail_alpha);
-
-         /* Darken background */
-         gfx_display_draw_quad(
-               p_disp,
-               userdata,
-               video_dims,
-               (video_width - bg_w) / 2.0f,
-               video_height - bg_h - (video_height - bg_h) / 2.0f,
-               VIDEO_SCALE_PACK(bg_w, bg_h),
-               video_dims,
-               mui->colors.thumbnail_background,
-               NULL);
-
-         materialui_draw_no_thumbnail_available(
-               mui,
-               p_disp,
-               userdata,
-               video_dims,
-               (video_width - bg_w) / 2.0f,
-               video_height - bg_h - (video_height - bg_h) / 2.0f,
-               bg_w,
-               bg_h,
-               NULL);
-      }
+         materialui_draw_no_thumbnail_available(mui, p_disp, userdata,
+               video_dims, header_height, view_width, view_height);
    }
    return;
 
