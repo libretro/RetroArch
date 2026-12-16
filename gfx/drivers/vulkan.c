@@ -5591,6 +5591,7 @@ static void vulkan_init_render_pass(
    VkAttachmentReference color_ref;
    VkAttachmentDescription attachment;
    VkSubpassDescription subpass;
+   VkSubpassDependency dependency;
 
    attachment.flags             = 0;
    /* Backbuffer format. */
@@ -5627,6 +5628,19 @@ static void vulkan_init_render_pass(
    subpass.preserveAttachmentCount  = 0;
    subpass.pPreserveAttachments     = NULL;
 
+   /* The acquire semaphore is waited on at the colour output stage, so
+    * the move out of UNDEFINED has to wait there too, or it runs while
+    * the swapchain image is still on screen. In every pass here: passes
+    * that differ in their dependencies are not compatible. */
+   dependency.srcSubpass        = VK_SUBPASS_EXTERNAL;
+   dependency.dstSubpass        = 0;
+   dependency.srcStageMask      = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+   dependency.dstStageMask      = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+   dependency.srcAccessMask     = 0;
+   dependency.dstAccessMask     = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT
+                                | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+   dependency.dependencyFlags   = 0;
+
    /* Finally, create the renderpass. */
    rp_info.sType                =
       VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
@@ -5636,8 +5650,8 @@ static void vulkan_init_render_pass(
    rp_info.pAttachments         = &attachment;
    rp_info.subpassCount         = 1;
    rp_info.pSubpasses           = &subpass;
-   rp_info.dependencyCount      = 0;
-   rp_info.pDependencies        = NULL;
+   rp_info.dependencyCount      = 1;
+   rp_info.pDependencies        = &dependency;
 
    vkCreateRenderPass(vk->context->device,
          &rp_info, NULL, &vk->render_pass);
@@ -14148,6 +14162,7 @@ static bool vulkan_target_render_pass(vk_t *vk, VkFormat format,
    VkAttachmentDescription attachment;
    VkAttachmentReference color_ref;
    VkSubpassDescription subpass;
+   VkSubpassDependency dependency;
 
    memset(&attachment, 0, sizeof(attachment));
    attachment.format          = format;
@@ -14164,12 +14179,23 @@ static bool vulkan_target_render_pass(vk_t *vk, VkFormat format,
    subpass.pipelineBindPoint    = VK_PIPELINE_BIND_POINT_GRAPHICS;
    subpass.colorAttachmentCount = 1;
    subpass.pColorAttachments    = &color_ref;
+   /* vulkan_init_render_pass()'s, to stay compatible with it */
+   dependency.srcSubpass        = VK_SUBPASS_EXTERNAL;
+   dependency.dstSubpass        = 0;
+   dependency.srcStageMask      = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+   dependency.dstStageMask      = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+   dependency.srcAccessMask     = 0;
+   dependency.dstAccessMask     = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT
+                                | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+   dependency.dependencyFlags   = 0;
    memset(&rp_info, 0, sizeof(rp_info));
    rp_info.sType                = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
    rp_info.attachmentCount      = 1;
    rp_info.pAttachments         = &attachment;
    rp_info.subpassCount         = 1;
    rp_info.pSubpasses           = &subpass;
+   rp_info.dependencyCount      = 1;
+   rp_info.pDependencies        = &dependency;
    if (vkCreateRenderPass(vk->context->device, &rp_info, NULL, pass)
          != VK_SUCCESS)
    {

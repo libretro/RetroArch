@@ -3842,6 +3842,13 @@ jobs:
           python3 samples/gfx/vulkan_descriptor_manager/run.py
           CC=x86_64-w64-mingw32-gcc RUNNER=wine WINEDEBUG=-all python3 samples/gfx/vulkan_descriptor_manager/run.py
 
+      - name: Vulkan render passes wait for the acquired image
+        shell: bash
+        run: |
+          set -eu
+          python3 samples/gfx/vulkan_acquire_order/run.py
+          CC=x86_64-w64-mingw32-gcc RUNNER=wine WINEDEBUG=-all python3 samples/gfx/vulkan_acquire_order/run.py
+
       - name: Vulkan stock views encoded straight into an HDR swapchain
         shell: bash
         run: |
