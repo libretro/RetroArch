@@ -596,6 +596,9 @@ int main(int argc,char **argv)
          void *session = viewer->browser_thumbnail.anim_sess;
          config_get_ptr()->uints.gfx_thumbnails = image ? 0 : 3;
          config_get_ptr()->uints.menu_left_thumbnails = image ? 2 : 0;
+         /* The previous frame had the selected file above the viewport. */
+         viewer->first_onscreen_entry = viewer->last_onscreen_entry =
+               menu_st->selection_ptr + 1;
          test_row_thumbnail = NULL;
          render(menu_st);
          CHECK("selected row draws the open media after Back",

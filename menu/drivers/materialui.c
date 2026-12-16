@@ -4757,6 +4757,7 @@ static void materialui_render(void *data,
    float scroll_y_max;
    float overscroll_max;
    bool list_drag_active;
+   bool defer_browser_update;
    uint32_t pointer_target;
    /* c.f. https://gcc.gnu.org/bugzilla/show_bug.cgi?id=323
     * On some platforms (e.g. 32-bit x86 without SSE),
@@ -4904,7 +4905,13 @@ static void materialui_render(void *data,
    /* Read pointer state */
    menu_input_get_pointer_state(&mui->pointer);
    pointer_target = materialui_pointer_target(mui);
-   materialui_browser_update(mui, menu_st, false);
+   /* The browser preview needs this frame's visible rows and touch
+    * selection. Fullscreen controls still need their media up front. */
+   defer_browser_update = (mui->flags & MUI_FLAG_IS_FILE_LIST)
+         && !(mui->flags & (MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS
+               | MUI_FLAG_SHOW_SCREENSAVER));
+   if (!defer_browser_update)
+      materialui_browser_update(mui, menu_st, false);
    {
       gfx_thumbnail_t *primary = NULL, *secondary = NULL;
       bool shown = (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
@@ -5167,6 +5174,9 @@ static void materialui_render(void *data,
    }
 
    menu_st->entries.begin = mui->first_onscreen_entry;
+
+   if (defer_browser_update)
+      materialui_browser_update(mui, menu_st, false);
 
    /* The frame's thumbnail requests go out together */
    gfx_thumbnail_flush_requests();
