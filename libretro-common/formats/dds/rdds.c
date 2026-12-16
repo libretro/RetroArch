@@ -47,11 +47,13 @@
  * (MIT / The Unlicense). See https://github.com/iOrange/bcdec .
  *
  * Uncompressed images are accepted when mask-described (DDPF_RGB or
- * DDPF_LUMINANCE) at 24 or 32 bits per pixel with arbitrary channel
- * masks.
+ * DDPF_LUMINANCE) at 8, 16, 24 or 32 bits per pixel with arbitrary channel
+ * masks, including packed 16-bit RGB and luminance/alpha layouts.
+ * Rows may be tightly packed or use a declared DDSD_PITCH byte stride.
+ * GPU-native BC1/2/3/4/5/7 uploads can expose the stored mip chain.
  *
- * What it does not implement: mip levels beyond 0, cubemap and volume
- * surfaces, texture arrays, 16-bit-packed and palettised uncompressed
+ * What it does not implement: CPU decoding of mip levels beyond 0,
+ * cubemap and volume surfaces, texture arrays, palettised uncompressed
  * formats, YUV/float non-BC formats, and encoding.
  *
  * NOTE (endianness): all on-disk block and header fields are read
@@ -1525,6 +1527,7 @@ static void rdds_bcdec_bc7(const void* compressedBlock, void* decompressedBlock,
 
 /* DDS magic and DDS_PIXELFORMAT flags */
 #define RDDS_MAGIC          0x20534444u /* "DDS " little-endian */
+#define RDDS_DDSD_PITCH     0x00000008u
 #define RDDS_DDPF_ALPHA     0x00000001u
 #define RDDS_DDPF_FOURCC    0x00000004u
 #define RDDS_DDPF_RGB       0x00000040u
@@ -1578,6 +1581,7 @@ typedef struct
    unsigned width;
    unsigned height;
    size_t   data_offset;   /* byte offset of mip 0 pixel data */
+   size_t   row_pitch;     /* uncompressed bytes between row starts */
    unsigned rgb_bits;      /* uncompressed only            */
    int      luminance;     /* DDPF_LUMINANCE set           */
    uint32_t rmask, gmask, bmask, amask; /* uncompressed only */
@@ -1683,6 +1687,7 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
    out->height      = rdds_rd32(data + 12);
    out->width       = rdds_rd32(data + 16);
    out->rgb_bits    = 0;
+   out->row_pitch   = 0;
    out->rmask = out->gmask = out->bmask = out->amask = 0;
 
    pf_flags         = rdds_rd32(data + 80);
@@ -1767,6 +1772,18 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
       if (   out->rgb_bits != 8  && out->rgb_bits != 16
           && out->rgb_bits != 24 && out->rgb_bits != 32)
          return false;
+      {
+         size_t packed = (size_t)out->width * (out->rgb_bits >> 3);
+         out->row_pitch = (rdds_rd32(data + 8) & RDDS_DDSD_PITCH)
+               ? (size_t)rdds_rd32(data + 20) : packed;
+         if (out->row_pitch < packed)
+            return false;
+         /* Only bytes through the last texel are read; trailing row
+          * padding need not be resident. Guard the full strided span. */
+         if ((size_t)(out->height - 1u)
+               > ((size_t)-1 - packed) / out->row_pitch)
+            return false;
+      }
    }
 
    if (out->fmt == RDDS_FMT_UNKNOWN)
@@ -2514,6 +2531,7 @@ static void rdds_rows_uncompressed(const rdds_info_t *info,
     * cost about 20% of the uncompressed path when measured. */
    unsigned  w   = info->width;
    size_t    off = info->data_offset;
+   size_t    pitch = info->row_pitch;
    unsigned  x, y;
 
    /* Fastest path: 8/16bpp with a prebuilt packed-value table.  The row
@@ -2527,7 +2545,7 @@ static void rdds_rows_uncompressed(const rdds_info_t *info,
       {
          for (y = y0; y < y1; y++)
          {
-            const uint8_t *p = data + off + (size_t)y * w * 2u;
+            const uint8_t *p = data + off + (size_t)y * pitch;
             uint32_t      *o = out + (size_t)y * w;
             for (x = 0; x < w; x++, p += 2)
                o[x] = lut[(unsigned)p[0] | ((unsigned)p[1] << 8)];
@@ -2537,7 +2555,7 @@ static void rdds_rows_uncompressed(const rdds_info_t *info,
       {
          for (y = y0; y < y1; y++)
          {
-            const uint8_t *p = data + off + (size_t)y * w;
+            const uint8_t *p = data + off + (size_t)y * pitch;
             uint32_t      *o = out + (size_t)y * w;
             for (x = 0; x < w; x++)
                o[x] = lut[p[x]];
@@ -2558,7 +2576,7 @@ static void rdds_rows_uncompressed(const rdds_info_t *info,
 
       for (y = y0; y < y1; y++)
       {
-         const uint8_t *p  = data + off + (size_t)y * w * bpp;
+         const uint8_t *p  = data + off + (size_t)y * pitch;
          uint32_t      *o  = out + (size_t)y * w;
          for (x = 0; x < w; x++, p += bpp)
          {
@@ -2572,7 +2590,7 @@ static void rdds_rows_uncompressed(const rdds_info_t *info,
 
    for (y = y0; y < y1; y++)
    {
-      const uint8_t *rowp = data + off + (size_t)y * w * bpp;
+      const uint8_t *rowp = data + off + (size_t)y * pitch;
       uint32_t      *o    = out + (size_t)y * w;
       for (x = 0; x < w; x++)
       {
@@ -2698,8 +2716,8 @@ static size_t rdds_payload_needed(const rdds_info_t *info)
    unsigned blocks_x, blocks_y, block_size;
 
    if (info->fmt == RDDS_FMT_RGBA)
-      return (size_t)info->width * (size_t)info->height
-           * (size_t)(info->rgb_bits >> 3);
+      return (size_t)(info->height - 1u) * info->row_pitch
+           + (size_t)info->width * (size_t)(info->rgb_bits >> 3);
 
    blocks_x   = (info->width  + 3u) >> 2;
    blocks_y   = (info->height + 3u) >> 2;
@@ -2872,10 +2890,9 @@ int rdds_process_image(rdds_t *rdds, void **buf_data,
 }
 
 /* Report the BCn mip layout for direct GPU upload without decoding.
- * Only BC1/BC2/BC3/BC7 (which the GPU samples the same way the CPU path
- * produces them) are offered; DXT2/DXT4 (premultiplied), BC4/BC5 (channel
- * swizzle), BC6H (HDR tone-map) and uncompressed DDS return false and go
- * through the normal decode-to-RGBA8 path. */
+ * BC1/BC2/BC3/BC4/BC5/BC7 match the CPU path. DXT2/DXT4 (premultiplied),
+ * BC4S/BC5S (signed channels), BC6H (HDR tone-map) and uncompressed DDS
+ * use the normal decode-to-RGBA8 path. */
 bool rdds_get_gpu_layout(rdds_t *rdds, size_t len, struct image_gpu_layout *out)
 {
    rdds_info_t info;

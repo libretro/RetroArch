@@ -143,6 +143,131 @@ static int px(const uint8_t *out, int i, int r, int g, int b, int a)
    return p[0] == r && p[1] == g && p[2] == b && p[3] == a;
 }
 
+static uint8_t *make_uncompressed(unsigned w, unsigned h,
+      const uint32_t *format, unsigned padding, size_t *len)
+{
+   unsigned bytes = format[0] / 8;
+   size_t pitch = (size_t)w * bytes + padding;
+   uint8_t *dds = (uint8_t*)malloc(128 + pitch * h);
+   unsigned x, y, b;
+   if (!dds)
+      return NULL;
+   memset(dds, 0, 128);
+   memset(dds + 128, 0xA5, pitch * h);
+   memcpy(dds, "DDS ", 4);
+   put32(dds + 4, 124);
+   put32(dds + 8, 0x100F); /* DDSD_PITCH */
+   put32(dds + 12, h);
+   put32(dds + 16, w);
+   put32(dds + 20, (uint32_t)pitch);
+   put32(dds + 76, 32);
+   put32(dds + 80, format[1]);
+   put32(dds + 88, format[0]);
+   for (b = 0; b < 4; b++)
+      put32(dds + 92 + b * 4, format[2 + b]);
+   put32(dds + 108, 0x1000);
+   for (y = 0; y < h; y++)
+      for (x = 0; x < w; x++)
+         for (b = 0; b < bytes; b++)
+            dds[128 + (size_t)y * pitch + (size_t)x * bytes + b]
+                  = (uint8_t)(x * 29 + y * 71 + b * 43);
+   *len = 128 + pitch * h;
+   return dds;
+}
+
+static int check_pitch(void)
+{
+   static const uint32_t formats[][6] = {
+      {8, 0x20000, 0xFF, 0, 0, 0}, /* L8, byte lookup */
+      {8, 0x40, 0xE0, 0x1C, 3, 0}, /* R3G3B2 */
+      {16, 0x40, 0xF800, 0x7E0, 0x1F, 0}, /* RGB565, word lookup */
+      {16, 0x20001, 0xFF, 0, 0, 0xFF00}, /* A8L8 */
+      {24, 0x40, 0xFF0000, 0xFF00, 0xFF, 0}, /* byte shuffle */
+      {32, 0x41, 0xFF0000, 0xFF00, 0xFF, 0xFF000000},
+      {32, 0x41, 0x3FF, 0xFFC00, 0x3FF00000, 0xC0000000} /* scalar */
+   };
+   static const unsigned widths[] = {1, 3, 129};
+   static const unsigned heights[] = {1, 3, 129};
+   static const unsigned pads[] = {0, 1, 7, 16};
+   unsigned f, wi, hi, pi, mode, tail, cases = 0, bad = 0;
+   for (f = 0; f < sizeof(formats) / sizeof(formats[0]); f++)
+      for (wi = 0; wi < 3; wi++)
+         for (hi = 0; hi < 3; hi++)
+            for (pi = 0; pi < 4; pi++)
+            {
+               unsigned w = widths[wi], h = heights[hi];
+               size_t packed_len, padded_len;
+               uint8_t *packed = make_uncompressed(w, h, formats[f],
+                     0, &packed_len);
+               uint8_t *padded = make_uncompressed(w, h, formats[f],
+                     pads[pi], &padded_len);
+               if (!packed || !padded)
+                  exit(2);
+               for (mode = 0; mode < 2; mode++)
+               {
+                  unsigned iw = 0, ih = 0;
+                  uint32_t *want = decode_image(packed, packed_len,
+                        mode != 0, &iw, &ih);
+                  for (tail = 0; tail < 2; tail++)
+                  {
+                     size_t len = padded_len - (tail ? pads[pi] : 0);
+                     uint32_t *got = decode_image(padded, len,
+                           mode != 0, &iw, &ih);
+                     if (!want || !got || iw != w || ih != h
+                           || memcmp(want, got, (size_t)w * h * 4))
+                        bad++;
+                     free(got);
+                     cases++;
+                  }
+                  free(want);
+               }
+               /* A missing final texel byte must fail before decoding. */
+               {
+                  unsigned iw = 0, ih = 0;
+                  uint32_t *got = decode_image(padded,
+                        padded_len - pads[pi] - 1, true, &iw, &ih);
+                  if (got)
+                     bad++;
+                  free(got);
+               }
+               free(packed);
+               free(padded);
+            }
+   /* Reject impossible pitches. Ignore the field without DDSD_PITCH,
+    * including a stray linear-size value on an uncompressed surface. */
+   for (mode = 0; mode < 5; mode++)
+   {
+      size_t len;
+      unsigned w = 0, h = 0;
+      uint8_t *dds = make_uncompressed(3, 3, formats[4], 0, &len);
+      uint32_t *got;
+      put32(dds + 20, mode == 0 ? 0 : (mode == 1 ? 8 : 0xFFFFFFFFu));
+      if (mode >= 3)
+         put32(dds + 8, mode == 3 ? 0x1007 : 0x81007);
+      got = decode_image(dds, len, true, &w, &h);
+      if ((mode < 3 && got) || (mode >= 3 && !got))
+         bad++;
+      free(got);
+      free(dds);
+   }
+   {
+      size_t len;
+      unsigned w, h;
+      uint8_t *dds = make_dds(4, 4, "DXT1", 8, &len);
+      uint32_t *got;
+      put32(dds + 8, 0x100F);
+      put32(dds + 20, 1); /* DDSD_PITCH has no meaning for BC blocks. */
+      got = decode_image(dds, len, true, &w, &h);
+      if (!got)
+         bad++;
+      free(got);
+      free(dds);
+   }
+   printf("  %s: DDS row pitch, %u comparisons, %u failures\n",
+         bad ? "FAIL" : "ok", cases, bad);
+   return !bad;
+}
+
 int main(void)
 {
    uint8_t out[64];
@@ -286,6 +411,7 @@ int main(void)
          free(dds);
       }
    }
+   ok &= check_pitch();
    printf(ok ? "rdds blocks: ok\n" : "rdds blocks: FAILED\n");
    return ok ? 0 : 1;
 }
