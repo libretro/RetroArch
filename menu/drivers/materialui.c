@@ -4215,6 +4215,25 @@ static size_t materialui_auto_select_onscreen_entry(
    return selection;
 }
 
+static bool materialui_end_scrollbar_drag(materialui_handle_t *mui)
+{
+   if (!(mui->flags & MUI_FLAG_SCROLLBAR_DRAGGED))
+      return false;
+
+   mui->flags &= ~MUI_FLAG_SCROLLBAR_DRAGGED;
+   gfx_thumbnail_set_stream_delay(mui->thumbnail_stream_delay);
+   return true;
+}
+
+static void materialui_cancel_pointer_press(materialui_handle_t *mui)
+{
+   mui->ignore_launch_press = false;
+   mui->pointer_outside_list = false;
+   mui->touch_feedback_alpha = 0.0f;
+   materialui_end_scrollbar_drag(mui);
+   mui->flags &= ~MUI_FLAG_TOUCH_FEEDBACK_UPDATE_SELECTION;
+}
+
 /* Kills any existing scroll animation and
  * resets scroll acceleration */
 static INLINE void materialui_kill_scroll_animation(
@@ -4987,6 +5006,9 @@ static void materialui_render(void *data,
 
    /* Read pointer state */
    menu_input_get_pointer_state(&mui->pointer);
+   /* Disabled pointer devices skip release dispatch. */
+   if (mui->pointer.type == MENU_POINTER_DISABLED)
+      materialui_cancel_pointer_press(mui);
    pointer_target = materialui_pointer_target(mui);
    /* The browser preview needs this frame's visible rows and touch
     * selection. Fullscreen controls still need their media up front. */
@@ -10731,16 +10753,6 @@ static void materialui_animate_scroll(materialui_handle_t *mui,
    }
 }
 
-static bool materialui_end_scrollbar_drag(materialui_handle_t *mui)
-{
-   if (!(mui->flags & MUI_FLAG_SCROLLBAR_DRAGGED))
-      return false;
-
-   mui->flags &= ~MUI_FLAG_SCROLLBAR_DRAGGED;
-   gfx_thumbnail_set_stream_delay(mui->thumbnail_stream_delay);
-   return true;
-}
-
 static bool materialui_wheel_scroll(void *data, int notches)
 {
    float scroll_y_max, base, target;
@@ -13814,11 +13826,7 @@ static void materialui_toggle(void *userdata, bool menu_on)
          mui->flags &= ~MUI_FLAG_OVERSCROLL_ACTIVE;
       }
 
-      mui->ignore_launch_press = false;
-      mui->pointer_outside_list = false;
-      mui->touch_feedback_alpha = 0.0f;
-      materialui_end_scrollbar_drag(mui);
-      mui->flags &= ~MUI_FLAG_TOUCH_FEEDBACK_UPDATE_SELECTION;
+      materialui_cancel_pointer_press(mui);
    }
 
    if (mui->transition_alpha_lock)

@@ -987,6 +987,22 @@ int main(int argc,char **argv)
                && viewer->overscroll_velocity == 0.0f && viewer->scroll_y == 0.0f);
          viewer->scroll_y = scroll;
       }
+      {
+         menu_input_pointer_t saved = menu_st->input_state.pointer;
+         menu_st->input_state.pointer.type = MENU_POINTER_DISABLED;
+         menu_st->input_state.pointer.flags = MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED;
+         viewer->flags |= MUI_FLAG_SCROLLBAR_DRAGGED;
+         gfx_thumbnail_set_stream_delay(MUI_THUMBNAIL_STREAM_DELAY_SCROLLBAR_DRAG);
+         materialui_render(viewer, VIDEO_SCALE_PACK(640, 480), false);
+         CHECK("disabling pointer input ends the drag without another click",
+               !(viewer->flags & MUI_FLAG_SCROLLBAR_DRAGGED)
+               && gfx_thumb_get_ptr()->stream_delay == viewer->thumbnail_stream_delay);
+         viewer->ignore_launch_press = true;
+         materialui_render(viewer, VIDEO_SCALE_PACK(640, 480), false);
+         CHECK("disabled pointer cannot leave a launch press pending",
+               !viewer->ignore_launch_press);
+         menu_st->input_state.pointer = saved;
+      }
       config_get_ptr()->bools.input_menu_singleclick_playlists = single_click;
    }
    test_prepare(viewer);
