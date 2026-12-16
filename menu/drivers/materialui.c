@@ -4625,7 +4625,7 @@ static void materialui_media_settings_hide(void *user)
 }
 
 static void materialui_browser_update(materialui_handle_t *mui,
-      struct menu_state *menu_st, bool open_history)
+      struct menu_state *menu_st, bool opening)
 {
    file_list_t *list = menu_st->entries.list
       ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
@@ -4634,6 +4634,7 @@ static void materialui_browser_update(materialui_handle_t *mui,
    const char *directory = NULL, *name = NULL;
    char history_dir[DIR_MAX_LENGTH];
    gfx_media_playback_state_t state;
+   bool viewing = opening || (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS);
    bool music_view;
    mui->browser_preview = false;
    if (menu_media_controls_settings_active(&mui->media))
@@ -4668,7 +4669,7 @@ static void materialui_browser_update(materialui_handle_t *mui,
    }
    /* An image history entry is viewed while the viewer is open */
    else if ((mui->flags & MUI_FLAG_IS_PLAYLIST)
-         && (open_history || (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS))
+         && viewing
          && (name = menu_media_selected_history_image(menu_st)))
    {
       fill_pathname_basedir(history_dir, name, sizeof(history_dir));
@@ -4685,11 +4686,10 @@ static void materialui_browser_update(materialui_handle_t *mui,
       mui->browser_path[0] = mui->browser_directory[0] = mui->browser_name[0] = '\0';
       return;
    }
-   music_view = (open_history || (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS))
+   music_view = viewing
       && menu_media_music_supported(name);
    if (!string_is_equal(directory, mui->browser_directory)
          || !string_is_equal(name, mui->browser_name)
-         || mui->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN
          || music_view != (mui->browser_thumbnail.music_player != NULL))
    {
       gfx_thumbnail_reset(&mui->browser_thumbnail);
@@ -4700,6 +4700,15 @@ static void materialui_browser_update(materialui_handle_t *mui,
          fill_pathname_join_delim(mui->browser_path, directory, name, '#', sizeof(mui->browser_path));
       else
          fill_pathname_join_special(mui->browser_path, directory, name, sizeof(mui->browser_path));
+   }
+
+   /* Resolve the path even when previews are disabled, but avoid
+    * opening a decoder or queuing an image until it can be shown. */
+   if (mui->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN)
+   {
+      if (!viewing && !mui->browser_preview)
+         return;
+      mui->browser_suspended = false;
 #ifdef HAVE_AUDIOMIXER
       if (music_view)
          gfx_thumbnail_request_music_file(mui->browser_path, &mui->browser_thumbnail);

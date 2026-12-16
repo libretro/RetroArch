@@ -660,11 +660,19 @@ int main(int argc,char **argv)
    config_get_ptr()->uints.gfx_thumbnails=0;
    config_get_ptr()->uints.menu_left_thumbnails=0;
 #if defined(TEST_MATERIALUI)
+   viewer->browser_thumbnails_enabled = false;
    materialui_browser_update(viewer,menu_st,false);
    CHECK("browser thumbnail resolves in default list view",*viewer->browser_path);
+   CHECK("disabled previews defer the movie request",
+         viewer->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
    /* Simulate scrolling the selected movie above the viewport. */
    viewer->first_onscreen_entry = viewer->last_onscreen_entry =
          menu_st->selection_ptr + 1;
+   viewer->browser_thumbnails_enabled = true;
+   materialui_browser_update(viewer, menu_st, false);
+   CHECK("offscreen previews defer the movie request",
+         viewer->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
+   viewer->browser_thumbnails_enabled = false;
    CHECK("offscreen movie ignores OK, Select and Start",
          test_action(viewer, MENU_ACTION_OK) == MENU_ACTION_NOOP && !test_showing(viewer)
          && test_action(viewer, MENU_ACTION_SELECT) == MENU_ACTION_NOOP && !test_showing(viewer)
