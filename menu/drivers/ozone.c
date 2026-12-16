@@ -13896,9 +13896,12 @@ OZONE_NOINLINE static void ozone_draw_header(
    {
       float icon_width     = 35 * scale_factor;
       float text_offset    = ozone->dimensions.entry_spacing * 3.0f;
+      size_t timedate_len;
       const char *timedate = menu_display_timedate(
             video_info->menu.timedate_style,
-            video_info->menu.timedate_date_separator, NULL, NULL);
+            video_info->menu.timedate_date_separator, &timedate_len, NULL);
+      int text_width = font_driver_get_message_width(ozone->fonts.time.font,
+            timedate, timedate_len, 1.0f);
 
       if (!timedate_offset)
          timedate_offset = header_margin;
@@ -13936,7 +13939,13 @@ OZONE_NOINLINE static void ozone_draw_header(
          gfx_display_blend_end(dispctx, userdata);
       }
 
-      status_row_size += 240 * scale_factor;
+      /* Reserve the left edge of the clock text or icon, plus a gap. */
+      if (text_width > 0)
+         status_row_size = timedate_offset + status_icon_size - icon_width
+               + ((text_width > text_offset) ? text_width - text_offset : 0)
+               + ozone->dimensions.entry_icon_padding;
+      else
+         status_row_size += 240 * scale_factor;
    }
 
    title_x = header_margin + (logo_icon_size
