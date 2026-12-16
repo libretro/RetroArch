@@ -227,6 +227,38 @@ static void check_playlist_header_icon(ozone_handle_t *ozone)
    memset(ozone, 0, sizeof(*ozone));
 }
 
+static void check_sidebar_name_borrow(ozone_handle_t *ozone)
+{
+   struct item_file item;
+   ozone_node_t node;
+   task_queue_init(false, NULL);
+   memset(ozone, 0, sizeof(*ozone));
+   memset(&item, 0, sizeof(item));
+   memset(&node, 0, sizeof(node));
+   item.path = "Example.lpl";
+   item.alt = "Example";
+   item.userdata = &node;
+   ozone->horizontal_list.list = &item;
+   ozone->horizontal_list.size = 1;
+   strlcpy_lit(ozone->icons_path, "/nonexistent/ozone-name-borrow", sizeof(ozone->icons_path));
+   strlcpy_lit(ozone->icons_path_default, "/nonexistent/ozone-name-borrow/default",
+         sizeof(ozone->icons_path_default));
+   ozone_context_reset_horizontal_list(ozone);
+   CHECK(node.console_name == item.alt, "sidebar duplicates its list-owned name");
+   item.alt = "Renamed Example";
+   ozone_context_reset_horizontal_list(ozone);
+   CHECK(node.console_name == item.alt, "sidebar reset does not borrow the updated name");
+   item.alt = NULL;
+   ozone_context_reset_horizontal_list(ozone);
+   CHECK(node.console_name == item.path, "sidebar path fallback is copied");
+   if (node.console_name != item.path && node.console_name != item.alt)
+      free(node.console_name);
+   RHMAP_FREE(ozone->playlist_db_node_map);
+   ozone_free_context_textures(ozone);
+   task_queue_deinit();
+   memset(ozone, 0, sizeof(*ozone));
+}
+
 static void check_footer_font_refresh(ozone_handle_t *ozone)
 {
    font_renderer_t renderer;
@@ -1233,6 +1265,7 @@ int main(void)
    check_header_ticker(ozone);
    check_unicode_headers(ozone);
    check_playlist_header_icon(ozone);
+   check_sidebar_name_borrow(ozone);
    check_cover_ticker();
    check_primary_fit(ozone);
    check_sidebar_index(ozone);

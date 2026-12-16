@@ -477,7 +477,7 @@ typedef struct ozone_cover
 typedef struct ozone_node
 {
    char *fullpath;            /* Entry fullpath */
-   char *console_name;        /* Console tab name */
+   char *console_name;        /* Owned, or BORROWED_NAME from the sidebar list */
    gfx_surface_t *icon;            /* Owned or SHARED_ICON context borrow */
    gfx_surface_t *content_icon;    /* Owned or SHARED_CONTENT context borrow */
    ozone_cover_t *cover;      /* Lazy, owned by this live node */
@@ -496,6 +496,7 @@ typedef struct ozone_node
 #define OZONE_NODE_WRAP_BIT            0x01000000u
 #define OZONE_NODE_SHARED_ICON_BIT     0x02000000u
 #define OZONE_NODE_SHARED_CONTENT_BIT  0x04000000u
+#define OZONE_NODE_BORROWED_NAME_BIT   0x08000000u
 
 #define OZONE_NODE_HEIGHT(n)           ((n)->attr & OZONE_NODE_HEIGHT_MASK)
 #define OZONE_NODE_SUBLABEL_LINES(n) \
@@ -5397,7 +5398,7 @@ static void ozone_free_node(ozone_node_t *node, bool *requests_cancelled)
    if (!(node->attr & OZONE_NODE_SHARED_CONTENT_BIT))
       gfx_surface_free(node->content_icon);
 
-   if (node->console_name)
+   if (node->console_name && !(node->attr & OZONE_NODE_BORROWED_NAME_BIT))
       free(node->console_name);
 
    node->console_name = NULL;
@@ -6042,7 +6043,6 @@ static void ozone_context_reset_horizontal_list(ozone_handle_t *ozone)
    for (i = 0; i < list_size; i++)
    {
       const char *path         = NULL;
-      const char *console_name = NULL;
       ozone_node_t *node       = (ozone_node_t*)ozone->horizontal_list.list[i].userdata;
 
       if (!node)
@@ -6127,19 +6127,14 @@ static void ozone_context_reset_horizontal_list(ozone_handle_t *ozone)
             gfx_surface_submit_path(gfx_surface_still(&node->content_icon,
                   gfx_display_texture_filter()), texturepath, supports_rgba);
 
-         /* Console name */
-         console_name = ozone->horizontal_list.list[i].alt
+         /* The list owns these strings until after its nodes are freed.
+          * Context resets retain the list, so no additional copy is needed. */
+         if (node->console_name && !(node->attr & OZONE_NODE_BORROWED_NAME_BIT))
+            free(node->console_name);
+         node->console_name = ozone->horizontal_list.list[i].alt
                ? ozone->horizontal_list.list[i].alt
                : ozone->horizontal_list.list[i].path;
-
-         if (node->console_name)
-            free(node->console_name);
-         node->console_name = NULL;
-
-         if (console_name)
-            node->console_name = strdup(console_name);
-         else
-            node->console_name = strdup(path);
+         node->attr |= OZONE_NODE_BORROWED_NAME_BIT;
       }
       else if (string_is_equal_noncase(path_get_extension(
                   ozone->horizontal_list.list[i].label), "lvw"))
@@ -6152,8 +6147,9 @@ static void ozone_context_reset_horizontal_list(ozone_handle_t *ozone)
           * ozone_context_reset_horizontal_list is called on
           * every theme change / refresh, so without this free
           * the console_name from the previous reset leaks. */
-         if (node->console_name)
+         if (node->console_name && !(node->attr & OZONE_NODE_BORROWED_NAME_BIT))
             free(node->console_name);
+         node->attr &= ~OZONE_NODE_BORROWED_NAME_BIT;
          node->console_name = strldup(view_file, view_len + 1);
       }
    }
