@@ -188,9 +188,16 @@ static void write_script(FILE *f)
    fprintf(f, "]\n");
 }
 
+static bool autoconf_pending(void *data)
+{
+   return input_autoconfigure_pending();
+}
+
 /* Real frames, each followed by the task queue as rarch_main() runs
- * it, until the script is SETTLE frames past @frame and every connect
- * and disconnect it made has been applied. */
+ * it, until the script is SETTLE frames past @frame.  The frames are
+ * not paced, so each one waits for the connects and disconnects it
+ * made before the next: the script's frame count cannot run ahead of
+ * them into the next phase. */
 static void run_until(unsigned frame)
 {
    unsigned n = 0;
@@ -200,6 +207,7 @@ static void run_until(unsigned frame)
    {
       runloop_iterate();
       task_queue_check();
+      task_queue_wait_timeout(autoconf_pending, NULL, 2000000);
    }
    check(n <= 2000, "frame %u: the script never settled", frame);
 }
@@ -1336,7 +1344,9 @@ int main(int argc, char *argv[])
       return 1;
    fprintf(f, "video_driver = \"null\"\n");
    fprintf(f, "video_threaded = \"false\"\n");
-   fprintf(f, "video_vsync = \"false\"\n");
+   /* vsync on a null driver: the menu's frame timer stays off and
+    * the frames run back to back */
+   fprintf(f, "video_vsync = \"true\"\n");
    fprintf(f, "audio_driver = \"null\"\n");
    fprintf(f, "audio_enable = \"false\"\n");
    fprintf(f, "input_driver = \"null\"\n");
