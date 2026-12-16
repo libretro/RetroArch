@@ -5108,8 +5108,11 @@ static void materialui_render(void *data,
              && *MENU_STATE_TEXT(menu_st->driver_data));
    if (dialog_active)
    {
+      /* Dialogs intercept pointer-down. If dismissed by another input
+       * while held, suppress the rest of the gesture through release. */
+      if (mui->pointer.flags & MENU_INP_PTR_FLG_PRESSED)
+         mui->pointer_press_active = true;
       materialui_cancel_pointer_press(mui);
-      menu_input->pointer.y_accel = 0.0f;
    }
    else if (mui->pointer.type == MENU_POINTER_DISABLED)
       materialui_cancel_pointer_press(mui);
@@ -5120,6 +5123,7 @@ static void materialui_render(void *data,
    {
       mui->pointer.flags &= ~(MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED);
       mui->pointer.y_accel = 0.0f;
+      menu_input->pointer.y_accel = 0.0f;
    }
    pointer_target = materialui_pointer_target(mui);
    /* The browser preview needs this frame's visible rows and touch

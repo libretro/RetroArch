@@ -1284,6 +1284,7 @@ int main(int argc,char **argv)
             menu_handle_t *menu = menu_st->driver_data;
             const char *saved_text = menu->menu_state_text;
             uint64_t saved_state = menu->state;
+            viewer->pointer_press_active = false;
             menu->menu_state_text = "Help";
             BIT64_SET(menu->state, MENU_STATE_RENDER_MESSAGEBOX);
             viewer->flags |= MUI_FLAG_SCROLLBAR_DRAGGED;
@@ -1296,6 +1297,15 @@ int main(int argc,char **argv)
                   && (menu_st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED));
             menu->menu_state_text = saved_text;
             menu->state = saved_state;
+            menu_st->input_state.pointer.y_accel = 6.0f;
+            materialui_render(viewer, VIDEO_SCALE_PACK(640, 480), false);
+            CHECK("a held dialog drag stays cancelled after dismissal",
+                  viewer->pointer_press_active && viewer->pointer_press_cancelled
+                  && !(viewer->pointer.flags & MENU_INP_PTR_FLG_DRAGGED)
+                  && menu_st->input_state.pointer.y_accel == 0.0f);
+            test_release(viewer, 20, 200);
+            CHECK("releasing a dismissed dialog drag clears the press",
+                  !viewer->pointer_press_active);
          }
          menu_st->input_state.pointer.type = MENU_POINTER_DISABLED;
          viewer->ignore_launch_press = true;
