@@ -643,10 +643,15 @@ static void large_playlist_progressive(const char *fixture_dir, bool leave)
       if (!previewed && menu_displaylist_staged_pending() && buf)
       {
          previewed = true;
-         CHECK(buf->size == MENU_FILEBROWSER_ROW_BATCH + 1
-               && string_is_equal(buf->list[buf->size - 1].path,
-                  msg_hash_to_str(MSG_LOADING)),
-               "large playlist opens on its first batch and a loading row");
+         if (string_is_equal(menu_driver_ident(), "ozone"))
+            CHECK(buf->size == MENU_FILEBROWSER_ROW_BATCH
+                  && buf->list[buf->size - 1].type == FILE_TYPE_RPL_ENTRY,
+                  "Ozone opens the first playlist batch without a loading row");
+         else
+            CHECK(buf->size == MENU_FILEBROWSER_ROW_BATCH + 1
+                  && string_is_equal(buf->list[buf->size - 1].path,
+                     msg_hash_to_str(MSG_LOADING)),
+                  "large playlist opens on its first batch and a loading row");
          menu_st->selection_ptr = 17;
          if (leave)
          {

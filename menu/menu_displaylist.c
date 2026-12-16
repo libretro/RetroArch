@@ -5281,9 +5281,14 @@ static unsigned menu_staged_rows_first_batch(menu_staged_rows_t *rows,
    for (i = 0; i < MENU_FILEBROWSER_ROW_BATCH; i++)
       if (menu_staged_rows_row(rows, info_list, i) > 0)
          count++;
-   menu_entries_append(info_list, msg_hash_to_str(MSG_LOADING), "",
-         MSG_UNKNOWN, MENU_SETTING_NO_ITEM, 0, 0, NULL);
-   return count + 1;
+   if (rows->kind != MENU_STAGED_ROWS_PLAYLIST
+         || !string_is_equal(menu_driver_ident(), "ozone"))
+   {
+      menu_entries_append(info_list, msg_hash_to_str(MSG_LOADING), "",
+            MSG_UNKNOWN, MENU_SETTING_NO_ITEM, 0, 0, NULL);
+      count++;
+   }
+   return count;
 }
 
 static void menu_staged_rows_step(menu_staged_rows_t *rows)
