@@ -66,6 +66,9 @@
  * Legacy L6V5U5/X8L8V8U8 bump-luminance uses signed U/V as biased R/G
  * and unsigned luminance as B, with opaque alpha and unused X ignored.
  * Standard masks/flags are required; 5-bit U/V round to [-127,127].
+ * Legacy A2W10V10U10 uses its standard W/V/U masks as R/G/B, rounding
+ * signed 10-bit channels to [-127,127] before the 128 preview bias and
+ * retaining the unsigned 2-bit alpha. Other masks/flags are rejected.
  * XR-biased RGB10A2 removes its bias/scale and clips to the 8-bit preview
  * range, restoring premultiplied colours before clipping.
  * DX10 R8G8_B8G8/G8R8_G8B8 UNORM share red/blue between two pixels,
@@ -1573,6 +1576,7 @@ static void rdds_bcdec_bc7(const void* compressedBlock, void* decompressedBlock,
 /* DDS magic and DDS_PIXELFORMAT flags */
 #define RDDS_MAGIC          0x20534444u /* "DDS " little-endian */
 #define RDDS_DDSD_PITCH     0x00000008u
+#define RDDS_DDPF_ALPHAPIXELS 0x00000001u
 #define RDDS_DDPF_ALPHA     0x00000002u
 #define RDDS_DDPF_FOURCC    0x00000004u
 #define RDDS_DDPF_RGB       0x00000040u
@@ -1615,7 +1619,8 @@ typedef struct
    unsigned rmax, gmax, bmax, amax; /* (1<<bits)-1, precomputed         */
    int      lum;             /* replicate R -> G,B (DDPF_LUMINANCE)     */
    int      premul;
-   int      snorm;         /* 1: signed R/RG; 2: signed RG, unsigned B */
+   int      snorm;         /* 1: signed R/RG; 2: signed RG, unsigned B;
+                            * 3: signed RGB, unsigned A */
    int      xrbias;
    /* Fast byte-shuffle path for 8-bit byte-aligned channels: sh_[rgba]
     * name the source byte index inside a little-endian texel that feeds
@@ -1639,7 +1644,8 @@ typedef struct
    int      float_bits;    /* 0, otherwise floating-point word width */
    int      packed_float;  /* DXGI 26 (11/11/10) or 67 (RGB9E5) */
    int      premul;
-   int      snorm;         /* 1: signed R/RG; 2: signed RG, unsigned B */
+   int      snorm;         /* 1: signed R/RG; 2: signed RG, unsigned B;
+                            * 3: signed RGB, unsigned A */
    int      xrbias;
    uint32_t rmask, gmask, bmask, amask; /* uncompressed only */
 } rdds_info_t;
@@ -1992,10 +1998,20 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
       uint32_t bits = rdds_rd32(data + 88);
       uint32_t rmask = rdds_rd32(data + 92);
       uint32_t gmask = rdds_rd32(data + 96);
-      if (pf_flags != RDDS_DDPF_BUMPDUDV
-            || rdds_rd32(data + 100) || rdds_rd32(data + 104))
+      uint32_t bmask = rdds_rd32(data + 100), amask = rdds_rd32(data + 104);
+      if (pf_flags == (RDDS_DDPF_BUMPDUDV | RDDS_DDPF_ALPHAPIXELS)
+            && bits == 32 && rmask == 0x3FF00000 && gmask == 0xFFC00
+            && bmask == 0x3FF && amask == 0xC0000000u)
+      {
+         out->fmt = RDDS_FMT_RGBA;
+         out->rgb_bits = bits;
+         out->rmask = rmask; out->gmask = gmask;
+         out->bmask = bmask; out->amask = amask;
+         out->snorm = 3;
+      }
+      else if (pf_flags != RDDS_DDPF_BUMPDUDV || bmask || amask)
          return false;
-      if (bits == 16 && rmask == 0xFF && gmask == 0xFF00)
+      else if (bits == 16 && rmask == 0xFF && gmask == 0xFF00)
          rdds_dxgi_masks(51, out); /* V8U8 -> R8G8_SNORM */
       else if (bits == 32 && rmask == 0xFFFF && gmask == 0xFFFF0000u)
          rdds_dxgi_masks(37, out); /* V16U16 -> R16G16_SNORM */
@@ -2931,6 +2947,13 @@ static INLINE unsigned rdds_snorm_to_8(unsigned raw, unsigned bits)
       if (value < 0) return 128u - (unsigned)((-value * 127 + 7) / 15);
       return 128u + (unsigned)((value * 127 + 7) / 15);
    }
+   if (bits == 10)
+   {
+      value = raw >= 512 ? (int32_t)raw - 1024 : (int32_t)raw;
+      if (value < -511) value = -511;
+      if (value < 0) return 128u - (unsigned)((-value * 127 + 255) / 511);
+      return 128u + (unsigned)((value * 127 + 255) / 511);
+   }
    if (bits == 8) return raw == 128 ? 1 : raw ^ 128;
    value = raw >= 32768 ? (int32_t)raw - 65536 : (int32_t)raw;
    if (value < -32767) value = -32767;
@@ -2960,6 +2983,12 @@ static INLINE uint32_t rdds_decode_one(uint32_t px,
    {
       r = rdds_snorm_to_8((px >> m->rs) & m->rmax, m->rb);
       g = rdds_snorm_to_8((px >> m->gs) & m->gmax, m->gb);
+      if (m->snorm == 3)
+      {
+         b = rdds_snorm_to_8((px >> m->bs) & m->bmax, m->bb);
+         a = rdds_scale_to_8((px >> m->as) & m->amax, m->ab);
+         return rdds_pack(r, g, b, a, supports_rgba);
+      }
       b = m->snorm == 2 ? rdds_scale_to_8((px >> m->bs) & m->bmax, m->bb) : 128;
       return rdds_pack(r, g, b, 255, supports_rgba);
    }

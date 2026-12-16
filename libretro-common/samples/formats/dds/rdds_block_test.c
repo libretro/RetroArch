@@ -1960,6 +1960,87 @@ static int check_bump_luminance(void)
    return !bad;
 }
 
+static int check_signed_rgb10(void)
+{
+   static const uint32_t format[] = {32,0x80001,0x3FF00000,0xFFC00,0x3FF,0xC0000000u};
+   size_t len;
+   unsigned value, order, tail, mode, bad = 0;
+   uint8_t *dds = make_uncompressed(256, 256, format, 3, &len);
+   if (!dds) exit(2);
+   for (value = 0; value < 65536; value++)
+   {
+      unsigned r = value % 1024, g = (r + 17) % 1024, b = 1023 - r;
+      uint32_t pixel = ((uint32_t)r << 20) | ((uint32_t)g << 10) | b
+            | ((uint32_t)((value / 1024) % 4) << 30);
+      put32(dds + 128 + (value / 256) * 1027 + (value % 256) * 4, pixel);
+   }
+   for (order = 0; order < 2; order++)
+      for (tail = 0; tail < 2; tail++)
+      {
+         unsigned w, h;
+         uint32_t *got = decode_image(dds, len - (tail ? 3 : 0), order != 0, &w, &h);
+         if (!got || w != 256 || h != 256) bad++;
+         else
+            for (value = 0; value < 65536; value++)
+            {
+               unsigned code = value % 1024;
+               unsigned r = bump_signed_reference(code, 10);
+               unsigned g = bump_signed_reference((code + 17) % 1024, 10);
+               unsigned b = bump_signed_reference(1023 - code, 10);
+               unsigned a = ((value / 1024) % 4) * 85;
+               uint32_t want = ((uint32_t)a << 24) | ((uint32_t)g << 8)
+                     | ((uint32_t)r << (order ? 0 : 16))
+                     | ((uint32_t)b << (order ? 16 : 0));
+               if (got[value] != want) bad++;
+            }
+         free(got);
+      }
+   {
+      unsigned w, h;
+      uint32_t *got = decode_image(dds, len - 4, true, &w, &h);
+      if (got) bad++;
+      free(got);
+   }
+   free(dds);
+   for (mode = 0; mode < 17; mode++)
+   {
+      size_t size;
+      unsigned w, h;
+      uint8_t *image = make_uncompressed(3, 3, format, 0, &size);
+      uint32_t *got;
+      switch (mode)
+      {
+         case 0: put32(image + 88, 16); break;
+         case 1: put32(image + 88, 24); break;
+         case 2: put32(image + 92, 0); break;
+         case 3: put32(image + 96, 0); break;
+         case 4: put32(image + 100, 0); break;
+         case 5: put32(image + 104, 0); break;
+         case 6: put32(image + 104, 0x80000000u); break;
+         case 7: put32(image + 80, 0x80000); break;
+         case 8: put32(image + 80, 0x80003); break;
+         case 9: put32(image + 80, 0x80041); break;
+         case 10: put32(image + 20, 0); break;
+         case 11: put32(image + 20, 11); break;
+         case 12: put32(image + 20, 0xFFFFFFFFu); break;
+         case 13:
+            put32(image + 92, 0x3FF); put32(image + 100, 0x3FF00000);
+            break;
+         case 16: put32(image + 80, 0xC0001); break;
+         default:
+            put32(image + 8, mode == 14 ? 0x1007 : 0x81007);
+            put32(image + 20, 0xFFFFFFFFu);
+            break;
+      }
+      got = decode_image(image, size, true, &w, &h);
+      if ((got != NULL) != (mode == 14 || mode == 15)) bad++;
+      free(got); free(image);
+   }
+   printf("  %s: A2W10V10U10, all signed codes and alpha values: %u failures\n",
+         bad ? "FAIL" : "ok", bad);
+   return !bad;
+}
+
 int main(void)
 {
    uint8_t out[64];
@@ -2122,6 +2203,7 @@ int main(void)
    ok &= check_float_channels();
    ok &= check_packed_floats();
    ok &= check_bump_luminance();
+   ok &= check_signed_rgb10();
    printf(ok ? "rdds blocks: ok\n" : "rdds blocks: FAILED\n");
    return ok ? 0 : 1;
 }
