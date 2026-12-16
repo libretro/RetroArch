@@ -727,6 +727,14 @@ int main(int argc,char **argv)
             && !viewer->transition_alpha_lock && !viewer->draw_entry_hold_until);
       CHECK("next alphabet jump reaches the playlist",
             test_action(viewer, MENU_ACTION_SCROLL_DOWN) == MENU_ACTION_SCROLL_DOWN);
+      {
+         size_t selection = menu_st->selection_ptr;
+         test_action(viewer, MENU_ACTION_SELECT);
+         CHECK("random navigation interrupts launch without moving",
+               test_action(viewer, MENU_ACTION_SCAN) == MENU_ACTION_NOOP
+               && menu_st->selection_ptr == selection
+               && !viewer->transition_alpha_lock && !viewer->draw_entry_hold_until);
+      }
       gfx_thumbnail_set_fade_duration(fade);
       test_action(viewer, MENU_ACTION_SELECT);
       materialui_colors_set_transition_alpha(viewer);

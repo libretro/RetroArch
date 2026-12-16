@@ -11697,6 +11697,7 @@ static enum menu_action materialui_parse_menu_entry_action(
          case MENU_ACTION_RIGHT:
          case MENU_ACTION_SCROLL_UP:
          case MENU_ACTION_SCROLL_DOWN:
+         case MENU_ACTION_SCAN:
          case MENU_ACTION_CANCEL:
             materialui_restore_list_alpha(mui, true);
             return MENU_ACTION_NOOP;
