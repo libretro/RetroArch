@@ -1290,6 +1290,25 @@ static int check_rgba16(void)
    return !bad;
 }
 
+static int check_compressed_edges(void)
+{
+   static const char *names[] = {"BC1", "BC2", "BC3"};
+   static const char *fourcc[] = {"DXT1", "DXT3", "DXT5"};
+   static const block_fn dec[] = {rdds_decode_block_bc1,
+      rdds_decode_block_bc2, rdds_decode_block_bc3};
+   unsigned f, w, h;
+   int ok = 1;
+   for (f = 0; f < 3; f++)
+   {
+      for (w = 1; w <= 9; w++)
+         for (h = 1; h <= 9; h++)
+            ok &= check_image(names[f], fourcc[f], f ? 16 : 8, dec[f], w, h);
+      ok &= check_image(names[f], fourcc[f], f ? 16 : 8, dec[f], 1025, 129);
+   }
+   printf("  %s: BC1/BC2/BC3 interior, edge and sliced output\n", ok ? "ok" : "FAIL");
+   return ok;
+}
+
 int main(void)
 {
    uint8_t out[64];
@@ -1446,6 +1465,7 @@ int main(void)
    ok &= check_r1();
    ok &= check_bump_headers();
    ok &= check_rgba16();
+   ok &= check_compressed_edges();
    printf(ok ? "rdds blocks: ok\n" : "rdds blocks: FAILED\n");
    return ok ? 0 : 1;
 }

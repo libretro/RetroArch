@@ -81,8 +81,8 @@
  * DX10 uncompressed custom alpha modes, and encoding.
  *
  * NOTE (endianness): on-disk block and header fields use explicit
- * little-endian accessors. Known big-endian mismatches remain in
- * whole-image BC1 and partial BC2/BC3 block output. */
+ * little-endian accessors. Public block decoders write channel bytes;
+ * image decoders write packed uint32_t pixels on either byte order. */
 
 #include <stdint.h>
 #include <stddef.h>
@@ -127,9 +127,9 @@
 #define RDDS_FORCE_INLINE static INLINE
 #endif
 
-/* bgra: B,G,R,A in memory instead of R,G,B,A (red and blue swapped in
- * the reference colours) */
-RDDS_FORCE_INLINE void rdds_bcdec__color_block_order(const void* compressedBlock, void* decompressedBlock, int destinationPitch, int onlyOpaqueMode, int bgra) {
+/* bgra swaps red/blue in the reference colours. packed selects native
+ * uint32_t pixel stores instead of explicit channel-byte stores. */
+RDDS_FORCE_INLINE void rdds_bcdec__color_block_order(const void* compressedBlock, void* decompressedBlock, int destinationPitch, int onlyOpaqueMode, int bgra, int packed) {
     unsigned short c0, c1;
     unsigned int refColors[4]; /* 0xAABBGGRR */
     unsigned char* dstColors;
@@ -196,10 +196,14 @@ RDDS_FORCE_INLINE void rdds_bcdec__color_block_order(const void* compressedBlock
     for (i = 0; i < 4; ++i) {
         for (j = 0; j < 4; ++j) {
             idx = colorIndices & 0x03;
-            dstColors[j * 4 + 0] = (unsigned char)( refColors[idx]        & 0xFF);
-            dstColors[j * 4 + 1] = (unsigned char)((refColors[idx] >>  8) & 0xFF);
-            dstColors[j * 4 + 2] = (unsigned char)((refColors[idx] >> 16) & 0xFF);
-            dstColors[j * 4 + 3] = (unsigned char)((refColors[idx] >> 24) & 0xFF);
+            if (packed)
+                ((uint32_t*)dstColors)[j] = refColors[idx];
+            else {
+                dstColors[j * 4 + 0] = (unsigned char)( refColors[idx]        & 0xFF);
+                dstColors[j * 4 + 1] = (unsigned char)((refColors[idx] >>  8) & 0xFF);
+                dstColors[j * 4 + 2] = (unsigned char)((refColors[idx] >> 16) & 0xFF);
+                dstColors[j * 4 + 3] = (unsigned char)((refColors[idx] >> 24) & 0xFF);
+            }
             colorIndices >>= 2;
         }
 
@@ -208,11 +212,11 @@ RDDS_FORCE_INLINE void rdds_bcdec__color_block_order(const void* compressedBlock
 }
 
 static void rdds_bcdec__color_block(const void* compressedBlock, void* decompressedBlock, int destinationPitch, int onlyOpaqueMode) {
-    rdds_bcdec__color_block_order(compressedBlock, decompressedBlock, destinationPitch, onlyOpaqueMode, 0);
+    rdds_bcdec__color_block_order(compressedBlock, decompressedBlock, destinationPitch, onlyOpaqueMode, 0, 0);
 }
 
 static void rdds_bcdec__color_block_bgra(const void* compressedBlock, void* decompressedBlock, int destinationPitch, int onlyOpaqueMode) {
-    rdds_bcdec__color_block_order(compressedBlock, decompressedBlock, destinationPitch, onlyOpaqueMode, 1);
+    rdds_bcdec__color_block_order(compressedBlock, decompressedBlock, destinationPitch, onlyOpaqueMode, 1, 0);
 }
 
 static void rdds_bcdec__sharp_alpha_block(const void* compressedBlock, void* decompressedBlock, int destinationPitch) {
@@ -2186,12 +2190,9 @@ static const unsigned char rdds_d6[190] = {
   237,239,240,242,243,244,246,247,248,250,251,252,254,255
 };
 
-/* Build the four reference colours (byte order R,G,B,A in memory) for a
- * BC2/BC3 colour block, which always uses the 4-colour opaque mode.  All
- * four carry 0xFF alpha; the caller overwrites byte 3 with the format's
- * real alpha.  (BC1 keeps the stock decoder, whose contiguous byte
- * stores the compiler already coalesces, so it needs no fused variant
- * and no punch-through handling here.) */
+/* Build packed RGBA/BGRA reference colours for BC2/BC3's opaque mode.
+ * The caller replaces the alpha bits. BC1 shares its colour and
+ * punch-through logic with the byte-output decoder. */
 static INLINE void rdds_bc_refcolors(const unsigned char *cp,
       unsigned int ref[4], int bgra)
 {
@@ -2297,6 +2298,10 @@ RDDS_FORCE_INLINE void rdds_bcdec_bc3_fused(const void *compressedBlock,
    }
 }
 
+static void rdds_bcdec_bc1_direct(const void *b, void *o, int pitch)
+{ rdds_bcdec__color_block_order(b, o, pitch, 0, 0, 1); }
+static void rdds_bcdec_bc1_direct_bgra(const void *b, void *o, int pitch)
+{ rdds_bcdec__color_block_order(b, o, pitch, 0, 1, 1); }
 static void rdds_bcdec_bc2_direct(const void *b, void *o, int pitch)
 { rdds_bcdec_bc2_fused(b, o, pitch, 0); }
 static void rdds_bcdec_bc3_direct(const void *b, void *o, int pitch)
@@ -2339,6 +2344,21 @@ static INLINE void rdds_emit_edge(const uint8_t *rgba, uint32_t *out,
    }
 }
 
+/* Packed edge blocks need clipping, but no channel-byte conversion. */
+static INLINE void rdds_emit_edge_packed(const uint32_t *pixels, uint32_t *out,
+      unsigned w, unsigned h, unsigned px0, unsigned py0)
+{
+   unsigned rows = h - py0, cols = w - px0, y, x;
+   if (rows > 4) rows = 4;
+   if (cols > 4) cols = 4;
+   for (y = 0; y < rows; y++)
+   {
+      uint32_t *o = out + (size_t)(py0 + y) * w + px0;
+      for (x = 0; x < cols; x++)
+         o[x] = pixels[y * 4 + x];
+   }
+}
+
 /* Generate a specialized RGBA-output decoder per small BC format.  The
  * DECODE call is direct (not through a function pointer), so the block
  * decoder inlines into the loop and the interior case writes straight
@@ -2354,7 +2374,7 @@ static void NAME(const rdds_info_t *info, const uint8_t *data,            \
    unsigned  blocks_x = (w + 3u) >> 2;                                    \
    int       pitch    = (int)(w * 4u);                                    \
    unsigned  bx, by;                                                      \
-   uint32_t  scratch[16];  /* 4x4 RGBA, 32-bit aligned for edge stores */ \
+   uint32_t  scratch[16];  /* 4x4 packed pixels for clipped edge stores */ \
    for (by = by0; by < by1; by++)                                         \
    {                                                                      \
       unsigned py0     = by * 4u;                                         \
@@ -2370,27 +2390,20 @@ static void NAME(const rdds_info_t *info, const uint8_t *data,            \
          else                                                             \
          {                                                                \
             DECODE(src, scratch, 16);                                     \
-            rdds_emit_edge((const uint8_t*)scratch, out, w, h,            \
-                  px0, py0, 0, true);                                     \
+            rdds_emit_edge_packed(scratch, out, w, h, px0, py0);          \
          }                                                                \
       }                                                                   \
    }                                                                      \
 }
 
-RDDS_GEN_ROWS_DIRECT(rdds_rows_bc1_rgba, rdds_bcdec_bc1,        8u)
+RDDS_GEN_ROWS_DIRECT(rdds_rows_bc1_rgba, rdds_bcdec_bc1_direct,  8u)
 RDDS_GEN_ROWS_DIRECT(rdds_rows_bc2_rgba, rdds_bcdec_bc2_direct, 16u)
 RDDS_GEN_ROWS_DIRECT(rdds_rows_bc3_rgba, rdds_bcdec_bc3_direct, 16u)
 
-#ifndef MSB_FIRST
-/* The same for a BGRA video driver, little-endian only: there the
- * A<<24|R<<16|G<<8|B pixel is the bytes B,G,R,A, which the BGRA block
- * decoders write, so the edge scratch passes through rdds_emit_edge's
- * byte order unchanged (as with RGBA).  Big-endian keeps the scratch
- * path below. */
-RDDS_GEN_ROWS_DIRECT(rdds_rows_bc1_bgra, rdds_bcdec_bc1_bgra,        8u)
+/* BGRA uses the same native packed-pixel contract on either byte order. */
+RDDS_GEN_ROWS_DIRECT(rdds_rows_bc1_bgra, rdds_bcdec_bc1_direct_bgra,  8u)
 RDDS_GEN_ROWS_DIRECT(rdds_rows_bc2_bgra, rdds_bcdec_bc2_direct_bgra, 16u)
 RDDS_GEN_ROWS_DIRECT(rdds_rows_bc3_bgra, rdds_bcdec_bc3_direct_bgra, 16u)
-#endif
 
 /* BC4/BC5 (and BC4S/BC5S): one 8-texel ramp per channel per block,
  * turned into ready-made output pixels, so every texel is a table load
@@ -2573,7 +2586,6 @@ static void rdds_rows_compressed(const rdds_info_t *info,
             break; /* BC7 falls through to the scratch loop */
       }
    }
-#ifndef MSB_FIRST
    else if (!premul)
    {
       switch (info->fmt)
@@ -2588,11 +2600,9 @@ static void rdds_rows_compressed(const rdds_info_t *info,
             break;
       }
    }
-#endif
 
-   /* Generic scratch path: BGRA output order, premultiplied alpha and
-    * BC7 (whose decode dominates, so the scratch copy is negligible).
-    * Interior blocks still skip per-texel bounds tests. */
+   /* Byte-output scratch path for premultiplied formats and BC7.
+    * Interior blocks skip per-texel bounds tests. */
    for (by = by0; by < by1; by++)
    {
       unsigned py0     = by * 4u;
