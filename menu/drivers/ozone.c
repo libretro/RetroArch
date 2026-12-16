@@ -12577,9 +12577,22 @@ static void ozone_update_covers(ozone_handle_t *ozone,
    }
 }
 
+/* Match the shared playlist actions: an already-loaded path opens its
+ * Quick Menu, whose first action resumes only when Resume is enabled. */
+static enum ozone_confirm_action ozone_playlist_confirm_action(
+      const struct playlist_entry *entry, const char *active_content,
+      bool resume_enabled)
+{
+   if (entry && entry->path && *entry->path && active_content && *active_content
+         && string_is_equal(entry->path, active_content))
+      return resume_enabled ? OZONE_CONFIRM_RESUME : OZONE_CONFIRM_OPTIONS;
+   return OZONE_CONFIRM_RUN;
+}
+
 static enum ozone_confirm_action ozone_confirm_for_selection(
       const ozone_handle_t *ozone, const file_list_t *list,
-      size_t selection, bool singleclick_playlists, bool media_preview)
+      size_t selection, enum ozone_confirm_action playlist_action,
+      bool media_preview)
 {
    const struct item_file *item;
    const menu_file_list_cbs_t *cbs;
@@ -12610,7 +12623,7 @@ static enum ozone_confirm_action ozone_confirm_for_selection(
          return OZONE_CONFIRM_OPEN;
       case FILE_TYPE_RPL_ENTRY:
          if (ozone->flags & OZONE_FLAG_IS_PLAYLIST)
-            return singleclick_playlists ? OZONE_CONFIRM_RUN : OZONE_CONFIRM_OPTIONS;
+            return playlist_action;
          break;
       default:
          break;
@@ -12624,6 +12637,7 @@ static void ozone_render(void *data,
 {
    int startup_token = menu_driver_media_startup_token();
    size_t i;
+   const struct playlist_entry *confirm_entry = NULL;
    /* c.f. https://gcc.gnu.org/bugzilla/show_bug.cgi?id=323
     * On some platforms (e.g. 32-bit x86 without SSE),
     * gcc can produce inconsistent floating point results
@@ -13344,9 +13358,21 @@ static void ozone_render(void *data,
       ozone->flags2                   &= ~OZONE_FLAG2_POINTER_ON_CATEGORY;
    }
 
+   if (settings->bools.input_menu_singleclick_playlists
+         && (ozone->flags & OZONE_FLAG_IS_PLAYLIST) && runloop_content_loaded()
+         && menu_st->selection_ptr < MENU_LIST_GET_SELECTION(menu_list, 0)->size
+         && MENU_LIST_GET_SELECTION(menu_list, 0)->list[menu_st->selection_ptr].type
+               == FILE_TYPE_RPL_ENTRY)
+      playlist_get_index(playlist_get_cached(),
+            MENU_LIST_GET_SELECTION(menu_list, 0)->list[menu_st->selection_ptr].entry_idx,
+            &confirm_entry);
    ozone->confirm_action = ozone_confirm_for_selection(ozone,
          MENU_LIST_GET_SELECTION(menu_list, 0), menu_st->selection_ptr,
-         settings->bools.input_menu_singleclick_playlists,
+         settings->bools.input_menu_singleclick_playlists
+               ? ozone_playlist_confirm_action(confirm_entry,
+                     confirm_entry ? path_get(RARCH_PATH_CONTENT) : NULL,
+                     settings->bools.quick_menu_show_resume_content)
+               : OZONE_CONFIRM_OPTIONS,
          (ozone->flags & OZONE_FLAG_IS_PLAYLIST)
                && menu_media_selected_history_image(menu_st) != NULL);
 

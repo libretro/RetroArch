@@ -191,35 +191,37 @@ static void check_confirmation(ozone_handle_t *ozone)
    item.actiondata = &cbs;
    ozone->flags = 0;
    ozone->flags2 = 0;
-   CHECK(ozone_confirm_for_selection(ozone, NULL, 0, false, false)
+   CHECK(ozone_confirm_for_selection(ozone, NULL, 0, OZONE_CONFIRM_OPTIONS, false)
          == OZONE_CONFIRM_OK, "empty selection has a misleading verb");
    item.type = FILE_TYPE_DIRECTORY;
-   CHECK(ozone_confirm_for_selection(ozone, &list, 0, false, false)
+   CHECK(ozone_confirm_for_selection(ozone, &list, 0, OZONE_CONFIRM_OPTIONS, false)
          == OZONE_CONFIRM_OPEN, "directory confirmation does not say Open");
    item.type = FILE_TYPE_RPL_ENTRY;
    ozone->flags = OZONE_FLAG_IS_PLAYLIST;
-   CHECK(ozone_confirm_for_selection(ozone, &list, 0, false, false)
+   CHECK(ozone_confirm_for_selection(ozone, &list, 0, OZONE_CONFIRM_OPTIONS, false)
          == OZONE_CONFIRM_OPTIONS, "playlist options are presented as launch");
-   CHECK(ozone_confirm_for_selection(ozone, &list, 0, true, false)
+   CHECK(ozone_confirm_for_selection(ozone, &list, 0, OZONE_CONFIRM_RUN, false)
          == OZONE_CONFIRM_RUN, "single-click launch does not say Run");
-   CHECK(ozone_confirm_for_selection(ozone, &list, 0, true, true)
+   CHECK(ozone_confirm_for_selection(ozone, &list, 0, OZONE_CONFIRM_RESUME, false)
+         == OZONE_CONFIRM_RESUME, "current content is presented as a fresh launch");
+   CHECK(ozone_confirm_for_selection(ozone, &list, 0, OZONE_CONFIRM_RUN, true)
          == OZONE_CONFIRM_OPEN, "media preview is presented as game launch");
    ozone->flags2 = OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS;
-   CHECK(ozone_confirm_for_selection(ozone, &list, 0, true, false)
+   CHECK(ozone_confirm_for_selection(ozone, &list, 0, OZONE_CONFIRM_RUN, false)
          == OZONE_CONFIRM_OK, "fullscreen viewer advertises game launch");
    ozone->flags2 = 0;
    ozone->flags = OZONE_FLAG_CURSOR_IN_SIDEBAR;
-   CHECK(ozone_confirm_for_selection(ozone, &list, 0, true, false)
+   CHECK(ozone_confirm_for_selection(ozone, &list, 0, OZONE_CONFIRM_RUN, false)
          == OZONE_CONFIRM_OPEN, "category confirmation is presented as launch");
    ozone->flags |= OZONE_FLAG_EMPTY_PLAYLIST;
-   CHECK(ozone_confirm_for_selection(ozone, &list, 0, true, false)
+   CHECK(ozone_confirm_for_selection(ozone, &list, 0, OZONE_CONFIRM_RUN, false)
          == OZONE_CONFIRM_OK, "empty category advertises an unavailable action");
    ozone->flags = 0;
    item.type = FILE_TYPE_PLAIN;
    cbs.enum_idx = MENU_ENUM_LABEL_RESUME_CONTENT;
-   CHECK(ozone_confirm_for_selection(ozone, &list, 0, false, false)
+   CHECK(ozone_confirm_for_selection(ozone, &list, 0, OZONE_CONFIRM_OPTIONS, false)
          == OZONE_CONFIRM_RESUME, "Resume entry has the wrong confirmation");
-   CHECK(ozone_confirm_for_selection(ozone, &list, 2, false, false)
+   CHECK(ozone_confirm_for_selection(ozone, &list, 2, OZONE_CONFIRM_OPTIONS, false)
          == OZONE_CONFIRM_OK, "stale selection reads an entry past the list");
 
    ozone->last_scale_factor = 1.0f;
@@ -518,6 +520,25 @@ static void check_current_cover(void)
          "missing playlist entry marks a cover");
 }
 
+static void check_playlist_confirm(void)
+{
+   struct playlist_entry entry;
+   memset(&entry, 0, sizeof(entry));
+   entry.path = "/roms/one/Game.rom";
+   CHECK(ozone_playlist_confirm_action(&entry, entry.path, true) == OZONE_CONFIRM_RESUME,
+         "single-click current content does not say Resume");
+   CHECK(ozone_playlist_confirm_action(&entry, entry.path, false) == OZONE_CONFIRM_OPTIONS,
+         "hidden Quick Menu Resume is advertised as automatic resume");
+   CHECK(ozone_playlist_confirm_action(&entry, "/roms/two/Game.rom", true) == OZONE_CONFIRM_RUN,
+         "same filename at another path is presented as resume");
+   CHECK(ozone_playlist_confirm_action(&entry, "/roms/two/Game.rom", false) == OZONE_CONFIRM_RUN,
+         "hidden Resume changes confirmation for other content");
+   CHECK(ozone_playlist_confirm_action(&entry, NULL, true) == OZONE_CONFIRM_RUN,
+         "unloaded content is presented as resume");
+   CHECK(ozone_playlist_confirm_action(NULL, entry.path, true) == OZONE_CONFIRM_RUN,
+         "missing playlist entry is presented as resume");
+}
+
 int main(void)
 {
    static const unsigned widths[] = {320, 640, 1280, 1920};
@@ -535,6 +556,7 @@ int main(void)
    check_columns(ozone);
    check_motion(ozone);
    check_confirmation(ozone);
+   check_playlist_confirm();
    check_cover_sublabel();
    check_current_cover();
    check_cover_wrap(ozone);
