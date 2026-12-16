@@ -673,6 +673,7 @@ struct ozone_handle
    size_t categories_active_idx_old;
    size_t playlist_index;
    size_t tab_selection[OZONE_TAB_MAX_LENGTH];
+   size_t sidebar_index_list[SCROLL_INDEX_SIZE];
 
    size_t selection; /* currently selected entry */
    size_t selection_old; /* previously selected entry (for fancy animation) */
@@ -794,7 +795,6 @@ struct ozone_handle
    uint8_t selection_lastplayed_lines;
    uint8_t system_tab_end;
    uint8_t tabs[OZONE_SYSTEM_TAB_LAST];
-   uint8_t sidebar_index_list[SCROLL_INDEX_SIZE];
    uint8_t sidebar_index_size;
 
    char last_color_theme[32];
@@ -5734,7 +5734,8 @@ static void ozone_sidebar_entries_build_scroll_indices(ozone_handle_t *ozone)
    }
 
    /* Add scroll index */
-   ozone->sidebar_index_list[ozone->sidebar_index_size] = ozone->horizontal_list.size - 1;
+   ozone->sidebar_index_list[ozone->sidebar_index_size] =
+         ozone->system_tab_end + ozone->horizontal_list.size;
    if (!((ozone->sidebar_index_size + 1) >= SCROLL_INDEX_SIZE))
       ozone->sidebar_index_size++;
 }
@@ -11299,7 +11300,9 @@ static enum menu_action ozone_parse_menu_entry_action(
 
             if (menu_st->scroll.mode == MENU_SCROLL_PAGE)
                new_selection           = (int)(tab_selection + 10);
-            else
+            else if (tab_selection < (size_t)(ozone->system_tab_end + 1))
+               new_selection           = ozone->system_tab_end + 1;
+            else if (ozone->sidebar_index_size)
             {
                /* Alphabetical scroll */
                size_t l                = 0;
@@ -11312,9 +11315,6 @@ static enum menu_action ozone_parse_menu_entry_action(
                   new_selection        = ozone->sidebar_index_list[l + 1];
                else if (l == (size_t)(ozone->sidebar_index_size - 1))
                   new_selection        = ozone->system_tab_end + horizontal_list_size;
-
-               if (tab_selection < (size_t)(ozone->system_tab_end + 1))
-                  new_selection        = ozone->system_tab_end + 1;
             }
 
             if (new_selection > ozone->system_tab_end + horizontal_list_size)

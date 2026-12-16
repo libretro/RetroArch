@@ -863,6 +863,36 @@ static void check_playlist_confirm(void)
          "missing playlist entry is presented as resume");
 }
 
+static void check_sidebar_index(ozone_handle_t *ozone)
+{
+   size_t i;
+   char name[64];
+   memset(ozone, 0, sizeof(*ozone));
+   ozone->system_tab_end = 9;
+   for (i = 0; i < 300; i++)
+   {
+      snprintf(name, sizeof(name), "%c Collection %03u", i < 260 ? 'A' : 'B',
+            (unsigned)i);
+      if (!file_list_append(&ozone->horizontal_list, name, NULL, 0, 0, i))
+         break;
+   }
+   CHECK(ozone->horizontal_list.size == 300, "sidebar index fixture allocation failed");
+   if (ozone->horizontal_list.size == 300)
+   {
+      ozone_sidebar_entries_build_scroll_indices(ozone);
+      CHECK(ozone->sidebar_index_size == 3 && ozone->sidebar_index_list[1] == 270,
+            "large sidebar alphabet positions wrap before the B playlists");
+      CHECK(ozone->sidebar_index_list[ozone->sidebar_index_size - 1] == 309,
+            "sidebar alphabet endpoint does not identify the last category");
+      ozone->horizontal_list.size = 20;
+      ozone_sidebar_entries_build_scroll_indices(ozone);
+      CHECK(ozone->sidebar_index_list[ozone->sidebar_index_size - 1] == 29,
+            "single-letter sidebar group ends inside the playlist list");
+      ozone->horizontal_list.size = 300;
+   }
+   file_list_deinitialize(&ozone->horizontal_list);
+}
+
 int main(void)
 {
    static const unsigned widths[] = {320, 640, 1280, 1920};
@@ -891,6 +921,7 @@ int main(void)
    check_sidebar_ticker(ozone);
    check_cover_ticker();
    check_primary_fit(ozone);
+   check_sidebar_index(ozone);
    free(ozone);
    if (failures)
       return 1;

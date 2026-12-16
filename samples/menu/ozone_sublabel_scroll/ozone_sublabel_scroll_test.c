@@ -1249,6 +1249,24 @@ int main(int argc, char *argv[])
 #endif
 
    {
+      unsigned saved_mode = menu_st->scroll.mode;
+      menu_st->input_state.pointer.type = MENU_POINTER_DISABLED;
+      menu_st->input_state.pointer.flags = 0;
+      ozone_sidebar_goto(ozone, 0);
+      ozone->flags |= OZONE_FLAG_CURSOR_IN_SIDEBAR;
+      ozone->flags &= ~OZONE_FLAG_CURSOR_MODE;
+      CHECK(!ozone->horizontal_list.size,
+            "empty alphabet fixture unexpectedly contains playlists", 0, 0);
+      ozone->sidebar_index_size = 0;
+      memset(ozone->sidebar_index_list, 0, sizeof(ozone->sidebar_index_list));
+      menu_st->scroll.mode = MENU_SCROLL_START_LETTER;
+      ozone_parse_menu_entry_action(ozone, false, false, MENU_ACTION_SCROLL_DOWN);
+      CHECK(ozone->categories_selection_ptr == ozone->system_tab_end,
+            "empty alphabet navigation does not reach the last system tab", 0, 0);
+      menu_st->scroll.mode = saved_mode;
+   }
+
+   {
       static const char *const written[] = {
          "harness.cfg", "retroarch-keychain.cfg", "retroarch-keychain.key"
       };
