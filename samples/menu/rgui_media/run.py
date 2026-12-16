@@ -131,6 +131,12 @@ with tempfile.TemporaryDirectory(prefix='rgui-media-') as temp:
  native_cmd=cmd
  if os.name=='nt' and os.environ.get('GDB')=='1':cmd=['gdb','--batch','-return-child-result','-ex','run','-ex','thread apply all bt','--args']+cmd
  env=os.environ.copy();env['MEDIA_TEST_VIDEO_DRIVER']=a.video_driver
+ if a.driver=='materialui' and a.video_driver=='null' and fixture.suffix.lower()=='.mp4':
+  icons=Path(temp)/'icon-test'
+  icons.mkdir()
+  for name in ('Zulu','Alpha','Middle.Dot','content_history','content_favorites'):
+   (icons/(name+'.lpl')).touch()
+  env['MEDIA_TEST_PLAYLIST_ICONS']=str(icons)
  if music_previous:
   env['MEDIA_TEST_MUSIC_PREVIOUS']=str(music_previous)
   env['MEDIA_TEST_MUSIC_NEXT']=str(music_next)

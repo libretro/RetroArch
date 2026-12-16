@@ -96,6 +96,49 @@ static uint32_t native_background[320 * 240];
 #define CHECK(message, cond) do { bool passed=(cond)!=0; \
    printf("%s: %s\n",passed?"ok":"FAIL",message); if(!passed)failures++; } while(0)
 
+#ifdef TEST_MATERIALUI
+static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
+{
+   static const char *names[] = {"Alpha.lpl", "Middle.Dot.lpl", "Zulu.lpl"};
+   materialui_playlist_icons_t saved = mui->textures.playlist;
+   materialui_playlist_icons_t *cache = &mui->textures.playlist;
+   materialui_node_t node = {0};
+   unsigned pass, i;
+
+   if (!dir)
+      return;
+   cache->icons = NULL;
+   cache->size  = 0;
+   for (pass = 0; pass < 2; pass++)
+   {
+      materialui_refresh_playlist_icon_list(mui, dir, true, true);
+      CHECK("playlist icon cache excludes history and favorites",
+            cache->size == ARRAY_SIZE(names));
+      for (i = 0; i < ARRAY_SIZE(names); i++)
+      {
+         char path[PATH_MAX_LENGTH];
+         fill_pathname_join(path, dir, names[i], sizeof(path));
+         node.icon_type = MUI_ICON_TYPE_INTERNAL;
+         materialui_set_node_playlist_icon(mui, &node, path);
+         CHECK("playlist path resolves to the matching sorted icon",
+               node.icon_type == MUI_ICON_TYPE_PLAYLIST
+               && node.icon_texture_index == i && i < cache->size
+               && string_is_equal(cache->icons[i].playlist_file, names[i]));
+      }
+      node.icon_type = MUI_ICON_TYPE_INTERNAL;
+      node.icon_texture_index = MUI_TEXTURE_PLAYLIST;
+      materialui_set_node_playlist_icon(mui, &node, "alpha.lpl");
+      materialui_set_node_playlist_icon(mui, &node, "Missing.lpl");
+      CHECK("unmatched playlist names retain the default icon",
+            node.icon_type == MUI_ICON_TYPE_INTERNAL
+            && node.icon_texture_index == MUI_TEXTURE_PLAYLIST);
+   }
+   materialui_refresh_playlist_icon_list(mui, dir, true, false);
+   CHECK("disabling playlist icons clears the cache", !cache->icons && !cache->size);
+   *cache = saved;
+}
+#endif
+
 static unsigned wheel_actions, wheel_scrolls;
 static int count_wheel_action(void *data, menu_entry_t *entry, size_t i, enum menu_action action)
 {
@@ -1078,6 +1121,7 @@ int main(int argc,char **argv)
             viewer->transition_alpha == 1.0f && !viewer->transition_alpha_lock
             && !viewer->draw_entry_hold_until);
       materialui_toggle(viewer, true);
+      test_playlist_icon_cache(viewer, getenv("MEDIA_TEST_PLAYLIST_ICONS"));
       CHECK("reopening discards a launch press released outside the menu",
             !viewer->ignore_launch_press);
       {
