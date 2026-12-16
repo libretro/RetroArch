@@ -754,10 +754,21 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
             replacement->entry_height = row.entry_height;
             materialui_pointer_up(mui, edge / 2, row_y, selected,
                   MENU_INPUT_GESTURE_TAP, NULL, &entry, 0);
+
+            /* A released highlight can outlive an in-place row refresh. */
+            mui->touch_feedback_selection = (unsigned)selected;
+            mui->touch_feedback_node = (uintptr_t)replacement;
+            mui->touch_feedback_alpha = 0.75f;
+            materialui_list_insert(mui, rows, "refreshed.wav", "", "",
+                  selected, FILE_TYPE_MUSIC);
+            MUSIC_REQUIRE(rows->list[selected].userdata == replacement);
             free(replacement);
             rows->list[selected].userdata = saved;
             MUSIC_REQUIRE(!test_showing(mui) && art_ready(menu_st));
             puts("PASS: a rebuilt row cannot inherit a pending tap");
+            MUSIC_REQUIRE(mui->touch_feedback_alpha == 0.0f
+                  && mui->touch_feedback_selection == UINT_MAX);
+            puts("PASS: an in-place row refresh clears fading feedback");
          }
          /* A small movement from an adjacent tab must not trigger Back. */
          {

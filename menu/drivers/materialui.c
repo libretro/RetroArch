@@ -4257,6 +4257,13 @@ static bool materialui_end_scrollbar_drag(materialui_handle_t *mui)
    return true;
 }
 
+static void materialui_clear_touch_feedback(materialui_handle_t *mui)
+{
+   mui->touch_feedback_selection = UINT_MAX;
+   mui->touch_feedback_node = 0;
+   mui->touch_feedback_alpha = 0.0f;
+}
+
 static void materialui_cancel_pointer_press(materialui_handle_t *mui)
 {
    /* Remember a cancelled press until release or the next pointer-down. */
@@ -4264,8 +4271,7 @@ static void materialui_cancel_pointer_press(materialui_handle_t *mui)
       mui->pointer_press_cancelled = true;
    mui->ignore_launch_press = false;
    mui->pointer_outside_list = false;
-   mui->touch_feedback_selection = UINT_MAX;
-   mui->touch_feedback_alpha = 0.0f;
+   materialui_clear_touch_feedback(mui);
    materialui_end_scrollbar_drag(mui);
    mui->flags &= ~MUI_FLAG_TOUCH_FEEDBACK_UPDATE_SELECTION;
 }
@@ -7794,8 +7800,7 @@ MUI_NOINLINE static void materialui_render_entry_touch_feedback(
          || (uintptr_t)list->list[mui->touch_feedback_selection].userdata
                != mui->touch_feedback_node)
    {
-      mui->touch_feedback_selection = UINT_MAX;
-      mui->touch_feedback_alpha = 0.0f;
+      materialui_clear_touch_feedback(mui);
       return;
    }
 
@@ -10745,8 +10750,7 @@ static void *materialui_init(void **userdata, bool video_is_threaded)
 
    /* Ensure menu animation parameters are properly
     * reset */
-   mui->touch_feedback_selection          = UINT_MAX;
-   mui->touch_feedback_alpha              = 0.0f;
+   materialui_clear_touch_feedback(mui);
    mui->transition_alpha                  = 1.0f;
    mui->transition_x_offset               = 0.0f;
    mui->last_stack_size                   = 1;
@@ -11616,8 +11620,7 @@ static void materialui_populate_entries(void *data, const char *path,
    /* Reset touch feedback parameters
     * (i.e. there should be no leftover highlight
     * animations when switching to a new list) */
-   mui->touch_feedback_selection        = UINT_MAX;
-   mui->touch_feedback_alpha            = 0.0f;
+   materialui_clear_touch_feedback(mui);
    mui->flags &= ~MUI_FLAG_TOUCH_FEEDBACK_UPDATE_SELECTION;
 
    /* Initialise menu transition animation */
@@ -12641,8 +12644,7 @@ static int materialui_pointer_down(void *userdata,
 
    /* Wait for a row hit before showing feedback. The hover index
     * can still refer to the previous row when pressing empty space. */
-   mui->touch_feedback_selection        = UINT_MAX;
-   mui->touch_feedback_alpha            = 0.0f;
+   materialui_clear_touch_feedback(mui);
    mui->flags |=  MUI_FLAG_TOUCH_FEEDBACK_UPDATE_SELECTION;
 
    /* Enable scrollbar dragging, if required */
@@ -13233,6 +13235,15 @@ static void materialui_list_insert(void *userdata,
 
    if (!mui || !list)
       return;
+
+   /* A refreshed entry can reuse the same node and index. Invalidate
+    * its feedback even if the pointer was released before the refresh. */
+   if (mui->touch_feedback_selection == list_size)
+   {
+      menu_list_t *lists = menu_state_get_ptr()->entries.list;
+      if (lists && list == MENU_LIST_GET_SELECTION(lists, 0))
+         materialui_clear_touch_feedback(mui);
+   }
 
    /* Incremental inserts can replace a row without populate_entries().
     * A release must not activate the new item at the same coordinates. */
