@@ -382,6 +382,12 @@ rdvd_disc_t *rdvd_disc_open_navigation(const char *path)
          goto error;
       d->track->stream_sector_size = 2048;
       d->track->stream_sector_header_size = 0;
+      /* Borrow an existing file slot for classification; no extra 2-KiB
+       * cdfs sector cache on the worker stack. Explicit movie playback
+       * remains possible on hybrid discs, but automatic routing must keep
+       * PS2 SYSTEM.CNF content on its game path. */
+      d->info.game_content = cdfs_open_file(&d->files[0].iso, d->track, "SYSTEM.CNF") != 0;
+      cdfs_close_file(&d->files[0].iso);
    }
    else
    {

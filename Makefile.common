@@ -2724,7 +2724,7 @@ ifeq ($(HAVE_WEBMPLAYER), 1)
    OBJ += cores/libretro-media/media_core.o
    ifeq ($(HAVE_RMPEG1)$(HAVE_THREADS), 11)
       DEFINES += -DHAVE_RDVDPLAYER
-      OBJ += cores/libretro-media/dvd_media.o
+      OBJ += $(LIBRETRO_COMM_DIR)/media/dvd_media.o
    endif
 endif
 

@@ -22,7 +22,7 @@ static void navigation_free(void *pointer)
    free(pointer);
 }
 #define free navigation_free
-#include "dvd_media.c"
+#include "../../../media/dvd_media.c"
 #undef free
 
 static unsigned failures, pictures, messages;
@@ -320,8 +320,23 @@ int main(int argc, char **argv)
       fprintf(stderr, "Usage: dvdnavigation_test authored.iso [VIDEO_TS ...]\n");
       return 1;
    }
+   CHECK(!dvd_media_probe(NULL));
+   CHECK(!dvd_media_probe("missing-dvd-probe.iso"));
+   CHECK(!dvd_media_active());
    for (i = 1; i < argc; i++)
+   {
+      if (!strcmp(argv[i], "--reject") && i + 1 < argc)
+      {
+         CHECK(!dvd_media_probe(argv[++i]));
+         continue;
+      }
+      CHECK(dvd_media_probe(argv[i]));
+      CHECK(!dvd_media_active());
       journey(argv[i]);
+   }
+   CHECK(dvd_media_load_joinable(argv[1], environment));
+   dvd_media_shutdown();
+   CHECK(!dvd_media_active());
    printf("DVD navigation integration: %u failures\n", failures);
    return failures ? 1 : 0;
 }

@@ -1,6 +1,6 @@
 /* Copyright (C) 2026 The RetroArch team.
  * SPDX-License-Identifier: GPL-3.0-or-later */
-#include "dvd_media.h"
+#include <media/dvd_media.h>
 #include <stdlib.h>
 #include <string.h>
 #include <retro_atomic.h>
@@ -1006,6 +1006,17 @@ done:
    dvd_release(p);
 }
 
+bool dvd_media_probe(const char *path)
+{
+   rdvd_disc_t *disc = rdvd_disc_open_navigation(path);
+   bool dvd;
+   if (!disc)
+      return false;
+   dvd = rdvd_disc_info(disc)->navavailable && !rdvd_disc_info(disc)->game_content;
+   rdvd_disc_close(disc);
+   return dvd;
+}
+
 bool dvd_media_active(void)
 {
    return dvd_current != NULL;
@@ -1020,9 +1031,24 @@ void dvd_media_unload(void)
    retro_eventcount_notify(&p->wake);
    dvd_release(p);
 }
+static sthread_t *dvd_join_thread;
+static dvd_media_t *dvd_join_owner;
+
+void dvd_media_shutdown(void)
+{
+   dvd_media_unload();
+   if (dvd_join_thread)
+   {
+      sthread_join(dvd_join_thread);
+      dvd_join_thread = NULL;
+      dvd_release(dvd_join_owner);
+      dvd_join_owner = NULL;
+   }
+}
+
 static bool dvd_media_open_title(const char *path,
                                  retro_environment_t environment,
-                                 unsigned title, unsigned chapter)
+                                 unsigned title, unsigned chapter, bool joinable)
 {
    dvd_media_t *p;
    sthread_t *thread;
@@ -1047,7 +1073,9 @@ static bool dvd_media_open_title(const char *path,
    p->sample_rate = 48000;
    p->height = 576;
    p->aspect = 2;
-   retro_atomic_store_relaxed_int(&p->refs, 2);
+   /* A joinable core retains an extra lifetime reference until the worker
+    * has returned completely, so dlclose cannot retire executing code. */
+   retro_atomic_store_relaxed_int(&p->refs, joinable ? 3 : 2);
    thread = sthread_create(dvd_worker, p);
    if (!thread)
    {
@@ -1055,23 +1083,38 @@ static bool dvd_media_open_title(const char *path,
       free(p);
       return false;
    }
-   sthread_detach(thread);
+   if (joinable)
+   {
+      dvd_join_thread = thread;
+      dvd_join_owner = p;
+   }
+   else
+      sthread_detach(thread);
    dvd_current = p;
    return true;
 }
 bool dvd_media_load(const char *path, retro_environment_t environment)
 {
+   if (dvd_join_thread)
+      return false;
    if (dvd_current)
       dvd_media_unload();
-   return dvd_media_open_title(path, environment, 1, 1);
+   return dvd_media_open_title(path, environment, 1, 1, false);
+}
+bool dvd_media_load_joinable(const char *path, retro_environment_t environment)
+{
+   dvd_media_shutdown();
+   return dvd_media_open_title(path, environment, 1, 1, true);
 }
 static void dvd_media_reload(unsigned title, unsigned chapter, unsigned buttons)
 {
    char path[1024];
    dvd_media_t *old = dvd_current;
    retro_environment_t environment = old->environment;
+   if (dvd_join_thread)
+      return;
    strcpy(path, dvd_current->path);
-   if (dvd_media_open_title(path, environment, title, chapter))
+   if (dvd_media_open_title(path, environment, title, chapter, false))
    {
       dvd_media_t *replacement = dvd_current;
       dvd_current = old;

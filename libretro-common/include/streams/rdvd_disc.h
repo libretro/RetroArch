@@ -15,7 +15,7 @@ typedef struct rdvd_disc_info
    unsigned titles, title, chapters, chapter;
    unsigned audio_kind, audio_index;
    bool audio_known;
-   bool navavailable, raw, physical;
+   bool navavailable, raw, physical, game_content;
 } rdvd_disc_info_t;
 #define RDVD_DISC_AUDIO_UNSUPPORTED 255
 /* Blocking setup/read/selection: one I/O worker owns the disc and handles.

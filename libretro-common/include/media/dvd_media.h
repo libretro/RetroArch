@@ -6,7 +6,16 @@
 #include <boolean.h>
 #include <retro_common_api.h>
 RETRO_BEGIN_DECLS
+/* Blocking metadata-only classification for content setup, never retro_run.
+ * Does not authenticate CSS, decode video, or alter the active player. */
+bool dvd_media_probe(const char *path);
 bool dvd_media_load(const char *path, retro_environment_t environment);
+/* External core modules must use joinable navigation playback and call
+ * shutdown before unloading their code. Setup/shutdown may block; never
+ * call them from retro_run. Reset by shutting down and loading again.
+ * Linear-worker replacement shortcuts are disabled in this mode. */
+bool dvd_media_load_joinable(const char *path, retro_environment_t environment);
+void dvd_media_shutdown(void);
 bool dvd_media_active(void);
 void dvd_media_unload(void);
 void dvd_media_reset(void);

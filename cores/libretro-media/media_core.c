@@ -82,7 +82,7 @@
 
 #include "media_hw.h"
 #ifdef HAVE_RDVDPLAYER
-#include "dvd_media.h"
+#include <media/dvd_media.h>
 #include <file/file_path.h>
 #include <string/stdstring.h>
 #endif

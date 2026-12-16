@@ -7,4 +7,4 @@ ifneq ($(findstring mingw,$(shell $(CC) -dumpmachine)),)
 DVD_NAV_LIBS := -lwinmm
 endif
 dvdnavigation-test:
-	$(CC) $(filter-out -std=c89 -Werror,$(CFLAGS)) -std=gnu99 -DHAVE_THREADS ../../../../cores/libretro-media/dvd_navigation_test.c $(sort $(DECODER_SOURCES) $(DISC_SOURCES) $(VFS_REAL_SOURCES) $(DVD_NAV_SOURCES)) -o dvdnavigation_test$(EXE) $(LDFLAGS) $(VFS_REAL_LIBS) $(DVD_NAV_LIBS) -lm
+	$(CC) $(filter-out -std=c89 -Werror,$(CFLAGS)) -std=gnu99 -DHAVE_THREADS dvd_navigation_test.c $(sort $(DECODER_SOURCES) $(DISC_SOURCES) $(VFS_REAL_SOURCES) $(DVD_NAV_SOURCES)) -o dvdnavigation_test$(EXE) $(LDFLAGS) $(VFS_REAL_LIBS) $(DVD_NAV_LIBS) -lm

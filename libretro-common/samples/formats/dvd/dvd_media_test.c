@@ -18,7 +18,7 @@ static void tracked_free(void *p)
    free(p);
 }
 #define free tracked_free
-#include "dvd_media.c"
+#include "../../../media/dvd_media.c"
 #undef free
 static unsigned failures, pictures, messages;
 static size_t samples;

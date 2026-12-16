@@ -1535,7 +1535,7 @@ CORES
 
 #ifdef HAVE_WEBMPLAYER
 #ifdef HAVE_RDVDPLAYER
-#include "../cores/libretro-media/dvd_media.c"
+#include "../libretro-common/media/dvd_media.c"
 #endif
 #include "../cores/libretro-media/media_core.c"
 #endif

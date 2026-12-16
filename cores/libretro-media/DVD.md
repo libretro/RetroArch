@@ -5,6 +5,12 @@ The player uses libretro-common's DVD source, program-stream parser,
 MPEG-2 decoder, AC-3/LPCM decoders and colour conversion. It does not link
 an external DVD engine or use FFmpeg for playback.
 
+The reusable playback worker and libretro callback adapter live in
+`libretro-common/media/dvd_media.c`. Frontends and cores can use the same
+player through `libretro-common/include/media/dvd_media.h`; there is no
+RetroArch settings or global-state dependency. MPEG, AC-3/LPCM and thread
+support are required when linking this optional player.
+
 Open `VIDEO_TS.IFO` to follow the disc's first-play and menu commands.
 With no game core selected,
 **Load Disc** routes a physical DVD to this player. A selected game core

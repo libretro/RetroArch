@@ -10,5 +10,5 @@ ifneq ($(findstring mingw,$(shell $(CC) -dumpmachine)),)
 DVD_TEST_LIBS := -lwinmm
 endif
 dvdworker-test:
-	$(CC) $(CFLAGS) $(DVD_TEST_FLAGS) -DHAVE_THREADS -c ../../../../cores/libretro-media/dvd_media.c -o dvd_media_test_unit.o
-	$(CC) $(filter-out -std=c89 -Werror,$(CFLAGS)) $(DVD_TEST_FLAGS) -std=gnu99 -DHAVE_THREADS ../../../../cores/libretro-media/dvd_media_test.c $(sort $(DECODER_SOURCES) $(DISC_SOURCES) $(VFS_REAL_SOURCES) $(DVD_TEST_SOURCES) $(DVD_PLAYER_SOURCES)) ../../../formats/image/image_yuv_blit.c -o dvdworker_test$(EXE) $(LDFLAGS) $(VFS_REAL_LIBS) $(DVD_TEST_LIBS) -lm
+	$(CC) $(CFLAGS) $(DVD_TEST_FLAGS) -DHAVE_THREADS -c ../../../media/dvd_media.c -o dvd_media_test_unit.o
+	$(CC) $(filter-out -std=c89 -Werror,$(CFLAGS)) $(DVD_TEST_FLAGS) -std=gnu99 -DHAVE_THREADS dvd_media_test.c $(sort $(DECODER_SOURCES) $(DISC_SOURCES) $(VFS_REAL_SOURCES) $(DVD_TEST_SOURCES) $(DVD_PLAYER_SOURCES)) ../../../formats/image/image_yuv_blit.c -o dvdworker_test$(EXE) $(LDFLAGS) $(VFS_REAL_LIBS) $(DVD_TEST_LIBS) -lm

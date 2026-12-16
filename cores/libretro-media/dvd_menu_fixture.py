@@ -182,6 +182,13 @@ def main():
     encode(folder, 'chapter1', '0x802020', 440)
     encode(folder, 'chapter2', '0x202080', 880)
     author(folder)
+    # A hybrid with a synthetic PS2 boot marker must stay on the game path
+    # when a core asks whether automatic movie fallback is appropriate.
+    boot_marker = folder / 'dvd' / 'SYSTEM.CNF'
+    boot_marker.write_text('BOOT2 = cdrom0:\\SYNTHETIC.ELF;1\n', encoding='ascii')
+    run(['genisoimage', '-quiet', '-dvd-video', '-V', 'LC_DVD_HYBRID', '-o',
+         str(folder / 'dvd-hybrid.iso'), str(folder / 'dvd')], folder)
+    boot_marker.unlink()
     versions = {}
     for tool in tools:
         process = subprocess.run([tool, '-version' if tool == 'ffmpeg' else '--version'],
@@ -192,7 +199,8 @@ def main():
         'provenance': 'Original generated images, moving square, 440/880 Hz PCM tones and VM commands.',
         'license': 'MIT; same as this generator. No commercial content, firmware or keys.',
         'tools': versions,
-        'outputs': {'directory': 'dvd/VIDEO_TS', 'iso': 'dvd-menu.iso'},
+        'outputs': {'directory': 'dvd/VIDEO_TS', 'iso': 'dvd-menu.iso',
+                    'hybrid': 'dvd-hybrid.iso'},
         'video': {'format': 'PAL', 'width': 720, 'height': 576, 'fps': 25,
                   'chapter_seconds': 2, 'square': '64x64 white; x=40+100*t, y=240'},
         'audio': {'rate': 48000, 'channels': 2, 'codec': 'AC3', 'chapter_hz': [440, 880]},
