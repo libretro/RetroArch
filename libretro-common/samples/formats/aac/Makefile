@@ -24,6 +24,11 @@ PS_OBJS        := $(call sample_objs,$(PS_SOURCES:.c=.o))
 
 CFLAGS += -Wall -pedantic -std=gnu99 -g1 -O1 -I$(LIBRETRO_COMM_DIR)/include
 
+AAC_FRAME_CFLAGS := -Werror=frame-larger-than=2048
+ifneq ($(findstring clang,$(shell $(CC) --version)),)
+AAC_FRAME_CFLAGS := -Wframe-larger-than=2048 -Werror=frame-larger-than
+endif
+
 ifneq ($(SANITIZER),)
    CFLAGS  := -fsanitize=$(SANITIZER) -fno-omit-frame-pointer $(CFLAGS)
    LDFLAGS := -fsanitize=$(SANITIZER) $(LDFLAGS)
@@ -32,6 +37,8 @@ endif
 LDLIBS += -lm
 
 all: $(TARGET) $(TARGET_TEST) $(TARGET_LAYOUT) $(TARGET_PS)
+
+$(call sample_objs,$(LIBRETRO_COMM_DIR)/formats/aac/raac.o): CFLAGS += $(AAC_FRAME_CFLAGS)
 
 %.o: %.c
 	$(CC) -c -o $@ $< $(CFLAGS)

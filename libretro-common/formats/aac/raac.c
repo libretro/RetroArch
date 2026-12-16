@@ -57,6 +57,16 @@
 #include <retro_inline.h>
 #include <formats/raac.h>
 
+/* Keep decode and upsampling stack frames separate under sanitizers. */
+#if defined(__clang__) || (defined(__GNUC__) && \
+      (__GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 3)))
+#define RAAC_NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define RAAC_NOINLINE __declspec(noinline)
+#else
+#define RAAC_NOINLINE
+#endif
+
 /* Four-float vectors for the FFT: SSE2 or NEON where the target has
  * them, chosen at compile time, plain C otherwise or with
  * RAAC_NO_SIMD. */
@@ -6656,7 +6666,7 @@ static void raac_upsample_ps(raac_t *a, int full)
    }
 }
 
-static int raac_upsample_frame(raac_t *a)
+static RAAC_NOINLINE int raac_upsample_frame(raac_t *a)
 {
    unsigned ch;
    int      s, k, full;
@@ -6667,7 +6677,8 @@ static int raac_upsample_frame(raac_t *a)
       memcpy(q->W[0], q->W[1], sizeof(q->W[0]));
       for (s = 0; s < 32; s++)
       {
-         float Wr[32], Wi[32];
+         /* X is scratch until LF/HF generation replaces it below. */
+         float *Wr = a->sbx->X[0][0], *Wi = a->sbx->X[1][0];
          raac_qmf_analysis_slot(a, q, a->pcm[ch] + s * 32, Wr, Wi);
          for (k = 0; k < 32; k++)
          {
@@ -6710,14 +6721,8 @@ static int raac_upsample_frame(raac_t *a)
       }
       for (s = 0; s < 32; s++)
       {
-         float Xr[64], Xi[64];
-         if (full)
-            for (k = 0; k < 64; k++)
-            {
-               Xr[k] = a->sbx->X[0][s][k];
-               Xi[k] = a->sbx->X[1][s][k];
-            }
-         else
+         float *Xr = a->sbx->X[0][s], *Xi = a->sbx->X[1][s];
+         if (!full)
             for (k = 0; k < 32; k++)
             {
                Xr[k]      = X_low[k][s + 2][0];
