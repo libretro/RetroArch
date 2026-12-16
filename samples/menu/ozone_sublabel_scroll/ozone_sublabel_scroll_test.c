@@ -1161,6 +1161,50 @@ int main(int argc, char *argv[])
       CHECK(menu_st->selection_ptr == 0
             && ozone->pointer_entries_selection == OZONE_ENTRY_NONE,
             "a clipped row hover selects content beneath the footer", 0, 0);
+      menu_st->input_state.pointer.pos = VIDEO_POS_PACK(1, bottom + 1);
+      render();
+      CHECK(!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR),
+            "footer movement steals list focus for the sidebar", 0, 0);
+      menu_st->input_state.pointer.pos = VIDEO_POS_PACK(1,
+            ozone->dimensions.header_height - 1);
+      render();
+      CHECK(!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR),
+            "header movement steals list focus for the sidebar", 0, 0);
+      menu_st->input_state.pointer.pos = VIDEO_POS_PACK(1,
+            ozone->dimensions.header_height + 20);
+      render();
+      CHECK(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR,
+            "entering the visible sidebar does not transfer focus", 0, 0);
+      menu_st->input_state.pointer.pos = VIDEO_POS_PACK(
+            VIDEO_SCALE_W(harness_dims) - 1, bottom + 1);
+      render();
+      CHECK((ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
+            && !(ozone->flags2 & OZONE_FLAG2_POINTER_ON_CATEGORY),
+            "footer movement changes sidebar focus or hovers a hidden category", 0, 0);
+      menu_st->input_state.pointer.pos = VIDEO_POS_PACK(
+            VIDEO_SCALE_W(harness_dims) - 1, ozone->dimensions.header_height - 1);
+      render();
+      CHECK(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR,
+            "header movement changes sidebar focus", 0, 0);
+      menu_st->input_state.pointer.pos = VIDEO_POS_PACK(
+            VIDEO_SCALE_W(harness_dims) - 1, ozone->dimensions.header_height + 20);
+      render();
+      CHECK(!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR),
+            "entering the visible list does not transfer focus", 0, 0);
+      menu_st->input_state.pointer.pos = VIDEO_POS_PACK(1,
+            ozone->dimensions.header_height + 20);
+      render();
+      ozone_parse_menu_entry_action(ozone, false, false, MENU_ACTION_RIGHT);
+      menu_st->input_state.pointer.pos = VIDEO_POS_PACK(
+            VIDEO_SCALE_W(harness_dims) - 1, bottom + 1);
+      render();
+      CHECK(!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR),
+            "footer movement restores stale sidebar focus after keyboard navigation", 0, 0);
+      menu_st->input_state.pointer.type = MENU_POINTER_TOUCHSCREEN;
+      menu_st->input_state.pointer.flags = MENU_INP_PTR_FLG_PRESSED;
+      render();
+      CHECK(!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR),
+            "footer touch restores stale sidebar focus after keyboard navigation", 0, 0);
    }
 
    {

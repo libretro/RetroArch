@@ -13145,6 +13145,9 @@ static void ozone_render(void *data,
    if (pointer_enabled)
    {
       bool pointer_in_sidebar, last_pointer_in_sidebar;
+      bool pointer_in_body = VIDEO_POS_Y(ozone->pointer.pos) > ozone->dimensions.header_height
+            && VIDEO_POS_Y(ozone->pointer.pos) < (int)VIDEO_SCALE_H(dims)
+                  - ozone->dimensions.footer_height;
       file_list_t *selection_buf    = MENU_LIST_GET_SELECTION(menu_list, 0);
       uintptr_t     animation_tag   = (uintptr_t)selection_buf;
 
@@ -13190,8 +13193,8 @@ static void ozone_render(void *data,
          ozone->flags2 |=  OZONE_FLAG2_LAST_POINTER_IN_SIDEBAR;
       else
          ozone->flags2 &= ~OZONE_FLAG2_LAST_POINTER_IN_SIDEBAR;
-      if (    (ozone->pointer.type == MENU_POINTER_MOUSE)
-           || (ozone->pointer.flags & MENU_INP_PTR_FLG_PRESSED))
+      if (pointer_in_body && ((ozone->pointer.type == MENU_POINTER_MOUSE)
+               || (ozone->pointer.flags & MENU_INP_PTR_FLG_PRESSED)))
       {
          if ((ozone->flags & OZONE_FLAG_DRAW_SIDEBAR)
                && (VIDEO_POS_X(ozone->pointer.pos) < ozone->dimensions_sidebar_width
@@ -13216,7 +13219,7 @@ static void ozone_render(void *data,
 
       /* If pointer is a mouse, then automatically follow
        * mouse focus from entries to sidebar (and vice versa) */
-      if (ozone->pointer.type == MENU_POINTER_MOUSE)
+      if (pointer_in_body && ozone->pointer.type == MENU_POINTER_MOUSE)
       {
          /* Following the pointer moves focus, not the list: the
           * thumbnail bar comes and goes and rewraps every entry, but
@@ -13242,7 +13245,7 @@ static void ozone_render(void *data,
             }
          }
       }
-      else if (ozone->pointer.type == MENU_POINTER_TOUCHSCREEN)
+      else if (pointer_in_body && ozone->pointer.type == MENU_POINTER_TOUCHSCREEN)
       {
          if (       (pointer_in_sidebar)
                && (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)))
@@ -13371,9 +13374,7 @@ static void ozone_render(void *data,
          if (     (!(ozone->flags2 & OZONE_FLAG2_POINTER_IN_SIDEBAR))
                && first_entry_found
                && !last_entry_found
-               && VIDEO_POS_Y(ozone->pointer.pos) > ozone->dimensions.header_height
-               && VIDEO_POS_Y(ozone->pointer.pos) < (int)VIDEO_SCALE_H(dims)
-                     - ozone->dimensions.footer_height)
+               && pointer_in_body)
          {
             /* Check whether pointer is within the bounds
              * of the current entry */
@@ -13500,7 +13501,8 @@ static void ozone_render(void *data,
          if (     (ozone->flags2 & OZONE_FLAG2_POINTER_IN_SIDEBAR)
                && (ozone->flags  & OZONE_FLAG_CURSOR_IN_SIDEBAR)
                && first_category_found
-               && !last_category_found)
+               && !last_category_found
+               && pointer_in_body)
          {
             /* If pointer is within the bounds of the
              * current category, cache category index
