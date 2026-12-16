@@ -12372,14 +12372,15 @@ static void ozone_list_free(file_list_t *list, size_t a, size_t b)
    ozone_list_clear(list);
 }
 
-/* Distance one wheel notch moves a list. Three rows is what
- * desktops settled on, and it stays legible: a row of context is
- * left behind on every notch. */
+/* Three row strides per notch. Cover cards can grow with their title
+ * and metadata fonts, so use the measured card height in that mode. */
 static float ozone_get_wheel_step(ozone_handle_t *ozone, bool sidebar)
 {
    if (sidebar)
       return 3.0f * (float)(ozone->dimensions.sidebar_entry_height
             + ozone->dimensions.sidebar_entry_padding_vertical);
+   if (ozone->cover_list && ozone->cover_row_height)
+      return 3.0f * (float)ozone->cover_row_height;
    return 3.0f * (float)(ozone->dimensions.entry_height
          + ozone->dimensions.spacer_1px);
 }
