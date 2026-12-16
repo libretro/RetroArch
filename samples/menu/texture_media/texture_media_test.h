@@ -924,6 +924,11 @@ int main(int argc,char **argv)
                float limit = materialui_get_scroll_y_max(viewer,
                      VIDEO_SCALE_H(viewer->last_dims), disp_get_ptr()->header_height);
                size_t selection = menu_st->selection_ptr;
+               CHECK("a window shorter than its header has no negative list height",
+                     materialui_list_view_height(viewer, 16, 32) == 0.0f
+                     && materialui_get_scroll_y_max(viewer, 16, 32) == viewer->content_height);
+               CHECK("a list that fits after resize has no scroll range",
+                     materialui_get_scroll_y_max(viewer, 65535, 0) == 0.0f);
                viewer->scroll_y = 0.0f;
                CHECK("outward wheel at the top leaves the list at rest",
                      materialui_wheel_scroll(viewer, -1)

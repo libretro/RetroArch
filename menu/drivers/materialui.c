@@ -3971,6 +3971,15 @@ static void (*materialui_compute_entries_box)(
  * materialui_compute_entries_box() END
  * ============================== */
 
+/* During resize the bars may briefly occupy the entire window. */
+static INLINE float materialui_list_view_height(const materialui_handle_t *mui,
+      unsigned height, unsigned header_height)
+{
+   float available = (float)height - (float)header_height
+         - (float)VIDEO_SCALE_H(mui->nav_bar_layout_dims) - (float)mui->status_bar.height;
+   return available > 0.0f ? available : 0.0f;
+}
+
 /* Compute the scroll value depending on the highlighted entry */
 static float materialui_get_scroll(materialui_handle_t *mui,
       gfx_display_t *p_disp)
@@ -4000,8 +4009,7 @@ static float materialui_get_scroll(materialui_handle_t *mui,
    /* Get the vertical midpoint of the actual
     * list view - i.e. account for header +
     * navigation bar */
-   view_centre = (float)(height - header_height - VIDEO_SCALE_H(mui->nav_bar_layout_dims) -
-         mui->status_bar.height) / 2.0f;
+   view_centre = materialui_list_view_height(mui, height, header_height) / 2.0f;
 
    /* Get the vertical midpoint of the currently
     * selected entry */
@@ -4067,9 +4075,8 @@ static INLINE float materialui_get_scroll_y_max(
       materialui_handle_t *mui, unsigned height,
       unsigned header_height)
 {
-   float scroll_y_max = mui->content_height - (float)height +
-         (float)header_height + (float)VIDEO_SCALE_H(mui->nav_bar_layout_dims) +
-         (float)mui->status_bar.height;
+   float scroll_y_max = mui->content_height
+         - materialui_list_view_height(mui, height, header_height);
 
    return (scroll_y_max > 0.0f) ? scroll_y_max : 0.0f;
 }
@@ -5121,11 +5128,6 @@ static void materialui_render(void *data,
    if (   !list_drag_active
        && (!(mui->flags & MUI_FLAG_OVERSCROLL_ACTIVE)))
       mui->scroll_y = materialui_clamp_scroll(mui->scroll_y, scroll_y_max);
-
-   if (   !list_drag_active
-       && (!(mui->flags & MUI_FLAG_OVERSCROLL_ACTIVE))
-       && (mui->content_height < (dims_h - header_height - VIDEO_SCALE_H(mui->nav_bar_layout_dims) - mui->status_bar.height)))
-      mui->scroll_y = 0.0f;
 
    /* Loop over all entries */
    mui->first_onscreen_entry = 0;
