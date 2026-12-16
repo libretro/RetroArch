@@ -2533,6 +2533,27 @@ static bool materialui_reserve_playlist_icon(const materialui_node_t *node)
             && node->icon_texture_index == MUI_TEXTURE_PLAYLIST);
 }
 
+/* An inline preview replaces the file icon. Keep its column even
+ * before either texture is ready, including on unselected rows. */
+static bool materialui_reserve_inline_preview(const materialui_handle_t *mui,
+      unsigned type, const char *path)
+{
+   if (!(mui->flags & MUI_FLAG_IS_FILE_LIST) || mui->browser_pane_width
+         || !mui->browser_thumbnails_enabled)
+      return false;
+
+   if (type == FILE_TYPE_IMAGE || type == FILE_TYPE_IMAGEVIEWER)
+      return true;
+   if (type == FILE_TYPE_MOVIE || type == FILE_TYPE_PLAIN)
+   {
+      enum image_type_enum media = image_texture_get_type(path);
+      if (media == IMAGE_TYPE_MP4 || media == IMAGE_TYPE_WEBM)
+         return true;
+   }
+   return (type == FILE_TYPE_MUSIC || type == FILE_TYPE_PLAIN)
+         && task_image_art_path(path) && menu_media_music_supported(path);
+}
+
 static uintptr_t materialui_get_playlist_icon(
       materialui_handle_t *mui, unsigned texture_index)
 {
@@ -3718,6 +3739,10 @@ static void materialui_compute_entries_box_default(
          default:
             break;
       }
+
+      if (!has_icon)
+         has_icon = materialui_reserve_inline_preview(mui,
+               list->list[i].type, list->list[i].path);
 
       num_sublabel_lines = materialui_count_sublabel_lines(
             mui, usable_width, i, has_icon, i == menu_st->selection_ptr);
@@ -5891,7 +5916,9 @@ static void materialui_render_menu_entry_default(
       usable_width -= mui->icon_size;
    }
    else if (!(entry->flags & MENU_ENTRY_FLAG_CHECKED)
-         && materialui_reserve_playlist_icon(node))
+         && (materialui_reserve_playlist_icon(node)
+            || materialui_reserve_inline_preview(mui, entry_type,
+               *entry->path ? entry->path : entry_label)))
    {
       entry_margin += mui->icon_size;
       usable_width -= mui->icon_size;

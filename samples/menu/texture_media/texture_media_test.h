@@ -1113,6 +1113,23 @@ int main(int argc,char **argv)
    CHECK("browser thumbnail resolves in default list view",*viewer->browser_path);
    CHECK("disabled previews defer the movie request",
          viewer->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
+   {
+      unsigned pane = viewer->browser_pane_width;
+      viewer->browser_pane_width = 0;
+      CHECK("disabled inline previews leave the label margin alone",
+            !materialui_reserve_inline_preview(viewer, FILE_TYPE_MOVIE, "clip.mp4"));
+      viewer->browser_thumbnails_enabled = true;
+      CHECK("compact media rows reserve their preview column before upload",
+            materialui_reserve_inline_preview(viewer, FILE_TYPE_MOVIE, "clip.mp4")
+            && materialui_reserve_inline_preview(viewer, FILE_TYPE_PLAIN, "clip.webm")
+            && materialui_reserve_inline_preview(viewer, FILE_TYPE_IMAGEVIEWER, "photo.png")
+            && !materialui_reserve_inline_preview(viewer, FILE_TYPE_PLAIN, "notes.txt")
+            && !materialui_reserve_inline_preview(viewer, FILE_TYPE_DIRECTORY, "clip.mp4"));
+      viewer->browser_pane_width = 320;
+      CHECK("a separate preview pane needs no inline column",
+            !materialui_reserve_inline_preview(viewer, FILE_TYPE_MOVIE, "clip.mp4"));
+      viewer->browser_pane_width = pane;
+   }
    /* Simulate scrolling the selected movie above the viewport. */
    viewer->first_onscreen_entry = viewer->last_onscreen_entry =
          menu_st->selection_ptr + 1;
