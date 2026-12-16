@@ -27,6 +27,26 @@ static void (fastcall *co_swap)(cothread_t, cothread_t) = 0;
 
 /* ABI: fastcall */
 static unsigned char co_swap_function[] = {
+#ifdef _WIN32
+  /* the thread's SEH chain head, stack base and limit and deallocation
+   * stack are each cothread's own */
+  0x64, 0xa1, 0x00, 0x00, 0x00, 0x00, /* mov eax,fs:[0x000]  */
+  0x89, 0x42, 0x14,                   /* mov [edx+0x14],eax  */
+  0x64, 0xa1, 0x04, 0x00, 0x00, 0x00, /* mov eax,fs:[0x004]  */
+  0x89, 0x42, 0x18,                   /* mov [edx+0x18],eax  */
+  0x64, 0xa1, 0x08, 0x00, 0x00, 0x00, /* mov eax,fs:[0x008]  */
+  0x89, 0x42, 0x1c,                   /* mov [edx+0x1c],eax  */
+  0x64, 0xa1, 0x0c, 0x0e, 0x00, 0x00, /* mov eax,fs:[0xe0c]  */
+  0x89, 0x42, 0x20,                   /* mov [edx+0x20],eax  */
+  0x8b, 0x41, 0x14,                   /* mov eax,[ecx+0x14]  */
+  0x64, 0xa3, 0x00, 0x00, 0x00, 0x00, /* mov fs:[0x000],eax  */
+  0x8b, 0x41, 0x18,                   /* mov eax,[ecx+0x18]  */
+  0x64, 0xa3, 0x04, 0x00, 0x00, 0x00, /* mov fs:[0x004],eax  */
+  0x8b, 0x41, 0x1c,                   /* mov eax,[ecx+0x1c]  */
+  0x64, 0xa3, 0x08, 0x00, 0x00, 0x00, /* mov fs:[0x008],eax  */
+  0x8b, 0x41, 0x20,                   /* mov eax,[ecx+0x20]  */
+  0x64, 0xa3, 0x0c, 0x0e, 0x00, 0x00, /* mov fs:[0xe0c],eax  */
+#endif
   0x89, 0x22,         /* mov [edx],esp      */
   0x8b, 0x21,         /* mov esp,[ecx]      */
   0x58,               /* pop eax            */
@@ -68,6 +88,46 @@ static void crash(void)
    assert(0); /* called only if cothread_t entrypoint returns */
 }
 
+#ifdef _WIN32
+/* An SEH registration record, as the thread's chain links them */
+struct co_seh_record
+{
+   struct co_seh_record *next;
+   void *handler;
+};
+
+#define CO_SEH_END ((struct co_seh_record*)(long)-1)
+
+static struct co_seh_record *co_seh_head(void)
+{
+   struct co_seh_record *head;
+#if defined(_MSC_VER)
+   __asm mov eax, fs:[0]
+   __asm mov head, eax
+#else
+   __asm__ __volatile__("movl %%fs:0, %0" : "=r"(head));
+#endif
+   return head;
+}
+
+/* A new cothread's SEH chain ends as the thread's does, in a record on
+ * its own stack: the dispatcher refuses a record outside the stack's
+ * bounds, and SEHOP wants the chain's last handler the system's own. */
+static long *co_seh_chain(long *top)
+{
+   struct co_seh_record *last = co_seh_head();
+   struct co_seh_record *end;
+
+   while (last && last != CO_SEH_END && last->next != CO_SEH_END)
+      last = last->next;
+   top         -= 2;
+   end          = (struct co_seh_record*)top;
+   end->next    = CO_SEH_END;
+   end->handler = (last && last != CO_SEH_END) ? last->handler : NULL;
+   return top;
+}
+#endif
+
 cothread_t co_active(void)
 {
    if (!co_active_handle)
@@ -93,6 +153,14 @@ cothread_t co_create(unsigned int size, void (*entrypoint)(void))
    if ((handle = (cothread_t)malloc(size)))
    {
       long *p        = (long*)((char*)handle + size); /* seek to top of stack */
+#ifdef _WIN32
+      long *seh      = co_seh_chain(p);
+      ((long*)handle)[5] = (long)seh;                 /* SEH chain */
+      ((long*)handle)[6] = (long)p;                   /* stack base */
+      ((long*)handle)[7] = (long)((char*)handle + 256); /* stack limit */
+      ((long*)handle)[8] = (long)handle;              /* deallocation stack */
+      p              = seh;
+#endif
       *--p           = (long)crash;                   /* crash if entrypoint returns */
       *--p           = (long)entrypoint;              /* start of function */
       *(long*)handle = (long)p;                       /* stack pointer */
