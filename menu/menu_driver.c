@@ -1943,6 +1943,7 @@ static void menu_input_window_fb_point(const gfx_display_t *p_disp,
 MENU_NOINLINE static void menu_input_get_mouse_hw_state(
       gfx_display_t *p_disp,
       menu_handle_t *menu,
+      bool mouse_poll_paused,
       bool menu_mouse_enable,
       bool input_overlay_enable,
       bool overlay_active,
@@ -1951,6 +1952,7 @@ MENU_NOINLINE static void menu_input_get_mouse_hw_state(
    struct menu_state *menu_st      = &menu_driver_state;
    /* where the mouse last was: one word, one compare */
    static uint32_t last_pos        = MENU_MOUSE_POS_NONE;
+   static unsigned ignored_buttons = 0;
    uint32_t now_pos                = 0;
    int x                           = 0;
    int y                           = 0;
@@ -2060,6 +2062,18 @@ MENU_NOINLINE static void menu_input_get_mouse_hw_state(
                             | MENU_INP_PTR_FLG_ACTIVE
                              );
    }
+
+   /* Filter held buttons before detecting activity so neither the
+    * hold nor its release takes focus from touch. Motion and wheel
+    * activity remain independent. */
+   if (mouse_poll_paused)
+   {
+      ignored_buttons = MENU_INP_PTR_FLG_PRESS_SELECT | MENU_INP_PTR_FLG_PRESS_CANCEL;
+      last_select_pressed = false;
+      last_cancel_pressed = false;
+   }
+   ignored_buttons &= hw_state->flags;
+   hw_state->flags &= ~ignored_buttons;
 
    is_select_pressed    = ((hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT) > 0);
    is_cancel_pressed    = ((hw_state->flags & MENU_INP_PTR_FLG_PRESS_CANCEL) > 0);
@@ -6104,7 +6118,6 @@ unsigned menu_event(
    static retro_time_t list_last_us                = 0;
    static bool list_started                        = false;
    static bool holding                             = false;
-   static unsigned ignored_mouse_buttons           = 0;
    static unsigned ignored_touch_buttons           = 0;
    static bool mouse_poll_paused                   = false;
    static bool touch_overlaps_click                = false;
@@ -6262,6 +6275,7 @@ unsigned menu_event(
          menu_input_get_mouse_hw_state(
                p_disp,
                menu,
+               mouse_poll_paused,
                menu_mouse_enable,
                input_overlay_enable,
                overlay_active,
@@ -6280,15 +6294,6 @@ unsigned menu_event(
                pointer_enabled,
                input_touch_scale,
                &touchscreen_hw_state);
-
-      /* Ignore buttons held across resume on their own device.
-       * A global inhibit would also swallow fresh presses from
-       * the other device. Each button becomes usable on release. */
-      if (mouse_poll_paused)
-         ignored_mouse_buttons = MENU_INP_PTR_FLG_PRESS_SELECT
-                               | MENU_INP_PTR_FLG_PRESS_CANCEL;
-      ignored_mouse_buttons &= mouse_hw_state.flags;
-      mouse_hw_state.flags  &= ~ignored_mouse_buttons;
 
       if (touch_poll_paused)
          ignored_touch_buttons = touchscreen_hw_state.flags

@@ -726,6 +726,24 @@ static void lane_touch_after_mouse_drag(void)
    frames(10);
    CHECK(stack_depth() == depth, "resuming the mouse turned a drag into a tap");
 
+   /* A stationary mouse must not switch away from touch controls
+    * just because a button was down when polling resumed. */
+   settings->bools.menu_mouse_enable = false;
+   held.left = true;
+   frames(3);
+   settings->bools.menu_mouse_enable = true;
+   frames(3);
+   CHECK(pointer->type == MENU_POINTER_TOUCHSCREEN,
+         "ignored mouse button stole touch focus");
+   held.left = false;
+   frames(3);
+   CHECK(pointer->type == MENU_POINTER_TOUCHSCREEN,
+         "ignored mouse release stole touch focus");
+   held.x += 8;
+   frames(3);
+   CHECK(pointer->type == MENU_POINTER_MOUSE,
+         "real mouse movement did not restore mouse focus");
+
    /* A finger held across touch resume must not inhibit the mouse. */
    CHECK(point_at(0) && point_at((unsigned)row),
          "could not target Settings before touch resume");
