@@ -6509,6 +6509,7 @@ static void ozone_compute_entries_position(ozone_handle_t *ozone,
          && selection_buf->list[0].type == FILE_TYPE_RPL_ENTRY;
    if (ozone->cover_list)
    {
+      ozone->flags &= ~OZONE_FLAG_EMPTY_PLAYLIST;
       ozone->cover_row_height = VIDEO_PX(160 * ozone->last_scale_factor);
       if (ozone->cover_row_height < (unsigned)ozone->dimensions.entry_height)
          ozone->cover_row_height = ozone->dimensions.entry_height;

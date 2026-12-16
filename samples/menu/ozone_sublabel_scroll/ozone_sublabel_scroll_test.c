@@ -655,6 +655,20 @@ int main(int argc, char *argv[])
                   "short window allocates offscreen artwork", 0, 0);
             ozone->last_dims = saved_dims;
          }
+         {
+            size_t saved_selection = menu_st->selection_ptr;
+            unsigned saved_remember = config_get_ptr()->uints.menu_remember_selection;
+            ozone->flags |= OZONE_FLAG_CURSOR_IN_SIDEBAR
+                  | OZONE_FLAG_EMPTY_PLAYLIST | OZONE_FLAG_NEED_COMPUTE;
+            config_get_ptr()->uints.menu_remember_selection = MENU_REMEMBER_SELECTION_OFF;
+            render();
+            ozone_parse_menu_entry_action(ozone, false, false, MENU_ACTION_RIGHT);
+            CHECK(!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR),
+                  "new cover entries retain empty state and block sidebar entry", 0, 0);
+            config_get_ptr()->uints.menu_remember_selection = saved_remember;
+            ozone->flags &= ~(OZONE_FLAG_CURSOR_IN_SIDEBAR | OZONE_FLAG_EMPTY_PLAYLIST);
+            menu_st->selection_ptr = saved_selection;
+         }
          ozone->cover_list = false;
          ozone_update_covers(ozone, entries(), menu_st, config_get_ptr());
          for (idx = 0; idx < entries()->size; idx++)
