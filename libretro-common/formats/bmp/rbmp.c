@@ -23,7 +23,7 @@
 /* rbmp -- BMP decoder (modified version of stb_image's BMP sources).
  *
  * What it implements: Windows BMP with core (12-byte) and
- * BITMAPINFOHEADER/V4/V5 (40/56/108/124-byte) headers, 1/4/8-bit
+ * BITMAPINFOHEADER/V2/V3/V4/V5 (40/52/56/108/124-byte) headers, 1/4/8-bit
  * palettised (4/8-bit also RLE4/RLE8 compressed), 16-bit with
  * arbitrary channel bitfields, and 24/32-bit
  * images, top-down and bottom-up row order, with all-alpha-zero
@@ -436,7 +436,7 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
    hsz    = (uint32_t)RBMP_GET32LE(s);
 
    /* BMP type not supported? */
-   if (hsz != 12 && hsz != 40 && hsz != 56 && hsz != 108 && hsz != 124)
+   if (hsz != 12 && hsz != 40 && hsz != 52 && hsz != 56 && hsz != 108 && hsz != 124)
       return false;
 
    if (hsz == 12)
@@ -506,18 +506,17 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
       rbmp_get16le(s);
       rbmp_get16le(s);
 
-      if (hsz == 40 || hsz == 56)
+      if (hsz == 40 || hsz == 52 || hsz == 56)
       {
-         /* BITMAPV3INFOHEADER (Photoshop's 565/4444 writer) carries
-          * the R/G/B/A masks inside the header, so nothing follows it
-          * before the pixels.  Only BITMAPINFOHEADER puts the three
-          * BI_BITFIELDS masks after the header. */
-         if (hsz == 56)
+         /* V2 embeds RGB masks; V3 also embeds alpha. Only the
+          * 40-byte header stores BI_BITFIELDS masks after the header. */
+         if (hsz >= 52)
          {
             mr = (uint32_t)RBMP_GET32LE(s);
             mg = (uint32_t)RBMP_GET32LE(s);
             mb = (uint32_t)RBMP_GET32LE(s);
-            ma = (uint32_t)RBMP_GET32LE(s);
+            if (hsz == 56)
+               ma = (uint32_t)RBMP_GET32LE(s);
          }
          if (bpp == 16 || bpp == 32)
          {

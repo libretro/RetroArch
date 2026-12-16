@@ -709,6 +709,101 @@ static int rows_decode(uint8_t *file, size_t len, bool rgba, size_t chunk,
    return rc;
 }
 
+static void test_v2_header(void)
+{
+   unsigned kind, td, rgba, mode, chunk, cases = 0, bad = 0;
+   static const unsigned depths[] = {16, 16, 32, 32, 24, 8};
+   static const unsigned chunks[] = {0, 1, 7};
+   for (kind = 0; kind < 6; kind++)
+      for (td = 0; td < 2; td++)
+         for (rgba = 0; rgba < 2; rgba++)
+            for (mode = 0; mode < 3; mode++)
+               for (chunk = 0; chunk < 3; chunk++)
+               {
+                  uint8_t file[128];
+                  uint32_t want[6], *out = NULL;
+                  unsigned bpp = depths[kind], off, stride, x, y, w = 0, h = 0;
+                  struct rows_seen seen;
+                  struct rbmp_rows rows;
+                  int rc;
+                  memset(file, 0, sizeof(file));
+                  off = make_bmp_hsz(file, 52, (uint16_t)bpp, kind < 3 ? 3 : 0);
+                  put32le(file + 18, 3);
+                  put32le(file + 22, td ? 0xFFFFFFFEu : 2);
+                  /* BI_RGB must ignore these deliberately incorrect masks. */
+                  put32le(file + 54, kind == 0 ? 0xF800 :
+                        (kind == 1 ? 0x7C00 : 0x000000FF));
+                  put32le(file + 58, kind == 0 ? 0x07E0 :
+                        (kind == 1 ? 0x03E0 : 0x0000FF00));
+                  put32le(file + 62, kind < 2 ? 0x001F : 0x00FF0000);
+                  if (bpp == 8)
+                  {
+                     for (x = 0; x < 3; x++)
+                        file[off + x * 4 + 2 - x] = 255;
+                     off += 12;
+                     put32le(file + 10, off);
+                     put32le(file + 46, 3);
+                  }
+                  stride = ((3 * bpp + 31) / 32) * 4;
+                  put32le(file + 2, off + stride * 2);
+                  for (y = 0; y < 2; y++)
+                     for (x = 0; x < 3; x++)
+                     {
+                        unsigned color = (x + y) % 3;
+                        unsigned dy = td ? y : 1 - y;
+                        unsigned shift = color == 1 ? 8 :
+                              ((color == 0) == (rgba != 0) ? 0 : 16);
+                        uint8_t *p = file + off + y * stride + x * (bpp / 8);
+                        want[dy * 3 + x] = 0xFF000000u | (255u << shift);
+                        if (bpp == 8)
+                           *p = (uint8_t)color;
+                        else if (bpp == 16)
+                           put16le(p, (uint16_t)(color == 0 ?
+                                 (kind == 0 ? 0xF800 : 0x7C00) :
+                                 (color == 1 ? (kind == 0 ? 0x07E0 : 0x03E0) : 0x001F)));
+                        else
+                        {
+                           p[kind == 2 ? color : 2 - color] = 255;
+                           if (bpp == 32)
+                              p[3] = kind == 2 ? 0xA5 : 0;
+                        }
+                     }
+                  memset(&seen, 0, sizeof(seen));
+                  seen.refuse = mode == 2;
+                  rows.size = seen_size;
+                  rows.done = seen_done;
+                  rows.user = &seen;
+                  if (rbmp_header_ready(file, off - 1)
+                        || !rbmp_header_ready(file, off))
+                     bad++;
+                  rc = rows_decode(file, off + stride * 2, rgba != 0,
+                        chunks[chunk], mode ? &rows : NULL, &out, &w, &h);
+                  if (rc != IMAGE_PROCESS_END || w != 3 || h != 2)
+                     bad++;
+                  else if (mode == 1)
+                  {
+                     if (out || seen.bad || seen.told != 2 || !seen.img)
+                        bad++;
+                     else
+                        for (x = 0; x < 6; x++)
+                        {
+                           uint8_t expected[4];
+                           put32le(expected, want[x]);
+                           if (memcmp(seen.img + x * 4, expected, 4))
+                              bad++;
+                        }
+                  }
+                  else if (!out || memcmp(out, want, sizeof(want)) || seen.told)
+                     bad++;
+                  free(out);
+                  free(seen.img);
+                  cases++;
+               }
+   failures += (int)bad;
+   printf("[%s] BMP V2 header: %u decodes, %u failures\n",
+         bad ? "ERROR" : "SUCCESS", cases, bad);
+}
+
 static void test_set_rows(void)
 {
    static const int kinds[] = { 4, 8, 16, 1616, 24, 32, 3232 };
@@ -1412,6 +1507,7 @@ int main(void)
    test_bgra32_byte_order();
    test_bitfields_40byte_header();
    test_bitfields_v3_header();
+   test_v2_header();
    test_bi_rgb_v5_header();
    test_short_rows_not_left_unwritten();
    test_set_rows();
