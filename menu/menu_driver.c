@@ -2005,7 +2005,9 @@ MENU_NOINLINE static void menu_input_get_mouse_hw_state(
       now_pos = view->mouse_pos;
       x       = VIDEO_POS_X(now_pos);
       y       = VIDEO_POS_Y(now_pos);
-      if (now_pos != last_pos)
+      /* Rebase after a polling gap. Motion while disabled must
+       * not take focus from the current input device. */
+      if (!mouse_poll_paused && now_pos != last_pos)
          hw_state->flags |= MENU_INP_PTR_FLG_ACTIVE;
    }
 

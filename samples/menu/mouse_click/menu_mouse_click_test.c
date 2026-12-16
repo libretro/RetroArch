@@ -739,6 +739,15 @@ static void lane_touch_after_mouse_drag(void)
    frames(3);
    CHECK(pointer->type == MENU_POINTER_TOUCHSCREEN,
          "ignored mouse release stole touch focus");
+
+   /* Movement while disabled is not a new mouse event on resume. */
+   settings->bools.menu_mouse_enable = false;
+   held.x -= 8;
+   frames(3);
+   settings->bools.menu_mouse_enable = true;
+   frames(3);
+   CHECK(pointer->type == MENU_POINTER_TOUCHSCREEN,
+         "mouse movement while disabled stole touch focus on resume");
    held.x += 8;
    frames(3);
    CHECK(pointer->type == MENU_POINTER_MOUSE,
