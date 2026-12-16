@@ -625,6 +625,16 @@ int main(int argc,char **argv)
             if (test_showing(viewer))
                test_action(viewer, MENU_ACTION_CANCEL);
             render(menu_st);
+            materialui_pointer_down(viewer, right / 4, y, 0, NULL, NULL, 0);
+            test_action(viewer, MENU_ACTION_OK);
+            CHECK("gamepad confirm opens the viewer during a list press",
+                  test_showing(viewer));
+            test_release(viewer, right / 4, y);
+            CHECK("the old list release preserves the gamepad viewer",
+                  test_showing(viewer));
+            if (test_showing(viewer))
+               test_action(viewer, MENU_ACTION_CANCEL);
+            render(menu_st);
             /* A cancelled press may never deliver its release. */
             materialui_pointer_down(viewer, right * 4 / 5, y, 0, NULL, NULL, 0);
             materialui_cancel_pointer_press(viewer);

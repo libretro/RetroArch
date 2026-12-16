@@ -783,7 +783,7 @@ typedef struct materialui_handle
    bool ignore_launch_press;
    bool pointer_press_active;
    bool pointer_press_in_preview;
-   bool preview_press_cancelled;
+   bool pointer_press_cancelled;
 
    /* Colour theme parameters */
    enum materialui_color_theme color_theme;
@@ -4243,12 +4243,9 @@ static bool materialui_end_scrollbar_drag(materialui_handle_t *mui)
 
 static void materialui_cancel_pointer_press(materialui_handle_t *mui)
 {
-   /* Keep a cancelled pane press identifiable until its late release
-    * or the next pointer-down, even across repeated disabled frames. */
-   if (mui->pointer_press_active && mui->pointer_press_in_preview)
-      mui->preview_press_cancelled = true;
-   else
-      mui->pointer_press_active = false;
+   /* Remember a cancelled press until release or the next pointer-down. */
+   if (mui->pointer_press_active)
+      mui->pointer_press_cancelled = true;
    mui->ignore_launch_press = false;
    mui->pointer_outside_list = false;
    mui->touch_feedback_alpha = 0.0f;
@@ -4821,7 +4818,8 @@ static void materialui_browser_update(materialui_handle_t *mui,
    }
    if (!directory || !*directory || !name || !*name)
    {
-      mui->preview_press_cancelled = true;
+      if (mui->pointer_press_in_preview)
+         mui->pointer_press_cancelled = true;
       if (*mui->browser_path)
       {
          gfx_thumbnail_reset(&mui->browser_thumbnail);
@@ -4837,7 +4835,8 @@ static void materialui_browser_update(materialui_handle_t *mui,
          || music_view != (mui->browser_thumbnail.music_player != NULL))
    {
       /* A redraw can replace the file between press and release. */
-      mui->preview_press_cancelled = true;
+      if (mui->pointer_press_in_preview)
+         mui->pointer_press_cancelled = true;
       /* The fading viewer shares the browser texture. Stop drawing
        * it before the next selection takes over that texture. */
       if (!(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
@@ -8514,10 +8513,9 @@ static void materialui_show_fullscreen_thumbnails(
 
    /* Enable fullscreen thumbnails */
    mui->fullscreen_thumbnail_selection = selection;
-   /* Confirm can open the viewer before a preview press ends.
-    * Its release still belongs to the browser. */
-   if (mui->pointer_press_active && mui->pointer_press_in_preview)
-      mui->preview_press_cancelled = true;
+   /* Confirm can open the viewer while a browser press is still held. */
+   if (mui->pointer_press_active)
+      materialui_cancel_pointer_press(mui);
    mui->flags                         |= MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS;
 }
 
@@ -12379,7 +12377,7 @@ static int materialui_pointer_down(void *userdata,
    /* Get initial pointer location and scroll position */
    mui->pointer_press_active = true;
    mui->pointer_press_in_preview = materialui_in_preview_pane(mui, x, y);
-   mui->preview_press_cancelled = !mui->browser_preview;
+   mui->pointer_press_cancelled = mui->pointer_press_in_preview && !mui->browser_preview;
    mui->pointer_start_pos      = VIDEO_POS_PACK(x, y);
    mui->pointer_start_scroll_y = mui->scroll_y;
 
@@ -12664,7 +12662,7 @@ static int materialui_pointer_up(void *userdata,
    if (mui->pointer_press_active)
    {
       mui->pointer_press_active = false;
-      if ((mui->pointer_press_in_preview && mui->preview_press_cancelled)
+      if (mui->pointer_press_cancelled
             || ((gesture == MENU_INPUT_GESTURE_TAP || gesture == MENU_INPUT_GESTURE_SHORT_PRESS)
                && mui->pointer_press_in_preview != materialui_in_preview_pane(mui, x, y)))
       {
