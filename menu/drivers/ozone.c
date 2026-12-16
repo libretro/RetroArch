@@ -12570,6 +12570,7 @@ static void ozone_cover_sublabel(ozone_cover_t *cover,
       const char *default_core, const char *default_name)
 {
    size_t len;
+   size_t system_len = 0;
    size_t core_size = sizeof(cover->sublabel);
    const char *core_name;
    const char *system = NULL;
@@ -12577,9 +12578,14 @@ static void ozone_cover_sublabel(ozone_cover_t *cover,
    if (!enabled || !entry)
       return;
    if (entry->db_name && *entry->db_name)
+   {
+      const char *extension;
       system = path_basename_nocompression(entry->db_name);
-   if (system && *system)
-      core_size -= MIN(strlen(system), sizeof(cover->sublabel) / 2) + 1;
+      extension = strrchr(system, '.');
+      system_len = extension ? (size_t)(extension - system) : strlen(system);
+   }
+   if (system_len)
+      core_size -= MIN(system_len, sizeof(cover->sublabel) / 2) + 1;
    core_name = ozone_playlist_core_name(entry, default_core, default_name);
    if (core_name)
    {
@@ -12592,13 +12598,12 @@ static void ozone_cover_sublabel(ozone_cover_t *cover,
       }
    }
    len = strlen(cover->sublabel);
-   if (system && *system && len + 1 < sizeof(cover->sublabel))
+   if (system_len && len + 1 < sizeof(cover->sublabel))
    {
       if (len)
          cover->sublabel[len++] = '\n';
-      utf8cpy(cover->sublabel + len, sizeof(cover->sublabel) - len,
-            system, sizeof(cover->sublabel) - len);
-      path_remove_extension(cover->sublabel + len);
+      utf8cpy(cover->sublabel + len,
+            MIN(system_len + 1, sizeof(cover->sublabel) - len), system, system_len);
    }
 }
 

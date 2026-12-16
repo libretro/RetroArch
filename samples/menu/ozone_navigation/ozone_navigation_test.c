@@ -319,6 +319,13 @@ static void check_cover_sublabel(void)
    ozone_cover_sublabel(&cover, &entry, true, NULL, NULL);
    CHECK(strlen(cover.sublabel) < sizeof(cover.sublabel),
          "long playlist metadata is not bounded");
+   memset(long_name, 'A', sizeof(long_name) - 1);
+   memcpy(long_name, "Nintendo.Test ", 14);
+   strlcpy(long_name + sizeof(long_name) - 5, ".lpl", 5);
+   entry.core_name = (char*)"Fixture Core";
+   ozone_cover_sublabel(&cover, &entry, true, NULL, NULL);
+   CHECK(strstr(cover.sublabel, "\nNintendo.Test ") != NULL,
+         "truncating a long system name removes its internal punctuation");
 }
 
 static void check_cover_wrap(ozone_handle_t *ozone)
