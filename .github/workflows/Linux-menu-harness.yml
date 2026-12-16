@@ -33,6 +33,8 @@ on:
       - 'samples/menu/menu_icon_ownership/**'
       - 'samples/menu/ozone_sublabel_scroll/**'
       - 'samples/menu/ozone_navigation/**'
+      - 'samples/menu/xmb_usability/**'
+      - 'samples/menu/rgui_media/build.py'
       - 'samples/menu/ozone_omarchy_theme/**'
       - 'gfx/gfx_display.c'
       - 'runloop.c'
@@ -90,6 +92,8 @@ on:
       - 'samples/menu/menu_icon_ownership/**'
       - 'samples/menu/ozone_sublabel_scroll/**'
       - 'samples/menu/ozone_navigation/**'
+      - 'samples/menu/xmb_usability/**'
+      - 'samples/menu/rgui_media/build.py'
       - 'samples/menu/ozone_omarchy_theme/**'
       - 'gfx/gfx_display.c'
       - 'runloop.c'
@@ -408,6 +412,14 @@ jobs:
           samples/menu/ozone_navigation/build.sh
           ./samples/menu/ozone_navigation/ozone_navigation_test
           make -C samples/menu/ozone_navigation clean
+
+      - name: Build and run xmb_usability_test
+        shell: bash
+        run: |
+          set -eu
+          samples/menu/xmb_usability/build.sh
+          ./samples/menu/xmb_usability/xmb_usability_test
+          make -C samples/menu/xmb_usability clean
 
       - name: Build and run ozone_omarchy_theme_test
         shell: bash

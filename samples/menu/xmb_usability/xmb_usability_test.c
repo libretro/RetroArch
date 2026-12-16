@@ -1,0 +1,340 @@
+/* Exercise XMB's shipping layout, rendering and input paths with a
+ * deterministic font and recording ticker. No window or wall clock. */
+#define gfx_animation_ticker_smooth xmb_test_ticker
+#define gfx_animation_ticker xmb_test_basic_ticker
+#define font_driver_get_message_width xmb_test_text_width
+#define gfx_display_draw_text_hp xmb_test_draw_text
+#define gfx_display_draw_quad xmb_test_draw_quad
+#include "../../../menu/drivers/xmb.c"
+#undef gfx_animation_ticker_smooth
+#undef gfx_animation_ticker
+#undef font_driver_get_message_width
+#undef gfx_display_draw_text_hp
+#undef gfx_display_draw_quad
+
+#include <stdio.h>
+#include "../../../retroarch.h"
+
+static unsigned failures;
+static unsigned label_pixels;
+static unsigned value_pixels;
+static unsigned label_characters;
+static unsigned value_characters;
+static unsigned info_calls;
+static unsigned reset_calls;
+static float measured_alpha;
+static unsigned quad_calls;
+static unsigned invalid_quads;
+
+#define CHECK(condition, message) do { \
+   if (!(condition)) { fprintf(stderr, "FAIL: %s\n", message); failures++; } \
+} while (0)
+
+int xmb_test_text_width(void *font, const char *text,
+      size_t length, float scale)
+{
+   (void)font;
+   (void)text;
+   return (int)(length * 12 * scale);
+}
+
+void xmb_test_draw_quad(gfx_display_t *display, void *data, unsigned video_dims,
+      int x, int y, unsigned dims, unsigned ref_dims, float *color, uintptr_t *texture)
+{
+   (void)display;
+   (void)data;
+   (void)x;
+   (void)y;
+   (void)color;
+   (void)texture;
+   quad_calls++;
+   if (!VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims) || ref_dims != video_dims)
+      invalid_quads++;
+}
+
+bool xmb_test_ticker(gfx_animation_ctx_ticker_smooth_t *ticker)
+{
+   if (string_is_equal(ticker->src_str, "selected-title"))
+      label_pixels = ticker->field_width;
+   if (string_is_equal(ticker->src_str, "setting-value"))
+      value_pixels = ticker->field_width;
+   strlcpy(ticker->dst_str, ticker->src_str, ticker->dst_str_len);
+   *ticker->x_offset = 0;
+   return true;
+}
+
+bool xmb_test_basic_ticker(gfx_animation_ctx_ticker_t *ticker)
+{
+   if (string_is_equal(ticker->str, "selected-title"))
+      label_characters = ticker->len;
+   if (string_is_equal(ticker->str, "setting-value"))
+      value_characters = ticker->len;
+   strlcpy(ticker->s, ticker->str, ticker->s_len);
+   return true;
+}
+
+void xmb_test_draw_text(const font_data_t *font, const char *text,
+      float x, float y, unsigned dims, uint32_t color, const float *rgba,
+      enum text_alignment align, float scale, bool shadows,
+      float shadow_offset, bool outside)
+{
+   (void)font;
+   (void)x;
+   (void)y;
+   (void)dims;
+   (void)color;
+   (void)align;
+   (void)scale;
+   (void)shadows;
+   (void)shadow_offset;
+   (void)outside;
+   if (string_is_equal(text, "selected-title"))
+      measured_alpha = rgba[3];
+}
+
+static int xmb_test_info(unsigned type, const char *label)
+{
+   (void)type;
+   (void)label;
+   info_calls++;
+   return 0;
+}
+
+static int xmb_test_reset(const char *path, const char *label,
+      unsigned type, size_t index, size_t entry_index)
+{
+   (void)path;
+   (void)label;
+   (void)type;
+   (void)index;
+   (void)entry_index;
+   reset_calls++;
+   return 0;
+}
+
+static size_t xmb_test_value(file_list_t *list, unsigned *spacing,
+      unsigned type, unsigned index, const char *label, char *value,
+      size_t value_length, const char *path, char *newpath, size_t path_length)
+{
+   (void)list;
+   (void)spacing;
+   (void)type;
+   (void)index;
+   (void)label;
+   strlcpy(newpath, path, path_length);
+   return strlcpy(value, "setting-value", value_length);
+}
+
+static void xmb_test_memory(xmb_handle_t *xmb, file_list_t *list)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   struct item_file moved;
+
+   xmb_tab_remember_selection(xmb, list, 0);
+   moved = list->list[0];
+   list->list[0] = list->list[1];
+   list->list[1] = moved;
+   menu_st->selection_ptr = 0;
+   xmb_tab_set_selection(xmb);
+   CHECK(menu_st->selection_ptr == 1, "reordering must preserve the selected item");
+
+   /* Reordering categories must not transfer a selection to another tab. */
+   xmb->tabs[0] = XMB_SYSTEM_TAB_SETTINGS;
+   xmb->tabs[1] = XMB_SYSTEM_TAB_MAIN;
+   xmb->categories_selection_ptr = 1;
+   menu_st->selection_ptr = 0;
+   xmb_tab_set_selection(xmb);
+   CHECK(menu_st->selection_ptr == 1, "system tab identity must survive reordering");
+
+   xmb->categories_selection_ptr = 2;
+   file_list_append(&xmb->horizontal_list, "a.lpl", "", 0, 0, 0);
+   file_list_append(&xmb->horizontal_list, "b.lpl", "", 0, 0, 0);
+   xmb_tab_remember_selection(xmb, list, 0);
+   moved = xmb->horizontal_list.list[0];
+   xmb->horizontal_list.list[0] = xmb->horizontal_list.list[1];
+   xmb->horizontal_list.list[1] = moved;
+   xmb->categories_selection_ptr = 3;
+   menu_st->selection_ptr = 1;
+   xmb_tab_set_selection(xmb);
+   CHECK(menu_st->selection_ptr == 0, "playlist identity must survive reordering");
+
+   xmb->categories_selection_ptr = 1;
+   list->size = 1;
+   xmb_tab_set_selection(xmb);
+   CHECK(menu_st->selection_ptr == 0, "removed content must use a valid fallback");
+   list->size = 2;
+}
+
+static void xmb_test_render(xmb_handle_t *xmb, file_list_t *list)
+{
+   xmb_node_t node;
+   xmb_draw_ctx_t ctx;
+   video_frame_info_t video;
+   menu_file_list_cbs_t cbs;
+   float color[16] = {0};
+   unsigned narrow;
+
+   memset(&node, 0, sizeof(node));
+   memset(&ctx, 0, sizeof(ctx));
+   memset(&video, 0, sizeof(video));
+   memset(&cbs, 0, sizeof(cbs));
+   node.alpha = 0.6f;
+   node.label_alpha = 0.8f;
+   node.y = 235.0f;
+   list->list[1].userdata = &node;
+   list->list[1].actiondata = &cbs;
+   cbs.action_get_value = xmb_test_value;
+   ctx.xmb = xmb;
+   ctx.list = list;
+   ctx.menu_st = menu_state_get_ptr();
+   ctx.p_anim = anim_get_ptr();
+   ctx.video_info = &video;
+   ctx.color = color;
+   xmb->assets_missing = true;
+   xmb->alpha = xmb->alpha_list = 1.0f;
+   xmb->last_scale_factor = 1.0f;
+   xmb->margins_screen_left = 20;
+   xmb->margins_screen_top = 20;
+   xmb->margins_label_left = 10;
+   xmb->margins_setting_left = 200;
+   xmb->icon_spacing_horizontal = 50;
+   xmb->icon_spacing_vertical = 32;
+   xmb->icon_size = 32;
+   xmb->font_size = 20;
+   xmb->font2_size = 16;
+   xmb->font_glyph_width = xmb->font2_glyph_width = 12;
+   xmb->items_passive_alpha = 0.75f;
+   video.menu.flags = VIDEO_MENU_FLAG_TICKER_SMOOTH;
+   video.menu.xmb_vertical_fade_factor = 100;
+   ctx.video_dims = VIDEO_SCALE_PACK(400, 240);
+   xmb_draw_item(&ctx, 1, 0);
+   CHECK(node.alpha == 0.6f && node.label_alpha == 0.8f,
+         "drawing must not write animation subjects");
+   CHECK(measured_alpha > 0 && measured_alpha < node.label_alpha,
+         "edge fading must still affect rendered text");
+   CHECK(label_pixels == 212, "label must stop before setting value with a gap");
+   CHECK(value_pixels == 112, "value must fit remaining screen width");
+   narrow = value_pixels;
+   ctx.video_dims = VIDEO_SCALE_PACK(640, 240);
+   xmb_draw_item(&ctx, 1, 0);
+   CHECK(value_pixels == narrow + 240, "wider viewport must expand the value field");
+   xmb->margins_setting_left = 600;
+   xmb_draw_item(&ctx, 1, 0);
+   CHECK(value_pixels == 0, "offscreen value width must clamp without wrapping");
+   ctx.content_height = 200;
+   CHECK(xmb_draw_item(&ctx, 1, 0) == -1, "rows must not draw behind the control legend");
+   ctx.content_height = 0;
+   ctx.video_dims = VIDEO_SCALE_PACK(400, 240);
+   xmb->margins_setting_left = 200;
+   video.menu.flags = 0;
+   xmb_draw_item(&ctx, 1, 0);
+   CHECK(label_characters == 17 && value_characters == 9,
+         "basic ticker must derive its character budget from pixel bounds");
+   xmb->font_glyph_width = 24;
+   xmb_draw_item(&ctx, 1, 0);
+   CHECK(label_characters == 8 && value_characters == 4,
+         "wide glyphs must receive a conservative basic ticker budget");
+   list->list[1].userdata = NULL;
+   list->list[1].actiondata = NULL;
+}
+
+static void xmb_test_actions(xmb_handle_t *xmb, file_list_t *list)
+{
+   xmb_action_bar_t bar;
+   static menu_entry_t entry;
+   menu_file_list_cbs_t cbs;
+   rarch_setting_t setting;
+   video_frame_info_t video;
+   struct menu_state *menu_st = menu_state_get_ptr();
+
+   memset(&entry, 0, sizeof(entry));
+   memset(&cbs, 0, sizeof(cbs));
+   memset(&setting, 0, sizeof(setting));
+   cbs.action_info = xmb_test_info;
+   cbs.action_start = xmb_test_reset;
+   cbs.setting = &setting;
+   setting.type = ST_UINT;
+   menu_st->selection_ptr = 0;
+   list->list[0].actiondata = &cbs;
+   xmb->last_dims = VIDEO_SCALE_PACK(320, 240);
+   xmb->pointer.type = MENU_POINTER_DISABLED;
+   xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
+   CHECK(bar.count == 1 && bar.actions[0] == MENU_ACTION_INFO,
+         "small screens must expose Info without inline descriptions");
+   xmb->is_playlist = true;
+   xmb->show_thumbnails = true;
+   CHECK(xmb_parse_menu_entry_action(xmb, MENU_ACTION_INFO) == MENU_ACTION_INFO
+         && xmb->show_thumbnails, "compact controller Info must open details");
+   xmb->is_playlist = false;
+   config_get_ptr()->bools.menu_disable_info_button = true;
+   xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
+   CHECK(bar.count == 0, "disabled Info preference must be respected");
+   config_get_ptr()->bools.menu_disable_info_button = false;
+   xmb->pointer.type = MENU_POINTER_TOUCHSCREEN;
+   xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
+   CHECK(bar.count == 4 && bar.actions[3] == MENU_ACTION_START,
+         "settings must expose an explicit Reset command");
+   memset(&video, 0, sizeof(video));
+   video.dims = xmb->last_dims;
+   video.menu.font_color_red = video.menu.font_color_green = video.menu.font_color_blue = 255;
+   xmb->pointer.pos = VIDEO_POS_PACK(4, bar.y + 4);
+   xmb_draw_action_bar(xmb, &video, NULL, disp_get_ptr());
+   CHECK(quad_calls == 5 && invalid_quads == 0,
+         "legend backdrop and focus frame must use valid packed geometry");
+   xmb->drag_mode = XMB_DRAG_NONE;
+   xmb_pointer_up(xmb, 160, 150, 0, MENU_INPUT_GESTURE_LONG_PRESS, &cbs, &entry, 0);
+   CHECK(info_calls == 1 && reset_calls == 0, "long press must show Info instead of resetting");
+   xmb_pointer_down(xmb, 280, bar.y + 2, 0, &cbs, &entry, 0);
+   CHECK(xmb->drag_mode == XMB_DRAG_NONE, "toolbar must not start a list drag");
+   xmb_pointer_up(xmb, 280, bar.y + 2, 0, MENU_INPUT_GESTURE_TAP, &cbs, &entry, 0);
+   CHECK(reset_calls == 1, "explicit Reset must dispatch the existing callback");
+   xmb_pointer_down(xmb, 280, bar.y + 2, 0, &cbs, &entry, 0);
+   xmb_pointer_up(xmb, 160, 150, 0, MENU_INPUT_GESTURE_TAP, &cbs, &entry, 0);
+   CHECK(reset_calls == 1 && info_calls == 1,
+         "releasing outside the pressed control must not activate a row");
+   xmb->show_fullscreen_thumbnails = true;
+   xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
+   CHECK(bar.count == 0, "artwork viewer must keep its own controls");
+   xmb->show_fullscreen_thumbnails = false;
+   list->list[0].actiondata = NULL;
+}
+
+int main(void)
+{
+   static menu_handle_t driver;
+   static menu_list_t lists;
+   static file_list_t list;
+   static file_list_t stack;
+   static file_list_t *selection[] = {&list};
+   static file_list_t *stacks[] = {&stack};
+   xmb_handle_t *xmb = (xmb_handle_t*)calloc(1, sizeof(*xmb));
+   struct menu_state *menu_st = menu_state_get_ptr();
+
+   CHECK(xmb != NULL, "allocate XMB fixture");
+   if (!xmb)
+      return 1;
+   retroarch_config_init();
+   lists.selection_buf = selection;
+   lists.selection_buf_size = 1;
+   lists.menu_stack = stacks;
+   lists.menu_stack_size = 1;
+   menu_st->entries.list = &lists;
+   menu_st->driver_data = &driver;
+   menu_st->userdata = xmb;
+   xmb->system_tab_end = 1;
+   xmb->tabs[0] = XMB_SYSTEM_TAB_MAIN;
+   xmb->tabs[1] = XMB_SYSTEM_TAB_SETTINGS;
+   file_list_append(&list, "selected-title", "", FILE_TYPE_PLAIN, 0, 0);
+   file_list_append(&list, "other-title", "", FILE_TYPE_PLAIN, 0, 0);
+   xmb_test_memory(xmb, &list);
+   xmb_test_render(xmb, &list);
+   xmb_test_actions(xmb, &list);
+   xmb_free(xmb);
+   free(xmb);
+   file_list_deinitialize(&list);
+   menu_st->entries.list = NULL;
+   menu_st->driver_data = NULL;
+   menu_st->userdata = NULL;
+   printf("xmb_usability: %u failures\n", failures);
+   return failures ? 1 : 0;
+}

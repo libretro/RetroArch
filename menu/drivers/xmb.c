@@ -352,6 +352,26 @@ enum xmb_drag_mode
    XMB_DRAG_VERTICAL
 };
 
+typedef struct
+{
+   char *category;
+   char *path;
+   char *label;
+   size_t selection;
+   unsigned system_tab;
+   unsigned type;
+} xmb_tab_selection_t;
+
+typedef struct
+{
+   int y;
+   int height;
+   unsigned count;
+   enum menu_action actions[4];
+   enum msg_hash_enums labels[4];
+   bool controller_hint;
+} xmb_action_bar_t;
+
 typedef struct xmb_handle
 {
    /* The ribbon's grid, drawn by the ribbon programs */
@@ -398,6 +418,7 @@ typedef struct xmb_handle
 #endif
    xmb_node_t netplay_tab_node;
    menu_input_pointer_t pointer;
+   enum menu_action pointer_bar_action;
    menu_media_controls_t media;
 
    /* Touch drag state for direction locking */
@@ -442,7 +463,7 @@ typedef struct xmb_handle
    size_t selection_ptr_old;
    size_t fullscreen_thumbnail_selection;
 
-   size_t tab_selection[XMB_TAB_MAX_LENGTH];
+   xmb_tab_selection_t *tab_selection[XMB_TAB_MAX_LENGTH];
 
    int depth;
    int old_depth;
@@ -453,6 +474,8 @@ typedef struct xmb_handle
    int osk_textbox_w;
    int osk_textbox_h;
    int wideglyph_width;
+   float font_glyph_width;
+   float font2_glyph_width;
    /* The string wideglyph_width was measured from, and the
     * font_driver generation it was measured at. A font rebuilt
     * underneath - a language switch picks a different face - moves
@@ -462,7 +485,6 @@ typedef struct xmb_handle
 
    unsigned categories_active_idx;
    unsigned categories_active_idx_old;
-   unsigned ticker_limit;
    /* The clock's width, at timedate_gen with timedate_font at
     * timedate_font_size; drawing thread only */
    unsigned timedate_gen;
@@ -641,6 +663,9 @@ typedef struct xmb_handle
     * menu_entry_t is 3872 bytes, and the frame measured 4312 where this
     * tree allows four thousand. One is looked at a time. */
    menu_entry_t render_entry;
+   /* Frame drawing borrows this until the next item, independently of
+    * pointer dispatch's scratch entry. */
+   menu_entry_t draw_entry;
 } xmb_handle_t;
 
 /* Constant color templates — safe to share across threads.
@@ -664,6 +689,8 @@ extern int action_switch_thumbnail(const char *path,
       const char *label, unsigned type, size_t idx);
 extern int action_delete_savestate(const char *path,
       const char *label, unsigned type, size_t idx);
+static void xmb_action_bar_layout(xmb_handle_t *xmb, unsigned dims,
+      xmb_action_bar_t *bar);
 static int xmb_menu_entry_action(void *userdata,
       menu_entry_t *entry, size_t i, enum menu_action action);
 static bool xmb_load_image(void *userdata, void *data,
@@ -3686,30 +3713,122 @@ static void xmb_list_switch_horizontal_list(xmb_handle_t *xmb,
    }
 }
 
+static xmb_tab_selection_t *xmb_tab_selection_get(
+      xmb_handle_t *xmb, bool create)
+{
+   unsigned i;
+   unsigned system_tab = xmb_get_system_tab(xmb,
+         (unsigned)xmb->categories_selection_ptr);
+   const char *category = "";
+   xmb_tab_selection_t **slot = NULL;
+
+   if (system_tab == UINT_MAX)
+   {
+      size_t horizontal = xmb->categories_selection_ptr - xmb->system_tab_end - 1;
+      if (horizontal >= xmb->horizontal_list.size)
+         return NULL;
+      category = xmb->horizontal_list.list[horizontal].path;
+      if (!category)
+         return NULL;
+   }
+   for (i = 0; i < XMB_TAB_MAX_LENGTH; i++)
+   {
+      xmb_tab_selection_t *saved = xmb->tab_selection[i];
+      if (!saved)
+      {
+         if (!slot)
+            slot = &xmb->tab_selection[i];
+      }
+      else if (saved->system_tab == system_tab
+            && string_is_equal(saved->category, category))
+         return saved;
+   }
+   if (!create || !slot)
+      return NULL;
+   *slot = (xmb_tab_selection_t*)calloc(1, sizeof(**slot));
+   if (*slot)
+   {
+      (*slot)->category = strdup(category);
+      if (!(*slot)->category)
+      {
+         free(*slot);
+         *slot = NULL;
+      }
+      else
+         (*slot)->system_tab = system_tab;
+   }
+   return *slot;
+}
+
+static void xmb_tab_remember_selection(xmb_handle_t *xmb,
+      const file_list_t *list, size_t selection)
+{
+   xmb_tab_selection_t *saved;
+   const char *path;
+   const char *label;
+   char *new_path, *new_label;
+
+   if (!list || selection >= list->size)
+      return;
+   saved = xmb_tab_selection_get(xmb, true);
+   if (!saved)
+      return;
+   path  = list->list[selection].path;
+   label = list->list[selection].label;
+   if (!path)
+      path = "";
+   if (!label)
+      label = "";
+   if (!string_is_equal(saved->path, path)
+         || !string_is_equal(saved->label, label))
+   {
+      new_path  = strdup(path);
+      new_label = strdup(label);
+      if (!new_path || !new_label)
+      {
+         free(new_path);
+         free(new_label);
+         return;
+      }
+      free(saved->path);
+      free(saved->label);
+      saved->path  = new_path;
+      saved->label = new_label;
+   }
+   saved->selection = selection;
+   saved->type      = list->list[selection].type;
+}
+
 static void xmb_tab_set_selection(void *data)
 {
    xmb_handle_t *xmb = (xmb_handle_t*)data;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   file_list_t *list = menu_st->entries.list
+         ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
+   xmb_tab_selection_t *saved = xmb ? xmb_tab_selection_get(xmb, false) : NULL;
+   size_t i, selection;
 
-   if (xmb)
+   if (!saved || !list || !list->size)
+      return;
+   selection = menu_entries_restorable_selection(list, saved->selection);
+   if (saved->path && saved->label)
    {
-      /* one slot per tab, for as many tabs as the array holds */
-      size_t tab_selection          =
-            (xmb->categories_selection_ptr < ARRAY_SIZE(xmb->tab_selection))
-            ? xmb->tab_selection[xmb->categories_selection_ptr]
-            : 0;
-      if (tab_selection)
+      /* Prefer the old position when duplicate content is present. */
+      for (i = 0; i < list->size; i++)
       {
-         struct menu_state *menu_st = menu_state_get_ptr();
-         menu_list_t *menu_list     = menu_st->entries.list;
-         /* a selection remembered from a longer list lands on its last
-          * entry */
-         if (menu_list)
-            tab_selection = menu_entries_restorable_selection(
-                  MENU_LIST_GET_SELECTION(menu_list, 0), tab_selection);
-         menu_st->selection_ptr     = tab_selection;
-         xmb_selection_pointer_changed(xmb, false);
+         size_t candidate = (i == 0) ? selection
+               : ((i <= selection) ? i - 1 : i);
+         if (list->list[candidate].type == saved->type
+               && string_is_equal(list->list[candidate].path, saved->path)
+               && string_is_equal(list->list[candidate].label, saved->label))
+         {
+            selection = candidate;
+            break;
+         }
       }
    }
+   menu_st->selection_ptr = selection;
+   xmb_selection_pointer_changed(xmb, false);
 }
 
 static void xmb_populate_dynamic_icons(xmb_handle_t *xmb)
@@ -5460,6 +5579,7 @@ typedef struct
    /* The output size, both axes in one word,
     * VIDEO_SCALE_PACK's layout. */
    unsigned                  video_dims;
+   unsigned                  content_height;
    bool                      shadows_enable;
 } xmb_draw_ctx_t;
 
@@ -5478,7 +5598,7 @@ XMB_NOINLINE static void xmb_draw_item_sublabel(
       enum gfx_animation_ticker_type menu_ticker_type,
       unsigned line_ticker_width,
       bool use_smooth_ticker,
-      bool show_entry_icons)
+      bool show_entry_icons, float label_alpha, float sublabel_width)
 {
    xmb_handle_t *xmb      = ctx->xmb;
    const video_frame_info_t *video_info = ctx->video_info;
@@ -5515,7 +5635,7 @@ XMB_NOINLINE static void xmb_draw_item_sublabel(
       line_ticker_smooth.font_scale           = 1.0f;
 
       line_ticker_smooth.field_dims           = VIDEO_SCALE_PACK(
-            xmb->font2_size * 0.5f * line_ticker_width,
+            (unsigned)sublabel_width,
             (xmb->icon_spacing_vertical * ((1 + xmb->under_item_offset) - xmb->active_item_factor)) -
                (xmb->margins_label_top * 3.5f) - xmb->under_item_offset);
 
@@ -5562,7 +5682,7 @@ XMB_NOINLINE static void xmb_draw_item_sublabel(
          entry_sublabel,
          sublabel_x,
          ticker_y_offset + sublabel_y,
-         1, node->label_alpha * xmb->alpha_list, TEXT_ALIGN_LEFT,
+         1, label_alpha * xmb->alpha_list, TEXT_ALIGN_LEFT,
          ctx->video_dims, xmb->font2);
 
    /* Draw top/bottom line fade effect, if required */
@@ -5573,7 +5693,7 @@ XMB_NOINLINE static void xmb_draw_item_sublabel(
          xmb_draw_text(shadows_enable, xmb, video_info,
                entry_sublabel_top_fade,
                sublabel_x, ticker_top_fade_y_offset + sublabel_y,
-               1, ticker_top_fade_alpha * node->label_alpha * xmb->alpha_list, TEXT_ALIGN_LEFT,
+               1, ticker_top_fade_alpha * label_alpha * xmb->alpha_list, TEXT_ALIGN_LEFT,
                ctx->video_dims, xmb->font2);
 
       if (     *entry_sublabel_bottom_fade
@@ -5581,7 +5701,7 @@ XMB_NOINLINE static void xmb_draw_item_sublabel(
          xmb_draw_text(shadows_enable, xmb, video_info,
                entry_sublabel_bottom_fade,
                sublabel_x, ticker_bottom_fade_y_offset + sublabel_y,
-               1, ticker_bottom_fade_alpha * node->label_alpha * xmb->alpha_list, TEXT_ALIGN_LEFT,
+               1, ticker_bottom_fade_alpha * label_alpha * xmb->alpha_list, TEXT_ALIGN_LEFT,
                ctx->video_dims, xmb->font2);
    }
 }
@@ -5608,7 +5728,7 @@ XMB_NOINLINE static int xmb_draw_item(
    unsigned                  height         = VIDEO_SCALE_H(video_dims);
    bool                      shadows_enable = ctx->shadows_enable;
 
-   menu_entry_t entry;
+   menu_entry_t *entry = &xmb->draw_entry;
    float icon_x, icon_y, label_offset, gfx_icon_x, gfx_icon_y, gfx_icon_height, gfx_icon_width;
    gfx_animation_ctx_ticker_t ticker;
    gfx_animation_ctx_ticker_smooth_t ticker_smooth;
@@ -5620,13 +5740,14 @@ XMB_NOINLINE static int xmb_draw_item(
    uintptr_t texture_switch            = 0;
    bool draw_text_value                = false;
    int extra_margins_setting_left      = 0;
-   unsigned ticker_limit               = ((xmb->use_ps3_layout) ? 37 : 37) * xmb->scale_mod[0];
-   unsigned line_ticker_width          = ((xmb->use_ps3_layout) ? 58 : 58) * xmb->scale_mod[3];
+   unsigned ticker_limit               = 0;
+   unsigned line_ticker_width          = 0;
+   float label_x, value_x, text_right, label_width, value_width;
+   float glyph_width, sublabel_width;
    xmb_node_t *node                    = (xmb_node_t*)list->list[i].userdata;
    bool use_smooth_ticker              = ((video_info->menu.flags & VIDEO_MENU_FLAG_TICKER_SMOOTH) ? true : false);
    enum gfx_animation_ticker_type menu_ticker_type
                                        = (enum gfx_animation_ticker_type)video_info->menu.ticker_type;
-   unsigned thumbnail_scale_factor     = video_info->menu.xmb_thumbnail_scale_factor;
    bool vertical_thumbnails            = ((video_info->menu.flags & VIDEO_MENU_FLAG_XMB_VERTICAL_THUMBNAILS) ? true : false);
    bool show_sublabels                 = ((video_info->menu.flags & VIDEO_MENU_FLAG_SHOW_SUBLABELS) ? true : false);
    bool show_entry_icons               = ((video_info->menu.flags & VIDEO_MENU_FLAG_XMB_ENTRY_ICONS) ? true : false);
@@ -5634,6 +5755,8 @@ XMB_NOINLINE static int xmb_draw_item(
    unsigned show_history_icons         = video_info->menu.playlist_show_history_icons;
    unsigned vertical_fade_factor       = video_info->menu.xmb_vertical_fade_factor;
    bool show_icon_thumbnail            = false;
+
+   float draw_alpha, label_alpha;
 
    /* Initial ticker configuration */
    if (use_smooth_ticker)
@@ -5656,6 +5779,9 @@ XMB_NOINLINE static int xmb_draw_item(
    if (!node)
       return 0;
 
+   draw_alpha  = node->alpha;
+   label_alpha = node->label_alpha;
+
    tmp[0] = '\0';
 
    icon_y = xmb->margins_screen_top + node->y + half_size;
@@ -5666,50 +5792,60 @@ XMB_NOINLINE static int xmb_draw_item(
    if (icon_y > height + xmb->icon_size)
       return -1;
 
+   if (ctx->content_height)
+   {
+      float row_bottom = xmb->margins_screen_top + node->y
+            + xmb->margins_label_top + xmb->font_size * 0.25f;
+      if (show_entry_icons && !xmb->assets_missing)
+         row_bottom = MAX(row_bottom, icon_y + half_size * node->zoom);
+      if (row_bottom > ctx->content_height)
+         return -1;
+   }
+
    icon_x = node->x + xmb->margins_screen_left + xmb->icon_spacing_horizontal - half_size;
 
    if (icon_x < -half_size || icon_x > width)
       return 0;
 
-   MENU_ENTRY_INITIALIZE(entry);
-   entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED
+   MENU_ENTRY_INITIALIZE((*entry));
+   entry->flags |= MENU_ENTRY_FLAG_PATH_ENABLED
                 | MENU_ENTRY_FLAG_LABEL_ENABLED
                 | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
                 | MENU_ENTRY_FLAG_VALUE_ENABLED
                 | MENU_ENTRY_FLAG_BASELINE_ENABLED;
    if (i == current)
-      entry.flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
-   menu_entry_get(&entry, 0, i, list, true);
-   entry_type               = entry.type;
+      entry->flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
+   menu_entry_get(entry, 0, i, list, true);
+   entry_type               = entry->type;
 
    if (entry_type == FILE_TYPE_CONTENTLIST_ENTRY)
    {
       /* Sized to the only thing that can ever be copied in here.
-       * entry.path is char[256]; PATH_MAX_LENGTH is 2048, and this
+       * entry->path is char[256]; PATH_MAX_LENGTH is 2048, and this
        * buffer sits in a frame that is entered once per visible entry
        * per frame. */
-      char entry_path[sizeof(entry.path)];
-      /* Source from entry.path so the copy never overlaps its own
+      char entry_path[sizeof(entry->path)];
+      /* Source from entry->path so the copy never overlaps its own
        * destination; fortified strlcpy() traps on overlap. */
-      fill_pathname(entry_path, path_basename(entry.path), "",
+      fill_pathname(entry_path, path_basename(entry->path), "",
             sizeof(entry_path));
       if (*entry_path)
-         strlcpy(entry.path, entry_path, sizeof(entry.path));
+         strlcpy(entry->path, entry_path, sizeof(entry->path));
    }
 
    /* Only show switch icons with bool type options */
-   if (show_switch_icons && entry.setting_type == ST_BOOL)
+   if (show_switch_icons && entry->setting_type == ST_BOOL)
    {
-      if (     string_is_equal(entry.value, msg_hash_to_str(MENU_ENUM_LABEL_DISABLED))
-            || string_is_equal(entry.value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF)))
+      if (     string_is_equal(entry->value, msg_hash_to_str(MENU_ENUM_LABEL_DISABLED))
+            || string_is_equal(entry->value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF)))
       {
          if (GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_SWITCH_OFF]))
             texture_switch  = GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_SWITCH_OFF]);
          else
             draw_text_value = true;
       }
-      else if (string_is_equal(entry.value, msg_hash_to_str(MENU_ENUM_LABEL_ENABLED))
-            || string_is_equal(entry.value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_ON)))
+      else if (string_is_equal(entry->value, msg_hash_to_str(MENU_ENUM_LABEL_ENABLED))
+            || string_is_equal(entry->value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_ON)))
       {
          if (GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_SWITCH_ON]))
             texture_switch  = GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_SWITCH_ON]);
@@ -5721,27 +5857,27 @@ XMB_NOINLINE static int xmb_draw_item(
    }
    else
    {
-      if (*entry.value)
+      if (*entry->value)
       {
          bool found = false;
-         if (string_is_equal(entry.value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MORE)))
+         if (string_is_equal(entry->value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MORE)))
             found   = (!show_entry_icons) ? false : true;
-         else if (string_starts_with_size(entry.value, "(", STRLEN_CONST("("))
-               && string_ends_with(entry.value, ")"))
+         else if (string_starts_with_size(entry->value, "(", STRLEN_CONST("("))
+               && string_ends_with(entry->value, ")"))
          {
             if (
-                     string_is_equal(entry.value, "(PRESET)")
-                  || string_is_equal(entry.value, "(SHADER)")
-                  || string_is_equal(entry.value, "(COMP)")
-                  || string_is_equal(entry.value, "(CORE)")
-                  || string_is_equal(entry.value, "(MOVIE)")
-                  || string_is_equal(entry.value, "(MUSIC)")
-                  || string_is_equal(entry.value, "(DIR)")
-                  || string_is_equal(entry.value, "(RDB)")
-                  || string_is_equal(entry.value, "(CURSOR)")
-                  || string_is_equal(entry.value, "(CFILE)")
-                  || string_is_equal(entry.value, "(FILE)")
-                  || string_is_equal(entry.value, "(IMAGE)")
+                     string_is_equal(entry->value, "(PRESET)")
+                  || string_is_equal(entry->value, "(SHADER)")
+                  || string_is_equal(entry->value, "(COMP)")
+                  || string_is_equal(entry->value, "(CORE)")
+                  || string_is_equal(entry->value, "(MOVIE)")
+                  || string_is_equal(entry->value, "(MUSIC)")
+                  || string_is_equal(entry->value, "(DIR)")
+                  || string_is_equal(entry->value, "(RDB)")
+                  || string_is_equal(entry->value, "(CURSOR)")
+                  || string_is_equal(entry->value, "(CFILE)")
+                  || string_is_equal(entry->value, "(FILE)")
+                  || string_is_equal(entry->value, "(IMAGE)")
                )
                found = true;
          }
@@ -5753,51 +5889,11 @@ XMB_NOINLINE static int xmb_draw_item(
          draw_text_value = true;
    }
 
-   if (!texture_switch)
-   {
-      bool show_right_thumbnail         =
-               (gfx_thumbnail_is_enabled(ctx->menu_st->thumbnail_path_data, GFX_THUMBNAIL_RIGHT)
-            && xmb->show_thumbnails
-            && (  (xmb->thumbnails.right.status == GFX_THUMBNAIL_STATUS_AVAILABLE)
-               || (xmb->thumbnails.right.status == GFX_THUMBNAIL_STATUS_PENDING)));
-      bool show_left_thumbnail          =
-               (gfx_thumbnail_is_enabled(ctx->menu_st->thumbnail_path_data, GFX_THUMBNAIL_LEFT)
-            && xmb->show_thumbnails
-            && (  (xmb->thumbnails.left.status == GFX_THUMBNAIL_STATUS_AVAILABLE)
-               || (xmb->thumbnails.left.status == GFX_THUMBNAIL_STATUS_PENDING)));
-
-      if (     (xmb->is_playlist || xmb->is_explore_list)
-            && !xmb->is_playlist_information
-            && xmb->use_ps3_layout
-            && (  show_right_thumbnail
-               || (show_left_thumbnail && vertical_thumbnails))
-         )
-      {
-         ticker_limit                   = 37 * xmb->scale_mod[0];
-
-         /* Can increase text length if thumbnail is downscaled */
-         if (thumbnail_scale_factor < 100)
-         {
-            float ticker_scale_factor   =
-                  1.0f - ((float)thumbnail_scale_factor / 100.0f);
-
-            ticker_limit               +=
-                  (unsigned)(ticker_scale_factor * 20.0f * xmb->scale_mod[1]);
-
-            line_ticker_width          +=
-                  (unsigned)(ticker_scale_factor * 10.0f * xmb->scale_mod[3]);
-         }
-      }
-      else if (!draw_text_value || !*entry.value)
-         ticker_limit                   = ((xmb->use_ps3_layout) ? 75 : 65) * xmb->scale_mod[2];
-   }
-
    switch (entry_type)
    {
       case FILE_TYPE_DOWNLOAD_CORE:
          /* Special margin for 'installed' tag value */
          extra_margins_setting_left = ((xmb->use_ps3_layout) ? 300 : 250) * xmb->last_scale_factor * xmb->scale_mod[2];
-         ticker_limit               = ((xmb->use_ps3_layout) ? 80 : 58) * xmb->scale_mod[2];
          break;
       default:
          if (!xmb->use_ps3_layout)
@@ -5807,44 +5903,42 @@ XMB_NOINLINE static int xmb_draw_item(
          break;
    }
 
-   if (!use_smooth_ticker && ((video_info->menu.flags & VIDEO_MENU_FLAG_XMB_FONT_IS_DEFAULT) ? true : false))
-   {
-      ticker_limit      *= 0.85f;
-      line_ticker_width *= 0.85f;
-   }
+   label_x = node->x + xmb->margins_screen_left
+         + xmb->icon_spacing_horizontal + xmb->margins_label_left
+         - (!show_entry_icons ? xmb->icon_size : 0);
+   value_x = node->x + xmb->margins_screen_left
+         + xmb->icon_spacing_horizontal + xmb->margins_label_left
+         + xmb->margins_setting_left + extra_margins_setting_left;
+   text_right = width - MAX(8.0f, xmb->icon_size / 4.0f);
+   if ((xmb->is_playlist || xmb->is_explore_list)
+         && !xmb->is_playlist_information && xmb->use_ps3_layout
+         && xmb->show_thumbnails
+         && (gfx_thumbnail_is_enabled(ctx->menu_st->thumbnail_path_data,
+                  GFX_THUMBNAIL_RIGHT)
+            || (vertical_thumbnails && gfx_thumbnail_is_enabled(
+                  ctx->menu_st->thumbnail_path_data, GFX_THUMBNAIL_LEFT))))
+      text_right = MIN(text_right, xmb->margins_screen_left * xmb->scale_mod[5]
+            + xmb->icon_spacing_horizontal * 5 - xmb->icon_size / 2.0f);
 
-   if (!show_entry_icons)
-   {
-      ticker_limit      += xmb->icon_size / xmb->last_scale_factor / 16;
-      line_ticker_width += xmb->icon_size / xmb->last_scale_factor / 16;
-   }
+   value_width    = MAX(0.0f, text_right - value_x);
+   sublabel_width = MAX(0.0f, text_right - label_x);
+   if ((draw_text_value && *entry->value) || texture_switch)
+      text_right = MIN(text_right, value_x - xmb->font_size);
+   label_width = MAX(0.0f, text_right - label_x);
+   glyph_width = MAX(1.0f, xmb->font_glyph_width);
+   ticker_limit = (unsigned)(label_width / glyph_width);
+   glyph_width = MAX(1.0f, xmb->font2_glyph_width);
+   line_ticker_width = (unsigned)(sublabel_width / glyph_width);
 
-   if (xmb->scale_cap > 1.0f)
-   {
-      ticker_limit      /= xmb->scale_cap;
-      line_ticker_width /= xmb->scale_cap;
-   }
-
-   /* Don't update ticker limit while waiting for thumbnail status */
-   if (     (xmb->is_playlist || xmb->is_explore_list)
-         && (  (  gfx_thumbnail_is_enabled(ctx->menu_st->thumbnail_path_data, GFX_THUMBNAIL_LEFT)
-               && xmb->thumbnails.left.status == GFX_THUMBNAIL_STATUS_UNKNOWN)
-            || (  gfx_thumbnail_is_enabled(ctx->menu_st->thumbnail_path_data, GFX_THUMBNAIL_RIGHT)
-               && xmb->thumbnails.right.status == GFX_THUMBNAIL_STATUS_UNKNOWN))
-      )
-      ; /* no-op */
+   if (*entry->rich_label)
+      ticker_str                = entry->rich_label;
    else
-      xmb->ticker_limit         = ticker_limit;
-
-   if (*entry.rich_label)
-      ticker_str                = entry.rich_label;
-   else
-      ticker_str                = entry.path;
+      ticker_str                = entry->path;
 
    if (use_smooth_ticker)
    {
       ticker_smooth.selected    = (i == current);
-      ticker_smooth.field_width = xmb->font_size * 0.5f * xmb->ticker_limit;
+      ticker_smooth.field_width = (unsigned)label_width;
       ticker_smooth.src_str     = ticker_str;
       ticker_smooth.dst_str     = tmp;
       ticker_smooth.dst_str_len = sizeof(tmp);
@@ -5855,7 +5949,7 @@ XMB_NOINLINE static int xmb_draw_item(
    else
    {
       ticker.selected           = (i == current);
-      ticker.len                = xmb->ticker_limit;
+      ticker.len                = ticker_limit;
       ticker.str                = ticker_str;
       ticker.s                  = tmp;
       ticker.s_len              = sizeof(tmp);
@@ -5864,35 +5958,22 @@ XMB_NOINLINE static int xmb_draw_item(
          gfx_animation_ticker(&ticker);
    }
 
-   if (vertical_fade_factor)
+   if (vertical_fade_factor && i != current)
    {
-      float min_alpha  = 0.01f;
-      float max_alpha  = (i == current) ? xmb->items_active_alpha : xmb->items_passive_alpha;
-      float new_alpha  = node->alpha;
+      float edge_alpha;
       float icon_space = xmb->icon_spacing_vertical;
-      float icon_ratio = icon_space / height / icon_space * 4;
-      float scr_margin = xmb->margins_screen_top + (icon_space / icon_ratio / 400);
-      float factor     = vertical_fade_factor / 100.0f / icon_ratio;
+      float scr_margin = xmb->margins_screen_top + height / 1600.0f;
+      float factor     = vertical_fade_factor * height / 400.0f;
 
       if (!xmb->use_ps3_layout)
-         scr_margin -= (icon_space / 8);
+         scr_margin -= icon_space / 8.0f;
 
-      /* Top */
-      if (i < current)
-         new_alpha = (node->y + scr_margin) / factor;
-      /* Bottom */
-      else if (i > current)
-         new_alpha = (height - node->y - scr_margin + icon_space) / factor;
-
-      /* Limits */
-      if (new_alpha < min_alpha)
-         new_alpha = min_alpha;
-      if (new_alpha > max_alpha)
-         new_alpha = max_alpha;
-
-      /* Avoid adjusting animating rows */
-      if (new_alpha < node->alpha || node->x == 0)
-         node->alpha = node->label_alpha = new_alpha;
+      edge_alpha = (i < current)
+            ? (node->y + scr_margin) / factor
+            : (height - node->y - scr_margin + icon_space) / factor;
+      edge_alpha = MAX(0.01f, MIN(edge_alpha, 1.0f));
+      draw_alpha  *= edge_alpha;
+      label_alpha *= edge_alpha;
    }
 
    label_offset = xmb->margins_label_top;
@@ -5901,12 +5982,12 @@ XMB_NOINLINE static int xmb_draw_item(
    {
       if (     i == current
             && width > 320 && height > 240
-            && *entry.sublabel)
+            && *entry->sublabel)
       {
          label_offset = -xmb->margins_label_top;
-         xmb_draw_item_sublabel(ctx, node, entry.sublabel,
+         xmb_draw_item_sublabel(ctx, node, entry->sublabel,
                menu_ticker_type, line_ticker_width,
-               use_smooth_ticker, show_entry_icons);
+               use_smooth_ticker, show_entry_icons, label_alpha, sublabel_width);
       }
    }
 
@@ -5917,10 +5998,13 @@ XMB_NOINLINE static int xmb_draw_item(
       float entry_idx_margin = 12 * xmb->last_scale_factor;
       float x_position       = width - entry_idx_margin;
       float y_position       = height - entry_idx_margin;
+      xmb_action_bar_t bar;
+      xmb_action_bar_layout(xmb, video_dims, &bar);
+      y_position -= bar.height;
 
       xmb_draw_text(shadows_enable, xmb, video_info,
             xmb->entry_index_str, x_position, y_position,
-            1, vertical_thumbnails ? node->label_alpha : 1,
+            1, vertical_thumbnails ? label_alpha : 1,
             TEXT_ALIGN_RIGHT, video_dims, xmb->font);
    }
 
@@ -5935,7 +6019,7 @@ XMB_NOINLINE static int xmb_draw_item(
          xmb->margins_screen_top
                + node->y
                + label_offset,
-         1, node->label_alpha * xmb->alpha_list, TEXT_ALIGN_LEFT,
+         1, label_alpha * xmb->alpha_list, TEXT_ALIGN_LEFT,
          video_dims, xmb->font);
 
    /* Entry value */
@@ -5944,23 +6028,23 @@ XMB_NOINLINE static int xmb_draw_item(
    if (use_smooth_ticker)
    {
       ticker_smooth.selected    = (i == current);
-      ticker_smooth.field_width = xmb->font_size * 0.5f * ((xmb->use_ps3_layout) ? 40 : 26) * xmb->scale_mod[7];
-      ticker_smooth.src_str     = entry.value;
+      ticker_smooth.field_width = (unsigned)value_width;
+      ticker_smooth.src_str     = entry->value;
       ticker_smooth.dst_str     = tmp;
       ticker_smooth.dst_str_len = sizeof(tmp);
 
-      if (*entry.value)
+      if (*entry->value)
          gfx_animation_ticker_smooth(&ticker_smooth);
    }
    else
    {
       ticker.s                  = tmp;
       ticker.s_len              = sizeof(tmp);
-      ticker.len                = ((xmb->use_ps3_layout) ? 40 : 26) * xmb->scale_mod[7];
+      ticker.len                = (unsigned)(value_width / MAX(1.0f, xmb->font_glyph_width));
       ticker.selected           = (i == current);
-      ticker.str                = entry.value;
+      ticker.str                = entry->value;
 
-      if (*entry.value)
+      if (*entry->value)
          gfx_animation_ticker(&ticker);
    }
 
@@ -5977,25 +6061,25 @@ XMB_NOINLINE static int xmb_draw_item(
             xmb->margins_screen_top
                   + node->y
                   + xmb->margins_label_top,
-            1, node->label_alpha * xmb->alpha_list, TEXT_ALIGN_LEFT,
+            1, label_alpha * xmb->alpha_list, TEXT_ALIGN_LEFT,
             video_dims, xmb->font,
-            (entry.flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS) != 0);
+            (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS) != 0);
    }
 
-   gfx_display_set_alpha(color, MIN(node->alpha * xmb->alpha_list, xmb->alpha));
+   gfx_display_set_alpha(color, MIN(draw_alpha * xmb->alpha_list, xmb->alpha));
 
    /* Entry icon */
    if (     (!xmb->assets_missing)
          && (color[3] != 0)
          && show_entry_icons
-         && (  (entry.flags & MENU_ENTRY_FLAG_CHECKED)
+         && (  (entry->flags & MENU_ENTRY_FLAG_CHECKED)
             || !( entry_type >= MENU_SETTING_DROPDOWN_ITEM
                && entry_type <= MENU_SETTING_DROPDOWN_SETTING_UINT_ITEM_SPECIAL))
       )
    {
       uintptr_t texture        = xmb_icon_get_id(xmb, ctx->core_node, node,
-            entry.enum_idx, entry.path, entry.label,
-            entry_type, (i == current), entry.flags & MENU_ENTRY_FLAG_CHECKED,
+            entry->enum_idx, entry->path, entry->label,
+            entry_type, (i == current), entry->flags & MENU_ENTRY_FLAG_CHECKED,
             video_info->menu.input_turbo_bind,
             video_info->menu.input_turbo_button);
       float scale_factor       = node->zoom;
@@ -6004,27 +6088,27 @@ XMB_NOINLINE static int xmb_draw_item(
       {
          /* Differentiate the basic setting icon from the rest */
          if (texture == GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_SUBSETTING]))
-            gfx_display_set_alpha(color, MIN(node->alpha / 2.0f, xmb->alpha));
+            gfx_display_set_alpha(color, MIN(draw_alpha / 2.0f, xmb->alpha));
          /* Highlight active icon more by dimming all passives */
          else
-            gfx_display_set_alpha(color, MIN(node->alpha / 1.25f, xmb->alpha));
+            gfx_display_set_alpha(color, MIN(draw_alpha / 1.25f, xmb->alpha));
       }
 
       /* Playlist manager icons */
-      if (xmb->depth == 3 && entry.enum_idx == MENU_ENUM_LABEL_PLAYLIST_MANAGER_SETTINGS)
+      if (xmb->depth == 3 && entry->enum_idx == MENU_ENUM_LABEL_PLAYLIST_MANAGER_SETTINGS)
       {
-         if (string_is_equal(entry.rich_label, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_HISTORY_TAB)))
+         if (string_is_equal(entry->rich_label, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_HISTORY_TAB)))
             texture = GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_HISTORY]);
-         else if (string_is_equal(entry.rich_label, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_FAVORITES_TAB)))
+         else if (string_is_equal(entry->rich_label, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_FAVORITES_TAB)))
             texture = GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_FAVORITES]);
 #if defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU)
-         else if (string_is_equal(entry.rich_label, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGES_TAB)))
+         else if (string_is_equal(entry->rich_label, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGES_TAB)))
             texture = GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_IMAGES]);
 #endif
-         else if (string_is_equal(entry.rich_label, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MUSIC_TAB)))
+         else if (string_is_equal(entry->rich_label, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MUSIC_TAB)))
             texture = GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_MUSICS]);
 #if defined(HAVE_FFMPEG) || defined(HAVE_MPV)
-         else if (string_is_equal(entry.rich_label, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_TAB)))
+         else if (string_is_equal(entry->rich_label, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_TAB)))
             texture = GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_MOVIES]);
 #endif
          else if (i < xmb->horizontal_list.size)
@@ -6038,7 +6122,7 @@ XMB_NOINLINE static int xmb_draw_item(
                char playlist_file_noext[NAME_MAX_LENGTH];
                fill_pathname(playlist_file_noext, xmb->horizontal_list.list[offset].path, "",
                      sizeof(playlist_file_noext));
-               if (string_is_equal(playlist_file_noext, entry.rich_label))
+               if (string_is_equal(playlist_file_noext, entry->rich_label))
                   break;
             }
 
@@ -6066,7 +6150,7 @@ XMB_NOINLINE static int xmb_draw_item(
                fill_pathname(playlist_file_noext,
                      xmb->horizontal_list.list[offset].path, "",
                      sizeof(playlist_file_noext));
-               if (string_is_equal(playlist_file_noext, entry.rich_label))
+               if (string_is_equal(playlist_file_noext, entry->rich_label))
                   break;
             }
          }
@@ -6116,7 +6200,7 @@ XMB_NOINLINE static int xmb_draw_item(
                   const struct playlist_entry *pl_entry = NULL;
                   xmb_node_t *db_node                   = NULL;
 
-                  playlist_get_index(playlist_get_cached(), entry.entry_idx, &pl_entry);
+                  playlist_get_index(playlist_get_cached(), entry->entry_idx, &pl_entry);
 
                   if (    pl_entry
                       && (pl_entry->db_name && *pl_entry->db_name)
@@ -6257,12 +6341,12 @@ XMB_NOINLINE static int xmb_draw_item(
       float tinted_switch_color[16];
       float *switch_color = &color[0];
       if (texture_switch == GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_SWITCH_OFF]))
-         gfx_display_set_alpha(color, MIN(node->alpha / 2, xmb->alpha));
+         gfx_display_set_alpha(color, MIN(draw_alpha / 2, xmb->alpha));
       else
-         gfx_display_set_alpha(color, MIN(node->alpha, xmb->alpha));
+         gfx_display_set_alpha(color, MIN(draw_alpha, xmb->alpha));
 
       /* Copied only to be tinted */
-      if (entry.flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS)
+      if (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS)
       {
          unsigned j;
          uint32_t tint = menu_value_changed_tint(&xmb->changed_tint,
@@ -6296,7 +6380,7 @@ XMB_NOINLINE static int xmb_draw_item(
                + xmb->icon_size / 2.0
                + xmb->margins_setting_left,
             xmb->margins_screen_top + node->y + xmb->icon_size / 2.0,
-            node->alpha,
+            draw_alpha,
             0,
             1,
             switch_color,
@@ -6321,7 +6405,7 @@ XMB_NOINLINE static int xmb_draw_item(
       gfx_display_set_alpha(color, MIN(xmb->items_passive_alpha, xmb->alpha));
 
       /* Checked dropdown indicator replaces arrow */
-      if (!xmb->assets_missing && entry.flags & MENU_ENTRY_FLAG_CHECKED)
+      if (!xmb->assets_missing && entry->flags & MENU_ENTRY_FLAG_CHECKED)
       {
          current_y = icon_y;
          tex = GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_CHECKMARK]);
@@ -6341,8 +6425,8 @@ XMB_NOINLINE static int xmb_draw_item(
                tex,
                current_x,
                current_y,
-               node->alpha,
-               (entry.flags & MENU_ENTRY_FLAG_CHECKED) ? 0 : M_PI,
+               draw_alpha,
+               (entry->flags & MENU_ENTRY_FLAG_CHECKED) ? 0 : M_PI,
                0.5f,
                &color[0],
                xmb->shadow_offset,
@@ -6357,18 +6441,18 @@ XMB_NOINLINE static int xmb_draw_item(
                   xmb->margins_screen_left + xmb->margins_label_left,
                   xmb->margins_screen_top + node->y + label_offset,
                   1,
-                  node->label_alpha * xmb->alpha_list,
+                  label_alpha * xmb->alpha_list,
                   TEXT_ALIGN_LEFT,
                   video_dims,
                   xmb->font);
 
-         if (entry.flags & MENU_ENTRY_FLAG_CHECKED)
+         if (entry->flags & MENU_ENTRY_FLAG_CHECKED)
             xmb_draw_text(shadows_enable, xmb, video_info,
                   "|",
                   xmb->margins_screen_left + (xmb->margins_label_left * 1.33f),
                   xmb->margins_screen_top + node->y + label_offset,
                   1,
-                  node->label_alpha * xmb->alpha_list,
+                  label_alpha * xmb->alpha_list,
                   TEXT_ALIGN_LEFT,
                   video_dims,
                   xmb->font);
@@ -6396,12 +6480,15 @@ static void xmb_draw_items(
 {
    unsigned video_height = VIDEO_SCALE_H(video_dims);
    xmb_draw_ctx_t ctx;
+   xmb_action_bar_t bar;
    size_t i;
    unsigned first, last;
    size_t end            = 0;
 
    if (!list || !list->size)
       return;
+
+   xmb_action_bar_layout(xmb, video_dims, &bar);
 
    end                   = list->size;
    i                     = menu_st->entries.begin;
@@ -6422,6 +6509,7 @@ static void xmb_draw_items(
    ctx.list              = list;
    ctx.color             = color;
    ctx.video_dims        = video_dims;
+   ctx.content_height    = bar.count ? (unsigned)bar.y : 0;
    ctx.shadows_enable    = shadows_enable;
 
    if (cat_selection_ptr > xmb->system_tab_end)
@@ -6914,8 +7002,9 @@ static enum menu_action xmb_parse_menu_entry_action(
          }
          break;
       case MENU_ACTION_INFO:
-         if (     (xmb->is_playlist)
-               || (xmb->is_explore_list))
+         if (     (xmb->is_playlist || xmb->is_explore_list)
+               && VIDEO_SCALE_W(xmb->last_dims) > 320
+               && VIDEO_SCALE_H(xmb->last_dims) > 240)
          {
             xmb->show_thumbnails = !xmb->show_thumbnails;
             new_action = MENU_ACTION_NOOP;
@@ -7473,8 +7562,8 @@ static const char *xmb_texture_path(unsigned id)
 
 
 /* xmb keeps no font_data_impl_t, so it does not get the refresh
- * font_flush() gives ozone and materialui. Only wideglyph_width is
- * derived from the face here, so that is all there is to redo. */
+ * font_flush() gives ozone and materialui. Refresh the cached wrapping
+ * and basic ticker metrics when the face changes. */
 static void xmb_compute_wideglyph(xmb_handle_t *xmb)
 {
    if (!xmb || !xmb->font)
@@ -7482,6 +7571,10 @@ static void xmb_compute_wideglyph(xmb_handle_t *xmb)
 
    xmb->wideglyph_generation = font_driver_get_generation();
    xmb->wideglyph_width      = 100;
+   xmb->font_glyph_width = MAX(1, font_driver_get_message_width(
+         xmb->font, "W", 1, 1.0f));
+   xmb->font2_glyph_width = MAX(1, font_driver_get_message_width(
+         xmb->font2, "W", 1, 1.0f));
 
    if (xmb->wideglyph_str)
    {
@@ -7493,6 +7586,19 @@ static void xmb_compute_wideglyph(xmb_handle_t *xmb)
 
       if (wideglyph_width > 0 && char_width > 0)
          xmb->wideglyph_width = wideglyph_width * 100 / char_width;
+      if (*xmb->wideglyph_str)
+      {
+         size_t glyphs = utf8len(xmb->wideglyph_str);
+         int secondary_width = font_driver_get_message_width(xmb->font2,
+               xmb->wideglyph_str, strlen(xmb->wideglyph_str), 1.0f);
+         if (glyphs)
+         {
+            xmb->font_glyph_width = MAX(xmb->font_glyph_width,
+                  (float)wideglyph_width / glyphs);
+            xmb->font2_glyph_width = MAX(xmb->font2_glyph_width,
+                  (float)secondary_width / glyphs);
+         }
+      }
    }
 }
 
@@ -7797,6 +7903,165 @@ static void xmb_context_reset_internal(xmb_handle_t *xmb,
 }
 
 
+static void xmb_action_bar_layout(xmb_handle_t *xmb, unsigned dims,
+      xmb_action_bar_t *bar)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   file_list_t *list = menu_st->entries.list
+         ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
+   menu_file_list_cbs_t *cbs = list && menu_st->selection_ptr < list->size
+         ? (menu_file_list_cbs_t*)list->list[menu_st->selection_ptr].actiondata : NULL;
+   bool pointer = xmb->pointer.type != MENU_POINTER_DISABLED;
+   bool compact = VIDEO_SCALE_W(dims) <= 320 || VIDEO_SCALE_H(dims) <= 240;
+
+   bar->count = 0;
+   bar->height = 0;
+   bar->y = VIDEO_SCALE_H(dims);
+   bar->controller_hint = !pointer;
+   if (xmb->show_fullscreen_thumbnails || xmb->show_screensaver
+         || menu_input_dialog_get_display_kb()
+         || *MENU_STATE_TEXT(menu_st->driver_data)
+         || (!pointer && !compact))
+      return;
+
+   if (pointer)
+   {
+      bar->actions[bar->count] = MENU_ACTION_CANCEL;
+      bar->labels[bar->count++] = MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK;
+      bar->actions[bar->count] = MENU_ACTION_SEARCH;
+      bar->labels[bar->count++] = MENU_ENUM_LABEL_VALUE_SEARCH;
+   }
+   if (cbs && cbs->action_info && !config_get_ptr()->bools.menu_disable_info_button)
+   {
+      bar->actions[bar->count] = MENU_ACTION_INFO;
+      bar->labels[bar->count++] = MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_INFO;
+   }
+   if (pointer && cbs)
+   {
+      if (cbs->setting && cbs->action_start && !xmb->is_quick_menu
+            && !xmb->is_state_slot
+            && (cbs->setting->type == ST_BOOL || cbs->setting->type == ST_INT
+               || cbs->setting->type == ST_UINT || cbs->setting->type == ST_FLOAT
+               || cbs->setting->type == ST_SIZE
+               || cbs->setting->type == ST_STRING_OPTIONS))
+      {
+         bar->actions[bar->count] = MENU_ACTION_START;
+         bar->labels[bar->count++] = MENU_ENUM_LABEL_VALUE_RESET_TO_DEFAULT_CONFIG;
+      }
+      else if (xmb->is_playlist && cbs->action_select
+            && list->list[menu_st->selection_ptr].type == FILE_TYPE_RPL_ENTRY)
+      {
+         bar->actions[bar->count] = MENU_ACTION_SELECT;
+         bar->labels[bar->count++] = MENU_ENUM_LABEL_VALUE_CONTENT_SETTINGS;
+      }
+   }
+   if (bar->count)
+   {
+      bar->height = (int)MAX(28.0f, xmb->font_size * 1.6f);
+      bar->height = MIN(bar->height, (int)VIDEO_SCALE_H(dims) / 4);
+      bar->y = VIDEO_SCALE_H(dims) - bar->height;
+   }
+}
+
+static void xmb_draw_action_bar(xmb_handle_t *xmb,
+      const video_frame_info_t *video_info, void *userdata,
+      gfx_display_t *p_disp)
+{
+   unsigned i;
+   xmb_action_bar_t bar;
+   int width = VIDEO_SCALE_W(video_info->dims);
+   float bg[16] = {0};
+   float backdrop = (video_info->menu.font_color_red * 299
+         + video_info->menu.font_color_green * 587
+         + video_info->menu.font_color_blue * 114) < 128000 ? 1.0f : 0.0f;
+
+   xmb_action_bar_layout(xmb, video_info->dims, &bar);
+   if (!bar.count)
+      return;
+   for (i = 0; i < 16; i += 4)
+      bg[i] = bg[i + 1] = bg[i + 2] = backdrop;
+   gfx_display_blend_begin(p_disp->dispctx, userdata);
+   gfx_display_set_alpha(bg, xmb->alpha * 0.35f);
+   gfx_display_draw_quad(p_disp, userdata, video_info->dims,
+         0, bar.y, VIDEO_SCALE_PACK(width, bar.height), video_info->dims, bg, NULL);
+   for (i = 0; i < bar.count; i++)
+   {
+      char text[NAME_MAX_LENGTH];
+      gfx_animation_ctx_ticker_smooth_t ticker;
+      unsigned offset = 0;
+      int left = width * i / bar.count;
+      int right = width * (i + 1) / bar.count;
+      float scale = MAX(1.0f, xmb->font_size) < 12.0f
+            ? 12.0f / MAX(1.0f, xmb->font_size) : 1.0f;
+      bool hovered = !bar.controller_hint
+            && VIDEO_POS_Y(xmb->pointer.pos) >= bar.y
+            && VIDEO_POS_X(xmb->pointer.pos) >= left
+            && VIDEO_POS_X(xmb->pointer.pos) < right;
+
+      if (hovered)
+      {
+         float frame[16];
+         unsigned j;
+         for (j = 0; j < 16; j += 4)
+         {
+            frame[j] = video_info->menu.font_color_red / 255.0f;
+            frame[j + 1] = video_info->menu.font_color_green / 255.0f;
+            frame[j + 2] = video_info->menu.font_color_blue / 255.0f;
+            frame[j + 3] = xmb->alpha * 0.75f;
+         }
+         gfx_display_draw_quad(p_disp, userdata, video_info->dims,
+               left + 1, bar.y + 1, VIDEO_SCALE_PACK(right - left - 2, 1),
+               video_info->dims, frame, NULL);
+         gfx_display_draw_quad(p_disp, userdata, video_info->dims,
+               left + 1, bar.y + bar.height - 2, VIDEO_SCALE_PACK(right - left - 2, 1),
+               video_info->dims, frame, NULL);
+         gfx_display_draw_quad(p_disp, userdata, video_info->dims,
+               left + 1, bar.y + 1, VIDEO_SCALE_PACK(1, bar.height - 2),
+               video_info->dims, frame, NULL);
+         gfx_display_draw_quad(p_disp, userdata, video_info->dims,
+               right - 2, bar.y + 1, VIDEO_SCALE_PACK(1, bar.height - 2),
+               video_info->dims, frame, NULL);
+      }
+      if (bar.controller_hint && !xmb->assets_missing)
+      {
+         int size = bar.height * 0.7f;
+         float icon_color[16];
+         unsigned j;
+         for (j = 0; j < 16; j += 4)
+         {
+            icon_color[j] = video_info->menu.font_color_red / 255.0f;
+            icon_color[j + 1] = video_info->menu.font_color_green / 255.0f;
+            icon_color[j + 2] = video_info->menu.font_color_blue / 255.0f;
+            icon_color[j + 3] = xmb->alpha;
+         }
+         xmb_draw_icon(userdata, p_disp, p_disp->dispctx, video_info->dims,
+               false, false, size, size,
+               GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_INPUT_SELECT]),
+               left + 6, bar.y + (bar.height + size) / 2.0f,
+               xmb->alpha, 0, 1, icon_color, 0, NULL);
+         left += size + 6;
+      }
+      memset(&ticker, 0, sizeof(ticker));
+      ticker.idx = anim_get_ptr()->ticker_pixel_idx;
+      ticker.font = xmb->font;
+      ticker.font_scale = scale;
+      ticker.type_enum = (enum gfx_animation_ticker_type)video_info->menu.ticker_type;
+      ticker.spacer = NULL;
+      ticker.x_offset = &offset;
+      ticker.field_width = MAX(0, right - left - 12);
+      ticker.selected = hovered || bar.controller_hint;
+      ticker.src_str = msg_hash_to_str(bar.labels[i]);
+      ticker.dst_str = text;
+      ticker.dst_str_len = sizeof(text);
+      gfx_animation_ticker_smooth(&ticker);
+      xmb_draw_text(video_info->xmb_shadows_enable, xmb, video_info,
+            text, left + 6 + offset,
+            bar.y + (bar.height + xmb->font_size * scale) / 2.0f,
+            scale, xmb->alpha, TEXT_ALIGN_LEFT, video_info->dims, xmb->font);
+   }
+   gfx_display_blend_end(p_disp->dispctx, userdata);
+}
+
 static void xmb_render(void *data,
       unsigned dims, bool is_idle)
 {
@@ -8088,6 +8353,7 @@ static void xmb_render(void *data,
    if (xmb->pointer.type != MENU_POINTER_DISABLED
          && !xmb->media.controls.target.user)
    {
+      xmb_action_bar_t bar;
       size_t selection     = menu_st->selection_ptr;
       int16_t margin_top   = (int16_t)xmb->margins_screen_top;
       int16_t margin_left  = (int16_t)xmb->margins_screen_left;
@@ -8098,7 +8364,9 @@ static void xmb_render(void *data,
       /* When determining current pointer selection, we
        * only track pointer movements between the left
        * and right screen margins */
-      if (     (pointer_x > margin_left)
+      xmb_action_bar_layout(xmb, dims, &bar);
+      if (     pointer_y < bar.y
+            && (pointer_x > margin_left)
             && (pointer_x < margin_right))
       {
          unsigned first    = 0;
@@ -8131,7 +8399,8 @@ static void xmb_render(void *data,
        * - Above top margin: navigate left/right
        * - Beyond right margin: navigate up/down
        * Skip during drag operations to avoid fighting with drag scrolling */
-      if (     (xmb->drag_mode == XMB_DRAG_NONE)
+      if (     pointer_y < bar.y
+            && (xmb->drag_mode == XMB_DRAG_NONE)
             && ((pointer_y < margin_top)
             || (pointer_x > margin_right)))
       {
@@ -9077,7 +9346,6 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
    char title_msg[128];
    char msg[1024];
    const char *box                     = msg;
-   char title_truncated[NAME_MAX_LENGTH];
    gfx_thumbnail_shadow_t thumbnail_shadow;
    size_t selection                    = 0;
    size_t percent_width                = 0;
@@ -9096,7 +9364,6 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
    bool show_title_icons               = ((video_info->menu.flags & VIDEO_MENU_FLAG_XMB_TITLE_ICONS) ? true : false);
    bool plastic_enable                 = ((video_info->menu.flags & VIDEO_MENU_FLAG_XMB_PLASTIC_EFFECT_ENABLE) ? true : false);
    bool vertical_thumbnails            = ((video_info->menu.flags & VIDEO_MENU_FLAG_XMB_VERTICAL_THUMBNAILS) ? true : false);
-   unsigned vertical_fade_factor       = video_info->menu.xmb_vertical_fade_factor;
    unsigned current_menu_icon          = video_info->menu.xmb_current_menu_icon;
    void *userdata                      = video_info->userdata;
    unsigned video_width                = VIDEO_SCALE_W(video_info->dims);
@@ -9166,7 +9433,6 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
 
    msg[0]                              = '\0';
    title_msg[0]                        = '\0';
-   title_truncated[0]                  = '\0';
 
    /* If menu screensaver is active, draw
     * screensaver and return */
@@ -10066,35 +10332,23 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
                video_info->dims, xmb->font);
       }
 
-      /* Use alternative title if available */
-      strlcpy(title_truncated,
-             *xmb->title_name_alt
-            ? xmb->title_name_alt
-            : xmb->title_name,
-            sizeof(title_truncated));
-
-      if (!vertical_fade_factor && selection > 1)
-      {
-         /* skip 25 UTF8 multi-byte chars */
-         char *end = (char*)utf8skip(title_truncated, 25);
-         *end = '\0';
-      }
-
       /* Title text */
       if (show_title_header)
       {
          gfx_animation_ctx_ticker_t ticker;
          gfx_animation_ctx_ticker_smooth_t ticker_smooth;
          char tmp[NAME_MAX_LENGTH];
+         const char *title = *xmb->title_name_alt
+               ? xmb->title_name_alt : xmb->title_name;
          size_t icon_len                =
                (  !xmb->assets_missing
                && video_info->menu.xmb_current_menu_icon == XMB_CURRENT_MENU_ICON_TITLE)
                      ? xmb->icon_size / 2.5f : 0;
-         size_t tmp_len                 = (video_width
+         unsigned tmp_len               = (unsigned)MAX(0.0f, (float)video_width
                                         - xmb->margins_title_left
                                         - xmb->icon_size
                                         - icon_len
-                                        - title_header_max_width);
+                                         - title_header_max_width);
          unsigned ticker_x_offset       = 0;
          bool use_smooth_ticker         = ((video_info->menu.flags & VIDEO_MENU_FLAG_TICKER_SMOOTH) ? true : false);
          enum gfx_animation_ticker_type menu_ticker_type
@@ -10125,7 +10379,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
          if (use_smooth_ticker)
          {
             ticker_smooth.field_width = (unsigned)tmp_len;
-            ticker_smooth.src_str     = title_truncated;
+            ticker_smooth.src_str     = title;
             ticker_smooth.dst_str     = tmp;
             ticker_smooth.dst_str_len = sizeof(tmp);
 
@@ -10134,14 +10388,10 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
          }
          else
          {
-            unsigned font_width = (unsigned)
-               font_driver_get_message_width(
-                     xmb->font, "a", 1, 1.0f);
-
-            ticker.str                = title_truncated;
+            ticker.str                = title;
             ticker.s                  = tmp;
             ticker.s_len              = sizeof(tmp);
-            ticker.len                = (tmp_len * xmb->last_scale_factor) / font_width;
+            ticker.len                = (unsigned)(tmp_len / MAX(1.0f, xmb->font_glyph_width));
 
             if (ticker.str)
                gfx_animation_ticker(&ticker);
@@ -10157,15 +10407,19 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
 
       if (menu_core_enable)
       {
+         xmb_action_bar_t bar;
+         xmb_action_bar_layout(xmb, video_info->dims, &bar);
          menu_entries_get_core_title(title_msg, sizeof(title_msg));
          xmb_draw_text(shadows_enable, xmb, video_info,
                title_msg,
                xmb->margins_title_left,
-               video_height - xmb->margins_title_bottom,
+               video_height - xmb->margins_title_bottom - bar.height,
                1, 1, TEXT_ALIGN_LEFT,
                video_info->dims, xmb->font);
       }
    }
+
+   xmb_draw_action_bar(xmb, video_info, userdata, p_disp);
 
    /* Guard: bail if context was destroyed during the draw pass */
    if (ctx_gen != xmb->context_generation)
@@ -10401,7 +10655,7 @@ static void *xmb_init(void **userdata, bool video_is_threaded)
    xmb_refresh_system_tabs_list(xmb);
 
    for (i = 0; i < XMB_TAB_MAX_LENGTH; i++)
-      xmb->tab_selection[i]           = 0;
+      xmb->tab_selection[i]           = NULL;
 
    menu_st->flags         &= ~MENU_ST_FLAG_PREVENT_POPULATE;
 
@@ -10531,6 +10785,19 @@ static void xmb_free(void *data)
       if (xmb->bg_file_path)
          free(xmb->bg_file_path);
       free(xmb->wrap_scratch);
+      {
+         unsigned i;
+         for (i = 0; i < XMB_TAB_MAX_LENGTH; i++)
+         {
+            xmb_tab_selection_t *saved = xmb->tab_selection[i];
+            if (!saved)
+               continue;
+            free(saved->category);
+            free(saved->path);
+            free(saved->label);
+            free(saved);
+         }
+      }
 
       menu_screensaver_free(xmb->screensaver);
    }
@@ -10733,10 +11000,7 @@ static void xmb_list_cache(void *data, enum menu_list_type type,
       case MENU_LIST_HORIZONTAL:
          xmb->categories_selection_ptr_old = xmb->categories_selection_ptr;
 
-         /* Remember last selection per tab, for as many tabs as the
-          * array holds */
-         if (xmb->categories_selection_ptr < ARRAY_SIZE(xmb->tab_selection))
-            xmb->tab_selection[xmb->categories_selection_ptr] = selection;
+         xmb_tab_remember_selection(xmb, selection_buf, selection);
 
          switch (action)
          {
@@ -11019,11 +11283,26 @@ static int xmb_pointer_down(void *userdata,
    if (!xmb)
       return -1;
 
+   xmb->pointer_bar_action = MENU_ACTION_NOOP;
+
    if (xmb->show_fullscreen_thumbnails && xmb->media.controls.target.user)
    {
       gfx_media_controls_pointer(&xmb->media.controls, (int)x, (int)y,
             true, true, menu_driver_get_current_time());
       return 0;
+   }
+
+   {
+      xmb_action_bar_t bar;
+      xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
+      if (bar.count && (int)y >= bar.y)
+      {
+         xmb->drag_mode = XMB_DRAG_NONE;
+         if (x < VIDEO_SCALE_W(xmb->last_dims))
+            xmb->pointer_bar_action = bar.actions[
+                  x * bar.count / VIDEO_SCALE_W(xmb->last_dims)];
+         return 0;
+      }
    }
 
    /* Initialize drag detection */
@@ -11122,6 +11401,30 @@ static int xmb_pointer_up(void *userdata,
    margin_left  = (int16_t)xmb->margins_screen_left;
    margin_right = (int16_t)((float)width - xmb->margins_screen_left);
 
+   {
+      xmb_action_bar_t bar;
+      enum menu_action pressed = xmb->pointer_bar_action;
+      xmb->pointer_bar_action = MENU_ACTION_NOOP;
+      xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
+      if (bar.count && (int)y >= bar.y)
+      {
+         if ((gesture == MENU_INPUT_GESTURE_TAP
+                  || gesture == MENU_INPUT_GESTURE_SHORT_PRESS) && x < width)
+         {
+            unsigned button = x * bar.count / width;
+            if (pressed == bar.actions[button])
+            {
+               if (pressed == MENU_ACTION_INFO)
+                  return generic_menu_entry_action(xmb, entry, selection, pressed);
+               return xmb_menu_entry_action(xmb, entry, selection, pressed);
+            }
+         }
+         return 0;
+      }
+      if (pressed != MENU_ACTION_NOOP)
+         return 0;
+   }
+
    switch (gesture)
    {
       case MENU_INPUT_GESTURE_TAP:
@@ -11138,9 +11441,9 @@ static int xmb_pointer_up(void *userdata,
                if (tab_delta)
                {
                   int i          = 0;
-                  menu_entry_t entry;
-                  MENU_ENTRY_INITIALIZE(entry);
-                  menu_entry_get(&entry, 0, menu_st->selection_ptr, NULL, true);
+                  menu_entry_t *tab_entry = &xmb->render_entry;
+                  MENU_ENTRY_INITIALIZE((*tab_entry));
+                  menu_entry_get(tab_entry, 0, menu_st->selection_ptr, NULL, true);
 
                   /* Icon animations get stuck if they happen too fast,
                    * therefore allow it only on the last action */
@@ -11152,13 +11455,13 @@ static int xmb_pointer_up(void *userdata,
                   {
                      for (i = tab_delta; i < 0; i++)
                         xmb_menu_entry_action(xmb,
-                              &entry, menu_st->selection_ptr, MENU_ACTION_LEFT);
+                              tab_entry, menu_st->selection_ptr, MENU_ACTION_LEFT);
                   }
                   else
                   {
                      for (i = 0; i < tab_delta; i++)
                         xmb_menu_entry_action(xmb,
-                              &entry, menu_st->selection_ptr, MENU_ACTION_RIGHT);
+                              tab_entry, menu_st->selection_ptr, MENU_ACTION_RIGHT);
                   }
 
                   xmb->allow_horizontal_animation = true;
@@ -11169,32 +11472,20 @@ static int xmb_pointer_up(void *userdata,
             }
          }
 
-         /* - A touch in the left margin:
-          *   > ...triggers a 'cancel' action beneath the top margin
-          *   > ...triggers a 'search' action above the top margin
-          * - A touch in the right margin triggers a 'select' action
-          *   for the current item
-          * - Between the left/right margins input is handled normally */
-         if ((int)x < margin_left)
+         if ((int)x >= margin_left && (int)x <= margin_right && ptr < end)
          {
-            if ((int)y >= margin_top)
-               return xmb_menu_entry_action(xmb, entry, selection, MENU_ACTION_CANCEL);
-            return menu_input_dialog_start_search() ? 0 : -1;
-         }
-         else if ((int)x > margin_right)
-            return xmb_menu_entry_action(xmb, entry, selection, MENU_ACTION_SELECT);
-         else if (ptr <= (end - 1))
-         {
-            /* Perform 'select' on the pointed item */
             menu_st->selection_ptr = ptr;
             xmb_navigation_set(xmb, false);
             return xmb_menu_entry_action(xmb, entry, ptr, MENU_ACTION_SELECT);
          }
          break;
       case MENU_INPUT_GESTURE_LONG_PRESS:
-         /* 'Reset to default' action */
-         if ((ptr <= end - 1) && (ptr == selection))
-            return xmb_menu_entry_action(xmb, entry, selection, MENU_ACTION_START);
+         if (ptr < end && ptr == selection)
+         {
+            if (xmb->is_playlist && entry->type == FILE_TYPE_RPL_ENTRY)
+               return xmb_menu_entry_action(xmb, entry, selection, MENU_ACTION_SELECT);
+            return generic_menu_entry_action(xmb, entry, selection, MENU_ACTION_INFO);
+         }
          break;
       case MENU_INPUT_GESTURE_SWIPE_LEFT:
          /* Navigate left
