@@ -702,6 +702,7 @@ int main(int argc,char **argv)
          && test_action(viewer, MENU_ACTION_START) == MENU_ACTION_NOOP && !test_showing(viewer));
    {
       bool single_click = config_get_ptr()->bools.input_menu_singleclick_playlists;
+      float fade = gfx_thumb_get_ptr()->fade_duration;
       config_get_ptr()->bools.input_menu_singleclick_playlists = true;
       viewer->flags &= ~MUI_FLAG_IS_FILE_LIST;
       viewer->flags |= MUI_FLAG_IS_PLAYLIST;
@@ -711,6 +712,23 @@ int main(int argc,char **argv)
       viewer->first_onscreen_entry = 0;
       CHECK("Down after ignored activation reaches the playlist",
             test_action(viewer, MENU_ACTION_DOWN) == MENU_ACTION_DOWN);
+      gfx_thumbnail_set_fade_duration(0.0f);
+      test_action(viewer, MENU_ACTION_SELECT);
+      materialui_colors_set_transition_alpha(viewer);
+      materialui_colors_reset_transition_alpha(viewer);
+      CHECK("single-click launch hides the playlist", viewer->transition_alpha == 0.0f);
+      test_action(viewer, MENU_ACTION_DOWN);
+      CHECK("interrupted launch restores the playlist with fades disabled",
+            viewer->transition_alpha == 1.0f && !viewer->transition_alpha_lock
+            && !viewer->draw_entry_hold_until);
+      gfx_thumbnail_set_fade_duration(fade);
+      test_action(viewer, MENU_ACTION_SELECT);
+      materialui_colors_set_transition_alpha(viewer);
+      materialui_colors_reset_transition_alpha(viewer);
+      materialui_toggle(viewer, false);
+      CHECK("leaving the menu clears the launch hold",
+            viewer->transition_alpha == 1.0f && !viewer->transition_alpha_lock
+            && !viewer->draw_entry_hold_until);
       config_get_ptr()->bools.input_menu_singleclick_playlists = single_click;
    }
    test_prepare(viewer);

@@ -8925,22 +8925,26 @@ static void materialui_update_scrollbar(materialui_handle_t *mui,
             (materialui_clamp_scroll(mui->scroll_y, range) / range) + 0.5f);
 }
 
-/* Entry list fade in/out */
-static void materialui_animation_list_alpha(materialui_handle_t *mui, bool fade_in)
+/* Restore the list after the single-click launch hold ends. */
+static void materialui_restore_list_alpha(materialui_handle_t *mui, bool animate)
 {
    gfx_animation_ctx_entry_t entry;
+   uintptr_t tag = (uintptr_t)&mui->transition_alpha;
+
+   gfx_animation_kill_by_tag(&tag);
+   mui->transition_alpha_lock = false;
+   mui->draw_entry_hold_until = 0;
 
    entry.easing_enum  = EASING_OUT_QUAD;
-   entry.tag          = (uintptr_t)NULL;
+   entry.tag          = tag;
    entry.duration     = gfx_thumb_get_ptr()->fade_duration;
-   entry.target_value = (fade_in) ? 1.0f : 0.0f;
+   entry.target_value = 1.0f;
    entry.subject      = &mui->transition_alpha;
    entry.cb           = NULL;
    entry.userdata     = NULL;
 
-   gfx_animation_push(&entry);
-
-   mui->transition_alpha_lock = false;
+   if (!animate || !gfx_animation_push(&entry))
+      mui->transition_alpha = 1.0f;
 }
 
 static void materialui_draw_keyboard(materialui_handle_t *mui,
@@ -9100,8 +9104,7 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
          && mui->draw_entry_hold_until
          && menu_driver_get_current_time() >= mui->draw_entry_hold_until)
    {
-      mui->draw_entry_hold_until = 0;
-      materialui_animation_list_alpha(mui, true);
+      materialui_restore_list_alpha(mui, true);
    }
 
    /* Update theme colours, if required */
@@ -12035,7 +12038,7 @@ static enum menu_action materialui_parse_menu_entry_action(
          if (     config_get_ptr()->bools.input_menu_singleclick_playlists
                && mui->transition_alpha_lock)
          {
-            materialui_animation_list_alpha(mui, true);
+            materialui_restore_list_alpha(mui, true);
             new_action = MENU_ACTION_NOOP;
          }
          break;
@@ -13677,8 +13680,8 @@ static void materialui_toggle(void *userdata, bool menu_on)
    if (!mui)
       return;
 
-   /* Reset */
-   mui->transition_alpha_lock = false;
+   if (mui->transition_alpha_lock)
+      materialui_restore_list_alpha(mui, false);
 
    /* Have to reset this, otherwise savestate
     * thumbnail won't update after selecting
