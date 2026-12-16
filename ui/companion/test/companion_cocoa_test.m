@@ -46,6 +46,7 @@
 #include <retro_miscellaneous.h>
 
 #include "../../../configuration.h"
+#include "../../../input/input_driver.h"
 #include "../../../version.h"
 #include "../../../ui/ui_companion_driver.h"
 #include "../../../ui/companion/companion_core.h"
@@ -421,7 +422,7 @@ int main(int argc, char **argv)
       NSString *before, *after;
       unsigned k;
       for (k = 0; k < RARCH_CUSTOM_BIND_LIST_END; k++)
-         test_settings.uints.input_remap_ids[0][k] = RARCH_UNMAPPED;
+         input_config_set_remap_id(0, k, RARCH_UNMAPPED);
       test_settings.uints.input_libretro_device[0] = RETRO_DEVICE_JOYPAD;
       test_settings.uints.input_remap_ports[0]     = 0;
       memset(sys->input_desc_btn, 0, sizeof(sys->input_desc_btn));

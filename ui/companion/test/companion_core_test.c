@@ -2621,7 +2621,7 @@ static void test_controls(void)
    memset(&test_settings.uints.input_remap_ids, 0,
          sizeof(test_settings.uints.input_remap_ids));
    for (i = 0; i < RARCH_CUSTOM_BIND_LIST_END; i++)
-      test_settings.uints.input_remap_ids[0][i] = RARCH_UNMAPPED;
+      input_config_set_remap_id(0, i, RARCH_UNMAPPED);
    test_settings.uints.input_libretro_device[0] = RETRO_DEVICE_JOYPAD;
    test_settings.uints.input_remap_ports[0]     = 0;
    memset(sys->input_desc_btn, 0, sizeof(sys->input_desc_btn));
@@ -2656,10 +2656,10 @@ static void test_controls(void)
    sys->input_desc_btn[0][RARCH_FIRST_CUSTOM_BIND] = NULL;
 
    /* Every controller input giving the core's, written in place */
-   test_settings.uints.input_remap_ids[0][RETRO_DEVICE_ID_JOYPAD_B]
-      = RETRO_DEVICE_ID_JOYPAD_B;
-   test_settings.uints.input_remap_ids[0][RETRO_DEVICE_ID_JOYPAD_Y]
-      = RETRO_DEVICE_ID_JOYPAD_B;
+   input_config_set_remap_id(0, RETRO_DEVICE_ID_JOYPAD_B,
+         RETRO_DEVICE_ID_JOYPAD_B);
+   input_config_set_remap_id(0, RETRO_DEVICE_ID_JOYPAD_Y,
+         RETRO_DEVICE_ID_JOYPAD_B);
    companion_controls_row(&c, 0, &row);
    CHECK(!strcmp(row.mapped, "Btn0, Btn1"), "two binds: %s", row.mapped);
    companion_controls_mapped_text(&c, RETRO_DEVICE_ID_JOYPAD_B, false,

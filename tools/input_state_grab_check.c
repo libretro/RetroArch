@@ -307,8 +307,10 @@ static unsigned file_mask(const char *rel)
    if (ext5 && (ck_starts_with(rel, "input/drivers_joypad/")
             || ck_starts_with(rel, "input/drivers_hid/")))
       mask |= 1u << C_JOYPAD_NAME;
-   /* libretro-common and pkg are read for this one */
-   if (ext5 && !in_input && strcmp(rel, "configuration.c"))
+   /* libretro-common and pkg are read for this one; the companion
+    * tests' stub stands in for input_driver.c's setter */
+   if (ext5 && !in_input && strcmp(rel, "configuration.c")
+         && strcmp(rel, "ui/companion/test/companion_core_stubs.c"))
       mask |= 1u << C_REMAP;
    if (ext5 && !foreign && strcmp(rel, "input/input_driver.c"))
       mask |= 1u << C_ANALOG;
