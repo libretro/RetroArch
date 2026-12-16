@@ -3435,6 +3435,9 @@ enum rarch_content_type path_is_media_type_ext(const char *path,
 #if defined(HAVE_AUDIOMIXER) && defined(HAVE_RAAC)
       case FILE_TYPE_AAC:
 #endif
+#if defined(HAVE_AUDIOMIXER) && defined(HAVE_RDTS_DECODER)
+      case FILE_TYPE_DTS:
+#endif
 #if defined(HAVE_AUDIOMIXER) && defined(HAVE_RAC3)
       case FILE_TYPE_AC3:
 #endif

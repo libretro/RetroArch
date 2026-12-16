@@ -12318,6 +12318,11 @@ static bool audio_driver_mixer_add_stream_internal(
                   params->avail ? params->avail : params->bufsize, -1);
    #endif
             break;
+         case AUDIO_MIXER_TYPE_DTS:
+   #ifdef HAVE_RDTS_DECODER
+            handle = audio_mixer_load_dts(buf, params->bufsize);
+   #endif
+            break;
          case AUDIO_MIXER_TYPE_AC3:
    #ifdef HAVE_RAC3
             handle = audio_mixer_load_ac3(buf, params->bufsize);

@@ -541,7 +541,7 @@ static void task_audio_mixer_handle_upload_m4a_and_play(retro_task_t *task,
    task_audio_mixer_user_free(task, user_data);
 }
 
-static void task_audio_mixer_handle_upload_ac3(retro_task_t *task,
+static void task_audio_mixer_handle_upload_framed(retro_task_t *task,
       void *task_data,
       void *user_data, const char *err)
 {
@@ -569,6 +569,10 @@ static void task_audio_mixer_handle_upload_ac3(retro_task_t *task,
    params.slot_selection_idx   = user->slot_selection_idx;
    params.stream_type          = user->stream_type;
    params.type                 = AUDIO_MIXER_TYPE_AC3;
+#ifdef HAVE_RDTS_DECODER
+   if (img->b.path && audio_decode_get_type(img->b.path) == AUDIO_TYPE_DTS)
+      params.type = AUDIO_MIXER_TYPE_DTS;
+#endif
    params.state                = AUDIO_STREAM_STATE_STOPPED;
    params.buf                  = img->b.buf;
    params.bufsize              = img->b.bufsize;
@@ -633,7 +637,7 @@ static void task_audio_mixer_handle_upload_lpcm(retro_task_t *task,
    task_audio_mixer_user_free(task, user_data);
 }
 
-static void task_audio_mixer_handle_upload_ac3_and_play(retro_task_t *task,
+static void task_audio_mixer_handle_upload_framed_and_play(retro_task_t *task,
       void *task_data,
       void *user_data, const char *err)
 {
@@ -661,6 +665,10 @@ static void task_audio_mixer_handle_upload_ac3_and_play(retro_task_t *task,
    params.slot_selection_idx   = user->slot_selection_idx;
    params.stream_type          = user->stream_type;
    params.type                 = AUDIO_MIXER_TYPE_AC3;
+#ifdef HAVE_RDTS_DECODER
+   if (img->b.path && audio_decode_get_type(img->b.path) == AUDIO_TYPE_DTS)
+      params.type = AUDIO_MIXER_TYPE_DTS;
+#endif
    params.state                = AUDIO_STREAM_STATE_PLAYING;
    params.buf                  = img->b.buf;
    params.bufsize              = img->b.bufsize;
@@ -1973,13 +1981,21 @@ static bool task_audio_mixer_load_and_play(
       nbio->type      = NBIO_TYPE_M4A;
       t->callback     = task_audio_mixer_handle_upload_m4a_and_play;
    }
+#ifdef HAVE_RDTS_DECODER
+   else if (string_is_equal(ext_lower, "dts"))
+   {
+      mixer->type = AUDIO_MIXER_TYPE_DTS;
+      nbio->type = NBIO_TYPE_DTS;
+      t->callback = task_audio_mixer_handle_upload_framed_and_play;
+   }
+#endif
    else if (string_is_equal(ext_lower, "ac3")
          || string_is_equal(ext_lower, "eac3")
          || string_is_equal(ext_lower, "ec3"))
    {
       mixer->type     = AUDIO_MIXER_TYPE_AC3;
       nbio->type      = NBIO_TYPE_AC3;
-      t->callback     = task_audio_mixer_handle_upload_ac3_and_play;
+      t->callback     = task_audio_mixer_handle_upload_framed_and_play;
    }
    else if (string_is_equal(ext_lower, "lpcm")
          || string_is_equal(ext_lower, "pcm"))
@@ -2169,13 +2185,21 @@ bool task_push_audio_mixer_load(
       nbio->type      = NBIO_TYPE_M4A;
       t->callback     = task_audio_mixer_handle_upload_m4a;
    }
+#ifdef HAVE_RDTS_DECODER
+   else if (string_is_equal(ext_lower, "dts"))
+   {
+      mixer->type = AUDIO_MIXER_TYPE_DTS;
+      nbio->type = NBIO_TYPE_DTS;
+      t->callback = task_audio_mixer_handle_upload_framed;
+   }
+#endif
    else if (string_is_equal(ext_lower, "ac3")
          || string_is_equal(ext_lower, "eac3")
          || string_is_equal(ext_lower, "ec3"))
    {
       mixer->type     = AUDIO_MIXER_TYPE_AC3;
       nbio->type      = NBIO_TYPE_AC3;
-      t->callback     = task_audio_mixer_handle_upload_ac3;
+      t->callback     = task_audio_mixer_handle_upload_framed;
    }
    else if (string_is_equal(ext_lower, "lpcm")
          || string_is_equal(ext_lower, "pcm"))

@@ -504,6 +504,9 @@ static int general_push(menu_displaylist_info_t *info,
                string_ext_list_merge_dedup(ext_filter, &_len, ext_size, "aac");
                string_ext_list_merge_dedup(ext_filter, &_len, ext_size, "loas|latm");
 #endif
+#ifdef HAVE_RDTS_DECODER
+               string_ext_list_merge_dedup(ext_filter, &_len, ext_size, "dts");
+#endif
 #ifdef HAVE_RAC3
                string_ext_list_merge_dedup(ext_filter, &_len, ext_size, "ac3");
                string_ext_list_merge_dedup(ext_filter, &_len, ext_size, "eac3");

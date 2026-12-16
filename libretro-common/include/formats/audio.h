@@ -90,10 +90,11 @@ enum audio_type_enum
                     * lone surround becomes a phantom pair, and the
                     * LFE is kept only in 5.1                           */
    AUDIO_TYPE_WMA,  /* Native WMA1/WMA2/Pro in ASF or RIFF/XWMA. */
-   AUDIO_TYPE_ATRAC /* ATRAC3 (ratrac3) or ATRAC3plus (ratrac3p), in
+   AUDIO_TYPE_ATRAC, /* ATRAC3 (ratrac3) or ATRAC3plus (ratrac3p), in
                      * OpenMG (.oma, .aa3) or WAVE (.at3); up to 7.1,
                      * handed over in the WAV shape for its channel
                      * count, as AC-3 is. Encrypted OpenMG is refused. */
+   AUDIO_TYPE_DTS /* Native DTS core frames (.dts), WAVE-shaped PCM. */
 };
 
 /* The linear-PCM format an AUDIO_TYPE_LPCM handle will use, for a
@@ -352,7 +353,7 @@ bool  audio_transfer_seek(void *data, enum audio_type_enum type,
       uint64_t frame);
 
 /* Exclusive-owner bounded seek preparation, native FLAC (using its seek
- * table when present), MP4 AAC and Matroska/WebM
+ * table when present), raw DTS core (preserving full predictor history), MP4 AAC and Matroska/WebM
  * AAC, Opus and Vorbis.
  * Targets use container movie frames, including gaps and the declared tail.
  * AAC maps <=256 sample-table timestamps per metadata slice, then selects

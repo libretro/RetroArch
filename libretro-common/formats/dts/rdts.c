@@ -27,8 +27,8 @@
  * What it implements: DTS core and extension frame-header parsing and
  * conversion of 14/16-bit, big/little-endian core packing.
  *
- * What it does not implement: DTS audio synthesis, extension decoding
- * or encoding.
+ * What it does not implement: audio synthesis (provided separately by
+ * optional rdts_decode.c), extension decoding or encoding.
  */
 
 #include <string.h>
@@ -540,11 +540,11 @@ bool rdts_scan(const uint8_t *src, size_t len,
    if (!src)
       return false;
 
-   while (at + 4 <= len)
+   while (at <= len && len - at >= 4)
    {
       if (rdts_parse_frame_info(src + at, len - at, &info) != RDTS_OK)
          break;
-      if (!info.frame_bytes || at + info.frame_bytes > len)
+      if (!info.frame_bytes || info.frame_bytes > len - at)
          break;
       if (!have_head && info.kind == RDTS_KIND_CORE)
       {
@@ -555,6 +555,7 @@ bool rdts_scan(const uint8_t *src, size_t len,
        * was counted with the core frame it follows. */
       if (info.kind == RDTS_KIND_CORE)
       {
+         if (total > (size_t)-1 - info.samples) return false;
          total += info.samples;
          n++;
       }

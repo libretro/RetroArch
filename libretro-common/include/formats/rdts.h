@@ -43,9 +43,10 @@ RETRO_BEGIN_DECLS
  * go across as they are - and what it needs to tell a user what a
  * file holds.
  *
- * It does not decode. The subband synthesis, the ADPCM predictors and
- * the vector codebooks are a much larger piece of work than the frame
- * layer, and nothing here pretends to stand in for them.
+ * The frame layer itself does not decode. The optional HAVE_RDTS_DECODER
+ * implementation in rdts_decode.c supplies native core PCM synthesis,
+ * ADPCM predictors and vector codebooks under GPL-2.0-or-later; its API
+ * and supported tools are described below.
  *
  * A core stream comes in four shapes, which differ only in how the
  * bits are laid into bytes: 16-bit big-endian (the usual one), 16-bit
@@ -113,8 +114,8 @@ typedef struct rdts_frame_info
     * standard at all: ETSI TS 102 114's Annex D leaves out both of
     * the large vector codebooks - D.10.1's 4096 ADPCM coefficient
     * vectors and D.10.2's 1024 high-frequency vectors - so a frame
-    * that uses either cannot be decoded from the specification, only
-    * carried. needs_vq_tables says a frame does.
+    * that uses either needs separately supplied tables. needs_vq_tables
+    * reports that requirement; the optional native decoder supplies them.
     *
     * Reading these costs a walk of a few hundred bits past the frame
     * header, so it is done once per frame and only for core frames. */
@@ -182,6 +183,26 @@ bool rdts_burst_type(const rdts_frame_info_t *info,
  * buffer does not begin with a frame. */
 bool rdts_scan(const uint8_t *src, size_t len,
       rdts_frame_info_t *first, size_t *frames, size_t *samples);
+
+/* Optional core PCM decoder, built with HAVE_RDTS_DECODER. Up to 5.1,
+ * all four input packings, ADPCM, high-frequency VQ, joint-intensity and
+ * sum/difference stereo. Larger layouts, partial 256-sample blocks and final
+ * deficit samples are unsupported. ES/X96/HD extension
+ * payloads are ignored for core-only output;
+ * CRC, DRC and dialogue normalization are not applied. The optional
+ * decoder/codebooks are GPL-2.0-or-later; the frame API remains independent. */
+typedef struct rdts_decoder rdts_decoder_t;
+rdts_decoder_t *rdts_decoder_new(void);
+void rdts_decoder_reset(rdts_decoder_t *d);
+void rdts_decoder_free(rdts_decoder_t *d);
+
+/* Borrow one complete core frame until return. Output has room for
+ * info->samples * info->channels floats, in ascending speaker-mask order.
+ * Returns samples per channel, or zero for malformed/unsupported input.
+ * info may be NULL; no frame payload is retained. Reset clears synthesis
+ * and predictor history without allocating or rebuilding cosine tables. */
+size_t rdts_decode_frame(rdts_decoder_t *d, const uint8_t *src, size_t len,
+      float *out, rdts_frame_info_t *info);
 
 RETRO_END_DECLS
 

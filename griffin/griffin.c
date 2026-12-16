@@ -706,6 +706,9 @@ VIDEO IMAGE
 #ifdef HAVE_RDTS
 #include "../libretro-common/formats/dts/rdts.c"
 #endif
+#ifdef HAVE_RDTS_DECODER
+#include "../libretro-common/formats/dts/rdts_decode.c"
+#endif
 
 #ifdef HAVE_RWAV
 #include "../libretro-common/formats/wav/rwav.c"

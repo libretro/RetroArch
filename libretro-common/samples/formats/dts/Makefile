@@ -1,0 +1,73 @@
+include ../../sample_objdir.mk
+TARGET := rdts_decode_test
+LIBRETRO_COMM_DIR := ../../..
+COMMON_SOURCES := \
+	$(LIBRETRO_COMM_DIR)/audio/audio_mix.c \
+	$(LIBRETRO_COMM_DIR)/audio/audio_mixer.c \
+	$(LIBRETRO_COMM_DIR)/audio/conversion/float_to_s16.c \
+	$(LIBRETRO_COMM_DIR)/audio/conversion/s16_to_float.c \
+	$(LIBRETRO_COMM_DIR)/audio/resampler/audio_resampler.c \
+	$(LIBRETRO_COMM_DIR)/audio/resampler/audio_resampler_int16.c \
+	$(LIBRETRO_COMM_DIR)/audio/resampler/drivers/nearest_resampler.c \
+	$(LIBRETRO_COMM_DIR)/audio/resampler/drivers/nearest_resampler_int16.c \
+	$(LIBRETRO_COMM_DIR)/audio/resampler/drivers/sinc_resampler.c \
+	$(LIBRETRO_COMM_DIR)/audio/resampler/drivers/sinc_resampler_int16.c \
+	$(LIBRETRO_COMM_DIR)/compat/compat_strl.c \
+	$(LIBRETRO_COMM_DIR)/compat/fopen_utf8.c \
+	$(LIBRETRO_COMM_DIR)/encodings/encoding_crc32.c \
+	$(LIBRETRO_COMM_DIR)/features/features_cpu.c \
+	$(LIBRETRO_COMM_DIR)/encodings/encoding_utf.c \
+	$(LIBRETRO_COMM_DIR)/file/config_file.c \
+	$(LIBRETRO_COMM_DIR)/file/config_file_io.c \
+	$(LIBRETRO_COMM_DIR)/file/config_file_userdata.c \
+	$(LIBRETRO_COMM_DIR)/file/file_path.c \
+	$(LIBRETRO_COMM_DIR)/file/file_path_io.c \
+	$(LIBRETRO_COMM_DIR)/formats/audio_transfer.c \
+	$(LIBRETRO_COMM_DIR)/formats/dts/rdts.c \
+	$(LIBRETRO_COMM_DIR)/formats/dts/rdts_decode.c \
+	$(LIBRETRO_COMM_DIR)/lists/string_list.c \
+	$(LIBRETRO_COMM_DIR)/memmap/memalign.c \
+	$(LIBRETRO_COMM_DIR)/streams/file_stream.c \
+	$(LIBRETRO_COMM_DIR)/string/rstrtod.c \
+	$(LIBRETRO_COMM_DIR)/string/stdstring.c \
+	$(LIBRETRO_COMM_DIR)/time/rtime.c \
+	$(LIBRETRO_COMM_DIR)/vfs/vfs_implementation.c
+
+OBJS := rdts_decode_test.o $(call sample_objs,$(COMMON_SOURCES:.c=.o))
+CFLAGS += -O2 -g1 -std=gnu89 -Wall -Wextra -Wno-unused-parameter \
+ -Werror=declaration-after-statement -ffunction-sections -fdata-sections \
+ -DHAVE_RDTS_DECODER -D_GNU_SOURCE -I$(LIBRETRO_COMM_DIR)/include
+LDFLAGS += -lm
+ifeq ($(OS),Windows_NT)
+LDFLAGS += -lwinmm
+endif
+ifeq ($(shell uname -s),Darwin)
+LDFLAGS += -Wl,-dead_strip -framework CoreFoundation
+else
+LDFLAGS += -Wl,--gc-sections
+endif
+ifneq ($(SANITIZER),)
+CFLAGS += -fsanitize=$(SANITIZER) -fno-omit-frame-pointer
+LDFLAGS += -fsanitize=$(SANITIZER)
+else
+CFLAGS += -Werror=frame-larger-than=2048
+endif
+all: $(TARGET)
+$(TARGET): $(OBJS)
+	$(CC) -o $@ $^ $(LDFLAGS)
+%.o: %.c
+	$(CC) $(CFLAGS) -c $< -o $@
+$(SAMPLE_OBJDIR)/%.o: $$(call sample_src,$$*).c
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) -c $< -o $@
+$(call sample_objs,$(LIBRETRO_COMM_DIR)/formats/dts/rdts_decode.o): \
+ $(wildcard $(LIBRETRO_COMM_DIR)/formats/dts/libdca/*.h) $(LIBRETRO_COMM_DIR)/include/formats/rdts.h
+rdts_decode_test.o: $(LIBRETRO_COMM_DIR)/include/formats/rdts.h $(LIBRETRO_COMM_DIR)/include/formats/audio.h $(LIBRETRO_COMM_DIR)/include/audio/audio_mixer.h
+$(call sample_objs,$(LIBRETRO_COMM_DIR)/formats/audio_transfer.o): $(LIBRETRO_COMM_DIR)/include/formats/audio.h $(LIBRETRO_COMM_DIR)/include/formats/rdts.h
+$(call sample_objs,$(LIBRETRO_COMM_DIR)/audio/audio_mixer.o): $(LIBRETRO_COMM_DIR)/include/audio/audio_mixer.h $(LIBRETRO_COMM_DIR)/include/formats/audio.h
+check: all
+	python3 check.py ./$(TARGET)
+clean:
+	rm -rf $(SAMPLE_OBJDIR)
+	rm -f $(TARGET) $(TARGET).exe rdts_decode_test.o
+.PHONY: all check clean

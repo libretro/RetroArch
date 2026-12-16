@@ -66,7 +66,8 @@ enum audio_mixer_type
     * the like - that want their PCM ready before the first mix. */
    AUDIO_MIXER_TYPE_WAV_STREAM,
    AUDIO_MIXER_TYPE_WMA,
-   AUDIO_MIXER_TYPE_PCM_SOURCE
+   AUDIO_MIXER_TYPE_PCM_SOURCE,
+   AUDIO_MIXER_TYPE_DTS /* optional native DTS core stream */
 };
 
 typedef struct audio_mixer_sound audio_mixer_sound_t;
@@ -132,6 +133,8 @@ audio_mixer_sound_t* audio_mixer_load_m4a_track_avail(void *buffer, size_t size,
       size_t avail, int track);
 audio_mixer_sound_t* audio_mixer_load_m4a_track(void *buffer, size_t size,
       int track);
+audio_mixer_sound_t* audio_mixer_load_dts(void *buffer, size_t size);
+
 audio_mixer_sound_t* audio_mixer_load_ac3(void *buffer, size_t size);
 audio_mixer_sound_t* audio_mixer_load_wma(void *buffer, size_t size);
 audio_mixer_sound_t* audio_mixer_load_lpcm(void *buffer, size_t size);

@@ -982,6 +982,12 @@ DEFINES += -DHAVE_RLPCM -DHAVE_RDTS
 OBJ += $(LIBRETRO_COMM_DIR)/formats/lpcm/rlpcm.o \
        $(LIBRETRO_COMM_DIR)/formats/dts/rdts.o
 
+# The larger GPL core decoder/codebooks are optional on small-memory targets.
+ifeq ($(HAVE_RDTS_DECODER), 1)
+DEFINES += -DHAVE_RDTS_DECODER
+OBJ += $(LIBRETRO_COMM_DIR)/formats/dts/rdts_decode.o
+endif
+
 ifeq ($(HAVE_RWAV), 1)
 DEFINES += -DHAVE_RWAV
 OBJ += $(LIBRETRO_COMM_DIR)/formats/wav/rwav.o

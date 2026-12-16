@@ -54,7 +54,8 @@ enum nbio_type
    NBIO_TYPE_MOD,
    NBIO_TYPE_WAV,
    NBIO_TYPE_GIF,
-   NBIO_TYPE_IMAGE_ART
+   NBIO_TYPE_IMAGE_ART,
+   NBIO_TYPE_DTS
 };
 
 enum nbio_status_flags

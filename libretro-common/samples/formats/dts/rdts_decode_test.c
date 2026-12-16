@@ -1,0 +1,201 @@
+/* Copyright (C) 2026 The RetroArch team. SPDX-License-Identifier: GPL-3.0-or-later
+ * Native PCM, pull/seek/prefix ownership and mixer regression harness. */
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <formats/rdts.h>
+#include <formats/audio.h>
+#include <audio/audio_mixer.h>
+
+static int16_t dts_test_s16(float v)
+{
+   v *= 32768.0f; v += v >= 0 ? 0.5f : -0.5f;
+   if (v > 32767) v = 32767;
+   if (v < -32768) v = -32768;
+   return (int16_t)v;
+}
+
+static void dts_test_transfer(const uint8_t *input, size_t size,
+      const float *expected, size_t frames, unsigned channels, unsigned expected_rate)
+{
+   void *a;
+   float *out = (float*)malloc(8192 * channels * sizeof(float));
+   int16_t *out16 = (int16_t*)malloc(131 * channels * sizeof(int16_t));
+   uint8_t *prefix;
+   size_t at, got, need, resident;
+   unsigned rate, reported;
+   uint64_t total;
+   int result, steps;
+   assert(out && out16);
+   assert(audio_decode_get_type("music.DTS") == AUDIO_TYPE_DTS);
+   assert(audio_transfer_sniff_type(input, size, NULL) == AUDIO_TYPE_DTS);
+   a = audio_transfer_new(AUDIO_TYPE_DTS); assert(a);
+   audio_transfer_set_buffer_ptr(a, AUDIO_TYPE_DTS, (void*)input, size);
+   assert(audio_transfer_start(a, AUDIO_TYPE_DTS));
+   assert(audio_transfer_info(a, AUDIO_TYPE_DTS, &reported, &rate, &total));
+   assert(reported == channels && rate == expected_rate && total == frames);
+   at = 0;
+   do
+   {
+      result = audio_transfer_read_f32(a, AUDIO_TYPE_DTS, out, 8192, &got);
+      assert(result >= 0 && got <= frames - at);
+      assert(!memcmp(out, expected + at * channels, got * channels * sizeof(float)));
+      at += got;
+   } while (result == AUDIO_PROCESS_NEXT);
+   assert(at == frames);
+   assert(audio_transfer_seek(a, AUDIO_TYPE_DTS, 0));
+   at = 0;
+   do
+   {
+      size_t i;
+      result = audio_transfer_read_s16(a, AUDIO_TYPE_DTS, out16, 131, &got);
+      assert(result >= 0 && got <= frames - at);
+      for (i = 0; i < got * channels; i++)
+         assert(out16[i] == dts_test_s16(expected[at * channels + i]));
+      at += got;
+   } while (result == AUDIO_PROCESS_NEXT);
+   assert(at == frames);
+   at = frames / 2 + 17;
+   assert(audio_transfer_seek_begin(a, AUDIO_TYPE_DTS, at));
+   steps = 0;
+   while (!(result = audio_transfer_seek_step(a, AUDIO_TYPE_DTS))) assert(++steps < 1000);
+   assert(result == 1);
+   assert(audio_transfer_read_f32(a, AUDIO_TYPE_DTS, out, 97, &got) == AUDIO_PROCESS_NEXT);
+   assert(got == 97 && !memcmp(out, expected + at * channels, got * channels * sizeof(float)));
+   audio_transfer_free(a, AUDIO_TYPE_DTS);
+
+   /* A short allocation, with a larger declared reservation, makes accidental
+    * reads beyond the resident prefix visible to ASan. Relocation is legal:
+    * the decoder retains no encoded input between pulls. */
+   resident = 16; prefix = (uint8_t*)malloc(resident); assert(prefix);
+   memcpy(prefix, input, resident);
+   a = audio_transfer_new(AUDIO_TYPE_DTS); assert(a);
+   audio_transfer_set_buffer_ptr(a, AUDIO_TYPE_DTS, prefix, size);
+   audio_transfer_set_avail(a, AUDIO_TYPE_DTS, resident);
+   assert(audio_transfer_start(a, AUDIO_TYPE_DTS));
+   at = 0; steps = 0;
+   do
+   {
+      result = audio_transfer_read_f32(a, AUDIO_TYPE_DTS, out, 73, &got);
+      assert(result >= 0 && got <= frames - at);
+      assert(!memcmp(out, expected + at * channels, got * channels * sizeof(float)));
+      at += got;
+      need = audio_transfer_buffer_read_end(a, AUDIO_TYPE_DTS);
+      if (need)
+      {
+         assert(need > resident && need <= size);
+         prefix = (uint8_t*)realloc(prefix, need); assert(prefix);
+         memcpy(prefix + resident, input + resident, need - resident); resident = need;
+         audio_transfer_set_buffer_ptr(a, AUDIO_TYPE_DTS, prefix, size);
+         audio_transfer_set_avail(a, AUDIO_TYPE_DTS, resident);
+      }
+      assert(++steps < 10000);
+   } while (result == AUDIO_PROCESS_NEXT);
+   assert(at == frames);
+   audio_transfer_free(a, AUDIO_TYPE_DTS); free(prefix); free(out); free(out16);
+}
+
+static void dts_test_mixer(const uint8_t *input, size_t size, const float *expected)
+{
+   audio_mixer_sound_t *sound;
+   audio_mixer_voice_t *voice;
+   uint8_t *owned;
+   float out[128];
+   int16_t out16[128];
+   unsigned pass, i;
+   for (pass = 0; pass < 2; pass++)
+   {
+      owned = (uint8_t*)malloc(size); assert(owned); memcpy(owned, input, size);
+      audio_mixer_init(48000);
+      sound = audio_mixer_load_dts(owned, size); assert(sound);
+      audio_mixer_sound_set_avail(sound, 16);
+      voice = pass ? audio_mixer_play_s16(sound, false, AUDIO_MIXER_GAIN_UNITY,
+            "nearest", RESAMPLER_QUALITY_NORMAL, NULL)
+         : audio_mixer_play(sound, false, 1.0f, "nearest", RESAMPLER_QUALITY_NORMAL, NULL);
+      assert(voice);
+      memset(out, 0, sizeof(out)); memset(out16, 0, sizeof(out16));
+      if (pass) audio_mixer_mix_s16(out16, 64, AUDIO_MIXER_GAIN_UNITY, false);
+      else audio_mixer_mix(out, 64, 1.0f, false);
+      for (i = 0; i < 128; i++) assert(pass ? out16[i] == 0 : out[i] == 0.0f);
+      audio_mixer_voice_set_avail(voice, size);
+      if (pass) audio_mixer_mix_s16(out16, 64, AUDIO_MIXER_GAIN_UNITY, false);
+      else audio_mixer_mix(out, 64, 1.0f, false);
+      for (i = 0; i < 128; i++)
+         if (pass) assert(abs((int)out16[i] - dts_test_s16(expected[i])) <= 1);
+         else assert(fabs(out[i] - expected[i]) < 0.000001);
+      audio_mixer_stop(voice); audio_mixer_destroy(sound); audio_mixer_done();
+   }
+}
+
+static void dts_test_bad(rdts_decoder_t *d, const uint8_t *input, size_t size, float *pcm)
+{
+   rdts_frame_info_t info;
+   uint8_t *copy;
+   size_t len, i, j;
+   uint32_t rng = 1;
+   assert(rdts_parse_frame_info(input, size, &info) == RDTS_OK);
+   len = info.frame_bytes; copy = (uint8_t*)malloc(len); assert(copy);
+   memcpy(copy, input, len); copy[4] &= (uint8_t)~0x7cu;
+   assert(!rdts_decode_frame(d, copy, len, pcm, &info)); /* final deficit samples */
+   memcpy(copy, input, len); copy[5] &= (uint8_t)~0x04u;
+   assert(!rdts_decode_frame(d, copy, len, pcm, &info)); /* partial 256-sample block */
+   for (i = 0; i < len; i++) assert(!rdts_decode_frame(d, input, i, pcm, &info));
+   for (i = 0; i < 20000; i++)
+   {
+      memcpy(copy, input, len);
+      for (j = 0; j < 1 + i % 12; j++)
+      {
+         size_t at;
+         rng = rng * 1664525u + 1013904223u; at = 14 + rng % (len - 14);
+         rng = rng * 1664525u + 1013904223u; copy[at] ^= (uint8_t)(rng >> 24);
+      }
+      rdts_decoder_reset(d); rdts_decode_frame(d, copy, len, pcm, &info);
+   }
+   free(copy);
+}
+
+int main(int argc, char **argv)
+{
+   FILE *f, *output;
+   uint8_t *input;
+   float *pcm, *all;
+   long size;
+   size_t at = 0, frames = 0, got;
+   unsigned channels = 0;
+   rdts_frame_info_t info;
+   rdts_decoder_t *d;
+   if (argc != 3 && !(argc == 4 && !strcmp(argv[3], "--native-only"))) { puts("Run check.py with this executable to generate the reference streams."); return 0; }
+   f = fopen(argv[1], "rb"); assert(f && !fseek(f, 0, SEEK_END));
+   size = ftell(f); assert(size > 0 && !fseek(f, 0, SEEK_SET));
+   input = (uint8_t*)malloc((size_t)size); pcm = (float*)malloc(4096 * 6 * sizeof(float));
+   assert(input && pcm && fread(input, 1, (size_t)size, f) == (size_t)size); fclose(f);
+   assert(rdts_parse_frame_info(input, (size_t)size, &info) == RDTS_OK);
+   channels = info.channels;
+   assert(rdts_scan(input, (size_t)size, NULL, NULL, &frames));
+   all = (float*)malloc(frames * channels * sizeof(float)); assert(all);
+   d = rdts_decoder_new(); assert(d); frames = 0;
+   while (at < (size_t)size)
+   {
+      got = rdts_decode_frame(d, input + at, (size_t)size - at, pcm, &info); assert(got);
+      memcpy(all + frames * channels, pcm, got * channels * sizeof(float));
+      frames += got; at += info.frame_bytes;
+   }
+   output = fopen(argv[2], "wb"); assert(output);
+   assert(fwrite(all, sizeof(float), frames * channels, output) == frames * channels); assert(!fclose(output));
+   rdts_decoder_reset(d);
+   got = rdts_decode_frame(d, input, (size_t)size, pcm, &info); assert(got);
+   assert(!memcmp(pcm, all, got * channels * sizeof(float)));
+   if (argc == 3)
+   {
+      dts_test_transfer(input, (size_t)size, all, frames, channels, info.sample_rate);
+      if (channels == 2 && info.layout == 3 && info.sample_rate == 48000)
+         dts_test_mixer(input, (size_t)size, all);
+   }
+   if ((channels == 6 || info.joint_intensity) && info.packing == RDTS_PACK_16BE) dts_test_bad(d, input, (size_t)size, pcm);
+   rdts_decoder_free(d); free(input); free(pcm); free(all);
+   puts(argc == 3 ? "PASS: native DTS PCM, transfer, prefix relocation, exact seek and mixer"
+         : "PASS: native DTS PCM and reset");
+   return 0;
+}
