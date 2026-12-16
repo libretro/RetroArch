@@ -630,6 +630,8 @@ int main(int argc, char *argv[])
    /* Overflow navigation never moves the covered entry. */
    {
       size_t saved_selection = menu_st->selection_ptr;
+      bool saved_panel_wrap = config_get_ptr()->bools.menu_navigation_wraparound_enable;
+      config_get_ptr()->bools.menu_navigation_wraparound_enable = false;
       ozone->footer_labels.more.show = true;
       ozone->more_count = 2;
       ozone->more_items[0].label = "Search";
@@ -764,6 +766,46 @@ int main(int argc, char *argv[])
                && !ozone->more_open, "invisible panel retains input or dispatches", 0, 0);
          ozone->last_dims = saved_dims;
       }
+      {
+         settings_t *settings = config_get_ptr();
+         bool saved_wrap = settings->bools.menu_navigation_wraparound_enable;
+         ozone->more_count = 14;
+         CHECK(ozone_open_more(ozone, menu_st), "wrap panel does not open", 0, 0);
+         settings->bools.menu_navigation_wraparound_enable = false;
+         ozone_more_input(ozone, menu_st, MENU_ACTION_UP);
+         CHECK(!ozone->more_selection, "disabled wrap passes the first action", 0, 0);
+         ozone_more_input(ozone, menu_st, MENU_ACTION_SCROLL_END);
+         ozone_more_input(ozone, menu_st, MENU_ACTION_DOWN);
+         CHECK(ozone->more_selection == 13, "disabled wrap passes the last action", 0, 0);
+         settings->bools.menu_navigation_wraparound_enable = true;
+#ifdef HAVE_AUDIOMIXER
+         scroll_sound_count = 0;
+#endif
+         ozone_more_input(ozone, menu_st, MENU_ACTION_DOWN);
+         CHECK(!ozone->more_selection, "enabled wrap does not reach the first action", 0, 0);
+#ifdef HAVE_AUDIOMIXER
+         CHECK(scroll_sound_count == 1 && !scroll_sound_up,
+               "down wrap does not keep its sound direction", 0, 0);
+#endif
+         ozone_more_input(ozone, menu_st, MENU_ACTION_UP);
+         CHECK(ozone->more_selection == 13, "enabled wrap does not reach the last action", 0, 0);
+         ozone_more_geometry(ozone, ozone->last_dims);
+         CHECK(ozone->more_first + ozone->more_rows == ozone->more_count,
+               "wrapped last action is outside the viewport", 0, 0);
+#ifdef HAVE_AUDIOMIXER
+         CHECK(scroll_sound_count == 2 && scroll_sound_up,
+               "up wrap does not keep its sound direction", 0, 0);
+#endif
+         ozone_more_input(ozone, menu_st, MENU_ACTION_SCROLL_DOWN);
+         CHECK(ozone->more_selection == 13, "page down wraps past the last action", 0, 0);
+         ozone_more_input(ozone, menu_st, MENU_ACTION_SCROLL_HOME);
+         ozone_wheel_scroll(ozone, -1);
+         CHECK(!ozone->more_selection, "wheel wraps past the first action", 0, 0);
+         CHECK(menu_st->selection_ptr == saved_selection,
+               "wrap navigation moves the covered selection", 0, 0);
+         ozone_more_input(ozone, menu_st, MENU_ACTION_CANCEL);
+         settings->bools.menu_navigation_wraparound_enable = saved_wrap;
+      }
 #ifdef HAVE_AUDIOMIXER
       {
          ozone->more_count = 14;
@@ -894,6 +936,7 @@ int main(int argc, char *argv[])
       }
 #endif
       ozone->more_dispatching = false;
+      config_get_ptr()->bools.menu_navigation_wraparound_enable = saved_panel_wrap;
    }
    /* The preference must be present in the actual Appearance list. */
    {

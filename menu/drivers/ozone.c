@@ -10370,10 +10370,14 @@ static enum menu_action ozone_more_input(ozone_handle_t *ozone,
       case MENU_ACTION_UP:
          if (ozone->more_selection)
             ozone->more_selection--;
+         else if (config_get_ptr()->bools.menu_navigation_wraparound_enable)
+            ozone->more_selection = ozone->more_count - 1;
          break;
       case MENU_ACTION_DOWN:
          if (ozone->more_selection + 1 < ozone->more_count)
             ozone->more_selection++;
+         else if (config_get_ptr()->bools.menu_navigation_wraparound_enable)
+            ozone->more_selection = 0;
          break;
       case MENU_ACTION_LEFT:
       case MENU_ACTION_SCROLL_UP:
@@ -10415,7 +10419,9 @@ static enum menu_action ozone_more_input(ozone_handle_t *ozone,
    if (ozone->more_selection != old_selection)
    {
 #ifdef HAVE_AUDIOMIXER
-      audio_driver_mixer_play_scroll_sound(ozone->more_selection < old_selection);
+      audio_driver_mixer_play_scroll_sound(action == MENU_ACTION_UP
+            || action == MENU_ACTION_LEFT || action == MENU_ACTION_SCROLL_UP
+            || action == MENU_ACTION_SCROLL_HOME);
 #endif
       ozone_more_speak(ozone, false);
    }
