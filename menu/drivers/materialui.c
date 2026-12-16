@@ -632,6 +632,7 @@ typedef struct materialui_handle
    char browser_directory[PATH_MAX_LENGTH];
    char browser_name[PATH_MAX_LENGTH];
    bool browser_suspended, browser_resume_paused;
+   bool browser_preview;
    /* Use common tickers for all text
     * > Simplifies configuration and
     *   improves performance */
@@ -4579,6 +4580,7 @@ static void materialui_browser_update(materialui_handle_t *mui,
    char history_dir[DIR_MAX_LENGTH];
    gfx_media_playback_state_t state;
    bool music_view;
+   mui->browser_preview = false;
    if (menu_media_controls_settings_active(&mui->media))
    {
       gfx_thumbnail_animate(&mui->browser_thumbnail, menu_driver_get_current_time());
@@ -4599,6 +4601,14 @@ static void materialui_browser_update(materialui_handle_t *mui,
          {
             directory = parent;
             name = item->path;
+            mui->browser_preview = type != IMAGE_TYPE_NONE
+               && mui->list_view_type == MUI_LIST_VIEW_DEFAULT
+               && !(mui->flags & (MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS
+                     | MUI_FLAG_SHOW_SCREENSAVER))
+               && menu_st->selection_ptr >= mui->first_onscreen_entry
+               && menu_st->selection_ptr <= mui->last_onscreen_entry
+               && (gfx_thumbnail_is_enabled(menu_st->thumbnail_path_data, GFX_THUMBNAIL_RIGHT)
+                  || gfx_thumbnail_is_enabled(menu_st->thumbnail_path_data, GFX_THUMBNAIL_LEFT));
          }
       }
    }
@@ -4644,7 +4654,7 @@ static void materialui_browser_update(materialui_handle_t *mui,
          gfx_thumbnail_request_file(mui->browser_path, &mui->browser_thumbnail,
                config_get_ptr()->uints.gfx_thumbnail_upscale_threshold);
    }
-   if (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+   if (mui->browser_preview || (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS))
    {
       if (mui->browser_suspended)
       {
@@ -5427,7 +5437,23 @@ static void materialui_render_menu_entry_default(
          break;
    }
 
-   if (icon_texture)
+   /* Fit the selected media into the leading icon column. Keep the
+    * ordinary file icon until the first frame is ready. */
+   if (entry_selected && mui->browser_preview
+         && mui->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_AVAILABLE
+         && mui->browser_thumbnail.texture)
+   {
+      unsigned side = MIN(mui->icon_size, node->entry_height) * 5 / 6;
+      gfx_thumbnail_draw(userdata, video_dims, &mui->browser_thumbnail,
+            entry_x + (int)mui->landscape_optimization.entry_margin
+               + (mui->icon_size - side) / 2.0f,
+            entry_y + (node->entry_height - side) / 2.0f,
+            VIDEO_SCALE_PACK(side, side), GFX_THUMBNAIL_ALIGN_CENTRE,
+            mui->transition_alpha, 1.0f, NULL);
+      entry_margin += mui->icon_size;
+      usable_width -= mui->icon_size;
+   }
+   else if (icon_texture)
    {
       materialui_draw_icon(
             userdata, p_disp,

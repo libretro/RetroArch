@@ -1,7 +1,13 @@
 /* Real menus/frontend/codecs: null mode uses a memory texture sink;
  * explicit native mode presents and captures the fullscreen movie. */
 #if defined(TEST_MATERIALUI)
+#include "../../../gfx/gfx_thumbnail.h"
+static gfx_thumbnail_t *test_row_thumbnail;
+#define gfx_thumbnail_draw(user, video, thumb, x, y, dims, align, alpha, scale, shadow) \
+   do { test_row_thumbnail = (thumb); \
+      gfx_thumbnail_draw(user, video, thumb, x, y, dims, align, alpha, scale, shadow); } while (0)
 #include "../../../menu/drivers/materialui.c"
+#undef gfx_thumbnail_draw
 typedef materialui_handle_t test_viewer_t;
 #define TEST_IDENT "glui"
 static bool test_showing(test_viewer_t *v) { return (v->flags&MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)!=0; }
@@ -582,6 +588,27 @@ int main(int argc,char **argv)
                media_external_settings_check(menu_st, viewer));
       CHECK("Back closes internal view", test_action(viewer, MENU_ACTION_CANCEL)
             == MENU_ACTION_NOOP && !test_showing(viewer));
+#ifdef TEST_MATERIALUI
+      if (native_gpu && !config_get_ptr()->bools.video_threaded
+            && (viewer->flags & MUI_FLAG_IS_FILE_LIST))
+      {
+         void *session = viewer->browser_thumbnail.anim_sess;
+         config_get_ptr()->uints.gfx_thumbnails = image ? 0 : 3;
+         config_get_ptr()->uints.menu_left_thumbnails = image ? 2 : 0;
+         test_row_thumbnail = NULL;
+         render(menu_st);
+         CHECK("selected row draws the open media after Back",
+               test_row_thumbnail == &viewer->browser_thumbnail
+               && test_row_thumbnail->texture && !viewer->browser_suspended
+               && (image || (session && session == test_row_thumbnail->anim_sess)));
+         config_get_ptr()->uints.gfx_thumbnails = 0;
+         config_get_ptr()->uints.menu_left_thumbnails = 0;
+         test_row_thumbnail = NULL;
+         render(menu_st);
+         CHECK("disabled previews leave the file icon in place",
+               !test_row_thumbnail && (image || viewer->browser_suspended));
+      }
+#endif
 #ifdef TEST_OZONE
       if (!image && native_gpu && !config_get_ptr()->bools.video_threaded
             && (viewer->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR))
