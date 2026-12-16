@@ -571,6 +571,19 @@ static void lane_reenable_touch(void)
    CHECK(stack_depth() == depth + 1, "wheel changed the touch destination");
    if (stack_depth() > depth)
       click(true, 3);
+
+   /* The mouse click has its own duration even if the finger
+    * has already been down long enough for a long press. */
+   CHECK(point_at(0) && point_at((unsigned)row), "could not target Settings after wheel input");
+   held.touch = true;
+   frames(120);
+   click(false, 3);
+   CHECK(stack_depth() == depth + 1, "mouse click inherited a long touch");
+   held.touch = false;
+   frames(10);
+   CHECK(stack_depth() == depth + 1, "touch release changed the mouse selection");
+   if (stack_depth() > depth)
+      click(true, 3);
    if (had == failures)
       fprintf(stderr, "[pass] touchscreen taps survive independent mouse toggles\n");
 }

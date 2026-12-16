@@ -6986,7 +6986,7 @@ MENU_NOINLINE static int menu_input_post_iterate(
    static uint16_t dx_start_left_max               = 0;
    static uint16_t dy_start_up_max                 = 0;
    static uint16_t dy_start_down_max               = 0;
-   static bool last_select_pressed                 = false;
+   static enum menu_pointer_type press_device      = MENU_POINTER_DISABLED;
    static uint8_t press_epoch                      = 0;
    static bool last_cancel_pressed                 = false;
    static bool last_left_pressed                   = false;
@@ -7059,10 +7059,20 @@ MENU_NOINLINE static int menu_input_post_iterate(
          static float accel0 = 0.0f;
          static float accel1 = 0.0f;
 
-         /* Transition from select unpressed to select pressed */
-         if (!last_select_pressed)
+         /* A mouse click taking over from touch starts at its own
+          * position and time, even without an intervening release. */
+         if (press_device != menu_input->pointer.type)
          {
             menu_ctx_pointer_t point;
+
+            if (press_device != MENU_POINTER_DISABLED)
+            {
+               menu_input->pointer.flags &= ~MENU_INP_PTR_FLG_DRAGGED;
+               menu_input->pointer.press_duration  = 0;
+               menu_input->pointer.press_direction = MENU_INPUT_PRESS_DIRECTION_NONE;
+               menu_input->pointer.delta           = 0;
+               menu_input->pointer.y_accel         = 0.0f;
+            }
 
             /* Initialise variables */
             start_time                = current_time;
@@ -7286,7 +7296,7 @@ MENU_NOINLINE static int menu_input_post_iterate(
             last_pos                           = VIDEO_POS_PACK(x, y);
          }
       }
-      else if (last_select_pressed)
+      else if (press_device != MENU_POINTER_DISABLED)
       {
          /* Transition from select pressed to select unpressed */
          int16_t x;
@@ -7642,7 +7652,8 @@ MENU_NOINLINE static int menu_input_post_iterate(
       }
    }
 
-   last_select_pressed = ((pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT) > 0);
+   press_device = (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT)
+         ? menu_input->pointer.type : MENU_POINTER_DISABLED;
    last_cancel_pressed = ((pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_CANCEL) > 0);
    last_left_pressed   = ((pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_LEFT)   > 0);
    last_right_pressed  = ((pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_RIGHT)  > 0);
