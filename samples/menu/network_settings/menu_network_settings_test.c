@@ -43,6 +43,7 @@
 #endif
 #include "../../../menu/menu_displaylist.h"
 #include "../../../configuration.h"
+#include "../../../playlist.h"
 #include "../../../retroarch.h"
 #include "../../../config.def.h"
 #include "../../../gfx/gfx_display.h"
@@ -581,26 +582,17 @@ restore:
 
 #ifdef HAVE_CLOUDSYNC
 /* Opens Settings > Cloud Sync with @driver as the Cloud Sync driver. */
-/* A playlist over twice the row batch opens on its first batch and a
- * loading row, fills in a time budget a frame, and is published by
- * moving the built rows into place: the cursor stays on its entry. */
 #define LARGE_PLAYLIST_ENTRIES 6000
-static void large_playlist_progressive(const char *fixture_dir, bool leave)
+static bool write_large_playlist(const char *fixture_dir, char *lpl, size_t len)
 {
-   struct menu_state *menu_st = menu_state_get_ptr();
-   settings_t *settings       = config_get_ptr();
-   menu_ctx_driver_t *driver  = NULL;
-   file_list_t *buf;
-   char lpl[600];
-   unsigned i, frames, max_inserts = 0;
-   bool previewed = false, order = true;
+   unsigned i;
    FILE *f;
 
-   snprintf(lpl, sizeof(lpl), "%s/Large.lpl", fixture_dir);
+   snprintf(lpl, len, "%s/Large.lpl", fixture_dir);
    if (!(f = fopen(lpl, "wb")))
    {
       CHECK(false, "large playlist fixture written");
-      return;
+      return false;
    }
    fprintf(f, "{\n  \"version\": \"1.5\",\n  \"items\": [\n");
    for (i = 0; i < LARGE_PLAYLIST_ENTRIES; i++)
@@ -610,6 +602,24 @@ static void large_playlist_progressive(const char *fixture_dir, bool leave)
             i, i, i + 1 < LARGE_PLAYLIST_ENTRIES ? "," : "");
    fprintf(f, "  ]\n}\n");
    fclose(f);
+   return true;
+}
+
+/* A playlist over twice the row batch opens on its first batch and a
+ * loading row, fills in a time budget a frame, and is published by
+ * moving the built rows into place: the cursor stays on its entry. */
+static void large_playlist_progressive(const char *fixture_dir, bool leave)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   settings_t *settings       = config_get_ptr();
+   menu_ctx_driver_t *driver  = NULL;
+   file_list_t *buf;
+   char lpl[600];
+   unsigned i, frames, max_inserts = 0;
+   bool previewed = false, order = true;
+
+   if (!write_large_playlist(fixture_dir, lpl, sizeof(lpl)))
+      return;
 
    driver = (menu_ctx_driver_t*)malloc(sizeof(*driver));
    if (!driver)
@@ -674,6 +684,101 @@ finish:
    menu_st->driver_ctx = (menu_ctx_driver_t*)rows_test_driver;
    free(driver);
    menu_displaylist_staged_deinit();
+   remove(lpl);
+}
+
+/* The same playlist as a tab of the top menu, as the drivers with a
+ * horizontal list show it: the tab is the root entry of the stack with
+ * its label replaced, and that entry has no path.  With @replace the
+ * cached playlist is exchanged while the rows are built, as a finished
+ * playlist manager task does. */
+static struct item_file tab_test_item;
+static void *tab_test_get_entry(void *data, enum menu_list_type type,
+      unsigned i)
+{
+   return &tab_test_item;
+}
+static size_t tab_test_get_selection(void *data) { return 1; }
+static size_t tab_test_get_size(void *data, enum menu_list_type type)
+{
+   return 0;
+}
+
+static void large_playlist_tab(const char *fixture_dir, bool replace)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   settings_t *settings       = config_get_ptr();
+   file_list_t *stack         = MENU_LIST_GET(menu_st->entries.list, 0);
+   file_list_t *buf           = NULL;
+   menu_ctx_driver_t *driver  = NULL;
+   char lpl[600];
+   char old_dir[DIR_MAX_LENGTH];
+   unsigned frames, old_type;
+   bool previewed             = false;
+
+   if (!write_large_playlist(fixture_dir, lpl, sizeof(lpl)))
+      return;
+   if (!(driver = (menu_ctx_driver_t*)malloc(sizeof(*driver))))
+      return;
+   playlist_free_cached();
+   strlcpy(old_dir, settings->paths.directory_playlist, sizeof(old_dir));
+   strlcpy(settings->paths.directory_playlist, fixture_dir,
+         sizeof(settings->paths.directory_playlist));
+   rows_test_driver           = menu_st->driver_ctx;
+   *driver                    = *rows_test_driver;
+   driver->list_get_entry     = tab_test_get_entry;
+   driver->list_get_selection = tab_test_get_selection;
+   driver->list_get_size      = tab_test_get_size;
+   menu_st->driver_ctx        = driver;
+   tab_test_item.path         = (char*)"Large.lpl";
+
+   while (stack->size > 1)
+      file_list_pop(stack, NULL);
+   CHECK(stack->size == 1 && !stack->list[0].path,
+         "a tab's stack entry has no path");
+   old_type             = stack->list[0].type;
+   file_list_set_label_at_offset(stack, 0, MENU_ENUM_LABEL_HORIZONTAL_MENU_STR);
+   stack->list[0].type  = MENU_SETTING_HORIZONTAL_MENU;
+   menu_driver_deferred_push_content_list(selection_buf());
+
+   for (frames = 0; frames < 2000; frames++)
+   {
+      if (!previewed && menu_displaylist_staged_pending())
+      {
+         previewed = true;
+         if (replace)
+         {
+            playlist_config_t config;
+            playlist_t *playlist = NULL;
+            if (playlist_config_copy(
+                     playlist_get_config(playlist_get_cached()), &config))
+               playlist = playlist_init(&config);
+            CHECK(playlist && playlist_cached_adopt(playlist),
+                  "cached playlist replaced while its rows are built");
+         }
+      }
+      menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(), settings,
+            MENU_ACTION_NOOP, cpu_features_get_time_usec());
+      if (previewed && !menu_displaylist_staged_pending()
+            && !(menu_st->frame_work & MENU_FRAME_WORK_PLAYLIST)
+            && !MENU_ENTRIES_NEEDS_REFRESH(menu_st))
+         break;
+   }
+   buf = selection_buf();
+   CHECK(previewed, "large playlist tab opens on its first batch");
+   CHECK(buf && buf->size == LARGE_PLAYLIST_ENTRIES
+         && string_is_equal(buf->list[buf->size - 1].path, "Game 05999"),
+         replace ? "large playlist tab fills in after its playlist is replaced"
+                 : "large playlist tab ends with every entry and no loading row");
+
+   menu_displaylist_staged_deinit();
+   file_list_set_label_at_offset(stack, 0, MENU_ENUM_LABEL_MAIN_MENU_STR);
+   stack->list[0].type = old_type;
+   menu_st->driver_ctx = rows_test_driver;
+   free(driver);
+   strlcpy(settings->paths.directory_playlist, old_dir,
+         sizeof(settings->paths.directory_playlist));
+   playlist_free_cached();
    remove(lpl);
 }
 
@@ -1260,6 +1365,8 @@ int main(int argc, char *argv[])
    camera_settings();
    large_playlist_progressive(fixture_dir, false);
    large_playlist_progressive(fixture_dir, true);
+   large_playlist_tab(fixture_dir, false);
+   large_playlist_tab(fixture_dir, true);
    large_archive_progressive(fixture_dir, false);
 #ifdef HAVE_THREADS
    large_archive_progressive(fixture_dir, true);

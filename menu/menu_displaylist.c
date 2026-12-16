@@ -5183,16 +5183,21 @@ static int menu_staged_rows_row(menu_staged_rows_t *rows, file_list_t *list,
          &rows->ctx);
 }
 
-/* The stack entry the staged rows were started for is still on top,
- * and their source is still the one its view would read. */
-static bool menu_staged_rows_current(const menu_staged_rows_t *rows)
+/* The stack entry the staged rows were started for is still on top. */
+static bool menu_staged_rows_in_view(const menu_staged_rows_t *rows)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    const file_list_t *stack   = menu_st->entries.list
       ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
-   if (!(   stack && stack->size && stack->size == rows->depth
-         && string_is_equal(stack->list[stack->size - 1].path, rows->stack_path)
-         && string_is_equal(stack->list[stack->size - 1].label, rows->stack_label)))
+   return stack && stack->size && stack->size == rows->depth
+      && string_is_equal(stack->list[stack->size - 1].path, rows->stack_path)
+      && string_is_equal(stack->list[stack->size - 1].label, rows->stack_label);
+}
+
+/* Their view is open, and their source is still the one it would read. */
+static bool menu_staged_rows_current(const menu_staged_rows_t *rows)
+{
+   if (!menu_staged_rows_in_view(rows))
       return false;
 #ifdef HAVE_LIBRETRODB
    if (rows->kind == MENU_STAGED_ROWS_DATABASE)
@@ -5235,8 +5240,10 @@ static menu_staged_rows_t *menu_staged_rows_start(uint8_t kind,
    struct menu_state *menu_st = menu_state_get_ptr();
    const file_list_t *stack   = menu_st->entries.list
       ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
+   const struct item_file *top;
    if (!stack || !stack->size)
       return NULL;
+   top                  = &stack->list[stack->size - 1];
    if (!(rows = (menu_staged_rows_t*)calloc(1, sizeof(*rows))))
       return NULL;
    menu_staged_rows     = rows;
@@ -5246,11 +5253,12 @@ static menu_staged_rows_t *menu_staged_rows_start(uint8_t kind,
    rows->depth          = stack->size;
    rows->source_path    = strdup(source_path ? source_path : "");
    rows->source_query   = source_query ? strdup(source_query) : NULL;
-   rows->stack_path     = strdup(stack->list[stack->size - 1].path
-         ? stack->list[stack->size - 1].path : "");
-   rows->stack_label    = strdup(stack->list[stack->size - 1].label
-         ? stack->list[stack->size - 1].label : "");
-   if (     !rows->source_path || !rows->stack_path || !rows->stack_label
+   /* A menu tab's stack entry has no path */
+   rows->stack_path     = top->path  ? strdup(top->path)  : NULL;
+   rows->stack_label    = top->label ? strdup(top->label) : NULL;
+   if (     !rows->source_path
+         || (top->path  && !rows->stack_path)
+         || (top->label && !rows->stack_label)
          || (source_query && !rows->source_query)
          || !file_list_reserve(&rows->list, size))
    {
@@ -5306,6 +5314,11 @@ void menu_displaylist_staged_poll(void)
       return;
    if (!menu_staged_rows_current(rows))
    {
+      /* The source was replaced under an open view: it is rebuilt, or
+       * its loading row would stay. */
+      if (menu_staged_rows_in_view(rows))
+         menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                                     |  MENU_ST_FLAG_PREVENT_POPULATE;
       menu_staged_rows_retire();
       return;
    }
