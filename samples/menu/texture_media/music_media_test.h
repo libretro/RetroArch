@@ -539,25 +539,6 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
          MUSIC_REQUIRE(art_ready(menu_st));
          menu_st->selection_ptr = selected;
 
-         materialui_pointer_down(mui, x, y, 0, NULL, NULL, 0);
-         test_release(mui, x, y);
-         for (i = 0; i < 4000; i++)
-         {
-            media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
-            if (target_at(menu_st, &target) && target.source_path
-                  && string_is_equal(target.source_path, path)) break;
-         }
-         MUSIC_REQUIRE(i < 4000 && menu_st->selection_ptr == selected);
-         media_music_pump(menu_st, draw, MENU_ACTION_CANCEL);
-         for (i = 0; i < 4000; i++)
-         {
-            media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
-            if (art_ready(menu_st) && retro_atomic_load_acquire_int(&music_frees)
-                  == retro_atomic_load_acquire_int(&music_news)) break;
-         }
-         MUSIC_REQUIRE(i < 4000 && menu_st->selection_ptr == selected);
-         puts("PASS: tapping the album cover opens the selected track and Back restores its cover");
-
          /* This track shares the pane but has no embedded artwork. */
          {
             file_list_t *rows = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
@@ -600,12 +581,37 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
          for (i = 0; i < 4000 && !art_ready(menu_st); i++)
             media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
          MUSIC_REQUIRE(art_ready(menu_st) && string_is_equal(mui->browser_path, path));
+         /* The null driver pumps frames at 640x480. Release inside the same pane. */
+         materialui_render(mui, VIDEO_SCALE_PACK(1280, 720), false);
+         MUSIC_REQUIRE(materialui_in_preview_pane(mui, x, y));
          test_release(mui, x, y);
          media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
          MUSIC_REQUIRE(!test_showing(mui) && art_ready(menu_st)
                && menu_st->selection_ptr == album_row
                && retro_atomic_load_acquire_int(&music_news) == player_count);
          puts("PASS: switching from the WAV icon to an album cover cancels the pending tap");
+         materialui_render(mui, VIDEO_SCALE_PACK(1280, 720), false);
+
+         materialui_pointer_down(mui, x, y, 0, NULL, NULL, 0);
+         test_release(mui, x, y);
+         for (i = 0; i < 4000; i++)
+         {
+            media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
+            if (target_at(menu_st, &target) && target.source_path
+                  && string_is_equal(target.source_path, path)
+                  && target.state(target.user, menu_st->current_time_us, &state)
+                  && state.position_us > 0) break;
+         }
+         MUSIC_REQUIRE(i < 4000 && menu_st->selection_ptr == album_row);
+         media_music_pump(menu_st, draw, MENU_ACTION_CANCEL);
+         for (i = 0; i < 4000; i++)
+         {
+            media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
+            if (art_ready(menu_st) && retro_atomic_load_acquire_int(&music_frees)
+                  == retro_atomic_load_acquire_int(&music_news)) break;
+         }
+         MUSIC_REQUIRE(i < 4000 && menu_st->selection_ptr == album_row);
+         puts("PASS: a fresh tap plays the album track after cancellation and Back restores its cover");
       }
 #endif
    }
