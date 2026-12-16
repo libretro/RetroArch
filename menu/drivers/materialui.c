@@ -8286,8 +8286,8 @@ static void materialui_hide_fullscreen_thumbnails(
       animation_entry.cb           = NULL;
       animation_entry.userdata     = NULL;
 
-      /* Push animation */
-      gfx_animation_push(&animation_entry);
+      if (!gfx_animation_push(&animation_entry))
+         mui->fullscreen_thumbnail_alpha = 0.0f;
    }
    /* No animation - just set thumbnail alpha to zero */
    else
@@ -8345,14 +8345,10 @@ static void materialui_show_fullscreen_thumbnails(
    animation_entry.cb           = NULL;
    animation_entry.userdata     = NULL;
 
-   /* Push animation */
-   if (menu_driver_media_startup_token())
-   {
-      gfx_animation_kill_by_tag(&alpha_tag);
+   /* Direct launches and zero-duration fades start fully visible.
+    * Hiding the previous viewer already cancelled its animation. */
+   if (menu_driver_media_startup_token() || !gfx_animation_push(&animation_entry))
       mui->fullscreen_thumbnail_alpha = 1.0f;
-   }
-   else
-      gfx_animation_push(&animation_entry);
 
    /* Enable fullscreen thumbnails */
    mui->fullscreen_thumbnail_selection = selection;

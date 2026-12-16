@@ -630,17 +630,23 @@ int main(int argc,char **argv)
          {
             unsigned right = VIDEO_SCALE_W(viewer->last_dims)
                   - VIDEO_SCALE_W(viewer->nav_bar_layout_dims);
+            float fade = gfx_thumb_get_ptr()->fade_duration;
             gfx_thumbnail_reset(&viewer->browser_thumbnail);
             config_get_ptr()->uints.gfx_thumbnails = 3;
             render(menu_st);
             CHECK("new preview is waiting for its stream delay",
                   viewer->browser_pane_width && viewer->browser_preview
                   && viewer->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
+            gfx_thumbnail_set_fade_duration(0.0f);
             test_release(viewer, right - 1, VIDEO_SCALE_H(viewer->last_dims) / 2);
             CHECK("tapping a pending preview opens it immediately",
                   test_showing(viewer)
                   && viewer->browser_thumbnail.status != GFX_THUMBNAIL_STATUS_UNKNOWN);
+            CHECK("disabled fades show the viewer immediately", test_fade_ready(viewer));
             test_action(viewer, MENU_ACTION_CANCEL);
+            CHECK("immediate Back clears the viewer without a fade",
+                  !test_showing(viewer) && viewer->fullscreen_thumbnail_alpha == 0.0f);
+            gfx_thumbnail_set_fade_duration(fade);
          }
       }
 #endif
