@@ -273,6 +273,44 @@ int main(void)
       expect_order("arm 1+3+4: prime, big, little", 0, 7, want, 8);
    }
 
+   /* REGRESSION: no little cluster. 2 prime (1024) over 6 performance
+    * (765) sits wholly inside the capacity band; the prime pair is the
+    * fast class all the same. */
+   fresh();
+   for (i = 0; i < 8; i++)
+      put_cpu(i, "cpu_capacity", i >= 6 ? 1024 : 765);
+   memset(want, 0, sizeof(want)); allow(want, 6, 7);
+   expect("arm 2+6, no little cluster", 0, 7, want);
+   expect_topology("arm 2+6: 2 fast + 6 slow", 0, 7, 2, 6);
+   expect("arm 2+6, affinity already on prime", 6, 7, NULL);
+   put_smt_single(0, 7);
+   for (i = 0; i < 8; i++)
+      put_cpu(i, "cpufreq/cpuinfo_max_freq", i >= 6 ? 4473600 : 3532800);
+   {
+      static const unsigned want[] = { 6,7, 0,1,2,3,4,5 };
+      expect_order("arm 2+6: prime, then performance", 0, 7, want, 8);
+   }
+
+   /* Three tiers, none little: 1 (1024) + 3 (900) + 4 (740). The
+    * widest step is the lower one, so the top two tiers are fast. */
+   fresh();
+   for (i = 0; i < 8; i++)
+      put_cpu(i, "cpu_capacity", i == 7 ? 1024 : (i >= 4 ? 900 : 740));
+   memset(want, 0, sizeof(want)); allow(want, 4, 7);
+   expect("arm 1+3+4, no little cluster", 0, 7, want);
+
+   /* Capacities a few percent apart are one cluster: no pin. */
+   fresh();
+   for (i = 0; i < 8; i++)
+      put_cpu(i, "cpu_capacity", i >= 4 ? 1024 : 990);
+   expect("arm near-equal capacities are one class", 0, 7, NULL);
+
+   /* Homogeneous ARM: every capacity 1024. */
+   fresh();
+   for (i = 0; i < 8; i++)
+      put_cpu(i, "cpu_capacity", 1024);
+   expect("homogeneous arm via cpu_capacity", 0, 7, NULL);
+
    /* Classic big.LITTLE with only cpufreq to go on. */
    fresh();
    for (i = 0; i < 8; i++)

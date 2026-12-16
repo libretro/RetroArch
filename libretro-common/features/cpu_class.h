@@ -43,7 +43,12 @@
  *     big.LITTLE, where the biggest cluster is 1024 and a little one a
  *     few hundred. A three-tier part (one prime, some big, some
  *     little) keeps its big cores in the fast class by taking
- *     everything within CPU_CLASS_CAPACITY_PCT of the best.
+ *     everything within CPU_CLASS_CAPACITY_PCT of the best. A part
+ *     with no little cluster at all (two prime cores at 1024 over six
+ *     at 765) falls wholly inside that band, so there the class is cut
+ *     at the widest step between neighbouring capacities instead,
+ *     provided the step is a cluster boundary: the lower side under
+ *     CPU_CLASS_CAPACITY_STEP_PCT of the upper.
  *  3. cpuinfo_max_freq, within CPU_CLASS_FREQ_PCT of the highest. The
  *     band is what makes this usable on x86: favoured cores (Intel
  *     Turbo Boost Max 3.0, AMD CPPC preferred cores) and the two CCDs
@@ -61,6 +66,7 @@
 #define __LIBRETRO_SDK_CPU_CLASS_H
 
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -70,8 +76,9 @@
 #ifndef CPU_CLASS_SYSFS
 #define CPU_CLASS_SYSFS "/sys/devices/system/cpu"
 #endif
-#define CPU_CLASS_CAPACITY_PCT 70
-#define CPU_CLASS_FREQ_PCT     85
+#define CPU_CLASS_CAPACITY_PCT      70
+#define CPU_CLASS_CAPACITY_STEP_PCT 85
+#define CPU_CLASS_FREQ_PCT          85
 #define CPU_CLASS_MAX_IDS      256
 
 #if defined(__linux__)
@@ -129,12 +136,17 @@ static bool cpu_class_sysfs_cpulist(const char *path,
 
 /* Reads "<cpu>/<leaf>" for every id < len; sets cls[id] to 1 where the
  * value is within pct percent of the highest, 0 otherwise (including
- * ids with no value). Returns the highest id with a value plus one, or
- * 0 when none had one. */
+ * ids with no value). Should that band take in every id with a value
+ * while the values differ, and step_pct is nonzero, the class is cut
+ * at the widest step between neighbouring values instead - the one
+ * whose lower side is the smallest fraction of its upper - when that
+ * fraction is under step_pct percent. Returns the highest id with a
+ * value plus one, or 0 when none had one. */
 static size_t cpu_class_by_value(const char *leaf, unsigned pct,
-      unsigned char *cls, size_t len)
+      unsigned step_pct, unsigned char *cls, size_t len)
 {
    unsigned long best = 0;
+   unsigned      low  = 0;
    size_t        i, n = 0;
    /* 32-bit is plenty: kHz clocks top out below 10^7 and capacities
     * at 1024. On the heap, so the callers' frames stay within the
@@ -159,10 +171,39 @@ static size_t cpu_class_by_value(const char *leaf, unsigned pct,
          n = i + 1;
          if (vals[i] > best)
             best = vals[i];
+         if (!low || vals[i] < low)
+            low = vals[i];
       }
    }
    for (i = 0; i < len; i++)
       cls[i] = (vals[i] && vals[i] * 100 >= best * pct) ? 1 : 0;
+
+   if (step_pct && low != best && (unsigned long)low * 100 >= best * pct)
+   {
+      /* cut/under: the upper and lower side of the widest step. */
+      unsigned cut = 0, under = 0;
+      size_t   j;
+      for (i = 0; i < len; i++)
+      {
+         unsigned below = 0;
+         if (vals[i] <= low)
+            continue;
+         for (j = 0; j < len; j++)
+            if (vals[j] < vals[i] && vals[j] > below)
+               below = vals[j];
+         if (     !cut
+               || (uint64_t)below * cut <  (uint64_t)under * vals[i]
+               || (   (uint64_t)below * cut == (uint64_t)under * vals[i]
+                   && vals[i] > cut))
+         {
+            cut   = vals[i];
+            under = below;
+         }
+      }
+      if ((uint64_t)under * 100 < (uint64_t)cut * step_pct)
+         for (i = 0; i < len; i++)
+            cls[i] = (vals[i] >= cut) ? 1 : 0;
+   }
    free(vals);
    return n;
 }
@@ -193,10 +234,11 @@ static size_t cpu_class_read(unsigned char *cls, size_t len)
    memset(cls, 0, len);
 
    /* 2. Scheduler capacity (ARM), then 3. maximum clock. */
-   if ((n = cpu_class_by_value("cpu_capacity", CPU_CLASS_CAPACITY_PCT, cls, len)))
+   if ((n = cpu_class_by_value("cpu_capacity", CPU_CLASS_CAPACITY_PCT,
+               CPU_CLASS_CAPACITY_STEP_PCT, cls, len)))
       return n;
    return cpu_class_by_value("cpufreq/cpuinfo_max_freq", CPU_CLASS_FREQ_PCT,
-         cls, len);
+         0, cls, len);
 }
 
 #elif defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
