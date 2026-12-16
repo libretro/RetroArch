@@ -4224,6 +4224,14 @@ static void materialui_restore_scroll_anchor(materialui_handle_t *mui,
    float previous = mui->scroll_y;
    mui->scroll_y = position;
 
+   /* Dragging is measured from pointer down. Shift that origin too,
+    * or the next pointer update undoes the restored row position. */
+   if ((menu_state_get_ptr()->input_state.pointer.flags & MENU_INP_PTR_FLG_PRESSED)
+         && !mui->pointer_outside_list && !mui->ignore_launch_press
+         && !(mui->flags & (MUI_FLAG_SCROLLBAR_DRAGGED
+                          | MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)))
+      mui->pointer_start_scroll_y += position - previous;
+
    /* A wheel tween still uses the old row geometry. Carry its remaining
     * distance forward, but leave an unchanged animation running. */
    if ((mui->flags & MUI_FLAG_SCROLL_ANIMATION_ACTIVE)

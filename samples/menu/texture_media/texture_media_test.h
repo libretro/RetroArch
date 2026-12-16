@@ -860,6 +860,27 @@ int main(int argc,char **argv)
             }
             materialui_kill_scroll_animation(viewer, menu_st);
             viewer->scroll_y = 32.0f;
+            {
+               float start = viewer->pointer_start_scroll_y;
+               viewer->pointer_start_scroll_y = viewer->scroll_y;
+               menu_st->input_state.pointer.flags |= MENU_INP_PTR_FLG_PRESSED;
+               materialui_restore_scroll_anchor(viewer, 112.0f,
+                     VIDEO_SCALE_H(viewer->last_dims), disp_get_ptr()->header_height);
+               CHECK("row growth before dragging preserves the press origin",
+                     viewer->pointer_start_scroll_y == 112.0f);
+               viewer->scroll_y += 12.0f;
+               menu_st->input_state.pointer.flags |= MENU_INP_PTR_FLG_DRAGGED;
+               materialui_restore_scroll_anchor(viewer, 84.0f,
+                     VIDEO_SCALE_H(viewer->last_dims), disp_get_ptr()->header_height);
+               CHECK("shorter rows preserve the finger displacement during a drag",
+                     viewer->scroll_y - viewer->pointer_start_scroll_y == 12.0f);
+               menu_st->input_state.pointer.flags = flags;
+               materialui_restore_scroll_anchor(viewer, 32.0f,
+                     VIDEO_SCALE_H(viewer->last_dims), disp_get_ptr()->header_height);
+               CHECK("layout after release leaves the press origin alone",
+                     viewer->pointer_start_scroll_y == 72.0f);
+               viewer->pointer_start_scroll_y = start;
+            }
             materialui_wheel_scroll(viewer, 1);
             materialui_restore_scroll_anchor(viewer, 112.0f,
                   VIDEO_SCALE_H(viewer->last_dims), disp_get_ptr()->header_height);
