@@ -2847,6 +2847,10 @@ static int materialui_messagebox_h(const materialui_handle_t *mui, int n,
    return h;
 }
 
+static void materialui_draw_indicator(materialui_handle_t *mui,
+      gfx_display_t *disp, void *userdata, unsigned dims,
+      int x, int y, unsigned width, unsigned height, unsigned radius, float *color);
+
 static void materialui_render_messagebox(
       materialui_handle_t *mui,
       gfx_display_t *p_disp,
@@ -3228,16 +3232,12 @@ static void materialui_render_messagebox(
    /* Draw message box background */
    gfx_display_set_alpha(
          mui->colors.surface_background, mui->transition_alpha);
-   gfx_display_draw_quad(
-         p_disp,
-         userdata,
-         video_dims,
-         slice_x,
-         slice_y,
-         VIDEO_SCALE_PACK(slice_w, slice_h),
-         video_dims,
-         mui->colors.surface_background,
-         NULL);
+   /* Keep the keyboard text field flush with its focus border. */
+   materialui_draw_indicator(mui, p_disp, userdata, video_dims,
+         slice_x, slice_y, slice_w, slice_h,
+         draw_focus ? 0 : MIN((int)mui->margin * 2,
+            MIN(slice_w, slice_h) * MUI_CORNER / MUI_MASK_SIZE),
+         mui->colors.surface_background);
 
    if (draw_focus && input_driver_keyboard_textbox_focus())
    {
@@ -3365,8 +3365,6 @@ static void materialui_render_messagebox(
                (int)(icon_padding * 4), x - longest_width / 2,
                longest_width, button_x);
 
-      gfx_display_set_alpha(mui->colors.list_icon, 0.25f);
-
       for (b = 0; b < buttons.count; b++)
       {
          const char *str = msg_hash_to_str(
@@ -3393,26 +3391,21 @@ static void materialui_render_messagebox(
                && VIDEO_POS_Y(mui->pointer.pos) <= row_y + dy + row_h)
             hover = (int)b;
 
-         /* The highlighted button, and the one under the pointer */
+         /* Round only the visual state layer, keeping the full hit area. */
          if (lit || (int)b == hover)
-            gfx_display_draw_quad(
-                  p_disp,
-                  userdata,
-                  video_dims,
-                  button_x[b],
-                  row_y + dy,
-                  VIDEO_SCALE_PACK(button_w[b], row_h),
-                  video_dims,
-                  lit ? mui->colors.list_highlighted_background : frame_color,
-                  NULL);
+            materialui_draw_indicator(mui, p_disp, userdata, video_dims,
+                  button_x[b], row_y + dy, button_w[b], row_h,
+                  MIN(button_w[b], row_h) * MUI_CORNER / MUI_MASK_SIZE,
+                  lit ? mui->colors.list_highlighted_background : frame_color);
 
          gfx_display_blend_begin(dispctx, userdata);
 
          if (buttons.icon[b] && !text_only)
          {
             gfx_display_set_alpha(mui->colors.list_icon,
-                  (buttons.icon[b] == MENU_DIALOG_ICON_OK_DIM)
-                  ? 0.125f : 0.25f);
+                  mui->transition_alpha * (lit ? 1.0f :
+                     (buttons.icon[b] == MENU_DIALOG_ICON_OK_DIM)
+                     ? 0.38f : 0.75f));
             materialui_draw_icon(
                   userdata, p_disp,
                   video_dims,
@@ -5242,10 +5235,6 @@ static enum materialui_entry_value_type materialui_get_entry_value_type(
 
    return value_type;
 }
-
-static void materialui_draw_indicator(materialui_handle_t *mui,
-      gfx_display_t *disp, void *userdata, unsigned dims,
-      int x, int y, unsigned width, unsigned height, unsigned radius, float *color);
 
 static void materialui_render_switch_icon(
       materialui_handle_t *mui,
