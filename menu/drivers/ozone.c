@@ -5267,18 +5267,21 @@ static void ozone_node_pool_release_if_idle(void)
    }
 }
 
-/* The load API may still hold the target pointer after reset. Invalidate
- * pending loads before freeing it, once for each batch of retired covers. */
+/* Invalidate older loads once before a batch replaces or retires targets. */
+static void ozone_cancel_cover_requests(bool *requests_cancelled)
+{
+   if (requests_cancelled && *requests_cancelled)
+      return;
+   gfx_thumbnail_cancel_pending_requests();
+   if (requests_cancelled)
+      *requests_cancelled = true;
+}
+
 static void ozone_free_cover(ozone_node_t *node, bool *requests_cancelled)
 {
    if (!node || !node->cover)
       return;
-   if (!requests_cancelled || !*requests_cancelled)
-   {
-      gfx_thumbnail_cancel_pending_requests();
-      if (requests_cancelled)
-         *requests_cancelled = true;
-   }
+   ozone_cancel_cover_requests(requests_cancelled);
    gfx_thumbnail_reset(&node->cover->image);
    free(node->cover);
    node->cover = NULL;
@@ -12459,6 +12462,7 @@ static void ozone_update_covers(ozone_handle_t *ozone,
    size_t i;
    bool refresh;
    bool requests_cancelled = false;
+   bool have_existing_cover = false;
    size_t first = 0, end = 0;
    playlist_t *playlist = playlist_get_cached();
    int top = ozone->dimensions.header_height
@@ -12480,8 +12484,13 @@ static void ozone_update_covers(ozone_handle_t *ozone,
    for (i = ozone->cover_first; i < ozone->cover_end && i < list->size; i++)
    {
       ozone_node_t *node = (ozone_node_t*)list->list[i].userdata;
-      if (node && node->cover && (i < first || i >= end))
-         ozone_free_cover(node, &requests_cancelled);
+      if (node && node->cover)
+      {
+         if (i < first || i >= end)
+            ozone_free_cover(node, &requests_cancelled);
+         else
+            have_existing_cover = true;
+      }
    }
    ozone->cover_first = first;
    ozone->cover_end = end;
@@ -12497,6 +12506,9 @@ static void ozone_update_covers(ozone_handle_t *ozone,
          menu_st->thumbnail_path_data->system, playlist);
    refresh = ozone->cover_thumbnail_type != settings->uints.gfx_thumbnails
          || ozone->cover_playlist_mode != ozone->cover_path->playlist_right_mode;
+   /* Cancel before queuing any replacement, including newly visible rows. */
+   if (refresh && have_existing_cover)
+      ozone_cancel_cover_requests(&requests_cancelled);
    ozone->cover_thumbnail_type = settings->uints.gfx_thumbnails;
    ozone->cover_playlist_mode = ozone->cover_path->playlist_right_mode;
    for (i = first; i < end; i++)

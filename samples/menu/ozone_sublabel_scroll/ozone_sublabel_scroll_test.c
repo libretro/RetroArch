@@ -62,12 +62,16 @@ static void ozone_harness_cancel_requests(void);
 static unsigned cover_cancel_count;
 static ozone_node_t *cover_cancel_expected_node;
 static bool cover_cancel_saw_live;
+static unsigned cover_cancel_status;
 
 static void ozone_harness_cancel_requests(void)
 {
    cover_cancel_count++;
    if (cover_cancel_expected_node && cover_cancel_expected_node->cover)
+   {
       cover_cancel_saw_live = true;
+      cover_cancel_status = cover_cancel_expected_node->cover->image.status;
+   }
    gfx_thumbnail_cancel_pending_requests();
 }
 #ifdef HAVE_AUDIOMIXER
@@ -508,6 +512,37 @@ int main(int argc, char *argv[])
          }
          CHECK(allocated > 0 && allocated < entries()->size,
                "cover allocation is not limited to visible rows", allocated, entries()->size);
+         {
+            unsigned old_type = config_get_ptr()->uints.gfx_thumbnails;
+            unsigned new_type = old_type == 1 ? 2 : 1;
+            ozone_node_t *node = (ozone_node_t*)entries()->list[ozone->cover_first].userdata;
+            ozone_cover_t *cover = node->cover;
+            float old_scroll = ozone->animations.scroll_y;
+            cover->image.status = GFX_THUMBNAIL_STATUS_PENDING;
+            cover_cancel_expected_node = node;
+            cover_cancel_count = 0;
+            cover_cancel_status = GFX_THUMBNAIL_STATUS_UNKNOWN;
+            config_get_ptr()->uints.gfx_thumbnails = new_type;
+            ozone_update_covers(ozone, entries(), menu_st, config_get_ptr());
+            cover_cancel_expected_node = NULL;
+            CHECK(cover_cancel_count == 1 && cover_cancel_status == GFX_THUMBNAIL_STATUS_PENDING,
+                  "refresh resets targets before invalidating older requests", 0, 0);
+            CHECK(node->cover == cover && ozone->cover_thumbnail_type == new_type,
+                  "refresh replaces cover ownership or retains old type", 0, 0);
+            cover_cancel_count = 0;
+            ozone_update_covers(ozone, entries(), menu_st, config_get_ptr());
+            CHECK(!cover_cancel_count, "unchanged thumbnail type repeatedly cancels requests", 0, 0);
+            config_get_ptr()->uints.gfx_thumbnails = old_type;
+            ozone_update_covers(ozone, entries(), menu_st, config_get_ptr());
+            cover_cancel_count = 0;
+            config_get_ptr()->uints.gfx_thumbnails = new_type;
+            ozone->animations.scroll_y -= ozone->cover_row_height;
+            ozone_update_covers(ozone, entries(), menu_st, config_get_ptr());
+            CHECK(cover_cancel_count == 1, "eviction and refresh cancel the same batch twice", 0, 0);
+            config_get_ptr()->uints.gfx_thumbnails = old_type;
+            ozone->animations.scroll_y = old_scroll;
+            ozone_update_covers(ozone, entries(), menu_st, config_get_ptr());
+         }
          {
             ozone_node_t *node = (ozone_node_t*)entries()->list[0].userdata;
             if (node->cover)
