@@ -555,6 +555,211 @@ static void rf64_cases(void)
    puts("PASS: RF64/BW64 sizes, prefixes, malformed ds64, all WAV codecs, sniff, seek, windows and mixers");
 }
 
+static void insert_fact(struct fixture *f, uint32_t count, bool before_fmt,
+      unsigned container)
+{
+   size_t at = before_fmt ? (container ? 48 : 12) : f->offset - 8;
+   f->data = (unsigned char*)realloc(f->data, f->size + 12); assert(f->data);
+   memmove(f->data + at + 12, f->data + at, f->size - at);
+   f->size += 12; f->offset += 12;
+   memcpy(f->data + at, "fact", 4); put32(f->data + at + 4, 4);
+   put32(f->data + at + 8, count);
+   if (container) put32(f->data + 20, (unsigned)f->size - 8);
+   else put32(f->data + 4, (unsigned)f->size - 8);
+}
+
+/* The case retains its encoded fixture after each stream is destroyed. */
+static void keep_fixture(void *owner) { (void)owner; }
+
+static void adpcm_fact_cases(void)
+{
+   static int16_t expected[64], got_i[64], reference_i[64];
+   static float got_f[64], reference_f[64];
+   unsigned codec, channels, container, order, k, cases = 0;
+   for (codec = 0; codec < 2; codec++)
+     for (channels = 1; channels <= 2; channels++)
+      for (container = 0; container < 3; container++)
+         for (order = 0; order < 2; order++)
+            for (k = 0; k < 11; k++)
+            {
+               unsigned tag = codec ? 17 : 2;
+               struct fixture f = fixture((container << 16) | tag, 4, 1);
+               size_t capacity = f.frames, spb = f.per_unit, wanted, got, offset, length;
+               uint32_t count = k == 0 ? 0 : k == 1 ? 1
+                     : k == 2 ? (uint32_t)spb - 1 : k == 3 ? (uint32_t)spb
+                     : k == 4 ? (uint32_t)spb + 1 : k == 5 ? (uint32_t)capacity - 1
+                     : k == 6 ? (uint32_t)capacity : k == 7 ? (uint32_t)capacity + 13
+                     : 0xFFFFFFFFu;
+               rwav_t header, loaded;
+               void *x;
+               uint64_t duration = 0;
+               unsigned block, output;
+               if (channels == 2)
+               {
+                  unsigned shift = container ? 36 : 0;
+                  f.unit *= 2; f.channels = 2;
+                  f.size = f.offset + f.unit * 2;
+                  f.data = (unsigned char*)realloc(f.data, f.size); assert(f.data);
+                  put16(f.data + 22 + shift, 2);
+                  put32(f.data + 28 + shift, (unsigned)(48000 * f.unit / spb));
+                  put16(f.data + 32 + shift, (unsigned)f.unit);
+                  if (container)
+                  {
+                     put32(f.data + 20, (unsigned)f.size - 8);
+                     put32(f.data + 28, (unsigned)f.unit * 2);
+                  }
+                  else
+                  {
+                     put32(f.data + 4, (unsigned)f.size - 8);
+                     put32(f.data + f.offset - 4, (unsigned)f.unit * 2);
+                  }
+               }
+               memset(f.data + f.offset, 0, f.unit * 2);
+               for (block = 0; block < 2; block++)
+               {
+                  unsigned char *p = f.data + f.offset + block * f.unit;
+                  unsigned c;
+                  if (codec)
+                     for (c = 0; c < channels; c++)
+                        put16(p + c * 4, (uint16_t)(c ? -555 : (block ? -717 : 310)));
+                  else
+                     for (c = 0; c < channels; c++)
+                     {
+                        put16(p + channels + c * 2, 16);
+                        put16(p + channels * 3 + c * 2,
+                              (uint16_t)(c ? -555 : (block ? -717 : 310)));
+                        put16(p + channels * 5 + c * 2, (uint16_t)(block ? 211 : -123));
+                     }
+               }
+               assert(rwav_parse(&header, f.data, f.size) == RWAV_ITERATE_DONE);
+               assert(rwav_decode_s16(&header, f.data, 0, capacity, expected) == capacity);
+               if (k != 9) insert_fact(&f, count, order != 0, container);
+               if (container)
+               {
+                  put32(f.data + 36, k == 10 ? 1 : (unsigned)spb + 1);
+                  put32(f.data + 40, k == 10 ? 1 : 0);
+               }
+               wanted = capacity;
+               if (k != 9 && count != 0xFFFFFFFFu)
+               {
+                  if (count && count < capacity) wanted = count;
+               }
+               else if (container == 1 && k != 10) wanted = spb + 1;
+               assert(rwav_parse(&header, f.data, f.size) == RWAV_ITERATE_DONE);
+               assert(header.numsamples == wanted && header.subchunk2size == f.unit * 2);
+               assert(audio_transfer_sniff_type(f.data, f.size, NULL) == AUDIO_TYPE_WAV);
+               assert(rwav_decode_s16(&header, f.data, 0, capacity, got_i) == wanted);
+               assert(!memcmp(expected, got_i, wanted * channels * sizeof(*expected)));
+               assert(!rwav_decode_s16(&header, f.data, wanted, 1, got_i));
+               assert(rwav_frame_extent(&header, wanted - 1, 2, &offset, &length));
+               assert(length == f.unit && offset == f.offset + ((wanted - 1) / spb) * f.unit);
+               assert(rwav_decode_s16_at(&header, f.data + offset, offset,
+                     wanted - 1, 2, got_i) == 1);
+               assert(!memcmp(got_i, expected + (wanted - 1) * channels, channels * sizeof(*got_i)));
+               assert(!rwav_frame_extent(&header, wanted, 1, &offset, &length));
+               assert(rwav_load(&loaded, f.data, f.size) == RWAV_ITERATE_DONE);
+               assert(loaded.numsamples == wanted && loaded.subchunk2size == f.unit * 2);
+               assert(!memcmp(loaded.samples, f.data + f.offset, f.unit * 2));
+               rwav_free(&loaded);
+               x = audio_transfer_new(AUDIO_TYPE_WAV); assert(x);
+               audio_transfer_set_buffer_ptr(x, AUDIO_TYPE_WAV, f.data, f.size);
+               audio_transfer_set_avail(x, AUDIO_TYPE_WAV, f.offset + f.unit - 1);
+               assert(audio_transfer_start(x, AUDIO_TYPE_WAV));
+               assert(audio_transfer_info(x, AUDIO_TYPE_WAV, NULL, NULL, &duration) && duration == wanted);
+               assert(audio_transfer_read_s16(x, AUDIO_TYPE_WAV, got_i, capacity, &got)
+                     == AUDIO_PROCESS_NEXT && !got);
+               audio_transfer_set_avail(x, AUDIO_TYPE_WAV, f.offset + f.unit);
+               audio_transfer_read_s16(x, AUDIO_TYPE_WAV, got_i, capacity, &got);
+               assert(got == (wanted < spb ? wanted : spb));
+               assert(!memcmp(expected, got_i, got * channels * sizeof(*expected)));
+               audio_transfer_set_avail(x, AUDIO_TYPE_WAV, f.size);
+               assert(audio_transfer_seek(x, AUDIO_TYPE_WAV, wanted - 1));
+               audio_transfer_read_f32(x, AUDIO_TYPE_WAV, got_f, capacity, &got);
+               assert(!got); /* Seek restarts at the permanent resident head. */
+               audio_transfer_set_avail(x, AUDIO_TYPE_WAV, f.size);
+               audio_transfer_read_f32(x, AUDIO_TYPE_WAV, got_f, capacity, &got);
+               assert(got == 1 && got_f[0] == expected[(wanted - 1) * channels] / 32768.0f);
+               if (channels == 2) assert(got_f[1] == expected[(wanted - 1) * channels + 1] / 32768.0f);
+               assert(audio_transfer_read_f32(x, AUDIO_TYPE_WAV, got_f, 1, &got)
+                     == AUDIO_PROCESS_END && !got);
+               assert(!audio_transfer_seek(x, AUDIO_TYPE_WAV, wanted + 1));
+               assert(audio_transfer_seek(x, AUDIO_TYPE_WAV, 0));
+               audio_transfer_set_avail(x, AUDIO_TYPE_WAV, f.size);
+               audio_transfer_read_s16(x, AUDIO_TYPE_WAV, got_i, capacity, &got);
+               assert(got == wanted && !memcmp(expected, got_i, wanted * channels * sizeof(*expected)));
+               audio_transfer_free(x, AUDIO_TYPE_WAV);
+               /* A truncated payload still stops at complete encoded blocks. */
+               assert(rwav_parse(&header, f.data, f.size - f.unit) == RWAV_ITERATE_DONE);
+               assert(header.numsamples == (wanted < spb ? wanted : spb));
+               audio_mixer_init(48000);
+               for (output = 0; output < 2; output++)
+               {
+                  struct fixture ref = fixture(1, 16, channels);
+                  size_t i;
+                  ref.size = ref.offset + wanted * channels * 2;
+                  put32(ref.data + 4, (unsigned)ref.size - 8);
+                  put32(ref.data + ref.offset - 4, (unsigned)wanted * channels * 2);
+                  for (i = 0; i < wanted * channels; i++) put16(ref.data + ref.offset + i * 2, (uint16_t)expected[i]);
+                  f.frames = ref.frames = capacity + 1;
+                  pcm32_mix(&f, output != 0, got_i, got_f);
+                  pcm32_mix(&ref, output != 0, reference_i, reference_f);
+                  if (output) assert(!memcmp(got_i, reference_i, (capacity + 1) * 2 * sizeof(*got_i)));
+                  else same_floats(got_f, reference_f, (capacity + 1) * 2);
+                  {
+                     audio_mixer_sound_t *sound = audio_mixer_load_wav_stream(f.data, f.size);
+                     audio_mixer_voice_t *voice;
+                     assert(sound);
+                     audio_mixer_sound_set_data_owner(sound, f.data, keep_fixture);
+                     voice = output ? audio_mixer_play_s16(sound, false, AUDIO_MIXER_GAIN_UNITY,
+                           "nearest", RESAMPLER_QUALITY_NORMAL, NULL)
+                           : audio_mixer_play(sound, false, 1.0f,
+                           "nearest", RESAMPLER_QUALITY_NORMAL, NULL);
+                     assert(voice);
+                     memset(got_i, 0, sizeof(got_i)); memset(got_f, 0, sizeof(got_f));
+                     if (output) audio_mixer_mix_s16(got_i, (unsigned)capacity + 1, AUDIO_MIXER_GAIN_UNITY, false);
+                     else audio_mixer_mix(got_f, (unsigned)capacity + 1, 1.0f, false);
+                     if (output) assert(!memcmp(got_i, reference_i, (capacity + 1) * 2 * sizeof(*got_i)));
+                     else same_floats(got_f, reference_f, (capacity + 1) * 2);
+                     audio_mixer_stop(voice); audio_mixer_destroy(sound);
+                  }
+                  free(ref.data);
+               }
+               audio_mixer_done();
+               if (k == 1)
+               {
+                  size_t fact = order ? (container ? 48 : 12) : f.offset - 20;
+                  put32(f.data + fact + 4, 3); /* Too short to carry a count. */
+                  assert(rwav_parse(&header, f.data, f.size) == RWAV_ITERATE_DONE);
+                  assert(header.numsamples == (container == 1 ? spb + 1 : capacity));
+               }
+               free(f.data); cases++;
+            }
+   for (codec = 0; codec < 4; codec++)
+   {
+      unsigned tag = codec == 0 ? 1 : codec == 1 ? 3 : codec == 2 ? 6 : 7;
+      struct fixture f = fixture(tag, tag == 3 ? 64 : tag == 1 ? 16 : 8, 1);
+      rwav_t header;
+      insert_fact(&f, 1, false, 0);
+      assert(rwav_parse(&header, f.data, f.size) == RWAV_ITERATE_DONE && header.numsamples == f.frames);
+      free(f.data);
+   }
+   {
+      struct fixture f = fixture(17, 4, 1);
+      rwav_t header;
+      size_t span;
+      insert_fact(&f, 0xFFFFFFFFu, false, 0);
+      span = (size_t)0xFFFFFF00u + f.offset;
+      put32(f.data + 4, (uint32_t)span - 8);
+      put32(f.data + f.offset - 4, 0xFFFFFF00u);
+      /* In RIFF this is a literal count; only RF64 replaces the sentinel.
+       * Its limit also avoids a padded-frame multiply overflow on 32-bit. */
+      assert(rwav_parse(&header, f.data, span) == RWAV_ITERATE_DONE);
+      assert(header.numsamples == (size_t)0xFFFFFFFFu);
+      free(f.data);
+   }
+   printf("PASS: ADPCM fact/RF64 frame limits, windows, EOF, seek and both mixers (%u cases)\n", cases);
+}
+
 int main(void)
 {
    unsigned s16;
@@ -586,6 +791,7 @@ int main(void)
    puts("PASS: float64 WAV precision, finite/non-finite boundaries, raw/extensible headers, owned payload and 1-8 channel mixers");
    float64_iterator_span();
    rf64_cases();
+   adpcm_fact_cases();
    puts("PASS: WAV-only resident bounds, short allocations, partial PCM/ADPCM, starvation, growth, rewind and float/S16 mixer resume");
    return 0;
 }

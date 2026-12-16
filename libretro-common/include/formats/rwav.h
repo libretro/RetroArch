@@ -207,10 +207,10 @@ typedef struct
    /* sample rate */
    unsigned int samplerate;
 
-   /* number of *samples* */
+   /* Decoded frames per channel; ADPCM fact counts can exclude padding. */
    size_t numsamples;
 
-   /* number of *bytes* in the pointer below, i.e. numsamples * numchannels * bitspersample/8 */
+   /* Encoded payload bytes, including complete ADPCM blocks and padding. */
    size_t subchunk2size;
 
    /* Sample data, owned by rwav and freed by rwav_free. 24-bit data is

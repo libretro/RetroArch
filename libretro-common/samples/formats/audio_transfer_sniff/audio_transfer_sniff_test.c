@@ -136,6 +136,10 @@ static void build(void)
                                     0xA6,0xD9,0x00,0xAA,0x00,0x62,0xCE,0x6C };
    add("WAVE PCM", AUDIO_TYPE_WAV);              wave("WAVE", 1, 0);
    add("WAVE float", AUDIO_TYPE_WAV);            wave("WAVE", 3, 0);
+   add("WAVE MS ADPCM", AUDIO_TYPE_WAV);         wave("WAVE", 2, 0);
+   add("WAVE IMA ADPCM", AUDIO_TYPE_WAV);        wave("WAVE", 17, 0);
+   add("WAVE A-law", AUDIO_TYPE_WAV);            wave("WAVE", 6, 0);
+   add("WAVE mu-law", AUDIO_TYPE_WAV);           wave("WAVE", 7, 0);
    add("WAVE extensible PCM", AUDIO_TYPE_WAV);   wave("WAVE", 0xFFFE, 1);
    add("RF64 PCM", AUDIO_TYPE_WAV);              wave64("RF64");
    add("BW64 PCM", AUDIO_TYPE_WAV);              wave64("BW64");

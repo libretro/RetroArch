@@ -28,6 +28,7 @@
  * agree with each other exactly.  The reference checksums for the
  * companded and ADPCM arms were cross-validated byte-exact against
  * ffmpeg's decoders on the same streams when this suite was written.
+ * ADPCM references stop at the fact count, excluding decoder padding.
  *
  * Checksums fold each decoded s16 as two canonical little-endian
  * bytes, so the expected values hold on big-endian hosts too - where
@@ -2341,8 +2342,8 @@ static const struct wav_case wav_cases[] = {
    { "f32",    wav_f32,   sizeof(wav_f32),   2000, 0xf7f29f4a798268d0ULL },
    { "alaw",   wav_alaw,  sizeof(wav_alaw),  2000, 0x10f60c3ffdfec283ULL },
    { "mulaw",  wav_mulaw, sizeof(wav_mulaw), 2000, 0xa367c68913e393f2ULL },
-   { "ima",    wav_ima,   sizeof(wav_ima),   2041, 0xdce054973d5ae897ULL },
-   { "ms",     wav_ms,    sizeof(wav_ms),    2036, 0x284711c7dd04c695ULL }
+   { "ima",    wav_ima,   sizeof(wav_ima),   2000, 0xb0104cac94b39a6fULL },
+   { "ms",     wav_ms,    sizeof(wav_ms),    2000, 0xfd00f1623191de98ULL }
 };
 
 #define N_CASES (sizeof(wav_cases) / sizeof(wav_cases[0]))
@@ -2523,7 +2524,8 @@ END_TEST
 START_TEST (test_rwav_ms_adpcm_delta_growth)
 {
    rwav_t   h;
-   size_t   i, frames, data_at;
+   size_t   i, frames, data_at, at;
+   uint32_t full_frames;
    short   *out;
    uint8_t *buf = (uint8_t*)malloc(sizeof(wav_ms));
    ck_assert(buf != NULL);
@@ -2531,6 +2533,25 @@ START_TEST (test_rwav_ms_adpcm_delta_growth)
    ck_assert_int_eq(rwav_parse(&h, buf, sizeof(wav_ms)),
          RWAV_ITERATE_DONE);
    data_at = h.dataoffset;
+   /* Every coded nibble belongs to this synthetic stress signal. */
+   full_frames = (uint32_t)(h.subchunk2size / h.blockalign * h.samplesperblock);
+   for (at = 12; at + 12 <= data_at; )
+   {
+      uint32_t size = (uint32_t)buf[at + 4] | ((uint32_t)buf[at + 5] << 8)
+            | ((uint32_t)buf[at + 6] << 16) | ((uint32_t)buf[at + 7] << 24);
+      if (!memcmp(buf + at, "fact", 4) && size >= 4)
+      {
+         buf[at + 8] = (uint8_t)full_frames;
+         buf[at + 9] = (uint8_t)(full_frames >> 8);
+         buf[at + 10] = (uint8_t)(full_frames >> 16);
+         buf[at + 11] = (uint8_t)(full_frames >> 24);
+         break;
+      }
+      ck_assert(size <= data_at - at - 8);
+      at += 8 + size + (size & 1);
+   }
+   ck_assert(at + 12 <= data_at);
+   ck_assert_int_eq(rwav_parse(&h, buf, sizeof(wav_ms)), RWAV_ITERATE_DONE);
    /* every block: predictor 0, the largest opening delta, then nibbles
     * of 7 (+7, the second-largest adaptation) */
    for (i = 0; i + h.blockalign <= h.subchunk2size; i += h.blockalign)

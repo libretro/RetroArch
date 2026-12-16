@@ -172,6 +172,7 @@ static size_t audio_transfer_ogg_page(const uint8_t *buf, size_t size,
  *     as do RF64/BW64 files with a leading ds64 audio-size header,
  *     and rwav walks the chunk list, so LIST, fact, cue and the rest
  *     before the samples are no obstacle.
+ *     ADPCM fact/RF64 sample counts exclude decoded tail padding.
  *
  *     start() parses the header alone and frames are converted out of
  *     the caller's buffer as they are asked for, so the arm holds no
@@ -3434,7 +3435,7 @@ enum audio_type_enum audio_transfer_sniff_type(const void *buf, size_t len,
             if (tag == 0xFFFE && clen >= 26 && len - c - 8 >= 26)
                tag = b[c + 32] | ((unsigned)b[c + 33] << 8);
 #ifdef HAVE_RWAV
-            if (tag == 1 || tag == 3)
+            if (tag == 1 || tag == 2 || tag == 3 || tag == 6 || tag == 7 || tag == 17)
                return AUDIO_TYPE_WAV;
 #endif
 #ifdef HAVE_RWMA

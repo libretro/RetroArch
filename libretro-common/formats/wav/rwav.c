@@ -26,13 +26,15 @@
  * bits, IEEE float at 32/64, G.711 a-law or mu-law at 8, or MS or IMA/DVI
  * ADPCM at 4 - any channel count and sample rate.  The RIFF chunk list
  * is walked, so 'fmt ' and 'data' are found wherever they sit and the
- * chunks writers put between them - LIST, fact, cue, JUNK and the rest
+ * unneeded chunks between them - LIST, cue, JUNK and the rest
  * - are stepped over; a fmt chunk longer than 16 bytes is accepted for
  * its standard first 16, and read further where the format states more
  * (a block size and a frame count for the ADPCM pair, and predictor
  * coefficients for the MS one).
  * RF64/BW64 resolve 64-bit container and first-data sizes from a mandatory
- * leading ds64 chunk. Frame counts come from complete payload units.
+ * leading ds64 chunk. ADPCM excludes tail padding using a leading fact
+ * count, or RF64 sampleCount when fact is absent or uses the sentinel.
+ * Zero counts are treated as unknown; counts never extend the payload.
  *
  * Three ways in.
  *
@@ -137,6 +139,10 @@ static enum rwav_state rwav_walk(rwav_t *out, const uint8_t *data,
    int      found_data = 0;
    int      extended;
    uint64_t extended_data = 0;
+   uint64_t extended_frames = 0;
+   uint64_t frame_limit = 0;
+   uint32_t fact_frames = 0;
+   int      have_fact = 0;
    size_t   blockalign, avail;
    unsigned tag, channels, bits, rate;
 
@@ -161,6 +167,8 @@ static enum rwav_state rwav_walk(rwav_t *out, const uint8_t *data,
       if (count > (size - 28) / 12)
          return RWAV_ITERATE_ERROR;
       extended_data = rwav_u64(data + 28);
+      if (!memcmp(data, "RF64", 4))
+         extended_frames = rwav_u64(data + 36); /* BW64 calls this dummy. */
       off = 20 + (size_t)size;
       if (size & 1)
       {
@@ -202,6 +210,11 @@ static enum rwav_state rwav_walk(rwav_t *out, const uint8_t *data,
       }
       if ((size_t)csize > len - body)
          break;                     /* body runs off the end            */
+      if (!have_fact && csize >= 4 && !memcmp(data + off, "fact", 4))
+      {
+         fact_frames = rwav_u32(data + body);
+         have_fact = 1;
+      }
       off = body + (size_t)csize;
       if (csize & 1)
       {
@@ -368,9 +381,24 @@ static enum rwav_state rwav_walk(rwav_t *out, const uint8_t *data,
    out->subchunk2size = data_size;
    out->blockalign    = (unsigned)blockalign;
    avail = data_size / blockalign;
-   if (avail > SIZE_MAX / (size_t)out->samplesperblock)
-      return RWAV_ITERATE_ERROR;
-   out->numsamples    = avail * (size_t)out->samplesperblock;
+   if (out->format == RWAV_FORMAT_MS_ADPCM
+         || out->format == RWAV_FORMAT_IMA_ADPCM)
+   {
+      frame_limit = have_fact ? (uint64_t)fact_frames : extended_frames;
+      if (have_fact && fact_frames == 0xFFFFFFFFu && !memcmp(data, "RF64", 4))
+         frame_limit = extended_frames;
+   }
+   /* Compare in blocks before multiplying, so a valid fact limit can
+    * also bound a coded payload whose padded frame count would overflow. */
+   if (frame_limit && frame_limit <= (uint64_t)SIZE_MAX
+         && avail > (size_t)frame_limit / out->samplesperblock)
+      out->numsamples = (size_t)frame_limit;
+   else
+   {
+      if (avail > SIZE_MAX / (size_t)out->samplesperblock)
+         return RWAV_ITERATE_ERROR;
+      out->numsamples = avail * (size_t)out->samplesperblock;
+   }
    out->dataoffset    = data_off;
    out->samples       = NULL;
    return RWAV_ITERATE_DONE;
