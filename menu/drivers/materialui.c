@@ -594,7 +594,7 @@ typedef struct
  * of a single playlist icon */
 typedef struct
 {
-   char *playlist_file;
+   const char *playlist_file;
    gfx_surface_t *image;
 } materialui_playlist_icon_t;
 
@@ -2391,11 +2391,7 @@ static void materialui_context_reset_playlist_icons(
 
 static void materialui_free_playlist_icon_list(materialui_handle_t *mui)
 {
-   size_t i;
    materialui_context_destroy_playlist_icons(mui);
-   for (i = 0; i < mui->textures.playlist.size; i++)
-      free(mui->textures.playlist.icons[i].playlist_file);
-
    free(mui->textures.playlist.icons);
    mui->textures.playlist.icons = NULL;
    mui->textures.playlist.size  = 0;
@@ -2408,13 +2404,25 @@ static int materialui_compare_playlist_icons(const void *a, const void *b)
    return strcmp(left->playlist_file, right->playlist_file);
 }
 
+static const char *materialui_playlist_icon_filename(const char *path)
+{
+   const char *name = path && *path ? path_basename_nocompression(path) : NULL;
+   if (!name || !*name || string_ends_with_size(name, "_history.lpl",
+            strlen(name), STRLEN_CONST("_history.lpl"))
+         || string_is_equal(name, FILE_PATH_CONTENT_FAVORITES))
+      return NULL;
+   return name;
+}
+
 static void materialui_refresh_playlist_icon_list(
       materialui_handle_t *mui,
       const char *dir_playlist,
       bool icons_enabled,
       bool playlist_icons_enabled)
 {
-   size_t i;
+   size_t i, count = 0, bytes = 0;
+   char *names;
+   materialui_playlist_icons_t *cache = &mui->textures.playlist;
    struct string_list *file_list = NULL;
 
    /* Free existing icon list */
@@ -2442,53 +2450,46 @@ static void materialui_refresh_playlist_icon_list(
    if (!file_list || (file_list->size < 1))
       goto end;
 
-   /* Allocate icons array
-    * > We may end up making this larger than
-    *   necessary (if 'invalid' playlist files
-    *   are included in the list), but this
-    *   reduces code complexity */
-   if (!(mui->textures.playlist.icons = (materialui_playlist_icon_t*)
-         malloc(file_list->size * sizeof(materialui_playlist_icon_t))))
-      goto end;
-
+   /* The names share the lifetime of the icon array. Store them after
+    * the records so sorting moves only the records and their pointers. */
    for (i = 0; i < file_list->size; i++)
    {
-      const char *path          = file_list->elems[i].data;
-      const char *playlist_file = NULL;
-      materialui_playlist_icon_t *icon;
-
-      /* dir_list_new_special() is 'well behaved'.
-       * - It will only return file paths, not
-       *   directories
-       * - It will only return .lpl files
-       * Only basic sanity checks are therefore
-       * required */
-      if (!path || !*path)
-         continue;
-
-      playlist_file = path_basename_nocompression(path);
-
-      if (!playlist_file || !*playlist_file)
-         continue;
-
-      /* > Ignore history/favourites playlists */
-      if (   string_ends_with_size(playlist_file, "_history.lpl",
-             strlen(playlist_file), STRLEN_CONST("_history.lpl"))
-          || string_is_equal(playlist_file, FILE_PATH_CONTENT_FAVORITES))
-         continue;
-
-      icon = &mui->textures.playlist.icons[mui->textures.playlist.size];
-      icon->playlist_file = strdup(playlist_file);
-      if (!icon->playlist_file)
-         continue;
-      icon->image = NULL;
-      mui->textures.playlist.size++;
+      const char *name = materialui_playlist_icon_filename(file_list->elems[i].data);
+      if (name)
+      {
+         size_t len = strlen(name) + 1;
+         if (len > (size_t)-1 - bytes)
+            goto end;
+         bytes += len;
+         count++;
+      }
    }
 
-   /* Sort only the icon cache, before any node stores an index. */
-   if (mui->textures.playlist.size > 1)
-      qsort(mui->textures.playlist.icons, mui->textures.playlist.size,
-            sizeof(materialui_playlist_icon_t), materialui_compare_playlist_icons);
+   if (!count || count > ((size_t)-1 - bytes) / sizeof(*cache->icons))
+      goto end;
+   cache->icons = (materialui_playlist_icon_t*)malloc(
+         count * sizeof(*cache->icons) + bytes);
+   if (!cache->icons)
+      goto end;
+
+   names = (char*)(cache->icons + count);
+   for (i = 0; i < file_list->size; i++)
+   {
+      const char *name = materialui_playlist_icon_filename(file_list->elems[i].data);
+      if (name)
+      {
+         materialui_playlist_icon_t *icon = &cache->icons[cache->size++];
+         size_t len = strlen(name) + 1;
+         memcpy(names, name, len);
+         icon->playlist_file = names;
+         icon->image         = NULL;
+         names += len;
+      }
+   }
+
+   if (cache->size > 1)
+      qsort(cache->icons, cache->size, sizeof(*cache->icons),
+            materialui_compare_playlist_icons);
 
 end:
    if (file_list)
