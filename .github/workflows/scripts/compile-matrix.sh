@@ -200,6 +200,20 @@ SMBD="-DHAVE_RETROSMB -DHAVE_SMBCLIENT"
 console_set "3ds smb"       "-Itools/platform_stubs/ctr $SMBD"  "-D_3DS -DARM11 -DRARCH_CONSOLE -DHAVE_IFINFO" $SMB_SET
 console_set "vita smb"      "-Itools/platform_stubs/vita $SMBD" "-DVITA -DRARCH_CONSOLE -DHAVE_SOCKET_LEGACY" $SMB_SET
 console_set "switch smb"    "-I$STUBS/libnx $SMBD"              "-DHAVE_LIBNX -DSWITCH -D__SWITCH__ -DRARCH_CONSOLE" $SMB_SET
+# The SMB users built at -O2, as a release build is: an uninitialised
+# read gcc only finds with inlining (smb2_stat's result) is an error.
+bad=0
+for tu in $SMB_SET network/cloud_sync/smb.c; do
+   if ! out=$($CC $WARN -Werror=maybe-uninitialized -O2 $INC $BASE \
+         -DHAVE_NETWORKING -DHAVE_CLOUDSYNC -DHAVE_CRYPTO $SMBD \
+         -c -o /dev/null "$tu" 2>&1); then
+      echo "FAIL  smb -O2 uninitialised reads"
+      echo "      $tu"
+      show_out "$out"
+      fail=1; bad=1
+   fi
+done
+[ "$bad" = 1 ] || echo "ok    smb -O2 uninitialised reads"
 
 # The network stack in the old MSVC projects (2005 - 2017), which no job
 # here builds: 32-bit Windows, C89, at the Windows floors those projects
@@ -803,6 +817,12 @@ check "console menu+gfx: psl1ght" "$HOSTOFF $MG_BASE -Itools/platform_stubs/psl1
 check "console menu+gfx: 3ds"     "$HOSTOFF $MG_BASE -Itools/platform_stubs/ctr -D_3DS -D__3DS__" \
    $(echo "$MENUGFX" | tr ' ' '\n' | grep -v video_thread_wrapper)
 check "console menu+gfx: gekko"   "$HOSTOFF $MG_BASE -Itools/platform_stubs/gekko -DGEKKO -DHW_RVL" $MENUGFX
+# The menu drivers under the tree's own -Wsign-compare (Makefile's
+# DEF_FLAGS): an int width checked against an unsigned glyph width
+# compares as unsigned, so a negative width passes.
+check "menu drivers: sign-compare" "-DHAVE_XMB -DHAVE_OZONE -DHAVE_MATERIALUI -DHAVE_RGUI \
+ -DHAVE_GFX_WIDGETS -DHAVE_OVERLAY -Wsign-compare -Werror=sign-compare" \
+   menu/drivers/xmb.c menu/drivers/ozone.c menu/drivers/materialui.c menu/drivers/rgui.c
 
 # Platform drivers no other job compiles. Each of these reaches a
 # compiler only inside its own console toolchain - griffin includes it

@@ -7860,7 +7860,7 @@ MUI_NOINLINE static void materialui_render_header(
    else
       usable_title_bar_width -= (int)mui->margin;
 
-   if (usable_title_bar_width < mui->font_data.title.glyph_width)
+   if (usable_title_bar_width < (int)mui->font_data.title.glyph_width)
       return;
 
    /* > Draw title string */
