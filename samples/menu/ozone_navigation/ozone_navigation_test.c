@@ -113,6 +113,66 @@ static void check_footer(ozone_handle_t *ozone, unsigned width,
          "long translation moves Back");
 }
 
+static void check_columns(ozone_handle_t *ozone)
+{
+   ozone->fonts.entries_label.glyph_width = 18;
+   ozone->dimensions.entry_padding_horizontal_half = 40;
+   ozone->dimensions.entry_icon_size = 46;
+   ozone->dimensions.entry_icon_padding = 15;
+   ozone->dimensions.sidebar_entry_icon_padding = 15;
+   ozone->dimensions.sidebar_width_normal = 408;
+   ozone->dimensions.sidebar_width_collapsed = 156;
+   ozone->dimensions.thumbnail_bar_width = 377;
+   ozone_fit_columns(ozone, 1280);
+   CHECK(!ozone->compact_sidebar, "wide window unnecessarily collapses sidebar");
+   CHECK(!ozone->hide_thumbnail_bar, "wide window loses artwork");
+   ozone_fit_columns(ozone, 720);
+   CHECK(ozone->compact_sidebar, "narrow window keeps oversized sidebar");
+   CHECK(720 - 156 - ozone->dimensions.thumbnail_bar_width >= 429,
+         "artwork squeezes the minimum readable list width");
+   CHECK(!ozone->hide_thumbnail_bar, "usable narrow artwork is hidden");
+   ozone->fonts.entries_label.glyph_width = 36;
+   ozone->fonts.entries_label.line_height = 56;
+   ozone->dimensions.spacer_5px = 5;
+   ozone_fit_columns(ozone, 720);
+   CHECK(ozone->hide_thumbnail_bar, "large type leaves an unusable artwork sliver");
+   CHECK(ozone->dimensions.entry_height >= 66,
+         "large type overlaps adjacent rows");
+   ozone->flags = 0;
+   CHECK(ozone_want_collapse(ozone, false, false),
+         "compact navigation does not collapse the sidebar");
+   ozone->flags = OZONE_FLAG_CURSOR_IN_SIDEBAR;
+   CHECK(!ozone_want_collapse(ozone, false, false),
+         "sidebar labels remain hidden while choosing a category");
+   ozone->fonts.entries_label.glyph_width = 18;
+   ozone->dimensions.thumbnail_bar_width = 377;
+   ozone_fit_columns(ozone, 1280);
+   CHECK(!ozone->hide_thumbnail_bar && !ozone->compact_sidebar,
+         "wide layout does not recover after resizing");
+}
+
+static void check_motion(ozone_handle_t *ozone)
+{
+   ozone->reduce_motion = true;
+   ozone->theme = &ozone_theme_dark;
+   ozone_restart_cursor_animation(ozone);
+   CHECK(ozone->theme_dynamic.cursor_border[0]
+         == ozone->theme->cursor_border_0[0], "static focus color is lost");
+   ozone->flags2 = 0;
+   ozone_start_cursor_wiggle(ozone, MENU_ACTION_DOWN);
+   CHECK(!(ozone->flags2 & OZONE_FLAG2_CURSOR_WIGGLING),
+         "reduced motion starts a boundary wiggle");
+   ozone->animations.list_alpha = 0.0f;
+   ozone->flags |= OZONE_FLAG_DRAW_OLD_LIST;
+   ozone_animation_list_alpha(ozone, true);
+   CHECK(ozone->animations.list_alpha == 1.0f,
+         "reduced motion queues a list fade");
+   CHECK(!(ozone->flags & OZONE_FLAG_DRAW_OLD_LIST),
+         "instant navigation retains the outgoing list");
+   CHECK(ozone->animations.cursor_alpha == 1.0f,
+         "instant navigation hides focus");
+}
+
 int main(void)
 {
    static const unsigned widths[] = {320, 640, 1280, 1920};
@@ -127,6 +187,8 @@ int main(void)
       check_footer(ozone, widths[i], 0.75f, false);
       check_footer(ozone, widths[i], 0.75f, true);
    }
+   check_columns(ozone);
+   check_motion(ozone);
    free(ozone);
    if (failures)
       return 1;

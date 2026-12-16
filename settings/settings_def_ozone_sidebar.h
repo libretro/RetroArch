@@ -42,3 +42,13 @@ S_BOOL(ozone_collapse_sidebar, OZONE_COLLAPSE_SIDEBAR,
       "Have the left sidebar always collapsed.")
 #endif
 #endif
+
+#if defined(HAVE_OZONE) || defined(SETTINGS_DEF_STRINGS_PASS)
+#if !defined(SETTINGS_DEF_CONFIG_PASS) || defined(HAVE_MENU)
+S_BOOL(ozone_reduce_motion, OZONE_REDUCE_MOTION,
+      "ozone_reduce_motion",
+      false, SD_FLAG_NONE, 0, 0,
+      "Reduce Navigation Motion",
+      "Use a steady focus outline and instant menu navigation.")
+#endif
+#endif

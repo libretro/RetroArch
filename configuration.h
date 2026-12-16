@@ -1328,6 +1328,7 @@ typedef struct settings
       bool confirm_reset;
       bool vibrate_on_keypress;
       bool enable_device_vibration;
+      bool ozone_reduce_motion;
       bool ozone_collapse_sidebar;
       bool ozone_show_sidebar;
       bool ozone_truncate_playlist_name;

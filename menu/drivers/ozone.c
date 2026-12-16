@@ -819,6 +819,9 @@ struct ozone_handle
    bool show_sidebar;
    bool show_playlist_tabs;
    bool sidebar_collapsed;
+   bool compact_sidebar;
+   bool hide_thumbnail_bar;
+   bool reduce_motion;
    bool font_unicode;
    /* frame() drew a message box or the keyboard last time: frame()'s
     * own, so the main thread never writes it */
@@ -2127,6 +2130,9 @@ static void ozone_animate_cursor(ozone_handle_t *ozone,
 {
    int i;
    gfx_animation_ctx_entry_t entry;
+
+   if (ozone->reduce_motion)
+      return;
 
    entry.easing_enum = OZONE_EASING_XY;
    entry.tag         = (uintptr_t)&ozone->default_theme;
@@ -4530,7 +4536,8 @@ static void ozone_update_savestate_thumbnail_path(void *data, unsigned i)
       ozone->savestate_thumbnail_key = 0;
    }
 
-   if (     ((ozone->show_thumbnail_bar) != ((ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR) > 0)
+   if (     ((ozone->show_thumbnail_bar) != ((ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR)
+               && (!ozone->hide_thumbnail_bar || ozone->media.settings_open))
          && (!(ozone->flags & OZONE_FLAG_PENDING_HIDE_THUMBNAIL_BAR))))
       ozone->flags |= OZONE_FLAG_NEED_COMPUTE;
 }
@@ -4570,6 +4577,8 @@ static void ozone_entries_update_thumbnail_bar(ozone_handle_t *ozone,
    struct gfx_animation_ctx_entry entry;
    uintptr_t tag     = (uintptr_t)&ozone->show_thumbnail_bar;
 
+   allow_animation = allow_animation && !ozone->reduce_motion;
+
    if (ozone->media.settings_open)
       ozone->flags |= OZONE_FLAG_WANT_THUMBNAIL_BAR | OZONE_FLAG_FULLSCREEN_THUMBNAILS_AVAILABLE;
 
@@ -4596,7 +4605,8 @@ static void ozone_entries_update_thumbnail_bar(ozone_handle_t *ozone,
     *   be a false positive. We therefore require an
     *   additional OZONE_FLAG_PENDING_HIDE_THUMBNAIL_BAR parameter
     *   to track mid-animation state changes... */
-   if ( (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
+   if ( (!ozone->hide_thumbnail_bar || ozone->media.settings_open)
+         && (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
          && ( (!(ozone->show_thumbnail_bar))
             ||  (ozone->flags & OZONE_FLAG_PENDING_HIDE_THUMBNAIL_BAR))
          && (   (ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR)
@@ -4626,7 +4636,8 @@ static void ozone_entries_update_thumbnail_bar(ozone_handle_t *ozone,
       gfx_thumbnail_set_stream_delay(ozone->thumbnails.stream_delay);
    }
    /* Hide it */
-   else if ((ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
+   else if ((ozone->hide_thumbnail_bar && !ozone->media.settings_open)
+         || (ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
          || ((ozone->show_thumbnail_bar)
             && (!(ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR))
             && (!((ozone->flags2 & OZONE_FLAG2_IS_QUICK_MENU) && !menu_is_running_quick_menu()))
@@ -4712,6 +4723,8 @@ static bool ozone_want_collapse(ozone_handle_t *ozone,
       bool is_playlist)
 {
    return (ozone_collapse_sidebar)
+         || (ozone->compact_sidebar
+               && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
          || (is_playlist && (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)));
 }
 
@@ -4739,7 +4752,8 @@ static void ozone_sidebar_update_collapse(ozone_handle_t *ozone,
       goto end;
 
    /* Do not animate sidebar above first depth level */
-   if (ozone->depth > 1 || !config_get_ptr()->bools.menu_horizontal_animation)
+   if (ozone->depth > 1 || ozone->reduce_motion
+         || !config_get_ptr()->bools.menu_horizontal_animation)
       allow_animation = false;
 
    /* To collapse or not to collapse */
@@ -5487,7 +5501,7 @@ static void ozone_sidebar_goto(ozone_handle_t *ozone, size_t new_selection)
    menu_input->pointer.y_accel    = 0.0f;
 
    /* Cursor animation */
-   if (pointer_led)
+   if (pointer_led || ozone->reduce_motion)
    {
       ozone->animations.cursor_alpha = 1.0f;
       ozone->cursor_fade_started     = false;
@@ -5517,7 +5531,10 @@ static void ozone_sidebar_goto(ozone_handle_t *ozone, size_t new_selection)
    entry.target_value = ozone_sidebar_get_scroll_y(ozone, video_info_height);
    entry.userdata     = NULL;
 
-   gfx_animation_push(&entry);
+   if (ozone->reduce_motion)
+      ozone->animations.scroll_y_sidebar = entry.target_value;
+   else
+      gfx_animation_push(&entry);
 
    if (new_selection > ozone->system_tab_end)
       ozone_change_tab(ozone, MENU_ENUM_LABEL_HORIZONTAL_MENU, MENU_SETTING_HORIZONTAL_MENU);
@@ -5614,7 +5631,8 @@ static void ozone_refresh_sidebars(ozone_handle_t *ozone,
    }
 
    /* Set thumbnail bar position */
-   if (     ( !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
+   if (     (!ozone->hide_thumbnail_bar || ozone->media.settings_open)
+         && ( !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
          && ( !(ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR)
             || (ozone->flags & OZONE_FLAG_IS_STATE_SLOT))
       )
@@ -6237,6 +6255,8 @@ static void ozone_update_scroll(ozone_handle_t *ozone,
    file_list_t *selection_buf = MENU_LIST_GET_SELECTION(menu_list, 0);
    uintptr_t tag              = (uintptr_t)selection_buf;
 
+   allow_animation = allow_animation && !ozone->reduce_motion;
+
    if (!node)
       return;
 
@@ -6299,6 +6319,11 @@ static void ozone_update_scroll(ozone_handle_t *ozone,
    {
       ozone->selection_old       = ozone->selection;
       ozone->animations.scroll_y = new_scroll;
+      if (ozone->reduce_motion)
+      {
+         ozone->animations.cursor_alpha = 1.0f;
+         ozone->cursor_fade_started = false;
+      }
    }
 }
 
@@ -6344,10 +6369,12 @@ static void ozone_compute_entries_position(ozone_handle_t *ozone,
    bool draw_old_list            = (ozone->flags & OZONE_FLAG_DRAW_OLD_LIST);
    bool sidebar_at_target        = (ozone->sidebar_offset == (ozone->depth > 1 ? -ozone->dimensions_sidebar_width : 0.0f));
    bool selection_changed        = (ozone->selection != menu_st->selection_ptr);
-   bool animate_scroll           = (menu_show_sublabels && menu_current_sel_only
+   bool animate_scroll           = (!ozone->reduce_motion
+         && menu_show_sublabels && menu_current_sel_only
          && !cursor_in_sidebar && !draw_old_list && sidebar_at_target
          && ozone->cursor_fade_started);
-   bool want_thumbnail_bar       = (ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR) ? true : false;
+   bool want_thumbnail_bar       = (ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR)
+         && (!ozone->hide_thumbnail_bar || ozone->media.settings_open);
    bool show_thumbnail_bar       = ozone->show_thumbnail_bar;
 
    if (show_thumbnail_bar != want_thumbnail_bar)
@@ -9510,7 +9537,9 @@ static INLINE bool ozone_fullscreen_thumbnails_available(ozone_handle_t *ozone,
 {
    bool ret =
             (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
-         && (ozone->show_thumbnail_bar)
+         && (ozone->show_thumbnail_bar
+               || (ozone->hide_thumbnail_bar
+                     && (ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR)))
          && (   gfx_thumbnail_is_enabled(menu_st->thumbnail_path_data, GFX_THUMBNAIL_RIGHT)
             ||  gfx_thumbnail_is_enabled(menu_st->thumbnail_path_data, GFX_THUMBNAIL_LEFT));
 
@@ -9790,7 +9819,8 @@ static void ozone_start_cursor_wiggle(
       enum menu_action direction)
 {
    /* Don't start another wiggle animation on top of another */
-   if (!ozone || (ozone->flags2 & OZONE_FLAG2_CURSOR_WIGGLING))
+   if (!ozone || ozone->reduce_motion
+         || (ozone->flags2 & OZONE_FLAG2_CURSOR_WIGGLING))
       return;
 
    /* Don't allow wiggling in invalid directions */
@@ -10742,6 +10772,7 @@ static void *ozone_init(void **userdata, bool video_is_threaded)
    if (!(ozone = (ozone_handle_t*)calloc(1, sizeof(ozone_handle_t))))
       goto error;
 
+   ozone->reduce_motion = settings->bools.ozone_reduce_motion;
    retro_atomic_ptr_init(&ozone->pending_theme, NULL);
    *userdata = ozone;
 
@@ -11002,7 +11033,8 @@ static void ozone_update_thumbnail_image(void *data)
       ozone->thumbnails.pending = OZONE_PENDING_THUMBNAIL_LEFT;
 
    show_thumbnail_bar = ozone->show_thumbnail_bar;
-   want_thumbnail_bar = (ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR) ? true : false;
+   want_thumbnail_bar = (ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR)
+         && (!ozone->hide_thumbnail_bar || ozone->media.settings_open);
    if (show_thumbnail_bar != want_thumbnail_bar)
       ozone->flags |= OZONE_FLAG_NEED_COMPUTE;
 
@@ -11235,6 +11267,35 @@ static void ozone_cache_footer_labels(ozone_handle_t *ozone)
    ozone->footer_labels_language = *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE);
 }
 
+static void ozone_fit_columns(ozone_handle_t *ozone, unsigned width)
+{
+   int list_width = ozone->fonts.entries_label.glyph_width * 16
+         + ozone->dimensions.entry_padding_horizontal_half * 2
+         + ozone->dimensions.entry_icon_size
+         + ozone->dimensions.entry_icon_padding;
+   int row_height = ozone->fonts.entries_label.line_height
+         + ozone->dimensions.spacer_5px * 2;
+   int thumbnail_limit = (int)width - list_width
+         - ozone->dimensions.sidebar_width_collapsed;
+   int thumbnail_min = ozone->dimensions.sidebar_entry_icon_padding * 3
+         + ozone->dimensions.entry_icon_size;
+
+   if (ozone->dimensions.entry_height < row_height)
+      ozone->dimensions.entry_height = row_height;
+
+   if (thumbnail_limit > (int)width / 3)
+      thumbnail_limit = (int)width / 3;
+   ozone->hide_thumbnail_bar = thumbnail_limit < thumbnail_min;
+   if (thumbnail_limit < thumbnail_min)
+      thumbnail_limit = thumbnail_min;
+   if (ozone->dimensions.thumbnail_bar_width > thumbnail_limit)
+      ozone->dimensions.thumbnail_bar_width = thumbnail_limit;
+   ozone->compact_sidebar = (int)width < list_width
+         + ozone->dimensions.sidebar_width_normal
+         + (ozone->hide_thumbnail_bar ? 0
+               : ozone->dimensions.thumbnail_bar_width);
+}
+
 /* Determines the size of all menu elements */
 static void ozone_set_layout(
       ozone_handle_t *ozone,
@@ -11419,6 +11480,8 @@ static void ozone_set_layout(
       font_driver_set_language_font(ozone->fonts.footer.font,
             tmp_dir, default_font_path);
    }
+
+   ozone_fit_columns(ozone, VIDEO_SCALE_W(ozone->last_dims));
 
    /* Cache footer text labels
     * > Fonts have been (re)initialised, so need
@@ -11793,6 +11856,31 @@ static void ozone_render(void *data,
 
    if (!ozone)
       return;
+
+   if (ozone->reduce_motion != settings->bools.ozone_reduce_motion)
+   {
+      ozone->reduce_motion = settings->bools.ozone_reduce_motion;
+      ozone_restart_cursor_animation(ozone);
+      if (ozone->reduce_motion)
+      {
+         uintptr_t tags[] = {
+            (uintptr_t)ozone,
+            (uintptr_t)MENU_LIST_GET_SELECTION(menu_list, 0),
+            (uintptr_t)&ozone->sidebar_collapsed,
+            (uintptr_t)&ozone->sidebar_offset,
+            (uintptr_t)&ozone->show_thumbnail_bar,
+            (uintptr_t)&ozone->animations.list_alpha
+         };
+         for (i = 0; i < ARRAY_SIZE(tags); i++)
+            gfx_animation_kill_by_tag(&tags[i]);
+         ozone->flags2 &= ~OZONE_FLAG2_CURSOR_WIGGLING;
+         ozone->flags &= ~OZONE_FLAG_DRAW_OLD_LIST;
+         ozone->animations.list_alpha = 1.0f;
+         ozone_refresh_sidebars(ozone, ozone_collapse_sidebar,
+               VIDEO_SCALE_H(dims));
+         ozone->flags |= OZONE_FLAG_NEED_COMPUTE;
+      }
+   }
 
    menu_media_controls_settings_iterate(&ozone->media);
    if (ozone->media.settings_open && !(ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR))
@@ -12433,7 +12521,8 @@ static void ozone_render(void *data,
    }
 
    /* Handle any pending thumbnail load requests */
-   if (      ozone->show_thumbnail_bar
+   if (      (ozone->show_thumbnail_bar
+               || (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS))
          && (ozone->thumbnails.pending != OZONE_PENDING_THUMBNAIL_NONE))
    {
       size_t selection                         = menu_st->selection_ptr;
@@ -14522,11 +14611,18 @@ static void ozone_animation_list_alpha(ozone_handle_t *ozone, bool fade_in)
 {
    struct gfx_animation_ctx_entry entry;
 
+   if (ozone->reduce_motion)
+   {
+      ozone->animations.list_alpha = fade_in ? 1.0f : 0.0f;
+      ozone_animation_end(ozone);
+      return;
+   }
+
    entry.cb                     = ozone_animation_end;
    entry.duration               = ANIMATION_PUSH_ENTRY_DURATION;
    entry.easing_enum            = (fade_in) ? OZONE_EASING_ALPHA_IN : OZONE_EASING_ALPHA;
    entry.subject                = &ozone->animations.list_alpha;
-   entry.tag                    = (uintptr_t)NULL;
+   entry.tag                    = (uintptr_t)&ozone->animations.list_alpha;
    entry.target_value           = (fade_in) ? 1.0f : 0.0f;
    entry.userdata               = ozone;
 
@@ -14540,6 +14636,8 @@ static void ozone_list_open(
 {
    struct gfx_animation_ctx_entry entry;
    uintptr_t sidebar_tag           = (uintptr_t)&ozone->sidebar_offset;
+
+   animate = animate && !ozone->reduce_motion;
 
    ozone->flags                   |= OZONE_FLAG_DRAW_OLD_LIST;
 
@@ -14608,7 +14706,7 @@ static void ozone_list_open(
       entry.duration               = ANIMATION_PUSH_ENTRY_DURATION / 2;
       entry.easing_enum            = OZONE_EASING_ALPHA_IN;
       entry.subject                = &ozone->animations.list_alpha;
-      entry.tag                    = (uintptr_t)NULL;
+      entry.tag                    = (uintptr_t)&ozone->animations.list_alpha;
       entry.target_value           = 1.0f;
       entry.userdata               = ozone;
 
@@ -14807,7 +14905,7 @@ static void ozone_populate_entries(
          && ozone->categories_selection_ptr == 0)
       ozone_refresh_sidebars(ozone, ozone_collapse_sidebar, VIDEO_SCALE_H(ozone->last_dims));
 
-   if (!settings->bools.menu_horizontal_animation)
+   if (ozone->reduce_motion || !settings->bools.menu_horizontal_animation)
       ozone->flags2 |= OZONE_FLAG2_BLOCK_ANIMATION;
 
    if (animate)

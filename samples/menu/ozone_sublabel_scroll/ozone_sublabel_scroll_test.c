@@ -272,6 +272,29 @@ int main(int argc, char *argv[])
    CHECK(ozone->animations.cursor_alpha == 1.0f,
          "animated: cursor fade did not finish", ozone->animations.cursor_alpha, 1);
 
+   /* Turning reduced motion on also settles an active selection tween. */
+   settle_at_top();
+   menu_st->selection_ptr = far_idx;
+   menu_st->driver_ctx->navigation_set(menu_st->userdata, true);
+   render();
+   config_get_ptr()->bools.ozone_reduce_motion = true;
+   render();
+   CHECK(ozone->reduce_motion, "reduced motion preference not applied", 0, 0);
+   CHECK(SCROLL_NEAR(ozone->animations.scroll_y, centred_scroll(ozone, far_idx)),
+         "reduced motion did not settle the active scroll",
+         ozone->animations.scroll_y, centred_scroll(ozone, far_idx));
+   CHECK(ozone->animations.cursor_alpha == 1.0f,
+         "reduced motion hides focus", ozone->animations.cursor_alpha, 1);
+   settle_at_top();
+   menu_st->selection_ptr = far_idx;
+   menu_st->driver_ctx->navigation_set(menu_st->userdata, true);
+   render();
+   CHECK(SCROLL_NEAR(ozone->animations.scroll_y, centred_scroll(ozone, far_idx)),
+         "reduced motion still animates selection",
+         ozone->animations.scroll_y, centred_scroll(ozone, far_idx));
+   config_get_ptr()->bools.ozone_reduce_motion = false;
+   render();
+
    /* sidebar */
    settle_at_top();
    ozone_go_to_sidebar(ozone, false, (uintptr_t)ozone);
@@ -302,6 +325,40 @@ int main(int argc, char *argv[])
          "past end: an unchanged selection re-centred the list",
          ozone->animations.scroll_y, 0);
    menu_st->selection_ptr = 0;
+
+   /* A hidden narrow-window artwork pane still offers the fullscreen viewer. */
+   ozone->flags &= ~OZONE_FLAG_CURSOR_IN_SIDEBAR;
+   ozone->flags |= OZONE_FLAG_WANT_THUMBNAIL_BAR;
+   ozone->show_thumbnail_bar = false;
+   ozone->hide_thumbnail_bar = true;
+   config_get_ptr()->uints.gfx_thumbnails = 1;
+   CHECK(ozone_fullscreen_thumbnails_available(ozone, menu_st),
+         "hidden artwork pane disables fullscreen viewing", 0, 0);
+
+   /* The preference must be present in the actual Appearance list. */
+   {
+      menu_displaylist_info_t info;
+      size_t idx;
+      bool found = false;
+      menu_entries_clear(entries());
+      menu_displaylist_info_init(&info);
+      info.list = entries();
+      info.path = strdup("");
+      info.label = strdup(MENU_ENUM_LABEL_MENU_SETTINGS_STR);
+      info.enum_idx = MENU_ENUM_LABEL_MENU_SETTINGS;
+      info.type = MENU_SETTING_ACTION;
+      menu_displaylist_ctl(DISPLAYLIST_MENU_SETTINGS_LIST, &info, config_get_ptr());
+      menu_displaylist_process(&info);
+      menu_displaylist_info_free(&info);
+      for (idx = 0; idx < entries()->size; idx++)
+      {
+         const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
+               entries()->list[idx].actiondata;
+         if (cbs && cbs->enum_idx == MENU_ENUM_LABEL_OZONE_REDUCE_MOTION)
+            found = true;
+      }
+      CHECK(found, "Appearance list omits reduced motion", 0, 0);
+   }
 
    {
       static const char *const written[] = {
