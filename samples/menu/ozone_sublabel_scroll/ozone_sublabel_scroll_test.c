@@ -335,11 +335,101 @@ int main(int argc, char *argv[])
    CHECK(ozone_fullscreen_thumbnails_available(ozone, menu_st),
          "hidden artwork pane disables fullscreen viewing", 0, 0);
 
+   /* Cover rows retain list navigation and keep only visible artwork alive. */
+   {
+      static playlist_config_t cfg;
+      struct playlist_entry item;
+      playlist_t *playlist;
+      size_t idx, allocated = 0;
+      char label[32];
+      char path[640];
+      snprintf(path, sizeof(path), "%s/covers.lpl", fixture_dir);
+      memset(&cfg, 0, sizeof(cfg));
+      cfg.capacity = 64;
+      playlist_config_set_path(&cfg, path);
+      playlist = playlist_init(&cfg);
+      CHECK(playlist != NULL, "cover fixture playlist failed", 0, 0);
+      if (playlist)
+      {
+         memset(&item, 0, sizeof(item));
+         item.core_path = (char*)"DETECT";
+         item.core_name = (char*)"DETECT";
+         item.db_name = (char*)"Test.lpl";
+         for (idx = 0; idx < entries()->size; idx++)
+         {
+            snprintf(label, sizeof(label), "Cover %u", (unsigned)idx);
+            item.label = label;
+            item.path = label;
+            playlist_push(playlist, &item);
+            entries()->list[idx].type = FILE_TYPE_RPL_ENTRY;
+            entries()->list[idx].entry_idx = idx;
+         }
+         playlist_set_cached_external(playlist);
+         config_get_ptr()->bools.ozone_playlist_cover_list = true;
+         config_get_ptr()->bools.network_on_demand_thumbnails = false;
+         ozone->flags |= OZONE_FLAG_IS_PLAYLIST | OZONE_FLAG_NEED_COMPUTE;
+         ozone->flags &= ~OZONE_FLAG_EMPTY_PLAYLIST;
+         ozone->depth = 1;
+         render();
+         CHECK(ozone->cover_list, "cover list preference not applied", 0, 0);
+         for (idx = 0; idx < entries()->size; idx++)
+         {
+            ozone_node_t *node = (ozone_node_t*)entries()->list[idx].userdata;
+            CHECK(OZONE_NODE_HEIGHT(node) == ozone->cover_row_height,
+                  "cover row has unstable height", OZONE_NODE_HEIGHT(node),
+                  ozone->cover_row_height);
+            allocated += node->cover != NULL;
+         }
+         CHECK(allocated > 0 && allocated < entries()->size,
+               "cover allocation is not limited to visible rows", allocated, entries()->size);
+         {
+            ozone_node_t *node = (ozone_node_t*)entries()->list[0].userdata;
+            if (node->cover)
+            {
+               node->cover->status = GFX_THUMBNAIL_STATUS_MISSING;
+               ozone_refresh_thumbnail_image(ozone, 0);
+               CHECK(node->cover->status == GFX_THUMBNAIL_STATUS_UNKNOWN,
+                     "artwork refresh retains a missing-image placeholder", 0, 0);
+            }
+         }
+         ozone->animations.scroll_y = -(float)(ozone->entries_height - 120);
+         render();
+         CHECK(!((ozone_node_t*)entries()->list[0].userdata)->cover,
+               "scrolling retains offscreen artwork", 0, 0);
+         idx = ozone->cover_first;
+         if (idx < entries()->size)
+         {
+            ozone_node_t *node = (ozone_node_t*)entries()->list[idx].userdata;
+            ozone_snapshot_visible(ozone, entries(), idx, idx);
+            CHECK(!ozone->entries_old[0].node.cover && node->cover,
+                  "outgoing snapshot aliases live artwork", 0, 0);
+         }
+         {
+            unsigned saved_dims = ozone->last_dims;
+            ozone->last_dims = VIDEO_SCALE_PACK(640, 16);
+            ozone_update_covers(ozone, entries(), menu_st, config_get_ptr());
+            CHECK(ozone->cover_first == ozone->cover_end,
+                  "short window allocates offscreen artwork", 0, 0);
+            ozone->last_dims = saved_dims;
+         }
+         ozone->cover_list = false;
+         ozone_update_covers(ozone, entries(), menu_st, config_get_ptr());
+         for (idx = 0; idx < entries()->size; idx++)
+            CHECK(!((ozone_node_t*)entries()->list[idx].userdata)->cover,
+                  "switching to text retains cover resources", 0, 0);
+         config_get_ptr()->bools.ozone_playlist_cover_list = false;
+         ozone->flags &= ~OZONE_FLAG_IS_PLAYLIST;
+         playlist_set_cached_external(NULL);
+         playlist_free(playlist);
+      }
+   }
+
    /* The preference must be present in the actual Appearance list. */
    {
       menu_displaylist_info_t info;
       size_t idx;
       bool found = false;
+      bool found_covers = false;
       menu_entries_clear(entries());
       menu_displaylist_info_init(&info);
       info.list = entries();
@@ -356,8 +446,11 @@ int main(int argc, char *argv[])
                entries()->list[idx].actiondata;
          if (cbs && cbs->enum_idx == MENU_ENUM_LABEL_OZONE_REDUCE_MOTION)
             found = true;
+         if (cbs && cbs->enum_idx == MENU_ENUM_LABEL_OZONE_PLAYLIST_COVER_LIST)
+            found_covers = true;
       }
       CHECK(found, "Appearance list omits reduced motion", 0, 0);
+      CHECK(found_covers, "Appearance list omits cover view", 0, 0);
    }
 
    {

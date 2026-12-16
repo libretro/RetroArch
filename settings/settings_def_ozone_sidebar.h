@@ -52,3 +52,13 @@ S_BOOL(ozone_reduce_motion, OZONE_REDUCE_MOTION,
       "Use a steady focus outline and instant menu navigation.")
 #endif
 #endif
+
+#if defined(HAVE_OZONE) || defined(SETTINGS_DEF_STRINGS_PASS)
+#if !defined(SETTINGS_DEF_CONFIG_PASS) || defined(HAVE_MENU)
+S_BOOL(ozone_playlist_cover_list, OZONE_PLAYLIST_COVER_LIST,
+      "ozone_playlist_cover_list",
+      false, SD_FLAG_NONE, 0, 0,
+      "Playlist Cover List",
+      "Show artwork beside game titles in playlists using the primary thumbnail type.")
+#endif
+#endif
