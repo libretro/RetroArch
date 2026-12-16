@@ -399,7 +399,15 @@ static void lane_reenable_mouse(bool keep_held)
    }
    if (stack_depth() == depth)
    {
-      click(false, 3);
+      /* Changing the other device must not interrupt this click. */
+      bool touch = settings->bools.menu_pointer_enable;
+      held.left = true;
+      frames(3);
+      settings->bools.menu_pointer_enable = !touch;
+      frames(2);
+      held.left = false;
+      frames(10);
+      settings->bools.menu_pointer_enable = touch;
       CHECK(stack_depth() == depth + 1, "first fresh click after re-enabling was lost");
    }
    if (stack_depth() > depth && keep_held)
@@ -517,6 +525,10 @@ int main(int argc, char *argv[])
    lane_long_press_is_not_a_click();
    lane_reenable_mouse(false);
    lane_reenable_mouse(true);
+   config_get_ptr()->bools.menu_pointer_enable = true;
+   lane_reenable_mouse(false);
+   lane_reenable_mouse(true);
+   config_get_ptr()->bools.menu_pointer_enable = false;
    lane_disable_during_drag();
 
    snprintf(cmd, sizeof(cmd), "rm -rf %s", fixture_dir);

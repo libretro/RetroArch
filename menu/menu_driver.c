@@ -6103,7 +6103,8 @@ unsigned menu_event(
    static retro_time_t list_last_us                = 0;
    static bool list_started                        = false;
    static bool holding                             = false;
-   static bool menu_pointer_poll_resumes           = false;
+   static bool mouse_poll_paused                   = false;
+   static bool touch_poll_paused                   = false;
    static unsigned ok_old                          = 0;
    static uint8_t switch_old                       = 0;
    static size_t ok_enum_idx                       = 0;
@@ -6125,6 +6126,13 @@ unsigned menu_event(
          || (menu_st->flags & MENU_ST_FLAG_INP_DLG_KB_DISPLAY)
 #endif
          ;
+   bool active_pointer_disabled = pointer_disabled
+         || (!menu_pointer_enable && menu_input->pointer.type == MENU_POINTER_TOUCHSCREEN)
+         || (!menu_mouse_enable && menu_input->pointer.type == MENU_POINTER_MOUSE
+#ifdef HAVE_OPENXR
+             && !menu_input_headset_drives
+#endif
+            );
    bool swap_ok_cancel_btns                        = settings->bools.input_menu_swap_ok_cancel_buttons;
    bool swap_scroll_btns                           = settings->bools.input_menu_swap_scroll_buttons;
    bool menu_scroll_fast                           = settings->bools.menu_scroll_fast;
@@ -6151,7 +6159,7 @@ unsigned menu_event(
          RETRO_DEVICE_ID_JOYPAD_A : RETRO_DEVICE_ID_JOYPAD_B;
    unsigned ok_current                             =
             BIT256_GET_PTR(p_input, menu_ok_btn)
-         || (   !pointer_disabled
+         || (   !active_pointer_disabled
              && !menu_input->select_inhibit
              && (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT)
              && !menu_driver_state.dialog_st.confirm_cmd
@@ -6209,9 +6217,8 @@ unsigned menu_event(
 
    /* Disabled devices skip post-iterate release handling. Drop stale
     * drag state before it can suppress keyboard or controller OK. */
-   if (pointer_disabled)
+   if (active_pointer_disabled)
    {
-      menu_pointer_poll_resumes = true;
       /* Post-iterate retains the previous press until polling resumes.
        * Discard its release before accepting a new tap. */
       if (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT)
@@ -6308,13 +6315,14 @@ unsigned menu_event(
       /* A button already down when pointer polling resumes did not
        * start in this menu. Ignore it until release without resetting
        * keyboard or controller edge detection. */
-      if (menu_pointer_poll_resumes)
+      if ((mouse_poll_paused && (mouse_hw_state.flags & MENU_INP_PTR_FLG_ACTIVE))
+            || (touch_poll_paused && !(mouse_hw_state.flags & MENU_INP_PTR_FLG_ACTIVE)
+               && (touchscreen_hw_state.flags & MENU_INP_PTR_FLG_ACTIVE)))
       {
          if (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT)
             menu_input->select_inhibit = true;
          if (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_CANCEL)
             menu_input->cancel_inhibit = true;
-         menu_pointer_poll_resumes = false;
       }
 
       /* A press held as the menu changes window, down where it goes,
@@ -6362,6 +6370,9 @@ unsigned menu_event(
          }
       }
    }
+
+   mouse_poll_paused = pointer_disabled || !menu_mouse_enable;
+   touch_poll_paused = pointer_disabled || !menu_pointer_enable;
 
    /* Populate menu_input_state
     * Note: dx, dy, ptr, y_accel, etc. entries are set elsewhere */
