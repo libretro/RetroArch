@@ -2379,9 +2379,12 @@ static void materialui_context_reset_playlist_icons(
       materialui_handle_t *mui)
 {
    size_t i;
-   bool supports_rgba = gfx_surface_wants_rgba();
-   if (!*mui->sysicons_path)
+   bool supports_rgba;
+   enum texture_filter_type filter;
+   if (!*mui->sysicons_path || !mui->textures.playlist.size)
       return;
+   supports_rgba = gfx_surface_wants_rgba();
+   filter = gfx_display_texture_filter();
 
    /* Load icons
     * > Note that missing icons are ignored */
@@ -2395,8 +2398,7 @@ static void materialui_context_reset_playlist_icons(
             mui->sysicons_path, image_file,
             sizeof(texpath));
       gfx_surface_submit_path(
-            gfx_surface_still(&mui->textures.playlist.icons[i].image,
-                  gfx_display_texture_filter()),
+            gfx_surface_still(&mui->textures.playlist.icons[i].image, filter),
             texpath, supports_rgba);
    }
 }
@@ -11787,8 +11789,7 @@ static void materialui_context_reset(void *data, bool is_threaded)
             menu_display_wallpaper_cap(),
             menu_display_handle_wallpaper_upload, NULL);
 
-   if (mui->textures.playlist.size >= 1)
-      materialui_context_reset_playlist_icons(mui);
+   materialui_context_reset_playlist_icons(mui);
    menu_screensaver_context_destroy(mui->screensaver);
 
    if (path_is_valid(mui->savestate_thumbnail_file_path))
@@ -11829,8 +11830,7 @@ static int materialui_environ(enum menu_environ_cb type, void *data,
                   settings->paths.directory_playlist,
                   settings->bools.menu_materialui_icons_enable,
                   settings->bools.menu_materialui_playlist_icons_enable);
-            if (mui->textures.playlist.size >= 1)
-               materialui_context_reset_playlist_icons(mui);
+            materialui_context_reset_playlist_icons(mui);
 
             /* Collection picker rows also store sorted icon indices
              * when browsing below the Playlists tab. */

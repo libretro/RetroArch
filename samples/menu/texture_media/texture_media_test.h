@@ -164,6 +164,30 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
       icon->image = NULL;
       mui->textures.list[MUI_TEXTURE_PLAYLIST] = saved_icon;
    }
+   {
+      settings_t *settings = config_get_ptr();
+      bool mip = settings->bools.menu_texture_mipmapping;
+      char *saved_path = strdup(mui->sysicons_path);
+      CHECK("save playlist artwork path", saved_path);
+      if (saved_path)
+      {
+         strlcpy(mui->sysicons_path, dir, sizeof(mui->sysicons_path));
+         for (pass = 0; pass < 2; pass++)
+         {
+            settings->bools.menu_texture_mipmapping = pass != 0;
+            materialui_context_reset_playlist_icons(mui);
+            for (i = 0; i < cache->size; i++)
+               CHECK("playlist artwork uses this reset's filter",
+                     cache->icons[i].image && cache->icons[i].image->filter ==
+                     (pass ? TEXTURE_FILTER_MIPMAP_LINEAR : TEXTURE_FILTER_LINEAR));
+            materialui_context_destroy_playlist_icons(mui);
+         }
+         settings->bools.menu_texture_mipmapping = mip;
+         gfx_display_texture_filter();
+         strlcpy(mui->sysicons_path, saved_path, sizeof(mui->sysicons_path));
+         free(saved_path);
+      }
+   }
    materialui_refresh_playlist_icon_list(mui, dir, true, false);
    CHECK("disabling playlist icons clears the cache", !cache->icons && !cache->size);
    {
