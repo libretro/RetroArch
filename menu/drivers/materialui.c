@@ -11653,6 +11653,9 @@ static int materialui_environ(enum menu_environ_cb type, void *data,
          }
          break;
       case MENU_ENVIRON_ENABLE_SCREENSAVER:
+         /* Wake input is intercepted, so the active gesture may
+          * never receive its release. Restore thumbnail timing now. */
+         materialui_cancel_pointer_press(mui);
          mui->flags |=  MUI_FLAG_SHOW_SCREENSAVER;
          break;
       case MENU_ENVIRON_DISABLE_SCREENSAVER:

@@ -1055,7 +1055,15 @@ int main(int argc,char **argv)
                      && gfx_thumb_get_ptr()->stream_delay == viewer->thumbnail_stream_delay);
             }
             else if (edge < 0)
+            {
+               materialui_environ(MENU_ENVIRON_ENABLE_SCREENSAVER, NULL, viewer);
+               materialui_environ(MENU_ENVIRON_DISABLE_SCREENSAVER, NULL, viewer);
+               CHECK("screensaver wake drops the scrollbar grab and restores thumbnail timing",
+                     !(viewer->flags & MUI_FLAG_SCROLLBAR_DRAGGED)
+                     && viewer->pointer_press_cancelled
+                     && gfx_thumb_get_ptr()->stream_delay == viewer->thumbnail_stream_delay);
                materialui_pointer_up(viewer, 0, 0, 0, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+            }
          }
          viewer->margin = margin;
          viewer->scroll_y = scroll;
