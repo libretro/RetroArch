@@ -6287,13 +6287,22 @@ unsigned menu_event(
       if (mouse_poll_paused)
          ignored_mouse_buttons = MENU_INP_PTR_FLG_PRESS_SELECT
                                | MENU_INP_PTR_FLG_PRESS_CANCEL;
-      if (touch_poll_paused)
-         ignored_touch_buttons = MENU_INP_PTR_FLG_PRESS_SELECT
-                               | MENU_INP_PTR_FLG_PRESS_CANCEL;
       ignored_mouse_buttons &= mouse_hw_state.flags;
-      ignored_touch_buttons &= touchscreen_hw_state.flags;
-      mouse_hw_state.flags       &= ~ignored_mouse_buttons;
-      touchscreen_hw_state.flags &= ~ignored_touch_buttons;
+      mouse_hw_state.flags  &= ~ignored_mouse_buttons;
+
+      if (touch_poll_paused)
+         ignored_touch_buttons = touchscreen_hw_state.flags
+               & (MENU_INP_PTR_FLG_PRESS_SELECT | MENU_INP_PTR_FLG_PRESS_CANCEL);
+      if (ignored_touch_buttons)
+      {
+         /* Motion and release from this contact also count as
+          * activity. Keep mouse focus unless a new button is down. */
+         ignored_touch_buttons &= touchscreen_hw_state.flags;
+         touchscreen_hw_state.flags &= ~ignored_touch_buttons;
+         if (!(touchscreen_hw_state.flags
+               & (MENU_INP_PTR_FLG_PRESS_SELECT | MENU_INP_PTR_FLG_PRESS_CANCEL)))
+            touchscreen_hw_state.flags &= ~MENU_INP_PTR_FLG_ACTIVE;
+      }
 
 #ifdef HAVE_OPENXR
       headset_on = menu_input_get_headset_hw_state(p_disp, menu,

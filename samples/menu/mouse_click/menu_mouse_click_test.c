@@ -734,6 +734,10 @@ static void lane_touch_after_mouse_drag(void)
    frames(3);
    settings->bools.menu_pointer_enable = true;
    frames(3);
+   held.touch_y = 0;
+   frames(3);
+   CHECK(pointer->type == MENU_POINTER_MOUSE && pointed_entry() == (unsigned)row,
+         "a held touch stole mouse focus on resume");
    held.left = true;
    frames(3);
    CHECK(pointer->type == MENU_POINTER_MOUSE
@@ -744,6 +748,8 @@ static void lane_touch_after_mouse_drag(void)
    CHECK(stack_depth() == depth + 1, "resumed touch swallowed the mouse click");
    held.touch = false;
    frames(10);
+   CHECK(pointer->type == MENU_POINTER_MOUSE,
+         "lifting an ignored touch stole mouse focus");
    CHECK(stack_depth() == depth + 1, "lifting a resumed touch changed the menu");
    if (stack_depth() > depth)
       click(true, 3);
