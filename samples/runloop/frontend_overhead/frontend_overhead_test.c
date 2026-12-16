@@ -15235,6 +15235,8 @@ static void lane_session_npwait(void)
    const unsigned *runs[3];
    const unsigned *resets[3];
    const int *in_run[3];
+   const uintptr_t *sent_buf[3];
+   const uintptr_t *recv_buf[3];
    unsigned had = failures;
    unsigned i;
    unsigned k;
@@ -15256,7 +15258,10 @@ static void lane_session_npwait(void)
       runs[k]   = (const unsigned*)lane_session_sym(k, "harness_runs");
       resets[k] = (const unsigned*)lane_session_sym(k, "harness_resets");
       in_run[k] = (const int*)lane_session_sym(k, "harness_in_run");
-      if (!lane_link_find(&l[k], k) || !runs[k] || !resets[k] || !in_run[k])
+      sent_buf[k] = (const uintptr_t*)lane_session_sym(k, "harness_sent_buf");
+      recv_buf[k] = (const uintptr_t*)lane_session_sym(k, "harness_recv_buf");
+      if (     !lane_link_find(&l[k], k) || !runs[k] || !resets[k]
+            || !in_run[k] || !sent_buf[k] || !recv_buf[k])
       {
          CHECK(0, "session npwait: a console's link globals not found");
          return;
@@ -15328,6 +15333,9 @@ static void lane_session_npwait(void)
          "session npwait: reply not drained on first poll resume");
    CHECK(core_session_linked(),
          "session npwait: not linked after first packet");
+   CHECK(*recv_buf[0] == *sent_buf[1],
+         "session npwait: the waiting console's reply was copied, not taken"
+         " on the sender's buffer");
 
    /* 3-console broadcast and multi-reply wait */
    prev_recv               = *l[0].recv_count;
@@ -15381,6 +15389,9 @@ static void lane_session_npwait(void)
          "session npwait: the waiter did not wake on the first reply");
    CHECK(*l[1].reentered == 0,
          "session npwait: the waiter was re-entered");
+   CHECK(*recv_buf[1] == *sent_buf[0],
+         "session npwait: the next-frame reply was copied, not taken on the"
+         " sender's buffer");
    CHECK(   *runs[0] == prev_runs[0] + 2 && *runs[1] == prev_runs[1] + 1
          && *runs[2] == prev_runs[2] + 1,
          "session npwait: the replying peer alone did not run a frame ahead");
@@ -15578,6 +15589,7 @@ static void lane_session_npwait(void)
    if (failures == had)
       printf("[pass] session npwait: lazy promotion without premature linked,"
             " 2-console waiting reply, 3-console broadcast priority wake,"
+            " replies to a waiting console on the sender's buffer,"
             " a peer's frame run ahead for a waiting reply, every console at"
             " its frame's edge between iterations, unanswered and mutual"
             " waits run out in their iteration, reset and unload, reentrant"

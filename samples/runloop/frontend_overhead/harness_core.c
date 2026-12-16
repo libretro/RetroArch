@@ -120,6 +120,10 @@ int harness_poll_in_recv;
 static unsigned harness_wait_seen_recv;
 static retro_netpacket_poll_receive_t harness_poll_fn;
 static unsigned harness_in_send;
+/* the buffer of the last send and of the last receive: the same when a
+ * packet is taken on the sender's buffer */
+uintptr_t harness_sent_buf;
+uintptr_t harness_recv_buf;
 /* {sender, sequence, broadcast}: a sequence per receiver and one for
  * broadcasts, so a receiver sees each of a sender's streams gapless */
 #define HARNESS_LINK_IDS 8
@@ -242,6 +246,7 @@ static void RETRO_CALLCONV entry_audio_set_state(bool enabled)
 static void harness_send(const void *buf, size_t len, uint16_t to)
 {
    harness_in_send++;
+   harness_sent_buf = (uintptr_t)buf;
    harness_send_fn(RETRO_NETPACKET_RELIABLE, buf, len, to);
    harness_in_send--;
 }
@@ -274,6 +279,7 @@ static void RETRO_CALLCONV entry_netpacket_receive(const void *buf,
    log_entry(HARNESS_ENTRY_netpacket_receive);
    harness_recv_count++;
    harness_recv_from = client_id;
+   harness_recv_buf  = (uintptr_t)buf;
    if (harness_in_send)
       harness_reentered++;
    if (len == sizeof(msg) && client_id < HARNESS_LINK_IDS)

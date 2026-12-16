@@ -95,6 +95,8 @@ static unsigned core_session_npco_count;
 static enum core_session_npco_state_t
    core_session_npco_state[RUNLOOP_CONSOLES];
 static unsigned core_session_npco_park_q[RUNLOOP_CONSOLES];
+/* A parked console handed a packet in place, to be resumed first */
+static bool core_session_npco_fed[RUNLOOP_CONSOLES];
 static unsigned core_session_npco_park_n;
 static int core_session_npco_running = -1;
 static uint64_t core_session_npco_iter;
@@ -415,8 +417,9 @@ static void core_session_console_unload(runloop_state_t *runloop_st,
    }
 }
 
-/* The link. A packet for a console inside a call waits in its ring,
- * {from, len, bytes} each, until its next run or poll. */
+/* The link. A packet for a console inside a call, but for one parked
+ * in its poll_receive, waits in its ring, {from, len, bytes} each,
+ * until its next run or poll. */
 #define CORE_SESSION_ALIGN(n) (((n) + 7) & ~(size_t)7)
 
 typedef struct
@@ -540,6 +543,22 @@ static void core_session_deliver(runloop_state_t *runloop_st, unsigned r,
 
    if (!core_session_started[r] || !receive)
       return;
+#ifdef CORE_SESSION_BUS
+   /* A console parked inside its poll_receive takes the packet there,
+    * on the sender's buffer; one already inside its receive queues it */
+   if (     core_session_npco_state[r] == CORE_SESSION_NPCO_PARKED
+         && !core_session_rings[r].draining)
+   {
+      core_session_ring_t *ring = &core_session_rings[r];
+      if (ring->used)
+         core_session_drain(runloop_st, r);
+      ring->draining = true;
+      receive(buf, len, (uint16_t)from);
+      ring->draining = false;
+      core_session_npco_fed[r] = true;
+      return;
+   }
+#endif
    if (retro_atomic_load_acquire_int(&core_session_inside_count[r]))
       core_session_queue(r, from, buf, len);
    else
@@ -625,6 +644,7 @@ static void core_session_poll_receive_inst(unsigned console)
             core_session_npco_park_q[core_session_npco_park_n++] = console;
             core_session_npco_running = -1;
             co_switch(core_session_npco_main);
+            core_session_npco_fed[console] = false;
             core_session_drain(runloop_state_get_ptr(), console);
          }
       }
@@ -781,6 +801,7 @@ static void core_session_npco_destroy(void)
       core_session_npco_state[k]   = CORE_SESSION_NPCO_DONE;
       core_session_npco_park_q[k]  = 0;
       core_session_npco_started[k] = 0;
+      core_session_npco_fed[k]     = false;
       core_session_in_retro_run[k] = false;
    }
    core_session_npco_main      = NULL;
@@ -1580,7 +1601,8 @@ static void core_session_npco_run(void)
       for (i = 0; i < core_session_npco_park_n; i++)
       {
          unsigned c = core_session_npco_park_q[i];
-         if (core_session_rings[c].read < core_session_rings[c].used)
+         if (     core_session_npco_fed[c]
+               || core_session_rings[c].read < core_session_rings[c].used)
          {
             next = core_session_npco_unpark(i);
             break;
