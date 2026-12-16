@@ -32,6 +32,7 @@ on:
       - 'samples/menu/mouse_click/**'
       - 'samples/menu/menu_icon_ownership/**'
       - 'samples/menu/ozone_sublabel_scroll/**'
+      - 'samples/menu/ozone_navigation/**'
       - 'samples/menu/ozone_omarchy_theme/**'
       - 'gfx/gfx_display.c'
       - 'runloop.c'
@@ -88,6 +89,7 @@ on:
       - 'samples/menu/mouse_click/**'
       - 'samples/menu/menu_icon_ownership/**'
       - 'samples/menu/ozone_sublabel_scroll/**'
+      - 'samples/menu/ozone_navigation/**'
       - 'samples/menu/ozone_omarchy_theme/**'
       - 'gfx/gfx_display.c'
       - 'runloop.c'
@@ -398,6 +400,14 @@ jobs:
           samples/menu/ozone_sublabel_scroll/build.sh
           ./samples/menu/ozone_sublabel_scroll/ozone_sublabel_scroll_test
           make -C samples/menu/ozone_sublabel_scroll clean
+
+      - name: Build and run ozone_navigation_test
+        shell: bash
+        run: |
+          set -eu
+          samples/menu/ozone_navigation/build.sh
+          ./samples/menu/ozone_navigation/ozone_navigation_test
+          make -C samples/menu/ozone_navigation clean
 
       - name: Build and run ozone_omarchy_theme_test
         shell: bash

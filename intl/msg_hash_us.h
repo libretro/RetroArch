@@ -34555,6 +34555,10 @@ MSG_HASH(
    "Set Buttons"
    )
 MSG_HASH(
+   MSG_OZONE_PAGE_NAVIGATION,
+   "Left/Right: Page Up/Down"
+   )
+MSG_HASH(
    MSG_INPUT_PAD_PRESS_TO_FIND,
    "Press to Find"
    )
