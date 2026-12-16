@@ -1064,6 +1064,37 @@ int main(int argc,char **argv)
    {
       float delta = anim_get_ptr()->delta_time;
       viewer->browser_thumbnails_enabled = true;
+      {
+         file_list_t *parents = MENU_LIST_GET(menu_st->entries.list, 0);
+         struct item_file *parent = &parents->list[parents->size - 1];
+         char *directory = parent->path;
+         struct item_file saved = list->list[0];
+         size_t count = list->size;
+         unsigned dims = viewer->last_dims;
+         unsigned icon = viewer->icon_size;
+         viewer->last_dims = VIDEO_SCALE_PACK(1280, 720);
+         viewer->icon_size = 48;
+         list->size = 1;
+         list->list[0].type = FILE_TYPE_MOVIE;
+         list->list[0].path = (char*)"unsupported.avi";
+         CHECK("unsupported movies leave the list full width",
+               !materialui_browser_pane_width(viewer, menu_st));
+#ifdef HAVE_RMP4
+         list->list[0].path = (char*)"supported.mp4";
+#else
+         list->list[0].path = (char*)"supported.webm";
+#endif
+         CHECK("a supported movie reserves the preview pane",
+               materialui_browser_pane_width(viewer, menu_st) > 0);
+         parent->path = (char*)"media.zip#folder";
+         CHECK("archived movies leave the list full width",
+               !materialui_browser_pane_width(viewer, menu_st));
+         parent->path = directory;
+         list->list[0] = saved;
+         list->size = count;
+         viewer->last_dims = dims;
+         viewer->icon_size = icon;
+      }
       anim_get_ptr()->delta_time = 100.0f;
       materialui_browser_update(viewer, menu_st, false);
       CHECK("slow preceding frame does not bypass the preview delay",

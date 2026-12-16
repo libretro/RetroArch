@@ -10168,7 +10168,9 @@ static unsigned materialui_browser_pane_width(materialui_handle_t *mui,
       struct menu_state *menu_st)
 {
    size_t i;
-   file_list_t *list;
+   file_list_t *list, *stack;
+   const char *parent;
+   bool archived;
    unsigned width = VIDEO_SCALE_W(mui->last_dims);
    unsigned rail = VIDEO_SCALE_W(mui->nav_bar_layout_dims);
    if (!(mui->flags & MUI_FLAG_IS_FILE_LIST)
@@ -10179,14 +10181,32 @@ static unsigned materialui_browser_pane_width(materialui_handle_t *mui,
          || !menu_st->entries.list)
       return 0;
    list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+   stack = MENU_LIST_GET(menu_st->entries.list, 0);
+   if (!stack || !stack->size)
+      return 0;
+   parent = stack->list[stack->size - 1].path;
+   if (!parent || !*parent)
+      return 0;
+   archived = path_is_compressed_file(parent) || path_contains_compressed_file(parent);
    for (i = 0; list && i < list->size; i++)
    {
       unsigned type = list->list[i].type;
-      enum image_type_enum media = type == FILE_TYPE_PLAIN
-         ? image_texture_get_type(list->list[i].path) : IMAGE_TYPE_NONE;
-      if (type == FILE_TYPE_IMAGE || type == FILE_TYPE_IMAGEVIEWER
-            || type == FILE_TYPE_MOVIE || media == IMAGE_TYPE_MP4 || media == IMAGE_TYPE_WEBM)
-         return (width - rail) * 2 / 5;
+      enum image_type_enum media;
+      if (type != FILE_TYPE_PLAIN && type != FILE_TYPE_MOVIE
+            && type != FILE_TYPE_IMAGE && type != FILE_TYPE_IMAGEVIEWER)
+         continue;
+      /* Movie rows can include formats only an external core can play.
+       * The browser can preview archived images, but not archived movies. */
+      media = image_texture_get_type(list->list[i].path);
+      if (media == IMAGE_TYPE_MP4 || media == IMAGE_TYPE_WEBM)
+      {
+         if (archived)
+            continue;
+      }
+      else if (media == IMAGE_TYPE_NONE
+            || (type != FILE_TYPE_IMAGE && type != FILE_TYPE_IMAGEVIEWER))
+         continue;
+      return (width - rail) * 2 / 5;
    }
    return 0;
 }
