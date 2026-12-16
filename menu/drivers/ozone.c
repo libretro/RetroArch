@@ -12064,6 +12064,8 @@ static void ozone_fit_columns(ozone_handle_t *ozone, unsigned width)
          + ozone->dimensions.spacer_5px * 2;
    int sidebar_row_height = ozone->fonts.sidebar.line_height
          + ozone->dimensions.spacer_5px * 2;
+   int header_height = ozone->fonts.title.line_height
+         + ozone->dimensions.spacer_5px * 2;
    int thumbnail_limit = (int)width - list_width
          - ozone->dimensions.sidebar_width_collapsed;
    int thumbnail_min = ozone->dimensions.sidebar_entry_icon_padding * 3
@@ -12073,6 +12075,8 @@ static void ozone_fit_columns(ozone_handle_t *ozone, unsigned width)
       ozone->dimensions.entry_height = row_height;
    if (ozone->dimensions.sidebar_entry_height < sidebar_row_height)
       ozone->dimensions.sidebar_entry_height = sidebar_row_height;
+   if (ozone->dimensions.header_height < header_height)
+      ozone->dimensions.header_height = header_height;
 
    if (thumbnail_limit > (int)width / 3)
       thumbnail_limit = (int)width / 3;
