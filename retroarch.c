@@ -56,7 +56,6 @@
 #include <stdarg.h>
 #include <stdint.h>
 #include <string.h>
-#include <time.h>
 #include <ctype.h>
 #include <math.h>
 #include <locale.h>
@@ -10337,11 +10336,7 @@ bool retroarch_main_init_core(int argc, char *argv[],
           * the log does not stop mid-list on a CPU that reports a lot
           * of them. */
          char str[192];
-         char timestamp[64];
          int len;
-         time_t now;
-         struct tm tm_now;
-
          retroarch_get_capabilities(RARCH_CAPABILITIES_CPU, str, sizeof(str));
 
          len = snprintf(str_output, sizeof(str_output),
@@ -10354,23 +10349,21 @@ bool retroarch_main_init_core(int argc, char *argv[],
             FILE_PATH_LOG_INFO " Git: %s\n",
             retroarch_git_version);
 #endif
-         len += snprintf(str_output + len, sizeof(str_output) - len,
-            FILE_PATH_LOG_INFO " Built: " __DATE__ "\n");
-
-         now = time(NULL);
-#ifdef _WIN32
-         localtime_s(&tm_now, &now);
-#elif defined(__ORBIS__)
-         tm_now = *localtime(&now);
-#else
-         localtime_r(&now, &tm_now);
-#endif
-         strftime(timestamp, sizeof(timestamp), "%b %d %Y %H:%M:%S", &tm_now);
-
          snprintf(str_output + len, sizeof(str_output) - len,
-            FILE_PATH_LOG_INFO " Started: %s\n", timestamp);
-
+               FILE_PATH_LOG_INFO " Built: " __DATE__ "\n");
          RARCH_LOG_OUTPUT("%s", str_output);
+      }
+
+      {
+         struct tm tm_now;
+         time_t now = time(NULL);
+
+         memset(&tm_now, 0, sizeof(tm_now));
+         rtime_localtime(&now, &tm_now);
+         /* No strftime(): LC_TIME may be the host's by a later init */
+         RARCH_LOG_OUTPUT("Started: %04d-%02d-%02d %02d:%02d:%02d\n",
+               tm_now.tm_year + 1900, tm_now.tm_mon + 1, tm_now.tm_mday,
+               tm_now.tm_hour, tm_now.tm_min, tm_now.tm_sec);
       }
 
 #if defined(ANDROID)
@@ -10404,7 +10397,7 @@ bool retroarch_main_init_core(int argc, char *argv[],
             manufacturer_model, sizeof(manufacturer_model));
 
          snprintf(str_output, sizeof(str_output),
-            FILE_PATH_LOG_INFO " Running on: Android v%d.%d.%d (%s, %s)\n"
+            "Running on: Android v%d.%d.%d (%s, %s)\n"
             FILE_PATH_LOG_INFO " Device: %s\n",
             major,
             minor,

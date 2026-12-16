@@ -234,6 +234,33 @@ jobs:
           fi
           echo "[pass] retroarch --features under ASan+UBSan"
 
+      - name: Check the verbose log header (ASan + UBSan strict)
+        # The header carries the start time, and no line has its tag
+        # twice. One frame on null drivers: no display is needed.
+        env:
+          ASAN_OPTIONS: abort_on_error=1:detect_leaks=0:print_stacktrace=1:strict_string_checks=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          set -eu
+          for d in video audio input input_joypad; do
+            echo "${d}_driver = \"null\""
+          done > /tmp/header.cfg
+          timeout 30 ./retroarch --verbose -c /tmp/header.cfg \
+            --max-frames=1 -L /tmp/no_such_core.so \
+            > /tmp/header.out 2>&1 || true
+          cat /tmp/header.out
+          if grep -qE "AddressSanitizer:|runtime error:" /tmp/header.out; then
+            echo "[FAIL] a sanitizer reported a finding"
+            exit 1
+          fi
+          if grep -qF "[INFO] [INFO]" /tmp/header.out; then
+            echo "[FAIL] a line carries its tag twice"
+            exit 1
+          fi
+          grep -qE '^\[INFO\] Built: ' /tmp/header.out
+          grep -qE '^\[INFO\] Started: 20[0-9]{2}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}$' /tmp/header.out
+          echo "[pass] verbose log header"
+
       - name: Build imageviewer core under ASan + UBSan
         # The standalone Makefile under cores/libretro-imageviewer/
         # honours the same SANITIZER= knob as the top-level Makefile
