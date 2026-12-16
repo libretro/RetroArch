@@ -1969,6 +1969,7 @@ static void held_file_navigation(void)
    player.available = player.state.seekable = true;
    target.user = &player; target.identity = &player;
    target.state = fake_state; target.pause = fake_pause; target.seek = fake_seek;
+   player.state.duration_us = 10000000;
    m->fullscreen = true;
    for (kind = 0; kind < 3; kind++)
    {
@@ -1976,11 +1977,24 @@ static void held_file_navigation(void)
       menu_media_controls_update(m, kind == 2 ? NULL : &target, 640, 480, NULL, 1000);
       for (direction = 0; direction < 2; direction++)
       {
+         if (!kind)
+         {
+            gfx_media_controls_pointer(&m->controls, 0, 0, false, true, 1000);
+            gfx_media_controls_pointer(&m->controls, 320,
+                  m->controls.layout.timeline.y + 1, true, true, 1000);
+            CHECK(m->controls.dragging);
+         }
          test_menu.scroll.steps = 7;
          m->controls.row_focus = true;
          m->controls.statusbars_hidden = true;
          m->statusbars_activity = 100;
          CHECK(!menu_media_controls_action(m, actions[direction], 2000));
+         if (!kind)
+         {
+            CHECK(!m->controls.dragging);
+            gfx_media_controls_release(&m->controls, 320,
+                  m->controls.layout.timeline.y + 1, 2000);
+         }
          CHECK(test_menu.scroll.steps == 1);
          CHECK(!m->controls.row_focus);
          CHECK(m->statusbars_activity == 100);
@@ -2022,11 +2036,18 @@ static void image_navigation(void)
    CHECK(gfx_media_controls_update(&media->controls, &target, 640, 480, 1));
    for (focused = 0; focused < 2; focused++)
    {
+      const gfx_media_rect_t *button = &media->controls.layout.buttons[0];
       media->controls.row_focus = focused != 0;
+      gfx_media_controls_pointer(&media->controls, 0, 0, false, true, 1);
+      gfx_media_controls_pointer(&media->controls, button->x + 1,
+            button->y + 1, true, true, 1);
+      CHECK(media->controls.press_target == 0);
       CHECK(!menu_media_controls_action(media, MENU_ACTION_UP, 2));
       CHECK(!menu_media_controls_action(media, MENU_ACTION_DOWN, 2));
       CHECK(!menu_media_controls_action(media, MENU_ACTION_LEFT, 2));
       CHECK(!menu_media_controls_action(media, MENU_ACTION_RIGHT, 2));
+      gfx_media_controls_release(&media->controls, button->x + 1,
+            button->y + 1, 2);
       CHECK(media->controls.row_focus == (focused != 0));
    }
    CHECK(opened == 0 && !player.seeks && !player.pauses);

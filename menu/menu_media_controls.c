@@ -446,7 +446,13 @@ bool menu_media_controls_action(
    if (action != MENU_ACTION_NOOP
          && !((image_navigation || file_navigation) && media->controls.statusbars_hidden))
       media->statusbars_activity = now;
-   if (file_navigation && !menu_input_dialog_get_display_kb())
+   if (menu_input_dialog_get_display_kb())
+      return false;
+   /* The browser may change selection before the next viewer update.
+    * Do not dispatch a held control against the outgoing file. */
+   if ((file_navigation || image_navigation) && media->controls.held)
+      gfx_media_controls_cancel_pointer(&media->controls);
+   if (file_navigation)
    {
       /* Held directions and wheel notches browse the list, including pictures
        * beside movies. Keep each repeat to one item rather than skipping
@@ -455,7 +461,7 @@ bool menu_media_controls_action(
       media->controls.row_focus = false;
       return false;
    }
-   if (!media->controls.target.user || menu_input_dialog_get_display_kb())
+   if (!media->controls.target.user)
       return false;
    /* Still images keep the viewer's directional file navigation. */
    if (image_navigation)
