@@ -5039,15 +5039,15 @@ static void materialui_render(void *data,
           * the window (i.e. exclude header, navigation bar,
           * landscape borders) */
          if (((unsigned)pointer_x >  mui->landscape_optimization.border_width) &&
-             ((unsigned)pointer_x <  dims_w - mui->landscape_optimization.border_width - VIDEO_SCALE_W(mui->nav_bar_layout_dims)) &&
+             ((unsigned)pointer_x <  dims_w - mui->browser_pane_width - mui->landscape_optimization.border_width - VIDEO_SCALE_W(mui->nav_bar_layout_dims)) &&
              ((unsigned)pointer_y >= header_height) &&
              ((unsigned)pointer_y <= dims_h - VIDEO_SCALE_H(mui->nav_bar_layout_dims) - mui->status_bar.height))
          {
             /* Check if pointer is within the bounds of the
              * current entry */
-            if ((pointer_x > entry_x) &&
+            if ((pointer_x >= entry_x) &&
                 (pointer_x < (entry_x + node->entry_width)) &&
-                (pointer_y > entry_y) &&
+                (pointer_y >= entry_y) &&
                 (pointer_y < (entry_y + node->entry_height)))
             {
                /* Pointer selection is always updated */
@@ -12282,6 +12282,24 @@ static int materialui_pointer_up_nav_bar(
 }
 
 /* Pointer up event */
+/* The last hovered index can outlive a list rebuild or a move
+ * into empty space. Validate the release against the current row. */
+static bool materialui_pointer_on_row(const materialui_handle_t *mui,
+      const file_list_t *list, unsigned ptr, unsigned x, unsigned y,
+      unsigned header_height)
+{
+   const materialui_node_t *node;
+   int left, top;
+   if (!list || ptr >= list->size || !list->list[ptr].userdata)
+      return false;
+
+   node = (const materialui_node_t*)list->list[ptr].userdata;
+   left = (int)node->x;
+   top  = (int)((float)header_height - mui->scroll_y + node->y);
+   return (int)x >= left && (int)x < left + node->entry_width
+       && (int)y >= top  && (int)y < top + node->entry_height;
+}
+
 static int materialui_pointer_up(void *userdata,
       unsigned x, unsigned y, unsigned ptr,
       enum menu_input_pointer_gesture gesture,
@@ -12296,7 +12314,8 @@ static int materialui_pointer_up(void *userdata,
    menu_input_t *menu_input   = &menu_st->input_state;
    size_t selection           = menu_st->selection_ptr;
    menu_list_t *menu_list     = menu_st->entries.list;
-   size_t entries_end         = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0)->size : 0;
+   file_list_t *rows          = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
+   size_t entries_end         = rows ? rows->size : 0;
    materialui_handle_t *mui   = (materialui_handle_t*)userdata;
    float scroll_y_max;
    float scroll_y_target;
@@ -12434,12 +12453,6 @@ static int materialui_pointer_up(void *userdata,
                      (x   > mui->landscape_optimization.border_width) &&
                      (x   < width - mui->landscape_optimization.border_width - VIDEO_SCALE_W(mui->nav_bar_layout_dims)))
             {
-               int entry_x;
-               int entry_y;
-               menu_list_t *menu_list       = menu_st->entries.list;
-               file_list_t *list            = NULL;
-               materialui_node_t *node      = NULL;
-
                /* Special case: If we are currently viewing
                 * a 'desktop'-layout playlist, pressing the
                 * sidebar toggles fullscreen thumbnails */
@@ -12450,37 +12463,7 @@ static int materialui_pointer_up(void *userdata,
                   break;
                }
 
-               /* Get node (entry) associated with current
-                * pointer item.
-                *
-                * Bound-check ptr against the live list->size:
-                * ptr was set by the render-frame hit-test loop,
-                * which guarantees ptr < entries_end at the point
-                * it ran -- but the list can be repopulated (search
-                * filter, navigation, async list rebuild) before
-                * this event handler executes, leaving ptr stale
-                * and possibly past the new list end.  The
-                * LONG_PRESS case below and the swipe handler at
-                * materialui_pointer_up_swipe_horz_default already
-                * guard with `ptr < entries_end`; mirror that
-                * defence here. */
-               list = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
-               if (!list || ptr >= list->size)
-                  break;
-
-               if (!(node = (materialui_node_t*)list->list[ptr].userdata))
-                  break;
-
-               /* Get pointer item x/y position */
-               entry_x = (int)node->x;
-               entry_y = (int)((float)header_height - mui->scroll_y + node->y);
-
-               /* Check if pointer location is within the
-                * bounds of the pointer item */
-               if (   ((int)x < entry_x)
-                   || ((int)x > (entry_x + node->entry_width))
-                   || ((int)y < entry_y)
-                   || ((int)y > (entry_y + node->entry_height)))
+               if (!materialui_pointer_on_row(mui, rows, ptr, x, y, header_height))
                   break;
 
                /* Pointer input is valid - perform action */
@@ -12522,7 +12505,13 @@ static int materialui_pointer_up(void *userdata,
          }
          break;
       case MENU_INPUT_GESTURE_LONG_PRESS:
-         if ((ptr < entries_end) && (ptr == selection))
+         if (   ptr == selection
+             && y >= header_height
+             && y < height - VIDEO_SCALE_H(mui->nav_bar_layout_dims) - mui->status_bar.height
+             && x > mui->landscape_optimization.border_width
+             && x < width - VIDEO_SCALE_W(mui->nav_bar_layout_dims)
+                  - mui->browser_pane_width - mui->landscape_optimization.border_width
+             && materialui_pointer_on_row(mui, rows, ptr, x, y, header_height))
          {
             /* Also set navigation */
             materialui_navigation_set(mui, false);
