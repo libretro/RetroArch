@@ -34555,6 +34555,10 @@ MSG_HASH(
    "Set Buttons"
    )
 MSG_HASH(
+   MSG_OZONE_FOOTER_MORE,
+   "More"
+   )
+MSG_HASH(
    MSG_OZONE_CONFIRM_OPEN,
    "Open"
    )

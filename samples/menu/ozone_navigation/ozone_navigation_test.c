@@ -304,6 +304,69 @@ static void check_cover_wrap(ozone_handle_t *ozone)
          "missing glyph metrics enter the wrapping path");
 }
 
+static void check_more(ozone_handle_t *ozone)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   size_t i;
+   memset(ozone, 0, sizeof(*ozone));
+   ozone->last_scale_factor = 1;
+   ozone->last_dims = VIDEO_SCALE_PACK(640, 480);
+   ozone->dimensions.header_height = 80;
+   ozone->dimensions.footer_height = 80;
+   ozone->dimensions.entry_icon_padding = 15;
+   ozone->fonts.footer.line_height = 30;
+   ozone->fonts.entries_label.line_height = 30;
+   ozone->footer_labels.ok.width = 60;
+   ozone->footer_labels.back.width = 60;
+   ozone->footer_labels.more.width = 60;
+   ozone->footer_labels.search.show = true;
+   ozone->footer_labels.search.width = 1000;
+   ozone->footer_labels.search.str = "Search";
+   ozone->footer_labels.help.show = true;
+   ozone->footer_labels.help.width = 1000;
+   ozone->footer_labels.help.str = "Info";
+   ozone_layout_footer(ozone, 640, 40, 35, 1.6f, 51, false);
+   CHECK(ozone->footer_labels.more.show && ozone->more_count == 2,
+         "overflow actions are not reachable through More");
+   CHECK(ozone->more_items[0].action == MENU_ACTION_SEARCH
+         && ozone->more_items[1].action == MENU_ACTION_INFO,
+         "overflow actions do not retain their bindings");
+   CHECK(ozone->footer_labels.more.x + 96.6f <= ozone->footer_labels.back.x,
+         "More overlaps Back");
+   ozone->more_count = 14;
+   ozone->more_selection = 13;
+   CHECK(ozone_more_geometry(ozone, ozone->last_dims), "panel does not fit");
+   CHECK(ozone->more_first + ozone->more_rows == 14,
+         "selected last action is outside the viewport");
+   CHECK(ozone->more_y >= 80 && ozone->more_y + ozone->more_height <= 400,
+         "panel extends over header or footer");
+   CHECK(ozone_more_pointer_index(ozone, ozone->more_x + 20,
+            ozone->more_y + ozone->more_header_height + 1) == ozone->more_first,
+         "pointer ignores the scrolled first action");
+   CHECK(ozone_more_pointer_index(ozone, ozone->more_x + 20,
+            ozone->more_y + 1) == OZONE_ENTRY_NONE,
+         "panel title dispatches an action");
+   ozone->more_open = true;
+   ozone->flags2 |= OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS;
+   CHECK(ozone_wheel_scroll(ozone, -2147483647) && !ozone->more_selection,
+         "fullscreen wheel bypasses panel or fails to clamp");
+   CHECK(ozone_wheel_scroll(ozone, 2147483647) && ozone->more_selection == 13,
+         "large wheel movement fails to clamp");
+   CHECK(!ozone->wheel_notches, "panel scroll reaches underlying list");
+   ozone->more_count = 0;
+   CHECK(ozone_wheel_scroll(ozone, 1) && !ozone->more_open,
+         "empty panel scroll underflows");
+   /* Missing/changing menu context must consume confirmation. */
+   ozone->more_open = true;
+   CHECK(ozone_more_input(ozone, menu_st, MENU_ACTION_OK) == MENU_ACTION_NOOP
+         && !ozone->more_open, "stale context dispatches an action");
+   ozone->more_count = 14;
+   CHECK(!ozone_more_geometry(ozone, VIDEO_SCALE_PACK(320, 160)),
+         "panel opens without room for one row");
+   for (i = 0; i < 14; i++)
+      ozone->more_items[i].label = NULL;
+}
+
 int main(void)
 {
    static const unsigned widths[] = {320, 640, 1280, 1920};
@@ -323,6 +386,7 @@ int main(void)
    check_confirmation(ozone);
    check_cover_sublabel();
    check_cover_wrap(ozone);
+   check_more(ozone);
    free(ozone);
    if (failures)
       return 1;

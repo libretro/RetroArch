@@ -443,6 +443,36 @@ int main(int argc, char *argv[])
       }
    }
 
+   /* Overflow navigation never moves the covered entry. */
+   {
+      size_t saved_selection = menu_st->selection_ptr;
+      ozone->footer_labels.more.show = true;
+      ozone->more_count = 2;
+      ozone->more_items[0].label = "Search";
+      ozone->more_items[0].action = MENU_ACTION_SEARCH;
+      ozone->more_items[1].label = "Info";
+      ozone->more_items[1].action = MENU_ACTION_INFO;
+      CHECK(ozone_open_more(ozone, menu_st), "More does not open", 0, 0);
+      CHECK(ozone_more_input(ozone, menu_st, MENU_ACTION_DOWN) == MENU_ACTION_NOOP
+            && ozone->more_selection == 1 && menu_st->selection_ptr == saved_selection,
+            "panel navigation moves covered selection", 0, 0);
+      CHECK(ozone_more_input(ozone, menu_st, MENU_ACTION_OK) == MENU_ACTION_INFO
+            && !ozone->more_open, "panel confirmation loses binding", 0, 0);
+      CHECK(ozone_open_more(ozone, menu_st), "More does not reopen", 0, 0);
+      CHECK(ozone_more_input(ozone, menu_st, MENU_ACTION_CANCEL) == MENU_ACTION_NOOP
+            && !ozone->more_open, "Back does not dismiss panel", 0, 0);
+      CHECK(ozone_open_more(ozone, menu_st), "More does not reopen", 0, 0);
+      menu_st->selection_ptr++;
+      CHECK(ozone_more_input(ozone, menu_st, MENU_ACTION_OK) == MENU_ACTION_NOOP
+            && !ozone->more_open, "changed selection dispatches old action", 0, 0);
+      menu_st->selection_ptr = saved_selection;
+      CHECK(ozone_open_more(ozone, menu_st), "More does not reopen", 0, 0);
+      ozone_pointer_up(ozone, 0, 0, 0, MENU_INPUT_GESTURE_TAP, NULL,
+            &ozone->draw_entry.entry, 0);
+      CHECK(!ozone->more_open && menu_st->selection_ptr == saved_selection,
+            "outside tap reaches covered list", 0, 0);
+      ozone->more_dispatching = false;
+   }
    /* The preference must be present in the actual Appearance list. */
    {
       menu_displaylist_info_t info;
