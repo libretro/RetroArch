@@ -1731,6 +1731,8 @@ int main(int argc,char **argv)
             viewer->browser_pane_width = materialui_browser_pane_width(viewer, menu_st);
             CHECK("compact archive movies leave no empty icon column",
                   !materialui_reserve_inline_preview(viewer, FILE_TYPE_MOVIE, list->list[0].path));
+            CHECK("compact archive movies marked as plain files need no column",
+                  !materialui_reserve_inline_preview(viewer, FILE_TYPE_PLAIN, list->list[0].path));
             CHECK("compact archive images still reserve their preview column",
                   materialui_reserve_inline_preview(viewer, FILE_TYPE_IMAGEVIEWER, "photo.png"));
             CHECK("unsupported images leave no empty icon column",

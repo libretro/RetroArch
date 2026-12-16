@@ -2553,7 +2553,9 @@ static bool materialui_browser_can_preview(unsigned type, const char *path,
    enum image_type_enum media;
    if (!path || !*path)
       return false;
-   if (!archived && (type == FILE_TYPE_MUSIC || type == FILE_TYPE_PLAIN)
+   if (archived && type != FILE_TYPE_IMAGE && type != FILE_TYPE_IMAGEVIEWER)
+      return false;
+   if ((type == FILE_TYPE_MUSIC || type == FILE_TYPE_PLAIN)
          && task_image_art_path(path) && menu_media_music_supported(path))
       return true;
    if (type != FILE_TYPE_PLAIN && type != FILE_TYPE_MOVIE
