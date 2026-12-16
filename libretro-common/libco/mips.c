@@ -13,7 +13,7 @@
 #include <stdint.h>
 #include <limits.h>
 
-#if !defined(__APPLE__) && !defined(__OpenBSD__)
+#if !defined(__APPLE__) && !defined(__FreeBSD__) && !defined(__NetBSD__) && !defined(__OpenBSD__) && !(HAVE_POSIX_MEMALIGN >= 1)
 #include <malloc.h>
 #endif
 
@@ -270,7 +270,7 @@ cothread_t co_create(unsigned int size, void (*entrypoint)(void))
    if (size > UINT_MAX - CONTEXT_SIZE - 1023)
       return 0;
    size = (size + CONTEXT_SIZE + 1023) & ~1023;
-#if defined(__APPLE__) || defined(__OpenBSD__) || HAVE_POSIX_MEMALIGN >= 1
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || (HAVE_POSIX_MEMALIGN >= 1)
    if (posix_memalign(&handle, 1024, size) != 0)
       return 0;
 #else

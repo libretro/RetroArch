@@ -950,6 +950,34 @@ for tu in libretro-common/crypto/crypto.c libretro-common/crypto/kdf.c libretro-
    android_clang "android clang/aarch64: $(basename $tu)" "$ANDROID_NET" "$tu"
 done
 android_clang "android clang/aarch64: camera" "-Itools/platform_stubs/android -DHAVE_OPENGLES -DHAVE_OPENGLES2 -DHAVE_CAMERA -DRARCH_INTERNAL -include tools/platform_stubs/android/jni.h -include frontend/drivers/platform_unix.h -include verbosity.h" camera/drivers/android.c
+# libco.h before libco.c, as in griffin: the backend keeps thread_local
+android_clang "android clang/aarch64: libco after libco.h" "" tools/libco_unity_order.c
+check "libco after libco.h" "" tools/libco_unity_order.c
+# Every backend the same way, preprocessed so any host reads them all:
+# no thread_local left for the compiler to choke on
+LIBCO_STUBS=$(mktemp -d)
+mkdir -p "$LIBCO_STUBS/psp2/kernel"
+for h in kernel.h pspthreadman.h psp2/kernel/sysmem.h psp2/sysmodule.h; do
+   : > "$LIBCO_STUBS/$h"
+done
+bad=0
+for be in libretro-common/libco/*.c; do
+   [ "$be" != libretro-common/libco/libco.c ] || continue
+   be_cc=$CC
+   if [ "$be" = libretro-common/libco/fiber.c ]; then
+      be_cc=$MINGW_CC   # its #if tests need the real windows.h
+      command -v "$be_cc" > /dev/null 2>&1 || continue
+   fi
+   for mp in "" -DLIBCO_MP; do
+      if ! out=$($be_cc -E -w $mp $INC -I"$LIBCO_STUBS" -include libco.h "$be" 2>&1) \
+            || printf '%s\n' "$out" | grep -v '^#' | grep -qw thread_local; then
+         echo "FAIL  libco backends after libco.h: $be ${mp:-}"
+         fail=1; bad=1
+      fi
+   done
+done
+rm -rf "$LIBCO_STUBS"
+[ "$bad" = 1 ] || echo "ok    libco backends after libco.h"
 # The core signature files' Android branches, otherwise compiled only inside
 # griffin on the Android job
 CORESIG_ANDROID="-Itools/platform_stubs/android -DHAVE_CRYPTO -DHAVE_DYNAMIC -DHAVE_CORE_SIGNATURES -DHAVE_CORE_LOAD_CHECK -DRARCH_INTERNAL -D_GNU_SOURCE -include tools/platform_stubs/android/jni.h"
