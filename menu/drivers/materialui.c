@@ -782,6 +782,7 @@ typedef struct materialui_handle
    float overscroll_velocity;
    float overscroll_target;
    uint32_t pointer_start_pos;   /* VIDEO_POS_PACK */
+   uintptr_t pointer_press_row;
    int pointer_press_nav_tab;
    enum materialui_header_action pointer_press_header;
    bool transition_alpha_lock;
@@ -12580,6 +12581,7 @@ static int materialui_pointer_down(void *userdata,
 
    /* Header feedback uses the press origin in both views. */
    mui->pointer_start_pos = VIDEO_POS_PACK(x, y);
+   mui->pointer_press_row = 0;
    mui->pointer_press_nav_tab = materialui_nav_tab_at(mui, x, y);
    mui->pointer_press_header = materialui_header_action_at(mui, x, y);
    mui->pointer_press_active = true;
@@ -12854,10 +12856,16 @@ static bool materialui_press_on_row(const materialui_handle_t *mui,
       const file_list_t *rows, unsigned ptr, unsigned x, unsigned y,
       unsigned header_height, bool had_press)
 {
-   return materialui_pointer_on_row(mui->scroll_y, rows, ptr, x, y, header_height)
-         && (!had_press || materialui_pointer_on_row(mui->pointer_start_scroll_y,
-               rows, ptr, VIDEO_POS_X(mui->pointer_start_pos),
-               VIDEO_POS_Y(mui->pointer_start_pos), header_height));
+   if (!materialui_pointer_on_row(mui->scroll_y, rows, ptr, x, y, header_height))
+      return false;
+   if (!had_press)
+      return true;
+   if (mui->pointer_press_row
+         && mui->pointer_press_row != (uintptr_t)rows->list[ptr].userdata)
+      return false;
+   return materialui_pointer_on_row(mui->pointer_start_scroll_y, rows, ptr,
+         VIDEO_POS_X(mui->pointer_start_pos), VIDEO_POS_Y(mui->pointer_start_pos),
+         header_height);
 }
 
 static int materialui_pointer_up(void *userdata,
@@ -13215,7 +13223,26 @@ static void materialui_list_insert(void *userdata,
    {
       menu_list_t *lists = menu_state_get_ptr()->entries.list;
       if (lists && list == MENU_LIST_GET_SELECTION(lists, 0))
-         materialui_cancel_pointer_press(mui);
+      {
+         /* A tail append leaves existing rows intact. Remember the
+          * original node once, before layout or sorting can move it.
+          * A press on empty space must not activate a new row. */
+         if (!mui->pointer_press_in_preview && list_size + 1 == list->size
+               && !list->list[list_size].userdata)
+         {
+            size_t idx;
+            for (idx = mui->first_onscreen_entry; !mui->pointer_press_row
+                  && idx <= mui->last_onscreen_entry && idx < list_size; idx++)
+               if (materialui_pointer_on_row(mui->pointer_start_scroll_y,
+                        list, idx, VIDEO_POS_X(mui->pointer_start_pos),
+                        VIDEO_POS_Y(mui->pointer_start_pos), disp_get_ptr()->header_height))
+                  mui->pointer_press_row = (uintptr_t)list->list[idx].userdata;
+         }
+         else
+            mui->pointer_press_row = 0;
+         if (!mui->pointer_press_row)
+            materialui_cancel_pointer_press(mui);
+      }
    }
 
    mui->flags              |= MUI_FLAG_NEED_COMPUTE;

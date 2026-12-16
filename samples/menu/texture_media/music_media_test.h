@@ -594,6 +594,39 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
             MUSIC_REQUIRE(menu_st->selection_ptr == selected && !test_showing(mui));
             puts("PASS: crossing a row edge cannot select or open the track");
 
+            /* Appending a later file leaves the pressed row intact. */
+            menu_st->selection_ptr = selected ? 0 : 1;
+            rows->list[selected].userdata = &row;
+            materialui_pointer_down(mui, edge / 2, row_y, 0, NULL, NULL, 0);
+            MUSIC_REQUIRE(file_list_append(rows, "later.wav", "", FILE_TYPE_MUSIC, 0, 0));
+            materialui_list_insert(mui, rows, "later.wav", "", "",
+                  rows->size - 1, FILE_TYPE_MUSIC);
+            materialui_pointer_up(mui, edge / 2, row_y, selected,
+                  MENU_INPUT_GESTURE_SHORT_PRESS, NULL, &entry, 0);
+            rows->list[selected].userdata = saved;
+            file_list_pop(rows, NULL);
+            MUSIC_REQUIRE(menu_st->selection_ptr == selected && !test_showing(mui));
+            puts("PASS: appending a file preserves a press on an existing row");
+
+            /* Sorting the appended item into the tap target invalidates it. */
+            rows->list[selected].userdata = &row;
+            materialui_pointer_down(mui, edge / 2, row_y, 0, NULL, NULL, 0);
+            MUSIC_REQUIRE(file_list_append(rows, "another.wav", "", FILE_TYPE_MUSIC, 0, 0));
+            materialui_list_insert(mui, rows, "another.wav", "", "",
+                  rows->size - 1, FILE_TYPE_MUSIC);
+            replacement = (materialui_node_t*)rows->list[rows->size - 1].userdata;
+            MUSIC_REQUIRE(replacement);
+            replacement->y = row.y;
+            replacement->entry_width = row.entry_width;
+            replacement->entry_height = row.entry_height;
+            rows->list[selected].userdata = replacement;
+            materialui_pointer_up(mui, edge / 2, row_y, selected,
+                  MENU_INPUT_GESTURE_TAP, NULL, &entry, 0);
+            rows->list[selected].userdata = saved;
+            file_list_pop(rows, NULL);
+            MUSIC_REQUIRE(!test_showing(mui) && art_ready(menu_st));
+            puts("PASS: an appended row moved under a press cannot inherit it");
+
             /* An incremental refresh can reuse the same row coordinates. */
             rows->list[selected].userdata = &row;
             materialui_pointer_down(mui, edge / 2, row_y, 0, NULL, NULL, 0);
