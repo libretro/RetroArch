@@ -349,8 +349,9 @@ static unsigned gfx_media_audio_current(const gfx_media_target_t *target)
 }
 
 /* Losing a pointer gesture must not turn gamepad navigation into seeks. */
-static void gfx_media_cancel_pointer(gfx_media_controls_t *c)
+void gfx_media_controls_cancel_pointer(gfx_media_controls_t *c)
 {
+   if (!c) return;
    c->held = c->dragging = false;
    c->hover = c->press_target = -1;
    c->release_inhibit = true;
@@ -359,7 +360,7 @@ static void gfx_media_cancel_pointer(gfx_media_controls_t *c)
 void gfx_media_controls_cancel(gfx_media_controls_t *c)
 {
    if (!c) return;
-   gfx_media_cancel_pointer(c);
+   gfx_media_controls_cancel_pointer(c);
    c->row_focus = false;
 }
 
@@ -400,7 +401,7 @@ static bool gfx_media_refresh_playback(gfx_media_controls_t *c,
    }
    /* A drag cannot span a gap in the seekable timeline. */
    if (c->dragging && (!c->playback.seekable || c->playback.duration_us <= 0))
-      gfx_media_cancel_pointer(c);
+      gfx_media_controls_cancel_pointer(c);
    else if (c->dragging && c->playback.duration_us != previous_duration)
       c->drag_us = gfx_media_drag_position(c, c->last_x);
    return true;
@@ -512,7 +513,7 @@ bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t
       c->focus = gfx_media_remap_focus(c, target, (unsigned)count);
    c->target = *target;
    if (layout_changed && c->held)
-      gfx_media_cancel_pointer(c);
+      gfx_media_controls_cancel_pointer(c);
    c->layout.unit = unit;
    c->layout.panel.x = outer;
    c->layout.panel.w = (int)width - 2 * outer;
@@ -569,7 +570,7 @@ static bool gfx_media_button_seek(gfx_media_controls_t *c,
       return false;
    /* Releasing a pending drag must not undo the newer seek. */
    if (c->dragging)
-      gfx_media_cancel_pointer(c);
+      gfx_media_controls_cancel_pointer(c);
    return true;
 }
 
@@ -624,7 +625,7 @@ static bool gfx_media_button(gfx_media_controls_t *c, unsigned button, int64_t n
          return false;
       /* The old target may still receive a release before the next frame. */
       if (c->held)
-         gfx_media_cancel_pointer(c);
+         gfx_media_controls_cancel_pointer(c);
       return true;
    }
    if (!c->playback.seekable) return false;
@@ -693,7 +694,7 @@ void gfx_media_controls_pointer(gfx_media_controls_t *c, int x, int y,
    if (!c || !c->target.user) return;
    if (!valid)
    {
-      gfx_media_cancel_pointer(c);
+      gfx_media_controls_cancel_pointer(c);
       return;
    }
    if (x != c->last_x || y != c->last_y || pressed)
@@ -716,7 +717,7 @@ void gfx_media_controls_pointer(gfx_media_controls_t *c, int x, int y,
    /* Release commands come from the menu's pointer-up edge. A reset or
     * lost release cancels, rather than committing a stale drag later. */
    lost_release = !pressed && c->held;
-   if (lost_release) gfx_media_cancel_pointer(c);
+   if (lost_release) gfx_media_controls_cancel_pointer(c);
    c->held = pressed;
    if (!pressed && !lost_release) c->release_inhibit = false;
 }

@@ -1212,7 +1212,23 @@ static void queued_display_source(void)
    test_settings.bools.media_player_crt_switch = true;
    menu_media_controls_update(&media, &target, 640, 480, NULL, 1);
    CHECK(menu_media_controls_display(&dims, &hz) && hz == 25.0f);
-   CHECK(menu_media_queue_step(media.queue, &test_menu, 1));
+   /* Completion may precede the next episode's first frame. */
+   players[0].state.seekable = true;
+   players[0].state.duration_us = 10000000;
+   menu_media_controls_update(&media, &target, 640, 480, NULL, 1);
+   gfx_media_controls_pointer(&media.controls, 0, 0, false, true, 1);
+   gfx_media_controls_pointer(&media.controls, 320,
+         media.controls.layout.timeline.y + 1, true, true, 1);
+   CHECK(media.controls.dragging);
+   test_settings.bools.media_player_continuous = false;
+   CHECK(!menu_media_controls_complete(&media) && media.controls.dragging);
+   test_settings.bools.media_player_continuous = true;
+   CHECK(menu_media_controls_complete(&media) && test_menu.selection_ptr == 1);
+   CHECK(!media.controls.dragging && media.controls.release_inhibit);
+   gfx_media_controls_release(&media.controls, 320,
+         media.controls.layout.timeline.y + 1, 1);
+   CHECK(!players[0].seeks);
+   test_settings.bools.media_player_continuous = false;
    menu_media_controls_update(&media, NULL, 640, 480, NULL, 2);
    CHECK(menu_media_controls_display(&dims, &hz) && hz == 25.0f);
    players[1].available = true;

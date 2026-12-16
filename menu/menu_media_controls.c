@@ -102,8 +102,12 @@ bool menu_media_controls_continuous(menu_media_controls_t *media, bool shown)
 
 bool menu_media_controls_complete(menu_media_controls_t *media)
 {
-   return config_get_ptr()->bools.media_player_continuous && media->queue
-         && menu_media_queue_step(media->queue, menu_state_get_ptr(), 1);
+   if (!config_get_ptr()->bools.media_player_continuous || !media->queue
+         || !menu_media_queue_step(media->queue, menu_state_get_ptr(), 1))
+      return false;
+   /* The completed file can remain the playback target until the next frame. */
+   gfx_media_controls_cancel_pointer(&media->controls);
+   return true;
 }
 
 static bool menu_media_controls_step(void *user, int direction)

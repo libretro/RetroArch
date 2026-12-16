@@ -101,6 +101,8 @@ void gfx_media_controls_configure(gfx_media_controls_t *c,
       unsigned seek_seconds, unsigned hide_seconds);
 /* Cancel held/drag state on focus loss, device loss or context reset. */
 void gfx_media_controls_cancel(gfx_media_controls_t *c);
+/* Discard a pending release without changing gamepad focus. */
+void gfx_media_controls_cancel_pointer(gfx_media_controls_t *c);
 bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t *target,
       unsigned width, unsigned height, int64_t now);
 bool gfx_media_controls_action(gfx_media_controls_t *c,
