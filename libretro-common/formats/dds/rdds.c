@@ -79,6 +79,11 @@
  * DX10 R8G8_B8G8/G8R8_G8B8 UNORM share red/blue between two pixels,
  * preserve each green value and produce opaque alpha; width must be even.
  * Legacy RGBG/GRGB FourCCs accept the same layouts.
+ * Legacy YUY2/UYVY and DX10 YUY2 decode packed 4:2:2 to opaque RGB.
+ * With no DDS colour-matrix metadata, previews assume BT.601 limited
+ * range using integer coefficients (298,409,-100,-208,516)/256, rounded
+ * and clipped to [0,255]. Each pair shares chroma without interpolation;
+ * width must be even. Other matrices and full-range YUV are not selected.
  * DX10 R1_UNORM reads MSB-first red bits with zero G/B and opaque alpha;
  * partial final bytes and padded rows are supported.
  * DX10 RGBA16 UNORM and legacy FourCC 36 use each channel's high byte;
@@ -103,7 +108,7 @@
  * What it does not implement: CPU decoding of mip levels beyond 0,
  * cubemap and volume surfaces, texture arrays, palettised uncompressed
  * formats, other uncompressed DXGI formats (including UINT/SINT,
- * typeless, depth/stencil and video layouts), other legacy
+ * typeless, depth/stencil and other video layouts), other legacy
  * bump-map layouts, DX10 uncompressed custom alpha modes, and encoding.
  *
  * NOTE (endianness): on-disk block and header fields use explicit
@@ -1645,6 +1650,7 @@ typedef struct
    unsigned rgb_bits;      /* uncompressed only            */
    int      luminance;     /* DDPF_LUMINANCE set           */
    int      rgb_pair;      /* 1: RGBG, 2: GRGB byte order  */
+   int      yuv_pair;      /* 1: YUY2, 2: UYVY byte order  */
    int      opaque;
    int      float_bits;    /* 0, otherwise floating-point word width */
    int      packed_float;  /* DXGI 26 (11/11/10) or 67 (RGB9E5) */
@@ -1776,6 +1782,10 @@ static bool rdds_dxgi_masks(uint32_t dxgi, rdds_info_t *out)
          out->rgb_bits = 1;
          out->rmask = 1;
          break;
+      case 107: /* YUY2 */
+         out->rgb_bits = 16;
+         out->yuv_pair = 1;
+         break;
       case 68: /* R8G8_B8G8_UNORM */
       case 69: /* G8R8_G8B8_UNORM */
          out->rgb_bits = 16;
@@ -1890,6 +1900,7 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
    out->row_pitch   = 0;
    out->luminance   = 0;
    out->rgb_pair    = 0;
+   out->yuv_pair    = 0;
    out->opaque      = 0;
    out->float_bits  = 0;
    out->packed_float = 0;
@@ -1962,6 +1973,12 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
          rdds_dxgi_masks(13, out);
       else if (fourcc == 36) /* D3DFMT_A16B16G16R16 */
          rdds_dxgi_masks(11, out);
+      else if (fourcc == RDDS_FOURCC('Y','U','Y','2')
+            || fourcc == RDDS_FOURCC('U','Y','V','Y'))
+      {
+         rdds_dxgi_masks(107, out);
+         if (fourcc == RDDS_FOURCC('U','Y','V','Y')) out->yuv_pair = 2;
+      }
       else if (fourcc == RDDS_FOURCC('R','G','B','G')
             || fourcc == RDDS_FOURCC('G','R','G','B'))
          rdds_dxgi_masks(fourcc == RDDS_FOURCC('R','G','B','G')
@@ -2070,7 +2087,7 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
       if (bytes && (size_t)out->width > (size_t)-1 / bytes)
          return false;
       packed = rdds_row_bytes(out);
-      if (out->rgb_pair && (out->width & 1u))
+      if ((out->rgb_pair || out->yuv_pair) && (out->width & 1u))
          return false;
       out->row_pitch = (rdds_rd32(data + 8) & RDDS_DDSD_PITCH)
             ? (size_t)rdds_rd32(data + 20) : packed;
@@ -3100,6 +3117,23 @@ static uint32_t *rdds_build_lut(const rdds_rgba_masks_t *m,
    return lut;
 }
 
+/* Clamp before division so negative signed shifts are never needed. */
+static INLINE unsigned rdds_yuv_clip(int value)
+{
+   if (value <= 0) return 0;
+   if (value >= 255 * 256) return 255;
+   return (unsigned)value / 256u;
+}
+
+static INLINE uint32_t rdds_yuv_pack(unsigned luma, int red, int green,
+      int blue, bool supports_rgba)
+{
+   int scaled = 298 * ((int)luma - 16) + 128;
+   return rdds_pack(rdds_yuv_clip(scaled + red),
+         rdds_yuv_clip(scaled + green), rdds_yuv_clip(scaled + blue),
+         255, supports_rgba);
+}
+
 /* Decode pixel rows [y0, y1) of an uncompressed surface into 'out'. */
 static void rdds_rows_uncompressed(const rdds_info_t *info,
       const rdds_rgba_masks_t *m, const uint8_t *data, uint32_t *out,
@@ -3165,6 +3199,25 @@ static void rdds_rows_uncompressed(const rdds_info_t *info,
          {
             unsigned red = (p[x >> 3] >> (7u - (x & 7u))) & 1u;
             o[x] = rdds_pack(red * 255u, 0, 0, 255, supports_rgba);
+         }
+      }
+      return;
+   }
+
+   if (info->yuv_pair)
+   {
+      unsigned luma = info->yuv_pair == 1 ? 0 : 1;
+      unsigned chroma = luma ^ 1u;
+      for (y = y0; y < y1; y++)
+      {
+         const uint8_t *p = data + off + (size_t)y * pitch;
+         uint32_t *o = out + (size_t)y * w;
+         for (x = 0; x < w; x += 2, p += 4)
+         {
+            int u = (int)p[chroma] - 128, v = (int)p[chroma + 2] - 128;
+            int red = 409 * v, green = -100 * u - 208 * v, blue = 516 * u;
+            o[x] = rdds_yuv_pack(p[luma], red, green, blue, supports_rgba);
+            o[x + 1] = rdds_yuv_pack(p[luma + 2], red, green, blue, supports_rgba);
          }
       }
       return;
@@ -3439,7 +3492,8 @@ static bool rdds_begin(rdds_t *rdds, size_t size, bool supports_rgba)
        * a single load per texel. Skip R1, floats, pairs and wider pixels
        * (a 32-bit table would be 16 GiB) and tolerate OOM by falling
        * back to the scalar decode. */
-      if (rdds->m.bpp && rdds->m.bpp <= 2 && !info->rgb_pair && !info->float_bits)
+      if (rdds->m.bpp && rdds->m.bpp <= 2 && !info->rgb_pair
+            && !info->yuv_pair && !info->float_bits)
          rdds->lut = rdds_build_lut(&rdds->m, supports_rgba);
    }
    else
