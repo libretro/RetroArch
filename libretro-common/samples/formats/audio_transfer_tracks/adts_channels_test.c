@@ -71,6 +71,109 @@ static int malformed(const char *path)
    return 0;
 }
 
+static int resync_test(const char *clean_path, const char *dirty_path, unsigned split)
+{
+   size_t clean_size, dirty_size, pos = 0, total = 0, offset, got;
+   uint8_t *clean = load(clean_path, &clean_size);
+   uint8_t *dirty = load(dirty_path, &dirty_size);
+   raac_t *raw = raac_open_adts(clean, clean_size);
+   float *reference;
+   unsigned channels, index = 0, pass;
+   raac_adts_t header;
+   assert(raw && split);
+   channels = raac_channels(raw);
+   raac_set_channel_order(raw, RAAC_ORDER_WAVE);
+   while (pos < clean_size)
+   {
+      assert(!raac_adts_parse(clean + pos, clean_size - pos, &header));
+      total += raac_frame_len(raw);
+      pos += header.frame_size;
+   }
+   reference = (float*)malloc(total * channels * sizeof(*reference));
+   assert(reference);
+   pos = offset = 0;
+   while (pos < clean_size)
+   {
+      int count;
+      assert(!raac_adts_parse(clean + pos, clean_size - pos, &header));
+      if (index++ == split) raac_reset(raw);
+      count = raac_decode(raw, clean + pos + header.header_size,
+            header.frame_size - header.header_size);
+      assert(count > 0);
+      raac_copy_f32(raw, 0, (size_t)count, reference + offset * channels);
+      offset += (size_t)count;
+      pos += header.frame_size;
+   }
+   assert(offset == total);
+   for (pass = 0; pass < 2; pass++)
+   {
+      void *decoder = audio_transfer_new(AUDIO_TYPE_AAC);
+      unsigned steps = 0, yields = 0;
+      size_t available = dirty_size;
+      int result = AUDIO_PROCESS_NEXT;
+      assert(decoder);
+      audio_transfer_set_buffer_ptr(decoder, AUDIO_TYPE_AAC, dirty, dirty_size);
+      if (pass)
+      {
+         assert(!raac_adts_parse(dirty, dirty_size, &header));
+         available = header.frame_size;
+         audio_transfer_set_avail(decoder, AUDIO_TYPE_AAC, available);
+      }
+      assert(audio_transfer_start(decoder, AUDIO_TYPE_AAC));
+      offset = 0;
+      while (result == AUDIO_PROCESS_NEXT && steps++ < 4096)
+      {
+         size_t before = audio_transfer_buffer_tell(decoder, AUDIO_TYPE_AAC);
+         result = audio_transfer_read_f32(decoder, AUDIO_TYPE_AAC, scratch, 257, &got);
+         assert(result != AUDIO_PROCESS_ERROR && offset + got <= total);
+         assert(!memcmp(scratch, reference + offset * channels,
+                  got * channels * sizeof(*scratch)));
+         offset += got;
+         if (result == AUDIO_PROCESS_NEXT && !got)
+         {
+            size_t need = audio_transfer_buffer_read_end(decoder, AUDIO_TYPE_AAC);
+            size_t after = audio_transfer_buffer_tell(decoder, AUDIO_TYPE_AAC);
+            if (need > available)
+            {
+               assert(pass && need <= dirty_size);
+               available = need;
+               audio_transfer_set_avail(decoder, AUDIO_TYPE_AAC, available);
+            }
+            else
+            {
+               assert(after > before && after - before <= 256);
+               yields++;
+            }
+         }
+      }
+      assert(result == AUDIO_PROCESS_END && offset == total && yields > 1);
+      if (!pass)
+      {
+         for (index = 0; index < 2; index++)
+         {
+            size_t target = index ? total - 257 : (split + 2) * raac_frame_len(raw) + 17;
+            if (target + 257 > total) target = total - 257;
+            assert(audio_transfer_seek(decoder, AUDIO_TYPE_AAC, target));
+            assert(audio_transfer_read_f32(decoder, AUDIO_TYPE_AAC, scratch, 257, &got)
+                  == AUDIO_PROCESS_NEXT && got == 257);
+            assert(!memcmp(scratch, reference + target * channels,
+                     got * channels * sizeof(*scratch)));
+         }
+         assert(audio_transfer_seek(decoder, AUDIO_TYPE_AAC, 0));
+         assert(audio_transfer_read_f32(decoder, AUDIO_TYPE_AAC, scratch, 257, &got)
+               == AUDIO_PROCESS_NEXT && got == 257);
+         assert(!memcmp(scratch, reference, got * channels * sizeof(*scratch)));
+      }
+      audio_transfer_free(decoder, AUDIO_TYPE_AAC);
+   }
+   raac_close(raw);
+   free(reference);
+   free(clean);
+   free(dirty);
+   puts("PASS bounded ADTS resync, false headers and windowed recovery");
+   return 0;
+}
+
 int main(int argc, char **argv)
 {
    size_t size, pos = 0, units = 0, frames, total, got, offset;
@@ -84,6 +187,8 @@ int main(int argc, char **argv)
    FILE *output;
    size_t play_size;
    if (argc == 3 && !strcmp(argv[1], "--reject")) return malformed(argv[2]);
+   if (argc == 5 && !strcmp(argv[1], "--resync"))
+      return resync_test(argv[2], argv[3], (unsigned)atoi(argv[4]));
    assert(argc == 5 || argc == 6);
    data = load(argv[1], &size);
    play_data = argc == 6 ? load(argv[5], &play_size) : data;

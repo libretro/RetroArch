@@ -477,7 +477,10 @@ static size_t audio_transfer_ogg_page(const uint8_t *buf, size_t size,
  *     to be measured, and the demuxed path's packets are the
  *     caller's.  ADTS carries no delay signalling, so
  *     that path forces the trim to 0 and is not gapless.  A lost ADTS
- *     sync is reported as end of stream rather than resynchronised.
+ *     sync between frames triggers a bounded header search. Recovery
+ *     resets synthesis history; damaged AAC blocks still report errors.
+ *     Candidates need a matching following header or an exact EOF boundary.
+ *     Header configuration changes are refused within an instance.
  *     The ADTS buffer path accepts channel configurations 1-7 (up to
  *     eight channels), or configuration 0 with a PCE before the first
  *     audio element and an unambiguous WAVE map. The complete PCE must
@@ -1920,6 +1923,8 @@ struct audio_transfer_aac
    unsigned    adts_blocks;
    unsigned    adts_index;
    unsigned    adts_crc;
+   int         adts_resync;
+   uint8_t     adts_asc[2];
 #ifdef HAVE_RMP4
    rmp4_t     *demux;
    int         track_idx;
@@ -5354,6 +5359,8 @@ bool audio_transfer_start(void *data, enum audio_type_enum type)
             ac->adts_pos   = 0;
             ac->adts_blocks = 0;
             ac->adts_need = 0;
+            ac->adts_resync = 0;
+            memcpy(ac->adts_asc, adts.asc, sizeof(ac->adts_asc));
             ac->start_trim = 0;   /* ADTS carries no delay signalling  */
          }
          else
@@ -6507,6 +6514,67 @@ static int audio_transfer_opus_movie_header(struct audio_transfer_opus *op,
 #endif
 
 #ifdef HAVE_RAAC
+/* Limit junk scanning to one small batch per read. Confirm recovered
+ * headers against the following header to avoid false sync in payloads. */
+static int audio_transfer_aac_adts_header(struct audio_transfer_aac *ac,
+      raac_adts_t *header)
+{
+   size_t available = ac->avail && ac->avail < ac->buf_size
+      ? ac->avail : ac->buf_size;
+   unsigned scanned;
+   for (scanned = 0; scanned < 256; scanned++)
+   {
+      size_t pos = ac->adts_pos, end;
+      if (pos == ac->buf_size) return 0;
+      if (pos > ac->buf_size) return -1;
+      if (ac->buf_size - pos < 7)
+      {
+         if (!ac->adts_resync) return -1;
+         ac->adts_pos = ac->buf_size;
+         return 0;
+      }
+      if (available < pos || available - pos < 7)
+      {
+         ac->adts_need = pos + 7;
+         if (ac->adts_resync)
+            ac->adts_need = ac->buf_size - pos > 263 ? pos + 263 : ac->buf_size;
+         return 2;
+      }
+      if (raac_adts_parse(ac->buf + pos, ac->buf_size - pos, header) < 0)
+         goto scan_next;
+      if (memcmp(header->asc, ac->adts_asc, sizeof(ac->adts_asc))
+            || header->frame_size > ac->buf_size - pos)
+      {
+         if (!ac->adts_resync) return -1;
+         goto scan_next;
+      }
+      end = pos + header->frame_size;
+      if (ac->adts_resync)
+      {
+         if (end != ac->buf_size)
+         {
+            raac_adts_t following;
+            if (ac->buf_size - end < 7) goto scan_next;
+            if (end + 7 > available)
+            {
+               ac->adts_need = end + 7;
+               return 2;
+            }
+            if (raac_adts_parse(ac->buf + end, ac->buf_size - end, &following) < 0
+                  || memcmp(following.asc, ac->adts_asc, sizeof(ac->adts_asc)))
+               goto scan_next;
+         }
+         raac_reset(ac->handle);
+         ac->adts_resync = 0;
+      }
+      return 1;
+scan_next:
+      ac->adts_resync = 1;
+      ac->adts_pos = pos + 1;
+   }
+   return 3;
+}
+
 /* Borrow each raw block in place. Unprotected block boundaries come
  * from raac_last_size after decoding; protected frames carry positions. */
 static int audio_transfer_aac_adts(struct audio_transfer_aac *ac,
@@ -6518,19 +6586,12 @@ static int audio_transfer_aac_adts(struct audio_transfer_aac *ac,
    ac->adts_need = 0;
    if (!ac->adts_blocks)
    {
-      size_t pos = ac->adts_pos, base, end, previous;
+      size_t pos, base, end, previous;
       unsigned i;
       raac_adts_t header;
-      if (pos == ac->buf_size) return 0;
-      if (pos > ac->buf_size || ac->buf_size - pos < 7) return -1;
-      if (available < pos || available - pos < 7)
-      {
-         ac->adts_need = pos + 7;
-         return 2;
-      }
-      if (raac_adts_parse(ac->buf + pos, ac->buf_size - pos, &header) < 0)
-         return 0;
-      if (header.frame_size > ac->buf_size - pos) return -1;
+      int result = audio_transfer_aac_adts_header(ac, &header);
+      if (result != 1) return result;
+      pos = ac->adts_pos;
       end = pos + header.frame_size;
       if (end > available)
       {
@@ -6709,6 +6770,7 @@ static void audio_transfer_aac_to_head(struct audio_transfer_aac *ac)
    ac->adts_pos = ac->pkt_index = ac->pkt_offset = 0;
    ac->adts_blocks = 0;
    ac->adts_need = 0;
+   ac->adts_resync = 0;
    ac->pend_frames = ac->pend_pos = 0;
    ac->trim_left = ac->start_trim;
    ac->emitted = 0;
@@ -6753,6 +6815,7 @@ static int64_t audio_transfer_aac_seek_to(struct audio_transfer_aac *ac,
    ac->adts_pos = 0;
    ac->adts_blocks = 0;
    ac->adts_need = 0;
+   ac->adts_resync = 0;
 #ifdef HAVE_RMP4
    if (ac->demux)
       rmp4_rewind(ac->demux);
@@ -6770,6 +6833,7 @@ static int64_t audio_transfer_aac_seek_to(struct audio_transfer_aac *ac,
       uint32_t plen;
       int64_t d = flen;
       int r = audio_transfer_aac_pull(ac, &pdata, &plen);
+      if (r == 3) continue;
       /* r == 2 left pdata/plen unset: a target past the resident wall
        * is refused rather than approximated, per the windowing
        * contract, and the caller retries once the feeder has raised
@@ -6799,7 +6863,10 @@ static int64_t audio_transfer_aac_seek_to(struct audio_transfer_aac *ac,
    while (pos < frame)
    {
       int64_t take;
-      int r = audio_transfer_aac_fill(ac);
+      int r;
+      ac->yielded = 0;
+      r = audio_transfer_aac_fill(ac);
+      if (r == 2 && ac->yielded) continue;
       if (r < 0)
          return -1;
       if (r == 0 || r == 2)   /* 2: refused, see the walk above */

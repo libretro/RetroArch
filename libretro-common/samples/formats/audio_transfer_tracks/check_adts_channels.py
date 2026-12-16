@@ -148,6 +148,35 @@ def main():
                 path.write_bytes(bad)
                 run(binary, "--reject", str(path))
             print(f"PASS ADTS {layout}: malformed positions, count and truncation", flush=True)
+            clean = stream.read_bytes()
+            offsets = []
+            cursor = 0
+            while cursor < len(clean):
+                offsets.append(cursor)
+                cursor += ((clean[cursor + 3] & 3) << 11) | (clean[cursor + 4] << 3) | (clean[cursor + 5] >> 5)
+            # A matching-looking header inside junk must not be accepted
+            # unless another header follows at its declared frame end.
+            junk = bytearray(b"junk" * 1024)
+            junk[1536:1543] = clean[:7]
+            dirty = root / "resync.aac"
+            for split in (5, len(offsets) - 1):
+                at = offsets[split]
+                dirty.write_bytes(clean[:at] + junk + clean[at:])
+                run(binary, "--resync", str(stream), str(dirty), str(split))
+            compound = repack(clean, 4, True)
+            at = 0
+            for _ in range(2):
+                at += ((compound[at + 3] & 3) << 11) | (compound[at + 4] << 3) | (compound[at + 5] >> 5)
+            dirty.write_bytes(compound[:at] + junk + compound[at:])
+            run(binary, "--resync", str(stream), str(dirty), "8")
+            second = ((clean[3] & 3) << 11) | (clean[4] << 3) | (clean[5] >> 5)
+            corrupt, changed = bytearray(clean), bytearray(clean)
+            corrupt[second + 7] |= 0xe0  # END instead of coded audio
+            changed[second + 2] &= 0x3f  # AAC Main header over LC payload
+            for name, bad in (("coded-error", corrupt), ("changed-config", changed)):
+                path = root / f"{name}.aac"
+                path.write_bytes(bad)
+                run(binary, "--reject", str(path))
             if pce:
                 original = stream.read_bytes()
                 assert original[7] >> 5 == 5, "fixture must lead with its PCE"

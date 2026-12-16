@@ -299,12 +299,11 @@ bool  audio_transfer_info(void *data, enum audio_type_enum type,
  * into 'out', stores the number of frames actually produced in *frames_out
  * (may be NULL), and returns AUDIO_PROCESS_NEXT while data remains,
  * AUDIO_PROCESS_END at end of stream (frames produced 0), or
- * AUDIO_PROCESS_ERROR.  NEXT with zero frames produced means starved,
- * not finished: a windowed source stopped at its resident bound
- * (audio_transfer_set_avail) and the same call succeeds once the
- * feeder has raised it - the caller must not treat the empty read as
- * the stream ending, or a looping voice rewinds mid-file whenever its
- * feeder runs a tick behind.  s16 is exact for the integer codecs (FLAC, and
+ * AUDIO_PROCESS_ERROR. NEXT with zero frames produced is not finished:
+ * input may be at its resident bound, or bounded metadata/resync work
+ * may have yielded. Retry on the next decode step, feeding the requested
+ * frontier when input is starved. Never treat an empty NEXT as EOF.
+ * s16 is exact for the integer codecs (FLAC, and
  * WAV other than its float form); f32 is
  * the native path for the float mixer.  Producing fewer frames than asked
  * is not end of stream, and END is not latched: a demuxed packet set that
@@ -327,7 +326,8 @@ int   audio_transfer_read_f32(void *data, enum audio_type_enum type,
  * material the demuxer keeps borrowed pointers into. DVD LPCM reports the
  * encoded read frontier; a partially emitted block lives in owned carry. */
 size_t audio_transfer_buffer_tell(void *data, enum audio_type_enum type);
-/* Complete encoded element blocking the next read, or zero. Query only
+/* Resident-byte boundary requested for the next read, or zero. Zero may
+ * also mean bounded work yielded: retry on the next decode step. Query only
  * with exclusive decoder ownership. This is admission demand, never a
  * byte-release frontier. */
 size_t audio_transfer_buffer_read_end(void *data, enum audio_type_enum type);
