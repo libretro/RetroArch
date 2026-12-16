@@ -2708,6 +2708,17 @@ static void materialui_draw_icon(
    }
 }
 
+static void materialui_draw_indicator(materialui_handle_t *mui,
+      gfx_display_t *disp, void *userdata, unsigned dims,
+      int x, int y, unsigned width, unsigned height, unsigned radius, float *color);
+
+static bool materialui_is_thumbnail_list(const materialui_handle_t *mui)
+{
+   return mui->list_view_type == MUI_LIST_VIEW_PLAYLIST_THUMB_LIST_SMALL
+       || mui->list_view_type == MUI_LIST_VIEW_PLAYLIST_THUMB_LIST_MEDIUM
+       || mui->list_view_type == MUI_LIST_VIEW_PLAYLIST_THUMB_LIST_LARGE;
+}
+
 static void materialui_draw_thumbnail(
       materialui_handle_t *mui,
       gfx_thumbnail_t *thumbnail,
@@ -2725,6 +2736,10 @@ static void materialui_draw_thumbnail(
    float bg_height = (float)mui->thumbnail_height_max * scale_factor;
    float bg_x      = x - (bg_width - (float)mui->thumbnail_width_max) / 2.0f;
    float bg_y      = y - (bg_height - (float)mui->thumbnail_height_max) / 2.0f;
+
+   unsigned radius = (materialui_is_thumbnail_list(mui)
+         || mui->list_view_type == MUI_LIST_VIEW_PLAYLIST_THUMB_DUAL_ICON)
+         ? MIN(mui->margin / 2, (unsigned)MIN(bg_width, bg_height) / 4) : 0;
 
    /* If thumbnail is missing, draw fallback image... */
    switch (thumbnail->status)
@@ -2745,16 +2760,10 @@ static void materialui_draw_thumbnail(
             gfx_display_set_alpha(
                   mui->colors.thumbnail_background, alpha);
 
-            gfx_display_draw_quad(
-                  p_disp,
-                  userdata,
-                  video_dims,
-                  bg_x,
-                  bg_y,
-                  VIDEO_SCALE_PACK((unsigned)bg_width, (unsigned)bg_height),
-                  video_dims,
-                  mui->colors.thumbnail_background,
-                  NULL);
+            materialui_draw_indicator(mui, p_disp, userdata, video_dims,
+                  bg_x, bg_y, (unsigned)bg_width, (unsigned)bg_height,
+                  radius,
+                  mui->colors.thumbnail_background);
 
             if (thumbnail->flags & GFX_THUMB_FLAG_BG_ONLY)
                break;
@@ -2802,18 +2811,11 @@ static void materialui_draw_thumbnail(
                      mui->colors.thumbnail_background,
                      mui->transition_alpha * thumbnail->alpha);
 
-               /* > Draw background quad */
-               gfx_display_draw_quad(
-                     p_disp,
-                     userdata,
-                     video_dims,
-                     (int)bg_x,
-                     (int)bg_y,
-                     VIDEO_SCALE_PACK((unsigned)(bg_width + 0.5f),
-                           (unsigned)(bg_height + 1.5f)),
-                     video_dims,
-                     mui->colors.thumbnail_background,
-                     NULL);
+               materialui_draw_indicator(mui, p_disp, userdata, video_dims,
+                     (int)bg_x, (int)bg_y, (unsigned)(bg_width + 0.5f),
+                     (unsigned)(bg_height + 1.5f),
+                     radius,
+                     mui->colors.thumbnail_background);
             }
 
             /* Thumbnail */
@@ -2846,10 +2848,6 @@ static int materialui_messagebox_h(const materialui_handle_t *mui, int n,
    }
    return h;
 }
-
-static void materialui_draw_indicator(materialui_handle_t *mui,
-      gfx_display_t *disp, void *userdata, unsigned dims,
-      int x, int y, unsigned width, unsigned height, unsigned radius, float *color);
 
 static void materialui_render_messagebox(
       materialui_handle_t *mui,
@@ -3708,14 +3706,7 @@ static void materialui_compute_entries_box_playlist_list(
     * usable width by thumbnail width */
    else
    {
-      int thumbnail_margin   = 0;
-
-      /* Account for additional padding in portrait mode */
-      if (mui->flags & MUI_FLAG_IS_PORTRAIT)
-         thumbnail_margin    = (int)mui->scrollbar.width;
-      /* Account for additional padding in landscape mode */
-      else
-         thumbnail_margin    = (int)mui->margin;
+      int thumbnail_margin = (int)mui->margin;
 
       usable_width          -= mui->thumbnail_width_max + thumbnail_margin;
 
@@ -5808,6 +5799,17 @@ static void materialui_render_menu_entry_default(
    }
 }
 
+static void materialui_draw_playlist_divider(materialui_handle_t *mui,
+      gfx_display_t *disp, void *userdata, unsigned dims,
+      int x, int y, unsigned width)
+{
+   float divider[16];
+   memcpy(divider, mui->colors.entry_divider, sizeof(divider));
+   gfx_display_set_alpha(divider, divider[3] * 0.25f);
+   gfx_display_draw_quad(disp, userdata, dims, x, y,
+         VIDEO_SCALE_PACK(width, mui->entry_divider_width), dims, divider, NULL);
+}
+
 /* Used for playlist 'list view' (with and without
  *   thumbnails) entries
  * > MUI_LIST_VIEW_PLAYLIST
@@ -5887,23 +5889,9 @@ static void materialui_render_menu_entry_playlist_list(
     *   sublabel text */
    else
    {
-      int thumbnail_margin = 0;
-      float thumbnail_y    = (float)entry_y +
-            ((float)node->entry_height / 2.0f) -
-            ((float)mui->thumbnail_height_max / 2.0f);
-
-      /* When using portrait display orientations with
-       * secondary thumbnails enabled, have to add a
-       * left/right margin equal to the scroll bar
-       * width (to prevent the scroll bar from being
-       * drawn on top of the secondary thumbnail) */
-      if (mui->flags & MUI_FLAG_IS_PORTRAIT)
-         thumbnail_margin = (int)mui->scrollbar.width;
-      /* When using landscape display orientations, we
-       * have enough screen space to improve thumbnail
-       * appearance by adding left/right margins */
-      else
-         thumbnail_margin = (int)mui->margin;
+      int thumbnail_margin = (int)mui->margin;
+      float thumbnail_y    = entry_y +
+            (node->entry_height - (float)mui->thumbnail_height_max) / 2.0f;
 
       /* Draw primary thumbnail */
       materialui_draw_thumbnail(
@@ -5945,14 +5933,9 @@ static void materialui_render_menu_entry_playlist_list(
     *   affects y offset positions */
    if (materialui_show_sublabel_for_entry(entry, entry_selected))
    {
-      /* Note: Due to the way the selection highlight
-       * marker is drawn (height is effectively 1px larger
-       * than the entry height, to avoid visible seams),
-       * drawing the label+sublabel text at the exact centre
-       * of the entry gives the illusion of misalignment
-       * > Have to offset the label downwards by half a pixel
-       *   (rounded up) */
-      int vertical_margin = ((node->entry_height - node->text_height) / 2.0f) - (float)mui->sublabel_gap + 1.0f;
+      /* Centre the title and metadata together, including their gap. */
+      int vertical_margin = (node->entry_height - node->text_height
+            - (float)mui->sublabel_gap) / 2.0f;
       int sublabel_y;
       char wrapped_sublabel[MENU_LABEL_MAX_LENGTH];
 
@@ -6033,36 +6016,16 @@ static void materialui_render_menu_entry_playlist_list(
       }
    }
 
-   /* When using thumbnail views, the horizontal
-    * text area is unpleasantly vacuous, such that the
-    * label + sublabel strings float in a sea of nothingness.
-    * We can partially mitigate the visual 'emptiness' of this
-    * by drawing a divider between entries. This is particularly
-    * beneficial when dual thumbnails are enabled, since it
-    * 'ties' the left/right thumbnails together
-    * > To prevent any ugly alignment issues, we
-    *   only draw a divider if its bottom edge is
-    *   more than two times the divider thickness from
-    *   the bottom edge of the list region,
-    *   and when the divider color is different from
-    *   the list background color */
+   /* Keep separators in the text column and clear of the selection. */
    draw_divider = (mui->list_view_type != MUI_LIST_VIEW_PLAYLIST)
          && (!(mui->flags & MUI_FLAG_COL_DIVIDER_IS_LIST_BG))
          && (usable_width > 0)
          && ((divider_y + (mui->entry_divider_width * 2)) <
              (video_height - VIDEO_SCALE_H(mui->nav_bar_layout_dims) - mui->status_bar.height));
 
-   if (draw_divider)
-      gfx_display_draw_quad(
-            p_disp,
-            userdata,
-            video_dims,
-            (float)(entry_x + entry_margin),
-            (float)divider_y,
-            VIDEO_SCALE_PACK((unsigned)usable_width, mui->entry_divider_width),
-            video_dims,
-            mui->colors.entry_divider,
-            NULL);
+   if (draw_divider && !entry_selected && !touch_feedback_active)
+      materialui_draw_playlist_divider(mui, p_disp, userdata, video_dims,
+            entry_x + entry_margin, divider_y, usable_width);
 }
 
 /* Used for playlist 'dual icon' entries
@@ -6221,17 +6184,9 @@ static void materialui_render_menu_entry_playlist_dual_icon(
    }
 
    /* Draw divider */
-   if (draw_divider)
-      gfx_display_draw_quad(
-            p_disp,
-            userdata,
-            video_dims,
-            entry_x + (float)mui->margin,
-            divider_y,
-            VIDEO_SCALE_PACK((unsigned)usable_width, mui->entry_divider_width),
-            video_dims,
-            mui->colors.entry_divider,
-            NULL);
+   if (draw_divider && !entry_selected && !touch_feedback_active)
+      materialui_draw_playlist_divider(mui, p_disp, userdata, video_dims,
+            entry_x + mui->margin, divider_y, usable_width);
 }
 
 /* Used for playlist 'desktop'-layout entries
@@ -9819,6 +9774,22 @@ static void materialui_set_thumbnail_dimensions(materialui_handle_t *mui)
          mui->thumbnail_width_max  = 0;
          break;
    }
+
+   /* Leave at least half the padded row for the title and metadata. */
+   if (materialui_is_thumbnail_list(mui))
+   {
+      int available = (int)VIDEO_SCALE_W(mui->last_dims)
+            - (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims)
+            - 2 * (int)mui->landscape_optimization.border_width
+            - 3 * (int)mui->margin;
+      unsigned limit = (unsigned)MAX(0, available / 2);
+      if (mui->thumbnail_width_max > limit)
+      {
+         mui->thumbnail_width_max = limit;
+         mui->thumbnail_height_max = (unsigned)(limit /
+               MUI_THUMBNAIL_DEFAULT_ASPECT_RATIO + 0.5f);
+      }
+   }
 }
 
 #if MUI_FORCE_ENABLE_SECONDARY
@@ -9897,7 +9868,7 @@ static void materialui_set_secondary_thumbnail_enable(materialui_handle_t *mui,
          /* List view has optional secondary thumbnails */
          {
             int usable_width     = 0;
-            int thumbnail_margin = 0;
+            int thumbnail_margin = (int)mui->margin;
             bool menu_materialui_dual_thumbnail_list_view_enable =
                   settings->bools.menu_materialui_dual_thumbnail_list_view_enable;
 
@@ -9924,15 +9895,6 @@ static void materialui_set_secondary_thumbnail_enable(materialui_handle_t *mui,
             usable_width = (int)VIDEO_SCALE_W(mui->last_dims) - (int)(mui->margin * 2) -
                   (int)(mui->landscape_optimization.border_width * 2) -
                   (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims);
-
-            /* > Account for additional padding (margins) when
-             *   using portrait orientations */
-            if (mui->flags & MUI_FLAG_IS_PORTRAIT)
-               thumbnail_margin = (int)mui->scrollbar.width;
-            /* > Account for additional padding (margins) when
-             *   using landscape orientations */
-            else
-               thumbnail_margin = (int)mui->margin;
 
             /* > Get remaining (text) width after drawing
              *   primary + secondary thumbnails */
