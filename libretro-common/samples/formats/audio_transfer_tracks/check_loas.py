@@ -24,6 +24,15 @@ def latm_value(value):
     return fields((n - 1, 2), (value, n * 8))
 
 
+def latm_crc(bits):
+    # ISO/IEC 14496-3 1.8.4.5: polynomial division, independent of the
+    # decoder's shift register. The transmitted remainder is inverted.
+    value = int(bits, 2) << 8
+    while value.bit_length() > 8:
+        value ^= 0x107 << (value.bit_length() - 9)
+    return value ^ 0xff
+
+
 def packets(data):
     result = []
     at = 0
@@ -54,7 +63,8 @@ def asc_pce(config):
     return pce + '00000000'  # no comment
 
 
-def mux(units, asc, group=1, version=0, pad=0, other=0, **invalid):
+def mux(units, asc, group=1, version=0, pad=0, other=0, crc=False,
+        fullness=255, crc_regions=None, **invalid):
     output = bytearray()
     count = None
     for index in range(0, len(units), group):
@@ -70,10 +80,18 @@ def mux(units, asc, group=1, version=0, pad=0, other=0, **invalid):
             if version:
                 bits += latm_value(len(asc) + pad)
             bits += asc + '0' * pad
-            bits += fields((invalid.get('length_type', 0), 3), (255, 8), (bool(other), 1))
+            bits += fields((invalid.get('length_type', 0), 3), (fullness, 8), (bool(other), 1))
             if other:
                 bits += latm_value(other) if version else fields((0, 1), (other, 8))
-            bits += fields((invalid.get('crc', 0), 1))
+            if crc:
+                start = len(output) * 8 + 25
+                end = len(output) * 8 + 24 + len(bits)
+                if crc_regions is not None:
+                    crc_regions.append((start, end, end + 1))
+                checksum = latm_crc(bits[1:])
+                bits += '1' + fields((checksum, 8))
+            else:
+                bits += fields((invalid.get('crc_truncated', 0), 1))
         for unit in batch:
             length = len(unit)
             bits += '11111111' * (length // 255) + fields((length % 255, 8))
@@ -113,7 +131,7 @@ def main():
             run(str(binary), str(adts), str(tmp / 'out.f32'), str(channels), str(config), str(ffmpeg_loas))
             if config == 2:
                 for invalid in ({'version_a': 1}, {'same_time': 0}, {'program': 1},
-                                {'layer': 1}, {'length_type': 1}, {'crc': 1}):
+                                {'layer': 1}, {'length_type': 1}, {'crc_truncated': 1}):
                     bad = tmp / 'bad.loas'
                     bad.write_bytes(mux(units, asc, version=1, **invalid))
                     run(str(binary), '--reject', str(bad))

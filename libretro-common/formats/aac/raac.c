@@ -39,7 +39,8 @@
  * stereo, ADTS header parsing, multi-block header CRC verification and
  * syntax-selective payload CRC computation for protected ADTS decoding,
  * SBR extension CRC validation,
- * single-stream LOAS/LATM framing (versions 0/1, up to 64 subframes),
+ * single-stream LOAS/LATM framing (versions 0/1, up to 64 subframes)
+ * with configuration CRC validation,
  * explicit as well as indexed sampling
  * frequencies, M/S and intensity stereo, PNS, TNS, coupling channel
  * elements (dependently and independently switched, up to four
@@ -49,9 +50,9 @@
  *
  * What it does not implement: other object types (Main, SSR, LTP -
  * refused at open) or downmixing. LATM refuses version A, multiple or
- * asynchronous programs/layers, frameLengthType other than 0,
- * configuration CRCs and changes to the audio configuration. Raw LATM
- * without LOAS sync framing is not a standalone input format here.
+ * asynchronous programs/layers, frameLengthType other than 0, and audio
+ * configuration changes. Raw LATM without LOAS sync framing is not a
+ * standalone input format here.
  * Standalone ADTS and LOAS playback lives in formats/audio_transfer.c,
  * alongside MP4/Matroska playback. AAC-LC encoding lives in raac_encode.c. */
 
@@ -6363,6 +6364,21 @@ static uint32_t raac_latm_value(raac_bits *b)
    return value;
 }
 
+/* ISO/IEC 14496-3 1.8.4.5: CRC8, zero initial state, inverted remainder.
+ * StreamMuxConfig ends before crcCheckPresent (1.7.3.1). */
+static unsigned raac_latm_crc(const raac_bits *b, size_t start, size_t end)
+{
+   unsigned crc = 0;
+   size_t at;
+   for (at = b->offset + start; at < b->offset + end; at++)
+   {
+      unsigned input = (b->buf[at >> 3] >> (7 - (at & 7))) & 1;
+      unsigned high = (crc >> 7) ^ input;
+      crc = ((crc << 1) ^ (high ? 0x07u : 0)) & 0xff;
+   }
+   return crc ^ 0xff;
+}
+
 static int raac_loas_read(const raac_t *a, const uint8_t *frame, size_t size,
       raac_config *config, unsigned *subframes, uint32_t *other_bits,
       raac_loas_t *out)
@@ -6386,6 +6402,7 @@ static int raac_loas_read(const raac_t *a, const uint8_t *frame, size_t size,
    else
    {
       raac_bits asc;
+      size_t crc_start = b.pos, crc_end;
       unsigned version = raac_getbits(&b, 1);
       uint32_t asc_bits = 0;
       if (version)
@@ -6425,7 +6442,13 @@ static int raac_loas_read(const raac_t *a, const uint8_t *frame, size_t size,
             } while (escape);
          }
       }
-      if (raac_getbits(&b, 1)) return -1; /* crcCheckPresent */
+      crc_end = b.pos;
+      if (raac_getbits(&b, 1)) /* crcCheckPresent */
+      {
+         unsigned expected = raac_getbits(&b, 8);
+         if (b.err || raac_latm_crc(&b, crc_start, crc_end) != expected)
+            return -1;
+      }
    }
    if (a && memcmp(config, &a->config, sizeof(*config))) return -1;
    if (out)

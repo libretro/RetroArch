@@ -270,6 +270,29 @@ static void loas_raw_test(const uint8_t *data, size_t size,
    raac_close(raw);
 }
 
+static int loas_crc_state_test(const char *source, const char *corrupt)
+{
+   static const raac_loas_t empty;
+   raac_loas_t span;
+   size_t size, bad_size, next;
+   uint8_t *data = load(source, &size);
+   uint8_t *bad = load(corrupt, &bad_size);
+   raac_t *raw = raac_open_loas(data, size);
+   assert(raw && !raac_loas_parse(raw, data, size, &span));
+   assert(span.subframes == 1);
+   next = span.frame_size;
+   assert(next + 3 < size && (data[next + 3] & 0x80));
+   assert(raac_loas_parse(raw, bad, bad_size, &span) < 0);
+   assert(!memcmp(&span, &empty, sizeof(span)));
+   assert(!raac_loas_parse(raw, data + next, size - next, &span));
+   assert(span.subframes == 1);
+   raac_close(raw);
+   free(bad);
+   free(data);
+   puts("PASS: rejected LATM CRC preserves configuration for reuse");
+   return 0;
+}
+
 int main(int argc, char **argv)
 {
    size_t size, pos = 0, units = 0, frames, total, got, offset;
@@ -284,6 +307,8 @@ int main(int argc, char **argv)
    size_t play_size;
    if (argc == 3 && !strcmp(argv[1], "--reject")) return malformed(argv[2]);
    if (argc == 4 && !strcmp(argv[1], "--fix-crc")) return fix_crc_file(argv[2], argv[3]);
+   if (argc == 4 && !strcmp(argv[1], "--loas-crc-state"))
+      return loas_crc_state_test(argv[2], argv[3]);
    if (argc == 5 && !strcmp(argv[1], "--resync"))
       return resync_test(argv[2], argv[3], (unsigned)atoi(argv[4]));
    assert(argc == 5 || argc == 6);

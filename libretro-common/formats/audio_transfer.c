@@ -508,8 +508,9 @@ static size_t audio_transfer_ogg_page(const uint8_t *buf, size_t size,
  *     configuration before opening the decoder.
  *     LOAS accepts one synchronous LATM program/layer, versions 0/1,
  *     frameLengthType 0 and up to 64 subframes. Audio setup changes,
- *     configuration CRCs, other framing types and unsynchronised raw
- *     LATM are refused; malformed LOAS frames report errors without
+ *     other framing types and unsynchronised raw LATM are refused.
+ *     Configuration CRCs are checked when present, including repeated
+ *     configurations; malformed LOAS frames report errors without
  *     ADTS-style resynchronisation.
  *
  * Across all arms: no file I/O and no ownership of the encoded bytes -

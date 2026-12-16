@@ -71,9 +71,10 @@ raac_t *raac_open(const uint8_t *asc, size_t asc_size);
 
 /* LOAS AudioSyncStream framing, with LATM audioMuxVersion 0/1,
  * one program/layer, allStreamsSameTimeFraming and frameLengthType 0.
- * Up to 64 subframes, repeated StreamMuxConfig and otherData are accepted.
+ * Up to 64 subframes, repeated StreamMuxConfig and otherData are accepted;
+ * configuration CRCs are verified when present.
  * Audio configuration changes, version A, asynchronous/multiple streams,
- * fixed-length framing and configuration CRCs are refused.
+ * and fixed-length framing are refused.
  * Open needs a complete first frame carrying StreamMuxConfig; no audio is
  * decoded. Parse needs a complete frame and preserves state on failure.
  * Offsets below borrow the caller's frame until its subframes are decoded;
