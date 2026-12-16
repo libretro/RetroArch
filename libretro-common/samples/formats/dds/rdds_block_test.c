@@ -36,6 +36,8 @@
 
 typedef void (*block_fn)(const void *block, void *out, int pitch);
 
+static const char *yuv_extra_names[] = { "AYUV", "Y410", "Y416", "NV12", "P010", "P016" };
+
 static uint32_t rnd_state = 0x12345678u;
 static uint8_t rnd8(void)
 {
@@ -1405,6 +1407,322 @@ static int check_yuv_vectors(void)
    return !bad;
 }
 
+static void yuv_alpha_codes(unsigned f, unsigned value, unsigned set, unsigned raw[4])
+{
+   static const unsigned a8[] = {0,1,2,127,128,254,255};
+   static const unsigned a16[] = {0,1,255,256,32767,32768,65534,65535};
+   unsigned limit = f == 0 ? 255 : (f == 1 ? 1023 : 65535);
+   raw[0] = value & limit;
+   raw[1] = f == 0 ? value >> 8 : (value * 73 + 17) & limit;
+   raw[2] = limit - raw[1];
+   raw[3] = f == 0 ? (set < 7 ? a8[set] : value >> 8)
+         : (f == 1 ? (set < 4 ? set : value & 3) : (set < 8 ? a16[set] : value));
+}
+
+static uint32_t yuv_alpha_reference(unsigned f, const unsigned raw[4],
+      unsigned mode, unsigned order)
+{
+   unsigned unit = f == 0 ? 1 : (f == 1 ? 4 : 256);
+   unsigned amax = f == 0 ? 255 : (f == 1 ? 3 : 65535);
+   unsigned a = mode == 3 ? amax : raw[3], c;
+   double luma = 298.0 * ((double)raw[0] - 16.0 * unit);
+   double u = (double)raw[1] - 128.0 * unit, v = (double)raw[2] - 128.0 * unit;
+   double rgb[3];
+   uint32_t result = (uint32_t)((double)a * 255.0 / amax + 0.5) << 24;
+   rgb[0] = luma + 409.0 * v;
+   rgb[1] = luma - 100.0 * u - 208.0 * v;
+   rgb[2] = luma + 516.0 * u;
+   for (c = 0; c < 3; c++)
+   {
+      double value = mode == 2 ? (a ? rgb[c] * amax / (256.0 * unit * a) : 0.0)
+            : rgb[c] / (256.0 * unit);
+      unsigned channel = value <= 0.0 ? 0 : (value >= 255.0 ? 255 : (unsigned)(value + 0.5));
+      result |= (uint32_t)channel << ((order ? c : 2 - c) * 8);
+   }
+   return result;
+}
+
+static void yuv_alpha_store(uint8_t *p, unsigned f, const unsigned raw[4])
+{
+   if (f == 0) { p[0] = (uint8_t)raw[2]; p[1] = (uint8_t)raw[1]; p[2] = (uint8_t)raw[0]; p[3] = (uint8_t)raw[3]; }
+   else if (f == 1) put32(p, raw[1] | (raw[0] << 10) | (raw[2] << 20) | ((uint32_t)raw[3] << 30));
+   else { put32(p, raw[1] | ((uint32_t)raw[0] << 16)); put32(p + 4, raw[2] | ((uint32_t)raw[3] << 16)); }
+}
+
+static int check_yuv_alpha(void)
+{
+   static const uint32_t formats[][6] = { {32,4,0,0,0,0}, {64,4,0,0,0,0} };
+   unsigned f, set, mode, order, value, bad = 0, cases = 0;
+   for (f = 0; f < 3; f++)
+      for (set = 0; set < (f == 0 ? 8u : (f == 1 ? 5u : 9u)); set++)
+      {
+         unsigned w = f == 1 ? 32 : 256, h = w, bytes = f == 2 ? 8 : 4;
+         unsigned pitch = w * bytes + 3;
+         size_t len;
+         uint8_t *base = make_uncompressed(w, h, formats[f == 2], 3, &len);
+         if (!base) exit(2);
+         for (value = 0; value < w * h; value++)
+         {
+            unsigned raw[4];
+            yuv_alpha_codes(f, value, set, raw);
+            yuv_alpha_store(base + 128 + (value / w) * pitch + (value % w) * bytes, f, raw);
+         }
+         for (mode = 0; mode < 5; mode++)
+         {
+            size_t size = mode == 4 ? len : len + 20;
+            uint8_t *dds = mode == 4 ? base : make_dx10(base, len, 100 + f, mode);
+            if (mode == 4) memcpy(dds + 84, yuv_extra_names[f], 4);
+            for (order = 0; order < 2; order++)
+            {
+               unsigned iw, ih;
+               uint32_t *got = decode_image(dds, size - 3, order != 0, &iw, &ih);
+               if (!got || iw != w || ih != h) bad++;
+               else for (value = 0; value < w * h; value++)
+               {
+                  unsigned raw[4];
+                  yuv_alpha_codes(f, value, set, raw);
+                  if (got[value] != yuv_alpha_reference(f, raw, mode, order)) bad++;
+               }
+               cases++; free(got);
+            }
+            {
+               unsigned iw, ih;
+               uint32_t *got = decode_image(dds, size - 4, true, &iw, &ih);
+               if (got) bad++;
+               free(got);
+            }
+            if (dds != base) free(dds);
+         }
+         free(base);
+      }
+   printf("  %s: AYUV/Y410/Y416 codes and alpha, %u fixtures: %u failures\n", bad ? "FAIL" : "ok", cases, bad);
+   return !bad;
+}
+
+static int check_yuv_alpha_vectors(void)
+{
+   static const uint32_t formats[][6] = { {32,4,0,0,0,0}, {64,4,0,0,0,0} };
+   /* Red and grey, with literal on-disk words independent of the fixture encoder. */
+   static const uint32_t words[][4] = {
+      {0x80515AF0u,0x80518080u,0,0}, {0xBC051168u,0xA0051200u,0,0},
+      {0x51005A00u,0x8000F000u,0x51008000u,0x80008000u}
+   };
+   unsigned f, mode, order, bad = 0;
+   for (f = 0; f < 3; f++)
+   {
+      size_t len;
+      unsigned word;
+      uint8_t *base = make_uncompressed(2, 1, formats[f == 2], 0, &len);
+      if (!base) exit(2);
+      for (word = 0; word < (f == 2 ? 4u : 2u); word++) put32(base + 128 + word * 4, words[f][word]);
+      for (mode = 0; mode < 5; mode++)
+      {
+         uint8_t *dds = mode == 4 ? base : make_dx10(base, len, 100 + f, mode);
+         if (mode == 4) memcpy(dds + 84, yuv_extra_names[f], 4);
+         for (order = 0; order < 2; order++)
+         {
+            unsigned w, h, alpha = mode == 3 ? 255 : (f == 1 ? 170 : 128);
+            unsigned grey = mode == 2 ? (f == 1 ? 113 : 151) : 76;
+            uint32_t *got = decode_image(dds, len + (mode == 4 ? 0 : 20), order != 0, &w, &h);
+            uint32_t red = ((uint32_t)alpha << 24) | (order ? 0xFFu : 0xFF0000u);
+            uint32_t neutral = ((uint32_t)alpha << 24) | (grey * 0x010101u);
+            if (!got || w != 2 || h != 1 || got[0] != red || got[1] != neutral) bad++;
+            free(got);
+         }
+         if (dds != base) free(dds);
+      }
+      free(base);
+   }
+   printf("  %s: packed YUV alpha literal colour vectors: %u failures\n", bad ? "FAIL" : "ok", bad);
+   return !bad;
+}
+
+static unsigned yuv_planar_luma(unsigned f, unsigned x, unsigned y)
+{
+   return f == 0 ? (x * 29 + y * 71) & 255 : (x * 257 + y * 1009 + 31) & 65535;
+}
+
+static void yuv_planar_chroma(unsigned f, unsigned x, unsigned y, unsigned *u, unsigned *v)
+{
+   unsigned mask = f == 0 ? 255 : 65535;
+   *u = (x * 73 + y * 139 + 17) & mask;
+   *v = (x * 257 + y * 61 + 32771) & mask;
+}
+
+static uint8_t *make_yuv_planar(unsigned f, unsigned w, unsigned h,
+      unsigned pad, int exhaustive, size_t *len)
+{
+   static const uint32_t formats[][6] = { {8,4,0,0,0,0}, {16,4,0,0,0,0} };
+   unsigned x, y, bytes = f == 0 ? 1 : 2, pitch = w * bytes + pad;
+   uint8_t *dds = make_uncompressed(w, h + h / 2, formats[f != 0], pad, len);
+   if (!dds) exit(2);
+   put32(dds + 12, h);
+   memcpy(dds + 84, yuv_extra_names[f + 3], 4);
+   for (y = 0; y < h; y++)
+      for (x = 0; x < w; x++)
+      {
+         unsigned group = (y / 2) * (w / 2) + x / 2;
+         unsigned code = exhaustive ? (group + (x & 1u) * 257 + (y & 1u) * 1009) & (f ? 65535 : 255)
+               : yuv_planar_luma(f, x, y);
+         uint8_t *p = dds + 128 + (size_t)y * pitch + x * bytes;
+         p[0] = (uint8_t)code; if (f) p[1] = (uint8_t)(code >> 8);
+      }
+   for (y = 0; y < h / 2; y++)
+      for (x = 0; x < w / 2; x++)
+      {
+         unsigned u, v, group = y * (w / 2) + x;
+         uint8_t *q = dds + 128 + (size_t)(h + y) * pitch + x * bytes * 2;
+         if (exhaustive) { u = group & (f ? 65535 : 255); v = f ? 65535 - group : group >> 8; }
+         else yuv_planar_chroma(f, x, y, &u, &v);
+         q[0] = (uint8_t)u; q[bytes] = (uint8_t)v;
+         if (f) { q[1] = (uint8_t)(u >> 8); q[3] = (uint8_t)(v >> 8); }
+      }
+   return dds;
+}
+
+static int check_yuv_planar(void)
+{
+   static const unsigned widths[] = {2,6,258}, heights[] = {2,6,130}, pads[] = {0,1,7,16};
+   unsigned f, wi, hi, pi, mode, order, tail, cases = 0, bad = 0;
+   for (f = 0; f < 3; f++)
+      for (wi = 0; wi < 3; wi++)
+         for (hi = 0; hi < 3; hi++)
+            for (pi = 0; pi < 4; pi++)
+            {
+               size_t len;
+               unsigned w = widths[wi], h = heights[hi];
+               uint8_t *base = make_yuv_planar(f, w, h, pads[pi], 0, &len);
+               for (mode = 0; mode < 5; mode++)
+               {
+                  size_t size = mode == 4 ? len : len + 20;
+                  uint8_t *dds = mode == 4 ? base : make_dx10(base, len, 103 + f, mode);
+                  for (order = 0; order < 2; order++)
+                     for (tail = 0; tail < 2; tail++)
+                     {
+                        unsigned iw, ih, x, y;
+                        uint32_t *got = decode_image(dds, size - (tail ? pads[pi] : 0), order != 0, &iw, &ih);
+                        if (!got || iw != w || ih != h) bad++;
+                        else for (y = 0; y < h; y++)
+                           for (x = 0; x < w; x++)
+                           {
+                              unsigned u, v, yy = yuv_planar_luma(f, x, y);
+                              uint32_t want;
+                              yuv_planar_chroma(f, x / 2, y / 2, &u, &v);
+                              want = f ? yuv16_reference(yy, u, v, f == 1, order) : yuv_reference(yy, u, v, order);
+                              if (got[(size_t)y * w + x] != want) bad++;
+                           }
+                        cases++; free(got);
+                     }
+                  {
+                     unsigned iw, ih;
+                     uint32_t *got = decode_image(dds, size - pads[pi] - 1, true, &iw, &ih);
+                     if (got) bad++;
+                     free(got);
+                  }
+                  if (dds != base) free(dds);
+               }
+               free(base);
+            }
+   printf("  %s: NV12/P010/P016 planes and strides, %u fixtures: %u failures\n", bad ? "FAIL" : "ok", cases, bad);
+   return !bad;
+}
+
+static int check_yuv_planar_codes(void)
+{
+   unsigned f, mode, order, bad = 0;
+   for (f = 0; f < 3; f++)
+   {
+      size_t len;
+      uint8_t *base = make_yuv_planar(f, 512, 512, 3, 1, &len);
+      for (mode = 0; mode < 2; mode++)
+      {
+         size_t size = mode ? len : len + 20;
+         uint8_t *dds = mode ? base : make_dx10(base, len, 103 + f, 0);
+         for (order = 0; order < 2; order++)
+         {
+            unsigned w, h, x, y;
+            uint32_t *got = decode_image(dds, size - 3, order != 0, &w, &h);
+            if (!got || w != 512 || h != 512) bad++;
+            else for (y = 0; y < 512; y++)
+               for (x = 0; x < 512; x++)
+               {
+                  unsigned group = (y / 2) * 256 + x / 2;
+                  unsigned yy = (group + (x & 1u) * 257 + (y & 1u) * 1009) & (f ? 65535 : 255);
+                  unsigned u = group & (f ? 65535 : 255), v = f ? 65535 - group : group >> 8;
+                  uint32_t want = f ? yuv16_reference(yy, u, v, f == 1, order) : yuv_reference(yy, u, v, order);
+                  if (got[(size_t)y * 512 + x] != want) bad++;
+               }
+            free(got);
+         }
+         if (dds != base) free(dds);
+      }
+      free(base);
+   }
+   printf("  %s: planar YUV all component words and padding bits: %u failures\n", bad ? "FAIL" : "ok", bad);
+   return !bad;
+}
+
+static int check_yuv_extra_headers(void)
+{
+   static const uint32_t formats[][6] = { {32,4,0,0,0,0}, {64,4,0,0,0,0} };
+   unsigned f, legacy, mode, bad = 0;
+   for (f = 0; f < 6; f++)
+      for (legacy = 0; legacy < 2; legacy++)
+         for (mode = 0; mode < 21; mode++)
+         {
+            size_t len, size;
+            unsigned iw, ih, w = f >= 3 ? 4 : 3, h = w;
+            unsigned bytes = f < 3 ? (f == 2 ? 8 : 4) : (f == 3 ? 1 : 2);
+            uint8_t *base = f >= 3 ? make_yuv_planar(f - 3, w, h, 3, 0, &len)
+                  : make_uncompressed(w, h, formats[f == 2], 3, &len);
+            uint8_t *dds;
+            uint32_t *got;
+            if (f < 3) memcpy(base + 84, yuv_extra_names[f], 4);
+            dds = legacy ? base : make_dx10(base, len, 100 + f, 0);
+            size = len + (legacy ? 0 : 20);
+            switch (mode)
+            {
+               case 0: put32(dds + 16, 0); break;
+               case 1: put32(dds + 12, 0); break;
+               case 2: put32(dds + 20, 0); break;
+               case 3: put32(dds + 20, w * bytes - 1); break;
+               case 4: put32(dds + 20, 0xFFFFFFFFu); break;
+               case 5: put32(dds + 16, f >= 3 ? 3 : 0xFFFFFFFFu); break;
+               case 6: put32(dds + 12, f >= 3 ? 3 : 0xFFFFFFFFu); break;
+               case 7: size = (legacy ? 128 : 148) + (size_t)h * (w * bytes + 3) - 1; break;
+               case 8: size = (legacy ? 128 : 148) + (size_t)h * (w * bytes + 3); break;
+               case 9: put32(dds + 16, 0xFFFFFFFEu); put32(dds + 12, 2); break;
+               case 10: put32(dds + 80, 4); if (legacy) memcpy(dds + 84, "YUV4", 4); else put32(dds + 128, 106); break;
+               case 11: if (legacy) put32(dds + 80, 0); else put32(dds + 132, 2); break;
+               case 12: if (legacy) size = 127; else put32(dds + 136, 4); break;
+               case 13: if (legacy) size = 128; else put32(dds + 140, 0); break;
+               case 14: if (legacy) size = 0; else put32(dds + 140, 2); break;
+               case 15: if (legacy) put32(dds + 4, 123); else put32(dds + 144, 4); break;
+               case 16: if (legacy) dds[0] = 0; else put32(dds + 144, 7); break;
+               case 17: size -= 4; break;
+               case 18: break;
+               default:
+                  /* Tightly pack rows before verifying that unflagged pitch is ignored. */
+                  free(dds == base ? NULL : dds); free(base);
+                  base = f >= 3 ? make_yuv_planar(f - 3, w, h, 0, 0, &len)
+                        : make_uncompressed(w, h, formats[f == 2], 0, &len);
+                  if (f < 3) memcpy(base + 84, yuv_extra_names[f], 4);
+                  dds = legacy ? base : make_dx10(base, len, 100 + f, 0);
+                  size = len + (legacy ? 0 : 20);
+                  put32(dds + 8, mode == 19 ? 0x1007 : 0x81007);
+                  put32(dds + 20, 0xFFFFFFFFu);
+                  break;
+            }
+            got = decode_image(dds, size, true, &iw, &ih);
+            /* Packed input has no separate UV plane, so cases 7/8 are valid. */
+            if (((mode < 18 && !(f < 3 && (mode == 7 || mode == 8))) && got)
+                  || ((mode >= 18 || (f < 3 && (mode == 7 || mode == 8))) && !got)) bad++;
+            free(got); if (dds != base) free(dds); free(base);
+         }
+   printf("  %s: packed/planar YUV header bounds: %u failures\n", bad ? "FAIL" : "ok", bad);
+   return !bad;
+}
+
 static int check_r1(void)
 {
    static const uint32_t format[] = {8,0x40,0xFF,0,0,0};
@@ -2741,6 +3059,11 @@ int main(void)
    ok &= check_yuv_codes();
    ok &= check_yuv16_codes();
    ok &= check_yuv_vectors();
+   ok &= check_yuv_alpha();
+   ok &= check_yuv_alpha_vectors();
+   ok &= check_yuv_planar();
+   ok &= check_yuv_planar_codes();
+   ok &= check_yuv_extra_headers();
    ok &= check_r1();
    ok &= check_bump_headers();
    ok &= check_rgba16();
