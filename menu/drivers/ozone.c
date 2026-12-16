@@ -6758,25 +6758,56 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
                x + padding, y + padding,
                VIDEO_SCALE_PACK(box_width, height - padding * 2),
                video_dims, ozone->sidebar_background, NULL);
-         if (dispctx && dispctx->draw)
+         if (node->cover && node->cover->image.status == GFX_THUMBNAIL_STATUS_PENDING)
          {
-            gfx_display_blend_begin(dispctx, userdata);
-            ozone_draw_icon(p_disp, userdata, video_dims,
-                  icon_size, icon_size,
-                  icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_IMAGE],
-                  x + padding + (box_width - icon_size) / 2,
-                  y + (height - icon_size) / 2, 0.0f, 1.0f,
-                  ozone->theme_dynamic.entries_icon, mymat);
-            gfx_display_blend_end(dispctx, userdata);
+            int line_top = y + (height - ozone->fonts.entries_sublabel.line_height) / 2;
+            if (ozone->fonts.entries_sublabel.glyph_width
+                  && box_width > padding * 2 && line_top >= top
+                  && line_top + ozone->fonts.entries_sublabel.line_height <= bottom)
+            {
+               ticker.font = ozone->fonts.entries_sublabel.font;
+               ticker.font_scale = 1.0f;
+               ticker.glyph_width = ozone->fonts.entries_sublabel.glyph_width;
+               ticker.idx = 0;
+               ticker.type_enum = (enum gfx_animation_ticker_type)video_info->menu.ticker_type;
+               ticker.spacer = NULL;
+               ticker.x_offset = &text_offset;
+               ticker.dst_str_width = NULL;
+               ticker.selected = false;
+               ticker.field_width = box_width - padding * 2;
+               ticker.src_str = msg_hash_to_str(MSG_LOADING);
+               ticker.dst_str = label;
+               ticker.dst_str_len = sizeof(label);
+               gfx_animation_ticker_smooth(&ticker);
+               gfx_display_draw_text(ozone->fonts.entries_sublabel.font, label,
+                     x + padding + box_width / 2,
+                     line_top + ozone->fonts.entries_sublabel.line_height / 2
+                           + ozone->fonts.entries_sublabel.line_centre_offset,
+                     video_dims, color, TEXT_ALIGN_CENTER, 1.0f, false, 1.0f, false);
+            }
          }
-         if (!icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_IMAGE]
-               && y + height / 2 - ozone->fonts.title.line_height / 2 >= top
-               && y + height / 2 + ozone->fonts.title.line_height / 2 <= bottom)
-            gfx_display_draw_text(ozone->fonts.title.font, "?",
-                  x + padding + box_width / 2,
-                  y + height / 2 + ozone->fonts.title.line_centre_offset,
-                  video_dims, color, TEXT_ALIGN_CENTER,
-                  1.0f, false, 1.0f, false);
+         else
+         {
+            if (dispctx && dispctx->draw)
+            {
+               gfx_display_blend_begin(dispctx, userdata);
+               ozone_draw_icon(p_disp, userdata, video_dims,
+                     icon_size, icon_size,
+                     icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_IMAGE],
+                     x + padding + (box_width - icon_size) / 2,
+                     y + (height - icon_size) / 2, 0.0f, 1.0f,
+                     ozone->theme_dynamic.entries_icon, mymat);
+               gfx_display_blend_end(dispctx, userdata);
+            }
+            if (!icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_IMAGE]
+                  && y + height / 2 - ozone->fonts.title.line_height / 2 >= top
+                  && y + height / 2 + ozone->fonts.title.line_height / 2 <= bottom)
+               gfx_display_draw_text(ozone->fonts.title.font, "?",
+                     x + padding + box_width / 2,
+                     y + height / 2 + ozone->fonts.title.line_centre_offset,
+                     video_dims, color, TEXT_ALIGN_CENTER,
+                     1.0f, false, 1.0f, false);
+         }
       }
       if (node->cover && *node->cover->sublabel
             && (video_info->menu.flags & VIDEO_MENU_FLAG_SHOW_SUBLABELS)
