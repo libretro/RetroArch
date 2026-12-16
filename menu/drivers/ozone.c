@@ -12452,19 +12452,30 @@ static bool ozone_wheel_scroll(void *data, int notches)
 }
 
 static void ozone_cover_sublabel(ozone_cover_t *cover,
-      const struct playlist_entry *entry, bool enabled)
+      const struct playlist_entry *entry, bool enabled,
+      const char *default_core, const char *default_name)
 {
    size_t len;
+   const char *core_name;
+   const char *core_path;
    cover->sublabel[0] = '\0';
    if (!enabled || !entry)
       return;
-   if (entry->core_name && *entry->core_name
-         && !string_is_equal(entry->core_name, "DETECT")
-         && entry->core_path && *entry->core_path
-         && !string_is_equal(entry->core_path, "DETECT"))
+   core_name = entry->core_name;
+   core_path = entry->core_path;
+   if (string_is_equal(core_path, FILE_PATH_DETECT)
+         && string_is_equal(core_name, FILE_PATH_DETECT))
+   {
+      core_path = default_core;
+      core_name = default_name;
+   }
+   if (core_name && *core_name
+         && !string_is_equal(core_name, FILE_PATH_DETECT)
+         && core_path && *core_path
+         && !string_is_equal(core_path, FILE_PATH_DETECT))
       snprintf(cover->sublabel, sizeof(cover->sublabel), "%s %s",
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_SUBLABEL_CORE),
-            entry->core_name);
+            core_name);
    len = strlen(cover->sublabel);
    if (entry->db_name && *entry->db_name && len + 1 < sizeof(cover->sublabel))
    {
@@ -12566,7 +12577,8 @@ static void ozone_update_covers(ozone_handle_t *ozone,
          gfx_thumbnail_init_blank(&node->cover->image);
       }
       playlist_get_index(playlist, list->list[i].entry_idx, &entry);
-      ozone_cover_sublabel(node->cover, entry, ozone->cover_sublabels);
+      ozone_cover_sublabel(node->cover, entry, ozone->cover_sublabels,
+            default_core, playlist_get_default_core_name(playlist));
       node->cover->current_content = ozone_cover_is_current(entry,
             active_content, active_core, default_core);
       gfx_thumbnail_process_stream(ozone->cover_path, anim_get_ptr(),

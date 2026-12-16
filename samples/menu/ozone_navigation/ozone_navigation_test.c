@@ -260,28 +260,43 @@ static void check_cover_sublabel(void)
    entry.db_name = (char*)"Nintendo - Test.lpl";
    entry.core_name = (char*)"DETECT";
    entry.core_path = (char*)"DETECT";
-   ozone_cover_sublabel(&cover, &entry, true);
+   ozone_cover_sublabel(&cover, &entry, true, NULL, NULL);
    CHECK(string_is_equal(cover.sublabel, "Nintendo - Test"),
          "system subtitle exposes the playlist extension or autodetect marker");
+   ozone_cover_sublabel(&cover, &entry, true, "/cores/default.so", "Playlist Core");
+   CHECK(strstr(cover.sublabel, "Playlist Core") != NULL,
+         "inherited playlist core is missing from the subtitle");
+   CHECK(ozone_count_lines(cover.sublabel) == 2,
+         "inherited core displaces the system subtitle");
+   ozone_cover_sublabel(&cover, &entry, true, "DETECT", "Playlist Core");
+   CHECK(string_is_equal(cover.sublabel, "Nintendo - Test"),
+         "unresolved default core is advertised as assigned");
+   ozone_cover_sublabel(&cover, &entry, true, "/cores/default.so", "DETECT");
+   CHECK(string_is_equal(cover.sublabel, "Nintendo - Test"),
+         "default core name exposes the autodetect marker");
    entry.core_name = (char*)"Fixture Core";
    entry.core_path = (char*)"/cores/fixture.so";
-   ozone_cover_sublabel(&cover, &entry, true);
+   ozone_cover_sublabel(&cover, &entry, true, NULL, NULL);
    CHECK(strstr(cover.sublabel, "Fixture Core") != NULL,
          "assigned core is missing from the subtitle");
    CHECK(ozone_count_lines(cover.sublabel) == 2,
          "system and core do not have separate lines");
-   ozone_cover_sublabel(&cover, &entry, false);
+   ozone_cover_sublabel(&cover, &entry, true, "/cores/default.so", "Playlist Core");
+   CHECK(strstr(cover.sublabel, "Fixture Core") != NULL
+         && strstr(cover.sublabel, "Playlist Core") == NULL,
+         "playlist default overrides an explicit game core");
+   ozone_cover_sublabel(&cover, &entry, false, "/cores/default.so", "Playlist Core");
    CHECK(!*cover.sublabel, "disabled sublabels retain cached text");
-   ozone_cover_sublabel(&cover, NULL, true);
+   ozone_cover_sublabel(&cover, NULL, true, NULL, NULL);
    CHECK(!*cover.sublabel, "missing playlist entry retains cached text");
    entry.db_name = NULL;
-   ozone_cover_sublabel(&cover, &entry, true);
+   ozone_cover_sublabel(&cover, &entry, true, NULL, NULL);
    CHECK(*cover.sublabel && *cover.sublabel != '\n',
          "core-only subtitle has an empty first line");
    memset(long_name, 'A', sizeof(long_name) - 1);
    long_name[sizeof(long_name) - 1] = '\0';
    entry.db_name = long_name;
-   ozone_cover_sublabel(&cover, &entry, true);
+   ozone_cover_sublabel(&cover, &entry, true, NULL, NULL);
    CHECK(strlen(cover.sublabel) < sizeof(cover.sublabel),
          "long playlist metadata is not bounded");
 }
