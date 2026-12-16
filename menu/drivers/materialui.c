@@ -835,7 +835,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x000000, /* sys_bar_background */
       0x353535, /* title_bar_background */
       0x191919, /* list_background */
-      0x2877C7, /* list_highlighted_background */
+      0x246EB9, /* list_highlighted_background */
       0x282828, /* nav_bar_background */
       0x333333, /* surface_background */
       0x000000, /* thumbnail_background */
@@ -882,7 +882,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x000000, /* sys_bar_background */
       0x353535, /* title_bar_background */
       0x191919, /* list_background */
-      0x367E92, /* list_highlighted_background */
+      0x317487, /* list_highlighted_background */
       0x282828, /* nav_bar_background */
       0x333333, /* surface_background */
       0x000000, /* thumbnail_background */
@@ -918,7 +918,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
 
    static const materialui_theme_t materialui_theme_blue = {
       /* Text (& small inline icon) colours */
-      0xDEDEDE, /* on_sys_bar */
+      0xF2F2F2, /* on_sys_bar */
       0xFFFFFF, /* on_header */
       0x212121, /* list_text */
       0x000000, /* list_text_highlighted */
@@ -927,7 +927,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x000000, /* status_bar_text */
       /* Background colours */
       0x0069c0, /* sys_bar_background */
-      0x2196f3, /* title_bar_background */
+      0x1976D2, /* title_bar_background */
       0xF5F5F6, /* list_background */
       0xc1d5e0, /* list_highlighted_background */
       0xE1E2E1, /* nav_bar_background */
@@ -937,13 +937,13 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x9F9FA0, /* status_bar_background */
       /* List icon colours */
       0x0069c0, /* list_icon */
-      0x2196f3, /* list_switch_on */
+      0x1976D2, /* list_switch_on */
       0x6ec6ff, /* list_switch_on_background */
       0x808e95, /* list_switch_off */
       0xbabdbe, /* list_switch_off_background */
       /* Navigation bar icon colours */
       0x0069c0, /* nav_bar_icon_active */
-      0x9ea7aa, /* nav_bar_icon_passive */
+      0x757575, /* nav_bar_icon_passive */
       0xffffff, /* nav_bar_icon_disabled */
       /* Screensaver */
       0xF5F5F6, /* screensaver_tint */
@@ -974,7 +974,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x000000, /* status_bar_text */
       /* Background colours */
       0x34515e, /* sys_bar_background */
-      0x607d8b, /* title_bar_background */
+      0x5C7886, /* title_bar_background */
       0xF5F5F6, /* list_background */
       0xe0e0e0, /* list_highlighted_background */
       0xE1E2E1, /* nav_bar_background */
@@ -990,7 +990,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0xc7c7c7, /* list_switch_off_background */
       /* Navigation bar icon colours */
       0x34515e, /* nav_bar_icon_active */
-      0xaeaeae, /* nav_bar_icon_passive */
+      0x757575, /* nav_bar_icon_passive */
       0xffffff, /* nav_bar_icon_disabled */
       /* Screensaver */
       0xF5F5F6, /* screensaver_tint */
@@ -1059,7 +1059,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
 
    static const materialui_theme_t materialui_theme_green = {
       /* Text (& small inline icon) colours */
-      0xDEDEDE, /* on_sys_bar */
+      0xF2F2F2, /* on_sys_bar */
       0xFFFFFF, /* on_header */
       0x212121, /* list_text */
       0x000000, /* list_text_highlighted */
@@ -1068,7 +1068,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x000000, /* status_bar_text */
       /* Background colours */
       0x087f23, /* sys_bar_background */
-      0x4caf50, /* title_bar_background */
+      0x2E7D32, /* title_bar_background */
       0xF5F5F6, /* list_background */
       0xdcedc8, /* list_highlighted_background */
       0xE1E2E1, /* nav_bar_background */
@@ -1078,13 +1078,13 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x9F9FA0, /* status_bar_background */
       /* List icon colours */
       0x087f23, /* list_icon */
-      0x4caf50, /* list_switch_on */
+      0x388E3C, /* list_switch_on */
       0x80e27e, /* list_switch_on_background */
       0xaabb97, /* list_switch_off */
       0xbec5b7, /* list_switch_off_background */
       /* Navigation bar icon colours */
       0x087f23, /* nav_bar_icon_active */
-      0xaeaeae, /* nav_bar_icon_passive */
+      0x757575, /* nav_bar_icon_passive */
       0xffffff, /* nav_bar_icon_disabled */
       /* Screensaver */
       0xF5F5F6, /* screensaver_tint */
@@ -1115,7 +1115,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x000000, /* status_bar_text */
       /* Background colours */
       0xba000d, /* sys_bar_background */
-      0xf44336, /* title_bar_background */
+      0xD32F2F, /* title_bar_background */
       0xF5F5F6, /* list_background */
       0xf8bbd0, /* list_highlighted_background */
       0xE1E2E1, /* nav_bar_background */
@@ -1131,7 +1131,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0xc48b9f, /* list_switch_off_background */
       /* Navigation bar icon colours */
       0xba000d, /* nav_bar_icon_active */
-      0xaeaeae, /* nav_bar_icon_passive */
+      0x757575, /* nav_bar_icon_passive */
       0xffffff, /* nav_bar_icon_disabled */
       /* Screensaver */
       0xF5F5F6, /* screensaver_tint */
@@ -1171,14 +1171,14 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0xffecb3, /* side_bar_background */
       0x9F9FA0, /* status_bar_background */
       /* List icon colours */
-      0xc6a700, /* list_icon */
-      0xffeb3b, /* list_switch_on */
+      0x927800, /* list_icon */
+      0x927800, /* list_switch_on */
       0xccc5af, /* list_switch_on_background */
       0xcaae53, /* list_switch_off */
       0xccc5af, /* list_switch_off_background */
       /* Navigation bar icon colours */
       0x917900, /* nav_bar_icon_active */
-      0xaeaeae, /* nav_bar_icon_passive */
+      0x757575, /* nav_bar_icon_passive */
       0xFFFFFF, /* nav_bar_icon_disabled */
       /* Screensaver */
       0xF5F5F6, /* screensaver_tint */
@@ -1187,7 +1187,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x000000, /* landscape_border_shadow */
       0x000000, /* status_bar_shadow */
       0x33311A, /* selection_marker_shadow */
-      0xc6a700, /* scrollbar */
+      0x927800, /* scrollbar */
       0xcbba83, /* divider */
       0x000000, /* screen_fade */
       0xF5F5F6, /* missing_thumbnail_icon */
@@ -1266,13 +1266,13 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x9F9FA0, /* status_bar_background */
       /* List icon colours */
       0x3700B3, /* list_icon */
-      0x03DAC6, /* list_switch_on */
+      0x008577, /* list_switch_on */
       0x018786, /* list_switch_on_background */
       0x9e47ff, /* list_switch_off */
       0x0400ba, /* list_switch_off_background */
       /* Navigation bar icon colours */
       0x018786, /* nav_bar_icon_active */
-      0xaeaeae, /* nav_bar_icon_passive */
+      0x757575, /* nav_bar_icon_passive */
       0xffffff, /* nav_bar_icon_disabled */
       /* Screensaver */
       0xF5F5F6, /* screensaver_tint */
@@ -1352,7 +1352,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x000000, /* sys_bar_background */
       0x373737, /* title_bar_background */
       0x2D2D2D, /* list_background */
-      0x24846E, /* list_highlighted_background */
+      0x217965, /* list_highlighted_background */
       0x373737, /* nav_bar_background */
       0x333333, /* surface_background */
       0x0B0B0B, /* thumbnail_background */
@@ -1484,10 +1484,10 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       /* Text (& small inline icon) colours */
       0x657B83, /* on_sys_bar */
       0x93A1A1, /* on_header */
-      0x839496, /* list_text */
+      0x93A1A1, /* list_text */
       0x93A1A1, /* list_text_highlighted */
-      0x2AA198, /* list_hint_text */
-      0x2AA198, /* list_hint_text_highlighted */
+      0x35ACA2, /* list_hint_text */
+      0x35ACA2, /* list_hint_text_highlighted */
       0x2AA198, /* status_bar_text */
       /* Background colours */
       0x000000, /* sys_bar_background */
@@ -1500,7 +1500,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x073642, /* side_bar_background */
       0x00181E, /* status_bar_background */
       /* List icon colours */
-      0x657B83, /* list_icon */
+      0x93A1A1, /* list_icon */
       0x859900, /* list_switch_on */
       0x667500, /* list_switch_on_background */
       0x6C71C4, /* list_switch_off */
@@ -1516,7 +1516,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x000000, /* landscape_border_shadow */
       0x000000, /* status_bar_shadow */
       0x000000, /* selection_marker_shadow */
-      0x586E75, /* scrollbar */
+      0x657B83, /* scrollbar */
       0x2AA198, /* divider */
       0x000000, /* screen_fade */
       0x657B83, /* missing_thumbnail_icon */
@@ -1540,7 +1540,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x000000, /* sys_bar_background */
       0x353535, /* title_bar_background */
       0x191919, /* list_background */
-      0x1D8654, /* list_highlighted_background */
+      0x1B7B4D, /* list_highlighted_background */
       0x282828, /* nav_bar_background */
       0x333333, /* surface_background */
       0x000000, /* thumbnail_background */
@@ -1587,7 +1587,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x000000, /* sys_bar_background */
       0x353535, /* title_bar_background */
       0x191919, /* list_background */
-      0xB3601B, /* list_highlighted_background */
+      0xA65719, /* list_highlighted_background */
       0x282828, /* nav_bar_background */
       0x333333, /* surface_background */
       0x000000, /* thumbnail_background */
@@ -1634,7 +1634,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x000000, /* sys_bar_background */
       0x353535, /* title_bar_background */
       0x191919, /* list_background */
-      0xA558AB, /* list_highlighted_background */
+      0x98509E, /* list_highlighted_background */
       0x282828, /* nav_bar_background */
       0x333333, /* surface_background */
       0x000000, /* thumbnail_background */
@@ -1681,7 +1681,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x000000, /* sys_bar_background */
       0x353535, /* title_bar_background */
       0x191919, /* list_background */
-      0x814FFF, /* list_highlighted_background */
+      0x7745F0, /* list_highlighted_background */
       0x282828, /* nav_bar_background */
       0x333333, /* surface_background */
       0x000000, /* thumbnail_background */
@@ -1694,7 +1694,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x454545, /* list_switch_off */
       0x414141, /* list_switch_off_background */
       /* Navigation bar icon colours */
-      0x814FFF, /* nav_bar_icon_active */
+      0x9268FF, /* nav_bar_icon_active */
       0xDADADA, /* nav_bar_icon_passive */
       0x000000, /* nav_bar_icon_disabled */
       /* Screensaver */
@@ -1741,7 +1741,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x454545, /* list_switch_off */
       0x414141, /* list_switch_off_background */
       /* Navigation bar icon colours */
-      0xE42C30, /* nav_bar_icon_active */
+      0xF1383C, /* nav_bar_icon_active */
       0xDADADA, /* nav_bar_icon_passive */
       0x000000, /* nav_bar_icon_disabled */
       /* Screensaver */
@@ -1764,20 +1764,20 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
 
    static const materialui_theme_t materialui_theme_virtual_boy = {
       /* Text (& small inline icon) colours */
-      0xE60000, /* on_sys_bar */
-      0xF00000, /* on_header */
-      0xE60000, /* list_text */
+      0xFF0000, /* on_sys_bar */
+      0xFF0000, /* on_header */
+      0xFF0000, /* list_text */
       0xFF0000, /* list_text_highlighted */
-      0xE60000, /* list_hint_text */
+      0xFF0000, /* list_hint_text */
       0xFF0000, /* list_hint_text_highlighted */
-      0xE60000, /* status_bar_text */
+      0xFF0000, /* status_bar_text */
       /* Background colours */
       0x000000, /* sys_bar_background */
       0x350000, /* title_bar_background */
       0x000000, /* list_background */
       0x260000, /* list_highlighted_background */
       0x350000, /* nav_bar_background */
-      0x400000, /* surface_background */
+      0x300000, /* surface_background */
       0x250000, /* thumbnail_background */
       0x400000, /* side_bar_background */
       0x000000, /* status_bar_background */
@@ -1789,7 +1789,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x6B0000, /* list_switch_off_background */
       /* Navigation bar icon colours */
       0xF00000, /* nav_bar_icon_active */
-      0xA10000, /* nav_bar_icon_passive */
+      0xCC0000, /* nav_bar_icon_passive */
       0x300000, /* nav_bar_icon_disabled */
       /* Screensaver */
       0xE60000, /* screensaver_tint */
@@ -1798,7 +1798,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x000000, /* landscape_border_shadow */
       0x000000, /* status_bar_shadow */
       0xE60000, /* selection_marker_shadow */
-      0xA10000, /* scrollbar */
+      0xCC0000, /* scrollbar */
       0xE60000, /* divider */
       0x000000, /* screen_fade */
       0xE60000, /* missing_thumbnail_icon */
@@ -1862,8 +1862,8 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0xC0C0C0, /* on_header */
       0xC0C0C0, /* list_text */
       0xFFFFFF, /* list_text_highlighted */
-      0x606060, /* list_hint_text */
-      0x808080, /* list_hint_text_highlighted */
+      0x909090, /* list_hint_text */
+      0xA0A0A0, /* list_hint_text_highlighted */
       0x808080, /* status_bar_text */
       /* Background colours */
       0x101010, /* sys_bar_background */
@@ -1892,7 +1892,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x202020, /* landscape_border_shadow */
       0x202020, /* status_bar_shadow */
       0x202020, /* selection_marker_shadow */
-      0x202020, /* scrollbar */
+      0x909090, /* scrollbar */
       0x101010, /* divider */
       0x020202, /* screen_fade */
       0x202020, /* missing_thumbnail_icon */
@@ -1905,13 +1905,13 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
 
    static const materialui_theme_t materialui_theme_gray_light = {
       /* Text (& small inline icon) colours */
-      0x808080, /* on_sys_bar */
+      0x909090, /* on_sys_bar */
       0xC0C0C0, /* on_header */
       0xC0C0C0, /* list_text */
       0xFFFFFF, /* list_text_highlighted */
-      0x606060, /* list_hint_text */
+      0x909090, /* list_hint_text */
       0x808080, /* list_hint_text_highlighted */
-      0x808080, /* status_bar_text */
+      0x909090, /* status_bar_text */
       /* Background colours */
       0x202020, /* sys_bar_background */
       0x202020, /* title_bar_background */
@@ -1930,7 +1930,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x303030, /* list_switch_off_background */
       /* Navigation bar icon colours */
       0xFFFFFF, /* nav_bar_icon_active */
-      0x606060, /* nav_bar_icon_passive */
+      0x808080, /* nav_bar_icon_passive */
       0x303030, /* nav_bar_icon_disabled */
       /* Screensaver */
       0x101010, /* screensaver_tint */
@@ -1939,7 +1939,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x202020, /* landscape_border_shadow */
       0x202020, /* status_bar_shadow */
       0x202020, /* selection_marker_shadow */
-      0x303030, /* scrollbar */
+      0x909090, /* scrollbar */
       0x202020, /* divider */
       0x020202, /* screen_fade */
       0x202020, /* missing_thumbnail_icon */
@@ -1958,7 +1958,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0xF8F8F2, /* list_text_highlighted */
       0xF8F8F2, /* list_hint_text */
       0xF8F8F2, /* list_hint_text_highlighted */
-      0x6272A4, /* status_bar_text */
+      0x8998C4, /* status_bar_text */
       /* Background colours */
       0x1E2029, /* sys_bar_background */
       0x1E2029, /* title_bar_background */
@@ -1986,7 +1986,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x44475A, /* landscape_border_shadow */
       0x44475A, /* status_bar_shadow */
       0x44475A, /* selection_marker_shadow */
-      0x44475A, /* scrollbar */
+      0x6272A4, /* scrollbar */
       0x1E2029, /* divider */
       0x282A36, /* screen_fade */
       0x282A36, /* missing_thumbnail_icon */
