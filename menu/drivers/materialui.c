@@ -655,6 +655,7 @@ typedef struct materialui_handle
    bool browser_suspended, browser_resume_paused;
    bool browser_preview;
    bool browser_thumbnails_enabled;
+   bool browser_archived;
    unsigned browser_pane_width;
    /* Use common tickers for all text
     * > Simplifies configuration and
@@ -2533,25 +2534,34 @@ static bool materialui_reserve_playlist_icon(const materialui_node_t *node)
             && node->icon_texture_index == MUI_TEXTURE_PLAYLIST);
 }
 
-/* An inline preview replaces the file icon. Keep its column even
- * before either texture is ready, including on unselected rows. */
+/* Both layouts can preview archived images. Movies and embedded
+ * album covers require a regular file. */
+static bool materialui_browser_can_preview(unsigned type, const char *path,
+      bool archived)
+{
+   enum image_type_enum media;
+   if (!path || !*path)
+      return false;
+   if (!archived && (type == FILE_TYPE_MUSIC || type == FILE_TYPE_PLAIN)
+         && task_image_art_path(path) && menu_media_music_supported(path))
+      return true;
+   if (type != FILE_TYPE_PLAIN && type != FILE_TYPE_MOVIE
+         && type != FILE_TYPE_IMAGE && type != FILE_TYPE_IMAGEVIEWER)
+      return false;
+   media = image_texture_get_type(path);
+   if (media == IMAGE_TYPE_MP4 || media == IMAGE_TYPE_WEBM)
+      return !archived;
+   return media != IMAGE_TYPE_NONE
+         && (type == FILE_TYPE_IMAGE || type == FILE_TYPE_IMAGEVIEWER);
+}
+
+/* Reserve space before either the preview or file icon is ready. */
 static bool materialui_reserve_inline_preview(const materialui_handle_t *mui,
       unsigned type, const char *path)
 {
-   if (!(mui->flags & MUI_FLAG_IS_FILE_LIST) || mui->browser_pane_width
-         || !mui->browser_thumbnails_enabled)
-      return false;
-
-   if (type == FILE_TYPE_IMAGE || type == FILE_TYPE_IMAGEVIEWER)
-      return true;
-   if (type == FILE_TYPE_MOVIE || type == FILE_TYPE_PLAIN)
-   {
-      enum image_type_enum media = image_texture_get_type(path);
-      if (media == IMAGE_TYPE_MP4 || media == IMAGE_TYPE_WEBM)
-         return true;
-   }
-   return (type == FILE_TYPE_MUSIC || type == FILE_TYPE_PLAIN)
-         && task_image_art_path(path) && menu_media_music_supported(path);
+   return (mui->flags & MUI_FLAG_IS_FILE_LIST) && !mui->browser_pane_width
+         && mui->browser_thumbnails_enabled
+         && materialui_browser_can_preview(type, path, mui->browser_archived);
 }
 
 static uintptr_t materialui_get_playlist_icon(
@@ -10383,50 +10393,32 @@ static unsigned materialui_browser_pane_width(materialui_handle_t *mui,
    size_t i;
    file_list_t *list, *stack;
    const char *parent;
-   bool archived;
    unsigned width = VIDEO_SCALE_W(mui->last_dims);
    unsigned rail = VIDEO_SCALE_W(mui->nav_bar_layout_dims);
+   mui->browser_archived = false;
    if (!(mui->flags & MUI_FLAG_IS_FILE_LIST)
          || mui->list_view_type != MUI_LIST_VIEW_DEFAULT
          || !mui->browser_thumbnails_enabled || !mui->icon_size
-         || width < rail + 15 * mui->icon_size
-         || VIDEO_SCALE_H(mui->last_dims) < 6 * mui->icon_size
          || !menu_st->entries.list)
       return 0;
-   list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
    stack = MENU_LIST_GET(menu_st->entries.list, 0);
    if (!stack || !stack->size)
       return 0;
    parent = stack->list[stack->size - 1].path;
    if (!parent || !*parent)
       return 0;
-   archived = path_is_compressed_file(parent) || path_contains_compressed_file(parent);
+   /* Compact rows need the same archive check even without a pane. */
+   mui->browser_archived = path_is_compressed_file(parent)
+         || path_contains_compressed_file(parent);
+   if (width < rail + 15 * mui->icon_size
+         || VIDEO_SCALE_H(mui->last_dims) < 6 * mui->icon_size)
+      return 0;
+
+   list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
    for (i = 0; list && i < list->size; i++)
-   {
-      unsigned type = list->list[i].type;
-      enum image_type_enum media;
-      /* Keep the layout stable across tracks without opening files
-       * to check whether individual songs contain a cover. */
-      if (!archived && (type == FILE_TYPE_MUSIC || type == FILE_TYPE_PLAIN)
-            && task_image_art_path(list->list[i].path)
-            && menu_media_music_supported(list->list[i].path))
+      if (materialui_browser_can_preview(list->list[i].type,
+               list->list[i].path, mui->browser_archived))
          return (width - rail) * 2 / 5;
-      if (type != FILE_TYPE_PLAIN && type != FILE_TYPE_MOVIE
-            && type != FILE_TYPE_IMAGE && type != FILE_TYPE_IMAGEVIEWER)
-         continue;
-      /* Movie rows can include formats only an external core can play.
-       * The browser can preview archived images, but not archived movies. */
-      media = image_texture_get_type(list->list[i].path);
-      if (media == IMAGE_TYPE_MP4 || media == IMAGE_TYPE_WEBM)
-      {
-         if (archived)
-            continue;
-      }
-      else if (media == IMAGE_TYPE_NONE
-            || (type != FILE_TYPE_IMAGE && type != FILE_TYPE_IMAGEVIEWER))
-         continue;
-      return (width - rail) * 2 / 5;
-   }
    return 0;
 }
 

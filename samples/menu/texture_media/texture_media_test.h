@@ -1725,7 +1725,22 @@ int main(int argc,char **argv)
          parent->path = (char*)"media.zip#folder";
          CHECK("archived movies leave the list full width",
                !materialui_browser_pane_width(viewer, menu_st));
-         parent->path = directory;
+         {
+            unsigned pane = viewer->browser_pane_width;
+            viewer->last_dims = VIDEO_SCALE_PACK(480, 720);
+            viewer->browser_pane_width = materialui_browser_pane_width(viewer, menu_st);
+            CHECK("compact archive movies leave no empty icon column",
+                  !materialui_reserve_inline_preview(viewer, FILE_TYPE_MOVIE, list->list[0].path));
+            CHECK("compact archive images still reserve their preview column",
+                  materialui_reserve_inline_preview(viewer, FILE_TYPE_IMAGEVIEWER, "photo.png"));
+            CHECK("unsupported images leave no empty icon column",
+                  !materialui_reserve_inline_preview(viewer, FILE_TYPE_IMAGE, "photo.invalid"));
+            parent->path = directory;
+            viewer->browser_pane_width = materialui_browser_pane_width(viewer, menu_st);
+            CHECK("leaving the archive restores compact movie previews",
+                  materialui_reserve_inline_preview(viewer, FILE_TYPE_MOVIE, list->list[0].path));
+            viewer->browser_pane_width = pane;
+         }
          list->list[0] = saved;
          list->size = count;
          viewer->last_dims = dims;
