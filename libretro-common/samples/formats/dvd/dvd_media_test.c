@@ -21,6 +21,8 @@ static void tracked_free(void *p)
 #include "../../../media/dvd_media.c"
 #undef free
 static unsigned failures, pictures, messages;
+static const void *last_picture;
+static size_t last_pitch;
 static size_t samples;
 static bool start_button, refuse_audio;
 static bool reject_format;
@@ -68,8 +70,10 @@ static bool environment(unsigned cmd, void *data)
 static void video(const void *pixels, unsigned width, unsigned height,
                   size_t pitch)
 {
+   last_pitch = pitch;
    if (!pixels)
       return;
+   last_picture = pixels;
    CHECK(width == 720 && height == 576 && pitch == width * 4);
    pictures++;
 }
@@ -110,9 +114,20 @@ static void unload(void)
    CHECK(retro_atomic_load_acquire_int(&retired));
    tracked = NULL;
 }
-static void presentation(void)
+static dvd_media_t *test_player_new(void)
 {
    dvd_media_t *p = (dvd_media_t *)calloc(1, sizeof(*p));
+   if (p && !dvd_video_allocate(p))
+   {
+      free(p);
+      return NULL;
+   }
+   return p;
+}
+
+static void presentation(void)
+{
+   dvd_media_t *p = test_player_new();
    unsigned i;
    bool rate_boundary = false;
    CHECK(p != NULL);
@@ -143,6 +158,13 @@ static void presentation(void)
    refuse_audio = true;
    run();
    CHECK(p->clock == 0 && !samples && !p->audio_offset);
+   CHECK(p->video[0].pixels != last_picture);
+   {
+      const uint32_t *borrowed = (const uint32_t *)last_picture;
+      uint32_t held = borrowed[0];
+      p->video[0].pixels[0] = held ^ 0x00ffffff;
+      CHECK(borrowed[0] == held);
+   }
    refuse_audio = false;
    for (i = 0; i < 32 && retro_atomic_load_relaxed_size(&p->vr) < 4; i++)
    {
@@ -157,7 +179,7 @@ static void presentation(void)
    CHECK(pictures == 4 && samples == 1440 && p->epoch == 1 && rate_boundary &&
          published_rate == 48000);
    unload();
-   p = (dvd_media_t *)calloc(1, sizeof(*p));
+   p = test_player_new();
    CHECK(p != NULL);
    if (!p)
       return;
@@ -172,6 +194,7 @@ static void presentation(void)
    published_aspect = 16.0f / 9.0f;
    run();
    CHECK(published_rate == 48000 && published_aspect == 4.0f / 3.0f);
+   CHECK(last_pitch == 720 * sizeof(uint32_t));
    unload();
    pictures = messages = 0;
    samples = 0;
@@ -179,7 +202,7 @@ static void presentation(void)
 
 static void navigation_publication(void)
 {
-   dvd_media_t *p = (dvd_media_t *)calloc(1, sizeof(*p));
+   dvd_media_t *p = test_player_new();
    dvd_command_t command;
    unsigned i;
    CHECK(p != NULL);

@@ -33,7 +33,7 @@ typedef struct dvd_pci_slot
 } dvd_pci_slot_t;
 typedef struct dvd_video_slot
 {
-   uint32_t pixels[DVD_PIXELS];
+   uint32_t *pixels;
    uint64_t pts;
    unsigned width, height, aspect;
    unsigned epoch;
@@ -54,6 +54,8 @@ typedef struct dvd_audio_slot
 typedef struct dvd_media
 {
    dvd_video_slot_t video[DVD_VIDEO_SLOTS];
+   uint32_t *video_storage, *held_pixels;
+   retro_video_refresh_t last_video;
    dvd_audio_slot_t audio[DVD_AUDIO_SLOTS];
    uint8_t bytes[65536];
    char path[1024];
@@ -107,11 +109,28 @@ struct dvd_navigation_worker
 static dvd_media_t *dvd_current;
 static bool dvd_navigation_pump(dvd_navigation_worker_t *worker);
 
+static bool dvd_video_allocate(dvd_media_t *p)
+{
+   unsigned i;
+   /* Sixteen producer slots plus the frame lent to the frontend. Swap
+    * buffer ownership on presentation: repeats/pauses retain stable
+    * pixels without copying an image or blocking the producer. */
+   p->video_storage = (uint32_t *)calloc(
+         (DVD_VIDEO_SLOTS + 1) * DVD_PIXELS, sizeof(uint32_t));
+   if (!p->video_storage)
+      return false;
+   for (i = 0; i < DVD_VIDEO_SLOTS; i++)
+      p->video[i].pixels = p->video_storage + i * DVD_PIXELS;
+   p->held_pixels = p->video_storage + DVD_VIDEO_SLOTS * DVD_PIXELS;
+   return true;
+}
+
 static void dvd_release(dvd_media_t *p)
 {
    if (retro_atomic_fetch_sub_int(&p->refs, 1) == 1)
    {
       retro_eventcount_free(&p->wake);
+      free(p->video_storage);
       free(p);
    }
 }
@@ -1027,6 +1046,10 @@ void dvd_media_unload(void)
    if (!p)
       return;
    dvd_current = NULL;
+   /* Retire the frontend's cached CPU view before storage can go away.
+    * Zero pitch here denotes invalidation, not an ordinary repeat. */
+   if (p->last_video)
+      p->last_video(NULL, p->width, p->height, 0);
    retro_atomic_store_release_int(&p->stop, 1);
    retro_eventcount_notify(&p->wake);
    dvd_release(p);
@@ -1059,8 +1082,14 @@ static bool dvd_media_open_title(const char *path,
    p = (dvd_media_t *)calloc(1, sizeof(*p));
    if (!p)
       return false;
+   if (!dvd_video_allocate(p))
+   {
+      free(p);
+      return false;
+   }
    if (!retro_eventcount_init_lock_free(&p->wake))
    {
+      free(p->video_storage);
       free(p);
       return false;
    }
@@ -1080,6 +1109,7 @@ static bool dvd_media_open_title(const char *path,
    if (!thread)
    {
       retro_eventcount_free(&p->wake);
+      free(p->video_storage);
       free(p);
       return false;
    }
@@ -1227,6 +1257,7 @@ void dvd_media_run(retro_environment_t environment, retro_video_refresh_t video,
    bool shown = false;
    bool navigation = retro_atomic_load_acquire_int(&p->navigation) != 0;
    int result;
+   p->last_video = video;
    if (navigation)
    {
       unsigned generation =
@@ -1398,6 +1429,13 @@ void dvd_media_run(retro_environment_t environment, retro_video_refresh_t video,
             }
             video(slot->pixels, slot->width, slot->height,
                   slot->width * sizeof(uint32_t));
+            /* The callback replaced the previous borrow. Hand that old
+             * buffer back to this slot before publishing it reusable. */
+            {
+               uint32_t *presented = slot->pixels;
+               slot->pixels = p->held_pixels;
+               p->held_pixels = presented;
+            }
             shown = true;
             p->presented_chapter = slot->chapter;
             p->presented_domain = slot->domain;
@@ -1411,7 +1449,7 @@ void dvd_media_run(retro_environment_t environment, retro_video_refresh_t video,
       }
    }
    if (!shown)
-      video(NULL, p->width, p->height, 0);
+      video(NULL, p->width, p->height, p->width * sizeof(uint32_t));
    dvd_frontend_clock(p);
    result = retro_atomic_load_acquire_int(&p->result);
    if (result < 0 && !p->reported)
