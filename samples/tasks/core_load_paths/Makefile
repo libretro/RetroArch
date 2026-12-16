@@ -6,6 +6,8 @@ MODES  := startup startup-always startup-outside startup-cached \
           startup-cached-always startup-content \
           startup-needs-content startup-moved startup-verbatim-dot \
           cli-detect-one cli-detect-many null-cli-detect-many \
+          cli-session-auto cli-session-explicit \
+          cli-session-auto-once cli-session-explicit-once cli-session-auto-cancel \
           null-seed null-refused staged staged-threaded staged-moved \
           staged-verbatim-dot playlist subsystem \
           playlist-sub netplay-sub netplay-join netplay-join-cached \
@@ -15,7 +17,8 @@ MODES  := startup startup-always startup-outside startup-cached \
           load-once park-ends builtin builtin-first-press fw-stack fw-contentless \
           fw-hidden-confirm fw-null fw-twice fw-cancel-restores \
           fw-load-once fw-builtin \
-          warn-cancel-restores warn-cancel-live warn-cancel-startup fw-cancel-startup
+          warn-cancel-restores warn-cancel-live warn-cancel-startup fw-cancel-startup \
+          session-park
 
 all:
 	@MAKE_ARGS="$(MAKE_ARGS)" ./build.sh

@@ -9600,6 +9600,21 @@ static enum runloop_state_enum runloop_check_state(
 #endif
 
 #ifdef HAVE_MENU
+#ifdef HAVE_CONFIGFILE
+   /* The request outlives menu visibility: a staged launch may close
+    * the menu before releasing the paths. Replacing the config can
+    * recreate the menu driver, so do it before taking menu pointers. */
+   if (     (menu_st->flags & MENU_ST_FLAG_PENDING_CONFIG_REPLACE)
+         && !runloop_st->content_switching
+         && !task_content_load_pending())
+   {
+      bool config_save_on_exit = settings->bools.config_save_on_exit;
+      menu_st->flags          &= ~MENU_ST_FLAG_PENDING_CONFIG_REPLACE;
+      config_replace(config_save_on_exit, menu_st->pending_config_path);
+      return RUNLOOP_STATE_POLLED_AND_CONTINUE;
+   }
+#endif
+
    /* With the menu closed too: the desktop companion shows these rows */
    menu_setting_video_screens_shown();
    if (menu_st->flags & MENU_ST_FLAG_ALIVE)
@@ -9628,8 +9643,8 @@ static enum runloop_state_enum runloop_check_state(
 
       /* What is newly down, and this frame kept as the next one's
        * last, in one pass. Recorded here, not at the end of the
-       * block: several pending-action paths below (config replace,
-       * quick menu, startup page, close content) return early, which
+       * block: several pending-action paths below (quick menu,
+       * startup page, close content) return early, which
        * would otherwise leave 'menu_old_bits' a stale baseline and a
        * still-held button re-reported as a fresh press next frame */
       {
@@ -9678,29 +9693,6 @@ static enum runloop_state_enum runloop_check_state(
             && retroarch_ctl(RARCH_CTL_CORE_OPTION_UPDATE_DISPLAY, NULL))
          menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
                          | MENU_ST_FLAG_PREVENT_POPULATE;
-
-#ifdef HAVE_CONFIGFILE
-      /* If a configuration file load was requested on the previous
-       * frame, perform it now - before the menu is iterated and while
-       * no menu list/driver pointers are held on the stack.
-       * config_replace() triggers a full driver/menu reinit (and may
-       * free and recreate the menu driver), so it must never run from
-       * within menu iteration. Exit afterwards to start the next frame
-       * with a freshly (re)built menu. */
-      /* A content load in flight owns the session until it is through:
-       * a pending config replace or close starts another load (of the
-       * dummy core) and a pending core reload loads a library into a
-       * session the job is still building, so each waits, flag set,
-       * for the frame after the load. */
-      if (     (menu_st->flags & MENU_ST_FLAG_PENDING_CONFIG_REPLACE)
-            && !runloop_st->content_switching)
-      {
-         bool config_save_on_exit = settings->bools.config_save_on_exit;
-         menu_st->flags          &= ~MENU_ST_FLAG_PENDING_CONFIG_REPLACE;
-         config_replace(config_save_on_exit, menu_st->pending_config_path);
-         return RUNLOOP_STATE_POLLED_AND_CONTINUE;
-      }
-#endif
 
       /* If the user had requested that the Quick Menu
        * be spawned during the previous frame, do this now
@@ -9864,7 +9856,8 @@ static enum runloop_state_enum runloop_check_state(
             }
          }
 
-         if (!(menu_st->flags & MENU_ST_FLAG_PENDING_ENV_SHUTDOWN_FLUSH))
+         if (     (menu_st->flags & MENU_ST_FLAG_PENDING_CLOSE_CONTENT)
+               || !(menu_st->flags & MENU_ST_FLAG_PENDING_ENV_SHUTDOWN_FLUSH))
             command_event(CMD_EVENT_UNLOAD_CORE, NULL);
 
          menu_entries_flush_stack(flush_target, 0);
@@ -11312,8 +11305,21 @@ int runloop_iterate(void)
 
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
    /* before core_run's autosave lock and the menu's own paths */
-   if (core_session_pending())
+   if (     core_session_pending()
+         && !runloop_st->content_closing
+         && (!runloop_st->content_switching || task_content_session_waiting()))
+   {
       core_session_close_failed();
+      if (task_content_session_waiting())
+      {
+         /* A paused menu still needs staged bring-up. Keep the switch
+          * guard through that poll so core_run cannot poll it again. */
+         if (core_session_up())
+            task_content_session_finished(true);
+         else
+            core_session_poll();
+      }
+   }
 #endif
 
    switch ((enum runloop_state_enum)runloop_check_state(

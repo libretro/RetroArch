@@ -28,6 +28,7 @@
 #include "../../../core_info.h"
 #include "../../../core_load_check.h"
 #include "../../../core_trust_runtime.h"
+#include "../content_load/harness_trust.h"
 #include "../../../frontend/frontend.h"
 #include "../../../frontend/frontend_driver.h"
 #include "../../../menu/menu_cbs.h"
@@ -40,6 +41,7 @@
 #include "../../../playlist.h"
 #include "../../../retroarch.h"
 #include "../../../runloop.h"
+#include "../../../core_session.h"
 #include "../../../verbosity.h"
 #include "../../../tasks/task_content.h"
 #include "../../../tasks/tasks_internal.h"
@@ -76,6 +78,7 @@ static char fwb_core[400];    /* bad_core's bytes, with the same info */
 static char sub_core[400];    /* declares subsystem harness_sub_a; no info */
 static char fws_core[400];    /* declares harness_sub_b; fw_core's info */
 static char game[400];
+static char session_game[400];
 static char sub_game[400];
 
 static void pump(unsigned n)
@@ -2633,6 +2636,9 @@ static void clean_run(void)
    remove(good_core);
    remove(bad_core);
    remove(nc_core);
+   if (*session_game)
+      remove(session_game);
+   remove_in(dir, "fixture-trust");
    if (*broken)
       remove(broken);
    if (*fw_core)
@@ -2684,6 +2690,16 @@ static void clean_run(void)
    /* A netplay client's save folder; the fw- modes' system folder */
    {
       char path[PATH_MAX_LENGTH];
+      unsigned k;
+      for (k = 2; k <= 4; k++)
+      {
+         snprintf(path, sizeof(path), "%s/content_load_harness/player%u", dir, k);
+         rmdir(path);
+         snprintf(path, sizeof(path), "%s/player%u", dir, k);
+         rmdir(path);
+      }
+      snprintf(path, sizeof(path), "%s/content_load_harness", dir);
+      rmdir(path);
       snprintf(path, sizeof(path), "%s/.netplay", dir);
       rmdir(path);
       snprintf(path, sizeof(path), "%s/system/harness", dir);
@@ -2872,7 +2888,7 @@ static bool detect_info_write(bool both)
          return false;
       fprintf(f, "display_name = \"Detect harness %u\"\n", k);
       fprintf(f, "supported_extensions = \"%s\"\n",
-            (k && !both) ? "zzz" : "zzz|hct");
+            (k && !both) ? "zzz" : "zzz|hct|gb");
       fclose(f);
    }
    return true;
@@ -2927,6 +2943,266 @@ static void mode_cli_detect_many(void)
    CHECK(good && bad, "the supported-cores list lacks a claiming core");
 }
 
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+static unsigned session_env_calls;
+static unsigned session_replies;
+static bool session_reply_failed;
+static bool session_reply_restored_core;
+static bool session_reply_empty_core;
+void menu_content_environment_get(int *argc, char *argv[],
+      void *args, void *params_data);
+
+static void session_env_get(int *argc, char *argv[],
+      void *args, void *params_data)
+{
+   session_env_calls++;
+   menu_content_environment_get(argc, argv, args, params_data);
+}
+
+static void session_park_reply(retro_task_t *task, void *task_data,
+      void *user_data, const char *error)
+{
+   (void)task;
+   (void)task_data;
+   (void)user_data;
+   session_replies++;
+   session_reply_failed = error != NULL;
+   session_reply_restored_core = same_path(path_get(RARCH_PATH_CORE), good_core);
+   session_reply_empty_core = path_is_empty(RARCH_PATH_CORE);
+}
+
+static bool session_up_ready(void)
+{
+   return !task_content_load_pending() && core_session_up();
+}
+
+enum session_park_close_when
+{
+   SESSION_CLOSE_PARKED,
+   SESSION_CLOSE_QUEUED,
+   SESSION_CLOSE_AFTER_DEINIT
+};
+
+static void session_park_close(content_ctx_info_t *info, const char *const *roms,
+      enum event_command cmd, enum session_park_close_when when, bool answered)
+{
+   unsigned i;
+   bool came_up = false;
+   bool warned = false;
+   bool before_park = when != SESSION_CLOSE_PARKED;
+   bool direct_unload = cmd == CMD_EVENT_UNLOAD_CORE;
+   session_replies = 0;
+   if (direct_unload)
+      CHECK(same_path(path_get(RARCH_PATH_CORE), good_core),
+            "session park Unload: no prior core selected");
+   CHECK(task_push_load_session_with_core(bad_core, roms, 2, info,
+             session_park_reply, NULL),
+         "session park Close: launch was not queued");
+   if (before_park)
+   {
+      CHECK(wait_for(runloop_is_content_switching, 600) && !warning_up(),
+            "session park Close: did not reach staged load before the warning");
+      if (when == SESSION_CLOSE_AFTER_DEINIT)
+      {
+         for (i = 0; i < 120 && runloop_is_inited() && !warning_up(); i++)
+            pump(1);
+         CHECK(i < 120 && !runloop_is_inited() && !warning_up(),
+               "session park Close: did not reach preload before the warning");
+      }
+   }
+   else
+   {
+      CHECK(wait_for(warning_up, 600) && wait_for(is_dummy, 120),
+            "session park Close: no parked Security Warning");
+      pump(30);
+   }
+   if (answered)
+      CHECK(core_warning_choose(CORE_WARNING_LOAD_ONCE),
+            "session park Close: Load Once was not queued");
+   CHECK(command_event(cmd, NULL) && command_event(cmd, NULL),
+         "session park Close: close was refused");
+   for (i = 0; i < 120; i++)
+   {
+      pump(1);
+      came_up |= core_session_up();
+      warned  |= warning_up();
+   }
+   CHECK(!before_park || !warned,
+         "session park Close: the cancelled job raised a new Security Warning");
+   CHECK(!warning_up() && menu_state_get_ptr()->dialog_st.button_count == 0
+         && !core_warning_choose(CORE_WARNING_LOAD_ONCE),
+         "session park Close: Security Warning remained answerable");
+   CHECK(!came_up && session_replies == 1 && session_reply_failed
+         && (direct_unload || when == SESSION_CLOSE_AFTER_DEINIT || session_reply_restored_core)
+         && !core_session_pending() && !runloop_is_content_switching()
+         && !task_content_load_pending() && !task_content_session_load_pending()
+         && runloop_is_inited(),
+         "session park Close/Unload: launch did not retire once with the expected prior state");
+   if (direct_unload)
+   {
+      CHECK(session_reply_empty_core, answered
+            ? "session park Unload: queued Load Once callback saw a selected core"
+            : "session park Unload: visible warning callback saw a selected core");
+      CHECK(path_is_empty(RARCH_PATH_CORE), answered
+            ? "session park Unload: queued Load Once left a selected core"
+            : "session park Unload: visible warning left a selected core");
+   }
+   if (warning_up())
+      core_warning_choose(CORE_WARNING_CANCEL);
+   pump(30);
+}
+#endif
+
+static void mode_session_park(void)
+{
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+   content_ctx_info_t info;
+   char other[400];
+   const char *roms2[2];
+
+   snprintf(game, sizeof(game), "%s/title.bin", dir);
+   snprintf(other, sizeof(other), "%s/other.bin", dir);
+   write_file(game);
+   write_file(other);
+   roms2[0] = game;
+   roms2[1] = other;
+
+   memset(&info, 0, sizeof(info));
+   info.environ_get = session_env_get;
+
+   staged_trust(good_core);
+   unload();
+   CHECK(warn_ln(good_core), "session park: trusted core selection failed");
+
+   /* Cancel restores the selected core before notifying the caller. */
+   CHECK(task_push_load_session_with_core(bad_core, roms2, 2, &info,
+             session_park_reply, NULL),
+          "session park: initial launch was not started");
+   CHECK(wait_for(warning_up, 600),
+         "session park: no Security Warning on initial launch");
+   CHECK(wait_for(is_dummy, 120),
+         "session park: refused launch did not fall back to dummy core");
+   pump(30);
+   CHECK(session_replies == 0, "session park: completed before Cancel");
+   CHECK(!task_content_load_pending(),
+         "session park: dummy fallback did not settle");
+   CHECK(task_content_session_load_pending(),
+         "session park: session load not pending while parked");
+   CHECK(!task_push_load_session_with_core(good_core, roms2, 2, &info,
+             session_park_reply, NULL),
+         "session park: accepted competing session launch while parked");
+   CHECK(!task_push_load_new_core(good_core, NULL, &info,
+             CORE_TYPE_PLAIN, NULL, NULL),
+         "session park: accepted competing core load while parked");
+   check_shown(1, "session park: warning screen did not stay");
+   CHECK(answer(CORE_WARNING_CANCEL), "session park: Cancel not taken");
+   pump(30);
+   CHECK(!warning_up(), "session park: warning stayed after Cancel");
+   CHECK(!task_content_session_load_pending(),
+         "session park: session load still pending after Cancel");
+   CHECK(core_session_pending() == 0,
+         "session park: Cancel leaked pending session");
+   CHECK(path_is_empty(RARCH_PATH_CONTENT), "session park: Cancel left content selected");
+   CHECK(session_replies == 1 && session_reply_failed,
+          "session park: Cancel did not complete with one error");
+   CHECK(session_reply_restored_core,
+         "session park: Cancel callback did not see the restored core");
+
+#ifdef HAVE_NETWORKING
+   session_replies = 0;
+   CHECK(task_push_load_session_with_core(bad_core, roms2, 2, &info,
+             session_park_reply, NULL),
+         "session park: ineligible retry was not queued");
+   CHECK(wait_for(warning_up, 600) && wait_for(is_dummy, 120),
+         "session park: ineligible retry did not park");
+   pump(30);
+   CHECK(netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_SERVER, NULL),
+         "session park: could not enable netplay before Load Once");
+   CHECK(answer(CORE_WARNING_LOAD_ONCE), "session park: ineligible Load Once not taken");
+   pump(30);
+   CHECK(session_replies == 1 && session_reply_failed && session_reply_restored_core
+         && !task_content_load_pending() && !core_session_pending(),
+         "session park: ineligible Load Once did not restore before completing once");
+   netplay_driver_ctl(RARCH_NETPLAY_CTL_DISABLE, NULL);
+#endif
+
+   /* Repeat and choose Load Once: preserves all session ROMs and info */
+   session_replies = 0;
+   CHECK(task_push_load_session_with_core(bad_core, roms2, 2, &info,
+             session_park_reply, NULL),
+          "session park: second launch was not started");
+   CHECK(wait_for(warning_up, 600),
+         "session park: no Security Warning on second launch");
+   CHECK(wait_for(is_dummy, 120),
+         "session park: second refused launch did not fall back to dummy core");
+   pump(30);
+   check_shown(1, "session park: second warning screen did not stay");
+#ifndef _WIN32
+   CHECK(ctime_move(bad_core), "session park: could not change core identity");
+   CHECK(core_warning_choose(CORE_WARNING_LOAD_ONCE),
+          "session park: Load Once before repark not taken");
+   CHECK(wait_for(warning_up, 600),
+          "session park: changed core did not ask again");
+   CHECK(wait_for(is_dummy, 120),
+          "session park: changed core did not fall back to dummy");
+   pump(30);
+   CHECK(!task_content_load_pending() && session_replies == 0,
+          "session park: completed before the new warning was answered");
+   CHECK(answer(CORE_WARNING_CANCEL), "session park: Cancel after repark not taken");
+   pump(30);
+   CHECK(session_replies == 1 && session_reply_failed && session_reply_restored_core
+         && !task_content_load_pending(),
+         "session park: repark Cancel did not restore before completing once");
+   session_replies = 0;
+   CHECK(task_push_load_session_with_core(bad_core, roms2, 2, &info,
+             session_park_reply, NULL),
+         "session park: launch after repark Cancel was not started");
+   CHECK(wait_for(warning_up, 600) && wait_for(is_dummy, 120),
+         "session park: launch after repark Cancel did not park");
+   pump(30);
+#endif
+   session_env_calls = 0;
+   CHECK(core_warning_choose(CORE_WARNING_LOAD_ONCE),
+         "session park: Load Once not taken");
+   CHECK(task_content_session_load_pending(),
+         "session park: session load dropped between Load Once and rerun");
+   CHECK(!task_push_load_session_with_core(good_core, roms2, 2, &info,
+             session_park_reply, NULL),
+         "session park: accepted competing session during queued Load Once");
+   CHECK(wait_for(session_up_ready, 600),
+         "session park: Load Once did not bring up multi-ROM session");
+   CHECK(!task_content_session_load_pending(),
+         "session park: session load still pending after Load Once");
+   CHECK(session_env_calls > 0,
+          "session park: d->info.environ_get was not preserved");
+   CHECK(session_replies == 1 && !session_reply_failed,
+          "session park: Load Once did not complete once successfully");
+   CHECK(core_session_pending() == 2,
+         "session park: Load Once lost session ROM count");
+   CHECK(same_path(core_session_rom(0), roms2[0])
+         && same_path(core_session_rom(1), roms2[1]),
+         "session park: Load Once did not preserve both session ROMs");
+   CHECK(bad_runs(), "session park: untrusted core did not run");
+   CHECK(task_push_load_contentless_core_from_menu(good_core),
+         "session park Close: could not clear Load Once");
+   CHECK(wait_for(is_plain, 600),
+         "session park Close: trusted core did not run");
+   unload();
+   CHECK(warn_ln(good_core), "session park Close: trusted core selection failed");
+   session_park_close(&info, roms2, CMD_EVENT_CLOSE_CONTENT, SESSION_CLOSE_PARKED, false);
+   session_park_close(&info, roms2, CMD_EVENT_CLOSE_CONTENT, SESSION_CLOSE_PARKED, true);
+   session_park_close(&info, roms2, CMD_EVENT_UNLOAD_CORE, SESSION_CLOSE_PARKED, false);
+   CHECK(warn_ln(good_core), "session park Unload: could not restore baseline for Load Once");
+   session_park_close(&info, roms2, CMD_EVENT_UNLOAD_CORE, SESSION_CLOSE_PARKED, true);
+   CHECK(warn_ln(good_core), "session park Close: could not restore baseline");
+   session_park_close(&info, roms2, CMD_EVENT_CLOSE_CONTENT, SESSION_CLOSE_QUEUED, false);
+   CHECK(warn_ln(good_core), "session park Close: could not restore baseline for preload");
+   session_park_close(&info, roms2, CMD_EVENT_CLOSE_CONTENT, SESSION_CLOSE_AFTER_DEINIT, false);
+#else
+   fprintf(stderr, "session-park: not in this build\n");
+#endif
+}
+
 int main(int argc, char *argv[])
 {
    static char env_xdg[400];
@@ -2940,11 +3216,18 @@ int main(int argc, char *argv[])
 #endif
    char cfg_path[300];
    char name[32];
-   char *rarch_argv[8]  = {0};
+   char *rarch_argv[9]  = {0};
    int rarch_argc       = 0;
    const char *mode     = argc > 1 ? argv[1] : "";
    const char *tmp      = getenv("TMPDIR");
    bool startup_dummy   = false;
+   bool cli_session_auto = string_starts_with_size(mode, "cli-session-auto",
+         STRLEN_CONST("cli-session-auto"));
+   bool cli_session_explicit = string_starts_with_size(mode, "cli-session-explicit",
+         STRLEN_CONST("cli-session-explicit"));
+   bool cli_session_cancel = string_is_equal(mode, "cli-session-auto-cancel");
+   bool cli_session_once = string_is_equal(mode, "cli-session-auto-once")
+                        || string_is_equal(mode, "cli-session-explicit-once");
    bool no_menu         = string_is_equal(mode, "null-seed")
                        || string_is_equal(mode, "null-refused")
                        || string_is_equal(mode, "null-load-core")
@@ -3054,7 +3337,8 @@ int main(int argc, char *argv[])
    snprintf(good_core, sizeof(good_core), "%s/good_libretro.%s", cores, ext);
    snprintf(bad_core, sizeof(bad_core), "%s/bad_libretro.%s", cores, ext);
    snprintf(nc_core, sizeof(nc_core), "%s/nc_libretro.%s", cores, ext);
-   if (     !copy_beside(argv[0], "harness_core.so", good_core)
+   if (     !copy_beside(argv[0], (cli_session_auto || cli_session_explicit)
+               ? "harness_core_b.so" : "harness_core.so", good_core)
          || !copy_beside(argv[0], "harness_core_b.so", bad_core)
          || !copy_beside(argv[0], "needs_content_core.so", nc_core))
    {
@@ -3109,6 +3393,8 @@ int main(int argc, char *argv[])
    fprintf(cfg, "rgui_show_start_screen = \"false\"\n");
    fprintf(cfg, "threaded_data_runloop_enable = \"false\"\n");
    fprintf(cfg, "libretro_info_path = \"%s\"\n", dir);
+   if (cli_session_explicit)
+      fprintf(cfg, "multimedia_builtin_mediaplayer_enable = \"true\"\n");
    /* The cores folder, whose cores the core info list holds: the
     * harness cores' but for the startups outside it; the seed modes
     * keep the default, the seed's */
@@ -3154,6 +3440,31 @@ int main(int argc, char *argv[])
       rarch_argv[rarch_argc++] = (char*)"-L";
       rarch_argv[rarch_argc++] = nc_core;
       startup_dummy            = true;
+   }
+   else if (cli_session_auto || cli_session_explicit)
+   {
+      const char *chosen = cli_session_auto ? good_core : bad_core;
+      char trust_path[460];
+      snprintf(game, sizeof(game), "%s/title.%s", dir, cli_session_auto ? "gb" : "wav");
+      snprintf(session_game, sizeof(session_game), "%s/second.%s", dir,
+            cli_session_auto ? "gb" : "wav");
+      write_file(game);
+      write_file(session_game);
+      snprintf(trust_path, sizeof(trust_path), "%s/fixture-trust", dir);
+      if (!detect_info_write(false) || (!(cli_session_once || cli_session_cancel)
+               && !harness_trust_core(trust_path, chosen)))
+      {
+         clean_run();
+         return 1;
+      }
+      if (cli_session_explicit)
+      {
+         rarch_argv[rarch_argc++] = (char*)"-L";
+         rarch_argv[rarch_argc++] = bad_core;
+      }
+      rarch_argv[rarch_argc++] = (char*)"--session";
+      rarch_argv[rarch_argc++] = game;
+      rarch_argv[rarch_argc++] = session_game;
    }
    else if (string_starts_with_size(mode, "cli-detect-",
                STRLEN_CONST("cli-detect-"))
@@ -3307,6 +3618,45 @@ int main(int argc, char *argv[])
          mode_cli_detect_one();
       else if (string_is_equal(mode, "cli-detect-many"))
          mode_cli_detect_many();
+      else if (cli_session_auto || cli_session_explicit)
+      {
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+         const char *chosen = cli_session_auto ? good_core : bad_core;
+         if (cli_session_once || cli_session_cancel)
+         {
+            CHECK(wait_for(warning_up, 120) && is_dummy() && !core_session_pending(),
+                  "CLI session: untrusted startup did not park on the dummy core");
+#ifndef _WIN32
+            if (cli_session_once && cli_session_auto)
+            {
+               CHECK(ctime_move(chosen), "CLI session: core identity did not move");
+               CHECK(core_warning_choose(CORE_WARNING_LOAD_ONCE),
+                     "CLI session: first Load Once not taken");
+               CHECK(wait_for(warning_up, 600) && wait_for(is_dummy, 120)
+                     && !core_session_pending(),
+                     "CLI session: changed core did not park again");
+            }
+#endif
+            CHECK(core_warning_choose(cli_session_cancel
+                     ? CORE_WARNING_CANCEL : CORE_WARNING_LOAD_ONCE),
+                  "CLI session: warning answer not taken");
+         }
+         if (cli_session_cancel)
+         {
+            pump(30);
+            CHECK(is_dummy() && !core_session_pending() && !task_content_load_pending()
+                  && path_is_empty(RARCH_PATH_CONTENT),
+                  "CLI session: Cancel left content selected or a session pending");
+         }
+         else
+            CHECK(wait_for(session_up_ready, 600) && runs(chosen)
+                  && core_session_pending() == 2
+                  && same_path(core_session_rom(0), game)
+                  && same_path(core_session_rom(1), session_game),
+                  "CLI session: the expected core did not run both ROMs");
+         CHECK(!warning_up() && !shown(), "CLI session: warning outlived its answer");
+#endif
+      }
       else if (string_is_equal(mode, "startup-needs-content"))
          mode_startup_needs_content();
       else if (string_is_equal(mode, "startup-moved"))
@@ -3429,6 +3779,8 @@ int main(int argc, char *argv[])
 #else
          fprintf(stderr, "runahead: not in this build\n");
 #endif
+      else if (string_is_equal(mode, "session-park"))
+         mode_session_park();
       else
       {
          fprintf(stderr, "FAIL: mode \"%s\"\n", mode);

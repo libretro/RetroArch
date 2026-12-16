@@ -29,9 +29,13 @@ check: all
 	 grep -vE '^\[(INFO|DEBUG|WARN|ERROR)\]' check.log; rm -f check.log; \
 	 exit $$rc
 
+check-no-menu:
+	@MAKE_ARGS="$(MAKE_ARGS)" ./build.sh no-menu
+	@sh ./check-no-menu.sh
+
 clean:
-	rm -f $(TARGET) harness_core.so harness_core.dll harness_core_noinit.so harness_core_nohw.so harness_core_bx.so \
+	rm -f $(TARGET) no_menu_unload_test harness_core.so harness_core.dll harness_core_noinit.so harness_core_nohw.so harness_core_bx.so \
 	      retroarch_nomain.o harness_main.o \
 	      retroarch_nomain.d harness_main.d
 
-.PHONY: all check clean
+.PHONY: all check check-no-menu clean

@@ -58,9 +58,9 @@ void core_session_refuse_hw_render(void);
 /* Console 0's game loaded: consoles 1+ start loading side by side. */
 void core_session_game_loaded(void);
 
-/* From core_run while a session is pending: brings up the consoles that
- * have landed. True once every console is up; false while one is loading
- * or once the session has failed. */
+/* Advances the session from core_run, or before menu processing while
+ * a staged launch is waiting for bring-up. True when every console is
+ * up; false while one is loading or once the session has failed. */
 bool core_session_poll(void);
 
 /* After a console's SET_GEOMETRY or SET_SYSTEM_AV_INFO: a max past the

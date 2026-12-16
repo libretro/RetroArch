@@ -1191,10 +1191,10 @@ static bool command_ai_service_start(struct command_reply *r)
 }
 #endif
 
-/* Answers @cmd once the content load in progress, or with @next the
- * one the command leads to, is through. */
+/* Answers @cmd once its load or unload is through. With @next, the
+ * menu has yet to start the unload. */
 static bool command_content_reply(command_t *cmd, const char *name,
-      bool next, bool want_core, bool pause)
+      bool next, bool unload, bool pause)
 {
    struct command_reply *r;
    /* a line client is answered too where it asked for a pause, which
@@ -1203,9 +1203,10 @@ static bool command_content_reply(command_t *cmd, const char *name,
          || (!next && !task_content_load_pending())
          || !(r = command_reply_new(name)))
       return true;
-   r->want_core = want_core;
+   r->want_core = !unload;
    r->pause     = pause;
-   task_notify_set(&content_state_get_ptr()->load_notify,
+   task_notify_set(unload ? &content_state_get_ptr()->unload_notify
+                        : &content_state_get_ptr()->load_notify,
          command_reply_done, r);
    command_deferred_take(&r->deferred, cmd);
    return true;
@@ -6150,7 +6151,7 @@ bool command_start_core(command_t *cmd, const char* arg)
 
    if (!task_push_start_current_core(&content_info))
       return false;
-   return command_content_reply(cmd, "START_CORE", false, true, false);
+   return command_content_reply(cmd, "START_CORE", false, false, false);
 }
 
 /* LOAD_CONTENT <core path>|<content path>
@@ -6311,7 +6312,7 @@ bool command_load_content(command_t *cmd, const char* arg)
             content_path, core_path);
       goto end;
    }
-   ret = command_content_reply(cmd, "LOAD_CONTENT", false, true, pause);
+   ret = command_content_reply(cmd, "LOAD_CONTENT", false, false, pause);
 end:
    free(trimmed);
    return ret;
@@ -6348,11 +6349,11 @@ bool command_close_content(command_t *cmd, const char* arg)
    /* the menu unloads the core on a later frame */
    if (!command_event(CMD_EVENT_CLOSE_CONTENT, NULL))
       return false;
-   return command_content_reply(cmd, "CLOSE_CONTENT", true, false, false);
+   return command_content_reply(cmd, "CLOSE_CONTENT", true, true, false);
 #else
    if (!command_event(CMD_EVENT_UNLOAD_CORE, NULL))
       return false;
-   return command_content_reply(cmd, "CLOSE_CONTENT", false, false, false);
+   return command_content_reply(cmd, "CLOSE_CONTENT", false, true, false);
 #endif
 }
 
@@ -6368,7 +6369,7 @@ bool command_unload_core(command_t *cmd, const char* arg)
    if (!command_event(CMD_EVENT_UNLOAD_CORE, NULL))
       return false;
 
-   command_content_reply(cmd, "UNLOAD_CORE", false, false, false);
+   command_content_reply(cmd, "UNLOAD_CORE", false, true, false);
    path_clear(RARCH_PATH_CORE_LAST);
 
 #ifdef HAVE_MENU
