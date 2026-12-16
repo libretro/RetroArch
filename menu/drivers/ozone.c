@@ -863,6 +863,17 @@ struct ozone_handle
       bool focused;
       bool valid;
    } sidebar_ticker;
+   struct
+   {
+      uint64_t start;
+      uint64_t pixel_start;
+      unsigned width;
+      unsigned glyph_width;
+      unsigned context_generation;
+      /* Identity snapshot of title buffers rewritten between frames. */
+      char text[NAME_MAX_LENGTH];
+      bool valid;
+   } header_ticker;
    uint64_t more_ticker_start;
    uint64_t more_ticker_pixel_start;
    struct
@@ -13676,6 +13687,33 @@ static void ozone_render(void *data,
    gfx_thumbnail_flush_requests();
 }
 
+static uint64_t ozone_header_ticker_index(ozone_handle_t *ozone,
+      const gfx_animation_t *p_anim, const char *text, unsigned width, bool smooth)
+{
+   uint64_t index;
+   unsigned glyph_width = ozone->fonts.title.glyph_width;
+   uint64_t delay = smooth ? (uint64_t)glyph_width * 2 : 2;
+   bool changed = !string_is_equal(ozone->header_ticker.text, text);
+   if (changed)
+      strlcpy(ozone->header_ticker.text, text, sizeof(ozone->header_ticker.text));
+   if (changed || !ozone->header_ticker.valid
+         || ozone->header_ticker.width != width
+         || ozone->header_ticker.glyph_width != glyph_width
+         || ozone->header_ticker.context_generation != ozone->context_generation)
+   {
+      ozone->header_ticker.valid = true;
+      ozone->header_ticker.width = width;
+      ozone->header_ticker.glyph_width = glyph_width;
+      ozone->header_ticker.context_generation = ozone->context_generation;
+      ozone->header_ticker.start = p_anim->ticker_idx;
+      ozone->header_ticker.pixel_start = p_anim->ticker_pixel_idx;
+   }
+   index = smooth ? p_anim->ticker_pixel_idx - ozone->header_ticker.pixel_start
+         : p_anim->ticker_idx - ozone->header_ticker.start;
+   /* Hold the beginning for two character steps at the configured speed. */
+   return index > delay ? index - delay : 0;
+}
+
 OZONE_NOINLINE static void ozone_draw_header(
       ozone_handle_t *ozone,
       const uintptr_t *icons_tex,
@@ -13691,6 +13729,9 @@ OZONE_NOINLINE static void ozone_draw_header(
 {
    unsigned video_width  = VIDEO_SCALE_W(video_dims);
    char title[NAME_MAX_LENGTH];
+   const char *title_source = (ozone->flags2 & (OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS
+         | OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS))
+         ? ozone->fullscreen_thumbnail_label : ozone->title;
    gfx_animation_ctx_ticker_t ticker;
    gfx_animation_ctx_ticker_smooth_t ticker_smooth;
    unsigned ticker_x_offset                 = 0;
@@ -13898,7 +13939,10 @@ OZONE_NOINLINE static void ozone_draw_header(
          ? logo_icon_size + ozone->dimensions.entry_icon_padding : 0);
    title_width = (int)video_width - (int)status_row_size - (int)title_x;
    if (title_width <= 0)
+   {
+      ozone->header_ticker.valid = false;
       return;
+   }
 
    show_context = *ozone->title_context
          && ozone->fonts.title.line_height + ozone->fonts.footer.line_height
@@ -13933,13 +13977,12 @@ OZONE_NOINLINE static void ozone_draw_header(
    /* Title */
    if (use_smooth_ticker)
    {
+      ticker_smooth.idx         = ozone_header_ticker_index(ozone, p_anim,
+            title_source, title_width, true);
       ticker_smooth.font        = ozone->fonts.title.font;
       ticker_smooth.selected    = true;
       ticker_smooth.field_width = title_width;
-      ticker_smooth.src_str     = (ozone->flags2 & (OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS
-            | OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS))
-            ? ozone->fullscreen_thumbnail_label
-            : ozone->title;
+      ticker_smooth.src_str     = title_source;
       ticker_smooth.dst_str     = title;
       ticker_smooth.dst_str_len = sizeof(title);
 
@@ -13947,13 +13990,12 @@ OZONE_NOINLINE static void ozone_draw_header(
    }
    else
    {
+      ticker.idx      = ozone_header_ticker_index(ozone, p_anim,
+            title_source, title_width, false);
       ticker.s        = title;
       ticker.s_len    = sizeof(title);
       ticker.len      = title_width / ozone->fonts.title.glyph_width;
-      ticker.str      = (ozone->flags2 & (OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS
-            | OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS))
-            ? ozone->fullscreen_thumbnail_label
-            : ozone->title;
+      ticker.str      = title_source;
       ticker.selected = true;
 
       gfx_animation_ticker(&ticker);
@@ -15360,6 +15402,7 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
     * screensaver and return */
    if (ozone->flags & OZONE_FLAG_SHOW_SCREENSAVER)
    {
+      ozone->header_ticker.valid = false;
       menu_screensaver_frame(ozone->screensaver,
             video_info, p_disp);
       return;
@@ -15483,6 +15526,10 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
             video_info,
             &mymat);
    }
+
+   if (ozone->media.view.statusbars_hidden || ozone->more_open
+         || video_info->menu.msgbox || draw_osk)
+      ozone->header_ticker.valid = false;
 
    /* Sidebar */
    if (ozone->flags & OZONE_FLAG_DRAW_SIDEBAR)

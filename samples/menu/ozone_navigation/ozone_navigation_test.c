@@ -504,6 +504,71 @@ static void check_more(ozone_handle_t *ozone)
       ozone->more_items[i].label = NULL;
 }
 
+static void check_header_ticker(ozone_handle_t *ozone)
+{
+   gfx_animation_t *p_anim = anim_get_ptr();
+   uint64_t saved_idx = p_anim->ticker_idx;
+   uint64_t saved_pixel_idx = p_anim->ticker_pixel_idx;
+   gfx_animation_ctx_ticker_t plain;
+   char source[NAME_MAX_LENGTH] = "Home Console Games and Extended Library";
+   char text[64];
+   memset(ozone, 0, sizeof(*ozone));
+   ozone->fonts.title.glyph_width = 8;
+   p_anim->ticker_idx = 1000;
+   p_anim->ticker_pixel_idx = 10000;
+   plain.idx = ozone_header_ticker_index(ozone, p_anim, source, 80, false);
+   plain.type_enum = TICKER_TYPE_LOOP;
+   plain.spacer = NULL;
+   plain.selected = true;
+   plain.len = 10;
+   plain.str = source;
+   plain.s = text;
+   plain.s_len = sizeof(text);
+   gfx_animation_ticker(&plain);
+   CHECK(strncmp(text, "Home Conso", 10) == 0,
+         "new header text does not start at its beginning");
+   CHECK(!ozone_header_ticker_index(ozone, p_anim, source, 80, true),
+         "new header pixel ticker retains a shared scroll phase");
+   p_anim->ticker_idx++;
+   p_anim->ticker_pixel_idx += 8;
+   CHECK(!ozone_header_ticker_index(ozone, p_anim, source, 80, false)
+         && !ozone_header_ticker_index(ozone, p_anim, source, 80, true),
+         "new header text moves before its beginning can be read");
+   p_anim->ticker_idx += 3;
+   p_anim->ticker_pixel_idx += 24;
+   CHECK(ozone_header_ticker_index(ozone, p_anim, source, 80, false) == 2
+         && ozone_header_ticker_index(ozone, p_anim, source, 80, true) == 16,
+         "unchanged header text does not continue scrolling");
+   strlcpy(source, "Other Console Games and Extended Library", sizeof(source));
+   CHECK(!ozone_header_ticker_index(ozone, p_anim, source, 80, false)
+         && !ozone_header_ticker_index(ozone, p_anim, source, 80, true),
+         "rewriting the same title buffer keeps its previous scroll phase");
+   p_anim->ticker_idx += 4;
+   p_anim->ticker_pixel_idx += 32;
+   CHECK(!ozone_header_ticker_index(ozone, p_anim, source, 96, false),
+         "changing header width keeps an old scroll phase");
+   p_anim->ticker_idx += 4;
+   p_anim->ticker_pixel_idx += 32;
+   ozone->fonts.title.glyph_width = 12;
+   CHECK(!ozone_header_ticker_index(ozone, p_anim, source, 96, true),
+         "changing header font size keeps an old scroll phase");
+   ozone->header_ticker.valid = false;
+   p_anim->ticker_idx += 4;
+   p_anim->ticker_pixel_idx += 48;
+   CHECK(!ozone_header_ticker_index(ozone, p_anim, source, 96, false),
+         "revealing a covered header keeps its previous scroll phase");
+   p_anim->ticker_idx += 4;
+   p_anim->ticker_pixel_idx += 48;
+   ozone->context_generation++;
+   CHECK(!ozone_header_ticker_index(ozone, p_anim, source, 96, false)
+         && !ozone_header_ticker_index(ozone, p_anim, source, 96, true),
+         "a restored video context keeps an old header scroll phase");
+   CHECK(p_anim->ticker_idx == 1020 && p_anim->ticker_pixel_idx == 10192,
+         "header text resets shared ticker counters");
+   p_anim->ticker_idx = saved_idx;
+   p_anim->ticker_pixel_idx = saved_pixel_idx;
+}
+
 static void check_sidebar_ticker(ozone_handle_t *ozone)
 {
    gfx_animation_t *p_anim = anim_get_ptr();
@@ -926,6 +991,7 @@ int main(void)
    check_more_hover(ozone);
    check_more_ticker(ozone);
    check_sidebar_ticker(ozone);
+   check_header_ticker(ozone);
    check_cover_ticker();
    check_primary_fit(ozone);
    check_sidebar_index(ozone);
