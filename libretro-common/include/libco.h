@@ -20,12 +20,11 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-#ifndef LIBCO_H
-#define LIBCO_H
-
-#include <retro_common_api.h>
-
-#ifdef LIBCO_C
+/* Outside the guard: a unity build includes this header before the
+ * backend defines LIBCO_C */
+#if defined(LIBCO_C) && !defined(LIBCO_THREAD_LOCAL)
+  #define LIBCO_THREAD_LOCAL
+  #undef thread_local
   #ifdef LIBCO_MP
     #ifdef _MSC_VER
       #define thread_local __declspec(thread)
@@ -36,6 +35,11 @@
     #define thread_local
   #endif
 #endif
+
+#ifndef LIBCO_H
+#define LIBCO_H
+
+#include <retro_common_api.h>
 
 RETRO_BEGIN_DECLS
 
