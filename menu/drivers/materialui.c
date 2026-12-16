@@ -751,6 +751,7 @@ typedef struct materialui_handle
    float dip_base_unit_size;
    /* Y position of the vertical scroll */
    float scroll_y;
+   float wheel_target; /* Negative for non-wheel animations */
    float content_height;
    float pointer_start_scroll_y;
    float transition_alpha;
@@ -10567,7 +10568,7 @@ static void materialui_scroll_animation_end(void *userdata)
 }
 
 static void materialui_animate_scroll(materialui_handle_t *mui,
-      float scroll_pos, float duration)
+      float scroll_pos, float duration, bool wheel)
 {
    gfx_animation_ctx_entry_t animation_entry;
    struct menu_state *menu_st      = menu_state_get_ptr();
@@ -10594,9 +10595,10 @@ static void materialui_animate_scroll(materialui_handle_t *mui,
    /* Set 'animation active' flag */
    mui->flags                     |= MUI_FLAG_SCROLL_ANIMATION_ACTIVE;
    mui->scroll_animation_selection = menu_st->selection_ptr;
+   mui->wheel_target               = wheel ? scroll_pos : -1.0f;
 
    /* Configure animation */
-   animation_entry.easing_enum     = EASING_IN_OUT_QUAD;
+   animation_entry.easing_enum     = wheel ? EASING_OUT_QUAD : EASING_IN_OUT_QUAD;
    animation_entry.tag             = animation_tag;
    animation_entry.duration        = duration;
    animation_entry.target_value    = scroll_pos;
@@ -10613,7 +10615,7 @@ static void materialui_animate_scroll(materialui_handle_t *mui,
 
 static bool materialui_wheel_scroll(void *data, int notches)
 {
-   float scroll_y_max;
+   float scroll_y_max, base, target;
    materialui_handle_t *mui = (materialui_handle_t*)data;
    gfx_display_t *p_disp    = disp_get_ptr();
 
@@ -10629,14 +10631,21 @@ static bool materialui_wheel_scroll(void *data, int notches)
    scroll_y_max = materialui_get_scroll_y_max(mui, VIDEO_SCALE_H(mui->last_dims),
          p_disp->header_height);
 
-   /* Three rows a notch, a row being about a third of the base
-    * unit. Clamped here because the animation would otherwise
-    * pull towards a target the render loop keeps clamping back. */
-   materialui_animate_scroll(mui,
-         materialui_clamp_scroll(mui->scroll_y
-               + ((float)notches * mui->dip_base_unit_size),
-               scroll_y_max),
-         MUI_ANIM_DURATION_SCROLL);
+   /* Accumulate rapid notches from the pending wheel destination.
+    * Reverse from the visible position so direction changes take
+    * effect immediately, even during a long fling. */
+   base = mui->scroll_y;
+   if ((mui->flags & MUI_FLAG_SCROLL_ANIMATION_ACTIVE) &&
+       mui->wheel_target >= 0.0f &&
+       ((notches > 0 && mui->wheel_target > base) ||
+        (notches < 0 && mui->wheel_target < base)))
+      base = mui->wheel_target;
+
+   target = materialui_clamp_scroll(base + (float)notches * mui->dip_base_unit_size,
+         scroll_y_max);
+   if (!(mui->flags & MUI_FLAG_SCROLL_ANIMATION_ACTIVE) ||
+       target != mui->wheel_target)
+      materialui_animate_scroll(mui, target, MUI_ANIM_DURATION_SCROLL, true);
    return true;
 }
 
@@ -10717,7 +10726,7 @@ static void materialui_navigation_set(void *data, bool scroll)
    materialui_animate_scroll(
          mui,
          materialui_get_scroll(mui, p_disp),
-         (scroll) ? MUI_ANIM_DURATION_SCROLL : 0);
+         (scroll) ? MUI_ANIM_DURATION_SCROLL : 0, false);
 }
 
 static void materialui_list_set_selection(void *data, file_list_t *list)
@@ -10737,7 +10746,7 @@ static void materialui_navigation_clear(void *data, bool pending_push)
    if (!mui)
       return;
    menu_st->entries.begin     = 0;
-   materialui_animate_scroll(mui, 0.0f, MUI_ANIM_DURATION_SCROLL_RESET);
+   materialui_animate_scroll(mui, 0.0f, MUI_ANIM_DURATION_SCROLL_RESET, false);
 }
 
 static void materialui_navigation_set_last(void *data)
@@ -12184,7 +12193,7 @@ static int materialui_pointer_up_swipe_horz_plain_list(
       float limit  = materialui_get_scroll_y_max(mui, height, header_height);
 
       materialui_animate_scroll(mui, materialui_clamp_scroll(target, limit),
-            MUI_ANIM_DURATION_SCROLL);
+            MUI_ANIM_DURATION_SCROLL, false);
    }
 
    return 0;
@@ -12243,7 +12252,7 @@ static int materialui_pointer_up_swipe_horz_default(
             materialui_animate_scroll(
                   mui,
                   mui->pointer_start_scroll_y,
-                  MUI_ANIM_DURATION_SCROLL_RESET);
+                  MUI_ANIM_DURATION_SCROLL_RESET, false);
       }
 
       return ret;
