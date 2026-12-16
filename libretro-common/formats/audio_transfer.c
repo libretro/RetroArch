@@ -164,7 +164,7 @@ static size_t audio_transfer_ogg_page(const uint8_t *buf, size_t size,
  * WAV (rwav)
  *   Does: buffer input; s16 and f32 reads; exact length; seek to any
  *     frame; buffer_tell, hence windowing.  Every format rwav reads:
- *     8-bit unsigned PCM, 16- and 24-bit signed, 32-bit IEEE float,
+ *     8-bit unsigned PCM, 16/24/32-bit signed, 32-bit IEEE float,
  *     G.711 a-law and mu-law at eight bits carrying a logarithmic
  *     sixteen, and the MS and IMA/DVI ADPCM layouts at four bits in
  *     blocks that each restate their predictor.  A
@@ -8015,11 +8015,12 @@ int audio_transfer_read_s16(void *data, enum audio_type_enum type,
             for (i = 0; i < n; i++)
                out[i] = rwav_s24_to_s16(src + i * 3);
          }
-         else if (w->wav.bitspersample == 32) /* IEEE float -> s16 */
+         else if (w->wav.bitspersample == 32)
          {
             for (i = 0; i < n; i++)
-               out[i] = audio_transfer_unit_to_s16(
-                     rwav_f32(src + i * 4));
+               out[i] = w->wav.format == RWAV_FORMAT_PCM
+                     ? rwav_s32_to_s16(src + i * 4)
+                     : audio_transfer_unit_to_s16(rwav_f32(src + i * 4));
          }
          else /* 8-bit unsigned PCM -> signed 16-bit */
          {
@@ -8181,6 +8182,12 @@ int audio_transfer_read_f32(void *data, enum audio_type_enum type,
          {
             for (i = 0; i < n; i++)
                out[i] = rwav_s24_to_float(src + i * 3);
+         }
+         else if (w->wav.bitspersample == 32
+               && w->wav.format == RWAV_FORMAT_PCM)
+         {
+            for (i = 0; i < n; i++)
+               out[i] = rwav_s32_to_float(src + i * 4);
          }
          else if (w->wav.bitspersample == 32)
          {

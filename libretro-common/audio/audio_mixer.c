@@ -483,7 +483,8 @@ static float wav_sample_unit(const rwav_t *wav, const uint8_t *src,
    switch (wav->bitspersample)
    {
       case 32:
-         return rwav_f32(p);
+         return wav->format == RWAV_FORMAT_PCM
+               ? rwav_s32_to_float(p) : rwav_f32(p);
       case 24:
          return rwav_s24_to_float(p);
       case 8:
@@ -628,14 +629,12 @@ static bool wav_to_float(const rwav_t* wav, const uint8_t* src,
     * guaranteed even-aligned. */
    if (wav->bitspersample == 32)
    {
-      /* IEEE-float samples are already in the mixer's own unit scale:
-       * pass them through (duplicating mono), converting nothing -
-       * this is the quantisation-free path float producers target. */
+      /* Preserve float samples; scale integer PCM to the same units. */
       if (wav->numchannels == 1)
       {
          for (i = wav->numsamples; i != 0; i--, src += 4)
          {
-            float sample = rwav_f32(src);
+            float sample = wav_sample_unit(wav, src, 0, 0);
             *f++ = sample;
             *f++ = sample;
          }
@@ -644,8 +643,8 @@ static bool wav_to_float(const rwav_t* wav, const uint8_t* src,
       {
          for (i = wav->numsamples; i != 0; i--, src += 8)
          {
-            *f++ = rwav_f32(src);
-            *f++ = rwav_f32(src + 4);
+            *f++ = wav_sample_unit(wav, src, 0, 0);
+            *f++ = wav_sample_unit(wav, src, 0, 1);
          }
       }
    }
@@ -957,8 +956,10 @@ static bool wav_to_s16(const rwav_t* wav, const uint8_t* src,
          int64_t l = 0, r = 0;
          for (c = 0; c < wav->numchannels; c++)
          {
-            int32_t v = (int32_t)(wav_sample_unit(wav, src, i2, c)
-                  * 32768.0f);
+            int32_t v = wav->format == RWAV_FORMAT_PCM
+                  && wav->bitspersample == 32
+                  ? rwav_s32_to_s16(src + (i2 * wav->numchannels + c) * 4)
+                  : (int32_t)(wav_sample_unit(wav, src, i2, c) * 32768.0f);
             l += (int64_t)v * co[c][0];
             r += (int64_t)v * co[c][1];
          }
@@ -981,7 +982,7 @@ static bool wav_to_s16(const rwav_t* wav, const uint8_t* src,
     * ((u8 - 128) * 256, i.e. the same magnitude as wav_to_float's
     * (u8 - 128) / 128 mapped to full scale - a multiply rather than a
     * shift because the centered value is negative for half the input
-    * range and shifting a negative left is undefined); 24-bit is
+    * range and shifting a negative left is undefined); 24/32-bit PCM is
     * rounded through
     * the shared accessor; mono is duplicated to stereo, matching
     * wav_to_float's channel handling. Only a float source brings float
@@ -990,7 +991,18 @@ static bool wav_to_s16(const rwav_t* wav, const uint8_t* src,
     * src points into the caller's file bytes, so the reads go through
     * rwav.h's accessors: little-endian whatever the host is, and a data
     * chunk is only guaranteed even-aligned. */
-   if (wav->bitspersample == 32)
+   if (wav->bitspersample == 32 && wav->format == RWAV_FORMAT_PCM)
+   {
+      size_t n = wav->numsamples * ((wav->numchannels == 2) ? 2 : 1);
+      for (i = 0; i < n; i++)
+      {
+         int16_t q = rwav_s32_to_s16(src + i * 4);
+         *s++ = q;
+         if (wav->numchannels == 1)
+            *s++ = q;
+      }
+   }
+   else if (wav->bitspersample == 32)
    {
       /* float source on the float-free voice path: the one place a
        * float wav is quantised, rounded and saturated in the float

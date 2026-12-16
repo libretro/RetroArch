@@ -22,7 +22,7 @@
 
 /* rwav -- minimal RIFF WAVE reader.
  *
- * What it implements: WAV files holding integer PCM at 8, 16 or 24
+ * What it implements: WAV files holding integer PCM at 8, 16, 24 or 32
  * bits, IEEE float at 32, G.711 a-law or mu-law at 8, or MS or IMA/DVI
  * ADPCM at 4 - any channel count and sample rate.  The RIFF chunk list
  * is walked, so 'fmt ' and 'data' are found wherever they sit and the
@@ -52,8 +52,8 @@
  * rwav_load and the resumable iterator behind it copy the payload
  * whole into a buffer this file owns, in native memory order where
  * that means anything: unsigned bytes for 8-bit, host-endian int16 for
- * 16-bit, host-endian float words for 32-bit, byte order fixed up from
- * the file's little-endian layout on big-endian hosts.  24-bit is
+ * 16-bit, host-endian integer or float words for 32-bit, with byte order
+ * fixed up on big-endian hosts. 24-bit is
  * handed over packed as the file stores it, three little-endian bytes
  * a sample, since no host type is that wide; rwav.h carries the
  * accessors.  The companded and coded payloads are copied verbatim and
@@ -217,7 +217,7 @@ static enum rwav_state rwav_walk(rwav_t *out, const uint8_t *data,
    {
       case 1:
          out->format = RWAV_FORMAT_PCM;
-         if (bits != 8 && bits != 16 && bits != 24)
+         if (bits != 8 && bits != 16 && bits != 24 && bits != 32)
             return RWAV_ITERATE_ERROR;
          break;
       case 3:
@@ -357,7 +357,7 @@ void rwav_init(rwav_iterator_t* iter, rwav_t* out, const void *s, size_t len)
  * the payload is allocated, which reads as what it is.
  *
  * Which copy an payload gets follows its format, not its sample
- * width.  Sixteen-bit PCM and 32-bit float are little-endian words
+ * width. Sixteen/32-bit PCM and 32-bit float are little-endian words
  * that need assembling into host order; everything else is bytes -
  * eight- and 24-bit PCM the host reads as stored, and the companded
  * and block-coded payloads, which stay coded here and are decoded by
@@ -396,7 +396,7 @@ enum rwav_state rwav_iterate(rwav_iterator_t *iter)
          if (rwav->format == RWAV_FORMAT_PCM
                && rwav->bitspersample == 16)
             iter->step = ITER_COPY_SAMPLES_16;
-         else if (rwav->format == RWAV_FORMAT_FLOAT)
+         else if (rwav->bitspersample == 32)
             iter->step = ITER_COPY_SAMPLES_32;
          else
             iter->step = ITER_COPY_SAMPLES_8;
@@ -1040,6 +1040,8 @@ size_t rwav_decode_s16(const rwav_t *wav, const void *base, size_t frame,
                         (short)(((int)p[c] - 128) * 256);
                else if (wav->bitspersample == 24)
                   out[done * ch + c] = rwav_s24_to_s16(p + c * 3);
+               else if (wav->bitspersample == 32)
+                  out[done * ch + c] = rwav_s32_to_s16(p + c * 4);
                else
                   out[done * ch + c] = rwav_s16(p + c * 2);
                break;

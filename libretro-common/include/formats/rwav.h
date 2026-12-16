@@ -35,7 +35,7 @@ RETRO_BEGIN_DECLS
  * a time so that a reader working straight out of the file's bytes -
  * rather than out of rwav_load's native-order copy - stays correct on a
  * big-endian host and safe where an unaligned load would fault. A data
- * chunk is only guaranteed even-aligned, so a float sample in one is
+ * chunk is only guaranteed even-aligned, so a 32-bit sample in one is
  * not necessarily four-aligned. */
 static INLINE int16_t rwav_s16(const uint8_t *p)
 {
@@ -94,11 +94,32 @@ static INLINE float rwav_s24_to_float(const uint8_t *p)
    return (float)rwav_s24(p) * (1.0f / 8388608.0f);
 }
 
-/* What the samples are, which the width alone no longer says: a-law
- * and mu-law are eight bits like PCM, and ADPCM is four. */
+static INLINE int32_t rwav_s32(const uint8_t *p)
+{
+   uint32_t u = (uint32_t)p[0] | ((uint32_t)p[1] << 8)
+         | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+   return (u & 0x80000000u) ? -(int32_t)(u ^ 0xFFFFFFFFu) - 1 : (int32_t)u;
+}
+
+/* Round toward positive at ties, as rwav_s24_to_s16 does. */
+static INLINE int16_t rwav_s32_to_s16(const uint8_t *p)
+{
+   int32_t v = rwav_s16(p + 2);
+   if (p[1] & 0x80)
+      v++;
+   return (int16_t)(v > 32767 ? 32767 : v);
+}
+
+static INLINE float rwav_s32_to_float(const uint8_t *p)
+{
+   return (float)rwav_s32(p) * (1.0f / 2147483648.0f);
+}
+
+/* Width alone is ambiguous: PCM and float share 32 bits; PCM and
+ * a-law/mu-law share eight. ADPCM uses four. */
 enum rwav_format
 {
-   RWAV_FORMAT_PCM = 0,     /* 8, 16 or 24-bit integer                 */
+   RWAV_FORMAT_PCM = 0,     /* 8, 16, 24 or 32-bit integer             */
    RWAV_FORMAT_FLOAT,       /* 32-bit IEEE                             */
    RWAV_FORMAT_ALAW,        /* G.711 A-law, eight bits in, 16 out      */
    RWAV_FORMAT_MULAW,       /* G.711 mu-law                            */
@@ -108,7 +129,7 @@ enum rwav_format
 
 typedef struct
 {
-   /* bits per sample: 8, 16 and 24 are integer PCM, 32 is IEEE float,
+   /* bits per sample: 8/16/24/32 for integer PCM, 32 for IEEE float,
     * eight for the companded formats and four for ADPCM.  Read
     * 'format' to tell those apart. */
    unsigned int bitspersample;
@@ -179,7 +200,7 @@ enum rwav_state rwav_iterate(rwav_iterator_t *iter);
 /**
  * Loads the entire payload in one go, into a buffer rwav owns and
  * rwav_free releases.  Words are put in host order where the format
- * has any - 16-bit PCM and 32-bit float; 24-bit stays packed as the
+ * has any - 16/32-bit PCM and 32-bit float; 24-bit stays packed as the
  * file stores it, and the companded and block-coded payloads stay
  * coded, there being no host order for a curve or a nibble.  Read
  * those back with rwav_decode_s16, which takes the loaded buffer as

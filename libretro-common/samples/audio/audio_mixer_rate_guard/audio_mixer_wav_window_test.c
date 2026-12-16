@@ -7,6 +7,7 @@
 #include <string.h>
 #include <audio/audio_mixer.h>
 #include <formats/audio.h>
+#include <formats/rwav.h>
 
 static void put16(unsigned char *p, unsigned v)
 { p[0] = (unsigned char)v; p[1] = (unsigned char)(v >> 8); }
@@ -55,6 +56,7 @@ static struct fixture fixture(unsigned format, unsigned bits, unsigned channels)
       }
       else if (bits == 8) *p = (unsigned char)(i*13+31);
       else if (bits == 16) put16(p,(unsigned)(int16_t)((int)i*193-12000));
+      else if (bits == 32) put32(p, (unsigned)((int)i * 1234567 - 70000000));
       else { unsigned v=(unsigned)((int)i*12345-700000); p[0]=(unsigned char)v; p[1]=(unsigned char)(v>>8); p[2]=(unsigned char)(v>>16); }
    }
    return f;
@@ -127,13 +129,17 @@ static void transfer_case(unsigned format, unsigned bits, unsigned channels, boo
 static unsigned finished;
 static void stopped(audio_mixer_sound_t *sound, unsigned reason)
 { (void)sound; if(reason == AUDIO_MIXER_SOUND_FINISHED) finished++; }
-static void mixer_case(bool s16)
+static void mixer_case(bool s16, unsigned bits)
 {
-   struct fixture f=fixture(1,16,2);
+   struct fixture f=fixture(1,bits,2);
    audio_mixer_sound_t *sound;
    audio_mixer_voice_t *voice;
    static float out_f[128]; static int16_t out_i[128];
    unsigned i;
+   if (bits == 32)
+      for (i = 0; i < f.frames * 2; i++)
+         put32(f.data + f.offset + i * 4,
+               (uint32_t)(((int32_t)i * 193 - 12000) * 65536));
    audio_mixer_init(48000); finished=0;
    sound=audio_mixer_load_wav_stream(f.data,f.size); assert(sound);
    audio_mixer_sound_set_avail(sound,f.offset+16*f.unit);
@@ -162,6 +168,142 @@ static void mixer_case(bool s16)
    assert(finished==1);
    audio_mixer_stop(voice); audio_mixer_destroy(sound); audio_mixer_done();
 }
+static int16_t pcm32_reference(uint32_t raw)
+{
+   int64_t v = raw < 0x80000000u ? (int64_t)raw
+         : (int64_t)raw - ((int64_t)1 << 32);
+   int64_t rounded = v + 32768;
+   int64_t q = rounded >= 0 ? rounded / 65536 : -((-rounded + 65535) / 65536);
+   return (int16_t)(q > 32767 ? 32767 : q);
+}
+
+static void pcm32_mix(const struct fixture *f, bool s16,
+      int16_t *out_i, float *out_f)
+{
+   audio_mixer_sound_t *sound = audio_mixer_load_wav(f->data, f->size,
+         "nearest", RESAMPLER_QUALITY_NORMAL, s16);
+   audio_mixer_voice_t *voice;
+   assert(sound);
+   voice = s16 ? audio_mixer_play_s16(sound, false, AUDIO_MIXER_GAIN_UNITY,
+         "nearest", RESAMPLER_QUALITY_NORMAL, NULL)
+         : audio_mixer_play(sound, false, 1.0f,
+         "nearest", RESAMPLER_QUALITY_NORMAL, NULL);
+   assert(voice);
+   memset(out_i, 0, f->frames * 2 * sizeof(*out_i));
+   memset(out_f, 0, f->frames * 2 * sizeof(*out_f));
+   if (s16) audio_mixer_mix_s16(out_i, (unsigned)f->frames, AUDIO_MIXER_GAIN_UNITY, false);
+   else audio_mixer_mix(out_f, (unsigned)f->frames, 1.0f, false);
+   audio_mixer_stop(voice); audio_mixer_destroy(sound);
+}
+
+static void pcm32_case(unsigned channels, unsigned valid)
+{
+   static const uint32_t values[] = {0, 1, 0x7FFF, 0x8000, 0xFFFF,
+      0x10000, 0x7FFFFFFF, 0x80000000, 0x80008000, 0xFFFF0000,
+      0xFFFF7FFF, 0xFFFF8000, 0xFFFFFFFF, 0x12345678, 0xEDCBA988};
+   static int16_t expected[512], got_i[512];
+   static float units[512], got_f[512];
+   static int16_t reference_i[128];
+   static float reference_f[128];
+   struct fixture f = fixture(1, 32, channels);
+   rwav_t parsed, loaded;
+   size_t i, n = f.frames * channels, got;
+   void *x;
+   if (valid)
+   {
+      static const unsigned char suffix[12] =
+         {0,0,0x10,0,0x80,0,0,0xAA,0,0x38,0x9B,0x71};
+      unsigned char *data = (unsigned char*)calloc(1, f.size + 24);
+      assert(data);
+      memcpy(data, f.data, 36);
+      memcpy(data + 60, f.data + 36, f.size - 36);
+      free(f.data); f.data = data; f.size += 24; f.offset += 24;
+      put32(data + 16, 40); put16(data + 20, 0xFFFE);
+      put16(data + 36, 22); put16(data + 38, valid);
+      put32(data + 44, 1); memcpy(data + 48, suffix, 12);
+   }
+   /* Even-aligned file samples need not have native int32 alignment. */
+   f.data = (unsigned char*)realloc(f.data, f.size + 10); assert(f.data);
+   memmove(f.data + f.offset + 2, f.data + f.offset - 8, f.size - f.offset + 8);
+   memcpy(f.data + f.offset - 8, "JUNK", 4);
+   put32(f.data + f.offset - 4, 2);
+   f.data[f.offset] = f.data[f.offset + 1] = 0;
+   f.size += 10; f.offset += 10; put32(f.data + 4, (unsigned)f.size - 8);
+   for (i = 0; i < n; i++)
+   {
+      uint32_t raw = values[i % (sizeof(values) / sizeof(values[0]))];
+      int64_t signed_value;
+      if (valid && valid < 32)
+         raw &= 0xFFFFFFFFu << (32 - valid);
+      signed_value = raw < 0x80000000u ? (int64_t)raw
+            : (int64_t)raw - ((int64_t)1 << 32);
+      put32(f.data + f.offset + i * 4, raw);
+      expected[i] = pcm32_reference(raw);
+      units[i] = (float)((double)signed_value / 2147483648.0);
+      assert(rwav_s32(f.data + f.offset + i * 4) == signed_value);
+   }
+   assert(rwav_parse(&parsed, f.data, f.size) == RWAV_ITERATE_DONE);
+   assert(parsed.format == RWAV_FORMAT_PCM && parsed.bitspersample == 32);
+   assert(parsed.dataoffset == f.offset && parsed.numsamples == f.frames);
+   assert(rwav_decode_s16(&parsed, f.data, 0, f.frames, got_i) == f.frames);
+   assert(!memcmp(expected, got_i, n * sizeof(*expected)));
+   assert(rwav_load(&loaded, f.data, f.size) == RWAV_ITERATE_DONE);
+   for (i = 0; i < n; i++)
+   {
+      int32_t v;
+      memcpy(&v, (const unsigned char*)loaded.samples + i * 4, 4);
+      assert(v == rwav_s32(f.data + f.offset + i * 4));
+   }
+   rwav_free(&loaded);
+   x = audio_transfer_new(AUDIO_TYPE_WAV); assert(x);
+   audio_transfer_set_buffer_ptr(x, AUDIO_TYPE_WAV, f.data, f.size);
+   assert(audio_transfer_start(x, AUDIO_TYPE_WAV));
+   assert(audio_transfer_read_s16(x, AUDIO_TYPE_WAV, got_i, 7, &got)
+         == AUDIO_PROCESS_NEXT && got == 7);
+   assert(!memcmp(expected, got_i, 7 * channels * sizeof(*expected)));
+   assert(audio_transfer_read_f32(x, AUDIO_TYPE_WAV, got_f, f.frames, &got)
+         == AUDIO_PROCESS_NEXT && got == f.frames - 7);
+   assert(!memcmp(units + 7 * channels, got_f, got * channels * sizeof(*units)));
+   assert(audio_transfer_seek(x, AUDIO_TYPE_WAV, 0));
+   assert(audio_transfer_read_f32(x, AUDIO_TYPE_WAV, got_f, f.frames, &got)
+         == AUDIO_PROCESS_NEXT && got == f.frames);
+   assert(!memcmp(units, got_f, n * sizeof(*units)));
+   audio_transfer_free(x, AUDIO_TYPE_WAV);
+   {
+      unsigned s16;
+      audio_mixer_init(48000);
+      for (s16 = 0; s16 < 2; s16++)
+      {
+         pcm32_mix(&f, s16 != 0, got_i, got_f);
+         if (channels <= 2)
+            for (i = 0; i < f.frames * 2; i++)
+            {
+               size_t sample = channels == 1 ? i / 2 : i;
+               if (s16) assert(got_i[i] == expected[sample]);
+               else assert(got_f[i] == units[sample]);
+            }
+         else
+         {
+            struct fixture ref = fixture(s16 ? 1 : 3, s16 ? 16 : 32, channels);
+            for (i = 0; i < n; i++)
+               if (s16) put16(ref.data + ref.offset + i * 2, (uint16_t)expected[i]);
+               else
+               {
+                  uint32_t encoded;
+                  memcpy(&encoded, units + i, 4);
+                  put32(ref.data + ref.offset + i * 4, encoded);
+               }
+            pcm32_mix(&ref, s16 != 0, reference_i, reference_f);
+            if (s16) assert(!memcmp(got_i, reference_i, f.frames * 2 * sizeof(*got_i)));
+            else assert(!memcmp(got_f, reference_f, f.frames * 2 * sizeof(*got_f)));
+            free(ref.data);
+         }
+      }
+      audio_mixer_done();
+   }
+   free(f.data);
+}
+
 int main(void)
 {
    unsigned s16;
@@ -169,10 +311,19 @@ int main(void)
    {
       transfer_case(1,8,1,s16!=0); transfer_case(1,16,2,s16!=0);
       transfer_case(1,24,2,s16!=0); transfer_case(3,32,2,s16!=0);
+      transfer_case(1,32,1,s16!=0); transfer_case(1,32,2,s16!=0);
       transfer_case(6,8,1,s16!=0); transfer_case(7,8,1,s16!=0);
       transfer_case(17,4,1,s16!=0); transfer_case(2,4,1,s16!=0);
-      mixer_case(s16!=0);
+      mixer_case(s16!=0, 16); mixer_case(s16!=0, 32);
    }
+   {
+      static const unsigned valid_bits[] = {0, 16, 20, 24, 32};
+      unsigned ch, v;
+      for (ch = 1; ch <= 8; ch++)
+         for (v = 0; v < sizeof(valid_bits) / sizeof(valid_bits[0]); v++)
+            pcm32_case(ch, valid_bits[v]);
+   }
+   puts("PASS: PCM32 integer boundaries, raw/extensible headers, 1-8 channels, owned payload, mixed reads and float/S16 mixers");
    puts("PASS: WAV-only resident bounds, short allocations, partial PCM/ADPCM, starvation, growth, rewind and float/S16 mixer resume");
    return 0;
 }
