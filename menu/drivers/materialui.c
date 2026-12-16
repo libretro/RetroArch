@@ -10731,6 +10731,16 @@ static void materialui_animate_scroll(materialui_handle_t *mui,
    }
 }
 
+static bool materialui_end_scrollbar_drag(materialui_handle_t *mui)
+{
+   if (!(mui->flags & MUI_FLAG_SCROLLBAR_DRAGGED))
+      return false;
+
+   mui->flags &= ~MUI_FLAG_SCROLLBAR_DRAGGED;
+   gfx_thumbnail_set_stream_delay(mui->thumbnail_stream_delay);
+   return true;
+}
+
 static bool materialui_wheel_scroll(void *data, int notches)
 {
    float scroll_y_max, base, target;
@@ -10748,10 +10758,13 @@ static bool materialui_wheel_scroll(void *data, int notches)
    /* Keep the pressed row under the pointer even before a drag starts.
     * Read live flags since the render snapshot can lag input by a frame.
     * Consume the notch to avoid falling back to a selection change. */
-   if ((mui->flags & MUI_FLAG_SCROLLBAR_DRAGGED)
-         || (menu_state_get_ptr()->input_state.pointer.flags
-            & (MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED)))
+   if (menu_state_get_ptr()->input_state.pointer.flags
+         & (MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED))
       return true;
+
+   /* With the pointer up, a lingering drag means we missed the release.
+    * Restore thumbnail timing and process this same notch. */
+   materialui_end_scrollbar_drag(mui);
 
    scroll_y_max = materialui_get_scroll_y_max(mui, VIDEO_SCALE_H(mui->last_dims),
          p_disp->header_height);
@@ -12199,16 +12212,6 @@ static bool materialui_hidden_list_at(const materialui_handle_t *mui,
          && y >= disp_get_ptr()->header_height
          && y < VIDEO_SCALE_H(mui->last_dims) - VIDEO_SCALE_H(mui->nav_bar_layout_dims)
          && x < VIDEO_SCALE_W(mui->last_dims) - VIDEO_SCALE_W(mui->nav_bar_layout_dims);
-}
-
-static bool materialui_end_scrollbar_drag(materialui_handle_t *mui)
-{
-   if (!(mui->flags & MUI_FLAG_SCROLLBAR_DRAGGED))
-      return false;
-
-   mui->flags &= ~MUI_FLAG_SCROLLBAR_DRAGGED;
-   gfx_thumbnail_set_stream_delay(mui->thumbnail_stream_delay);
-   return true;
 }
 
 /* Pointer down event - used to:

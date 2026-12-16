@@ -868,8 +868,6 @@ int main(int argc,char **argv)
             viewer->flags |= MUI_FLAG_SCROLLBAR_ACTIVE;
       }
       viewer->flags |= MUI_FLAG_SCROLLBAR_DRAGGED;
-      CHECK("scrollbar drag consumes wheel input without directional fallback",
-            materialui_wheel_scroll(viewer, 1));
       gfx_thumbnail_set_stream_delay(MUI_THUMBNAIL_STREAM_DELAY_SCROLLBAR_DRAG);
       materialui_toggle(viewer, false);
       materialui_toggle(viewer, true);
@@ -899,11 +897,20 @@ int main(int argc,char **argv)
             CHECK("wheel cannot start an animation during a list drag",
                   materialui_wheel_scroll(viewer, 1)
                   && !(viewer->flags & MUI_FLAG_SCROLL_ANIMATION_ACTIVE));
+            viewer->flags |= MUI_FLAG_SCROLLBAR_DRAGGED;
+            gfx_thumbnail_set_stream_delay(MUI_THUMBNAIL_STREAM_DELAY_SCROLLBAR_DRAG);
+            CHECK("wheel leaves a held scrollbar in control",
+                  materialui_wheel_scroll(viewer, 1)
+                  && (viewer->flags & MUI_FLAG_SCROLLBAR_DRAGGED)
+                  && !(viewer->flags & MUI_FLAG_SCROLL_ANIMATION_ACTIVE));
             menu_st->input_state.pointer.flags = flags;
             CHECK("first wheel notch after release scrolls one step",
                   materialui_wheel_scroll(viewer, 1)
                   && (viewer->flags & MUI_FLAG_SCROLL_ANIMATION_ACTIVE)
                   && viewer->scroll_target == 96.0f);
+            CHECK("wheel recovers thumbnail timing after a missed scrollbar release",
+                  !(viewer->flags & MUI_FLAG_SCROLLBAR_DRAGGED)
+                  && gfx_thumb_get_ptr()->stream_delay == viewer->thumbnail_stream_delay);
             CHECK("rapid wheel notches accumulate from the pending target",
                   materialui_wheel_scroll(viewer, 1) && viewer->scroll_target == 160.0f);
             CHECK("wheel reversal starts at the visible position",
