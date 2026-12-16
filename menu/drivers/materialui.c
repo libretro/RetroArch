@@ -739,6 +739,7 @@ typedef struct materialui_handle
    unsigned ticker_str_width;
 
    /* Touch feedback animation parameters */
+   uintptr_t touch_feedback_node;
    unsigned touch_feedback_selection;
 
    unsigned thumbnail_width_max;
@@ -5391,6 +5392,7 @@ static void materialui_render(void *data,
                   else if (mui->flags & MUI_FLAG_TOUCH_FEEDBACK_UPDATE_SELECTION)
                   {
                      /* ...apply touch feedback to current entry */
+                     mui->touch_feedback_node = (uintptr_t)node;
                      mui->touch_feedback_selection = (unsigned)i;
 
                      /* ...and if pointer has been held for at least
@@ -7767,7 +7769,7 @@ static void materialui_render_selection_highlight(
 MUI_NOINLINE static void materialui_render_entry_touch_feedback(
       materialui_handle_t *mui,
       gfx_display_t *p_disp, void *userdata,
-      menu_input_t *menu_input,
+      menu_input_t *menu_input, const file_list_t *list,
       unsigned video_dims,
       unsigned header_height, int x_offset,
       size_t current_selection)
@@ -7783,6 +7785,20 @@ MUI_NOINLINE static void materialui_render_entry_touch_feedback(
           &&    (mui->pointer.flags & MENU_INP_PTR_FLG_PRESSED)
           &&  (!(mui->pointer.flags & MENU_INP_PTR_FLG_DRAGGED)));
 
+   /* Sorting can put another entry at the same index mid-fade.
+    * Discard stale feedback before drawing the background or text. */
+   if (mui->touch_feedback_selection == UINT_MAX
+         || (!pointer_active && mui->touch_feedback_alpha <= 0.0f))
+      return;
+   if (!list || mui->touch_feedback_selection >= list->size
+         || (uintptr_t)list->list[mui->touch_feedback_selection].userdata
+               != mui->touch_feedback_node)
+   {
+      mui->touch_feedback_selection = UINT_MAX;
+      mui->touch_feedback_alpha = 0.0f;
+      return;
+   }
+
    /* If pointer is held and stationary, need to check
     * that current pointer selection is valid
     * i.e. user may be touching the header/navigation bar,
@@ -7790,8 +7806,7 @@ MUI_NOINLINE static void materialui_render_entry_touch_feedback(
     * currently selected for feedback animations */
    if (pointer_active)
       pointer_active =
-         (mui->touch_feedback_selection != UINT_MAX)
-         && (mui->touch_feedback_selection == menu_input->ptr)
+         (mui->touch_feedback_selection == menu_input->ptr)
          && ((unsigned)VIDEO_POS_X(pointer_target) >  mui->landscape_optimization.border_width)
          && ((unsigned)VIDEO_POS_X(pointer_target) < video_width - mui->browser_pane_width
                - mui->landscape_optimization.border_width - VIDEO_SCALE_W(mui->nav_bar_layout_dims))
@@ -9452,7 +9467,7 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
 
    /* Draw 'short press' touch feedback highlight */
    materialui_render_entry_touch_feedback(
-         mui, p_disp, userdata, menu_input, VIDEO_SCALE_PACK(video_width,
+         mui, p_disp, userdata, menu_input, list, VIDEO_SCALE_PACK(video_width,
                video_height),
          header_height, list_x_offset, selection);
 

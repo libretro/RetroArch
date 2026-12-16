@@ -627,7 +627,7 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
                   mui->pointer.flags = MENU_INP_PTR_FLG_PRESSED;
                   mui->pointer.press_duration = MENU_INPUT_PRESS_TIME_SHORT / 2;
                   materialui_render_entry_touch_feedback(mui, disp_get_ptr(), NULL,
-                        &menu_st->input_state, VIDEO_SCALE_PACK(1280, 720), header, 0, selected);
+                        &menu_st->input_state, rows, VIDEO_SCALE_PACK(1280, 720), header, 0, selected);
                   mui->pointer = pointer;
                   menu_st->input_state.ptr = hover;
                   MUSIC_REQUIRE(mui->touch_feedback_alpha == 0.0f);
@@ -710,6 +710,26 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
                   MUSIC_REQUIRE(menu_st->selection_ptr == selected);
                   materialui_pointer_up(mui, edge / 2, row_y, hovered,
                         MENU_INPUT_GESTURE_SHORT_PRESS, NULL, &entry, 0);
+                  if (!moved)
+                  {
+                     /* A sort can replace a row while its feedback fades. */
+                     float delta = anim_get_ptr()->delta_time;
+                     bool fading;
+                     anim_get_ptr()->delta_time = 1.0f;
+                     mui->touch_feedback_alpha = 0.75f;
+                     materialui_render_entry_touch_feedback(mui, disp_get_ptr(), NULL,
+                           &menu_st->input_state, rows, VIDEO_SCALE_PACK(1280, 720), header, 0, selected);
+                     fading = mui->touch_feedback_alpha > 0.0f;
+                     rows->list[added].userdata = &row;
+                     rows->list[selected].userdata = replacement;
+                     materialui_render_entry_touch_feedback(mui, disp_get_ptr(), NULL,
+                           &menu_st->input_state, rows, VIDEO_SCALE_PACK(1280, 720), header, 0, selected);
+                     rows->list[added].userdata = replacement;
+                     rows->list[selected].userdata = saved;
+                     anim_get_ptr()->delta_time = delta;
+                     MUSIC_REQUIRE(fading && mui->touch_feedback_alpha == 0.0f);
+                     puts("PASS: fading feedback stays with the original row");
+                  }
                   rows->list[selected].userdata = saved;
                   file_list_pop(rows, NULL);
                   mui->first_onscreen_entry = first;
