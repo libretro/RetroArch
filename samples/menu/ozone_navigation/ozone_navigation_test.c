@@ -134,6 +134,74 @@ static void check_unicode_headers(ozone_handle_t *ozone)
    free(cbs);
 }
 
+static void check_playlist_header_icon(ozone_handle_t *ozone)
+{
+   static const char *paths[] = {
+      "/playlists/NES.lpl", "/playlists/Super NES.lpl", "Super NES.lpl",
+      "/playlists/Hidden.lpl", "/playlists/View.lvw", "", NULL,
+      "/playlists/nes.lpl"
+   };
+   static const uintptr_t expected[] = {1, 2, 2, 3, 3, 3, 3, 3};
+   struct menu_state *menu_st = menu_state_get_ptr();
+   menu_list_t *saved_list = menu_st->entries.list;
+   menu_list_t lists;
+   file_list_t stack;
+   file_list_t *stack_ptr = &stack;
+   struct item_file item;
+   struct item_file categories[2];
+   ozone_node_t nodes[2];
+   gfx_surface_t surfaces[3];
+   size_t i;
+   memset(ozone, 0, sizeof(*ozone));
+   memset(&lists, 0, sizeof(lists));
+   memset(&stack, 0, sizeof(stack));
+   memset(&item, 0, sizeof(item));
+   memset(categories, 0, sizeof(categories));
+   memset(nodes, 0, sizeof(nodes));
+   memset(surfaces, 0, sizeof(surfaces));
+   lists.menu_stack = &stack_ptr;
+   lists.menu_stack_size = 1;
+   stack.list = &item;
+   stack.size = 1;
+   item.type = FILE_TYPE_PLAYLIST_COLLECTION;
+   menu_st->entries.list = &lists;
+   ozone->depth = 2;
+   ozone->categories_selection_ptr = OZONE_SYSTEM_TAB_MAIN;
+   ozone->horizontal_list.list = categories;
+   ozone->horizontal_list.size = ARRAY_SIZE(categories);
+   categories[0].path = "NES.lpl";
+   categories[1].path = "Super NES.lpl";
+   for (i = 0; i < ARRAY_SIZE(nodes); i++)
+   {
+      surfaces[i].handle = i + 1;
+      nodes[i].icon = &surfaces[i];
+      categories[i].userdata = &nodes[i];
+      RHMAP_SET_STR(ozone->playlist_db_node_map, categories[i].path, &nodes[i]);
+   }
+   surfaces[2].handle = 3;
+   ozone->textures[OZONE_TEXTURE_RETROARCH] = &surfaces[2];
+   for (i = 0; i < ARRAY_SIZE(paths); i++)
+   {
+      item.path = (char*)paths[i];
+      ozone->header_icon = 0;
+      ozone_set_header_icon(ozone, OZONE_HEADER_ICON_DYNAMIC);
+      CHECK(ozone->header_icon == expected[i],
+            "playlist header does not resolve its exact basename or fallback");
+   }
+   nodes[0].icon = NULL;
+   item.path = "/playlists/NES.lpl";
+   ozone->header_icon = 0;
+   ozone_set_header_icon(ozone, OZONE_HEADER_ICON_DYNAMIC);
+   CHECK(ozone->header_icon == 3, "missing playlist texture loses fallback");
+   RHMAP_FREE(ozone->playlist_db_node_map);
+   ozone->header_icon = 0;
+   ozone_set_header_icon(ozone, OZONE_HEADER_ICON_DYNAMIC);
+   CHECK(ozone->header_icon == 3 && !ozone->playlist_db_node_map,
+         "empty sidebar lookup loses fallback or allocates a map");
+   menu_st->entries.list = saved_list;
+   memset(ozone, 0, sizeof(*ozone));
+}
+
 static void check_footer_font_refresh(ozone_handle_t *ozone)
 {
    font_renderer_t renderer;
@@ -1139,6 +1207,7 @@ int main(void)
    check_sidebar_ticker(ozone);
    check_header_ticker(ozone);
    check_unicode_headers(ozone);
+   check_playlist_header_icon(ozone);
    check_cover_ticker();
    check_primary_fit(ozone);
    check_sidebar_index(ozone);

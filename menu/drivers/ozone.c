@@ -16002,24 +16002,12 @@ static void ozone_set_header_icon(ozone_handle_t *ozone, uint8_t header_icon)
                && type == FILE_TYPE_PLAYLIST_COLLECTION)
          {
             ozone_node_t *node = NULL;
-            size_t offset      = 0;
 
-            /* Explore views are not present in the horizontal list
-             * (it is built from .lpl files only), and a playlist
-             * hidden from the sidebar is not present either, so the
-             * scan can legitimately run off the end. */
-            for (offset = 0; offset < ozone->horizontal_list.size; offset++)
-            {
-               if (string_ends_with(path, ozone->horizontal_list.list[offset].path))
-                  break;
-            }
-
-            /* A missed match leaves offset == size and must resolve
-             * to no node. */
-            node = (offset < ozone->horizontal_list.size)
-                  ? (ozone_node_t*)file_list_get_userdata_at_offset(
-                        &ozone->horizontal_list, offset)
-                  : NULL;
+            /* The sidebar map owns basename keys. Hidden playlists and
+             * Explore views have no node and use the default icon. */
+            if (ozone->playlist_db_node_map && !string_is_empty(path))
+               node = RHMAP_GET_STR(ozone->playlist_db_node_map,
+                     path_basename_nocompression(path));
 
             if (node && GFX_SURFACE_HANDLE(node->icon))
                ozone->header_icon = GFX_SURFACE_HANDLE(node->icon);
