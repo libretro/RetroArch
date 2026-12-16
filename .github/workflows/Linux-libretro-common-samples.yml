@@ -2601,6 +2601,14 @@ jobs:
           make clean
           make CC="${{ matrix.cc }}" RUNNER="${{ matrix.qemu }} -L ${{ matrix.sysroot }}" check
 
+      - name: Build and run link_cothread_test for ${{ matrix.arch }}
+        shell: bash
+        working-directory: libretro-common/samples/link/link_cothread_test
+        run: |
+          set -euo pipefail
+          make clean
+          make CC="${{ matrix.cc }}" RUNNER="${{ matrix.qemu }} -L ${{ matrix.sysroot }}" check
+
       - name: ccache statistics
         if: ${{ !cancelled() }}
         continue-on-error: true
