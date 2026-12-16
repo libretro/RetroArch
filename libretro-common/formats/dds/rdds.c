@@ -61,6 +61,9 @@
  * R8/RG8/R16/RG16 SNORM use the BC4S/BC5S display bias: zero becomes
  * 128 and absent channels stay neutral. The 8/16-bit minima clamp to
  * -127/-32767; 16-bit samples round to [-127,127] before the 128 bias.
+ * DX10 RGBA8/RGBA16 SNORM bias RGB the same way and clip signed alpha
+ * to [0,1], or force opaque alpha. Premultiplied RGB is restored before
+ * biasing; nonpositive alpha produces neutral RGB in that mode.
  * Legacy DDPF_BUMPDUDV V8U8/V16U16 use the same signed RG preview;
  * only their standard two-channel masks and flags are accepted.
  * Legacy L6V5U5/X8L8V8U8 bump-luminance uses signed U/V as biased R/G
@@ -98,7 +101,7 @@
  * What it does not implement: CPU decoding of mip levels beyond 0,
  * cubemap and volume surfaces, texture arrays, palettised uncompressed
  * formats, other uncompressed DXGI formats (including UINT/SINT,
- * typeless, depth/stencil and remaining SNORM layouts), other legacy
+ * typeless, depth/stencil and video layouts), other legacy
  * bump-map layouts, DX10 uncompressed custom alpha modes, and encoding.
  *
  * NOTE (endianness): on-disk block and header fields use explicit
@@ -1620,7 +1623,7 @@ typedef struct
    int      lum;             /* replicate R -> G,B (DDPF_LUMINANCE)     */
    int      premul;
    int      snorm;         /* 1: signed R/RG; 2: signed RG, unsigned B;
-                            * 3: signed RGB, unsigned A */
+                            * 3: signed RGB, unsigned A; 4: signed RGBA */
    int      xrbias;
    /* Fast byte-shuffle path for 8-bit byte-aligned channels: sh_[rgba]
     * name the source byte index inside a little-endian texel that feeds
@@ -1645,7 +1648,7 @@ typedef struct
    int      packed_float;  /* DXGI 26 (11/11/10) or 67 (RGB9E5) */
    int      premul;
    int      snorm;         /* 1: signed R/RG; 2: signed RG, unsigned B;
-                            * 3: signed RGB, unsigned A */
+                            * 3: signed RGB, unsigned A; 4: signed RGBA */
    int      xrbias;
    uint32_t rmask, gmask, bmask, amask; /* uncompressed only */
 } rdds_info_t;
@@ -1736,6 +1739,15 @@ static bool rdds_dxgi_masks(uint32_t dxgi, rdds_info_t *out)
    out->rgb_bits = 32;
    switch (dxgi)
    {
+      case 31: /* R8G8B8A8_SNORM */
+         out->rmask = 0xFF; out->gmask = 0xFF00;
+         out->bmask = 0xFF0000; out->amask = 0xFF000000u;
+         out->snorm = 4;
+         break;
+      case 13: /* R16G16B16A16_SNORM */
+         out->rgb_bits = 64;
+         out->snorm = 4;
+         break;
       case 26: /* R11G11B10_FLOAT */
       case 67: /* R9G9B9E5_SHAREDEXP */
          out->float_bits = 32;
@@ -2962,6 +2974,41 @@ static INLINE unsigned rdds_snorm_to_8(unsigned raw, unsigned bits)
    return 128u + (unsigned)((value * 127 + 16383) / 32767);
 }
 
+static INLINE unsigned rdds_snorm_restore(unsigned raw, unsigned bits,
+      unsigned alpha)
+{
+   unsigned sign = 1u << (bits - 1), magnitude, amount;
+   int32_t value = raw >= sign ? (int32_t)raw - (int32_t)(sign << 1)
+         : (int32_t)raw;
+   if (!alpha) return 128;
+   if (value < -(int32_t)(sign - 1)) value = -(int32_t)(sign - 1);
+   magnitude = value < 0 ? (unsigned)-value : (unsigned)value;
+   amount = magnitude >= alpha ? 127u : (magnitude * 127u + alpha / 2u) / alpha;
+   return value < 0 ? 128u - amount : 128u + amount;
+}
+
+static INLINE uint32_t rdds_snorm_rgba(unsigned r, unsigned g, unsigned b,
+      unsigned a, unsigned bits, int premul, int opaque, bool supports_rgba)
+{
+   unsigned limit = (1u << (bits - 1)) - 1u;
+   if (opaque) a = limit;
+   else if (a > limit) a = 0;
+   if (premul)
+   {
+      r = rdds_snorm_restore(r, bits, a);
+      g = rdds_snorm_restore(g, bits, a);
+      b = rdds_snorm_restore(b, bits, a);
+   }
+   else
+   {
+      r = rdds_snorm_to_8(r, bits);
+      g = rdds_snorm_to_8(g, bits);
+      b = rdds_snorm_to_8(b, bits);
+   }
+   a = (a * 255u + limit / 2u) / limit;
+   return rdds_pack(r, g, b, a, supports_rgba);
+}
+
 /* XR colour is (code - 384) / 510; divisor is the 2-bit alpha or 3. */
 static INLINE unsigned rdds_xr_to_8(unsigned code, unsigned divisor)
 {
@@ -2979,6 +3026,10 @@ static INLINE uint32_t rdds_decode_one(uint32_t px,
       const rdds_rgba_masks_t *m, bool supports_rgba)
 {
    unsigned r, g, b, a;
+   if (m->snorm == 4)
+      return rdds_snorm_rgba((px >> m->rs) & m->rmax,
+            (px >> m->gs) & m->gmax, (px >> m->bs) & m->bmax,
+            (px >> m->as) & m->amax, 8, m->premul, !m->ab, supports_rgba);
    if (m->snorm)
    {
       r = rdds_snorm_to_8((px >> m->rs) & m->rmax, m->rb);
@@ -3064,6 +3115,7 @@ static void rdds_rows_uncompressed(const rdds_info_t *info,
    if (info->rgb_bits == 64)
    {
       int opaque = info->opaque;
+      int signed_rgba = (info->snorm == 4);
       for (y = y0; y < y1; y++)
       {
          const uint8_t *p = data + off + (size_t)y * pitch;
@@ -3073,6 +3125,12 @@ static void rdds_rows_uncompressed(const rdds_info_t *info,
             uint32_t rg = rdds_rd32(p), ba = rdds_rd32(p + 4);
             unsigned r = rg & 0xFFFF, g = rg >> 16, b = ba & 0xFFFF;
             unsigned a = opaque ? 65535u : ba >> 16;
+            if (signed_rgba)
+            {
+               o[x] = rdds_snorm_rgba(r, g, b, ba >> 16, 16, premul,
+                     opaque, supports_rgba);
+               continue;
+            }
             if (premul)
             {
                r = rdds_unpremul(r, a);

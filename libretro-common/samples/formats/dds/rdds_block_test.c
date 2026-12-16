@@ -1276,7 +1276,7 @@ static int check_rgba16(void)
             put32(dds + 80, 0x40); /* Mask-described 64bpp is unsupported. */
             put32(dds + 88, 64);
             break;
-         case 10: put32(dds + 128, 13); break; /* SNORM is distinct. */
+         case 10: put32(dds + 128, 14); break; /* SINT is distinct. */
          default:
             put32(dds + 8, mode == 11 ? 0x1007 : 0x81007);
             put32(dds + 20, 0xFFFFFFFFu);
@@ -1549,7 +1549,7 @@ static int check_half_rgba(void)
          case 5: put32(dds + 140, 2); break;
          case 6: put32(dds + 144, 4); break;
          case 7: put32(dds + 128, 9); break;
-         case 8: put32(dds + 128, 13); break;
+         case 8: put32(dds + 128, 14); break;
          default:
             put32(dds + 8, mode == 9 ? 0x1007 : 0x81007);
             put32(dds + 20, 0xFFFFFFFFu);
@@ -2041,6 +2041,139 @@ static int check_signed_rgb10(void)
    return !bad;
 }
 
+static const unsigned snorm_alpha_edges[] = {
+   0, 1, 2, 127, 128, 255, 256, 16383, 16384, 32766, 32767, 32768, 65534, 65535
+};
+
+static void snorm_rgba_codes(unsigned value, unsigned wide, unsigned set,
+      unsigned raw[4])
+{
+   if (!wide)
+   {
+      raw[0] = value & 255; raw[1] = (raw[0] + 17) & 255;
+      raw[2] = 255 - raw[0]; raw[3] = value >> 8;
+   }
+   else
+   {
+      raw[0] = value; raw[1] = 65535 - value; raw[2] = (value + 257) & 65535;
+      raw[3] = set < sizeof(snorm_alpha_edges) / sizeof(snorm_alpha_edges[0])
+            ? snorm_alpha_edges[set] : value;
+   }
+}
+
+static uint32_t snorm_rgba_reference(const unsigned raw[4], unsigned bits,
+      unsigned mode, unsigned order)
+{
+   unsigned limit = (1u << (bits - 1)) - 1, c;
+   unsigned a = mode == 3 ? limit : (raw[3] <= limit ? raw[3] : 0);
+   unsigned alpha = (unsigned)((double)a * 255.0 / limit + 0.5);
+   uint32_t result = (uint32_t)alpha << 24;
+   for (c = 0; c < 3; c++)
+   {
+      int v = raw[c] > limit ? (int)raw[c] - (1 << bits) : (int)raw[c];
+      int rounded;
+      double scaled;
+      if (v < -(int)limit) v = -(int)limit;
+      scaled = mode == 2 ? (a ? (double)v * 127.0 / a : 0.0)
+            : (double)v * 127.0 / limit;
+      if (scaled < -127.0) scaled = -127.0;
+      if (scaled > 127.0) scaled = 127.0;
+      rounded = scaled < 0.0 ? -(int)(-scaled + 0.5) : (int)(scaled + 0.5);
+      result |= (uint32_t)(rounded + 128) << ((order ? c : 2 - c) * 8);
+   }
+   return result;
+}
+
+static int check_snorm_rgba(void)
+{
+   static const uint32_t formats[][6] = {
+      {32,0x41,0xFF,0xFF00,0xFF0000,0xFF000000u}, {64,0x40,0,0,0,0}
+   };
+   unsigned f, set, mode, order, value, bad = 0;
+   for (f = 0; f < 2; f++)
+      for (set = 0; set < (f ? sizeof(snorm_alpha_edges) / sizeof(snorm_alpha_edges[0]) + 1 : 1); set++)
+      {
+         size_t len;
+         unsigned bytes = f ? 8 : 4, pitch = 256 * bytes + 3;
+         uint8_t *legacy = make_uncompressed(256, 256, formats[f], 3, &len);
+         if (!legacy) exit(2);
+         for (value = 0; value < 65536; value++)
+         {
+            unsigned raw[4], c;
+            uint8_t *p = legacy + 128 + (value / 256) * pitch + (value % 256) * bytes;
+            snorm_rgba_codes(value, f, set, raw);
+            for (c = 0; c < 4; c++)
+            {
+               p[c * (f ? 2 : 1)] = (uint8_t)raw[c];
+               if (f) p[c * 2 + 1] = (uint8_t)(raw[c] >> 8);
+            }
+         }
+         for (mode = 0; mode < 4; mode++)
+         {
+            uint8_t *dds = make_dx10(legacy, len, f ? 13 : 31, mode);
+            for (order = 0; order < 2; order++)
+            {
+               unsigned w, h;
+               uint32_t *got = decode_image(dds, len + 20 - 3, order != 0, &w, &h);
+               if (!got || w != 256 || h != 256) bad++;
+               else
+                  for (value = 0; value < 65536; value++)
+                  {
+                     unsigned raw[4];
+                     uint32_t want;
+                     snorm_rgba_codes(value, f, set, raw);
+                     want = snorm_rgba_reference(raw, f ? 16 : 8, mode, order);
+                     if (got[value] != want) bad++;
+                  }
+               free(got);
+            }
+            {
+               unsigned w, h;
+               uint32_t *got = decode_image(dds, len + 20 - 4, true, &w, &h);
+               if (got) bad++;
+               free(got);
+            }
+            free(dds);
+         }
+         free(legacy);
+      }
+   for (f = 0; f < 2; f++)
+      for (mode = 0; mode < 12; mode++)
+      {
+         size_t len;
+         unsigned w, h, bytes = f ? 8 : 4;
+         uint8_t *legacy = make_uncompressed(3, 3, formats[f], 0, &len);
+         uint8_t *dds = make_dx10(legacy, len, f ? 13 : 31, 0);
+         uint32_t *got;
+         switch (mode)
+         {
+            case 0: put32(dds + 20, 0); break;
+            case 1: put32(dds + 20, 3 * bytes - 1); break;
+            case 2: put32(dds + 20, 0xFFFFFFFFu); break;
+            case 3: put32(dds + 132, 2); break;
+            case 4: put32(dds + 136, 4); break;
+            case 5: put32(dds + 140, 2); break;
+            case 6: put32(dds + 144, 4); break;
+            case 7: put32(dds + 128, f ? 12 : 30); break;
+            case 8: put32(dds + 128, f ? 9 : 27); break;
+            case 9:
+               put32(dds + 16, 0xFFFFFFFFu / bytes + 1u);
+               put32(dds + 12, 1); put32(dds + 8, 0x1007);
+               break;
+            default:
+               put32(dds + 8, mode == 10 ? 0x1007 : 0x81007);
+               put32(dds + 20, 0xFFFFFFFFu);
+               break;
+         }
+         got = decode_image(dds, len + 20, true, &w, &h);
+         if ((mode < 10 && got) || (mode >= 10 && !got)) bad++;
+         free(got); free(dds); free(legacy);
+      }
+   printf("  %s: RGBA8/RGBA16 SNORM, all component codes and alpha boundaries: %u failures\n",
+         bad ? "FAIL" : "ok", bad);
+   return !bad;
+}
+
 int main(void)
 {
    uint8_t out[64];
@@ -2204,6 +2337,7 @@ int main(void)
    ok &= check_packed_floats();
    ok &= check_bump_luminance();
    ok &= check_signed_rgb10();
+   ok &= check_snorm_rgba();
    printf(ok ? "rdds blocks: ok\n" : "rdds blocks: FAILED\n");
    return ok ? 0 : 1;
 }
