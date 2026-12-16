@@ -1110,6 +1110,11 @@ int main(int argc,char **argv)
             {
                CHECK("append movie during scrollbar drag",
                      file_list_append(list, "later.mp4", "", FILE_TYPE_MOVIE, 0, 0));
+               if (failures)
+               {
+                  main_exit(NULL);
+                  return 1;
+               }
                materialui_list_insert(viewer, list, "later.mp4", "", "",
                      list->size - 1, FILE_TYPE_MOVIE);
                CHECK("appending preserves scrollbar capture and thumbnail throttling",
@@ -1128,7 +1133,35 @@ int main(int argc,char **argv)
                   materialui_abs_float(expected - (float)grab_y) <= 1.0f);
             if (edge == 0)
             {
+               unsigned added = (unsigned)list->size - 1;
+               materialui_node_t *row = (materialui_node_t*)list->list[added].userdata;
+               size_t selection = menu_st->selection_ptr;
+               menu_entry_t movie = {0};
+               CHECK("appended movie has a layout node", row != NULL);
+               if (!row)
+               {
+                  main_exit(NULL);
+                  return 1;
+               }
+               movie.type = FILE_TYPE_MOVIE;
+               row->x = 0;
+               row->y = viewer->scroll_y + grab_y - header - 20;
+               row->entry_width = 1280;
+               row->entry_height = 40;
+               CHECK("new movie is under the release point",
+                     materialui_pointer_on_row(viewer->scroll_y, list, added, 320, grab_y, header));
+               menu_st->input_state.pointer.y_accel = 8.0f;
+               materialui_pointer_up(viewer, 320, grab_y, added,
+                     MENU_INPUT_GESTURE_SHORT_PRESS, NULL, &movie, 0);
+               CHECK("scrollbar release over an appended movie stops drift without opening it",
+                     !(viewer->flags & MUI_FLAG_SCROLLBAR_DRAGGED)
+                     && !viewer->pointer_press_active && !test_showing(viewer)
+                     && menu_st->selection_ptr == selection && !viewer->transition_alpha_lock
+                     && menu_st->input_state.pointer.y_accel == 0.0f
+                     && gfx_thumb_get_ptr()->stream_delay == viewer->thumbnail_stream_delay);
                file_list_pop(list, NULL);
+               materialui_pointer_down(viewer, viewer->scrollbar.x, grab_y, 0, NULL, NULL, 0);
+               CHECK("scrollbar can be grabbed again", viewer->flags & MUI_FLAG_SCROLLBAR_DRAGGED);
                /* Simulate a lost release followed by a fresh list press. */
                materialui_pointer_down(viewer, 320, header + 20, 0, NULL, NULL, 0);
                CHECK("new press after a lost release restores thumbnail timing",
