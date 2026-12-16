@@ -46,7 +46,9 @@
  * (raac_set_channel_order); no downmix is applied. ADTS header parsing
  * is provided by raac_adts_parse; LOAS/LATM parsing is provided by
  * raac_open_loas/raac_loas_parse. Standalone ADTS and LOAS playback is
- * implemented by audio_transfer in <formats/audio.h>. Not decoded
+ * implemented by audio_transfer in <formats/audio.h>, including protected
+ * ADTS header and payload CRC validation before PCM emission. The separate
+ * SBR extension CRC is skipped. Not decoded
  * (open or decode fails cleanly): other object types (Main, SSR, LTP)
  * and the 960-sample frame length with SBR.
  */
@@ -94,6 +96,16 @@ int raac_loas_parse(raac_t *a, const uint8_t *frame, size_t size,
  * bytes consumed within the span. No input bytes are retained. */
 int raac_decode_bits(raac_t *a, const uint8_t *pkt, size_t size,
       size_t bit_offset, size_t bit_count);
+
+/* Decode a raw AAC block and compute its ADTS syntax-selective CRC-16.
+ * For a single-block protected frame, header points to its seven fixed/
+ * variable header bytes. For a block in a multi-block frame, pass NULL.
+ * On success *crc is the computed checksum; the framing layer compares
+ * it with the stored word before emitting PCM. PCM/return values follow
+ * raac_decode. No bytes are retained. Unprotected/raw/container paths
+ * can use raac_decode without paying for CRC computation. */
+int raac_decode_adts_crc(raac_t *a, const uint8_t *pkt, size_t size,
+      const uint8_t header[7], uint16_t *crc);
 
 /* Open from the first ADTS header and, for channel configuration 0,
  * its leading PCE. Leading DSE/FIL metadata may precede the PCE, but

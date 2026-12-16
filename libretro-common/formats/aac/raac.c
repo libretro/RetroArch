@@ -36,7 +36,8 @@
  * channel configurations 1 through 7 and configuration 0 with an
  * ASC or initial ADTS PCE (up to eight output channels, interleaved in element
  * transmission order or WAVE order), HE-AAC SBR and parametric
- * stereo, ADTS header parsing and multi-block header CRC verification,
+ * stereo, ADTS header parsing, multi-block header CRC verification and
+ * syntax-selective payload CRC computation for protected ADTS decoding,
  * single-stream LOAS/LATM framing (versions 0/1, up to 64 subframes),
  * explicit as well as indexed sampling
  * frequencies, M/S and intensity stereo, PNS, TNS, coupling channel
@@ -46,7 +47,8 @@
  * pipeline.
  *
  * What it does not implement: other object types (Main, SSR, LTP -
- * refused at open) or downmixing. LATM refuses version A, multiple or
+ * refused at open), downmixing or SBR extension CRC verification (the
+ * separate SBR checksum is skipped). LATM refuses version A, multiple or
  * asynchronous programs/layers, frameLengthType other than 0,
  * configuration CRCs and changes to the audio configuration. Raw LATM
  * without LOAS sync framing is not a standalone input format here.
@@ -2684,7 +2686,8 @@ static int raac_decode_sce(raac_t *a, raac_bits *b, raac_ch *c)
    return 0;
 }
 
-static int raac_decode_cpe(raac_t *a, raac_bits *b, raac_ch *l, raac_ch *r)
+static int raac_decode_cpe(raac_t *a, raac_bits *b, raac_ch *l, raac_ch *r,
+      size_t *right_start)
 {
    uint8_t  ms_used[RAAC_MAX_WIN][RAAC_MAX_SFB];
    int      ms_mask = 0;
@@ -2710,6 +2713,7 @@ static int raac_decode_cpe(raac_t *a, raac_bits *b, raac_ch *l, raac_ch *r)
    }
    if (raac_decode_ics(a, b, l, common) < 0)
       return -1;
+   if (right_start) *right_start = b->pos;
    if (raac_decode_ics(a, b, r, common) < 0)
       return -1;
    raac_pns(a, l);
@@ -6522,6 +6526,29 @@ int raac_adts_parse(const uint8_t *buf, size_t size, raac_adts_t *h)
    return 0;
 }
 
+/* ADTS CRC-16 (8005, initial FFFF). Channel regions are limited to
+ * 192/128 bits and padded with zero bits when the element is shorter.
+ * DSE and PCE regions have their full syntax length. Element id bits,
+ * fill elements, END and raw-block alignment are outside the checksum. */
+static uint16_t raac_crc_region(uint16_t crc, const raac_bits *b,
+      size_t start, size_t end, unsigned limit)
+{
+   size_t count = limit ? limit : end - start;
+   size_t i;
+   for (i = 0; i < count; i++)
+   {
+      unsigned input = 0, high;
+      if (i < end - start)
+      {
+         size_t at = b->offset + start + i;
+         input = (b->buf[at >> 3] >> (7 - (at & 7))) & 1;
+      }
+      high = (crc >> 15) ^ input;
+      crc = (uint16_t)((crc << 1) ^ (high ? 0x8005u : 0));
+   }
+   return crc;
+}
+
 static int raac_adts_crc(const uint8_t *frame, size_t size, const raac_adts_t *header)
 {
    uint16_t crc = 0xffff;
@@ -6621,6 +6648,7 @@ raac_t *raac_open_adts(const uint8_t *frame, size_t size)
  * throughout with no intermediate quantisation. */
 static int raac_decode_frame(raac_t *a, const uint8_t *pkt, size_t size,
       size_t bit_offset, size_t bit_count,
+      uint16_t *crc,
       float pcm[RAAC_MAX_CH][RAAC_FRAME])
 {
    raac_bits b;
@@ -6648,6 +6676,7 @@ static int raac_decode_frame(raac_t *a, const uint8_t *pkt, size_t size,
    while (!done)
    {
       unsigned id = raac_getbits(&b, 3);
+      size_t start = b.pos, second = 0;
       if (b.err)
          return -1;
       switch (id)
@@ -6680,7 +6709,8 @@ static int raac_decode_frame(raac_t *a, const uint8_t *pkt, size_t size,
             if (next + 2 > a->channels || index + 2 > a->channels
                   || got[index] || got[index + 1])
                return -1;
-            if (raac_decode_cpe(a, &b, &a->ch[index], &a->ch[index + 1]) < 0)
+            if (raac_decode_cpe(a, &b, &a->ch[index], &a->ch[index + 1],
+                     crc ? &second : NULL) < 0)
                return -1;
             etab[n_elems].kind = 1;
             etab[n_elems].tag  = (uint8_t)tag;
@@ -6789,8 +6819,19 @@ static int raac_decode_frame(raac_t *a, const uint8_t *pkt, size_t size,
          default:
             return -1;
       }
-      if (b.pos > b.bits)
+      if (b.err || b.pos > b.bits)
          return -1;
+      if (crc)
+      {
+         if (id <= 3)
+         {
+            *crc = raac_crc_region(*crc, &b, start, b.pos, 192);
+            if (id == 1)
+               *crc = raac_crc_region(*crc, &b, second, b.pos, 128);
+         }
+         else if (id == 4 || id == 5)
+            *crc = raac_crc_region(*crc, &b, start, b.pos, 0);
+      }
    }
    a->used = (b.pos + 7) >> 3;
 
@@ -6955,14 +6996,17 @@ static RAAC_NOINLINE int raac_upsample_frame(raac_t *a)
    return (int)(a->frame_len * 2);
 }
 
-int raac_decode_bits(raac_t *a, const uint8_t *pkt, size_t size,
-      size_t bit_offset, size_t bit_count)
+static int raac_decode_bits_crc(raac_t *a, const uint8_t *pkt, size_t size,
+      size_t bit_offset, size_t bit_count, uint16_t *crc)
 {
    int ret;
    if (!a || size > ((size_t)-1) / 8 || bit_offset > size * 8 ||
        bit_count > size * 8 - bit_offset)
+   {
+      if (a) a->used = 0;
       return -1;
-   if ((ret = raac_decode_frame(a, pkt, size, bit_offset, bit_count, a->pcm)) < 0)
+   }
+   if ((ret = raac_decode_frame(a, pkt, size, bit_offset, bit_count, crc, a->pcm)) < 0)
       return ret;
    if (a->pce_layout && a->channel_order == RAAC_ORDER_STREAM)
       memcpy(a->out_map, a->stream_map, sizeof(a->out_map));
@@ -6971,9 +7015,37 @@ int raac_decode_bits(raac_t *a, const uint8_t *pkt, size_t size,
    return ret;
 }
 
+int raac_decode_bits(raac_t *a, const uint8_t *pkt, size_t size,
+      size_t bit_offset, size_t bit_count)
+{
+   return raac_decode_bits_crc(a, pkt, size, bit_offset, bit_count, NULL);
+}
+
+int raac_decode_adts_crc(raac_t *a, const uint8_t *pkt, size_t size,
+      const uint8_t header[7], uint16_t *crc)
+{
+   if (!crc || size > ((size_t)-1) / 8)
+   {
+      if (a) a->used = 0;
+      return -1;
+   }
+   *crc = 0xffff;
+   if (header)
+   {
+      raac_bits bits;
+      raac_bits_init(&bits, header, 7);
+      *crc = raac_crc_region(*crc, &bits, 0, 56, 0);
+   }
+   return raac_decode_bits_crc(a, pkt, size, 0, size * 8, crc);
+}
+
 int raac_decode(raac_t *a, const uint8_t *pkt, size_t size)
 {
-   if (size > ((size_t)-1) / 8) return -1;
+   if (size > ((size_t)-1) / 8)
+   {
+      if (a) a->used = 0;
+      return -1;
+   }
    return raac_decode_bits(a, pkt, size, 0, size * 8);
 }
 

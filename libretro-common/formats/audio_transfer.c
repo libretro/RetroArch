@@ -471,6 +471,8 @@ static size_t audio_transfer_ogg_page(const uint8_t *buf, size_t size,
  *     audible.  The bands the encoder chose
  *     to substitute are the ones that differ, so tonal material
  *     barely moves and noise-like material moves a lot.
+ *     SBR noise and PS decorrelation histories can also differ after
+ *     a nonzero seek's finite preroll; rewind reconstructs them exactly.
  *
  *     Reports a length only from an MP4 or a Matroska, which declare
  *     one - though a Matroska's
@@ -492,8 +494,11 @@ static size_t audio_transfer_ogg_page(const uint8_t *buf, size_t size,
  *     It decodes all one to four raw_data_blocks per ADTS frame,
  *     including protected-frame positions and inter-block CRC words.
  *     Independent CRCs on protected multi-block headers are verified.
- *     Raw-block CRCs and the combined header/payload CRC of single-block
- *     frames are skipped, not verified.
+ *     Each protected raw block's syntax-selective CRC, or the combined
+ *     header/payload CRC for a single-block frame, is checked before
+ *     exposing its PCM. Skipped access units during fast seek are not
+ *     decoded or payload-checked. SBR's separate extension CRC remains
+ *     skipped; it is distinct from the ADTS checksum.
  *     Beyond that the scope is raac's: the AAC-LC core (no
  *     Main/SSR/LTP) with raac's SBR upsampling path, whose doubled
  *     frame length and output rate this arm follows via
@@ -1933,6 +1938,7 @@ struct audio_transfer_aac
    unsigned    adts_blocks;
    unsigned    adts_index;
    unsigned    adts_crc;
+   unsigned    adts_protected;
    int         adts_resync;
    uint8_t     adts_asc[2];
    int         loas;
@@ -6655,6 +6661,7 @@ static int audio_transfer_aac_adts(struct audio_transfer_aac *ac,
          return 2;
       }
       base = pos + header.header_size;
+      ac->adts_protected = header.header_size > 7;
       ac->adts_crc = header.header_size > 9 ? 2 : 0;
       if (ac->adts_crc)
       {
@@ -7016,6 +7023,15 @@ static int audio_transfer_aac_fill(struct audio_transfer_aac *ac)
                ac->loas_frame.bit_offset[index], ac->loas_frame.bit_count[index]);
          if (r >= 0 && raac_last_size(ac->handle) * 8 !=
                ac->loas_frame.bit_count[index]) return -1;
+      }
+      else if (ac->adts && ac->adts_protected)
+      {
+         uint16_t crc;
+         const uint8_t *header = ac->adts_crc ? NULL : pdata - 9;
+         const uint8_t *stored = ac->adts_crc ? pdata + plen : pdata - 2;
+         r = raac_decode_adts_crc(ac->handle, pdata, plen, header, &crc);
+         if (r >= 0 && crc != ((unsigned)stored[0] << 8 | stored[1]))
+            return -1;
       }
       else
          r = raac_decode(ac->handle, pdata, plen);

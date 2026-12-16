@@ -33,6 +33,13 @@ def fix_header_crc(frame, at=0):
         frame[end - 2:end] = header_crc(frame[at:end - 2]).to_bytes(2, "big")
 
 
+def with_payload_crc(binary, root, data):
+    path = root / 'crc-repack.aac'
+    path.write_bytes(data)
+    run(binary, '--fix-crc', str(path), str(path))
+    return path.read_bytes()
+
+
 def pce_prefix(config, reverse=False):
     front = [(0, 0)] if config == 1 else [(1, 0)] if config == 2 else [(0, 0), (1, 0)]
     side = [(1, 1)] if config == 7 else []
@@ -86,8 +93,8 @@ def repack(data, blocks, protected, prefix=b"", channel_config=None):
                 payload.extend(b"\0\0")
         if protected:
             header[1] &= 0xfe
-            # AAC-block/combined CRCs remain unverified; fill only the
-            # independently checkable multi-block header CRC below.
+            # The test driver fills these syntax-selective payload CRC
+            # placeholders after constructing the complete transport.
             header.extend(positions + b"\0\0")
         length = len(header) + len(payload)
         assert length < 8192
@@ -148,10 +155,12 @@ def main():
                 for protected in (False, True):
                     merged = root / f"{config}-{blocks}-{int(protected)}.aac"
                     merged.write_bytes(repack(stream.read_bytes(), blocks, protected))
+                    if protected:
+                        run(binary, '--fix-crc', str(merged), str(merged))
                     run(binary, str(stream), str(actual), str(channels), str(config), str(merged))
                     assert samples(actual) == left
                     print(f"PASS ADTS {layout}: {blocks} blocks, CRC framing {protected}", flush=True)
-            protected = bytearray(repack(stream.read_bytes(), 4, True))
+            protected = bytearray(with_payload_crc(binary, root, repack(stream.read_bytes(), 4, True)))
             unprotected = bytearray(repack(stream.read_bytes(), 4, False))
             zero_position, large_position = protected[:], protected[:]
             zero_position[7:9] = b"\0\0"
@@ -191,7 +200,7 @@ def main():
                 at = offsets[split]
                 dirty.write_bytes(clean[:at] + junk + clean[at:])
                 run(binary, "--resync", str(stream), str(dirty), str(split))
-            compound = repack(clean, 4, True)
+            compound = with_payload_crc(binary, root, repack(clean, 4, True))
             at = 0
             for _ in range(2):
                 at += ((compound[at + 3] & 3) << 11) | (compound[at + 4] << 3) | (compound[at + 5] >> 5)
@@ -219,10 +228,12 @@ def main():
                 prefix = b"\x80\0" + int("1100000" * 8, 2).to_bytes(7, "big")
                 metadata = root / "metadata.aac"
                 metadata.write_bytes(repack(original, 4, True, prefix))
+                run(binary, '--fix-crc', str(metadata), str(metadata))
                 run(binary, str(stream), str(actual), str(channels), "0", str(metadata))
                 reordered = root / "reordered-pce.aac"
                 reordered.write_bytes(repack(original_standard, 4, True,
                                              pce_prefix(standard_config, True), 0))
+                run(binary, '--fix-crc', str(reordered), str(reordered))
                 run(binary, str(stream), str(actual), str(channels), "0", str(reordered))
                 mismatch_profile, mismatch_rate = bytearray(original), bytearray(original)
                 mismatch_profile[7] &= 0xfe

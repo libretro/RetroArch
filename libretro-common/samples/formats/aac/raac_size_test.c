@@ -101,6 +101,30 @@ int main(void)
       fails++;
    }
 
+   {
+      /* Silent SCE(tag 0) plus CCE(tag 0, target SCE 0, spectral
+       * coupling, one implicit unity gain list), then END. The 26-bit
+       * SCE and 39-bit CCE each pad to 192 CRC bits. Polynomial division
+       * of those declared regions gives C90C, or 669D after header56. */
+      static const uint8_t coupled[10] =
+            {0x00,0xc8,0x00,0x02,0x00,0x00,0x32,0x00,0x01,0xc0};
+      static const uint8_t header[7] = {0xff,0xf0,0x50,0x40,0x02,0x7f,0xfc};
+      uint16_t crc;
+      raac_reset(dec);
+      if (raac_decode_adts_crc(dec, coupled, sizeof(coupled), NULL, &crc) != 1024
+            || crc != 0xc90c || raac_last_size(dec) != sizeof(coupled))
+      {
+         puts("FAIL: coupling element syntax CRC");
+         fails++;
+      }
+      raac_reset(dec);
+      if (raac_decode_adts_crc(dec, coupled, sizeof(coupled), header, &crc) != 1024
+            || crc != 0x669d)
+      {
+         puts("FAIL: combined header and coupling syntax CRC");
+         fails++;
+      }
+   }
    raac_close(dec);
    if (fails)
       return 1;
