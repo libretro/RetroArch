@@ -500,9 +500,9 @@ RA_B_HDR_MODE = (('Settings', 'Video', 'HDR', 'RA-B'), 'HDR Mode')
 RA_B_BRIGHTNESS = (('Settings', 'Video', 'HDR', 'RA-B'), 'Brightness')
 # Screen 2's Display on its page, and its window's X, listed once the
 # window has a size.
-SCREEN2_DISPLAY = (('Settings', 'Video', 'Game Screens', 'Screen 2'),
+SCREEN2_DISPLAY = (('Quick Menu', 'Game Screens', 'Screen 2'),
                    'Display')
-SCREEN2_WINDOW_X = (('Settings', 'Video', 'Game Screens', 'Screen 2'),
+SCREEN2_WINDOW_X = (('Quick Menu', 'Game Screens', 'Screen 2'),
                     'Window X')
 # A change that leaves the main window's scRGB swapchain as it is, and
 # one that leaves a screen window's output as it is, its swapchain
@@ -1287,7 +1287,7 @@ SCREEN_WINDOW_EDGE = (185, 215, 17, WHITE, YELLOW)
 SCREEN_WINDOW_POINTS = [(800, 480, YELLOW), (100, 480, BLACK)]
 SCREEN_WINDOWS = dict(SCREEN_SMOOTH, video_windows_enable='true')
 # Bottom's Display row
-SCREEN2_DISPLAY = (('Settings', 'Video', 'Game Screens', 'Bottom'),
+SCREEN2_DISPLAY = (('Quick Menu', 'Game Screens', 'Bottom'),
                    'Display')
 # video_driver_init_internal's line, once per init: after the switch,
 # image_restart's or noshader_restart's restart.

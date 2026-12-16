@@ -89,6 +89,11 @@ S_BOOL(quick_menu_show_controls, QUICK_MENU_SHOW_CONTROLS,
       DEFAULT_QUICK_MENU_SHOW_CONTROLS, SD_FLAG_NONE, 0, 0,
       "Show 'Controls'",
       "Show the 'Controls' option.")
+S_BOOL(quick_menu_show_game_screens, QUICK_MENU_SHOW_GAME_SCREENS,
+      "quick_menu_show_game_screens",
+      DEFAULT_QUICK_MENU_SHOW_GAME_SCREENS, SD_FLAG_NONE, 0, 0,
+      "Show 'Game Screens'",
+      "Show the 'Game Screens' option.")
 S_BOOL(quick_menu_show_cheats, QUICK_MENU_SHOW_CHEATS,
       "quick_menu_show_cheats",
       DEFAULT_QUICK_MENU_SHOW_CHEATS, SD_FLAG_NONE, 0, 0,
