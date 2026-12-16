@@ -23,7 +23,8 @@
 /* ropus.c -- standalone Opus audio decoder (RFC 6716).
  *
  * A single-file Opus decoder covering SILK, CELT and hybrid modes,
- * mono and stereo, at all frame sizes, decoding to 48 kHz.  Two
+ * mapping family 0 mono/stereo and family 1 up to eight channels, at
+ * all frame sizes, decoding to 48 kHz. Two
  * independent output pipelines are provided:
  *
  *   - ropus_decode_s16(): bit-exact with a libopus 1.4 FIXED_POINT
@@ -49,15 +50,16 @@
  *     encoders emit in-band redundancy at these boundaries (handled
  *     exactly), in which case libopus skips the crossfade too and the
  *     output remains bit-exact.
- *   - channel mapping family 0 only (mono/stereo, no multistream).
+ *   - mapping families 2, 3 and 255 are refused.
  */
 
 /*
- * What it implements: mono/stereo SILK, CELT and hybrid Opus decoding
- * to 48 kHz s16 or float.
+ * What it implements: SILK, CELT and hybrid Opus decoding to 48 kHz
+ * s16 or float, with mapping family 0 and family 1 multistream output
+ * up to eight channels.
  *
- * What it does not implement: multistream channel mapping, PLC/CNG/FEC
- * or encoding; transition-crossfade limits are described below.
+ * What it does not implement: mapping families 2, 3 or 255, PLC/CNG/FEC
+ * or encoding; transition-crossfade limits are described above.
  */
 
 #include <stdio.h>

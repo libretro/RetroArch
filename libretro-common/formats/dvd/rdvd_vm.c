@@ -1,4 +1,11 @@
 /* Copyright (C) 2026 The RetroArch team. SPDX-License-Identifier: MIT */
+/*
+ * What it implements: DVD VM register operations, conditions, bounded command
+ * execution and transfer effects.
+ *
+ * What it does not implement: disc I/O, navigation-session routing or audio/video
+ * decoding; rdvd_nav.c applies the transfer effects.
+ */
 /* DVD VM wire facts: dvd.sourceforge.net/dvdinfo/vmi.html and sprm.html.
  * Instruction effects are planned before any register is changed. */
 #include <string.h>

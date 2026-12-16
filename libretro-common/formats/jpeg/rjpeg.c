@@ -30,7 +30,8 @@
  * An ICC profile in APP2 (matrix/TRC, RGB or grey) takes the output to
  * sRGB, a row at a time as it is made.
  * What it does not implement: arithmetic entropy coding, hierarchical
- * and lossless JPEG modes or 12-bit precision. Baseline encoding lives
+ * and lossless JPEG modes, 12-bit precision or EXIF orientation
+ * transforms (APP1 metadata is skipped). Baseline encoding lives
  * in rjpeg_encode.c.
  *
  * Originally derived from stb_image's JPEG sources and since reworked

@@ -1,4 +1,11 @@
 /* Copyright (C) 2026 The RetroArch team. SPDX-License-Identifier: MIT */
+/*
+ * What it implements: timed DVD subpicture composition and menu-button
+ * highlights, selection and command extraction.
+ *
+ * What it does not implement: DVD VM command execution, CSS decryption or text
+ * subtitle layout.
+ */
 #include <stdlib.h>
 #include <string.h>
 #include <formats/rdvd_overlay.h>

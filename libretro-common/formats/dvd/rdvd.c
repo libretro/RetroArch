@@ -4,8 +4,8 @@
  * LPCM/AC-3 packet assembly, SPU parsing, IFO navigation tables and VOB
  * source ranges.
  *
- * What it does not implement: DVD virtual-machine command execution,
- * CSS decryption or disc authoring.
+ * What it does not implement: disc authoring. VM command execution and
+ * CSS decryption are separate helpers in rdvd_vm.c and rdvd_css.c.
  */
 
 #include <stdlib.h>

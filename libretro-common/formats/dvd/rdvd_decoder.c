@@ -1,4 +1,11 @@
 /* Copyright (C) 2026 The RetroArch team. SPDX-License-Identifier: MIT */
+/*
+ * What it implements: program-stream decoding to MPEG-1/2 video and selected
+ * AC-3/LPCM audio, with navigation and subpicture packet delivery.
+ *
+ * What it does not implement: DTS synthesis, CSS decryption or disc navigation;
+ * input program-stream bytes must already be decrypted.
+ */
 #include <stdlib.h>
 #include <string.h>
 #include <formats/rdvd_decoder.h>

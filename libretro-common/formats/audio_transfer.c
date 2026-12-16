@@ -1144,25 +1144,11 @@ struct audio_transfer_opus
    struct audio_transfer_time time;
    int yielded;
 
-   /* Decoded-but-unconsumed frames from the last packet.
-    *
-    * One buffer, not two, and sized for the stream rather than for a
-    * guess.  ropus_decode_s16/f32 take no output length and require
-    * room for ROPUS_MAX_FRAME * channels samples; the two arrays
-    * that used to sit here were sized 5760 * 2 apiece, which is that
-    * room only for a stream of at most two channels.  ropus_open takes
-    * mapping family 1 up to eight, so a six- or eight-channel file -
-    * anything opusenc emits from a surround source - decoded straight
-    * past the end of the buffer, and for the f32 arm past the end of
-    * the allocation.  Sizing this from op->channels at the point the
-    * format is latched closes that, and drops the two-channel case
-    * from 69120 bytes to 23040 (s16) or 46080 (f32), the other arm's
-    * buffer having never been live: fmt is latched by the first read
-    * and the opposite entry point errors for the life of the context.
-    *
-    * pend_elem is what it was allocated for, 2 or 4 bytes.  Rewinding
-    * to frame 0 clears fmt, so a context can be asked for the other
-    * format afterwards; that reallocates rather than reinterpreting. */
+   /* Pending output has ROPUS_MAX_FRAME * channels interleaved samples.
+    * pend_samples is passed to the decoder as its output capacity.
+    * fmt latches one pipeline; pend_elem records its 2- or 4-byte element.
+    * Rewinding to frame 0 clears fmt, so changing pipelines afterwards
+    * reallocates the buffer rather than reinterpreting its contents. */
    size_t      pend_frames;
    size_t      pend_pos;
    void       *pend;        /* int16_t* when fmt 1, float* when fmt 2  */

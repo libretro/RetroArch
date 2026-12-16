@@ -1,4 +1,11 @@
 /* Copyright (C) 2026 The RetroArch team. SPDX-License-Identifier: MIT */
+/*
+ * What it implements: bounded verification of a candidate CSS title key
+ * using decrypted sectors and MPEG video reconstruction.
+ *
+ * What it does not implement: key discovery, drive authentication or general
+ * playback; reads and cancellation come from the caller.
+ */
 #include <stdlib.h>
 #ifdef RDVD_CSS_DISC_TEST_TRACE
 #include <stdio.h>

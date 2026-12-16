@@ -1,4 +1,11 @@
 /* Copyright (C) 2026 The RetroArch team. SPDX-License-Identifier: MIT */
+/*
+ * What it implements: DVD VM-driven program-chain/cell navigation, menu and
+ * title controls, stream selection and navigation actions.
+ *
+ * What it does not implement: sector I/O, CSS decryption or media decoding; the
+ * caller carries out the returned actions.
+ */
 #include <stdlib.h>
 #include <string.h>
 #include <formats/rdvd_nav.h>

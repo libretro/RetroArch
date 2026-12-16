@@ -1,4 +1,11 @@
 /* Copyright (C) 2026 The RetroArch team. SPDX-License-Identifier: MIT */
+/*
+ * What it implements: CSS authentication, disc/title key handling and sector
+ * unscrambling through a caller-supplied device-command callback.
+ *
+ * What it does not implement: platform device transport, navigation or media
+ * decoding.
+ */
 #include <stdlib.h>
 #include <string.h>
 #include <formats/rdvd_css.h>

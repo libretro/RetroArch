@@ -88,7 +88,7 @@
  *   process slices (returns NEXT)   Y   Y   Y   Y   Y   Y   Y   Y   .
  *   iterate                         Y   Y   .   .   .   .   .   .   .
  *   need_more                       Y   Y   .   .   .   .   .   .   .
- *   set_avail                       Y   Y   .   .   .   .   Y   Y   Y
+ *   set_avail                       Y   Y   Y   Y   .   .   Y   Y   Y
  *   get_gpu_layout                  .   .   .   .   .   Y   .   .   .
  *   set_want_10bit / is_10bit       Y   .   .   .   .   .   Y   Y   .
  *   detach_anim_stream              .   .   .   .   .   .   Y   Y   .
@@ -118,11 +118,9 @@
  *   iterate() that stalled at the resident-byte wall apart from one
  *   that finished.  Decode-phase slicing is the separate business of
  *   process() returning IMAGE_PROCESS_NEXT until the surface is
- *   complete, and every type does that.  So a false from iterate() does
- *   NOT mean the type decodes in one go - no type produces a whole
- *   surface from a single process() call any more, and the ones that
- *   answer false to iterate() are simply the ones with nothing to parse
- *   incrementally before the pixels start.
+ *   complete. Every type except GIF uses that decode-phase slicing;
+ *   GIF decodes its first still image in one process() call. A false
+ *   from iterate() only means there is no incremental parse interface.
  *
  * - set_avail (the still-image byte wall) is honoured by PNG and JPEG,
  *   where it surfaces as need_more(), and by TGA, WEBM and MP4, where
@@ -148,8 +146,9 @@
  *   the byte wall (anim_stream_set_avail) and the byte cursor
  *   (media_floor / consumed), so all five can be windowed.  APNG and
  *   WEBP index frames and can also name the next frame's byte span
- *   (next_span) for a feeder; WEBM names a blocked complete element,
- *   and MP4 names its next packet. Only WEBM and MP4 can be adopted
+ *   (next_span) for a feeder; GIF also supplies next_span. WEBM names a
+ *   blocked complete element, and MP4 names its next packet. Only WEBM
+ *   and MP4 can be adopted
  *   from a still whose read is still in flight (detach_anim_stream).
  *   complete_scan() is WEBM only because
  *   only its timestamp pre-scan can be truncated by the wall.

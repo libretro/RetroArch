@@ -31,10 +31,11 @@
 RETRO_BEGIN_DECLS
 
 /* Standalone Opus decoder (RFC 6716): SILK, CELT and hybrid modes,
- * mono/stereo, all frame sizes, output at 48 kHz.  The s16 pipeline is
+ * mapping families 0 and 1 (up to eight channels), all frame sizes,
+ * output at 48 kHz. The s16 pipeline is
  * bit-exact with libopus 1.4 FIXED_POINT opus_decode(); the f32
  * pipeline is bit-exact with the libopus 1.4 float build's
- * opus_decode_float().  No PLC/CNG: loss-free playback only. */
+ * opus_decode_float().  No PLC/CNG/FEC: loss-free playback only. */
 
 /* The most frames one packet can code, at the 48 kHz Opus decodes at:
  * 120 ms.  Output room is this times the channel count. */
@@ -48,9 +49,6 @@ RETRO_BEGIN_DECLS
 
 typedef struct ropus ropus_t;
 
-/* Parse an OpusHead (RFC 7845 5.1, e.g. a container's CodecPrivate) and
- * create a decoder.  Only channel mapping family 0 (mono/stereo) is
- * supported.  Returns NULL on malformed or unsupported input. */
 /* Create a decoder from an OpusHead (RFC 7845 s5.1).
  *
  * Mapping family 0 (mono or stereo) and family 1 (up to eight
@@ -68,7 +66,7 @@ ropus_t *ropus_open(const void *opus_head, size_t head_size);
 
 void ropus_close(ropus_t *o);
 
-/* Channel count from the OpusHead (1 or 2); output rate is always
+/* Channel count from the OpusHead (1 to 8); output rate is always
  * 48000 Hz. */
 unsigned ropus_channels(const ropus_t *o);
 
