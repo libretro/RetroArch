@@ -2227,11 +2227,19 @@ static void picture_shaders(void)
       CHECK(!menu_media_controls_picture_shaders(media));
       CHECK(stack[0]->size == 2);
       file_list_pop(stack[0], NULL);
-      media->settings_open = false;
-      /* Without a shader draw the picture is the viewer's alone */
+      media->settings_picture = true;
+      menu_media_controls_settings_iterate(media);
+      CHECK(media->settings_returning);
+      /* A restored picture can be ready without a shader toolbar. */
       context.media_shader_draw = NULL;
+      retro_atomic_store_release_int(&picture->status, GFX_THUMBNAIL_STATUS_UNKNOWN);
+      menu_media_controls_thumbnail(media, primary, secondary, true,
+            640, 480, NULL, 6000002);
+      CHECK(media->settings_returning);
+      retro_atomic_store_release_int(&picture->status, GFX_THUMBNAIL_STATUS_AVAILABLE);
       menu_media_controls_thumbnail(media, primary, secondary, true,
             640, 480, NULL, 6000003);
+      CHECK(!menu_media_controls_settings_active(media));
       CHECK(!media->controls.target.user);
       CHECK(!menu_media_controls_picture_shaders(media));
       context.media_shader_draw = thumbnail_shader_draw;

@@ -357,7 +357,9 @@ bool menu_media_controls_update(menu_media_controls_t *media,
          gfx_media_subtitle_publish(&media->subtitle_mailbox,
                seeking ? NULL : gfx_media_subtitle_view(media->subtitle));
       media->subtitle_seeking = seeking;
-      if (media->controls.target.identity)
+      /* A ready picture without shader support has no toolbar target. */
+      if (media->controls.target.identity
+            || (active.image && active.user && !active.shaders))
       {
          media->context_reset = false;
          media->settings_returning = false;
