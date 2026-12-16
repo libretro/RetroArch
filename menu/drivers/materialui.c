@@ -2923,7 +2923,9 @@ static void materialui_render_messagebox(
    if (!draw_caret)
       heading = menu_st->dialog_st.heading;
 
-   usable_width = (int)video_width - (mui->margin * (landscape ? 4.0 : 1.0));
+   /* Leave room for both inner and outer margins in portrait too. */
+   usable_width = (int)video_width -
+         (int)mui->margin * ((landscape || draw_focus) ? 4 : 1);
    if (usable_width < 1)
       usable_width = video_width;
 
@@ -3033,6 +3035,10 @@ static void materialui_render_messagebox(
 
    /* Get coordinates of message box centre */
    x = video_width / 2;
+
+   if (draw_focus)
+      longest_width = MAX(longest_width, landscape
+            ? usable_width * 3 / 4 : usable_width);
 
    if (buttons.count)
    {
@@ -3157,11 +3163,21 @@ static void materialui_render_messagebox(
       }
    }
 
-   slice_x                 = x - longest_width / 2.0 - mui->margin * (landscape ? 2.0 : 4.0);
-   slice_y                 = y - mui->margin * 2.0;
-   slice_w                 = longest_width + mui->margin * (landscape ? 4.0 : 8.0);
-   slice_h                 = materialui_messagebox_h(mui, line_count + add_row,
-         buttons.count > 0, stack_h);
+   if (draw_focus)
+   {
+      slice_w = MIN((int)video_width, longest_width + 2 * (int)mui->margin);
+      slice_x = x - slice_w / 2;
+      slice_y = y - (int)mui->margin;
+      slice_h = line_count * mui->font_data.list.line_height + 2 * (int)mui->margin;
+   }
+   else
+   {
+      slice_x                 = x - longest_width / 2.0 - mui->margin * (landscape ? 2.0 : 4.0);
+      slice_y                 = y - mui->margin * 2.0;
+      slice_w                 = longest_width + mui->margin * (landscape ? 4.0 : 8.0);
+      slice_h                 = materialui_messagebox_h(mui, line_count + add_row,
+            buttons.count > 0, stack_h);
+   }
 
    /* Extra room for confirm buttons */
    if (buttons.count)
@@ -3232,38 +3248,29 @@ static void materialui_render_messagebox(
    /* Draw message box background */
    gfx_display_set_alpha(
          mui->colors.surface_background, mui->transition_alpha);
-   /* Keep the keyboard text field flush with its focus border. */
-   materialui_draw_indicator(mui, p_disp, userdata, video_dims,
-         slice_x, slice_y, slice_w, slice_h,
-         draw_focus ? 0 : MIN((int)mui->margin * 2,
-            MIN(slice_w, slice_h) * MUI_CORNER / MUI_MASK_SIZE),
-         mui->colors.surface_background);
-
-   if (draw_focus && input_driver_keyboard_textbox_focus())
+   if (draw_focus)
    {
-      int cursor_s = ((int)(mui->last_scale_factor * 4.0f) < 3)
-            ? 3 : (int)(mui->last_scale_factor * 4.0f);
-      unsigned j;
+      int radius = MIN((int)mui->margin,
+            MIN(slice_w, slice_h) * MUI_CORNER / MUI_MASK_SIZE);
+      int stroke = input_driver_keyboard_textbox_focus()
+            ? MIN(radius, MAX(1, (int)(mui->last_scale_factor * 3.0f))) : 0;
 
-      for (j = 0; j < 4; j++)
-      {
-         int cursor_x = (j == 3) ? slice_x + slice_w - cursor_s : slice_x;
-         int cursor_y = (j == 1) ? slice_y + slice_h - cursor_s : slice_y;
-         int cursor_w = (j < 2) ? slice_w : cursor_s;
-         int cursor_h = (j < 2) ? cursor_s : slice_h;
-
-         gfx_display_draw_quad(
-            p_disp, 
-            userdata, 
-            video_dims,
-            cursor_x, 
-            cursor_y, 
-            VIDEO_SCALE_PACK(cursor_w, cursor_h),
-            video_dims,
-            mui->colors.list_icon, 
-            NULL);
-      }
+      /* The full outer border remains part of the touch target. */
+      if (stroke)
+         materialui_draw_indicator(mui, p_disp, userdata, video_dims,
+               slice_x, slice_y, slice_w, slice_h, radius,
+               mui->colors.nav_bar_icon_active);
+      materialui_draw_indicator(mui, p_disp, userdata, video_dims,
+            slice_x + stroke, slice_y + stroke,
+            slice_w - 2 * stroke, slice_h - 2 * stroke, radius - stroke,
+            mui->colors.surface_background);
    }
+   else
+      materialui_draw_indicator(mui, p_disp, userdata, video_dims,
+            slice_x, slice_y, slice_w, slice_h,
+            MIN((int)mui->margin * 2,
+               MIN(slice_w, slice_h) * MUI_CORNER / MUI_MASK_SIZE),
+            mui->colors.surface_background);
 
    /* What sits under the text, gathered into the background's strip
     * ahead of it */
@@ -3321,7 +3328,8 @@ static void materialui_render_messagebox(
                x - longest_width / 2.0f,
                y + (row * mui->font_data.list.line_height)
                   + mui->font_data.list.line_ascender,
-               video_dims, mui->colors.list_text,
+               video_dims, (draw_focus && !i)
+                  ? mui->colors.list_hint_text : mui->colors.list_text,
                TEXT_ALIGN_LEFT, 1.0f, false, 0.0f, true);
    }
 
