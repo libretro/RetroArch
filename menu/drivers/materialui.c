@@ -12752,6 +12752,19 @@ static int materialui_pointer_up(void *userdata,
       return 0;
    }
 
+   /* A release outside the picture toolbar normally dismisses the
+    * viewer. If a button captured the press, finish the drag there
+    * without treating it as a new tap on the picture. */
+   if ((mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+         && mui->media.controls.target.image
+         && mui->media.controls.held && mui->media.controls.press_target >= 0)
+   {
+      gfx_media_controls_release(&mui->media.controls, x, y,
+            menu_driver_get_current_time());
+      menu_input->pointer.y_accel = 0.0f;
+      return 0;
+   }
+
    /* Consume the release and prevent drift in the drag direction. */
    if (materialui_end_scrollbar_drag(mui))
    {

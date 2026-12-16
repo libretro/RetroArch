@@ -570,6 +570,26 @@ int main(int argc,char **argv)
          menu_driver_ctl(RARCH_MENU_CTL_POINTER_UP, &point);
          CHECK("non-client resize press cannot become an image-dismiss tap", test_showing(viewer));
       }
+#ifdef TEST_MATERIALUI
+      if (image && native_gpu && !config_get_ptr()->bools.video_threaded)
+      {
+         gfx_media_controls_t *controls = &viewer->media.controls;
+         if (controls->target.image && controls->layout.button_count)
+         {
+            gfx_media_rect_t button = controls->layout.buttons[0];
+            menu_st->input_state.pointer.type = MENU_POINTER_MOUSE;
+            menu_st->input_state.pointer.flags = 0;
+            render(menu_st);
+            materialui_pointer_down(viewer, button.x + button.w / 2,
+                  button.y + button.h / 2, 0, NULL, NULL, 0);
+            CHECK("image toolbar captures a press", controls->held);
+            materialui_pointer_up(viewer, button.x, controls->layout.panel.y - 10,
+                  0, MENU_INPUT_GESTURE_SWIPE_UP, NULL, NULL, 0);
+            CHECK("dragging off the image toolbar keeps the picture open",
+                  test_showing(viewer) && !controls->held);
+         }
+      }
+#endif
       if (image)
          CHECK("image confirmation remains in internal view",
                test_action(viewer, MENU_ACTION_OK) == MENU_ACTION_NOOP
