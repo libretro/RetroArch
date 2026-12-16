@@ -436,8 +436,9 @@ static size_t audio_transfer_ogg_page(const uint8_t *buf, size_t size,
  *     original input rate.
  *
  * AAC (raac)
- *   Does: four input forms - ADTS buffer (.aac, the AudioSpecificConfig
- *     synthesised from the first header), MP4/M4A buffer (HAVE_RMP4,
+ *   Does: ADTS buffer (.aac, the AudioSpecificConfig synthesised from
+ *     the first header), LOAS/LATM buffer (.loas/.latm, in-band setup),
+ *     MP4/M4A buffer (HAVE_RMP4,
  *     packets from rmp4, start trim from the track's edit list),
  *     Matroska buffer (.mka/.mkv, HAVE_RWEBM, the ASC being the
  *     track's CodecPrivate and the access units its blocks, with the
@@ -451,7 +452,9 @@ static size_t audio_transfer_ogg_page(const uint8_t *buf, size_t size,
  *     declared duration bounds emission, so the tail padding coded into
  *     the last access unit is not handed out and the length info()
  *     reports is the length that comes out; rewind; buffer_tell in ADTS
- *     mode, hence windowing there.
+ *     and LOAS modes, hence windowing there. LOAS setup needs the entire
+ *     initial frame resident (at most 8194 bytes); subsequent frames are
+ *     borrowed in place through their final subframe.
  *     Seeks: every access unit this decoder takes yields a fixed
  *     raac_frame_len() frames, so
  *     the units before the target are counted rather than decoded and
@@ -473,10 +476,10 @@ static size_t audio_transfer_ogg_page(const uint8_t *buf, size_t size,
  *     one - though a Matroska's
  *     Duration spans what the stream codes, priming included, where an
  *     MP4's edit list is already net of it, so the trim comes off the
- *     one and not the other.  An ADTS stream would have to be walked
+ *     one and not the other. ADTS/LOAS streams would have to be walked
  *     to be measured, and the demuxed path's packets are the
- *     caller's.  ADTS carries no delay signalling, so
- *     that path forces the trim to 0 and is not gapless.  A lost ADTS
+ *     caller's. Neither raw framing carries delay signalling, so
+ *     those paths force the trim to 0 and are not gapless. A lost ADTS
  *     sync between frames triggers a bounded header search. Recovery
  *     resets synthesis history; damaged AAC blocks still report errors.
  *     Candidates need a matching following header or an exact EOF boundary.
@@ -497,6 +500,11 @@ static size_t audio_transfer_ogg_page(const uint8_t *buf, size_t size,
  *     raac_frame_len()/raac_sample_rate(), including raac's HE-AAC v2
  *     parametric stereo. The ADTS start path requires an AAC-LC core
  *     configuration before opening the decoder.
+ *     LOAS accepts one synchronous LATM program/layer, versions 0/1,
+ *     frameLengthType 0 and up to 64 subframes. Audio setup changes,
+ *     configuration CRCs, other framing types and unsynchronised raw
+ *     LATM are refused; malformed LOAS frames report errors without
+ *     ADTS-style resynchronisation.
  *
  * Across all arms: no file I/O and no ownership of the encoded bytes -
  * buffers are borrowed and must outlive the decoder (rmodtracker copies
@@ -1927,6 +1935,10 @@ struct audio_transfer_aac
    unsigned    adts_crc;
    int         adts_resync;
    uint8_t     adts_asc[2];
+   int         loas;
+   size_t      loas_pos, loas_need;
+   unsigned    loas_index;
+   raac_loas_t loas_frame; /* offsets borrow buf through the last subframe */
 #ifdef HAVE_RMP4
    rmp4_t     *demux;
    int         track_idx;
@@ -3321,6 +3333,11 @@ static size_t audio_transfer_raw_frame(const uint8_t *p, size_t n,
       case AUDIO_TYPE_AAC:
       {
          raac_adts_t h;
+         if (n >= 3 && p[0] == 0x56 && (p[1] & 0xE0) == 0xE0)
+         {
+            size_t length = 3 + (((unsigned)p[1] & 31) << 8) + p[2];
+            return length > 3 ? length : 0;
+         }
          return raac_adts_parse(p, n, &h) == 0 ? h.frame_size : 0;
       }
 #endif
@@ -5348,6 +5365,19 @@ bool audio_transfer_start(void *data, enum audio_type_enum type)
          ac->limit = -1;   /* unbounded unless a container says otherwise */
          memset(&ac->time, 0, sizeof(ac->time));
          ac->time.total = -1;
+         /* LOAS carries LATM setup and potentially unaligned raw blocks. */
+         if (!ac->setup && ac->buf && available >= 3 &&
+             ac->buf[0] == 0x56 && (ac->buf[1] & 0xE0) == 0xE0)
+         {
+            if (ac->requested_track) return false;
+            ac->handle = raac_open_loas(ac->buf, available);
+            if (!ac->handle) return false;
+            ac->loas = 1;
+            ac->loas_pos = ac->loas_need = 0;
+            ac->loas_index = ac->loas_frame.subframes = 0;
+            ac->start_trim = 0;
+         }
+         else
          /* ADTS headers and a leading PCE supply setup; payload stays borrowed. */
          if (!ac->setup && ac->buf
                && raac_adts_parse(ac->buf, available, &adts) == 0)
@@ -6661,6 +6691,36 @@ static int audio_transfer_aac_adts(struct audio_transfer_aac *ac,
    return 1;
 }
 
+static int audio_transfer_aac_loas(struct audio_transfer_aac *ac,
+      const uint8_t **pdata, uint32_t *plen)
+{
+   size_t available = ac->avail && ac->avail < ac->buf_size
+      ? ac->avail : ac->buf_size;
+   size_t pos = ac->loas_pos, length;
+   ac->loas_need = 0;
+   if (pos == ac->buf_size) return 0;
+   if (pos > ac->buf_size || ac->buf_size - pos < 3) return -1;
+   if (pos > available || available - pos < 3)
+   {
+      ac->loas_need = pos + 3;
+      return 2;
+   }
+   if (ac->buf[pos] != 0x56 || (ac->buf[pos + 1] & 0xE0) != 0xE0) return -1;
+   length = 3 + (((unsigned)ac->buf[pos + 1] & 31) << 8) + ac->buf[pos + 2];
+   if (length <= 3 || length > ac->buf_size - pos) return -1;
+   if (length > available - pos)
+   {
+      ac->loas_need = pos + length;
+      return 2;
+   }
+   if (!ac->loas_frame.subframes &&
+       raac_loas_parse(ac->handle, ac->buf + pos, length, &ac->loas_frame) < 0)
+      return -1;
+   *pdata = ac->buf + pos;
+   *plen = (uint32_t)length;
+   return 1;
+}
+
 /* The next access unit, wherever this context's come from.  Returns 1
  * with the bytes, 0 at end of stream, < 0 on a malformed one. */
 static int audio_transfer_aac_pull(struct audio_transfer_aac *ac,
@@ -6670,6 +6730,8 @@ static int audio_transfer_aac_pull(struct audio_transfer_aac *ac,
    unsigned walked = 0;
 #endif
    {
+      if (ac->loas)
+         return audio_transfer_aac_loas(ac, pdata, plen);
       if (ac->adts)
          return audio_transfer_aac_adts(ac, pdata, plen);
 #ifdef HAVE_RWEBM
@@ -6798,6 +6860,8 @@ static void audio_transfer_aac_to_head(struct audio_transfer_aac *ac)
    ac->adts_need = 0;
    ac->adts_resync = 0;
    ac->pend_frames = ac->pend_pos = 0;
+   ac->loas_pos = ac->loas_need = 0;
+   ac->loas_index = ac->loas_frame.subframes = 0;
    ac->trim_left = ac->start_trim;
    ac->emitted = 0;
    ac->packet_pad = 0;
@@ -6842,6 +6906,8 @@ static int64_t audio_transfer_aac_seek_to(struct audio_transfer_aac *ac,
    ac->adts_blocks = 0;
    ac->adts_need = 0;
    ac->adts_resync = 0;
+   ac->loas_pos = ac->loas_need = 0;
+   ac->loas_index = ac->loas_frame.subframes = 0;
 #ifdef HAVE_RMP4
    if (ac->demux)
       rmp4_rewind(ac->demux);
@@ -6873,6 +6939,13 @@ static int64_t audio_transfer_aac_seek_to(struct audio_transfer_aac *ac,
          if (d > stop - pos) break;
          ac->adts_pos = ac->adts_end;
          ac->adts_blocks = 0;
+      }
+      else if (ac->loas)
+      {
+         d *= ac->loas_frame.subframes;
+         if (d > stop - pos) break;
+         ac->loas_pos += ac->loas_frame.frame_size;
+         ac->loas_index = ac->loas_frame.subframes = 0;
       }
       /* the encoder delay is dropped rather than emitted, so it does
        * not count towards the position */
@@ -6936,7 +7009,16 @@ static int audio_transfer_aac_fill(struct audio_transfer_aac *ac)
          return r;
       }
       ac->wall = 0;
-      r = raac_decode(ac->handle, pdata, plen);
+      if (ac->loas)
+      {
+         unsigned index = ac->loas_index;
+         r = raac_decode_bits(ac->handle, pdata, plen,
+               ac->loas_frame.bit_offset[index], ac->loas_frame.bit_count[index]);
+         if (r >= 0 && raac_last_size(ac->handle) * 8 !=
+               ac->loas_frame.bit_count[index]) return -1;
+      }
+      else
+         r = raac_decode(ac->handle, pdata, plen);
       if (r < 0)
          return -1;
       if (ac->adts)
@@ -6949,6 +7031,11 @@ static int audio_transfer_aac_fill(struct audio_transfer_aac *ac)
          ac->adts_pos += used + ac->adts_crc;
          ac->adts_blocks--;
          ac->adts_index++;
+      }
+      else if (ac->loas && ++ac->loas_index == ac->loas_frame.subframes)
+      {
+         ac->loas_pos += ac->loas_frame.frame_size;
+         ac->loas_index = ac->loas_frame.subframes = 0;
       }
       ac->pend_frames = (size_t)r;
       ac->pend_pos    = 0;
@@ -8240,6 +8327,8 @@ size_t audio_transfer_buffer_read_end(void *data, enum audio_type_enum type)
 #endif
 #ifdef HAVE_RAAC
       case AUDIO_TYPE_AAC:
+         if (((struct audio_transfer_aac*)data)->loas)
+            return ((struct audio_transfer_aac*)data)->loas_need;
          if (((struct audio_transfer_aac*)data)->adts)
             return ((struct audio_transfer_aac*)data)->adts_need;
 #ifdef HAVE_RWEBM
@@ -8412,6 +8501,8 @@ size_t audio_transfer_buffer_tell(void *data, enum audio_type_enum type)
          struct audio_transfer_aac *ac =
                (struct audio_transfer_aac*)data;
          /* Unconsumed raw blocks still borrow their encoded bytes. */
+         if (ac->handle && ac->loas)
+            return ac->loas_pos;
          if (ac->handle && ac->adts)
             return ac->adts_pos;
          /* Demuxed: see the Opus arm - a byte offset into the

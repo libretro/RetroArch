@@ -663,6 +663,8 @@ enum msg_file_type msg_hash_to_file_type(const char *value)
       { "m4a",       FILE_TYPE_M4A },
 #endif
       { "aac",       FILE_TYPE_AAC },
+      { "loas",      FILE_TYPE_AAC },
+      { "latm",      FILE_TYPE_AAC },
       { "ac3",       FILE_TYPE_AC3 },
       { "eac3",      FILE_TYPE_AC3 },
       { "ec3",       FILE_TYPE_AC3 },
@@ -697,6 +699,8 @@ enum msg_file_type msg_hash_to_file_type(const char *value)
       { "weba",      FILE_TYPE_MUSIC_OTHER },
       { "m4b",       FILE_TYPE_MUSIC_OTHER },
       { "aac",       FILE_TYPE_MUSIC_OTHER },
+      { "loas",      FILE_TYPE_MUSIC_OTHER },
+      { "latm",      FILE_TYPE_MUSIC_OTHER },
       { "ac3",       FILE_TYPE_MUSIC_OTHER },
       { "eac3",      FILE_TYPE_MUSIC_OTHER },
       { "dts",       FILE_TYPE_MUSIC_OTHER },

@@ -174,6 +174,58 @@ static int resync_test(const char *clean_path, const char *dirty_path, unsigned 
    return 0;
 }
 
+static void loas_raw_test(const uint8_t *data, size_t size,
+      const float *reference, size_t total, unsigned channels, unsigned frames)
+{
+   raac_t *raw = raac_open_loas(data, size);
+   raac_loas_t spans;
+   static const raac_loas_t empty;
+   size_t pos = 0, offset = 0, first;
+   uint8_t *bad;
+   size_t skip;
+   assert(audio_transfer_sniff_type(data, size, &skip) == AUDIO_TYPE_AAC && !skip);
+   assert(raw && !raac_set_channel_order(raw, RAAC_ORDER_WAVE));
+   assert(!raac_loas_parse(raw, data, size, &spans));
+   first = spans.frame_size;
+   bad = (uint8_t*)malloc(first + 1);
+   assert(bad);
+   memcpy(bad, data, first);
+   bad[first] = 0;
+   bad[1] = (uint8_t)(0xe0 | ((first - 2) >> 8));
+   bad[2] = (uint8_t)(first - 2);
+   assert(raac_loas_parse(raw, bad, first + 1, &spans) < 0);
+   assert(!memcmp(&spans, &empty, sizeof(spans)));
+   assert(raac_loas_parse(raw, data, first - 1, &spans) < 0);
+   assert(!memcmp(&spans, &empty, sizeof(spans)));
+   assert(raac_decode_bits(raw, data, size, (size_t)-1, 8) < 0);
+   free(bad);
+   while (pos < size)
+   {
+      unsigned i;
+      assert(!raac_loas_parse(raw, data + pos, size - pos, &spans));
+      for (i = 0; i < spans.subframes; i++)
+      {
+         size_t take = 0;
+         assert(raac_decode_bits(raw, data + pos, spans.frame_size,
+                  spans.bit_offset[i], spans.bit_count[i]) == (int)frames);
+         assert(raac_last_size(raw) * 8 == spans.bit_count[i]);
+         while (take < frames)
+         {
+            size_t count = frames - take < 257 ? frames - take : 257;
+            assert(offset + count <= total);
+            raac_copy_f32(raw, take, count, scratch);
+            assert(!memcmp(scratch, reference + offset * channels,
+                     count * channels * sizeof(*scratch)));
+            offset += count;
+            take += count;
+         }
+      }
+      pos += spans.frame_size;
+   }
+   assert(offset == total);
+   raac_close(raw);
+}
+
 int main(int argc, char **argv)
 {
    size_t size, pos = 0, units = 0, frames, total, got, offset;
@@ -224,6 +276,8 @@ int main(int argc, char **argv)
       offset += frames;
       pos += header.frame_size;
    }
+   if (play_data[0] == 0x56)
+      loas_raw_test(play_data, play_size, reference, total, expected, frames);
    decoder = audio_transfer_new(AUDIO_TYPE_AAC);
    assert(decoder);
    audio_transfer_set_buffer_ptr(decoder, AUDIO_TYPE_AAC, play_data, play_size);
@@ -267,23 +321,50 @@ int main(int argc, char **argv)
    assert(decoder);
    audio_transfer_set_buffer_ptr(decoder, AUDIO_TYPE_AAC, play_data, play_size);
    audio_transfer_set_avail(decoder, AUDIO_TYPE_AAC, 7);
-   assert(raac_adts_parse(play_data, play_size, &header) == 0);
-   if (!config || header.header_size > 9)
+   offset = 0;
+   if (play_data[0] == 0x56)
    {
+      size_t first = 3 + (((unsigned)play_data[1] & 31) << 8) + play_data[2];
+      int result;
       assert(!audio_transfer_start(decoder, AUDIO_TYPE_AAC));
-      audio_transfer_set_avail(decoder, AUDIO_TYPE_AAC, header.frame_size - 1);
-   }
-   assert(audio_transfer_start(decoder, AUDIO_TYPE_AAC));
-   for (pass = 0; pass < 2; pass++)
-   {
+      audio_transfer_set_avail(decoder, AUDIO_TYPE_AAC, first - 1);
+      assert(!audio_transfer_start(decoder, AUDIO_TYPE_AAC));
+      audio_transfer_set_avail(decoder, AUDIO_TYPE_AAC, first);
+      assert(audio_transfer_start(decoder, AUDIO_TYPE_AAC));
+      do
+      {
+         result = audio_transfer_read_f32(decoder, AUDIO_TYPE_AAC, scratch, 257, &got);
+         assert(result == AUDIO_PROCESS_NEXT && offset + got <= total);
+         assert(!memcmp(scratch, reference + offset * channels,
+                  got * channels * sizeof(*scratch)));
+         offset += got;
+      } while (got);
+      assert(offset && audio_transfer_buffer_tell(decoder, AUDIO_TYPE_AAC) == first);
+      assert(audio_transfer_buffer_read_end(decoder, AUDIO_TYPE_AAC) == first + 3);
+      audio_transfer_set_avail(decoder, AUDIO_TYPE_AAC, first + 3);
       assert(audio_transfer_read_f32(decoder, AUDIO_TYPE_AAC, scratch, 257, &got)
             == AUDIO_PROCESS_NEXT && !got);
-      assert(audio_transfer_buffer_read_end(decoder, AUDIO_TYPE_AAC)
-            == header.frame_size);
-      audio_transfer_set_avail(decoder, AUDIO_TYPE_AAC, header.frame_size - 1);
+      assert(audio_transfer_buffer_read_end(decoder, AUDIO_TYPE_AAC) > first + 3);
+   }
+   else
+   {
+      assert(raac_adts_parse(play_data, play_size, &header) == 0);
+      if (!config || header.header_size > 9)
+      {
+         assert(!audio_transfer_start(decoder, AUDIO_TYPE_AAC));
+         audio_transfer_set_avail(decoder, AUDIO_TYPE_AAC, header.frame_size - 1);
+      }
+      assert(audio_transfer_start(decoder, AUDIO_TYPE_AAC));
+      for (pass = 0; pass < 2; pass++)
+      {
+         assert(audio_transfer_read_f32(decoder, AUDIO_TYPE_AAC, scratch, 257, &got)
+               == AUDIO_PROCESS_NEXT && !got);
+         assert(audio_transfer_buffer_read_end(decoder, AUDIO_TYPE_AAC)
+               == header.frame_size);
+         audio_transfer_set_avail(decoder, AUDIO_TYPE_AAC, header.frame_size - 1);
+      }
    }
    audio_transfer_set_avail(decoder, AUDIO_TYPE_AAC, play_size);
-   offset = 0;
    while (offset < total)
    {
       assert(audio_transfer_read_f32(decoder, AUDIO_TYPE_AAC, scratch, 257, &got)
@@ -317,7 +398,7 @@ int main(int argc, char **argv)
    free(reference);
    free(data);
    if (argc == 6) free(play_data);
-   printf("PASS ADTS configuration %u: %u channels, mixed reads and rewind\n",
+   printf("PASS AAC configuration %u: %u channels, mixed reads and rewind\n",
          config, channels);
    return 0;
 }

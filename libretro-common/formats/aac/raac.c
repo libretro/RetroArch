@@ -37,6 +37,7 @@
  * ASC or initial ADTS PCE (up to eight output channels, interleaved in element
  * transmission order or WAVE order), HE-AAC SBR and parametric
  * stereo, ADTS header parsing and multi-block header CRC verification,
+ * single-stream LOAS/LATM framing (versions 0/1, up to 64 subframes),
  * explicit as well as indexed sampling
  * frequencies, M/S and intensity stereo, PNS, TNS, coupling channel
  * elements (dependently and independently switched, up to four
@@ -45,10 +46,12 @@
  * pipeline.
  *
  * What it does not implement: other object types (Main, SSR, LTP -
- * refused at open), downmixing or LATM/LOAS framing. This decoder takes
- * an AudioSpecificConfig and raw access units; standalone ADTS (.aac)
- * stream playback is implemented in formats/audio_transfer.c, alongside
- * MP4/Matroska playback. AAC-LC encoding lives in raac_encode.c. */
+ * refused at open) or downmixing. LATM refuses version A, multiple or
+ * asynchronous programs/layers, frameLengthType other than 0,
+ * configuration CRCs and changes to the audio configuration. Raw LATM
+ * without LOAS sync framing is not a standalone input format here.
+ * Standalone ADTS and LOAS playback lives in formats/audio_transfer.c,
+ * alongside MP4/Matroska playback. AAC-LC encoding lives in raac_encode.c. */
 
 #include <stdlib.h>
 #include <string.h>
@@ -348,7 +351,9 @@ typedef struct
 {
    const uint8_t *buf;
    size_t         size;
-   size_t         pos;      /* bit position    */
+   size_t         pos;      /* relative bit position */
+   size_t         offset;   /* physical starting bit in borrowed buf */
+   size_t         bits;     /* exact logical length */
    int            err;      /* ran off the end */
 } raac_bits;
 
@@ -357,14 +362,17 @@ static void raac_bits_init(raac_bits *b, const uint8_t *buf, size_t size)
    b->buf  = buf;
    b->size = size;
    b->pos  = 0;
+   b->offset = 0;
+   b->bits = size * 8;
    b->err  = 0;
 }
 
 /* Up to 32 bits from the read position, MSB first, zeroes past the end */
 static INLINE uint32_t raac_peek32(const raac_bits *b)
 {
-   size_t   byte = b->pos >> 3;
-   unsigned sh   = (unsigned)(b->pos & 7);
+   size_t   at = b->offset + b->pos;
+   size_t   byte = at >> 3;
+   unsigned sh   = (unsigned)(at & 7);
    if (byte + 8 <= b->size)
    {
       /* eight bytes big-endian: compilers make it one load and a swap */
@@ -389,7 +397,8 @@ static INLINE uint32_t raac_peek32(const raac_bits *b)
  * of them are from the stream while it lasts */
 static INLINE uint64_t raac_peek64(const raac_bits *b, size_t pos)
 {
-   size_t   byte = pos >> 3;
+   size_t   at = b->offset + pos;
+   size_t   byte = at >> 3;
    uint64_t v;
    if (byte + 8 <= b->size)
    {
@@ -406,7 +415,7 @@ static INLINE uint64_t raac_peek64(const raac_bits *b, size_t pos)
       for (k = 0; k < 8; k++)
          v = (v << 8) | (byte + k < b->size ? b->buf[byte + k] : 0u);
    }
-   return v << (pos & 7);
+   return v << (at & 7);
 }
 
 static INLINE uint32_t raac_getbits(raac_bits *b, int n)
@@ -414,10 +423,10 @@ static INLINE uint32_t raac_getbits(raac_bits *b, int n)
    uint32_t v;
    if (n <= 0)
       return 0;
-   if (b->pos + (size_t)n > b->size * 8)
+   if (b->pos + (size_t)n > b->bits)
    {
       /* as far as the data goes, then the error */
-      b->pos = b->size * 8;
+      b->pos = b->bits;
       b->err = 1;
       return 0;
    }
@@ -558,7 +567,7 @@ static INLINE int raac_huff_decode(raac_bits *b, const raac_huff *h)
       e = h->lut[((e >> 5) & 0x3FFFFFF)
          + ((peek << RAAC_HUFF_ROOT) >> (32 - (e & 31)))];
    len = e & 0xFF;
-   if (!len || b->pos + len > b->size * 8)
+   if (!len || b->pos + len > b->bits)
    {
       b->err = 1;
       return -1;
@@ -1416,8 +1425,19 @@ typedef struct
    raac_sbr_ch d[2];
 } raac_sbr;
 
+typedef struct
+{
+   unsigned aot, sfi, chcfg, freq, channels, frame_960;
+   unsigned sbr_explicit, ext_freq;
+   uint8_t pos[RAAC_MAX_CH], ids[RAAC_MAX_CH];
+} raac_config;
+
 struct raac
 {
+   raac_config config;
+   unsigned latm_ready, latm_subframes;
+   uint32_t latm_other_bits;
+
    unsigned sample_rate;
    unsigned channels;
    int      sfi;                  /* sampling frequency index            */
@@ -2266,9 +2286,9 @@ static int raac_spectral_data(raac_t *a, raac_bits *b, raac_ch *c,
                   }
                }
             }
-            if (bp > b->size * 8)
+            if (bp > b->bits)
             {
-               b->pos = b->size * 8;
+               b->pos = b->bits;
                b->err = 1;
                return -1;
             }
@@ -5870,8 +5890,8 @@ static int raac_skip_dse(raac_bits *b)
    count = raac_getbits(b, 8);
    if (count == 255) count += raac_getbits(b, 8);
    if (align) b->pos = (b->pos + 7) & ~(size_t)7;
-   if (b->err || b->pos > b->size * 8
-         || count > (b->size * 8 - b->pos) / 8) return -1;
+   if (b->err || b->pos > b->bits
+         || count > (b->bits - b->pos) / 8) return -1;
    b->pos += (size_t)count * 8;
    return 0;
 }
@@ -5980,7 +6000,7 @@ static int raac_pce(raac_bits *b, int *elems, int *channels,
       size_t cf = (size_t)raac_getbits(b, 8);
       b->pos += cf * 8;
    }
-   if (b->pos > b->size * 8 || b->err)
+   if (b->pos > b->bits || b->err)
       return -1;
    if (elems)
       *elems    = n_elems;
@@ -6050,22 +6070,17 @@ static int raac_freq_to_sfi(unsigned freq)
 
 /* ===== public API ===== */
 
-static raac_t *raac_open_config(const uint8_t *asc, size_t asc_size,
-      raac_bits *pce)
+static int raac_parse_config(raac_bits *source, raac_bits *pce,
+      int sync_extension, raac_config *config)
 {
-   raac_t   *a;
-   raac_bits b;
-   unsigned  aot, sfi, chcfg, freq, channels, frame_960;
-   unsigned  sbr_explicit, ext_freq;
-   uint8_t   pos[RAAC_MAX_CH];
-   uint8_t   ids[RAAC_MAX_CH];
-   int       i;
-
-   if (!asc || asc_size < 2)
-      return NULL;
-   memset(pos, 0xFF, sizeof(pos));
-   memset(ids, 0xFF, sizeof(ids));
-   raac_bits_init(&b, asc, asc_size);
+   raac_bits b = *source;
+   unsigned aot, sfi, chcfg, freq, channels, frame_960;
+   unsigned sbr_explicit, ext_freq;
+   uint8_t *pos = config->pos, *ids = config->ids;
+   int i;
+   memset(config, 0, sizeof(*config));
+   memset(pos, 0xFF, sizeof(config->pos));
+   memset(ids, 0xFF, sizeof(config->ids));
    aot = raac_getbits(&b, 5);
    if (aot == 31)
       aot = 32 + raac_getbits(&b, 6);
@@ -6084,7 +6099,7 @@ static raac_t *raac_open_config(const uint8_t *asc, size_t asc_size,
       if (ext_sfi == 15)
          ext_freq = raac_getbits(&b, 24);
       else if (ext_sfi > 12)
-         return NULL;
+         return -1;
       else
          ext_freq = raac_sample_rates[ext_sfi];
       sbr_explicit = 1;
@@ -6093,52 +6108,52 @@ static raac_t *raac_open_config(const uint8_t *asc, size_t asc_size,
          aot = 32 + raac_getbits(&b, 6);
    }
    if (aot != 2) /* AAC-LC core only */
-      return NULL;
+      return -1;
    if (sfi == 15)
    {
       if (!freq)
-         return NULL;
+         return -1;
       sfi = (unsigned)raac_freq_to_sfi(freq);
    }
    else if (sfi > 12)
-      return NULL;
+      return -1;
    else
       freq = raac_sample_rates[sfi];
    if (chcfg > 7)
-      return NULL;
+      return -1;
    frame_960 = raac_getbits(&b, 1); /* frameLengthFlag: 960 frames */
    if (raac_getbits(&b, 1)) /* dependsOnCoreCoder */
-      return NULL;
+      return -1;
    if (raac_getbits(&b, 1)) /* extensionFlag */
-      return NULL;
+      return -1;
    if (chcfg == 0)
    {
       /* PCE slots keep each element's overlap history at a fixed index. */
       int elems = 0, nch = 0;
       if (raac_pce(pce ? pce : &b, &elems, &nch, pos, ids) < 0)
-         return NULL;
+         return -1;
       if (nch < 1 || nch > RAAC_MAX_CH)
-         return NULL;
+         return -1;
       channels = (unsigned)nch;
       for (i = 0; i < nch; i++)
       {
          int j;
          for (j = 0; j < i; j++)
-            if (ids[i] == ids[j]) return NULL;
+            if (ids[i] == ids[j]) return -1;
       }
    }
    else
    {
       channels = raac_chcfg_channels[chcfg];
-      memcpy(pos, raac_chcfg_pos[chcfg], sizeof(pos));
+      memcpy(pos, raac_chcfg_pos[chcfg], sizeof(config->pos));
    }
    if (b.err)
-      return NULL;
+      return -1;
 
    /* backward-compatible signaling: a syncExtension after the
     * GASpecificConfig carries sbrPresentFlag for players that parse
     * it; older decoders stop reading at the config end */
-   if (!sbr_explicit && b.size * 8 - b.pos >= 16)
+   if (sync_extension && !sbr_explicit && b.bits - b.pos >= 16)
    {
       if (raac_getbits(&b, 11) == 0x2b7)
       {
@@ -6152,23 +6167,46 @@ static raac_t *raac_open_config(const uint8_t *asc, size_t asc_size,
                ext_freq = raac_getbits(&b, 24);
             else if (ext_sfi <= 12)
                ext_freq = raac_sample_rates[ext_sfi];
+            if (sync_extension > 1 && (!ext_freq || b.err)) return -1;
             if (!b.err && ext_freq)
                sbr_explicit = 1;
          }
       }
       /* trailing garbage after the config is not an open failure */
+      if (sync_extension > 1 && b.err) return -1;
       b.err = 0;
    }
 
+   config->aot = aot;
+   config->sfi = sfi;
+   config->chcfg = chcfg;
+   config->freq = freq;
+   config->channels = channels;
+   config->frame_960 = frame_960;
+   config->sbr_explicit = sbr_explicit;
+   config->ext_freq = ext_freq;
+   *source = b;
+   return 0;
+}
+
+static raac_t *raac_open_parsed(const raac_config *config)
+{
+   raac_t *a;
+   unsigned sfi = config->sfi, chcfg = config->chcfg, freq = config->freq;
+   unsigned channels = config->channels, frame_960 = config->frame_960;
+   unsigned sbr_explicit = config->sbr_explicit, ext_freq = config->ext_freq;
+   const uint8_t *pos = config->pos, *ids = config->ids;
+   int i;
    if (!(a = (raac_t*)calloc(1, sizeof(*a))))
       return NULL;
+   a->config = *config;
    a->sfi         = (int)sfi;
    a->sample_rate = freq;
    a->channels    = channels;
    a->frame_len   = frame_960 ? 960 : 1024;
    a->noise_state = 0x1f2e3d4cu;
    a->pce_layout = chcfg == 0;
-   memcpy(a->pce_ids, ids, sizeof(ids));
+   memcpy(a->pce_ids, ids, sizeof(a->pce_ids));
    for (i = 0; i < RAAC_MAX_CH; i++)
    {
       a->out_map[i] = (uint8_t)i;
@@ -6275,9 +6313,160 @@ static raac_t *raac_open_config(const uint8_t *asc, size_t asc_size,
    return a;
 }
 
+static raac_t *raac_open_config(const uint8_t *asc, size_t asc_size,
+      raac_bits *pce)
+{
+   raac_bits bits;
+   raac_config config;
+   if (!asc || asc_size < 2 || asc_size > ((size_t)-1) / 8) return NULL;
+   raac_bits_init(&bits, asc, asc_size);
+   if (raac_parse_config(&bits, pce, 1, &config) < 0) return NULL;
+   return raac_open_parsed(&config);
+}
+
 raac_t *raac_open(const uint8_t *asc, size_t asc_size)
 {
    return raac_open_config(asc, asc_size, NULL);
+}
+
+/* ISO/IEC 14496-3, 1.7.3: AudioSyncStream / AudioMuxElement. Parsing
+ * walks only the current LOAS frame, never following length fields into
+ * the next one. ASC and payload readers borrow that same immutable input. */
+static uint32_t raac_latm_value(raac_bits *b)
+{
+   unsigned n = raac_getbits(b, 2) + 1;
+   uint32_t value = 0;
+   while (n--) value = (value << 8) | raac_getbits(b, 8);
+   return value;
+}
+
+static int raac_loas_read(const raac_t *a, const uint8_t *frame, size_t size,
+      raac_config *config, unsigned *subframes, uint32_t *other_bits,
+      raac_loas_t *out)
+{
+   raac_bits b;
+   size_t length;
+   unsigned i;
+   if (!frame || size < 3 || frame[0] != 0x56 || (frame[1] & 0xE0) != 0xE0)
+      return -1;
+   length = 3 + (((unsigned)frame[1] & 31) << 8) + frame[2];
+   if (length <= 3 || length > size) return -1;
+   raac_bits_init(&b, frame, length);
+   b.pos = 24;
+   if (raac_getbits(&b, 1))
+   {
+      if (!a || !a->latm_ready) return -1;
+      *config = a->config;
+      *subframes = a->latm_subframes;
+      *other_bits = a->latm_other_bits;
+   }
+   else
+   {
+      raac_bits asc;
+      unsigned version = raac_getbits(&b, 1);
+      uint32_t asc_bits = 0;
+      if (version)
+      {
+         if (raac_getbits(&b, 1)) return -1; /* audioMuxVersionA */
+         raac_latm_value(&b);              /* taraBufferFullness */
+      }
+      if (!raac_getbits(&b, 1)) return -1; /* allStreamsSameTimeFraming */
+      *subframes = raac_getbits(&b, 6) + 1;
+      if (raac_getbits(&b, 4) || raac_getbits(&b, 3)) return -1;
+      if (version) asc_bits = raac_latm_value(&b);
+      if (b.err || b.pos > b.bits || (version &&
+            (!asc_bits || asc_bits > b.bits - b.pos))) return -1;
+      asc = b;
+      asc.offset = b.pos;
+      asc.pos = 0;
+      asc.bits = version ? asc_bits : b.bits - b.pos;
+      if (raac_parse_config(&asc, NULL, version ? 2 : 0, config) < 0) return -1;
+      b.pos += version ? asc_bits : asc.pos;
+      if (raac_getbits(&b, 3)) return -1; /* AAC variable-length framing only */
+      raac_getbits(&b, 8);               /* latmBufferFullness */
+      *other_bits = 0;
+      if (raac_getbits(&b, 1))
+      {
+         if (version)
+            *other_bits = raac_latm_value(&b);
+         else
+         {
+            unsigned escape;
+            do
+            {
+               unsigned value;
+               escape = raac_getbits(&b, 1);
+               value = raac_getbits(&b, 8);
+               if (b.err || *other_bits > 65535 / 256) return -1;
+               *other_bits = (*other_bits << 8) | value;
+            } while (escape);
+         }
+      }
+      if (raac_getbits(&b, 1)) return -1; /* crcCheckPresent */
+   }
+   if (a && memcmp(config, &a->config, sizeof(*config))) return -1;
+   if (out)
+   {
+      out->frame_size = (unsigned)length;
+      out->subframes = *subframes;
+   }
+   for (i = 0; i < *subframes; i++)
+   {
+      unsigned bytes = 0, value;
+      do
+      {
+         value = raac_getbits(&b, 8);
+         bytes += value;
+         if (b.err || bytes > length) return -1;
+      } while (value == 255);
+      if (!bytes || b.pos > b.bits || bytes > (b.bits - b.pos) / 8) return -1;
+      if (out)
+      {
+         out->bit_offset[i] = (uint32_t)b.pos;
+         out->bit_count[i] = bytes * 8;
+      }
+      b.pos += bytes * 8;
+   }
+   if (b.err || b.pos > b.bits || *other_bits > b.bits - b.pos) return -1;
+   b.pos += *other_bits;
+   /* Only byte alignment padding may follow the declared payloads. */
+   if (b.bits - b.pos > 7) return -1;
+   return 0;
+}
+
+raac_t *raac_open_loas(const uint8_t *frame, size_t size)
+{
+   raac_config config;
+   unsigned subframes;
+   uint32_t other_bits;
+   raac_t *a;
+   if (raac_loas_read(NULL, frame, size, &config, &subframes,
+            &other_bits, NULL) < 0) return NULL;
+   a = raac_open_parsed(&config);
+   if (!a) return NULL;
+   a->latm_ready = 1;
+   a->latm_subframes = subframes;
+   a->latm_other_bits = other_bits;
+   return a;
+}
+
+int raac_loas_parse(raac_t *a, const uint8_t *frame, size_t size,
+      raac_loas_t *out)
+{
+   raac_config config;
+   unsigned subframes;
+   uint32_t other_bits;
+   if (out) memset(out, 0, sizeof(*out));
+   if (!a || !a->latm_ready || !out) return -1;
+   if (raac_loas_read(a, frame, size, &config, &subframes,
+          &other_bits, out) < 0)
+   {
+      memset(out, 0, sizeof(*out));
+      return -1;
+   }
+   a->latm_subframes = subframes;
+   a->latm_other_bits = other_bits;
+   return 0;
 }
 
 unsigned raac_channels(const raac_t *a)    { return a ? a->out_channels : 0; }
@@ -6431,6 +6620,7 @@ raac_t *raac_open_adts(const uint8_t *frame, size_t size)
  * convert from here at the edge, so the pipeline stays float
  * throughout with no intermediate quantisation. */
 static int raac_decode_frame(raac_t *a, const uint8_t *pkt, size_t size,
+      size_t bit_offset, size_t bit_count,
       float pcm[RAAC_MAX_CH][RAAC_FRAME])
 {
    raac_bits b;
@@ -6448,6 +6638,8 @@ static int raac_decode_frame(raac_t *a, const uint8_t *pkt, size_t size,
    if (!pkt || !size)
       return -1;
    raac_bits_init(&b, pkt, size);
+   b.offset = bit_offset;
+   b.bits = bit_count;
    memset(got, 0, sizeof(got));
    memset(a->sbr_map, -1, sizeof(a->sbr_map));
    for (s = 0; s < RAAC_MAX_CCE; s++)
@@ -6597,7 +6789,7 @@ static int raac_decode_frame(raac_t *a, const uint8_t *pkt, size_t size,
          default:
             return -1;
       }
-      if (b.pos > b.size * 8)
+      if (b.pos > b.bits)
          return -1;
    }
    a->used = (b.pos + 7) >> 3;
@@ -6763,18 +6955,26 @@ static RAAC_NOINLINE int raac_upsample_frame(raac_t *a)
    return (int)(a->frame_len * 2);
 }
 
-int raac_decode(raac_t *a, const uint8_t *pkt, size_t size)
+int raac_decode_bits(raac_t *a, const uint8_t *pkt, size_t size,
+      size_t bit_offset, size_t bit_count)
 {
    int ret;
-   if (!a)
+   if (!a || size > ((size_t)-1) / 8 || bit_offset > size * 8 ||
+       bit_count > size * 8 - bit_offset)
       return -1;
-   if ((ret = raac_decode_frame(a, pkt, size, a->pcm)) < 0)
+   if ((ret = raac_decode_frame(a, pkt, size, bit_offset, bit_count, a->pcm)) < 0)
       return ret;
    if (a->pce_layout && a->channel_order == RAAC_ORDER_STREAM)
       memcpy(a->out_map, a->stream_map, sizeof(a->out_map));
    if (a->sbr_mode)
       ret = raac_upsample_frame(a);
    return ret;
+}
+
+int raac_decode(raac_t *a, const uint8_t *pkt, size_t size)
+{
+   if (size > ((size_t)-1) / 8) return -1;
+   return raac_decode_bits(a, pkt, size, 0, size * 8);
 }
 
 /* The decoded frame stays where synthesis left it, one plane per

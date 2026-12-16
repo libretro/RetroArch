@@ -42,6 +42,9 @@ adts_channels_test: $(ADTS_SOURCES) $(LRC)/include/formats/audio.h $(LRC)/includ
 adts-check: adts_channels_test
 	python3 check_adts_channels.py ./adts_channels_test
 .PHONY: adts-check
+loas-check: adts_channels_test
+	python3 check_loas.py ./adts_channels_test
+.PHONY: loas-check
 
 MIXER_SOURCES := $(LRC)/audio/audio_mixer.c $(LRC)/audio/audio_mix.c \
  $(LRC)/audio/conversion/float_to_s16.c $(LRC)/audio/conversion/s16_to_float.c \

@@ -44,7 +44,8 @@
  * order, which for the standard configurations is the ISO order (e.g.
  * 5.1: C, L, R, Ls, Rs, LFE), or in WAVE order on request
  * (raac_set_channel_order); no downmix is applied. ADTS header parsing
- * is provided by raac_adts_parse; standalone .aac stream playback is
+ * is provided by raac_adts_parse; LOAS/LATM parsing is provided by
+ * raac_open_loas/raac_loas_parse. Standalone ADTS and LOAS playback is
  * implemented by audio_transfer in <formats/audio.h>. Not decoded
  * (open or decode fails cleanly): other object types (Main, SSR, LTP)
  * and the 960-sample frame length with SBR.
@@ -65,6 +66,34 @@ typedef struct raac raac_t;
  * DecoderSpecificInfo payload). Returns NULL when the configuration
  * is malformed or outside the supported scope. */
 raac_t *raac_open(const uint8_t *asc, size_t asc_size);
+
+/* LOAS AudioSyncStream framing, with LATM audioMuxVersion 0/1,
+ * one program/layer, allStreamsSameTimeFraming and frameLengthType 0.
+ * Up to 64 subframes, repeated StreamMuxConfig and otherData are accepted.
+ * Audio configuration changes, version A, asynchronous/multiple streams,
+ * fixed-length framing and configuration CRCs are refused.
+ * Open needs a complete first frame carrying StreamMuxConfig; no audio is
+ * decoded. Parse needs a complete frame and preserves state on failure.
+ * Offsets below borrow the caller's frame until its subframes are decoded;
+ * no payload copies or per-frame allocations. Configuration is retained
+ * semantically, so the first frame's storage can be retired after open. */
+#define RAAC_LATM_SUBFRAMES_MAX 64
+typedef struct
+{
+   unsigned frame_size, subframes;
+   uint32_t bit_offset[RAAC_LATM_SUBFRAMES_MAX];
+   uint32_t bit_count[RAAC_LATM_SUBFRAMES_MAX];
+} raac_loas_t;
+raac_t *raac_open_loas(const uint8_t *frame, size_t size);
+int raac_loas_parse(raac_t *a, const uint8_t *frame, size_t size,
+      raac_loas_t *out);
+
+/* Decode an unaligned borrowed raw AAC access unit. Alignment within its
+ * syntax is relative to bit_offset, and bit_count is an exact bound.
+ * PCM and return values follow raac_decode; raac_last_size counts logical
+ * bytes consumed within the span. No input bytes are retained. */
+int raac_decode_bits(raac_t *a, const uint8_t *pkt, size_t size,
+      size_t bit_offset, size_t bit_count);
 
 /* Open from the first ADTS header and, for channel configuration 0,
  * its leading PCE. Leading DSE/FIL metadata may precede the PCE, but

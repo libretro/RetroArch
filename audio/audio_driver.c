@@ -11913,7 +11913,9 @@ bool audio_driver_mixer_extension_supported(const char *ext)
    if (string_is_equal_noncase("m4a", ext))
       return true;
 #endif
-   if (string_is_equal_noncase("aac", ext))
+   if (string_is_equal_noncase("aac", ext)
+         || string_is_equal_noncase("loas", ext)
+         || string_is_equal_noncase("latm", ext))
       return true;
 #endif
 #ifdef HAVE_ROPUS

@@ -74,8 +74,8 @@ enum audio_type_enum
    AUDIO_TYPE_MP3,
    AUDIO_TYPE_MOD,  /* tracker module: MOD / S3M / XM (rmodtracker) */
    AUDIO_TYPE_OPUS, /* Opus (ropus); demuxed, Ogg (.opus) or WebM (.weba) */
-   AUDIO_TYPE_AAC,  /* AAC-LC (raac); demuxed path, an ADTS buffer
-                    * (.aac), or a whole MP4/M4A buffer when rmp4 is
+   AUDIO_TYPE_AAC,  /* AAC-LC (raac); demuxed path, ADTS (.aac),
+                    * LOAS/LATM (.loas/.latm), or MP4/M4A when rmp4 is
                     * built in                                          */
    AUDIO_TYPE_LPCM, /* linear PCM (rlpcm); the samples themselves, from
                      * a .lpcm or .pcm buffer. The shape comes from a
@@ -248,7 +248,7 @@ enum audio_type_enum audio_transfer_webm_audio_track_type(const void *buf,
  * AUDIO_TYPE_WAV, WMA in RIFF and xWMA as AUDIO_TYPE_WMA, ATRAC3 and
  * ATRAC3plus as AUDIO_TYPE_ATRAC), OpenMG (AUDIO_TYPE_ATRAC), ASF, MP4 and
  * M4A (AUDIO_TYPE_AAC; start finds the AAC track, if there is one),
- * tracker modules, then raw streams - AC-3, ADTS and MPEG audio - by a
+ * tracker modules, then raw streams - AC-3, ADTS, LOAS and MPEG audio - by a
  * frame header with another where it says the next frame starts, in
  * the first 64 KiB. Only the arms this build has; AUDIO_TYPE_NONE for
  * anything else. @skip (may be NULL) is where the arm's buffer starts:
