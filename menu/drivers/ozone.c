@@ -5979,7 +5979,7 @@ static void ozone_context_destroy_horizontal_list(ozone_handle_t *ozone)
       if (!(path = ozone->horizontal_list.list[i].path))
          continue;
 
-      if (string_ends_with_size(path, ".lpl", strlen(path), STRLEN_CONST(".lpl")))
+      if (string_is_equal_noncase(path_get_extension(path), "lpl"))
       {
          gfx_surface_free(node->icon);
          gfx_surface_free(node->content_icon);
@@ -6043,7 +6043,7 @@ static void ozone_context_reset_horizontal_list(ozone_handle_t *ozone)
       if (!(path = ozone->horizontal_list.list[i].path))
          continue;
 
-      if (string_ends_with_size(path, ".lpl", strlen(path), STRLEN_CONST(".lpl")))
+      if (string_is_equal_noncase(path_get_extension(path), "lpl"))
       {
          size_t __len, syslen;
          char sysname[NAME_MAX_LENGTH];
