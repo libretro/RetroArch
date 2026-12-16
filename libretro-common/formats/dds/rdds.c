@@ -64,6 +64,8 @@
  * DX10 RGBA8/RGBA16 SNORM bias RGB the same way and clip signed alpha
  * to [0,1], or force opaque alpha. Premultiplied RGB is restored before
  * biasing; nonpositive alpha produces neutral RGB in that mode.
+ * Legacy Q8W8V8U8 and numeric FOURCC 110 (Q16W16V16U16) use the
+ * same signed RGBA preview, with signed Q clipped for alpha.
  * Legacy DDPF_BUMPDUDV V8U8/V16U16 use the same signed RG preview;
  * only their standard two-channel masks and flags are accepted.
  * Legacy L6V5U5/X8L8V8U8 bump-luminance uses signed U/V as biased R/G
@@ -1956,6 +1958,8 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
          rdds_dxgi_masks(fourcc == 114 ? 41 : (fourcc == 115 ? 16 : 2), out);
       else if (fourcc >= 111 && fourcc <= 113) /* half-float R/RG/RGBA */
          rdds_dxgi_masks(fourcc == 111 ? 54 : (fourcc == 112 ? 34 : 10), out);
+      else if (fourcc == 110) /* D3DFMT_Q16W16V16U16 */
+         rdds_dxgi_masks(13, out);
       else if (fourcc == 36) /* D3DFMT_A16B16G16R16 */
          rdds_dxgi_masks(11, out);
       else if (fourcc == RDDS_FOURCC('R','G','B','G')
@@ -2021,6 +2025,10 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
          out->bmask = bmask; out->amask = amask;
          out->snorm = 3;
       }
+      else if (pf_flags == RDDS_DDPF_BUMPDUDV && bits == 32
+            && rmask == 0xFF && gmask == 0xFF00
+            && bmask == 0xFF0000 && amask == 0xFF000000u)
+         rdds_dxgi_masks(31, out); /* Q8W8V8U8 -> R8G8B8A8_SNORM */
       else if (pf_flags != RDDS_DDPF_BUMPDUDV || bmask || amask)
          return false;
       else if (bits == 16 && rmask == 0xFF && gmask == 0xFF00)

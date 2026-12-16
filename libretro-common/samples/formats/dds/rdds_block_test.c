@@ -2108,13 +2108,24 @@ static int check_snorm_rgba(void)
                if (f) p[c * 2 + 1] = (uint8_t)(raw[c] >> 8);
             }
          }
-         for (mode = 0; mode < 4; mode++)
+         for (mode = 0; mode < 5; mode++)
          {
-            uint8_t *dds = make_dx10(legacy, len, f ? 13 : 31, mode);
+            size_t size = mode == 4 ? len : len + 20;
+            uint8_t *dds = mode == 4 ? legacy : make_dx10(legacy, len, f ? 13 : 31, mode);
+            if (mode == 4)
+            {
+               put32(dds + 80, f ? 4 : 0x80000);
+               put32(dds + 84, f ? 110 : 0);
+               if (f)
+               {
+                  unsigned c;
+                  for (c = 0; c < 5; c++) put32(dds + 88 + c * 4, 0);
+               }
+            }
             for (order = 0; order < 2; order++)
             {
                unsigned w, h;
-               uint32_t *got = decode_image(dds, len + 20 - 3, order != 0, &w, &h);
+               uint32_t *got = decode_image(dds, size - 3, order != 0, &w, &h);
                if (!got || w != 256 || h != 256) bad++;
                else
                   for (value = 0; value < 65536; value++)
@@ -2129,11 +2140,11 @@ static int check_snorm_rgba(void)
             }
             {
                unsigned w, h;
-               uint32_t *got = decode_image(dds, len + 20 - 4, true, &w, &h);
+               uint32_t *got = decode_image(dds, size - 4, true, &w, &h);
                if (got) bad++;
                free(got);
             }
-            free(dds);
+            if (dds != legacy) free(dds);
          }
          free(legacy);
       }
@@ -2171,6 +2182,46 @@ static int check_snorm_rgba(void)
       }
    printf("  %s: RGBA8/RGBA16 SNORM, all component codes and alpha boundaries: %u failures\n",
          bad ? "FAIL" : "ok", bad);
+   return !bad;
+}
+
+static int check_legacy_snorm_rgba_headers(void)
+{
+   static const uint32_t formats[][6] = {
+      {32,0x80000,0xFF,0xFF00,0xFF0000,0xFF000000u}, {64,4,0,0,0,0}
+   };
+   unsigned f, mode, bad = 0;
+   for (f = 0; f < 2; f++)
+      for (mode = 0; mode < 10; mode++)
+      {
+         size_t len;
+         unsigned w, h, bytes = f ? 8 : 4;
+         uint8_t *dds = make_uncompressed(3, 3, formats[f], 0, &len);
+         uint32_t *got;
+         if (f) { put32(dds + 84, 110); put32(dds + 88, 0); }
+         switch (mode)
+         {
+            case 0: put32(dds + 20, 0); break;
+            case 1: put32(dds + 20, 3 * bytes - 1); break;
+            case 2: put32(dds + 20, 0xFFFFFFFFu); break;
+            case 3: put32(dds + (f ? 84 : 88), f ? 109 : 16); break;
+            case 4: put32(dds + (f ? 84 : 92), f ? 117 : 0xFF0000); break;
+            case 5: put32(dds + (f ? 84 : 104), f ? 119 : 0); break;
+            case 6: put32(dds + 80, f ? 0x80000 : 0x80001); break;
+            case 7:
+               put32(dds + 16, 0xFFFFFFFFu / bytes + 1u);
+               put32(dds + 12, 1); put32(dds + 8, 0x1007);
+               break;
+            default:
+               put32(dds + 8, mode == 8 ? 0x1007 : 0x81007);
+               put32(dds + 20, 0xFFFFFFFFu);
+               break;
+         }
+         got = decode_image(dds, len, true, &w, &h);
+         if ((mode < 8 && got) || (mode >= 8 && !got)) bad++;
+         free(got); free(dds);
+      }
+   printf("  %s: legacy signed RGBA headers: %u failures\n", bad ? "FAIL" : "ok", bad);
    return !bad;
 }
 
@@ -2338,6 +2389,7 @@ int main(void)
    ok &= check_bump_luminance();
    ok &= check_signed_rgb10();
    ok &= check_snorm_rgba();
+   ok &= check_legacy_snorm_rgba_headers();
    printf(ok ? "rdds blocks: ok\n" : "rdds blocks: FAILED\n");
    return ok ? 0 : 1;
 }
