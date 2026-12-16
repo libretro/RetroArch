@@ -47,8 +47,8 @@
  * is provided by raac_adts_parse; LOAS/LATM parsing is provided by
  * raac_open_loas/raac_loas_parse. Standalone ADTS and LOAS playback is
  * implemented by audio_transfer in <formats/audio.h>, including protected
- * ADTS header and payload CRC validation before PCM emission. The separate
- * SBR extension CRC is skipped. Not decoded
+ * ADTS header/payload and SBR extension CRC validation before PCM emission.
+ * Not decoded
  * (open or decode fails cleanly): other object types (Main, SSR, LTP)
  * and the 960-sample frame length with SBR.
  */
@@ -103,7 +103,8 @@ int raac_decode_bits(raac_t *a, const uint8_t *pkt, size_t size,
  * On success *crc is the computed checksum; the framing layer compares
  * it with the stored word before emitting PCM. PCM/return values follow
  * raac_decode. No bytes are retained. Unprotected/raw/container paths
- * can use raac_decode without paying for CRC computation. */
+ * can use raac_decode without ADTS CRC computation. SBR extension CRCs
+ * are checked by all decode entry points when present. */
 int raac_decode_adts_crc(raac_t *a, const uint8_t *pkt, size_t size,
       const uint8_t header[7], uint16_t *crc);
 
@@ -204,7 +205,8 @@ int raac_set_channel_order(raac_t *a, enum raac_channel_order order);
  * header includes raw_blocks - 1 positions, measured from the first
  * block, then a header CRC. raac_adts_parse reads fields only;
  * raac_adts_header_crc checks that independent multi-block header CRC.
- * Single-block and raw-data-block CRCs are not verified. */
+ * Payload checksums are computed by raac_decode_adts_crc and verified by
+ * audio_transfer before PCM emission, including single-block combined CRCs. */
 typedef struct raac_adts
 {
    unsigned frame_size;   /* whole frame, header included   */

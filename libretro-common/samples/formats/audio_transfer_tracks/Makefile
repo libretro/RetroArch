@@ -48,6 +48,9 @@ loas-check: adts_channels_test
 adts-crc-check: adts_channels_test
 	python3 check_adts_crc.py ./adts_channels_test
 .PHONY: adts-crc-check
+sbr-crc-check: adts_channels_test
+	python3 check_sbr_crc.py ./adts_channels_test
+.PHONY: sbr-crc-check
 
 MIXER_SOURCES := $(LRC)/audio/audio_mixer.c $(LRC)/audio/audio_mix.c \
  $(LRC)/audio/conversion/float_to_s16.c $(LRC)/audio/conversion/s16_to_float.c \

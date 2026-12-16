@@ -125,6 +125,32 @@ int main(void)
          fails++;
       }
    }
+   {
+      /* No SBR header/history: CRC validation must still run, and the
+       * 10-bit field must fit inside this FIL rather than following data. */
+      static const uint8_t minimum[7] = {0x00,0xc8,0x00,0x06,0x2e,0x00,0x0e};
+      static const uint8_t truncated[6] = {0x00,0xc8,0x00,0x06,0x1e,0x0e};
+      raac_reset(dec);
+      if (raac_decode(dec, minimum, sizeof(minimum)) != 1024)
+      {
+         puts("FAIL: minimal SBR CRC before header acquisition");
+         fails++;
+      }
+      memcpy(buf, minimum, sizeof(minimum));
+      buf[5] ^= 0x80;
+      if (raac_decode(dec, buf, sizeof(minimum)) >= 0 || raac_last_size(dec))
+      {
+         puts("FAIL: bad SBR CRC before header acquisition");
+         fails++;
+      }
+      memset(buf, 0, sizeof(buf));
+      memcpy(buf, truncated, sizeof(truncated));
+      if (raac_decode(dec, buf, sizeof(buf)) >= 0 || raac_last_size(dec))
+      {
+         puts("FAIL: SBR CRC read beyond its FIL");
+         fails++;
+      }
+   }
    raac_close(dec);
    if (fails)
       return 1;

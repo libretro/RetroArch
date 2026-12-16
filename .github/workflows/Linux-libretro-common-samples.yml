@@ -842,6 +842,7 @@ jobs:
           make adts-check SANITIZER=address,undefined
           make loas-check SANITIZER=address,undefined
           make adts-crc-check SANITIZER=address,undefined
+          make sbr-crc-check SANITIZER=address,undefined
       # The runner's C locale always has AM and PM. de_DE, en_ZA and
       # fr_FR have no designators, ja_JP non-ASCII ones; a locale that
       # failed to generate would test C again, so that fails too.

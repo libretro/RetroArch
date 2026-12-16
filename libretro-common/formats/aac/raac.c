@@ -38,6 +38,7 @@
  * transmission order or WAVE order), HE-AAC SBR and parametric
  * stereo, ADTS header parsing, multi-block header CRC verification and
  * syntax-selective payload CRC computation for protected ADTS decoding,
+ * SBR extension CRC validation,
  * single-stream LOAS/LATM framing (versions 0/1, up to 64 subframes),
  * explicit as well as indexed sampling
  * frequencies, M/S and intensity stereo, PNS, TNS, coupling channel
@@ -47,8 +48,7 @@
  * pipeline.
  *
  * What it does not implement: other object types (Main, SSR, LTP -
- * refused at open), downmixing or SBR extension CRC verification (the
- * separate SBR checksum is skipped). LATM refuses version A, multiple or
+ * refused at open) or downmixing. LATM refuses version A, multiple or
  * asynchronous programs/layers, frameLengthType other than 0,
  * configuration CRCs and changes to the audio configuration. Raw LATM
  * without LOAS sync framing is not a standalone input format here.
@@ -5798,6 +5798,25 @@ static void raac_ps_apply(raac_ps *ps, const raac_ps_tables *t,
    raac_ps_hybrid_synthesis(XR, sx->R, is34);
 }
 
+/* CRC-10 covers the payload after the checksum, including fill bits. */
+static int raac_sbr_crc_check(const raac_bits *b, size_t count)
+{
+   size_t at, end;
+   unsigned crc = 0;
+   unsigned expected;
+   if (count < 2) return -1;
+   expected = (raac_peek32(b) >> 18) & 0x3ff;
+   at = b->offset + b->pos + 14; /* extension_type + bs_sbr_crc_bits */
+   end = b->offset + b->pos + count * 8;
+   for (; at < end; at++)
+   {
+      unsigned input = (b->buf[at >> 3] >> (7 - (at & 7))) & 1;
+      unsigned high = (crc >> 9) ^ input;
+      crc = ((crc << 1) ^ (high ? 0x233u : 0)) & 0x3ff;
+   }
+   return crc == expected ? 0 : -1;
+}
+
 static void raac_sbr_extension(raac_t *a, raac_sbr *s, raac_bits *b,
       int crc, size_t cnt)
 {
@@ -6765,6 +6784,11 @@ static int raac_decode_frame(raac_t *a, const uint8_t *pkt, size_t size,
             if (cnt == 15)
                cnt += raac_getbits(&b, 8) - 1;
             payload = b.pos;
+            if (b.err || b.pos > b.bits || cnt > (b.bits - b.pos) / 8)
+               return -1;
+            if (cnt && (raac_peek32(&b) >> 28) == 14 &&
+                  raac_sbr_crc_check(&b, cnt) < 0)
+               return -1;
             if (cnt > 0 && a->frame_len == 1024 && n_elems > 0 &&
                   etab[n_elems - 1].kind <= 1)
             {

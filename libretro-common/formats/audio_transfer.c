@@ -497,8 +497,9 @@ static size_t audio_transfer_ogg_page(const uint8_t *buf, size_t size,
  *     Each protected raw block's syntax-selective CRC, or the combined
  *     header/payload CRC for a single-block frame, is checked before
  *     exposing its PCM. Skipped access units during fast seek are not
- *     decoded or payload-checked. SBR's separate extension CRC remains
- *     skipped; it is distinct from the ADTS checksum.
+ *     decoded or payload-checked. Recognized SBR fill-payload checksums
+ *     are also verified in raw/container and LOAS input without protected
+ *     ADTS framing.
  *     Beyond that the scope is raac's: the AAC-LC core (no
  *     Main/SSR/LTP) with raac's SBR upsampling path, whose doubled
  *     frame length and output rate this arm follows via
