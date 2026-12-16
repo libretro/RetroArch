@@ -7483,7 +7483,9 @@ static double pacing_rate_measure(thread_video_t *thr, float display_hz,
 {
    settings_t *settings = config_get_ptr();
    video_driver_state_t *video_st = video_state_get_ptr();
-   unsigned n = (unsigned)(content_fps * 2.0);
+   /* Half a second settles, half a second measures: a 2% bound needs no
+    * longer, and a miss is measured again */
+   unsigned n = (unsigned)(content_fps * 0.5);
    retro_time_t stall_us = (retro_time_t)(2000000.0 / content_fps);
    retro_time_t took     = 0;
    uint64_t frames       = 0;
@@ -7504,7 +7506,7 @@ static double pacing_rate_measure(thread_video_t *thr, float display_hz,
    prlane_poke.get_last_present_time = timestamps ? prlane_last_present : NULL;
    set_poke(thr, &prlane_poke);
    /* Settle: the period, render and core estimates */
-   run_frames(n / 4);
+   run_frames(n);
    video_thread_wait_idle();
    *stalls = 0;
    f_last  = core_frames();
