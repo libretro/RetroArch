@@ -658,6 +658,14 @@ int main(int argc,char **argv)
                render(menu_st);
                CHECK("a cancelled viewer drag leaves the browser stationary",
                      viewer->scroll_y == before);
+               CHECK("a cancelled drag cannot light up the browser scrollbar",
+                     !(viewer->pointer.flags & MENU_INP_PTR_FLG_DRAGGED)
+                     && (menu_st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED));
+               menu_st->input_state.pointer.flags = MENU_INP_PTR_FLG_PRESSED;
+               render(menu_st);
+               CHECK("a cancelled press cannot highlight browser controls",
+                     !(viewer->pointer.flags & MENU_INP_PTR_FLG_PRESSED)
+                     && (menu_st->input_state.pointer.flags & MENU_INP_PTR_FLG_PRESSED));
                menu_st->input_state.pointer = saved;
             }
             test_release(viewer, right * 4 / 5, y);
