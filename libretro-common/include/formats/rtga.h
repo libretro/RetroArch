@@ -76,7 +76,8 @@ bool rtga_set_buf_ptr(rtga_t *rtga, void *data);
  *         (NULL: not told)
  *
  * Each row is asked for once and told done once, in the file's order:
- * bottom to top for a TGA stored bottom-up.  y counts from the top.
+ * bottom to top for a TGA stored bottom-up, by passes for legacy
+ * interleaved images. y counts from the top.
  * Pixels are BGRA, or RGBA with @rgba, in byte order.  A file that
  * ends early is finished as rtga_process_image() finishes it. */
 struct rtga_rows

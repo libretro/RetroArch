@@ -843,6 +843,116 @@ static void test_set_rows(void)
    free(file);
 }
 
+static void test_interleave(void)
+{
+   /* Legacy Truevision descriptor flags: even/odd and four row passes.
+    * https://www.paulbourke.org/dataformats/tga/ */
+   static const int types[] = {1, 2, 3, 9, 10, 11};
+   uint8_t file[512];
+   uint32_t want[27];
+   rtga_t *dec = rtga_alloc();
+   int mode, h, top, t, rgba, cut, packet, cases = 0, bad = 0;
+   for (mode = 0; mode < 3; mode++)
+      for (h = 1; h <= 9; h++)
+         for (top = 0; top < 2; top++)
+            for (t = 0; t < 6; t++)
+               for (rgba = 0; rgba < 2; rgba++)
+                  for (cut = 0; cut < 2; cut++)
+                     for (packet = 0; packet < 2; packet++)
+                     {
+                        int indexed = (types[t] & 7) == 1;
+                        int colour = (types[t] & 7) == 2;
+                        int bytes = colour ? (packet ? 4 : 3) : 1;
+                        int step = 1 << mode;
+                        int pass, y, x, k, row = 0, n, rc, ok;
+                        uint32_t *out = NULL;
+                        unsigned w = 0, height = 0;
+                        n = make_tga_header(file, 0, (uint8_t)indexed,
+                              (uint8_t)types[t], 0, indexed ? 10 : 0,
+                              indexed ? 24 : 0, 3, (uint16_t)h,
+                              (uint8_t)(bytes * 8),
+                              (uint8_t)((mode << 6) | (top ? 0x20 : 0)));
+                        if (indexed)
+                           for (k = 0; k < 10; k++)
+                              for (x = 0; x < 3; x++)
+                                 file[n++] = (uint8_t)(k * 17);
+                        for (y = 0; y < h; y++)
+                           for (x = 0; x < 3; x++)
+                              want[y * 3 + x] = colour && bytes == 4
+                                    ? 0 : 0xFF000000u;
+                        /* A literal RLE packet crosses all scanlines; the
+                         * alternate case repeats each row's pixel. */
+                        if (types[t] > 8 && !packet)
+                           file[n++] = (uint8_t)(3 * h - 1);
+                        for (pass = 0; pass < step; pass++)
+                           for (y = pass; y < h; y += step, row++)
+                           {
+                              int value = (y + 1) * 17;
+                              int dst = top ? y : h - 1 - y;
+                              if (cut && row >= h / 2)
+                                 continue;
+                              if (types[t] > 8 && packet)
+                                 file[n++] = 0x82;
+                              for (x = 0; x < 3; x++)
+                              {
+                                 want[dst * 3 + x] = 0xFF000000u
+                                       | (uint32_t)value * 0x010101u;
+                                 if (x && types[t] > 8 && packet)
+                                    continue;
+                                 for (k = 0; k < bytes; k++)
+                                    file[n++] = (uint8_t)(indexed ? y + 1
+                                          : (k == 3 ? 255 : value));
+                              }
+                           }
+                        rc = set_rows_decode(file, (size_t)n, rgba != 0,
+                              1, NULL, &out, &w, &height);
+                        ok = rc == IMAGE_PROCESS_END && out && w == 3
+                              && height == (unsigned)h
+                              && !memcmp(out, want, (size_t)h * 12);
+                        if (!ok)
+                           bad++;
+                        free(out);
+                        bad += compare_rows(dec, file, (size_t)n,
+                              rgba != 0, "interleaved");
+                        if (!cut)
+                        {
+                           struct rows_dst d;
+                           struct rtga_rows rows;
+                           memset(&d, 0, sizeof(d));
+                           rows.size = rows_size;
+                           rows.row = rows_row;
+                           rows.done = rows_done;
+                           rows.user = &d;
+                           out = NULL;
+                           rc = set_rows_decode(file, (size_t)n, rgba != 0,
+                                 1, &rows, &out, &w, &height);
+                           if (rc != IMAGE_PROCESS_END || out
+                                 || d.told != h || d.asked != h || d.bad_order
+                                 || memcmp(d.copy, want, (size_t)h * 12))
+                              bad++;
+                           free(out);
+                           free(d.pic);
+                           free(d.copy);
+                        }
+                        cases++;
+                     }
+   /* Descriptor 11 is reserved, not another row permutation. */
+   file[17] = 0xE0;
+   {
+      uint32_t *out = NULL;
+      unsigned w = 0, hgt = 0;
+      if (rtga_header_ready(file, sizeof(file))
+            || decode_tga(file, sizeof(file), &out, &w, &hgt)
+                  != IMAGE_PROCESS_ERROR)
+         bad++;
+      free(out);
+   }
+   rtga_free(dec);
+   failures += bad;
+   printf("[%s] TGA interleave: %d cases, %d failures\n",
+         bad ? "ERROR" : "SUCCESS", cases, bad);
+}
+
 int main(void)
 {
    test_malicious_palette_bits();
@@ -855,6 +965,7 @@ int main(void)
    test_header_layouts();
    test_rows_lent_from_file();
    test_set_rows();
+   test_interleave();
 
    if (failures)
    {
