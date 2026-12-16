@@ -83,7 +83,7 @@ int main(void)
    size_t      n;
    raac_adts_t a;
    raac_t     *dec;
-   unsigned    cfg;
+   unsigned    cfg, blocks;
 
    /* headers */
    adts_header(h, 2, 300, 0);
@@ -91,6 +91,20 @@ int main(void)
    CHECK(a.frame_size == 300 && a.header_size == 7 && a.raw_blocks == 1,
          "adts fields");
    CHECK(a.asc[0] == 0x11 && a.asc[1] == 0x90, "adts asc (LC 48k stereo)");
+   for (blocks = 1; blocks <= 4; blocks++)
+   {
+      adts_header(h, 2, 300, 1);
+      h[6] |= (uint8_t)(blocks - 1);
+      CHECK(raac_adts_parse(h, 7, &a) == 0 && a.raw_blocks == blocks
+            && a.header_size == 7 + 2 * blocks, "protected ADTS block positions");
+      adts_header(h, 2, 7 + blocks - 1, 0);
+      h[6] |= (uint8_t)(blocks - 1);
+      CHECK(raac_adts_parse(h, 7, &a) < 0, "ADTS missing raw block bytes");
+      adts_header(h, 2, 7 + 5 * blocks - 1, 1);
+      h[6] |= (uint8_t)(blocks - 1);
+      if (blocks > 1)
+         CHECK(raac_adts_parse(h, 7, &a) < 0, "ADTS missing block CRC bytes");
+   }
    adts_header(h, 6, 1000, 1);
    CHECK(raac_adts_parse(h, 9, &a) == 0 && a.header_size == 9
          && a.frame_size == 1000, "adts with CRC");

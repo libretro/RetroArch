@@ -6264,12 +6264,13 @@ int raac_adts_parse(const uint8_t *buf, size_t size, raac_adts_t *h)
    chcfg   = ((unsigned)(buf[2] & 1) << 2) | (buf[3] >> 6);
    if (sfi > 12)
       return -1;
-   h->header_size = (buf[1] & 1) ? 7 : 9;   /* CRC when absent bit is 0 */
    h->frame_size  = ((unsigned)(buf[3] & 3) << 11)
                   | ((unsigned)buf[4] << 3)
                   | ((unsigned)buf[5] >> 5);
    h->raw_blocks  = (unsigned)(buf[6] & 3) + 1;
-   if (h->frame_size <= h->header_size)
+   h->header_size = (buf[1] & 1) ? 7 : 7 + 2 * h->raw_blocks;
+   if (h->frame_size < h->header_size + h->raw_blocks
+         + ((buf[1] & 1) || h->raw_blocks == 1 ? 0 : 2 * h->raw_blocks))
       return -1;
    h->asc[0] = (uint8_t)(((profile + 1) << 3) | (sfi >> 1));
    h->asc[1] = (uint8_t)(((sfi & 1) << 7) | (chcfg << 3));

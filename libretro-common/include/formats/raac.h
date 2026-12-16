@@ -144,14 +144,16 @@ int raac_set_channel_order(raac_t *a, enum raac_channel_order order);
  * streams that carry raw_data_blocks in ADTS framing. asc is the
  * AudioSpecificConfig to raac_open with (a channel configuration of 0,
  * whose PCE travels in the first raw_data_block, makes raac_open
- * refuse it). The access unit is the frame_size - header_size bytes
- * after the header; a frame of more than one raw_data_block carries
+ * refuse it). A single-block access unit is the frame_size - header_size
+ * bytes after the header; a frame of more than one raw_data_block carries
  * them back to back, raac_last_size telling where each ends, with
- * CRC words between them when header_size is 9. */
+ * CRC words after each block in protected multi-block frames. Their
+ * header includes raw_blocks - 1 positions, measured from the first
+ * block, then a header CRC. CRC values are not verified here. */
 typedef struct raac_adts
 {
    unsigned frame_size;   /* whole frame, header included   */
-   unsigned header_size;  /* 7, or 9 with the CRC word      */
+   unsigned header_size;  /* 7, or 7 + 2 * raw_blocks when protected */
    unsigned raw_blocks;   /* raw_data_blocks in the frame   */
    uint8_t  asc[2];
 } raac_adts_t;

@@ -481,8 +481,9 @@ static size_t audio_transfer_ogg_page(const uint8_t *buf, size_t size,
  *     The ADTS buffer path accepts channel configurations 1-7 (up to
  *     eight channels), but not configuration 0 with an in-band PCE.
  *     Configuration 7 uses raac's side/back 7.1 mapping.
- *     It decodes one raw_data_block per frame; multi-block ADTS frames
- *     are not fully decoded. Header CRC words are skipped, not verified.
+ *     It decodes all one to four raw_data_blocks per ADTS frame,
+ *     including protected-frame positions and inter-block CRC words.
+ *     CRC values are skipped, not verified.
  *     Beyond that the scope is raac's: the AAC-LC core (no
  *     Main/SSR/LTP) with raac's SBR upsampling path, whose doubled
  *     frame length and output rate this arm follows via
@@ -1910,7 +1911,13 @@ struct audio_transfer_aac
    size_t      avail;
    uint8_t     wall;        /* see audio_transfer_flac::wall             */
    int         adts;        /* buffer is an ADTS stream                  */
-   size_t      adts_pos;    /* byte cursor of the next ADTS frame        */
+   size_t      adts_pos;    /* next header or undecoded raw block        */
+   size_t      adts_end;
+   size_t      adts_need;
+   size_t      adts_next[4]; /* protected blocks' ends, CRC included     */
+   unsigned    adts_blocks;
+   unsigned    adts_index;
+   unsigned    adts_crc;
 #ifdef HAVE_RMP4
    rmp4_t     *demux;
    int         track_idx;
@@ -5345,6 +5352,8 @@ bool audio_transfer_start(void *data, enum audio_type_enum type)
                return false;
             ac->adts       = 1;
             ac->adts_pos   = 0;
+            ac->adts_blocks = 0;
+            ac->adts_need = 0;
             ac->start_trim = 0;   /* ADTS carries no delay signalling  */
          }
          else
@@ -6498,6 +6507,73 @@ static int audio_transfer_opus_movie_header(struct audio_transfer_opus *op,
 #endif
 
 #ifdef HAVE_RAAC
+/* Borrow each raw block in place. Unprotected block boundaries come
+ * from raac_last_size after decoding; protected frames carry positions. */
+static int audio_transfer_aac_adts(struct audio_transfer_aac *ac,
+      const uint8_t **pdata, uint32_t *plen)
+{
+   size_t available = ac->avail && ac->avail < ac->buf_size
+      ? ac->avail : ac->buf_size;
+   size_t next;
+   ac->adts_need = 0;
+   if (!ac->adts_blocks)
+   {
+      size_t pos = ac->adts_pos, base, end, previous;
+      unsigned i;
+      raac_adts_t header;
+      if (pos == ac->buf_size) return 0;
+      if (pos > ac->buf_size || ac->buf_size - pos < 7) return -1;
+      if (available < pos || available - pos < 7)
+      {
+         ac->adts_need = pos + 7;
+         return 2;
+      }
+      if (raac_adts_parse(ac->buf + pos, ac->buf_size - pos, &header) < 0)
+         return 0;
+      if (header.frame_size > ac->buf_size - pos) return -1;
+      end = pos + header.frame_size;
+      if (end > available)
+      {
+         ac->adts_need = end;
+         return 2;
+      }
+      base = pos + header.header_size;
+      ac->adts_crc = header.header_size > 9 ? 2 : 0;
+      if (ac->adts_crc)
+      {
+         previous = base;
+         for (i = 0; i < header.raw_blocks; i++)
+         {
+            size_t boundary = end;
+            if (i + 1 < header.raw_blocks)
+            {
+               unsigned distance = (unsigned)ac->buf[pos + 7 + 2 * i] << 8
+                  | ac->buf[pos + 8 + 2 * i];
+               if (distance > end - base) return -1;
+               boundary = base + distance;
+            }
+            if (boundary <= previous || boundary - previous <= 2) return -1;
+            ac->adts_next[i] = boundary;
+            previous = boundary;
+         }
+      }
+      ac->adts_pos = base;
+      ac->adts_end = end;
+      ac->adts_blocks = header.raw_blocks;
+      ac->adts_index = 0;
+   }
+   if (ac->adts_end > available)
+   {
+      ac->adts_need = ac->adts_end;
+      return 2;
+   }
+   next = ac->adts_crc ? ac->adts_next[ac->adts_index] - 2 : ac->adts_end;
+   if (next <= ac->adts_pos) return -1;
+   *pdata = ac->buf + ac->adts_pos;
+   *plen = (uint32_t)(next - ac->adts_pos);
+   return 1;
+}
+
 /* The next access unit, wherever this context's come from.  Returns 1
  * with the bytes, 0 at end of stream, < 0 on a malformed one. */
 static int audio_transfer_aac_pull(struct audio_transfer_aac *ac,
@@ -6507,28 +6583,8 @@ static int audio_transfer_aac_pull(struct audio_transfer_aac *ac,
    unsigned walked = 0;
 #endif
    {
-      /* Windowed ADTS: stop at the resident prefix rather than the
-       * buffer end, and say "again" instead of "end of stream". */
-      if (ac->adts && ac->avail && ac->adts_pos + 7 > ac->avail)
-         return 2;
       if (ac->adts)
-      {
-         /* walk the next ADTS frame: 12-bit sync, CRC flag choosing a
-          * 7- or 9-byte header, 13-bit total frame length */
-         size_t      pos = ac->adts_pos;
-         raac_adts_t adts;
-         unsigned    hdr, flen;
-         if (raac_adts_parse(ac->buf + pos, ac->buf_size - pos, &adts) < 0)
-            return 0;             /* lost sync: treat as end of stream */
-         hdr  = adts.header_size;
-         flen = adts.frame_size;
-         if (pos + flen > ac->buf_size)
-            return 0;
-         *pdata       = ac->buf + pos + hdr;
-         *plen        = flen - hdr;
-         ac->adts_pos = pos + flen;
-         return 1;
-      }
+         return audio_transfer_aac_adts(ac, pdata, plen);
 #ifdef HAVE_RWEBM
       if (ac->wdemux)
       {
@@ -6651,6 +6707,8 @@ static void audio_transfer_aac_to_head(struct audio_transfer_aac *ac)
    if (ac->wdemux) rwebm_rewind(ac->wdemux);
 #endif
    ac->adts_pos = ac->pkt_index = ac->pkt_offset = 0;
+   ac->adts_blocks = 0;
+   ac->adts_need = 0;
    ac->pend_frames = ac->pend_pos = 0;
    ac->trim_left = ac->start_trim;
    ac->emitted = 0;
@@ -6693,6 +6751,8 @@ static int64_t audio_transfer_aac_seek_to(struct audio_transfer_aac *ac,
 
    raac_reset(ac->handle);
    ac->adts_pos = 0;
+   ac->adts_blocks = 0;
+   ac->adts_need = 0;
 #ifdef HAVE_RMP4
    if (ac->demux)
       rmp4_rewind(ac->demux);
@@ -6716,6 +6776,14 @@ static int64_t audio_transfer_aac_seek_to(struct audio_transfer_aac *ac,
        * the bound past it. */
       if (r != 1)
          return -1;              /* asked past the end of the stream   */
+      if (ac->adts)
+      {
+         d *= ac->adts_blocks;
+         /* Leave the frame borrowed when it overlaps the preroll. */
+         if (d > stop - pos) break;
+         ac->adts_pos = ac->adts_end;
+         ac->adts_blocks = 0;
+      }
       /* the encoder delay is dropped rather than emitted, so it does
        * not count towards the position */
       if (skip)
@@ -6778,6 +6846,17 @@ static int audio_transfer_aac_fill(struct audio_transfer_aac *ac)
       r = raac_decode(ac->handle, pdata, plen);
       if (r < 0)
          return -1;
+      if (ac->adts)
+      {
+         size_t used = raac_last_size(ac->handle);
+         if (!used || used > plen
+               || ((ac->adts_crc || ac->adts_blocks == 1) && used != plen)
+               || (ac->adts_blocks > 1 && !ac->adts_crc
+                  && plen - used < ac->adts_blocks - 1)) return -1;
+         ac->adts_pos += used + ac->adts_crc;
+         ac->adts_blocks--;
+         ac->adts_index++;
+      }
       ac->pend_frames = (size_t)r;
       ac->pend_pos    = 0;
       skip = ac->trim_left;
@@ -8066,12 +8145,16 @@ size_t audio_transfer_buffer_read_end(void *data, enum audio_type_enum type)
          rwebm_read_span(((struct audio_transfer_vorbis*)data)->demux, &lo, &hi);
          break;
 #endif
-#if defined(HAVE_RWEBM) && defined(HAVE_RAAC)
+#ifdef HAVE_RAAC
       case AUDIO_TYPE_AAC:
+         if (((struct audio_transfer_aac*)data)->adts)
+            return ((struct audio_transfer_aac*)data)->adts_need;
+#ifdef HAVE_RWEBM
          if (((struct audio_transfer_aac*)data)->seek_phase == 5)
             return ((struct audio_transfer_aac*)data)->seek_cues_offset
                + ((struct audio_transfer_aac*)data)->seek_cues_needed;
          rwebm_read_span(((struct audio_transfer_aac*)data)->wdemux, &lo, &hi);
+#endif
          break;
 #endif
       default: break;
@@ -8235,9 +8318,7 @@ size_t audio_transfer_buffer_tell(void *data, enum audio_type_enum type)
       {
          struct audio_transfer_aac *ac =
                (struct audio_transfer_aac*)data;
-         /* The ADTS buffer path walks the caller's buffer linearly;
-          * adts_pos is the next frame's byte offset, the compressed
-          * frontier a feeder needs. */
+         /* Unconsumed raw blocks still borrow their encoded bytes. */
          if (ac->handle && ac->adts)
             return ac->adts_pos;
          /* Demuxed: see the Opus arm - a byte offset into the
