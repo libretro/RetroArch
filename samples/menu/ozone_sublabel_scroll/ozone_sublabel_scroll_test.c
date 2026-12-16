@@ -24,9 +24,11 @@
  *   samples/menu/ozone_sublabel_scroll/build.sh
  */
 
+#define audio_driver_mixer_play_scroll_sound ozone_harness_scroll_sound
 #define accessibility_speak_priority ozone_harness_speak
 #include "../../../menu/drivers/ozone.c"
 #undef accessibility_speak_priority
+#undef audio_driver_mixer_play_scroll_sound
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -53,6 +55,16 @@
 #define harness_pid() ((long)getpid())
 #endif
 
+#ifdef HAVE_AUDIOMIXER
+static unsigned scroll_sound_count;
+static bool scroll_sound_up;
+
+void ozone_harness_scroll_sound(bool up)
+{
+   scroll_sound_count++;
+   scroll_sound_up = up;
+}
+#endif
 #ifdef HAVE_ACCESSIBILITY
 static unsigned speech_count, speech_rate;
 static int speech_priority;
@@ -605,6 +617,39 @@ int main(int argc, char *argv[])
                && !ozone->more_open, "invisible panel retains input or dispatches", 0, 0);
          ozone->last_dims = saved_dims;
       }
+#ifdef HAVE_AUDIOMIXER
+      {
+         ozone->more_count = 14;
+         CHECK(ozone_open_more(ozone, menu_st), "sound panel does not open", 0, 0);
+         scroll_sound_count = 0;
+         ozone_more_input(ozone, menu_st, MENU_ACTION_NOOP);
+         ozone_more_input(ozone, menu_st, MENU_ACTION_UP);
+         CHECK(!scroll_sound_count, "idle frame or endpoint requests a scroll sound", 0, 0);
+         ozone_more_input(ozone, menu_st, MENU_ACTION_DOWN);
+         CHECK(scroll_sound_count == 1 && !scroll_sound_up,
+               "next action does not request the down sound once", 0, 0);
+         ozone_more_input(ozone, menu_st, MENU_ACTION_SCROLL_HOME);
+         CHECK(scroll_sound_count == 2 && scroll_sound_up,
+               "first action does not request the up sound once", 0, 0);
+         ozone_more_input(ozone, menu_st, MENU_ACTION_SCROLL_HOME);
+         CHECK(scroll_sound_count == 2, "Home at first action repeats the sound", 0, 0);
+         ozone_more_input(ozone, menu_st, MENU_ACTION_RIGHT);
+         CHECK(scroll_sound_count == 3 && !scroll_sound_up,
+               "page down does not request the down sound once", 0, 0);
+         ozone_more_input(ozone, menu_st, MENU_ACTION_LEFT);
+         CHECK(scroll_sound_count == 4 && scroll_sound_up,
+               "page up does not request the up sound once", 0, 0);
+         ozone_more_input(ozone, menu_st, MENU_ACTION_SCROLL_END);
+         CHECK(scroll_sound_count == 5 && !scroll_sound_up,
+               "last action does not request the down sound once", 0, 0);
+         ozone_more_input(ozone, menu_st, MENU_ACTION_SCROLL_END);
+         ozone_more_input(ozone, menu_st, MENU_ACTION_DOWN);
+         ozone_more_input(ozone, menu_st, MENU_ACTION_CANCEL);
+         CHECK(scroll_sound_count == 5, "endpoint or dismissal requests a scroll sound", 0, 0);
+         CHECK(menu_st->selection_ptr == saved_selection,
+               "audible panel navigation moves covered selection", 0, 0);
+      }
+#endif
 #ifdef HAVE_ACCESSIBILITY
       {
          settings_t *settings = config_get_ptr();

@@ -10350,7 +10350,12 @@ static enum menu_action ozone_more_input(ozone_handle_t *ozone,
          return MENU_ACTION_NOOP;
    }
    if (ozone->more_selection != old_selection)
+   {
+#ifdef HAVE_AUDIOMIXER
+      audio_driver_mixer_play_scroll_sound(ozone->more_selection < old_selection);
+#endif
       ozone_more_speak(ozone, false);
+   }
    return MENU_ACTION_NOOP;
 }
 
