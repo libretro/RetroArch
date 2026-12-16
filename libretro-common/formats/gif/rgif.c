@@ -25,10 +25,13 @@
  * palettes and transparency into a caller-selected four-byte pixel
  * order.
  *
- * What it does not implement: animated-frame playback, GIF encoding or
- * application-extension metadata exposure.
+ * Streaming animation adds frame delays, looping and disposal to background
+ * or previous content, using a persistent canvas and a disposal snapshot.
+ * What it does not implement: GIF encoding, plain-text rendering, user-input
+ * pauses or arbitrary application-extension metadata exposure.
  */
 
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -62,6 +65,23 @@ struct rg_in
 {
    const uint8_t *p;
    size_t         at, len;
+};
+
+struct rg_anim_frame
+{
+   size_t image, end;
+   int transparent, delay, dispose, loops;
+};
+
+struct rgif_anim
+{
+   rgif_t *decoder;
+   const uint8_t *data; /* borrowed until close */
+   uint8_t *canvas, *previous;
+   size_t len, avail, start, at;
+   unsigned width, height, colours, background, order;
+   unsigned x, y, w, h;
+   int dispose, clear, frames, total, loops, done, waiting;
 };
 
 static unsigned rg_get8(struct rg_in *in)
@@ -155,6 +175,7 @@ struct rg_raster
    unsigned x, y;         /* the next pixel */
    unsigned step;         /* rows from one to the next in this pass */
    unsigned parse;        /* interlace passes still to come */
+   unsigned blend;        /* transparent indices leave the canvas intact */
    uint8_t *row;          /* out + y * stride */
 };
 
@@ -174,7 +195,11 @@ static void rg_emit(rgif_t *g, struct rg_raster *r, unsigned code)
    {
       if (r->y >= r->y1)
          return; /* past the image: the rest of the stream is dropped */
-      memcpy(r->row + (size_t)r->x * 4, g->px[g->stack[--n]], 4);
+      {
+         const uint8_t *pixel = g->px[g->stack[--n]];
+         if (!r->blend || (pixel[0] | pixel[1] | pixel[2] | pixel[3]))
+            memcpy(r->row + (size_t)r->x * 4, pixel, 4);
+      }
       if (++r->x >= r->x1)
       {
          r->x  = r->x0;
@@ -248,7 +273,7 @@ static int rg_raster(rgif_t *g, struct rg_in *in, struct rg_raster *r)
             rg_skip(in, len);
          return 1;
       }
-      else if (code <= avail)
+      else if (code <= avail && code < RG_CODES)
       {
          if (first)
             return 0; /* stb_image wants a clear code first */
@@ -360,6 +385,7 @@ bool rgif_decode(rgif_t *g, const uint8_t *data, size_t len,
                memset(g->px[i], 0, 4);
          }
 
+         r.blend  = 0;
          r.out    = out;
          r.stride = stride;
          r.x0     = x;
@@ -469,4 +495,361 @@ int rgif_process_image(rgif_t *g, void **buf, size_t size,
    *width  = w;
    *height = h;
    return IMAGE_PROCESS_END;
+}
+
+/* A scan never touches bytes past the resident frontier. */
+static int rg_anim_have(size_t at, size_t n, size_t len, size_t avail,
+      size_t *need)
+{
+   if (at > len || n > len - at)
+      return -1;
+   *need = at + n;
+   return at + n <= avail ? 1 : 0;
+}
+
+/* 1 frame, 2 trailer, 0 incomplete prefix, -1 malformed. */
+static int rg_anim_scan(const uint8_t *data, size_t len, size_t avail,
+      size_t at, struct rg_anim_frame *f, size_t *need)
+{
+   int status;
+   memset(f, 0, sizeof(*f));
+   f->transparent = f->loops = -1;
+   for (;;)
+   {
+      unsigned tag, label = 0, app = 0;
+      status = rg_anim_have(at, 1, len, avail, need);
+      if (status != 1) return status;
+      tag = data[at++];
+      if (tag == 0x3B)
+      {
+         f->end = at;
+         return 2;
+      }
+      if (tag == 0x2C)
+      {
+         unsigned flags;
+         f->image = at;
+         status = rg_anim_have(at, 9, len, avail, need);
+         if (status != 1) return status;
+         flags = data[at + 8];
+         at += 9;
+         if (flags & 0x80)
+         {
+            size_t bytes = (size_t)(2u << (flags & 7)) * 3;
+            status = rg_anim_have(at, bytes, len, avail, need);
+            if (status != 1) return status;
+            at += bytes;
+         }
+         status = rg_anim_have(at, 1, len, avail, need);
+         if (status != 1) return status;
+         if (data[at] < 2 || data[at] > 8) return -1;
+         at++;
+      }
+      else if (tag == 0x21)
+      {
+         status = rg_anim_have(at, 1, len, avail, need);
+         if (status != 1) return status;
+         label = data[at++];
+         if (label == 0xF9)
+         {
+            status = rg_anim_have(at, 6, len, avail, need);
+            if (status != 1) return status;
+            if (data[at] != 4 || data[at + 5]) return -1;
+            f->dispose = (data[at + 1] >> 2) & 7;
+            if (f->dispose > 3) return -1;
+            f->transparent = data[at + 1] & 1 ? data[at + 4] : -1;
+            f->delay = (data[at + 2] | ((unsigned)data[at + 3] << 8)) * 10;
+            at += 6;
+            continue;
+         }
+         if (label == 0xFF)
+         {
+            unsigned bytes;
+            status = rg_anim_have(at, 1, len, avail, need);
+            if (status != 1) return status;
+            bytes = data[at++];
+            status = rg_anim_have(at, bytes, len, avail, need);
+            if (status != 1) return status;
+            app = bytes == 11 && (!memcmp(data + at, "NETSCAPE2.0", 11)
+                  || !memcmp(data + at, "ANIMEXTS1.0", 11));
+            at += bytes;
+         }
+         if (label == 1) /* A plain-text graphic consumes its control extension. */
+         {
+            f->transparent = -1;
+            f->delay = f->dispose = 0;
+         }
+      }
+      else return -1;
+      for (;;)
+      {
+         unsigned bytes;
+         status = rg_anim_have(at, 1, len, avail, need);
+         if (status != 1) return status;
+         bytes = data[at++];
+         if (!bytes) break;
+         status = rg_anim_have(at, bytes, len, avail, need);
+         if (status != 1) return status;
+         if (app && bytes == 3 && data[at] == 1)
+         {
+            unsigned repeats = data[at + 1] | ((unsigned)data[at + 2] << 8);
+            f->loops = repeats ? (int)repeats + 1 : 0;
+         }
+         at += bytes;
+      }
+      if (tag == 0x2C)
+      {
+         f->end = at;
+         return 1;
+      }
+   }
+}
+
+rgif_anim_t *rgif_anim_open_avail(const uint8_t *data, size_t len,
+      size_t avail, int *need_more)
+{
+   rgif_anim_t *s;
+   struct rg_anim_frame frame;
+   struct rg_in in;
+   size_t start, at, need = 0, bytes;
+   unsigned w, h, flags, colours, background, i;
+   int status, loops = 1;
+   if (need_more) *need_more = 0;
+   if (!data) return NULL;
+   if (avail > len) avail = len;
+   status = rg_anim_have(0, 13, len, avail, &need);
+   if (status != 1) goto refused;
+   if (!rgif_size(data, 13, &w, &h) || !w || !h
+         || (size_t)w > (size_t)-1 / 4 / h)
+      return NULL;
+   flags = data[10]; background = data[11];
+   colours = flags & 0x80 ? 2u << (flags & 7) : 0;
+   start = 13 + (size_t)colours * 3;
+   status = rg_anim_have(0, start, len, avail, &need);
+   if (status != 1) goto refused;
+   at = start;
+   for (i = 0; i < 2; i++)
+   {
+      status = rg_anim_scan(data, len, avail, at, &frame, &need);
+      if (status != 1) goto refused;
+      if (frame.loops >= 0) loops = frame.loops;
+      at = frame.end;
+   }
+   s = (rgif_anim_t*)calloc(1, sizeof(*s));
+   if (!s) return NULL;
+   bytes = (size_t)w * h * 4;
+   s->decoder = rgif_new();
+   s->canvas = (uint8_t*)malloc(bytes);
+   s->previous = (uint8_t*)malloc(bytes);
+   if (!s->decoder || !s->canvas || !s->previous)
+   {
+      rgif_anim_close(s);
+      return NULL;
+   }
+   s->data = data; s->len = len; s->avail = avail;
+   s->start = s->at = start;
+   s->width = w; s->height = h;
+   s->colours = colours; s->background = background;
+   s->loops = loops;
+   in.p = data; in.at = 13; in.len = start;
+   if (colours) rg_colours(&in, s->decoder->pal, colours, -1);
+   return s;
+refused:
+   if (!status && need_more) *need_more = 1;
+   return NULL;
+}
+
+void rgif_anim_close(rgif_anim_t *s)
+{
+   if (!s) return;
+   rgif_free(s->decoder);
+   free(s->canvas);
+   free(s->previous);
+   free(s);
+}
+
+void rgif_anim_set_avail(rgif_anim_t *s, size_t avail)
+{
+   if (s) s->avail = avail < s->len ? avail : s->len;
+}
+
+void rgif_anim_get_info(const rgif_anim_t *s, unsigned *w, unsigned *h,
+      int *frames, int *loops)
+{
+   if (!s) return;
+   if (w) *w = s->width;
+   if (h) *h = s->height;
+   if (frames) *frames = s->total; /* unknown until the first pass ends */
+   if (loops) *loops = s->loops;
+}
+
+size_t rgif_anim_media_floor(const rgif_anim_t *s)
+{
+   return s ? s->start : 0;
+}
+
+size_t rgif_anim_consumed(const rgif_anim_t *s)
+{
+   return s ? s->at : 0;
+}
+
+void rgif_anim_next_span(const rgif_anim_t *s, size_t *lo, size_t *hi)
+{
+   struct rg_anim_frame frame;
+   size_t need = 0;
+   int status;
+   if (lo) *lo = 0;
+   if (hi) *hi = 0;
+   if (!s || s->done) return;
+   status = rg_anim_scan(s->data, s->len, s->avail, s->at, &frame, &need);
+   if (status < 0) return;
+   if (lo) *lo = s->at;
+   if (hi) *hi = status ? frame.end : need;
+}
+
+static void rg_anim_convert(uint8_t *p, size_t count, unsigned from, unsigned to)
+{
+   size_t i;
+   for (i = 0; i < count; i++, p += 4)
+   {
+      unsigned r, g, b, a;
+      if (from == RGIF_ARGB) { a = p[0]; r = p[1]; g = p[2]; b = p[3]; }
+      else if (from == RGIF_BGRA) { b = p[0]; g = p[1]; r = p[2]; a = p[3]; }
+      else { r = p[0]; g = p[1]; b = p[2]; a = p[3]; }
+      rg_put(p, to, r, g, b, a);
+   }
+}
+
+bool rgif_anim_set_argb(rgif_anim_t *s, int argb)
+{
+   unsigned order = argb ? (is_little_endian() ? RGIF_BGRA : RGIF_ARGB) : RGIF_RGBA;
+   if (!s) return false;
+   if (s->frames && s->order != order)
+   {
+      unsigned y;
+      rg_anim_convert(s->canvas, (size_t)s->width * s->height, s->order, order);
+      if (s->dispose == 3)
+         for (y = s->y; y < s->y + s->h; y++)
+            rg_anim_convert(s->previous + ((size_t)y * s->width + s->x) * 4,
+                  s->w, s->order, order);
+   }
+   s->order = order;
+   return true;
+}
+
+/* Only a disposal-to-previous rectangle needs a retained copy. */
+static void rg_anim_rect(rgif_anim_t *s, int restore)
+{
+   unsigned y;
+   size_t stride = (size_t)s->width * 4;
+   for (y = s->y; y < s->y + s->h; y++)
+   {
+      uint8_t *canvas = s->canvas + (size_t)y * stride + (size_t)s->x * 4;
+      uint8_t *saved = s->previous + (size_t)y * stride + (size_t)s->x * 4;
+      if (restore) memcpy(canvas, saved, (size_t)s->w * 4);
+      else memcpy(saved, canvas, (size_t)s->w * 4);
+   }
+}
+
+static void rg_anim_clear(rgif_anim_t *s, unsigned x0, unsigned y0,
+      unsigned w, unsigned h, int transparent)
+{
+   uint8_t pixel[4];
+   unsigned x, y;
+   if (transparent || s->background >= s->colours)
+      memset(pixel, 0, sizeof(pixel));
+   else
+   {
+      const uint8_t *p = s->decoder->pal[s->background];
+      rg_put(pixel, s->order, p[0], p[1], p[2], 255);
+   }
+   for (y = y0; y < y0 + h; y++)
+      for (x = x0; x < x0 + w; x++)
+         memcpy(s->canvas + ((size_t)y * s->width + x) * 4, pixel, 4);
+}
+
+const uint32_t *rgif_anim_next(rgif_anim_t *s, int *duration_ms)
+{
+   struct rg_anim_frame frame;
+   struct rg_in in;
+   struct rg_raster r;
+   size_t need;
+   unsigned flags, colours, i, iw, ih;
+   uint8_t (*table)[4];
+   int status;
+   if (duration_ms) *duration_ms = 0;
+   if (!s || s->done) return NULL;
+   if (s->frames == INT_MAX) { s->done = 1; return NULL; }
+   status = rg_anim_scan(s->data, s->len, s->avail, s->at, &frame, &need);
+   s->waiting = !status;
+   if (!status)
+   {
+      if (duration_ms) *duration_ms = -1;
+      return NULL;
+   }
+   if (status != 1)
+   {
+      s->done = 1;
+      if (status == 2) s->total = s->frames;
+      return NULL;
+   }
+   in.p = s->data; in.at = frame.image; in.len = frame.end;
+   memset(&r, 0, sizeof(r));
+   r.x0 = rg_get16(&in); r.y0 = rg_get16(&in);
+   iw = rg_get16(&in); ih = rg_get16(&in);
+   if (!iw || !ih || r.x0 + iw > s->width || r.y0 + ih > s->height)
+   {
+      s->done = 1;
+      return NULL;
+   }
+   /* Apply the preceding frame's disposal before replacing its rectangle. */
+   if (!s->frames)
+      rg_anim_clear(s, 0, 0, s->width, s->height, frame.transparent >= 0);
+   else if (s->dispose == 2)
+      rg_anim_clear(s, s->x, s->y, s->w, s->h, s->clear);
+   else if (s->dispose == 3)
+      rg_anim_rect(s, 1);
+   s->x = r.x0; s->y = r.y0; s->w = iw; s->h = ih;
+   r.x1 = r.x0 + s->w; r.y1 = r.y0 + s->h;
+   if (frame.dispose == 3) rg_anim_rect(s, 0);
+   flags = rg_get8(&in);
+   colours = flags & 0x80 ? 2u << (flags & 7) : s->colours;
+   table = s->decoder->pal;
+   if (flags & 0x80)
+   {
+      table = s->decoder->lpal;
+      rg_colours(&in, table, colours, -1);
+   }
+   if (!colours) { s->done = 1; return NULL; }
+   for (i = 0; i < 256; i++)
+   {
+      if (i < colours && (int)i != frame.transparent)
+         rg_put(s->decoder->px[i], s->order, table[i][0], table[i][1], table[i][2], 255);
+      else memset(s->decoder->px[i], 0, 4);
+   }
+   r.out = s->canvas; r.stride = (size_t)s->width * 4;
+   r.x = r.x0; r.y = r.y0; r.blend = 1;
+   r.step = flags & 0x40 ? 8 : 1;
+   r.parse = flags & 0x40 ? 3 : 0;
+   r.row = r.out + (size_t)r.y * r.stride;
+   if (!rg_raster(s->decoder, &in, &r)) { s->done = 1; return NULL; }
+   s->at = frame.end;
+   s->dispose = frame.dispose;
+   s->clear = frame.transparent >= 0;
+   if (frame.loops >= 0) s->loops = frame.loops;
+   s->frames++;
+   if (duration_ms) *duration_ms = frame.delay;
+   return (const uint32_t*)s->canvas;
+}
+
+void rgif_anim_rewind(rgif_anim_t *s)
+{
+   if (!s) return;
+   s->at = s->start;
+   s->frames = s->dispose = s->done = s->waiting = 0;
+}
+
+bool rgif_anim_waiting(const rgif_anim_t *s)
+{
+   return s && s->waiting;
 }

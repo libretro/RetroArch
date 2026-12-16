@@ -139,7 +139,7 @@ int gfx_anim_preview_probe(const char *path)
    if (string_is_empty(path))
       return -1;
    type = image_texture_get_type(path);
-   if (type == IMAGE_TYPE_WEBM || type == IMAGE_TYPE_MP4)
+   if (type == IMAGE_TYPE_WEBM || type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_GIF)
       return 1;
    if (type != IMAGE_TYPE_PNG && type != IMAGE_TYPE_WEBP)
       return 0;
@@ -264,7 +264,8 @@ static gfx_anim_preview_t *gfx_anim_preview_open_internal(const char *path,
    if (   (type != IMAGE_TYPE_PNG)
        && (type != IMAGE_TYPE_WEBP)
        && (type != IMAGE_TYPE_WEBM)
-       && (type != IMAGE_TYPE_MP4))
+       && (type != IMAGE_TYPE_MP4)
+       && (type != IMAGE_TYPE_GIF))
       return NULL;
 
 #ifdef HAVE_RPNG
@@ -448,7 +449,8 @@ static gfx_anim_preview_t *gfx_anim_preview_open_internal(const char *path,
     * swapped R and B from the second frame on). */
    p->native_argb = image_transfer_anim_stream_set_argb(stream, type, 1);
    gfx_anim_preview_size_feed(p);
-   if (p->num_frames < 2 && type != IMAGE_TYPE_WEBM && type != IMAGE_TYPE_MP4)
+   if (p->num_frames < 2 && type != IMAGE_TYPE_WEBM && type != IMAGE_TYPE_MP4
+         && type != IMAGE_TYPE_GIF)
    {
       /* one frame is a still */
       gfx_anim_preview_close(p);

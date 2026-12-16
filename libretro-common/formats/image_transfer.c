@@ -93,13 +93,13 @@
  *   set_want_10bit / is_10bit       Y   .   .   .   .   .   Y   Y   .
  *   detach_anim_stream              .   .   .   .   .   .   Y   Y   .
  *   anim_* (whole buffer)           .   .   .   .   Y   .   .   .   .
- *   anim_stream_new                 Y   .   .   .   Y   .   Y   Y   .
- *   anim_stream_new_avail           Y   .   .   .   .   .   Y   Y   .
+ *   anim_stream_new                 Y   .   .   .   Y   .   Y   Y   Y
+ *   anim_stream_new_avail           Y   .   .   .   Y   .   Y   Y   Y
  *   anim_stream_free / _get_info /
- *     _next / _rewind / _set_argb   Y   .   .   .   Y   .   Y   Y   .
- *   anim_stream_set_avail           Y   .   .   .   .   .   Y   Y   .
+ *     _next / _rewind / _set_argb   Y   .   .   .   Y   .   Y   Y   Y
+ *   anim_stream_set_avail           Y   .   .   .   Y   .   Y   Y   Y
  *   anim_stream_media_floor /
- *     _consumed                     .   .   .   .   .   .   Y   Y   .
+ *     _consumed                     Y   .   .   .   Y   .   Y   Y   Y
  *   anim_stream_complete_scan       .   .   .   .   .   .   Y   .   .
  *
  * The gaps, in the order a caller runs into them:
@@ -143,10 +143,10 @@
  *
  * - animation splits two ways.  Animated WEBP is the only type with
  *   the whole-buffer anim_* handle (decode everything, then index
- *   frames); APNG, animated WEBP, WEBM and MP4 all have the streaming
- *   form, and all four have the partial open (anim_stream_new_avail),
+ *   frames); APNG, GIF, animated WEBP, WEBM and MP4 all have the streaming
+ *   form, and all five have the partial open (anim_stream_new_avail),
  *   the byte wall (anim_stream_set_avail) and the byte cursor
- *   (media_floor / consumed), so all four can be windowed.  APNG and
+ *   (media_floor / consumed), so all five can be windowed.  APNG and
  *   WEBP index frames and can also name the next frame's byte span
  *   (next_span) for a feeder; WEBM names a blocked complete element,
  *   and MP4 names its next packet. Only WEBM and MP4 can be adopted
@@ -928,6 +928,11 @@ void image_transfer_anim_stream_set_avail(void *stream,
 {
    switch (type)
    {
+      case IMAGE_TYPE_GIF:
+#ifdef HAVE_RGIF
+         rgif_anim_set_avail((rgif_anim_t*)stream, avail);
+#endif
+         break;
       case IMAGE_TYPE_PNG:
 #ifdef HAVE_RPNG
          rpng_apng_stream_set_avail((rpng_apng_stream_t*)stream, avail);
@@ -960,6 +965,12 @@ size_t image_transfer_anim_stream_media_floor(void *stream,
 {
    switch (type)
    {
+      case IMAGE_TYPE_GIF:
+#ifdef HAVE_RGIF
+         return rgif_anim_media_floor((const rgif_anim_t*)stream);
+#else
+         break;
+#endif
       case IMAGE_TYPE_PNG:
 #ifdef HAVE_RPNG
          return rpng_apng_stream_media_floor(
@@ -1024,6 +1035,12 @@ size_t image_transfer_anim_stream_consumed(void *stream,
 {
    switch (type)
    {
+      case IMAGE_TYPE_GIF:
+#ifdef HAVE_RGIF
+         return rgif_anim_consumed((const rgif_anim_t*)stream);
+#else
+         break;
+#endif
       case IMAGE_TYPE_PNG:
 #ifdef HAVE_RPNG
          return rpng_apng_stream_consumed(
@@ -1112,6 +1129,11 @@ void image_transfer_anim_stream_next_span(void *stream,
       case IMAGE_TYPE_WEBM:
 #ifdef HAVE_RWEBM
          rwebm_video_stream_read_span((rwebm_video_stream_t*)stream, lo, hi);
+#endif
+         break;
+      case IMAGE_TYPE_GIF:
+#ifdef HAVE_RGIF
+         rgif_anim_next_span((const rgif_anim_t*)stream, lo, hi);
 #endif
          break;
       case IMAGE_TYPE_PNG:
@@ -1578,6 +1600,12 @@ bool image_transfer_anim_stream_set_argb(void *stream,
 {
    switch (type)
    {
+      case IMAGE_TYPE_GIF:
+#ifdef HAVE_RGIF
+         return rgif_anim_set_argb((rgif_anim_t*)stream, argb);
+#else
+         break;
+#endif
       case IMAGE_TYPE_PNG:
 #ifdef HAVE_RPNG
          return rpng_apng_stream_set_argb((rpng_apng_stream_t*)stream, argb);
@@ -1636,7 +1664,7 @@ void *image_transfer_detach_anim_stream(void *data,
 
 /* ===== Animation ===== *
  * Animated WEBP is the only type with the whole-buffer form directly
- * below; APNG, animated WEBP, WEBM and MP4 all have the streaming form
+ * below; APNG, GIF, animated WEBP, WEBM and MP4 all have the streaming form
  * further down.  Both sets return NULL / false / 0 for every other
  * image type, so callers may attempt animation unconditionally and
  * fall back to the still-image path. */
@@ -1729,6 +1757,12 @@ void *image_transfer_anim_stream_new(void *buf, size_t len,
 {
    switch (type)
    {
+      case IMAGE_TYPE_GIF:
+#ifdef HAVE_RGIF
+         return rgif_anim_open_avail((const uint8_t*)buf, len, len, NULL);
+#else
+         break;
+#endif
       case IMAGE_TYPE_PNG:
 #ifdef HAVE_RPNG
          /* APNG: returns NULL for a still PNG, which the caller reads
@@ -1773,6 +1807,12 @@ void *image_transfer_anim_stream_new_avail(void *buf, size_t len,
       *need_hi = 0;
    switch (type)
    {
+      case IMAGE_TYPE_GIF:
+#ifdef HAVE_RGIF
+         return rgif_anim_open_avail((const uint8_t*)buf, len, avail, need_more);
+#else
+         break;
+#endif
       case IMAGE_TYPE_PNG:
 #ifdef HAVE_RPNG
          return rpng_apng_stream_open_avail((const uint8_t*)buf, len,
@@ -1867,6 +1907,10 @@ void *image_transfer_anim_stream_new_hw_deferred_avail(void *buf, size_t len,
 bool image_transfer_anim_stream_waiting(const void *stream,
       enum image_type_enum type)
 {
+#ifdef HAVE_RGIF
+   if (type == IMAGE_TYPE_GIF)
+      return rgif_anim_waiting((const rgif_anim_t*)stream);
+#endif
 #ifdef HAVE_RWEBM
    if (type == IMAGE_TYPE_WEBM)
       return rwebm_video_stream_waiting((const rwebm_video_stream_t*)stream) != 0;
@@ -1884,6 +1928,11 @@ void image_transfer_anim_stream_free(void *stream,
       enum image_type_enum type){
    switch (type)
    {
+      case IMAGE_TYPE_GIF:
+#ifdef HAVE_RGIF
+         rgif_anim_close((rgif_anim_t*)stream);
+#endif
+         break;
       case IMAGE_TYPE_PNG:
 #ifdef HAVE_RPNG
          rpng_apng_stream_close((rpng_apng_stream_t*)stream);
@@ -1915,6 +1964,11 @@ void image_transfer_anim_stream_get_info(void *stream,
 {
    switch (type)
    {
+      case IMAGE_TYPE_GIF:
+#ifdef HAVE_RGIF
+         rgif_anim_get_info((const rgif_anim_t*)stream, width, height, num_frames, loop_count);
+#endif
+         break;
       case IMAGE_TYPE_PNG:
 #ifdef HAVE_RPNG
          rpng_apng_stream_get_info((const rpng_apng_stream_t*)stream,
@@ -1949,6 +2003,12 @@ const uint32_t *image_transfer_anim_stream_next(void *stream,
 {
    switch (type)
    {
+      case IMAGE_TYPE_GIF:
+#ifdef HAVE_RGIF
+         return rgif_anim_next((rgif_anim_t*)stream, duration_ms);
+#else
+         break;
+#endif
       case IMAGE_TYPE_PNG:
 #ifdef HAVE_RPNG
          return rpng_apng_stream_next((rpng_apng_stream_t*)stream,
@@ -2103,6 +2163,11 @@ void image_transfer_anim_stream_rewind(void *stream,
 {
    switch (type)
    {
+      case IMAGE_TYPE_GIF:
+#ifdef HAVE_RGIF
+         rgif_anim_rewind((rgif_anim_t*)stream);
+#endif
+         break;
       case IMAGE_TYPE_PNG:
 #ifdef HAVE_RPNG
          rpng_apng_stream_rewind((rpng_apng_stream_t*)stream);

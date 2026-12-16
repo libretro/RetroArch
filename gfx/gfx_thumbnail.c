@@ -661,7 +661,8 @@ static bool gfx_thumbnail_anim_install(gfx_thumbnail_t *thumbnail,
          charge = (uint64_t)GFX_ANIM_PREVIEW_WINDOW_KEEP
                 + GFX_ANIM_PREVIEW_WINDOW_AHEAD
                 + GFX_ANIM_PREVIEW_WINDOW_BACK;
-      if (   (num_frames < 2)
+      /* GIF verifies two images at open and counts frames while playing. */
+      if (   (num_frames < 2 && type != IMAGE_TYPE_GIF)
           || (anim_w < 1)
           || (anim_h < 1)
           || !gfx_anim_preview_admit(charge, (uint64_t)anim_w * anim_h))
@@ -858,7 +859,8 @@ static bool gfx_thumbnail_try_video_open(gfx_thumbnail_t *thumbnail,
    ptype = image_texture_get_type(path);
    if (   (ptype != IMAGE_TYPE_WEBM)
        && (ptype != IMAGE_TYPE_MP4)
-       && (ptype != IMAGE_TYPE_WEBP))
+       && (ptype != IMAGE_TYPE_WEBP)
+       && (ptype != IMAGE_TYPE_GIF))
       return false;
    /* An animated WEBP takes the same anim-first route as a video: its
     * still decode read and parsed the whole file for the first frame,

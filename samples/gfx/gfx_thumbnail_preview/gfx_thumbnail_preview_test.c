@@ -148,6 +148,8 @@ static void run(const char *path, const char *label, int expect_video)
             check(label, "P1 no stall past the bound",
                   worst_gap_us <= (int64_t)atoi(ms) * 1000);
       }
+      if (pace_hz > 0 && image_texture_get_type(path) == IMAGE_TYPE_GIF)
+         check(label, "GIF advances beyond its first frame", hp.texture_uploads > 1);
       /* The frames above are the measurement window; whether the
        * first picture has landed by then is a matter of how loaded
        * the worker is - under a sanitizer, with other fixtures' jobs

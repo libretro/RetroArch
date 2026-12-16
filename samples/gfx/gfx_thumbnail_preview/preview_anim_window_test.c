@@ -386,7 +386,7 @@ static void run_anim(const char *path, const char *label, int big_frame)
          peak_map, budget, (double)len / (1024.0 * 1024.0));
    check("W2 mapping residency inside the window budget, not the file",
          peak_map >= 0.0 && peak_map < budget
-         && budget < (double)len / (1024.0 * 1024.0));
+         && (type == IMAGE_TYPE_GIF || budget < (double)len / (1024.0 * 1024.0)));
    if (big_frame)
       check("W5 frame larger than the lookahead played (via next_span)",
             n1 == nref && mm1 == 0);
@@ -520,6 +520,39 @@ static void run_video_window(const char *path, const char *label)
    gfx_anim_preview_close(p);
 }
 
+static void run_gif_fixture(void)
+{
+   static const uint8_t bytes[] = {
+      'G','I','F','8','9','a',1,0,1,0,0x80,0,0,
+      255,0,0,0,255,0,
+      0x21,0xF9,4,4,3,0,0,0,
+      0x2C,0,0,0,0,1,0,1,0,0,2,2,0x44,1,0,
+      0x21,0xF9,4,4,7,0,0,0,
+      0x2C,0,0,0,0,1,0,1,0,0,2,2,0x4C,1,0,0x3B
+   };
+   char path[128];
+   FILE *file;
+   gfx_anim_preview_t *preview;
+   snprintf(path, sizeof(path), "/tmp/retroarch-gif-%ld.gif", (long)getpid());
+   file = fopen(path, "wb");
+   check("GIF fixture opens", file != NULL);
+   if (!file) return;
+   fwrite(bytes, 1, sizeof(bytes), file);
+   fclose(file);
+   run_anim(path, "GIF animation through browser preview", 0);
+   file = fopen(path, "wb");
+   if (file)
+   {
+      fwrite(bytes, 1, 42, file);
+      fputc(0x3B, file);
+      fclose(file);
+      preview = gfx_anim_preview_open(path, -1);
+      check("single-image GIF keeps the still path", preview == NULL);
+      gfx_anim_preview_close(preview);
+   }
+   remove(path);
+}
+
 int main(int argc, char **argv)
 {
    int i;
@@ -528,6 +561,17 @@ int main(int argc, char **argv)
       printf("usage: %s <fixture dir>\n", argv[0]);
       return 2;
    }
+   if (argc == 2 && !strcmp(argv[1], "--gif-selftest"))
+   {
+      run_gif_fixture();
+      return fails ? 1 : 0;
+   }
+   if (argc == 3 && !strcmp(argv[1], "--gif-file"))
+   {
+      run_anim(argv[2], "GIF browser preview", 0);
+      return fails ? 1 : 0;
+   }
+   run_gif_fixture();
    for (i = 1; i < argc; i++)
    {
       char path[1024];

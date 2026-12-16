@@ -583,13 +583,13 @@ uint32_t *companion_thumbs_scale(const uint32_t *src,
 #ifdef HAVE_THREADS
 /* Does @path take the anim-first route - its still being the first
  * frame of a preview session that the animation then continues?  A
- * video always; a WEBP or PNG when its head says it animates (32
+ * video or GIF always; a WEBP or PNG when its head says it animates (32
  * bytes / 4 KiB read); anything else never. Only the decode threads
  * ask: poll() decodes stills alone. */
 static int ct_anim_first(const char *path)
 {
    enum image_type_enum type = image_texture_get_type(path);
-   if (type == IMAGE_TYPE_WEBM || type == IMAGE_TYPE_MP4)
+   if (type == IMAGE_TYPE_WEBM || type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_GIF)
       return 1;
    if (type == IMAGE_TYPE_WEBP || type == IMAGE_TYPE_PNG)
       return gfx_anim_preview_probe(path) == 1;

@@ -101,6 +101,28 @@ void rgif_set_avail(rgif_t *g, size_t avail);
 int rgif_process_image(rgif_t *g, void **buf, size_t size,
       unsigned *width, unsigned *height, bool supports_rgba);
 
+/* Streaming animation borrows the file until close and retains two canvases,
+ * independent of frame count. next returns its canvas until the next call;
+ * transparent pixels preserve prior content. NULL with duration -1 needs
+ * more resident bytes; other NULL ends the pass. Frame count is zero until
+ * EOF; open already verifies at least two images. Loops: 0 infinite, N passes.
+ * Default output is RGBA bytes; selecting native ARGB order also converts
+ * retained pixels when changed mid-animation. */
+typedef struct rgif_anim rgif_anim_t;
+rgif_anim_t *rgif_anim_open_avail(const uint8_t *data, size_t len,
+      size_t avail, int *need_more);
+void rgif_anim_close(rgif_anim_t *s);
+void rgif_anim_set_avail(rgif_anim_t *s, size_t avail);
+void rgif_anim_get_info(const rgif_anim_t *s, unsigned *w, unsigned *h,
+      int *frames, int *loops);
+size_t rgif_anim_media_floor(const rgif_anim_t *s);
+size_t rgif_anim_consumed(const rgif_anim_t *s);
+void rgif_anim_next_span(const rgif_anim_t *s, size_t *lo, size_t *hi);
+bool rgif_anim_set_argb(rgif_anim_t *s, int argb);
+const uint32_t *rgif_anim_next(rgif_anim_t *s, int *duration_ms);
+void rgif_anim_rewind(rgif_anim_t *s);
+bool rgif_anim_waiting(const rgif_anim_t *s);
+
 RETRO_END_DECLS
 
 #endif

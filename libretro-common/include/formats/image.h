@@ -605,7 +605,7 @@ void image_transfer_set_want_10bit(void *data, enum image_type_enum type,
       int want);
 
 /* Animation.  The whole-buffer form below is animated WEBP only; the
- * streaming form further down also covers APNG, WEBM and MP4.
+ * streaming form further down also covers APNG, GIF, WEBM and MP4.
  *
  * image_transfer_anim_new returns an opaque animation handle, or NULL
  * for still images / unsupported types, so a caller can try it first and
@@ -641,7 +641,7 @@ void *image_transfer_anim_stream_new(void *buf, size_t len,
  * image_transfer_anim_stream_set_avail as more arrives.  need_more (may
  * be NULL) is set when the header/index needed to open is not yet
  * resident and a larger prefix should be retried; NULL with it clear
- * is conclusive (a still, or malformed).  Every streaming type (APNG,
+ * is conclusive (a still, or malformed).  Every streaming type (APNG, GIF,
  * animated WEBP, WEBM, MP4) has a partial open; a type compiled out
  * returns NULL with need_more clear. */
 /* need_lo/need_hi (optional): a precise byte range that unblocks a
@@ -683,7 +683,7 @@ const uint32_t *image_transfer_anim_stream_next(void *stream,
 
 /* Ask the stream to emit ARGB words (non-zero) or the default R,G,B,A
  * memory order (zero) from the next frame on.  Returns true when the
- * stream type honours the request (WEBM, MP4, and animated WEBP - the
+ * stream type honours the request (GIF, WEBM, MP4, and animated WEBP - the
  * video streams bake the order in their blit, WEBP in its sub-frame
  * decode stores, converting its persistent canvas once if the order
  * changes mid-animation) so the caller can skip its own R/B swizzle

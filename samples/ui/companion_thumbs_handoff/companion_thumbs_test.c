@@ -69,6 +69,8 @@ enum image_type_enum image_texture_get_type(const char *path)
    size_t n = strlen(path);
    if (n > 5 && !strcmp(path + n - 5, ".webm"))
       return IMAGE_TYPE_WEBM;
+   if (n > 4 && !strcmp(path + n - 4, ".gif"))
+      return IMAGE_TYPE_GIF;
    return IMAGE_TYPE_PNG;
 }
 
@@ -209,7 +211,8 @@ static unsigned anim_id(const char *path)
 
 int gfx_anim_preview_probe(const char *path)
 {
-   return image_texture_get_type(path) == IMAGE_TYPE_WEBM;
+   return image_texture_get_type(path) == IMAGE_TYPE_WEBM
+      || image_texture_get_type(path) == IMAGE_TYPE_GIF;
 }
 
 /* Set: opens of the gated animation wait until it is cleared, so the
@@ -221,7 +224,8 @@ gfx_anim_preview_t *gfx_anim_preview_open(const char *path, int png_probe)
 {
    fake_sess_t *s;
    (void)png_probe;
-   if (image_texture_get_type(path) != IMAGE_TYPE_WEBM)
+   if (image_texture_get_type(path) != IMAGE_TYPE_WEBM
+         && image_texture_get_type(path) != IMAGE_TYPE_GIF)
       return NULL;
    if (anim_id(path) == GATED_ANIM)
       while (retro_atomic_load_acquire_int(&open_gate))
@@ -230,7 +234,7 @@ gfx_anim_preview_t *gfx_anim_preview_open(const char *path, int png_probe)
    s->p.dims       = VIDEO_SCALE_PACK(32, 24);
    s->p.loop_count = 0;
    s->p.stream     = s;
-   s->p.type       = IMAGE_TYPE_WEBM;
+   s->p.type       = image_texture_get_type(path);
    s->id           = anim_id(path);
    retro_atomic_store_release_int(&s->magic, (int)SESS_LIVE);
    retro_atomic_fetch_add_int(&opens[s->id], 1);
@@ -614,8 +618,8 @@ int main(void)
       k.stopped  = false;
       /* the animation is asked for before the still's decode gets far */
       retro_atomic_store_release_int(&open_gate, 1);
-      companion_thumbs_request(t, "anim5.webm", DIMS, 900, true, 0);
-      companion_thumbs_animate(t, "anim5.webm", DIMS, 100005, 0);
+      companion_thumbs_request(t, "anim5.gif", DIMS, 900, true, 0);
+      companion_thumbs_animate(t, "anim5.gif", DIMS, 100005, 0);
       retro_atomic_store_release_int(&open_gate, 0);
       k.cur_anim = -1;
       pump(t, &k, 150);
@@ -625,7 +629,7 @@ int main(void)
             "a still and its animation opened %d sessions, not 1",
             retro_atomic_load_acquire_int(&opens[5]) - before);
    }
-   printf("ok    a still and its animation share one session\n");
+   printf("ok    a GIF still and its animation share one session\n");
 
    /* switch animations as fast as the UI can, polling in between */
    for (round = 0; round < 300; round++)
@@ -742,15 +746,15 @@ int main(void)
          retro_atomic_store_release_int(&hold_inside, 0);
          companion_thumbs_request(an, "hold1.png", DIMS, 1, true, 0);
          wait_flag(&hold_inside);
-         companion_thumbs_request(an, "anim5.webm", DIMS, 900, true, 0);
-         companion_thumbs_animate(an, "anim5.webm", DIMS, 100005, 0);
+         companion_thumbs_request(an, "anim5.gif", DIMS, 900, true, 0);
+         companion_thumbs_animate(an, "anim5.gif", DIMS, 100005, 0);
          if (variant == 1)
-            companion_thumbs_animate(an, "anim5.webm", DIMS, 100005, 0);
+            companion_thumbs_animate(an, "anim5.gif", DIMS, 100005, 0);
          else if (variant == 2)
          {
             usleep(20000);
             companion_thumbs_animate(an, "anim6.webm", DIMS, 100006, 0);
-            companion_thumbs_animate(an, "anim5.webm", DIMS, 100005, 0);
+            companion_thumbs_animate(an, "anim5.gif", DIMS, 100005, 0);
          }
          retro_atomic_store_release_int(&hold_release, 1);
          k.cur_anim = -1;
