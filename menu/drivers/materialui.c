@@ -5381,9 +5381,13 @@ static void materialui_render(void *data,
                if (       (mui->pointer.flags & MENU_INP_PTR_FLG_PRESSED)
                      && (!(mui->pointer.flags & MENU_INP_PTR_FLG_DRAGGED)))
                {
-                  /* ...check whether feedback selection updates
-                   * are enabled... */
-                  if (mui->flags & MUI_FLAG_TOUCH_FEEDBACK_UPDATE_SELECTION)
+                  /* A newly inserted row can move under a stationary
+                   * press before the hold timer selects it. Keep hover
+                   * current, but do not transfer the held gesture. */
+                  if (mui->pointer_press_active && mui->pointer_press_row
+                        && mui->pointer_press_row != (uintptr_t)node)
+                     materialui_cancel_pointer_press(mui);
+                  else if (mui->flags & MUI_FLAG_TOUCH_FEEDBACK_UPDATE_SELECTION)
                   {
                      /* ...apply touch feedback to current entry */
                      mui->touch_feedback_selection = (unsigned)i;
