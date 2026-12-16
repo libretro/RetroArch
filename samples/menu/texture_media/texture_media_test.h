@@ -32,14 +32,6 @@ static void test_prepare(test_viewer_t *v)
 }
 static enum menu_action test_action(test_viewer_t *v,enum menu_action a) { return materialui_parse_menu_entry_action(v,a); }
 static int test_release(test_viewer_t *v,unsigned x,unsigned y) { return materialui_pointer_up(v,x,y,0,MENU_INPUT_GESTURE_TAP,NULL,NULL,0); }
-static unsigned wheel_actions;
-static int count_wheel_action(void *data, menu_entry_t *entry, size_t i, enum menu_action action)
-{
-   if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT
-         || action == MENU_ACTION_UP || action == MENU_ACTION_DOWN)
-      wheel_actions++;
-   return 0;
-}
 #elif defined(TEST_XMB)
 #include "../../../menu/drivers/xmb.c"
 typedef xmb_handle_t test_viewer_t;
@@ -103,6 +95,57 @@ static bool native_gpu;
 static uint32_t native_background[320 * 240];
 #define CHECK(message, cond) do { bool passed=(cond)!=0; \
    printf("%s: %s\n",passed?"ok":"FAIL",message); if(!passed)failures++; } while(0)
+
+static unsigned wheel_actions, wheel_scrolls;
+static int count_wheel_action(void *data, menu_entry_t *entry, size_t i, enum menu_action action)
+{
+   if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT
+         || action == MENU_ACTION_UP || action == MENU_ACTION_DOWN)
+      wheel_actions++;
+   return 0;
+}
+
+static bool count_wheel_scroll(void *data, int notches)
+{
+   wheel_scrolls++;
+   return true;
+}
+
+static void test_wheel_input(struct menu_state *menu_st, unsigned flags)
+{
+   menu_st->input_pointer_hw_state.flags = flags;
+   menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(),
+         config_get_ptr(), MENU_ACTION_NOOP, cpu_features_get_time_usec());
+}
+
+static void test_keyboard_wheel(struct menu_state *menu_st)
+{
+   const menu_ctx_driver_t *original = menu_st->driver_ctx;
+   menu_ctx_driver_t driver = *original;
+   unsigned saved_hw = menu_st->input_pointer_hw_state.flags;
+   unsigned saved_type = menu_st->input_state.pointer.type;
+
+   driver.entry_action = count_wheel_action;
+   driver.wheel_scroll = count_wheel_scroll;
+   menu_st->driver_ctx = &driver;
+   menu_st->input_state.pointer.type = MENU_POINTER_MOUSE;
+   menu_st->flags |= MENU_ST_FLAG_INP_DLG_KB_DISPLAY;
+   wheel_actions = wheel_scrolls = 0;
+   test_wheel_input(menu_st, MENU_INP_PTR_FLG_PRESS_LEFT | MENU_INP_PTR_FLG_PRESS_UP);
+   test_wheel_input(menu_st, MENU_INP_PTR_FLG_PRESS_RIGHT | MENU_INP_PTR_FLG_PRESS_DOWN);
+   CHECK("keyboard blocks wheel navigation on both axes", !wheel_actions && !wheel_scrolls);
+   menu_st->flags &= ~MENU_ST_FLAG_INP_DLG_KB_DISPLAY;
+   test_wheel_input(menu_st, MENU_INP_PTR_FLG_PRESS_RIGHT);
+   CHECK("held tilt stays inert when the keyboard closes", !wheel_actions && !wheel_scrolls);
+   test_wheel_input(menu_st, 0);
+   test_wheel_input(menu_st, MENU_INP_PTR_FLG_PRESS_LEFT | MENU_INP_PTR_FLG_PRESS_DOWN);
+   CHECK("fresh wheel and tilt input resume after release",
+         wheel_actions == 1 && wheel_scrolls == 1);
+   test_wheel_input(menu_st, 0);
+   menu_st->input_pointer_hw_state.flags = saved_hw;
+   menu_st->input_state.pointer.type = saved_type;
+   menu_st->driver_ctx = original;
+}
 
 static uintptr_t memory_texture(void *video, void *data, bool threaded,
       enum texture_filter_type filter)
@@ -893,6 +936,7 @@ int main(int argc,char **argv)
       menu_st->driver_ctx->list_insert(viewer,list,path_basename(argv[1]),directory,"",0,FILE_TYPE_MOVIE);
    }
    menu_st->selection_ptr=folder ? 1 : 0;menu_st->current_time_us=native_gpu?cpu_features_get_time_usec():1000000;
+   test_keyboard_wheel(menu_st);
    test_prepare(viewer);
    config_get_ptr()->uints.gfx_thumbnails=0;
    config_get_ptr()->uints.menu_left_thumbnails=0;
@@ -1111,31 +1155,6 @@ int main(int argc,char **argv)
             float step = viewer->dip_base_unit_size;
             viewer->content_height = VIDEO_SCALE_H(viewer->last_dims) + 256.0f;
             viewer->dip_base_unit_size = 64.0f;
-            {
-               const menu_ctx_driver_t *original = menu_st->driver_ctx;
-               menu_ctx_driver_t driver = *original;
-               unsigned saved_hw = menu_st->input_pointer_hw_state.flags;
-               unsigned saved_type = menu_st->input_state.pointer.type;
-               driver.entry_action = count_wheel_action;
-               menu_st->driver_ctx = &driver;
-               menu_st->input_state.pointer.type = MENU_POINTER_MOUSE;
-               menu_st->flags |= MENU_ST_FLAG_INP_DLG_KB_DISPLAY;
-               menu_st->input_pointer_hw_state.flags = MENU_INP_PTR_FLG_PRESS_LEFT
-                     | MENU_INP_PTR_FLG_PRESS_RIGHT | MENU_INP_PTR_FLG_PRESS_UP
-                     | MENU_INP_PTR_FLG_PRESS_DOWN;
-               wheel_actions = 0;
-               menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(),
-                     config_get_ptr(), MENU_ACTION_NOOP, cpu_features_get_time_usec());
-               CHECK("keyboard blocks wheel navigation on both axes",
-                     !wheel_actions && !(viewer->flags & MUI_FLAG_SCROLL_ANIMATION_ACTIVE));
-               menu_st->flags &= ~MENU_ST_FLAG_INP_DLG_KB_DISPLAY;
-               menu_st->input_pointer_hw_state.flags = 0;
-               menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(),
-                     config_get_ptr(), MENU_ACTION_NOOP, cpu_features_get_time_usec());
-               menu_st->input_pointer_hw_state.flags = saved_hw;
-               menu_st->input_state.pointer.type = saved_type;
-               menu_st->driver_ctx = original;
-            }
             menu_st->input_state.pointer.flags |= MENU_INP_PTR_FLG_PRESSED;
             CHECK("wheel keeps the pressed row under the pointer before dragging",
                   materialui_wheel_scroll(viewer, 1)
