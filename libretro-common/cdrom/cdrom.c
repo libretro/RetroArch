@@ -2404,6 +2404,28 @@ size_t cdrom_device_fillimagepath(char *s, size_t len, char drive)
    return 0;
 }
 
+size_t cdrom_device_fillcontentpath(char *s, size_t len, char drive)
+{
+   char device[64];
+   uint16_t profile = 0;
+   libretro_vfs_implementation_file *stream;
+   if (!s || !len)
+      return 0;
+   s[0] = '\0';
+   if (!cdrom_device_filldevicepath(device, sizeof(device), drive))
+      return 0;
+   stream = retro_vfs_file_open_impl(device, RETRO_VFS_FILE_ACCESS_READ, 0);
+   if (!stream)
+      return 0;
+   cdrom_get_media_profile(stream, &profile);
+   retro_vfs_file_close_impl(stream);
+   if ((profile >= 0x10 && profile <= 0x17)
+         || profile == 0x1a || profile == 0x1b
+         || profile == 0x2a || profile == 0x2b)
+      return cdrom_device_fillimagepath(s, len, drive);
+   return cdrom_device_fillpath(s, len, drive, 0, true);
+}
+
 size_t cdrom_device_fillpath(char *s, size_t len, char drive,
       unsigned char track, bool is_cue)
 {

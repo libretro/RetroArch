@@ -371,6 +371,34 @@ static void test_bounded_staging(unsigned char *buf)
    CHECK(retro_vfs_file_close_impl(file) == 0);
 }
 
+static void test_content_path(void)
+{
+   static const uint16_t profiles[] = {
+      0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+      0x1a, 0x1b, 0x2a, 0x2b, 0x08, 0x09, 0x0a
+   };
+   char path[64], tiny[2];
+   unsigned i, before = toc_reads;
+   for (i = 0; i < sizeof(profiles) / sizeof(profiles[0]); i++)
+   {
+      const char *want = i < 12 ? "cdrom://" IMAGE_PATH : CUE_A;
+      media_profile = profiles[i];
+      CHECK(cdrom_device_fillcontentpath(path, sizeof(path), DRIVE_A) == strlen(want));
+      CHECK(strcmp(path, want) == 0);
+      CHECK(cdrom_device_fillcontentpath(tiny, sizeof(tiny), DRIVE_A) == strlen(want));
+      CHECK(tiny[0] == 'c' && tiny[1] == '\0');
+   }
+   CHECK(toc_reads == before);
+   fail_at = (int)calls + 1;
+   CHECK(cdrom_device_fillcontentpath(path, sizeof(path), DRIVE_A) == strlen(CUE_A));
+   CHECK(strcmp(path, CUE_A) == 0);
+   fail_at = 0;
+   CHECK(cdrom_device_fillcontentpath(path, sizeof(path), '?') == 0 && !path[0]);
+   CHECK(cdrom_device_fillcontentpath(NULL, 64, DRIVE_A) == 0);
+   CHECK(cdrom_device_fillcontentpath(path, 0, DRIVE_A) == 0);
+   media_profile = 0x10;
+}
+
 static void test_media_change(unsigned char *buf)
 {
    unsigned format, condition, dvd, before;
@@ -765,6 +793,7 @@ int main(void)
          CHECK(retro_vfs_file_close_impl(file) == 0);
       }
    }
+   test_content_path();
    test_media_change(buf);
 #if defined(_WIN32)
    test_enumeration();

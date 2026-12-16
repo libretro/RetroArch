@@ -3568,7 +3568,8 @@ static int action_ok_load_cdrom(const char *path,
    if (sysinfo && (sysinfo->library_name && *sysinfo->library_name))
    {
       char cdrom_path[256];
-      cdrom_device_fillpath(cdrom_path, sizeof(cdrom_path), label[0], 0, true);
+      if (!cdrom_device_fillcontentpath(cdrom_path, sizeof(cdrom_path), label[0]))
+         return -1;
 
       RARCH_LOG("[CDROM] Loading disc from path: \"%s\".\n", cdrom_path);
 
