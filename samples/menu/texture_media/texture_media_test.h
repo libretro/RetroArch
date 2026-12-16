@@ -1077,6 +1077,12 @@ int main(int argc,char **argv)
       materialui_browser_update(viewer, menu_st, false);
       CHECK("hiding a pending preview clears its delay",
             viewer->browser_preview_due == 0);
+      viewer->media.settings_returning = true;
+      viewer->browser_thumbnail.status = GFX_THUMBNAIL_STATUS_MISSING;
+      materialui_browser_update(viewer, menu_st, true);
+      CHECK("missing media releases the pending settings return",
+            !viewer->media.settings_returning);
+      viewer->browser_thumbnail.status = GFX_THUMBNAIL_STATUS_UNKNOWN;
       anim_get_ptr()->delta_time = delta;
    }
 #endif

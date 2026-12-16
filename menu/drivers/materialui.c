@@ -4720,6 +4720,11 @@ static void materialui_browser_update(materialui_handle_t *mui,
    bool viewing = opening || (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS);
    bool music_view;
    mui->browser_preview = false;
+   /* A missing browser file will never publish a playback target.
+    * Release the selection so navigation can load another file. */
+   if (mui->media.settings_returning && *mui->browser_path
+         && mui->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_MISSING)
+      mui->media.settings_returning = false;
    if (menu_media_controls_settings_active(&mui->media))
    {
       gfx_thumbnail_animate(&mui->browser_thumbnail, menu_driver_get_current_time());
