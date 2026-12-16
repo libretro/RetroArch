@@ -14097,34 +14097,35 @@ static void materialui_list_insert(void *userdata,
             /* Playlist manager icons */
             else if (string_is_equal(fullpath, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_LIST)))
             {
-               size_t path_size         = strlen(path);
+               const char *name = path && *path ? path_basename_nocompression(path) : NULL;
                /* Set defaults */
                node->icon_texture_index = MUI_TEXTURE_PLAYLIST;
                node->icon_type          = MUI_ICON_TYPE_INTERNAL;
-               if (     mui->textures.playlist.size >= 1
-                     && (path && *path))
+               /* Built-in icons do not depend on custom playlist artwork. */
+               if (name && *name)
                {
-                  if (string_ends_with_size(path, "_history.lpl",
-                        path_size, STRLEN_CONST("_history.lpl")))
+                  size_t len = strlen(name);
+                  if (string_ends_with_size(name, "_history.lpl",
+                        len, STRLEN_CONST("_history.lpl")))
                   {
                      node->icon_texture_index = MUI_TEXTURE_HISTORY;
                      node->icon_type          = MUI_ICON_TYPE_INTERNAL;
 
-                     if (strstr(path, "image_history"))
+                     if (strstr(name, "image_history"))
                         node->icon_texture_index = MUI_TEXTURE_IMAGE;
-                     else if (strstr(path, "music_history"))
+                     else if (strstr(name, "music_history"))
                         node->icon_texture_index = MUI_TEXTURE_MUSIC;
-                     else if (strstr(path, "video_history"))
+                     else if (strstr(name, "video_history"))
                         node->icon_texture_index = MUI_TEXTURE_VIDEO;
                   }
-                  else if (string_ends_with_size(path, "_favorites.lpl",
-                        path_size, STRLEN_CONST("_favorites.lpl")))
+                  else if (string_ends_with_size(name, "_favorites.lpl",
+                        len, STRLEN_CONST("_favorites.lpl")))
                   {
                      node->icon_texture_index = MUI_TEXTURE_ADD_TO_FAVORITES;
                      node->icon_type          = MUI_ICON_TYPE_INTERNAL;
                   }
-                  else
-                     materialui_set_node_playlist_icon(mui, node, path);
+                  else if (mui->textures.playlist.size)
+                     materialui_set_node_playlist_icon(mui, node, name);
                }
             }
             break;
