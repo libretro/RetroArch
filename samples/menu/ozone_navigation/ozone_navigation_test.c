@@ -8,6 +8,18 @@
 static unsigned failures;
 static bool metadata_prefix_drawn;
 static unsigned metadata_draw_count;
+static unsigned footer_width_calls;
+static int footer_width_unit;
+
+static int check_footer_message_width(void *data, const char *text,
+      size_t len, float scale)
+{
+   (void)data;
+   (void)text;
+   (void)scale;
+   footer_width_calls++;
+   return (int)len * footer_width_unit;
+}
 
 static void check_metadata_draw(void *data, const char *text, size_t text_len,
       const struct font_params *params, void *font)
@@ -28,6 +40,46 @@ static void check_metadata_draw(void *data, const char *text, size_t text_len,
          failures++; \
       } \
    } while (0)
+
+static void check_footer_font_refresh(ozone_handle_t *ozone)
+{
+   font_renderer_t renderer;
+   font_data_t font;
+   int original_width;
+   const char *original_label;
+   memset(ozone, 0, sizeof(*ozone));
+   memset(&renderer, 0, sizeof(renderer));
+   memset(&font, 0, sizeof(font));
+   renderer.get_message_width = check_footer_message_width;
+   font.renderer = &renderer;
+   ozone->fonts.footer.font = &font;
+   footer_width_unit = 8;
+   ozone_cache_footer_labels(ozone);
+   original_width = ozone->footer_labels.back.width;
+   original_label = ozone->footer_labels.back.str;
+   footer_width_calls = 0;
+   ozone->more_open = true;
+   ozone_refresh_footer_labels(ozone);
+   CHECK(!footer_width_calls && ozone->more_open,
+         "unchanged footer metrics remeasure labels or dismiss More");
+   /* A video-thread rebuild can finish after the language was cached. */
+   footer_width_unit = 16;
+   ozone->footer_labels_font_generation = font_driver_get_generation() - 1;
+   ozone_refresh_footer_labels(ozone);
+   CHECK(footer_width_calls && ozone->footer_labels.back.width == original_width * 2,
+         "rebuilt footer font retains stale label widths");
+   CHECK(!ozone->more_open && !ozone->more_count,
+         "rebuilt footer font retains More's old geometry");
+   CHECK(ozone->footer_labels.back.str == original_label,
+         "footer font refresh does not borrow the cached translation");
+   footer_width_calls = 0;
+   ozone->more_open = true;
+   ozone_refresh_footer_labels(ozone);
+   CHECK(!footer_width_calls && ozone->more_open,
+         "footer font refresh does not acknowledge the rebuilt generation");
+   ozone->more_open = false;
+   ozone->fonts.footer.font = NULL;
+}
 
 static void check_footer(ozone_handle_t *ozone, unsigned width,
       float scale, bool swap)
@@ -979,6 +1031,7 @@ int main(void)
       check_footer(ozone, widths[i], 0.75f, false);
       check_footer(ozone, widths[i], 0.75f, true);
    }
+   check_footer_font_refresh(ozone);
    check_columns(ozone);
    check_motion(ozone);
    check_confirmation(ozone);

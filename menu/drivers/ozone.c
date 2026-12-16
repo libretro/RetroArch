@@ -725,6 +725,7 @@ struct ozone_handle
    } dimensions;
 
    unsigned footer_labels_language;
+   uint32_t footer_labels_font_generation;
    /* The video size this was last laid out for, one word,
     * VIDEO_SCALE_PACK's layout. */
    unsigned last_dims;
@@ -11980,6 +11981,7 @@ static void ozone_cache_footer_labels(ozone_handle_t *ozone)
       MENU_ENUM_LABEL_VALUE_RESUME_CONTENT
    };
    size_t i;
+   uint32_t font_generation = font_driver_get_generation();
    ozone->more_open = false;
    ozone->more_count = 0;
    ozone_cache_footer_label(ozone, &ozone->footer_labels.more, MSG_OZONE_FOOTER_MORE);
@@ -12063,6 +12065,15 @@ static void ozone_cache_footer_labels(ozone_handle_t *ozone)
 
    /* Record current language setting */
    ozone->footer_labels_language = *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE);
+   ozone->footer_labels_font_generation = font_generation;
+}
+
+static void ozone_refresh_footer_labels(ozone_handle_t *ozone)
+{
+   /* Video-owned fonts may rebuild after the new strings were cached. */
+   if (ozone->footer_labels_language != *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE)
+         || ozone->footer_labels_font_generation != font_driver_get_generation())
+      ozone_cache_footer_labels(ozone);
 }
 
 static void ozone_fit_columns(ozone_handle_t *ozone, unsigned width)
@@ -12885,7 +12896,6 @@ static void ozone_render(void *data,
    menu_list_t *menu_list             = menu_st->entries.list;
    unsigned entries_end               = (unsigned)MENU_LIST_GET_SELECTION(menu_list, 0)->size;
    bool pointer_enabled               = false;
-   unsigned language                  = *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE);
    ozone_handle_t *ozone              = (ozone_handle_t*)data;
    gfx_display_t *p_disp              = disp_get_ptr();
    gfx_animation_t          *p_anim   = anim_get_ptr();
@@ -13089,13 +13099,7 @@ static void ozone_render(void *data,
       ozone->flags &= ~OZONE_FLAG_NEED_COMPUTE;
    }
 
-   /* Check whether menu language has changed
-    * > If so, need to re-cache footer text labels */
-   if (ozone->footer_labels_language != language)
-   {
-      ozone->footer_labels_language = language;
-      ozone_cache_footer_labels(ozone);
-   }
+   ozone_refresh_footer_labels(ozone);
 
    ozone->selection        = menu_st->selection_ptr;
 
