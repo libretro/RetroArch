@@ -513,6 +513,22 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
    if (getenv("MEDIA_TEST_MUSIC_ART"))
    {
       int64_t started = menu_st->current_time_us;
+#ifdef TEST_MATERIALUI
+      if (!native_gpu)
+      {
+         materialui_handle_t *mui = (materialui_handle_t*)menu_st->userdata;
+         settings_t *settings = config_get_ptr();
+         materialui_render(mui, VIDEO_SCALE_PACK(1280, 720), false);
+         MUSIC_REQUIRE(mui->browser_preview);
+         settings->bools.multimedia_builtin_mediaplayer_enable = false;
+         materialui_browser_update(mui, menu_st, false);
+         MUSIC_REQUIRE(!mui->browser_preview && !*mui->browser_path);
+         settings->bools.multimedia_builtin_mediaplayer_enable = true;
+         materialui_browser_update(mui, menu_st, false);
+         MUSIC_REQUIRE(mui->browser_preview && string_is_equal(mui->browser_path, path));
+         puts("PASS: music preview follows player settings on the same row");
+      }
+#endif
       for (i = 0; i < 4000 && menu_st->current_time_us - started < 10000000; i++)
       {
          media_music_pump(menu_st, draw, MENU_ACTION_NOOP);

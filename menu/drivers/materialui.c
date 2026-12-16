@@ -664,6 +664,7 @@ typedef struct materialui_handle
    bool browser_preview;
    bool browser_thumbnails_enabled;
    bool browser_archived;
+   bool browser_name_music, browser_name_music_placeholder;
    enum materialui_directory_kind browser_directory_kind;
    enum image_type_enum browser_name_type;
    unsigned browser_pane_width;
@@ -4893,13 +4894,15 @@ static void materialui_browser_update(materialui_handle_t *mui,
    {
       const struct item_file *item = &list->list[menu_st->selection_ptr];
       bool music;
-      /* Only the extension lookup is stable across frames. Row type
-       * and music player settings may change under the same name. */
+      /* Reuse positive format checks only. The player can be
+       * disabled while the same track remains selected. */
       same_name = string_is_equal(item->path, mui->browser_name);
       if (item->type != FILE_TYPE_DIRECTORY)
          type = same_name ? mui->browser_name_type : image_texture_get_type(item->path);
       music = item->type != FILE_TYPE_DIRECTORY && type == IMAGE_TYPE_NONE
-            && menu_media_music_supported(item->path);
+            && (same_name && mui->browser_name_music
+                  ? config_get_ptr()->bools.multimedia_builtin_mediaplayer_enable
+                  : menu_media_music_supported(item->path));
       if (item->type == FILE_TYPE_IMAGE || item->type == FILE_TYPE_IMAGEVIEWER
             || type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM || music)
       {
@@ -4915,7 +4918,10 @@ static void materialui_browser_update(materialui_handle_t *mui,
             music_view = viewing && music;
             /* A mixed folder may already have a pane. Its music icon
              * can open a track even when no artwork reader exists. */
-            music_placeholder = music && !task_image_art_path(name);
+            music_placeholder = music && (same_name && mui->browser_name_music
+                  ? mui->browser_name_music_placeholder : !task_image_art_path(name));
+            mui->browser_name_music = music;
+            mui->browser_name_music_placeholder = music_placeholder;
             mui->browser_preview = (type != IMAGE_TYPE_NONE
                   || (music && (!music_placeholder || mui->browser_pane_width)))
                && mui->list_view_type == MUI_LIST_VIEW_DEFAULT
@@ -4932,6 +4938,7 @@ static void materialui_browser_update(materialui_handle_t *mui,
          && viewing
          && (name = menu_media_selected_history_image(menu_st)))
    {
+      mui->browser_name_music = false;
       fill_pathname_basedir(history_dir, name, sizeof(history_dir));
       directory = history_dir;
       name = path_basename(name);
