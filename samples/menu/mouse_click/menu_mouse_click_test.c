@@ -689,6 +689,42 @@ static void lane_touch_after_mouse_drag(void)
    CHECK(stack_depth() == depth + 1, "resuming the mouse replayed a cancelled drag");
    if (stack_depth() > depth)
       click(true, 3);
+
+   /* A mouse button held across resume must not steal a touch. */
+   settings->bools.menu_mouse_enable = false;
+   held.left = true;
+   held.touch = true;
+   frames(3);
+   settings->bools.menu_mouse_enable = true;
+   frames(3);
+   CHECK(pointer->type == MENU_POINTER_TOUCHSCREEN
+         && (pointer->flags & MENU_INP_PTR_FLG_PRESSED),
+         "resumed mouse button stole an active touch");
+   held.left = false;
+   frames(3);
+   CHECK(stack_depth() == depth, "resumed mouse release ended a touch early");
+   held.touch = false;
+   frames(10);
+   CHECK(stack_depth() == depth + 1, "resuming the mouse swallowed the touch");
+   if (stack_depth() > depth)
+      click(true, 3);
+
+   settings->bools.menu_mouse_enable = false;
+   held.touch = true;
+   frames(3);
+   held.touch_y = 16384;
+   held.right = true;
+   frames(3);
+   settings->bools.menu_mouse_enable = true;
+   frames(3);
+   held.right = false;
+   frames(3);
+   CHECK(pointer->type == MENU_POINTER_TOUCHSCREEN
+         && (pointer->flags & MENU_INP_PTR_FLG_DRAGGED),
+         "resumed mouse Back interrupted a touch drag");
+   held.touch = false;
+   frames(10);
+   CHECK(stack_depth() == depth, "resuming the mouse turned a drag into a tap");
    if (had == failures)
       fprintf(stderr, "[pass] touch takes over from a disabled mouse drag\n");
 }

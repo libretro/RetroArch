@@ -6104,6 +6104,7 @@ unsigned menu_event(
    static retro_time_t list_last_us                = 0;
    static bool list_started                        = false;
    static bool holding                             = false;
+   static unsigned ignored_mouse_buttons           = 0;
    static bool mouse_poll_paused                   = false;
    static bool touch_overlaps_click                = false;
    static bool touch_poll_paused                   = false;
@@ -6265,6 +6266,15 @@ unsigned menu_event(
                overlay_active,
                &mouse_hw_state);
 
+      /* Mask buttons held across resume before choosing a device.
+       * Otherwise even an inhibited click can steal a touch or
+       * cancel a drag. Each button becomes usable on release. */
+      if (mouse_poll_paused)
+         ignored_mouse_buttons = MENU_INP_PTR_FLG_PRESS_SELECT
+                               | MENU_INP_PTR_FLG_PRESS_CANCEL;
+      ignored_mouse_buttons &= mouse_hw_state.flags;
+      mouse_hw_state.flags &= ~ignored_mouse_buttons;
+
       /* Read touchscreen
        * Note: Could forgo this if mouse is currently active,
        * but this is 'cleaner' code... (if performance is a
@@ -6346,12 +6356,9 @@ unsigned menu_event(
       else if (menu_input->pointer.type == MENU_POINTER_TOUCHSCREEN)
          memcpy(pointer_hw_state, &touchscreen_hw_state, sizeof(menu_input_pointer_hw_state_t));
 
-      /* A button already down when pointer polling resumes did not
-       * start in this menu. Ignore it until release without resetting
-       * keyboard or controller edge detection. */
-      if ((mouse_poll_paused && (mouse_hw_state.flags & MENU_INP_PTR_FLG_ACTIVE))
-            || (touch_poll_paused && !(mouse_hw_state.flags & MENU_INP_PTR_FLG_ACTIVE)
-               && (touchscreen_hw_state.flags & MENU_INP_PTR_FLG_ACTIVE)))
+      /* Ignore a touch already held when touch polling resumes. */
+      if (touch_poll_paused && !(mouse_hw_state.flags & MENU_INP_PTR_FLG_ACTIVE)
+            && (touchscreen_hw_state.flags & MENU_INP_PTR_FLG_ACTIVE))
       {
          if (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT)
             menu_input->select_inhibit = true;
