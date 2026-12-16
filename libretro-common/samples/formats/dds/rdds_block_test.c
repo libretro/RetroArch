@@ -573,6 +573,81 @@ static int check_dx10_channels(void)
    return !bad;
 }
 
+static int check_legacy_alpha(void)
+{
+   static const uint32_t format[] = {8, 2, 0, 0, 0, 0xFF};
+   static const unsigned sizes[][2] = {{1, 1}, {3, 5}, {257, 129}};
+   static const unsigned pads[] = {0, 1, 7};
+   unsigned sz, pad, noise, order, tail, cases = 0, bad = 0;
+   for (sz = 0; sz < 3; sz++)
+      for (pad = 0; pad < 3; pad++)
+         for (noise = 0; noise < 2; noise++)
+         {
+            size_t len;
+            unsigned w = sizes[sz][0], h = sizes[sz][1];
+            uint8_t *dds = make_uncompressed(w, h, format, pads[pad], &len);
+            if (!dds)
+               exit(2);
+            if (noise)
+            {
+               put32(dds + 92, 0xFF);
+               put32(dds + 96, 0xFF);
+               put32(dds + 100, 0xFF); /* Not colour masks in an alpha-only file. */
+            }
+            for (order = 0; order < 2; order++)
+               for (tail = 0; tail < 2; tail++)
+               {
+                  unsigned iw = 0, ih = 0, x, y;
+                  uint32_t *got = decode_image(dds, len - (tail ? pads[pad] : 0),
+                        order != 0, &iw, &ih);
+                  if (!got || iw != w || ih != h)
+                     bad++;
+                  else
+                     for (y = 0; y < h; y++)
+                        for (x = 0; x < w; x++)
+                           if (got[(size_t)y * w + x]
+                                 != (uint32_t)((x * 29 + y * 71) & 255) << 24)
+                              bad++;
+                  free(got);
+                  cases++;
+               }
+            {
+               unsigned iw, ih;
+               uint32_t *got = decode_image(dds, len - pads[pad] - 1,
+                     true, &iw, &ih);
+               if (got)
+                  bad++;
+               free(got);
+            }
+            free(dds);
+         }
+   {
+      static const unsigned offsets[] = {88, 88, 88, 104, 104, 104, 80};
+      static const unsigned values[] = {4, 16, 32, 0, 15, 256, 1};
+      size_t len;
+      unsigned i, w, h;
+      uint8_t *dds = make_uncompressed(3, 5, format, 0, &len);
+      if (!dds)
+         exit(2);
+      for (i = 0; i < sizeof(offsets) / sizeof(offsets[0]); i++)
+      {
+         uint32_t *got;
+         put32(dds + offsets[i], values[i]);
+         got = decode_image(dds, len, true, &w, &h);
+         if (got)
+            bad++;
+         free(got);
+         put32(dds + 88, 8);
+         put32(dds + 104, 255);
+         put32(dds + 80, 2);
+      }
+      free(dds);
+   }
+   printf("  %s: legacy A8 alpha-only, %u comparisons, %u failures\n",
+         bad ? "FAIL" : "ok", cases, bad);
+   return !bad;
+}
+
 int main(void)
 {
    uint8_t out[64];
@@ -720,6 +795,7 @@ int main(void)
    ok &= check_dx10_uncompressed();
    ok &= check_premultiplied_pixels();
    ok &= check_dx10_channels();
+   ok &= check_legacy_alpha();
    printf(ok ? "rdds blocks: ok\n" : "rdds blocks: FAILED\n");
    return ok ? 0 : 1;
 }

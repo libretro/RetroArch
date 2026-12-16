@@ -49,6 +49,7 @@
  * Uncompressed images are accepted when mask-described (DDPF_RGB or
  * DDPF_LUMINANCE) at 8, 16, 24 or 32 bits per pixel with arbitrary channel
  * masks, including packed 16-bit RGB and luminance/alpha layouts.
+ * Legacy DDPF_ALPHA A8 textures decode to black RGB with stored alpha.
  * Rows may be tightly packed or use a declared DDSD_PITCH byte stride.
  * DX10 2D UNORM textures also accept RGBA8, BGRA8/BGRX8 (including sRGB
  * variants), RGB10A2, R8/RG8/R16/RG16, A8, B5G6R5, B5G5R5A1 and
@@ -1535,7 +1536,7 @@ static void rdds_bcdec_bc7(const void* compressedBlock, void* decompressedBlock,
 /* DDS magic and DDS_PIXELFORMAT flags */
 #define RDDS_MAGIC          0x20534444u /* "DDS " little-endian */
 #define RDDS_DDSD_PITCH     0x00000008u
-#define RDDS_DDPF_ALPHA     0x00000001u
+#define RDDS_DDPF_ALPHA     0x00000002u
 #define RDDS_DDPF_FOURCC    0x00000004u
 #define RDDS_DDPF_RGB       0x00000040u
 #define RDDS_DDPF_LUMINANCE 0x00020000u
@@ -1842,6 +1843,14 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
                out->amask = 0;
          }
       }
+   }
+   else if (pf_flags & RDDS_DDPF_ALPHA)
+   {
+      if (rdds_rd32(data + 88) != 8 || rdds_rd32(data + 104) != 0xFF)
+         return false;
+      out->fmt = RDDS_FMT_RGBA;
+      out->rgb_bits = 8;
+      out->amask = 0xFF;
    }
    else if (pf_flags & (RDDS_DDPF_RGB | RDDS_DDPF_LUMINANCE))
    {
