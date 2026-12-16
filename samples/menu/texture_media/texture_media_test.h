@@ -1463,7 +1463,30 @@ int main(int argc,char **argv)
    }
    CHECK("Stop lands at the start and stays paused",!seeking&&state.paused&&state.position_us==0);
 
+#if defined(TEST_MATERIALUI)
+   {
+      unsigned back_x = viewer->icon_size / 2;
+      unsigned back_y = viewer->sys_bar_height + viewer->icon_size / 2;
+      unsigned bars = config_get_ptr()->uints.media_player_statusbars;
+      config_get_ptr()->uints.media_player_statusbars = 2;
+      render(menu_st);
+      materialui_pointer_down(viewer, back_x, back_y, 0, NULL, NULL, 0);
+      config_get_ptr()->uints.media_player_statusbars = 1;
+      render(menu_st);
+      test_release(viewer, back_x, back_y);
+      CHECK("revealing the header cannot trigger Back", test_showing(viewer));
+      CHECK("movie controls are active before header Back",
+            viewer->media.controls.target.user && !viewer->media.controls.statusbars_hidden);
+      materialui_pointer_down(viewer, back_x, back_y, 0, NULL, NULL, 0);
+      test_release(viewer, back_x, back_y);
+      config_get_ptr()->uints.media_player_statusbars = bars;
+      CHECK("header Back closes the movie without leaving the list",
+            !test_showing(viewer) && menu_st->selection_ptr == selection);
+      render(menu_st);
+   }
+#else
    test_action(viewer,MENU_ACTION_CANCEL);render(menu_st);
+#endif
    CHECK("Back closes the browser movie viewer",!test_showing(viewer));
 #if defined(TEST_MATERIALUI)
    CHECK("closed browser movie is suspended",viewer->browser_suspended);

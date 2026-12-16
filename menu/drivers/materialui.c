@@ -782,6 +782,7 @@ typedef struct materialui_handle
    bool pointer_outside_list;
    bool ignore_launch_press;
    bool pointer_press_active;
+   bool viewer_back_pressed;
    bool pointer_press_in_preview;
    bool pointer_press_cancelled;
 
@@ -7824,7 +7825,8 @@ MUI_NOINLINE static void materialui_render_header(
    size_t sys_bar_clock_width            = 0;
    int sys_bar_text_y                    = (int)(((float)mui->sys_bar_height / 2.0f) + (float)mui->font_data.hint.line_centre_offset);
    int title_x                           = 0;
-   bool show_back_icon                   = menu_list ? (MENU_LIST_GET_STACK_SIZE(menu_st->entries.list, 0) > 1) : false;
+   bool show_back_icon                   = (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+      || (menu_list && MENU_LIST_GET_STACK_SIZE(menu_st->entries.list, 0) > 1);
    bool show_search_icon                 = materialui_header_has_search(mui);
    bool show_switch_view_icon            =
          (mui->flags & MUI_FLAG_IS_PLAYLIST)
@@ -12388,6 +12390,12 @@ static int materialui_pointer_down(void *userdata,
    {
       mui->pointer_press_in_preview = false;
       mui->pointer_press_cancelled = false;
+      /* A tap that reveals hidden bars must not also close the viewer. */
+      mui->viewer_back_pressed = !mui->media.controls.statusbars_hidden
+            && x < mui->icon_size && y >= mui->sys_bar_height
+            && y < mui->sys_bar_height + mui->icon_size;
+      if (mui->viewer_back_pressed)
+         return 0;
       if (mui->media.controls.target.user)
          gfx_media_controls_pointer(&mui->media.controls, (int)x, (int)y,
                true, true, menu_driver_get_current_time());
@@ -12691,6 +12699,16 @@ static int materialui_pointer_up(void *userdata,
       {
          materialui_end_scrollbar_drag(mui);
          menu_input->pointer.y_accel = 0.0f;
+         return 0;
+      }
+      if ((mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+            && mui->viewer_back_pressed)
+      {
+         menu_input->pointer.y_accel = 0.0f;
+         if (gesture == MENU_INPUT_GESTURE_TAP || gesture == MENU_INPUT_GESTURE_SHORT_PRESS)
+            materialui_parse_menu_entry_action(mui, MENU_ACTION_CANCEL);
+         else
+            gfx_media_controls_cancel_pointer(&mui->media.controls);
          return 0;
       }
    }
