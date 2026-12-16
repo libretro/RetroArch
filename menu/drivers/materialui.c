@@ -779,6 +779,7 @@ typedef struct materialui_handle
     * pass then keeps the user's scroll position instead of re-deriving it
     * from the selection. */
    bool preserve_scroll_on_compute;
+   bool dialog_active;
    bool pointer_outside_list;
    bool ignore_launch_press;
    bool pointer_press_active;
@@ -4926,6 +4927,9 @@ static bool materialui_get_selected_thumbnails(
  * the pointer crosses a divider below the drag threshold. */
 static uint32_t materialui_pointer_target(const materialui_handle_t *mui)
 {
+   /* Dialog buttons and the cursor still need the real coordinates. */
+   if (mui->dialog_active)
+      return VIDEO_POS_PACK(-1, -1);
    if (   (mui->pointer.flags & MENU_INP_PTR_FLG_PRESSED)
        && !(mui->pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
       return mui->pointer_start_pos;
@@ -4946,7 +4950,6 @@ static void materialui_render(void *data,
    float scroll_y_max;
    float overscroll_max;
    bool list_drag_active;
-   bool dialog_active;
    bool defer_browser_update;
    uint32_t pointer_target;
    /* c.f. https://gcc.gnu.org/bugzilla/show_bug.cgi?id=323
@@ -5117,11 +5120,11 @@ static void materialui_render(void *data,
    menu_input_get_pointer_state(&mui->pointer);
    /* Match menu_driver's release routing. Drop list inertia but
     * leave the live gesture available to the dialog. */
-   dialog_active = (menu_st->flags & MENU_ST_FLAG_INP_DLG_KB_DISPLAY)
+   mui->dialog_active = (menu_st->flags & MENU_ST_FLAG_INP_DLG_KB_DISPLAY)
          || (menu_st->driver_data
              && BIT64_GET(menu_st->driver_data->state, MENU_STATE_RENDER_MESSAGEBOX)
              && *MENU_STATE_TEXT(menu_st->driver_data));
-   if (dialog_active)
+   if (mui->dialog_active)
    {
       materialui_stop_pointer_scroll(mui, menu_st);
       /* Dialogs intercept both press and release. Keep cancellation
@@ -5133,7 +5136,7 @@ static void materialui_render(void *data,
       materialui_cancel_pointer_press(mui);
    /* Keep cancelled gestures out of both scrolling and pressed-state
     * feedback. Leave live input intact for release dispatch. */
-   if (dialog_active
+   if (mui->dialog_active
          || (mui->pointer_press_active && mui->pointer_press_cancelled))
    {
       mui->pointer.flags &= ~(MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED);
@@ -5163,9 +5166,11 @@ static void materialui_render(void *data,
       mui->media.picture_path  = mui->browser_path;
       mui->media.statusbar_width = VIDEO_SCALE_W(mui->nav_bar_layout_dims);
       mui->media.statusbar_height = VIDEO_SCALE_H(mui->nav_bar_layout_dims);
+      if (mui->dialog_active)
+         controls_pointer.pos = pointer_target;
       /* Back owns this gesture. Keep the transport idle even when
        * the first frame after pointer down is over the timeline. */
-      if (shown && mui->pointer_press_active && mui->viewer_back_pressed)
+      else if (shown && mui->pointer_press_active && mui->viewer_back_pressed)
       {
          controls_pointer.pos = mui->pointer_start_pos;
          controls_pointer.flags &= ~(MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED);

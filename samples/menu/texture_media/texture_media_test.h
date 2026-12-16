@@ -1343,12 +1343,20 @@ int main(int argc,char **argv)
                && menu_st->input_state.pointer.y_accel == 0.0f
                && (menu_st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED));
          /* The keyboard consumes the release without calling pointer_up. */
+         menu_st->input_state.pointer.pos = VIDEO_POS_PACK(viewer->icon_size / 2,
+               viewer->sys_bar_height + viewer->icon_size / 2);
          menu_st->input_state.pointer.flags = 0;
          materialui_render(viewer, VIDEO_SCALE_PACK(640, 480), false);
          CHECK("a release handled by the keyboard clears the cancelled press",
                !viewer->pointer_press_active);
-         menu_st->input_state.pointer.flags = MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED;
+         CHECK("keyboard masks header hover without moving the cursor",
+               !materialui_header_action_highlighted(viewer, 0)
+               && viewer->pointer.pos == menu_st->input_state.pointer.pos);
          menu_st->flags &= ~MENU_ST_FLAG_INP_DLG_KB_DISPLAY;
+         materialui_render(viewer, VIDEO_SCALE_PACK(640, 480), false);
+         CHECK("header hover returns when the keyboard closes",
+               materialui_header_action_highlighted(viewer, 0));
+         menu_st->input_state.pointer.flags = MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED;
          {
             menu_handle_t *menu = menu_st->driver_data;
             const char *saved_text = menu->menu_state_text;
