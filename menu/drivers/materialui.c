@@ -781,6 +781,8 @@ typedef struct materialui_handle
    bool preserve_scroll_on_compute;
    bool pointer_outside_list;
    bool ignore_launch_press;
+   bool pointer_press_active;
+   bool pointer_press_in_preview;
 
    /* Colour theme parameters */
    enum materialui_color_theme color_theme;
@@ -4240,6 +4242,7 @@ static bool materialui_end_scrollbar_drag(materialui_handle_t *mui)
 
 static void materialui_cancel_pointer_press(materialui_handle_t *mui)
 {
+   mui->pointer_press_active = false;
    mui->ignore_launch_press = false;
    mui->pointer_outside_list = false;
    mui->touch_feedback_alpha = 0.0f;
@@ -12313,6 +12316,16 @@ static bool materialui_hidden_list_at(const materialui_handle_t *mui,
          && x < VIDEO_SCALE_W(mui->last_dims) - VIDEO_SCALE_W(mui->nav_bar_layout_dims);
 }
 
+static bool materialui_in_preview_pane(const materialui_handle_t *mui,
+      unsigned x, unsigned y)
+{
+   int right = (int)VIDEO_SCALE_W(mui->last_dims) - VIDEO_SCALE_W(mui->nav_bar_layout_dims);
+   int bottom = (int)VIDEO_SCALE_H(mui->last_dims) - VIDEO_SCALE_H(mui->nav_bar_layout_dims);
+   return mui->browser_pane_width && (int)x < right
+      && (int)x >= right - (int)mui->browser_pane_width
+      && y >= disp_get_ptr()->header_height && (int)y < bottom;
+}
+
 /* Pointer down event - used to:
  * > Cache the initial pointer x/y position
  * > Initialise touch feedback animations
@@ -12328,6 +12341,7 @@ static int materialui_pointer_down(void *userdata,
    if (!mui)
       return -1;
 
+   mui->pointer_press_active = false;
    /* The previous release may have happened outside the window. */
    materialui_end_scrollbar_drag(mui);
 
@@ -12350,6 +12364,8 @@ static int materialui_pointer_down(void *userdata,
    materialui_kill_scroll_animation(mui, menu_st);
 
    /* Get initial pointer location and scroll position */
+   mui->pointer_press_active = true;
+   mui->pointer_press_in_preview = materialui_in_preview_pane(mui, x, y);
    mui->pointer_start_pos      = VIDEO_POS_PACK(x, y);
    mui->pointer_start_scroll_y = mui->scroll_y;
 
@@ -12628,6 +12644,20 @@ static int materialui_pointer_up(void *userdata,
 
    if (!mui)
       return -1;
+
+   /* A short movement across the divider can still be classified as
+    * a tap. Do not transfer a press between the pane and the list. */
+   if (mui->pointer_press_active)
+   {
+      mui->pointer_press_active = false;
+      if ((gesture == MENU_INPUT_GESTURE_TAP || gesture == MENU_INPUT_GESTURE_SHORT_PRESS)
+            && mui->pointer_press_in_preview != materialui_in_preview_pane(mui, x, y))
+      {
+         materialui_end_scrollbar_drag(mui);
+         menu_input->pointer.y_accel = 0.0f;
+         return 0;
+      }
+   }
 
    if (mui->ignore_launch_press)
    {

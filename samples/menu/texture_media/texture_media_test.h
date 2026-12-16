@@ -615,6 +615,7 @@ int main(int argc,char **argv)
             unsigned y = VIDEO_SCALE_H(viewer->last_dims) / 2;
             CHECK("wide preview uses the space beside the list",
                   test_preview_width > right / 3 && test_preview_width < right / 2);
+            materialui_pointer_down(viewer, right * 4 / 5, y, 0, NULL, NULL, 0);
             test_release(viewer, right * 4 / 5, y);
             CHECK("tapping the preview opens the selected file", test_showing(viewer));
             test_action(viewer, MENU_ACTION_CANCEL);
@@ -1105,6 +1106,14 @@ int main(int argc,char **argv)
          char initial = viewer->browser_name[0];
          viewer->last_dims = VIDEO_SCALE_PACK(1280, 720);
          viewer->browser_pane_width = 480;
+         {
+            unsigned edge = 1280 - VIDEO_SCALE_W(viewer->nav_bar_layout_dims) - 480;
+            materialui_pointer_down(viewer, edge - 2, 360, 0, NULL, NULL, 0);
+            test_release(viewer, edge + 2, 360);
+            CHECK("crossing the preview divider cannot open the viewer",
+                  !test_showing(viewer)
+                  && viewer->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
+         }
          /* Selection changed before the old preview was redrawn. */
          viewer->browser_name[0] = '?';
          test_release(viewer, 1000, 360);
