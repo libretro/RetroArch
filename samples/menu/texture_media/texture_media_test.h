@@ -1083,6 +1083,18 @@ int main(int argc,char **argv)
       CHECK("missing media releases the pending settings return",
             !viewer->media.settings_returning);
       viewer->browser_thumbnail.status = GFX_THUMBNAIL_STATUS_UNKNOWN;
+      {
+         char initial = viewer->browser_name[0];
+         size_t selected = menu_st->selection_ptr;
+         /* The old row now belongs to a different file. */
+         viewer->browser_name[0] = '?';
+         viewer->media.settings_returning = true;
+         materialui_media_settings_show(viewer);
+         CHECK("a removed file cannot reopen the replacement row",
+               !test_showing(viewer) && !viewer->media.settings_returning
+               && menu_st->selection_ptr == selected);
+         viewer->browser_name[0] = initial;
+      }
       anim_get_ptr()->delta_time = delta;
    }
 #endif

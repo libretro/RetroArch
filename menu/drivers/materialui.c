@@ -4699,18 +4699,29 @@ static void materialui_media_settings_show(void *user)
    /* A refreshed directory may have inserted rows before the file. */
    if ((mui->flags & MUI_FLAG_IS_FILE_LIST) && *mui->browser_name)
    {
-      file_list_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
-      size_t i;
-      if (list && menu_st->selection_ptr < list->size
-            && !string_is_equal(list->list[menu_st->selection_ptr].path, mui->browser_name))
+      file_list_t *list = menu_st->entries.list
+         ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
+      size_t i = menu_st->selection_ptr;
+      if (list && (i >= list->size
+            || !string_is_equal(list->list[i].path, mui->browser_name)))
          for (i = 0; i < list->size; i++)
             if (string_is_equal(list->list[i].path, mui->browser_name))
-            {
-               menu_st->selection_ptr = i;
-               if (menu_st->driver_ctx && menu_st->driver_ctx->navigation_set)
-                  menu_st->driver_ctx->navigation_set(mui, false);
                break;
-            }
+      if (!list || i == list->size)
+      {
+         /* The original file disappeared. Leave the browser at its
+          * current selection without playing the replacement row. */
+         menu_media_controls_cancel(&mui->media);
+         gfx_thumbnail_reset(&mui->browser_thumbnail);
+         mui->flags |= MUI_FLAG_NEED_COMPUTE;
+         return;
+      }
+      if (i != menu_st->selection_ptr)
+      {
+         menu_st->selection_ptr = i;
+         if (menu_st->driver_ctx && menu_st->driver_ctx->navigation_set)
+            menu_st->driver_ctx->navigation_set(mui, false);
+      }
    }
    materialui_show_fullscreen_thumbnails(mui, menu_st, menu_st->selection_ptr);
    mui->flags |= MUI_FLAG_NEED_COMPUTE;
