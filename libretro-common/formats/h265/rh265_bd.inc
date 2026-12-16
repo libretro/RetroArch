@@ -744,17 +744,15 @@ static void RH265_FN(deblock_rows)(rh265_dec *d, int y_lo, int y_hi)
          bs = d->vedge[(y >> 2) * d->w4 + (x >> 2)];
          if (!bs)
             continue;
-         if (d->slice_seq)
+         if (d->slice_seq || d->pps->tiles_enabled)
          {
-            /* 8.7.2: an edge on a slice boundary is left unfiltered
-             * when the containing slice forbids filtering across it;
-             * single-slice pictures (slice_seq 0) skip the lookups */
+            /* 8.7.2: both slice and tile permissions restrict
+             * filtering; untiled single-slice pictures skip lookups. */
             int pc = ((y >> d->sps->log2_ctb) * d->sps->ctb_w)
                    + ((x - 1) >> d->sps->log2_ctb);
             int qc = ((y >> d->sps->log2_ctb) * d->sps->ctb_w)
                    + (x >> d->sps->log2_ctb);
-            if (d->ctb_slice[pc] != d->ctb_slice[qc] &&
-                !d->ctb_lf_across[qc])
+            if (!rh265_filter_avail(d, pc, qc))
                continue;
          }
          {
@@ -801,14 +799,13 @@ static void RH265_FN(deblock_rows)(rh265_dec *d, int y_lo, int y_hi)
          bs = d->hedge[(y >> 2) * d->w4 + (x >> 2)];
          if (!bs)
             continue;
-         if (d->slice_seq)
+         if (d->slice_seq || d->pps->tiles_enabled)
          {
             int pc = (((y - 1) >> d->sps->log2_ctb) * d->sps->ctb_w)
                    + (x >> d->sps->log2_ctb);
             int qc = ((y >> d->sps->log2_ctb) * d->sps->ctb_w)
                    + (x >> d->sps->log2_ctb);
-            if (d->ctb_slice[pc] != d->ctb_slice[qc] &&
-                !d->ctb_lf_across[qc])
+            if (!rh265_filter_avail(d, pc, qc))
                continue;
          }
          {
@@ -910,25 +907,21 @@ static void RH265_FN(sao_ctb)(rh265_dec *d, const RH265_PEL *src,
                 px - dx < 0 || px - dx >= d->pw[c_idx] ||
                 py - dy < 0 || py - dy >= d->ph[c_idx])
                continue;
-            if (d->slice_seq)
+            if (d->slice_seq || d->pps->tiles_enabled)
             {
-               /* 8.7.3: neighbours across a slice boundary are
-                * unavailable when the current slice forbids filtering
-                * across it; the sample then keeps its value */
+               /* 8.7.3: a forbidden slice/tile neighbour leaves the
+                * edge-offset sample unchanged. */
                int cc = ry * d->sps->ctb_w + rx;
-               if (!d->ctb_lf_across[cc])
-               {
-                  int lshift = c_idx ? 1 : 0;
-                  int na = (((py + dy) << lshift) >> d->sps->log2_ctb)
-                         * d->sps->ctb_w
-                         + (((px + dx) << lshift) >> d->sps->log2_ctb);
-                  int nb = (((py - dy) << lshift) >> d->sps->log2_ctb)
-                         * d->sps->ctb_w
-                         + (((px - dx) << lshift) >> d->sps->log2_ctb);
-                  if (d->ctb_slice[na] != d->ctb_slice[cc] ||
-                      d->ctb_slice[nb] != d->ctb_slice[cc])
-                     continue;
-               }
+               int lshift = c_idx ? 1 : 0;
+               int na = (((py + dy) << lshift) >> d->sps->log2_ctb)
+                      * d->sps->ctb_w
+                      + (((px + dx) << lshift) >> d->sps->log2_ctb);
+               int nb = (((py - dy) << lshift) >> d->sps->log2_ctb)
+                      * d->sps->ctb_w
+                      + (((px - dx) << lshift) >> d->sps->log2_ctb);
+               if (!rh265_filter_avail(d, na, cc) ||
+                   !rh265_filter_avail(d, nb, cc))
+                  continue;
             }
             cval = s[y * src_stride + x];
             a = s[(y + dy) * src_stride + (x + dx)];

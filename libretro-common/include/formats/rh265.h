@@ -5,16 +5,18 @@
  * candidates, weighted prediction, the 4x4 DST and 4/8/16/32 inverse
  * DCTs, transform skip, sign-data hiding, cu_qp_delta quantisation
  * groups, explicit scaling lists, transquant bypass, constrained intra
- * prediction, multiple slices, wavefront-coded pictures, the in-loop
+ * prediction, multiple slices, uniform and nonuniform tiles,
+ * wavefront-coded pictures, the in-loop
  * deblocking filter and sample-adaptive offset. Short- and long-term
  * reference pictures are supported. Pictures decode
  * concurrently on a thread pool (rh265_video_set_thread_pool). Every
- * supported fixture is checked against FFmpeg to the sample by the
- * oracle in samples/formats/h265.
+ * Main/Main10 tile fixtures are checked against FFmpeg to the sample;
+ * combined tiles+WPP uses the test encoder's reconstruction as its oracle.
  *
  * Out-of-scope streams are refused at the parameter-set or slice level
  * rather than decoded wrongly: 4:2:2/4:4:4/monochrome, other bit
- * depths, tiles, dependent slice segments and PCM.
+ * depths, dependent slice segments and PCM. The common hardware wrapper
+ * still refuses tiled pictures; tile reconstruction is software only.
  *
  * The persistent video API mirrors rh264_video/rvp8_video so a demuxer
  * (e.g. the MP4 glue in rmp4_video.c) can dispatch H.265 the same way:

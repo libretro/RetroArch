@@ -828,6 +828,11 @@ jobs:
             exit 1
           fi
 
+      - name: HEVC tiles against independent reconstruction
+        if: matrix.group == 'codecs'
+        working-directory: libretro-common/samples/formats/h265
+        run: make -j2 tiles-check SANITIZER=address,undefined
+
       - name: Indexed Matroska AAC seeks
         if: matrix.group == 'formats'
         working-directory: libretro-common/samples/formats/audio_transfer_tracks

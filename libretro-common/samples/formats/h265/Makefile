@@ -104,6 +104,15 @@ rh265_output_flags_test_nothreads: $(FLAGS_NT_OBJS)
 output-flags-check: rh265_output_flags_test rh265_output_flags_test_nothreads check_output_flags.py ../vp9/h26x_fixture.py
 	python3 check_output_flags.py ./rh265_output_flags_test ./rh265_output_flags_test_nothreads
 
+rh265_tiles_test: rh265_tiles_test.o $(filter-out rh265_lossless_test.o,$(OBJS))
+	$(CC) -o $@ $^ $(LDFLAGS) $(LDLIBS)
+
+rh265_tiles_test_nothreads: rh265_tiles_test.nt.o $(filter-out rh265_lossless_test.nt.o,$(NOTHREADS_OBJS))
+	$(CC) -o $@ $^ $(LDFLAGS) $(filter-out -lpthread,$(LDLIBS))
+
+tiles-check: rh265_tiles_test rh265_tiles_test_nothreads
+	python3 check_tiles.py ./rh265_tiles_test ./rh265_tiles_test_nothreads
+
 clean:
 	rm -rf $(SAMPLE_OBJDIR)
 	rm -f $(TARGET) $(OBJS) $(TARGET_TEST) $(NOTHREADS_OBJS) \
@@ -112,5 +121,7 @@ clean:
 	rm -f rh265_output_flags_test rh265_output_flags_test.exe \
 	   rh265_output_flags_test_nothreads rh265_output_flags_test_nothreads.exe \
 	   rh265_output_flags_test.o rh265_output_flags_test.nt.o
+	rm -f rh265_tiles_test rh265_tiles_test.exe rh265_tiles_test_nothreads \
+	   rh265_tiles_test_nothreads.exe rh265_tiles_test.o rh265_tiles_test.nt.o
 
-.PHONY: clean output-flags-check slice-check
+.PHONY: clean output-flags-check slice-check tiles-check

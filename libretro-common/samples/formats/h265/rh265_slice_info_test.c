@@ -167,6 +167,8 @@ static rh265_video *make_decoder(bool wpp)
    s->bit_depth_luma = s->bit_depth_chroma = 8;
    s->chroma_format_idc                    = 1;
    s->pic_size_ctbs                        = 4;
+   s->ctb_w = s->ctb_h                      = 2;
+   s->log2_ctb                             = 5;
    s->log2_max_poc_lsb                     = 4;
    s->temporal_mvp_enabled = s->sao_enabled = 1;
    s->num_st_rps                            = 1;
@@ -205,6 +207,49 @@ static void check_weights(rh265_video *v, unsigned type, bool clipping)
    }
 }
 
+#ifndef RH265_SLICE_WEIGHT_ONLY
+static void check_tile_layout(void)
+{
+   static const int expected[20] =
+         {0, 1, 4, 5, 6, 2, 3, 7, 8, 9, 10, 11, 14, 15, 16, 12, 13, 17, 18, 19};
+   rh265_video *v = make_decoder(true);
+   rh265_dec *d = (rh265_dec*)calloc(1, sizeof(*d));
+   rh265_sps *s = &v->sps[0];
+   rh265_pps *p = &v->pps[0];
+   int i;
+   assert(d);
+   d->sps = s;
+   d->pps = p;
+   p->tiles_enabled = p->tile_uniform = 1;
+   p->tile_cols = p->tile_rows = 2;
+   s->ctb_w = 5;
+   s->ctb_h = 4;
+   assert(!rh265_tile_layout(p, s, d->tile_col_bd, d->tile_row_bd));
+   for (i = 0; i < 20; i++)
+      assert(rh265_ctb_ts(d, i % 5, i / 5) == expected[i]);
+   d->tile_left = 2;
+   d->tile_right = 5;
+   d->tile_top = 0;
+   d->tile_bottom = 2;
+   assert(!rh265_ctb_avail(d, 1, 0));
+   assert(!rh265_ctb_avail(d, 2, 2));
+   assert(rh265_ctb_avail(d, 2, 0));
+   p->tile_uniform = 0;
+   p->tile_width[0] = 5;
+   p->tile_height[0] = 1;
+   assert(rh265_tile_layout(p, s, NULL, NULL) < 0);
+   p->tile_width[0] = 1;
+   p->tile_height[0] = 4;
+   assert(rh265_tile_layout(p, s, NULL, NULL) < 0);
+   p->tile_height[0] = 1;
+   assert(!rh265_tile_layout(p, s, NULL, NULL));
+   p->tile_cols = 6;
+   assert(rh265_tile_layout(p, s, NULL, NULL) < 0);
+   free(d);
+   rh265_video_close(v);
+}
+#endif
+
 int main(int argc, char **argv)
 {
    rh265_video *v;
@@ -219,6 +264,7 @@ int main(int argc, char **argv)
    (void)wpp;
    (void)depth;
 #else
+   check_tile_layout();
    (void)argc;
    (void)argv;
    for (depth = 8; depth <= 10; depth += 2)
