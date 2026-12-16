@@ -32,8 +32,11 @@
 
 #if defined(_WIN32) && !defined(_XBOX)
 #include <windows.h>
-#include <winioctl.h>
-#include <ntddcdvd.h>
+/* IOCTL_DVD_END_SESSION, CTL_CODE(FILE_DEVICE_DVD, 0x0403, METHOD_BUFFERED,
+ * FILE_READ_ACCESS). Not from ntddcdvd.h or another winioctl.h: in a unity
+ * build that set INITGUID (griffin) each would define the storage GUIDs
+ * again. */
+#define VFS_CDROM_IOCTL_DVD_END_SESSION 0x0033500CUL
 #endif
 
 #if defined(__APPLE__)
@@ -282,9 +285,9 @@ int retro_vfs_file_close_cdrom(libretro_vfs_implementation_file *stream)
       for (agid = 0; agid < 4; agid++)
          if (stream->dvd_native_agids & (1U << agid))
          {
-            DVD_SESSION_ID session = agid;
+            ULONG session = agid;
             DWORD actual = 0;
-            if (!DeviceIoControl(stream->fh, IOCTL_DVD_END_SESSION,
+            if (!DeviceIoControl(stream->fh, VFS_CDROM_IOCTL_DVD_END_SESSION,
                      &session, sizeof(session), NULL, 0, &actual, NULL))
                rv = -1;
          }

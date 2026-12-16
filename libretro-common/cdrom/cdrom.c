@@ -59,7 +59,34 @@
 #include <windows.h>
 #include <winioctl.h>
 #include <ntddscsi.h>
-#include <ntddcdvd.h>
+#include <stddef.h>
+
+/* ntddcdvd.h's key pieces, under this file's names: that header brings
+ * ntddstor.h, whose storage GUIDs winioctl.h defines again, and in a
+ * unity build that set INITGUID (griffin) both copies are definitions. */
+#define CDROM_IOCTL_DVD(fn, access) \
+   CTL_CODE(0x00000033 /* FILE_DEVICE_DVD */, fn, METHOD_BUFFERED, access)
+#define CDROM_IOCTL_DVD_START_SESSION CDROM_IOCTL_DVD(0x0400, FILE_READ_ACCESS)
+#define CDROM_IOCTL_DVD_READ_KEY      CDROM_IOCTL_DVD(0x0401, FILE_READ_ACCESS)
+#define CDROM_IOCTL_DVD_SEND_KEY      CDROM_IOCTL_DVD(0x0402, FILE_READ_ACCESS)
+#define CDROM_IOCTL_DVD_END_SESSION   CDROM_IOCTL_DVD(0x0403, FILE_READ_ACCESS)
+#define CDROM_DVD_DISK_KEY            0x80
+
+/* DVD_COPY_PROTECT_KEY: its KeyData[0] is where the key lengths start */
+typedef struct
+{
+   ULONG KeyLength;
+   ULONG SessionId;
+   ULONG KeyType;
+   ULONG KeyFlags;
+   union
+   {
+      HANDLE FileHandle;
+      LARGE_INTEGER TitleOffset;
+   } Parameters;
+   UCHAR KeyData[8];
+} cdrom_dvd_key_t;
+#define CDROM_DVD_KEY_HEAD offsetof(cdrom_dvd_key_t, KeyData)
 #endif
 
 #if defined(__APPLE__)
@@ -1736,12 +1763,12 @@ static int cdrom_dvd_command_native_win32(
       void *data, size_t bytes)
 {
    unsigned format = cdb[10] & 63, agid = cdb[10] >> 6;
-   DWORD actual = 0, ioctl_code = IOCTL_DVD_READ_KEY;
-   DVD_SESSION_ID session;
-   DVD_COPY_PROTECT_KEY *key;
+   DWORD actual = 0, ioctl_code = CDROM_IOCTL_DVD_READ_KEY;
+   ULONG session;
+   cdrom_dvd_key_t *key;
    union
    {
-      DVD_COPY_PROTECT_KEY alignment;
+      cdrom_dvd_key_t alignment;
       uint8_t bytes[64];
    } small_key;
    uint8_t *storage = small_key.bytes;
@@ -1774,7 +1801,7 @@ static int cdrom_dvd_command_native_win32(
       if (!success)
          return -1;
       session = 0;
-      if (!DeviceIoControl(stream->fh, IOCTL_DVD_START_SESSION, NULL, 0,
+      if (!DeviceIoControl(stream->fh, CDROM_IOCTL_DVD_START_SESSION, NULL, 0,
                &session, sizeof(session), &actual, NULL))
       {
 #ifdef RDVD_CSS_DISC_TEST_TRACE
@@ -1803,7 +1830,7 @@ static int cdrom_dvd_command_native_win32(
    if (cdb[0] == 0xa4 && format == 63)
    {
       session = agid;
-      if (!DeviceIoControl(stream->fh, IOCTL_DVD_END_SESSION, &session,
+      if (!DeviceIoControl(stream->fh, CDROM_IOCTL_DVD_END_SESSION, &session,
                sizeof(session), NULL, 0, &actual, NULL))
          return 1;
       stream->dvd_native_agids &= (uint8_t)~(1U << agid);
@@ -1812,22 +1839,22 @@ static int cdrom_dvd_command_native_win32(
    if (cdb[0] == 0xad && cdb[7] == 2 && bytes == 2052)
    {
       payload = 2048;
-      length = DVD_DISK_KEY_LENGTH;
+      length = CDROM_DVD_KEY_HEAD + 2048;
    }
    else if (format == 1 && bytes == 16)
    {
       payload = 10;
-      length = DVD_CHALLENGE_KEY_LENGTH;
+      length = CDROM_DVD_KEY_HEAD + 12;
    }
    else if ((format == 2 || format == 3 || format == 4) && bytes == 12)
    {
       payload = 5;
-      length = format == 4 ? DVD_TITLE_KEY_LENGTH : DVD_BUS_KEY_LENGTH;
+      length = CDROM_DVD_KEY_HEAD + 8;
    }
    else if (format == 5 && bytes == 8 && cdb[0] == 0xa4)
    {
-      payload = sizeof(DVD_ASF);
-      length = DVD_ASF_LENGTH;
+      payload = 4;   /* DVD_ASF */
+      length = CDROM_DVD_KEY_HEAD + 4;
    }
    else
       return 1;
@@ -1838,13 +1865,13 @@ static int cdrom_dvd_command_native_win32(
          return 1;
    }
    memset(storage, 0, length);
-   key = (DVD_COPY_PROTECT_KEY *)storage;
+   key = (cdrom_dvd_key_t *)storage;
    key->KeyLength = (ULONG)length;
    key->SessionId = agid;
-   key->KeyType = cdb[0] == 0xad ? DvdDiskKey : (DVD_KEY_TYPE)format;
+   key->KeyType = cdb[0] == 0xad ? CDROM_DVD_DISK_KEY : (ULONG)format;
    if (cdb[0] == 0xa3)
    {
-      ioctl_code = IOCTL_DVD_SEND_KEY;
+      ioctl_code = CDROM_IOCTL_DVD_SEND_KEY;
       memcpy(key->KeyData, wire + 4, payload);
    }
    else if (format == 4 && cdb[0] == 0xa4)
@@ -1863,7 +1890,7 @@ static int cdrom_dvd_command_native_win32(
 #endif
    if (success && cdb[0] != 0xa3)
    {
-      success = actual >= offsetof(DVD_COPY_PROTECT_KEY, KeyData) + payload;
+      success = actual >= CDROM_DVD_KEY_HEAD + payload;
       if (success)
       {
          memset(wire, 0, bytes);
@@ -1877,7 +1904,7 @@ static int cdrom_dvd_command_native_win32(
             memcpy(wire + 5, key->KeyData, payload);
          }
          else if (cdb[0] == 0xa4 && format == 5)
-            wire[7] = ((DVD_ASF *)key->KeyData)->SuccessFlag;
+            wire[7] = key->KeyData[3] & 1;   /* DVD_ASF's SuccessFlag */
          else
             memcpy(wire + 4, key->KeyData, payload);
       }
