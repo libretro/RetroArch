@@ -6103,6 +6103,7 @@ unsigned menu_event(
    static retro_time_t list_last_us                = 0;
    static bool list_started                        = false;
    static bool holding                             = false;
+   static bool menu_pointer_poll_resumes           = false;
    static unsigned ok_old                          = 0;
    static uint8_t switch_old                       = 0;
    static size_t ok_enum_idx                       = 0;
@@ -6210,6 +6211,7 @@ unsigned menu_event(
     * drag state before it can suppress keyboard or controller OK. */
    if (pointer_disabled)
    {
+      menu_pointer_poll_resumes = true;
       /* Post-iterate retains the previous press until polling resumes.
        * Discard its release before accepting a new tap. */
       if (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT)
@@ -6302,6 +6304,18 @@ unsigned menu_event(
          memcpy(pointer_hw_state, &mouse_hw_state, sizeof(menu_input_pointer_hw_state_t));
       else if (menu_input->pointer.type == MENU_POINTER_TOUCHSCREEN)
          memcpy(pointer_hw_state, &touchscreen_hw_state, sizeof(menu_input_pointer_hw_state_t));
+
+      /* A button already down when pointer polling resumes did not
+       * start in this menu. Ignore it until release without resetting
+       * keyboard or controller edge detection. */
+      if (menu_pointer_poll_resumes)
+      {
+         if (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT)
+            menu_input->select_inhibit = true;
+         if (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_CANCEL)
+            menu_input->cancel_inhibit = true;
+         menu_pointer_poll_resumes = false;
+      }
 
       /* A press held as the menu changes window, down where it goes,
        * down as it opens, or let go while it was closed, is no tap or

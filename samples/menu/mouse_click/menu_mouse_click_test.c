@@ -385,13 +385,38 @@ static void lane_reenable_mouse(bool keep_held)
    held.left = false;
    frames(3);
    CHECK(stack_depth() == depth, "re-enabling the mouse replayed an interrupted press");
+   if (keep_held)
+   {
+      settings->bools.menu_mouse_enable = false;
+      held.left = true;
+      frames(3);
+      settings->bools.menu_mouse_enable = true;
+      frames(4);
+      held.left = false;
+      frames(3);
+      CHECK(stack_depth() == depth,
+            "a left press begun while disabled opened Settings on resume");
+   }
    if (stack_depth() == depth)
    {
       click(false, 3);
       CHECK(stack_depth() == depth + 1, "first fresh click after re-enabling was lost");
    }
+   if (stack_depth() > depth && keep_held)
+   {
+      settings->bools.menu_mouse_enable = false;
+      held.right = true;
+      frames(3);
+      settings->bools.menu_mouse_enable = true;
+      frames(4);
+      held.right = false;
+      frames(3);
+      CHECK(stack_depth() == depth + 1,
+            "a right press begun while disabled went back on resume");
+   }
    if (stack_depth() > depth)
       click(true, 3);
+   CHECK(stack_depth() == depth, "fresh right click did not go back after resume");
 }
 
 static void lane_disable_during_drag(void)
