@@ -299,6 +299,28 @@ static void lane_pointer_moves(void)
       fprintf(stderr, "[pass] moving the mouse points at entries\n");
 }
 
+static void check_settings_wheel(void)
+{
+   size_t top;
+
+   top = menu_state_get_ptr()->entries.begin;
+   held.wheel_down = true;
+   frames(5);
+   CHECK(menu_state_get_ptr()->entries.begin > top,
+         "the wheel did not scroll the Settings list down"
+         " (%u entries, still starting at %u)",
+         (unsigned)(entries() ? entries()->size : 0),
+         (unsigned)menu_state_get_ptr()->entries.begin);
+
+   top = menu_state_get_ptr()->entries.begin;
+   held.wheel_up = true;
+   frames(5);
+   CHECK(menu_state_get_ptr()->entries.begin < top,
+         "the wheel did not scroll the Settings list back up"
+         " (still starting at %u)",
+         (unsigned)menu_state_get_ptr()->entries.begin);
+}
+
 /* 2, 4 and 3, in the order a user would: open Settings with a left
  * click, scroll its list with the wheel, go back with a right click. */
 static void lane_click_wheel_and_back(void)
@@ -306,7 +328,6 @@ static void lane_click_wheel_and_back(void)
    unsigned had   = failures;
    int settings   = entry_index("settings");
    size_t depth   = stack_depth();
-   size_t top;
 
    CHECK(settings >= 0, "no Settings entry in the main menu");
    if (settings < 0)
@@ -329,22 +350,7 @@ static void lane_click_wheel_and_back(void)
    {
       unsigned had_wheel = failures;
 
-      top = menu_state_get_ptr()->entries.begin;
-      held.wheel_down = true;
-      frames(5);
-      CHECK(menu_state_get_ptr()->entries.begin > top,
-            "the wheel did not scroll the Settings list down"
-            " (%u entries, still starting at %u)",
-            (unsigned)(entries() ? entries()->size : 0),
-            (unsigned)menu_state_get_ptr()->entries.begin);
-
-      top = menu_state_get_ptr()->entries.begin;
-      held.wheel_up = true;
-      frames(5);
-      CHECK(menu_state_get_ptr()->entries.begin < top,
-            "the wheel did not scroll the Settings list back up"
-            " (still starting at %u)",
-            (unsigned)menu_state_get_ptr()->entries.begin);
+      check_settings_wheel();
 
       if (failures == had_wheel)
          fprintf(stderr, "[pass] the wheel scrolls the list\n");
@@ -849,6 +855,9 @@ static void lane_resume_mouse_buttons(void)
    frames(3);
    settings->bools.menu_mouse_enable = true;
    frames(3);
+   /* Both buttons are still ignored. Wheel notches are fresh input. */
+   if (stack_depth() == depth + 1)
+      check_settings_wheel();
    held.right = false;
    frames(3);
    CHECK(stack_depth() == depth + 1, "resuming both buttons closed Settings");
