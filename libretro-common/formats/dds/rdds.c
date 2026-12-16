@@ -58,8 +58,9 @@
  * R/RG keep absent colour channels zero; 16-bit channels use their high
  * byte. Premultiplied channels are restored to straight alpha; sRGB
  * samples retain their encoding.
- * R8/RG8 SNORM use the BC4S/BC5S display bias: zero becomes 128, -128
- * clamps to -127, and absent channels stay at neutral 128.
+ * R8/RG8/R16/RG16 SNORM use the BC4S/BC5S display bias: zero becomes
+ * 128 and absent channels stay neutral. The 8/16-bit minima clamp to
+ * -127/-32767; 16-bit samples round to [-127,127] before the 128 bias.
  * GPU-native BC1/2/3/4/5/7 uploads can expose the stored mip chain.
  *
  * What it does not implement: CPU decoding of mip levels beyond 0,
@@ -1688,6 +1689,13 @@ static bool rdds_dxgi_masks(uint32_t dxgi, rdds_info_t *out)
    out->rgb_bits = 32;
    switch (dxgi)
    {
+      case 58: /* R16_SNORM */
+         out->rgb_bits = 16;
+         out->rmask = 0xFFFF; out->snorm = 1;
+         break;
+      case 37: /* R16G16_SNORM */
+         out->rmask = 0xFFFF; out->gmask = 0xFFFF0000u; out->snorm = 1;
+         break;
       case 63: /* R8_SNORM */
          out->rgb_bits = 8;
          out->rmask = 0xFF; out->snorm = 1;
@@ -2625,6 +2633,19 @@ static void rdds_masks_init(const rdds_info_t *info,
    }
 }
 
+/* Signed preview channels use [-127,127] biased by 128, as BC4S/BC5S. */
+static INLINE unsigned rdds_snorm_to_8(unsigned raw, unsigned bits)
+{
+   int32_t value;
+   if (!bits) return 128;
+   if (bits == 8) return raw == 128 ? 1 : raw ^ 128;
+   value = raw >= 32768 ? (int32_t)raw - 65536 : (int32_t)raw;
+   if (value < -32767) value = -32767;
+   if (value < 0)
+      return 128u - (unsigned)((-value * 127 + 16383) / 32767);
+   return 128u + (unsigned)((value * 127 + 16383) / 32767);
+}
+
 /* Decode a single packed texel value through the mask description.  Used
  * to build the 8/16bpp lookup table and by the generic scalar path. */
 static INLINE uint32_t rdds_decode_one(uint32_t px,
@@ -2633,10 +2654,8 @@ static INLINE uint32_t rdds_decode_one(uint32_t px,
    unsigned r, g, b, a;
    if (m->snorm)
    {
-      r = (px >> m->rs) & 255;
-      g = m->gb ? (px >> m->gs) & 255 : 0;
-      r = r == 128 ? 1 : r ^ 128;
-      g = g == 128 ? 1 : g ^ 128;
+      r = rdds_snorm_to_8((px >> m->rs) & m->rmax, m->rb);
+      g = rdds_snorm_to_8((px >> m->gs) & m->gmax, m->gb);
       return rdds_pack(r, g, 128, 255, supports_rgba);
    }
    r = rdds_scale_to_8((px >> m->rs) & m->rmax, m->rb);

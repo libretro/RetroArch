@@ -551,8 +551,8 @@ static int check_dx10_channels(void)
          free(legacy);
       }
    {
-      static const unsigned refused[] = {33, 34, 36, 37, 38, 48, 50,
-         52, 53, 54, 55, 57, 58, 59, 60, 62, 64};
+      static const unsigned refused[] = {33, 34, 36, 38, 48, 50,
+         52, 53, 54, 55, 57, 59, 60, 62, 64};
       size_t len;
       uint8_t *legacy = make_uncompressed(1, 1, formats[3] + 1, 0, &len);
       uint8_t *dds = make_dx10(legacy, len, 35, 1);
@@ -759,6 +759,70 @@ static int check_snorm_channels(void)
    return !bad;
 }
 
+static unsigned snorm16_reference(unsigned raw)
+{
+   double value = raw < 32768 ? (double)raw : (double)raw - 65536.0;
+   int rounded;
+   if (value < -32767.0) value = -32767.0;
+   if (value < 0.0) rounded = -(int)(-value * 127.0 / 32767.0 + 0.5);
+   else rounded = (int)(value * 127.0 / 32767.0 + 0.5);
+   return (unsigned)(rounded + 128);
+}
+
+static int check_snorm16_channels(void)
+{
+   static const uint32_t formats[][6] = {
+      {16,0x40,0xFFFF,0,0,0}, {32,0x40,0xFFFF,0xFFFF0000u,0,0}
+   };
+   unsigned two, alpha, order, bad = 0;
+   for (two = 0; two < 2; two++)
+   {
+      size_t len;
+      unsigned bytes = two ? 4 : 2, pitch = 256 * bytes + 3, value;
+      uint8_t *legacy = make_uncompressed(256, 256, formats[two], 3, &len);
+      if (!legacy) exit(2);
+      for (value = 0; value < 65536; value++)
+      {
+         unsigned other = 65535 - value;
+         uint8_t *p = legacy + 128 + (value / 256) * pitch + (value % 256) * bytes;
+         p[0] = (uint8_t)value; p[1] = (uint8_t)(value >> 8);
+         if (two) { p[2] = (uint8_t)other; p[3] = (uint8_t)(other >> 8); }
+      }
+      for (alpha = 0; alpha < 4; alpha++)
+      {
+         uint8_t *dds = make_dx10(legacy, len, two ? 37 : 58, alpha);
+         for (order = 0; order < 2; order++)
+         {
+            unsigned w, h;
+            uint32_t *got = decode_image(dds, len + 20 - 3, order != 0, &w, &h);
+            if (!got || w != 256 || h != 256) bad++;
+            else
+               for (value = 0; value < 65536; value++)
+               {
+                  unsigned r = snorm16_reference(value);
+                  unsigned g = two ? snorm16_reference(65535 - value) : 128;
+                  uint32_t expected = 0xFF000000u | ((uint32_t)g << 8)
+                        | ((uint32_t)r << (order ? 0 : 16))
+                        | (128u << (order ? 16 : 0));
+                  if (got[value] != expected) bad++;
+               }
+            free(got);
+         }
+         {
+            unsigned w, h;
+            uint32_t *got = decode_image(dds, len + 20 - 4, true, &w, &h);
+            if (got) bad++;
+            free(got);
+         }
+         free(dds);
+      }
+      free(legacy);
+   }
+   printf("  %s: R16/RG16 SNORM, all word values and alpha modes: %u failures\n",
+         bad ? "FAIL" : "ok", bad);
+   return !bad;
+}
+
 int main(void)
 {
    uint8_t out[64];
@@ -909,6 +973,7 @@ int main(void)
    ok &= check_legacy_alpha();
    ok &= check_a4b4g4r4();
    ok &= check_snorm_channels();
+   ok &= check_snorm16_channels();
    printf(ok ? "rdds blocks: ok\n" : "rdds blocks: FAILED\n");
    return ok ? 0 : 1;
 }
