@@ -13772,6 +13772,10 @@ OZONE_NOINLINE static void ozone_draw_header(
    if (header_margin < header_margin_min)
       header_margin = header_margin_min;
 
+   /* With no status indicators, keep only the normal right margin. */
+   if (!timedate_enable && !battery_level_enable)
+      status_row_size = header_margin;
+
    gfx_display_set_alpha(col, ozone->animations.alpha);
 
    /* Initial ticker configuration */
