@@ -5125,11 +5125,11 @@ static void materialui_render(void *data,
             && (controls_pointer.flags & MENU_INP_PTR_FLG_PRESSED))
          controls_pointer.pos = VIDEO_POS_PACK(VIDEO_POS_X(controls_pointer.pos),
                mui->media.controls.layout.timeline.y);
-      /* Other drags cannot activate buttons, whether they started
-       * on the media itself or on the toolbar. */
-      else if (shown && mui->pointer_press_active
-            && (controls_pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
-         controls_pointer.pos = VIDEO_POS_PACK(-1, -1);
+      /* The menu dispatches taps at the press origin. Keep feedback
+       * there until a drag cancels button activation. */
+      else if (shown && mui->pointer_press_active)
+         controls_pointer.pos = (controls_pointer.flags & MENU_INP_PTR_FLG_DRAGGED)
+               ? VIDEO_POS_PACK(-1, -1) : pointer_target;
       menu_media_controls_thumbnail(&mui->media, primary, secondary, shown,
             dims_w, dims_h,
             &controls_pointer, menu_driver_get_current_time());
