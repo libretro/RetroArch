@@ -12848,6 +12848,18 @@ static bool materialui_pointer_on_row(float scroll_y,
        && (int)y >= top  && (int)y < top + node->entry_height;
 }
 
+/* The hover index at release may belong to a different row. Use the
+ * scroll offset from each end of the gesture to check the same entry. */
+static bool materialui_press_on_row(const materialui_handle_t *mui,
+      const file_list_t *rows, unsigned ptr, unsigned x, unsigned y,
+      unsigned header_height, bool had_press)
+{
+   return materialui_pointer_on_row(mui->scroll_y, rows, ptr, x, y, header_height)
+         && (!had_press || materialui_pointer_on_row(mui->pointer_start_scroll_y,
+               rows, ptr, VIDEO_POS_X(mui->pointer_start_pos),
+               VIDEO_POS_Y(mui->pointer_start_pos), header_height));
+}
+
 static int materialui_pointer_up(void *userdata,
       unsigned x, unsigned y, unsigned ptr,
       enum menu_input_pointer_gesture gesture,
@@ -12869,6 +12881,7 @@ static int materialui_pointer_up(void *userdata,
    float scroll_y_target;
    int nav_tab = -1;
    enum materialui_header_action header = MUI_HEADER_NONE;
+   bool had_press;
    bool press = gesture == MENU_INPUT_GESTURE_TAP
          || gesture == MENU_INPUT_GESTURE_SHORT_PRESS
          || gesture == MENU_INPUT_GESTURE_LONG_PRESS;
@@ -12887,7 +12900,8 @@ static int materialui_pointer_up(void *userdata,
 
    /* A tap or hold must stay in the region where it started.
     * Crossing a fixed control boundary must not activate a row. */
-   if (mui->pointer_press_active)
+   had_press = mui->pointer_press_active;
+   if (had_press)
    {
       mui->pointer_press_active = false;
       if (mui->pointer_press_cancelled
@@ -13071,7 +13085,7 @@ static int materialui_pointer_up(void *userdata,
                   break;
                }
 
-               if (!materialui_pointer_on_row(mui->scroll_y, rows, ptr, x, y, header_height))
+               if (!materialui_press_on_row(mui, rows, ptr, x, y, header_height, had_press))
                   break;
 
                /* Pointer input is valid - perform action */
@@ -13119,7 +13133,7 @@ static int materialui_pointer_up(void *userdata,
              && x > mui->landscape_optimization.border_width
              && x < width - VIDEO_SCALE_W(mui->nav_bar_layout_dims)
                   - mui->browser_pane_width - mui->landscape_optimization.border_width
-             && materialui_pointer_on_row(mui->scroll_y, rows, ptr, x, y, header_height))
+             && materialui_press_on_row(mui, rows, ptr, x, y, header_height, had_press))
          {
             /* Also set navigation */
             materialui_navigation_set(mui, false);

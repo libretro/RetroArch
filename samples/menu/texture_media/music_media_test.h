@@ -569,6 +569,29 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
                MUSIC_REQUIRE(!test_showing(mui) && art_ready(menu_st));
             }
             puts("PASS: taps and holds across the header edge do not open the track");
+
+            /* The hover index can change before release at a row boundary. */
+            for (g = 0; g < ARRAY_SIZE(gestures); g++)
+            {
+               size_t initial = gestures[g] == MENU_INPUT_GESTURE_SHORT_PRESS
+                     ? (selected ? 0 : 1) : selected;
+               menu_st->selection_ptr = initial;
+               rows->list[selected].userdata = &row;
+               materialui_pointer_down(mui, edge / 2, header + 66, 0, NULL, NULL, 0);
+               materialui_pointer_up(mui, edge / 2, header + 62, selected,
+                     gestures[g], NULL, &entry, 0);
+               rows->list[selected].userdata = saved;
+               MUSIC_REQUIRE(!test_showing(mui) && menu_st->selection_ptr == initial);
+               menu_st->selection_ptr = selected;
+            }
+            menu_st->selection_ptr = selected ? 0 : 1;
+            rows->list[selected].userdata = &row;
+            materialui_pointer_down(mui, edge / 2, row_y, 0, NULL, NULL, 0);
+            materialui_pointer_up(mui, edge / 2, row_y + 2, selected,
+                  MENU_INPUT_GESTURE_SHORT_PRESS, NULL, &entry, 0);
+            rows->list[selected].userdata = saved;
+            MUSIC_REQUIRE(menu_st->selection_ptr == selected && !test_showing(mui));
+            puts("PASS: crossing a row edge cannot select or open the track");
          }
          /* A small movement from an adjacent tab must not trigger Back. */
          {
