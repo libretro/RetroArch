@@ -6,6 +6,19 @@
 #include <stdlib.h>
 
 static unsigned failures;
+static bool metadata_prefix_drawn;
+static unsigned metadata_draw_count;
+
+static void check_metadata_draw(void *data, const char *text, size_t text_len,
+      const struct font_params *params, void *font)
+{
+   (void)data;
+   (void)text_len;
+   (void)params;
+   (void)font;
+   metadata_draw_count++;
+   metadata_prefix_drawn = string_is_equal(text, "Core:\nDemo Emulator");
+}
 
 #define CHECK(condition, message) \
    do { \
@@ -353,6 +366,45 @@ static void check_cover_wrap(ozone_handle_t *ozone)
    ozone->fonts.entries_sublabel.glyph_width = 0;
    CHECK(ozone_cover_wrap_sublabel(ozone, "Core: Test", 80) == 0,
          "missing glyph metrics enter the wrapping path");
+}
+
+static void check_metadata_clip(ozone_handle_t *ozone)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   const video_poke_interface_t *saved_poke = video_st->poke;
+   video_poke_interface_t poke;
+   char text[] = "Core:\nDemo Emulator\nMore Details\nFinal Line";
+   unsigned y = 100;
+   memset(ozone, 0, sizeof(*ozone));
+   memset(&poke, 0, sizeof(poke));
+   poke.set_osd_msg = check_metadata_draw;
+   video_st->poke = &poke;
+   ozone->fonts.footer.line_height = 20;
+   ozone->dimensions.footer_height = 20;
+   metadata_prefix_drawn = false;
+   metadata_draw_count = 0;
+   ozone_content_metadata_line(VIDEO_SCALE_PACK(320, 160), ozone,
+         &y, 10, text, 0xffffffff, 4);
+   CHECK(metadata_prefix_drawn, "an oversized metadata block hides lines that fit");
+   CHECK(string_is_equal(text, "Core:\nDemo Emulator\nMore Details\nFinal Line"),
+         "metadata clipping changes its cached source text");
+   CHECK(y == 150, "clipped metadata does not advance past its visible lines");
+   metadata_prefix_drawn = false;
+   ozone_content_metadata_line(VIDEO_SCALE_PACK(320, 160), ozone,
+         &y, 10, text, 0xffffffff, 4);
+   CHECK(!metadata_prefix_drawn && metadata_draw_count == 1 && y == 150,
+         "metadata extends into the footer after its visible lines");
+   y = 100;
+   ozone_content_metadata_line(VIDEO_SCALE_PACK(320, 240), ozone,
+         &y, 10, text, 0xffffffff, 4);
+   CHECK(metadata_draw_count == 2 && y == 190,
+         "metadata that fits changes its normal spacing");
+   y = 0;
+   ozone_content_metadata_line(VIDEO_SCALE_PACK(320, 10), ozone,
+         &y, 10, text, 0xffffffff, 4);
+   CHECK(metadata_draw_count == 2 && !y,
+         "a footer taller than the window exposes metadata outside the panel");
+   video_st->poke = saved_poke;
 }
 
 static void check_more(ozone_handle_t *ozone)
@@ -740,6 +792,7 @@ int main(void)
    check_cover_sublabel();
    check_current_cover();
    check_cover_wrap(ozone);
+   check_metadata_clip(ozone);
    check_more(ozone);
    check_more_hover(ozone);
    check_more_ticker(ozone);

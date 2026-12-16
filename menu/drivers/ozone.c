@@ -6331,10 +6331,37 @@ static void ozone_content_metadata_line(
       uint32_t color,
       uint8_t lines_count)
 {
-   unsigned video_height = VIDEO_SCALE_H(video_dims);
-   if (*y + (lines_count * (unsigned)ozone->fonts.footer.line_height)
-         > video_height - ozone->dimensions.footer_height)
+   char visible_text[NAME_MAX_LENGTH];
+   int bottom = (int)VIDEO_SCALE_H(video_dims) - ozone->dimensions.footer_height;
+   unsigned line_height = ozone->fonts.footer.line_height;
+   unsigned available;
+   if (!text || !*text || !lines_count || !line_height
+         || bottom <= 0 || *y >= (unsigned)bottom)
       return;
+   available = ((unsigned)bottom - *y) / line_height;
+   if (!available)
+      return;
+   if (lines_count > available)
+   {
+      unsigned i;
+      const char *line_end = NULL;
+      const char *line = text;
+      lines_count = available;
+      for (i = 0; i < available; i++)
+      {
+         line_end = strchr(line, '\n');
+         if (!line_end)
+            break;
+         line = line_end + 1;
+      }
+      /* The text API needs a terminator; keep cached strings untouched. */
+      if (line_end)
+      {
+         size_t len = line_end - text;
+         utf8cpy(visible_text, MIN(sizeof(visible_text), len + 1), text, len);
+         text = visible_text;
+      }
+   }
 
    gfx_display_draw_text(
          ozone->fonts.footer.font,
@@ -6349,9 +6376,7 @@ static void ozone_content_metadata_line(
          1.0f,
          true);
 
-   if (lines_count > 0)
-      *y += (unsigned)(ozone->fonts.footer.line_height * (lines_count - 1))
-            + (unsigned)((float)ozone->fonts.footer.line_height * 1.5f);
+   *y += line_height * (lines_count - 1) + (unsigned)(line_height * 1.5f);
 }
 
 
