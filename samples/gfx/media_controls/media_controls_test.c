@@ -1319,7 +1319,6 @@ static void audio_toolbar(bool shaders)
    CHECK(gfx_media_controls_action(&controls, GFX_MEDIA_ACTIVATE, 8));
    CHECK(controls.subtitle_requested);
    gfx_media_controls_publish(&controls, &mailbox);
-   free(session);
    CHECK(gfx_media_controls_consume(&mailbox, &view));
    CHECK(view.audio_tracks && view.audio_track_number == 1
          && !strcmp(view.audio_language, "eng") && view.layout.button_count == 9 + (shaders ? 1u : 0u));
@@ -1351,8 +1350,29 @@ static void audio_toolbar(bool shaders)
             + controls.layout.buttons[9].w - 1, controls.layout.buttons[9].y + 1,
             false, true, 14);
       CHECK(controls.hover == 9);
+      {
+         static const unsigned widths[] = {96, 240, 360};
+         unsigned i, k;
+         for (k = 0; k < 3; k++)
+         {
+            int right = 0;
+            CHECK(gfx_media_controls_update(&controls, &target, widths[k], 1920, 15));
+            CHECK(controls.layout.timeline.w > 0);
+            for (i = 0; i < controls.layout.button_count; i++)
+            {
+               button = &controls.layout.buttons[i];
+               CHECK(button->w > 4 && button->x >= right);
+               right = button->x + button->w;
+               CHECK(right <= (int)widths[k]);
+               gfx_media_controls_pointer(&controls, button->x + button->w / 2,
+                     button->y + 1, false, true, 16);
+               CHECK(controls.hover == (int)i);
+            }
+         }
+      }
    }
    gfx_media_controls_reset(&controls);
+   free(session);
 }
 
 static int audio_requested;

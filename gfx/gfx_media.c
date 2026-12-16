@@ -414,10 +414,23 @@ bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t
       gfx_media_controls_reset(c);
       return false;
    }
+   count = (target->settings ? 7 : target->step ? 6 : 4)
+      + (target->subtitle_tracks ? 1 : 0)
+      + (c->playback.seekable && gfx_media_audio_count(target) > 1 ? 1 : 0);
+   if (target->shaders) count++;
+   if (target->image) count = target->shaders ? 1 : 0;
+   if (!count) { gfx_media_controls_reset(c); return false; }
    unit = (int)height / 24;
+   /* In portrait, height alone can make the gaps wider than the
+    * toolbar. Budget for each button plus the gaps and outer margins. */
+   if (unit > (int)width / (count + 3))
+      unit = (int)width / (count + 3);
    if (unit < 16) unit = 16;
    if (unit > 72) unit = 72;
    gap = unit / 3;
+   /* Even at the minimum unit, leave most of the width for buttons. */
+   if (gap > (int)width / (4 * (count + 3)))
+      gap = (int)width / (4 * (count + 3));
    outer = bars_hidden ? 0 : gap;
    c->layout.unit = unit;
    c->layout.panel.x = outer;
@@ -429,12 +442,6 @@ bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t
    c->layout.timeline.y = c->layout.panel.y + unit + gap;
    c->layout.timeline.w = (int)width - 4 * gap;
    c->layout.timeline.h = unit / 2;
-   count = (target->settings ? 7 : target->step ? 6 : 4)
-      + (target->subtitle_tracks ? 1 : 0)
-      + (c->playback.seekable && gfx_media_audio_count(target) > 1 ? 1 : 0);
-   if (target->shaders) count++;
-   if (target->image) count = target->shaders ? 1 : 0;
-   if (!count) { gfx_media_controls_reset(c); return false; }
    c->layout.button_count = (unsigned)count;
    if (c->focus >= (unsigned)count) c->focus = 0;
    bw = (c->layout.panel.w - (count + 1) * gap) / count;
