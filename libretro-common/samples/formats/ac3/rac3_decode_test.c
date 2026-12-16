@@ -133,8 +133,70 @@ static void stream_case(const char *source, unsigned rate, unsigned channels, un
    remove(path); remove(refpath);
 }
 
+static void spx_put(uint8_t *frame, unsigned *bit, unsigned value, unsigned count)
+{
+   while (count--) { frame[*bit / 8] |= (uint8_t)(((value >> count) & 1u) << (7 - *bit % 8)); (*bit)++; }
+}
+
+static unsigned spx_crc(const uint8_t *p, size_t n)
+{
+   unsigned crc = 0, bit;
+   while (n--) { crc ^= (unsigned)*p++ << 8; for (bit = 0; bit < 8; bit++) crc = ((crc << 1) ^ ((crc & 0x8000) ? 0x8005 : 0)) & 65535; }
+   return crc;
+}
+
+static void spx_packet(uint8_t frame[128], unsigned copy, unsigned begin, unsigned end)
+{
+   unsigned bit = 0, band, group, crc;
+   memset(frame, 0, 128);
+#define SPX_BITS(v,n) spx_put(frame, &bit, (v), (n))
+   SPX_BITS(0x0B77,16); SPX_BITS(0,2); SPX_BITS(0,3); SPX_BITS(63,11);
+   SPX_BITS(0,2); SPX_BITS(0,2); SPX_BITS(1,3); SPX_BITS(0,1); SPX_BITS(16,5);
+   SPX_BITS(31,5); SPX_BITS(0,1); /* dialnorm, compre */
+   SPX_BITS(0,1); SPX_BITS(0,1); SPX_BITS(0,1); SPX_BITS(0,1); /* mix/info/convsync/addbsi */
+   SPX_BITS(0,2); /* snroffststr */
+   SPX_BITS(0,1); SPX_BITS(0,1); SPX_BITS(1,1); /* transproce, blkswe, dithflage */
+   SPX_BITS(0,1); SPX_BITS(0,1); SPX_BITS(0,1); SPX_BITS(0,1); SPX_BITS(0,1);
+   SPX_BITS(1,2); SPX_BITS(0,1); /* D15 and no converter strategy */
+   SPX_BITS(0,6); SPX_BITS(0,4); /* frame SNR offsets: all BAPs zero */
+   SPX_BITS(0,1); SPX_BITS(0,1); /* no dither or dynamic range */
+   SPX_BITS(1,1); SPX_BITS(copy,2); SPX_BITS(begin,3); SPX_BITS(end,3); SPX_BITS(0,1);
+   SPX_BITS(31,5); SPX_BITS(0,2);
+   for (band = 0; band < 3; band++) { SPX_BITS(5,4); SPX_BITS(0,2); }
+   SPX_BITS(15,4);
+   for (group = 0; group < 16; group++) SPX_BITS(62,7);
+   SPX_BITS(0,2); SPX_BITS(0,1); /* gainrng, no convsnroffst */
+#undef SPX_BITS
+   crc = spx_crc(frame + 2, 124); frame[126] = (uint8_t)(crc >> 8); frame[127] = (uint8_t)crc;
+}
+
+static void spx_stream_test(void)
+{
+   uint8_t frame[128];
+   float pcm[256];
+   rac3_frame_info_t info;
+   rac3_decoder_t *d = rac3_decoder_new();
+   unsigned i;
+   CHECK(d != NULL, "SPX decoder allocation");
+   if (!d) return;
+   memset(pcm, 0, sizeof(pcm));
+   spx_packet(frame, 0, 0, 0);
+   CHECK(rac3_frame_crc_ok(frame, sizeof(frame)), "SPX synthetic frame has a valid CRC");
+   CHECK(rac3_decode_frame(d, frame, sizeof(frame), pcm, &info) == 256, "EAC3 SPX frame decodes through the public API");
+   for (i = 0; i < 256; i++) CHECK(pcm[i] == 0.0f, "SPX silence sample %u is %g", i, (double)pcm[i]);
+   CHECK(rac3_decode_frame(d, frame, sizeof(frame), pcm, &info) == 256, "SPX frame state resets at the next frame");
+   rac3_decoder_reset(d);
+   CHECK(rac3_decode_frame(d, frame, sizeof(frame), pcm, &info) == 256, "SPX decoder reset retains initialized tables");
+   spx_packet(frame, 3, 0, 0);
+   CHECK(!rac3_decode_frame(d, frame, sizeof(frame), pcm, &info), "SPX rejects a copy region beyond its source bandwidth");
+   spx_packet(frame, 0, 7, 0);
+   CHECK(!rac3_decode_frame(d, frame, sizeof(frame), pcm, &info), "SPX rejects reversed extension bounds");
+   rac3_decoder_free(d);
+}
+
 int main(void)
 {
+   spx_stream_test();
    printf("rac3 decode:\n");
    if (!have_ffmpeg())
    {

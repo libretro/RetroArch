@@ -118,7 +118,10 @@ bool rac3_frame_crc_ok(const uint8_t *src, size_t frame_bytes);
 
 /* ---- the decoder -------------------------------------------------- */
 
-/* A decoder for AC-3 (bsid <= 8). Frames go in one at a time and
+/* A decoder for AC-3 (bsid <= 8) and independent E-AC-3 at
+ * 32, 44.1 and 48 kHz, including spectral extension. Enhanced coupling,
+ * adaptive hybrid transforms and dependent substreams are unsupported.
+ * Frames go in one at a time and
  * come out as interleaved float, one value per channel per sample in
  * the frame's layout, the mask's ascending-bit order - so a 3/2
  * stream comes out FL FR FC [LFE] SL SR. Output is nominal full
@@ -141,7 +144,7 @@ void rac3_decoder_set_drc(rac3_decoder_t *d, bool on);
 /* Decodes one frame. src must hold the whole frame. out must have
  * room for info->samples * info->channels floats. Returns the frames
  * (samples per channel) written, 0 on a frame the decoder refuses
- * (bad header, a CRC that does not hold, an E-AC-3 frame, a syntax
+ * (bad header, a CRC that does not hold, an unsupported E-AC-3 tool, a syntax
  * element the standard reserves), in which case info is still filled
  * where the header parsed. */
 size_t rac3_decode_frame(rac3_decoder_t *d, const uint8_t *src, size_t len,

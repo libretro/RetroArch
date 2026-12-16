@@ -11,7 +11,10 @@
  * parser reads the elements it needs (EBML head just far enough to accept
  * the stream, Segment > Info for the timestamp scale and duration,
  * Segment > Tracks for the track table) and then streams SimpleBlocks and
- * Block(Group)s out of the clusters in file order.
+ * Block(Group)s out of the clusters in file order. Raw CodecID, private
+ * data, BlockDuration and BlockAdditions are also exposed for text subtitle
+ * tracks; RetroArch tasks/task_subtitle.c loads S_TEXT/UTF8 and
+ * S_TEXT/WEBVTT, including cue timing and WebVTT metadata.
  *
  * The whole input is supplied up front and borrowed, not copied; returned
  * packet pointers alias into it.
@@ -23,7 +26,7 @@
  *
  * SeekHead may name a bounded Cues span for the input owner to admit.
  * What it does not implement: chapters,
- * tags, attachments, subtitle tracks, and encrypted streams. Unrecognised
+ * tags, attachments, subtitle rendering, and encrypted streams. Unrecognised
  * codecs retain their raw CodecID so callers can skip their packets.
  *
  * SPDX-License-Identifier: MIT  (RetroArch libretro-common)

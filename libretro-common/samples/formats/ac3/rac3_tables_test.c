@@ -10,10 +10,120 @@
 
 #include <stdio.h>
 #include <math.h>
-#include "../../../formats/ac3/rac3_tables.h"
+#include "../../../formats/ac3/rac3_decode.c"
 
 static unsigned failures = 0;
 #define CHECK(cond, ...) do { if (!(cond)) { printf("      FAIL: "); printf(__VA_ARGS__); printf("\n"); failures++; } } while (0)
+
+
+static void spx_test_bits(uint8_t *data, unsigned *position, unsigned value, unsigned count)
+{
+   while (count--)
+   {
+      if ((value >> count) & 1) data[*position >> 3] |= (uint8_t)(1u << (7 - (*position & 7)));
+      (*position)++;
+   }
+}
+
+static void spx_strategy_test(void)
+{
+   rac3_decoder_t *d = rac3_decoder_new();
+   unsigned begin, end, master, band;
+   uint8_t data[64];
+   rac3_br_t b;
+   CHECK(d != NULL, "SPX strategy decoder allocation");
+   if (!d) return;
+   d->nfchans = 1; d->acmod = 1;
+   for (begin = 0; begin < 8; begin++) for (end = 0; end < 8; end++) for (master = 0; master < 4; master++)
+   {
+      unsigned pos = 0, first = begin < 6 ? begin + 2 : 2 * begin - 3;
+      unsigned last = end < 3 ? end + 5 : 2 * end + 3;
+      unsigned count = first < last ? last - first : 0;
+      memset(data, 0, sizeof(data)); memset(&d->e, 0, sizeof(d->e));
+      d->e.firstspxcos[0] = 1;
+#define SPX_WRITE(value, bits) spx_test_bits(data, &pos, (value), (bits))
+      SPX_WRITE(1,1); SPX_WRITE(0,2); SPX_WRITE(begin,3); SPX_WRITE(end,3); SPX_WRITE(0,1);
+      SPX_WRITE(9,5); SPX_WRITE(master,2);
+      for (band = 0; band < count; band++) { SPX_WRITE(band & 15,4); SPX_WRITE(band & 3,2); }
+      b.p = data; b.len = sizeof(data); b.bit = 0; b.over = false;
+      CHECK(rac3_spx_parse(d, &b, 0) == (first < last), "SPX strategy bounds %u/%u", begin, end);
+      if (first >= last) continue;
+      CHECK(d->e.nspxbands == count && b.bit == pos, "SPX strategy consumes coordinates %u/%u", begin, end);
+      for (band = 0; band < count; band++)
+      {
+         double centre = 25.0 + 12.0 * (first + band) + 6.0;
+         double ratio = centre / (25 + 12 * last) - 9.0 / 32.0;
+         double coord = ldexp((band & 15) == 15 ? (band & 3) / 4.0 : ((band & 3) + 4) / 8.0, -(int)((band & 15) + 3 * master)) * 32.0;
+         if (ratio < 0.0) ratio = 0.0;
+         CHECK(fabs(d->e.spxsignal[0][band] - coord * sqrt(1.0 - ratio)) < 0.000002, "SPX signal coordinate %u", band);
+         CHECK(fabs(d->e.spxnoise[0][band] - coord * sqrt(3.0 * ratio)) < 0.000002, "SPX noise coordinate %u", band);
+      }
+      memset(data, 0, sizeof(data)); b.bit = 0;
+      CHECK(rac3_spx_parse(d, &b, 1) && b.bit == 2, "SPX reuses strategy and coordinates");
+      CHECK(d->e.nspxbands == count, "SPX reuse preserves bands");
+      pos = 0; SPX_WRITE(1,1); SPX_WRITE(0,1); b.bit = 0;
+      CHECK(rac3_spx_parse(d, &b, 2) && !d->e.spxinu && d->e.firstspxcos[0], "SPX disable resets first coordinates");
+#undef SPX_WRITE
+   }
+   rac3_decoder_free(d);
+}
+
+static void spx_reconstruction_test(void)
+{
+   rac3_decoder_t *d = rac3_decoder_new();
+   unsigned attenuation, pattern, ch, band, bin;
+   double reference[256], rms[17];
+   uint32_t seed;
+   CHECK(d != NULL, "SPX decoder allocation");
+   if (!d) return;
+   d->nfchans = 1; d->acmod = 1; d->e.chinspx[0] = 1;
+   d->e.spxcopy = 25; d->e.spxbegin = 49;
+   for (attenuation = 0; attenuation < 33; attenuation++) for (pattern = 0; pattern < 2; pattern++)
+   {
+      unsigned starts[3] = {49,61,73}, sizes[3] = {12,12,24}, wrap[3], copy = 25;
+      if (pattern) { starts[1] = 85; starts[2] = 97; sizes[0] = 36; sizes[1] = 12; sizes[2] = 36; }
+      d->e.nspxbands = 3; d->e.spxattencod[0] = attenuation == 32 ? -1 : (int)attenuation;
+      d->e.spxend = starts[2] + sizes[2]; seed = d->dither = 0x12345678u;
+      for (bin = 0; bin < 256; bin++) reference[bin] = d->coef[0][bin] = bin < 49 ? (float)sin((double)bin * 0.7) * 0.01f : 0.0f;
+      for (band = 0; band < 3; band++)
+      {
+         double energy = 0.0;
+         d->e.spxsize[band] = sizes[band]; d->e.spxsignal[0][band] = 0.25f; d->e.spxnoise[0][band] = 0.5f;
+         wrap[band] = copy + sizes[band] > 49;
+         if (wrap[band]) copy = 25;
+         for (bin = starts[band]; bin < starts[band] + sizes[band]; bin++)
+         {
+            if (copy == 49) copy = 25;
+            reference[bin] = reference[copy++]; energy += reference[bin] * reference[bin];
+         }
+         rms[band] = sqrt(energy / sizes[band]);
+      }
+      if (attenuation < 32)
+         for (band = 0; band < 3; band++) if (!band || wrap[band])
+         {
+            int delta;
+            for (delta = -2; delta <= 2; delta++)
+            {
+               unsigned distance = delta < 0 ? (unsigned)-delta : (unsigned)delta;
+               reference[(int)starts[band] + delta] *= pow(2.0, -(double)((attenuation + 1) * (3 - distance)) / 15.0);
+            }
+         }
+      for (band = 0; band < 3; band++) for (bin = starts[band]; bin < starts[band] + sizes[band]; bin++)
+      {
+         double noise;
+         seed = seed * 1664525u + 1013904223u; noise = (double)seed / 2147483648.0 - 1.0;
+         reference[bin] = reference[bin] * 0.25 + noise * rms[band] * 0.5;
+      }
+      rac3_spx_apply(d);
+      CHECK(d->dither == seed, "SPX noise advances once per synthesized bin");
+      for (bin = 0; bin < 256; bin++) CHECK(fabs(d->coef[0][bin] - reference[bin]) < 0.00000002,
+            "SPX reference coefficient %u attenuation %u wrap %u", bin, attenuation, pattern);
+   }
+   for (ch = 0; ch < 32; ch++) for (band = 0; band < 3; band++)
+      CHECK(fabs(d->spx_atten[ch][band] - pow(2.0, -(double)((ch + 1) * (band + 1)) / 15.0)) < 0.00000004,
+            "SPX attenuation table %u/%u", ch, band);
+   rac3_decoder_free(d);
+}
 
 int main(void)
 {
@@ -49,6 +159,8 @@ int main(void)
       float s = rac3_window[i] * rac3_window[i] + rac3_window[255 - i] * rac3_window[255 - i];
       CHECK(fabsf(s - 1.0f) < 0.0005f, "w[%u]^2 + w[%u]^2 = %f", i, 255 - i, s);
    }
+   spx_strategy_test();
+   spx_reconstruction_test();
    if (failures)
    {
       printf("%u failure(s)\n", failures);
