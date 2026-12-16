@@ -670,6 +670,28 @@ static void transport(void)
    gfx_media_controls_pointer(&c, 1, 1, true, true, 4000022);
    gfx_media_controls_release(&c, x, y, 4000022);
    CHECK(f.seeks == before); /* picture drag cannot acquire the timeline */
+   /* A held gesture belongs to the layout where it started. */
+   gfx_media_controls_pointer(&c, x, y, true, true, 4000022);
+   CHECK(gfx_media_controls_update(&c, &target, 640, 480, 4000022));
+   CHECK(c.dragging);
+   CHECK(gfx_media_controls_update(&c, &target, 480, 640, 4000022));
+   gfx_media_controls_pointer(&c, x, y, true, true, 4000022);
+   gfx_media_controls_release(&c, x, y, 4000022);
+   CHECK(!c.dragging && f.seeks == before);
+   gfx_media_controls_pointer(&c, x, y, false, true, 4000022);
+   gfx_media_controls_pointer(&c, x, y, false, true, 4000022);
+   before = f.pauses;
+   gfx_media_controls_pointer(&c, c.layout.buttons[0].x + 1,
+         c.layout.buttons[0].y + 1, true, true, 4000022);
+   CHECK(gfx_media_controls_update(&c, &target, 640, 480, 4000022));
+   x = c.layout.buttons[0].x + 1;
+   y = c.layout.buttons[0].y + 1;
+   gfx_media_controls_release(&c, x, y, 4000022);
+   CHECK(f.pauses == before);
+   gfx_media_controls_pointer(&c, x, y, false, true, 4000022);
+   gfx_media_controls_pointer(&c, x, y, true, true, 4000022);
+   gfx_media_controls_release(&c, x, y, 4000022);
+   CHECK(f.pauses == before + 1);
    f.available = false;
    CHECK(!gfx_media_controls_update(&c, &target, 640, 480, 4000023));
    CHECK(!c.target.user && !c.dragging);

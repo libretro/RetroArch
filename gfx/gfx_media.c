@@ -432,6 +432,13 @@ bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t
    if (gap > (int)width / (4 * (count + 3)))
       gap = (int)width / (4 * (count + 3));
    outer = bars_hidden ? 0 : gap;
+   /* A resize can move the timeline or put a new button under a
+    * held pointer. Cancel before replacing the original hit boxes. */
+   if (c->held && (c->layout.panel.x != outer
+         || c->layout.panel.w != (int)width - 2 * outer
+         || c->layout.panel.y + c->layout.panel.h != (int)height - outer
+         || c->layout.button_count != (unsigned)count))
+      gfx_media_controls_cancel(c);
    c->layout.unit = unit;
    c->layout.panel.x = outer;
    c->layout.panel.w = (int)width - 2 * outer;
