@@ -82,6 +82,29 @@ static void media_shader_check(struct menu_state *menu_st, test_viewer_t *viewer
    CHECK("shader toggle shades the same picture again",
          media_shader_wait(menu_st, 0, 0, 255)
          && test_showing(viewer) && thumbnail->texture == texture);
+   {
+      /* As the desktop companion applies an edit to the menu's copy */
+      unsigned tick;
+      menu_shader_get()->flags |= SHDR_FLAG_MODIFIED;
+      command_event(CMD_EVENT_SHADERS_APPLY_CHANGES, NULL);
+      CHECK("applying changes does not refresh unrelated browser entries",
+            !(menu_st->flags & MENU_ST_FLAG_ENTRIES_NEED_REFRESH));
+      for (tick = 0; tick < 600; tick++)
+      {
+         task_queue_check();
+         video_driver_shader_deferred_tick();
+         menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(),
+               config_get_ptr(), MENU_ACTION_NOOP, cpu_features_get_time_usec());
+         render(menu_st);
+         if (tick >= 8 && video_state_get_ptr()->shader_deferred.state
+               == SHADER_LOAD_IDLE)
+            break;
+      }
+      CHECK("applying changes keeps the shaded picture",
+            tick < 600 && media_shader_wait(menu_st, 0, 0, 255)
+            && test_showing(viewer) && thumbnail->texture == texture
+            && thumbnail->status == GFX_THUMBNAIL_STATUS_AVAILABLE);
+   }
    CHECK("disabling the preset succeeds", menu_shader_manager_set_preset(
             menu_shader_get(), video_shader_parse_type(reload), NULL, true));
    CHECK("disabling the preset preserves browser entries",

@@ -95,7 +95,7 @@ with tempfile.TemporaryDirectory(prefix='rgui-media-') as temp:
                 libretro_info_path=temp, core_info_cache_enable='false')
  values.update(video_driver=a.video_driver,video_threaded='true' if a.threaded else 'false',video_vsync='false',pause_nonactive='false',video_hw_decode='1')
  if a.video_decoder is not None:values['video_hw_decode']=str(a.video_decoder)
- if a.shader_preset:values.update(video_shader_enable='true',video_shader_delay='0',video_shader_deferred_loading='true' if a.shader_deferred else 'false',video_hdr_enable='false',log_verbosity='true')
+ if a.shader_preset:values.update(video_shader_enable='true',video_shader_delay='0',video_shader_deferred_loading='true' if a.shader_deferred else 'false',video_hdr_enable='false',log_verbosity='true',video_shader_dir=temp,rgui_config_directory=temp)
  if a.continuous:values['media_player_continuous']='true'
  if a.history_image:values.update(history_list_enable='true',menu_content_show_images='true',content_image_history_directory=temp)
  if a.require_cadence:values.update(media_player_crt_switch='true',crt_switch_resolution='1' if os.environ.get('MEDIA_TEST_CRT_ENGINE') else '0',crt_switch_resolution_super='0')
