@@ -549,6 +549,7 @@ typedef struct
    unsigned width;
    unsigned height;
    float grab_fraction;
+   int grab_margin;
 } materialui_scrollbar_t;
 
 /* This structure is used to cache system bar
@@ -3532,7 +3533,8 @@ static void materialui_scrollbar_init(
       float travel = track_height - (int)mui->scrollbar.height;
       float start = (float)VIDEO_POS_Y(mui->pointer_start_pos)
             - (float)header_height - (float)mui->scrollbar.width
-            - mui->scrollbar.grab_fraction * mui->scrollbar.height;
+            - mui->scrollbar.grab_fraction * mui->scrollbar.height
+            - mui->scrollbar.grab_margin;
       mui->pointer_start_scroll_y = start * ((mui->content_height - view_height) / travel);
       gfx_thumbnail_set_stream_delay(MUI_THUMBNAIL_STREAM_DELAY_SCROLLBAR_DRAG);
    }
@@ -12306,9 +12308,14 @@ static int materialui_pointer_down(void *userdata,
 
       /* User has 'selected' scrollbar */
 
-      /* Preserve the relative grab point if the thumb changes size. */
-      mui->scrollbar.grab_fraction = ((float)y - mui->scrollbar.y)
-            / (float)mui->scrollbar.height;
+      /* Only the thumb scales. Keep presses in the expanded touch
+       * target at a fixed pixel distance from the nearest edge. */
+      {
+         int offset = (int)y - mui->scrollbar.y;
+         int grip = MAX(0, MIN(offset, (int)mui->scrollbar.height));
+         mui->scrollbar.grab_fraction = (float)grip / mui->scrollbar.height;
+         mui->scrollbar.grab_margin = offset - grip;
+      }
       mui->flags |= MUI_FLAG_SCROLLBAR_DRAGGED;
 
       /* Increase thumbnail stream delay

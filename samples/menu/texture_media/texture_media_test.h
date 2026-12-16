@@ -814,24 +814,36 @@ int main(int argc,char **argv)
          float height = viewer->content_height;
          float step = viewer->dip_base_unit_size;
          bool active = (viewer->flags & MUI_FLAG_SCROLLBAR_ACTIVE) != 0;
+         unsigned margin = viewer->margin;
+         int edge;
+         viewer->margin = 12;
          viewer->dip_base_unit_size = 108.0f;
-         viewer->content_height = 1800.0f;
-         materialui_scrollbar_init(viewer, dims, header);
          viewer->last_dims = dims;
-         viewer->scroll_y = 400.0f;
-         materialui_update_scrollbar(viewer, dims, header, 0);
-         grab_y = viewer->scrollbar.y + viewer->scrollbar.height / 2;
-         materialui_pointer_down(viewer, viewer->scrollbar.x, grab_y, 0, NULL, NULL, 0);
-         CHECK("press grabs the scrollbar", viewer->flags & MUI_FLAG_SCROLLBAR_DRAGGED);
-         viewer->content_height = 2400.0f;
-         materialui_scrollbar_init(viewer, dims, header);
-         CHECK("scrollbar keeps the drag when row heights change",
-               viewer->flags & MUI_FLAG_SCROLLBAR_DRAGGED);
-         viewer->scroll_y = viewer->pointer_start_scroll_y;
-         materialui_update_scrollbar(viewer, dims, header, 0);
-         CHECK("resized thumb stays under the original grab point",
-               materialui_abs_float((float)viewer->scrollbar.y
-                  + 0.5f * viewer->scrollbar.height - (float)grab_y) <= 1.0f);
+         for (edge = -1; edge <= 1; edge++)
+         {
+            float expected;
+            viewer->content_height = 1800.0f;
+            materialui_scrollbar_init(viewer, dims, header);
+            viewer->scroll_y = 400.0f;
+            materialui_update_scrollbar(viewer, dims, header, 0);
+            grab_y = viewer->scrollbar.y + (edge < 0 ? -12 : edge > 0
+                  ? (int)viewer->scrollbar.height + 12 : (int)viewer->scrollbar.height / 2);
+            materialui_pointer_down(viewer, viewer->scrollbar.x, grab_y, 0, NULL, NULL, 0);
+            CHECK("press grabs the scrollbar", viewer->flags & MUI_FLAG_SCROLLBAR_DRAGGED);
+            viewer->content_height = 2400.0f;
+            materialui_scrollbar_init(viewer, dims, header);
+            CHECK("scrollbar keeps the drag when row heights change",
+                  viewer->flags & MUI_FLAG_SCROLLBAR_DRAGGED);
+            viewer->scroll_y = viewer->pointer_start_scroll_y;
+            materialui_update_scrollbar(viewer, dims, header, 0);
+            expected = viewer->scrollbar.y + (edge < 0 ? -12.0f : edge > 0
+                  ? viewer->scrollbar.height + 12.0f : 0.5f * viewer->scrollbar.height);
+            CHECK("resized thumb preserves the grab point including touch margins",
+                  materialui_abs_float(expected - (float)grab_y) <= 1.0f);
+            if (edge < 1)
+               materialui_pointer_up(viewer, 0, 0, 0, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+         }
+         viewer->margin = margin;
          viewer->scroll_y = scroll;
          viewer->last_dims = old_dims;
          viewer->content_height = 0.0f;
