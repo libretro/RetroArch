@@ -649,6 +649,58 @@ static void test_rotate_z(gfx_display_t *display)
    rec_ctx.get_default_mvp = NULL;
 }
 
+/* Keep the rectangle scan as a reference for the direct hit test. */
+static int osk_scan(unsigned dims, int x, int y)
+{
+   int i;
+   for (i = 0; i < 44; i++)
+   {
+      int left, top, w, h;
+      gfx_display_osk_key_rect(dims, i, &left, &top, &w, &h);
+      if (x > left && x < left + w && y > top && y < top + h)
+         return i;
+   }
+   return -1;
+}
+
+static void test_osk_hits(void)
+{
+   static const unsigned sizes[] = {
+      VIDEO_SCALE_PACK(0, 0), VIDEO_SCALE_PACK(320, 0),
+      VIDEO_SCALE_PACK(0, 240), VIDEO_SCALE_PACK(10, 100),
+      VIDEO_SCALE_PACK(193, 9), VIDEO_SCALE_PACK(375, 813),
+      VIDEO_SCALE_PACK(1920, 1080), VIDEO_SCALE_PACK(1366, 768),
+      VIDEO_SCALE_PACK(65535, 65535)
+   };
+   unsigned i;
+   int x, y;
+   for (i = 40; i < 50; i++)
+   {
+      unsigned dims = VIDEO_SCALE_PACK(71, i);
+      for (y = -1; y <= (int)i; y++)
+         for (x = -1; x <= 71; x++)
+            CHECK(gfx_display_osk_ptr_at_pos(NULL, x, y, dims)
+                  == osk_scan(dims, x, y), "keyboard hit matches rectangle scan");
+   }
+   for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++)
+   {
+      unsigned key;
+      for (key = 0; key < 44; key++)
+      {
+         int left, top, w, h;
+         gfx_display_osk_key_rect(sizes[i], key, &left, &top, &w, &h);
+         for (y = -1; y <= 1; y++)
+            for (x = -1; x <= 1; x++)
+            {
+               int px = left + w + x;
+               int py = top + h + y;
+               CHECK(gfx_display_osk_ptr_at_pos(NULL, px, py, sizes[i])
+                     == osk_scan(sizes[i], px, py), "keyboard edges and gaps");
+            }
+      }
+   }
+}
+
 int main(void)
 {
    gfx_display_t *p_disp = disp_get_ptr();
@@ -674,6 +726,7 @@ int main(void)
    rec_ctx.handles_vertex_strip   = true;
    p_disp->dispctx                = &rec_ctx;
 
+   test_osk_hits();
    test_rotate_z(p_disp);
    test_slices(p_disp);
    mesh_streams(p_disp);

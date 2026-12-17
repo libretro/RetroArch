@@ -1891,19 +1891,25 @@ void gfx_display_osk_key_rect(unsigned dims, unsigned index,
 int gfx_display_osk_ptr_at_pos(void *data, int x, int y,
       unsigned dims)
 {
-   unsigned i;
+   int left, top, width, height, row, col;
+   int h = VIDEO_SCALE_H(dims);
 
-   for (i = 0; i < 44; i++)
-   {
-      int ptr_x, ptr_y, ptr_width, ptr_height;
-      gfx_display_osk_key_rect(dims, i, &ptr_x, &ptr_y, &ptr_width, &ptr_height);
+   gfx_display_osk_key_rect(dims, 0, &left, &top, &width, &height);
+   if (x <= left || x >= left + 11 * width
+         || y <= top || y >= top + 3 * h / 10 + height)
+      return -1;
 
-      if (x > ptr_x && x < ptr_x + ptr_width
-       && y > ptr_y && y < ptr_y + ptr_height)
-         return i;
-   }
-
-   return -1;
+   /* Key edges are excluded. Rows start at floor(row * h / 10),
+    * so dividing by the rounded key height would drift on odd sizes.
+    * The bounds above also exclude zero-width and zero-height keys. */
+   x -= left;
+   y -= top;
+   col = x / width;
+   row = y * 10 / h;
+   y -= row * h / 10;
+   if (x == col * width || y <= 0 || y >= height)
+      return -1;
+   return row * 11 + col;
 }
 
 void gfx_display_draw_keyboard(
@@ -1918,7 +1924,7 @@ void gfx_display_draw_keyboard(
    unsigned video_width  = VIDEO_SCALE_W(video_dims);
    unsigned video_height = VIDEO_SCALE_H(video_dims);
    unsigned i;
-   int ptr_width, ptr_height;
+   int left, top, ptr_width, ptr_height;
    gfx_display_ctx_driver_t *dispctx = p_disp->dispctx;
 
    static const float white[16]    =  {
@@ -1950,14 +1956,11 @@ void gfx_display_draw_keyboard(
          (float*)osk_dark,
          NULL);
 
-   ptr_width  = video_width  / 11;
-   ptr_height = video_height / 10;
-
-   if (ptr_width > ptr_height)
-      ptr_width = ptr_height;
+   gfx_display_osk_key_rect(video_dims, 0, &left, &top, &ptr_width, &ptr_height);
 
    for (i = 0; i < 44; i++)
    {
+      int key_x      = left + (int)(i % 11) * ptr_width;
       int line_y     = (int)((i / 11) * video_height / 10);
       unsigned color = 0xffffffff;
 
@@ -1970,8 +1973,7 @@ void gfx_display_draw_keyboard(
            p_disp,
            userdata,
            video_dims,
-           (int)(video_width / 2 - (11 * ptr_width) / 2 + (i % 11) * ptr_width),
-           (int)(video_height / 2 + ptr_height * 3 / 2 + line_y - ptr_height),
+           key_x, top + line_y,
            VIDEO_SCALE_PACK(ptr_width, ptr_height),
            video_dims,
            (float*)white,
@@ -1984,8 +1986,7 @@ void gfx_display_draw_keyboard(
       }
 
       gfx_display_draw_text(font, grid[i],
-            (float)(video_width / 2 - (11 * ptr_width) / 2
-               + (i % 11) * ptr_width + ptr_width / 2),
+            (float)(key_x + ptr_width / 2),
             (float)(video_height / 2 + ptr_height + line_y)
                + font->size / 3.0f,
             video_dims,
