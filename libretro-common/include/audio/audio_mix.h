@@ -65,6 +65,14 @@ void audio_mix_volume_AVX(float *dst, const float *src, float vol, size_t sample
 
 void audio_mix_volume_C(float *dst, const float *src, float vol, size_t samples);
 
+void audio_mix_clip_C(float *buffer, size_t samples);
+#ifdef AUDIO_MIX_HAVE_SSE2
+void audio_mix_clip_SSE2(float *buffer, size_t samples);
+#endif
+#ifdef AUDIO_MIX_HAVE_AVX_TARGET
+void audio_mix_clip_AVX(float *buffer, size_t samples);
+#endif
+
 RETRO_END_DECLS
 
 #endif

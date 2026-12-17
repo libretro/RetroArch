@@ -808,12 +808,16 @@ static bool one_shot_resample(const float* in, size_t samples_in,
 #endif
 
 #ifdef AUDIO_MIX_HAVE_AVX_TARGET
+static void (*mix_clip)(float *, size_t) = audio_mix_clip_SSE2;
 static void (*mix_unity_s16)(int16_t *, const int16_t *, const int16_t *, size_t)
       = audio_mix_add_s16_SSE2;
 static void (*mix_volume)(float *, const float *, float, size_t) = audio_mix_volume;
 #else
 #ifdef AUDIO_MIX_HAVE_SSE2
 #define mix_unity_s16 audio_mix_add_s16_SSE2
+#define mix_clip audio_mix_clip_SSE2
+#else
+#define mix_clip audio_mix_clip_C
 #endif
 #define mix_volume audio_mix_volume
 #endif
@@ -824,6 +828,7 @@ void audio_mixer_init(unsigned rate)
 
 #ifdef AUDIO_MIX_HAVE_AVX_TARGET
    uint64_t features = cpu_features_get();
+   mix_clip = (features & RETRO_SIMD_AVX) ? audio_mix_clip_AVX : audio_mix_clip_SSE2;
    mix_unity_s16 = (features & RETRO_SIMD_AVX2)
       ? audio_mix_add_s16_AVX2 : audio_mix_add_s16_SSE2;
    mix_volume = (features & RETRO_SIMD_AVX)
@@ -3429,8 +3434,6 @@ void audio_mixer_mix(float* buffer, size_t num_frames,
       float volume_override, bool override)
 {
    unsigned i;
-   size_t j                   = 0;
-   float* sample              = NULL;
    audio_mixer_voice_t* voice = s_voices;
 
    for (i = 0; i < AUDIO_MIXER_MAX_VOICES; i++, voice++)
@@ -3529,13 +3532,7 @@ void audio_mixer_mix(float* buffer, size_t num_frames,
       audio_mixer_voice_disown(voice);
    }
 
-   for (j = 0, sample = buffer; j < num_frames * 2; j++, sample++)
-   {
-      if (*sample < -1.0f)
-         *sample = -1.0f;
-      else if (*sample > 1.0f)
-         *sample = 1.0f;
-   }
+   mix_clip(buffer, num_frames * 2);
 }
 
 void audio_mixer_mix_s16_over(int16_t *dst, const int16_t *base,

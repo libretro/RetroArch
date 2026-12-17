@@ -151,3 +151,57 @@ void audio_mix_add_s16_AVX2(int16_t *dst, const int16_t *base,
 }
 #endif
 #endif
+
+void audio_mix_clip_C(float *buffer, size_t samples)
+{
+   size_t i;
+   for (i = 0; i < samples; i++)
+   {
+      if (buffer[i] < -1.0f)
+         buffer[i] = -1.0f;
+      else if (buffer[i] > 1.0f)
+         buffer[i] = 1.0f;
+   }
+}
+
+/* Select the signed limit only for out-of-range samples. Copying the
+ * original bits in the other lanes preserves NaNs and subnormals even
+ * with denormals-are-zero enabled on the audio thread. */
+#ifdef AUDIO_MIX_HAVE_SSE2
+void audio_mix_clip_SSE2(float *buffer, size_t samples)
+{
+   size_t i = 0;
+   const __m128 sign = _mm_set1_ps(-0.0f);
+   const __m128 one  = _mm_set1_ps(1.0f);
+   for (; samples - i >= 4; i += 4)
+   {
+      __m128 value = _mm_loadu_ps(buffer + i);
+      __m128 magnitude = _mm_andnot_ps(sign, value);
+      __m128 limit = _mm_or_ps(one, _mm_and_ps(sign, value));
+      __m128 clip = _mm_cmpgt_ps(magnitude, one);
+      _mm_storeu_ps(buffer + i, _mm_or_ps(_mm_and_ps(clip, limit),
+               _mm_andnot_ps(clip, value)));
+   }
+   if (i < samples)
+      audio_mix_clip_C(buffer + i, samples - i);
+}
+#endif
+#ifdef AUDIO_MIX_HAVE_AVX_TARGET
+__attribute__((target("avx")))
+void audio_mix_clip_AVX(float *buffer, size_t samples)
+{
+   size_t i = 0;
+   const __m256 sign = _mm256_set1_ps(-0.0f);
+   const __m256 one  = _mm256_set1_ps(1.0f);
+   for (; samples - i >= 8; i += 8)
+   {
+      __m256 value = _mm256_loadu_ps(buffer + i);
+      __m256 magnitude = _mm256_andnot_ps(sign, value);
+      __m256 limit = _mm256_or_ps(one, _mm256_and_ps(sign, value));
+      __m256 clip = _mm256_cmp_ps(magnitude, one, _CMP_GT_OQ);
+      _mm256_storeu_ps(buffer + i, _mm256_blendv_ps(value, limit, clip));
+   }
+   if (i < samples)
+      audio_mix_clip_C(buffer + i, samples - i);
+}
+#endif

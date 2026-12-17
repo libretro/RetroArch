@@ -704,6 +704,29 @@ static int check_pcm_source(void)
    return bad != 0;
 }
 
+/* An idle mixer still clips game samples. Exercise an unaligned span,
+ * a scalar tail and bit patterns that must pass through unchanged. */
+static int check_float_clip(void)
+{
+   static const uint32_t input[] = {
+      0x40000000, 0x80000000, 0x00000001, 0x80000001, 0x7fc12345,
+      0x7f800000, 0xff800000, 0x3f800000, 0xbf800000, 0xbf800001,
+      0x3f800001, 0xc0000000
+   };
+   static const uint32_t expected[] = {
+      0x40000000, 0x80000000, 0x00000001, 0x80000001, 0x7fc12345,
+      0x3f800000, 0xbf800000, 0x3f800000, 0xbf800000, 0xbf800000,
+      0x3f800000, 0xc0000000
+   };
+   float samples[sizeof(input) / sizeof(input[0])];
+   memcpy(samples, input, sizeof(input));
+   audio_mixer_mix(samples + 1, 5, 1.0f, false);
+   if (memcmp(samples, expected, sizeof(expected)) == 0)
+      return 0;
+   puts("float clipping changed sample bits or exceeded the span");
+   return 1;
+}
+
 int main(void)
 {
    unsigned char       *wav      = NULL;
@@ -734,6 +757,7 @@ int main(void)
    }
 
    audio_mixer_init(MIX_RATE);
+   fails += check_float_clip();
    fails += check_pcm_source();
 
    current_case = "mix over audio";
