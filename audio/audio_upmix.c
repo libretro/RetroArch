@@ -628,7 +628,7 @@ static INLINE void audio_layout_record_surround_pair(int16_t *out, unsigned back
             front = audio_float_to_s16_sat(fin[i]);
             surround = audio_float_to_s16_sat(fin[i + fold]);
             if (2 + side < out_pair)
-               out[2 + side] = (int16_t)audio_float_to_s16_sat(fin[i + 2]);
+               out[2 + side] = 2 + side < back ? (int16_t)audio_float_to_s16_sat(fin[i + 2]) : 0;
             out[out_pair + side] = (int16_t)audio_float_to_s16_sat(fin[i + keep]);
          }
          else
@@ -636,7 +636,7 @@ static INLINE void audio_layout_record_surround_pair(int16_t *out, unsigned back
             front = in[i];
             surround = in[i + fold];
             if (2 + side < out_pair)
-               out[2 + side] = in[i + 2];
+               out[2 + side] = 2 + side < back ? in[i + 2] : 0;
             out[out_pair + side] = in[i + keep];
          }
          front += (int32_t)(surround * DOWNMIX_MINUS_3DB);
@@ -869,11 +869,15 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
       }
       return;
    }
-   if (in_layout == AUDIO_LAYOUT_7POINT1 &&
+   if ((in_layout | AUDIO_SPEAKER_LOW_FREQUENCY) == AUDIO_LAYOUT_7POINT1 &&
          (out_layout == AUDIO_LAYOUT_5POINT1 || out_layout == AUDIO_LAYOUT_5POINT1_SURROUND))
    {
-      audio_layout_record_surround_pair(out, 4, 4, out_layout == AUDIO_LAYOUT_5POINT1 ? 4 : 6,
-            in, fin, frames);
+      if (in_layout & AUDIO_SPEAKER_LOW_FREQUENCY)
+         audio_layout_record_surround_pair(out, 4, 4, out_layout == AUDIO_LAYOUT_5POINT1 ? 4 : 6,
+               in, fin, frames);
+      else
+         audio_layout_record_surround_pair(out, 3, 4, out_layout == AUDIO_LAYOUT_5POINT1 ? 3 : 5,
+               in, fin, frames);
       return;
    }
    if ((in_layout | AUDIO_SPEAKER_LOW_FREQUENCY) == AUDIO_LAYOUT_7POINT1 &&
