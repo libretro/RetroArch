@@ -5081,6 +5081,7 @@ static void ropus_mdct_backward(const float *in, float *out,
 #define ROPUS_MAX_NORM  (ROPUS_LAST_BAND_START << ROPUS_MAXLM)
 #define ROPUS_MAX_BAND  (ROPUS_MAX_CODED - ROPUS_MAX_NORM)
 
+#define ROPUS_RESAMPLER_ORDER_FIR_12   8
 #define ROPUS_SILK_MAX_FRAME_LEN   320   /* 20 ms at 16 kHz             */
 #define ROPUS_SILK_SHELL_LEN       16
 #define ROPUS_SILK_LTP_MEM_MS      20
@@ -5112,8 +5113,9 @@ typedef struct
       float   f[2 * ROPUS_MAX_CODED];
       int16_t q[2 * ROPUS_MAX_CODED];
    } bands;
-   /* The norm and Hadamard buffers are dead when synthesis writes
-    * one spectrum. */
+   /* SILK resamples one channel at a time before CELT starts. The
+    * norm and Hadamard buffers are dead when synthesis writes one
+    * spectrum. */
    union
    {
       struct
@@ -5124,6 +5126,7 @@ typedef struct
       {
          int16_t norm[2 * ROPUS_MAX_NORM], had[ROPUS_MAX_BAND];
       } q;
+      int16_t up2[2 * ROPUS_SILK_MAX_FRAME_LEN + ROPUS_RESAMPLER_ORDER_FIR_12];
       float freq_f[960];
       int32_t freq_q[960];
    } stage;
@@ -9530,7 +9533,6 @@ static const int16_t ropus_resampler_up2_hq_0[3] =
 static const int16_t ropus_resampler_up2_hq_1[3] =
    { 6854, 25769, 55542 - 65536 };
 
-#define ROPUS_RESAMPLER_ORDER_FIR_12   8
 #define ROPUS_RESAMPLER_MAX_BATCH_MS   10
 
 typedef struct
@@ -9649,38 +9651,35 @@ static int ropus_resampler_IIR_FIR_interpol(const ropus_silk_output *out, int po
 }
 
 static void ropus_silk_resampler_run(ropus_silk_resampler *S,
-      const ropus_silk_output *out, int pos,
+      int16_t *buf, const ropus_silk_output *out, int pos,
       const int16_t *in, int32_t inLen)
 {
-   int16_t buf[2 * 160 + ROPUS_RESAMPLER_ORDER_FIR_12];
    int16_t *up = buf + ROPUS_RESAMPLER_ORDER_FIR_12;
-   int batch = S->Fs_in_kHz;
    int delay = S->inputDelay;
-   int remaining = inLen;
-   memcpy(buf, S->sFIR_i16, sizeof(S->sFIR_i16));
-   /* Preserve the first 1 ms interpolation boundary. Feed the delayed
-    * prefix and current samples separately into the same upsampler. */
    if (delay)
    {
       ropus_resampler_up2_HQ(S->sIIR, up, S->delayBuf, delay);
       memcpy(S->delayBuf, in + inLen - delay, delay * sizeof(*in));
    }
-   for (;;)
+   ropus_resampler_up2_HQ(S->sIIR, up + 2 * delay, in, inLen - delay);
+
+   /* Keep the original 1 ms and subsequent 10 ms phase resets. Each
+    * window borrows its FIR prefix from the preceding samples. */
+   if (pos >= 0)
    {
-      ropus_resampler_up2_HQ(S->sIIR, up + 2 * delay, in, batch - delay);
-      /* A discarded right channel still advances the filter history. */
-      if (pos >= 0)
-         pos = ropus_resampler_IIR_FIR_interpol(out, pos, buf, batch << 17,
-               S->invRatio_Q16);
-      remaining -= batch;
-      if (!remaining)
-         break;
-      memcpy(buf, buf + 2 * batch, sizeof(S->sFIR_i16));
-      in += batch - delay;
-      delay = 0;
-      batch = ropus_imin(remaining, S->Fs_in_kHz * ROPUS_RESAMPLER_MAX_BATCH_MS);
+      int offset = 0;
+      int batch = S->Fs_in_kHz;
+      memcpy(buf, S->sFIR_i16, sizeof(S->sFIR_i16));
+      while (offset < inLen)
+      {
+         pos = ropus_resampler_IIR_FIR_interpol(out, pos, buf + 2 * offset,
+               batch << 17, S->invRatio_Q16);
+         offset += batch;
+         batch = ropus_imin(inLen - offset,
+               S->Fs_in_kHz * ROPUS_RESAMPLER_MAX_BATCH_MS);
+      }
    }
-   memcpy(S->sFIR_i16, buf + 2 * batch, sizeof(S->sFIR_i16));
+   memcpy(S->sFIR_i16, buf + 2 * inLen, sizeof(S->sFIR_i16));
 }
 
 /* ==================================================================== */
@@ -9856,11 +9855,12 @@ static void ropus_silk2_decode_frame_ch(ropus_silk2 *s,
 /* Decode one frame of a SILK packet (mono or stereo) to 48 kHz
  * interleaved PCM.
  * Returns per-channel 48 kHz sample count or <0.                       */
-static int ropus_silk2_decode(ropus_silk2 *s, ropus_silk_scratch *work,
+static int ropus_silk2_decode(ropus_silk2 *s, ropus_frame_scratch *scr,
       ropus_ec *dec,
       const ropus_silk_output *out, int nch, int fs_kHz,
       int nb_subfr, int nFramesPerPacket, int newPacket)
 {
+   ropus_silk_scratch *work = &scr->bands.silk;
    int i, n, nOut, frame_length;
    int32_t MS_pred_Q13[2] = { 0, 0 };
    int decode_only_middle = 0, has_side;
@@ -9954,10 +9954,10 @@ static int ropus_silk2_decode(ropus_silk2 *s, ropus_silk_scratch *work,
    s->prev_decode_only_middle = decode_only_middle;
 
    nOut = frame_length * 48 / fs_kHz;
-   ropus_silk_resampler_run(&s->resampler[0], out, 0, &buf[0][1],
-      frame_length);
+   ropus_silk_resampler_run(&s->resampler[0], scr->stage.up2, out, 0,
+         &buf[0][1], frame_length);
    if (nch == 2)
-      ropus_silk_resampler_run(&s->resampler[1], out,
+      ropus_silk_resampler_run(&s->resampler[1], scr->stage.up2, out,
             out->channels == 2 ? 1 : -1, &buf[1][1], frame_length);
    return nOut;
 }
@@ -10061,7 +10061,7 @@ static int ropus_decode_frame_q(ropus_dec_q *st,
          {
             ropus_silk_output out = { pcm + done * st->channels, NULL,
                st->channels, st->channels == 2 && stream_channels == 1 };
-            int r = ropus_silk2_decode(&st->silk, &scr->bands.silk, &dec, &out,
+            int r = ropus_silk2_decode(&st->silk, scr, &dec, &out,
                st->stream_channels, fs_khz, nb_subfr, nfp,
                newPacket && fr == 0);
             if (r <= 0)
@@ -10263,7 +10263,7 @@ static int ropus_decode_frame_f(ropus_dec_f *st,
       {
          ropus_silk_output out = { NULL, pcm + silk_n * st->channels,
             st->channels, st->channels == 2 && stream_channels == 1 };
-         int r = ropus_silk2_decode(&st->silk, &scr->bands.silk, &dec, &out,
+         int r = ropus_silk2_decode(&st->silk, scr, &dec, &out,
             st->stream_channels, fs_khz, nb_subfr, nfp,
             newPacket && fr == 0);
          if (r <= 0)
