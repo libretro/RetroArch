@@ -70,8 +70,8 @@
  * Frame-coded MBAFF pairs decode, as do CAVLC I/P field pictures.
  *
  * Progressive pictures support unequal component depths in all three
- * jointly coded chroma formats. Interlaced mixed-depth and separate-plane
- * mixed-depth pictures are unsupported. Other limits include SP/SI switching
+ * jointly coded chroma formats. Each separate colour plane uses the luma
+ * depth. Interlaced mixed-depth pictures are unsupported. Other limits include SP/SI switching
  * slices; FMO/ASO
  * and redundant pictures; field-coded B and CABAC pictures and
  * field-coded macroblock pairs. Constrained Baseline encoding lives
@@ -315,7 +315,6 @@ static int rh264_parse_sps(const uint8_t *rbsp,size_t size,rh264_sps *s){
       s->bit_depth_chroma = (int)rh264_ue(&b) + 8;
       if(s->bit_depth_luma<8||s->bit_depth_luma>14) return 0;
       if(s->bit_depth_chroma<8||s->bit_depth_chroma>14) return 0;
-      if(s->separate_planes && s->bit_depth_luma != s->bit_depth_chroma) return 0;
       /* lossless: a macroblock at QP'Y == 0 carries its residual as
        * samples, no transform (8.5.15) */
       s->tb=rh264_u1(&b);
