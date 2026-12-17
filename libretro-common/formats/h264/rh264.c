@@ -5326,6 +5326,12 @@ static int rh264_slot_fill(rh264_slot_t *s, void *p)
 }
 #endif
 
+typedef struct rh264_plane_params
+{
+   rh264_sps incoming_sps;
+   rh264_pps *pps[256];
+} rh264_plane_params;
+
 struct rh264_video
 {
    /* One context per picture that can be in flight. A new picture
@@ -5333,7 +5339,7 @@ struct rh264_video
     * every time, which is the decoder as it was. Field pairs stay on
     * the context their first field took. */
    struct rh264_video *plane_dec[3];
-   rh264_pps **plane_pps;       /* PPSs referenced by separate-plane slices */
+   rh264_plane_params *plane_params;
    unsigned plane_ready, plane_seen;
    unsigned plane_params_valid; /* components whose derived parameters are current */
    rh264_pic_ctx  ctx[RH264_MAX_CTX];
@@ -6177,12 +6183,12 @@ static void rh264_separate_clear(rh264_video *v)
       rh264_video_close(v->plane_dec[k]);
       v->plane_dec[k] = NULL;
    }
-   if (v->plane_pps)
+   if (v->plane_params)
    {
       for (k = 0; k < 256; k++)
-         free(v->plane_pps[k]);
-      free(v->plane_pps);
-      v->plane_pps = NULL;
+         free(v->plane_params->pps[k]);
+      free(v->plane_params);
+      v->plane_params = NULL;
    }
 }
 
@@ -6237,11 +6243,19 @@ static void rh264_video_take_ps(rh264_video *v, const uint8_t *nal, size_t len)
    if (!rbsp) return;
    if (type == 7)
    {
+      rh264_sps *incoming = v->plane_params ? &v->plane_params->incoming_sps : &v->sps;
+      int parsed = rh264_parse_sps(rbsp, rl, incoming);
+      if (incoming != &v->sps)
+      {
+         if (parsed && v->have_sps && !memcmp(incoming, &v->sps, sizeof(*incoming)))
+            return;
+         v->sps = *incoming;
+      }
       v->plane_params_valid = 0;
-      if (rh264_parse_sps(rbsp, rl, &v->sps))
+      if (parsed)
       {
          v->have_sps = 1;
-         if (v->plane_pps && !rh264_separate_parent(v))
+         if (v->plane_params && !rh264_separate_parent(v))
          {
             rh264_separate_clear(v);
             v->alloc_w = -1; /* start a fresh ordinary DPB after an independent sequence */
@@ -6255,22 +6269,22 @@ static void rh264_video_take_ps(rh264_video *v, const uint8_t *nal, size_t len)
          if (v->sps.separate_planes)
          {
             unsigned id = (unsigned)v->pps.pps_id;
-            if (!v->plane_pps)
-               v->plane_pps = (rh264_pps**)calloc(256, sizeof(*v->plane_pps));
-            if (!v->plane_pps) return;
-            if (!v->plane_pps[id])
-               v->plane_pps[id] = (rh264_pps*)malloc(sizeof(v->pps));
+            if (!v->plane_params)
+               v->plane_params = (rh264_plane_params*)calloc(1, sizeof(*v->plane_params));
+            if (!v->plane_params) return;
+            if (!v->plane_params->pps[id])
+               v->plane_params->pps[id] = (rh264_pps*)malloc(sizeof(v->pps));
             else
             {
                int k;
-               if (!memcmp(v->plane_pps[id], &v->pps, sizeof(v->pps)))
+               if (!memcmp(v->plane_params->pps[id], &v->pps, sizeof(v->pps)))
                   return;
                for (k = 0; k < 3; k++)
                   if ((v->plane_params_valid & (1u << k)) &&
                       v->plane_dec[k]->pps.pps_id == v->pps.pps_id)
                      v->plane_params_valid &= ~(1u << k);
             }
-            if (v->plane_pps[id]) *v->plane_pps[id] = v->pps;
+            if (v->plane_params->pps[id]) *v->plane_params->pps[id] = v->pps;
          }
       }
    }
@@ -11574,7 +11588,7 @@ static int rh264_decode_separate(rh264_video *v, const uint8_t *nal,
       }
    }
    if (plane > 2 || used > size * 8 || pps_id > 255 ||
-       !v->plane_pps || !v->plane_pps[pps_id])
+       !v->plane_params || !v->plane_params->pps[pps_id])
       return -1;
    v->plane_seen |= 1u << plane;
    if (!v->plane_dec[plane])
@@ -11584,11 +11598,11 @@ static int rh264_decode_separate(rh264_video *v, const uint8_t *nal,
    if (!(v->plane_params_valid & (1u << plane)) ||
        (unsigned)component->pps.pps_id != pps_id)
    {
-      if (v->plane_pps[pps_id]->sps_id != v->sps.sps_id)
+      if (v->plane_params->pps[pps_id]->sps_id != v->sps.sps_id)
          return -1;
       component->sps = v->sps;
       component->sps.chroma_format_idc = 0;
-      component->pps = *v->plane_pps[pps_id];
+      component->pps = *v->plane_params->pps[pps_id];
       if (plane && (v->sps.scaling_present || component->pps.scaling_present))
       {
          uint8_t w4[6][16], w8[6][64];
@@ -12441,20 +12455,20 @@ static void rh264_separate_state(rh264_state_io *io, rh264_video *v)
    int i;
    for (i = 0; i < 256; i++)
    {
-      uint8_t present = v->plane_pps && v->plane_pps[i];
+      uint8_t present = v->plane_params && v->plane_params->pps[i];
       rh264_state_bytes(io, &present, 1);
       if (io->fail) return;
       if (!present) continue;
       if (io->src)
       {
-         if (!v->plane_pps)
-            v->plane_pps = (rh264_pps**)calloc(256, sizeof(*v->plane_pps));
-         if (!v->plane_pps || !(v->plane_pps[i] = (rh264_pps*)malloc(sizeof(v->pps))))
+         if (!v->plane_params)
+            v->plane_params = (rh264_plane_params*)calloc(1, sizeof(*v->plane_params));
+         if (!v->plane_params || !(v->plane_params->pps[i] = (rh264_pps*)malloc(sizeof(v->pps))))
          { io->fail = 1; return; }
       }
-      rh264_state_bytes(io, v->plane_pps[i], sizeof(v->pps));
-      if (io->fail || v->plane_pps[i]->pps_id != i ||
-          (unsigned)v->plane_pps[i]->sps_id > 31) { io->fail = 1; return; }
+      rh264_state_bytes(io, v->plane_params->pps[i], sizeof(v->pps));
+      if (io->fail || v->plane_params->pps[i]->pps_id != i ||
+          (unsigned)v->plane_params->pps[i]->sps_id > 31) { io->fail = 1; return; }
    }
    for (i = 0; i < 3; i++)
    {
