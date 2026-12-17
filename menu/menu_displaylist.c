@@ -5541,10 +5541,11 @@ static int menu_displaylist_parse_playlist(
          }
          /* The first batch now, the rest a budget a frame. */
          count = menu_staged_rows_first_batch(rows, info_list);
-         /* Ozone shows the first batch without a loading row. A saved
-          * position outside it would be clamped on refresh. Complete
-          * this view in place before restoring that position. */
-         if (!menu_st->selection_ptr || menu_st->selection_ptr < count
+         /* Ozone treats an empty search result as final and moves focus
+          * to the sidebar. Finish filtering if no row has matched yet,
+          * or if the first batch cannot restore the selected row. */
+         if ((!search_terms && !menu_st->selection_ptr)
+               || menu_st->selection_ptr < count
                || !string_is_equal(menu_driver, "ozone"))
          {
             if (title_order)
