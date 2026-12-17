@@ -5072,6 +5072,20 @@ static void ropus_mdct_backward(const float *in, float *out,
 #define ROPUS_MAX_NORM  (ROPUS_LAST_BAND_START << ROPUS_MAXLM)
 #define ROPUS_MAX_BAND  (ROPUS_MAX_CODED - ROPUS_MAX_NORM)
 
+#define ROPUS_SILK_MAX_FRAME_LEN   320   /* 20 ms at 16 kHz             */
+#define ROPUS_SILK_SHELL_LEN       16
+#define ROPUS_SILK_LTP_MEM_MS      20
+
+/* Only the two channel planes span mid/side conversion. Prediction
+ * and pulse decoding run one channel at a time. */
+typedef struct
+{
+   int16_t buf[2][2 + ROPUS_SILK_MAX_FRAME_LEN];
+   int16_t pulses[ROPUS_SILK_MAX_FRAME_LEN + ROPUS_SILK_SHELL_LEN];
+   int16_t sLTP[ROPUS_SILK_LTP_MEM_MS * 16];
+   int32_t sLTP_Q15[ROPUS_SILK_LTP_MEM_MS * 16 + ROPUS_SILK_MAX_FRAME_LEN];
+} ropus_silk_scratch;
+
 /* Per-context scratch shared by sequential substreams. Transitions keep
  * redundant audio live across the main CELT call. */
 typedef struct
@@ -5081,9 +5095,11 @@ typedef struct
       float   f[240 * 2];
       int16_t q[240 * 2];
    } redundant;
-   /* Band coefficients survive from quantization through synthesis. */
+   /* SILK finishes resampling into stage.silk before any CELT call.
+    * The next substream starts only after both have finished. */
    union
    {
+      ropus_silk_scratch silk;
       float   f[2 * ROPUS_MAX_CODED];
       int16_t q[2 * ROPUS_MAX_CODED];
    } bands;
@@ -8362,10 +8378,7 @@ static const int16_t ropus_NLSF_CB1_NB_MB_Wght_Q9[ 320 ] = {
 
 #define ROPUS_SILK_MAX_LPC_ORDER   16
 #define ROPUS_SILK_MAX_NB_SUBFR    4
-#define ROPUS_SILK_MAX_FRAME_LEN   320   /* 20 ms at 16 kHz             */
 #define ROPUS_SILK_MAX_FRAMES      3
-#define ROPUS_SILK_LTP_MEM_MS      20
-#define ROPUS_SILK_SHELL_LEN       16
 #define ROPUS_SILK_MAX_SHELL_BLOCKS 24   /* 320/16 + headroom (12kHz)   */
 #define ROPUS_SILK_MAX_PULSES      16
 #define ROPUS_NLSF_QUANT_MAX_AMP   4
@@ -8449,8 +8462,8 @@ typedef struct
    const uint8_t *pitch_contour_iCDF;
    int16_t prevNLSF_Q15[ROPUS_SILK_MAX_LPC_ORDER];
    /* synthesis state */
-   int16_t outBuf[ROPUS_SILK_MAX_FRAME_LEN
-      + 20 * 16 /* ltp_mem at 16 kHz */];
+   /* Rewhitening at subframe two appends the first 10 ms to history. */
+   int16_t outBuf[(ROPUS_SILK_LTP_MEM_MS + 10) * 16];
    /* History followed by excitation, replaced in place by LPC output. */
    int32_t lpc_Q14[ROPUS_SILK_MAX_LPC_ORDER + ROPUS_SILK_MAX_FRAME_LEN];
 } ropus_silk_state;
@@ -9645,7 +9658,7 @@ static void ropus_silk_set_fs(ropus_silk_state *st, int fs_kHz,
    st->nb_subfr = nb_subfr;
    st->frame_length = 5 * nb_subfr * fs_kHz;
    st->subfr_length = 5 * fs_kHz;
-   st->ltp_mem_length = 20 * fs_kHz;
+   st->ltp_mem_length = ROPUS_SILK_LTP_MEM_MS * fs_kHz;
    if (fs_kHz == 16)
    {
       st->LPC_order = 16;
@@ -9764,18 +9777,6 @@ typedef struct
    ropus_silk_stereo sStereo;
    int nChannelsInternal;
    int prev_decode_only_middle;
-
-   /* Decode scratch, per state rather than per call: these were the
-    * decode-path stack frames (sLTP alone is 3.2 KiB with its Q15
-    * shadow) on the audio task thread, against the tree's 8 KiB
-    * floor.  All four are transient within one call -- buf spans the
-    * MS->LR step inside one ropus_silk2_decode, the others live
-    * within one channel's frame decode -- and channels decode
-    * sequentially, so one set serves both. */
-   int16_t scr_buf[2][2 + ROPUS_SILK_MAX_FRAME_LEN];
-   int16_t scr_pulses[ROPUS_SILK_MAX_FRAME_LEN + ROPUS_SILK_SHELL_LEN];
-   int16_t scr_sLTP[20 * 16];
-   int32_t scr_sLTP_Q15[20 * 16 + ROPUS_SILK_MAX_FRAME_LEN];
 } ropus_silk2;
 
 static void ropus_silk2_init(ropus_silk2 *s)
@@ -9792,12 +9793,13 @@ static void ropus_silk2_init(ropus_silk2 *s)
    s->nChannelsInternal = 0;
 }
 
-static void ropus_silk2_decode_frame_ch(ropus_silk2 *s, int n,
+static void ropus_silk2_decode_frame_ch(ropus_silk2 *s,
+      ropus_silk_scratch *work, int n,
       ropus_ec *dec, int16_t *pOut, int condCoding)
 {
    ropus_silk_state *st = &s->ch[n];
    ropus_silk_ctrl ctrl;
-   int16_t *pulses = s->scr_pulses;
+   int16_t *pulses = work->pulses;
    int mv_len;
    memset(&ctrl, 0, sizeof ctrl);
    ropus_silk_decode_indices(st, dec, st->nFramesDecoded, 0, condCoding);
@@ -9805,7 +9807,7 @@ static void ropus_silk2_decode_frame_ch(ropus_silk2 *s, int n,
       st->indices.quantOffsetType, st->frame_length);
    ropus_silk_decode_parameters(st, &ctrl, condCoding);
    ropus_silk_decode_core(st, &ctrl, pOut, pulses, &s->prev_gain_Q16[n],
-      s->scr_sLTP, s->scr_sLTP_Q15);
+      work->sLTP, work->sLTP_Q15);
    st->prevSignalType = st->indices.signalType;
    st->first_frame_after_reset = 0;
    mv_len = st->ltp_mem_length - st->frame_length;
@@ -9819,14 +9821,15 @@ static void ropus_silk2_decode_frame_ch(ropus_silk2 *s, int n,
 /* Decode one frame of a SILK packet (mono or stereo) to 48 kHz
  * interleaved-by-caller output: out48[ch] buffers.
  * Returns per-channel 48 kHz sample count or <0.                       */
-static int ropus_silk2_decode(ropus_silk2 *s, ropus_ec *dec,
+static int ropus_silk2_decode(ropus_silk2 *s, ropus_silk_scratch *work,
+      ropus_ec *dec,
       int16_t *out48_l, int16_t *out48_r, int nch, int fs_kHz,
       int nb_subfr, int nFramesPerPacket, int newPacket)
 {
    int i, n, nOut, frame_length;
    int32_t MS_pred_Q13[2] = { 0, 0 };
    int decode_only_middle = 0, has_side;
-   int16_t (*buf)[2 + ROPUS_SILK_MAX_FRAME_LEN] = s->scr_buf;
+   int16_t (*buf)[2 + ROPUS_SILK_MAX_FRAME_LEN] = work->buf;
 
    if (newPacket)
       for (n = 0; n < nch; n++)
@@ -9897,7 +9900,7 @@ static int ropus_silk2_decode(ropus_silk2 *s, ropus_ec *dec,
             condCoding = 1;   /* CODE_INDEPENDENTLY_NO_LTP_SCALING     */
          else
             condCoding = 2;
-         ropus_silk2_decode_frame_ch(s, n, dec, &buf[n][2], condCoding);
+         ropus_silk2_decode_frame_ch(s, work, n, dec, &buf[n][2], condCoding);
       }
       else
          memset(&buf[n][2], 0, frame_length * sizeof(int16_t));
@@ -10024,7 +10027,7 @@ static int ropus_decode_frame_q(ropus_dec_q *st,
          int fr, done = 0;
          for (fr = 0; fr < nfp; fr++)
          {
-            int r = ropus_silk2_decode(&st->silk, &dec, bl, br,
+            int r = ropus_silk2_decode(&st->silk, &scr->bands.silk, &dec, bl, br,
                st->stream_channels, fs_khz, nb_subfr, nfp,
                newPacket && fr == 0);
             if (r <= 0)
@@ -10237,7 +10240,7 @@ static int ropus_decode_frame_f(ropus_dec_f *st,
       nb_subfr = audiosize == 480 ? 2 : 4;
       for (fr = 0; fr < nfp; fr++)
       {
-         int r = ropus_silk2_decode(&st->silk, &dec, bl, br,
+         int r = ropus_silk2_decode(&st->silk, &scr->bands.silk, &dec, bl, br,
             st->stream_channels, fs_khz, nb_subfr, nfp,
             newPacket && fr == 0);
          if (r <= 0)
