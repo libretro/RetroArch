@@ -542,6 +542,17 @@ static void test_shared_stems(void)
          != GFX_THUMBNAIL_MATCH_FOUND || !found || strcmp(found, png))
       goto fail;
    gfx_thumbnail_match_index_free(idx);
+   idx = gfx_thumbnail_match_index_new();
+   if (!idx || !gfx_thumbnail_match_index_add_types(idx, "Game.png", 1)
+         || !gfx_thumbnail_match_index_add_types(idx, "Game.PNG", 2)
+         || !gfx_thumbnail_match_index_add_types(idx, "Game.PNG", 4)
+         || idx->count != 2 || GTM_TYPES(idx->recs) != 1
+         || GTM_TYPES(&idx->recs[1]) != 6
+         || strcmp(idx->recs[0].name, "Game.png")
+         || strcmp(idx->recs[1].name, "Game.PNG")
+         || idx->recs[0].key != idx->recs[1].key)
+      goto fail;
+   gfx_thumbnail_match_index_free(idx);
    return;
 fail:
    printf("[FAIL] shared stems across index growth\n");
