@@ -46,11 +46,16 @@ static int failures = 0;
 
 /* Allocations made through malloc, calloc and realloc (the Makefile wraps
  * them): reads of a Zstandard image once read through allocate nothing. */
-static unsigned long allocations = 0;
+static unsigned long allocations = 0, block_allocations;
 void *__real_malloc(size_t size);
 void *__real_calloc(size_t n, size_t size);
 void *__real_realloc(void *p, size_t size);
-void *__wrap_malloc(size_t size) { allocations++; return __real_malloc(size); }
+void *__wrap_malloc(size_t size)
+{
+   allocations++;
+   if (size == BLOCK) block_allocations++;
+   return __real_malloc(size);
+}
 void *__wrap_calloc(size_t n, size_t size) { allocations++; return __real_calloc(n, size); }
 void *__wrap_realloc(void *p, size_t size) { allocations++; return __real_realloc(p, size); }
 /* the Wii partition's data, in sectors: a full hash block and 37 */
@@ -1149,6 +1154,7 @@ static void check_decrypted(const struct config *cfg, const struct image *img)
 static void check_image(const struct config *cfg, const struct image *img)
 {
    static uint8_t buf[0x300000];
+   unsigned long before = block_allocations;
    rvz_t   *z = open_mem(img->file, img->file_len);
    uint64_t at;
    unsigned i;
@@ -1170,6 +1176,30 @@ static void check_image(const struct config *cfg, const struct image *img)
       if (     rvz_compression(z, &level) != methods[cfg->method]
             || level != LEVEL_OF(cfg) || rvz_chunk_size(z) != cfg->chunk)
          fail("compression and chunk size", cfg->name);
+   }
+
+   /* The 32 KiB stored fixture has no other BLOCK-sized allocation.
+    * Exercise unaligned output, including the short last hash block. */
+   if (cfg->wii && cfg->encrypted && cfg->chunk == SECTOR
+         && cfg->method == M_NONE && cfg->segments == 1)
+   {
+      for (at = 0; at < n_sectors; at += 64)
+      {
+         size_t bytes = (size_t)(n_sectors - at < 64 ? n_sectors - at : 64) * SECTOR;
+         uint64_t off = img->pdata_at + at * SECTOR;
+         buf[0] = buf[bytes + 1] = 123;
+         if (read_mem(z, img, off, buf + 1, bytes) != (int64_t)bytes
+               || memcmp(buf + 1, img->iso + off, bytes)
+               || buf[0] != 123 || buf[bytes + 1] != 123)
+            fail("direct partition block", cfg->name);
+      }
+      if (block_allocations != before)
+         fail("whole blocks allocated a staging block", cfg->name);
+      memset(buf, 0, sizeof(buf));
+      if (read_mem(z, img, img->pdata_at + 1, buf, 4096) != 4096
+            || memcmp(buf, img->iso + img->pdata_at + 1, 4096)
+            || block_allocations != before + 1)
+         fail("partial read populates its own cache", cfg->name);
    }
 
    /* the whole image in order, in pieces of every size */

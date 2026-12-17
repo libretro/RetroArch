@@ -779,10 +779,10 @@ static void rvz_exceptions(rvz_t *z, const struct rvz_slot *s,
    }
 }
 
-/* Reassembles hash block @b of partition @pi: encrypted into z->block;
+/* Reassemble an encrypted block into @direct or the partial-read cache;
  * unencrypted, it is read where it lies, in z->hashes and the sectors'
  * groups (rvz_block_copy). */
-static int rvz_block_load(rvz_t *z, uint32_t pi, uint32_t b)
+static int rvz_block_load(rvz_t *z, uint32_t pi, uint32_t b, uint8_t *direct)
 {
    const struct rvz_part *pt = &z->parts[pi];
    const uint8_t  **data       = z->sec_data;
@@ -795,9 +795,12 @@ static int rvz_block_load(rvz_t *z, uint32_t pi, uint32_t b)
    unsigned s, i, n_held = 0;
    int      e;
 
-   if (z->block_part == pi && z->block_index == b)
-      return RVZ_OK;
-   z->block_part = z->block_index = UINT32_MAX;
+   if (!direct)
+   {
+      if (z->encrypted && !z->block && !(z->block = (uint8_t*)malloc(RVZ_BLOCK)))
+         return RVZ_ERROR_MEM;
+      z->block_part = z->block_index = UINT32_MAX;
+   }
    if (n > RVZ_BLOCK_SECTORS)
       n = RVZ_BLOCK_SECTORS;
    memset(busy, 0, sizeof(busy));
@@ -885,6 +888,7 @@ static int rvz_block_load(rvz_t *z, uint32_t pi, uint32_t b)
     * octets 0x3d0-0x3df of its encrypted hash area */
    if (z->encrypted)
    {
+      uint8_t       *block = direct ? direct : z->block;
       uint8_t       *iv[8], *out[8], ivs[8][16];
       const uint8_t *in[8];
       for (s = 0; s < n; s += 8)
@@ -895,7 +899,7 @@ static int rvz_block_load(rvz_t *z, uint32_t pi, uint32_t b)
             memset(ivs[l], 0, 16);
             iv[l]  = ivs[l];
             in[l]  = z->hashes + (size_t)(s + l) * RVZ_SECTOR_HASHES;
-            out[l] = z->block  + (size_t)(s + l) * RVZ_SECTOR;
+            out[l] = block + (size_t)(s + l) * RVZ_SECTOR;
          }
          aes_cbc_encrypt_lanes(&pt->aes, m, iv, in, out, RVZ_SECTOR_HASHES);
          for (l = 0; l < m; l++)
@@ -907,8 +911,13 @@ static int rvz_block_load(rvz_t *z, uint32_t pi, uint32_t b)
          aes_cbc_encrypt_lanes(&pt->aes, m, iv, in, out, RVZ_SECTOR_DATA);
       }
    }
-   z->block_part  = pi;
-   z->block_index = b;
+   /* A caller buffer never becomes cache storage. A previous encrypted
+    * block is self-contained and still usable after a direct read. */
+   if (!direct)
+   {
+      z->block_part  = pi;
+      z->block_index = b;
+   }
    return RVZ_OK;
 }
 
@@ -1082,14 +1091,25 @@ static int rvz_read_run(rvz_t *z)
          uint64_t b_end = (uint64_t)pt->base * RVZ_SECTOR + (uint64_t)(b + 1) * RVZ_BLOCK;
          if (b_end > r->end)
             b_end = r->end;
-         if ((e = rvz_block_load(z, (uint32_t)r->part, b)) != RVZ_OK)
-            return e;
+         uint8_t *direct = NULL;
          if (take > b_end - pos)
             take = (size_t)(b_end - pos);
-         if (z->encrypted)
-            memcpy(at, z->block + in_b, take);
-         else
+         if (z->block_part != (uint32_t)r->part || z->block_index != b)
+         {
+            /* A segment may end inside the block. Only lend the output
+             * when every sector reconstructed below fits this read. */
+            uint32_t sectors = pt->sectors - b * RVZ_BLOCK_SECTORS;
+            if (sectors > RVZ_BLOCK_SECTORS)
+               sectors = RVZ_BLOCK_SECTORS;
+            if (z->encrypted && !in_b && take == (size_t)sectors * RVZ_SECTOR)
+               direct = at;
+            if ((e = rvz_block_load(z, (uint32_t)r->part, b, direct)) != RVZ_OK)
+               return e;
+         }
+         if (!z->encrypted)
             rvz_block_copy(z, at, (size_t)in_b, take);
+         else if (!direct)
+            memcpy(at, z->block + in_b, take);
       }
       z->rd_done += take;
    }
@@ -1454,7 +1474,6 @@ static int rvz_open_regions(rvz_t *z)
    if (z->n_parts)
    {
       if (     !(z->slots  = (struct rvz_slot*)calloc(z->n_slots, sizeof(*z->slots)))
-            || (z->encrypted && !(z->block = (uint8_t*)malloc(RVZ_BLOCK)))
             || !(z->hashes = (uint8_t*)malloc(RVZ_BLOCK_SECTORS * RVZ_SECTOR_HASHES))
             || !(z->h0     = (uint8_t*)malloc(RVZ_BLOCK_SECTORS * 31 * 20)))
          return RVZ_ERROR_MEM;
