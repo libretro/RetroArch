@@ -29,9 +29,10 @@ endif
 
 all: $(TARGETS)
 
-# Exercise padded RGB565 framebuffers in the fixed-factor scalers.
+# Exercise padded RGB565 framebuffers in the software scalers.
 WIDE_PITCH_FILTERS := normal2x normal2x_width normal2x_height normal4x scanline2x \
-	grid2x grid3x grid4x gameboy3x gameboy4x dot_matrix_3x dot_matrix_4x
+	grid2x grid3x grid4x gameboy3x gameboy4x dot_matrix_3x dot_matrix_4x \
+	upscale_1_5x upscale_1_66x_fast
 $(addprefix golden_,$(WIDE_PITCH_FILTERS)): CFLAGS += -DTEST_WIDE_PITCH
 
 golden_%: filter_golden_test.c golden_%.h ../../../gfx/video_filters/%.c

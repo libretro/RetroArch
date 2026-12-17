@@ -66,7 +66,7 @@ struct filter_data
 /* Upscales a 256x224 image to 320x240 using an approximate bilinear
  * resampling algorithm that only uses integer math */
 void upscale_256x224_to_320x240(uint16_t *dst, const uint16_t *src,
-      uint16_t dst_stride, uint16_t src_stride)
+      size_t dst_stride, size_t src_stride)
 {
    /* There are 64 blocks of 4 pixels horizontally, and 14 of 16 vertically
     * Each block of 4x16 becomes 5x17 */
@@ -455,12 +455,12 @@ void upscale_256x224_to_320x240(uint16_t *dst, const uint16_t *src,
 
    /* The above scaling produces an output image 238 pixels high
     * > Last two rows must be zeroed out */
-   memset(dst + (238 * dst_stride), 0, sizeof(uint16_t) * dst_stride);
-   memset(dst + (239 * dst_stride), 0, sizeof(uint16_t) * dst_stride);
+   memset(dst + (238 * dst_stride), 0, 320 * sizeof(*dst));
+   memset(dst + (239 * dst_stride), 0, 320 * sizeof(*dst));
 }
 
 void upscale_256x239_to_320x240(uint16_t *dst, const uint16_t *src,
-      uint16_t dst_stride, uint16_t src_stride)
+      size_t dst_stride, size_t src_stride)
 {
    /* There are 64 blocks of 4 pixels horizontally, and 239 of 1 vertically
     * Each block of 4x1 becomes 5x1 */
@@ -503,11 +503,11 @@ void upscale_256x239_to_320x240(uint16_t *dst, const uint16_t *src,
 
    /* The above scaling produces an output image 239 pixels high
     * > Last row must be zeroed out */
-   memset(dst + (239 * dst_stride), 0, sizeof(uint16_t) * dst_stride);
+   memset(dst + (239 * dst_stride), 0, 320 * sizeof(*dst));
 }
 
 void upscale_256x240_to_320x240(uint16_t *dst, const uint16_t *src,
-      uint16_t dst_stride, uint16_t src_stride)
+      size_t dst_stride, size_t src_stride)
 {
    /* There are 64 blocks of 4 pixels horizontally, and 240 of 1 vertically
     * Each block of 4x1 becomes 5x1 */
@@ -619,8 +619,8 @@ static void upscale_256x_320x240_work_cb_rgb565(void *data, void *thread_data)
    struct softfilter_thread_data *thr = (struct softfilter_thread_data*)thread_data;
    const uint16_t *input              = (const uint16_t*)thr->in_data;
    uint16_t *output                   = (uint16_t*)thr->out_data;
-   uint16_t in_stride                 = (uint16_t)(thr->in_pitch >> 1);
-   uint16_t out_stride                = (uint16_t)(thr->out_pitch >> 1);
+   size_t in_stride                   = thr->in_pitch >> 1;
+   size_t out_stride                  = thr->out_pitch >> 1;
    unsigned width                     = thr->width;
    unsigned height                    = thr->height;
 
@@ -646,9 +646,8 @@ static void upscale_256x_320x240_work_cb_rgb565(void *data, void *thread_data)
    /* Input buffer is of dimensions that cannot be upscaled
     * > Simply copy input to output */
 
-   /* If source and destination buffers have the
-    * same pitch, perform fast copy of raw pixel data */
-   if (in_stride == out_stride)
+   /* Tightly packed input and output can be copied in one pass. */
+   if (in_stride == width && out_stride == width)
       memcpy(output, input, thr->out_pitch * height);
    else
    {

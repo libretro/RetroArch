@@ -30,7 +30,7 @@ typedef struct
 {
    void (*upscale_mix_240x160_320x240)(
          uint16_t *dst, const uint16_t *src,
-         uint16_t dst_stride, uint16_t src_stride);
+         size_t dst_stride, size_t src_stride);
 } upscale_mix_function_t;
 
 struct softfilter_thread_data
@@ -74,7 +74,7 @@ struct filter_data
 /* Upscales a 240x160 image to 320x240 using an approximate bilinear
  * resampling algorithm that only uses integer math */
 void upscale_mix_240x160_to_320x240(uint16_t *dst, const uint16_t *src,
-      uint16_t dst_stride, uint16_t src_stride)
+      size_t dst_stride, size_t src_stride)
 {
    /* There are 80 blocks of 3 pixels horizontally,
     * and 80 blocks of 2 pixels vertically
@@ -157,7 +157,7 @@ void upscale_mix_240x160_to_320x240(uint16_t *dst, const uint16_t *src,
  * to 320x240 via letterboxing) using an approximate bilinear
  * resampling algorithm that only uses integer math */
 void upscale_mix_240x160_to_320x240_aspect(uint16_t *dst, const uint16_t *src,
-      uint16_t dst_stride, uint16_t src_stride)
+      size_t dst_stride, size_t src_stride)
 {  
    /* There are 80 blocks of 3 pixels horizontally,
     * and 53 blocks of 3 pixels vertically
@@ -168,7 +168,8 @@ void upscale_mix_240x160_to_320x240_aspect(uint16_t *dst, const uint16_t *src,
    uint16_t *block_dst       = NULL;
 
    /* Letterboxing - zero out first 13 rows */
-   memset(dst, 0, sizeof(uint16_t) * dst_stride * 13);
+   for (block_y = 0; block_y < 13; block_y++)
+      memset(dst + block_y * dst_stride, 0, 320 * sizeof(*dst));
 
    /* Scale blocks from 3x3 to 4x4 */
    for (block_y = 0; block_y < 53; block_y++) 
@@ -299,7 +300,8 @@ void upscale_mix_240x160_to_320x240_aspect(uint16_t *dst, const uint16_t *src,
    }
 
    /* Letterboxing - zero out last 14 rows */
-   memset(dst + (226 * dst_stride), 0, sizeof(uint16_t) * dst_stride * 14);
+   for (block_y = 226; block_y < 240; block_y++)
+      memset(dst + block_y * dst_stride, 0, 320 * sizeof(*dst));
 }
 
 /*******************************************************************
@@ -389,8 +391,8 @@ static void upscale_mix_240x160_320x240_work_cb_rgb565(void *data, void *thread_
    struct softfilter_thread_data *thr = (struct softfilter_thread_data*)thread_data;
    const uint16_t *input              = (const uint16_t*)thr->in_data;
    uint16_t *output                   = (uint16_t*)thr->out_data;
-   uint16_t in_stride                 = (uint16_t)(thr->in_pitch >> 1);
-   uint16_t out_stride                = (uint16_t)(thr->out_pitch >> 1);
+   size_t in_stride                   = thr->in_pitch >> 1;
+   size_t out_stride                  = thr->out_pitch >> 1;
    unsigned width                     = thr->width;
    unsigned height                    = thr->height;
 
@@ -403,9 +405,8 @@ static void upscale_mix_240x160_320x240_work_cb_rgb565(void *data, void *thread_
    /* Input buffer is of dimensions that cannot be upscaled
     * > Simply copy input to output */
 
-   /* If source and destination buffers have the
-    * same pitch, perform fast copy of raw pixel data */
-   if (in_stride == out_stride)
+   /* Tightly packed input and output can be copied in one pass. */
+   if (in_stride == width && out_stride == width)
       memcpy(output, input, thr->out_pitch * height);
    else
    {

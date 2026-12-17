@@ -37,14 +37,14 @@
 typedef struct
 {
    void (*upscale_256_320x192_240)(
-         uint16_t *PICOSCALE_restrict di, uint16_t ds,
-         const uint16_t *PICOSCALE_restrict si, uint16_t ss);
+         uint16_t *PICOSCALE_restrict di, size_t ds,
+         const uint16_t *PICOSCALE_restrict si, size_t ss);
    void (*upscale_256_320x224_240)(
-         uint16_t *PICOSCALE_restrict di, uint16_t ds,
-         const uint16_t *PICOSCALE_restrict si, uint16_t ss);
+         uint16_t *PICOSCALE_restrict di, size_t ds,
+         const uint16_t *PICOSCALE_restrict si, size_t ss);
    void (*upscale_256_320x___)(
-         uint16_t *PICOSCALE_restrict di, uint16_t ds,
-         const uint16_t *PICOSCALE_restrict si, uint16_t ss,
+         uint16_t *PICOSCALE_restrict di, size_t ds,
+         const uint16_t *PICOSCALE_restrict si, size_t ss,
          uint16_t height);
 } picoscale_functions_t;
 
@@ -163,8 +163,8 @@ scalers v:
 } while (0)
 
 /* 256x___ -> 320x___, H32/mode 4, PAR 5:4, for PAL DAR 4:3 (wrong for NTSC) */
-void picoscale_upscale_rgb_snn_256_320x___(uint16_t *PICOSCALE_restrict di, uint16_t ds,
-      const uint16_t *PICOSCALE_restrict si, uint16_t ss, uint16_t height)
+void picoscale_upscale_rgb_snn_256_320x___(uint16_t *PICOSCALE_restrict di, size_t ds,
+      const uint16_t *PICOSCALE_restrict si, size_t ss, uint16_t height)
 {
    uint16_t y;
 
@@ -174,8 +174,8 @@ void picoscale_upscale_rgb_snn_256_320x___(uint16_t *PICOSCALE_restrict di, uint
    }
 }
 
-void picoscale_upscale_rgb_bl2_256_320x___(uint16_t *PICOSCALE_restrict di, uint16_t ds,
-      const uint16_t *PICOSCALE_restrict si, uint16_t ss, uint16_t height)
+void picoscale_upscale_rgb_bl2_256_320x___(uint16_t *PICOSCALE_restrict di, size_t ds,
+      const uint16_t *PICOSCALE_restrict si, size_t ss, uint16_t height)
 {
    uint16_t y;
 
@@ -185,8 +185,8 @@ void picoscale_upscale_rgb_bl2_256_320x___(uint16_t *PICOSCALE_restrict di, uint
    }
 }
 
-void picoscale_upscale_rgb_bl4_256_320x___(uint16_t *PICOSCALE_restrict di, uint16_t ds,
-      const uint16_t *PICOSCALE_restrict si, uint16_t ss, uint16_t height)
+void picoscale_upscale_rgb_bl4_256_320x___(uint16_t *PICOSCALE_restrict di, size_t ds,
+      const uint16_t *PICOSCALE_restrict si, size_t ss, uint16_t height)
 {
    uint16_t y;
 
@@ -197,8 +197,8 @@ void picoscale_upscale_rgb_bl4_256_320x___(uint16_t *PICOSCALE_restrict di, uint
 }
 
 /* 256x224 -> 320x240, H32/mode 4, PAR 5:4, for NTSC DAR 4:3 (wrong for PAL) */
-void picoscale_upscale_rgb_snn_256_320x224_240(uint16_t *PICOSCALE_restrict di, uint16_t ds,
-      const uint16_t *PICOSCALE_restrict si, uint16_t ss)
+void picoscale_upscale_rgb_snn_256_320x224_240(uint16_t *PICOSCALE_restrict di, size_t ds,
+      const uint16_t *PICOSCALE_restrict si, size_t ss)
 {
    uint16_t y, j;
 
@@ -224,13 +224,13 @@ void picoscale_upscale_rgb_snn_256_320x224_240(uint16_t *PICOSCALE_restrict di, 
 
    /* The above scaling produces an output image 238 pixels high
     * > Last two rows must be zeroed out */
-   memset(di,      0, sizeof(uint16_t) * ds);
-   memset(di + ds, 0, sizeof(uint16_t) * ds);
+   memset(di,      0, 320 * sizeof(*di));
+   memset(di + ds, 0, 320 * sizeof(*di));
 }
 
 /* 256x192 -> 320x240, Fuse (ZX Spectrum) snn upscaler added by andymcca */
-void picoscale_upscale_rgb_snn_256_320x192_240(uint16_t *PICOSCALE_restrict di, uint16_t ds,
-      const uint16_t *PICOSCALE_restrict si, uint16_t ss)
+void picoscale_upscale_rgb_snn_256_320x192_240(uint16_t *PICOSCALE_restrict di, size_t ds,
+      const uint16_t *PICOSCALE_restrict si, size_t ss)
 {
    uint16_t y;
 
@@ -257,8 +257,8 @@ void picoscale_upscale_rgb_snn_256_320x192_240(uint16_t *PICOSCALE_restrict di, 
 }
 
 
-void picoscale_upscale_rgb_bl2_256_320x224_240(uint16_t *PICOSCALE_restrict di, uint16_t ds,
-      const uint16_t *PICOSCALE_restrict si, uint16_t ss)
+void picoscale_upscale_rgb_bl2_256_320x224_240(uint16_t *PICOSCALE_restrict di, size_t ds,
+      const uint16_t *PICOSCALE_restrict si, size_t ss)
 {
    uint16_t y, j;
 
@@ -286,12 +286,12 @@ void picoscale_upscale_rgb_bl2_256_320x224_240(uint16_t *PICOSCALE_restrict di, 
 
    /* The above scaling produces an output image 238 pixels high
     * > Last two rows must be zeroed out */
-   memset(di,      0, sizeof(uint16_t) * ds);
-   memset(di + ds, 0, sizeof(uint16_t) * ds);
+   memset(di,      0, 320 * sizeof(*di));
+   memset(di + ds, 0, 320 * sizeof(*di));
 }
 
-void picoscale_upscale_rgb_bl4_256_320x224_240(uint16_t *PICOSCALE_restrict di, uint16_t ds,
-      const uint16_t *PICOSCALE_restrict si, uint16_t ss)
+void picoscale_upscale_rgb_bl4_256_320x224_240(uint16_t *PICOSCALE_restrict di, size_t ds,
+      const uint16_t *PICOSCALE_restrict si, size_t ss)
 {
    uint16_t y, j;
 
@@ -334,8 +334,8 @@ void picoscale_upscale_rgb_bl4_256_320x224_240(uint16_t *PICOSCALE_restrict di, 
 
    /* The above scaling produces an output image 238 pixels high
     * > Last two rows must be zeroed out */
-   memset(di,      0, sizeof(uint16_t) * ds);
-   memset(di + ds, 0, sizeof(uint16_t) * ds);
+   memset(di,      0, 320 * sizeof(*di));
+   memset(di + ds, 0, 320 * sizeof(*di));
 }
 
 /*******************************************************************
@@ -446,8 +446,8 @@ static void picoscale_256x_320x240_work_cb_rgb565(void *data, void *thread_data)
    struct softfilter_thread_data *thr = (struct softfilter_thread_data*)thread_data;
    const uint16_t *input              = (const uint16_t*)thr->in_data;
    uint16_t *output                   = (uint16_t*)thr->out_data;
-   uint16_t in_stride                 = (uint16_t)(thr->in_pitch >> 1);
-   uint16_t out_stride                = (uint16_t)(thr->out_pitch >> 1);
+   size_t in_stride                   = thr->in_pitch >> 1;
+   size_t out_stride                  = thr->out_pitch >> 1;
    unsigned width                     = thr->width;
    unsigned height                    = thr->height;
 
@@ -475,7 +475,7 @@ static void picoscale_256x_320x240_work_cb_rgb565(void *data, void *thread_data)
          /* The above scaling function produces an output
           * image 239 pixels high
           * > Last row must be zeroed out */
-         memset(output + (239 * out_stride), 0, sizeof(uint16_t) * out_stride);
+         memset(output + (239 * out_stride), 0, 320 * sizeof(*output));
          return;
       }
    }
@@ -483,9 +483,8 @@ static void picoscale_256x_320x240_work_cb_rgb565(void *data, void *thread_data)
    /* Input buffer is of dimensions that cannot be upscaled
     * > Simply copy input to output */
 
-   /* If source and destination buffers have the
-    * same pitch, perform fast copy of raw pixel data */
-   if (in_stride == out_stride)
+   /* Tightly packed input and output can be copied in one pass. */
+   if (in_stride == width && out_stride == width)
       memcpy(output, input, thr->out_pitch * height);
    else
    {
