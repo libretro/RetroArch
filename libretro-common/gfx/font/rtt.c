@@ -133,7 +133,7 @@ static uint32_t rtt__find_table(const rtt_font_t *f, uint32_t fontstart,
    return 0;
 }
 
-static void rtt__select_cmap(rtt_font_t *f, uint32_t cmap, uint32_t cmap_len)
+static void rtt__select_cmap(rtt_font_t *f, uint32_t cmap, uint32_t cmap_len, int byte_encoding)
 {
    uint32_t ntab = rtt__u16(f, cmap + 2);
    uint32_t best = 0;
@@ -155,6 +155,8 @@ static void rtt__select_cmap(rtt_font_t *f, uint32_t cmap, uint32_t cmap_len)
       else if (plat == 3 && enc == 1)  rank = 3; /* Windows BMP      */
       else if (plat == 0)              rank = 2; /* Unicode platform */
       else if (plat == 3 && enc == 0)  rank = 1; /* Windows symbol   */
+
+      if (byte_encoding && plat == 1 && enc == 0) rank = 5;
 
       if (rank > best_rank)
       {
@@ -410,6 +412,42 @@ int rtt_init_cff(rtt_font_t *f, const uint8_t *data, size_t size,
    return 1;
 }
 
+/* Resolve a subset-specific PostScript glyph name from a CFF String INDEX. */
+unsigned rtt_cff_named_glyph(const rtt_font_t *f,const char *name,size_t length)
+{
+   rtt_cff_index_t index,dicts;
+   uint32_t pos,top,bytes,i,end=f->cff_len,glyph=1,sid;
+   double location;
+   unsigned format;
+   if (!f->is_cff || !length || f->cff) return 0;
+   pos=rtt__cff_index(f,f->data[2],end,&index);
+   if (!pos || !(pos=rtt__cff_index(f,pos,end,&dicts)) ||
+       !rtt__cff_index(f,pos,end,&index) || !rtt__cff_item(f,&dicts,0,&top,&bytes) ||
+       rtt__cff_dict(f,top,top+bytes,15,&location,1)!=1 || location<3 || location>=end) return 0;
+   for (i=0;i<index.count;i++)
+   {
+      uint32_t start,n;
+      if (!rtt__cff_item(f,&index,i,&start,&n)) return 0;
+      if (n==length && !memcmp(f->data+start,name,n)) break;
+   }
+   if (i==index.count) return 0;
+   sid=391+i;
+   pos=(uint32_t)location;
+   format=f->data[pos++];
+   if (format>2) return 0;
+   while (glyph<(unsigned)f->num_glyphs && end-pos>=2+format)
+   {
+      unsigned first=rtt__u16(f,pos),n=1;
+      pos+=2;
+      if (format==1) n+=f->data[pos++];
+      if (format==2) { n+=rtt__u16(f,pos); pos+=2; }
+      if (n>(unsigned)f->num_glyphs-glyph) return 0;
+      if (sid>=first && sid-first<n) return glyph+sid-first;
+      glyph+=n;
+   }
+   return 0;
+}
+
 /* The local subroutines for glyph @gi. */
 static void rtt__cff_glyph_subrs(const rtt_font_t *f, int gi,
       rtt_cff_index_t *subrs)
@@ -505,7 +543,7 @@ static int rtt_init_face(rtt_font_t *f, const uint8_t *data, size_t size,
    if (f->units_per_em <= 0 || f->num_glyphs <= 0)
       return 0;
 
-   if (cmap) rtt__select_cmap(f, cmap, cmap_len);
+   if (cmap) rtt__select_cmap(f, cmap, cmap_len, require_cmap==2);
    if (require_cmap && !f->cmap_sub)
       return 0;
    if (f->is_cff && !rtt__cff_init(f))
@@ -518,6 +556,11 @@ static int rtt_init_face(rtt_font_t *f, const uint8_t *data, size_t size,
 int rtt_init(rtt_font_t *f,const uint8_t *data,size_t size,int fontstart)
 {
    return rtt_init_face(f,data,size,fontstart,1);
+}
+
+int rtt_init_encoded(rtt_font_t *f,const uint8_t *data,size_t size)
+{
+   return rtt_init_face(f,data,size,0,2);
 }
 
 /* Identity CID fonts use glyph indices directly and can omit cmap. */

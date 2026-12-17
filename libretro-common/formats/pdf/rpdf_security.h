@@ -86,7 +86,7 @@ static int rpdf_unlock(rpdf_t *p,const char *ref,const char *ids)
    unsigned id,revision,bits=40,permissions,i,k;
    int size,negative;
    MD5_CTX ctx;
-   if (!ids || *ids++!='[' || !rpdf_reference(&ref,&id) || !(dict=rpdf_object(p,id))) return 0;
+   if (!ids || *ids++!='[' || !rpdf_reference(p,&ref,&id) || !(dict=rpdf_object(p,id))) return 0;
    if (!rpdf_match_name(rpdf_bounded_field(dict,"/Filter",end),"/Standard")) return 0;
    s=rpdf_bounded_field(dict,"/R",end);
    if (!s || !rpdf_number(&s,&revision) || revision<2 || revision>4) return 0;
@@ -136,6 +136,11 @@ static void rpdf_unlock_stream(const rpdf_t *p,unsigned id,char *data,size_t siz
    MD5_CTX ctx;
    uint8_t key[16],suffix[5]={(uint8_t)id,(uint8_t)(id>>8),(uint8_t)(id>>16),0,0};
    MD5_Init(&ctx); MD5_Update(&ctx,p->key,p->key_size);
+   if (p->generation)
+   {
+      suffix[3]=(uint8_t)p->generation[id];
+      suffix[4]=(uint8_t)(p->generation[id]>>8);
+   }
    MD5_Update(&ctx,suffix,5); MD5_Final(key,&ctx);
    rpdf_rc4((uint8_t*)data,size,key,p->key_size<11 ? p->key_size+5 : 16);
    p->decrypted[id]=1;

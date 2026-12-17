@@ -1,7 +1,31 @@
 /* PDF path coordinates are kept in device pixels, in bottom-up order. */
 struct rpdf_point { double x, y; };
 struct rpdf_edge { struct rpdf_point a, b; int implicit; };
-struct rpdf_clip { int left,bottom,right,top; };
+struct rpdf_clip_mask {
+   struct rpdf_clip_mask *parent;
+   int left,bottom,stride;
+   size_t total;
+   uint8_t bits[1];
+};
+struct rpdf_clip { int left,bottom,right,top; struct rpdf_clip_mask *mask; };
+
+static int rpdf_inside_clip(const struct rpdf_clip *clip,int x,int y)
+{
+   const struct rpdf_clip_mask *m=clip->mask;
+   if (!m) return 1;
+   x-=m->left;
+   return m->bits[(y-m->bottom)*m->stride+x/8] & (1u<<(x&7));
+}
+
+static void rpdf_release_clips(struct rpdf_clip_mask **head,struct rpdf_clip_mask *keep)
+{
+   while (*head!=keep)
+   {
+      struct rpdf_clip_mask *old=*head;
+      *head=old->parent;
+      free(old);
+   }
+}
 struct rpdf_path {
    struct rpdf_edge *edges;
    unsigned count,capacity;
@@ -92,6 +116,62 @@ static void rpdf_path_bounds(const struct rpdf_path *path,struct rpdf_clip *clip
    clip->top=rpdf_bound(ceil(t),clip->bottom,clip->top);
 }
 
+static void rpdf_crossings(const struct rpdf_path *path,struct rpdf_clip clip,double scan,int *delta)
+{
+   unsigned i;
+   memset(delta,0,(clip.right-clip.left+1)*sizeof(*delta));
+   for (i=0;i<path->count;i++)
+   {
+      const struct rpdf_edge *edge=path->edges+i;
+      if ((edge->a.y>scan)!=(edge->b.y>scan))
+      {
+         double at=edge->a.x+(scan-edge->a.y)*(edge->b.x-edge->a.x)/(edge->b.y-edge->a.y);
+         int k=rpdf_bound(ceil(at-0.5),clip.left,clip.right);
+         delta[k-clip.left]+=edge->b.y>edge->a.y ? 1 : -1;
+      }
+   }
+}
+
+static int rpdf_intersect_clip(const struct rpdf_path *path,struct rpdf_clip *clip,
+      int even_odd,struct rpdf_clip_mask **head)
+{
+   struct rpdf_clip_mask *m;
+   int x,y,stride,*delta;
+   size_t bytes;
+   unsigned i;
+   int rectangle=path->count==4;
+   rpdf_path_bounds(path,clip);
+   if (clip->right<=clip->left || clip->top<=clip->bottom) return 1;
+   for (i=0;rectangle && i<4;i++)
+      if (path->edges[i].a.x!=path->edges[i].b.x && path->edges[i].a.y!=path->edges[i].b.y)
+         rectangle=0;
+   if (rectangle) return 1;
+   stride=(clip->right-clip->left+7)/8;
+   bytes=(size_t)stride*(clip->top-clip->bottom)+sizeof(*m);
+   if (bytes+(*head ? (*head)->total : 0)>64u*1024*1024) return 0;
+   m=(struct rpdf_clip_mask*)calloc(1,bytes);
+   delta=(int*)malloc((clip->right-clip->left+1)*sizeof(*delta));
+   if (!m || !delta) { free(m); free(delta); return 0; }
+   m->parent=*head;
+   m->total=bytes+(*head ? (*head)->total : 0);
+   m->stride=stride; m->left=clip->left; m->bottom=clip->bottom;
+   for (y=clip->bottom;y<clip->top;y++)
+   {
+      int winding=0;
+      uint8_t *row=m->bits+(y-clip->bottom)*stride;
+      rpdf_crossings(path,*clip,y+0.5,delta);
+      for (x=0;x<clip->right-clip->left;x++)
+      {
+         winding+=delta[x];
+         if ((even_odd ? winding%2 : winding) && rpdf_inside_clip(clip,x+clip->left,y))
+            row[x/8]|=1u<<(x&7);
+      }
+   }
+   free(delta);
+   clip->mask=*head=m;
+   return 1;
+}
+
 static int rpdf_fill_path(const struct rpdf_path *path,struct rpdf_clip clip,
       uint32_t *pixels,unsigned width,unsigned height,uint32_t color,
       unsigned alpha,int mode,int even_odd)
@@ -105,23 +185,12 @@ static int rpdf_fill_path(const struct rpdf_path *path,struct rpdf_clip clip,
    {
       double scan=y+0.5;
       int winding=0;
-      unsigned i;
       uint32_t *row=pixels+(height-1-y)*width;
-      memset(delta,0,(clip.right-clip.left+1)*sizeof(*delta));
-      for (i=0;i<path->count;i++)
-      {
-         const struct rpdf_edge *edge=path->edges+i;
-         if ((edge->a.y>scan)!=(edge->b.y>scan))
-         {
-            double at=edge->a.x+(scan-edge->a.y)*(edge->b.x-edge->a.x)/(edge->b.y-edge->a.y);
-            int k=rpdf_bound(ceil(at-0.5),clip.left,clip.right);
-            delta[k-clip.left]+=edge->b.y>edge->a.y ? 1 : -1;
-         }
-      }
+      rpdf_crossings(path,clip,scan,delta);
       for (x=clip.left;x<clip.right;x++)
       {
          winding+=delta[x-clip.left];
-         if (even_odd ? winding%2 : winding)
+         if ((even_odd ? winding%2 : winding) && rpdf_inside_clip(&clip,x,y))
             row[x]=rpdf_blend(row[x],color,alpha,mode);
       }
    }
@@ -169,7 +238,7 @@ static void rpdf_stroke_path(const struct rpdf_path *path,struct rpdf_clip clip,
             if (t<0) t=0;
             if (t>1) t=1;
             ex=x+0.5-a.x-t*dx; ey=y+0.5-a.y-t*dy;
-            if (ex*ex+ey*ey<=radius*radius)
+            if (ex*ex+ey*ey<=radius*radius && rpdf_inside_clip(&clip,x,y))
             {
                uint32_t *pixel=pixels+(height-1-y)*width+x;
                *pixel=rpdf_blend(*pixel,gradient->count ? rpdf_radial_color(gradient,x+0.5,y+0.5) : color,alpha,mode);
