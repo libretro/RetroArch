@@ -1326,10 +1326,15 @@ bool gfx_thumbnail_match_index_add_types(gfx_thumbnail_match_index_t *idx,
    p = idx->parse;
    r = &idx->recs[idx->count];
    gtm_parse_stem(p, name, stem_len);
-   if (     !(r->name  = gtm_pool_add(idx, name, len))
-         || !(r->key   = gtm_pool_add(idx, p->key, p->key_len))
-         || !(r->loose = gtm_pool_add(idx, p->loose, p->loose_len))
-         || !(r->ident = p->ident_len
+   if (     !(r->name = gtm_pool_add(idx, name, len))
+         || !(r->key  = gtm_pool_add(idx, p->key, p->key_len)))
+      return false;
+   /* Both orders borrow immutable pool strings. Compare the full keys,
+    * including tags, and retain their independent title lengths. */
+   r->loose = p->loose_len == p->key_len
+         && !memcmp(p->loose, p->key, p->key_len)
+         ? r->key : gtm_pool_add(idx, p->loose, p->loose_len);
+   if (!r->loose || !(r->ident = p->ident_len
             ? gtm_pool_add(idx, p->ident, p->ident_len) : ""))
       return false;
    gtm_record_metadata(r, p, stem_len, ext, types);

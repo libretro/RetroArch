@@ -362,6 +362,21 @@ static void test_single(void)
          failures++;
          return;
       }
+      if (idx->count)
+      {
+         const struct gtm_rec *r = idx->recs;
+         const struct gtm_parse *p = idx->parse;
+         bool shared = !strcmp(p->key, p->loose);
+         size_t used = strlen(names[i]) + 1 + p->key_len + 1
+               + (shared ? 0 : p->loose_len + 1)
+               + (p->ident_len ? p->ident_len + 1 : 0);
+         if ((r->key == r->loose) != shared || idx->pool->used != used
+               || strcmp(r->key, p->key) || strcmp(r->loose, p->loose))
+         {
+            printf("[FAIL] pooled matching keys for %s\n", names[i]);
+            failures++;
+         }
+      }
       if (gfx_thumbnail_match_index_finalize_step(idx) || !idx->finalized
             || idx->scratch || idx->parse || idx->names
             || (idx->count && (idx->by_loose != &idx->order.single
