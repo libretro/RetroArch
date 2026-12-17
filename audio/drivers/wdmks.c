@@ -1812,7 +1812,6 @@ typedef struct
    unsigned        ac3_channels;
    unsigned        ac3_kbps;
    size_t          ac3_frame_size;
-   uint8_t         ac3_frame[RAC3_MAX_FRAME_BYTES];
    /* What is left of a burst the pin took only part of.  A burst is
     * one frame to the receiver and has to go out whole. */
    size_t          ac3_burst_len;
@@ -2976,12 +2975,13 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
 
          if (w->ac3_in_frames == 1536)
          {
+            uint8_t *frame = burst + 1536 * w->ac3_frame_size;
             size_t  n = rac3_encode_frame(w->ac3, pcm,
-                  w->ac3_frame, sizeof(w->ac3_frame));
+                  frame, rac3_encoder_frame_bytes(w->ac3));
             wdmks_packet_t *p = &w->packets[w->next];
             bool direct = w->packet_bytes >= IEC61937_AC3_BURST_BYTES
                   && wdmks_packet_done(w, p);
-            size_t  b = n ? iec61937_wrap_ac3(w->ac3_frame, n, 0,
+            size_t  b = n ? iec61937_wrap_ac3(frame, n, 0,
                   direct ? p->data : burst, IEC61937_AC3_BURST_BYTES) : 0;
             ssize_t written;
 
@@ -3822,8 +3822,10 @@ static void *wdmks_init(const char *device, unsigned rate,
       w->ac3            = rac3_encoder_new(w->stream.fmt.rate, enc_layout,
             w->ac3_kbps);
       w->ac3_frame_size = (size_t)w->ac3_channels * sizeof(float);
-      w->ac3_in         = (float*)calloc((size_t)1536 * w->ac3_channels,
-            sizeof(float));
+      /* Keep the encoder output immediately after the gathered PCM. */
+      if (w->ac3)
+         w->ac3_in = (float*)malloc(1536 * w->ac3_frame_size
+               + rac3_encoder_frame_bytes(w->ac3));
       if (!w->ac3 || !w->ac3_in)
       {
          RARCH_ERR("[WDM-KS] The AC-3 encoder would not start.\n");

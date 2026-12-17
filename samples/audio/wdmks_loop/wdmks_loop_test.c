@@ -1264,7 +1264,7 @@ static void run_ac3_packets(void)
 {
    wdmks_t w;
    float pcm[1536 * 2] = {0};
-   float gather[1536 * 2];
+   float gather[1536 * 2 + RAC3_MAX_FRAME_BYTES / sizeof(float)];
    uint8_t expected[IEC61937_AC3_BURST_BYTES];
    uint8_t packets[2][IEC61937_AC3_BURST_BYTES];
    size_t half = sizeof(expected) / 2;
