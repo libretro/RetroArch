@@ -5083,6 +5083,7 @@ static void ropus_mdct_backward(const float *in, float *out,
 
 #define ROPUS_RESAMPLER_ORDER_FIR_12   8
 #define ROPUS_SILK_MAX_FRAME_LEN   320   /* 20 ms at 16 kHz             */
+#define ROPUS_SILK_MAX_LPC_ORDER   16
 #define ROPUS_SILK_SHELL_LEN       16
 #define ROPUS_SILK_LTP_MEM_MS      20
 
@@ -5113,7 +5114,7 @@ typedef struct
       float   f[2 * ROPUS_MAX_CODED];
       int16_t q[2 * ROPUS_MAX_CODED];
    } bands;
-   /* SILK resamples one channel at a time before CELT starts. The
+   /* SILK finishes LPC synthesis before resampling, then CELT starts. The
     * norm and Hadamard buffers are dead when synthesis writes one
     * spectrum. */
    union
@@ -5126,6 +5127,8 @@ typedef struct
       {
          int16_t norm[2 * ROPUS_MAX_NORM], had[ROPUS_MAX_BAND];
       } q;
+      /* History followed by excitation, replaced in place by LPC output. */
+      int32_t lpc_Q14[ROPUS_SILK_MAX_LPC_ORDER + ROPUS_SILK_MAX_FRAME_LEN];
       int16_t up2[2 * ROPUS_SILK_MAX_FRAME_LEN + ROPUS_RESAMPLER_ORDER_FIR_12];
       float freq_f[960];
       int32_t freq_q[960];
@@ -8384,7 +8387,6 @@ static const int16_t ropus_NLSF_CB1_NB_MB_Wght_Q9[ 320 ] = {
      2793, 3160, 2726, 2553, 2846, 2513, 2181, 2394, 2221, 2181
 };
 
-#define ROPUS_SILK_MAX_LPC_ORDER   16
 #define ROPUS_SILK_MAX_NB_SUBFR    4
 #define ROPUS_SILK_MAX_FRAMES      3
 #define ROPUS_SILK_MAX_SHELL_BLOCKS 24   /* 320/16 + headroom (12kHz)   */
@@ -8472,8 +8474,7 @@ typedef struct
    /* synthesis state */
    /* Rewhitening at subframe two appends the first 10 ms to history. */
    int16_t outBuf[(ROPUS_SILK_LTP_MEM_MS + 10) * 16];
-   /* History followed by excitation, replaced in place by LPC output. */
-   int32_t lpc_Q14[ROPUS_SILK_MAX_LPC_ORDER + ROPUS_SILK_MAX_FRAME_LEN];
+   int32_t lpc_Q14[ROPUS_SILK_MAX_LPC_ORDER];
 } ropus_silk_state;
 
 /* silk decode_indices (silk/decode_indices.c) */
@@ -9359,19 +9360,19 @@ static const int16_t ropus_quant_offsets_Q10[2][2] =
 /* silk_decode_core (decode_core.c), no-loss path.                      */
 static void ropus_silk_decode_core(ropus_silk_state *st, ropus_silk_ctrl *ctrl,
       int16_t *xq, const int16_t *pulses, int32_t *prev_gain_Q16,
-      int16_t *sLTP, int32_t *sLTP_Q15)
+      int16_t *sLTP, int32_t *sLTP_Q15, int32_t *sLPC_Q14)
 {
    int i, k, lag = 0, start_idx, sLTP_buf_idx;
    int NLSF_interpolation_flag, signalType;
    const int16_t *A_Q12;
    int16_t *B_Q14;
    int16_t *pxq;
-   int32_t *sLPC_Q14 = st->lpc_Q14;
    int32_t *res_Q14 = sLPC_Q14 + ROPUS_SILK_MAX_LPC_ORDER;
    int32_t LTP_pred_Q13, LPC_pred_Q10, Gain_Q10;
    int32_t inv_gain_Q31, gain_adj_Q16, rand_seed, offset_Q10;
    int32_t *pred_lag_ptr;
 
+   memcpy(sLPC_Q14, st->lpc_Q14, sizeof(st->lpc_Q14));
    offset_Q10 = ropus_quant_offsets_Q10[st->indices.signalType >> 1]
       [(int)st->indices.quantOffsetType];
    NLSF_interpolation_flag = st->indices.NLSFInterpCoef_Q2 < 4 ? 1 : 0;
@@ -9521,8 +9522,7 @@ static void ropus_silk_decode_core(ropus_silk_state *st, ropus_silk_ctrl *ctrl,
       res_Q14 += st->subfr_length;
       pxq += st->subfr_length;
    }
-   memcpy(st->lpc_Q14, sLPC_Q14,
-      ROPUS_SILK_MAX_LPC_ORDER * sizeof(int32_t));
+   memcpy(st->lpc_Q14, sLPC_Q14, sizeof(st->lpc_Q14));
 }
 
 /* ==================================================================== */
@@ -9828,11 +9828,12 @@ static void ropus_silk2_init(ropus_silk2 *s)
 }
 
 static void ropus_silk2_decode_frame_ch(ropus_silk2 *s,
-      ropus_silk_scratch *work, int n,
+      ropus_frame_scratch *scr, int n,
       ropus_ec *dec, int16_t *pOut, int condCoding)
 {
    ropus_silk_state *st = &s->ch[n];
    ropus_silk_ctrl ctrl;
+   ropus_silk_scratch *work = &scr->bands.silk;
    int16_t *pulses = work->pulses;
    int mv_len;
    memset(&ctrl, 0, sizeof ctrl);
@@ -9841,7 +9842,7 @@ static void ropus_silk2_decode_frame_ch(ropus_silk2 *s,
       st->indices.quantOffsetType, st->frame_length);
    ropus_silk_decode_parameters(st, &ctrl, condCoding);
    ropus_silk_decode_core(st, &ctrl, pOut, pulses, &s->prev_gain_Q16[n],
-      work->sLTP, work->sLTP_Q15);
+      work->sLTP, work->sLTP_Q15, scr->stage.lpc_Q14);
    st->prevSignalType = st->indices.signalType;
    st->first_frame_after_reset = 0;
    mv_len = st->ltp_mem_length - st->frame_length;
@@ -9914,7 +9915,7 @@ static int ropus_silk2_decode(ropus_silk2 *s, ropus_frame_scratch *scr,
       if (decode_only_middle == 0 && s->prev_decode_only_middle == 1)
       {
          memset(s->ch[1].outBuf, 0, sizeof(s->ch[1].outBuf));
-         memset(s->ch[1].lpc_Q14, 0, ROPUS_SILK_MAX_LPC_ORDER * sizeof(int32_t));
+         memset(s->ch[1].lpc_Q14, 0, sizeof(s->ch[1].lpc_Q14));
          s->ch[1].lagPrev = 100;
          s->ch[1].LastGainIndex = 10;
          s->ch[1].prevSignalType = 0;
@@ -9935,7 +9936,7 @@ static int ropus_silk2_decode(ropus_silk2 *s, ropus_frame_scratch *scr,
             condCoding = 1;   /* CODE_INDEPENDENTLY_NO_LTP_SCALING     */
          else
             condCoding = 2;
-         ropus_silk2_decode_frame_ch(s, work, n, dec, &buf[n][2], condCoding);
+         ropus_silk2_decode_frame_ch(s, scr, n, dec, &buf[n][2], condCoding);
       }
       else
          memset(&buf[n][2], 0, frame_length * sizeof(int16_t));
