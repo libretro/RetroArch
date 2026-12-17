@@ -7,7 +7,7 @@ typedef struct menu_tile
    size_t index;
    int64_t duration_us;
    uint64_t bytes;
-   bool folder, poster, parent, movie;
+   bool folder, poster, parent, movie, music;
 } menu_tile_t;
 
 typedef struct menu_tile_page
@@ -489,6 +489,7 @@ bool menu_tiles_update(unsigned dims, bool blocked)
          tile->duration_us = 0;
          tile->bytes = 0;
          tile->parent = type == FILE_TYPE_PARENT_DIRECTORY;
+         tile->music = type == FILE_TYPE_MUSIC;
          tile->folder = type == FILE_TYPE_DIRECTORY || tile->parent;
          format = tile->folder ? IMAGE_TYPE_NONE : image_texture_get_type(name);
          tile->movie = type == FILE_TYPE_MOVIE || format == IMAGE_TYPE_WEBM
@@ -767,6 +768,19 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
       {
          menu_tile_rect(info,x,top+size/8,size*2/5,size/5,0xD89D26);
          menu_tile_rect(info,x,top+size/4,size,size*5/8,0xFFD570);
+      }
+      else if (tile->music)
+      {
+         /* Beamed notes use the same batched rectangles as folders. */
+         int d = MAX(1, size/14);
+         int left = x + (size-11*d)/2;
+         int y0 = top + (size-11*d)/2;
+         unsigned ink = 0xC4B5FD;
+         menu_tile_rect(info,left+3*d,y0,8*d,2*d,ink);
+         menu_tile_rect(info,left+3*d,y0+2*d,2*d,6*d,ink);
+         menu_tile_rect(info,left+9*d,y0+2*d,2*d,5*d,ink);
+         menu_tile_rect(info,left,y0+8*d,5*d,3*d,ink);
+         menu_tile_rect(info,left+6*d,y0+7*d,5*d,3*d,ink);
       }
       else if (retro_atomic_load_acquire_int(&tiles_art[slot].status) == GFX_THUMBNAIL_STATUS_AVAILABLE)
          gfx_thumbnail_draw(info->userdata,info->dims,&tiles_art[slot],stacked ? tx : x,top,
