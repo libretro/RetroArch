@@ -67,12 +67,18 @@ retro_time_t      test_mark_to_usec(retro_perf_tick_t span);
 /* A packet goes to a device that takes it at once. */
 static unsigned ioctl_calls;
 static bool report_zero_position;
+static LPOVERLAPPED rejected_submission;
 static BOOL test_ioctl(HANDLE h, DWORD code, LPVOID in, DWORD in_size,
       LPVOID out, DWORD out_size, LPDWORD returned, LPOVERLAPPED ov)
 {
    (void)h; (void)code; (void)in; (void)in_size;
    (void)out; (void)out_size; (void)returned; (void)ov;
    ioctl_calls++;
+   if (ov && ov == rejected_submission)
+   {
+      SetLastError(ERROR_DEVICE_NOT_CONNECTED);
+      return FALSE;
+   }
    if (report_zero_position && out && returned && !ov)
    {
       memset(out, 0, out_size);
@@ -1831,7 +1837,7 @@ static void run_mono_ac3_packets(bool blocking)
    rac3_encoder_free(w.ac3);
 }
 
-static void run_ac3_multiblock_write(void)
+static void run_ac3_multiblock_write(bool reject_submit)
 {
    wdmks_t w = {0};
    float pcm[3][1536], gather[1536 + RAC3_MAX_FRAME_BYTES / sizeof(float)];
@@ -1873,14 +1879,18 @@ static void run_ac3_multiblock_write(void)
                "submitted packet matches the uninterrupted encoder sequence");
       }
       w.next = 0;
-      w.packets[1].pending = true;
-      packet_result = ERROR_OPERATION_ABORTED;
+      w.packets[1].pending = !reject_submit;
+      if (reject_submit)
+         rejected_submission = &w.packets[1].overlapped;
+      else
+         packet_result = ERROR_OPERATION_ABORTED;
       check(wdmks_write(&w, pcm[0], sizeof(float)) == sizeof(float),
             "one input sample is accepted before the multi-block write");
       check(wdmks_write(&w, (const uint8_t*)pcm + sizeof(float),
                sizeof(pcm) - sizeof(float)) == sizeof(pcm[0]) - sizeof(float)
-            && w.next == 1 && w.packets[1].pending,
+            && w.next == 1 && w.packets[1].pending == !reject_submit,
             "fatal second packet counts only newly accepted PCM from the first burst");
+      rejected_submission = NULL;
       check(wdmks_write(&w, pcm[1], sizeof(pcm[1])) == -1,
             "next write reports the dead AC-3 stream");
       packet_result = ERROR_IO_INCOMPLETE;
@@ -1910,7 +1920,8 @@ int main(void)
    run_packet_wait_wrap();
    run_render_packet_sizes();
    run_ac3_packets();
-   run_ac3_multiblock_write();
+   run_ac3_multiblock_write(false);
+   run_ac3_multiblock_write(true);
    run_mono_ac3_packets(false);
    run_mono_ac3_packets(true);
    run_capture_loop();
