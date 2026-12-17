@@ -616,10 +616,13 @@ static bool pl_thumb_match_anchor(pl_thumb_match_t *m,
       pl_thumb_match_entry_t *e, const char *db_name)
 {
    unsigned i;
-   const char *bar = strchr(e->crc32, '|');
+   const char *bar;
 
-   if (     !bar || !db_name || !*m->dir_database || strchr(db_name, '|')
-         || !m->system_art[e->system])
+   if (!db_name || !*m->dir_database || !m->system_art[e->system])
+      return true;
+   bar = strchr(e->crc32, '|');
+   /* The cached name already passed the single-database check. */
+   if (!bar || (db_name != m->last_db_name && strchr(db_name, '|')))
       return true;
    if (string_is_equal(bar + 1, "crc"))
    {
@@ -906,6 +909,7 @@ static void pl_thumb_match_key(pl_thumb_match_t *m)
    {
       if (m->explicit_db && string_is_equal(db_name, m->explicit_db))
       {
+         db_name = m->explicit_db;
          i = m->explicit_system;
          goto system_ready;
       }
