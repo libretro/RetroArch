@@ -861,10 +861,10 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
       audio_layout_expand(out, 8, in, fin, 6, 4, frames, 0);
       return;
    }
-   if (out_layout == AUDIO_LAYOUT_STEREO &&
+   if ((out_layout & ~AUDIO_SPEAKER_LOW_FREQUENCY) == AUDIO_LAYOUT_STEREO &&
          (in_layout & ~AUDIO_SPEAKER_LOW_FREQUENCY) == (AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_FRONT_CENTER))
    {
-      for (f = 0; f < frames; f++, out += 2)
+      for (f = 0; f < frames; f++, out += oc)
       {
          size_t i = f * ic;
          int32_t center = fin ? audio_float_to_s16_sat(fin[i + 2]) : in[i + 2];
@@ -874,6 +874,8 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
             int32_t front = center + (fin ? audio_float_to_s16_sat(fin[i + k]) : in[i + k]);
             out[k] = (int16_t)(front > 32767 ? 32767 : front < -32768 ? -32768 : front);
          }
+         if (oc == 3)
+            out[2] = ic == 3 ? 0 : (fin ? (int16_t)audio_float_to_s16_sat(fin[i + 3]) : in[i + 3]);
       }
       return;
    }
