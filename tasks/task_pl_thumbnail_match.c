@@ -150,6 +150,8 @@ typedef struct pl_thumb_match
    playlist_lend_t *lend;
    pl_thumb_match_entry_t *entries;
    char **systems;
+   const char *collection_db; /* Borrowed from playlist_config.path once resolved */
+   unsigned collection_system;
    pl_thumb_match_core_t *cores;
    struct RDIR *dir;
    gfx_thumbnail_match_index_t *index;
@@ -260,7 +262,7 @@ static void pl_thumb_match_drop_rdbs(pl_thumb_match_t *m)
    free(m->rdbs);
    m->rdbs       = NULL;
    m->rdb_count  = 0;
-   free(m->want);
+   free((void*)m->want);
    m->want       = NULL;
    m->want_count = 0;
    free(m->system_art);
@@ -875,6 +877,7 @@ static void pl_thumb_match_key(pl_thumb_match_t *m)
    pl_thumb_match_entry_t *e;
    const char *db_name             = NULL;
    const playlist_lend_row_t *entry;
+   bool use_collection;
 
    if (m->pos >= m->lend->count)
    {
@@ -883,7 +886,8 @@ static void pl_thumb_match_key(pl_thumb_match_t *m)
       m->status     = PL_THUMB_MATCH_LIST;
 #ifdef HAVE_LIBRETRODB
       if (m->want_count)
-         pl_thumb_match_sort_begin(m, m->want, m->want_count,
+         /* The pointer array is mutable. Its borrowed anchors are const. */
+         pl_thumb_match_sort_begin(m, (void*)m->want, m->want_count,
                sizeof(*m->want), pl_thumb_match_want_cmp,
                PL_THUMB_MATCH_WANT_SORT);
       else
@@ -894,10 +898,17 @@ static void pl_thumb_match_key(pl_thumb_match_t *m)
    entry = &m->lend->rows[m->pos++];
    if (string_is_empty(entry->path))
       return;
+   use_collection = string_is_empty(entry->db_name)
+         && (m->flags & PL_THUMB_MATCH_FLAG_COLLECTION);
+   if (use_collection && m->collection_db)
+   {
+      db_name = m->collection_db;
+      i       = m->collection_system;
+      goto system_ready;
+   }
    /* As in the menu (gfx_thumbnail_get_content_dir), a core that names
     * no database leaves the content's folder name. */
-   if (     string_is_empty(entry->db_name)
-         && !(m->flags & PL_THUMB_MATCH_FLAG_COLLECTION))
+   if (!use_collection && string_is_empty(entry->db_name))
    {
       const pl_thumb_match_core_t *core =
          pl_thumb_match_core(m, entry->core_path);
@@ -913,7 +924,7 @@ static void pl_thumb_match_key(pl_thumb_match_t *m)
    {
       /* As playlist_get_db_name(): a collection's own name stands in;
        * history and favourites took the cores' above */
-      db_name = string_is_empty(entry->db_name)
+      db_name = use_collection
          ? path_basename_nocompression(m->playlist_config.path)
          : entry->db_name;
       if (!gfx_thumbnail_system_name(m->name, sizeof(m->name), db_name))
@@ -945,6 +956,12 @@ static void pl_thumb_match_key(pl_thumb_match_t *m)
          return;
       m->systems[m->system_count++] = copy;
    }
+   if (use_collection)
+   {
+      m->collection_db     = db_name;
+      m->collection_system = i;
+   }
+system_ready:
    e         = &m->entries[m->entry_count++];
    e->path   = entry->path;
    e->label  = string_is_empty(entry->label) ? NULL : entry->label;

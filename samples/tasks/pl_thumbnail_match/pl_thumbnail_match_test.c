@@ -3681,9 +3681,49 @@ static void lane_cache_lend(void)
    pl_thumb_match_free(m);
 }
 
+static void lane_collection_system(void)
+{
+   pl_thumb_match_t *m = (pl_thumb_match_t*)calloc(1, sizeof(*m));
+   playlist_lend_row_t rows[4] = {0};
+   playlist_lend_t lend = {0};
+   pl_thumb_match_entry_t entries[4] = {0};
+   size_t i;
+   CHECK(m != NULL, "collection matcher allocation");
+   if (!m)
+      return;
+   playlist_config_set_path(&m->playlist_config, "lists/MAME 2003.lpl");
+   m->flags   = PL_THUMB_MATCH_FLAG_COLLECTION;
+   m->entries = entries;
+   m->lend    = &lend;
+   lend.rows  = rows;
+   lend.count = 4;
+   rows[0].db_name = "Other.rdb";
+   rows[2].db_name = "Third.rdb";
+   rows[3].db_name = "";
+   for (i = 0; i < lend.count; i++)
+   {
+      rows[i].path = "game.zip";
+      pl_thumb_match_key(m);
+   }
+   CHECK(m->system_count == 3 && m->entry_count == 4
+         && entries[0].system == 0 && entries[1].system == 1
+         && entries[2].system == 2 && entries[3].system == 1
+         && string_is_equal(m->systems[1], "MAME")
+         && string_is_equal(m->collection_db, "MAME 2003.lpl"),
+         "collection fallback survives explicit systems");
+   for (i = 0; i < m->system_count; i++)
+      free(m->systems[i]);
+   free(m->systems);
+#ifdef HAVE_LIBRETRODB
+   free(m->system_art);
+#endif
+   free(m);
+}
+
 int main(void)
 {
    shim_vfs();
+   lane_collection_system();
    lane_cache_lend();
    lane_names();
    lane_table();
