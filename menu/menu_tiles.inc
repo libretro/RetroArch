@@ -604,9 +604,56 @@ static void menu_tile_label(video_frame_info_t *info, const font_data_t *font,
          scale,false,0.0f,false);
 }
 
+/* Render-thread only. Offsets refer to the current snapshot's UTF-8
+ * names and are discarded whenever a new page or font arrives. */
+typedef struct menu_tile_lines
+{
+   uint16_t split, tail, keep;
+   bool wrapped, clipped;
+} menu_tile_lines_t;
+
+static void menu_tile_measure(menu_tile_lines_t *lines, const menu_tile_t *tile,
+      const font_data_t *font, int width, float scale)
+{
+   const char *name = tile->name;
+   size_t len = strlen(name);
+   size_t split, cut;
+   lines->wrapped = font_driver_get_message_width((void*)font,name,len,scale) > width;
+   if (!lines->wrapped)
+      return;
+   split = menu_tile_fit(font,name,len,width,scale);
+   cut = split;
+   /* Prefer a nearby separator. Keep the extension together. */
+   while (cut > split/3 && !strchr(" _-",name[cut-1])) cut--;
+   if (cut > split/3 && (cut > split/2 ||
+         font_driver_get_message_width((void*)font,name+cut,len-cut,scale) <= width))
+      split = cut;
+   else if (!tile->folder)
+   {
+      const char *dot = strrchr(name,'.');
+      if (dot && (size_t)(dot-name) > split/2 && dot <= name+split)
+         split = dot-name;
+   }
+   lines->split = (uint16_t)split;
+   while (name[split] == ' ') split++;
+   lines->tail = (uint16_t)split;
+   name += split;
+   len -= split;
+   lines->clipped = font_driver_get_message_width((void*)font,name,len,scale) > width;
+   if (lines->clipped)
+   {
+      int space = width - font_driver_get_message_width((void*)font,"...",3,scale);
+      lines->keep = (uint16_t)menu_tile_fit(font,name,len,space,scale);
+   }
+}
+
 bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
       uintptr_t cursor, float cursor_size)
 {
+   static menu_tile_lines_t lines[MENU_TILES_MAX];
+   static const font_data_t *last_font;
+   static float last_scale;
+   static bool measure;
    unsigned i;
    int w = VIDEO_SCALE_W(info->dims), h = VIDEO_SCALE_H(info->dims);
    int u, cw, rh, pad;
@@ -626,6 +673,7 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
          {
             tiles_view = tiles_pending;
             tiles_pending_dirty = false;
+            measure = true;
          }
          else
             menu_tiles_copy_input(&tiles_view, &tiles_pending);
@@ -648,6 +696,8 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
    rh = tiles_view.height;
    pad = u/4;
    scale = u * (tiles_view.stacked ? 0.35f : 0.39f) / font->size;
+   if (last_font != font || last_scale != scale)
+      measure = true;
    menu_tiles_viewport(info, true);
    menu_tile_rect(info,0,0,w,h,0x181A1E);
    menu_tile_rect(info,0,0,w,u,0x252A31);
@@ -692,31 +742,27 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
          int baseline = stacked ? top+size+3*pad
             : y+rh/2+u/7 - (tile->bytes ? pad : 0);
          const char *name = tile->name;
-         size_t len = strlen(name);
-         if (font_driver_get_message_width((void*)font,name,len,scale) > tw)
+         const menu_tile_lines_t *line = &lines[slot];
+         if (measure)
+            menu_tile_measure(&lines[slot],tile,font,tw,scale);
+         if (line->wrapped)
          {
-            char first[sizeof(tile->name)];
-            size_t split = menu_tile_fit(font,name,len,tw,scale);
-            size_t cut = split;
-            /* Prefer a nearby separator. Keep the extension together. */
-            while (cut > split/3 && !strchr(" _-",name[cut-1])) cut--;
-            if (cut > split/3 && (cut > split/2 ||
-                  font_driver_get_message_width((void*)font,name+cut,len-cut,scale) <= tw))
-               split = cut;
-            else if (!tile->folder)
-            {
-               const char *dot = strrchr(name,'.');
-               if (dot && (size_t)(dot-name) > split/2 && dot <= name+split)
-                  split = dot-name;
-            }
-            memcpy(first,name,split);
-            first[split] = '\0';
-            gfx_display_draw_text(font,first,tx,stacked ? baseline : baseline-pad,info->dims,
+            char text[sizeof(tile->name)+3];
+            memcpy(text,name,line->split);
+            text[line->split] = '\0';
+            gfx_display_draw_text(font,text,tx,stacked ? baseline : baseline-pad,info->dims,
                   0xFFFFFFFF,TEXT_ALIGN_LEFT,scale,false,0.0f,false);
             baseline += stacked ? 2*pad : pad;
-            name += split;
-            while (*name == ' ') name++;
-            menu_tile_label(info,font,name,tx,baseline,tw,scale,0xFFFFFFFF);
+            name += line->tail;
+            if (line->clipped)
+            {
+               memcpy(text,name,line->keep);
+               memcpy(text+line->keep,"...",4);
+               name = text;
+            }
+            if (tw > 0)
+               gfx_display_draw_text(font,name,tx,baseline,info->dims,
+                     0xFFFFFFFF,TEXT_ALIGN_LEFT,scale,false,0.0f,false);
          }
          else
             gfx_display_draw_text(font,name,tx,baseline,info->dims,
@@ -733,6 +779,9 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
          }
       }
    }
+   measure = false;
+   last_font = font;
+   last_scale = scale;
    if (tiles_view.total > tiles_view.count)
    {
       size_t last = menu_tiles_last_start(&tiles_view);
