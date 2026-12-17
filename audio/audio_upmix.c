@@ -654,9 +654,10 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
       memcpy(out, in, frames * ic * sizeof(int16_t));
       return;
    }
-   if (in_layout == AUDIO_SPEAKER_FRONT_CENTER && out_layout == AUDIO_LAYOUT_STEREO)
+   if (out_layout == AUDIO_LAYOUT_STEREO && ic == 1 && !mapped &&
+         (in_layout & AUDIO_KNOWN_POSITIONS))
    {
-      /* A lone center folds into both fronts at unity. */
+      /* downmix_gains folds any lone unmatched speaker into both fronts at unity. */
       for (f = 0; f < frames; f++, out += 2)
          out[0] = out[1] = fin ? (int16_t)audio_float_to_s16_sat(fin[f]) : in[f];
       return;
