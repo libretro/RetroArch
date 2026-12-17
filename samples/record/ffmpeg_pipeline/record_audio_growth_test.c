@@ -75,8 +75,8 @@ static int conversion_growth(unsigned stage, unsigned channels, bool integer)
       const float *output = (const float*)aud.data;
       if (aud.frames != 8 || (wider && pair_calls != (channels + 1) / 2)
             || !ff->audio.float_conv || ff->audio.float_conv_frames < 8
-            || !ff->audio.resample_out || ff->audio.resample_out_frames < 24
-            || !ff->audio.fixed_conv || ff->audio.fixed_conv_frames < 24)
+            || (wider && (!ff->audio.resample_out || ff->audio.resample_out_frames < 24))
+            || (!wider && ff->audio.resample_out) || ff->audio.fixed_conv)
          failed = 1;
       else for (i = 0; i < 8 * channels; i++)
          if (output[i] != input[i] / 32768.0f) failed = 1;
@@ -236,9 +236,9 @@ int record_audio_growth_test_run(void)
    int failed = 0;
    failed |= silence_tail(0);
    failed |= silence_tail(1);
-   for (stage = 1; stage <= 3; stage++) failed |= conversion_growth(stage, 2, false);
-   for (stage = 4; stage <= 5; stage++) failed |= conversion_growth(stage, 4, false);
-   for (stage = 4; stage <= 5; stage++)
+   failed |= conversion_growth(1, 2, false);
+   for (stage = 1; stage <= 4; stage++) failed |= conversion_growth(stage, 4, false);
+   for (stage = 3; stage <= 4; stage++)
    {
       failed |= conversion_growth(stage, 1, false);
       failed |= conversion_growth(stage, 3, false);
