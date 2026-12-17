@@ -361,9 +361,10 @@ enum pix16_flags
    PIX16_FLAG_LISTS_CHANGED = (1 << 5)  /* a scan made/changed playlists */
 };
 
+#define PIX16_ART_BUCKETS 32
 struct pix16_art
 {
-   char *name;
+   struct pix16_art *next;    /* the cache key follows this struct */
    uint16_t *px;              /* converted pixels followed by the mask */
    uint8_t *mask;             /* 0 transparent, 1 opaque, 2 opaque with glint */
    unsigned w, h;             /* 0 = no file */
@@ -490,8 +491,7 @@ typedef struct
    unsigned transition;       /* PIX16_TRANSITION_* */
    unsigned background;       /* PIX16_BACKGROUND_* */
    uint16_t bg_ramp[8];       /* bg_dark .. bg_light .. near white */
-   struct pix16_art *arts;    /* system art cache */
-   size_t art_count;
+   struct pix16_art *arts[PIX16_ART_BUCKETS];
    size_t *grid_map;          /* systems grid: display order -> list index */
    size_t grid_count;
    size_t grid_cap;
@@ -3097,23 +3097,26 @@ static void pix16_draw_desc(pix16_t *pix, int x, int y, int w,
 static void pix16_art_free_all(pix16_t *pix)
 {
    size_t i;
-   for (i = 0; i < pix->art_count; i++)
+   for (i = 0; i < PIX16_ART_BUCKETS; i++)
    {
-      free(pix->arts[i].name);
-      free(pix->arts[i].px);       /* mask is in its block */
+      struct pix16_art *art = pix->arts[i];
+      while (art)
+      {
+         struct pix16_art *next = art->next;
+         free(art->px);       /* mask is in its block */
+         free(art);
+         art = next;
+      }
+      pix->arts[i] = NULL;
    }
-   free(pix->arts);
-   pix->arts      = NULL;
-   pix->art_count = 0;
 }
 
-/* Returns the (cached) art for a playlist, or NULL when there's no
- * file. Each file is tried once; results are kept until the video
- * driver changes. */
 /* A Dot-Art icon (pixel art drawn at 32x32 and scaled up to 256x256)
  * back to its own pixels, trimmed to what is drawn and scaled by the
  * largest whole number that fits the tile's icon area */
 #define PIX16_DOT 32
+/* A blank or undersized image is a cacheable miss. Only allocation
+ * failure needs a retry. */
 static bool pix16_art_from_dot_art(pix16_t *pix, struct pix16_art *art,
       struct texture_image *ti)
 {
@@ -3125,7 +3128,7 @@ static bool pix16_art_from_dot_art(pix16_t *pix, struct pix16_art *art,
    unsigned x, y, x0 = PIX16_DOT, y0 = PIX16_DOT, x1 = 0, y1 = 0, w, h;
 
    if (!bw || !bh)
-      return false;
+      return true;
    for (y = 0; y < PIX16_DOT; y++)
       for (x = 0; x < PIX16_DOT; x++)
       {
@@ -3158,7 +3161,7 @@ static bool pix16_art_from_dot_art(pix16_t *pix, struct pix16_art *art,
             y1 = y;
       }
    if (x1 < x0)
-      return false;
+      return true;
    w = x1 - x0 + 1;
    h = y1 - y0 + 1;
    /* kept at the size it was drawn: the blit fits it to the tile, so a
@@ -3184,37 +3187,47 @@ static const char *pix16_name_of(const char *playlist);
 static void pix16_order_refresh(pix16_t *pix);
 static const char *pix16_icon_of(const char *playlist);
 
+/* Tiles borrow entries until video reset. Inserting another icon must
+ * never move them. A cached entry without pixels records a miss. */
 static const struct pix16_art *pix16_art_get(pix16_t *pix,
       const char *playlist_base)
 {
    char *path;
    const char *icon;
    struct texture_image ti;
-   struct pix16_art *art, *grown;
-   size_t i, n;
+   struct pix16_art *art;
+   size_t i, n, bucket;
    bool ok;
 
    icon = pix16_icon_of(playlist_base);
    if (icon && icon[0])
       playlist_base = icon;
 
-   for (i = 0; i < pix->art_count; i++)
-      if (string_is_equal(pix->arts[i].name, playlist_base))
-         return pix->arts[i].px ? &pix->arts[i] : NULL;
+   /* System names often share a vendor prefix. Sample the middle
+    * and end too, then check the full key on collisions. */
+   n = strlen(playlist_base);
+   bucket = n ? (n * 7 + (unsigned char)playlist_base[0] * 3
+         + (unsigned char)playlist_base[n / 2] * 5
+         + (unsigned char)playlist_base[n - 1]) % PIX16_ART_BUCKETS : 0;
+   for (art = pix->arts[bucket]; art; art = art->next)
+      if (string_is_equal((const char*)(art + 1), playlist_base))
+         return art->px ? art : NULL;
 
-   grown = (struct pix16_art*)realloc(pix->arts,
-         (pix->art_count + 1) * sizeof(*pix->arts));
-   if (!grown)
+   /* The caller may reuse its label buffer immediately after lookup. */
+   if (n >= (size_t)-1 - sizeof(*art))
       return NULL;
-   pix->arts = grown;
-   art       = &pix->arts[pix->art_count++];
+   if (!(art = (struct pix16_art*)malloc(sizeof(*art) + n + 1)))
+      return NULL;
    memset(art, 0, sizeof(*art));
-   art->name = strdup(playlist_base);
+   memcpy(art + 1, playlist_base, n + 1);
 
    /* "@boot_logo": assets/pix16/boot_logo.png; a system: its icon in
     * the XMB Dot-Art theme, assets/xmb/dot-art/png/<system>.png */
    if (!(path = (char*)malloc(PATH_MAX_LENGTH)))
+   {
+      free(art);
       return NULL;
+   }
    path[0] = '\0';
    {
       settings_t *settings = config_get_ptr();
@@ -3240,7 +3253,7 @@ static const struct pix16_art *pix16_art_get(pix16_t *pix,
    if (!ok || !ti.pixels || ti.pix10 || ti.fp16)
    {
       image_texture_free(&ti);
-      return NULL;
+      goto cache;
    }
 
    if (playlist_base[0] != '@')
@@ -3273,13 +3286,13 @@ static const struct pix16_art *pix16_art_get(pix16_t *pix,
    image_texture_free(&ti);
    if (!ok)
    {
-      /* mask is in px's block */
-      free(art->px);
-      art->px    = NULL;
-      art->mask  = NULL;
+      free(art);
       return NULL;
    }
-   return art;
+cache:
+   art->next = pix->arts[bucket];
+   pix->arts[bucket] = art;
+   return art->px ? art : NULL;
 }
 
 /* Draws art centred in a box, nearest-neighbour. The art is stored at
