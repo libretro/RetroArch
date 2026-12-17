@@ -135,14 +135,29 @@ static rdvd_overlay_t *setup(void)
    rdvd_overlay_reset(o, 7);
    rdvd_overlay_palette(o, palette);
    for (i = 0; i < sizeof(base) / sizeof(base[0]); i++)
-      base[i] = 0xa5102030u;
+      base[i] = 0xa5102030u + ((i % 8 == 1 || i % 8 == 2) ? 0 : (unsigned)i);
    return o;
 }
 static void render(rdvd_overlay_t *o)
 {
+   uint32_t padded[4 * 11], source[4 * 9];
+   unsigned w, h, x, y;
    CHECK(rdvd_overlay_render(o, base, 8, output, 8, 8, 4));
    CHECK(base[9] == 0xa5102030u && base[10] == 0xa5102030u);
    CHECK(output[0] == base[0] && output[31] == base[31]);
+   /* Clip at every edge of the fixture and leave row padding intact. */
+   for (y = 0; y < 4; y++)
+      memcpy(source + 9 * y, base + 8 * y, 8 * sizeof(*source));
+   for (h = 1; h <= 4; h++)
+      for (w = 1; w <= 8; w++)
+      {
+         memset(padded, 0xcc, sizeof(padded));
+         CHECK(rdvd_overlay_render(o, source, 9, padded, 11, w, h));
+         for (y = 0; y < 4; y++)
+            for (x = 0; x < 11; x++)
+               CHECK(padded[11 * y + x] ==
+                     (x < w && y < h ? output[8 * y + x] : 0xccccccccu));
+      }
 }
 static void test_timing(void)
 {

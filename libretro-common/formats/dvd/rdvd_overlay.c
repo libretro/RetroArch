@@ -603,6 +603,24 @@ static const uint8_t *overlay_line(rdvd_overlay_t *o, unsigned y,
    return NULL;
 }
 
+/* Copy only rows outside the composited area. Navigation slots
+ * normally have tightly packed rows, including the no-overlay case. */
+static void overlay_copy_rows(const uint32_t *base, size_t base_stride,
+      uint32_t *output, size_t output_stride, unsigned width,
+      unsigned first, unsigned end)
+{
+   unsigned y;
+   if (first >= end)
+      return;
+   if (base_stride == width && output_stride == width)
+      memcpy(output + first * output_stride, base + first * base_stride,
+             (size_t)(end - first) * width * sizeof(uint32_t));
+   else
+      for (y = first; y < end; y++)
+         memcpy(output + y * output_stride, base + y * base_stride,
+                width * sizeof(uint32_t));
+}
+
 bool rdvd_overlay_render(rdvd_overlay_t *o, const uint32_t *base,
                          size_t base_stride, uint32_t *output,
                          size_t output_stride, unsigned width, unsigned height)
@@ -611,7 +629,8 @@ bool rdvd_overlay_render(rdvd_overlay_t *o, const uint32_t *base,
    rdvd_button_t button;
    rdvd_button_color_t highlight;
    rdvd_packet_t packet;
-   unsigned x, y;
+   unsigned x, y, left, right, bottom;
+   uint32_t rgb[16];
    uintptr_t base_address, output_address;
    size_t base_bytes, output_bytes;
    bool have_button = false;
@@ -630,24 +649,39 @@ bool rdvd_overlay_render(rdvd_overlay_t *o, const uint32_t *base,
        (base_address < output_address + output_bytes &&
         output_address < base_address + base_bytes))
       return false;
-   for (y = 0; y < height; y++)
-      memcpy(output + y * output_stride, base + y * base_stride,
-             width * sizeof(uint32_t));
    d = &o->display;
    if (!o->bitmap_valid || !d->shown || !d->area || !d->offsets ||
-       (!o->enabled && !d->forced && !o->hli_live))
+       (!o->enabled && !d->forced && !o->hli_live) ||
+       d->rect[0] >= width || d->rect[2] >= height)
+   {
+      overlay_copy_rows(base, base_stride, output, output_stride, width, 0, height);
       return true;
+   }
+   /* DVD rectangles are inclusive. Clip once and write each output
+    * pixel once, blending directly from the immutable base. */
+   left = d->rect[0];
+   right = d->rect[1] < width ? d->rect[1] + 1 : width;
+   bottom = d->rect[3] < height ? d->rect[3] + 1 : height;
+   overlay_copy_rows(base, base_stride, output, output_stride, width, 0, d->rect[2]);
+   for (x = 0; x < 16; x++)
+      rgb[x] = overlay_rgb(o->palette[x]);
    packet = overlay_packet(o);
    if (o->hli_live && rdvd_button_read(&packet, o->group, o->selected, &button))
       have_button = rdvd_button_color_read(&packet, button.color, o->activated,
                                            &highlight);
-   for (y = d->rect[2]; y <= d->rect[3] && y < height; y++)
+   for (y = d->rect[2]; y < bottom; y++)
    {
       unsigned count, segment = 0, color[4], alpha[4];
       const uint8_t *regions = overlay_line(o, y, &count);
+      const uint32_t *src = base + y * base_stride;
+      uint32_t *dst = output + y * output_stride;
+      if (left)
+         memcpy(dst, src, left * sizeof(*dst));
+      if (right < width)
+         memcpy(dst + right, src + right, (width - right) * sizeof(*dst));
       memcpy(color, d->color, sizeof(color));
       memcpy(alpha, d->alpha, sizeof(alpha));
-      for (x = d->rect[0]; x <= d->rect[1] && x < width; x++)
+      for (x = left; x < right; x++)
       {
          unsigned index, selected_color, selected_alpha, i;
          while (segment < count && x >= overlay_u16(regions + 6 * segment))
@@ -670,10 +704,9 @@ bool rdvd_overlay_render(rdvd_overlay_t *o, const uint32_t *base,
             selected_color = highlight.indices[index];
             selected_alpha = highlight.alpha[index];
          }
-         output[y * output_stride + x] = overlay_blend(
-             base[y * base_stride + x], overlay_rgb(o->palette[selected_color]),
-             selected_alpha);
+         dst[x] = overlay_blend(src[x], rgb[selected_color], selected_alpha);
       }
    }
+   overlay_copy_rows(base, base_stride, output, output_stride, width, bottom, height);
    return true;
 }
