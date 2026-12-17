@@ -27,6 +27,8 @@
  * the non-linear quantiser and 10-bit intra DC), each decoded whole and
  * fed one byte at a time, must give every frame, no error and no skipped
  * picture, and the same pixels as when they were checked against FFmpeg.
+ * Lent rather than written, however the bytes arrive, each gives the same
+ * frames, tags and protected pictures.
  *
  * With a stream and a reference (raw 4:2:0 frames, one per decoded
  * picture, as `ffmpeg -fps_mode passthrough -f rawvideo` writes them):
@@ -76,11 +78,32 @@ static unsigned long frame_hash(unsigned long h, const rmpeg1_video_frame_t *f)
    return h;
 }
 
+/* Stream positions handed to rmpeg1_video_protect() on each decoder the
+ * helpers below make, and what it counted when they freed it */
+static uint64_t prot_first[8], prot_end[8];
+static unsigned prot_n;
+static uint32_t prot_counted;
+
+static rmpeg1_video_t *decoder_init(void)
+{
+   rmpeg1_video_t *v = rmpeg1_video_init();
+   unsigned        i;
+   for (i = 0; v && i < prot_n; i++)
+      rmpeg1_video_protect(v, prot_first[i], prot_end[i]);
+   return v;
+}
+
+static void decoder_free(rmpeg1_video_t *v)
+{
+   prot_counted = rmpeg1_video_protected_i(v);
+   rmpeg1_video_free(v);
+}
+
 /* The stream fed @chunk bytes at a time; its frames' hash */
 static unsigned long decode_all(const unsigned char *data, size_t len, size_t chunk,
       unsigned *frames, unsigned *errors, unsigned *skipped)
 {
-   rmpeg1_video_t      *v = rmpeg1_video_init();
+   rmpeg1_video_t      *v = decoder_init();
    rmpeg1_video_frame_t f;
    unsigned long        h = 2166136261UL;
    size_t               at = 0;
@@ -106,8 +129,190 @@ static unsigned long decode_all(const unsigned char *data, size_t len, size_t ch
    }
    *errors  = rmpeg1_video_errors(v);
    *skipped = rmpeg1_video_skipped(v);
-   rmpeg1_video_free(v);
+   decoder_free(v);
    return h;
+}
+
+/* The stream lent rather than written, @chunk bytes arriving at a time:
+ *   0  into one buffer the stream grows in, each lend from where the
+ *      last left off
+ *   1  into a ring of @ring bytes, a span that reaches the ring's end
+ *      lent as one that ends there
+ *   2  each piece lent once as a span that ends, as a sector that is
+ *      gone after the call
+ *   3  pieces written and lent by turns
+ * its frames' hash */
+static unsigned long decode_lent(const unsigned char *data, size_t len, size_t chunk,
+      int mode, size_t ring, unsigned *frames, unsigned *errors, unsigned *skipped)
+{
+   static unsigned char buf[4096];
+   rmpeg1_video_t      *v = decoder_init();
+   rmpeg1_video_frame_t f;
+   unsigned long        h = 2166136261UL;
+   size_t               fed = 0, at = 0, rp = 0, count = 0, piece = 0;
+   int                  flushed = 0;
+
+   *frames = 0;
+   if (!v)
+      return 0;
+   for (;;)
+   {
+      const unsigned char *span;
+      size_t               n, used = 0;
+      int                  ends, got;
+
+      /* What has arrived and is not used, as one span */
+      if (mode == 0)
+      {
+         span = data + at;
+         n    = fed - at;
+         ends = 0;
+      }
+      else if (mode == 1)
+      {
+         span = buf + rp;
+         n    = ring - rp < count ? ring - rp : count;
+         ends = n < count;
+      }
+      else
+      {
+         span = data + at;
+         n    = fed - at;
+         ends = 1;
+      }
+
+      if (mode == 3 && (piece & 1) && n)
+      {
+         used = rmpeg1_video_write(v, span, n);
+         got  = rmpeg1_video_decode(v, &f);
+      }
+      else
+         got  = rmpeg1_video_decode_lent(v, n ? span : NULL, n, ends != 0, &used, &f);
+
+      /* No more than was lent, and all of a span that ends unless a
+       * picture came out first */
+      if (used > n || (ends && !got && used != n))
+      {
+         failures++;
+         break;
+      }
+      if (mode == 1)
+      {
+         rp     = (rp + used) % ring;
+         count -= used;
+      }
+      else
+         at    += used;
+
+      if (got)
+      {
+         h = frame_hash(h, &f);
+         (*frames)++;
+         continue;
+      }
+      if (used)
+         continue;
+
+      /* Nothing more to do with what is in: more arrives, or the end */
+      if (fed < len)
+      {
+         size_t k = len - fed < chunk ? len - fed : chunk;
+         if (mode == 1)
+         {
+            size_t i;
+            if (count + k > ring)
+               k = ring - count;
+            /* The ring is full of what the decoder will not take */
+            if (!k)
+            {
+               failures++;
+               break;
+            }
+            for (i = 0; i < k; i++)
+               buf[(rp + count + i) % ring] = data[fed + i];
+            count += k;
+         }
+         fed += k;
+         piece++;
+         continue;
+      }
+      if (flushed)
+         break;
+      rmpeg1_video_flush(v);
+      flushed = 1;
+   }
+   *errors  = rmpeg1_video_errors(v);
+   *skipped = rmpeg1_video_skipped(v);
+   decoder_free(v);
+   return h;
+}
+
+/* Lent however it arrives, the same frames as written whole */
+static void test_lent(const char *name, const unsigned char *data, size_t len,
+      unsigned long want)
+{
+   static const size_t chunk[] = { 1, 7, 188, 2324, 100000 };
+   static const size_t ring[]  = { 4096, 1500, 701 };
+   unsigned i, m, r, bad = 0, runs = 0;
+
+   for (m = 0; m < 4; m++)
+      for (i = 0; i < sizeof(chunk) / sizeof(chunk[0]); i++)
+         for (r = 0; r < (m == 1 ? sizeof(ring) / sizeof(ring[0]) : 1); r++)
+         {
+            unsigned      frames, errors, skipped;
+            unsigned long hash = decode_lent(data, len, chunk[i], (int)m,
+                  ring[r], &frames, &errors, &skipped);
+            runs++;
+            if (hash != want || frames != 8 || errors || skipped)
+            {
+               printf("  %s lent: mode %u, %lu bytes at a time, ring %lu: %u frames, hash %08lx\n",
+                     name, m, (unsigned long)chunk[i], (unsigned long)ring[r], frames, hash);
+               bad++;
+            }
+         }
+   printf("%s lent: %u of %u ways give the written frames\n", name, runs - bad, runs);
+   CHECK(bad == 0);
+}
+
+/* A range of the stream given by position, the last 24 bytes of each I
+ * picture, before the next picture, GOP, sequence header or end: the
+ * protected I pictures counted when lent as when written, so lent bytes
+ * keep their place in the stream */
+static void test_lent_positions(const char *name, const unsigned char *data, size_t len)
+{
+   static const size_t chunk[] = { 7, 188 };
+   unsigned      frames, errors, skipped, m, i, bad = 0;
+   uint32_t      written;
+   size_t        k;
+
+   prot_n = 0;
+   for (k = 0; k + 6 < len && prot_n < 8; k++)
+      if (!data[k] && !data[k + 1] && data[k + 2] == 1 && data[k + 3] == 0x00
+            && ((data[k + 5] >> 3) & 7) == 1)
+      {
+         size_t e = k + 4;
+         while (e + 4 <= len && !(!data[e] && !data[e + 1] && data[e + 2] == 1
+                  && (data[e + 3] == 0x00 || data[e + 3] == 0xB3
+                     || data[e + 3] == 0xB8 || data[e + 3] == 0xB7)))
+            e++;
+         if (e + 4 > len)
+            e = len;
+         prot_first[prot_n] = e - 24;
+         prot_end[prot_n++] = e;
+      }
+
+   decode_all(data, len, len, &frames, &errors, &skipped);
+   written = prot_counted;
+   for (m = 0; m < 4; m++)
+      for (i = 0; i < sizeof(chunk) / sizeof(chunk[0]); i++)
+      {
+         decode_lent(data, len, chunk[i], (int)m, 701, &frames, &errors, &skipped);
+         bad += prot_counted != written;
+      }
+   printf("%s lent positions: %u I picture(s) protected as written, %u way(s) differ\n",
+         name, (unsigned)written, bad);
+   CHECK(written > 0 && bad == 0);
+   prot_n = 0;
 }
 
 /* Access unit by access unit - a picture with the headers before it,
@@ -115,7 +320,7 @@ static unsigned long decode_all(const unsigned char *data, size_t len, size_t ch
  * the picture it is (a field pair, its first field's): that picture's
  * temporal reference and coding type, read from its header here, each
  * once */
-static void test_tags(const char *name, const unsigned char *data, size_t len)
+static void test_tags(const char *name, const unsigned char *data, size_t len, int lend)
 {
    rmpeg1_video_t      *v = rmpeg1_video_init();
    rmpeg1_video_frame_t f;
@@ -137,9 +342,26 @@ static void test_tags(const char *name, const unsigned char *data, size_t len)
       {
          if (i > at)
          {
-            CHECK(rmpeg1_video_write(v, data + at, i - at) == i - at);
-            while (rmpeg1_video_decode(v, &f))
+            size_t off = 0, used = 0;
+            int    got;
+            /* Lent as a span that ends, as a sector that is gone after
+             * the call, or written */
+            if (!lend)
+               CHECK(rmpeg1_video_write(v, data + at, i - at) == i - at);
+            for (;;)
             {
+               if (lend && off < i - at)
+               {
+                  got  = rmpeg1_video_decode_lent(v, data + at + off,
+                        i - at - off, true, &used, &f);
+                  off += used;
+                  if (!got && !used)
+                     break;
+               }
+               else if (!(got = rmpeg1_video_decode(v, &f)))
+                  break;
+               if (!got)
+                  continue;
                frames++;
                if (f.tag < 1 || f.tag > aus || seen[f.tag] || tref[f.tag] != f.temporal_ref
                      || type[f.tag] != f.coding_type)
@@ -149,6 +371,7 @@ static void test_tags(const char *name, const unsigned char *data, size_t len)
                reordered += f.tag < last;
                last = (unsigned)f.tag;
             }
+            CHECK(!lend || off == i - at);
          }
          at = i;
          after_slice = 0;
@@ -175,8 +398,8 @@ static void test_tags(const char *name, const unsigned char *data, size_t len)
       reordered += f.tag < last;
       last = (unsigned)f.tag;
    }
-   printf("%s: %u units tagged, %u frames back with theirs, %u out of decode order\n",
-         name, aus, frames - bad, reordered);
+   printf("%s%s: %u units tagged, %u frames back with theirs, %u out of decode order\n",
+         name, lend ? " lent" : "", aus, frames - bad, reordered);
    CHECK(bad == 0 && frames == 8);
    rmpeg1_video_free(v);
 }
@@ -275,9 +498,18 @@ int main(int argc, char **argv)
       test_fixture("progressive", m2_prog,  sizeof(m2_prog),  0x595061e8UL);
       test_fixture("interlaced",  m2_ilace, sizeof(m2_ilace), 0xe0cab4caUL);
       test_fixture("tools",       m2_tools, sizeof(m2_tools), 0x5c9b314eUL);
-      test_tags("progressive tags", m2_prog,  sizeof(m2_prog));
-      test_tags("interlaced tags",  m2_ilace, sizeof(m2_ilace));
-      test_tags("tools tags",       m2_tools, sizeof(m2_tools));
+      test_lent("progressive", m2_prog,  sizeof(m2_prog),  0x595061e8UL);
+      test_lent("interlaced",  m2_ilace, sizeof(m2_ilace), 0xe0cab4caUL);
+      test_lent("tools",       m2_tools, sizeof(m2_tools), 0x5c9b314eUL);
+      test_lent_positions("progressive", m2_prog,  sizeof(m2_prog));
+      test_lent_positions("interlaced",  m2_ilace, sizeof(m2_ilace));
+      test_lent_positions("tools",       m2_tools, sizeof(m2_tools));
+      test_tags("progressive tags",  m2_prog,  sizeof(m2_prog), 0);
+      test_tags("progressive tags",  m2_prog,  sizeof(m2_prog), 1);
+      test_tags("interlaced tags",   m2_ilace, sizeof(m2_ilace), 0);
+      test_tags("interlaced tags",   m2_ilace, sizeof(m2_ilace), 1);
+      test_tags("tools tags",        m2_tools, sizeof(m2_tools),  0);
+      test_tags("tools tags",        m2_tools, sizeof(m2_tools),  1);
    }
    if (failures)
       printf("\n%u check(s) failed\n", failures);

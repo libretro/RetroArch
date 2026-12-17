@@ -3134,6 +3134,98 @@ int rmpeg1_video_decode(rmpeg1_video_t *v, rmpeg1_video_frame_t *out)
    }
 }
 
+/* The offset just past the first start code that lies whole in @data at
+ * or after @from, or @len when none does */
+static size_t past_start_code(const uint8_t *data, size_t from, size_t len)
+{
+   while (from + 4 <= len)
+   {
+      if (!data[from] && !data[from + 1] && data[from + 2] == 1)
+         return from + 4;
+      from++;
+   }
+   return len;
+}
+
+int rmpeg1_video_decode_lent(rmpeg1_video_t *v, const uint8_t *data,
+      size_t len, bool ends, size_t *used, rmpeg1_video_frame_t *out)
+{
+   size_t   taken = 0;
+   size_t   done;
+   uint8_t *own;
+   size_t   own_cap;
+   int      got;
+
+   if (used)
+      *used = 0;
+   if (!v || !out || !used)
+      return 0;
+   if (!data)
+      len = 0;
+
+   /* What was written comes first. A unit it ends part way into is
+    * completed from @data a start code at a time, until all that is left
+    * of it came from @data, which from there on is read where it lies. */
+   while (v->rd < v->wr)
+   {
+      size_t pending, took;
+
+      if ((got = rmpeg1_video_decode(v, out)))
+      {
+         *used = taken;
+         return got;
+      }
+      pending = v->wr - v->rd;
+      if (pending <= taken)
+      {
+         taken -= pending;
+         v->wr  = v->rd;
+         break;
+      }
+      if (taken == len)
+      {
+         *used = len;
+         return 0;
+      }
+      took = rmpeg1_video_write(v, data + taken,
+            past_start_code(data, taken, len) - taken);
+      if (!took)
+      {
+         *used = taken;
+         return 0;
+      }
+      taken += took;
+   }
+
+   v->abs_base += v->wr;
+   v->rd        = 0;
+   v->wr        = 0;
+
+   own          = v->buf;
+   own_cap      = v->cap;
+   if (taken < len)
+   {
+      v->buf    = (uint8_t *)data + taken;
+      v->wr     = len - taken;
+      v->cap    = v->wr;
+   }
+   got          = rmpeg1_video_decode(v, out);
+   done         = v->rd;
+   v->buf       = own;
+   v->cap       = own_cap;
+   v->abs_base += done;
+   v->rd        = 0;
+   v->wr        = 0;
+
+   /* Nothing follows @data in its buffer: what is left of it is kept,
+    * to be completed by what comes next */
+   if (!got && ends && taken + done < len)
+      done += rmpeg1_video_write(v, data + taken + done, len - taken - done);
+
+   *used = taken + done;
+   return got;
+}
+
 bool rmpeg1_video_has_sequence(const rmpeg1_video_t *v)
 {
    return v ? v->have_seq : false;

@@ -84,6 +84,18 @@ bool rmpeg1_video_try_set_tag(rmpeg1_video_t *v, uint64_t tag);
  * more input is needed. The frame's planes stay valid until the next call. */
 int rmpeg1_video_decode(rmpeg1_video_t *v, rmpeg1_video_frame_t *out);
 
+/* Decode one picture from bytes lent where they lie rather than written
+ * in. What was written and not yet decoded comes first, completed from
+ * @data where it ends part way into a unit. *used is set to how many
+ * bytes of @data are done with; the caller keeps the rest and lends it
+ * again with what follows it appended, so nothing is copied. With @ends,
+ * nothing follows @data in its buffer: the unit it ends part way into is
+ * copied in, to be completed by what is lent or written next, and *used
+ * covers it. @data need stay valid only for the call. Returns as
+ * _decode(); tags count lent bytes as they are used. */
+int rmpeg1_video_decode_lent(rmpeg1_video_t *v, const uint8_t *data,
+      size_t len, bool ends, size_t *used, rmpeg1_video_frame_t *out);
+
 /* Signal that no more input is coming. A picture is normally known to be
  * complete only when the following start code arrives, so without this the
  * last picture of a stream is never emitted -- streams do not always end
