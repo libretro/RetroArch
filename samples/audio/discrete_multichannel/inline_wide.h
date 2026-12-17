@@ -810,6 +810,57 @@ static void inline_raw_stereo_cases(void)
       }
 }
 
+/* A sparse layout puts side speakers in different slots in packed
+ * and canonical frames. Compare the public batch with canonical render. */
+static void inline_raw_multi_cases(void)
+{
+   const unsigned layout = AUDIO_LAYOUT_5POINT1_SURROUND;
+   audio_driver_state_t *st = &audio_driver_st;
+   static float input_f[257 * 6], expected[512 * 6];
+   static int16_t input_i[257 * 6];
+   unsigned native, fold, pass, i;
+   size_t expected_frames = 0;
+   for (i = 0; i < 257 * 6; i++)
+   {
+      input_i[i] = (int16_t)((int)(i * 193 % 32768) - 16384);
+      input_f[i] = input_i[i] / 32768.0f;
+   }
+   for (native = 0; native < 2; native++)
+      for (fold = 0; fold < 2; fold++)
+         for (pass = 0; pass < 2; pass++)
+         {
+            struct audio_inline_transport *t;
+            CHECK(up(native, fold ? AUDIO_LAYOUT_STEREO : layout, native), "packed setup");
+            st->core_multi = true;
+            st->core_layout = layout;
+            CHECK(audio_driver_inline_prepare(st, native, AUDIO_PIPE_CANON_CHANNELS),
+                  "packed transport");
+            t = st->inline_transport;
+            if (!t) return;
+            if (!pass)
+            {
+               audio_driver_inline_pack(t, native ? (const void*)input_f : (const void*)input_i,
+                     257, 6, layout);
+               audio_driver_inline_render(st, t->source, 257, layout, t->channels,
+                     1.0f, false, false);
+               CHECK(cap_frames && cap_frames <= 512, "canonical output");
+               if (!cap_frames || cap_frames > 512) return;
+               expected_frames = cap_frames;
+               memcpy(expected, cap, cap_frames * dev_channels * sizeof(float));
+            }
+            else
+            {
+               memset(t->source, 0x5a, 64);
+               if (native) audio_driver_sample_batch_multi_float(input_f, 257, 6, layout);
+               else audio_driver_sample_batch_multi_int16(input_i, 257, 6, layout);
+               CHECK(cap_frames == expected_frames && !memcmp(expected, cap,
+                     expected_frames * dev_channels * sizeof(float)), "packed speaker output");
+               for (i = 0; i < 64; i++)
+                  CHECK(((uint8_t*)t->source)[i] == 0x5a, "packed source was expanded");
+            }
+         }
+}
+
 static void inline_wide_cases(void)
 {
    static const unsigned layouts[] = {AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1,
@@ -820,6 +871,7 @@ static void inline_wide_cases(void)
    unsigned native, l, fold, speed, cases = 0, before = failures;
    inline_slot_order();
    inline_raw_stereo_cases();
+   inline_raw_multi_cases();
    for (native = 0; native < 2; native++)
       for (l = 0; l < 4; l++)
          for (fold = 0; fold < 2; fold++)
