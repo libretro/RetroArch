@@ -8662,28 +8662,28 @@ MUI_NOINLINE static void materialui_render_header(
          TEXT_ALIGN_LEFT, 1.0f, false, 0.0f, false);
 }
 
-/* Keep the destination centred in its original hit box. Invert the
- * active icon against the theme accent, leaving Back and Resume alone. */
 static void materialui_draw_destination(materialui_handle_t *mui,
       gfx_display_t *disp, void *userdata, unsigned dims,
       uintptr_t texture, bool active, float cx, float cy,
       unsigned width, unsigned height, math_matrix_4x4 *mat)
 {
+   /* Fit the M3 64 x 32 indicator and 24-unit icon inside the
+    * destination cell. A narrow side rail may shorten the pill. */
    unsigned size = MIN(mui->icon_size, MIN(width, height));
+   unsigned h = MAX(1U, size * 3 / 4);
+   unsigned icon_size = MAX(1U, h * 3 / 4);
    float *icon_color = mui->colors.nav_bar_icon_passive;
    if (active)
    {
-      unsigned w = MIN(size * 4 / 3, width * 9 / 10);
-      unsigned h = size * 3 / 4;
+      unsigned w = MAX(h, MIN(h * 2, width * 9 / 10));
       icon_color = mui->color_theme == MATERIALUI_THEME_MATERIALUI
             ? mui->colors.nav_bar_icon_active : mui->colors.nav_bar_background;
       materialui_draw_indicator(mui, disp, userdata, dims,
             (int)(cx - w * 0.5f), (int)(cy - h * 0.5f), w, h,
             h * MUI_CORNER / MUI_MASK_SIZE, mui->colors.nav_bar_indicator);
    }
-   size = size * 5 / 6;
-   materialui_draw_icon(userdata, disp, dims, size, texture,
-         cx - size * 0.5f, cy - size * 0.5f, 0, 1,
+   materialui_draw_icon(userdata, disp, dims, icon_size, texture,
+         cx - icon_size * 0.5f, cy - icon_size * 0.5f, 0, 1,
          icon_color, mat);
 }
 
