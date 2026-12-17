@@ -5173,6 +5173,11 @@ static void materialui_browser_update(materialui_handle_t *mui,
       }
    }
 
+   /* The selected picture may have been repaired since a failed preview. */
+   if (opening && mui->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_MISSING
+         && menu_media_selected_is_image(menu_st))
+      gfx_thumbnail_reset(&mui->browser_thumbnail);
+
    /* Resolve the path even when previews are disabled, but avoid
     * opening a decoder or queuing an image until it can be shown. */
    if (mui->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN)
