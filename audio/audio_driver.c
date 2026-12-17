@@ -8660,58 +8660,54 @@ static size_t audio_driver_pipe_write_folded(audio_driver_state_t *audio_st,
    size_t done           = 0;
    while (done < frames)
    {
+      union {
+         float f[AUDIO_PIPE_CANON_CHANNELS];
+         int16_t i[AUDIO_PIPE_CANON_CHANNELS];
+      } frame;
       void *dst;
-      size_t span        = retro_spsc_write_begin(&audio_st->pipe_ring, &dst);
-      size_t n           = span / fb;
+      size_t span = retro_spsc_write_begin(&audio_st->pipe_ring, &dst);
+      size_t n = span / fb;
+      bool contiguous = n && !((uintptr_t)dst %
+            (audio_st->pipe_float ? sizeof(float) : sizeof(int16_t)));
       const uint8_t *src = (const uint8_t*)data + done * input_fb;
-      if (n > frames - done) n = frames - done;
-      if (n && !((uintptr_t)dst % (audio_st->pipe_float ? sizeof(float) : sizeof(int16_t))))
+
+      if (!contiguous)
       {
-         if (floating == audio_st->pipe_float)
-         {
-            if (floating)
-               audio_downmix_f32((float*)dst, (const float*)src, n, layout, channels);
-            else
-               audio_downmix_s16((int16_t*)dst, (const int16_t*)src, n, layout, channels);
-         }
-         else if (!floating)
-            audio_downmix_s16_to_float((float*)dst, (const int16_t*)src,
-                  n, layout, channels, 1.0f);
-         else
-         {
-            /* pipe_conv holds a slice of stereo float frames */
-            if (n > AUDIO_PIPE_SLICE_INT16S / 2)
-               n = AUDIO_PIPE_SLICE_INT16S / 2;
-            audio_downmix_f32((float*)audio_st->pipe_conv, (const float*)src,
-                  n, layout, channels);
-            convert_float_to_s16((int16_t*)dst,
-                  (const float*)audio_st->pipe_conv, n * 2);
-         }
-         if (pc > 2)
-            audio_driver_pipe_widen_in_place(dst, n, pc, audio_st->pipe_float);
-         retro_spsc_write_end(&audio_st->pipe_ring, n * fb);
+         /* A split or unaligned frame must be published as a whole. */
+         retro_spsc_write_end(&audio_st->pipe_ring, 0);
+         if (retro_spsc_write_avail(&audio_st->pipe_ring) < fb)
+            break;
+         dst = &frame;
+         n = 1;
       }
+      else if (n > frames - done)
+         n = frames - done;
+
+      if (floating == audio_st->pipe_float)
+      {
+         if (floating)
+            audio_downmix_f32((float*)dst, (const float*)src, n, layout, channels);
+         else
+            audio_downmix_s16((int16_t*)dst, (const int16_t*)src, n, layout, channels);
+      }
+      else if (!floating)
+         audio_downmix_s16_to_float((float*)dst, (const int16_t*)src,
+               n, layout, channels, 1.0f);
       else
       {
-         /* A physical wrap splits the frame: folded whole, published
-          * through the frame writer. */
-         union { float f[AUDIO_PIPE_CANON_CHANNELS]; int16_t i[AUDIO_PIPE_CANON_CHANNELS]; } in, out;
-         retro_spsc_write_end(&audio_st->pipe_ring, 0);
-         if (retro_spsc_write_avail(&audio_st->pipe_ring) < fb) break;
-         memset(&out, 0, sizeof(out));
-         if (floating)
-            audio_downmix_f32(in.f, (const float*)src, 1, layout, channels);
-         else
-            audio_downmix_s16(in.i, (const int16_t*)src, 1, layout, channels);
-         if (floating == audio_st->pipe_float)
-            memcpy(&out, &in, 2 * (floating ? sizeof(float) : sizeof(int16_t)));
-         else if (floating)
-            convert_float_to_s16(out.i, in.f, 2);
-         else
-            convert_s16_to_float(out.f, in.i, 2, 1.0f);
-         n = retro_spsc_write_frames(&audio_st->pipe_ring, &out, 1, fb);
-         if (!n) break;
+         if (n > AUDIO_PIPE_SLICE_INT16S / 2)
+            n = AUDIO_PIPE_SLICE_INT16S / 2;
+         audio_downmix_f32((float*)audio_st->pipe_conv, (const float*)src,
+               n, layout, channels);
+         convert_float_to_s16((int16_t*)dst,
+               (const float*)audio_st->pipe_conv, n * 2);
       }
+      if (pc > 2)
+         audio_driver_pipe_widen_in_place(dst, n, pc, audio_st->pipe_float);
+      if (contiguous)
+         retro_spsc_write_end(&audio_st->pipe_ring, n * fb);
+      else if (!retro_spsc_write_frames(&audio_st->pipe_ring, dst, 1, fb))
+         break;
       done += n;
    }
    return done * fb;
