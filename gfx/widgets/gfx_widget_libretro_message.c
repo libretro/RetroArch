@@ -16,7 +16,7 @@
  */
 #include <stdlib.h>
 
-#include <compat/strl.h>
+#include <string.h>
 #include <string/stdstring.h>
 #include <queues/mpsc_stack.h>
 
@@ -25,6 +25,14 @@
 #include "../gfx_display.h"
 
 #define LIBRETRO_MESSAGE_FADE_DURATION MSG_QUEUE_ANIMATION_DURATION
+
+/* The bounded, NUL-terminated text follows the command. */
+struct libretro_message_cmd
+{
+   mpsc_stack_node_t link;
+   unsigned duration;
+   unsigned len;
+};
 
 /* Widget state */
 
@@ -59,11 +67,10 @@ struct gfx_widget_libretro_message_state
 
    float frame_color[16];
  
-   size_t message_len;
 
    enum gfx_widget_libretro_message_status status;
 
-   char message[512];
+   struct libretro_message_cmd *current;
    bool message_updated;
 };
 
@@ -91,11 +98,10 @@ static gfx_widget_libretro_message_state_t p_w_libretro_message_st = {
 
    COLOR_HEX_TO_FLOAT(BG_COLOR_DEFAULT, 1.0f), /* frame_color */
 
-   0,                                  /* message_len */
 
    GFX_WIDGET_LIBRETRO_MESSAGE_IDLE,   /* status */
 
-   {'\0'},                             /* message */
+   NULL,                               /* current */
    false                               /* message_updated */
 };
 
@@ -162,25 +168,21 @@ static void gfx_widget_libretro_message_slide_in_cb(void *userdata)
 /* Widget interface */
 
 static void gfx_widget_set_libretro_message_state(
-      const char *msg, unsigned duration)
+      struct libretro_message_cmd *cmd)
 {
    dispgfx_widget_t *p_dispwidget             = dispwidget_get_ptr();
    gfx_widget_libretro_message_state_t *state = &p_w_libretro_message_st;
    gfx_widget_font_data_t *font_msg_queue     = &p_dispwidget->gfx_widget_fonts.msg_queue;
 
-   /* Ensure we have a valid message string */
-   if (!msg || !*msg)
-      return;
-
-   /* Cache message parameters */
-   state->message_len      = strlcpy(state->message, msg, sizeof(state->message));
-   state->message_duration = duration;
+   free(state->current);
+   state->current          = cmd;
+   state->message_duration = cmd->duration;
 
    /* Get background width */
    state->bg_width = (state->text_padding * 2) +
          font_driver_get_message_width(
-               font_msg_queue->font, state->message,
-               state->message_len, 1.0f);
+               font_msg_queue->font, (const char*)(state->current + 1),
+               state->current->len, 1.0f);
 
    /* If a 'slide in' animation is already in
     * progress, no further action is required;
@@ -211,27 +213,27 @@ static void gfx_widget_set_libretro_message_state(
    state->message_updated = true;
 }
 
-/* A message from any thread, applied by the widgets' owner in
- * iterate() */
-struct libretro_message_cmd
-{
-   mpsc_stack_node_t link;  /* first: the stack's, from push to drain */
-   unsigned duration;
-   char     msg[512];
-};
-
 static mpsc_stack_t libretro_message_pending;
 
 void gfx_widget_set_libretro_message(
       const char *msg, unsigned duration)
 {
    struct libretro_message_cmd *cmd;
+   size_t len;
+   char *text;
    if (!msg || !*msg)
       return;
-   if (!(cmd = (struct libretro_message_cmd*)malloc(sizeof(*cmd))))
+   len = strlen(msg);
+   if (len > 511) /* Preserve the original 512-byte buffer limit. */
+      len = 511;
+   cmd = (struct libretro_message_cmd*)malloc(sizeof(*cmd) + len + 1);
+   if (!cmd)
       return;
    cmd->duration = duration;
-   strlcpy(cmd->msg, msg, sizeof(cmd->msg));
+   cmd->len      = (unsigned)len;
+   text          = (char*)(cmd + 1);
+   memcpy(text, msg, len);
+   text[len]     = '\0';
    mpsc_stack_push(&libretro_message_pending, &cmd->link);
 }
 
@@ -266,13 +268,23 @@ static void gfx_widget_libretro_message_layout(
    /* Update values that are dependent upon message length */
    state->bg_width     = state->text_padding * 2;
 
-   if (*state->message)
+   if (state->current)
       state->bg_width += font_driver_get_message_width(
-            font_msg_queue->font, state->message,
-            state->message_len, 1.0f);
+            font_msg_queue->font, (const char*)(state->current + 1),
+            state->current->len, 1.0f);
 }
 
 /* Widget iterate() */
+
+static void gfx_widget_libretro_message_discard(mpsc_stack_node_t *link)
+{
+   while (link)
+   {
+      mpsc_stack_node_t *next = link->next;
+      free(link);
+      link                    = next;
+   }
+}
 
 static void gfx_widget_libretro_message_iterate(void *user_data,
       unsigned dims, bool fullscreen,
@@ -280,15 +292,15 @@ static void gfx_widget_libretro_message_iterate(void *user_data,
       bool is_threaded)
 {
    gfx_widget_libretro_message_state_t *state = &p_w_libretro_message_st;
-   mpsc_stack_node_t *link                    =
-         mpsc_stack_reverse(mpsc_stack_drain(&libretro_message_pending));
+   mpsc_stack_node_t *latest = mpsc_stack_drain(&libretro_message_pending);
 
-   while (link)
+   /* Only the newest message survives until animation and drawing.
+    * Transfer its storage to the widget and discard superseded text. */
+   if (latest)
    {
-      struct libretro_message_cmd *cmd = (struct libretro_message_cmd*)link;
-      link                             = link->next;
-      gfx_widget_set_libretro_message_state(cmd->msg, cmd->duration);
-      free(cmd);
+      gfx_widget_libretro_message_discard(latest->next);
+      latest->next = NULL;
+      gfx_widget_set_libretro_message_state((struct libretro_message_cmd*)latest);
    }
 
    if (state->message_updated)
@@ -499,9 +511,9 @@ static void gfx_widget_libretro_message_frame(void *data, void *user_data)
                (unsigned)(text_alpha * 255.0f));
 
          /* Draw message */
-         gfx_widgets_draw_text(
+         gfx_widgets_draw_text_len(
                font_msg_queue,
-               state->message,
+               (const char*)(state->current + 1), state->current->len,
                state->text_x,
                text_y,
                VIDEO_SCALE_PACK(video_width, video_height),
@@ -523,13 +535,10 @@ static void gfx_widget_libretro_message_frame(void *data, void *user_data)
 static void gfx_widget_libretro_message_free(void)
 {
    mpsc_stack_node_t *link = mpsc_stack_drain(&libretro_message_pending);
-   while (link)
-   {
-      mpsc_stack_node_t *next = link->next;
-      free(link);
-      link                    = next;
-   }
+   gfx_widget_libretro_message_discard(link);
    gfx_widget_libretro_message_reset(true);
+   free(p_w_libretro_message_st.current);
+   p_w_libretro_message_st.current = NULL;
 }
 
 /* Widget definition */

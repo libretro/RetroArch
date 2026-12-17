@@ -677,6 +677,36 @@ static void test_status_length(void)
    gfx_widgets_deinit(false);
 }
 
+static void test_libretro_message(void)
+{
+   extern bool stub_finish_animation;
+   extern unsigned superseded_measures;
+   extern size_t last_measured_draw_len;
+   char message[640] = "Newest";
+   if (!widgets_up())
+   {
+      CHECK(false, "libretro widget init");
+      return;
+   }
+   superseded_measures = 0;
+   stub_finish_animation = true;
+   gfx_widget_set_libretro_message("Older", 100);
+   gfx_widget_set_libretro_message(message, 200);
+   memset(message, 'x', sizeof(message) - 1);
+   message[sizeof(message) - 1] = 0;
+   text_record_reset();
+   pump(2);
+   CHECK(y_of("Newest") >= 0 && y_of("Older") < 0,
+         "latest queued text survives caller reuse and redraw");
+   CHECK(!superseded_measures, "skip superseded message layout");
+   gfx_widget_set_libretro_message(message, 300);
+   pump(1);
+   CHECK(last_measured_draw_len == 511, "draw bounded libretro text");
+   gfx_widget_set_libretro_message("Pending", 400);
+   stub_finish_animation = false;
+   gfx_widgets_deinit(false);
+}
+
 static void test_volume_labels(void)
 {
    extern unsigned stub_timer_starts;
@@ -720,6 +750,7 @@ int main(void)
    test_plain_message(true);
    test_status_handoff();
    test_status_length();
+   test_libretro_message();
    test_volume_labels();
    test_progress_labels(false);
    test_progress_labels(true);

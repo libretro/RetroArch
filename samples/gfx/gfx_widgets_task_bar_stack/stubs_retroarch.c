@@ -100,6 +100,8 @@ unsigned *msg_hash_get_uint(enum msg_hash_action type)
 
 /* --- font metrics --- */
 unsigned status_measures;
+unsigned superseded_measures;
+size_t last_measured_draw_len;
 
 int font_driver_get_message_width(void *font_data, const char *msg,
       size_t len, float scale)
@@ -107,6 +109,8 @@ int font_driver_get_message_width(void *font_data, const char *msg,
    (void)font_data;
    if (!msg)
       return 0;
+   if (!strcmp(msg, "Older"))
+      superseded_measures++;
    if (msg == paused_label || !strcmp(msg, "Pause"))
       pause_measures++;
    if (msg == dispwidget_get_ptr()->gfx_widgets_status_text)
@@ -210,6 +214,7 @@ void gfx_display_draw_text_len(
       bool draw_outside)
 {
    measured_draws++;
+   last_measured_draw_len = len;
    if (text == paused_label)
       borrowed_pause_draws++;
    if (len != strlen(text))
@@ -291,8 +296,13 @@ font_data_t *gfx_display_font_file(gfx_display_t *p_disp, const char *fontpath,
   return NULL; }
 
 /* --- animation --- */
+bool stub_finish_animation;
 bool gfx_animation_push_widget(gfx_animation_ctx_entry_t *entry)
-{ (void)entry; return true; }
+{
+   if (stub_finish_animation)
+      *entry->subject = entry->target_value;
+   return true;
+}
 uintptr_t stub_last_killed_animation_tag;
 bool gfx_animation_kill_widget_by_tag(uintptr_t *tag)
 { stub_last_killed_animation_tag = *tag; return true; }
@@ -339,7 +349,9 @@ STUB_WIDGET(gfx_widget_screenshot);
 STUB_WIDGET(gfx_widget_volume);
 #endif
 STUB_WIDGET(gfx_widget_generic_message);
+#ifndef TEST_LIBRETRO_WIDGET
 STUB_WIDGET(gfx_widget_libretro_message);
+#endif
 STUB_WIDGET(gfx_widget_progress_message);
 STUB_WIDGET(gfx_widget_load_content_animation);
 STUB_WIDGET(gfx_widget_camera_pip);
