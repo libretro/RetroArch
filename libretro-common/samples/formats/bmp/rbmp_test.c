@@ -344,6 +344,7 @@ static void test_os2_palette(void)
 }
 
 static uint8_t bgra_row[8];
+static bool bgra_lent;
 static bool bgra_rows_size(void *user, unsigned w, unsigned h)
 {
    (void)user; (void)w; (void)h;
@@ -351,7 +352,8 @@ static bool bgra_rows_size(void *user, unsigned w, unsigned h)
 }
 static void bgra_rows_done(void *user, unsigned y, const uint8_t *px)
 {
-   (void)user; (void)y;
+   (void)y;
+   bgra_lent = px == user;
    memcpy(bgra_row, px, sizeof(bgra_row));
 }
 
@@ -384,7 +386,7 @@ static void test_bgra32_byte_order(void)
          int rc;
          rr.size = bgra_rows_size;
          rr.done = bgra_rows_done;
-         rr.user = NULL;
+         rr.user = file + 70;
          memset(bgra_row, 0, sizeof(bgra_row));
          rbmp_set_buf_ptr(rbmp, file);
          if (rows)
@@ -402,8 +404,22 @@ static void test_bgra32_byte_order(void)
                { 0x11, 0x22, 0x33, 0x80, 0x01, 0x02, 0x03, 0xFF };
             static const uint8_t abgr[8] =
                { 0x33, 0x22, 0x11, 0x80, 0x03, 0x02, 0x01, 0xFF };
-            if (memcmp(bgra_row, rgba ? abgr : argb, 8))
+            if (bgra_lent != !rgba || memcmp(bgra_row, rgba ? abgr : argb, 8))
                bad++;
+            if (!rgba)
+            {
+               /* A channel swap needs a writable row on the same handle. */
+               rbmp_set_buf_ptr(rbmp, file);
+               rbmp_set_rows(rbmp, &rr);
+               do
+               {
+                  rc = rbmp_process_image(rbmp, (void**)&out, sizeof(file),
+                        &w, &h, true);
+               } while (rc == IMAGE_PROCESS_NEXT);
+               if (rc != IMAGE_PROCESS_END || bgra_lent
+                     || memcmp(bgra_row, abgr, 8))
+                  bad++;
+            }
          }
          else if (!out
                || out[0] != (rgba ? 0x80112233u : 0x80332211u)
@@ -415,7 +431,7 @@ static void test_bgra32_byte_order(void)
 
    if (bad)
    {
-      printf("[ERROR] BMP 32bpp BGRA byte order: %d of 4 wrong\n", bad);
+      printf("[ERROR] BMP 32bpp BGRA byte order: %d failures\n", bad);
       failures++;
    }
    else

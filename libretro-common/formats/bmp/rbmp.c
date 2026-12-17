@@ -750,16 +750,6 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
                any = *p;
             bmp->rows_opaque = !any;
          }
-         if (bmp->rows_row_w < s->img_x)
-         {
-            uint32_t *row = (uint32_t*)malloc(
-                  (size_t)s->img_x * sizeof(uint32_t));
-            if (!row)
-               return false;
-            free(bmp->rows_row);
-            bmp->rows_row   = row;
-            bmp->rows_row_w = s->img_x;
-         }
       }
    }
 
@@ -964,6 +954,32 @@ static ptrdiff_t rbmp_row_bytes(rbmp_t *bmp)
    if (bmp->width > 0)
       return (ptrdiff_t)bmp->width + bmp->pad;
    return (ptrdiff_t)bmp->s.img_x * 4;
+}
+
+static bool rbmp_can_lend_rows(const rbmp_t *bmp)
+{
+   return bmp->rows && bmp->rows->done && bmp->phase == RBMP_PHASE_RAW
+         && bmp->easy == 2 && !bmp->swap_rb && !bmp->rows_opaque && !bmp->cms;
+}
+
+/* Once the pixel cursor and format are known, only conversions and
+ * short rows need scratch. A sliced input waits for complete rows up
+ * to true_end, so the resident prefix need not cover them yet. */
+static bool rbmp_prepare_rows(rbmp_t *bmp)
+{
+   uint32_t *row;
+   size_t width = bmp->s.img_x;
+   if (!bmp->rows || bmp->phase == RBMP_PHASE_EMBED || bmp->rows_row_w >= width)
+      return true;
+   if (rbmp_can_lend_rows(bmp) &&
+         (size_t)(bmp->true_end - bmp->s.img_buffer) / 4 >= width * bmp->s.img_y)
+      return true;
+   row = (uint32_t*)realloc(bmp->rows_row, width * sizeof(*row));
+   if (!row)
+      return false;
+   bmp->rows_row = row;
+   bmp->rows_row_w = width;
+   return true;
 }
 
 static void rbmp_pal_rows(rbmp_t *bmp, int nrows)
@@ -1287,13 +1303,7 @@ static void rbmp_raw_rows(rbmp_t *bmp, int nrows)
    int bshift           = bmp->bshift, bcount = bmp->bcount;
    int ashift           = bmp->ashift, acount = bmp->acount;
    unsigned char all_a  = bmp->all_a;
-   /* rbmp_set_rows over BGRA words wanted as ARGB, alpha as it is:
-    * the row the caller is to get, in byte order, is the file's row
-    * byte for byte, so it is lent from the source rather than copied
-    * into rows_row and handed over from there */
-   bool lend            =  bmp->rows && bmp->rows->done
-                        && easy == 2 && !supports_rgba
-                        && !bmp->rows_opaque && !bmp->cms;
+   bool lend            = rbmp_can_lend_rows(bmp);
    int j                = bmp->row;
    int last             = j + nrows;
    ptrdiff_t row_bytes  = rbmp_row_bytes(bmp);
@@ -1884,7 +1894,7 @@ int rbmp_process_image(rbmp_t *rbmp, void **buf_data,
       }
 
       rbmp->rows_wait = false;
-      if (!rbmp_begin(rbmp, supports_rgba))
+      if (!rbmp_begin(rbmp, supports_rgba) || !rbmp_prepare_rows(rbmp))
       {
          if (rbmp->rows_wait)
          {
