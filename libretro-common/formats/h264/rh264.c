@@ -9439,27 +9439,19 @@ static int rh264_out_push(rh264_video *v, int poc, int is_idr)
          v->out[i].Yb = v->out[i].Ub = v->out[i].Vb = NULL;
          v->out[i].Y  = v->out[i].U  = v->out[i].V  = NULL;
       }
-   /* A frame picture shares its block into the slot: the slot needs
-    * its bookkeeping, not a block of its own, which would be made,
-    * zeroed and let go again on the spot. Only a field pair, which
-    * copies, needs the slot to hold samples. */
-   if (!v->out[slot].meta || (v->cur_field && !v->out[slot].Yb))
-      if (rh264_frame_alloc(&v->out[slot], &v->sps,
-               v->cur_field ? RH264_FRAME_ALLOC_PLAIN : RH264_FRAME_ALLOC_SHELL) != 0)
-         return -1;
-   if (!v->cur_field)
+   /* Field pictures reach the output queue only once both fields are
+    * complete. Share the working block just as for a frame picture.
+    * The next picture takes writable planes in rh264_ctx_prepare(). */
+   if (!v->out[slot].meta &&
+       rh264_frame_alloc(&v->out[slot], &v->sps, RH264_FRAME_ALLOC_SHELL) != 0)
+      return -1;
+   rh264_frame_share_planes(&v->out[slot], &v->cur->f);
+   if (v->cur_field)
    {
-      /* Frame pictures swap their planes into the output slot instead
-       * of copying them: the reference copy (when the picture is one)
-       * already sits in the DPB, every macroblock of the next picture
-       * rewrites the working planes, and the slot was allocated from
-       * the same SPS so the geometry is identical.  Field pairs keep
-       * the copy - their two pictures fill the working planes
-       * incrementally, which a swapped-in stale buffer would break. */
-      rh264_frame_share_planes(&v->out[slot], &v->cur->f);
+      v->out[slot].qp = v->cur->f.qp;
+      v->out[slot].chroma_qp_offset = v->cur->f.chroma_qp_offset;
+      v->out[slot].chroma_qp_offset2 = v->cur->f.chroma_qp_offset2;
    }
-   else
-      rh264_frame_copy_planes(&v->out[slot], &v->cur->f);
    v->out[slot].w = v->cur->f.w; v->out[slot].h = v->cur->f.h;
    v->out_poc[slot] = poc; v->out_gen[slot] = v->idr_gen;
    v->out_tag[slot] = v->cur->pic_tag;
