@@ -140,6 +140,7 @@ static retro_atomic_int_t imglane_dead;
 /* Unloads of a texture the redraw's box named */
 static retro_atomic_int_t imglane_boxed;
 static retro_atomic_int_t imglane_holding;
+static retro_atomic_int_t imglane_refuse_width;
 static retro_atomic_int_t imglane_hold_go;
 static uint32_t           imglane_px[48 * 32];
 static video_views_layout_t imglane_layout;
@@ -12516,6 +12517,9 @@ static uintptr_t imglane_load(void *data, void *img, bool threaded,
    (void)data;
    (void)filter;
    imglane_call(threaded);
+   if (((const struct texture_image*)img)->width
+         == (unsigned)retro_atomic_load_relaxed_int(&imglane_refuse_width))
+      return 0;
    if (imglane_loads >= IMGLANE_MAX)
       return 0;
    id = IMGLANE_TAG + ++imglane_loads;
@@ -13588,6 +13592,340 @@ static void test_cached_views(bool threaded)
    if (failures == had)
       fprintf(stderr, "[pass] cached views (%s: skipped software and retained pixels keep their own packing)\n",
             threaded ? "threaded" : "direct");
+}
+
+/* Only the texture backend is stubbed; record the actual upload source. */
+static const void *layer_lend_source;
+static uint32_t layer_lend_words[4];
+
+static uintptr_t layer_lend_load(void *data, void *img, bool threaded,
+      enum texture_filter_type filter)
+{
+   const struct texture_image *ti = (const struct texture_image*)img;
+   CHECK(ti->width == 2 && ti->height == 2,
+         "layer lend: expected a 2x2 upload");
+   if (ti->width == 2 && ti->height == 2)
+   {
+      layer_lend_source = ti->pixels;
+      memcpy(layer_lend_words, ti->pixels, sizeof(layer_lend_words));
+   }
+   return imglane_load(data, img, threaded, filter);
+}
+
+static enum video_texture_update layer_lend_update(void *data, uintptr_t id,
+      const struct texture_image *ti, bool threaded)
+{
+   layer_lend_source = ti->pixels;
+   memcpy(layer_lend_words, ti->pixels, sizeof(layer_lend_words));
+   return imglane_update(data, id, ti, threaded);
+}
+
+static void test_layer_lend(void)
+{
+   static const uint32_t argb[] =
+         { 0x80402010, 0x00306090, 0xff705030, 0x01020408 };
+   static const uint32_t abgr[] =
+         { 0x80102040, 0x00906030, 0xff305070, 0x01080402 };
+   static const uint32_t pitched[] =
+         { 0x80402010, 0x00306090, 0xdeadbeef,
+           0xff705030, 0x01020408, 0xdeadbeef };
+   static const uint16_t rgb565[] = { 0xf800, 0x07e0, 0x001f, 0xffff };
+   static const uint32_t swapped565[] =
+         { 0x000000ff, 0x0000ff00, 0x00ff0000, 0x00ffffff };
+   static const unsigned status = RETRO_VIDEO_VIEWS_STATUS_IMAGES
+         | RETRO_VIDEO_VIEWS_STATUS_BLEND_ADD;
+   static video_views_map_t map;
+   uint32_t unaligned[5];
+   struct retro_video_screen_buffer buf, other, refused;
+   struct retro_video_screen_image im;
+   struct retro_video_screen screens[2];
+   struct retro_video_views in;
+   struct retro_video_view view;
+   unsigned out, i;
+   unsigned had = failures;
+   unsigned rgba;
+   bool lent;
+
+   set_threaded_via_setting(false);
+   rgba = video_driver_get_disp_flags() & VIDEO_FLAG_USE_RGBA;
+   memset(&buf, 0, sizeof(buf));
+   buf.screen = 1;
+   buf.width  = 2;
+   buf.height = 2;
+   buf.format = RETRO_VIDEO_SCREEN_FORMAT_ARGB8888;
+   lent = video_screen_images_lend(&buf, status);
+   CHECK(lent, "layer lend: ADD-only ARGB GET was refused");
+   if (!lent)
+      return;
+
+   CHECK(buf.pitch == 2 * sizeof(uint32_t), "layer lend: invalid pitch");
+   memcpy(buf.data, argb, sizeof(argb));
+   CHECK(imglane_install(), "layer lend: no direct texture backend");
+   imglane_poke.load_texture   = layer_lend_load;
+   imglane_poke.update_texture = layer_lend_update;
+   video_driver_modify_disp_flags(0, VIDEO_FLAG_USE_RGBA);
+
+   memset(&view, 0, sizeof(view));
+   view.width = view.height = 2;
+   memset(&im, 0, sizeof(im));
+   im.data   = buf.data;
+   im.pitch  = buf.pitch;
+   im.width  = buf.width;
+   im.height = buf.height;
+   im.format = buf.format;
+   im.serial = 1;
+   memset(screens, 0, sizeof(screens));
+   screens[1].show  = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   screens[1].blend = RETRO_VIDEO_SCREEN_BLEND_ADD;
+   screens[1].image = &im;
+   memset(&in, 0, sizeof(in));
+   in.flags            = RETRO_VIDEO_VIEWS_FLAG_SCREENS;
+   in.num_views        = 1;
+   in.views            = &view;
+   in.num_screens      = 2;
+   in.screens          = screens;
+   in.screens_left_out = &out;
+   CHECK(video_views_validate_map(&in, &map, NULL)
+         && map.layer == 2 && map.stack.argb == 2 && !map.rules_out,
+         "layer lend: ADD map did not carry ARGB metadata");
+   out = 0; /* The fixture supplies ADD support at the store boundary. */
+   CHECK(video_screen_images_set(&in, &map, &out) && !out,
+         "layer lend: ADD image was not taken");
+   video_screen_images_frame(&map, 2, 0);
+   CHECK(layer_lend_source == buf.data
+         && !memcmp(layer_lend_words, argb, sizeof(argb)),
+         "layer lend: ARGB upload must borrow the same packed pixels");
+
+   other = buf;
+   other.screen = 0;
+   CHECK(video_screen_images_lend(&other, status) && other.data != buf.data,
+         "layer lend: no independent screen loan");
+   CHECK(video_screen_images_lend(&buf, status) && buf.data != layer_lend_source,
+         "layer lend: the kept picture was lent again");
+   im.data   = buf.data;
+   im.serial = 2;
+   memcpy(buf.data, argb, sizeof(argb));
+   refused = buf;
+   CHECK(!video_screen_images_lend(&refused, RETRO_VIDEO_VIEWS_STATUS_IMAGES)
+         && !video_screen_images_lend(&refused, RETRO_VIDEO_VIEWS_STATUS_BLEND_ADD)
+         && refused.data == buf.data && refused.pitch == buf.pitch,
+         "layer lend: refused GET changed the open loan");
+
+   /* Each bad hand-in leaves the result word, kept serial and lend alone. */
+   for (i = 0; i < 4; i++)
+   {
+      struct retro_video_screen_image bad = im;
+      switch (i)
+      {
+         case 0: bad.format = RETRO_PIXEL_FORMAT_XRGB8888; break;
+         case 1: bad.pitch += sizeof(uint32_t); break;
+         case 2: bad.width--; break;
+         case 3: bad.data = other.data; break;
+      }
+      screens[1].image = &bad;
+      out = 0;
+      CHECK(!video_screen_images_set(&in, &map, &out) && !out,
+            "layer lend: mismatch %u changed the submission", i);
+   }
+   screens[1].image = &im;
+   out = 0;
+   CHECK(video_driver_set_views(&in) && out == 2,
+         "layer lend: the production driver must leave unsupported ADD out");
+   video_screen_images_frame(&map, 2, 0);
+   CHECK(retro_atomic_load_acquire_int(&imglane_landings) == 1,
+         "layer lend: a refused or left-out hand-in uploaded");
+
+   /* Driver teardown leaves the kept serial and the separate lend alive. */
+   video_screen_images_driver_free();
+   video_driver_modify_disp_flags(VIDEO_FLAG_USE_RGBA, 0);
+   im.data   = NULL;
+   im.serial = 1;
+   CHECK(video_views_validate_map(&in, &map, NULL) && map.stack.argb == 2,
+         "layer lend: NULL repeat lost ARGB metadata");
+   out = 0;
+   CHECK(video_screen_images_set(&in, &map, &out) && !out,
+         "layer lend: old serial was lost");
+   video_screen_images_frame(&map, 2, 0);
+   CHECK(retro_atomic_load_acquire_int(&imglane_landings) == 2
+         && !memcmp(layer_lend_words, abgr, sizeof(abgr)),
+         "layer lend: restart did not preserve alpha while swapping R/B");
+   video_screen_images_frame(&map, 2, 0);
+   CHECK(retro_atomic_load_acquire_int(&imglane_landings) == 2,
+         "layer lend: unchanged repeat uploaded again");
+
+   im.data   = buf.data;
+   im.serial = 2;
+   CHECK(video_screen_images_set(&in, &map, &out) && !out,
+         "layer lend: open lend did not survive");
+   video_screen_images_frame(&map, 2, 0);
+   CHECK(retro_atomic_load_acquire_int(&imglane_landings) == 3
+         && layer_lend_source == buf.data
+         && !memcmp(layer_lend_words, abgr, sizeof(abgr)),
+         "layer lend: accepted lend was copied or changed alpha");
+
+   for (i = 0; i < 3; i++)
+   {
+      uint8_t *bytes = (uint8_t*)unaligned;
+      im.pitch = 3 * sizeof(uint32_t);
+      im.data  = pitched;
+      if (i)
+      {
+         /* Start aligned with a misaligned second row, then misalign
+          * a tightly packed source. The backing words align byte 0. */
+         im.pitch = 2 * sizeof(uint32_t) + (i == 1);
+         bytes   += i == 2;
+         memcpy(bytes, argb, 2 * sizeof(uint32_t));
+         memcpy(bytes + im.pitch, argb + 2, 2 * sizeof(uint32_t));
+         im.data = bytes;
+      }
+      im.serial = 3 + i;
+      CHECK(video_screen_images_set(&in, &map, &out) && !out,
+            "layer lend: copy %u was refused", i);
+      video_screen_images_frame(&map, 2, 0);
+      CHECK(retro_atomic_load_acquire_int(&imglane_landings) == (int)(4 + i)
+            && layer_lend_source != im.data
+            && !memcmp(layer_lend_words, abgr, sizeof(abgr)),
+            "layer lend: copy %u changed the packed upload", i);
+   }
+
+   im.format = RETRO_PIXEL_FORMAT_RGB565;
+   im.pitch  = 2 * sizeof(uint16_t) + 1;
+   im.serial++;
+   im.data   = unaligned;
+   memcpy(unaligned, rgb565, 2 * sizeof(uint16_t));
+   memcpy((uint8_t*)unaligned + im.pitch, rgb565 + 2, 2 * sizeof(uint16_t));
+   CHECK(video_views_validate_map(&in, &map, NULL)
+         && video_screen_images_set(&in, &map, &out) && !out,
+         "layer lend: odd-pitch RGB565 copy refused");
+   video_screen_images_frame(&map, 2, 0);
+   CHECK(retro_atomic_load_acquire_int(&imglane_landings) == 7
+         && !memcmp(layer_lend_words, swapped565, sizeof(swapped565))
+         && !map.image_argb,
+         "layer lend: odd-pitch RGB565 copy changed the packed upload");
+
+   video_driver_modify_disp_flags(rgba, VIDEO_FLAG_USE_RGBA & ~rgba);
+   imglane_remove();
+   if (failures == had)
+      fprintf(stderr, "[pass] layer lend (straight alpha and retained uploads)\n");
+}
+
+static bool layer_alpha_take(struct retro_video_views *in,
+      video_views_map_t *map, struct retro_video_screen_image *im,
+      unsigned serial, unsigned width, unsigned format)
+{
+   static const uint32_t pixels[4] =
+         { 0x80402010, 0x00306090, 0xff705030, 0x01020408 };
+   unsigned out;
+   im->data   = pixels;
+   im->width  = width;
+   im->height = 1;
+   im->pitch  = width * sizeof(uint32_t);
+   im->serial = serial;
+   im->format = format;
+   if (!video_views_validate_map(in, map, NULL))
+      return false;
+   out = map->rules_out;
+   return video_screen_images_set(in, map, &out) && !out;
+}
+
+static void test_layer_upload_alpha(void)
+{
+   static video_views_map_t map;
+   struct retro_video_screen_image im;
+   struct retro_video_screen screens[2];
+   struct retro_video_views in;
+   struct retro_video_view view;
+   uintptr_t xrgb, argb;
+   unsigned gen;
+   unsigned had = failures;
+
+   set_threaded_via_setting(true);
+   run_frames(2);
+   expect_wrapper(true, "layer alpha");
+   if (!imglane_install())
+   {
+      CHECK(false, "layer alpha: no fixture texture backend");
+      return;
+   }
+   memset(&view, 0, sizeof(view));
+   view.width = view.height = 2;
+   memset(&im, 0, sizeof(im));
+   memset(screens, 0, sizeof(screens));
+   screens[1].show  = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   screens[1].blend = RETRO_VIDEO_SCREEN_BLEND_ADD;
+   screens[1].image = &im;
+   memset(&in, 0, sizeof(in));
+   in.flags       = RETRO_VIDEO_VIEWS_FLAG_SCREENS;
+   in.num_views   = 1;
+   in.views       = &view;
+   in.num_screens = 2;
+   in.screens     = screens;
+
+   CHECK(layer_alpha_take(&in, &map, &im, 1, 2, RETRO_PIXEL_FORMAT_XRGB8888),
+         "layer alpha: XRGB image refused");
+   video_screen_images_frame(&map, 2, 0);
+   CHECK(imglane_sync(), "layer alpha: initial upload did not finish");
+   video_screen_images_frame(&map, 2, 0);
+   xrgb = map.image_tex[1];
+   gen  = map.image_gen[1];
+   CHECK(xrgb && gen && !map.image_argb,
+         "layer alpha: initial XRGB texture has sampling alpha");
+
+   CHECK(imglane_hold_begin(), "layer alpha: could not hold ARGB upload");
+   CHECK(layer_alpha_take(&in, &map, &im, 2, 2,
+         RETRO_VIDEO_SCREEN_FORMAT_ARGB8888), "layer alpha: ARGB image refused");
+   video_screen_images_frame(&map, 2, 0);
+   CHECK(map.stack.argb == 2 && map.image_tex[1] == xrgb
+         && map.image_gen[1] == gen && !map.image_argb,
+         "layer alpha: pending ARGB reinterpreted retained XRGB");
+
+   CHECK(layer_alpha_take(&in, &map, &im, 3, 2, RETRO_PIXEL_FORMAT_XRGB8888),
+         "layer alpha: subsequent XRGB image refused");
+   CHECK(imglane_sync(), "layer alpha: ARGB upload did not finish");
+   CHECK(imglane_hold_begin(), "layer alpha: could not hold XRGB upload");
+   video_screen_images_frame(&map, 2, 0);
+   argb = map.image_tex[1];
+   CHECK(!map.stack.argb && argb && argb != xrgb
+         && map.image_gen[1] != gen && map.image_argb == 2,
+         "layer alpha: finished ARGB lost alpha to pending XRGB or reused its handle");
+   gen = map.image_gen[1];
+   CHECK(imglane_sync(), "layer alpha: XRGB upload did not finish");
+   video_screen_images_frame(&map, 2, 0);
+   xrgb = map.image_tex[1];
+   CHECK(xrgb && xrgb != argb && map.image_gen[1] != gen && !map.image_argb,
+         "layer alpha: replacement XRGB still uses ARGB alpha or handle");
+
+   gen = map.image_gen[1];
+   CHECK(imglane_hold_begin(), "layer alpha: could not hold resized upload");
+   CHECK(layer_alpha_take(&in, &map, &im, 4, 3,
+         RETRO_VIDEO_SCREEN_FORMAT_ARGB8888), "layer alpha: resize refused");
+   video_screen_images_frame(&map, 2, 0);
+   CHECK(map.image_tex[1] == xrgb && map.image_gen[1] == gen && !map.image_argb,
+         "layer alpha: pending resize changed the old texture");
+   CHECK(imglane_sync(), "layer alpha: resized upload did not finish");
+   video_screen_images_frame(&map, 2, 0);
+   argb = map.image_tex[1];
+   CHECK(argb && argb != xrgb && map.image_gen[1] != gen && map.image_argb == 2,
+         "layer alpha: resized texture did not publish its alpha");
+
+   gen = map.image_gen[1];
+   retro_atomic_store_relaxed_int(&imglane_refuse_width, 4);
+   CHECK(layer_alpha_take(&in, &map, &im, 5, 4, RETRO_PIXEL_FORMAT_XRGB8888),
+         "layer alpha: image for failing upload refused");
+   video_screen_images_frame(&map, 2, 0);
+   CHECK(imglane_sync(), "layer alpha: failing upload did not finish");
+   video_screen_images_frame(&map, 2, 0);
+   CHECK(!map.stack.argb && map.image_tex[1] == argb
+         && map.image_gen[1] == gen && map.image_argb == 2,
+         "layer alpha: failed upload changed retained texture alpha");
+   retro_atomic_store_relaxed_int(&imglane_refuse_width, 0);
+   video_screen_images_frame(&map, 0, 0);
+   CHECK(!map.image_tex[1] && !map.image_gen[1] && !map.image_argb,
+         "layer alpha: an undrawn texture still names sampling alpha");
+   imglane_remove();
+   set_threaded_via_setting(false);
+   if (failures == had)
+      fprintf(stderr, "[pass] layer alpha (sampling follows the landed texture)\n");
 }
 
 static void lane_screen_images(void)
@@ -19766,6 +20104,16 @@ int main(int argc, char *argv[])
       lane_reentrant_from_frame();
       goto shutdown;
    }
+   if (getenv("HARNESS_LAYER_LEND_ONLY"))
+   {
+      test_layer_lend();
+      goto shutdown;
+   }
+   if (getenv("HARNESS_LAYER_UPLOAD_ALPHA_ONLY"))
+   {
+      test_layer_upload_alpha();
+      goto shutdown;
+   }
    if (getenv("HARNESS_STACK_REDRAW_ONLY"))
    {
       /* The fixture's texture handles are only meaningful to its
@@ -19971,6 +20319,8 @@ int main(int argc, char *argv[])
       test_stack_redraw();
       test_cached_views(false);
       test_cached_views(true);
+      test_layer_lend();
+      test_layer_upload_alpha();
       lane_screen_images();
       lane_screen_images_every_frame();
       lane_screen_images_heap();

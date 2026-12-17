@@ -242,6 +242,7 @@ typedef struct video_views_map
    /* The frontend's, set per frame; validation leaves them 0. */
    uintptr_t image_tex[RETRO_VIDEO_VIEWS_MAX];  /* 0 until a picture landed */
    uint8_t image_gen[RETRO_VIDEO_VIEWS_MAX];    /* moves when one lands */
+   unsigned image_argb;                         /* textures with straight alpha */
    unsigned nearest;                            /* screens sampled nearest */
    /* The frontend's, set by arrange. */
    unsigned integer;       /* resolved Integer Scale On, INTEGER included */

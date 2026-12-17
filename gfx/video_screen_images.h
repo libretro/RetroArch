@@ -48,10 +48,11 @@ void video_screen_images_free_owner(unsigned owner);
  * pictures are drawn. */
 void video_screen_images_show_main(void);
 
-/* GET_VIDEO_SCREEN_BUFFER for the caller's store. @images: whether
- * STATUS_IMAGES is set now. False leaves @buf as it was. */
+/* GET_VIDEO_SCREEN_BUFFER for the caller's store. @status is the
+ * current views status; ARGB needs IMAGES and a blend. False leaves
+ * @buf as it was. */
 bool video_screen_images_lend(struct retro_video_screen_buffer *buf,
-      bool images);
+      unsigned status);
 
 /* SET_VIDEO_VIEWS's state rules and pixels for @map, already validated,
  * against the caller's store. @left_out in: screens the frontend's rules
@@ -65,8 +66,8 @@ bool video_screen_images_set(const struct retro_video_views *in,
 
 /* Main thread, a shown frame, after the arrange step, never in the
  * redraw: uploads the shown store's newest picture of each screen of
- * @draw, and writes @map's image_tex and image_gen, and @nearest into
- * map->nearest. */
+ * @draw, and writes @map's image_tex, image_gen and image_argb, and
+ * @nearest into map->nearest. */
 void video_screen_images_frame(video_views_map_t *map, unsigned draw,
       unsigned nearest);
 

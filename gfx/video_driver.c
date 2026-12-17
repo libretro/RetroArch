@@ -5397,6 +5397,12 @@ void video_driver_free_internal(void)
          sizeof(video_st->views_core.image_tex));
    memset(video_st->views_frame.image_tex, 0,
          sizeof(video_st->views_frame.image_tex));
+   memset(video_st->views_core.image_gen, 0,
+         sizeof(video_st->views_core.image_gen));
+   memset(video_st->views_frame.image_gen, 0,
+         sizeof(video_st->views_frame.image_gen));
+   video_st->views_core.image_argb  = 0;
+   video_st->views_frame.image_argb = 0;
    /* So did its chains: no map names a preset the table frees here */
    video_screen_shaders_driver_gone(&video_st->screen_shaders);
    video_st->views_core.own  = 0;
