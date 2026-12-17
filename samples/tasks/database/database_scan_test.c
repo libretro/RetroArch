@@ -6615,6 +6615,30 @@ static void crc0_lane(const char *root, const char *pl_dir, bool threaded)
    sprintf(what, "every CRC stored, nothing hit: not expanded %s", q);
    sprintf(detail, "%d member lookups", stored);
    check(started && stored == 0, what, detail);
+
+   /* A real zero CRC cannot match. A second database must not
+    * cause another lookup of the same expanded member. */
+   fill_forced(d[0], MF_MEMBER_LEN, 161, 0);
+   e[0].data = d[0];
+   e[0].crc  = 0;
+   e[1].data = d[1];
+   e[1].crc  = 0;
+   sprintf(p, "%s/c0_nocrc.rar", dir);
+   if (!write_rar5_entries(p, e, 2))
+      goto fixture;
+   sprintf(p, "%s/Test Arc Gate.rdb", db);
+   if (!write_db(p, "Other", crc[0], MF_MEMBER_LEN))
+      goto fixture;
+   filestream_delete(lpl);
+   retro_atomic_store_release_int(&stored_reads, 0);
+   stored_name = "c0_nocrc.rar#a.ct";
+   started     = run_scan(dir) && scan_completed;
+   stored_name = NULL;
+   stored      = retro_atomic_load_acquire_int(&stored_reads);
+   sprintf(what, "zero CRC: one member lookup across databases %s", q);
+   sprintf(detail, "%d member lookups", stored);
+   check(started && stored == 1 && file_contains(lpl, "c0_nocrc.rar#b.ct"),
+         what, detail);
    return;
 
 fixture:

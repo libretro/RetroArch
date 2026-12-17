@@ -3951,6 +3951,12 @@ static enum scan_verdict task_database_iterate_crc_lookup(
       RARCH_DBG("[Scanner] Extra crc check 2: %x %d / %x %d.\n",
             db_state->crc, db_state->size, db_state->archive_crc, db_state->archive_size);
 #endif
+      /* A nonempty member can have a real zero CRC. The scanner
+       * cannot match it, and changing databases cannot change it.
+       * Keep the existing retry path when no size was returned. */
+      if (!db_state->crc && db_state->size && path_contains_compressed_file)
+         return database_info_list_iterate_end_no_match(_db, db,
+               db_state, name, path_contains_compressed_file);
       if (!db_state->crc)
          return database_info_list_iterate_next(db_state);
    }
