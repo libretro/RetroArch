@@ -1725,17 +1725,20 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
       {
          int baseline = stacked ? top+size+3*pad
             : y+rh/2+unit/7 - (tile->bytes ? pad : 0);
+         enum text_alignment align = stacked ? TEXT_ALIGN_CENTER : TEXT_ALIGN_LEFT;
+         char text[sizeof(tile->name)+3];
          const char *name = tile->name;
          const menu_tile_lines_t *line = &lines[slot];
+         if (stacked)
+            tx += tw/2;
          if (measure)
             menu_tile_measure(&lines[slot],tile,font,tw,scale);
          if (line->wrapped)
          {
-            char text[sizeof(tile->name)+3];
             memcpy(text,name,line->split);
             text[line->split] = '\0';
             gfx_display_draw_text(font,text,tx,stacked ? baseline : baseline-pad,info->dims,
-                  text_color,TEXT_ALIGN_LEFT,scale,false,0.0f,false);
+                  text_color,align,scale,false,0.0f,false);
             baseline += stacked ? 2*pad : pad;
             name += line->tail;
             if (line->clipped)
@@ -1746,16 +1749,13 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
                      ? menu_tile_reveal(font,name,line->keep,tw,scale,
                            info->frame_time,&reveal_at) : text;
             }
-            if (tw > 0)
-               gfx_display_draw_text(font,name,tx,baseline,info->dims,
-                     text_color,TEXT_ALIGN_LEFT,scale,false,0.0f,false);
          }
-         else
+         if (tw > 0)
             gfx_display_draw_text(font,name,tx,baseline,info->dims,
-                  text_color,TEXT_ALIGN_LEFT,scale,false,0.0f,false);
+                  text_color,align,scale,false,0.0f,false);
          if (tile->bytes && tw > 0)
             gfx_display_draw_text(font,line->detail,tx,baseline+2*pad,info->dims,
-                  selected ? theme->selected_hint : theme->hint,TEXT_ALIGN_LEFT,scale*0.82f,false,0.0f,false);
+                  selected ? theme->selected_hint : theme->hint,align,scale*0.82f,false,0.0f,false);
       }
    }
    measure = false;
