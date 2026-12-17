@@ -107,7 +107,7 @@ static const uint8_t video[] = {
  * packets of substream 0 with @skip header bytes each, the second
  * frame split mid-way, and, when @broken, junk where the third frame's
  * header should be continued */
-static size_t build(uint8_t *file, unsigned skip, bool broken)
+static size_t build(uint8_t *file, unsigned skip, bool broken, size_t split)
 {
    uint8_t lead[8];
    size_t a = 8 + 376;
@@ -117,12 +117,12 @@ static size_t build(uint8_t *file, unsigned skip, bool broken)
    lead[0] = 0x00;
    put_pack2(1000);
    put_pes2(0xE0, 9000, 6000, NULL, 0, video, sizeof(video));
-   /* frame 0 whole, frame 1's first 100 bytes */
-   put_pes2(0xBD, 9100, RPSMF_NO_PTS, lead, 1 + skip, audio, a + 100);
+   /* frame 0 whole, the start of frame 1 */
+   put_pes2(0xBD, 9100, RPSMF_NO_PTS, lead, 1 + skip, audio, a + split);
    put_pack2(2000);
    /* the rest of frame 1, and frame 2's header and 50 bytes */
-   put_pes2(0xBD, 9500, RPSMF_NO_PTS, lead, 1 + skip, audio + a + 100,
-         a - 100 + 8 + 50);
+   put_pes2(0xBD, 9500, RPSMF_NO_PTS, lead, 1 + skip, audio + a + split,
+         a - split + 8 + 50);
    if (broken)
       ps[ps_len - 50 - 8] ^= 0xFF; /* frame 2's header broken... */
    /* ...and the rest of it */
@@ -227,7 +227,7 @@ int main(void)
       for (c = 0; c < sizeof(chunks) / sizeof(chunks[0]); c++)
       {
          seen_t s;
-         size_t len = build(file, skip, false);
+         size_t len = build(file, skip, false, 100);
          run(file, len, chunks[c], b != 0, &s);
          CHECK(s.video == 1 && s.video_pts == 9000 && s.video_dts == 6000,
                "video PTS and DTS");
@@ -242,12 +242,24 @@ int main(void)
          if (b && chunks[c] >= 2048)
             CHECK(s.borrowed >= 1, "frames whole in a packet not copied");
 
-         len = build(file, skip, true);
+         len = build(file, skip, true, 100);
          run(file, len, chunks[c], b != 0, &s);
          /* the broken one goes; the stream comes back on the next */
          CHECK(s.frames == 3 && s.ok[0] && s.ok[1] && s.ok[2]
                && s.pts[2] == 9900, "recovers after a broken frame");
       }
+
+   /* Only the second frame's header straddles the packet boundary.
+    * The third frame still needs assembly. */
+   for (c = 1; c <= 9; c++)
+   {
+      seen_t s;
+      size_t len = build(file, 3, false, c);
+      run(file, len, len, true, &s);
+      CHECK(s.frames == 4 && s.ok[1] && s.pts[1] == RPSMF_NO_PTS
+            && s.pts[2] == 9500, "split header preserves timing");
+      CHECK(s.borrowed == (c <= 8 ? 3u : 2u), "borrow contiguous payloads");
+   }
 
    /* MPEG-1 still reads as it did */
    {

@@ -229,12 +229,19 @@ static int rpsmf_cut(rpsmf_t *d, rpsmf_packet_t *out)
       take = s->need - s->have;
       if (take > d->pkt_len - d->pkt_pos)
          take = d->pkt_len - d->pkt_pos;
-      memcpy(s->frame + s->have, d->pkt + d->pkt_pos, take);
+      /* A split header can still precede a contiguous payload. The
+       * current packet remains live until the next demuxer step. */
+      if (s->have == 8 && take == s->need - 8)
+         out->data = d->pkt + d->pkt_pos;
+      else
+      {
+         memcpy(s->frame + s->have, d->pkt + d->pkt_pos, take);
+         out->data = s->frame + 8;
+      }
       s->have    += take;
       d->pkt_pos += take;
       if (s->have == s->need)
       {
-         out->data      = s->frame + 8;
          out->size      = s->need - 8;
          out->pts       = s->pts;
          out->dts       = RPSMF_NO_PTS;
