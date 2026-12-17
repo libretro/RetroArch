@@ -2270,7 +2270,9 @@ static const int16_t ropus_mdct_twiddles_q[1800] = {
 #define ROPUS_LPC_ORDER   24
 #define ROPUS_MAX_FINE_BITS 8
 #define ROPUS_BITRES      3
-#define ROPUS_MAX_PERIOD  1024
+/* Largest signalled pitch: (16 << 5) + 511 - 1 = 1022.
+ * The outer comb-filter tap reaches two samples further back. */
+#define ROPUS_CELT_HISTORY 1024
 #define ROPUS_COMBFILTER_MINPERIOD 15
 
 static INLINE int ropus_imin(int a, int b) { return a < b ? a : b; }
@@ -2815,8 +2817,7 @@ typedef struct
    float postfilter_gain, postfilter_gain_old;
    int postfilter_tapset, postfilter_tapset_old;
    float preemph_memD[2];
-   int loss_duration;
-   /* decode_mem[ch]: DECODE_BUFFER_SIZE history + overlap scratch      */
+   int history_pos;
    float decode_mem[2][ROPUS_DECODE_BUFFER_SIZE + ROPUS_OVERLAP];
    float lpc[2 * ROPUS_LPC_ORDER];
    float oldEBands[2 * ROPUS_NBANDS];
@@ -5214,6 +5215,27 @@ static void ropus_comb_filter(float *y, float *x, int T0, int T1, int N,
    ropus_comb_filter_const(y + i, x + i, T1, N - i, g10, g11, g12);
 }
 
+/* The cursor marks the oldest comb-filter sample. Slide only when
+ * the next transform would run into the overlap scratch at the end. */
+static int ropus_celt_advance(void *data, size_t row, size_t elem,
+      int channels, int *cursor, int N)
+{
+   int pos = *cursor;
+   if (pos + ROPUS_CELT_HISTORY + N > ROPUS_DECODE_BUFFER_SIZE)
+   {
+      int c;
+      for (c = 0; c < channels; c++)
+      {
+         uint8_t *base = (uint8_t*)data + c * row;
+         memmove(base, base + pos * elem,
+               (ROPUS_CELT_HISTORY + ROPUS_OVERLAP / 2) * elem);
+      }
+      pos = 0;
+   }
+   *cursor = pos + N;
+   return pos + ROPUS_CELT_HISTORY;
+}
+
 /* deemphasis, float, downsample==1 (48 kHz output).                    */
 static void ropus_deemphasis(float *in[], float *pcm, int N, int C,
       float *mem, int accum)
@@ -5266,7 +5288,6 @@ static int ropus_celt_decode(ropus_celt *st,
    int start = st->start, end = st->end;
 
    ropus_celt_frame f;
-   float *decode_mem[2];
    float *out_syn[2];
    float *oldBandE, *oldLogE, *oldLogE2, *backgroundLogE;
    uint8_t collapse_masks[2 * ROPUS_NBANDS];
@@ -5287,16 +5308,12 @@ static int ropus_celt_decode(ropus_celt *st,
    N = f.N;
    stride = ROPUS_CODED_BINS << f.LM;
 
-   c = 0;
-   do
    {
-      decode_mem[c] = st->decode_mem[c];
-      out_syn[c] = decode_mem[c] + ROPUS_DECODE_BUFFER_SIZE - N;
-      /* history shift (libopus does this right after fine energy) */
-      memmove(decode_mem[c], decode_mem[c] + N,
-         (ROPUS_DECODE_BUFFER_SIZE - N + ROPUS_OVERLAP / 2)
-         * sizeof(float));
-   } while (++c < CC);
+      int offset = ropus_celt_advance(&st->decode_mem, sizeof(st->decode_mem[0]),
+            sizeof(*out_syn[0]), CC, &st->history_pos, N);
+      for (c = 0; c < CC; c++)
+         out_syn[c] = st->decode_mem[c] + offset;
+   }
 
    memset(X, 0, (size_t)C * stride * sizeof(*X));
    ropus_quant_all_bands(start, end, X, C == 2 ? X + stride : NULL,
@@ -5371,8 +5388,8 @@ static int ropus_celt_decode(ropus_celt *st,
       for (i = 0; i < 2 * ROPUS_NBANDS; i++)
          oldLogE[i] = ropus_minf(oldLogE[i], oldBandE[i]);
 
-   max_background_increase =
-      ropus_imin(160, st->loss_duration + (1 << f.LM)) * 0.001f;
+   /* No packet loss concealment: only this frame contributes. */
+   max_background_increase = (1 << f.LM) * 0.001f;
    for (i = 0; i < 2 * ROPUS_NBANDS; i++)
       backgroundLogE[i] = ropus_minf(
          backgroundLogE[i] + max_background_increase, oldBandE[i]);
@@ -5397,7 +5414,6 @@ static int ropus_celt_decode(ropus_celt *st,
    st->rng = dec->rng;
 
    ropus_deemphasis(out_syn, pcm, N, CC, st->preemph_memD, accum);
-   st->loss_duration = 0;
    if (ropus_ec_tell(dec) > 8 * len)
       return -2;
    if (dec->error)
@@ -7154,7 +7170,7 @@ typedef struct
    int16_t postfilter_gain, postfilter_gain_old;
    int postfilter_tapset, postfilter_tapset_old;
    ropus_sig preemph_memD[2];
-   int loss_duration;
+   int history_pos;
    ropus_sig decode_mem[2][ROPUS_DECODE_BUFFER_SIZE + ROPUS_OVERLAP];
    int16_t oldEBands[2 * ROPUS_NBANDS];
    int16_t oldLogE[2 * ROPUS_NBANDS];
@@ -7313,7 +7329,6 @@ static int ropus_celt_decode_q(ropus_celt_q *st,
 
    ropus_celt_frame f;
    int16_t pf_gain = 0;
-   ropus_sig *decode_mem[2];
    ropus_sig *out_syn[2];
    int16_t *oldBandE, *oldLogE, *oldLogE2, *backgroundLogE;
    uint8_t collapse_masks[2 * ROPUS_NBANDS];
@@ -7334,15 +7349,12 @@ static int ropus_celt_decode_q(ropus_celt_q *st,
    N = f.N;
    stride = ROPUS_CODED_BINS << f.LM;
 
-   c = 0;
-   do
    {
-      decode_mem[c] = st->decode_mem[c];
-      out_syn[c] = decode_mem[c] + ROPUS_DECODE_BUFFER_SIZE - N;
-      memmove(decode_mem[c], decode_mem[c] + N,
-         (ROPUS_DECODE_BUFFER_SIZE - N + ROPUS_OVERLAP / 2)
-         * sizeof(ropus_sig));
-   } while (++c < CC);
+      int offset = ropus_celt_advance(&st->decode_mem, sizeof(st->decode_mem[0]),
+            sizeof(*out_syn[0]), CC, &st->history_pos, N);
+      for (c = 0; c < CC; c++)
+         out_syn[c] = st->decode_mem[c] + offset;
+   }
 
    memset(X, 0, (size_t)C * stride * sizeof(*X));
    ropus_quant_all_bands_q(start, end, X, C == 2 ? X + stride : NULL,
@@ -7417,8 +7429,7 @@ static int ropus_celt_decode_q(ropus_celt_q *st,
       for (i = 0; i < 2 * ROPUS_NBANDS; i++)
          oldLogE[i] = ropus_min16(oldLogE[i], oldBandE[i]);
 
-   max_background_increase =
-      (int16_t)(ropus_imin(160, st->loss_duration + (1 << f.LM)) * 1);
+   max_background_increase = (int16_t)(1 << f.LM);
    for (i = 0; i < 2 * ROPUS_NBANDS; i++)
       backgroundLogE[i] = ropus_min16(
          (int16_t)(backgroundLogE[i] + max_background_increase),
@@ -7444,7 +7455,6 @@ static int ropus_celt_decode_q(ropus_celt_q *st,
    st->rng = dec->rng;
 
    ropus_deemphasis_q(out_syn, pcm, N, CC, st->preemph_memD, accum);
-   st->loss_duration = 0;
    if (ropus_ec_tell(dec) > 8 * len)
       return -2;
    if (dec->error)
