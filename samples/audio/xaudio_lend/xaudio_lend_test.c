@@ -276,7 +276,24 @@ int main(void)
       for (i = 0; i < 3 * slot; i++)
          block[i] = (i & 1) ? 0 : (uint8_t)(i / 2);
       expect_submitted_audio(block, 3 * slot);
-      check(d->write(xa, block, 4) == 4, "stage a frame before a failed submit");
+      got = d->write_begin(xa, slot, &region);
+      check(region && got == slot, "lend one slot for a partial commit");
+      if (region && got == slot)
+      {
+         memset(region, 0x55, got);
+         memcpy(region, block, 4);
+         check(d->write_end(xa, 4) == 4, "commit only the first frame");
+      }
+      else if (region)
+         d->write_end(xa, 0);
+      got = d->write_begin(xa, slot, &region);
+      check(region && got == slot, "lend across the partially committed slot");
+      if (region)
+      {
+         memset(region, 0x33, got);
+         check(d->write_end(xa, 0) == 0, "cancel the filled span");
+      }
+      check(d->write_avail(xa) == total - 4, "only the committed frame occupies room");
       fail_nth_submit(1);
       check(d->write(xa, block, slot - 4) == -1, "first submit failure accepts no new bytes");
       check(d->write_avail(xa) == total - 4, "the previously staged frame survives failure");
