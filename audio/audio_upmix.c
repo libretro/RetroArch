@@ -767,10 +767,14 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
       audio_layout_record_surround_fronts(out, in, fin, frames, 7, 2);
       return;
    }
-   if (out_layout == AUDIO_LAYOUT_QUAD && in_layout == AUDIO_LAYOUT_5POINT1_SURROUND)
+   if (out_layout == AUDIO_LAYOUT_QUAD &&
+         (in_layout | AUDIO_SPEAKER_LOW_FREQUENCY) == AUDIO_LAYOUT_5POINT1_SURROUND)
    {
       /* Quad has back speakers. Fold the unmatched sides into the fronts. */
-      audio_layout_record_surround_fronts(out, in, fin, frames, 6, 4);
+      if (in_layout & AUDIO_SPEAKER_LOW_FREQUENCY)
+         audio_layout_record_surround_fronts(out, in, fin, frames, 6, 4);
+      else
+         audio_layout_record_surround_fronts(out, in, fin, frames, 5, 4);
       return;
    }
    if (out_layout == AUDIO_LAYOUT_QUAD &&
