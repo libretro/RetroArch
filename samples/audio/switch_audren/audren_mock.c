@@ -17,6 +17,8 @@
 #include "audren_mock.h"
 
 static AudioDriverWaveBuf *queue_head;
+static void *flush_addr;
+static size_t flush_size;
 static size_t              done_bytes;
 static unsigned            updates;
 static unsigned            consumed;       /* buffers marked Done */
@@ -152,6 +154,11 @@ void audrvVoiceSetMixFactor(AudioDriver *d, int id, float f, int s, int t) { (vo
 bool audrvVoiceAddWaveBuf(AudioDriver *d, int id, AudioDriverWaveBuf *w)
 {
    AudioDriverWaveBuf **p = &queue_head;
+   size_t frame_bytes = d->channels * sizeof(int16_t);
+   if (flush_addr != (const char*)w->data_raw + w->start_sample_offset * frame_bytes
+         || flush_size != (w->end_sample_offset - w->start_sample_offset) * frame_bytes)
+      abort();
+   flush_addr = NULL;
    (void)d; (void)id;
    check_owner();
    w->state = AudioDriverWaveBufState_Queued;
@@ -167,4 +174,9 @@ void audrvVoiceStart(AudioDriver *d, int id) { (void)id; check_owner(); d->voice
 void audrvVoiceStop(AudioDriver *d, int id)  { (void)id; check_owner(); d->voice_playing = 0; atomic_store(&playing, 0); }
 bool audrvVoiceIsPlaying(AudioDriver *d, int id) { (void)id; check_owner(); return d->voice_playing != 0; }
 
-void armDCacheFlush(void *addr, size_t size) { (void)addr; (void)size; }
+void armDCacheFlush(void *addr, size_t size) {
+   if (flush_addr)
+      abort();
+   flush_addr = addr;
+   flush_size = size;
+}

@@ -323,15 +323,14 @@ static bool libnx_audren_audio_current(libnx_audren_t *aud)
    return true;
 }
 
-/* @len more bytes of the current buffer are written: flushed, and the
- * buffer goes to the renderer once it is full. */
+/* The writer owns the whole wave buffer until it queues it. */
 static void libnx_audren_audio_advance(libnx_audren_t *aud, size_t len)
 {
-   armDCacheFlush(aud->current_pool_ptr + aud->current_size, len);
    aud->current_size += len;
 
    if (aud->current_size == aud->buffer_size)
    {
+      armDCacheFlush(aud->current_pool_ptr, aud->buffer_size);
       audrvVoiceAddWaveBuf(&aud->drv, 0, aud->current_wavebuf);
       audrvUpdate(&aud->drv);
       if (!audrvVoiceIsPlaying(&aud->drv, 0))
@@ -370,7 +369,7 @@ static size_t libnx_audren_audio_write_begin(void *data, size_t len,
    span = aud->buffer_size - aud->current_size;
    if (span > len)
       span = len;
-   span &= ~(size_t)3;
+   span -= span % (aud->channels * sizeof(int16_t));
    if (span)
       *region = aud->current_pool_ptr + aud->current_size;
    return span;
@@ -379,7 +378,7 @@ static size_t libnx_audren_audio_write_begin(void *data, size_t len,
 static ssize_t libnx_audren_audio_write_end(void *data, size_t len)
 {
    libnx_audren_t *aud = (libnx_audren_t*)data;
-   len &= ~(size_t)3;
+   len -= len % (aud->channels * sizeof(int16_t));
    if (len && aud->current_wavebuf)
       libnx_audren_audio_advance(aud, len);
    return (ssize_t)len;

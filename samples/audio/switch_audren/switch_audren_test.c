@@ -228,6 +228,30 @@ static void lane_stop_start(void)
    audio_switch_libnx_audren.free(drv);
 }
 
+static void lane_six_channel_lend(void)
+{
+   extern uint32_t mock_layout;
+   unsigned rate = 48000;
+   void *span = NULL;
+   size_t got;
+   mock_layout = 0x3f;
+   drv = audio_switch_libnx_audren.init(NULL, rate, 64, &rate);
+   CHECK(drv != NULL, "six-channel init", 0, 0);
+   if (drv)
+   {
+      got = audio_switch_libnx_audren.write_begin(drv, 32, &span);
+      CHECK(got == 24 && span, "two complete six-channel frames", got, 24);
+      if (span && got >= 24)
+      {
+         memset(span, 0, 24);
+         got = audio_switch_libnx_audren.write_end(drv, 20);
+         CHECK(got == 12, "one complete six-channel frame committed", got, 12);
+      }
+      audio_switch_libnx_audren.free(drv);
+   }
+   mock_layout = 0x3;
+}
+
 int main(void)
 {
    unsigned i;
@@ -237,6 +261,7 @@ int main(void)
    lane_wrapper_shape();
    lane_one_thread_nonblock();
    lane_stop_start();
+   lane_six_channel_lend();
    if (failures)
    {
       printf("%u failure(s)\n", failures);
