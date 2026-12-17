@@ -378,6 +378,10 @@ int main(void)
       /* 5.1 to 7.1: the six in place, the side pair zero */
       audio_layout_remap_s16(out, AUDIO_LAYOUT_7POINT1, s51, AUDIO_LAYOUT_5POINT1, 1);
       CHECK(memcmp(out, s51, sizeof(s51)) == 0 && !out[6] && !out[7], "5.1 into 7.1 is not in place");
+      audio_layout_remap_s16(out, AUDIO_LAYOUT_7POINT1, s51, AUDIO_LAYOUT_5POINT1_SURROUND, 1);
+      CHECK(!memcmp(out, s51, 4 * sizeof(*out)) && !out[4] && !out[5]
+            && out[6] == s51[4] && out[7] == s51[5],
+            "5.1 side channels misplaced in 7.1 recording");
       /* 5.1 sides to 5.1 back: the side pair has no slot, folds to the fronts */
       audio_layout_remap_s16(out, AUDIO_LAYOUT_5POINT1, s51, AUDIO_LAYOUT_5POINT1_SURROUND, 1);
       CHECK(out[4] == 0 && out[5] == 0 && abs(out[0] - (1000 + (int)(0.70710678f * 5000))) <= 2,

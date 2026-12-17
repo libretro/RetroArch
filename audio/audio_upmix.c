@@ -520,6 +520,25 @@ void audio_downmix_rewind(void *out, bool output_float, const void *in,
             frames, layout, channels, true);
 }
 
+/* The input occupies the first slots in every destination frame. */
+static INLINE void audio_layout_expand_prefix(int16_t *out, unsigned oc,
+      const int16_t *in, const float *fin, unsigned ic, size_t frames)
+{
+   size_t f;
+   for (f = 0; f < frames; f++, out += oc)
+   {
+      if (fin)
+      {
+         unsigned k;
+         for (k = 0; k < ic; k++)
+            out[k] = (int16_t)audio_float_to_s16_sat(fin[f * ic + k]);
+      }
+      else
+         memcpy(out, in + f * ic, ic * sizeof(*out));
+      memset(out + ic, 0, (oc - ic) * sizeof(*out));
+   }
+}
+
 static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
       const int16_t *in, const float *fin, uint32_t in_layout, size_t frames)
 {
@@ -540,17 +559,13 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
     * A stereo recording expanded to that layout has nothing to fold. */
    if (in_layout == AUDIO_LAYOUT_STEREO && mapped == AUDIO_LAYOUT_STEREO && oc > 2)
    {
-      for (f = 0; f < frames; f++, out += oc)
-      {
-         if (fin)
-         {
-            out[0] = (int16_t)audio_float_to_s16_sat(fin[2 * f]);
-            out[1] = (int16_t)audio_float_to_s16_sat(fin[2 * f + 1]);
-         }
-         else
-            memcpy(out, in + 2 * f, 2 * sizeof(*out));
-         memset(out + 2, 0, (oc - 2) * sizeof(*out));
-      }
+      audio_layout_expand_prefix(out, oc, in, fin, 2, frames);
+      return;
+   }
+   /* Back-channel 5.1 occupies speaker bits 0 through 5. */
+   if (in_layout == AUDIO_LAYOUT_5POINT1 && mapped == AUDIO_LAYOUT_5POINT1 && oc > 6)
+   {
+      audio_layout_expand_prefix(out, oc, in, fin, 6, frames);
       return;
    }
    downmix_gains(in_layout, gl, gr, &n);
