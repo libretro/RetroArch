@@ -4698,6 +4698,7 @@ static void audio_driver_resume_topup(audio_driver_state_t *audio_st)
 {
    const audio_driver_t *audio = audio_st->current_audio;
    static const float zeros[1024 * 2];
+   size_t fb = audio_driver_dev_frame_bytes(audio_st);
    size_t room;
 
    audio_st->resume_topup_pending = false;
@@ -4708,18 +4709,37 @@ static void audio_driver_resume_topup(audio_driver_state_t *audio_st)
    room = audio->write_avail(audio_st->context_audio_data);
    if (!(AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_NONBLOCK))
    {
-      size_t fb   = audio_driver_dev_frame_bytes(audio_st);
       size_t keep = audio_st->buffer_size / 2;
       room = (room > keep) ? room - keep : 0;
-      if (fb)
-         room -= room % fb;
    }
-   while (room > 0)
+   while (room >= fb)
    {
       size_t n = (room < sizeof(zeros)) ? room : sizeof(zeros);
-      if (audio->write(audio_st->context_audio_data, zeros, n) <= 0)
+      void *region = NULL;
+      ssize_t written;
+      n -= n % fb;
+      if (!n)
          break;
-      room -= n;
+      if (audio->write_begin && audio->write_end)
+      {
+         size_t span = audio->write_begin(audio_st->context_audio_data, n, &region);
+         span -= span % fb;
+         if (region && span)
+         {
+            n = span;
+            memset(region, 0, n);
+         }
+         else if (region)
+         {
+            audio->write_end(audio_st->context_audio_data, 0);
+            region = NULL;
+         }
+      }
+      written = region ? audio->write_end(audio_st->context_audio_data, n)
+                       : audio->write(audio_st->context_audio_data, zeros, n);
+      if (written <= 0 || (size_t)written > n || (size_t)written % fb)
+         break;
+      room -= (size_t)written;
    }
 }
 

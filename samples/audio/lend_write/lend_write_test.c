@@ -141,6 +141,39 @@ static void test_free(void *data) { (void)data; }
 
 static bool threaded = true;
 
+static void resume_silence_case(void)
+{
+   static audio_driver_state_t st;
+   audio_driver_t driver = audio_null;
+   const size_t fb = 6 * sizeof(float);
+   size_t i;
+   st.current_audio = &driver;
+   st.context_audio_data = &device_bytes;
+   st.out_channels = 6;
+   AUDIO_FLAGS_SET(&st, AUDIO_FLAG_USE_FLOAT);
+   device_bytes = st.buffer_size = 1001 * fb;
+   driver.write_begin = test_begin;
+   driver.write_end = test_end;
+   for (i = 0; i < 2; i++)
+   {
+      size_t j;
+      memset(captured, 0x7f, device_bytes);
+      captured_bytes = write_calls = begin_calls = end_calls = 0;
+      span_cap = i ? fb - 1 : 0;
+      commit_limit = 15 * fb;
+      audio_driver_resume_topup(&st);
+      for (j = 0; j < captured_bytes && !captured[j]; j++) {}
+      if (captured_bytes != 500 * fb || j != captured_bytes
+            || captured[captured_bytes] != 0x7f
+            || !end_calls || begin_calls != end_calls || (!!write_calls != !!i))
+      {
+         puts("FAIL: six-channel resume silence");
+         failures++;
+      }
+   }
+   commit_limit = span_cap = 0;
+}
+
 static void narrow_commit_case(void)
 {
    const float input[8] = { -1.0f, 0.1f, 0.2f, -0.3f, 0.4f, 0.5f, 0.6f, 1.0f };
@@ -409,6 +442,7 @@ int main(void)
 
    fit_case();
    narrow_commit_case();
+   resume_silence_case();
 
    /* Real resampling into the lent span, float and int16 devices. */
    compare_case("float device, 32k -> 48k", true,  32000, 0, false);
