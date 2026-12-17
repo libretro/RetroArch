@@ -27,6 +27,7 @@ static gfx_thumbnail_t tiles_art[MENU_TILES_MAX];
 static bool tiles_enabled, tiles_initialized;
 static int tiles_press = -1, tiles_y;
 static uintptr_t tiles_path;
+static uintptr_t tiles_return_path;
 static size_t tiles_first_row;
 
 /* A row entering the viewport reuses the slots of the row leaving it.
@@ -69,6 +70,7 @@ void menu_tiles_reset(void)
    tiles.available = tiles.grid = false;
    tiles_press = -1;
    tiles_path = 0;
+   tiles_return_path = 0;
    menu_tiles_publish();
 }
 
@@ -262,12 +264,24 @@ bool menu_tiles_update(unsigned dims, bool blocked)
    unsigned w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    unsigned i, unit, capacity, requests = 0;
    size_t start;
-   bool changed;
+   bool changed, restore;
    if (blocked || w < 160 || h < 120 || !menu_tiles_context(&list, &path))
    {
-      if (tiles.available) menu_tiles_reset();
+      if (tiles.available)
+      {
+         /* Release preview textures during fullscreen playback, but keep
+          * the first row for a return to the same directory and layout. */
+         uintptr_t resume = blocked && tiles.grid ? tiles_path : 0;
+         menu_tiles_reset();
+         tiles_return_path = resume;
+      }
+      if (!blocked)
+         tiles_return_path = 0;
       return false;
    }
+   restore = tiles_return_path == (uintptr_t)path
+         && dims == tiles.dims && tiles.total == list->size;
+   tiles_return_path = 0;
    unit = MAX(32, MIN(w/(h >= w ? 8 : 6), h/13));
    changed = !tiles.grid || dims != tiles.dims || tiles_path != (uintptr_t)path
          || tiles.total != list->size;
@@ -297,7 +311,7 @@ bool menu_tiles_update(unsigned dims, bool blocked)
    tiles.total = list->size;
    tiles.selected = MIN(st->selection_ptr, list->size-1);
    capacity = tiles.rows * tiles.columns;
-   if (changed || tiles.selected / tiles.columns < tiles_first_row)
+   if ((changed && !restore) || tiles.selected / tiles.columns < tiles_first_row)
       tiles_first_row = tiles.selected / tiles.columns;
    else if (tiles.selected / tiles.columns >= tiles_first_row + tiles.rows)
       tiles_first_row = tiles.selected / tiles.columns + 1 - tiles.rows;
