@@ -97,6 +97,72 @@ static uint32_t native_background[320 * 240];
    printf("%s: %s\n",passed?"ok":"FAIL",message); if(!passed)failures++; } while(0)
 
 #ifdef TEST_MATERIALUI
+static void test_idle_playlist_stream(materialui_handle_t *mui)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   file_list_t *rows = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+   file_list_t saved = *rows;
+   size_t begin = menu_st->entries.begin;
+   playlist_t *playlist = mui->playlist;
+   size_t first = mui->first_onscreen_entry, last = mui->last_onscreen_entry;
+   float scroll = mui->scroll_y, height = mui->content_height;
+   uint32_t flags = mui->flags;
+   size_t i;
+   struct item_file *items = (struct item_file*)calloc(64, sizeof(*items));
+   materialui_node_t *nodes = (materialui_node_t*)calloc(64, sizeof(*nodes));
+   bool (*process)(materialui_handle_t*, struct menu_state*, materialui_node_t*,
+         size_t, size_t, size_t, bool, bool, unsigned, bool) = materialui_render_process_entry;
+   CHECK("allocate stream rows", items && nodes);
+   if (items && nodes)
+   {
+      rows->list = items;
+      rows->size = 64;
+      for (i = 0; i < rows->size; i++)
+      {
+         items[i].userdata = &nodes[i];
+         nodes[i].y = i * 64;
+         nodes[i].entry_height = 64;
+         gfx_thumbnail_init_blank(&nodes[i].thumbnails.primary);
+         gfx_thumbnail_init_blank(&nodes[i].thumbnails.secondary);
+      }
+      mui->flags &= ~(MUI_FLAG_IS_FILE_LIST | MUI_FLAG_NEED_COMPUTE);
+      mui->playlist = NULL;
+      mui->content_height = 64 * 64;
+      mui->scroll_y = 16 * 64;
+      materialui_render_process_entry = materialui_render_process_entry_playlist_dual_icon;
+      materialui_render(mui, mui->last_dims, false);
+      nodes[0].thumbnails.primary.delay_timer = 1;
+      nodes[63].thumbnails.secondary.delay_timer = 1;
+      materialui_render(mui, mui->last_dims, false);
+      CHECK("idle playlist skips both offscreen ranges",
+            mui->first_onscreen_entry == 16 && mui->last_onscreen_entry < 32
+            && nodes[0].thumbnails.primary.delay_timer == 1
+            && nodes[63].thumbnails.secondary.delay_timer == 1);
+      nodes[16].thumbnails.primary.delay_timer = 1;
+      mui->scroll_y = 32 * 64;
+      materialui_render(mui, mui->last_dims, false);
+      CHECK("scroll retires previously visible stream rows",
+            mui->first_onscreen_entry == 32 && !nodes[16].thumbnails.primary.delay_timer);
+      rows->size = 48;
+      nodes[0].thumbnails.primary.delay_timer = 1;
+      materialui_render(mui, mui->last_dims, false);
+      CHECK("resizing the playlist invalidates the idle range",
+            !nodes[0].thumbnails.primary.delay_timer && mui->last_onscreen_entry < rows->size);
+      mui->playlist = playlist;
+      materialui_render_process_entry = process;
+      *rows = saved;
+      menu_st->entries.begin = begin;
+      mui->flags = flags;
+      mui->content_height = height;
+      mui->scroll_y = scroll;
+      mui->first_onscreen_entry = first;
+      mui->last_onscreen_entry = last;
+      mui->thumbnail_scan_size = 0;
+   }
+   free(nodes);
+   free(items);
+}
+
 static void test_shortened_playlist_refresh(materialui_handle_t *mui)
 {
    file_list_t *rows = MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0);
@@ -1775,6 +1841,7 @@ int main(int argc,char **argv)
          CHECK("disabling pointer input ends the drag without another click",
                !(viewer->flags & MUI_FLAG_SCROLLBAR_DRAGGED)
                && gfx_thumb_get_ptr()->stream_delay == viewer->thumbnail_stream_delay);
+         test_idle_playlist_stream(viewer);
          menu_st->input_state.pointer.type = MENU_POINTER_MOUSE;
          materialui_animate_scroll(viewer, viewer->scroll_y + 64.0f,
                MUI_ANIM_DURATION_SCROLL, MUI_SCROLL_WHEEL);

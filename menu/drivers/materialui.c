@@ -714,6 +714,7 @@ typedef struct materialui_handle
    size_t last_stack_size;
    size_t first_onscreen_entry;
    size_t last_onscreen_entry;
+   size_t thumbnail_scan_size;
    /* Used to track scroll animations */
    size_t scroll_animation_selection;
    size_t fullscreen_thumbnail_selection;
@@ -782,6 +783,7 @@ typedef struct materialui_handle
    float dip_base_unit_size;
    /* Y position of the vertical scroll */
    float scroll_y;
+   float thumbnail_scan_scroll;
    enum materialui_scroll_type scroll_type;
    float scroll_target;
    float content_height;
@@ -4515,8 +4517,7 @@ static bool materialui_render_process_entry_playlist_thumb_list(
             thumbnail_upscale_threshold,
             network_on_demand_thumbnails);
 
-   /* Always return true - every entry must
-    * be processed */
+   /* Process the entire requested range. */
    return true;
 }
 
@@ -4559,8 +4560,7 @@ static bool materialui_render_process_entry_playlist_dual_icon(
          thumbnail_upscale_threshold,
          network_on_demand_thumbnails);
 
-   /* Always return true - every entry must
-    * be processed */
+   /* Process the entire requested range. */
    return true;
 }
 
@@ -5111,7 +5111,8 @@ static void materialui_render(void *data,
 {
    unsigned dims_w = VIDEO_SCALE_W(dims);
    unsigned dims_h = VIDEO_SCALE_H(dims);
-   size_t i;
+   size_t i, scan_begin = 0, scan_end;
+   bool stream_rows;
    float scroll_y_max;
    float overscroll_max;
    bool list_drag_active;
@@ -5274,6 +5275,7 @@ static void materialui_render(void *data,
          mui->scroll_y  =  materialui_get_scroll(mui, p_disp);
       }
 
+      mui->thumbnail_scan_size = 0;
       mui->flags       &= ~MUI_FLAG_NEED_COMPUTE;
    }
 
@@ -5452,11 +5454,24 @@ static void materialui_render(void *data,
        && (!(mui->flags & MUI_FLAG_OVERSCROLL_ACTIVE)))
       mui->scroll_y = materialui_clamp_scroll(mui->scroll_y, scroll_y_max);
 
-   /* Loop over all entries */
+   /* A complete stream pass retires every offscreen thumbnail. Until
+    * layout, list size or scroll changes, only visible rows need ticks.
+    * Desktop also streams offscreen neighbours of the selection. */
+   stream_rows = materialui_render_process_entry == materialui_render_process_entry_playlist_thumb_list
+         || materialui_render_process_entry == materialui_render_process_entry_playlist_dual_icon;
+   scan_end = entries_end;
+   if (stream_rows && mui->thumbnail_scan_size == entries_end
+         && mui->thumbnail_scan_scroll == mui->scroll_y
+         && mui->first_onscreen_entry <= mui->last_onscreen_entry
+         && mui->last_onscreen_entry < entries_end)
+   {
+      scan_begin = mui->first_onscreen_entry;
+      scan_end   = mui->last_onscreen_entry + 1;
+   }
    mui->first_onscreen_entry = 0;
-   mui->last_onscreen_entry  = (entries_end > 0) ? entries_end - 1 : 0;
+   mui->last_onscreen_entry  = scan_end ? scan_end - 1 : 0;
 
-   for (i = 0; i < entries_end; i++)
+   for (i = scan_begin; i < scan_end; i++)
    {
       int entry_x;
       int entry_y;
@@ -5612,6 +5627,9 @@ static void materialui_render(void *data,
          break;
    }
 
+   mui->thumbnail_scan_size = (stream_rows && i == scan_end && first_entry_found
+         && header_height == p_disp->header_height) ? entries_end : 0;
+   mui->thumbnail_scan_scroll = mui->scroll_y;
    menu_st->entries.begin = mui->first_onscreen_entry;
 
    if (defer_browser_update)
