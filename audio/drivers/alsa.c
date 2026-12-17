@@ -594,7 +594,9 @@ static INLINE snd_pcm_sframes_t alsa_writei(alsa_t *alsa, const void *buf,
       stage->next      += FRAMES_TO_BYTES(frames, alsa->stream_info.frame_bits);
       stage->remaining -= frames;
    }
-   return frames;
+   /* A PCM that accepts nothing needs the same bounded wait or short
+    * return as EAGAIN. Retrying immediately cannot advance the cursor. */
+   return frames ? frames : -EAGAIN;
 }
 
 static ssize_t alsa_write(void *data, const void *buf_, size_t len)

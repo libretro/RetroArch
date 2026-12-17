@@ -45,7 +45,7 @@ static int      scr_pause_rc   = 0;   /* what snd_pcm_pause() returns */
 static unsigned n_pause_on, n_pause_off, n_drop, n_prepare;
 
 /* The write loop: what writei returns each call, and how many waits. */
-static int      scr_writei_seq[16];   /* >0 frames accepted; <0 an error; 0 = accept all */
+static int      scr_writei_seq[16];   /* frames accepted or a negative error; unscripted calls accept all */
 static unsigned scr_writei_i, scr_writei_n;
 static unsigned n_writei, n_wait, n_recover;
 static int      scr_wait_rc = 1;
@@ -88,8 +88,6 @@ snd_pcm_sframes_t __wrap_snd_pcm_writei(snd_pcm_t *pcm, const void *buffer, snd_
    if (scr_writei_i < scr_writei_n)
    {
       r = scr_writei_seq[scr_writei_i++];
-      if (r == 0)
-         return (snd_pcm_sframes_t)size;
       if (r < 0)
          return r;
       return r < (int)size ? r : (snd_pcm_sframes_t)size;
@@ -295,7 +293,7 @@ static void s_blocking_write(void)
 
    /* Half now, EAGAIN, then the rest: one wait, for the EAGAIN. */
    reset_counts();
-   scr_writei_seq[0] = 128; scr_writei_seq[1] = -EAGAIN; scr_writei_seq[2] = 0; scr_writei_n = 3;
+   scr_writei_seq[0] = 128; scr_writei_seq[1] = -EAGAIN; scr_writei_n = 2;
    w = audio_alsa.write(ctx, buf, sizeof(buf));
    CHECK(w == (ssize_t)sizeof(buf), "a write completed across an EAGAIN returned %ld", (long)w);
    CHECK(n_wait == 1, "one EAGAIN, %u waits", n_wait);
@@ -319,12 +317,29 @@ static void s_blocking_write(void)
    CHECK(w >= 0 && w < (ssize_t)sizeof(buf), "a device that never accepts: write returned %ld", (long)w);
    CHECK(n_wait >= 1 && n_wait <= 4, "a device that never accepts was waited on %u times", n_wait);
 
+   /* After one accepted stereo frame, a PCM may repeatedly return zero
+    * even though its wait says it is writable. */
+   reset_counts();
+   scr_writei_seq[0] = 1;
+   scr_writei_seq[1] = scr_writei_seq[2] = scr_writei_seq[3] = 0;
+   scr_writei_n = 4;
+   scr_wait_rc = 1;
+   w = audio_alsa.write(ctx, buf, sizeof(buf));
+   CHECK(w == (audio_alsa.use_float(ctx) ? 8 : 4) && n_wait == 2 && n_writei == 4,
+         "zero progress after one frame: %ld bytes, %u waits, %u writes", (long)w, n_wait, n_writei);
+
    /* Non-blocking: EAGAIN returns at once, no wait. */
    reset_counts();
    audio_alsa.set_nonblock_state(ctx, true);
    scr_writei_seq[0] = -EAGAIN; scr_writei_n = 1;
    w = audio_alsa.write(ctx, buf, sizeof(buf));
    CHECK(w == 0 && n_wait == 0, "non-blocking EAGAIN: returned %ld after %u waits", (long)w, n_wait);
+   reset_counts();
+   scr_writei_seq[0] = 0;
+   scr_writei_n = 1;
+   w = audio_alsa.write(ctx, buf, sizeof(buf));
+   CHECK(w == 0 && !n_wait && n_writei == 1,
+         "non-blocking zero progress: %ld bytes, %u waits, %u writes", (long)w, n_wait, n_writei);
 
    audio_alsa.free(ctx);
 }
