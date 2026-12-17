@@ -2593,10 +2593,6 @@ static void pix16_canon_name(char *base, size_t len)
       }
 }
 
-/* Playlist display name -> short name/colours */
-static void pix16_system_lookup(pix16_t *pix, const char *name,
-      char *short_out, size_t short_len, uint16_t *bg, uint16_t *fg);
-
 /* A playlist file name as the tables know it: no extension, canonical */
 static void pix16_system_base(const char *name, char *base, size_t len)
 {
@@ -2606,34 +2602,28 @@ static void pix16_system_base(const char *name, char *base, size_t len)
 }
 
 /* base as pix16_system_base gives it */
-static void pix16_system_lookup_raw(pix16_t *pix, const char *base,
-      char *short_out, size_t short_len, uint16_t *bg, uint16_t *fg)
+static const char *pix16_system_colors(pix16_t *pix, const char *base,
+      uint16_t *bg, uint16_t *fg)
 {
    size_t i;
-   const char *after;
    unsigned hash = 5381;
 
    for (i = 0; pix16_systems[i].playlist; i++)
    {
       if (string_is_equal(base, pix16_systems[i].playlist))
       {
-         strlcpy(short_out, pix16_systems[i].short_name, short_len);
          *bg = pix->conv(pix16_systems[i].color);
          *fg = pix->conv(pix16_systems[i].fg);
-         return;
+         return pix16_systems[i].short_name;
       }
    }
-
-   after = strrchr(base, '-');
-   after = (after && after[1] == ' ') ? after + 2 : base;
-   strlcpy(short_out, after, short_len);
-   pix16_utf8_upper(short_out);
 
    for (i = 0; base[i]; i++)
       hash = ((hash << 5) + hash) + (unsigned char)base[i];
    i   = hash % (sizeof(pix16_fallback_colors) / sizeof(pix16_fallback_colors[0]));
    *bg = pix->conv(pix16_fallback_colors[i][0]);
    *fg = pix->conv(pix16_fallback_colors[i][1]);
+   return NULL;
 }
 
 /* Clean title for a playlist: the table's title, else the part after
@@ -2644,9 +2634,7 @@ static void pix16_system_title(const char *playlist, char *out, size_t len)
    const char *after;
    size_t i;
 
-   strlcpy(base, playlist ? playlist : "", sizeof(base));
-   path_remove_extension(base);
-   pix16_canon_name(base, sizeof(base));
+   pix16_system_base(playlist, base, sizeof(base));
    for (i = 0; pix16_systems[i].playlist; i++)
       if (string_is_equal(base, pix16_systems[i].playlist))
       {
@@ -2657,11 +2645,6 @@ static void pix16_system_title(const char *playlist, char *out, size_t len)
    while (after && strstr(after + 3, " - "))
       after = strstr(after + 3, " - ");
    strlcpy(out, after ? after + 3 : base, len);
-}
-
-static bool pix16_is_playlist_entry(const menu_entry_t *entry)
-{
-   return entry->type == FILE_TYPE_PLAYLIST_COLLECTION;
 }
 
 static void pix16_get_entry(pix16_t *pix, size_t i, bool want_sublabel)
@@ -2681,6 +2664,21 @@ static void pix16_get_entry(pix16_t *pix, size_t i, bool want_sublabel)
 static const char *pix16_entry_label(const menu_entry_t *entry)
 {
    return *entry->rich_label ? entry->rich_label : entry->path;
+}
+
+/* The view lasts until the next use of pix->entry. menu_entry_get
+ * requests the represented path itself when a label callback returns
+ * an empty string. Request it explicitly if there is no callback. */
+static const char *pix16_display_label(pix16_t *pix, size_t idx)
+{
+   file_list_t *list = pix16_selection_buf();
+   const menu_file_list_cbs_t *cbs = list && idx < list->size
+         ? (const menu_file_list_cbs_t*)list->list[idx].actiondata : NULL;
+   MENU_ENTRY_INITIALIZE(pix->entry);
+   pix->entry.flags = cbs && cbs->action_label
+         ? MENU_ENTRY_FLAG_RICH_LABEL_ENABLED : MENU_ENTRY_FLAG_PATH_ENABLED;
+   menu_entry_get(&pix->entry, 0, idx, list, true);
+   return pix16_entry_label(&pix->entry);
 }
 
 static const char *pix16_entry_value(const menu_entry_t *entry)
@@ -2811,7 +2809,7 @@ static void pix16_draw_footer(pix16_t *pix, bool at_root)
 
 /* Generic list: rows with a highlighted, tab-coloured selection */
 static void pix16_draw_list(pix16_t *pix, int x, int y, int w, int h,
-      uint16_t hl_bg, uint16_t hl_fg, bool systems_view)
+      uint16_t hl_bg, uint16_t hl_fg)
 {
    size_t i, begin, rows, count;
    struct menu_state *menu_st = menu_state_get_ptr();
@@ -2848,27 +2846,19 @@ static void pix16_draw_list(pix16_t *pix, int x, int y, int w, int h,
       const char *value;
       size_t value_len = 0;
       size_t max_label;
-      uint16_t fg, val_fg, row_bg = hl_bg, row_fg = hl_fg;
-      char short_name[64];
+      uint16_t fg, val_fg;
 
       pix16_hit_add(pix, inner_x, row_y, inner_w, PIX16_ROW_H, PIX16_HIT_ENTRY, i);
       pix16_get_entry(pix, i, false);
       label = pix16_entry_label(&pix->entry);
       value = pix16_entry_value(&pix->entry);
 
-      if (systems_view && pix16_is_playlist_entry(&pix->entry))
-      {
-         pix16_system_lookup(pix, label, short_name, sizeof(short_name),
-               &row_bg, &row_fg);
-         label = short_name;
-      }
-
       if (selected)
       {
-         pix16_fill(pix, inner_x, row_y, inner_w, PIX16_ROW_H - 1, row_bg);
-         pix16_cursor(pix, inner_x + 3, row_y + 4, row_fg);
-         fg     = row_fg;
-         val_fg = row_fg;
+         pix16_fill(pix, inner_x, row_y, inner_w, PIX16_ROW_H - 1, hl_bg);
+         pix16_cursor(pix, inner_x + 3, row_y + 4, hl_fg);
+         fg     = hl_fg;
+         val_fg = hl_fg;
       }
       else
       {
@@ -2876,7 +2866,7 @@ static void pix16_draw_list(pix16_t *pix, int x, int y, int w, int h,
          val_fg = pix->colors[PIX16_C_VALUE];
       }
 
-      if (!string_is_empty(value) && !systems_view)
+      if (!string_is_empty(value))
       {
          value_len = pix16_strlen_glyphs(value);
          if (value_len > 12)
@@ -3323,24 +3313,28 @@ static void pix16_art_draw(pix16_t *pix, const struct pix16_art *art,
 #define PIX16_TOP_NONE ((size_t)-1)
 #define PIX16_BAR_FOCUS(p) ((p)->gear_focus || (p)->power_focus || (p)->add_focus || (p)->order_focus)
 
-/* A rename from the actions window takes the place of the table name;
- * base as pix16_system_base gives it */
-static void pix16_system_lookup_base(pix16_t *pix, const char *base,
-      char *short_out, size_t short_len, uint16_t *bg, uint16_t *fg)
+/* Table and override strings outlive the draw. Only a shortened or
+ * uppercased label needs the tile's own storage. */
+static const char *pix16_tile_name(pix16_t *pix, const char *base,
+      char *buf, size_t len, uint16_t *bg, uint16_t *fg)
 {
-   const char *renamed;
-   pix16_system_lookup_raw(pix, base, short_out, short_len, bg, fg);
-   renamed = pix16_name_of(base);
-   if (renamed && renamed[0])
-      strlcpy(short_out, renamed, short_len);
-}
-
-static void pix16_system_lookup(pix16_t *pix, const char *name,
-      char *short_out, size_t short_len, uint16_t *bg, uint16_t *fg)
-{
-   char base[NAME_MAX_LENGTH];
-   pix16_system_base(name, base, sizeof(base));
-   pix16_system_lookup_base(pix, base, short_out, short_len, bg, fg);
+   const char *name = pix16_system_colors(pix, base, bg, fg);
+   const char *renamed = pix16_name_of(base);
+   if (!string_is_empty(renamed))
+      name = renamed;
+   if (name)
+   {
+      if (strlen(name) < len)
+         return name;
+      strlcpy(buf, name, len);
+   }
+   else
+   {
+      const char *after = strrchr(base, '-');
+      strlcpy(buf, (after && after[1] == ' ') ? after + 2 : base, len);
+      pix16_utf8_upper(buf);
+   }
+   return buf;
 }
 
 /* the first rows of pix16_systems are the arcade boards */
@@ -3622,10 +3616,16 @@ static const char *pix16_name_of(const char *playlist)
 {
    char base[NAME_MAX_LENGTH];
    pix16_ovr_ready();
-   strlcpy(base, playlist ? playlist : "", sizeof(base));
-   path_remove_extension(base);
-   pix16_canon_name(base, sizeof(base));
-   return pix16_ovr_get(pix16_names, pix16_names_n, base);
+   if (!pix16_names_n)
+      return NULL;
+   /* The tile already supplied a canonical base. Preserve the legacy
+    * override key for names with another extension. */
+   if (strchr(playlist, '.'))
+   {
+      pix16_system_base(playlist, base, sizeof(base));
+      playlist = base;
+   }
+   return pix16_ovr_get(pix16_names, pix16_names_n, playlist);
 }
 
 /* The dot-art icon a tile uses, if the user swapped it */
@@ -4395,9 +4395,8 @@ static void pix16_tile_info(pix16_t *pix, size_t list_idx,
    const char *label;
    char base[NAME_MAX_LENGTH];
 
-   pix16_get_entry(pix, list_idx, false);
-   label         = pix16_entry_label(&pix->entry);
-   t->is_sys     = pix16_is_playlist_entry(&pix->entry);
+   label         = pix16_display_label(pix, list_idx);
+   t->is_sys     = pix->entry.type == FILE_TYPE_PLAYLIST_COLLECTION;
    t->art        = NULL;
    t->name_upper = false;
 
@@ -4415,9 +4414,8 @@ static void pix16_tile_info(pix16_t *pix, size_t list_idx,
    {
       /* the canonical name once, for the lookup and the art */
       pix16_system_base(label, base, sizeof(base));
-      pix16_system_lookup_base(pix, base, t->name_buf, sizeof(t->name_buf),
+      t->name = pix16_tile_name(pix, base, t->name_buf, sizeof(t->name_buf),
             &t->sys_bg, &t->sys_fg);
-      t->name = t->name_buf;
       t->art  = pix16_art_get(pix, base);
    }
    else
@@ -5185,8 +5183,7 @@ static void pix16_order_fill(pix16_t *pix)
       if (list->list[i].type != FILE_TYPE_PLAYLIST_COLLECTION
             || !list->list[i].path)
          continue;
-      pix16_get_entry(pix, i, false);
-      lbl = pix16_entry_label(&pix->entry);
+      lbl = pix16_display_label(pix, i);
       host = pix16_group_host_of(list->list[i].path);
       pix->order_map[pix->order_n] = i;
       pix->order_state[pix->order_n] =
@@ -11262,8 +11259,7 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
             PIX16_SHADOW, PIX16_BAR_H, pix->colors[PIX16_C_SHADOW]);
       pix16_draw_list(pix, PIX16_SAFE, PIX16_SAFE + PIX16_BAR_H + 2, w,
             h - PIX16_BAR_H - 2,
-            pix->colors[PIX16_C_YELLOW], pix->colors[PIX16_C_DARK_TEXT],
-            false);
+            pix->colors[PIX16_C_YELLOW], pix->colors[PIX16_C_DARK_TEXT]);
    }
    else
    {
@@ -11288,9 +11284,9 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
          uint16_t fg = pix->colors[PIX16_C_YELLOW];
          if (tab == PIX16_TAB_LISTS && depth == 2)
          {
-            char short_name[64];
-            pix16_system_lookup(pix, pix->title, short_name,
-                  sizeof(short_name), &bg, &fg);
+            char base[NAME_MAX_LENGTH];
+            pix16_system_base(pix->title, base, sizeof(base));
+            pix16_system_colors(pix, base, &bg, &fg);
             hl_bg = bg;
             hl_fg = fg;
          }
@@ -11306,7 +11302,7 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
          file_list_t *list = pix16_selection_buf();
 
          pix16_draw_list(pix, PIX16_SAFE, list_y, full_w,
-               desc_y - PIX16_GAP - list_y, hl_bg, hl_fg, false);
+               desc_y - PIX16_GAP - list_y, hl_bg, hl_fg);
 
          if (list && sel < list->size)
          {
@@ -11934,7 +11930,7 @@ static void pix16_game_menu_open(pix16_t *pix, size_t idx)
 
 static void pix16_draw_game_menu(pix16_t *pix, bool jrpg)
 {
-   char title[NAME_MAX_LENGTH];
+   const char *title;
    char slot_txt[64];
    bool has_save = (pix->game_menu_slot != PIX16_SLOT_NONE);
    int rows      = has_save ? 2 : 1;
@@ -11943,9 +11939,6 @@ static void pix16_draw_game_menu(pix16_t *pix, bool jrpg)
    int x         = (PIX16_FB_WIDTH  - w) / 2;
    int y         = (PIX16_FB_HEIGHT - h) / 2;
    int k;
-
-   pix16_get_entry(pix, pix->game_menu_idx, false);
-   strlcpy(title, pix16_entry_label(&pix->entry), sizeof(title));
 
    if (pix->game_menu_slot == -1)
       strlcpy(slot_txt, pix16_msg(MSG_PIX16_AUTO), sizeof(slot_txt));
@@ -11978,6 +11971,9 @@ static void pix16_draw_game_menu(pix16_t *pix, bool jrpg)
       pix16_fill(pix, x, y, w, 2, pix->tab_color[PIX16_TAB_LISTS]);
    }
    pix->text_shadow = jrpg;
+   title = pix16_display_label(pix, pix->game_menu_idx);
+   /* Keep the popup's original title limit in the entry scratch space. */
+   pix->entry.rich_label[NAME_MAX_LENGTH - 1] = '\0';
    pix16_text_ticker(pix, x + 12, y + 10, title,
          jrpg ? pix->colors[PIX16_C_J_GOLD] : pix->colors[PIX16_C_YELLOW],
          (size_t)((w - 24) / PIX16_GLYPH_W), true);
@@ -12049,8 +12045,7 @@ static void pix16_sfx_move(enum menu_action action)
 static char pix16_entry_initial(pix16_t *pix, size_t idx)
 {
    const char *l;
-   pix16_get_entry(pix, idx, false);
-   for (l = pix16_entry_label(&pix->entry); *l; l++)
+   for (l = pix16_display_label(pix, idx); *l; l++)
    {
       unsigned char c = (unsigned char)*l;
       if (c >= 'a' && c <= 'z')
@@ -12066,27 +12061,22 @@ static char pix16_entry_initial(pix16_t *pix, size_t idx)
 /* Start of the next (dir > 0) or previous (dir < 0) letter group */
 static size_t pix16_letter_jump(pix16_t *pix, size_t sel, size_t n, int dir)
 {
-   char cur = pix16_entry_initial(pix, sel);
+   char cur;
    size_t j;
 
    if (dir > 0)
    {
+      cur = pix16_entry_initial(pix, sel);
       for (j = sel + 1; j < n; j++)
          if (pix16_entry_initial(pix, j) != cur)
             return j;
       return 0; /* past the last letter: back to the top */
    }
 
-   /* not at the start of this group yet: go to its start */
-   if (sel > 0 && pix16_entry_initial(pix, sel - 1) == cur)
-   {
-      while (sel > 0 && pix16_entry_initial(pix, sel - 1) == cur)
-         sel--;
-      return sel;
-   }
+   /* Backward always goes to the first row in the group containing
+    * the preceding entry, even within the current letter group. */
    if (sel == 0)
       return 0;
-   /* otherwise: start of the previous group */
    j   = sel - 1;
    cur = pix16_entry_initial(pix, j);
    while (j > 0 && pix16_entry_initial(pix, j - 1) == cur)
