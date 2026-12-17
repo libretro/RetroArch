@@ -2786,7 +2786,6 @@ static ssize_t wasapi_write_ac3_burst(wasapi_t *w, size_t frame_bytes)
    size_t burst;
    if (!frame_bytes)
       return -1;
-#ifdef HAVE_THREADS
    if (wasapi_ring_room(w) >= IEC61937_AC3_BURST_BYTES)
    {
       void *dest;
@@ -2797,12 +2796,13 @@ static ssize_t wasapi_write_ac3_burst(wasapi_t *w, size_t frame_bytes)
          retro_spsc_write_end(&w->ring, burst);
          if (!burst)
             return -1;
+#ifdef HAVE_THREADS
          retro_atomic_store_release_int(&w->fed, 1);
+#endif
          return (ssize_t)burst;
       }
       retro_spsc_write_end(&w->ring, 0);
    }
-#endif
    /* The synchronous encoder has finished reading its PCM block.
     * Reuse that storage for the burst until the raw writer returns. */
    burst = iec61937_wrap_ac3(w->ac3_frame, frame_bytes, 0, (uint8_t*)w->ac3_in, (size_t)1536 * w->ac3_frame_size);
