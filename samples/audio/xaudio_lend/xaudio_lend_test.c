@@ -45,8 +45,8 @@ static double now_ms(void)
    return (double)c.QuadPart * 1000.0 / (double)f.QuadPart;
 }
 
-#define RATE  48000
-#define BLOCK (480 * 2 * sizeof(int16_t)) /* 10 ms of stereo s16 */
+#define RATE  44100
+#define BLOCK (441 * 2 * sizeof(int16_t)) /* 10 ms of stereo s16 */
 
 /* A second of audio through blocking writes, or through lends where
  * the span reaches (the staged write where it stops at the end of the
@@ -90,9 +90,10 @@ int main(void)
    bool     room_ok = true, stream_ok = true, end_ok = true;
    int      i;
 
+
    memset(block, 0, sizeof(block));
    printf("init\n");
-   if (!(xa = d->init(NULL, RATE, 64, &new_rate)))
+   if (!(xa = d->init(NULL, RATE, 33, &new_rate)))
    {
       puts(getenv("REQUIRE_XAUDIO") ? "FAIL: no XAudio2"
             : "SKIP: no XAudio2 device");
@@ -102,6 +103,15 @@ int main(void)
    d->set_nonblock_state(xa, false);
    d->start(xa, false);
    total = d->buffer_size(xa);
+   /* 33 ms requests 1455 frames, rounded up to 91 per voice buffer. */
+   check(total == 16 * 91 * 2 * sizeof(int16_t), "all sixteen slots hold whole frames");
+   check(d->write_avail(xa) == 15 * 91 * 2 * sizeof(int16_t),
+         "the empty queue exposes fifteen whole slots");
+   if (failures)
+   {
+      d->free(xa);
+      return 1;
+   }
 
    printf("lends and writes, one stream\n");
    /* the first lend finds the head at the allocation's start */
