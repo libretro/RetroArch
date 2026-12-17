@@ -414,7 +414,18 @@ static int run(bool drop)
    record_ffmpeg.free(rec);
    free(fb);
    free(fbp);
-   if (fault_mode)
+   if (fault_mode == 13)
+   {
+      /* No second video scratch allocation after the worker joins. */
+      if (!drain_oom_armed || fault_writes || !finalized
+            || fault_closes != 1 || !fault_closed)
+      {
+         fprintf(stderr, "plain-ring drain did not reuse worker video scratch\n");
+         return 1;
+      }
+      drain_oom_armed = false;
+   }
+   else if (fault_mode)
    {
       remove(OUT);
       if (finalized || fault_closes != 1 || !fault_closed

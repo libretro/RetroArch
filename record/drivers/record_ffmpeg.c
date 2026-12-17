@@ -248,6 +248,8 @@ typedef struct ffmpeg
    retro_spsc_t audio_fifo;
    retro_spsc_t video_fifo;
    retro_spsc_t attr_fifo;
+   /* Used by the encoder, then by the drain after sthread_join(). */
+   void *video_scratch;
    bool fifos_init;
    /* Encoder-owned until the thread is joined. */
    bool encode_failed;
@@ -1490,6 +1492,7 @@ static void deinit_thread_buf(ffmpeg_t *handle)
    retro_spsc_free(&handle->audio_fifo);
    retro_spsc_free(&handle->attr_fifo);
    retro_spsc_free(&handle->video_fifo);
+   av_freep(&handle->video_scratch);
    handle->fifos_init = false;
 }
 
@@ -2794,10 +2797,10 @@ static void ffmpeg_flush_audio(ffmpeg_t *handle)
  * always can. Overallocated: FFmpeg reads a little past a frame. */
 static void *ffmpeg_video_scratch(ffmpeg_t *handle)
 {
-   if (handle->video_fifo.mirror)
-      return NULL;
-   return av_malloc(2 * VIDEO_SCALE_AREA(handle->params.fb_dims)
-         * handle->video.pix_size);
+   if (!handle->video_fifo.mirror && !handle->video_scratch)
+      handle->video_scratch = av_malloc((size_t)2 * VIDEO_SCALE_AREA(handle->params.fb_dims)
+            * handle->video.pix_size);
+   return handle->video_scratch;
 }
 
 /* Takes the frame behind the next attr off the video ring and hands it
@@ -2921,7 +2924,6 @@ static void ffmpeg_flush_buffers(ffmpeg_t *handle)
    /* Flush out last video. */
    encode_video(handle, NULL);
 
-   av_free(video_buf);
    av_free(audio_buf);
 }
 
@@ -2966,8 +2968,6 @@ static void ffmpeg_thread(void *data)
       ff->encode_failed = true;
       retro_atomic_store_release_int(&ff->alive, 0);
       retro_eventcount_notify(&ff->space);
-      av_free(video_buf);
-      av_free(audio_buf);
       return;
    }
 
@@ -3026,7 +3026,6 @@ static void ffmpeg_thread(void *data)
       }
    }
 
-   av_free(video_buf);
    av_free(audio_buf);
 }
 
