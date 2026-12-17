@@ -276,7 +276,8 @@ rpdf_t *rpdf_open(const char *path)
    RFILE *f = filestream_open(path,RETRO_VFS_FILE_ACCESS_READ,0);
    int64_t size = f ? filestream_get_size(f) : 0;
    const char *s;
-   unsigned i, offset, first, root;
+   const char *trailer, *field;
+   unsigned offset, root;
    unsigned char *seen = NULL;
    if (!p || size < 20 || size > 32*1024*1024) goto fail;
    p->size = (size_t)size;
@@ -291,24 +292,36 @@ rpdf_t *rpdf_open(const char *path)
    s = p->data+offset;
    if (strncmp(s,"xref",4)) goto fail;
    s += 4;
-   if (!rpdf_number(&s,&first) || first || !rpdf_number(&s,&p->objects) ||
+   if (!(trailer = strstr(s, "trailer"))) goto fail;
+   trailer = rpdf_dict_space(trailer + 7);
+   field = rpdf_field(trailer, "/Size");
+   if (!field || !rpdf_number(&field, &p->objects) ||
        !p->objects || p->objects > PDF_OBJECTS) goto fail;
    p->offset = (unsigned*)calloc(p->objects,sizeof(unsigned));
    p->page = (struct rpdf_page*)calloc(p->objects,sizeof(*p->page));
    seen = (unsigned char*)calloc(p->objects,1);
    if (!p->offset || !p->page || !seen) goto fail;
-   for (i=0;i<p->objects;i++)
+   while (isdigit((unsigned char)*(s = rpdf_space(s))))
    {
-      unsigned gen;
-      if (!rpdf_number(&s,&offset) || !rpdf_number(&s,&gen)) goto fail;
-      s = rpdf_space(s);
-      if (*s == 'n' && !gen && offset < p->size) p->offset[i] = offset;
-      else if (*s != 'f') goto fail;
-      s++;
+      unsigned first, count, i;
+      if (!rpdf_number(&s, &first) || !rpdf_number(&s, &count) ||
+          first >= p->objects || !count || count > p->objects - first)
+         goto fail;
+      for (i = first; i < first + count; i++)
+      {
+         unsigned gen;
+         if (seen[i] || !rpdf_number(&s,&offset) || !rpdf_number(&s,&gen))
+            goto fail;
+         seen[i] = 1;
+         s = rpdf_space(s);
+         if (*s == 'n' && !gen && offset < p->size) p->offset[i] = offset;
+         else if (*s != 'f') goto fail;
+         s++;
+      }
    }
-   if (strncmp(rpdf_space(s),"trailer",7) || strstr(s,"/Encrypt") ||
-       !(s = strstr(s,"/Root"))) goto fail;
-   s += 5;
+   if (strncmp(s, "trailer", 7) || rpdf_field(trailer, "/Encrypt") ||
+       !(s = rpdf_field(trailer, "/Root"))) goto fail;
+   memset(seen, 0, p->objects);
    if (!rpdf_reference(&s,&root) || !(s = rpdf_field(rpdf_object(p,root),"/Pages")) ||
        !rpdf_reference(&s,&root) || !rpdf_walk(p,root,0,seen,NULL,0) || !p->pages) goto fail;
    free(seen);

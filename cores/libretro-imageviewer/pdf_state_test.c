@@ -72,7 +72,7 @@ static int write_document(const char *path)
       fputs("\nendobj\n", f);
    }
    xref = ftell(f);
-   fprintf(f, "xref\n0 %d\n0000000000 65535 f \n", object_count + 1);
+   fprintf(f, "xref\n0 1\n0000000000 65535 f \n1 %d\n", object_count);
    for (i = 0; i < object_count; i++)
       fprintf(f, "%010ld 00000 n \n", offsets[i]);
    fprintf(f, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%ld\n%%%%EOF\n",
