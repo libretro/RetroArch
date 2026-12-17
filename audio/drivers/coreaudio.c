@@ -2151,15 +2151,16 @@ static OSStatus coreaudio_mic_input_cb(void *ref,
       got -= got % mic->format.mBytesPerFrame;
    }
 
-   if (span && list.mBuffers[0].mData == span)
-      retro_spsc_write_end(&mic->ring, got);
-   else
+   if (span)
    {
-      if (span)
-         retro_spsc_write_end(&mic->ring, 0);
-      if (got)
-         retro_spsc_write(&mic->ring, list.mBuffers[0].mData, got);
+      /* The unit may return a different data pointer. The reservation
+       * still covers the accepted prefix, so publish it directly. */
+      if (got && list.mBuffers[0].mData != span)
+         memmove(span, list.mBuffers[0].mData, got);
+      retro_spsc_write_end(&mic->ring, got);
    }
+   else if (got)
+      retro_spsc_write(&mic->ring, list.mBuffers[0].mData, got);
    if (got)
       retro_eventcount_notify(&mic->park);
    /* Always noErr: an error return can stop the callbacks for good. */

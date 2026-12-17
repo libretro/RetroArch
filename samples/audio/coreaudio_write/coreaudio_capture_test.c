@@ -26,7 +26,7 @@ typedef struct
 } coreaudio_mic_t;
 
 enum { noErr = 0 };
-enum render_mode { NORMAL, SHORT_RENDER, REPLACED_BUFFER, RENDER_ERROR };
+enum render_mode { NORMAL, SHORT_RENDER, REPLACED_BUFFER, OFFSET_BUFFER, RENDER_ERROR };
 static enum render_mode mode;
 static unsigned char scratch[8], replacement[8];
 static bool used_fifo;
@@ -42,6 +42,12 @@ static OSStatus render(AudioBufferList *list)
       return -1;
    if (mode == REPLACED_BUFFER)
       list->mBuffers[0].mData = dst = replacement;
+   if (mode == OFFSET_BUFFER)
+   {
+      dst += 2;
+      list->mBuffers[0].mData = dst;
+      list->mBuffers[0].mDataByteSize -= 2;
+   }
    if (mode == SHORT_RENDER)
       list->mBuffers[0].mDataByteSize = 5;
    for (i = 0; i < list->mBuffers[0].mDataByteSize; i++)
@@ -87,6 +93,8 @@ static void capture_case(bool mirror, bool wrap, unsigned queued, enum render_mo
    coreaudio_mic_input_cb(&mic, NULL, NULL, 1, 4, NULL);
    assert(used_fifo == ((!wrap || mic.ring.mirror != 0) && queued <= 8));
    expected = result == RENDER_ERROR ? 0 : result == SHORT_RENDER ? 4 : 8;
+   if (result == OFFSET_BUFFER)
+      expected = 6;
    if (expected > mic.ring_size - queued)
       expected = mic.ring_size - queued;
    assert(wakes == (expected != 0));
@@ -106,6 +114,6 @@ int main(void)
          for (queued = 0; queued <= 12; queued += 2)
             for (result = NORMAL; result <= RENDER_ERROR; result++)
                capture_case(mirror != 0, wrap != 0, queued, (enum render_mode)result);
-   puts("112 capture cases passed");
+   puts("140 capture cases passed");
    return 0;
 }
