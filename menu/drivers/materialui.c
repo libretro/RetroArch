@@ -9378,7 +9378,10 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
    unsigned video_width  = VIDEO_SCALE_W(video_dims);
    unsigned video_height = VIDEO_SCALE_H(video_dims);
    int startup_token = menu_driver_media_startup_token();
-   unsigned margin = mui->media.view.statusbars_hidden ? 0 : mui->margin;
+   /* Gallery padding separates framed artwork. Standalone media can
+    * use the entire area below the viewer header. */
+   unsigned margin = (*mui->browser_path || mui->media.view.statusbars_hidden)
+         ? 0 : mui->margin;
    bool viewer_open = (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS) != 0;
    if (mui->media.view.statusbars_hidden) header_height = 0;
    if (startup_token
