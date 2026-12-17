@@ -147,7 +147,14 @@ typedef struct pl_thumb_match
    RFILE *file;
    char *buf;
    const char *out;
-   const char *item[4]; /* a cache record's keys, kept in the table */
+   /* Cache parsing finishes before playlist anchor collection begins. */
+   union
+   {
+      const char *item[4];
+#ifdef HAVE_LIBRETRODB
+      const pl_thumb_match_anchor_t *anchors[4];
+#endif
+   } pending;
    rjson_t *json;
    rjsonwriter_t *writer;
    playlist_parse_t *parse;
@@ -288,7 +295,8 @@ static void pl_thumb_match_drop_rdbs(pl_thumb_match_t *m)
    m->rdbs       = NULL;
    m->last_db_name = NULL;
    m->rdb_count  = 0;
-   free((void*)m->want);
+   if (m->want != m->pending.anchors)
+      free((void*)m->want);
    m->want       = NULL;
    m->want_count = 0;
    if (m->system_art != &m->first_art)
@@ -511,11 +519,11 @@ static int pl_thumb_match_cache_token(pl_thumb_match_t *m)
    {
       unsigned k = (unsigned)m->member - 1;
       /* Into the table as read: the record takes them as they are */
-      if (!(m->item[k] = gfx_thumbnail_results_keep(m->results, k, str)))
+      if (!(m->pending.item[k] = gfx_thumbnail_results_keep(m->results, k, str)))
          return 0;
       m->item_keys |= (uint8_t)(1 << k);
       if (m->item_keys == 0xF && m->item_rec == PL_THUMB_MATCH_NONE)
-         m->item_rec = gfx_thumbnail_results_add_kept(m->results, m->item);
+         m->item_rec = gfx_thumbnail_results_add_kept(m->results, m->pending.item);
    }
    else if (m->member >= 5 && m->item_rec != PL_THUMB_MATCH_NONE)
       gfx_thumbnail_results_set(m->results, m->item_rec,
@@ -765,9 +773,19 @@ static bool pl_thumb_match_anchor(pl_thumb_match_t *m,
    m->last_db_name  = db_name;
    m->last_db_index = i;
 rdb_ready:
-   if (!m->want && !(m->want = (const pl_thumb_match_anchor_t**)malloc(
-         m->lend->count * sizeof(*m->want))))
-      return false;
+   if (!m->want)
+      m->want = m->pending.anchors;
+   else if (m->want_count == ARRAY_SIZE(m->pending.anchors))
+   {
+      const pl_thumb_match_anchor_t **want =
+            (const pl_thumb_match_anchor_t**)malloc(
+                  m->lend->count * sizeof(*m->want));
+      if (!want)
+         return false;
+      memcpy((void*)want, (const void*)m->pending.anchors,
+            sizeof(m->pending.anchors));
+      m->want = want;
+   }
    e->anchor.rdb            = i;
    m->want[m->want_count++] = &e->anchor;
    return true;
@@ -1017,7 +1035,9 @@ static void pl_thumb_match_key(pl_thumb_match_t *m)
       if (m->want_count)
          /* The pointer array is mutable. Its borrowed anchors are const. */
          pl_thumb_match_sort_begin(m, (void*)m->want, m->want_count,
-               m->lend->count, sizeof(*m->want), pl_thumb_match_want_cmp,
+               m->want == m->pending.anchors
+                  ? ARRAY_SIZE(m->pending.anchors) : m->lend->count,
+               sizeof(*m->want), pl_thumb_match_want_cmp,
                PL_THUMB_MATCH_WANT_SORT);
       else
          pl_thumb_match_drop_rdbs(m);

@@ -3841,7 +3841,22 @@ static void lane_repeated_database(void)
    {
       entries[i].crc32 = "12345678|crc";
       m->path[0] = '\0';
+      if (i == 4)
+      {
+         oom_hits = 0;
+         oom_size = lend.count * sizeof(*m->want);
+         CHECK(!pl_thumb_match_anchor(m, &entries[i], names[i])
+               && oom_hits == 1 && m->want == m->pending.anchors
+               && m->want_count == 4, "failed growth preserves inline anchors");
+         oom_size = 0;
+      }
       CHECK(pl_thumb_match_anchor(m, &entries[i], names[i]), "anchor");
+      if (i < 4)
+         CHECK(m->want == m->pending.anchors, "first four anchors use cache slots");
+      if (i == 4)
+         CHECK(m->want != m->pending.anchors && m->want[0] == &entries[0].anchor
+               && m->want[3] == &entries[3].anchor && m->want[4] == &entries[4].anchor,
+               "retry promotes all anchor pointers");
       if (i < 2)
          CHECK(m->rdbs == &m->first_rdb && m->first_rdb == m->stem,
                "single database uses task storage");
@@ -3872,6 +3887,15 @@ static void lane_repeated_database(void)
          && m->rdbs == &m->first_rdb && m->first_rdb != m->stem
          && string_is_equal(m->first_rdb, expected),
          "long first database keeps full path in owned storage");
+   for (i = 0; i < 3; i++)
+      CHECK(pl_thumb_match_anchor(m, &entries[i], long_name), "inline anchor");
+   m->pos = lend.count;
+   pl_thumb_match_key(m);
+   CHECK(m->sort.base == (char*)m->pending.anchors && !m->sort.dst,
+         "full inline list has no spare merge capacity");
+   while (m->status == PL_THUMB_MATCH_WANT_SORT)
+      pl_thumb_match_want_sort(m);
+   CHECK(m->status == PL_THUMB_MATCH_RDB, "sort full inline anchor list");
    m->system_art = NULL;
    pl_thumb_match_drop_rdbs(m);
    free(m);
