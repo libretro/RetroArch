@@ -215,6 +215,12 @@ typedef struct gfx_widgets_task_cmd
  * updates in flight; a finished task's last update never is. */
 #define TASK_CMDS_SOFT_MAX 64
 
+static bool gfx_widgets_task_cmds_backlogged(dispgfx_widget_t *widgets)
+{
+   return retro_atomic_load_acquire_int(&widgets->task_cmds_count)
+         >= TASK_CMDS_SOFT_MAX;
+}
+
 static void gfx_widgets_task_cmd_push(dispgfx_widget_t *p_dispwidget,
       gfx_widgets_task_cmd_t *cmd)
 {
@@ -433,8 +439,7 @@ void gfx_widgets_task_transfer(retro_task_t *from, retro_task_t *to)
    /* The owner re-keys the widget on its next frame. Should this not
     * get through, the new task's first update re-keys it instead. */
    if (     !key
-         || retro_atomic_load_acquire_int(&p_dispwidget->task_cmds_count)
-            >= TASK_CMDS_SOFT_MAX
+         || gfx_widgets_task_cmds_backlogged(p_dispwidget)
          || !(cmd = (gfx_widgets_task_cmd_t*)calloc(1, sizeof(*cmd))))
       return;
    cmd->key    = key;
@@ -726,6 +731,12 @@ void gfx_widgets_msg_queue_push(
          if (snapshot.flags & RETRO_TASK_FLG_FINISHED)
             text_shown     = false;
       }
+      /* Progress is retried next frame. Avoid taking an owned snapshot
+       * just to discard it. A final update must always get through. */
+      else if (gfx_widgets_task_cmds_backlogged(p_dispwidget)
+            && !(task_get_flags(task) & RETRO_TASK_FLG_FINISHED))
+         return;
+
       /* Terminal flags are published even if copying a string fails;
        * the text then counts as not sent */
       if (!text_shown)
@@ -737,16 +748,14 @@ void gfx_widgets_msg_queue_push(
             | ((unsigned)snapshot.flags        <<  8)
             | ((unsigned)(uint8_t)task->style  << 16)
             | ((unsigned)(uint8_t)category     << 24);
-      if (text_shown && task->frontend_shown_state == state)
+      /* The progress-only path checks capacity after suppressing
+       * unchanged updates, without another load on idle frames. */
+      if (text_shown && (task->frontend_shown_state == state
+            || gfx_widgets_task_cmds_backlogged(p_dispwidget)))
          return;
 
-      /* No widget to update and none to spawn; and progress, which is
-       * sent again next frame, gives way when the owner is behind */
       if (     (!key && (!snapshot.title
                   || (snapshot.flags & RETRO_TASK_FLG_MUTE)))
-            || (!(snapshot.flags & RETRO_TASK_FLG_FINISHED)
-               && retro_atomic_load_acquire_int(&p_dispwidget->task_cmds_count)
-                  >= TASK_CMDS_SOFT_MAX)
             || !(cmd = (gfx_widgets_task_cmd_t*)calloc(1, sizeof(*cmd))))
       {
          free(snapshot.title);

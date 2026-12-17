@@ -312,6 +312,45 @@ static void test_unchanged_not_resent(void)
    gfx_widgets_deinit(false);
 }
 
+static void test_task_backlog(void)
+{
+   dispgfx_widget_t *widgets = dispwidget_get_ptr();
+   retro_task_t task;
+   disp_widget_msg_t *widget;
+   char title[] = "Downloading";
+   char updated[] = "Extracting files";
+   int i, pending;
+
+   if (!widgets_up())
+   {
+      CHECK(false, "task backlog init");
+      return;
+   }
+   harness_task_init(&task, 17, title, 0, false);
+   for (i = 0; i < 100; i++)
+   {
+      task_set_progress(&task, i);
+      task_push(&task);
+   }
+   pending = retro_atomic_load_acquire_int(&widgets->task_cmds_count);
+   CHECK(pending > 0 && pending < 100, "progress backlog reached");
+   task_set_title(&task, updated);
+   task_push(&task);
+   CHECK(retro_atomic_load_acquire_int(&widgets->task_cmds_count) == pending,
+         "changed title deferred during backlog");
+   task_set_flags(&task, RETRO_TASK_FLG_FINISHED, true);
+   task_push(&task);
+   CHECK(retro_atomic_load_acquire_int(&widgets->task_cmds_count) == pending + 1,
+         "completion bypasses backlog");
+   pump(2);
+   widget = task_widget(&task);
+   CHECK(widget && (widget->flags & DISPWIDG_FLAG_TASK_FINISHED),
+         "completion reaches widget");
+   CHECK(widget && string_is_equal(widget->msg_new ? widget->msg_new
+         : widget->msg, updated), "completion carries the deferred title");
+   gfx_widgets_deinit(false);
+}
+
 /* Tear down with task widgets still outstanding: no widget may go on
  * answering to a task afterwards. */
 static void test_deinit_with_live_tasks(void)
@@ -644,6 +683,7 @@ int main(void)
    test_suppressed_completion();
    test_delayed_handoff();
    test_unchanged_not_resent();
+   test_task_backlog();
 
    printf("pushes=%d frames=%d\n", pushes, iterations);
 
