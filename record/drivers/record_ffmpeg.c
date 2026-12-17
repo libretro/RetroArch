@@ -2526,6 +2526,7 @@ static bool encode_audio(ffmpeg_t *handle, bool dry)
 static bool ffmpeg_audio_resample(ffmpeg_t *handle,
       struct record_audio_data *aud)
 {
+   bool pair_input = handle->audio.resampler && handle->params.channels != 2;
    /* Integer path: s16 encoder with an integer resampler.  Resample
     * s16 -> s16 with no float detour.  The output buffer is fixed_conv
     * (reused from the float path's final-stage buffer). */
@@ -2562,7 +2563,7 @@ static bool ffmpeg_audio_resample(ffmpeg_t *handle,
 
    {
       size_t needed_out = (size_t)(aud->frames * handle->audio.ratio) + 16;
-      if (aud->frames > handle->audio.float_conv_frames)
+      if (!pair_input && aud->frames > handle->audio.float_conv_frames)
       {
          float *buf = (float*)av_realloc(handle->audio.float_conv,
                aud->frames * handle->params.channels * sizeof(float));
@@ -2591,7 +2592,7 @@ static bool ffmpeg_audio_resample(ffmpeg_t *handle,
       }
    }
 
-   if (handle->audio.use_float || handle->audio.resampler)
+   if (!pair_input)
    {
       convert_s16_to_float(handle->audio.float_conv,
             (const int16_t*)aud->data, aud->frames
@@ -2615,7 +2616,7 @@ static bool ffmpeg_audio_resample(ffmpeg_t *handle,
       else
       {
          /* Each pair has its own instance; duplicate an unpaired channel. */
-         const float *in = (const float*)aud->data;
+         const int16_t *in = (const int16_t*)aud->data;
          unsigned npairs = (ch + 1) / 2, i, c0, c1;
          size_t f, out_frames = 0;
          size_t need_out = (size_t)(aud->frames * handle->audio.ratio) + 16;
@@ -2640,8 +2641,8 @@ static bool ffmpeg_audio_resample(ffmpeg_t *handle,
             c1 = (2 * i + 1 < ch) ? 2 * i + 1 : 2 * i;
             for (f = 0; f < aud->frames; f++)
             {
-               handle->audio.pair_in[2 * f]     = in[f * ch + c0];
-               handle->audio.pair_in[2 * f + 1] = in[f * ch + c1];
+               handle->audio.pair_in[2 * f]     = in[f * ch + c0] * (1.0f / 32768.0f);
+               handle->audio.pair_in[2 * f + 1] = in[f * ch + c1] * (1.0f / 32768.0f);
             }
             memset(&info, 0, sizeof(info));
             info.data_in      = handle->audio.pair_in;
