@@ -8,9 +8,10 @@
  * Intended for builds without FFmpeg or MPV -- consoles and other
  * minimal targets -- where it acts as the built-in media player.
  *
- * Audio tracks (Opus via ropus, Vorbis via rvorbis, and for MP4 also
- * AAC via raac) play through the audio_transfer demuxed path when the
- * decoders are built in; emission is paced by the presented video
+ * Audio tracks (Opus via ropus, Vorbis via rvorbis, AAC via raac, and
+ * Matroska DTS core via the optional native decoder) play through the
+ * audio_transfer demuxed path when the decoders are built in;
+ * emission is paced by the presented video
  * frame's timestamp, which keeps A/V in sync without a separate
  * clock.  Files without a supported audio track fall back to silence
  * to keep frame pacing driven by the audio callback.  VP9 superframes
@@ -53,7 +54,7 @@
 #include <formats/rh264.h>
 #endif
 
-#if defined(HAVE_ROPUS) || defined(HAVE_RVORBIS) || defined(HAVE_RAAC) || defined(HAVE_RWMA)
+#if defined(HAVE_ROPUS) || defined(HAVE_RVORBIS) || defined(HAVE_RAAC) || defined(HAVE_RWMA) || defined(HAVE_RDTS_DECODER)
 #define MEDIA_HAVE_AUDIO 1
 #include <formats/audio.h>
 #endif
@@ -228,6 +229,11 @@ typedef struct
    uint64_t     atrim_left;          /* owner-side trim beyond codec pre-skip */
    uint64_t     atrim;               /* container start trim (frames)   */
    unsigned     ach;                 /* decoded channels (1 or 2)       */
+#ifdef HAVE_RDTS_DECODER
+   float       *dts_pcm;             /* bounded multichannel downmix input */
+   float        dts_matrix[8][2];
+   unsigned     dts_channels;
+#endif
    unsigned     arate;
    int64_t      apos;                /* frames emitted so far           */
    int64_t      atotal;              /* emit clamp; <0 = no clamp       */
@@ -535,6 +541,16 @@ static int media_audio_map(media_player_t *p)
       }
       p->amap_bytes += p->asizes[p->amapped++];
    }
+#ifdef HAVE_RDTS_DECODER
+   if (p->atype == AUDIO_TYPE_DTS && p->amapped == p->anpkts
+         && !media_audio_may_grow(p))
+   {
+      int64_t padding;
+      if (p->adiscard_ns < 0 || !media_audio_ns_frames(p->adiscard_ns, p->arate, &padding))
+         goto failed;
+      p->atotal = p->araw_frames > padding ? p->araw_frames - padding : 0;
+   }
+#endif
    return p->amapped == p->anpkts;
 failed:
    p->atime_failed = 1;
@@ -581,6 +597,51 @@ static int64_t media_audio_timeline_total(media_player_t *p)
    return end;
 }
 
+/* Read mono/stereo into the caller's output. Multichannel DTS needs one
+ * bounded heap span, then folds directly into the caller's stereo output. */
+static int media_audio_decode(media_player_t *p, int16_t *out, size_t want, size_t *got)
+{
+#ifdef HAVE_RDTS_DECODER
+   if (p->dts_channels)
+   {
+      size_t i;
+      unsigned lane, side;
+      int result;
+      if (want > MEDIA_AUDIO_CHUNK) want = MEDIA_AUDIO_CHUNK;
+      result = audio_transfer_read_f32(p->actx, p->atype, p->dts_pcm, want, got);
+      for (i = 0; i < *got; i++) for (side = 0; side < 2; side++)
+      {
+         float value = 0;
+         for (lane = 0; lane < p->dts_channels; lane++)
+            value += p->dts_pcm[i * p->dts_channels + lane] * p->dts_matrix[lane][side];
+         value *= 32768;
+         value += value >= 0 ? 0.5f : -0.5f;
+         if (value > 32767) value = 32767;
+         if (value < -32768) value = -32768;
+         out[2 * i + side] = (int16_t)value;
+      }
+      return result;
+   }
+#endif
+   return audio_transfer_read_s16(p->actx, p->atype, out, want, got);
+}
+
+static bool media_audio_channels(media_player_t *p)
+{
+#ifdef HAVE_RDTS_DECODER
+   if (p->atype == AUDIO_TYPE_DTS && p->ach > 2 && p->ach <= 6)
+   {
+      if (!audio_transfer_stereo_matrix_f32(p->actx, p->atype, p->dts_matrix))
+         return false;
+      p->dts_pcm = (float*)malloc(MEDIA_AUDIO_CHUNK * p->ach * sizeof(float));
+      if (!p->dts_pcm) return false;
+      p->dts_channels = p->ach;
+      p->ach = 2;
+   }
+#endif
+   return p->ach >= 1 && p->ach <= 2 && p->arate;
+}
+
 /* One shared reader for playback and seek. apos is the presentation
  * position; asource is the decoder position. A positive jump emits
  * silence; a negative jump discards only the overlapping source frames.
@@ -604,7 +665,7 @@ static int media_audio_read(media_player_t *p, int16_t *out, size_t want, size_t
       {
          size_t dropped = 0;
          count = p->atrim_left < (uint64_t)want ? (size_t)p->atrim_left : want;
-         ret = audio_transfer_read_s16(p->actx, p->atype, out, count, &dropped);
+         ret = media_audio_decode(p, out, count, &dropped);
          p->atrim_left -= dropped;
          if (ret != AUDIO_PROCESS_NEXT || !dropped) return ret;
          continue;
@@ -631,7 +692,7 @@ static int media_audio_read(media_player_t *p, int16_t *out, size_t want, size_t
       count = end - p->asource < (int64_t)want ? (size_t)(end - p->asource) : want;
       if (position < p->apos && position > p->apos - (int64_t)count)
          count = (size_t)(p->apos - position);
-      ret = audio_transfer_read_s16(p->actx, p->atype, out, count, got);
+      ret = media_audio_decode(p, out, count, got);
       p->asource += (int64_t)*got;
       if (position == p->apos) return ret;
       *got = 0;
@@ -1486,6 +1547,10 @@ static void media_free_player(media_player_t *p)
 #ifdef MEDIA_HAVE_AUDIO
    if (p->actx)
       audio_transfer_free(p->actx, p->atype);
+#ifdef HAVE_RDTS_DECODER
+   free(p->dts_pcm);
+   p->dts_pcm = NULL; p->dts_channels = 0;
+#endif
    data_transfer_arena_release(&p->aark);
    free(p->asizes);
    free(p->atimes);
@@ -3344,7 +3409,7 @@ static bool media_load_mp4(media_player_t *p)
                      && audio_transfer_start(p->actx, p->atype)
                      && audio_transfer_info(p->actx, p->atype,
                         &p->ach, &p->arate, NULL)
-                     && p->ach >= 1 && p->ach <= 2 && p->arate)
+                     && media_audio_channels(p))
                {
                   media_audio_trim_reset(p);
                   if (MEDIA_CORE_PREFIX(log_cb))
@@ -3666,6 +3731,13 @@ bool MEDIA_CORE_PREFIX(retro_load_game)(const struct retro_game_info *info)
          p->atype  = AUDIO_TYPE_VORBIS;
       }
 #endif
+#ifdef HAVE_RDTS_DECODER
+      if (t->codec == RWEBM_CODEC_DTS && p->atrack < 0)
+      {
+         p->atrack = i;
+         p->atype = AUDIO_TYPE_DTS;
+      }
+#endif
 #ifdef HAVE_RAAC
       if (t->codec == RWEBM_CODEC_AAC && t->codec_private_size
             && p->atrack < 0)
@@ -3758,14 +3830,15 @@ bool MEDIA_CORE_PREFIX(retro_load_game)(const struct retro_game_info *info)
                && audio_transfer_start(p->actx, p->atype)
                && audio_transfer_info(p->actx, p->atype,
                   &p->ach, &p->arate, NULL)
-               && p->ach >= 1 && p->ach <= 2 && p->arate)
+               && media_audio_channels(p))
          {
             media_audio_trim_reset(p);
             if (MEDIA_CORE_PREFIX(log_cb))
                MEDIA_CORE_PREFIX(log_cb)(RETRO_LOG_INFO,
                   "[media] audio: %s, %u Hz, %u ch.\n",
                   p->atype == AUDIO_TYPE_OPUS ? "Opus"
-                  : p->atype == AUDIO_TYPE_AAC ? "AAC" : "Vorbis",
+                  : p->atype == AUDIO_TYPE_AAC ? "AAC"
+                  : p->atype == AUDIO_TYPE_DTS ? "DTS core" : "Vorbis",
                   p->arate, p->ach);
          }
          else

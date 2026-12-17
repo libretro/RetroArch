@@ -94,7 +94,7 @@ enum audio_type_enum
                      * OpenMG (.oma, .aa3) or WAVE (.at3); up to 7.1,
                      * handed over in the WAV shape for its channel
                      * count, as AC-3 is. Encrypted OpenMG is refused. */
-   AUDIO_TYPE_DTS /* Native DTS core frames (.dts), WAVE-shaped PCM. */
+   AUDIO_TYPE_DTS /* Native DTS core (.dts or demuxed packets), WAVE-shaped PCM. */
 };
 
 /* The linear-PCM format an AUDIO_TYPE_LPCM handle will use, for a
@@ -153,6 +153,8 @@ int audio_transfer_container_track(const void *data, enum audio_type_enum type);
  * the decoder.  Used by container demuxers (e.g. WebM) that have already
  * separated setup from payload; call instead of set_buffer_ptr, before
  * audio_transfer_start. Returns false if the codec has no demuxed path.
+ * DTS requires one complete core frame per packet and empty setup; start
+ * requires the first packet. DTS-HD extension packets are unsupported.
  * Vorbis, Opus and AAC may start with an empty packet set: setup alone
  * exposes the channel count and sample rate. Packets may arrive later
  * under the growth contract below.

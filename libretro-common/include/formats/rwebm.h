@@ -53,7 +53,8 @@ enum rwebm_codec
                        * magic and metadata blocks - and each block is
                        * one raw FLAC frame                            */
    RWEBM_CODEC_AV1,   /* V_AV1: CodecPrivate is the av1C record         */
-   RWEBM_CODEC_H265   /* V_MPEGH/ISO/HEVC: CodecPrivate is hvcC         */
+   RWEBM_CODEC_H265,  /* V_MPEGH/ISO/HEVC: CodecPrivate is hvcC         */
+   RWEBM_CODEC_DTS    /* A_DTS: one core frame per packet; no private data */
 };
 
 typedef struct

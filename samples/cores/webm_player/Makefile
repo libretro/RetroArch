@@ -7,6 +7,7 @@ AUDIO ?= 1
 WMA ?= 1
 MP4 ?= 1
 THREADS ?= 1
+DTS ?= 0
 
 SOURCES := webm_player_test.c \
  $(ROOT)/cores/libretro-media/media_core.c \
@@ -49,6 +50,10 @@ ifeq ($(MP4),1)
 CFLAGS += -DHAVE_RMP4 -DHAVE_RH264 -DHAVE_RH265
 SOURCES += $(COMMON)/formats/mp4/rmp4.c \
  $(COMMON)/formats/mp4/rmp4_video.c
+endif
+ifeq ($(DTS),1)
+CFLAGS += -DHAVE_RDTS_DECODER
+SOURCES += $(COMMON)/formats/dts/rdts.c $(COMMON)/formats/dts/rdts_decode.c
 endif
 ifeq ($(AUDIO),1)
 CFLAGS += -DHAVE_RAAC -DHAVE_ROPUS -DHAVE_RVORBIS
@@ -123,6 +128,14 @@ endif
 
 $(TIMELINE_TARGET): webm_audio_timeline_test.c $(ROOT)/cores/libretro-media/media_core.c $(TIMELINE_OBJS)
 	$(CC) $(CFLAGS) -o $@ webm_audio_timeline_test.c $(TIMELINE_OBJS) $(LDFLAGS) $(LDLIBS)
+
+webm_dts_timeline_test$(EXE): webm_audio_timeline_test.c $(ROOT)/cores/libretro-media/media_core.c $(TIMELINE_OBJS)
+	$(CC) $(CFLAGS) -o $@ webm_audio_timeline_test.c $(TIMELINE_OBJS) $(LDFLAGS) $(LDLIBS)
+
+# Invoke with DTS=1 and a separate SAMPLE_OBJDIR when changing feature flags.
+.PHONY: check-dts
+check-dts: webm_dts_timeline_test$(EXE)
+	RUNNER="$(RUNNER)" python3 check_dts.py ./webm_dts_timeline_test$(EXE)
 endif
 
 ifeq ($(MP4)$(AUDIO),11)
@@ -285,6 +298,7 @@ ifeq ($(MP4),1)
 endif
 
 clean:
+	rm -f webm_dts_timeline_test webm_dts_timeline_test.exe
 	rm -f mp4_hw_prefetch_test mp4_hw_prefetch_test.exe
 	rm -f webm_planes_test webm_planes_test.exe
 	rm -f wma_player_test wma_player_test.exe wma_player_disabled_test wma_player_disabled_test.exe

@@ -36,7 +36,9 @@
  * and WMA paths enabled by their build flags. Native DTS core frames
  * (.dts) are available with HAVE_RDTS_DECODER, with f32/s16 pulls, borrowed
  * packed input, progressive prefix admission and exact-history bounded seeks.
- * DTS-HD and container-wrapped DTS are not handled by this arm. The arms own codec adaptation -
+ * DTS-HD extensions are not decoded. DTS accepts raw frames or externally
+ * demuxed Matroska packets; whole-container DTS buffer mode is not supported.
+ * The arms own codec adaptation -
  * walking Ogg pages into packets, feeding rflac and rmp3 their spans,
  * batching ropus packets, stepping raac access units - so that the
  * caller sees the same four calls whichever format it was handed.
@@ -1238,7 +1240,9 @@ static unsigned audio_transfer_wave_map(uint32_t layout, unsigned dec_channels,
 #endif
 
 #ifdef HAVE_RDTS_DECODER
-/* Raw DTS core streams only. Buffer storage belongs to the caller until free;
+/* Raw or externally demuxed DTS core frames. One complete core frame per
+ * demuxed packet; the caller owns presentation timing. No CodecPrivate.
+ * Buffer storage belongs to the caller until free;
  * packed bytes are borrowed directly by the decoder. Pending PCM is needed
  * only for partial reads, s16 conversion or the WAVE speaker mapping. Full
  * identity f32 frames decode straight into the caller's destination.
@@ -1247,18 +1251,21 @@ struct audio_transfer_dts
 {
    const uint8_t *buf;
    rdts_decoder_t *decoder;
+   const uint32_t *pkt_sizes;
    float *pending;
+   size_t num_packets, pkt_index;
    size_t size, avail, position, pending_frames, pending_offset, need;
    uint64_t total, frame_position, seek_target;
+   uint32_t layout;
    unsigned rate, channels, decoded_channels;
    int map_a[6], map_b[6];
    float map_g[6];
-   bool identity, seeking;
+   bool identity, seeking, demuxed;
 };
 
 static size_t audio_transfer_dts_end(const struct audio_transfer_dts *a)
 {
-   return a->avail && a->avail < a->size ? a->avail : a->size;
+   return !a->demuxed && a->avail && a->avail < a->size ? a->avail : a->size;
 }
 
 /* Positive PCM frame count, 0 at the wall/end, -1 bad input, or -2 when
@@ -1269,6 +1276,13 @@ static int audio_transfer_dts_frame(struct audio_transfer_dts *a, float *out, si
    enum rdts_status status;
    size_t end = audio_transfer_dts_end(a), got;
    a->need = 0;
+   if (a->demuxed)
+   {
+      if (a->pkt_index >= a->num_packets) return a->position == end ? 0 : -1;
+      if (a->position > end || !a->pkt_sizes[a->pkt_index]
+            || a->pkt_sizes[a->pkt_index] > end - a->position) return -1;
+      end = a->position + a->pkt_sizes[a->pkt_index];
+   }
    if (a->position >= end)
    {
       if (a->position < a->size)
@@ -1278,13 +1292,14 @@ static int audio_transfer_dts_frame(struct audio_transfer_dts *a, float *out, si
    status = rdts_parse_frame_info(a->buf + a->position, end - a->position, &info);
    if (status == RDTS_NEED_MORE)
    {
-      if (end == a->size) return -1;
+      if (a->demuxed || end == a->size) return -1;
       a->need = a->size - a->position > 32 ? a->position + 32 : a->size;
       return 0;
    }
    if (status != RDTS_OK || info.kind != RDTS_KIND_CORE
          || info.channels != a->decoded_channels || info.sample_rate != a->rate)
       return -1;
+   if (a->demuxed && (info.frame_bytes != end - a->position || info.layout != a->layout)) return -1;
    if (info.frame_bytes > end - a->position)
    {
       if (info.frame_bytes > a->size - a->position) return -1;
@@ -1295,6 +1310,7 @@ static int audio_transfer_dts_frame(struct audio_transfer_dts *a, float *out, si
    got = rdts_decode_frame(a->decoder, a->buf + a->position, info.frame_bytes, out, &info);
    if (!got) return -1;
    a->position += info.frame_bytes;
+   if (a->demuxed) a->pkt_index++;
    return (int)got;
 }
 
@@ -1302,10 +1318,15 @@ static bool audio_transfer_dts_start(struct audio_transfer_dts *a)
 {
    rdts_frame_info_t info;
    if (!a || !a->buf || a->decoder
-         || rdts_parse_frame_info(a->buf, audio_transfer_dts_end(a), &info) != RDTS_OK
-         || info.kind != RDTS_KIND_CORE || info.channels > 6 || info.amode > 9)
+         || (a->demuxed && (!a->num_packets || !a->pkt_sizes
+               || a->pkt_sizes[0] > a->size))
+         || rdts_parse_frame_info(a->buf, a->demuxed ? a->pkt_sizes[0]
+               : audio_transfer_dts_end(a), &info) != RDTS_OK
+         || info.kind != RDTS_KIND_CORE || info.channels > 6 || info.amode > 9
+         || (a->demuxed && info.frame_bytes != a->pkt_sizes[0]))
       return false;
    a->decoded_channels = info.channels; a->rate = info.sample_rate;
+   a->layout = info.layout;
    a->channels = audio_transfer_wave_map(info.layout, info.channels,
          a->map_a, a->map_b, a->map_g, &a->identity);
    a->decoder = rdts_decoder_new();
@@ -1316,7 +1337,7 @@ static bool audio_transfer_dts_start(struct audio_transfer_dts *a)
       a->decoder = NULL; a->pending = NULL;
       return false;
    }
-   if (audio_transfer_dts_end(a) == a->size)
+   if (!a->demuxed && audio_transfer_dts_end(a) == a->size)
    {
       size_t samples = 0;
       if (rdts_scan(a->buf, a->size, NULL, NULL, &samples)) a->total = samples;
@@ -1328,7 +1349,7 @@ static bool audio_transfer_dts_seek_begin(struct audio_transfer_dts *a, uint64_t
 {
    if (!a || !a->decoder || (a->total && target > a->total)) return false;
    rdts_decoder_reset(a->decoder);
-   a->position = a->pending_frames = a->pending_offset = a->need = 0;
+   a->position = a->pending_frames = a->pending_offset = a->need = a->pkt_index = 0;
    a->frame_position = 0; a->seek_target = target; a->seeking = target != 0;
    return true;
 }
@@ -2935,6 +2956,19 @@ int audio_transfer_demuxed_packet_frames(void *data, enum audio_type_enum type,
          return 1024;
       }
 #endif
+#ifdef HAVE_RDTS_DECODER
+      case AUDIO_TYPE_DTS:
+      {
+         struct audio_transfer_dts *a = (struct audio_transfer_dts*)data;
+         rdts_frame_info_t info;
+         if (!a->decoder || !a->demuxed
+               || rdts_parse_frame_info((const uint8_t*)packet, size, &info) != RDTS_OK
+               || info.kind != RDTS_KIND_CORE || info.frame_bytes != size
+               || info.channels != a->decoded_channels || info.sample_rate != a->rate)
+            return -1;
+         return (int)info.samples;
+      }
+#endif
       default: break;
    }
    (void)index;
@@ -3007,6 +3041,19 @@ bool audio_transfer_set_demuxed_ptr(void *data, enum audio_type_enum type,
          ac->packets_size = packets_size;
          ac->pkt_sizes    = sizes;
          ac->num_packets  = num_packets;
+         return true;
+      }
+#endif
+#ifdef HAVE_RDTS_DECODER
+      case AUDIO_TYPE_DTS:
+      {
+         struct audio_transfer_dts *a = (struct audio_transfer_dts*)data;
+         if (!a || setup_size || (!packets && packets_size)
+               || (!sizes && num_packets) || a->position > packets_size
+               || a->pkt_index > num_packets || (a->decoder && !a->demuxed))
+            return false;
+         a->buf = (const uint8_t*)packets; a->size = packets_size;
+         a->pkt_sizes = sizes; a->num_packets = num_packets; a->demuxed = true;
          return true;
       }
 #endif

@@ -6,7 +6,7 @@
  * and rwebm_video.c (video track to images).
  *
  * What it implements: VP8/VP9/AV1/H.264/H.265 video and
- * Vorbis/Opus/AAC/FLAC audio track recognition,
+ * Vorbis/Opus/AAC/FLAC/DTS audio track recognition,
  * SimpleBlock/BlockGroup lacing, and a Segment/Cluster/Block layout.  The
  * parser reads the elements it needs (EBML head just far enough to accept
  * the stream, Segment > Info for the timestamp scale and duration,
@@ -448,6 +448,7 @@ static enum rwebm_codec codec_from_id(const char *id)
     * either way. */
    if (!strncmp(id, "A_AAC", 5)) return RWEBM_CODEC_AAC;
    if (!strcmp(id, "A_FLAC"))    return RWEBM_CODEC_FLAC;
+   if (!strcmp(id, "A_DTS"))     return RWEBM_CODEC_DTS;
    return RWEBM_CODEC_UNKNOWN;
 }
 

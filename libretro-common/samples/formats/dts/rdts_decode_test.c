@@ -17,6 +17,85 @@ static int16_t dts_test_s16(float v)
    return (int16_t)v;
 }
 
+static void dts_test_packets(const uint8_t *input, size_t size, size_t frames)
+{
+   void *raw = audio_transfer_new(AUDIO_TYPE_DTS), *a;
+   rdts_frame_info_t info;
+   size_t at = 0, count = 0, got, offset, target;
+   unsigned channels;
+   float *expected, *out;
+   uint32_t *sizes = (uint32_t*)malloc(size / 96 * sizeof(*sizes));
+   uint32_t *moved;
+   uint8_t *prefix, *grown;
+   int result;
+   assert(raw && sizes);
+   audio_transfer_set_buffer_ptr(raw, AUDIO_TYPE_DTS, (void*)input, size);
+   assert(audio_transfer_start(raw, AUDIO_TYPE_DTS));
+   assert(audio_transfer_info(raw, AUDIO_TYPE_DTS, &channels, NULL, NULL));
+   expected = (float*)malloc(frames * channels * sizeof(float));
+   out = (float*)malloc((frames + 4096) * channels * sizeof(float));
+   assert(expected && out);
+   assert(audio_transfer_read_f32(raw, AUDIO_TYPE_DTS, expected, frames, &got) >= 0 && got == frames);
+   while (at < size)
+   {
+      assert(rdts_parse_frame_info(input + at, size - at, &info) == RDTS_OK);
+      sizes[count++] = info.frame_bytes; at += info.frame_bytes;
+   }
+   assert(count > 1);
+   prefix = (uint8_t*)malloc(sizes[0]); assert(prefix);
+   memcpy(prefix, input, sizes[0]);
+   a = audio_transfer_new(AUDIO_TYPE_DTS); assert(a);
+   assert(!audio_transfer_set_demuxed_ptr(a, AUDIO_TYPE_DTS, input, 1, prefix, sizes[0], sizes, 1));
+   assert(audio_transfer_set_demuxed_ptr(a, AUDIO_TYPE_DTS, NULL, 0, prefix, sizes[0], sizes, 1));
+   assert(audio_transfer_start(a, AUDIO_TYPE_DTS));
+   assert(audio_transfer_read_f32(a, AUDIO_TYPE_DTS, out, 17, &got) >= 0 && got == 17);
+   assert(!memcmp(out, expected, got * channels * sizeof(float)));
+   offset = got;
+   grown = (uint8_t*)malloc(size); moved = (uint32_t*)malloc(count * sizeof(*moved));
+   assert(grown && moved);
+   memcpy(grown, input, size); memcpy(moved, sizes, count * sizeof(*moved));
+   assert(audio_transfer_set_demuxed_ptr(a, AUDIO_TYPE_DTS, NULL, 0, grown, size, moved, count));
+   free(prefix); free(sizes);
+   at = 0;
+   while (offset < frames)
+   {
+      size_t i;
+      /* Header-only duration queries must leave prediction and PCM untouched. */
+      for (i = 0; i < count; i++)
+      {
+         assert(audio_transfer_demuxed_packet_frames(a, AUDIO_TYPE_DTS,
+                  grown + at, moved[i], i) > 0);
+         at += moved[i];
+      }
+      at = 0;
+      result = audio_transfer_read_f32(a, AUDIO_TYPE_DTS, out, 137, &got);
+      assert(result >= 0 && got && got <= frames - offset);
+      assert(!memcmp(out, expected + offset * channels, got * channels * sizeof(float)));
+      offset += got;
+   }
+   assert(audio_transfer_read_f32(a, AUDIO_TYPE_DTS, out, 1, &got) == AUDIO_PROCESS_END && !got);
+   target = frames / 2 + 17;
+   assert(audio_transfer_seek(a, AUDIO_TYPE_DTS, target));
+   offset = 0;
+   do
+   {
+      assert(audio_transfer_read_f32(a, AUDIO_TYPE_DTS, out, 37, &got) >= 0);
+      assert(++offset <= count + 1);
+   } while (!got);
+   assert(got == 37);
+   assert(!memcmp(out, expected + target * channels, got * channels * sizeof(float)));
+   assert(audio_transfer_demuxed_packet_frames(a, AUDIO_TYPE_DTS, grown, moved[0] - 1, 0) < 0);
+   assert(audio_transfer_demuxed_packet_frames(a, AUDIO_TYPE_DTS, grown, moved[0] + moved[1], 0) < 0);
+   audio_transfer_free(a, AUDIO_TYPE_DTS);
+   a = audio_transfer_new(AUDIO_TYPE_DTS); assert(a);
+   moved[0]--;
+   assert(audio_transfer_set_demuxed_ptr(a, AUDIO_TYPE_DTS, NULL, 0, grown, moved[0], moved, 1));
+   assert(!audio_transfer_start(a, AUDIO_TYPE_DTS));
+   audio_transfer_free(a, AUDIO_TYPE_DTS);
+   audio_transfer_free(raw, AUDIO_TYPE_DTS);
+   free(grown); free(moved); free(expected); free(out);
+}
+
 static void dts_test_transfer(const uint8_t *input, size_t size,
       const float *expected, size_t frames, unsigned channels, unsigned expected_rate)
 {
@@ -190,6 +269,7 @@ int main(int argc, char **argv)
    if (argc == 3)
    {
       dts_test_transfer(input, (size_t)size, all, frames, channels, info.sample_rate);
+      dts_test_packets(input, (size_t)size, frames);
       if (channels == 2 && info.layout == 3 && info.sample_rate == 48000)
          dts_test_mixer(input, (size_t)size, all);
    }
