@@ -1457,7 +1457,7 @@ struct raac
    unsigned channels;
    int      sfi;                  /* sampling frequency index            */
    size_t   used;                 /* bytes the last unit took            */
-   raac_ch  ch[RAAC_MAX_CH];
+   raac_ch *ch;                  /* core channels following the decoder */
    raac_cce cce[RAAC_MAX_CCE];
    raac_sbr sbr[RAAC_MAX_SBR];
    raac_huff     spec[11];
@@ -6220,8 +6220,11 @@ static raac_t *raac_open_parsed(const raac_config *config)
    unsigned sbr_explicit = config->sbr_explicit, ext_freq = config->ext_freq;
    const uint8_t *pos = config->pos, *ids = config->ids;
    int i;
-   if (!(a = (raac_t*)calloc(1, sizeof(*a))))
+   /* The core layout is fixed at open. Parametric stereo expands
+    * output only, so it still needs just one core channel. */
+   if (!(a = (raac_t*)calloc(1, sizeof(*a) + channels * sizeof(raac_ch))))
       return NULL;
+   a->ch = (raac_ch*)(a + 1);
    a->config = *config;
    a->sfi         = (int)sfi;
    a->sample_rate = freq;
@@ -7233,7 +7236,7 @@ void raac_reset(raac_t *a)
    unsigned ch;
    if (!a)
       return;
-   for (ch = 0; ch < RAAC_MAX_CH; ch++)
+   for (ch = 0; ch < a->channels; ch++)
    {
       memset(a->ch[ch].overlap, 0, sizeof(a->ch[ch].overlap));
       memset(a->ch[ch].coef,    0, sizeof(a->ch[ch].coef));

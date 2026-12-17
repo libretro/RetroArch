@@ -217,6 +217,17 @@ int main(void)
       CHECK(raac_set_channel_order(dec, RAAC_ORDER_WAVE) == 0, what);
       CHECK(raac_set_channel_order(dec, RAAC_ORDER_STREAM) == 0,
             "back to stream order");
+      state_size = raac_state_size(dec);
+      state = malloc(state_size);
+      CHECK(state != NULL, "standard layout state allocation");
+      if (state)
+      {
+         raac_save_state(dec, state);
+         raac_reset(dec);
+         CHECK(raac_load_state(dec, state, state_size) == 0,
+               "restore standard layout after reset");
+         free(state);
+      }
       raac_close(dec);
       dec = raac_open_adts(h, 7);
       CHECK(dec != NULL, "ADTS standard configuration from header alone");
