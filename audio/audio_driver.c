@@ -4600,7 +4600,9 @@ static void audio_driver_pause_track(audio_driver_state_t *audio_st,
       size_t n = (audio_st->fade_in_frames < num_frames)
             ? audio_st->fade_in_frames : num_frames;
       size_t j;
-      for (j = 0; j < n; j++)
+      /* The mute below replaces this prefix with silence. It still
+       * consumes ramp time, so keep j relative to the original block. */
+      for (j = audio_st->pause_mute_frames; j < n; j++)
       {
          /* Progress against the whole ramp, not what is left of it: the
           * counter falls as the ramp is spent, so measuring from it would

@@ -406,6 +406,29 @@ static void staged_case(const char *what, bool rate_control, float volume,
    audio_driver_deinit();
 }
 
+static void overlapping_fade_case(void)
+{
+   static audio_driver_state_t st;
+   int16_t input[32], expected[32];
+   unsigned i;
+   for (i = 0; i < 32; i++)
+      input[i] = (i & 1) ? -24000 : 16000;
+   memcpy(expected, input, sizeof(input));
+   st.fade_in_frames = 16;
+   audio_driver_pause_track(&st, expected, 16, false);
+   memset(expected, 0, 10 * 2 * sizeof(int16_t));
+
+   st.fade_in_frames = 16;
+   st.pause_mute_frames = 10;
+   audio_driver_pause_track(&st, input, 8, false);
+   audio_driver_pause_track(&st, input + 16, 8, false);
+   if (memcmp(input, expected, sizeof(input)) || st.fade_in_frames || st.pause_mute_frames)
+   {
+      puts("FAIL: resume ramp across fully and partly muted blocks");
+      failures++;
+   }
+}
+
 static void pause_history_case(bool is_float)
 {
    static audio_driver_state_t st;
@@ -455,6 +478,7 @@ int main(void)
    identity_case(false, false);
    pause_history_case(false);
    pause_history_case(true);
+   overlapping_fade_case();
    identity_case(true,  false);
    identity_case(false, true);
    float_device_case();
