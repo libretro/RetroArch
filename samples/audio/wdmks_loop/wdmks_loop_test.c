@@ -1023,6 +1023,10 @@ static void run_held_ahead(void)
    w.rt_ahead = LOOP_BYTES / 2;
    wdmks_rt_ahead_for_loop(&w);
    check(w.rt_ahead == LOOP_BYTES / 2, "a loop of two fragments is left as asked");
+   w.rt_ahead = SIZE_MAX;
+   wdmks_rt_ahead_for_loop(&w);
+   check(w.rt_ahead == LOOP_BYTES - FRAME,
+         "a smaller device loop caps the fragment before the software queue is sized");
    loop_teardown(&w);
 }
 

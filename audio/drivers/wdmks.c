@@ -1993,7 +1993,12 @@ static size_t wdmks_rt_ring_bytes(size_t ahead);
  * notification then finds the refill due */
 static void wdmks_rt_ahead_for_loop(wdmks_t *w)
 {
-   if (w->rt_size <= 2 * w->rt_ahead)
+   if (w->rt_ahead > w->rt_size - w->frame_bytes)
+   {
+      w->rt_ahead = w->rt_size - w->frame_bytes;
+      return;
+   }
+   if (w->rt_size / 2 <= w->rt_ahead)
       return;
    w->rt_ahead = w->rt_size / 2 - (w->rt_size / 2) % w->frame_bytes;
    RARCH_WARN("[WDM-KS] The driver gave a %u-byte loop; %u ms is held"
@@ -2057,7 +2062,8 @@ static bool wdmks_rt_get_buffer(wdmks_t *w, size_t wanted)
    retro_atomic_store_release_size(&w->rt_pass_room, 0);
    retro_atomic_size_init(&w->rt_want, 0);
    /* and a pass's worth on top, for set_pass_bytes() to allow */
-   if (!retro_spsc_init_mirrored(&w->rt_ring, w->rt_ring_size
+   if (WDMKS_RT_PASS_FRAMES > (SIZE_MAX - w->rt_ring_size) / w->frame_bytes
+         || !retro_spsc_init_mirrored(&w->rt_ring, w->rt_ring_size
             + (size_t)WDMKS_RT_PASS_FRAMES * w->frame_bytes))
       return false;
    if (!retro_eventcount_init(&w->rt_park))
@@ -3979,14 +3985,6 @@ static void *wdmks_init(const char *device, unsigned rate,
          RARCH_ERR("[WDM-KS] The WaveRT pin would not start.\n");
          wdmks_free(w);
          return NULL;
-      }
-      /* A driver that gave less than asked: hold no more than fits */
-      if (w->rt_ahead + w->frame_bytes > w->rt_size)
-      {
-         w->rt_ahead     = w->rt_size - w->frame_bytes;
-#ifdef HAVE_THREADS
-         w->rt_ring_size = wdmks_rt_ring_bytes(w->rt_ahead);
-#endif
       }
       /* Before the pin runs: the first sample after a start resyncs
        * the write cursor a margin ahead of the hardware, and the
