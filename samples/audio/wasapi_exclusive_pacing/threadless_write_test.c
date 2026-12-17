@@ -76,8 +76,11 @@ static int ac3_retry(IAudioRenderClient *renderer)
    return passed;
 }
 
+static unsigned padding_queries;
+
 static HRESULT get_padding(IAudioClient *client, UINT32 *padding)
 {
+   padding_queries++;
    *padding = *(UINT32*)client->fake;
    return S_OK;
 }
@@ -146,6 +149,16 @@ static int shared_lend(IAudioRenderClient *renderer)
          !memcmp(period, "ijkl", 4);
    passed = passed && wasapi_write(&w, "mnop", 4) == 4 &&
          !memcmp(period, "mnop", 4) && !retro_spsc_read_avail(&w.ring);
+   /* One event and padding snapshot suffice to move a queued period
+    * and report the remaining room across the ring and endpoint. */
+   w.write_event = CreateEventA(NULL, FALSE, TRUE, NULL);
+   retro_spsc_write(&w.ring, "abcdefgh", 8);
+   padding_queries = 0;
+   passed = passed && wasapi_wait_writable(&w, 4) == 4 && padding_queries == 1 &&
+         !memcmp(period, "abcd", 4) && retro_spsc_read_avail(&w.ring) == 4;
+   padding = 3;
+   passed = passed && wasapi_write_avail(&w) == 0;
+   CloseHandle(w.write_event);
    retro_spsc_free(&w.ring);
    return passed;
 }

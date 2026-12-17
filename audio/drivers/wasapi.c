@@ -2393,7 +2393,7 @@ static INLINE void wasapi_park_notify(wasapi_t *w)
  * all, and between its calls nothing answered. This thread answers
  * every one: a period from the fifo when one is there, silence and an
  * underrun counted when not. */
-static bool wasapi_push_sh(wasapi_t *w);
+static bool wasapi_push_sh(wasapi_t *w, size_t *engine_room);
 
 #ifdef WASAPI_PRESENTATION
 static void wasapi_presentation_fail(wasapi_t *w)
@@ -2650,7 +2650,7 @@ static void wasapi_pump_thread(void *data)
           * IAudioClient3 engine at 3 ms the buffer is three periods and
           * the writer's frame-sized cadence starved it - 46% of periods,
           * in the harness - so the pump feeds it here too. */
-         wasapi_push_sh(w);
+         wasapi_push_sh(w, NULL);
          /* The engine signals once per period and takes one period per
           * signal, our audio or its own silence: the event is the
           * device's clock. Released less padding stopped counting
@@ -2714,7 +2714,7 @@ static bool wasapi_shared_padding(wasapi_t *w, UINT32 *padding)
  * ran dry; a fifo of exactly one frame was the only size that worked
  * with audio sync off, which is what a reporter found by hand. Now on
  * every write. Returns false on a render-client failure. */
-static bool wasapi_push_sh(wasapi_t *w)
+static bool wasapi_push_sh(wasapi_t *w, size_t *engine_room)
 {
    UINT32 padding    = 0;
    size_t read_avail, engine_free, n, audio_bytes;
@@ -2763,6 +2763,8 @@ static bool wasapi_push_sh(wasapi_t *w)
                   + (int64_t)frame_count);
 #endif
    }
+   if (engine_room)
+      *engine_room = engine_free - n;
    return true;
 }
 
@@ -3061,7 +3063,7 @@ static size_t wasapi_write_begin(void *wh, size_t len, void **region)
       size_t room, span;
 #ifndef HAVE_THREADS
       if (!(w->flags & WASAPI_FLG_EXCLUSIVE) && retro_spsc_read_avail(&w->ring) &&
-            !wasapi_push_sh(w))
+            !wasapi_push_sh(w, NULL))
          return 0;
 #endif
       room = wasapi_ring_room(w);
@@ -3113,7 +3115,7 @@ static ssize_t wasapi_write_end(void *wh, size_t len)
 #else
    /* The ring owns the committed bytes even when submission needs a retry. */
    if (len && !(w->flags & WASAPI_FLG_EXCLUSIVE) && (w->flags & WASAPI_FLG_NONBLOCK))
-      wasapi_push_sh(w);
+      wasapi_push_sh(w, NULL);
 #endif
    return (ssize_t)len;
 }
@@ -3308,12 +3310,12 @@ static size_t wasapi_write_avail(void *wh)
       size_t room = wasapi_ring_room(w);
       size_t pass = (size_t)retro_atomic_load_acquire_size(&w->fifo_pass_room);
       room = room > pass ? room - pass : 0;
-      if (FAILED(_IAudioClient_GetCurrentPadding(w->client, &padding)))
+      if (!wasapi_shared_padding(w, &padding))
          return room;
       return room + (w->engine_buffer_size - padding * w->frame_size);
    }
 #endif
-   if (FAILED(_IAudioClient_GetCurrentPadding(w->client, &padding)))
+   if (!wasapi_shared_padding(w, &padding))
       return 0;
    /* Free space across the whole pipeline the writer can fill:
     * free fifo bytes plus free engine-buffer bytes.  The previous
@@ -3428,47 +3430,28 @@ static size_t wasapi_wait_writable(void *wh, size_t len)
       }
       return room;
    }
-#endif
-
-   while (wasapi_ring_room(w) == 0)
+#else
+   while (!wasapi_ring_room(w))
    {
-      BYTE *dest         = NULL;
-      UINT32 frame_count = 0;
-
-      if (WaitForSingleObject(w->write_event, WASAPI_TIMEOUT) != WAIT_OBJECT_0)
-         return 0;
-
       if (w->flags & WASAPI_FLG_EXCLUSIVE)
       {
-         frame_count = w->engine_buffer_size / w->frame_size;
-         if (FAILED(_IAudioRenderClient_GetBuffer(
-                     w->renderer, frame_count, &dest)))
+         if (wasapi_drain_exclusive(w, WASAPI_TIMEOUT) != S_OK)
             return 0;
       }
       else
       {
-         UINT32 padding     = 0;
-         size_t read_avail;
-         size_t engine_free;
-         size_t ir;
-         if (FAILED(_IAudioClient_GetCurrentPadding(w->client, &padding)))
+         size_t engine_room, ring_room;
+         if (WaitForSingleObject(w->write_event, WASAPI_TIMEOUT) != WAIT_OBJECT_0 ||
+               !wasapi_push_sh(w, &engine_room))
             return 0;
-         read_avail  = retro_spsc_read_avail(&w->ring);
-         engine_free = w->engine_buffer_size - padding * w->frame_size;
-         ir          = read_avail < engine_free ? read_avail : engine_free;
-         frame_count = ir / w->frame_size;
-         if (!frame_count)
-            continue;
-         if (FAILED(_IAudioRenderClient_GetBuffer(
-                     w->renderer, frame_count, &dest)))
-            return 0;
+         ring_room = wasapi_ring_room(w);
+         if (ring_room)
+            return ring_room + engine_room;
       }
-      if (FAILED(wasapi_release_audio(w, dest, frame_count, (size_t)frame_count * w->frame_size)))
-         return 0;
    }
-
    (void)len;
    return wasapi_write_avail(w);
+#endif
 }
 
 static size_t wasapi_underruns(void *wh)
