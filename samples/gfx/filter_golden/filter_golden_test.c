@@ -204,6 +204,16 @@ int main(void)
                /* Only what the hash and the comparison cover: clearing
                 * the whole 5 MB buffer for every run was most of the
                 * suite's time under the sanitizers. */
+#ifdef TEST_WIDE_PITCH
+               /* Run one small RGB565 comparison with pitches exceeding
+                * 65535 pixels. The one-worker reference is tightly padded. */
+               size_t reference_pitch = os;
+               if (!f && W == 7 && H == 9 && t == 2)
+               {
+                  is += 65536 * sizeof(uint16_t);
+                  os += 65536 * sizeof(uint16_t);
+               }
+#endif
                memset(out, 0x11, os * oh);
                {
                   /* Rows at a stride wider than the frame. */
@@ -217,6 +227,25 @@ int main(void)
                      pk[k].work(d, pk[k].thread_data);
                   free(in);
                }
+#ifdef TEST_WIDE_PITCH
+               if (os != reference_pitch)
+               {
+                  unsigned y;
+                  for (y = 0; y < oh; y++)
+                  {
+                     size_t j;
+                     for (j = reference_pitch; j < os; j++)
+                        if (out[y * os + j] != 0x11)
+                        {
+                           printf("FAIL %s: modified padded row %u\n", FILTER_NAME, y);
+                           bad++;
+                           break;
+                        }
+                     memmove(out + y * reference_pitch, out + y * os, reference_pitch);
+                  }
+                  os = reference_pitch;
+               }
+#endif
                if (t < 5)
                   h = fnv1a(out, os * oh, h);
                if (t == 1)

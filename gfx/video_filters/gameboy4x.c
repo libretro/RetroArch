@@ -212,12 +212,12 @@ static void gameboy4x_work_cb_rgb565(void *data, void *thread_data)
    struct softfilter_thread_data *thr = (struct softfilter_thread_data*)thread_data;
    const uint16_t *input              = (const uint16_t*)thr->in_data;
    uint16_t *output                   = (uint16_t*)thr->out_data;
-   uint16_t in_stride                 = (uint16_t)(thr->in_pitch >> 1);
-   uint16_t out_stride                = (uint16_t)(thr->out_pitch >> 1);
+   size_t in_stride                   = thr->in_pitch >> 1;
+   size_t out_stride                  = thr->out_pitch >> 1;
    uint16_t *pixel_lut                = filt->colors.rgb565.pixel_lut;
    uint16_t *shadow_lut               = filt->colors.rgb565.shadow_lut;
    uint16_t *grid_lut                 = filt->colors.rgb565.grid_lut;
-   uint16_t x, y;
+   unsigned x, y;
 
    for (y = 0; y < thr->height; ++y)
    {
@@ -309,8 +309,8 @@ static void gameboy4x_work_cb_xrgb8888(void *data, void *thread_data)
    struct softfilter_thread_data *thr = (struct softfilter_thread_data*)thread_data;
    const uint32_t *input              = (const uint32_t*)thr->in_data;
    uint32_t *output                   = (uint32_t*)thr->out_data;
-   uint32_t in_stride                 = (uint32_t)(thr->in_pitch >> 2);
-   uint32_t out_stride                = (uint32_t)(thr->out_pitch >> 2);
+   size_t in_stride                   = thr->in_pitch >> 2;
+   size_t out_stride                  = thr->out_pitch >> 2;
    uint32_t *pixel_lut                = filt->colors.xrgb8888.pixel_lut;
    uint32_t *shadow_lut               = filt->colors.xrgb8888.shadow_lut;
    uint32_t *grid_lut                 = filt->colors.xrgb8888.grid_lut;
