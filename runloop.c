@@ -495,6 +495,14 @@ struct runloop_deferred_msg
    bool core_status;
 };
 
+static void runloop_core_status_copy(runloop_core_status_msg_t *status,
+      const char *text)
+{
+   size_t len = strlcpy(status->str, text, sizeof(status->str));
+   status->len = (uint8_t)(len < sizeof(status->str)
+         ? len : sizeof(status->str) - 1);
+}
+
 #ifdef HAVE_THREADS
 /* True when the caller is not the thread the message queue belongs
  * to; such a caller hands its message to the deferral stack and the
@@ -3091,13 +3099,12 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
                   /* If a message is already set, only overwrite
                    * it if the new message has the same or higher
                    * priority */
-                  if (   !runloop_st->core_status_msg.set
+                  if (   !runloop_st->core_status_msg.len
                       || (runloop_st->core_status_msg.priority <= msg->priority))
                   {
                      if (msg->msg && *msg->msg)
                      {
-                        strlcpy(runloop_st->core_status_msg.str, msg->msg,
-                              sizeof(runloop_st->core_status_msg.str));
+                        runloop_core_status_copy(&runloop_st->core_status_msg, msg->msg);
 
                         /* Stored so the guard above bites: a status
                          * holds its priority for its lifetime, and
@@ -3107,7 +3114,6 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
                          * again. */
                         runloop_st->core_status_msg.priority = msg->priority;
                         runloop_st->core_status_msg.duration = (float)msg->duration;
-                        runloop_st->core_status_msg.set      = true;
                      }
                      else
                      {
@@ -3116,7 +3122,7 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
                         runloop_st->core_status_msg.str[0] = '\0';
                         runloop_st->core_status_msg.priority = 0;
                         runloop_st->core_status_msg.duration = 0.0f;
-                        runloop_st->core_status_msg.set      = false;
+                        runloop_st->core_status_msg.len      = 0;
                      }
                   }
                   break;
@@ -11888,25 +11894,23 @@ void runloop_msg_queue_drain_deferred(void)
       {
          /* The STATUS slot's own rule, applied here on the main
           * thread: overwrite only at the same or higher priority. */
-         if (   !runloop_st->core_status_msg.set
+         if (   !runloop_st->core_status_msg.len
              || (runloop_st->core_status_msg.priority <= node->prio))
          {
             if (node->msg && *node->msg)
             {
                /* The same store the direct path makes, for the same
                 * reason: the guard bites on the held priority. */
-               strlcpy(runloop_st->core_status_msg.str, node->msg,
-                     sizeof(runloop_st->core_status_msg.str));
+               runloop_core_status_copy(&runloop_st->core_status_msg, node->msg);
                runloop_st->core_status_msg.priority = node->prio;
                runloop_st->core_status_msg.duration = (float)node->duration;
-               runloop_st->core_status_msg.set      = true;
             }
             else
             {
                runloop_st->core_status_msg.str[0]   = '\0';
                runloop_st->core_status_msg.priority = 0;
                runloop_st->core_status_msg.duration = 0.0f;
-               runloop_st->core_status_msg.set      = false;
+               runloop_st->core_status_msg.len      = 0;
             }
          }
       }

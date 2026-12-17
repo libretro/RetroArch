@@ -204,7 +204,7 @@ typedef struct
    unsigned priority;
    float duration;
    char str[128];
-   bool set;
+   uint8_t len; /* Stored bytes, zero when inactive */
 } runloop_core_status_msg_t;
 
 /* Contains all callbacks associated with

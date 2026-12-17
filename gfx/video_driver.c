@@ -10618,7 +10618,7 @@ static void video_driver_build_info_base(video_frame_info_t *video_info)
    video_info->stat_text_len               = 0;
    video_info->framecount_show             = settings->bools.video_framecount_show;
    video_info->time_show                   = settings->uints.video_time_show;
-   video_info->core_status_msg_show        = runloop_st->core_status_msg.set;
+   video_info->core_status_msg_show        = runloop_st->core_status_msg.len != 0;
    video_info->aspect_ratio_idx            = settings->uints.video_aspect_ratio_idx;
    video_info->post_filter_record          = settings->bools.video_post_filter_record;
    video_info->input_menu_swap_ok_cancel_buttons
@@ -13589,13 +13589,13 @@ static void video_driver_frame_present(const void *data, unsigned width,
          runloop_st->core_status_msg.str[0]   = '\0';
          runloop_st->core_status_msg.priority = 0;
          runloop_st->core_status_msg.duration = 0.0f;
-         runloop_st->core_status_msg.set      = false;
+         runloop_st->core_status_msg.len      = 0;
       }
       else
       {
          const char *core_text = runloop_st->core_status_msg.str;
          _len = video_status_append(status_text, sizeof(status_text),
-               _len, core_text, strlen(core_text));
+               _len, core_text, runloop_st->core_status_msg.len);
       }
    }
 
