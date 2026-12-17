@@ -712,6 +712,17 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
       return;
    }
    if (in_layout == AUDIO_LAYOUT_QUAD &&
+         (out_layout == (AUDIO_LAYOUT_5POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY) ||
+          out_layout == (AUDIO_LAYOUT_7POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY)))
+   {
+      /* Insert FC between the quad pairs. In 7.0 the side pair is silent too. */
+      if (out_layout & AUDIO_SPEAKER_SIDE_LEFT)
+         audio_layout_expand(out, 7, in, fin, 4, 2, frames, 2);
+      else
+         audio_layout_expand(out, 5, in, fin, 4, 2, frames, 0);
+      return;
+   }
+   if (in_layout == AUDIO_LAYOUT_QUAD &&
          (out_layout == AUDIO_LAYOUT_5POINT1 || out_layout == AUDIO_LAYOUT_7POINT1))
    {
       /* Insert silent FC and LFE between the front and back pairs. */
