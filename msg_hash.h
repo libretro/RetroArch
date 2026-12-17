@@ -35599,6 +35599,8 @@ enum msg_hash_enums
    MSG_OZONE_SORT_BY_TITLE,
    MSG_OZONE_RESTORE_PLAYLIST_ORDER,
 
+   MSG_NO_MATCHING_ENTRIES,
+
    MSG_LAST,
 
    /* Ensure sizeof(enum) == sizeof(int) */

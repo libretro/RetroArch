@@ -9727,8 +9727,9 @@ bool menu_displaylist_process(menu_displaylist_info_t *info)
                   MSG_UNKNOWN, MENU_SETTING_NO_ITEM, 0, 0, NULL);
          else
             menu_entries_append(info_list,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_NO_PLAYLIST_ENTRIES_AVAILABLE),
+                  msg_hash_to_str(menu_entries_search_get_terms()
+                     ? MSG_NO_MATCHING_ENTRIES
+                     : MENU_ENUM_LABEL_VALUE_NO_PLAYLIST_ENTRIES_AVAILABLE),
                   MENU_ENUM_LABEL_NO_PLAYLIST_ENTRIES_AVAILABLE_STR,
                   MENU_ENUM_LABEL_NO_PLAYLIST_ENTRIES_AVAILABLE,
                   MENU_INFO_MESSAGE, 0, 0, NULL);

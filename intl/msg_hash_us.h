@@ -26850,6 +26850,10 @@ MSG_HASH(
    "No Information Available"
    )
 MSG_HASH(
+   MSG_NO_MATCHING_ENTRIES,
+   "No Matching Entries"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_NO_PLAYLIST_ENTRIES_AVAILABLE,
    "No Playlist Entries Available"
    )
