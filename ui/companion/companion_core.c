@@ -3201,21 +3201,27 @@ static size_t companion_core_thumbnail_probe(char *s, size_t len,
 }
 
 /* Front ends may pass the path or file name as a missing label.
- * Only lookups need the stem as a fallback for an explicit label. */
+ * For an explicit label, lend the basename until a local miss. */
 static const char *companion_core_thumbnail_key(const char *label,
       const char *content_path, char *stem, size_t capacity,
-      size_t *stem_len, bool need_fallback)
+      size_t *stem_len, const char **fallback)
 {
-   *stem_len = 0;
+   if (fallback)
+      *fallback = NULL;
    if (!string_is_empty(content_path))
    {
       const char *base = path_basename(content_path);
-      bool use_stem = !*label || string_is_equal(label, content_path)
-            || string_is_equal(label, base);
-      if (use_stem || need_fallback)
-         *stem_len = fill_pathname(stem, base, "", capacity);
-      if (use_stem && *stem_len)
-         return stem;
+      if (!*label || string_is_equal(label, content_path)
+            || string_is_equal(label, base))
+      {
+         size_t written = fill_pathname(stem, base, "", capacity);
+         if (stem_len)
+            *stem_len = written;
+         if (written)
+            return stem;
+      }
+      else if (fallback)
+         *fallback = base;
    }
    return label;
 }
@@ -3226,7 +3232,7 @@ size_t companion_core_thumbnail_save_path(companion_core_t *core,
 {
    char name[NAME_MAX_LENGTH];
    const char *key;
-   size_t dir_len, name_len;
+   size_t dir_len, name_len = 0;
 
    if (!s || !len)
       return 0;
@@ -3235,7 +3241,7 @@ size_t companion_core_thumbnail_save_path(companion_core_t *core,
       return 0;
 
    key = companion_core_thumbnail_key(label, content_path,
-         name, sizeof(name), &name_len, false);
+         name, sizeof(name), &name_len, NULL);
    if (key == name)
       gfx_thumbnail_scrub_name_in_place(name);
    else
@@ -3290,7 +3296,8 @@ size_t companion_core_thumbnail_path(companion_core_t *core,
    char stem[NAME_MAX_LENGTH];
    const char *key;
    const char *match;
-   size_t _len, dir_len, name_len, stem_len;
+   const char *fallback;
+   size_t _len, dir_len, name_len;
    bool allow_non_png;
 
    if (!s || !len)
@@ -3304,9 +3311,6 @@ size_t companion_core_thumbnail_path(companion_core_t *core,
          && image_texture_get_type(content_path) != IMAGE_TYPE_NONE)
       return strlcpy(s, content_path, len);
 
-   key = companion_core_thumbnail_key(label, content_path,
-         stem, sizeof(stem), &stem_len, true);
-
    /* Label, file name, then the match the thumbnail task stored */
    dir_len = companion_core_thumbnail_dir(core, db_name, subdir, s, len);
    if (dir_len >= len)
@@ -3316,14 +3320,17 @@ size_t companion_core_thumbnail_path(companion_core_t *core,
    }
    if (dir_len)
       dir_len = fill_pathname_slash(s, len);
+   key = companion_core_thumbnail_key(label, content_path,
+         stem, sizeof(stem), NULL, &fallback);
    name_len = gfx_thumbnail_scrub_name(name, sizeof(name), key);
    if ((_len = companion_core_thumbnail_probe(s, len, dir_len, name, name_len)))
       return _len;
-   if (stem_len && key != stem)
+   if (fallback)
    {
-      /* The cache key still borrows the label, so the stem can change. */
+      size_t stem_len = fill_pathname(stem, fallback, "", sizeof(stem));
       gfx_thumbnail_scrub_name_in_place(stem);
-      if (     (stem_len != name_len || memcmp(stem, name, name_len))
+      if (     stem_len
+            && (stem_len != name_len || memcmp(stem, name, name_len))
             && (_len = companion_core_thumbnail_probe(s, len, dir_len,
                   stem, stem_len)))
          return _len;
