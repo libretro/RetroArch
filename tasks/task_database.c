@@ -296,8 +296,17 @@ typedef struct scan_member
    uint32_t ext_offset; /* from name, zero when the scan filter rejects it */
 } scan_member_t;
 
+/* Unfiltered RAR listings include empty and slash-terminated file
+ * names. Store only these exceptions, with the name after the node. */
+typedef struct scan_rar_extra
+{
+   struct scan_rar_extra *next;
+   size_t before; /* number of ordinary members preceding this name */
+} scan_rar_extra_t;
+
 typedef struct scan_members
 {
+   scan_rar_extra_t *rar_extras;
    scan_member_t *list;
    char          *names;
    size_t         count;
@@ -308,7 +317,6 @@ typedef struct scan_members
    char           first_ext[16];
    bool           torrentzip; /* a zip TorrentZip wrote */
    bool           rar_listing; /* members came from the RAR reader */
-   bool           rar_needs_filter; /* empty or slash-terminated file name */
    bool           first_ext_used;
    uint32_t       first_ext_or_filtered; /* members checked and either
                                           * filtered out or of first_ext */
@@ -1409,6 +1417,12 @@ static void task_database_members_free(scan_members_t *m)
       for (i = 0; i < m->count; i++)
          free(m->list[i].hit_name);
    }
+   while (m->rar_extras)
+   {
+      scan_rar_extra_t *extra = m->rar_extras;
+      m->rar_extras = extra->next;
+      free(extra);
+   }
    if (m->list != &m->first_member)
       free(m->list);
    if (m->names != m->first_name)
@@ -1499,6 +1513,7 @@ static scan_members_t *task_database_members_read(const char *path)
 #ifdef HAVE_COMPRESSION
    scan_members_walk_t *w         = (scan_members_walk_t*)calloc(1, sizeof(*w));
    scan_members_t      *m         = (scan_members_t*)calloc(1, sizeof(*m));
+   scan_rar_extra_t   **tail      = m ? &m->rar_extras : NULL;
    size_t               cap       = 1;
    size_t               used      = 0;
    size_t               names_cap = sizeof(m->first_name);
@@ -1567,9 +1582,21 @@ static scan_members_t *task_database_members_read(const char *path)
       }
       if (!len || name[len - 1] == '/' || name[len - 1] == '\\')
       {
-         /* The listing callback rejects these names only when the
-          * caller requested extension filtering. */
-         m->rar_needs_filter = true;
+         if (m->rar_listing)
+         {
+            scan_rar_extra_t *extra = (scan_rar_extra_t*)malloc(
+                  sizeof(*extra) + len + 1);
+            if (!extra)
+               m->rar_listing = false; /* fall back to a fresh listing */
+            else
+            {
+               extra->next   = NULL;
+               extra->before = m->count;
+               memcpy(extra + 1, name, len + 1);
+               *tail = extra;
+               tail  = &extra->next;
+            }
+         }
          continue;
       }
       if (first)
@@ -2770,8 +2797,7 @@ static bool task_database_expand_archive(manual_scan_handle_t *_db,
 {
    const scan_members_t *m = db_state->members;
    uint32_t *first = NULL;
-   struct string_list *listing = NULL;
-   size_t entry;
+   const scan_rar_extra_t *extra;
    size_t count;
    size_t split;
    size_t cursor = 0;
@@ -2782,13 +2808,7 @@ static bool task_database_expand_archive(manual_scan_handle_t *_db,
    if (!m || !m->rar_listing)
       return add_files_from_archive(_db, path);
 
-   /* Only the unfiltered listing includes empty and slash-terminated
-    * filenames. Use it for order, keeping the cached CRCs for ordinary
-    * files instead of reopening the archive for each of them. */
-   if (m->rar_needs_filter && !*_db->task_config->file_exts)
-      if (!(listing = file_archive_get_file_list(path, NULL)))
-         return false;
-
+   extra = *_db->task_config->file_exts ? NULL : m->rar_extras;
    if (*_db->task_config->file_exts && !db_state->member_exts)
       db_state->member_exts = string_split_packed(_db->task_config->file_exts, "|");
 
@@ -2856,17 +2876,19 @@ static bool task_database_expand_archive(manual_scan_handle_t *_db,
       }
    }
    len = strlen(path);
-   i = 0;
-   for (entry = 0; entry < (listing ? listing->size : count); entry++)
+   for (i = 0; ; i++)
    {
-      const char *name = i < count ? m->names + m->list[i].name : NULL;
+      const char *name;
       const scan_member_t *member;
-      if (listing && (!name || strcmp(name, listing->elems[entry].data)))
+      while (extra && extra->before == i)
       {
-         append_archive_member(_db, path, len, listing->elems[entry].data, 0, 0);
+         append_archive_member(_db, path, len, (const char*)(extra + 1), 0, 0);
+         extra = extra->next;
          added = true;
-         continue;
       }
+      if (i == count)
+         break;
+      name   = m->names + m->list[i].name;
       member = split ? &m->list[i] : NULL;
       if (first)
       {
@@ -2902,9 +2924,7 @@ static bool task_database_expand_archive(manual_scan_handle_t *_db,
       append_archive_member(_db, path, len, name,
             member ? member->crc : 0, member ? member->size : 0);
       added = true;
-      i++;
    }
-   string_list_free(listing);
    free(first);
    return added;
 }
