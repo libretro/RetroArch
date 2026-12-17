@@ -7253,7 +7253,7 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
          int line_idx;
          for (line_idx = 0; line_idx < sublabel_lines; line_idx++)
          {
-            char *next = strchr(line, '\n');
+            char *next = line_idx + 1 < sublabel_lines ? strchr(line, '\n') : NULL;
             int line_top = text_top + ozone->fonts.entries_label.line_height
                   + padding + line_idx * ozone->fonts.entries_sublabel.line_height;
             if (next)
