@@ -70,6 +70,12 @@ void menu_media_controls_subtitle_caption(const gfx_media_subtitle_view_t *view,
 void menu_media_controls_time(char *out, size_t size, int64_t us);
 /* Render-thread snapshot only: no session queries or commands. */
 void menu_media_controls_frame(menu_media_controls_t *media);
+typedef void (*menu_media_play_button_t)(void *driver, gfx_display_t *display,
+      void *userdata, unsigned dims, const gfx_media_rect_t *button,
+      bool paused, bool focused);
+void menu_media_controls_draw_custom(menu_media_controls_t *media,
+      gfx_display_t *display, void *userdata, unsigned dims,
+      const font_data_t *font, menu_media_play_button_t play_button, void *driver);
 void menu_media_controls_draw(menu_media_controls_t *media,
       gfx_display_t *display, void *userdata, unsigned dims,
       const font_data_t *font);

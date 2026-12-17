@@ -831,6 +831,13 @@ void menu_media_controls_draw(menu_media_controls_t *media,
       gfx_display_t *display, void *userdata, unsigned dims,
       const font_data_t *font)
 {
+   menu_media_controls_draw_custom(media, display, userdata, dims, font, NULL, NULL);
+}
+
+void menu_media_controls_draw_custom(menu_media_controls_t *media,
+      gfx_display_t *display, void *userdata, unsigned dims,
+      const font_data_t *font, menu_media_play_button_t play_button, void *driver)
+{
    const gfx_media_view_t *view;
    gfx_media_rect_t bar;
    char elapsed[24], duration[24], caption[128];
@@ -899,6 +906,11 @@ void menu_media_controls_draw(menu_media_controls_t *media,
       float label_scale = scale;
       if (button->w <= 4)
          continue;
+      if (!i && !view->image && play_button)
+      {
+         play_button(driver, display, userdata, dims, button, view->playback.paused, focused);
+         continue;
+      }
       if (button->w < 2 * button->h || strlen(labels[i]) > 2)
          label_scale = menu_media_fit_text(font, labels[i], scale, button->w - 4);
       menu_media_quad(display, userdata, dims, button,

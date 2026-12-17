@@ -10025,6 +10025,34 @@ static void materialui_draw_keyboard(materialui_handle_t *mui,
    }
 }
 
+static void materialui_draw_play_button(void *driver, gfx_display_t *disp,
+      void *userdata, unsigned dims, const gfx_media_rect_t *button,
+      bool paused, bool focused)
+{
+   materialui_handle_t *mui = (materialui_handle_t*)driver;
+   int size = MIN(button->w, button->h);
+   int cx = button->x + button->w / 2;
+   int cy = button->y + button->h / 2;
+   float fill[16], ink[16];
+   hex32_to_rgba_normalized(focused ? 0xFFFFFF : 0x69E1DD, fill, 1.0f);
+   hex32_to_rgba_normalized(0x003735, ink, 1.0f);
+   materialui_draw_indicator(mui, disp, userdata, dims, button->x, button->y,
+         button->w, button->h, size * MUI_CORNER / MUI_MASK_SIZE, fill);
+   if (paused)
+      materialui_draw_icon(userdata, disp, dims, size,
+            GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_RESUME]),
+            cx - size / 2, cy - size / 2, 0, 1, ink, materialui_icon_mvp(disp, userdata));
+   else
+   {
+      int bar = MAX(1, size / 7);
+      unsigned bar_dims = VIDEO_SCALE_PACK(bar, size / 2);
+      gfx_display_draw_quad(disp, userdata, dims, cx - 2 * bar, cy - size / 4,
+            bar_dims, dims, ink, NULL);
+      gfx_display_draw_quad(disp, userdata, dims, cx + bar, cy - size / 4,
+            bar_dims, dims, ink, NULL);
+   }
+}
+
 /* Main function of the menu driver
  * Draws all menu elements */
 static void materialui_frame(void *data, video_frame_info_t *video_info)
@@ -10238,8 +10266,9 @@ draw_viewer:
     *   of text */
    materialui_render_fullscreen_thumbnails(mui, p_disp, userdata,
          video_info->dims, header_height, selection);
-   menu_media_controls_draw(&mui->media, p_disp, userdata,
-         video_info->dims, mui->font_data.hint.font);
+   menu_media_controls_draw_custom(&mui->media, p_disp, userdata,
+         video_info->dims, mui->font_data.hint.font,
+         tex_list[MUI_TEXTURE_RESUME] ? materialui_draw_play_button : NULL, mui);
    if (mui->media.view.settings_preview)
    {
       unsigned preview_width = video_width / 4;
