@@ -3807,6 +3807,19 @@ static void lane_repeated_database(void)
 }
 #endif
 
+static gfx_thumbnail_match_index_t *near_full_index(unsigned spare)
+{
+   gfx_thumbnail_match_index_t *idx = gfx_thumbnail_match_index_new();
+   unsigned i;
+   for (i = 0; idx && (i < 2 || i + spare < idx->cap); i++)
+   {
+      char name[32];
+      snprintf(name, sizeof(name), "Full%u.png", i);
+      CHECK(gfx_thumbnail_match_index_add(idx, name), "fill record %u", i);
+   }
+   return idx;
+}
+
 static void lane_lazy_index(void)
 {
    gfx_thumbnail_match_index_t *idx;
@@ -3857,16 +3870,39 @@ static void lane_lazy_index(void)
    oom_size = 0;
    gfx_thumbnail_match_index_free(idx);
 
-   idx = gfx_thumbnail_match_index_new();
-   for (i = 0; idx && (i < 2 || i < idx->cap); i++)
-   {
-      char name[32];
-      snprintf(name, sizeof(name), "Full%u.png", i);
-      CHECK(gfx_thumbnail_match_index_add(idx, name), "fill record %u", i);
-   }
+   idx = near_full_index(1);
+   i = idx ? (unsigned)idx->count : 0;
+   oom_hits = 0;
+   oom_size = i * sizeof(const struct gtm_rec*);
+   if (idx && idx->pool && idx->pool->used <= GTM_POOL_BLOCK - oom_size)
+      idx->pool->used = GTM_POOL_BLOCK - oom_size;
+   gfx_thumbnail_match_index_finalize(idx);
+   CHECK(idx && !oom_hits && idx->finalized && idx->count == i
+         && idx->pool && !idx->owns_loose
+         && (void*)idx->by_loose == (char*)(idx->pool + 1) + idx->pool->used
+         && !strcmp(idx->by_loose[0]->name, "Full0.png"),
+         "loose order fits exactly in the string pool tail");
+   oom_size = 0;
+   gfx_thumbnail_match_index_free(idx);
+
+   idx = near_full_index(1);
+   oom_hits = 0;
+   oom_size = i * sizeof(const struct gtm_rec*);
+   if (idx && idx->pool)
+      idx->pool->used = GTM_POOL_BLOCK - oom_size + 1;
+   CHECK(idx && !gfx_thumbnail_match_index_finalize_step(idx)
+         && oom_hits == 1 && idx->finalized && !idx->count && !idx->scratch,
+         "loose order allocation fails when pool is one byte short");
+   oom_size = 0;
+   gfx_thumbnail_match_index_free(idx);
+
+   idx = near_full_index(0);
+   i = idx ? (unsigned)idx->count : 0;
    oom_hits = 0;
    oom_size = i * sizeof(const struct gtm_rec*);
    name_table = idx ? idx->names : NULL;
+   if (idx && idx->pool)
+      idx->pool->used = GTM_POOL_BLOCK;
    if (sizeof(const struct gtm_rec*) == 2 * sizeof(uint32_t))
    {
       gfx_thumbnail_match_index_finalize(idx);

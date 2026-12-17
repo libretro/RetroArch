@@ -1657,12 +1657,20 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
             idx->by_loose = (const struct gtm_rec**)(idx->recs + idx->count);
          else if (!idx->owns_loose)
          {
-            idx->by_loose = (const struct gtm_rec**)malloc(
-                  idx->count * sizeof(*idx->by_loose));
-            if (idx->by_loose)
-               idx->owns_loose = true;
+            size_t bytes = idx->count * sizeof(*idx->by_loose);
+            /* Listing has ended. Work back from the pointer-aligned
+             * block end since the last string may end on any byte. */
+            if (idx->pool && bytes <= GTM_POOL_BLOCK - idx->pool->used)
+               idx->by_loose = (const struct gtm_rec**)(void*)(
+                     (char*)(idx->pool + 1) + GTM_POOL_BLOCK - bytes);
             else
-               idx->count = 0;
+            {
+               idx->by_loose = (const struct gtm_rec**)malloc(bytes);
+               if (idx->by_loose)
+                  idx->owns_loose = true;
+               else
+                  idx->count = 0;
+            }
          }
       }
       if (!idx->count)
