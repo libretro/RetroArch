@@ -186,6 +186,8 @@ static void RH265_FN(intra_pred)(rh265_dec *d, int x0, int y0, int log2_size,
        * ref[0] is the corner and ref[x] = p[x-1][-1] (vertical modes) or
        * p[-1][x-1] (horizontal modes); the local top[]/left[] arrays are
        * laid out the same way, so the main reference copies verbatim */
+      int filter_edge = c_idx == 0 && size < 32 &&
+            !(d->sps->implicit_rdpcm && d->cu_transquant_bypass);
       int angle = rh265_pred_angle[mode];
       int last = (size * angle) >> 5;
       RH265_PEL mref[4 * RH265_MAX_TB + 2];
@@ -212,7 +214,7 @@ static void RH265_FN(intra_pred)(rh265_dec *d, int x0, int y0, int log2_size,
                for (x = 0; x < size; x++)
                   dst[y * stride + x] = rr[x + idx + 1];
          }
-         if (mode == 26 && c_idx == 0 && size < 32)
+         if (mode == 26 && filter_edge)
             for (y = 0; y < size; y++)
                dst[y * stride] = RH265_FN(clip_pel)(top[1] +
                      ((left[1 + y] - top[0]) >> 1));
@@ -239,7 +241,7 @@ static void RH265_FN(intra_pred)(rh265_dec *d, int x0, int y0, int log2_size,
                for (y = 0; y < size; y++)
                   dst[y * stride + x] = rr[y + idx + 1];
          }
-         if (mode == 10 && c_idx == 0 && size < 32)
+         if (mode == 10 && filter_edge)
             for (x = 0; x < size; x++)
                dst[x] = RH265_FN(clip_pel)(left[1] + ((top[1 + x] - top[0]) >> 1));
       }

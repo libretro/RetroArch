@@ -343,6 +343,7 @@ typedef struct
    int width, height;                   /* pic_{width,height}_in_luma_samples */
    int crop_left, crop_right, crop_top, crop_bottom;  /* conformance window, coded units */
    int bit_depth_luma, bit_depth_chroma;
+   int implicit_rdpcm, explicit_rdpcm;
    int extended_precision;
    int log2_max_poc_lsb;
    int log2_min_cb;                     /* MinCbLog2SizeY */
@@ -976,7 +977,9 @@ static int rh265_parse_sps(const uint8_t *rbsp, size_t size, int escaped, rh265_
       if (rh265_un(&b, 7)) return rh265_bits_overrun(&b) ? -1 : -2;
       if (range)
       {
-         if (rh265_un(&b, 4)) return -2;
+         if (rh265_un(&b, 2)) return -2;
+         s->implicit_rdpcm = rh265_u1(&b);
+         s->explicit_rdpcm = rh265_u1(&b);
          s->extended_precision = rh265_u1(&b);
          if (rh265_un(&b, 4)) return -2;
       }
@@ -2417,7 +2420,7 @@ static int rh265_coeff_abs_remaining(rh265_cabac *cb, int rice, int limit_range)
 }
 
 /* residual_coding (7.3.8.11 / 9.3.4.2.5-7), with scaling lists and
- * transquant bypass; no range-extension RDPCM or persistent Rice adaptation.
+ * transquant bypass and residual DPCM.
  * Decodes, dequantises, inverse-transforms and adds one TB. */
 static int rh265_residual_coding(rh265_dec *d, int x0, int y0,
       int log2_size, int scan_idx, int c_idx, int intra_mode)
@@ -2426,6 +2429,7 @@ static int rh265_residual_coding(rh265_dec *d, int x0, int y0,
    rh265_cabac *cb = &d->cb;
    int trafo_size = 1 << log2_size;
    int transform_skip_flag = 0;
+   int rdpcm_step = 0;
    int last_x, last_y, last_scan_pos, n_end, num_coeff = 0;
    int greater1_ctx = 1;
    int num_last_subset;
@@ -2485,6 +2489,17 @@ static int rh265_residual_coding(rh265_dec *d, int x0, int y0,
          && log2_size <= 2)
       transform_skip_flag = rh265_cabac_decode(cb,
             RH265_CTX_TRANSFORM_SKIP_FLAG + (c_idx ? 1 : 0));
+
+   if (transform_skip_flag || d->cu_transquant_bypass)
+   {
+      if (d->cu_pred_intra && d->sps->implicit_rdpcm)
+         rdpcm_step = intra_mode == 10 ? 1 :
+               (intra_mode == 26 ? trafo_size : 0);
+      else if (!d->cu_pred_intra && d->sps->explicit_rdpcm &&
+            rh265_cabac_decode(cb, RH265_CTX_EXPLICIT_RDPCM_FLAG + !!c_idx))
+         rdpcm_step = rh265_cabac_decode(cb,
+               RH265_CTX_EXPLICIT_RDPCM_DIR_FLAG + !!c_idx) ? trafo_size : 1;
+   }
 
    last_x = rh265_last_sig_prefix(cb, c_idx, log2_size,
          RH265_CTX_LAST_SIGNIFICANT_COEFF_X_PREFIX);
@@ -2689,7 +2704,7 @@ static int rh265_residual_coding(rh265_dec *d, int x0, int y0,
                greater1_ctx++;
          }
          first_nz = sig_idx[n_end - 1];
-         sign_hidden = (last_nz - first_nz >= 4) && !d->cu_transquant_bypass;
+         sign_hidden = (last_nz - first_nz >= 4) && !d->cu_transquant_bypass && !rdpcm_step;
          if (first_gt1_idx != -1)
             gt1[first_gt1_idx] = (uint8_t)(gt1[first_gt1_idx]
                   + rh265_cabac_decode(cb,
@@ -2769,6 +2784,24 @@ static int rh265_residual_coding(rh265_dec *d, int x0, int y0,
       rh265_idst4(coeffs, d->bd, range);
    else
       rh265_idct(coeffs, log2_size, d->bd, range);
+
+   if (rdpcm_step)
+   {
+      int line, sample;
+      int limit = (1 << d->bd) - 1;
+      for (line = 0; line < trafo_size; line++)
+      {
+         int pos = rdpcm_step == 1 ? line * trafo_size : line;
+         int64_t sum = 0;
+         for (sample = 0; sample < trafo_size; sample++, pos += rdpcm_step)
+         {
+            sum += coeffs[pos];
+            /* Keep the predictor exact. Larger residuals already saturate
+             * any prediction when converted to a reconstructed sample. */
+            coeffs[pos] = sum < -limit ? -limit : (sum > limit ? limit : (int)sum);
+         }
+      }
+   }
 
    d->fns->add_residual(d, c_idx, x0 >> shiftc, y0 >> (shiftc && d->sps->chroma_format_idc != 2),
          coeffs, trafo_size);
@@ -6615,7 +6648,7 @@ int rh265_video_get_params(const rh265_video *v, unsigned pps_id,
       return -1;
    s = &v->sps[p->sps_id];
    /* The common hardware parameter snapshot represents Main/Main10. */
-   if (s->extended_precision) return -2;
+   if (s->extended_precision || s->implicit_rdpcm || s->explicit_rdpcm) return -2;
    out->pps_id = (int)pps_id;
    out->sps_id = p->sps_id;
    out->chroma_format_idc = s->chroma_format_idc;

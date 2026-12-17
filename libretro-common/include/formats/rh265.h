@@ -15,7 +15,7 @@
  * combined tiles+WPP uses the test encoder's reconstruction as its oracle.
  *
  * Range extensions supported in software include extended-precision
- * transforms and residual coding, and separate luma and chroma SAO offset
+ * transforms, implicit intra and explicit inter residual DPCM, and luma/chroma SAO offset
  * scales. Transform skip supports 4x4 blocks. The remaining SPS range
  * extension tools, cross-component prediction and chroma QP offset lists
  * are refused when signalled.
