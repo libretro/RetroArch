@@ -453,6 +453,7 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
    int empty_ac = mb_type == 15 || mb_type == 23;
    int plane_counts = mbaff_mode == 17 || mbaff_mode == 18;
    int two_ac = mbaff_mode == 15 || mbaff_mode == 16 || plane_counts;
+   int varying_pairs = two_ac && !plane_counts;
    int mbaff = mbaff_mode != 0;
    int field_pair = mbaff_mode >= 2 && mbaff_mode != 8 && mbaff_mode != 10 && mbaff_mode != 12 && mbaff_mode != 14 && mbaff_mode != 16 && mbaff_mode != 18;
    int predict_pair = mbaff_mode >= 3, filter_pair = mbaff_mode >= 4 && mbaff_mode <= 6;
@@ -466,7 +467,7 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
    if (format == 3) bw_bit(&w, 0); /* jointly coded */
    bw_ue(&w, ybits - 8); bw_ue(&w, cbits - 8); bw_fixed(&w, 0, 2);
    bw_ue(&w, 0); bw_ue(&w, 2); bw_ue(&w, 1); bw_bit(&w, 0);
-   bw_ue(&w, dc_prefix ? 2 : predict_pair); bw_ue(&w, 0); bw_bit(&w, !mbaff);
+   bw_ue(&w, dc_prefix || varying_pairs ? 2 : predict_pair); bw_ue(&w, 0); bw_bit(&w, !mbaff);
    if (mbaff) bw_bit(&w, 1); /* mb_adaptive_frame_field_flag */
    bw_fixed(&w, 4, 3); /* direct inference, no crop or VUI */
    n = finish_pcm_nal(&w, au, 0x67);
@@ -613,6 +614,19 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
          }
       }
    }
+   if (varying_pairs)
+   {
+      /* Switch back. The immediately preceding pair has zero AC counts,
+       * whereas the first pair has two per block. */
+      bw_bit(&w, field_pair);
+      for (mb = 0; mb < 2; mb++)
+      {
+         bw_ue(&w, 2);
+         if (format != 3) bw_ue(&w, 1);
+         bw_se(&w, 0); bw_bit(&w, 1);
+         if (format == 3) bw_fixed(&w, 3, 2);
+      }
+   }
    n += finish_pcm_nal(&w, au + n, 0x65);
 
    rc = v ? rh264_video_decode(v, au, n) : -1;
@@ -633,15 +647,15 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
       int stride, width, height, bits = c ? cbits : ybits;
       const uint16_t *p = (const uint16_t *)rh264_video_plane(v, c,
             &stride, &width, &height);
-      if (!p || width != (c ? cw : 16) * (1 + predict_pair + dc_prefix) || height != (c ? ch : 16) * (1 + mbaff))
+      if (!p || width != (c ? cw : 16) * (1 + predict_pair + (dc_prefix || varying_pairs)) || height != (c ? ch : 16) * (1 + mbaff))
          ok = 0;
       else if (two_ac)
       {
          /* JM 19 plane hashes by chroma format and starting pair mode. */
          static const uint32_t expected[3][2][3] = {
-            {{0xc81675c5U, 0x52557385U, 0xe1aaa105U}, {0x2e64e6c5U, 0x1703c085U, 0xc0c44385U}},
-            {{0xc81675c5U, 0x05e80985U, 0x7b97d885U}, {0x2e64e6c5U, 0x98646545U, 0xba326745U}},
-            {{0xc81675c5U, 0x70e10dc5U, 0xf25336c5U}, {0x2e64e6c5U, 0xbb4ffdc5U, 0xca9a4dc5U}}
+            {{0x08b3c5c5U, 0x61f41305U, 0x393dd605U}, {0x1256eac5U, 0x41ac7445U, 0xd6beebc5U}},
+            {{0x08b3c5c5U, 0x6e9f48c5U, 0x7daa4a45U}, {0x1256eac5U, 0x1ac4b745U, 0x0f4b7145U}},
+            {{0x08b3c5c5U, 0x4cb0b3c5U, 0xcfcf4ec5U}, {0x1256eac5U, 0xa8787dc5U, 0xf517b5c5U}}
          };
          uint32_t hash = 2166136261U;
          for (i = 0; i < width * height; i++)

@@ -75,8 +75,9 @@
  * field-coded macroblock pairs outside CAVLC I
  * pictures. Mixed pictures support deblocking within uniform-mode slices.
  * In an unfiltered mixed slice, prediction may cross a pair-mode switch
- * after an all-PCM prefix or a prefix of Intra16 macroblocks with uniform AC counts
- * within each plane. Counts may differ between planes. Other prefixes require PCM after the switch.
+ * after PCM or Intra16 pairs with uniform per-plane AC counts within
+ * each pair. Counts may differ between pairs. Other prefixes require
+ * PCM after the switch.
  * Constrained Baseline encoding lives
  * in rh264_encode.c. Out-of-scope streams are
  * refused at the parameter-set or slice level rather than decoded
@@ -4971,16 +4972,38 @@ static int rh264_intra16_ac_counts(const rh264_frame *f, int mbx, int mby,
    return 1;
 }
 
+/* During unfiltered MBAFF intra decode the slice-index map is unused
+ * until picture completion. Its two bytes per pair hold three 5-bit
+ * TotalCoeff values (0..16) for projection into another pair layout. */
+static void rh264_restore_pair_context(rh264_frame *f, int x, int pair_y,
+      int field, int first_addr, int run_start)
+{
+   int addr, parity;
+   unsigned packed;
+   rh264_intra_counts counts;
+   if (x < 0 || x >= f->mbw || pair_y < 0) return;
+   addr = 2 * (pair_y * f->mbw + x);
+   if (addr < first_addr || addr >= run_start) return;
+   packed = f->mbslice[addr] | ((unsigned)f->mbslice[addr + 1] << 8);
+   counts.plane[0] = packed & 31;
+   counts.plane[1] = (packed >> 5) & 31;
+   counts.plane[2] = (packed >> 10) & 31;
+   for (parity = 0; parity < 2; parity++)
+   {
+      int y = field ? pair_y + parity * (f->mbh / 2) : 2 * pair_y + parity;
+      rh264_uniform_intra_context(f, x, y, &counts);
+   }
+}
+
 static int rh264_decode_islice(rh264_bits *b,const rh264_sps *sps,
       const rh264_pps *pps,rh264_slice_hdr *sh,rh264_frame *f,int *end_mb, int *pair_modes){
    int mbaddr=sh->first_mb_in_slice, total=f->mbw*f->mbh;
    int field_pair = 0, saw_field_pair = 0, saw_frame_pair = 0;
-   rh264_intra_counts prefix_counts = {{0, 0, 0}};
+   rh264_intra_counts top_counts = {{0, 0, 0}};
    int uniform_prefix = 1, pcm_only = 0;
-   int context_end[2];
+   int run_start = mbaddr;
 
    rh264_frame field_view;
-   context_end[0] = context_end[1] = mbaddr;
    f->qp=sh->slice_qp;
    f->chroma_qp_offset=pps->chroma_qp_index_offset;
    f->chroma_qp_offset2=pps->chroma_qp_index_offset2;
@@ -5014,22 +5037,20 @@ static int rh264_decode_islice(rh264_bits *b,const rh264_sps *sps,
          {
             if (sh->disable_deblocking_filter_idc != 1)
                return -1;
-            if (!uniform_prefix)
-               pcm_only = 1;
-            else
-            {
-               /* Both views address the same reconstructed samples.
-                * Fill only the missing coefficient and mode entries in
-                * the incoming view. Each pair is revisited at most once. */
-               int addr;
-               for (addr = context_end[field_pair]; addr < mbaddr; addr++)
-               {
-                  int x, y;
-                  rh264_mb_pos(addr, f->mbw, 1, &x, &y);
-                  if (field_pair) y = y / 2 + (addr & 1) * (f->mbh / 2);
-                  rh264_uniform_intra_context(f, x, y, &prefix_counts);
-               }
-            }
+            run_start = mbaddr;
+            if (!uniform_prefix) pcm_only = 1;
+         }
+         if (!pcm_only && run_start > sh->first_mb_in_slice)
+         {
+            /* Only external prediction neighbours from older runs need
+             * remapping. Pairs in this run already use the current grid. */
+            int py = mby / 2;
+            int x;
+            rh264_restore_pair_context(f, mbx - 1, py, field_pair,
+                  sh->first_mb_in_slice, run_start);
+            for (x = mbx - 1; x <= mbx + 1; x++)
+               rh264_restore_pair_context(f, x, py - 1, field_pair,
+                     sh->first_mb_in_slice, run_start);
          }
          if (field_pair && !saw_field_pair)
          {
@@ -5082,10 +5103,17 @@ static int rh264_decode_islice(rh264_bits *b,const rh264_sps *sps,
          else
             uniform_prefix = rh264_intra16_ac_counts(view, mbx,
                   field_pair ? mby / 2 : mby, mb_type, &counts);
-         if (mbaddr == sh->first_mb_in_slice) prefix_counts = counts;
-         else if (memcmp(counts.plane, prefix_counts.plane, sizeof(counts.plane)))
+         if (!(mbaddr & 1))
+            top_counts = counts;
+         else if (memcmp(counts.plane, top_counts.plane, sizeof(counts.plane)))
             uniform_prefix = 0;
-         context_end[field_pair] = mbaddr + 1;
+         else if (uniform_prefix)
+         {
+            unsigned packed = counts.plane[0] | (counts.plane[1] << 5) |
+                  (counts.plane[2] << 10);
+            f->mbslice[mbaddr - 1] = (uint8_t)packed;
+            f->mbslice[mbaddr] = (uint8_t)(packed >> 8);
+         }
       }
       if (f->row_done && mbx == f->mbw - 1)
          f->row_done(f->row_user, mby);
