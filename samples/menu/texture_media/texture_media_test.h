@@ -263,6 +263,14 @@ static void test_materialui_font_paths(void)
 {
    materialui_font_paths_t paths;
    const char *face = materialui_resolve_font_paths(&paths, "assets/", NULL);
+   gfx_display_t display = {0};
+   font_data_impl_t font = {0};
+   /* No display backend: exercise the fallback metrics before upload. */
+   materialui_init_font(&display, &font, 0, false, "a", &paths, face, NULL);
+   CHECK("Font size keeps a usable glyph width at zero pixels",
+         font.glyph_width == 2);
+   materialui_init_font(&display, &font, 12, false, "a", &paths, face, NULL);
+   CHECK("Font size preserves ordinary fallback metrics", font.glyph_width == 9);
    CHECK("Font path borrows default face",
          face == paths.fallback && !strcmp(face, "assets/glui/" FILE_PATH_TTF_FONT));
    face = materialui_resolve_font_paths(&paths, "assets/", "example.ttf");

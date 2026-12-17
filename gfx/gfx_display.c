@@ -503,8 +503,8 @@ font_data_t *gfx_display_font_file(
       /* Font size must be at least 2, or font_init_first()
        * will generate a heap-buffer-overflow when using
        * many font drivers */
-      if (font_size < 2.0f)
-         font_size = 2.0f;
+      if (font_size < GFX_DISPLAY_FONT_MIN_SIZE)
+         font_size = GFX_DISPLAY_FONT_MIN_SIZE;
       if ((font_data = font_driver_init_first(video_driver_get_ptr(),
                   fontpath, font_size, true, is_threaded,
                   dispctx->font_backend)))

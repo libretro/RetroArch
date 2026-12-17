@@ -684,6 +684,9 @@ void gfx_display_draw_texture_slice(
 void gfx_display_rotate_z(gfx_display_t *p_disp,
       math_matrix_4x4 *matrix, float cosine, float sine, void *data);
 
+/* Cache lookups must use the same minimum as font creation. */
+#define GFX_DISPLAY_FONT_MIN_SIZE 2
+
 font_data_t *gfx_display_font_file(gfx_display_t *p_disp,
       const char *fontpath, float font_size, bool is_threaded);
 

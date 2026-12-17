@@ -10800,6 +10800,10 @@ static void materialui_init_font(gfx_display_t *p_disp,
 {
    font_data_t *old_font = font_data->font;
 
+   /* Match the size actually loaded, including for tiny viewports. */
+   if (font_size < GFX_DISPLAY_FONT_MIN_SIZE)
+      font_size = GFX_DISPLAY_FONT_MIN_SIZE;
+
    /* Nothing to do if this is already the font that was asked for.
     * materialui_layout() also runs on a nav bar toggle and a
     * landscape-optimisation change, neither of which moves a font
