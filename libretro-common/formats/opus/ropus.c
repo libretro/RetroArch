@@ -8211,39 +8211,6 @@ static const int16_t ropus_resampler_frac_FIR_12[ 12 ][ 4 ] = {
     {  -46,   425, -1375,  2996 },
 };
 
-static const int16_t ropus_resampler_3_4_COEFS[ 2 + 3 * 9 ] = {
-    -20694, -13867,
-       -49,     64,     17,   -157,    353,   -496,    163,  11047,  22205,
-       -39,      6,     91,   -170,    186,     23,   -896,   6336,  19928,
-       -19,    -36,    102,    -89,    -24,    328,   -951,   2568,  15909,
-};
-
-static const int16_t ropus_resampler_2_3_COEFS[ 2 + 2 * 9 ] = {
-    -14457, -14019,
-        64,    128,   -122,     36,    310,   -768,    584,   9267,  17733,
-        12,    128,     18,   -142,    288,   -117,   -865,   4123,  14459,
-};
-
-static const int16_t ropus_resampler_1_2_COEFS[ 2 + 12 ] = {
-       616, -14323,
-       -10,     39,     58,    -46,    -84,    120,    184,   -315,   -541,   1284,   5380,   9024,
-};
-
-static const int16_t ropus_resampler_1_3_COEFS[ 2 + 18 ] = {
-     16102, -15162,
-       -13,      0,     20,     26,      5,    -31,    -43,     -4,     65,     90,      7,   -157,   -248,    -44,    593,   1583,   2612,   3271,
-};
-
-static const int16_t ropus_resampler_1_4_COEFS[ 2 + 18 ] = {
-     22500, -15099,
-         3,    -14,    -20,    -15,      2,     25,     37,     25,    -16,    -71,   -107,    -79,     50,    292,    623,    982,   1288,   1464,
-};
-
-static const int16_t ropus_resampler_1_6_COEFS[ 2 + 18 ] = {
-     27540, -15257,
-        17,     12,      8,      1,    -10,    -22,    -30,    -32,    -22,      3,     44,    100,    168,    243,    317,    381,    429,    455,
-};
-
 /* NB/MB NLSF codebook (silk/tables_NLSF_CB_NB_MB.c). */
 
 static const uint8_t ropus_NLSF_CB1_NB_MB_Q8[ 320 ] = {
@@ -8484,8 +8451,8 @@ typedef struct
    /* synthesis state */
    int16_t outBuf[ROPUS_SILK_MAX_FRAME_LEN
       + 20 * 16 /* ltp_mem at 16 kHz */];
-   int32_t sLPC_Q14_buf[ROPUS_SILK_MAX_LPC_ORDER];
-   int32_t exc_Q14[ROPUS_SILK_MAX_FRAME_LEN];
+   /* History followed by excitation, replaced in place by LPC output. */
+   int32_t lpc_Q14[ROPUS_SILK_MAX_LPC_ORDER + ROPUS_SILK_MAX_FRAME_LEN];
 } ropus_silk_state;
 
 /* silk decode_indices (silk/decode_indices.c) */
@@ -9378,12 +9345,11 @@ static void ropus_silk_decode_core(ropus_silk_state *st, ropus_silk_ctrl *ctrl,
    const int16_t *A_Q12;
    int16_t *B_Q14;
    int16_t *pxq;
-   int16_t A_Q12_tmp[ROPUS_SILK_MAX_LPC_ORDER];
-   int32_t res_Q14[5 * 16];
-   int32_t sLPC_Q14[5 * 16 + ROPUS_SILK_MAX_LPC_ORDER];
+   int32_t *sLPC_Q14 = st->lpc_Q14;
+   int32_t *res_Q14 = sLPC_Q14 + ROPUS_SILK_MAX_LPC_ORDER;
    int32_t LTP_pred_Q13, LPC_pred_Q10, Gain_Q10;
    int32_t inv_gain_Q31, gain_adj_Q16, rand_seed, offset_Q10;
-   int32_t *pred_lag_ptr, *pexc_Q14, *pres_Q14;
+   int32_t *pred_lag_ptr;
 
    offset_Q10 = ropus_quant_offsets_Q10[st->indices.signalType >> 1]
       [(int)st->indices.quantOffsetType];
@@ -9393,28 +9359,23 @@ static void ropus_silk_decode_core(ropus_silk_state *st, ropus_silk_ctrl *ctrl,
    for (i = 0; i < st->frame_length; i++)
    {
       rand_seed = ROPUS_SILK_RAND(rand_seed);
-      st->exc_Q14[i] = (int32_t)((uint32_t)pulses[i] << 14);
-      if (st->exc_Q14[i] > 0)
-         st->exc_Q14[i] -= 80 << 4;      /* QUANT_LEVEL_ADJUST_Q10     */
-      else if (st->exc_Q14[i] < 0)
-         st->exc_Q14[i] += 80 << 4;
-      st->exc_Q14[i] += offset_Q10 << 4;
+      res_Q14[i] = (int32_t)((uint32_t)pulses[i] << 14);
+      if (res_Q14[i] > 0)
+         res_Q14[i] -= 80 << 4;      /* QUANT_LEVEL_ADJUST_Q10     */
+      else if (res_Q14[i] < 0)
+         res_Q14[i] += 80 << 4;
+      res_Q14[i] += offset_Q10 << 4;
       if (rand_seed < 0)
-         st->exc_Q14[i] = -st->exc_Q14[i];
+         res_Q14[i] = -res_Q14[i];
       rand_seed = ROPUS_SILK_ADD32_OVF(rand_seed, pulses[i]);
    }
 
-   memcpy(sLPC_Q14, st->sLPC_Q14_buf,
-      ROPUS_SILK_MAX_LPC_ORDER * sizeof(int32_t));
-   pexc_Q14 = st->exc_Q14;
    pxq = xq;
    sLTP_buf_idx = st->ltp_mem_length;
 
    for (k = 0; k < st->nb_subfr; k++)
    {
-      pres_Q14 = res_Q14;
       A_Q12 = ctrl->PredCoef_Q12[k >> 1];
-      memcpy(A_Q12_tmp, A_Q12, st->LPC_order * sizeof(int16_t));
       B_Q14 = &ctrl->LTPCoef_Q14[k * 5];
       signalType = st->indices.signalType;
       Gain_Q10 = ctrl->Gains_Q16[k] >> 6;
@@ -9478,72 +9439,68 @@ static void ropus_silk_decode_core(ropus_silk_state *st, ropus_silk_ctrl *ctrl,
             LTP_pred_Q13 = ROPUS_SILK_SMLAWB(LTP_pred_Q13,
                pred_lag_ptr[-4], B_Q14[4]);
             pred_lag_ptr++;
-            pres_Q14[i] = pexc_Q14[i]
-               + (int32_t)((uint32_t)LTP_pred_Q13 << 1);
+            res_Q14[i] += (int32_t)((uint32_t)LTP_pred_Q13 << 1);
             sLTP_Q15[sLTP_buf_idx] =
-               (int32_t)((uint32_t)pres_Q14[i] << 1);
+               (int32_t)((uint32_t)res_Q14[i] << 1);
             sLTP_buf_idx++;
          }
       }
-      else
-         pres_Q14 = pexc_Q14;
 
       for (i = 0; i < st->subfr_length; i++)
       {
          LPC_pred_Q10 = st->LPC_order >> 1;
          LPC_pred_Q10 = ROPUS_SILK_SMLAWB(LPC_pred_Q10,
-            sLPC_Q14[ROPUS_SILK_MAX_LPC_ORDER + i - 1], A_Q12_tmp[0]);
+            sLPC_Q14[ROPUS_SILK_MAX_LPC_ORDER + i - 1], A_Q12[0]);
          LPC_pred_Q10 = ROPUS_SILK_SMLAWB(LPC_pred_Q10,
-            sLPC_Q14[ROPUS_SILK_MAX_LPC_ORDER + i - 2], A_Q12_tmp[1]);
+            sLPC_Q14[ROPUS_SILK_MAX_LPC_ORDER + i - 2], A_Q12[1]);
          LPC_pred_Q10 = ROPUS_SILK_SMLAWB(LPC_pred_Q10,
-            sLPC_Q14[ROPUS_SILK_MAX_LPC_ORDER + i - 3], A_Q12_tmp[2]);
+            sLPC_Q14[ROPUS_SILK_MAX_LPC_ORDER + i - 3], A_Q12[2]);
          LPC_pred_Q10 = ROPUS_SILK_SMLAWB(LPC_pred_Q10,
-            sLPC_Q14[ROPUS_SILK_MAX_LPC_ORDER + i - 4], A_Q12_tmp[3]);
+            sLPC_Q14[ROPUS_SILK_MAX_LPC_ORDER + i - 4], A_Q12[3]);
          LPC_pred_Q10 = ROPUS_SILK_SMLAWB(LPC_pred_Q10,
-            sLPC_Q14[ROPUS_SILK_MAX_LPC_ORDER + i - 5], A_Q12_tmp[4]);
+            sLPC_Q14[ROPUS_SILK_MAX_LPC_ORDER + i - 5], A_Q12[4]);
          LPC_pred_Q10 = ROPUS_SILK_SMLAWB(LPC_pred_Q10,
-            sLPC_Q14[ROPUS_SILK_MAX_LPC_ORDER + i - 6], A_Q12_tmp[5]);
+            sLPC_Q14[ROPUS_SILK_MAX_LPC_ORDER + i - 6], A_Q12[5]);
          LPC_pred_Q10 = ROPUS_SILK_SMLAWB(LPC_pred_Q10,
-            sLPC_Q14[ROPUS_SILK_MAX_LPC_ORDER + i - 7], A_Q12_tmp[6]);
+            sLPC_Q14[ROPUS_SILK_MAX_LPC_ORDER + i - 7], A_Q12[6]);
          LPC_pred_Q10 = ROPUS_SILK_SMLAWB(LPC_pred_Q10,
-            sLPC_Q14[ROPUS_SILK_MAX_LPC_ORDER + i - 8], A_Q12_tmp[7]);
+            sLPC_Q14[ROPUS_SILK_MAX_LPC_ORDER + i - 8], A_Q12[7]);
          LPC_pred_Q10 = ROPUS_SILK_SMLAWB(LPC_pred_Q10,
-            sLPC_Q14[ROPUS_SILK_MAX_LPC_ORDER + i - 9], A_Q12_tmp[8]);
+            sLPC_Q14[ROPUS_SILK_MAX_LPC_ORDER + i - 9], A_Q12[8]);
          LPC_pred_Q10 = ROPUS_SILK_SMLAWB(LPC_pred_Q10,
-            sLPC_Q14[ROPUS_SILK_MAX_LPC_ORDER + i - 10], A_Q12_tmp[9]);
+            sLPC_Q14[ROPUS_SILK_MAX_LPC_ORDER + i - 10], A_Q12[9]);
          if (st->LPC_order == 16)
          {
             LPC_pred_Q10 = ROPUS_SILK_SMLAWB(LPC_pred_Q10,
                sLPC_Q14[ROPUS_SILK_MAX_LPC_ORDER + i - 11],
-               A_Q12_tmp[10]);
+               A_Q12[10]);
             LPC_pred_Q10 = ROPUS_SILK_SMLAWB(LPC_pred_Q10,
                sLPC_Q14[ROPUS_SILK_MAX_LPC_ORDER + i - 12],
-               A_Q12_tmp[11]);
+               A_Q12[11]);
             LPC_pred_Q10 = ROPUS_SILK_SMLAWB(LPC_pred_Q10,
                sLPC_Q14[ROPUS_SILK_MAX_LPC_ORDER + i - 13],
-               A_Q12_tmp[12]);
+               A_Q12[12]);
             LPC_pred_Q10 = ROPUS_SILK_SMLAWB(LPC_pred_Q10,
                sLPC_Q14[ROPUS_SILK_MAX_LPC_ORDER + i - 14],
-               A_Q12_tmp[13]);
+               A_Q12[13]);
             LPC_pred_Q10 = ROPUS_SILK_SMLAWB(LPC_pred_Q10,
                sLPC_Q14[ROPUS_SILK_MAX_LPC_ORDER + i - 15],
-               A_Q12_tmp[14]);
+               A_Q12[14]);
             LPC_pred_Q10 = ROPUS_SILK_SMLAWB(LPC_pred_Q10,
                sLPC_Q14[ROPUS_SILK_MAX_LPC_ORDER + i - 16],
-               A_Q12_tmp[15]);
+               A_Q12[15]);
          }
          sLPC_Q14[ROPUS_SILK_MAX_LPC_ORDER + i] = ropus_silk_add_sat32(
-            pres_Q14[i], ropus_silk_lshift_sat32(LPC_pred_Q10, 4));
+            res_Q14[i], ropus_silk_lshift_sat32(LPC_pred_Q10, 4));
          pxq[i] = (int16_t)ROPUS_SILK_SAT16(ROPUS_SILK_RSHIFT_ROUND(
             ROPUS_SILK_SMULWW(sLPC_Q14[ROPUS_SILK_MAX_LPC_ORDER + i],
                Gain_Q10), 8));
       }
-      memcpy(sLPC_Q14, &sLPC_Q14[st->subfr_length],
-         ROPUS_SILK_MAX_LPC_ORDER * sizeof(int32_t));
-      pexc_Q14 += st->subfr_length;
+      sLPC_Q14 += st->subfr_length;
+      res_Q14 += st->subfr_length;
       pxq += st->subfr_length;
    }
-   memcpy(st->sLPC_Q14_buf, sLPC_Q14,
+   memcpy(st->lpc_Q14, sLPC_Q14,
       ROPUS_SILK_MAX_LPC_ORDER * sizeof(int32_t));
 }
 
@@ -9561,103 +9518,21 @@ static const int16_t ropus_resampler_up2_hq_1[3] =
 typedef struct
 {
    int32_t sIIR[6];
-   int16_t sFIR_i16[36];    /* covers FIR_12 (8) and down-FIR orders    */
-   int32_t sFIR_i32[36];
-   int16_t delayBuf[48];
-   int resampler_function;  /* 0 copy, 1 up2_HQ, 2 IIR_FIR, 3 down_FIR */
-   int batchSize;
+   int16_t sFIR_i16[ROPUS_RESAMPLER_ORDER_FIR_12];
+   int16_t delayBuf[7];
+   int Fs_in_kHz;
    int32_t invRatio_Q16;
-   int FIR_Order, FIR_Fracs;
-   int Fs_in_kHz, Fs_out_kHz;
    int inputDelay;
-   const int16_t *Coefs;
 } ropus_silk_resampler;
 
-static const int8_t ropus_delay_matrix_dec[3][5] =
+/* SILK decodes at 8, 12 or 16 kHz. All three paths double the input
+ * before interpolating to 48 kHz. Round the Q16 step upward. */
+static void ropus_silk_resampler_init(ropus_silk_resampler *S, int fs_kHz)
 {
-   { 4, 0, 2, 0, 0 },
-   { 0, 9, 4, 7, 4 },
-   { 0, 3, 12, 7, 7 }
-};
-
-static INLINE int ropus_rate_id(int32_t Fs_Hz)
-{
-   /* rateID(R) from resampler.c: ( ((R>>12) - (R>16000)) >> (R>24000) ) - 1
-      maps 8000->0,12000->1,16000->2,24000->3,48000->4                  */
-   return (((Fs_Hz >> 12) - (Fs_Hz > 16000)) >> (Fs_Hz > 24000)) - 1;
-}
-
-static int ropus_silk_resampler_init(ropus_silk_resampler *S,
-      int32_t Fs_Hz_in, int32_t Fs_Hz_out)
-{
-   int up2x;
    memset(S, 0, sizeof(*S));
-   S->inputDelay = ropus_delay_matrix_dec[ropus_rate_id(Fs_Hz_in)]
-      [ropus_rate_id(Fs_Hz_out)];
-   S->Fs_in_kHz = Fs_Hz_in / 1000;
-   S->Fs_out_kHz = Fs_Hz_out / 1000;
-   S->batchSize = S->Fs_in_kHz * ROPUS_RESAMPLER_MAX_BATCH_MS;
-   up2x = 0;
-   if (Fs_Hz_out > Fs_Hz_in)
-   {
-      if (Fs_Hz_out == Fs_Hz_in * 2)
-         S->resampler_function = 1;
-      else
-      {
-         S->resampler_function = 2;
-         up2x = 1;
-      }
-   }
-   else if (Fs_Hz_out < Fs_Hz_in)
-   {
-      S->resampler_function = 3;
-      if (Fs_Hz_out * 4 == Fs_Hz_in * 3)
-      {
-         S->FIR_Fracs = 3;
-         S->FIR_Order = 18;
-         S->Coefs = ropus_resampler_3_4_COEFS;
-      }
-      else if (Fs_Hz_out * 3 == Fs_Hz_in * 2)
-      {
-         S->FIR_Fracs = 2;
-         S->FIR_Order = 18;
-         S->Coefs = ropus_resampler_2_3_COEFS;
-      }
-      else if (Fs_Hz_out * 2 == Fs_Hz_in)
-      {
-         S->FIR_Fracs = 1;
-         S->FIR_Order = 24;
-         S->Coefs = ropus_resampler_1_2_COEFS;
-      }
-      else if (Fs_Hz_out * 3 == Fs_Hz_in)
-      {
-         S->FIR_Fracs = 1;
-         S->FIR_Order = 36;
-         S->Coefs = ropus_resampler_1_3_COEFS;
-      }
-      else if (Fs_Hz_out * 4 == Fs_Hz_in)
-      {
-         S->FIR_Fracs = 1;
-         S->FIR_Order = 36;
-         S->Coefs = ropus_resampler_1_4_COEFS;
-      }
-      else if (Fs_Hz_out * 6 == Fs_Hz_in)
-      {
-         S->FIR_Fracs = 1;
-         S->FIR_Order = 36;
-         S->Coefs = ropus_resampler_1_6_COEFS;
-      }
-      else
-         return -1;
-   }
-   else
-      S->resampler_function = 0;
-   S->invRatio_Q16 = (int32_t)((uint32_t)(
-      (int32_t)((uint32_t)Fs_Hz_in << (14 + up2x)) / Fs_Hz_out) << 2);
-   while (ROPUS_SILK_SMULWW(S->invRatio_Q16, Fs_Hz_out)
-         < (int32_t)((uint32_t)Fs_Hz_in << up2x))
-      S->invRatio_Q16++;
-   return 0;
+   S->Fs_in_kHz = fs_kHz;
+   S->inputDelay = fs_kHz == 8 ? 0 : (fs_kHz == 12 ? 4 : 7);
+   S->invRatio_Q16 = ((fs_kHz << 17) + 47) / 48;
 }
 
 static void ropus_resampler_up2_HQ(int32_t *S, int16_t *out,
@@ -9728,60 +9603,36 @@ static int16_t *ropus_resampler_IIR_FIR_interpol(int16_t *out,
    return out;
 }
 
-static void ropus_resampler_IIR_FIR(ropus_silk_resampler *S, int16_t *out,
+static void ropus_silk_resampler_run(ropus_silk_resampler *S, int16_t *out,
       const int16_t *in, int32_t inLen)
 {
-   int32_t nSamplesIn, max_index_Q16, index_increment_Q16;
    int16_t buf[2 * 160 + ROPUS_RESAMPLER_ORDER_FIR_12];
-   memcpy(buf, S->sFIR_i16,
-      ROPUS_RESAMPLER_ORDER_FIR_12 * sizeof(int16_t));
-   index_increment_Q16 = S->invRatio_Q16;
+   int16_t *up = buf + ROPUS_RESAMPLER_ORDER_FIR_12;
+   int batch = S->Fs_in_kHz;
+   int delay = S->inputDelay;
+   int remaining = inLen;
+   memcpy(buf, S->sFIR_i16, sizeof(S->sFIR_i16));
+   /* Preserve the first 1 ms interpolation boundary. Feed the delayed
+    * prefix and current samples separately into the same upsampler. */
+   if (delay)
+   {
+      ropus_resampler_up2_HQ(S->sIIR, up, S->delayBuf, delay);
+      memcpy(S->delayBuf, in + inLen - delay, delay * sizeof(*in));
+   }
    for (;;)
    {
-      nSamplesIn = ropus_imin(inLen, S->batchSize);
-      ropus_resampler_up2_HQ(S->sIIR,
-         &buf[ROPUS_RESAMPLER_ORDER_FIR_12], in, nSamplesIn);
-      max_index_Q16 = (int32_t)((uint32_t)nSamplesIn << (16 + 1));
-      out = ropus_resampler_IIR_FIR_interpol(out, buf, max_index_Q16,
-         index_increment_Q16);
-      in += nSamplesIn;
-      inLen -= nSamplesIn;
-      if (inLen > 0)
-         memcpy(buf, &buf[nSamplesIn << 1],
-            ROPUS_RESAMPLER_ORDER_FIR_12 * sizeof(int16_t));
-      else
+      ropus_resampler_up2_HQ(S->sIIR, up + 2 * delay, in, batch - delay);
+      out = ropus_resampler_IIR_FIR_interpol(out, buf, batch << 17,
+            S->invRatio_Q16);
+      remaining -= batch;
+      if (!remaining)
          break;
+      memcpy(buf, buf + 2 * batch, sizeof(S->sFIR_i16));
+      in += batch - delay;
+      delay = 0;
+      batch = ropus_imin(remaining, S->Fs_in_kHz * ROPUS_RESAMPLER_MAX_BATCH_MS);
    }
-   memcpy(S->sFIR_i16, &buf[nSamplesIn << 1],
-      ROPUS_RESAMPLER_ORDER_FIR_12 * sizeof(int16_t));
-}
-
-static int ropus_silk_resampler_run(ropus_silk_resampler *S, int16_t *out,
-      const int16_t *in, int32_t inLen)
-{
-   int nSamples = S->Fs_in_kHz - S->inputDelay;
-   memcpy(&S->delayBuf[S->inputDelay], in, nSamples * sizeof(int16_t));
-   switch (S->resampler_function)
-   {
-      case 1:
-         ropus_resampler_up2_HQ(S->sIIR, out, S->delayBuf, S->Fs_in_kHz);
-         ropus_resampler_up2_HQ(S->sIIR, &out[S->Fs_out_kHz],
-            &in[nSamples], inLen - S->Fs_in_kHz);
-         break;
-      case 2:
-         ropus_resampler_IIR_FIR(S, out, S->delayBuf, S->Fs_in_kHz);
-         ropus_resampler_IIR_FIR(S, &out[S->Fs_out_kHz], &in[nSamples],
-            inLen - S->Fs_in_kHz);
-         break;
-      default:
-         memcpy(out, S->delayBuf, S->Fs_in_kHz * sizeof(int16_t));
-         memcpy(&out[S->Fs_out_kHz], &in[nSamples],
-            (inLen - S->Fs_in_kHz) * sizeof(int16_t));
-         break;
-   }
-   memcpy(S->delayBuf, &in[inLen - S->inputDelay],
-      S->inputDelay * sizeof(int16_t));
-   return 0;
+   memcpy(S->sFIR_i16, buf + 2 * batch, sizeof(S->sFIR_i16));
 }
 
 /* ==================================================================== */
@@ -9995,8 +9846,7 @@ static int ropus_silk2_decode(ropus_silk2 *s, ropus_ec *dec,
          if (s->ch[n].fs_kHz != fs_kHz || s->ch[n].nb_subfr != nb_subfr)
          {
             ropus_silk_set_fs(&s->ch[n], fs_kHz, nb_subfr);
-            ropus_silk_resampler_init(&s->resampler[n],
-               fs_kHz * 1000, 48000);
+            ropus_silk_resampler_init(&s->resampler[n], fs_kHz);
          }
          s->ch[n].nFramesPerPacket = nFramesPerPacket;
       }
@@ -10026,7 +9876,7 @@ static int ropus_silk2_decode(ropus_silk2 *s, ropus_ec *dec,
       if (decode_only_middle == 0 && s->prev_decode_only_middle == 1)
       {
          memset(s->ch[1].outBuf, 0, sizeof(s->ch[1].outBuf));
-         memset(s->ch[1].sLPC_Q14_buf, 0, sizeof(s->ch[1].sLPC_Q14_buf));
+         memset(s->ch[1].lpc_Q14, 0, ROPUS_SILK_MAX_LPC_ORDER * sizeof(int32_t));
          s->ch[1].lagPrev = 100;
          s->ch[1].LastGainIndex = 10;
          s->ch[1].prevSignalType = 0;
