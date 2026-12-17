@@ -4236,6 +4236,15 @@ static void lane_query_cut(void)
 {
    const char label[] = "Game";
    char buf[5] = "xxxx";
+   const char path[] = "roms/Game";
+   CHECK(pl_thumb_match_stem(path, buf, sizeof(buf)) == path + 5
+         && !strcmp(buf, "xxxx"), "borrow extensionless basename");
+   CHECK(!strcmp(pl_thumb_match_stem("Game.zip", buf, sizeof(buf)), "Game")
+         && !strcmp(pl_thumb_match_stem("A.B.C", buf, sizeof(buf)), "A.B")
+         && !strcmp(pl_thumb_match_stem("A.BC.D", buf, sizeof(buf)), "A")
+         && !strcmp(pl_thumb_match_stem(".bin", buf, sizeof(buf)), ""),
+         "strip the last dot visible after truncation");
+   memcpy(buf, "xxxx", sizeof(buf));
    CHECK(pl_thumb_match_cut(label, buf, sizeof(buf)) == label
          && !strcmp(buf, "xxxx"), "exact fit borrows without copying");
    CHECK(pl_thumb_match_cut(label, buf, 4) == buf

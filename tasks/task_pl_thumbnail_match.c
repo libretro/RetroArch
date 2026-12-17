@@ -1385,12 +1385,27 @@ static const char *pl_thumb_match_cut(const char *s, char *buf, size_t len)
    return buf;
 }
 
+/* Match fill_pathname's truncation before extension removal. Borrow
+ * unmodified names and copy only the stem for ordinary files. */
+static const char *pl_thumb_match_stem(const char *path, char *buf, size_t len)
+{
+   const char *base = pl_thumb_match_cut(path_basename(path), buf, len);
+   const char *dot  = strrchr(path_basename(base), '.');
+   if (!dot)
+      return base;
+   if (base != buf)
+      memcpy(buf, base, dot - base);
+   buf[dot - base] = '\0';
+   return buf;
+}
+
 /* One entry of the current system per call, for every type: its
  * queries are parsed once. */
 static void pl_thumb_match_resolve(pl_thumb_match_t *m)
 {
    const char *queries[3];
    const char *label;
+   const char *stem;
    unsigned label_idx = 0;
    unsigned stem_idx;
    unsigned query_count;
@@ -1407,13 +1422,13 @@ static void pl_thumb_match_resolve(pl_thumb_match_t *m)
    if (e->system != m->cur_system)
       return;
    /* The file name without its extension, as the menu's label */
-   fill_pathname(m->stem, path_basename(e->path), "", sizeof(m->stem));
+   stem = pl_thumb_match_stem(e->path, m->stem, sizeof(m->stem));
    label      = e->label
-      ? pl_thumb_match_cut(e->label, m->name, sizeof(m->name)) : m->stem;
+      ? pl_thumb_match_cut(e->label, m->name, sizeof(m->name)) : stem;
    /* Share equal queries while preserving the first occurrence and
     * both exact artwork checks. */
-   if (label != m->stem && string_is_equal(label, m->stem))
-      label = m->stem;
+   if (label != stem && string_is_equal(label, stem))
+      label = stem;
 #ifdef HAVE_LIBRETRODB
    queries[0] = pl_thumb_match_t1(m, e);
    if (queries[0] && !string_is_equal(queries[0], label))
@@ -1421,14 +1436,14 @@ static void pl_thumb_match_resolve(pl_thumb_match_t *m)
 #endif
    queries[label_idx] = label;
    query_count = label_idx + 1;
-   if (label == m->stem)
+   if (label == stem)
       stem_idx = label_idx;
-   else if (label_idx && string_is_equal(queries[0], m->stem))
+   else if (label_idx && string_is_equal(queries[0], stem))
       stem_idx = 0;
    else
    {
       stem_idx = query_count;
-      queries[query_count++] = m->stem;
+      queries[query_count++] = stem;
    }
    if (     (!m->query && !(m->query = gfx_thumbnail_match_query_new()))
          || !gfx_thumbnail_match_query_set_unique(m->query, queries, query_count,
@@ -2159,8 +2174,9 @@ bool task_pl_thumbnail_match_note_download(const char *playlist_path,
       unsigned type, const char *file_name, bool allow_non_png,
       bool other_regions)
 {
-   char stem[NAME_MAX_LENGTH];
+   char stem_buf[NAME_MAX_LENGTH];
    char cut[NAME_MAX_LENGTH];
+   const char *stem;
    const char *queries[2];
    const char *name;
    const char *match;
@@ -2169,7 +2185,7 @@ bool task_pl_thumbnail_match_note_download(const char *playlist_path,
          || other_regions != gfx_thumbnail_results_other_regions()
          || !gfx_thumbnail_name_allowed(file_name, allow_non_png))
       return false;
-   fill_pathname(stem, path_basename(content_path), "", sizeof(stem));
+   stem = pl_thumb_match_stem(content_path, stem_buf, sizeof(stem_buf));
    name = string_is_empty(label) ? stem
       : pl_thumb_match_cut(label, cut, sizeof(cut));
    /* The folder match may have picked a closer name the menu shows */
