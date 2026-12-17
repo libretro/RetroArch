@@ -1475,14 +1475,11 @@ struct raac
    float    tw64_re[128],  tw64_im[128];       /* pre+post twiddles 256  */
    float    fft_input[RAAC_FRAME];            /* real then imaginary, reused for scatter */
    float    fft2_re[512], fft2_im[512];        /* FFT output             */
-   uint16_t fft_rev[512];                      /* 9-bit reversal         */
-   float    fft_twr[512], fft_twi[512];        /* per-pass twiddle runs  */
+   uint8_t  fft_rev[128];  /* reversed base of each four-input butterfly */
+   float    fft_twr[508], fft_twi[508]; /* 4 + 8 + ... + 256 */
    unsigned frame_len;                          /* 1024, or 960 when the
                                                 * short frame length is
                                                 * signalled at open     */
-   float    w480_re[480], w480_im[480];        /* roots of unity for the
-                                                * 960-mode transforms    */
-   float    w60_re[60], w60_im[60];
    float    tw32_re[64], tw32_im[64];        /* SBR QMF transforms   */
    int      sbr_mode;         /* doubled output rate active (fixed at
                                * open: explicit SBR signaling, or the
@@ -1592,6 +1589,10 @@ static void raac_sine_window(float *w, int n)
  * twiddles at a->fft_tw*[len / 2 - 4 ..]. */
 #define RAAC_FFT_MAX   512
 #define RAAC_FFT_BITS  9
+/* Keep passes through 32 for QMF. In 960 mode the remaining 480
+ * entries hold mixed-radix roots instead of the larger FFT passes. */
+#define RAAC_MR_OFFSET (32 - 4)
+#define RAAC_MR_ROOT   480
 static void raac_fft(const raac_t *a, const float *in_re, const float *in_im,
       float *re, float *im, int n)
 {
@@ -1600,8 +1601,9 @@ static void raac_fft(const raac_t *a, const float *in_re, const float *in_im,
       shift++;
    for (i = 0; i < n; i += 4)
    {
-      int   j0 = a->fft_rev[i] >> shift,     j1 = a->fft_rev[i + 1] >> shift;
-      int   j2 = a->fft_rev[i + 2] >> shift, j3 = a->fft_rev[i + 3] >> shift;
+      /* Reversing the low two bits gives fixed quarter offsets. */
+      int   j0 = a->fft_rev[i >> 2] >> shift, j1 = j0 + n / 2;
+      int   j2 = j0 + n / 4, j3 = j1 + n / 4;
       float b0r = in_re[j0] + in_re[j1], b0i = in_im[j0] + in_im[j1];
       float b1r = in_re[j0] - in_re[j1], b1i = in_im[j0] - in_im[j1];
       float b2r = in_re[j2] + in_re[j3], b2i = in_im[j2] + in_im[j3];
@@ -1687,15 +1689,16 @@ static void raac_fft(const raac_t *a, const float *in_re, const float *in_im,
 static void raac_fft_tables(raac_t *a)
 {
    int i, len;
-   for (i = 0; i < RAAC_FFT_MAX; i++)
+   int limit = a->frame_len == 960 ? 32 : RAAC_FFT_MAX;
+   for (i = 0; i < limit; i += 4)
    {
       int r = 0, k;
       for (k = 0; k < RAAC_FFT_BITS; k++)
          if (i & (1 << k))
             r |= 1 << (RAAC_FFT_BITS - 1 - k);
-      a->fft_rev[i] = (uint16_t)r;
+      a->fft_rev[i >> 2] = (uint8_t)r;
    }
-   for (len = 8; len <= RAAC_FFT_MAX; len <<= 1)
+   for (len = 8; len <= limit; len <<= 1)
    {
       int half = len >> 1, k;
       for (k = 0; k < half; k++)
@@ -1705,6 +1708,13 @@ static void raac_fft_tables(raac_t *a)
          a->fft_twi[half - 4 + k] = (float)sin(ang);
       }
    }
+   if (a->frame_len == 960)
+      for (i = 0; i < RAAC_MR_ROOT; i++)
+      {
+         double ang = -2.0 * M_PI * i / RAAC_MR_ROOT;
+         a->fft_twr[RAAC_MR_OFFSET + i] = (float)cos(ang);
+         a->fft_twi[RAAC_MR_OFFSET + i] = (float)sin(ang);
+      }
 }
 
 /* Mixed-radix complex FFT for the 960-frame transforms, whose cores
@@ -1796,12 +1806,13 @@ static void raac_imdct(raac_t *a, const float *x, float *out,
       raac_fft(a, fre, fim, a->fft2_re, a->fft2_im, n4);
    else
    {
-      const float *wr = (n4 == 480) ? a->w480_re : a->w60_re;
-      const float *wi = (n4 == 480) ? a->w480_im : a->w60_im;
+      /* The 60-point transform uses every eighth 480-point root. */
+      const float *wr = a->fft_twr + RAAC_MR_OFFSET;
+      const float *wi = a->fft_twi + RAAC_MR_OFFSET;
       /* Each recursive level needs at most half its parent's space,
        * so each component fits in n2 floats. The final scatter below
        * overwrites both destinations after the recursion returns. */
-      raac_fft_mr(fre, fim, a->fft2_re, a->fft2_im, n4, 1, wr, wi, n4,
+      raac_fft_mr(fre, fim, a->fft2_re, a->fft2_im, n4, 1, wr, wi, RAAC_MR_ROOT,
             out, tail);
    }
    /* Both FFTs have consumed their input. Reuse it for v. */
@@ -6302,22 +6313,6 @@ static raac_t *raac_open_parsed(const raac_config *config)
       raac_make_twiddles(a->tw512_re, a->tw512_im, nl / 4, nl);
       raac_make_twiddles(a->tw64_re, a->tw64_im, ns / 4, ns);
       raac_make_twiddles(a->tw32_re, a->tw32_im, 32, 128);
-      if (a->frame_len == 960)
-      {
-         int k;
-         for (k = 0; k < 480; k++)
-         {
-            double ang    = -2.0 * M_PI * k / 480.0;
-            a->w480_re[k] = (float)cos(ang);
-            a->w480_im[k] = (float)sin(ang);
-         }
-         for (k = 0; k < 60; k++)
-         {
-            double ang   = -2.0 * M_PI * k / 60.0;
-            a->w60_re[k] = (float)cos(ang);
-            a->w60_im[k] = (float)sin(ang);
-         }
-      }
    }
    return a;
 }
