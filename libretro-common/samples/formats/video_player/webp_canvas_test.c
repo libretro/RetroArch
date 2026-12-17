@@ -76,6 +76,63 @@ static const unsigned char anim_webp[] = {
 };
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); exit(1); } } while (0)
 
+/* Odd-sized unused chunk between frames one and two. Only the two
+ * ANMF headers and the intervening RIFF header may be requested. */
+struct webp_window
+{
+   uint8_t bytes[sizeof(anim_webp) + 266];
+   uint8_t visible[sizeof(anim_webp) + 266];
+   unsigned reads;
+};
+
+static bool window_read(void *user, size_t lo, size_t hi)
+{
+   struct webp_window *w = (struct webp_window*)user;
+   CHECK(hi == lo + 8 && (lo == 44 || lo == 92 || lo == 358));
+   memcpy(w->visible + lo, w->bytes + lo, hi - lo);
+   w->reads++;
+   return true;
+}
+
+static void sparse_headers(void)
+{
+   struct webp_window w;
+   rwebp_anim_stream_t *stream, *ref;
+   int pass, frame;
+   memset(&w, 0, sizeof(w));
+   memcpy(w.bytes, anim_webp, 92);
+   w.bytes[4] = (uint8_t)(sizeof(w.bytes) - 8);
+   w.bytes[5] = (uint8_t)((sizeof(w.bytes) - 8) >> 8);
+   memcpy(w.bytes + 92, "JUNK", 4);
+   w.bytes[96] = w.bytes[97] = 1;
+   memcpy(w.bytes + 358, anim_webp + 92, sizeof(anim_webp) - 92);
+   memcpy(w.visible, w.bytes, 44);
+   stream = rwebp_anim_stream_open_window(w.visible, sizeof(w.bytes), 44,
+         window_read, &w);
+   ref = rwebp_anim_stream_open(anim_webp, sizeof(anim_webp));
+   CHECK(stream && ref && w.reads == 3);
+   for (pass = 0; pass < 2; pass++)
+   {
+      for (frame = 0; frame < 3; frame++)
+      {
+         int da, db;
+         const uint32_t *a, *b;
+         size_t off = frame ? 358 + (frame - 1) * 48 : 44;
+         CHECK(rwebp_anim_stream_consumed(stream) == off);
+         memset(w.visible, 0xa5, sizeof(w.visible));
+         memcpy(w.visible + off, w.bytes + off, 48);
+         rwebp_anim_stream_set_avail(stream, off + 48);
+         a = rwebp_anim_stream_next(stream, &da);
+         b = rwebp_anim_stream_next(ref, &db);
+         CHECK(a && b && da == db && !memcmp(a, b, 16 * sizeof(*a)));
+      }
+      rwebp_anim_stream_rewind(stream);
+      rwebp_anim_stream_rewind(ref);
+   }
+   rwebp_anim_stream_close(stream);
+   rwebp_anim_stream_close(ref);
+}
+
 static void independent(unsigned char *blob)
 {
    size_t p;
@@ -296,6 +353,7 @@ static void alpha_borrows(void)
 
 int main(void)
 {
+   sparse_headers();
    alpha_borrows();
    eager_canvases(0, 0, 0); eager_canvases(1, 0, 0);
    eager_canvases(0, 1, 0); eager_canvases(1, 0, 1);

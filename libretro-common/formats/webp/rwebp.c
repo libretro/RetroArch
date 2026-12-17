@@ -2311,7 +2311,8 @@ static bool rwebp_anim_can_lend(const rwebp_anim_stream_t *s)
  * is checked against the wall when it is decoded.  Stops at the wall
  * (resumed by the next set_avail/next), at the end of the file, or at
  * the first chunk whose declared size runs past the file. */
-static void rwebp_anim_scan(rwebp_anim_stream_t *s)
+static bool rwebp_anim_scan(rwebp_anim_stream_t *s,
+      rwebp_anim_ensure_t ensure, void *user)
 {
    const uint8_t *buf = s->buf;
    size_t p           = s->scan_pos;
@@ -2321,13 +2322,16 @@ static void rwebp_anim_scan(rwebp_anim_stream_t *s)
       uint32_t tag, sz;
       size_t   body;
 
-      if (p + 8 > s->len)
+      if (p > s->len || s->len - p < 8)
       {
          s->scan_done = 1;
          break;
       }
       if (p + 8 > s->avail)
-         break;                          /* header past the wall */
+      {
+         if (!ensure) break;
+         if (!ensure(user, p, p + 8)) return false;
+      }
 
       tag  = rw32(buf + p);
       sz   = rw32(buf + p + 4);
@@ -2348,7 +2352,10 @@ static void rwebp_anim_scan(rwebp_anim_stream_t *s)
             break;
          }
          if (body + 10 > s->avail)
-            break;                       /* body past the wall */
+         {
+            if (!ensure) break;
+            if (!ensure(user, body, body + 10)) return false;
+         }
          if (!s->have_vp8x)
          {
             const uint8_t *d = buf + body;
@@ -2364,14 +2371,21 @@ static void rwebp_anim_scan(rwebp_anim_stream_t *s)
       {
          /* Before ANIM and every frame, so here by the first of them */
          if (body + sz > s->avail)
-            break;
+         {
+            if (!ensure) break;
+            if (!ensure(user, body, body + sz)) return false;
+         }
          s->iccp  = buf + body;
          s->iccps = sz;
       }
       else if (tag == RW_CC('E','X','I','F') && !s->orientation_seen)
       {
          unsigned orientation;
-         if (body + sz > s->avail) break;
+         if (body + sz > s->avail)
+         {
+            if (!ensure) break;
+            if (!ensure(user, body, body + sz)) return false;
+         }
          orientation = image_orientation_tiff(buf + body, sz);
          if (orientation && !s->emitted)
          {
@@ -2383,7 +2397,10 @@ static void rwebp_anim_scan(rwebp_anim_stream_t *s)
       {
          const uint8_t *d = buf + body;
          if (body + 6 > s->avail)
-            break;
+         {
+            if (!ensure) break;
+            if (!ensure(user, body, body + 6)) return false;
+         }
          s->loop_count = (int)((uint32_t)d[4] | ((uint32_t)d[5]<<8));
       }
       else if (tag == RW_CC('A','N','M','F') && sz >= 16)
@@ -2410,12 +2427,19 @@ static void rwebp_anim_scan(rwebp_anim_stream_t *s)
        * padding is skipped arithmetically, never read. */
       p           = body + (size_t)sz + (size_t)(sz & 1);
       s->scan_pos = p;
+      /* A sparse open never exposes skipped frame bodies to the
+       * codec probes. Follow a promised EXIF chunk for orientation. */
+      if (ensure && s->num_anmf >= 2 &&
+            (!(s->vp8x_flags & 8) || s->orientation_seen))
+         break;
    }
    rwebp_anim_probe_pending(s);
+   return true;
 }
 
-rwebp_anim_stream_t *rwebp_anim_stream_open_avail(const uint8_t *buf,
-      size_t len, size_t avail, int *need_more)
+static rwebp_anim_stream_t *rwebp_anim_open_internal(const uint8_t *buf,
+      size_t len, size_t avail, int *need_more,
+      rwebp_anim_ensure_t ensure, void *user)
 {
    rwebp_anim_stream_t *s;
 
@@ -2443,7 +2467,7 @@ rwebp_anim_stream_t *rwebp_anim_stream_open_avail(const uint8_t *buf,
    s->avail    = avail;
    s->orientation = 1;
    s->scan_pos = 12;
-   rwebp_anim_scan(s);
+   if (!rwebp_anim_scan(s, ensure, user)) goto ofail;
 
    if (s->scan_pos == 12 && !s->scan_done)
    {
@@ -2489,6 +2513,19 @@ ofail:
    return NULL;
 }
 
+rwebp_anim_stream_t *rwebp_anim_stream_open_avail(const uint8_t *buf,
+      size_t len, size_t avail, int *need_more)
+{
+   return rwebp_anim_open_internal(buf, len, avail, need_more, NULL, NULL);
+}
+
+rwebp_anim_stream_t *rwebp_anim_stream_open_window(const uint8_t *buf,
+      size_t len, size_t prefix, rwebp_anim_ensure_t ensure, void *user)
+{
+   if (!ensure) return NULL;
+   return rwebp_anim_open_internal(buf, len, prefix, NULL, ensure, user);
+}
+
 rwebp_anim_stream_t *rwebp_anim_stream_open(const uint8_t *buf, size_t len)
 {
    return rwebp_anim_stream_open_avail(buf, len, len, NULL);
@@ -2503,7 +2540,7 @@ void rwebp_anim_stream_set_avail(rwebp_anim_stream_t *s, size_t avail)
    s->avail = avail;
    /* Index whatever headers the new bound exposes now, so num_frames
     * and next_span are current before the next decode. */
-   rwebp_anim_scan(s);
+   rwebp_anim_scan(s, NULL, NULL);
 }
 
 size_t rwebp_anim_stream_media_floor(const rwebp_anim_stream_t *s)
@@ -2701,7 +2738,7 @@ const uint32_t *rwebp_anim_stream_next(rwebp_anim_stream_t *s,
           * moved, else this is the end of the pass (or the wall). */
          if (s->scan_done)
             return NULL;
-         rwebp_anim_scan(s);
+         rwebp_anim_scan(s, NULL, NULL);
          if (s->cursor >= s->num_anmf)
          {
             s->waiting = !s->scan_done && s->avail < s->len;

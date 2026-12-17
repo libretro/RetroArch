@@ -159,7 +159,10 @@ static int gfx_anim_png_probe(RFILE *fp, const uint8_t *head, size_t len)
    return 0;
 }
 
-static bool gfx_anim_png_ensure(void *user, size_t lo, size_t hi)
+#endif
+
+#if defined(HAVE_RPNG) || defined(HAVE_RWEBP)
+static bool gfx_anim_image_ensure(void *user, size_t lo, size_t hi)
 {
    return data_transfer_window_ensure((data_transfer_t*)user, lo, hi);
 }
@@ -393,10 +396,21 @@ static gfx_anim_preview_t *gfx_anim_preview_open_internal(const char *path,
          if (reserved && type == IMAGE_TYPE_PNG)
          {
             stream = rpng_apng_stream_open_window(base, blen, avail,
-                  gfx_anim_png_ensure, dt);
+                  gfx_anim_image_ensure, dt);
             if (stream)
                data_transfer_window_punch(dt, avail,
                      rpng_apng_stream_media_floor(stream));
+            break;
+         }
+#endif
+#ifdef HAVE_RWEBP
+         if (reserved && type == IMAGE_TYPE_WEBP)
+         {
+            stream = rwebp_anim_stream_open_window(base, blen, avail,
+                  gfx_anim_image_ensure, dt);
+            /* EXIF can follow the last frame. Drop all temporary pages
+             * outside the head before priming the playback window. */
+            if (stream) data_transfer_window_punch(dt, avail, blen);
             break;
          }
 #endif
@@ -573,7 +587,8 @@ bool gfx_anim_preview_feed(gfx_anim_preview_t *p)
       size_t res_hi = 0;
       size_t span_lo = 0, span_hi = 0;
       bool demand_jump = false;
-      if (p->type == IMAGE_TYPE_PNG && anchor > p->feed_res_hi
+      if ((p->type == IMAGE_TYPE_PNG || p->type == IMAGE_TYPE_WEBP)
+            && anchor > p->feed_res_hi
             && anchor > p->feed_tell && p->feed_res_hi)
          data_transfer_window_skip(p->dt, anchor);
       if (p->type == IMAGE_TYPE_WEBM && (anchor > p->feed_res_hi

@@ -164,6 +164,13 @@ bool rwebp_anim_stream_waiting(const rwebp_anim_stream_t *stream);
 rwebp_anim_stream_t *rwebp_anim_stream_open_avail(const uint8_t *buf,
       size_t len, size_t avail, int *need_more);
 
+/* For a seekable reservation, ensure makes [lo,hi) readable through
+ * open. Only container headers and required metadata are requested.
+ * Restore the playback window at media_floor and set_avail before next. */
+typedef bool (*rwebp_anim_ensure_t)(void *user, size_t lo, size_t hi);
+rwebp_anim_stream_t *rwebp_anim_stream_open_window(const uint8_t *buf,
+      size_t len, size_t prefix, rwebp_anim_ensure_t ensure, void *user);
+
 /* Exact store of the readable bound (not a raise: a windowed caller's
  * bytes un-arrive when its feeder decommits behind the decoder or
  * rewinds the window at a loop).  Clamped to the buffer length. */
