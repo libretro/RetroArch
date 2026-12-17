@@ -2646,7 +2646,9 @@ static void *coreaudio_mic_open(void *driver_context, const char *device,
    if (!fifo_size)
       fifo_size = (size_t)mic->sample_rate * mic->format.mBytesPerFrame / 10;
    mic->ring_size = fifo_size;
-   if (!(mic->ring_init = retro_spsc_init(&mic->ring, fifo_size)))
+   /* A mirrored FIFO lets AudioUnitRender write a slice across the wrap.
+    * The queue falls back to ordinary storage when mirroring is unavailable. */
+   if (!(mic->ring_init = retro_spsc_init_mirrored(&mic->ring, fifo_size)))
       goto error;
 
 #if !TARGET_OS_IPHONE
