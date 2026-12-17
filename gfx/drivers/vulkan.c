@@ -324,7 +324,7 @@ struct vk_per_frame
    struct vk_texture view_images[RETRO_VIDEO_VIEWS_MAX];
    /* View targets replaced while this slot's last frame may still have
     * used them, destroyed when the slot next comes round. */
-   struct vk_image view_retired[2];
+   struct vk_image view_retired[2 + VIDEO_VIEWS_MAX_PLACEMENTS];
    /* View chains let go of likewise */
    vulkan_filter_chain_t *chain_retired[RETRO_VIDEO_VIEWS_MAX];
    /* Each screen preset slot's lowest generation among them, 0 none */
@@ -335,6 +335,9 @@ struct vk_per_frame
     * frame read its views in place through; destroyed when the slot
     * next comes round, as the image may not outlive the frame */
    VkImageView hw_level_view;
+   /* UNORM twin of a core's 8-bit sRGB image for direct stack draws;
+    * destroyed with the slot like hw_level_view */
+   VkImageView hw_unorm_view;
    struct vk_buffer_chain vbo;         /* uint64_t alignment */
    struct vk_buffer_chain ubo;
    struct vk_descriptor_manager descriptor_manager;
@@ -538,11 +541,22 @@ typedef struct vk
       video_views_map_t scaled;
       char preset[PATH_MAX_LENGTH];
       struct vk_image canvas;
+      struct vk_image stack_canvas;
       struct vk_image ui;
+      struct vk_image members[VIDEO_VIEWS_MAX_PLACEMENTS];
+      video_views_target_t member_targets[VIDEO_VIEWS_MAX_PLACEMENTS];
+      unsigned shaded_members;
+      unsigned member_images;
       VkRenderPass render_pass;
       VkRenderPass ui_render_pass;
+      VkRenderPass compose_pass;
+      VkPipeline compose[4];
+      VkPipeline compose_stock;
+      VkPipeline compose_inset;
+      VkPipeline compose_fill;
       VkFormat ui_format;
       video_views_target_t canvas_target;
+      video_views_target_t stack_target;
       video_views_target_t ui_target;
       video_views_ui_dims_t saved;
       unsigned last_index;
@@ -598,6 +612,11 @@ typedef struct vk
        * what the canvas was made for. */
       bool fp16;
       bool canvas_fp16;
+      bool on_unorm;
+      bool compose_ready;
+      bool compose_direct;
+      bool compose_failed;
+      unsigned compose_output_dims;
       bool scanlines_logged;
       /* The "Views' preset writes HDR" line was logged */
       bool preset_hdr_logged;
@@ -612,13 +631,16 @@ typedef struct vk
        * held; whose chain's final pass ran this frame */
       unsigned image_stock;
       unsigned image_drawn;
-      /* vulkan_frame()'s, off its stack, [1] in the calls it makes to
-       * itself: image screens' chains and their first drawn placements;
-       * the window's chains, then the headset's, and the view each
-       * draws, -1 for the whole frame, or -2 - s for image screen s's
-       * picture */
+      /* vulkan_frame()'s working data, with a separate slot for redraws
+       * it calls recursively. setup_views uses -1 for the whole frame
+       * and -2 - s for image screen s. */
+      vulkan_filter_chain_t *view_chains[2][RETRO_VIDEO_VIEWS_MAX];
+      video_views_rect_t view_rects[2][RETRO_VIDEO_VIEWS_MAX];
+      video_views_picks_t picks[2];
       vulkan_filter_chain_t *image_chains[2][RETRO_VIDEO_SCREENS_MAX];
       video_views_rect_t image_rects[2][RETRO_VIDEO_SCREENS_MAX];
+      struct vk_texture direct_src[2];
+      struct vk_texture deferred_src[2];
       vulkan_filter_chain_t *setup_chains[2][VK_VIEWS_SETUP_MAX];
       int setup_views[2][VK_VIEWS_SETUP_MAX];
    } views;
@@ -835,6 +857,13 @@ typedef struct vk
 
    /* Currently active command buffer. */
    VkCommandBuffer cmd;
+   /* Submission scratch for the frame and its recursive redraws. */
+   struct
+   {
+      VkSemaphore wait_sems[VULKAN_MAX_SWAPCHAIN_IMAGES + 1];
+      VkSemaphore signal_sems[2 + RETRO_VIDEO_VIEWS_MAX];
+      VkPipelineStageFlags wait_stages[VULKAN_MAX_SWAPCHAIN_IMAGES + 1];
+   } submit_scratch[2];
    /* Staging pool for doing buffer transfers on GPU. */
    VkCommandPool staging_pool;
 
@@ -3644,7 +3673,8 @@ static void vulkan_frame_mem_upload(vk_t *vk, struct vk_per_frame *chain,
       unsigned frame_index, int i, unsigned dims, size_t pitch,
       unsigned x, unsigned y, struct vk_texture *defer)
 {
-   struct vk_texture src;
+   struct vk_texture local;
+   struct vk_texture *src = defer ? defer : &local;
    struct vk_frame_mem *fm = &vk->frame_mem[i];
 
    if (     chain->texture_optimal.memory == VK_NULL_HANDLE
@@ -3669,18 +3699,16 @@ static void vulkan_frame_mem_upload(vk_t *vk, struct vk_per_frame *chain,
       vkFlushMappedMemoryRanges(vk->context->device, 1, &range);
    }
 
-   src.type   = VULKAN_TEXTURE_STAGING;
-   src.image  = VK_NULL_HANDLE;
-   src.buffer = fm->tex.buffer;
-   src.offset = 0;
-   src.stride = pitch;
-   src.format = vk->tex_fmt;
-   src.dims   = dims;
-   if (defer)
-      *defer = src;
-   else
+   src->type   = VULKAN_TEXTURE_STAGING;
+   src->image  = VK_NULL_HANDLE;
+   src->buffer = fm->tex.buffer;
+   src->offset = 0;
+   src->stride = pitch;
+   src->format = vk->tex_fmt;
+   src->dims   = dims;
+   if (!defer)
       vulkan_copy_staging_to_dynamic(vk, vk->cmd, &chain->texture_optimal,
-            &src, x, y);
+            src, x, y);
    fm->index  = (int)frame_index;
 }
 
@@ -5700,6 +5728,10 @@ static void vulkan_init_render_pass(
 
    vkCreateRenderPass(vk->context->device,
          &rp_info, NULL, &vk->views.ui_render_pass);
+
+   attachment.format = VK_FORMAT_R8G8B8A8_UNORM;
+   vkCreateRenderPass(vk->context->device,
+         &rp_info, NULL, &vk->views.compose_pass);
 }
 
 
@@ -6234,6 +6266,68 @@ static void vulkan_sdr_alpha_blend(const vk_t *vk,
       ? VK_BLEND_OP_ADD : VK_BLEND_OP_MAX;
 }
 
+static bool vulkan_views_unorm_target(const vk_t *vk)
+{
+   VkFormatProperties props;
+   VkFormat format = vk->context->swapchain_format;
+   if (     (vk->context->flags & VK_CTX_FLAG_HDR_ENABLE)
+         || !(format == VK_FORMAT_B8G8R8A8_UNORM
+         || format == VK_FORMAT_R8G8B8A8_UNORM
+         || format == VK_FORMAT_A8B8G8R8_UNORM_PACK32
+         || format == VK_FORMAT_A2B10G10R10_UNORM_PACK32
+         || format == VK_FORMAT_A2R10G10B10_UNORM_PACK32))
+      return false;
+   vkGetPhysicalDeviceFormatProperties(vk->context->gpu, format, &props);
+   return (props.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT) != 0;
+}
+
+static bool vulkan_views_compose_pipelines(vk_t *vk,
+      VkGraphicsPipelineCreateInfo *pipe, VkShaderModuleCreateInfo *module,
+      VkPipelineShaderStageCreateInfo *frag,
+      VkPipelineColorBlendAttachmentState *blend)
+{
+   static const uint32_t views_compose_frag[] =
+#include "vulkan_shaders/views_compose.frag.inc"
+      ;
+   unsigned i;
+   VkDevice device               = vk->context->device;
+   VkPipeline *variants          = vk->views.compose;
+   VkRenderPass pass             = pipe->renderPass;
+   VkPipelineColorBlendAttachmentState saved = *blend;
+   bool ok                       = false;
+
+   if (!vk->views.compose_pass)
+      return false;
+   if (!vk->views.compose_direct)
+      pipe->renderPass = vk->views.compose_pass;
+   module->codeSize = sizeof(views_compose_frag);
+   module->pCode    = views_compose_frag;
+   if (vkCreateShaderModule(device, module, NULL, &frag->module) == VK_SUCCESS)
+   {
+      blend->colorWriteMask = VK_COLOR_COMPONENT_R_BIT
+         | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT;
+      blend->colorBlendOp   = VK_BLEND_OP_ADD;
+      for (i = 0; i < 4; i++)
+      {
+         blend->blendEnable         = i != RETRO_VIDEO_SCREEN_BLEND_NONE;
+         blend->srcColorBlendFactor = i == RETRO_VIDEO_SCREEN_BLEND_MULTIPLY
+            ? VK_BLEND_FACTOR_DST_COLOR : VK_BLEND_FACTOR_ONE;
+         blend->dstColorBlendFactor = i == RETRO_VIDEO_SCREEN_BLEND_ALPHA
+            ? VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA
+            : i == RETRO_VIDEO_SCREEN_BLEND_ADD
+            ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ZERO;
+         if (vkCreateGraphicsPipelines(device, vk->pipelines.cache, 1,
+                  pipe, NULL, &variants[i]) != VK_SUCCESS)
+            break;
+      }
+      ok = i == 4;
+      vkDestroyShaderModule(device, frag->module, NULL);
+   }
+   *blend           = saved;
+   pipe->renderPass = pass;
+   return ok;
+}
+
 static void vulkan_init_pipelines(vk_t *vk)
 {
 #ifdef VULKAN_HDR_SWAPCHAIN
@@ -6481,6 +6575,7 @@ static void vulkan_init_pipelines(vk_t *vk)
    /* Views: the stereo blends are opaque full-window passes. */
    {
       VkPipelineShaderStageCreateInfo alpha_frag = shader_stages[1];
+      vk->views.compose_direct = vulkan_views_unorm_target(vk);
       blend_attachment.blendEnable = VK_FALSE;
 
       module_info.codeSize         = spirv_stereo_anaglyph_frag_size;
@@ -6508,6 +6603,13 @@ static void vulkan_init_pipelines(vk_t *vk)
             &module_info, NULL, &shader_stages[1].module);
       vkCreateGraphicsPipelines(vk->context->device, vk->pipelines.cache,
             1, &pipe, NULL, &vk->pipelines.stock_rect);
+      if (!vk->views.compose_direct && vk->views.compose_pass)
+      {
+         pipe.renderPass = vk->views.compose_pass;
+         vkCreateGraphicsPipelines(vk->context->device, vk->pipelines.cache,
+               1, &pipe, NULL, &vk->views.compose_stock);
+         pipe.renderPass = vk->render_pass;
+      }
       /* Stock views at a placement's alpha, the blend constants' */
       {
          VkPipelineColorBlendAttachmentState opaque = blend_attachment;
@@ -6525,12 +6627,42 @@ static void vulkan_init_pipelines(vk_t *vk)
          dynamic.dynamicStateCount            = ARRAY_SIZE(dynamics_blend);
          vkCreateGraphicsPipelines(vk->context->device, vk->pipelines.cache,
                1, &pipe, NULL, &vk->pipelines.stock_rect_blend);
+         if (vk->views.compose_stock)
+         {
+            pipe.renderPass = vk->views.compose_pass;
+            vkCreateGraphicsPipelines(vk->context->device,
+                  vk->pipelines.cache, 1, &pipe, NULL, &vk->views.compose_inset);
+            pipe.renderPass = vk->render_pass;
+         }
          dynamic.pDynamicStates               = dynamics;
          dynamic.dynamicStateCount            = ARRAY_SIZE(dynamics);
          blend_attachment                     = opaque;
       }
       vkDestroyShaderModule(vk->context->device,
             shader_stages[1].module, NULL);
+      vk->views.compose_ready = vulkan_views_compose_pipelines(vk, &pipe,
+            &module_info, &shader_stages[1], &blend_attachment);
+      if (vk->views.compose_stock)
+      {
+         VkPipelineColorBlendAttachmentState opaque = blend_attachment;
+         shader_stages[1]     = alpha_frag;
+         blend_attachment.blendEnable = VK_TRUE;
+         blend_attachment.colorWriteMask = 0xf;
+         blend_attachment.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+         blend_attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+         blend_attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+         blend_attachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+         blend_attachment.alphaBlendOp = VK_BLEND_OP_MAX;
+         pipe.renderPass      = vk->views.compose_pass;
+         vkCreateGraphicsPipelines(vk->context->device, vk->pipelines.cache,
+               1, &pipe, NULL, &vk->views.compose_fill);
+         pipe.renderPass      = vk->render_pass;
+         blend_attachment     = opaque;
+      }
+      if (!vk->views.compose_direct)
+         vk->views.compose_ready = vk->views.compose_ready
+            && vk->views.compose_stock && vk->views.compose_inset
+            && vk->views.compose_fill;
 
       /* The UI layer is drawn over transparent black, so its colour is
        * already multiplied by its alpha. */
@@ -7185,7 +7317,7 @@ static void vulkan_deinit_textures(vk_t *vk)
          if (vk->swapchain[i].blur_retired[j].image)
             vulkan_destroy_hdr_buffer(vk->context->device,
                   &vk->swapchain[i].blur_retired[j]);
-      for (j = 0; j < 2; j++)
+      for (j = 0; j < ARRAY_SIZE(vk->swapchain[i].view_retired); j++)
          if (vk->swapchain[i].view_retired[j].image)
             vulkan_destroy_hdr_buffer(vk->context->device,
                   &vk->swapchain[i].view_retired[j]);
@@ -7196,6 +7328,10 @@ static void vulkan_deinit_textures(vk_t *vk)
          vkDestroyImageView(vk->context->device,
                vk->swapchain[i].hw_level_view, NULL);
       vk->swapchain[i].hw_level_view = VK_NULL_HANDLE;
+      if (vk->swapchain[i].hw_unorm_view != VK_NULL_HANDLE)
+         vkDestroyImageView(vk->context->device,
+               vk->swapchain[i].hw_unorm_view, NULL);
+      vk->swapchain[i].hw_unorm_view = VK_NULL_HANDLE;
    }
 
    if (vk->default_texture.memory != VK_NULL_HANDLE)
@@ -7225,6 +7361,19 @@ static void vulkan_deinit_command_buffers(vk_t *vk)
 static void vulkan_deinit_pipelines(vk_t *vk)
 {
    int i;
+   unsigned style;
+   for (style = 0; style < ARRAY_SIZE(vk->views.compose); style++)
+   {
+      vkDestroyPipeline(vk->context->device, vk->views.compose[style], NULL);
+      vk->views.compose[style] = VK_NULL_HANDLE;
+   }
+   vkDestroyPipeline(vk->context->device, vk->views.compose_stock, NULL);
+   vkDestroyPipeline(vk->context->device, vk->views.compose_inset, NULL);
+   vkDestroyPipeline(vk->context->device, vk->views.compose_fill, NULL);
+   vk->views.compose_stock = VK_NULL_HANDLE;
+   vk->views.compose_inset = VK_NULL_HANDLE;
+   vk->views.compose_fill  = VK_NULL_HANDLE;
+   vk->views.compose_ready = false;
 
    vkDestroyPipelineLayout(vk->context->device,
          vk->pipelines.layout, NULL);
@@ -7493,6 +7642,7 @@ static void vulkan_views_targets_free(vk_t *vk)
 
 static void vulkan_deinit_framebuffers(vk_t *vk)
 {
+   unsigned member;
 #ifdef HAVE_VIDEO_WINDOWS
    unsigned w;
 #endif
@@ -7525,6 +7675,15 @@ static void vulkan_deinit_framebuffers(vk_t *vk)
    if (vk->views.canvas.image)
       vulkan_destroy_hdr_buffer(vk->context->device, &vk->views.canvas);
    memset(&vk->views.canvas_target, 0, sizeof(vk->views.canvas_target));
+   if (vk->views.stack_canvas.image)
+      vulkan_destroy_hdr_buffer(vk->context->device, &vk->views.stack_canvas);
+   memset(&vk->views.stack_target, 0, sizeof(vk->views.stack_target));
+   for (member = 0; member < VIDEO_VIEWS_MAX_PLACEMENTS; member++)
+      if (vk->views.members[member].image)
+         vulkan_destroy_hdr_buffer(vk->context->device,
+               &vk->views.members[member]);
+   memset(vk->views.member_targets, 0, sizeof(vk->views.member_targets));
+   vk->views.member_images = 0;
    if (vk->views.ui.image)
       vulkan_destroy_hdr_buffer(vk->context->device, &vk->views.ui);
    memset(&vk->views.ui_target, 0, sizeof(vk->views.ui_target));
@@ -7542,6 +7701,8 @@ static void vulkan_deinit_framebuffers(vk_t *vk)
 #endif
    vkDestroyRenderPass(vk->context->device, vk->views.render_pass, NULL);
    vkDestroyRenderPass(vk->context->device, vk->views.ui_render_pass, NULL);
+   vkDestroyRenderPass(vk->context->device, vk->views.compose_pass, NULL);
+   vk->views.compose_pass = VK_NULL_HANDLE;
 }
 
 /* With HDR output, the main chain's HDR values for a view chain's
@@ -7958,6 +8119,39 @@ static void vulkan_views_chain_info(vk_t *vk,
 #endif
 }
 
+static void vulkan_views_publish(vk_t *vk);
+
+static void vulkan_views_compose_fail(vk_t *vk)
+{
+   if (!vk->views.compose_failed)
+   {
+      vk->views.compose_failed = true;
+      vulkan_views_publish(vk);
+   }
+}
+
+static void vulkan_views_compose_reset(vk_t *vk)
+{
+   unsigned i;
+   vk->views.compose_failed      = false;
+   vk->views.compose_output_dims = vk->context->swapchain_dims;
+   if (!vk->views.stack_target.made)
+      vk->views.stack_target.dims = 0;
+   for (i = 0; i < ARRAY_SIZE(vk->views.member_targets); i++)
+      if (!vk->views.member_targets[i].made)
+         vk->views.member_targets[i].dims = 0;
+}
+
+static void vulkan_views_warm_compose(vk_t *vk, vulkan_filter_chain_t *fc)
+{
+   if (!vk->views.compose_ready)
+      return;
+   if (!vulkan_filter_chain_set_final_target(fc, vk->views.compose_pass))
+      vulkan_views_compose_fail(vk);
+   else
+      vulkan_filter_chain_use_final_target(fc, VK_NULL_HANDLE);
+}
+
 /* The stock chain needs no preset, so frame() may make it, sampling
  * nearest with @nearest. */
 static vulkan_filter_chain_t *vulkan_views_create_stock(vk_t *vk,
@@ -7976,7 +8170,10 @@ static vulkan_filter_chain_t *vulkan_views_create_stock(vk_t *vk,
          ? GLSLANG_FILTER_CHAIN_NEAREST
          : GLSLANG_FILTER_CHAIN_LINEAR);
    if (fc)
+   {
       vulkan_views_hdr_semantics(vk, fc);
+      vulkan_views_warm_compose(vk, fc);
+   }
    return fc;
 }
 
@@ -8027,6 +8224,7 @@ struct vulkan_views_draw_ctx
 {
    const video_frame_info_t *video_info;
    struct vk_texture *direct;
+   bool main_output;
 };
 
 static void vulkan_views_draw_direct(vk_t *vk,
@@ -8041,6 +8239,10 @@ static void vulkan_views_draw_pass(vk_t *vk, vulkan_filter_chain_t *fc,
       bool again);
 static void vulkan_views_fill(vk_t *vk, const video_views_rect_t *cut,
       const math_matrix_4x4 *mvp, unsigned alpha);
+static void vulkan_views_compose(vk_t *vk,
+      const struct vulkan_views_draw_ctx *d, const video_views_placement_t *p,
+      const video_views_rect_t *dst, const video_views_rect_t *cut,
+      vulkan_filter_chain_t *fc, bool nearest, bool again);
 static bool vulkan_views_make(vk_t *vk, struct vk_image *img, unsigned dims);
 static bool vulkan_views_retire(vk_t *vk, struct vk_image *img);
 static vulkan_filter_chain_t *vulkan_views_image_create(vk_t *vk, unsigned s,
@@ -8067,6 +8269,8 @@ static void vulkan_draw_menu(vk_t *vk, video_frame_info_t *video_info,
 #define VV_PASS(p, d, f, r, c, a)       vulkan_views_draw_pass(p, f, r, c, a)
 #define VV_ALPHA(p, d, a)               ((p)->views.alpha = ((a) < 255) ? (a) : 0)
 #define VV_FILL(p, d, c, a)             vulkan_views_fill(p, c, &(p)->mvp, a)
+#define VV_COMPOSE(p, d, pl, r, c, f, n, a) \
+   vulkan_views_compose(p, d, pl, r, c, f, n, a)
 #define VV_IMAGE_MAP(p, d)              (&(d)->video_info->views)
 #define VV_IMAGE(p, d, s, r, c, n, ch)  vulkan_views_draw_image(p, s, \
       VV_IMAGE_MAP(p, d)->image_tex[s], r, c, n, ch)
@@ -8083,6 +8287,17 @@ static void vulkan_draw_menu(vk_t *vk, video_frame_info_t *video_info,
 #define VV_XR
 #endif
 #include "../video_views_draw.h"
+
+static bool vulkan_views_stack_canvas(vk_t *vk, unsigned dims)
+{
+   if (vk->views.compose_failed)
+      return false;
+   if (vulkan_vv_target_ensure(vk, &vk->views.stack_target,
+            &vk->views.stack_canvas, dims))
+      return true;
+   vulkan_views_compose_fail(vk);
+   return false;
+}
 
 /* The image screens with a place this frame: in the main window's
  * layout, blank too, or in a screen window */
@@ -8266,6 +8481,7 @@ static void vulkan_views_own_retarget(vk_t *vk,
       }
       vulkan_filter_chain_update_swapchain_info(fc, info);
       vulkan_views_hdr_semantics(vk, fc);
+      vulkan_views_warm_compose(vk, fc);
    }
    for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
    {
@@ -8276,6 +8492,7 @@ static void vulkan_views_own_retarget(vk_t *vk,
          vulkan_views_own_fail(vk, set->image_slot[i], set->image_gen[i]);
       vulkan_filter_chain_update_swapchain_info(fc, info);
       vulkan_views_hdr_semantics(vk, fc);
+      vulkan_views_warm_compose(vk, fc);
    }
    for (i = vk->views.own.pending_count; i-- > 0; )
    {
@@ -8293,6 +8510,7 @@ static void vulkan_views_own_retarget(vk_t *vk,
          continue;
       vulkan_filter_chain_update_swapchain_info(p->chain, info);
       vulkan_views_hdr_semantics(vk, p->chain);
+      vulkan_views_warm_compose(vk, p->chain);
    }
 }
 
@@ -8414,8 +8632,11 @@ static void vulkan_views_build_chains(vk_t *vk)
                i, vk->views.preset);
       }
       else
+      {
          vulkan_views_hdr_semantics(vk,
                (vulkan_filter_chain_t*)vk->views.chains.preset[i]);
+         vulkan_views_warm_compose(vk, vk->views.chains.preset[i]);
+      }
    }
 #ifdef HAVE_OPENXR
    /* The headset has a separate chain per view and one for the frame. */
@@ -8448,6 +8669,7 @@ static void vulkan_views_build_chains(vk_t *vk)
 static void vulkan_views_set_preset(vk_t *vk, const char *path)
 {
    unsigned i;
+   vulkan_views_compose_reset(vk);
    strlcpy(vk->views.preset, path ? path : "", sizeof(vk->views.preset));
    vulkan_views_fp16_update(vk);
    vulkan_views_free_chains(vk, 0, true);
@@ -8481,6 +8703,7 @@ static void vulkan_views_set_preset(vk_t *vk, const char *path)
       vk->media_planar_chain[i] = NULL;
       vk->media_planar_tried[i] = false;
    }
+   vulkan_views_publish(vk);
 }
 
 /* The media viewer's chain for the preset: [1] draws into the SDR
@@ -8578,7 +8801,10 @@ static vulkan_filter_chain_t *vulkan_views_image_create(vk_t *vk, unsigned s,
       goto error;
    }
    if (!xr)
+   {
       vulkan_views_hdr_semantics(vk, fc);
+      vulkan_views_warm_compose(vk, fc);
+   }
    return fc;
 
 error:
@@ -8597,6 +8823,7 @@ static bool vulkan_views_allowed(const vk_t *vk)
  * this copy instead. */
 static void vulkan_views_publish(vk_t *vk)
 {
+   unsigned caps = 0;
    retro_atomic_store_release_int(&vk->views.allowed,
          vulkan_views_allowed(vk) ? 1 : 0);
 #ifdef HAVE_OPENXR
@@ -8604,6 +8831,21 @@ static void vulkan_views_publish(vk_t *vk)
       vulkan_openxr_set_hidden(vk->context->xr, !vulkan_views_allowed(vk));
 #endif
    vulkan_views_fp16_update(vk);
+   if (vulkan_views_allowed(vk) && vk->pipelines.stock_rect)
+   {
+      caps = VIDEO_VIEWS_CAP_UPRIGHT;
+      if (     vk->views.compose_ready
+            && !vk->views.compose_failed
+            && !vk->video.source_fp16
+#ifdef VULKAN_HDR_SWAPCHAIN
+            && (!vk->views.fp16 || vk->offscreen_buffer.image)
+#endif
+            && (!*vk->views.preset
+               || !(   vulkan_chain_emits_hdr10(vk, vk->filter_chain)
+                    || vulkan_chain_emits_hdr16(vk, vk->filter_chain))))
+         caps |= VIDEO_VIEWS_CAP_BLENDS;
+   }
+   video_driver_views_publish_caps(caps);
 }
 
 static bool vulkan_init_filter_chain_preset(vk_t *vk, const char *shader_path)
@@ -10306,6 +10548,7 @@ static void vulkan_check_swapchain(vk_t *vk)
 #endif
    if (vk->context)
    {
+      vulkan_views_compose_reset(vk);
       vk->num_swapchain_images = vk->context->num_swapchain_images;
 
       vulkan_init_render_pass(vk);
@@ -10328,6 +10571,8 @@ static void vulkan_check_swapchain(vk_t *vk)
       vulkan_note_built(vk);
    }
 built:
+   if (vk->views.compose_output_dims != vk->context->swapchain_dims)
+      vulkan_views_compose_reset(vk);
    vk->context->flags              &= ~VK_CTX_FLAG_INVALID_SWAPCHAIN;
 
    filter_info.vp                   = vk->video_vp;
@@ -10404,6 +10649,7 @@ built:
                &preset_info);
          vulkan_views_hdr_semantics(vk,
                (vulkan_filter_chain_t*)vk->views.chains.preset[v]);
+         vulkan_views_warm_compose(vk, vk->views.chains.preset[v]);
       }
       if (vk->views.chains.stock[v])
       {
@@ -10412,6 +10658,7 @@ built:
                &stock_info);
          vulkan_views_hdr_semantics(vk,
                (vulkan_filter_chain_t*)vk->views.chains.stock[v]);
+         vulkan_views_warm_compose(vk, vk->views.chains.stock[v]);
       }
    }
    for (v = 0; v < RETRO_VIDEO_SCREENS_MAX; v++)
@@ -10422,6 +10669,7 @@ built:
                &preset_info);
          vulkan_views_hdr_semantics(vk,
                (vulkan_filter_chain_t*)vk->views.chains.image[v]);
+         vulkan_views_warm_compose(vk, vk->views.chains.image[v]);
       }
    vulkan_views_own_retarget(vk, &stock_info);
 #ifdef HAVE_OPENXR
@@ -10690,7 +10938,10 @@ static void vulkan_views_own_finalize(vk_t *vk,
    }
    /* The headset's draw SDR, as its other chains */
    if (!ds->xr)
+   {
       vulkan_views_hdr_semantics(vk, ds->new_chain);
+      vulkan_views_warm_compose(vk, ds->new_chain);
+   }
    vulkan_vv_own_load_built(&vk->views.own, ds->new_chain, slot, gen,
          ds->filter == GLSLANG_FILTER_CHAIN_NEAREST, ds->image, ds->xr);
    deferred->state = SHADER_LOAD_DONE;
@@ -11989,7 +12240,8 @@ static void vulkan_init_render_target(struct vk_image* image, unsigned dims,
    image_info.pQueueFamilyIndices  = NULL;
    image_info.initialLayout        = VK_IMAGE_LAYOUT_UNDEFINED;
 
-   vkCreateImage(ctx->device, &image_info, NULL, &image->image);
+   if (vkCreateImage(ctx->device, &image_info, NULL, &image->image) != VK_SUCCESS)
+      return;
    vulkan_debug_mark_image(ctx->device, image->image);
    vkGetImageMemoryRequirements(ctx->device, image->image, &mem_reqs);
    alloc.sType                     = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
@@ -12000,10 +12252,12 @@ static void vulkan_init_render_target(struct vk_image* image, unsigned dims,
          mem_reqs.memoryTypeBits,
          VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
 
-   vkAllocateMemory(ctx->device, &alloc, NULL, &image->memory);
+   if (vkAllocateMemory(ctx->device, &alloc, NULL, &image->memory) != VK_SUCCESS)
+      goto error;
    vulkan_debug_mark_memory(ctx->device, image->memory);
 
-   vkBindImageMemory(ctx->device, image->image, image->memory, 0);
+   if (vkBindImageMemory(ctx->device, image->image, image->memory, 0) != VK_SUCCESS)
+      goto error;
 
    /* Create an image view which we can render into. */
    view.sType                           = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
@@ -12022,7 +12276,8 @@ static void vulkan_init_render_target(struct vk_image* image, unsigned dims,
    view.subresourceRange.baseArrayLayer = 0;
    view.subresourceRange.layerCount     = 1;
 
-   vkCreateImageView(ctx->device, &view, NULL, &image->view);
+   if (vkCreateImageView(ctx->device, &view, NULL, &image->view) != VK_SUCCESS)
+      goto error;
 
    /* Create the framebuffer */
    info.sType           = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
@@ -12039,7 +12294,11 @@ static void vulkan_init_render_target(struct vk_image* image, unsigned dims,
    info.height          = VIDEO_SCALE_H(dims);
    info.layers          = 1;
 
-   vkCreateFramebuffer(ctx->device, &info, NULL, &image->framebuffer);
+   if (vkCreateFramebuffer(ctx->device, &info, NULL, &image->framebuffer) == VK_SUCCESS)
+      return;
+
+error:
+   vulkan_destroy_hdr_buffer(ctx->device, image);
 }
 
 /* Pick the HDR composition mode from what the game content holds.
@@ -12739,6 +12998,16 @@ static bool vulkan_views_translucent(const video_views_layout_t *layout)
    return false;
 }
 
+static bool vulkan_views_has_stack(const video_views_layout_t *layout)
+{
+   unsigned i;
+   for (i = 0; i < layout->num_placements; i++)
+      if (layout->placements[i].flags & (VIDEO_VIEWS_PLACEMENT_LAYER
+               | VIDEO_VIEWS_PLACEMENT_STACK_ROOT))
+         return true;
+   return false;
+}
+
 #ifdef VULKAN_HDR_SWAPCHAIN
 /* The main window's stock views encoded straight into its HDR
  * swapchain with HDR pass mode @mode, logged once per mode */
@@ -12784,13 +13053,14 @@ static unsigned vulkan_views_encoded(vk_t *vk, void *filter_chain)
  * image's. */
 static void vulkan_views_draw_stock(vk_t *vk, struct vk_texture *src,
       const struct retro_video_view *v, const VkViewport *vp,
-      const VkRect2D *sci, const math_matrix_4x4 *mvp, VkSampler sampler)
+      const VkRect2D *sci, const math_matrix_4x4 *mvp, VkSampler sampler,
+      const float *compose)
 {
-   /* The mvp, then the first and last texel centres. */
    struct
    {
       math_matrix_4x4 mvp;
       float clamp[4];
+      float compose[4];
    } ubo;
    struct vk_draw_triangles call;
    struct vk_buffer_range range;
@@ -12836,7 +13106,7 @@ static void vulkan_views_draw_stock(vk_t *vk, struct vk_texture *src,
 
    call.pipeline     = vk->pipelines.stock_rect;
    call.uniform      = &ubo;
-   call.uniform_size = sizeof(ubo);
+   call.uniform_size = sizeof(ubo) - sizeof(ubo.compose);
 #ifdef VULKAN_HDR_SWAPCHAIN
    if (vk->views.hdr_stock)
    {
@@ -12855,6 +13125,11 @@ static void vulkan_views_draw_stock(vk_t *vk, struct vk_texture *src,
       call.pipeline     = vk->views.stock_pipeline;
       blend             = vk->views.blend_pipeline;
    }
+   else if (vk->views.on_unorm)
+   {
+      call.pipeline = vk->views.compose_stock;
+      blend         = vk->views.compose_inset;
+   }
 #ifdef VULKAN_HDR_SWAPCHAIN
    else if (vk->flags & VK_FLAG_SDR_PIPELINE)
    {
@@ -12867,6 +13142,14 @@ static void vulkan_views_draw_stock(vk_t *vk, struct vk_texture *src,
       blend          = VK_NULL_HANDLE;
    if (blend)
       call.pipeline  = blend;
+   if (compose)
+   {
+      memcpy(ubo.compose, compose, sizeof(ubo.compose));
+      call.pipeline     = vk->views.compose[(unsigned)compose[1]];
+      call.uniform      = &ubo;
+      call.uniform_size = sizeof(ubo);
+      blend             = VK_NULL_HANDLE;
+   }
    call.texture      = src;
    call.sampler      = sampler;
    call.vbo          = &range;
@@ -12914,6 +13197,23 @@ static void vulkan_views_sci(const video_views_rect_t *r, VkRect2D *sci)
    sci->extent.height = VIDEO_SCALE_H(r->dims);
 }
 
+static void vulkan_views_draw_final(vk_t *vk, vulkan_filter_chain_t *fc,
+      const VkViewport *vp, const VkRect2D *sci, const math_matrix_4x4 *mvp,
+      bool again)
+{
+   if (     vk->views.on_unorm
+         && !vulkan_filter_chain_use_final_target(fc, vk->views.compose_pass))
+      return;
+   vulkan_filter_chain_set_scissor(fc, sci);
+   if (again)
+      vulkan_filter_chain_build_viewport_pass_again(fc, vk->cmd, vp, mvp->data);
+   else
+      vulkan_filter_chain_build_viewport_pass(fc, vk->cmd, vp, mvp->data);
+   vulkan_filter_chain_set_scissor(fc, NULL);
+   if (vk->views.on_unorm)
+      vulkan_filter_chain_use_final_target(fc, VK_NULL_HANDLE);
+}
+
 /* A placement straight from the frame, as the stock chain draws it,
  * sampled nearest with @nearest, encoded where the target holds encoded
  * values. Chain passes beside it may have bound their own pipeline. */
@@ -12938,7 +13238,7 @@ static void vulkan_views_draw_direct(vk_t *vk,
 #endif
    vulkan_views_draw_stock(vk, d->direct, &map->views[view],
          &vp, &sci, &vk->mvp, nearest
-         ? vk->samplers.nearest : vk->samplers.linear);
+         ? vk->samplers.nearest : vk->samplers.linear, NULL);
 #ifdef VULKAN_HDR_SWAPCHAIN
    vk->views.hdr_stock = hdr_stock;
 #endif
@@ -12965,14 +13265,8 @@ static void vulkan_views_draw_image(vk_t *vk, unsigned screen,
    {
       vulkan_views_vp(dst, &vp);
       vulkan_views_sci(cut, &sci);
-      vulkan_filter_chain_set_scissor(fc, &sci);
-      if (vk->views.image_drawn & (1u << screen))
-         vulkan_filter_chain_build_viewport_pass_again(fc, vk->cmd, &vp,
-               vk->mvp_no_rot.data);
-      else
-         vulkan_filter_chain_build_viewport_pass(fc, vk->cmd, &vp,
-               vk->mvp_no_rot.data);
-      vulkan_filter_chain_set_scissor(fc, NULL);
+      vulkan_views_draw_final(vk, fc, &vp, &sci, &vk->mvp_no_rot,
+            (vk->views.image_drawn & (1u << screen)) != 0);
       vk->views.image_drawn |= 1u << screen;
       return;
    }
@@ -12993,7 +13287,7 @@ static void vulkan_views_draw_image(vk_t *vk, unsigned screen,
       vk->views.hdr_stock = vk->views.encoded;
 #endif
    vulkan_views_draw_stock(vk, tex, &whole, &vp, &sci, &vk->mvp_no_rot,
-         nearest ? vk->samplers.nearest : vk->samplers.linear);
+         nearest ? vk->samplers.nearest : vk->samplers.linear, NULL);
 #ifdef VULKAN_HDR_SWAPCHAIN
    vk->views.hdr_stock = hdr_stock;
 #endif
@@ -13001,21 +13295,143 @@ static void vulkan_views_draw_image(vk_t *vk, unsigned screen,
 
 /* A placement through its view's chain */
 static void vulkan_views_draw_pass(vk_t *vk, vulkan_filter_chain_t *fc,
-      const video_views_rect_t *dst, const video_views_rect_t *cut,
-      bool again)
+      const video_views_rect_t *dst, const video_views_rect_t *cut, bool again)
 {
    VkViewport vp;
    VkRect2D sci;
    vulkan_views_vp(dst, &vp);
    vulkan_views_sci(cut, &sci);
-   vulkan_filter_chain_set_scissor(fc, &sci);
-   if (again)
-      vulkan_filter_chain_build_viewport_pass_again(fc, vk->cmd, &vp,
-            vk->mvp.data);
+   vulkan_views_draw_final(vk, fc, &vp, &sci, &vk->mvp, again);
+}
+
+/* The cut describes a rectangle after the turn, in normalized units. */
+static void vulkan_views_member_mvp(const vk_t *vk,
+      const video_views_placement_t *p, math_matrix_4x4 *mvp)
+{
+   static const float turn_xy[4][2] = {
+      { 1.0f, 0.0f }, { 0.0f, 1.0f }, { -1.0f, 0.0f }, { 0.0f, -1.0f }
+   };
+   unsigned turn = VIDEO_VIEWS_PLACEMENT_TURN(p->flags);
+   float c       = turn_xy[turn][0];
+   float s       = turn_xy[turn][1];
+   math_matrix_4x4 transform;
+   matrix_4x4_identity(transform);
+   MAT_ELEM_4X4(transform, 0, 0) = c;
+   MAT_ELEM_4X4(transform, 0, 1) = s;
+   MAT_ELEM_4X4(transform, 1, 0) = -s;
+   MAT_ELEM_4X4(transform, 1, 1) = c;
+   if (p->flags & VIDEO_VIEWS_PLACEMENT_CUT)
+   {
+      MAT_ELEM_4X4(transform, 0, 0) /= p->src.width;
+      MAT_ELEM_4X4(transform, 0, 1) /= p->src.width;
+      MAT_ELEM_4X4(transform, 1, 0) /= p->src.height;
+      MAT_ELEM_4X4(transform, 1, 1) /= p->src.height;
+      MAT_ELEM_4X4(transform, 0, 3) =
+         (1.0f - 2.0f * p->src.x) / p->src.width - 1.0f;
+      MAT_ELEM_4X4(transform, 1, 3) =
+         (1.0f - 2.0f * p->src.y) / p->src.height - 1.0f;
+   }
+   matrix_4x4_multiply(*mvp, transform, vk->mvp_no_rot);
+}
+
+static void vulkan_views_texture(const struct vk_image *img,
+      unsigned dims, VkFormat format, struct vk_texture *tex);
+
+static void vulkan_views_compose(vk_t *vk,
+      const struct vulkan_views_draw_ctx *d, const video_views_placement_t *p,
+      const video_views_rect_t *dst, const video_views_rect_t *cut,
+      vulkan_filter_chain_t *fc, bool nearest, bool again)
+{
+   const video_views_map_t *map = &d->video_info->views;
+   unsigned flags      = p->flags;
+   bool image          = (flags & VIDEO_VIEWS_PLACEMENT_IMAGE) != 0;
+   bool blank          = (flags & VIDEO_VIEWS_PLACEMENT_BLANK) != 0;
+   bool layer          = (flags & VIDEO_VIEWS_PLACEMENT_LAYER) != 0;
+   bool member         = map->stack.count && d->main_output
+      && (layer || (flags & VIDEO_VIEWS_PLACEMENT_STACK_ROOT));
+   unsigned screen     = image ? p->view : map->views[p->view].screen;
+   unsigned slot       = d->main_output
+      ? (unsigned)(p - d->video_info->views_layout.placements) : 0;
+   bool staged         = member && (vk->views.shaded_members & (1u << slot));
+   unsigned style      = layer ? VIDEO_VIEWS_PLACEMENT_BLEND(flags)
+      : RETRO_VIDEO_SCREEN_BLEND_NONE;
+   struct vk_texture shaded, *tex;
+   struct retro_video_view whole;
+   const struct retro_video_view *src;
+   math_matrix_4x4 mvp;
+   VkViewport vp;
+   VkRect2D sci;
+   float opts[4];
+#ifdef VULKAN_HDR_SWAPCHAIN
+   unsigned hdr_stock = vk->views.hdr_stock;
+#endif
+   if (layer && (!vk->views.compose_ready || !member
+            || (!vk->views.on_unorm && !vk->views.compose_direct)))
+      return;
+   if (staged)
+      mvp = vk->mvp_no_rot;
    else
-      vulkan_filter_chain_build_viewport_pass(fc, vk->cmd, &vp,
-            vk->mvp.data);
-   vulkan_filter_chain_set_scissor(fc, NULL);
+      vulkan_views_member_mvp(vk, p, &mvp);
+   vulkan_views_vp(dst, &vp);
+   vulkan_views_sci(cut, &sci);
+   if (fc && !staged)
+   {
+      if (!layer)
+         vulkan_views_draw_final(vk, fc, &vp, &sci, &mvp, again);
+      return;
+   }
+   if (staged || blank || image)
+   {
+      if (staged)
+      {
+         vulkan_views_texture(&vk->views.members[slot],
+               vk->views.member_targets[slot].dims,
+               VK_FORMAT_R8G8B8A8_UNORM, &shaded);
+         tex     = &shaded;
+         nearest = true;
+      }
+      else
+         tex = blank ? &vk->default_texture
+            : (struct vk_texture*)map->image_tex[p->view];
+      whole.x            = 0;
+      whole.y            = 0;
+      whole.width        = VIDEO_SCALE_W(staged ? dst->dims : tex->dims);
+      whole.height       = VIDEO_SCALE_H(staged ? dst->dims : tex->dims);
+      whole.screen       = 0;
+      whole.eye          = 0;
+      whole.aspect_ratio = 0.0f;
+      src = &whole;
+   }
+   else
+   {
+      tex = d->direct;
+      if (     member && vk->chain->hw_unorm_view != VK_NULL_HANDLE
+            && vk->hw.image && tex->view == vk->hw.image->image_view)
+      {
+         shaded      = *tex;
+         shaded.view = vk->chain->hw_unorm_view;
+         tex         = &shaded;
+      }
+      src = &(vk->views.map ? vk->views.map : map)->views[p->view];
+   }
+   vk->tracker.pipeline = VK_NULL_HANDLE;
+#ifdef VULKAN_HDR_SWAPCHAIN
+   if (!hdr_stock && !member)
+      vk->views.hdr_stock = vk->views.encoded;
+#endif
+   opts[0] = layer ? map->stack.layers[screen].opacity : 1.0f;
+   opts[1] = (float)style;
+   opts[2] = blank ? -1.0f
+      : (float)(image && (map->image_argb & (1u << p->view)));
+   opts[3] = !nearest;
+   vulkan_views_draw_stock(vk, tex, src, &vp, &sci, &mvp,
+         nearest ? vk->samplers.nearest : vk->samplers.linear,
+         member && vk->views.compose_ready
+            && (vk->views.on_unorm || vk->views.compose_direct)
+            ? opts : NULL);
+#ifdef VULKAN_HDR_SWAPCHAIN
+   vk->views.hdr_stock = hdr_stock;
+#endif
 }
 
 /* @cut black at @alpha, for a blank inset: a black quad at that vertex
@@ -13028,6 +13444,8 @@ static void vulkan_views_fill(vk_t *vk, const video_views_rect_t *cut,
    VkPipeline pipeline = vk->pipelines.alpha_blend;
    if (vk->views.target)
       pipeline = vk->views.fill_pipeline;
+   else if (vk->views.on_unorm)
+      pipeline = vk->views.compose_fill;
 #ifdef VULKAN_HDR_SWAPCHAIN
    else if (vk->flags & VK_FLAG_SDR_PIPELINE)
       pipeline = vk->pipelines.alpha_blend_sdr;
@@ -13092,6 +13510,7 @@ static void vulkan_views_draw(vk_t *vk, const video_frame_info_t *video_info,
    struct vulkan_views_draw_ctx d;
    d.video_info = video_info;
    d.direct     = direct;
+   d.main_output = true;
    vulkan_vv_draw_placements(vk, &d, &video_info->views_layout, chains,
          all_areas, dims, picks, direct ? picks->stocked : 0);
 }
@@ -13115,10 +13534,10 @@ static bool vulkan_views_retire(vk_t *vk, struct vk_image *img)
    unsigned i;
    if (!img->image)
       return true;
-   for (i = 0; i < 2; i++)
+   for (i = 0; i < ARRAY_SIZE(vk->chain->view_retired); i++)
       if (!vk->chain->view_retired[i].image)
          break;
-   if (i == 2)
+   if (i == ARRAY_SIZE(vk->chain->view_retired))
       return false;
    vk->chain->view_retired[i] = *img;
    memset(img, 0, sizeof(*img));
@@ -13155,6 +13574,7 @@ static bool vulkan_views_make(vk_t *vk, struct vk_image *img, unsigned dims)
    unsigned h                        = VIDEO_SCALE_H(dims);
    VkFormat format                   = vk->views.ui_format;
    VkRenderPass pass                 = vk->views.ui_render_pass;
+   unsigned i;
    /* The canvas: FP16 while the views draw into it */
    if (img == &vk->views.canvas)
    {
@@ -13167,6 +13587,14 @@ static bool vulkan_views_make(vk_t *vk, struct vk_image *img, unsigned dims)
    else if (img != &vk->views.ui && img != &vk->windows.ui)
       vulkan_window_image_target(vk, &format, &pass);
 #endif
+   for (i = 0; i < VIDEO_VIEWS_MAX_PLACEMENTS; i++)
+      if (img == &vk->views.members[i])
+         break;
+   if (img == &vk->views.stack_canvas || i < VIDEO_VIEWS_MAX_PLACEMENTS)
+   {
+      format = VK_FORMAT_R8G8B8A8_UNORM;
+      pass   = vk->views.compose_pass;
+   }
    /* A canvas twice the window's width can pass the device's limits. */
    if (     w <= lim->maxImageDimension2D && h <= lim->maxImageDimension2D
          && w <= lim->maxFramebufferWidth && h <= lim->maxFramebufferHeight)
@@ -13183,8 +13611,8 @@ static bool vulkan_views_make(vk_t *vk, struct vk_image *img, unsigned dims)
 
 /* Begins render_pass on img, sized dims, cleared. The barrier waits for
  * the earlier frames that sample img. */
-static void vulkan_views_begin(vk_t *vk, const struct vk_image *img,
-      unsigned dims, VkRenderPass render_pass)
+static void vulkan_views_begin_clear(vk_t *vk, const struct vk_image *img,
+      unsigned dims, VkRenderPass render_pass, float alpha)
 {
    VkRenderPassBeginInfo rp;
    VkClearValue clear;
@@ -13198,7 +13626,7 @@ static void vulkan_views_begin(vk_t *vk, const struct vk_image *img,
    clear.color.float32[0] = 0.0f;
    clear.color.float32[1] = 0.0f;
    clear.color.float32[2] = 0.0f;
-   clear.color.float32[3] = 0.0f;
+   clear.color.float32[3] = alpha;
    rp.sType                    = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
    rp.pNext                    = NULL;
    rp.renderPass               = render_pass;
@@ -13214,6 +13642,12 @@ static void vulkan_views_begin(vk_t *vk, const struct vk_image *img,
    vk->tracker.pipeline = VK_NULL_HANDLE;
 }
 
+static void vulkan_views_begin(vk_t *vk, const struct vk_image *img,
+      unsigned dims, VkRenderPass render_pass)
+{
+   vulkan_views_begin_clear(vk, img, dims, render_pass, 0.0f);
+}
+
 /* Ends it, with img ready for the fragment shaders that sample it. */
 static void vulkan_views_end(vk_t *vk, const struct vk_image *img)
 {
@@ -13226,20 +13660,197 @@ static void vulkan_views_end(vk_t *vk, const struct vk_image *img)
          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
 }
 
-/* Both eyes into the canvas, side by side. */
+static vulkan_filter_chain_t *vulkan_views_placement_chain(
+      const video_frame_info_t *info, const video_views_placement_t *p,
+      vulkan_filter_chain_t **chains, const video_views_picks_t *picks,
+      unsigned direct)
+{
+   if (p->flags & VIDEO_VIEWS_PLACEMENT_IMAGE)
+      return info->views.image_tex[p->view]
+         ? (vulkan_filter_chain_t*)picks->image[p->view] : NULL;
+   return (direct & (1u << p->view)) ? NULL : chains[p->view];
+}
+
+static VkFormat vulkan_srgb_to_unorm(VkFormat format)
+{
+   switch (format)
+   {
+      case VK_FORMAT_R8_SRGB:
+         return VK_FORMAT_R8_UNORM;
+      case VK_FORMAT_R8G8_SRGB:
+         return VK_FORMAT_R8G8_UNORM;
+      case VK_FORMAT_R8G8B8_SRGB:
+         return VK_FORMAT_R8G8B8_UNORM;
+      case VK_FORMAT_B8G8R8_SRGB:
+         return VK_FORMAT_B8G8R8_UNORM;
+      case VK_FORMAT_R8G8B8A8_SRGB:
+         return VK_FORMAT_R8G8B8A8_UNORM;
+      case VK_FORMAT_B8G8R8A8_SRGB:
+         return VK_FORMAT_B8G8R8A8_UNORM;
+      case VK_FORMAT_A8B8G8R8_SRGB_PACK32:
+         return VK_FORMAT_A8B8G8R8_UNORM_PACK32;
+      default:
+         return VK_FORMAT_UNDEFINED;
+   }
+}
+
+/* Slot's UNORM view of a core's 8-bit sRGB image so direct stack draws
+ * blend stored values; retired with the slot like hw_level_view. */
+static bool vulkan_hw_unorm_view(vk_t *vk)
+{
+   VkImageViewCreateInfo info;
+   VkFormat unorm;
+   if (     vk->movie_texture || !(vk->flags & VK_FLAG_HW_ENABLE)
+         || !vk->hw.image || !vk->hw.image->create_info.image)
+      return true;
+   unorm = vulkan_srgb_to_unorm(vk->hw.image->create_info.format);
+   if (unorm == VK_FORMAT_UNDEFINED)
+      return true;
+   if (vk->chain->hw_unorm_view != VK_NULL_HANDLE)
+      return true;
+   info = vk->hw.image->create_info;
+   /* Chained structures the core's call pointed to are not ours */
+   if (info.pNext)
+      return false;
+   info.format = unorm;
+   return vkCreateImageView(vk->context->device, &info, NULL,
+         &vk->chain->hw_unorm_view) == VK_SUCCESS;
+}
+
+/* Pick every target before recording the frame, so one failed member
+ * can withdraw the entire stack without dropping the root or its preset. */
+static VIDEO_NOINLINE bool vulkan_views_prepare_members(vk_t *vk,
+      const video_frame_info_t *info, vulkan_filter_chain_t **chains,
+      const video_views_picks_t *picks, unsigned direct,
+      bool all_areas, unsigned dims, bool unorm)
+{
+   const video_views_layout_t *layout = &info->views_layout;
+   unsigned i;
+   for (i = 0; i < layout->num_placements; i++)
+   {
+      const video_views_placement_t *p = &layout->placements[i];
+      bool member = (p->flags & (VIDEO_VIEWS_PLACEMENT_LAYER
+               | VIDEO_VIEWS_PLACEMENT_STACK_ROOT)) != 0;
+      vulkan_filter_chain_t *fc;
+      video_views_rect_t cut;
+      if (     (!unorm && !member)
+            || (p->flags & VIDEO_VIEWS_PLACEMENT_BLANK)
+            || (!all_areas && p->area)
+            || !video_views_visible(layout, p, dims, &cut))
+         continue;
+      fc = vulkan_views_placement_chain(info, p, chains, picks, direct);
+      if (!fc)
+      {
+         if (     member && !(p->flags & VIDEO_VIEWS_PLACEMENT_IMAGE)
+               && !vulkan_hw_unorm_view(vk))
+         {
+            vk->views.shaded_members = 0;
+            return false;
+         }
+         continue;
+      }
+      if (!vulkan_filter_chain_use_final_target(fc, vk->views.compose_pass))
+      {
+         vk->views.shaded_members = 0;
+         return false;
+      }
+      vulkan_filter_chain_use_final_target(fc, VK_NULL_HANDLE);
+      if (member)
+      {
+         unsigned w        = (VIDEO_SCALE_W(p->dst.dims) + 63u) & ~63u;
+         unsigned h        = (VIDEO_SCALE_H(p->dst.dims) + 63u) & ~63u;
+         unsigned capacity = VIDEO_SCALE_MAX(p->dst.dims,
+               VIDEO_SCALE_MIN(dims, VIDEO_SCALE_PACK(w, h)));
+         unsigned slot_bit = 1u << i;
+         video_views_target_t *t = &vk->views.member_targets[i];
+         if (!vulkan_vv_target_ensure(vk, t, &vk->views.members[i],
+                  VIDEO_SCALE_MAX(t->dims, capacity)))
+         {
+            if (!t->made)
+               vk->views.member_images &= ~slot_bit;
+            vk->views.shaded_members = 0;
+            return false;
+         }
+         vk->views.member_images  |= slot_bit;
+         vk->views.shaded_members |= slot_bit;
+      }
+   }
+   return true;
+}
+
+/* Slang's last pass has its own state. Render it with the member's turn
+ * and crop into a sampled target, leaving the blend until composition. */
+static void vulkan_views_shade_members(vk_t *vk,
+      const video_frame_info_t *info, vulkan_filter_chain_t **chains,
+      const video_views_picks_t *picks, bool compose)
+{
+   unsigned i;
+   unsigned packed_drawn = 0;
+   unsigned image_drawn  = 0;
+   if (!compose && !vk->views.member_images)
+      return;
+   for (i = 0; i < VIDEO_VIEWS_MAX_PLACEMENTS; i++)
+   {
+      unsigned slot_bit = 1u << i;
+      struct vk_image *img    = &vk->views.members[i];
+      video_views_target_t *t = &vk->views.member_targets[i];
+      const video_views_placement_t *p;
+      vulkan_filter_chain_t *fc;
+      video_views_rect_t rect;
+      VkViewport vp;
+      VkRect2D sci;
+      math_matrix_4x4 mvp;
+      unsigned *drawn, bit;
+      if (!compose)
+      {
+         if (t->made)
+            vulkan_vv_target_drop(vk, t, img);
+         if (!t->made)
+            vk->views.member_images &= ~slot_bit;
+         continue;
+      }
+      if (!(vk->views.shaded_members & slot_bit))
+         continue;
+      p     = &info->views_layout.placements[i];
+      fc    = vulkan_views_placement_chain(info, p, chains, picks, 0);
+      bit   = 1u << p->view;
+      drawn = (p->flags & VIDEO_VIEWS_PLACEMENT_IMAGE)
+         ? &image_drawn : &packed_drawn;
+      retro_assert(fc);
+      vulkan_filter_chain_use_final_target(fc, vk->views.compose_pass);
+      rect.pos  = 0;
+      rect.dims = p->dst.dims;
+      vulkan_views_vp(&rect, &vp);
+      vulkan_views_sci(&rect, &sci);
+      vulkan_views_member_mvp(vk, p, &mvp);
+      vulkan_views_begin(vk, img, rect.dims, vk->views.compose_pass);
+      vulkan_views_draw_final(vk, fc, &vp, &sci, &mvp, (*drawn & bit) != 0);
+      vulkan_views_end(vk, img);
+      vulkan_filter_chain_use_final_target(fc, VK_NULL_HANDLE);
+      *drawn |= bit;
+   }
+   vk->views.image_drawn |= image_drawn;
+}
+
+/* Both eyes side by side for stereo resolve, or the window in UNORM
+ * for the stack to finish before the window's output conversion. */
 static void vulkan_views_canvas(vk_t *vk, const video_frame_info_t *video_info,
       vulkan_filter_chain_t **chains, const video_views_picks_t *picks,
-      struct vk_texture *direct)
+      struct vk_texture *direct, bool all_areas, unsigned dims, bool stack,
+      bool unorm)
 {
-   const video_views_layout_t *layout = &video_info->views_layout;
-   vulkan_views_begin(vk, &vk->views.canvas, layout->canvas_dims,
-         vk->views.canvas_fp16 ? vk->sdr_render_pass : vk->views.render_pass);
-   if (vk->views.canvas_fp16)
+   const struct vk_image *img = unorm ? &vk->views.stack_canvas
+      : &vk->views.canvas;
+   VkRenderPass pass = unorm ? vk->views.compose_pass
+      : vk->views.canvas_fp16 ? vk->sdr_render_pass : vk->views.render_pass;
+   vulkan_views_begin_clear(vk, img, dims, pass, stack ? 1.0f : 0.0f);
+   if (!unorm && vk->views.canvas_fp16)
       vk->flags |= VK_FLAG_SDR_PIPELINE;
-   vulkan_views_draw(vk, video_info, chains, picks, true,
-         layout->canvas_dims, direct);
+   vk->views.on_unorm = unorm;
+   vulkan_views_draw(vk, video_info, chains, picks, all_areas, dims, direct);
+   vk->views.on_unorm = false;
    vk->flags &= ~VK_FLAG_SDR_PIPELINE;
-   vulkan_views_end(vk, &vk->views.canvas);
+   vulkan_views_end(vk, img);
 }
 
 /* A vk_image as a texture vulkan_draw_quad can sample. */
@@ -13691,14 +14302,14 @@ static void gfx_display_vk_bloom_composite(void *data, unsigned dims)
 
 /* The canvas's two halves blended into the whole window. */
 static void vulkan_views_blend(vk_t *vk, const video_views_layout_t *layout,
-      unsigned dims)
+      unsigned dims, bool unorm)
 {
    struct vk_texture tex;
    struct vk_draw_quad quad;
    bool interlaced = (layout->stereo_mode == VIDEO_STEREO_MODE_INTERLACED);
 
-   vulkan_views_texture(&vk->views.canvas, layout->canvas_dims,
-         vk->views.canvas_fp16
+   vulkan_views_texture(unorm ? &vk->views.stack_canvas : &vk->views.canvas,
+         layout->canvas_dims, unorm ? VK_FORMAT_R8G8B8A8_UNORM : vk->views.canvas_fp16
          ? VK_FORMAT_R16G16B16A16_SFLOAT : vk->context->swapchain_format,
          &tex);
    /* As the frame set it, so what draws after keeps its mvp. */
@@ -13717,6 +14328,30 @@ static void vulkan_views_blend(vk_t *vk, const video_views_layout_t *layout,
    quad.sampler  = vk->samplers.nearest;
    quad.color    = RGBA16_WHITE;
    vulkan_draw_quad(vk, &quad);
+}
+
+static void vulkan_views_resolve_stack(vk_t *vk, unsigned dims)
+{
+   struct vk_texture tex;
+   struct retro_video_view whole;
+   video_views_rect_t rect;
+   VkViewport vp;
+   VkRect2D sci;
+   rect.pos           = 0;
+   rect.dims          = dims;
+   whole.x            = 0;
+   whole.y            = 0;
+   whole.width        = VIDEO_SCALE_W(dims);
+   whole.height       = VIDEO_SCALE_H(dims);
+   whole.screen       = 0;
+   whole.eye          = 0;
+   whole.aspect_ratio = 0.0f;
+   vulkan_views_texture(&vk->views.stack_canvas, dims,
+         VK_FORMAT_R8G8B8A8_UNORM, &tex);
+   vulkan_views_vp(&rect, &vp);
+   vulkan_views_sci(&rect, &sci);
+   vulkan_views_draw_stock(vk, &tex, &whole, &vp, &sci, &vk->mvp_no_rot,
+         vk->samplers.nearest, NULL);
 }
 
 /* Moves UI drawing into the UI layer, laid out at ui_dims: one eye's
@@ -15393,6 +16028,7 @@ static bool vulkan_windows_draw(vk_t *vk, video_frame_info_t *video_info)
 
    d.video_info        = video_info;
    d.direct            = vk->windows.direct;
+   d.main_output       = false;
    /* The views' mvp; the UI has set its own since */
    vk->mvp             = vk->windows.mvp;
    for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
@@ -16226,7 +16862,7 @@ static void vulkan_xr_draw_screen(vk_t *vk, unsigned s,
             vk->tracker.pipeline = VK_NULL_HANDLE;
             vulkan_views_draw_stock(vk, src, &v, &ivp, &sci, &vk->xr.mvp,
                   (vk->xr.nearest & (1u << in->screen))
-                  ? vk->samplers.nearest : vk->samplers.linear);
+                  ? vk->samplers.nearest : vk->samplers.linear, NULL);
          }
          else if (!new_frame && vulkan_filter_chain_replay_ready(ic))
          {
@@ -16950,8 +17586,6 @@ static bool vulkan_frame(void *data, const void *frame,
       uint64_t frame_count,
       unsigned pitch, const char *msg, video_frame_info_t *video_info)
 {
-   VkSemaphore wait_sems[VULKAN_MAX_SWAPCHAIN_IMAGES + 1];
-   VkPipelineStageFlags wait_stages[VULKAN_MAX_SWAPCHAIN_IMAGES + 1];
    int j, k;
    VkSubmitInfo submit_info;
 #ifdef HAVE_TEMPORAL_UPSCALER
@@ -16961,7 +17595,6 @@ static bool vulkan_frame(void *data, const void *frame,
    VkClearValue clear_color;
    VkRenderPassBeginInfo rp_info;
    VkCommandBufferBeginInfo begin_info;
-   VkSemaphore signal_semaphores[2 + RETRO_VIDEO_VIEWS_MAX];
 #ifdef HAVE_RECORD_VULKAN
    bool native_recording = false;
 #endif
@@ -17023,15 +17656,18 @@ static bool vulkan_frame(void *data, const void *frame,
    struct vk_descriptor_manager *manager;
    struct vk_buffer_chain *buff_chain_vbo;
    struct vk_buffer_chain *buff_chain_ubo;
-   vulkan_filter_chain_t *view_chains[RETRO_VIDEO_VIEWS_MAX];
-   video_views_rect_t view_rects[RETRO_VIDEO_VIEWS_MAX];
    unsigned nested                               =
       (vk->context->flags & VK_CTX_FLAG_SWAP_INTERVAL_EMULATION_LOCK) ? 1 : 0;
+   VkSemaphore *wait_sems                        = vk->submit_scratch[nested].wait_sems;
+   VkSemaphore *signal_semaphores                = vk->submit_scratch[nested].signal_sems;
+   VkPipelineStageFlags *wait_stages             = vk->submit_scratch[nested].wait_stages;
+   vulkan_filter_chain_t **view_chains           = vk->views.view_chains[nested];
+   video_views_rect_t *view_rects                = vk->views.view_rects[nested];
    vulkan_filter_chain_t **image_chains          =
       vk->views.image_chains[nested];
    video_views_rect_t *image_rects               =
       vk->views.image_rects[nested];
-   video_views_picks_t view_picks;
+   video_views_picks_t *view_picks               = &vk->views.picks[nested];
    vulkan_filter_chain_t **setup_chains          =
       vk->views.setup_chains[nested];
    int *setup_views                              =
@@ -17039,15 +17675,14 @@ static bool vulkan_frame(void *data, const void *frame,
    unsigned num_setup_chains, num_setup, c;
    /* The views copied out of the frame. */
    unsigned copy_views                           = 0;
-   /* A software frame's copy into texture_optimal, put off until the
-    * views are known: theirs come straight out of the same buffer */
-   struct vk_texture views_buf;
+   /* The frontend frame span, or a borrow of this slot's staging
+    * texture until the deferred upload below. */
+   struct vk_texture *views_buf                  = &vk->views.deferred_src[nested];
    unsigned views_buf_x                          = 0;
    unsigned views_buf_y                          = 0;
    bool views_pending                            = false;
    bool views_written                            = false;
    /* The frame's texture, when stock views draw straight from it. */
-   struct vk_texture views_src;
    struct vk_texture *views_direct_tex           = NULL;
    const video_views_map_t *views_map            = &video_info->views;
    /* Views drawn straight from it; the main window's views; views
@@ -17075,6 +17710,8 @@ static bool vulkan_frame(void *data, const void *frame,
    bool views_held                               = false;
    bool views                                    = false;
    bool views_blend                              = false;
+   bool views_stack                              = false;
+   bool views_unorm                              = false;
    bool views_per_eye                            = false;
    bool views_ui                                 = false;
    bool views_ui_menu                            = false;
@@ -17273,7 +17910,7 @@ static bool vulkan_frame(void *data, const void *frame,
       if (chain->blur_retired[j].image)
          vulkan_destroy_hdr_buffer(vk->context->device,
                &chain->blur_retired[j]);
-   for (j = 0; j < 2; j++)
+   for (j = 0; j < (int)ARRAY_SIZE(chain->view_retired); j++)
       if (chain->view_retired[j].image)
          vulkan_destroy_hdr_buffer(vk->context->device,
                &chain->view_retired[j]);
@@ -17283,6 +17920,11 @@ static bool vulkan_frame(void *data, const void *frame,
    {
       vkDestroyImageView(vk->context->device, chain->hw_level_view, NULL);
       chain->hw_level_view = VK_NULL_HANDLE;
+   }
+   if (chain->hw_unorm_view != VK_NULL_HANDLE)
+   {
+      vkDestroyImageView(vk->context->device, chain->hw_unorm_view, NULL);
+      chain->hw_unorm_view = VK_NULL_HANDLE;
    }
 
    vulkan_descriptor_manager_reset(vk->context->device, manager);
@@ -17374,7 +18016,7 @@ static bool vulkan_frame(void *data, const void *frame,
       views_pending = vulkan_views_write_wanted(vk, video_info);
       vulkan_frame_mem_upload(vk, chain, frame_index, frame_mem, dims,
             pitch, frame_mem_x, frame_mem_y,
-            views_pending ? &views_buf : NULL);
+            views_pending ? views_buf : NULL);
       views_buf_x          = frame_mem_x;
       views_buf_y          = frame_mem_y;
       vk->last_valid_index = frame_index;
@@ -17520,7 +18162,7 @@ static bool vulkan_frame(void *data, const void *frame,
                && vulkan_views_write_wanted(vk, video_info))
          {
             views_pending = true;
-            views_buf     = *source;
+            views_buf     = source;
             views_buf_x   = win_x;
             views_buf_y   = win_y;
          }
@@ -17656,14 +18298,29 @@ static bool vulkan_frame(void *data, const void *frame,
          && vk->views.canvas_fp16 != vk->views.fp16)
       vulkan_vv_target_drop(vk, &vk->views.canvas_target,
             &vk->views.canvas);
+pick_views:
+   if (     video_info->views.stack.count
+         && (!vk->views.compose_ready || vk->views.compose_failed))
+      video_driver_views_without_blends(video_info, video_info->dims);
+   vk->views.shaded_members = 0;
+   views_stack = vk->views.compose_ready && video_info->views.stack.count
+      && vulkan_views_has_stack(&video_info->views_layout);
+   views_unorm = views_stack && !vk->views.compose_direct;
    views_blend = video_info->views.num_views
       && video_info->views_layout.offscreen
-      && vk->pipelines.stereo_anaglyph && vk->pipelines.stereo_interlaced
-      && vulkan_vv_target_ensure(vk, &vk->views.canvas_target,
+      && vk->pipelines.stereo_anaglyph && vk->pipelines.stereo_interlaced;
+   if (views_unorm)
+   {
+      if (!vulkan_views_stack_canvas(vk, views_blend
+               ? video_info->views_layout.canvas_dims : vk->context->swapchain_dims))
+         goto pick_views;
+   }
+   else if (views_blend)
+      views_blend = vulkan_vv_target_ensure(vk, &vk->views.canvas_target,
             &vk->views.canvas, video_info->views_layout.canvas_dims)
-      && vk->views.canvas_fp16 == vk->views.fp16;
+         && vk->views.canvas_fp16 == vk->views.fp16;
    views_direct_ok = vulkan_views_direct_ok(vk, video_info);
-   memset(view_chains, 0, sizeof(view_chains));
+   memset(view_chains, 0, sizeof(vk->views.view_chains[nested]));
    views_placed        = vulkan_views_placed(video_info);
    views_images_placed = vulkan_views_images_placed(video_info);
    vk->views.image_stock = vulkan_vv_own_take(vk, &vk->views.own,
@@ -17674,11 +18331,20 @@ static bool vulkan_frame(void *data, const void *frame,
                                  : vk->context->swapchain_dims;
    views = views_map->num_views
       && vulkan_views_prepare(vk, video_info, views_all_areas, views_dims,
-            views_direct_ok, view_chains, view_rects, &view_picks,
+            views_direct_ok, view_chains, view_rects, view_picks,
             &views_stock);
+   if (views_stack && (vk->views.compose_failed
+            || (views && !vulkan_views_prepare_members(vk, video_info,
+                  view_chains, view_picks,
+                  views_direct_ok ? view_picks->stocked : 0,
+                  views_all_areas, views_dims, views_unorm))))
+   {
+      vulkan_views_compose_fail(vk);
+      goto pick_views;
+   }
    if (views)
       views_imaged = vulkan_vv_imaged(&video_info->views_layout,
-            &video_info->views, views_all_areas, views_dims, &view_picks,
+            &video_info->views, views_all_areas, views_dims, view_picks,
             image_chains, image_rects);
    views_images_chained = views_imaged;
    {
@@ -17688,7 +18354,7 @@ static bool vulkan_frame(void *data, const void *frame,
             views_shown |= 1u << i;
    }
    if (views && views_direct_ok)
-      views_direct = view_picks.stocked;
+      views_direct = view_picks->stocked;
 #ifdef HAVE_VIDEO_WINDOWS
    /* The screens' own windows' views are this frame's too, their stock
     * views straight from it */
@@ -17697,10 +18363,10 @@ static bool vulkan_frame(void *data, const void *frame,
             views_stock, views && views_direct_ok, view_chains, view_rects,
             &views_direct, image_chains, image_rects, &views_images_chained);
 #endif
-   views_images_wanted = (views ? view_picks.images_wanted : 0)
+   views_images_wanted = (views ? view_picks->images_wanted : 0)
       | vulkan_views_windows_images_wanted(vk, video_info);
    vulkan_views_own_settle(vk, &video_info->views,
-         (views ? view_picks.wanted : 0)
+         (views ? view_picks->wanted : 0)
          | vulkan_views_windows_wanted(vk, video_info), views_placed,
          views_images_wanted, views_images_placed);
    {
@@ -17802,7 +18468,7 @@ static bool vulkan_frame(void *data, const void *frame,
          && !vulkan_views_images(vk, chain, video_info, copy_views,
             /* Made from the source format, a converting upload can
              * write them */
-               views_pending ? views_buf.format
+               views_pending ? views_buf->format
                : vulkan_views_src_format(vk)))
       views = false;
    /* Views that would be copied out of the frame come straight out of
@@ -17813,7 +18479,7 @@ static bool vulkan_frame(void *data, const void *frame,
       bool upload;
       views_written = views && views_copy
          && vulkan_views_write(vk, chain, video_info, copy_views,
-               &views_buf, views_buf_x, views_buf_y);
+               views_buf, views_buf_x, views_buf_y);
       if (views_written)
       {
          vk->views.copied     = copy_views;
@@ -17827,7 +18493,7 @@ static bool vulkan_frame(void *data, const void *frame,
 #endif
       if (upload)
          vulkan_copy_staging_to_dynamic(vk, vk->cmd,
-               &chain->texture_optimal, &views_buf,
+               &chain->texture_optimal, views_buf,
                views_buf_x, views_buf_y);
    }
    /* A repeat needs every view it draws copied by an earlier frame. */
@@ -17874,6 +18540,8 @@ static bool vulkan_frame(void *data, const void *frame,
    views_in_place   = views && views_in_place;
    views_copy       = views && views_copy;
    views_blend      = views && views_blend;
+   views_stack      = views && views_stack;
+   views_unorm      = views && views_unorm;
    vk->views.active = views;
    /* With no map: whether one would be drawn whole. A repeat before its
     * views were copied keeps the last answer. */
@@ -17889,7 +18557,7 @@ static bool vulkan_frame(void *data, const void *frame,
     * does, and so does a frame with a translucent placement, to blend
     * on SDR values. The anaglyph and interlaced blends read their
     * canvas. */
-   views_hdr_stock = views && !views_imaged
+   views_hdr_stock = views && !views_imaged && !views_stack
       && vulkan_views_stock_encodes(vk, views_shown, views_direct,
             views_blend, vulkan_views_translucent(&video_info->views_layout));
    if (views_hdr_stock)
@@ -18208,12 +18876,11 @@ static bool vulkan_frame(void *data, const void *frame,
 #endif
       if (views_direct)
       {
-         memset(&views_src, 0, sizeof(views_src));
-         views_src.image  = VK_NULL_HANDLE;
-         views_src.view   = input.view;
-         views_src.layout = input.layout;
-         views_src.dims   = input.dims;
-         views_direct_tex = &views_src;
+         views_direct_tex = &vk->views.direct_src[nested];
+         memset(views_direct_tex, 0, sizeof(*views_direct_tex));
+         views_direct_tex->view   = input.view;
+         views_direct_tex->layout = input.layout;
+         views_direct_tex->dims   = input.dims;
          if (!vk->views.direct_seen)
          {
             vk->views.direct_seen = true;
@@ -18313,6 +18980,8 @@ static bool vulkan_frame(void *data, const void *frame,
       vulkan_views_image_offscreen(vk, &video_info->views, image_chains,
             image_rects, views_images_chained);
    }
+   vulkan_views_shade_members(vk, video_info, view_chains,
+         view_picks, views_stack);
 
 #if defined(HAVE_MENU)
    vulkan_menu_upload(vk, frame_index);
@@ -18334,9 +19003,10 @@ static bool vulkan_frame(void *data, const void *frame,
 #ifdef VULKAN_HDR_SWAPCHAIN
    vk->views.encoded = views ? vulkan_views_encoded(vk, filter_chain) : 0;
 #endif
-   if (views_blend)
-      vulkan_views_canvas(vk, video_info, view_chains, &view_picks,
-            views_direct_tex);
+   if (views_blend || views_unorm)
+      vulkan_views_canvas(vk, video_info, view_chains, view_picks,
+            views_direct_tex, views_all_areas, views_dims, views_stack,
+            views_unorm);
 
    /* As the main thread laid the UI out, also in a frame drawn whole:
     * it lays out later frames whole once it reads the fallback. */
@@ -18389,6 +19059,8 @@ static bool vulkan_frame(void *data, const void *frame,
                &vk->views.canvas);
       if (!ui_layer_dims)
          vulkan_vv_target_drop(vk, &vk->views.ui_target, &vk->views.ui);
+      if (!views_unorm && vk->views.stack_target.made)
+         vulkan_vv_target_drop(vk, &vk->views.stack_target, &vk->views.stack_canvas);
    }
 
 #ifdef HAVE_SHADERPIPELINE
@@ -18423,7 +19095,7 @@ static bool vulkan_frame(void *data, const void *frame,
       clear_color.color.float32[0]     = 0.0f;
       clear_color.color.float32[1]     = 0.0f;
       clear_color.color.float32[2]     = 0.0f;
-      clear_color.color.float32[3]     = 0.0f;
+      clear_color.color.float32[3]     = views_stack ? 1.0f : 0.0f;
 
       /* Begin render pass and set up viewport */
       vkCmdBeginRenderPass(vk->cmd, &rp_info, VK_SUBPASS_CONTENTS_INLINE);
@@ -18440,9 +19112,11 @@ static bool vulkan_frame(void *data, const void *frame,
 #endif
       if (views_blend)
          vulkan_views_blend(vk, &video_info->views_layout,
-               video_info->dims);
+               video_info->dims, views_unorm);
+      else if (views_unorm)
+         vulkan_views_resolve_stack(vk, views_dims);
       else if (views)
-         vulkan_views_draw(vk, video_info, view_chains, &view_picks,
+         vulkan_views_draw(vk, video_info, view_chains, view_picks,
                !video_info->views_layout.offscreen,
                vk->context->swapchain_dims, views_direct_tex);
       else

@@ -14,7 +14,8 @@ shared = (root / 'gfx/video_views_draw.h').read_text()
 def function(source, name):
     masked = re.sub(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"',
                     lambda m: ' ' * len(m[0]), source, flags=re.S)
-    match = re.search(r'static (?:bool|void|int|unsigned|VkRenderPass|VkPipeline) '
+    match = re.search(r'(?:static )?(?:VIDEO_NOINLINE )?'
+                      r'(?:bool|void|int|unsigned|VkFormat|VkRenderPass|VkPipeline|vulkan_filter_chain_t \*) *'
                       + re.escape(name)
                       + r'\([^;]*?\)\s*\{', masked)
     if not match:
@@ -33,6 +34,8 @@ parts = [function(driver, name) for name in
           'vulkan_views_make',
           'vulkan_views_hdr_direct', 'vulkan_views_preset_hdr',
           'vulkan_views_fp16_update', 'vulkan_views_chain_target',
+          'vulkan_views_allowed', 'vulkan_views_publish',
+          'vulkan_views_compose_fail', 'vulkan_views_compose_reset',
           'vulkan_views_hdr_semantics', 'vulkan_hdr_pipelines_make',
           'vulkan_target_render_pass', 'vulkan_views_target_make',
           'vulkan_views_target_pass', 'vulkan_views_target_premult',
@@ -57,6 +60,15 @@ for name in ('VV_FN', 'VV_DRV', 'VV_CHAIN', 'VV_PER_SCREEN',
     parts.append(match[0])
 parts.append(function(shared, 'VV_FN(target_ensure)'))
 parts.append(function(shared, 'VV_FN(target_drop)'))
+parts.append(function(driver, 'vulkan_views_stack_canvas'))
+parts.append(function(driver, 'vulkan_views_placement_chain'))
+parts.append(function(driver, 'vulkan_srgb_to_unorm'))
+parts.append(function(driver, 'vulkan_hw_unorm_view'))
+parts.append(function(driver, 'vulkan_views_prepare_members'))
+frontend = (root / 'gfx/video_driver.c').read_text()
+for name in ('video_driver_views_layout_params', 'video_driver_views_layout',
+             'video_driver_views_without_blends'):
+    parts.append(function(frontend, name))
 parts.append(function(driver, 'vulkan_window_image_ensure'))
 parts.append(function(driver, 'vulkan_views_vp'))
 parts.append(function(driver, 'vulkan_views_sci'))
@@ -75,7 +87,6 @@ parts.append(function(driver, 'vulkan_xr_stock_screens'))
 parts.append(function(driver, 'vulkan_xr_draw'))
 parts.append(function(driver, 'vulkan_xr_pick_format'))
 parts.append(function(driver, 'vulkan_window_repeat'))
-parts.append(function(driver, 'vulkan_views_allowed'))
 parts.append(function(driver, 'vulkan_views_stock'))
 parts.append(function(driver, 'vulkan_views_direct_ok'))
 parts.append(function(driver, 'vulkan_views_hdr_drawable'))
@@ -96,7 +107,8 @@ for name in ('own_of', 'own_built', 'image_own_of', 'image_built',
              'xr_own_settle'):
     parts.append(function(shared, 'VV_FN(' + name + ')'))
 for name in ('vulkan_views_own_writes_hdr',
-             'vulkan_views_own_fail', 'vulkan_views_own_retarget',
+             'vulkan_views_own_fail', 'vulkan_views_warm_compose',
+             'vulkan_views_own_retarget',
              'vulkan_xr_own_take', 'vulkan_xr_own_settle'):
     parts.append(function(driver, name))
 # The test's stock_rect_hdr_frag stands in for the shader the maker holds

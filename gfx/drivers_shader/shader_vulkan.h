@@ -215,6 +215,10 @@ void vulkan_filter_chain_set_frame_direction(vulkan_filter_chain_t *chain,
 bool vulkan_filter_chain_set_final_target(vulkan_filter_chain_t *chain,
       VkRenderPass render_pass);
 
+/* Select an already built target without creating a pipeline. */
+bool vulkan_filter_chain_use_final_target(vulkan_filter_chain_t *chain,
+      VkRenderPass render_pass);
+
 /* The final pass's pipelines for other targets destroyed, before their
  * render passes are: nothing in flight may still use them */
 void vulkan_filter_chain_forget_final_targets(vulkan_filter_chain_t *chain);
