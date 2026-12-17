@@ -77,7 +77,7 @@ static bool media_archive_images(struct menu_state *menu_st, const char *path,
    {
       if (!menu_entries_append(list, names->elems[i].data, "", MENU_ENUM_LABEL_FILE_BROWSER_IMAGE_OPEN_WITH_VIEWER,
                FILE_TYPE_IMAGEVIEWER, 0, 0, NULL)) goto done;
-      if (!menu_entries_append(list, i ? "tail.txt" : "clip.webm", "",
+      if (!menu_entries_append(list, i ? "broken.jpg" : "clip.webm", "",
                MSG_UNKNOWN, i ? FILE_TYPE_PLAIN : FILE_TYPE_MOVIE, 0, 0, NULL)) goto done;
    }
    if (!menu_entries_append(list, "..", "", MENU_ENUM_LABEL_PARENT_DIRECTORY,
@@ -126,6 +126,44 @@ static bool media_archive_images(struct menu_state *menu_st, const char *path,
             menu_st->selection_ptr != 2 ||
             !media_archive_wait(menu_st, draw, picture, second, -1, &again))
       { printf("FAIL: wheel down did not restore the second picture\n"); goto done; }
+   }
+   /* The CI fixture also contains a damaged JPEG. Visit it from each
+    * neighbor, let decoding settle, then require the exact good pixels. */
+   if (getenv("MEDIA_TEST_DAMAGED_IMAGE"))
+   {
+      if (!string_list_find_elem(names, "broken.jpg"))
+      { printf("FAIL: missing damaged JPEG fixture\n"); goto done; }
+      list->list[3].type = FILE_TYPE_IMAGEVIEWER;
+      for (i = 0; i < 2; i++)
+      {
+         enum menu_action action = i ? MENU_ACTION_UP : MENU_ACTION_DOWN;
+         size_t neighbor = i ? 2 : 0;
+         unsigned tick;
+         MENU_ENTRY_INITIALIZE(entry);
+         menu_entry_get(&entry, 0, menu_st->selection_ptr, NULL, true);
+         menu_st->driver_ctx->entry_action(menu_st->userdata, &entry,
+               menu_st->selection_ptr, action);
+         if (menu_st->selection_ptr != 3)
+         { printf("FAIL: damaged JPEG was not selected\n"); goto done; }
+         for (tick = 0; tick < 200; tick++)
+         {
+            uint32_t pixels;
+            task_queue_check();
+            draw(menu_st);
+            pixels = picture(menu_st);
+            if (tick >= 190 && pixels != 0 && pixels != UINT32_MAX)
+            { printf("FAIL: damaged JPEG retained artwork\n"); goto done; }
+            retro_sleep(1);
+         }
+         MENU_ENTRY_INITIALIZE(entry);
+         menu_entry_get(&entry, 0, 3, NULL, true);
+         menu_st->driver_ctx->entry_action(menu_st->userdata, &entry, 3, action);
+         if (menu_st->selection_ptr != neighbor ||
+               !media_archive_wait(menu_st, draw, picture, i ? second : first, -1, &again))
+         { printf("FAIL: picture did not recover after damaged JPEG\n"); goto done; }
+      }
+      list->list[3].type = FILE_TYPE_PLAIN;
+      printf("ok: damaged ZIP image clears and both neighbors recover\n");
    }
    /* Leave just the displayed picture eligible and try both boundaries. */
    list->list[0].type = FILE_TYPE_PLAIN;

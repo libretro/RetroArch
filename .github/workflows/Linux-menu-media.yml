@@ -79,9 +79,9 @@ jobs:
         run: |
           ffmpeg -v error -y -f lavfi -i color=c=orange:s=64x64 -frames:v 1 -threads 1 "$RUNNER_TEMP/zip-first.jpg"
           ffmpeg -v error -y -f lavfi -i color=c=cyan:s=64x64 -frames:v 1 -threads 1 "$RUNNER_TEMP/zip-next.jpg"
-          python3 -c "import zipfile,os; from pathlib import Path; p=Path(os.environ['RUNNER_TEMP']); z=zipfile.ZipFile(p/'images.zip','w'); z.write(p/'zip-first.jpg','01-first.jpg',compress_type=zipfile.ZIP_DEFLATED); z.write(p/'zip-next.jpg','nested/02-next.jpg',compress_type=zipfile.ZIP_STORED); z.write(p/'zip-first.jpg','nested/03-last.jpg',compress_type=zipfile.ZIP_DEFLATED); z.writestr('notes.txt','not an image'); z.close()"
+          python3 -c "import zipfile,os; from pathlib import Path; p=Path(os.environ['RUNNER_TEMP']); z=zipfile.ZipFile(p/'images.zip','w'); z.write(p/'zip-first.jpg','01-first.jpg',compress_type=zipfile.ZIP_DEFLATED); z.write(p/'zip-next.jpg','nested/02-next.jpg',compress_type=zipfile.ZIP_STORED); z.write(p/'zip-first.jpg','nested/03-last.jpg',compress_type=zipfile.ZIP_DEFLATED); z.writestr('broken.jpg',b'invalid JPEG'); z.writestr('notes.txt','not an image'); z.close()"
           for driver in rgui materialui xmb ozone pix16; do
-            MEDIA_TEST_ARCHIVE_IMAGES=1 python3 samples/menu/rgui_media/run.py --c89 --driver "$driver" "$RUNNER_TEMP/images.zip"
+            MEDIA_TEST_DAMAGED_IMAGE=1 MEDIA_TEST_ARCHIVE_IMAGES=1 python3 samples/menu/rgui_media/run.py --c89 --driver "$driver" "$RUNNER_TEMP/images.zip"
           done
       - name: External ZIP member retains next and previous images
         run: MEDIA_TEST_EXTERNAL_ARCHIVE=1 python3 samples/menu/rgui_media/run.py --c89 --external --driver pix16 "$RUNNER_TEMP/images.zip#nested/02-next.jpg"
