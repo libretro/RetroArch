@@ -5799,12 +5799,19 @@ static void test_images_get(void)
    CHECK(!images_test_get(&buf, 2, 48, 32,
             RETRO_VIDEO_SCREEN_FORMAT_ARGB8888));
    CHECK(images_test_untouched_buf(&buf));
-   CHECK(!images_test_get(&buf, 2, 513, 32, RETRO_PIXEL_FORMAT_XRGB8888));
+   CHECK(!images_test_get(&buf, 2, VIDEO_VIEWS_IMAGE_MAX + 1, 32,
+            RETRO_PIXEL_FORMAT_XRGB8888));
+   CHECK(images_test_untouched_buf(&buf));
+   CHECK(!images_test_get(&buf, 2, 32, VIDEO_VIEWS_IMAGE_MAX + 1,
+            RETRO_PIXEL_FORMAT_XRGB8888));
    CHECK(images_test_untouched_buf(&buf));
    CHECK(!images_test_get(&buf, 2, 48, 0, RETRO_PIXEL_FORMAT_XRGB8888));
    CHECK(images_test_untouched_buf(&buf));
    CHECK(!images_test_get(&buf, 8, 48, 32, RETRO_PIXEL_FORMAT_XRGB8888));
    CHECK(images_test_untouched_buf(&buf));
+   CHECK(images_test_get(&buf, 2, VIDEO_VIEWS_IMAGE_MAX, 2,
+            RETRO_PIXEL_FORMAT_XRGB8888));
+   CHECK(buf.data && buf.pitch == VIDEO_VIEWS_IMAGE_MAX * sizeof(uint32_t));
    window_test_driver.views_images     = false;
    video_state_get_ptr()->views_images = false;
    CHECK(!images_test_get(&buf, 2, 48, 32, RETRO_PIXEL_FORMAT_XRGB8888));

@@ -3091,7 +3091,8 @@ static struct vk_texture vulkan_create_texture(vk_t *vk,
                struct vk_texture tmp                = vulkan_create_texture(vk, NULL,
                      width, height, format, initial, NULL, VULKAN_TEXTURE_STAGING);
 
-               if (!(keep = vulkan_upload_batch_reserve(vk, &staging)))
+               if (     tmp.buffer == VK_NULL_HANDLE
+                     || !(keep = vulkan_upload_batch_reserve(vk, &staging)))
                {
                   /* Nothing recorded the upload: an image left
                    * undefined is no texture to hand out */
