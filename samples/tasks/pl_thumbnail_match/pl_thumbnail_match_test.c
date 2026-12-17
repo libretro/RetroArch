@@ -1787,9 +1787,13 @@ static void lane_download_note(void)
 
    gfx_thumbnail_results_set_other_regions(true);
    gfx_thumbnail_results_open("/p/dl.lpl");
+   oom_hits = 0;
+   oom_size = sizeof(struct gtm_pool) + GTM_POOL_BLOCK;
    CHECK(task_pl_thumbnail_match_note_download("/p/dl.lpl", "/roms/t.nes",
          "Tetris (USA)", SYS, GFX_THUMBNAIL_RESULT_BOXARTS, "Tetris.png",
          false, true), "Tetris.png fits Tetris (USA)");
+   oom_size = 0;
+   CHECK(!oom_hits, "single download skips the directory string pool");
    CHECK(string_is_equal(find_box("/roms/t.nes", "Tetris (USA)", SYS),
          "Tetris.png"), "shown at once");
    CHECK(!task_pl_thumbnail_match_note_download("/p/dl.lpl",

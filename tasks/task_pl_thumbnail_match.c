@@ -1899,7 +1899,6 @@ bool task_push_pl_thumbnail_match(const playlist_config_t *playlist_config,
          dir_database, flags, 0, cores, core_count, lend, NULL);
 }
 
-/* An index of one name, so the whole finalize is a few tiny steps. */
 bool task_pl_thumbnail_match_note_download(const char *playlist_path,
       const char *content_path, const char *label, const char *system,
       unsigned type, const char *file_name, bool allow_non_png,
@@ -1910,9 +1909,6 @@ bool task_pl_thumbnail_match_note_download(const char *playlist_path,
    const char *queries[2];
    const char *name;
    const char *match;
-   const char *found = NULL;
-   bool noted        = false;
-   gfx_thumbnail_match_index_t *index;
 
    if (     string_is_empty(content_path)
          || other_regions != gfx_thumbnail_results_other_regions()
@@ -1924,21 +1920,12 @@ bool task_pl_thumbnail_match_note_download(const char *playlist_path,
    /* The folder match may have picked a closer name the menu shows */
    match = gfx_thumbnail_results_lookup(content_path, name, system, type,
          allow_non_png);
-   if (     (match && gfx_thumbnail_name_allowed(match, allow_non_png))
-         || !(index = gfx_thumbnail_match_index_new()))
+   if (match && gfx_thumbnail_name_allowed(match, allow_non_png))
       return false;
    queries[0] = name;
    queries[1] = stem;
-   if (gfx_thumbnail_match_index_add(index, file_name))
-   {
-      gfx_thumbnail_match_index_finalize(index);
-      if (     gfx_thumbnail_match_find_first(index, queries, name == stem ? 1 : 2,
-                  other_regions, &found)
-               == GFX_THUMBNAIL_MATCH_FOUND
-            && found)
-         noted = gfx_thumbnail_results_note(playlist_path, content_path,
-               name, system, type, found);
-   }
-   gfx_thumbnail_match_index_free(index);
-   return noted;
+   return gfx_thumbnail_match_single(file_name, queries,
+            name == stem ? 1 : 2, other_regions)
+         && gfx_thumbnail_results_note(playlist_path, content_path,
+               name, system, type, file_name);
 }

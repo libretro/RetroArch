@@ -100,6 +100,11 @@ enum gfx_thumbnail_match_status gfx_thumbnail_match_find_first(
       const gfx_thumbnail_match_index_t *idx, const char * const *queries,
       size_t num_queries, bool other_regions, const char **out);
 
+/* Like find_first with a single candidate. All strings are borrowed
+ * for this call only. */
+bool gfx_thumbnail_match_single(const char *name, const char * const *queries,
+      size_t num_queries, bool other_regions);
+
 /* find_first's queries, each parsed once for any number of finds: a
  * string equal to an earlier one is not parsed or searched again. The
  * strings are borrowed until the next _set. false on OOM. */

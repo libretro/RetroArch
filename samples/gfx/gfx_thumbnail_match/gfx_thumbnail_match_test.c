@@ -304,6 +304,47 @@ static void expect(const gfx_thumbnail_match_index_t *idx,
    }
 }
 
+static void test_single(void)
+{
+   static const char *const names[] = {
+      "Tetris.png", "Tetris (Japan).jpg", "Tetris (USA) (Tengen) (Unl).png",
+      "Fight, The (Europe).png", "A_B.png", "readme.txt", ".png" };
+   static const char *const labels[] = {
+      "Tetris (USA)", "Tetris (Japan)", "The Fight", "A&B", "Other" };
+   size_t i, j;
+   for (i = 0; i < sizeof(names) / sizeof(*names); i++)
+   {
+      gfx_thumbnail_match_index_t *idx = gfx_thumbnail_match_index_new();
+      if (!idx || !gfx_thumbnail_match_index_add(idx, names[i]))
+      {
+         gfx_thumbnail_match_index_free(idx);
+         failures++;
+         return;
+      }
+      gfx_thumbnail_match_index_finalize(idx);
+      for (j = 0; j < sizeof(labels) / sizeof(*labels); j++)
+      {
+         const char *queries[2];
+         unsigned mode;
+         queries[0] = "Unrelated";
+         queries[1] = labels[j];
+         for (mode = 0; mode < 2; mode++)
+         {
+            bool expected = gfx_thumbnail_match_find_first(idx, queries, 2,
+                  mode != 0, NULL) == GFX_THUMBNAIL_MATCH_FOUND;
+            if (gfx_thumbnail_match_single(names[i], queries, 2,
+                     mode != 0) != expected)
+            {
+               printf("[FAIL] single %s against %s mode %u\n",
+                     names[i], labels[j], mode);
+               failures++;
+            }
+         }
+      }
+      gfx_thumbnail_match_index_free(idx);
+   }
+}
+
 static void test_api(void)
 {
    static const char *const names[] = {
@@ -989,6 +1030,7 @@ int main(int argc, char **argv)
    test_parser();
    test_fold();
    test_api();
+   test_single();
    test_api_regions();
    test_sort();
    test_finalize_steps();

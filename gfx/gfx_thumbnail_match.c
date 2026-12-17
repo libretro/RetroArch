@@ -1246,6 +1246,20 @@ static bool gtm_names_grow(gfx_thumbnail_match_index_t *idx)
    return true;
 }
 
+static void gtm_record_metadata(struct gtm_rec *r, const struct gtm_parse *p,
+      size_t stem_len, int ext, unsigned types)
+{
+   r->region    = p->region;
+   r->stem_len  = (uint16_t)stem_len;
+   r->tlen      = (uint16_t)p->tlen;
+   r->ltlen     = (uint16_t)p->ltlen;
+   r->rev       = (uint16_t)p->rev;
+   r->disc      = (uint8_t)p->disc;
+   r->ext_types = (uint8_t)(ext | (types << 4));
+   r->flags     = (uint8_t)p->flags;
+   r->ntags     = (uint8_t)(p->ntags > 255 ? 255 : p->ntags);
+}
+
 bool gfx_thumbnail_match_index_add_types(gfx_thumbnail_match_index_t *idx,
       const char *name, unsigned types)
 {
@@ -1291,15 +1305,7 @@ bool gfx_thumbnail_match_index_add_types(gfx_thumbnail_match_index_t *idx,
          || !(r->ident = p->ident_len
             ? gtm_pool_add(idx, p->ident, p->ident_len) : ""))
       return false;
-   r->region    = p->region;
-   r->stem_len  = (uint16_t)stem_len;
-   r->tlen      = (uint16_t)p->tlen;
-   r->ltlen     = (uint16_t)p->ltlen;
-   r->rev       = (uint16_t)p->rev;
-   r->disc      = (uint8_t)p->disc;
-   r->ext_types = (uint8_t)(ext | (types << 4));
-   r->flags     = (uint8_t)p->flags;
-   r->ntags     = (uint8_t)(p->ntags > 255 ? 255 : p->ntags);
+   gtm_record_metadata(r, p, stem_len, ext, types);
    *slot        = (uint32_t)(++idx->count);
    idx->types  |= types;
    return true;
@@ -2070,4 +2076,40 @@ enum gfx_thumbnail_match_status gfx_thumbnail_match_find_first(
             GFX_THUMBNAIL_MATCH_ALL_TYPES, out);
    free(q.parses);
    return st;
+}
+
+bool gfx_thumbnail_match_single(const char *name, const char * const *queries,
+      size_t num_queries, bool other_regions)
+{
+   gfx_thumbnail_match_index_t idx = {0};
+   struct gtm_rec rec;
+   const struct gtm_rec *loose = &rec;
+   struct gtm_parse *p;
+   size_t stem_len = 0;
+   bool matched;
+   int ext;
+   if (!name || !queries || !num_queries)
+      return false;
+   ext = gtm_ext(name, strlen(name), &stem_len);
+   if (ext < 0 || !stem_len || stem_len >= GTM_NAME_MAX
+         || !(p = (struct gtm_parse*)malloc(sizeof(*p))))
+      return false;
+
+   /* Both sort orders contain just this record. Borrow its strings
+    * until the synchronous lookup returns. */
+   gtm_parse_stem(p, name, stem_len);
+   gtm_record_metadata(&rec, p, stem_len, ext, 1);
+   rec.name      = name;
+   rec.key       = p->key;
+   rec.loose     = p->loose;
+   rec.ident     = p->ident;
+   idx.recs      = &rec;
+   idx.by_loose  = &loose;
+   idx.count     = 1;
+   idx.types     = 1;
+   idx.finalized = true;
+   matched = gfx_thumbnail_match_find_first(&idx, queries, num_queries,
+         other_regions, NULL) == GFX_THUMBNAIL_MATCH_FOUND;
+   free(p);
+   return matched;
 }
