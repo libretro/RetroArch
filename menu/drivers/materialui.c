@@ -822,6 +822,9 @@ typedef struct materialui_handle
     * pass then keeps the user's scroll position instead of re-deriving it
     * from the selection. */
    bool preserve_scroll_on_compute;
+   bool restore_reset_scroll;
+   enum msg_hash_enums reset_setting;
+   float reset_scroll_y;
    bool pointer_blocked;
    bool pointer_outside_list;
    bool ignore_launch_press;
@@ -5414,7 +5417,14 @@ static void materialui_render(void *data,
          materialui_compute_entries_box(mui, mui->media.settings_open
                ? VIDEO_SCALE_PACK(dims_w - dims_w / 4, dims_h) : dims, header_height);
 
-      if (preserve)
+      if (mui->restore_reset_scroll)
+      {
+         float limit = materialui_get_scroll_y_max(mui, dims_h, header_height);
+         mui->scroll_y = materialui_clamp_scroll(mui->reset_scroll_y, limit);
+         mui->restore_reset_scroll = false;
+         mui->preserve_scroll_on_compute = false;
+      }
+      else if (preserve)
       {
          /* Nothing was added, removed or reordered - only geometry
           * changed - so restore the same view rather than jumping. */
@@ -11191,6 +11201,7 @@ static void *materialui_init(void **userdata, bool video_is_threaded)
    materialui_clear_touch_feedback(mui);
    mui->transition_alpha                  = 1.0f;
    mui->transition_x_offset               = 0.0f;
+   mui->reset_setting                     = MSG_UNKNOWN;
    mui->last_stack_size                   = 1;
 
    mui->scroll_animation_selection        = 0;
@@ -11931,6 +11942,16 @@ static void materialui_populate_entries(void *data, const char *path,
     * FILE_TYPE_RPL_ENTRY type */
    rows  = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
    first = rows && rows->size ? &rows->list[0] : NULL;
+   /* A video reset can rebuild the same settings list a frame after
+    * context_reset. Only restore the offset for the tapped setting. */
+   mui->restore_reset_scroll = false;
+   if (mui->reset_setting != MSG_UNKNOWN && rows && menu_st->selection_ptr < rows->size)
+   {
+      const menu_file_list_cbs_t *item = (const menu_file_list_cbs_t*)
+            rows->list[menu_st->selection_ptr].actiondata;
+      mui->restore_reset_scroll = item && item->enum_idx == mui->reset_setting;
+   }
+   mui->reset_setting = MSG_UNKNOWN;
    first_type = first ? first->type : 0;
    mui->playlist = ((mui->flags & MUI_FLAG_IS_PLAYLIST)
          && first && first_type == FILE_TYPE_RPL_ENTRY)
@@ -12082,6 +12103,7 @@ static void materialui_context_reset(void *data, bool is_threaded)
       return;
 
    materialui_layout(mui, menu_st, p_disp, settings, is_threaded);
+   mui->restore_reset_scroll = mui->reset_setting != MSG_UNKNOWN;
    materialui_context_bg_destroy(mui);
    materialui_context_reset_textures(mui, settings->paths.directory_assets);
 
@@ -13559,7 +13581,15 @@ static int materialui_pointer_up(void *userdata,
                /* Pointer input is valid - perform action */
                if (gesture == MENU_INPUT_GESTURE_TAP)
                {
-                  /* A 'tap' always produces a menu action */
+                  const menu_file_list_cbs_t *item = (const menu_file_list_cbs_t*)
+                        rows->list[ptr].actiondata;
+                  mui->reset_setting = MSG_UNKNOWN;
+                  if (item && item->setting && item->setting->type == ST_BOOL
+                        && item->setting->cmd_trigger_idx == CMD_EVENT_REINIT)
+                  {
+                     mui->reset_setting = item->enum_idx;
+                     mui->reset_scroll_y = mui->scroll_y;
+                  }
 
                   /* If current 'pointer' item is not active,
                    * activate it immediately */
