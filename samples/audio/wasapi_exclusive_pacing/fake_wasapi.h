@@ -272,6 +272,7 @@ typedef struct
    unsigned periods;            /* device periods elapsed since Start */
    unsigned periods_unanswered; /* of those, with no buffer released for them */
    unsigned clock_requests;
+   unsigned size_queries;
    unsigned buffers_released;   /* ReleaseBuffer calls */
    unsigned frames_consumed;    /* frames the device took from released buffers */
    unsigned period_frames;      /* the exclusive period, frames */

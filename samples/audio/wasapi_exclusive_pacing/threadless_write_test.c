@@ -181,7 +181,7 @@ static int playback_lifecycle(bool exclusive)
    if (!w)
       return 0;
    fake_device_stats(&stats);
-   passed = !stats.clock_requests && rate == 48000 && audio_wasapi.alive(w) &&
+   passed = stats.size_queries == 1 && !stats.clock_requests && rate == 48000 && audio_wasapi.alive(w) &&
          !!(w->flags & WASAPI_FLG_EXCLUSIVE) == exclusive &&
          (exclusive || w->ring.capacity == 256 * w->frame_size);
    audio_wasapi.free(w);

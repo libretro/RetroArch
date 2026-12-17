@@ -239,14 +239,16 @@ int main(void)
       bool float_fmt      = false;
       unsigned rate       = 48000;
       unsigned channels   = 0;
+      UINT32 endpoint_frames;
       DWORD flags         = 0;
       IAudioClient *client;
 
       fake_device_configure_mix_channels(2);
       client = wasapi_init_client((IMMDevice*)mmdevice_init_device(NULL, 1),
-            &exclusive, &float_fmt, &rate, 64, 1, AUDIO_LAYOUT_STEREO, NULL, NULL);
+            &exclusive, &float_fmt, &rate, 64, 1, AUDIO_LAYOUT_STEREO, NULL, NULL, &endpoint_frames);
       fake_device_opened(&channels, &flags);
       CHECK(client != NULL, "a stereo endpoint opens for the microphone", client != NULL, 1);
+      CHECK(endpoint_frames > 0, "capture capacity returned in frames", endpoint_frames, 1);
       CHECK(!exclusive, "in shared mode", exclusive, 0);
       CHECK(channels == 1, "as a mono stream", channels, 1);
       CHECK(flags & AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, "the engine converts", flags, 0);
@@ -259,7 +261,7 @@ int main(void)
       exclusive = false;
       rate      = 32730;
       client    = wasapi_init_client((IMMDevice*)mmdevice_init_device(NULL, 1),
-            &exclusive, &float_fmt, &rate, 64, 1, AUDIO_LAYOUT_STEREO, NULL, NULL);
+            &exclusive, &float_fmt, &rate, 64, 1, AUDIO_LAYOUT_STEREO, NULL, NULL, &endpoint_frames);
       fake_device_opened(&channels, &flags);
       CHECK(client != NULL && !exclusive, "at 32730 Hz it opens shared too", exclusive, 0);
       CHECK(flags & AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, "with the engine converting", flags, 0);

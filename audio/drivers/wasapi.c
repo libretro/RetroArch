@@ -1097,7 +1097,8 @@ error:
 
 static IAudioClient *wasapi_init_client(IMMDevice *device, bool *exclusive,
       bool *float_fmt, unsigned *rate, unsigned latency, unsigned channels,
-      uint32_t layout, uint32_t *layout_out, unsigned *engine_period)
+      uint32_t layout, uint32_t *layout_out, unsigned *engine_period,
+      UINT32 *endpoint_frames)
 {
    HRESULT hr;
    IAudioClient *client;
@@ -1107,6 +1108,7 @@ static IAudioClient *wasapi_init_client(IMMDevice *device, bool *exclusive,
    REFERENCE_TIME stream_latency    = 0;
    UINT32 buffer_length             = 0;
 
+   *endpoint_frames = 0;
    if (*exclusive)
    {
       client = wasapi_init_client_ex(device, float_fmt, rate, latency, channels, layout, layout_out);
@@ -1133,7 +1135,7 @@ static IAudioClient *wasapi_init_client(IMMDevice *device, bool *exclusive,
    if (!client)
       return NULL;
 
-   /* Remaining calls are for logging purposes. */
+   /* Record endpoint capacity for the caller alongside startup diagnostics. */
 
    hr = _IAudioClient_GetDevicePeriod(client, &device_period, &device_period_min);
    if (SUCCEEDED(hr))
@@ -1160,6 +1162,7 @@ static IAudioClient *wasapi_init_client(IMMDevice *device, bool *exclusive,
    {
       size_t num_samples = buffer_length * channels;
       size_t num_bytes = num_samples * (*float_fmt ? sizeof(float) : sizeof(int16_t));
+      *endpoint_frames = buffer_length;
       RARCH_DBG("[WASAPI] Endpoint buffer size is %u frames (%u samples, %u bytes, %.1f ms).\n",
             buffer_length, num_samples, num_bytes, (float)buffer_length * 1000.0 / *rate);
    }
@@ -1627,15 +1630,14 @@ static void *wasapi_microphone_open_mic(void *driver_context, const char *device
 
    mic->client = wasapi_init_client(mic->device,
       &mic->exclusive, &float_format, &rate, latency, 1,
-      AUDIO_LAYOUT_STEREO, NULL, NULL);
+      AUDIO_LAYOUT_STEREO, NULL, NULL, &frame_count);
    if (!mic->client)
    {
       RARCH_ERR("[WASAPI mic] Failed to open client for capture device \"%s\".\n", mic->device_name);
       goto error;
    }
 
-   hr = _IAudioClient_GetBufferSize(mic->client, &frame_count);
-   if (FAILED(hr))
+   if (!frame_count && FAILED(hr = _IAudioClient_GetBufferSize(mic->client, &frame_count)))
    {
       RARCH_ERR("[WASAPI mic] Failed to get buffer size of IAudioClient for capture device \"%s\": %s.\n",
           mic->device_name, mmdevice_hresult_name(hr));
@@ -1869,7 +1871,7 @@ static void *wasapi_init(const char *dev_id, unsigned rate, unsigned latency,
    if (layout == AUDIO_LAYOUT_STEREO)
       w->client = wasapi_init_client(w->device,
             &exclusive_mode, &float_format, &rate, latency, 2,
-            AUDIO_LAYOUT_STEREO, NULL, &engine_period);
+            AUDIO_LAYOUT_STEREO, NULL, &engine_period, &frame_count);
    else
    {
       /* A wider layout, in the preferred mode first; a device that
@@ -1975,8 +1977,7 @@ static void *wasapi_init(const char *dev_id, unsigned rate, unsigned latency,
    }
 #endif
 
-   hr = _IAudioClient_GetBufferSize(w->client, &frame_count);
-   if (FAILED(hr))
+   if (!frame_count && FAILED(_IAudioClient_GetBufferSize(w->client, &frame_count)))
       goto error;
 
    w->float_format           = float_format;

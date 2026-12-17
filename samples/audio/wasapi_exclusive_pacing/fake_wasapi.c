@@ -383,7 +383,13 @@ static HRESULT c_initialize(IAudioClient *t, AUDCLNT_SHAREMODE mode, DWORD flags
    c->stats.period_hns    = c->period_hns;
    return S_OK;
 }
-static HRESULT c_getbuffersize(IAudioClient *t, UINT32 *n) { *n = ((fake_client_t*)t->fake)->buffer_frames; return S_OK; }
+static HRESULT c_getbuffersize(IAudioClient *t, UINT32 *n)
+{
+   fake_client_t *c = (fake_client_t*)t->fake;
+   c->stats.size_queries++;
+   *n = c->buffer_frames;
+   return S_OK;
+}
 static HRESULT c_getstreamlatency(IAudioClient *t, REFERENCE_TIME *l) { *l = ((fake_client_t*)t->fake)->period_hns; return S_OK; }
 static HRESULT c_getpadding(IAudioClient *t, UINT32 *p)
 {
