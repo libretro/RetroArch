@@ -407,8 +407,7 @@
  *     either, which a live-muxed one does not.  Chained or multiplexed
  *     Ogg is not handled - pages are walked in order, the serial is
  *     ignored and the page CRC is not verified.  A page-spanning packet
- *     larger
- *     than asm_buf is an error, not a reallocation.  Channel mapping
+ *     larger than AUDIO_OPUS_MAX_PACKET is an error. Channel mapping
  *     family 1 - a surround stream is several substreams scattered to
  *     the output channels by the head's mapping table - and refuses
  *     families 2, 3 and 255.  As with Vorbis the arm is not where a
@@ -787,8 +786,7 @@ struct audio_transfer_vorbis
    size_t      pg_off;
    unsigned    seg_idx;
    size_t      body_off;
-   uint8_t    *asm_buf;     /* only for packets spanning pages          */
-   size_t      asm_cap;
+   struct audio_ogg_scratch scratch;
 #ifdef HAVE_RWEBM
    rwebm_t    *demux;       /* buffer is WebM audio (.weba)             */
    int         track_idx;
@@ -1078,7 +1076,7 @@ struct audio_transfer_opus
                               * bound instead of scanning to EOF at open;
                               * -1 means do the full forward scan. */
    int64_t     emitted;      /* frames handed out so far                 */
-   uint8_t    *asm_buf;      /* only for discontiguous packet bytes */
+   struct audio_ogg_scratch scratch;
    ropus_t    *handle;
    unsigned    channels;
    size_t      pkt_index;   /* next packet to decode                     */
@@ -4950,7 +4948,7 @@ static int audio_transfer_vorbis_ogg_pkt(struct audio_transfer_vorbis *v,
 {
    return audio_transfer_ogg_packet((const uint8_t*)v->data, v->size,
          &v->ogg_serial, &v->pg_off, &v->seg_idx, &v->body_off,
-         &v->asm_buf, v->asm_cap, pdata, plen);
+         &v->scratch, 65536, pdata, plen);
 }
 #endif
 
@@ -5268,28 +5266,23 @@ bool audio_transfer_start(void *data, enum audio_type_enum type)
              * filtered. */
             if (isvorbis && nstreams > 1 && !chained)
             {
-               const uint8_t *hdr[3];
-               uint32_t       hlen[3];
-               int            i, ok = 1;
-               v->asm_cap = 65536;
+               const uint8_t *id, *setup;
+               uint32_t id_len, setup_len;
                v->ogg_pkt    = 1;
                v->ogg_serial = ser;
                v->pg_off     = 0;
                v->seg_idx    = 0;
                v->body_off   = 0;
-               for (i = 0; i < 3; i++)
-                  if (audio_transfer_vorbis_ogg_pkt(v, &hdr[i], &hlen[i])
-                        != 1)
-                  {
-                     ok = 0;
-                     break;
-                  }
-               if (!ok)
+               /* The 30-byte identification header fits one lace and
+                * must stay borrowed while setup uses the scratch buffer.
+                * Walk the comment packet without collecting its bytes. */
+               if (audio_transfer_vorbis_ogg_pkt(v, &id, &id_len) != 1
+                     || id == v->scratch.bytes
+                     || audio_transfer_vorbis_ogg_pkt(v, NULL, NULL) != 1
+                     || audio_transfer_vorbis_ogg_pkt(v, &setup, &setup_len) != 1)
                   return false;
-               /* Identification and setup; the comment packet in
-                * between is not needed to decode. */
-               v->handle = rvorbis_open_packets(hdr[0], (int)hlen[0],
-                     hdr[2], (int)hlen[2], &err, NULL);
+               v->handle = rvorbis_open_packets(id, (int)id_len,
+                     setup, (int)setup_len, &err, NULL);
                if (!v->handle)
                   return false;
                v->packet = 1;
@@ -6560,7 +6553,7 @@ static int audio_transfer_opus_next_pkt(struct audio_transfer_opus *op,
       const uint8_t **pdata, uint32_t *plen)
 {
    return audio_transfer_ogg_packet(op->buf, op->buf_size, NULL,
-         &op->pg_off, &op->seg_idx, &op->body_off, &op->asm_buf,
+         &op->pg_off, &op->seg_idx, &op->body_off, &op->scratch,
          AUDIO_OPUS_MAX_PACKET, pdata, plen);
 }
 
@@ -9082,14 +9075,12 @@ static void audio_transfer_vorbis_to_head(struct audio_transfer_vorbis *v)
    {
       /* Back to the first page, and past the three headers, which are
        * not audio and are not decoded again. */
-      const uint8_t *pd = NULL;
-      uint32_t       pl = 0;
-      int            i;
+      int i;
       v->pg_off   = 0;
       v->seg_idx  = 0;
       v->body_off = 0;
       for (i = 0; i < 3; i++)
-         audio_transfer_vorbis_ogg_pkt(v, &pd, &pl);
+         audio_transfer_vorbis_ogg_pkt(v, NULL, NULL);
    }
    v->pkt_index  = 0;
    v->pkt_offset = 0;
@@ -9502,7 +9493,7 @@ void audio_transfer_free(void *data, enum audio_type_enum type)
             rvorbis_stream_free(v->stream);
          else if (v->handle)
             rvorbis_close(v->handle);
-         free(v->asm_buf);
+         free(v->scratch.bytes);
 #ifdef HAVE_RWEBM
          if (v->demux)
             rwebm_close(v->demux);
@@ -9546,7 +9537,7 @@ void audio_transfer_free(void *data, enum audio_type_enum type)
          if (op)
          {
             free(op->pend);
-            free(op->asm_buf);
+            free(op->scratch.bytes);
          }
          break;
       }

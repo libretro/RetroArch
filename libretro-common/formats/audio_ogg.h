@@ -55,16 +55,24 @@ static size_t audio_transfer_ogg_page(const uint8_t *buf, size_t size,
 }
 
 #if defined(HAVE_ROPUS) || defined(HAVE_RVORBIS)
+struct audio_ogg_scratch
+{
+   uint8_t *bytes;
+   size_t capacity;
+};
+
 /* Return 1 for a packet, 0 at the end or -1 on a broken continuation
  * or assembly failure. Vorbis selects a serial, Opus passes NULL.
  * Borrow the first run until another page contributes actual bytes:
- * a zero lace on the next page can terminate a multiple of 255. */
+ * a zero lace on the next page can terminate a multiple of 255.
+ * Pass NULL for data and len to advance without gathering payload. */
 static int audio_transfer_ogg_packet(const uint8_t *buf, size_t size,
       const uint32_t *serial, size_t *page, unsigned *seg, size_t *body,
-      uint8_t **scratch, size_t cap, const uint8_t **data, uint32_t *len)
+      struct audio_ogg_scratch *scratch, size_t cap, const uint8_t **data, uint32_t *len)
 {
    const uint8_t *first = NULL;
    size_t used = 0;
+   int assembled = 0;
    for (;;)
    {
       size_t start, run = 0, offset = 0;
@@ -111,24 +119,38 @@ static int audio_transfer_ogg_packet(const uint8_t *buf, size_t size,
       }
       if ((!done || used) && used + run > cap)
          return -1;
-      if (!used)
+      if (data && !used)
          first = buf + start;
-      else if (run)
+      else if (data && run)
       {
-         if (!*scratch && !(*scratch = (uint8_t*)malloc(cap)))
-            return -1;
-         if (first != *scratch)
+         if (used + run > scratch->capacity)
          {
-            memcpy(*scratch, first, used);
-            first = *scratch;
+            size_t capacity = scratch->capacity ? scratch->capacity : 512;
+            uint8_t *bytes;
+            while (capacity < used + run)
+               capacity *= 2;
+            if (capacity > cap)
+               capacity = cap;
+            bytes = (uint8_t*)realloc(scratch->bytes, capacity);
+            if (!bytes)
+               return -1;
+            scratch->bytes = bytes;
+            scratch->capacity = capacity;
          }
-         memcpy(*scratch + used, buf + start, run);
+         if (!assembled)
+         {
+            memcpy(scratch->bytes, first, used);
+            assembled = 1;
+         }
+         memcpy(scratch->bytes + used, buf + start, run);
       }
       used += run;
       if (done)
       {
-         *data = first;
-         *len = (uint32_t)used;
+         if (data)
+            *data = assembled ? scratch->bytes : first;
+         if (len)
+            *len = (uint32_t)used;
          return 1;
       }
    }
