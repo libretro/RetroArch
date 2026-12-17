@@ -572,6 +572,23 @@ static void run_gif_fixture(void)
       fwrite(bytes + 38, 1, sizeof(bytes) - 38, file);
       fclose(file);
       run_anim(path, "GIF oversized first frame and rewind", 0);
+
+      /* Put the same volume of data in a comment between the second
+       * graphic control extension and its image descriptor. */
+      file = fopen(path, "wb");
+      check("large GIF comment fixture opens", file != NULL);
+      if (file)
+      {
+         fwrite(bytes, 1, 50, file);
+         fputc(0x21, file);
+         fputc(0xfe, file);
+         for (i = 0; i < 28 * 4096; i++)
+            fwrite(block, 1, sizeof(block), file);
+         fputc(0, file);
+         fwrite(bytes + 50, 1, sizeof(bytes) - 50, file);
+         fclose(file);
+         run_anim(path, "GIF oversized comment and rewind", 0);
+      }
    }
    remove(path);
 }

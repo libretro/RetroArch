@@ -99,7 +99,8 @@ struct rg_in
 
 struct rg_anim_frame
 {
-   size_t image, end;
+   size_t image, end, resume;
+   bool extension, loop_app;
    unsigned x, y, w, h, flags;
    int transparent, delay, dispose, loops;
 };
@@ -663,14 +664,25 @@ static int rg_anim_have(size_t at, size_t n, size_t len, size_t avail,
 
 /* 1 frame, 2 trailer, 0 incomplete prefix, -1 malformed. */
 static int rg_anim_scan(const uint8_t *data, size_t len, size_t avail,
-      size_t at, struct rg_anim_frame *f, size_t *need, struct rg_probe *probe)
+      size_t at, struct rg_anim_frame *f, size_t *need, struct rg_probe *probe,
+      const struct rg_anim_frame *pending)
 {
    int status;
-   memset(f, 0, sizeof(*f));
-   f->transparent = f->loops = -1;
+   if (pending && pending->resume)
+      *f = *pending;
+   else
+   {
+      memset(f, 0, sizeof(*f));
+      f->transparent = f->loops = -1;
+   }
    for (;;)
    {
-      unsigned tag, label = 0, app = 0;
+      unsigned tag, label = 0;
+      /* A partial descriptor or control record must be retried from
+       * its tag. Inside extensions only the current sub-block is needed. */
+      f->resume = at;
+      if (f->extension)
+         goto subblocks;
       status = rg_anim_have(at, 1, len, avail, need, probe);
       if (status != 1) return status;
       tag = data[at++];
@@ -727,7 +739,7 @@ static int rg_anim_scan(const uint8_t *data, size_t len, size_t avail,
             bytes = data[at++];
             status = rg_anim_have(at, bytes, len, avail, need, probe);
             if (status != 1) return status;
-            app = bytes == 11 && (!memcmp(data + at, "NETSCAPE2.0", 11)
+            f->loop_app = bytes == 11 && (!memcmp(data + at, "NETSCAPE2.0", 11)
                   || !memcmp(data + at, "ANIMEXTS1.0", 11));
             at += bytes;
          }
@@ -736,29 +748,34 @@ static int rg_anim_scan(const uint8_t *data, size_t len, size_t avail,
             f->transparent = -1;
             f->delay = f->dispose = 0;
          }
+         f->extension = true;
       }
       else return -1;
+subblocks:
       for (;;)
       {
          unsigned bytes;
+         if (f->extension)
+            f->resume = at;
          status = rg_anim_have(at, 1, len, avail, need, probe);
          if (status != 1) return status;
          bytes = data[at++];
          if (!bytes) break;
          status = rg_anim_have(at, bytes, len, avail, need, probe);
          if (status != 1) return status;
-         if (app && bytes == 3 && data[at] == 1)
+         if (f->loop_app && bytes == 3 && data[at] == 1)
          {
             unsigned repeats = data[at + 1] | ((unsigned)data[at + 2] << 8);
             f->loops = repeats ? (int)repeats + 1 : 0;
          }
          at += bytes;
       }
-      if (tag == 0x2C)
+      if (!f->extension)
       {
          f->end = at;
          return 1;
       }
+      f->extension = f->loop_app = false;
    }
 }
 
@@ -788,7 +805,7 @@ static rgif_anim_t *rg_anim_open(const uint8_t *data, size_t len,
    for (i = 0; i < 2; i++)
    {
       if (probe) probe->second = i != 0;
-      status = rg_anim_scan(data, len, avail, at, &frame, &need, probe);
+      status = rg_anim_scan(data, len, avail, at, &frame, &need, probe, NULL);
       /* The second descriptor proves animation before its payload
        * arrives. The first image still has to be skipped in full. */
       if (status != 1 && !(i && !status && frame.image)) goto refused;
@@ -885,7 +902,8 @@ void rgif_anim_next_span(const rgif_anim_t *s, size_t *lo, size_t *hi)
             ? s->at + remaining + 1 : s->len;
       return;
    }
-   status = rg_anim_scan(s->data, s->len, s->avail, s->at, &frame, &need, NULL);
+   status = rg_anim_scan(s->data, s->len, s->avail, s->at, &frame,
+         &need, NULL, &s->pending);
    if (status < 0) return;
    if (lo) *lo = s->at;
    if (hi) *hi = status ? frame.end : need;
@@ -973,9 +991,14 @@ const uint32_t *rgif_anim_next(rgif_anim_t *s, int *duration_ms)
    }
    else
    {
-      status = rg_anim_scan(s->data, s->len, s->avail, s->at, &frame, &need, NULL);
+      status = rg_anim_scan(s->data, s->len, s->avail, s->at, &frame,
+            &need, NULL, &s->pending);
       if (!status && !frame.image)
+      {
+         s->pending = frame;
+         s->at = frame.resume;
          goto wait;
+      }
       if (status < 0 || status == 2)
       {
          if (status == 2) s->total = s->frames;
@@ -1070,6 +1093,7 @@ const uint32_t *rgif_anim_next(rgif_anim_t *s, int *duration_ms)
    }
    else if (!rg_raster(s->decoder, &in, &r))
       goto done;
+   s->pending.resume = 0;
    s->at = frame.end;
    s->dispose = frame.dispose;
    s->clear = frame.transparent >= 0;
@@ -1089,7 +1113,7 @@ done:
 void rgif_anim_rewind(rgif_anim_t *s)
 {
    if (!s) return;
-   s->pending.image = 0;
+   s->pending.image = s->pending.resume = 0;
    s->at = s->start;
    s->frames = s->dispose = s->done = s->waiting = 0;
 }

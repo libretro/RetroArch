@@ -584,6 +584,66 @@ static void probe_animation(const struct out *o, size_t first_end)
    free(p.data);
 }
 
+static void animation_extensions(struct out *o, unsigned interlace)
+{
+   struct out seq = {0}, image = {0};
+   rgif_anim_t *s;
+   size_t start, after_control, avail, retired, split, descriptor;
+   int duration, loops;
+   uint32_t saved[6] = {0};
+   const uint32_t *shown;
+   put(&seq, o->p, o->n);
+   anim_image(&seq, 0, interlace);
+   anim_image(&seq, 1, interlace);
+   start = seq.n;
+   anim_image(&image, 2, interlace);
+   put(&seq, image.p, 8);
+   after_control = seq.n;
+   put(&seq, "\x21\xfe\x03" "abc" "\x04" "defg" "\0", 12);
+   split = after_control + 6;
+   put(&seq, "\x21\xff\x0bNETSCAPE2.0\x03\x01\x06\0\0", 19);
+   descriptor = seq.n;
+   put(&seq, image.p + 8, image.n - 8);
+   put8(&seq, 0x3b);
+   s = rgif_anim_open_avail(seq.p, seq.n, start, NULL);
+   CHECK(s != NULL, "GIF extension stream");
+   if (s)
+   {
+      CHECK(rgif_anim_next(s, &duration), "GIF extension first frame");
+      shown = rgif_anim_next(s, &duration);
+      CHECK(shown != NULL, "GIF extension second frame");
+      if (shown) memcpy(saved, shown, sizeof(saved));
+      rgif_anim_set_avail(s, split);
+      CHECK(!rgif_anim_next(s, &duration) && rgif_anim_consumed(s) == split,
+            "GIF releases complete comment sub-blocks");
+      rgif_anim_rewind(s);
+      CHECK(rgif_anim_next(s, &duration) && duration == 10, "GIF extension rewind");
+      shown = rgif_anim_next(s, &duration);
+      retired = start;
+      for (avail = start; avail < seq.n - 1; avail++)
+      {
+         size_t lo, hi;
+         rgif_anim_set_avail(s, avail);
+         rgif_anim_next_span(s, &lo, &hi);
+         CHECK(lo == retired && hi > lo && (avail >= descriptor || hi > avail),
+               "GIF extension span resumes");
+         CHECK(!rgif_anim_next(s, &duration) && duration == -1, "GIF extension wait");
+         CHECK(shown && !memcmp(saved, shown, sizeof(saved)), "GIF extension stable canvas");
+         retired = rgif_anim_consumed(s);
+         CHECK(retired <= avail, "GIF extension readable frontier");
+         if (avail == split) CHECK(retired == split, "GIF comment progress");
+         memset(seq.p, 0xa5, retired);
+      }
+      rgif_anim_set_avail(s, seq.n);
+      CHECK(rgif_anim_next(s, &duration) && duration == 30, "GIF retained delay");
+      rgif_anim_get_info(s, NULL, NULL, NULL, &loops);
+      CHECK(loops == 7, "GIF resumed loop application");
+      rgif_anim_close(s);
+   }
+   free(image.p);
+   free(seq.p);
+}
+
 static void animation(void)
 {
    unsigned interlace, order, mode, f, x, y;
@@ -596,6 +656,7 @@ static void animation(void)
       put8(&o, 0x81); put8(&o, 0); put8(&o, 0);
       put(&o, global, 12);
       put(&o, "\x21\xff\x0bNETSCAPE2.0\x03\x01\x02\0\0", 19);
+      animation_extensions(&o, interlace);
       /* Restore a nonzero-offset strip twice, then grow the saved
        * region. Change channel order while the strip is pending. */
       {
