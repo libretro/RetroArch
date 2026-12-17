@@ -182,9 +182,29 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
             CHECK("group grid shows merged and hidden rules beyond 64",
                   pix->grid_count == 236 && pix->sub_count == 63
                   && pix16_sub_host(pix, 126) == 299);
-            pix16_groups_clear("Long128");
+            pix16_groups_unmerge(list, "Long128");
             CHECK("group lookup survives removal", !pix16_is_hidden("Long128.lpl")
                   && string_is_equal_noncase(pix16_group_host_of("Long126.lpl"), "Long299"));
+            pix16_groups_set("Absent", "Long299");
+            strlcpy(pix->mg_member, "long299", sizeof(pix->mg_member));
+            pix16_mg_apply(pix, PIX16_MG_UNMERGE);
+            menu_st->flags &= ~MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+            CHECK("split all refreshes the group index", !pix16_group_host_of("Long064.lpl")
+                  && !pix16_group_host_of("Long126.lpl"));
+            pix16_groups_load();
+            pix16_grid_build(pix);
+            CHECK("split all retains absent and unrelated rules after reload",
+                  pix16_groups_n == 68 && pix->grid_count == 300 && !pix->sub_count
+                  && string_is_equal_noncase(pix16_group_host_of("Absent"), "Long299")
+                  && string_is_equal_noncase(pix16_group_host_of("Long127"), "HOME"));
+            pix16_groups_set("HOME", "HIDDEN");
+            strlcpy(pix->mg_member, "Home", sizeof(pix->mg_member));
+            pix16_mg_apply(pix, PIX16_MG_UNMERGE);
+            menu_st->flags &= ~MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+            pix16_groups_load();
+            CHECK("reserved name only clears the selected system", pix16_groups_n == 68
+                  && !pix16_is_hidden("HOME.lpl")
+                  && string_is_equal_noncase(pix16_group_host_of("Long000"), "HOME"));
             filestream_delete(path);
             pix16_groups_load();
          }

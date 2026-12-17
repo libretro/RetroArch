@@ -3995,36 +3995,17 @@ static const char *pix16_mg_pick_text(pix16_t *pix, size_t row)
    return pix->order_slots[pix16_merge_slot(pix, row)].label;
 }
 
-/* Drop a system's line from pix16_groups.txt (its tile returns) */
-static void pix16_groups_clear(const char *member)
+static bool pix16_groups_has_members(const char *host)
 {
    size_t i;
-   if (pix16_groups_incomplete || !member || !*member)
-      return;
-   i = pix16_groups_find(member, strlen(member));
-   if (i == pix16_groups_n)
-      return;
-   pix16_groups_n--;
-   if (i < pix16_groups_n)
-      memmove(&pix16_groups[i], &pix16_groups[i + 1],
-            (pix16_groups_n - i) * sizeof(pix16_groups[0]));
-   pix16_groups_index();
-   pix16_groups_save();
-}
-
-/* How many systems sit inside this one (0 means it is nobody's host) */
-static size_t pix16_groups_member_count(const char *host)
-{
-   size_t i, n = 0;
-   if (!pix16_groups || !host || !host[0])
-      return 0;
+   if (!host || !*host || string_is_equal_noncase(host, "HOME")
+         || string_is_equal_noncase(host, "ARCADE")
+         || string_is_equal_noncase(host, "HIDDEN"))
+      return false;
    for (i = 0; i < pix16_groups_n; i++)
-      if (     string_is_equal_noncase(pix16_groups[i].host, host)
-            && !string_is_equal_noncase(pix16_groups[i].host, "HOME")
-            && !string_is_equal_noncase(pix16_groups[i].host, "ARCADE")
-            && !string_is_equal_noncase(pix16_groups[i].host, "HIDDEN"))
-         n++;
-   return n;
+      if (string_is_equal_noncase(pix16_groups[i].host, host))
+         return true;
+   return false;
 }
 
 /* A system the manage window hid: its tile stays off the grid */
@@ -4034,7 +4015,7 @@ static bool pix16_is_hidden(const char *path)
    return host && string_is_equal_noncase(host, "HIDDEN");
 }
 
-static const char *pix16_group_host_of(const char *path)
+static pix16_group_t *pix16_group_rule(const char *path)
 {
    const char *base;
    size_t i, len;
@@ -4048,7 +4029,56 @@ static const char *pix16_group_host_of(const char *path)
    if (len >= 4 && string_starts_with_case_insensitive(base + len - 4, ".lpl"))
       len -= 4;
    i = pix16_groups_find(base, len);
-   return i < pix16_groups_n ? pix16_groups[i].host : NULL;
+   return i < pix16_groups_n ? &pix16_groups[i] : NULL;
+}
+
+static const char *pix16_group_host_of(const char *path)
+{
+   const pix16_group_t *rule = pix16_group_rule(path);
+   return rule ? rule->host : NULL;
+}
+
+/* Split only members in the current scan. Empty names are never loaded,
+ * so they can mark removals without changing the bucket links. */
+static void pix16_groups_unmerge(const file_list_t *list, const char *member)
+{
+   size_t i, kept = 0;
+   bool split = false;
+   if (pix16_groups_incomplete || !member || !*member)
+      return;
+   if (list && pix16_groups_has_members(member))
+   {
+      for (i = 0; i < list->size; i++)
+      {
+         pix16_group_t *rule;
+         if (list->list[i].type != FILE_TYPE_PLAYLIST_COLLECTION)
+            continue;
+         rule = pix16_group_rule(list->list[i].path);
+         if (rule && string_is_equal_noncase(rule->host, member))
+         {
+            rule->member[0] = '\0';
+            split = true;
+         }
+      }
+   }
+   if (!split)
+   {
+      i = pix16_groups_find(member, strlen(member));
+      if (i == pix16_groups_n)
+         return;
+      pix16_groups[i].member[0] = '\0';
+   }
+   for (i = 0; i < pix16_groups_n; i++)
+   {
+      if (!pix16_groups[i].member[0])
+         continue;
+      if (kept != i)
+         pix16_groups[kept] = pix16_groups[i];
+      kept++;
+   }
+   pix16_groups_n = kept;
+   pix16_groups_index();
+   pix16_groups_save();
 }
 
 /* Arcade collections: FBNeo / MAME sets, Capcom CPS boards, Naomi,
@@ -5551,7 +5581,7 @@ static size_t pix16_mg_rows(pix16_t *pix, int *act)
    bool hidden   = host && string_is_equal_noncase(host, "HIDDEN");
    bool merged   = host && !string_is_equal_noncase(host, "HOME")
                 && !string_is_equal_noncase(host, "ARCADE") && !hidden;
-   bool split = merged || hidden || pix16_groups_member_count(pix->mg_member) > 0;
+   bool split = merged || hidden || pix16_groups_has_members(pix->mg_member);
    if (!act)
       return 4 + split + !hidden;
    act[n++] = PIX16_MG_MERGE;
@@ -5671,7 +5701,7 @@ static const char *pix16_mg_label(const pix16_t *pix, int act)
       const char *host = pix16_group_host_of(pix->mg_member);
       if (host && string_is_equal_noncase(host, "HIDDEN"))
          return pix16_msg(MSG_PIX16_MG_SHOW);
-      if (pix16_groups_member_count(pix->mg_member) > 0)
+      if (pix16_groups_has_members(pix->mg_member))
          return pix16_msg(MSG_PIX16_MG_SPLIT_ALL);
       return pix16_msg(MSG_PIX16_MG_UNMERGE);
    }
@@ -5708,7 +5738,6 @@ static void pix16_order_refresh(pix16_t *pix)
 
 static void pix16_mg_apply(pix16_t *pix, int action)
 {
-   file_list_t *list = pix16_selection_buf();
    switch (action)
    {
       case PIX16_MG_MERGE:
@@ -5721,24 +5750,7 @@ static void pix16_mg_apply(pix16_t *pix, int action)
          break;
       case PIX16_MG_UNMERGE:
          {
-            size_t i;
-            bool split = false;
-            for (i = 0; list && i < list->size; i++)
-            {
-               char base[NAME_MAX_LENGTH];
-               const char *h;
-               if (list->list[i].type != FILE_TYPE_PLAYLIST_COLLECTION
-                     || !list->list[i].path)
-                  continue;
-               h = pix16_group_host_of(list->list[i].path);
-               if (!h || !string_is_equal_noncase(h, pix->mg_member))
-                  continue;
-               pix16_order_base(list->list[i].path, base, sizeof(base));
-               pix16_groups_clear(base);
-               split = true;
-            }
-            if (!split)
-               pix16_groups_clear(pix->mg_member);
+            pix16_groups_unmerge(pix16_selection_buf(), pix->mg_member);
             /* the order window stays open: rebuild its rows so a system
              * that just came back loses its [H] and its dim colour */
             pix16_order_refresh(pix);
