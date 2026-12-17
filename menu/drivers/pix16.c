@@ -7769,9 +7769,12 @@ static void pix16_boot_count_step(pix16_t *pix)
       if (settings && !string_is_empty(settings->paths.directory_playlist))
          pix->cnt_files = dir_list_new(settings->paths.directory_playlist,
                "lpl", false, false, false, false);
-      pix->cnt_buf = (char*)malloc(PIX16_CNT_CHUNK + 8);
-      if (!pix->cnt_files || !pix->cnt_buf)
+      if (!pix->cnt_files || !pix->cnt_files->size ||
+            !(pix->cnt_buf = (char*)malloc(PIX16_CNT_CHUNK + klen - 1)))
       {
+         if (pix->cnt_files)
+            string_list_free(pix->cnt_files);
+         pix->cnt_files = NULL;
          pix->cnt_done = true;
          return;
       }
@@ -7811,7 +7814,7 @@ static void pix16_boot_count_step(pix16_t *pix)
          continue;
       }
       end = pix->cnt_buf + pix->cnt_tail + n;
-      for (p = pix->cnt_buf; p + klen <= end; p++)
+      for (p = pix->cnt_buf; (size_t)(end - p) >= klen; p++)
          if (*p == '"' && !memcmp(p, PIX16_CNT_KEY, klen))
          {
             pix->boot_games++;
@@ -7845,7 +7848,7 @@ static void pix16_boot_count_free(pix16_t *pix)
 }
 
 /* The text of BIOS line i */
-static size_t pix16_boot_line_text(pix16_t *pix, size_t i, char *buf,
+static const char *pix16_boot_line_text(pix16_t *pix, size_t i, char *buf,
       size_t len)
 {
    const pix16_boot_line_t *l = &pix16_boot_lines[i];
@@ -7853,9 +7856,16 @@ static size_t pix16_boot_line_text(pix16_t *pix, size_t i, char *buf,
    switch (l->kind)
    {
       case PIX16_BL_TEXT:
-         return strlcpy(buf, l->text, len);
+         return l->text;
       case PIX16_BL_MSG:
-         return strlcpy(buf, pix16_msg(l->msg), len);
+      {
+         const char *msg = pix16_msg(l->msg);
+         /* Preserve the original byte limit for long translations. */
+         if (strlen(msg) < len)
+            return msg;
+         strlcpy(buf, msg, len);
+         break;
+      }
       case PIX16_BL_CHECK:
       {
          /* "NAME ..... OK" with OK at the right edge and at least two
@@ -7872,11 +7882,11 @@ static size_t pix16_boot_line_text(pix16_t *pix, size_t i, char *buf,
             int c         = pix16_cp_units(pix16_utf8_next(&q));
             if (units + c > end - 6 || n + (size_t)(q - p) + 1 >= len)
                break;
-            memcpy(buf + n, p, (size_t)(q - p));
             n     += (size_t)(q - p);
             units += c;
             p      = q;
          }
+         memcpy(buf, label, n);
          if (n + 1 < len)
          {
             buf[n++] = ' ';
@@ -7887,8 +7897,8 @@ static size_t pix16_boot_line_text(pix16_t *pix, size_t i, char *buf,
             buf[n++] = '.';
             units   += 2;
          }
-         buf[n] = '\0';
-         return n + snprintf(buf + n, len - n, " %s", ok);
+         snprintf(buf + n, len - n, " %s", ok);
+         break;
       }
       case PIX16_BL_MODE:
       {
@@ -7913,23 +7923,24 @@ static size_t pix16_boot_line_text(pix16_t *pix, size_t i, char *buf,
          else
             snprintf(mode, sizeof(mode), "%dx%d", PIX16_FB_WIDTH,
                   PIX16_FB_HEIGHT);
-         return snprintf(buf, len,
-               pix16_msg(MSG_PIX16_BIOS_DETECTED), mode);
+         snprintf(buf, len, pix16_msg(MSG_PIX16_BIOS_DETECTED), mode);
+         break;
       }
       case PIX16_BL_COUNT:
       {
          int n = snprintf(buf, len, pix16_msg(MSG_PIX16_BIOS_SYSTEMS),
                pix->boot_systems);
          if (n < 0 || (size_t)n + 3 >= len)
-            return n;
+            break;
          strlcpy(buf + n, "   ", len - n);
-         return n + 3 + snprintf(buf + n + 3, len - n - 3,
+         snprintf(buf + n + 3, len - n - 3,
                pix16_msg(MSG_PIX16_BIOS_GAMES), pix->boot_games);
+         break;
       }
       default:
          break;
    }
-   return 0;
+   return buf;
 }
 
 /* How long a line takes to appear */
@@ -7938,8 +7949,8 @@ static int pix16_boot_line_ms(pix16_t *pix, size_t i)
    char buf[96];
    if (pix16_boot_lines[i].kind == PIX16_BL_BAR)
       return PIX16_BOOT_BAR_MS;
-   pix16_boot_line_text(pix, i, buf, sizeof(buf));
-   return (int)pix16_strlen_glyphs(buf) * PIX16_BOOT_CHAR_MS;
+   return (int)pix16_strlen_glyphs(pix16_boot_line_text(pix, i, buf,
+            sizeof(buf))) * PIX16_BOOT_CHAR_MS;
 }
 
 /* Right-hand panel of the BIOS screen (widescreen): what this machine
@@ -7947,7 +7958,16 @@ static int pix16_boot_line_ms(pix16_t *pix, size_t i)
 #define PIX16_INFO_ROWS 16
 #define PIX16_INFO_CHAR_MS 21   /* a little slower than the left column */
 #define PIX16_INFO_COLS 25      /* text columns in the specs panel */
-static char pix16_info[PIX16_INFO_ROWS][2][64];
+#define PIX16_INFO_KEY_COLS 10
+/* Keep the padded display line, including the original byte offsets
+ * for typing translated keys wider than the key column. */
+static struct
+{
+   char line[127];
+   unsigned char key_cols;
+   unsigned char len;
+   unsigned char timed_len;
+} pix16_info[PIX16_INFO_ROWS];
 static int  pix16_info_n = -1;
 
 static void pix16_upper(char *s)
@@ -7969,12 +7989,23 @@ static void pix16_upper(char *s)
 
 static void pix16_info_add(const char *k, const char *v)
 {
-   if (pix16_info_n < 0 || pix16_info_n >= PIX16_INFO_ROWS)
+   int i = pix16_info_n;
+   size_t offset, value_len;
+   char *line;
+   if (i < 0 || i >= PIX16_INFO_ROWS)
       return;
-   strlcpy(pix16_info[pix16_info_n][0], k, sizeof(pix16_info[0][0]));
-   strlcpy(pix16_info[pix16_info_n][1], (v && *v) ? v : "-",
-         sizeof(pix16_info[0][1]));
-   pix16_upper(pix16_info[pix16_info_n][1]);
+   line = pix16_info[i].line;
+   pix16_info[i].key_cols = *k ? PIX16_INFO_KEY_COLS : 0;
+   offset = strlcpy(line, k, 64);
+   if (offset > 63)
+      offset = 63;
+   while (offset < pix16_info[i].key_cols)
+      line[offset++] = ' ';
+   strlcpy(line + offset, (v && *v) ? v : "-", 64);
+   pix16_upper(line + offset);
+   value_len = strlen(line + offset);
+   pix16_info[i].len = (unsigned char)(offset + value_len);
+   pix16_info[i].timed_len = (unsigned char)(pix16_info[i].key_cols + value_len);
    pix16_info_n++;
 }
 
@@ -8044,7 +8075,6 @@ static void pix16_info_build(void)
          char *p = model;
          while (*p)
          {
-            char line[PIX16_INFO_COLS + 2];
             size_t n;
             while (*p == ' ')
                p++;
@@ -8058,16 +8088,15 @@ static void pix16_info_build(void)
                   cut--;
                if (cut <= 1)
                   cut = PIX16_INFO_COLS;
-               memcpy(line, p, cut);
-               line[cut] = '\0';
-               p += cut;
+               n = cut;
             }
-            else
             {
-               strlcpy(line, p, sizeof(line));
+               char saved = p[n];
+               p[n] = '\0';
+               pix16_info_add("", p);
+               p[n] = saved;
                p += n;
             }
-            pix16_info_add("", line);
          }
       }
    }
@@ -8122,7 +8151,7 @@ static void pix16_info_build(void)
  * screen stays up until it is done */
 static int pix16_bios_panel_ms(void)
 {
-   int t = 320, k, kw = 10;
+   int t = 320, k;
    int cols = (PIX16_FB_WIDTH - 12 - (20 + 28 * PIX16_GLYPH_W + 8) - 16)
             / PIX16_GLYPH_W;
    if (cols < 24)
@@ -8131,7 +8160,7 @@ static int pix16_bios_panel_ms(void)
       pix16_info_build();
    for (k = 0; k < pix16_info_n; k++)
    {
-      int len = (pix16_info[k][0][0] ? kw : 0) + (int)strlen(pix16_info[k][1]);
+      int len = pix16_info[k].timed_len;
       if (len > cols)
          len = cols;
       t += len * PIX16_INFO_CHAR_MS + 90;
@@ -8142,7 +8171,7 @@ static int pix16_bios_panel_ms(void)
 static void pix16_draw_bios_panel(pix16_t *pix, int ms, int x, int y, int w,
       uint16_t green, uint16_t dim, uint16_t bg)
 {
-   int rows, k, t, kw = 10;   /* key column: 10 characters */
+   int rows, k, t;
    int lh = 12, h;
    int cols = (w - 16) / PIX16_GLYPH_W;
    const char *title = pix16_msg(MSG_PIX16_INFO_TITLE);
@@ -8150,7 +8179,7 @@ static void pix16_draw_bios_panel(pix16_t *pix, int ms, int x, int y, int w,
    if (pix16_info_n < 0)
       pix16_info_build();
    rows = pix16_info_n;
-   while (rows > 0 && !pix16_info[rows - 1][0][0])
+   while (rows > 0 && !pix16_info[rows - 1].key_cols)
       rows--;                       /* the build leaves spare rows empty */
    if (y + 28 + rows * lh > PIX16_FB_HEIGHT)
       rows = (PIX16_FB_HEIGHT - y - 28) / lh;   /* keep the table on screen */
@@ -8184,13 +8213,10 @@ static void pix16_draw_bios_panel(pix16_t *pix, int ms, int x, int y, int w,
    t = 320;
    for (k = 0; k < rows; k++)
    {
-      char line[160];
-      int into = ms - t, n, len;
+      const char *line = pix16_info[k].line;
+      int into = ms - t, n, len = pix16_info[k].len;
       int ry = y + 20 + k * lh;
-      int rkw = pix16_info[k][0][0] ? kw : 0;   /* a value-only row */
-      snprintf(line, sizeof(line), "%-*.63s%.63s", rkw, pix16_info[k][0],
-            pix16_info[k][1]);
-      len = (int)strlen(line);
+      int rkw = pix16_info[k].key_cols;
       if (len > cols)
          len = cols;
       if (into < 0)
@@ -8284,7 +8310,7 @@ static void pix16_draw_bios(pix16_t *pix, int ms)
    for (i = 0; i < PIX16_BOOT_LINES; i++)
    {
       const pix16_boot_line_t *l = &pix16_boot_lines[i];
-      int dur  = pix16_boot_line_ms(pix, i);
+      int dur  = PIX16_BOOT_BAR_MS;
       int into = ms - t;
       if (into < 0)
          break;
@@ -8307,18 +8333,19 @@ static void pix16_draw_bios(pix16_t *pix, int ms)
       else
       {
          char buf[96];
-         size_t n, full;
-         int full_w;
-         pix16_boot_line_text(pix, i, buf, sizeof(buf));
-         full   = pix16_strlen_glyphs(buf);
-         full_w = pix16_text_w_max(buf, PIX16_BOOT_COLS);
+         const char *text = pix16_boot_line_text(pix, i, buf, sizeof(buf));
+         size_t units = pix16_units(text);
+         size_t n, full = (units + 1) / 2;
+         int full_w = (int)(units > PIX16_BOOT_COLS * 2
+               ? PIX16_BOOT_COLS * 2 : units) * PIX16_UNIT_W;
+         dur = (int)full * PIX16_BOOT_CHAR_MS;
          if (full > PIX16_BOOT_COLS)
             full = PIX16_BOOT_COLS;
          n = (size_t)(into / PIX16_BOOT_CHAR_MS);
          if (n > full)
             n = full;
          if (n)
-            pix16_text(pix, x, y, buf, (i < 2 || l->kind == PIX16_BL_COUNT)
+            pix16_text(pix, x, y, text, (i < 2 || l->kind == PIX16_BL_COUNT)
                   ? green : dim, 1, n);
          /* "OK" in bright green once typed */
          if (l->kind == PIX16_BL_CHECK && n >= full)
