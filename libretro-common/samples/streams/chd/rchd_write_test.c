@@ -484,11 +484,60 @@ static void test_v5_refused(void)
    free(im.data);
 }
 
+/* Cross full and partial CRC batches with independently readable
+ * stored hunks in a coded map. */
+static void test_map_batches(unsigned count, uint32_t expected_crc)
+{
+   static const uint32_t codecs[4] = { RCHD_CODEC_ZLIB, 0, 0, 0 };
+   static uint8_t hunk[HD_HUNK], got[HD_HUNK];
+   image_t im = { NULL, 0 };
+   rchd_writer_t *w = rchd_write_new_coded(count * HD_HUNK, HD_HUNK,
+         512, codecs, sink, &im);
+   rchd_t *chd;
+   unsigned n;
+   CHECK(w != NULL, "coded writer");
+   if (!w) return;
+   for (n = 0; n < count; n++)
+   {
+      hd_hunk(hunk, n);
+      CHECK(rchd_write_hunk(w, hunk, HD_HUNK) == RCHD_OK, "stored hunk");
+   }
+   CHECK(rchd_write_finish(w) == RCHD_OK, "finish coded map");
+   rchd_write_free(w);
+   /* Whole-file CRCs recorded before switching to batched checksums. */
+   CHECK(encoding_crc32(0, im.data, im.size) == expected_crc, "coded image CRC");
+   chd = open_image(&im);
+   CHECK(chd != NULL, "open coded map");
+   if (chd)
+   {
+      for (n = 0; n < count; n++)
+      {
+         hd_hunk(hunk, n);
+         CHECK(read_hunk(chd, n, got, &im, NULL, 0) == RCHD_OK
+               && !memcmp(hunk, got, HD_HUNK), "coded map hunk");
+      }
+      rchd_free(chd);
+   }
+   /* Stored hunks start at byte 124. Flip the first map CRC byte. */
+   if (im.size > 124 + count * HD_HUNK + 10)
+   {
+      im.data[124 + count * HD_HUNK + 10] ^= 1;
+      chd = rchd_new();
+      CHECK(chd && drive(chd, 1, &im, NULL, 0) == RCHD_ERROR_CRC,
+            "reject changed map CRC");
+      rchd_free(chd);
+   }
+   free(im.data);
+}
+
 int main(void)
 {
    image_t parent_im;
    rchd_t *parent;
 
+   test_map_batches(31, 0x5f422730u);
+   test_map_batches(32, 0xcea97cdfu);
+   test_map_batches(65, 0x396d5663u);
    image_set(&parent_im, mame_hd_parent, sizeof(mame_hd_parent));
    parent = open_image(&parent_im);
    CHECK(parent != NULL, "parent opens");
