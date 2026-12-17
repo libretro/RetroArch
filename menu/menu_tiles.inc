@@ -7,7 +7,7 @@ typedef struct menu_tile
    size_t index;
    int64_t duration_us;
    uint64_t bytes;
-   bool folder, poster;
+   bool folder, poster, parent;
 } menu_tile_t;
 
 typedef struct menu_tile_page
@@ -487,7 +487,8 @@ bool menu_tiles_update(unsigned dims, bool blocked)
          strlcpy(tile->name, name, sizeof(tile->name));
          tile->duration_us = 0;
          tile->bytes = 0;
-         tile->folder = type == FILE_TYPE_DIRECTORY || type == FILE_TYPE_PARENT_DIRECTORY;
+         tile->parent = type == FILE_TYPE_PARENT_DIRECTORY;
+         tile->folder = type == FILE_TYPE_DIRECTORY || tile->parent;
          tile->poster = type == FILE_TYPE_IMAGEVIEWER || type == FILE_TYPE_IMAGE
                      || type == FILE_TYPE_MOVIE
                      || (!tile->folder && image_texture_get_type(name) != IMAGE_TYPE_NONE);
@@ -748,7 +749,18 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
       if (selected)
          menu_tile_rect(info,x+3,y+3,3,rh-6,0x79E1DB);
       x += stacked ? (cw-size)/2 : pad;
-      if (tile->folder)
+      if (tile->parent)
+      {
+         /* A stepped up arrow shares the grid's batched rectangles. */
+         int d = MAX(1, size/12);
+         int centre = x + size/2;
+         int y0 = top + (size-9*d)/2;
+         int j;
+         for (j = 0; j < 5; j++)
+            menu_tile_rect(info,centre-j*d-d/2,y0+j*d,(2*j+1)*d,d,0x79E1DB);
+         menu_tile_rect(info,centre-d-d/2,y0+5*d,3*d,4*d,0x79E1DB);
+      }
+      else if (tile->folder)
       {
          menu_tile_rect(info,x,top+size/8,size*2/5,size/5,0xD89D26);
          menu_tile_rect(info,x,top+size/4,size,size*5/8,0xFFD570);
