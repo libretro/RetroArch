@@ -37,6 +37,9 @@
 #ifdef HAVE_RPNG
 #include <formats/rpng.h>
 #endif
+#ifdef HAVE_RGIF
+#include <formats/rgif.h>
+#endif
 #ifdef HAVE_RWEBP
 #include <formats/rwebp.h>
 #endif
@@ -173,6 +176,19 @@ int gfx_anim_preview_probe(const char *path)
 }
 
 /* --- open ------------------------------------------------------------------ */
+
+#ifdef HAVE_RGIF
+static size_t gfx_anim_gif_probe_read(void *user, size_t at, size_t need)
+{
+   size_t hi, ahead = GFX_ANIM_PREVIEW_FEED_BUDGET;
+   if (ahead < need - at) ahead = need - at;
+   if (ahead > (size_t)-1 - at) ahead = (size_t)-1 - at;
+   if (!data_transfer_window_feed_budget((data_transfer_t*)user,
+            at, ahead, 0, 0, &hi))
+      return 0;
+   return hi;
+}
+#endif
 
 static gfx_anim_preview_t *gfx_anim_preview_open_internal(const char *path,
       int png_probe, bool hardware);
@@ -353,6 +369,17 @@ static gfx_anim_preview_t *gfx_anim_preview_open_internal(const char *path,
          avail = blen;
       for (;;)
       {
+#ifdef HAVE_RGIF
+         if (reserved && type == IMAGE_TYPE_GIF && avail < blen)
+         {
+            /* The first image has no byte length. Walk sub-blocks once
+             * with a moving frontier, then refill from the media floor. */
+            stream = rgif_anim_open_window(base, blen, avail,
+                  gfx_anim_gif_probe_read, dt);
+            data_transfer_window_rewind(dt);
+            break;
+         }
+#endif
          if (hardware)
             stream = image_transfer_anim_stream_new_hw_deferred_avail(
                   (void*)base, blen, avail, type, &need_more,
@@ -546,6 +573,12 @@ bool gfx_anim_preview_feed(gfx_anim_preview_t *p)
       }
       if (anchor > floor_off && anchor - floor_off < margin)
          margin = anchor - floor_off;
+      /* GIF discovers spans by reading sub-block lengths. On a loop
+       * only the pinned head is readable until feed restores the window.
+       * The previous lap's high bound can cover discarded pages. */
+      if (p->type == IMAGE_TYPE_GIF && anchor < p->feed_tell)
+         image_transfer_anim_stream_set_avail(p->stream, p->type,
+               GFX_ANIM_PREVIEW_WINDOW_KEEP);
       /* Target the frame end even when it exceeds lookahead. GIF, APNG,
        * WebP and movie decoders can wait between bounded refills. */
       image_transfer_anim_stream_next_span(p->stream, p->type,

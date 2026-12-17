@@ -116,6 +116,15 @@ int rgif_process_image(rgif_t *g, void **buf, size_t size,
 typedef struct rgif_anim rgif_anim_t;
 rgif_anim_t *rgif_anim_open_avail(const uint8_t *data, size_t len,
       size_t avail, int *need_more);
+/* Probe with a sliding window. Keep the initial prefix (including the
+ * global colour table) resident. The callback makes [at,need) readable
+ * and returns the exclusive frontier, or zero on failure. It can retire
+ * earlier bytes beyond the prefix. Restore the playback window and call
+ * set_avail before decoding. The callback is only used during open. */
+typedef size_t (*rgif_probe_read_t)(void *user, size_t at, size_t need);
+rgif_anim_t *rgif_anim_open_window(const uint8_t *data, size_t len,
+      size_t prefix, rgif_probe_read_t read_window, void *user);
+
 void rgif_anim_close(rgif_anim_t *s);
 void rgif_anim_set_avail(rgif_anim_t *s, size_t avail);
 void rgif_anim_get_info(const rgif_anim_t *s, unsigned *w, unsigned *h,

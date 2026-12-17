@@ -550,6 +550,29 @@ static void run_gif_fixture(void)
       check("single-image GIF keeps the still path", preview == NULL);
       gfx_anim_preview_close(preview);
    }
+   /* Insert whole sub-blocks of 3-bit clear codes before the first
+    * pixel. Each block ends on a code boundary. The first frame now
+    * spans discarded pages when next_span runs after rewind. */
+   file = fopen(path, "wb");
+   check("large first GIF frame fixture opens", file != NULL);
+   if (file)
+   {
+      uint8_t block[256];
+      unsigned i;
+      block[0] = 255;
+      for (i = 1; i < sizeof(block); i += 3)
+      {
+         block[i] = 0x24;
+         block[i + 1] = 0x49;
+         block[i + 2] = 0x92;
+      }
+      fwrite(bytes, 1, 38, file);
+      for (i = 0; i < 28 * 4096; i++)
+         fwrite(block, 1, sizeof(block), file);
+      fwrite(bytes + 38, 1, sizeof(bytes) - 38, file);
+      fclose(file);
+      run_anim(path, "GIF oversized first frame and rewind", 0);
+   }
    remove(path);
 }
 

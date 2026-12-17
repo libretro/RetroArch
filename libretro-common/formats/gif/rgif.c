@@ -638,19 +638,32 @@ size_t rgif_consumed(const rgif_t *g)
    return g && g->raster.out ? g->scan : 0;
 }
 
-/* A scan never touches bytes past the resident frontier. */
+struct rg_probe
+{
+   rgif_probe_read_t read_window;
+   void *user;
+   size_t avail;
+   bool second;
+};
+
+/* Only the forward-only animation probe can slide the window. Playback
+ * scans need the descriptor again and must respect the caller's bound. */
 static int rg_anim_have(size_t at, size_t n, size_t len, size_t avail,
-      size_t *need)
+      size_t *need, struct rg_probe *probe)
 {
    if (at > len || n > len - at)
       return -1;
    *need = at + n;
-   return at + n <= avail ? 1 : 0;
+   if (!probe)
+      return *need <= avail ? 1 : 0;
+   if (*need > probe->avail)
+      probe->avail = probe->read_window(probe->user, at, *need);
+   return probe->avail >= *need && probe->avail <= len ? 1 : -1;
 }
 
 /* 1 frame, 2 trailer, 0 incomplete prefix, -1 malformed. */
 static int rg_anim_scan(const uint8_t *data, size_t len, size_t avail,
-      size_t at, struct rg_anim_frame *f, size_t *need)
+      size_t at, struct rg_anim_frame *f, size_t *need, struct rg_probe *probe)
 {
    int status;
    memset(f, 0, sizeof(*f));
@@ -658,7 +671,7 @@ static int rg_anim_scan(const uint8_t *data, size_t len, size_t avail,
    for (;;)
    {
       unsigned tag, label = 0, app = 0;
-      status = rg_anim_have(at, 1, len, avail, need);
+      status = rg_anim_have(at, 1, len, avail, need, probe);
       if (status != 1) return status;
       tag = data[at++];
       if (tag == 0x3B)
@@ -670,31 +683,33 @@ static int rg_anim_scan(const uint8_t *data, size_t len, size_t avail,
       {
          unsigned flags;
          size_t image = at;
-         status = rg_anim_have(at, 9, len, avail, need);
+         status = rg_anim_have(at, 9, len, avail, need, probe);
          if (status != 1) return status;
          flags = data[at + 8];
          at += 9;
          if (flags & 0x80)
          {
             size_t bytes = (size_t)(2u << (flags & 7)) * 3;
-            status = rg_anim_have(at, bytes, len, avail, need);
+            status = rg_anim_have(at, bytes, len, avail, need, probe);
             if (status != 1) return status;
             at += bytes;
          }
-         status = rg_anim_have(at, 1, len, avail, need);
+         status = rg_anim_have(at, 1, len, avail, need, probe);
          if (status != 1) return status;
          if (data[at] < 2 || data[at] > 8) return -1;
+         if (probe && probe->second)
+            return 1; /* No need to traverse the second LZW stream. */
          f->image = image; /* descriptor, palette and code size resident */
          at++;
       }
       else if (tag == 0x21)
       {
-         status = rg_anim_have(at, 1, len, avail, need);
+         status = rg_anim_have(at, 1, len, avail, need, probe);
          if (status != 1) return status;
          label = data[at++];
          if (label == 0xF9)
          {
-            status = rg_anim_have(at, 6, len, avail, need);
+            status = rg_anim_have(at, 6, len, avail, need, probe);
             if (status != 1) return status;
             if (data[at] != 4 || data[at + 5]) return -1;
             f->dispose = (data[at + 1] >> 2) & 7;
@@ -707,10 +722,10 @@ static int rg_anim_scan(const uint8_t *data, size_t len, size_t avail,
          if (label == 0xFF)
          {
             unsigned bytes;
-            status = rg_anim_have(at, 1, len, avail, need);
+            status = rg_anim_have(at, 1, len, avail, need, probe);
             if (status != 1) return status;
             bytes = data[at++];
-            status = rg_anim_have(at, bytes, len, avail, need);
+            status = rg_anim_have(at, bytes, len, avail, need, probe);
             if (status != 1) return status;
             app = bytes == 11 && (!memcmp(data + at, "NETSCAPE2.0", 11)
                   || !memcmp(data + at, "ANIMEXTS1.0", 11));
@@ -726,11 +741,11 @@ static int rg_anim_scan(const uint8_t *data, size_t len, size_t avail,
       for (;;)
       {
          unsigned bytes;
-         status = rg_anim_have(at, 1, len, avail, need);
+         status = rg_anim_have(at, 1, len, avail, need, probe);
          if (status != 1) return status;
          bytes = data[at++];
          if (!bytes) break;
-         status = rg_anim_have(at, bytes, len, avail, need);
+         status = rg_anim_have(at, bytes, len, avail, need, probe);
          if (status != 1) return status;
          if (app && bytes == 3 && data[at] == 1)
          {
@@ -747,8 +762,8 @@ static int rg_anim_scan(const uint8_t *data, size_t len, size_t avail,
    }
 }
 
-rgif_anim_t *rgif_anim_open_avail(const uint8_t *data, size_t len,
-      size_t avail, int *need_more)
+static rgif_anim_t *rg_anim_open(const uint8_t *data, size_t len,
+      size_t avail, int *need_more, struct rg_probe *probe)
 {
    rgif_anim_t *s;
    struct rg_anim_frame frame;
@@ -759,7 +774,7 @@ rgif_anim_t *rgif_anim_open_avail(const uint8_t *data, size_t len,
    if (need_more) *need_more = 0;
    if (!data) return NULL;
    if (avail > len) avail = len;
-   status = rg_anim_have(0, 13, len, avail, &need);
+   status = rg_anim_have(0, 13, len, avail, &need, NULL);
    if (status != 1) goto refused;
    if (!rgif_size(data, 13, &w, &h) || !w || !h
          || (size_t)w > (size_t)-1 / 4 / h)
@@ -767,12 +782,13 @@ rgif_anim_t *rgif_anim_open_avail(const uint8_t *data, size_t len,
    flags = data[10]; background = data[11];
    colours = flags & 0x80 ? 2u << (flags & 7) : 0;
    start = 13 + (size_t)colours * 3;
-   status = rg_anim_have(0, start, len, avail, &need);
+   status = rg_anim_have(0, start, len, avail, &need, NULL);
    if (status != 1) goto refused;
    at = start;
    for (i = 0; i < 2; i++)
    {
-      status = rg_anim_scan(data, len, avail, at, &frame, &need);
+      if (probe) probe->second = i != 0;
+      status = rg_anim_scan(data, len, avail, at, &frame, &need, probe);
       /* The second descriptor proves animation before its payload
        * arrives. The first image still has to be skipped in full. */
       if (status != 1 && !(i && !status && frame.image)) goto refused;
@@ -800,6 +816,23 @@ rgif_anim_t *rgif_anim_open_avail(const uint8_t *data, size_t len,
 refused:
    if (!status && need_more) *need_more = 1;
    return NULL;
+}
+
+rgif_anim_t *rgif_anim_open_avail(const uint8_t *data, size_t len,
+      size_t avail, int *need_more)
+{
+   return rg_anim_open(data, len, avail, need_more, NULL);
+}
+
+rgif_anim_t *rgif_anim_open_window(const uint8_t *data, size_t len,
+      size_t prefix, rgif_probe_read_t read_window, void *user)
+{
+   struct rg_probe probe;
+   if (!read_window || prefix > len) return NULL;
+   probe.read_window = read_window;
+   probe.user = user;
+   probe.avail = prefix;
+   return rg_anim_open(data, len, prefix, NULL, &probe);
 }
 
 void rgif_anim_close(rgif_anim_t *s)
@@ -852,7 +885,7 @@ void rgif_anim_next_span(const rgif_anim_t *s, size_t *lo, size_t *hi)
             ? s->at + remaining + 1 : s->len;
       return;
    }
-   status = rg_anim_scan(s->data, s->len, s->avail, s->at, &frame, &need);
+   status = rg_anim_scan(s->data, s->len, s->avail, s->at, &frame, &need, NULL);
    if (status < 0) return;
    if (lo) *lo = s->at;
    if (hi) *hi = status ? frame.end : need;
@@ -940,7 +973,7 @@ const uint32_t *rgif_anim_next(rgif_anim_t *s, int *duration_ms)
    }
    else
    {
-      status = rg_anim_scan(s->data, s->len, s->avail, s->at, &frame, &need);
+      status = rg_anim_scan(s->data, s->len, s->avail, s->at, &frame, &need, NULL);
       if (!status && !frame.image)
          goto wait;
       if (status < 0 || status == 2)

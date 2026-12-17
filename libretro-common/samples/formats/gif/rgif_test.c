@@ -518,6 +518,72 @@ static void anim_image(struct out *o, unsigned frame, unsigned interlace)
    free(image.p);
 }
 
+struct probe_window
+{
+   const uint8_t *source;
+   uint8_t *data;
+   size_t frontier, limit;
+};
+
+/* Expose exactly one requested field and overwrite its predecessor. */
+static size_t probe_read(void *user, size_t at, size_t need)
+{
+   struct probe_window *p = (struct probe_window*)user;
+   CHECK(at == p->frontier && need > at, "GIF forward-only probe");
+   if (need > p->limit) return 0;
+   memset(p->data + 25, 0xa5, at - 25);
+   memcpy(p->data + at, p->source + at, need - at);
+   p->frontier = need;
+   return need;
+}
+
+static void probe_animation(const struct out *o, size_t first_end)
+{
+   struct probe_window p;
+   rgif_anim_t *s;
+   int duration, loops;
+   p.source = o->p;
+   p.data = (uint8_t*)malloc(o->n);
+   if (!p.data) exit(1);
+   memcpy(p.data, o->p, 25);
+   p.frontier = 25;
+   p.limit = o->n;
+   s = rgif_anim_open_window(p.data, o->n, 25, probe_read, &p);
+   /* GCE, descriptor, local table and code size, no second payload. */
+   CHECK(s && p.frontier == first_end + 8 + 10 + 12 + 1,
+         "GIF probe stops at second header");
+   if (s)
+   {
+      rgif_anim_get_info(s, NULL, NULL, NULL, &loops);
+      CHECK(loops == 3, "GIF probe retains loop metadata");
+      memcpy(p.data, o->p, o->n);
+      rgif_anim_set_avail(s, o->n);
+      CHECK(rgif_anim_next(s, &duration) && duration == 10,
+            "GIF playback after probe rewind");
+      rgif_anim_close(s);
+   }
+   p.frontier = 25;
+   p.limit = first_end - 1;
+   s = rgif_anim_open_window(p.data, o->n, 25, probe_read, &p);
+   CHECK(!s, "GIF probe read failure");
+   rgif_anim_close(s);
+   p.frontier = 25;
+   p.limit = first_end + 1;
+   /* Use the original first image with a trailer in place of frame two. */
+   {
+      uint8_t *still = (uint8_t*)malloc(p.limit);
+      if (!still) exit(1);
+      memcpy(still, o->p, first_end);
+      still[first_end] = 0x3b;
+      p.source = still;
+      s = rgif_anim_open_window(p.data, p.limit, 25, probe_read, &p);
+      CHECK(!s && p.frontier == p.limit, "GIF probe rejects a still");
+      rgif_anim_close(s);
+      free(still);
+   }
+   free(p.data);
+}
+
 static void animation(void)
 {
    unsigned interlace, order, mode, f, x, y;
@@ -568,8 +634,13 @@ static void animation(void)
          }
          free(seq.p);
       }
-      for (f = 0; f < 5; f++) anim_image(&o, f, interlace);
-      put8(&o, 0x3B);
+      anim_image(&o, 0, interlace);
+      {
+         size_t first_end = o.n;
+         for (f = 1; f < 5; f++) anim_image(&o, f, interlace);
+         put8(&o, 0x3B);
+         probe_animation(&o, first_end);
+      }
       for (order = 0; order < 2; order++)
          for (mode = 0; mode < 3; mode++)
          {
