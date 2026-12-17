@@ -584,7 +584,7 @@ static INLINE void audio_layout_record_surround_fronts(int16_t *out,
             r += (int32_t)(audio_float_to_s16_sat(fin[surround + 3]) * DOWNMIX_MINUS_3DB);
          }
          if (out_channels == 3)
-            out[2] = (int16_t)audio_float_to_s16_sat(fin[3]);
+            out[2] = surround == 4 ? (int16_t)audio_float_to_s16_sat(fin[3]) : 0;
          fin += channels;
       }
       else
@@ -600,7 +600,7 @@ static INLINE void audio_layout_record_surround_fronts(int16_t *out,
             r += (int32_t)(in[surround + 3] * DOWNMIX_MINUS_3DB);
          }
          if (out_channels == 3)
-            out[2] = in[3];
+            out[2] = surround == 4 ? in[3] : 0;
          in += channels;
       }
       center = (int32_t)(center * DOWNMIX_MINUS_3DB);
@@ -882,6 +882,22 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
    }
    if (out_layout == (AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_LOW_FREQUENCY))
    {
+      if (in_layout == AUDIO_LAYOUT_QUAD)
+      {
+         audio_layout_record_surround_fronts(out, in, fin, frames, 4, 3);
+         return;
+      }
+      if (in_layout == (AUDIO_LAYOUT_5POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY) ||
+          in_layout == (AUDIO_LAYOUT_5POINT1_SURROUND & ~AUDIO_SPEAKER_LOW_FREQUENCY))
+      {
+         audio_layout_record_surround_fronts(out, in, fin, frames, 5, 3);
+         return;
+      }
+      if (in_layout == (AUDIO_LAYOUT_7POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY))
+      {
+         audio_layout_record_surround_fronts(out, in, fin, frames, 7, 3);
+         return;
+      }
       if (in_layout == AUDIO_LAYOUT_5POINT1 || in_layout == AUDIO_LAYOUT_5POINT1_SURROUND)
       {
          audio_layout_record_surround_fronts(out, in, fin, frames, 6, 3);
