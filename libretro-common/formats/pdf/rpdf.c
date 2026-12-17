@@ -66,12 +66,104 @@ static const char *rpdf_object(const rpdf_t *p, unsigned id)
    return strncmp(s,"obj",3) ? NULL : rpdf_space(s+3);
 }
 
+static const char *rpdf_dict_space(const char *s)
+{
+   for (;;)
+   {
+      s = rpdf_space(s);
+      if (*s != '%')
+         return s;
+      while (*s && *s != '\r' && *s != '\n')
+         s++;
+   }
+}
+
+static int rpdf_delimiter(char ch)
+{
+   return !ch || isspace((unsigned char)ch) || strchr("()<>[]{}/%", ch);
+}
+
+/* Skip one complete dictionary value, including indirect references. */
+static const char *rpdf_skip_value(const char *s, unsigned depth)
+{
+   const char *start = s;
+   if (!*s || depth > 64)
+      return NULL;
+   if (*s == '(')
+   {
+      unsigned nesting = 1;
+      while (*++s)
+      {
+         if (*s == '\\' && s[1])
+            s++;
+         else if (*s == '(')
+            nesting++;
+         else if (*s == ')' && !--nesting)
+            return s + 1;
+      }
+      return NULL;
+   }
+   if (*s == '[' || (*s == '<' && s[1] == '<'))
+   {
+      int dict = *s == '<';
+      s += dict ? 2 : 1;
+      for (;;)
+      {
+         s = rpdf_dict_space(s);
+         if (dict && *s == '>' && s[1] == '>')
+            return s + 2;
+         if (!dict && *s == ']')
+            return s + 1;
+         if (!(s = rpdf_skip_value(s, depth + 1)))
+            return NULL;
+      }
+   }
+   if (*s == '<')
+   {
+      s = strchr(s + 1, '>');
+      return s ? s + 1 : NULL;
+   }
+   if (*s == '/')
+      s++;
+   while (!rpdf_delimiter(*s))
+      s++;
+   if (s == start)
+      return NULL;
+   if (isdigit((unsigned char)*start))
+   {
+      const char *gen = rpdf_dict_space(s);
+      const char *end = gen;
+      while (isdigit((unsigned char)*end))
+         end++;
+      if (end != gen)
+      {
+         end = rpdf_dict_space(end);
+         if (*end == 'R' && rpdf_delimiter(end[1]))
+            return end + 1;
+      }
+   }
+   return s;
+}
+
 static const char *rpdf_field(const char *s, const char *key)
 {
-   const char *end, *hit;
-   if (!s || !(end = strstr(s,">>"))) return NULL;
-   hit = strstr(s,key);
-   return hit && hit < end ? rpdf_space(hit+strlen(key)) : NULL;
+   size_t length = strlen(key);
+   if (!s || strncmp(s, "<<", 2))
+      return NULL;
+   s = rpdf_dict_space(s + 2);
+   while (*s == '/')
+   {
+      const char *name = s++;
+      while (!rpdf_delimiter(*s))
+         s++;
+      if ((size_t)(s - name) == length && !memcmp(name, key, length))
+         return rpdf_dict_space(s);
+      s = rpdf_skip_value(rpdf_dict_space(s), 0);
+      if (!s)
+         return NULL;
+      s = rpdf_dict_space(s);
+   }
+   return NULL;
 }
 
 static int rpdf_stream_length(const rpdf_t *p, const char *dict, unsigned *length)
@@ -276,7 +368,8 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
    if (!s || !rpdf_reference(&s,&id)) return NULL;
    obj = rpdf_object(p,id);
    if (!rpdf_stream_length(p, obj, &length) ||
-       !(s = strstr(obj,"stream"))) return NULL;
+       !(s = rpdf_skip_value(obj, 0)) ||
+       strncmp((s = rpdf_dict_space(s)), "stream", 6)) return NULL;
    s += 6;
    if (*s == '\r') s++;
    if (*s++ != '\n' || length > (size_t)(p->data+p->size-s)) return NULL;
