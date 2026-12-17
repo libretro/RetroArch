@@ -97,6 +97,33 @@ static uint32_t native_background[320 * 240];
    printf("%s: %s\n",passed?"ok":"FAIL",message); if(!passed)failures++; } while(0)
 
 #ifdef TEST_MATERIALUI
+static void *test_icon_default_mvp(void *data)
+{
+   return data;
+}
+
+static void test_icon_mvp(void)
+{
+   static gfx_display_t display;
+   static gfx_display_ctx_driver_t driver;
+   math_matrix_4x4 base = {{1.0f}};
+   math_matrix_4x4 zero = {{0}};
+   math_matrix_4x4 *fallback = materialui_icon_mvp(&display, &base);
+   CHECK("missing display driver keeps a zero matrix",
+         fallback && !memcmp(fallback, &zero, sizeof(zero)));
+   display.dispctx = &driver;
+   driver.get_default_mvp = test_icon_default_mvp;
+   CHECK("icons borrow the current driver matrix",
+         materialui_icon_mvp(&display, &base) == &base);
+   CHECK("missing MVP keeps the fallback",
+         materialui_icon_mvp(&display, NULL) == fallback);
+   driver.handles_transform = true;
+   CHECK("driver-managed transforms keep the fallback matrix",
+         materialui_icon_mvp(&display, &base) == fallback);
+   display.dispctx = NULL;
+   driver.handles_transform = false;
+}
+
 static void test_sublabel_view(materialui_handle_t *mui)
 {
    const char *wide = "\xe6\x97\xa5\xe6\x9c\xac";
@@ -2503,6 +2530,7 @@ int main(int argc,char **argv)
          CHECK("disabling pointer input ends the drag without another click",
                !(viewer->flags & MUI_FLAG_SCROLLBAR_DRAGGED)
                && gfx_thumb_get_ptr()->stream_delay == viewer->thumbnail_stream_delay);
+         test_icon_mvp();
          test_sublabel_view(viewer);
          test_idle_playlist_stream(viewer);
          menu_st->input_state.pointer.type = MENU_POINTER_MOUSE;

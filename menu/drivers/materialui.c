@@ -2843,6 +2843,22 @@ static void materialui_context_reset_textures(materialui_handle_t *mui,
          &prefix, gfx_surface_wants_rgba());
 }
 
+/* Borrow only within the current viewport. Keep the historical zero
+ * matrix for drivers handling transforms or providing no default MVP. */
+static INLINE math_matrix_4x4 *materialui_icon_mvp(
+      gfx_display_t *disp, void *userdata)
+{
+   static math_matrix_4x4 zero = {{0}};
+   gfx_display_ctx_driver_t *ctx = disp->dispctx;
+   if (ctx && !ctx->handles_transform && ctx->get_default_mvp)
+   {
+      math_matrix_4x4 *base = (math_matrix_4x4*)ctx->get_default_mvp(userdata);
+      if (base)
+         return base;
+   }
+   return &zero;
+}
+
 static void materialui_draw_icon(
       void *userdata,
       gfx_display_t *p_disp,
@@ -6075,7 +6091,7 @@ static void materialui_render_menu_entry_default(
       unsigned header_height,
       int x_offset)
 {
-   math_matrix_4x4 mymat    = {{ 0.0f }};
+   math_matrix_4x4 *mymat;
    const char *entry_value                           = NULL;
    const char *entry_label                           = NULL;
    unsigned entry_type                               = 0;
@@ -6101,12 +6117,7 @@ static void materialui_render_menu_entry_default(
       1.0f, 1.0f, 1.0f, 1.0f,
    };
 
-   if (p_disp->dispctx && !p_disp->dispctx->handles_transform)
-   {
-      float cosine     = 1.0f; /* cos(rad)  = cos(0)  = 1.0f */
-      float sine       = 0.0f; /* sine(rad) = sine(0) = 0.0f */
-      gfx_display_rotate_z(p_disp, &mymat, cosine, sine, userdata);
-   }
+   mymat = materialui_icon_mvp(p_disp, userdata);
 
    /* Initial ticker configuration
     * > Note: ticker is only used for labels/values,
@@ -6174,7 +6185,7 @@ static void materialui_render_menu_entry_default(
                   0,
                   1,
                   color_white,
-                  &mymat);
+                  mymat);
 
             entry_margin += mui->icon_size;
             usable_width -= mui->icon_size;
@@ -6214,7 +6225,7 @@ static void materialui_render_menu_entry_default(
                      0,
                      1,
                      color_white,
-                     &mymat);
+                     mymat);
 
                entry_margin += mui->icon_size;
                usable_width -= mui->icon_size;
@@ -6275,7 +6286,7 @@ static void materialui_render_menu_entry_default(
             0,
             1,
             mui->colors.list_icon,
-            &mymat);
+            mymat);
 
       entry_margin += mui->icon_size;
       usable_width -= mui->icon_size;
@@ -6442,7 +6453,7 @@ static void materialui_render_menu_entry_default(
                   video_dims, value_icon_y, x_offset,
                   true,
                   (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS) != 0,
-                  &mymat);
+                  mymat);
             entry_value_width = mui->icon_size;
          }
          break;
@@ -6452,7 +6463,7 @@ static void materialui_render_menu_entry_default(
                   video_dims, value_icon_y, x_offset,
                   false,
                   (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS) != 0,
-                  &mymat);
+                  mymat);
             entry_value_width = mui->icon_size;
          }
          break;
@@ -6470,7 +6481,7 @@ static void materialui_render_menu_entry_default(
                      0,
                      1,
                      mui->colors.list_switch_on,
-                     &mymat);
+                     mymat);
 
             entry_value_width = mui->icon_size;
          }
@@ -6554,7 +6565,7 @@ static void materialui_render_menu_entry_playlist_list(
 {
    unsigned video_height = VIDEO_SCALE_H(video_dims);
    bool draw_divider;
-   math_matrix_4x4 mymat    = {{ 0.0f }};
+   math_matrix_4x4 *mymat;
    const char *entry_label    = NULL;
    int entry_x                = x_offset + node->x;
    int entry_y                = header_height - mui->scroll_y + node->y;
@@ -6567,12 +6578,7 @@ static void materialui_render_menu_entry_playlist_list(
    settings_t *settings       = config_get_ptr();
    gfx_display_t *p_disp      = disp_get_ptr();
 
-   if (p_disp->dispctx && !p_disp->dispctx->handles_transform)
-   {
-      float cosine     = 1.0f; /* cos(rad)  = cos(0)  = 1.0f */
-      float sine       = 0.0f; /* sine(rad) = sine(0) = 0.0f */
-      gfx_display_rotate_z(p_disp, &mymat, cosine, sine, userdata);
-   }
+   mymat = materialui_icon_mvp(p_disp, userdata);
 
    /* Initial ticker configuration
     * > Note: ticker is only used for labels,
@@ -6629,7 +6635,7 @@ static void materialui_render_menu_entry_playlist_list(
             (float)(entry_x + thumbnail_margin),
             thumbnail_y,
             1.0f,
-            &mymat);
+            mymat);
 
       entry_margin += mui->thumbnail_width_max + thumbnail_margin;
       usable_width -= mui->thumbnail_width_max + thumbnail_margin;
@@ -6647,7 +6653,7 @@ static void materialui_render_menu_entry_playlist_list(
                (float)(entry_x + node->entry_width - thumbnail_margin - (int)mui->thumbnail_width_max),
                thumbnail_y,
                1.0f,
-               &mymat);
+               mymat);
 
          usable_width -= mui->thumbnail_width_max + thumbnail_margin;
       }
@@ -6756,7 +6762,7 @@ static void materialui_render_menu_entry_playlist_dual_icon(
       int x_offset)
 {
    unsigned video_height = VIDEO_SCALE_H(video_dims);
-   math_matrix_4x4 mymat    = {{ 0.0f }};
+   math_matrix_4x4 *mymat;
    const char *entry_label = NULL;
    float entry_x           = (float)x_offset + node->x;
    float entry_y           = (float)header_height - mui->scroll_y + node->y;
@@ -6778,12 +6784,7 @@ static void materialui_render_menu_entry_playlist_dual_icon(
    gfx_display_t *p_disp   = disp_get_ptr();
    settings_t *settings    = config_get_ptr();
 
-   if (p_disp->dispctx && !p_disp->dispctx->handles_transform)
-   {
-      float cosine     = 1.0f; /* cos(rad)  = cos(0)  = 1.0f */
-      float sine       = 0.0f; /* sine(rad) = sine(0) = 0.0f */
-      gfx_display_rotate_z(p_disp, &mymat, cosine, sine, userdata);
-   }
+   mymat = materialui_icon_mvp(p_disp, userdata);
 
    /* Initial ticker configuration
     * > Note: ticker is only used for labels */
@@ -6816,7 +6817,7 @@ static void materialui_render_menu_entry_playlist_dual_icon(
          entry_x + (float)mui->margin + entry_center,
          thumbnail_y,
          1.0f,
-         &mymat);
+         mymat);
 
    /* > Secondary thumbnail */
    if (mui->flags & MUI_FLAG_SECONDARY_THUMBNAIL_ENABLED)
@@ -6831,7 +6832,7 @@ static void materialui_render_menu_entry_playlist_dual_icon(
          - (float)mui->margin - (float)mui->thumbnail_width_max,
          thumbnail_y,
          1.0f,
-         &mymat);
+         mymat);
 
    /* Draw entry label */
    if (entry_label && *entry_label)
@@ -7006,7 +7007,7 @@ static void materialui_render_menu_entry_savestate_list(
       int x_offset)
 {
    unsigned video_height = VIDEO_SCALE_H(video_dims);
-   math_matrix_4x4 mymat   = {{ 0.0f }};
+   math_matrix_4x4 *mymat;
    const char *entry_value  = NULL;
    const char *entry_label  = NULL;
    unsigned entry_type      = 0;
@@ -7037,12 +7038,7 @@ static void materialui_render_menu_entry_savestate_list(
          && ((divider_y + (mui->entry_divider_width * 2)) <
                (video_height - VIDEO_SCALE_H(mui->nav_bar_layout_dims) - mui->status_bar.height));
 
-   if (p_disp->dispctx && !p_disp->dispctx->handles_transform)
-   {
-      float cosine     = 1.0f; /* cos(rad)  = cos(0)  = 1.0f */
-      float sine       = 0.0f; /* sine(rad) = sine(0) = 0.0f */
-      gfx_display_rotate_z(p_disp, &mymat, cosine, sine, userdata);
-   }
+   mymat = materialui_icon_mvp(p_disp, userdata);
 
    /* Read entry parameters */
    if (*entry->rich_label)
@@ -7081,7 +7077,7 @@ static void materialui_render_menu_entry_savestate_list(
             0,
             1,
             mui->colors.list_icon,
-            &mymat);
+            mymat);
 
       entry_margin += mui->icon_size;
       usable_width -= mui->icon_size;
@@ -7219,7 +7215,7 @@ static void materialui_render_menu_entry_savestate_list(
                      0,
                      1,
                      mui->colors.list_switch_on,
-                     &mymat);
+                     mymat);
 
             entry_value_width = mui->icon_size;
          }
@@ -7320,7 +7316,7 @@ static void materialui_render_selected_entry_aux_playlist_desktop(
 {
    unsigned video_width  = VIDEO_SCALE_W(video_dims);
    unsigned video_height = VIDEO_SCALE_H(video_dims);
-   math_matrix_4x4 mymat    = {{ 0.0f }};
+   math_matrix_4x4 *mymat;
    materialui_node_t *node = list && selection < list->size
          ? (materialui_node_t*)list->list[selection].userdata : NULL;
    float background_x      = (float)(x_offset + (int)mui->landscape_optimization.border_width);
@@ -7344,12 +7340,7 @@ static void materialui_render_selected_entry_aux_playlist_desktop(
        || (background_height <= 0))
       return;
 
-   if (p_disp->dispctx && !p_disp->dispctx->handles_transform)
-   {
-      float cosine     = 1.0f; /* cos(rad)  = cos(0)  = 1.0f */
-      float sine       = 0.0f; /* sine(rad) = sine(0) = 0.0f */
-      gfx_display_rotate_z(p_disp, &mymat, cosine, sine, userdata);
-   }
+   mymat = materialui_icon_mvp(p_disp, userdata);
 
    /* Draw sidebar background
     * > Surface */
@@ -7428,7 +7419,7 @@ static void materialui_render_selected_entry_aux_playlist_desktop(
             thumbnail_x,
             thumbnail_y,
             1.0f,
-            &mymat);
+            mymat);
 
       /* Draw secondary */
       if (mui->flags & MUI_FLAG_SECONDARY_THUMBNAIL_ENABLED)
@@ -7443,7 +7434,7 @@ static void materialui_render_selected_entry_aux_playlist_desktop(
             thumbnail_y
             + (float)mui->thumbnail_height_max + (float)mui->margin,
             1.0f,
-            &mymat);
+            mymat);
    }
 
    /* Draw status bar */
@@ -7586,7 +7577,7 @@ static void materialui_render_selected_entry_aux_savestate_list(
 {
    unsigned video_width  = VIDEO_SCALE_W(video_dims);
    unsigned video_height = VIDEO_SCALE_H(video_dims);
-   math_matrix_4x4 mymat    = {{ 0.0f }};
+   math_matrix_4x4 *mymat;
    materialui_node_t *node = (materialui_node_t*)list->list[selection].userdata;
    float background_x      = (float)(x_offset + (int)mui->landscape_optimization.border_width) + node->entry_width;
    float background_y      = (float)header_height;
@@ -7621,12 +7612,7 @@ static void materialui_render_selected_entry_aux_savestate_list(
        || (background_height <= 0))
       return;
 
-   if (p_disp->dispctx && !p_disp->dispctx->handles_transform)
-   {
-      float cosine     = 1.0f; /* cos(rad)  = cos(0)  = 1.0f */
-      float sine       = 0.0f; /* sine(rad) = sine(0) = 0.0f */
-      gfx_display_rotate_z(p_disp, &mymat, cosine, sine, userdata);
-   }
+   mymat = materialui_icon_mvp(p_disp, userdata);
 
    /* Draw sidebar background
     * > Surface */
@@ -7688,7 +7674,7 @@ static void materialui_render_selected_entry_aux_savestate_list(
             thumbnail_x,
             thumbnail_y,
             1.0f,
-            &mymat);
+            mymat);
    }
 }
 
@@ -7734,14 +7720,12 @@ static void materialui_render_browser_pane(materialui_handle_t *mui,
       materialui_node_t *node = (materialui_node_t*)item->userdata;
       if (node && node->icon_type == MUI_ICON_TYPE_INTERNAL)
       {
-         math_matrix_4x4 mat = {{0}};
-         if (disp->dispctx && !disp->dispctx->handles_transform)
-            gfx_display_rotate_z(disp, &mat, 1.0f, 0.0f, userdata);
+         math_matrix_4x4 *mat = materialui_icon_mvp(disp, userdata);
          materialui_draw_icon(userdata, disp, dims, mui->icon_size,
                GFX_SURFACE_HANDLE(mui->textures.list[node->icon_texture_index]),
                x + (int)(width - mui->icon_size) / 2,
                header + pad + (int)(height - mui->icon_size) / 2,
-               0, 1, mui->colors.list_icon, &mat);
+               0, 1, mui->colors.list_icon, mat);
       }
    }
    if (!string_is_empty(item->path) && mui->font_data.list.glyph_width > 0)
@@ -7804,12 +7788,10 @@ MUI_NOINLINE static void materialui_render_menu_list(
       if (bottom - top >= icon + gap + line)
       {
          int icon_y = top + (bottom - top - icon - gap - line) / 2;
-         math_matrix_4x4 mat = {{0}};
-         if (p_disp->dispctx && !p_disp->dispctx->handles_transform)
-            gfx_display_rotate_z(p_disp, &mat, 1.0f, 0.0f, userdata);
+         math_matrix_4x4 *mat = materialui_icon_mvp(p_disp, userdata);
          materialui_draw_icon(userdata, p_disp, video_dims, icon,
                GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_FOLDER]),
-               center - icon / 2, icon_y, 0, 1, mui->colors.list_icon, &mat);
+               center - icon / 2, icon_y, 0, 1, mui->colors.list_icon, mat);
          gfx_display_draw_text(mui->font_data.list.font,
                msg_hash_to_str((enum msg_hash_enums)list->browser_status),
                center, icon_y + icon + gap + line / 2
@@ -8044,7 +8026,7 @@ static void materialui_draw_indicator(materialui_handle_t *mui,
       int x, int y, unsigned width, unsigned height, unsigned radius, float *color)
 {
    uintptr_t texture = GFX_SURFACE_HANDLE(mui->textures.selection);
-   math_matrix_4x4 mat = {{0}};
+   math_matrix_4x4 *mat;
    if (!texture || !radius || !disp->dispctx
          || y + (int)radius > (int)VIDEO_SCALE_H(dims))
    {
@@ -8052,13 +8034,12 @@ static void materialui_draw_indicator(materialui_handle_t *mui,
             VIDEO_SCALE_PACK(width, height), dims, color, NULL);
       return;
    }
-   if (!disp->dispctx->handles_transform)
-      gfx_display_rotate_z(disp, &mat, 1.0f, 0.0f, userdata);
+   mat = materialui_icon_mvp(disp, userdata);
    gfx_display_blend_begin(disp->dispctx, userdata);
    gfx_display_draw_texture_slice(disp, userdata, dims, x, y + (int)radius,
          VIDEO_SCALE_PACK(MUI_MASK_SIZE, MUI_MASK_SIZE),
          VIDEO_SCALE_PACK(width, height), dims, color, MUI_CORNER,
-         (float)radius / MUI_CORNER, texture, &mat);
+         (float)radius / MUI_CORNER, texture, mat);
    gfx_display_blend_end(disp->dispctx, userdata);
 }
 
