@@ -2198,12 +2198,7 @@ static bool encode_video(ffmpeg_t *handle, AVFrame *frame)
          return false;
       }
 
-      pkt->pts = av_rescale_q(pkt->pts,
-            handle->video.codec->time_base,
-            handle->muxer.vstream->time_base);
-
-      pkt->dts = av_rescale_q(pkt->dts,
-            handle->video.codec->time_base,
+      av_packet_rescale_ts(pkt, handle->video.codec->time_base,
             handle->muxer.vstream->time_base);
 
       pkt->stream_index = handle->muxer.vstream->index;
@@ -2508,12 +2503,7 @@ static bool encode_audio(ffmpeg_t *handle, bool dry)
          return false;
       }
 
-      pkt->pts = av_rescale_q(pkt->pts,
-            handle->audio.codec->time_base,
-            handle->muxer.astream->time_base);
-
-      pkt->dts = av_rescale_q(pkt->dts,
-            handle->audio.codec->time_base,
+      av_packet_rescale_ts(pkt, handle->audio.codec->time_base,
             handle->muxer.astream->time_base);
 
       pkt->stream_index = handle->muxer.astream->index;
