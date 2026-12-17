@@ -4738,6 +4738,32 @@ static void wdmks_mic_close(void *driver_context, void *mic_context)
       free(m);
 }
 
+static bool wdmks_mic_geometry(const wdmks_mic_t *m, unsigned latency,
+      size_t *fifo_bytes, size_t *pin_bytes)
+{
+   uint64_t frames = (uint64_t)latency * m->rate / 1000;
+   uint64_t fifo_frames = frames < 64 ? 64 : frames;
+   uint64_t pin_frames = fifo_frames;
+
+   if (!m->stream.looped)
+   {
+      pin_frames = frames / WDMKS_PACKETS;
+      if (pin_frames < m->rate / 1000)
+         pin_frames = m->rate / 1000;
+      if (!pin_frames)
+         pin_frames = 1;
+   }
+
+   /* The FIFO adds one sentinel byte. The pin takes a ULONG byte count. */
+   if (!m->out_bytes || !m->frame_bytes
+         || fifo_frames > (SIZE_MAX - 1) / 4 / m->out_bytes
+         || pin_frames > UINT32_MAX / m->frame_bytes)
+      return false;
+   *fifo_bytes = (size_t)fifo_frames * 4 * m->out_bytes;
+   *pin_bytes  = (size_t)pin_frames * m->frame_bytes;
+   return true;
+}
+
 static void *wdmks_mic_open(void *driver_context, const char *device,
       unsigned rate, unsigned latency, unsigned *new_rate)
 {
@@ -4747,6 +4773,8 @@ static void *wdmks_mic_open(void *driver_context, const char *device,
    unsigned        chosen = 0;
    unsigned        i;
    bool            opened = false;
+
+   size_t fifo_bytes, pin_bytes;
 
    (void)driver_context;
    if (!(devices = wdmks_devices_scan(&count, true)) || !count)
@@ -4838,26 +4866,18 @@ static void *wdmks_mic_open(void *driver_context, const char *device,
 
    /* The fifo holds several latencies' worth so a late reader loses
     * nothing the device still has to deliver. */
+   if (!wdmks_mic_geometry(m, latency, &fifo_bytes, &pin_bytes)
+         || !(m->fifo = fifo_new(fifo_bytes)))
    {
-      size_t frames = (size_t)latency * m->rate / 1000;
-      if (frames < 64)
-         frames = 64;
-      if (!(m->fifo = fifo_new(frames * 4 * m->out_bytes)))
-      {
-         wdmks_mic_close(NULL, m);
-         return NULL;
-      }
+      wdmks_mic_close(NULL, m);
+      return NULL;
    }
 
    if (m->stream.looped)
    {
       ra_ksrtaudio_buffer_t     buf;
       ra_ksrtaudio_hwregister_t reg;
-      size_t wanted = (size_t)latency * m->rate / 1000 * m->frame_bytes;
-
-      if (wanted < m->frame_bytes * 64)
-         wanted = m->frame_bytes * 64;
-      if (!wdmks_rt_buffer_request(m->stream.handle, wanted, &buf)
+      if (!wdmks_rt_buffer_request(m->stream.handle, pin_bytes, &buf)
             || !buf.ActualBufferSize
             || buf.ActualBufferSize % m->frame_bytes)
       {
@@ -4889,18 +4909,7 @@ static void *wdmks_mic_open(void *driver_context, const char *device,
       return m;
    }
 
-   {
-      size_t total = (size_t)latency * m->rate / 1000 * m->frame_bytes;
-      size_t each  = total / WDMKS_PACKETS;
-      size_t floor_bytes = (size_t)(m->rate / 1000) * m->frame_bytes;
-
-      if (each < floor_bytes)
-         each = floor_bytes;
-      each -= each % m->frame_bytes;
-      if (!each)
-         each = m->frame_bytes;
-      m->packet_bytes = each;
-   }
+   m->packet_bytes = pin_bytes;
    for (i = 0; i < WDMKS_PACKETS; i++)
    {
       m->packets[i].data = (unsigned char*)calloc(1, m->packet_bytes);

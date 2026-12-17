@@ -1477,6 +1477,25 @@ static void run_presentation_gap(bool threaded)
    loop_teardown(&w);
 }
 
+static void run_capture_geometry(void)
+{
+   wdmks_mic_t m = {0};
+   size_t fifo, pin;
+   m.rate = 48000;
+   m.frame_bytes = 8;
+   m.out_bytes = 4;
+   m.stream.looped = true;
+   check(wdmks_mic_geometry(&m, 1, &fifo, &pin) && fifo == 1024 && pin == 512,
+         "small WaveRT capture uses the 64-frame floor");
+   check(!wdmks_mic_geometry(&m, UINT32_MAX, &fifo, &pin),
+         "oversized WaveRT capture is rejected before allocation");
+   m.stream.looped = false;
+   check(wdmks_mic_geometry(&m, 1, &fifo, &pin) && fifo == 1024 && pin == 384,
+         "small packet capture keeps its one-millisecond floor");
+   check(!wdmks_mic_geometry(&m, UINT32_MAX, &fifo, &pin),
+         "oversized capture packets are rejected before allocation");
+}
+
 static void run_geometry_limit(void)
 {
    size_t ahead, loop;
@@ -2161,6 +2180,7 @@ int main(void)
    run_lend_loop();
    run_stalled_loop_write();
    run_capture_position_wait();
+   run_capture_geometry();
    run_geometry_limit();
    run_large_ring_resync();
    run_render_position_wrap();
