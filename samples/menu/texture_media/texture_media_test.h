@@ -240,6 +240,20 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
                      wait_playlist_artwork(first);
                      CHECK("returning to the empty directory clears the uploaded PNG",
                            first->image && !first->image->decoding && !first->image->handle);
+                     /* Replace a valid PNG before pumping either completion.
+                      * The newer miss must win regardless of decode order. */
+                     fill_pathname_join(mui->sysicons_path, dir, "art",
+                           sizeof(mui->sysicons_path));
+                     materialui_context_reset_playlist_icons(mui);
+                     strlcpy(mui->sysicons_path, dir, sizeof(mui->sysicons_path));
+                     materialui_context_reset_playlist_icons(mui);
+                     CHECK("superseded PNG and replacement are both pending",
+                           first->image && first->image->decoding == 2);
+                     wait_playlist_artwork(first);
+                     CHECK("superseded PNG cannot replace the fallback",
+                           first->image && !first->image->decoding && !first->image->handle
+                           && materialui_get_playlist_icon(mui, 0) ==
+                              GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_PLAYLIST]));
                      /* Keep later movie upload assertions independent. */
                      uploads = saved_uploads;
                      uploaded_pixels = saved_pixels;
