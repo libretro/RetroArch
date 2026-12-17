@@ -2327,7 +2327,8 @@ static void coreaudio_mic_reconnect_if_changed(coreaudio_mic_t *mic)
       return;
    retro_atomic_store_release_int(&mic->device_changed, 0);
    dev = coreaudio_mic_default_device();
-   if (dev == CA_OBJECT_UNKNOWN || dev == mic->device)
+   if (dev == CA_OBJECT_UNKNOWN || (dev == mic->device &&
+         retro_atomic_load_acquire_int(&mic->initialized)))
       return;
    RARCH_LOG("[CoreAudio] Default input device changed; reconnecting.\n");
 
@@ -2341,17 +2342,18 @@ static void coreaudio_mic_reconnect_if_changed(coreaudio_mic_t *mic)
       retro_atomic_store_release_int(&mic->initialized, 0);
    }
 
-   mic->device = dev;
+   /* Old input is obsolete even if configuring the new device fails. */
+   coreaudio_mic_drain(mic);
    if (AudioUnitSetProperty(mic->unit, kAudioOutputUnitProperty_CurrentDevice,
             kAudioUnitScope_Global, 0, &dev, sizeof(dev)) != noErr)
       return;
-   AudioUnitSetProperty(mic->unit, kAudioUnitProperty_StreamFormat,
-         kAudioUnitScope_Output, 1, &mic->format, sizeof(mic->format));
+   if (AudioUnitSetProperty(mic->unit, kAudioUnitProperty_StreamFormat,
+            kAudioUnitScope_Output, 1, &mic->format, sizeof(mic->format)) != noErr)
+      return;
    if (AudioUnitInitialize(mic->unit) != noErr)
       return;
+   mic->device = dev;
    retro_atomic_store_release_int(&mic->initialized, 1);
-
-   coreaudio_mic_drain(mic);
 
    if (was_running && AudioOutputUnitStart(mic->unit) == noErr)
       retro_atomic_store_release_int(&mic->running, 1);
