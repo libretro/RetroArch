@@ -13566,11 +13566,8 @@ static int materialui_pointer_up(void *userdata,
                   if (ptr != selection)
                      menu_st->selection_ptr = ptr;
 
-                  /* Keep a clicked setting under the mouse for repeat clicks. */
-                  if (menu_input->pointer.type == MENU_POINTER_MOUSE)
-                     materialui_update_selected_entry(mui);
-                  else
-                     materialui_navigation_set(mui, false);
+                  /* Keep the tapped row under the pointer for repeat activation. */
+                  materialui_update_selected_entry(mui);
 
                   /* Perform a MENU_ACTION_SELECT on currently
                    * active item
