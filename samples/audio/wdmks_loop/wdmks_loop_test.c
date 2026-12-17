@@ -1261,6 +1261,22 @@ static void run_lend(void)
       check(!wdmks_write_begin(&w, 64, &region) && !region,
             "a packet the device still holds is not lent");
       w.packets[w.next].pending = false;
+      {
+         unsigned lent = w.next;
+         unsigned held = (lent + 1) % WDMKS_PACKETS;
+         calls = ioctl_calls;
+         got = wdmks_write_begin(&w, 64, &region);
+         check(got == 64 && region == pkt[lent], "packet lent before completion error");
+         w.packets[held].pending = true;
+         packet_result = ERROR_OPERATION_ABORTED;
+         check(!wdmks_write_avail(&w) && !wdmks_alive(&w),
+               "availability query detects a later packet failure during the lend");
+         check(wdmks_write_end(&w, got) == -1 && !w.lend_packet_bytes
+               && w.next == lent && ioctl_calls == calls,
+               "failed stream releases the outstanding lend without submission");
+         packet_result = ERROR_IO_INCOMPLETE;
+         w.packets[held].pending = false;
+      }
       retro_atomic_int_init(&w.dead, 0);
       for (i = 0; i < WDMKS_PACKETS; i++)
          w.packets[i].data = NULL;

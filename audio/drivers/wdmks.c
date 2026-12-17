@@ -4090,6 +4090,8 @@ static ssize_t wdmks_write_end(void *data, size_t len)
       len -= len % w->frame_bytes;
       if (!len)
          return 0;
+      if (retro_atomic_load_acquire_int(&w->dead))
+         return -1;
       if (w->convert_to_s32)
          convert_float_to_s32((int32_t*)p->data, (const float*)p->data,
                len / sizeof(float), w->stream.fmt.bits);
