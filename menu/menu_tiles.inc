@@ -429,7 +429,16 @@ bool menu_tiles_update(unsigned dims, bool blocked)
       tiles_press = -1;
       strlcpy(tiles.title, *path_basename(path) ? path_basename(path) : path, sizeof(tiles.title));
       for (i = 0; i < MENU_TILES_MAX; i++)
+      {
+         size_t index = tiles.items[i].index;
+         /* Keep pending callbacks and textures in place only when the
+          * same entry still owns this slot after reflow. */
+         if (resized && index >= start && index - start < tiles.count
+               && index % capacity == i)
+            continue;
          gfx_thumbnail_reset(&tiles_art[i]);
+         tiles.items[i].index = SIZE_MAX;
+      }
    }
    tiles.hover = menu_tiles_hover(st, dims);
    /* Keep outstanding decodes bounded, including video tasks whose
@@ -445,9 +454,10 @@ bool menu_tiles_update(unsigned dims, bool blocked)
       const char *name = list->list[start+i].path;
       unsigned type = list->list[start+i].type;
       if (!name) name = "";
-      if (changed || tile->index != start+i || strncmp(tile->name, name, sizeof(tile->name)-1))
+      if (tile->index != start+i || strncmp(tile->name, name, sizeof(tile->name)-1))
       {
-         gfx_thumbnail_reset(&tiles_art[slot]);
+         if (tile->index != SIZE_MAX)
+            gfx_thumbnail_reset(&tiles_art[slot]);
          tile->index = start+i;
          strlcpy(tile->name, name, sizeof(tile->name));
          tile->duration_us = 0;
