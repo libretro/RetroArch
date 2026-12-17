@@ -2259,6 +2259,29 @@ static void test_screens_image_left_out(void)
       }
    }
 
+   /* Up to VIDEO_VIEWS_IMAGE_MAX each side is accepted (bezel/backdrop). */
+   t_dsi(&in);
+   t_dsi_image.width  = 1200;
+   t_dsi_image.height = 1000;
+   t_dsi_image.pitch  = 1200 * sizeof(uint32_t);
+   CHECK(video_views_validate_map(&in, &map, &scr));
+   CHECK(map.rules_out == 0 && map.image == 0x4
+         && map.image_dims[2] == VIDEO_SCALE_PACK(1200, 1000));
+   t_dsi(&in);
+   t_dsi_image.width  = VIDEO_VIEWS_IMAGE_MAX;
+   t_dsi_image.height = 2;
+   t_dsi_image.pitch  = VIDEO_VIEWS_IMAGE_MAX * sizeof(uint32_t);
+   CHECK(video_views_validate_map(&in, &map, &scr));
+   CHECK(map.rules_out == 0 && map.image == 0x4
+         && map.image_dims[2] == VIDEO_SCALE_PACK(VIDEO_VIEWS_IMAGE_MAX, 2));
+   t_dsi(&in);
+   t_dsi_image.width  = 2;
+   t_dsi_image.height = VIDEO_VIEWS_IMAGE_MAX;
+   t_dsi_image.pitch  = 2 * sizeof(uint32_t);
+   CHECK(video_views_validate_map(&in, &map, &scr));
+   CHECK(map.rules_out == 0 && map.image == 0x4
+         && map.image_dims[2] == VIDEO_SCALE_PACK(2, VIDEO_VIEWS_IMAGE_MAX));
+
    /* On a LAYER, ARGB8888 is the frontend's to judge. */
    t_dsl(&in);
    t_dsl_image.format = RETRO_VIDEO_SCREEN_FORMAT_ARGB8888;

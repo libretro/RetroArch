@@ -276,7 +276,7 @@ typedef struct video_views_frect
 } video_views_frect_t;
 
 #define VIDEO_VIEWS_NAME_SIZE 32   /* bytes kept of a screen's name, with its NUL */
-#define VIDEO_VIEWS_IMAGE_MAX 512  /* largest picture side taken */
+#define VIDEO_VIEWS_IMAGE_MAX 4096 /* largest picture side taken */
 #define VIDEO_VIEWS_LAYER_EXTENT 64.0f   /* a LAYER's rectangle bound */
 
 /* One validated retro_video_screen. */
