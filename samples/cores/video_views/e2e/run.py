@@ -1528,7 +1528,7 @@ BLEND_RE = re.compile(r'\[video_views\] blend=0x([0-9a-f]+)')
 GEL_RE = re.compile(r'\[video_views\] gel sent=(\d) baked=(\d)')
 ALL_BLENDS = 0x1e0
 # Add a driver here when its L2 compositor is ready to run the oracle.
-SCREENS_STACK_DRIVERS = ('vulkan', 'glcore')
+SCREENS_STACK_DRIVERS = ('vulkan', 'glcore', 'gl')
 STACK_RE = re.compile(
     r'\[video_views\] stack frame=(\d+) phase=(\d+) accepted=(\d+)'
     r' sent=0x([0-9a-f]+) left_out=0x([0-9a-f]+)'
@@ -1660,6 +1660,17 @@ SCREENS_STACK_CASES = [
         (400, 480, (155, 94, 125)), (120, 480, (155,) * 3),
         (1000, 330, STACK_BLUE), (1450, 630, (140, 150, 120))],
      {'preset': 'screen_a.slangp', 'files': STACK_PRESET_FILES}),
+    ('screens-stack-gl-edge', 'stack_gl_edge', 0x6, [
+        (400, 0, (240, 0, 0)), (400, 2, (240, 0, 0)),
+        (400, 957, (0, 240, 0)), (400, 959, (0, 240, 0)),
+        (1120, 0, (240, 240, 0)), (1120, 2, (240, 240, 0)),
+        (1120, 957, (240, 0, 240)), (1120, 959, (240, 0, 240)),
+        (480, 240, (130, 10, 10)), (640, 360, (130, 10, 10)),
+        (1119, 240, (20, 20, 200)), (960, 360, (20, 20, 200)),
+        (480, 719, (10, 10, 130)), (640, 600, (10, 10, 130)),
+        (1119, 719, (20, 240, 240)), (960, 600, (20, 240, 240)),
+        (798, 359, (76, 15, 15))],
+     {'settings': {'video_smooth': 'true'}}),
     ('screens-stack-preset-stereo', 'stack_preset', 0x4, [
         (220, 480, (55, 94, 165)), (1020, 480, (205, 94, 44)),
         (80, 480, (55, 155, 205)), (880, 480, (205, 155, 55)),
@@ -5185,9 +5196,11 @@ def run_screens_stack_case(retroarch, root, driver, case):
     lent = extra.pop('lent', None)
     preset = extra.pop('preset', None)
     if preset:
+        ext = os.path.splitext(SCREENS_PRESETS[driver])[1]
+        preset = os.path.splitext(preset)[0] + ext
         settings['video_shader_enable'] = 'true'
         extra['args'] = ('--set-shader=' + os.path.join(HERE, preset),)
-        art = winpath(os.path.join(HERE, 'stack_art.slangp'))
+        art = winpath(os.path.join(HERE, 'stack_art' + ext))
         extra['files'] = {p: v.format(art=art)
                           for p, v in extra.get('files', {}).items()}
     extra.setdefault('point_tolerance', 2)
