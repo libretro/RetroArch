@@ -2537,6 +2537,17 @@ int main(int argc,char **argv)
             materialui_browser_update(viewer, menu_st, false);
             CHECK("switching to a movie inside the same archive clears the path",
                   !*viewer->browser_path);
+            CHECK("History directory retains the separator and reuses siblings",
+                  !materialui_history_directory(viewer, "art/sub/a.png", 8)
+                  && !strcmp(viewer->browser_directory, "art/sub/")
+                  && materialui_history_directory(viewer, "art/sub/b.png", 8));
+            CHECK("History directory distinguishes a shorter parent",
+                  !materialui_history_directory(viewer, "art/b.png", 4)
+                  && !strcmp(viewer->browser_directory, "art/"));
+            CHECK("History directory handles bare filenames",
+                  !materialui_history_directory(viewer, "b.png", 0)
+                  && !strcmp(viewer->browser_directory, "." PATH_DEFAULT_SLASH()));
+            viewer->browser_directory[0] = 0;
             parent->path = directory;
             materialui_browser_update(viewer, menu_st, false);
             CHECK("the same movie resolves outside the archive",

@@ -4898,6 +4898,31 @@ static enum materialui_directory_kind materialui_directory_kind_for_path(
    return MUI_DIRECTORY_NORMAL;
 }
 
+/* History excludes archive members. Keep the trailing separator, as
+ * fill_pathname_basedir() does, without staging the whole file path.
+ * Return true only if the cached directory is still current. */
+static bool materialui_history_directory(materialui_handle_t *mui,
+      const char *path, size_t len)
+{
+   if (!len)
+   {
+      path = "." PATH_DEFAULT_SLASH();
+      len = 2;
+   }
+   if (len >= sizeof(mui->browser_directory))
+   {
+      mui->browser_directory[0] = 0;
+      return false;
+   }
+   if (!strncmp(mui->browser_directory, path, len)
+         && !mui->browser_directory[len])
+      return true;
+
+   memcpy(mui->browser_directory, path, len);
+   mui->browser_directory[len] = 0;
+   return false;
+}
+
 static void materialui_browser_update(materialui_handle_t *mui,
       struct menu_state *menu_st, bool opening)
 {
@@ -4906,7 +4931,6 @@ static void materialui_browser_update(materialui_handle_t *mui,
    file_list_t *stack = menu_st->entries.list
       ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
    const char *directory = NULL, *name = NULL;
-   char history_dir[DIR_MAX_LENGTH];
    gfx_media_playback_state_t state;
    bool viewing = opening || (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS);
    bool music_view = false;
@@ -4994,12 +5018,12 @@ static void materialui_browser_update(materialui_handle_t *mui,
       }
       else
       {
-         fill_pathname_basedir(history_dir, name, sizeof(history_dir));
-         directory = history_dir;
-         name = path_basename(name);
+         const char *path = name;
+         name = path_basename_nocompression(path);
+         same_directory = materialui_history_directory(mui, path, name - path);
+         directory = mui->browser_directory;
          same_name = string_is_equal(name, mui->browser_name);
          type = same_name ? mui->browser_name_type : image_texture_get_type(name);
-         same_directory = string_is_equal(directory, mui->browser_directory);
          kind = same_directory ? mui->browser_directory_kind
                : materialui_directory_kind_for_path(directory);
       }
@@ -5034,14 +5058,20 @@ static void materialui_browser_update(materialui_handle_t *mui,
       gfx_thumbnail_reset(&mui->browser_thumbnail);
       mui->browser_suspended = false;
       mui->browser_preview_due = 0;
-      strlcpy(mui->browser_directory, directory, sizeof(mui->browser_directory));
-      strlcpy(mui->browser_name, name, sizeof(mui->browser_name));
-      mui->browser_directory_kind = kind;
-      mui->browser_name_type = type;
-      if (kind == MUI_DIRECTORY_ARCHIVE_ROOT)
-         fill_pathname_join_delim(mui->browser_path, directory, name, '#', sizeof(mui->browser_path));
-      else
-         fill_pathname_join_special(mui->browser_path, directory, name, sizeof(mui->browser_path));
+      /* Changing playback mode alone does not change the path. */
+      if (!same_directory || !same_name)
+      {
+         if (!same_directory && directory != mui->browser_directory)
+            strlcpy(mui->browser_directory, directory, sizeof(mui->browser_directory));
+         if (!same_name)
+            strlcpy(mui->browser_name, name, sizeof(mui->browser_name));
+         mui->browser_directory_kind = kind;
+         mui->browser_name_type = type;
+         if (kind == MUI_DIRECTORY_ARCHIVE_ROOT)
+            fill_pathname_join_delim(mui->browser_path, directory, name, '#', sizeof(mui->browser_path));
+         else
+            fill_pathname_join_special(mui->browser_path, directory, name, sizeof(mui->browser_path));
+      }
    }
 
    /* Resolve the path even when previews are disabled, but avoid
