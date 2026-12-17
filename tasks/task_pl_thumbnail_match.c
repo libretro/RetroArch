@@ -281,8 +281,12 @@ static void pl_thumb_match_drop_rdbs(pl_thumb_match_t *m)
 /* The hits from @first on */
 static void pl_thumb_match_drop_hits(pl_thumb_match_t *m, size_t first)
 {
+   /* Cancellation can interrupt a merge back into hits. Only the
+    * source still holds exactly one copy of each owned name. */
+   const pl_thumb_match_hit_t *hits = m->status == PL_THUMB_MATCH_HIT_SORT
+         ? (const pl_thumb_match_hit_t*)m->sort.src : m->hits;
    while (m->hit_count > first)
-      free(m->hits[--m->hit_count].name);
+      free(hits[--m->hit_count].name);
 }
 #endif
 
@@ -588,10 +592,14 @@ static int pl_thumb_match_hit_cmp(const void *a, const void *b)
 /* Sorts @base in steps under @status. Out of memory fails the resolve,
  * as the engine's does. */
 static void pl_thumb_match_sort_begin(pl_thumb_match_t *m, void *base,
-      size_t count, size_t size, int (*cmp)(const void *a, const void *b),
+      size_t count, size_t capacity, size_t size,
+      int (*cmp)(const void *a, const void *b),
       enum pl_thumb_match_status status)
 {
-   gfx_thumbnail_match_sort_begin(&m->sort, base, NULL, count, size,
+   /* Neither array grows during its sort. Only separately allocated
+    * storage belongs in m->scratch. */
+   void *tail = count <= capacity / 2 ? (char*)base + count * size : NULL;
+   gfx_thumbnail_match_sort_begin(&m->sort, base, tail, count, size,
          cmp);
    m->status = status;
 }
@@ -830,7 +838,7 @@ static void pl_thumb_match_rdb(pl_thumb_match_t *m)
       m->status = PL_THUMB_MATCH_LIST;
       if (m->hit_count)
          pl_thumb_match_sort_begin(m, m->hits, m->hit_count,
-               sizeof(*m->hits), pl_thumb_match_hit_cmp,
+               m->hit_cap, sizeof(*m->hits), pl_thumb_match_hit_cmp,
                PL_THUMB_MATCH_HIT_SORT);
       return;
    }
@@ -937,7 +945,7 @@ static void pl_thumb_match_key(pl_thumb_match_t *m)
       if (m->want_count)
          /* The pointer array is mutable. Its borrowed anchors are const. */
          pl_thumb_match_sort_begin(m, (void*)m->want, m->want_count,
-               sizeof(*m->want), pl_thumb_match_want_cmp,
+               m->lend->count, sizeof(*m->want), pl_thumb_match_want_cmp,
                PL_THUMB_MATCH_WANT_SORT);
       else
          pl_thumb_match_drop_rdbs(m);

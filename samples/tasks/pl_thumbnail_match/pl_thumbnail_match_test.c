@@ -4301,7 +4301,7 @@ static void lane_lazy_crc_sort(void)
 {
    pl_thumb_match_t m;
    pl_thumb_match_anchor_t anchors[32];
-   const pl_thumb_match_anchor_t *want[32];
+   const pl_thumb_match_anchor_t *want[64];
    unsigned i;
    memset(&m, 0, sizeof(m));
    memset(anchors, 0, sizeof(anchors));
@@ -4311,15 +4311,15 @@ static void lane_lazy_crc_sort(void)
       want[i] = &anchors[i];
    }
    oom_hits = 0;
-   oom_size = sizeof(want);
-   pl_thumb_match_sort_begin(&m, want, 32, sizeof(*want),
+   oom_size = 32 * sizeof(*want);
+   pl_thumb_match_sort_begin(&m, want, 32, 32, sizeof(*want),
          pl_thumb_match_want_cmp, PL_THUMB_MATCH_WANT_SORT);
    pl_thumb_match_want_sort(&m);
    pl_thumb_match_want_sort(&m);
    CHECK(m.status == PL_THUMB_MATCH_RDB && !oom_hits && !m.scratch
          && !m.sort.moved, "ordered CRCs need no merge storage");
    want[31] = want[0];
-   pl_thumb_match_sort_begin(&m, want, 32, sizeof(*want),
+   pl_thumb_match_sort_begin(&m, want, 32, 63, sizeof(*want),
          pl_thumb_match_want_cmp, PL_THUMB_MATCH_WANT_SORT);
    pl_thumb_match_want_sort(&m);
    CHECK(m.status == PL_THUMB_MATCH_WANT_SORT && !oom_hits && !m.scratch,
@@ -4327,7 +4327,41 @@ static void lane_lazy_crc_sort(void)
    pl_thumb_match_want_sort(&m);
    CHECK(m.status == PL_THUMB_MATCH_DONE && oom_hits == 1 && !m.scratch,
          "deferred allocation failure stops resolve");
+   pl_thumb_match_sort_begin(&m, want, 32, 64, sizeof(*want),
+         pl_thumb_match_want_cmp, PL_THUMB_MATCH_WANT_SORT);
+   pl_thumb_match_want_sort(&m);
+   CHECK(m.sort.moved && !m.scratch && oom_hits == 1 && want[1] == want[0],
+         "anchor sort borrows exact-fit tail");
+   pl_thumb_match_want_sort(&m);
    oom_size = 0;
+}
+
+static void lane_cancel_hit_merge(void)
+{
+   pl_thumb_match_t m;
+   /* One inversion check, a full pass and three writes back to base. */
+   const size_t count = GFX_THUMBNAIL_MATCH_SORT_STEP - 4;
+   size_t i;
+   memset(&m, 0, sizeof(m));
+   m.hit_cap = count * 2;
+   m.hits = (pl_thumb_match_hit_t*)calloc(m.hit_cap, sizeof(*m.hits));
+   if (!m.hits)
+   {
+      CHECK(false, "allocate hits");
+      return;
+   }
+   for (i = 0; i < count; i++)
+   {
+      m.hits[i].anchor.crc = (uint32_t)(count - i);
+      m.hits[i].name = strdup("hit");
+      m.hit_count++;
+   }
+   pl_thumb_match_rdb(&m);
+   pl_thumb_match_hit_sort(&m);
+   CHECK(m.sort.src == (char*)(m.hits + count) && !m.scratch
+         && m.hits[0].name == m.hits[3].name,
+         "interrupt borrowed hit sort during partial write back");
+   pl_thumb_match_drop_playlist(&m);
 }
 #endif
 
@@ -4337,6 +4371,7 @@ int main(void)
 #ifdef HAVE_LIBRETRODB
    lane_repeated_database();
    lane_lazy_crc_sort();
+   lane_cancel_hit_merge();
 #endif
    lane_collection_system();
    lane_folder_paths();
