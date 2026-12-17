@@ -379,12 +379,13 @@ static void lane_lazy_results_sort(void)
          CHECK(false, "allocate lazy results table");
          return;
       }
-      for (i = 0; i < 32; i++)
-         CHECK(gfx_thumbnail_results_add(t, pass && i == 31 ? "a" : "b",
+      /* One record past the point where the merge fits in the tail. */
+      for (i = 0; i < 33; i++)
+         CHECK(gfx_thumbnail_results_add(t, pass && i == 32 ? "a" : "b",
                   "Game", "", "Sys") == i, "add lazy result %u", i);
       CHECK(gfx_thumbnail_results_set(t, 0, 0, "first.png"), "set first result");
       oom_hits = 0;
-      oom_size = 32 * sizeof(*t->recs);
+      oom_size = 33 * sizeof(*t->recs);
       CHECK(gfx_thumbnail_results_sort_step(t) && !t->scratch && !oom_hits,
             "scan without merge allocation");
       gfx_thumbnail_results_get(t, 0, key, names);
@@ -403,6 +404,23 @@ static void lane_lazy_results_sort(void)
       CHECK(t->sorted && (!pass || t->sort.moved), "retry deferred sort");
       gfx_thumbnail_results_free(t);
    }
+   {
+      gfx_thumbnail_results_t *t = stepped_table(32);
+      oom_hits = 0;
+      oom_size = 32 * sizeof(gfx_thumb_result_t);
+      CHECK(t && gfx_thumbnail_results_sort_step(t) && !t->scratch
+            && t->sort.dst == (char*)(t->recs + 32) && t->sort.moved,
+            "merge into the exact-fit record tail");
+      gfx_thumbnail_results_sort(t);
+      CHECK(t && t->sorted && !oom_hits && !t->scratch,
+            "finish borrowed merge without allocating");
+      gfx_thumbnail_results_free(t);
+      t = stepped_table(32);
+      CHECK(t && gfx_thumbnail_results_sort_step(t) && !t->scratch,
+            "cancel borrowed merge");
+      gfx_thumbnail_results_free(t);
+      oom_size = 0;
+   }
 }
 
 static bool same_str(const char *a, const char *b)
@@ -414,7 +432,7 @@ static bool same_str(const char *a, const char *b)
  * order, as an unsorted table's linear find does. */
 static void lane_table_steps(void)
 {
-   static const size_t lens[] = { 0, 1, 2, STEPPED_RECS };
+   static const size_t lens[] = { 0, 1, 2, 31, 32, 33, STEPPED_RECS };
    unsigned had = failures;
    size_t n;
    for (n = 0; n < ARRAY_SIZE(lens); n++)

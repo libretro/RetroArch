@@ -50,7 +50,7 @@ struct gfx_thumbnail_results
 {
    gfx_thumb_result_t *recs;
    gfx_thumb_results_block_t *blocks;
-   gfx_thumb_result_t *scratch;
+   gfx_thumb_result_t *scratch; /* Owned merge buffer only. */
    gfx_thumbnail_match_sort_t sort;
    size_t count;
    size_t capacity;
@@ -361,7 +361,11 @@ bool gfx_thumbnail_results_sort_step(gfx_thumbnail_results_t *t)
    {
       if (!t->sorting)
       {
-         gfx_thumbnail_match_sort_begin(&t->sort, t->recs, NULL,
+         /* Sorting freezes the array. Lend its unused tail directly
+          * to the sorter when both ranges fit without overlap. */
+         gfx_thumb_result_t *tail = t->count <= t->capacity - t->count
+               ? t->recs + t->count : NULL;
+         gfx_thumbnail_match_sort_begin(&t->sort, t->recs, tail,
                t->count, sizeof(*t->recs), gfx_thumb_results_cmp_rec);
          t->sorting = true;
       }
