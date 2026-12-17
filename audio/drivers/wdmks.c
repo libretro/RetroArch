@@ -4685,15 +4685,18 @@ static bool wdmks_mic_start(void *driver_context, void *mic_context)
    if (m->running)
       return true;
    if (     !wdmks_pin_set_state(&m->stream, RA_KSSTATE_ACQUIRE)
-         || !wdmks_pin_set_state(&m->stream, RA_KSSTATE_PAUSE)
-         || !wdmks_pin_set_state(&m->stream, RA_KSSTATE_RUN))
+         || !wdmks_pin_set_state(&m->stream, RA_KSSTATE_PAUSE))
       return false;
    if (m->stream.looped)
       m->rt_have_last = false;
    else
+      /* Queue destinations while paused so a failed submission cannot
+       * leave a partially primed microphone capturing. */
       for (i = 0; i < WDMKS_PACKETS; i++)
          if (!m->packets[i].pending && !wdmks_mic_packet_submit(m, &m->packets[i]))
             return false;
+   if (!wdmks_pin_set_state(&m->stream, RA_KSSTATE_RUN))
+      return false;
    m->running = true;
    return true;
 }

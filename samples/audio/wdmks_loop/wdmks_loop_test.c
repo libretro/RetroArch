@@ -70,12 +70,15 @@ static bool report_position;
 static DWORDLONG device_position[2]; /* PlayOffset, WriteOffset */
 static LPOVERLAPPED rejected_submission;
 static bool reject_state_change;
+static ULONG *observed_state;
 static BOOL test_ioctl(HANDLE h, DWORD code, LPVOID in, DWORD in_size,
       LPVOID out, DWORD out_size, LPDWORD returned, LPOVERLAPPED ov)
 {
    (void)h; (void)code; (void)in; (void)in_size;
    (void)out; (void)out_size; (void)returned; (void)ov;
    ioctl_calls++;
+   if (observed_state && !ov && out && out_size == sizeof(ULONG))
+      memcpy(observed_state, out, sizeof(ULONG));
    if (reject_state_change && !ov && out_size == sizeof(ULONG))
    {
       SetLastError(ERROR_BUSY);
@@ -1819,6 +1822,23 @@ static void run_lend_loop(void)
    loop_teardown(&w);
 }
 
+static void run_capture_start_retry(void)
+{
+   wdmks_mic_t m = {0};
+   ULONG state = RA_KSSTATE_STOP;
+   observed_state = &state;
+   rejected_submission = &m.packets[1].overlapped;
+   check(!wdmks_mic_start(NULL, &m) && !m.running && state == RA_KSSTATE_PAUSE
+         && m.packets[0].pending && !m.packets[1].pending,
+         "failed capture submission leaves the partially queued pin paused");
+   rejected_submission = &m.packets[0].overlapped;
+   check(wdmks_mic_start(NULL, &m) && m.running && state == RA_KSSTATE_RUN
+         && m.packets[WDMKS_PACKETS - 1].pending,
+         "capture retry fills the remaining packets without resubmitting the first");
+   rejected_submission = NULL;
+   observed_state = NULL;
+}
+
 static void run_partial_capture_packet(bool stereo)
 {
    wdmks_mic_driver_t d = {0};
@@ -2279,6 +2299,7 @@ int main(void)
    run_wide_register();
    run_capture_fold();
    run_packet_events();
+   run_capture_start_retry();
    run_partial_capture_packet(false);
    run_partial_capture_packet(true);
    run_buffered_capture_error();
