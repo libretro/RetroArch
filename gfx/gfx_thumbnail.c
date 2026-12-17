@@ -2898,18 +2898,11 @@ static void gfx_thumbnail_draw_internal(
             &thumbnail->display_aspect);
       uint8_t thumb_flags = thumbnail->flags;
       float thumbnail_alpha = thumbnail->alpha * alpha;
-      float thumbnail_color[16] = {
-         1.0f, 1.0f, 1.0f, 1.0f,
-         1.0f, 1.0f, 1.0f, 1.0f,
-         1.0f, 1.0f, 1.0f, 1.0f,
-         1.0f, 1.0f, 1.0f, 1.0f
-      };
+      static const float white[16] = COLOR_HEX_TO_FLOAT(0xffffff, 1.0f);
+      float tint[16];
 
-      /* Set thumbnail opacity */
       if (thumbnail_alpha <= 0.0f)
          return;
-      if (thumbnail_alpha < 1.0f)
-         gfx_display_set_alpha(thumbnail_color, thumbnail_alpha);
 
       gfx_thumbnail_fit(thumb_dims, thumb_aspect, thumb_flags,
             dims, scale_factor, &draw_width, &draw_height);
@@ -2978,19 +2971,14 @@ static void gfx_thumbnail_draw_internal(
             float shadow_height;
             float shadow_x;
             float shadow_y;
-            float shadow_color[16] = {
-               0.0f, 0.0f, 0.0f, 1.0f,
-               0.0f, 0.0f, 0.0f, 1.0f,
-               0.0f, 0.0f, 0.0f, 1.0f,
-               0.0f, 0.0f, 0.0f, 1.0f
-            };
             float shadow_alpha     = thumbnail_alpha;
 
             /* Set shadow opacity */
             if (shadow->alpha < 1.0f)
                shadow_alpha *= shadow->alpha;
 
-            gfx_display_set_alpha(shadow_color, shadow_alpha);
+            memset(tint, 0, sizeof(tint));
+            gfx_display_set_alpha(tint, shadow_alpha);
 
             /* Configure shadow based on effect type
              * > Not using a switch() here, since we've
@@ -3012,7 +3000,7 @@ static void gfx_thumbnail_draw_internal(
             }
 
             /* Apply shadow draw object configuration */
-            coords.color = (const float*)shadow_color;
+            coords.color = tint;
             draw.dims    = VIDEO_SCALE_PACK((unsigned)shadow_width, (unsigned)shadow_height);
             draw.pos     = VIDEO_POS_PACK(VIDEO_PX(shadow_x),
                   VIDEO_PX(shadow_y));
@@ -3026,8 +3014,15 @@ static void gfx_thumbnail_draw_internal(
          }
       }
 
-      /* Final thumbnail draw object configuration */
-      coords.color = (const float*)thumbnail_color;
+      /* The shadow draw has consumed its colours. Reuse its storage
+       * for fades and borrow white directly at full opacity. */
+      coords.color = white;
+      if (thumbnail_alpha < 1.0f)
+      {
+         memcpy(tint, white, sizeof(tint));
+         gfx_display_set_alpha(tint, thumbnail_alpha);
+         coords.color = tint;
+      }
       draw.dims    = VIDEO_SCALE_PACK((unsigned)draw_width, (unsigned)draw_height);
       draw.pos     = VIDEO_POS_PACK(VIDEO_PX(draw_x), VIDEO_PX(draw_y));
 
