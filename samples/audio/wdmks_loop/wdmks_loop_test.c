@@ -66,7 +66,8 @@ retro_time_t      test_mark_to_usec(retro_perf_tick_t span);
 
 /* A packet goes to a device that takes it at once. */
 static unsigned ioctl_calls;
-static bool report_zero_position;
+static bool report_position;
+static DWORDLONG device_position[2]; /* PlayOffset, WriteOffset */
 static LPOVERLAPPED rejected_submission;
 static BOOL test_ioctl(HANDLE h, DWORD code, LPVOID in, DWORD in_size,
       LPVOID out, DWORD out_size, LPDWORD returned, LPOVERLAPPED ov)
@@ -79,9 +80,9 @@ static BOOL test_ioctl(HANDLE h, DWORD code, LPVOID in, DWORD in_size,
       SetLastError(ERROR_DEVICE_NOT_CONNECTED);
       return FALSE;
    }
-   if (report_zero_position && out && returned && !ov)
+   if (report_position && out && out_size == sizeof(device_position) && returned && !ov)
    {
-      memset(out, 0, out_size);
+      memcpy(out, device_position, out_size);
       *returned = out_size;
    }
    return TRUE;
@@ -1125,10 +1126,10 @@ static void run_lend(void)
    {
       unsigned calls = ioctl_calls;
       w.rt_pos = NULL;
-      report_zero_position = true;
+      report_position = true;
       check(wdmks_rt_pump_once(&w) == got && ioctl_calls == calls + 1,
             "one position ioctl supplies both clock and room for the refill");
-      report_zero_position = false;
+      report_position = false;
       w.rt_pos = &fake_pos;
    }
    check(find_in_loop(&w, tone, got) < w.rt_size,
@@ -1307,6 +1308,26 @@ static void run_lend(void)
 /* wdmks_rt_write() would. An integer pin keeps the copy.              */
 /* ------------------------------------------------------------------ */
 
+static void run_render_position_wrap(void)
+{
+   wdmks_t w;
+   unsigned calls = ioctl_calls;
+   loop_setup(&w);
+   w.rt_pos = NULL;
+   report_position = true;
+   device_position[0] = LOOP_BYTES - 2 * FRAME;
+   check(wdmks_frames_consumed(&w) == 0, "position property establishes playback origin");
+   device_position[0] = FRAME;
+   check(wdmks_frames_consumed(&w) == 3, "position property counts frames across wrap");
+   check(wdmks_frames_consumed(&w) == 3, "stationary position keeps the same frame count");
+   device_position[0] += 2 * FRAME;
+   check(wdmks_frames_consumed(&w) == 5 && ioctl_calls == calls + 4,
+         "playback count advances with one property query per sample");
+   device_position[0] = 0;
+   report_position = false;
+   loop_teardown(&w);
+}
+
 static void run_capture_position_wait(void)
 {
    wdmks_mic_driver_t d = {0};
@@ -1325,7 +1346,7 @@ static void run_capture_position_wait(void)
    check(m.fifo && m.rt_event, "capture position wait fixture created");
    if (m.fifo && m.rt_event)
    {
-      report_zero_position = true;
+      report_position = true;
       calls = ioctl_calls;
       check(wdmks_mic_read(&d, &m, &out, sizeof(out)) == 0
             && ioctl_calls - calls == 1 + WDMKS_WAIT_LAPS,
@@ -1347,7 +1368,7 @@ static void run_capture_position_wait(void)
       check(wdmks_mic_read(&d, &m, &out, sizeof(out)) == sizeof(out)
             && out == loop[7] && ioctl_calls == calls + 1,
             "reading the buffered frame needs no second position query");
-      report_zero_position = false;
+      report_position = false;
    }
    if (m.rt_event)
       CloseHandle(m.rt_event);
@@ -1366,7 +1387,7 @@ static void run_stalled_loop_write(void)
    check(w.rt_event != NULL, "stalled loop notification event created");
    if (w.rt_event)
    {
-      report_zero_position = true;
+      report_position = true;
       /* Fill to the write limit, then wake without moving the device. */
       {
          size_t room = wdmks_rt_free(&w);
@@ -1377,7 +1398,7 @@ static void run_stalled_loop_write(void)
       check(wdmks_write(&w, frame, sizeof(frame)) == 0
             && ioctl_calls - calls == 1 + WDMKS_WAIT_LAPS,
             "stalled write samples position once initially and once per wake");
-      report_zero_position = false;
+      report_position = false;
       w.rt_pos = &fake_pos;
       fake_pos = FRAME - 1;
       check(wdmks_write_avail(&w) == 0 && w.rt_played_bytes == FRAME - 1,
@@ -1930,6 +1951,7 @@ int main(void)
    run_lend_loop();
    run_stalled_loop_write();
    run_capture_position_wait();
+   run_render_position_wrap();
    run_ranges();
    run_wide_pcm_pin();
    run_wide_register();
