@@ -9417,6 +9417,20 @@ static int rh264_build_field_list(rh264_video *v, const rh264_frame **l0,
    return n;
 }
 
+/* A complete field pair shares the full frame block and carries the
+ * quantizer state that was recorded when field samples were copied. */
+static void rh264_share_picture_planes(rh264_video *v, rh264_frame *dst)
+{
+   const rh264_frame *src = &v->cur->f;
+   rh264_frame_share_planes(dst, src);
+   if (v->cur_field)
+   {
+      dst->qp = src->qp;
+      dst->chroma_qp_offset = src->chroma_qp_offset;
+      dst->chroma_qp_offset2 = src->chroma_qp_offset2;
+   }
+}
+
 /* Queue the just-decoded picture for display. Returns the slot to show now
  * (lowest generation, then POC) once more than reorder_delay pictures wait,
  * or when an IDR arrives with nothing pending; -1 while buffering. */
@@ -9445,13 +9459,7 @@ static int rh264_out_push(rh264_video *v, int poc, int is_idr)
    if (!v->out[slot].meta &&
        rh264_frame_alloc(&v->out[slot], &v->sps, RH264_FRAME_ALLOC_SHELL) != 0)
       return -1;
-   rh264_frame_share_planes(&v->out[slot], &v->cur->f);
-   if (v->cur_field)
-   {
-      v->out[slot].qp = v->cur->f.qp;
-      v->out[slot].chroma_qp_offset = v->cur->f.chroma_qp_offset;
-      v->out[slot].chroma_qp_offset2 = v->cur->f.chroma_qp_offset2;
-   }
+   rh264_share_picture_planes(v, &v->out[slot]);
    v->out[slot].w = v->cur->f.w; v->out[slot].h = v->cur->f.h;
    v->out_poc[slot] = poc; v->out_gen[slot] = v->idr_gen;
    v->out_tag[slot] = v->cur->pic_tag;
@@ -9809,7 +9817,7 @@ static void rh264_dpb_insert(rh264_video *v, int picnum, int lt)
    if (v->cur_field && !v->pair_open && v->pair_slot >= 0)
    {
       slot = v->pair_slot;
-      rh264_frame_copy_planes(&v->dpb[slot], &v->cur->f);
+      rh264_share_picture_planes(v, &v->dpb[slot]);
       v->dpb_fields[slot] |= (uint8_t)(1 << (v->cur_field - 1));
       v->dpb_poc_fld[slot][v->cur_field - 1] = v->last_poc;
       if (v->last_poc < v->dpb_poc[slot])
@@ -9847,14 +9855,12 @@ static void rh264_dpb_insert(rh264_video *v, int picnum, int lt)
          if (!used) { slot = i; break; }
       }
    }
-   /* A frame picture is one block: the reference is the working
-    * frame's samples, shared, and the working frame takes a fresh
-    * block for the next picture (see rh264_video_finish_picture). A
-    * field pair fills its block a field at a time and is copied. */
-   if (v->cur_field)
+   /* The working block must remain writable for the second field. Only
+    * a reference inserted while the pair is open needs its own copy. */
+   if (v->cur_field && v->pair_open)
       rh264_frame_copy_planes(&v->dpb[slot], &v->cur->f);
    else
-      rh264_frame_share_planes(&v->dpb[slot], &v->cur->f);
+      rh264_share_picture_planes(v, &v->dpb[slot]);
    v->dpb_fields[slot] = (uint8_t)(v->cur_field ? (1 << (v->cur_field - 1))
                                                 : 3);
    v->pair_slot = (v->cur_field && v->pair_open) ? slot : -1;
