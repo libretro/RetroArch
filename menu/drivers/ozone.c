@@ -10982,6 +10982,46 @@ static enum menu_action ozone_parse_menu_entry_action(
    selection                  = menu_st->selection_ptr;
    selection_total            = MENU_LIST_GET_SELECTION(menu_list, 0)->size;
 
+   /* In the fullscreen file browser, step between pictures in list order. */
+   if ((action == MENU_ACTION_UP || action == MENU_ACTION_DOWN)
+         && (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
+         && (ozone->flags & OZONE_FLAG_IS_FILE_LIST)
+         && selection < selection_total
+         && (selection_buf->list[selection].type == FILE_TYPE_IMAGEVIEWER
+            || selection_buf->list[selection].type == FILE_TYPE_IMAGE))
+   {
+      size_t next = selection;
+      do
+      {
+         if (action == MENU_ACTION_DOWN)
+         {
+            if (++next == selection_total)
+            {
+               if (!menu_navigation_wraparound_enable)
+                  break;
+               next = 0;
+            }
+         }
+         else if (next)
+            next--;
+         else if (menu_navigation_wraparound_enable)
+            next = selection_total - 1;
+         else
+            break;
+
+         if (next != selection
+               && (selection_buf->list[next].type == FILE_TYPE_IMAGEVIEWER
+                  || selection_buf->list[next].type == FILE_TYPE_IMAGE))
+         {
+            ozone->flags &= ~OZONE_FLAG_CURSOR_MODE;
+            menu_st->selection_ptr = next;
+            menu_st->driver_ctx->navigation_set(ozone, true);
+            break;
+         }
+      } while (next != selection);
+      return MENU_ACTION_NOOP;
+   }
+
    /* Don't wiggle left or right if the current entry is a setting. This is
       partially wrong because some settings don't use left and right to change their value, such as
       free input fields (passwords...). This is good enough. */
