@@ -93,25 +93,26 @@ static uint32_t expect_rgba(unsigned x, unsigned y)
    return v;
 }
 
-static uint8_t *make_png(size_t *out_len, bool apng)
+static uint8_t *make_png_size(size_t *out_len, bool apng,
+      unsigned width, unsigned height, size_t split)
 {
    static const uint8_t sig[8] = { 0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a };
-   size_t raw_len = (size_t)H * (W * 3 + 1);
+   size_t raw_len = (size_t)height * (width * 3 + 1);
    uint8_t *raw   = (uint8_t*)malloc(raw_len);
    size_t zcap    = raw_len + (raw_len / 65535 + 2) * 5 + 8;
    uint8_t *z     = (uint8_t*)malloc(zcap);
-   uint8_t *png   = (uint8_t*)malloc(zcap + 4096 + (zcap / IDAT_SPLIT + 2) * 12);
+   uint8_t *png   = (uint8_t*)malloc(zcap + 4096 + (zcap / split + 2) * 12);
    size_t zlen = 0, off, len = 0;
    uint32_t s1 = 1, s2 = 0;
    unsigned x, y;
 
    if (!raw || !z || !png)
       exit(1);
-   for (y = 0; y < H; y++)
+   for (y = 0; y < height; y++)
    {
-      uint8_t *row = raw + y * (W * 3 + 1);
+      uint8_t *row = raw + y * (width * 3 + 1);
       row[0] = 0;
-      for (x = 0; x < W; x++)
+      for (x = 0; x < width; x++)
       {
          row[1 + x * 3] = (uint8_t)x;
          row[2 + x * 3] = (uint8_t)y;
@@ -146,8 +147,8 @@ static uint8_t *make_png(size_t *out_len, bool apng)
    len = 8;
    {
       uint8_t ihdr[13];
-      put_be32(ihdr,     W);
-      put_be32(ihdr + 4, H);
+      put_be32(ihdr,     width);
+      put_be32(ihdr + 4, height);
       ihdr[8]  = 8;
       ihdr[9]  = 2;   /* RGB */
       ihdr[10] = 0;
@@ -162,11 +163,11 @@ static uint8_t *make_png(size_t *out_len, bool apng)
       put_be32(actl + 4, 0);   /* plays  */
       len += png_chunk(png + len, "acTL", actl, 8);
    }
-   for (off = 0; off < zlen; off += IDAT_SPLIT)
+   for (off = 0; off < zlen; off += split)
    {
       size_t c = zlen - off;
-      if (c > IDAT_SPLIT)
-         c = IDAT_SPLIT;
+      if (c > split)
+         c = split;
       len += png_chunk(png + len, "IDAT", z + off, c);
    }
    len += png_chunk(png + len, "IEND", NULL, 0);
@@ -174,6 +175,11 @@ static uint8_t *make_png(size_t *out_len, bool apng)
    free(z);
    *out_len = len;
    return png;
+}
+
+static uint8_t *make_png(size_t *out_len, bool apng)
+{
+   return make_png_size(out_len, apng, W, H, IDAT_SPLIT);
 }
 
 static int pixels_match(const struct texture_image *img, bool rgba)
@@ -672,18 +678,57 @@ static void check_jpeg_previews(bool rgba)
    free(buf);
 }
 
-struct jpeg_input
+struct window_input
 {
    const uint8_t *bytes;
    size_t frontier;
 };
 
-static int64_t jpeg_read(void *ud, uint64_t off, uint8_t *dst, size_t n)
+static int64_t window_read(void *ud, uint64_t off, uint8_t *dst, size_t n)
 {
-   struct jpeg_input *input = (struct jpeg_input*)ud;
+   struct window_input *input = (struct window_input*)ud;
    input->frontier = (size_t)off + n;
    memcpy(dst, input->bytes + off, n);
    return (int64_t)n;
+}
+
+static void check_png_window(bool apng)
+{
+   size_t len;
+   unsigned steps = 0;
+   bool released = false;
+   uint8_t *png = make_png_size(&len, apng, 513, 385, apng ? 8192 : 1048576);
+   struct window_input input = {png, 0};
+   data_transfer_t *dt = data_transfer_open_window_reader(len, 0, window_read, &input);
+   image_loader_t *l = image_loader_new(IMAGE_TYPE_PNG, NULL);
+   struct image_row_sink sink = image_texture_downscale_sink;
+   struct texture_image img = {0}, ref = {0};
+   enum image_loader_state st;
+   CHECK(image_texture_load_buffer(&ref, IMAGE_TYPE_PNG, png, len),
+         "whole PNG reference");
+   rows_declined = 0;
+   sink.finish = rows_decline;
+   image_loader_set_row_sink(l, 32, &sink);
+   do
+   {
+      st = image_loader_step_window(l, dt, fake_now, fake_now_v + 2000);
+      if (!rows_declined && input.frontier < len
+            && data_transfer_window_resident(dt) < input.frontier)
+         released = true;
+   } while (st == IMAGE_LOADER_RUNNING && ++steps < 10000);
+   CHECK(!data_transfer_window_is_reserved(dt) || released,
+         "PNG releases compressed input before the final refill");
+   CHECK(st == IMAGE_LOADER_DONE && image_loader_png_probe(l) == (int)apng
+         && rows_declined == 1 && image_loader_finish(l, &img)
+         && img.width == ref.width && img.height == ref.height
+         && ref.pixels && img.pixels
+         && !memcmp(ref.pixels, img.pixels, (size_t)img.width * img.height * 4),
+         "window replay preserves PNG pixels and animation verdict");
+   image_loader_free(l);
+   data_transfer_free(dt);
+   image_texture_free(&ref);
+   image_texture_free(&img);
+   free(png);
 }
 
 enum { JPEG_W = 513, JPEG_H = 385 };
@@ -705,7 +750,7 @@ static void grey_block(void *ud, unsigned c, unsigned x, unsigned y, uint8_t *px
 
 static void check_jpeg_window(enum jpeg_test_mode mode, bool profile)
 {
-   struct jpeg_input input = {0};
+   struct window_input input = {0};
    size_t extra = profile ? sizeof(jpg_rgb_p3_split) - sizeof(jpg_rgb) : 0;
    size_t cap = rjpeg_encode_bound(JPEG_W, JPEG_H), n, i;
    uint8_t *buf = (uint8_t*)malloc(cap);
@@ -768,7 +813,7 @@ static void check_jpeg_window(enum jpeg_test_mode mode, bool profile)
    }
    l = image_loader_new(IMAGE_TYPE_JPEG, &req);
    input.bytes = buf;
-   dt = data_transfer_open_window_reader(n, 0, jpeg_read, &input);
+   dt = data_transfer_open_window_reader(n, 0, window_read, &input);
    rows_declined = 0;
    sink.finish = rows_decline;
    image_loader_set_row_sink(l, 32, &sink);
@@ -835,6 +880,8 @@ int main(void)
    image_texture_request_t req;
    image_loader_t *l;
 
+   check_png_window(false);
+   check_png_window(true);
    check_jpeg_previews(false);
    check_jpeg_previews(true);
    check_jpeg_window(TEST_PROGRESSIVE, false);
@@ -903,6 +950,27 @@ int main(void)
             "two-step decode equals the reference");
       image_loader_free(l);
       image_texture_free(&img);
+   }
+
+   /* Split chunk headers, compressed data and CRCs at every byte. */
+   {
+      size_t avail = 33;
+      enum image_loader_state st;
+      memset(&img, 0, sizeof(img));
+      l = image_loader_new(IMAGE_TYPE_PNG, &req);
+      CHECK(image_loader_start(l, png, len, avail), "start bytewise PNG");
+      while ((st = image_loader_step(l, NULL, 0)) == IMAGE_LOADER_WAIT && avail < len)
+         image_loader_set_avail(l, ++avail);
+      CHECK(st == IMAGE_LOADER_DONE && avail == len && image_loader_finish(l, &img)
+            && pixels_match(&img, false), "one-byte PNG refills match full output");
+      image_texture_free(&img);
+      image_loader_free(l);
+      l = image_loader_new(IMAGE_TYPE_PNG, &req);
+      CHECK(image_loader_start(l, png, len - 12, 33), "start PNG without IEND");
+      image_loader_set_avail(l, len - 12);
+      CHECK(image_loader_step(l, NULL, 0) == IMAGE_LOADER_ERROR,
+            "complete pixels alone do not accept a missing IEND");
+      image_loader_free(l);
    }
 
    /* 3: a prefix that grows */

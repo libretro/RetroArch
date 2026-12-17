@@ -30,7 +30,7 @@
 #include "stb_image.h"
 #else
 #include <formats/image.h>
-#ifdef HAVE_RJPEG
+#if defined(HAVE_RJPEG) || defined(HAVE_RPNG)
 #include <formats/data_transfer.h>
 #include <streams/data_transfer_file.h>
 #endif
@@ -184,7 +184,7 @@ static void imageviewer_free_image(void)
 
 typedef struct
 {
-#ifdef HAVE_RJPEG
+#if defined(HAVE_RJPEG) || defined(HAVE_RPNG)
    data_transfer_t *window;
 #endif
    RFILE           *f;
@@ -241,7 +241,7 @@ static void imageviewer_pending_free(void)
 {
    if (iv_pend.l)
       image_loader_free(iv_pend.l);
-#ifdef HAVE_RJPEG
+#if defined(HAVE_RJPEG) || defined(HAVE_RPNG)
    if (iv_pend.window)
       data_transfer_free(iv_pend.window);
 #endif
@@ -366,21 +366,23 @@ static bool imageviewer_begin(const char *path)
    imageviewer_pending_free();
    iv_pend.cap  = imageviewer_request(&req);
    iv_pend.rgba = req.rgba;
-#ifdef HAVE_RJPEG
-   if (image_texture_get_type(path) == IMAGE_TYPE_JPEG
+   iv_pend.type = image_texture_get_type(path);
+#if defined(HAVE_RJPEG) || defined(HAVE_RPNG)
+   if ((iv_pend.type == IMAGE_TYPE_JPEG || iv_pend.type == IMAGE_TYPE_PNG)
          && data_transfer_reserve_supported()
          && (iv_pend.window = data_transfer_open_window(path, 0)))
    {
-      iv_pend.type = IMAGE_TYPE_JPEG;
       iv_pend.l = image_loader_new(iv_pend.type, &req);
       if (!iv_pend.l)
       {
          imageviewer_pending_free();
          return false;
       }
+#ifdef HAVE_RJPEG
       data_transfer_window_base(iv_pend.window, &iv_pend.len);
       if (iv_pend.len > 65536)
          image_loader_enable_jpeg_previews(iv_pend.l);
+#endif
       iv_row_cost = 1;
       if (iv_pend.cap)
          image_loader_set_row_sink(iv_pend.l, iv_pend.cap, &iv_sink);
@@ -393,14 +395,12 @@ static bool imageviewer_begin(const char *path)
    size = filestream_get_size(iv_pend.f);
    if (     size <= 0 || (uint64_t)size > (uint64_t)((size_t)-1)
          || !(iv_pend.buf = (uint8_t*)malloc((size_t)size))
-         || !(iv_pend.l   = image_loader_new(
-               image_texture_get_type(path), &req)))
+         || !(iv_pend.l   = image_loader_new(iv_pend.type, &req)))
    {
       imageviewer_pending_free();
       return false;
    }
    iv_pend.len  = (size_t)size;
-   iv_pend.type = image_texture_get_type(path);
 #ifdef HAVE_RJPEG
    if (iv_pend.len > 65536)
       image_loader_enable_jpeg_previews(iv_pend.l);
@@ -431,19 +431,21 @@ static bool imageviewer_pump(void)
    if (!iv_pend.l)
       return true;
 
-#ifdef HAVE_RJPEG
+#if defined(HAVE_RJPEG) || defined(HAVE_RPNG)
    if (iv_pend.window)
    {
       unsigned reads = IV_READ_PER_FRAME / 65536;
       deadline = iv_work + iv_steps * IV_ITER_PX + IV_PX_PER_FRAME;
       do
       {
-         st = image_loader_step_jpeg_window(iv_pend.l, iv_pend.window,
+         st = image_loader_step_window(iv_pend.l, iv_pend.window,
                imageviewer_work_now, deadline);
          if (st != IMAGE_LOADER_RUNNING)
             goto result;
+#ifdef HAVE_RJPEG
          if (imageviewer_preview())
             return true;
+#endif
       } while (--reads && imageviewer_work_now() < deadline);
       return true;
    }
@@ -487,6 +489,8 @@ static bool imageviewer_pump(void)
 #ifdef HAVE_RJPEG
    if (st == IMAGE_LOADER_RUNNING || st == IMAGE_LOADER_WAIT)
       imageviewer_preview();
+#endif
+#if defined(HAVE_RJPEG) || defined(HAVE_RPNG)
 result:
 #endif
    switch (st)

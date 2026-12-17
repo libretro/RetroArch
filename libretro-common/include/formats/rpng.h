@@ -124,6 +124,17 @@ int rpng_process_image(rpng_t *rpng,
 
 bool rpng_start(rpng_t *rpng);
 
+/* After rpng_start, use this in place of iterate/process for a still
+ * over a growing prefix. Raise rpng_set_avail on IMAGE_PROCESS_WAIT.
+ * Keep the same pixels pointer between steps. END requires IEND. */
+int rpng_stream_step(rpng_t *r, void **pixels, unsigned *width,
+      unsigned *height, bool rgba);
+/* Between steps, bytes below this offset may be discarded, keeping
+ * the base address stable. Restore them before replay. */
+size_t rpng_stream_consumed(const rpng_t *r);
+/* acTL before IDAT, or -1 until IEND. */
+int rpng_stream_apng(const rpng_t *r);
+
 /* What the image header says, as the PNG stores it: @color_type and
  * @depth are IHDR's (0 gray, 2 RGB, 3 palette, 4 gray+alpha, 6 RGBA; 1
  * to 16 bits), @interlace is 1 for Adam7, and @has_trns says a tRNS

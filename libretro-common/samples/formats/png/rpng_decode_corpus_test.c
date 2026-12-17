@@ -607,7 +607,7 @@ done:
 /* Decode and compare                                                  */
 /* ------------------------------------------------------------------ */
 
-static uint32_t *decode(const uint8_t *png, size_t len,
+static uint32_t *decode(const uint8_t *png, size_t len, bool streaming,
       unsigned *w, unsigned *h)
 {
    rpng_t   *rpng = rpng_alloc();
@@ -617,17 +617,37 @@ static uint32_t *decode(const uint8_t *png, size_t len,
       return NULL;
    if (!rpng_set_buf_ptr(rpng, (void*)png, len) || !rpng_start(rpng))
       goto fail;
-   while (rpng_iterate_image(rpng));
-   if (!rpng_is_valid(rpng))
-      goto fail;
    rpng_set_want_10bit(rpng, decode_10bit);
-   do
+   if (streaming)
    {
-      ret = rpng_process_image(rpng, (void**)&data, len, w, h,
-            decode_rgba ? true : false);
-   } while (ret == IMAGE_PROCESS_NEXT);
-   if (ret == IMAGE_PROCESS_ERROR || ret == IMAGE_PROCESS_ERROR_END)
-      goto fail;
+      size_t avail = 33, floor = 0;
+      rpng_set_avail(rpng, avail);
+      do
+      {
+         size_t next;
+         ret = rpng_stream_step(rpng, (void**)&data, w, h, decode_rgba != 0);
+         next = rpng_stream_consumed(rpng);
+         if (next < floor || next > avail) goto fail;
+         floor = next;
+         if (ret == IMAGE_PROCESS_WAIT)
+         {
+            if (avail == len) goto fail;
+            avail += len - avail > 257 ? 257 : len - avail;
+            rpng_set_avail(rpng, avail);
+         }
+      } while (ret == IMAGE_PROCESS_NEXT || ret == IMAGE_PROCESS_WAIT);
+   }
+   else
+   {
+      while (rpng_iterate_image(rpng)) { }
+      if (!rpng_is_valid(rpng)) goto fail;
+      do
+      {
+         ret = rpng_process_image(rpng, (void**)&data, len, w, h,
+               decode_rgba ? true : false);
+      } while (ret == IMAGE_PROCESS_NEXT);
+   }
+   if (ret != IMAGE_PROCESS_END) goto fail;
    rpng_free(rpng);
    return data;
 fail:
@@ -758,7 +778,7 @@ static void check_image_mode(const struct fmt *f, unsigned width,
       failures++;
       return;
    }
-   if (!(got = decode(png, len, &dw, &dh)))
+   if (!(got = decode(png, len, false, &dw, &dh)))
    {
       printf("FAIL %-8s w=%-5u h=%u f=%d: decode failed\n",
             f->name, width, height, ftype);
@@ -792,6 +812,17 @@ static void check_image_mode(const struct fmt *f, unsigned width,
             return;
          }
       }
+   {
+      uint32_t *streamed = decode(png, len, true, &dw, &dh);
+      if (!streamed || dw != width || dh != height
+            || memcmp(streamed, got, (size_t)width * height * 4))
+      {
+         printf("FAIL streaming %s %ux%u filter %d Adam7 %d\n",
+               f->name, width, height, ftype, interlaced);
+         failures++;
+      }
+      free(streamed);
+   }
    check_rows(png, len, got, width, height, interlaced,
          decode_10bit && f->depth == 16, f->name, ftype);
    free(png); free(got);

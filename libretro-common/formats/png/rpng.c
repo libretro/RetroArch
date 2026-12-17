@@ -194,6 +194,7 @@ struct idat_span
 struct idat_spans
 {
    struct idat_span *v;
+   struct idat_span first;
    size_t n;
    size_t cap;               /* elements allocated                      */
    size_t total;             /* summed payload bytes across all spans   */
@@ -384,6 +385,9 @@ struct rpng
    const uint8_t *idat_base;
    struct rpng_pool *pool;     /* rpng_set_pool; NULL: plain malloc/free */
    struct idat_spans idat_buf; /* ptr alignment */
+   uint32_t idat_left; /* payload still to offer in the current chunk */
+   bool pixels_done;
+   bool saw_actl;
    struct png_ihdr ihdr; /* uint32 alignment */
    uint32_t palette[256];
    uint16_t trns_key[3]; /* RPNG_FLAG_TRNS_KEY */
@@ -3796,14 +3800,8 @@ static int rpng_load_image_argb_process_output_init(
  * inflate time regardless of how much of it accumulated. */
 #define RPNG_IDAT_MAX ((size_t)-1 / 2)
 
-/* When the whole file is in the buffer (every in-tree caller: the
- * task spine and the synchronous loader decode at completion), the
- * compressed size is knowable before accumulating: walk the chunk
- * headers from the first IDAT and sum them.  One exact allocation
- * replaces the doubling - no copies during accumulation, no
- * capacity overshoot held across the decode.  A walk that runs off
- * the end (a truncated or genuinely streaming buffer) returns 0 and
- * the doubling below stays the fallback. */
+/* Keep the first span inline. The streaming decoder reuses it
+ * for every refill, and single-IDAT files need no vector either. */
 /* Record one IDAT payload.  Both caps mirror the copying path this
  * replaces: total payload bytes stay bounded by RPNG_IDAT_MAX exactly
  * as before (the overflow-guarded accumulation was the subject of a
@@ -3816,15 +3814,26 @@ static bool rpng_idat_append_span(struct idat_spans *sp,
 {
    if (chunk_size > RPNG_IDAT_MAX - sp->total)
       return false;
+   if (!sp->v)
+   {
+      sp->v = &sp->first;
+      sp->cap = 1;
+   }
    if (sp->n >= sp->cap)
    {
       struct idat_span *nv;
-      size_t ncap = sp->cap ? sp->cap * 2 : 64;
+      size_t ncap = sp->cap == 1 ? 8 : sp->cap * 2;
       if (sp->n >= RPNG_IDAT_MAX / sizeof(*sp->v))
          return false;
       if (ncap > RPNG_IDAT_MAX / sizeof(*sp->v))
          ncap = RPNG_IDAT_MAX / sizeof(*sp->v);
-      if (!(nv = (struct idat_span*)realloc(sp->v, ncap * sizeof(*nv))))
+      if (sp->v == &sp->first)
+      {
+         if (!(nv = (struct idat_span*)malloc(ncap * sizeof(*nv))))
+            return false;
+         nv[0] = sp->first;
+      }
+      else if (!(nv = (struct idat_span*)realloc(sp->v, ncap * sizeof(*nv))))
          return false;
       sp->v   = nv;
       sp->cap = ncap;
@@ -4027,6 +4036,12 @@ static enum png_chunk_type rpng_read_chunk_header(
       return PNG_CHUNK_iCCP;
 
    return PNG_CHUNK_NOOP;
+}
+
+static bool rpng_can_read_idat(const rpng_t *r)
+{
+   return (r->flags & RPNG_FLAG_HAS_IHDR) && !(r->flags & RPNG_FLAG_HAS_IEND)
+      && (r->ihdr.color_type != PNG_IHDR_COLOR_PLT || (r->flags & RPNG_FLAG_HAS_PLTE));
 }
 
 bool rpng_iterate_image(rpng_t *rpng)
@@ -4351,11 +4366,7 @@ bool rpng_iterate_image(rpng_t *rpng)
          break;
 
       case PNG_CHUNK_IDAT:
-         if (     !(rpng->flags & RPNG_FLAG_HAS_IHDR)
-               ||  (rpng->flags & RPNG_FLAG_HAS_IEND)
-               ||  (rpng->ihdr.color_type == PNG_IHDR_COLOR_PLT
-                  &&
-                  !(rpng->flags & RPNG_FLAG_HAS_PLTE)))
+         if (!rpng_can_read_idat(rpng))
             return false;
 
          buf += 8;
@@ -4676,6 +4687,112 @@ error:
    return IMAGE_PROCESS_ERROR;
 }
 
+/* Interleave the ordinary chunk parser and pixel decoder. Only one
+ * borrowed IDAT span is live, even when a chunk crosses many refills.
+ * The file cursor points just beyond that span, the inflater's cursor
+ * within it determines which pages may be released. */
+int rpng_stream_step(rpng_t *r, void **pixels, unsigned *width,
+      unsigned *height, bool rgba)
+{
+   struct rpng_process *p;
+   size_t len, available;
+   int ret;
+   if (!r || !r->buff_start || !pixels || !width || !height)
+      return IMAGE_PROCESS_ERROR;
+   p = r->process;
+   len = (size_t)(r->buff_end - r->buff_start) + 1;
+   if (!r->pixels_done && ((p && p->avail_in)
+            || (r->flags & RPNG_FLAG_HAS_IEND)))
+   {
+      ret = rpng_process_image(r, pixels, len, width, height, rgba);
+      if (ret != IMAGE_PROCESS_END) return ret;
+      r->pixels_done = true;
+   }
+   if (r->flags & RPNG_FLAG_HAS_IEND)
+      return IMAGE_PROCESS_END;
+
+   available = r->buff_data <= r->avail_end
+         ? (size_t)(r->avail_end - r->buff_data) + 1 : 0;
+   if (!r->idat_left)
+   {
+      uint8_t *at = r->buff_data;
+      uint32_t size;
+      enum png_chunk_type type;
+      if (available < 8) goto wait;
+      size = rpng_dword_be(at);
+      if (r->buff_end - at < 11 || size > (size_t)(r->buff_end - at) - 11)
+         return IMAGE_PROCESS_ERROR;
+      type = rpng_read_chunk_header(at, size);
+      if (type == PNG_CHUNK_NOOP)
+      {
+         /* A still never reads fdAT or other ignored bodies. Advance
+          * the parser without keeping those pages through the refill. */
+         if (!(r->flags & RPNG_FLAG_HAS_IDAT) && !memcmp(at + 4, "acTL", 4))
+            r->saw_actl = true;
+         r->buff_data += (size_t)size + 12;
+         return IMAGE_PROCESS_NEXT;
+      }
+      if (type != PNG_CHUNK_IDAT)
+      {
+         if (rpng_iterate_image(r) || rpng_is_valid(r))
+            return IMAGE_PROCESS_NEXT;
+         return r->need_more ? IMAGE_PROCESS_WAIT : IMAGE_PROCESS_ERROR;
+      }
+      if (!rpng_can_read_idat(r)) return IMAGE_PROCESS_ERROR;
+      r->idat_left = size;
+      r->flags |= RPNG_FLAG_HAS_IDAT;
+      r->buff_data += 8;
+      available -= 8;
+      if (!r->idat_left)
+      {
+         r->buff_data += 4;
+         return IMAGE_PROCESS_NEXT;
+      }
+   }
+   if (!available) goto wait;
+   if (available > r->idat_left) available = r->idat_left;
+   if (!r->pixels_done)
+   {
+      /* Reuse the descriptor only after the backend consumed the
+       * previous span, retaining its bit accumulator and history. */
+      r->idat_buf.n = 0;
+      if (!rpng_idat_append_span(&r->idat_buf,
+               (size_t)(r->buff_data - r->buff_start), (uint32_t)available))
+         return IMAGE_PROCESS_ERROR;
+      if (p)
+      {
+         p->span_idx = p->span_pos = 0;
+         p->avail_in = available;
+      }
+   }
+   r->buff_data += available;
+   r->idat_left -= (uint32_t)available;
+   if (!r->idat_left) r->buff_data += 4; /* CRC, as in the chunk walk */
+   if (!p && !r->pixels_done)
+      return rpng_process_image(r, pixels, len, width, height, rgba);
+   return IMAGE_PROCESS_NEXT;
+wait:
+   return r->avail_end < r->buff_end ? IMAGE_PROCESS_WAIT : IMAGE_PROCESS_ERROR;
+}
+
+size_t rpng_stream_consumed(const rpng_t *r)
+{
+   /* Colour setup can still borrow iCCP until the first process step. */
+   if (!r || !r->buff_start) return 0;
+   if (!r->process && r->iccp)
+      return (size_t)(r->iccp - r->buff_start);
+   if (!r->pixels_done && r->process && r->process->avail_in)
+      return r->idat_buf.v[0].off + r->process->span_pos;
+   if (r->buff_data > r->avail_end)
+      return (size_t)(r->avail_end - r->buff_start) + 1;
+   return (size_t)(r->buff_data - r->buff_start);
+}
+
+int rpng_stream_apng(const rpng_t *r)
+{
+   return r && (r->flags & RPNG_FLAG_HAS_IEND) ? (int)r->saw_actl : -1;
+}
+
 void rpng_free(rpng_t *rpng)
 {
    if (!rpng)
@@ -4685,7 +4802,7 @@ void rpng_free(rpng_t *rpng)
    free(rpng->rows_even);
    image_cms_free(rpng->cms);
 
-   if (rpng->idat_buf.v)
+   if (rpng->idat_buf.v != &rpng->idat_buf.first)
       free(rpng->idat_buf.v);
    if (rpng->process)
    {

@@ -168,9 +168,14 @@ struct image_loader
    void *abort_ud;
    size_t len;
    size_t avail;
+#if defined(HAVE_RJPEG) || defined(HAVE_RPNG)
+   data_transfer_t *window;
+   size_t window_header;
+#endif
+#ifdef HAVE_RPNG
+   bool png_stream;
+#endif
 #ifdef HAVE_RJPEG
-   data_transfer_t *jpeg_window;
-   size_t jpeg_header;
    size_t jpeg_pin_lo, jpeg_pin_hi;
    bool jpeg_previews;
    unsigned jpeg_shown;
@@ -332,6 +337,10 @@ static bool image_loader_open(image_loader_t *l, bool rows)
    if (rows && l->sink)
       image_transfer_bind_rows(&l->rows_hook, l->xfer, l->type,
             image_loader_rows_size, image_loader_rows_done, l);
+#ifdef HAVE_RPNG
+   l->png_stream = l->type == IMAGE_TYPE_PNG && (l->window || l->avail < l->len);
+   if (l->png_stream) l->phase = 1;
+#endif
    if (!image_transfer_start(l->xfer, l->type))
    {
       image_transfer_free(l->xfer, l->type);
@@ -394,16 +403,18 @@ static enum image_loader_state image_loader_rows_finish(image_loader_t *l)
    image_transfer_free(l->xfer, l->type);
    l->xfer  = NULL;
    l->phase = 0;
-#ifdef HAVE_RJPEG
-   if (l->jpeg_window)
+#if defined(HAVE_RJPEG) || defined(HAVE_RPNG)
+   if (l->window)
    {
       /* Sink declined the result. Restore the header before replay. */
-      data_transfer_window_pin(l->jpeg_window, 0, 0);
+#ifdef HAVE_RJPEG
+      data_transfer_window_pin(l->window, 0, 0);
       l->jpeg_pin_lo = l->jpeg_pin_hi = 0;
-      data_transfer_window_rewind(l->jpeg_window);
-      if (!data_transfer_window_extend(l->jpeg_window, l->jpeg_header))
+#endif
+      data_transfer_window_rewind(l->window);
+      if (!data_transfer_window_extend(l->window, l->window_header))
          return IMAGE_LOADER_ERROR;
-      l->avail = l->jpeg_header;
+      l->avail = l->window_header;
    }
 #endif
    if (!image_loader_open(l, false))
@@ -578,7 +589,14 @@ enum image_loader_state image_loader_step(image_loader_t *l,
 
    do
    {
-      int ret = image_transfer_process(l->xfer, l->type,
+      int ret;
+#ifdef HAVE_RPNG
+      if (l->png_stream)
+         ret = rpng_stream_step((rpng_t*)l->xfer, (void**)&l->pixels,
+               &l->width, &l->height, l->req.rgba);
+      else
+#endif
+         ret = image_transfer_process(l->xfer, l->type,
             &l->pixels, l->len, &l->width, &l->height, l->req.rgba);
       switch (ret)
       {
@@ -588,7 +606,7 @@ enum image_loader_state image_loader_step(image_loader_t *l,
                return (l->state = IMAGE_LOADER_ERROR);
             break;
          case IMAGE_PROCESS_WAIT:
-            /* A video still at the frontier: nothing was consumed */
+            /* The decoder needs another input span. */
             return (l->state = IMAGE_LOADER_WAIT);
          case IMAGE_PROCESS_END:
             if (l->sink_state)
@@ -608,17 +626,17 @@ enum image_loader_state image_loader_step(image_loader_t *l,
    return IMAGE_LOADER_RUNNING;
 }
 
-#ifdef HAVE_RJPEG
-enum image_loader_state image_loader_step_jpeg_window(image_loader_t *l,
+#if defined(HAVE_RJPEG) || defined(HAVE_RPNG)
+enum image_loader_state image_loader_step_window(image_loader_t *l,
       data_transfer_t *dt, int64_t (*now)(void), int64_t deadline)
 {
    enum image_loader_state st;
-   if (!l || !dt || l->type != IMAGE_TYPE_JPEG
-         || ((l->xfer || l->jpeg_window) && dt != l->jpeg_window))
+   if (!l || !dt || (l->type != IMAGE_TYPE_JPEG && l->type != IMAGE_TYPE_PNG)
+         || ((l->xfer || l->window) && dt != l->window))
       return IMAGE_LOADER_ERROR;
    if (l->state == IMAGE_LOADER_DONE || l->state == IMAGE_LOADER_ERROR)
       return l->state;
-   l->jpeg_window = dt;
+   l->window = dt;
    if (!l->xfer || l->state == IMAGE_LOADER_WAIT)
    {
       size_t len, end;
@@ -630,14 +648,14 @@ enum image_loader_state image_loader_step_jpeg_window(image_loader_t *l,
          return (l->state = IMAGE_LOADER_ERROR);
       if (!l->xfer)
       {
-         if (end < len && !rjpeg_header_ready(base, end))
+         if (end < len && !image_loader_ready(l->type, base, end))
          {
             l->avail = end;
             return IMAGE_LOADER_RUNNING;
          }
          if (!image_loader_start(l, base, len, end))
             return (l->state = IMAGE_LOADER_ERROR);
-         l->jpeg_header = end;
+         l->window_header = end;
       }
       else
          image_loader_set_avail(l, end);
@@ -645,7 +663,12 @@ enum image_loader_state image_loader_step_jpeg_window(image_loader_t *l,
    st = image_loader_step(l, now, deadline);
    if (st == IMAGE_LOADER_WAIT && l->avail == l->len)
       return (l->state = IMAGE_LOADER_ERROR);
-   if ((st == IMAGE_LOADER_WAIT || st == IMAGE_LOADER_RUNNING)
+#ifdef HAVE_RPNG
+   if (l->png_stream && (st == IMAGE_LOADER_WAIT || st == IMAGE_LOADER_RUNNING))
+      data_transfer_window_advance(dt, rpng_stream_consumed((const rpng_t*)l->xfer));
+#endif
+#ifdef HAVE_RJPEG
+   if (l->type == IMAGE_TYPE_JPEG && (st == IMAGE_LOADER_WAIT || st == IMAGE_LOADER_RUNNING)
          && l->orientation_ready && !l->phase)
    {
       size_t at = rjpeg_consumed_pinned((const rjpeg_t*)l->xfer,
@@ -659,7 +682,17 @@ enum image_loader_state image_loader_step_jpeg_window(image_loader_t *l,
       data_transfer_window_pin(dt, 0, 0);
       l->jpeg_pin_lo = l->jpeg_pin_hi = 0;
    }
+#endif
    return st == IMAGE_LOADER_WAIT ? IMAGE_LOADER_RUNNING : st;
+}
+#endif
+
+#ifdef HAVE_RJPEG
+enum image_loader_state image_loader_step_jpeg_window(image_loader_t *l,
+      data_transfer_t *dt, int64_t (*now)(void), int64_t deadline)
+{
+   if (!l || l->type != IMAGE_TYPE_JPEG) return IMAGE_LOADER_ERROR;
+   return image_loader_step_window(l, dt, now, deadline);
 }
 
 void image_loader_enable_jpeg_previews(image_loader_t *l)
@@ -731,6 +764,8 @@ int image_loader_png_probe(const image_loader_t *l)
     * can only say "not yet", which would read as "still" */
    if (!l || l->type != IMAGE_TYPE_PNG || !l->buf || l->avail < l->len)
       return -1;
+   if (l->png_stream)
+      return rpng_stream_apng((const rpng_t*)l->xfer);
    if (rpng_is_apng_ex(l->buf, l->len, &more))
       return 1;
    return 0;
@@ -751,7 +786,7 @@ static void image_loader_release(image_loader_t *l)
 {
 #ifdef HAVE_RJPEG
    if (l->jpeg_pin_hi)
-      data_transfer_window_pin(l->jpeg_window, 0, 0);
+      data_transfer_window_pin(l->window, 0, 0);
 #endif
    if (l->xfer)
       image_transfer_free(l->xfer, l->type);

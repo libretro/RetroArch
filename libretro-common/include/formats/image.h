@@ -375,12 +375,17 @@ void image_loader_set_abort(image_loader_t *l,
 enum image_loader_state image_loader_step(image_loader_t *l,
       int64_t (*now)(void), int64_t deadline);
 
-#ifdef HAVE_RJPEG
-/* Drive a fresh JPEG loader over an exclusive zero-keep window.
+#if defined(HAVE_RJPEG) || defined(HAVE_RPNG)
+/* Drive a fresh JPEG or PNG loader over an exclusive zero-keep window.
  * Keep the same window alive through loader teardown. RUNNING includes
  * input waits, with one additional 64 KiB read per call at most
  * during normal iteration. */
 struct data_transfer;
+enum image_loader_state image_loader_step_window(image_loader_t *l,
+      struct data_transfer *dt, int64_t (*now)(void), int64_t deadline);
+#endif
+
+#ifdef HAVE_RJPEG
 enum image_loader_state image_loader_step_jpeg_window(image_loader_t *l,
       struct data_transfer *dt, int64_t (*now)(void), int64_t deadline);
 /* Let timed steps yield at progressive scan boundaries. Poll for
