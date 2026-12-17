@@ -162,6 +162,7 @@ struct gl3_window
    /* A bit a view whose chain another window, or the main one, runs */
    unsigned              shared;
    bool                  blend;
+   bool                  compose;
    bool                  prepared;
 };
 #endif
@@ -666,12 +667,12 @@ struct gl3_views_draw
    GLuint target;
    unsigned target_height;
    bool bottom_up;
-   bool main_output;
    bool compose_ready;
 };
 
 static void gl3_stock_rect_init(gl3_t *gl);
 static void gl3_views_compose_init(gl3_t *gl);
+static bool gl3_views_has_stack(const video_views_layout_t *layout);
 static void *gl3_views_create_stock(gl3_t *gl, bool nearest);
 static bool gl3_views_retire_chain(gl3_t *gl, gl3_filter_chain_t *fc);
 static void gl3_views_own_free(gl3_t *gl);
@@ -6730,7 +6731,7 @@ static void gl3_window_request(gl3_t *gl, const video_windows_frame_t *f,
 {
    memset(out, 0, sizeof(*out));
    out->screen     = w;
-   out->screens    = f->window_screens[w] & ~f->core.over;
+   out->screens    = f->window_screens[w] & ~(f->core.over | f->core.layer);
    out->generation = gl->windows.win[w].native.generation;
    out->settings   = f->settings[w];
    out->display    = f->display;
@@ -6851,6 +6852,8 @@ static void gl3_windows_pick(gl3_t *gl, const video_frame_info_t *video_info,
 {
    unsigned w, i;
    const video_windows_frame_t *f = video_info->windows;
+   bool can_compose               = gl3_views_blends_ready(gl)
+      && video_info->views.stack.count != 0;
 
    if (!f)
       return;
@@ -6859,14 +6862,18 @@ static void gl3_windows_pick(gl3_t *gl, const video_frame_info_t *video_info,
       video_views_rect_t win_rects[RETRO_VIDEO_VIEWS_MAX];
       struct gl3_window *win = &gl->windows.win[w];
       unsigned dims          = win->native.dims;
+      unsigned caps          = can_compose ? f->core.stack.caps
+         : (f->core.stack.caps & ~VIDEO_VIEWS_CAP_BLENDS);
       bool all_areas;
+      win->prepared          = false;
+      win->compose           = false;
       if (     !f->window_screens[w]
             || !gl3_window_ready(gl, f, w)
             /* Laid out in the slot it is published in: no copy of it,
              * nor a layout again while it is laid out from the same */
-            || !(win->layout = video_driver_window_layout_lent(f,
+            || !(win->layout = video_driver_window_layout_lent_caps(f,
                   &video_info->views_settings, w, f->window_screens[w],
-                  dims)))
+                  dims, caps)))
          continue;
       if (win->layout->offscreen && !gl->views.blend_tried)
          gl3_views_init_blend(gl);
@@ -6895,6 +6902,7 @@ static void gl3_windows_pick(gl3_t *gl, const video_frame_info_t *video_info,
          chains[i] = win->chains[i];
          rects[i]  = win_rects[i];
       }
+      win->compose  = can_compose && gl3_views_has_stack(win->layout);
       win->prepared = true;
    }
 }
@@ -7213,11 +7221,13 @@ static void gl3_windows_draw(gl3_t *gl, video_frame_info_t *video_info,
       wd               = *d;
       wd.target        = win->blend ? win->canvas.fbo : 0;
       wd.target_height = VIDEO_SCALE_H(target_dims);
-      wd.main_output   = false;
-      wd.compose_ready = false;
+      wd.compose_ready = win->compose;
       glBindFramebuffer(GL_FRAMEBUFFER, wd.target);
       glDisable(GL_SCISSOR_TEST);
-      glClearColor(0.0f, 0.0f, 0.0f, win->blend ? 0.0f : 1.0f);
+      glDisable(GL_BLEND);
+      glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+      glClearColor(0.0f, 0.0f, 0.0f,
+            (win->blend && !win->compose) ? 0.0f : 1.0f);
       glClear(GL_COLOR_BUFFER_BIT);
       gl3_vv_draw_placements(gl, &wd, win->layout, chains,
             win->blend || !win->layout->offscreen, target_dims, &win->picks,
@@ -7691,14 +7701,38 @@ static gl3_filter_chain_t *gl3_views_placement_chain(
    return (direct & (1u << p->view)) ? NULL : chains[p->view];
 }
 
+static unsigned gl3_views_member_dims(const video_frame_info_t *video_info,
+      const video_views_layout_t *layout, gl3_filter_chain_t *const *chains,
+      const video_views_picks_t *picks, unsigned direct, bool all_areas,
+      unsigned target_dims)
+{
+   unsigned i;
+   unsigned member_dims = 0;
+   for (i = 0; i < layout->num_placements; i++)
+   {
+      video_views_rect_t cut;
+      const video_views_placement_t *p = &layout->placements[i];
+      if (     !(p->flags & VIDEO_VIEWS_PLACEMENT_LAYER)
+            || (p->flags & VIDEO_VIEWS_PLACEMENT_BLANK)
+            || VIDEO_VIEWS_PLACEMENT_BLEND(p->flags)
+               == RETRO_VIDEO_SCREEN_BLEND_NONE
+            || (!all_areas && p->area)
+            || !video_views_visible(layout, p, target_dims, &cut)
+            || !gl3_views_placement_chain(video_info, p,
+                  (gl3_filter_chain_t**)chains, picks, direct))
+         continue;
+      member_dims = VIDEO_SCALE_MAX(member_dims, p->dst.dims);
+   }
+   return member_dims;
+}
+
 static bool gl3_views_prepare_compose(gl3_t *gl,
       const video_frame_info_t *video_info, gl3_filter_chain_t **chains,
       const video_views_picks_t *picks, unsigned direct, bool all_areas,
       unsigned target_dims, bool frame, bool views_stack, bool views_unorm)
 {
-   unsigned i;
-   unsigned member_dims               = 0;
-   const video_views_layout_t *layout = &video_info->views_layout;
+   unsigned member_dims = 0;
+   unsigned max_dims    = target_dims;
 
    if (views_unorm)
    {
@@ -7711,30 +7745,39 @@ static bool gl3_views_prepare_compose(gl3_t *gl,
             &gl->views.stack_canvas);
 
    if (views_stack)
+      member_dims = gl3_views_member_dims(video_info,
+            &video_info->views_layout, chains, picks, direct,
+            all_areas, target_dims);
+#ifdef GL3_WINDOWS
+   if (gl->windows.held.live && gl3_views_blends_ready(gl))
    {
-      for (i = 0; i < layout->num_placements; i++)
+      unsigned w, i;
+      for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
       {
-         video_views_rect_t cut;
-         const video_views_placement_t *p = &layout->placements[i];
-         if (     !(p->flags & VIDEO_VIEWS_PLACEMENT_LAYER)
-               || (p->flags & VIDEO_VIEWS_PLACEMENT_BLANK)
-               || VIDEO_VIEWS_PLACEMENT_BLEND(p->flags)
-                  == RETRO_VIDEO_SCREEN_BLEND_NONE
-               || (!all_areas && p->area)
-               || !video_views_visible(layout, p, target_dims, &cut)
-               || !gl3_views_placement_chain(video_info, p, chains,
-                     picks, direct))
+         gl3_filter_chain_t *win_chains[RETRO_VIDEO_VIEWS_MAX];
+         const struct gl3_window *win = &gl->windows.win[w];
+         unsigned win_dims;
+         if (!win->prepared || !win->compose)
             continue;
-         member_dims = VIDEO_SCALE_MAX(member_dims, p->dst.dims);
+         for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+            win_chains[i] = (!(direct & (1u << i))
+                  && (win->shared & (1u << i))) ? NULL : win->chains[i];
+         win_dims    = win->blend ? win->layout->canvas_dims : win->native.dims;
+         max_dims    = VIDEO_SCALE_MAX(max_dims, win_dims);
+         member_dims = VIDEO_SCALE_MAX(member_dims,
+               gl3_views_member_dims(video_info, win->layout, win_chains,
+                  &win->picks, direct,
+                  win->blend || !win->layout->offscreen, win_dims));
       }
    }
+#endif
 
    if (member_dims)
    {
       unsigned w        = (VIDEO_SCALE_W(member_dims) + 63u) & ~63u;
       unsigned h        = (VIDEO_SCALE_H(member_dims) + 63u) & ~63u;
       unsigned capacity = VIDEO_SCALE_MAX(member_dims,
-            VIDEO_SCALE_MIN(target_dims, VIDEO_SCALE_PACK(w, h)));
+            VIDEO_SCALE_MIN(max_dims, VIDEO_SCALE_PACK(w, h)));
       if (!gl3_vv_target_ensure(gl, &gl->views.member_target,
                &gl->views.member,
                VIDEO_SCALE_MAX(gl->views.member_target.dims, capacity)))
@@ -7828,6 +7871,13 @@ static bool gl3_views_setup(gl3_t *gl, const video_frame_info_t *video_info,
             *direct, all_areas, target_dims, frame != NULL,
             views_stack, views_unorm))
    {
+#ifdef GL3_WINDOWS
+      for (i = 1; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      {
+         gl->windows.win[i].prepared = false;
+         gl->windows.win[i].compose  = false;
+      }
+#endif
       gl3_views_compose_fail(gl, dims);
       *compose_retry = true;
       *blend         = false;
@@ -8301,7 +8351,7 @@ static void gl3_views_compose(gl3_t *gl,
    bool image                   = (flags & VIDEO_VIEWS_PLACEMENT_IMAGE) != 0;
    bool blank                   = (flags & VIDEO_VIEWS_PLACEMENT_BLANK) != 0;
    bool layer                   = (flags & VIDEO_VIEWS_PLACEMENT_LAYER) != 0;
-   bool member                  = map->stack.count && d->main_output
+   bool member                  = map->stack.count && d->compose_ready
       && (layer || (flags & VIDEO_VIEWS_PLACEMENT_STACK_ROOT));
    unsigned screen              = image ? p->view : map->views[p->view].screen;
    unsigned style               = layer ? VIDEO_VIEWS_PLACEMENT_BLEND(flags)
@@ -8315,7 +8365,7 @@ static void gl3_views_compose(gl3_t *gl,
    struct gl3_viewport vp, sc;
    float opts[4];
 
-   if (layer && (!d->compose_ready || !member))
+   if (layer && !member)
       return;
 
    gl3_views_vp(dst, d->target_height, &vp);
@@ -8324,6 +8374,8 @@ static void gl3_views_compose(gl3_t *gl,
 
    if (fc)
    {
+      bool draw_again = again
+         || (image && (gl->views.image_drawn & (1u << p->view)) != 0);
       if (image)
          gl->views.image_drawn |= 1u << p->view;
       if (!layer || style == RETRO_VIDEO_SCREEN_BLEND_NONE)
@@ -8332,7 +8384,7 @@ static void gl3_views_compose(gl3_t *gl,
          if (member)
             glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
          gl3_filter_chain_set_scissor(fc, &sc);
-         if (again)
+         if (draw_again)
             gl3_filter_chain_build_viewport_pass_again(fc, &vp, mvp.data);
          else
             gl3_filter_chain_build_viewport_pass(fc, &vp, mvp.data);
@@ -8356,7 +8408,7 @@ static void gl3_views_compose(gl3_t *gl,
          glClear(GL_COLOR_BUFFER_BIT);
          glDisable(GL_SCISSOR_TEST);
          gl3_filter_chain_set_scissor(fc, &mv);
-         if (again)
+         if (draw_again)
             gl3_filter_chain_build_viewport_pass_again(fc, &mv, mvp.data);
          else
             gl3_filter_chain_build_viewport_pass(fc, &mv, mvp.data);
@@ -8563,7 +8615,6 @@ static void gl3_views_render(gl3_t *gl,
    d.target        = target;
    d.target_height = target_height;
    d.bottom_up     = bottom_up;
-   d.main_output   = true;
    d.compose_ready = views_stack;
    gl3_vv_draw_placements(gl, &d, layout, chains,
          blend || !layout->offscreen, target_dims, picks, direct, blend);
@@ -8934,6 +8985,7 @@ static void gl3_xr_draw_screen(gl3_t *gl, unsigned s, const uint32_t *tex,
    whole.pos       = 0;
    whole.dims      = plan->dims;
    /* A picture through its chain is drawn as the window's */
+   memset(&d, 0, sizeof(d));
    d.video_info    = video_info;
    d.src           = NULL;
    d.mvp           = gl->xr.mvp;

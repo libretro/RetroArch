@@ -182,6 +182,14 @@ enum d3d11_views_content
 
 #define D3D11_VIEWS_FINAL_UNORM_SLOTS 3
 
+enum d3d11_views_compose_used
+{
+   D3D11_VIEWS_USED_STACK_CANVAS = (1 << 0),
+   D3D11_VIEWS_USED_MEMBER       = (1 << 1),
+   D3D11_VIEWS_USED_SRC_UNORM    = (1 << 2),
+   D3D11_VIEWS_USED_FINAL_UNORM  = (1 << 3)
+};
+
 typedef const ID3D11ShaderResourceView* D3D11ShaderResourceViewRef;
 typedef const ID3D11SamplerState*       D3D11SamplerStateRef;
 typedef const ID3D11BlendState*         D3D11BlendStateRef;
@@ -533,6 +541,8 @@ struct d3d11_window
    UINT                  present_flags;
    /* Its buffers' format */
    DXGI_FORMAT           format;
+   /* D3D11_VIEWS_USED_* bits this window needed on its last drawn frame */
+   uint8_t               compose_used;
 #ifdef HAVE_DXGI_HDR
    /* An encoded window's views are drawn into hdr_source, in the
     * smallest format that holds what they draw, and reach its buffers
@@ -675,6 +685,8 @@ typedef struct
       unsigned              frame_dims;
       unsigned              alpha_value;
       unsigned              compose_output_dims;
+      unsigned              compose_used;
+      unsigned              compose_used_cur;
       /* For get_flags on the main thread: whether views may be drawn,
        * and whether a map is drawn whole: the last frame's, or with
        * none whether one would be. */
@@ -684,6 +696,7 @@ typedef struct
       bool                  failed;
       bool                  compose_ready;
       bool                  compose_failed;
+      bool                  src_unorm_copied;
       bool                  shader_active;
       bool                  active;
       bool                  direct_seen;
@@ -8009,7 +8022,6 @@ struct d3d11_views_draw
    unsigned src_unorm_dims;
    /* The views are read in the main preset's HDR encoding */
    bool hdr;
-   bool main_output;
    bool compose_ready;
 };
 
@@ -8216,6 +8228,8 @@ static bool d3d11_views_ensure_unorm(d3d11_video_t *d3d11,
          && t->desc.Format == fmt)
       return true;
    d3d11_views_retire(d3d11, t);
+   if (t == &d3d11->views.src_unorm)
+      d3d11->views.src_unorm_copied = false;
    t->desc.Width     = w;
    t->desc.Height    = h;
    t->desc.Format    = fmt;
@@ -9287,7 +9301,7 @@ static void d3d11_views_compose(d3d11_video_t *d3d11,
    bool image                    = (flags & VIDEO_VIEWS_PLACEMENT_IMAGE) != 0;
    bool blank                    = (flags & VIDEO_VIEWS_PLACEMENT_BLANK) != 0;
    bool layer                    = (flags & VIDEO_VIEWS_PLACEMENT_LAYER) != 0;
-   bool member                   = map->stack.count && d->main_output
+   bool member                   = map->stack.count && d->compose_ready
       && (layer || (flags & VIDEO_VIEWS_PLACEMENT_STACK_ROOT));
    unsigned screen               = image ? p->view : map->views[p->view].screen;
    unsigned style                = layer ? VIDEO_VIEWS_PLACEMENT_BLEND(flags)
@@ -9298,7 +9312,7 @@ static void d3d11_views_compose(d3d11_video_t *d3d11,
    D3D11DeviceContext ctx        = d3d11->context;
 
    (void)again;
-   if (layer && (!d->compose_ready || !member))
+   if (layer && !member)
       return;
 
    d3d11_views_member_mvp(d3d11, p, &mvp);
@@ -9530,25 +9544,49 @@ static d3d11_chain_t *d3d11_views_placement_chain(
    return (direct & (1u << p->view)) ? NULL : chains[p->view];
 }
 
-static bool d3d11_views_prepare_compose(d3d11_video_t *d3d11,
-      const video_frame_info_t *video_info, d3d11_chain_t **chains,
-      const video_views_picks_t *picks, unsigned direct, bool all_areas,
-      unsigned target_dims, bool frame, bool views_stack, bool views_unorm)
+static bool d3d11_views_chains_in_place(const video_frame_info_t *video_info,
+      d3d11_chain_t *const *chains, unsigned direct)
 {
    unsigned i;
-   unsigned member_dims               = 0;
-   bool need_src_unorm                = false;
-   const video_views_layout_t *layout = &video_info->views_layout;
+   bool any = false;
+   for (i = 0; i < video_info->views.num_views; i++)
+   {
+      unsigned k;
+      const d3d11_chain_t *c = chains[i];
+      if (!c || (direct & (1u << i)))
+         continue;
+      any = true;
+      if (d3d11_chain_history(c))
+         return false;
+      for (k = 0; k < c->shader_preset->passes; k++)
+         if (!c->pass[k].semantics.frame_in_place)
+            return false;
+   }
+   return any;
+}
+
+static bool d3d11_views_prepare_compose(d3d11_video_t *d3d11,
+      const video_frame_info_t *video_info,
+      const video_views_layout_t *layout, d3d11_chain_t **chains,
+      const video_views_picks_t *picks, unsigned direct, bool all_areas,
+      unsigned target_dims, bool views_stack, bool views_unorm,
+      unsigned *used_out)
+{
+   unsigned i;
+   unsigned used       = 0;
+   unsigned member_dims = 0;
+   bool need_src_unorm = false;
+
+   if (used_out)
+      *used_out = 0;
 
    if (views_unorm)
    {
       if (!d3d11_vv_target_ensure(d3d11, &d3d11->views.stack_target,
                &d3d11->views.stack_canvas, target_dims))
          return false;
+      used |= D3D11_VIEWS_USED_STACK_CANVAS;
    }
-   else if (frame && d3d11->views.stack_target.made)
-      d3d11_vv_target_drop(d3d11, &d3d11->views.stack_target,
-            &d3d11->views.stack_canvas);
 
    if (views_stack)
    {
@@ -9588,12 +9626,9 @@ static bool d3d11_views_prepare_compose(d3d11_video_t *d3d11,
          if (!d3d11_views_ensure_unorm(d3d11, &d3d11->views.src_unorm,
                   d3d11->views.frame_dims, src_unorm_fmt))
             return false;
+         used |= D3D11_VIEWS_USED_SRC_UNORM;
       }
-      else if (frame && d3d11->views.src_unorm.handle)
-         d3d11_views_retire(d3d11, &d3d11->views.src_unorm);
    }
-   else if (frame && d3d11->views.src_unorm.handle)
-      d3d11_views_retire(d3d11, &d3d11->views.src_unorm);
 
    if (member_dims)
    {
@@ -9605,12 +9640,36 @@ static bool d3d11_views_prepare_compose(d3d11_video_t *d3d11,
                &d3d11->views.member,
                VIDEO_SCALE_MAX(d3d11->views.member_target.dims, capacity)))
          return false;
+      used |= D3D11_VIEWS_USED_MEMBER;
    }
-   else if (frame && d3d11->views.member_target.made)
+
+   if (used_out)
+      *used_out = used;
+   d3d11->views.compose_used |= used;
+   return true;
+}
+
+/* Retire shared compose targets only when neither main nor any secondary
+ * window used them on a fresh frame. */
+static void d3d11_views_compose_gc(d3d11_video_t *d3d11)
+{
+   unsigned k;
+   unsigned used = d3d11->views.compose_used;
+   if (!(used & D3D11_VIEWS_USED_STACK_CANVAS)
+         && d3d11->views.stack_target.made)
+      d3d11_vv_target_drop(d3d11, &d3d11->views.stack_target,
+            &d3d11->views.stack_canvas);
+   if (!(used & D3D11_VIEWS_USED_MEMBER)
+         && d3d11->views.member_target.made)
       d3d11_vv_target_drop(d3d11, &d3d11->views.member_target,
             &d3d11->views.member);
-
-   return true;
+   if (!(used & D3D11_VIEWS_USED_SRC_UNORM)
+         && d3d11->views.src_unorm.handle)
+      d3d11_views_retire(d3d11, &d3d11->views.src_unorm);
+   for (k = 0; k < D3D11_VIEWS_FINAL_UNORM_SLOTS; k++)
+      if (!(used & (D3D11_VIEWS_USED_FINAL_UNORM << k))
+            && d3d11->views.final_unorm[k].handle)
+         d3d11_views_retire(d3d11, &d3d11->views.final_unorm[k]);
 }
 
 /* Whether this frame draws its views, with each drawn view's chain
@@ -9677,9 +9736,8 @@ static bool d3d11_views_setup(d3d11_video_t *d3d11,
       && video_info->views.stack.count && d3d11_views_has_stack(layout);
    views_unorm = views_stack && !*blend
       && !d3d11_format_stack_unorm(target_fmt);
-   if (!d3d11_views_prepare_compose(d3d11, video_info, chains, picks,
-            *direct, all_areas, target_dims, frame != NULL,
-            views_stack, views_unorm))
+   if (!d3d11_views_prepare_compose(d3d11, video_info, layout, chains, picks,
+            *direct, all_areas, target_dims, views_stack, views_unorm, NULL))
    {
       d3d11_views_compose_fail(d3d11, video_info->dims);
       *compose_retry = true;
@@ -9695,19 +9753,8 @@ static bool d3d11_views_setup(d3d11_video_t *d3d11,
          chained |= 1u << i;
    /* Chains keeping no history whose passes all read the frame where it
     * lies read each view there too: no copy. */
-   *in_place = chained != 0;
-   for (i = 0; *in_place && i < video_info->views.num_views; i++)
-   {
-      unsigned k;
-      const d3d11_chain_t *c = chains[i];
-      if (!(chained & (1u << i)))
-         continue;
-      if (d3d11_chain_history(c))
-         *in_place = false;
-      for (k = 0; *in_place && k < c->shader_preset->passes; k++)
-         if (!c->pass[k].semantics.frame_in_place)
-            *in_place = false;
-   }
+   *in_place = chained != 0
+      && d3d11_views_chains_in_place(video_info, chains, *direct);
    *copies = chained && !*in_place;
    if (*direct && !d3d11->views.direct_seen)
    {
@@ -9742,7 +9789,7 @@ struct d3d11_views_src
    bool one_subframe;
    /* The views are read in the main preset's HDR encoding */
    bool hdr;
-   bool main_output;
+   bool compose;
    bool stack_unorm;
 };
 
@@ -9817,7 +9864,7 @@ static unsigned d3d11_views_render(d3d11_video_t *d3d11,
    D3D11ShaderResourceView none       = NULL;
    D3D11DeviceContext ctx             = d3d11->context;
    D3D11ShaderResourceView view       = src->view;
-   bool views_stack                   = src->main_output
+   bool views_stack                   = src->compose
       && d3d11_views_blends_ready(d3d11, video_info->shader_active)
       && video_info->views.stack.count
       && d3d11_views_has_stack(layout);
@@ -9835,6 +9882,20 @@ static unsigned d3d11_views_render(d3d11_video_t *d3d11,
          blend ? layout->canvas_dims : dims, picks,
          image_chains, image_rects);
 #endif
+
+   /* Secondary windows run after main UI/sprites, which leave scissor,
+    * alpha blend, point topology and the sprite VBO bound. */
+   {
+      UINT stride = sizeof(d3d11_vertex_t);
+      UINT offset = 0;
+      ctx->lpVtbl->RSSetState(ctx, d3d11->scissor_disabled);
+      ctx->lpVtbl->OMSetBlendState(ctx, d3d11->blend_disable, NULL,
+            D3D11_DEFAULT_SAMPLE_MASK);
+      ctx->lpVtbl->IASetPrimitiveTopology(ctx,
+            D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+      ctx->lpVtbl->IASetVertexBuffers(ctx, 0, 1, &d3d11->frame.vbo,
+            &stride, &offset);
+   }
 
    for (i = 0; i < video_info->views.num_views; i++)
    {
@@ -9860,9 +9921,10 @@ static unsigned d3d11_views_render(d3d11_video_t *d3d11,
                src->one_subframe);
 #endif
 
-   d3d11->views.alpha_value = 255;
-   d.src_unorm              = NULL;
-   d.src_unorm_dims         = 0;
+   d3d11->views.alpha_value      = 255;
+   d3d11->views.compose_used_cur = 0;
+   d.src_unorm                   = NULL;
+   d.src_unorm_dims              = 0;
    if (views_stack)
    {
       unsigned final_dims[D3D11_VIEWS_FINAL_UNORM_SLOTS];
@@ -9901,23 +9963,23 @@ static unsigned d3d11_views_render(d3d11_video_t *d3d11,
       }
       for (k = 0; k < D3D11_VIEWS_FINAL_UNORM_SLOTS; k++)
       {
-         if (final_dims[k])
+         unsigned cur_dims;
+         if (!final_dims[k])
+            continue;
+         cur_dims = d3d11->views.final_unorm[k].handle
+            ? VIDEO_SCALE_PACK(d3d11->views.final_unorm[k].desc.Width,
+                  d3d11->views.final_unorm[k].desc.Height) : 0;
+         if (!d3d11_views_ensure_unorm(d3d11, &d3d11->views.final_unorm[k],
+                  VIDEO_SCALE_MAX(cur_dims, final_dims[k]), final_fmt[k]))
          {
-            unsigned cur_dims = d3d11->views.final_unorm[k].handle
-               ? VIDEO_SCALE_PACK(d3d11->views.final_unorm[k].desc.Width,
-                     d3d11->views.final_unorm[k].desc.Height) : 0;
-            if (!d3d11_views_ensure_unorm(d3d11, &d3d11->views.final_unorm[k],
-                     VIDEO_SCALE_MAX(cur_dims, final_dims[k]), final_fmt[k]))
-            {
-               d3d11_views_compose_fail(d3d11, video_info->dims);
-               views_stack = false;
-               views_unorm = false;
-               target      = blend ? canvas->rt_view : rtv;
-               break;
-            }
+            d3d11_views_compose_fail(d3d11, video_info->dims);
+            views_stack = false;
+            views_unorm = false;
+            target      = blend ? canvas->rt_view : rtv;
+            break;
          }
-         else if (src->fresh && d3d11->views.final_unorm[k].handle)
-            d3d11_views_retire(d3d11, &d3d11->views.final_unorm[k]);
+         d3d11->views.compose_used     |= D3D11_VIEWS_USED_FINAL_UNORM << k;
+         d3d11->views.compose_used_cur |= D3D11_VIEWS_USED_FINAL_UNORM << k;
       }
 
       if (     views_stack && d3d11->views.src_unorm.handle
@@ -9925,34 +9987,34 @@ static unsigned d3d11_views_render(d3d11_video_t *d3d11,
             && d3d11_views_srv_unorm(src->view)
                == d3d11->views.src_unorm.desc.Format)
       {
-         D3D11Resource res = NULL;
-         src->view->lpVtbl->GetResource(src->view, &res);
-         if (res)
+         if (!d3d11->views.src_unorm_copied)
          {
-            D3D11_BOX box;
-            box.left         = 0;
-            box.top          = 0;
-            box.front        = 0;
-            box.right        = d3d11->views.src_unorm.desc.Width;
-            box.bottom       = d3d11->views.src_unorm.desc.Height;
-            box.back         = 1;
-            ctx->lpVtbl->CopySubresourceRegion(ctx,
-                  (D3D11Resource)d3d11->views.src_unorm.handle,
-                  0, 0, 0, 0, res, 0, &box);
-            Release(res);
+            D3D11Resource res = NULL;
+            src->view->lpVtbl->GetResource(src->view, &res);
+            if (res)
+            {
+               D3D11_BOX box;
+               box.left   = 0;
+               box.top    = 0;
+               box.front  = 0;
+               box.right  = d3d11->views.src_unorm.desc.Width;
+               box.bottom = d3d11->views.src_unorm.desc.Height;
+               box.back   = 1;
+               ctx->lpVtbl->CopySubresourceRegion(ctx,
+                     (D3D11Resource)d3d11->views.src_unorm.handle,
+                     0, 0, 0, 0, res, 0, &box);
+               Release(res);
+               d3d11->views.src_unorm_copied = true;
+            }
+         }
+         if (d3d11->views.src_unorm_copied)
+         {
             d.src_unorm      = d3d11->views.src_unorm.view;
             d.src_unorm_dims = VIDEO_SCALE_PACK(
                   d3d11->views.src_unorm.desc.Width,
                   d3d11->views.src_unorm.desc.Height);
          }
       }
-   }
-   else if (src->main_output && src->fresh)
-   {
-      unsigned k;
-      for (k = 0; k < D3D11_VIEWS_FINAL_UNORM_SLOTS; k++)
-         if (d3d11->views.final_unorm[k].handle)
-            d3d11_views_retire(d3d11, &d3d11->views.final_unorm[k]);
    }
 
    d3d11_views_bind(d3d11);
@@ -9969,7 +10031,6 @@ static unsigned d3d11_views_render(d3d11_video_t *d3d11,
    d.src           = src->view;
    d.src_dims      = d3d11->views.src_dims;
    d.hdr           = src->hdr;
-   d.main_output   = src->main_output;
    d.compose_ready = views_stack;
    d3d11_vv_draw_placements(d3d11, &d, layout, chains,
          blend || !layout->offscreen,
@@ -10735,10 +10796,58 @@ static void d3d11_window_request(d3d11_video_t *d3d11,
 {
    memset(out, 0, sizeof(*out));
    out->screen     = w;
-   out->screens    = f->window_screens[w] & ~f->core.over;
+   out->screens    = f->window_screens[w] & ~(f->core.over | f->core.layer);
    out->generation = d3d11->windows.win[w].native.generation;
    out->settings   = f->settings[w];
    out->display    = f->display;
+}
+
+static bool d3d11_window_can_compose(const d3d11_video_t *d3d11,
+      const video_frame_info_t *video_info,
+      const struct d3d11_views_src *src)
+{
+   return src->compose
+      && d3d11_views_blends_ready(d3d11, video_info->shader_active)
+      && video_info->views.stack.count != 0;
+}
+
+static bool d3d11_window_prepare_compose(d3d11_video_t *d3d11,
+      const video_frame_info_t *video_info, struct d3d11_window *win,
+      const video_views_layout_t *layout, d3d11_chain_t **chains,
+      const video_views_picks_t *picks, unsigned direct, bool all_areas,
+      unsigned target_dims, bool blend, unsigned content,
+      bool can_compose, bool *win_stack, bool *win_unorm, bool *in_place)
+{
+   DXGI_FORMAT target_fmt = win->format;
+   unsigned used          = 0;
+   if (*in_place && !d3d11_views_chains_in_place(video_info, chains, direct))
+      *in_place = false;
+   *win_stack = can_compose && d3d11_views_has_stack(layout);
+   *win_unorm = false;
+   if (!*win_stack)
+   {
+      win->compose_used = 0;
+      return true;
+   }
+#ifdef HAVE_DXGI_HDR
+   if (win->hdr_flags & D3D11_WINDOW_HDR_ENCODED)
+      target_fmt = (content == D3D11_VIEWS_CONTENT_LINEAR)
+         ? DXGI_FORMAT_R16G16B16A16_FLOAT
+         : (content == D3D11_VIEWS_CONTENT_PQ)
+         ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
+#else
+   (void)content;
+#endif
+   *win_unorm = !blend && !d3d11_format_stack_unorm(target_fmt);
+   if (!d3d11_views_prepare_compose(d3d11, video_info, layout, chains,
+            picks, direct, all_areas, target_dims, *win_stack, *win_unorm,
+            &used))
+   {
+      win->compose_used = 0;
+      return false;
+   }
+   win->compose_used = (uint8_t)used;
+   return true;
 }
 
 /* Window @w for @f's screens, shown once its swapchain is on it */
@@ -10777,16 +10886,22 @@ static bool d3d11_window_make(d3d11_video_t *d3d11,
  * was drawn, which leaves its last image. */
 static bool d3d11_window_draw(d3d11_video_t *d3d11,
       const video_frame_info_t *video_info, unsigned w,
-      d3d11_chain_t *const *main_chains, const struct d3d11_views_src *src,
+      d3d11_chain_t *const *main_chains, struct d3d11_views_src *src,
       unsigned content)
 {
    static const float black[4]    = { 0.0f, 0.0f, 0.0f, 1.0f };
-   unsigned i;
+   unsigned i, caps, target_dims;
    HRESULT hr;
    d3d11_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
    struct d3d11_views_src wsrc;
    bool blend                     = false;
+   bool all_areas                 = false;
+   bool can_compose               = d3d11_window_can_compose(d3d11,
+         video_info, src);
+   bool win_stack                 = false;
+   bool win_unorm                 = false;
+   bool retried                   = false;
    const video_windows_frame_t *f = video_info->windows;
    struct d3d11_window *win       = &d3d11->windows.win[w];
    video_views_layout_t *layout;
@@ -10806,30 +10921,47 @@ static bool d3d11_window_draw(d3d11_video_t *d3d11,
       d3d11_window_attach(d3d11, f, w, false);
       return false;
    }
+pick_window:
+   caps = can_compose ? f->core.stack.caps
+      : (f->core.stack.caps & ~VIDEO_VIEWS_CAP_BLENDS);
    /* Laid out in the slot it is published in: no copy of it, nor a
     * layout again while it is laid out from the same */
-   if (!(layout = video_driver_window_layout_lent(f,
-         &video_info->views_settings, w, f->window_screens[w], dims)))
+   if (!(layout = video_driver_window_layout_lent_caps(f,
+         &video_info->views_settings, w, f->window_screens[w], dims, caps)))
       return false;
    blend = layout->offscreen
       && d3d11_vv_target_ensure(d3d11, &win->canvas_target, &win->canvas,
             layout->canvas_dims);
    if (!layout->offscreen)
       d3d11_vv_target_drop(d3d11, &win->canvas_target, &win->canvas);
+   all_areas   = blend || !layout->offscreen;
+   target_dims = blend ? layout->canvas_dims : dims;
    if (!d3d11_vv_pick_chains(d3d11, &d3d11->views.chains,
-            &video_info->views, layout, src->stock,
-            blend || !layout->offscreen,
-            blend ? layout->canvas_dims : dims, chains, rects, &win->picks))
+            &video_info->views, layout, src->stock, all_areas,
+            target_dims, chains, rects, &win->picks))
       return false;
-   win->picked = f->window_screens[w];
+   win->picked = video_views_stack_members(&video_info->views,
+         f->window_screens[w]);
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
       if (!(win->picks.stocked & (1u << i)) && main_chains[i] == chains[i])
          chains[i] = NULL;
    /* Its stock views straight from the frame, as the main window's */
-   wsrc             = *src;
-   wsrc.direct      = win->picks.stocked;
-   wsrc.main_output = false;
-   wsrc.stack_unorm = false;
+   wsrc        = *src;
+   wsrc.direct = win->picks.stocked;
+   if (!d3d11_window_prepare_compose(d3d11, video_info, win, layout, chains,
+            &win->picks, wsrc.direct, all_areas, target_dims, blend, content,
+            can_compose, &win_stack, &win_unorm, &wsrc.in_place))
+   {
+      if (!retried)
+      {
+         can_compose = false;
+         retried     = true;
+         goto pick_window;
+      }
+      return false;
+   }
+   wsrc.compose     = win_stack;
+   wsrc.stack_unorm = win_unorm;
 #ifdef HAVE_DXGI_HDR
    d3d11_window_hdr_send(d3d11, video_info, win);
    if (win->hdr_flags & D3D11_WINDOW_HDR_ENCODED)
@@ -10847,8 +10979,10 @@ static bool d3d11_window_draw(d3d11_video_t *d3d11,
        * buffer, which needs no clear */
       d3d11->context->lpVtbl->ClearRenderTargetView(d3d11->context,
             win->hdr_source.rt_view, black);
-      d3d11_views_render(d3d11, video_info, layout, dims, &win->canvas,
-            chains, &win->picks, rects, win->hdr_source.rt_view, blend, &wsrc);
+      src->imaged |= d3d11_views_render(d3d11, video_info, layout, dims,
+            &win->canvas, chains, &win->picks, rects, win->hdr_source.rt_view,
+            blend, &wsrc);
+      win->compose_used |= (uint8_t)d3d11->views.compose_used_cur;
       d3d11_window_hdr_encode(d3d11, win, dims, content,
             video_windows_held_hdr_values(f, &d3d11->windows.held, w));
 #ifdef HAVE_OVERLAY
@@ -10865,8 +10999,9 @@ static bool d3d11_window_draw(d3d11_video_t *d3d11,
    /* A flipped buffer comes back undefined */
    d3d11->context->lpVtbl->ClearRenderTargetView(d3d11->context, win->rtv,
          black);
-   d3d11_views_render(d3d11, video_info, layout, dims, &win->canvas,
-         chains, &win->picks, rects, win->rtv, blend, &wsrc);
+   src->imaged |= d3d11_views_render(d3d11, video_info, layout, dims,
+         &win->canvas, chains, &win->picks, rects, win->rtv, blend, &wsrc);
+   win->compose_used |= (uint8_t)d3d11->views.compose_used_cur;
 #ifdef HAVE_OVERLAY
    /* The overlay across the whole window, as its touches are read;
     * encoded for an HDR window's own mode */
@@ -11002,12 +11137,22 @@ static VIDEO_NOINLINE void d3d11_windows_draw(d3d11_video_t *d3d11,
     * kept window keeps its last image */
    if (!views)
       return;
-   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
-      if (     (d3d11->windows.held.live & (1u << w))
-            && !(f->window_keep & (1u << w))
-            && d3d11_window_draw(d3d11, video_info, w, main_chains, src,
-               content))
-         drawn = true;
+   {
+      struct d3d11_views_src wsrc = *src;
+      for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+      {
+         if (!(d3d11->windows.held.live & (1u << w)))
+            continue;
+         if (f->window_keep & (1u << w))
+         {
+            d3d11->views.compose_used |= d3d11->windows.win[w].compose_used;
+            continue;
+         }
+         if (d3d11_window_draw(d3d11, video_info, w, main_chains, &wsrc,
+                  content))
+            drawn = true;
+      }
+   }
    if (drawn)
       d3d11->context->lpVtbl->OMSetRenderTargets(d3d11->context, 0, NULL,
             NULL);
@@ -11024,19 +11169,23 @@ static bool d3d11_windows_stocked(const d3d11_video_t *d3d11,
    if (!f)
       return false;
    /* A kept window keeps its last image; a screen its last picks were
-    * not for (a window made or taken, an inset joining) has none yet */
+    * not for (a window made or taken, an inset or layer joining) has
+    * none yet */
    for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
    {
+      unsigned members;
       const struct d3d11_window *win = &d3d11->windows.win[w];
       if (!f->window_screens[w] || (f->window_keep & (1u << w)))
          continue;
-      if (     (f->window_screens[w] & ~win->picked)
+      members = video_views_stack_members(&video_info->views,
+            f->window_screens[w]);
+      if (     ((members & ~video_info->views.image) & ~win->picked)
             || win->picks.stocked)
          return true;
       drawn |= f->window_screens[w];
    }
-   screens = video_views_with_insets(&video_info->views,
-         f->plan.separate_mask & drawn);
+   screens = video_views_stack_members(&video_info->views,
+         f->plan.separate_mask & drawn) & ~video_info->views.image;
    if (screens & video_info->views.unshaded)
       return true;
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
@@ -11338,6 +11487,8 @@ static bool d3d11_gfx_frame_body(
       d3d11->flags                              &= ~(D3D11_ST_FLAG_RESIZE_CHAIN
             | D3D11_ST_FLAG_FLIPS_ASKED);
       d3d11->flags                              |=  D3D11_ST_FLAG_RESIZE_VIEWPORT;
+
+      video_driver_set_output_dims(VIDEO_SCALE_PACK(video_width, video_height));
       d3d11_vv_target_drop(d3d11, &d3d11->views.stack_target,
             &d3d11->views.stack_canvas);
       d3d11_vv_target_drop(d3d11, &d3d11->views.member_target,
@@ -11349,8 +11500,6 @@ static bool d3d11_gfx_frame_body(
             d3d11_views_retire(d3d11, &d3d11->views.final_unorm[k]);
       }
       d3d11_views_compose_reset(d3d11);
-
-      video_driver_set_output_dims(VIDEO_SCALE_PACK(video_width, video_height));
 #ifdef HAVE_RECORD_PYROWAVE_D3D11
       {
          DXGI_SWAP_CHAIN_DESC resized;
@@ -11669,7 +11818,9 @@ static bool d3d11_gfx_frame_body(
       ? d3d11_back_buffer_format(d3d11, video_info->shader_active)
       : d3d11->chain_formats[d3d11->chain_bit_depth];
 #endif
+   d3d11->views.src_unorm_copied = false;
 pick_views:
+   d3d11->views.compose_used = 0;
    if (     video_info->views.stack.count
          && !d3d11_views_blends_ready(d3d11, video_info->shader_active))
       video_driver_views_without_blends(video_info, video_info->dims);
@@ -12011,7 +12162,7 @@ pick_views:
 #else
       views_src.hdr          = false;
 #endif
-      views_src.main_output  = true;
+      views_src.compose      = true;
       views_src.stack_unorm  = views_stack_unorm;
       views_src.in_place     = views_in_place;
       views_src.fresh        = frame != NULL;
@@ -12409,6 +12560,8 @@ pick_views:
 #endif
             );
 #endif
+   if (frame && !(d3d11->flags & D3D11_ST_FLAG_FRAME_DUPE_LOCK))
+      d3d11_views_compose_gc(d3d11);
 
    /* The backbuffer is undefined after a flip-model present, so the
     * copy is taken now. Not from the BFI light dupes, which recurse in

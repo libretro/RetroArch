@@ -128,7 +128,8 @@ typedef struct vk
    struct { VkSampler linear, nearest; } samplers;
    struct { unsigned hdr_stock, encoded; float hdr_stock_nits;
       VkPipeline stock_pipeline, blend_pipeline, fill_pipeline; bool target;
-      VkPipeline compose[4], compose_stock, compose_inset, compose_fill;
+      VkPipeline compose[4], compose_unorm[4], compose_stock, compose_inset,
+         compose_fill;
       VkRenderPass compose_pass;
       bool on_unorm;
       unsigned alpha; bool fp16; unsigned image_drawn;
@@ -236,6 +237,8 @@ struct vk_window
    struct vk_image hdr;
    video_views_target_t hdr_target;
    bool hdr_fp16;
+   bool hdr_unorm;
+   bool hdr_want_unorm;
 };
 
 /* What a window's screens drew: its placements, with the pass's

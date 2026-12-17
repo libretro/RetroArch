@@ -107,6 +107,9 @@ struct gl2_window
    /* Anaglyph and interlaced draw both eyes into it first */
    struct gl2_views_fbo  canvas;
    video_views_target_t  canvas_target;
+   unsigned              compose_failed_dims;
+   bool                  compose_failed;
+   bool                  compose_failed_stock;
 };
 
 enum gl2_flags

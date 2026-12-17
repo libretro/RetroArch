@@ -9155,6 +9155,53 @@ static void lane_window_layout_lent(void)
    wlent_rounds(&f, 3, dims, &laid, &copied);
    CHECK(laid, "window lent lane: a lent slot's layout was trusted");
 
+   /* Changing only a retained bezel layer's rect at the same core_gen
+    * invalidates the lent slot, and pointer translation follows the
+    * published layout while rejecting a stale generation. */
+   f.core.num_screens            = 3;
+   f.core.layer                  = 0x4u;
+   f.core.image                  = 0x4u;
+   f.core.image_tex[2]           = 1;
+   f.core.stack.caps             = VIDEO_VIEWS_CAP_BLENDS;
+   f.core.stack.bounds           = 0x4u;
+   f.core.stack.count            = 1;
+   f.core.stack.order[0]         = 2;
+   f.core.stack.layers[2].root   = 1;
+   f.core.stack.layers[2].blend  = RETRO_VIDEO_SCREEN_BLEND_NONE;
+   f.core.stack.layers[2].opacity = 1.0f;
+   f.core.stack.layers[2].x      = -1.0f;
+   f.core.stack.layers[2].y      = 0.0f;
+   f.core.stack.layers[2].width  = 1.0f;
+   f.core.stack.layers[2].height = 1.0f;
+   wlent_rounds(&f, 0x2u, dims, &laid, &copied);
+   CHECK(laid && copied,
+         "window lent lane: stack bezel added (laid %d, copied %d)",
+         (int)laid, (int)copied);
+   wlent_rounds(&f, 0x2u, dims, &laid, &copied);
+   CHECK(!laid && !copied,
+         "window lent lane: settled stack laid out again");
+   f.core.stack.layers[2].width = 0.5f;
+   wlent_rounds(&f, 0x2u, dims, &laid, &copied);
+   CHECK(laid && copied,
+         "window lent lane: retained bezel rect change kept old layout");
+   {
+      uint32_t pt  = 0;
+      uint32_t oob = VIDEO_POS_PACK(-0x8000, -0x8000);
+      /* Published with generation 1: center of root (right 2/3 of 640px)
+       * maps inside screen 1; bezel on left maps off-screen; stale
+       * generation 2 is rejected. */
+      CHECK(video_driver_translate_window_point(1, 1, 480, 240, true, &pt)
+               && pt != oob,
+            "window lent lane: stack root pointer miss (%d,%d)",
+            (int)VIDEO_POS_X(pt), (int)VIDEO_POS_Y(pt));
+      CHECK(video_driver_translate_window_point(1, 1, 80, 240, true, &pt)
+               && pt == oob,
+            "window lent lane: stack bezel pointer hit (%d,%d)",
+            (int)VIDEO_POS_X(pt), (int)VIDEO_POS_Y(pt));
+      CHECK(!video_driver_translate_window_point(1, 2, 480, 240, true, &pt),
+            "window lent lane: stale generation accepted");
+   }
+
    video_driver_publish_window_layout(1, 0, 0, NULL, NULL, 0, 0);
    if (failures == had)
       fprintf(stderr, "[pass] window lent lane (a window's slot is laid out again only on a change)\n");

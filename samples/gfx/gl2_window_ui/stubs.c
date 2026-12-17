@@ -143,6 +143,20 @@ video_views_layout_t *video_driver_window_layout_lent(
             out);
    return out;
 }
+void (*stub_window_layout_caps_hook)(unsigned caps,
+      video_views_layout_t *out);
+
+video_views_layout_t *video_driver_window_layout_lent_caps(
+      const video_windows_frame_t *frame,
+      const video_views_layout_settings_t *settings, unsigned window,
+      unsigned screens, unsigned dims, unsigned caps)
+{
+   video_views_layout_t *out = video_driver_window_layout_lent(frame, settings,
+         window, screens, dims);
+   if (out && stub_window_layout_caps_hook)
+      stub_window_layout_caps_hook(caps, out);
+   return out;
+}
 video_views_layout_t *video_driver_window_layout_blank(unsigned window,
       unsigned dims)
 {

@@ -1614,6 +1614,28 @@ unsigned video_views_with_insets(const video_views_map_t *map,
    return out;
 }
 
+unsigned video_views_stack_members(const video_views_map_t *map,
+      unsigned roots)
+{
+   unsigned i, out;
+   if (!map)
+      return 0;
+   out = video_views_with_insets(map, roots);
+   for (i = 0; i < map->stack.count; i++)
+   {
+      unsigned s   = map->stack.order[i];
+      unsigned bit = 1u << s;
+      unsigned r   = map->stack.layers[s].root;
+      if (     !(map->left_out & bit)
+            && (map->stack.bounds & bit)
+            && r < map->num_screens
+            && !(map->left_out & (1u << r))
+            && (out & (1u << r)))
+         out |= bit;
+   }
+   return out;
+}
+
 static void video_views_measure_stack(const video_views_layout_params_t *p,
       unsigned s, bool single, video_views_stack_fit_t *stack)
 {

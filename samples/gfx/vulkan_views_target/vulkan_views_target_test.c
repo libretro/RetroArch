@@ -31,6 +31,7 @@
 #define VK_CTX_FLAG_HDR_SUPPORT 0x4
 #define VK_WINDOW_FLAG_OUTPUT 0x1
 #define VK_WINDOW_FLAG_DROP 0x2
+#define VK_WINDOW_FLAG_SCREENS (1 << 5)
 #define VK_OUTPUT_FLAG_LOST 0x20
 #define VULKAN_OUTPUT_LISTS_HDR10 1
 #define VULKAN_OUTPUT_LISTS_SCRGB 2
@@ -194,11 +195,15 @@ struct vk_window
    unsigned dims;
    unsigned passes_freed;
    unsigned hdr_wanted;
-   uint8_t flags;
+   uint16_t flags;
    uint8_t hdr_listed;
    bool hdr_fp16;
+   bool hdr_unorm;
+   bool hdr_want_unorm;
    video_views_layout_t *layout;
+   vulkan_filter_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_picks_t picks;
+   unsigned shaded_members;
 };
 
 typedef struct
@@ -261,6 +266,7 @@ typedef struct
       bool fp16;
       bool canvas_fp16;
       bool compose_ready;
+      bool compose_unorm_ready;
       bool compose_direct;
       bool compose_failed;
       unsigned compose_output_dims;
@@ -1244,6 +1250,16 @@ static video_views_layout_t *video_driver_window_layout_lent(
    return out;
 }
 
+static video_views_layout_t *video_driver_window_layout_lent_caps(
+      const video_windows_frame_t *frame,
+      const video_views_layout_settings_t *settings, unsigned window,
+      unsigned screens, unsigned dims, unsigned caps)
+{
+   (void)caps;
+   return video_driver_window_layout_lent(frame, settings, window, screens,
+         dims);
+}
+
 static void video_driver_publish_window_layout(unsigned window,
       unsigned generation, unsigned display,
       const video_views_layout_t *layout,
@@ -1426,8 +1442,8 @@ static void test_compose_member_failure(void)
    CHECK(info.views_layout.num_placements == 2);
    chains[1] = (vulkan_filter_chain_t*)(uintptr_t)2;
    fail_allocation = 2;
-   CHECK(!vulkan_views_prepare_members(&vk, &info, chains, &picks, 1,
-            true, dims, false));
+   CHECK(!vulkan_views_prepare_members_for(&vk, &info, &info.views_layout,
+            chains, &picks, 1, true, dims, false, &vk.views.shaded_members));
    CHECK(!vk.views.shaded_members && allocations == 1);
    vulkan_views_compose_fail(&vk);
    video_driver_views_without_blends(&info, dims);
@@ -1484,34 +1500,34 @@ static void test_compose_hw_unorm_view(void)
    CHECK(info.views_layout.num_placements == 2);
 
    /* Non-sRGB HW image creates no UNORM view */
-   CHECK(vulkan_views_prepare_members(&vk, &info, chains, &picks, 1,
-            true, dims, false));
+   CHECK(vulkan_views_prepare_members_for(&vk, &info, &info.views_layout,
+            chains, &picks, 1, true, dims, false, &vk.views.shaded_members));
    CHECK(views_made == 0 && chain.hw_unorm_view == VK_NULL_HANDLE);
 
    /* 8-bit sRGB HW image creates one UNORM twin view per slot */
    hw_img.create_info.format = VK_FORMAT_B8G8R8A8_SRGB;
-   CHECK(vulkan_views_prepare_members(&vk, &info, chains, &picks, 1,
-            true, dims, false));
+   CHECK(vulkan_views_prepare_members_for(&vk, &info, &info.views_layout,
+            chains, &picks, 1, true, dims, false, &vk.views.shaded_members));
    CHECK(views_made == 1 && view_format_made == VK_FORMAT_B8G8R8A8_UNORM
          && chain.hw_unorm_view != VK_NULL_HANDLE);
    /* Reused within the same slot */
-   CHECK(vulkan_views_prepare_members(&vk, &info, chains, &picks, 1,
-            true, dims, false));
+   CHECK(vulkan_views_prepare_members_for(&vk, &info, &info.views_layout,
+            chains, &picks, 1, true, dims, false, &vk.views.shaded_members));
    CHECK(views_made == 1);
 
    /* Shaded root + image layer needs no UNORM view */
    chain.hw_unorm_view = VK_NULL_HANDLE;
    chains[0] = (vulkan_filter_chain_t*)(uintptr_t)2;
-   CHECK(vulkan_views_prepare_members(&vk, &info, chains, &picks, 0,
-            true, dims, false));
+   CHECK(vulkan_views_prepare_members_for(&vk, &info, &info.views_layout,
+            chains, &picks, 0, true, dims, false, &vk.views.shaded_members));
    CHECK(views_made == 1 && chain.hw_unorm_view == VK_NULL_HANDLE);
    chains[0] = NULL;
    vk.views.shaded_members = 0;
 
    /* Movie texture overrides HW image and needs no UNORM view */
    vk.movie_texture = &dummy_next;
-   CHECK(vulkan_views_prepare_members(&vk, &info, chains, &picks, 1,
-            true, dims, false));
+   CHECK(vulkan_views_prepare_members_for(&vk, &info, &info.views_layout,
+            chains, &picks, 1, true, dims, false, &vk.views.shaded_members));
    CHECK(views_made == 1 && chain.hw_unorm_view == VK_NULL_HANDLE);
    vk.movie_texture = NULL;
 
@@ -1524,15 +1540,15 @@ static void test_compose_hw_unorm_view(void)
 
    /* Chained pNext declines without calling vkCreateImageView */
    hw_img.create_info.pNext = &dummy_next;
-   CHECK(!vulkan_views_prepare_members(&vk, &info, chains, &picks, 1,
-            true, dims, false));
+   CHECK(!vulkan_views_prepare_members_for(&vk, &info, &info.views_layout,
+            chains, &picks, 1, true, dims, false, &vk.views.shaded_members));
    CHECK(views_made == 1 && !vk.views.shaded_members);
    hw_img.create_info.pNext = NULL;
 
    /* vkCreateImageView failure withdraws blend caps and keeps root full */
    fail_image_view = true;
-   CHECK(!vulkan_views_prepare_members(&vk, &info, chains, &picks, 1,
-            true, dims, false));
+   CHECK(!vulkan_views_prepare_members_for(&vk, &info, &info.views_layout,
+            chains, &picks, 1, true, dims, false, &vk.views.shaded_members));
    fail_image_view = false;
    CHECK(!vk.views.shaded_members && chain.hw_unorm_view == VK_NULL_HANDLE);
    vulkan_views_compose_fail(&vk);
@@ -2625,20 +2641,20 @@ static void test_window_image_format(void)
    CHECK(!vulkan_window_image_target(&vk, &format, &pass));
    CHECK(format == VK_FORMAT_B8G8R8A8_UNORM && pass == TEST_VIEWS_PASS);
 
-   CHECK(vulkan_window_image_ensure(&vk, &win, dims));
-   CHECK(!win.hdr_fp16 && allocations == 1);
-   CHECK(vulkan_window_image_ensure(&vk, &win, dims));
+   CHECK(vulkan_window_image_ensure(&vk, &win, dims, false));
+   CHECK(!win.hdr_fp16 && !win.hdr_unorm && allocations == 1);
+   CHECK(vulkan_window_image_ensure(&vk, &win, dims, false));
    CHECK(allocations == 1);
    context.flags = VK_CTX_FLAG_HDR_ENABLE;
-   CHECK(vulkan_window_image_ensure(&vk, &win, dims));
-   CHECK(win.hdr_fp16 && allocations == 2);
+   CHECK(vulkan_window_image_ensure(&vk, &win, dims, false));
+   CHECK(win.hdr_fp16 && !win.hdr_unorm && allocations == 2);
    CHECK(chain.view_retired[0].image != VK_NULL_HANDLE);
-   CHECK(vulkan_window_image_ensure(&vk, &win, dims));
+   CHECK(vulkan_window_image_ensure(&vk, &win, dims, false));
    CHECK(allocations == 2);
 
    chain.view_retired[1] = chain.view_retired[0];
    context.flags         = 0;
-   CHECK(!vulkan_window_image_ensure(&vk, &win, dims));
+   CHECK(!vulkan_window_image_ensure(&vk, &win, dims, false));
    CHECK(win.hdr_fp16 && win.hdr_target.made && allocations == 2);
 }
 
@@ -4068,6 +4084,49 @@ static void test_windows_images_wanted(void)
    CHECK(vulkan_views_windows_images_wanted(&vk, &info) == 0);
 }
 
+static void test_window_drop_view_clears_shaded_members(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   video_views_layout_t layout;
+   vulkan_filter_chain_t *fc0 = (vulkan_filter_chain_t*)(uintptr_t)0x10;
+   vulkan_filter_chain_t *fc1 = (vulkan_filter_chain_t*)(uintptr_t)0x20;
+   struct vk_window *win;
+
+   init(&vk, &context, &chain);
+   memset(&layout, 0, sizeof(layout));
+   /* Slot 0: packed view 1; slot 1: image screen 1 (same view index!);
+    * slot 2: packed view 2; slot 3: second placement of packed view 1. */
+   layout.num_placements = 4;
+   layout.placements[0].view  = 1;
+   layout.placements[0].flags = VIDEO_VIEWS_PLACEMENT_STACK_ROOT;
+   layout.placements[1].view  = 1;
+   layout.placements[1].flags = VIDEO_VIEWS_PLACEMENT_LAYER
+      | VIDEO_VIEWS_PLACEMENT_IMAGE;
+   layout.placements[2].view  = 2;
+   layout.placements[2].flags = VIDEO_VIEWS_PLACEMENT_LAYER;
+   layout.placements[3].view  = 1;
+   layout.placements[3].flags = VIDEO_VIEWS_PLACEMENT_STACK_ROOT;
+
+   win                 = &vk.windows.win[1];
+   win->flags          = VK_WINDOW_FLAG_SCREENS;
+   win->layout         = &layout;
+   win->chains[1]      = fc0;
+   win->chains[2]      = fc1;
+   win->shaded_members = 0xfu;
+
+   CHECK(vulkan_windows_drop_view(&vk, 1, fc0));
+   CHECK(win->chains[1] == NULL);
+   CHECK(win->chains[2] == fc1);
+   /* Packed placements of view 1 (slots 0 and 3) cleared; image slot 1
+    * and packed view 2 (slot 2) preserved. */
+   CHECK(win->shaded_members == 0x6u);
+   /* Dropping again returns false and leaves remaining bits untouched. */
+   CHECK(!vulkan_windows_drop_view(&vk, 1, fc0));
+   CHECK(win->shaded_members == 0x6u);
+}
+
 int main(void)
 {
    test_desktop_failure(false);
@@ -4130,6 +4189,7 @@ int main(void)
    test_xr_own_take();
    test_xr_draw_image_layers();
    test_xr_own_settle();
-   printf("%u failed (60 Vulkan target cases)\n", failures);
+   test_window_drop_view_clears_shaded_members();
+   printf("%u failed (61 Vulkan target cases)\n", failures);
    return failures ? 1 : 0;
 }

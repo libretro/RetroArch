@@ -4032,6 +4032,205 @@ static void test_plan_image_alone(void)
    CHECK(plan.hidden_mask == 0u);
 }
 
+/* A stack routes by its root alone: no independent layer windows, no
+ * duplicate main-window art, stack aspect and pointer hits across
+ * resize, retained bezel rect update, root hide, and close/reopen. */
+static void test_stack_window_route(void)
+{
+   static uint32_t art[4];
+   const uint32_t oob = VIDEO_POS_PACK(-0x8000, -0x8000);
+   struct retro_video_view v[3];
+   struct retro_video_screen scr[6];
+   struct retro_video_screen_image img[3];
+   struct retro_video_views in;
+   video_views_map_t map;
+   video_views_screens_t vscr;
+   video_window_settings_t ws[RETRO_VIDEO_VIEWS_MAX];
+   video_windows_plan_t plan;
+   video_views_layout_params_t lp;
+   video_views_layout_t main_l, win_l, win_l2, win_l3;
+   video_windows_frame_t frame;
+   video_windows_held_t held;
+   unsigned retire, create, i, root_idx;
+   uint32_t pt = 0;
+
+   memset(v, 0, sizeof(v));
+   memset(scr, 0, sizeof(scr));
+   memset(img, 0, sizeof(img));
+   memset(&in, 0, sizeof(in));
+   memset(ws, 0, sizeof(ws));
+   /* Screen 0: main root; Screen 1: separate stack root; Screen 2:
+    * independent separate root; Screens 3-5: layers of Screen 1
+    * (left/right bezels extending [-0.25, 1.25], plus an absent layer). */
+   for (i = 0; i < 3; i++)
+   {
+      v[i].y      = i * 192;
+      v[i].width  = 256;
+      v[i].height = 192;
+      v[i].screen = i;
+   }
+   for (i = 0; i < 3; i++)
+   {
+      img[i].data   = art;
+      img[i].width  = 2;
+      img[i].height = 2;
+      img[i].pitch  = 8;
+      img[i].format = RETRO_PIXEL_FORMAT_XRGB8888;
+      img[i].serial = 1;
+   }
+   scr[3].show   = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   scr[3].base   = 1;
+   scr[3].blend  = RETRO_VIDEO_SCREEN_BLEND_NONE;
+   scr[3].z      = 0;
+   scr[3].x      = -0.25f;
+   scr[3].y      = 0.0f;
+   scr[3].width  = 0.25f;
+   scr[3].height = 1.0f;
+   scr[3].image  = &img[0];
+
+   scr[4].show   = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   scr[4].base   = 1;
+   scr[4].blend  = RETRO_VIDEO_SCREEN_BLEND_NONE;
+   scr[4].z      = 1;
+   scr[4].x      = 1.0f;
+   scr[4].y      = 0.0f;
+   scr[4].width  = 0.25f;
+   scr[4].height = 1.0f;
+   scr[4].image  = &img[1];
+
+   scr[5].show   = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   scr[5].base   = 1;
+   scr[5].blend  = RETRO_VIDEO_SCREEN_BLEND_MULTIPLY;
+   scr[5].state  = RETRO_VIDEO_SCREEN_STATE_ABSENT;
+   scr[5].z      = 2;
+   scr[5].x      = 0.0f;
+   scr[5].y      = 0.0f;
+   scr[5].width  = 0.0f;
+   scr[5].height = 0.0f;
+
+   in.views       = v;
+   in.num_views   = 3;
+   in.flags       = RETRO_VIDEO_VIEWS_FLAG_SCREENS;
+   in.screens     = scr;
+   in.num_screens = 6;
+   CHECK(video_views_validate_map(&in, &map, &vscr));
+   video_views_stack_resolve(&map, &vscr, VIDEO_VIEWS_CAP_BLENDS);
+
+   /* Default desktop-like modes: screens >= 1 separate. Layers must never
+    * get independent windows or appear in main/hidden masks; unrelated
+    * root 2 keeps its own routing. */
+   for (i = 1; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      ws[i].mode = VIDEO_WINDOW_SEPARATE;
+   video_windows_plan(&map, ws, true, true, 0, NULL, &plan);
+   CHECK(plan.main_mask == 0x1u);
+   CHECK(plan.separate_mask == 0x6u);
+   CHECK(plan.hidden_mask == 0u);
+   /* Drawn member expansion pulls layers in for their root only. */
+   CHECK(video_views_stack_members(&map, 0x2u) == 0x1au);
+   CHECK(video_views_stack_members(&map, 0x1u) == 0x1u);
+   CHECK(video_views_stack_members(&map, 0x8u) == 0u);
+
+   /* Main window shows only root 0, never root 1's art. */
+   memset(&lp, 0, sizeof(lp));
+   lp.map             = &map;
+   lp.dims            = VIDEO_SCALE_PACK(1600, 960);
+   lp.exclude_screens = (plan.separate_mask & ~plan.main_mask)
+      | plan.hidden_mask;
+   video_views_layout(&lp, &main_l);
+   CHECK(main_l.num_placements == 1);
+   CHECK(main_l.placements[0].view == 0);
+   CHECK(!(main_l.placements[0].flags & VIDEO_VIEWS_PLACEMENT_LAYER));
+
+   /* Screen 1's window at 1600x960: 2:1 stack fills 1600x800 at y=80..880,
+    * root at x=267..1333, bezels at x=0..267 and x=1333..1600. */
+   lp.exclude_screens = ~0x2u;
+   video_views_layout(&lp, &win_l);
+   CHECK(win_l.num_placements == 3);
+   root_idx = 0;
+   CHECK(win_l.placements[root_idx].view == 1);
+   CHECK((win_l.placements[root_idx].flags & VIDEO_VIEWS_PLACEMENT_STACK_ROOT) != 0);
+   CHECK(VIDEO_POS_Y(win_l.placements[root_idx].dst.pos) == 80);
+   CHECK(VIDEO_SCALE_H(win_l.placements[root_idx].dst.dims) == 800);
+   CHECK(VIDEO_POS_X(win_l.placements[root_idx].dst.pos) >= 266
+         && VIDEO_POS_X(win_l.placements[root_idx].dst.pos) <= 268);
+   CHECK(VIDEO_SCALE_W(win_l.placements[root_idx].dst.dims) >= 1066
+         && VIDEO_SCALE_W(win_l.placements[root_idx].dst.dims) <= 1068);
+   /* Pointer inside game hits Screen 1's packed band (y=192..384 of 576);
+    * pointer on left bezel or letterbox is off-screen. */
+   CHECK(video_views_map_point(&win_l, &map, VIDEO_SCALE_PACK(256, 576),
+            800, 480, true, &pt));
+   CHECK(VIDEO_POS_X(pt) > -300 && VIDEO_POS_X(pt) < 300);
+   CHECK(VIDEO_POS_Y(pt) > -300 && VIDEO_POS_Y(pt) < 300);
+   CHECK(video_views_map_point(&win_l, &map, VIDEO_SCALE_PACK(256, 576),
+            130, 480, true, &pt));
+   CHECK(pt == oob);
+   CHECK(video_views_map_point(&win_l, &map, VIDEO_SCALE_PACK(256, 576),
+            800, 20, true, &pt));
+   CHECK(pt == oob);
+
+   /* Resize window to 1200x400: 2:1 stack pillarboxed at x=200..1000,
+    * root at x=333..867, y=0..400. */
+   lp.dims = VIDEO_SCALE_PACK(1200, 400);
+   video_views_layout(&lp, &win_l2);
+   CHECK(win_l2.num_placements == 3);
+   CHECK(VIDEO_POS_Y(win_l2.placements[0].dst.pos) == 0);
+   CHECK(VIDEO_SCALE_H(win_l2.placements[0].dst.dims) == 400);
+   CHECK(VIDEO_POS_X(win_l2.placements[0].dst.pos) >= 332
+         && VIDEO_POS_X(win_l2.placements[0].dst.pos) <= 334);
+   CHECK(video_views_map_point(&win_l2, &map, VIDEO_SCALE_PACK(256, 576),
+            600, 200, true, &pt));
+   CHECK(VIDEO_POS_X(pt) > -300 && VIDEO_POS_X(pt) < 300);
+   CHECK(VIDEO_POS_Y(pt) > -300 && VIDEO_POS_Y(pt) < 300);
+   CHECK(video_views_map_point(&win_l2, &map, VIDEO_SCALE_PACK(256, 576),
+            260, 200, true, &pt));
+   CHECK(pt == oob);
+
+   /* Change only retained right bezel rect (x=1, w=1.0 -> total width 2.25,
+    * aspect 3:1): at 1200x400 it fills full width, shifting root left. */
+   map.stack.layers[4].width = 1.0f;
+   video_views_layout(&lp, &win_l3);
+   CHECK(!video_views_layout_same(&win_l2, &win_l3));
+   CHECK(VIDEO_POS_X(win_l3.placements[0].dst.pos)
+         < VIDEO_POS_X(win_l2.placements[0].dst.pos));
+   /* Old right-bezel/root center x=600 is now right of center in root. */
+   CHECK(video_views_map_point(&win_l3, &map, VIDEO_SCALE_PACK(256, 576),
+            400, 200, true, &pt));
+   CHECK(VIDEO_POS_X(pt) > -500 && VIDEO_POS_X(pt) < 500);
+   CHECK(video_views_map_point(&win_l3, &map, VIDEO_SCALE_PACK(256, 576),
+            800, 200, true, &pt));
+   CHECK(pt == oob);
+
+   /* Hide root 1: no window for root 1 or any of its layers. */
+   ws[1].mode = VIDEO_WINDOW_HIDDEN;
+   video_windows_plan(&map, ws, true, true, 0, NULL, &plan);
+   CHECK(plan.main_mask == 0x1u && plan.separate_mask == 0x4u
+         && plan.hidden_mask == 0x2u);
+   ws[1].mode = VIDEO_WINDOW_SEPARATE;
+
+   /* Close window 1 (forced_attached): root 1 and its stack return to main;
+    * reopen restores separate routing without remaking unrelated window 2. */
+   video_windows_plan(&map, ws, true, true, 0x2u, NULL, &plan);
+   CHECK(plan.main_mask == 0x3u && plan.separate_mask == 0x4u);
+   memset(&frame, 0, sizeof(frame));
+   memset(&held, 0, sizeof(held));
+   frame.monitors          = true;
+   frame.core              = map;
+   frame.window_screens[1] = 0x2u;
+   frame.window_screens[2] = 0x4u;
+   video_windows_steps(&held, &frame, &retire, &create);
+   CHECK(retire == 0u && create == 0x6u);
+   held.live               = 0x6u;
+   /* Closing window 1 retires only window 1; reopening creates only 1. */
+   frame.window_screens[1] = 0u;
+   video_windows_steps(&held, &frame, &retire, &create);
+   CHECK(retire == 0x2u && create == 0u);
+   held.live              &= ~retire;
+   frame.window_screens[1] = 0x2u;
+   frame.restore++;
+   video_windows_steps(&held, &frame, &retire, &create);
+   CHECK(retire == 0u && create == 0x2u);
+}
+
 int main(void)
 {
    test_windows_policy();
@@ -4092,6 +4291,7 @@ int main(void)
    test_windows_steps_inset();
    test_plan_image_screen();
    test_plan_image_alone();
+   test_stack_window_route();
    if (failures)
       return 1;
    puts("video_windows: ok");

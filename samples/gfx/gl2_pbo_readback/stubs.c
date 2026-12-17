@@ -113,6 +113,15 @@ video_views_layout_t *video_driver_window_layout_lent(
             out);
    return out;
 }
+video_views_layout_t *video_driver_window_layout_lent_caps(
+      const video_windows_frame_t *frame,
+      const video_views_layout_settings_t *settings, unsigned window,
+      unsigned screens, unsigned dims, unsigned caps)
+{
+   (void)caps;
+   return video_driver_window_layout_lent(frame, settings, window, screens,
+         dims);
+}
 video_views_layout_t *video_driver_window_layout_blank(unsigned window,
       unsigned dims)
 {

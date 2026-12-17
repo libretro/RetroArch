@@ -41,9 +41,12 @@ extern void    *stub_glsl_main_data;
 extern void   (*stub_glsl_own_read)(void);
 extern void    *stub_glsl_own_data;
 extern float    stub_media_aspect;
+extern void   (*stub_window_layout_caps_hook)(unsigned caps,
+      video_views_layout_t *out);
 
 /* The scripted GL: framebuffers counted, the rest accepted */
 static unsigned fbos_made;
+static unsigned fbo_fail_on;
 
 static video_views_picks_t   picks;
 
@@ -69,11 +72,17 @@ static void fake_bind_framebuffer(GLenum t, GLuint id) { (void)t; (void)id; }
 static void fake_framebuffer_texture_2d(GLenum a, GLenum b, GLenum c,
       GLuint d, GLint e) { (void)a; (void)b; (void)c; (void)d; (void)e; }
 static GLenum fake_check_framebuffer_status(GLenum t)
-{ (void)t; return GL_FRAMEBUFFER_COMPLETE; }
+{
+   (void)t;
+   if (fbo_fail_on && fbos_made == fbo_fail_on)
+      return GL_FRAMEBUFFER_UNSUPPORTED;
+   return GL_FRAMEBUFFER_COMPLETE;
+}
 static void fake_use_program(GLuint p) { (void)p; }
 static void fake_uniform_matrix_4fv(GLint l, GLsizei c, GLboolean t,
       const GLfloat *v) { (void)l; (void)c; (void)t; (void)v; }
 static void fake_uniform_1i(GLint l, GLint v) { (void)l; (void)v; }
+static void fake_uniform_1f(GLint l, GLfloat v) { (void)l; (void)v; }
 static void fake_bind_buffer(GLenum t, GLuint id) { (void)t; (void)id; }
 static void fake_buffer_data(GLenum t, GLsizeiptr s, const void *d,
       GLenum u) { (void)t; (void)s; (void)d; (void)u; }
@@ -876,6 +885,142 @@ static void test_views_blank_order(void)
    __rglgen_glUseProgram = fake_use_program;
 }
 
+static unsigned fallback_caps_calls;
+static unsigned fallback_caps_seen[4];
+
+static void fallback_layout_hook(unsigned caps, video_views_layout_t *out)
+{
+   if (fallback_caps_calls < 4)
+      fallback_caps_seen[fallback_caps_calls] = caps;
+   fallback_caps_calls++;
+   memset(out, 0, sizeof(*out));
+   if (caps & VIDEO_VIEWS_CAP_BLENDS)
+   {
+      /* Stereo stacked layout: offscreen canvas + root + blended layer. */
+      out->offscreen               = true;
+      out->canvas_dims             = VIDEO_SCALE_PACK(640, 240);
+      out->num_areas               = 2;
+      out->areas[0].dims           = WIN_DIMS;
+      out->areas[1].pos            = VIDEO_POS_PACK(320, 0);
+      out->areas[1].dims           = WIN_DIMS;
+      out->num_placements          = 2;
+      out->placements[0].view      = 0;
+      out->placements[0].dst.dims  = WIN_DIMS;
+      out->placements[0].flags     = VIDEO_VIEWS_PLACEMENT_STACK_ROOT;
+      out->placements[1].view      = 0;
+      out->placements[1].dst.dims  = WIN_DIMS;
+      out->placements[1].flags     = VIDEO_VIEWS_PLACEMENT_LAYER
+         | VIDEO_VIEWS_PLACEMENT_BLEND_BITS(RETRO_VIDEO_SCREEN_BLEND_ALPHA);
+   }
+   else
+   {
+      /* Fallback layout without blends: non-offscreen root only. */
+      out->offscreen               = false;
+      out->canvas_dims             = WIN_DIMS;
+      out->num_areas               = 1;
+      out->areas[0].dims           = WIN_DIMS;
+      out->num_placements          = 1;
+      out->placements[0].view      = 0;
+      out->placements[0].dst.dims  = WIN_DIMS;
+      out->placements[0].flags     = 0;
+   }
+}
+
+/* Secondary-window compose-prepare failure falls back only that window
+ * (leaving global compose_failed / compose_output_dims intact), refreshes
+ * stereo blend / canvas target state on retry, avoids per-frame retry
+ * thrash, and resets when the window resizes. */
+static void test_window_compose_fallback(void)
+{
+   static shader_backend_t       shader;
+   static gl2_renderchain_data_t chain;
+   unsigned fbos_after_fail;
+
+   printf("[gl2_window_ui] secondary window compose failure stays local\n");
+   setup(WIN_DIMS, false);
+   frame.window_ui[1]           = 0;
+   frame.window_screens[1]      = 1u;
+   gl.flags                    &= ~GL2_FLAG_MENU_TEXTURE_ENABLE;
+   shader.use                   = fake_shader_use;
+   shader.get_prev_textures     = fake_prev_textures;
+   shader.set_params            = fake_set_params;
+   shader.set_coords            = fake_set_coords;
+   shader.set_mvp               = fake_set_mvp;
+   gl.shader                    = &shader;
+   gl.renderchain_data          = &chain;
+   gl.base_size                 = 4;
+   gl.views.active              = true;
+   gl.views.preset              = true;
+   gl.views.rect.prog           = 1;
+   gl.views.layer.prog          = 2;
+   gl.views.anaglyph.prog       = 3;
+   gl.views.interlaced.prog     = 4;
+   gl.views.compose.prog        = 5;
+   gl.views.chains.count        = 1;
+   gl.views.chains.preset[0]    = &gl;
+   gl.tex_info.tex              = 1;
+   gl.tex_info.input_size[0]    = 16;
+   gl.tex_info.input_size[1]    = 16;
+   gl.tex_info.tex_size[0]      = 16;
+   gl.tex_info.tex_size[1]      = 16;
+   gl.views.compose_output_dims = MAIN_DIMS;
+   vi.shader_active             = true;
+   vi.views.num_screens         = 1;
+   vi.views.num_views           = 1;
+   vi.views.views[0].width      = 16;
+   vi.views.views[0].height     = 16;
+   vi.views.stack.caps          = VIDEO_VIEWS_CAP_BLENDS
+      | VIDEO_VIEWS_CAP_UPRIGHT;
+   vi.views.stack.count         = 1;
+   frame.core                   = vi.views;
+
+   /* FBO #1 is win->canvas (succeeds); FBO #2 is gl->views.member (fails). */
+   fbo_fail_on                  = 2;
+   fallback_caps_calls          = 0;
+   stub_window_layout_caps_hook = fallback_layout_hook;
+
+   CHECK(gl2_window_draw(&gl, &vi, 1, false), "window draws via fallback");
+   CHECK(!gl.views.compose_failed
+         && gl.views.compose_output_dims == MAIN_DIMS,
+         "global compose_failed and compose_output_dims stay untouched");
+   CHECK(gl.windows.win[1].compose_failed
+         && gl.windows.win[1].compose_failed_dims == WIN_DIMS,
+         "failure latches on the failing window only");
+   CHECK(fallback_caps_calls == 2
+         && (fallback_caps_seen[0] & VIDEO_VIEWS_CAP_BLENDS) != 0
+         && (fallback_caps_seen[1] & VIDEO_VIEWS_CAP_BLENDS) == 0,
+         "fallback retries layout without blends");
+   CHECK(!gl.windows.win[1].canvas_target.made,
+         "stale stereo canvas target is dropped on non-offscreen fallback");
+
+   /* Next frame at same dims/shader does not retry FBO allocation. */
+   fbos_after_fail     = fbos_made;
+   fallback_caps_calls = 0;
+   CHECK(gl2_window_draw(&gl, &vi, 1, false), "next frame draws root only");
+   CHECK(fbos_made == fbos_after_fail && fallback_caps_calls == 1
+         && (fallback_caps_seen[0] & VIDEO_VIEWS_CAP_BLENDS) == 0,
+         "no per-frame FBO retry thrash while dims unchanged");
+
+   /* Resizing clears the window latch and succeeds once FBOs succeed. */
+   fbo_fail_on                   = 0;
+   gl.windows.win[1].native.dims = OTHER_DIMS;
+   fallback_caps_calls           = 0;
+   CHECK(gl2_window_draw(&gl, &vi, 1, false),
+         "resized window recovers stack compose");
+   CHECK(!gl.windows.win[1].compose_failed
+         && fallback_caps_calls == 1
+         && (fallback_caps_seen[0] & VIDEO_VIEWS_CAP_BLENDS) != 0
+         && gl.windows.win[1].canvas_target.made
+         && gl.views.member_target.made,
+         "resized window resets latch and builds compose targets");
+
+   stub_window_layout_caps_hook = NULL;
+   fbo_fail_on                  = 0;
+   gl2_vv_target_drop(&gl, &gl.windows.win[1].canvas_target,
+         &gl.windows.win[1].canvas);
+   gl2_vv_target_drop(&gl, &gl.views.member_target, &gl.views.member);
+}
+
 int main(void)
 {
    unsigned away, draw;
@@ -890,6 +1035,7 @@ int main(void)
    __rglgen_glUseProgram              = fake_use_program;
    __rglgen_glUniformMatrix4fv        = fake_uniform_matrix_4fv;
    __rglgen_glUniform1i               = fake_uniform_1i;
+   __rglgen_glUniform1f               = fake_uniform_1f;
    __rglgen_glBindBuffer              = fake_bind_buffer;
    __rglgen_glBufferData              = fake_buffer_data;
    __rglgen_glEnableVertexAttribArray = fake_vertex_attrib_array;
@@ -959,6 +1105,7 @@ int main(void)
    test_views_blank_order();
    test_views_copy_argb_alpha();
    test_views_stack_stereo_advance();
+   test_window_compose_fallback();
    if (fails)
    {
       printf("[gl2_window_ui] %d failure(s)\n", fails);

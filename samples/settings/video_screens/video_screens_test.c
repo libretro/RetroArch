@@ -17293,6 +17293,94 @@ static void test_screen_shader_lifecycle(void)
    screens_test_presets_end();
 }
 
+/* Multi-hop OVER -> LAYER -> OVER -> root chains route onto the
+ * outermost root's window even when the outer inset has a lower screen
+ * index than the intermediate inset. */
+static void test_window_multihop_over_layer_over(void)
+{
+   static struct retro_video_view views[5];
+   static struct retro_video_screen screens[5];
+   struct retro_video_views map;
+   video_window_display_t monitors[2];
+   video_screen_values_t v;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   unsigned disp_bit = VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY);
+   unsigned i;
+
+   screens_test_core();
+   window_test_begin();
+   video_st->views_images = true;
+   video_driver_views_publish_caps(
+         VIDEO_VIEWS_CAP_BLENDS | VIDEO_VIEWS_CAP_UPRIGHT);
+
+   memset(views, 0, sizeof(views));
+   memset(screens, 0, sizeof(screens));
+   memset(&map, 0, sizeof(map));
+   for (i = 0; i < 5; i++)
+   {
+      views[i].x      = i;
+      views[i].y      = 0;
+      views[i].width  = 1;
+      views[i].height = 2;
+      views[i].screen = i;
+   }
+   screens[2].show   = RETRO_VIDEO_SCREEN_SHOW_OVER;
+   screens[2].base   = 3;
+   screens[3].show   = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   screens[3].base   = 4;
+   screens[3].blend  = RETRO_VIDEO_SCREEN_BLEND_ALPHA;
+   screens[3].x      = 0.0f;
+   screens[3].y      = 0.0f;
+   screens[3].width  = 1.0f;
+   screens[3].height = 1.0f;
+   map.views         = views;
+   map.num_views     = 5;
+   map.flags         = RETRO_VIDEO_VIEWS_FLAG_SCREENS;
+   map.screens       = screens;
+   map.num_screens   = 5;
+   CHECK(video_driver_set_views(&map));
+
+   /* Root 1 on Main; Screen 4 (user) over Screen 1; Layer 3 on Screen 4;
+    * Screen 2 (core OVER, index 2 < 4) on Layer 3. */
+   memset(&v, 0, sizeof(v));
+   strlcpy(v.display, VIDEO_WINDOW_DISPLAY_MAIN, sizeof(v.display));
+   video_driver_screen_set(1, disp_bit, &v);
+   strlcpy(v.display, "over:2", sizeof(v.display));
+   video_driver_screen_set(4, disp_bit, &v);
+
+   window_test_run();
+   CHECK(window_test_seen.core.over == ((1u << 2) | (1u << 4)));
+   CHECK(window_test_seen.core.layer == (1u << 3));
+   CHECK(!window_test_seen.plan.separate_mask);
+   CHECK(window_test_seen.settings[2].mode == VIDEO_WINDOW_ATTACHED);
+
+   /* Root 1 on a separate display: both inset 4 and outer inset 2 (index 2 < 4)
+    * follow root 1 into window 1 without detaching screen 2. */
+   window_test_display(&monitors[0], 1, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         true, "\\\\.\\DISPLAY1");
+   window_test_display(&monitors[1], 2, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         false, "\\\\.\\DISPLAY2");
+   monitors[0].monitor = monitors[1].monitor = true;
+   monitors[0].dims    = monitors[1].dims    = VIDEO_SCALE_PACK(1920, 1080);
+   monitors[1].pos     = VIDEO_POS_PACK(1920, 0);
+   video_driver_publish_window_displays(monitors, 2);
+   strlcpy(v.display, "\\\\.\\DISPLAY2", sizeof(v.display));
+   video_driver_screen_set(1, disp_bit, &v);
+   window_test_run();
+   CHECK(window_test_seen.plan.separate_mask == (1u << 1));
+   CHECK(window_test_seen.window_screens[1]
+         == ((1u << 1) | (1u << 2) | (1u << 4)));
+   CHECK(!window_test_seen.window_screens[2]);
+   CHECK(!window_test_seen.window_screens[4]);
+
+   video_driver_screen_set(1, disp_bit, NULL);
+   video_driver_screen_set(4, disp_bit, NULL);
+   video_driver_publish_window_displays(NULL, 0);
+   video_driver_views_publish_caps(0);
+   window_test_end();
+   screens_test_core_done();
+}
+
 /* A UI layer in another window lays out at its target's size, waiting
  * or not; one in the main window at the main window's UI size */
 static void test_window_ui_layer_dims(void)
@@ -19095,6 +19183,7 @@ int main(int argc, char **argv)
    test_screen_shader_notify();
    test_screen_shader_main_changed();
    test_screen_shader_lifecycle();
+   test_window_multihop_over_layer_over();
    test_screen_frame_snapshot();
    test_xr_screen_menu();
    test_xr_menu_map_change();
