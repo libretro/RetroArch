@@ -418,7 +418,7 @@ static int rpdf_fill_rects(uint32_t *pixels, unsigned width, unsigned height,
 
 uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
 {
-   const char *obj, *s, *end;
+   const char *obj, *s, *end, *filter;
    unsigned id,w,h,length;
    double x_min, y_min, x_max, y_max;
    struct rpdf_graphics_state
@@ -477,12 +477,19 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
    if (strncmp(rpdf_space(end),"endstream",9)) return NULL;
    pixels = (uint32_t*)malloc(w*h*sizeof(*pixels));
    if (!pixels) return NULL;
-   if (rpdf_field(obj,"/Filter"))
+   filter = rpdf_field(obj, "/Filter");
+   if (filter)
    {
       size_t wrote = 0;
       int status;
       void *stream;
-      if (strncmp(rpdf_field(obj,"/Filter"),"/FlateDecode",12)) goto fail;
+      int array = *filter == '[';
+      if (array)
+         filter = rpdf_dict_space(filter + 1);
+      if (strncmp(filter, "/FlateDecode", 12) || !rpdf_delimiter(filter[12]))
+         goto fail;
+      if (array && *rpdf_dict_space(filter + 12) != ']')
+         goto fail;
       decoded = (char*)malloc(4*1024*1024+1);
       if (!decoded || !(stream = rinflate_new(15))) goto fail;
       rinflate_set_in(stream,(const uint8_t*)s,length);
