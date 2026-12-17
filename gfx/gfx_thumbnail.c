@@ -170,9 +170,29 @@ typedef struct
    gfx_thumbnail_t *thumbnail;
    gfx_thumbnail_parked_t *parked; /* landing from this slot */
    unsigned upscale_threshold;
-   char path[PATH_MAX_LENGTH];
+   const char *path;
    bool park;                    /* land parked, not uploaded */
 } gfx_thumbnail_tag_t;
+
+/* Queued requests outlive the caller's path. Keep a copy with the tag
+ * so cancellation and completion still release both with one free. */
+static gfx_thumbnail_tag_t *gfx_thumbnail_new_tag(const char *path)
+{
+   size_t len = strlen(path);
+   gfx_thumbnail_tag_t *tag;
+   char *copy;
+   if (len >= PATH_MAX_LENGTH)
+      len = PATH_MAX_LENGTH - 1;
+   tag = (gfx_thumbnail_tag_t*)malloc(sizeof(*tag) + len + 1);
+   if (!tag)
+      return NULL;
+   copy = (char*)(tag + 1);
+   memcpy(copy, path, len);
+   copy[len] = '\0';
+   tag->path = copy;
+   return tag;
+}
+
 
 /* Stills asked for during a frame wait here for the frame's end, when
  * they go to the task queue as sets of as many as there are cores to
@@ -1631,7 +1651,9 @@ end:
          gfx_thumbnail_init_fade(p_gfx_thumb,
                thumbnail_tag->thumbnail);
 
-      free(thumbnail_tag);
+      /* Immediate uploads borrow a stack tag for this call. */
+      if (!immediate)
+         free(thumbnail_tag);
    }
 }
 
@@ -1971,7 +1993,7 @@ void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_data,
    const char *path = NULL;
    enum image_type_enum type;
    struct texture_image *img;
-   gfx_thumbnail_tag_t *tag;
+   gfx_thumbnail_tag_t tag = {0};
    image_texture_request_t req;
 
    if (!gfx_thumbnail_set_content_playlist(path_data, playlist, idx)
@@ -1988,21 +2010,20 @@ void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_data,
    if (*downscale_cap == UINT_MAX)
       *downscale_cap = gfx_thumbnail_downscale_cap();
    if (!image_texture_load_request_sink(img, path, &req, *downscale_cap,
-            &image_texture_downscale_sink)
-         || !(tag = (gfx_thumbnail_tag_t*)calloc(1, sizeof(*tag))))
+            &image_texture_downscale_sink))
    {
       image_texture_free(img);
       free(img);
       return;
    }
    image_texture_scale(img, upscale_threshold, *downscale_cap);
-   tag->thumbnail = thumbnail;
-   tag->list_id = gfx_thumb_st.list_id;
-   strlcpy(tag->path, path, sizeof(tag->path));
-   thumbnail->list_id = tag->list_id;
+   tag.thumbnail = thumbnail;
+   tag.list_id = gfx_thumb_st.list_id;
+   tag.path = path;
+   thumbnail->list_id = tag.list_id;
    thumbnail->file_hash = gfx_thumbnail_file_hash(path);
    GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_PENDING);
-   gfx_thumbnail_still_landed(NULL, img, tag, -1, true);
+   gfx_thumbnail_still_landed(NULL, img, &tag, -1, true);
    if (GFX_THUMB_STATUS_LOAD(&thumbnail->status) == GFX_THUMBNAIL_STATUS_AVAILABLE)
    {
       uintptr_t alpha_tag = (uintptr_t)&thumbnail->alpha;
@@ -2054,8 +2075,7 @@ void gfx_thumbnail_request(
                if (gfx_thumbnail_try_video_open(thumbnail, thumbnail_path))
                   goto end;
 
-               if (!(thumbnail_tag = (gfx_thumbnail_tag_t*)
-                        malloc(sizeof(gfx_thumbnail_tag_t))))
+               if (!(thumbnail_tag = gfx_thumbnail_new_tag(thumbnail_path)))
                   goto end;
 
                /* Configure user data */
@@ -2063,8 +2083,6 @@ void gfx_thumbnail_request(
                thumbnail_tag->list_id   = p_gfx_thumb->list_id;
                thumbnail_tag->park      = gfx_thumb_parking;
                thumbnail_tag->parked    = NULL;
-               strlcpy(thumbnail_tag->path, thumbnail_path,
-                     sizeof(thumbnail_tag->path));
 
                /* Would like to cancel any existing image load tasks
                 * here, but can't see how to do it... */
@@ -2203,7 +2221,7 @@ void gfx_thumbnail_request_file(
       return;
 
    /* Load thumbnail */
-   if (!(thumbnail_tag = (gfx_thumbnail_tag_t*)malloc(sizeof(gfx_thumbnail_tag_t))))
+   if (!(thumbnail_tag = gfx_thumbnail_new_tag(file_path)))
       return;
 
    /* Configure user data.
@@ -2228,8 +2246,6 @@ void gfx_thumbnail_request_file(
    thumbnail_tag->upscale_threshold = gfx_thumbnail_upscale_threshold;
    thumbnail_tag->park      = gfx_thumb_parking;
    thumbnail_tag->parked    = NULL;
-   strlcpy(thumbnail_tag->path, file_path,
-         sizeof(thumbnail_tag->path));
 
    if (gfx_thumbnail_unpark(thumbnail_tag))
       return;
