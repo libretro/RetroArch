@@ -227,6 +227,7 @@ void image_transfer_free(void *data, enum image_type_enum type)
          rdds_free((rdds_t*)data);
 #endif
          break;
+      case IMAGE_TYPE_PDF: /* File-backed document pages are rendered by rpdf. */
       case IMAGE_TYPE_NONE:
          break;
    }
@@ -374,6 +375,7 @@ bool image_transfer_start(void *data, enum image_type_enum type)
 #else
          break;
 #endif
+      case IMAGE_TYPE_PDF: /* File-backed document pages are rendered by rpdf. */
       case IMAGE_TYPE_NONE:
          break;
    }
@@ -441,6 +443,7 @@ bool image_transfer_is_valid(
 #else
          break;
 #endif
+      case IMAGE_TYPE_PDF: /* File-backed document pages are rendered by rpdf. */
       case IMAGE_TYPE_NONE:
          break;
    }
@@ -501,6 +504,7 @@ void image_transfer_set_buffer_ptr(
          rdds_set_buf_ptr((rdds_t*)data, (uint8_t*)ptr);
 #endif
          break;
+      case IMAGE_TYPE_PDF: /* File-backed document pages are rendered by rpdf. */
       case IMAGE_TYPE_NONE:
          break;
    }
@@ -590,6 +594,7 @@ int image_transfer_process(
 #else
          break;
 #endif
+      case IMAGE_TYPE_PDF: /* File-backed document pages are rendered by rpdf. */
       case IMAGE_TYPE_NONE:
          break;
    }
@@ -767,6 +772,7 @@ bool image_transfer_iterate(void *data, enum image_type_enum type)
       case IMAGE_TYPE_WEBM:
       case IMAGE_TYPE_MP4:
       case IMAGE_TYPE_GIF:
+      case IMAGE_TYPE_PDF: /* File-backed document pages are rendered by rpdf. */
       case IMAGE_TYPE_NONE:
          break;
    }

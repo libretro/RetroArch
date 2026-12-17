@@ -471,6 +471,12 @@ void menu_media_controls_thumbnail(menu_media_controls_t *media,
          target.identity = (const void*)picture->texture;
          target.state    = menu_media_controls_image_state;
          target.image    = true;
+         if (picture->document)
+         {
+            target.identity = picture->document;
+            target.document_page = gfx_thumbnail_document_step;
+            target.document_zoom = gfx_thumbnail_document_zoom;
+         }
       }
    }
    menu_media_controls_update(media, &target, width, height, pointer, now);
@@ -488,6 +494,24 @@ bool menu_media_controls_action(
          || media->controls.target.image)
       && (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN
          || action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT);
+   if (media->fullscreen && !media->settings_open && media->controls.target.document_zoom
+         && !menu_input_dialog_get_display_kb())
+   {
+      gfx_media_controls_t *c = &media->controls;
+      if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
+      {
+         if (!c->row_focus)
+            return c->target.document_page(c->target.user, action == MENU_ACTION_RIGHT);
+         return gfx_media_controls_action(c, action == MENU_ACTION_RIGHT
+               ? GFX_MEDIA_NEXT : GFX_MEDIA_PREVIOUS, now);
+      }
+      if (action == MENU_ACTION_DOWN || (c->row_focus && action == MENU_ACTION_UP))
+      {
+         media->statusbars_activity = now;
+         return gfx_media_controls_action(c, action == MENU_ACTION_DOWN
+               ? GFX_MEDIA_FOCUS : GFX_MEDIA_UNFOCUS, now);
+      }
+   }
    if (media->controls.target.dvd_command)
    {
       gfx_media_controls_t *c = &media->controls;
@@ -927,6 +951,7 @@ const uint16_t *menu_media_icon_rows(enum menu_media_icon icon)
 enum menu_media_icon menu_media_icon_for(const gfx_media_view_t *view, unsigned index)
 {
    unsigned end = view->layout.button_count;
+   if (view->document && index < 2) return MEDIA_ICON_COUNT; /* Draw the zoom label. */
    if (view->shaders && index == --end)
       return MEDIA_ICON_SHADER;
    if (view->subtitle_tracks && index == --end)
@@ -1010,6 +1035,8 @@ enum msg_hash_enums menu_media_tip_label(const gfx_media_view_t *view,
       unsigned i)
 {
    unsigned end = view->layout.button_count;
+   if (view->document && i < 2)
+      return i ? MENU_ENUM_LABEL_VALUE_MEDIA_ZOOM_IN : MENU_ENUM_LABEL_VALUE_MEDIA_ZOOM_OUT;
    if (view->shaders && i == --end)
       return MENU_ENUM_LABEL_VALUE_MEDIA_TIP_SHADERS;
    if (view->subtitle_tracks && i == --end)
@@ -1126,6 +1153,11 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
    labels[4] = "|<";
    labels[5] = ">|";
    labels[6] = "...";
+   if (view->document)
+   {
+      labels[0] = "-";
+      labels[1] = "+";
+   }
    if (view->audio_tracks)
    {
       snprintf(audio_label, sizeof(audio_label), "A%u", view->audio_track_number);
@@ -1138,7 +1170,7 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
    for (i = 0; i < view->layout.button_count; i++)
    {
       const gfx_media_rect_t *button = &view->layout.buttons[i];
-      bool enabled = (view->audio_tracks
+      bool enabled = (view->document && i < 2) || (view->audio_tracks
             && i + (view->subtitle_tracks ? 2 : 1) + (view->shaders ? 1 : 0) == view->layout.button_count)
             || (view->subtitle_tracks && i + 1 + (view->shaders ? 1 : 0) == view->layout.button_count)
             || (view->shaders && i + 1 == view->layout.button_count)

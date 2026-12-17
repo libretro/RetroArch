@@ -21,6 +21,8 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include "../../verbosity.h"
+#include <formats/rpdf.h>
 #include <limits.h>
 
 #include <string/stdstring.h>
@@ -326,6 +328,8 @@ typedef struct
 {
    retro_time_t thumbnail_load_trigger_time; /* uint64_t */
    retro_time_t draw_entry_hold_until;
+   rpdf_t *document;
+   unsigned document_page, document_zoom;
    gfx_media_cpu_t *media_player;
    gfx_thumbnail_t media_gpu;
    /* Settings > Camera > Preview: each frame point-sampled into a
@@ -3328,6 +3332,8 @@ static void rgui_media_close(rgui_t *rgui, bool context_reset)
    menu_media_controls_context_reset(&rgui->media, context_reset);
    memset(&draw, 0, sizeof(draw));
    rgui_media_gpu_publish(rgui, &draw);
+   rpdf_close(rgui->document);
+   rgui->document = NULL;
    gfx_media_cpu_retire(rgui->media_player);
    rgui->media_player = NULL;
    if (retro_atomic_load_acquire_int(&rgui->media_gpu.status)
@@ -3371,6 +3377,54 @@ static bool rgui_media_present(void *user, const video_player_frame_t *frame)
    }
    return rgui->fs_thumbnail.is_valid
       && (menu_media_music_supported(rgui->media_path) || rgui->mini_thumbnail.is_valid);
+}
+
+static bool rgui_document_page(rgui_t *rgui, unsigned page, unsigned zoom)
+{
+   video_player_frame_t frame = {0};
+   int w, h;
+   unsigned i;
+   uint32_t *pixels = rpdf_render_view(rgui->document, page, zoom, &w, &h);
+   if (!pixels) return false;
+   for (i = 0; i < (unsigned)(w*h); i++) pixels[i] |= 0xff000000u;
+   frame.native = true;
+   frame.pixels = pixels;
+   frame.width = w;
+   frame.height = h;
+   if (rgui_media_present(rgui, &frame))
+      RARCH_LOG("[PDF] Displaying page %u/%u (%dx%d).\n", page+1, rpdf_pages(rgui->document), w, h);
+   free(pixels);
+   rgui->document_page = page;
+   rgui->document_zoom = zoom;
+   rgui->flags |= RGUI_FLAG_FORCE_REDRAW;
+   return true;
+}
+
+static bool rgui_document_state(void *user, int64_t now, gfx_media_playback_state_t *out)
+{
+   rgui_t *rgui = (rgui_t*)user;
+   (void)now;
+   memset(out,0,sizeof(*out));
+   out->paused = true;
+   return rgui->fs_thumbnail.is_valid;
+}
+
+static bool rgui_document_step(void *user, bool next)
+{
+   rgui_t *rgui = (rgui_t*)user;
+   unsigned page = rgui->document_page;
+   if (next && page+1 < rpdf_pages(rgui->document)) page++;
+   if (!next && page) page--;
+   return page == rgui->document_page || rgui_document_page(rgui,page,rgui->document_zoom);
+}
+
+static bool rgui_document_zoom(void *user, bool increase)
+{
+   rgui_t *rgui = (rgui_t*)user;
+   unsigned zoom = rgui->document_zoom;
+   if (increase && zoom < RPDF_MAX_ZOOM) zoom++;
+   if (!increase && zoom) zoom--;
+   return zoom == rgui->document_zoom || rgui_document_page(rgui,rgui->document_page,zoom);
 }
 
 static bool rgui_media_state(void *user, int64_t now, gfx_media_playback_state_t *state)
@@ -3490,6 +3544,13 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
          gfx_anim_preview_t *session;
          bool gpu = rgui_media_gpu_supported();
          strlcpy(rgui->media_path, rgui->media_requested_path, sizeof(rgui->media_path));
+         if (image_texture_get_type(rgui->media_path) == IMAGE_TYPE_PDF)
+         {
+            session = NULL;
+            rgui->document = rpdf_open(rgui->media_path);
+            if (rgui->document) rgui_document_page(rgui, 0, 0);
+         }
+         else
 #ifdef HAVE_AUDIOMIXER
          if (menu_media_music_supported(rgui->media_path))
          {
@@ -3529,7 +3590,7 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
                gfx_thumbnail_cancel_pending_requests();
             gfx_thumbnail_reset(&rgui->media_gpu);
          }
-         else if (!rgui->media_player && !gpu)
+         else if (!rgui->document && !rgui->media_player && !gpu)
          {
             if (disp_get_ptr()->dispctx)
                gfx_thumbnail_request_file(rgui->media_path, &rgui->media_gpu, 0);
@@ -3607,7 +3668,16 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
       menu_media_controls_resume(&rgui->media, &target, now);
       memset(&target, 0, sizeof(target));
    }
-   if (target.user) rgui_media_audio_target(rgui, &target);
+   if (rgui->document && (rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL))
+   {
+      target.user = rgui;
+      target.identity = rgui->document;
+      target.image = true;
+      target.state = rgui_document_state;
+      target.document_page = rgui_document_step;
+      target.document_zoom = rgui_document_zoom;
+   }
+   if (target.user && !target.image) rgui_media_audio_target(rgui, &target);
    target.source_path = target.user ? rgui->media_path : NULL;
    menu_input_get_pointer_state(&rgui->media_pointer);
    rgui->media.settings_user = rgui;
@@ -6768,6 +6838,11 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
    labels[4] = "|<";
    labels[5] = ">|";
    labels[6] = "...";
+   if (view->document)
+   {
+      labels[0] = "-";
+      labels[1] = "+";
+   }
    if (view->audio_tracks)
    {
       snprintf(audio_label, sizeof(audio_label), "A%u", view->audio_track_number);
@@ -6784,7 +6859,7 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
    {
       const gfx_media_rect_t *button = &view->layout.buttons[i];
       bool focused = (view->row_focus && view->focus == i) || view->hover == (int)i;
-      bool enabled = (view->audio_tracks
+      bool enabled = (view->document && i < 2) || (view->audio_tracks
             && i + (view->subtitle_tracks ? 2 : 1) + (view->shaders ? 1 : 0)
                == view->layout.button_count)
             || (view->subtitle_tracks
@@ -9444,7 +9519,7 @@ static void rgui_scan_selected_entry_thumbnail(rgui_t *rgui, bool force_load)
    if (has_thumbnail)
    {
       enum image_type_enum type = image_texture_get_type(menu_st->thumbnail_path_data->right_path);
-      if (type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM
+      if (type == IMAGE_TYPE_PDF || type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM
             || ((rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL)
                && menu_media_music_supported(menu_st->thumbnail_path_data->right_path)))
          strlcpy(rgui->media_requested_path, menu_st->thumbnail_path_data->right_path,
@@ -10620,6 +10695,9 @@ static enum menu_action rgui_parse_menu_entry_action(
    struct menu_state *menu_st  = menu_state_get_ptr();
    enum menu_action new_action = action;
 
+   if (rgui->document && (rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL)
+         && menu_media_controls_action(&rgui->media, action, menu_driver_get_current_time()))
+      return MENU_ACTION_NOOP;
    if (!(rgui->flags & (RGUI_FLAG_IS_PLAYLIST | RGUI_FLAG_IS_EXPLORE_LIST
                | RGUI_FLAG_IS_QUICK_MENU)) && menu_st->entries.list)
    {

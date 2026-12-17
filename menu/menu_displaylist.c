@@ -879,8 +879,7 @@ static int filebrowser_append_row(file_list_t *info_list,
          case RARCH_CONTENT_IMAGE:
 #if defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU)
             if (builtin_imageviewer_enable && type != DISPLAYLIST_IMAGES)
-               file_type = string_is_equal_noncase(ext, "pdf")
-                     ? FILE_TYPE_PDF : FILE_TYPE_IMAGEVIEWER;
+               file_type = FILE_TYPE_IMAGEVIEWER;
             else
                file_type = FILE_TYPE_IMAGE;
 #endif

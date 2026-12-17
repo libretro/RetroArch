@@ -2349,6 +2349,64 @@ void gfx_thumbnail_request_poster(const char *path, gfx_thumbnail_t *thumbnail,
    }
 }
 
+#ifdef HAVE_MENU
+#include "../verbosity.h"
+#include <formats/rpdf.h>
+static bool gfx_thumbnail_document_page(gfx_thumbnail_t *thumbnail, unsigned page, unsigned zoom)
+{
+   struct texture_image image = {0};
+   gfx_surface_t *surface;
+   unsigned i;
+   int w, h;
+   bool shown;
+   image.pixels = rpdf_render_view(thumbnail->document, page, zoom, &w, &h);
+   if (!image.pixels) return false;
+   image.width = w;
+   image.height = h;
+   image.supports_rgba = gfx_thumbnail_use_rgba();
+   for (i = 0; i < image.width * image.height; i++)
+   {
+      uint32_t rgb = image.pixels[i] & 0x00ffffff;
+      image.pixels[i] = image.supports_rgba
+            ? 0xff000000u | ((rgb & 255) << 16) | (rgb & 0xff00) | (rgb >> 16)
+            : 0xff000000u | rgb;
+   }
+   surface = gfx_thumbnail_anim_surface(thumbnail, 0, 0, 0);
+   shown = gfx_surface_submit_image_now_borrowed(surface, &image);
+   image_texture_free(&image);
+   if (!shown) return false;
+   RARCH_LOG("[PDF] Displaying page %u/%u (%dx%d).\n", page+1, rpdf_pages(thumbnail->document), w, h);
+   thumbnail->document_zoom = zoom;
+   thumbnail->document_page = page;
+   GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_PENDING);
+   gfx_thumbnail_surface_shown(thumbnail, surface, 0, false);
+   return true;
+}
+
+bool gfx_thumbnail_document_zoom(void *user, bool increase)
+{
+   gfx_thumbnail_t *thumbnail = (gfx_thumbnail_t*)user;
+   unsigned zoom = thumbnail->document_zoom;
+   if (increase && zoom < RPDF_MAX_ZOOM) zoom++;
+   if (!increase && zoom) zoom--;
+   return zoom == thumbnail->document_zoom ||
+         gfx_thumbnail_document_page(thumbnail, thumbnail->document_page, zoom);
+}
+
+bool gfx_thumbnail_document_step(void *user, bool next)
+{
+   gfx_thumbnail_t *thumbnail = (gfx_thumbnail_t*)user;
+   unsigned page;
+   if (!thumbnail || !thumbnail->document) return false;
+   page = thumbnail->document_page;
+   if (next && page+1 < rpdf_pages(thumbnail->document))
+      gfx_thumbnail_document_page(thumbnail, page+1, thumbnail->document_zoom);
+   else if (!next && page)
+      gfx_thumbnail_document_page(thumbnail, page-1, thumbnail->document_zoom);
+   return true;
+}
+#endif
+
 void gfx_thumbnail_request_file(
       const char *file_path, gfx_thumbnail_t *thumbnail,
       unsigned gfx_thumbnail_upscale_threshold)
@@ -2371,6 +2429,19 @@ void gfx_thumbnail_request_file(
       return;
 
    thumbnail->file_hash = gfx_thumbnail_file_hash(file_path, &path_len);
+
+#ifdef HAVE_MENU
+   if (image_texture_get_type_len(file_path, path_len) == IMAGE_TYPE_PDF)
+   {
+      thumbnail->document = rpdf_open(file_path);
+      if (thumbnail->document && !gfx_thumbnail_document_page(thumbnail, 0, 0))
+      {
+         rpdf_close(thumbnail->document);
+         thumbnail->document = NULL;
+      }
+      return;
+   }
+#endif
 
    /* Video containers take the sliding window before the still task
     * is ever queued; see gfx_thumbnail_try_video_open. */
@@ -2449,6 +2520,10 @@ void gfx_thumbnail_take_still(gfx_thumbnail_t *dest, gfx_thumbnail_t *source)
    gfx_thumbnail_reset(dest);
    dest->anim_surface = source->anim_surface;
    source->anim_surface = NULL;
+   dest->document = source->document;
+   dest->document_page = source->document_page;
+   dest->document_zoom = source->document_zoom;
+   source->document = NULL;
    dest->texture = source->texture;
    dest->dims = source->dims;
    dest->flags = source->flags & (GFX_THUMB_FLAG_TURNS | GFX_THUMB_FLAG_CORE_ASPECT);
@@ -2474,6 +2549,11 @@ void gfx_thumbnail_reset(gfx_thumbnail_t *thumbnail)
    }
 #endif
 
+#ifdef HAVE_MENU
+   rpdf_close(thumbnail->document);
+   thumbnail->document = NULL;
+   thumbnail->document_page = 0;
+#endif
    /* A live source ends with its thumbnail. */
    if (thumbnail == gfx_thumb_live)
    {

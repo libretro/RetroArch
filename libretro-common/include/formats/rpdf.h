@@ -9,5 +9,9 @@ void rpdf_close(rpdf_t *pdf);
 unsigned rpdf_pages(const rpdf_t *pdf);
 /* Caller owns the returned XRGB8888 bitmap. */
 uint32_t *rpdf_render(const rpdf_t *pdf, unsigned page, int *width, int *height);
+/* Each step magnifies the central viewport by another 50% of page-fit size. */
+#define RPDF_MAX_ZOOM 4
+uint32_t *rpdf_render_view(const rpdf_t *pdf, unsigned page, unsigned zoom,
+      int *width, int *height);
 RETRO_END_DECLS
 #endif

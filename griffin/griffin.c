@@ -580,8 +580,10 @@ VIDEO IMAGE
 #include "../libretro-common/formats/gif/rgif.c"
 #endif
 
-#ifdef HAVE_IMAGEVIEWER
+#if defined(HAVE_MENU) || defined(HAVE_IMAGEVIEWER)
 #include "../libretro-common/formats/pdf/rpdf.c"
+#endif
+#ifdef HAVE_IMAGEVIEWER
 #include "../cores/libretro-imageviewer/image_core.c"
 #endif
 

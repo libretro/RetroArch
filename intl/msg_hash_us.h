@@ -14495,6 +14495,14 @@ MSG_HASH(
    "Subtitles"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_MEDIA_ZOOM_IN,
+   "Zoom in"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_MEDIA_ZOOM_OUT,
+   "Zoom out"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_MEDIA_TIP_SHADERS,
    "Open shader settings"
    )

@@ -566,9 +566,7 @@ static int general_push(menu_displaylist_info_t *info,
 #if defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU)
    if (multimedia_builtin_imageviewer_enable && id != PUSH_ARCHIVE_OPEN)
    {
-#ifdef HAVE_IMAGEVIEWER
       string_ext_list_merge_dedup(ext_filter, &_len, ext_size, "pdf");
-#endif
 #ifdef HAVE_RPNG
       string_ext_list_merge_dedup(ext_filter, &_len, ext_size, "png");
 #endif

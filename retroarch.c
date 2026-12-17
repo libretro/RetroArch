@@ -3455,9 +3455,7 @@ enum rarch_content_type path_is_media_type_ext(const char *path,
 #endif
 #if defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU)
       case FILE_TYPE_JPEG:
-#ifdef HAVE_IMAGEVIEWER
       case FILE_TYPE_PDF:
-#endif
       case FILE_TYPE_PNG:
       case FILE_TYPE_TGA:
       case FILE_TYPE_BMP:

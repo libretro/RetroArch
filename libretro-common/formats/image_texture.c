@@ -75,6 +75,11 @@ enum image_type_enum image_texture_get_type_ext(const char *ext)
    switch (ext[3] ? 4 : 3)
    {
       case 3:
+#ifdef HAVE_MENU
+         if ((ext[0] | 0x20) == 'p' && (ext[1] | 0x20) == 'd' &&
+             (ext[2] | 0x20) == 'f')
+            return IMAGE_TYPE_PDF;
+#endif
 #ifdef HAVE_RWEBM
          if ((ext[0] | 0x20) == 'm' &&
              (ext[1] | 0x20) == 'k' &&

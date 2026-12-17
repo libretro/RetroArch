@@ -166,6 +166,18 @@ void gfx_dvd_player_target(gfx_thumbnail_t *t, struct gfx_media_target *target)
 { (void)t; (void)target; abort(); }
 #endif
 
+static int pdf_zoom, pdf_page;
+bool gfx_thumbnail_document_zoom(void *user, bool increase)
+{
+   pdf_zoom += increase ? 1 : -1;
+   return true;
+}
+bool gfx_thumbnail_document_step(void *user, bool next)
+{
+   pdf_page += next ? 1 : -1;
+   return true;
+}
+
 bool gfx_thumbnail_set_repeat(gfx_thumbnail_t *t, bool repeat)
 { (void)t; (void)repeat; return false; }
 bool gfx_thumbnail_take_completed(gfx_thumbnail_t *t)
@@ -2169,6 +2181,21 @@ static void image_navigation(void)
    CHECK(opened == 0 && !player.seeks && !player.pauses);
    CHECK(menu_media_controls_action(media, MENU_ACTION_OK, 3));
    CHECK(opened == 1);
+   target.document_zoom = gfx_thumbnail_document_zoom;
+   target.document_page = gfx_thumbnail_document_step;
+   target.shaders = NULL;
+   media->fullscreen = true;
+   CHECK(gfx_media_controls_update(&media->controls, &target, 640, 480, 4));
+   CHECK(media->controls.layout.button_count == 2);
+   media->controls.row_focus = false;
+   CHECK(menu_media_controls_action(media,MENU_ACTION_RIGHT,5) && pdf_page == 1);
+   CHECK(menu_media_controls_action(media,MENU_ACTION_DOWN,6));
+   CHECK(menu_media_controls_action(media,MENU_ACTION_RIGHT,7) && pdf_page == 1);
+   CHECK(menu_media_controls_action(media,MENU_ACTION_OK,8) && pdf_zoom == 1);
+   CHECK(menu_media_controls_action(media,MENU_ACTION_LEFT,9));
+   CHECK(menu_media_controls_action(media,MENU_ACTION_OK,10) && pdf_zoom == 0);
+   CHECK(menu_media_controls_action(media,MENU_ACTION_UP,11));
+   CHECK(menu_media_controls_action(media,MENU_ACTION_LEFT,12) && pdf_page == 0);
    free(media);
 }
 

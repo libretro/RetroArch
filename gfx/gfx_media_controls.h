@@ -38,6 +38,8 @@ typedef struct gfx_media_target
    void *settings_user;
    bool (*settings)(void *user);
    bool (*shaders)(void *user);
+   bool (*document_zoom)(void *user, bool increase);
+   bool (*document_page)(void *user, bool next);
    bool image;
    const char *source_path; /* main thread, immutable session path */
    const struct gfx_anim_preview_audio_track *audio_tracks;
@@ -84,7 +86,7 @@ typedef struct gfx_media_view
    bool subtitle_active, mouse_tip;
    bool compact_captions;
    bool settings_preview, audio_tracks, shaders, image, statusbars_hidden;
-   bool dvd;
+   bool dvd, document;
    char audio_language[64];
 } gfx_media_view_t;
 typedef struct gfx_media_mailbox
