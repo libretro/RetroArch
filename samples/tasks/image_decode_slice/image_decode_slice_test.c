@@ -912,6 +912,12 @@ int main(void)
    pump_and_measure(1, 0, NULL);
    CHECK(cb_done == 1 && cb_bad_image == 0, "single artwork task decodes the embedded PNG");
    CHECK(art_read < art_total / 2, "artwork load never reads the audio tail");
+   cb_done = cb_bad_image = 0;
+   CHECK(task_push_image_load_ex("slice_art.flac", TASK_IMAGE_LOAD_BORROW_PATHS,
+            0, 0, image_loaded_cb, (void*)1), "borrowed artwork load queued");
+   pump_and_measure(1, 0, NULL);
+   CHECK(cb_done == 1 && cb_bad_image == 0,
+         "artwork scanner works without trailing path storage");
    {
       const char *paths[4] = { "slice_art.flac", "slice_no_art.flac",
          "slice_art.flac", "no_such_file.flac" };
