@@ -973,10 +973,11 @@ typedef struct vlbd
    int swap_rb;     /* emit memory R,G,B,A words instead of ARGB */
    const image_cms_t *cms; /* final rows to sRGB, or NULL */
    int swrow;       /* final-buffer rows already swapped/converted */
-   /* vlbd_stream_row: the row being made and CIDX's expansion target,
+   /* vlbd_stream_row: one work row for all inverse transforms,
     * each predictor stage's previous output row, and the width each
     * stage reads and writes */
-   uint32_t *srow[2];
+   uint32_t *srow;
+   int lend_rows;
    uint32_t *sprev[XF_MAX];
    int sw_in[XF_MAX], sw_out[XF_MAX];
 } vlbd;
@@ -997,8 +998,7 @@ static void vlbd_abort(vlbd *s)
 {
    int i;
    vlds_abort(&s->st);
-   free(s->srow[0]);
-   free(s->srow[1]);
+   free(s->srow);
    for (i = 0; i < XF_MAX; i++)
       free(s->sprev[i]);
    for (i = 0; i < s->nxf; i++)
@@ -1346,7 +1346,7 @@ static uint32_t *vlbd_finish(vlbd *s)
  * row at a time, taken out of the pixel stream (a ring, for a big
  * image) the moment it completes, so no frame is ever held.  The
  * stream keeps its raw residuals - later LZ77 copies read those - and
- * each row is made in a row of its own.  A predictor stage predicts
+ * only unchanged rows may be lent directly. A predictor stage predicts
  * from the row above as that stage left it, so each keeps its last
  * output row.  The passes are vlbd_xform_rows's, row for row. */
 static int vlbd_stream_begin(vlbd *s)
@@ -1362,8 +1362,14 @@ static int vlbd_stream_begin(vlbd *s)
    }
    if (cur != s->cw)
       return -1;
-   if (     !(s->srow[0] = (uint32_t*)malloc((size_t)maxw * sizeof(uint32_t)))
-         || !(s->srow[1] = (uint32_t*)malloc((size_t)maxw * sizeof(uint32_t))))
+#ifndef MSB_FIRST
+   /* Only a row that crosses the ring boundary needs unwrapping.
+    * Channel conversion and colour management must never edit history. */
+   s->lend_rows = !s->nxf && !s->swap_rb && !s->cms;
+   if (s->lend_rows && (!s->st.ring_mask || !((s->st.ring_mask + 1) % cur)))
+      return 0;
+#endif
+   if (!(s->srow = (uint32_t*)malloc((size_t)maxw * sizeof(uint32_t))))
       return -1;
    for (i = 0; i < s->nxf; i++)
       if (     s->xf[i].type == XF_PRED
@@ -1377,8 +1383,7 @@ static int vlbd_stream_begin(vlbd *s)
 static uint32_t *vlbd_stream_row(vlbd *s, int y)
 {
    const int cw  = s->cw;
-   uint32_t *row = s->srow[0];
-   uint32_t *alt = s->srow[1];
+   uint32_t *row = s->srow;
    int xi;
    {
       /* out of the stream, unwrapping the ring */
@@ -1389,9 +1394,13 @@ static uint32_t *vlbd_stream_row(vlbd *s, int y)
          size_t ring = (size_t)s->st.ring_mask + 1;
          size_t a    = at & s->st.ring_mask;
          size_t n1   = ring - a < (size_t)cw ? ring - a : (size_t)cw;
+         if (s->lend_rows && n1 == (size_t)cw)
+            return s->st.pix + a;
          memcpy(row, pix + a, n1 * sizeof(uint32_t));
          memcpy(row + n1, pix, ((size_t)cw - n1) * sizeof(uint32_t));
       }
+      else if (s->lend_rows)
+         return s->st.pix + at;
       else
          memcpy(row, pix + at, (size_t)cw * sizeof(uint32_t));
    }
@@ -1416,8 +1425,9 @@ static uint32_t *vlbd_stream_row(vlbd *s, int y)
             }
             else
             {
-               uint32_t *t;
-               for (px2 = 0; px2 < ow; px2++)
+               /* Expand backwards: the packed index for pixel x is
+                * at or below x, so no unread index is overwritten. */
+               for (px2 = ow - 1; px2 >= 0; px2--)
                {
                   int pi2 = px2 >> bits;
                   int si  = px2 & ((1 << bits) - 1);
@@ -1425,9 +1435,8 @@ static uint32_t *vlbd_stream_row(vlbd *s, int y)
                   int idx = ((int)((raw >> 8) & 0xFF) >> (si * (8 >> bits)))
                      & ((1 << (8 >> bits)) - 1);
                   if (idx >= nc) idx = 0;
-                  alt[px2] = pal[idx];
+                  row[px2] = pal[idx];
                }
-               t = row; row = alt; alt = t;
             }
             break;
          }
@@ -3045,6 +3054,7 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf_data,
                   && vlbd_begin(&rwebp->u.l.b, br, lw, lh, 0, 1) == 0)
             {
                rwebp->u.l.b.swap_rb = supports_rgba ? 1 : 0;
+               rwebp->u.l.b.cms = rwebp->cms;
                if (vlbd_stream_begin(&rwebp->u.l.b) != 0)
                {
                   vlbd_abort(&rwebp->u.l.b);

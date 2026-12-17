@@ -14,6 +14,7 @@
 #include <formats/rvp8.h>
 #include <formats/video_player.h>
 #include <retro_atomic.h>
+#include <retro_endianness.h>
 #include <retro_timers.h>
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); exit(1); } } while (0)
 static const unsigned char odd[] = {
@@ -1063,6 +1064,14 @@ static void alpha8_rows(int argb)
    }
 }
 
+/* 17x9 constant BGRA, no transforms, one symbol per Huffman tree. */
+static const unsigned char ll_native[] = {
+   0x52, 0x49, 0x46, 0x46, 0x1a, 0x00, 0x00, 0x00, 0x57, 0x45,
+   0x42, 0x50, 0x56, 0x50, 0x38, 0x4c, 0x0d, 0x00, 0x00, 0x00,
+   0x2f, 0x10, 0x00, 0x02, 0x00, 0x68, 0x49, 0xb7, 0xda, 0xda,
+   0xff, 0x02, 0x00, 0x00,
+};
+
 /* Lossless stills (cwebp -lossless): 17x9 with alpha and predictor
  * transforms (ll_pred), 17x9 in a 4-colour palette packed four indices
  * to a pixel (ll_pal4), and 1500x800 - past the 2^20 pixels the decode
@@ -1266,6 +1275,8 @@ struct ll_seen
 {
    const uint32_t *want;
    unsigned w, next;
+   uintptr_t first;
+   unsigned direct;
    int bad;
 };
 
@@ -1279,6 +1290,11 @@ static void ll_row(void *user, unsigned y, const uint8_t *px)
 {
    struct ll_seen *seen = (struct ll_seen*)user;
    unsigned x;
+   size_t at = (size_t)y * seen->w % (1u << 20);
+   if (!y)
+      seen->first = (uintptr_t)px;
+   if ((uintptr_t)px == seen->first + at * 4)
+      seen->direct++;
    if (y != seen->next++)
       seen->bad = 1;
    for (x = 0; x < seen->w && !seen->bad; x++)
@@ -1298,13 +1314,21 @@ static void ll_row(void *user, unsigned y, const uint8_t *px)
  * order; declined, the image as without */
 static void lossless_rows(int argb)
 {
-   static const struct { const unsigned char *file; size_t len; unsigned w, h; }
+   unsigned char wrapped[sizeof(ll_native)];
+   unsigned dims = (1501u - 1) | ((704u - 1) << 14);
+   const struct { const unsigned char *file; size_t len; unsigned w, h; }
    fx[] = {
+      { ll_native, sizeof(ll_native), 17, 9 },
+      { wrapped, sizeof(wrapped), 1501, 704 },
       { ll_pred, sizeof(ll_pred),   17,   9 },
       { ll_pal4, sizeof(ll_pal4),   17,   9 },
       { ll_ring, sizeof(ll_ring), 1500, 800 },
    };
    unsigned i;
+   /* The same constant stream with one row straddling the history ring. */
+   memcpy(wrapped, ll_native, sizeof(wrapped));
+   for (i = 0; i < 4; i++)
+      wrapped[21 + i] = (unsigned char)(dims >> (8 * i));
    for (i = 0; i < sizeof(fx) / sizeof(fx[0]); i++)
    {
       int refuse;
@@ -1336,7 +1360,15 @@ static void lossless_rows(int argb)
             CHECK(got && !seen.next && img
                   && !memcmp(got, img, (size_t)rw * rh * 4));
          else
+         {
             CHECK(!got && seen.next == fx[i].h && !seen.bad);
+#ifndef MSB_FIRST
+            if (argb && fx[i].file == ll_native)
+               CHECK(seen.direct == fx[i].h);
+            if (argb && fx[i].file == wrapped)
+               CHECK(seen.direct == fx[i].h - 1);
+#endif
+         }
          free(img); free(got);
          rwebp_free(ref); rwebp_free(r);
       }
