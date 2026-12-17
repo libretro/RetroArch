@@ -3533,6 +3533,9 @@ static bool wdmks_start(void *data, bool is_shutdown)
     * where the hardware is now has nothing to do with where the
     * write cursor was left: the model starts over from the first
     * sample after this. */
+   /* The performance counter also advanced while the pin was paused. */
+   w->clk_have_anchor = false;
+   w->clk_ppm = AUDIO_CLOCK_PPM_NONE;
    w->device_played = 0;
    if (w->stream.looped)
    {
@@ -3548,6 +3551,7 @@ static bool wdmks_start(void *data, bool is_shutdown)
 #ifdef HAVE_THREADS
    if (w->stream.looped && !w->rt_thread)
    {
+      retro_atomic_store_release_int(&w->clk_ppm_pub, AUDIO_CLOCK_PPM_NONE);
       if (w->rt_presentation)
          retro_atomic_store_release_64(&w->rt_frames_pub, 0);
       retro_atomic_store_release_int(&w->rt_run, 1);

@@ -1308,6 +1308,27 @@ static void run_lend(void)
 /* wdmks_rt_write() would. An integer pin keeps the copy.              */
 /* ------------------------------------------------------------------ */
 
+static void run_clock_fit_restart(void)
+{
+   wdmks_t w = {0};
+   double ppm;
+   w.rate = 48000;
+   w.clk_freq = 1000;
+   check(wdmks_start(&w, false), "clock fit stream starts");
+   wdmks_clock_sample_qpc(&w, 1, 1000);
+   wdmks_clock_sample_qpc(&w, 48049, 2000);
+   wdmks_clock_sample_qpc(&w, 96097, 3000);
+   check(wdmks_start(&w, false) && wdmks_device_clock_ppm(&w, &ppm)
+         && ppm >= 999 && ppm <= 1001, "already-running start preserves the measured rate");
+   check(wdmks_stop(&w) && wdmks_start(&w, false)
+         && !wdmks_device_clock_ppm(&w, &ppm), "restart clears the previous rate estimate");
+   wdmks_clock_sample_qpc(&w, 96098, 13000);
+   wdmks_clock_sample_qpc(&w, 144098, 14000);
+   wdmks_clock_sample_qpc(&w, 192098, 15000);
+   check(wdmks_device_clock_ppm(&w, &ppm) && ppm == 0,
+         "rate fit excludes the pause and measures the restarted stream");
+}
+
 static void run_packet_position(void)
 {
    wdmks_t w = {0};
@@ -2036,6 +2057,7 @@ int main(void)
    run_presentation_gap(false);
    run_presentation_gap(true);
    run_packet_position();
+   run_clock_fit_restart();
    run_ranges();
    run_wide_pcm_pin();
    run_wide_register();
