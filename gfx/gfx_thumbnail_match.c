@@ -375,9 +375,9 @@ static const char *gtm_title_end(const char *s, const char *e)
 }
 
 static size_t gtm_fold_name(struct gtm_out *o, const char *s,
-      const char *tags, const char *e, bool loose, size_t *tlen)
+      const char *tags, const char *e, size_t *tlen)
 {
-   gtm_fold_title(o, s, tags, loose);
+   gtm_fold_title(o, s, tags, false);
    *tlen = o->len;
    if (tags != e)
       gtm_fold_segment(o, tags, e, false, false);
@@ -398,7 +398,7 @@ size_t gfx_thumbnail_match_fold(const char *in, char *out, size_t len)
    o.len  = 0;
    o.size = len;
    end = in + strlen(in);
-   return gtm_fold_name(&o, in, gtm_title_end(in, end), end, false, &tlen);
+   return gtm_fold_name(&o, in, gtm_title_end(in, end), end, &tlen);
 }
 
 #define GTM_NAME_MAX   1024
@@ -1099,12 +1099,24 @@ static void gtm_parse_stem(struct gtm_parse *p, const char *s, size_t len)
    o.len         = 0;
    o.size        = sizeof(p->key);
    p->key[0]     = '\0';
-   p->key_len    = gtm_fold_name(&o, s, tags, e, false, &p->tlen);
+   p->key_len    = gtm_fold_name(&o, s, tags, e, &p->tlen);
    o.s           = p->loose;
    o.len         = 0;
    o.size        = sizeof(p->loose);
    p->loose[0]   = '\0';
-   p->loose_len  = gtm_fold_name(&o, s, tags, e, true, &p->ltlen);
+   gtm_fold_title(&o, s, tags, true);
+   p->ltlen = o.len;
+   if (tags != e)
+   {
+      /* Both folds use the same tag rules. Rebuild only if the first
+       * key may have truncated the suffix or its leading space differs. */
+      if (p->key_len == sizeof(p->key) - 1
+            || (p->tlen == 0) != (p->ltlen == 0))
+         gtm_fold_segment(&o, tags, e, false, false);
+      else
+         gtm_put(&o, p->key + p->tlen, p->key_len - p->tlen);
+   }
+   p->loose_len = o.len;
    gtm_parse_tags(p, tags, e);
    gtm_join_identity(p);
 }

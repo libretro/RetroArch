@@ -230,6 +230,7 @@ static void test_fold(void)
 {
    static struct gtm_parse parsed;
    static const char tagged[] = "Fight, The [!] (USA)";
+   char expanded[GTM_NAME_MAX];
    static const char *const cases[][2] = {
       { "Legend of Zelda, The - Ocarina of Time (USA)",
         "the legend of zelda ocarina of time usa" },
@@ -272,6 +273,27 @@ static void test_fold(void)
          || parsed.region != GTM_USA)
    {
       printf("[FAIL] mixed tag boundary for both title folds and region\n");
+      failures++;
+   }
+   gtm_parse_stem(&parsed, "The (USA)", sizeof("The (USA)") - 1);
+   if (parsed.ltlen || strcmp(parsed.loose, "usa"))
+   {
+      printf("[FAIL] dropped title left a space before tags\n");
+      failures++;
+   }
+   /* Fractions expand to three bytes plus a separator. The first
+    * fold fills its buffer but the loose title leaves room for Japan. */
+   for (i = 0; i < 800; i += 4)
+      memcpy(expanded + i, "The ", 4);
+   memcpy(expanded + i, "X (", 3);
+   for (i += 3; i < 1003; i += 2)
+      memcpy(expanded + i, "\302\275", 2);
+   strcpy(expanded + i, ") (Japan)");
+   gtm_parse_stem(&parsed, expanded, strlen(expanded));
+   if (parsed.key_len != sizeof(parsed.key) - 1
+         || !strstr(parsed.loose, " japan"))
+   {
+      printf("[FAIL] truncated key lost loose tags\n");
       failures++;
    }
    gtm_parse_stem(&parsed, "Fight", 5);
