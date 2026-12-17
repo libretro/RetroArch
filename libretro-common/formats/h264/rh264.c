@@ -5335,6 +5335,7 @@ struct rh264_video
    struct rh264_video *plane_dec[3];
    rh264_pps **plane_pps;       /* PPSs referenced by separate-plane slices */
    unsigned plane_ready, plane_seen;
+   unsigned plane_params_valid; /* components configured since the last SPS/PPS */
    rh264_pic_ctx  ctx[RH264_MAX_CTX];
    rh264_pic_ctx *cur;          /* the picture being decoded */
    int            nctx;         /* contexts in rotation, 1..RH264_MAX_CTX */
@@ -6170,6 +6171,7 @@ static int rh264_separate_parent(const rh264_video *v)
 static void rh264_separate_clear(rh264_video *v)
 {
    int k;
+   v->plane_params_valid = 0;
    for (k = 0; k < 3; k++)
    {
       rh264_video_close(v->plane_dec[k]);
@@ -6233,6 +6235,7 @@ static void rh264_video_take_ps(rh264_video *v, const uint8_t *nal, size_t len)
    type = nal[0] & 0x1f;
    rbsp = rh264_read_rbsp(v, nal + 1, len - 1, &rl);
    if (!rbsp) return;
+   v->plane_params_valid = 0;
    if (type == 7)
    {
       if (rh264_parse_sps(rbsp, rl, &v->sps))
@@ -11568,23 +11571,28 @@ static int rh264_decode_separate(rh264_video *v, const uint8_t *nal,
       v->plane_dec[plane] = rh264_video_open();
    component = v->plane_dec[plane];
    if (!component) return -1;
-   component->sps = v->sps;
-   component->sps.chroma_format_idc = 0;
-   component->pps = *v->plane_pps[pps_id];
-   if (component->pps.sps_id != v->sps.sps_id)
-      return -1;
-   if (plane && (v->sps.scaling_present || component->pps.scaling_present))
+   if (!(v->plane_params_valid & (1u << plane)) ||
+       (unsigned)component->pps.pps_id != pps_id)
    {
-      uint8_t w4[6][16], w8[6][64];
-      rh264_resolve_scaling(&v->sps, &component->pps, w4, w8);
-      component->sps.scaling_present = 0;
-      component->pps.scaling_present = 1;
-      memset(component->pps.sl_present, 1, sizeof(component->pps.sl_present));
-      memset(component->pps.sl_usedef, 0, sizeof(component->pps.sl_usedef));
-      memcpy(component->pps.sl4[0], w4[plane], 16);
-      memcpy(component->pps.sl4[3], w4[plane + 3], 16);
-      memcpy(component->pps.sl8[0], w8[plane * 2], 64);
-      memcpy(component->pps.sl8[1], w8[plane * 2 + 1], 64);
+      if (v->plane_pps[pps_id]->sps_id != v->sps.sps_id)
+         return -1;
+      component->sps = v->sps;
+      component->sps.chroma_format_idc = 0;
+      component->pps = *v->plane_pps[pps_id];
+      if (plane && (v->sps.scaling_present || component->pps.scaling_present))
+      {
+         uint8_t w4[6][16], w8[6][64];
+         rh264_resolve_scaling(&v->sps, &component->pps, w4, w8);
+         component->sps.scaling_present = 0;
+         component->pps.scaling_present = 1;
+         memset(component->pps.sl_present, 1, sizeof(component->pps.sl_present));
+         memset(component->pps.sl_usedef, 0, sizeof(component->pps.sl_usedef));
+         memcpy(component->pps.sl4[0], w4[plane], 16);
+         memcpy(component->pps.sl4[3], w4[plane + 3], 16);
+         memcpy(component->pps.sl8[0], w8[plane * 2], 64);
+         memcpy(component->pps.sl8[1], w8[plane * 2 + 1], 64);
+      }
+      v->plane_params_valid |= 1u << plane;
    }
    component->tag = v->tag;
 #ifdef HAVE_THREADS
