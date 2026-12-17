@@ -342,6 +342,14 @@ static int rpdf_coordinate(const char **cursor, double *out)
    return 1;
 }
 
+static int rpdf_hex_digit(unsigned char ch)
+{
+   if (ch >= '0' && ch <= '9') return ch - '0';
+   if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+   if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+   return -1;
+}
+
 uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
 {
    const char *obj, *s, *end;
@@ -421,14 +429,17 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
    while ((s=rpdf_space(s)) < end)
    {
       const char *token = s;
-      if (*s == '(' && in_text)
+      if (in_text && (*s == '(' || *s == '<'))
       {
+         int hex = *s == '<';
          const char *closing = ++s;
          const char *op;
          double pen;
          int baseline;
          unsigned nesting = 1;
-         while (closing < end)
+         if (hex)
+            closing = (const char*)memchr(s, '>', (size_t)(end-s));
+         else while (closing < end)
          {
             if (*closing == '\\' && closing + 1 < end)
                closing++;
@@ -438,7 +449,7 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
                break;
             closing++;
          }
-         if (closing == end)
+         if (!closing || closing == end)
             goto fail;
          op = rpdf_space(closing + 1);
          if (op < end && (*op == '\'' || *op == '"'))
@@ -469,7 +480,19 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
          {
             unsigned ch=(unsigned char)*s++;
             int dx,dy;
-            if (ch == '\\')
+            if (hex)
+            {
+               int high, low = 0;
+               if (isspace((unsigned char)ch) || !ch) continue;
+               high = rpdf_hex_digit((unsigned char)ch);
+               while (s < closing && (isspace((unsigned char)*s) || !*s))
+                  s++;
+               if (s < closing)
+                  low = rpdf_hex_digit((unsigned char)*s++);
+               if (high < 0 || low < 0) goto fail;
+               ch = (unsigned)((high << 4) | low);
+            }
+            else if (ch == '\\')
             {
                if (s == closing) goto fail;
                ch = (unsigned char)*s++;
