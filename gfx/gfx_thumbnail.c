@@ -866,6 +866,11 @@ static void gfx_thumbnail_anim_open(gfx_thumbnail_t *thumbnail,
    gfx_thumbnail_anim_open_probed(thumbnail, path, -1);
 }
 
+static INLINE bool gfx_thumbnail_is_video(enum image_type_enum type)
+{
+   return type == IMAGE_TYPE_WEBM || type == IMAGE_TYPE_MP4;
+}
+
 /* Video containers open over a sliding window before anything else:
  * the still task reads the whole file into memory, which a
  * multi-gigabyte recording fails outright (the allocation) or turns
@@ -880,16 +885,9 @@ static void gfx_thumbnail_anim_open(gfx_thumbnail_t *thumbnail,
  * whole-file still decode, which keeps small files on exotic
  * platforms working exactly as before. */
 static bool gfx_thumbnail_try_video_open(gfx_thumbnail_t *thumbnail,
-      const char *path)
+      const char *path, enum image_type_enum ptype)
 {
-   enum image_type_enum ptype;
-
-   if (!thumbnail || string_is_empty(path))
-      return false;
-
-   ptype = image_texture_get_type(path);
-   if (   (ptype != IMAGE_TYPE_WEBM)
-       && (ptype != IMAGE_TYPE_MP4)
+   if (   !gfx_thumbnail_is_video(ptype)
        && (ptype != IMAGE_TYPE_WEBP)
        && (ptype != IMAGE_TYPE_GIF))
       return false;
@@ -1764,11 +1762,10 @@ static bool gfx_thumbnail_push_single(gfx_thumbnail_tag_t *tag)
  * always goes alone - only its task can hand the thumbnail the decoder
  * stream the still came from. False when nothing was queued. */
 static bool gfx_thumbnail_push_still(gfx_thumbnail_tag_t *tag,
-      unsigned upscale_threshold)
+      unsigned upscale_threshold, enum image_type_enum type)
 {
-   enum image_type_enum type = image_texture_get_type(tag->path);
    tag->upscale_threshold    = upscale_threshold;
-   if (     type != IMAGE_TYPE_WEBM && type != IMAGE_TYPE_MP4
+   if (     !gfx_thumbnail_is_video(type)
          && gfx_thumbnail_set_width() > 1)
    {
       if (gfx_thumb_pending_n == GFX_THUMB_PENDING_MAX)
@@ -2092,6 +2089,7 @@ void gfx_thumbnail_request(
             if (path_contains_compressed_file(thumbnail_path) || path_is_valid(thumbnail_path))
             {
                gfx_thumbnail_tag_t *thumbnail_tag;
+               enum image_type_enum type = image_texture_get_type(thumbnail_path);
                size_t path_len;
 
                thumbnail->file_hash = gfx_thumbnail_file_hash(
@@ -2100,7 +2098,7 @@ void gfx_thumbnail_request(
                /* A WebM or MP4 that serves as its own thumbnail takes
                 * the sliding window rather than the whole-file still
                 * decode; see gfx_thumbnail_try_video_open. */
-               if (gfx_thumbnail_try_video_open(thumbnail, thumbnail_path))
+               if (gfx_thumbnail_try_video_open(thumbnail, thumbnail_path, type))
                   goto end;
 
                if (gfx_thumbnail_unpark(thumbnail, thumbnail_path,
@@ -2119,7 +2117,7 @@ void gfx_thumbnail_request(
                /* Would like to cancel any existing image load tasks
                 * here, but can't see how to do it... */
                if (gfx_thumbnail_push_still(thumbnail_tag,
-                        gfx_thumbnail_upscale_threshold))
+                        gfx_thumbnail_upscale_threshold, type))
                {
                   /* Not thumbnail_tag->list_id: the tag belongs to the
                    * task from the push on, and its callback frees it
@@ -2250,7 +2248,8 @@ void gfx_thumbnail_request_file(
 
    /* Video containers take the sliding window before the still task
     * is ever queued; see gfx_thumbnail_try_video_open. */
-   if (gfx_thumbnail_try_video_open(thumbnail, file_path))
+   if (gfx_thumbnail_try_video_open(thumbnail, file_path,
+            image_texture_get_type(file_path)))
       return;
 
    /* Load thumbnail */
@@ -3451,6 +3450,8 @@ bool gfx_thumbnail_set_content_image(
       gfx_thumbnail_path_data_t *path_data,
       const char *img_dir, const char *img_name)
 {
+   enum rarch_content_type media;
+
    if (!path_data)
       return false;
 
@@ -3480,21 +3481,22 @@ bool gfx_thumbnail_set_content_image(
    /* Images, and WebM/MP4 files (whose video track the thumbnail
     * pipeline decodes like an animated WebP), can serve as their own
     * thumbnail */
-   if (   (path_is_media_type(img_name) != RARCH_CONTENT_IMAGE)
+   media = path_is_media_type(img_name);
+   if (   media != RARCH_CONTENT_IMAGE
 #if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
-       && (path_is_media_type(img_name) != RARCH_CONTENT_MUSIC)
+       && media != RARCH_CONTENT_MUSIC
 #endif
-       && (image_texture_get_type(img_name) != IMAGE_TYPE_WEBM)
+       && !gfx_thumbnail_is_video(image_texture_get_type(img_name))
 #ifdef HAVE_MENU_DVD
        && !(gfx_dvd_player_candidate(img_name)
           && !string_is_equal_noncase(path_get_extension(img_name), "iso"))
 #endif
-       && (image_texture_get_type(img_name) != IMAGE_TYPE_MP4))
+      )
       return false;
 
    /* Streamed media in archives keeps its content-core load path. */
-   if ((path_is_compressed_file(img_dir) || path_contains_compressed_file(img_dir))
-         && path_is_media_type(img_name) != RARCH_CONTENT_IMAGE)
+   if (media != RARCH_CONTENT_IMAGE
+         && (path_is_compressed_file(img_dir) || path_contains_compressed_file(img_dir)))
       return false;
 
    /* Cache content image name */
@@ -3782,9 +3784,9 @@ bool gfx_thumbnail_update_path_cfg(
        || memcmp(path_data->content_core_name, "imageviewer", sizeof("imageviewer")) == 0
        || string_is_equal(path_data->content_core_name, "musicplayer"))
    {
+      enum rarch_content_type media = path_is_media_type(path_data->content_path);
       /* imageviewer content is identical for left and right thumbnails */
-      if (path_is_media_type(path_data->content_path) == RARCH_CONTENT_IMAGE
-            || path_is_media_type(path_data->content_path) == RARCH_CONTENT_MUSIC)
+      if (media == RARCH_CONTENT_IMAGE || media == RARCH_CONTENT_MUSIC)
          strlcpy(thumbnail_path,
                path_data->content_path, PATH_MAX_LENGTH * sizeof(char));
       /* A WebM or MP4 file is likewise its own (animated) thumbnail.
@@ -3803,10 +3805,7 @@ bool gfx_thumbnail_update_path_cfg(
        * Without reservation support the open degrades to a whole-file
        * read, so the length-based test is still the right one there.
        * This mirrors the admission in gfx_thumbnail_anim_open. */
-      else if (   (   (image_texture_get_type(path_data->content_path)
-                        == IMAGE_TYPE_WEBM)
-                   || (image_texture_get_type(path_data->content_path)
-                        == IMAGE_TYPE_MP4))
+      else if (gfx_thumbnail_is_video(image_texture_get_type(path_data->content_path))
                && (data_transfer_reserve_supported()
                      ? gfx_anim_preview_window_admit(0)
                      : gfx_anim_preview_admit(
