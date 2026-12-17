@@ -146,7 +146,7 @@ typedef int64_t (*rrar_read_t)(void *ud, uint64_t off, void *dst,
  * @ud         : handed to @read_cb
  *
  * The same, for an archive that is not in memory and is not to be put
- * there whole: its headers are read one at a time at open, a stored
+ * there whole: at open the header walk reads ahead up to 4 KiB, a stored
  * member is read straight into the buffer it is extracted to, and a
  * compressed one has its packed bytes read in while it is decoded.
  *

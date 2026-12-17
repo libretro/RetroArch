@@ -35,18 +35,12 @@
 
 #include <rar/rrar_archive.h>
 
-/* The first six bytes of both containers: RAR 1.5 to 4.x carries 0x00
- * after them, RAR 5 0x01 0x00. rrar_archive_open() tells them apart. */
-#define RAR_MAGIC     "Rar!\x1A\x07"
-#define RAR_MAGIC_LEN 6
-
 /* archive_file.c has already opened the file and, where it could,
  * mapped it before this backend is entered. Where that mapping exists
  * rrar_archive parses it in place, as the zip, 7z and zstd backends
  * do. Without one (no mapping on the platform, a network share, an
  * archive over a 32-bit host's ceiling) it reads the open stream through
- * file_archive_read_at(): headers at open, a member's packed bytes
- * only when that member is extracted. */
+ * file_archive_read_at() with bounded read-ahead during the header walk. */
 struct rar_context_t
 {
    rrar_archive_t *archive;
@@ -263,7 +257,6 @@ static int rar_stream_decompress_data_to_file_iterate(
 static int rar_parse_file_init(file_archive_transfer_t *state,
       const char *file)
 {
-   uint8_t magic_buf[RAR_MAGIC_LEN];
    struct rar_context_t *ctx = NULL;
 
    (void)file;
@@ -271,14 +264,7 @@ static int rar_parse_file_init(file_archive_transfer_t *state,
    if (state->archive_size < RRAR_SIGNATURE_SIZE)
       goto error;
 
-   filestream_seek(state->archive_file, 0, SEEK_SET);
-   if (filestream_read(state->archive_file, magic_buf, RAR_MAGIC_LEN)
-         != RAR_MAGIC_LEN)
-      goto error;
-
-   if (memcmp(magic_buf, RAR_MAGIC, RAR_MAGIC_LEN) != 0)
-      goto error;
-
+   /* Both reader paths already validate the signature. */
    if (!(ctx = (struct rar_context_t*)calloc(1, sizeof(*ctx))))
       goto error;
 
@@ -323,8 +309,15 @@ static int rar_parse_file_iterate_step(void *context,
     * archive stays usable. */
    if (entry && !entry->is_dir && entry->supported)
    {
-      strlcpy(userdata->current_file_path, entry->name,
-            sizeof(userdata->current_file_path));
+      /* The member reader consumes the archive-owned name directly.
+       * Listings still publish the current path to callers. */
+      const char *name = entry->name;
+      if (file_cb != rar_file_decompressed)
+      {
+         strlcpy(userdata->current_file_path, name,
+               sizeof(userdata->current_file_path));
+         name = userdata->current_file_path;
+      }
       userdata->crc  = entry->crc;
       userdata->size = entry->size;
 
@@ -339,7 +332,7 @@ static int rar_parse_file_iterate_step(void *context,
 
       /* The entry index travels in cdata; the packed size is reported
        * only for progress. */
-      if (file_cb && !file_cb(userdata->current_file_path, valid_exts,
+      if (file_cb && !file_cb(name, valid_exts,
                (const uint8_t*)(size_t)ctx->parse_index, 0,
                entry->packed_size, entry->size, userdata->crc, userdata))
          return 0;

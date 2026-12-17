@@ -74,6 +74,7 @@ typedef struct
 {
    const uint8_t *data;
    size_t         len;
+   unsigned       calls;
 } file_t;
 
 static int64_t read_cb(void *ud, uint64_t off, void *dst, size_t len)
@@ -451,6 +452,74 @@ static void written(const char *what, unsigned dict, size_t n,
    free(d);
 }
 
+static int64_t count_reads(void *ud, uint64_t off, void *dst, size_t len)
+{
+   file_t *f = (file_t *)ud;
+   f->calls++;
+   return read_cb(ud, off, dst, len);
+}
+
+/* Grow the entry array and name storage repeatedly, with one header
+ * larger than the read-ahead buffer between runs of short headers. */
+static void check_header_walk(void)
+{
+   static const uint8_t sig[] = { 'R', 'a', 'r', '!', 0x1a, 7, 1, 0 };
+   r5_bits_t o = {0}, h = {0};
+   rrar_archive_t *a = NULL;
+   file_t file;
+   unsigned i, j;
+   for (i = 0; i < sizeof(sig); i++)
+      r5_byte(&o, sig[i]);
+   r5_vint(&h, 1);
+   r5_vint(&h, 0);
+   r5_vint(&h, 0);
+   r5_header(&o, &h);
+   for (i = 0; i < 512; i++)
+   {
+      char name[32];
+      unsigned pad = i == 256 ? 5000 : 0;
+      snprintf(name, sizeof(name), "images\\%04u.jpg", i);
+      h.len = 0;
+      r5_vint(&h, 2);
+      /* Common flags, file flags, size, attributes, method, host. */
+      for (j = 0; j < 6; j++)
+         r5_vint(&h, 0);
+      r5_vint(&h, strlen(name) + pad);
+      for (j = 0; j < pad; j++)
+         r5_byte(&h, 'x');
+      for (j = 0; name[j]; j++)
+         r5_byte(&h, name[j]);
+      r5_header(&o, &h);
+   }
+   h.len = 0;
+   r5_vint(&h, 5);
+   r5_vint(&h, 0);
+   r5_vint(&h, 0);
+   r5_header(&o, &h);
+   file.data = o.d;
+   file.len = o.len;
+   file.calls = 0;
+   CHECK(rrar_archive_open_read(&a, file.len, count_reads, &file) == RRAR_OK,
+         "read dense headers");
+   if (a)
+   {
+      CHECK(file.calls < 32, "reuse nearby headers");
+      CHECK(rrar_archive_num_entries(a) == 512, "all headers");
+      for (i = 0; i < 512; i++)
+      {
+         const rrar_entry_t *e = rrar_archive_entry(a, i);
+         char name[32];
+         unsigned pad = i == 256 ? 5000 : 0;
+         snprintf(name, sizeof(name), "images/%04u.jpg", i);
+         CHECK(e && strlen(e->name) == pad + strlen(name)
+               && !strcmp(e->name + pad, name), "stable member name");
+      }
+      rrar_archive_close(a);
+   }
+   free(h.d);
+   free(o.d);
+}
+
 int main(int argc, char **argv)
 {
    static const struct expect lowdist[] = {
@@ -507,6 +576,7 @@ int main(int argc, char **argv)
    }
    dir = argc == 2 ? argv[1] : "archives";
 
+   check_header_walk();
    check(dir, "lowdist_reset.rar", lowdist, sizeof(lowdist) / sizeof(lowdist[0]));
    check(dir, "compress_best.rar", best, sizeof(best) / sizeof(best[0]));
    check(dir, "filter.rar", filter, sizeof(filter) / sizeof(filter[0]));
