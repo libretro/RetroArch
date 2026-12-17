@@ -1260,6 +1260,8 @@ bool gfx_thumbnail_set_paused(gfx_thumbnail_t *thumbnail, bool paused,
 bool gfx_thumbnail_get_playback_state(gfx_thumbnail_t *thumbnail,
       retro_time_t current_time, gfx_thumbnail_playback_state_t *state)
 {
+   gfx_anim_preview_t *session = NULL;
+   gfx_surface_player_t *player = NULL;
 #ifdef HAVE_MENU_DVD
    if (thumbnail && thumbnail->dvd_player)
    {
@@ -1269,8 +1271,6 @@ bool gfx_thumbnail_get_playback_state(gfx_thumbnail_t *thumbnail,
       return target.state(target.user, current_time, state);
    }
 #endif
-   gfx_anim_preview_t *session = NULL;
-   gfx_surface_player_t *player = NULL;
 #if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
    if (thumbnail && thumbnail->music_player)
       return gfx_music_player_state((gfx_music_player_t*)thumbnail->music_player, state);
