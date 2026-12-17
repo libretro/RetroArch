@@ -517,7 +517,7 @@ bool menu_media_controls_action(
          || media->controls.target.image)
       && (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN
          || action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT);
-   if (media->fullscreen && (!file_navigation || media->controls.target.document_page)
+   if (media->fullscreen && !file_navigation
          && !media->settings_open && media->controls.target.image
          && !menu_input_dialog_get_display_kb())
    {

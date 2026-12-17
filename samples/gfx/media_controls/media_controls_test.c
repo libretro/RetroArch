@@ -2393,6 +2393,39 @@ static void image_navigation(void)
       CHECK(media->controls.pan_x > 0.50f && media->controls.pan_y > 0.50f);
       media->controls.pan_x = media->controls.pan_y = 0;
    }
+   {
+      menu_list_t lists = {0};
+      struct item_file pdfs[2] = {{0}};
+      file_list_t files = {0};
+      file_list_t *selection[1];
+      selection[0] = &files;
+      pdfs[0].path = "first.pdf";
+      pdfs[1].path = "second.pdf";
+      pdfs[0].type = pdfs[1].type = FILE_TYPE_IMAGEVIEWER;
+      files.list = pdfs;
+      files.size = 2;
+      lists.selection_buf = selection;
+      lists.selection_buf_size = 1;
+      test_menu.entries.list = &lists;
+      test_menu.selection_ptr = 0;
+      /* Initial Down focuses the PDF toolbar. Each repeat belongs to
+       * the browser, even with focus still on a toolbar button. */
+      media->controls.row_focus = false;
+      test_menu.scroll.steps = 0;
+      CHECK(menu_media_controls_action(media, MENU_ACTION_DOWN, 30));
+      CHECK(media->controls.row_focus);
+      test_menu.scroll.steps = 4;
+      CHECK(!menu_media_controls_action(media, MENU_ACTION_DOWN, 31));
+      CHECK(test_menu.scroll.steps == 1 && !media->controls.row_focus);
+      CHECK(menu_media_step_viewer(media, &test_menu, MENU_ACTION_DOWN, false));
+      CHECK(test_menu.selection_ptr == 1);
+      test_menu.scroll.steps = 4;
+      CHECK(!menu_media_controls_action(media, MENU_ACTION_UP, 32));
+      CHECK(menu_media_step_viewer(media, &test_menu, MENU_ACTION_UP, false));
+      CHECK(test_menu.selection_ptr == 0);
+      test_menu.scroll.steps = 0;
+      test_menu.entries.list = NULL;
+   }
    free(media);
 }
 
