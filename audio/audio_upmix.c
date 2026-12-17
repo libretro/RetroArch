@@ -682,6 +682,26 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
             in, fin, frames);
       return;
    }
+   if ((in_layout == AUDIO_LAYOUT_5POINT1 && out_layout == AUDIO_LAYOUT_5POINT1_SURROUND)
+         || (in_layout == AUDIO_LAYOUT_5POINT1_SURROUND && out_layout == AUDIO_LAYOUT_5POINT1))
+   {
+      /* The destination has no matching surround pair. Fold it into
+       * the fronts and leave the two destination surrounds silent. */
+      for (f = 0; f < frames; f++, out += 6)
+      {
+         for (k = 0; k < 2; k++)
+         {
+            size_t i = f * 6 + k;
+            int32_t front = fin ? audio_float_to_s16_sat(fin[i]) : in[i];
+            int32_t surround = fin ? audio_float_to_s16_sat(fin[i + 4]) : in[i + 4];
+            front += (int32_t)(surround * DOWNMIX_MINUS_3DB);
+            out[k] = (int16_t)(front > 32767 ? 32767 : front < -32768 ? -32768 : front);
+            out[k + 2] = fin ? (int16_t)audio_float_to_s16_sat(fin[i + 2]) : in[i + 2];
+            out[k + 4] = 0;
+         }
+      }
+      return;
+   }
    downmix_gains(in_layout, gl, gr, &n);
    if (out_layout & AUDIO_SPEAKER_FRONT_LEFT)  ol  = 0;
    if (out_layout & AUDIO_SPEAKER_FRONT_RIGHT) orr = (int)audio_layout_channels(out_layout & (AUDIO_SPEAKER_FRONT_RIGHT - 1));
