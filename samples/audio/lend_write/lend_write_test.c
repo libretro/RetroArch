@@ -210,18 +210,19 @@ static void resume_silence_case(void)
    device_bytes = st.buffer_size = 1001 * fb;
    driver.write_begin = test_begin;
    driver.write_end = test_end;
-   for (i = 0; i < 2; i++)
+   for (i = 0; i < 3; i++)
    {
       size_t j;
       memset(captured, 0x7f, device_bytes);
       captured_bytes = write_calls = begin_calls = end_calls = 0;
-      span_cap = i ? fb - 1 : 0;
-      commit_limit = 15 * fb;
+      span_cap = i == 1 ? fb - 1 : 0;
+      commit_limit = i == 2 ? 0 : 15 * fb;
       audio_driver_resume_topup(&st);
       for (j = 0; j < captured_bytes && !captured[j]; j++) {}
       if (captured_bytes != 500 * fb || j != captured_bytes
             || captured[captured_bytes] != 0x7f
-            || !end_calls || begin_calls != end_calls || (!!write_calls != !!i))
+            || !end_calls || begin_calls != end_calls || (!!write_calls != (i == 1))
+            || (i == 2 && end_calls != 1))
       {
          puts("FAIL: six-channel resume silence");
          failures++;
