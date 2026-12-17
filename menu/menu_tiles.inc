@@ -17,6 +17,11 @@ typedef struct menu_tile_sort
    bool available, open, descending;
 } menu_tile_sort_t;
 
+enum menu_tile_button
+{
+   TILE_BACK, TILE_SEARCH, TILE_CLEAR, TILE_SORT, TILE_VIEW, TILE_BUTTONS
+};
+
 typedef struct menu_tile_page
 {
    menu_tile_sort_t sort;
@@ -28,6 +33,7 @@ typedef struct menu_tile_page
    unsigned dims, columns, rows, header, unit, height, count;
    size_t start, total, selected;
    int hover;
+   uint8_t feedback[TILE_BUTTONS];
    int mouse_x, mouse_y;
    float switch_alpha;
    bool available, grid, stacked, folder_previews;
@@ -47,6 +53,7 @@ static bool tiles_initialized, tiles_in_archive;
 #define MENU_TILES_SORT_FIRST (-6)
 #define MENU_TILES_SORT_ROWS (MENU_BROWSER_SORT_LAST + 1)
 static int tiles_press = -1, tiles_y;
+static retro_time_t tiles_feedback_time;
 static uintptr_t tiles_path;
 static uintptr_t tiles_return_path;
 static retro_time_t tiles_switch_start;
@@ -226,6 +233,7 @@ static void menu_tiles_copy_input(menu_tile_page_t *dst, const menu_tile_page_t 
 {
    dst->selected = src->selected;
    dst->hover = src->hover;
+   memcpy(dst->feedback, src->feedback, sizeof(dst->feedback));
    dst->mouse_x = src->mouse_x;
    dst->mouse_y = src->mouse_y;
 }
@@ -283,6 +291,8 @@ static void menu_tiles_release_page(void)
    tiles_initialized = false;
    tiles_column_offset = 0;
    tiles.available = tiles.grid = false;
+   memset(tiles.feedback, 0, sizeof(tiles.feedback));
+   tiles_feedback_time = 0;
    tiles.sort.open = false;
    tiles_press = -1;
    tiles_path = 0;
@@ -392,17 +402,58 @@ static int menu_tiles_hit(int x, int y)
    return index < tiles.count ? (int)index : -1;
 }
 
-static int menu_tiles_hover(struct menu_state *st, unsigned dims)
+static void menu_tiles_update_buttons(struct menu_state *st, unsigned dims,
+      const settings_t *settings)
 {
+   static const int hits[TILE_BUTTONS] = {
+      -3, MENU_TILES_SEARCH_BUTTON, MENU_TILES_CLEAR_BUTTON, MENU_TILES_SORT_BUTTON, -2
+   };
    unsigned pos = st->input_state.pointer.pos;
    unsigned pd = st->driver_ctx->set_texture ? disp_get_ptr()->framebuf_dims : dims;
+   bool mouse = st->input_state.pointer.type == MENU_POINTER_MOUSE;
+   bool down = tiles_press < -1 && !(st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED);
+   int hit = -1, step = 0;
+   retro_time_t now = 0;
+   unsigned i;
    tiles.mouse_x = tiles.mouse_y = -1;
-   if (st->input_state.pointer.type != MENU_POINTER_MOUSE
-         || !VIDEO_SCALE_W(pd) || !VIDEO_SCALE_H(pd))
-      return -1;
-   tiles.mouse_x = VIDEO_POS_X(pos)*VIDEO_SCALE_W(dims)/VIDEO_SCALE_W(pd);
-   tiles.mouse_y = VIDEO_POS_Y(pos)*VIDEO_SCALE_H(dims)/VIDEO_SCALE_H(pd);
-   return menu_tiles_hit(tiles.mouse_x, tiles.mouse_y);
+   if ((mouse || down) && VIDEO_SCALE_W(pd) && VIDEO_SCALE_H(pd))
+   {
+      int x = VIDEO_POS_X(pos)*VIDEO_SCALE_W(dims)/VIDEO_SCALE_W(pd);
+      int y = VIDEO_POS_Y(pos)*VIDEO_SCALE_H(dims)/VIDEO_SCALE_H(pd);
+      hit = menu_tiles_hit(x, y);
+      if (mouse)
+      {
+         tiles.mouse_x = x;
+         tiles.mouse_y = y;
+      }
+   }
+   tiles.hover = mouse ? hit : -1;
+   /* Blend from the current level so a quick reversal never jumps.
+    * 100 is the theme hover colour, 200 is a held press. */
+   for (i = 0; i < TILE_BUTTONS; i++)
+   {
+      int level = tiles.feedback[i];
+      int target = tiles.hover == hits[i] || (i == TILE_SORT && tiles.sort.open) ? 100 : 0;
+      if (down && hit == hits[i] && tiles_press == hit)
+         target = 200;
+      if (level == target)
+         continue;
+      if (!step)
+      {
+         step = 200;
+         if (settings->uints.menu_materialui_transition_animation != MATERIALUI_TRANSITION_ANIM_NONE
+               && string_is_equal(st->driver_ctx->ident, "glui"))
+         {
+            retro_time_t elapsed;
+            now = menu_driver_get_current_time();
+            elapsed = now - tiles_feedback_time;
+            step = !tiles_feedback_time ? 16 : (int)MIN(200, MAX(1, elapsed / 1000));
+         }
+      }
+      tiles.feedback[i] = level < target ? MIN(target, level + step*(target == 200 ? 3 : 1))
+                                         : MAX(target, level - step);
+   }
+   tiles_feedback_time = now;
 }
 
 static void menu_tiles_select(size_t index)
@@ -861,7 +912,7 @@ bool menu_tiles_update(unsigned dims, bool blocked)
       if (!changed || restore)
          tiles_return_path = (uintptr_t)path;
       tiles_path = (uintptr_t)path;
-      tiles.hover = menu_tiles_hover(st, dims);
+      menu_tiles_update_buttons(st, dims, settings);
       menu_tiles_publish();
       return false;
    }
@@ -944,7 +995,7 @@ bool menu_tiles_update(unsigned dims, bool blocked)
             tiles.items[i].index = SIZE_MAX;
          }
    }
-   tiles.hover = menu_tiles_hover(st, dims);
+   menu_tiles_update_buttons(st, dims, settings);
    /* Keep outstanding decodes bounded, including video tasks whose
     * transfer remains resident until the first frame is ready. */
    for (i = 0; i < tiles.count; i++)
@@ -1084,7 +1135,7 @@ static const menu_tiles_theme_t menu_tiles_default_theme = {
 };
 
 /* The list button is drawn later in the same render pass. */
-static unsigned tiles_button_bg, tiles_button_fg;
+static unsigned tiles_button_fg;
 /* Render-thread resources for the List overlay later in this frame. */
 static const menu_tiles_theme_t *tiles_theme;
 static const font_data_t *tiles_font;
@@ -1106,11 +1157,30 @@ static void menu_tiles_surface(video_frame_info_t *info, int x, int y,
       menu_tile_rect(info,x,y,w,h,rgb);
 }
 
+static unsigned menu_tiles_button_color(enum menu_tile_button button)
+{
+   unsigned level = tiles_view.feedback[button];
+   unsigned base = button == TILE_BACK ? tiles_theme->header : tiles_theme->button;
+   unsigned end = button == TILE_BACK ? tiles_theme->button : tiles_theme->button_hover;
+   unsigned shift, rgb = 0;
+   if (!level) return base;
+   if (level == 100) return end;
+   if (level > 100)
+   {
+      base = end;
+      end = tiles_theme->button_icon;
+      level = (level - 100) / 8;
+   }
+   for (shift = 0; shift < 24; shift += 8)
+      rgb |= ((((base >> shift) & 255) * (100-level) +
+               ((end >> shift) & 255) * level + 50) / 100) << shift;
+   return rgb;
+}
+
 static void menu_tiles_draw_search(video_frame_info_t *info, int x, int u)
 {
    uintptr_t icon = tiles_theme->search_icon;
-   unsigned bg = tiles_view.hover == MENU_TILES_SEARCH_BUTTON
-         ? tiles_theme->button_hover : tiles_theme->button;
+   unsigned bg = menu_tiles_button_color(TILE_SEARCH);
    menu_tiles_surface(info,x+2,2,u-4,u-4,u/3,bg);
    if (icon)
       menu_tile_quad(info,x,0,u,u,tiles_button_fg,1.0f,&icon);
@@ -1144,8 +1214,7 @@ static void menu_tiles_draw_button(video_frame_info_t *info)
    if (tiles_view.sort.available)
    {
       uintptr_t sort = tiles_theme->sort_icon[tiles_view.sort.descending];
-      unsigned bg = tiles_view.hover == MENU_TILES_SORT_BUTTON || tiles_view.sort.open
-            ? tiles_theme->button_hover : tiles_theme->button;
+      unsigned bg = menu_tiles_button_color(TILE_SORT);
       menu_tiles_surface(info,x-u+2,y+2,u-4,u-4,u/3,bg);
       if (sort)
          menu_tile_quad(info,x-u+u/4,y+u/4,u/2,u/2,tiles_button_fg,1.0f,&sort);
@@ -1154,7 +1223,7 @@ static void menu_tiles_draw_button(video_frame_info_t *info)
             menu_tile_rect(info,x-u+u/4,y+u/4+i*d,
                   u/2-(tiles_view.sort.descending ? 2-i : i)*u/6,MAX(2,d/2),tiles_button_fg);
    }
-   menu_tiles_surface(info,x+2,y+2,u-4,u-4,u/3,tiles_button_bg);
+   menu_tiles_surface(info,x+2,y+2,u-4,u-4,u/3,menu_tiles_button_color(TILE_VIEW));
    if (view)
       menu_tile_quad(info,x+u/4,y+u/4,u/2,u/2,tiles_button_fg,1.0f,&view);
    else
@@ -1501,7 +1570,6 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
    tiles_font = font;
    tiles_cursor = cursor;
    tiles_cursor_size = cursor_size;
-   tiles_button_bg = tiles_view.hover == -2 ? theme->button_hover : theme->button;
    tiles_button_fg = theme->button_icon;
    if (!tiles_view.grid || tiles_view.dims != info->dims || !font || font->size <= 0
          || !disp_get_ptr()->dispctx)
@@ -1532,8 +1600,8 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
    menu_tiles_viewport(info, true);
    menu_tile_rect(info,0,0,w,h,theme->background);
    menu_tile_rect(info,0,0,w,u,theme->header);
-   if (tiles_view.hover == -3)
-      menu_tile_rect(info,0,0,u,u,theme->button);
+   if (tiles_view.feedback[TILE_BACK])
+      menu_tile_rect(info,0,0,u,u,menu_tiles_button_color(TILE_BACK));
    if (measure)
    {
       strlcpy(title,tiles_view.title,sizeof(title));
@@ -1561,19 +1629,18 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
    {
       uintptr_t back = theme->back_icon;
       menu_tile_quad(info,0,0,u,u,
-            tiles_view.hover == -3 ? theme->button_icon : theme->header_text >> 8,1.0f,&back);
+            tiles_view.feedback[TILE_BACK] >= 50 ? theme->button_icon : theme->header_text >> 8,1.0f,&back);
    }
    else
       gfx_display_draw_text(font,"<",pad,u*7/10,info->dims,
-            tiles_view.hover == -3 ? (theme->button_icon << 8) | 255 : theme->header_text,TEXT_ALIGN_LEFT,
+            tiles_view.feedback[TILE_BACK] >= 50 ? (theme->button_icon << 8) | 255 : theme->header_text,TEXT_ALIGN_LEFT,
             header_scale,false,0.0f,false);
    {
       bool trail = menu_tiles_draw_path(font,info->dims,u*7/10,header_scale,theme->header_text);
       if (tiles_view.search_depth)
       {
          uintptr_t icon = theme->clear_icon;
-         unsigned bg = tiles_view.hover == MENU_TILES_CLEAR_BUTTON
-               ? theme->button_hover : theme->button;
+         unsigned bg = menu_tiles_button_color(TILE_CLEAR);
          menu_tiles_surface(info,u+2,2,u-4,u-4,u/3,bg);
          if (icon)
             menu_tile_quad(info,u+u/6,u/6,u*2/3,u*2/3,tiles_button_fg,1.0f,&icon);
