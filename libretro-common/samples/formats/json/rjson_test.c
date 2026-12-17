@@ -29,6 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <limits.h>
 
 #include <formats/rjson.h>
 #include <formats/rjson_helpers.h>
@@ -449,6 +450,74 @@ static void test_writer_spans(unsigned length, unsigned fail_call, bool escaped)
    rjsonwriter_free(memory); free(input); free(p.bytes);
 }
 
+static void test_writer_inline_source(void)
+{
+   rjsonwriter_t *w = rjsonwriter_open_memory();
+   char source[800];
+   const char *view;
+   int len;
+   bool ok;
+   if (!w) { failures++; return; }
+   memset(source, 'x', sizeof(source));
+   rjsonwriter_raw(w, source, sizeof(source));
+   view = rjsonwriter_get_memory_buffer(w, &len);
+   if (!view || len != sizeof(source)) { failures++; rjsonwriter_free(w); return; }
+   /* The source view still lives in the writer object when output grows
+    * from inline storage. Do not mistake this for an external append. */
+   rjsonwriter_raw(w, view, len);
+   view = rjsonwriter_get_memory_buffer(w, &len);
+   ok = view && len == 2 * sizeof(source)
+      && !memcmp(view, source, sizeof(source))
+      && !memcmp(view + sizeof(source), source, sizeof(source));
+   if (!rjsonwriter_free(w)) ok = false;
+   if (!ok) { printf("[ERROR] inline source across growth\n"); failures++; }
+}
+
+static void test_writer_memory_whitespace(void)
+{
+   rjsonwriter_t *w = rjsonwriter_open_memory();
+   char source[1024];
+   const char *view;
+   int len;
+   bool ok;
+   if (!w) { failures++; return; }
+   memset(source, 'x', sizeof(source));
+   rjsonwriter_set_options(w, RJSONWRITER_OPTION_SKIP_WHITESPACE);
+   rjsonwriter_raw(w, source, sizeof(source));
+   rjsonwriter_raw(w, " ", 1);
+   view = rjsonwriter_get_memory_buffer(w, &len);
+   ok = view && len == sizeof(source) && !memcmp(view, source, sizeof(source));
+   if (!rjsonwriter_free(w)) ok = false;
+   if (!ok) { printf("[ERROR] skipped whitespace at memory boundary\n"); failures++; }
+}
+
+static void test_writer_memory_limits(void)
+{
+   /* The current memory ceiling is 256 MiB, with 512 bytes reserved by
+    * its growth callback. These requests must fail before reading input
+    * or attempting a large allocation; NULL makes that observable. */
+   static const int lengths[] = { INT_MAX, 256 * 1024 * 1024 + 1,
+      256 * 1024 * 1024 - 511, 256 * 1024 * 1024 - 517 };
+   size_t i;
+   for (i = 0; i < sizeof(lengths) / sizeof(lengths[0]); i++)
+   {
+      rjsonwriter_t *w = rjsonwriter_open_memory();
+      int prefix = i == 3 ? 6 : 0;
+      bool ok;
+      if (!w) { failures++; return; }
+      if (prefix) rjsonwriter_raw(w, "prefix", prefix);
+      rjsonwriter_raw(w, NULL, lengths[i]);
+      ok = !strcmp(rjsonwriter_get_error(w), "output buffer too large")
+         && rjsonwriter_count_memory_buffer(w) == prefix
+         && !rjsonwriter_get_memory_buffer(w, NULL);
+      rjsonwriter_raw(w, "after", 5);
+      if (rjsonwriter_count_memory_buffer(w) != prefix) ok = false;
+      if (rjsonwriter_free(w)) ok = false;
+      if (!ok) { printf("[ERROR] memory limit case %u\n", (unsigned)i); failures++; }
+   }
+   if (!failures) printf("[SUCCESS] oversized memory appends rejected before input reads\n");
+}
+
 int main(void)
 {
    failures += rjson_span_test();
@@ -460,6 +529,9 @@ int main(void)
    test_writer_negative_len();
    test_open_user_tiny_block();
    test_writer_take();
+   test_writer_inline_source();
+   test_writer_memory_whitespace();
+   test_writer_memory_limits();
    test_writer_spans(1023, 0, false); test_writer_spans(1024, 0, false);
    test_writer_spans(1025, 0, false); test_writer_spans(8193, 0, false);
    test_writer_spans(8193, 0, true);

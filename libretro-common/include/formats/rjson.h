@@ -263,7 +263,8 @@ bool rjsonwriter_flush(rjsonwriter_t *writer);
  * buffer exceeding the memory-writer limit. */
 const char *rjsonwriter_get_error(rjsonwriter_t *writer);
 
-/* Used by the inline functions below to append raw data */
+/* Used by the inline functions below to append raw data. Memory writers
+ * reject requests exceeding their output limit before reading the span. */
 void rjsonwriter_raw(rjsonwriter_t *writer, const char *buf, int len);
 void rjsonwriter_rawf(rjsonwriter_t *writer, const char *fmt, ...);
 

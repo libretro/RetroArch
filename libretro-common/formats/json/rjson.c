@@ -833,8 +833,8 @@ static int _rjsonwriter_memory_io(const void* buf, int len, void *user)
     * past the existing allocation on a post-overflow buffer that
     * hadn't been grown.  Do the arithmetic in size_t and cap at
     * _RJSON_MAX_SIZE (which also fits comfortably in int). */
-   if (len < 0 || (size_t)writer->buf_num > _RJSON_MAX_SIZE - append_len
-                                           - 512)
+   if (len < 0 || append_len > _RJSON_MAX_SIZE - 512
+         || (size_t)writer->buf_num > _RJSON_MAX_SIZE - 512 - append_len)
    {
       if (!writer->error_text)
          writer->error_text = "output buffer too large";
@@ -960,6 +960,24 @@ void rjsonwriter_raw(rjsonwriter_t *writer, const char *buf, int len)
     * past the existing buffer below. */
    if (len <= 0 || writer->error_text)
       return;
+   if (writer->buf_is_output)
+   {
+      if ((size_t)len > _RJSON_MAX_SIZE - (size_t)writer->buf_num)
+      {
+         writer->error_text = "output buffer too large";
+         return;
+      }
+      if (len > 1 && len > writer->buf_cap - writer->buf_num
+            && (uintptr_t)buf - (uintptr_t)writer->buf >= (size_t)writer->buf_cap)
+      {
+         /* Append external input in one growth/copy instead of first
+          * filling the old stage and moving that partial output. Keep
+          * the existing path for a view into our own allocation. */
+         if (writer->io(buf, len, writer->user_data) != len && !writer->error_text)
+            writer->error_text = "output error";
+         return;
+      }
+   }
    if (!writer->buf_is_output && len >= writer->buf_cap)
    {
       /* The sink borrows this span only for its synchronous call.
@@ -991,7 +1009,7 @@ void rjsonwriter_raw(rjsonwriter_t *writer, const char *buf, int len)
          return;
       len -= add;
       buf += add;
-      if (writer->buf_num + len <= writer->buf_cap)
+      if ((size_t)writer->buf_num + (size_t)len <= (size_t)writer->buf_cap)
       {
          memcpy(writer->buf + writer->buf_num, buf, len);
          writer->buf_num += len;
