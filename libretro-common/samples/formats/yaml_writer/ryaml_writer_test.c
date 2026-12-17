@@ -477,6 +477,40 @@ static void callback_spans(size_t length, unsigned fail_call)
    ryaml_writer_free(memory); free(input); free(p.bytes);
 }
 
+/* Cross both the inline stack boundary and the first heap growth.
+ * A sibling at each level checks that the saved counts survived. */
+static void nested_flow(unsigned depth)
+{
+   char bytes[256], expected[256];
+   struct yaml_output_probe p;
+   ryaml_writer_t *w;
+   unsigned i;
+   size_t n = 0;
+   memset(&p, 0, sizeof(p));
+   p.bytes = bytes;
+   p.capacity = sizeof(bytes);
+   w = ryaml_writer_new(yaml_probe_output, &p);
+   CHECK(w, "nested writer opened");
+   if (!w) return;
+   for (i = 0; i < depth; i++)
+   {
+      ryaml_writer_begin_seq(w, 1);
+      expected[n++] = '[';
+   }
+   S(w, "x");
+   expected[n++] = 'x';
+   for (i = 0; i < depth; i++)
+   {
+      S(w, "y");
+      ryaml_writer_end_seq(w);
+      memcpy(expected + n, ", y]", 4);
+      n += 4;
+   }
+   expected[n++] = '\n';
+   CHECK(ryaml_writer_free(w), "nested writer closed");
+   CHECK(p.used == n && !memcmp(bytes, expected, n), "nested flow bytes");
+}
+
 static void callback_invalid_document(void)
 {
    struct yaml_output_probe p;
@@ -498,6 +532,9 @@ int main(void)
    callback_spans(4095, 0); callback_spans(4096, 0);
    callback_spans(4097, 0); callback_spans(8193, 0);
    callback_spans(8193, 1); callback_spans(8193, 2); callback_spans(8193, 3);
+   nested_flow(16);
+   nested_flow(17);
+   nested_flow(33);
    callback_invalid_document();
    printf(fails ? "ryaml_writer: %d FAILED\n" : "ryaml_writer: ok\n", fails);
    return fails ? 1 : 0;
