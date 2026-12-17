@@ -5335,7 +5335,7 @@ struct rh264_video
    struct rh264_video *plane_dec[3];
    rh264_pps **plane_pps;       /* PPSs referenced by separate-plane slices */
    unsigned plane_ready, plane_seen;
-   unsigned plane_params_valid; /* components configured since the last SPS/PPS */
+   unsigned plane_params_valid; /* components whose derived parameters are current */
    rh264_pic_ctx  ctx[RH264_MAX_CTX];
    rh264_pic_ctx *cur;          /* the picture being decoded */
    int            nctx;         /* contexts in rotation, 1..RH264_MAX_CTX */
@@ -6235,9 +6235,9 @@ static void rh264_video_take_ps(rh264_video *v, const uint8_t *nal, size_t len)
    type = nal[0] & 0x1f;
    rbsp = rh264_read_rbsp(v, nal + 1, len - 1, &rl);
    if (!rbsp) return;
-   v->plane_params_valid = 0;
    if (type == 7)
    {
+      v->plane_params_valid = 0;
       if (rh264_parse_sps(rbsp, rl, &v->sps))
       {
          v->have_sps = 1;
@@ -6260,6 +6260,16 @@ static void rh264_video_take_ps(rh264_video *v, const uint8_t *nal, size_t len)
             if (!v->plane_pps) return;
             if (!v->plane_pps[id])
                v->plane_pps[id] = (rh264_pps*)malloc(sizeof(v->pps));
+            else
+            {
+               int k;
+               if (!memcmp(v->plane_pps[id], &v->pps, sizeof(v->pps)))
+                  return;
+               for (k = 0; k < 3; k++)
+                  if ((v->plane_params_valid & (1u << k)) &&
+                      v->plane_dec[k]->pps.pps_id == v->pps.pps_id)
+                     v->plane_params_valid &= ~(1u << k);
+            }
             if (v->plane_pps[id]) *v->plane_pps[id] = v->pps;
          }
       }
