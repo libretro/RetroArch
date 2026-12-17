@@ -2022,15 +2022,15 @@ static unsigned scan_readers_wanted(void)
    return n;
 }
 
-static bool task_database_opens_archive(manual_scan_handle_t *_db,
-      database_state_handle_t *db_state, size_t i, const char *name);
+static bool task_database_opens_archive_ext(manual_scan_handle_t *_db,
+      database_state_handle_t *db_state, size_t i, const char *ext);
 
 /* The cores claiming database @i open zip. */
 static bool scan_readers_opens_zip(manual_scan_handle_t *manual_scan,
       size_t i)
 {
-   return task_database_opens_archive(manual_scan, &manual_scan->state,
-         i, "x.zip");
+   return task_database_opens_archive_ext(manual_scan, &manual_scan->state,
+         i, "zip");
 }
 
 /* Some database opens zip and none of those may match a set by its
@@ -3280,16 +3280,14 @@ static enum scan_verdict task_database_pass_begin(
    return SCAN_VERDICT_CONTINUE;
 }
 
-/* The cores claiming database @i open @name's archive type: its own
- * extension passes the gate the member and whole passes ask. */
-static bool task_database_opens_archive(manual_scan_handle_t *_db,
-      database_state_handle_t *db_state, size_t i, const char *name)
+/* The cores claiming database @i open archives of type @ext. */
+static bool task_database_opens_archive_ext(manual_scan_handle_t *_db,
+      database_state_handle_t *db_state, size_t i, const char *ext)
 {
    if (_db->flags & DB_HANDLE_FLAG_SCAN_WITHOUT_CORE_MATCH)
       return true;
-   return string_list_find_elem(db_state->claim_exts[i],
-            path_get_extension(name))
-      && !(db_state->flags[i] & DB_STATE_FLAG_ARCHIVE_MEMBER);
+   return !(db_state->flags[i] & DB_STATE_FLAG_ARCHIVE_MEMBER)
+      && string_list_find_elem(db_state->claim_exts[i], ext);
 }
 
 /* Every member is looked up when the scan looks inside archives, as
@@ -3569,40 +3567,38 @@ static enum scan_verdict task_database_both_pass(
    return SCAN_VERDICT_CONTINUE;
 }
 
-/* The archive is read whole only for a database whose cores open its
- * type: no other is asked about its own CRC. */
-static bool task_database_whole_wanted(manual_scan_handle_t *_db,
-      database_state_handle_t *db_state, const char *name)
+/* Choose the fingerprint or size pass in one walk of the databases.
+ * After finding a size candidate only a possible fingerprint hit can
+ * change the decision. An unchecked index may still hold one. */
+static bool task_database_archive_wanted(manual_scan_handle_t *_db,
+      database_state_handle_t *db_state, const char *name,
+      enum db_crc_pass *pass)
 {
    size_t n = db_state->list->size;
    size_t i;
+   const char *ext = path_get_extension(name);
+   bool check_fp = db_state->crc_pass == DB_CRC_PASS_MEMBER
+         && db_state->members && db_state->members->set_fp;
+   bool found = false;
 
    if (   (_db->flags & DB_HANDLE_FLAG_USE_FIRST_MATCH_ONLY)
        && n && (db_state->flags[0] & DB_STATE_FLAG_MATCHED))
       n = 1;
    for (i = 0; i < n; i++)
-      if (task_database_opens_archive(_db, db_state, i, name))
-         return true;
-   return false;
-}
-
-/* A database whose cores open the archive's type may match it by its
- * fingerprint: its index is not asked for yet, or holds some. */
-static bool task_database_setfp_wanted(manual_scan_handle_t *_db,
-      database_state_handle_t *db_state, const char *name)
-{
-   size_t n = db_state->list->size;
-   size_t i;
-
-   if (   (_db->flags & DB_HANDLE_FLAG_USE_FIRST_MATCH_ONLY)
-       && n && (db_state->flags[0] & DB_STATE_FLAG_MATCHED))
-      n = 1;
-   for (i = 0; i < n; i++)
-      if (   task_database_opens_archive(_db, db_state, i, name)
-          && (   !(db_state->flags[i] & DB_STATE_FLAG_SETFP_CHECKED)
-              || db_state->setfp_index[i]))
-         return true;
-   return false;
+   {
+      bool may_match = check_fp
+            && (   !(db_state->flags[i] & DB_STATE_FLAG_SETFP_CHECKED)
+                || db_state->setfp_index[i]);
+      if (found && !may_match)
+         continue;
+      if (!task_database_opens_archive_ext(_db, db_state, i, ext))
+         continue;
+      *pass = may_match ? DB_CRC_PASS_SETFP : DB_CRC_PASS_SIZE;
+      found = true;
+      if (may_match || !check_fp)
+         break;
+   }
+   return found;
 }
 
 /* One database's fingerprint lookup, where its cores open the
@@ -3623,7 +3619,8 @@ static enum scan_verdict task_database_iterate_setfp(
    uint64_t                   size;
    size_t                     j, k, sized;
 
-   if (!task_database_opens_archive(_db, db_state, i, name))
+   if (!task_database_opens_archive_ext(_db, db_state, i,
+            path_get_extension(name)))
       return database_info_list_iterate_next(db_state);
    if (!(db_state->flags[i] & DB_STATE_FLAG_SETFP_CHECKED))
    {
@@ -3686,7 +3683,8 @@ static enum scan_verdict task_database_iterate_size(
    size_t   i    = db_state->list_index;
    uint64_t size = db_state->members ? db_state->members->file_size : 0;
 
-   if (!task_database_opens_archive(_db, db_state, i, name))
+   if (!task_database_opens_archive_ext(_db, db_state, i,
+            path_get_extension(name)))
       return database_info_list_iterate_next(db_state);
    if (   !(db_state->flags[i] & DB_STATE_FLAG_SIZE_CHECKED)
        && !task_database_fill_db_min_max(db_state, NULL))
@@ -3719,16 +3717,14 @@ static enum scan_verdict task_database_archive_next(
 {
    size_t first;
 
-   if (   db_state->crc_pass == DB_CRC_PASS_MEMBER
-       && !db_state->member_hit
-       && db_state->members && db_state->members->set_fp
-       && task_database_setfp_wanted(_db, db_state, name))
-      return task_database_pass_begin(db_state, DB_CRC_PASS_SETFP);
    if (   (   db_state->crc_pass == DB_CRC_PASS_MEMBER
            || db_state->crc_pass == DB_CRC_PASS_SETFP)
-       && !db_state->member_hit
-       && task_database_whole_wanted(_db, db_state, name))
-      return task_database_pass_begin(db_state, DB_CRC_PASS_SIZE);
+       && !db_state->member_hit)
+   {
+      enum db_crc_pass pass;
+      if (task_database_archive_wanted(_db, db_state, name, &pass))
+         return task_database_pass_begin(db_state, pass);
+   }
    /* No database holds it by its size: its first member's CRC alone. */
    if (   db_state->crc_pass == DB_CRC_PASS_SIZE
        && db_state->members && db_state->members->count > 1
@@ -3744,8 +3740,8 @@ static enum scan_verdict task_database_archive_next(
    if (   db_state->crc_pass == DB_CRC_PASS_EVERY
        && task_database_every_one(db_state->members, &first)
        && db_state->members->list[first].hit_arc
-       && task_database_opens_archive(_db, db_state,
-            db_state->members->list[first].hit_db, name))
+       && task_database_opens_archive_ext(_db, db_state,
+            db_state->members->list[first].hit_db, path_get_extension(name)))
    {
       scan_member_t *mb = &db_state->members->list[first];
 
