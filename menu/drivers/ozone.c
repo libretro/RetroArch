@@ -7026,6 +7026,16 @@ static uint64_t ozone_cover_ticker_index(ozone_cover_t *cover,
    return index > delay ? index - delay : 0;
 }
 
+static size_t ozone_cover_selection(const ozone_handle_t *ozone, const file_list_t *list)
+{
+   if ((ozone->flags & OZONE_FLAG_CURSOR_MODE)
+         && ozone->pointer.type == MENU_POINTER_MOUSE
+         && !(ozone->flags2 & OZONE_FLAG2_POINTER_IN_SIDEBAR)
+         && ozone->pointer_entries_selection < list->size)
+      return ozone->pointer_entries_selection;
+   return ozone->selection;
+}
+
 static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
       const uintptr_t *icons_tex, gfx_display_t *p_disp,
       gfx_animation_t *p_anim, const video_frame_info_t *video_info,
@@ -7042,7 +7052,7 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
          + ozone->dimensions.entry_padding_vertical + ozone->dimensions.spacer_1px;
    int bottom = VIDEO_SCALE_H(video_dims) - ozone->dimensions.footer_height;
    int box_width = VIDEO_PX(120 * ozone->last_scale_factor);
-   size_t selection = ozone->selection;
+   size_t selection = ozone_cover_selection(ozone, list);
    bool in_sidebar = (ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR) != 0;
    bool list_focused = !in_sidebar && !ozone->more_open
          && !menu_input_dialog_get_display_kb() && !video_info->menu.msgbox
@@ -7055,11 +7065,6 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
       box_width = width / 3;
    alpha *= ozone->animations.alpha;
    color = COLOR_TEXT_ALPHA(ozone->theme->text_rgba, (unsigned)(alpha * 255));
-   if ((ozone->flags & OZONE_FLAG_CURSOR_MODE)
-         && ozone->pointer.type == MENU_POINTER_MOUSE
-         && !(ozone->flags2 & OZONE_FLAG2_POINTER_IN_SIDEBAR)
-         && ozone->pointer_entries_selection < list->size)
-      selection = ozone->pointer_entries_selection;
 
    for (i = ozone->cover_first; i < ozone->cover_end && i < list->size; i++)
    {
@@ -12993,6 +12998,7 @@ static void ozone_update_covers(ozone_handle_t *ozone,
       file_list_t *list, struct menu_state *menu_st, settings_t *settings)
 {
    size_t i;
+   size_t selection;
    bool refresh;
    bool requests_cancelled = false;
    size_t first = 0, end = 0;
@@ -13053,13 +13059,14 @@ static void ozone_update_covers(ozone_handle_t *ozone,
    default_name   = playlist_get_default_core_name(playlist);
    anim           = anim_get_ptr();
    frame_time     = menu_driver_get_current_time();
+   selection      = ozone_cover_selection(ozone, list);
    for (i = first; i < end; i++)
    {
       ozone_node_t *node = (ozone_node_t*)list->list[i].userdata;
       const struct playlist_entry *entry = NULL;
       bool show_sublabel = ozone->cover_sublabels
             && (!settings->bools.menu_show_sublabels_current_selection_only
-                  || (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR) && i == menu_st->selection_ptr));
+                  || (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR) && i == selection));
       if (!node)
          continue;
       if (node->cover && refresh)
