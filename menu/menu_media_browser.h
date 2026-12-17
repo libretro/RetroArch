@@ -19,6 +19,7 @@ bool menu_tiles_update(unsigned dims, bool blocked);
 bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
       uintptr_t cursor, float cursor_size, const menu_tiles_theme_t *theme);
 void menu_tiles_button(video_frame_info_t *info);
+void menu_tiles_draw_transition(video_frame_info_t *info, unsigned background);
 bool menu_tiles_action(enum menu_action action);
 bool menu_tiles_activation_visible(size_t index, bool list_visible);
 bool menu_tiles_scroll(int rows);

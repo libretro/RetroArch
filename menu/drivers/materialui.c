@@ -10462,6 +10462,8 @@ draw_viewer:
    font_flush(VIDEO_SCALE_PACK(video_width,
          video_height), &mui->font_data.hint);
 
+   menu_tiles_draw_transition(video_info, mui->tile_theme.background);
+
    /* Handle onscreen keyboard */
    if (menu_input_dialog_get_display_kb())
    {

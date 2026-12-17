@@ -1,6 +1,7 @@
 /* One active browser. The render thread only reads the published page,
  * never the directory list, which can be replaced during navigation. */
 #define MENU_TILES_MAX 32
+#define MENU_TILES_FADE_US 150000
 typedef struct menu_tile
 {
    char name[256];
@@ -18,6 +19,7 @@ typedef struct menu_tile_page
    size_t start, total, selected;
    int hover;
    int mouse_x, mouse_y;
+   float switch_alpha;
    bool available, grid, stacked;
 } menu_tile_page_t;
 
@@ -32,6 +34,8 @@ static bool tiles_initialized, tiles_in_archive;
 static int tiles_press = -1, tiles_y;
 static uintptr_t tiles_path;
 static uintptr_t tiles_return_path;
+static retro_time_t tiles_switch_start;
+static uintptr_t tiles_switch_path;
 static size_t tiles_first_row;
 static size_t tiles_column_offset;
 
@@ -87,6 +91,7 @@ static void menu_tiles_publish(void)
          tiles_pending.hover = tiles.hover;
          tiles_pending.dims = tiles.dims;
       }
+      tiles_pending.switch_alpha = tiles.switch_alpha;
       retro_atomic_store_release_int(&tiles_active, tiles.available);
       retro_atomic_store_release_int(&tiles_lock, 0);
    }
@@ -111,6 +116,7 @@ static void menu_tiles_release_page(void)
 
 void menu_tiles_reset(void)
 {
+   tiles_switch_start = 0;
    memset(tiles_history, 0, sizeof(tiles_history));
    menu_tiles_release_page();
 }
@@ -245,6 +251,12 @@ bool menu_tiles_action(enum menu_action action)
             settings->uints.menu_file_browser_view == MENU_FILE_BROWSER_VIEW_TILES
             ? MENU_FILE_BROWSER_VIEW_LIST : MENU_FILE_BROWSER_VIEW_TILES;
       settings->flags |= SETTINGS_FLG_MODIFIED;
+      if (settings->uints.menu_materialui_transition_animation != MATERIALUI_TRANSITION_ANIM_NONE
+            && string_is_equal(st->driver_ctx->ident, "glui"))
+      {
+         tiles_switch_start = menu_driver_get_current_time();
+         tiles_switch_path = (uintptr_t)path;
+      }
       tiles_press = -1;
       return true;
    }
@@ -345,6 +357,7 @@ bool menu_tiles_update(unsigned dims, bool blocked)
    bool changed, restore, resized;
    if (blocked || w < 160 || h < 120 || !menu_tiles_context(&list, &path))
    {
+      tiles_switch_start = 0;
       if (tiles.available)
       {
          /* Release preview textures during fullscreen playback, but keep
@@ -359,6 +372,19 @@ bool menu_tiles_update(unsigned dims, bool blocked)
       if (!blocked)
          tiles_return_path = 0;
       return false;
+   }
+   /* Fade in the new layout without keeping the outgoing page alive. */
+   tiles.switch_alpha = 0.0f;
+   if (tiles_switch_start)
+   {
+      retro_time_t elapsed = menu_driver_get_current_time() - tiles_switch_start;
+      if (elapsed < 0 || elapsed >= MENU_TILES_FADE_US || tiles_switch_path != (uintptr_t)path)
+         tiles_switch_start = 0;
+      else
+      {
+         float remaining = 1.0f - (float)elapsed / MENU_TILES_FADE_US;
+         tiles.switch_alpha = 0.8f * remaining * remaining;
+      }
    }
    restore = tiles_return_path == (uintptr_t)path
          && dims == tiles.dims && tiles.total == list->size;
@@ -529,7 +555,7 @@ bool menu_tiles_update(unsigned dims, bool blocked)
 }
 
 static void menu_tile_quad(video_frame_info_t *info, int x, int y, int w, int h,
-      unsigned rgb, uintptr_t *texture)
+      unsigned rgb, float alpha, uintptr_t *texture)
 {
    float color[16];
    int i;
@@ -538,7 +564,7 @@ static void menu_tile_quad(video_frame_info_t *info, int x, int y, int w, int h,
       color[i]   = (rgb >> 16) / 255.0f;
       color[i+1] = ((rgb >> 8) & 255) / 255.0f;
       color[i+2] = (rgb & 255) / 255.0f;
-      color[i+3] = 1.0f;
+      color[i+3] = alpha;
    }
    gfx_display_draw_quad(disp_get_ptr(), info->userdata, info->dims,
          x, y, VIDEO_SCALE_PACK(w,h), info->dims, color, texture);
@@ -546,7 +572,15 @@ static void menu_tile_quad(video_frame_info_t *info, int x, int y, int w, int h,
 
 static void menu_tile_rect(video_frame_info_t *info, int x, int y, int w, int h, unsigned rgb)
 {
-   menu_tile_quad(info,x,y,w,h,rgb,NULL);
+   menu_tile_quad(info,x,y,w,h,rgb,1.0f,NULL);
+}
+
+void menu_tiles_draw_transition(video_frame_info_t *info, unsigned background)
+{
+   if (tiles_view.available && tiles_view.switch_alpha > 0.0f
+         && tiles_view.dims == info->dims)
+      menu_tile_quad(info,0,0,VIDEO_SCALE_W(info->dims),VIDEO_SCALE_H(info->dims),
+            background,tiles_view.switch_alpha,NULL);
 }
 
 static void menu_tiles_viewport(video_frame_info_t *info, bool begin)
@@ -736,6 +770,7 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
          tiles_view.hover = tiles_pending.hover;
          tiles_view.dims = tiles_pending.dims;
       }
+      tiles_view.switch_alpha = tiles_pending.switch_alpha;
       retro_atomic_store_release_int(&tiles_lock, 0);
    }
    if (!theme)
@@ -827,7 +862,7 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
          unsigned rgb = tile->parent ? theme->accent :
                tile->folder ? icons->folder : tile->archive ? icons->archive :
                tile->music ? icons->music : tile->image ? icons->image : icons->file;
-         menu_tile_quad(info,x,top,size,size,rgb,&texture);
+         menu_tile_quad(info,x,top,size,size,rgb,1.0f,&texture);
       }
       else if (tile->parent)
       {
@@ -946,6 +981,7 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
       int offset = (int)((uint64_t)(h-u-height) * (tiles_view.start/tiles_view.columns) / last);
       menu_tile_rect(info,w-3,u+offset,3,height,theme->scrollbar);
    }
+   menu_tiles_draw_transition(info,theme->background);
    menu_tiles_draw_button(info);
    /* Grid mode bypasses the driver's normal cursor pass. Use the same
     * coordinates as hit testing, above the header and view switch. */
