@@ -10,7 +10,7 @@ WINE     := $(shell command -v wine 2>/dev/null)
 SOURCES := \
 	xaudio_lend_test.c \
 	stubs.c \
-	$(RARCH_DIR)/audio/drivers/xaudio.c \
+	driver.c \
 	$(RARCH_DIR)/audio/common/mmdevice_common.c \
 	$(LIBRETRO_COMM_DIR)/rthreads/rthreads.c \
 	$(LIBRETRO_COMM_DIR)/rthreads/retro_eventcount.c \
@@ -35,7 +35,7 @@ all check:
 else
 all: $(TARGET)
 
-$(TARGET): $(SOURCES)
+$(TARGET): $(SOURCES) $(RARCH_DIR)/audio/drivers/xaudio.c
 	$(MINGW_CC) $(CFLAGS) -o $@ $(SOURCES) $(LIBS)
 
 check: all

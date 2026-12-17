@@ -28,6 +28,7 @@
 #include "audio/audio_driver.h"
 
 extern audio_driver_t audio_xa;
+extern void fail_nth_submit(unsigned n);
 
 static unsigned failures = 0;
 
@@ -254,6 +255,37 @@ int main(void)
       d->free(xa);
    }
    check(i == 8, "eight streams reopen and close immediately");
+   xa = d->init(NULL, RATE, 33, &new_rate);
+   if (!xa)
+      return 1;
+   {
+      size_t slot = d->buffer_size(xa) / 16;
+      void *region = NULL;
+      size_t got;
+      check(d->write(xa, block, 4) == 4, "stage a frame before a failed submit");
+      fail_nth_submit(1);
+      check(d->write(xa, block, slot - 4) == -1, "first submit failure accepts no new bytes");
+      check(d->write_avail(xa) == total - 4, "the previously staged frame survives failure");
+      got = d->write_begin(xa, 2 * slot - 4, &region);
+      if (region && got == 2 * slot - 4)
+      {
+         memset(region, 0, got);
+         fail_nth_submit(2);
+         check(d->write_end(xa, got) == (ssize_t)(slot - 4),
+               "a failed lend reports just the newly submitted prefix");
+      }
+      else
+      {
+         check(false, "obtain the two-slot retry lend");
+         if (region)
+            d->write_end(xa, 0);
+      }
+      fail_nth_submit(2);
+      check(d->write(xa, block, 2 * slot) == (ssize_t)slot,
+            "a staged write reports its prefix on a later submit failure");
+      check(d->write(xa, block, slot) == (ssize_t)slot, "retry the unsubmitted slot");
+   }
+   d->free(xa);
    {
       struct string_list *devices = d->device_list_new(NULL);
       if (devices && devices->size)

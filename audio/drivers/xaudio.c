@@ -649,9 +649,14 @@ static ssize_t xa_write_end(void *data, size_t len)
    {
       size_t need = MIN(len - done, handle->bufsize - handle->bufptr);
       handle->bufptr += (unsigned)need;
-      done           += need;
       if (handle->bufptr == handle->bufsize && !xa_submit(handle))
-         return -1;
+      {
+         /* Keep bytes staged by an earlier call. The caller still owns
+          * this slot's new bytes and can retry from the returned count. */
+         handle->bufptr -= (unsigned)need;
+         return done ? (ssize_t)done : -1;
+      }
+      done += need;
    }
    return (ssize_t)done;
 }
@@ -765,10 +770,6 @@ static ssize_t xa_write(void *data, const void *s, size_t len)
    size_t done = 0;
    bool nonblock = (xa->flags & XA2_FLAG_NONBLOCK) != 0;
 
-   /* Only a failed submission leaves a full slot at the write head. */
-   if (len && xa->xa->bufptr == xa->xa->bufsize && !xa_submit(xa->xa))
-      return -1;
-
    if (nonblock)
    {
       size_t avail = xaudio2_write_available(xa->xa);
@@ -780,6 +781,7 @@ static ssize_t xa_write(void *data, const void *s, size_t len)
    while (done < len)
    {
       void *region;
+      ssize_t written;
       size_t span = xa_write_begin(xa, len - done, &region);
       if (!span)
       {
@@ -788,9 +790,12 @@ static ssize_t xa_write(void *data, const void *s, size_t len)
          continue;
       }
       memcpy(region, (const uint8_t*)s + done, span);
-      if (xa_write_end(xa, span) < 0)
-         return -1;
-      done += span;
+      written = xa_write_end(xa, span);
+      if (written < 0)
+         return done ? (ssize_t)done : written;
+      done += (size_t)written;
+      if ((size_t)written < span)
+         break;
    }
    return (ssize_t)done;
 }
