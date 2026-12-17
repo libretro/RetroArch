@@ -1483,20 +1483,14 @@ static void task_database_sort_crcs(uint32_t *crcs, size_t n)
  * big-endian bytes, so that any packing of the same ROMs gives the
  * same value.  Empty members and cue or gdi sheets are left out; a
  * member left in that stores no CRC means there is none. */
-static uint32_t task_database_members_fp(const scan_members_t *m)
+static uint32_t task_database_members_fp(const scan_members_t *m,
+      uint32_t *crcs)
 {
-   uint32_t  local[64];
    uint32_t  fp   = 0;
-   uint32_t *crcs = local;
    size_t    n    = 0;
    size_t    i;
    bool      sorted = true;
 
-   if (!m->count)
-      return 0;
-   if (   m->count > ARRAY_SIZE(local)
-       && !(crcs = (uint32_t*)malloc(m->count * sizeof(*crcs))))
-      return 0;
    for (i = 0; i < m->count; i++)
    {
       uint32_t crc = m->list[i].crc;
@@ -1533,8 +1527,6 @@ static uint32_t task_database_members_fp(const scan_members_t *m)
       }
       fp = encoding_crc32(0, bytes, used);
    }
-   if (crcs != local)
-      free(crcs);
    return fp;
 }
 
@@ -1712,13 +1704,28 @@ static scan_members_t *task_database_members_read(const char *path)
    }
    if (w)
       file_archive_parse_file_iterate_stop(&w->state);
-   free(w);
    if (!ok)
    {
+      free(w);
       task_database_members_free(m);
       return NULL;
    }
-   m->set_fp = blank ? 0 : task_database_members_fp(m);
+   if (!blank && m->count)
+   {
+      /* The iterator is closed. Reuse its heap block for the CRCs,
+       * releasing it first if the directory needs a larger array. */
+      uint32_t *crcs = (uint32_t*)w;
+      if (m->count > sizeof(*w) / sizeof(*crcs))
+      {
+         free(w);
+         crcs = (uint32_t*)malloc(m->count * sizeof(*crcs));
+      }
+      if (crcs)
+         m->set_fp = task_database_members_fp(m, crcs);
+      free(crcs);
+   }
+   else
+      free(w);
    return m;
 #else
    (void)path;
