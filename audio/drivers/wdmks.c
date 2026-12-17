@@ -1818,10 +1818,7 @@ typedef struct
     * one frame to the receiver and has to go out whole. */
    size_t          ac3_burst_len;
    size_t          ac3_burst_at;
-   /* Where the pin took 32- or 24-in-32-bit integer: the frontend's
-    * float frames are converted here on the way in, the same size. */
-   unsigned char  *cvt;
-   size_t          cvt_size;
+   bool            convert_to_s32; /* float input for a wide integer PCM pin */
    bool            running;
    retro_atomic_int_t dead;   /* an I/O failed; stop writing, still reclaim */
    bool            nonblock;
@@ -2285,6 +2282,12 @@ static size_t wdmks_rt_margin(const wdmks_t *w)
 static void wdmks_rt_resync(wdmks_t *w, ULONG v, bool whole)
 {
    size_t margin = wdmks_rt_margin(w);
+   size_t partial = v % w->frame_bytes;
+
+   /* The register counts bytes. Start the new PCM stream on the next
+    * frame boundary and include the alignment gap in the silence. */
+   if (partial)
+      margin += w->frame_bytes - partial;
 
    if (whole)
    {
@@ -2441,6 +2444,16 @@ static size_t wdmks_rt_free(wdmks_t *w)
    return wdmks_rt_room(w);
 }
 
+static void wdmks_store_pcm(wdmks_t *w, unsigned char *dst,
+      const unsigned char *src, size_t bytes)
+{
+   if (w->convert_to_s32)
+      convert_float_to_s32((int32_t*)dst, (const float*)src,
+            bytes / sizeof(float), w->stream.fmt.bits);
+   else
+      memcpy(dst, src, bytes);
+}
+
 static ssize_t wdmks_rt_write(wdmks_t *w, const unsigned char *src,
       size_t size)
 {
@@ -2481,8 +2494,28 @@ static ssize_t wdmks_rt_write(wdmks_t *w, const unsigned char *src,
          take -= take % w->frame_bytes;
          if (!take)
             break;
-         retro_spsc_write(&w->rt_ring, src + done, take);
-         done += take;
+         if (w->convert_to_s32)
+         {
+            /* Room for the whole frame-aligned take is available. A
+             * physical wrap can split a frame, but never a 32-bit sample.
+             * The refill thread consumes only complete frames. */
+            while (take)
+            {
+               void *dst;
+               size_t n = retro_spsc_write_begin(&w->rt_ring, &dst);
+               if (n > take)
+                  n = take;
+               wdmks_store_pcm(w, (unsigned char*)dst, src + done, n);
+               retro_spsc_write_end(&w->rt_ring, n);
+               done += n;
+               take -= n;
+            }
+         }
+         else
+         {
+            retro_spsc_write(&w->rt_ring, src + done, take);
+            done += take;
+         }
       }
       return (ssize_t)done;
    }
@@ -2531,9 +2564,9 @@ static ssize_t wdmks_rt_write(wdmks_t *w, const unsigned char *src,
       first = w->rt_size - w->rt_write;
       if (first > chunk)
          first = chunk;
-      memcpy(w->rt_buf + w->rt_write, src + done, first);
+      wdmks_store_pcm(w, w->rt_buf + w->rt_write, src + done, first);
       if (chunk > first)
-         memcpy(w->rt_buf, src + done + first, chunk - first);
+         wdmks_store_pcm(w, w->rt_buf, src + done + first, chunk - first);
 
       /* Where the driver said one is needed, the write has to be
        * visible to the hardware before the cursor moves past it. */
@@ -2892,21 +2925,6 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
    if (retro_atomic_load_acquire_int(&w->dead))
       return -1;
 
-   if (w->cvt)
-   {
-      if (size > w->cvt_size)
-      {
-         unsigned char *grow = (unsigned char*)realloc(w->cvt, size);
-         if (!grow)
-            return -1;
-         w->cvt      = grow;
-         w->cvt_size = size;
-      }
-      convert_float_to_s32((int32_t*)w->cvt, (const float*)src,
-            size / sizeof(float), w->stream.fmt.bits);
-      src = w->cvt;
-   }
-
    if (w->stream.looped)
       return wdmks_rt_write(w, src, size);
 
@@ -3024,11 +3042,7 @@ static ssize_t wdmks_write_packets(wdmks_t *w, const unsigned char *src,
       if (!chunk)
          break;
 
-      if (!w->ac3 && w->is_float && !w->stream.fmt.is_float)
-         convert_float_to_s32((int32_t*)p->data, (const float*)(src + done),
-               chunk / sizeof(float), w->stream.fmt.bits);
-      else
-         memcpy(p->data, src + done, chunk);
+      wdmks_store_pcm(w, p->data, src + done, chunk);
       if (!wdmks_packet_submit(w, p, chunk))
          return done ? (ssize_t)done : -1;
 
@@ -3598,7 +3612,6 @@ static void wdmks_free(void *data)
    if (w->ac3)
       rac3_encoder_free(w->ac3);
    free(w->ac3_in);
-   free(w->cvt);
 
    if (w->filter && w->filter != INVALID_HANDLE_VALUE)
       CloseHandle(w->filter);
@@ -3815,21 +3828,9 @@ static void *wdmks_init(const char *device, unsigned rate,
       || w->stream.fmt.container_bits == 32;
    w->frame_bytes = w->stream.fmt.channels
       * (w->stream.fmt.container_bits / 8);
-   if (w->is_float && !w->stream.fmt.is_float)
-   {
-      if (w->stream.looped)
-      {
-         w->cvt_size = (size_t)latency * w->rate / 1000 * w->frame_bytes;
-         if (w->cvt_size < 4096)
-            w->cvt_size = 4096;
-         if (!(w->cvt = (unsigned char*)malloc(w->cvt_size)))
-         {
-            wdmks_free(w);
-            return NULL;
-         }
-      }
+   w->convert_to_s32 = !w->ac3 && w->is_float && !w->stream.fmt.is_float;
+   if (w->convert_to_s32)
       convert_float_to_s32_init_simd();
-   }
    /* The pin's own channel count, except on the bit-stream path, where
     * what the frontend hands over is the encoder's layout and the pin
     * only carries it. */
@@ -3971,7 +3972,7 @@ static size_t wdmks_write_begin(void *data, size_t len, void **region)
     * runs over the span at write_end, and until it has, the loop the
     * hardware is playing would hold float bits; the copy puts only
     * finished samples there. */
-   if (     w && w->stream.looped && !w->ac3 && !w->cvt && w->rt_buf
+   if (     w && w->stream.looped && !w->ac3 && !w->convert_to_s32 && w->rt_buf
          && w->stream.handle != INVALID_HANDLE_VALUE
 #ifdef HAVE_THREADS
          && !w->rt_thread
@@ -4031,7 +4032,7 @@ static ssize_t wdmks_write_end(void *data, size_t len)
       len                -= len % w->frame_bytes;
       if (!len)
          return 0;
-      if (w->is_float && !w->stream.fmt.is_float)
+      if (w->convert_to_s32)
          convert_float_to_s32((int32_t*)span, (const float*)span,
                len / sizeof(float), w->stream.fmt.bits);
       if (!wdmks_packet_submit(w, &w->packets[w->next], len))
@@ -4056,7 +4057,7 @@ static ssize_t wdmks_write_end(void *data, size_t len)
    }
 #ifdef HAVE_THREADS
    len -= len % w->frame_bytes;
-   if (len && w->cvt)
+   if (len && w->convert_to_s32)
       convert_float_to_s32((int32_t*)w->rt_lend, (const float*)w->rt_lend,
             len / sizeof(float), w->stream.fmt.bits);
    retro_spsc_write_end(&w->rt_ring, len);

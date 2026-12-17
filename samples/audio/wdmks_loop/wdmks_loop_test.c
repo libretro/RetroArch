@@ -1071,7 +1071,7 @@ static void run_lend(void)
       for (i = 0; i < 1024; i++)
          flt[i] = (float)((int)(i % 200) - 100) / 128.0f;
       convert_float_to_s32(want, flt, 1024, 24);
-      w.cvt            = (unsigned char*)malloc(16);
+      w.convert_to_s32 = true;
       w.stream.fmt.bits = 24;
       got = wdmks_write_begin(&w, sizeof(flt), &region);
       check(got == sizeof(flt), "an integer pin lends too");
@@ -1080,8 +1080,19 @@ static void run_lend(void)
       wdmks_rt_pump_once(&w);
       check(find_in_loop(&w, (const unsigned char*)want, sizeof(want))
             < w.rt_size, "converted in place to the pin's integers");
-      free(w.cvt);
-      w.cvt = NULL;
+      /* Leave one sample before the physical wrap, splitting a
+       * stereo frame across the two conversion destinations. */
+      retro_spsc_clear(&w.rt_ring);
+      got = retro_spsc_write_begin(&w.rt_ring, &region) - sizeof(float);
+      retro_spsc_write_end(&w.rt_ring, got);
+      retro_spsc_skip(&w.rt_ring, got);
+      w.frame_bytes = 2 * sizeof(float);
+      check(wdmks_write(&w, flt, sizeof(flt)) == sizeof(flt)
+            && retro_spsc_read(&w.rt_ring, tone, sizeof(tone)) == sizeof(tone)
+            && !memcmp(tone, want, sizeof(want)),
+            "ordinary write converts across the refill ring wrap");
+      w.frame_bytes = FRAME;
+      w.convert_to_s32 = false;
    }
 
    w.ac3 = (rac3_encoder_t*)(uintptr_t)1;
@@ -1116,7 +1127,7 @@ static void run_lend(void)
       for (i = 0; i < 256; i++)
          flt[i] = (float)((int)(i % 200) - 100) / 128.0f;
       convert_float_to_s32(want, flt, 256, 24);
-      w.is_float        = true;
+      w.convert_to_s32  = true;
       w.stream.fmt.bits = 24;
       got = wdmks_write_begin(&w, 256 * sizeof(float), &region);
       memcpy(region, flt, got);
@@ -1131,7 +1142,7 @@ static void run_lend(void)
                && !memcmp(pkt[(first + 1) % WDMKS_PACKETS], want + 128, 512),
                "ordinary write converts directly into successive integer packets");
       }
-      w.is_float = false;
+      w.convert_to_s32 = false;
 
       w.packets[w.next].pending = true;
       check(!wdmks_write_begin(&w, 64, &region) && !region,
@@ -1214,11 +1225,31 @@ static void run_lend_loop(void)
    wdmks_write_end(&w, 0);
 
    /* The loop must never hold float the hardware could play */
-   w.cvt = (unsigned char*)malloc(16);
+   w.convert_to_s32 = true;
    check(!wdmks_write_begin(&w, 64, &region) && !region,
          "an integer pin refuses, and keeps the copy");
-   free(w.cvt);
-   w.cvt = NULL;
+   {
+      float input[16];
+      int32_t expected[16];
+      unsigned i;
+      for (i = 0; i < 16; i++)
+         input[i] = ((int)i - 7) / 8.0f;
+      w.stream.fmt.bits = 24;
+      convert_float_to_s32(expected, input, 16, 24);
+      w.frame_bytes = 2 * sizeof(float);
+      wdmks_rt_resync(&w, 1, false);
+      check(w.rt_write == wdmks_rt_margin(&w) + w.frame_bytes
+            && w.rt_written_bytes - w.rt_played_bytes == w.rt_write - 1,
+            "a byte-granular resync leaves the write cursor frame-aligned");
+      w.rt_write = w.rt_size - 2 * FRAME;
+      check(wdmks_write(&w, input, sizeof(input)) == sizeof(input)
+            && !memcmp(w.rt_buf + w.rt_size - 2 * FRAME, expected, 2 * FRAME)
+            && !memcmp(w.rt_buf, (unsigned char*)expected + 2 * FRAME,
+                  sizeof(expected) - 2 * FRAME),
+            "ordinary write converts on both sides of the mapped loop wrap");
+      w.frame_bytes = FRAME;
+   }
+   w.convert_to_s32 = false;
 
    /* Full: room as the copy would see it, none */
    while (wdmks_write(&w, tone, sizeof(tone)) > 0) { }
