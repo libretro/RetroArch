@@ -314,6 +314,14 @@ video_views_layout_t *video_driver_window_layout_lent(
    video_driver_window_layout_screens(f, settings, screens, dims, out);
    return out;
 }
+video_views_layout_t *video_driver_window_layout_lent_caps(
+      const video_windows_frame_t *f,
+      const video_views_layout_settings_t *settings, unsigned w,
+      unsigned screens, unsigned dims, unsigned caps)
+{
+   (void)caps;
+   return video_driver_window_layout_lent(f, settings, w, screens, dims);
+}
 video_views_layout_t *video_driver_window_layout_blank(unsigned w,
       unsigned dims)
 {

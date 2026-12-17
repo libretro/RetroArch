@@ -6699,6 +6699,45 @@ static void test_map_point_cut_nonbinary(void)
    CHECK(pos == VIDEO_POS_PACK(0x7fff, 0x7fff)); /* (9,9) in 10x10 */
 }
 
+/* video_views_stack_members includes stack layers whose root is a
+ * user-placed OVER inset, and omits them when the inset root is left_out. */
+static void test_stack_members_over_root(void)
+{
+   static t_arrange_t a;
+   struct retro_video_views in;
+   struct retro_video_view v[3];
+
+   t_arrange_begin(&a, 3);
+   t_dsl(&in);
+   v[0] = mkview(  0, 0, 100, 100, 0, RETRO_VIDEO_VIEW_EYE_NONE);
+   v[1] = mkview(100, 0, 100, 100, 1, RETRO_VIDEO_VIEW_EYE_NONE);
+   v[2] = mkview(200, 0, 100, 100, 2, RETRO_VIDEO_VIEW_EYE_NONE);
+   in.views     = v;
+   in.num_views = 3;
+   in.num_screens = 3;
+   t_dsl_screens[1].show   = RETRO_VIDEO_SCREEN_SHOW_SHOWN;
+   t_dsl_screens[2].image  = NULL;
+   t_dsl_screens[2].show   = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   t_dsl_screens[2].base   = 1;
+   t_dsl_screens[2].x      = 0.0f;
+   t_dsl_screens[2].y      = 0.0f;
+   t_dsl_screens[2].width  = 1.0f;
+   t_dsl_screens[2].height = 1.0f;
+   CHECK(video_views_validate_map(&in, &a.map, &a.scr));
+   a.map.stack.caps = RETRO_VIDEO_VIEWS_STATUS_BLEND_ALPHA
+      | VIDEO_VIEWS_CAP_UPRIGHT;
+   t_arrange_user(&a, 1, "over:1");
+   t_arrange_run(&a);
+   CHECK((a.map.over & (1u << 1)) != 0);
+   CHECK((a.map.layer & (1u << 2)) != 0);
+   CHECK(a.map.stack.layers[2].root == 1);
+   CHECK(video_views_stack_members(&a.map, 1u << 0) == 0x7u);
+
+   /* When the OVER inset root is left_out, its stack layer is excluded. */
+   a.map.left_out |= 1u << 1;
+   CHECK(video_views_stack_members(&a.map, 1u << 0) == 0x1u);
+}
+
 static void test_arrange_layer_order(void)
 {
    static t_arrange_t a;
@@ -9644,6 +9683,7 @@ int main(void)
    test_stack_wide_stereo();
    test_stack_input();
    test_map_point_cut_nonbinary();
+   test_stack_members_over_root();
    test_arrange_layer_order();
    test_resolve_layer();
    test_arrange_upright();

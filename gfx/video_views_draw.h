@@ -592,7 +592,7 @@ static unsigned VV_FN(views_placed)(const video_views_map_t *map,
    if (!window_screens)
       return placed;
    for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
-      screens |= window_screens[w];
+      screens |= video_views_stack_members(map, window_screens[w]);
    for (i = 0; i < map->num_views; i++)
       if (screens & (1u << map->views[i].screen))
          placed |= 1u << i;
@@ -611,10 +611,13 @@ static unsigned VV_FN(windows_wanted)(const video_views_map_t *map,
    if (!window_screens)
       return 0;
    for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+   {
+      unsigned screens = video_views_stack_members(map, window_screens[w]);
       for (i = 0; i < map->num_views; i++)
          if (     (wanted[w] & (1u << i))
-               && (window_screens[w] & (1u << map->views[i].screen)))
+               && (screens & (1u << map->views[i].screen)))
             found |= 1u << i;
+   }
    return found;
 }
 
@@ -629,7 +632,7 @@ static unsigned VV_FN(images_placed)(const video_views_map_t *map,
    if (!window_screens)
       return placed;
    for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
-      placed |= window_screens[w] & map->image;
+      placed |= video_views_stack_members(map, window_screens[w]) & map->image;
    return placed;
 }
 
@@ -644,7 +647,7 @@ static unsigned VV_FN(windows_images_wanted)(const video_views_map_t *map,
    if (!window_screens)
       return 0;
    for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
-      found |= wanted[w] & window_screens[w];
+      found |= wanted[w] & video_views_stack_members(map, window_screens[w]);
    return found & map->image & ~map->unshaded;
 }
 #endif

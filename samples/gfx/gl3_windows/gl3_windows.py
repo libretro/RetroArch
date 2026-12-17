@@ -27,6 +27,9 @@ with tempfile.TemporaryDirectory(prefix="retroarch-gl3-windows-") as directory:
         span("struct gl3_views_draw\n{", "};"),
         span("#define GL3_WINDOW_EVENTS", "\n"))), encoding="utf-8")
     (temp / "windows.inc").write_text("\n".join(function(name) for name in (
+        "static bool gl3_scrgb_wants_fp16(",
+        "static bool gl3_views_blends_ready(",
+        "static bool gl3_views_has_stack(",
         "static void gl3_window_retire(",
         "static void gl3_windows_retire_all(",
         "static bool gl3_window_ready(",
@@ -42,11 +45,8 @@ with tempfile.TemporaryDirectory(prefix="retroarch-gl3-windows-") as directory:
         "static void gl3_window_ui_draw(",
         "static VIDEO_NOINLINE void gl3_windows_ui(",
         "static void gl3_windows_draw(",
-        "static bool gl3_scrgb_wants_fp16(",
-        "static bool gl3_views_blends_ready(",
         "static void gl3_views_compose_fail(",
         "static bool gl3_views_prepare(",
-        "static bool gl3_views_has_stack(",
         "static void gl3_views_render(")), encoding="utf-8")
     cc = shlex.split(os.environ.get("CC", "cc"))
     exe = temp / ("gl3_windows.exe" if os.name == "nt" or "mingw" in cc[0] else "gl3_windows")

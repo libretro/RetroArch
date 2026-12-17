@@ -6012,7 +6012,6 @@ struct gl2_views_draw
    unsigned images;         /* screens whose image placements are drawn */
    unsigned fills;          /* blank insets filled, bit i placement i */
    unsigned only_placement; /* 0: all; k + 1: only placement k; ~0u: none */
-   bool main_output;
    bool compose_ready;
    bool skip_advance;
 };
@@ -6159,12 +6158,23 @@ static void gl2_views_compose_fail(gl2_t *gl, unsigned dims)
 
 static void gl2_views_compose_reset(gl2_t *gl)
 {
+#ifdef HAVE_VIDEO_WINDOWS
+   unsigned w;
+#endif
    gl->views.compose_failed      = false;
    gl->views.compose_output_dims = 0;
    if (!gl->views.stack_target.made)
       gl->views.stack_target.dims = 0;
    if (!gl->views.member_target.made)
       gl->views.member_target.dims = 0;
+#ifdef HAVE_VIDEO_WINDOWS
+   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+   {
+      gl->windows.win[w].compose_failed       = false;
+      gl->windows.win[w].compose_failed_dims  = 0;
+      gl->windows.win[w].compose_failed_stock = false;
+   }
+#endif
 }
 
 /* What a screen's own preset swaps in for the main one's in gl2_t */
@@ -7465,7 +7475,7 @@ static GL2_NOINLINE void gl2_views_compose(gl2_t *gl,
    bool image                   = (flags & VIDEO_VIEWS_PLACEMENT_IMAGE) != 0;
    bool blank                   = (flags & VIDEO_VIEWS_PLACEMENT_BLANK) != 0;
    bool layer                   = (flags & VIDEO_VIEWS_PLACEMENT_LAYER) != 0;
-   bool member                  = map->stack.count && d->main_output
+   bool member                  = map->stack.count && d->compose_ready
       && (layer || (flags & VIDEO_VIEWS_PLACEMENT_STACK_ROOT));
    unsigned screen              = image ? p->view : map->views[p->view].screen;
    unsigned style               = layer ? VIDEO_VIEWS_PLACEMENT_BLEND(flags)
@@ -7484,7 +7494,7 @@ static GL2_NOINLINE void gl2_views_compose(gl2_t *gl,
       return;
    if (image && !blank && !(d->images & (1u << p->view)))
       return;
-   if (layer && (!d->compose_ready || !member))
+   if (layer && !member)
       return;
 
    gl2_views_gl_rect(dst, d->target_height, vp);
@@ -7823,14 +7833,13 @@ static void *gl2_views_placement_chain(
 }
 
 static bool gl2_views_prepare_compose(gl2_t *gl,
-      const video_frame_info_t *video_info, void *const *chains,
-      const video_views_picks_t *picks, unsigned direct, bool all_areas,
-      unsigned target_dims, bool frame, bool views_stack, bool views_unorm,
-      bool canvas_low_bpc)
+      const video_frame_info_t *video_info, const video_views_layout_t *layout,
+      void *const *chains, const video_views_picks_t *picks, unsigned direct,
+      bool all_areas, unsigned target_dims, bool drop_unused,
+      bool views_stack, bool views_unorm, bool canvas_low_bpc)
 {
    unsigned i;
-   unsigned member_dims               = 0;
-   const video_views_layout_t *layout = &video_info->views_layout;
+   unsigned member_dims = 0;
 
    if (views_stack && canvas_low_bpc)
       return false;
@@ -7841,7 +7850,7 @@ static bool gl2_views_prepare_compose(gl2_t *gl,
                &gl->views.stack_canvas, target_dims))
          return false;
    }
-   else if (frame && gl->views.stack_target.made)
+   else if (drop_unused && gl->views.stack_target.made)
       gl2_vv_target_drop(gl, &gl->views.stack_target,
             &gl->views.stack_canvas);
 
@@ -7875,7 +7884,7 @@ static bool gl2_views_prepare_compose(gl2_t *gl,
                VIDEO_SCALE_MAX(gl->views.member_target.dims, capacity)))
          return false;
    }
-   else if (frame && gl->views.member_target.made)
+   else if (drop_unused && gl->views.member_target.made)
       gl2_vv_target_drop(gl, &gl->views.member_target, &gl->views.member);
 
    return true;
@@ -7938,17 +7947,25 @@ static bool gl2_views_setup(gl2_t *gl, const video_frame_info_t *video_info,
    views_stack = views && gl2_views_blends_ready(gl)
       && video_info->views.stack.count && gl2_views_has_stack(layout);
    views_unorm = views_stack && !*blend && gl->views.backbuffer_low_bpc;
-   if (!gl2_views_prepare_compose(gl, video_info, chains, picks, *direct,
-            all_areas, target_dims, frame != NULL, views_stack, views_unorm,
-            *blend && gl->views.canvas.low_bpc))
    {
-      gl2_views_compose_fail(gl, video_info->dims);
-      if (compose_retry)
-         *compose_retry = true;
-      *blend    = false;
-      *direct   = 0;
-      *fallback = false;
-      return false;
+      bool drop_unused = frame != NULL
+#ifdef HAVE_VIDEO_WINDOWS
+         && !(video_info->windows && video_info->windows->plan.separate_mask
+            && video_info->views.stack.count)
+#endif
+         ;
+      if (!gl2_views_prepare_compose(gl, video_info, layout, chains, picks,
+               *direct, all_areas, target_dims, drop_unused,
+               views_stack, views_unorm, *blend && gl->views.canvas.low_bpc))
+      {
+         gl2_views_compose_fail(gl, video_info->dims);
+         if (compose_retry)
+            *compose_retry = true;
+         *blend    = false;
+         *direct   = 0;
+         *fallback = false;
+         return false;
+      }
    }
    *fallback = video_info->views.num_views ? !views : whole;
    if (*direct && !gl->views.direct_seen)
@@ -7963,8 +7980,17 @@ static bool gl2_views_setup(gl2_t *gl, const video_frame_info_t *video_info,
             "copy.\n");
    }
    /* Kept while a view or a picture draws through a screen's own file */
-   if (!views || (stock && !(drawn & ~*direct) && !imaged))
-      gl2_views_free_copies(gl, ~0u);
+   {
+      bool window_own = false;
+#ifdef HAVE_VIDEO_WINDOWS
+      if (video_info->windows)
+         window_own = (video_views_stack_members(&video_info->views,
+                  video_info->windows->plan.separate_mask)
+            & video_info->views.own) != 0;
+#endif
+      if (!views || (stock && !(drawn & ~*direct) && !imaged && !window_own))
+         gl2_views_free_copies(gl, ~0u);
+   }
    return views;
 }
 
@@ -8155,9 +8181,7 @@ static void gl2_views_render(gl2_t *gl,
    void *image_chains[RETRO_VIDEO_SCREENS_MAX];
    video_views_rect_t image_rects[RETRO_VIDEO_SCREENS_MAX];
    bool main_chained                  = false;
-   bool main_output                   = (canvas == &gl->views.canvas);
-   bool views_stack                   = main_output
-      && gl2_views_blends_ready(gl)
+   bool views_stack                   = gl2_views_blends_ready(gl)
       && video_info->views.stack.count && gl2_views_has_stack(layout);
    bool views_unorm                   = views_stack && !blend
       && gl->views.backbuffer_low_bpc && gl->views.stack_target.made;
@@ -8190,7 +8214,6 @@ static void gl2_views_render(gl2_t *gl,
    d.images         = chained ? 0 : ~0u;
    d.fills          = chained ? 0 : ~0u;
    d.only_placement = 0;
-   d.main_output    = main_output;
    d.compose_ready  = views_stack;
    d.skip_advance   = false;
 
@@ -8206,8 +8229,27 @@ static void gl2_views_render(gl2_t *gl,
    glActiveTexture(GL_TEXTURE0);
 
    if (!chained)
+   {
       gl2_vv_draw_placements(gl, &d, layout, chains,
             blend || !layout->offscreen, target_dims, picks, direct, blend);
+#ifdef HAVE_VIDEO_WINDOWS
+      if (sw && video_info->windows)
+      {
+         unsigned depth    = gl->shader->get_prev_textures(gl->shader_data) + 1;
+         unsigned windowed = video_views_stack_members(&video_info->views,
+               video_info->windows->plan.separate_mask)
+            & ~video_info->views.blank;
+         for (i = 0; i < video_info->views.num_views; i++)
+         {
+            const struct retro_video_view *v = &video_info->views.views[i];
+            if (     !chains[i] && v->screen < RETRO_VIDEO_VIEWS_MAX
+                  && (windowed & (1u << v->screen)))
+               gl2_views_write(gl, i, v, gl2_views_depth(gl, i, depth),
+                     sw, pitch, use_rgba);
+         }
+      }
+#endif
+   }
    else
    {
       unsigned k, vdepth;
@@ -8428,7 +8470,7 @@ static void gl2_views_render(gl2_t *gl,
       /* The screens' own windows' views too, as the frame was not */
       if (sw && video_info->windows)
       {
-         unsigned windowed = video_views_with_insets(&video_info->views,
+         unsigned windowed = video_views_stack_members(&video_info->views,
                video_info->windows->plan.separate_mask)
             & ~video_info->views.blank;
          for (i = 0; i < video_info->views.num_views; i++)
@@ -8896,7 +8938,7 @@ static void gl2_window_request(gl2_t *gl, const video_windows_frame_t *f,
 {
    memset(out, 0, sizeof(*out));
    out->screen     = w;
-   out->screens    = f->window_screens[w] & ~f->core.over;
+   out->screens    = f->window_screens[w] & ~(f->core.over | f->core.layer);
    out->generation = gl->windows.win[w].native.generation;
    out->settings   = f->settings[w];
    out->display    = f->display;
@@ -8955,7 +8997,7 @@ static void gl2_windows_fit_chain(gl2_t *gl,
 static bool gl2_windows_unshaded(const video_frame_info_t *video_info)
 {
    return video_info->windows
-      && (video_views_with_insets(&video_info->views,
+      && (video_views_stack_members(&video_info->views,
                video_info->windows->plan.separate_mask)
          & video_info->views.unshaded) != 0;
 }
@@ -8988,16 +9030,57 @@ static bool gl2_window_draw(gl2_t *gl,
       return false;
    if (screens)
    {
-      layout = video_driver_window_layout_lent(f,
-            &video_info->views_settings, w, f->window_screens[w], dims);
-      blend = layout->offscreen
-         && gl2_vv_target_ensure(gl, &win->canvas_target, &win->canvas,
-               layout->canvas_dims);
-      if (!layout->offscreen)
-         gl2_vv_target_drop(gl, &win->canvas_target, &win->canvas);
-      screens = gl2_vv_pick_chains(gl, &gl->views.chains,
-            &video_info->views, layout, stock, blend || !layout->offscreen,
-            blend ? layout->canvas_dims : dims, chains, rects, &picks);
+      bool can_compose;
+      if (     win->compose_failed
+            && (win->compose_failed_dims != dims
+               || win->compose_failed_stock != stock))
+      {
+         win->compose_failed       = false;
+         win->compose_failed_dims  = 0;
+         win->compose_failed_stock = false;
+         if (!gl->views.stack_target.made)
+            gl->views.stack_target.dims = 0;
+         if (!gl->views.member_target.made)
+            gl->views.member_target.dims = 0;
+      }
+      can_compose = gl2_views_blends_ready(gl) && !win->compose_failed
+         && video_info->views.stack.count != 0;
+      for (;;)
+      {
+         unsigned caps = can_compose ? f->core.stack.caps
+            : (f->core.stack.caps & ~VIDEO_VIEWS_CAP_BLENDS);
+         layout = video_driver_window_layout_lent_caps(f,
+               &video_info->views_settings, w, f->window_screens[w], dims,
+               caps);
+         blend = layout && layout->offscreen
+            && gl2_vv_target_ensure(gl, &win->canvas_target, &win->canvas,
+                  layout->canvas_dims);
+         if (layout && !layout->offscreen)
+            gl2_vv_target_drop(gl, &win->canvas_target, &win->canvas);
+         screens = layout && gl2_vv_pick_chains(gl, &gl->views.chains,
+               &video_info->views, layout, stock, blend || !layout->offscreen,
+               blend ? layout->canvas_dims : dims, chains, rects, &picks);
+         if (screens && can_compose)
+         {
+            bool win_stack = gl2_views_has_stack(layout);
+            bool win_unorm = win_stack && !blend
+               && gl->views.backbuffer_low_bpc;
+            if (!gl2_views_prepare_compose(gl, video_info, layout, chains,
+                     &picks, picks.stocked, blend || !layout->offscreen,
+                     blend ? layout->canvas_dims : dims, false,
+                     win_stack, win_unorm, blend && win->canvas.low_bpc))
+            {
+               /* Latch on this window only so main/other windows keep
+                * composing and this window won't retry each frame. */
+               win->compose_failed       = true;
+               win->compose_failed_dims  = dims;
+               win->compose_failed_stock = stock;
+               can_compose               = false;
+               continue;
+            }
+         }
+         break;
+      }
       gl->windows.wanted[w]        = screens ? picks.wanted : 0;
       gl->windows.images_wanted[w] = screens ? picks.images_wanted : 0;
    }

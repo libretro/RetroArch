@@ -479,6 +479,7 @@ SECOND_OUTPUT_HDR10 = '[Vulkan] Second output: HDR10'
 WINDOW_NOT_DRAWN = "A screen window can't be drawn"
 # The X window x11_video_window_create() makes for screen 2.
 SCREEN2_WINDOW = b'RetroArch - Screen 2'
+BOTTOM_WINDOW = b'RetroArch - Bottom'
 # The fake HDR layer's line once screen 2's window, the second surface
 # made, has presented a frame
 WINDOW_PRESENTED = 'fake-hdr: surface 2 presented'
@@ -1576,6 +1577,49 @@ STACK_OFF_POINTS = [
     (230, 480, BLACK), (330, 480, STACK_GREY),
     (800, 80, (0, 0, 200)), (1240, 480, (0, 200, 0)),
 ]
+STACK_WINDOW_MAIN = [
+    (80, 480, BLACK), (800, 480, STACK_BLUE), (1520, 480, BLACK),
+]
+STACK_WINDOW_POINTS = [
+    (800, 30, BLACK), (800, 930, BLACK),
+    (130, 480, (200, 0, 0)), (1470, 480, (0, 200, 0)),
+    (530, 280, (200, 200, 200)), (530, 680, STACK_GREY),
+    (1060, 480, (50, 50, 50)),
+]
+STACK_WINDOW_AIM_POINTS = [
+    (400, 20, (200, 200, 200)), (400, 580, STACK_GREY),
+    (100, 300, (200, 0, 0)), (1100, 300, (0, 200, 0)),
+    (400, 150, (200, 200, 200)), (400, 450, STACK_GREY),
+    (800, 300, (50, 50, 50)),
+]
+STACK_WINDOW_RESIZE_POINTS = [
+    (80, 200, BLACK), (1120, 200, BLACK),
+    (260, 200, (200, 0, 0)), (940, 200, (0, 200, 0)),
+    (460, 100, (200, 200, 200)), (460, 300, STACK_GREY),
+    (730, 200, (50, 50, 50)),
+]
+STACK_WINDOW_REATTACH = [
+    (800, 100, BLACK), (800, 860, BLACK),
+    (320, 480, STACK_BLUE), (720, 480, (200, 0, 0)),
+    (960, 360, (200, 200, 200)), (960, 600, STACK_GREY),
+    (1280, 480, (50, 50, 50)), (1520, 480, (0, 200, 0)),
+]
+STACK_WINDOW_REPEAT_POINTS = [
+    (800, 30, BLACK), (800, 930, BLACK),
+    (130, 480, (200, 0, 0)), (1470, 480, (0, 200, 0)),
+    (530, 480, STACK_GREY), (1060, 480, (100, 61, 80)),
+]
+STACK_WINDOW_REPEAT_RESIZE = [
+    (80, 200, BLACK), (1120, 200, BLACK),
+    (260, 200, (200, 0, 0)), (940, 200, (0, 200, 0)),
+    (460, 200, STACK_GREY), (730, 200, (100, 61, 80)),
+]
+STACK_WINDOW_REPEAT_REATTACH = [
+    (800, 100, BLACK), (800, 860, BLACK),
+    (320, 480, STACK_BLUE), (720, 480, (200, 0, 0)),
+    (960, 480, STACK_GREY), (1280, 480, (100, 61, 80)),
+    (1520, 480, (0, 200, 0)),
+]
 # (name, core mode, raw layer mask, points, run settings). Rectangles
 # are projected from a 4:3 root into 1600x960, or once into each eye.
 SCREENS_STACK_CASES = [
@@ -1716,6 +1760,27 @@ SCREENS_STACK_CASES = [
         (400, 480, STACK_GREY), (1200, 480, (50,) * 3)],
      {'hw': {'vulkan': 'vulkan_srgb', 'd3d11': 'd3d11_srgb'},
       'drivers': ('vulkan', 'd3d11')}),
+    # Intact stack routed to Screen 2's own window.
+    ('screens-stack-window', 'stack_window', 0x3c, STACK_WINDOW_MAIN,
+     {'preset': HISTORY_PRESET, 'drivers': ('vulkan', 'glcore', 'gl', 'd3d11'),
+      'settings': SCREEN_WINDOWS, 'point_tolerance': 4,
+      'stack_window': {
+          'title': BOTTOM_WINDOW, 'points': STACK_WINDOW_POINTS,
+          'aim_points': STACK_WINDOW_AIM_POINTS,
+          'aim': [((600, 300), (128, 288)), ((100, 300), None)],
+          'resize': (1200, 400), 'resize_points': STACK_WINDOW_RESIZE_POINTS,
+          'resize_aim': [((600, 200), (128, 288)), ((260, 200), None)],
+          'reattach': STACK_WINDOW_REATTACH}}),
+    ('screens-stack-window-threaded', 'stack_window_repeat', 0x1c,
+     STACK_WINDOW_MAIN,
+     {'preset': HISTORY_PRESET, 'drivers': ('vulkan', 'glcore', 'gl', 'd3d11'),
+      'settings': dict(SCREEN_WINDOWS, video_threaded='true'),
+      'files': STACK_PRESET_FILES, 'until': STACK_LATE_RE,
+      'point_tolerance': 4,
+      'stack_window': {
+          'title': BOTTOM_WINDOW, 'points': STACK_WINDOW_REPEAT_POINTS,
+          'resize': (1200, 400), 'resize_points': STACK_WINDOW_REPEAT_RESIZE,
+          'reattach': STACK_WINDOW_REPEAT_REATTACH}}),
 ]
 HDR_STACK_CASES = [
     # Fake HDR10 output with an SDR stack still needs all four styles.
@@ -2537,7 +2602,7 @@ SCREEN_WINDOW_RE = re.compile(r'^\s*(0x[0-9a-f]+) "RetroArch - [^"]*":',
                               re.M)
 # The contexts the window cases need where the driver's default makes no
 # screen windows: GLX's.
-WINDOW_CONTEXTS = {'gl': 'egl_x'}
+WINDOW_CONTEXTS = {'gl': 'egl_x', 'glcore': 'egl_x'}
 
 
 # The last few files read_png() decoded on this thread, by path, with
@@ -2771,7 +2836,6 @@ HDR_CASES += [
 # its own, or OVER the bottom screen's corner in the bottom screen's, as
 # SCREENS_IMAGE_INSET over Top's. A point tagged 'sdr' is an sRGB code.
 SCREENS_WINDOWS = {'video_windows_enable': 'true', 'video_stereo_mode': '0'}
-BOTTOM_WINDOW = b'RetroArch - Bottom'
 VMU_WINDOW = b'RetroArch - VMU'
 # The picture alone in its window, 30 pixels to a core pixel.
 WINDOW_IMAGE = (80, 0, 1440, 960)
@@ -2856,6 +2920,22 @@ HDR_CASES += [
      {'opts': {'video_views_test_screens': 'upright_over'},
       'env': SDR_WINDOWS, 'left_out': [0x2],
       'absent': [SECOND_OUTPUT_SDR, SECOND_OUTPUT_HDR10], 'game': None}),
+    # SDR stack routed to an SDR or HDR10 secondary window beside an HDR10
+    # main window with an SDR preset.
+    ('hdr-window-stack-sdr', 'ds',
+     dict(SCREENS_WINDOWS, video_shader_enable='true'), STACK_WINDOW_MAIN,
+     {'preset': os.path.join(HERE, 'pass.slangp'),
+      'opts': {'video_views_test_screens': 'stack_window'},
+      'env': SDR_WINDOWS, 'log': [SECOND_OUTPUT_SDR],
+      'absent': [WINDOW_NOT_DRAWN],
+      'window': [p + ('sdr',) for p in STACK_WINDOW_POINTS],
+      'window_title': BOTTOM_WINDOW}),
+    ('hdr-window-stack-hdr', 'ds',
+     dict(SCREENS_WINDOWS, video_shader_enable='true'), STACK_WINDOW_MAIN,
+     {'preset': os.path.join(HERE, 'pass.slangp'),
+      'opts': {'video_views_test_screens': 'stack_window'},
+      'log': [SECOND_OUTPUT_HDR10], 'absent': [WINDOW_NOT_DRAWN],
+      'window': STACK_WINDOW_POINTS, 'window_title': BOTTOM_WINDOW}),
 ]
 
 
@@ -3637,6 +3717,11 @@ def x11_lib():
     x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
     x11.XMoveWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int,
                                 ctypes.c_int]
+    x11.XResizeWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong,
+                                  ctypes.c_uint, ctypes.c_uint]
+    x11.XRaiseWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+    x11.XSendEvent.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int,
+                               ctypes.c_long, ctypes.c_void_p]
     x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
     x11.XSetErrorHandler(ctypes.cast(X_IGNORE_ERRORS, ctypes.c_void_p))
     return x11
@@ -3985,13 +4070,20 @@ def case_dir(root, driver, name, hw='off'):
     return os.path.realpath(os.path.join(root, driver + '-' + name))
 
 
-def take_shot(port, d, dest, p, timeout=10):
+def take_shot(port, d, dest, p, timeout=10, skip=()):
     """Ask RetroArch for a screenshot and move it out of d/shots/."""
     shots_dir = os.path.join(d, 'shots')
+    before = set(skip) | set(x for x in os.listdir(shots_dir)
+                             if x.endswith('.png'))
+    # RetroArch names screenshots by wall-clock second; wait out the same
+    # second so SCREENSHOT never overwrites an existing shot in d/shots/.
+    while before and any(time.strftime('%y%m%d-%H%M%S') in x for x in before):
+        time.sleep(0.1)
     send('SCREENSHOT', port)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline and p.poll() is None:
-        pngs = sorted(x for x in os.listdir(shots_dir) if x.endswith('.png'))
+        pngs = sorted(x for x in os.listdir(shots_dir)
+                      if x.endswith('.png') and x not in before)
         if pngs:
             src = os.path.join(shots_dir, pngs[0])
             if png_done(src):
@@ -4025,7 +4117,10 @@ def check_png_points(path, points, raw, tolerance, label=''):
     prefix = (label + ': ') if label else ''
     if not path or not os.path.exists(path):
         return [prefix + 'no screenshot']
-    w, h, bpp, rows = read_png(path, raw)
+    try:
+        w, h, bpp, rows = read_png(path, raw)
+    except (OSError, ValueError) as e:
+        return [prefix + str(e)]
     if (w, h) != (W, H):
         return [prefix + 'screenshot is %dx%d, want %dx%d' % (w, h, W, H)]
     if tolerance is None:
@@ -4039,6 +4134,190 @@ def check_png_points(path, points, raw, tolerance, label=''):
     return errors
 
 
+def send_wm_delete(x11, dpy, win):
+    """Send WM_DELETE_WINDOW to close a secondary window like a user click."""
+    class XClientMessageEvent(ctypes.Structure):
+        _fields_ = [('type', ctypes.c_int), ('serial', ctypes.c_ulong),
+                    ('send_event', ctypes.c_int), ('display', ctypes.c_void_p),
+                    ('window', ctypes.c_ulong),
+                    ('message_type', ctypes.c_ulong), ('format', ctypes.c_int),
+                    ('l', ctypes.c_long * 5)]
+    ev = XClientMessageEvent()
+    ev.type = 33  # ClientMessage
+    ev.window = win
+    ev.message_type = x11.XInternAtom(dpy, b'WM_PROTOCOLS', 0)
+    ev.format = 32
+    ev.l[0] = x11.XInternAtom(dpy, b'WM_DELETE_WINDOW', 0)
+    x11.XSendEvent(dpy, win, 0, 0, ctypes.byref(ev))
+    x11.XSync(dpy, 0)
+
+
+def check_window_shot_points(path, want_size, points, tolerance, label='',
+                             allow_frame=False):
+    """Verify (x, y, rgb) probes against a secondary window capture."""
+    prefix = (label + ': ') if label else ''
+    if not path or not os.path.exists(path):
+        return [prefix + 'no window shot']
+    try:
+        w, h, bpp, rows = read_png(path)
+    except (OSError, ValueError) as e:
+        return [prefix + str(e)]
+    # A Wine window's non-client frame takes a small border from W x H.
+    framed = (WINE and allow_frame and want_size == (W, H)
+              and W - 64 <= w <= W and H - 64 <= h <= H)
+    if (w, h) != want_size and not framed:
+        return [prefix + 'shot is %dx%d, want %dx%d'
+                % (w, h, want_size[0], want_size[1])]
+    errors = []
+    for x, y, want in points:
+        px = int(x * w / want_size[0]) if framed else x
+        py = int(y * h / want_size[1]) if framed else y
+        got = tuple(rows[py][px * bpp:px * bpp + 3])
+        if any(abs(g - e) > tolerance for g, e in zip(got, want)):
+            errors.append(prefix + '(%d,%d) got %s want %s' % (px, py, got, want))
+    return errors
+
+
+def stack_window_errors(p, d, env, port, spec, tolerance):
+    """Check one root window, resize, secondary pointer hits, and reattach."""
+    title = spec['title']
+    want_title = '"%s"' % title.decode()
+    seq = itertools.count()
+
+    def poll_window_shot(want_size, points, dest, label, timeout=20,
+                         allow_frame=False, resize_fn=None):
+        deadline = time.monotonic() + timeout
+        last = [label + ': timed out']
+        while time.monotonic() < deadline and p.poll() is None:
+            screen_window_shots(d, env)
+            tree = open(os.path.join(d, 'xwininfo.txt')).read()
+            wins = SCREEN_WINDOW_RE.findall(tree)
+            if len(wins) != 1:
+                last = ['%s: %d screen windows, want 1 (see %s)'
+                        % (label, len(wins), os.path.join(d, 'xwininfo.txt'))]
+                time.sleep(0.15)
+                continue
+            if want_title not in tree:
+                last = ['%s: window not titled %s' % (label, want_title)]
+                time.sleep(0.15)
+                continue
+            shot = os.path.join(d, 'window-0.png')
+            if dest and os.path.exists(shot):
+                shutil.copyfile(shot, dest)
+            last = check_window_shot_points(shot, want_size, points, tolerance,
+                                            label, allow_frame=allow_frame)
+            if not last:
+                return []
+            if resize_fn and any('shot is ' in e for e in last):
+                resize_fn()
+            time.sleep(0.15)
+        return last
+
+    def check_window_aim(x11, dpy, win, checks, label):
+        errs = []
+        x11.XRaiseWindow(dpy, win)
+        x11.XSync(dpy, 0)
+        wx, wy, child = ctypes.c_int(), ctypes.c_int(), ctypes.c_ulong()
+        x11.XTranslateCoordinates(dpy, win, x11.XDefaultRootWindow(dpy), 0, 0,
+                                  ctypes.byref(wx), ctypes.byref(wy),
+                                  ctypes.byref(child))
+        for (lx, ly), want in checks:
+            before = len(GUN_RE.findall(log_text(d)))
+            if not move_pointer(d, next(seq), (wx.value + lx, wy.value + ly)):
+                errs.append('%s: pointer helper failed at (%d,%d)'
+                            % (label, lx, ly))
+                continue
+            deadline = time.monotonic() + 10
+            matched = False
+            last_rep = None
+            while time.monotonic() < deadline and p.poll() is None:
+                reports = GUN_RE.findall(log_text(d))
+                if len(reports) > before:
+                    last_rep = reports[-1]
+                    _, _, offscreen, _, gx, gy = map(int, last_rep)
+                    if want is None:
+                        if offscreen:
+                            matched = True
+                            break
+                    elif (not offscreen and abs(gx - want[0]) <= 3
+                          and abs(gy - want[1]) <= 3):
+                        matched = True
+                        break
+                time.sleep(0.15)
+            if not matched:
+                if last_rep is None:
+                    errs.append('%s: (%d,%d) produced no gun report'
+                                % (label, lx, ly))
+                else:
+                    _, _, offscreen, _, gx, gy = map(int, last_rep)
+                    errs.append('%s: (%d,%d) packed=(%d,%d) off=%d want %s'
+                                % (label, lx, ly, gx, gy, offscreen, want))
+        return errs
+
+    errors = poll_window_shot((W, H), spec['points'],
+                              os.path.join(d, 'window-initial.png'), 'window',
+                              allow_frame=True)
+    x11 = x11_lib()
+    dpy = x11.XOpenDisplay(env['DISPLAY'].encode())
+    if not dpy:
+        return errors + ["can't open %s" % env['DISPLAY']]
+    try:
+        win = screen2_window(x11, dpy, title)
+        if win is None:
+            return errors + ['no window named %s' % want_title]
+        if spec.get('aim'):
+            # Shrink slightly so the pointer can cross into the window cleanly.
+            def resize_aim_win():
+                x11.XResizeWindow(dpy, win, 1200, 600)
+                x11.XSync(dpy, 0)
+            resize_aim_win()
+            if WINE or spec.get('aim_points'):
+                errors += poll_window_shot(
+                    (1200, 600), spec.get('aim_points', ()), None, 'aim-size',
+                    timeout=15, resize_fn=resize_aim_win if WINE else None)
+            else:
+                time.sleep(0.3)
+            move_pointer(d, next(seq), (1400, 300))
+            time.sleep(0.2)
+            errors += check_window_aim(x11, dpy, win, spec['aim'], 'aim')
+        if spec.get('resize'):
+            rw, rh = spec['resize']
+            def resize_win():
+                x11.XResizeWindow(dpy, win, rw, rh)
+                x11.XSync(dpy, 0)
+            resize_win()
+            errors += poll_window_shot((rw, rh), spec['resize_points'],
+                                       os.path.join(d, 'window-resized.png'),
+                                       'resize', timeout=15,
+                                       resize_fn=resize_win if WINE else None)
+            if spec.get('resize_aim'):
+                errors += check_window_aim(x11, dpy, win, spec['resize_aim'],
+                                           'resize-aim')
+        if spec.get('reattach'):
+            send_wm_delete(x11, dpy, win)
+            deadline = time.monotonic() + 10
+            while (screen2_window(x11, dpy, title) is not None
+                   and time.monotonic() < deadline and p.poll() is None):
+                time.sleep(0.1)
+            if screen2_window(x11, dpy, title) is not None:
+                errors.append('reattach: %s stayed open' % want_title)
+            else:
+                re_err = ['reattach: no screenshot']
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline and p.poll() is None:
+                    dest = os.path.join(d, 'reattach.png')
+                    if take_shot(port, d, dest, p):
+                        re_err = check_png_points(dest, spec['reattach'],
+                                                  False, tolerance, 'reattach')
+                        if not re_err:
+                            break
+                    time.sleep(0.2)
+                errors += re_err
+    finally:
+        x11.XCloseDisplay(dpy)
+    return errors
+
+
 def run_case(retroarch, root, driver, case, hw='off', menu=False,
              opts=None, args=(), gpu=None, pointer=(), env_extra=None,
              pointer_check=None, raw=False, passes=None, after=None,
@@ -4047,7 +4326,8 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
              files=None, screens=None, screenshot=True, window_shots=False,
              window_title=SCREEN2_WINDOW, cmds=(), window_wait=None,
              point_tolerance=None, aim_check=None, pre_shot=None,
-             screen_steps=None, bin_override=None):
+             screen_steps=None, bin_override=None, window_hook=None,
+             need_pointer=False):
     """gpu, a list, gets RetroArch's GPU memory in MiB sampled while it
     settles. pointer, window points, has the menu open with the pointer
     at each in turn, in d/pointer-N.png; pointer_check(d) gives the
@@ -4107,7 +4387,7 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
     # RetroArch's Wayland at a socket that does not exist (unset,
     # libwayland falls back to wayland-0).
     helper = ''
-    if pointer or aim:
+    if pointer or aim or need_pointer:
         helper = ' %s %s --pointer %s &' % (
             shlex.quote(sys.executable),
             shlex.quote(os.path.abspath(__file__)), shlex.quote(d))
@@ -4310,13 +4590,15 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
               if n == settings.get('video_screen2_display')]
         if on and XVFB:
             window_got += window_on_errors(env['DISPLAY'], (on[0], on[0] + W))
+        if window_hook and XVFB:
+            window_got += window_hook(p, d, env, port)
         send('QUIT', port)
         try:
             p.wait(10)
         except subprocess.TimeoutExpired:
             pass
     finally:
-        if pointer or aim:
+        if pointer or aim or need_pointer:
             open(os.path.join(d, 'pointer.quit'), 'w').close()
         if p.poll() is None:
             os.killpg(p.pid, signal.SIGTERM)
@@ -4679,6 +4961,10 @@ def run_hdr_case(retroarch, root, driver, case):
         errors += chain_errors(text, extra['chained'])
     if 'left_out' in extra:
         errors += left_out_errors(d, [0] if upright_usable else extra['left_out'])
+    if name.startswith('hdr-window-stack-'):
+        status, _ = stack_status_errors(d, [ALL_BLENDS], [(0, 1, 0x3c, 0)],
+                                        phases=False)
+        errors += status
     return errors
 
 
@@ -5329,11 +5615,26 @@ def run_screens_stack_case(retroarch, root, driver, case):
     lent = extra.pop('lent', None)
     art_name = extra.pop('art', 'stack_art')
     preset = extra.pop('preset', None)
+    stack_win = extra.pop('stack_window', None)
+    if stack_win:
+        if driver in WINDOW_CONTEXTS and XVFB:
+            settings['video_context_driver'] = WINDOW_CONTEXTS[driver]
+        tol = extra.get('point_tolerance', 2)
+        extra['window_hook'] = (
+            lambda p, d, env, port: stack_window_errors(
+                p, d, env, port, stack_win, tol))
+        extra['need_pointer'] = bool(
+            stack_win.get('aim') or stack_win.get('resize_aim'))
     if preset:
         ext = os.path.splitext(SCREENS_PRESETS[driver])[1]
-        preset = os.path.splitext(preset)[0] + ext
+        if preset == HISTORY_PRESET:
+            preset_path = (os.path.join(HERE, SCREEN_HISTORY_PRESETS[driver])
+                           if driver in SCREEN_HISTORY_PRESETS
+                           else preset)
+        else:
+            preset_path = os.path.join(HERE, os.path.splitext(preset)[0] + ext)
         settings['video_shader_enable'] = 'true'
-        extra['args'] = ('--set-shader=' + os.path.join(HERE, preset),)
+        extra['args'] = ('--set-shader=' + preset_path,)
         art = winpath(os.path.join(HERE, art_name + ext))
         extra['files'] = {p: v.format(art=art)
                           for p, v in extra.get('files', {}).items()}
@@ -5398,7 +5699,7 @@ def run_screens_stack_case(retroarch, root, driver, case):
         if imgs != [1, 0, 1]:
             errors.append('images status %s, want [1, 0, 1]' % imgs)
         return errors
-    repeat = mode == 'stack_repeat'
+    repeat = mode in ('stack_repeat', 'stack_window_repeat')
     states = [(0, 1, sent, 0)]
     if repeat:
         states.append((1, 1, sent, 0))
@@ -5409,8 +5710,8 @@ def run_screens_stack_case(retroarch, root, driver, case):
             errors.append('no first-frame stack result')
         if lent is not None and int(matches[-1][-1], 16) != lent:
             errors.append('lent=0x%s, want 0x%x' % (matches[-1][-1], lent))
-        if repeat and any(int(row[-2], 16) != 0x4 for row in matches):
-            errors.append('repeat did not retain screen 3 from frame 1')
+        if repeat and any(int(row[-2], 16) != sent for row in matches):
+            errors.append('repeat did not retain images 0x%x from frame 1' % sent)
     if not statuses(d) or any(s[4] != 1 for s in statuses(d)):
         errors.append('missing images=1 in views status')
     if gun:
@@ -6028,7 +6329,8 @@ def driver_jobs(retroarch, root, driver):
     jobs += [lambda c=c: screens_stack(c)
              for c in (SCREENS_STACK_CASES
                        if driver in SCREENS_STACK_DRIVERS else [])
-             if wanted(c[0]) and driver in c[4].get('drivers', (driver,))]
+             if wanted(c[0]) and driver in c[4].get('drivers', (driver,))
+             and (XVFB or 'stack_window' not in c[4])]
     if driver in SCREENS_DRIVERS and wanted(SCREENS_MENU_CASE[0]):
         jobs.append(screens_menu)
     jobs += [lambda c=c: screen_shader(c)

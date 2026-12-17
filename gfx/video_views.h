@@ -567,6 +567,11 @@ unsigned video_views_roots(const video_views_map_t *map);
 unsigned video_views_with_insets(const video_views_map_t *map,
       unsigned roots);
 
+/* @roots, their insets and their visible stack layers, without
+ * separately routing layers. */
+unsigned video_views_stack_members(const video_views_map_t *map,
+      unsigned roots);
+
 /* The size the menu and widgets lay out at: one eye's UI size when
  * @layout draws the UI per eye, else @dims. NULL is a frame drawn
  * whole. */

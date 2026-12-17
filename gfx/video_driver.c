@@ -1471,22 +1471,53 @@ static bool video_window_layout_key_same(const video_window_layout_key_t *a,
            && a->scale_integer == b->scale_integer;
 }
 
-/* With the same core generation, a redraw can still restrict the map.
- * An absent layer counts in bounds even when it is already left out. */
+static void video_driver_views_layout(
+      const video_views_layout_settings_t *settings,
+      const video_views_map_t *map, unsigned dims, unsigned stereo_mode,
+      bool custom_vp, unsigned exclude, video_views_layout_t *out);
+
+/* With the same core generation, a redraw can restrict caps or move a
+ * retained layer's rect. Absent layers still count in stack.bounds. */
 static bool video_window_core_restriction_same(const video_views_map_t *a,
       const video_views_map_t *b)
 {
-   return     a->stack.caps == b->stack.caps
-           && a->stack.bounds == b->stack.bounds
-           && a->left_out == b->left_out;
+   unsigned i;
+   if (     a->stack.caps   != b->stack.caps
+         || a->stack.bounds != b->stack.bounds
+         || a->stack.count  != b->stack.count
+         || a->left_out     != b->left_out
+         || a->blank        != b->blank
+         || a->layer        != b->layer
+         || a->upright      != b->upright)
+      return false;
+   for (i = 0; i < a->stack.count; i++)
+   {
+      unsigned s = a->stack.order[i];
+      const video_views_layer_t *la, *lb;
+      if (s != b->stack.order[i] || s >= RETRO_VIDEO_VIEWS_MAX)
+         return false;
+      la = &a->stack.layers[s];
+      lb = &b->stack.layers[s];
+      if (     la->root    != lb->root
+            || la->blend   != lb->blend
+            || la->opacity != lb->opacity
+            || la->x       != lb->x
+            || la->y       != lb->y
+            || la->width   != lb->width
+            || la->height  != lb->height)
+         return false;
+   }
+   return true;
 }
 
-video_views_layout_t *video_driver_window_layout_lent(
+video_views_layout_t *video_driver_window_layout_lent_caps(
       const video_windows_frame_t *frame,
       const video_views_layout_settings_t *settings, unsigned window,
-      unsigned screens, unsigned dims)
+      unsigned screens, unsigned dims, unsigned caps)
 {
    bool core_changed;
+   bool restricted;
+   unsigned effective_caps;
    video_window_layout_key_t key;
    video_window_layout_t *slot;
    if (!window || window >= RETRO_VIDEO_VIEWS_MAX)
@@ -1504,6 +1535,21 @@ video_views_layout_t *video_driver_window_layout_lent(
    key.stretch       = settings->stretch;
    key.swap_eyes     = settings->swap_eyes;
    key.scale_integer = settings->scale_integer;
+   effective_caps    = frame->core.stack.caps & caps;
+   restricted        = effective_caps != frame->core.stack.caps;
+   if (restricted)
+   {
+      slot->core_map = frame->core;
+      video_views_stack_restrict(&slot->core_map, effective_caps,
+            settings->core_rotation != 0);
+      video_driver_views_layout(settings, &slot->core_map, dims,
+            settings->stereo_mode, false, ~screens, &slot->layout);
+      slot->core_gen   = frame->core_gen;
+      slot->core_valid = false;
+      slot->key_valid  = false;
+      slot->core_lent  = &frame->core;
+      return &slot->layout;
+   }
    core_changed = !slot->core_valid || slot->core_gen != frame->core_gen
       || !video_window_core_restriction_same(&slot->core_map, &frame->core);
    if (core_changed || !slot->key_valid
@@ -1520,8 +1566,27 @@ video_views_layout_t *video_driver_window_layout_lent(
       slot->core_gen   = frame->core_gen;
       slot->core_valid = true;
    }
+   else
+   {
+      slot->core_map.no_input   = frame->core.no_input;
+      slot->core_map.image_argb = frame->core.image_argb;
+      slot->core_map.nearest    = frame->core.nearest;
+      memcpy(slot->core_map.image_tex, frame->core.image_tex,
+            sizeof(slot->core_map.image_tex));
+      memcpy(slot->core_map.image_gen, frame->core.image_gen,
+            sizeof(slot->core_map.image_gen));
+   }
    slot->core_lent = &frame->core;
    return &slot->layout;
+}
+
+video_views_layout_t *video_driver_window_layout_lent(
+      const video_windows_frame_t *frame,
+      const video_views_layout_settings_t *settings, unsigned window,
+      unsigned screens, unsigned dims)
+{
+   return video_driver_window_layout_lent_caps(frame, settings, window,
+         screens, dims, frame->core.stack.caps);
 }
 
 video_views_layout_t *video_driver_window_layout_blank(unsigned window,
@@ -6943,6 +7008,27 @@ static VIDEO_NOINLINE void video_driver_windows_log_route(
 /* App thread: placement's inputs from the settings, the content and the
  * menu, and RetroArch's move asked for. @in has the frame's shown, now
  * and menu_open. */
+/* Follow over and layer links to the screen whose window hosts @s. */
+static unsigned video_driver_screen_host(const video_views_map_t *core,
+      unsigned s)
+{
+   unsigned seen = 0;
+   while (s < RETRO_VIDEO_VIEWS_MAX)
+   {
+      unsigned bit = 1u << s;
+      if (seen & bit)
+         break;
+      seen |= bit;
+      if (core->layer & bit)
+         s = core->stack.layers[s].root;
+      else if (core->over & bit)
+         s = VIDEO_VIEWS_NIBBLE(core->base, s);
+      else
+         break;
+   }
+   return s < RETRO_VIDEO_VIEWS_MAX ? s : 0;
+}
+
 static bool video_driver_windows_place(video_driver_state_t *video_st,
       settings_t *settings, const video_window_display_t *list,
       unsigned count, video_windows_place_in_t *in,
@@ -6984,6 +7070,22 @@ static bool video_driver_windows_place(video_driver_state_t *video_st,
 #endif
    in->over           = video_st->screens_routed_over;
    in->base           = video_st->views_core.base;
+   if (in->over && video_st->views_core.layer)
+   {
+      unsigned s;
+      for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
+         if (in->over & (1u << s))
+         {
+            unsigned b = VIDEO_VIEWS_NIBBLE(in->base, s);
+            if (b < RETRO_VIDEO_VIEWS_MAX
+                  && (video_st->views_core.layer & (1u << b)))
+            {
+               unsigned root = video_driver_screen_host(&video_st->views_core, b);
+               in->base = (in->base & ~(0xfu << (s * 4)))
+                  | ((uint32_t)(root & 0xfu) << (s * 4));
+            }
+         }
+   }
    in->switching      = runloop_st->content_switching;
    in->failed_move    = 0;
 #ifdef ANDROID
@@ -7278,10 +7380,10 @@ static const char *video_driver_screen_route(const video_views_map_t *core,
 {
    if (presented)
    {
-      if (core->left_out & (1u << s))
+      if ((core->left_out | core->layer) & (1u << s))
          return VIDEO_WINDOW_DISPLAY_OFF;
       if (core->over & (1u << s))
-         s = VIDEO_VIEWS_NIBBLE(core->base, s);
+         s = video_driver_screen_host(core, s);
    }
    return resolved[s].display;
 }

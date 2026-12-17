@@ -88,6 +88,11 @@ STACK_CASES = (
     ('hdr10', '1', os.path.join(E2E_DIR, 'hdr10_pass.slangp'), ('d3d11',)),
     ('scrgb', '2', os.path.join(E2E_DIR, 'stack_scrgb.slangp'), ('d3d11',)),
 )
+# Secondary-window stack under HDR output with an SDR preset.
+WINDOW_STACK_CASES = (
+    ('hdr10', '1', ('d3d11',)),
+    ('scrgb', '2', ('d3d11',)),
+)
 # The share of the main window each of the picture's red and blue
 # quarters must take at least
 IMAGE_SHARE = 0.002
@@ -585,6 +590,154 @@ def run_stack_case(exe, out_dir, driver, mode_name, mode, hdr_preset,
     return errors
 
 
+def grab_window(display, title):
+    """(width, height, rgb_bytes) for the X11 window named title, or None."""
+    x11 = E2E.x11_lib()
+    dpy = x11.XOpenDisplay(display.encode())
+    if not dpy:
+        return None
+    try:
+        win = E2E.screen2_window(x11, dpy, title)
+    finally:
+        x11.XCloseDisplay(dpy)
+    if win is None:
+        return None
+    p = subprocess.run(['import', '-display', display, '-window', hex(win),
+                        'PNG24:-'], stdout=subprocess.PIPE,
+                       stderr=subprocess.DEVNULL)
+    if p.returncode or not p.stdout:
+        return None
+    return p.stdout
+
+
+def run_window_stack_case(exe, out_dir, driver, mode_name, mode):
+    """Route an intact SDR stack to a secondary HDR window under an SDR preset."""
+    name = '%s-%s-window-stack' % (driver, mode_name)
+    d = tempfile.mkdtemp(prefix='ra-hdr-winstack-')
+    extra_cfg = {
+        'video_hdr_paper_white_nits': '400',
+        'video_hdr_max_nits': '1000',
+        'video_hdr_use_display_peak': 'false',
+        'video_hdr_expand_gamut': '0',
+        'video_scale_integer': 'false',
+        'aspect_ratio_index': '22',
+        'video_smooth': 'false',
+        'video_screen2_window_x': '600',
+        'video_screen2_window_y': '300',
+        'video_screen2_window_width': '320',
+        'video_screen2_window_height': '160',
+    }
+    write_cfg(d, driver, mode, 'true', 'stack_window', True,
+              extra_cfg=extra_cfg)
+    display = ':%d' % (90 + os.getpid() % 50)
+    xvfb = subprocess.Popen(['Xvfb', display, '-screen', '0',
+                             '%dx%dx24' % (W, H)],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL)
+    env = dict(os.environ, DISPLAY=display, WINEDEBUG='-all',
+               WINEDLLOVERRIDES='d3dcompiler_47=n', RETROARCH_DXGI_HDR='1')
+    run_log = open(os.path.join(out_dir, name + '.run.log'), 'w')
+    ra, shot, win_png = None, None, None
+    errors = []
+    try:
+        time.sleep(1)
+        ra = subprocess.Popen(
+            ['wine', exe, '--config',
+             winpath(os.path.join(d, 'retroarch.cfg')),
+             '-L', winpath(E2E.CORE), '--verbose',
+             '--set-shader=' + winpath(STACK_SDR_INIT)],
+            cwd=os.path.dirname(exe), env=env,
+            stdout=run_log, stderr=subprocess.STDOUT)
+        deadline = time.monotonic() + 90
+        last = None
+        while time.monotonic() < deadline and ra.poll() is None:
+            time.sleep(2)
+            cur = grab(display)
+            wp = grab_window(display, E2E.BOTTOM_WINDOW)
+            if cur is None or wp is None:
+                last = None
+                continue
+            if cur == last:
+                shot = cur
+                win_png = wp
+                break
+            last = cur
+    finally:
+        if ra and ra.poll() is None:
+            ra.kill()
+        subprocess.run(['wineserver', '-k'], env=env,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        xvfb.kill()
+        xvfb.wait()
+        run_log.close()
+
+    text = ''
+    for f in sorted(os.listdir(d)):
+        if f.endswith('.log'):
+            shutil.copy(os.path.join(d, f),
+                        os.path.join(out_dir, '%s.%s' % (name, f)))
+            with open(os.path.join(d, f), errors='replace') as fh:
+                text += fh.read()
+    shutil.rmtree(d, ignore_errors=True)
+    errors += ['"%s" in the log' % line for line in ABSENT if line in text]
+    if shot is None or win_png is None:
+        return errors + ['no settled screen with %s' % E2E.BOTTOM_WINDOW.decode()]
+
+    subprocess.run(['convert', '-size', '%dx%d' % (W, H), '-depth', '8',
+                    'rgb:-', os.path.join(out_dir, name + '.png')],
+                   input=shot)
+    win_path = os.path.join(out_dir, name + '-window.png')
+    with open(win_path, 'wb') as fh:
+        fh.write(win_png)
+
+    caps = []
+    for m in E2E.BLEND_RE.findall(text):
+        val = int(m, 16)
+        if not caps or caps[-1] != val:
+            caps.append(val)
+    if caps != [E2E.ALL_BLENDS]:
+        errors.append('blend masks %s, want [%s]'
+                      % ([hex(v) for v in caps], hex(E2E.ALL_BLENDS)))
+
+    w, h, bpp, rows = E2E.read_png(win_path)
+    if (w, h) != (320, 160):
+        errors.append('window shot is %dx%d, want 320x160' % (w, h))
+        return errors
+
+    def px(x, y):
+        return tuple(rows[y][x * bpp:x * bpp + 3])
+
+    def check_encoding(c200, c100, c50):
+        errs = []
+        red = px(26, 80)
+        if abs(red[0] - c200) > 8 or red[1] > 8 or red[2] > 8:
+            errs.append('left bezel %s, want (%d, 0, 0)' % (red, c200))
+        green = px(294, 80)
+        if green[0] > 8 or abs(green[1] - c200) > 8 or green[2] > 8:
+            errs.append('right bezel %s, want (0, %d, 0)' % (green, c200))
+        check_grey(errs, 'add', px(106, 40), c200, tol=8)
+        check_grey(errs, 'plain', px(106, 120), c100, tol=8)
+        check_grey(errs, 'multiply', px(213, 80), c50, tol=8)
+        return errs
+
+    # The secondary window encodes for its own display mode: HDR10/scRGB
+    # where DXGI exposes color space on the secondary swapchain, or SDR
+    # through the window HDR pass otherwise. All five stack probes must
+    # match consistently in that encoding.
+    hdr_errs = check_encoding(sdr_to_hdr_byte(200, mode_name),
+                              sdr_to_hdr_byte(100, mode_name),
+                              sdr_to_hdr_byte(50, mode_name))
+    sdr_errs = check_encoding(200, 100, 50)
+    if hdr_errs and sdr_errs:
+        errors += hdr_errs
+    # Main window shows HDR-encoded blue screen 1 (no duplicate art or bezels)
+    mi = (270 * W + 240) * 3
+    mrgb = (shot[mi], shot[mi + 1], shot[mi + 2])
+    if not (mrgb[2] > mrgb[1] + 24 and mrgb[1] > mrgb[0] + 6):
+        errors.append('main window (240,270) %s, want blue screen 1' % (mrgb,))
+    return errors
+
+
 def main():
     if len(sys.argv) < 3:
         print(__doc__)
@@ -633,6 +786,19 @@ def main():
             errors = run_stack_case(exe, out_dir, driver, mode_name, mode,
                                     hdr_preset, driver in blend_drivers)
             what = '%s %s stack' % (driver, mode_name)
+            if errors:
+                fails += 1
+                print('FAIL %s' % what)
+                for e in errors:
+                    print('    ' + e)
+            else:
+                print('PASS %s' % what)
+        for mode_name, mode, only in WINDOW_STACK_CASES:
+            if driver not in only:
+                continue
+            errors = run_window_stack_case(exe, out_dir, driver, mode_name,
+                                           mode)
+            what = '%s %s window-stack' % (driver, mode_name)
             if errors:
                 fails += 1
                 print('FAIL %s' % what)
