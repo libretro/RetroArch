@@ -3027,18 +3027,20 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
             bool direct = n && fits && wdmks_packet_writable(w, p);
             size_t b;
             ssize_t written;
+            /* On failure, count only earlier blocks accepted by this call. */
+            ssize_t prior = at > take ? (ssize_t)((at - take) * w->ac3_frame_size) : -1;
 
             w->ac3_in_frames = 0;
             if (!n || (fits && !direct && retro_atomic_load_acquire_int(&w->dead)))
-               return -1;
+               return prior;
             b = iec61937_wrap_ac3(frame, n, 0, direct ? p->data : burst,
                   IEC61937_AC3_BURST_BYTES);
             if (!b)
-               return -1;
+               return prior;
             if (direct)
             {
                if (!wdmks_packet_submit(w, p, b))
-                  return -1;
+                  return prior;
                w->next = (w->next + 1) % WDMKS_PACKETS;
                continue;
             }
@@ -3046,7 +3048,7 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
              * is what the packet path below already does. */
             written = fits ? 0 : wdmks_write_packets(w, burst, b);
             if (written < 0)
-               return -1;
+               return prior;
             if ((size_t)written < b)
             {
                /* The rest is held for the next call, and the input

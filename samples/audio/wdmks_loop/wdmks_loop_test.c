@@ -1872,6 +1872,18 @@ static void run_ac3_multiblock_write(void)
                == sizeof(expected) && !memcmp(packets[i], expected, sizeof(expected)),
                "submitted packet matches the uninterrupted encoder sequence");
       }
+      w.next = 0;
+      w.packets[1].pending = true;
+      packet_result = ERROR_OPERATION_ABORTED;
+      check(wdmks_write(&w, pcm[0], sizeof(float)) == sizeof(float),
+            "one input sample is accepted before the multi-block write");
+      check(wdmks_write(&w, (const uint8_t*)pcm + sizeof(float),
+               sizeof(pcm) - sizeof(float)) == sizeof(pcm[0]) - sizeof(float)
+            && w.next == 1 && w.packets[1].pending,
+            "fatal second packet counts only newly accepted PCM from the first burst");
+      check(wdmks_write(&w, pcm[1], sizeof(pcm[1])) == -1,
+            "next write reports the dead AC-3 stream");
+      packet_result = ERROR_IO_INCOMPLETE;
    }
    if (reference)
       rac3_encoder_free(reference);
