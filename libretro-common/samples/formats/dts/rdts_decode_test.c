@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
-#include <formats/rdts.h>
+#include "../../../formats/dts/rdts_output.h"
 #include <formats/audio.h>
 #include <audio/audio_mixer.h>
 
@@ -410,6 +410,43 @@ int main(int argc, char **argv)
    rdts_decoder_reset(d);
    got = rdts_decode_frame(d, input, (size_t)size, pcm, &info); assert(got);
    assert(!memcmp(pcm, all, got * channels * sizeof(float)));
+   if (info.layout == 3 && channels == 2)
+   {
+      /* Expand stereo to three outputs with a split right channel. */
+      static const int first[] = { 0, 1, 1 }, second[] = { -1, -1, -1 };
+      static const float gain[] = { 1.0f, 0.70710678f, 0.70710678f };
+      struct rdts_output dst = { pcm, NULL, 3, first, second, gain };
+      int16_t *s16 = (int16_t*)malloc((got * 3 + 1) * sizeof(*s16));
+      size_t i;
+      assert(s16);
+      pcm[got * 3] = 12345.0f;
+      rdts_decoder_reset(d);
+      assert(rdts_decode_mapped(d, input, (size_t)size, &dst, &info) == got);
+      assert(pcm[got * 3] == 12345.0f);
+      dst.f32 = NULL;
+      dst.s16 = s16;
+      s16[got * 3] = 12345;
+      rdts_decoder_reset(d);
+      assert(rdts_decode_mapped(d, input, (size_t)size, &dst, &info) == got);
+      assert(s16[got * 3] == 12345);
+      for (i = 0; i < got * 3; i++)
+      {
+         float v = all[2 * (i / 3) + first[i % 3]] * gain[i % 3];
+         assert(pcm[i] == v && s16[i] == dts_test_s16(v));
+      }
+      free(s16);
+   }
+   if (info.layout == 12 && channels == 2)
+   {
+      /* Mono + LFE maps to centre only. Check both direct formats,
+       * split reads and seeks against the native centre samples. */
+      size_t i;
+      float *centre = (float*)malloc(frames * sizeof(float));
+      assert(centre);
+      for (i = 0; i < frames; i++) centre[i] = all[2 * i];
+      dts_test_transfer(input, (size_t)size, centre, frames, 1, info.sample_rate);
+      free(centre);
+   }
    if (argc == 3)
    {
       dts_test_transfer(input, (size_t)size, all, frames, channels, info.sample_rate);

@@ -76,7 +76,7 @@
 #include <file/file_path.h>
 #include <formats/audio.h>
 #ifdef HAVE_RDTS_DECODER
-#include <formats/rdts.h>
+#include "dts/rdts_output.h"
 #endif
 #include <compat/strcasestr.h>
 #include <string/stdstring.h>
@@ -1216,8 +1216,8 @@ static unsigned audio_transfer_wave_map(uint32_t layout, unsigned dec_channels,
  * demuxed packet; the caller owns presentation timing. No CodecPrivate.
  * Buffer storage belongs to the caller until free;
  * packed bytes are borrowed directly by the decoder. Pending PCM is needed
- * only for partial reads, timing edits or the WAVE speaker mapping. Full
- * identity f32 and s16 frames decode straight into the caller's destination.
+ * only for partial reads, seeks and timing edits. Full
+ * f32 and s16 frames decode straight into the caller's destination.
  * Seek work decodes at most one frame per step, preserving ADPCM/FIR history. */
 struct audio_transfer_dts
 {
@@ -1244,8 +1244,8 @@ struct audio_transfer_dts
    bool identity, seeking, demuxed, span_packets;
 };
 
-/* Full identity reads need no staging. Grow only for frames that
- * must survive a partial read, seek, trim or channel remapping. */
+/* Full reads need no staging. Grow only for frames that
+ * must survive a partial read, seek or trim. */
 static float *audio_transfer_dts_pending(struct audio_transfer_dts *a,
       size_t frames)
 {
@@ -1266,9 +1266,20 @@ static size_t audio_transfer_dts_decode(struct audio_transfer_dts *a,
       const uint8_t *src, size_t bytes, rdts_frame_info_t *info,
       float *f32, int16_t *s16, size_t capacity, bool *lent)
 {
-   if (a->identity && capacity >= info->samples && (f32 || s16))
+   if (capacity >= info->samples && (f32 || s16))
    {
       *lent = true;
+      if (!a->identity)
+      {
+         struct rdts_output dst;
+         dst.f32 = f32;
+         dst.s16 = s16;
+         dst.channels = a->channels;
+         dst.first = a->map_a;
+         dst.second = a->map_b;
+         dst.gain = a->map_g;
+         return rdts_decode_mapped(a->decoder, src, bytes, &dst, info);
+      }
       if (s16)
          return rdts_decode_frame_s16(a->decoder, src, bytes, s16, info);
    }
@@ -1347,8 +1358,8 @@ static int audio_transfer_dts_movie_open(struct audio_transfer_dts *a)
    return a->track_idx >= 0 && audio_transfer_dts_packet(a) == 1;
 }
 
-/* A full, aligned identity frame uses the caller's buffer. Other reads
- * decode once into pending storage for timing trims or channel conversion. */
+/* A full, aligned frame uses the caller's buffer. Other reads
+ * decode once into pending storage for timing trims or partial reads. */
 static int audio_transfer_dts_movie_fill(struct audio_transfer_dts *a,
       float *lend, int16_t *lend16, size_t capacity)
 {

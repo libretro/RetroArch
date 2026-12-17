@@ -41,7 +41,7 @@
  */
 
 #include <stddef.h>
-#include <formats/rdts.h>
+#include "rdts_output.h"
 #include "../audio_pcm.h"
 #include <retro_inline.h>
 
@@ -1043,7 +1043,8 @@ void rdts_decoder_free(struct rdts_decoder *d)
 }
 
 static size_t rdts_decode_pcm(struct rdts_decoder *d, const uint8_t *src,
-      size_t len, float *out, int16_t *out16, rdts_frame_info_t *info)
+      size_t len, float *out, int16_t *out16, rdts_frame_info_t *info,
+      const struct rdts_output *dst)
 {
     static const uint32_t rdts_native_source_bits[10][5] = {
         {4,0,0,0,0}, {1,2,0,0,0}, {1,2,0,0,0}, {1,2,0,0,0},
@@ -1091,6 +1092,13 @@ static size_t rdts_decode_pcm(struct rdts_decoder *d, const uint8_t *src,
         map[ch++] = input;
     }
     if (ch != info->channels) goto invalid;
+    if (dst)
+    {
+        for (ch = 0; ch < dst->channels; ch++)
+            if ((unsigned)dst->first[ch] >= info->channels ||
+                  (dst->second[ch] >= 0 && (unsigned)dst->second[ch] >= info->channels))
+                goto invalid;
+    }
     blocks = (info->samples + 255) / 256;
     for (block = 0; block < blocks; block++)
     {
@@ -1110,6 +1118,26 @@ static size_t rdts_decode_pcm(struct rdts_decoder *d, const uint8_t *src,
             else if (out)
                 out[(written + sample) * info->channels + ch] = value;
         }
+        /* The native loop still checks every plane, including dropped LFE.
+         * Mix from the synthesis planes before the next block reuses them. */
+        if (dst)
+        {
+            for (ch = 0; ch < dst->channels; ch++)
+            {
+                const float *a = d->samples + map[dst->first[ch]] * 256;
+                const float *b = dst->second[ch] < 0 ? NULL :
+                      d->samples + map[dst->second[ch]] * 256;
+                for (sample = 0; sample < count; sample++)
+                {
+                    size_t index = (written + sample) * dst->channels + ch;
+                    float value = a[sample];
+                    if (b) value += b[sample];
+                    value *= dst->gain[ch];
+                    if (dst->f32) dst->f32[index] = value;
+                    else dst->s16[index] = audio_transfer_unit_to_s16(value);
+                }
+            }
+        }
         written += count;
     }
     if (d->current_subframe != d->subframes || d->current_subsubframe) goto invalid;
@@ -1124,18 +1152,27 @@ size_t rdts_decode_frame(struct rdts_decoder *d, const uint8_t *src,
       size_t len, float *out, rdts_frame_info_t *info)
 {
     if (!out) return 0;
-    return rdts_decode_pcm(d, src, len, out, NULL, info);
+    return rdts_decode_pcm(d, src, len, out, NULL, info, NULL);
 }
 
 size_t rdts_decode_preroll(struct rdts_decoder *d, const uint8_t *src,
       size_t len, rdts_frame_info_t *info)
 {
-    return rdts_decode_pcm(d, src, len, NULL, NULL, info);
+    return rdts_decode_pcm(d, src, len, NULL, NULL, info, NULL);
 }
 
 size_t rdts_decode_frame_s16(struct rdts_decoder *d, const uint8_t *src,
       size_t len, int16_t *out, rdts_frame_info_t *info)
 {
     if (!out) return 0;
-    return rdts_decode_pcm(d, src, len, NULL, out, info);
+    return rdts_decode_pcm(d, src, len, NULL, out, info, NULL);
+}
+
+size_t rdts_decode_mapped(rdts_decoder_t *d, const uint8_t *src, size_t len,
+      const struct rdts_output *dst, rdts_frame_info_t *info)
+{
+    if (!dst || !dst->channels || dst->channels > 6
+          || (dst->f32 == NULL) == (dst->s16 == NULL))
+        return 0;
+    return rdts_decode_pcm(d, src, len, NULL, NULL, info, dst);
 }

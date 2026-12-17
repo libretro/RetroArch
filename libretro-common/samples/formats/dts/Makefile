@@ -59,7 +59,7 @@ ifeq ($(shell uname -s),Linux)
 rdts_decode_test.o: CFLAGS += -DRDTS_TEST_LEND
 $(TARGET): LDFLAGS += -Wl,--wrap=rdts_decode_frame_s16 -Wl,--wrap=rdts_decode_preroll
 endif
-$(call sample_objs,$(LIBRETRO_COMM_DIR)/formats/dts/rdts_decode.o) $(call sample_objs,$(LIBRETRO_COMM_DIR)/formats/audio_transfer.o): $(LIBRETRO_COMM_DIR)/formats/audio_pcm.h
+$(call sample_objs,$(LIBRETRO_COMM_DIR)/formats/dts/rdts_decode.o) $(call sample_objs,$(LIBRETRO_COMM_DIR)/formats/audio_transfer.o): $(LIBRETRO_COMM_DIR)/formats/audio_pcm.h $(LIBRETRO_COMM_DIR)/formats/dts/rdts_output.h
 $(MATROSKA_TARGET): rdts_matroska_test.o $(filter-out rdts_decode_test.o,$(OBJS))
 	$(CC) -o $@ $^ $(LDFLAGS)
 check-matroska: $(MATROSKA_TARGET)
@@ -73,7 +73,7 @@ $(SAMPLE_OBJDIR)/%.o: $$(call sample_src,$$*).c
 	$(CC) $(CFLAGS) -c $< -o $@
 $(call sample_objs,$(LIBRETRO_COMM_DIR)/formats/dts/rdts_decode.o): \
  $(wildcard $(LIBRETRO_COMM_DIR)/formats/dts/libdca/*.h) $(LIBRETRO_COMM_DIR)/include/formats/rdts.h
-rdts_decode_test.o: $(LIBRETRO_COMM_DIR)/include/formats/rdts.h $(LIBRETRO_COMM_DIR)/include/formats/audio.h $(LIBRETRO_COMM_DIR)/include/audio/audio_mixer.h
+rdts_decode_test.o: $(LIBRETRO_COMM_DIR)/formats/dts/rdts_output.h $(LIBRETRO_COMM_DIR)/include/formats/rdts.h $(LIBRETRO_COMM_DIR)/include/formats/audio.h $(LIBRETRO_COMM_DIR)/include/audio/audio_mixer.h
 $(call sample_objs,$(LIBRETRO_COMM_DIR)/formats/audio_transfer.o): $(LIBRETRO_COMM_DIR)/include/formats/audio.h $(LIBRETRO_COMM_DIR)/include/formats/rdts.h
 $(call sample_objs,$(LIBRETRO_COMM_DIR)/audio/audio_mixer.o): $(LIBRETRO_COMM_DIR)/include/audio/audio_mixer.h $(LIBRETRO_COMM_DIR)/include/formats/audio.h
 check: all
