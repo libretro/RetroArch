@@ -7207,13 +7207,17 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
          if (node->cover)
             node->cover->ticker_selected = false;
       }
-      else if (video_info->menu.flags & VIDEO_MENU_FLAG_TICKER_SMOOTH)
+      else
       {
+         bool smooth = (video_info->menu.flags & VIDEO_MENU_FLAG_TICKER_SMOOTH) != 0;
          ticker.font = ozone->fonts.entries_label.font;
          ticker.font_scale = 1.0f;
          ticker.idx = ozone_cover_ticker_index(node->cover, p_anim,
                ozone->fonts.entries_label.glyph_width, text_width,
-               title_selected, true);
+               title_selected, smooth);
+         /* Keep character-paced steps while fitting proportional glyphs. */
+         if (!smooth)
+            ticker.idx *= ozone->fonts.entries_label.glyph_width;
          ticker.type_enum = (enum gfx_animation_ticker_type)video_info->menu.ticker_type;
          ticker.spacer = NULL;
          ticker.x_offset = &text_offset;
@@ -7224,21 +7228,6 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
          ticker.dst_str = label;
          ticker.dst_str_len = sizeof(label);
          gfx_animation_ticker_smooth(&ticker);
-      }
-      else
-      {
-         gfx_animation_ctx_ticker_t plain;
-         plain.idx = ozone_cover_ticker_index(node->cover, p_anim,
-               ozone->fonts.entries_label.glyph_width, text_width,
-               title_selected, false);
-         plain.type_enum = (enum gfx_animation_ticker_type)video_info->menu.ticker_type;
-         plain.spacer = NULL;
-         plain.selected = title_selected;
-         plain.len = text_width / ozone->fonts.entries_label.glyph_width;
-         plain.str = *entry->rich_label ? entry->rich_label : entry->path;
-         plain.s = label;
-         plain.s_len = sizeof(label);
-         gfx_animation_ticker(&plain);
       }
       if (title_visible)
          gfx_display_draw_text(ozone->fonts.entries_label.font, label,
