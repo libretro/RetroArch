@@ -549,11 +549,12 @@ static INLINE void audio_layout_expand(int16_t *out, unsigned oc,
    }
 }
 
-/* Both 5.1 layouts store FL, FR, FC, LFE, then the surround pair.
+/* Both 5.1 layouts store FL, FR, FC, LFE, then a surround pair.
+ * The 7.1 layout adds another surround pair at the end.
  * Recorder folds quantize each input before weighting and truncate
  * each contribution separately. */
-static INLINE void audio_layout_record_51_stereo(int16_t *out,
-      const int16_t *in, const float *fin, size_t frames)
+static INLINE void audio_layout_record_surround_stereo(int16_t *out,
+      const int16_t *in, const float *fin, size_t frames, unsigned channels)
 {
    size_t f;
    for (f = 0; f < frames; f++, out += 2)
@@ -566,7 +567,12 @@ static INLINE void audio_layout_record_51_stereo(int16_t *out,
          center = audio_float_to_s16_sat(fin[2]);
          sl = audio_float_to_s16_sat(fin[4]);
          sr = audio_float_to_s16_sat(fin[5]);
-         fin += 6;
+         if (channels == 8)
+         {
+            l += (int32_t)(audio_float_to_s16_sat(fin[6]) * DOWNMIX_MINUS_3DB);
+            r += (int32_t)(audio_float_to_s16_sat(fin[7]) * DOWNMIX_MINUS_3DB);
+         }
+         fin += channels;
       }
       else
       {
@@ -575,7 +581,12 @@ static INLINE void audio_layout_record_51_stereo(int16_t *out,
          center = in[2];
          sl = in[4];
          sr = in[5];
-         in += 6;
+         if (channels == 8)
+         {
+            l += (int32_t)(in[6] * DOWNMIX_MINUS_3DB);
+            r += (int32_t)(in[7] * DOWNMIX_MINUS_3DB);
+         }
+         in += channels;
       }
       center = (int32_t)(center * DOWNMIX_MINUS_3DB);
       l += center + (int32_t)(sl * DOWNMIX_MINUS_3DB);
@@ -623,7 +634,12 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
    if (out_layout == AUDIO_LAYOUT_STEREO &&
          (in_layout == AUDIO_LAYOUT_5POINT1 || in_layout == AUDIO_LAYOUT_5POINT1_SURROUND))
    {
-      audio_layout_record_51_stereo(out, in, fin, frames);
+      audio_layout_record_surround_stereo(out, in, fin, frames, 6);
+      return;
+   }
+   if (out_layout == AUDIO_LAYOUT_STEREO && in_layout == AUDIO_LAYOUT_7POINT1)
+   {
+      audio_layout_record_surround_stereo(out, in, fin, frames, 8);
       return;
    }
    downmix_gains(in_layout, gl, gr, &n);
