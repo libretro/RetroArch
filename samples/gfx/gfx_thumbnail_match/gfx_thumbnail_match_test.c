@@ -362,6 +362,14 @@ static void test_single(void)
          failures++;
          return;
       }
+      if (gfx_thumbnail_match_index_finalize_step(idx) || !idx->finalized
+            || idx->scratch || idx->parse || idx->names
+            || (idx->count && (idx->by_loose != &idx->order.single
+                  || idx->order.single != idx->recs)))
+      {
+         printf("[FAIL] single-step finalize for %s\n", names[i]);
+         failures++;
+      }
       gfx_thumbnail_match_index_finalize(idx);
       for (j = 0; j < sizeof(labels) / sizeof(*labels); j++)
       {

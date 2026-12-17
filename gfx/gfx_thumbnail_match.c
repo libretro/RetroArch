@@ -500,7 +500,11 @@ struct gfx_thumbnail_match_index
    size_t count;
    size_t cap;
    size_t names_cap;
-   size_t filled; /* by_loose entries set */
+   union
+   {
+      size_t filled; /* by_loose entries set during multi-record sorting */
+      const struct gtm_rec *single; /* Inline loose order for one record */
+   } order;
    unsigned types; /* the types any record has */
    bool finalized;
 };
@@ -1413,6 +1417,13 @@ bool gfx_thumbnail_match_sort_step(gfx_thumbnail_match_sort_t *s)
    }
 }
 
+static void gtm_finalize_single(gfx_thumbnail_match_index_t *idx)
+{
+   idx->order.single = idx->recs;
+   idx->by_loose  = &idx->order.single;
+   idx->finalized = true;
+}
+
 bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
 {
    if (!idx || idx->finalized)
@@ -1424,6 +1435,11 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
       idx->parse     = NULL;
       idx->names     = NULL;
       idx->names_cap = 0;
+      if (idx->count == 1)
+      {
+         gtm_finalize_single(idx);
+         return false;
+      }
       if (     idx->count
             && (  !(idx->scratch  = malloc(idx->count * sizeof(*idx->recs)))
                || !(idx->by_loose = (const struct gtm_rec**)malloc(
@@ -1443,13 +1459,15 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
    if (gfx_thumbnail_match_sort_step(&idx->sort))
       return true;
    /* The titles are sorted; the loose order points at them. */
-   if (idx->filled < idx->count)
+   if (idx->order.filled < idx->count)
    {
-      size_t end = (idx->count - idx->filled > GFX_THUMBNAIL_MATCH_SORT_STEP)
-         ? idx->filled + GFX_THUMBNAIL_MATCH_SORT_STEP : idx->count;
-      for (; idx->filled < end; idx->filled++)
-         idx->by_loose[idx->filled] = &idx->recs[idx->filled];
-      if (idx->filled == idx->count)
+      size_t i = idx->order.filled;
+      size_t end = (idx->count - i > GFX_THUMBNAIL_MATCH_SORT_STEP)
+         ? i + GFX_THUMBNAIL_MATCH_SORT_STEP : idx->count;
+      for (; i < end; i++)
+         idx->by_loose[i] = &idx->recs[i];
+      idx->order.filled = end;
+      if (end == idx->count)
          gfx_thumbnail_match_sort_begin(&idx->sort, (void*)idx->by_loose,
                idx->scratch, idx->count, sizeof(*idx->by_loose),
                gtm_cmp_loose);
@@ -1488,7 +1506,8 @@ void gfx_thumbnail_match_index_free(gfx_thumbnail_match_index_t *idx)
       free(b);
       b = next;
    }
-   free((void*)idx->by_loose);
+   if (idx->by_loose != &idx->order.single)
+      free((void*)idx->by_loose);
    free(idx->recs);
    free(idx->names);
    free(idx->parse);
@@ -2113,7 +2132,6 @@ bool gfx_thumbnail_match_single(const char *name, const char * const *queries,
    gfx_thumbnail_match_index_t idx = {0};
    gfx_thumbnail_match_query_t q = {0};
    struct gtm_rec rec;
-   const struct gtm_rec *loose = &rec;
    struct gtm_parse *p;
    size_t stem_len = 0;
    bool matched;
@@ -2135,10 +2153,9 @@ bool gfx_thumbnail_match_single(const char *name, const char * const *queries,
    rec.loose     = p->loose;
    rec.ident     = p->ident;
    idx.recs      = &rec;
-   idx.by_loose  = &loose;
    idx.count     = 1;
    idx.types     = 1;
-   idx.finalized = true;
+   gtm_finalize_single(&idx);
    matched = gfx_thumbnail_match_query_set(&q, queries, num_queries, other_regions)
          && gfx_thumbnail_match_query_find(&idx, &q,
                GFX_THUMBNAIL_MATCH_ALL_TYPES, NULL) == GFX_THUMBNAIL_MATCH_FOUND;
