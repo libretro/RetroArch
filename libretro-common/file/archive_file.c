@@ -191,10 +191,12 @@ static int file_archive_parse_file_init(file_archive_transfer_t *state,
    if (!(state->backend = file_archive_get_file_backend(path)))
       return -1;
 
-   /* Failed to open archive. */
+   /* Only 32-bit hosts need the size before opening to enforce the
+    * mapping ceiling. The VFS can decline the hint on other streams. */
    if (!(state->archive_file = filestream_open(path,
          RETRO_VFS_FILE_ACCESS_READ,
-         file_archive_open_hints(path_get_size(path)))))
+         sizeof(size_t) >= 8 ? RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS
+                             : file_archive_open_hints(path_get_size(path)))))
       return -1;
 
    state->archive_size = filestream_get_size(state->archive_file);

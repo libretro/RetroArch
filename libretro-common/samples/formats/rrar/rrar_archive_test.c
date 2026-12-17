@@ -494,6 +494,25 @@ static void check_header_walk(void)
       for (j = 0; name[j]; j++)
          r5_byte(&h, name[j]);
       r5_header(&o, &h);
+      if (i == 0)
+      {
+         size_t saved = o.len;
+         h.len = 0;
+         r5_vint(&h, 5);
+         r5_vint(&h, 0);
+         r5_vint(&h, 0);
+         r5_header(&o, &h);
+         file.data = o.d;
+         file.len = o.len;
+         file.calls = 0;
+         file.bytes = 0;
+         CHECK(rrar_archive_open_read(&a, file.len, count_reads, &file) == RRAR_OK,
+               "read small archive");
+         CHECK(file.calls == 1, "read signature and directory together");
+         rrar_archive_close(a);
+         a = NULL;
+         o.len = saved;
+      }
    }
    h.len = 0;
    r5_vint(&h, 5);

@@ -2676,7 +2676,7 @@ static int rrar_open(rrar_archive_t **out, const uint8_t *data, size_t len,
       rrar_read_t read_cb, void *ud)
 {
    rrar_archive_t *a;
-   uint8_t         sig[8];
+   const uint8_t  *sig;
    int             r;
 
    if (!out)
@@ -2684,17 +2684,6 @@ static int rrar_open(rrar_archive_t **out, const uint8_t *data, size_t len,
    *out = NULL;
    if ((!data && !read_cb) || len < RRAR_SIGNATURE_SIZE)
       return RRAR_ERROR_PARAM;
-   memset(sig, 0, sizeof(sig));
-   if (data)
-      memcpy(sig, data, len < 8 ? len : 8);
-   else if (read_cb(ud, 0, sig, len < 8 ? len : 8) != (int64_t)(len < 8 ? len : 8))
-      return RRAR_ERROR_DATA;
-   if (memcmp(sig, "Rar!\x1a\x07", 6))
-      return RRAR_ERROR_DATA;
-   /* the seventh byte tells the two containers apart */
-   if (sig[6] > 1 || (sig[6] == 1 && (len < 8 || sig[7] != 0)))
-      return RRAR_ERROR_UNSUPPORTED;
-
    if (!(a = (rrar_archive_t *)calloc(1, sizeof(*a))))
       return RRAR_ERROR_MEM;
    a->entries     = &a->first_entry;
@@ -2704,7 +2693,19 @@ static int rrar_open(rrar_archive_t **out, const uint8_t *data, size_t len,
    a->len     = len;
    a->read_cb = read_cb;
    a->read_ud = ud;
-   r          = sig[6] ? parse_headers5(a) : parse_headers(a);
+
+   /* Share the first read with the header walk. Small archives can
+    * then supply the signature and the entire directory in one call. */
+   r = rrar_head(a, 0, len < 8 ? len : 8, &sig);
+   if (r == RRAR_OK)
+   {
+      if (memcmp(sig, "Rar!\x1a\x07", 6))
+         r = RRAR_ERROR_DATA;
+      else if (sig[6] > 1 || (sig[6] == 1 && (len < 8 || sig[7] != 0)))
+         r = RRAR_ERROR_UNSUPPORTED;
+      else
+         r = sig[6] ? parse_headers5(a) : parse_headers(a);
+   }
    /* (the buffer the headers were read into has done its work) */
    free(a->head);
    a->head     = NULL;
