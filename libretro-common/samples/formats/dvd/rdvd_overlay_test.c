@@ -220,6 +220,22 @@ static void test_regions(void)
    CHECK(output[10] == 0xa5070f16u && output[18] == 0xa58f979eu);
    render(o);
    CHECK(output[18] == 0xa58f979eu);
+   /* The second unit inherits the first unit's color regions. A third
+    * unit overwrites the first slot before its own settings are due. */
+   count = spu(false, true);
+   CHECK(rdvd_overlay_feed(o, bytes, count, 3000, 7, &n) == RDVD_OVERLAY_READY);
+   CHECK(rdvd_overlay_tick(o, 4024, 7));
+   render(o);
+   CHECK(output[10] == 0xa5070f16u && output[18] == 0xa58f979eu);
+   count = spu(true, true);
+   bytes[count - 13] = 0;
+   bytes[count - 12] = 0;
+   CHECK(rdvd_overlay_feed(o, bytes, count, 5000, 7, &n) == RDVD_OVERLAY_READY);
+   render(o);
+   CHECK(output[10] == 0xa5070f16u && output[18] == 0xa58f979eu);
+   CHECK(rdvd_overlay_tick(o, 6024, 7));
+   render(o);
+   CHECK(output[10] == base[10] && output[18] == base[18]);
    rdvd_overlay_free(o);
 }
 static void test_highlights(void)

@@ -16,4 +16,10 @@ struct rdvd_spu_stream
    size_t expected;
 };
 
+RETRO_BEGIN_DECLS
+/* Four palette indices per byte, low pair first. */
+bool rdvd_spu_decode_packed_row(const rdvd_spu_packet_t *packet, unsigned start,
+      unsigned width, uint8_t *output, size_t capacity, unsigned *next);
+RETRO_END_DECLS
+
 #endif

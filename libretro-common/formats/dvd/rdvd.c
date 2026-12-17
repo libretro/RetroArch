@@ -920,14 +920,15 @@ error:
    return RDVD_SPU_ERROR;
 }
 
-bool rdvd_spu_decode_row(const rdvd_spu_packet_t *packet, unsigned start,
-      unsigned width, uint8_t *output, size_t capacity, unsigned *next)
+static bool rdvd_spu_row(const rdvd_spu_packet_t *packet, unsigned start,
+      unsigned width, uint8_t *output, size_t capacity, unsigned *next, bool packed)
 {
    static const unsigned thresholds[4] = {1, 4, 16, 64};
    rdvd_spu_packet_t p;
    unsigned nibble, written = 0;
    if (next) *next = 0;
-   if (!packet || !output || !next || !width || width > 4096 || capacity < width
+   if (!packet || !output || !next || !width || width > 4096
+         || capacity < (packed ? (width + 3) / 4 : width)
          || !rdvd_spu_packet_read(packet->data, packet->size, &p)
          || start < 4 || start >= p.control_offset)
       return false;
@@ -947,11 +948,44 @@ bool rdvd_spu_decode_row(const rdvd_spu_packet_t *packet, unsigned start,
       run = code >> 2;
       if (!run) run = width - written;
       if (run > width - written) return false;
-      memset(output + written, (int)(code & 3), run);
+      if (packed)
+      {
+         unsigned color = code & 3;
+         /* Finish a partially written byte, fill whole bytes, then
+          * initialise the next partial byte with zeroed high pairs. */
+         while (run && (written & 3))
+         {
+            output[written >> 2] |= (uint8_t)(color << (2 * (written & 3)));
+            written++;
+            run--;
+         }
+         if (run >= 4)
+         {
+            memset(output + (written >> 2), (int)(color * 0x55), run >> 2);
+            written += run & ~3u;
+            run &= 3;
+         }
+         if (run)
+            output[written >> 2] = (uint8_t)((color * 0x55) & ((1u << (2 * run)) - 1));
+      }
+      else
+         memset(output + written, (int)(code & 3), run);
       written += run;
    }
    *next = (nibble + 1) / 2;
    return true;
+}
+
+bool rdvd_spu_decode_row(const rdvd_spu_packet_t *packet, unsigned start,
+      unsigned width, uint8_t *output, size_t capacity, unsigned *next)
+{
+   return rdvd_spu_row(packet, start, width, output, capacity, next, false);
+}
+
+bool rdvd_spu_decode_packed_row(const rdvd_spu_packet_t *packet, unsigned start,
+      unsigned width, uint8_t *output, size_t capacity, unsigned *next)
+{
+   return rdvd_spu_row(packet, start, width, output, capacity, next, true);
 }
 #endif
 

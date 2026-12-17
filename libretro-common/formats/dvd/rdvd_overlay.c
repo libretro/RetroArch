@@ -13,10 +13,12 @@
 
 #define DVD_WIDTH 720
 #define DVD_HEIGHT 576
+#define DVD_INDEX_STRIDE ((DVD_WIDTH + 3) / 4)
 
 typedef struct rdvd_overlay_display
 {
    unsigned color[4], alpha[4], rect[4], field[2];
+   const uint8_t *region_base;
    unsigned region, region_bytes;
    bool shown, forced, area, offsets;
 } rdvd_overlay_display_t;
@@ -34,7 +36,7 @@ struct rdvd_overlay
    rdvd_highlight_t hli;
    uint8_t pci[RDVD_PCI_BYTES - 1], command[8];
    uint8_t regions[RDVD_SPU_MAX_BYTES];
-   uint8_t indices[DVD_WIDTH * DVD_HEIGHT];
+   uint8_t indices[DVD_HEIGHT][DVD_INDEX_STRIDE];
    bool enabled, have_unit, controls_done, have_hli, hli_live;
    bool activated, have_command, forced_done, failed, bitmap_valid;
 };
@@ -225,6 +227,15 @@ enum rdvd_overlay_result rdvd_overlay_feed(rdvd_overlay_t *o,
       return RDVD_OVERLAY_ERROR;
    if (o->pending_bytes)
       return RDVD_OVERLAY_BUSY;
+   /* Region settings can survive a program change. Preserve them only
+    * when their old slot is about to accept another packet. */
+   if (size && o->display.region_base == o->stream.buffer)
+   {
+      memcpy(o->regions, o->stream.buffer + o->display.region,
+             o->display.region_bytes);
+      o->display.region_base = o->regions;
+      o->display.region = 0;
+   }
    status = rdvd_spu_stream_feed(&o->stream, data, size, pts, consumed, &unit);
    if (status == RDVD_SPU_MORE)
       return RDVD_OVERLAY_MORE;
@@ -325,9 +336,9 @@ static bool overlay_bitmap(rdvd_overlay_t *o)
    for (y = d->rect[2]; y <= d->rect[3]; y++)
    {
       unsigned row = y - d->rect[2], parity = row & 1;
-      if (!rdvd_spu_decode_row(&o->unit, field[parity], width,
-                               o->indices + row * DVD_WIDTH, DVD_WIDTH,
-                               &field[parity]))
+      if (!rdvd_spu_decode_packed_row(&o->unit, field[parity], width,
+                                      o->indices[row], DVD_INDEX_STRIDE,
+                                      &field[parity]))
          return false;
    }
    o->bitmap_valid = true;
@@ -380,8 +391,8 @@ static bool overlay_controls(rdvd_overlay_t *o, uint64_t now)
             picture_changed = true;
             break;
          case 7:
-            memcpy(o->regions, o->unit.data + event.values[0], event.values[1]);
-            o->display.region = 0;
+            o->display.region_base = o->unit.data;
+            o->display.region = event.values[0];
             o->display.region_bytes = event.values[1];
             break;
          }
@@ -576,7 +587,7 @@ static const uint8_t *overlay_line(rdvd_overlay_t *o, unsigned y,
    *count = 0;
    while (at < end)
    {
-      const uint8_t *p = o->regions + at;
+      const uint8_t *p = o->display.region_base + at;
       unsigned y0, y1, n;
       if (p[0] == 15 && p[1] == 255 && p[2] == 255 && p[3] == 255)
          break;
@@ -663,6 +674,7 @@ bool rdvd_overlay_render(rdvd_overlay_t *o, const uint32_t *base,
    {
       unsigned count, segment = 0, color[4], alpha[4];
       const uint8_t *regions = overlay_line(o, y, &count);
+      const uint8_t *indices = o->indices[y - d->rect[2]];
       const uint32_t *src = base + y * base_stride;
       uint32_t *dst = output + y * output_stride;
       if (left)
@@ -685,7 +697,7 @@ bool rdvd_overlay_render(rdvd_overlay_t *o, const uint32_t *base,
             }
             segment++;
          }
-         index = o->indices[(y - d->rect[2]) * DVD_WIDTH + x - d->rect[0]];
+         index = (indices[(x - left) >> 2] >> (2 * ((x - left) & 3))) & 3;
          selected_color = color[index];
          selected_alpha = alpha[index];
          if (have_button && x >= button.x_start && x <= button.x_end &&

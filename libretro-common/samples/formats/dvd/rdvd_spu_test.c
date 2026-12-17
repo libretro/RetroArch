@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <formats/rdvd_spu.h>
+#include "../../../formats/dvd/rdvd_spu_internal.h"
 
 static unsigned failures;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "line %u: %s\n", \
@@ -171,6 +172,19 @@ static void test_maximum_unit(void)
    rdvd_spu_stream_free(s);
 }
 
+static void compare_packed(const rdvd_spu_packet_t *p, unsigned width)
+{
+   static uint8_t plain[4096], packed[1026];
+   unsigned i, a, b, bytes = (width + 3) / 4;
+   memset(packed, 0xa5, bytes + 2);
+   CHECK(rdvd_spu_decode_row(p, 4, width, plain, width, &a));
+   CHECK(rdvd_spu_decode_packed_row(p, 4, width, packed + 1, bytes, &b));
+   CHECK(a == b && packed[0] == 0xa5 && packed[bytes + 1] == 0xa5);
+   for (i = 0; i < width; i++)
+      CHECK(((packed[1 + i / 4] >> (2 * (i % 4))) & 3) == plain[i]);
+   CHECK(!rdvd_spu_decode_packed_row(p, 4, width, packed, bytes - 1, &b));
+}
+
 static void test_rows(void)
 {
    static const uint8_t encoded[][2] = {
@@ -194,12 +208,37 @@ static void test_rows(void)
       memset(output, 0xa5, sizeof(output));
       CHECK(rdvd_spu_decode_row(&p, 4, widths[i], output + 1, widths[i], &next));
       CHECK(next == control && output[0] == 0xa5 && output[widths[i] + 1] == 0xa5);
+      compare_packed(&p, widths[i]);
       for (n = 0; n < widths[i]; n++) CHECK(output[n + 1] == 3);
    }
    input[4] = 0; input[5] = 2;
    CHECK(rdvd_spu_packet_read(input, sizeof(input), &p));
    CHECK(rdvd_spu_decode_row(&p, 4, 4096, output + 1, 4096, &next) && next == 6);
    for (n = 0; n < 4096; n++) CHECK(output[n + 1] == 2);
+   compare_packed(&p, 4096);
+   /* One short run then a 16..63 pixel run at a nibble offset. */
+   for (i = 4; i < 16; i++)
+      for (n = 64; n < 256; n++)
+      {
+         input[4] = (uint8_t)(i << 4);
+         input[5] = (uint8_t)n;
+         compare_packed(&p, (i >> 2) + (n >> 2));
+      }
+   /* Every combination of four single-nibble runs. */
+   for (i = 0; i < 65536; i++)
+   {
+      unsigned width = 0;
+      for (n = 0; n < 16; n += 4)
+      {
+         unsigned run = (i >> (n + 2)) & 3;
+         if (!run) break;
+         width += run;
+      }
+      if (n != 16) continue;
+      input[4] = (uint8_t)(i >> 8);
+      input[5] = (uint8_t)i;
+      compare_packed(&p, width);
+   }
    input[4] = 0x56; input[5] = 0x74;
    CHECK(rdvd_spu_decode_row(&p, 4, 4, output, 4, &next));
    CHECK(output[0] == 1 && output[1] == 2 && output[2] == 3 && output[3] == 0);
