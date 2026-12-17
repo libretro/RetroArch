@@ -2131,12 +2131,9 @@ static OSStatus coreaudio_mic_input_cb(void *ref,
    if (!bytes || bytes > mic->cb_buf_size)
       return noErr;
 
-   /* Render into unpublished FIFO storage whenever a slice fits in
-    * one span. The consumer can only increase the available room. */
-   if (bytes <= mic->ring_size
-         && retro_spsc_write_avail(&mic->ring) >=
-            mic->ring.capacity - mic->ring_size + bytes)
-      retro_spsc_write_reserve(&mic->ring, &span, bytes);
+   /* The entire render must fit in free storage. Only the prefix
+    * published below counts toward the configured latency limit. */
+   retro_spsc_write_reserve(&mic->ring, &span, bytes);
 
    list.mNumberBuffers              = 1;
    list.mBuffers[0].mNumberChannels = mic->format.mChannelsPerFrame;
@@ -2149,6 +2146,14 @@ static OSStatus coreaudio_mic_input_cb(void *ref,
       got = list.mBuffers[0].mDataByteSize;
       if (got > bytes)
          got = bytes;
+      if (!span || mic->ring.capacity != mic->ring_size)
+      {
+         size_t room   = retro_spsc_write_avail(&mic->ring);
+         size_t excess = mic->ring.capacity - mic->ring_size;
+         room = room > excess ? room - excess : 0;
+         if (got > room)
+            got = room;
+      }
       got -= got % mic->format.mBytesPerFrame;
    }
 
@@ -2156,14 +2161,8 @@ static OSStatus coreaudio_mic_input_cb(void *ref,
       retro_spsc_write_end(&mic->ring, got);
    else
    {
-      size_t room, excess;
       if (span)
          retro_spsc_write_end(&mic->ring, 0);
-      room   = retro_spsc_write_avail(&mic->ring);
-      excess = mic->ring.capacity - mic->ring_size;
-      room   = room > excess ? room - excess : 0;
-      if (got > room)
-         got = room - room % mic->format.mBytesPerFrame;
       if (got)
          retro_spsc_write(&mic->ring, list.mBuffers[0].mData, got);
    }
