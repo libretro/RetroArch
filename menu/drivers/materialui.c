@@ -677,6 +677,7 @@ typedef struct materialui_handle
    /* Pointer info */
    menu_input_pointer_t pointer;                      /* int64_t alignment */
    menu_media_controls_t media;
+   float scrub_progress;
    struct
    {
       retro_time_t ready;
@@ -6182,8 +6183,8 @@ static enum materialui_entry_value_type materialui_get_entry_value_type(
    return value_type;
 }
 
-/* Keep phase on the entry so a second toggle can reverse in flight. */
-static float materialui_switch_position(float *progress, bool on)
+/* Keep phase on the control so it can reverse in flight. */
+static float materialui_control_position(float *progress, bool on, float duration)
 {
    float target = on ? 1.0f : 0.0f;
    float phase = *progress;
@@ -6195,7 +6196,7 @@ static float materialui_switch_position(float *progress, bool on)
       phase = target;
    else
    {
-      float step = MAX(0.0f, anim_get_ptr()->delta_time) / 160.0f;
+      float step = MAX(0.0f, anim_get_ptr()->delta_time) / duration;
       phase = on ? MIN(1.0f, phase + step) : MAX(0.0f, phase - step);
    }
    *progress = phase;
@@ -6336,7 +6337,7 @@ static void materialui_sort_switch(void *data, video_frame_info_t *info,
 {
    materialui_handle_t *mui = (materialui_handle_t*)data;
    materialui_draw_switch(mui, disp_get_ptr(), info->userdata, info->dims,
-         x, y, size, on, materialui_switch_position(progress, on),
+         x, y, size, on, materialui_control_position(progress, on, 160.0f),
          on ? mui->colors.list_switch_on : mui->colors.list_switch_off,
          on ? mui->colors.list_switch_on_background : mui->colors.list_switch_off_background,
          false, false);
@@ -6373,7 +6374,7 @@ static void materialui_render_switch_icon(
    {
       node->switch_changed[on] = changed;
       materialui_draw_switch(mui, p_disp, userdata, video_dims, x, y,
-            mui->icon_size, on, materialui_switch_position(&node->switch_progress, on),
+            mui->icon_size, on, materialui_control_position(&node->switch_progress, on, 160.0f),
             switch_color, bg_color, node->switch_changed[!on], true);
       return;
    }
@@ -10238,7 +10239,12 @@ static void materialui_draw_media_timeline(void *driver, gfx_display_t *disp,
    }
    if (view->playback.seekable && view->playback.duration_us > 0)
    {
-      int size = MIN(bar->w, bar->h + MAX(2, view->dragging ? bar->h : bar->h / 3));
+      float expansion = materialui_control_position(&mui->scrub_progress,
+            view->dragging, view->dragging ? MUI_ANIM_DURATION_TOUCH_IN
+                                          : MUI_ANIM_DURATION_TOUCH_OUT);
+      int idle = MAX(2, bar->h / 3);
+      int extra = idle + (int)(MAX(0, bar->h - idle) * expansion + 0.5f);
+      int size = MIN(bar->w, bar->h + extra);
       int x = MAX(0, MIN(progress - size / 2, bar->w - size));
       if (view->dragging)
          mui->media_tip.drag_center = bar->x + x + size / 2;
@@ -10617,6 +10623,9 @@ draw_viewer:
     *   of text */
    materialui_render_fullscreen_thumbnails(mui, p_disp, userdata,
          video_info->dims, header_height, selection);
+   if (!mui->media.view.visible || mui->media.view.image ||
+         !mui->media.view.playback.seekable || mui->media.view.playback.duration_us <= 0)
+      mui->scrub_progress = 0.0f;
    menu_media_controls_draw_custom(&mui->media, p_disp, userdata,
          video_info->dims, mui->font_data.hint.font,
          materialui_draw_media_button,
