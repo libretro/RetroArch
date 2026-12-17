@@ -122,6 +122,31 @@ static void test_sublabel_view(materialui_handle_t *mui)
    CHECK("wrapping preserves sublabel and both display title sources",
          !strcmp(entry.sublabel, "one two") && !strcmp(entry.rich_label, "Title")
          && !strcmp(entry.path, "Path"));
+   {
+      gfx_animation_ctx_ticker_t ticker = {0};
+      gfx_animation_ctx_ticker_smooth_t smooth = {0};
+      unsigned offset = 0;
+      strlcpy(entry.value, "Long value", sizeof(entry.value));
+      ticker.str = entry.value;
+      ticker.len = 6;
+      materialui_entry_ticker(&ticker, &entry, &view);
+      CHECK("row ticker reuses wrapped sublabel storage for clipped value",
+            view == entry.label && !strcmp(view, "Lon...")
+            && ticker.s_len == NAME_MAX_LENGTH);
+      ticker.str = entry.rich_label;
+      materialui_entry_ticker(&ticker, &entry, &view);
+      CHECK("row ticker borrows title after clipped value",
+            view == entry.rich_label && !strcmp(view, "Title"));
+      smooth.src_str = entry.path;
+      smooth.x_offset = &offset;
+      smooth.glyph_width = 1;
+      smooth.field_width = 8;
+      materialui_entry_ticker_smooth(&smooth, &entry, &view);
+      CHECK("smooth row ticker shares storage without changing sources",
+            smooth.dst_str == entry.label && smooth.dst_str_len == NAME_MAX_LENGTH
+            && !strcmp(view, "Path") && !strcmp(entry.value, "Long value")
+            && !strcmp(entry.sublabel, "one two") && !strcmp(entry.rich_label, "Title"));
+   }
    mui->word_wrap = word_wrap_wideglyph;
    strlcpy(entry.sublabel, wide, sizeof(entry.sublabel));
    view = materialui_sublabel_view(mui, &entry, 7);
