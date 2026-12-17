@@ -388,18 +388,6 @@ static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
 
    handle->lpVtbl = &xa_voice_vtable;
 
-   if (FAILED(XAudio2Create(&handle->pXAudio2, 0, XAUDIO2_DEFAULT_PROCESSOR)))
-      goto error;
-
-   xaudio2_set_format(&desired_wf, float_fmt, channels, layout, *rate);
-   RARCH_DBG("[XAudio2] Requesting %u-bit %u-channel client with %s samples at %uHz %ums.\n",
-         desired_wf.Format.wBitsPerSample,
-         desired_wf.Format.nChannels,
-         xaudio2_wave_format_name(&desired_wf.Format),
-         desired_wf.Format.nSamplesPerSec,
-         latency);
-   *rate = desired_wf.Format.nSamplesPerSec;
-
    if (dev_id)
    {
       /* Search for device name first */
@@ -411,20 +399,12 @@ static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
          {
             if (string_is_equal(dev_id, list->elems[i].data))
             {
-               unsigned new_rate = (unsigned)list->elems[i].attr.i;
+               int new_rate = list->elems[i].attr.i;
                RARCH_LOG("[XAudio2] Found device #%d: \"%s\".\n", i,
                      list->elems[i].data);
                idx_found = (int32_t)i;
                if (new_rate > 0)
-               {
-                  /* Re-derive the format at the device's native rate,
-                   * honouring the negotiated sample format - this
-                   * previously hardcoded float, silently overriding an
-                   * int16 negotiation whenever a named device was
-                   * matched. */
-                  xaudio2_set_format(&desired_wf, float_fmt, channels, layout, (unsigned)new_rate);
-                  *rate = desired_wf.Format.nSamplesPerSec;
-               }
+                  *rate = (unsigned)new_rate;
                break;
             }
          }
@@ -439,6 +419,23 @@ static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
          }
       }
    }
+
+   xaudio2_set_format(&desired_wf, float_fmt, channels, layout, *rate);
+   RARCH_DBG("[XAudio2] Requesting %u-bit %u-channel client with %s samples at %uHz %ums.\n",
+         desired_wf.Format.wBitsPerSample,
+         desired_wf.Format.nChannels,
+         xaudio2_wave_format_name(&desired_wf.Format),
+         desired_wf.Format.nSamplesPerSec,
+         latency);
+   slot_frames = (((uint64_t)latency * *rate / 1000) + MAX_BUFFERS - 1)
+         / MAX_BUFFERS;
+   if (!slot_frames || !desired_wf.Format.nBlockAlign
+         || slot_frames > (UINT32_C(0x80000000) / desired_wf.Format.nBlockAlign)
+         || slot_frames > (size_t)PTRDIFF_MAX / MAX_BUFFERS / desired_wf.Format.nBlockAlign)
+      goto error;
+
+   if (FAILED(XAudio2Create(&handle->pXAudio2, 0, XAUDIO2_DEFAULT_PROCESSOR)))
+      goto error;
 
 #if (_WIN32_WINNT >= 0x0602 /*_WIN32_WINNT_WIN8*/)
    {
@@ -481,13 +478,6 @@ static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
 
    handle->float_format = float_fmt;
    handle->layout       = layout;
-   /* Size whole-frame slots after a named device has selected its rate. */
-   slot_frames = (((uint64_t)latency * *rate / 1000) + MAX_BUFFERS - 1)
-         / MAX_BUFFERS;
-   if (!slot_frames || !desired_wf.Format.nBlockAlign
-         || slot_frames > (UINT32_C(0x80000000) / desired_wf.Format.nBlockAlign)
-         || slot_frames > (size_t)PTRDIFF_MAX / MAX_BUFFERS / desired_wf.Format.nBlockAlign)
-      goto error;
    handle->bufsize = (size_t)slot_frames * desired_wf.Format.nBlockAlign;
    handle->buf     = (uint8_t*)malloc(handle->bufsize * MAX_BUFFERS);
    if (!handle->buf)
