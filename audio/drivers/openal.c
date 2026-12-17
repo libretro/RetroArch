@@ -1046,5 +1046,8 @@ audio_driver_t audio_openal = {
    al_device_clock_ppm,
    NULL, /* thread_grant */
    al_write_begin,
-   al_write_end
+   al_write_end,
+   NULL, /* presentation_position */
+   NULL, /* set_pass_bytes */
+   true  /* lend_complete */
 };
