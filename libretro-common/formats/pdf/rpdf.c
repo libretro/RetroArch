@@ -352,7 +352,9 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
       uint32_t color;
       int font_size;
       double leading;
-   } state = {0, 12, 0}, saved[64];
+      double char_spacing;
+      double word_spacing;
+   } state = {0, 12, 0, 0, 0}, saved[64];
    unsigned saved_count = 0;
    uint32_t *pixels;
    double args[6];
@@ -430,17 +432,26 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
             if (*closing++ == '\\' && closing < end)
                closing++;
          }
-         if (closing == end || n)
+         if (closing == end)
             goto fail;
          op = rpdf_space(closing + 1);
-         if (op < end && *op == '\'')
+         if (op < end && (*op == '\'' || *op == '"'))
          {
+            if (*op == '"')
+            {
+               if (n != 2) goto fail;
+               state.word_spacing = args[0];
+               state.char_spacing = args[1];
+               n = 0;
+            }
+            else if (n)
+               goto fail;
             if (fabs(text_y)>100000) goto fail;
             text_x = line_x;
             text_y -= state.leading;
             op++;
          }
-         else if (end-op >= 2 && !memcmp(op, "Tj", 2))
+         else if (!n && end-op >= 2 && !memcmp(op, "Tj", 2))
             op += 2;
          else
             goto fail;
@@ -464,7 +475,9 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
                       (rpdf_font[ch-32][bit/8] & (1u<<(bit%8))))
                      pixels[py*w+px]=state.color;
                }
-            if (pen < x_max) pen+=(state.font_size*6+5)/10;
+            pen += (state.font_size*6+5)/10 + state.char_spacing;
+            if (ch == ' ')
+               pen += state.word_spacing;
          }
          s = op;
          text_x=pen;
@@ -492,6 +505,10 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
       else if (in_text && *token=='/' && !n) continue;
       else if (in_text && s-token==2 && !memcmp(token,"Tf",2) && n==1 &&
                args[0]>=1 && args[0]<=128) state.font_size=(int)args[0];
+      else if (in_text && s-token == 2 && !memcmp(token,"Tc",2) && n == 1)
+         state.char_spacing = args[0];
+      else if (in_text && s-token == 2 && !memcmp(token,"Tw",2) && n == 1)
+         state.word_spacing = args[0];
       else if (in_text && s-token == 2 && !memcmp(token,"TL",2) && n == 1)
          state.leading = args[0];
       else if (in_text && s-token == 2 && token[0] == 'T' &&
