@@ -4982,7 +4982,6 @@ static int audio_transfer_vorbis_ogg_pkt(struct audio_transfer_vorbis *v,
 {
    const uint8_t *b = (const uint8_t*)v->data;
    size_t asm_len = 0;
-   int    spans   = 0;
    for (;;)
    {
       size_t   body = 0, start, run = 0;
@@ -5026,10 +5025,13 @@ static int audio_transfer_vorbis_ogg_pkt(struct audio_transfer_vorbis *v,
          {
             if (asm_len + run > v->asm_cap)
                return -1;
+            /* Only a nonempty fragment needs assembly storage.
+             * Empty pages leave the next packet directly borrowable. */
+            if (!v->asm_buf && !(v->asm_buf = (uint8_t*)malloc(v->asm_cap)))
+               return -1;
             memcpy(v->asm_buf + asm_len, b + start, run);
             asm_len += run;
          }
-         spans      = 1;
          v->pg_off += psz;
          v->seg_idx = 0;
          continue;
@@ -5039,7 +5041,7 @@ static int audio_transfer_vorbis_ogg_pkt(struct audio_transfer_vorbis *v,
          v->pg_off += psz;
          v->seg_idx = 0;
       }
-      if (!spans)
+      if (!asm_len)
       {
          *pdata = b + start;
          *plen  = (uint32_t)run;
@@ -5376,8 +5378,6 @@ bool audio_transfer_start(void *data, enum audio_type_enum type)
                uint32_t       hlen[3];
                int            i, ok = 1;
                v->asm_cap = 65536;
-               if (!(v->asm_buf = (uint8_t*)malloc(v->asm_cap)))
-                  return false;
                v->ogg_pkt    = 1;
                v->ogg_serial = ser;
                v->pg_off     = 0;
@@ -9716,6 +9716,7 @@ void audio_transfer_free(void *data, enum audio_type_enum type)
             rvorbis_stream_free(v->stream);
          else if (v->handle)
             rvorbis_close(v->handle);
+         free(v->asm_buf);
 #ifdef HAVE_RWEBM
          if (v->demux)
             rwebm_close(v->demux);
