@@ -2758,6 +2758,7 @@ static bool task_database_expand_archive(manual_scan_handle_t *_db,
 {
    const scan_members_t *m = db_state->members;
    uint32_t *first = NULL;
+   size_t count;
    size_t split;
    size_t cursor = 0;
    size_t i;
@@ -2769,28 +2770,58 @@ static bool task_database_expand_archive(manual_scan_handle_t *_db,
 
    if (*_db->task_config->file_exts && !db_state->member_exts)
       db_state->member_exts = string_split(_db->task_config->file_exts, "|");
+
+   /* This is the last pass before cleanup. Keep matching members in
+    * directory order at the front so skipped names cannot force an
+    * index or inflate it. Swap whole records to retain all hit names. */
+   count = m->count;
+   if (db_state->member_exts)
+   {
+      count = 0;
+      for (i = 0; i < m->count; i++)
+      {
+         scan_member_t *mb = &m->list[i];
+         /* The database gate skips zero CRCs before testing extensions. */
+         if (mb->crc && mb->ext_state != SCAN_EXT_UNCHECKED)
+         {
+            if (!mb->ext_offset)
+               continue;
+         }
+         else if (!string_list_find_elem_prefix(db_state->member_exts,
+                  ".", path_get_extension(m->names + mb->name)))
+            continue;
+         if (i != count)
+         {
+            scan_member_t tmp = m->list[count];
+            m->list[count] = *mb;
+            *mb = tmp;
+         }
+         count++;
+      }
+   }
+
    /* In two strictly increasing runs, duplicates can only occur
     * across the split. Walk the first run alongside the second.
     * A third run needs the general first-name index. */
-   split = m->count;
-   for (i = 1; i < m->count; i++)
+   split = count;
+   for (i = 1; i < count; i++)
       if (strcmp(m->names + m->list[i - 1].name,
                  m->names + m->list[i].name) >= 0)
       {
-         if (split == m->count)
+         if (split == count)
             split = i;
          else
          {
             split = 0;
             /* RAR counts entries in 32 bits. Store one-based indices
              * so zero marks an empty slot even for the first member. */
-            first = (uint32_t*)calloc(m->count, 2 * sizeof(*first));
+            first = (uint32_t*)calloc(count, 2 * sizeof(*first));
             break;
          }
       }
    /* Skip the non-overlapping prefix, e.g. when only the last
     * pair is out of order. */
-   if (split && split < m->count)
+   if (split && split < count)
    {
       const char *start = m->names + m->list[split].name;
       size_t end = split;
@@ -2804,16 +2835,13 @@ static bool task_database_expand_archive(manual_scan_handle_t *_db,
       }
    }
    len = strlen(path);
-   for (i = 0; i < m->count; i++)
+   for (i = 0; i < count; i++)
    {
       const char *name = m->names + m->list[i].name;
       const scan_member_t *member = split ? &m->list[i] : NULL;
-      if (db_state->member_exts && !string_list_find_elem_prefix(
-               db_state->member_exts, ".", path_get_extension(name)))
-         continue;
       if (first)
       {
-         size_t slots = 2 * m->count;
+         size_t slots = 2 * count;
          size_t pos   = djb2_calculate(name) % slots;
          while (first[pos])
          {
