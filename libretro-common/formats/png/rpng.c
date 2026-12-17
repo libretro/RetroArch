@@ -299,8 +299,8 @@ struct rpng_process
    size_t    image_stride;    /* pixels from one row of the image to the
                                * next: its width, or what
                                * rpng_set_output was given               */
-   /* Kept for the whole decode rather than per pass: the three scanline
-    * buffers (one block, lines_cap bytes apiece, at the image's full
+   /* Kept for the whole decode rather than per pass: the scanline
+    * buffers (one block, lines_cap bytes total, at the image's full
     * pitch, which no pass exceeds) and the Adam7 pass buffer (pass_cap
     * pixels, the largest of passes 1-6; pass 7 needs none). */
    uint8_t  *lines;
@@ -2557,22 +2557,41 @@ static void rpng_reverse_filter_deinit(struct rpng_process *pngp)
    pngp->h                = 0;
 }
 
-/* The three scanline buffers at pitch bytes apiece or more, made once. */
-static bool rpng_lines_reserve(struct rpng_process *pngp, size_t pitch)
+/* Scalar filters and exact-width SIMD stores need only the zero
+ * predecessor. Other SIMD strides can need two destinations as well. */
+static INLINE bool rpng_needs_scratch(unsigned bpp)
+{
+#if defined(RPNG_SIMD_SSE2) || defined(RPNG_SIMD_NEON)
+   return bpp != 4 && bpp != 8;
+#else
+   (void)bpp;
+   return false;
+#endif
+}
+
+static bool rpng_lines_reserve(struct rpng_process *pngp, size_t pitch,
+      unsigned bpp)
 {
    uint8_t *nb;
-   if (pngp->lines_cap >= pitch)
+   size_t bytes = pitch;
+   if (rpng_needs_scratch(bpp))
+   {
+      if (pitch > SIZE_MAX / 3)
+         return false;
+      bytes *= 3;
+   }
+   if (pngp->lines_cap >= bytes)
       return true;
    rpng_pool_give(pngp->pool, RPNG_POOL_LINES, pngp->lines,
-         3 * pngp->lines_cap);
+         pngp->lines_cap);
    pngp->lines     = NULL;
    pngp->lines_cap = 0;
    if (   !(nb = (uint8_t*)rpng_pool_take(pngp->pool, RPNG_POOL_LINES,
-               3 * pitch))
-       && !(nb = (uint8_t*)malloc(3 * pitch)))
+               bytes))
+       && !(nb = (uint8_t*)malloc(bytes)))
       return false;
    pngp->lines     = nb;
-   pngp->lines_cap = pitch;
+   pngp->lines_cap = bytes;
    return true;
 }
 
@@ -2608,10 +2627,10 @@ static int rpng_reverse_filter_init(const struct png_ihdr *ihdr,
        * line buffers at that once, before the first and smallest pass,
        * rather than regrowing them pass by pass. */
       {
-         unsigned full_pitch = 0;
+         unsigned full_pitch = 0, bpp = 0;
          rpng_pass_geom(ihdr, ihdr->width, ihdr->height,
-               NULL, &full_pitch, NULL);
-         if (!rpng_lines_reserve(pngp, full_pitch))
+               &bpp, &full_pitch, NULL);
+         if (!rpng_lines_reserve(pngp, full_pitch, bpp))
             return -1;
       }
       /* Pass 7 (x 0, stride 1) is whole image rows - every odd one - so
@@ -2710,14 +2729,14 @@ static int rpng_reverse_filter_init(const struct png_ihdr *ihdr,
 
    pngp->restore_buf_size      = 0;
    pngp->held                  = 0;
-   /* scratch[0] doubles as row 0's zero prev; scratch_cur starts at 0
-    * so the first out-of-place line (cur ^= 1) lands in scratch[1],
-    * leaving the zeroes intact while anything still points at them. */
-   if (!rpng_lines_reserve(pngp, pngp->pitch))
+   if (!rpng_lines_reserve(pngp, pngp->pitch, pngp->bpp))
       goto error;
-   pngp->scratch[0]            = pngp->lines;
-   pngp->scratch[1]            = pngp->lines + pngp->lines_cap;
-   pngp->scratch[2]            = pngp->lines + 2 * pngp->lines_cap;
+   pngp->scratch[0] = pngp->lines;
+   if (rpng_needs_scratch(pngp->bpp))
+   {
+      pngp->scratch[1] = pngp->lines + pngp->pitch;
+      pngp->scratch[2] = pngp->scratch[1] + pngp->pitch;
+   }
    memset(pngp->scratch[0], 0, pngp->pitch);
    pngp->scratch_cur           = 0;
    pngp->prev_line             = pngp->scratch[0];
@@ -3035,32 +3054,28 @@ static int rpng_reverse_filter_copy_line(uint32_t *data,
          || filter == PNG_FILTER_UP
          || (filter == PNG_FILTER_SUB
                && pngp->bpp != 3 && pngp->bpp != 6)
-         || (pngp->bpp == 4 || pngp->bpp == 8)))
+         || !rpng_needs_scratch(pngp->bpp)))
    {
       pngp->scratch_cur = (pngp->scratch_cur + 1) % 3;
       dec = pngp->scratch[pngp->scratch_cur];
    }
-#else
-   /* The scalar loops below unfilter in place */
-   if (dec != raw && filter != PNG_FILTER_UP)
-      memcpy(dec, raw, pngp->pitch);
 #endif
 
    switch (filter)
    {
       case PNG_FILTER_NONE:
-#if defined(RPNG_SIMD_SSE2) || defined(RPNG_SIMD_NEON)
          if (dec != raw)
             memcpy(dec, raw, pngp->pitch);
-#endif
          break;
       case PNG_FILTER_SUB:
 #if defined(RPNG_SIMD_SSE2) || defined(RPNG_SIMD_NEON)
          rpng_filter_sub_simd(dec, raw, pngp->pitch, pngp->bpp);
          break;
 #else
+         if (dec != raw)
+            memcpy(dec, raw, pngp->bpp);
          for (i = pngp->bpp; i < pngp->pitch; i++)
-            dec[i] += dec[i - pngp->bpp];
+            dec[i] = raw[i] + dec[i - pngp->bpp];
          break;
 #endif
       case PNG_FILTER_UP:
@@ -3074,9 +3089,9 @@ static int rpng_reverse_filter_copy_line(uint32_t *data,
          break;
 #else
          for (i = 0; i < pngp->bpp; i++)
-            dec[i] += (uint8_t)(pngp->prev_line[i] >> 1);
+            dec[i] = raw[i] + (uint8_t)(pngp->prev_line[i] >> 1);
          for (i = pngp->bpp; i < pngp->pitch; i++)
-            dec[i] += (uint8_t)((dec[i - pngp->bpp]
+            dec[i] = raw[i] + (uint8_t)((dec[i - pngp->bpp]
                   + pngp->prev_line[i]) >> 1);
          break;
 #endif
@@ -3088,9 +3103,9 @@ static int rpng_reverse_filter_copy_line(uint32_t *data,
          break;
 #else
          for (i = 0; i < pngp->bpp; i++)
-            dec[i] += pngp->prev_line[i];
+            dec[i] = raw[i] + pngp->prev_line[i];
          for (i = pngp->bpp; i < pngp->pitch; i++)
-            dec[i] += (uint8_t)rpng_paeth(dec[i - pngp->bpp],
+            dec[i] = raw[i] + (uint8_t)rpng_paeth(dec[i - pngp->bpp],
                   pngp->prev_line[i], pngp->prev_line[i - pngp->bpp]);
          break;
 #endif
@@ -3145,7 +3160,7 @@ static int rpng_reverse_filter_regular_iterate(
             uint8_t *dec0;
             uint8_t *dec1;
             int direct   = rpng_unfilter_direct(ihdr, pngp);
-            int in_place = !direct && (pngp->bpp == 4 || pngp->bpp == 8);
+            int in_place = !direct && !rpng_needs_scratch(pngp->bpp);
             if (direct)
             {
                /* Straight into the two output rows */
@@ -3828,7 +3843,7 @@ static void rpng_process_give_back(struct rpng_process *p)
 {
    rpng_pool_give(p->pool, RPNG_POOL_PASS, p->pass_buf,
          p->pass_cap * sizeof(uint32_t));
-   rpng_pool_give(p->pool, RPNG_POOL_LINES, p->lines, 3 * p->lines_cap);
+   rpng_pool_give(p->pool, RPNG_POOL_LINES, p->lines, p->lines_cap);
    rpng_pool_give(p->pool, RPNG_POOL_RING, p->inflate_base, p->inflate_alloc);
    p->data       = NULL;   /* a view of pass_buf */
    p->pass_buf   = NULL;
