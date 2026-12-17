@@ -5356,10 +5356,11 @@ static size_t pix16_mg_rows(pix16_t *pix, int *act)
 
 /* Every playlist, tiles and members alike, so merged and hidden systems
  * can be seen and acted on from the arrange window */
-static void pix16_order_fill(pix16_t *pix)
+static void pix16_order_fill(pix16_t *pix, bool refresh)
 {
    file_list_t *list = pix16_selection_buf();
    size_t i;
+   size_t previous = pix->order_n;
    int ranks[PIX16_ORDER_MAX];
    pix->order_n = 0;
    if (!list)
@@ -5373,7 +5374,8 @@ static void pix16_order_fill(pix16_t *pix)
          continue;
       lbl = pix16_display_label(pix, i);
       host = pix16_group_host_of(list->list[i].path);
-      pix->order_row[pix->order_n] = (unsigned char)pix->order_n;
+      if (pix->order_n >= previous || pix->order_map[pix->order_n] != i)
+         refresh = false;
       pix->order_map[pix->order_n] = i;
       pix->order_state[pix->order_n] =
            (host && string_is_equal_noncase(host, "HIDDEN")) ? 2
@@ -5384,6 +5386,13 @@ static void pix16_order_fill(pix16_t *pix)
             sizeof(pix->order_label[0]));
       pix->order_n++;
    }
+
+   /* Group and icon edits update labels without discarding pending
+    * moves. Only reuse the permutation if every slot still matches. */
+   if (refresh && previous == pix->order_n)
+      return;
+   for (i = 0; i < pix->order_n; i++)
+      pix->order_row[i] = (unsigned char)i;
 
    /* The list comes in the menu's own order; show the arrangement the
     * user set instead, so the window does not fall back to alphabetical
@@ -5477,7 +5486,7 @@ static void pix16_order_refresh(pix16_t *pix)
 {
    if (!pix->order_open)
       return;
-   pix16_order_fill(pix);
+   pix16_order_fill(pix, true);
    if (pix->order_n && (size_t)pix->order_sel >= pix->order_n)
       pix->order_sel = (int)pix->order_n - 1;
 }
@@ -5835,8 +5844,26 @@ static void pix16_draw_order(pix16_t *pix, bool jrpg)
       uint16_t pill_bg = pix->tab_color[PIX16_TAB_SETUP];
       uint16_t pill_fg = pix->tab_fg[PIX16_TAB_SETUP];
       const char *save = pix16_msg(MSG_PIX16_ORDER_SAVE);
+      /* The controller moves rows with Left/Right. Show the resulting
+       * direction for pointer users and keep both buttons stationary. */
+      int move_x = x + w - 8 - 46;
       pix16_text_fit(pix, hx, hy + 2, pix16_msg(MSG_PIX16_ORDER_HINT),
-            fg, (size_t)((w - 16) / PIX16_GLYPH_W));
+            fg, (size_t)((move_x - hx - 4) / PIX16_GLYPH_W));
+      for (i = 0; i < 2; i++)
+      {
+         int k, bx = move_x + i * 24;
+         bool enabled = i ? (size_t)(pix->order_sel + 1) < pix->order_n
+                          : pix->order_sel > 0;
+         if (enabled)
+         {
+            pix16_fill(pix, bx, hy, 22, 11, pill_bg);
+            pix16_hit_add(pix, bx, hy - 1, 22, 13, PIX16_HIT_ACTION,
+                  i ? MENU_ACTION_RIGHT : MENU_ACTION_LEFT);
+         }
+         for (k = 0; k < 5; k++)
+            pix16_fill(pix, bx + 10 - k, hy + (i ? 7 - k : 3 + k),
+                  1 + 2 * k, 1, enabled ? pill_fg : pix->colors[PIX16_C_LAVENDER]);
+      }
       hx  = x + 8;
       hy += 13;
       hx += pix16_okback(pix, hx, hy, true, jrpg) + 4;
@@ -12753,7 +12780,6 @@ static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
                if (pix->order_sel > 0)
                {
                   pix->order_sel--;
-                  pix16_order_commit(pix);
                   pix16_sfx(PIX16_SFX_UP);
                }
                break;
@@ -12761,7 +12787,6 @@ static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
                if ((size_t)(pix->order_sel + 1) < pix->order_n)
                {
                   pix->order_sel++;
-                  pix16_order_commit(pix);
                   pix16_sfx(PIX16_SFX_DOWN);
                }
                break;
@@ -12922,7 +12947,7 @@ static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
                   pix->add_focus   = false;
                   pix->gear_focus  = false;
                   pix->power_focus = false;
-                  pix16_order_fill(pix);
+                  pix16_order_fill(pix, false);
                   pix->order_sel  = 0;
                   pix->order_open = true;
                   pix16_sfx(PIX16_SFX_OK);
@@ -13005,7 +13030,7 @@ static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
                if (cnt > 1)
                {
                   pix->order_focus = true;
-                  pix16_order_fill(pix);
+                  pix16_order_fill(pix, false);
                   pix->order_sel  = 0;
                   pix->order_open = true;
                   pix16_sfx(PIX16_SFX_OK);

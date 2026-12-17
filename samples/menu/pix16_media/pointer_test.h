@@ -1,11 +1,11 @@
 /* Exercise the shipping hit map and pointer callbacks without a window. */
-static bool pix16_test_tap_back(pix16_t *pix)
+static bool pix16_test_tap_action(pix16_t *pix, enum menu_action action)
 {
    size_t i;
    for (i = 0; i < pix->hit_count; i++)
    {
       const pix16_hit_t *hit = &pix->hits[i];
-      if (hit->kind == PIX16_HIT_ACTION && hit->value == MENU_ACTION_CANCEL)
+      if (hit->kind == PIX16_HIT_ACTION && hit->value == (size_t)action)
       {
          int x = hit->rect.x + hit->rect.w / 2 - pix->view_x;
          int y = hit->rect.y + hit->rect.h / 2 - pix->view_y;
@@ -92,7 +92,7 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
       }
       pointer->type = MENU_POINTER_MOUSE;
       pix->order_open = true;
-      pix16_order_fill(pix);
+      pix16_order_fill(pix, false);
       pix->flags |= PIX16_FLAG_FORCE_REDRAW;
       render(menu_st);
       for (i = 0; i < pix->hit_count; i++)
@@ -129,7 +129,7 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
             FILE_TYPE_PLAYLIST_COLLECTION, 0, 0, NULL);
    menu_st->selection_ptr = 0;
    pix->order_open = true;
-   pix16_order_fill(pix);
+   pix16_order_fill(pix, false);
    pix16_draw_order(pix, true);
    i = pix->hit_count;
    pix16_draw_grid_footer(pix);
@@ -144,6 +144,25 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
       pix16_pointer_down(pix, x, y, 0, NULL, NULL, 0);
       pix16_pointer_up(pix, x, y, 0, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
       CHECK("tap selects without saving", pix->order_open && pix->order_sel == 1);
+      {
+         unsigned char slot = pix->order_row[1];
+         size_t saved = pix16_order_n;
+         pix16_draw_order(pix, true);
+         CHECK("last row has no move down target", !pix16_test_tap_action(pix, MENU_ACTION_RIGHT));
+         CHECK("move up keeps the selected system", pix16_test_tap_action(pix, MENU_ACTION_LEFT)
+               && !pix->order_sel && pix->order_row[0] == slot);
+         pix16_order_refresh(pix);
+         CHECK("refresh keeps pending order", pix->order_row[0] == slot);
+         pix16_draw_order(pix, false);
+         CHECK("first row has no move up target", !pix16_test_tap_action(pix, MENU_ACTION_LEFT));
+         pointer->type = MENU_POINTER_TOUCHSCREEN;
+         CHECK("move down restores the selected system", pix16_test_tap_action(pix, MENU_ACTION_RIGHT)
+               && pix->order_sel == 1 && pix->order_row[1] == slot);
+         pointer->type = MENU_POINTER_MOUSE;
+         pix16_menu_entry_action(pix, &pix->entry, 0, MENU_ACTION_UP);
+         pix16_menu_entry_action(pix, &pix->entry, 0, MENU_ACTION_DOWN);
+         CHECK("row navigation does not commit order", pix16_order_n == saved);
+      }
       pix16_draw_order(pix, true);
       for (i = 0; i < pix->hit_count; i++)
          if (pix->hits[i].kind == PIX16_HIT_ACTION && pix->hits[i].value == MENU_ACTION_INFO) break;
@@ -161,15 +180,15 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
       CHECK("grid footer cannot activate a highlighted action", i && pix->hit_count == i);
       pix16_mg_apply(pix, PIX16_MG_MERGE);
       pix16_draw_order(pix, false);
-      CHECK("Back exits merge picker without merging", pix->mg_pick && pix16_test_tap_back(pix)
+      CHECK("Back exits merge picker without merging", pix->mg_pick && pix16_test_tap_action(pix, MENU_ACTION_CANCEL)
             && !pix->mg_pick && pix->mg_open && pix->order_sel == 1);
       pix16_mg_apply(pix, PIX16_MG_ICON);
       pix16_draw_order(pix, true);
-      CHECK("Back exits icon picker without applying", pix->mg_pick && pix16_test_tap_back(pix)
+      CHECK("Back exits icon picker without applying", pix->mg_pick && pix16_test_tap_action(pix, MENU_ACTION_CANCEL)
             && !pix->mg_pick && !pix->mg_icon && pix->mg_open);
       pix16_mg_input(pix, MENU_ACTION_CANCEL);
       pix16_draw_order(pix, true);
-      CHECK("Back closes System Order without saving", pix16_test_tap_back(pix)
+      CHECK("Back closes System Order without saving", pix16_test_tap_action(pix, MENU_ACTION_CANCEL)
             && !pix->order_open && !MENU_ENTRIES_NEEDS_REFRESH(menu_st));
    }
    pix->mg_open = pix->order_open = false;
