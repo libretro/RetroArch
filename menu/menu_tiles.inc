@@ -7,7 +7,7 @@ typedef struct menu_tile
    size_t index;
    int64_t duration_us;
    uint64_t bytes;
-   bool folder, poster, parent;
+   bool folder, poster, parent, movie;
 } menu_tile_t;
 
 typedef struct menu_tile_page
@@ -480,6 +480,7 @@ bool menu_tiles_update(unsigned dims, bool blocked)
       if (!name) name = "";
       if (tile->index != start+i || strncmp(tile->name, name, sizeof(tile->name)-1))
       {
+         enum image_type_enum format;
          tiles_dirty = true;
          if (tile->index != SIZE_MAX)
             gfx_thumbnail_reset(&tiles_art[slot]);
@@ -489,9 +490,11 @@ bool menu_tiles_update(unsigned dims, bool blocked)
          tile->bytes = 0;
          tile->parent = type == FILE_TYPE_PARENT_DIRECTORY;
          tile->folder = type == FILE_TYPE_DIRECTORY || tile->parent;
+         format = tile->folder ? IMAGE_TYPE_NONE : image_texture_get_type(name);
+         tile->movie = type == FILE_TYPE_MOVIE || format == IMAGE_TYPE_WEBM
+                     || format == IMAGE_TYPE_MP4;
          tile->poster = type == FILE_TYPE_IMAGEVIEWER || type == FILE_TYPE_IMAGE
-                     || type == FILE_TYPE_MOVIE
-                     || (!tile->folder && image_texture_get_type(name) != IMAGE_TYPE_NONE);
+                     || tile->movie || format != IMAGE_TYPE_NONE;
       }
       if (tile->poster && requests < 2)
       {
@@ -773,6 +776,17 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
          menu_tile_rect(info,x+size/5,top+size/10,size*3/5,size*4/5,0x8FAABA);
          menu_tile_rect(info,x+size/3,top+size/3,size/3,2,0x304655);
          menu_tile_rect(info,x+size/3,top+size/2,size/3,2,0x304655);
+      }
+      if (tile->movie)
+      {
+         /* Mark videos even while a poster is pending or unavailable. */
+         int d = MAX(1, MIN(size/3, u/2)/10);
+         int bx = (stacked ? tx+tw : x+size) - 10*d;
+         int by = top + size*5/6 - 9*d;
+         int j;
+         menu_tile_rect(info,bx,by,10*d,9*d,0x79E1DB);
+         for (j = 0; j < 4; j++)
+            menu_tile_rect(info,bx+(3+j)*d,by+(1+j)*d,d,(7-2*j)*d,0x181A1E);
       }
       {
          int baseline = stacked ? top+size+3*pad
