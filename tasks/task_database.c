@@ -3431,6 +3431,7 @@ static enum scan_verdict task_database_iterate_every(
    size_t          k;
    unsigned        n   = 0;
    int     first_claim = -1;
+   bool   shared_claim = false;
 
    /* No member can match a database without a core claim unless
     * the scan explicitly ignores core matching. */
@@ -3454,7 +3455,7 @@ static enum scan_verdict task_database_iterate_every(
          db_state->member_next = 0;
          return database_info_list_iterate_next(db_state);
       }
-      first_claim = 1;
+      shared_claim = true;
    }
 
    for (k = db_state->member_next; k < m->count; k++)
@@ -3466,11 +3467,17 @@ static enum scan_verdict task_database_iterate_every(
       bool             size_known = (db_state->flags[i]
             & DB_STATE_FLAG_SIZE_CHECKED) != 0;
 
+      /* With the shared extension accepted above, only unclaimed
+       * members that passed the scan filter remain eligible. */
+      if (shared_claim && (mb->hit || mb->ext_state != SCAN_EXT_FIRST))
+         continue;
+
       /* Build the index only on the first eligible member. Resume
        * there if the build yields, skipping the rejected prefix. */
       if (!size_known)
       {
-         if (!task_database_member_gate(_db, db_state, i, mb, &first_claim))
+         if (!shared_claim
+               && !task_database_member_gate(_db, db_state, i, mb, &first_claim))
             continue;
          if (!task_database_fill_db_min_max(db_state, NULL))
          {
@@ -3483,7 +3490,7 @@ static enum scan_verdict task_database_iterate_every(
               || db_state->min_sizes[i] > (int64_t)mb->size
               || db_state->max_sizes[i] < (int64_t)mb->size))
          continue;
-      if (   size_known
+      if (   size_known && !shared_claim
           && !task_database_member_gate(_db, db_state, i, mb, &first_claim))
          continue;
       if (   db_state->crc_index[i]
