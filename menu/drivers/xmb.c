@@ -6639,6 +6639,11 @@ static void xmb_hide_fullscreen_thumbnails(
    /* Kill any existing fade in/out animations */
    gfx_animation_kill_by_tag(&alpha_tag);
 
+   /* Restoring the browser bars would shrink the picture during fade-out. */
+   if (animate && xmb->is_file_list && xmb->media.view.statusbars_hidden
+         && menu_media_selected_is_image(menu_state_get_ptr()))
+      animate = false;
+
    /* Check whether animations are enabled */
    if (animate && (xmb->fullscreen_thumbnail_alpha > 0.0f))
    {

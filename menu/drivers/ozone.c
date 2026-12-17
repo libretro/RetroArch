@@ -9602,6 +9602,11 @@ static void ozone_hide_fullscreen_thumbnails(ozone_handle_t *ozone, bool animate
    /* Kill any existing fade in/out animations */
    gfx_animation_kill_by_tag(&alpha_tag);
 
+   /* Restoring the browser bars would shrink the picture during fade-out. */
+   if (animate && (ozone->flags & OZONE_FLAG_IS_FILE_LIST) && ozone->media.view.statusbars_hidden
+         && menu_media_selected_is_image(menu_state_get_ptr()))
+      animate = false;
+
    /* Check whether animations are enabled */
    if (animate && !ozone->reduce_motion
          && (ozone->animations.fullscreen_thumbnail_alpha > 0.0f))
