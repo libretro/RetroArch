@@ -2385,7 +2385,9 @@ static void planarize_s16(int16_t *out, const int16_t *in,
 
 static uint8_t *planarize_audio(ffmpeg_t *handle)
 {
-   if (!handle->audio.is_planar || handle->params.channels == 1)
+   /* One channel or one sample per plane already has planar byte order. */
+   if (!handle->audio.is_planar || handle->params.channels == 1
+         || handle->audio.frames_in_buffer == 1)
       return handle->audio.buffer;
 
    if (handle->audio.frames_in_buffer > handle->audio.planar_buf_frames)
