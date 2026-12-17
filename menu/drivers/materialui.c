@@ -7850,6 +7850,23 @@ static void materialui_render_browser_pane(materialui_handle_t *mui,
       gfx_thumbnail_draw(userdata, dims, &mui->browser_thumbnail,
             x + (int)pad, header + pad, VIDEO_SCALE_PACK(width - 2 * pad, height),
             GFX_THUMBNAIL_ALIGN_CENTRE, mui->transition_alpha, 1.0f, NULL);
+   else if (mui->browser_preview
+         && mui->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_MISSING
+         && (item->type == FILE_TYPE_IMAGEVIEWER || item->type == FILE_TYPE_IMAGE)
+         && mui->font_data.hint.glyph_width > 0)
+   {
+      const char *caption;
+      mui->ticker.selected = false;
+      mui->ticker.s = label;
+      mui->ticker.s_len = sizeof(label);
+      mui->ticker.len = (width - 2 * pad) / mui->font_data.hint.glyph_width;
+      mui->ticker.str = msg_hash_to_str(MSG_UNABLE_TO_DISPLAY_IMAGE);
+      gfx_animation_ticker_view(&mui->ticker, &caption);
+      gfx_display_draw_text(mui->font_data.hint.font, caption,
+            x + (int)width / 2, header + pad + height / 2
+               + mui->font_data.hint.line_centre_offset,
+            dims, mui->colors.list_text, TEXT_ALIGN_CENTER, 1.0f, false, 0.0f, offset != 0);
+   }
    else
    {
       materialui_node_t *node = (materialui_node_t*)item->userdata;
