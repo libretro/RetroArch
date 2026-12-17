@@ -536,6 +536,23 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
       memcpy(out, in, frames * ic * sizeof(int16_t));
       return;
    }
+   /* FL and FR are the first two slots in every layout containing both.
+    * A stereo recording expanded to that layout has nothing to fold. */
+   if (in_layout == AUDIO_LAYOUT_STEREO && mapped == AUDIO_LAYOUT_STEREO && oc > 2)
+   {
+      for (f = 0; f < frames; f++, out += oc)
+      {
+         if (fin)
+         {
+            out[0] = (int16_t)audio_float_to_s16_sat(fin[2 * f]);
+            out[1] = (int16_t)audio_float_to_s16_sat(fin[2 * f + 1]);
+         }
+         else
+            memcpy(out, in + 2 * f, 2 * sizeof(*out));
+         memset(out + 2, 0, (oc - 2) * sizeof(*out));
+      }
+      return;
+   }
    downmix_gains(in_layout, gl, gr, &n);
    n = 0;
    for (bit = 0; bit < 11; bit++)
