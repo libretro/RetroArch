@@ -13058,6 +13058,27 @@ static void video_driver_msg_to_widgets(const char *msg, size_t len,
 }
 #endif
 
+/* Keep the stored byte count, even when a long field fills the line.
+ * Leave off the separator if there is no room for any following text. */
+static INLINE size_t video_status_append(char *dst, size_t capacity,
+      size_t used, const char *field, size_t len)
+{
+   if (!len || used >= capacity)
+      return used;
+   if (used)
+   {
+      if (capacity - used <= 5)
+         return used;
+      memcpy(dst + used, " || ", 4);
+      used += 4;
+   }
+   if (len >= capacity - used)
+      len = capacity - used - 1;
+   memcpy(dst + used, field, len);
+   dst[used + len] = '\0';
+   return used + len;
+}
+
 static void video_driver_frame_present(const void *data, unsigned width,
       unsigned height, size_t pitch)
 {
@@ -13445,35 +13466,35 @@ static void video_driver_frame_present(const void *data, unsigned width,
          /* last_fps moves once per fps_update_interval; format it
           * then, not on every frame in between. */
          static char  fps_text[16];
+         static size_t fps_len;
          static float fps_text_val = -1.0f;
          if (last_fps != fps_text_val)
          {
             snprintf(fps_text, sizeof(fps_text), "FPS: %6.2f", last_fps);
+            fps_len = strlen(fps_text);
             fps_text_val = last_fps;
          }
-         _len += strlcpy(status_text + _len, fps_text,
-               sizeof(status_text) - _len);
+         memcpy(status_text, fps_text, fps_len + 1);
+         _len = fps_len;
       }
 
       if (video_info.framecount_show)
       {
-         if (_len > 0)
+         const char *label = msg_hash_to_str(MSG_FRAMES);
+         int written;
+         _len = video_status_append(status_text, sizeof(status_text),
+               _len, label, strlen(label));
+         if (sizeof(status_text) - _len > 3)
          {
-            status_text[  _len] = ' ';
-            status_text[++_len] = '|';
-            status_text[++_len] = '|';
-            status_text[++_len] = ' ';
-            status_text[++_len] = '\0';
+            status_text[_len++] = ':';
+            status_text[_len++] = ' ';
+            written = snprintf(status_text + _len, sizeof(status_text) - _len,
+                  "%" PRIu64, (uint64_t)video_st->frame_count);
+            if (written > 0)
+               _len += MIN((size_t)written, sizeof(status_text) - _len - 1);
+            else
+               status_text[_len] = '\0';
          }
-         _len += strlcpy(status_text + _len,
-               msg_hash_to_str(MSG_FRAMES),
-                 sizeof(status_text) - _len);
-         status_text[  _len]    = ':';
-         status_text[++_len]    = ' ';
-         status_text[++_len]    = '\0';
-         _len += snprintf(status_text + _len,
-                  sizeof(status_text) - _len,
-               "%" PRIu64, (uint64_t)video_st->frame_count);
       }
 
       if (video_info.memory_show)
@@ -13481,6 +13502,7 @@ static void video_driver_frame_present(const void *data, unsigned width,
          /* The figures move once per memory_update_interval; the
           * text is formatted on that tick and copied in between. */
          static char mem_text[48];
+         static size_t mem_len;
 
          if (     (video_st->frame_count - last_memory_count) >= memory_update_interval
                || !mem_text[0])
@@ -13498,19 +13520,12 @@ static void video_driver_frame_present(const void *data, unsigned width,
             snprintf(mem_text, sizeof(mem_text), "MEM: %.2f/%.2fMB",
                   used_memory  / (1024.0f * 1024.0f),
                   total_memory / (1024.0f * 1024.0f));
+            mem_len = strlen(mem_text);
             last_memory_count = video_st->frame_count;
          }
 
-         if (_len > 0)
-         {
-            status_text[_len]   = ' ';
-            status_text[++_len] = '|';
-            status_text[++_len] = '|';
-            status_text[++_len] = ' ';
-            status_text[++_len] = '\0';
-         }
-         _len += strlcpy(status_text + _len, mem_text,
-               sizeof(status_text) - _len);
+         _len = video_status_append(status_text, sizeof(status_text),
+               _len, mem_text, mem_len);
       }
 
       if ((video_st->frame_count - last_fps_count) >= fps_update_interval)
@@ -13530,17 +13545,8 @@ static void video_driver_frame_present(const void *data, unsigned width,
          __len = strlcpy(title, video_st->title_buf,
                VIDEO_WINDOW_TITLE_LEN);
 
-         if (*status_text)
-         {
-            title[  __len  ] = ' ';
-            title[++__len  ] = '|';
-            title[++__len  ] = '|';
-            title[++__len  ] = ' ';
-            title[++__len  ] = '\0';
-            __len += strlcpy(title + __len, status_text,
-                  VIDEO_WINDOW_TITLE_LEN - __len);
-         }
-
+         __len = video_status_append(title, VIDEO_WINDOW_TITLE_LEN,
+               __len, status_text, _len);
          video_title_publish(video_st, __len);
          VIDEO_TITLE_UNLOCK(video_st);
 
@@ -13587,43 +13593,19 @@ static void video_driver_frame_present(const void *data, unsigned width,
       }
       else
       {
-         /* If status text is already set, add status
-          * message at the end */
-         if (*status_text)
-         {
-            status_text[  _len] = ' ';
-            status_text[++_len] = '|';
-            status_text[++_len] = '|';
-            status_text[++_len] = ' ';
-            status_text[++_len] = '\0';
-            _len               += strlcpy(
-                  status_text         + _len,
-                  runloop_st->core_status_msg.str,
-                  sizeof(status_text) - _len);
-         }
-         else
-            _len = strlcpy(status_text,
-                  runloop_st->core_status_msg.str,
-                  sizeof(status_text));
+         const char *core_text = runloop_st->core_status_msg.str;
+         _len = video_status_append(status_text, sizeof(status_text),
+               _len, core_text, strlen(core_text));
       }
-
    }
 
    if (video_info.time_show)
    {
       static char time_text[64];
+      static size_t time_len;
       static retro_time_t next_time_update;
       static unsigned time_show_last_format;
       time_t time_;
-
-      if (_len > 0)
-      {
-         status_text[  _len] = ' ';
-         status_text[++_len] = '|';
-         status_text[++_len] = '|';
-         status_text[++_len] = ' ';
-         status_text[++_len] = '\0';
-      }
 
       if (   !next_time_update
           || (new_time >= next_time_update)
@@ -13657,10 +13639,13 @@ static void video_driver_frame_present(const void *data, unsigned width,
                break;
          }
 
+         time_text[sizeof(time_text) - 1] = '\0';
+         time_len = strlen(time_text);
          next_time_update = new_time + time_update_interval;
       }
 
-      _len += strlcpy(status_text + _len, time_text, sizeof(status_text) - _len);
+      _len = video_status_append(status_text, sizeof(status_text),
+            _len, time_text, time_len);
    }
 
    /* Slightly messy code,
