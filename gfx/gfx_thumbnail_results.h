@@ -53,8 +53,13 @@ size_t gfx_thumbnail_scrub_name(char *s, size_t len, const char *src);
 /* The thumbnails/<system> folder for a db_name: "MAME" for any
  * "MAME...", else the first of "A|B" without its extension. */
 size_t gfx_thumbnail_system_name(char *s, size_t len, const char *db_name);
-/* The extensions the menu shows, ".png" first; NULL-terminated. */
-extern const char *const gfx_thumbnail_image_exts[];
+/* Include the dot in the length. A zero length ends the list. */
+struct gfx_thumbnail_extension
+{
+   char suffix[6];
+   unsigned char len;
+};
+extern const struct gfx_thumbnail_extension gfx_thumbnail_image_exts[];
 /* Whether the menu shows a file named @name in a thumbnail folder:
  * no path separator, and an extension it shows. */
 bool gfx_thumbnail_name_allowed(const char *name, bool allow_non_png);

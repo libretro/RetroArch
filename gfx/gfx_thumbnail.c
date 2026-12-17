@@ -3730,13 +3730,12 @@ static bool gfx_thumbnail_find_local(char *path, char *extension,
       return false;
 
    capacity = PATH_MAX_LENGTH - (size_t)(extension - path);
-   for (i = 1; gfx_thumbnail_image_exts[i]; i++)
+   for (i = 1; gfx_thumbnail_image_exts[i].len; i++)
    {
-      const char *suffix = gfx_thumbnail_image_exts[i];
-      size_t len = strlen(suffix);
+      size_t len = gfx_thumbnail_image_exts[i].len;
       if (len >= capacity)
          continue;
-      memcpy(extension, suffix, len + 1);
+      memcpy(extension, gfx_thumbnail_image_exts[i].suffix, len + 1);
       if (path_is_valid(path))
          return true;
    }

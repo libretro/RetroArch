@@ -3175,13 +3175,14 @@ static size_t companion_core_thumbnail_probe(char *s, size_t len,
 
    s[dir_len] = '\0';
    _len       = fill_pathname_join_special(s, s, name, len);
-   for (i = 0; gfx_thumbnail_image_exts[i]; i++)
+   for (i = 0; gfx_thumbnail_image_exts[i].len; i++)
    {
-      if (_len + strlen(gfx_thumbnail_image_exts[i]) >= len)
+      size_t suffix_len = gfx_thumbnail_image_exts[i].len;
+      if (_len + suffix_len >= len)
          continue;
-      strlcpy(s + _len, gfx_thumbnail_image_exts[i], len - _len);
+      memcpy(s + _len, gfx_thumbnail_image_exts[i].suffix, suffix_len + 1);
       if (path_is_valid(s))
-         return strlen(s);
+         return _len + suffix_len;
    }
    return 0;
 }

@@ -162,6 +162,15 @@ int gt_thumbnail_lookup_test(void)
       };
       char image_name[NAME_MAX_LENGTH + 8];
       size_t i;
+      for (i = 0; gfx_thumbnail_image_exts[i].len; i++)
+      {
+         const struct gfx_thumbnail_extension *ext = &gfx_thumbnail_image_exts[i];
+         if (ext->len >= sizeof(ext->suffix) || ext->suffix[ext->len]
+               || strlen(ext->suffix) != ext->len
+               || !gfx_thumbnail_name_allowed(ext->suffix, true)
+               || gfx_thumbnail_name_allowed(ext->suffix, false) != (i == 0))
+            bad = 1;
+      }
       for (i = 0; paths[i]; i++)
          if (image_texture_get_type_len(paths[i], strlen(paths[i]))
                != image_texture_get_type(paths[i]))

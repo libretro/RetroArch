@@ -142,20 +142,27 @@ size_t gfx_thumbnail_system_name(char *s, size_t len, const char *db_name)
    return strlen(s);
 }
 
-const char *const gfx_thumbnail_image_exts[] =
+#define GFX_THUMB_EXT(s) { s, sizeof(s) - 1 }
+const struct gfx_thumbnail_extension gfx_thumbnail_image_exts[] =
 {
-   ".png", ".jpg", ".jpeg", ".bmp", ".tga",
+   GFX_THUMB_EXT(".png"),
+   GFX_THUMB_EXT(".jpg"),
+   GFX_THUMB_EXT(".jpeg"),
+   GFX_THUMB_EXT(".bmp"),
+   GFX_THUMB_EXT(".tga"),
 #ifdef HAVE_RWEBP
-   ".webp",
+   GFX_THUMB_EXT(".webp"),
 #endif
 #ifdef HAVE_RWEBM
-   ".webm", ".mkv",
+   GFX_THUMB_EXT(".webm"),
+   GFX_THUMB_EXT(".mkv"),
 #endif
 #ifdef HAVE_RMP4
-   ".mp4",
+   GFX_THUMB_EXT(".mp4"),
 #endif
-   NULL
+   GFX_THUMB_EXT("")
 };
+#undef GFX_THUMB_EXT
 
 bool gfx_thumbnail_name_allowed(const char *name, bool allow_non_png)
 {
@@ -165,12 +172,12 @@ bool gfx_thumbnail_name_allowed(const char *name, bool allow_non_png)
    /* A damaged cache must not name a file outside its folder */
    if (!ext || !*ext || strchr(name, '/') || strchr(name, '\\'))
       return false;
-   if (string_is_equal_noncase(ext, gfx_thumbnail_image_exts[0] + 1))
+   if (string_is_equal_noncase(ext, gfx_thumbnail_image_exts[0].suffix + 1))
       return true;
    if (!allow_non_png)
       return false;
-   for (i = 1; gfx_thumbnail_image_exts[i]; i++)
-      if (string_is_equal_noncase(ext, gfx_thumbnail_image_exts[i] + 1))
+   for (i = 1; gfx_thumbnail_image_exts[i].len; i++)
+      if (string_is_equal_noncase(ext, gfx_thumbnail_image_exts[i].suffix + 1))
          return true;
    return false;
 }
