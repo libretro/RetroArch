@@ -494,12 +494,8 @@ static void gfx_widgets_task_cmd_apply(dispgfx_widget_t *p_dispwidget,
          return;
       }
 
-      if (!(msg_widget->msg_new = strdup(*text)))
-      {
-         free(msg_widget);
-         gfx_widgets_task_text_lost();
-         return;
-      }
+      /* Take the snapshot text. Leave msg_new empty until a title
+       * transition needs a second string. */
       msg_widget->msg              = *text;
       *text                        = NULL;
       msg_widget->msg_len          = strlen(msg_widget->msg);

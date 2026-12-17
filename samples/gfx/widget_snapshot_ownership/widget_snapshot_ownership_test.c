@@ -156,30 +156,29 @@ int main(void)
    cmd.duration = 60;
    cmd.category = MESSAGE_QUEUE_CATEGORY_INFO;
 
-   /* Neither widget allocation failure nor duplicate failure makes a
-    * widget or consumes the update's text. */
-   for (i = 1; i <= 2; i++)
-   {
-      cmd.title = checked_strdup("initial");
-      text = cmd.title;
-      fail_after = i;
-      push(&cmd);
-      assert(cmd.title == text);
-      assert(!take_widget());
-      release_cmd(&cmd);
-      assert(live_allocations == 0);
-   }
+   /* Widget allocation failure leaves the command in charge of its text. */
+   cmd.title = checked_strdup("initial");
+   text = cmd.title;
+   fail_after = 1;
+   push(&cmd);
+   assert(cmd.title == text);
+   assert(!take_widget());
+   release_cmd(&cmd);
+   assert(live_allocations == 0);
 
+   /* Only the widget itself needs storage after the snapshot. */
    cmd.title = checked_strdup("initial");
    text = cmd.title;
    before = duplicate_calls;
+   fail_after = 2;
    push(&cmd);
-   assert(duplicate_calls == before + 1);
+   assert(duplicate_calls == before && fail_after == 1);
+   fail_after = 0;
    assert(!cmd.title);
    widget = take_widget();
    assert(widget && widget->task_key == cmd.key);
    assert(widget->msg == text);
-   assert(strcmp(widget->msg_new, "initial") == 0);
+   assert(!widget->msg_new);
 
    cmd.title = checked_strdup("initial");
    text = cmd.title;
@@ -251,10 +250,12 @@ int main(void)
    cmd.title = checked_strdup("title");
    cmd.error = checked_strdup("error");
    text = cmd.error;
+   before = duplicate_calls;
    push(&cmd);
    widget = take_widget();
    assert(widget && widget->msg == text);
    assert(!cmd.error && cmd.title);
+   assert(!widget->msg_new && duplicate_calls == before);
    assert(widget->flags & DISPWIDG_FLAG_TASK_ERROR);
    release_cmd(&cmd);
    release_widget(widget);
