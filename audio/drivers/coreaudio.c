@@ -1673,6 +1673,7 @@ static size_t coreaudio_wait_writable(void *data, size_t len)
 {
    coreaudio_t *dev = (coreaudio_t*)data;
    size_t want      = len / sizeof(float) + (len % sizeof(float) != 0);
+   size_t previous_avail = 0;
    int    laps      = 8;
 
    if (!dev || !dev->channels)
@@ -1702,8 +1703,11 @@ static size_t coreaudio_wait_writable(void *data, size_t len)
       coreaudio_run(dev, true);
       if (coreaudio_unit_stalled(dev))
          break;
-      /* Each wait is bounded; this bounds the loop, for a unit that
-       * reports running but never renders. */
+      /* Small device periods may take many pulls to free a large
+       * request. Bound consecutive waits without progress. */
+      if (avail > previous_avail)
+         laps = 8;
+      previous_avail = avail;
       if (--laps < 0)
          break;
       coreaudio_wait(dev, want, 100);

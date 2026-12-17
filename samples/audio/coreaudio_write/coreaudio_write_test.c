@@ -393,6 +393,14 @@ int main(int argc, char **argv)
             lend(latencies[i], j, frames[k]);
 
    init(&dev, 8, 2);
+   dev.period_pull = 16;
+   rb_write(&dev, input, dev.usable);
+   result = coreaudio_wait_writable(&dev, dev.usable * sizeof(float));
+   CHECK(result == dev.usable * sizeof(float) && waits == 24,
+         "small pulls keep a large writable wait progressing");
+   free(dev.buffer);
+
+   init(&dev, 8, 2);
    frozen = true;
    result = (size_t)coreaudio_write(&dev, input, 800 * 2 * sizeof(float));
    CHECK(result == dev.usable * sizeof(float) && simulated_usec >= 800000 && simulated_usec <= 900000,
