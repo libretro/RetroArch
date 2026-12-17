@@ -453,7 +453,6 @@ typedef struct
 
 typedef struct
 {
-   task_image_set_item_t *items;
    retro_task_t *task;
    task_image_set_cb_t cb;
    uint64_t tag;
@@ -464,6 +463,12 @@ typedef struct
    uint8_t flags;
    bool borrow_paths;
 } task_image_set_t;
+
+/* The zeroed items immediately follow the header in the same allocation. */
+static INLINE task_image_set_item_t *task_image_set_items(task_image_set_t *set)
+{
+   return (task_image_set_item_t*)(set + 1);
+}
 
 static bool task_image_set_cancelled(void *ud)
 {
@@ -477,7 +482,7 @@ static bool task_image_set_cancelled(void *ud)
 static void task_image_set_one(unsigned i, void *ud)
 {
    task_image_set_t      *set  = (task_image_set_t*)ud;
-   task_image_set_item_t *item = &set->items[i];
+   task_image_set_item_t *item = task_image_set_items(set) + i;
    enum image_type_enum type   = image_texture_get_type(item->path);
    struct data_transfer *dt;
    task_image_art_t art;
@@ -578,9 +583,10 @@ static void task_image_set_done(retro_task_t *task, void *task_data,
       return;
    for (i = 0; i < set->n; i++)
    {
-      struct texture_image *img = set->items[i].img;
-      set->items[i].img         = NULL;
-      set->cb(img, set->items[i].png_probe, set->items[i].ud);
+      task_image_set_item_t *item = task_image_set_items(set) + i;
+      struct texture_image *img   = item->img;
+      item->img = NULL;
+      set->cb(img, item->png_probe, item->ud);
    }
 }
 
@@ -589,13 +595,14 @@ static void task_image_set_free(task_image_set_t *set)
    unsigned i;
    for (i = 0; i < set->n; i++)
    {
-      if (set->items[i].img)
+      task_image_set_item_t *item = task_image_set_items(set) + i;
+      if (item->img)
       {
-         image_texture_free(set->items[i].img);
-         free(set->items[i].img);
+         image_texture_free(item->img);
+         free(item->img);
       }
       if (!set->borrow_paths)
-         free((void*)set->items[i].path);
+         free((void*)item->path);
    }
    free(set);
 }
@@ -618,25 +625,25 @@ bool task_push_image_load_set(const char *const *paths,
 
    /* The items share the set's lifetime, including partial setup. */
    if (!paths || !n || !cb
-         || count > ((size_t)-1 - sizeof(*set)) / sizeof(*set->items))
+         || count > ((size_t)-1 - sizeof(*set)) / sizeof(task_image_set_item_t))
       return false;
    if (!(set = (task_image_set_t*)calloc(1,
-               sizeof(*set) + count * sizeof(*set->items))))
+               sizeof(*set) + count * sizeof(task_image_set_item_t))))
       return false;
-   set->items = (task_image_set_item_t*)(set + 1);
    set->n = n;
    set->borrow_paths = (load_flags & TASK_IMAGE_LOAD_BORROW_PATHS) != 0;
    for (i = 0; i < n; i++)
    {
+      task_image_set_item_t *item = task_image_set_items(set) + i;
       const char *path = paths[i] ? paths[i] : "";
       if (set->borrow_paths)
-         set->items[i].path = path;
-      else if (!(set->items[i].path = strdup(path)))
+         item->path = path;
+      else if (!(item->path = strdup(path)))
       {
          task_image_set_free(set);
          return false;
       }
-      set->items[i].ud = item_uds ? item_uds[i] : NULL;
+      item->ud = item_uds ? item_uds[i] : NULL;
    }
    set->cb                = cb;
    set->tag               = tag;
