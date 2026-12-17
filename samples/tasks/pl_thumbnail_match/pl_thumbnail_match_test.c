@@ -3791,7 +3791,8 @@ static void lane_query_growth(void)
 {
    const char *names[] = { "One", "Two", "Two" };
    gfx_thumbnail_match_query_t *q = gfx_thumbnail_match_query_new();
-   size_t bytes = sizeof(struct gtm_parse) + 2 * sizeof(size_t) + 2;
+   size_t bytes = sizeof(struct gtm_parse) + sizeof(size_t)
+         + sizeof(uint16_t) + 2;
    CHECK(q != NULL, "allocate query for growth");
    if (!q)
       return;

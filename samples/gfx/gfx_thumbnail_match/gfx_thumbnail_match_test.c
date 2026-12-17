@@ -226,6 +226,27 @@ static void test_parser(void)
    names_free(&l);
 }
 
+static void test_query_lengths(void)
+{
+   static char oversized[65538];
+   static char longest[GTM_NAME_MAX];
+   const char *names[] = { oversized, longest, NULL, "", longest };
+   gfx_thumbnail_match_query_t *q = gfx_thumbnail_match_query_new();
+   /* A premature uint16_t cast would turn 65537 into a valid length. */
+   memset(oversized, 'x', sizeof(oversized) - 1);
+   memset(longest, 'x', sizeof(longest) - 1);
+   longest[sizeof(longest) - 1] = '\0';
+   if (!gfx_thumbnail_match_query_set(q, names, GTM_COUNT(names), false)
+         || gfx_thumbnail_match_query_is_exact(q, 0, "x.png")
+         || q->lens[0] || q->lens[2] || q->lens[3]
+         || q->lens[1] != sizeof(longest) - 1 || q->same[4] != 1)
+   {
+      printf("[FAIL] query length bounds and duplicates\n");
+      failures++;
+   }
+   gfx_thumbnail_match_query_free(q);
+}
+
 static void test_fold(void)
 {
    static struct gtm_parse parsed;
@@ -1193,6 +1214,7 @@ int main(int argc, char **argv)
    }
    test_parser();
    test_fold();
+   test_query_lengths();
    test_api();
    test_single();
    test_name_growth();

@@ -469,7 +469,7 @@ struct gtm_tag
 
 struct gtm_parse
 {
-   /* Keep size_t alignment for the lens array following query parses. */
+   /* Keep size_t alignment for the same array following query parses. */
    size_t tag_len;
    /* Folded lengths are bounded by the fixed buffers below. */
    uint16_t key_len;
@@ -1981,7 +1981,7 @@ struct gfx_thumbnail_match_query
 {
    const char * const *queries;
    struct gtm_parse *parses;
-   size_t *lens;
+   uint16_t *lens;    /* valid stem lengths, zero for invalid queries */
    size_t *same;      /* the first query equal to this one */
    uint8_t *state;    /* GTM_Q_* */
    uint8_t *last;     /* gfx_thumbnail_match_status */
@@ -2014,7 +2014,7 @@ void gfx_thumbnail_match_query_free(gfx_thumbnail_match_query_t *q)
 
 /* A new set discards every parse. Keep the small lookup arrays after
  * the parses, including an optional final parse for a single candidate.
- * gtm_parse contains size_t, so the first two arrays are aligned. */
+ * Place the size_t indices first to retain alignment for odd counts. */
 static bool gtm_query_grow(gfx_thumbnail_match_query_t *q,
       size_t count, bool candidate)
 {
@@ -2027,9 +2027,9 @@ static bool gtm_query_grow(gfx_thumbnail_match_query_t *q,
       return false;
    free(q->parses);
    q->parses = parses;
-   q->lens   = (size_t*)(parses + count + (candidate ? 1 : 0));
-   q->same   = q->lens + count;
-   q->state  = (uint8_t*)(q->same + count);
+   q->same   = (size_t*)(parses + count + (candidate ? 1 : 0));
+   q->lens   = (uint16_t*)(q->same + count);
+   q->state  = (uint8_t*)(q->lens + count);
    q->last   = q->state + count;
    q->cap    = count;
    return true;
@@ -2053,16 +2053,15 @@ bool gfx_thumbnail_match_query_set(gfx_thumbnail_match_query_t *q,
    q->want_next     = 0;
    for (i = 0; i < num_queries; i++)
    {
-      q->lens[i]  = queries[i] ? strlen(queries[i]) : 0;
-      q->state[i] = (!q->lens[i] || q->lens[i] >= GTM_NAME_MAX)
-         ? GTM_Q_INVALID : GTM_Q_UNPARSED;
+      size_t len = queries[i] ? strlen(queries[i]) : 0;
+      q->lens[i]  = len < GTM_NAME_MAX ? (uint16_t)len : 0;
+      q->state[i] = q->lens[i] ? GTM_Q_UNPARSED : GTM_Q_INVALID;
       q->same[i]  = i;
       if (q->state[i] == GTM_Q_INVALID)
          continue;
       /* A label-less entry's label is its file name: parsed once */
       for (j = 0; j < i; j++)
-         if (     q->state[j] != GTM_Q_INVALID && q->lens[j] == q->lens[i]
-               && !memcmp(queries[j], queries[i], q->lens[i]))
+         if (q->lens[j] == len && !memcmp(queries[j], queries[i], len))
          {
             q->same[i] = j;
             break;
