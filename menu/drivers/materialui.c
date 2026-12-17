@@ -5411,6 +5411,9 @@ static void materialui_render(void *data,
    if (!mui || !list)
       return;
 
+   menu_tiles_list_header(mui->icon_size, mui->sys_bar_height,
+         (int)VIDEO_SCALE_W(dims) - (int)VIDEO_SCALE_W(materialui_visible_nav_dims(mui))
+         - 2*(int)mui->icon_size, mui->title_bar_height);
    if (menu_tiles_update(dims, (mui->flags & (MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS | MUI_FLAG_SHOW_SCREENSAVER))
             || mui->media.settings_open))
       return;
@@ -8956,6 +8959,11 @@ MUI_NOINLINE static void materialui_render_header(
       return;
 
    /* > Draw title string */
+
+   if (!show_switch_view_icon && menu_tiles_draw_path(mui->font_data.title.font,
+            video_dims, (int)(mui->sys_bar_height + mui->title_bar_height / 2.0f
+               + mui->font_data.title.line_centre_offset), 1.0f, mui->colors.header_text))
+      return;
 
    if (mui->flags & MUI_FLAG_USE_SMOOTH_TICKER)
    {

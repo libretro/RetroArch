@@ -15,6 +15,9 @@ typedef struct menu_tiles_theme
    uintptr_t (*icon_texture)(void *userdata, unsigned type);
 } menu_tiles_theme_t;
 
+void menu_tiles_list_header(int x, int y, int width, int height);
+bool menu_tiles_draw_path(const font_data_t *font, unsigned dims,
+      int baseline, float scale, unsigned color);
 bool menu_tiles_update(unsigned dims, bool blocked);
 bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
       uintptr_t cursor, float cursor_size, const menu_tiles_theme_t *theme);

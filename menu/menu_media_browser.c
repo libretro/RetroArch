@@ -19,6 +19,8 @@
 #include <file/file_path.h>
 #include <formats/image.h>
 #include "menu_media_browser.h"
+#include "menu_cbs.h"
+#include "../frontend/frontend_driver.h"
 #include "menu_media_controls.h"
 #include "../gfx/video_driver.h"
 #include "../gfx/gfx_display.h"
