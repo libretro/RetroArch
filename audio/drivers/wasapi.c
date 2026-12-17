@@ -2782,6 +2782,7 @@ static ssize_t wasapi_write_ac3(wasapi_t *w, const void *data, size_t len)
    while (done < frames)
    {
       const float *pcm = w->ac3_in;
+      uint8_t *slot = (uint8_t*)w->ac3_in + (size_t)w->ac3_in_frames * w->ac3_frame_size;
       size_t take = 1536 - w->ac3_in_frames;
       if (take > frames - done)
          take = frames - done;
@@ -2798,9 +2799,8 @@ static ssize_t wasapi_write_ac3(wasapi_t *w, const void *data, size_t len)
       /* A complete block is borrowed only for this synchronous encode. */
       if (take == 1536 && !((uintptr_t)(src + done * w->ac3_frame_size) % sizeof(float)))
          pcm = (const float*)(src + done * w->ac3_frame_size);
-      else
-         memcpy((uint8_t*)w->ac3_in + (size_t)w->ac3_in_frames * w->ac3_frame_size,
-               src + done * w->ac3_frame_size, take * w->ac3_frame_size);
+      else if (src + done * w->ac3_frame_size != slot)
+         memcpy(slot, src + done * w->ac3_frame_size, take * w->ac3_frame_size);
       w->ac3_in_frames += (unsigned)take;
       done             += take;
       retro_atomic_fetch_add_int(&w->ac3_inflight, (int)take);
@@ -2967,15 +2967,30 @@ static ssize_t wasapi_write_raw(wasapi_t *w, const void *data, size_t len)
 
 /* The lend pair: the ring the pump drains, handed out span by span.
  * Without the pump nothing drains a lent span, so without threads the
- * pair refuses and write() keeps its inline drain; AC-3 frames are
- * encapsulated inside write(), which a lend would skip. */
+ * pair refuses and write() keeps its inline drain. AC-3 lends the
+ * unused end of its PCM accumulator and encodes on commit. */
 static size_t wasapi_write_begin(void *wh, size_t len, void **region)
 {
    wasapi_t *w = (wasapi_t*)wh;
    *region     = NULL;
 #ifdef HAVE_THREADS
-   if (!(w->flags & WASAPI_FLG_RUNNING) || w->ac3)
+   if (!(w->flags & WASAPI_FLG_RUNNING))
       return 0;
+   if (w->ac3)
+   {
+      size_t remaining = 1536 - w->ac3_in_frames;
+      size_t frames = len / w->ac3_frame_size;
+      if (frames >= remaining)
+      {
+         frames = remaining;
+         if (wasapi_ring_room(w) < IEC61937_AC3_BURST_BYTES)
+            frames--;
+      }
+      if (!frames)
+         return 0;
+      *region = (uint8_t*)w->ac3_in + (size_t)w->ac3_in_frames * w->ac3_frame_size;
+      return frames * w->ac3_frame_size;
+   }
    {
       void  *ptr  = NULL;
       size_t room = wasapi_ring_room(w);
@@ -3006,6 +3021,13 @@ static ssize_t wasapi_write_end(void *wh, size_t len)
 {
    wasapi_t *w = (wasapi_t*)wh;
 #ifdef HAVE_THREADS
+   if (w->ac3)
+   {
+      const uint8_t *slot = (const uint8_t*)w->ac3_in + (size_t)w->ac3_in_frames * w->ac3_frame_size;
+      if (len % w->ac3_frame_size || len / w->ac3_frame_size > 1536 - w->ac3_in_frames)
+         return -1;
+      return wasapi_write_ac3(w, slot, len);
+   }
 #ifdef WASAPI_PRESENTATION
    if (w->presentation && len % w->frame_size)
    {

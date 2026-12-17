@@ -377,7 +377,27 @@ static void ac3_bitstream_case(void)
          ssize_t n;
          if (getenv("AC3_TRACE"))
             printf("      write %2u: avail %5u frames before\n", i, (unsigned)(audio_wasapi.write_avail(ctx) / frame_bytes));
-         n = audio_wasapi.write(ctx, buf, frames_per_write * frame_bytes);
+         size_t bytes = frames_per_write * frame_bytes;
+         size_t lent = 0;
+         if (!(i & 1))
+         {
+            void *region = NULL;
+            lent = audio_wasapi.write_begin(ctx, bytes, &region);
+            if (!i)
+            {
+               CHECK(lent == bytes, "initial AC-3 lend: %zu bytes", lent);
+               audio_wasapi.write_end(ctx, 0);
+               lent = audio_wasapi.write_begin(ctx, bytes, &region);
+            }
+            if (lent)
+            {
+               memcpy(region, buf, lent);
+               CHECK(audio_wasapi.write_end(ctx, lent) == (ssize_t)lent, "AC-3 lend commit");
+            }
+         }
+         n = (ssize_t)lent;
+         if (lent < bytes)
+            n += audio_wasapi.write(ctx, (uint8_t*)buf + lent, bytes - lent);
          CHECK(n == (ssize_t)(frames_per_write * frame_bytes), "write %u took %d of %u bytes", i, (int)n, (unsigned)(frames_per_write * frame_bytes));
       }
    }
