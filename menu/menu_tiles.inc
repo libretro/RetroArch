@@ -606,7 +606,7 @@ bool menu_tiles_sort_action(enum menu_action action)
    switch (action)
    {
       case MENU_ACTION_UP:
-         sort->focus = sort->focus ? sort->focus-1 : MENU_TILES_SORT_ROWS+tiles.grid-1;
+         sort->focus = sort->focus ? sort->focus-1 : MENU_TILES_SORT_ROWS+tiles.grid-1u;
          return true;
       case MENU_ACTION_DOWN:
          sort->focus = (sort->focus+1) % (MENU_TILES_SORT_ROWS+tiles.grid);
