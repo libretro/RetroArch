@@ -130,12 +130,22 @@ int font_driver_get_message_width(void *f, const char *m, size_t l, float s)
 { (void)f; (void)m; (void)s; return (int)l * 8; }
 void gfx_display_blend_begin(gfx_display_ctx_driver_t *d, void *u) { (void)d; (void)u; }
 void gfx_display_blend_end(gfx_display_ctx_driver_t *d, void *u) { (void)d; (void)u; }
+static unsigned borrowed;
+static void check_tint(float *color)
+{
+   gfx_widget_load_content_animation_state_t *state = &p_w_load_content_animation_st;
+   float *palette[] = { state->bg_underlay_color, state->bg_shadow_top_color,
+      state->bg_shadow_bottom_color, state->bg_color, state->icon_color,
+      state->margin_shadow_left_color, state->margin_shadow_right_color };
+   if (borrowed < 7 && color == palette[borrowed])
+      borrowed++;
+}
 void gfx_display_draw_quad(gfx_display_t *p, void *d, unsigned vd, int x,
       int y, unsigned dims, unsigned rd, float *c, uintptr_t *t)
-{ (void)p; (void)d; (void)vd; (void)x; (void)y; (void)dims; (void)rd; (void)c; (void)t; }
+{ (void)p; (void)d; (void)vd; (void)x; (void)y; (void)dims; (void)rd; check_tint(c); (void)t; }
 void gfx_widgets_draw_icon(void *u, void *d, unsigned vd, unsigned id,
       uintptr_t t, float x, float y, float r, float c, float s, float *col)
-{ (void)u; (void)d; (void)vd; (void)id; (void)t; (void)x; (void)y; (void)r; (void)c; (void)s; (void)col; }
+{ (void)u; (void)d; (void)vd; (void)id; (void)t; (void)x; (void)y; (void)r; (void)c; (void)s; check_tint(col); }
 static unsigned draws;
 void gfx_widgets_draw_text_len(gfx_widget_font_data_t *f, const char *t, size_t len,
       float x, float y, unsigned dims, uint32_t c,
@@ -336,7 +346,18 @@ int main(void)
       CHECK(state->current->content_name_len == 511, "base title is bounded");
       gfx_widget_set_load_content_progress_state(100);
       CHECK(!strcmp(state->current->content_name + 511, "  100%"), "full suffix");
+      borrowed = 0;
       gfx_widget_load_content_animation_frame(&info, &test_dispwidget);
+      CHECK(borrowed == 7, "steady frame borrows every tint in draw order");
+      {
+         float scratch[16];
+         float *base = state->bg_shadow_top_color;
+         CHECK(load_content_tint(base, 0.5f, scratch) == scratch,
+               "fade uses local scratch");
+         CHECK(scratch[3] == 0.2f && scratch[7] == 0.2f &&
+               scratch[11] == 0 && scratch[15] == 0 && base[3] == 0.4f,
+               "fade preserves gradient and base opacity");
+      }
       gfx_widget_set_load_content_progress_state(7);
       CHECK(!strcmp(state->current->content_name + 511, "  7%"), "shorter suffix");
       gfx_widget_load_content_animation_frame(&info, &test_dispwidget);

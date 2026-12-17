@@ -114,10 +114,6 @@ struct gfx_widget_load_content_animation_state
    float content_name_y;
    float system_name_y;
 
-   float bg_alpha;
-   float bg_underlay_alpha;
-   float bg_shadow_alpha;
-
    float bg_color[16];
    float bg_underlay_color[16];
    float bg_shadow_top_color[16];
@@ -172,16 +168,12 @@ static gfx_widget_load_content_animation_state_t p_w_load_content_animation_st =
    0.0f,                               /* content_name_y */
    0.0f,                               /* system_name_y */
 
-   0.95f,                              /* bg_alpha */
-   0.5f,                               /* bg_underlay_alpha */
-   0.4f,                               /* bg_shadow_alpha */
-
-   COLOR_HEX_TO_FLOAT(0x000000, 1.0f), /* bg_color */
-   COLOR_HEX_TO_FLOAT(0x505050, 1.0f), /* bg_underlay_color */
-   COLOR_HEX_TO_FLOAT(0x000000, 0.0f), /* bg_shadow_top_color */
-   COLOR_HEX_TO_FLOAT(0x000000, 0.0f), /* bg_shadow_bottom_color */
-   COLOR_HEX_TO_FLOAT(0x000000, 0.0f), /* margin_shadow_left_color */
-   COLOR_HEX_TO_FLOAT(0x000000, 0.0f), /* margin_shadow_right_color */
+   COLOR_HEX_TO_FLOAT(0x000000, 0.95f), /* bg_color */
+   COLOR_HEX_TO_FLOAT(0x505050, 0.5f),  /* bg_underlay_color */
+   { 0,0,0,0.4f, 0,0,0,0.4f, 0,0,0,0,    0,0,0,0    }, /* top */
+   { 0,0,0,0,    0,0,0,0,    0,0,0,0.4f, 0,0,0,0.4f }, /* bottom */
+   { 0,0,0,1,    0,0,0,0,    0,0,0,1,    0,0,0,0    }, /* left */
+   { 0,0,0,0,    0,0,0,1,    0,0,0,0,    0,0,0,1    }, /* right */
    COLOR_HEX_TO_FLOAT(0xE0E0E0, 1.0f), /* icon_color */
 
    GFX_WIDGET_LOAD_CONTENT_IDLE,       /* status */
@@ -785,16 +777,6 @@ static void gfx_widget_load_content_animation_iterate(void *user_data,
       /* Calculate positions */
       gfx_widget_load_content_animation_calculate(p_dispwidget, state);
 
-      /* Pre-set color alpha values for the bg_alpha == 1.0
-       * case (FADE_IN, SLIDE, WAIT states). The _frame() function
-       * will only recalculate these when bg_alpha < 1.0 (FADE_OUT). */
-      state->bg_shadow_top_color[3]     = state->bg_shadow_alpha;
-      state->bg_shadow_top_color[7]     = state->bg_shadow_alpha;
-      state->bg_shadow_bottom_color[11] = state->bg_shadow_alpha;
-      state->bg_shadow_bottom_color[15] = state->bg_shadow_alpha;
-      gfx_display_set_alpha(state->bg_color, state->bg_alpha);
-      gfx_display_set_alpha(state->bg_underlay_color, state->bg_underlay_alpha);
-
       /* Trigger fade in animation */
       state->alpha                 = 0.0f;
 
@@ -809,6 +791,21 @@ static void gfx_widget_load_content_animation_iterate(void *user_data,
       gfx_animation_push_widget(&animation_entry);
       state->status = GFX_WIDGET_LOAD_CONTENT_FADE_IN;
    }
+}
+
+/* Borrow fixed vertex colours at full opacity. Only the video thread's
+ * scratch space is modified during fades, preserving gradient edges. */
+static INLINE float *load_content_tint(float *base, float alpha, float *scratch)
+{
+   if (alpha == 1.0f)
+      return base;
+
+   memcpy(scratch, base, 16 * sizeof(float));
+   scratch[3]  *= alpha;
+   scratch[7]  *= alpha;
+   scratch[11] *= alpha;
+   scratch[15] *= alpha;
+   return scratch;
 }
 
 /* Widget frame() */
@@ -838,33 +835,9 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
       gfx_display_t            *p_disp     = state->p_disp;
       gfx_display_ctx_driver_t *dispctx    = p_disp->dispctx;
 
-      /* Frame-local copies of the tintable colours.  This function runs
-       * on the video thread, while gfx_widgets_iterate() and the
-       * gfx_animation_update() callbacks own
-       * p_w_load_content_animation_st on the main thread.  Tinting in
-       * place made the video thread a second writer to that struct. */
-      float bg_color[16];
-      float bg_underlay_color[16];
-      float bg_shadow_top_color[16];
-      float bg_shadow_bottom_color[16];
-      float icon_color[16];
-      float margin_shadow_left_color[16];
-      float margin_shadow_right_color[16];
+      float faded[7][16];
       unsigned content_name_color          = state->content_name_color;
       unsigned system_name_color           = state->system_name_color;
-
-      memcpy(bg_color, state->bg_color, sizeof(bg_color));
-      memcpy(bg_underlay_color, state->bg_underlay_color,
-            sizeof(bg_underlay_color));
-      memcpy(bg_shadow_top_color, state->bg_shadow_top_color,
-            sizeof(bg_shadow_top_color));
-      memcpy(bg_shadow_bottom_color, state->bg_shadow_bottom_color,
-            sizeof(bg_shadow_bottom_color));
-      memcpy(icon_color, state->icon_color, sizeof(icon_color));
-      memcpy(margin_shadow_left_color, state->margin_shadow_left_color,
-            sizeof(margin_shadow_left_color));
-      memcpy(margin_shadow_right_color, state->margin_shadow_right_color,
-            sizeof(margin_shadow_right_color));
 
 #ifdef HAVE_MENU
       /* Draw nothing if menu is currently active */
@@ -925,24 +898,6 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
       /* Draw background */
       if (bg_alpha > 0.0f)
       {
-         /* > Set opacity
-          * Only recompute alpha values when bg_alpha < 1.0
-          * (FADE_OUT state). During FADE_IN, SLIDE, WAIT and BEGIN,
-          * bg_alpha is 1.0 and the default color values already
-          * have the correct opacity from layout/init. */
-         if (bg_alpha < 1.0f)
-         {
-            float shadow_a = bg_alpha * state->bg_shadow_alpha;
-            bg_shadow_top_color[3]     = shadow_a;
-            bg_shadow_top_color[7]     = shadow_a;
-            bg_shadow_bottom_color[11] = shadow_a;
-            bg_shadow_bottom_color[15] = shadow_a;
-
-            gfx_display_set_alpha(bg_color, bg_alpha * state->bg_alpha);
-            gfx_display_set_alpha(bg_underlay_color,
-                  bg_alpha * state->bg_underlay_alpha);
-         }
-
          /* > Background underlay */
          gfx_display_draw_quad(
                p_disp,
@@ -952,7 +907,7 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
                0,
                VIDEO_SCALE_PACK(video_width, video_height),
                VIDEO_SCALE_PACK(video_width, video_height),
-               bg_underlay_color,
+               load_content_tint(state->bg_underlay_color, bg_alpha, faded[0]),
                NULL);
 
          /* > Background shadow */
@@ -964,7 +919,7 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
                state->bg_shadow_top_y,
                VIDEO_SCALE_PACK(state->bg_width, state->bg_shadow_height),
                VIDEO_SCALE_PACK(video_width, video_height),
-               bg_shadow_top_color,
+               load_content_tint(state->bg_shadow_top_color, bg_alpha, faded[1]),
                NULL);
 
          gfx_display_draw_quad(
@@ -975,7 +930,7 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
                state->bg_shadow_bottom_y,
                VIDEO_SCALE_PACK(state->bg_width, state->bg_shadow_height),
                VIDEO_SCALE_PACK(video_width, video_height),
-               bg_shadow_bottom_color,
+               load_content_tint(state->bg_shadow_bottom_color, bg_alpha, faded[2]),
                NULL);
 
          /* > Background */
@@ -987,14 +942,14 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
                state->bg_y,
                VIDEO_SCALE_PACK(state->bg_width, state->bg_height),
                VIDEO_SCALE_PACK(video_width, video_height),
-               bg_color,
+               load_content_tint(state->bg_color, bg_alpha, faded[3]),
                NULL);
       }
 
       /* Draw icon */
       if (icon_alpha > 0.0f)
       {
-         gfx_display_set_alpha(icon_color, icon_alpha);
+         float *icon_color = load_content_tint(state->icon_color, icon_alpha, faded[4]);
 
          if (GFX_SURFACE_HANDLE(state->icon_texture))
          {
@@ -1113,13 +1068,6 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
        *   the screen */
       if (bg_alpha > 0.0f)
       {
-         /* > Set opacity */
-         margin_shadow_left_color[3]   = bg_alpha;
-         margin_shadow_left_color[11]  = bg_alpha;
-         margin_shadow_right_color[7]  = bg_alpha;
-         margin_shadow_right_color[15] = bg_alpha;
-
-         /* > Left */
          gfx_display_draw_quad(
                p_disp,
                userdata,
@@ -1128,7 +1076,7 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
                state->bg_y,
                VIDEO_SCALE_PACK(state->margin_shadow_width, state->bg_height),
                VIDEO_SCALE_PACK(video_width, video_height),
-               margin_shadow_left_color,
+               load_content_tint(state->margin_shadow_left_color, bg_alpha, faded[5]),
 	       NULL);
 
          /* > Right */
@@ -1140,7 +1088,7 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
                state->bg_y,
                VIDEO_SCALE_PACK(state->margin_shadow_width, state->bg_height),
                VIDEO_SCALE_PACK(video_width, video_height),
-               margin_shadow_right_color,
+               load_content_tint(state->margin_shadow_right_color, bg_alpha, faded[6]),
 	       NULL);
       }
    }
