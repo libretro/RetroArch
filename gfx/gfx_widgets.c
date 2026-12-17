@@ -562,13 +562,16 @@ static void gfx_widgets_task_cmd_apply(dispgfx_widget_t *p_dispwidget,
       size_t _len;
       unsigned new_width;
       const char *new_title;
-
-      gfx_animation_kill_widget_by_tag(&title_tag);
+      bool animate = !msg_widget->alternative_look && !waiting;
 
       if (msg_widget->msg_new)
       {
+         /* A replacement can return to the title still on screen.
+          * Resolve that once here so drawing only tests the pointer. */
+         gfx_animation_kill_widget_by_tag(&title_tag);
          free(msg_widget->msg_new);
-         msg_widget->msg_new                 = NULL;
+         if (animate && string_is_equal(cmd->title, msg_widget->msg))
+            animate = false;
       }
 
       new_title   = msg_widget->msg_new      = cmd->title;
@@ -589,7 +592,7 @@ static void gfx_widgets_task_cmd_apply(dispgfx_widget_t *p_dispwidget,
        * the new title as it is. An animation started for it would
        * also outlive it when the waiting widgets are discarded (a
        * video driver restart), and write to it once freed. */
-      if (!msg_widget->alternative_look && !waiting)
+      if (animate)
       {
          gfx_animation_ctx_entry_t entry;
 
@@ -601,9 +604,9 @@ static void gfx_widgets_task_cmd_apply(dispgfx_widget_t *p_dispwidget,
          entry.cb             = msg_widget_msg_transition_animation_done;
          entry.userdata       = msg_widget;
 
-         gfx_animation_push_widget(&entry);
+         animate = gfx_animation_push_widget(&entry);
       }
-      else
+      if (!animate)
          msg_widget_msg_transition_animation_done(msg_widget);
 
       msg_widget->width = new_width;
@@ -1623,11 +1626,8 @@ static void gfx_widgets_draw_task_msg(
    size_t _len                       = 0;
    unsigned task_percentage_offset   = 0;
    char task_percentage[16]          = "";
-   bool draw_msg_new                 = false;
+   bool draw_msg_new                 = msg->msg_new != NULL;
    bool msg_alternative              = msg->alternative_look;
-
-   if (msg->msg_new)
-      draw_msg_new                   = !string_is_equal(msg->msg_new, msg->msg);
 
    if (msg->flags & DISPWIDG_FLAG_TASK_FINISHED)
    {

@@ -100,8 +100,12 @@ bool gfx_animation_kill_widget_by_tag(uintptr_t *tag)
    return true;
 }
 
+static bool decline_animation;
+
 bool gfx_animation_push_widget(gfx_animation_ctx_entry_t *entry)
 {
+   if (decline_animation)
+      return false;
    assert(pending_count < 8);
    pending[pending_count++] = *entry;
    animation_calls++;
@@ -191,6 +195,29 @@ int main(void)
    memset(&pending[0], 0, sizeof(pending[0]));
    pending[0].tag = (uintptr_t)widget;
    pending_count = 1;
+
+   /* Returning to the visible title cancels only the title slide. */
+   cmd.title = checked_strdup("temporary");
+   push(&cmd);
+   assert(widget->msg_new && pending_count == 2);
+   widget->msg_transition_animation = 3.0f;
+   before = animation_calls;
+   cmd.title = checked_strdup("initial");
+   push(&cmd);
+   assert(!widget->msg_new && !strcmp(widget->msg, "initial"));
+   assert(widget->msg_transition_animation == 0.0f);
+   assert(animation_calls == before && pending_count == 1);
+   assert(pending[0].tag == (uintptr_t)widget);
+   release_cmd(&cmd);
+
+   /* Without a scheduled callback the new text must be visible now. */
+   decline_animation = true;
+   cmd.title = checked_strdup("immediate");
+   text = cmd.title;
+   push(&cmd);
+   assert(!cmd.title && widget->msg == text && !widget->msg_new);
+   assert(pending_count == 1 && pending[0].tag == (uintptr_t)widget);
+   decline_animation = false;
 
    /* Changed titles and animation completion need no new allocation. */
    for (i = 0; i < 2; i++)
