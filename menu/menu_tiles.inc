@@ -7,7 +7,7 @@ typedef struct menu_tile
    size_t index;
    int64_t duration_us;
    uint64_t bytes;
-   bool folder, poster, parent, movie, music, archive;
+   bool folder, poster, parent, movie, music, archive, image;
 } menu_tile_t;
 
 typedef struct menu_tile_page
@@ -495,8 +495,9 @@ bool menu_tiles_update(unsigned dims, bool blocked)
          format = tile->folder ? IMAGE_TYPE_NONE : image_texture_get_type(name);
          tile->movie = type == FILE_TYPE_MOVIE || format == IMAGE_TYPE_WEBM
                      || format == IMAGE_TYPE_MP4;
-         tile->poster = type == FILE_TYPE_IMAGEVIEWER || type == FILE_TYPE_IMAGE
-                     || tile->movie || format != IMAGE_TYPE_NONE;
+         tile->image = !tile->movie && (type == FILE_TYPE_IMAGEVIEWER
+                     || type == FILE_TYPE_IMAGE || format != IMAGE_TYPE_NONE);
+         tile->poster = tile->image || tile->movie;
       }
       if (tile->poster && requests < 2)
       {
@@ -798,6 +799,21 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
       else if (retro_atomic_load_acquire_int(&tiles_art[slot].status) == GFX_THUMBNAIL_STATUS_AVAILABLE)
          gfx_thumbnail_draw(info->userdata,info->dims,&tiles_art[slot],stacked ? tx : x,top,
                VIDEO_SCALE_PACK(stacked ? tw : size,size),GFX_THUMBNAIL_ALIGN_CENTRE,1,1,NULL);
+      else if (tile->image)
+      {
+         /* A landscape identifies images even when no preview is available. */
+         int d = MAX(1, size/14);
+         int left = x + (size-14*d)/2;
+         int y0 = top + (size-11*d)/2;
+         unsigned ink = 0x183E58;
+         menu_tile_rect(info,left,y0,14*d,11*d,0x93D5F5);
+         menu_tile_rect(info,left+2*d,y0+2*d,2*d,2*d,ink);
+         menu_tile_rect(info,left+8*d,y0+5*d,2*d,d,ink);
+         menu_tile_rect(info,left+7*d,y0+6*d,4*d,d,ink);
+         menu_tile_rect(info,left+4*d,y0+6*d,d,d,ink);
+         menu_tile_rect(info,left+3*d,y0+7*d,9*d,d,ink);
+         menu_tile_rect(info,left+2*d,y0+8*d,11*d,d,ink);
+      }
       else
       {
          menu_tile_rect(info,x+size/5,top+size/10,size*3/5,size*4/5,0x8FAABA);
