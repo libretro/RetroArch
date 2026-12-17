@@ -296,7 +296,9 @@ static void lend_at_wrap(unsigned channels)
    bytes = coreaudio_write_begin(&dev, 2 * frame_bytes - 1, &span);
    CHECK(bytes == frame_bytes && span == dev.buffer,
          "a request-limited lend rounds down to a whole frame");
-   coreaudio_write_end(&dev, 0);
+   CHECK(coreaudio_write_end(&dev, frame_bytes - 1) == 0 &&
+         !dev.write_ptr && !retro_atomic_load_acquire_size(&dev.filled) &&
+         !dev.unit_running, "a subframe commit releases the lend without publishing");
    start = dev.usable - 2 * channels;
    dev.read_ptr = dev.write_ptr = start;
    bytes = coreaudio_write_begin(&dev, 4 * frame_bytes, &span);

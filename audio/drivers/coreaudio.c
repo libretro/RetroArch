@@ -1882,13 +1882,12 @@ static ssize_t coreaudio_write_end(void *data, size_t len)
 {
    coreaudio_t *dev = (coreaudio_t*)data;
    size_t samples   = len / sizeof(float);
-   samples         -= samples % dev->channels;
-   if (samples)
-   {
-      dev->write_ptr = rb_advance(dev->write_ptr, samples, dev->usable);
-      retro_atomic_fetch_add_size(&dev->filled, samples);
-      coreaudio_run(dev, false);
-   }
+   if (samples < dev->channels)
+      return 0;
+   samples -= samples % dev->channels;
+   dev->write_ptr = rb_advance(dev->write_ptr, samples, dev->usable);
+   retro_atomic_fetch_add_size(&dev->filled, samples);
+   coreaudio_run(dev, false);
    return (ssize_t)(samples * sizeof(float));
 }
 
