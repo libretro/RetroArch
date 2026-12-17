@@ -969,10 +969,49 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
                CHECK("order Actions has a pointer target", i < pix->hit_count);
                pix->mg_open = true;
                pix16_mg_apply(pix, PIX16_MG_ICON);
+               pix->mg_icons = string_list_new();
+               CHECK("icon list allocated", pix->mg_icons != NULL);
+               if (pix->mg_icons)
+               {
+                  static const char long_icon[] =
+                        "Maker - A long system name with several variants and a dotted suffix.V2.PNG";
+                  char file[48];
+                  pix16_icon_append(pix->mg_icons, "INPUT_button - A.png");
+                  pix16_icon_append(pix->mg_icons, "Maker - System.txt");
+                  for (i = 0; i < 1201; i++)
+                  {
+                     snprintf(file, sizeof(file), "Maker - Model%04u.png", (unsigned)i);
+                     if (!pix16_icon_append(pix->mg_icons, file))
+                        break;
+                  }
+                  pix16_icon_append(pix->mg_icons, long_icon);
+                  CHECK("icon list filters non-system files and exceeds 1200 rows",
+                        pix16_mg_pick_count(pix) == 1202);
+                  menu_st->driver_ctx->wheel_scroll(pix, 2000);
+                  pix16_draw_order(pix, kind == 0);
+                  CHECK("icon picker wheel reaches the final row", pix->mg_sel == 1201
+                        && pix->mg_begin + pix->scroll_rows == 1202);
+                  CHECK("icon name retains dotted suffix beyond byte 63",
+                        strlen(pix16_mg_pick_text(pix, 1201)) == sizeof(long_icon) - 5
+                        && !strncmp(pix16_mg_pick_text(pix, 1201), long_icon, sizeof(long_icon) - 5));
+                  for (i = 0; i < pix->hit_count; i++)
+                     if (pix->hits[i].kind == PIX16_HIT_SCROLL) break;
+                  CHECK("icon picker has a scrollbar", i < pix->hit_count);
+                  if (i < pix->hit_count)
+                  {
+                     x = pix->hits[i].rect.x + 5 - pix->view_x;
+                     y = pix->scroll_thumb_y + 1 - pix->view_y;
+                     pix16_pointer_down(pix, x, y, 0, NULL, NULL, 0);
+                     pointer->flags = MENU_INP_PTR_FLG_DRAGGED;
+                     pix16_pointer_up(pix, x, 0, 0, MENU_INPUT_GESTURE_NONE, NULL, NULL, 0);
+                     pointer->flags = 0;
+                     CHECK("icon picker drag reaches the first page", !pix->mg_begin && pix->mg_pick);
+                  }
+               }
                pix16_mg_input(pix, MENU_ACTION_CANCEL);
                pix16_mg_apply(pix, PIX16_MG_MERGE);
                CHECK("cancelled icons do not replace merge targets", pix->mg_pick
-                     && !pix->mg_icon && pix16_mg_pick_count(pix) == 63);
+                     && !pix->mg_icon && !pix->mg_icons && pix16_mg_pick_count(pix) == 63);
                pix16_draw_order(pix, kind == 0);
                for (i = 0; i < pix->hit_count; i++)
                   if (pix->hits[i].kind == PIX16_HIT_SCROLL) break;

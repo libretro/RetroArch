@@ -38,6 +38,8 @@
 #include <streams/image_texture_file.h>
 #include <file/config_file.h>
 #include <lists/dir_list.h>
+#include <retro_dirent.h>
+#include <compat/strcasestr.h>
 #include <streams/file_stream.h>
 #include <sys/stat.h>
 
@@ -611,8 +613,7 @@ typedef struct
    bool mg_open;              /* actions window for one system */
    bool mg_pick;              /* choosing a system to merge into */
    bool mg_icon;              /* the picker is choosing an icon */
-   bool mg_icon_more;         /* showing the icon categories */
-   int  mg_icon_cat;          /* >= 0: showing that category's icons */
+   struct string_list *mg_icons; /* sorted stems while MORE is open */
    size_t mg_begin;            /* first visible picker row */
    int mg_sel;                /* highlighted row */
    size_t mg_n;               /* rows in the merge picker */
@@ -3830,34 +3831,9 @@ static void pix16_mg_kb_cb(void *userdata, const char *str)
 }
 
 
-/* Every icon the Dot-Art folder holds, sorted into groups for the
- * CHANGE ICON picker's MORE list */
-enum { PIX16_CAT_CONSOLE = 0, PIX16_CAT_HANDHELD, PIX16_CAT_COMPUTER,
-       PIX16_CAT_MISC, PIX16_CAT_COUNT };
-#define PIX16_ICON_MAX 1200
-
-static char pix16_icon_all[PIX16_ICON_MAX][64];
-static unsigned char pix16_icon_all_cat[PIX16_ICON_MAX];
-static size_t pix16_icon_all_n;
-static bool pix16_icon_scanned;
-
-static bool pix16_has_icase(const char *hay, const char *needle)
-{
-   char a[128], b[64];
-   size_t i;
-   strlcpy(a, hay ? hay : "", sizeof(a));
-   strlcpy(b, needle ? needle : "", sizeof(b));
-   for (i = 0; a[i]; i++)
-      if (a[i] >= 'A' && a[i] <= 'Z')
-         a[i] = (char)(a[i] + 32);
-   for (i = 0; b[i]; i++)
-      if (b[i] >= 'A' && b[i] <= 'Z')
-         b[i] = (char)(b[i] + 32);
-   return strstr(a, b) != NULL;
-}
-
-/* Icons that are menu furniture or derivatives rather than a system */
-static bool pix16_icon_skip(const char *n)
+/* The directory entry is borrowed until the next retro_readdir().
+ * Retain only the stem of each usable system icon. */
+static bool pix16_icon_append(struct string_list *list, const char *name)
 {
    static const char *prefixes[] = {
       "input_", "menu_", "core-", "Source Code - ",
@@ -3865,65 +3841,64 @@ static bool pix16_icon_skip(const char *n)
    static const char *words[] = {
       "content", "tapes", "(beta)", "hack", "cursor", "pointer",
       "setting", "non game", NULL };
-   size_t i;
+   union string_list_elem_attr attr = {0};
+   size_t i, len = strlen(name);
+   if (name[0] == '.' || name[0] == '$' || len <= 4
+         || len - 4 >= NAME_MAX_LENGTH
+         || !string_is_equal_noncase(name + len - 4, ".png")
+         || !strstr(name, " - "))
+      return true;
    for (i = 0; prefixes[i]; i++)
-      if (pix16_has_icase(n, prefixes[i]) && !strncmp(n, prefixes[i],
-               strlen(prefixes[i])))
+      if (string_starts_with_case_insensitive(name, prefixes[i]))
          return true;
    for (i = 0; words[i]; i++)
-      if (pix16_has_icase(n, words[i]))
+      if (compat_strcasestr(name, words[i]))
          return true;
-   return false;
+   return string_list_append_n(list, name, len - 4, attr);
 }
 
-static void pix16_icon_scan(void)
+static struct string_list *pix16_icon_scan(void)
 {
-   struct string_list *list;
    settings_t *settings = config_get_ptr();
+   struct string_list *list;
+   struct RDIR *entry;
    char dir[PATH_MAX_LENGTH];
-   size_t i;
 
-   if (pix16_icon_scanned)
-      return;
-   pix16_icon_scanned = true;
    if (!settings || string_is_empty(settings->paths.directory_assets))
-      return;
+      return NULL;
    fill_pathname_join_special(dir, settings->paths.directory_assets,
          "xmb" PATH_DEFAULT_SLASH() "dot-art" PATH_DEFAULT_SLASH() "png",
          sizeof(dir));
-   list = dir_list_new(dir, "png", false, false, false, false);
-   if (!list)
-      return;
-   dir_list_sort(list, true);
-   for (i = 0; i < list->size && pix16_icon_all_n < PIX16_ICON_MAX; i++)
+   entry = retro_opendir_include_hidden(dir, false);
+   if (!entry)
+      return NULL;
+   list = string_list_new();
+   while (list && retro_readdir(entry))
    {
-      const char *path = list->elems[i].data;
-      char base[64];
-      if (!path)
-         continue;
-      strlcpy(base, path_basename(path), sizeof(base));
-      path_remove_extension(base);
-      if (!base[0])
-         continue;
-      if (pix16_icon_skip(base))
-         continue;
-      /* keep "Maker - System" names only, not loose one-off entries */
-      if (!strstr(base, " - "))
-         continue;
-      strlcpy(pix16_icon_all[pix16_icon_all_n], base, sizeof(pix16_icon_all[0]));
-      pix16_icon_all_n++;
+      const char *name = retro_dirent_get_name(entry);
+      if (name && !retro_dirent_is_dir(entry, NULL) && !pix16_icon_append(list, name))
+      {
+         string_list_free(list);
+         list = NULL;
+      }
    }
-   string_list_free(list);
+   retro_closedir(entry);
+   if (list && list->size > 1)
+      dir_list_sort(list, false);
+   return list;
+}
+
+static void pix16_icon_close(pix16_t *pix)
+{
+   string_list_free(pix->mg_icons);
+   pix->mg_icons = NULL;
 }
 
 /* rows and labels for whatever the picker is showing */
 static size_t pix16_mg_pick_count(pix16_t *pix)
 {
-   if (pix->mg_icon_more)
-   {
-      pix16_icon_scan();
-      return pix16_icon_all_n;
-   }
+   if (pix->mg_icons)
+      return pix->mg_icons->size;
    if (pix->mg_icon)
       return pix->mg_n + 1;              /* the popular list and MORE... */
    return pix->mg_n;
@@ -3937,8 +3912,8 @@ static size_t pix16_merge_slot(const pix16_t *pix, size_t row)
 
 static const char *pix16_mg_pick_text(pix16_t *pix, size_t row)
 {
-   if (pix->mg_icon_more)
-      return row < pix16_icon_all_n ? pix16_icon_all[row] : "";
+   if (pix->mg_icons)
+      return row < pix->mg_icons->size ? pix->mg_icons->elems[row].data : "";
    if (pix->mg_icon)
       return row == 0 ? pix16_msg(MSG_PIX16_MORE) : pix16_systems[row - 1].short_name;
    return pix->order_slots[pix16_merge_slot(pix, row)].label;
@@ -5763,8 +5738,6 @@ static void pix16_mg_apply(pix16_t *pix, int action)
             {
                pix->mg_pick      = true;
                pix->mg_icon      = true;
-               pix->mg_icon_more = false;
-               pix->mg_icon_cat  = -1;
                pix->mg_sel       = 0;
             }
          }
@@ -5794,25 +5767,22 @@ static void pix16_mg_pick_apply(pix16_t *pix, size_t row)
    size_t idx;
    char target[NAME_MAX_LENGTH];
 
-   /* MORE... on the popular list: show the categories */
-   if (pix->mg_icon && !pix->mg_icon_more && pix->mg_icon_cat < 0
-         && row == 0)
+   if (pix->mg_icon && !pix->mg_icons && row == 0)
    {
-      pix->mg_icon_more = true;
-      pix->mg_sel       = 0;
+      pix->mg_icons = pix16_icon_scan();
+      pix->mg_sel = 0;
+      pix->mg_begin = 0;
       return;
    }
-   /* an icon out of the full list */
-   if (pix->mg_icon_more)
+   if (pix->mg_icons)
    {
-      const char *nm = row < pix16_icon_all_n ? pix16_icon_all[row] : NULL;
+      const char *nm = pix16_mg_pick_text(pix, row);
       if (!nm || !*nm || !pix16_ovr_set(&pix16_icons, pix->mg_member, NULL, nm))
          return;
       pix->mg_open      = false;
       pix->mg_pick      = false;
       pix->mg_icon      = false;
-      pix->mg_icon_more = false;
-      pix->mg_icon_cat  = -1;
+      pix16_icon_close(pix);
       pix16_order_refresh(pix);
       menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
       pix16_sfx(PIX16_SFX_OK);
@@ -5880,8 +5850,7 @@ static void pix16_mg_input(pix16_t *pix, enum menu_action action)
          case MENU_ACTION_CANCEL:
             pix->mg_pick = false;
             pix->mg_icon = false;
-            pix->mg_icon_more = false;
-            pix->mg_icon_cat = -1;
+            pix16_icon_close(pix);
             pix->mg_sel  = 0;
             pix16_sfx(PIX16_SFX_BACK);
             break;
@@ -5953,14 +5922,7 @@ static void pix16_draw_manage(pix16_t *pix, bool jrpg)
    if (pix->mg_pick)
    {
       n     = pix16_mg_pick_count(pix);
-      title = pix->mg_icon
-            ? (pix->mg_icon_cat >= 0
-                  ? pix16_msg(
-                       pix->mg_icon_cat == PIX16_CAT_CONSOLE  ? MSG_PIX16_MG_CONSOLES
-                     : pix->mg_icon_cat == PIX16_CAT_HANDHELD ? MSG_PIX16_MG_HANDHELDS
-                     : pix->mg_icon_cat == PIX16_CAT_COMPUTER ? MSG_PIX16_MG_COMPUTERS
-                     :                                          MSG_PIX16_MG_MISC)
-                  : pix16_msg(MSG_PIX16_MG_ICON_TITLE))
+      title = pix->mg_icon ? pix16_msg(MSG_PIX16_MG_ICON_TITLE)
             : pix16_msg(MSG_PIX16_MG_MERGE_TITLE);
    }
    else
@@ -12279,6 +12241,7 @@ static void pix16_free(void *data)
 #ifdef HAVE_LANGEXTRA
    pix16_sheets_free(pix);
 #endif
+   pix16_icon_close(pix);
    pix16_rules_free(&pix16_groups);
    pix16_rules_free(&pix16_names);
    pix16_rules_free(&pix16_icons);
