@@ -10968,15 +10968,14 @@ static enum menu_action ozone_parse_menu_entry_action(
 
          if (ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
          {
-            char playlist_path[PATH_MAX_LENGTH];
+            char joined_path[PATH_MAX_LENGTH];
+            const char *playlist_path = NULL;
             ssize_t list_selection;
             /* If cursor is active, ensure we target
              * an on screen category */
             size_t tab_selection       = (ozone->flags & OZONE_FLAG_CURSOR_MODE)
                   ? ozone_get_onscreen_category_selection(ozone)
                   : ozone->categories_selection_ptr;
-
-            playlist_path[0] = '\0';
 
             if (!ozone_manage_available(ozone, ozone->selection,
                   config_get_ptr()->bools.kiosk_mode_enable))
@@ -10992,36 +10991,39 @@ static enum menu_action ozone_parse_menu_entry_action(
                switch (value_idx)
                {
                   case MENU_ENUM_LABEL_HISTORY_TAB:
-                     strlcpy(playlist_path, playlist_get_conf_path(g_defaults.content_history), sizeof(playlist_path));
+                     playlist_path = playlist_get_conf_path(g_defaults.content_history);
                      break;
                   case MENU_ENUM_LABEL_FAVORITES_TAB:
-                     strlcpy(playlist_path, playlist_get_conf_path(g_defaults.content_favorites), sizeof(playlist_path));
+                     playlist_path = playlist_get_conf_path(g_defaults.content_favorites);
                      break;
                   case MENU_ENUM_LABEL_IMAGES_TAB:
 #if defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU)
-                     strlcpy(playlist_path, playlist_get_conf_path(g_defaults.image_history), sizeof(playlist_path));
+                     playlist_path = playlist_get_conf_path(g_defaults.image_history);
 #endif
                      break;
                   case MENU_ENUM_LABEL_MUSIC_TAB:
-                     strlcpy(playlist_path, playlist_get_conf_path(g_defaults.music_history), sizeof(playlist_path));
+                     playlist_path = playlist_get_conf_path(g_defaults.music_history);
                      break;
                   case MENU_ENUM_LABEL_VIDEO_TAB:
 #if defined(HAVE_FFMPEG) || defined(HAVE_MPV) || defined(HAVE_WEBMPLAYER)
-                     strlcpy(playlist_path, playlist_get_conf_path(g_defaults.video_history), sizeof(playlist_path));
+                     playlist_path = playlist_get_conf_path(g_defaults.video_history);
 #endif
                      break;
                   default:
                      break;
                }
 
-               if (!*playlist_path)
+               if (string_is_empty(playlist_path))
                   break;
             }
             else
-               fill_pathname_join(playlist_path,
+            {
+               fill_pathname_join(joined_path,
                      settings->paths.directory_playlist,
                      ozone->horizontal_list.list[list_selection].path,
-                     sizeof(playlist_path));
+                     sizeof(joined_path));
+               playlist_path = joined_path;
+            }
 
             generic_action_ok_displaylist_push(
                   playlist_path,
