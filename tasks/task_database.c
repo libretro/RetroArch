@@ -387,6 +387,7 @@ typedef struct database_state_handle
     * from in the next step, and the scan's extensions, split once. */
    size_t member_next;
    size_t member_first;   /* earliest hit in directory order */
+   size_t member_start;   /* first member outside the matched prefix */
    size_t member_pending; /* not yet matched or permanently excluded */
    struct string_list *member_exts;
    /* The lookup's pass, and whether archive_crc holds the archive's
@@ -3265,6 +3266,7 @@ static enum scan_verdict task_database_pass_begin(
    db_state->crc_pass    = (uint8_t)pass;
    if (pass == DB_CRC_PASS_EVERY)
    {
+      db_state->member_start   = 0;
       db_state->member_first   = db_state->members->count;
       db_state->member_pending = db_state->members->count;
    }
@@ -3458,7 +3460,17 @@ static enum scan_verdict task_database_iterate_every(
       shared_claim = true;
    }
 
-   for (k = db_state->member_next; k < m->count; k++)
+   /* A matched member keeps its first database. Skip the settled
+    * prefix on later passes without changing the order of emission. */
+   k = db_state->member_next;
+   if (!k)
+   {
+      k = db_state->member_start;
+      while (k < m->count && m->list[k].hit)
+         k++;
+      db_state->member_start = k;
+   }
+   for (; k < m->count; k++)
    {
       database_info_list_t  indexed;
       scan_member_t        *mb    = &m->list[k];
