@@ -4429,7 +4429,7 @@ bool command_event(enum event_command cmd, void *data)
             if (!netplay_driver_ctl(RARCH_NETPLAY_CTL_ALLOW_TIMESKIP, NULL))
                return false;
 #endif
-            if (!command_event_main_state(cmd))
+            if (!command_event_main_state(cmd, NULL))
                return false;
             /* Run next frame to see the core output while paused */
             else if (runloop_st->flags & RUNLOOP_FLAG_PAUSED)
@@ -4448,12 +4448,12 @@ bool command_event(enum event_command cmd, void *data)
       case CMD_EVENT_LOAD_STATE_FROM_RAM:
          if (core_session_states_refused())
             return false;
-         if (!command_event_main_state(cmd))
+         if (!command_event_main_state(cmd, NULL))
             return false;
          break;
       case CMD_EVENT_DELETE_STATE:
          /* Do not resume */
-         command_event_main_state(cmd);
+         command_event_main_state(cmd, NULL);
          break;
       case CMD_EVENT_RAM_STATE_TO_FILE:
          if (!content_ram_state_to_file((char *) data))
@@ -4666,7 +4666,9 @@ bool command_event(enum event_command cmd, void *data)
                   next_slot);
                advanced = true;
             }
-            if (!command_event_main_state(cmd))
+            if (!command_event_main_state(cmd,
+                     cmd == CMD_EVENT_SAVE_STATE
+                     ? (struct state_metadata*)data : NULL))
             {
                /* Turned away, the save wrote nothing to the slot moved
                 * to: the next load would have found it empty */

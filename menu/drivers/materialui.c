@@ -3706,6 +3706,19 @@ static bool materialui_has_switch_column(const materialui_handle_t *mui,
          && width >= (int)mui->icon_size * 3;
 }
 
+static void materialui_wrap_sublabel(materialui_handle_t *mui,
+      const menu_entry_t *entry, char *out, int width)
+{
+   if (entry->savestate_note)
+      menu_savestate_preview(out, MENU_LABEL_MAX_LENGTH,
+            entry->sublabel, mui->font_data.hint.font, width);
+   else
+      (mui->word_wrap)(out, MENU_LABEL_MAX_LENGTH,
+            entry->sublabel, strlen(entry->sublabel),
+            width / (int)mui->font_data.hint.glyph_width,
+            mui->font_data.hint.wideglyph_width, 0);
+}
+
 /* > Returns number of lines required to display
  *   the sublabel of entry 'entry_idx' */
 static uint8_t materialui_count_sublabel_lines(
@@ -3733,6 +3746,8 @@ static uint8_t materialui_count_sublabel_lines(
    /* If sublabel is empty, return immediately */
    if (!*entry.sublabel)
       return 0;
+   if (entry.savestate_note)
+      return 1;
 
    /* Wrap sublabel string to fit available width */
    if (has_icon)
@@ -6074,10 +6089,7 @@ static void materialui_render_menu_entry_default(
       }
 
       /* Wrap sublabel string */
-      (mui->word_wrap)(wrapped_sublabel, sizeof(wrapped_sublabel),
-            entry->sublabel, strlen(entry->sublabel),
-            sublabel_width / (int)mui->font_data.hint.glyph_width,
-            mui->font_data.hint.wideglyph_width, 0);
+      materialui_wrap_sublabel(mui, entry, wrapped_sublabel, sublabel_width);
 
       /* Draw sublabel string
        * > Note: We must allow text to be drawn off-screen
@@ -6437,11 +6449,8 @@ static void materialui_render_menu_entry_playlist_list(
       sublabel_y   = entry_y + vertical_margin + mui->font_data.list.line_height + (int)mui->sublabel_gap + mui->font_data.hint.line_ascender;
 
       /* Wrap sublabel string */
-      (mui->word_wrap)(wrapped_sublabel, sizeof(wrapped_sublabel),
-            entry->sublabel, strlen(entry->sublabel),
-            (int)((usable_width - (int)mui->sublabel_padding)
-               / mui->font_data.hint.glyph_width),
-            mui->font_data.hint.wideglyph_width, 0);
+      materialui_wrap_sublabel(mui, entry, wrapped_sublabel,
+            usable_width - (int)mui->sublabel_padding);
 
       /* Draw sublabel string
        * > Note: We must allow text to be drawn off-screen
@@ -6905,11 +6914,8 @@ static void materialui_render_menu_entry_savestate_list(
       sublabel_y   = entry_y + vertical_margin + mui->font_data.list.line_height + (int)mui->sublabel_gap + mui->font_data.hint.line_ascender;
 
       /* Wrap sublabel string */
-      (mui->word_wrap)(wrapped_sublabel, sizeof(wrapped_sublabel),
-            entry->sublabel, strlen(entry->sublabel),
-            (int)((usable_width - (int)mui->sublabel_padding)
-               / mui->font_data.hint.glyph_width),
-            mui->font_data.hint.wideglyph_width, 0);
+      materialui_wrap_sublabel(mui, entry, wrapped_sublabel,
+            usable_width - (int)mui->sublabel_padding);
 
       /* Draw sublabel string
        * > Note: We must allow text to be drawn off-screen
@@ -13915,6 +13921,7 @@ static void materialui_list_insert(void *userdata,
             else if (
                      string_is_equal(label, MENU_ENUM_LABEL_SAVESTATE_LIST_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_SAVE_STATE_STR)
+                  || string_is_equal(label, MENU_ENUM_LABEL_SAVE_STATE_WITH_METADATA_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_OVERRIDE_FILE_SAVE_AS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_CHEAT_FILE_SAVE_AS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_CURRENT_STR)

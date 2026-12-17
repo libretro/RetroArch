@@ -5748,6 +5748,12 @@ static int action_ok_save_state(const char *path,
    return 0;
 }
 
+static int action_ok_save_state_with_metadata(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   return menu_savestate_edit(NULL) ? 0 : -1;
+}
+
 static int action_ok_play_replay(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx)
 {
@@ -10662,6 +10668,7 @@ static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
          {MENU_ENUM_LABEL_LOAD_ARCHIVE,                        action_ok_load_archive},
          {MENU_ENUM_LABEL_CUSTOM_BIND_ALL,                     action_ok_lookup_setting},
          {MENU_ENUM_LABEL_SAVE_STATE,                          action_ok_save_state},
+         {MENU_ENUM_LABEL_SAVE_STATE_WITH_METADATA,            action_ok_save_state_with_metadata},
          {MENU_ENUM_LABEL_LOAD_STATE,                          action_ok_load_state},
          {MENU_ENUM_LABEL_UNDO_LOAD_STATE,                     action_ok_undo_load_state},
          {MENU_ENUM_LABEL_UNDO_SAVE_STATE,                     action_ok_undo_save_state},

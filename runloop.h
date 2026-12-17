@@ -185,9 +185,12 @@ const int64_t *runloop_state_slot_mtimes(const char *name_savestate,
 bool runloop_state_slot_thumbnail_known(const char *name_savestate,
       int state_slot, bool *present);
 
-/* A save state file was written or deleted: the dates
- * runloop_state_slot_append_date() keeps are read again. Any thread. */
+/* Invalidate cached slot dates and metadata after a save or deletion. Any thread. */
 void runloop_savestate_files_changed(void);
+
+/* Compare with the generation recorded when the cache was populated.
+ * A mismatch means the cached data may be stale. Any thread. */
+int runloop_savestate_generation(void);
 
 /* Contains the current retro_fastforwarding_override
  * parameters along with any pending updates triggered

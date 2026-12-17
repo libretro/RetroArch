@@ -44,9 +44,11 @@ static void ozone_harness_cancel_requests(void);
 #include <file/file_path.h>
 #include <streams/file_stream.h>
 #include <string/stdstring.h>
+#include <queues/task_queue.h>
 
 #include "../../../configuration.h"
 #include "../../../retroarch.h"
+#include "../../../runloop.h"
 #include "../../../menu/menu_driver.h"
 #include "../../../gfx/gfx_animation.h"
 #include "../../../frontend/frontend_driver.h"
@@ -241,6 +243,126 @@ static void settle_at_top(void)
    render();
 }
 
+static void check_note_pages(void)
+{
+   static font_data_impl_t font;
+   struct ozone_note_page page = {0};
+   char text[1537];
+   char visible[128];
+   unsigned i;
+   for (i = 0; i < 512; i++)
+      memcpy(text + 3 * i, "\343\201\202", 3);
+   text[1536] = '\0';
+   menu_savestate_preview(visible, sizeof(visible), text, NULL, 8);
+   CHECK(!memcmp(visible, text, 15) && !strcmp(visible + 15, "..."),
+         "note: bad UTF-8 ellipsis", 0, 0);
+   page.text = text;
+   font.glyph_width = 1;
+   for (i = 0; i < 32; i++)
+   {
+      ozone_note_layout(&page, &font, 8, 2, i * 3);
+      CHECK(page.count == 2 && page.lines[0] == text + i * 48
+            && page.lines[1] == text + i * 48 + 24
+            && page.lines[2] == text + (i + 1) * 48,
+            "note: skipped or split UTF-8 text", i, page.count);
+   }
+   ozone_note_layout(&page, &font, 8, 2, 96);
+   CHECK(page.lines[0] == text, "note: did not loop", 0, 0);
+}
+
+static void check_slot_note(const char *dir)
+{
+   static menu_entry_t entry;
+   static video_frame_info_t video;
+   static const char note[] = "Before boss with a very long note that must fit on one row "
+         "even when there is a thumbnail and the menu is narrow. "
+         "Remember to get the key and return to the castle before opening the gate.";
+   char json[256];
+   char path[640];
+   char *base = runloop_state_get_ptr()->name.savestate;
+   ozone_handle_t *ozone = handle();
+   ozone_node_t *slot;
+   ozone_node_t *next;
+   unsigned top;
+   unsigned i;
+
+   fill_pathname_join_special(base, dir, "game.state", PATH_MAX_LENGTH);
+   fill_pathname_join_special(path, dir, "game.state.json", sizeof(path));
+   snprintf(json, sizeof(json), "{\"title\":\"Gate\",\"note\":\"%s\"}", note);
+   CHECK(filestream_write_file(base, "state", 5)
+         && filestream_write_file(path, json, strlen(json)),
+         "note: fixture write failed", 0, 0);
+   config_get_ptr()->bools.menu_show_sublabels_current_selection_only = false;
+   menu_entries_clear(entries());
+   menu_state_get_ptr()->selection_ptr = 0;
+   menu_state_get_ptr()->flags &= ~MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   for (i = 0; i < 3; i++)
+      menu_entries_append(entries(), i == 0 ? "Auto" : i == 1 ? "#0" : "#1",
+            MENU_ENUM_LABEL_STATE_SLOT_RUN_STR, MSG_UNKNOWN,
+            MENU_SETTING_ACTION_STATE_SLOT_RUN, 0, 0, NULL);
+   ozone->flags |= OZONE_FLAG_IS_STATE_SLOT | OZONE_FLAG_NEED_COMPUTE;
+   render();
+   slot = (ozone_node_t*)entries()->list[1].userdata;
+   next = (ozone_node_t*)entries()->list[2].userdata;
+   top  = next->position_y;
+   for (i = 0; i < 10; i++)
+   {
+      menu_driver_iterate(menu_state_get_ptr(), disp_get_ptr(), anim_get_ptr(),
+            config_get_ptr(), MENU_ACTION_NOOP, anim_clock);
+      task_queue_check();
+      render();
+      MENU_ENTRY_INITIALIZE(entry);
+      entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
+                   | MENU_ENTRY_FLAG_SUBLABEL_ENABLED | MENU_ENTRY_FLAG_VALUE_ENABLED;
+      menu_entry_get(&entry, 0, 1, NULL, true);
+      if (*entry.sublabel)
+         break;
+   }
+   CHECK(string_is_equal(entry.sublabel, note)
+         && !strstr(entry.path, "Before boss")
+         && !strstr(entry.rich_label, "Before boss")
+         && !strstr(entry.value, "Before boss"), "note: expected one sublabel", 0, 0);
+   CHECK(OZONE_NODE_SUBLABEL_LINES(slot) == 1 && next->position_y > top,
+         "note: next row overlaps the late sublabel", next->position_y, top);
+   CHECK(slot->position_y + ozone_entry_button_height(ozone, slot) == next->position_y,
+         "note: border separates note from title",
+         slot->position_y + ozone_entry_button_height(ozone, slot), next->position_y);
+   menu_state_get_ptr()->selection_ptr = 1;
+   ozone->flags |= OZONE_FLAG_WANT_THUMBNAIL_BAR;
+   ozone->show_thumbnail_bar = true;
+   strlcpy(ozone->savestate_thumbnail_file_path, "game.state.png",
+         sizeof(ozone->savestate_thumbnail_file_path));
+   render();
+   CHECK(ozone_slot_note_ready(ozone)
+         && string_is_equal(ozone->note.text, note),
+         "note: missing from thumbnail bar", 0, 0);
+   ozone->thumbnails.savestate.flags |= GFX_THUMB_FLAG_BG_ONLY;
+   ozone_draw_thumbnail_bar(ozone, menu_state_get_ptr(), disp_get_ptr(),
+         anim_get_ptr(), &video, NULL, VIDEO_SCALE_PACK(960, 720), true, 1.0f, NULL);
+   CHECK(ozone->note.count > 0, "note: no lines laid out in the bar", 0, 0);
+   menu_state_get_ptr()->selection_ptr = 0;
+   render();
+   CHECK(!ozone_slot_note_ready(ozone), "note: previous slot still visible", 0, 0);
+   ozone->flags &= ~OZONE_FLAG_WANT_THUMBNAIL_BAR;
+   ozone->show_thumbnail_bar = false;
+   ozone->savestate_thumbnail_file_path[0] = '\0';
+   filestream_delete(path);
+   runloop_savestate_files_changed();
+   menu_driver_iterate(menu_state_get_ptr(), disp_get_ptr(), anim_get_ptr(),
+         config_get_ptr(), MENU_ACTION_NOOP, anim_clock);
+   MENU_ENTRY_INITIALIZE(entry);
+   entry.flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
+   menu_entry_get(&entry, 0, 1, NULL, true);
+   render();
+   CHECK(!*entry.sublabel && next->position_y == top,
+         "note: removed sublabel still takes space", next->position_y, top);
+   CHECK(ozone_entry_button_height(ozone, slot) == (unsigned)ozone->dimensions.entry_height,
+         "note: empty slot button grew", ozone_entry_button_height(ozone, slot),
+         ozone->dimensions.entry_height);
+   filestream_delete(base);
+   *base = '\0';
+}
+
 int main(int argc, char *argv[])
 {
    char fixture_dir[512];
@@ -279,6 +401,7 @@ int main(int argc, char *argv[])
          fprintf(cfg, "input_driver = \"null\"\n");
          fprintf(cfg, "input_joypad_driver = \"null\"\n");
          fprintf(cfg, "menu_driver = \"ozone\"\n");
+         fprintf(cfg, "threaded_data_runloop_enable = \"false\"\n");
          fprintf(cfg, "video_threaded = \"false\"\n");
          fprintf(cfg, "menu_show_sublabels = \"true\"\n");
          fprintf(cfg, "menu_show_sublabels_current_selection_only = \"true\"\n");
@@ -340,6 +463,9 @@ int main(int argc, char *argv[])
 
    /* jump */
    settle_at_top();
+   CHECK(ozone_entry_button_height(ozone, (ozone_node_t*)entries()->list[0].userdata)
+         == (unsigned)ozone->dimensions.entry_height, "settings: button includes help text",
+         0, ozone->dimensions.entry_height);
    menu_st->selection_ptr = far_idx;
    ozone_selection_changed(ozone, false);
    render();
@@ -1265,6 +1391,9 @@ int main(int argc, char *argv[])
             "empty alphabet navigation does not reach the last system tab", 0, 0);
       menu_st->scroll.mode = saved_mode;
    }
+
+   check_note_pages();
+   check_slot_note(fixture_dir);
 
    {
       static const char *const written[] = {

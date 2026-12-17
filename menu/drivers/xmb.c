@@ -4831,6 +4831,7 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_ACHIEVEMENT_LIST]);
       case MENU_ENUM_LABEL_SAVESTATE_LIST:
       case MENU_ENUM_LABEL_SAVE_STATE:
+      case MENU_ENUM_LABEL_SAVE_STATE_WITH_METADATA:
       case MENU_ENUM_LABEL_CORE_CREATE_BACKUP:
       case MENU_ENUM_LABEL_GAME_SPECIFIC_CORE_OPTIONS_CREATE:
       case MENU_ENUM_LABEL_FOLDER_SPECIFIC_CORE_OPTIONS_CREATE:
@@ -5610,7 +5611,7 @@ typedef struct
 XMB_NOINLINE static void xmb_draw_item_sublabel(
       const xmb_draw_ctx_t *ctx,
       const xmb_node_t *node,
-      const char *sublabel,
+      const menu_entry_t *entry,
       enum gfx_animation_ticker_type menu_ticker_type,
       unsigned line_ticker_width,
       bool use_smooth_ticker,
@@ -5641,7 +5642,14 @@ XMB_NOINLINE static void xmb_draw_item_sublabel(
    if (!show_entry_icons)
       sublabel_x -= xmb->icon_size;
 
-   if (use_smooth_ticker)
+   if (entry->savestate_note)
+   {
+      int available = (int)VIDEO_SCALE_W(ctx->video_dims) - (int)sublabel_x;
+      int width = (int)(xmb->font2_size * 0.5f * line_ticker_width);
+      menu_savestate_preview(entry_sublabel, sizeof(entry_sublabel),
+            entry->sublabel, xmb->font2, MIN(width, available));
+   }
+   else if (use_smooth_ticker)
    {
       line_ticker_smooth.fade_enabled         = true;
       line_ticker_smooth.type_enum            = menu_ticker_type;
@@ -5655,7 +5663,7 @@ XMB_NOINLINE static void xmb_draw_item_sublabel(
             (xmb->icon_spacing_vertical * ((1 + xmb->under_item_offset) - xmb->active_item_factor)) -
                (xmb->margins_label_top * 3.5f) - xmb->under_item_offset);
 
-      line_ticker_smooth.src_str              = sublabel;
+      line_ticker_smooth.src_str              = entry->sublabel;
       line_ticker_smooth.dst_str              = entry_sublabel;
       line_ticker_smooth.dst_str_len          = sizeof(entry_sublabel);
       line_ticker_smooth.y_offset             = &ticker_y_offset;
@@ -5686,7 +5694,7 @@ XMB_NOINLINE static void xmb_draw_item_sublabel(
 
       line_ticker.s         = entry_sublabel;
       line_ticker.len       = sizeof(entry_sublabel);
-      line_ticker.str       = sublabel;
+      line_ticker.str       = entry->sublabel;
       line_ticker.wrap_scratch     = &xmb->wrap_scratch;
       line_ticker.wrap_scratch_cap = &xmb->wrap_scratch_cap;
 
@@ -6001,7 +6009,7 @@ XMB_NOINLINE static int xmb_draw_item(
             && *entry->sublabel)
       {
          label_offset = -xmb->margins_label_top;
-         xmb_draw_item_sublabel(ctx, node, entry->sublabel,
+         xmb_draw_item_sublabel(ctx, node, entry,
                menu_ticker_type, line_ticker_width,
                use_smooth_ticker, show_entry_icons, label_alpha, sublabel_width);
       }

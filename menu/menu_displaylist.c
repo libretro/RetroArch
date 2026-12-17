@@ -6384,6 +6384,13 @@ static int menu_displaylist_parse_load_content_settings(
                count++;
 
             if (menu_entries_append(list,
+                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_STATE_WITH_METADATA),
+                     MENU_ENUM_LABEL_SAVE_STATE_WITH_METADATA_STR,
+                     MENU_ENUM_LABEL_SAVE_STATE_WITH_METADATA,
+                     MENU_SETTING_ACTION_SAVESTATE, 0, 0, NULL))
+               count++;
+
+            if (menu_entries_append(list,
                      msg_hash_to_str(MENU_ENUM_LABEL_VALUE_LOAD_STATE),
                      MENU_ENUM_LABEL_LOAD_STATE_STR,
                      MENU_ENUM_LABEL_LOAD_STATE,
@@ -19620,6 +19627,13 @@ static bool menu_displaylist_ctl_internal(
                            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_STATE),
                            MENU_ENUM_LABEL_SAVE_STATE_STR,
                            MENU_ENUM_LABEL_SAVE_STATE,
+                           MENU_SETTING_ACTION_SAVESTATE, 0, 0, NULL))
+                     count++;
+
+                  if (menu_entries_append(info->list,
+                           msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_STATE_WITH_METADATA),
+                           MENU_ENUM_LABEL_SAVE_STATE_WITH_METADATA_STR,
+                           MENU_ENUM_LABEL_SAVE_STATE_WITH_METADATA,
                            MENU_SETTING_ACTION_SAVESTATE, 0, 0, NULL))
                      count++;
 
