@@ -10,6 +10,7 @@
 #include <math.h>
 #include <limits.h>
 #include <retro_atomic.h>
+#include <retro_endianness.h>
 #include <audio/conversion/float_to_s16.h>
 #include <file/config_file.h>
 #include <streams/file_stream.h>
@@ -443,7 +444,7 @@ static bool record_pyrowave_audio_block(record_pyrowave_context_t *c,
    while (remaining)
    {
       void *span;
-      size_t capacity, frames, i, samples;
+      size_t capacity, frames, samples;
       int result = record_pyrowave_pcm_acquire(c->pcm, &span, &capacity);
       frames = remaining < c->config.maximum_audio_frames ? remaining : c->config.maximum_audio_frames;
       if (result == RECORD_GPU_QUEUE_ERROR) goto error;
@@ -451,13 +452,20 @@ static bool record_pyrowave_audio_block(record_pyrowave_context_t *c,
       {
          samples = frames * c->config.audio_channels;
          if (samples * 2 > capacity) { record_pyrowave_pcm_cancel(c->pcm); goto error; }
-         /* The callback's source expires on return; lend a converted pool span. */
-         for (i = 0; i < samples; i++)
+         /* The worker owns the pool span after submit. PCM on the wire is LE. */
+#ifdef LSB_FIRST
+         memcpy(span, source, samples * sizeof(*source));
+#else
          {
-            uint16_t value = (uint16_t)source[i];
-            ((uint8_t*)span)[2 * i] = (uint8_t)value;
-            ((uint8_t*)span)[2 * i + 1] = (uint8_t)(value >> 8);
+            size_t i;
+            for (i = 0; i < samples; i++)
+            {
+               uint16_t value = (uint16_t)source[i];
+               ((uint8_t*)span)[2 * i] = (uint8_t)value;
+               ((uint8_t*)span)[2 * i + 1] = (uint8_t)(value >> 8);
+            }
          }
+#endif
          if (!record_pyrowave_pcm_submit(c->pcm, c->samples, frames))
          { record_pyrowave_pcm_cancel(c->pcm); goto error; }
          record_pyrowave_dispatch_notify(c->job);
