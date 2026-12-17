@@ -270,6 +270,36 @@ void rpdf_close(rpdf_t *p)
    free(p);
 }
 
+/* A newer entry, including a free entry, shadows every older version. */
+static const char *rpdf_xref_entries(rpdf_t *p, const char *s,
+      unsigned char *seen, unsigned revision)
+{
+   while (isdigit((unsigned char)*(s = rpdf_space(s))))
+   {
+      unsigned first, count, i;
+      if (!rpdf_number(&s, &first) || !rpdf_number(&s, &count) ||
+          first >= p->objects || !count || count > p->objects - first)
+         return NULL;
+      for (i = first; i < first + count; i++)
+      {
+         unsigned gen, offset;
+         if (seen[i] == revision || !rpdf_number(&s,&offset) || !rpdf_number(&s,&gen))
+            return NULL;
+         s = rpdf_space(s);
+         if (*s != 'f' && (*s != 'n' || offset >= p->size))
+            return NULL;
+         if (!seen[i] && *s == 'n')
+         {
+            if (gen) return NULL;
+            p->offset[i] = offset;
+         }
+         seen[i] = (unsigned char)revision;
+         s++;
+      }
+   }
+   return strncmp(s, "trailer", 7) ? NULL : rpdf_dict_space(s+7);
+}
+
 rpdf_t *rpdf_open(const char *path)
 {
    rpdf_t *p = (rpdf_t*)calloc(1,sizeof(*p));
@@ -277,7 +307,8 @@ rpdf_t *rpdf_open(const char *path)
    int64_t size = f ? filestream_get_size(f) : 0;
    const char *s;
    const char *trailer, *field;
-   unsigned offset, root;
+   const char *catalog = NULL;
+   unsigned offset, root, revision;
    unsigned char *seen = NULL;
    if (!p || size < 20 || size > 32*1024*1024) goto fail;
    p->size = (size_t)size;
@@ -301,26 +332,24 @@ rpdf_t *rpdf_open(const char *path)
    p->page = (struct rpdf_page*)calloc(p->objects,sizeof(*p->page));
    seen = (unsigned char*)calloc(p->objects,1);
    if (!p->offset || !p->page || !seen) goto fail;
-   while (isdigit((unsigned char)*(s = rpdf_space(s))))
+   for (revision = 1; revision <= 255; revision++)
    {
-      unsigned first, count, i;
-      if (!rpdf_number(&s, &first) || !rpdf_number(&s, &count) ||
-          first >= p->objects || !count || count > p->objects - first)
-         goto fail;
-      for (i = first; i < first + count; i++)
-      {
-         unsigned gen;
-         if (seen[i] || !rpdf_number(&s,&offset) || !rpdf_number(&s,&gen))
-            goto fail;
-         seen[i] = 1;
-         s = rpdf_space(s);
-         if (*s == 'n' && !gen && offset < p->size) p->offset[i] = offset;
-         else if (*s != 'f') goto fail;
-         s++;
-      }
+      unsigned previous;
+      trailer = rpdf_xref_entries(p, s, seen, revision);
+      if (!trailer || rpdf_field(trailer, "/Encrypt") ||
+          rpdf_field(trailer, "/XRefStm")) goto fail;
+      if (!catalog)
+         catalog = rpdf_field(trailer, "/Root");
+      field = rpdf_field(trailer, "/Prev");
+      if (!field) break;
+      if (!rpdf_number(&field, &previous) || previous >= offset) goto fail;
+      offset = previous;
+      s = p->data + offset;
+      if (strncmp(s, "xref", 4)) goto fail;
+      s += 4;
    }
-   if (strncmp(s, "trailer", 7) || rpdf_field(trailer, "/Encrypt") ||
-       !(s = rpdf_field(trailer, "/Root"))) goto fail;
+   if (revision > 255 || !catalog) goto fail;
+   s = catalog;
    memset(seen, 0, p->objects);
    if (!rpdf_reference(&s,&root) || !(s = rpdf_field(rpdf_object(p,root),"/Pages")) ||
        !rpdf_reference(&s,&root) || !rpdf_walk(p,root,0,seen,NULL,0) || !p->pages) goto fail;
