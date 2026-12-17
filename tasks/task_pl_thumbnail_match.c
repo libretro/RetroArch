@@ -102,7 +102,7 @@ typedef struct pl_thumb_match_anchor
 /* An rdb record's name for an anchor of the playlist */
 typedef struct pl_thumb_match_hit
 {
-   pl_thumb_match_anchor_t anchor; /* a serial follows the name */
+   const pl_thumb_match_anchor_t *anchor; /* Borrowed from fixed playlist entries. */
    char *name;
 } pl_thumb_match_hit_t;
 #endif
@@ -585,7 +585,7 @@ static int pl_thumb_match_hit_cmp(const void *a, const void *b)
 {
    const pl_thumb_match_hit_t *x = (const pl_thumb_match_hit_t*)a;
    const pl_thumb_match_hit_t *y = (const pl_thumb_match_hit_t*)b;
-   int r = pl_thumb_match_anchor_cmp(&x->anchor, &y->anchor);
+   int r = pl_thumb_match_anchor_cmp(x->anchor, y->anchor);
    return r ? r : strcmp(x->name, y->name);
 }
 
@@ -737,7 +737,8 @@ static void pl_thumb_match_want_sort(pl_thumb_match_t *m)
    m->status  = PL_THUMB_MATCH_RDB;
 }
 
-static bool pl_thumb_match_wants(const pl_thumb_match_t *m,
+static const pl_thumb_match_anchor_t *pl_thumb_match_find_anchor(
+      const pl_thumb_match_t *m,
       const pl_thumb_match_anchor_t *a)
 {
    size_t lo = 0;
@@ -747,23 +748,23 @@ static bool pl_thumb_match_wants(const pl_thumb_match_t *m,
       size_t mid = lo + (hi - lo) / 2;
       int r      = pl_thumb_match_anchor_cmp(m->want[mid], a);
       if (!r)
-         return true;
+         return m->want[mid];
       if (r < 0)
          lo = mid + 1;
       else
          hi = mid;
    }
-   return false;
+   return NULL;
 }
 
 /* @name for @a, if an entry has @a. false on OOM. */
 static bool pl_thumb_match_add_hit(pl_thumb_match_t *m, const char *name,
       const pl_thumb_match_anchor_t *a)
 {
-   size_t _len;
+   const pl_thumb_match_anchor_t *anchor = pl_thumb_match_find_anchor(m, a);
    pl_thumb_match_hit_t *h;
 
-   if (!pl_thumb_match_wants(m, a))
+   if (!anchor)
       return true;
    if (m->hit_count == m->hit_cap)
    {
@@ -776,16 +777,9 @@ static bool pl_thumb_match_add_hit(pl_thumb_match_t *m, const char *name,
       m->hit_cap = cap;
    }
    h    = &m->hits[m->hit_count];
-   _len = strlen(name) + 1;
-   if (!(h->name = (char*)malloc(_len + a->serial_len)))
+   if (!(h->name = strdup(name)))
       return false;
-   memcpy(h->name, name, _len);
-   h->anchor = *a;
-   if (a->serial_len)
-   {
-      memcpy(h->name + _len, a->serial, a->serial_len);
-      h->anchor.serial = h->name + _len;
-   }
+   h->anchor = anchor;
    m->hit_count++;
    return true;
 }
@@ -891,7 +885,7 @@ static size_t pl_thumb_match_hit_find(const pl_thumb_match_t *m,
    while (lo < hi)
    {
       size_t mid = lo + (hi - lo) / 2;
-      int r      = pl_thumb_match_anchor_cmp(&m->hits[mid].anchor, a);
+      int r      = pl_thumb_match_anchor_cmp(m->hits[mid].anchor, a);
       if (!r && name)
          r = strcmp(m->hits[mid].name, name);
       if (r < 0 || (after && !r))

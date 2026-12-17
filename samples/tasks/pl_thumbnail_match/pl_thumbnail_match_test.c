@@ -4088,7 +4088,8 @@ static void lane_query_slots(void)
          "label precedes the filename without a database title");
 #ifdef HAVE_LIBRETRODB
    hit.name = (char*)"Database";
-   hit.anchor.crc = entries[2].anchor.crc = 1;
+   entries[2].anchor.crc = 1;
+   hit.anchor = &entries[2].anchor;
    m->hits = &hit;
    m->hit_count = 1;
 #endif
@@ -4336,6 +4337,36 @@ static void lane_lazy_crc_sort(void)
    oom_size = 0;
 }
 
+static void lane_borrow_hit_anchor(void)
+{
+   pl_thumb_match_t m;
+   pl_thumb_match_anchor_t scan;
+   char serial[] = "ABC";
+   char name[] = "Title";
+   memset(&m, 0, sizeof(m));
+   m.entries = (pl_thumb_match_entry_t*)calloc(1, sizeof(*m.entries));
+   m.want = (const pl_thumb_match_anchor_t**)malloc(sizeof(*m.want));
+   if (!m.entries || !m.want)
+   {
+      CHECK(false, "allocate serial fixture");
+      pl_thumb_match_drop_playlist(&m);
+      return;
+   }
+   m.entries[0].anchor.serial = "ABC|serial";
+   m.entries[0].anchor.serial_len = 3;
+   m.want[0] = &m.entries[0].anchor;
+   m.want_count = 1;
+   scan = m.entries[0].anchor;
+   scan.serial = serial;
+   CHECK(pl_thumb_match_add_hit(&m, name, &scan), "add serial hit");
+   serial[0] = name[0] = 'X';
+   pl_thumb_match_drop_rdbs(&m);
+   CHECK(m.hit_count == 1 && m.hits[0].anchor == &m.entries[0].anchor
+         && !strcmp(m.hits[0].name, "Title"),
+         "hit borrows playlist anchor and owns transient database title");
+   pl_thumb_match_drop_playlist(&m);
+}
+
 static void lane_cancel_hit_merge(void)
 {
    pl_thumb_match_t m;
@@ -4345,14 +4376,17 @@ static void lane_cancel_hit_merge(void)
    memset(&m, 0, sizeof(m));
    m.hit_cap = count * 2;
    m.hits = (pl_thumb_match_hit_t*)calloc(m.hit_cap, sizeof(*m.hits));
-   if (!m.hits)
+   m.entries = (pl_thumb_match_entry_t*)calloc(count, sizeof(*m.entries));
+   if (!m.hits || !m.entries)
    {
       CHECK(false, "allocate hits");
+      pl_thumb_match_drop_playlist(&m);
       return;
    }
    for (i = 0; i < count; i++)
    {
-      m.hits[i].anchor.crc = (uint32_t)(count - i);
+      m.entries[i].anchor.crc = (uint32_t)(count - i);
+      m.hits[i].anchor = &m.entries[i].anchor;
       m.hits[i].name = strdup("hit");
       m.hit_count++;
    }
@@ -4371,6 +4405,7 @@ int main(void)
 #ifdef HAVE_LIBRETRODB
    lane_repeated_database();
    lane_lazy_crc_sort();
+   lane_borrow_hit_anchor();
    lane_cancel_hit_merge();
 #endif
    lane_collection_system();
