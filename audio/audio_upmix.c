@@ -929,6 +929,32 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
       audio_layout_record_unmatched_pair(out, in, fin, frames, 5);
       return;
    }
+   /* Changing both surround position and LFE leaves just FL, FR and FC
+    * populated. The source pair is always the last two input slots. */
+   if ((in_layout ^ out_layout) == (AUDIO_SPEAKER_LOW_FREQUENCY |
+         AUDIO_SPEAKER_BACK_LEFT | AUDIO_SPEAKER_BACK_RIGHT |
+         AUDIO_SPEAKER_SIDE_LEFT | AUDIO_SPEAKER_SIDE_RIGHT) &&
+         ((in_layout | AUDIO_SPEAKER_LOW_FREQUENCY) == AUDIO_LAYOUT_5POINT1 ||
+          (in_layout | AUDIO_SPEAKER_LOW_FREQUENCY) == AUDIO_LAYOUT_5POINT1_SURROUND))
+   {
+      for (f = 0; f < frames; f++, out += oc)
+      {
+         size_t base = f * ic;
+         for (k = 0; k < 2; k++)
+         {
+            size_t i = base + k, rear = i + ic - 2;
+            int32_t front = fin ? audio_float_to_s16_sat(fin[i]) : in[i];
+            int32_t sample = fin ? audio_float_to_s16_sat(fin[rear]) : in[rear];
+            front += (int32_t)(sample * DOWNMIX_MINUS_3DB);
+            out[k] = (int16_t)(front > 32767 ? 32767 : front < -32768 ? -32768 : front);
+         }
+         out[2] = fin ? (int16_t)audio_float_to_s16_sat(fin[base + 2]) : in[base + 2];
+         out[3] = out[4] = 0;
+         if (oc == 6)
+            out[5] = 0;
+      }
+      return;
+   }
    /* Only the front left and right slots receive folded channels.
     * A lone destination elsewhere takes its matching source or silence. */
    if (oc == 1 && !(out_layout & AUDIO_LAYOUT_STEREO))
