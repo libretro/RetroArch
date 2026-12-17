@@ -2271,15 +2271,16 @@ static void gfx_widgets_frame_state(void *data)
             NULL
             );
 
-      gfx_widgets_draw_text(&p_dispwidget->gfx_widget_fonts.regular,
-            txt,
+      gfx_display_draw_text_len(p_dispwidget->gfx_widget_fonts.regular.font,
+            txt, txt_len,
             status_txt_x,
             p_dispwidget->simple_widget_height / 2.0f
             + p_dispwidget->gfx_widget_fonts.regular.line_centre_offset,
             video_info->dims,
             TEXT_COLOR_INFO,
             TEXT_ALIGN_LEFT,
-            true);
+            1.0f, false, 0.0f, true);
+      p_dispwidget->gfx_widget_fonts.regular.usage_count++;
    }
 
    /* Indicators */

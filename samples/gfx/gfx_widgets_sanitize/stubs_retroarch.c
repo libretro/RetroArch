@@ -163,6 +163,19 @@ void gfx_display_draw_quad(gfx_display_t *p_disp, void *data,
   (void)x; (void)y; (void)w; (void)h; (void)width; (void)height;
   (void)color; (void)texture; }
 
+void gfx_display_draw_text_len(
+      const font_data_t *font, const char *text, size_t len,
+      float x, float y, unsigned dims,
+      uint32_t color, enum text_alignment text_align,
+      float scale, bool shadows_enable, float shadow_offset,
+      bool draw_outside)
+{
+   if (len != strlen(text))
+      abort();
+   gfx_display_draw_text(font, text, x, y, dims, color, text_align,
+         scale, shadows_enable, shadow_offset, draw_outside);
+}
+
 void gfx_display_draw_text(const font_data_t *font, const char *text,
       float x, float y, unsigned dims, uint32_t color,
       enum text_alignment text_align, float scale,

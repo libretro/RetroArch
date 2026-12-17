@@ -490,14 +490,13 @@ font_data_t *gfx_display_font_file(
 
 /* Draw text on top of the screen */
 static void gfx_display_draw_text_internal(
-      const font_data_t *font, const char *text,
+      const font_data_t *font, const char *text, size_t len,
       float x, float y, unsigned dims,
       uint32_t color, const float *color_hp,
       enum text_alignment text_align,
       float scale, bool shadows_enable, float shadow_offset,
       bool draw_outside)
 {
-   size_t _len;
    struct font_params params;
    int width                      = (int)VIDEO_SCALE_W(dims);
    int height                     = (int)VIDEO_SCALE_H(dims);
@@ -543,13 +542,14 @@ static void gfx_display_draw_text_internal(
       params.drop_alpha  = GFX_SHADOW_ALPHA;
    }
 
-   _len = strlen(text);
+   if (!len)
+      len = strlen(text);
    p_disp->stats.v[GFX_DISPLAY_STAT_TEXT_CALLS]++;
-   p_disp->stats.v[GFX_DISPLAY_STAT_TEXT_BYTES] += (unsigned)_len;
+   p_disp->stats.v[GFX_DISPLAY_STAT_TEXT_BYTES] += (unsigned)len;
 
    if (video_st->poke && video_st->poke->set_osd_msg)
       video_st->poke->set_osd_msg(video_st->data,
-            text, _len, &params, (void*)font);
+            text, len, &params, (void*)font);
 }
 
 void gfx_display_draw_text(
@@ -559,7 +559,7 @@ void gfx_display_draw_text(
       float scale, bool shadows_enable, float shadow_offset,
       bool draw_outside)
 {
-   gfx_display_draw_text_internal(font, text, x, y, dims,
+   gfx_display_draw_text_internal(font, text, 0, x, y, dims,
          color, NULL, text_align, scale, shadows_enable, shadow_offset,
          draw_outside);
 }
@@ -578,9 +578,21 @@ void gfx_display_draw_text_hp(
       float scale, bool shadows_enable, float shadow_offset,
       bool draw_outside)
 {
-   gfx_display_draw_text_internal(font, text, x, y, dims,
+   gfx_display_draw_text_internal(font, text, 0, x, y, dims,
          color, color_rgba, text_align, scale, shadows_enable,
          shadow_offset, draw_outside);
+}
+
+void gfx_display_draw_text_len(
+      const font_data_t *font, const char *text, size_t len,
+      float x, float y, unsigned dims,
+      uint32_t color, enum text_alignment text_align,
+      float scale, bool shadows_enable, float shadow_offset,
+      bool draw_outside)
+{
+   gfx_display_draw_text_internal(font, text, len, x, y, dims,
+         color, NULL, text_align, scale, shadows_enable, shadow_offset,
+         draw_outside);
 }
 
 void gfx_display_draw_bg(

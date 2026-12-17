@@ -436,6 +436,15 @@ void gfx_display_draw_text(
       float scale_factor, bool shadows_enable, float shadow_offset,
       bool draw_outside);
 
+/* Borrow a NUL-terminated string with its known byte count, excluding
+ * the terminator. A zero count requests automatic measurement. */
+void gfx_display_draw_text_len(
+      const font_data_t *font, const char *text, size_t len,
+      float x, float y, unsigned dims,
+      uint32_t color, enum text_alignment text_align,
+      float scale, bool shadows_enable, float shadow_offset,
+      bool draw_outside);
+
 /* As gfx_display_draw_text, but drives glyph colour at full float precision
  * (color_rgba = 4 floats R,G,B,A in 0..1) for deep-colour framebuffers.
  * Backends that do not implement the high-precision path fall back to the

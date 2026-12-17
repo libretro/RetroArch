@@ -530,6 +530,33 @@ static void test_progress_labels(bool alternative)
    gfx_widgets_deinit(false);
 }
 
+static void test_status_length(void)
+{
+   video_frame_info_t info;
+   dispgfx_widget_t *widgets;
+   const char label[] = "60 FPS";
+   if (!widgets_up())
+   {
+      CHECK(false, "status widget init");
+      return;
+   }
+   pump(1);
+   widgets = dispwidget_get_ptr();
+   memset(&info, 0, sizeof(info));
+   info.disp_userdata    = &s_disp;
+   info.widgets_userdata = widgets;
+   info.dims             = VIDEO_SCALE_PACK(1920, 1080);
+   info.fps_show         = true;
+   memcpy(widgets->gfx_widgets_status_text, label, sizeof(label));
+   widgets->gfx_widgets_status_text_len = sizeof(label) - 1;
+   text_record_reset();
+   gfx_widgets_frame(&info);
+   CHECK(y_of(label) >= 0, "status panel draws cached label");
+   widgets->gfx_widgets_status_text[0] = 0;
+   widgets->gfx_widgets_status_text_len = 0;
+   gfx_widgets_deinit(false);
+}
+
 static void test_volume_labels(void)
 {
    extern unsigned stub_timer_starts;
@@ -569,6 +596,7 @@ static void test_volume_labels(void)
 int main(void)
 {
    task_queue_init(false, NULL);
+   test_status_length();
    test_volume_labels();
    test_progress_labels(false);
    test_progress_labels(true);
