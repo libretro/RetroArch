@@ -4696,11 +4696,11 @@ static void audio_driver_write_identity_s16(audio_driver_state_t *audio_st,
    {
       ssize_t w = audio_driver_write_frames(audio_st, audio, data,
             frames, false, true);
-      /* A short threaded write parks its tail for the retry. On the
-       * stereo path this buffer is a ring span, released as the render
-       * returns, so the tail is staged in pipe_scratch - free here -
-       * rather than pointed at. */
+      /* A borrowed stereo span expires on return. Fronts split from a
+       * wide ring already occupy the consumer scratch, which stays
+       * owned until pending output drains. Retain those in place. */
       if (     audio_st->pipe_threaded && audio_st->pipe_scratch
+            && (const void*)data != audio_st->pipe_scratch
             && audio_st->out_channels <= 2
             && !(audio_st->virtualize && audio_st->virt_buf))
       {

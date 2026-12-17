@@ -1736,6 +1736,40 @@ static size_t short_device_wait(void *data, size_t bytes)
    return bytes < limit ? bytes : limit;
 }
 
+static void pending_identity_case(bool wide)
+{
+   audio_driver_state_t *st = &audio_driver_st;
+   int16_t input[64 * AUDIO_PIPE_CANON_CHANNELS], expected[64 * 2];
+   unsigned f, channels = wide ? AUDIO_PIPE_CANON_CHANNELS : 2;
+   CHECK(pipe_up(false, false), "identity retry stand-up");
+   st->src_ratio_orig = st->src_ratio_curr = 1.0;
+   dev_layout = st->out_layout = AUDIO_LAYOUT_STEREO;
+   dev_channels = st->out_channels = 2;
+   st->pipe_channels = channels;
+   st->pipe_frame_bytes = channels * sizeof(int16_t);
+   scripted_threaded.write = short_device_write;
+   scripted_threaded.wait_writable = short_device_wait;
+   short_zero = short_no_room = short_fail = false;
+   memset(input, 0, sizeof(input));
+   for (f = 0; f < 64; f++)
+   {
+      input[f * channels] = expected[2 * f] = (int16_t)(f * 97);
+      input[f * channels + 1] = expected[2 * f + 1] = (int16_t)(-53 * (int)f);
+   }
+   audio_driver_pipeline_render(st, input, 64, AUDIO_LAYOUT_STEREO, 0);
+   CHECK(st->pipe_pending == st->pipe_scratch + (wide ? 31 * 4 : 0)
+         && st->pipe_pending_bytes == 33 * 4, "identity retry tail location");
+   memset(input, 0x5a, sizeof(input));
+   if (st->pipe_pending_bytes == 33 * 4)
+      CHECK(!memcmp(st->pipe_pending, expected + 62, 33 * 4), "retained identity samples");
+   audio_driver_pipeline_retry(st);
+   audio_driver_pipeline_retry(st);
+   CHECK(!st->pipe_pending_bytes && cap_frames == 64, "identity retry frame count");
+   if (cap_frames == 64)
+      for (f = 0; f < 128; f++)
+         CHECK(cap[f] == expected[f] / 32768.0f, "identity retry sample order");
+}
+
 static void pending_output_case(bool floating, bool stereo)
 {
    union { float f[512 * 6]; int16_t i[512 * 6]; } input;
@@ -3323,6 +3357,8 @@ int main(void)
    RUN("prefix", canonical_prefix_case());
    RUN("pending", pending_lifecycle_case(false));
    RUN("pending", pending_lifecycle_case(true));
+   RUN("pending", pending_identity_case(false));
+   RUN("pending", pending_identity_case(true));
    RUN("pending", pending_output_case(false, false));
    RUN("pending", pending_output_case(true, false));
    RUN("pending", pending_output_case(false, true));
