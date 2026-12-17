@@ -2025,6 +2025,7 @@ typedef struct coreaudio_mic
     * producer never fills past it. */
    retro_spsc_t ring;
    size_t ring_size;
+   size_t cached_room; /* Producer-only lower bound on logical free bytes. */
    bool ring_init;
    /* The reader's park, notified by the capture callback after each
     * slice it publishes. An eventcount,
@@ -2133,15 +2134,26 @@ static OSStatus coreaudio_mic_input_cb(void *ref,
       got = list.mBuffers[0].mDataByteSize;
       if (got > bytes)
          got = bytes;
-      if (!span || mic->ring.capacity != mic->ring_size)
+      if (mic->ring.capacity != mic->ring_size)
       {
-         size_t room   = retro_spsc_write_avail(&mic->ring);
-         size_t excess = mic->ring.capacity - mic->ring_size;
-         room = room > excess ? room - excess : 0;
+         if (mic->cached_room < got)
+         {
+            size_t room   = retro_spsc_write_avail(&mic->ring);
+            size_t excess = mic->ring.capacity - mic->ring_size;
+            mic->cached_room = room > excess ? room - excess : 0;
+         }
+         if (got > mic->cached_room)
+            got = mic->cached_room;
+      }
+      else if (!span)
+      {
+         size_t room = retro_spsc_write_avail(&mic->ring);
          if (got > room)
             got = room;
       }
       got = coreaudio_mic_whole_bytes(mic, got);
+      if (mic->ring.capacity != mic->ring_size)
+         mic->cached_room -= got;
    }
 
    if (span)

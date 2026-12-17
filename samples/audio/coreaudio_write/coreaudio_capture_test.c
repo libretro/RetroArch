@@ -24,7 +24,7 @@ typedef struct
    bool ring_init;
    struct { unsigned mBytesPerFrame, mChannelsPerFrame; } format;
    void *cb_buf;
-   size_t cb_buf_size, ring_size;
+   size_t cb_buf_size, ring_size, cached_room;
    retro_spsc_t ring;
 } coreaudio_mic_t;
 
@@ -161,6 +161,31 @@ static void capture_case(bool mirror, bool wrap, unsigned limit, unsigned queued
    retro_spsc_free(&mic.ring);
 }
 
+static void successive_renders(void)
+{
+   coreaudio_mic_t mic = {0};
+   unsigned char output[24];
+   unsigned i;
+   assert(retro_spsc_init(&mic.ring, 24));
+   mic.ring_size = sizeof(output);
+   mic.cb_buf = scratch;
+   mic.cb_buf_size = sizeof(scratch);
+   mic.format.mBytesPerFrame = 2;
+   mic.format.mChannelsPerFrame = 1;
+   retro_atomic_int_init(&mic.running, 1);
+   mode = NORMAL;
+   wakes = 0;
+   for (i = 0; i < 4; i++)
+      coreaudio_mic_input_cb(&mic, NULL, NULL, 1, 4, NULL);
+   assert(wakes == 3 && retro_spsc_read_avail(&mic.ring) == 24);
+   assert(retro_spsc_read(&mic.ring, output, 6) == 6);
+   coreaudio_mic_input_cb(&mic, NULL, NULL, 1, 4, NULL);
+   assert(wakes == 4 && retro_spsc_read(&mic.ring, output, sizeof(output)) == 24);
+   for (i = 0; i < 24; i++)
+      assert(output[i] == (i < 18 ? (i + 6) % 8 + 1 : i - 17));
+   retro_spsc_free(&mic.ring);
+}
+
 static void reader_case(unsigned frame_bytes, size_t request, bool wait_first)
 {
    coreaudio_mic_t mic = {0};
@@ -227,6 +252,7 @@ int main(void)
                for (i = 0; i < sizeof(requests) / sizeof(requests[0]); i++)
                   reader_case(frame, requests[i], wait_first != 0);
    }
-   puts("868 capture render cases and 112 capture reader cases passed");
+   successive_renders();
+   puts("869 capture render cases and 112 capture reader cases passed");
    return 0;
 }
