@@ -2284,6 +2284,14 @@ static const int16_t ropus_mdct_twiddles_q[1800] = {
 #define ROPUS_DECODE_BUFFER_SIZE (ROPUS_CELT_HISTORY + (ROPUS_SHORT_MDCT << ROPUS_MAXLM))
 #define ROPUS_COMBFILTER_MINPERIOD 15
 
+/* One row per synthesis channel, independent of packet channel changes.
+ * Format changes reset the decoder before reusing the rows. */
+typedef union
+{
+   float f[ROPUS_DECODE_BUFFER_SIZE + ROPUS_OVERLAP / 2];
+   int32_t q[ROPUS_DECODE_BUFFER_SIZE + ROPUS_OVERLAP / 2];
+} ropus_celt_history;
+
 static INLINE int ropus_imin(int a, int b) { return a < b ? a : b; }
 static INLINE int ropus_imax(int a, int b) { return a > b ? a : b; }
 static INLINE float ropus_minf(float a, float b) { return a < b ? a : b; }
@@ -2827,26 +2835,30 @@ static int ropus_compute_allocation(int start, int end,
 /* ==================================================================== */
 typedef struct
 {
-   int channels;            /* CC: output channels (1 or 2)             */
-   int stream_channels;     /* C: coded channels                        */
-   int start, end;          /* band range (0..21 for CELT-only FB)      */
+   ropus_celt_history *decode_mem;
+   uint8_t channels, stream_channels;  /* synthesis and coded counts */
+   uint8_t start, end;                /* band range, 0..21 */
+   uint8_t postfilter_tapset, postfilter_tapset_old;
+   uint8_t log_index, error;
    uint32_t rng;            /* PRNG state carried across frames         */
-   int error;
    int postfilter_period, postfilter_period_old;
    float postfilter_gain, postfilter_gain_old;
-   int postfilter_tapset, postfilter_tapset_old;
    float preemph_memD[2];
    int history_pos;
-   float decode_mem[2][ROPUS_DECODE_BUFFER_SIZE + ROPUS_OVERLAP / 2];
    float oldEBands[2 * ROPUS_NBANDS];
-   int log_index;
    float log_energy[2][2 * ROPUS_NBANDS];
 } ropus_celt;
 
-static void ropus_celt_init(ropus_celt *st, int channels)
+static void ropus_celt_init(ropus_celt *st, int channels,
+      ropus_celt_history *history)
 {
    int i;
    memset(st, 0, sizeof(*st));
+   st->decode_mem = history;
+   /* The inverse transform overwrites everything after the saved overlap. */
+   for (i = 0; i < channels; i++)
+      memset(history[i].f, 0, (ROPUS_CELT_HISTORY + ROPUS_OVERLAP / 2)
+            * sizeof(history[i].f[0]));
    st->channels = channels;
    st->stream_channels = channels;
    st->start = 0;
@@ -5337,11 +5349,11 @@ static int ropus_celt_decode(ropus_celt *st,
    stride = ROPUS_CODED_BINS << f.LM;
 
    {
-      int offset = ropus_celt_advance(&st->decode_mem, sizeof(st->decode_mem[0]),
+      int offset = ropus_celt_advance(st->decode_mem, sizeof(*st->decode_mem),
             sizeof(*out_syn[0]), CC, &st->history_pos, N,
             st->postfilter_period_old, st->postfilter_period, f.postfilter_pitch);
       for (c = 0; c < CC; c++)
-         out_syn[c] = st->decode_mem[c] + offset;
+         out_syn[c] = st->decode_mem[c].f + offset;
    }
 
    /* Partition decoding writes every active bin, including zero-fill
@@ -7186,26 +7198,30 @@ static void ropus_deemphasis_q(ropus_sig *in[], int16_t *pcm, int N, int C,
 /* Fixed-point CELT decoder state.                                      */
 typedef struct
 {
-   int channels;
-   int stream_channels;
-   int start, end;
+   ropus_celt_history *decode_mem;
+   uint8_t channels, stream_channels;  /* synthesis and coded counts */
+   uint8_t start, end;                /* band range, 0..21 */
+   uint8_t postfilter_tapset, postfilter_tapset_old;
+   uint8_t log_index, error;
    uint32_t rng;
-   int error;
    int postfilter_period, postfilter_period_old;
    int16_t postfilter_gain, postfilter_gain_old;
-   int postfilter_tapset, postfilter_tapset_old;
    ropus_sig preemph_memD[2];
    int history_pos;
-   ropus_sig decode_mem[2][ROPUS_DECODE_BUFFER_SIZE + ROPUS_OVERLAP / 2];
    int16_t oldEBands[2 * ROPUS_NBANDS];
-   int log_index;
    int16_t log_energy[2][2 * ROPUS_NBANDS];
 } ropus_celt_q;
 
-static void ropus_celt_init_q(ropus_celt_q *st, int channels)
+static void ropus_celt_init_q(ropus_celt_q *st, int channels,
+      ropus_celt_history *history)
 {
    int i;
    memset(st, 0, sizeof(*st));
+   st->decode_mem = history;
+   /* The inverse transform overwrites everything after the saved overlap. */
+   for (i = 0; i < channels; i++)
+      memset(history[i].q, 0, (ROPUS_CELT_HISTORY + ROPUS_OVERLAP / 2)
+            * sizeof(history[i].q[0]));
    st->channels = channels;
    st->stream_channels = channels;
    st->start = 0;
@@ -7370,11 +7386,11 @@ static int ropus_celt_decode_q(ropus_celt_q *st,
    stride = ROPUS_CODED_BINS << f.LM;
 
    {
-      int offset = ropus_celt_advance(&st->decode_mem, sizeof(st->decode_mem[0]),
+      int offset = ropus_celt_advance(st->decode_mem, sizeof(*st->decode_mem),
             sizeof(*out_syn[0]), CC, &st->history_pos, N,
             st->postfilter_period_old, st->postfilter_period, f.postfilter_pitch);
       for (c = 0; c < CC; c++)
-         out_syn[c] = st->decode_mem[c] + offset;
+         out_syn[c] = st->decode_mem[c].q + offset;
    }
 
    /* Partition decoding writes every active bin, including zero-fill
@@ -9979,12 +9995,13 @@ typedef struct
    ropus_silk2 silk;
 } ropus_dec_q;
 
-static void ropus_dec_q_init(ropus_dec_q *st, int channels)
+static void ropus_dec_q_init(ropus_dec_q *st, int channels,
+      ropus_celt_history *history)
 {
-   memset(st, 0, sizeof(*st));
+   st->prev_redundancy = 0;
    st->channels = channels;
    st->stream_channels = channels;
-   ropus_celt_init_q(&st->celt, channels);
+   ropus_celt_init_q(&st->celt, channels, history);
    ropus_silk2_init(&st->silk);
    st->prev_mode = -1;
 }
@@ -9993,7 +10010,7 @@ static void ropus_celt_reset_q(ropus_celt_q *st)
 {
    int start = st->start, end = st->end;
    int sc = st->stream_channels, ch = st->channels;
-   ropus_celt_init_q(st, ch);
+   ropus_celt_init_q(st, ch, st->decode_mem);
    st->start = start;
    st->end = end;
    st->stream_channels = sc;
@@ -10194,12 +10211,13 @@ typedef struct
    ropus_silk2 silk;
 } ropus_dec_f;
 
-static void ropus_dec_f_init(ropus_dec_f *st, int channels)
+static void ropus_dec_f_init(ropus_dec_f *st, int channels,
+      ropus_celt_history *history)
 {
-   memset(st, 0, sizeof(*st));
+   st->prev_redundancy = 0;
    st->channels = channels;
    st->stream_channels = channels;
-   ropus_celt_init(&st->celt, channels);
+   ropus_celt_init(&st->celt, channels, history);
    ropus_silk2_init(&st->silk);
    st->prev_mode = -1;
 }
@@ -10208,7 +10226,7 @@ static void ropus_celt_reset(ropus_celt *st)
 {
    int start = st->start, end = st->end;
    int sc = st->stream_channels, ch = st->channels;
-   ropus_celt_init(st, ch);
+   ropus_celt_init(st, ch, st->decode_mem);
    st->start = start;
    st->end = end;
    st->stream_channels = sc;
@@ -10507,7 +10525,8 @@ ropus_t *ropus_open(const void *head, size_t head_size)
    }
 
    o->streams = (ropus_stream_state *)malloc(
-         (size_t)o->nb_streams * sizeof(*o->streams));
+         (size_t)o->nb_streams * sizeof(*o->streams)
+         + (size_t)(o->nb_streams + o->nb_coupled) * sizeof(ropus_celt_history));
    if (!o->streams)
    {
       ropus_close(o);
@@ -10564,10 +10583,13 @@ static int ropus_select_format(ropus_t *o, int fmt)
    for (i = 0; i < o->nb_streams; i++)
    {
       int channels = ropus_stream_channels(o, i);
+      /* The history rows follow the state array in decoded channel order. */
+      ropus_celt_history *history = (ropus_celt_history*)(o->streams
+            + o->nb_streams) + ropus_stream_base(o, i);
       if (fmt == ROPUS_FMT_S16)
-         ropus_dec_q_init(&o->streams[i].q, channels);
+         ropus_dec_q_init(&o->streams[i].q, channels, history);
       else
-         ropus_dec_f_init(&o->streams[i].f, channels);
+         ropus_dec_f_init(&o->streams[i].f, channels, history);
    }
    o->fmt = fmt;
    return 1;
