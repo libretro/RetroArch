@@ -74,6 +74,7 @@ typedef struct x11_input
    int xi_opcode;
    /* Buttons held, bit n for button n. */
    unsigned ptr_buttons[MAX_MOUSE_IDX];
+   bool menu_click[MAX_MOUSE_IDX];
 #endif
    /* By port, the window its mouse is in */
    input_video_window_t mouse_window[MAX_MOUSE_IDX];
@@ -317,6 +318,12 @@ static void x_pointer_event(x11_input_t *x11, XGenericEventCookie *cookie)
    if (     de->evtype == XI_Leave
          && x11->ptr_window[i].window != window.window)
       return;
+   /* Only replay a click at the position where it happened. */
+   if (de->evtype == XI_Leave || de->evtype == XI_Enter
+         || x11->ptr_window[i].window != window.window
+         || x11->ptr_x[i] != de->event_x
+         || x11->ptr_y[i] != de->event_y)
+      x11->menu_click[i] = false;
    x11->ptr_window[i] = window;
 
    switch (de->evtype)
@@ -329,6 +336,8 @@ static void x_pointer_event(x11_input_t *x11, XGenericEventCookie *cookie)
       case XI_ButtonPress:
       case XI_ButtonRelease:
          x_pointer_move(x11, i, de->serial, de->event_x, de->event_y);
+         if (de->detail == 1 && de->evtype == XI_ButtonPress)
+            x11->menu_click[i] = de->event == x11->win;
          if (de->detail > 0 && de->detail < 16)
          {
             if (de->evtype == XI_ButtonPress)
@@ -697,6 +706,10 @@ static void x_input_poll_devices(void *data)
 #endif
    unsigned mouse_port;
 
+#ifdef HAVE_XI2
+   memset(x11->menu_click, 0, sizeof(x11->menu_click));
+#endif
+
    /* If window loses focus, 'reset' keyboard
     * and ignore mouse input */
    if (!video_has_focus)
@@ -1001,6 +1014,10 @@ static void x_input_poll(void *data)
 #ifdef HAVE_XI2
       if (xi)
       {
+         unsigned idx = input_config_get_mouse_index(i);
+         if (idx < MAX_MOUSE_IDX && x11->menu_click[idx]
+               && x11->ptr_inside[idx] && !x11->mouse_grabbed && !x11->mouse_l[i])
+            buttons |= INPUT_POINTER_MENU_CLICK;
          if (x11->mouse_4[i])
             buttons |= INPUT_POINTER_BUTTON_4;
          if (x11->mouse_5[i])

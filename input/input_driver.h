@@ -1527,7 +1527,9 @@ enum input_pointer_buttons
    INPUT_POINTER_WHEEL_UP    = (1 << 5),
    INPUT_POINTER_WHEEL_DOWN  = (1 << 6),
    INPUT_POINTER_HWHEEL_UP   = (1 << 7),
-   INPUT_POINTER_HWHEEL_DOWN = (1 << 8)
+   INPUT_POINTER_HWHEEL_DOWN = (1 << 8),
+   /* A complete stationary click between polls, for menu gestures only. */
+   INPUT_POINTER_MENU_CLICK  = (1 << 9)
 };
 
 typedef struct input_pointer_frame

@@ -18499,7 +18499,9 @@ const input_pointer_view_t *input_driver_pointer_view(void)
    view.flags   = INPUT_PTR_VIEW_VALID;
    view.mouse_pos = input_driver_device_pos(0, RARCH_DEVICE_MOUSE_SCREEN, 0);
    if (input_driver_device_state(0, RETRO_DEVICE_MOUSE, 0,
-            RETRO_DEVICE_ID_MOUSE_LEFT))
+            RETRO_DEVICE_ID_MOUSE_LEFT)
+         || (input_pointers.count &&
+               (input_pointers.frame[0].buttons & INPUT_POINTER_MENU_CLICK)))
       view.flags |= INPUT_PTR_VIEW_MOUSE_LEFT;
    if (input_driver_device_state(0, RETRO_DEVICE_MOUSE, 0,
             RETRO_DEVICE_ID_MOUSE_RIGHT))

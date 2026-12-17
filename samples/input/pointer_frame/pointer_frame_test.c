@@ -197,6 +197,11 @@ static void test_flags(void)
    memset(&f, 0, sizeof(f));
    memset(tw, 0, sizeof(tw));
    f.pos     = VIDEO_POS_PACK(10, 10);
+   f.buttons = INPUT_POINTER_MENU_CLICK;
+   input_pointer_frames_set(&f, NULL, 1, INPUT_POINTERS_MOUSE_3_TOUCHES);
+   CHECK( rd(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_LEFT) == 0
+      &&  rd(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_PRESSED) == 0,
+         "a completed menu click leaves the core mouse and pointer released");
    f.buttons = INPUT_POINTER_LEFT;
 
    /* PRESSED_INSIDE: right of the viewport, left of the screen, in */
