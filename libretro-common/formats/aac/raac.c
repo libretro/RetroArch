@@ -1518,7 +1518,7 @@ struct raac
    union
    {
       int quant[RAAC_FRAME];
-      float win[2 * RAAC_FRAME];
+      float win[RAAC_FRAME];
       struct
       {
          float z[64], z64[64], m[64];
@@ -1759,13 +1759,15 @@ static void raac_fft_mr(const float *in_re, const float *in_im,
       }
 }
 
-/* in: N/2 spectral coefficients X, out: N time samples (2/N folded in).
+/* N/2 spectral coefficients X produce two disjoint N/2-sample
+ * destinations, out and tail, with 2/N folded in.
  * Derivation: y is a signed/mirrored rearrangement of the length-N/2
  * DCT-IV of X, and the DCT-IV runs on an N/4-point complex FFT with
  * exp(-j*pi*(4k+1)/(4M)) pre- and exp(-j*pi*k/M) post-twiddles; both
  * identities were verified numerically to machine precision against
  * the defining cosine sum before this implementation. */
-static void raac_imdct(raac_t *a, const float *x, float *out, int n)
+static void raac_imdct(raac_t *a, const float *x, float *out,
+      float *tail, int n)
 {
    int    n4 = n / 4, n2 = n / 2;
    float *fre = a->fft_input, *fim = fre + RAAC_FRAME / 2;
@@ -1807,9 +1809,9 @@ static void raac_imdct(raac_t *a, const float *x, float *out, int n)
       const float *wi = (n4 == 480) ? a->w480_im : a->w60_im;
       /* Each recursive level needs at most half its parent's space,
        * so each component fits in n2 floats. The final scatter below
-       * overwrites both halves of out after the recursion returns. */
+       * overwrites both destinations after the recursion returns. */
       raac_fft_mr(fre, fim, a->fft2_re, a->fft2_im, n4, 1, wr, wi, n4,
-            out, out + n2);
+            out, tail);
    }
    /* Both FFTs have consumed their input. Reuse it for v. */
    fre = a->fft2_re;
@@ -1852,8 +1854,8 @@ static void raac_imdct(raac_t *a, const float *x, float *out, int n)
       {
          RAAC_ST(out + k,           RAAC_MUL(RAAC_LD(v + n4 + k), s));
          RAAC_ST(out + n4 + k,      RAAC_MUL(RAAC_REV(RAAC_LD(v + n2 - 4 - k)), ns));
-         RAAC_ST(out + n2 + k,      RAAC_MUL(RAAC_REV(RAAC_LD(v + n4 - 4 - k)), ns));
-         RAAC_ST(out + n2 + n4 + k, RAAC_MUL(RAAC_LD(v + k), ns));
+         RAAC_ST(tail + k,          RAAC_MUL(RAAC_REV(RAAC_LD(v + n4 - 4 - k)), ns));
+         RAAC_ST(tail + n4 + k,     RAAC_MUL(RAAC_LD(v + k), ns));
       }
       return;
    }
@@ -1862,8 +1864,8 @@ static void raac_imdct(raac_t *a, const float *x, float *out, int n)
       float s = 2.0f / n;
       out[k]           =  v[n4 + k] * s;
       out[n4 + k]      = -v[n2 - 1 - k] * s;
-      out[n2 + k]      = -v[n4 - 1 - k] * s;
-      out[n2 + n4 + k] = -v[k] * s;
+      tail[k]          = -v[n4 - 1 - k] * s;
+      tail[n4 + k]     = -v[k] * s;
    }
 }
 
@@ -2557,24 +2559,26 @@ static void raac_filterbank(raac_t *a, raac_ch *c, float out[RAAC_FRAME])
 
    if (c->window_sequence != 2)
    {
-      raac_imdct(a, c->coef, buf, nl);
+      /* Keep the old overlap live until the leading half has been
+       * windowed in the PCM destination. Only the tail needs scratch. */
+      raac_imdct(a, c->coef, out, buf, nl);
       /* first half: window with the previous frame's trailing shape */
       switch (c->window_sequence)
       {
          case 0:  /* only long  */
          case 1:  /* long start */
             for (i = 0; i + 4 <= L; i += 4)
-               RAAC_ST(buf + i, RAAC_MUL(RAAC_LD(buf + i),
+               RAAC_ST(out + i, RAAC_MUL(RAAC_LD(out + i),
                         RAAC_LD(long_prev + i)));
             for (; i < L; i++)
-               buf[i] = buf[i] * long_prev[i];
+               out[i] = out[i] * long_prev[i];
             break;
          default: /* long stop: zero head, short rise, then a flat
                    * run that the in-place windowing leaves alone   */
             for (i = 0; i < flat; i++)
-               buf[i] = 0.0f;
+               out[i] = 0.0f;
             for (i = 0; i < Ls; i++)
-               buf[flat + i] = buf[flat + i] * shrt_prev[i];
+               out[flat + i] = out[flat + i] * shrt_prev[i];
             break;
       }
    }
@@ -2596,7 +2600,7 @@ static void raac_filterbank(raac_t *a, raac_ch *c, float out[RAAC_FRAME])
          if (count < 0) count = 0;
          if (count > Ls) count = Ls;
          /* The 960-frame mode also uses 128-wide spectral slots. */
-         raac_imdct(a, c->coef + w * 128, buf, ns);
+         raac_imdct(a, c->coef + w * 128, buf, buf + Ls, ns);
          for (i = 0; i < count; i++)
             out[start + i] = (tail[i] + buf[i] * head[i])
                   + c->overlap[start + i];
@@ -2613,25 +2617,25 @@ static void raac_filterbank(raac_t *a, raac_ch *c, float out[RAAC_FRAME])
    }
 
    for (i = 0; i + 4 <= L; i += 4)
-      RAAC_ST(out + i, RAAC_ADD(RAAC_LD(buf + i), RAAC_LD(c->overlap + i)));
+      RAAC_ST(out + i, RAAC_ADD(RAAC_LD(out + i), RAAC_LD(c->overlap + i)));
    for (; i < L; i++)
-      out[i] = buf[i] + c->overlap[i];
+      out[i] = out[i] + c->overlap[i];
    /* The old overlap has been consumed. Window the trailing half
     * directly into the next frame's history. */
    if (c->window_sequence == 1)
    {
-      memcpy(c->overlap, buf + L, (size_t)flat * sizeof(float));
+      memcpy(c->overlap, buf, (size_t)flat * sizeof(float));
       for (i = 0; i < Ls; i++)
-         c->overlap[flat + i] = buf[L + flat + i] * shrt_cur[Ls + i];
+         c->overlap[flat + i] = buf[flat + i] * shrt_cur[Ls + i];
       memset(c->overlap + flat + Ls, 0, (size_t)flat * sizeof(float));
    }
    else
    {
       for (i = 0; i + 4 <= L; i += 4)
-         RAAC_ST(c->overlap + i, RAAC_MUL(RAAC_LD(buf + L + i),
+         RAAC_ST(c->overlap + i, RAAC_MUL(RAAC_LD(buf + i),
                   RAAC_LD(long_cur + L + i)));
       for (; i < L; i++)
-         c->overlap[i] = buf[L + i] * long_cur[L + i];
+         c->overlap[i] = buf[i] * long_cur[L + i];
    }
    c->prev_window_shape = c->window_shape;
 }
