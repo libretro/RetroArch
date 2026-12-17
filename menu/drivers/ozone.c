@@ -5414,6 +5414,19 @@ static void ozone_tab_set_selection(void *data)
    }
 }
 
+static bool ozone_remembers_selection(const ozone_handle_t *ozone,
+      unsigned mode)
+{
+   if (mode == MENU_REMEMBER_SELECTION_MAIN)
+   {
+      unsigned tab = ozone_selected_system_tab(ozone);
+      return tab == OZONE_SYSTEM_TAB_MAIN || tab == OZONE_SYSTEM_TAB_SETTINGS;
+   }
+   return mode == MENU_REMEMBER_SELECTION_ALWAYS
+         || (mode == MENU_REMEMBER_SELECTION_PLAYLISTS
+               && (ozone->flags & OZONE_FLAG_IS_PLAYLIST));
+}
+
 static void ozone_leave_sidebar(ozone_handle_t *ozone,
       bool ozone_collapse_sidebar, uintptr_t tag,
       unsigned remember_selection_type)
@@ -5421,7 +5434,6 @@ static void ozone_leave_sidebar(ozone_handle_t *ozone,
    settings_t *settings             = config_get_ptr();
    bool menu_show_sublabels         = settings->bools.menu_show_sublabels;
    bool menu_current_sel_only       = settings->bools.menu_show_sublabels_current_selection_only;
-   bool ozone_main_tab_selected     = false;
 
    {
       /* Main-thread path: the live settings are this context's
@@ -5449,14 +5461,8 @@ static void ozone_leave_sidebar(ozone_handle_t *ozone,
    if (menu_show_sublabels && menu_current_sel_only)
       ozone->flags                 |= OZONE_FLAG_NEED_COMPUTE;
 
-   if    ((ozone_selected_system_tab(ozone) == OZONE_SYSTEM_TAB_MAIN)
-      || (ozone_selected_system_tab(ozone) == OZONE_SYSTEM_TAB_SETTINGS))
-      ozone_main_tab_selected = true;
-
    /* Restore last selection per tab */
-   if    ((remember_selection_type == MENU_REMEMBER_SELECTION_ALWAYS)
-      || ((remember_selection_type == MENU_REMEMBER_SELECTION_PLAYLISTS) && (ozone->flags & OZONE_FLAG_IS_PLAYLIST))
-      || ((remember_selection_type == MENU_REMEMBER_SELECTION_MAIN) && (ozone_main_tab_selected)))
+   if (ozone_remembers_selection(ozone, remember_selection_type))
       ozone_tab_set_selection(ozone);
 
    ozone_sidebar_update_collapse(ozone, ozone_collapse_sidebar, true);
@@ -5795,8 +5801,14 @@ static void ozone_sidebar_goto(ozone_handle_t *ozone, size_t new_selection)
                              && (ozone->pointer.type == MENU_POINTER_MOUSE)
                              && (ozone->pointer_categories_selection == new_selection);
 
-   if (ozone->categories_selection_ptr != new_selection)
+   bool tab_changed = ozone->categories_selection_ptr != new_selection;
+   menu_search_terms_t *search;
+
+   if (tab_changed)
    {
+      search = menu_entries_search_get_terms();
+      if (search && ozone->categories_selection_ptr < ARRAY_SIZE(ozone->tab_selection))
+         ozone->tab_selection[ozone->categories_selection_ptr] = search->selection[0];
       ozone->categories_active_idx_old = ozone->categories_selection_ptr;
       ozone->categories_selection_ptr  = new_selection;
 
@@ -5853,6 +5865,18 @@ static void ozone_sidebar_goto(ozone_handle_t *ozone, size_t new_selection)
       ozone_change_tab(ozone, MENU_ENUM_LABEL_HORIZONTAL_MENU, MENU_SETTING_HORIZONTAL_MENU);
    else
       ozone_change_tab(ozone, ozone_system_tabs_idx[ozone->tabs[new_selection]], ozone_system_tabs_type[ozone->tabs[new_selection]]);
+
+   /* The terms follow the sidebar, but each saved row belongs to the
+    * list in which the term was entered. Nested filters start at the
+    * first match in a new tab; the last Back restores that tab's row. */
+   if (tab_changed && (search = menu_entries_search_get_terms()) != NULL)
+   {
+      memset(search->selection, 0, search->size * sizeof(search->selection[0]));
+      if (new_selection < ARRAY_SIZE(ozone->tab_selection)
+            && ozone_remembers_selection(ozone,
+                  config_get_ptr()->uints.menu_remember_selection))
+         search->selection[0] = ozone->tab_selection[new_selection];
+   }
 }
 
 static void ozone_sidebar_entries_build_scroll_indices(ozone_handle_t *ozone)
