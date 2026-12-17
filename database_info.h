@@ -202,6 +202,13 @@ database_info_list_t *database_info_list_new_crc(
       database_info_crc_index_t *idx, const char *rdb_path,
       uint32_t crc, uint32_t archive_crc, unsigned fields);
 
+/* As above with a caller-owned result container. Pass an unused list.
+ * True includes an empty result on a miss. False requests query fallback.
+ * Release the contents with database_info_list_free(). */
+bool database_info_list_lookup_crc(database_info_list_t *list,
+      database_info_crc_index_t *idx, const char *rdb_path,
+      uint32_t crc, uint32_t archive_crc, unsigned fields);
+
 /* The same treatment for the serial lookup disc content uses.  A
  * serial is variable-length, so the index keeps a hash and the
  * candidate records are read back and compared exactly: a collision

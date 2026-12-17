@@ -3428,6 +3428,7 @@ static enum scan_verdict task_database_iterate_every(
 
    for (; k < m->count; k++)
    {
+      database_info_list_t  indexed;
       scan_member_t        *mb    = &m->list[k];
       database_info_list_t *hits  = NULL;
       bool                  query = false;
@@ -3439,10 +3440,11 @@ static enum scan_verdict task_database_iterate_every(
               || db_state->min_sizes[i] > (int64_t)mb->size
               || db_state->max_sizes[i] < (int64_t)mb->size))
          continue;
-      if (db_state->crc_index[i])
-         hits = database_info_list_new_crc(db_state->crc_index[i], rdb,
-               mb->crc, 0, DB_EXTRACT_SCAN_FIELDS | DB_EXTRACT_ROM_NAME);
-      if (!hits)
+      if (   db_state->crc_index[i]
+          && database_info_list_lookup_crc(&indexed, db_state->crc_index[i],
+               rdb, mb->crc, 0, DB_EXTRACT_SCAN_FIELDS | DB_EXTRACT_ROM_NAME))
+         hits = &indexed;
+      else
       {
          char q[50];
          snprintf(q, sizeof(q), "{crc:b\"%08lX\"}", (unsigned long)mb->crc);
@@ -3456,7 +3458,8 @@ static enum scan_verdict task_database_iterate_every(
          if (hits->count)
             n++;
          database_info_list_free(hits);
-         free(hits);
+         if (query)
+            free(hits);
       }
       /* A query walks the database: one a step. */
       if (query || n == SCAN_MEMBER_HITS)

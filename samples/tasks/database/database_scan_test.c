@@ -815,14 +815,8 @@ static int                look_files;
 static retro_atomic_int_t look_hits;
 static retro_atomic_int_t look_late;
 
-database_info_list_t *__real_database_info_list_new_crc(
-      database_info_crc_index_t *idx, const char *rdb_path,
-      uint32_t crc, uint32_t archive_crc, unsigned fields);
-database_info_list_t *__wrap_database_info_list_new_crc(
-      database_info_crc_index_t *idx, const char *rdb_path,
-      uint32_t crc, uint32_t archive_crc, unsigned fields)
+static void watch_crc_lookup(uint32_t crc)
 {
-   database_info_list_t *list;
    unsigned              k;
 
    for (k = 0; k < look_n; k++)
@@ -849,6 +843,34 @@ database_info_list_t *__wrap_database_info_list_new_crc(
          look_end[k] = retro_atomic_load_acquire_int(n);
          break;
       }
+}
+
+bool __real_database_info_list_lookup_crc(database_info_list_t *list,
+      database_info_crc_index_t *idx, const char *rdb_path,
+      uint32_t crc, uint32_t archive_crc, unsigned fields);
+bool __wrap_database_info_list_lookup_crc(database_info_list_t *list,
+      database_info_crc_index_t *idx, const char *rdb_path,
+      uint32_t crc, uint32_t archive_crc, unsigned fields)
+{
+   bool ok;
+   watch_crc_lookup(crc);
+   ok = __real_database_info_list_lookup_crc(list, idx, rdb_path, crc,
+         archive_crc, fields);
+   if (   step_watch && rdb_path && strstr(rdb_path, step_watch)
+       && ok && list->count)
+      step_count(&step_reads);
+   return ok;
+}
+
+database_info_list_t *__real_database_info_list_new_crc(
+      database_info_crc_index_t *idx, const char *rdb_path,
+      uint32_t crc, uint32_t archive_crc, unsigned fields);
+database_info_list_t *__wrap_database_info_list_new_crc(
+      database_info_crc_index_t *idx, const char *rdb_path,
+      uint32_t crc, uint32_t archive_crc, unsigned fields)
+{
+   database_info_list_t *list;
+   watch_crc_lookup(crc);
    list = __real_database_info_list_new_crc(idx, rdb_path, crc,
          archive_crc, fields);
    if (   step_watch && rdb_path && strstr(rdb_path, step_watch)

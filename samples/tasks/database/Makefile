@@ -291,6 +291,7 @@ SCAN_TEST_WRAPS := -Wl,--wrap=libretrodb_open -Wl,--wrap=task_queue_park \
 	-Wl,--wrap=bin_to_hex_alloc -Wl,--wrap=dir_list_new \
 	-Wl,--wrap=task_queue_is_threaded \
 	-Wl,--wrap=database_info_list_new_crc \
+	-Wl,--wrap=database_info_list_lookup_crc \
 	-Wl,--wrap=database_info_index_job_new \
 	-Wl,--wrap=database_info_dir_init_from_list \
 	-Wl,--wrap=database_info_index_job_step \

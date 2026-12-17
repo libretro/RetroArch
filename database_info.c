@@ -1327,7 +1327,7 @@ static size_t db_crc_gather(const database_info_crc_index_t *idx,
    return have;
 }
 
-database_info_list_t *database_info_list_new_crc(
+bool database_info_list_lookup_crc(database_info_list_t *list,
       database_info_crc_index_t *idx, const char *rdb_path,
       uint32_t crc, uint32_t archive_crc, unsigned fields)
 {
@@ -1338,13 +1338,16 @@ database_info_list_t *database_info_list_new_crc(
     * assuming a bounded run was always enough is what silently
     * shortened those results before. */
    struct db_crc_entry   hits[32];
-   database_info_list_t *list  = NULL;
    database_info_t      *items = NULL;
    size_t                found = 0;
    size_t                i, kept = 0;
 
+   if (!list)
+      return false;
+   list->list  = NULL;
+   list->count = 0;
    if (!idx)
-      return NULL;
+      return false;
 
    /* The caller keys its index cache by database position, and that
     * position moves when a matched database is promoted.  Refuse an
@@ -1352,7 +1355,7 @@ database_info_list_t *database_info_list_new_crc(
     * with another system's records: the query path then runs, which
     * is slow but right. */
    if (rdb_path && idx->rdb_path && strcmp(rdb_path, idx->rdb_path))
-      return NULL;
+      return false;
 
    found = db_crc_gather(idx, crc, hits, found,
          sizeof(hits) / sizeof(hits[0]));
@@ -1363,29 +1366,22 @@ database_info_list_t *database_info_list_new_crc(
    /* Too many records share this crc to answer from the index; let
     * the query path, which has no such bound, handle it. */
    if (found == (size_t)-1)
-      return NULL;
-
-   if (!(list = (database_info_list_t*)calloc(1, sizeof(*list))))
-      return NULL;
+      return false;
 
    if (found == 0)
-      return list;                  /* empty result, as a miss returns */
+      return true;                  /* empty result, as a miss returns */
 
    /* File order, so the scanner sees what the query path showed it. */
    if (found > 1)
       qsort(hits, found, sizeof(hits[0]), db_crc_by_offset);
 
    if (!(items = (database_info_t*)calloc(found, sizeof(*items))))
-   {
-      free(list);
-      return NULL;
-   }
+      return false;
 
    if (!idx->fd && !(idx->fd = db_index_stream_open(idx->rdb_path)))
    {
       free(items);
-      free(list);
-      return NULL;
+      return false;
    }
 
    for (i = 0; i < found; i++)
@@ -1395,9 +1391,22 @@ database_info_list_t *database_info_list_new_crc(
 
    list->list  = items;
    list->count = kept;
-   return list;
+   return true;
 }
 
+database_info_list_t *database_info_list_new_crc(
+      database_info_crc_index_t *idx, const char *rdb_path,
+      uint32_t crc, uint32_t archive_crc, unsigned fields)
+{
+   database_info_list_t *list = (database_info_list_t*)malloc(sizeof(*list));
+   if (list && !database_info_list_lookup_crc(list, idx, rdb_path,
+            crc, archive_crc, fields))
+   {
+      free(list);
+      return NULL;
+   }
+   return list;
+}
 
 /* ------------------------------------------------------------------
  * Serial index

@@ -1416,6 +1416,23 @@ int main(int argc, char **argv)
          && database_info_crc_index_count(cib) == 40,
          "indexes cover every record", "40 each");
 
+   {
+      database_info_list_t result;
+      check(database_info_list_lookup_crc(&result, cia, path_a,
+               0x2007, 0, DB_EXTRACT_SCAN_FIELDS)
+            && !result.list && !result.count,
+            "caller-owned CRC miss", "empty result");
+      check(!database_info_list_lookup_crc(&result, cia, path_b,
+               0x1005, 0, DB_EXTRACT_SCAN_FIELDS),
+            "caller-owned CRC mismatch", "query fallback");
+      check(database_info_list_lookup_crc(&result, cia, path_a,
+               0x1005, 0, DB_EXTRACT_SCAN_FIELDS)
+            && result.count == 1 && result.list[0].name
+            && !strcmp(result.list[0].name, "Alpha 005"),
+            "caller-owned CRC hit", "Alpha 005");
+      database_info_list_free(&result);
+   }
+
    /* Correct pairing resolves. */
    crc_lookup(cia, path_a, 0x1005, got, sizeof(got));
    check(!strcmp(got, "Alpha 005"), "crc lookup, index matches database",
