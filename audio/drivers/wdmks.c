@@ -2908,6 +2908,8 @@ static size_t wdmks_free_bytes(wdmks_t *w, wdmks_packet_t **blocked)
       wdmks_packet_t *p = &w->packets[(w->next + i) % WDMKS_PACKETS];
       if (!wdmks_packet_done(w, p))
       {
+         if (retro_atomic_load_acquire_int(&w->dead))
+            return 0;
          if (blocked)
             *blocked = p;
          break;
@@ -3031,6 +3033,8 @@ static ssize_t wdmks_write_packets(wdmks_t *w, const unsigned char *src,
 {
    size_t done = 0;
 
+   if (retro_atomic_load_acquire_int(&w->dead))
+      return -1;
    while (done < size)
    {
       wdmks_packet_t *p     = &w->packets[w->next];
@@ -3038,6 +3042,8 @@ static ssize_t wdmks_write_packets(wdmks_t *w, const unsigned char *src,
 
       if (!wdmks_packet_done(w, p))
       {
+         if (retro_atomic_load_acquire_int(&w->dead))
+            return done ? (ssize_t)done : -1;
          if (w->nonblock)
             break;
          /* The packet the device still holds is the one to wait on:
@@ -3048,7 +3054,12 @@ static ssize_t wdmks_write_packets(wdmks_t *w, const unsigned char *src,
          if (WaitForSingleObject(p->overlapped.hEvent,
                   wdmks_watchdog_ms(w, w->packet_bytes)) != WAIT_OBJECT_0)
             break;
-         p->pending = false;
+         if (!wdmks_packet_done(w, p))
+         {
+            if (!done && retro_atomic_load_acquire_int(&w->dead))
+               return -1;
+            break;
+         }
       }
 
       chunk = size - done;
@@ -3338,7 +3349,7 @@ static size_t wdmks_set_pass_bytes(void *data, size_t bytes)
 static size_t wdmks_write_avail(void *data)
 {
    wdmks_t *w = (wdmks_t*)data;
-   if (!w)
+   if (!w || retro_atomic_load_acquire_int(&w->dead))
       return 0;
 #ifdef HAVE_THREADS
    if (w->stream.looped && w->rt_thread)
@@ -3455,7 +3466,7 @@ static size_t wdmks_wait_writable(void *data, size_t len)
       if (WaitForSingleObject(p->overlapped.hEvent,
                wdmks_watchdog_ms(w, w->packet_bytes)) != WAIT_OBJECT_0)
          continue;
-      p->pending = false;
+      /* Recheck the completion result on the next scan. */
    }
 }
 

@@ -76,10 +76,15 @@ static BOOL test_ioctl(HANDLE h, DWORD code, LPVOID in, DWORD in_size,
 }
 #define DeviceIoControl test_ioctl
 /* And a packet the device holds is one it has not finished. */
+static DWORD packet_result = ERROR_IO_INCOMPLETE;
+static LPOVERLAPPED completed_packet;
+static unsigned completion_polls;
 static BOOL test_overlapped(HANDLE h, LPOVERLAPPED ov, LPDWORD moved, BOOL wait)
 {
    (void)h; (void)ov; (void)moved; (void)wait;
-   SetLastError(ERROR_IO_INCOMPLETE);
+   if (ov == completed_packet && completion_polls++ > 0)
+      return TRUE;
+   SetLastError(packet_result);
    return FALSE;
 }
 #define GetOverlappedResult test_overlapped
@@ -1285,6 +1290,8 @@ static void run_packet_wait_wrap(void)
    check(wdmks_wait_writable(&w, sizeof(input)) == 0
          && w.packets[0].pending, "timeout leaves the wrapped packet held");
    SetEvent(event);
+   completion_polls = 0;
+   completed_packet = &w.packets[0].overlapped;
    check(wdmks_wait_writable(&w, sizeof(input)) == sizeof(input)
          && !w.packets[0].pending && w.packets[1].pending,
          "completion opens room across wrap up to the next held packet");
@@ -1293,6 +1300,18 @@ static void run_packet_wait_wrap(void)
          && w.next == 1 && !memcmp(last, input, sizeof(last))
          && !memcmp(first, input + sizeof(last), sizeof(first)),
          "write fills the reported room in submission order");
+   completed_packet = NULL;
+   packet_result = ERROR_OPERATION_ABORTED;
+   w.next = 0;
+   check(wdmks_write_avail(&w) == 0 && w.packets[1].pending,
+         "failed completion invalidates room before the held packet");
+   w.next = 1;
+   retro_atomic_store_release_int(&w.dead, 0);
+   w.nonblock = false;
+   w.packets[1].overlapped.hEvent = event;
+   check(wdmks_write(&w, input, sizeof(first)) == -1 && w.packets[1].pending,
+         "failed completion on a signaled event stops a blocking write");
+   packet_result = ERROR_IO_INCOMPLETE;
    CloseHandle(event);
 }
 
