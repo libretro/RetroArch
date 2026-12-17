@@ -9368,8 +9368,7 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
    unsigned video_height = VIDEO_SCALE_H(video_dims);
    int startup_token = menu_driver_media_startup_token();
    unsigned margin = mui->media.view.statusbars_hidden ? 0 : mui->margin;
-   bool media_open = *mui->browser_path
-      && (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS);
+   bool viewer_open = (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS) != 0;
    if (mui->media.view.statusbars_hidden) header_height = 0;
    if (startup_token
          && (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
@@ -9383,7 +9382,7 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
       menu_driver_media_startup_ready(startup_token);
 
    /* Cover the browser from the first frame, even while media loads. */
-   if (media_open || mui->fullscreen_thumbnail_alpha > 0.0f)
+   if (viewer_open || mui->fullscreen_thumbnail_alpha > 0.0f)
    {
       int view_width;
       int view_height;
@@ -9402,6 +9401,14 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
       float primary_thumbnail_draw_height   = 0.0f;
       float secondary_thumbnail_draw_width  = 0.0f;
       float secondary_thumbnail_draw_height = 0.0f;
+
+      /* Cover the full viewport before thumbnail lookup. Letterboxing,
+       * transparent images and pending frames all share this backdrop. */
+      float backdrop[16] = {0};
+      gfx_display_set_alpha(backdrop,
+            viewer_open ? 1.0f : mui->fullscreen_thumbnail_alpha);
+      gfx_display_draw_quad(p_disp, userdata, video_dims, 0, 0,
+            video_dims, video_dims, backdrop, NULL);
 
       /* Get dimensions of list view */
       view_width  = (int)video_width - (mui->media.view.statusbars_hidden
@@ -9500,26 +9507,8 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
 
       /* Set colour alpha values */
       gfx_display_set_alpha(
-            mui->colors.screen_fade,
-            media_open ? 1.0f
-               : mui->colors.screen_fade_opacity * mui->fullscreen_thumbnail_alpha);
-
-      gfx_display_set_alpha(
             mui->colors.surface_background,
             mui->fullscreen_thumbnail_alpha);
-
-      /* Darken background */
-      gfx_display_draw_quad(
-            p_disp,
-            userdata,
-            video_dims,
-            0,
-            mui->media.view.statusbars_hidden ? 0 : header_height,
-            mui->media.view.statusbars_hidden ? video_dims
-               : VIDEO_SCALE_PACK((unsigned)view_width, (unsigned)view_height),
-            video_dims,
-            mui->colors.screen_fade,
-            NULL);
 
       /* Keep the browser covered even if only the margins fit. */
       if (thumbnail_box_width < 1 || thumbnail_box_height < 1)
@@ -10161,7 +10150,8 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
 
    /* The camera preview, at the foot of the entries clear of the
     * navigation bar: the camera page is a few entries tall. */
-   if (menu_camera_preview_update(&mui->thumbnails.camera))
+   if (!(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+         && menu_camera_preview_update(&mui->thumbnails.camera))
    {
       unsigned right  = video_width;
       unsigned bottom = video_height;
