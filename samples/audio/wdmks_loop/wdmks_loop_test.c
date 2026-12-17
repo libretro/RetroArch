@@ -1740,16 +1740,19 @@ static void run_mono_ac3_packets(void)
          size_t expected = i ? max_frame : max_frame - 2;
          w.packets[i].data = packet;
          w.packets[i].pending = true;
+         completed_packet = &w.packets[i].overlapped;
+         completion_polls = 0;
          check(wdmks_write(&w, pcm, sizeof(float)) == sizeof(float)
                && wdmks_write(&w, pcm + 1, sizeof(pcm) - sizeof(float))
                   == sizeof(pcm) - sizeof(float)
                && w.ac3_burst_len == sizeof(packet),
                "fragmented mono input stages one complete carrier burst");
-         w.packets[i].pending = false;
+         check(completion_polls == 1, "busy full-size AC-3 packet is polled once");
          check(wdmks_write(&w, pcm, 0) == 0 && !w.ac3_burst_len
                && iec61937_probe(packet, sizeof(packet), &type, &payload)
                && type == IEC61937_AC3 && payload == expected,
                i ? "larger 44.1 kHz frame drains" : "smaller 44.1 kHz frame drains");
+         completed_packet = NULL;
          check(storage[capacity] == 0xa5, "byte after mono frame storage is intact");
       }
       free(storage);
