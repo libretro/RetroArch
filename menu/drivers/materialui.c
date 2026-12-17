@@ -669,6 +669,10 @@ enum materialui_browser_icon
    MUI_BROWSER_GRID,
    MUI_BROWSER_LIST,
    MUI_BROWSER_CHEVRON,
+   MUI_MEDIA_REWIND,
+   MUI_MEDIA_FORWARD,
+   MUI_MEDIA_PREVIOUS,
+   MUI_MEDIA_NEXT,
    MUI_BROWSER_ICON_COUNT
 };
 
@@ -678,6 +682,13 @@ typedef struct materialui_handle
    menu_input_pointer_t pointer;                      /* int64_t alignment */
    menu_media_controls_t media;
    float scrub_progress;
+   struct
+   {
+      unsigned seconds;
+      int size, width;
+      const font_data_t *font;
+      char text[12];
+   } seek_label;
    unsigned media_button_count;
    struct
    {
@@ -2942,7 +2953,31 @@ static void materialui_init_browser_icons(materialui_handle_t *mui)
             float px = (x + 0.5f) / scale;
             float py = (y + 0.5f) / scale;
             float dx, dy, coverage;
-            if (icon == MUI_BROWSER_CHEVRON)
+            if (icon >= MUI_MEDIA_REWIND)
+            {
+               /* Mirror the transport glyphs here so even drivers without
+                * rotation support use the same antialiased silhouettes. */
+               bool skip = icon == MUI_MEDIA_PREVIOUS || icon == MUI_MEDIA_NEXT;
+               float u = (icon == MUI_MEDIA_PREVIOUS || icon == MUI_MEDIA_REWIND)
+                     ? 24.0f - px : px;
+               float v = fabsf(py - 12.0f);
+               float edge;
+               if (skip)
+               {
+                  float triangle = MAX(5.0f - u, (u + 1.5f*v - 15.5f)*0.555f);
+                  float bar = MAX(fabsf(u - 18.0f) - 1.25f, v - 7.0f);
+                  edge = MIN(triangle, bar);
+               }
+               else
+               {
+                  float a = MAX(2.0f - u, (u + 1.5f*v - 12.0f)*0.555f);
+                  float b = MAX(12.0f - u, (u + 1.5f*v - 22.0f)*0.555f);
+                  edge = MIN(a, b);
+               }
+               dx = MAX(0.0f, 1.0f + edge);
+               dy = 0.0f;
+            }
+            else if (icon == MUI_BROWSER_CHEVRON)
             {
                /* Mirror the distance to the stroke from (15,12) to (9,6). */
                float v = fabsf(py-12.0f);
@@ -10260,9 +10295,9 @@ static void materialui_draw_media_timeline(void *driver, gfx_display_t *disp,
    }
 }
 
-static enum msg_hash_enums materialui_media_tip_label(const gfx_media_view_t *view)
+static enum msg_hash_enums materialui_media_tip_label(const gfx_media_view_t *view,
+      unsigned i)
 {
-   unsigned i = (unsigned)view->hover;
    unsigned end = view->layout.button_count;
    if (view->shaders && i == --end)
       return MENU_ENUM_LABEL_VALUE_MEDIA_TIP_SHADERS;
@@ -10333,7 +10368,7 @@ static void materialui_draw_media_tip(materialui_handle_t *mui,
          mui->media_tip.ready = 0;
          return;
       }
-      label = materialui_media_tip_label(view);
+      label = materialui_media_tip_label(view, view->hover);
       if (!mui->media_tip.ready || mui->media_tip.index != view->hover ||
             mui->media_tip.label != label || mui->media_tip.unit != unit)
       {
@@ -10407,7 +10442,71 @@ static bool materialui_draw_media_button(void *driver, gfx_display_t *disp,
          button->w - 2*inset, button->h - 2*inset,
          (size - 2*inset) * MUI_CORNER / MUI_MASK_SIZE, fill);
    if (!accent)
-      return false;
+   {
+      uintptr_t texture;
+      enum msg_hash_enums action = materialui_media_tip_label(view, index);
+      hex32_to_rgba_normalized(enabled ? 0xFFFFFF : 0x808080, ink, 1.0f);
+      switch (action)
+      {
+         case MENU_ENUM_LABEL_VALUE_MEDIA_TIP_STOP:
+         {
+            int side = MAX(2, size*3/5);
+            materialui_draw_indicator(mui, disp, userdata, dims,
+                  cx-side/2, cy-side/2, side, side, MAX(1, side/8), ink);
+            return true;
+         }
+         case MENU_ENUM_LABEL_VALUE_MEDIA_TIP_SETTINGS:
+            texture = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_TAB_SETTINGS]);
+            break;
+         case MENU_ENUM_LABEL_VALUE_MEDIA_TIP_PREVIOUS:
+         case MENU_ENUM_LABEL_VALUE_MEDIA_TIP_NEXT:
+         {
+            unsigned icon = action == MENU_ENUM_LABEL_VALUE_MEDIA_TIP_PREVIOUS
+                  ? MUI_MEDIA_PREVIOUS : MUI_MEDIA_NEXT;
+            texture = GFX_SURFACE_HANDLE(mui->textures.browser_icons[icon]);
+            break;
+         }
+         case MENU_ENUM_LABEL_VALUE_MEDIA_TIP_BACK:
+         case MENU_ENUM_LABEL_VALUE_MEDIA_TIP_FORWARD:
+         {
+            const font_data_t *font = mui->font_data.hint.font;
+            bool back = action == MENU_ENUM_LABEL_VALUE_MEDIA_TIP_BACK;
+            unsigned icon = back ? MUI_MEDIA_REWIND : MUI_MEDIA_FORWARD;
+            int gap = MAX(1, size/10);
+            float scale = size*0.68f/font->size;
+            int width;
+            texture = GFX_SURFACE_HANDLE(mui->textures.browser_icons[icon]);
+            if (!texture)
+               return false;
+            if (mui->seek_label.seconds != view->seek_seconds ||
+                  mui->seek_label.size != size || mui->seek_label.font != font)
+            {
+               mui->seek_label.seconds = view->seek_seconds;
+               mui->seek_label.size = size;
+               mui->seek_label.font = font;
+               snprintf(mui->seek_label.text, sizeof(mui->seek_label.text), "%u", view->seek_seconds);
+               mui->seek_label.width = font_driver_get_message_width((void*)font,
+                     mui->seek_label.text,strlen(mui->seek_label.text),scale);
+            }
+            width = mui->seek_label.width;
+            /* Retain the compact signed interval on narrow screens. */
+            if (width + size + gap + size/3 > button->w)
+               return false;
+            gfx_display_draw_text(font,mui->seek_label.text,cx + (back ? 1 : -1)*(size+gap)/2,
+                  cy + size*0.26f,dims,enabled ? 0xffffffffU : 0x808080ffU,
+                  TEXT_ALIGN_CENTER,scale,false,0.0f,false);
+            cx += (back ? -1 : 1)*(width+gap)/2;
+            break;
+         }
+         default:
+            return false;
+      }
+      if (!texture)
+         return false;
+      materialui_draw_icon(userdata,disp,dims,size,texture,cx-size/2,cy-size/2,
+            0,1,ink,materialui_icon_mvp(disp,userdata));
+      return true;
+   }
    hex32_to_rgba_normalized(0x003735, ink, 1.0f);
    if (paused)
       materialui_draw_icon(userdata, disp, dims, size,
