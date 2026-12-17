@@ -15,6 +15,7 @@ static long deadline_syscall(long number, ...);
 
 static uint64_t now_ns, step_ns;
 static unsigned clocks, parks;
+static int bitset_error = ETIMEDOUT;
 static int64_t parked_ns;
 static retro_eventcount_t *wake_target;
 
@@ -46,6 +47,9 @@ static long deadline_syscall(long number, ...)
       const struct timespec *ts = va_arg(args, const struct timespec*);
       parks++;
       parked_ns = (int64_t)ts->tv_sec * 1000000000 + ts->tv_nsec;
+      va_end(args);
+      errno = bitset_error;
+      return -1;
    }
 #endif
    if (op == FUTEX_WAIT_PRIVATE)
@@ -144,6 +148,23 @@ int main(void)
    {
       puts("FAIL absolute monotonic deadline");
       failed++;
+   }
+   /* If the absolute operation is unavailable, the relative wait
+    * gets only the time still left. An expired deadline just polls. */
+   for (i = 0; i < 4; i++)
+   {
+      bitset_error = i < 2 ? ENOSYS : EPERM;
+      now_ns = i % 2 ? UINT64_C(2000123000) : UINT64_C(2000100000);
+      parks = 0;
+      key = retro_eventcount_prepare_wait(&ec);
+      result = retro_eventcount_commit_wait_until(&ec, key, 2000123, 100);
+      if (result || parks != (i % 2 ? 1u : 2u)
+            || (!(i % 2) && parked_ns != 23000)
+            || retro_atomic_load_acquire_int(&ec.waiters) != 0)
+      {
+         printf("FAIL absolute fallback case %u\n", i);
+         failed++;
+      }
    }
 #endif
    retro_eventcount_free(&ec);

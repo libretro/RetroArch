@@ -2086,11 +2086,20 @@ bool retro_eventcount_commit_wait_until(retro_eventcount_t *ec,
       ts.tv_nsec = (long)((deadline_us % 1000000) * 1000);
       rc = syscall(SYS_futex, (void*)&ec->epoch, FUTEX_WAIT_BITSET_PRIVATE,
             key, &ts, NULL, FUTEX_BITSET_MATCH_ANY);
-      if (rc == 0 || errno != ENOSYS)
+      if (rc == 0 || (errno != ENOSYS && errno != EPERM))
       {
          bool signalled = rc == 0 || errno != ETIMEDOUT;
          retro_atomic_fetch_sub_int(&ec->waiters, 1);
          return signalled;
+      }
+      /* The kernel or syscall policy may allow only the relative
+       * operation. Account for time elapsed before retrying it. */
+      if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0)
+      {
+         int64_t left = deadline_us - (int64_t)ts.tv_sec * 1000000
+               - ts.tv_nsec / 1000;
+         if (left < remaining_us)
+            remaining_us = left;
       }
    }
 #else
