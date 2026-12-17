@@ -5961,8 +5961,13 @@ static uint64_t rflac_read_pcm_frames_s16(rflac* pFlac, uint64_t framesToRead,
             frameCountThisIteration = pFlac->currentFLACFrame.pcmFramesRemaining;
 
          if (channelCount == 2) {
-            const int32_t* pDecodedSamples0 = pFlac->currentFLACFrame.subframes[0].pSamplesS32 + iFirstPCMFrame;
-            const int32_t* pDecodedSamples1 = pFlac->currentFLACFrame.subframes[1].pSamplesS32 + iFirstPCMFrame;
+            const int32_t* pDecodedSamples0 = pFlac->currentFLACFrame.subframes[0].pSamplesS32;
+            const int32_t* pDecodedSamples1 = pFlac->currentFLACFrame.subframes[1].pSamplesS32;
+            /* A 33-bit side channel lives in pWideSamples instead. Its
+             * ordinary pointer is NULL and must not take even a zero
+             * offset; the wide helpers below use the separate storage. */
+            if (pDecodedSamples0) pDecodedSamples0 += iFirstPCMFrame;
+            if (pDecodedSamples1) pDecodedSamples1 += iFirstPCMFrame;
 
             switch (pFlac->currentFLACFrame.header.channelAssignment)
             {
@@ -6828,8 +6833,13 @@ static uint64_t rflac_read_pcm_frames_f32(rflac* pFlac, uint64_t framesToRead,
             frameCountThisIteration = pFlac->currentFLACFrame.pcmFramesRemaining;
 
          if (channelCount == 2) {
-            const int32_t* pDecodedSamples0 = pFlac->currentFLACFrame.subframes[0].pSamplesS32 + iFirstPCMFrame;
-            const int32_t* pDecodedSamples1 = pFlac->currentFLACFrame.subframes[1].pSamplesS32 + iFirstPCMFrame;
+            const int32_t* pDecodedSamples0 = pFlac->currentFLACFrame.subframes[0].pSamplesS32;
+            const int32_t* pDecodedSamples1 = pFlac->currentFLACFrame.subframes[1].pSamplesS32;
+            /* A 33-bit side channel lives in pWideSamples instead. Its
+             * ordinary pointer is NULL and must not take even a zero
+             * offset; the wide helpers below use the separate storage. */
+            if (pDecodedSamples0) pDecodedSamples0 += iFirstPCMFrame;
+            if (pDecodedSamples1) pDecodedSamples1 += iFirstPCMFrame;
 
             switch (pFlac->currentFLACFrame.header.channelAssignment)
             {

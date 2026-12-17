@@ -91,7 +91,8 @@ static int16_t expect(int64_t v, unsigned bps)
    return (int16_t)(r > 32767 ? 32767 : r);
 }
 
-/* @order: -1 host order through rflac_set_out_s16, else 0 little and 1
+/* @order: -2 f32 in short pulls, -1 host order through rflac_set_out_s16,
+ * else 0 little and 1
  * big endian through rflac_set_out_s16_order */
 static void run(const char *name, const char *kind, unsigned bps, unsigned ch,
       int order)
@@ -100,7 +101,8 @@ static void run(const char *name, const char *kind, unsigned bps, unsigned ch,
    void     *buf = NULL;
    int64_t   len = 0;
    rflac_t  *f   = rflac_new();
-   int16_t  *out = (int16_t*)calloc((size_t)(FRAMES + 64) * ch, sizeof(int16_t));
+   int16_t  *out = (int16_t*)calloc((size_t)(FRAMES + 64) * ch,
+         order == -2 ? sizeof(float) : sizeof(int16_t));
    size_t    got = 0, i;
    uint32_t  seed = bps * 131 + ch;
    unsigned  bad = 0, idle = 0;
@@ -119,7 +121,13 @@ static void run(const char *name, const char *kind, unsigned bps, unsigned ch,
    do
    {
       size_t wrote = 0;
-      if (order < 0)
+      if (order == -2)
+      {
+         size_t room = FRAMES + 64 - got;
+         if (room > 137) room = 137;
+         rflac_set_out_f32(f, (float*)out + got * ch, room);
+      }
+      else if (order < 0)
          rflac_set_out_s16(f, out + got * ch, FRAMES + 64 - got);
       else
          rflac_set_out_s16_order(f, out + got * ch, FRAMES + 64 - got, order);
@@ -136,6 +144,12 @@ static void run(const char *name, const char *kind, unsigned bps, unsigned ch,
       int16_t want   = expect(v, bps);
       const uint8_t *b = (const uint8_t*)&out[i];
       int16_t have   = out[i];
+      if (order == -2)
+      {
+         float expected = (float)((double)v / 2147483648.0);
+         if (((const float*)out)[i] != expected) bad++;
+         continue;
+      }
       if (order >= 0)
          have = (int16_t)(order ? (b[0] << 8 | b[1]) : (b[1] << 8 | b[0]));
       if (have != want)
@@ -408,6 +422,8 @@ int main(void)
       run("s24_6ch.flac",    "multi",  24, 6, order);
       run("s32_wide.flac",   "wide",   32, 2, order);
    }
+
+   run("s32_wide.flac", "wide", 32, 2, -2);
 
    if (failures)
    {
