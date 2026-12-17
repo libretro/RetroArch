@@ -21,6 +21,7 @@
  */
 
 #include <retro_environment.h>
+#include <string.h>
 
 #include <audio/audio_mix.h>
 
@@ -243,10 +244,23 @@ void audio_mix_clip_C(float *buffer, size_t samples)
    size_t i;
    for (i = 0; i < samples; i++)
    {
+#if defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__ > 0
+      /* Finite-math builds may fold floating comparisons into min/max
+       * instructions that replace NaNs. Compare binary32 magnitudes. */
+      uint32_t bits, magnitude;
+      memcpy(&bits, buffer + i, sizeof(bits));
+      magnitude = bits & 0x7fffffffu;
+      if (magnitude > 0x3f800000u && magnitude <= 0x7f800000u)
+      {
+         bits = (bits & 0x80000000u) | 0x3f800000u;
+         memcpy(buffer + i, &bits, sizeof(bits));
+      }
+#else
       if (buffer[i] < -1.0f)
          buffer[i] = -1.0f;
       else if (buffer[i] > 1.0f)
          buffer[i] = 1.0f;
+#endif
    }
 }
 
