@@ -3712,20 +3712,22 @@ static void wdmks_free(void *data)
 static size_t wdmks_render_packet_bytes(unsigned latency, unsigned rate,
       size_t frame_bytes, bool ac3)
 {
-   size_t total = (size_t)latency * rate / 1000 * frame_bytes;
-   size_t each  = total / WDMKS_PACKETS;
-   size_t floor_bytes = (size_t)(rate / 1000) * frame_bytes;
+   uint64_t frames = (uint64_t)latency * rate / 1000 / WDMKS_PACKETS;
 
-   if (each < floor_bytes)
-      each = floor_bytes;
-   each -= each % frame_bytes;
-   if (!each)
-      each = frame_bytes;
-   /* Each AC-3 burst is submitted separately. A larger packet
-    * allocates and reports space the encoder can never fill. */
-   if (ac3 && each > IEC61937_AC3_BURST_BYTES)
-      each = IEC61937_AC3_BURST_BYTES;
-   return each;
+   if (!frame_bytes)
+      return 0;
+   if (frames < rate / 1000)
+      frames = rate / 1000;
+   if (!frames)
+      frames = 1;
+   /* Each AC-3 burst is submitted separately. Apply its cap before
+    * checking whether the uncapped PCM packet would fit. */
+   if (ac3 && frames > IEC61937_AC3_BURST_BYTES / frame_bytes)
+      return IEC61937_AC3_BURST_BYTES;
+   if (frames > UINT32_MAX / frame_bytes
+         || frames > SIZE_MAX / WDMKS_PACKETS / frame_bytes)
+      return 0;
+   return (size_t)frames * frame_bytes;
 }
 
 static void *wdmks_init(const char *device, unsigned rate,
@@ -3951,9 +3953,6 @@ static void *wdmks_init(const char *device, unsigned rate,
    if (new_rate)
       *new_rate   = w->rate;
 
-   w->packet_bytes = wdmks_render_packet_bytes(latency, w->rate,
-         w->frame_bytes, w->ac3 != NULL);
-
    if (w->stream.looped)
    {
       /* Two fragments, each the latency setting's worth: what is held
@@ -4018,6 +4017,15 @@ static void *wdmks_init(const char *device, unsigned rate,
       return w;
    }
 
+   w->packet_bytes = wdmks_render_packet_bytes(latency, w->rate,
+         w->frame_bytes, w->ac3 != NULL);
+   if (!w->packet_bytes)
+   {
+      RARCH_ERR("[WDM-KS] Requested playback packet size is out of range.\n");
+      wdmks_free(w);
+      return NULL;
+   }
+
    for (i = 0; i < WDMKS_PACKETS; i++)
    {
       w->packets[i].data = (unsigned char*)calloc(1, w->packet_bytes);
@@ -4031,7 +4039,7 @@ static void *wdmks_init(const char *device, unsigned rate,
 
    RARCH_LOG("[WDM-KS] %u packet(s) of %u bytes, %u ms in all.\n",
          (unsigned)WDMKS_PACKETS, (unsigned)w->packet_bytes,
-         (unsigned)(w->packet_bytes * WDMKS_PACKETS * 1000
+         (unsigned)((uint64_t)w->packet_bytes * WDMKS_PACKETS * 1000
             / (w->frame_bytes * w->rate)));
 
    if (!wdmks_start(w, false))

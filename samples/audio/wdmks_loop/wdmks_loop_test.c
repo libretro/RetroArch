@@ -1907,6 +1907,10 @@ static void run_render_packet_sizes(void)
          "minimum carrier packet holds one millisecond");
    check(wdmks_render_packet_bytes(9, 44100, 6, false) == 594,
          "PCM packet ends on a whole frame at 44.1 kHz");
+   check(!wdmks_render_packet_bytes(UINT32_MAX, 48000, 4, false),
+         "unrepresentable PCM packet size is rejected");
+   check(wdmks_render_packet_bytes(UINT32_MAX, 48000, 4, true) == IEC61937_AC3_BURST_BYTES,
+         "large latency still needs only one AC-3 burst per packet");
 }
 
 static void run_ac3_packets(void)
