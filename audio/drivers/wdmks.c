@@ -4034,6 +4034,12 @@ static void *wdmks_init(const char *device, unsigned rate,
    return w;
 }
 
+/* The limit already ends on a frame boundary. */
+static size_t wdmks_lend_bytes(size_t len, size_t limit, size_t frame_bytes)
+{
+   return len >= limit ? limit : len - len % frame_bytes;
+}
+
 /* The lend pair: the ring the refill thread drains, handed out span by
  * span, on a threaded looped pin only. An integer pin is fed float of
  * the same size, so the lent span is converted in place at the end.
@@ -4051,8 +4057,7 @@ static size_t wdmks_write_begin(void *data, size_t len, void **region)
    {
       /* The packet next to go, once the device has given it back */
       wdmks_packet_t *p = &w->packets[w->next];
-      size_t span       = len > w->packet_bytes ? w->packet_bytes : len;
-      span             -= span % w->frame_bytes;
+      size_t span       = wdmks_lend_bytes(len, w->packet_bytes, w->frame_bytes);
       if (!span || !wdmks_packet_done(w, p))
          return 0;
       w->lend_packet_bytes = span;
@@ -4076,11 +4081,9 @@ static size_t wdmks_write_begin(void *data, size_t len, void **region)
       /* Sampling the register first: it may resync rt_write */
       size_t room = wdmks_rt_free(w);
       size_t span = w->rt_size - w->rt_write;
-      if (span > room)
-         span = room;
       if (span > len)
          span = len;
-      span -= span % w->frame_bytes;
+      span = wdmks_lend_bytes(span, room, w->frame_bytes);
       if (!span)
          return 0;
       w->rt_lend_loop_bytes = span;
@@ -4119,19 +4122,13 @@ static size_t wdmks_write_begin(void *data, size_t len, void **region)
 #endif
 }
 
-/* write_begin lends only complete frames. */
-static size_t wdmks_commit_bytes(size_t len, size_t span, size_t frame_bytes)
-{
-   return len >= span ? span : len - len % frame_bytes;
-}
-
 static ssize_t wdmks_write_end(void *data, size_t len)
 {
    wdmks_t *w = (wdmks_t*)data;
    if (w->lend_packet_bytes)
    {
       wdmks_packet_t *p = &w->packets[w->next];
-      len = wdmks_commit_bytes(len, w->lend_packet_bytes, w->frame_bytes);
+      len = wdmks_lend_bytes(len, w->lend_packet_bytes, w->frame_bytes);
       w->lend_packet_bytes = 0;
       if (!len)
          return 0;
@@ -4149,7 +4146,7 @@ static ssize_t wdmks_write_end(void *data, size_t len)
    {
       size_t span = w->rt_lend_loop_bytes;
       w->rt_lend_loop_bytes = 0;
-      len = wdmks_commit_bytes(len, span, w->frame_bytes);
+      len = wdmks_lend_bytes(len, span, w->frame_bytes);
       /* The device reads the mapped loop even beyond the committed
        * prefix. Restore silence wherever the caller discarded data. */
       if (len < span)
@@ -4164,7 +4161,7 @@ static ssize_t wdmks_write_end(void *data, size_t len)
 #ifdef HAVE_THREADS
    if (!w->rt_lend)
       return 0;
-   len = wdmks_commit_bytes(len, w->rt_lend_bytes, w->frame_bytes);
+   len = wdmks_lend_bytes(len, w->rt_lend_bytes, w->frame_bytes);
    if (len && w->convert_to_s32)
       convert_float_to_s32((int32_t*)w->rt_lend, (const float*)w->rt_lend,
             len / sizeof(float), w->stream.fmt.bits);
