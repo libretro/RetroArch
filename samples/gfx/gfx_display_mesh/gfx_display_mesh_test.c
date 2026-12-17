@@ -82,6 +82,7 @@ retro_time_t cpu_features_get_time_usec(void)
 /* ---- a recording display driver ------------------------------------ */
 
 static float    rec_xy[4096], rec_uv[4096], rec_col[8192];
+static const float *rec_batch_xy;
 static unsigned rec_vertices, rec_draws, rec_pipeline_calls;
 static void    *rec_pipeline_effect;
 static unsigned rec_pos, rec_dims, rec_vd;
@@ -96,6 +97,18 @@ static void rec_draw(gfx_display_ctx_draw_t *d, void *data, unsigned vd)
    rec_vd       = vd;
    rec_texture  = d->texture;
    rec_vertices = d->coords ? d->coords->vertices : 0;
+   if (rec_vertices == 8000)
+   {
+      if (!rec_batch_xy)
+         rec_batch_xy = d->coords->vertex;
+      else
+      {
+         CHECK(rec_batch_xy == d->coords->vertex,
+               "fallback batches reuse the same conversion storage");
+         CHECK(d->coords->vertex[0] == 0.75f,
+               "second batch starts with the next triangle");
+      }
+   }
    if (d->coords && d->coords->vertex && rec_vertices <= 2048)
       memcpy(rec_xy, d->coords->vertex, rec_vertices * 2 * sizeof(float));
    if (d->coords && d->coords->tex_coord && rec_vertices <= 2048)
@@ -427,11 +440,12 @@ static unsigned mesh_stream_write(void *user, gfx_display_mesh_vertex_t *vertice
 static unsigned mesh_stream_many(void *user, gfx_display_mesh_vertex_t *vertices)
 {
    unsigned i;
-   (void)user;
-   for (i = 0; i < 9600; i++)
+   unsigned count = *(unsigned*)user;
+   for (i = 0; i < count; i++)
       vtx(&vertices[i], i % 3 == 1 ? 1.0f : -1.0f, i % 3 == 2 ? 1.0f : -1.0f,
             0.0f, 0, 0, 255, 128, 64, 255);
-   return 9600;
+   if (count > 4800) vertices[4800].x = 0.5f;
+   return count;
 }
 static float stream_tint[16] = { 0.25f, 0.5f, 0.75f, 1.0f };
 static const float stream_transform[16] = {
@@ -512,12 +526,22 @@ static void mesh_streams(gfx_display_t *display)
             "missing destination declines before a large writer is invoked");
    }
    rec_ctx.mesh_draw = NULL;
+   rec_batch_xy = NULL;
    stream.vertex_count = 9600;
+   stream.user = &stream.vertex_count;
    stream.write = mesh_stream_many;
    old = rec_draws;
    gfx_display_mesh_stream_draw(display, NULL, VIDEO_SCALE_PACK(640, 480), &stream, &draw);
    CHECK(rec_draws == old + 2 && rec_vertices == 8000,
          "large fallback streams fit a bounded native vertex ring");
+   rec_batch_xy = NULL;
+   stream.vertex_count = 4803;
+   old = rec_draws;
+   gfx_display_mesh_stream_draw(display, NULL, VIDEO_SCALE_PACK(640, 480), &stream, &draw);
+   CHECK(rec_draws == old + 2 && rec_vertices == 5 && rec_xy[0] == 0.75f
+         && !memcmp(rec_xy, rec_xy + 2, 2 * sizeof(float))
+         && !memcmp(rec_xy + 6, rec_xy + 8, 2 * sizeof(float)),
+         "partial final batch keeps both repeated endpoints");
 }
 
 int main(void)

@@ -1164,26 +1164,55 @@ void gfx_display_bloom_prepass(void *userdata, retro_time_t now)
 #endif
 }
 
-/* A plain program on a driver that does not draw meshes itself: every
- * vertex transformed here into the display's 0..1 space and the whole
- * mesh sent as one strip, triangles joined by repeated vertices */
+static void gfx_display_mesh_submit_cpu(gfx_display_ctx_driver_t *dispctx,
+      void *userdata, unsigned video_dims, const gfx_display_mesh_draw_t *md,
+      float *xy, float *uv, float *col, unsigned out)
+{
+   gfx_display_ctx_draw_t draw;
+   struct video_coords coords;
+
+   coords.vertices      = out;
+   coords.vertex        = xy;
+   coords.tex_coord     = uv;
+   coords.color         = col;
+   coords.lut_tex_coord = NULL;
+   draw.coords          = &coords;
+   draw.pos             = VIDEO_POS_PACK(0, 0);
+   draw.dims            = video_dims;
+   draw.matrix_data     = NULL;
+   draw.texture         = (md->program == GFX_MESH_PROGRAM_TEXTURED)
+      ? md->texture : 0;
+   draw.pipeline_id     = 0;
+   draw.effect          = NULL;
+   draw.scale_factor    = 1.0f;
+   draw.rotation        = 0.0f;
+   draw.color           = col;
+   draw.vertex          = NULL;
+   draw.tex_coord       = NULL;
+   draw.vertex_count    = out;
+   draw.backend_data    = NULL;
+   draw.backend_data_size = 0;
+   gfx_display_draw(dispctx, &draw, userdata, video_dims);
+}
+
+/* Convert independent triangles one backend batch at a time. A strip
+ * needs its full span since a later vertex can invalidate the strip. */
 static void gfx_display_mesh_draw_cpu(gfx_display_t *p_disp,
       gfx_display_ctx_driver_t *dispctx, void *userdata,
       unsigned video_dims, const gfx_display_mesh_t *mesh,
       const gfx_display_mesh_draw_t *md)
 {
-   gfx_display_ctx_draw_t draw;
-   struct video_coords coords;
    const float *m   = md->mvp;
    unsigned count   = mesh->indices ? mesh->index_count : mesh->vertex_count;
    unsigned n_out   = (mesh->topology == GFX_MESH_TRIANGLES)
       ? (count / 3) * 5 : count;
    unsigned i, out  = 0;
-   gfx_display_mesh_t local;
-   float tint[4];
+   static const float white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+   const float *tint = md->color ? md->color : white;
+   const gfx_display_mesh_vertex_t *vertices = mesh->vertices;
    float *xy, *uv, *col;
 
-   if (!dispctx->handles_vertex_strip || !n_out)
+   if (!dispctx->handles_vertex_strip || n_out < 3)
       return;
 
    if (!mesh->id)
@@ -1200,10 +1229,11 @@ static void gfx_display_mesh_draw_cpu(gfx_display_t *p_disp,
       }
       if (!stream || !stream->write
             || stream->write(stream->user, gfx_display_mesh_stream_scratch) != count) return;
-      local = *mesh;
-      local.vertices = gfx_display_mesh_stream_scratch;
-      mesh = &local;
+      vertices = gfx_display_mesh_stream_scratch;
    }
+   /* Five strip vertices per triangle, so no seam crosses a batch. */
+   if (mesh->topology == GFX_MESH_TRIANGLES && n_out > 8000)
+      n_out = 8000;
    if ((size_t)n_out * 8 > gfx_display_mesh_scratch_cap)
    {
       float *grown = (float*)malloc((size_t)n_out * 8 * sizeof(float));
@@ -1217,9 +1247,6 @@ static void gfx_display_mesh_draw_cpu(gfx_display_t *p_disp,
    uv  = xy + 2 * (size_t)n_out;
    col = uv + 2 * (size_t)n_out;
 
-   for (i = 0; i < 4; i++)
-      tint[i] = md->color ? md->color[i] : 1.0f;
-
    for (i = 0; i < count; )
    {
       /* A triangle is five strip vertices, a b c with a and c twice;
@@ -1232,7 +1259,7 @@ static void gfx_display_mesh_draw_cpu(gfx_display_t *p_disp,
 
       for (k = 0; k < take; k++)
       {
-         const gfx_display_mesh_vertex_t *p = &mesh->vertices[
+         const gfx_display_mesh_vertex_t *p = &vertices[
             mesh->indices ? mesh->indices[i + k] : i + k];
          v[k] = p;
          if (m)
@@ -1261,13 +1288,14 @@ static void gfx_display_mesh_draw_cpu(gfx_display_t *p_disp,
          continue;
       }
 
-      for (j = 0; j < ((take == 3) ? 5u : 1u); j++)
+      /* Convert each vertex once. Leave room for the first seam. */
+      if (take == 3)
+         out++;
+      for (j = 0; j < take; j++)
       {
-         static const unsigned tri_order[5] = { 0, 0, 1, 2, 2 };
-         unsigned c = (take == 3) ? tri_order[j] : 0;
-         const gfx_display_mesh_vertex_t *p = v[c];
-         xy [2 * out]     = (cx[c] / cw[c] + 1.0f) * 0.5f;
-         xy [2 * out + 1] = (cy[c] / cw[c] + 1.0f) * 0.5f;
+         const gfx_display_mesh_vertex_t *p = v[j];
+         xy [2 * out]     = (cx[j] / cw[j] + 1.0f) * 0.5f;
+         xy [2 * out + 1] = (cy[j] / cw[j] + 1.0f) * 0.5f;
          uv [2 * out]     = p->u * (1.0f / 65535.0f);
          uv [2 * out + 1] = p->v * (1.0f / 65535.0f);
          col[4 * out]     = p->rgba[0] * (1.0f / 255.0f) * tint[0];
@@ -1276,46 +1304,27 @@ static void gfx_display_mesh_draw_cpu(gfx_display_t *p_disp,
          col[4 * out + 3] = p->rgba[3] * (1.0f / 255.0f) * tint[3];
          out++;
       }
+      if (take == 3)
+      {
+         /* A A B C C, reusing the converted endpoints. */
+         memmove(xy  + 2 * (out - 4), xy  + 2 * (out - 3), 2 * sizeof(float));
+         memmove(uv  + 2 * (out - 4), uv  + 2 * (out - 3), 2 * sizeof(float));
+         memmove(col + 4 * (out - 4), col + 4 * (out - 3), 4 * sizeof(float));
+         memmove(xy  + 2 * out, xy  + 2 * (out - 1), 2 * sizeof(float));
+         memmove(uv  + 2 * out, uv  + 2 * (out - 1), 2 * sizeof(float));
+         memmove(col + 4 * out, col + 4 * (out - 1), 4 * sizeof(float));
+         out++;
+      }
+      if (out == n_out)
+      {
+         gfx_display_mesh_submit_cpu(dispctx, userdata, video_dims,
+               md, xy, uv, col, out);
+         out = 0;
+      }
    }
-   if (out < 3)
-      return;
-
-   coords.vertices      = out;
-   coords.vertex        = xy;
-   coords.tex_coord     = uv;
-   coords.color         = col;
-   coords.lut_tex_coord = NULL;
-   draw.coords          = &coords;
-   draw.pos             = VIDEO_POS_PACK(0, 0);
-   draw.dims            = video_dims;
-   draw.matrix_data     = NULL;
-   draw.texture         = (md->program == GFX_MESH_PROGRAM_TEXTURED)
-      ? md->texture : 0;
-   draw.pipeline_id     = 0;
-   draw.effect          = NULL;
-   draw.scale_factor    = 1.0f;
-   draw.rotation        = 0.0f;
-   draw.color           = col;
-   draw.vertex          = NULL;
-   draw.tex_coord       = NULL;
-   draw.vertex_count    = out;
-   draw.backend_data    = NULL;
-   draw.backend_data_size = 0;
-   /* A plain backend may have a fixed-size transient vertex ring. Each
-    * five-vertex triangle is independent, so no seam crosses a batch. */
-   for (i = 0; i < out; )
-   {
-      unsigned batch = out - i;
-      if (mesh->topology == GFX_MESH_TRIANGLES && batch > 8000) batch = 8000;
-      coords.vertices = batch;
-      coords.vertex = xy + 2 * i;
-      coords.tex_coord = uv + 2 * i;
-      coords.color = col + 4 * i;
-      draw.color = col + 4 * i;
-      draw.vertex_count = batch;
-      gfx_display_draw(dispctx, &draw, userdata, video_dims);
-      i += batch;
-   }
+   if (out >= 3)
+      gfx_display_mesh_submit_cpu(dispctx, userdata, video_dims,
+            md, xy, uv, col, out);
 }
 
 static bool gfx_display_mesh_draw_native(gfx_display_t *p_disp,
