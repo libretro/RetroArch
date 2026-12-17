@@ -208,6 +208,28 @@ int main(void)
    }
 
    d->free(xa);
+   xa = d->init(NULL, RATE, 33, &new_rate);
+   if (!xa)
+      return 1;
+   {
+      uint8_t silence[16 * 91 * 2 * sizeof(int16_t)] = {0};
+      size_t slot = sizeof(silence) / 16;
+      void *start = NULL, *after = NULL;
+      d->set_nonblock_state(xa, true);
+      d->write_begin(xa, slot, &start);
+      d->write_end(xa, 0);
+      check(d->write(xa, silence, sizeof(silence)) == (ssize_t)(15 * slot),
+            "a large nonblocking write stops at the initial free room");
+      d->wait_writable(xa, BLOCK);
+      check(d->write(xa, block, BLOCK) == (ssize_t)BLOCK,
+            "a staged write crosses the end of the ring");
+      d->wait_writable(xa, slot);
+      d->write_begin(xa, slot, &after);
+      check(start && after == (uint8_t*)start + (BLOCK - slot),
+            "the next lend follows the partial slot after wrap");
+      d->write_end(xa, 0);
+   }
+   d->free(xa);
    /* Close immediately, including when the endpoint watcher is still
     * starting and has no Windows message queue yet. */
    for (i = 0; i < 8; i++)

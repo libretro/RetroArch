@@ -638,76 +638,6 @@ static bool xa_submit(xaudio2_t *handle)
    return true;
 }
 
-static ssize_t xa_write(void *data, const void *s, size_t len)
-{
-   size_t _len           = 0;
-   unsigned bytes        = (unsigned)len;
-   xa_t *xa              = (xa_t*)data;
-   xaudio2_t *handle     = xa->xa;
-   const uint8_t *buffer = (const uint8_t*)s;
-
-   if (xa->flags & XA2_FLAG_NONBLOCK)
-   {
-      size_t avail = xaudio2_write_available(xa->xa);
-
-      if (avail == 0)
-         return 0;
-      if (avail < len)
-      {
-         len   = avail;
-         bytes = (unsigned)avail;
-      }
-   }
-
-   while (bytes)
-   {
-      unsigned need   = (unsigned)MIN(bytes, handle->bufsize - handle->bufptr);
-
-      if (need > 0)
-      {
-         memcpy(handle->buf + handle->write_buffer *
-               handle->bufsize + handle->bufptr,
-               buffer, need);
-         handle->bufptr += need;
-         buffer         += need;
-         _len           += need;
-         bytes          -= need;
-      }
-
-      if (handle->bufptr == handle->bufsize)
-      {
-         /* A period with no completion is a voice that has stopped, not
-          * a device gone: the bytes already staged stay staged and are
-          * submitted on the next write that finds a slot, and this one
-          * returns what it took. A failed submit below is what -1 is
-          * for. */
-         while (retro_atomic_load_acquire_int(&handle->buffers)
-               == MAX_BUFFERS - 1)
-         {
-            int key = retro_eventcount_prepare_wait(&handle->park);
-            if (retro_atomic_load_acquire_int(&handle->buffers)
-                  != MAX_BUFFERS - 1)
-            {
-               retro_eventcount_cancel_wait(&handle->park);
-               break;
-            }
-            if (!retro_eventcount_commit_wait_timeout(&handle->park,
-                     key, (int64_t)XAUDIO_TIMEOUT * 1000))
-               return (ssize_t)_len;
-         }
-
-         if (!xa_submit(handle))
-         {
-            if (len > 0)
-               return -1;
-            return 0;
-         }
-      }
-   }
-
-   return _len;
-}
-
 /* The buffers are one allocation, so the free ones after the head are
  * one span up to the allocation's end: lent there, the frontend's
  * output lands in the buffer XAudio2 plays instead of being copied in.
@@ -745,6 +675,86 @@ static ssize_t xa_write_end(void *data, size_t len)
          return -1;
    }
    return (ssize_t)done;
+}
+
+static ssize_t xa_write(void *data, const void *s, size_t len)
+{
+   size_t _len           = 0;
+   size_t bytes          = len;
+   xa_t *xa              = (xa_t*)data;
+   xaudio2_t *handle     = xa->xa;
+   const uint8_t *buffer = (const uint8_t*)s;
+
+   if (xa->flags & XA2_FLAG_NONBLOCK)
+   {
+      size_t avail = xaudio2_write_available(xa->xa);
+
+      bytes = MIN(bytes, avail);
+   }
+
+   while (bytes)
+   {
+      size_t room = handle->bufsize - handle->bufptr;
+      size_t need = MIN(bytes, room);
+
+      /* Batch a staged copy across adjacent writable voice buffers.
+       * Keep the single-slot path for a full queue so a blocking write
+       * can still fill its staging slot before waiting for a callback. */
+      if (bytes > room && bytes - room >= handle->bufsize)
+      {
+         void *region;
+         size_t span = xa_write_begin(data, bytes, &region);
+         if (span > room)
+         {
+            memcpy(region, buffer, span);
+            if (xa_write_end(data, span) < 0)
+               return -1;
+            buffer += span;
+            _len   += span;
+            bytes  -= span;
+            continue;
+         }
+      }
+
+      if (need > 0)
+      {
+         memcpy(handle->buf + handle->write_buffer *
+               handle->bufsize + handle->bufptr,
+               buffer, need);
+         handle->bufptr += need;
+         buffer         += need;
+         _len           += need;
+         bytes          -= need;
+      }
+
+      if (handle->bufptr == handle->bufsize)
+      {
+         /* A period with no completion is a voice that has stopped, not
+          * a device gone: the bytes already staged stay staged and are
+          * submitted on the next write that finds a slot, and this one
+          * returns what it took. A failed submit below is what -1 is
+          * for. */
+         while (retro_atomic_load_acquire_int(&handle->buffers)
+               == MAX_BUFFERS - 1)
+         {
+            int key = retro_eventcount_prepare_wait(&handle->park);
+            if (retro_atomic_load_acquire_int(&handle->buffers)
+                  != MAX_BUFFERS - 1)
+            {
+               retro_eventcount_cancel_wait(&handle->park);
+               break;
+            }
+            if (!retro_eventcount_commit_wait_timeout(&handle->park,
+                     key, (int64_t)XAUDIO_TIMEOUT * 1000))
+               return (ssize_t)_len;
+         }
+
+         if (!xa_submit(handle))
+            return -1;
+      }
+   }
+
+   return _len;
 }
 
 static bool xa_stop(void *data)
