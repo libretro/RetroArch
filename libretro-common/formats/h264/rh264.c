@@ -11516,35 +11516,45 @@ static int rh264_separate_picture_matches(const rh264_video *v)
    return 1;
 }
 
+static size_t rh264_read_plane_route(const uint8_t *head, size_t size,
+      unsigned *pps_id, unsigned *plane)
+{
+   rh264_bits bits;
+   rh264_bits_init(&bits, head, size);
+   rh264_ue(&bits);
+   rh264_ue(&bits);
+   *pps_id = rh264_ue(&bits);
+   *plane = rh264_un(&bits, 2);
+   return bits.bitpos;
+}
+
 /* Each colour plane has its own slices, prediction history and references.
  * Borrow the slice NAL through dispatch. Each worker owns any queued RBSP.
  * A completed access unit publishes the three full-resolution luma views. */
 static int rh264_decode_separate(rh264_video *v, const uint8_t *nal,
       size_t nl, int *got_pic)
 {
-   rh264_bits bits;
-   const uint8_t *head;
-   size_t size;
+   const uint8_t *head = nal + 1;
+   size_t size = nl - 1 < 32 ? nl - 1 : 32;
    unsigned plane, pps_id;
    rh264_video *component;
    int shown = 0, rc;
-   /* An escape byte needs two preceding zero bytes. Most routing fields
-    * fit entirely in those first two bytes of the packet. */
-   head = nal + 1;
-   size = nl - 1 < 2 ? nl - 1 : 2;
-   for (;;)
+   size_t used = rh264_read_plane_route(head, size, &pps_id, &plane);
+   if (used > 16)
    {
-      rh264_bits_init(&bits, head, size);
-      rh264_ue(&bits);
-      rh264_ue(&bits);
-      pps_id = rh264_ue(&bits);
-      plane = rh264_un(&bits, 2);
-      if (bits.bitpos <= size * 8 || size != 2 || nl <= 3)
-         break;
-      head = rh264_read_rbsp(v, nal + 1, nl - 1 < 32 ? nl - 1 : 32, &size);
-      if (!head) return -1;
+      /* Check only the bytes read, plus the lookahead needed to confirm
+       * a prevention byte at the end of the route. */
+      size_t bytes = (used + 7) / 8;
+      size_t limit = bytes < size ? bytes + 1 : size;
+      size_t escape = rh264_next_escape(head, limit, 2);
+      if (escape < limit)
+      {
+         head = rh264_unescape_rbsp(v, head, size, escape, &size);
+         if (!head) return -1;
+         used = rh264_read_plane_route(head, size, &pps_id, &plane);
+      }
    }
-   if (plane > 2 || bits.bitpos > size * 8 || pps_id > 255 ||
+   if (plane > 2 || used > size * 8 || pps_id > 255 ||
        !v->plane_pps || !v->plane_pps[pps_id])
       return -1;
    v->plane_seen |= 1u << plane;
