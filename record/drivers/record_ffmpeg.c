@@ -1894,18 +1894,15 @@ static void ffmpeg_fill_audio_gap(ffmpeg_t *handle)
    retro_eventcount_notify(&handle->data);
 }
 
-/* Packs the frame's rows into the video ring: one reservation and one
- * publish for every row the contiguous span holds, the rest through
- * the ring's own split copy. On the mirrored ring the span is the
- * whole frame, so a frame is one publish. */
+/* Pack whole rows in contiguous spans. Only a row straddling the
+ * physical end of a plain ring needs the split copy. */
 static void ffmpeg_video_fifo_write(ffmpeg_t *handle,
       const uint8_t *src, ptrdiff_t src_pitch,
       unsigned rows, size_t row_bytes)
 {
    void    *dst;
-   unsigned y;
    size_t   span;
-   unsigned direct;
+   size_t   direct;
 
    if (!rows || !row_bytes)
       return;
@@ -1918,27 +1915,28 @@ static void ffmpeg_video_fifo_write(ffmpeg_t *handle,
       return;
    }
 
-   span   = retro_spsc_write_begin(&handle->video_fifo, &dst);
-   direct = (unsigned)(span / row_bytes);
-   if (direct > rows)
-      direct = rows;
-   if (direct)
+   while (rows)
    {
-      uint8_t *d = (uint8_t*)dst;
+      unsigned y;
+      uint8_t *d;
+      span   = retro_spsc_write_begin(&handle->video_fifo, &dst);
+      direct = span / row_bytes;
+      if (direct > rows)
+         direct = rows;
+      d      = (uint8_t*)dst;
       for (y = 0; y < direct; y++, d += row_bytes)
       {
          memcpy(d, src, row_bytes);
-         if (y + 1 < rows)
+         if (--rows)
             src += src_pitch;
       }
-   }
-   retro_spsc_write_end(&handle->video_fifo, (size_t)direct * row_bytes);
-
-   for (y = direct; y < rows; y++)
-   {
-      retro_spsc_write(&handle->video_fifo, src, row_bytes);
-      if (y + 1 < rows)
-         src += src_pitch;
+      retro_spsc_write_end(&handle->video_fifo, direct * row_bytes);
+      if (rows && span != direct * row_bytes)
+      {
+         retro_spsc_write(&handle->video_fifo, src, row_bytes);
+         if (--rows)
+            src += src_pitch;
+      }
    }
 }
 

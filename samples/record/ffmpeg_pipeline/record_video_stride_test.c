@@ -6,12 +6,13 @@
 int record_video_stride_test_run(void)
 {
    unsigned mirrored, negative, padded, rows, offset;
+   static const unsigned tail_bytes[] = {0, 1, 19, 12};
    unsigned cases = 0;
    for (mirrored = 0; mirrored < 2; mirrored++)
       for (negative = 0; negative < 2; negative++)
          for (padded = 0; padded < 2; padded++)
             for (rows = 1; rows <= 4; rows += 3)
-               for (offset = 0; offset < 3; offset++)
+               for (offset = 0; offset < sizeof(tail_bytes) / sizeof(tail_bytes[0]); offset++)
                {
                   ffmpeg_t *ff = (ffmpeg_t*)calloc(1, sizeof(*ff));
                   uint8_t input[64], original[64], expected[48], actual[48];
@@ -25,7 +26,7 @@ int record_video_stride_test_run(void)
                   ok = mirrored ? retro_spsc_init_mirrored(&ff->video_fifo, 64)
                      : retro_spsc_init(&ff->video_fifo, 64);
                   if (!ok) { free(ff); return 1; }
-                  advance = offset == 0 ? 0 : ff->video_fifo.capacity - (offset == 1 ? 1 : 19);
+                  advance = offset == 0 ? 0 : ff->video_fifo.capacity - tail_bytes[offset];
                   padding = (uint8_t*)calloc(ff->video_fifo.capacity, 1);
                   if (!padding) { retro_spsc_free(&ff->video_fifo); free(ff); return 1; }
                   retro_spsc_write(&ff->video_fifo, padding, advance);
