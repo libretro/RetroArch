@@ -78,7 +78,17 @@
 static unsigned long allocs;
 void *__real_malloc(size_t n);
 void *__real_calloc(size_t n, size_t m);
-void *__wrap_malloc(size_t n) { allocs++; return __real_malloc(n); }
+static bool fail_row_alloc;
+void *__wrap_malloc(size_t n)
+{
+   allocs++;
+   if (fail_row_alloc)
+   {
+      fail_row_alloc = false;
+      return NULL;
+   }
+   return __real_malloc(n);
+}
 void *__wrap_calloc(size_t n, size_t m) { allocs++; return __real_calloc(n, m); }
 #endif
 
@@ -805,6 +815,13 @@ static uint8_t *rows_row(void *user, unsigned y)
       c->bad = 1;
       return NULL;
    }
+#ifdef RJPEG_TEST_COUNT_ALLOCS
+   if (c->mode == 3 && y == 1)
+   {
+      fail_row_alloc = true;
+      return NULL;
+   }
+#endif
    if (c->mode == 1 || (c->mode == 2 && (y & 1)))
       return NULL;
    return c->dst[y];
@@ -901,6 +918,28 @@ static void test_rows_match_image(void)
             check(ok && !c.bad && c.next == h && rw == w && rh == h
                   && !memcmp(c.img, want, (size_t)4 * w * h), msg);
 
+#ifdef RJPEG_TEST_COUNT_ALLOCS
+            if (!pass && !f && !rgba && !mode)
+            {
+               /* A caller-only decode left no fallback allocation. Fail
+                * the first missing row, then retry with mixed ownership. */
+               c.mode = 3;
+               c.next = 0;
+               ok = rjpeg_decode_rows(r, files[f].jpg, files[f].len,
+                     false, &rows, &rw, &rh);
+               check(!ok && !fail_row_alloc && c.next == 1 && !c.bad,
+                     "no completion callback for failed scratch allocation");
+               fail_row_alloc = false;
+               c.mode = 2;
+               c.next = 0;
+               n_before = allocs;
+               ok = rjpeg_decode_rows(r, files[f].jpg, files[f].len,
+                     false, &rows, &rw, &rh);
+               check(ok && !c.bad && c.next == h && allocs == n_before + 1
+                     && !memcmp(c.img, want, (size_t)4 * w * h),
+                     "retry allocates just one reusable fallback row");
+            }
+#endif
             /* Refused: nothing written, the decoder still good */
             if (pass == 0 && mode == 0)
             {
@@ -1051,6 +1090,19 @@ static void test_set_rows(void)
                rows.done = rows_done;
                rows.user = &c;
 
+#ifdef RJPEG_TEST_COUNT_ALLOCS
+               if (!refuse && h > 1)
+               {
+                  c.mode = 3;
+                  ret = set_rows_decode(files[f].jpg, files[f].len, rgba != 0,
+                        chunks[k], &rows, &got, &rw, &rh);
+                  check(ret == IMAGE_PROCESS_ERROR && !got && !fail_row_alloc
+                        && !c.bad && c.next == 1, "failed row is not replayed");
+                  fail_row_alloc = false;
+                  c.next = 0;
+                  c.mode = 2;
+               }
+#endif
                ret = set_rows_decode(files[f].jpg, files[f].len, rgba != 0,
                      chunks[k], &rows, &got, &rw, &rh);
                sprintf(msg, "%s, %s, %s, set_rows%s", files[f].name,

@@ -4707,10 +4707,11 @@ static int rjpeg_resample_setup(rjpeg_jpeg *j, rjpeg_resample *res)
  * BEFORE the resample loop advances ystep, which is why they are
  * computed up front.  Grayscale replicates Y into all three channels.
  * The alpha byte is always 0xFF. */
-static void rjpeg_output_rows(rjpeg_jpeg *z, rjpeg_resample *res,
+static bool rjpeg_output_rows(rjpeg_jpeg *z, rjpeg_resample *res,
       uint8_t *output, unsigned *cur_row, unsigned stop_row,
-      bool supports_rgba, const struct rjpeg_rows *rows, uint8_t *row_buf)
+      bool supports_rgba, rjpeg_t *rjpeg)
 {
+   const struct rjpeg_rows *rows = rjpeg->rows;
    uint8_t *coutput[4];
    int decode_n = z->img_n;
 
@@ -4745,7 +4746,24 @@ static void rjpeg_output_rows(rjpeg_jpeg *z, rjpeg_resample *res,
       {
          out = rows->row ? rows->row(rows->user, jj) : NULL;
          if (!out)
-            out = row_buf;
+         {
+            /* The caller can supply some rows or all of them. Only
+             * reserve a reusable fallback on the first missing row. */
+            size_t need = (size_t)4 * z->img_x;
+            if (rjpeg->row_buf_size < need)
+            {
+               uint8_t *buf = (uint8_t*)malloc(need);
+               if (!buf)
+               {
+                  rjpeg->rows_ok = false;
+                  return false;
+               }
+               free(rjpeg->row_buf);
+               rjpeg->row_buf      = buf;
+               rjpeg->row_buf_size = need;
+            }
+            out = rjpeg->row_buf;
+         }
       }
       else
          out = output + (size_t)4 * z->img_x * jj;
@@ -4945,6 +4963,7 @@ static void rjpeg_output_rows(rjpeg_jpeg *z, rjpeg_resample *res,
 
       (*cur_row)++;
    }
+   return true;
 }
 
 /* Revert ring-sized baseline planes to full size.  Called before any
@@ -5007,13 +5026,11 @@ static int rjpeg_plane_ring_undo(rjpeg_jpeg *z)
    return 1;
 }
 
-/* The rows are about to begin: their size() is asked once, and the
- * row the caller may leave to rjpeg is made.  A size declined under
- * rjpeg_set_rows drops the rows, and the image is made instead. */
+/* Ask size once. A declined size under rjpeg_set_rows selects
+ * whole-image output instead. */
 static bool rjpeg_rows_begin(rjpeg_t *rjpeg, const rjpeg_jpeg *j)
 {
    const struct rjpeg_rows *rows = rjpeg->rows;
-   size_t need;
 
    if (!rows)
       return true;
@@ -5028,16 +5045,6 @@ static bool rjpeg_rows_begin(rjpeg_t *rjpeg, const rjpeg_jpeg *j)
       rjpeg->rows      = NULL;
       rjpeg->rows_soft = false;
       return true;
-   }
-   need = (size_t)4 * j->img_x;
-   if (rjpeg->row_buf_size < need)
-   {
-      uint8_t *buf = (uint8_t*)malloc(need);
-      if (!buf)
-         return false;
-      free(rjpeg->row_buf);
-      rjpeg->row_buf      = buf;
-      rjpeg->row_buf_size = need;
    }
    rjpeg->rows_ok = true;
    return true;
@@ -5447,9 +5454,13 @@ bool rjpeg_iterate_image(rjpeg_t *rjpeg)
                max_row = 0;
             if (max_row > j->img_y)
                max_row = j->img_y;
-            rjpeg_output_rows(rjpeg->iter_j, rjpeg->iter_res, rjpeg->iter_output,
+            if (!rjpeg_output_rows(rjpeg->iter_j, rjpeg->iter_res, rjpeg->iter_output,
                   &rjpeg->iter_out_row, max_row, rjpeg->supports_rgba,
-                  rjpeg->rows, rjpeg->row_buf);
+                  rjpeg))
+            {
+               rjpeg->iter_state = RJPEG_ITER_ERROR;
+               return false;
+            }
          }
 
          if (rjpeg->iter_mcu_row >= j->img_mcu_y)
@@ -5645,9 +5656,13 @@ bool rjpeg_iterate_image(rjpeg_t *rjpeg)
                max_row = (unsigned)(m - 1) * j->img_v_max * 8;
             if (max_row > j->img_y)
                max_row = j->img_y;
-            rjpeg_output_rows(j, rjpeg->iter_res, rjpeg->iter_output,
+            if (!rjpeg_output_rows(j, rjpeg->iter_res, rjpeg->iter_output,
                   &rjpeg->iter_out_row, max_row, rjpeg->supports_rgba,
-                  rjpeg->rows, rjpeg->row_buf);
+                  rjpeg))
+            {
+               rjpeg->iter_state = RJPEG_ITER_ERROR;
+               return false;
+            }
             if (m < j->img_mcu_y)
                return true; /* yield after each MCU row */
          }
@@ -5671,6 +5686,11 @@ int rjpeg_process_image(rjpeg_t *rjpeg, void **buf_data,
       bool supports_rgba)
 {
    if (!rjpeg)
+      return IMAGE_PROCESS_ERROR;
+
+   /* A row sink may already have consumed part of the image. Never
+    * replay those rows through the synchronous fallback on failure. */
+   if (rjpeg->rows && rjpeg->rows_sized && !rjpeg->rows_ok)
       return IMAGE_PROCESS_ERROR;
 
    /* Latch for the kernel callsites below. */
@@ -5877,9 +5897,14 @@ int rjpeg_process_image(rjpeg_t *rjpeg, void **buf_data,
        * 8 rows at ~6 us/row (1080p) ~ 50 us per call - well within any
        * frame budget while cutting the call count from ~1080 to ~135
        * for 1080p images. */
-      rjpeg_output_rows(z, proc->res_comp, proc->output,
+      if (!rjpeg_output_rows(z, proc->res_comp, proc->output,
             &proc->cur_row, proc->cur_row + RJPEG_ROWS_PER_CALL,
-            rjpeg->supports_rgba, rjpeg->rows, rjpeg->row_buf);
+            rjpeg->supports_rgba, rjpeg))
+      {
+         rjpeg_process_free(proc);
+         rjpeg->process = NULL;
+         return IMAGE_PROCESS_ERROR;
+      }
 
       if (proc->cur_row < z->img_y)
          return IMAGE_PROCESS_NEXT;
@@ -6090,7 +6115,7 @@ static void rjpeg_keep_arena(rjpeg_jpeg *j)
 }
 
 static bool rjpeg_rows_run(rjpeg_t *rjpeg, rjpeg_jpeg *j,
-      const struct rjpeg_rows *rows, unsigned *width, unsigned *height)
+      unsigned *width, unsigned *height)
 {
    /* The header, and with it the size */
    rjpeg_iterate_image(rjpeg);
@@ -6116,9 +6141,8 @@ static bool rjpeg_rows_run(rjpeg_t *rjpeg, rjpeg_jpeg *j,
    if (!rjpeg_resample_setup(j, rjpeg->iter_res))
       return false;
    rjpeg->iter_out_row = 0;
-   rjpeg_output_rows(j, rjpeg->iter_res, NULL, &rjpeg->iter_out_row,
-         j->img_y, rjpeg->supports_rgba, rows, rjpeg->row_buf);
-   return true;
+   return rjpeg_output_rows(j, rjpeg->iter_res, NULL, &rjpeg->iter_out_row,
+         j->img_y, rjpeg->supports_rgba, rjpeg);
 }
 
 bool rjpeg_decode_rows(rjpeg_t *rjpeg, const uint8_t *data, size_t len,
@@ -6165,7 +6189,7 @@ bool rjpeg_decode_rows(rjpeg_t *rjpeg, const uint8_t *data, size_t len,
    rjpeg->iter_finish_comp = 0;
    rjpeg->iter_finish_row  = 0;
 
-   ok = rjpeg_rows_run(rjpeg, j, rows, &w, &h);
+   ok = rjpeg_rows_run(rjpeg, j, &w, &h);
 
    rjpeg_keep_arena(j);
    rjpeg->iter_j       = NULL;
