@@ -391,6 +391,13 @@ int main(void)
       puts("FAIL: expected the complete float input across multiple s16 spans");
       failures++;
    }
+   compare_case("inline, resampled float input to short s16 spans",
+         false, 32000, 1012, false);
+   if (captured_bytes <= sizeof(source_i) || end_calls < 2)
+   {
+      puts("FAIL: expected upsampled output across multiple s16 spans");
+      failures++;
+   }
    core_float = false;
    compare_case("inline, short spans",              true,  32000, 64, true);
 

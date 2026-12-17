@@ -5864,9 +5864,11 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
           * can say what its clock makes of each frame, so the span is
           * filled to within one frame's output; the bound otherwise */
          fits = 0;
-         if (dev_float && bypass)
+         if (bypass)
             fits = cap < rest ? cap : rest;
-         else if (dev_float && rest)
+         else if (!dev_float && cap >= needed)
+            fits = rest;
+         else if (rest)
          {
             if (audio_st->resampler && audio_st->resampler->fit
                   && audio_st->resampler_data)
@@ -5878,20 +5880,17 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
                fits = rest;
          }
 
-         if (!dev_float && rest && !carry && (span >= needed || bypass))
+         if (!dev_float && fits)
          {
-            /* With the resampler bypassed, each frame fits one device
-             * frame, even when the lend covers only part of the block. */
-            size_t in_now = bypass && span < rest ? span : rest;
             const float *mix = own;
             out = audio_driver_flush_produce(audio_st, &src_data, in_all,
-                  s16_in, in_done, in_now, own, bypass, aflags, &sanitized,
+                  s16_in, in_done, fits, own, bypass, aflags, &sanitized,
                   &mix);
             /* finish only reads a view: see the produce */
             audio_driver_flush_finish(audio_st, (float*)mix, out, sanitized,
                   aflags);
             convert_float_to_s16((int16_t*)lend, mix, out * 2);
-            in_done += in_now;
+            in_done += fits;
             filled  = out;
          }
          else if (fits)
