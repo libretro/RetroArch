@@ -1510,14 +1510,14 @@ void gfx_widgets_iterate_main(void)
 }
 #endif
 
-static void gfx_widgets_draw_info_text(gfx_widget_font_data_t *font,
+static void gfx_widgets_draw_text_len(gfx_widget_font_data_t *font,
       const char *text, size_t len, float x, float y, unsigned dims,
-      bool draw_outside)
+      uint32_t color, enum text_alignment align, bool draw_outside)
 {
    if (!len)
       return;
    gfx_display_draw_text_len(font->font, text, len, x, y, dims,
-         TEXT_COLOR_INFO, TEXT_ALIGN_LEFT, 1.0f, false, 0.0f, draw_outside);
+         color, align, 1.0f, false, 0.0f, draw_outside);
    font->usage_count++;
 }
 
@@ -1589,13 +1589,13 @@ static int gfx_widgets_draw_indicator(
             NULL
       );
 
-      gfx_widgets_draw_info_text(&p_dispwidget->gfx_widget_fonts.regular,
+      gfx_widgets_draw_text_len(&p_dispwidget->gfx_widget_fonts.regular,
             txt, len,
             top_right_x_advance - width
             + p_dispwidget->simple_widget_padding,
             y + (height / 2.0f) +
             p_dispwidget->gfx_widget_fonts.regular.line_centre_offset,
-            video_dims, false);
+            video_dims, TEXT_COLOR_INFO, TEXT_ALIGN_LEFT, false);
    }
 
    return width;
@@ -1651,21 +1651,26 @@ static void gfx_widgets_draw_task_msg(
    bool finished = (msg->flags & DISPWIDG_FLAG_TASK_FINISHED) != 0;
    unsigned progress = (unsigned)msg->task_progress;
    bool show_progress = !finished && progress < ARRAY_SIZE(percentages);
+   size_t label_len = 0;
 
    if (show_progress)
+   {
       label = percentages[progress];
+      label_len = progress < 10 ? 2 : progress < 100 ? 3 : 4;
+   }
    else if (finished && (msg->flags & DISPWIDG_FLAG_TASK_ERROR))
+   {
       label = msg_hash_to_str(MSG_ERROR);
+      label_len = strlen(label);
+   }
 
    if (msg_alternative)
       rect_width = video_width;
    else
    {
-      size_t len = show_progress ? (progress < 10 ? 2 : progress < 100 ? 3 : 4)
-            : (label ? strlen(label) : 0);
       rect_width = p_dispwidget->simple_widget_padding + msg->width
             + p_dispwidget->msg_queue_icon_size_x / 2
-            + (unsigned)(p_dispwidget->gfx_widget_fonts.msg_queue.glyph_width * len);
+            + (unsigned)(p_dispwidget->gfx_widget_fonts.msg_queue.glyph_width * label_len);
    }
    text_color             = COLOR_TEXT_ALPHA(TEXT_COLOR_INFO, (unsigned)(msg->alpha * 255.0f));
 
@@ -1805,8 +1810,8 @@ static void gfx_widgets_draw_task_msg(
             video_dims,
             rect_x, rect_y, VIDEO_SCALE_PACK(rect_width, rect_height));
 
-      gfx_widgets_draw_text(&p_dispwidget->gfx_widget_fonts.msg_queue,
-            msg->msg_new,
+      gfx_widgets_draw_text_len(&p_dispwidget->gfx_widget_fonts.msg_queue,
+            msg->msg_new, msg->msg_len,
             p_dispwidget->msg_queue_task_text_start_x,
             text_y_base - msg_queue_height / 2.0f + msg->msg_transition_animation,
             video_dims,
@@ -1815,8 +1820,9 @@ static void gfx_widgets_draw_task_msg(
             true);
    }
 
-   gfx_widgets_draw_text(&p_dispwidget->gfx_widget_fonts.msg_queue,
-         msg->msg,
+   /* During a slide msg_len already belongs to the incoming title. */
+   gfx_widgets_draw_text_len(&p_dispwidget->gfx_widget_fonts.msg_queue,
+         msg->msg, draw_msg_new ? strlen(msg->msg) : msg->msg_len,
          p_dispwidget->msg_queue_task_text_start_x,
          text_y_base + msg->msg_transition_animation,
          video_dims,
@@ -1836,8 +1842,8 @@ static void gfx_widgets_draw_task_msg(
    if (label)
    {
       text_color = COLOR_TEXT_ALPHA(TEXT_COLOR_INFO, (unsigned)(msg->alpha * 128));
-      gfx_widgets_draw_text(&p_dispwidget->gfx_widget_fonts.msg_queue,
-         label,
+      gfx_widgets_draw_text_len(&p_dispwidget->gfx_widget_fonts.msg_queue,
+         label, label_len,
          rect_x + rect_width - (msg_alternative
                ? p_dispwidget->gfx_widget_fonts.msg_queue.glyph_width * 3
                : p_dispwidget->gfx_widget_fonts.msg_queue.glyph_width),
@@ -2280,12 +2286,12 @@ static void gfx_widgets_frame_state(void *data)
             NULL
             );
 
-      gfx_widgets_draw_info_text(&p_dispwidget->gfx_widget_fonts.regular,
+      gfx_widgets_draw_text_len(&p_dispwidget->gfx_widget_fonts.regular,
             txt, txt_len,
             status_txt_x,
             p_dispwidget->simple_widget_height / 2.0f
             + p_dispwidget->gfx_widget_fonts.regular.line_centre_offset,
-            video_info->dims, true);
+            video_info->dims, TEXT_COLOR_INFO, TEXT_ALIGN_LEFT, true);
    }
 
    /* Indicators */

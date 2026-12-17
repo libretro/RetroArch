@@ -45,6 +45,7 @@ static char            s_settings[1 << 18];
 /* Filled by the recording draw_text stub in stubs_retroarch.c. */
 extern void  text_record_reset(void);
 extern int   text_record_count(void);
+extern unsigned measured_draws;
 extern const char *text_record_text(int i);
 extern float text_record_y(int i);
 extern float text_record_x(int i);
@@ -508,6 +509,8 @@ static void test_progress_labels(bool alternative)
          text_record_reset();
          pump(1);
          CHECK(y_of(title) >= 0, "progress title drawn");
+         CHECK(measured_draws == (unsigned)text_record_count(),
+               "task titles and percentages supply byte lengths");
          if (i < 0 || i > 100)
             CHECK(text_record_count() == 1, "unknown progress hides percentage");
          else

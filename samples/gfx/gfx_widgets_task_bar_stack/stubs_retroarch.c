@@ -187,7 +187,8 @@ static float s_rec_x[TEXT_RECORD_MAX];
 static float s_rec_y[TEXT_RECORD_MAX];
 static int   s_rec_count;
 
-void text_record_reset(void) { s_rec_count = 0; }
+unsigned measured_draws;
+void text_record_reset(void) { s_rec_count = 0; measured_draws = 0; }
 int  text_record_count(void) { return s_rec_count; }
 const char *text_record_text(int i) { return s_rec_text[i]; }
 float text_record_x(int i) { return s_rec_x[i]; }
@@ -200,6 +201,7 @@ void gfx_display_draw_text_len(
       float scale, bool shadows_enable, float shadow_offset,
       bool draw_outside)
 {
+   measured_draws++;
    if (text == paused_label)
       borrowed_pause_draws++;
    if (len != strlen(text))
