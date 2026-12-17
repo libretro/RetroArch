@@ -14430,7 +14430,9 @@ bool audio_compute_buffer_statistics(audio_statistics_t *stats)
 #ifdef HAVE_MENU
 void audio_driver_menu_sample(retro_time_t now)
 {
-   static int16_t samples_buf[1024]       = {0};
+   /* Both sinks borrow silence in chunks of at most 512 frames. The
+    * recorder reads its configured channel count, even in the menu. */
+   static int16_t samples_buf[512 * AUDIO_PIPE_CANON_CHANNELS] = {0};
    settings_t *settings                   = config_get_ptr();
    float slowmotion_ratio                 = settings->floats.slowmotion_ratio;
    video_driver_state_t *video_st         = video_state_get_ptr();

@@ -33,7 +33,15 @@ static size_t   recorded_frames;
 
 static bool test_record(void *data, const struct record_audio_data *audio)
 {
+   const int16_t *samples = (const int16_t*)audio->data;
+   size_t i, count = audio->frames * recording_state_get_ptr()->channels;
    (void)data;
+   for (i = 0; i < count; i++)
+      if (samples[i] != 0)
+      {
+         failures++;
+         return false;
+      }
    recorded_frames += audio->frames;
    return true;
 }
@@ -155,8 +163,8 @@ int main(void)
    audio_driver_publish_runloop();
    record_st->data     = &recorded_frames;
    record_st->driver   = &test_recorder;
-   record_st->channels = 2;
-   record_st->layout   = AUDIO_LAYOUT_STEREO;
+   record_st->channels = 8;
+   record_st->layout   = AUDIO_LAYOUT_7POINT1;
 
    printf("menu silence at display rate behind a callback core:\n");
 
