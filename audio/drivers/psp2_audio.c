@@ -560,5 +560,8 @@ audio_driver_t audio_psp2 = {
    NULL, /* device_clock_ppm */
    NULL, /* thread_grant */
    psp2_audio_write_begin,
-   psp2_audio_write_end
+   psp2_audio_write_end,
+   NULL, /* presentation_position */
+   NULL, /* set_pass_bytes */
+   true  /* lend_complete */
 };

@@ -592,5 +592,8 @@ audio_driver_t audio_ps4 = {
    NULL, /* device_clock_ppm */
    NULL, /* thread_grant */
    ps4_audio_write_begin,
-   ps4_audio_write_end
+   ps4_audio_write_end,
+   NULL, /* presentation_position */
+   NULL, /* set_pass_bytes */
+   true  /* lend_complete */
 };

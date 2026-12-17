@@ -1129,5 +1129,8 @@ audio_driver_t audio_aaudio = {
    NULL, /* device_clock_ppm */
    NULL, /* thread_grant */
    aaudio_write_begin,
-   aaudio_write_end
+   aaudio_write_end,
+   NULL, /* presentation_position */
+   NULL, /* set_pass_bytes */
+   true  /* lend_complete */
 };
