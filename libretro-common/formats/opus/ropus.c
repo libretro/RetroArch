@@ -5352,8 +5352,8 @@ static int ropus_celt_decode(ropus_celt *st,
       int offset = ropus_celt_advance(st->decode_mem, sizeof(*st->decode_mem),
             sizeof(*out_syn[0]), CC, &st->history_pos, N,
             st->postfilter_period_old, st->postfilter_period, f.postfilter_pitch);
-      for (c = 0; c < CC; c++)
-         out_syn[c] = st->decode_mem[c].f + offset;
+      out_syn[0] = st->decode_mem[0].f + offset;
+      out_syn[1] = CC == 2 ? st->decode_mem[1].f + offset : NULL;
    }
 
    /* Partition decoding writes every active bin, including zero-fill
@@ -7389,8 +7389,8 @@ static int ropus_celt_decode_q(ropus_celt_q *st,
       int offset = ropus_celt_advance(st->decode_mem, sizeof(*st->decode_mem),
             sizeof(*out_syn[0]), CC, &st->history_pos, N,
             st->postfilter_period_old, st->postfilter_period, f.postfilter_pitch);
-      for (c = 0; c < CC; c++)
-         out_syn[c] = st->decode_mem[c].q + offset;
+      out_syn[0] = st->decode_mem[0].q + offset;
+      out_syn[1] = CC == 2 ? st->decode_mem[1].q + offset : NULL;
    }
 
    /* Partition decoding writes every active bin, including zero-fill
@@ -10614,6 +10614,7 @@ int ropus_decode_s16(ropus_t *o, const void *pkt, size_t len,
    const uint8_t *d = (const uint8_t *)pkt;
    int32_t left = (int32_t)len;
    int mode, bw, nfp, fr, s, total = 0;
+   pk.sizes[0] = 0;
    if (!ropus_select_format(o, ROPUS_FMT_S16))
       return ROPUS_ERR_FMT;
 
@@ -10698,6 +10699,7 @@ int ropus_decode_f32(ropus_t *o, const void *pkt, size_t len,
    const uint8_t *d = (const uint8_t *)pkt;
    int32_t left = (int32_t)len;
    int mode, bw, nfp, fr, s, total = 0;
+   pk.sizes[0] = 0;
    if (!ropus_select_format(o, ROPUS_FMT_F32))
       return ROPUS_ERR_FMT;
 
