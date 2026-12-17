@@ -32,14 +32,14 @@
  * DC transforms; dequantisation with correct chroma-QP derivation; the
  * in-loop deblocking filter; and picture order count types 0, 1 and 2
  * with display-order output.  Reconstruction supports monochrome, 4:2:0, 4:2:2 and
- * jointly coded 4:4:4 at matching luma and chroma depths of 8 to 14 bits,
+ * 4:4:4 with joint or separate colour planes at matching depths of 8 to 14 bits,
  * including lossless transform bypass. Monochrome output provides neutral U and V.
  * Progressive CAVLC I_PCM pictures with deblocking disabled also accept unequal
  * component depths. Their smaller samples are left-shifted without precision
  * loss to the larger depth reported by rh264_video_bit_depth.
  *
  * Out-of-scope streams are refused at the parameter-set or slice level
- * rather than decoded wrongly: separate-colour-plane 4:4:4; SP/SI switching slices; FMO/ASO and
+ * rather than decoded wrongly: SP/SI switching slices; FMO/ASO and
  * redundant pictures; field-coded B and CABAC pictures and field-coded
  * macroblock pairs (frame-coded MBAFF pairs decode; field pictures
  * decode for CAVLC I/P).

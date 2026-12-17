@@ -493,8 +493,49 @@ static void state_case(const char *name, const char *src, int frames,
    clip_close(&c);
 }
 
+/* JM 19.0, High 4:4:4 Predictive, SeparateColourPlane=1. Each plane
+ * of this 16x16 IDR has a distinct constant value in the JM reconstruction. */
+static int separate_plane_idr(void)
+{
+   static const uint8_t stream[] = {
+      0x00, 0x00, 0x00, 0x01, 0x67, 0xf4, 0x00, 0x28, 0x93, 0x9c,
+      0xcf, 0x20, 0x00, 0x00, 0x00, 0x01, 0x68, 0xe9, 0x4a, 0x38,
+      0xb0, 0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x81, 0x00, 0x9f,
+      0xfc, 0xfc, 0x9e, 0x05, 0x1a, 0xa4, 0xc0, 0x00, 0x00, 0x00,
+      0x01, 0x65, 0x88, 0xa1, 0x00, 0x9f, 0xfc, 0xfc, 0x9e, 0x03,
+      0x42, 0xc0, 0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0xc1, 0x00,
+      0x9f, 0xfc, 0xfc, 0x9e, 0x05, 0x1a, 0x51, 0x40
+   };
+   static const uint8_t value[3] = {64, 112, 192};
+   const uint8_t *plane[3];
+   int stride[3], k, x, y, w, h, ok = 0;
+   void *owner = NULL;
+   rh264_video *v = rh264_video_open();
+   if (!v || rh264_video_decode(v, stream, sizeof(stream)) != 1)
+      goto done;
+   owner = rh264_video_retain_planes(v);
+   if (!owner) goto done;
+   for (k = 0; k < 3; k++)
+   {
+      plane[k] = rh264_video_plane(v, k, &stride[k], &w, &h);
+      if (!plane[k] || w != 16 || h != 16) goto done;
+   }
+   rh264_video_close(v);
+   v = NULL;
+   for (k = 0; k < 3; k++)
+      for (y = 0; y < 16; y++)
+         for (x = 0; x < 16; x++)
+            if (plane[k][y * stride[k] + x] != value[k]) goto done;
+   ok = 1;
+done:
+   rh264_video_release_planes(owner);
+   rh264_video_close(v);
+   return ok;
+}
+
 int main(void)
 {
+   check("separate colour planes survive decoder close", separate_plane_idr());
    snprintf(dir, sizeof(dir), "/tmp/rh264_state_%ld", (long)getpid());
    if (run("mkdir -p '%s'", dir) != 0)
       return 1;
