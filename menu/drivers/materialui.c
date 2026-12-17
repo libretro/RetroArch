@@ -669,6 +669,7 @@ enum materialui_browser_icon
    MUI_BROWSER_GRID,
    MUI_BROWSER_LIST,
    MUI_BROWSER_CHEVRON,
+   MUI_MEDIA_CAPTIONS,
    MUI_MEDIA_REWIND,
    MUI_MEDIA_FORWARD,
    MUI_MEDIA_PREVIOUS,
@@ -2953,7 +2954,20 @@ static void materialui_init_browser_icons(materialui_handle_t *mui)
             float px = (x + 0.5f) / scale;
             float py = (y + 0.5f) / scale;
             float dx, dy, coverage;
-            if (icon >= MUI_MEDIA_REWIND)
+            if (icon == MUI_MEDIA_CAPTIONS)
+            {
+               /* Cut two C-shaped strokes out of a rounded badge. */
+               float u = px - (px < 12.0f ? 8.0f : 16.0f);
+               float v = fabsf(py - 12.0f);
+               float a = MAX(0.0f, fabsf(px - 12.0f) - 8.0f);
+               float b = MAX(0.0f, v - 5.5f);
+               float badge = sqrtf(a*a + b*b) - 2.0f;
+               float side = MAX(fabsf(u + 2.0f) - 1.0f, v - 3.0f);
+               float ends = MAX(fabsf(u) - 3.0f, fabsf(v - 3.0f) - 1.0f);
+               dx = MAX(0.0f, 1.0f + MAX(badge, -MIN(side, ends)));
+               dy = 0.0f;
+            }
+            else if (icon >= MUI_MEDIA_REWIND)
             {
                /* Mirror the transport glyphs here so even drivers without
                 * rotation support use the same antialiased silhouettes. */
@@ -10457,6 +10471,12 @@ static bool materialui_draw_media_button(void *driver, gfx_display_t *disp,
          }
          case MENU_ENUM_LABEL_VALUE_MEDIA_TIP_SETTINGS:
             texture = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_TAB_SETTINGS]);
+            break;
+         case MENU_ENUM_LABEL_VALUE_MEDIA_TIP_SUBTITLES:
+            texture = GFX_SURFACE_HANDLE(mui->textures.browser_icons[MUI_MEDIA_CAPTIONS]);
+            break;
+         case MENU_ENUM_LABEL_VALUE_MEDIA_TIP_SHADERS:
+            texture = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_SHADERS]);
             break;
          case MENU_ENUM_LABEL_VALUE_MEDIA_TIP_PREVIOUS:
          case MENU_ENUM_LABEL_VALUE_MEDIA_TIP_NEXT:
