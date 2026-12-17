@@ -39,8 +39,8 @@ unsigned audio_layout_channels(uint32_t layout)
    unsigned n = 0;
    while (layout)
    {
-      n     += layout & 1u;
-      layout >>= 1;
+      layout &= layout - 1;
+      n++;
    }
    return n;
 }
