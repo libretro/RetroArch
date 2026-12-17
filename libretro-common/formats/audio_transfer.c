@@ -1704,7 +1704,7 @@ static int audio_transfer_dts_read(struct audio_transfer_dts *a,
 }
 #endif
 
-#if defined(HAVE_RAC3) || defined(HAVE_RATRAC3) || defined(HAVE_RATRAC3P)
+#ifdef HAVE_RAC3
 /* Drain pending samples before decoding the next block. With an identity
  * map the decoder output is already the pending block. Otherwise append
  * a separate destination so remapping cannot overwrite unread channels.
@@ -1810,10 +1810,9 @@ static size_t audio_transfer_ac3_end(const struct audio_transfer_ac3 *a)
 /* Decodes the frame at pos, in the mixer's channel shape, into @fdst
  * as floats or else @sdst as s16, and advances pos.  Returns 1 with
  * the frame count in @frames, 0 at the end of the buffer (or the
- * frontier), -1 on a bad frame.  An identity map decodes straight
- * into @fdst; any other map, and the s16 form, go through the
- * decoder's own buffer once, with the map, gain and conversion in
- * one pass on the way out. */
+ * frontier), -1 on a bad frame. Identity maps write directly to
+ * either destination. Other layouts apply mapping, gain and conversion
+ * in one pass over the decoded channels. */
 static int audio_transfer_ac3_next_into(struct audio_transfer_ac3 *a,
       float *fdst, int16_t *sdst, size_t *frames)
 {
@@ -1839,33 +1838,32 @@ static int audio_transfer_ac3_next_into(struct audio_transfer_ac3 *a,
       return 0;
    if (info.channels != a->dec_channels || info.sample_rate != a->rate)
       return -1;
-   dec = (a->identity && fdst) ? fdst : a->raw;
-   got = rac3_decode_frame(a->dec, a->buf + a->pos, info.frame_bytes, dec, &info);
+   dec = a->identity ? fdst : a->raw;
+   if (dec)
+      got = rac3_decode_frame(a->dec, a->buf + a->pos, info.frame_bytes, dec, &info);
+   else
+      got = rac3_decode_frame_s16(a->dec, a->buf + a->pos, info.frame_bytes, sdst, &info);
    if (!got)
       return -1;
-   if (dec != fdst)
+   if (!a->identity)
    {
-      size_t f, i; unsigned c;
-      if (a->identity)
-         /* s16 of an identity map: the conversion alone */
-         for (i = 0; i < got * a->channels; i++)
-            sdst[i] = audio_transfer_unit_to_s16(a->raw[i]);
-      else
-         for (f = 0; f < got; f++)
+      size_t f;
+      unsigned c;
+      for (f = 0; f < got; f++)
+      {
+         const float *in = a->raw + f * a->dec_channels;
+         for (c = 0; c < a->channels; c++)
          {
-            const float *in = a->raw + f * a->dec_channels;
-            for (c = 0; c < a->channels; c++)
-            {
-               float v = in[a->map_a[c]];
-               if (a->map_b[c] >= 0)
-                  v += in[a->map_b[c]];
-               v *= a->map_g[c];
-               if (fdst)
-                  fdst[f * a->channels + c] = v;
-               else
-                  sdst[f * a->channels + c] = audio_transfer_unit_to_s16(v);
-            }
+            float v = in[a->map_a[c]];
+            if (a->map_b[c] >= 0)
+               v += in[a->map_b[c]];
+            v *= a->map_g[c];
+            if (fdst)
+               fdst[f * a->channels + c] = v;
+            else
+               sdst[f * a->channels + c] = audio_transfer_unit_to_s16(v);
          }
+      }
    }
    a->pos += info.frame_bytes;
    *frames = got;
@@ -2063,7 +2061,7 @@ static int audio_transfer_ac3_read(struct audio_transfer_ac3 *a,
  * size) and WAVE files (.at3: format tag 270h, or FFFEh with the
  * ATRAC3plus sub-format). Frames are block_align bytes, 1024 samples a
  * channel for ATRAC3 and 2048 for ATRAC3plus, decoded one at a time
- * into a pending block the reads drain. Encrypted OpenMG is refused.
+ * with partial reads draining decoder-owned planes. Encrypted OpenMG is refused.
  *
  * ATRAC3plus decodes in Sony's order - FL FR FC, then the back pair,
  * the back centre or the side pair, and LFE last - which is put into
@@ -2096,8 +2094,8 @@ struct audio_transfer_atrac
 #ifdef HAVE_RATRAC3P
    ratrac3p_t    *d3p;
 #endif
-   float         *raw;          /* spf * dec_channels */
-   float         *pend;         /* spf * channels */
+   const float   *planes[8];    /* decoder-owned until the next frame */
+   bool           ready, silent;
    size_t         pend_n, pend_off;
    uint64_t       total_frames;
    uint64_t       frame_pos;
@@ -2246,110 +2244,78 @@ static size_t audio_transfer_atrac_end(const struct audio_transfer_atrac *a)
    return end;
 }
 
-/* Decodes the frame at pos into @fdst (floats) or @sdst (s16) in the
- * WAV shape and advances pos: 1 with @frames, 0 at the end of the
- * frames or the frontier */
-static int audio_transfer_atrac_next_into(struct audio_transfer_atrac *a,
-      float *fdst, int16_t *sdst, size_t *frames)
+/* Keep the SIMD interleave for full identity float reads. Otherwise
+ * borrow the synthesis planes and map directly into each caller slice. */
+static bool audio_transfer_atrac_next(struct audio_transfer_atrac *a, float *out)
 {
-   size_t   end = audio_transfer_atrac_end(a), i;
-   float   *dec;
-   unsigned c;
-   int      r = -1;
+   size_t end = audio_transfer_atrac_end(a);
+   const uint8_t *src;
+   int result = -1;
    if (a->pos >= end || a->block_align > end - a->pos)
-      return 0;
-   dec = (a->identity && fdst) ? fdst : a->raw;
+      return false;
+   src = a->buf + a->pos;
 #ifdef HAVE_RATRAC3P
    if (a->plus)
-      r = ratrac3p_decode_float(a->d3p, a->buf + a->pos, a->block_align, dec);
+      result = out ? ratrac3p_decode_float(a->d3p, src, a->block_align, out)
+                   : ratrac3p_decode_planes(a->d3p, src, a->block_align, a->planes);
 #endif
 #ifdef HAVE_RATRAC3
    if (!a->plus)
-      r = ratrac3_decode_float(a->d3, a->buf + a->pos, a->block_align, dec);
+      result = out ? ratrac3_decode_float(a->d3, src, a->block_align, out)
+                   : ratrac3_decode_planes(a->d3, src, a->block_align, a->planes);
 #endif
-   (void)r;   /* a frame that does not parse is silence */
-   if (dec != fdst)
-   {
-      if (a->identity)
-         for (i = 0; i < (size_t)a->spf * a->channels; i++)
-            sdst[i] = audio_transfer_unit_to_s16(a->raw[i]);
-      else
-         for (i = 0; i < a->spf; i++)
-         {
-            const float *in = a->raw + i * a->dec_channels;
-            for (c = 0; c < a->channels; c++)
-            {
-               float v = in[a->map[c]] * a->gain[c];
-               if (fdst)
-                  fdst[i * a->channels + c] = v;
-               else
-                  sdst[i * a->channels + c] = audio_transfer_unit_to_s16(v);
-            }
-         }
-   }
+   a->silent = result < 0;
    a->pos += a->block_align;
-   *frames = a->spf;
-   return 1;
+   a->pend_n = out ? 0 : a->spf;
+   a->pend_off = 0;
+   return true;
 }
 
 static int audio_transfer_atrac_read(struct audio_transfer_atrac *a,
       float *out_f32, int16_t *out_s16, size_t frames, size_t *frames_out)
 {
    size_t produced = 0;
-   if (!a || !a->raw)
+   if (!a || !a->ready)
       return AUDIO_PROCESS_ERROR;
    while (produced < frames)
    {
-      size_t take, i, n;
-      const float *src;
+      size_t take, i;
+      unsigned c;
       if (a->pend_off >= a->pend_n)
       {
-         size_t got = 0;
-         int    r;
-         if (a->ended)
-            break;
-         /* room for a whole frame: straight into the caller's buffer */
-         if (frames - produced >= a->spf)
-         {
-            r = audio_transfer_atrac_next_into(a,
-                  out_f32 ? out_f32 + produced * a->channels : NULL,
-                  out_f32 ? NULL : out_s16 + produced * a->channels, &got);
-            if (r == 1)
-            {
-               a->frame_pos += got;
-               produced     += got;
-               continue;
-            }
-         }
-         else
-         {
-            r = audio_transfer_atrac_next_into(a, a->pend, NULL, &got);
-            if (r == 1)
-            {
-               a->pend_n   = got;
-               a->pend_off = 0;
-            }
-         }
-         if (r == 0)
+         float *out = out_f32 && a->identity && frames - produced >= a->spf
+               ? out_f32 + produced * a->channels : NULL;
+         if (a->ended) break;
+         if (!audio_transfer_atrac_next(a, out))
          {
             if (audio_transfer_atrac_end(a) >= a->data_end)
                a->ended = true;
             break;
          }
+         if (out)
+         {
+            produced += a->spf;
+            a->frame_pos += a->spf;
+            continue;
+         }
       }
       take = a->pend_n - a->pend_off;
-      if (take > frames - produced)
-         take = frames - produced;
-      src = a->pend + a->pend_off * a->channels;
-      n   = take * a->channels;
-      if (out_f32)
-         memcpy(out_f32 + produced * a->channels, src, n * sizeof(float));
-      else
-         for (i = 0; i < n; i++)
-            out_s16[produced * a->channels + i] = audio_transfer_unit_to_s16(src[i]);
-      a->pend_off  += take;
+      if (take > frames - produced) take = frames - produced;
+      for (c = 0; c < a->channels; c++)
+      {
+         const float *src = a->silent ? NULL : a->planes[(unsigned)a->map[c]] + a->pend_off;
+         float gain = a->plus ? a->gain[c] : 1.0f / 32768.0f;
+         for (i = 0; i < take; i++)
+         {
+            size_t index = (produced + i) * a->channels + c;
+            float v = src ? src[i] * gain : 0.0f;
+            if (out_f32) out_f32[index] = v;
+            else out_s16[index] = audio_transfer_unit_to_s16(v);
+         }
+      }
+      a->pend_off += take;
       a->frame_pos += take;
-      produced     += take;
+      produced += take;
    }
    if (frames_out)
       *frames_out = produced;
@@ -2363,7 +2329,6 @@ static int audio_transfer_atrac_read(struct audio_transfer_atrac *a,
 static bool audio_transfer_atrac_seek_to(struct audio_transfer_atrac *a, uint64_t frame)
 {
    uint64_t index = frame / a->spf;
-   size_t   got;
    if (frame >= a->total_frames)
       return false;
 #ifdef HAVE_RATRAC3P
@@ -2379,13 +2344,13 @@ static bool audio_transfer_atrac_seek_to(struct audio_transfer_atrac *a, uint64_
    if (index)
    {
       a->pos = a->data + (size_t)(index - 1) * a->block_align;
-      audio_transfer_atrac_next_into(a, a->pend, NULL, &got);
+      audio_transfer_atrac_next(a, NULL);
+      a->pend_n = 0; /* preroll only, even if the target is not resident */
    }
    a->pos       = a->data + (size_t)index * a->block_align;
    a->frame_pos = index * a->spf;
-   if (audio_transfer_atrac_next_into(a, a->pend, NULL, &got) == 1)
+   if (audio_transfer_atrac_next(a, NULL))
    {
-      a->pend_n    = got;
       a->pend_off  = (size_t)(frame - a->frame_pos);
       a->frame_pos = frame;
    }
@@ -5843,10 +5808,7 @@ bool audio_transfer_start(void *data, enum audio_type_enum type)
          if (!a->plus && !(a->d3 = ratrac3_new(a->dec_channels, a->block_align, a->joint)))
             return false;
 #endif
-         a->raw = audio_transfer_block_alloc(a->spf, a->dec_channels,
-               a->channels, a->identity, &a->pend);
-         if (!a->raw)
-            return false;
+         a->ready = true;
          a->total_frames = (uint64_t)((a->data_end - a->data) / a->block_align) * a->spf;
          a->pos          = a->data;
          a->pend_n       = a->pend_off = 0;
@@ -6250,7 +6212,7 @@ bool audio_transfer_is_valid(void *data, enum audio_type_enum type)
       case AUDIO_TYPE_ATRAC:
       {
          struct audio_transfer_atrac *a = (struct audio_transfer_atrac*)data;
-         return a && a->raw;
+         return a && a->ready;
       }
 #endif
 #ifdef HAVE_RAC3
@@ -6622,7 +6584,7 @@ bool audio_transfer_info(void *data, enum audio_type_enum type,
       case AUDIO_TYPE_ATRAC:
       {
          struct audio_transfer_atrac *a = (struct audio_transfer_atrac*)data;
-         if (!a || !a->raw)
+         if (!a || !a->ready)
             return false;
          if (channels)     *channels     = a->channels;
          if (rate)         *rate         = a->rate;
@@ -9588,7 +9550,7 @@ bool audio_transfer_seek(void *data, enum audio_type_enum type,
       case AUDIO_TYPE_ATRAC:
       {
          struct audio_transfer_atrac *a = (struct audio_transfer_atrac*)data;
-         if (!a || !a->raw)
+         if (!a || !a->ready)
             return false;
          return audio_transfer_atrac_seek_to(a, frame);
       }
@@ -9779,7 +9741,6 @@ void audio_transfer_free(void *data, enum audio_type_enum type)
 #ifdef HAVE_RATRAC3
             ratrac3_free(a->d3);
 #endif
-            free(a->raw);
          }
          break;
       }

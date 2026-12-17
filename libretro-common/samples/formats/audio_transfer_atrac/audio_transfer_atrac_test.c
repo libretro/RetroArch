@@ -230,6 +230,21 @@ static void check_file(struct file *f)
          bad16++;
    CHECK(!bad16);
 
+   /* Switch formats while the first frame is borrowed, then consume
+    * all remaining frames in one call. */
+   CHECK(audio_transfer_seek(ctx, AUDIO_TYPE_ATRAC, 0));
+   CHECK(audio_transfer_read_f32(ctx, AUDIO_TYPE_ATRAC, pcm, 17, &got)
+         == AUDIO_PROCESS_NEXT && got == 17);
+   CHECK(!memcmp(pcm, want, 17 * oc * sizeof(*pcm)));
+   s16[(n - 17) * oc] = 12345;
+   CHECK(audio_transfer_read_s16(ctx, AUDIO_TYPE_ATRAC, s16, n - 17, &got)
+         == AUDIO_PROCESS_NEXT && got == n - 17);
+   CHECK(s16[(n - 17) * oc] == 12345);
+   for (i = 0; i < got * oc; i++)
+      if (s16[i] != to_s16(want[17 * oc + i]))
+         bad16++;
+   CHECK(!bad16);
+
    /* a seek past the first frame: what a playthrough gives from there */
    if (f->nframes > 2)
    {

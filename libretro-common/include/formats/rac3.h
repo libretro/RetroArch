@@ -152,6 +152,10 @@ void rac3_decoder_set_drc(rac3_decoder_t *d, bool on);
 size_t rac3_decode_frame(rac3_decoder_t *d, const uint8_t *src, size_t len,
       float *out, rac3_frame_info_t *info);
 
+/* Same channel order and frame count, written as interleaved S16 PCM. */
+size_t rac3_decode_frame_s16(rac3_decoder_t *d, const uint8_t *src, size_t len,
+      int16_t *out, rac3_frame_info_t *info);
+
 /* ---- the encoder -------------------------------------------------- */
 
 /* A basic AC-3 encoder in the sense of the standard's section 8: the

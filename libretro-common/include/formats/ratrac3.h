@@ -94,6 +94,12 @@ bool ratrac3_load_state(ratrac3_t *d, const void *data, size_t size);
  * is then silence and the history is kept as it was. */
 int ratrac3_decode_s16(ratrac3_t *d, const uint8_t *frame, size_t len,
       int16_t *out);
+/* Borrow one S16-scale float plane per channel until the next decode,
+ * reset, state load or free. Supply one pointer per channel. Returns
+ * samples per channel, or -1 without publishing planes on failure. */
+int ratrac3_decode_planes(ratrac3_t *d, const uint8_t *frame, size_t len,
+      const float **planes);
+
 int ratrac3_decode_float(ratrac3_t *d, const uint8_t *frame, size_t len,
       float *out);
 

@@ -154,6 +154,36 @@ static void one(const char *name, const char *lavfi, unsigned channels)
       CHECK(n == 2000 && snr_db(ours, chunk, n * channels) > 60.0, "%s: the rewind differs from the first read", name);
       free(chunk);
    }
+   /* Fresh decoders start with the same dither history. Compare two
+    * complete S16 frames against the partial-read float fallback. */
+   {
+      void *direct = audio_transfer_new(AUDIO_TYPE_AC3);
+      void *partial = audio_transfer_new(AUDIO_TYPE_AC3);
+      size_t count = 3072 * channels, got = 0, tail = 0;
+      int16_t *dst = (int16_t*)malloc((count + 1) * sizeof(*dst));
+      int16_t *ref16 = (int16_t*)malloc(count * sizeof(*ref16));
+      audio_transfer_set_buffer_ptr(direct, AUDIO_TYPE_AC3, ac3, ac3_len);
+      audio_transfer_set_buffer_ptr(partial, AUDIO_TYPE_AC3, ac3, ac3_len);
+      CHECK(audio_transfer_start(direct, AUDIO_TYPE_AC3)
+            && audio_transfer_start(partial, AUDIO_TYPE_AC3), "%s: S16 start", name);
+      dst[count] = 12345;
+      audio_transfer_read_s16(direct, AUDIO_TYPE_AC3, dst, 3072, &got);
+      CHECK(got == 3072 && dst[count] == 12345, "%s: S16 destination", name);
+      while (tail < 3072)
+      {
+         size_t take = 3072 - tail;
+         if (take > 511) take = 511;
+         audio_transfer_read_s16(partial, AUDIO_TYPE_AC3, ref16 + tail * channels, take, &got);
+         if (!got) break;
+         tail += got;
+      }
+      CHECK(tail == 3072 && !memcmp(dst, ref16, count * sizeof(*dst)),
+            "%s: full and partial S16 differ", name);
+      audio_transfer_free(direct, AUDIO_TYPE_AC3);
+      audio_transfer_free(partial, AUDIO_TYPE_AC3);
+      free(dst);
+      free(ref16);
+   }
    /* s16 is the f32 saturated */
    {
       int16_t *s16 = (int16_t*)calloc(1536 * channels, sizeof(int16_t));

@@ -1451,6 +1451,17 @@ static bool ratrac3_frame(ratrac3_t *d, const uint8_t *frame, size_t len)
    return true;
 }
 
+int ratrac3_decode_planes(ratrac3_t *d, const uint8_t *frame, size_t len,
+      const float **planes)
+{
+   unsigned c;
+   if (!d || !planes || !ratrac3_frame(d, frame, len))
+      return -1;
+   for (c = 0; c < d->channels; c++)
+      planes[c] = d->pcm[c];
+   return RATRAC3_SAMPLES;
+}
+
 int ratrac3_decode_float(ratrac3_t *d, const uint8_t *frame, size_t len,
       float *out)
 {
