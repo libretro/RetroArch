@@ -5002,21 +5002,28 @@ static void pix16_grid_pages(pix16_t *pix, int x0, int y0,
 static int pix16_page_dots(pix16_t *pix, int right_x, int y,
       uint16_t on, uint16_t off)
 {
+   size_t start = 0;
    int n = (int)pix->grid_pages, i, w, x;
+   if (pix->order_open || pix->arcade_open || pix->wiz.open)
+      return 0;
    if (n <= 1)
       return 0;
    if (n > 12)
+   {
+      if (pix->grid_page > 6)
+         start = MIN(pix->grid_page - 6, pix->grid_pages - 12);
       n = 12;
+   }
    w = n * 7 - 2;
    x = right_x - w;
    for (i = 0; i < n; i++)
    {
-      size_t first = (size_t)i * PIX16_GRID_PER_PAGE;
+      size_t first = (start + i) * PIX16_GRID_PER_PAGE;
       if (first < pix->grid_count)
          pix16_hit_add(pix, x + i * 7 - 1, y - 1, 7, 11,
                PIX16_HIT_PAGE, pix->grid_map[first]);
       pix16_fill(pix, x + i * 7, y + 2, 5, 5,
-            ((size_t)i == pix->grid_page) ? on : off);
+            (start + i == pix->grid_page) ? on : off);
    }
    return w + 6;
 }
@@ -12387,6 +12394,52 @@ static bool pix16_fast_scroll(pix16_t *pix, enum menu_action action)
    return true;
 }
 
+static void pix16_select_entry(pix16_t *pix, size_t value)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   pix->gear_focus = pix->power_focus = pix->add_focus = pix->order_focus = pix->opt_back = false;
+   menu_st->selection_ptr = value;
+   menu_st->input_state.ptr = (unsigned)value;
+}
+
+/* Keep the same tile position, clamping on a short final page. */
+static void pix16_grid_step(pix16_t *pix, enum menu_action action)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   size_t per = PIX16_GRID_PER_PAGE, n, pages, page, in, target;
+   if (pix->order_open || pix->arcade_open || pix->wiz.open || pix->game_menu_open)
+      return;
+
+   pix16_grid_build(pix);
+   n = pix->grid_count;
+   if (n > 0)
+   {
+      size_t pos = pix16_grid_pos(pix, menu_st->selection_ptr);
+      pages = (n + per - 1) / per;
+      if (pos < n && !PIX16_BAR_FOCUS(pix))
+      {
+         page = pos / per;
+         in   = pos % per;
+      }
+      else
+      {
+         page = pix->grid_page;
+         in   = 0;
+      }
+      if (action == MENU_ACTION_SCROLL_UP ? page > 0 : page + 1 < pages)
+      {
+         page   = (action == MENU_ACTION_SCROLL_UP) ? page - 1 : page + 1;
+         target = page * per + in;
+         if (target >= n)
+            target = n - 1;
+         pix16_select_entry(pix, pix->grid_map[target]);
+         pix->hit_count = 0;
+         pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+         pix16_sfx_move(action);
+      }
+   }
+}
+
 static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
       size_t i, enum menu_action action)
 {
@@ -12593,38 +12646,9 @@ static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
          return generic_menu_entry_action(userdata, entry, i, MENU_ACTION_NOOP);
       }
 
-      /* L/R: previous / next page of the grid (same spot on the page) */
       if (action == MENU_ACTION_SCROLL_UP || action == MENU_ACTION_SCROLL_DOWN)
       {
-         size_t per = PIX16_GRID_PER_PAGE, n, pages, page, in, target;
-         pix16_grid_build(pix);
-         n = pix->grid_count;
-         if (n > 0 && !pix->arcade_open && !pix->game_menu_open)
-         {
-            size_t pos = pix16_grid_pos(pix, menu_st->selection_ptr);
-            pages = (n + per - 1) / per;
-            if (pos < n && !PIX16_BAR_FOCUS(pix))
-            {
-               page = pos / per;
-               in   = pos % per;
-            }
-            else
-            {
-               page = pix->grid_page;
-               in   = 0;
-            }
-            if (action == MENU_ACTION_SCROLL_UP ? page > 0 : page + 1 < pages)
-            {
-               page   = (action == MENU_ACTION_SCROLL_UP) ? page - 1 : page + 1;
-               target = page * per + in;
-               if (target >= n)
-                  target = n - 1;
-               pix->gear_focus        = false;
-               menu_st->selection_ptr = pix->grid_map[target];
-               pix->flags            |= PIX16_FLAG_FORCE_REDRAW;
-               pix16_sfx_move(action);
-            }
-         }
+         pix16_grid_step(pix, action);
          return generic_menu_entry_action(userdata, entry, i, MENU_ACTION_NOOP);
       }
 
@@ -13208,9 +13232,7 @@ static void pix16_pointer_focus(pix16_t *pix, const pix16_hit_t *hit)
    {
       case PIX16_HIT_ENTRY:
          if (!pix16_selection_buf() || value >= pix16_selection_buf()->size) return;
-         pix->gear_focus = pix->power_focus = pix->add_focus = pix->order_focus = pix->opt_back = false;
-         menu_st->selection_ptr = value;
-         menu_st->input_state.ptr = (unsigned)value;
+         pix16_select_entry(pix, value);
          break;
       case PIX16_HIT_GEAR: case PIX16_HIT_POWER: case PIX16_HIT_ADD: case PIX16_HIT_ORDER:
          pix->gear_focus = hit->kind == PIX16_HIT_GEAR;
@@ -13490,6 +13512,17 @@ static int pix16_pointer_up(void *data, unsigned x, unsigned y, unsigned ptr,
          pix16_boot_press(pix);
       return 0;
    }
+   if (pressed && pix->press_kind == PIX16_HIT_ENTRY
+         && (gesture == MENU_INPUT_GESTURE_SWIPE_LEFT || gesture == MENU_INPUT_GESTURE_SWIPE_RIGHT)
+         && menu_state_get_ptr()->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN
+         && !MENU_ENTRIES_NEEDS_REFRESH(menu_state_get_ptr())
+         && pix16_is_grid_view() && menu_state_get_ptr()->selection_ptr == pix->press_value
+         && pix16_grid_pos(pix, pix->press_value) < pix->grid_count)
+   {
+      pix16_grid_step(pix, gesture == MENU_INPUT_GESTURE_SWIPE_LEFT
+            ? MENU_ACTION_SCROLL_DOWN : MENU_ACTION_SCROLL_UP);
+      return 0;
+   }
    hit = pix16_hit_at(pix, (int)x + pix->view_x, (int)y + pix->view_y);
    if (pressed && (hit ? hit->kind != pix->press_kind || hit->value != pix->press_value
                        : pix->press_kind != PIX16_HIT_NONE))
@@ -13507,7 +13540,10 @@ static int pix16_pointer_up(void *data, unsigned x, unsigned y, unsigned ptr,
          return 0;
       if (hit->kind == PIX16_HIT_PAGE)
       {
-         menu_state_get_ptr()->selection_ptr = hit->value;
+         if (!pix16_selection_buf() || hit->value >= pix16_selection_buf()->size)
+            return 0;
+         pix16_select_entry(pix, hit->value);
+         pix->hit_count = 0;
          pix->flags |= PIX16_FLAG_FORCE_REDRAW;
          return 0;
       }

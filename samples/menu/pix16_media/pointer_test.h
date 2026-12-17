@@ -44,8 +44,66 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
          !menu_st->dialog_st.confirm_cmd && !menu_st->dialog_st.pending_cmd);
    pix->msg[0] = '\0';
    render(menu_st);
-   /* Exercise the modal through the real grid action dispatch. */
    list = pix16_selection_buf();
+   menu_entries_clear(list);
+   for (i = 0; i < PIX16_GRID_PER_PAGE + 2; i++)
+   {
+      char name[32];
+      snprintf(name, sizeof(name), "Grid%02u.lpl", (unsigned)i);
+      menu_entries_append(list, name, "", MENU_ENUM_LABEL_PLAYLIST_COLLECTION_ENTRY,
+            FILE_TYPE_PLAYLIST_COLLECTION, 0, 0, NULL);
+   }
+   menu_st->selection_ptr = 0;
+   pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+   render(menu_st);
+   if (pix->grid_count == PIX16_GRID_PER_PAGE + 2)
+   {
+      pointer->type = MENU_POINTER_TOUCHSCREEN;
+      for (i = 0; i < pix->hit_count; i++)
+         if (pix->hits[i].kind == PIX16_HIT_ENTRY && pix->hits[i].value == pix->grid_map[3])
+            break;
+      CHECK("grid tile accepts touch", i < pix->hit_count);
+      if (i < pix->hit_count)
+      {
+         x = pix->hits[i].rect.x + 5 - pix->view_x;
+         y = pix->hits[i].rect.y + 5 - pix->view_y;
+         pix16_pointer_down(pix, x, y, 0, NULL, NULL, 0);
+         pix16_pointer_up(pix, 0, y, 0, MENU_INPUT_GESTURE_SWIPE_LEFT, NULL, NULL, 0);
+         CHECK("grid swipe clamps to final tile", menu_st->selection_ptr == pix->grid_map[PIX16_GRID_PER_PAGE + 1]
+               && !pix->hit_count);
+      }
+      pointer->type = MENU_POINTER_MOUSE;
+      pix->order_open = true;
+      pix16_order_fill(pix);
+      pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+      render(menu_st);
+      for (i = 0; i < pix->hit_count; i++)
+         if (pix->hits[i].kind == PIX16_HIT_PAGE) break;
+      CHECK("System Order hides grid page targets", i == pix->hit_count);
+      pix->order_open = false;
+      pix->order_focus = true;
+      pix->hit_count = 0;
+      pix16_page_dots(pix, 200, 100, 0, 0);
+      pix16_pointer_down(pix, 189, 103, 0, NULL, NULL, 0);
+      pix16_pointer_up(pix, 189, 103, 0, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+      CHECK("page click clears bar focus and old hits", !PIX16_BAR_FOCUS(pix)
+            && !pix->hit_count && menu_st->selection_ptr == pix->grid_map[0]
+            && menu_st->input_state.ptr == menu_st->selection_ptr);
+   }
+   else CHECK("grid has two pages", false);
+   for (i = pix->grid_count; i < 12 * PIX16_GRID_PER_PAGE + 1; i++)
+      menu_entries_append(list, "Extra.lpl", "", MENU_ENUM_LABEL_PLAYLIST_COLLECTION_ENTRY,
+            FILE_TYPE_PLAYLIST_COLLECTION, 0, 0, NULL);
+   pix16_grid_build(pix);
+   pix->grid_pages = 13;
+   pix->grid_page = 12;
+   pix->hit_count = 0;
+   pix16_page_dots(pix, 200, 100, 0, 0);
+   CHECK("page dots include page 13", pix->hit_count == 12
+         && pix->grid_count == 12 * PIX16_GRID_PER_PAGE + 1
+         && pix->hits[11].value == pix->grid_map[pix->grid_count - 1]);
+   pix->grid_page = pix->grid_pages = pix->hit_count = 0;
+   /* Exercise the modal through the real grid action dispatch. */
    menu_entries_clear(list);
    for (i = 0; i < 2; i++)
       menu_entries_append(list, i ? "Second.lpl" : "First.lpl", "",
