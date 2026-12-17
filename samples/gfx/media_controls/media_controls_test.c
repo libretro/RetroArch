@@ -584,6 +584,8 @@ static void dvd_transport(void)
    CHECK(menu_media_controls_action(m, MENU_ACTION_START, 1003) && m->controls.row_focus);
    CHECK(gfx_media_controls_action(&m->controls, GFX_MEDIA_ACTIVATE, 1004));
    CHECK(f.state.paused);
+   CHECK(gfx_media_controls_action(&m->controls, GFX_MEDIA_NEXT, 1004));
+   CHECK(m->controls.focus == 3); /* DVD menu remains available without seeking. */
    CHECK(menu_media_controls_action(m, MENU_ACTION_START, 1005) && !m->controls.row_focus);
    CHECK(gfx_media_controls_action(&m->controls, GFX_MEDIA_STOP, 1006));
    CHECK(f.dvd_buttons == (1u << RETRO_DEVICE_ID_JOYPAD_Y));
@@ -1131,6 +1133,21 @@ static void file_buttons(void)
    CHECK(gfx_media_controls_update(&controls, &target, 640, 480, 6));
    CHECK(!gfx_media_controls_action(&controls, GFX_MEDIA_NEXT_FILE, 7));
    CHECK(player.advances == 2);
+   /* Skip the missing next file in both directions. */
+   CHECK(gfx_media_controls_action(&controls, GFX_MEDIA_FOCUS, 7));
+   CHECK(controls.focus == 0);
+   CHECK(gfx_media_controls_action(&controls, GFX_MEDIA_PREVIOUS, 7));
+   CHECK(controls.focus == 4);
+   CHECK(gfx_media_controls_action(&controls, GFX_MEDIA_NEXT, 7));
+   CHECK(controls.focus == 0 && player.advances == 2);
+   target.directions = 0;
+   CHECK(gfx_media_controls_update(&controls, &target, 640, 480, 7));
+   CHECK(gfx_media_controls_action(&controls, GFX_MEDIA_NEXT, 7));
+   CHECK(controls.focus == 0); /* Play is the only available control. */
+   target.directions = 2;
+   CHECK(gfx_media_controls_update(&controls, &target, 640, 480, 7));
+   CHECK(gfx_media_controls_action(&controls, GFX_MEDIA_NEXT, 7));
+   CHECK(controls.focus == 5 && player.advances == 2);
    target.directions = 3;
    CHECK(gfx_media_controls_update(&controls, &target, 640, 480, 8));
    button = &controls.layout.buttons[5];
@@ -1911,7 +1928,6 @@ static void subtitle_button(void)
    gfx_media_target_t target;
    fake_player_t player;
    const gfx_media_rect_t *button;
-   unsigned i;
    memset(&c, 0, sizeof(c));
    memset(&target, 0, sizeof(target));
    memset(&player, 0, sizeof(player));
@@ -1925,8 +1941,8 @@ static void subtitle_button(void)
    CHECK(gfx_media_controls_update(&c, &target, 640, 480, 1));
    CHECK(c.layout.button_count == 5);
    CHECK(gfx_media_controls_action(&c, GFX_MEDIA_FOCUS, 2));
-   for (i = 0; i < 4; i++)
-      CHECK(gfx_media_controls_action(&c, GFX_MEDIA_NEXT, 3));
+   /* Unseekable playback leaves Play and CC reachable in one step. */
+   CHECK(gfx_media_controls_action(&c, GFX_MEDIA_NEXT, 3));
    CHECK(c.focus == 4);
    CHECK(gfx_media_controls_action(&c, GFX_MEDIA_ACTIVATE, 4));
    CHECK(c.subtitle_requested && !player.seeks && !player.pauses);

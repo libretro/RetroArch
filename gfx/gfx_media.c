@@ -699,6 +699,19 @@ static bool gfx_media_button(gfx_media_controls_t *c, unsigned button, int64_t n
    return gfx_media_button_seek(c, position, now);
 }
 
+/* Only transport slots can be disabled. Appended controls such as CC
+ * can occupy the same indices as file navigation in smaller layouts. */
+static bool gfx_media_can_focus(const gfx_media_controls_t *c, unsigned index)
+{
+   if (!index || index >= gfx_media_base_buttons(&c->target))
+      return true;
+   if (index <= 3)
+      return c->playback.seekable || (index == 3 && c->target.dvd_command);
+   if (index <= 5)
+      return c->target.step && (c->target.directions & (index == 4 ? 1u : 2u));
+   return true;
+}
+
 bool gfx_media_controls_action(gfx_media_controls_t *c,
       enum gfx_media_action action, int64_t now)
 {
@@ -722,14 +735,25 @@ bool gfx_media_controls_action(gfx_media_controls_t *c,
    }
    switch (action)
    {
-      case GFX_MEDIA_FOCUS: c->row_focus = true; return true;
+      case GFX_MEDIA_FOCUS:
+         if (!gfx_media_can_focus(c, c->focus))
+            c->focus = 0;
+         c->row_focus = true;
+         return true;
       case GFX_MEDIA_UNFOCUS: c->row_focus = false; return true;
       case GFX_MEDIA_PREVIOUS:
       case GFX_MEDIA_NEXT:
          if (c->row_focus)
          {
-            c->focus = (c->focus + (action == GFX_MEDIA_PREVIOUS
-                  ? c->layout.button_count - 1 : 1)) % c->layout.button_count;
+            unsigned count = c->layout.button_count;
+            unsigned step = action == GFX_MEDIA_PREVIOUS ? count - 1 : 1;
+            unsigned remaining = count;
+            while (remaining--)
+            {
+               c->focus = (c->focus + step) % count;
+               if (gfx_media_can_focus(c, c->focus))
+                  break;
+            }
             return true;
          }
          return gfx_media_button(c, action == GFX_MEDIA_PREVIOUS ? 1 : 2, now);
