@@ -529,6 +529,7 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
    float gl[11], gr[11];    /* the fold of a source slot without a destination */
    int  ol = -1, orr = -1;
    unsigned bit, n = 0, k;
+   uint32_t mapped = in_layout & out_layout & AUDIO_KNOWN_POSITIONS;
    size_t f;
    if (in && in_layout == out_layout)
    {
@@ -549,7 +550,10 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
    for (f = 0; f < frames; f++)
    {
       int32_t l = 0, r = 0;
-      memset(out, 0, oc * sizeof(int16_t));
+      /* If every destination has a source, the loop assigns every
+       * slot before the folded contributions are added. */
+      if (mapped != out_layout)
+         memset(out, 0, oc * sizeof(int16_t));
       for (k = 0; k < n; k++)
       {
          int16_t sample = fin ? (int16_t)audio_float_to_s16_sat(fin[f * ic + k])
