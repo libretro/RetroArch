@@ -6093,20 +6093,14 @@ static int rh264_frame_alloc_if_needed(rh264_video *v)
 
 /* ---- public API ---- */
 
-/* Borrow an escape-free NAL for parsing. The queue retains any bytes
- * needed after the call returns. */
-static const uint8_t *rh264_read_rbsp(rh264_video *v, const uint8_t *nal,
-      size_t len, size_t *out_size)
+/* The first prevention byte is already located, so the RBSP needs at
+ * most len - 1 bytes. Subsequent escapes only shorten it further. */
+static const uint8_t *rh264_unescape_rbsp(rh264_video *v, const uint8_t *nal,
+      size_t len, size_t escape, size_t *out_size)
 {
-   size_t escape = rh264_next_escape(nal, len, 2);
-   size_t need = len ? len : 1;
+   size_t need = len - 1;
    size_t from = 0, out = 0;
    uint8_t *r;
-   if (escape == len)
-   {
-      *out_size = len;
-      return nal;
-   }
    if (need > v->cur->rbsp_scratch_cap)
    {
       r = (uint8_t*)realloc(v->cur->rbsp_scratch, need);
@@ -6125,6 +6119,18 @@ static const uint8_t *rh264_read_rbsp(rh264_video *v, const uint8_t *nal,
    memcpy(r + out, nal + from, len - from);
    *out_size = out + len - from;
    return r;
+}
+
+/* Borrow an escape-free NAL for parsing. The queue retains any bytes
+ * needed after the call returns. */
+static const uint8_t *rh264_read_rbsp(rh264_video *v, const uint8_t *nal,
+      size_t len, size_t *out_size)
+{
+   size_t escape = rh264_next_escape(nal, len, 2);
+   if (escape < len)
+      return rh264_unescape_rbsp(v, nal, len, escape, out_size);
+   *out_size = len;
+   return nal;
 }
 
 rh264_video *rh264_video_open(void)
@@ -11196,7 +11202,7 @@ static int rh264_hw_slice(rh264_video *v, const uint8_t *nal, size_t len,
        * the plain prefix, escape bytes in the slice data need no copy. */
       if (prefix < rl && (!parsed || b.bitpos >= prefix * 8))
       {
-         rbsp = rh264_read_rbsp(v, rbsp, rl, &rl);
+         rbsp = rh264_unescape_rbsp(v, rbsp, rl, prefix, &rl);
          if (!rbsp) return -1;
          rh264_bits_init(&b, rbsp, rl);
          parsed = rh264_parse_slice_header_adv(&b, nut, nri, &v->sps, &v->pps, sh);
