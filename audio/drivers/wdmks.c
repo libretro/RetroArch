@@ -4323,38 +4323,40 @@ static size_t wdmks_mic_fold(wdmks_mic_t *m, const unsigned char *src,
       size_t i;
       if (count > ARRAY_SIZE(batch.f32))
          count = ARRAY_SIZE(batch.f32);
-      for (i = 0; i < count; i++)
+      if (m->pin_s32 && m->frame_bytes == sizeof(int32_t))
       {
-         const unsigned char *f = src + (at + i) * m->frame_bytes;
-         if (m->pin_s32)
+         for (i = 0; i < count; i++, src += sizeof(int32_t))
          {
-            int32_t l, r;
-            float   o;
-            memcpy(&l, f, sizeof(l));
-            if (m->frame_bytes == 8)
-            {
-               memcpy(&r, f + 4, sizeof(r));
-               o = ((float)l + (float)r) * (0.5f / 2147483648.0f);
-            }
-            else
-               o = (float)l * (1.0f / 2147483648.0f);
-            batch.f32[i] = o;
+            int32_t sample;
+            memcpy(&sample, src, sizeof(sample));
+            batch.f32[i] = (float)sample * (1.0f / 2147483648.0f);
          }
-         else if (m->is_float)
+      }
+      else if (m->pin_s32)
+      {
+         for (i = 0; i < count; i++, src += 2 * sizeof(int32_t))
          {
-            float l, r, o;
-            memcpy(&l, f,     sizeof(l));
-            memcpy(&r, f + 4, sizeof(r));
-            o = (l + r) * 0.5f;
-            batch.f32[i] = o;
+            int32_t pair[2];
+            memcpy(pair, src, sizeof(pair));
+            batch.f32[i] = ((float)pair[0] + (float)pair[1]) * (0.5f / 2147483648.0f);
          }
-         else
+      }
+      else if (m->is_float)
+      {
+         for (i = 0; i < count; i++, src += 2 * sizeof(float))
          {
-            int16_t l, r, o;
-            memcpy(&l, f,     sizeof(l));
-            memcpy(&r, f + 2, sizeof(r));
-            o = (int16_t)(((int)l + (int)r) / 2);
-            batch.s16[i] = o;
+            float pair[2];
+            memcpy(pair, src, sizeof(pair));
+            batch.f32[i] = (pair[0] + pair[1]) * 0.5f;
+         }
+      }
+      else
+      {
+         for (i = 0; i < count; i++, src += 2 * sizeof(int16_t))
+         {
+            int16_t pair[2];
+            memcpy(pair, src, sizeof(pair));
+            batch.s16[i] = (int16_t)(((int)pair[0] + (int)pair[1]) / 2);
          }
       }
       fifo_write(m->fifo, &batch, count * m->out_bytes);
