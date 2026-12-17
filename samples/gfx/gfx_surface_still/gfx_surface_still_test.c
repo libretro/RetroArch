@@ -480,6 +480,9 @@ static void st_compressed_stills(void)
 static void st_set_path(unsigned i, void *ud, char *buf, size_t len)
 {
    (void)ud;
+   /* Leave a previously populated path buffer untouched on reuse. */
+   if (i == 64)
+      return;
    if (i == 3)
       snprintf(buf, len, "missing.png");
    else
@@ -1158,17 +1161,19 @@ int main(void)
       st_flush_threads  = 0;
       up = gfx_surface_submit_named(slots, SET_N, TEXTURE_FILTER_NEAREST,
             st_set_path, NULL, true);
-      CHECK(up == SET_N - 1, "%u of %u files went up, wanted all but the missing one",
+      CHECK(up == SET_N - 2, "%u of %u files went up, wanted all but the missing and unnamed slots",
             up, SET_N);
       CHECK(slots[5] != NULL, "a slot with no still was not given one");
+      CHECK(slots[64] && !slots[64]->handle && !slots[64]->dims,
+            "unnamed slot reused a prior batch path");
       CHECK(slots[3] && slots[3]->handle == 0 && slots[3]->dims == 0,
             "the missing file's slot got an image");
       st_flush();
-      CHECK(st_loads - loads == SET_N - 1, "%d textures loaded for the set",
+      CHECK(st_loads - loads == SET_N - 2, "%d textures loaded for the set",
             st_loads - loads);
       for (i = 0; i < SET_N; i++)
       {
-         if (i == 3)
+         if (i == 3 || i == 64)
             continue;
          CHECK(slots[i] && VIDEO_SCALE_W(slots[i]->dims) == 8 + i,
                "slot %u holds a %u-wide image, wanted %u", i,

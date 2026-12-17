@@ -1601,29 +1601,35 @@ unsigned gfx_surface_submit_named(gfx_surface_t **slots, unsigned n,
       enum texture_filter_type filter, gfx_surface_path_t path, void *ud,
       bool supports_rgba)
 {
-   char        *buf;
-   const char **paths;
-   unsigned     i, done;
+   const char *paths[GFX_SURFACE_DECODE_BATCH];
+   unsigned capacity = n < GFX_SURFACE_DECODE_BATCH
+         ? n : GFX_SURFACE_DECODE_BATCH;
+   unsigned first = 0, done = 0;
+   char *buf;
 
    if (!slots || !n)
       return 0;
-   if (!(buf = (char*)malloc((size_t)n * PATH_MAX_LENGTH)))
+   if (!(buf = (char*)malloc((size_t)capacity * PATH_MAX_LENGTH)))
       return 0;
-   if (!(paths = (const char**)malloc((size_t)n * sizeof(*paths))))
+
+   /* The decode workers have joined by the time submit_files returns.
+    * Only the current batch needs path storage, even for large themes. */
+   while (first < n)
    {
-      free(buf);
-      return 0;
+      unsigned i, count = n - first;
+      if (count > capacity)
+         count = capacity;
+      for (i = 0; i < count; i++)
+      {
+         char *at = buf + (size_t)i * PATH_MAX_LENGTH;
+         gfx_surface_still(&slots[first + i], filter);
+         *at = '\0';
+         path(first + i, ud, at, PATH_MAX_LENGTH);
+         paths[i] = at;
+      }
+      done += gfx_surface_submit_files(slots + first, paths, count, supports_rgba);
+      first += count;
    }
-   for (i = 0; i < n; i++)
-   {
-      char *at = buf + (size_t)i * PATH_MAX_LENGTH;
-      gfx_surface_still(&slots[i], filter);
-      *at      = '\0';
-      path(i, ud, at, PATH_MAX_LENGTH);
-      paths[i] = at;
-   }
-   done = gfx_surface_submit_files(slots, paths, n, supports_rgba);
-   free(paths);
    free(buf);
    return done;
 }

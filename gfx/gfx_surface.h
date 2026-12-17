@@ -397,7 +397,9 @@ typedef void (*gfx_surface_path_t)(unsigned i, void *ud, char *buf,
 
 /* gfx_surface_submit_files for a set of slots whose stills are made on
  * first use with @filter and whose files @path names one by one: an
- * icon set at a context reset. Returns how many went up. */
+ * icon set at a context reset. Paths are requested in slot order,
+ * one batch at a time, with uploads between batches. Returns how
+ * many went up. */
 unsigned gfx_surface_submit_named(gfx_surface_t **slots, unsigned n,
       enum texture_filter_type filter, gfx_surface_path_t path, void *ud,
       bool supports_rgba);
