@@ -716,6 +716,7 @@ typedef struct materialui_handle
    size_t last_onscreen_entry;
    size_t thumbnail_scan_size;
    size_t thumbnail_scan_selection;
+   size_t thumbnail_scan_sidebar;
    /* Used to track scroll animations */
    size_t scroll_animation_selection;
    size_t fullscreen_thumbnail_selection;
@@ -5448,10 +5449,11 @@ static void materialui_render(void *data,
        && (!(mui->flags & MUI_FLAG_OVERSCROLL_ACTIVE)))
       mui->scroll_y = materialui_clamp_scroll(mui->scroll_y, scroll_y_max);
 
-   /* A complete pass retires rows outside the visible and preload
-    * ranges, except for the previous sidebar while artwork loads. */
    scan_selection = selection;
-   scan_sidebar   = mui->desktop_thumbnail_last_selection;
+   /* Remember the sidebar at the start of each pass. If the selection
+    * takes over mid-pass, the next scan can retire the old row alone. */
+   scan_sidebar   = mui->thumbnail_scan_sidebar;
+   mui->thumbnail_scan_sidebar = mui->desktop_thumbnail_last_selection;
    desktop_rows = materialui_render_process_entry == materialui_render_process_entry_playlist_desktop;
    stream_rows = (desktop_rows && selection < entries_end)
          || materialui_render_process_entry == materialui_render_process_entry_playlist_thumb_list
@@ -5485,8 +5487,8 @@ static void materialui_render(void *data,
          scan_begin = MIN(scan_begin, preload_begin);
          scan_end   = MAX(scan_end, preload_end);
 
-         /* Tick retained artwork exactly once even when it falls
-          * outside both ranges. It cannot be the selected row. */
+         /* Update or retire the previous sidebar if neither range
+          * will visit it. Adjacent rows remain active preloads. */
          if (scan_sidebar < entries_end
                && (scan_sidebar < scan_begin || scan_sidebar >= scan_end
                   || (scan_sidebar >= gap_begin && scan_sidebar < gap_end)))
@@ -5673,8 +5675,7 @@ static void materialui_render(void *data,
    }
 
    mui->thumbnail_scan_size = (stream_rows && i == scan_end && first_entry_found
-         && (!desktop_rows || (scan_selection == selection
-            && scan_sidebar == mui->desktop_thumbnail_last_selection))
+         && (!desktop_rows || scan_selection == selection)
          && header_height == p_disp->header_height) ? entries_end : 0;
    mui->thumbnail_scan_selection = desktop_rows ? selection : (size_t)-1;
    mui->thumbnail_scan_scroll = mui->scroll_y;

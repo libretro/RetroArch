@@ -223,6 +223,9 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
             CHECK("desktop retires previous sidebar after artwork changes",
                   mui->desktop_thumbnail_last_selection == 36
                   && nodes[12].thumbnails.primary.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
+            CHECK("desktop sidebar retirement preserves the idle range",
+                  nodes[24].thumbnails.primary.delay_timer == 1
+                  && !nodes[12].thumbnails.secondary.delay_timer);
             menu_st->selection_ptr = saved_selection;
          }
          mui->desktop_thumbnail_last_selection = previous;
