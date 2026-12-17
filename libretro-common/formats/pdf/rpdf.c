@@ -611,8 +611,14 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
       }
       else if (s-token == 2 && !memcmp(token,"re",2) && n==4)
       {
-         left=(int)floor(args[0]-x_min); bottom=(int)floor(args[1]-y_min);
-         right=(int)floor(args[0]+args[2]-x_min); top=(int)floor(args[1]+args[3]-y_min);
+         int x0 = (int)floor(args[0] - x_min);
+         int y0 = (int)floor(args[1] - y_min);
+         int x1 = (int)floor(args[0] + args[2] - x_min);
+         int y1 = (int)floor(args[1] + args[3] - y_min);
+         left   = x0 < x1 ? x0 : x1;
+         right  = x0 < x1 ? x1 : x0;
+         bottom = y0 < y1 ? y0 : y1;
+         top    = y0 < y1 ? y1 : y0;
       }
       else if (s-token == 1 && *token=='f' && !n)
       {
