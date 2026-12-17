@@ -151,11 +151,8 @@ struct audio_mixer_sound
          unsigned frames;
          unsigned frames_s16;
 #ifdef HAVE_RWAV
-         /* The WAV's own sample bytes, owned by the sound. Kept so
-          * that whichever pipeline is asked for can be built from the
-          * source, rather than derived from the other pipeline's
-          * finished output - an s16 voice must never end up playing
-          * audio that was resampled in float and quantised after. */
+         /* Original bytes for a later mode switch. NULL when the
+          * matching native stereo pipeline itself holds those bytes. */
          uint8_t* src;
          rwav_t   hdr;
 #endif
@@ -1189,61 +1186,50 @@ audio_mixer_sound_t* audio_mixer_load_wav(void *buffer, size_t size,
       bool want_s16)
 {
 #ifdef HAVE_RWAV
-   /* WAV data */
-   rwav_t wav;
-   /* Result */
+   rwav_t wav = {0};
    audio_mixer_sound_t* sound = NULL;
-   uint8_t* src               = NULL;
+   bool native = false;
+   bool built;
 
-   wav.bitspersample          = 0;
-   wav.numchannels            = 0;
-   wav.samplerate             = 0;
-   wav.numsamples             = 0;
-   wav.subchunk2size          = 0;
-   wav.samples                = NULL;
-   wav.dataoffset             = 0;
-
-   /* Header only: the converters read the samples straight out of the
-    * buffer handed here, so the decoded copy rwav_load would have made
-    * - as large as the file, and thrown away as soon as it had been
-    * converted - never exists. */
-   if (rwav_parse(&wav, buffer, size) != RWAV_ITERATE_DONE)
+   if (rwav_parse(&wav, buffer, size) != RWAV_ITERATE_DONE || !wav.subchunk2size)
       return NULL;
-
-   if (!wav.subchunk2size)
-      return NULL;
-
-   /* Keep the source samples. The caller owns the buffer it passed and
-    * frees it as soon as this returns, so the sound cannot borrow
-    * them; and without them the only way to produce the second
-    * pipeline later would be to derive it from the first pipeline's
-    * output, which is exactly what this replaces. Cost is the data
-    * chunk, held for the life of the sound. */
-   if (!(src = (uint8_t*)malloc(wav.subchunk2size)))
-      return NULL;
-
-   memcpy(src, (const uint8_t*)buffer + wav.dataoffset,
-         wav.subchunk2size);
 
    if (!(sound = (audio_mixer_sound_t*)calloc(1, sizeof(*sound))))
-   {
-      free(src);
       return NULL;
-   }
 
+#ifndef MSB_FIRST
+   /* Only a byte-equivalent pipeline can replace the source. Never
+    * derive a second mode from resampled, folded or quantised PCM. */
+   native = wav.numchannels == 2 && wav.samplerate == s_rate
+         && (want_s16
+               ? wav.format == RWAV_FORMAT_PCM && wav.bitspersample == 16
+               : wav.format == RWAV_FORMAT_FLOAT && wav.bitspersample == 32);
+#endif
    sound->type          = AUDIO_MIXER_TYPE_WAV;
-   sound->types.wav.src = src;
    sound->types.wav.hdr = wav;
-   /* dataoffset addressed the caller's buffer; the copy starts at the
-    * samples, so nothing may use it again */
    sound->types.wav.hdr.dataoffset = 0;
    sound->types.wav.hdr.samples    = NULL;
 
-   /* Build the pipeline the caller asked for now, so that triggering
-    * the sound later allocates nothing. The other one is built only
-    * if a mode flip actually asks for it. */
-   if (want_s16 ? wav_build_s16(sound, resampler_ident, quality)
-                : wav_build_float(sound, resampler_ident, quality))
+   /* Borrow native samples only for the synchronous build. Otherwise
+    * keep the original payload for a later mode switch. */
+   if (native)
+      sound->types.wav.src = (uint8_t*)buffer + wav.dataoffset;
+   else
+   {
+      if (!(sound->types.wav.src = (uint8_t*)malloc(wav.subchunk2size)))
+      {
+         free(sound);
+         return NULL;
+      }
+      memcpy(sound->types.wav.src, (const uint8_t*)buffer + wav.dataoffset,
+            wav.subchunk2size);
+   }
+
+   built = want_s16 ? wav_build_s16(sound, resampler_ident, quality)
+                    : wav_build_float(sound, resampler_ident, quality);
+   if (native)
+      sound->types.wav.src = NULL;
+   if (built)
       return sound;
 
    audio_mixer_destroy(sound);
@@ -2132,16 +2118,18 @@ static bool wav_build_float(audio_mixer_sound_t* sound,
 {
    float  *pcm     = NULL;
    size_t  samples;
+   const uint8_t *src = sound->types.wav.src;
 
    if (sound->types.wav.pcm)
       return true;
-   if (     !sound->types.wav.src
-         || !wav_pipeline_fits(&sound->types.wav.hdr))
+   if (!src)
+      src = (const uint8_t*)sound->types.wav.pcm_s16;
+   if (!src || !wav_pipeline_fits(&sound->types.wav.hdr))
       return false;
 
    samples = sound->types.wav.hdr.numsamples * 2;
 
-   if (!wav_to_float(&sound->types.wav.hdr, sound->types.wav.src,
+   if (!wav_to_float(&sound->types.wav.hdr, src,
          &pcm, samples))
       return false;
 
@@ -2171,16 +2159,18 @@ static bool wav_build_s16(audio_mixer_sound_t* sound,
 {
    int16_t *pcm    = NULL;
    size_t   samples;
+   const uint8_t *src = sound->types.wav.src;
 
    if (sound->types.wav.pcm_s16)
       return true;
-   if (     !sound->types.wav.src
-         || !wav_pipeline_fits(&sound->types.wav.hdr))
+   if (!src)
+      src = (const uint8_t*)sound->types.wav.pcm;
+   if (!src || !wav_pipeline_fits(&sound->types.wav.hdr))
       return false;
 
    samples = sound->types.wav.hdr.numsamples * 2;
 
-   if (!wav_to_s16(&sound->types.wav.hdr, sound->types.wav.src,
+   if (!wav_to_s16(&sound->types.wav.hdr, src,
          &pcm, samples))
       return false;
 

@@ -207,11 +207,9 @@ static int16_t pcm32_reference(uint32_t raw)
    return (int16_t)(q > 32767 ? 32767 : q);
 }
 
-static void pcm32_mix(const struct fixture *f, bool s16,
-      int16_t *out_i, float *out_f)
+static void mix_loaded(audio_mixer_sound_t *sound, const struct fixture *f,
+      bool s16, int16_t *out_i, float *out_f)
 {
-   audio_mixer_sound_t *sound = audio_mixer_load_wav(f->data, f->size,
-         "nearest", RESAMPLER_QUALITY_NORMAL, s16);
    audio_mixer_voice_t *voice;
    assert(sound);
    voice = s16 ? audio_mixer_play_s16(sound, false, AUDIO_MIXER_GAIN_UNITY,
@@ -223,7 +221,44 @@ static void pcm32_mix(const struct fixture *f, bool s16,
    memset(out_f, 0, f->frames * 2 * sizeof(*out_f));
    if (s16) audio_mixer_mix_s16(out_i, (unsigned)f->frames, AUDIO_MIXER_GAIN_UNITY, false);
    else audio_mixer_mix(out_f, (unsigned)f->frames, 1.0f, false);
-   audio_mixer_stop(voice); audio_mixer_destroy(sound);
+   audio_mixer_stop(voice);
+}
+
+static void pcm32_mix(const struct fixture *f, bool s16,
+      int16_t *out_i, float *out_f)
+{
+   audio_mixer_sound_t *sound = audio_mixer_load_wav(f->data, f->size,
+         "nearest", RESAMPLER_QUALITY_NORMAL, s16);
+   mix_loaded(sound, f, s16, out_i, out_f);
+   audio_mixer_destroy(sound);
+}
+
+/* Release the caller's file before the other output mode is built.
+ * Check both modes again after switching back. */
+static void wav_mode_switch(unsigned tag, unsigned bits, bool initial_s16)
+{
+   struct fixture f = fixture(tag, bits, 2);
+   static int16_t got_i[128], ref_i[128];
+   static float got_f[128], ref_f[128];
+   audio_mixer_sound_t *sound;
+   unsigned pass;
+   audio_mixer_init(48000);
+   sound = audio_mixer_load_wav(f.data, f.size,
+         "nearest", RESAMPLER_QUALITY_NORMAL, initial_s16);
+   assert(sound);
+   free(f.data);
+   f = fixture(tag, bits, 2);
+   for (pass = 0; pass < 3; pass++)
+   {
+      bool s16 = pass == 1 ? initial_s16 : !initial_s16;
+      pcm32_mix(&f, s16, ref_i, ref_f);
+      mix_loaded(sound, &f, s16, got_i, got_f);
+      assert(!memcmp(got_i, ref_i, sizeof(got_i)));
+      assert(!memcmp(got_f, ref_f, sizeof(got_f)));
+   }
+   audio_mixer_destroy(sound);
+   audio_mixer_done();
+   free(f.data);
 }
 
 /* Compare preloaded compressed sounds with the same samples supplied
@@ -836,6 +871,8 @@ int main(void)
       transfer_case(1,32,1,s16!=0); transfer_case(1,32,2,s16!=0);
       transfer_case(6,8,1,s16!=0); transfer_case(7,8,1,s16!=0);
       transfer_case(17,4,1,s16!=0); transfer_case(2,4,1,s16!=0);
+      wav_mode_switch(1, 16, s16 != 0);
+      wav_mode_switch(3, 32, s16 != 0);
       mixer_case(s16!=0, 16); mixer_case(s16!=0, 32);
    }
    {
