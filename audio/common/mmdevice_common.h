@@ -22,6 +22,7 @@
 #include <stdlib.h>
 
 #include <boolean.h>
+#include <retro_atomic.h>
 #include <retro_common_api.h>
 
 RETRO_BEGIN_DECLS
@@ -103,9 +104,17 @@ void *mmdevice_init_device(const char *id, unsigned data_flow);
  **/
 void mmdevice_set_active_device(void *data, unsigned data_flow);
 
+typedef struct
+{
+   HANDLE stop;
+   retro_atomic_int_t *reinit_request;
+} mmdevice_watch_t;
+
 #ifdef HAVE_THREADS
+void mmdevice_watch_thread(void *data);
 void mmdevice_thread(void *data);
 #else
+DWORD CALLBACK mmdevice_watch_thread(PVOID data);
 DWORD CALLBACK mmdevice_thread(PVOID data);
 #endif
 

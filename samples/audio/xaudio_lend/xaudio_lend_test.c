@@ -91,6 +91,7 @@ int main(void)
    int      i;
 
 
+   setvbuf(stdout, NULL, _IONBF, 0);
    memset(block, 0, sizeof(block));
    printf("init\n");
    if (!(xa = d->init(NULL, RATE, 33, &new_rate)))
@@ -207,6 +208,16 @@ int main(void)
    }
 
    d->free(xa);
+   /* Close immediately, including when the endpoint watcher is still
+    * starting and has no Windows message queue yet. */
+   for (i = 0; i < 8; i++)
+   {
+      xa = d->init(NULL, RATE, 33, &new_rate);
+      if (!xa)
+         break;
+      d->free(xa);
+   }
+   check(i == 8, "eight streams reopen and close immediately");
    printf("\n%s\n", failures ? "FAILURES" : "all passed");
    return failures ? 1 : 0;
 }

@@ -98,6 +98,7 @@ enum xa_flags
 typedef struct
 {
 #ifdef HAVE_MMDEVICE
+   mmdevice_watch_t watch;
 #ifdef HAVE_THREADS
    sthread_t *imm_thread;
 #else
@@ -116,16 +117,16 @@ static void xaudio_imm_stop_thread(xa_t *xa)
    if (!xa->imm_thread)
       return;
 
-   PostThreadMessage(IMMNotificationThreadId, WM_QUIT, 0, 0);
+   SetEvent(xa->watch.stop);
 
 #ifdef HAVE_THREADS
    sthread_join(xa->imm_thread);
 #else
-   WaitForSingleObject(xa->imm_thread, XAUDIO_TIMEOUT);
+   WaitForSingleObject(xa->imm_thread, INFINITE);
    CloseHandle(xa->imm_thread);
 #endif
 
-   IMMNotificationThreadId = 0;
+   CloseHandle(xa->watch.stop);
    xa->imm_thread = NULL;
 #endif
 }
@@ -135,15 +136,21 @@ static bool xaudio_imm_start_thread(xa_t *xa)
 #if !defined(_XBOX) && !defined(__WINRT__)
    if (!xa->imm_thread)
    {
+      xa->watch.reinit_request = &audio_state_get_ptr()->reinit_request;
+      xa->watch.stop = CreateEvent(NULL, TRUE, FALSE, NULL);
+      if (!xa->watch.stop)
+         return false;
 #ifdef HAVE_THREADS
-      xa->imm_thread = sthread_create(mmdevice_thread,
-            (void*)&audio_state_get_ptr()->reinit_request);
+      xa->imm_thread = sthread_create(mmdevice_watch_thread, &xa->watch);
 #else
-      xa->imm_thread = CreateThread(NULL, 0, mmdevice_thread,
-            (void*)&audio_state_get_ptr()->reinit_request, 0, NULL);
+      xa->imm_thread = CreateThread(NULL, 0, mmdevice_watch_thread,
+            &xa->watch, 0, NULL);
 #endif
       if (!xa->imm_thread)
+      {
+         CloseHandle(xa->watch.stop);
          return false;
+      }
    }
 #endif
    return true;

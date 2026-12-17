@@ -152,28 +152,16 @@ IMMNotificationClientVtbl notificationVtbl = {
    OnPropertyValueChanged
 };
 
-#ifdef HAVE_THREADS
-void mmdevice_thread(void *data)
-#else
-DWORD CALLBACK mmdevice_thread(PVOID data)
-#endif
+static void mmdevice_watch(retro_atomic_int_t *reinit_request, HANDLE stop)
 {
 #if !defined(_XBOX) && !defined(__WINRT__)
    HRESULT hr;
    IMMDeviceEnumerator *enumerator = NULL;
    MyNotificationClient *client    = NULL;
-   /* The one thing this watcher raises, handed in at spawn on the
-    * main thread: this thread reads no singleton. */
-   retro_atomic_int_t *reinit_request =
-         (retro_atomic_int_t *)data;
 
    hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
    if (FAILED(hr))
-#ifdef HAVE_THREADS
       return;
-#else
-      return 0;
-#endif
 
 #ifdef __cplusplus
    hr = CoCreateInstance(CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL,
@@ -207,8 +195,11 @@ DWORD CALLBACK mmdevice_thread(PVOID data)
 
    while (IMMNotificationThreadId)
    {
-      DWORD result = MsgWaitForMultipleObjects(0, NULL, FALSE, 5000, QS_ALLPOSTMESSAGE);
-      if (result == WAIT_OBJECT_0)
+      DWORD result = MsgWaitForMultipleObjects(stop ? 1 : 0, stop ? &stop : NULL,
+            FALSE, 5000, QS_ALLPOSTMESSAGE);
+      if (stop && result == WAIT_OBJECT_0)
+         break;
+      if (result == WAIT_OBJECT_0 + (stop ? 1 : 0))
       {
          MSG msg;
          while (PeekMessage(&msg, NULL, 0, 0, PM_REMOVE))
@@ -238,10 +229,31 @@ cleanup:
 
    IMMNotificationThreadId = 0;
    CoUninitialize();
-   ExitThread(0);
+#endif
+}
+
+#ifdef HAVE_THREADS
+void mmdevice_thread(void *data)
+#else
+DWORD CALLBACK mmdevice_thread(PVOID data)
+#endif
+{
+   mmdevice_watch((retro_atomic_int_t*)data, NULL);
 #ifndef HAVE_THREADS
    return 0;
 #endif
+}
+
+#ifdef HAVE_THREADS
+void mmdevice_watch_thread(void *data)
+#else
+DWORD CALLBACK mmdevice_watch_thread(PVOID data)
+#endif
+{
+   mmdevice_watch_t *watch = (mmdevice_watch_t*)data;
+   mmdevice_watch(watch->reinit_request, watch->stop);
+#ifndef HAVE_THREADS
+   return 0;
 #endif
 }
 

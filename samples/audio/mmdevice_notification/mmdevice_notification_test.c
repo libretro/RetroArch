@@ -2,13 +2,17 @@
 #include <stdio.h>
 #include <retro_atomic.h>
 
-typedef struct { void *imm_thread; } xa_t;
+typedef struct { void *stop, *reinit_request; } mmdevice_watch_t;
+typedef struct { void *imm_thread; mmdevice_watch_t watch; } xa_t;
 typedef xa_t dsound_t;
 typedef struct { retro_atomic_int_t reinit_request; } audio_driver_state_t;
 static audio_driver_state_t audio;
 static void *captured;
 static unsigned starts, failures;
 static int refuse, token;
+
+#define CreateEvent(a,b,c,d) (&token)
+#define CloseHandle(h) ((void)(h))
 
 static audio_driver_state_t *audio_state_get_ptr(void) { return &audio; }
 
@@ -41,6 +45,19 @@ static void *CreateThread(void *attr, size_t stack,
 }
 #endif
 
+#ifdef HAVE_THREADS
+static void mmdevice_watch_thread(void *data)
+#else
+static DWORD mmdevice_watch_thread(void *data)
+#endif
+{
+   mmdevice_watch_t *watch = (mmdevice_watch_t*)data;
+   mmdevice_thread(watch->reinit_request);
+#ifndef HAVE_THREADS
+   return 0;
+#endif
+}
+
 #include "driver_start.inc"
 
 #define CHECK(c) do { if (!(c)) { \
@@ -49,20 +66,25 @@ static void *CreateThread(void *attr, size_t stack,
 static void test_start(bool (*start)(xa_t*))
 {
    xa_t driver;
+   void *expected = start == xaudio_imm_start_thread
+         ? (void*)&driver.watch : (void*)&audio.reinit_request;
    starts = 0;
    driver.imm_thread = NULL;
    retro_atomic_int_init(&audio.reinit_request, 0);
    refuse = 1;
    CHECK(!start(&driver));
    CHECK(driver.imm_thread == NULL && starts == 1);
-   CHECK(captured == (void*)&audio.reinit_request);
+   CHECK(captured == expected);
    refuse = 0;
    CHECK(start(&driver));
    CHECK(driver.imm_thread == &token && starts == 2);
-   CHECK(captured == (void*)&audio.reinit_request);
-   if (captured == (void*)&audio.reinit_request)
+   CHECK(captured == expected);
+   if (captured == expected)
    {
-      mmdevice_thread(captured);
+      if (start == xaudio_imm_start_thread)
+         mmdevice_watch_thread(captured);
+      else
+         mmdevice_thread(captured);
       CHECK(retro_atomic_load_acquire_int(&audio.reinit_request) == 1);
       CHECK(driver.imm_thread == &token);
    }
