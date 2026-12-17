@@ -612,12 +612,6 @@ static int rh264_parse_slice_header_adv(rh264_bits *b,int nal_unit_type,int nal_
    int st; memset(sh,0,sizeof(*sh)); sh->is_idr=(nal_unit_type==5);
    sh->first_mb_in_slice=rh264_ue(b);
    st=rh264_ue(b); sh->slice_type=st%5;
-   /* Only intra 4:2:2 with CAVLC reconstructs: the CABAC residual
-    * layer needs its own block categories for the extra chroma blocks,
-    * and inter prediction needs chroma motion compensation that does
-    * not halve the vertical vector.  Refusing here keeps a wrongly
-    * reconstructed picture off the screen. */
-
    sh->pic_parameter_set_id=rh264_ue(b);
    if(sps->separate_planes && rh264_un(b,2)>2) return 0;
    sh->frame_num=rh264_un(b,sps->log2_max_frame_num);
@@ -2106,7 +2100,7 @@ static void rh264_chroma_dc_idct(int32_t *c)
    c[0]=a+b+cc+d; c[1]=a-b+cc-d; c[2]=a+b-cc-d; c[3]=a-b-cc+d;
 }
 
-/* Decode chroma residual for one MB (4:2:0). cbp_chroma: 1=DC only,
+/* Decode chroma residual for one 4:2:0 or 4:2:2 MB. cbp_chroma: 1=DC only,
  * 2=DC+AC. Returns 0 on success. */
 static int rh264_decode_chroma_residual(rh264_bits *b, rh264_frame *f,
       int mbx, int mby, uint8_t *u, uint8_t *v, int cbp_chroma, int slice_first, int inter,
@@ -11191,13 +11185,24 @@ static int rh264_hw_slice(rh264_video *v, const uint8_t *nal, size_t len,
       return -1;
    nut  = nal[0] & 0x1f;
    nri  = (nal[0] >> 5) & 3;
-   rbsp = rh264_read_rbsp(v, nal + 1,
-         len - 1 > RH264_HW_HDR_BYTES ? RH264_HW_HDR_BYTES : len - 1, &rl);
-   if (!rbsp)
-      return -1;
-   rh264_bits_init(&b, rbsp, rl);
-   if (!rh264_parse_slice_header_adv(&b, nut, nri, &v->sps, &v->pps, sh))
-      return -1;
+   rl = len - 1 > RH264_HW_HDR_BYTES ? RH264_HW_HDR_BYTES : len - 1;
+   rbsp = nal + 1;
+   {
+      size_t prefix = rh264_next_escape(rbsp, rl, 2);
+      int parsed;
+      rh264_bits_init(&b, rbsp, prefix);
+      parsed = rh264_parse_slice_header_adv(&b, nut, nri, &v->sps, &v->pps, sh);
+      /* The backend takes the original NAL. If the header finished in
+       * the plain prefix, escape bytes in the slice data need no copy. */
+      if (prefix < rl && (!parsed || b.bitpos >= prefix * 8))
+      {
+         rbsp = rh264_read_rbsp(v, rbsp, rl, &rl);
+         if (!rbsp) return -1;
+         rh264_bits_init(&b, rbsp, rl);
+         parsed = rh264_parse_slice_header_adv(&b, nut, nri, &v->sps, &v->pps, sh);
+      }
+      if (!parsed) return -1;
+   }
    if (sh->field_pic_flag)
       return -1;
 
