@@ -114,6 +114,11 @@ check "aac only"                  "-DHAVE_RAAC"                                 
 check "aac+mp4"                   "-DHAVE_RAAC -DHAVE_RMP4"                       $AUDIO
 check "opus only"                 "-DHAVE_ROPUS"                                  $AUDIO
 check "opus+webm"                 "-DHAVE_ROPUS -DHAVE_RWEBM"                     $AUDIO
+# Mixer enum values remain public when their decoder is disabled. Check
+# exhaustive dispatch, as the legacy iOS build does with -Werror.
+check "C11 atomic mixer" "-std=gnu11" libretro-common/audio/audio_mixer.c
+check "DTS disabled, exhaustive mixer switches" "-Werror=switch" $AUDIO
+check "DTS only, exhaustive mixer switches" "-Werror=switch -DHAVE_RDTS_DECODER" $AUDIO
 check "no codecs"                 ""                                              $AUDIO
 check "everything" \
   "-DHAVE_RWAV -DHAVE_RVORBIS -DHAVE_RFLAC -DHAVE_RMP3 -DHAVE_RMODTRACKER -DHAVE_RAAC -DHAVE_ROPUS -DHAVE_RMP4 -DHAVE_RWEBM" \

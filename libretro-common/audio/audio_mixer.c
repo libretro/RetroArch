@@ -298,7 +298,7 @@ struct audio_mixer_voice
 static struct audio_mixer_voice s_voices[AUDIO_MIXER_MAX_VOICES];
 /* Not reset by audio_mixer_init/done: an old session must recognize a
  * new play even when the same voice and output rate are reused. */
-static retro_atomic_size_t s_clock_serial = { 0 };
+static retro_atomic_size_t s_clock_serial;
 
 #if defined(AUDIO_MIXER_VOICE_OWNERSHIP)
 #define AUDIO_MIXER_VOICE_FREE   0
@@ -2056,11 +2056,13 @@ void audio_mixer_destroy(audio_mixer_sound_t* sound)
             free(handle);
 #endif
          break;
+      case AUDIO_MIXER_TYPE_DTS:
 #ifdef HAVE_RDTS_DECODER
-      case AUDIO_MIXER_TYPE_DTS: handle = (void*)sound->types.stream.data;
-         if (handle && !sound->data_owner) free(handle);
-         break;
+         handle = (void*)sound->types.stream.data;
+         if (handle && !sound->data_owner)
+            free(handle);
 #endif
+         break;
       case AUDIO_MIXER_TYPE_AC3:
 #ifdef HAVE_RAC3
          handle = (void*)sound->types.stream.data;
@@ -2655,11 +2657,12 @@ audio_mixer_voice_t* audio_mixer_play(audio_mixer_sound_t* sound,
                   resampler_ident, quality, stop_cb, AUDIO_TYPE_AAC);
 #endif
             break;
+         case AUDIO_MIXER_TYPE_DTS:
 #ifdef HAVE_RDTS_DECODER
-         case AUDIO_MIXER_TYPE_DTS: res = audio_mixer_play_stream(sound, voice, repeat, volume,
+            res = audio_mixer_play_stream(sound, voice, repeat, volume,
                   resampler_ident, quality, stop_cb, AUDIO_TYPE_DTS);
-            break;
 #endif
+            break;
          case AUDIO_MIXER_TYPE_AC3:
 #ifdef HAVE_RAC3
             res = audio_mixer_play_stream(sound, voice, repeat, volume,
@@ -2785,11 +2788,12 @@ audio_mixer_voice_t* audio_mixer_play_s16(audio_mixer_sound_t* sound,
                   resampler_ident, quality, stop_cb, AUDIO_TYPE_AAC);
 #endif
             break;
+         case AUDIO_MIXER_TYPE_DTS:
 #ifdef HAVE_RDTS_DECODER
-         case AUDIO_MIXER_TYPE_DTS: res = audio_mixer_play_stream_s16(sound, voice, repeat, gain,
+            res = audio_mixer_play_stream_s16(sound, voice, repeat, gain,
                   resampler_ident, quality, stop_cb, AUDIO_TYPE_DTS);
-            break;
 #endif
+            break;
          case AUDIO_MIXER_TYPE_AC3:
 #ifdef HAVE_RAC3
             res = audio_mixer_play_stream_s16(sound, voice, repeat, gain,

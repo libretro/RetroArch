@@ -174,7 +174,19 @@ jobs:
             "$RUNNER_TEMP/menu-wine" d3d11 d3d10 d3d12 d3d9_hlsl d3d8 gl glcore
 
       - name: Embedded native D3D shader contracts
-        run: xvfb-run -a make -C samples/gfx/d3d_builtin RUNNER=wine check
+        shell: bash
+        run: |
+          set -eu
+          # Own the prefix and keep its server alive across both clients.
+          # The preceding menu step stops its server on exit; sharing that
+          # prefix can kill a short shader test during Wine teardown.
+          export WINEPREFIX="$RUNNER_TEMP/d3d-builtin-wine"
+          export WINEARCH=win64
+          export LIBGL_ALWAYS_SOFTWARE=1
+          xvfb-run -a sh -eu -c '
+            . ./.github/workflows/scripts/wine-server.sh
+            make -C samples/gfx/d3d_builtin RUNNER=wine check
+          '
 
       - name: D3D12 menu component mapping on the GPU (Wine)
         shell: bash
