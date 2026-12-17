@@ -3117,6 +3117,8 @@ static ssize_t wdmks_write_packets(wdmks_t *w, const unsigned char *src,
 
    if (retro_atomic_load_acquire_int(&w->dead))
       return -1;
+   /* Packet capacity is frame-aligned, so trim only the input tail. */
+   size -= size % w->frame_bytes;
    while (done < size)
    {
       wdmks_packet_t *p     = &w->packets[w->next];
@@ -3125,11 +3127,6 @@ static ssize_t wdmks_write_packets(wdmks_t *w, const unsigned char *src,
       chunk = size - done;
       if (chunk > w->packet_bytes)
          chunk = w->packet_bytes;
-      /* Whole frames only: a packet ending mid-frame rotates every
-       * channel after it, for good. */
-      chunk -= chunk % w->frame_bytes;
-      if (!chunk)
-         break;
 
       if (!wdmks_packet_writable(w, p))
       {
