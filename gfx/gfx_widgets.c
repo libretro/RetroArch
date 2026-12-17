@@ -1583,8 +1583,6 @@ static int gfx_widgets_draw_indicator(
             NULL
       );
 
-      gfx_display_set_alpha(p_dispwidget->pure_white, 1.0f);
-
       gfx_display_blend_begin(dispctx, userdata);
       gfx_widgets_draw_icon(
             userdata,
@@ -1928,7 +1926,6 @@ static void gfx_widgets_draw_regular_msg(
       msg_queue_info = msg_queue_info_blue;
 
    gfx_display_set_alpha(msg_queue_info, msg->alpha);
-   gfx_display_set_alpha(p_dispwidget->pure_white, msg->alpha);
    gfx_display_set_alpha(p_dispwidget->msg_queue_bg, msg->alpha);
 
    /* Background */
@@ -2202,7 +2199,6 @@ static void gfx_widgets_frame_state(void *data)
             / VIDEO_SCALE_W(output_dims);
          overlay_height = VIDEO_SCALE_H(content_vp.dims);
       }
-      gfx_display_set_alpha(p_dispwidget->pure_white, 1.0f);
 
       if (GFX_SURFACE_HANDLE(p_dispwidget->ai_service_overlay_texture))
       {
@@ -2761,6 +2757,7 @@ bool gfx_widgets_init(
    if (!gfx_display_init_first_driver(p_disp, video_is_threaded))
       goto error;
    gfx_display_set_alpha(p_dispwidget->backdrop_orig, 0.75f);
+   /* Shared opaque icon tint. Fading draws use their own colours. */
    for (i = 0; i < 16; i++)
       p_dispwidget->pure_white[i] = 1.00f;
 

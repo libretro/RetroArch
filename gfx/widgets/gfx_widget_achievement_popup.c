@@ -164,12 +164,6 @@ static void gfx_widget_achievement_popup_frame(void* data, void* userdata)
       return;
 
    {
-      float pure_white[16] = {
-         1.00, 1.00, 1.00, 1.00,
-         1.00, 1.00, 1.00, 1.00,
-         1.00, 1.00, 1.00, 1.00,
-         1.00, 1.00, 1.00, 1.00,
-      };
       const video_frame_info_t* video_info = (const video_frame_info_t*)data;
       const unsigned video_width           = VIDEO_SCALE_W(video_info->dims);
       const unsigned video_height          = VIDEO_SCALE_H(video_info->dims);
@@ -228,7 +222,6 @@ static void gfx_widget_achievement_popup_frame(void* data, void* userdata)
       }
 
       gfx_display_set_alpha(p_dispwidget->backdrop_orig, DEFAULT_BACKDROP);
-      gfx_display_set_alpha(pure_white, 1.0f);
 
       /* Badge wasn't ready. See if it's become available */
       if (!state->queue[state->queue_read_index].badge &&
@@ -270,7 +263,7 @@ static void gfx_widget_achievement_popup_frame(void* data, void* userdata)
                0.0f, /* rad */
                1.0f, /* cos(rad)   = cos(0)  = 1.0f */
                0.0f, /* sine(rad)  = sine(0) = 0.0f */
-               pure_white);
+               p_dispwidget->pure_white);
 
             gfx_display_blend_end(dispctx, video_info->userdata);
          }
@@ -303,7 +296,7 @@ static void gfx_widget_achievement_popup_frame(void* data, void* userdata)
             0.0f, /* rad */
             1.0f, /* cos(rad)   = cos(0)  = 1.0f */
             0.0f, /* sine(rad)  = sine(0) = 0.0f */
-            pure_white);
+            p_dispwidget->pure_white);
 
          gfx_display_blend_end(dispctx, video_info->userdata);
       }
