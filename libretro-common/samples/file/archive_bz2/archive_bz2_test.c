@@ -391,7 +391,8 @@ static void test_bz2(const char *what, size_t n, unsigned level)
          }
          lend_vfs(bz, (int64_t)prefix);
          if (!file_archive_compressed_read(BZ2_PATH "#archive_bz2_test.bin",
-                  &buf, NULL, &len) || len != (int64_t)n || memcmp(buf, data, n))
+                  &buf, NULL, &len) || !buf || len != (int64_t)n
+               || memcmp(buf, data, n) || ((const uint8_t*)buf)[n] != 0)
             fail(what, "partial view lost bytes at the ring transition");
          if (lend_read != plen - prefix)
             fail(what, "borrowed prefix read again");

@@ -434,15 +434,15 @@ static int64_t bz2_file_read(const char *path, const char *needle,
    }
    else if (bz2_src_begin(&src, file, filestream_get_size(file), NULL, 0))
    {
-      uint8_t *dst;
-      size_t wrote;
+      uint8_t *dst = NULL;
+      size_t wrote = 0;
       int e;
       do
       {
          e = bz2_src_ready(&src)
                ? rbzip2_step_alloc(src.bz, &dst, &wrote) : RBZIP2_ERROR_DATA;
       } while (e == RBZIP2_PENDING);
-      if (e == RBZIP2_OK)
+      if (e == RBZIP2_OK && dst)
       {
          dst[wrote] = 0;
          *buf = dst;
