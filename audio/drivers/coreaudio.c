@@ -2402,6 +2402,7 @@ static size_t coreaudio_mic_wait_readable(void *driver_context,
    coreaudio_mic_t *mic = (coreaudio_mic_t*)mic_context;
    size_t avail;
 
+   (void)driver_context;
    if (!mic || !mic->ring_init)
       return 0;
 

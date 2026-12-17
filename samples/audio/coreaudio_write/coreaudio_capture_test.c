@@ -1,6 +1,8 @@
 /* Compile the driver's capture callback with a deterministic AudioUnitRender
  * and the production SPSC queue. No Apple SDK or microphone is required. */
 #include <assert.h>
+#include <limits.h>
+#define TARGET_OS_IPHONE 1
 #include <stdio.h>
 #include <string.h>
 #include <retro_spsc.h>
@@ -19,6 +21,7 @@ typedef struct
 {
    retro_atomic_int_t running;
    int park, unit;
+   bool ring_init;
    struct { unsigned mBytesPerFrame, mChannelsPerFrame; } format;
    void *cb_buf;
    size_t cb_buf_size, ring_size;
@@ -58,6 +61,41 @@ static OSStatus render(AudioBufferList *list)
 #define AudioUnitRender(unit, flags, ts, bus, frames, list) \
    ((void)(flags), (void)(ts), render(list))
 #define retro_eventcount_notify(park) ((void)(park), ++wakes)
+
+enum arrival { ALREADY_QUEUED, DURING_PREPARE, DURING_WAIT, NO_INPUT };
+static enum arrival arrival;
+static retro_spsc_t *reader_fifo;
+static unsigned prepares, cancels, waits;
+static const unsigned char samples[] = {1, 2, 3, 4, 5, 6, 7, 8};
+
+static void enqueue_samples(void)
+{
+   assert(retro_spsc_write(reader_fifo, samples, sizeof(samples)) == sizeof(samples));
+}
+
+static int retro_eventcount_prepare_wait(int *park)
+{
+   (void)park;
+   prepares++;
+   if (arrival == DURING_PREPARE)
+      enqueue_samples();
+   return 1;
+}
+
+static void retro_eventcount_cancel_wait(int *park)
+{
+   (void)park;
+   cancels++;
+}
+
+static void retro_eventcount_commit_wait_timeout(int *park, int key, unsigned timeout)
+{
+   (void)park;
+   assert(key == 1 && timeout == 10000);
+   waits++;
+   if (arrival == DURING_WAIT)
+      enqueue_samples();
+}
 
 /* DRIVER_FUNCTIONS */
 
@@ -106,6 +144,52 @@ static void capture_case(bool mirror, bool wrap, unsigned queued, enum render_mo
    retro_spsc_free(&mic.ring);
 }
 
+static void reader_case(unsigned frame_bytes, size_t request, bool wait_first)
+{
+   coreaudio_mic_t mic = {0};
+   unsigned char output[sizeof(samples) + 1] = {0};
+   size_t expected = request < sizeof(samples) ? request : sizeof(samples);
+   bool needs_wait;
+   expected -= expected % frame_bytes;
+   needs_wait = expected && arrival != ALREADY_QUEUED;
+   assert(retro_spsc_init(&mic.ring, sizeof(samples)));
+   mic.ring_init = true;
+   mic.ring_size = sizeof(samples);
+   mic.format.mBytesPerFrame = frame_bytes;
+   reader_fifo = &mic.ring;
+   /* Make the next block cross the physical ring boundary. */
+   assert(retro_spsc_write(reader_fifo, samples, frame_bytes) == frame_bytes);
+   assert(retro_spsc_skip(reader_fifo, frame_bytes) == frame_bytes);
+   prepares = cancels = waits = 0;
+   if (arrival == ALREADY_QUEUED)
+      enqueue_samples();
+   if (wait_first)
+   {
+      size_t ready = coreaudio_mic_wait_readable(NULL, &mic, request);
+      bool produced = arrival == ALREADY_QUEUED || (needs_wait && arrival != NO_INPUT);
+      assert(ready == (produced ? sizeof(samples) : 0));
+      assert(retro_spsc_read_avail(reader_fifo) == ready);
+   }
+   if (arrival == NO_INPUT)
+      expected = 0;
+   if (!wait_first || expected)
+      assert(coreaudio_mic_read(NULL, &mic, output, request) == (int)expected);
+   assert(!memcmp(output, samples, expected) && output[expected] == 0);
+   assert(prepares == (unsigned)needs_wait);
+   assert(cancels == (needs_wait && arrival == DURING_PREPARE));
+   assert(waits == (needs_wait && arrival != DURING_PREPARE));
+   assert(retro_spsc_read_avail(reader_fifo) ==
+         ((arrival == ALREADY_QUEUED || (needs_wait && arrival != NO_INPUT))
+          ? sizeof(samples) - expected : 0));
+   if (retro_spsc_read_avail(reader_fifo))
+   {
+      size_t left = sizeof(samples) - expected;
+      assert(coreaudio_mic_read(NULL, &mic, output, sizeof(output)) == (int)left);
+      assert(!memcmp(output, samples + expected, left));
+   }
+   retro_spsc_free(reader_fifo);
+}
+
 int main(void)
 {
    unsigned mirror, wrap, queued, result;
@@ -114,6 +198,15 @@ int main(void)
          for (queued = 0; queued <= 12; queued += 2)
             for (result = NORMAL; result <= RENDER_ERROR; result++)
                capture_case(mirror != 0, wrap != 0, queued, (enum render_mode)result);
-   puts("140 capture cases passed");
+   {
+      static const size_t requests[] = {0, 1, 3, 4, 7, 8, SIZE_MAX};
+      unsigned frame, wait_first, i;
+      for (frame = 2; frame <= 4; frame += 2)
+         for (wait_first = 0; wait_first <= 1; wait_first++)
+            for (arrival = ALREADY_QUEUED; arrival <= NO_INPUT; arrival++)
+               for (i = 0; i < sizeof(requests) / sizeof(requests[0]); i++)
+                  reader_case(frame, requests[i], wait_first != 0);
+   }
+   puts("140 capture render cases and 112 capture reader cases passed");
    return 0;
 }
