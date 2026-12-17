@@ -1811,10 +1811,7 @@ typedef struct
     * through ACQUIRE and so back to the start of the loop. */
    bool            rt_origin;
    bool            rt_barrier;  /* writes need a barrier to be seen */
-   /* The hardware FIFO in bytes, from the pin's own latency report:
-    * how far ahead of the register the DMA has already fetched. Zero
-    * where the pin reports none. */
-   size_t          rt_fifo_bytes;
+   size_t          rt_margin; /* frame-aligned lead in bytes for this pin */
    /* Whether audio has been placed in the loop since the last resync:
     * the hardware running past the write cursor is a dropout only
     * when there was audio to run out of. Once it has, every further
@@ -2187,7 +2184,7 @@ static ULONG wdmks_rt_register_read(const wdmks_t *w)
  * It is a WaveRT property: the packet path has no equivalent, and
  * asking for it there gets a refusal, so it is asked for only where
  * it exists. */
-static void wdmks_rt_report_latency(wdmks_t *w)
+static size_t wdmks_rt_report_latency(wdmks_t *w)
 {
    ra_ksproperty_t          inn;
    ra_ksrtaudio_hwlatency_t out;
@@ -2202,7 +2199,7 @@ static void wdmks_rt_report_latency(wdmks_t *w)
          || written < sizeof(out))
    {
       RARCH_LOG("[WDM-KS] The pin reports no hardware latency.\n");
-      return;
+      return 0;
    }
 
    RARCH_LOG("[WDM-KS] Hardware latency: %u-byte FIFO (%u frames),"
@@ -2212,16 +2209,13 @@ static void wdmks_rt_report_latency(wdmks_t *w)
          (unsigned)out.ChipsetDelay, (unsigned)out.CodecDelay);
 
    if (w->frame_bytes && out.FifoSize)
-   {
-      w->rt_fifo_bytes = (size_t)out.FifoSize;
       audio_driver_set_device_latency(
             (size_t)(out.FifoSize / w->frame_bytes));
-   }
+   return out.FifoSize;
 }
 
 static size_t wdmks_rt_free(wdmks_t *w);
 static size_t wdmks_rt_room(const wdmks_t *w);
-static size_t wdmks_rt_margin(const wdmks_t *w);
 static bool   wdmks_rt_play_offset(wdmks_t *w, ULONG *offset);
 static DWORD  wdmks_watchdog_ms(const wdmks_t *w, size_t bytes);
 static void   wdmks_clock_sample_qpc(wdmks_t *w, uint64_t frames,
@@ -2297,12 +2291,12 @@ static void wdmks_rt_scrub(wdmks_t *w, ULONG from, ULONG to)
  * also the floor the reported latency can reach on the loop, so a
  * guess is only as good as the hardware it stays above. Kept under
  * half the loop so a fragment is left to fill, and whole frames. */
-static size_t wdmks_rt_margin(const wdmks_t *w)
+static size_t wdmks_rt_margin(const wdmks_t *w, size_t fifo_bytes)
 {
    size_t bytes;
 
-   if (w->rt_fifo_bytes)
-      bytes = w->rt_fifo_bytes + (size_t)w->rate / 2000 * w->frame_bytes;
+   if (fifo_bytes)
+      bytes = fifo_bytes + (size_t)w->rate / 2000 * w->frame_bytes;
    else
       bytes = (size_t)w->rate * 2 / 1000 * w->frame_bytes;
    /* Under half the loop: a margin past that leaves less than a
@@ -2328,7 +2322,7 @@ static size_t wdmks_rt_margin(const wdmks_t *w)
  * cleared, because what played in the meantime was never seen. */
 static void wdmks_rt_resync(wdmks_t *w, ULONG v, bool whole)
 {
-   size_t margin = wdmks_rt_margin(w);
+   size_t margin = w->rt_margin;
    size_t partial = v % w->frame_bytes;
 
    /* The register counts bytes. Start the new PCM stream on the next
@@ -2476,7 +2470,7 @@ static size_t wdmks_rt_room(const wdmks_t *w)
    /* Held ahead of the hardware: the margin its FIFO needs and the
     * latency setting's worth of audio beyond it, never the loop - the
     * loop is larger than that on purpose. */
-   size_t   limit  = wdmks_rt_margin(w) + w->rt_ahead;
+   size_t   limit  = w->rt_margin + w->rt_ahead;
    if (limit + w->frame_bytes > w->rt_size)
       limit = w->rt_size - w->frame_bytes;
    if (queued >= limit)
@@ -3989,7 +3983,7 @@ static void *wdmks_init(const char *device, unsigned rate,
       /* Before the pin runs: the first sample after a start resyncs
        * the write cursor a margin ahead of the hardware, and the
        * margin is sized from the FIFO this reports. */
-      wdmks_rt_report_latency(w);
+      w->rt_margin = wdmks_rt_margin(w, wdmks_rt_report_latency(w));
       /* The event before the pin runs, as the refill thread starts
        * with it and waits on nothing else */
       if (!wdmks_rt_register_event(w) || !wdmks_start(w, false))

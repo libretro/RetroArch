@@ -208,7 +208,6 @@ static unsigned fifo_frames;
 static void loop_setup(wdmks_t *w)
 {
    memset(w, 0, sizeof(*w));
-   w->rt_fifo_bytes = fifo_frames * FRAME;
    w->stream.handle = (HANDLE)(uintptr_t)1;  /* not INVALID, never used */
    w->stream.looped = true;
    w->frame_bytes   = FRAME;
@@ -218,6 +217,7 @@ static void loop_setup(wdmks_t *w)
    w->clk_ppm       = AUDIO_CLOCK_PPM_NONE;
    w->rt_buf        = (unsigned char*)malloc(LOOP_BYTES);
    w->rt_size       = LOOP_BYTES;
+   w->rt_margin     = wdmks_rt_margin(w, fifo_frames * FRAME);
    w->rt_ahead      = LOOP_BYTES;    /* held ahead: the whole loop, as before */
    w->rt_pos        = &fake_pos;
    fake_pos         = 0;
@@ -394,7 +394,7 @@ static void run_contract(const char *name, put_fn put, bool pump)
 
    printf("%s\n", name);
    loop_setup(&w);
-   margin = wdmks_rt_margin(&w);
+   margin = w.rt_margin;
    check(margin % FRAME == 0 && margin >= FRAME && margin < LOOP_BYTES / 4 + 1,
          "the resync margin is whole frames, a frame or more, under a quarter loop");
    check(margin == (fifo_frames ? fifo_frames + RATE / 2000 : RATE * 2 / 1000) * FRAME,
@@ -965,7 +965,7 @@ static void run_held_ahead(void)
    fifo_frames = 48;
    loop_setup(&w);
    w.rt_ahead = ahead;
-   margin     = wdmks_rt_margin(&w);
+   margin     = w.rt_margin;
    check(margin == (48 + RATE / 2000) * FRAME,
          "the margin is the FIFO's, not cut to a quarter of the audio held");
    /* The notification is what paces every wait: it is taken */
@@ -1052,13 +1052,14 @@ static void run_geometry(unsigned latency_ms, unsigned fifo)
    free(w.rt_buf);
    w.rt_buf   = (unsigned char*)calloc(1, loop);
    w.rt_size  = loop;
+   w.rt_margin = wdmks_rt_margin(&w, fifo * FRAME);
    w.rt_ahead = ahead;
    retro_spsc_free(&w.rt_ring);
    w.rt_ring_size = wdmks_rt_ring_bytes(ahead);
    retro_spsc_init(&w.rt_ring, w.rt_ring_size);
    fake_pos = 0;
 
-   margin   = wdmks_rt_margin(&w);
+   margin   = w.rt_margin;
    fragment = ahead;
    chunk    = wdmks_buffer_size(&w) / 2;
    check(margin >= (size_t)fifo * FRAME,
@@ -1142,7 +1143,7 @@ static void run_lend(void)
 
    w.rt_origin = true;
    w.rt_barrier = true;
-   fake_pos = (ULONG)(w.rt_size - wdmks_rt_margin(&w) - FRAME);
+   fake_pos = (ULONG)(w.rt_size - w.rt_margin - FRAME);
    retro_spsc_write(&w.rt_ring, tone, 3 * FRAME);
    check(wdmks_rt_pump_once(&w) == 3 * FRAME && w.rt_write == 2 * FRAME
          && !memcmp(w.rt_buf + w.rt_size - FRAME, tone, FRAME)
@@ -1191,11 +1192,13 @@ static void run_lend(void)
       retro_spsc_write_end(&w.rt_ring, got);
       retro_spsc_skip(&w.rt_ring, got);
       w.frame_bytes = 2 * sizeof(float);
+      w.rt_margin = wdmks_rt_margin(&w, fifo_frames * FRAME);
       check(wdmks_write(&w, flt, sizeof(flt)) == sizeof(flt)
             && retro_spsc_read(&w.rt_ring, tone, sizeof(tone)) == sizeof(tone)
             && !memcmp(tone, want, sizeof(want)),
             "ordinary write converts across the refill ring wrap");
       w.frame_bytes = FRAME;
+      w.rt_margin = wdmks_rt_margin(&w, fifo_frames * FRAME);
       w.convert_to_s32 = false;
    }
 
@@ -1579,12 +1582,12 @@ static void run_lend_loop(void)
 
    /* The margin from this mid-frame register value lands one byte
     * before wrap. The first lend starts at the next complete frame. */
-   fake_pos = (ULONG)(w.rt_size - wdmks_rt_margin(&w) - 1);
+   fake_pos = (ULONG)(w.rt_size - w.rt_margin - 1);
    fill_tone(tone, sizeof(tone), 11);
    got = wdmks_write_begin(&w, sizeof(tone), &region);
    at  = w.rt_write;
    check(at == 0 && w.rt_written_bytes - w.rt_played_bytes
-         == wdmks_rt_margin(&w) + 1,
+         == w.rt_margin + 1,
          "mid-frame playback resync includes the alignment byte across wrap");
    check(region == (void*)(w.rt_buf + at),
          "the loop is lent at the write cursor");
@@ -1645,8 +1648,9 @@ static void run_lend_loop(void)
       w.stream.fmt.bits = 24;
       convert_float_to_s32(expected, input, 16, 24);
       w.frame_bytes = 2 * sizeof(float);
+      w.rt_margin = wdmks_rt_margin(&w, fifo_frames * FRAME);
       wdmks_rt_resync(&w, 1, false);
-      check(w.rt_write == wdmks_rt_margin(&w) + w.frame_bytes
+      check(w.rt_write == w.rt_margin + w.frame_bytes
             && w.rt_written_bytes - w.rt_played_bytes == w.rt_write - 1,
             "a byte-granular resync leaves the write cursor frame-aligned");
       w.rt_write = w.rt_size - 2 * FRAME;
@@ -1656,6 +1660,7 @@ static void run_lend_loop(void)
                   sizeof(expected) - 2 * FRAME),
             "ordinary write converts on both sides of the mapped loop wrap");
       w.frame_bytes = FRAME;
+      w.rt_margin = wdmks_rt_margin(&w, fifo_frames * FRAME);
    }
    w.convert_to_s32 = false;
 
