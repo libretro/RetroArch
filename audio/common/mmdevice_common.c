@@ -204,7 +204,7 @@ static void mmdevice_watch(retro_atomic_int_t *reinit_request, HANDLE stop)
    while (stop || IMMNotificationThreadId)
    {
       DWORD result = MsgWaitForMultipleObjects(count, events,
-            FALSE, 5000, QS_ALLPOSTMESSAGE);
+            FALSE, stop ? INFINITE : 5000, QS_ALLPOSTMESSAGE);
       if ((stop && result == WAIT_OBJECT_0) || result == WAIT_FAILED)
          break;
       if (result == WAIT_OBJECT_0 + count - 1)
