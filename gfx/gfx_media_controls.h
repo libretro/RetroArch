@@ -60,7 +60,7 @@ typedef struct gfx_media_controls
    int last_x, last_y, hover, press_target;
    unsigned focus;
    unsigned seek_seconds, hide_seconds;
-   bool configured, subtitle_requested, subtitle_active;
+   bool configured, subtitle_requested, subtitle_active, mouse_tip;
    bool settings_preview, statusbars_hidden;
    bool visible, row_focus, held, dragging, release_inhibit;
 } gfx_media_controls_t;
@@ -81,7 +81,7 @@ typedef struct gfx_media_view
    unsigned audio_track_number;
    int hover;
    bool visible, row_focus, dragging, subtitle_tracks, button_pressed;
-   bool subtitle_active;
+   bool subtitle_active, mouse_tip;
    bool compact_captions;
    bool settings_preview, audio_tracks, shaders, image, statusbars_hidden;
    bool dvd;

@@ -10329,31 +10329,6 @@ static void materialui_draw_media_timeline(void *driver, gfx_display_t *disp,
    }
 }
 
-static enum msg_hash_enums materialui_media_tip_label(const gfx_media_view_t *view,
-      unsigned i)
-{
-   unsigned end = view->layout.button_count;
-   if (view->shaders && i == --end)
-      return MENU_ENUM_LABEL_VALUE_MEDIA_TIP_SHADERS;
-   if (view->subtitle_tracks && i == --end)
-      return MENU_ENUM_LABEL_VALUE_MEDIA_TIP_SUBTITLES;
-   if (view->audio_tracks && i == --end)
-      return MENU_ENUM_LABEL_VALUE_MEDIA_TIP_AUDIO;
-   switch (i)
-   {
-      case 0:
-         return view->playback.paused ? MENU_ENUM_LABEL_VALUE_MEDIA_TIP_PLAY
-                                      : MENU_ENUM_LABEL_VALUE_MEDIA_TIP_PAUSE;
-      case 1: return MENU_ENUM_LABEL_VALUE_MEDIA_TIP_BACK;
-      case 2: return MENU_ENUM_LABEL_VALUE_MEDIA_TIP_FORWARD;
-      case 3: return view->dvd ? MENU_ENUM_LABEL_VALUE_MEDIA_TIP_DVD
-                               : MENU_ENUM_LABEL_VALUE_MEDIA_TIP_STOP;
-      case 4: return MENU_ENUM_LABEL_VALUE_MEDIA_TIP_PREVIOUS;
-      case 5: return MENU_ENUM_LABEL_VALUE_MEDIA_TIP_NEXT;
-      default: return MENU_ENUM_LABEL_VALUE_MEDIA_TIP_SETTINGS;
-   }
-}
-
 static void materialui_draw_media_tip(materialui_handle_t *mui,
       gfx_display_t *disp, video_frame_info_t *info)
 {
@@ -10402,7 +10377,7 @@ static void materialui_draw_media_tip(materialui_handle_t *mui,
          mui->media_tip.ready = 0;
          return;
       }
-      label = materialui_media_tip_label(view, view->hover);
+      label = menu_media_tip_label(view, view->hover);
       if (!mui->media_tip.ready || mui->media_tip.index != view->hover ||
             mui->media_tip.label != label || mui->media_tip.unit != unit)
       {
@@ -10456,7 +10431,7 @@ static bool materialui_draw_media_button(void *driver, gfx_display_t *disp,
    int cx = button->x + button->w / 2;
    int cy = button->y + button->h / 2;
    bool accent = primary && (!paused || mui->textures.list[MUI_TEXTURE_RESUME]);
-   enum msg_hash_enums action = materialui_media_tip_label(view, index);
+   enum msg_hash_enums action = menu_media_tip_label(view, index);
    bool toggled = enabled &&
          ((action == MENU_ENUM_LABEL_VALUE_MEDIA_TIP_SUBTITLES && view->subtitle_active) ||
           (action == MENU_ENUM_LABEL_VALUE_MEDIA_TIP_SHADERS && disp->media_shader_active));

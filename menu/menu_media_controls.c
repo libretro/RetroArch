@@ -291,6 +291,9 @@ bool menu_media_controls_update(menu_media_controls_t *media,
    settings_t *settings = config_get_ptr();
    gfx_media_target_t active;
    bool subtitle_changed = false;
+   bool old_tip = media->controls.mouse_tip;
+   bool old_dragging = media->controls.dragging;
+   int old_x = media->controls.last_x, old_y = media->controls.last_y;
    bool bars_hidden, bars_changed;
    menu_media_controls_resume(media, target, now);
    if (media->settings_open) return false;
@@ -385,9 +388,31 @@ bool menu_media_controls_update(menu_media_controls_t *media,
     * the picture the whole viewport. */
    if (media->controls.target.image)
       media->controls.visible = !bars_hidden;
+   /* Time the hover on the input thread so paused software viewers
+    * also redraw when a stationary mouse reaches the deadline. */
+   media->controls.mouse_tip = false;
+   if (!media->dock_media_controls && media->controls.visible &&
+         pointer && pointer->type == MENU_POINTER_MOUSE &&
+         !(pointer->flags & (MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_RESET)) &&
+         media->controls.hover >= 0)
+   {
+      int hit = media->controls.hover;
+      if (!media->tip_deadline || hit != media->tip_button)
+      {
+         media->tip_button = hit;
+         media->tip_deadline = now + 400000;
+      }
+      media->controls.mouse_tip = (unsigned)hit == media->controls.layout.button_count ||
+            now >= media->tip_deadline;
+   }
+   else
+      media->tip_deadline = 0;
    gfx_media_controls_publish(&media->controls, &media->mailbox);
    menu_media_display_publish(media, false);
-   return bars_changed || subtitle_changed;
+   return bars_changed || subtitle_changed || old_dragging != media->controls.dragging ||
+         old_tip != media->controls.mouse_tip ||
+         (media->controls.mouse_tip && (old_x != media->controls.last_x ||
+               old_y != media->controls.last_y));
 }
 
 void menu_media_controls_thumbnail(menu_media_controls_t *media,
@@ -963,6 +988,60 @@ static bool menu_media_draw_icon(menu_media_controls_t *media, gfx_display_t *di
    return true;
 }
 
+enum msg_hash_enums menu_media_tip_label(const gfx_media_view_t *view,
+      unsigned i)
+{
+   unsigned end = view->layout.button_count;
+   if (view->shaders && i == --end)
+      return MENU_ENUM_LABEL_VALUE_MEDIA_TIP_SHADERS;
+   if (view->subtitle_tracks && i == --end)
+      return MENU_ENUM_LABEL_VALUE_MEDIA_TIP_SUBTITLES;
+   if (view->audio_tracks && i == --end)
+      return MENU_ENUM_LABEL_VALUE_MEDIA_TIP_AUDIO;
+   switch (i)
+   {
+      case 0:
+         return view->playback.paused ? MENU_ENUM_LABEL_VALUE_MEDIA_TIP_PLAY
+                                      : MENU_ENUM_LABEL_VALUE_MEDIA_TIP_PAUSE;
+      case 1: return MENU_ENUM_LABEL_VALUE_MEDIA_TIP_BACK;
+      case 2: return MENU_ENUM_LABEL_VALUE_MEDIA_TIP_FORWARD;
+      case 3: return view->dvd ? MENU_ENUM_LABEL_VALUE_MEDIA_TIP_DVD
+                               : MENU_ENUM_LABEL_VALUE_MEDIA_TIP_STOP;
+      case 4: return MENU_ENUM_LABEL_VALUE_MEDIA_TIP_PREVIOUS;
+      case 5: return MENU_ENUM_LABEL_VALUE_MEDIA_TIP_NEXT;
+      default: return MENU_ENUM_LABEL_VALUE_MEDIA_TIP_SETTINGS;
+   }
+}
+
+const char *menu_media_tip(const gfx_media_view_t *view, char *time_text,
+      size_t capacity, int *center)
+{
+   const gfx_media_rect_t *track = &view->layout.timeline;
+   if (!view->visible)
+      return NULL;
+   if (view->dragging && view->playback.duration_us > 0)
+   {
+      *center = track->x + (int)(track->w * ((double)view->drag_us / view->playback.duration_us));
+      menu_media_controls_time(time_text,capacity,view->drag_us);
+      return time_text;
+   }
+   if (!view->mouse_tip)
+      return NULL;
+   if (view->timeline_hover_x >= 0)
+   {
+      *center = view->timeline_hover_x;
+      menu_media_controls_time(time_text,capacity,view->hover_us);
+      return time_text;
+   }
+   if ((unsigned)view->hover < view->layout.button_count)
+   {
+      const gfx_media_rect_t *button = &view->layout.buttons[view->hover];
+      *center = button->x + button->w/2;
+      return msg_hash_to_str(menu_media_tip_label(view,view->hover));
+   }
+   return NULL;
+}
+
 void menu_media_controls_draw(menu_media_controls_t *media,
       gfx_display_t *display, void *userdata, unsigned dims,
       const font_data_t *font)
@@ -1081,5 +1160,25 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
             (float)(view->layout.panel.y + 4 * view->layout.unit), dims,
             0xffffffffU, TEXT_ALIGN_LEFT, track_scale, false, 0.0f, false);
    }
-
+   if (!draw_button)
+   {
+      int center;
+      const char *tip = menu_media_tip(view,elapsed,sizeof(elapsed),&center);
+      if (tip)
+      {
+         gfx_media_rect_t box;
+         int pad = view->layout.unit/3;
+         int width = VIDEO_SCALE_W(dims);
+         int measured = font_driver_get_message_width((void*)font,tip,strlen(tip),scale);
+         int available = MAX(1,width-4*pad);
+         float fit = measured > available ? scale * (float)available / measured : scale;
+         box.w = MIN(measured,available)+2*pad;
+         box.h = view->layout.unit+2*pad;
+         box.x = MAX(pad,MIN(center-box.w/2,width-box.w-pad));
+         box.y = MAX(0,view->layout.panel.y-box.h-pad);
+         menu_media_quad(display,userdata,dims,&box,0.08f,0.08f,0.08f,0.96f);
+         gfx_display_draw_text(font,tip,box.x+box.w/2,box.y+pad+view->layout.unit*0.75f,
+               dims,0xffffffffU,TEXT_ALIGN_CENTER,fit,false,0.0f,false);
+      }
+   }
 }

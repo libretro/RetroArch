@@ -858,6 +858,7 @@ void gfx_media_controls_publish(const gfx_media_controls_t *c, gfx_media_mailbox
       v->directions = c->target.directions;
       v->subtitle_tracks = c->target.subtitle_tracks;
       v->subtitle_active = c->subtitle_active;
+      v->mouse_tip = c->mouse_tip;
       v->compact_captions = c->target.compact_captions;
       v->shaders = c->target.shaders != NULL;
       v->image = c->target.image;

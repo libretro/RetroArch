@@ -6808,7 +6808,26 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
             view->layout.panel.y + 3 * view->layout.unit + view->layout.unit / 2,
             track, rgui->colors.normal_color, rgui->colors.shadow_color);
    }
-
+   if (rgui->font_width_stride && width > 12)
+   {
+      int center;
+      const char *tip = menu_media_tip(view,elapsed,sizeof(elapsed),&center);
+      if (tip)
+      {
+         int w, x, h = VIDEO_SCALE_H(rgui->font_dims)+6;
+         int y = MAX(0,view->layout.panel.y-h-2);
+         size_t columns = (width-12)/rgui->font_width_stride;
+         strlcpy(caption,tip,sizeof(caption));
+         if (utf8len(caption) > columns)
+            *(char*)utf8skip(caption,columns) = '\0';
+         w = utf8len(caption)*rgui->font_width_stride + 8;
+         x = MAX(2,MIN(center-w/2,(int)width-w-2));
+         rgui_color_rect(rgui->frame_buf.data,rgui->frame_buf.stride,dims,
+               x,y,w,h,rgui->colors.bg_dark_color);
+         rgui_blit_line(rgui,x+4,y+3,caption,rgui->colors.normal_color,
+               rgui->colors.shadow_color);
+      }
+   }
 }
 
 /* The size a camera frame of @w x @h fits the mini thumbnail at. */

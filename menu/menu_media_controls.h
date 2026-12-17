@@ -41,6 +41,8 @@ typedef struct menu_media_controls
    unsigned statusbars_pointer;
    unsigned statusbar_width, statusbar_height; /* reserved only while shown */
    bool dock_media_controls;
+   int64_t tip_deadline;
+   int tip_button;
    bool fullscreen, statusbars_active, statusbars_pointer_valid;
    unsigned resume_audio_track; /* demux index + 1; zero automatic */
    bool subtitle_seeking, context_reset; /* main thread */
@@ -48,6 +50,10 @@ typedef struct menu_media_controls
 } menu_media_controls_t;
 
 RETRO_BEGIN_DECLS
+
+enum msg_hash_enums menu_media_tip_label(const gfx_media_view_t *view, unsigned index);
+const char *menu_media_tip(const gfx_media_view_t *view, char *time_text,
+      size_t capacity, int *center);
 
 void menu_media_icons_init(menu_media_controls_t *media);
 void menu_media_icons_free(menu_media_controls_t *media);
