@@ -10037,6 +10037,19 @@ static enum runloop_state_enum runloop_check_state(
 
             if (      (menu_st->flags & MENU_ST_FLAG_ALIVE)
                   && !(runloop_st->flags & RUNLOOP_FLAG_IDLE))
+            {
+#if defined(HAVE_THREADS) && defined(HAVE_RGUI)
+               /* A running core can submit video inside core_run(). Give
+                * that submission the menu drawn for this iteration. RGUI
+                * clears the dirty flag on publication. Keep the normal
+                * post-core update for redraws and driver reinitialization. */
+               if (libretro_running && (p_disp->flags & GFX_DISP_FLAG_FB_DIRTY)
+                     && (menu = menu_st->driver_data) != NULL
+                     && menu->driver_ctx == &menu_ctx_rgui
+                     && VIDEO_DRIVER_IS_THREADED_INTERNAL(video_st)
+                     && !menu_driver_media_startup_token())
+                  menu->driver_ctx->set_texture(menu->userdata);
+#endif
                /* A frame the core is not due presents the last one it
                 * made, with the menu over it */
                if (display_menu_libretro(runloop_st, input_st,
@@ -10053,6 +10066,7 @@ static enum runloop_state_enum runloop_check_state(
                   if (!cached_after_texture)
                      video_driver_cached_frame();
                }
+            }
 
             /* Core execution inside display_menu_libretro() can trigger
              * a driver reinit (e.g. RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO
