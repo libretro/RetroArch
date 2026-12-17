@@ -394,6 +394,7 @@ typedef struct
    int init_qp;                         /* init_qp_minus26 + 26 */
    int constrained_intra_pred;
    int transform_skip_enabled;
+   int cross_component_prediction;
    unsigned sao_offset_scale[2];
    int cu_qp_delta_enabled;
    int diff_cu_qp_delta_depth;
@@ -1086,9 +1087,8 @@ static int rh265_parse_pps(const uint8_t *rbsp, size_t size, int escaped, rh265_
       if (range)
       {
          if (p->transform_skip_enabled && rh265_ue(&b)) return -2;
-         /* Cross-component prediction and CU chroma QP offset lists
-          * add transform-unit syntax that this decoder cannot consume. */
-         if (rh265_un(&b, 2)) return -2;
+         p->cross_component_prediction = rh265_u1(&b);
+         if (rh265_u1(&b)) return -2;   /* CU chroma QP offset list */
          p->sao_offset_scale[0] = rh265_ue(&b);
          p->sao_offset_scale[1] = rh265_ue(&b);
          if (p->sao_offset_scale[0] > 6 || p->sao_offset_scale[1] > 6)
@@ -1264,6 +1264,7 @@ static int rh265_parse_slice_header(rh265_bits *b, int nal_type,
    p = &pps_tab[sh->pps_id];
    s = &sps_tab[p->sps_id];
    if (!s->valid) return -1;
+   if (p->cross_component_prediction && s->chroma_format_idc != 3) return -1;
    if (p->sao_offset_scale[0] > (unsigned)(s->bit_depth_luma > 10 ? s->bit_depth_luma - 10 : 0) ||
        p->sao_offset_scale[1] > (unsigned)(s->bit_depth_chroma > 10 ? s->bit_depth_chroma - 10 : 0))
       return -1;
@@ -2015,6 +2016,7 @@ typedef struct
    uint16_t mc_patch[(RH265_MAX_PB + 7) * (RH265_MAX_PB + 7)];
    int      mc_tmp[(RH265_MAX_PB + 7) * RH265_MAX_PB];
    int32_t  coeff_scratch[32 * 32];
+   int32_t  luma_residual[32 * 32];
 
    /* active scaling lists (PPS override, else SPS defaults/coded);
     * NULL when scaling_list_enabled is off, keeping the flat-16
@@ -2046,6 +2048,7 @@ typedef struct
    int intra_split;           /* PartMode == PART_NxN */
    int intra_pred_mode[4];    /* luma modes of the (up to 4) PUs */
    int intra_pred_mode_c[4];
+   uint8_t chroma_mode_derived[4];
    int pu_log2, pu_x0, pu_y0; /* current CU for chroma-mode DM lookup */
 
    /* current-CU inter state */
@@ -2421,8 +2424,8 @@ static int rh265_coeff_abs_remaining(rh265_cabac *cb, int rice, int limit_range)
 
 /* residual_coding (7.3.8.11 / 9.3.4.2.5-7), with scaling lists and
  * transquant bypass and residual DPCM.
- * Decodes, dequantises, inverse-transforms and adds one TB. */
-static int rh265_residual_coding(rh265_dec *d, int x0, int y0,
+ * Decodes, dequantises and inverse-transforms one TB. */
+static int rh265_residual_coding(rh265_dec *d, int32_t *coeffs,
       int log2_size, int scan_idx, int c_idx, int intra_mode)
 {
    const rh265_pps *pps = d->pps;
@@ -2436,14 +2439,12 @@ static int rh265_residual_coding(rh265_dec *d, int x0, int y0,
    int x_cg_last, y_cg_last;
    const uint8_t *scan_x_cg, *scan_y_cg, *scan_x_off, *scan_y_off;
    uint8_t sig_cg[8][8];
-   int32_t *coeffs = d->coeff_scratch;
    int qp, shift, add, scale;
    int range = d->sps->extended_precision && d->bd > 9 ? d->bd + 6 : 15;
    int coeff_limit = 1 << range;
    const uint8_t *sl_m;
    int sl_dc, sl_sub, sl_row;
    int i;
-   int shiftc = c_idx && d->sps->chroma_format_idc != 3;
 
    memset(sig_cg, 0, sizeof(sig_cg));
    memset(coeffs, 0, sizeof(*coeffs) << (2 * log2_size));
@@ -2788,7 +2789,7 @@ static int rh265_residual_coding(rh265_dec *d, int x0, int y0,
    if (rdpcm_step)
    {
       int line, sample;
-      int limit = (1 << d->bd) - 1;
+      int limit = d->pps->cross_component_prediction ? INT32_MAX - 65535 : (1 << d->bd) - 1;
       for (line = 0; line < trafo_size; line++)
       {
          int pos = rdpcm_step == 1 ? line * trafo_size : line;
@@ -2796,15 +2797,13 @@ static int rh265_residual_coding(rh265_dec *d, int x0, int y0,
          for (sample = 0; sample < trafo_size; sample++, pos += rdpcm_step)
          {
             sum += coeffs[pos];
-            /* Keep the predictor exact. Larger residuals already saturate
-             * any prediction when converted to a reconstructed sample. */
+            /* Keep luma residuals available for chroma prediction. Bound
+             * the stored value so adding a sample stays in int32_t. */
             coeffs[pos] = sum < -limit ? -limit : (sum > limit ? limit : (int)sum);
          }
       }
    }
 
-   d->fns->add_residual(d, c_idx, x0 >> shiftc, y0 >> (shiftc && d->sps->chroma_format_idc != 2),
-         coeffs, trafo_size);
    return 0;
 }
 
@@ -2994,6 +2993,18 @@ static void rh265_fill_nzc(rh265_dec *d, int x0, int y0, int log2_size,
          d->nzc[(y4 + j) * d->w4 + x4 + i] = (uint8_t)cbf;
 }
 
+static int rh265_residual_scale(rh265_cabac *cb, int plane)
+{
+   int ctx = RH265_CTX_LOG2_RES_SCALE_ABS + 4 * (plane - 1);
+   int bins = 0;
+   while (bins < 4 && rh265_cabac_decode(cb, ctx + bins))
+      bins++;
+   if (!bins)
+      return 0;
+   return (rh265_cabac_decode(cb, RH265_CTX_RES_SCALE_SIGN_FLAG + plane - 1)
+         ? -1 : 1) * (1 << (bins - 1));
+}
+
 static int rh265_transform_unit(rh265_dec *d, int x0, int y0,
       int xBase, int yBase, int cb_x, int cb_y, int log2_cb, int log2_size,
       int blk_idx, int cbf_luma, int cbf_cb, int cbf_cr)
@@ -3050,9 +3061,12 @@ static int rh265_transform_unit(rh265_dec *d, int x0, int y0,
       }
 
       if (cbf_luma)
-         if (rh265_residual_coding(d, x0, y0, log2_size, scan_idx, 0,
-               luma_mode) < 0)
+      {
+         int32_t *res = pps->cross_component_prediction ? d->luma_residual : d->coeff_scratch;
+         if (rh265_residual_coding(d, res, log2_size, scan_idx, 0, luma_mode) < 0)
             return -1;
+         d->fns->add_residual(d, 0, x0, y0, res, 1 << log2_size);
+      }
    }
 
    if (!d->sps->chroma_format_idc)
@@ -3071,15 +3085,34 @@ static int rh265_transform_unit(rh265_dec *d, int x0, int y0,
          for (i = 0; i < blocks; i++)
          {
             int ty = cy + (i << log2_c);
+            int coded = flags & (1 << i);
+            int size = 1 << log2_c;
+            int scale = 0;
+            int32_t *res = d->coeff_scratch;
             if (d->cu_pred_intra)
             {
                d->cur_zaddr = rh265_zaddr(d, cx, ty);
                d->fns->intra_pred(d, cx, ty, log2_c, plane, chroma_mode);
             }
-            if ((flags & (1 << i)) &&
-                rh265_residual_coding(d, cx, ty, log2_c, scan_idx_c,
-                   plane, chroma_mode) < 0)
+            if (pps->cross_component_prediction && cbf_luma &&
+                  (!d->cu_pred_intra || d->chroma_mode_derived[chroma_pu]))
+               scale = rh265_residual_scale(&d->cb, plane);
+            if (coded && rh265_residual_coding(d, res, log2_c, scan_idx_c,
+                     plane, chroma_mode) < 0)
                return -1;
+            if (scale)
+            {
+               int n, limit = (1 << d->bd) - 1;
+               for (n = 0; n < size * size; n++)
+               {
+                  int64_t value = ((int64_t)scale * d->luma_residual[n]) >> 3;
+                  if (coded) value += res[n];
+                  res[n] = value < -limit ? -limit : (value > limit ? limit : (int)value);
+               }
+            }
+            if (coded || scale)
+               d->fns->add_residual(d, plane, cx >> !full_chroma,
+                     ty >> (d->sps->chroma_format_idc == 1), res, size);
          }
       }
    }
@@ -4145,7 +4178,8 @@ static int rh265_coding_unit(rh265_dec *d, int x0, int y0, int log2_cb)
       for (i = 0; i < modes; i++)
       {
          int mode = d->intra_pred_mode[i];
-         if (rh265_cabac_decode(&d->cb, RH265_CTX_INTRA_CHROMA_PRED_MODE))
+         d->chroma_mode_derived[i] = !rh265_cabac_decode(&d->cb, RH265_CTX_INTRA_CHROMA_PRED_MODE);
+         if (!d->chroma_mode_derived[i])
          {
             int candidate = chroma_tab[rh265_cabac_bypass_bits(&d->cb, 2)];
             mode = candidate == mode ? 34 : candidate;
@@ -6648,7 +6682,8 @@ int rh265_video_get_params(const rh265_video *v, unsigned pps_id,
       return -1;
    s = &v->sps[p->sps_id];
    /* The common hardware parameter snapshot represents Main/Main10. */
-   if (s->extended_precision || s->implicit_rdpcm || s->explicit_rdpcm) return -2;
+   if (s->extended_precision || s->implicit_rdpcm || s->explicit_rdpcm ||
+       p->cross_component_prediction) return -2;
    out->pps_id = (int)pps_id;
    out->sps_id = p->sps_id;
    out->chroma_format_idc = s->chroma_format_idc;

@@ -15,10 +15,11 @@
  * combined tiles+WPP uses the test encoder's reconstruction as its oracle.
  *
  * Range extensions supported in software include extended-precision
- * transforms, implicit intra and explicit inter residual DPCM, and luma/chroma SAO offset
- * scales. Transform skip supports 4x4 blocks. The remaining SPS range
- * extension tools, cross-component prediction and chroma QP offset lists
- * are refused when signalled.
+ * transforms, implicit intra and explicit inter residual DPCM, separate
+ * luma/chroma SAO offset scales, and joint 4:4:4 cross-component
+ * prediction. Transform skip supports 4x4 blocks. The remaining SPS
+ * range extension tools and chroma QP offset lists are refused when
+ * signalled.
  *
  * Out-of-scope streams are refused at the parameter-set or slice level
  * rather than decoded wrongly: separate-colour-plane 4:4:4, other bit
