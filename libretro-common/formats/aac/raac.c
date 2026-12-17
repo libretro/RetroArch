@@ -1473,15 +1473,13 @@ struct raac
    /* FFT twiddles for the two IMDCT sizes (N/4-point complex FFT) */
    float    tw512_re[1024], tw512_im[1024];    /* pre+post twiddles 2048 */
    float    tw64_re[128],  tw64_im[128];       /* pre+post twiddles 256  */
-   float    fft_re[512], fft_im[512];          /* scratch                */
+   float    fft_input[RAAC_FRAME];            /* real then imaginary, reused for scatter */
    float    fft2_re[512], fft2_im[512];        /* FFT output             */
    uint16_t fft_rev[512];                      /* 9-bit reversal         */
    float    fft_twr[512], fft_twi[512];        /* per-pass twiddle runs  */
    unsigned frame_len;                          /* 1024, or 960 when the
                                                 * short frame length is
                                                 * signalled at open     */
-   float    mr_re[1280], mr_im[1280];          /* mixed-radix FFT output
-                                                * and recursion scratch  */
    float    w480_re[480], w480_im[480];        /* roots of unity for the
                                                 * 960-mode transforms    */
    float    w60_re[60], w60_im[60];
@@ -1518,7 +1516,6 @@ struct raac
     * at a time and none of these outlive their call, but as locals
     * they put multiple KiB on the stack, and the threads that run a
     * decoder on PSP and GX get 8 KiB in total                        */
-   float    imdct_v[RAAC_FRAME];               /* IMDCT quarter scatter */
    float    fb_win[2 * RAAC_FRAME];            /* filterbank: transform
                                                 * output, then windowed
                                                 * in place              */
@@ -1768,7 +1765,7 @@ static void raac_fft_mr(const float *in_re, const float *in_im,
 static void raac_imdct(raac_t *a, const float *x, float *out, int n)
 {
    int    n4 = n / 4, n2 = n / 2;
-   float *fre = a->fft_re, *fim = a->fft_im;
+   float *fre = a->fft_input, *fim = fre + RAAC_FRAME / 2;
    /* the twiddle arrays hold this instance's frame-length variant:
     * 512/64-point tables in 1024 mode, 480/60-point in 960 mode */
    int    lng = (n >= 1920);
@@ -1776,7 +1773,7 @@ static void raac_imdct(raac_t *a, const float *x, float *out, int n)
    const float *pi_ = lng ? a->tw512_im : a->tw64_im;
    const float *qr  = lng ? a->tw512_re + n4 : a->tw64_re + n4;
    const float *qi  = lng ? a->tw512_im + n4 : a->tw64_im + n4;
-   float *v   = a->imdct_v;
+   float *v   = a->fft_input;
    int    k;
 
    if (!(n4 & 3))
@@ -1800,20 +1797,20 @@ static void raac_imdct(raac_t *a, const float *x, float *out, int n)
          fim[k] = xr * pi_[k] + xi * pr[k];
       }
    if ((n4 & (n4 - 1)) == 0)
-   {
       raac_fft(a, fre, fim, a->fft2_re, a->fft2_im, n4);
-      fre = a->fft2_re;
-      fim = a->fft2_im;
-   }
    else
    {
       const float *wr = (n4 == 480) ? a->w480_re : a->w60_re;
       const float *wi = (n4 == 480) ? a->w480_im : a->w60_im;
-      raac_fft_mr(fre, fim, a->mr_re, a->mr_im, n4, 1, wr, wi, n4,
-            a->mr_re + n4, a->mr_im + n4);
-      memcpy(fre, a->mr_re, sizeof(float) * (size_t)n4);
-      memcpy(fim, a->mr_im, sizeof(float) * (size_t)n4);
+      /* Each recursive level needs at most half its parent's space,
+       * so each component fits in n2 floats. The final scatter below
+       * overwrites both halves of out after the recursion returns. */
+      raac_fft_mr(fre, fim, a->fft2_re, a->fft2_im, n4, 1, wr, wi, n4,
+            out, out + n2);
    }
+   /* Both FFTs have consumed their input. Reuse it for v. */
+   fre = a->fft2_re;
+   fim = a->fft2_im;
    if (!(n4 & 3))
    {
       /* post-twiddle in place, then v[2k] = yr[k] and
@@ -3516,7 +3513,7 @@ static int raac_sbr_make_f_derived(raac_sbr *s)
 static void raac_imdct_half128(raac_t *a, const float in[64],
       float out[64], float scale)
 {
-   float *fre = a->fft_re, *fim = a->fft_im;
+   float *fre = a->fft_input, *fim = fre + RAAC_FRAME / 2;
    float  v[64], full[128];
    int    k;
    for (k = 0; k < 32; k++)
