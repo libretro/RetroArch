@@ -3773,6 +3773,33 @@ static void lane_repeated_database(void)
 }
 #endif
 
+static void lane_query_growth(void)
+{
+   const char *names[] = { "One", "Two", "Two" };
+   gfx_thumbnail_match_query_t *q = gfx_thumbnail_match_query_new();
+   size_t bytes = sizeof(struct gtm_parse) + 2 * sizeof(size_t) + 2;
+   CHECK(q != NULL, "allocate query for growth");
+   if (!q)
+      return;
+   CHECK(gfx_thumbnail_match_query_set(q, names, 1, false),
+         "initial query storage");
+   oom_hits = 0;
+   oom_size = 3 * bytes;
+   CHECK(!gfx_thumbnail_match_query_set(q, names, 3, false)
+         && oom_hits == 1 && !q->count && q->cap == 1,
+         "failed growth retains previous capacity");
+   oom_size = 0;
+   CHECK(gfx_thumbnail_match_query_set(q, names, 1, false)
+         && gfx_thumbnail_match_query_is_exact(q, 0, "One.png"),
+         "reuse query storage after failed growth");
+   CHECK(!gfx_thumbnail_match_query_set(q, names, (size_t)-1, false),
+         "reject overflowing query count");
+   CHECK(gfx_thumbnail_match_query_set(q, names, 3, false)
+         && gfx_thumbnail_match_query_is_exact(q, 2, "Two.png"),
+         "retry growth and reuse duplicate stem");
+   gfx_thumbnail_match_query_free(q);
+}
+
 static void lane_query_slots(void)
 {
    pl_thumb_match_t *m = (pl_thumb_match_t*)calloc(1, sizeof(*m));
@@ -3991,6 +4018,7 @@ int main(void)
    lane_folder_paths();
    lane_exact_queries();
    lane_query_slots();
+   lane_query_growth();
    lane_history_system();
    lane_cache_lend();
    lane_names();

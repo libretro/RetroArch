@@ -1876,7 +1876,7 @@ struct gfx_thumbnail_match_query
    size_t *lens;
    size_t *same;      /* the first query equal to this one */
    uint8_t *state;    /* GTM_Q_* */
-   enum gfx_thumbnail_match_status *last;
+   uint8_t *last;     /* gfx_thumbnail_match_status */
    struct gtm_want want;
    size_t count;
    size_t cap;
@@ -1901,10 +1901,6 @@ void gfx_thumbnail_match_query_free(gfx_thumbnail_match_query_t *q)
    if (!q)
       return;
    free(q->parses);
-   free(q->lens);
-   free(q->same);
-   free(q->state);
-   free(q->last);
    free(q);
 }
 
@@ -1919,30 +1915,22 @@ bool gfx_thumbnail_match_query_set(gfx_thumbnail_match_query_t *q,
       num_queries = 0;
    if (num_queries > q->cap)
    {
-      struct gtm_parse *parses = (struct gtm_parse*)realloc(q->parses,
-            num_queries * sizeof(*parses));
-      size_t *lens;
-      size_t *same;
-      uint8_t *state;
-      enum gfx_thumbnail_match_status *last;
-      if (parses)
-         q->parses = parses;
-      lens  = (size_t*)realloc(q->lens, num_queries * sizeof(*lens));
-      if (lens)
-         q->lens = lens;
-      same  = (size_t*)realloc(q->same, num_queries * sizeof(*same));
-      if (same)
-         q->same = same;
-      state = (uint8_t*)realloc(q->state, num_queries * sizeof(*state));
-      if (state)
-         q->state = state;
-      last  = (enum gfx_thumbnail_match_status*)realloc(q->last,
-            num_queries * sizeof(*last));
-      if (last)
-         q->last = last;
-      if (!parses || !lens || !same || !state || !last)
+      const size_t bytes = sizeof(*q->parses) + sizeof(*q->lens)
+            + sizeof(*q->same) + sizeof(*q->state) + sizeof(*q->last);
+      struct gtm_parse *parses;
+      /* A new set discards every parse. Avoid copying the old block
+       * and keep the small lookup arrays together after the parses.
+       * gtm_parse contains size_t, so the first two arrays are aligned. */
+      if (num_queries > (size_t)-1 / bytes
+            || !(parses = (struct gtm_parse*)malloc(num_queries * bytes)))
          return false;
-      q->cap = num_queries;
+      free(q->parses);
+      q->parses = parses;
+      q->lens   = (size_t*)(parses + num_queries);
+      q->same   = q->lens + num_queries;
+      q->state  = (uint8_t*)(q->same + num_queries);
+      q->last   = q->state + num_queries;
+      q->cap    = num_queries;
    }
    q->queries       = queries;
    q->count         = num_queries;
@@ -2050,14 +2038,14 @@ enum gfx_thumbnail_match_status gfx_thumbnail_match_query_find(
       /* The same string as an earlier one answers as it did */
       if (q->same[i] != i)
       {
-         st = q->last[q->same[i]];
+         st = (enum gfx_thumbnail_match_status)q->last[q->same[i]];
          continue;
       }
       st = GFX_THUMBNAIL_MATCH_NONE;
       if (usable && (p = gtm_query_parse(q, i)))
          st = gtm_find_parsed(idx, p, q->queries[i], q->lens[i], types, w,
                &hit, NULL, NULL);
-      q->last[i] = st;
+      q->last[i] = (uint8_t)st;
       if (st == GFX_THUMBNAIL_MATCH_FOUND)
          break;
    }
