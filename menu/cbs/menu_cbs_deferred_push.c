@@ -918,6 +918,9 @@ static int menu_cbs_init_bind_deferred_push_compare_label(
       {MENU_ENUM_LABEL_MENU_WALLPAPER, deferred_push_images},
       {MENU_ENUM_LABEL_AUDIO_DSP_PLUGIN, deferred_push_audio_dsp_plugin},
       {MENU_ENUM_LABEL_INPUT_OVERLAY, deferred_push_input_overlay},
+#ifdef HAVE_OVERLAY_EDITOR
+      {MENU_ENUM_LABEL_START_OVERLAY_EDITOR, deferred_push_input_overlay},
+#endif
       {MENU_ENUM_LABEL_INPUT_OSK_OVERLAY, deferred_push_input_osk_overlay},
       {MENU_ENUM_LABEL_VIDEO_FONT_PATH, deferred_push_video_font_path},
       {MENU_ENUM_LABEL_XMB_FONT, deferred_push_xmb_font_path},
@@ -1062,6 +1065,9 @@ static int menu_cbs_init_bind_deferred_push_compare_label(
          { MENU_ENUM_LABEL_MENU_WALLPAPER, deferred_push_images },
          { MENU_ENUM_LABEL_AUDIO_DSP_PLUGIN, deferred_push_audio_dsp_plugin },
          { MENU_ENUM_LABEL_INPUT_OVERLAY, deferred_push_input_overlay },
+#ifdef HAVE_OVERLAY_EDITOR
+         { MENU_ENUM_LABEL_START_OVERLAY_EDITOR, deferred_push_input_overlay },
+#endif
          { MENU_ENUM_LABEL_INPUT_OSK_OVERLAY, deferred_push_input_osk_overlay },
          { MENU_ENUM_LABEL_VIDEO_FONT_PATH, deferred_push_video_font_path },
          { MENU_ENUM_LABEL_XMB_FONT, deferred_push_xmb_font_path },

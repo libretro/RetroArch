@@ -35,6 +35,7 @@ HAVE_LINK=yes              # Link cables between session consoles (needs HAVE_DY
 HAVE_BSV_MOVIE=yes         # BSV movie support
 HAVE_SCREENSHOTS=yes       # Screenshot support
 HAVE_OVERLAY=yes           # Overlay support
+HAVE_OVERLAY_EDITOR=yes    # Built-in overlay editor core
 HAVE_VIDEO_FILTER=yes      # Video filter support
 HAVE_DSP_FILTER=yes        # DSP filter support
 HAVE_AUDIOMIXER=yes        # Audio Mixer

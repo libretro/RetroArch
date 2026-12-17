@@ -434,6 +434,10 @@ static void runloop_game_ai_think_cb(void *userdata,
 #define SYMBOL_VIDEOPROCESSOR(x) inst->x = libretro_videoprocessor_##x
 #endif
 
+#ifdef HAVE_OVERLAY_EDITOR
+#define SYMBOL_OVERLAY_EDITOR(x) inst->x = libretro_overlay_editor_##x
+#endif
+
 #define CORE_SYMBOLS(x) \
             x(retro_init); \
             x(retro_deinit); \
@@ -5889,6 +5893,11 @@ bool runloop_init_libretro_symbols(
       case CORE_TYPE_VIDEO_PROCESSOR:
 #if defined(HAVE_VIDEOPROCESSOR)
          CORE_SYMBOLS(SYMBOL_VIDEOPROCESSOR);
+#endif
+         break;
+      case CORE_TYPE_OVERLAY_EDITOR:
+#ifdef HAVE_OVERLAY_EDITOR
+         CORE_SYMBOLS(SYMBOL_OVERLAY_EDITOR);
 #endif
          break;
    }

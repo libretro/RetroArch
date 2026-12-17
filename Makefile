@@ -162,6 +162,14 @@ ifneq ($(CXX_BUILD), 1)
          $(PIPEWIRE_C89_OBJ): DEFINES += -std=gnu99 -Dinline=__inline__ \
                $(patsubst -I%,-isystem %,$(filter -I%,$(PIPEWIRE_CFLAGS)))
       endif
+      ifeq ($(HAVE_OVERLAY_EDITOR), 1)
+         OVERLAY_EDITOR_C89_OBJ := $(addprefix $(OBJDIR)/, \
+               cores/libretro-overlay-editor/libretro.o \
+               cores/libretro-overlay-editor/overlay.o \
+               cores/libretro-overlay-editor/text.o)
+         $(OVERLAY_EDITOR_C89_OBJ): DEFINES += -std=gnu99 \
+               -Wno-error=pedantic -Wno-error=declaration-after-statement
+      endif
    else ifeq ($(HAVE_C99), 1)
       CFLAGS += $(C99_CFLAGS)
    endif

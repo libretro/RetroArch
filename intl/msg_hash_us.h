@@ -15912,6 +15912,14 @@ MSG_HASH(
    "Show the mouse cursor when using an on-screen overlay."
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_ALLOW_ANIMATED_IMAGES,
+   "Allow Animated Images"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_INPUT_OVERLAY_ALLOW_ANIMATED_IMAGES,
+   "Allow animated images, such as APNG, to animate on press (exactly two frames) or independently (three or more frames)."
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_AUTO_ROTATE,
    "Auto-Rotate Overlay"
    )

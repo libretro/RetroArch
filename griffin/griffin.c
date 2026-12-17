@@ -2079,6 +2079,12 @@ MENU
 #include "../cores/libretro-net-retropad/net_retropad_core.c"
 #endif
 
+#ifdef HAVE_OVERLAY_EDITOR
+#include "../cores/libretro-overlay-editor/overlay.c"
+#include "../cores/libretro-overlay-editor/text.c"
+#include "../cores/libretro-overlay-editor/libretro.c"
+#endif
+
 #if defined(HAVE_NETWORKING)
 #include "../libretro-common/net/net_http_parse.c"
 #endif

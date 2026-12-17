@@ -5103,6 +5103,37 @@ bool task_push_start_builtin_core(
    return task_load_content_internal_wrap(content_info, type, false);
 }
 
+#ifdef HAVE_OVERLAY_EDITOR
+bool task_push_load_builtin_core_content(const char *fullpath,
+      content_ctx_info_t *content_info, enum rarch_core_type type)
+{
+   content_information_ctx_t content_ctx;
+   content_state_t *p_content = content_state_get_ptr();
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   bool ret;
+   if (content_load_in_flight())
+      return false;
+#ifdef HAVE_MENU
+   content_load_prev_save();
+#endif
+   runloop_st->flags &= ~RUNLOOP_FLAG_HAS_SET_CORE;
+   path_set(RARCH_PATH_CONTENT, fullpath);
+   runloop_set_current_core_type(type, true);
+   content_information_ctx_init(&content_ctx, config_get_ptr(), runloop_st, true);
+   if (!content_info->environ_get)
+      content_info->environ_get = menu_content_environment_get;
+   /* The selected dynamic core path does not identify this built-in core. */
+   ret = content_load(content_info, p_content,
+         CONTENT_LOAD_AFTER_QUICK_MENU | CONTENT_LOAD_AFTER_MENU_ON_FAIL, true);
+   content_information_ctx_free(&content_ctx);
+#ifdef HAVE_MENU
+   if (!ret)
+      retroarch_menu_running();
+#endif
+   return ret;
+}
+#endif
+
 
 bool task_push_load_content_with_core(
       const char *fullpath,

@@ -1540,7 +1540,11 @@ static int filebrowser_parse(
                   walk_tag, &walk_list);
       }
       else if (   type_default == FILE_TYPE_MANUAL_SCAN_DAT
-               || type_default == FILE_TYPE_SIDELOAD_CORE)
+               || type_default == FILE_TYPE_SIDELOAD_CORE
+#ifdef HAVE_OVERLAY_EDITOR
+               || string_is_equal(label, MENU_ENUM_LABEL_START_OVERLAY_EDITOR_STR)
+#endif
+               )
          walk_status = menu_dirwalk_request(full_path,
                exts, true, show_hidden_files, false,
                MENU_DIRWALK_SORT_DIR_FIRST,
@@ -9760,6 +9764,13 @@ bool menu_displaylist_process(menu_displaylist_info_t *info)
             MENU_ENUM_LABEL_START_NET_RETROPAD,
             MENU_SETTING_ACTION, 0, 0, NULL);
 #endif
+#ifdef HAVE_OVERLAY_EDITOR
+      menu_entries_append(info_list,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_START_OVERLAY_EDITOR),
+            MENU_ENUM_LABEL_START_OVERLAY_EDITOR_STR,
+            MENU_ENUM_LABEL_START_OVERLAY_EDITOR,
+            MENU_SETTING_ACTION, 0, 0, NULL);
+#endif
    }
 
    /* Clear before the refresh clamps: clamping a stale cursor first
@@ -15552,6 +15563,7 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_INPUTS,                 PARSE_ONLY_UINT,  false },
                {MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_INPUTS_PORT,            PARSE_ONLY_UINT,  false },
                {MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_MOUSE_CURSOR,           PARSE_ONLY_BOOL,  false },
+               {MENU_ENUM_LABEL_INPUT_OVERLAY_ALLOW_ANIMATED_IMAGES,       PARSE_ONLY_BOOL,  false },
                {MENU_ENUM_LABEL_INPUT_OVERLAY_DPAD_DIAGONAL_SENSITIVITY,   PARSE_ONLY_UINT,  false },
                {MENU_ENUM_LABEL_INPUT_OVERLAY_ABXY_DIAGONAL_SENSITIVITY,   PARSE_ONLY_UINT,  false },
                {MENU_ENUM_LABEL_INPUT_OVERLAY_DPAD_METHOD,                 PARSE_ONLY_UINT,  false },
@@ -15587,6 +15599,7 @@ unsigned menu_displaylist_build_list(
                   case MENU_ENUM_LABEL_INPUT_OVERLAY_HIDE_WHEN_GAMEPAD_CONNECTED:
                   case MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_INPUTS:
                   case MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_MOUSE_CURSOR:
+                  case MENU_ENUM_LABEL_INPUT_OVERLAY_ALLOW_ANIMATED_IMAGES:
                   case MENU_ENUM_LABEL_INPUT_OVERLAY_AUTO_ROTATE:
                   case MENU_ENUM_LABEL_INPUT_OVERLAY_AUTO_SCALE:
                   case MENU_ENUM_LABEL_OVERLAY_AUTOLOAD_PREFERRED:
@@ -21415,7 +21428,10 @@ static bool menu_displaylist_ctl_internal(
                case DISPLAYLIST_OVERLAYS:
                   info->type_default = FILE_TYPE_OVERLAY;
                   info->exts         = strldup("cfg", sizeof("cfg"));
-                  filebrowser_set_type(FILEBROWSER_SELECT_OVERLAY);
+#ifdef HAVE_OVERLAY_EDITOR
+                  if (!string_is_equal(info->label, MENU_ENUM_LABEL_START_OVERLAY_EDITOR_STR))
+#endif
+                     filebrowser_set_type(FILEBROWSER_SELECT_OVERLAY);
                   break;
                case DISPLAYLIST_OSK_OVERLAYS:
                   info->type_default = FILE_TYPE_OSK_OVERLAY;
