@@ -212,11 +212,7 @@ static void *oss_init(const char *device,
          memcpy(ossaudio->order, o, sizeof(o));
       }
       else if (channels == 4)
-      {
-         static const unsigned o[4] = { 0, 1, 2, 3 };
          ossaudio->layout = AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_BACK_LEFT | AUDIO_SPEAKER_BACK_RIGHT;
-         memcpy(ossaudio->order, o, sizeof(o));
-      }
       ossaudio->channels = (unsigned)channels;
       if (channels > 2)
          RARCH_LOG("[OSS] Opened %d channels, layout 0x%03x, in OSS's channel order.\n", channels, ossaudio->layout);
@@ -254,7 +250,11 @@ static ssize_t oss_write(void *data, const void *s, size_t len)
    oss_audio_t *ossaudio  = (oss_audio_t*)data;
    if (len == 0)
       return 0;
-   if (ossaudio->channels > 2)
+   /* Quad already has the OSS order. Keep the whole-frame boundary
+    * used by the multichannel writer while borrowing the input. */
+   if (ossaudio->channels == 4)
+      len -= len % OSS_FRAME_BYTES;
+   else if (ossaudio->channels > 4)
    {
       /* into OSS's channel order, a whole frame at a time */
       size_t frames = len / OSS_FRAME_BYTES, f;

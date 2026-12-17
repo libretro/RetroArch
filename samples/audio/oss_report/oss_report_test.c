@@ -124,11 +124,14 @@ int __wrap_select(int n, fd_set *r, fd_set *w, fd_set *e,
 /* A node per fragment's worth, however short, as endpoint_put_userdata()
  * takes them; a blocking write on a full device sleeps until the DMA
  * interrupt frees one. */
+static const void *dev_write_src;
+
 ssize_t __wrap_write(int fd, const void *buf, size_t len)
 {
    size_t done = 0;
    if (fd != DEV_FD)
       return __real_write(fd, buf, len);
+   dev_write_src = buf;
    while (done < len)
    {
       size_t n = len - done;
@@ -239,6 +242,18 @@ int main(void)
          room, 0);
    CHECK(dev_selects == 1, "after one bounded wait", dev_selects, 1);
    CHECK(!oss.select_blind, "and is not latched as poll-less", 1, 0);
+
+   {
+      int16_t quad[9] = { 1, 2, 3, 4, 5, 6, 7, 8, 9 };
+      dev_open(&oss, 1);
+      oss.channels = 4;
+      CHECK(oss_write(&oss, quad, sizeof(quad)) == 16,
+            "quad accepts only the two complete frames", 0, 16);
+      CHECK(dev_write_src == quad && !oss.stage,
+            "quad writes directly from the caller", 0, 0);
+      CHECK(dev_played_bytes == 16 && !memcmp(dev_played, quad, 16),
+            "quad preserves channel order", dev_played_bytes, 16);
+   }
 
 #ifdef RETROFW
    /* Writes of any number of frames - one, three, a publish - play
