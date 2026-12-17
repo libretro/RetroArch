@@ -1878,6 +1878,8 @@ typedef struct
    /* The three planes and the motion field are views into arena. */
    uint8_t *arena;
    uint8_t *pl[3];            /* Y, U, V planes */
+   struct { int width, height, stride; size_t offset; } visible[3];
+   int bit_depth;
    rh265_mvfield *mvf;        /* per 4x4, kept for TMVP */
    int      poc;
    int      is_ref;           /* member of the active RPS */
@@ -4709,6 +4711,23 @@ static int rh265_pic_alloc(rh265_video *v, int slot)
    size_t off[3], cur = 0, len;
    uint8_t *block;
    int i;
+   const rh265_sps *s = d->sps;
+   int crop_x = s->chroma_format_idc == 1 || s->chroma_format_idc == 2 ? 2 : 1;
+   int crop_y = s->chroma_format_idc == 1 ? 2 : 1;
+   /* The active context may start a new SPS while this picture is still
+    * queued for display. Keep the borrowed view with the picture. */
+   p->bit_depth = d->bd;
+   for (i = 0; i < 3; i++)
+   {
+      int sx = i && s->chroma_format_idc != 3;
+      int sy = i && s->chroma_format_idc < 2;
+      int x = (s->crop_left * crop_x) >> sx;
+      int y = (s->crop_top * crop_y) >> sy;
+      p->visible[i].offset = ((size_t)y * d->strd[i] + x) * d->pel_bytes;
+      p->visible[i].stride = d->strd[i];
+      p->visible[i].width = (s->width - crop_x * (s->crop_left + s->crop_right) + sx) >> sx;
+      p->visible[i].height = (s->height - crop_y * (s->crop_top + s->crop_bottom) + sy) >> sy;
+   }
    if (p->arena)
    {
       if (retro_atomic_load_acquire_int(rh265_picture_refs(p->arena)) == 1)
@@ -7082,32 +7101,15 @@ void *rh265_video_retain_planes(const rh265_video *v)
 const uint8_t *rh265_video_plane(const rh265_video *v, int plane,
       int *stride, int *width, int *height)
 {
-   const rh265_sps *s;
-   int shift, crop_unit, vshift, crop_y;
    const rh265_pic *pic;
    if (!v || v->out_pic < 0 || plane < 0 || plane > 2)
       return NULL;
    pic = &v->dpb[v->out_pic];
-   if (!pic->pl[plane])
-      return NULL;
-   s = v->cur->sps;
-   shift = plane && s->chroma_format_idc != 3;
-   crop_unit = s->chroma_format_idc == 1 || s->chroma_format_idc == 2 ? 2 : 1;
-   vshift = shift && s->chroma_format_idc != 2;
-   crop_y = s->chroma_format_idc == 1 ? 2 : 1;
-   /* conformance-window offsets are in chroma sample units (one luma
-    * sample for monochrome) */
-   if (stride) *stride = v->cur->strd[plane];
-   if (width)  *width  = (s->width  - crop_unit * (s->crop_left + s->crop_right) + shift)
-         >> shift;
-   if (height) *height = (s->height - crop_y * (s->crop_top + s->crop_bottom) + vshift)
-         >> vshift;
-   /* the returned pointer is bytes; above 8 bits the caller casts to
-    * uint16_t and indexes with the sample stride, as with the VP9
-    * high-bit-depth planes */
-   return pic->pl[plane]
-         + (((s->crop_top * crop_y) >> vshift) * v->cur->strd[plane]
-            + ((s->crop_left * crop_unit) >> shift)) * v->cur->pel_bytes;
+   if (!pic->pl[plane]) return NULL;
+   if (stride) *stride = pic->visible[plane].stride;
+   if (width)  *width  = pic->visible[plane].width;
+   if (height) *height = pic->visible[plane].height;
+   return pic->pl[plane] + pic->visible[plane].offset;
 }
 
 void rh265_video_set_skip_nonref(rh265_video *v, int skip)
@@ -7123,6 +7125,7 @@ int rh265_video_dropped(const rh265_video *v)
 
 int rh265_video_bit_depth(const rh265_video *v)
 {
+   if (v && v->out_pic >= 0) return v->dpb[v->out_pic].bit_depth;
    return (v && v->cur->bd) ? v->cur->bd : 8;
 }
 

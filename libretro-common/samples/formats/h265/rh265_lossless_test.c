@@ -407,9 +407,10 @@ static void oracle_param_change(const char *name, int frames,
            "-c:v libx265 -pix_fmt yuv420p %s -f hevc '%s_b.hevc' && "
            "cat '%s_a.hevc' '%s_b.hevc' > '%s.hevc' && "
            "ffmpeg -v error -y -f hevc -i '%s.hevc' -c copy -tag:v hev1 '%s.mp4' && "
-           "ffmpeg -v error -y -i '%s.hevc' -f rawvideo -pix_fmt yuv420p '%s.yuv'",
+           "ffmpeg -v error -i '%s_a.hevc' -f rawvideo -pix_fmt yuv420p - > '%s.yuv' && "
+           "ffmpeg -v error -i '%s_b.hevc' -f rawvideo -pix_fmt yuv420p - >> '%s.yuv'",
            frames, x265_a, base, frames, x265_b, base,
-           base, base, base, base, base, base, base) != 0)
+           base, base, base, base, base, base, base, base, base) != 0)
    {
       check(label, 0);
       return;
@@ -587,7 +588,7 @@ int main(void)
          "-x265-params crf=24:ctu=16:sao=0:deblock=1:bframes=2:wpp=1:frame-threads=1");
    oracle_param_change("param_change_up", 8,
          "-x265-params crf=24:ctu=16:sao=0:deblock=1:bframes=2:wpp=1:frame-threads=1",
-         "-x265-params crf=22:ctu=32:sao=1:deblock=1:bframes=2:wpp=0:frame-threads=1");
+         "-x265-params crf=22:ctu=32:sao=1:deblock=1:bframes=2:wpp=0:frame-threads=1 -bsf:v hevc_metadata=crop_right=4:crop_bottom=2");
    #ifdef HAVE_THREADS
    if (g_pool)
       tpool_destroy((tpool_t*)g_pool);
