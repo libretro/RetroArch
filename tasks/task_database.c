@@ -286,6 +286,7 @@ typedef struct scan_member
    uint32_t crc;
    uint32_t hit_crc;   /* the record's crc */
    bool     hit;
+   bool     is_sheet;  /* CUE and GDI sheets are excluded from set_fp */
    bool     hit_arc;   /* the record's rom_name names this archive */
 } scan_member_t;
 
@@ -1430,6 +1431,7 @@ static uint32_t task_database_members_fp(const scan_members_t *m)
    uint32_t *crcs = local;
    size_t    n    = 0;
    size_t    i;
+   bool      sorted = true;
 
    if (!m->count)
       return 0;
@@ -1438,30 +1440,39 @@ static uint32_t task_database_members_fp(const scan_members_t *m)
       return 0;
    for (i = 0; i < m->count; i++)
    {
-      enum msg_file_type type = extension_to_file_type(
-            path_get_extension(m->names + m->list[i].name));
-
-      if (!m->list[i].size || type == FILE_TYPE_CUE || type == FILE_TYPE_GDI)
+      uint32_t crc = m->list[i].crc;
+      if (!m->list[i].size || m->list[i].is_sheet)
          continue;
-      if (!m->list[i].crc)
+      if (!crc)
       {
          n = 0;
          break;
       }
-      crcs[n++] = m->list[i].crc;
+      if (n && crc < crcs[n - 1])
+         sorted = false;
+      crcs[n++] = crc;
    }
-   if (n > 1)
+   if (!sorted && n)
       qsort(crcs, n, sizeof(*crcs), task_database_crc_cmp);
-   for (i = 0; i < n; i++)
+   if (n)
    {
-      uint8_t be[4];
-      if (i && crcs[i] == crcs[i - 1])
-         continue;
-      be[0] = (uint8_t)(crcs[i] >> 24);
-      be[1] = (uint8_t)(crcs[i] >> 16);
-      be[2] = (uint8_t)(crcs[i] >>  8);
-      be[3] = (uint8_t)(crcs[i]);
-      fp    = encoding_crc32(fp, be, sizeof(be));
+      /* Compact in place. The output never overtakes the current CRC.
+       * Keep the previous value separately since its bytes may change. */
+      uint8_t *bytes = (uint8_t*)crcs;
+      size_t   used  = 0;
+      uint32_t prev  = 0;
+      for (i = 0; i < n; i++)
+      {
+         uint32_t crc = crcs[i];
+         if (crc == prev)
+            continue;
+         prev = crc;
+         bytes[used++] = (uint8_t)(crc >> 24);
+         bytes[used++] = (uint8_t)(crc >> 16);
+         bytes[used++] = (uint8_t)(crc >>  8);
+         bytes[used++] = (uint8_t)crc;
+      }
+      fp = encoding_crc32(0, bytes, used);
    }
    if (crcs != local)
       free(crcs);
@@ -1596,6 +1607,9 @@ static scan_members_t *task_database_members_read(const char *path)
       m->list[m->count].size = w->userdata.size;
       m->list[m->count].name = used;
       m->list[m->count].crc  = w->userdata.crc;
+      m->list[m->count].is_sheet = len >= 4 && name[len - 4] == '.'
+            && (   string_is_equal_noncase(name + len - 3, "cue")
+                || string_is_equal_noncase(name + len - 3, "gdi"));
       m->list[m->count].hit_db   = 0;
       m->list[m->count].hit_name = NULL;
       m->list[m->count].hit_crc  = 0;
