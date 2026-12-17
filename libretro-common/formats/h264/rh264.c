@@ -6093,13 +6093,27 @@ static int rh264_frame_alloc_if_needed(rh264_video *v)
 
 /* ---- public API ---- */
 
+static size_t rh264_copy_rbsp(uint8_t *r, const uint8_t *nal, size_t len,
+      size_t escape)
+{
+   size_t from = 0, out = 0;
+   while (escape < len)
+   {
+      memcpy(r + out, nal + from, escape - from);
+      out += escape - from;
+      from = escape + 1;
+      escape = rh264_next_escape(nal, len, from);
+   }
+   memcpy(r + out, nal + from, len - from);
+   return out + len - from;
+}
+
 /* The first prevention byte is already located, so the RBSP needs at
  * most len - 1 bytes. Subsequent escapes only shorten it further. */
 static const uint8_t *rh264_unescape_rbsp(rh264_video *v, const uint8_t *nal,
       size_t len, size_t escape, size_t *out_size)
 {
    size_t need = len - 1;
-   size_t from = 0, out = 0;
    uint8_t *r;
    if (need > v->cur->rbsp_scratch_cap)
    {
@@ -6109,15 +6123,7 @@ static const uint8_t *rh264_unescape_rbsp(rh264_video *v, const uint8_t *nal,
       v->cur->rbsp_scratch_cap = need;
    }
    r = v->cur->rbsp_scratch;
-   while (escape < len)
-   {
-      memcpy(r + out, nal + from, escape - from);
-      out += escape - from;
-      from = escape + 1;
-      escape = rh264_next_escape(nal, len, from);
-   }
-   memcpy(r + out, nal + from, len - from);
-   *out_size = out + len - from;
+   *out_size = rh264_copy_rbsp(r, nal, len, escape);
    return r;
 }
 
@@ -11535,7 +11541,8 @@ static int rh264_decode_separate(rh264_video *v, const uint8_t *nal,
       size_t nl, int *got_pic)
 {
    const uint8_t *head = nal + 1;
-   size_t size = nl - 1 < 32 ? nl - 1 : 32;
+   uint8_t route[32];
+   size_t size = nl - 1 < sizeof(route) ? nl - 1 : sizeof(route);
    unsigned plane, pps_id;
    rh264_video *component;
    int shown = 0, rc;
@@ -11549,9 +11556,8 @@ static int rh264_decode_separate(rh264_video *v, const uint8_t *nal,
       size_t escape = rh264_next_escape(head, limit, 2);
       if (escape < limit)
       {
-         head = rh264_unescape_rbsp(v, head, size, escape, &size);
-         if (!head) return -1;
-         used = rh264_read_plane_route(head, size, &pps_id, &plane);
+         size = rh264_copy_rbsp(route, head, size, escape);
+         used = rh264_read_plane_route(route, size, &pps_id, &plane);
       }
    }
    if (plane > 2 || used > size * 8 || pps_id > 255 ||
