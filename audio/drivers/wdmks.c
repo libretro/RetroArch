@@ -4540,13 +4540,13 @@ static size_t wdmks_mic_wait_readable(void *driver_context,
    if (len > m->fifo->size - 1)
       len = m->fifo->size - 1;
 
+   avail = FIFO_READ_AVAIL(m->fifo);
+   if (avail && avail >= len)
+      return avail;
+
    for (;;)
    {
-      bool drained;
-      avail = FIFO_READ_AVAIL(m->fifo);
-      if (avail >= len && avail)
-         return avail;
-      drained = wdmks_mic_drain(m);
+      bool drained = wdmks_mic_drain(m);
       avail = FIFO_READ_AVAIL(m->fifo);
       if (!drained || avail >= len)
          return avail;

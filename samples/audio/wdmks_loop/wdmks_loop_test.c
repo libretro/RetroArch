@@ -1309,6 +1309,10 @@ static void run_capture_position_wait(void)
             && ioctl_calls - calls == 1 + WDMKS_WAIT_LAPS,
             "stalled capture read samples position once initially and once per wake");
 
+      calls = ioctl_calls;
+      check(wdmks_mic_wait_readable(&d, &m, 0) == 0 && ioctl_calls == calls + 1,
+            "zero-length probe checks the empty capture device once");
+
       /* One captured frame reaches the end of the loop at position zero. */
       loop[7] = -321;
       m.rt_read = m.rt_last_pos = sizeof(loop) - sizeof(out);
@@ -1316,6 +1320,8 @@ static void run_capture_position_wait(void)
       check(wdmks_mic_wait_readable(&d, &m, sizeof(out)) == sizeof(out)
             && ioctl_calls == calls + 1,
             "one capture position query makes the wrapped frame readable");
+      check(wdmks_mic_wait_readable(&d, &m, 0) == sizeof(out)
+            && ioctl_calls == calls + 1, "buffered capture satisfies a zero-length probe");
       check(wdmks_mic_read(&d, &m, &out, sizeof(out)) == sizeof(out)
             && out == loop[7] && ioctl_calls == calls + 1,
             "reading the buffered frame needs no second position query");
