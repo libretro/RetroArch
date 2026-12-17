@@ -2812,12 +2812,17 @@ static void ffmpeg_flush_buffers(ffmpeg_t *handle)
        handle->params.channels * sizeof(int16_t)) : 0;
 
    /* The worker has joined. No new PCM can arrive during this drain. */
-   bool drain_pcm = audio_buf_size && (handle->audio_silence_pending ||
-         retro_spsc_read_avail(&handle->audio_fifo));
-   if (drain_pcm)
+   bool drain_audio = audio_buf_size != 0;
+   if (drain_audio && handle->audio_silence_pending)
+   {
       audio_buf = av_malloc(audio_buf_size);
-   if ((drain_pcm && !audio_buf)
-         || (!handle->video_fifo.mirror && !video_buf))
+      if (!audio_buf)
+      {
+         drain_audio = false;
+         handle->encode_failed = true;
+      }
+   }
+   if (!handle->video_fifo.mirror && !video_buf)
       handle->encode_failed = true;
    /* Try pushing data in an interleaving pattern to
     * ease the work of the muxer a bit. */
@@ -2826,19 +2831,14 @@ static void ffmpeg_flush_buffers(ffmpeg_t *handle)
    {
       did_work = false;
 
-      /* Gate audio-fifo drain on audio_buf non-NULL: audio_buf
-       * is an OOM-prone av_malloc above, and fifo_read does
-       * memcpy-into-destination which NULL-derefs on a NULL
-       * audio_buf.  On OOM we skip audio flush - the fifo
-       * retains its data and is freed unread by the caller's
-       * subsequent ffmpeg_free teardown. */
-      if (handle->config.audio_enable && audio_buf)
+      if (drain_audio && retro_spsc_read_avail(&handle->audio_fifo) >= audio_buf_size)
       {
-         if (retro_spsc_read_avail(&handle->audio_fifo) >= audio_buf_size)
-         {
-            ffmpeg_audio_fifo_take(handle, &audio_buf, handle->audio.codec->frame_size, false);
-
+         if (ffmpeg_audio_fifo_take(handle, &audio_buf, handle->audio.codec->frame_size, false))
             did_work = true;
+         else
+         {
+            handle->encode_failed = true;
+            drain_audio = false;
          }
       }
 
@@ -2856,12 +2856,15 @@ static void ffmpeg_flush_buffers(ffmpeg_t *handle)
    /* The real audio left in the queue was queued ahead of any silence
     * still owed: it goes first, held in the encoder's frame until the
     * silence completes it. */
-   if (handle->config.audio_enable && audio_buf)
+   if (drain_audio)
    {
       size_t avail = retro_spsc_read_avail(&handle->audio_fifo);
-      if (avail)
-         ffmpeg_audio_fifo_take(handle, &audio_buf,
-               avail / (sizeof(int16_t) * handle->params.channels), false);
+      if (avail && !ffmpeg_audio_fifo_take(handle, &audio_buf,
+               avail / (sizeof(int16_t) * handle->params.channels), false))
+      {
+         handle->encode_failed = true;
+         drain_audio = false;
+      }
    }
 
    /* Pay back silence still owed, so audio runs as long as video. */
@@ -2880,7 +2883,7 @@ static void ffmpeg_flush_buffers(ffmpeg_t *handle)
    }
 
    /* Flush out last audio: a short final frame, then the encoder. */
-   if (audio_buf_size && (!drain_pcm || audio_buf))
+   if (drain_audio)
       ffmpeg_flush_audio(handle);
 
    /* Flush out last video. */
