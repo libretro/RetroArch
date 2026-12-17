@@ -737,6 +737,16 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
       audio_layout_expand(out, oc, in, fin, 2, 2, frames, 0);
       return;
    }
+   /* FL, FR, FC and optional LFE are a contiguous prefix in speaker order. */
+   if ((in_layout & ~AUDIO_SPEAKER_LOW_FREQUENCY) == (AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_FRONT_CENTER)
+         && mapped == in_layout && oc > ic)
+   {
+      if (in_layout & AUDIO_SPEAKER_LOW_FREQUENCY)
+         audio_layout_expand(out, oc, in, fin, 4, 4, frames, 0);
+      else
+         audio_layout_expand(out, oc, in, fin, 3, 3, frames, 0);
+      return;
+   }
    if (in_layout == AUDIO_LAYOUT_QUAD &&
          (out_layout == (AUDIO_LAYOUT_5POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY) ||
           out_layout == (AUDIO_LAYOUT_7POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY)))
