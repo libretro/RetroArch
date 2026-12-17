@@ -166,6 +166,24 @@ int main(void)
    CloseHandle(mic.read_event);
    fifo_free(mic.buffer);
 
+   /* The announced packet fits only after the queued prefix is read. */
+   open_shared(&mic, PACKET_FRAMES);
+   fifo_write(mic.buffer, "head", 4);
+   mic.read_event = CreateEventA(NULL, FALSE, TRUE, NULL);
+   g_acquired = 0;
+   g_packets = 1;
+   got = (int)wasapi_microphone_wait_readable(NULL, &mic, sizeof(g_packet));
+   CHECK(got == sizeof(g_packet) + 4 && !g_acquired, "queued prefix plus endpoint packet",
+         got, sizeof(g_packet) + 4);
+   got = wasapi_microphone_read_buffered(&mic, out, sizeof(g_packet), 0);
+   CHECK(got == sizeof(g_packet) && !memcmp(out, "head", 4) &&
+         !memcmp(out + 4, g_packet, sizeof(g_packet) - 4), "prefix precedes endpoint bytes", got, sizeof(g_packet));
+   got = wasapi_microphone_read_buffered(&mic, out, 4, 0);
+   CHECK(got == 4 && !memcmp(out, g_packet + sizeof(g_packet) - 4, 4) &&
+         g_acquired == 1, "one acquisition preserves the tail", got, 4);
+   CloseHandle(mic.read_event);
+   fifo_free(mic.buffer);
+
    /* A failed release must discard only the current packet's staged tail. */
    open_shared(&mic, 2 * PACKET_FRAMES);
    mic.device_name = "fake";

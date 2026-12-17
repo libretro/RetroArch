@@ -1474,25 +1474,25 @@ static int wasapi_microphone_read_buffered(
    wasapi_microphone_handle_t *mic, void *s, size_t len,
    DWORD timeout)
 {
-   int bytes_read      = 0; /* Number of bytes sent to the core */
-   int bytes_available = (int)FIFO_READ_AVAIL(mic->buffer);
-
-   /* If we don't have any queued samples to give to the core... */
-   if (!bytes_available)
+   size_t queued = FIFO_READ_AVAIL(mic->buffer);
+   size_t prefix = MIN(queued, len);
+   int fetched;
+   if (!len)
+      return 0;
+   if (prefix)
    {
-      /* If we couldn't wait for the microphone to signal a capture event... */
-      if (!mic->ready_bytes && !wasapi_microphone_wait_for_capture_event(mic, timeout))
-         return -1;
-
-      mic->ready_bytes = 0;
-      return wasapi_microphone_fetch(mic, (uint8_t*)s, len);
+      fifo_read(mic->buffer, s, prefix);
+      if (prefix == len || !mic->ready_bytes)
+         return (int)prefix;
    }
+   if (!mic->ready_bytes && !wasapi_microphone_wait_for_capture_event(mic, timeout))
+      return -1;
 
-   /* Now that we have samples available, let's give them to the core */
-   bytes_read = (int)MIN(len, (size_t)bytes_available);
-   fifo_read(mic->buffer, s, bytes_read);
-   /* Read data from the sample queue and store it in the provided buffer */
-   return bytes_read;
+   mic->ready_bytes = 0;
+   fetched = wasapi_microphone_fetch(mic, (uint8_t*)s + prefix, len - prefix);
+   if (fetched < 0)
+      return prefix ? (int)prefix : -1;
+   return (int)prefix + fetched;
 }
 
 /* Wait at most one capture event and report the readable byte count. */
@@ -1505,27 +1505,27 @@ static size_t wasapi_microphone_wait_readable(void *driver_context,
    if (!mic || !mic->buffer)
       return 0;
 
-   if (mic->ready_bytes)
-      return mic->ready_bytes;
-
    avail = (int)FIFO_READ_AVAIL(mic->buffer);
+   if (mic->ready_bytes)
+      return (size_t)avail + mic->ready_bytes;
    if ((size_t)avail >= len)
       return (size_t)avail;
 
    if (!wasapi_microphone_wait_for_capture_event(mic, WASAPI_TIMEOUT))
       return (avail > 0) ? (size_t)avail : 0;
 
-   /* An entire read can come straight from the next shared packet.
+   /* The queued prefix and next shared packet can satisfy one read.
     * Keep its size across the auto-reset event, never its data pointer. */
-   if (!avail && !mic->exclusive)
+   if (!mic->exclusive)
    {
       UINT32 frames = 0;
       if (SUCCEEDED(_IAudioCaptureClient_GetNextPacketSize(mic->capture, &frames))
-            && frames && frames <= FIFO_WRITE_AVAIL(mic->buffer) / mic->frame_size
-            && frames * mic->frame_size >= len)
+            && frames && frames <= mic->engine_buffer_size / mic->frame_size
+            && frames * mic->frame_size <= (size_t)(INT_MAX - avail)
+            && frames * mic->frame_size >= len - (size_t)avail)
       {
          mic->ready_bytes = frames * mic->frame_size;
-         return mic->ready_bytes;
+         return (size_t)avail + mic->ready_bytes;
       }
    }
 
@@ -1544,6 +1544,10 @@ static int wasapi_microphone_read(void *driver_context, void *mic_context, void 
 
    if (!wasapi || !mic || !s)
       return -1;
+
+   /* The driver's read callback returns a signed byte count. */
+   if (len > INT_MAX)
+      len = INT_MAX;
 
    /* If microphones shouldn't block... */
    if (wasapi->nonblock)
