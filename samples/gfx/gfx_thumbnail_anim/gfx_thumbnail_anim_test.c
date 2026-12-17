@@ -1382,9 +1382,19 @@ int main(void)
          }
       }
       task_queue_init(false, NULL);
-      gt_still_capture = 1;
       gt_async_mode    = 0;
       memset(&th, 0, sizeof(th));
+
+      /* A rejected task has no callback to release its request tag.
+       * LeakSanitizer checks the allocation on this path. */
+      gt_still_capture = 0;
+      gfx_thumbnail_request_file(still, &th, 0);
+      if (th.status != GFX_THUMBNAIL_STATUS_MISSING)
+      {
+         fprintf(stderr, "FAIL: rejected still left pending\n");
+         ok16 = 0;
+      }
+      gt_still_capture = 1;
 
       /* Even a long archive member must outlive the caller's buffer. */
       {

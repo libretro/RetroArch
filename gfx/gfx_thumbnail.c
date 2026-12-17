@@ -1743,6 +1743,20 @@ static bool gfx_thumbnail_unpark(gfx_thumbnail_t *thumbnail,
    return false;
 }
 
+/* A successful push transfers the tag to the callback, which may
+ * already have run by the time the push returns. */
+static bool gfx_thumbnail_push_single(gfx_thumbnail_tag_t *tag)
+{
+   if (task_push_image_load_ex(tag->path,
+            GFX_THUMBNAIL_LOAD_FLAGS | TASK_IMAGE_LOAD_BORROW_PATHS,
+            tag->upscale_threshold, gfx_thumbnail_downscale_cap(),
+            gfx_thumbnail_handle_upload, tag))
+      return true;
+
+   free(tag);
+   return false;
+}
+
 /* The still at @tag's path, decoded on the task queue: held for the
  * frame's set where one can be made, else a task of its own. A video
  * always goes alone - only its task can hand the thumbnail the decoder
@@ -1760,10 +1774,7 @@ static bool gfx_thumbnail_push_still(gfx_thumbnail_tag_t *tag,
       gfx_thumb_pending[gfx_thumb_pending_n++] = tag;
       return true;
    }
-   return task_push_image_load_ex(tag->path,
-         GFX_THUMBNAIL_LOAD_FLAGS | TASK_IMAGE_LOAD_BORROW_PATHS,
-         upscale_threshold, gfx_thumbnail_downscale_cap(),
-         gfx_thumbnail_handle_upload, tag);
+   return gfx_thumbnail_push_single(tag);
 }
 
 void gfx_thumbnail_flush_requests(void)
@@ -2270,11 +2281,7 @@ void gfx_thumbnail_request_file(
    thumbnail_tag->park      = gfx_thumb_parking;
    thumbnail_tag->parked    = NULL;
 
-   if (task_push_image_load_ex(thumbnail_tag->path,
-         GFX_THUMBNAIL_LOAD_FLAGS | TASK_IMAGE_LOAD_BORROW_PATHS,
-         gfx_thumbnail_upscale_threshold,
-         gfx_thumbnail_downscale_cap(),
-         gfx_thumbnail_handle_upload, thumbnail_tag))
+   if (gfx_thumbnail_push_single(thumbnail_tag))
    {
       /* Same as gfx_thumbnail_request: the tag is the task's from the
        * push on and may already be freed by its callback. */
