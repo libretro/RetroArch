@@ -2318,11 +2318,15 @@ static void coreaudio_mic_listen_default(coreaudio_mic_t *mic, bool on)
 /* Move a mic that follows the default onto the new default, keeping
  * the format - and so the rate reported to the core - it opened with;
  * the unit's own converter covers any difference to the new hardware. */
-static void coreaudio_mic_reconnect(coreaudio_mic_t *mic)
+static void coreaudio_mic_reconnect_if_changed(coreaudio_mic_t *mic)
 {
-   AudioDeviceID dev = coreaudio_mic_default_device();
+   AudioDeviceID dev;
    bool was_running;
 
+   if (!retro_atomic_load_acquire_int(&mic->device_changed))
+      return;
+   retro_atomic_store_release_int(&mic->device_changed, 0);
+   dev = coreaudio_mic_default_device();
    if (dev == CA_OBJECT_UNKNOWN || dev == mic->device)
       return;
    RARCH_LOG("[CoreAudio] Default input device changed; reconnecting.\n");
@@ -2387,6 +2391,12 @@ static size_t coreaudio_mic_wait_readable(void *driver_context,
    if (!mic || !mic->ring_init)
       return 0;
 
+#if !TARGET_OS_IPHONE
+   /* The worker only calls read after this reports captured samples.
+    * A disconnected input may never produce another one. */
+   coreaudio_mic_reconnect_if_changed(mic);
+#endif
+
    avail = retro_spsc_read_avail(&mic->ring);
    /* A short FIFO can fill before the worker reaches its requested
     * slice. Drain it now if the producer cannot add another frame. */
@@ -2414,12 +2424,7 @@ static int coreaudio_mic_read(void *driver_context, void *mic_context,
       return -1;
 
 #if !TARGET_OS_IPHONE
-   /* A pending default-device change, before the lock is taken. */
-   if (retro_atomic_load_acquire_int(&mic->device_changed))
-   {
-      retro_atomic_store_release_int(&mic->device_changed, 0);
-      coreaudio_mic_reconnect(mic);
-   }
+   coreaudio_mic_reconnect_if_changed(mic);
 #endif
 
    if (!len)
