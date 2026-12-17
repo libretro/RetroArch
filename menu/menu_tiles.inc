@@ -708,6 +708,7 @@ static void menu_tile_measure(menu_tile_lines_t *lines, const menu_tile_t *tile,
    const char *name = tile->name;
    size_t len = strlen(name);
    size_t split, cut;
+   memset(lines, 0, sizeof(*lines));
    if (tile->bytes && width > 0)
    {
       char duration[24] = {0};
@@ -747,10 +748,62 @@ static void menu_tile_measure(menu_tile_lines_t *lines, const menu_tile_t *tile,
    }
 }
 
+/* Keep the first line anchored. Measure the next page only when due.
+ * The render thread owns one cache for the active tile. */
+static const char *menu_tile_reveal(const font_data_t *font, const char *name,
+      size_t keep, int width, float scale, retro_time_t now, retro_time_t *next)
+{
+   static char page[sizeof(tiles_view.items[0].name)+3];
+   static size_t offset;
+   size_t len, fit;
+   bool ellipsis = true;
+   if (*next && now < *next)
+      return page;
+   if (!*next || !name[offset])
+      offset = 0;
+   name += offset;
+   len = strlen(name);
+   fit = keep;
+   if (offset)
+   {
+      fit = menu_tile_fit(font,name,len,width,scale);
+      if (fit < len)
+      {
+         int dots = font_driver_get_message_width((void*)font,"...",3,scale);
+         size_t shorter = menu_tile_fit(font,name,len,width-dots,scale);
+         if (shorter)
+            fit = shorter;
+         else
+            ellipsis = false;
+      }
+   }
+   if (fit < len)
+   {
+      size_t cut = fit;
+      while (cut > fit/2 && !strchr(" _-",name[cut-1]))
+         cut--;
+      if (cut > fit/2)
+         fit = cut;
+   }
+   memcpy(page,name,fit);
+   page[fit] = '\0';
+   if (ellipsis && fit < len)
+      memcpy(page+fit,"...",4);
+   *next = now + (offset ? 2000000 : 1400000);
+   while (name[fit] == ' ')
+      fit++;
+   offset += fit;
+   return page;
+}
+
 bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
       uintptr_t cursor, float cursor_size, const menu_tiles_theme_t *theme)
 {
    static menu_tile_lines_t lines[MENU_TILES_MAX];
+   static retro_time_t reveal_at;
+   static size_t reveal_index;
+   static int last_hover = -1;
+   static bool use_hover;
    static const font_data_t *last_font;
    static float last_scale, last_header_scale;
    static bool measure;
@@ -763,6 +816,7 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
    static int last_unit;
    if (!retro_atomic_load_acquire_int(&tiles_active))
    {
+      reveal_at = 0;
       tiles_view.available = false;
       tiles_view.grid = false;
       return false;
@@ -797,7 +851,10 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
    tiles_button_fg = theme->button_icon;
    if (!tiles_view.grid || tiles_view.dims != info->dims || !font || font->size <= 0
          || !disp_get_ptr()->dispctx)
+   {
+      reveal_at = 0;
       return false;
+   }
    u = tiles_view.header;
    cw = w / tiles_view.columns;
    rh = tiles_view.height;
@@ -806,6 +863,18 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
    scale = tiles_view.unit * (tiles_view.stacked ? 0.35f : 0.39f) / font->size;
    if (last_font != font || last_scale != scale || last_header_scale != header_scale)
       measure = true;
+   /* Controller navigation takes precedence over a parked mouse. */
+   if (tiles_view.hover != last_hover)
+      use_hover = tiles_view.hover >= 0;
+   else if (last_selected != tiles_view.selected)
+      use_hover = false;
+   last_hover = tiles_view.hover;
+   if (measure || reveal_index != (use_hover
+            ? tiles_view.start + tiles_view.hover : tiles_view.selected))
+   {
+      reveal_index = use_hover ? tiles_view.start + tiles_view.hover : tiles_view.selected;
+      reveal_at = 0;
+   }
    menu_tiles_viewport(info, true);
    menu_tile_rect(info,0,0,w,h,theme->background);
    menu_tile_rect(info,0,0,w,u,theme->header);
@@ -978,7 +1047,9 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
             {
                memcpy(text,name,line->keep);
                memcpy(text+line->keep,"...",4);
-               name = text;
+               name = tiles_view.start+i == reveal_index && line->keep
+                     ? menu_tile_reveal(font,name,line->keep,tw,scale,
+                           info->frame_time,&reveal_at) : text;
             }
             if (tw > 0)
                gfx_display_draw_text(font,name,tx,baseline,info->dims,
