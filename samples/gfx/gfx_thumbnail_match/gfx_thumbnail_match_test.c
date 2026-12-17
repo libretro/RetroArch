@@ -228,6 +228,8 @@ static void test_parser(void)
 
 static void test_fold(void)
 {
+   static struct gtm_parse parsed;
+   static const char tagged[] = "Fight, The [!] (USA)";
    static const char *const cases[][2] = {
       { "Legend of Zelda, The - Ocarina of Time (USA)",
         "the legend of zelda ocarina of time usa" },
@@ -264,6 +266,21 @@ static void test_fold(void)
       { "", "" } };
    char out[64];
    size_t i;
+   gtm_parse_stem(&parsed, tagged, sizeof(tagged) - 1);
+   if (strcmp(parsed.key, "the fight usa") || parsed.tlen != 9
+         || strcmp(parsed.loose, "fight usa") || parsed.ltlen != 5
+         || parsed.region != GTM_USA)
+   {
+      printf("[FAIL] mixed tag boundary for both title folds and region\n");
+      failures++;
+   }
+   gtm_parse_stem(&parsed, "Fight", 5);
+   if (parsed.region || parsed.tlen != 5 || parsed.ltlen != 5
+         || strcmp(parsed.key, "fight") || strcmp(parsed.loose, "fight"))
+   {
+      printf("[FAIL] untagged title after mixed tags\n");
+      failures++;
+   }
    for (i = 0; i < GTM_COUNT(cases); i++)
    {
       size_t n = gfx_thumbnail_match_fold(cases[i][0], out, sizeof(out));

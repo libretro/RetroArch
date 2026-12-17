@@ -374,19 +374,20 @@ static const char *gtm_title_end(const char *s, const char *e)
    return e;
 }
 
-static size_t gtm_fold_name(struct gtm_out *o, const char *s, const char *e,
-      bool loose, size_t *tlen)
+static size_t gtm_fold_name(struct gtm_out *o, const char *s,
+      const char *tags, const char *e, bool loose, size_t *tlen)
 {
-   const char *t = gtm_title_end(s, e);
-   gtm_fold_title(o, s, t, loose);
+   gtm_fold_title(o, s, tags, loose);
    *tlen = o->len;
-   gtm_fold_segment(o, t, e, false, false);
+   if (tags != e)
+      gtm_fold_segment(o, tags, e, false, false);
    return o->len;
 }
 
 size_t gfx_thumbnail_match_fold(const char *in, char *out, size_t len)
 {
    struct gtm_out o;
+   const char *end;
    size_t tlen;
    if (!out || !len)
       return 0;
@@ -396,7 +397,8 @@ size_t gfx_thumbnail_match_fold(const char *in, char *out, size_t len)
    o.s    = out;
    o.len  = 0;
    o.size = len;
-   return gtm_fold_name(&o, in, in + strlen(in), false, &tlen);
+   end = in + strlen(in);
+   return gtm_fold_name(&o, in, gtm_title_end(in, end), end, false, &tlen);
 }
 
 #define GTM_NAME_MAX   1024
@@ -1085,6 +1087,7 @@ static void gtm_parse_stem(struct gtm_parse *p, const char *s, size_t len)
 {
    struct gtm_out o;
    const char *e = s + len;
+   const char *tags = gtm_title_end(s, e);
    p->region     = 0;
    p->rev        = 0;
    p->disc       = 0;
@@ -1096,13 +1099,13 @@ static void gtm_parse_stem(struct gtm_parse *p, const char *s, size_t len)
    o.len         = 0;
    o.size        = sizeof(p->key);
    p->key[0]     = '\0';
-   p->key_len    = gtm_fold_name(&o, s, e, false, &p->tlen);
+   p->key_len    = gtm_fold_name(&o, s, tags, e, false, &p->tlen);
    o.s           = p->loose;
    o.len         = 0;
    o.size        = sizeof(p->loose);
    p->loose[0]   = '\0';
-   p->loose_len  = gtm_fold_name(&o, s, e, true, &p->ltlen);
-   gtm_parse_tags(p, gtm_title_end(s, e), e);
+   p->loose_len  = gtm_fold_name(&o, s, tags, e, true, &p->ltlen);
+   gtm_parse_tags(p, tags, e);
    gtm_join_identity(p);
 }
 
