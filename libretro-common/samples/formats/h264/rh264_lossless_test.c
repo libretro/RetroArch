@@ -433,7 +433,8 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
    int c, i, mb, rc, depth = ybits > cbits ? ybits : cbits;
    int cw = format == 3 ? 16 : 8, ch = format == 1 ? 8 : 16;
    int mbaff = mbaff_mode != 0, field_pair = mbaff_mode >= 2;
-   int predict_pair = mbaff_mode >= 3, filter_pair = mbaff_mode == 4;
+   int predict_pair = mbaff_mode >= 3, filter_pair = mbaff_mode >= 4;
+   int two_slices = mbaff_mode >= 5;
    int ok = 1;
 
    bw_fixed(&w, 244, 8); bw_fixed(&w, 0, 8); bw_fixed(&w, 10, 8);
@@ -473,14 +474,33 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
          for (i = 0; i < (c ? cw * ch : 256); i++)
             {
                int sample = filter_pair ? 64 + 4 * (i / (c ? cw : 16) / 4) : 17 * i;
-               bw_fixed(&w, sample + c + mb * 31, c ? cbits : ybits);
+               if (two_slices)
+                  sample = (1 << ((c ? cbits : ybits) - 1)) - 2 + mb - c;
+               else
+                  sample += c + mb * 31;
+               bw_fixed(&w, sample, c ? cbits : ybits);
             }
    }
    if (predict_pair)
    {
+      if (two_slices)
+      {
+         n += finish_pcm_nal(&w, au + n, 0x65);
+         bw_ue(&w, 1); bw_ue(&w, 2); bw_ue(&w, 0); /* second pair, I slice */
+         bw_fixed(&w, 0, 5); bw_ue(&w, 0); bw_fixed(&w, 0, 2);
+         bw_se(&w, 0); bw_ue(&w, mbaff_mode == 5 ? 0 : 2);
+         bw_se(&w, 5); bw_se(&w, 5);
+      }
       bw_bit(&w, 1); /* second pair also uses alternate lines */
       for (mb = 0; mb < 2; mb++)
       {
+         if (two_slices)
+         {
+            /* Joint 4:4:4 DC prediction without neighbours. Each plane
+             * uses the zero-coefficient token for nC=0. */
+            bw_ue(&w, 3); bw_se(&w, 0); bw_fixed(&w, 7, 3);
+            continue;
+         }
          bw_ue(&w, 2); /* Intra16 horizontal, no AC */
          if (format != 3) bw_ue(&w, 1); /* horizontal chroma */
          bw_se(&w, 0);
@@ -518,11 +538,15 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
       {
          /* Hash visible native samples in raster order, independent of stride
           * and endianness. Expected values come from the JM 19 decoder. */
-         static const uint32_t expected[3] = {0xe9224305U, 0x53e44f85U, 0x83c73485U};
+         static const uint32_t expected[][3] = {
+            {0xe9224305U, 0x53e44f85U, 0x83c73485U},
+            {0x18ba4925U, 0x11bd12a5U, 0x1f625b45U}, /* across the slice boundary */
+            {0x12b056c5U, 0x58d4d0c5U, 0x1995e0c5U}  /* within each slice only */
+         };
          uint32_t hash = 2166136261U;
          for (i = 0; i < width * height; i++)
             hash = (hash ^ (p[i / width * stride + i % width] >> (depth - bits))) * 16777619U;
-         if (hash != expected[c]) ok = 0;
+         if (hash != expected[mbaff_mode - 4][c]) ok = 0;
       }
       else for (i = 0; i < width * height; i++)
       {
@@ -556,7 +580,7 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
       char label[112];
       snprintf(label, sizeof(label), "mixed-depth %dY/%dC %s %s%s",
             ybits, cbits, format == 3 ? "4:4:4" : format == 2 ? "4:2:2" : "4:2:0",
-            mb_type == 3 ? "Intra16 DC prediction" : "PCM with retained planes", filter_pair ? " (field deblocking)" : predict_pair ? " (horizontal field prediction)" : field_pair ? " (field pair)" : mbaff ? " (frame pair)" : "");
+            mb_type == 3 ? "Intra16 DC prediction" : "PCM with retained planes", two_slices ? (mbaff_mode == 5 ? " (across slices)" : " (within slices)") : filter_pair ? " (field deblocking)" : predict_pair ? " (horizontal field prediction)" : field_pair ? " (field pair)" : mbaff ? " (frame pair)" : "");
       check(label, ok);
    }
    if (v) rh264_video_close(v);
@@ -817,7 +841,12 @@ int main(void)
          mixed_depth_case(10, 8, format, 25, 2);
          mixed_depth_case(8, 10, format, 25, 2);
          mixed_depth_case(8, 10, format, 25, 3);
-         if (format == 3) mixed_depth_case(8, 10, format, 25, 4);
+         if (format == 3)
+         {
+            mixed_depth_case(8, 10, format, 25, 4);
+            mixed_depth_case(8, 10, format, 25, 5);
+            mixed_depth_case(8, 10, format, 25, 6);
+         }
       }
    }
    if (system("ffmpeg -version >/dev/null 2>&1") != 0)

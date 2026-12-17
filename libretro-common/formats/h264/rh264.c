@@ -72,8 +72,8 @@
  * Jointly coded pictures support unequal component depths. Separate colour
  * planes all use the luma depth. Unsupported syntax includes SP/SI switching
  * slices, FMO/ASO, redundant pictures, field-coded B and CABAC pictures, and
- * field-coded macroblock pairs outside single-slice CAVLC I
- * pictures. Mixing field and frame pairs requires all-PCM macroblocks
+ * field-coded macroblock pairs outside CAVLC I
+ * pictures. Mixing field and frame pairs requires a single all-PCM slice
  * with deblocking disabled.
  * Constrained Baseline encoding lives
  * in rh264_encode.c. Out-of-scope streams are
@@ -4926,7 +4926,7 @@ static void rh264_deblock_pslice(rh264_frame *f, const signed char *sidc,
 static void rh264_frame_set_field(rh264_frame *f, int fl);
 
 static int rh264_decode_islice(rh264_bits *b,const rh264_sps *sps,
-      const rh264_pps *pps,rh264_slice_hdr *sh,rh264_frame *f,int *end_mb){
+      const rh264_pps *pps,rh264_slice_hdr *sh,rh264_frame *f,int *end_mb, int *uniform_field_pairs){
    int mbaddr=sh->first_mb_in_slice, total=f->mbw*f->mbh;
    int field_pair = 0, saw_field_pair = 0, saw_frame_pair = 0, all_pcm = 1;
    rh264_frame field_view;
@@ -4958,6 +4958,8 @@ static int rh264_decode_islice(rh264_bits *b,const rh264_sps *sps,
       if (f->mbaff && !(mbaddr & 1))
       {
          field_pair = rh264_u1(b);
+         if (sh->first_mb_in_slice && field_pair != *uniform_field_pairs)
+            return -1;
          if (field_pair && !saw_field_pair)
          {
             field_view = *f;
@@ -4969,8 +4971,8 @@ static int rh264_decode_islice(rh264_bits *b,const rh264_sps *sps,
       mb_type=rh264_ue(b);
       all_pcm &= mb_type == 25;
       /* Mixed frame/field boundaries need separate neighbour derivation. */
-      if (saw_field_pair && (sh->first_mb_in_slice ||
-               (saw_frame_pair && (!all_pcm || sh->disable_deblocking_filter_idc != 1))))
+      if (saw_field_pair && saw_frame_pair &&
+            (!all_pcm || sh->disable_deblocking_filter_idc != 1))
          return -1;
 
       if (field_pair)
@@ -4989,7 +4991,7 @@ static int rh264_decode_islice(rh264_bits *b,const rh264_sps *sps,
          field_view.mbt8 = f->mbt8 + offset;
          field_view.qp = f->qp;
          if (rh264_decode_intra_mb_cavlc(b, &field_view, mbx, mby / 2,
-                  mb_type, pps->transform_8x8_mode, 0) < 0)
+                  mb_type, pps->transform_8x8_mode, sh->first_mb_in_slice / 2) < 0)
             return -1;
          f->qp = field_view.qp;
          field_view.mbqp = f->mbqp + offset;
@@ -5007,26 +5009,9 @@ static int rh264_decode_islice(rh264_bits *b,const rh264_sps *sps,
          f->row_done(f->row_user, mby);
       mbaddr++;
    }
-   if (saw_field_pair && mbaddr != total) return -1;
-   if (saw_field_pair && sh->disable_deblocking_filter_idc != 1)
-   {
-      signed char idc = (signed char)sh->disable_deblocking_filter_idc;
-      signed char alpha = (signed char)sh->slice_alpha_c0_offset;
-      signed char beta = (signed char)sh->slice_beta_offset;
-      int parity;
-      /* Adjacent rows in a field are two frame lines apart. Both fields
-       * are complete and each reads only its own samples and MB metadata. */
-      field_view.mbslice = NULL; /* one slice */
-      for (parity = 0; parity < 2; parity++)
-      {
-         size_t offset = (size_t)parity * (total / 2);
-         rh264_frame_set_field(&field_view, 1 + parity);
-         field_view.mbqp = f->mbqp + offset;
-         field_view.mbt8 = f->mbt8 + offset;
-         rh264_deblock(&field_view, &idc, &alpha, &beta, 0, field_view.mbh);
-      }
-      f->rows_deblocked = f->mbh;
-   }
+   if (f->mbaff && (mbaddr & 1)) return -1;
+   if (saw_field_pair && saw_frame_pair && mbaddr != total) return -1;
+   *uniform_field_pairs = saw_field_pair && !saw_frame_pair;
    if(end_mb) *end_mb=mbaddr;
    return 0;
 }
@@ -5132,6 +5117,7 @@ typedef struct rh264_pic_ctx
    int       pic_kind;          /* 1 IDR-I, 2 recovery-I, 3 P, 4 B    */
    int       pic_ref;           /* nal_ref_idc of the picture         */
    int       pic_end;           /* first undecoded MB address         */
+   int       uniform_field_pairs; /* CAVLC intra metadata is stored by parity */
    int       pic_nslices;
    int       pic_first[RH264_MAX_SLICES];  /* first_mb per slice      */
    signed char pic_idc[RH264_MAX_SLICES];  /* deblock idc per slice   */
@@ -9510,6 +9496,7 @@ static int rh264_video_decode_idr(rh264_video *v, const uint8_t *nal, size_t len
       if (!(fld && second)) v->cur->pic_tag = v->tag;
       v->cur->pic_open = 1; v->cur->pic_kind = 1; v->cur->pic_ref = nri;
       v->cur->pic_end = 0;  v->cur->pic_nslices = 0;
+      v->cur->uniform_field_pairs = 0;
       v->cur->f.rows_deblocked = 0;
       v->cur->f.row_user       = v->cur;
       v->cur->f.row_done       = (v->cur->f.mbaff || v->cur->f.field) ? NULL : rh264_video_row_done;
@@ -9854,6 +9841,7 @@ static int rh264_video_decode_inter(rh264_video *v, const uint8_t *nal, size_t l
       if (!(fld && second)) v->cur->pic_tag = v->tag;
       v->cur->pic_open = 1; v->cur->pic_kind = kind; v->cur->pic_ref = nri;
       v->cur->pic_end = 0;  v->cur->pic_nslices = 0;
+      v->cur->uniform_field_pairs = 0;
       v->cur->f.rows_deblocked = 0;
       v->cur->f.row_user       = v->cur;
       v->cur->f.row_done       = (v->cur->f.mbaff || v->cur->f.field) ? NULL : rh264_video_row_done;
@@ -10214,6 +10202,12 @@ static void rh264_ctx_complete_picture(rh264_pic_ctx *c)
       int hi = (s + 1 < c->pic_nslices) ? c->pic_first[s + 1] : c->pic_end;
       int mb;
       if (hi > total) hi = total;
+      if (c->uniform_field_pairs)
+      {
+         /* Each parity has the same slice boundaries in pair order. */
+         memset(c->f.mbslice + lo / 2, s, (hi - lo) / 2);
+         continue;
+      }
       /* mbslice is read by raster position (deblocking walks the
        * picture, not the bitstream), while a slice covers a range of
        * ADDRESSES - and under pair scanning those differ. */
@@ -10230,8 +10224,23 @@ static void rh264_ctx_complete_picture(rh264_pic_ctx *c)
     * one slice by the time a row completed). */
    if (c->pic_kind <= 2)
    {
-      rh264_deblock(&c->f, c->pic_idc, c->pic_oA, c->pic_oB,
-            c->f.rows_deblocked, c->f.mbh);
+      if (c->uniform_field_pairs)
+      {
+         rh264_frame field = c->f;
+         int parity;
+         field.mbaff = 0;
+         for (parity = 0; parity < 2; parity++)
+         {
+            size_t offset = (size_t)parity * (total / 2);
+            rh264_frame_set_field(&field, 1 + parity);
+            field.mbqp = c->f.mbqp + offset;
+            field.mbt8 = c->f.mbt8 + offset;
+            rh264_deblock(&field, c->pic_idc, c->pic_oA, c->pic_oB, 0, field.mbh);
+         }
+      }
+      else
+         rh264_deblock(&c->f, c->pic_idc, c->pic_oA, c->pic_oB,
+               c->f.rows_deblocked, c->f.mbh);
       if (c->pic_mvg)
          rh264_mvg_set_intra(c->pic_mvg, c->f.mbw * 4, c->f.mbh * 4);
    }
@@ -10361,7 +10370,8 @@ static void rh264_ctx_run_slices(rh264_video *v, rh264_pic_ctx *c,
             case 0:
                rc = j->cabac
                   ? rh264_cabac_decode_islice(&b, &c->sps, &c->pps, &j->sh, &c->f, &end, &c->sscr.cb)
-                  : rh264_decode_islice(&b, &c->sps, &c->pps, &j->sh, &c->f, &end);
+                  : rh264_decode_islice(&b, &c->sps, &c->pps, &j->sh, &c->f, &end,
+                        &c->uniform_field_pairs);
                break;
             case 1:
                rc = j->cabac
