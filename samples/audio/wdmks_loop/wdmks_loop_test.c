@@ -1426,11 +1426,14 @@ static void run_lend_loop(void)
    loop_teardown(&w);
 }
 
-static void run_partial_capture_packet(void)
+static void run_partial_capture_packet(bool stereo)
 {
    wdmks_mic_driver_t d = {0};
    wdmks_mic_t m = {0};
-   int16_t packet[] = {101, 202, 303};
+   int16_t mono[] = {101, 202, 303};
+   /* The final unpaired sample is an incomplete stereo frame. */
+   int16_t pairs[] = {100, 102, 200, 204, 300, 306, -999};
+   int16_t *packet = stereo ? pairs : mono;
    int16_t queued = -1;
    int16_t out[4] = {0};
    unsigned calls = ioctl_calls;
@@ -1439,21 +1442,23 @@ static void run_partial_capture_packet(void)
    if (!m.fifo)
       return;
    fifo_write(m.fifo, &queued, sizeof(queued));
-   m.frame_bytes = m.out_bytes = sizeof(queued);
+   m.out_bytes = sizeof(queued);
+   m.frame_bytes = stereo ? 2 * m.out_bytes : m.out_bytes;
    m.running = true;
-   m.packet_bytes = sizeof(packet);
+   m.packet_bytes = stereo ? sizeof(pairs) : sizeof(mono);
    m.packets[0].data = (unsigned char*)packet;
    m.packets[0].pending = true;
-   m.packets[0].header.DataUsed = sizeof(packet);
+   m.packets[0].header.DataUsed = (ULONG)m.packet_bytes;
    completed_packet = &m.packets[0].overlapped;
    completion_polls = 1;
    check(wdmks_mic_wait_readable(&d, &m, sizeof(out)) == 2 * sizeof(queued)
-         && m.packet_read == sizeof(queued) && ioctl_calls == calls,
+         && m.packet_read == m.frame_bytes && ioctl_calls == calls,
          "capture fills available FIFO space and retains the packet tail");
    check(wdmks_mic_read(&d, &m, out, sizeof(out)) == sizeof(out)
-         && out[0] == queued && !memcmp(out + 1, packet, sizeof(packet))
+         && out[0] == queued && !memcmp(out + 1, mono, sizeof(mono))
          && m.next == 1 && !m.packet_read && ioctl_calls == calls + 1,
-         "read resumes the capture packet in order and resubmits it once");
+         stereo ? "resumed stereo capture averages each pair and drops the incomplete frame"
+                : "read resumes the capture packet in order and resubmits it once");
    completed_packet = NULL;
    fifo_free(m.fifo);
 }
@@ -1709,7 +1714,8 @@ int main(void)
    run_wide_register();
    run_capture_fold();
    run_packet_events();
-   run_partial_capture_packet();
+   run_partial_capture_packet(false);
+   run_partial_capture_packet(true);
    run_buffered_capture_error();
    run_packet_release();
    run_packet_wait_wrap();
