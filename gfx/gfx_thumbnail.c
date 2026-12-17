@@ -1746,7 +1746,8 @@ static bool gfx_thumbnail_push_still(gfx_thumbnail_tag_t *tag,
       gfx_thumb_pending[gfx_thumb_pending_n++] = tag;
       return true;
    }
-   return task_push_image_load_ex(tag->path, GFX_THUMBNAIL_LOAD_FLAGS,
+   return task_push_image_load_ex(tag->path,
+         GFX_THUMBNAIL_LOAD_FLAGS | TASK_IMAGE_LOAD_BORROW_PATHS,
          upscale_threshold, gfx_thumbnail_downscale_cap(),
          gfx_thumbnail_handle_upload, tag);
 }
@@ -1783,7 +1784,8 @@ void gfx_thumbnail_flush_requests(void)
       count = j;
       if (count == 1)
          queued = task_push_image_load_ex(first->path,
-               GFX_THUMBNAIL_LOAD_FLAGS, first->upscale_threshold, cap,
+               GFX_THUMBNAIL_LOAD_FLAGS | TASK_IMAGE_LOAD_BORROW_PATHS,
+               first->upscale_threshold, cap,
                gfx_thumbnail_handle_upload, first);
       else
       {
@@ -2198,6 +2200,7 @@ void gfx_thumbnail_request_file(
 {
    gfx_thumbnail_state_t *p_gfx_thumb = &gfx_thumb_st;
    gfx_thumbnail_tag_t *thumbnail_tag = NULL;
+   bool borrow_path;
 
    if (!thumbnail)
       return;
@@ -2249,10 +2252,11 @@ void gfx_thumbnail_request_file(
    if (gfx_thumbnail_unpark(thumbnail_tag))
       return;
 
-   /* Would like to cancel any existing image load tasks
-    * here, but can't see how to do it... */
+   /* A bounded tag can hold only a prefix of a long browser path. */
+   borrow_path = string_is_equal(file_path, thumbnail_tag->path);
    if (task_push_image_load_ex(
-         file_path, GFX_THUMBNAIL_LOAD_FLAGS,
+         borrow_path ? thumbnail_tag->path : file_path,
+         GFX_THUMBNAIL_LOAD_FLAGS | (borrow_path ? TASK_IMAGE_LOAD_BORROW_PATHS : 0),
          gfx_thumbnail_upscale_threshold,
          gfx_thumbnail_downscale_cap(),
          gfx_thumbnail_handle_upload, thumbnail_tag))

@@ -54,6 +54,15 @@ struct nbio_image_handle
    bool supports_rgba;
 };
 
+/* The queue owns one allocation. The transfer is first so its address
+ * is also the task state passed to the shared file handler. An owned
+ * path follows the structure, while a borrowed path lives in the tag. */
+struct task_image_state
+{
+   nbio_handle_t nbio;
+   struct nbio_image_handle image;
+};
+
 /* Decode-time window, shared by every image task in a tick.
  *
  * The decode steps below run against frame_duration per task, and
@@ -124,10 +133,6 @@ static void task_image_cleanup(nbio_handle_t *nbio)
       image->loader = NULL;
       task_image_art_free(&image->art);
    }
-   if (nbio->path)
-      free(nbio->path);
-   if (nbio->data)
-      free(nbio->data);
    /* The video early-completion path can finish the task with the
     * read still in flight; both spines cancel it before releasing -
     * for an unwanted (never-detached) thumbnail that is the pay-off:
@@ -683,19 +688,37 @@ bool task_push_image_load_ex(const char *fullpath, unsigned load_flags,
    nbio_handle_t             *nbio   = NULL;
    struct nbio_image_handle   *image = NULL;
    retro_task_t                   *t;
+   struct task_image_state *state;
+   size_t path_size = 0;
 
    /* Unsupported audio has no artwork loader; do not read its audio payload just
     * to discover that it is not an image. */
    if (type == IMAGE_TYPE_NONE && !artwork) return false;
+   if (!(load_flags & TASK_IMAGE_LOAD_BORROW_PATHS))
+   {
+      path_size = strlen(fullpath) + 1;
+      if (path_size > (size_t)-1 - sizeof(*state))
+         return false;
+   }
    t = task_init();
    if (!t)
       return false;
 
-   if (!(nbio = (nbio_handle_t*)malloc(sizeof(*nbio))))
+   if (!(state = (struct task_image_state*)malloc(sizeof(*state) + path_size)))
    {
       free(t);
       return false;
    }
+
+   nbio  = &state->nbio;
+   image = &state->image;
+   if (path_size)
+   {
+      nbio->path = (char*)(state + 1);
+      memcpy(nbio->path, fullpath, path_size);
+   }
+   else
+      nbio->path = (char*)fullpath;
 
    nbio->type          = NBIO_TYPE_NONE;
    nbio->is_finished   = false;
@@ -708,22 +731,6 @@ bool task_push_image_load_ex(const char *fullpath, unsigned load_flags,
    if (supports_rgba)
       BIT32_SET(nbio->status_flags, NBIO_FLAG_IMAGE_SUPPORTS_RGBA);
    BIT32_SET(nbio->status_flags, NBIO_FLAG_IMAGE_TASK);
-
-   if (!(image = (struct nbio_image_handle*)malloc(sizeof(*image))))
-   {
-      free(nbio);
-      free(t);
-      return false;
-   }
-
-   nbio->path                        = strdup(fullpath);
-   if (!nbio->path)
-   {
-      free(image);
-      free(nbio);
-      free(t);
-      return false;
-   }
 
    image->type                       = type;
    image->loader                     = NULL;

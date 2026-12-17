@@ -781,8 +781,9 @@ int main(void)
       cb_done      = 0;
       cb_bad_image = 0;
       for (i = 0; i < 8; i++)
-         CHECK(task_push_image_load("slice_fixture.png",
-               false, 0, 0, image_loaded_cb, NULL),
+         CHECK(task_push_image_load_ex("slice_fixture.png",
+               i & 1 ? TASK_IMAGE_LOAD_BORROW_PATHS : 0,
+               0, 0, image_loaded_cb, NULL),
                "image load queued");
       worst = pump_and_measure(8, 2, NULL);
       printf("info: worst decode gather with 8 tasks: %ld fake usec "
@@ -803,9 +804,12 @@ int main(void)
       retro_time_t worst;
       cb_done      = 0;
       cb_bad_image = 0;
-      CHECK(task_push_image_load("slice_fixture.png",
-            false, 0, 0, image_loaded_cb, NULL),
-            "single image load queued");
+      {
+         char path[] = "slice_fixture.png";
+         CHECK(task_push_image_load(path, false, 0, 0, image_loaded_cb, NULL),
+               "single image load queued");
+         path[0] = 0;
+      }
       worst = pump_and_measure(1, 2, NULL);
       printf("info: worst decode gather with 1 task: %ld fake usec\n",
             (long)worst);
