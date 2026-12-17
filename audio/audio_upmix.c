@@ -785,10 +785,13 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
          memset(out, 0, frames * sizeof(*out));
       return;
    }
-   downmix_gains(in_layout, gl, gr, &n);
-   if (out_layout & AUDIO_SPEAKER_FRONT_LEFT)  ol  = 0;
-   if (out_layout & AUDIO_SPEAKER_FRONT_RIGHT) orr = (int)audio_layout_channels(out_layout & (AUDIO_SPEAKER_FRONT_RIGHT - 1));
-   n = 0;
+   if ((in_layout & ~out_layout) && (out_layout & AUDIO_LAYOUT_STEREO))
+   {
+      downmix_gains(in_layout, gl, gr, &n);
+      if (out_layout & AUDIO_SPEAKER_FRONT_LEFT)  ol  = 0;
+      if (out_layout & AUDIO_SPEAKER_FRONT_RIGHT) orr = (out_layout & AUDIO_SPEAKER_FRONT_LEFT) ? 1 : 0;
+      n = 0;
+   }
    for (bit = 0; bit < 11; bit++)
    {
       uint32_t p = 1u << bit;
