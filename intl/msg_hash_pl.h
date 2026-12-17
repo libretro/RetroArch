@@ -1588,7 +1588,7 @@ static const struct
    char s_012938fb[30];
    char s_a747cdc9[45];
    char s_2f169651[18];
-   char s_73674a86[21];
+   char s_73674a86[19];
    char s_705eee28[45];
    char s_62af62ac[37];
    char s_12b25a4b[46];
@@ -6349,7 +6349,7 @@ static const struct
    "Wsp\303\263\305\202czynnik skali miniatur",
    "Przycinanie nazw playlist (wymagany restart)",
    "U\305\274yj trybu PAL60",
-   "<Katalog nadrz\304\231dny>",
+   "Katalog nadrz\304\231dny",
    "Wstrzymaj zawarto\305\233\304\207, gdy Menu jest aktywne",
    "Wstrzymaj zawarto\305\233\304\207 gdy nieaktywny",
    "Wstrzymaj tre\305\233\304\207 po roz\305\202\304\205czeniu kontrolera",
@@ -10265,7 +10265,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_pl_blob_check[
-      (sizeof(msg_hash_pl_blob) == (198694u
+      (sizeof(msg_hash_pl_blob) == (198692u
 #ifdef ANDROID
        + 385u
 #endif

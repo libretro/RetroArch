@@ -56,7 +56,7 @@ static void check_menu_up(const char *menu_path, const char *want)
    char tmp[128];
    char parent[128];
    size_t _len;
-   fill_pathname_join_special(tmp, menu_path, "<Parent Directory>",
+   fill_pathname_join_special(tmp, menu_path, "Parent Directory",
          sizeof(tmp));
    fill_pathname_parent_dir(parent, tmp, sizeof(parent));
    _len = fill_pathname_parent_dir(parent, parent, sizeof(parent));

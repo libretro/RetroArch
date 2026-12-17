@@ -1652,7 +1652,7 @@ static const struct
    char s_012938fb[19];
    char s_a747cdc9[48];
    char s_2f169651[21];
-   char s_73674a86[22];
+   char s_73674a86[20];
    char s_705eee28[37];
    char s_62af62ac[32];
    char s_12b25a4b[47];
@@ -7056,7 +7056,7 @@ static const struct
    "Miniatyrskalfaktor",
    "Korta ner namn f\303\266r spellistor (omstart kr\303\244vs)",
    "Anv\303\244nd PAL60-l\303\244get",
-   "<\303\226verordnad katalog>",
+   "\303\226verordnad katalog",
    "Pausa inneh\303\245ll n\303\244r menyn \303\244r aktiv",
    "Pausa inneh\303\245ll vid inaktivitet",
    "Pausa inneh\303\245ll vid fr\303\245nkoppling av styrenhet",
@@ -12031,7 +12031,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_sv_blob_check[
-      (sizeof(msg_hash_sv_blob) == (251291u
+      (sizeof(msg_hash_sv_blob) == (251289u
 #ifdef ANDROID
        + 361u
 #endif

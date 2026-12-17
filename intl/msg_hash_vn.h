@@ -1734,7 +1734,7 @@ static const struct
    char s_012938fb[36];
    char s_a747cdc9[63];
    char s_2f169651[30];
-   char s_73674a86[19];
+   char s_73674a86[17];
    char s_705eee28[54];
    char s_62af62ac[50];
    char s_12b25a4b[68];
@@ -8293,7 +8293,7 @@ static const struct
    "R\303\272t ng\341\272\257n t\303\252n danh s\303\241ch ch\306\241i (C\341\272\247n kh\341\273"
    "\237i \304\221\341\273\231ng l\341\272\241i)",
    "S\341\273\255 d\341\273\245ng Ch\341\272\277 \304\221\341\273\231 PAL60",
-   "<Th\306\260 m\341\273\245c g\341\273\221c>",
+   "Th\306\260 m\341\273\245c g\341\273\221c",
    "T\341\272\241m d\341\273\253ng tr\303\262 ch\306\241i khi menu \304\221ang ho\341\272\241t \304"
    "\221\341\273\231ng",
    "T\341\272\241m d\341\273\253ng tr\303\262 ch\306\241i khi kh\303\264ng ho\341\272\241t \304\221"
@@ -17413,7 +17413,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_vn_blob_check[
-      (sizeof(msg_hash_vn_blob) == (350948u
+      (sizeof(msg_hash_vn_blob) == (350946u
 #ifdef ANDROID
        + 373u
 #endif

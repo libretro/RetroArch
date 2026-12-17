@@ -1714,7 +1714,7 @@ static const struct
    char s_012938fb[31];
    char s_a747cdc9[66];
    char s_2f169651[16];
-   char s_73674a86[23];
+   char s_73674a86[21];
    char s_705eee28[37];
    char s_62af62ac[40];
    char s_12b25a4b[50];
@@ -7413,7 +7413,7 @@ static const struct
    "Factor de escala de miniaturas",
    "Partir nombres de lista de reproducci\303\263n (es necesario reiniciar)",
    "Usar modo PAL60",
-   "<Directorio principal>",
+   "Directorio principal",
    "Pausar contenido al activar el men\303\272",
    "Pausar contenido cuando no est\303\251 activo",
    "Pausar el contenido cuando se desconecte un mando",
@@ -12652,7 +12652,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_es_blob_check[
-      (sizeof(msg_hash_es_blob) == (297770u
+      (sizeof(msg_hash_es_blob) == (297768u
 #ifdef ANDROID
        + 329u
 #endif
