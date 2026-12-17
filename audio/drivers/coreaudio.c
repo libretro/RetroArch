@@ -1092,42 +1092,35 @@ static void *coreaudio_init(const char *device,
    if (!is_little_endian())
       stream_desc.mFormatFlags  |= kAudioFormatFlagIsBigEndian;
 
-   /* Interleaved float stereo on the input bus; the unit mixes or
-    * downmixes to whatever the hardware has. RemoteIO has been seen to
-    * refuse the first set and take the second, so one retry. */
-   if (     AudioUnitSetProperty(dev->dev, kAudioUnitProperty_StreamFormat,
-            kAudioUnitScope_Input, 0, &stream_desc, sizeof(stream_desc)) != noErr
-         && AudioUnitSetProperty(dev->dev, kAudioUnitProperty_StreamFormat,
-            kAudioUnitScope_Input, 0, &stream_desc, sizeof(stream_desc)) != noErr)
-      goto error;
-
-   /* Check returned audio format. */
-   i_size = sizeof(real_desc);
-   if (AudioUnitGetProperty(dev->dev, kAudioUnitProperty_StreamFormat,
-            kAudioUnitScope_Input, 0, &real_desc, &i_size) != noErr)
-      goto error;
-
-   if (real_desc.mChannelsPerFrame != stream_desc.mChannelsPerFrame)
+   /* RemoteIO may accept the requested format on a second attempt.
+    * A rejected multichannel set and a mismatched readback both
+    * require renegotiating the client stream as stereo. */
+   for (;;)
    {
-      if (dev->channels > 2)
+      OSStatus status = AudioUnitSetProperty(dev->dev, kAudioUnitProperty_StreamFormat,
+            kAudioUnitScope_Input, 0, &stream_desc, sizeof(stream_desc));
+      if (status != noErr)
+         status = AudioUnitSetProperty(dev->dev, kAudioUnitProperty_StreamFormat,
+               kAudioUnitScope_Input, 0, &stream_desc, sizeof(stream_desc));
+      if (status == noErr)
       {
-         RARCH_WARN("[CoreAudio] The output unit would not take a %u-channel stream (layout 0x%03x); opening stereo.\n",
-               dev->channels, dev->layout);
-         dev->layout   = AUDIO_LAYOUT_STEREO;
-         dev->channels = 2;
-         stream_desc.mChannelsPerFrame = 2;
-         stream_desc.mBytesPerPacket   = 2 * sizeof(float);
-         stream_desc.mBytesPerFrame    = 2 * sizeof(float);
-         if (AudioUnitSetProperty(dev->dev, kAudioUnitProperty_StreamFormat,
-                  kAudioUnitScope_Input, 0, &stream_desc, sizeof(stream_desc)) != noErr)
-            goto error;
          i_size = sizeof(real_desc);
          if (AudioUnitGetProperty(dev->dev, kAudioUnitProperty_StreamFormat,
                   kAudioUnitScope_Input, 0, &real_desc, &i_size) != noErr)
             goto error;
+         if (real_desc.mChannelsPerFrame == stream_desc.mChannelsPerFrame)
+            break;
       }
-      if (real_desc.mChannelsPerFrame != stream_desc.mChannelsPerFrame)
+      if (dev->channels <= 2)
          goto error;
+
+      RARCH_WARN("[CoreAudio] The output unit would not take a %u-channel stream (layout 0x%03x); opening stereo.\n",
+            dev->channels, dev->layout);
+      dev->layout   = AUDIO_LAYOUT_STEREO;
+      dev->channels = 2;
+      stream_desc.mChannelsPerFrame = 2;
+      stream_desc.mBytesPerPacket   = 2 * sizeof(float);
+      stream_desc.mBytesPerFrame    = 2 * sizeof(float);
    }
    if (real_desc.mBitsPerChannel != stream_desc.mBitsPerChannel)
       goto error;
