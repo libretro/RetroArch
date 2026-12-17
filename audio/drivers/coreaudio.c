@@ -1876,13 +1876,14 @@ static size_t coreaudio_frames_consumed_fallback(void *data)
 static size_t coreaudio_write_begin(void *data, size_t len, void **region)
 {
    coreaudio_t *dev = (coreaudio_t*)data;
-   size_t span;
+   size_t span, room;
    *region = NULL;
    if (!dev || dev->is_paused || !dev->channels)
       return 0;
    span = dev->capacity - dev->write_ptr;
-   if (span > rb_write_avail(dev))
-      span = rb_write_avail(dev);
+   room = rb_write_avail(dev);
+   if (span > room)
+      span = room;
    if (span > len / sizeof(float))
       span = len / sizeof(float);
    span -= span % dev->channels;
@@ -1929,7 +1930,10 @@ audio_driver_t audio_coreaudio = {
    coreaudio_device_clock_ppm,
    NULL, /* thread_grant */
    coreaudio_write_begin,
-   coreaudio_write_end
+   coreaudio_write_end,
+   NULL, /* presentation_position */
+   NULL, /* set_pass_bytes */
+   true  /* lend_complete */
 };
 
 

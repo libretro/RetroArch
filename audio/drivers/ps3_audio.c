@@ -432,5 +432,8 @@ audio_driver_t audio_ps3 = {
    NULL, /* device_clock_ppm */
    NULL, /* thread_grant */
    ps3_audio_write_begin,
-   ps3_audio_write_end
+   ps3_audio_write_end,
+   NULL, /* presentation_position */
+   NULL, /* set_pass_bytes */
+   true  /* lend_complete */
 };

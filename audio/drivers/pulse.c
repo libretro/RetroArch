@@ -1122,5 +1122,8 @@ audio_driver_t audio_pulse = {
    pulse_device_clock_ppm,
    NULL, /* thread_grant */
    pulse_write_begin,
-   pulse_write_end
+   pulse_write_end,
+   NULL, /* presentation_position */
+   NULL, /* set_pass_bytes */
+   true  /* lend_complete */
 };

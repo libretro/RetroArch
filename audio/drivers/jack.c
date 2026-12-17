@@ -1145,5 +1145,8 @@ audio_driver_t audio_jack = {
    ja_device_clock_ppm,
    NULL, /* thread_grant */
    ja_write_begin,
-   ja_write_end
+   ja_write_end,
+   NULL, /* presentation_position */
+   NULL, /* set_pass_bytes */
+   true  /* lend_complete */
 };

@@ -870,5 +870,8 @@ audio_driver_t audio_audioworklet = {
    NULL, /* device_clock_ppm */
    NULL, /* thread_grant */
    audioworklet_write_begin,
-   audioworklet_write_end
+   audioworklet_write_end,
+   NULL, /* presentation_position */
+   NULL, /* set_pass_bytes */
+   true  /* lend_complete */
 };

@@ -2390,7 +2390,8 @@ audio_driver_t audio_asio = {
    ra_asio_write_begin,
    ra_asio_write_end,
    NULL, /* presentation_position */
-   ra_asio_set_pass_bytes
+   ra_asio_set_pass_bytes,
+   true  /* lend_complete */
 };
 
 /* Called from the menu to open the ASIO driver's control panel.

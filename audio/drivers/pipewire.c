@@ -1341,5 +1341,8 @@ audio_driver_t audio_pipewire = {
       pwire_device_clock_ppm,
       NULL, /* thread_grant */
       pwire_write_begin,
-      pwire_write_end
+      pwire_write_end,
+      NULL, /* presentation_position */
+      NULL, /* set_pass_bytes */
+      true  /* lend_complete */
 };
