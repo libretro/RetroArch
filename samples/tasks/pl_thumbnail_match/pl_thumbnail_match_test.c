@@ -3446,7 +3446,8 @@ static void measure_item(retro_task_t *task, retro_time_t took)
    if (task->handler != task_pl_thumbnail_match_handler || !m)
       return;
    count_leftovers(task, took);
-   index_moves = sort_delta(m->index, m->index ? &m->index->sort : NULL,
+   index_moves = sort_delta(m->index && m->index->scratch ? m->index : NULL,
+         m->index ? &m->index->work.sort : NULL,
          &last_index, &last_index_moved);
    /* The want and hit sorts share m->sort */
    t1_moves    = sort_delta(m->sort.base, &m->sort, &last_t1,
@@ -3856,7 +3857,7 @@ static void lane_lazy_index(void)
    gfx_thumbnail_match_index_free(idx);
 
    idx = gfx_thumbnail_match_index_new();
-   for (i = 0; idx && (!i || i < idx->cap); i++)
+   for (i = 0; idx && (i < 2 || i < idx->cap); i++)
    {
       char name[32];
       snprintf(name, sizeof(name), "Full%u.png", i);

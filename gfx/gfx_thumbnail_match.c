@@ -515,7 +515,12 @@ struct gfx_thumbnail_match_index
    struct gtm_parse *parse; /* first supported name until finalize begins */
    void *scratch;
    uint32_t *names; /* record + 1 by name hash, until finalize */
-   gfx_thumbnail_match_sort_t sort;
+   /* Only multi-record indexes sort, after moving the first record. */
+   union
+   {
+      struct gtm_rec first;
+      gfx_thumbnail_match_sort_t sort;
+   } work;
    size_t count;
    size_t cap;
    size_t names_cap;
@@ -1310,8 +1315,14 @@ static int gtm_cmp_loose(const void *pa, const void *pb)
 
 gfx_thumbnail_match_index_t *gfx_thumbnail_match_index_new(void)
 {
-   return (gfx_thumbnail_match_index_t*)calloc(1,
-         sizeof(gfx_thumbnail_match_index_t));
+   gfx_thumbnail_match_index_t *idx = (gfx_thumbnail_match_index_t*)
+         calloc(1, sizeof(*idx));
+   if (idx)
+   {
+      idx->recs = &idx->work.first;
+      idx->cap  = 1;
+   }
+   return idx;
 }
 
 static uint32_t gtm_hash(const char *s, size_t len)
@@ -1445,11 +1456,13 @@ bool gfx_thumbnail_match_index_add_types(gfx_thumbnail_match_index_t *idx,
    }
    if (idx->count == idx->cap)
    {
-      size_t cap           = idx->cap ? idx->cap * 2 : 256;
-      struct gtm_rec *recs = (struct gtm_rec*)realloc(idx->recs,
+      size_t cap           = idx->cap == 1 ? 256 : idx->cap * 2;
+      struct gtm_rec *recs = (struct gtm_rec*)realloc(idx->cap == 1 ? NULL : idx->recs,
             cap * sizeof(*recs));
       if (!recs)
          return false;
+      if (idx->cap == 1)
+         recs[0] = idx->work.first;
       idx->recs = recs;
       idx->cap  = cap;
    }
@@ -1640,10 +1653,10 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
          idx->finalized = true;
          return false;
       }
-      gfx_thumbnail_match_sort_begin(&idx->sort, idx->recs, idx->scratch,
+      gfx_thumbnail_match_sort_begin(&idx->work.sort, idx->recs, idx->scratch,
             idx->count, sizeof(*idx->recs), gtm_cmp_title);
    }
-   if (gfx_thumbnail_match_sort_step(&idx->sort))
+   if (gfx_thumbnail_match_sort_step(&idx->work.sort))
       return true;
    /* The titles are sorted; the loose order points at them. */
    if (idx->order.filled < idx->count)
@@ -1655,7 +1668,7 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
          idx->by_loose[i] = &idx->recs[i];
       idx->order.filled = end;
       if (end == idx->count)
-         gfx_thumbnail_match_sort_begin(&idx->sort, (void*)idx->by_loose,
+         gfx_thumbnail_match_sort_begin(&idx->work.sort, (void*)idx->by_loose,
                idx->scratch, idx->count, sizeof(*idx->by_loose),
                gtm_cmp_loose);
       return true;
@@ -1695,7 +1708,8 @@ void gfx_thumbnail_match_index_free(gfx_thumbnail_match_index_t *idx)
    }
    if (idx->owns_loose)
       free((void*)idx->by_loose);
-   free(idx->recs);
+   if (idx->cap > 1)
+      free(idx->recs);
    free(idx->names);
    free(idx->parse);
    free(idx->scratch);

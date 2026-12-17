@@ -462,7 +462,8 @@ static void test_name_growth(void)
          }
          if (!pass && !i && (idx->names || idx->names_cap
                   || !gfx_thumbnail_match_index_add_types(idx, name, 2)
-                  || idx->names || idx->count != 1 || GTM_TYPES(idx->recs) != 3))
+                  || idx->names || idx->count != 1 || GTM_TYPES(idx->recs) != 3
+                  || idx->recs != &idx->work.first))
          {
             printf("[FAIL] first duplicate allocated a name table\n");
             failures++;
@@ -1160,12 +1161,12 @@ static bool check_steps(gfx_thumbnail_match_index_t *idx, const char *what,
    }
    for (;;)
    {
-      const char *base = idx->sort.base;
-      size_t moved     = idx->sort.moved;
+      const char *base = idx->scratch ? idx->work.sort.base : NULL;
+      size_t moved     = idx->scratch ? idx->work.sort.moved : 0;
       clock_t t0       = clock();
       bool more        = gfx_thumbnail_match_index_finalize_step(idx);
       clock_t t        = clock() - t0;
-      size_t m         = step_moves(&idx->sort, base, moved);
+      size_t m         = count > 1 ? step_moves(&idx->work.sort, base, moved) : 0;
       all             += t;
       if (t > slow)
          slow = t;
