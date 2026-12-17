@@ -13058,6 +13058,37 @@ static void video_driver_msg_to_widgets(const char *msg, size_t len,
 }
 #endif
 
+/* Write decimal digits directly into the status line. If a long
+ * translated label leaves little space, retain the leading digits. */
+static INLINE size_t video_status_frame_count(char *dst, size_t capacity,
+      uint64_t count)
+{
+   uint64_t n = count;
+   size_t digits = 1;
+   size_t len;
+
+   if (!capacity)
+      return 0;
+   while (n >= 10)
+   {
+      n /= 10;
+      digits++;
+   }
+   while (digits >= capacity)
+   {
+      count /= 10;
+      digits--;
+   }
+   len = digits;
+   dst[len] = '\0';
+   while (digits)
+   {
+      dst[--digits] = (char)('0' + count % 10);
+      count /= 10;
+   }
+   return len;
+}
+
 /* Keep the stored byte count, even when a long field fills the line.
  * Leave off the separator if there is no room for any following text. */
 static INLINE size_t video_status_append(char *dst, size_t capacity,
@@ -13481,19 +13512,14 @@ static void video_driver_frame_present(const void *data, unsigned width,
       if (video_info.framecount_show)
       {
          const char *label = msg_hash_to_str(MSG_FRAMES);
-         int written;
          _len = video_status_append(status_text, sizeof(status_text),
                _len, label, strlen(label));
          if (sizeof(status_text) - _len > 3)
          {
             status_text[_len++] = ':';
             status_text[_len++] = ' ';
-            written = snprintf(status_text + _len, sizeof(status_text) - _len,
-                  "%" PRIu64, (uint64_t)video_st->frame_count);
-            if (written > 0)
-               _len += MIN((size_t)written, sizeof(status_text) - _len - 1);
-            else
-               status_text[_len] = '\0';
+            _len += video_status_frame_count(status_text + _len,
+                  sizeof(status_text) - _len, video_st->frame_count);
          }
       }
 
