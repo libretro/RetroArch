@@ -490,7 +490,7 @@ static void task_image_set_one(unsigned i, void *ud)
    item->png_probe = -1;
    if (     (type == IMAGE_TYPE_NONE && !artwork)
          || task_image_set_cancelled(set->task)
-         || !(dt = data_transfer_open_prefix(item->path, 0)))
+         || !(dt = task_image_transfer_open(item->path)))
       return;
    if (artwork)
    {

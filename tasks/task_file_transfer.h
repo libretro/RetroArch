@@ -95,6 +95,9 @@ typedef struct nbio_handle
    bool is_finished;
 } nbio_handle_t;
 
+/* Open an image file or archive member for an individual or batched load. */
+struct data_transfer *task_image_transfer_open(const char *path);
+
 /* Folders over the transfer for the shared call sites: one contract,
  * whatever the load path underneath. */
 const uint8_t *nbio_xfer_ptr(nbio_handle_t *nbio, size_t *len);

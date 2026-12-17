@@ -717,6 +717,45 @@ static void art_parser_edges(void)
    CHECK(bounded, "malformed metadata makes bounded progress");
 }
 
+#ifdef HAVE_COMPRESSION
+/* A stored PNG at an odd offset exercises a byte-aligned mapping. */
+static void check_archive_set(const uint8_t *png, size_t n)
+{
+   const char *paths[] = { "slice.zip#a.png", "slice_fixture.png",
+      "slice.zip#missing.png", "slice.zip#a.png" };
+   uint8_t local[35] = { 'P', 'K', 3, 4, 20 };
+   uint8_t central[51] = { 'P', 'K', 1, 2, 20, 0, 20 };
+   uint8_t end[22] = { 'P', 'K', 5, 6, 0, 0, 0, 0, 1, 0, 1, 0 };
+   FILE *f = fopen("slice.zip", "wb");
+   if (!f)
+   {
+      CHECK(false, "create ZIP fixture");
+      return;
+   }
+   art_put_le32(local + 14, encoding_crc32(0, png, n));
+   art_put_le32(local + 18, (uint32_t)n);
+   art_put_le32(local + 22, (uint32_t)n);
+   local[26] = 5;
+   memcpy(local + 30, "a.png", 5);
+   memcpy(central + 16, local + 14, 14);
+   memcpy(central + 46, "a.png", 5);
+   art_put_le32(end + 12, sizeof(central));
+   art_put_le32(end + 16, (uint32_t)(sizeof(local) + n));
+   fwrite(local, 1, sizeof(local), f);
+   fwrite(png, 1, n, f);
+   fwrite(central, 1, sizeof(central), f);
+   fwrite(end, 1, sizeof(end), f);
+   fclose(f);
+   set_seen = set_good = set_null = set_probe_still = 0;
+   CHECK(task_push_image_load_set(paths, NULL, 4, TASK_IMAGE_LOAD_BORROW_PATHS,
+         0, 0, set_item_cb, 90), "mixed ZIP and plain image set queued");
+   set_pump();
+   CHECK(set_seen == 4 && set_good == 3 && set_null == 1 && set_probe_still == 3,
+         "stored ZIP images and plain files decode alongside a missing member");
+   remove("slice.zip");
+}
+#endif
+
 static void music_art_formats(void)
 {
    const char *paths[] = { "slice_id3_2_0.mp3", "slice_id3_3_0.mp3", "slice_id3_4_0.mp3",
@@ -731,6 +770,9 @@ static void music_art_formats(void)
    png = (uint8_t*)malloc((size_t)n);
    if (!png) { fclose(f); CHECK(false, "fixture allocation"); return; }
    CHECK(fread(png, 1, (size_t)n, f) == (size_t)n, "read PNG fixture"); fclose(f);
+#ifdef HAVE_COMPRESSION
+   check_archive_set(png, (size_t)n);
+#endif
    for (i = 2; i <= 4; i++)
    {
       CHECK(art_write_id3(png, (size_t)n, (unsigned)i, false), "ID3 fixture");

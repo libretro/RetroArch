@@ -227,6 +227,15 @@ static data_transfer_t *task_image_archive_open(const char *path)
 }
 #endif
 
+data_transfer_t *task_image_transfer_open(const char *path)
+{
+#ifdef HAVE_COMPRESSION
+   if (path_contains_compressed_file(path))
+      return task_image_archive_open(path);
+#endif
+   return data_transfer_open_prefix(path, 0);
+}
+
 void task_file_load_handler(retro_task_t *task)
 {
    uint8_t flg;
@@ -273,13 +282,9 @@ void task_file_load_handler(retro_task_t *task)
                {
                   nbio_budget_t b;
                   task_nbio_slice_open(&b);
-#ifdef HAVE_COMPRESSION
-                  if (BIT32_GET(nbio->status_flags, NBIO_FLAG_IMAGE_TASK)
-                        && path_contains_compressed_file(nbio->path))
-                     nbio->xfer = task_image_archive_open(nbio->path);
-                  else
-#endif
-                     nbio->xfer = data_transfer_open_prefix(nbio->path, 0);
+                  nbio->xfer = BIT32_GET(nbio->status_flags, NBIO_FLAG_IMAGE_TASK)
+                        ? task_image_transfer_open(nbio->path)
+                        : data_transfer_open_prefix(nbio->path, 0);
                   task_nbio_slice_close(&b);
                }
                if (nbio->xfer)
