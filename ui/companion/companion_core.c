@@ -3202,30 +3202,26 @@ static size_t companion_core_thumbnail_probe(char *s, size_t len,
 
 /* The menu's label, @content_path's file stem into @stem. Front ends
  * pass the path or file name as the label of an entry without one: the
- * stem stands in. A label the menu would cut is cut into @key. */
+ * stem stands in. Otherwise borrow the original label. */
 static const char *companion_core_thumbnail_key(const char *label,
-      const char *content_path, char *key, size_t key_len,
-      char *stem, size_t stem_len)
+      const char *content_path, char *stem, size_t stem_len)
 {
    stem[0] = '\0';
    if (!string_is_empty(content_path))
-      fill_pathname(stem, path_basename(content_path), "", stem_len);
-   if (     *stem
-         && (   !*label
-             || string_is_equal(label, content_path)
-             || string_is_equal(label, path_basename(content_path))))
-      return stem;
-   if (strlen(label) < key_len)
-      return label;
-   strlcpy(key, label, key_len);
-   return key;
+   {
+      const char *base = path_basename(content_path);
+      fill_pathname(stem, base, "", stem_len);
+      if (*stem && (!*label || string_is_equal(label, content_path)
+               || string_is_equal(label, base)))
+         return stem;
+   }
+   return label;
 }
 
 size_t companion_core_thumbnail_save_path(companion_core_t *core,
       const char *db_name, const char *subdir, const char *label,
       const char *content_path, char *s, size_t len)
 {
-   char key_label[NAME_MAX_LENGTH];
    char name[NAME_MAX_LENGTH];
    char stem[NAME_MAX_LENGTH];
    const char *key;
@@ -3238,7 +3234,7 @@ size_t companion_core_thumbnail_save_path(companion_core_t *core,
       return 0;
 
    key = companion_core_thumbnail_key(label, content_path,
-         key_label, sizeof(key_label), stem, sizeof(stem));
+         stem, sizeof(stem));
    name_len = gfx_thumbnail_scrub_name(name, sizeof(name), key);
    companion_core_thumbnail_dir(core, db_name, subdir, s, len);
    dir_len = *s ? fill_pathname_slash(s, len) : 0;
@@ -3286,7 +3282,6 @@ size_t companion_core_thumbnail_path(companion_core_t *core,
       const char *db_name, const char *subdir, const char *label,
       const char *content_path, char *s, size_t len)
 {
-   char key_label[NAME_MAX_LENGTH];
    char name[NAME_MAX_LENGTH];
    char stem[NAME_MAX_LENGTH];
    const char *key;
@@ -3306,7 +3301,7 @@ size_t companion_core_thumbnail_path(companion_core_t *core,
       return strlcpy(s, content_path, len);
 
    key = companion_core_thumbnail_key(label, content_path,
-         key_label, sizeof(key_label), stem, sizeof(stem));
+         stem, sizeof(stem));
 
    /* Label, file name, then the match the thumbnail task stored */
    dir_len = companion_core_thumbnail_dir(core, db_name, subdir, s, len);
@@ -3328,6 +3323,14 @@ size_t companion_core_thumbnail_path(companion_core_t *core,
             && (_len = companion_core_thumbnail_probe(s, len, dir_len,
                   stem_name, stem_len)))
          return _len;
+   }
+   /* Scrubbing preserves byte count. Only the results lookup needs
+    * a clipped, unscrubbed key. The stem buffer is free after probing. */
+   if (key != stem && name_len == sizeof(name) - 1 && key[name_len])
+   {
+      memcpy(stem, key, name_len);
+      stem[name_len] = '\0';
+      key = stem;
    }
    allow_non_png = config_get_ptr()->bools.playlist_allow_non_png;
    if (     (match = gfx_thumbnail_results_lookup(
