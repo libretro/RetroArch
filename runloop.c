@@ -9784,7 +9784,7 @@ static enum runloop_state_enum runloop_check_state(
             case MENU_STARTUP_PAGE_START_DIRECTORY:
                generic_action_ok_displaylist_push(
                      msg_hash_to_str(MENU_ENUM_LABEL_VALUE_FAVORITES),
-                     NULL,
+                     settings->paths.directory_menu_content,
                      MENU_ENUM_LABEL_FAVORITES_STR,
                      MENU_SETTING_ACTION_FAVORITES_DIR,
                      0, 0, ACTION_OK_DL_CONTENT_LIST);
