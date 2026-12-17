@@ -460,6 +460,13 @@ static void test_name_growth(void)
                failures++;
             }
          }
+         if (!pass && !i && (idx->names || idx->names_cap
+                  || !gfx_thumbnail_match_index_add_types(idx, name, 2)
+                  || idx->names || idx->count != 1 || GTM_TYPES(idx->recs) != 3))
+         {
+            printf("[FAIL] first duplicate allocated a name table\n");
+            failures++;
+         }
       }
    gfx_thumbnail_match_index_free(idx);
 }

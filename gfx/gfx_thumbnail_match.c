@@ -521,6 +521,7 @@ struct gfx_thumbnail_match_index
    size_t names_cap;
    union
    {
+      uint32_t first_names[2]; /* Half-full table until a second name arrives */
       size_t filled; /* by_loose entries set during multi-record sorting */
       const struct gtm_rec *single; /* Inline loose order for one record */
    } order;
@@ -1355,36 +1356,32 @@ static uint32_t *gtm_name_slot(gfx_thumbnail_match_index_t *idx,
       const char *s, size_t len, size_t stem_len, uint32_t *same_stem)
 {
    size_t i;
-   size_t cap = idx->names_cap;
+   size_t cap = idx->names_cap ? idx->names_cap : GTM_COUNT(idx->order.first_names);
    uint32_t *old = idx->names;
+   uint32_t *slots = old ? old : idx->order.first_names;
    uint32_t hash = gtm_hash(s, stem_len);
-   if (cap)
+   i = hash & (cap - 1);
+   while (slots[i])
    {
-      i = hash & (cap - 1);
-      while (old[i])
+      const struct gtm_rec *r = &idx->recs[slots[i] - 1];
+      if (r->stem_len == stem_len && !memcmp(r->name, s, stem_len))
       {
-         const struct gtm_rec *r = &idx->recs[old[i] - 1];
-         if (r->stem_len == stem_len && !memcmp(r->name, s, stem_len))
-         {
-            if (gtm_name_length(r) == len
-                  && !memcmp(r->name + stem_len, s + stem_len, len - stem_len))
-               return &old[i];
-            /* Keep the index across table growth and record reallocations. */
-            *same_stem = old[i];
-         }
-         i = (i + 1) & (cap - 1);
+         if (gtm_name_length(r) == len
+               && !memcmp(r->name + stem_len, s + stem_len, len - stem_len))
+            return &slots[i];
+         /* Keep the index across table growth and record reallocations. */
+         *same_stem = slots[i];
       }
-      if (idx->count < cap / 2)
-         return &old[i];
-      if (cap > (size_t)-1 / 2)
-         return NULL;
+      i = (i + 1) & (cap - 1);
    }
-   cap = cap ? cap * 2 : 512;
-   if (!(idx->names = (uint32_t*)calloc(cap, sizeof(*idx->names))))
-   {
-      idx->names = old;
+   if (idx->count < cap / 2)
+      return &slots[i];
+   if (cap > (size_t)-1 / 2)
       return NULL;
-   }
+   cap = old ? cap * 2 : 512;
+   if (!(slots = (uint32_t*)calloc(cap, sizeof(*slots))))
+      return NULL;
+   idx->names = slots;
    idx->names_cap = cap;
    for (i = 0; i < idx->count; i++)
    {
@@ -1608,6 +1605,7 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
       idx->parse     = NULL;
       idx->names     = NULL;
       idx->names_cap = 0;
+      idx->order.filled = 0;
       if (idx->count == 1)
       {
          gtm_finalize_single(idx);
