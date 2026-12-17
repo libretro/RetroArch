@@ -3646,9 +3646,45 @@ static void lane_lend(void)
       fprintf(stderr, "[pass] lend\n");
 }
 
+static void lane_cache_lend(void)
+{
+   static const char data[] =
+      "{\"version\":\"1\",\"regions\":\"strict\",\"items\":[{"
+      "\"path\":\"a.nes\",\"label\":\"A\\u0020B\",\"crc32\":\"1234\","
+      "\"system\":\"NES\"}]}";
+   pl_thumb_match_t *m = (pl_thumb_match_t*)calloc(1, sizeof(*m));
+   const char *key[4], *names[GFX_THUMBNAIL_RESULT_TYPES];
+   CHECK(m, "cache task allocation");
+   if (!m)
+      return;
+   path_mkdir(FIX);
+   strlcpy(m->cache_path, FIX "/lent.lpl.thumbs", sizeof(m->cache_path));
+   CHECK(write_text(m->cache_path, data), "write lent cache");
+   m->results = gfx_thumbnail_results_new();
+   pl_thumb_match_cache_open(m);
+   if (m->status == PL_THUMB_MATCH_CACHE_READ)
+      pl_thumb_match_cache_read(m);
+   CHECK(m->cache_crc == encoding_crc32(0, (const uint8_t*)data, sizeof(data) - 1),
+         "CRC covers the original cache bytes");
+   while (m->status == PL_THUMB_MATCH_CACHE_PARSE)
+      pl_thumb_match_cache_parse(m);
+   CHECK(m->status == PL_THUMB_MATCH_CACHE_SORT && !m->buf && !m->json,
+         "cache released before sorting");
+   CHECK(gfx_thumbnail_results_count(m->results) == 1, "cache record retained");
+   if (gfx_thumbnail_results_count(m->results) == 1)
+   {
+      gfx_thumbnail_results_get(m->results, 0, key, names);
+      CHECK(!strcmp(key[0], "a.nes") && !strcmp(key[1], "A B"),
+            "plain and escaped strings survive cache release");
+   }
+   filestream_delete(m->cache_path);
+   pl_thumb_match_free(m);
+}
+
 int main(void)
 {
    shim_vfs();
+   lane_cache_lend();
    lane_names();
    lane_table();
    lane_table_edges();

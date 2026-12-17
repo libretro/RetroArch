@@ -353,6 +353,7 @@ static void pl_thumb_match_cache_open(pl_thumb_match_t *m)
    if (     size <= 0
          || size > PL_THUMB_MATCH_MAX_CACHE
          || !(m->buf = (char*)malloc((m->flags & PL_THUMB_MATCH_FLAG_RESOLVE)
+               && size > PL_THUMB_MATCH_CHUNK
                ? PL_THUMB_MATCH_CHUNK : (size_t)size)))
    {
       pl_thumb_match_cache_done(m);
@@ -383,10 +384,11 @@ static void pl_thumb_match_cache_read(pl_thumb_match_t *m)
    }
    filestream_close(m->file);
    m->file = NULL;
-   /* A resolve wants only the crc */
+   /* A resolve wants only the CRC. A load can now lend the entire
+    * writable cache to the parser, including across task slices. */
    if (     m->buf_pos < m->buf_len
          || (m->flags & PL_THUMB_MATCH_FLAG_RESOLVE)
-         || !(m->json = rjson_open_buffer(m->buf, m->buf_len)))
+         || !(m->json = rjson_open_lent(m->buf, m->buf_len)))
    {
       pl_thumb_match_cache_done(m);
       return;
@@ -488,6 +490,10 @@ static void pl_thumb_match_cache_parse(pl_thumb_match_t *m)
       return;
    rjson_free(m->json);
    m->json = NULL;
+   /* The results table owns the strings. Drop the cache before sort
+    * scratch is allocated. */
+   free(m->buf);
+   m->buf = NULL;
    if (r < 0)
    {
       gfx_thumbnail_results_free(m->results);
