@@ -1195,8 +1195,46 @@ static int steps_lists(const char *dir, int count, char **systems)
    return bad;
 }
 
+/* Report CPU time separately from the correctness suite. Use the same
+ * candidates for direct and fallback hits so the extra label is the
+ * only difference between the two runs. */
+static int measure_exact(void)
+{
+   static const char *names[] = {
+      "Super Mario World (USA).png", "Rock_n_Roll Racing (Europe).png",
+      "Street Fighter II - The World Warrior (Japan).jpg",
+      "Sonic The Hedgehog (USA, Europe).png"
+   };
+   static const char *queries[][2] = {
+      { "Other", "Super Mario World (USA)" },
+      { "Other", "Rock&n:Roll Racing (Europe)" },
+      { "Other", "Street Fighter II - The World Warrior (Japan)" },
+      { "Other", "Sonic The Hedgehog (USA, Europe)" }
+   };
+   unsigned count, trial;
+   for (count = 1; count <= 2; count++)
+      for (trial = 0; trial < 5; trial++)
+      {
+         unsigned i, hits = 0;
+         clock_t start = clock();
+         for (i = 0; i < 1000000; i++)
+         {
+            size_t k = i % GTM_COUNT(names);
+            hits += gfx_thumbnail_match_single(names[k],
+                  queries[k] + (2 - count), count, false);
+         }
+         printf("%s: %u hits in %.2f ms\n", count == 1 ? "direct" : "fallback",
+               hits, (clock() - start) * 1000.0 / CLOCKS_PER_SEC);
+         if (hits != 1000000)
+            return 1;
+      }
+   return 0;
+}
+
 int main(int argc, char **argv)
 {
+   if (argc == 2 && !strcmp(argv[1], "--measure-exact"))
+      return measure_exact();
    if (argc >= 4 && !strcmp(argv[1], "--measure"))
       return measure(argv[2], argc - 3, argv + 3, false);
    if (argc >= 4 && !strcmp(argv[1], "--measure-strict"))
@@ -1208,8 +1246,9 @@ int main(int argc, char **argv)
       printf("usage: %s FIXTURES CASES\n"
              "       %s --measure NAMES SYSTEM...\n"
              "       %s --measure-strict NAMES SYSTEM...\n"
+             "       %s --measure-exact\n"
              "       %s --steps NAMES SYSTEM...\n",
-             argv[0], argv[0], argv[0], argv[0]);
+             argv[0], argv[0], argv[0], argv[0], argv[0]);
       return 2;
    }
    test_parser();
