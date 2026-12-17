@@ -1331,6 +1331,57 @@ static void run_ac3_packets(void)
    rac3_encoder_free(w.ac3);
 }
 
+/* Mono's gather area is exactly one carrier burst. The compressed
+ * frame starts immediately after it, including on a blocked write. */
+static void run_mono_ac3_packets(void)
+{
+   wdmks_t w = {0};
+   float pcm[1536] = {0};
+   uint8_t packet[IEC61937_AC3_BURST_BYTES];
+   size_t max_frame, capacity;
+   uint8_t *storage;
+   unsigned i;
+
+   w.ac3 = rac3_encoder_new(44100, AUDIO_SPEAKER_FRONT_CENTER, 192);
+   check(w.ac3 != NULL, "44.1 kHz mono encoder created");
+   if (!w.ac3)
+      return;
+   max_frame = rac3_encoder_frame_bytes(w.ac3);
+   capacity = sizeof(pcm) + max_frame;
+   storage = (uint8_t*)malloc(capacity + 1);
+   check(storage != NULL, "mono PCM and encoder frame storage allocated");
+   if (storage)
+   {
+      storage[capacity] = 0xa5;
+      w.ac3_in = (float*)storage;
+      w.ac3_frame_size = sizeof(float);
+      w.nonblock = true;
+      w.frame_bytes = 4;
+      w.packet_bytes = sizeof(packet);
+      for (i = 0; i < 2; i++)
+      {
+         unsigned type = 0;
+         size_t payload = 0;
+         size_t expected = i ? max_frame : max_frame - 2;
+         w.packets[i].data = packet;
+         w.packets[i].pending = true;
+         check(wdmks_write(&w, pcm, sizeof(float)) == sizeof(float)
+               && wdmks_write(&w, pcm + 1, sizeof(pcm) - sizeof(float))
+                  == sizeof(pcm) - sizeof(float)
+               && w.ac3_burst_len == sizeof(packet),
+               "fragmented mono input stages one complete carrier burst");
+         w.packets[i].pending = false;
+         check(wdmks_write(&w, pcm, 0) == 0 && !w.ac3_burst_len
+               && iec61937_probe(packet, sizeof(packet), &type, &payload)
+               && type == IEC61937_AC3 && payload == expected,
+               i ? "larger 44.1 kHz frame drains" : "smaller 44.1 kHz frame drains");
+         check(storage[capacity] == 0xa5, "byte after mono frame storage is intact");
+      }
+      free(storage);
+   }
+   rac3_encoder_free(w.ac3);
+}
+
 int main(void)
 {
    run_fragment_wait();
@@ -1343,6 +1394,7 @@ int main(void)
    run_packet_events();
    run_render_packet_sizes();
    run_ac3_packets();
+   run_mono_ac3_packets();
    run_capture_loop();
    run_held_ahead();
    run_geometry(2, 46);
