@@ -573,6 +573,8 @@ static data_transfer_t *data_transfer_start_window(data_transfer_t *dt, size_t k
        * calls become no-ops and the file is simply resident.  The
        * fill is invoked directly because dt->window is already set
        * and the public iterate() declines windows. */
+      /* The initial read already filled [0, keep). Resume there. */
+      dt->avail = keep;
       data_transfer_prefix_iterate(dt, 0, NULL, NULL);
       if (!data_transfer_complete(dt))
       {

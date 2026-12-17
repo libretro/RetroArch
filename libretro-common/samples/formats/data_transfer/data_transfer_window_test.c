@@ -975,7 +975,7 @@ done:
 
 typedef struct callback_source
 {
-   size_t length, calls;
+   size_t length, calls, bytes_read;
    int short_read, error, oversized;
 } callback_source;
 static int64_t callback_read_at(void *ud, uint64_t offset, uint8_t *dst, size_t bytes)
@@ -983,6 +983,7 @@ static int64_t callback_read_at(void *ud, uint64_t offset, uint8_t *dst, size_t 
    callback_source *source = (callback_source*)ud;
    size_t i;
    source->calls++;
+   source->bytes_read += bytes;
    if (offset > source->length || bytes > source->length - (size_t)offset)
       return -1;
    if (source->error) return -1;
@@ -1004,6 +1005,8 @@ static int callback_window_check(void)
    dt = data_transfer_open_window_reader(source.length,KEEP,callback_read_at,&source);
    if (!dt) { fail("callback window open"); return 1; }
    base = data_transfer_ptr(dt,&length);
+   if (source.bytes_read != (data_transfer_window_is_reserved(dt) ? KEEP : source.length))
+      fail("opening a window reads the head only once");
    if (!base || length != source.length) fail("callback window stable shape");
    for (offset = KEEP; offset < source.length; offset += LOOKAHD)
    {
