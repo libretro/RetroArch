@@ -6377,6 +6377,35 @@ static int ozone_get_entries_padding(ozone_handle_t* ozone)
    return ozone->dimensions.entry_padding_horizontal_full;
 }
 
+static void ozone_draw_checkmark(ozone_handle_t *ozone, gfx_display_t *p_disp,
+      void *userdata, unsigned video_dims, unsigned x, unsigned y,
+      math_matrix_4x4 *mymat)
+{
+   float scale_factor = ozone->last_scale_factor;
+   gfx_display_ctx_driver_t *dispctx = p_disp->dispctx;
+   uintptr_t check_texture = ozone->theme->name
+         ? GFX_SURFACE_HANDLE(ozone->theme->textures[OZONE_THEME_TEXTURE_CHECK])
+         : 0;
+   float *col = ozone->theme_dynamic.entries_checkmark;
+   if (!check_texture)
+      check_texture = GFX_SURFACE_HANDLE(ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_CHECKMARK]);
+   gfx_display_blend_begin(dispctx, userdata);
+   ozone_draw_icon(
+         p_disp,
+         userdata,
+         video_dims,
+         30 * scale_factor,
+         30 * scale_factor,
+         check_texture,
+         x - 20 * scale_factor,
+         y - 22 * scale_factor,
+         0.0f,
+         1.0f,
+         col,
+         mymat);
+   gfx_display_blend_end(dispctx, userdata);
+}
+
 OZONE_NOINLINE static void ozone_draw_entry_value(
       ozone_handle_t *ozone,
       gfx_display_t *p_disp,
@@ -6391,8 +6420,6 @@ OZONE_NOINLINE static void ozone_draw_entry_value(
    bool switch_is_on                 = true;
    bool do_draw_text                 = false;
    uint32_t value_color              = ozone->theme->text_selected_rgba;
-   float scale_factor                = ozone->last_scale_factor;
-   gfx_display_ctx_driver_t *dispctx = p_disp->dispctx;
    if (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS)
       value_color = menu_value_changed_tint(&ozone->changed_tint,
             value_color, ozone->changed_setting_color);
@@ -6400,27 +6427,7 @@ OZONE_NOINLINE static void ozone_draw_entry_value(
    /* Check icon */
    if (entry->flags & MENU_ENTRY_FLAG_CHECKED)
    {
-      uintptr_t check_texture = ozone->theme->name
-            ? GFX_SURFACE_HANDLE(ozone->theme->textures[OZONE_THEME_TEXTURE_CHECK])
-            : 0;
-      float *col = ozone->theme_dynamic.entries_checkmark;
-      if (!check_texture)
-         check_texture = GFX_SURFACE_HANDLE(ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_CHECKMARK]);
-      gfx_display_blend_begin(dispctx, userdata);
-      ozone_draw_icon(
-            p_disp,
-            userdata,
-            video_dims,
-            30 * scale_factor,
-            30 * scale_factor,
-            check_texture,
-            x - 20 * scale_factor,
-            y - 22 * scale_factor,
-            0.0f,
-            1.0f,
-            col,
-            mymat);
-      gfx_display_blend_end(dispctx, userdata);
+      ozone_draw_checkmark(ozone, p_disp, userdata, video_dims, x, y, mymat);
       return;
    }
    else if (!value || !*value)
@@ -7159,7 +7166,7 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
        * the viewport without hiding other lines that still fit. */
       show_current = show_current && y + (height - marker_size) / 2 >= top
             && y + (height + marker_size) / 2 <= bottom;
-      if (title_visible || show_current)
+      if (title_visible)
       {
          MENU_ENTRY_INITIALIZE((*entry));
          entry->flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
@@ -7167,12 +7174,10 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
       }
       if (show_current)
       {
-         entry->flags |= MENU_ENTRY_FLAG_CHECKED;
          gfx_display_set_alpha(ozone->theme_dynamic.entries_checkmark, alpha);
-         ozone_draw_entry_value(ozone, p_disp, userdata, video_dims, entry->value,
+         ozone_draw_checkmark(ozone, p_disp, userdata, video_dims,
                (unsigned)(x + width - padding - 10 * ozone->last_scale_factor),
-               (unsigned)(y + height / 2 + 7 * ozone->last_scale_factor),
-               (unsigned)(alpha * 255), entry, mymat);
+               (unsigned)(y + height / 2 + 7 * ozone->last_scale_factor), mymat);
       }
       if (!title_visible)
       {
