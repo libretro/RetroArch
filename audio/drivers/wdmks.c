@@ -3024,7 +3024,11 @@ static ssize_t wdmks_write_packets(wdmks_t *w, const unsigned char *src,
       if (!chunk)
          break;
 
-      memcpy(p->data, src + done, chunk);
+      if (!w->ac3 && w->is_float && !w->stream.fmt.is_float)
+         convert_float_to_s32((int32_t*)p->data, (const float*)(src + done),
+               chunk / sizeof(float), w->stream.fmt.bits);
+      else
+         memcpy(p->data, src + done, chunk);
       if (!wdmks_packet_submit(w, p, chunk))
          return done ? (ssize_t)done : -1;
 
@@ -3813,13 +3817,16 @@ static void *wdmks_init(const char *device, unsigned rate,
       * (w->stream.fmt.container_bits / 8);
    if (w->is_float && !w->stream.fmt.is_float)
    {
-      w->cvt_size = (size_t)latency * w->rate / 1000 * w->frame_bytes;
-      if (w->cvt_size < 4096)
-         w->cvt_size = 4096;
-      if (!(w->cvt = (unsigned char*)malloc(w->cvt_size)))
+      if (w->stream.looped)
       {
-         wdmks_free(w);
-         return NULL;
+         w->cvt_size = (size_t)latency * w->rate / 1000 * w->frame_bytes;
+         if (w->cvt_size < 4096)
+            w->cvt_size = 4096;
+         if (!(w->cvt = (unsigned char*)malloc(w->cvt_size)))
+         {
+            wdmks_free(w);
+            return NULL;
+         }
       }
       convert_float_to_s32_init_simd();
    }
@@ -4024,7 +4031,7 @@ static ssize_t wdmks_write_end(void *data, size_t len)
       len                -= len % w->frame_bytes;
       if (!len)
          return 0;
-      if (w->cvt)
+      if (w->is_float && !w->stream.fmt.is_float)
          convert_float_to_s32((int32_t*)span, (const float*)span,
                len / sizeof(float), w->stream.fmt.bits);
       if (!wdmks_packet_submit(w, &w->packets[w->next], len))

@@ -1116,15 +1116,22 @@ static void run_lend(void)
       for (i = 0; i < 256; i++)
          flt[i] = (float)((int)(i % 200) - 100) / 128.0f;
       convert_float_to_s32(want, flt, 256, 24);
-      w.cvt             = (unsigned char*)malloc(16);
+      w.is_float        = true;
       w.stream.fmt.bits = 24;
       got = wdmks_write_begin(&w, 256 * sizeof(float), &region);
       memcpy(region, flt, got);
       wdmks_write_end(&w, got);
       check(!memcmp(pkt[1], want, 256 * sizeof(int32_t)),
             "converted in place to the pin's integers");
-      free(w.cvt);
-      w.cvt = NULL;
+      w.packet_bytes = 512;
+      {
+         size_t first = w.next;
+         check(wdmks_write(&w, flt, 1024) == 1024
+               && !memcmp(pkt[first], want, 512)
+               && !memcmp(pkt[(first + 1) % WDMKS_PACKETS], want + 128, 512),
+               "ordinary write converts directly into successive integer packets");
+      }
+      w.is_float = false;
 
       w.packets[w.next].pending = true;
       check(!wdmks_write_begin(&w, 64, &region) && !region,
