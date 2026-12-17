@@ -62,7 +62,7 @@ size_t strlcpy_retro__(char *s, const char *src, size_t len)
 }
 bool path_is_valid(const char *path) { (void)path; return false; }
 font_data_t *gfx_display_font_file(gfx_display_t *p_disp,
-      char *fontpath, float font_size, bool is_threaded)
+      const char *fontpath, float font_size, bool is_threaded)
 {
    (void)p_disp; (void)fontpath; (void)font_size; (void)is_threaded;
    return &stub_font;

@@ -492,7 +492,7 @@ void gfx_display_scissor_begin(
 
 font_data_t *gfx_display_font_file(
       gfx_display_t *p_disp,
-      char* fontpath, float menu_font_size, bool is_threaded)
+      const char *fontpath, float menu_font_size, bool is_threaded)
 {
    gfx_display_ctx_driver_t *dispctx = p_disp->dispctx;
 

@@ -255,7 +255,7 @@ bool gfx_surface_submit_buffer(gfx_surface_t *s,
   return false; }
 void gfx_surface_free(gfx_surface_t *s) { (void)s; }
 
-font_data_t *gfx_display_font_file(gfx_display_t *p_disp, char *fontpath,
+font_data_t *gfx_display_font_file(gfx_display_t *p_disp, const char *fontpath,
       float font_size, bool is_threaded)
 { (void)p_disp; (void)fontpath; (void)font_size; (void)is_threaded;
   return NULL; }
