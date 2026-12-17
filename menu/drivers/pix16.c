@@ -2231,7 +2231,11 @@ static void pix16_cancel_press(pix16_t *pix)
 {
    pix->scroll_drag = pix->scroll_pan = false;
    if (pix->press_active)
+   {
+      /* A reset or menu close can suppress the release callback. */
+      pix->press_active = false;
       pix->scroll_swallow = true;
+   }
 }
 
 static void pix16_glove_cursor(pix16_t *pix, int x, int y)
@@ -12030,7 +12034,11 @@ static int pix16_environ(enum menu_environ_cb type, void *data,
 static void pix16_toggle(void *userdata, bool menu_on)
 {
    pix16_t *pix = (pix16_t*)userdata;
-   if (pix && menu_on)
+   if (!pix)
+      return;
+   pix16_cancel_press(pix);
+   pix16_clear_hits(pix);
+   if (menu_on)
    {
       pix->flags        |= PIX16_FLAG_FORCE_REDRAW;
       /* each time the menu opens in a game: the pause window, on RESUME */
@@ -13412,7 +13420,8 @@ static void pix16_pointer_update(pix16_t *pix)
       pix16_scroll_drag_to(pix, pix->pointer_y);
       return;
    }
-   if (pix->press_active && (pointer.flags & MENU_INP_PTR_FLG_PRESSED))
+   if ((pix->press_active || pix->scroll_swallow)
+         && (pointer.flags & MENU_INP_PTR_FLG_PRESSED))
    {
       if (moved && pix->mouse_cursor)
          pix->flags |= PIX16_FLAG_FORCE_REDRAW;

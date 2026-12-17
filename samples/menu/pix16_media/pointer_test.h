@@ -330,11 +330,23 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
             render(menu_st);
             CHECK("thumb reaches the bottom on the last page",
                   pix->scroll_thumb_y + pix->scroll_thumb_h == pix->scroll_top + pix->scroll_track);
-            CHECK("pointer reset cancels scrollbar capture", !pix->scroll_drag);
+            CHECK("pointer reset cancels scrollbar capture", !pix->scroll_drag && !pix->press_active);
             pix16_pointer_up(pix, x - pix->view_x, y - pix->view_y, 0,
                   MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
             CHECK("cancelled drag release is swallowed", pix16_stack_depth() == depth);
             pointer->flags = 0;
+            pix16_pointer_down(pix, x - pix->view_x, y - pix->view_y, 0, NULL, NULL, 0);
+            CHECK("thumb captured before closing menu", pix->scroll_drag);
+            menu_st->driver_ctx->toggle(pix, false);
+            CHECK("closing menu drops capture and targets", !pix->scroll_drag && !pix->press_active
+                  && !pix->hit_count && pix->track_kind == PIX16_HIT_NONE);
+            menu_st->driver_ctx->toggle(pix, true);
+            pointer->flags = MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED;
+            pointer->pos = VIDEO_POS_PACK(0, 0);
+            render(menu_st);
+            CHECK("held drag cannot scroll reopened menu", menu_st->entries.begin == 1000 - pix->scroll_rows);
+            pointer->flags = 0;
+            render(menu_st);
             /* No render between capture and the last sampled position. */
             pix16_pointer_down(pix, x - pix->view_x, y - pix->view_y, 0, NULL, NULL, 0);
             pointer->flags = MENU_INP_PTR_FLG_DRAGGED;
