@@ -3897,6 +3897,26 @@ static INLINE unsigned materialui_list_view_height(const materialui_handle_t *mu
    return body > mui->status_bar.height ? body - mui->status_bar.height : 0;
 }
 
+/* The settings list and its live preview share the space between the
+ * landscape borders. Reserve the same column on every layout pass. */
+static unsigned materialui_settings_preview_width(const materialui_handle_t *mui,
+      unsigned width)
+{
+   unsigned reserved = VIDEO_SCALE_W(mui->nav_bar_layout_dims) +
+         mui->browser_pane_width + 2 * mui->landscape_optimization.border_width;
+   return width > reserved ? MIN(width / 4, (width - reserved) / 3) : 0;
+}
+
+static unsigned materialui_settings_list_dims(const materialui_handle_t *mui,
+      unsigned dims)
+{
+   unsigned width = VIDEO_SCALE_W(dims);
+   if (!mui->media.settings_open)
+      return dims;
+   return VIDEO_SCALE_PACK(width - materialui_settings_preview_width(mui, width),
+         VIDEO_SCALE_H(dims));
+}
+
 /* Initialises scrollbar parameters (width/height) */
 static void materialui_scrollbar_init(
       materialui_handle_t* mui,
@@ -5650,8 +5670,8 @@ static void materialui_render(void *data,
       }
 
       if (mui->font_data.list.font && mui->font_data.hint.font)
-         materialui_compute_entries_box(mui, mui->media.settings_open
-               ? VIDEO_SCALE_PACK(dims_w - dims_w / 4, dims_h) : dims, header_height);
+         materialui_compute_entries_box(mui, materialui_settings_list_dims(mui, dims),
+               header_height);
 
       if (mui->restore_reset_scroll)
       {
@@ -10806,15 +10826,20 @@ draw_viewer:
    materialui_draw_media_tip(mui,p_disp,video_info);
    if (mui->media.view.settings_preview)
    {
-      unsigned preview_width = video_width / 4;
-      unsigned preview_height = video_height / 4;
-      unsigned right = video_width > VIDEO_SCALE_W(mui->nav_bar_layout_dims)
-         ? video_width - VIDEO_SCALE_W(mui->nav_bar_layout_dims) : video_width;
-      gfx_thumbnail_draw_shader(userdata, video_info->dims, mui->browser_thumbnail,
-            (float)(right > preview_width ? right - preview_width : 0),
-            (float)(video_height - preview_height) / 2.0f,
-            VIDEO_SCALE_PACK(preview_width, preview_height), GFX_THUMBNAIL_ALIGN_CENTRE,
-            1.0f, 1.0f, NULL);
+      unsigned column = materialui_settings_preview_width(mui, video_width);
+      unsigned height = materialui_list_view_height(mui, video_height, header_height);
+      unsigned pad = MIN(mui->margin / 2, column / 8);
+      unsigned preview_height = MIN(video_height / 4, height);
+      if (column > 2 * pad && preview_height)
+      {
+         unsigned right = video_width - VIDEO_SCALE_W(mui->nav_bar_layout_dims)
+               - mui->browser_pane_width - mui->landscape_optimization.border_width;
+         gfx_thumbnail_draw_shader(userdata, video_info->dims, mui->browser_thumbnail,
+               (float)(right - column + pad),
+               header_height + (height - preview_height) / 2.0f,
+               VIDEO_SCALE_PACK(column - 2 * pad, preview_height),
+               GFX_THUMBNAIL_ALIGN_CENTRE, 1.0f, 1.0f, NULL);
+      }
    }
 
    /* The camera preview, at the foot of the entries clear of the
@@ -12434,7 +12459,7 @@ static void materialui_update_selected_entry(materialui_handle_t *mui)
    }
 
    if (show_sublabels && current_sel_only)
-      materialui_compute_entries_box(mui, mui->last_dims,
+      materialui_compute_entries_box(mui, materialui_settings_list_dims(mui, mui->last_dims),
             p_disp->header_height);
 
    if (settings->bools.playlist_show_entry_idx
