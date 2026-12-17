@@ -2899,15 +2899,21 @@ static bool wdmks_packet_submit(wdmks_t *w, wdmks_packet_t *p, size_t bytes)
    return false;
 }
 
-static size_t wdmks_free_bytes(wdmks_t *w)
+/* Only consecutive free packets starting at next can take a write. */
+static size_t wdmks_free_bytes(wdmks_t *w, wdmks_packet_t **blocked)
 {
-   size_t   total = 0;
    unsigned i;
-
    for (i = 0; i < WDMKS_PACKETS; i++)
-      if (wdmks_packet_done(w, &w->packets[i]))
-         total += w->packet_bytes;
-   return total;
+   {
+      wdmks_packet_t *p = &w->packets[(w->next + i) % WDMKS_PACKETS];
+      if (!wdmks_packet_done(w, p))
+      {
+         if (blocked)
+            *blocked = p;
+         break;
+      }
+   }
+   return i * w->packet_bytes;
 }
 
 static ssize_t wdmks_write_packets(wdmks_t *w, const unsigned char *src,
@@ -3344,7 +3350,7 @@ static size_t wdmks_write_avail(void *data)
    }
 #endif
    return wdmks_caller_bytes(w, w->stream.looped
-         ? wdmks_rt_free(w) : wdmks_free_bytes(w));
+         ? wdmks_rt_free(w) : wdmks_free_bytes(w, NULL));
 }
 
 /* Blocks until at least len bytes will fit, and returns what fits.
@@ -3380,13 +3386,14 @@ static size_t wdmks_wait_writable(void *data, size_t len)
          cap = pass;
    }
 #endif
+   cap = wdmks_caller_bytes(w, cap);
    if (len > cap)
       len = cap;
 
    for (;;)
    {
       size_t          avail;
-      wdmks_packet_t *p;
+      wdmks_packet_t *p = NULL;
 
 #ifdef HAVE_THREADS
       if (w->stream.looped && w->rt_thread)
@@ -3421,8 +3428,8 @@ static size_t wdmks_wait_writable(void *data, size_t len)
          continue;
       }
 #endif
-      avail = w->stream.looped
-         ? wdmks_rt_free(w) : wdmks_free_bytes(w);
+      avail = wdmks_caller_bytes(w, w->stream.looped
+            ? wdmks_rt_free(w) : wdmks_free_bytes(w, &p));
 
       if (avail >= len)
          return avail;
@@ -3439,9 +3446,8 @@ static size_t wdmks_wait_writable(void *data, size_t len)
          continue;
       }
 
-      p = &w->packets[w->next];
-      if (wdmks_packet_done(w, p))
-         continue;
+      if (!p || retro_atomic_load_acquire_int(&w->dead))
+         return 0;
 
       /* The same watchdog the write path uses for the same wait -
        * this had grown its own copy of the arithmetic, with its own

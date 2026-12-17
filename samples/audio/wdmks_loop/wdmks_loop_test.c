@@ -1330,6 +1330,8 @@ static void run_ac3_packets(void)
          && w.ac3_burst_at == half && w.ac3_burst_len == sizeof(expected)
          && !memcmp(packets[0], expected, half),
          "short packet write retains the second half of the burst");
+   check(wdmks_write_avail(&w) == 0,
+         "free packets behind the held packet offer no write room");
    check(wdmks_write(&w, pcm, sizeof(pcm)) == 0 && w.next == 1
          && packets[1][0] == 0x55, "busy packet holds off new input");
    check(wdmks_stop(&w) && wdmks_start(&w, false),
@@ -1338,6 +1340,9 @@ static void run_ac3_packets(void)
    check(wdmks_write(&w, pcm, 0) == 0 && !w.ac3_burst_len
          && !memcmp(packets[1], expected + half, half),
          "released packet receives the remaining carrier bytes");
+   w.packets[(w.next + 1) % WDMKS_PACKETS].pending = true;
+   check(wdmks_wait_writable(&w, half * 2) == half * 2,
+         "one reachable carrier packet reports stereo float input bytes");
    rac3_encoder_free(w.ac3);
 }
 
