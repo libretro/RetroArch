@@ -5772,11 +5772,12 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
             && !(AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_NONBLOCK)
             && audio->wait_writable)
          audio->wait_writable(audio_st->context_audio_data,
-               audio_driver_output_bound(src_data.ratio, in_total) * fb);
+               (bypass ? in_total : audio_driver_output_bound(src_data.ratio, in_total)) * fb);
 
       while (in_done < in_total || carry)
       {
          size_t rest = in_total - in_done;
+         size_t needed = (bypass || !rest) ? rest : audio_driver_output_bound(src_data.ratio, rest);
          size_t span = 0, filled = 0, cap, fits, out;
          bool   sanitized;
 
@@ -5784,7 +5785,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
          if (lendable && parts < 8)
          {
             size_t got = audio->write_begin(audio_st->context_audio_data,
-                  (carry + audio_driver_output_bound(src_data.ratio, rest)) * fb,
+                  (carry + needed) * fb,
                   &lend);
             span = lend ? got / fb : 0;
             if (!span && lend)
@@ -5811,7 +5812,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
                      / (2 * sizeof(float));
                size_t used = carry_at + carry;
                if (!rest || (used <= capacity &&
-                     audio_driver_output_bound(src_data.ratio, rest) <= capacity - used))
+                     needed <= capacity - used))
                   own += carry_at * 2;
                else
                   memmove(own, own + carry_at * 2, carry * 2 * sizeof(float));
@@ -5863,21 +5864,21 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
           * can say what its clock makes of each frame, so the span is
           * filled to within one frame's output; the bound otherwise */
          fits = 0;
-         if (dev_float && rest)
+         if (dev_float && bypass)
+            fits = cap < rest ? cap : rest;
+         else if (dev_float && rest)
          {
-            if (!bypass && audio_st->resampler && audio_st->resampler->fit
+            if (audio_st->resampler && audio_st->resampler->fit
                   && audio_st->resampler_data)
                fits = audio_st->resampler->fit(audio_st->resampler_data,
                      src_data.ratio, cap, rest);
             if (!fits)
                fits = audio_driver_input_bound(src_data.ratio, cap);
-            if (bypass && cap < rest)
-               fits = cap; /* the copy: a frame in, a frame out */
             if (fits > rest)
                fits = rest;
          }
 
-         if (!dev_float && rest && !carry && span >= audio_driver_output_bound(src_data.ratio, rest))
+         if (!dev_float && rest && !carry && span >= needed)
          {
             /* An int16 device with the whole flush's room: produced in
              * the float buffer, narrowed into the span */
