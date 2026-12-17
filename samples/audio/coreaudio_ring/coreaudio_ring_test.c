@@ -184,14 +184,12 @@ static void straddle_case(const char *name, unsigned channels,
    r.buffer    = (float*)calloc(cap, sizeof(float));
    in          = (float*)calloc(period, sizeof(float));
    out         = (float*)calloc(period, sizeof(float));
-   /* Start a half period short of the end, so the first write wraps
-    * and, the period dividing nothing in particular, so does each one
-    * after it. */
-   r.write_ptr = r.read_ptr = cap - period / 2;
-
    for (pass = 0; pass < 400; pass++)
    {
       size_t i, c;
+      /* The previous block has been drained. Place the empty ring at
+       * a different split point so every transfer really does wrap. */
+      r.write_ptr = r.read_ptr = cap - (1 + pass % (period - 1));
       for (i = 0; i < 64; i++)
          for (c = 0; c < channels; c++)
             in[i * channels + c] = sample_of(frame + i, (unsigned)c);

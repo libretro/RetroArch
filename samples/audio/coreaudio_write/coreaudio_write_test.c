@@ -276,6 +276,60 @@ static void unpublished_lend(unsigned channels)
    free(dev.buffer);
 }
 
+/* A lend may end at the physical boundary even when the FIFO has room
+ * beyond it. Abandon or partially commit it before taking the next span. */
+static void lend_at_wrap(unsigned channels)
+{
+   coreaudio_t dev;
+   void *span = NULL;
+   size_t frame_bytes = channels * sizeof(float);
+   size_t start;
+   size_t bytes;
+   init(&dev, 8, channels);
+   start = dev.usable - 2 * channels;
+   dev.read_ptr = dev.write_ptr = start;
+   bytes = coreaudio_write_begin(&dev, 4 * frame_bytes, &span);
+   CHECK(bytes == 2 * frame_bytes && span == dev.buffer + start,
+         "lend stops at the last two frames");
+   if (bytes != 2 * frame_bytes || !span)
+      goto done;
+   memcpy(span, input, bytes);
+   coreaudio_write_end(&dev, 0);
+   CHECK(dev.write_ptr == start && !retro_atomic_load_acquire_size(&dev.filled),
+         "abandoning a wrap-boundary lend leaves both frames free");
+
+   bytes = coreaudio_write_begin(&dev, 4 * frame_bytes, &span);
+   if (bytes != 2 * frame_bytes || !span)
+   {
+      CHECK(false, "abandoned span can be borrowed again");
+      goto done;
+   }
+   memcpy(span, input, bytes);
+   coreaudio_write_end(&dev, frame_bytes);
+   bytes = coreaudio_write_begin(&dev, 3 * frame_bytes, &span);
+   CHECK(bytes == frame_bytes && span == dev.buffer + start + channels,
+         "partial commit leaves the final frame available to lend");
+   if (bytes != frame_bytes || !span)
+      goto done;
+   memcpy(span, input + channels, bytes);
+   coreaudio_write_end(&dev, bytes);
+
+   bytes = coreaudio_write_begin(&dev, 2 * frame_bytes, &span);
+   CHECK(bytes == 2 * frame_bytes && span == dev.buffer,
+         "next lend starts at the beginning of the ring");
+   if (bytes != 2 * frame_bytes || !span)
+      goto done;
+   memcpy(span, input + 2 * channels, bytes);
+   coreaudio_write_end(&dev, bytes);
+   dev.period_pull = 4;
+   render(&dev);
+   CHECK(!memcmp(output, input, 4 * frame_bytes) &&
+         !retro_atomic_load_acquire_size(&dev.filled),
+         "one pull drains the four committed frames in order");
+done:
+   free(dev.buffer);
+}
+
 static void partial_write(unsigned channels)
 {
    coreaudio_t dev;
@@ -399,6 +453,9 @@ int main(int argc, char **argv)
       printf("%u checks, %u failures (null output)\n", cases, failures);
       return failures ? 1 : 0;
    }
+   for (j = 1; j <= 8; j++)
+      if (j == 1 || !(j % 2))
+         lend_at_wrap(j);
    for (j = 2; j <= 6; j += 4)
    {
       short_buffer(j, false);
