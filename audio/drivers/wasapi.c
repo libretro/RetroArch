@@ -899,15 +899,9 @@ static IAudioClient *wasapi_init_client_ac3(IMMDevice *device,
    return client;
 }
 
-/* The engine period the shared stream was opened at by the
- * IAudioClient3 path, in frames; 0 when the legacy path was taken and
- * the engine runs at its default period. Read by wasapi_init() for the
- * pump's count of what the device consumes per event. */
-static unsigned wasapi_sh_engine_period = 0;
-
 static IAudioClient *wasapi_init_client_sh(IMMDevice *device,
       bool *float_fmt, unsigned *rate, unsigned latency, unsigned channels,
-      uint32_t layout, uint32_t *layout_out, bool *low_latency)
+      uint32_t layout, uint32_t *layout_out, unsigned *engine_period)
 {
    WAVEFORMATEXTENSIBLE wf;
    IAudioClient *client           = NULL;
@@ -919,10 +913,6 @@ static IAudioClient *wasapi_init_client_sh(IMMDevice *device,
    bool convert                   = false;
    HRESULT hr                     = _IMMDevice_Activate(device,
          IID_IAudioClient, CLSCTX_ALL, NULL, (void**)&client);
-
-   /* Below the declarations, where C89 wants it (the real-flags
-    * decl gate on this file found it above them). */
-   wasapi_sh_engine_period        = 0;
 
    if (FAILED(hr))
    {
@@ -965,8 +955,8 @@ static IAudioClient *wasapi_init_client_sh(IMMDevice *device,
       stream_flags |= AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
                     | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
 
-   if (low_latency)
-      *low_latency = false;
+   if (engine_period)
+      *engine_period = 0;
 
 #ifdef __IAudioClient3_INTERFACE_DEFINED__
    /* Windows 10 1607+: ask the engine for its minimum shared-mode
@@ -977,7 +967,7 @@ static IAudioClient *wasapi_init_client_sh(IMMDevice *device,
     * through to the IAudioClient path below on a fresh client, so a
     * system that cannot do this behaves exactly as before. The periods
     * are for the engine's own format, so a converted stream skips it. */
-   if (!convert)
+   if (!convert && engine_period)
    {
       IAudioClient3 *client3 = NULL;
       hr = _IAudioClient_QueryInterface(client,
@@ -1025,9 +1015,7 @@ static IAudioClient *wasapi_init_client_sh(IMMDevice *device,
             }
             if (SUCCEEDED(hr))
             {
-               if (low_latency)
-                  *low_latency = true;
-               wasapi_sh_engine_period = period;
+               *engine_period = period;
                RARCH_LOG("[WASAPI] Shared client at engine period %u frames (%.2f ms; default %u).\n",
                      period, (double)period * 1000.0 / (double)wf.Format.nSamplesPerSec,
                      p_default);
@@ -1042,7 +1030,7 @@ static IAudioClient *wasapi_init_client_sh(IMMDevice *device,
          RARCH_LOG("[WASAPI] IAudioClient3 not offered by this endpoint (%s); using the engine's default period.\n",
                mmdevice_hresult_name(hr));
 
-      if (low_latency && *low_latency)
+      if (*engine_period)
          goto initialized;
 
       /* Not taken, or failed partway: start again from a fresh client
@@ -1109,7 +1097,7 @@ error:
 
 static IAudioClient *wasapi_init_client(IMMDevice *device, bool *exclusive,
       bool *float_fmt, unsigned *rate, unsigned latency, unsigned channels,
-      uint32_t layout, uint32_t *layout_out, bool *low_latency)
+      uint32_t layout, uint32_t *layout_out, unsigned *engine_period)
 {
    HRESULT hr;
    IAudioClient *client;
@@ -1125,14 +1113,14 @@ static IAudioClient *wasapi_init_client(IMMDevice *device, bool *exclusive,
       if (!client)
       {
          RARCH_WARN("[WASAPI] Failed to initialize exclusive client, attempting shared client.\n");
-         client = wasapi_init_client_sh(device, float_fmt, rate, latency, channels, layout, layout_out, low_latency);
+         client = wasapi_init_client_sh(device, float_fmt, rate, latency, channels, layout, layout_out, engine_period);
          if (client)
             *exclusive = false;
       }
    }
    else
    {
-      client = wasapi_init_client_sh(device, float_fmt, rate, latency, channels, layout, layout_out, low_latency);
+      client = wasapi_init_client_sh(device, float_fmt, rate, latency, channels, layout, layout_out, engine_period);
       if (!client)
       {
          RARCH_WARN("[WASAPI] Failed to initialize shared client, attempting exclusive client.\n");
@@ -1852,7 +1840,7 @@ static void *wasapi_init(const char *dev_id, unsigned rate, unsigned latency,
    bool exclusive_mode       = settings->bools.audio_wasapi_exclusive_mode;
    bool audio_sync           = settings->bools.audio_sync;
    unsigned sh_buffer_length = settings->uints.audio_wasapi_sh_buffer_length;
-   bool low_latency          = false;
+   unsigned engine_period    = 0;
    uint32_t layout           = AUDIO_LAYOUT_STEREO;
    unsigned req_rate         = rate;
    wasapi_t *w               = (wasapi_t*)calloc(1, sizeof(wasapi_t));
@@ -1881,7 +1869,7 @@ static void *wasapi_init(const char *dev_id, unsigned rate, unsigned latency,
    if (layout == AUDIO_LAYOUT_STEREO)
       w->client = wasapi_init_client(w->device,
             &exclusive_mode, &float_format, &rate, latency, 2,
-            AUDIO_LAYOUT_STEREO, NULL, &low_latency);
+            AUDIO_LAYOUT_STEREO, NULL, &engine_period);
    else
    {
       /* A wider layout, in the preferred mode first; a device that
@@ -1904,7 +1892,7 @@ static void *wasapi_init(const char *dev_id, unsigned rate, unsigned latency,
          w->layout     = AUDIO_LAYOUT_STEREO;
          w->client     = ex
                ? wasapi_init_client_ex(w->device, &float_format, &rate, latency, chs, lay, lo)
-               : wasapi_init_client_sh(w->device, &float_format, &rate, latency, chs, lay, lo, &low_latency);
+               : wasapi_init_client_sh(w->device, &float_format, &rate, latency, chs, lay, lo, &engine_period);
          /* A wider layout refused as PCM in exclusive mode is tried
           * as AC-3 over IEC 61937 before stereo: a TV or receiver that
           * advertises stereo PCM only, on HDMI or S/PDIF, usually
@@ -1969,7 +1957,7 @@ static void *wasapi_init(const char *dev_id, unsigned rate, unsigned latency,
 #ifdef HAVE_THREADS
    w->pump_exclusive = exclusive_mode;
 #endif
-   if (low_latency)
+   if (engine_period)
       w->flags              |= WASAPI_FLG_LOWLAT;
 
 #ifdef HAVE_THREADS
@@ -1979,7 +1967,7 @@ static void *wasapi_init(const char *dev_id, unsigned rate, unsigned latency,
    if (!(w->flags & WASAPI_FLG_EXCLUSIVE))
    {
       REFERENCE_TIME def_period = 0;
-      w->sh_period_frames = wasapi_sh_engine_period;
+      w->sh_period_frames = engine_period;
       if (!w->sh_period_frames
             && SUCCEEDED(_IAudioClient_GetDevicePeriod(w->client, &def_period, NULL))
             && def_period > 0)
@@ -2078,24 +2066,20 @@ static void *wasapi_init(const char *dev_id, unsigned rate, unsigned latency,
                 * Periods, not engine buffers: the engine buffer is two
                 * periods on the legacy path, and a floor of two of
                 * those would swallow every setting below 44 ms. */
-               unsigned period_frames = 0;
+               unsigned period_frames = engine_period;
                unsigned floor_frames;
                bool writer_blocks_frame = audio_sync
                      && !settings->bools.audio_threaded_pipeline;
-               /* The period the engine actually runs at - the one its
-                * events follow - is what the pump counts consumed by.
-                * Under IAudioClient3 that may be below the default, and
-                * it is recorded in wasapi_sh_engine_period when that
-                * path opened the stream; GetDevicePeriod() only knows
-                * the default. */
-               if (wasapi_sh_engine_period)
-                  period_frames = wasapi_sh_engine_period;
-               else
+#ifdef HAVE_THREADS
+               period_frames = w->sh_period_frames;
+#else
+               if (!period_frames)
                {
                   hr = _IAudioClient_GetDevicePeriod(w->client, &dev_period, NULL);
                   if (SUCCEEDED(hr) && dev_period > 0)
                      period_frames = (unsigned)(dev_period * rate / 10000000);
                }
+#endif
                if (writer_blocks_frame)
                {
                   floor_frames = rate / 50 + period_frames;
