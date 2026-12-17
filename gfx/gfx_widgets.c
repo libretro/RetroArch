@@ -330,8 +330,6 @@ static void gfx_widgets_msg_measure(dispgfx_widget_t *p_dispwidget,
    /* Compute rect width, wrap if necessary */
    /* Single line text > two lines text > two lines
     * text with expanded width */
-   char *msg_new                       = NULL;
-   size_t msg_len                      = 0;
    unsigned rect_width                 = p_dispwidget->msg_queue_default_rect_width;
    unsigned text_width                 = font_driver_get_message_width(
          p_dispwidget->gfx_widget_fonts.msg_queue.font,
@@ -339,20 +337,18 @@ static void gfx_widgets_msg_measure(dispgfx_widget_t *p_dispwidget,
          len,
          1.0f);
    msg_widget->text_height             = p_dispwidget->gfx_widget_fonts.msg_queue.line_height;
-   /* +1 for potential '\n' insertion, +1 for NUL */
-   msg_len                             = len + 1 + 1;
-   if (!(msg_new = (char*)malloc(msg_len)))
-   {
-      /* Unwrapped, at its full width */
-      msg_widget->width        = text_width + (p_dispwidget->simple_widget_padding / 2);
-      return;
-   }
-   msg_new[0] = '\0';
-
-   /* Text is too wide, split it into two lines */
+   /* The queue already owns a copy. Only wrapping needs a destination. */
    if (text_width > rect_width)
    {
-      int wrap_length          = 0;
+      int wrap_length;
+      size_t msg_len = len + 2; /* Inserted newline and terminator */
+      char *msg_new  = (char*)malloc(msg_len);
+      if (!msg_new)
+      {
+         msg_widget->width = text_width + (p_dispwidget->simple_widget_padding / 2);
+         return;
+      }
+      msg_new[0] = '\0';
 
       /* If the second line is too short, the widget may
        * look unappealing - ensure that second line is at
@@ -378,27 +374,24 @@ static void gfx_widgets_msg_measure(dispgfx_widget_t *p_dispwidget,
             msg_widget->msg, len, 1.0f);
 
          rect_width            = text_width;
+         msg_widget->flags    &= ~DISPWIDG_FLAG_SMALL;
       }
 
+      free(msg_widget->msg);
+      msg_widget->msg = msg_new;
       msg_widget->text_height *= 2;
    }
    else
    {
-      rect_width               = text_width;
-      msg_widget->msg_len      = strlcpy(msg_new, msg_widget->msg, msg_len);
-   }
-
-   free(msg_widget->msg);
-   msg_widget->msg             = msg_new;
-   msg_widget->width           = rect_width + (p_dispwidget->simple_widget_padding / 2);
-
-   /* Use big size only when needed */
-   if (strchr(msg_widget->msg, '\n'))
-   {
-      msg_widget->flags &= ~DISPWIDG_FLAG_SMALL;
-      if (msg_widget->text_height == p_dispwidget->gfx_widget_fonts.msg_queue.line_height)
+      rect_width = text_width;
+      if (strchr(msg_widget->msg, '\n'))
+      {
+         msg_widget->flags &= ~DISPWIDG_FLAG_SMALL;
          msg_widget->text_height *= 2;
+      }
    }
+
+   msg_widget->width = rect_width + (p_dispwidget->simple_widget_padding / 2);
 }
 
 /* A widget can be passed between tasks - a download hands its widget

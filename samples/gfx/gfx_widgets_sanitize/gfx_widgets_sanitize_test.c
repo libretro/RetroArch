@@ -458,9 +458,56 @@ static void test_layout_dims(void)
          == VIDEO_SCALE_PACK(2560, 240), "no aspect, no change");
 }
 
+static void test_plain_message_storage(void)
+{
+   static const char *const labels[] = { "Short", "Two\nlines", "one two three four" };
+   unsigned i;
+   for (i = 0; i < 3; i++)
+   {
+      dispgfx_widget_t *widgets = dispwidget_get_ptr();
+      disp_widget_msg_t *msg;
+      uintptr_t original;
+      unsigned head;
+      if (!widgets_up())
+      {
+         CHECK(false, "widget init for plain message storage");
+         return;
+      }
+      pump(1);
+      widgets->msg_queue_default_rect_width = i == 2 ? 80 : 90;
+      head = retro_atomic_load_acquire_int(&widgets->msg_queue_head);
+      push(labels[i], NULL, 0);
+      msg = widgets->msg_queue[head & (MSG_QUEUE_PENDING_MAX - 1)];
+      if (!msg || !msg->msg)
+      {
+         CHECK(false, "plain message queued");
+         gfx_widgets_deinit(false);
+         return;
+      }
+      original = (uintptr_t)msg->msg;
+      pump(1);
+      if (widgets->current_msgs_size != 1 || widgets->current_msgs[0] != msg)
+      {
+         CHECK(false, "plain message reached the display");
+         gfx_widgets_deinit(false);
+         return;
+      }
+      if (i < 2)
+         CHECK((uintptr_t)msg->msg == original && !strcmp(msg->msg, labels[i]),
+               "fitting message retains its queued text");
+      else
+         CHECK(strchr(msg->msg, '\n') != NULL, "wide message still wraps");
+      CHECK(!!(msg->flags & DISPWIDG_FLAG_SMALL) == (i == 0),
+            "explicit and wrapped line breaks use the larger widget");
+      CHECK(msg->msg_len == strlen(msg->msg), "measured byte length");
+      gfx_widgets_deinit(false);
+   }
+}
+
 int main(void)
 {
    task_queue_init(false, NULL);
+   test_plain_message_storage();
    test_push_and_expire();
    test_titles();
    test_queue_overflow();
