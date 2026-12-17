@@ -1328,7 +1328,8 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
    rows->index = 0;
    free(rows->stems);
    rows->stems = NULL;
-   rows->list.browser_status = rows->count ? 0 : MENU_ENUM_LABEL_VALUE_NO_ITEMS_AVAILABLE;
+   rows->list.browser_status = rows->count ? 0 : (rows->search.size
+         ? MSG_NO_MATCHING_ENTRIES : MENU_ENUM_LABEL_VALUE_NO_ITEMS_AVAILABLE);
    rows->list.browser_sortable = rows->extensions;
    rows->ready = true;
    menu_displaylist_dirwalk_refresh(0);
@@ -1746,7 +1747,8 @@ static int filebrowser_parse(
       menu_file_browser_prepare_extensions(info_list,
             settings->uints.menu_file_browser_extension_display);
 
-   info_list->browser_status = count ? 0 : MENU_ENUM_LABEL_VALUE_NO_ITEMS_AVAILABLE;
+   info_list->browser_status = count ? 0 : (search_terms && search_terms->size
+         ? MSG_NO_MATCHING_ENTRIES : MENU_ENUM_LABEL_VALUE_NO_ITEMS_AVAILABLE);
    info_list->browser_sortable = content_browser && !walk_preview;
 
 #if TARGET_OS_IPHONE || (TARGET_OS_OSX && defined(HAVE_APPLE_STORE))

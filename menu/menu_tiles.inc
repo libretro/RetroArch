@@ -23,6 +23,7 @@ typedef struct menu_tile_page
    menu_tile_t items[MENU_TILES_MAX];
    char title[256];
    unsigned search_depth;
+   unsigned browser_status;
    bool search_button;
    unsigned dims, columns, rows, header, unit, height, count;
    size_t start, total, selected;
@@ -793,7 +794,9 @@ bool menu_tiles_update(unsigned dims, bool blocked)
    }
    changed = !tiles.grid || dims != tiles.dims || unit != tiles.unit || tiles_path != (uintptr_t)path
          || tiles.search_depth != search_depth || tiles.search_button != search_button
+         || tiles.browser_status != list->browser_status
          || tiles.total != list->size;
+   tiles.browser_status = list->browser_status;
    tiles.search_depth = search_depth;
    tiles.search_button = search_button;
    resized = tiles.grid && (dims != tiles.dims || unit != tiles.unit) && tiles_path == (uintptr_t)path
@@ -857,6 +860,9 @@ bool menu_tiles_update(unsigned dims, bool blocked)
       tiles.columns = 2;
    tiles.rows = MAX(1, MIN(MENU_TILES_MAX/4, (h-header)/((tiles.stacked ? 4 : 2)*unit)));
    tiles.height = (h-header)/tiles.rows;
+   if (tiles.browser_status && tiles.rows == 1 && tiles.columns == 1
+         && tiles.height >= 2*header)
+      tiles.height -= header;
    tiles.total = list->size;
    tiles.selected = MIN(st->selection_ptr, list->size-1);
    capacity = tiles.rows * tiles.columns;
@@ -1421,6 +1427,7 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
    int u, cw, rh, pad;
    float scale, header_scale;
    static char position[64], title[sizeof(tiles_view.title)+3];
+   static char status[256];
    static size_t last_selected, last_total;
    static int last_unit;
    if (!retro_atomic_load_acquire_int(&tiles_active))
@@ -1506,6 +1513,14 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
    {
       strlcpy(title,tiles_view.title,sizeof(title));
       menu_tile_clip(font,title,sizeof(title),menu_tiles_title_width(&tiles_view),header_scale);
+      if (tiles_view.browser_status)
+      {
+         int left = tiles_view.rows == 1 && tiles_view.columns > 1 ? cw : 0;
+         strlcpy(status, msg_hash_to_str((enum msg_hash_enums)tiles_view.browser_status),
+               sizeof(status));
+         if (w-left > 2*pad)
+            menu_tile_clip(font,status,sizeof(status),w-left-2*pad,header_scale);
+      }
    }
    if (last_selected != tiles_view.selected || last_total != tiles_view.total
          || last_unit != u || last_font != font || last_header_scale != header_scale)
@@ -1525,9 +1540,19 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
       if (!trail && menu_tiles_title_width(&tiles_view) > 0)
          gfx_display_draw_text(font,title,u,u*7/10,info->dims,theme->header_text,TEXT_ALIGN_LEFT,
                header_scale,false,0.0f,false);
-      if (w >= 10*u)
+      if (w >= 10*u && !tiles_view.browser_status)
          gfx_display_draw_text(font,position,w-(3+tiles_view.sort.available+tiles_view.search_button)*u,u*7/10,
                info->dims,theme->counter,TEXT_ALIGN_LEFT,header_scale*0.8f,false,0.0f,false);
+   }
+   /* Parent Directory remains a normal tile. Keep status text outside
+    * its hit target, even on a short, single-row display. */
+   if (tiles_view.browser_status && tiles_view.total == 1)
+   {
+      int left = tiles_view.rows == 1 && tiles_view.columns > 1 ? cw : 0;
+      int top  = left ? u : u+rh;
+      if (w-left > 2*pad && h-top >= u/2)
+         gfx_display_draw_text(font,status,(left+w)/2,(top+h)/2+u/8,
+               info->dims,theme->hint,TEXT_ALIGN_CENTER,header_scale,false,0.0f,false);
    }
    pad = tiles_view.unit/4;
    for (i = 0; i < tiles_view.count; i++)
