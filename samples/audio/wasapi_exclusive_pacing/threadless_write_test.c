@@ -115,12 +115,23 @@ static int shared_lend(IAudioRenderClient *renderer)
     * the odd byte waits for the rest of its frame. */
    passed = passed && wasapi_write(&w, "mnopq", 5) == 5 &&
          !memcmp(period, "mnop", 4) && retro_spsc_read_avail(&w.ring) == 1;
+   reject_release = true;
+   passed = passed && wasapi_write(&w, "rst", 3) < 0 &&
+         retro_spsc_read_avail(&w.ring) == 1;
+   reject_release = false;
    passed = passed && wasapi_write(&w, "rst", 3) == 3 &&
          !memcmp(period, "qrst", 4) && !retro_spsc_read_avail(&w.ring);
    reject_release = true;
    passed = passed && wasapi_write(&w, "uvwx", 4) < 0 && !retro_spsc_read_avail(&w.ring);
    reject_release = false;
    passed = passed && wasapi_write(&w, "uvwx", 4) == 4 && !memcmp(period, "uvwx", 4);
+   /* A full queue frees only one endpoint period for this call. */
+   padding = 2;
+   passed = passed && wasapi_write(&w, "abcdefgh", 8) == 8;
+   padding = 0;
+   passed = passed && wasapi_write(&w, "ijklmnop", 8) == 4 &&
+         !memcmp(period, "abcd", 4) &&
+         retro_spsc_read(&w.ring, period, 8) == 8 && !memcmp(period, "efghijkl", 8);
    retro_spsc_free(&w.ring);
    return passed;
 }

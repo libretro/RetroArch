@@ -2767,6 +2767,45 @@ static bool wasapi_push_sh(wasapi_t *w)
 }
 
 #ifndef HAVE_THREADS
+/* Threadless shared PCM: fill one endpoint packet in playback order,
+ * then stage only the caller bytes that the endpoint could not take. */
+static ssize_t wasapi_write_shared_nonblock(wasapi_t *w, const uint8_t *src, size_t len)
+{
+   UINT32 padding, frames;
+   size_t space, queued, prefix, accepted, packet, direct;
+   BYTE *dest;
+   if (!wasapi_shared_padding(w, &padding))
+      return -1;
+
+   space = w->engine_buffer_size - (size_t)padding * w->frame_size;
+   queued = retro_spsc_read_avail(&w->ring);
+   prefix = MIN(queued, space);
+   /* Preserve the write limit after draining whole queued frames. */
+   accepted = wasapi_ring_room(w) + prefix - prefix % w->frame_size;
+   if (accepted > len)
+      accepted = len;
+   packet = prefix + MIN(accepted, space - prefix);
+   frames = (UINT32)(packet / w->frame_size);
+   packet = (size_t)frames * w->frame_size;
+   prefix = MIN(prefix, packet);
+   direct = packet - prefix;
+   if (frames)
+   {
+      if (FAILED(_IAudioRenderClient_GetBuffer(w->renderer, frames, &dest)))
+         return -1;
+      if (prefix)
+         retro_spsc_peek(&w->ring, dest, prefix);
+      if (direct)
+         memcpy(dest + prefix, src, direct);
+      if (FAILED(_IAudioRenderClient_ReleaseBuffer(w->renderer, frames, 0)))
+         return -1;
+      retro_spsc_read_end(&w->ring, prefix);
+   }
+   if (accepted > direct)
+      retro_spsc_write(&w->ring, src + direct, accepted - direct);
+   return (ssize_t)accepted;
+}
+
 /* The exclusive writer also serves the device in a threadless build. */
 static HRESULT wasapi_drain_exclusive(wasapi_t *w, DWORD timeout)
 {
@@ -2969,44 +3008,7 @@ static ssize_t wasapi_write_raw(wasapi_t *w, const void *data, size_t len)
    else
    {
       if (flg & WASAPI_FLG_NONBLOCK)
-      {
-         size_t write_avail;
-         if (!retro_spsc_read_avail(&w->ring))
-         {
-            UINT32 padding, frames;
-            size_t direct;
-            BYTE *dest;
-            if (!wasapi_shared_padding(w, &padding))
-               return -1;
-            /* Keep the same per-call acceptance limit as the queued write.
-             * Only whole frames can go directly into the endpoint. */
-            write_avail = wasapi_ring_room(w);
-            _len = MIN(len, write_avail);
-            frames = (UINT32)MIN(_len / w->frame_size,
-                  w->engine_buffer_size / w->frame_size - padding);
-            direct = (size_t)frames * w->frame_size;
-            if (frames)
-            {
-               if (FAILED(_IAudioRenderClient_GetBuffer(w->renderer, frames, &dest)))
-                  return -1;
-               memcpy(dest, data, direct);
-               if (FAILED(_IAudioRenderClient_ReleaseBuffer(w->renderer, frames, 0)))
-                  return -1;
-            }
-            if (_len > direct)
-               retro_spsc_write(&w->ring, (const uint8_t*)data + direct, _len - direct);
-            return (ssize_t)_len;
-         }
-         if (!wasapi_push_sh(w))
-            return -1;
-         write_avail = wasapi_ring_room(w);
-         _len = len < write_avail ? len : write_avail;
-         if (_len)
-            retro_spsc_write(&w->ring, data, _len);
-         /* Accepted bytes stay queued if the endpoint rejects this release. */
-         if (!wasapi_push_sh(w) && !_len)
-            return -1;
-      }
+         return wasapi_write_shared_nonblock(w, (const uint8_t*)data, len);
       else
       {
          while (_len < len)
