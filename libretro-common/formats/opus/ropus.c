@@ -2275,12 +2275,13 @@ static const int16_t ropus_mdct_twiddles_q[1800] = {
 #define ROPUS_OVERLAP     120
 #define ROPUS_SHORT_MDCT  120
 #define ROPUS_MAXLM       3
-#define ROPUS_DECODE_BUFFER_SIZE 2048
 #define ROPUS_MAX_FINE_BITS 8
 #define ROPUS_BITRES      3
 /* Largest signalled pitch: (16 << 5) + 511 - 1 = 1022.
  * The outer comb-filter tap reaches two samples further back. */
 #define ROPUS_CELT_HISTORY 1024
+/* The inverse transform writes N samples starting half an overlap in. */
+#define ROPUS_DECODE_BUFFER_SIZE (ROPUS_CELT_HISTORY + (ROPUS_SHORT_MDCT << ROPUS_MAXLM))
 #define ROPUS_COMBFILTER_MINPERIOD 15
 
 static INLINE int ropus_imin(int a, int b) { return a < b ? a : b; }
@@ -2836,7 +2837,7 @@ typedef struct
    int postfilter_tapset, postfilter_tapset_old;
    float preemph_memD[2];
    int history_pos;
-   float decode_mem[2][ROPUS_DECODE_BUFFER_SIZE + ROPUS_OVERLAP];
+   float decode_mem[2][ROPUS_DECODE_BUFFER_SIZE + ROPUS_OVERLAP / 2];
    float oldEBands[2 * ROPUS_NBANDS];
    int log_index;
    float log_energy[2][2 * ROPUS_NBANDS];
@@ -5240,17 +5241,25 @@ static void ropus_comb_filter(float *y, float *x, int T0, int T1, int N,
 /* The cursor marks the oldest comb-filter sample. Slide only when
  * the next transform would run into the overlap scratch at the end. */
 static int ropus_celt_advance(void *data, size_t row, size_t elem,
-      int channels, int *cursor, int N)
+      int channels, int *cursor, int N, int old_period, int period, int pitch)
 {
    int pos = *cursor;
    if (pos + ROPUS_CELT_HISTORY + N > ROPUS_DECODE_BUFFER_SIZE)
    {
       int c;
+      /* The first short block uses the two saved periods. The new
+       * pitch starts one block later. Keep two extra taps and enough
+       * old samples for a full history after appending this frame. */
+      int reach = ropus_imax(old_period, period);
+      int keep, skip;
+      reach = ropus_imax(reach, pitch - ROPUS_SHORT_MDCT);
+      keep  = ropus_imax(reach + 2, ROPUS_CELT_HISTORY - N);
+      skip  = ROPUS_CELT_HISTORY - keep;
       for (c = 0; c < channels; c++)
       {
-         uint8_t *base = (uint8_t*)data + c * row;
+         uint8_t *base = (uint8_t*)data + c * row + skip * elem;
          memmove(base, base + pos * elem,
-               (ROPUS_CELT_HISTORY + ROPUS_OVERLAP / 2) * elem);
+               (keep + ROPUS_OVERLAP / 2) * elem);
       }
       pos = 0;
    }
@@ -5329,7 +5338,8 @@ static int ropus_celt_decode(ropus_celt *st,
 
    {
       int offset = ropus_celt_advance(&st->decode_mem, sizeof(st->decode_mem[0]),
-            sizeof(*out_syn[0]), CC, &st->history_pos, N);
+            sizeof(*out_syn[0]), CC, &st->history_pos, N,
+            st->postfilter_period_old, st->postfilter_period, f.postfilter_pitch);
       for (c = 0; c < CC; c++)
          out_syn[c] = st->decode_mem[c] + offset;
    }
@@ -7186,7 +7196,7 @@ typedef struct
    int postfilter_tapset, postfilter_tapset_old;
    ropus_sig preemph_memD[2];
    int history_pos;
-   ropus_sig decode_mem[2][ROPUS_DECODE_BUFFER_SIZE + ROPUS_OVERLAP];
+   ropus_sig decode_mem[2][ROPUS_DECODE_BUFFER_SIZE + ROPUS_OVERLAP / 2];
    int16_t oldEBands[2 * ROPUS_NBANDS];
    int log_index;
    int16_t log_energy[2][2 * ROPUS_NBANDS];
@@ -7361,7 +7371,8 @@ static int ropus_celt_decode_q(ropus_celt_q *st,
 
    {
       int offset = ropus_celt_advance(&st->decode_mem, sizeof(st->decode_mem[0]),
-            sizeof(*out_syn[0]), CC, &st->history_pos, N);
+            sizeof(*out_syn[0]), CC, &st->history_pos, N,
+            st->postfilter_period_old, st->postfilter_period, f.postfilter_pitch);
       for (c = 0; c < CC; c++)
          out_syn[c] = st->decode_mem[c] + offset;
    }
