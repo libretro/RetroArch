@@ -6502,24 +6502,35 @@ static void materialui_render_menu_entry_default(
          && usable_width >= (int)mui->font_data.hint.glyph_width)
    {
       char buffer[256];
-      const char *caption;
-      gfx_animation_ctx_ticker_t ticker = mui->ticker;
+      const char *caption = msg_hash_to_str(MSG_UNABLE_TO_DISPLAY_IMAGE);
+      int width = font_driver_get_message_width(mui->font_data.hint.font,
+            caption, strlen(caption), 1.0f);
+      float scale = 1.0f;
       int top = entry_y + ((int)node->entry_height
             - (int)mui->font_data.list.line_height
             - (int)mui->font_data.hint.line_height) / 2;
       label_y = top + mui->font_data.list.line_ascender;
       value_icon_y = entry_y + ((int)node->entry_height - (int)mui->icon_size) / 2;
-      ticker.selected = false;
-      ticker.s = buffer;
-      ticker.s_len = sizeof(buffer);
-      ticker.len = usable_width / mui->font_data.hint.glyph_width;
-      ticker.str = msg_hash_to_str(MSG_UNABLE_TO_DISPLAY_IMAGE);
-      gfx_animation_ticker_view(&ticker, &caption);
+      if (width > usable_width)
+      {
+         scale = (float)usable_width / width;
+         if (scale < 0.85f)
+         {
+            gfx_animation_ctx_ticker_t ticker = mui->ticker;
+            ticker.selected = false;
+            ticker.s = buffer;
+            ticker.s_len = sizeof(buffer);
+            ticker.len = usable_width / mui->font_data.hint.glyph_width;
+            ticker.str = caption;
+            gfx_animation_ticker_view(&ticker, &caption);
+            scale = 1.0f;
+         }
+      }
       gfx_display_draw_text(mui->font_data.hint.font, caption,
             entry_x + entry_margin, top + mui->font_data.list.line_height
                + mui->font_data.hint.line_ascender,
             video_dims, mui->colors.list_hint_text_highlighted,
-            TEXT_ALIGN_LEFT, 1.0f, false, 0.0f, draw_text_outside);
+            TEXT_ALIGN_LEFT, scale, false, 0.0f, draw_text_outside);
    }
    else
    {
