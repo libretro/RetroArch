@@ -1265,6 +1265,32 @@ static void run_lend_loop(void)
    loop_teardown(&w);
 }
 
+static void run_buffered_capture_error(void)
+{
+   wdmks_mic_driver_t d = {0};
+   wdmks_mic_t m = {0};
+   int16_t input[2] = {321, -456};
+   int16_t output[3] = {0};
+   m.out_bytes = m.frame_bytes = sizeof(int16_t);
+   m.running = true;
+   m.packets[0].pending = true;
+   m.fifo = fifo_new(sizeof(input));
+   check(m.fifo != NULL, "capture FIFO created");
+   if (!m.fifo)
+      return;
+   fifo_write(m.fifo, input, sizeof(input));
+   packet_result = ERROR_OPERATION_ABORTED;
+   check(wdmks_mic_wait_readable(&d, &m, sizeof(output)) == sizeof(input),
+         "wait reports buffered capture after a packet error");
+   check(wdmks_mic_read(&d, &m, output, sizeof(output)) == sizeof(input)
+         && !memcmp(input, output, sizeof(input)),
+         "oversized read returns the captured samples in order");
+   check(wdmks_mic_read(&d, &m, output, sizeof(output)) == -1,
+         "next read reports the error once buffered capture is exhausted");
+   packet_result = ERROR_IO_INCOMPLETE;
+   fifo_free(m.fifo);
+}
+
 static void run_packet_release(void)
 {
    wdmks_packet_t packets[WDMKS_PACKETS] = {0};
@@ -1475,6 +1501,7 @@ int main(void)
    run_wide_register();
    run_capture_fold();
    run_packet_events();
+   run_buffered_capture_error();
    run_packet_release();
    run_packet_wait_wrap();
    run_render_packet_sizes();

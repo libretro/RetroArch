@@ -4500,10 +4500,13 @@ static size_t wdmks_mic_wait_readable(void *driver_context,
 
    for (;;)
    {
-      if (!wdmks_mic_drain(m))
-         return 0;
+      bool drained;
       avail = FIFO_READ_AVAIL(m->fifo);
-      if (avail >= len)
+      if (avail >= len && avail)
+         return avail;
+      drained = wdmks_mic_drain(m);
+      avail = FIFO_READ_AVAIL(m->fifo);
+      if (!drained || avail >= len)
          return avail;
       if (!laps--)
          return avail;
@@ -4526,10 +4529,14 @@ static int wdmks_mic_read(void *driver_context, void *mic_context,
    len -= len % m->out_bytes;
    while (done < len)
    {
-      size_t avail;
-      if (!wdmks_mic_drain(m))
-         return done ? (int)done : -1;
-      avail = FIFO_READ_AVAIL(m->fifo);
+      size_t avail = FIFO_READ_AVAIL(m->fifo);
+      if (!avail)
+      {
+         bool drained = wdmks_mic_drain(m);
+         avail = FIFO_READ_AVAIL(m->fifo);
+         if (!avail && !drained)
+            return done ? (int)done : -1;
+      }
       if (avail)
       {
          size_t take = len - done;
