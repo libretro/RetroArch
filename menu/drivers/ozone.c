@@ -9729,6 +9729,14 @@ static gfx_thumbnail_t *ozone_fullscreen_primary_thumbnail(ozone_handle_t *ozone
    return &ozone->thumbnails.right;
 }
 
+/* A replacement can have a texture one frame before it becomes opaque. */
+static bool ozone_picture_transition_pending(const gfx_thumbnail_t *thumbnail)
+{
+   int status = retro_atomic_load_acquire_int(&thumbnail->status);
+   return status == GFX_THUMBNAIL_STATUS_PENDING
+         || (status == GFX_THUMBNAIL_STATUS_AVAILABLE && thumbnail->alpha < 1.0f);
+}
+
 OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
       ozone_handle_t *ozone,
       void *userdata,
@@ -9805,8 +9813,8 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
             || left_thumbnail->status  == GFX_THUMBNAIL_STATUS_PENDING);
 
       if (ozone->thumbnails.previous_picture.texture
-            && (right_thumbnail->status == GFX_THUMBNAIL_STATUS_PENDING
-               || left_thumbnail->status == GFX_THUMBNAIL_STATUS_PENDING))
+            && (ozone_picture_transition_pending(right_thumbnail)
+               || ozone_picture_transition_pending(left_thumbnail)))
       {
          right_thumbnail = &ozone->thumbnails.previous_picture;
          show_right_thumbnail = true;
@@ -13444,8 +13452,8 @@ static void ozone_render(void *data,
    /* Advance animated thumbnails (animated WebP) once per frame on the
     * main thread. No-op for still images. */
    if (ozone->thumbnails.previous_picture.texture
-         && ozone->thumbnails.left.status != GFX_THUMBNAIL_STATUS_PENDING
-         && ozone->thumbnails.right.status != GFX_THUMBNAIL_STATUS_PENDING)
+         && !ozone_picture_transition_pending(&ozone->thumbnails.left)
+         && !ozone_picture_transition_pending(&ozone->thumbnails.right))
       gfx_thumbnail_reset(&ozone->thumbnails.previous_picture);
    gfx_thumbnail_animate(&ozone->thumbnails.right,
             menu_driver_get_current_time());
