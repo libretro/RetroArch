@@ -3660,6 +3660,12 @@ static void pix16_rules_load(pix16_rules_t *rules, const char *leaf)
    pix16_rules_index(rules);
 }
 
+static void pix16_notify(const char *msg)
+{
+   runloop_msg_queue_push(msg, strlen(msg), 1, 240, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+}
+
 static void pix16_save_error(const char *file)
 {
    char msg[256];
@@ -5731,9 +5737,8 @@ static void pix16_mg_apply(pix16_t *pix, int action)
          break;
       case PIX16_MG_ICON:
          {
-            pix->mg_n = 0;
-            while (pix->mg_n < 64 && pix16_systems[pix->mg_n].playlist)
-               pix->mg_n++;
+            /* The final entry is the table sentinel. */
+            pix->mg_n = sizeof(pix16_systems) / sizeof(pix16_systems[0]) - 1;
             if (pix->mg_n)
             {
                pix->mg_pick      = true;
@@ -5769,7 +5774,15 @@ static void pix16_mg_pick_apply(pix16_t *pix, size_t row)
 
    if (pix->mg_icon && !pix->mg_icons && row == 0)
    {
-      pix->mg_icons = pix16_icon_scan();
+      struct string_list *icons = pix16_icon_scan();
+      /* Keep MORE selectable so a download can be retried in place. */
+      if (!icons || !icons->size)
+      {
+         pix16_notify(pix16_msg(icons ? MSG_PIX16_NO_ITEMS : MSG_MISSING_ASSETS));
+         string_list_free(icons);
+         return;
+      }
+      pix->mg_icons = icons;
       pix->mg_sel = 0;
       pix->mg_begin = 0;
       return;
@@ -9980,12 +9993,6 @@ static void pix16_wiz_open_downloader(pix16_t *pix)
          MENU_ENUM_LABEL_CORE_UPDATER_LIST_STR, 0, 0, 0,
          ACTION_OK_DL_CORE_UPDATER_LIST);
 #endif
-}
-
-static void pix16_notify(const char *msg)
-{
-   runloop_msg_queue_push(msg, strlen(msg), 1, 240, true, NULL,
-         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
 }
 
 /* Adds the system: scans the folder (or adds the one game), and

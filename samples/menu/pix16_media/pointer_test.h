@@ -497,6 +497,43 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
       CHECK("Back exits merge picker without merging", pix->mg_pick && pix16_test_tap_action(pix, MENU_ACTION_CANCEL)
             && !pix->mg_pick && pix->mg_open && pix->order_sel == 1);
       pix16_mg_apply(pix, PIX16_MG_ICON);
+      {
+         settings_t *cfg = config_get_ptr();
+         char saved[PATH_MAX_LENGTH], dir[PATH_MAX_LENGTH], file[PATH_MAX_LENGTH];
+         char *root = pix16_cfg_file("pix16-test-assets");
+         size_t popular = pix16_mg_pick_count(pix);
+         CHECK("empty assets fixture has a fresh path", root && !path_is_valid(root));
+         if (root && !path_is_valid(root))
+         {
+            strlcpy(saved, cfg->paths.directory_assets, sizeof(saved));
+            strlcpy(cfg->paths.directory_assets, root, sizeof(cfg->paths.directory_assets));
+            pix16_mg_input(pix, MENU_ACTION_OK);
+            CHECK("missing assets keep built-in icons", !pix->mg_icons && pix->mg_pick
+                  && pix16_mg_pick_count(pix) == popular);
+            fill_pathname_join_special(dir, root, "xmb/dot-art/png", sizeof(dir));
+            CHECK("empty assets directory created", path_mkdir(dir));
+            pix16_mg_input(pix, MENU_ACTION_OK);
+            CHECK("empty assets keep built-in icons", !pix->mg_icons && pix->mg_pick
+                  && pix16_mg_pick_count(pix) == popular);
+            menu_st->driver_ctx->wheel_scroll(pix, 1);
+            CHECK("empty assets still allow wheel navigation", pix->mg_sel == 1 && pix->order_sel == 1);
+            menu_st->driver_ctx->wheel_scroll(pix, -1);
+            fill_pathname_join_special(file, dir, "Maker - Retry.png", sizeof(file));
+            CHECK("icon retry fixture created", filestream_write_file(file, "x", 1));
+            pix16_mg_input(pix, MENU_ACTION_OK);
+            CHECK("icon retry finds newly installed asset", pix16_mg_pick_count(pix) == 1
+                  && string_is_equal(pix16_mg_pick_text(pix, 0), "Maker - Retry"));
+            strlcpy(cfg->paths.directory_assets, saved, sizeof(cfg->paths.directory_assets));
+            filestream_delete(file);
+            path_rmdir(dir);
+            fill_pathname_join_special(dir, root, "xmb/dot-art", sizeof(dir));
+            path_rmdir(dir);
+            fill_pathname_join_special(dir, root, "xmb", sizeof(dir));
+            path_rmdir(dir);
+            path_rmdir(root);
+         }
+         free(root);
+      }
       pix16_draw_order(pix, true);
       CHECK("Back exits icon picker without applying", pix->mg_pick && pix16_test_tap_action(pix, MENU_ACTION_CANCEL)
             && !pix->mg_pick && !pix->mg_icon && pix->mg_open);
