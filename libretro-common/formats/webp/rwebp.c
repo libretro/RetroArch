@@ -625,7 +625,7 @@ static void vlds_abort(vlds *s)
 #define VL_RING_BITS 20
 
 static int vlds_begin(vlds *s, vbr *br, int w, int h, int allow_meta,
-      size_t bytes8, int ring)
+      size_t bytes8, int ring, size_t storage_width)
 {
    uint32_t *pix = NULL;
    uint32_t *huff_img = NULL;
@@ -708,7 +708,7 @@ static int vlds_begin(vlds *s, vbr *br, int w, int h, int allow_meta,
    }
    else
    {
-      pix = (uint32_t*)malloc((size_t)w * h * sizeof(uint32_t));
+      pix = (uint32_t*)malloc(storage_width * h * sizeof(uint32_t));
       if (!pix) goto bfail;
    }
 
@@ -932,7 +932,7 @@ static uint32_t *vlds_finish(vlds *s)
 static uint32_t *vl_decode_stream(vbr *br, int w, int h, int allow_meta)
 {
    vlds s;
-   if (vlds_begin(&s, br, w, h, allow_meta, 0, 0) != 0)
+   if (vlds_begin(&s, br, w, h, allow_meta, 0, 0, w) != 0)
       return NULL;
    while (vlds_pixels(&s, w * h) > 0)
       ;
@@ -969,7 +969,6 @@ typedef struct vlbd
    int cw, ch;
    int xi;          /* current inverse transform (reverse order) */
    int xrow;        /* row cursor within the current transform */
-   uint32_t *xout;  /* CIDX expansion target */
    int swap_rb;     /* emit memory R,G,B,A words instead of ARGB */
    const image_cms_t *cms; /* final rows to sRGB, or NULL */
    int swrow;       /* final-buffer rows already swapped/converted */
@@ -1003,7 +1002,6 @@ static void vlbd_abort(vlbd *s)
       free(s->sprev[i]);
    for (i = 0; i < s->nxf; i++)
       free(s->xf[i].data);
-   free(s->xout);
    memset(s, 0, sizeof(*s));
 }
 
@@ -1030,6 +1028,7 @@ static int vlbd_begin(vlbd *s, vbr *br2, uint32_t width, uint32_t height,
       int tt = vbr_read(br2, 2);
       xf_t *x;
       if (nxf >= XF_MAX) goto xfail;
+      s->sw_out[nxf] = cw;
       x = &xf[nxf++];
       x->type = tt;
 
@@ -1089,7 +1088,7 @@ static int vlbd_begin(vlbd *s, vbr *br2, uint32_t width, uint32_t height,
          if (i == nxf && ncidx <= 1)
             bytes8 = (size_t)cw * ch;
       }
-      if (vlds_begin(&s->st, br2, cw, ch, 1, bytes8, ring) != 0)
+      if (vlds_begin(&s->st, br2, cw, ch, 1, bytes8, ring, ring ? (size_t)cw : width) != 0)
          goto xfail;
    }
    return 0;
@@ -1103,12 +1102,24 @@ xfail:
    return -1;
 }
 
-/* Apply up to nrows rows of the current inverse transform, advancing to
- * the next transform (reverse order) as each completes. Returns 1 while
- * transform work remains, 0 when all transforms are done, -1 on error.
- * Row-range slicing preserves the original top-to-bottom order, which
- * the predictor transform relies on. The loop bodies are the original
- * inverse-transform passes verbatim.
+/* Expand from the right so each packed word survives until its last
+ * index is read. The destination can start at or after the source. */
+static void vl_expand_palette(uint32_t *dst, const uint32_t *src,
+      int width, const xf_t *xf)
+{
+   int x, bits = xf->bits;
+   int per = 8 >> bits;
+   for (x = width - 1; x >= 0; x--)
+   {
+      int shift = (x & ((1 << bits) - 1)) * per;
+      int idx = (src[x >> bits] >> (8 + shift)) & ((1 << per) - 1);
+      dst[x] = xf->data[idx < xf->dw ? idx : 0];
+   }
+}
+
+/* Apply up to nrows rows of the current inverse transform. Predictors
+ * run top down. Packed palettes expand bottom up in the final buffer,
+ * so xrow counts completed rows from the bottom for that pass.
  *
  * When swap_rb is set, output rows are converted to memory R,G,B,A
  * order as they become final: rows completed by the LAST transform
@@ -1160,16 +1171,10 @@ static int vlbd_xform_rows(vlbd *s, int nrows)
          case XF_CIDX:
          {
             uint32_t *pal = x->data;
-            int nc = x->dw, bits = x->bits, rw = (int)width;
-            uint32_t *out;
-            int px2, py2;
-            if (bits == 0)
+            int nc = x->dw, rw = s->sw_out[s->xi];
+            int y;
+            if (!x->bits)
             {
-               /* One index per pixel, so the image is not packed: each
-                * index becomes its colour where it lies, no expansion
-                * buffer.  (Packed indices need one, rows being read
-                * top to bottom while the expansion would overwrite the
-                * packed rows below it.) */
                size_t j, j1 = (size_t)r1 * cw;
                for (j = (size_t)r0 * cw; j < j1; j++)
                {
@@ -1178,40 +1183,10 @@ static int vlbd_xform_rows(vlbd *s, int nrows)
                }
                break;
             }
-            if (!s->xout)
-            {
-               s->xout = (uint32_t*)malloc((size_t)rw * height * sizeof(uint32_t));
-               if (!s->xout) return -1;
-            }
-            out = s->xout;
-            for (py2 = r0; py2 < r1; py2++)
-            {
-               for (px2 = 0; px2 < rw; px2++)
-               {
-                  int idx;
-                  if (bits > 0)
-                  {
-                     int pi2 = px2 >> bits;
-                     int si  = px2 & ((1 << bits) - 1);
-                     uint32_t raw = (pi2 < cw) ? pix[py2 * cw + pi2] : 0;
-                     idx = ((int)((raw >> 8) & 0xFF) >> (si * (8 >> bits))) & ((1 << (8 >> bits)) - 1);
-                  }
-                  else
-                  {
-                     uint32_t raw = (px2 < cw) ? pix[py2 * cw + px2] : 0;
-                     idx = (raw >> 8) & 0xFF;
-                  }
-                  if (idx >= nc) idx = 0;
-                  out[py2 * rw + px2] = pal[idx];
-               }
-            }
-            if (r1 >= (int)height)
-            {
-               free(s->st.pix);
-               s->st.pix = s->xout;
-               s->xout = NULL;
+            for (y = (int)height - r0 - 1; y >= (int)height - r1; y--)
+               vl_expand_palette(pix + (size_t)y * rw, pix + (size_t)y * cw, rw, x);
+            if (r1 == (int)height)
                s->cw = rw;
-            }
             break;
          }
          case XF_SUBG:
@@ -1304,9 +1279,8 @@ static int vlbd_xform_rows(vlbd *s, int nrows)
     * final, so convert them while they are still cache-warm. A still
     * in-flight predictor pass will read its most recent row as the
     * prediction context of the next call, so that row is deferred one
-    * call (the completion case swaps through height regardless). The
-    * final buffer is xout while a last-transform CIDX expansion is in
-    * flight, and st.pix otherwise (including just-promoted xout). */
+    * call (the completion case swaps through height regardless). Packed
+    * palette slices finish at the bottom first. */
    if ((s->swap_rb || s->cms) && was_last)
    {
       int safe = r1;
@@ -1314,8 +1288,9 @@ static int vlbd_xform_rows(vlbd *s, int nrows)
          safe = r1 - 1;
       if (safe > s->swrow)
       {
-         uint32_t *fin = (s->xout ? s->xout : s->st.pix)
-                       + (size_t)s->swrow * width;
+         int first = (ptype == XF_CIDX && s->xf[0].bits)
+                   ? (int)height - safe : s->swrow;
+         uint32_t *fin = pix + (size_t)first * width;
          size_t    n   = (size_t)(safe - s->swrow) * width;
          if (s->swap_rb)
             vl_swap_px(fin, n);
@@ -1337,7 +1312,6 @@ static uint32_t *vlbd_finish(vlbd *s)
    vlds_abort(&s->st);
    for (i = 0; i < s->nxf; i++)
       free(s->xf[i].data);
-   free(s->xout);
    memset(s, 0, sizeof(*s));
    return pix;
 }
@@ -1424,20 +1398,7 @@ static uint32_t *vlbd_stream_row(vlbd *s, int y)
                }
             }
             else
-            {
-               /* Expand backwards: the packed index for pixel x is
-                * at or below x, so no unread index is overwritten. */
-               for (px2 = ow - 1; px2 >= 0; px2--)
-               {
-                  int pi2 = px2 >> bits;
-                  int si  = px2 & ((1 << bits) - 1);
-                  uint32_t raw = (pi2 < sw) ? row[pi2] : 0;
-                  int idx = ((int)((raw >> 8) & 0xFF) >> (si * (8 >> bits)))
-                     & ((1 << (8 >> bits)) - 1);
-                  if (idx >= nc) idx = 0;
-                  row[px2] = pal[idx];
-               }
-            }
+               vl_expand_palette(row, row, ow, x);
             break;
          }
          case XF_SUBG:

@@ -1072,6 +1072,17 @@ static const unsigned char ll_native[] = {
    0xff, 0x02, 0x00, 0x00,
 };
 
+/* 19x517, four colours. The packed rows span three inverse-transform
+ * slices, with a partial byte at each right edge. */
+static const unsigned char ll_pal_tall[] = {
+   0x52, 0x49, 0x46, 0x46, 0x38, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50,
+   0x56, 0x50, 0x38, 0x4c, 0x2c, 0x00, 0x00, 0x00, 0x2f, 0x12, 0x00, 0x81,
+   0x00, 0x1f, 0x30, 0x16, 0x23, 0x33, 0xc9, 0xf3, 0x1f, 0x2d, 0x22, 0x50,
+   0x08, 0xc9, 0x0a, 0x65, 0xd0, 0x57, 0xe1, 0x49, 0x24, 0x91, 0x5c, 0x8a,
+   0x91, 0xbc, 0x1c, 0x9a, 0x88, 0xfe, 0x2f, 0xc2, 0x12, 0xea, 0x34, 0xc9,
+   0x50, 0xfe, 0x80, 0x0d,
+};
+
 /* Lossless stills (cwebp -lossless): 17x9 with alpha and predictor
  * transforms (ll_pred), 17x9 in a 4-colour palette packed four indices
  * to a pixel (ll_pal4), and 1500x800 - past the 2^20 pixels the decode
@@ -1321,6 +1332,7 @@ static void lossless_rows(int argb)
       { ll_native, sizeof(ll_native), 17, 9 },
       { wrapped, sizeof(wrapped), 1501, 704 },
       { ll_pred, sizeof(ll_pred),   17,   9 },
+      { ll_pal_tall, sizeof(ll_pal_tall), 19, 517 },
       { ll_pal4, sizeof(ll_pal4),   17,   9 },
       { ll_ring, sizeof(ll_ring), 1500, 800 },
    };
@@ -1345,6 +1357,18 @@ static void lossless_rows(int argb)
          do rc = rwebp_process_image(ref, (void**)&img, 0, &w, &h, !argb);
          while (rc == IMAGE_PROCESS_NEXT);
          CHECK(rc == IMAGE_PROCESS_END && img && w == fx[i].w && h == fx[i].h);
+         if (fx[i].file == ll_pal_tall)
+         {
+            unsigned x, y;
+            for (y = 0; y < h; y++)
+               for (x = 0; x < w; x++)
+               {
+                  unsigned red = ((x + y) % 4) * 50;
+                  uint32_t expected = 0xff001600u | (argb
+                        ? (red << 16) | 201u : (201u << 16) | red);
+                  CHECK(img[y * w + x] == expected);
+               }
+         }
          memset(&seen, 0, sizeof(seen));
          seen.want = img;
          seen.w    = refuse ? 0 : fx[i].w;
