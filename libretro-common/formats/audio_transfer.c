@@ -1705,24 +1705,9 @@ static int audio_transfer_dts_read(struct audio_transfer_dts *a,
 #endif
 
 #ifdef HAVE_RAC3
-/* Drain pending samples before decoding the next block. With an identity
- * map the decoder output is already the pending block. Otherwise append
- * a separate destination so remapping cannot overwrite unread channels.
- * Only raw owns the allocation. */
-static float *audio_transfer_block_alloc(size_t frames, unsigned dec_channels,
-      unsigned channels, bool identity, float **pend)
-{
-   size_t offset = identity ? 0 : frames * dec_channels;
-   float *raw    = (float*)malloc((offset + frames * channels) * sizeof(float));
-   *pend         = raw ? raw + offset : NULL;
-   return raw;
-}
-#endif
-
-#ifdef HAVE_RAC3
 /* AC-3 or E-AC-3: a buffer of syncframes, walked with rac3_parse_frame_info and
- * decoded a frame at a time into a pending block of 1536 frames the
- * reads drain. The stream's channel count and rate are the first
+ * decoded directly when the caller can hold the native frame.
+ * The stream's channel count and rate are the first
  * frame's; a frame that disagrees ends the stream. The decoder's
  * overlap window means a seek decodes the frame before the target
  * and discards it, so the target frame comes out as it would in a
@@ -1752,13 +1737,12 @@ struct audio_transfer_ac3
     * place. Each output channel is up to two decoded ones at a gain. */
    int             map_a[6], map_b[6];
    float           map_g[6];
-   float          *raw;         /* 1536 * dec_channels, the decoder's */
+   float          *raw;         /* lazy native block for partial reads, remapping and seeks */
    unsigned        rate;
    uint64_t        total_frames;
-   uint64_t        frame_pos;   /* PCM frame at the head of pend, absolute */
-   float          *pend;        /* 1536 * channels floats */
-   size_t          pend_n;      /* frames in pend */
-   size_t          pend_off;    /* frames of pend already handed out */
+   uint64_t        frame_pos;   /* absolute PCM read position */
+   size_t          pend_n;      /* frames buffered in raw */
+   size_t          pend_off;    /* frames already returned or skipped */
    bool            ended;
    /* The map is the identity (mono, 2.0, 3.0, 5.1: the decoder's slot
     * order is already WAV's): frames decode straight to where they go */
@@ -1804,23 +1788,17 @@ static size_t audio_transfer_ac3_end(const struct audio_transfer_ac3 *a)
    return (a->avail && a->avail < a->buf_size) ? a->avail : a->buf_size;
 }
 
-/* Decodes the frame at pos into pend, advances pos. Returns 1 on a
- * frame, 0 at the end of the buffer (or the frontier), -1 on a bad
- * frame. */
-/* Decodes the frame at pos, in the mixer's channel shape, into @fdst
- * as floats or else @sdst as s16, and advances pos.  Returns 1 with
- * the frame count in @frames, 0 at the end of the buffer (or the
- * frontier), -1 on a bad frame. Identity maps write directly to
- * either destination. Other layouts apply mapping, gain and conversion
- * in one pass over the decoded channels. */
-static int audio_transfer_ac3_next_into(struct audio_transfer_ac3 *a,
-      float *fdst, int16_t *sdst, size_t *frames)
+/* Return 1 for a decoded frame, 0 at the frontier or end, -1 on error.
+ * A seek passes no destination. Otherwise report how many frames went
+ * straight to the caller, leaving any buffered frame in native order. */
+static int audio_transfer_ac3_next(struct audio_transfer_ac3 *a,
+      float *fdst, int16_t *sdst, size_t capacity, size_t *direct)
 {
    rac3_frame_info_t info;
    size_t end;
    int span = audio_transfer_ac3_span(a);
    size_t got;
-   float *dec;
+   bool buffered;
    enum rac3_status st;
    if (span != 1) return span;
    end = audio_transfer_ac3_end(a);
@@ -1838,20 +1816,52 @@ static int audio_transfer_ac3_next_into(struct audio_transfer_ac3 *a,
       return 0;
    if (info.channels != a->dec_channels || info.sample_rate != a->rate)
       return -1;
-   dec = a->identity ? fdst : a->raw;
-   if (dec)
-      got = rac3_decode_frame(a->dec, a->buf + a->pos, info.frame_bytes, dec, &info);
+   buffered = !a->identity || capacity < info.samples || (!fdst && !sdst);
+   if (buffered)
+   {
+      if (!a->raw)
+         a->raw = (float*)malloc(1536 * a->dec_channels * sizeof(*a->raw));
+      if (!a->raw)
+         return -1;
+      fdst = a->raw;
+   }
+   if (fdst)
+      got = rac3_decode_frame(a->dec, a->buf + a->pos, info.frame_bytes, fdst, &info);
    else
       got = rac3_decode_frame_s16(a->dec, a->buf + a->pos, info.frame_bytes, sdst, &info);
    if (!got)
       return -1;
-   if (!a->identity)
+   a->pos += info.frame_bytes;
+   if (buffered)
+   {
+      a->pend_n   = got;
+      a->pend_off = 0;
+   }
+   if (direct)
+      *direct = buffered ? 0 : got;
+   return 1;
+}
+
+static void audio_transfer_ac3_drain(const struct audio_transfer_ac3 *a,
+      float *fdst, int16_t *sdst, size_t take)
+{
+   const float *src = a->raw + a->pend_off * a->dec_channels;
+   if (a->identity)
+   {
+      size_t i, n = take * a->channels;
+      if (fdst)
+         memcpy(fdst, src, n * sizeof(float));
+      else
+         for (i = 0; i < n; i++)
+            sdst[i] = audio_transfer_unit_to_s16(src[i]);
+   }
+   else
    {
       size_t f;
       unsigned c;
-      for (f = 0; f < got; f++)
+      for (f = 0; f < take; f++)
       {
-         const float *in = a->raw + f * a->dec_channels;
+         const float *in = src + f * a->dec_channels;
          for (c = 0; c < a->channels; c++)
          {
             float v = in[a->map_a[c]];
@@ -1865,22 +1875,6 @@ static int audio_transfer_ac3_next_into(struct audio_transfer_ac3 *a,
          }
       }
    }
-   a->pos += info.frame_bytes;
-   *frames = got;
-   return 1;
-}
-
-/* Decodes the frame at pos into pend.  Same returns. */
-static int audio_transfer_ac3_next(struct audio_transfer_ac3 *a)
-{
-   size_t got = 0;
-   int    r   = audio_transfer_ac3_next_into(a, a->pend, NULL, &got);
-   if (r == 1)
-   {
-      a->pend_n   = got;
-      a->pend_off = 0;
-   }
-   return r;
 }
 
 /* The WAV-shaped channel set for an A/52 layout: the count the mixer
@@ -1973,7 +1967,8 @@ static bool audio_transfer_ac3_seek_to(struct audio_transfer_ac3 *a, uint64_t fr
       rac3_frame_info_t info;
       if (rac3_parse_frame_info(a->buf + prev_pos, a->buf_size - prev_pos, &info) != RAC3_OK)
          return false;
-      rac3_decode_frame(a->dec, a->buf + prev_pos, info.frame_bytes, a->raw, &info);
+      if (!rac3_decode_frame(a->dec, a->buf + prev_pos, info.frame_bytes, NULL, &info))
+         return false;
    }
    a->pos       = pos;
    a->pend_n    = 0;
@@ -1981,8 +1976,9 @@ static bool audio_transfer_ac3_seek_to(struct audio_transfer_ac3 *a, uint64_t fr
    a->frame_pos = at;
    a->ended     = false;
    /* the frames of the target's block before the target */
-   if (audio_transfer_ac3_next(a) == 1)
-      a->pend_off = (size_t)(frame - at);
+   if (audio_transfer_ac3_next(a, NULL, NULL, 0, NULL) != 1)
+      return false;
+   a->pend_off = (size_t)(frame - at);
    return true;
 }
 
@@ -1994,31 +1990,22 @@ static int audio_transfer_ac3_read(struct audio_transfer_ac3 *a,
       return AUDIO_PROCESS_ERROR;
    while (produced < frames)
    {
-      size_t take, i, n;
-      const float *src;
+      size_t take;
+      float *fdst   = out_f32 ? out_f32 + produced * a->channels : NULL;
+      int16_t *sdst = out_s16 ? out_s16 + produced * a->channels : NULL;
       if (a->pend_off >= a->pend_n)
       {
+         size_t direct = 0;
          int r;
          if (a->ended)
             break;
-         /* Room for a whole frame (an A/52 frame is at most 1536):
-          * decode it straight into the caller's buffer */
-         if (frames - produced >= 1536)
+         r = audio_transfer_ac3_next(a, fdst, sdst, frames - produced, &direct);
+         if (direct)
          {
-            size_t got = 0;
-            r = audio_transfer_ac3_next_into(a,
-                  out_f32 ? out_f32 + produced * a->channels : NULL,
-                  out_f32 ? NULL    : out_s16 + produced * a->channels,
-                  &got);
-            if (r == 1)
-            {
-               a->frame_pos += got;
-               produced     += got;
-               continue;
-            }
+            a->frame_pos += direct;
+            produced     += direct;
+            continue;
          }
-         else
-            r = audio_transfer_ac3_next(a);
          if (r < 0)
          {
             if (frames_out) *frames_out = produced;
@@ -2036,13 +2023,7 @@ static int audio_transfer_ac3_read(struct audio_transfer_ac3 *a,
       take = a->pend_n - a->pend_off;
       if (take > frames - produced)
          take = frames - produced;
-      src = a->pend + a->pend_off * a->channels;
-      n   = take * a->channels;
-      if (out_f32)
-         memcpy(out_f32 + produced * a->channels, src, n * sizeof(float));
-      else
-         for (i = 0; i < n; i++)
-            out_s16[produced * a->channels + i] = audio_transfer_unit_to_s16(src[i]);
+      audio_transfer_ac3_drain(a, fdst, sdst, take);
       a->pend_off  += take;
       a->frame_pos += take;
       produced     += take;
@@ -5875,18 +5856,9 @@ bool audio_transfer_start(void *data, enum audio_type_enum type)
          a->rate         = info.sample_rate;
          audio_transfer_ac3_map(a);
          a->total_frames = audio_transfer_ac3_count(a);
-         a->raw = audio_transfer_block_alloc(1536, a->dec_channels,
-               a->channels, a->identity, &a->pend);
          a->dec = rac3_decoder_new();
-         if (!a->raw || !a->dec)
-         {
-            free(a->raw);
-            a->raw  = NULL;
-            a->pend = NULL;
-            rac3_decoder_free(a->dec);
-            a->dec  = NULL;
+         if (!a->dec)
             return false;
-         }
          a->pos = 0;
          a->pend_n = a->pend_off = 0;
          a->frame_pos = 0;
@@ -8032,10 +8004,10 @@ int audio_transfer_seek_step(void *data, enum audio_type_enum type)
                if (rac3_parse_frame_info(a->buf + a->seek_previous,
                         audio_transfer_ac3_end(a) - a->seek_previous, &previous) != RAC3_OK
                      || !rac3_decode_frame(a->dec, a->buf + a->seek_previous,
-                        previous.frame_bytes, a->raw, &previous)) return -1;
+                        previous.frame_bytes, NULL, &previous)) return -1;
             }
             a->frame_pos = a->seek_at;
-            if (audio_transfer_ac3_next(a) != 1) return -1;
+            if (audio_transfer_ac3_next(a, NULL, NULL, 0, NULL) != 1) return -1;
             a->pend_off = (size_t)(a->seek_target - a->seek_at);
             a->seek_pending = false;
             return 1;

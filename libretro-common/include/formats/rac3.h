@@ -143,9 +143,9 @@ void            rac3_decoder_reset(rac3_decoder_t *d);
 /* Apply the stream's dynamic range control words (default on). */
 void rac3_decoder_set_drc(rac3_decoder_t *d, bool on);
 
-/* Decodes one frame. src must hold the whole frame. out must have
- * room for info->samples * info->channels floats. Returns the frames
- * (samples per channel) written, 0 on a frame the decoder refuses
+/* Decodes one frame. src must hold the whole frame. Pass NULL for out to
+ * update decoder history only, or provide info->samples * info->channels
+ * floats. Returns the frames (samples per channel) decoded, 0 on a frame the decoder refuses
  * (bad header, a CRC that does not hold, an unsupported E-AC-3 tool, a syntax
  * element the standard reserves), in which case info is still filled
  * where the header parsed. */

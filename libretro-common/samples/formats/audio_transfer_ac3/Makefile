@@ -35,6 +35,11 @@ OBJS := $(call sample_objs,$(SOURCES_C:.c=.o))
 
 all: $(TARGET)
 
+ifeq ($(shell uname -s),Linux)
+audio_transfer_ac3_test.o: CFLAGS += -DRAC3_TEST_ALLOCS
+$(TARGET): LDFLAGS += -Wl,--wrap=malloc
+endif
+
 audio_transfer_ac3_test.o: ../ac3/ecpl_fixture.h
 
 %.o: %.c

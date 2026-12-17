@@ -680,6 +680,12 @@ static void overlap_add(float *delay, const float *x, float *out,
       int16_t *out16, unsigned offset, unsigned stride)
 {
    unsigned n;
+   if (!out && !out16)
+   {
+      /* Seek preroll only needs the next block's overlap history. */
+      memcpy(delay, x + 256, 256 * sizeof(*delay));
+      return;
+   }
    for (n = 0; n < 256; n++)
    {
       float value = 2.0f * (x[n] + delay[n]);

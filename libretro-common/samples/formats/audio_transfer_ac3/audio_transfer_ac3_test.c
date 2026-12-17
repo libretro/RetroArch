@@ -16,6 +16,18 @@
 #include <formats/rac3.h>
 #include "../ac3/ecpl_fixture.h"
 
+#ifdef RAC3_TEST_ALLOCS
+static size_t pcm_bytes;
+static unsigned pcm_allocs;
+void *__real_malloc(size_t n);
+void *__wrap_malloc(size_t n)
+{
+   if (pcm_bytes && n == pcm_bytes)
+      pcm_allocs++;
+   return __real_malloc(n);
+}
+#endif
+
 static unsigned failures = 0;
 #define CHECK(cond, ...) do { if (!(cond)) { printf("      FAIL: "); printf(__VA_ARGS__); printf("\n"); failures++; } } while (0)
 
@@ -79,6 +91,22 @@ static void shape(const char *name, const char *lavfi, unsigned dec_channels, un
       }
       if (out_channels == 2 && lfe_in)
          CHECK(fabs(10 * log10(e[0] / ref_e[0])) < 0.5 && fabs(10 * log10(e[1] / ref_e[1])) < 0.5, "%s: the fronts are not at unity", name);
+   }
+   if (ch == out_channels && n)
+   {
+      float chunk[511 * 6];
+      size_t off = 0;
+      CHECK(audio_transfer_seek(ctx, AUDIO_TYPE_AC3, 1536), "%s: remap seek", name);
+      while (off < n)
+      {
+         size_t got = 0, take = n - off;
+         if (take > 511) take = 511;
+         audio_transfer_read_f32(ctx, AUDIO_TYPE_AC3, chunk, take, &got);
+         CHECK(got == take && !memcmp(chunk, out + off * ch, take * ch * sizeof(float)),
+               "%s: split remap at %zu", name, off);
+         if (!got) break;
+         off += got;
+      }
    }
    audio_transfer_free(ctx, AUDIO_TYPE_AC3);
    free(out); free(ref); free(ac3);
@@ -162,6 +190,10 @@ static void one(const char *name, const char *lavfi, unsigned channels)
       size_t count = 3072 * channels, got = 0, tail = 0;
       int16_t *dst = (int16_t*)malloc((count + 1) * sizeof(*dst));
       int16_t *ref16 = (int16_t*)malloc(count * sizeof(*ref16));
+#ifdef RAC3_TEST_ALLOCS
+      pcm_bytes = 1536 * channels * sizeof(float);
+      pcm_allocs = 0;
+#endif
       audio_transfer_set_buffer_ptr(direct, AUDIO_TYPE_AC3, ac3, ac3_len);
       audio_transfer_set_buffer_ptr(partial, AUDIO_TYPE_AC3, ac3, ac3_len);
       CHECK(audio_transfer_start(direct, AUDIO_TYPE_AC3)
@@ -169,6 +201,9 @@ static void one(const char *name, const char *lavfi, unsigned channels)
       dst[count] = 12345;
       audio_transfer_read_s16(direct, AUDIO_TYPE_AC3, dst, 3072, &got);
       CHECK(got == 3072 && dst[count] == 12345, "%s: S16 destination", name);
+#ifdef RAC3_TEST_ALLOCS
+      CHECK(!pcm_allocs, "%s: direct read allocated PCM", name);
+#endif
       while (tail < 3072)
       {
          size_t take = 3072 - tail;
@@ -177,6 +212,10 @@ static void one(const char *name, const char *lavfi, unsigned channels)
          if (!got) break;
          tail += got;
       }
+#ifdef RAC3_TEST_ALLOCS
+      pcm_bytes = 0;
+      CHECK(pcm_allocs == 1, "%s: expected one reusable PCM block, got %u", name, pcm_allocs);
+#endif
       CHECK(tail == 3072 && !memcmp(dst, ref16, count * sizeof(*dst)),
             "%s: full and partial S16 differ", name);
       audio_transfer_free(direct, AUDIO_TYPE_AC3);
