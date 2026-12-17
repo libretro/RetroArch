@@ -3880,6 +3880,11 @@ static void lane_exact_queries(void)
       goto done;
    }
    gfx_thumbnail_match_index_finalize(idx);
+   found = names[0];
+   CHECK(gfx_thumbnail_match_query_find(idx, q, 4, &found)
+         == GFX_THUMBNAIL_MATCH_NONE && !found
+         && q->state[0] == GTM_Q_UNPARSED && q->state[1] == GTM_Q_UNPARSED,
+         "missing artwork type leaves queries unparsed");
    CHECK(gfx_thumbnail_match_query_find(idx, q, 1, &found)
          == GFX_THUMBNAIL_MATCH_FOUND
          && gfx_thumbnail_match_query_is_exact(q, 0, found),

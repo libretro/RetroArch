@@ -2135,14 +2135,13 @@ enum gfx_thumbnail_match_status gfx_thumbnail_match_query_find(
    const struct gtm_want *w;
    const struct gtm_rec *hit          = NULL;
    enum gfx_thumbnail_match_status st = GFX_THUMBNAIL_MATCH_NONE;
-   bool usable;
    size_t i;
    if (out)
       *out = NULL;
-   if (!q)
+   /* Leave lazy queries untouched when no record can match. */
+   if (!q || !idx || !idx->finalized || !idx->count || !(idx->types & types))
       return st;
-   usable = idx && idx->finalized && idx->count;
-   w      = usable ? gtm_query_want(q) : NULL;
+   w = gtm_query_want(q);
    for (i = 0; i < q->count; i++)
    {
       const struct gtm_parse *p;
@@ -2155,7 +2154,7 @@ enum gfx_thumbnail_match_status gfx_thumbnail_match_query_find(
          continue;
       }
       st = GFX_THUMBNAIL_MATCH_NONE;
-      if (usable && (p = gtm_query_parse(q, i)))
+      if ((p = gtm_query_parse(q, i)))
          st = gtm_find_parsed(idx, p, q->queries[i], q->lens[i], types, w,
                &hit, NULL, NULL);
       q->last[i] = (uint8_t)st;
