@@ -8031,6 +8031,13 @@ int audio_transfer_seek_step(void *data, enum audio_type_enum type)
          fl->seek_pending = 0;
          return 1;
       }
+      /* As in playback, wait for fresh input before retrying a
+       * partial native frame. Consume a refill on this same step. */
+      if (fl->wall && fl->pos && !audio_transfer_flac_feed(fl))
+      {
+         if (fl->wall) return 0;
+         goto flac_failed;
+      }
       want = fl->seek_remaining > (size_t)-1
          ? (size_t)-1 : (size_t)fl->seek_remaining;
       rflac_set_out_discard(fl->handle, want);

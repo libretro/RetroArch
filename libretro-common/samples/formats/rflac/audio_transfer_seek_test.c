@@ -107,6 +107,22 @@ static int check(const char *path, int floating, int indexed)
       if (lap ? i <= 2 : i != 2) goto done;
    }
    if (!restarted) goto done;
+
+   /* Seek into a split first frame. Polling while stalled must leave
+    * the seek pending, and the first step after refill must finish it. */
+   if (!audio_transfer_seek(decoder, AUDIO_TYPE_FLAC, 0)
+         || !audio_transfer_info(decoder, AUDIO_TYPE_FLAC, &channels, &rate, &total)
+         || !audio_transfer_seek_begin_format(decoder, AUDIO_TYPE_FLAC, 100, !floating))
+      goto done;
+   for (i = 0; i < 8; i++)
+      if (audio_transfer_seek_step(decoder, AUDIO_TYPE_FLAC) != 0) goto done;
+   audio_transfer_set_avail(decoder, AUDIO_TYPE_FLAC, (size_t)size);
+   if (audio_transfer_seek_step(decoder, AUDIO_TYPE_FLAC) != 1) goto done;
+   if (floating)
+      audio_transfer_read_f32(decoder, AUDIO_TYPE_FLAC, output.f, 16, &got);
+   else
+      audio_transfer_read_s16(decoder, AUDIO_TYPE_FLAC, output.s, 16, &got);
+   if (got != 16 || memcmp(&output, reference + 100 * stride, 16 * stride)) goto done;
    failed = 0;
 done:
    if (file) fclose(file);
