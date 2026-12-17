@@ -1443,11 +1443,18 @@ bool gfx_thumbnail_match_index_add_types(gfx_thumbnail_match_index_t *idx,
    if (     !(r->name = gtm_pool_add(idx, name, len))
          || !(r->key  = gtm_pool_add(idx, p->key, p->key_len)))
       return false;
-   /* Both orders borrow immutable pool strings. Compare the full keys,
-    * including tags, and retain their independent title lengths. */
-   r->loose = p->loose_len == p->key_len
-         && !memcmp(p->loose, p->key, p->key_len)
-         ? r->key : gtm_pool_add(idx, p->loose, p->loose_len);
+   /* Dropping a leading article can leave a complete suffix, including
+    * the tags. Keep each order's title length relative to its own key. */
+   r->loose = NULL;
+   if (p->loose_len <= p->key_len)
+   {
+      size_t offset = p->key_len - p->loose_len;
+      if ((!offset || p->key[offset - 1] == ' ')
+            && !memcmp(p->loose, p->key + offset, p->loose_len))
+         r->loose = r->key + offset;
+   }
+   if (!r->loose)
+      r->loose = gtm_pool_add(idx, p->loose, p->loose_len);
    if (!r->loose)
       return false;
    /* A final identity tag often already ends the immutable key.

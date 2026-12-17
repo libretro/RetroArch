@@ -470,6 +470,7 @@ static void test_single(void)
       "Tetris.png", "Tetris (Japan).jpg", "Tetris (USA) (Tengen) (Unl).png",
       "Game (USA) (Zulu Soft).png", "Game (Zulu Soft) (USA).png",
       "Game (Zulu Soft) (Alpha Soft).png",
+      "The Fight (Japan).png", "The Big Fight (Europe).png",
       "Fight, The (Europe).png", "A_B.png", "readme.txt", ".png" };
    static const char *const labels[] = {
       "Tetris (USA)", "Tetris (Japan)", "The Fight", "A&B", "Other" };
@@ -487,13 +488,14 @@ static void test_single(void)
       {
          const struct gtm_rec *r = idx->recs;
          const struct gtm_parse *p = idx->parse;
-         bool shared = !strcmp(p->key, p->loose);
+         size_t offset = p->loose_len < p->key_len ? p->key_len - p->loose_len : 0;
+         bool shared = !strcmp(p->key + offset, p->loose);
          bool suffix = p->ident_len && p->ident_len <= p->key_len
                && !strcmp(r->key + (p->key_len - p->ident_len), gtm_identity_key(p));
          size_t used = strlen(names[i]) + 1 + p->key_len + 1
                + (shared ? 0 : p->loose_len + 1)
                + (p->ident_len && !suffix ? p->ident_len + 1 : 0);
-         if ((r->key == r->loose) != shared || idx->pool->used != used
+         if ((r->key + offset == r->loose) != shared || idx->pool->used != used
                || (suffix && r->ident != r->key + (p->key_len - p->ident_len))
                || strcmp(r->key, p->key) || strcmp(r->loose, p->loose)
                || strcmp(r->ident, gtm_identity_key(p)))
