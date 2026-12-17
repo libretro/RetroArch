@@ -226,9 +226,9 @@ const char *msg_hash_to_str(unsigned id) { (void)id; return ""; }
 /* Animation queue stubs live with the fade lifecycle test. */
 float gfx_display_rotate_z(void *a, void *b) { (void)a; (void)b; return 0.0f; }
 unsigned gfx_display_texture_filter(void) { return 0; }
-enum rarch_content_type path_is_media_type(const char *path)
+enum rarch_content_type path_is_media_type_ext(const char *path, const char *ext)
 {
-   return path && image_texture_get_type(path) == IMAGE_TYPE_WEBP
+   return path && image_texture_get_type_ext(ext) == IMAGE_TYPE_WEBP
          ? RARCH_CONTENT_IMAGE : RARCH_CONTENT_NONE;
 }
 void *playlist_get_cached(void) { return NULL; }

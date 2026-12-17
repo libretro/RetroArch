@@ -157,7 +157,11 @@ int gt_thumbnail_lookup_test(void)
    }
    {
       char image_name[NAME_MAX_LENGTH + 8];
-      if (image_texture_get_type("clip.") != IMAGE_TYPE_NONE
+      if (image_texture_get_type_ext(NULL) != IMAGE_TYPE_NONE
+            || image_texture_get_type_ext("") != IMAGE_TYPE_NONE
+            || image_texture_get_type_ext("WeBp") != IMAGE_TYPE_WEBP
+            || image_texture_get_type_ext(".webp") != IMAGE_TYPE_NONE
+            || image_texture_get_type("clip.") != IMAGE_TYPE_NONE
             || image_texture_get_type("clip.w") != IMAGE_TYPE_NONE
             || image_texture_get_type("clip.we") != IMAGE_TYPE_NONE
             || image_texture_get_type("clip.WeBp") != IMAGE_TYPE_WEBP

@@ -44,17 +44,14 @@
 
 enum image_type_enum image_texture_get_type(const char *path)
 {
-   const char *ext;
-   if (!path || !*path)
-      return IMAGE_TYPE_NONE;
+   const char *dot = path ? strrchr(path, '.') : NULL;
+   return dot ? image_texture_get_type_ext(dot + 1) : IMAGE_TYPE_NONE;
+}
 
-   /* Only three- and four-byte extensions are supported. Stop at
-    * the fifth byte even if the last dot was in a directory name. */
-   ext = strrchr(path, '.');
-   if (!ext || !ext[1] || !ext[2] || !ext[3])
-      return IMAGE_TYPE_NONE;
-   ext++;
-   if (ext[3] && ext[4])
+enum image_type_enum image_texture_get_type_ext(const char *ext)
+{
+   /* Only three- and four-byte extensions are supported. */
+   if (!ext || !ext[0] || !ext[1] || !ext[2] || (ext[3] && ext[4]))
       return IMAGE_TYPE_NONE;
 
    /* Compare with inline lowering — avoids copy + tolower pass */

@@ -296,13 +296,13 @@ int64_t path_get_size(const char *path)
       return -1;
    return (int64_t)st.st_size;
 }
-int path_is_media_type(const char *path)
+int path_is_media_type_ext(const char *path, const char *e)
 {
-   const char *e = strrchr(path ? path : "", '.');
+   (void)path;
    if (!e) return 0;
-   if (!strcasecmp(e, ".png") || !strcasecmp(e, ".jpg")
-    || !strcasecmp(e, ".jpeg") || !strcasecmp(e, ".bmp")
-    || !strcasecmp(e, ".tga") || !strcasecmp(e, ".webp"))
+   if (!strcasecmp(e, "png") || !strcasecmp(e, "jpg")
+    || !strcasecmp(e, "jpeg") || !strcasecmp(e, "bmp")
+    || !strcasecmp(e, "tga") || !strcasecmp(e, "webp"))
       return 3 /* RARCH_CONTENT_IMAGE */;
    return 0;
 }

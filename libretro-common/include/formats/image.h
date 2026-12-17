@@ -193,6 +193,9 @@ struct texture_compressed
 
 enum image_type_enum image_texture_get_type(const char *path);
 
+/* Borrow a NUL-terminated extension without its leading dot. */
+enum image_type_enum image_texture_get_type_ext(const char *ext);
+
 /* ---- The still loader ----------------------------------------------
  * One decoder for every still the frontend or a core takes from a
  * file: the bytes are the caller's, read whole or still arriving, and

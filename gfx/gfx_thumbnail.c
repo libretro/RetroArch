@@ -3471,6 +3471,7 @@ bool gfx_thumbnail_set_content_image(
       const char *img_dir, const char *img_name)
 {
    enum rarch_content_type media;
+   const char *ext;
    bool compressed_dir;
    size_t label_len;
 
@@ -3503,15 +3504,16 @@ bool gfx_thumbnail_set_content_image(
    /* Images, and WebM/MP4 files (whose video track the thumbnail
     * pipeline decodes like an animated WebP), can serve as their own
     * thumbnail */
-   media = path_is_media_type(img_name);
+   ext   = path_get_extension(img_name);
+   media = path_is_media_type_ext(img_name, ext);
    if (   media != RARCH_CONTENT_IMAGE
 #if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
        && media != RARCH_CONTENT_MUSIC
 #endif
-       && !gfx_thumbnail_is_video(image_texture_get_type(img_name))
+       && !gfx_thumbnail_is_video(image_texture_get_type_ext(ext))
 #ifdef HAVE_MENU_DVD
        && !(gfx_dvd_player_candidate(img_name)
-          && !string_is_equal_noncase(path_get_extension(img_name), "iso"))
+          && !string_is_equal_noncase(ext, "iso"))
 #endif
       )
       return false;
@@ -3831,7 +3833,9 @@ static const char *gfx_thumbnail_update_path_values(
        || memcmp(path_data->content_core_name, "imageviewer", sizeof("imageviewer")) == 0
        || string_is_equal(path_data->content_core_name, "musicplayer"))
    {
-      enum rarch_content_type media = path_is_media_type(path_data->content_path);
+      const char *ext = path_get_extension(path_data->content_path);
+      enum rarch_content_type media = path_is_media_type_ext(
+            path_data->content_path, ext);
       /* imageviewer content is identical for left and right thumbnails */
       if (media == RARCH_CONTENT_IMAGE || media == RARCH_CONTENT_MUSIC)
          strlcpy(thumbnail_path,
@@ -3852,7 +3856,7 @@ static const char *gfx_thumbnail_update_path_values(
        * Without reservation support the open degrades to a whole-file
        * read, so the length-based test is still the right one there.
        * This mirrors the admission in gfx_thumbnail_anim_open. */
-      else if (gfx_thumbnail_is_video(image_texture_get_type(path_data->content_path))
+      else if (gfx_thumbnail_is_video(image_texture_get_type_ext(ext))
                && (data_transfer_reserve_supported()
                      ? gfx_anim_preview_window_admit(0)
                      : gfx_anim_preview_admit(
