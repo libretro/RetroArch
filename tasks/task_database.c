@@ -291,7 +291,7 @@ typedef struct scan_member
    uint32_t hit_crc;   /* the record's crc */
    bool     hit;
    uint8_t  ext_state; /* enum scan_member_ext_state */
-   bool     in_fp;     /* nonempty file other than a CUE or GDI sheet */
+   bool     in_fp;     /* contributes to the set fingerprint */
    bool     hit_arc;   /* the record's rom_name names this archive */
    uint32_t ext_offset; /* from name, zero when the scan filter rejects it */
 } scan_member_t;
@@ -1548,6 +1548,7 @@ static scan_members_t *task_database_members_read(const char *path)
    size_t               used      = 0;
    size_t               names_cap = sizeof(m->first_name);
    size_t               fp_count  = 0;
+   uint32_t             prev_crc  = 0;
    bool                 first     = true;
    bool                 skip_fp   = false;
    bool                 ok        = w && m;
@@ -1693,9 +1694,18 @@ static scan_members_t *task_database_members_read(const char *path)
             && !(len >= 4 && name[len - 4] == '.'
                && (   string_is_equal_noncase(name + len - 3, "cue")
                    || string_is_equal_noncase(name + len - 3, "gdi")));
-      fp_count += m->list[m->count].in_fp;
       if (w->userdata.crc)
+      {
          m->has_crc = true;
+         /* Collapse runs before sizing the CRC array. The sorted pass
+          * still removes duplicates separated by other CRCs. */
+         if (m->list[m->count].in_fp)
+         {
+            m->list[m->count].in_fp = w->userdata.crc != prev_crc;
+            fp_count += m->list[m->count].in_fp;
+            prev_crc = w->userdata.crc;
+         }
+      }
       else if (w->userdata.size)
       {
          m->missing_crc = true;
