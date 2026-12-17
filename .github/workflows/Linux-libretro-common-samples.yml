@@ -204,6 +204,7 @@ jobs:
             # what the YAML writer writes reads back the same, over
             # tricky scalars and 3000 random documents
             ryaml_writer_test
+            ryaml_writer_limits_test
             rzip_chunk_size_test
             rzip_matches_buf_test
             rzip_codec_test

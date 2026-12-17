@@ -1,6 +1,7 @@
 include ../../sample_objdir.mk
 
 TARGET := ryaml_writer_test
+TARGET_TEST := ryaml_writer_limits_test
 
 LIBRETRO_COMM_DIR := ../../..
 
@@ -23,7 +24,7 @@ ifneq ($(SANITIZER),)
 endif
 
 
-all: $(TARGET)
+all: $(TARGET) $(TARGET_TEST)
 
 %.o: %.c
 	$(CC) -c -o $@ $< $(CFLAGS)
@@ -35,8 +36,15 @@ $(SAMPLE_OBJDIR)/%.o: $$(call sample_src,$$*).c
 $(TARGET): $(OBJS)
 	$(CC) -o $@ $^ $(LDFLAGS)
 
+$(TARGET_TEST): ryaml_writer_limits_test.c $(LIBRETRO_COMM_DIR)/formats/yaml/ryaml_writer.c
+	$(CC) $(CFLAGS) -o $@ $< $(LDFLAGS)
+
+check: all
+	./$(TARGET)
+	./$(TARGET_TEST)
+
 clean:
 	rm -rf $(SAMPLE_OBJDIR)
-	rm -f $(TARGET) $(OBJS)
+	rm -f $(TARGET) $(TARGET_TEST) $(OBJS)
 
-.PHONY: clean
+.PHONY: all check clean
