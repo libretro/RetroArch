@@ -312,9 +312,11 @@ bool menu_tiles_update(unsigned dims, bool blocked)
    const char *path;
    unsigned w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    unsigned i, unit, capacity, requests = 0;
+   unsigned old_rows = tiles.rows;
+   unsigned old_row = 0;
    uintptr_t previous_path = tiles.grid ? tiles_path : tiles_return_path;
    size_t start;
-   bool changed, restore;
+   bool changed, restore, resized;
    if (blocked || w < 160 || h < 120 || !menu_tiles_context(&list, &path))
    {
       if (tiles.available)
@@ -338,6 +340,10 @@ bool menu_tiles_update(unsigned dims, bool blocked)
    unit = MAX(32, MIN(w/(h >= w ? 8 : 6), h/13));
    changed = !tiles.grid || dims != tiles.dims || tiles_path != (uintptr_t)path
          || tiles.total != list->size;
+   resized = tiles.grid && dims != tiles.dims && tiles_path == (uintptr_t)path
+         && tiles.total == list->size && tiles.selected == st->selection_ptr;
+   if (resized)
+      old_row = (unsigned)((tiles.selected - tiles.start) / tiles.columns);
    /* List can enter or leave a folder while the grid is suspended. */
    if (tiles_path != (uintptr_t)path && !restore)
    {
@@ -391,6 +397,16 @@ bool menu_tiles_update(unsigned dims, bool blocked)
    tiles.total = list->size;
    tiles.selected = MIN(st->selection_ptr, list->size-1);
    capacity = tiles.rows * tiles.columns;
+   /* Keep the selection at the same relative height across reflow. */
+   if (resized)
+   {
+      size_t row = tiles.selected / tiles.columns;
+      unsigned offset = old_rows > 1
+            ? (old_row * (tiles.rows - 1) + (old_rows - 1) / 2) / (old_rows - 1)
+            : 0;
+      tiles_first_row = row > offset ? row - offset : 0;
+      restore = true;
+   }
    if ((changed && !restore) || tiles.selected / tiles.columns < tiles_first_row)
       tiles_first_row = tiles.selected / tiles.columns;
    else if (tiles.selected / tiles.columns >= tiles_first_row + tiles.rows)
