@@ -1260,6 +1260,23 @@ static void run_lend_loop(void)
    loop_teardown(&w);
 }
 
+static void run_render_packet_sizes(void)
+{
+   /* Four packets at 48 kHz reach one 1536-frame burst at 128 ms. */
+   check(wdmks_render_packet_bytes(127, 48000, 4, true) == 6096,
+         "below one burst the carrier packet follows latency");
+   check(wdmks_render_packet_bytes(128, 48000, 4, true) == 6144,
+         "one burst fits exactly at the latency boundary");
+   check(wdmks_render_packet_bytes(129, 48000, 4, true) == 6144,
+         "above the boundary the carrier packet holds one burst");
+   check(wdmks_render_packet_bytes(129, 48000, 4, false) == 6192,
+         "PCM packets can grow beyond one carrier burst");
+   check(wdmks_render_packet_bytes(0, 48000, 4, true) == 192,
+         "minimum carrier packet holds one millisecond");
+   check(wdmks_render_packet_bytes(9, 44100, 6, false) == 594,
+         "PCM packet ends on a whole frame at 44.1 kHz");
+}
+
 static void run_ac3_packets(void)
 {
    wdmks_t w;
@@ -1324,6 +1341,7 @@ int main(void)
    run_wide_register();
    run_capture_fold();
    run_packet_events();
+   run_render_packet_sizes();
    run_ac3_packets();
    run_capture_loop();
    run_held_ahead();

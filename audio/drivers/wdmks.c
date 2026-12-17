@@ -3630,6 +3630,29 @@ static void wdmks_free(void *data)
    free(w);
 }
 
+/* The latency setting is the whole queue, divided between the
+ * packets, and a packet is never below one millisecond - a device
+ * asked for packets smaller than it can turn round spends its time
+ * in completions rather than in audio. */
+static size_t wdmks_render_packet_bytes(unsigned latency, unsigned rate,
+      size_t frame_bytes, bool ac3)
+{
+   size_t total = (size_t)latency * rate / 1000 * frame_bytes;
+   size_t each  = total / WDMKS_PACKETS;
+   size_t floor_bytes = (size_t)(rate / 1000) * frame_bytes;
+
+   if (each < floor_bytes)
+      each = floor_bytes;
+   each -= each % frame_bytes;
+   if (!each)
+      each = frame_bytes;
+   /* Each AC-3 burst is submitted separately. A larger packet
+    * allocates and reports space the encoder can never fill. */
+   if (ac3 && each > IEC61937_AC3_BURST_BYTES)
+      each = IEC61937_AC3_BURST_BYTES;
+   return each;
+}
+
 static void *wdmks_init(const char *device, unsigned rate,
       unsigned latency, unsigned *new_rate)
 {
@@ -3853,26 +3876,8 @@ static void *wdmks_init(const char *device, unsigned rate,
    if (new_rate)
       *new_rate   = w->rate;
 
-   /* The latency setting is the whole queue, divided between the
-    * packets, and a packet is never below one millisecond - a device
-    * asked for packets smaller than it can turn round spends its time
-    * in completions rather than in audio. */
-   {
-      size_t total = (size_t)latency * w->rate / 1000 * w->frame_bytes;
-      size_t each  = total / WDMKS_PACKETS;
-      size_t floor_bytes = (size_t)(w->rate / 1000) * w->frame_bytes;
-
-      if (each < floor_bytes)
-         each = floor_bytes;
-      each -= each % w->frame_bytes;
-      if (!each)
-         each = w->frame_bytes;
-      /* Each AC-3 burst is submitted separately. A larger packet
-       * allocates and reports space the encoder can never fill. */
-      if (w->ac3 && each > IEC61937_AC3_BURST_BYTES)
-         each = IEC61937_AC3_BURST_BYTES;
-      w->packet_bytes = each;
-   }
+   w->packet_bytes = wdmks_render_packet_bytes(latency, w->rate,
+         w->frame_bytes, w->ac3 != NULL);
 
    if (w->stream.looped)
    {
