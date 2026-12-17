@@ -71,7 +71,9 @@ static void menu_tiles_publish(void)
    }
 }
 
-void menu_tiles_reset(void)
+/* List view and fullscreen media release previews temporarily. Keep
+ * ancestor positions until the browser itself is reset. */
+static void menu_tiles_release_page(void)
 {
    unsigned i;
    if (tiles_initialized)
@@ -83,8 +85,13 @@ void menu_tiles_reset(void)
    tiles_press = -1;
    tiles_path = 0;
    tiles_return_path = 0;
-   memset(tiles_history, 0, sizeof(tiles_history));
    menu_tiles_publish();
+}
+
+void menu_tiles_reset(void)
+{
+   memset(tiles_history, 0, sizeof(tiles_history));
+   menu_tiles_release_page();
 }
 
 static bool menu_tiles_context(file_list_t **out, const char **path)
@@ -314,7 +321,10 @@ bool menu_tiles_update(unsigned dims, bool blocked)
          /* Release preview textures during fullscreen playback, but keep
           * the first row for a return to the same directory and layout. */
          uintptr_t resume = blocked && tiles.grid ? tiles_path : 0;
-         menu_tiles_reset();
+         if (blocked)
+            menu_tiles_release_page();
+         else
+            menu_tiles_reset();
          tiles_return_path = resume;
       }
       if (!blocked)
@@ -357,7 +367,7 @@ bool menu_tiles_update(unsigned dims, bool blocked)
        * visibility checks below still follow a changed selection. */
       if (tiles_initialized)
       {
-         menu_tiles_reset();
+         menu_tiles_release_page();
          tiles.available = true;
       }
       if (!changed || restore)
