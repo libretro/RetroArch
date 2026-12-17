@@ -2316,6 +2316,24 @@ bool slang_preprocess_parse_parameters_cached(const char *shader_path,
          {
             bool ret = slang_preprocess_parse_parameters_meta(&meta, shader,
                   pass);
+            if (     pass + 1 == shader->passes
+                  && meta.rt_format != SLANG_FORMAT_UNKNOWN)
+            {
+               glslang_format format = meta.rt_format;
+               uint8_t flags = shader->pass[pass].fbo.flags;
+               if (flags & FBO_SCALE_FLAG_VALID)
+               {
+                  if (flags & FBO_SCALE_FLAG_SRGB_FBO)
+                     format = SLANG_FORMAT_R8G8B8A8_SRGB;
+                  else if (flags & FBO_SCALE_FLAG_FP_FBO)
+                     format = SLANG_FORMAT_R16G16B16A16_SFLOAT;
+                  else if (flags & FBO_SCALE_FLAG_RGB10_FBO)
+                     format = SLANG_FORMAT_A2B10G10R10_UNORM_PACK32;
+               }
+               shader->slang_final_hdr =
+                     format == SLANG_FORMAT_A2B10G10R10_UNORM_PACK32
+                  || format == SLANG_FORMAT_R16G16B16A16_SFLOAT;
+            }
             free(meta.parameters);
             shader_line_buf_free(&lines);
             return ret;

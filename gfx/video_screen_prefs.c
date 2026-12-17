@@ -346,6 +346,24 @@ static void video_screen_prefs_inset(const video_screen_values_t *resolved,
       map->opacity[s] = 1;
 }
 
+unsigned video_screen_prefs_upright_out(const video_views_map_t *map,
+      const video_views_screens_t *screens, unsigned caps, bool turned)
+{
+   unsigned s;
+   unsigned out;
+   if (!turned || (caps & VIDEO_VIEWS_CAP_UPRIGHT))
+      return 0;
+   out = map->upright & ~map->layer;
+   if (screens && (map->upright & map->layer))
+      for (s = 0; s < screens->count; s++)
+         if (     ((map->upright & map->layer) & (1u << s))
+               && screens->screens[s].base < map->num_screens
+               && !((map->image | map->upright)
+                  & (1u << screens->screens[s].base)))
+            out |= 1u << s;
+   return out;
+}
+
 void video_screen_prefs_arrange(const video_screen_values_t *resolved,
       const unsigned *defaults, const video_views_screens_t *screens,
       bool images, bool turned, video_views_map_t *map)
@@ -355,13 +373,11 @@ void video_screen_prefs_arrange(const video_screen_values_t *resolved,
    unsigned user        = 0;   /* the user's insets */
    unsigned over        = 0;   /* the core's insets */
    unsigned caps        = map->stack.caps;
-   unsigned upright_out = turned && !(caps & VIDEO_VIEWS_CAP_UPRIGHT)
-      ? map->upright : 0;
-   unsigned out         = map->rules_out;
+   unsigned out         = map->rules_out
+      | video_screen_prefs_upright_out(map, screens, caps, turned);
    unsigned count       = screens ? screens->count : 0;
    unsigned num_screens = map->num_screens;
 
-   out |= upright_out & ~map->layer;
    map->blank    = 0;
    map->base     = 0;
    map->anchor   = 0;
@@ -390,12 +406,7 @@ void video_screen_prefs_arrange(const video_screen_values_t *resolved,
          continue;
       }
       if (map->layer & bit)
-      {
-         if (     (upright_out & bit) && core && core->base < num_screens
-               && !((map->image | map->upright) & (1u << core->base)))
-            out |= bit;
          continue;
-      }
       if (core && core->state == RETRO_VIDEO_SCREEN_STATE_ABSENT)
          out |= bit;
       b = video_screen_prefs_over_base(resolved[s].display);

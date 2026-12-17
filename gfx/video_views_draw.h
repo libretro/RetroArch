@@ -52,6 +52,13 @@
  *                                   @chain's final pass over @dst, cut to
  *                                   @cut; @again for a view placed a
  *                                   second time, which swaps no feedback
+ *   VV_COMPOSE(drv, ctx, p, dst, cut, chain, nearest, again)
+ *                                   one stack member. A layer applies its
+ *                                   blend after its preset. NULL chain:
+ *                                   direct source or BLANK. CUT on @p is
+ *                                   in turned source space. Image sampling
+ *                                   uses the map's landed image_argb.
+ *                                   Restore blend state before returning.
  *   VV_ALPHA(drv, ctx, alpha)       the draws that follow at @alpha,
  *                                   1-255, 255 solid. Undefined: solid.
  *   VV_FILL(drv, ctx, cut, alpha)   @cut filled black at @alpha, for a
@@ -263,6 +270,10 @@ static bool VV_FN(pick_chains)(VV_DRV *drv, video_views_chains_t *set,
          if (!set->preset[i])
             return false;
          chains[i] = (VV_CHAIN*)set->preset[i];
+#ifdef VV_COMPOSE
+         if (nearest && (map->layer & (1u << map->views[i].screen)))
+            picks->nearest |= bit;
+#endif
          VV_SYNC_PARAMS(drv, chains[i]);
          continue;
       }
@@ -310,6 +321,9 @@ static void VV_FN(draw_placements)(VV_DRV *drv, const VV_DRAW *ctx,
 {
    unsigned i;
    bool drawn[RETRO_VIDEO_VIEWS_MAX];
+#if defined(VV_COMPOSE) && defined(VV_IMAGE)
+   unsigned images_drawn = 0;
+#endif
 #ifdef VV_ALPHA
    unsigned alpha = 255;
 #endif
@@ -328,6 +342,13 @@ static void VV_FN(draw_placements)(VV_DRV *drv, const VV_DRAW *ctx,
       video_views_rect_t dst, cut;
       const video_views_placement_t *p = &layout->placements[i];
       bool image = (p->flags & VIDEO_VIEWS_PLACEMENT_IMAGE) != 0;
+#ifdef VV_COMPOSE
+      bool layer = (p->flags & VIDEO_VIEWS_PLACEMENT_LAYER) != 0;
+      bool blank = (p->flags & VIDEO_VIEWS_PLACEMENT_BLANK) != 0;
+      bool compose = layer || (p->flags & VIDEO_VIEWS_PLACEMENT_STACK_ROOT)
+         || (!(p->flags & VIDEO_VIEWS_PLACEMENT_INSET)
+            && VIDEO_VIEWS_PLACEMENT_TURN(p->flags));
+#endif
 #ifdef VV_IMAGE
       const video_views_map_t *image_map = image
             ? VV_IMAGE_MAP(drv, ctx) : NULL;
@@ -340,14 +361,26 @@ static void VV_FN(draw_placements)(VV_DRV *drv, const VV_DRAW *ctx,
       bool fill = false;
 #endif
 #ifndef VV_IMAGE
-      if (image)
+      if (image
+#ifdef VV_COMPOSE
+            && !(layer && blank)
+#endif
+         )
+         continue;
+#endif
+#ifndef VV_COMPOSE
+      if (p->flags & VIDEO_VIEWS_PLACEMENT_LAYER)
          continue;
 #endif
 #ifdef VV_FILL_AT
       fill = fill && VV_FILL_AT(drv, ctx, i);
 #endif
       if (     (!all_areas && p->area != 0)
-            || (!fill && (   (p->flags & VIDEO_VIEWS_PLACEMENT_BLANK)
+            || (!fill
+#ifdef VV_COMPOSE
+                  && !(layer && blank)
+#endif
+                  && (   (p->flags & VIDEO_VIEWS_PLACEMENT_BLANK)
 #ifdef VV_IMAGE
                           || (image && !image_map->image_tex[p->view])
 #endif
@@ -367,16 +400,57 @@ static void VV_FN(draw_placements)(VV_DRV *drv, const VV_DRAW *ctx,
       }
 #endif
 #ifdef VV_ALPHA
-      if (VIDEO_VIEWS_PLACEMENT_ALPHA(p->flags) != alpha)
       {
-         alpha = VIDEO_VIEWS_PLACEMENT_ALPHA(p->flags);
-         VV_ALPHA(drv, ctx, alpha);
+         unsigned next_alpha = VIDEO_VIEWS_PLACEMENT_ALPHA(p->flags);
+#ifdef VV_COMPOSE
+         if (layer)
+            next_alpha = 255;
+#endif
+         if (next_alpha != alpha)
+         {
+            alpha = next_alpha;
+            VV_ALPHA(drv, ctx, alpha);
+         }
       }
 #endif
 #ifdef VV_FILL
       if (fill)
       {
          VV_FILL(drv, ctx, &cut, VIDEO_VIEWS_PLACEMENT_ALPHA(p->flags));
+         continue;
+      }
+#endif
+#ifdef VV_COMPOSE
+      if (compose)
+      {
+         unsigned bit    = 1u << p->view;
+         VV_CHAIN *chain = NULL;
+         bool nearest    = false;
+         bool again      = false;
+         if (!blank)
+         {
+#ifdef VV_IMAGE
+            if (image)
+            {
+               chain = (VV_CHAIN*)picks->image[p->view];
+               nearest = (image_map->nearest & bit) != 0;
+               again = (images_drawn & bit) != 0;
+               if (chain)
+                  images_drawn |= bit;
+            }
+            else
+#endif
+            {
+               nearest = (picks->nearest & bit) != 0;
+               if (!(direct & bit))
+               {
+                  chain = chains[p->view];
+                  again = drawn[p->view];
+                  drawn[p->view] = true;
+               }
+            }
+         }
+         VV_COMPOSE(drv, ctx, p, &dst, &cut, chain, nearest, again);
          continue;
       }
 #endif
@@ -1400,6 +1474,7 @@ static bool VV_FN(image_build)(VV_DRV *drv, video_views_own_t *own,
 #undef VV_DRAW
 #undef VV_DIRECT
 #undef VV_PASS
+#undef VV_COMPOSE
 #undef VV_ALPHA
 #undef VV_FILL
 #undef VV_VIEW_AT

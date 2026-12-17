@@ -514,6 +514,53 @@ void video_views_stack_resolve(video_views_map_t *map,
    map->left_out |= (layers & ~stack->bounds) | layer_absent;
 }
 
+void video_views_stack_restrict(video_views_map_t *map,
+      unsigned caps, bool turned)
+{
+   unsigned i, s, count = 0, supported = 0;
+   video_views_stack_t *stack = &map->stack;
+   unsigned upright = turned && !(caps & VIDEO_VIEWS_CAP_UPRIGHT)
+      ? map->upright : 0;
+   stack->caps   = caps;
+   stack->bounds = 0;
+   map->left_out |= upright & ~map->layer;
+   for (i = 0; i < stack->count; i++)
+   {
+      const video_views_layer_t *layer;
+      unsigned bit, root;
+      s     = stack->order[i];
+      bit   = 1u << s;
+      layer = &stack->layers[s];
+      root  = 1u << layer->root;
+      if (     (map->left_out & root)
+            || layer->blend > RETRO_VIDEO_SCREEN_BLEND_NONE
+            || !(caps & (RETRO_VIDEO_VIEWS_STATUS_BLEND_ALPHA << layer->blend))
+            || ((upright & bit) && !((map->upright | map->image) & root)))
+         continue;
+      supported |= bit;
+   }
+   map->left_out |= map->layer & ~supported;
+   for (i = 0; i < stack->count; i++)
+   {
+      s = stack->order[i];
+      if (     (supported & (1u << s))
+            && video_views_stack_base(map, NULL, stack->layers[s].root,
+                  map->left_out) != RETRO_VIDEO_VIEWS_MAX)
+      {
+         stack->bounds |= 1u << s;
+         stack->order[count++] = (uint8_t)s;
+      }
+   }
+   stack->count = (uint8_t)count;
+   map->left_out |= map->layer & ~stack->bounds;
+   for (s = 0; s < map->num_screens; s++)
+      if (     (map->over & (1u << s))
+            && video_views_stack_base(map, NULL, s, map->left_out)
+                  == RETRO_VIDEO_VIEWS_MAX)
+         map->left_out |= 1u << s;
+   map->blank &= ~map->left_out;
+}
+
 void video_views_names_publish(video_views_names_box_t *box,
       const video_views_names_t *names)
 {
@@ -1586,7 +1633,9 @@ static void video_views_measure_stack(const video_views_layout_params_t *p,
       stack->aspect = video_views_aspect(&map->views[video_views_find(map, s,
             RETRO_VIDEO_VIEW_EYE_NONE)]);
    if (!video_views_measure_bounds(map, s, stack->aspect, stack->core_turn,
-            &stack->bounds))
+            &stack->bounds)
+         && !(p->core_rotation && (map->upright & bit)
+            && (map->stack.caps & VIDEO_VIEWS_CAP_UPRIGHT)))
       return;
    turn = (stack->core_turn + user_turn) & 3u;
    video_views_turn_rect(&stack->bounds, user_turn);
@@ -1655,12 +1704,11 @@ static bool video_views_place_member(const video_views_frect_t *r,
 }
 
 static bool video_views_emit_member(const video_views_map_t *map,
-      unsigned s, unsigned turn, const video_views_frect_t *r,
+      unsigned s, unsigned flags, const video_views_frect_t *r,
       video_views_stack_eye_t *eye, video_views_layout_t *out)
 {
    video_views_placement_t *pl;
    unsigned bit   = 1u << s;
-   unsigned flags = VIDEO_VIEWS_PLACEMENT_TURN_BITS(turn);
    int view;
    if (out->num_placements >= VIDEO_VIEWS_MAX_PLACEMENTS)
       return false;
@@ -1708,7 +1756,8 @@ static void video_views_emit_stack(const video_views_layout_params_t *p,
    if (!(stack->w > 0.0))
    {
       video_views_emit_member(map, root,
-            (map->image & (1u << root)) ? 0 : p->rotation,
+            (map->image & (1u << root)) ? 0
+               : VIDEO_VIEWS_PLACEMENT_TURN_BITS(p->rotation),
             fit, eye, out);
       return;
    }
@@ -1716,7 +1765,8 @@ static void video_views_emit_stack(const video_views_layout_params_t *p,
    base.h = fit->h / stack->bounds.h;
    base.x = fit->x - stack->bounds.x * base.w;
    base.y = fit->y - stack->bounds.y * base.h;
-   if (!video_views_emit_member(map, root, stack->core_turn + user_turn,
+   if (!video_views_emit_member(map, root, VIDEO_VIEWS_PLACEMENT_STACK_ROOT
+            | VIDEO_VIEWS_PLACEMENT_TURN_BITS(stack->core_turn + user_turn),
             &base, eye, out))
       return;
    for (i = 0; i < map->stack.count; i++)
@@ -1734,7 +1784,8 @@ static void video_views_emit_stack(const video_views_layout_params_t *p,
       r.w *= base.w;
       r.h *= base.h;
       turn = user_turn + ((map->upright & bit) ? 0 : stack->core_turn);
-      video_views_emit_member(map, s, turn, &r, eye, out);
+      video_views_emit_member(map, s, VIDEO_VIEWS_PLACEMENT_TURN_BITS(turn),
+            &r, eye, out);
    }
 }
 
@@ -1937,7 +1988,10 @@ void video_views_layout(const video_views_layout_params_t *p,
       }
    if (!count)
       return;
-   for (i = 0; i < map->stack.count; i++)
+   if (     p->core_rotation && (map->stack.caps & VIDEO_VIEWS_CAP_UPRIGHT)
+         && (map->upright & video_views_with_insets(map, roots)))
+      stacks = true;
+   for (i = 0; !stacks && i < map->stack.count; i++)
    {
       s = video_views_stack_base(map, NULL,
             map->stack.layers[map->stack.order[i]].root, map->left_out);

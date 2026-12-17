@@ -3020,7 +3020,7 @@ typedef struct fake_ctx
 static const fake_ctx_t fake_ctx = { 42 };
 static int bad_ctx;
 
-#define MAX_DRAWS 16
+#define MAX_DRAWS 32
 static struct
 {
    char kind;             /* D direct, P pass, A alpha, F fill, I image */
@@ -3030,8 +3030,12 @@ static struct
    int again;
    int nearest;
    unsigned alpha;
+   unsigned flags;
+   bool argb;
+   float src_x;
 } draws[MAX_DRAWS];
 static int num_draws;
+static unsigned fake_draw_alpha = 255;
 /* Presets' first, then stock */
 static fake_chain_t chain_objs[RETRO_VIDEO_VIEWS_MAX * 2];
 
@@ -3070,6 +3074,7 @@ static void fake_direct(fake_drv_t *d, const fake_ctx_t *x, unsigned view,
    draws[num_draws].cut   = *cut;
    draws[num_draws].again = 0;
    draws[num_draws].nearest = nearest ? 1 : 0;
+   draws[num_draws].alpha = fake_draw_alpha;
    num_draws++;
 }
 
@@ -3093,6 +3098,7 @@ static void fake_pass(fake_drv_t *d, const fake_ctx_t *x, fake_chain_t *c,
 
 static void fake_alpha(fake_drv_t *d, const fake_ctx_t *x, unsigned alpha)
 {
+   fake_draw_alpha = alpha;
    (void)d;
    if (x != &fake_ctx)
       bad_ctx++;
@@ -3141,6 +3147,34 @@ static void fake_image(fake_drv_t *d, const fake_ctx_t *x, unsigned screen,
    draws[num_draws].dst     = *dst;
    draws[num_draws].cut     = *cut;
    draws[num_draws].nearest = nearest ? 1 : 0;
+   num_draws++;
+}
+
+static void fake_views_compose(fake_drv_t *d, const fake_ctx_t *x,
+      const video_views_placement_t *p, const video_views_rect_t *dst,
+      const video_views_rect_t *cut, fake_chain_t *chain, bool nearest,
+      bool again)
+{
+   bool layer = (p->flags & VIDEO_VIEWS_PLACEMENT_LAYER) != 0;
+   bool image = (p->flags & VIDEO_VIEWS_PLACEMENT_IMAGE) != 0;
+   if (layer && chain)
+      fake_pass(d, x, chain, dst, cut, again);
+   if (num_draws >= MAX_DRAWS)
+      return;
+   draws[num_draws].kind    = !layer ? 'R'
+      : (p->flags & VIDEO_VIEWS_PLACEMENT_BLANK) ? 'K' : 'B';
+   draws[num_draws].view    = (int)p->view;
+   draws[num_draws].flags   = p->flags;
+   draws[num_draws].chain   = chain;
+   draws[num_draws].dst     = *dst;
+   draws[num_draws].cut     = *cut;
+   draws[num_draws].nearest = nearest;
+   draws[num_draws].again   = again;
+   draws[num_draws].alpha   = fake_draw_alpha;
+   draws[num_draws].src_x   = (p->flags & VIDEO_VIEWS_PLACEMENT_CUT)
+      ? p->src.x : 0.0f;
+   draws[num_draws].argb    = image && !(p->flags & VIDEO_VIEWS_PLACEMENT_BLANK)
+      && (x == &fake_ctx) && (fake_map->image_argb & (1u << p->view));
    num_draws++;
 }
 
@@ -3267,6 +3301,7 @@ static fake_chain_t *fake_image_create(fake_drv_t *d, unsigned screen,
 #define VV_DRAW                         fake_ctx_t
 #define VV_DIRECT(drv, x, v, dst, cut, n) fake_direct(drv, x, v, dst, cut, n)
 #define VV_PASS(drv, x, c, dst, cut, a) fake_pass(drv, x, c, dst, cut, a)
+#define VV_COMPOSE                     fake_views_compose
 #define VV_ALPHA(drv, x, a)             fake_alpha(drv, x, a)
 #define VV_FILL(drv, x, cut, a)         fake_fill(drv, x, cut, a)
 #define VV_IMAGE_MAP(drv, x)            fake_image_map(drv, x)
@@ -3288,6 +3323,9 @@ static fake_chain_t *fake_image_create(fake_drv_t *d, unsigned screen,
 #define VV_ROWS_UP
 static void fake_own_held(fake_drv_t *d, video_views_own_tally_t *tally);
 #include "gfx/video_views_draw.h"
+#ifdef VV_COMPOSE
+#error VV_COMPOSE must not leak into the other instances
+#endif
 
 static void fake_own_held(fake_drv_t *d, video_views_own_tally_t *tally)
 {
@@ -8062,6 +8100,109 @@ static void test_draw_placements_image(void)
    CHECK(!bad_ctx);
 }
 
+static void test_stack_draw(void)
+{
+   video_views_map_t map;
+   video_views_layout_t layout;
+   video_views_chains_t set;
+   video_views_picks_t picks;
+   video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
+   fake_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
+   fake_drv_t d;
+   unsigned eye, i;
+   unsigned dims = VIDEO_SCALE_PACK(80, 40);
+
+   memset(&map, 0, sizeof(map));
+   memset(&layout, 0, sizeof(layout));
+   memset(&set, 0, sizeof(set));
+   memset(&d, 0, sizeof(d));
+   map.num_views      = set.count = 4;
+   map.num_screens    = 6;
+   map.views[1].screen = 1;
+   map.views[2].screen = 4;
+   map.views[3].screen = 5;
+   map.layer          = 0xe;
+   map.image          = 0xc;
+   map.image_tex[2]   = 71;
+   map.stack.argb     = 0x8;
+   map.image_argb     = 0x4;
+   map.nearest        = 0x6;
+   map.own            = 0x2;
+   map.unshaded       = 0x4;
+   map.own_gen[0]     = set.own_gen[1] = 7;
+   set.own[1]        = &t_own_objs[1];
+   set.own_nearest   = 0x2;
+   for (i = 0; i < map.num_views; i++)
+      set.preset[i] = &chain_objs[i];
+   layout.num_areas      = 2;
+   layout.canvas_dims    = dims;
+   layout.num_placements = 12;
+   for (eye = 0; eye < 2; eye++)
+   {
+      video_views_placement_t *p = &layout.placements[eye * 6];
+      layout.areas[eye].pos  = VIDEO_POS_PACK(eye * 40, 0);
+      layout.areas[eye].dims = VIDEO_SCALE_PACK(40, 40);
+      for (i = 0; i < 6; i++)
+      {
+         p[i].area = eye;
+         p[i].dst  = layout.areas[eye];
+      }
+      p[0].flags = VIDEO_VIEWS_PLACEMENT_STACK_ROOT
+         | VIDEO_VIEWS_PLACEMENT_TURN_BITS(1 - eye);
+      p[1].view  = 1;
+      p[1].flags = VIDEO_VIEWS_PLACEMENT_LAYER
+         | VIDEO_VIEWS_PLACEMENT_BLEND_BITS(RETRO_VIDEO_SCREEN_BLEND_ADD)
+         | VIDEO_VIEWS_PLACEMENT_ALPHA_BITS(71) | VIDEO_VIEWS_PLACEMENT_CUT;
+      p[1].src.x = 0.25f;
+      p[1].src.width = 0.75f;
+      p[1].src.height = 1.0f;
+      p[1].dst.pos = VIDEO_POS_PACK(eye * 40, -4);
+      p[2].view  = 2;
+      p[2].flags = VIDEO_VIEWS_PLACEMENT_LAYER | VIDEO_VIEWS_PLACEMENT_IMAGE;
+      p[3].view  = 3;
+      p[3].flags = p[2].flags | VIDEO_VIEWS_PLACEMENT_BLANK;
+      p[4].view  = 2;
+      p[4].flags = VIDEO_VIEWS_PLACEMENT_INSET
+         | VIDEO_VIEWS_PLACEMENT_ALPHA_BITS(93);
+      p[5].view  = 3;
+   }
+   fake_map = &map;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &layout, false, true,
+            dims, chains, rects, &picks));
+   CHECK(chains[1] == &t_own_objs[1] && !picks.image[2]);
+   num_draws = 0;
+   fake_vv_draw_placements(&d, &fake_ctx, &layout, chains, true, dims,
+         &picks, 0xcu, false);
+   CHECK(t_calls_are("RPBBKADADRPBBKADAD"));
+   if (num_draws == 18)
+      for (eye = 0; eye < 2; eye++)
+      {
+         unsigned step = eye * 9;
+         CHECK(draws[step].chain == &chain_objs[0]
+               && draws[step].again == (int)eye
+               && VIDEO_VIEWS_PLACEMENT_TURN(draws[step].flags) == 1 - eye);
+         CHECK(draws[step + 1].chain == &t_own_objs[1]
+               && draws[step + 1].again == (int)eye);
+         CHECK(draws[step + 2].nearest && draws[step + 2].alpha == 255
+               && draws[step + 2].src_x == 0.25f
+               && VIDEO_VIEWS_PLACEMENT_ALPHA(draws[step + 2].flags) == 71
+               && VIDEO_VIEWS_PLACEMENT_BLEND(draws[step + 2].flags)
+                  == RETRO_VIDEO_SCREEN_BLEND_ADD
+               && rect_is(&draws[step + 2].cut, eye * 40, 0, 40, 36));
+         CHECK(!draws[step + 3].chain && draws[step + 3].argb
+               && draws[step + 3].nearest);
+         CHECK(!draws[step + 4].chain && !draws[step + 4].argb);
+         CHECK(draws[step + 6].alpha == 93 && draws[step + 8].alpha == 255);
+      }
+   map.image_argb = 0;
+   map.stack.argb = 0x4;
+   num_draws = 0;
+   fake_vv_draw_placements(&d, &fake_ctx, &layout, chains, false, dims,
+         &picks, 0xcu, false);
+   CHECK(t_calls_are("RPBBKADAD") && !draws[3].argb && !bad_ctx);
+   fake_map = NULL;
+}
+
 /* Without VV_IMAGE an image placement is not drawn. */
 static void test_draw_placements_image_no_hook(void)
 {
@@ -9452,6 +9593,7 @@ int main(void)
    test_map_point_image_inset();
    test_map_point_image_root();
    test_draw_placements_image();
+   test_stack_draw();
    test_draw_placements_image_no_hook();
    test_roots_with_insets();
    test_select_screens_screen0_inset();

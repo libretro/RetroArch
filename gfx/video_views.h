@@ -186,6 +186,10 @@ typedef struct video_views_rect
 struct video_shader;
 struct video_screen_shaders_report;
 
+#define VIDEO_VIEWS_CAP_BLENDS (RETRO_VIDEO_VIEWS_STATUS_BLEND_ALPHA \
+      | RETRO_VIDEO_VIEWS_STATUS_BLEND_ADD \
+      | RETRO_VIDEO_VIEWS_STATUS_BLEND_MULTIPLY \
+      | RETRO_VIDEO_VIEWS_STATUS_BLEND_NONE)
 #define VIDEO_VIEWS_CAP_UPRIGHT (1u << 31)
 
 typedef struct video_views_layer
@@ -232,8 +236,8 @@ typedef struct video_views_map
    unsigned image;                              /* screens drawn from an image */
    unsigned image_dims[RETRO_VIDEO_VIEWS_MAX];  /* VIDEO_SCALE_PACK */
    float image_aspect[RETRO_VIDEO_VIEWS_MAX];   /* display w / h */
-   /* Left out by the map's rules at the call: validation's, then the
-    * frontend's. */
+   /* Map validation and unavailable submitted pixels. Output
+    * capability is resolved separately on each arrangement. */
    unsigned rules_out;
    /* Set by validation. */
    unsigned layer;       /* show LAYER */
@@ -356,6 +360,10 @@ bool video_views_validate_map(const struct retro_video_views *in,
 void video_views_stack_resolve(video_views_map_t *map,
       const video_views_screens_t *screens, unsigned caps);
 
+/* Remove unsupported members from a copy of an arranged map. */
+void video_views_stack_restrict(video_views_map_t *map,
+      unsigned caps, bool turned);
+
 bool video_views_fit_frame(const video_views_map_t *map,
       unsigned frame_dims);
 
@@ -444,6 +452,7 @@ bool video_views_snapshot(const video_views_map_t *map,
 #define VIDEO_VIEWS_PLACEMENT_ALPHA_BITS(a) ((255u - (a)) << 8)
 #define VIDEO_VIEWS_PLACEMENT_ALPHA(flags)  (255u - (((flags) >> 8) & 0xffu))
 #define VIDEO_VIEWS_PLACEMENT_CUT (1u << 16)
+#define VIDEO_VIEWS_PLACEMENT_STACK_ROOT (1u << 17)
 
 /* One view drawn into one eye's area. */
 typedef struct video_views_placement
