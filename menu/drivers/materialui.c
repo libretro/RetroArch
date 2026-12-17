@@ -869,7 +869,6 @@ typedef struct materialui_handle
 
    char menu_title[NAME_MAX_LENGTH];
    char fullscreen_thumbnail_label[NAME_MAX_LENGTH];
-   char sysicons_path[PATH_MAX_LENGTH];
    char savestate_thumbnail_file_path[PATH_MAX_LENGTH];
    /* Slot and state name the path above was built for: see
     * menu_savestate_thumbnail_path_update() */
@@ -2405,21 +2404,17 @@ static bool materialui_playlist_artwork_name(char *out, size_t size,
    return true;
 }
 
-static void materialui_context_reset_playlist_icons(
-      materialui_handle_t *mui)
+static void materialui_submit_playlist_icons(
+      materialui_handle_t *mui, char *texpath, size_t capacity)
 {
-   char texpath[PATH_MAX_LENGTH];
    size_t i, prefix;
    bool supports_rgba;
    enum texture_filter_type filter;
-   if (!mui->textures.playlist.size)
-      return;
 
    /* Keep the directory and its platform separator across the batch.
     * Only the filename changes between submissions. */
-   prefix = fill_pathname_join_special(texpath, mui->sysicons_path, "",
-         sizeof(texpath));
-   if (!prefix || prefix >= sizeof(texpath) - 1)
+   prefix = *texpath ? fill_pathname_slash(texpath, capacity) : 0;
+   if (!prefix || prefix >= capacity - 1)
    {
       materialui_context_destroy_playlist_icons(mui);
       return;
@@ -2439,7 +2434,7 @@ static void materialui_context_reset_playlist_icons(
          icon->image = NULL;
       }
       if (materialui_playlist_artwork_name(texpath + prefix,
-               sizeof(texpath) - prefix, icon->playlist_file)
+               capacity - prefix, icon->playlist_file)
             && gfx_surface_submit_path(gfx_surface_still(&icon->image, filter),
                texpath, supports_rgba))
          continue;
@@ -2449,6 +2444,20 @@ static void materialui_context_reset_playlist_icons(
       gfx_surface_free(icon->image);
       icon->image = NULL;
    }
+}
+
+static void materialui_context_reset_playlist_icons(materialui_handle_t *mui)
+{
+   char texpath[PATH_MAX_LENGTH];
+   if (!mui->textures.playlist.size)
+      return;
+
+   /* MaterialUI shares the Ozone system icons. Resolve the current
+    * directory directly into the batch's filename workspace. */
+   texpath[0] = 0;
+   fill_pathname_application_special(texpath, sizeof(texpath),
+         APPLICATION_SPECIAL_DIRECTORY_ASSETS_OZONE_ICONS);
+   materialui_submit_playlist_icons(mui, texpath, sizeof(texpath));
 }
 
 static void materialui_free_playlist_icon_list(materialui_handle_t *mui)
@@ -11124,12 +11133,6 @@ static void *materialui_init(void **userdata, bool video_is_threaded)
          settings->paths.directory_playlist,
          settings->bools.menu_materialui_icons_enable,
          settings->bools.menu_materialui_playlist_icons_enable);
-
-   /* NOTE: There are no MaterialUI system icons,
-      so we just reuse the Ozone icon directory instead here */
-   fill_pathname_application_special(mui->sysicons_path,
-         sizeof(mui->sysicons_path),
-         APPLICATION_SPECIAL_DIRECTORY_ASSETS_OZONE_ICONS);
 
    p_anim->updatetime_cb = materialui_menu_animation_update_time;
 

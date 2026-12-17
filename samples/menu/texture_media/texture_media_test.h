@@ -775,6 +775,13 @@ static void wait_playlist_artwork(materialui_playlist_icon_t *icon)
    }
 }
 
+static void test_submit_playlist_icons(materialui_handle_t *mui, const char *dir)
+{
+   char path[PATH_MAX_LENGTH];
+   strlcpy(path, dir, sizeof(path));
+   materialui_submit_playlist_icons(mui, path, sizeof(path));
+}
+
 static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
 {
    static const char *names[] = {"Alpha.lpl", "Arcade_favorites.lpl", "Middle.Dot.lpl", "Zulu.lpl"};
@@ -855,15 +862,17 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
    {
       settings_t *settings = config_get_ptr();
       bool mip = settings->bools.menu_texture_mipmapping;
-      char *saved_path = strdup(mui->sysicons_path);
-      CHECK("save playlist artwork path", saved_path);
-      if (saved_path)
+      char artwork_dir[PATH_MAX_LENGTH];
+      artwork_dir[0] = 0;
+      fill_pathname_application_special(artwork_dir, sizeof(artwork_dir),
+            APPLICATION_SPECIAL_DIRECTORY_ASSETS_OZONE_ICONS);
+      CHECK("MaterialUI resolves shared icon directory", *artwork_dir);
       {
-         strlcpy(mui->sysicons_path, dir, sizeof(mui->sysicons_path));
+         strlcpy(artwork_dir, dir, sizeof(artwork_dir));
          for (pass = 0; pass < 2; pass++)
          {
             settings->bools.menu_texture_mipmapping = pass != 0;
-            materialui_context_reset_playlist_icons(mui);
+            test_submit_playlist_icons(mui, artwork_dir);
             for (i = 0; i < cache->size; i++)
                CHECK("playlist artwork uses this reset's filter",
                      cache->icons[i].image && cache->icons[i].image->filter ==
@@ -873,7 +882,7 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
          if (cache->size == ARRAY_SIZE(names))
          {
             /* Leave exactly enough room for Zulu.png and its terminator. */
-            size_t prefix = sizeof(mui->sysicons_path) - sizeof("Zulu.png");
+            size_t prefix = sizeof(artwork_dir) - sizeof("Zulu.png");
             if (!native_gpu)
             {
                materialui_playlist_icon_t *first = &cache->icons[0];
@@ -884,7 +893,7 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
                   /* The memory video driver accepts synthetic handles.
                    * The fixture directory contains playlists but no PNGs. */
                   old->handle = 42;
-                  materialui_context_reset_playlist_icons(mui);
+                  test_submit_playlist_icons(mui, artwork_dir);
                   wait_playlist_artwork(first);
                   CHECK("missing replacement artwork falls back after decode",
                         first->image && !first->image->decoding && !first->image->handle
@@ -895,26 +904,26 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
                      unsigned saved_uploads = uploads;
                      uint32_t saved_pixels = uploaded_pixels;
                      uint32_t saved_hash = media_archive_upload_hash;
-                     fill_pathname_join(mui->sysicons_path, dir, "art",
-                           sizeof(mui->sysicons_path));
-                     materialui_context_reset_playlist_icons(mui);
+                     fill_pathname_join(artwork_dir, dir, "art",
+                           sizeof(artwork_dir));
+                     test_submit_playlist_icons(mui, artwork_dir);
                      wait_playlist_artwork(first);
                      CHECK("a real PNG replaces the fallback after a missing icon",
                            first->image && !first->image->decoding && first->image->handle
                            && first->image->dims == VIDEO_SCALE_PACK(2, 1)
                            && materialui_get_playlist_icon(mui, 0) == first->image->handle);
-                     strlcpy(mui->sysicons_path, dir, sizeof(mui->sysicons_path));
-                     materialui_context_reset_playlist_icons(mui);
+                     strlcpy(artwork_dir, dir, sizeof(artwork_dir));
+                     test_submit_playlist_icons(mui, artwork_dir);
                      wait_playlist_artwork(first);
                      CHECK("returning to the empty directory clears the uploaded PNG",
                            first->image && !first->image->decoding && !first->image->handle);
                      /* Replace a valid PNG before pumping either completion.
                       * The newer miss must win regardless of decode order. */
-                     fill_pathname_join(mui->sysicons_path, dir, "art",
-                           sizeof(mui->sysicons_path));
-                     materialui_context_reset_playlist_icons(mui);
-                     strlcpy(mui->sysicons_path, dir, sizeof(mui->sysicons_path));
-                     materialui_context_reset_playlist_icons(mui);
+                     fill_pathname_join(artwork_dir, dir, "art",
+                           sizeof(artwork_dir));
+                     test_submit_playlist_icons(mui, artwork_dir);
+                     strlcpy(artwork_dir, dir, sizeof(artwork_dir));
+                     test_submit_playlist_icons(mui, artwork_dir);
                      CHECK("superseded PNG and replacement are both pending",
                            first->image && first->image->decoding == 2);
                      wait_playlist_artwork(first);
@@ -931,18 +940,18 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
                }
             }
             /* A reset can replace an earlier request before it completes. */
-            materialui_context_reset_playlist_icons(mui);
+            test_submit_playlist_icons(mui, artwork_dir);
             CHECK("prior artwork requests exist before the directory changes",
                   cache->icons[0].image && cache->icons[3].image);
-            memset(mui->sysicons_path, 'a', prefix);
-            mui->sysicons_path[prefix - 1] = '/';
-            mui->sysicons_path[prefix] = '\0';
-            materialui_context_reset_playlist_icons(mui);
+            memset(artwork_dir, 'a', prefix);
+            artwork_dir[prefix - 1] = '/';
+            artwork_dir[prefix] = '\0';
+            test_submit_playlist_icons(mui, artwork_dir);
             CHECK("oversized artwork paths are skipped without losing later icons",
                   !cache->icons[0].image && !cache->icons[1].image
                   && !cache->icons[2].image && cache->icons[3].image);
-            mui->sysicons_path[0] = '\0';
-            materialui_context_reset_playlist_icons(mui);
+            artwork_dir[0] = '\0';
+            test_submit_playlist_icons(mui, artwork_dir);
             CHECK("clearing the artwork directory drops the last pending icon",
                   !cache->icons[3].image);
             materialui_context_destroy_playlist_icons(mui);
@@ -953,12 +962,12 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
             unsigned saved_uploads = uploads;
             uint32_t saved_pixels = uploaded_pixels;
             uint32_t saved_hash = media_archive_upload_hash;
-            fill_pathname_join(mui->sysicons_path, dir, "art", sizeof(mui->sysicons_path));
-            materialui_context_reset_playlist_icons(mui);
+            fill_pathname_join(artwork_dir, dir, "art", sizeof(artwork_dir));
+            test_submit_playlist_icons(mui, artwork_dir);
             CHECK("old playlist artwork is pending at rebuild",
                   cache->icons[0].image && cache->icons[0].image->decoding);
-            materialui_refresh_playlist_icon_list(mui, mui->sysicons_path, true, true);
-            materialui_context_reset_playlist_icons(mui);
+            materialui_refresh_playlist_icon_list(mui, artwork_dir, true, true);
+            test_submit_playlist_icons(mui, artwork_dir);
             for (i = 0; i < cache->size; i++)
                wait_playlist_artwork(&cache->icons[i]);
             CHECK("reordered playlists keep artwork with its filename",
@@ -977,8 +986,6 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
 #endif
          settings->bools.menu_texture_mipmapping = mip;
          gfx_display_texture_filter();
-         strlcpy(mui->sysicons_path, saved_path, sizeof(mui->sysicons_path));
-         free(saved_path);
       }
    }
    materialui_refresh_playlist_icon_list(mui, dir, true, false);

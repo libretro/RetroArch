@@ -330,7 +330,7 @@ size_t fill_pathname_application_special(char *s,
 
          break;
       case APPLICATION_SPECIAL_DIRECTORY_ASSETS_OZONE_ICONS:
-#ifdef HAVE_OZONE
+#if defined(HAVE_OZONE) || defined(HAVE_MATERIALUI)
          {
             char tmp_dir[DIR_MAX_LENGTH];
             char tmp_path[PATH_MAX_LENGTH];
