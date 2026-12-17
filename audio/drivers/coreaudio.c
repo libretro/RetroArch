@@ -1865,9 +1865,13 @@ static size_t coreaudio_write_begin(void *data, size_t len, void **region)
    room = rb_write_avail(dev);
    if (span > room)
       span = room;
+   /* Both FIFO limits end on frame boundaries. Only a shorter caller
+    * request can leave the lend ending partway through a frame. */
    if (span > len / sizeof(float))
+   {
       span = len / sizeof(float);
-   span -= span % dev->channels;
+      span -= span % dev->channels;
+   }
    if (!span)
       return 0;
    *region = dev->buffer + dev->write_ptr;
