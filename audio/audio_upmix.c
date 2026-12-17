@@ -660,6 +660,31 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
       memcpy(out, in, frames * ic * sizeof(int16_t));
       return;
    }
+   if ((in_layout == AUDIO_LAYOUT_5POINT1 || in_layout == AUDIO_LAYOUT_5POINT1_SURROUND ||
+            in_layout == AUDIO_LAYOUT_7POINT1) &&
+         out_layout == (in_layout & ~AUDIO_SPEAKER_LOW_FREQUENCY))
+   {
+      /* FL, FR and FC precede the LFE; the surround pairs follow it. */
+      for (f = 0; f < frames; f++, out += oc)
+      {
+         size_t base = f * ic;
+         if (fin)
+         {
+            for (k = 0; k < 3; k++)
+               out[k] = (int16_t)audio_float_to_s16_sat(fin[base + k]);
+            for (; k < oc; k++)
+               out[k] = (int16_t)audio_float_to_s16_sat(fin[base + k + 1]);
+         }
+         else
+         {
+            memcpy(out, in + base, 3 * sizeof(*out));
+            memcpy(out + 3, in + base + 4, 2 * sizeof(*out));
+            if (in_layout == AUDIO_LAYOUT_7POINT1)
+               memcpy(out + 5, in + base + 6, 2 * sizeof(*out));
+         }
+      }
+      return;
+   }
    if (out_layout == AUDIO_LAYOUT_STEREO && ic == 1 && !mapped &&
          (in_layout & AUDIO_KNOWN_POSITIONS))
    {
