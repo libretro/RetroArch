@@ -14436,7 +14436,13 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
    /* Right opens More from a focused cover row with a visible sidebar. */
    bool group_cover_actions = ozone->show_sidebar
          && ozone_focused_game_cover(ozone);
-   ozone_footer_label_t *right = input_menu_swap_ok_cancel_buttons
+   bool show_ok = ozone->more_open
+         || (ozone->flags2 & (OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS
+               | OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS))
+         || !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
+         || !(ozone->flags & OZONE_FLAG_EMPTY_PLAYLIST);
+   unsigned primary_count = show_ok ? 2 : 1;
+   ozone_footer_label_t *right = !show_ok || input_menu_swap_ok_cancel_buttons
          ? &ozone->footer_labels.back : &ozone->footer_labels.ok;
    ozone_footer_label_t *left = input_menu_swap_ok_cancel_buttons
          ? &ozone->footer_labels.ok : &ozone->footer_labels.back;
@@ -14467,24 +14473,30 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
          total += labels[i]->width + icon_spacer;
    }
    /* Keep cached label widths intact; constrain only their visible text. */
-   ozone->footer_labels.primary_width = right->width > left->width
-         ? right->width : left->width;
-   x = (float)video_width - footer_margin - right->width - left->width
-         - icon_size - icon_padding_small - icon_spacer;
+   ozone->footer_labels.primary_width = show_ok && left->width > right->width
+         ? left->width : right->width;
+   x = (float)video_width - footer_margin - right->width
+         - icon_size - icon_padding_small;
+   if (show_ok)
+      x -= left->width + icon_spacer;
    if (x - ozone->footer_labels.more.width - icon_spacer < footer_margin)
    {
       float cap = ((float)video_width - footer_margin * 2
-            - icon_size - icon_padding_small - icon_spacer) / 2;
-      if (cap * 2 >= ozone->footer_labels.more.width + icon_spacer)
-         cap -= (ozone->footer_labels.more.width + icon_spacer) / 2;
+            - icon_size - icon_padding_small - (primary_count - 1) * icon_spacer)
+            / primary_count;
+      if (cap * primary_count >= ozone->footer_labels.more.width + icon_spacer)
+         cap -= (ozone->footer_labels.more.width + icon_spacer) / primary_count;
       ozone->footer_labels.primary_width = cap > 0 ? (int)cap : 0;
    }
-   /* OK and Back stay anchored when Resume appears or disappears. */
    right->x = (float)video_width - footer_margin
          - MIN(right->width, ozone->footer_labels.primary_width)
          - icon_size - icon_padding_small;
-   left->x = right->x - MIN(left->width, ozone->footer_labels.primary_width) - icon_spacer;
-   x = left->x;
+   x = right->x;
+   if (show_ok)
+   {
+      left->x = x - MIN(left->width, ozone->footer_labels.primary_width) - icon_spacer;
+      x = left->x;
+   }
    ozone->footer_labels.more.show = (total > x - footer_margin
          || ozone->footer_labels.sort_by_title.show
          || ozone->footer_labels.restore_playlist_order.show
@@ -14502,7 +14514,7 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
       ozone->more_label_width = 0;
       ozone->more_ticker_selection = OZONE_ENTRY_NONE;
    }
-   ozone->footer_labels.ok.show   = true;
+   ozone->footer_labels.ok.show   = show_ok;
    ozone->footer_labels.back.show = true;
    for (slot = 0; slot < ARRAY_SIZE(labels); slot++)
    {
@@ -14572,7 +14584,7 @@ static void ozone_draw_footer_primary(ozone_handle_t *ozone,
    gfx_animation_ctx_ticker_smooth_t ticker;
    char text[NAME_MAX_LENGTH];
    unsigned offset = 0;
-   if (ozone->footer_labels.primary_width <= 0)
+   if (!label->show || ozone->footer_labels.primary_width <= 0)
       return;
    /* Borrow cached text directly unless truncation is required. */
    if (text_width > ozone->footer_labels.primary_width)
@@ -14790,21 +14802,22 @@ static void ozone_draw_footer(
                mymat);
 
          /* > Ok */
-         ozone_draw_icon(
-               p_disp,
-               userdata,
-               video_dims,
-               icon_size,
-               icon_size,
-               input_menu_swap_ok_cancel_buttons
-                     ? icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_BTN_D]
-                     : icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_BTN_R],
-               ozone->footer_labels.ok.x,
-               icon_y,
-               0.0f,
-               1.0f,
-               col,
-               mymat);
+         if (ozone->footer_labels.ok.show)
+            ozone_draw_icon(
+                  p_disp,
+                  userdata,
+                  video_dims,
+                  icon_size,
+                  icon_size,
+                  input_menu_swap_ok_cancel_buttons
+                        ? icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_BTN_D]
+                        : icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_BTN_R],
+                  ozone->footer_labels.ok.x,
+                  icon_y,
+                  0.0f,
+                  1.0f,
+                  col,
+                  mymat);
 
          /* > Back */
          ozone_draw_icon(

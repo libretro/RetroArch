@@ -664,6 +664,13 @@ static void check_confirmation(ozone_handle_t *ozone)
       ozone->confirm_action = OZONE_CONFIRM_OK;
       CHECK(ozone_footer_action(ozone, (unsigned)(ok_x + 62)) == MENU_ACTION_NOOP,
             "reserved space beyond a short label triggers confirmation");
+      ozone->flags = OZONE_FLAG_CURSOR_IN_SIDEBAR | OZONE_FLAG_EMPTY_PLAYLIST;
+      ozone_layout_footer(ozone, 1280, 40, 35, 1.6f, 51, swap != 0);
+      CHECK(!ozone->footer_labels.ok.show && ozone->footer_labels.back.show,
+            "empty sidebar offers a confirm action");
+      CHECK(ozone_footer_action(ozone, (unsigned)ozone->footer_labels.back.x + 5)
+            == MENU_ACTION_CANCEL, "empty sidebar loses the Back target");
+      ozone->flags = 0;
    }
 }
 
