@@ -27,7 +27,7 @@ static menu_tile_page_t tiles, tiles_pending, tiles_view;
 static bool tiles_dirty, tiles_pending_dirty;
 static retro_atomic_int_t tiles_lock, tiles_active;
 static gfx_thumbnail_t tiles_art[MENU_TILES_MAX];
-static bool tiles_initialized;
+static bool tiles_initialized, tiles_in_archive;
 #define MENU_TILES_EMPTY_PRESS (-4)
 static int tiles_press = -1, tiles_y;
 static uintptr_t tiles_path;
@@ -115,6 +115,12 @@ void menu_tiles_reset(void)
    menu_tiles_release_page();
 }
 
+static bool menu_tiles_archive_label(const char *label)
+{
+   return string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN_STR)
+       || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN_DETECT_CORE_STR);
+}
+
 static bool menu_tiles_context(file_list_t **out, const char **path)
 {
    struct menu_state *st = menu_state_get_ptr();
@@ -132,8 +138,7 @@ static bool menu_tiles_context(file_list_t **out, const char **path)
    return label && *path && **path &&
          (list->list[0].type == FILE_TYPE_PARENT_DIRECTORY
           || string_is_equal(label, MENU_ENUM_LABEL_FAVORITES_STR)
-          || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN_STR)
-          || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN_DETECT_CORE_STR));
+          || menu_tiles_archive_label(label));
 }
 
 static int menu_tiles_hit(int x, int y)
@@ -450,6 +455,8 @@ bool menu_tiles_update(unsigned dims, bool blocked)
    }
    if (changed)
    {
+      file_list_t *stack = MENU_LIST_GET(st->entries.list, 0);
+      tiles_in_archive = menu_tiles_archive_label(stack->list[stack->size-1].label);
       tiles_column_offset = 0;
       strlcpy(tiles.title, *path_basename(path) ? path_basename(path) : path, sizeof(tiles.title));
       for (i = 0; i < MENU_TILES_MAX; i++)
@@ -497,7 +504,9 @@ bool menu_tiles_update(unsigned dims, bool blocked)
                      || format == IMAGE_TYPE_MP4;
          tile->image = !tile->movie && (type == FILE_TYPE_IMAGEVIEWER
                      || type == FILE_TYPE_IMAGE || format != IMAGE_TYPE_NONE);
-         tile->poster = tile->image || tile->movie;
+         /* Archive members retain media types but cannot be opened
+          * by joining the archive filename and member as a directory. */
+         tile->poster = !tiles_in_archive && (tile->image || tile->movie);
       }
       if (tile->poster && requests < 2)
       {
