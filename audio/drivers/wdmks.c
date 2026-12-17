@@ -1786,7 +1786,7 @@ typedef struct
     * frame. It is still a poll, and a process the scheduler has
     * stopped favouring can outrun it; where threads are built the
     * refill thread reads it at the device's pace instead, and
-    * wdmks_rt_advance() treats a gap longer than a lap as laps lost
+    * wdmks_rt_advance() treats a gap of a lap or more as laps lost
     * rather than as one step. */
    uint64_t        rt_played;
    /* The count is kept in bytes and converted on demand: a position
@@ -2324,6 +2324,14 @@ static void wdmks_rt_resync(wdmks_t *w, ULONG v, bool whole)
    w->rt_fed           = false;
 }
 
+/* First whole microsecond at which the cursor can have wrapped. */
+static retro_perf_tick_t wdmks_rt_lap_marks(size_t bytes, size_t frame_bytes,
+      unsigned rate)
+{
+   retro_time_t frames = (retro_time_t)(bytes / frame_bytes);
+   return CPU_FEATURES_USEC_TO_MARK((frames * 1000000 + rate - 1) / rate);
+}
+
 /* Where the hardware is, as a byte offset into the buffer. The
  * register if there is one, the pin's own position otherwise - which
  * is an ioctl, but correct. */
@@ -2353,7 +2361,7 @@ static void wdmks_rt_advance(wdmks_t *w, ULONG v)
    }
 
    /* How long since the last read, against how long the ring takes to
-    * go round. Past that, the step between two cursor readings is
+    * go round. At that point, the step between two cursor readings is
     * ambiguous - the hardware may have gone round once or five times
     * and a position modulo the ring cannot say which.
     *
@@ -2366,12 +2374,10 @@ static void wdmks_rt_advance(wdmks_t *w, ULONG v)
    {
       retro_perf_tick_t now = CPU_FEATURES_MARK();
       if (!w->rt_ring_marks && w->frame_bytes && w->rate)
-         w->rt_ring_marks   = CPU_FEATURES_USEC_TO_MARK(
-               (retro_time_t)(w->rt_size / w->frame_bytes)
-               * 1000000 / w->rate);
+         w->rt_ring_marks   = wdmks_rt_lap_marks(w->rt_size, w->frame_bytes, w->rate);
 
       if (     w->rt_have_last && w->rt_ring_marks
-            && now - w->rt_last_mark > w->rt_ring_marks)
+            && now - w->rt_last_mark >= w->rt_ring_marks)
       {
          w->rt_have_last = false;
          /* A missed lap breaks only the register-derived frame count. */
@@ -4476,10 +4482,9 @@ static bool wdmks_mic_rt_sample(wdmks_mic_t *m)
    v -= v % m->frame_bytes;
 
    if (!m->rt_ring_marks)
-      m->rt_ring_marks = CPU_FEATURES_USEC_TO_MARK(
-            (retro_time_t)(m->rt_size / m->frame_bytes) * 1000000 / m->rate);
+      m->rt_ring_marks = wdmks_rt_lap_marks(m->rt_size, m->frame_bytes, m->rate);
    if (     m->rt_have_last && m->rt_ring_marks
-         && now - m->rt_last_mark > m->rt_ring_marks)
+         && now - m->rt_last_mark >= m->rt_ring_marks)
       lost = true;
    m->rt_last_mark = now;
 

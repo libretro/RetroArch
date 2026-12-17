@@ -763,7 +763,7 @@ static void run_capture_loop(void)
 
    /* A lap went by unobserved: the read cursor comes up to the
     * hardware and nothing stale is delivered. */
-   m.rt_last_mark -= (retro_perf_tick_t)LOOP_FRAMES * 1000000 / RATE * 2;
+   m.rt_last_mark -= m.rt_ring_marks;
    hw_play(LOOP_BYTES / 3);
    check(wdmks_mic_rt_drain(&m) && FIFO_READ_AVAIL(m.fifo) == 0
          && m.rt_read == fake_pos, "laps lost: the cursor moves up to the hardware");
@@ -1380,7 +1380,7 @@ static void run_missed_lap_clock(bool presentation)
    wdmks_clock_sample_qpc(&w, w.rate + 1, 2000);
    wdmks_clock_sample_qpc(&w, 2 * w.rate + 1, 3000);
    check(wdmks_device_clock_ppm(&w, &ppm) && ppm == 0, "clock measured before missed lap");
-   w.rt_last_mark -= 2 * w.rt_ring_marks;
+   w.rt_last_mark -= w.rt_ring_marks;
    wdmks_rt_advance(&w, 0);
    if (presentation)
       check(w.clk_have_anchor && wdmks_device_clock_ppm(&w, &ppm) && ppm == 0,
