@@ -2757,7 +2757,8 @@ static bool task_database_expand_archive(manual_scan_handle_t *_db,
       database_state_handle_t *db_state, const char *path)
 {
    const scan_members_t *m = db_state->members;
-   const scan_member_t **first;
+   const scan_member_t **first = NULL;
+   bool ordered = true;
    size_t i;
    size_t len;
    bool added = false;
@@ -2767,14 +2768,22 @@ static bool task_database_expand_archive(manual_scan_handle_t *_db,
 
    if (*_db->task_config->file_exts && !db_state->member_exts)
       db_state->member_exts = string_split(_db->task_config->file_exts, "|");
-   /* Named reads take the first supported entry with that name,
-    * even when a later duplicate has a different stored CRC. */
-   first = (const scan_member_t**)calloc(m->count, 2 * sizeof(*first));
+   /* Strict filename order proves uniqueness. At the first tie or
+    * inversion, index the whole directory so named reads still take
+    * the first occurrence of each name, including earlier entries. */
+   for (i = 1; i < m->count; i++)
+      if (strcmp(m->names + m->list[i - 1].name,
+                 m->names + m->list[i].name) >= 0)
+      {
+         ordered = false;
+         first = (const scan_member_t**)calloc(m->count, 2 * sizeof(*first));
+         break;
+      }
    len = strlen(path);
    for (i = 0; i < m->count; i++)
    {
       const char *name = m->names + m->list[i].name;
-      const scan_member_t *member = NULL;
+      const scan_member_t *member = ordered ? &m->list[i] : NULL;
       if (db_state->member_exts && !string_list_find_elem_prefix(
                db_state->member_exts, ".", path_get_extension(name)))
          continue;
