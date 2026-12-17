@@ -1,0 +1,120 @@
+/* Exercise PDF graphics state through the standalone libretro core. */
+#include <libretro.h>
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+static int key = -1;
+static unsigned frame_count;
+static uint32_t frame[32][64];
+
+static bool environment(unsigned cmd, void *data)
+{
+   (void)data;
+   return cmd == RETRO_ENVIRONMENT_SET_PIXEL_FORMAT ||
+          cmd == RETRO_ENVIRONMENT_SET_GEOMETRY;
+}
+
+static void poll_input(void) {}
+
+static int16_t input(unsigned port, unsigned device, unsigned index, unsigned id)
+{
+   return port == 0 && device == RETRO_DEVICE_JOYPAD &&
+          index == 0 && (int)id == key;
+}
+
+static void video(const void *data, unsigned w, unsigned h, size_t pitch)
+{
+   unsigned y;
+   if (!data || w != 64 || h != 32 || pitch < sizeof(frame[0]))
+      return;
+   for (y = 0; y < h; y++)
+      memcpy(frame[y], (const char*)data + y*pitch, sizeof(frame[y]));
+   frame_count++;
+}
+
+static int write_document(const char *path)
+{
+   const char *objects[] = {
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 64 32] >>",
+      "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 6 0 R >> >> /Contents 5 0 R >>",
+      "<< /Type /Page /Parent 2 0 R >>",
+      NULL,
+      "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
+   };
+   const char content[] =
+      "BT /F1 10 Tf 2 12 Td (A) Tj ET\n"
+      "q BT /F1 20 Tf 22 12 Td (A) Tj ET Q\n"
+      "BT 42 12 Td (A) Tj ET\n";
+   long offsets[6], xref;
+   unsigned i;
+   int ok;
+   FILE *f = fopen(path, "wb");
+   if (!f)
+      return 0;
+   fputs("%PDF-1.4\n", f);
+   for (i = 0; i < 6; i++)
+   {
+      offsets[i] = ftell(f);
+      fprintf(f, "%u 0 obj\n", i+1);
+      if (objects[i])
+         fputs(objects[i], f);
+      else
+         fprintf(f, "<< /Length %u >>\nstream\n%sendstream",
+               (unsigned)sizeof(content)-1, content);
+      fputs("\nendobj\n", f);
+   }
+   xref = ftell(f);
+   fputs("xref\n0 7\n0000000000 65535 f \n", f);
+   for (i = 0; i < 6; i++)
+      fprintf(f, "%010ld 00000 n \n", offsets[i]);
+   fprintf(f, "trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n%ld\n%%%%EOF\n", xref);
+   ok = !ferror(f);
+   return fclose(f) == 0 && ok;
+}
+
+static int check_frame(int blank)
+{
+   unsigned x, y, ink[3] = {0};
+   for (y = 0; y < 32; y++)
+      for (x = 0; x < 64; x++)
+      {
+         if ((frame[y][x] & 0xffffff) != 0xffffff)
+            ink[x < 20 ? 0 : x < 40 ? 1 : 2]++;
+         if (x < 20 && frame[y][x] != frame[y][x+40])
+            return 0;
+      }
+   if (blank)
+      return !(ink[0] || ink[1] || ink[2]);
+   return ink[0] && ink[1] == 4*ink[0] && ink[2] == ink[0];
+}
+
+int main(int argc, char **argv)
+{
+   struct retro_game_info game = {0};
+   int ok;
+   if (argc != 2 || !write_document(argv[1]))
+      return 1;
+   game.path = argv[1];
+   retro_set_environment(environment);
+   retro_set_input_poll(poll_input);
+   retro_set_input_state(input);
+   retro_set_video_refresh(video);
+   retro_init();
+   if (!retro_load_game(&game))
+      return 1;
+   retro_run();
+   ok = frame_count == 1 && check_frame(0);
+   key = RETRO_DEVICE_ID_JOYPAD_RIGHT;
+   retro_run();
+   ok = ok && frame_count == 2 && check_frame(1);
+   key = RETRO_DEVICE_ID_JOYPAD_LEFT;
+   retro_run();
+   ok = ok && frame_count == 3 && check_frame(0);
+   retro_unload_game();
+   retro_deinit();
+   if (!ok)
+      fputs("Unexpected PDF glyph pixels or page navigation\n", stderr);
+   return ok ? 0 : 1;
+}

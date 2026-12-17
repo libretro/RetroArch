@@ -42,7 +42,13 @@ $(TARGET): $(SOURCES)
 		-shared -fPIC -Wl,--no-undefined -lm \
 		$(LDFLAGS) -o $(TARGET)
 
+check-pdf: $(TARGET)
+	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
+		$(CC) $(CFLAGS) $(INCLUDES) pdf_state_test.c ./$(TARGET) $(LDFLAGS) \
+			-Wl,-rpath,"$(CURDIR)" -o "$$dir/pdf_state_test"; \
+		PATH="$(CURDIR):$$PATH" "$$dir/pdf_state_test" "$$dir/state.pdf"
+
 clean:
 	rm -f $(TARGET)
 
-.PHONY: all clean
+.PHONY: all clean check-pdf
