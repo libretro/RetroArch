@@ -10277,6 +10277,7 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
    mui->tile_theme.sort_icon[1] = GFX_SURFACE_HANDLE(mui->textures.browser_icons[1]);
    mui->tile_theme.view_icon[0] = GFX_SURFACE_HANDLE(mui->textures.browser_icons[2]);
    mui->tile_theme.view_icon[1] = GFX_SURFACE_HANDLE(mui->textures.browser_icons[3]);
+   mui->tile_theme.check_icon = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_CHECKMARK]);
    if (menu_tiles_frame(video_info, mui->font_data.hint.font,
             GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_POINTER]), mui->cursor_size,
             &mui->tile_theme))

@@ -20,6 +20,7 @@ typedef struct menu_tiles_theme
    uintptr_t back_icon;
    uintptr_t sort_icon[2]; /* Ascending, descending */
    uintptr_t view_icon[2]; /* Tiles, list */
+   uintptr_t check_icon;
 } menu_tiles_theme_t;
 
 void menu_tiles_list_header(int x, int y, int width, int height);

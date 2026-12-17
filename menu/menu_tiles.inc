@@ -14,6 +14,7 @@ typedef struct menu_tile
 typedef struct menu_tile_sort
 {
    unsigned key, focus;
+   float opening;
    bool available, open, descending;
 } menu_tile_sort_t;
 
@@ -59,6 +60,7 @@ static retro_time_t tiles_feedback_time;
 static uintptr_t tiles_path;
 static uintptr_t tiles_return_path;
 static retro_time_t tiles_switch_start;
+static retro_time_t tiles_sort_start;
 static struct
 {
    retro_time_t start;
@@ -561,6 +563,7 @@ bool menu_tiles_sort_action(enum menu_action action)
    {
       sort->open = true;
       sort->focus = sort->key;
+      tiles_sort_start = menu_driver_get_current_time();
       return true;
    }
    switch (action)
@@ -892,6 +895,22 @@ bool menu_tiles_update(unsigned dims, bool blocked)
       search_button = false;
    if (!tiles.sort.available || tiles_path != (uintptr_t)path || grid != tiles.grid)
       tiles.sort.open = false;
+   /* Only the scrim and focus inset change. Rows stay at their final
+    * positions so pointer and controller input work throughout opening. */
+   tiles.sort.opening = 0.0f;
+   if (tiles.sort.open && tiles_sort_start)
+   {
+      retro_time_t elapsed = menu_driver_get_current_time() - tiles_sort_start;
+      if (elapsed < 0 || elapsed >= MENU_TILES_FADE_US
+            || settings->uints.menu_materialui_transition_animation == MATERIALUI_TRANSITION_ANIM_NONE
+            || !string_is_equal(st->driver_ctx->ident, "glui"))
+         tiles_sort_start = 0;
+      else
+      {
+         float remaining = 1.0f - (float)elapsed / MENU_TILES_FADE_US;
+         tiles.sort.opening = remaining * remaining;
+      }
+   }
    tiles.sort.key = settings->uints.menu_file_browser_sort;
    if (tiles.sort.key >= MENU_BROWSER_SORT_LAST)
       tiles.sort.key = MENU_BROWSER_SORT_NAME;
@@ -1200,7 +1219,7 @@ static const menu_tiles_theme_t menu_tiles_default_theme = {
    0x181A1E, 0x252A31, 0x284C60, 0x31383E, 0x79E1DB, 0x79E1DB,
    0x304655, 0x226E76, 0xFFFFFF,
    0xFFFFFFFF, 0xBFD5E6FF, 0xFFFFFFFF, 0xFFFFFFFF, 0xBFD5E6FF, 0xBFD5E6FF,
-   NULL, NULL, NULL, 0, 0, 0, 0, 0, {0, 0}, {0, 0}
+   NULL, NULL, NULL, 0, 0, 0, 0, 0, {0, 0}, {0, 0}, 0
 };
 
 /* The list button is drawn later in the same render pass. */
@@ -1440,15 +1459,19 @@ static void menu_tiles_draw_sort(video_frame_info_t *info)
    int i, r = box.row, p = r/4;
    int height = (MENU_TILES_SORT_ROWS+1)*r;
    float scale = 0.39f*r/tiles_font->size;
+   float opening = tiles_view.sort.opening;
+   unsigned panel = t->draw_highlight
+         ? menu_tiles_mix_color(t->background,t->text >> 8,5) : t->background;
    menu_tile_quad(info,0,0,VIDEO_SCALE_W(info->dims),VIDEO_SCALE_H(info->dims),
-         0,0.22f,NULL);
-   menu_tiles_surface(info,box.x,box.y,box.width,height,r/3,t->background);
+         0,0.22f*(1.0f-opening),NULL);
+   menu_tiles_surface(info,box.x,box.y,box.width,height,r/2,panel);
    menu_tile_quad(info,box.x+p,box.y+MENU_TILES_SORT_ROWS*r,box.width-2*p,1,
          t->text >> 8,0.18f,NULL);
    for (i = 0; i <= MENU_TILES_SORT_ROWS; i++)
    {
       int y = box.y+i*r;
-      unsigned ink = i ? t->text : t->hint;
+      unsigned ink = i || t->draw_highlight ? t->text : t->hint;
+      float label_scale = !i && t->draw_highlight ? scale*1.1f : scale;
       char label[256];
       if (i)
       {
@@ -1459,11 +1482,19 @@ static void menu_tiles_draw_sort(video_frame_info_t *info)
                ? tiles_view.sort.descending : index == tiles_view.sort.key;
          if (focus || hover)
          {
-            menu_tiles_surface(info,box.x+p/2,y+2,box.width-p,r-4,(r-4)/2,
-                  focus ? t->selection : t->hover);
+            int inset = p/2 + (int)(opening*p);
+            unsigned fill = focus ? t->selection : t->hover;
+            if (t->draw_highlight && !focus)
+               fill = menu_tiles_mix_color(panel,t->text >> 8,8);
+            menu_tiles_surface(info,box.x+inset,y+2,box.width-2*inset,r-4,(r-4)/2,fill);
             ink = focus ? t->selected_text : t->text;
          }
-         if (checked)
+         if (checked && t->check_icon)
+         {
+            uintptr_t check = t->check_icon;
+            menu_tile_quad(info,box.x+box.width-r-p/2,y,r,r,ink >> 8,1.0f,&check);
+         }
+         else if (checked)
          {
             int x = box.x+box.width-r*3/4;
             int d = MAX(1,r/16), j;
@@ -1472,9 +1503,9 @@ static void menu_tiles_draw_sort(video_frame_info_t *info)
          }
       }
       strlcpy(label,msg_hash_to_str(labels[i]),sizeof(label));
-      menu_tile_clip(tiles_font,label,sizeof(label),box.width-r-p*2,scale);
+      menu_tile_clip(tiles_font,label,sizeof(label),box.width-r-p*2,label_scale);
       gfx_display_draw_text(tiles_font,label,box.x+p*2,y+r*2/3,info->dims,
-            ink,TEXT_ALIGN_LEFT,scale,false,0.0f,false);
+            ink,TEXT_ALIGN_LEFT,label_scale,false,0.0f,false);
    }
 }
 
