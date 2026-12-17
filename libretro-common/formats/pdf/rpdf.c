@@ -342,6 +342,23 @@ static int rpdf_coordinate(const char **cursor, double *out)
    return 1;
 }
 
+/* A content stream has a declared byte length and may end inside a comment. */
+static const char *rpdf_content_space(const char *s, const char *end)
+{
+   while (s < end)
+   {
+      if (*s == '%')
+      {
+         do { s++; } while (s < end && *s != '\r' && *s != '\n');
+      }
+      else if (isspace((unsigned char)*s) || !*s)
+         s++;
+      else
+         break;
+   }
+   return s;
+}
+
 static int rpdf_hex_digit(unsigned char ch)
 {
    if (ch >= '0' && ch <= '9') return ch - '0';
@@ -426,7 +443,7 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
       end=s+wrote;
    }
    memset(pixels,255,w*h*sizeof(*pixels));
-   while ((s=rpdf_space(s)) < end)
+   while ((s = rpdf_content_space(s, end)) < end)
    {
       const char *token = s;
       if (in_text && (*s == '(' || *s == '<'))
@@ -451,7 +468,7 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
          }
          if (!closing || closing == end)
             goto fail;
-         op = rpdf_space(closing + 1);
+         op = rpdf_content_space(closing + 1, end);
          if (op < end && (*op == '\'' || *op == '"'))
          {
             if (*op == '"')
@@ -535,7 +552,7 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
          text_x=pen;
          continue;
       }
-      while (s<end && !isspace((unsigned char)*s)) s++;
+      while (s < end && *s && *s != '%' && !isspace((unsigned char)*s)) s++;
       if (s-token == 1 && *token == 'q' && !n)
       {
          if (saved_count == sizeof(saved) / sizeof(saved[0]))
