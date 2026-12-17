@@ -3373,21 +3373,42 @@ struct rchd_writer
    uint32_t      next_block;    /* next free block */
 };
 
-/* MSB-first bits into a buffer the caller sized. */
+/* Once every hunk has been written, the zero pad can stage map
+ * bytes. Each byte is assigned in full, including on a finish retry. */
 typedef struct rchd_bitw
 {
-   uint8_t *data;
-   size_t   bit;
+   rchd_writer_t *writer;
+   uint64_t offset;
+   uint64_t bits;
+   unsigned count;
+   size_t used;
 } rchd_bitw_t;
 
-static void rchd_bitw_put(rchd_bitw_t *b, uint32_t v, uint32_t n)
+static int rchd_bitw_flush(rchd_bitw_t *b)
 {
-   while (n--)
+   rchd_writer_t *w = b->writer;
+   if (b->used && !w->sink(w->ctx, b->offset, w->pad, b->used))
+      return 0;
+   b->offset += b->used;
+   b->used = 0;
+   return 1;
+}
+
+/* Append an MSB-first field of up to 32 bits to at most seven
+ * outstanding bits. Only the low count bits of the accumulator matter. */
+static int rchd_bitw_put(rchd_bitw_t *b, uint32_t v, unsigned n)
+{
+   rchd_writer_t *w = b->writer;
+   b->bits = (b->bits << n) | v;
+   b->count += n;
+   while (b->count >= 8)
    {
-      if ((v >> n) & 1)
-         b->data[b->bit >> 3] |= (uint8_t)(0x80 >> (b->bit & 7));
-      b->bit++;
+      b->count -= 8;
+      w->pad[b->used++] = (uint8_t)(b->bits >> b->count);
+      if (b->used == w->hunk_bytes && !rchd_bitw_flush(b))
+         return 0;
    }
+   return 1;
 }
 
 static void rchd_wr32(uint8_t *p, uint32_t v)
@@ -3569,42 +3590,32 @@ static int rchd_write_finish_coded(rchd_writer_t *w)
 {
    uint8_t      hdr[RCHD_V5_HEADER_BYTES];
    uint8_t      mh[16];
-   rchd_bitw_t  b;
+   rchd_bitw_t  b = {0};
    rchd_map_crc_t sum;
-   size_t       bytes;
+   uint64_t     bytes;
+   uint32_t     coded      = 0;
    uint32_t     lengthbits = 1;
    uint32_t     n;
    uint64_t     offset     = RCHD_V5_HEADER_BYTES;
    uint16_t     crc;
-   int          err        = RCHD_ERROR_STATE;
 
-   for (n = 0; n < w->hunk_count; n++)
-      while (lengthbits < 24 && (w->map[n] >> lengthbits))
-         lengthbits++;
-
-   bytes = (16 * 4 + (size_t)w->hunk_count * (4 + 24 + 16) + 7) / 8;
-   b.data = (uint8_t*)calloc(1, bytes);
-   b.bit  = 0;
-   if (!b.data)
-      return RCHD_ERROR_MEM;
    sum.used  = 0;
    sum.value = 0xffff;
-
-   for (n = 0; n < 16; n++)
-      rchd_bitw_put(&b, 4, 4);
-   for (n = 0; n < w->hunk_count; n++)
-      rchd_bitw_put(&b, w->codes[n], 4);
    for (n = 0; n < w->hunk_count; n++)
    {
+      while (lengthbits < 24 && (w->map[n] >> lengthbits))
+         lengthbits++;
       if (w->codes[n] != RCHD_V5_NONE)
-         rchd_bitw_put(&b, w->map[n], lengthbits);
-      rchd_bitw_put(&b, w->crcs[n], 16);
-
+         coded++;
       rchd_map_crc_add(&sum, w->codes[n], w->map[n], offset, w->crcs[n]);
       offset += w->map[n];
    }
-   crc   = rchd_map_crc_finish(&sum);
-   bytes = (b.bit + 7) / 8;
+   crc = rchd_map_crc_finish(&sum);
+   /* Tree, four-bit codes, sixteen-bit CRCs and coded lengths. */
+   bytes = (64 + (uint64_t)w->hunk_count * 20
+         + (uint64_t)coded * lengthbits + 7) / 8;
+   if (bytes > 0xffffffffu)
+      return RCHD_ERROR_DATA;
 
    memset(mh, 0, sizeof(mh));
    rchd_wr32(mh, (uint32_t)bytes);
@@ -3627,19 +3638,34 @@ static int rchd_write_finish_coded(rchd_writer_t *w)
    rchd_wr32(hdr + 56, w->hunk_bytes);
    rchd_wr32(hdr + 60, w->unit_bytes);
 
-   if (     w->sink(w->ctx, w->data_end, mh, sizeof(mh))
-         && w->sink(w->ctx, w->data_end + sizeof(mh), b.data, bytes)
-         && w->sink(w->ctx, 0, hdr, sizeof(hdr)))
-      err = RCHD_OK;
-
-   free(b.data);
-   return err;
+   if (!w->sink(w->ctx, w->data_end, mh, sizeof(mh)))
+      return RCHD_ERROR_STATE;
+   b.writer = w;
+   b.offset = w->data_end + sizeof(mh);
+   for (n = 0; n < 16; n++)
+      if (!rchd_bitw_put(&b, 4, 4))
+         return RCHD_ERROR_STATE;
+   for (n = 0; n < w->hunk_count; n++)
+      if (!rchd_bitw_put(&b, w->codes[n], 4))
+         return RCHD_ERROR_STATE;
+   for (n = 0; n < w->hunk_count; n++)
+   {
+      if (w->codes[n] != RCHD_V5_NONE && !rchd_bitw_put(&b, w->map[n], lengthbits))
+         return RCHD_ERROR_STATE;
+      if (!rchd_bitw_put(&b, w->crcs[n], 16))
+         return RCHD_ERROR_STATE;
+   }
+   if (b.count && !rchd_bitw_put(&b, 0, 8 - b.count))
+      return RCHD_ERROR_STATE;
+   if (!rchd_bitw_flush(&b) || !w->sink(w->ctx, 0, hdr, sizeof(hdr)))
+      return RCHD_ERROR_STATE;
+   return RCHD_OK;
 }
 
 int rchd_write_finish(rchd_writer_t *w)
 {
    uint8_t  hdr[RCHD_V5_HEADER_BYTES];
-   uint8_t  entry[4];
+   rchd_bitw_t b = {0};
    uint32_t n;
 
    if (!w)
@@ -3666,14 +3692,12 @@ int rchd_write_finish(rchd_writer_t *w)
    if (!w->sink(w->ctx, 0, hdr, sizeof(hdr)))
       return RCHD_ERROR_STATE;
 
+   b.writer = w;
+   b.offset = RCHD_V5_HEADER_BYTES;
    for (n = 0; n < w->hunk_count; n++)
-   {
-      rchd_wr32(entry, w->map[n]);
-      if (!w->sink(w->ctx, RCHD_V5_HEADER_BYTES + (uint64_t)n * 4, entry, 4))
+      if (!rchd_bitw_put(&b, w->map[n], 32))
          return RCHD_ERROR_STATE;
-   }
-
-   return RCHD_OK;
+   return rchd_bitw_flush(&b) ? RCHD_OK : RCHD_ERROR_STATE;
 }
 
 void rchd_write_free(rchd_writer_t *w)

@@ -530,11 +530,63 @@ static void test_map_batches(unsigned count, uint32_t expected_crc)
    free(im.data);
 }
 
+typedef struct map_sink
+{
+   image_t im;
+   unsigned chunks;
+   int interrupt;
+} map_sink_t;
+
+static int map_sink(void *ctx, uint64_t offset, const void *data, size_t len)
+{
+   map_sink_t *out = (map_sink_t*)ctx;
+   /* The raw file header and coded map header precede the chunks. */
+   if (out->interrupt && len != 124 && len != 16)
+   {
+      CHECK(len <= 7, "map chunk fits hunk");
+      if (++out->chunks == 2)
+         return 0;
+   }
+   return sink(&out->im, offset, data, len);
+}
+
+/* Small hunks force map writes across code and field boundaries. */
+static void test_map_chunks(unsigned coded)
+{
+   static const uint32_t codecs[4] = { RCHD_CODEC_ZLIB, 0, 0, 0 };
+   static const uint8_t bytes[7] = {1, 2, 3, 4, 5, 6, 7};
+   map_sink_t out = { { NULL, 0 }, 0, 0 };
+   rchd_writer_t *w = coded
+         ? rchd_write_new_coded(41 * 7, 7, 1, codecs, map_sink, &out)
+         : rchd_write_new(41 * 7, 7, 1, map_sink, &out);
+   unsigned i;
+   CHECK(w != NULL, "small hunk writer");
+   if (!w) return;
+   for (i = 0; i < 41; i++)
+   {
+      int err = coded && (i % 3)
+            ? rchd_write_hunk_coded(w, 0, bytes, 1 + i % 6, (uint16_t)i)
+            : rchd_write_hunk(w, bytes, 7);
+      CHECK(err == RCHD_OK, "small hunk");
+   }
+   out.interrupt = 1;
+   CHECK(rchd_write_finish(w) == RCHD_ERROR_STATE, "map sink failure");
+   CHECK(out.chunks == 2, "stop at failed map chunk");
+   out.interrupt = 0;
+   CHECK(rchd_write_finish(w) == RCHD_OK, "retry map finish");
+   CHECK(encoding_crc32(0, out.im.data, out.im.size)
+         == (coded ? 0x6f358a98u : 0xacacb3c5u), "original map writer output");
+   rchd_write_free(w);
+   free(out.im.data);
+}
+
 int main(void)
 {
    image_t parent_im;
    rchd_t *parent;
 
+   test_map_chunks(0);
+   test_map_chunks(1);
    test_map_batches(31, 0x5f422730u);
    test_map_batches(32, 0xcea97cdfu);
    test_map_batches(65, 0x396d5663u);

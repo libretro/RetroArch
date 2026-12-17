@@ -878,9 +878,11 @@ int rchd_write_hunk(rchd_writer_t *w, const uint8_t *data, uint32_t len);
  * rchd_write_finish:
  * @w: writer.
  *
- * Emits the header and the hunk map at offset zero. Returns: RCHD_OK,
- * RCHD_ERROR_DATA if fewer hunks were written than the logical size
- * needs, or RCHD_ERROR_STATE if the sink reported failure.
+ * Writes the file header at offset zero and the map at its recorded
+ * offset. Map payload writes reuse the hunk padding buffer. Returns
+ * RCHD_OK on success, RCHD_ERROR_DATA for an incomplete image or a
+ * coded map too large for its length field, or RCHD_ERROR_STATE if
+ * the sink reported failure.
  */
 int rchd_write_finish(rchd_writer_t *w);
 
