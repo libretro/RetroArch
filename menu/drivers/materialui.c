@@ -10436,9 +10436,16 @@ static bool materialui_draw_media_button(void *driver, gfx_display_t *disp,
    int cx = button->x + button->w / 2;
    int cy = button->y + button->h / 2;
    bool accent = primary && (!paused || mui->textures.list[MUI_TEXTURE_RESUME]);
+   enum msg_hash_enums action = materialui_media_tip_label(view, index);
+   bool toggled = enabled &&
+         ((action == MENU_ENUM_LABEL_VALUE_MEDIA_TIP_SUBTITLES && view->subtitle_active) ||
+          (action == MENU_ENUM_LABEL_VALUE_MEDIA_TIP_SHADERS && disp->media_shader_active));
+   bool tonal = toggled && (action == MENU_ENUM_LABEL_VALUE_MEDIA_TIP_SUBTITLES
+         ? GFX_SURFACE_HANDLE(mui->textures.browser_icons[MUI_MEDIA_CAPTIONS])
+         : GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_SHADERS]));
    float fill[16], ink[16];
-   unsigned base = accent ? 0x69E1DD : 0x292929;
-   unsigned active = accent ? 0xFFFFFF : 0x0D7373;
+   unsigned base = accent ? 0x69E1DD : tonal ? 0xA6EFEB : toggled ? 0x095958 : 0x292929;
+   unsigned active = (accent || tonal) ? 0xFFFFFF : 0x0D7373;
    if (!enabled)
       highlight = 0.0f;
    if (selected)
@@ -10458,8 +10465,7 @@ static bool materialui_draw_media_button(void *driver, gfx_display_t *disp,
    if (!accent)
    {
       uintptr_t texture;
-      enum msg_hash_enums action = materialui_media_tip_label(view, index);
-      hex32_to_rgba_normalized(enabled ? 0xFFFFFF : 0x808080, ink, 1.0f);
+      hex32_to_rgba_normalized(tonal ? 0x003735 : enabled ? 0xFFFFFF : 0x808080, ink, 1.0f);
       switch (action)
       {
          case MENU_ENUM_LABEL_VALUE_MEDIA_TIP_STOP:

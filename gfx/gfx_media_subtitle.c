@@ -301,6 +301,11 @@ bool gfx_media_subtitle_update(gfx_media_subtitle_t *subtitle,
    return changed;
 }
 
+bool gfx_media_subtitle_active(const gfx_media_subtitle_t *subtitle)
+{
+   return subtitle && subtitle->track && !subtitle->off;
+}
+
 const gfx_media_subtitle_view_t *gfx_media_subtitle_view(
       const gfx_media_subtitle_t *subtitle)
 {

@@ -363,6 +363,9 @@ bool menu_media_controls_update(menu_media_controls_t *media,
          else if (enabled)
             gfx_media_subtitle_next(media->subtitle);
       }
+      /* Cue text is cleared while seeking. Track selection persists. */
+      media->controls.subtitle_active = enabled && active.subtitle_tracks &&
+            gfx_media_subtitle_active(media->subtitle);
       subtitle_changed = changed || seeking != media->subtitle_seeking;
       if (subtitle_changed)
          gfx_media_subtitle_publish(&media->subtitle_mailbox,

@@ -48,6 +48,7 @@ bool gfx_media_subtitle_update(gfx_media_subtitle_t *subtitle,
 void gfx_media_subtitle_next(gfx_media_subtitle_t *subtitle);
 /* Retain CPU track choice across a graphics context replacement. */
 void gfx_media_subtitle_suspend(gfx_media_subtitle_t *subtitle);
+bool gfx_media_subtitle_active(const gfx_media_subtitle_t *subtitle);
 const gfx_media_subtitle_view_t *gfx_media_subtitle_view(
       const gfx_media_subtitle_t *subtitle);
 void gfx_media_subtitle_publish(gfx_media_subtitle_mailbox_t *mailbox,
