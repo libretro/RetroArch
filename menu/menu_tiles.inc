@@ -1626,8 +1626,8 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
                tile->movie ? FILE_TYPE_MOVIE :
                tile->image ? FILE_TYPE_IMAGE : FILE_TYPE_PLAIN);
       if (preview)
-         gfx_thumbnail_draw(info->userdata,info->dims,&tiles_art[slot],stacked ? tx : x,top,
-               VIDEO_SCALE_PACK(stacked ? tw : size,size),GFX_THUMBNAIL_ALIGN_CENTRE,1,1,NULL);
+         gfx_thumbnail_draw_rounded(info->userdata,info->dims,&tiles_art[slot],stacked ? tx : x,top,
+               VIDEO_SCALE_PACK(stacked ? tw : size,size),theme->draw_highlight ? unit/5 : 0);
       else if (texture)
       {
          unsigned rgb = tile->parent ? theme->accent :

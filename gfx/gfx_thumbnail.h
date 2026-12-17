@@ -731,6 +731,10 @@ void gfx_thumbnail_draw(
       float alpha, float scale_factor,
       gfx_thumbnail_shadow_t *shadow);
 
+/* Centre a thumbnail with rounded corners on strip-capable drivers. */
+void gfx_thumbnail_draw_rounded(void *userdata, unsigned video_dims,
+      gfx_thumbnail_t *thumbnail, float x, float y, unsigned dims, unsigned radius);
+
 void gfx_thumbnail_draw_shader(
       void *userdata,
       unsigned video_dims,

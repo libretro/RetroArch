@@ -3008,15 +3008,50 @@ static INLINE void *gfx_thumbnail_quad_mvp(
    return NULL;
 }
 
-/* Draws specified thumbnail with specified alignment
- * (and aspect correct scaling) within a rectangle of
- * (width x height).
- * 'shadow' defines an optional shadow effect (may be
- * set to NULL if a shadow effect is not required).
- * NOTE: Setting scale_factor > 1.0f will increase the
- *       size of the thumbnail beyond the limits of the
- *       (width x height) rectangle (alignment + aspect
- *       correct scaling is preserved). Use with caution */
+/* One strip across the fitted texture. Mirror a quarter circle at both
+ * ends, keeping UVs linear across the entire image, including rotations. */
+static void gfx_thumbnail_round_strip(gfx_display_ctx_driver_t *ctx,
+      gfx_display_ctx_draw_t *draw, void *userdata, unsigned video_dims,
+      unsigned radius, unsigned turns, float alpha)
+{
+   static const float arc[5] = {0.0f, 0.38268343f, 0.70710678f, 0.92387953f, 1.0f};
+   float vertex[40], uv[40], color[80];
+   float w = VIDEO_SCALE_W(draw->dims), h = VIDEO_SCALE_H(draw->dims);
+   float r = MIN((float)radius, MIN(w,h)*0.25f);
+   float sx = 1.0f / VIDEO_SCALE_W(video_dims);
+   float sy = 1.0f / VIDEO_SCALE_H(video_dims);
+   float iw = 1.0f/w, ih = 1.0f/h;
+   unsigned i;
+   for (i = 0; i < 20; i++)
+   {
+      unsigned k = i < 10 ? i/2 : 9-i/2;
+      float x = r*(1.0f-arc[k]);
+      float y = r*(1.0f-arc[4-k]);
+      float u, v;
+      if (i & 1) x = w-x;
+      if (i >= 10) y = h-y;
+      vertex[2*i]   = (VIDEO_POS_X(draw->pos)+x)*sx;
+      vertex[2*i+1] = (VIDEO_POS_Y(draw->pos)+y)*sy;
+      u = x*iw;
+      v = y*ih;
+      switch (turns)
+      {
+         case 1: uv[2*i] = 1-v; uv[2*i+1] = 1-u; break;
+         case 2: uv[2*i] = 1-u; uv[2*i+1] = v;   break;
+         case 3: uv[2*i] = v;   uv[2*i+1] = u;   break;
+         default:uv[2*i] = u;   uv[2*i+1] = 1-v; break;
+      }
+      color[4*i] = color[4*i+1] = color[4*i+2] = 1.0f;
+      color[4*i+3] = alpha;
+   }
+   draw->coords->vertices = 20;
+   draw->coords->vertex = vertex;
+   draw->coords->tex_coord = uv;
+   draw->coords->color = color;
+   draw->pos = VIDEO_POS_PACK(0,0);
+   draw->dims = video_dims;
+   gfx_display_draw(ctx, draw, userdata, video_dims);
+}
 
 static void gfx_thumbnail_draw_internal(
       void *userdata,
@@ -3025,7 +3060,7 @@ static void gfx_thumbnail_draw_internal(
       float x, float y, unsigned dims,
       enum gfx_thumbnail_alignment alignment,
       float alpha, float scale_factor,
-      gfx_thumbnail_shadow_t *shadow, bool shader, bool opaque)
+      gfx_thumbnail_shadow_t *shadow, bool shader, bool opaque, unsigned radius)
 {
    unsigned video_width              = VIDEO_SCALE_W(video_dims);
    unsigned video_height             = VIDEO_SCALE_H(video_dims);
@@ -3200,7 +3235,11 @@ static void gfx_thumbnail_draw_internal(
        * coordinates turned with it, as one strip in the order the
        * display batch sends - bottom left, bottom right, top left, top
        * right - over the whole screen */
-      if (     GFX_THUMB_TURNS(thumb_flags)
+      if (radius && dispctx->handles_vertex_strip &&
+            VIDEO_SCALE_W(draw.dims) >= 16 && VIDEO_SCALE_H(draw.dims) >= 16)
+         gfx_thumbnail_round_strip(dispctx, &draw, userdata, video_dims,
+               radius, GFX_THUMB_TURNS(thumb_flags), thumbnail_alpha);
+      else if (GFX_THUMB_TURNS(thumb_flags)
             && dispctx->handles_vertex_strip
             && VIDEO_SCALE_H(draw.dims) > 0 && VIDEO_SCALE_W(draw.dims) > 0)
       {
@@ -3255,7 +3294,14 @@ void gfx_thumbnail_draw(void *userdata, unsigned video_dims,
       gfx_thumbnail_shadow_t *shadow)
 {
    gfx_thumbnail_draw_internal(userdata, video_dims, thumbnail, x, y, dims,
-         alignment, alpha, scale_factor, shadow, false, false);
+         alignment, alpha, scale_factor, shadow, false, false, 0);
+}
+
+void gfx_thumbnail_draw_rounded(void *userdata, unsigned video_dims,
+      gfx_thumbnail_t *thumbnail, float x, float y, unsigned dims, unsigned radius)
+{
+   gfx_thumbnail_draw_internal(userdata, video_dims, thumbnail, x, y, dims,
+         GFX_THUMBNAIL_ALIGN_CENTRE, 1.0f, 1.0f, NULL, false, false, radius);
 }
 
 void gfx_thumbnail_draw_shader(void *userdata, unsigned video_dims,
@@ -3264,7 +3310,7 @@ void gfx_thumbnail_draw_shader(void *userdata, unsigned video_dims,
       gfx_thumbnail_shadow_t *shadow)
 {
    gfx_thumbnail_draw_internal(userdata, video_dims, thumbnail, x, y, dims,
-         alignment, alpha, scale_factor, shadow, true, false);
+         alignment, alpha, scale_factor, shadow, true, false, 0);
 }
 
 void gfx_thumbnail_draw_shader_opaque(void *userdata, unsigned video_dims,
@@ -3272,7 +3318,7 @@ void gfx_thumbnail_draw_shader_opaque(void *userdata, unsigned video_dims,
       enum gfx_thumbnail_alignment alignment)
 {
    gfx_thumbnail_draw_internal(userdata, video_dims, thumbnail, x, y, dims,
-         alignment, 1.0f, 1.0f, NULL, true, true);
+         alignment, 1.0f, 1.0f, NULL, true, true, 0);
 }
 
 /* Returns currently set thumbnail 'type' (Named_Snaps,
