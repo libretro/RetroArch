@@ -557,12 +557,13 @@ static INLINE void audio_layout_expand(int16_t *out, unsigned oc,
  * The 7.1 layout adds another surround pair at the end.
  * Recorder folds quantize each input before weighting and truncate
  * each contribution separately. */
-static INLINE void audio_layout_record_surround_stereo(int16_t *out,
-      const int16_t *in, const float *fin, size_t frames, unsigned channels)
+static INLINE void audio_layout_record_surround_fronts(int16_t *out,
+      const int16_t *in, const float *fin, size_t frames, unsigned channels,
+      unsigned out_channels)
 {
    const unsigned surround = channels == 4 ? 2 : 4;
    size_t f;
-   for (f = 0; f < frames; f++, out += 2)
+   for (f = 0; f < frames; f++, out += out_channels)
    {
       int32_t l, r, center, sl, sr;
       if (fin)
@@ -598,6 +599,8 @@ static INLINE void audio_layout_record_surround_stereo(int16_t *out,
       r += center + (int32_t)(sr * DOWNMIX_MINUS_3DB);
       out[0] = (int16_t)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
       out[1] = (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
+      if (out_channels == 4)
+         out[2] = out[3] = 0;
    }
 }
 
@@ -688,18 +691,24 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
    }
    if (out_layout == AUDIO_LAYOUT_STEREO && in_layout == AUDIO_LAYOUT_QUAD)
    {
-      audio_layout_record_surround_stereo(out, in, fin, frames, 4);
+      audio_layout_record_surround_fronts(out, in, fin, frames, 4, 2);
       return;
    }
    if (out_layout == AUDIO_LAYOUT_STEREO &&
          (in_layout == AUDIO_LAYOUT_5POINT1 || in_layout == AUDIO_LAYOUT_5POINT1_SURROUND))
    {
-      audio_layout_record_surround_stereo(out, in, fin, frames, 6);
+      audio_layout_record_surround_fronts(out, in, fin, frames, 6, 2);
       return;
    }
    if (out_layout == AUDIO_LAYOUT_STEREO && in_layout == AUDIO_LAYOUT_7POINT1)
    {
-      audio_layout_record_surround_stereo(out, in, fin, frames, 8);
+      audio_layout_record_surround_fronts(out, in, fin, frames, 8, 2);
+      return;
+   }
+   if (out_layout == AUDIO_LAYOUT_QUAD && in_layout == AUDIO_LAYOUT_5POINT1_SURROUND)
+   {
+      /* Quad has back speakers. Fold the unmatched sides into the fronts. */
+      audio_layout_record_surround_fronts(out, in, fin, frames, 6, 4);
       return;
    }
    if (out_layout == AUDIO_LAYOUT_QUAD &&
