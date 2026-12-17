@@ -2628,7 +2628,6 @@ static void wdmks_rt_geometry(unsigned latency, unsigned rate,
  * wake a parked writer. Returns how many bytes moved. */
 static size_t wdmks_rt_pump_once(wdmks_t *w)
 {
-   size_t moved = 0;
    size_t room;
    size_t have;
 
@@ -2659,33 +2658,31 @@ static size_t wdmks_rt_pump_once(wdmks_t *w)
       have = room;
    have -= have % w->frame_bytes;
 
-   while (have)
+   if (have)
    {
+      size_t want;
       size_t first = w->rt_size - w->rt_write;
       if (first > have)
          first = have;
       retro_spsc_read(&w->rt_ring, w->rt_buf + w->rt_write, first);
+      if (have > first)
+         retro_spsc_read(&w->rt_ring, w->rt_buf, have - first);
       if (w->rt_barrier)
          MemoryBarrier();
-      w->rt_write          = (w->rt_write + first) % w->rt_size;
-      w->rt_written_bytes += first;
+      w->rt_write          = (w->rt_write + have) % w->rt_size;
+      w->rt_written_bytes += have;
       w->rt_fed            = true;
-      moved               += first;
-      have                -= first;
-   }
-   if (moved)
-   {
+
       /* Against a parked wait_writable(): its store of what it needs
        * and its look at the ring, here the ring moved and then the
        * look at what it needs - each pair ordered, so one of the two
        * sees the other. */
-      size_t want;
       retro_atomic_thread_fence_seq_cst();
       want = retro_atomic_load_acquire_size(&w->rt_want);
       if (!want || retro_spsc_write_avail(&w->rt_ring) >= want)
          retro_eventcount_notify(&w->rt_park);
    }
-   return moved;
+   return have;
 }
 
 /* The Pro Audio scheduling class, from avrt.dll by name: the DLL is

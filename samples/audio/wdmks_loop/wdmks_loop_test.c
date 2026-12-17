@@ -1110,6 +1110,16 @@ static void run_lend(void)
    check(find_in_loop(&w, tone, got) < w.rt_size,
          "the pump moves it into the loop unchanged");
 
+   w.rt_origin = true;
+   w.rt_barrier = true;
+   fake_pos = (ULONG)(w.rt_size - wdmks_rt_margin(&w) - FRAME);
+   retro_spsc_write(&w.rt_ring, tone, 3 * FRAME);
+   check(wdmks_rt_pump_once(&w) == 3 * FRAME && w.rt_write == 2 * FRAME
+         && !memcmp(w.rt_buf + w.rt_size - FRAME, tone, FRAME)
+         && !memcmp(w.rt_buf, tone + FRAME, 2 * FRAME)
+         && !retro_spsc_read_avail(&w.rt_ring),
+         "one refill delivers the queued frames across mapped-loop wrap");
+
    before = retro_spsc_read_avail(&w.rt_ring);
    got    = wdmks_write_begin(&w, 64, &region);
    check(got == 64 && region, "a second lend");
