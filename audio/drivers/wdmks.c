@@ -4273,6 +4273,7 @@ typedef struct
    bool             rt_have_last;
    bool             rt_pos_wide;
    bool             rt_barrier;
+   bool             retry_capture_packet; /* consumed packet still needs resubmission */
    bool             prepared; /* pin has reached PAUSE at least once */
    bool             running;
    bool             is_float;   /* what is handed over */
@@ -4436,12 +4437,27 @@ static bool wdmks_mic_packet_submit(wdmks_mic_t *m, wdmks_packet_t *p)
    return false;
 }
 
+static bool wdmks_mic_requeue(wdmks_mic_t *m)
+{
+   if (!wdmks_mic_packet_submit(m, &m->packets[m->next]))
+   {
+      m->retry_capture_packet = true;
+      return false;
+   }
+   m->retry_capture_packet = false;
+   m->next = (m->next + 1) % WDMKS_PACKETS;
+   return true;
+}
+
 /* Takes what the packets that have come back hold, in order, and hands
  * each one back to the pin. Stops at the first still out, or when the
  * fifo fills. Resume a partially consumed packet after a read. */
 static bool wdmks_mic_packets_drain(wdmks_mic_t *m)
 {
    unsigned i;
+
+   if (m->retry_capture_packet && !wdmks_mic_requeue(m))
+      return false;
 
    for (i = 0; i < WDMKS_PACKETS; i++)
    {
@@ -4473,9 +4489,8 @@ static bool wdmks_mic_packets_drain(wdmks_mic_t *m)
       }
       m->packet_read = 0;
       p->pending = false;
-      if (!wdmks_mic_packet_submit(m, p))
+      if (!wdmks_mic_requeue(m))
          return false;
-      m->next = (m->next + 1) % WDMKS_PACKETS;
       if (!FIFO_WRITE_AVAIL(m->fifo))
          break;
    }
@@ -4695,11 +4710,15 @@ static bool wdmks_mic_start(void *driver_context, void *mic_context)
    if (m->stream.looped)
       m->rt_have_last = false;
    else
+   {
+      if (m->retry_capture_packet && !wdmks_mic_requeue(m))
+         return false;
       /* Queue destinations while paused so a failed submission cannot
        * leave a partially primed microphone capturing. */
       for (i = 0; i < WDMKS_PACKETS; i++)
          if (!m->packets[i].pending && !wdmks_mic_packet_submit(m, &m->packets[i]))
             return false;
+   }
    if (!wdmks_pin_set_state(&m->stream, RA_KSSTATE_RUN))
       return false;
    m->running = true;

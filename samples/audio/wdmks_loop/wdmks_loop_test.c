@@ -1848,6 +1848,40 @@ static void run_capture_start_retry(void)
    observed_state = NULL;
 }
 
+static void run_capture_requeue_retry(bool restart)
+{
+   wdmks_mic_t m = {0};
+   int16_t samples[2] = {321, -456};
+   int16_t captured[2] = {0};
+   m.frame_bytes = m.out_bytes = m.packet_bytes = sizeof(int16_t);
+   m.fifo = fifo_new(sizeof(captured));
+   check(m.fifo != NULL, "capture retry FIFO created");
+   if (!m.fifo)
+      return;
+   m.packets[0].data = (unsigned char*)&samples[0];
+   m.packets[1].data = (unsigned char*)&samples[1];
+   wdmks_mic_start(NULL, &m);
+   m.packets[0].header.DataUsed = m.packets[1].header.DataUsed = sizeof(int16_t);
+   completed_packet = rejected_submission = &m.packets[0].overlapped;
+   completion_polls = 1;
+   check(!wdmks_mic_packets_drain(&m) && FIFO_READ_AVAIL(m.fifo) == sizeof(int16_t),
+         "failed requeue retains the completed sample");
+   rejected_submission = NULL;
+   completed_packet = &m.packets[1].overlapped;
+   if (restart)
+      check(wdmks_mic_stop(NULL, &m) && wdmks_mic_start(NULL, &m),
+            "paused stream restores the missing capture packet");
+   check(wdmks_mic_packets_drain(&m) && FIFO_READ_AVAIL(m.fifo) == sizeof(captured),
+         "capture continues with the next older pending packet");
+   if (FIFO_READ_AVAIL(m.fifo) == sizeof(captured))
+   {
+      fifo_read(m.fifo, captured, sizeof(captured));
+      check(!memcmp(captured, samples, sizeof(samples)), "capture retry preserves sample order");
+   }
+   completed_packet = NULL;
+   fifo_free(m.fifo);
+}
+
 static void run_partial_capture_packet(bool stereo)
 {
    wdmks_mic_driver_t d = {0};
@@ -2309,6 +2343,8 @@ int main(void)
    run_capture_fold();
    run_packet_events();
    run_capture_start_retry();
+   run_capture_requeue_retry(false);
+   run_capture_requeue_retry(true);
    run_partial_capture_packet(false);
    run_partial_capture_packet(true);
    run_buffered_capture_error();
