@@ -337,6 +337,9 @@ static int run(bool drop)
    params.video_record_threads       = drop ? 2 : 1;
    params.aspect_ratio               = (float)W / H;
    params.preset                     = RECORD_CONFIG_TYPE_RECORDING_LOSSLESS_QUALITY;
+   /* Exercise worker scratch allocation on the float AAC path. */
+   if (fault_mode == 14)
+      params.preset = RECORD_CONFIG_TYPE_RECORDING_MED_QUALITY;
    params.pix_fmt                    = FFEMU_PIX_ARGB8888;
    params.allow_frame_drop           = drop;
    params.video_fifo_frames          = drop ? 8 : 32;
