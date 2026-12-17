@@ -2145,12 +2145,6 @@ static OSStatus coreaudio_mic_input_cb(void *ref,
          if (got > mic->cached_room)
             got = mic->cached_room;
       }
-      else if (!span)
-      {
-         size_t room = retro_spsc_write_avail(&mic->ring);
-         if (got > room)
-            got = room;
-      }
       got = coreaudio_mic_whole_bytes(mic, got);
       if (mic->ring.capacity != mic->ring_size)
          mic->cached_room -= got;
@@ -2165,7 +2159,9 @@ static OSStatus coreaudio_mic_input_cb(void *ref,
       retro_spsc_write_end(&mic->ring, got);
    }
    else if (got)
-      retro_spsc_write(&mic->ring, list.mBuffers[0].mData, got);
+      /* Both cursors and the physical capacity are frame aligned, so
+       * even a short FIFO write accepts only complete samples. */
+      got = retro_spsc_write(&mic->ring, list.mBuffers[0].mData, got);
    if (got)
       retro_eventcount_notify(&mic->park);
    /* Always noErr: an error return can stop the callbacks for good. */

@@ -119,7 +119,7 @@ static void capture_case(bool mirror, bool wrap, unsigned limit, unsigned queued
     * mirrored mapping may be larger than its logical capacity. */
    remaining = mic.ring.mask + 1 - queued;
    if (wrap)
-      remaining -= 4;
+      remaining = (remaining - 4) & mic.ring.mask;
    while (remaining)
    {
       size_t step = remaining < mic.ring.capacity ? remaining : mic.ring.capacity;
@@ -234,14 +234,15 @@ static void reader_case(unsigned frame_bytes, size_t request, bool wait_first)
 
 int main(void)
 {
-   unsigned mirror, wrap, limit, queued, result, frame_bytes;
+   static const unsigned limits[] = {12, 16, 24};
+   unsigned mirror, wrap, i_limit, queued, result, frame_bytes;
    for (mirror = 0; mirror <= 1; mirror++)
       for (wrap = 0; wrap <= 1; wrap++)
-         for (limit = 12; limit <= 24; limit += 12)
+         for (i_limit = 0; i_limit < sizeof(limits) / sizeof(limits[0]); i_limit++)
             for (frame_bytes = 2; frame_bytes <= 4; frame_bytes += 2)
-               for (queued = 0; queued <= limit; queued += frame_bytes)
+               for (queued = 0; queued <= limits[i_limit]; queued += frame_bytes)
                   for (result = NORMAL; result <= RENDER_ERROR; result++)
-                     capture_case(mirror != 0, wrap != 0, limit, queued,
+                     capture_case(mirror != 0, wrap != 0, limits[i_limit], queued,
                            (enum render_mode)result, frame_bytes);
    {
       static const size_t requests[] = {0, 1, 3, 4, 7, 8, SIZE_MAX};
@@ -253,6 +254,6 @@ int main(void)
                   reader_case(frame, requests[i], wait_first != 0);
    }
    successive_renders();
-   puts("869 capture render cases and 112 capture reader cases passed");
+   puts("1261 capture render cases and 112 capture reader cases passed");
    return 0;
 }
