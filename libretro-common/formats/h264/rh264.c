@@ -72,7 +72,8 @@
  * Jointly coded pictures support unequal component depths. Separate colour
  * planes all use the luma depth. Unsupported syntax includes SP/SI switching
  * slices, FMO/ASO, redundant pictures, field-coded B and CABAC pictures, and
- * field-coded macroblock pairs. Constrained Baseline encoding lives
+ * field-coded macroblock pairs outside single-slice unfiltered CAVLC I_PCM
+ * pictures. Constrained Baseline encoding lives
  * in rh264_encode.c. Out-of-scope streams are
  * refused at the parameter-set or slice level rather than decoded
  * wrongly. */
@@ -2472,7 +2473,7 @@ static void rh264_deblock(rh264_frame *f, const signed char *sidc,
 }
 
 static int rh264_decode_intra_mb_cavlc(rh264_bits *b, rh264_frame *f,
-      int mbx, int mby, int mb_type, int t8ena, int slice_first)
+      int mbx, int mby, int mb_type, int t8ena, int slice_first, int field_pcm)
 {
    /* neighbouring macroblocks only exist within the current slice (6.4.8) */
    int mbaddr=rh264_mb_addr(mbx,mby,f->mbw,f->mbaff);
@@ -2780,15 +2781,23 @@ static int rh264_decode_intra_mb_cavlc(rh264_bits *b, rh264_frame *f,
          int r,c2,ch=f->mono?0:f->cmbh,cw=f->c444?16:8;
          int ybits = f->bd - f->expand_shift_y, cbits = f->bd - f->expand_shift_c;
          size_t needed = (size_t)256 * ybits + (size_t)2 * ch * cw * cbits;
+         int row_step = field_pcm ? 2 : 1;
+         if (field_pcm && (mby & 1))
+         {
+            /* The lower MB starts on the second line of the pair. */
+            y -= RH264_OFF(f, 15 * f->ystride);
+            u -= RH264_OFF(f, (f->cmbh - 1) * f->cstride);
+            v -= RH264_OFF(f, (f->cmbh - 1) * f->cstride);
+         }
          b->bitpos=(b->bitpos+7)&~(size_t)7;
          if (b->bitpos > b->size * 8 || needed > b->size * 8 - b->bitpos)
             return -1;
          for(r=0;r<16;r++)for(c2=0;c2<16;c2++)
-            rh264_pcm_put(f, y, r*f->ystride+c2, rh264_un(b,ybits));
+            rh264_pcm_put(f, y, r*row_step*f->ystride+c2, rh264_un(b,ybits));
          for(r=0;r<ch;r++)for(c2=0;c2<cw;c2++)
-            rh264_pcm_put(f, u, r*f->cstride+c2, rh264_un(b,cbits));
+            rh264_pcm_put(f, u, r*row_step*f->cstride+c2, rh264_un(b,cbits));
          for(r=0;r<ch;r++)for(c2=0;c2<cw;c2++)
-            rh264_pcm_put(f, v, r*f->cstride+c2, rh264_un(b,cbits));
+            rh264_pcm_put(f, v, r*row_step*f->cstride+c2, rh264_un(b,cbits));
          for(r=0;r<4;r++)for(c2=0;c2<4;c2++){
             f->nzL[(mby*4+r)*gw+mbx*4+c2]=16;
             f->i4mode[(mby*4+r)*gw+mbx*4+c2]=0xff;
@@ -3469,7 +3478,7 @@ static int rh264_decode_pslice(rh264_bits *b, const rh264_sps *sps,
          int imb = mb_type - 5;
          int cx, cy;
          if (rh264_decode_intra_mb_cavlc(b, f, mbx, mby, imb,
-               pps->transform_8x8_mode, sh->first_mb_in_slice) < 0) return -1;
+               pps->transform_8x8_mode, sh->first_mb_in_slice, 0) < 0) return -1;
          /* mark these 4x4 cells intra (unavailable as MV predictors) */
          for (cy = 0; cy < 4; cy++) for (cx = 0; cx < 4; cx++)
          {
@@ -4270,7 +4279,7 @@ static int rh264_decode_bslice(rh264_bits *b, const rh264_sps *sps,
          int imb = mb_type - 23;
          int cx, cy;
          if (rh264_decode_intra_mb_cavlc(b, f, mbx, mby, imb,
-               pps->transform_8x8_mode, sh->first_mb_in_slice) < 0) return -1;
+               pps->transform_8x8_mode, sh->first_mb_in_slice, 0) < 0) return -1;
          for (cy = 0; cy < 4; cy++) for (cx = 0; cx < 4; cx++)
          {
             rh264_mv *m = &mvg[(mby * 4 + cy) * gwmax + mbx * 4 + cx];
@@ -4923,6 +4932,7 @@ static void rh264_deblock_pslice(rh264_frame *f, const signed char *sidc,
 static int rh264_decode_islice(rh264_bits *b,const rh264_sps *sps,
       const rh264_pps *pps,rh264_slice_hdr *sh,rh264_frame *f,int *end_mb){
    int mbaddr=sh->first_mb_in_slice, total=f->mbw*f->mbh;
+   int field_pair = 0, saw_field_pair = 0, all_pcm = 1;
    f->qp=sh->slice_qp;
    f->chroma_qp_offset=pps->chroma_qp_index_offset;
    f->chroma_qp_offset2=pps->chroma_qp_index_offset2;
@@ -4948,20 +4958,27 @@ static int rh264_decode_islice(rh264_bits *b,const rh264_sps *sps,
       int mb_type;
       rh264_mb_pos(mbaddr, f->mbw, f->mbaff, &mbx, &mby);
       if(!rh264_more_rbsp(b)) break;   /* end of this slice's data */
-      /* mb_field_decoding_flag is sent once per macroblock pair, ahead
-       * of its top macroblock (7.3.4).  A field-coded pair is refused:
-       * its two macroblocks hold alternate lines and every neighbour
-       * around them is derived differently. */
-      if(f->mbaff && !(mbaddr & 1) && rh264_u1(b)) return -1;
+      if (f->mbaff && !(mbaddr & 1))
+      {
+         field_pair = rh264_u1(b);
+         saw_field_pair |= field_pair;
+      }
       mb_type=rh264_ue(b);
+      all_pcm &= mb_type == 25;
+      /* Mixed coding needs field-aware neighbours and deblocking. An
+       * unfiltered all-PCM picture needs only alternate-line placement. */
+      if (saw_field_pair && (!all_pcm || sh->first_mb_in_slice ||
+               sh->disable_deblocking_filter_idc != 1))
+         return -1;
 
       if(rh264_decode_intra_mb_cavlc(b,f,mbx,mby,mb_type,
-            pps->transform_8x8_mode,sh->first_mb_in_slice)<0) return -1;
+            pps->transform_8x8_mode,sh->first_mb_in_slice,field_pair)<0) return -1;
       if(f->mbqp) f->mbqp[mby*f->mbw+mbx]=(uint8_t)RH264_QPP(f);
          if (f->row_done && mbx == f->mbw - 1)
             f->row_done(f->row_user, mby);
       mbaddr++;
    }
+   if (saw_field_pair && mbaddr != total) return -1;
    if(end_mb) *end_mb=mbaddr;
    return 0;
 }

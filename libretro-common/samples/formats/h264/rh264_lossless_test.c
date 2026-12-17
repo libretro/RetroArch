@@ -424,7 +424,7 @@ static size_t finish_pcm_nal(bw_t *w, uint8_t *nal, uint8_t header)
 
 /* A single PCM macroblock. Its ramp patterns expose swapped component
  * depths, bit packing and precision loss in the borrowed output. */
-static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int mbaff)
+static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int mbaff_mode)
 {
    uint8_t rbsp[4096] = {0}, au[8192];
    bw_t w = {rbsp, sizeof(rbsp), 0};
@@ -432,6 +432,7 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
    size_t n;
    int c, i, mb, rc, depth = ybits > cbits ? ybits : cbits;
    int cw = format == 3 ? 16 : 8, ch = format == 1 ? 8 : 16;
+   int mbaff = mbaff_mode != 0, field_pair = mbaff_mode == 2;
    int ok = 1;
 
    bw_fixed(&w, 244, 8); bw_fixed(&w, 0, 8); bw_fixed(&w, 10, 8);
@@ -454,7 +455,7 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
    if (mbaff) bw_bit(&w, 0); /* frame picture */
    bw_ue(&w, 0); bw_fixed(&w, 0, 2);
    bw_se(&w, 0); bw_ue(&w, 1); /* disable deblocking */
-   if (mbaff) bw_bit(&w, 0); /* frame-coded pair */
+   if (mbaff) bw_bit(&w, field_pair); /* mb_field_decoding_flag */
    for (mb = 0; mb <= mbaff; mb++)
    {
       bw_ue(&w, mb_type);
@@ -468,7 +469,7 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
       else while (w.pos & 7) bw_bit(&w, 0);
       for (c = 0; mb_type != 3 && c < 3; c++)
          for (i = 0; i < (c ? cw * ch : 256); i++)
-            bw_fixed(&w, 17 * i + c, c ? cbits : ybits);
+            bw_fixed(&w, 17 * i + c + mb * 31, c ? cbits : ybits);
    }
    n += finish_pcm_nal(&w, au + n, 0x65);
 
@@ -494,7 +495,10 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
          ok = 0;
       else for (i = 0; i < width * height; i++)
       {
-         int sample = (17 * (i % (c ? cw * ch : 256)) + c) & ((1 << bits) - 1);
+         int row = i / width, mb_height = c ? ch : 16;
+         int parity = field_pair ? row % 2 : row / mb_height;
+         int local_row = field_pair ? row / 2 : row % mb_height;
+         int sample = (17 * (local_row * width + i % width) + c + parity * 31) & ((1 << bits) - 1);
          if (mb_type == 3) sample = 1 << (bits - 1);
          if (p[(i / width) * stride + i % width] != sample << (depth - bits))
             ok = 0;
@@ -519,7 +523,7 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
       char label[112];
       snprintf(label, sizeof(label), "mixed-depth %dY/%dC %s %s%s",
             ybits, cbits, format == 3 ? "4:4:4" : format == 2 ? "4:2:2" : "4:2:0",
-            mb_type == 3 ? "Intra16 DC prediction" : "PCM with retained planes", mbaff ? " (MBAFF)" : "");
+            mb_type == 3 ? "Intra16 DC prediction" : "PCM with retained planes", field_pair ? " (field pair)" : mbaff ? " (frame pair)" : "");
       check(label, ok);
    }
    if (v) rh264_video_close(v);
@@ -777,6 +781,8 @@ int main(void)
          mixed_depth_case(10, 12, format, 3, 0);
          mixed_depth_case(14, 9, format, 25, 0);
          mixed_depth_case(10, 8, format, 25, 1);
+         mixed_depth_case(10, 8, format, 25, 2);
+         mixed_depth_case(8, 10, format, 25, 2);
       }
    }
    if (system("ffmpeg -version >/dev/null 2>&1") != 0)
