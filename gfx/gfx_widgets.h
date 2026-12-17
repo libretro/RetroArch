@@ -455,15 +455,8 @@ void gfx_widgets_reload_assets(void);
 /* Main thread: move an existing widget to a task with no frontend data. */
 void gfx_widgets_task_transfer(retro_task_t *from, retro_task_t *to);
 
-void gfx_widgets_msg_queue_push(
-      retro_task_t *task, const char *msg,
-      size_t len,
-      unsigned duration,
-      char *title,
-      enum message_queue_icon icon,
-      enum message_queue_category category,
-      unsigned prio, bool flush,
-      bool menu_is_alive);
+void gfx_widgets_msg_queue_push(retro_task_t *task, const char *msg,
+      unsigned duration, enum message_queue_category category);
 
 void gfx_widget_volume_update_and_show(float new_volume,
       bool mute);

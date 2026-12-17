@@ -55,9 +55,9 @@ static void msg_push(retro_task_t *task, const char *msg,
       unsigned prio, unsigned duration, bool flush)
 {
    pushes++;
-   gfx_widgets_msg_queue_push(task, msg, 0, duration, NULL,
-         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO,
-         prio, flush, false);
+   (void)prio;
+   (void)flush;
+   gfx_widgets_msg_queue_push(task, msg, duration, MESSAGE_QUEUE_CATEGORY_INFO);
 }
 
 /* The owner's frame: apply what was sent; the widgets made go

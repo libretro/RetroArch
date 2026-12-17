@@ -8502,22 +8502,8 @@ void runloop_msg_queue_push(
 #if defined(HAVE_GFX_WIDGETS)
    if (widgets_active)
    {
-      gfx_widgets_msg_queue_push(
-            NULL,
-            msg,
-            len,
-            roundf((float)duration / 60.0f * 1000.0f),
-            title,
-            icon,
-            category,
-            prio,
-            flush,
-#ifdef HAVE_MENU
-            (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE) ? true : false
-#else
-            false
-#endif
-            );
+      gfx_widgets_msg_queue_push(NULL, msg,
+            roundf((float)duration / 60.0f * 1000.0f), category);
       duration = duration * 60 / 1000;
    }
    else
@@ -11952,9 +11938,6 @@ void runloop_task_msg_queue_push(retro_task_t *task, const char *msg,
       unsigned prio, unsigned duration, bool flush)
 {
 #if defined(HAVE_GFX_WIDGETS)
-#ifdef HAVE_MENU
-   struct menu_state *menu_st     = menu_state_get_ptr();
-#endif
 #ifdef HAVE_ACCESSIBILITY
    access_state_t *access_st      = access_state_get_ptr();
    settings_t *settings           = config_get_ptr();
@@ -11981,24 +11964,8 @@ void runloop_task_msg_queue_push(retro_task_t *task, const char *msg,
                   (char*)msg, 0);
 #endif
       }
-      /* Task widgets read the task snapshot. Plain notifications
-       * measure their owned text only after checking queue space. */
-      gfx_widgets_msg_queue_push(
-            task,
-            msg,
-            0,
-            duration,
-            NULL,
-            (enum message_queue_icon)MESSAGE_QUEUE_CATEGORY_INFO,
-            (enum message_queue_category)MESSAGE_QUEUE_ICON_DEFAULT,
-            prio,
-            flush,
-#ifdef HAVE_MENU
-            (menu_st->flags & MENU_ST_FLAG_ALIVE) ? true : false
-#else
-            false
-#endif
-            );
+      gfx_widgets_msg_queue_push(task, msg, duration,
+            MESSAGE_QUEUE_CATEGORY_INFO);
    }
    else
 #endif

@@ -102,10 +102,7 @@ static disp_widget_msg_t *task_widget(const retro_task_t *task)
 
 static void task_push(retro_task_t *task)
 {
-   gfx_widgets_msg_queue_push(task, NULL, 0, 0, NULL,
-         MESSAGE_QUEUE_ICON_DEFAULT,
-         MESSAGE_QUEUE_CATEGORY_INFO,
-         0, false, false);
+   gfx_widgets_msg_queue_push(task, NULL, 0, MESSAGE_QUEUE_CATEGORY_INFO);
    pushes++;
 }
 
@@ -386,9 +383,9 @@ static void completion_push(retro_task_t *task, const char *msg,
       unsigned prio, unsigned duration, bool flush)
 {
    CHECK(msg && !*msg, "suppressed completion produced notification text");
-   gfx_widgets_msg_queue_push(task, msg, 0, duration, NULL,
-         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO,
-         prio, flush, false);
+   (void)prio;
+   (void)flush;
+   gfx_widgets_msg_queue_push(task, msg, duration, MESSAGE_QUEUE_CATEGORY_INFO);
    pushes++;
 }
 
@@ -585,9 +582,7 @@ static void test_plain_message(bool wrap)
    pump(1);
    if (wrap)
       dispwidget_get_ptr()->msg_queue_default_rect_width = 70;
-   gfx_widgets_msg_queue_push(NULL, text, wrap ? sizeof(text) - 1 : 0,
-         3000, NULL, MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO,
-         0, false, false);
+   gfx_widgets_msg_queue_push(NULL, text, 3000, MESSAGE_QUEUE_CATEGORY_INFO);
    queued = dispwidget_get_ptr()->msg_queue[0];
    owned = queued->msg;
    text[0] = 'X';

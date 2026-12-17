@@ -33,7 +33,7 @@
  * string, internal fixed buffers, and arithmetic that has to keep
  * glyphs and bytes apart.  So it gets multi-byte text, over-long
  * text, text with nothing to word-wrap on, an embedded newline, and
- * empty strings, across every message/title pairing.
+ * empty strings, across every message category.
  *
  * Two details that decide whether this sweeps anything at all.
  *
@@ -111,23 +111,9 @@ static void pump(int frames)
    }
 }
 
-static void push(const char *msg, const char *title, unsigned prio)
+static void push(const char *msg, enum message_queue_category category)
 {
-   char title_buf[256];
-
-   if (title)
-   {
-      strncpy(title_buf, title, sizeof(title_buf) - 1);
-      title_buf[sizeof(title_buf) - 1] = '\0';
-   }
-   else
-      title_buf[0] = '\0';
-
-   gfx_widgets_msg_queue_push(NULL, msg, msg ? strlen(msg) : 0,
-         1000, title ? title_buf : NULL,
-         MESSAGE_QUEUE_ICON_DEFAULT,
-         MESSAGE_QUEUE_CATEGORY_INFO,
-         prio, false, false);
+   gfx_widgets_msg_queue_push(NULL, msg, 1000, category);
    pushes++;
 }
 
@@ -171,7 +157,7 @@ static void test_push_and_expire(void)
 
    for (i = 0; i < N_MSGS; i++)
    {
-      push(msgs[i], NULL, 0);
+      push(msgs[i], MESSAGE_QUEUE_CATEGORY_INFO);
       pump(3);
    }
 
@@ -179,8 +165,8 @@ static void test_push_and_expire(void)
    gfx_widgets_deinit(false);
 }
 
-/* Titles go through their own composition path. */
-static void test_titles(void)
+/* Exercise the category flags with every message. */
+static void test_categories(void)
 {
    int i, j;
 
@@ -188,9 +174,9 @@ static void test_titles(void)
       return;
 
    for (i = 0; i < N_MSGS; i++)
-      for (j = 0; j < N_MSGS; j++)
+      for (j = MESSAGE_QUEUE_CATEGORY_INFO; j <= MESSAGE_QUEUE_CATEGORY_SUCCESS; j++)
       {
-         push(msgs[i], msgs[j], (unsigned)(i + j));
+         push(msgs[i], (enum message_queue_category)j);
          pump(2);
       }
 
@@ -211,21 +197,20 @@ static void test_queue_overflow(void)
 
    seq = widgets->msg_seq;
    for (i = 0; i < MSG_QUEUE_PENDING_MAX; i++)
-      push("queued", NULL, 0);
+      push("queued", MESSAGE_QUEUE_CATEGORY_INFO);
    CHECK(widgets->msg_seq == seq + MSG_QUEUE_PENDING_MAX,
          "all pending slots are usable");
-   push("overflow", NULL, 0);
+   push("overflow", MESSAGE_QUEUE_CATEGORY_INFO);
    CHECK(widgets->msg_seq == seq + MSG_QUEUE_PENDING_MAX,
          "overflow leaves the sequence unchanged");
    pump(1);
-   push("refill", NULL, 0);
+   push("refill", MESSAGE_QUEUE_CATEGORY_INFO);
    CHECK(widgets->msg_seq == seq + MSG_QUEUE_PENDING_MAX + 1,
          "producer can reuse a consumed slot");
 
    for (i = 0; i < 256; i++)
    {
-      push(msgs[i % N_MSGS], (i & 1) ? msgs[(i + 3) % N_MSGS] : NULL,
-            (unsigned)(i % 8));
+      push(msgs[i % N_MSGS], MESSAGE_QUEUE_CATEGORY_INFO);
       if ((i & 7) == 0)
          pump(1);
    }
@@ -245,7 +230,7 @@ static void test_init_deinit_cycles(void)
          return;
 
       for (i = 0; i < N_MSGS; i++)
-         push(msgs[i], msgs[N_MSGS - 1 - i], 0);
+         push(msgs[i], MESSAGE_QUEUE_CATEGORY_INFO);
 
       pump(2);
       /* Deliberately does not wait for them to expire. */
@@ -272,7 +257,7 @@ static void test_queued_across_reinit(void)
    gfx_widgets_deinit(false);
    if (!widgets_up())
       return;
-   push("queued, persisting", NULL, 0);
+   push("queued, persisting", MESSAGE_QUEUE_CATEGORY_INFO);
    gfx_widgets_deinit(true);
    if (!widgets_up())
       return;
@@ -280,7 +265,7 @@ static void test_queued_across_reinit(void)
    CHECK(shown("queued, persisting"),
          "a queued message was lost in a reinit that keeps the widgets");
 
-   push("queued, not persisting", NULL, 0);
+   push("queued, not persisting", MESSAGE_QUEUE_CATEGORY_INFO);
    gfx_widgets_deinit(false);
    if (!widgets_up())
       return;
@@ -491,7 +476,7 @@ static void test_plain_message_storage(void)
       pump(1);
       widgets->msg_queue_default_rect_width = i == 2 ? 80 : 90;
       head = retro_atomic_load_acquire_int(&widgets->msg_queue_head);
-      push(labels[i], NULL, 0);
+      push(labels[i], MESSAGE_QUEUE_CATEGORY_INFO);
       msg = widgets->msg_queue[head & (MSG_QUEUE_PENDING_MAX - 1)];
       if (!msg || !msg->msg)
       {
@@ -526,7 +511,7 @@ int main(void)
    task_queue_init(false, NULL);
    test_plain_message_storage();
    test_push_and_expire();
-   test_titles();
+   test_categories();
    test_queue_overflow();
    test_init_deinit_cycles();
    test_queued_across_reinit();

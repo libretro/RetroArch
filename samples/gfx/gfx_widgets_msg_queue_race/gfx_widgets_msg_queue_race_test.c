@@ -5,7 +5,7 @@
  * thread publishes through msg_queue_tail, the widgets' owner pops
  * through msg_queue_head, each cursor released by its writer and
  * acquired by the other side.  This test builds the production ring
- * code itself - gfx_widgets_pending_push() and
+ * code itself - the capacity check, publication and
  * gfx_widgets_pending_pop() straight out of gfx_widgets.c - and drives
  * it with one producer thread and one consumer thread:
  *
@@ -53,6 +53,15 @@ static unsigned popped;
 static unsigned refused;
 static int test_fails;
 
+static bool try_push(dispgfx_widget_t *widgets, disp_widget_msg_t *msg)
+{
+   int tail;
+   if (!gfx_widgets_pending_space(widgets, &tail))
+      return false;
+   gfx_widgets_pending_publish(widgets, tail, msg);
+   return true;
+}
+
 static void producer(void *data)
 {
    uint32_t i;
@@ -61,7 +70,7 @@ static void producer(void *data)
    {
       pool[i].seq = i;
       /* A full ring refuses; wait for the consumer rather than drop */
-      while (!gfx_widgets_pending_push(&dispwidget_st, &pool[i].widget))
+      while (!try_push(&dispwidget_st, &pool[i].widget))
       {
          refused++;
          sthread_yield();
@@ -137,12 +146,12 @@ int main(void)
 
    /* Full ring refuses: fill it from this thread, no consumer running */
    for (i = 0; i < MSG_QUEUE_PENDING_MAX; i++)
-      if (!gfx_widgets_pending_push(&dispwidget_st, &pool[i].widget))
+      if (!try_push(&dispwidget_st, &pool[i].widget))
       {
          printf("FAIL: push %u refused before the ring was full\n", i);
          test_fails++;
       }
-   if (gfx_widgets_pending_push(&dispwidget_st, &pool[0].widget))
+   if (try_push(&dispwidget_st, &pool[0].widget))
    {
       printf("FAIL: a full ring accepted a push\n");
       test_fails++;

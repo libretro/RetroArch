@@ -167,6 +167,21 @@ static void gfx_widgets_msg_queue_free(
  * widgets' owner), release/acquire on the two cursors, no lock.  Each
  * side reads its own cursor relaxed and the other's with an acquire
  * load, which is what carries the slot pointer across. */
+static bool gfx_widgets_pending_space(dispgfx_widget_t *widgets, int *tail)
+{
+   int head;
+   *tail = retro_atomic_load_relaxed_int(&widgets->msg_queue_tail);
+   head  = retro_atomic_load_acquire_int(&widgets->msg_queue_head);
+   return *tail - head < MSG_QUEUE_PENDING_MAX;
+}
+
+static void gfx_widgets_pending_publish(dispgfx_widget_t *widgets,
+      int tail, disp_widget_msg_t *msg)
+{
+   widgets->msg_queue[(unsigned)tail & (MSG_QUEUE_PENDING_MAX - 1)] = msg;
+   retro_atomic_store_release_int(&widgets->msg_queue_tail, tail + 1);
+}
+
 static disp_widget_msg_t *gfx_widgets_pending_pop(dispgfx_widget_t *p_dispwidget)
 {
    disp_widget_msg_t *msg_widget;
@@ -641,16 +656,8 @@ static void gfx_widgets_task_cmds_apply(dispgfx_widget_t *p_dispwidget)
    }
 }
 
-void gfx_widgets_msg_queue_push(
-      retro_task_t *task,
-      const char *msg,
-      size_t len,
-      unsigned duration,
-      char *title,
-      enum message_queue_icon icon,
-      enum message_queue_category category,
-      unsigned prio, bool flush,
-      bool menu_is_alive)
+void gfx_widgets_msg_queue_push(retro_task_t *task, const char *msg,
+      unsigned duration, enum message_queue_category category)
 {
    dispgfx_widget_t *p_dispwidget = &dispwidget_st;
 
@@ -659,16 +666,15 @@ void gfx_widgets_msg_queue_push(
    if (!task)
    {
       disp_widget_msg_t *msg_widget;
-      int tail = retro_atomic_load_relaxed_int(&p_dispwidget->msg_queue_tail);
-      int head = retro_atomic_load_acquire_int(&p_dispwidget->msg_queue_head);
+      size_t len;
+      int tail;
 
       /* Only this producer advances tail. A free slot stays available
        * while we build the message, so reject overflow before copying. */
-      if (tail - head >= MSG_QUEUE_PENDING_MAX)
+      if (!gfx_widgets_pending_space(p_dispwidget, &tail))
          return;
 
-      /* Keep the complete string even when the caller omitted its
-       * length. Only clear the header, since the text is overwritten. */
+      /* Only clear the header, since the text is overwritten. */
       len = strlen(msg);
       if (len >= (size_t)-1 - sizeof(*msg_widget))
          return;
@@ -693,9 +699,7 @@ void gfx_widgets_msg_queue_push(
       else if (category == MESSAGE_QUEUE_CATEGORY_SUCCESS)
          msg_widget->flags |= DISPWIDG_FLAG_CATEGORY_SUCCESS;
 
-      p_dispwidget->msg_queue[(unsigned)tail & (MSG_QUEUE_PENDING_MAX - 1)]
-            = msg_widget;
-      retro_atomic_store_release_int(&p_dispwidget->msg_queue_tail, tail + 1);
+      gfx_widgets_pending_publish(p_dispwidget, tail, msg_widget);
       p_dispwidget->msg_seq++;
       return;
    }
