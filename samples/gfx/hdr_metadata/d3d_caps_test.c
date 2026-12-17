@@ -21,6 +21,17 @@
 #define D3D12_FORMAT_SUPPORT1_NONE 0u
 #define D3D12_FORMAT_SUPPORT2_NONE 0u
 #define D3D12_FEATURE_FORMAT_SUPPORT 1u
+#define VIDEO_VIEWS_CAP_UPRIGHT (1u << 0)
+#define VIDEO_VIEWS_CAP_BLENDS  (1u << 1)
+#define D3D11_VIEWS_CONTENT_SDR 0u
+#define D3D11_VIEWS_CONTENT_HDR 1u
+
+struct video_shader
+{
+   unsigned passes;
+   int hdr_mode;
+   bool slang_final_hdr;
+};
 
 typedef unsigned UINT;
 typedef enum { DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_BC1_UNORM,
@@ -47,10 +58,40 @@ typedef struct
    void *planar_pipe;
    retro_atomic_int_t planar_failed;
    retro_atomic_int_t texture_hdr_enabled;
-   struct { bool failed; retro_atomic_int_t allowed; } views;
+   struct { struct video_shader *shader_preset; } chain;
+   struct
+   {
+      bool failed;
+      bool compose_ready;
+      bool compose_failed;
+      bool shader_active;
+      struct { void *ps; } rect;
+      retro_atomic_int_t allowed;
+   } views;
 } test_video_t;
 typedef test_video_t d3d11_video_t;
 typedef test_video_t d3d12_video_t;
+
+#if TEST_D3D == 11
+static retro_atomic_int_t published_caps;
+static void video_driver_views_publish_caps(unsigned caps)
+{
+   retro_atomic_store_release_int(&published_caps, (int)caps);
+}
+static int video_shader_get_hdr_mode(const struct video_shader *shader)
+{
+   return shader ? shader->hdr_mode : 0;
+}
+#ifdef HAVE_DXGI_HDR
+static unsigned d3d11_views_content(const d3d11_video_t *d3d11,
+      bool shader_active)
+{
+   (void)shader_active;
+   return (d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE)
+      ? D3D11_VIEWS_CONTENT_HDR : D3D11_VIEWS_CONTENT_SDR;
+}
+#endif
+#endif
 
 static unsigned queries;
 static int check_format(struct device *d, DXGI_FORMAT f, unsigned *support)
@@ -152,9 +193,32 @@ int main(void)
    /* No views from an HDR10 frame, nor on D3D11 from an scRGB one */
    CHECK(retro_atomic_load_acquire_int(&v.views.allowed));
 #if TEST_D3D == 11
+   {
+      struct video_shader preset;
+      memset(&preset, 0, sizeof(preset));
+      preset.passes          = 1;
+      preset.hdr_mode        = -1;
+      preset.slang_final_hdr = true;
+      v.views.rect.ps        = &device;
+      v.views.compose_ready  = true;
+      v.views.shader_active  = false;
+      v.chain.shader_preset  = &preset;
+      publish(&v);
+      CHECK((unsigned)retro_atomic_load_acquire_int(&published_caps)
+            == (VIDEO_VIEWS_CAP_UPRIGHT | VIDEO_VIEWS_CAP_BLENDS));
+      /* With HDR display output off, a slang_final_hdr preset still
+       * withdraws VIDEO_VIEWS_CAP_BLENDS when shaders are active. */
+      v.views.shader_active = true;
+      publish(&v);
+      CHECK((unsigned)retro_atomic_load_acquire_int(&published_caps)
+            == VIDEO_VIEWS_CAP_UPRIGHT);
+      v.views.shader_active = false;
+      v.chain.shader_preset = NULL;
+   }
    v.flags = D3D11_ST_FLAG_SOURCE_HDR10;
    publish(&v);
    CHECK(!retro_atomic_load_acquire_int(&v.views.allowed));
+   CHECK(retro_atomic_load_acquire_int(&published_caps) == 0);
    v.flags = D3D11_ST_FLAG_SOURCE_FP16;
 #else
    v.flags = D3D12_ST_FLAG_SOURCE_HDR10;

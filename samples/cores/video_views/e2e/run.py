@@ -1528,7 +1528,7 @@ BLEND_RE = re.compile(r'\[video_views\] blend=0x([0-9a-f]+)')
 GEL_RE = re.compile(r'\[video_views\] gel sent=(\d) baked=(\d)')
 ALL_BLENDS = 0x1e0
 # Add a driver here when its L2 compositor is ready to run the oracle.
-SCREENS_STACK_DRIVERS = ('vulkan', 'glcore', 'gl')
+SCREENS_STACK_DRIVERS = ('vulkan', 'glcore', 'gl', 'd3d11')
 STACK_RE = re.compile(
     r'\[video_views\] stack frame=(\d+) phase=(\d+) accepted=(\d+)'
     r' sent=0x([0-9a-f]+) left_out=0x([0-9a-f]+)'
@@ -1680,9 +1680,15 @@ SCREENS_STACK_CASES = [
     ('screens-stack-repeat', 'stack_repeat', 0x4, [
         (400, 480, STACK_GREY), (1200, 480, (50,) * 3)],
      {'until': STACK_LATE_RE}),
+    ('screens-stack-cfinal', 'stack_preset', 0x4, [
+        (400, 480, (155, 94, 125)), (120, 480, (155,) * 3),
+        (1200, 480, STACK_BLUE)],
+     {'preset': 'stack_root_final.slangp', 'art': 'stack_art_final',
+      'files': STACK_PRESET_FILES, 'drivers': ('d3d11',)}),
     ('screens-stack-srgb', 'stack_srgb', 0x4, [
         (400, 480, STACK_GREY), (1200, 480, (50,) * 3)],
-     {'hw': 'vulkan_srgb', 'drivers': ('vulkan',)}),
+     {'hw': {'vulkan': 'vulkan_srgb', 'd3d11': 'd3d11_srgb'},
+      'drivers': ('vulkan', 'd3d11')}),
 ]
 HDR_STACK_CASES = [
     # Fake HDR10 output with an SDR stack still needs all four styles.
@@ -5177,9 +5183,13 @@ def run_screens_stack_case(retroarch, root, driver, case):
     name, mode, sent, points, extra = case
     extra = dict(extra)
     hw = extra.pop('hw', 'off')
+    if isinstance(hw, dict):
+        hw = hw[driver]
     extra.pop('drivers', None)
     mapopt = extra.pop('map', 'ds')
-    gun = extra.pop('gun', ()) if XVFB and not WINE else ()
+    gun = extra.pop('gun', ())
+    if not XVFB or WINE:
+        gun = ()
     aimed = []
 
     def gun_hit(i, report):
@@ -5194,13 +5204,14 @@ def run_screens_stack_case(retroarch, root, driver, case):
     if extra.pop('copy', False):
         opts['video_views_test_image'] = 'copy'
     lent = extra.pop('lent', None)
+    art_name = extra.pop('art', 'stack_art')
     preset = extra.pop('preset', None)
     if preset:
         ext = os.path.splitext(SCREENS_PRESETS[driver])[1]
         preset = os.path.splitext(preset)[0] + ext
         settings['video_shader_enable'] = 'true'
         extra['args'] = ('--set-shader=' + os.path.join(HERE, preset),)
-        art = winpath(os.path.join(HERE, 'stack_art' + ext))
+        art = winpath(os.path.join(HERE, art_name + ext))
         extra['files'] = {p: v.format(art=art)
                           for p, v in extra.get('files', {}).items()}
     extra.setdefault('point_tolerance', 2)
