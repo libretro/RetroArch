@@ -325,6 +325,20 @@ done:
    live = 0;
 }
 
+static void row_storage(unsigned factor, unsigned cap)
+{
+   size_t before = live;
+   unsigned start = calls;
+   image_box_rows_t *b = image_box_rows_new(40 * factor, 32 * factor, cap);
+   size_t bytes = factor <= 16 ? sizeof(uint64_t) : 4 * sizeof(uint32_t);
+   assert(b && b->f == factor && b->bw == 40);
+   assert(b->mode == (cap == 40 ? BOX_ROWS_EXACT : BOX_ROWS_UNDECIDED));
+   assert(calls == start + 2);
+   assert(live - before == 40 * bytes + (size_t)b->dw * b->dh * sizeof(uint32_t));
+   image_box_rows_free(b);
+   assert(live == before);
+}
+
 static void rows(void)
 {
    static const unsigned sizes[][2] = {
@@ -376,6 +390,9 @@ int main(int argc, char **argv)
    large_box(4096, 1, 0xc0000000u | (1000u << 20) | (511u << 10) | 777u);
    large_box(4096, 0, 0xffffffffu);
    large_box(8192, 0, 0xf1e2d3c4u);
+   row_storage(2, 40);
+   row_storage(16, 33);
+   row_storage(32, 33);
    rows();
    puts("PASS: 8/10-bit box and upscale pixels, ownership, bounds, failure/retry, large-factor sums, row-fed downscale");
    return 0;
