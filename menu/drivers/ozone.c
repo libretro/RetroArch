@@ -13878,8 +13878,10 @@ static void ozone_render(void *data,
          (ozone->flags & OZONE_FLAG_IS_PLAYLIST)
                && menu_media_selected_history_image(menu_st) != NULL);
 
-   ozone_update_covers(ozone, MENU_LIST_GET_SELECTION(menu_list, 0),
-         menu_st, settings);
+   /* Give the previous cover range one update to retire after leaving the list. */
+   if (ozone->cover_list || ozone->cover_first < ozone->cover_end)
+      ozone_update_covers(ozone, MENU_LIST_GET_SELECTION(menu_list, 0),
+            menu_st, settings);
 
    /* Handle any pending thumbnail load requests */
    if (      (ozone->show_thumbnail_bar
