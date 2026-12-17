@@ -151,7 +151,9 @@ typedef struct pl_thumb_match
    pl_thumb_match_entry_t *entries;
    char **systems;
    const char *collection_db; /* Borrowed from playlist_config.path once resolved */
+   const char *explicit_db;   /* Borrowed from the held playlist rows */
    unsigned collection_system;
+   unsigned explicit_system;
    pl_thumb_match_core_t *cores;
    struct RDIR *dir;
    gfx_thumbnail_match_index_t *index;
@@ -888,9 +890,9 @@ static void pl_thumb_match_key(pl_thumb_match_t *m)
 {
    unsigned i;
    pl_thumb_match_entry_t *e;
-   const char *db_name             = NULL;
+   const char *db_name;
    const playlist_lend_row_t *entry;
-   bool use_collection;
+   bool explicit_system;
 
    if (m->pos >= m->lend->count)
    {
@@ -911,38 +913,42 @@ static void pl_thumb_match_key(pl_thumb_match_t *m)
    entry = &m->lend->rows[m->pos++];
    if (string_is_empty(entry->path))
       return;
-   use_collection = string_is_empty(entry->db_name)
-         && (m->flags & PL_THUMB_MATCH_FLAG_COLLECTION);
-   if (use_collection && m->collection_db)
+   db_name = entry->db_name;
+   explicit_system = !string_is_empty(db_name);
+   if (explicit_system)
    {
-      db_name = m->collection_db;
-      i       = m->collection_system;
-      goto system_ready;
+      if (m->explicit_db && string_is_equal(db_name, m->explicit_db))
+      {
+         i = m->explicit_system;
+         goto system_ready;
+      }
    }
-   /* As in the menu (gfx_thumbnail_get_content_dir), a core that names
-    * no database leaves the content's folder name. */
-   if (!use_collection && string_is_empty(entry->db_name))
+   else if (m->flags & PL_THUMB_MATCH_FLAG_COLLECTION)
+   {
+      if (m->collection_db)
+      {
+         db_name = m->collection_db;
+         i       = m->collection_system;
+         goto system_ready;
+      }
+      db_name = path_basename_nocompression(m->playlist_config.path);
+   }
+   else
    {
       const pl_thumb_match_core_t *core =
          pl_thumb_match_core(m, entry->core_path);
       if (!core)
          return;
       db_name = core->db_name;
-      if (     !gfx_thumbnail_system_name(m->name, sizeof(m->name), db_name)
-            && !fill_pathname_parent_dir_name(m->name, entry->path,
-               sizeof(m->name)))
-         return;
    }
-   else
-   {
-      /* As playlist_get_db_name(): a collection's own name stands in;
-       * history and favourites took the cores' above */
-      db_name = use_collection
-         ? path_basename_nocompression(m->playlist_config.path)
-         : entry->db_name;
-      if (!gfx_thumbnail_system_name(m->name, sizeof(m->name), db_name))
-         return;
-   }
+   /* Only history/favourites without an explicit database can fall
+    * back to the content folder. That result depends on the row. */
+   if (!gfx_thumbnail_system_name(m->name, sizeof(m->name), db_name)
+         && (explicit_system
+            || (m->flags & PL_THUMB_MATCH_FLAG_COLLECTION)
+            || !fill_pathname_parent_dir_name(m->name, entry->path,
+                  sizeof(m->name))))
+      return;
    for (i = 0; i < m->system_count; i++)
       if (string_is_equal(m->systems[i], m->name))
          break;
@@ -969,7 +975,12 @@ static void pl_thumb_match_key(pl_thumb_match_t *m)
          return;
       m->systems[m->system_count++] = copy;
    }
-   if (use_collection)
+   if (explicit_system)
+   {
+      m->explicit_db     = db_name;
+      m->explicit_system = i;
+   }
+   else if (m->flags & PL_THUMB_MATCH_FLAG_COLLECTION)
    {
       m->collection_db     = db_name;
       m->collection_system = i;

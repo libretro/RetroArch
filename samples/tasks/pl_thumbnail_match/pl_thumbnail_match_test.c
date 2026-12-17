@@ -3720,9 +3720,10 @@ static void lane_repeated_database(void)
 static void lane_collection_system(void)
 {
    pl_thumb_match_t *m = (pl_thumb_match_t*)calloc(1, sizeof(*m));
-   playlist_lend_row_t rows[4] = {0};
+   char repeated[] = "Third.rdb";
+   playlist_lend_row_t rows[6] = {0};
    playlist_lend_t lend = {0};
-   pl_thumb_match_entry_t entries[4] = {0};
+   pl_thumb_match_entry_t entries[6] = {0};
    size_t i;
    CHECK(m != NULL, "collection matcher allocation");
    if (!m)
@@ -3732,18 +3733,24 @@ static void lane_collection_system(void)
    m->entries = entries;
    m->lend    = &lend;
    lend.rows  = rows;
-   lend.count = 4;
+   lend.count = 6;
    rows[0].db_name = "Other.rdb";
    rows[2].db_name = "Third.rdb";
    rows[3].db_name = "";
+   rows[4].db_name = repeated;
+   rows[5].db_name = "Other.rdb";
    for (i = 0; i < lend.count; i++)
    {
       rows[i].path = "game.zip";
+      m->name[0] = '\0';
       pl_thumb_match_key(m);
+      if (i == 4)
+         CHECK(!*m->name, "repeat skips system name extraction");
    }
-   CHECK(m->system_count == 3 && m->entry_count == 4
+   CHECK(m->system_count == 3 && m->entry_count == 6
          && entries[0].system == 0 && entries[1].system == 1
          && entries[2].system == 2 && entries[3].system == 1
+         && entries[4].system == 2 && entries[5].system == 0
          && string_is_equal(m->systems[1], "MAME")
          && string_is_equal(m->collection_db, "MAME 2003.lpl"),
          "collection fallback survives explicit systems");
