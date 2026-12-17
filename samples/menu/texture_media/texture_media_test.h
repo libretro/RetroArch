@@ -176,6 +176,26 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
                && nodes[13].thumbnails.secondary.status == GFX_THUMBNAIL_STATUS_MISSING);
          CHECK("desktop selection advances metadata once per frame",
                mui->status_bar.delay_timer == 1 && mui->desktop_thumbnail_last_selection == 12);
+         {
+            size_t saved_selection = menu_st->selection_ptr;
+            materialui_render_process_entry = materialui_render_process_entry_playlist_desktop;
+            menu_st->selection_ptr = 12;
+            materialui_render(mui, mui->last_dims, false);
+            nodes[0].thumbnails.primary.delay_timer = 1;
+            nodes[47].thumbnails.secondary.delay_timer = 1;
+            materialui_render(mui, mui->last_dims, false);
+            CHECK("idle desktop skips distant rows and ticks offscreen metadata",
+                  mui->status_bar.delay_timer == 3
+                  && nodes[0].thumbnails.primary.delay_timer == 1
+                  && nodes[47].thumbnails.secondary.delay_timer == 1
+                  && mui->first_onscreen_entry == 32);
+            menu_st->selection_ptr = 36;
+            materialui_render(mui, mui->last_dims, false);
+            CHECK("desktop selection change retires previous neighbours",
+                  nodes[11].thumbnails.primary.status == GFX_THUMBNAIL_STATUS_UNKNOWN
+                  && nodes[13].thumbnails.secondary.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
+            menu_st->selection_ptr = saved_selection;
+         }
          mui->desktop_thumbnail_last_selection = previous;
          mui->status_bar.last_selected = last_selected;
          mui->status_bar.delay_timer = timer;

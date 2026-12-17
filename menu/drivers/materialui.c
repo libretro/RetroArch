@@ -715,6 +715,7 @@ typedef struct materialui_handle
    size_t first_onscreen_entry;
    size_t last_onscreen_entry;
    size_t thumbnail_scan_size;
+   size_t thumbnail_scan_selection;
    /* Used to track scroll animations */
    size_t scroll_animation_selection;
    size_t fullscreen_thumbnail_selection;
@@ -5104,7 +5105,8 @@ static void materialui_render(void *data,
    unsigned dims_w = VIDEO_SCALE_W(dims);
    unsigned dims_h = VIDEO_SCALE_H(dims);
    size_t i, scan_begin = 0, scan_end;
-   bool stream_rows;
+   size_t scan_selection;
+   bool stream_rows, desktop_rows;
    float scroll_y_max;
    float overscroll_max;
    bool list_drag_active;
@@ -5446,19 +5448,29 @@ static void materialui_render(void *data,
        && (!(mui->flags & MUI_FLAG_OVERSCROLL_ACTIVE)))
       mui->scroll_y = materialui_clamp_scroll(mui->scroll_y, scroll_y_max);
 
-   /* A complete stream pass retires every offscreen thumbnail. Until
-    * layout, list size or scroll changes, only visible rows need ticks.
-    * Desktop also streams offscreen neighbours of the selection. */
-   stream_rows = materialui_render_process_entry == materialui_render_process_entry_playlist_thumb_list
+   /* Desktop can reuse the visible range once the sidebar has
+    * caught up and a full pass has retired the old selection. */
+   scan_selection = selection;
+   desktop_rows = materialui_render_process_entry == materialui_render_process_entry_playlist_desktop;
+   stream_rows = (desktop_rows && selection < entries_end
+         && mui->desktop_thumbnail_last_selection == selection)
+         || materialui_render_process_entry == materialui_render_process_entry_playlist_thumb_list
          || materialui_render_process_entry == materialui_render_process_entry_playlist_dual_icon;
    scan_end = entries_end;
    if (stream_rows && mui->thumbnail_scan_size == entries_end
+         && (!desktop_rows || mui->thumbnail_scan_selection == selection)
          && mui->thumbnail_scan_scroll == mui->scroll_y
          && mui->first_onscreen_entry <= mui->last_onscreen_entry
          && mui->last_onscreen_entry < entries_end)
    {
       scan_begin = mui->first_onscreen_entry;
       scan_end   = mui->last_onscreen_entry + 1;
+      if (desktop_rows)
+      {
+         /* Keep the selection and both preloads active during scrolling. */
+         scan_begin = MIN(scan_begin, selection ? selection - 1 : 0);
+         scan_end   = MAX(scan_end, selection + 1 < entries_end ? selection + 2 : entries_end);
+      }
    }
    mui->first_onscreen_entry = 0;
    mui->last_onscreen_entry  = scan_end ? scan_end - 1 : 0;
@@ -5620,7 +5632,9 @@ static void materialui_render(void *data,
    }
 
    mui->thumbnail_scan_size = (stream_rows && i == scan_end && first_entry_found
+         && (!desktop_rows || scan_selection == selection)
          && header_height == p_disp->header_height) ? entries_end : 0;
+   mui->thumbnail_scan_selection = desktop_rows ? selection : (size_t)-1;
    mui->thumbnail_scan_scroll = mui->scroll_y;
    menu_st->entries.begin = mui->first_onscreen_entry;
 
