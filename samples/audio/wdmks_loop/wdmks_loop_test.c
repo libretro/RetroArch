@@ -1260,6 +1260,42 @@ static void run_lend_loop(void)
    loop_teardown(&w);
 }
 
+static void run_packet_wait_wrap(void)
+{
+   wdmks_t w = {0};
+   uint8_t input[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+   uint8_t last[4], first[4];
+   HANDLE event = CreateEvent(NULL, TRUE, FALSE, NULL);
+
+   check(event != NULL, "wrapped packet completion event created");
+   if (!event)
+      return;
+   w.rate = 48000;
+   w.frame_bytes = 4;
+   w.packet_bytes = sizeof(first);
+   w.next = WDMKS_PACKETS - 1;
+   w.packets[w.next].data = last;
+   w.packets[0].data = first;
+   w.packets[0].pending = true;
+   w.packets[0].overlapped.hEvent = event;
+   w.packets[1].pending = true;
+
+   check(wdmks_write_avail(&w) == sizeof(last),
+         "only the final packet is reachable before wrap");
+   check(wdmks_wait_writable(&w, sizeof(input)) == 0
+         && w.packets[0].pending, "timeout leaves the wrapped packet held");
+   SetEvent(event);
+   check(wdmks_wait_writable(&w, sizeof(input)) == sizeof(input)
+         && !w.packets[0].pending && w.packets[1].pending,
+         "completion opens room across wrap up to the next held packet");
+   w.nonblock = true;
+   check(wdmks_write(&w, input, sizeof(input)) == sizeof(input)
+         && w.next == 1 && !memcmp(last, input, sizeof(last))
+         && !memcmp(first, input + sizeof(last), sizeof(first)),
+         "write fills the reported room in submission order");
+   CloseHandle(event);
+}
+
 static void run_render_packet_sizes(void)
 {
    /* Four packets at 48 kHz reach one 1536-frame burst at 128 ms. */
@@ -1407,6 +1443,7 @@ int main(void)
    run_wide_register();
    run_capture_fold();
    run_packet_events();
+   run_packet_wait_wrap();
    run_render_packet_sizes();
    run_ac3_packets();
    run_mono_ac3_packets();
