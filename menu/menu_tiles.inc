@@ -14,7 +14,7 @@ typedef struct menu_tile
 typedef struct menu_tile_sort
 {
    unsigned key, focus, density;
-   float opening;
+   float opening, density_position;
    bool available, open, descending;
 } menu_tile_sort_t;
 
@@ -63,6 +63,8 @@ static uintptr_t tiles_path;
 static uintptr_t tiles_return_path;
 static retro_time_t tiles_switch_start;
 static retro_time_t tiles_sort_start;
+static retro_time_t tiles_density_start;
+static float tiles_density_from;
 static struct
 {
    retro_time_t start;
@@ -558,9 +560,12 @@ static void menu_tiles_set_density(unsigned density)
 {
    settings_t *settings = config_get_ptr();
    tiles.sort.focus = MENU_TILES_SORT_ROWS;
-   tiles.sort.density = density;
    if (settings->uints.menu_file_browser_tile_density != density)
    {
+      /* Retarget from the last displayed position, even on a reversal. */
+      tiles_density_from = tiles.sort.density_position;
+      tiles_density_start = menu_driver_get_current_time();
+      tiles.sort.density = density;
       settings->uints.menu_file_browser_tile_density = density;
       settings->flags |= SETTINGS_FLG_MODIFIED;
    }
@@ -587,6 +592,7 @@ bool menu_tiles_sort_action(enum menu_action action)
    if (!sort->open)
    {
       sort->open = true;
+      tiles_density_start = 0;
       sort->focus = sort->key;
       tiles_sort_start = menu_driver_get_current_time();
       return true;
@@ -968,6 +974,21 @@ bool menu_tiles_update(unsigned dims, bool blocked)
       tiles.sort.density = settings->uints.menu_file_browser_tile_density;
       if (tiles.sort.density >= MENU_TILE_DENSITY_LAST)
          tiles.sort.density = MENU_TILE_DENSITY_STANDARD;
+      tiles.sort.density_position = (float)tiles.sort.density;
+      if (tiles_density_start)
+      {
+         retro_time_t elapsed = menu_driver_get_current_time() - tiles_density_start;
+         if (!tiles.sort.open || elapsed < 0 || elapsed >= 120000
+               || settings->uints.menu_materialui_transition_animation == MATERIALUI_TRANSITION_ANIM_NONE
+               || !string_is_equal(st->driver_ctx->ident, "glui"))
+            tiles_density_start = 0;
+         else
+         {
+            float remaining = 1.0f - (float)elapsed / 120000.0f;
+            tiles.sort.density_position += (tiles_density_from - tiles.sort.density)
+                  * remaining * remaining;
+         }
+      }
       switch (tiles.sort.density)
       {
          case MENU_TILE_DENSITY_COMPACT:
@@ -1510,19 +1531,38 @@ static void menu_tiles_draw_density(video_frame_info_t *info,
    int border = focus ? MAX(2,r/20) : MAX(1,r/32);
    int radius = MAX(1,h/2-1);
    unsigned outline = focus ? t->accent : menu_tiles_mix_color(panel,t->text >> 8,40);
+   float position = tiles_view.sort.density_position;
+   bool moving = position != (float)tiles_view.sort.density;
    int i;
    menu_tiles_surface(info,x,y,width,h,radius,outline);
    menu_tiles_surface(info,x+border,y+border,width-2*border,h-2*border,radius-border,panel);
+   if (moving)
+   {
+      /* Slide behind the fixed labels. Round only the edge nearest
+       * an end cap so the fill stays inside the control's outline. */
+      int left = MAX(border,(int)(width*position/MENU_TILE_DENSITY_LAST));
+      int right = MIN(width-border,(int)(width*(position+1)/MENU_TILE_DENSITY_LAST));
+      int edge = radius - MIN(left,width-right);
+      int mid = x+(left+right)/2;
+      if (edge > 0)
+      {
+         menu_tiles_surface(info,x+left,y+border,right-left,h-2*border,edge,t->selection);
+         if (left < width-right) left += edge;
+         else right -= edge;
+      }
+      menu_tile_rect(info,x+left,y+border,right-left,h-2*border,t->selection);
+      menu_tile_rect(info,mid-pad,y+h-border-MAX(2,r/10),2*pad,MAX(1,r/24),t->selected_text >> 8);
+   }
    scale *= MIN(0.9f,width/(8.0f*r));
    for (i = 0; i < MENU_TILE_DENSITY_LAST; i++)
    {
       int left = x+width*i/MENU_TILE_DENSITY_LAST;
       int right = x+width*(i+1)/MENU_TILE_DENSITY_LAST;
-      bool active = (unsigned)i == tiles_view.sort.density;
+      bool active = i == (int)(position+0.5f);
       bool hover = tiles_view.hover == MENU_TILES_DENSITY_FIRST-i;
       unsigned ink = active ? t->selected_text : t->text;
       char label[256];
-      if (active || hover)
+      if (!moving && (active || hover))
       {
          unsigned fill = active ? t->selection : menu_tiles_mix_color(panel,t->text >> 8,8);
          int l = left + (i == 0 ? border : 0);
@@ -1537,7 +1577,7 @@ static void menu_tiles_draw_density(video_frame_info_t *info,
       }
       if (i)
          menu_tile_rect(info,left,y+border,MAX(1,r/32),h-2*border,outline);
-      if (active)
+      if (active && !moving)
          menu_tile_rect(info,(left+right)/2-pad,y+h-border-MAX(2,r/10),2*pad,MAX(1,r/24),ink >> 8);
       strlcpy(label,msg_hash_to_str(labels[i]),sizeof(label));
       menu_tile_clip(tiles_font,label,sizeof(label),right-left-pad,scale);
