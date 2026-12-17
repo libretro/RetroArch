@@ -59,8 +59,8 @@ static void shape(const char *name, const char *lavfi, unsigned dec_channels, un
    char cmd[1024]; size_t ac3_len = 0, ref_len = 0; uint8_t *ac3; float *ref, *out; void *ctx;
    unsigned ch = 0, rate = 0; size_t n = 0;
    printf("   %s: %u decoded channels handed over as %u\n", name, dec_channels, out_channels);
-   snprintf(cmd, sizeof(cmd), "ffmpeg -hide_banner -loglevel error -y -f lavfi -i '%s' -t 0.5 -c:a ac3 -b:a 448k /tmp/at_ac3_%s.ac3 && "
-         "ffmpeg -hide_banner -loglevel error -y -i /tmp/at_ac3_%s.ac3 -f f32le -c:a pcm_f32le /tmp/at_ac3_%s.f32", lavfi, name, name, name);
+   snprintf(cmd, sizeof(cmd), "ffmpeg -hide_banner -loglevel error -y -f lavfi -i '%s' -t 0.5 -c:a %s -b:a 448k /tmp/at_ac3_%s.ac3 && "
+         "ffmpeg -hide_banner -loglevel error -y -i /tmp/at_ac3_%s.ac3 -f f32le -c:a pcm_f32le /tmp/at_ac3_%s.f32", lavfi, !strncmp(name, "eac3", 4) ? "eac3" : "ac3", name, name, name);
    if (system(cmd) != 0) { CHECK(0, "%s: ffmpeg could not make the streams", name); return; }
    snprintf(cmd, sizeof(cmd), "/tmp/at_ac3_%s.ac3", name); ac3 = read_all(cmd, &ac3_len);
    snprintf(cmd, sizeof(cmd), "/tmp/at_ac3_%s.f32", name); ref = (float*)read_all(cmd, &ref_len);
@@ -70,6 +70,53 @@ static void shape(const char *name, const char *lavfi, unsigned dec_channels, un
    audio_transfer_info(ctx, AUDIO_TYPE_AC3, &ch, &rate, NULL);
    CHECK(ch == out_channels, "%s: handed over as %u channels, expected %u", name, ch, out_channels);
    out = (float*)calloc(1536 * 4 * (ch ? ch : 1), sizeof(float));
+   if (ch == out_channels)
+   {
+      void *split = audio_transfer_new(AUDIO_TYPE_AC3);
+      size_t count = 1536 * ch, got = 0, off = 0;
+      int16_t *dst = (int16_t*)malloc((count + 1) * sizeof(*dst));
+      int16_t *ref16 = (int16_t*)malloc(count * sizeof(*ref16));
+      audio_transfer_set_buffer_ptr(split, AUDIO_TYPE_AC3, ac3, ac3_len);
+      CHECK(audio_transfer_start(split, AUDIO_TYPE_AC3), "%s: split start", name);
+      dst[count] = 12345;
+      out[count] = 12345.0f;
+#ifdef RAC3_TEST_ALLOCS
+      pcm_bytes = 1536 * dec_channels * sizeof(float);
+      pcm_allocs = 0;
+#endif
+      audio_transfer_read_f32(ctx, AUDIO_TYPE_AC3, out, 1536, &got);
+      CHECK(got == 1536 && out[count] == 12345.0f, "%s: direct float", name);
+      audio_transfer_read_s16(ctx, AUDIO_TYPE_AC3, dst, 1536, &got);
+      CHECK(got == 1536 && dst[count] == 12345, "%s: direct S16", name);
+#ifdef RAC3_TEST_ALLOCS
+      pcm_bytes = 0;
+      CHECK(!pcm_allocs, "%s: mapped reads allocated PCM", name);
+#endif
+      while (off < 1536)
+      {
+         size_t take = 1536 - off;
+         if (take > 511) take = 511;
+         audio_transfer_read_f32(split, AUDIO_TYPE_AC3, out + count + off * ch, take, &got);
+         if (!got) break;
+         off += got;
+      }
+      CHECK(off == 1536 && !memcmp(out, out + count, count * sizeof(*out)),
+            "%s: mapped float differs", name);
+      off = 0;
+      while (off < 1536)
+      {
+         size_t take = 1536 - off;
+         if (take > 511) take = 511;
+         audio_transfer_read_s16(split, AUDIO_TYPE_AC3, ref16 + off * ch, take, &got);
+         if (!got) break;
+         off += got;
+      }
+      CHECK(off == 1536 && !memcmp(dst, ref16, count * sizeof(*dst)),
+            "%s: mapped S16 differs", name);
+      audio_transfer_free(split, AUDIO_TYPE_AC3);
+      free(dst);
+      free(ref16);
+   }
    audio_transfer_seek(ctx, AUDIO_TYPE_AC3, 1536);
    audio_transfer_read_f32(ctx, AUDIO_TYPE_AC3, out, 1536 * 4, &n);
    if (ch == out_channels && n)
@@ -326,6 +373,7 @@ int main(void)
    one("eac3-5.1", "sine=f=220:r=48000[a];sine=f=330:r=48000[b];sine=f=440:r=48000[c];sine=f=60:r=48000[d];"
                  "sine=f=550:r=48000[e];sine=f=770:r=48000[f];[a][b][c][d][e][f]join=inputs=6:channel_layout=5.1(side)", 6);
    shape("3-1", "sine=f=220:r=48000[a];sine=f=330:r=48000[b];sine=f=440:r=48000[c];sine=f=550:r=48000[d];[a][b][c][d]join=inputs=4:channel_layout=4.0", 4, 5, 0);
+   shape("eac3-3-1", "sine=f=220:r=48000[a];sine=f=330:r=48000[b];sine=f=440:r=48000[c];sine=f=550:r=48000[d];[a][b][c][d]join=inputs=4:channel_layout=4.0", 4, 5, 0);
    shape("3-0-lfe", "sine=f=220:r=48000[a];sine=f=330:r=48000[b];sine=f=440:r=48000[c];sine=f=60:r=48000[d];[a][b][c][d]join=inputs=4:channel_layout=3.1", 4, 3, 1);
    shape("2.1", "sine=f=220:r=48000[a];sine=f=330:r=48000[b];sine=f=60:r=48000[c];[a][b][c]join=inputs=3:channel_layout=2.1", 3, 2, 1);
    if (failures) { printf("%u failure(s)\n", failures); return 1; }

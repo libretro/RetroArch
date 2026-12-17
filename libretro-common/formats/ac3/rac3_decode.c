@@ -40,7 +40,7 @@
 #include <string.h>
 #include <math.h>
 
-#include <formats/rac3.h>
+#include "rac3_output.h"
 #include "../audio_pcm.h"
 #include "rac3_tables.h"
 
@@ -677,9 +677,34 @@ static void imdct256(rac3_decoder_t *d, const float *X, float *x)
 
 /* Overlap-add of 7.9.4.1 step 6, into out (stride, one channel). */
 static void overlap_add(float *delay, const float *x, float *out,
-      int16_t *out16, unsigned offset, unsigned stride)
+      int16_t *out16, unsigned blk, unsigned slot, unsigned stride,
+      const struct rac3_output_map *map)
 {
-   unsigned n;
+   unsigned n, offset;
+   if (map)
+   {
+      unsigned c;
+      /* All destinations of a split surround channel need the same
+       * previous overlap. Advance it once, even for an omitted LFE. */
+      for (c = 0; c < map->channels; c++)
+      {
+         if ((unsigned)map->source[c] != slot)
+            continue;
+         offset = blk * 256 * map->channels + c;
+         for (n = 0; n < 256; n++, offset += map->channels)
+         {
+            float value = 2.0f * (x[n] + delay[n]);
+            value *= map->gain[c];
+            if (out16)
+               out16[offset] = audio_transfer_unit_to_s16(value);
+            else
+               out[offset] = value;
+         }
+      }
+      memcpy(delay, x + 256, 256 * sizeof(*delay));
+      return;
+   }
+   offset = blk * 256 * stride + slot;
    if (!out && !out16)
    {
       /* Seek preroll only needs the next block's overlap history. */
@@ -917,7 +942,8 @@ static void rac3_ecpl_apply(rac3_decoder_t *d)
 }
 
 static bool decode_block(rac3_decoder_t *d, rac3_br_t *b, unsigned blk,
-      float *out, int16_t *out16, unsigned nchans_out)
+      float *out, int16_t *out16, unsigned nchans_out,
+      const struct rac3_output_map *map)
 {
    rac3_block_t *k = &d->blk;
    unsigned ch, bnd, i;
@@ -1430,13 +1456,13 @@ static bool decode_block(rac3_decoder_t *d, rac3_br_t *b, unsigned blk,
          if (k->blksw[ch]) imdct256(d, d->coef[ch], x);
          else              imdct512(d, d->coef[ch], x);
          overlap_add(d->delay[ch], x, out, out16,
-               blk * 256 * nchans_out + slot, nchans_out);
+               blk, slot, nchans_out, map);
       }
       if (d->lfeon)
       {
          imdct512(d, d->lfecoef, x);
          overlap_add(d->delay[RAC3_NCH_MAX], x, out, out16,
-               blk * 256 * nchans_out + lfe_slot, nchans_out);
+               blk, lfe_slot, nchans_out, map);
       }
    }
    return true;
@@ -1670,7 +1696,8 @@ static bool decode_eac3_header(rac3_decoder_t *d, rac3_br_t *b, const rac3_frame
 }
 
 static size_t rac3_decode_pcm(rac3_decoder_t *d, const uint8_t *src, size_t len,
-      float *out, int16_t *out16, rac3_frame_info_t *info)
+      float *out, int16_t *out16, rac3_frame_info_t *info,
+      const struct rac3_output_map *map)
 {
    rac3_br_t b;
    unsigned blk, acmod;
@@ -1683,6 +1710,14 @@ static size_t rac3_decode_pcm(rac3_decoder_t *d, const uint8_t *src, size_t len,
       return 0;
    if (!rac3_frame_crc_ok(src, info->frame_bytes))
       return 0;
+
+   if (map)
+   {
+      unsigned c;
+      for (c = 0; c < map->channels; c++)
+         if ((unsigned)map->source[c] >= info->channels)
+            return 0;
+   }
 
    /* A change of configuration resets the overlap. */
    if (d->acmod != info->acmod || d->lfeon != (unsigned)info->lfe || d->fscod != (info->sample_rate == 48000 ? 0 : info->sample_rate == 44100 ? 1 : 2))
@@ -1706,7 +1741,7 @@ static size_t rac3_decode_pcm(rac3_decoder_t *d, const uint8_t *src, size_t len,
       if (!decode_eac3_header(d, &b, info))
          return 0;
       for (blk = 0; blk < d->e.nblocks; blk++)
-         if (!decode_block(d, &b, blk, out, out16, info->channels))
+         if (!decode_block(d, &b, blk, out, out16, info->channels, map))
             return 0;
       return d->e.nblocks * 256;
    }
@@ -1743,7 +1778,7 @@ static size_t rac3_decode_pcm(rac3_decoder_t *d, const uint8_t *src, size_t len,
       return 0;
 
    for (blk = 0; blk < 6; blk++)
-      if (!decode_block(d, &b, blk, out, out16, info->channels))
+      if (!decode_block(d, &b, blk, out, out16, info->channels, map))
          return 0;
    return 1536;
 }
@@ -1751,11 +1786,21 @@ static size_t rac3_decode_pcm(rac3_decoder_t *d, const uint8_t *src, size_t len,
 size_t rac3_decode_frame(rac3_decoder_t *d, const uint8_t *src, size_t len,
       float *out, rac3_frame_info_t *info)
 {
-   return rac3_decode_pcm(d, src, len, out, NULL, info);
+   return rac3_decode_pcm(d, src, len, out, NULL, info, NULL);
 }
 
 size_t rac3_decode_frame_s16(rac3_decoder_t *d, const uint8_t *src, size_t len,
       int16_t *out, rac3_frame_info_t *info)
 {
-   return rac3_decode_pcm(d, src, len, NULL, out, info);
+   return rac3_decode_pcm(d, src, len, NULL, out, info, NULL);
+}
+
+size_t rac3_decode_mapped(rac3_decoder_t *d, const uint8_t *src, size_t len,
+      float *out, int16_t *out16, const struct rac3_output_map *map,
+      rac3_frame_info_t *info)
+{
+   if (!map || !map->channels || map->channels > 6
+         || (out == NULL) == (out16 == NULL))
+      return 0;
+   return rac3_decode_pcm(d, src, len, out, out16, info, map);
 }

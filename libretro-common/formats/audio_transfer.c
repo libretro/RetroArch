@@ -133,7 +133,7 @@ static size_t audio_transfer_ogg_page(const uint8_t *buf, size_t size,
 #include <formats/ropus.h>
 #endif
 #ifdef HAVE_RAC3
-#include <formats/rac3.h>
+#include "ac3/rac3_output.h"
 #endif
 #ifdef HAVE_RLPCM
 #include <formats/rlpcm.h>
@@ -1769,7 +1769,7 @@ struct audio_transfer_ac3
     * place. Each output channel is up to two decoded ones at a gain. */
    int             map_a[6], map_b[6];
    float           map_g[6];
-   float          *raw;         /* lazy native block for partial reads, remapping and seeks */
+   float          *raw;         /* lazy native block for partial reads and seeks */
    unsigned        rate;
    uint64_t        total_frames;
    uint64_t        frame_pos;   /* absolute PCM read position */
@@ -1779,6 +1779,7 @@ struct audio_transfer_ac3
    /* The map is the identity (mono, 2.0, 3.0, 5.1: the decoder's slot
     * order is already WAV's): frames decode straight to where they go */
    bool            identity;
+   bool            needs_mix;
    bool seek_pending;
    uint64_t seek_target, seek_at;
    size_t seek_previous;
@@ -1848,7 +1849,7 @@ static int audio_transfer_ac3_next(struct audio_transfer_ac3 *a,
       return 0;
    if (info.channels != a->dec_channels || info.sample_rate != a->rate)
       return -1;
-   buffered = !a->identity || capacity < info.samples || (!fdst && !sdst);
+   buffered = a->needs_mix || capacity < info.samples || (!fdst && !sdst);
    if (buffered)
    {
       if (!a->raw)
@@ -1857,7 +1858,16 @@ static int audio_transfer_ac3_next(struct audio_transfer_ac3 *a,
          return -1;
       fdst = a->raw;
    }
-   if (fdst)
+   if (!buffered && !a->identity)
+   {
+      struct rac3_output_map map;
+      map.channels = a->channels;
+      map.source   = a->map_a;
+      map.gain     = a->map_g;
+      got = rac3_decode_mapped(a->dec, a->buf + a->pos, info.frame_bytes,
+            fdst, sdst, &map, &info);
+   }
+   else if (fdst)
       got = rac3_decode_frame(a->dec, a->buf + a->pos, info.frame_bytes, fdst, &info);
    else
       got = rac3_decode_frame_s16(a->dec, a->buf + a->pos, info.frame_bytes, sdst, &info);
@@ -1915,8 +1925,15 @@ static void audio_transfer_ac3_drain(const struct audio_transfer_ac3 *a,
  * the decoder's output. */
 static void audio_transfer_ac3_map(struct audio_transfer_ac3 *a)
 {
+   unsigned c;
    a->channels = audio_transfer_wave_map(a->layout, a->dec_channels,
          a->map_a, a->map_b, a->map_g, &a->identity);
+   /* Overlap-add sees one source at a time. Keep the buffered path for
+    * any future layout that sums two sources into one destination. */
+   a->needs_mix = false;
+   for (c = 0; c < a->channels; c++)
+      if (a->map_b[c] >= 0)
+         a->needs_mix = true;
 }
 
 /* The stream's frames, by walking the headers. */
