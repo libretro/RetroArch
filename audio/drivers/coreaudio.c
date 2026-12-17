@@ -1553,27 +1553,17 @@ static ssize_t coreaudio_write(void *data, const void *buf_, size_t len)
          laps     = 8;
       }
 
-      /* Whatever went in may be enough to start on. */
-      coreaudio_run(dev, false);
-
-      if (dev->nonblock)
-         break;
-
-      if (samples > 0)
+      if (!samples || dev->nonblock)
       {
-         /* If the audio unit has stopped (e.g. audio session interrupted
-          * by a phone call), bail out - the callback will never drain.
-          * There is more to write than fits, so start now whether a
-          * period has accumulated or not: nothing else will drain it. */
-         coreaudio_run(dev, true);
-         if (coreaudio_unit_stalled(dev))
-            break;
-         if (--laps < 0)
-            break;
-         /* Brief timeout as safety net for the race where the unit
-          * stops during the wait; we'll re-check on the next iteration. */
-         coreaudio_wait(dev, dev->channels, 100);
+         coreaudio_run(dev, false);
+         break;
       }
+
+      /* Only a running unit can make space for the remaining frames. */
+      coreaudio_run(dev, true);
+      if (coreaudio_unit_stalled(dev) || --laps < 0)
+         break;
+      coreaudio_wait(dev, dev->channels, 100);
    }
 
    return written * sizeof(float);

@@ -51,7 +51,7 @@ typedef struct coreaudio
 #define kAudioUnitRenderAction_OutputIsSilence 1
 
 static retro_time_t simulated_usec;
-static unsigned waits, signals, failures, cases;
+static unsigned waits, signals, starts, failures, cases;
 static bool stopped, frozen, start_fails, pause_on_wait;
 static size_t played;
 static float input[48000 * 6];
@@ -59,7 +59,7 @@ static float output[48000 * 6];
 static int semaphore_signal(coreaudio_t *dev) { (void)dev; signals++; return 0; }
 static int semaphore_timedwait(coreaudio_t *dev, mach_timespec_t ts);
 static OSStatus AudioOutputUnitStart(coreaudio_t *dev)
-{ (void)dev; return start_fails ? -1 : noErr; }
+{ (void)dev; starts++; return start_fails ? -1 : noErr; }
 static OSStatus AudioUnitGetProperty(coreaudio_t *dev, unsigned prop,
       unsigned scope, unsigned bus, UInt32 *running, UInt32 *size)
 {
@@ -109,7 +109,7 @@ static int semaphore_timedwait(coreaudio_t *dev, mach_timespec_t ts)
 static void init(coreaudio_t *dev, unsigned ms, unsigned channels)
 {
    memset(dev, 0, sizeof(*dev));
-   simulated_usec = 0; waits = 0; played = 0;
+   simulated_usec = 0; waits = 0; starts = 0; played = 0;
    stopped = frozen = start_fails = pause_on_wait = false;
    dev->usable = ms * 48 * channels;
    dev->buffer = (float*)calloc(dev->usable, sizeof(float));
@@ -407,6 +407,7 @@ int main(int argc, char **argv)
    result = (size_t)coreaudio_write(&dev, input, 800 * 2 * sizeof(float));
    CHECK(result == dev.usable * sizeof(float) && simulated_usec <= 900000,
          "failed unit start cannot hang writer");
+   CHECK(starts == waits + 1, "failed starts are retried once per wait");
    free(dev.buffer);
 
    init(&dev, 8, 2);
