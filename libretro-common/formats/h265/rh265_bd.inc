@@ -22,7 +22,7 @@
 
 /* Bit-depth template for rh265: every function whose inner loops touch
  * picture samples, instantiated once per supported depth from rh265.c
- * with RH265_BD (8, 10 or 12) and RH265_PEL (uint8_t or uint16_t) defined.
+ * with RH265_BD (8 through 12) and RH265_PEL (uint8_t or uint16_t) defined.
  * Picture planes are stored as bytes in rh265_dec and cast to
  * RH265_PEL here; all strides count samples, not bytes.  Everything
  * depth-dependent is expressed in RH265_BD so the 8-bit instantiation
