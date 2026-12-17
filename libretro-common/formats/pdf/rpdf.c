@@ -555,6 +555,43 @@ static int rpdf_run_length(const unsigned char *src, size_t len,
    return 0;
 }
 
+static int rpdf_ascii85(const unsigned char *src, size_t len,
+      unsigned char *out, size_t capacity, size_t *wrote)
+{
+   uint64_t value = 0;
+   unsigned digits = 0;
+   while (len)
+   {
+      unsigned ch = *src++, bytes = 4, i;
+      len--;
+      if (!ch || isspace(ch)) continue;
+      if (ch == '~')
+      {
+         if (!len || *src != '>' || digits == 1) return 0;
+         if (!digits) return 1;
+         bytes = digits - 1;
+         while (digits++ < 5) value = value * 85 + 84;
+      }
+      else if (ch == 'z')
+      {
+         if (digits) return 0;
+      }
+      else
+      {
+         if (ch < '!' || ch > 'u') return 0;
+         value = value * 85 + (ch - '!');
+         if (++digits < 5) continue;
+      }
+      if (value > UINT32_MAX || bytes > capacity - *wrote) return 0;
+      for (i = 0; i < bytes; i++)
+         out[(*wrote)++] = (unsigned char)(value >> (24 - 8*i));
+      if (ch == '~') return 1;
+      digits = 0;
+      value = 0;
+   }
+   return 0;
+}
+
 static char *rpdf_decode_filter(const char *name, const char *src, size_t len,
       size_t *wrote)
 {
@@ -565,6 +602,14 @@ static char *rpdf_decode_filter(const char *name, const char *src, size_t len,
       out = (char*)malloc(len/2+2);
       if (out && !rpdf_asciihex(src, src+len, out, wrote))
          goto fail;
+   }
+   else if (rpdf_match_name(name, "/ASCII85Decode"))
+   {
+      /* A single z can expand to four bytes. */
+      size_t capacity = len < 1024*1024 ? len*4 : 4*1024*1024;
+      out = (char*)malloc(capacity + 1);
+      if (out && !rpdf_ascii85((const unsigned char*)src, len,
+               (unsigned char*)out, capacity, wrote)) goto fail;
    }
    else if (rpdf_match_name(name, "/RunLengthDecode"))
    {
