@@ -571,28 +571,48 @@ static bool alsa_start(void *data, bool is_shutdown)
    return true;
 }
 
-/* An mmap-opened PCM takes no snd_pcm_writei(). A device in another
- * channel order takes at most a stage at a time; the caller loops on
- * a short write as it does for any. */
-static INLINE snd_pcm_sframes_t alsa_writei(alsa_t *alsa, const void *buf,
-      snd_pcm_uframes_t size)
+/* Only the current write owns these staged frames. A short transfer
+ * consumes a prefix, and EAGAIN leaves the entire suffix available. */
+typedef struct
 {
+   const uint8_t *next;
+   snd_pcm_uframes_t remaining;
+} alsa_staged_write_t;
+
+static INLINE snd_pcm_sframes_t alsa_writei(alsa_t *alsa, const void *buf,
+      snd_pcm_uframes_t size, alsa_staged_write_t *stage)
+{
+   snd_pcm_sframes_t frames;
    if (alsa->stream_info.permute)
    {
-      if (size > alsa->stage_frames)
-         size = alsa->stage_frames;
-      audio_layout_permute(alsa->stage, buf, size,
-            alsa->stream_info.channels, alsa->stream_info.order,
-            alsa->stream_info.has_float ? sizeof(float) : sizeof(int16_t));
-      buf = alsa->stage;
+      if (!stage->remaining)
+      {
+         if (size > alsa->stage_frames)
+            size = alsa->stage_frames;
+         audio_layout_permute(alsa->stage, buf, size,
+               alsa->stream_info.channels, alsa->stream_info.order,
+               alsa->stream_info.has_float ? sizeof(float) : sizeof(int16_t));
+         stage->next      = alsa->stage;
+         stage->remaining = size;
+      }
+      buf  = stage->next;
+      size = stage->remaining;
    }
    if (alsa->stream_info.mmap)
-      return snd_pcm_mmap_writei(alsa->pcm, buf, size);
-   return snd_pcm_writei(alsa->pcm, buf, size);
+      frames = snd_pcm_mmap_writei(alsa->pcm, buf, size);
+   else
+      frames = snd_pcm_writei(alsa->pcm, buf, size);
+   if (stage->remaining && frames > 0)
+   {
+      stage->next      += FRAMES_TO_BYTES(frames, alsa->stream_info.frame_bits);
+      stage->remaining -= frames;
+   }
+   return frames;
 }
 
 static ssize_t alsa_write(void *data, const void *buf_, size_t len)
 {
+   alsa_staged_write_t stage = { NULL, 0 };
    ssize_t _len = 0;
    alsa_t *alsa           = (alsa_t*)data;
    const uint8_t *buf     = (const uint8_t*)buf_;
@@ -607,7 +627,7 @@ static ssize_t alsa_write(void *data, const void *buf_, size_t len)
    {
       while (size)
       {
-         snd_pcm_sframes_t frames = alsa_writei(alsa, buf, size);
+         snd_pcm_sframes_t frames = alsa_writei(alsa, buf, size, &stage);
 
          if (frames == -EPIPE || frames == -EINTR || frames == -ESTRPIPE)
          {
@@ -647,7 +667,7 @@ static ssize_t alsa_write(void *data, const void *buf_, size_t len)
 
       while (size)
       {
-         snd_pcm_sframes_t frames = alsa_writei(alsa, buf, size);
+         snd_pcm_sframes_t frames = alsa_writei(alsa, buf, size, &stage);
 
          if (frames == -EPIPE || frames == -EINTR || frames == -ESTRPIPE)
          {

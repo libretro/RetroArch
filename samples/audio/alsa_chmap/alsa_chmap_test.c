@@ -61,10 +61,17 @@ int __wrap_snd_pcm_hw_params_test_channels(snd_pcm_t *pcm, snd_pcm_hw_params_t *
 
 snd_pcm_sframes_t __wrap_snd_pcm_writei(snd_pcm_t *pcm, const void *buf, snd_pcm_uframes_t size)
 {
+   static const unsigned char *next;
    (void)pcm;
+   if (next)
+   {
+      CHECK(buf == next, "short-write retry did not advance to the remaining samples");
+      next = NULL;
+   }
    if (scr_first_short && size > 1)
    {
       scr_first_short = 0;
+      next = (const unsigned char*)buf + frame_bytes;
       size = 1;
    }
    if (got_bytes + size * frame_bytes <= sizeof(got))
