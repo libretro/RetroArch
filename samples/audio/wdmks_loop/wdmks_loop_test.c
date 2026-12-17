@@ -762,6 +762,31 @@ static void run_capture_loop(void)
          && m.rt_read == fake_pos, "an overrun drops what was overwritten");
 
    fifo_free(m.fifo);
+   m.fifo = fifo_new(2 * FRAME);
+   check(m.fifo != NULL, "small capture FIFO created");
+   if (!m.fifo)
+      return;
+   m.rt_have_last = false;
+   fake_pos = LOOP_BYTES - FRAME + 1;
+   wdmks_mic_rt_drain(&m);
+   hw_play(3 * FRAME);
+   check(wdmks_mic_rt_drain(&m) && FIFO_READ_AVAIL(m.fifo) == 2 * FRAME,
+         "partial drain from a mid-frame origin crosses the loop boundary");
+   if (FIFO_READ_AVAIL(m.fifo) == 2 * FRAME)
+   {
+      fifo_read(m.fifo, out, 2 * FRAME);
+      check(!memcmp(out, loop + LOOP_BYTES - FRAME, FRAME)
+            && !memcmp(out + FRAME, loop, FRAME),
+            "wrapped capture begins on a frame boundary");
+   }
+   check(wdmks_mic_rt_drain(&m) && FIFO_READ_AVAIL(m.fifo) == FRAME,
+         "remaining complete frame drains without hardware movement");
+   if (FIFO_READ_AVAIL(m.fifo) == FRAME)
+   {
+      fifo_read(m.fifo, out, FRAME);
+      check(!memcmp(out, loop + FRAME, FRAME), "remaining frame arrives in order");
+   }
+   fifo_free(m.fifo);
 }
 
 /* A pin whose only range is 32-bit PCM stereo, 44100-384000 - a

@@ -4405,6 +4405,8 @@ static bool wdmks_mic_rt_sample(wdmks_mic_t *m)
    }
    if (v >= (ULONG)m->rt_size)
       v %= (ULONG)m->rt_size;
+   /* Keep the read origin and every resync on a complete frame. */
+   v -= v % m->frame_bytes;
 
    if (!m->rt_ring_marks)
       m->rt_ring_marks = CPU_FEATURES_USEC_TO_MARK(
