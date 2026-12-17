@@ -681,7 +681,7 @@ typedef struct materialui_handle
    {
       retro_time_t ready;
       enum msg_hash_enums label;
-      int width, unit, index;
+      int width, unit, index, drag_center;
       int64_t second;
       char timestamp[24];
    } media_tip;
@@ -10240,6 +10240,8 @@ static void materialui_draw_media_timeline(void *driver, gfx_display_t *disp,
    {
       int size = MIN(bar->w, bar->h + MAX(2, view->dragging ? bar->h : bar->h / 3));
       int x = MAX(0, MIN(progress - size / 2, bar->w - size));
+      if (view->dragging)
+         mui->media_tip.drag_center = bar->x + x + size / 2;
       hex32_to_rgba_normalized(0xFFFFFF, fill, 1.0f);
       materialui_draw_indicator(mui, disp, userdata, dims, bar->x + x,
             bar->y - (size - bar->h) / 2, size, size,
@@ -10283,18 +10285,19 @@ static void materialui_draw_media_tip(materialui_handle_t *mui,
    int w = VIDEO_SCALE_W(info->dims), pad = unit/3;
    int x, y, width, center;
    float fill[16], scale;
-   if (!view->visible || view->dragging || unit <= 0 ||
-         mui->pointer.type != MENU_POINTER_MOUSE ||
-         (mui->pointer.flags & MENU_INP_PTR_FLG_PRESSED) ||
+   if (!view->visible || unit <= 0 ||
+         (!view->dragging && (mui->pointer.type != MENU_POINTER_MOUSE ||
+               (mui->pointer.flags & MENU_INP_PTR_FLG_PRESSED))) ||
          !font || font->size <= 0 || w <= 4*pad)
    {
       mui->media_tip.ready = 0;
       return;
    }
    scale = unit*0.75f/font->size;
-   if (view->timeline_hover_x >= 0)
+   if (view->dragging || view->timeline_hover_x >= 0)
    {
-      int64_t second = view->hover_us / 1000000;
+      int64_t position = view->dragging ? view->drag_us : view->hover_us;
+      int64_t second = position / 1000000;
       if (mui->media_tip.index != -1 || mui->media_tip.second != second ||
             mui->media_tip.unit != unit || !mui->media_tip.timestamp[0])
       {
@@ -10302,12 +10305,12 @@ static void materialui_draw_media_tip(materialui_handle_t *mui,
          mui->media_tip.second = second;
          mui->media_tip.unit = unit;
          menu_media_controls_time(mui->media_tip.timestamp,
-               sizeof(mui->media_tip.timestamp),view->hover_us);
+               sizeof(mui->media_tip.timestamp),position);
          mui->media_tip.width = font_driver_get_message_width((void*)font,
                mui->media_tip.timestamp,strlen(mui->media_tip.timestamp),scale);
       }
       mui->media_tip.ready = 0;
-      center = view->timeline_hover_x;
+      center = view->dragging ? mui->media_tip.drag_center : view->timeline_hover_x;
       text = mui->media_tip.timestamp;
       width = mui->media_tip.width;
    }
