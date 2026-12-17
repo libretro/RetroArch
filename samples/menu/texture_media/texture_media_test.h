@@ -243,6 +243,22 @@ static void test_materialui_metadata(void)
          len == sizeof(small) - 1 && !small[len]);
 }
 
+static void test_materialui_icon_prefix(void)
+{
+   materialui_icon_prefix_t prefix;
+   char path[128];
+   materialui_icon_prefix(&prefix, "assets/");
+   materialui_texture_file_path(MUI_TEXTURE_BACK, &prefix, path, sizeof(path));
+   CHECK("Icon prefix keeps the asset separator", !strcmp(path, "assets/glui/back.png"));
+   materialui_texture_file_path(MUI_TEXTURE_POINTER, &prefix, path, sizeof(path));
+   CHECK("Icon prefix shared across slots", !strcmp(path, "assets/glui/pointer.png"));
+   materialui_icon_prefix(&prefix, "other/assets");
+   materialui_texture_file_path(MUI_TEXTURE_BACK, &prefix, path, sizeof(path));
+   CHECK("Icon prefix follows asset changes", !strcmp(path, "other/assets/glui/back.png"));
+   materialui_texture_file_path(MUI_TEXTURE_BACK, &prefix, path, prefix.len + 2);
+   CHECK("Icon prefix skips truncated filenames", !*path);
+}
+
 static void test_materialui_font_paths(void)
 {
    materialui_font_paths_t paths;
@@ -314,6 +330,7 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
          mui->entry_index_offset = saved_offset;
       }
       test_materialui_metadata();
+      test_materialui_icon_prefix();
       test_materialui_font_paths();
       {
          font_data_t *saved_font = mui->font_data.list.font;

@@ -870,7 +870,6 @@ typedef struct materialui_handle
    char menu_title[NAME_MAX_LENGTH];
    char fullscreen_thumbnail_label[NAME_MAX_LENGTH];
    char sysicons_path[PATH_MAX_LENGTH];
-   char icons_path[PATH_MAX_LENGTH];
    char savestate_thumbnail_file_path[PATH_MAX_LENGTH];
    /* Slot and state name the path above was built for: see
     * menu_savestate_thumbnail_path_update() */
@@ -2749,11 +2748,34 @@ static void materialui_update_savestate_thumbnail_image(void *data)
    mui->thumbnails.savestate.flags |= GFX_THUMB_FLAG_CORE_ASPECT | GFX_THUMB_FLAG_BG_ONLY;
 }
 
+typedef struct
+{
+   char path[PATH_MAX_LENGTH];
+   size_t len;
+} materialui_icon_prefix_t;
+
+static void materialui_icon_prefix(materialui_icon_prefix_t *prefix,
+      const char *assets)
+{
+   fill_pathname_join_special(prefix->path, assets, "glui", sizeof(prefix->path));
+   prefix->len = fill_pathname_slash(prefix->path, sizeof(prefix->path));
+}
+
 static void materialui_texture_file_path(unsigned i, void *ud, char *buf,
       size_t len)
 {
-   fill_pathname_join_special(buf, (const char*)ud,
-         materialui_texture_path(i), len);
+   const materialui_icon_prefix_t *prefix = (const materialui_icon_prefix_t*)ud;
+   const char *name = materialui_texture_path(i);
+   if (!len)
+      return;
+   if (!name || prefix->len >= len)
+   {
+      *buf = 0;
+      return;
+   }
+   memcpy(buf, prefix->path, prefix->len);
+   if (strlcpy(buf + prefix->len, name, len - prefix->len) >= len - prefix->len)
+      *buf = 0;
 }
 
 /* A shared white mask with a stretchable centre. Generate it once
@@ -2786,13 +2808,17 @@ static void materialui_init_selection_mask(materialui_handle_t *mui)
             gfx_display_texture_filter()), img);
 }
 
-static void materialui_context_reset_textures(materialui_handle_t *mui)
+static void materialui_context_reset_textures(materialui_handle_t *mui,
+      const char *assets)
 {
+   materialui_icon_prefix_t prefix;
    materialui_init_selection_mask(mui);
+   /* submit_named resolves all paths synchronously before decoding. */
+   materialui_icon_prefix(&prefix, assets);
    /* The set decoded across the cores, then up in order */
    gfx_surface_submit_named(mui->textures.list, MUI_TEXTURE_LAST,
          gfx_display_texture_filter(), materialui_texture_file_path,
-         mui->icons_path, gfx_surface_wants_rgba());
+         &prefix, gfx_surface_wants_rgba());
 }
 
 static void materialui_draw_icon(
@@ -10993,7 +11019,6 @@ static void *materialui_init(void **userdata, bool video_is_threaded)
    gfx_display_t *p_disp                  = disp_get_ptr();
    menu_handle_t *menu                    = (menu_handle_t*)
       calloc(1, sizeof(*menu));
-   const char *dir_assets                 = NULL;
 
    if (!menu)
       return NULL;
@@ -11003,8 +11028,6 @@ static void *materialui_init(void **userdata, bool video_is_threaded)
       free(menu);
       return NULL;
    }
-
-   dir_assets                             = settings->paths.directory_assets;
 
    if (!(mui = (materialui_handle_t*)calloc(1, sizeof(materialui_handle_t))))
       goto error;
@@ -11107,8 +11130,6 @@ static void *materialui_init(void **userdata, bool video_is_threaded)
    fill_pathname_application_special(mui->sysicons_path,
          sizeof(mui->sysicons_path),
          APPLICATION_SPECIAL_DIRECTORY_ASSETS_OZONE_ICONS);
-   fill_pathname_join_special(mui->icons_path, dir_assets, "glui",
-         sizeof(mui->icons_path));
 
    p_anim->updatetime_cb = materialui_menu_animation_update_time;
 
@@ -11957,7 +11978,7 @@ static void materialui_context_reset(void *data, bool is_threaded)
 
    materialui_layout(mui, menu_st, p_disp, settings, is_threaded);
    materialui_context_bg_destroy(mui);
-   materialui_context_reset_textures(mui);
+   materialui_context_reset_textures(mui, settings->paths.directory_assets);
 
    if (path_is_valid(path_menu_wallpaper))
       task_push_image_load(path_menu_wallpaper,
