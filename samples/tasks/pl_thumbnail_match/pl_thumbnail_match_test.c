@@ -3906,13 +3906,14 @@ static void lane_repeated_database(void)
       CHECK(m->want_crc == (i ? m->want_begin : 2),
             "mixed and CRC-only ranges split at first CRC");
       if (!i)
-         CHECK(pl_thumb_match_find_anchor(m, &entries[1].anchor) == &entries[1].anchor
-               && pl_thumb_match_find_anchor(m, &entries[3].anchor) == &entries[3].anchor
-               && pl_thumb_match_find_anchor(m, &entries[6].anchor) == &entries[6].anchor,
+         CHECK(pl_thumb_match_find_serial(m, (const uint8_t*)"ABCD", 3) == &entries[1].anchor
+               && pl_thumb_match_find_serial(m, (const uint8_t*)"ABCD", 4) == &entries[3].anchor
+               && !pl_thumb_match_find_serial(m, (const uint8_t*)"ABCD", 2)
+               && pl_thumb_match_find_crc(m, entries[6].anchor.crc) == &entries[6].anchor,
                "prefix serials and last CRC remain searchable");
-      CHECK(pl_thumb_match_find_anchor(m, &entries[0].anchor)
-            == (i ? NULL : &entries[0].anchor),
-            "only first database sees its CRC");
+      CHECK(pl_thumb_match_find_crc(m, 1)
+            == (!i ? &entries[0].anchor : i == 1 ? &entries[2].anchor : NULL),
+            "same CRC resolves to the current database's anchor");
    }
    /* Reuse the two serial keys with an empty database between them. */
    m->want[0] = &entries[1].anchor;
@@ -3929,7 +3930,7 @@ static void lane_repeated_database(void)
          "skip an empty database range");
    pl_thumb_match_select_rdb(m);
    CHECK(m->want_begin == 1 && m->want_crc == 2 && m->want_end == 2
-         && pl_thumb_match_find_anchor(m, &entries[3].anchor) == &entries[3].anchor,
+         && pl_thumb_match_find_serial(m, (const uint8_t*)"ABCD", 4) == &entries[3].anchor,
          "serial-only range after an empty database");
    m->rdb_count = 4;
    m->system_art = NULL;

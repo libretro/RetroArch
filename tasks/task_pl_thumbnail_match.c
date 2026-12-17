@@ -610,20 +610,23 @@ static char **pl_thumb_match_grow_names(char **items, char **first,
 }
 
 #ifdef HAVE_LIBRETRODB
+static int pl_thumb_match_serial_cmp(const pl_thumb_match_anchor_t *a,
+      const void *serial, size_t len)
+{
+   size_t n = a->serial_len < len ? a->serial_len : len;
+   int r = n ? memcmp(a->serial, serial, n) : 0;
+   return r ? r : (a->serial_len > len) - (a->serial_len < len);
+}
+
 /* (rdb, crc, serial) order */
 static int pl_thumb_match_anchor_cmp(const pl_thumb_match_anchor_t *a,
       const pl_thumb_match_anchor_t *b)
 {
-   int r;
-   size_t _len = (a->serial_len < b->serial_len)
-      ? a->serial_len : b->serial_len;
    if (a->rdb != b->rdb)
       return (a->rdb < b->rdb) ? -1 : 1;
    if (a->crc != b->crc)
       return (a->crc < b->crc) ? -1 : 1;
-   if (_len && (r = memcmp(a->serial, b->serial, _len)))
-      return r;
-   return (a->serial_len > b->serial_len) - (a->serial_len < b->serial_len);
+   return pl_thumb_match_serial_cmp(a, b->serial, b->serial_len);
 }
 
 /* At most four borrowed pointers. Shift only strictly larger keys so
@@ -870,36 +873,34 @@ static void pl_thumb_match_select_rdb(pl_thumb_match_t *m)
    m->want_crc = lo;
 }
 
-static const pl_thumb_match_anchor_t *pl_thumb_match_find_anchor(
-      const pl_thumb_match_t *m,
-      const pl_thumb_match_anchor_t *a)
+static const pl_thumb_match_anchor_t *pl_thumb_match_find_crc(
+      const pl_thumb_match_t *m, uint32_t crc)
 {
-   size_t lo, hi;
-   if (a->rdb != m->cur_rdb)
-      return NULL;
-   if (a->crc)
-   {
-      lo = m->want_crc;
-      hi = m->want_end;
-      while (lo < hi)
-      {
-         size_t mid = lo + (hi - lo) / 2;
-         uint32_t crc = m->want[mid]->crc;
-         if (crc == a->crc)
-            return m->want[mid];
-         if (crc < a->crc)
-            lo = mid + 1;
-         else
-            hi = mid;
-      }
-      return NULL;
-   }
-   lo = m->want_begin;
-   hi = m->want_crc;
+   size_t lo = m->want_crc;
+   size_t hi = m->want_end;
    while (lo < hi)
    {
       size_t mid = lo + (hi - lo) / 2;
-      int r      = pl_thumb_match_anchor_cmp(m->want[mid], a);
+      uint32_t value = m->want[mid]->crc;
+      if (value == crc)
+         return m->want[mid];
+      if (value < crc)
+         lo = mid + 1;
+      else
+         hi = mid;
+   }
+   return NULL;
+}
+
+static const pl_thumb_match_anchor_t *pl_thumb_match_find_serial(
+      const pl_thumb_match_t *m, const uint8_t *serial, size_t len)
+{
+   size_t lo = m->want_begin;
+   size_t hi = m->want_crc;
+   while (lo < hi)
+   {
+      size_t mid = lo + (hi - lo) / 2;
+      int r      = pl_thumb_match_serial_cmp(m->want[mid], serial, len);
       if (!r)
          return m->want[mid];
       if (r < 0)
@@ -912,9 +913,8 @@ static const pl_thumb_match_anchor_t *pl_thumb_match_find_anchor(
 
 /* Both keys of one scan record share a single stable title. */
 static bool pl_thumb_match_add_hit(pl_thumb_match_t *m, const char *name,
-      size_t len, const char **title, const pl_thumb_match_anchor_t *a)
+      size_t len, const char **title, const pl_thumb_match_anchor_t *anchor)
 {
-   const pl_thumb_match_anchor_t *anchor = pl_thumb_match_find_anchor(m, a);
    pl_thumb_match_hit_t *h;
 
    if (!anchor)
@@ -979,23 +979,19 @@ static int pl_thumb_match_rdb_record(void *ctx, const uint8_t *key,
       const char *name, size_t name_len, uint64_t offset,
       const uint64_t *aux)
 {
-   pl_thumb_match_anchor_t crc;
-   pl_thumb_match_anchor_t serial;
+   uint32_t crc = 0;
    pl_thumb_match_rdb_ctx_t *c = (pl_thumb_match_rdb_ctx_t*)ctx;
+   pl_thumb_match_t *m = c->m;
+   /* Absent or too long to read: "" leaves the anchor's names unknown. */
    const char *title = name && name_len ? NULL : "";
 
-   /* Absent or too long to read: "" leaves the anchor's names unknown */
-   memset(&crc, 0, sizeof(crc));
-   memset(&serial, 0, sizeof(serial));
-   crc.rdb    = c->m->cur_rdb;
-   serial.rdb = c->m->cur_rdb;
    if (key_len == 4)
-      crc.crc = ((uint32_t)key[0] << 24) | ((uint32_t)key[1] << 16)
-              | ((uint32_t)key[2] << 8)  |  (uint32_t)key[3];
-   serial.serial     = (const char*)key2;
-   serial.serial_len = key2_len;
-   if (     (crc.crc && !pl_thumb_match_add_hit(c->m, name, name_len, &title, &crc))
-         || (key2_len && !pl_thumb_match_add_hit(c->m, name, name_len, &title, &serial)))
+      crc = ((uint32_t)key[0] << 24) | ((uint32_t)key[1] << 16)
+          | ((uint32_t)key[2] << 8)  |  (uint32_t)key[3];
+   if (     (crc && !pl_thumb_match_add_hit(m, name, name_len, &title,
+                  pl_thumb_match_find_crc(m, crc)))
+         || (key2_len && !pl_thumb_match_add_hit(m, name, name_len, &title,
+                  pl_thumb_match_find_serial(m, key2, key2_len))))
       c->oom = true;
    return c->oom;
 }
