@@ -282,6 +282,21 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
             render(menu_st);
             CHECK("grabbing thumb preserves scroll position", pix->scroll_drag && menu_st->entries.begin == before);
             pointer->flags |= MENU_INP_PTR_FLG_DRAGGED;
+            {
+               int start = pix->scroll_thumb_y;
+               int dy;
+               for (dy = 1; dy <= 12; dy++)
+               {
+                  pointer->pos = VIDEO_POS_PACK((x - pix->view_x) * 2, (y + dy - pix->view_y) * 2);
+                  render(menu_st);
+                  if (pix->scroll_thumb_y != start + dy)
+                     break;
+               }
+               CHECK("thumb follows every pixel of a slow drag", dy == 13);
+               pointer->pos = VIDEO_POS_PACK((x - pix->view_x) * 2, (y - pix->view_y) * 2);
+               render(menu_st);
+               CHECK("returning the thumb restores the exact row", menu_st->entries.begin == before);
+            }
             pointer->pos = VIDEO_POS_PACK(0, (pix->scroll_top + pix->scroll_track + 20 - pix->view_y) * 2);
             render(menu_st);
             CHECK("captured drag outside track reaches bottom", menu_st->entries.begin == 1000 - pix->scroll_rows);

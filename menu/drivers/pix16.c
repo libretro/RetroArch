@@ -2771,7 +2771,10 @@ static void pix16_scrollbar(pix16_t *pix, int right, int top, int track,
    th = (int)((uint64_t)track * rows / count);
    if (th < 4)
       th = 4;
-   ty = top + (int)((uint64_t)(track - th) * begin / (count - rows));
+   /* Match the nearest-row rounding in pix16_scroll_drag_to so a
+    * slow drag on a long list redraws the thumb at the grabbed pixel. */
+   ty = top + (int)(((uint64_t)(track - th) * begin + (count - rows) / 2)
+         / (count - rows));
    pix->scroll_count = count;
    pix->scroll_rows = rows;
    pix->scroll_top = top;
