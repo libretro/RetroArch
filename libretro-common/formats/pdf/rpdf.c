@@ -525,6 +525,36 @@ static int rpdf_asciihex(const char *s, const char *end, char *out, size_t *size
    return 0;
 }
 
+static int rpdf_run_length(const unsigned char *src, size_t len,
+      char *out, size_t *wrote)
+{
+   size_t used = 0;
+   while (len)
+   {
+      unsigned code = *src++;
+      size_t count, input;
+      len--;
+      if (code == 128)
+      {
+         *wrote = used;
+         return 1;
+      }
+      count = code < 128 ? code + 1 : 257 - code;
+      input = code < 128 ? count : 1;
+      if (input > len || count > 4*1024*1024 - used)
+         return 0;
+      if (out)
+      {
+         if (code < 128) memcpy(out + used, src, count);
+         else memset(out + used, *src, count);
+      }
+      used += count;
+      src += input;
+      len -= input;
+   }
+   return 0;
+}
+
 static char *rpdf_decode_filter(const char *name, const char *src, size_t len,
       size_t *wrote)
 {
@@ -535,6 +565,13 @@ static char *rpdf_decode_filter(const char *name, const char *src, size_t len,
       out = (char*)malloc(len/2+2);
       if (out && !rpdf_asciihex(src, src+len, out, wrote))
          goto fail;
+   }
+   else if (rpdf_match_name(name, "/RunLengthDecode"))
+   {
+      const unsigned char *bytes = (const unsigned char*)src;
+      if (!rpdf_run_length(bytes, len, NULL, wrote)) return NULL;
+      out = (char*)malloc(*wrote + 1);
+      if (out && !rpdf_run_length(bytes, len, out, wrote)) goto fail;
    }
    else if (rpdf_match_name(name, "/FlateDecode"))
    {
