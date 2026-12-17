@@ -9209,7 +9209,9 @@ static void materialui_hide_fullscreen_thumbnails(
 
    /* Return from the built-in media viewer in one frame. A thumbnail
     * fade here would composite the outgoing media over the file list. */
-   if (animate && !*mui->browser_path && (mui->fullscreen_thumbnail_alpha > 0.0f))
+   if (animate && !*mui->browser_path && (mui->fullscreen_thumbnail_alpha > 0.0f)
+         && config_get_ptr()->uints.menu_materialui_transition_animation
+               != MATERIALUI_TRANSITION_ANIM_NONE)
    {
       gfx_animation_ctx_entry_t animation_entry;
 
@@ -9297,7 +9299,10 @@ static void materialui_show_fullscreen_thumbnails(
 
    /* Direct launches and zero-duration fades start fully visible.
     * Hiding the previous viewer already cancelled its animation. */
-   if (menu_driver_media_startup_token() || !gfx_animation_push(&animation_entry))
+   if (menu_driver_media_startup_token()
+         || config_get_ptr()->uints.menu_materialui_transition_animation
+               == MATERIALUI_TRANSITION_ANIM_NONE
+         || !gfx_animation_push(&animation_entry))
       mui->fullscreen_thumbnail_alpha = 1.0f;
 
    /* Enable fullscreen thumbnails */
@@ -9420,7 +9425,10 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
          && mui->browser_name_type != IMAGE_TYPE_NONE
          && mui->browser_name_type != IMAGE_TYPE_MP4
          && mui->browser_name_type != IMAGE_TYPE_WEBM;
-   if (mui->media.view.statusbars_hidden) header_height = 0;
+   /* Overlay the viewer header so revealing it cannot resize or
+    * reposition the image, including while paging between files. */
+   if (*mui->browser_path || mui->media.view.statusbars_hidden)
+      header_height = 0;
    if (startup_token
          && (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
          && mui->fullscreen_thumbnail_alpha >= 0.9999f
