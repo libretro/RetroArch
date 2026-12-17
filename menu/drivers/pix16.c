@@ -4016,12 +4016,26 @@ static int pix16_order_rank(const file_list_t *list, size_t idx)
    return -1;
 }
 
-/* Stable insertion into the saved order. Each grid index occurs once.
- * end[k] counts the rows already seen with rank <= k, so equal names
- * and unnamed rows retain the order established by pix16_grid_sort. */
-static void pix16_order_apply(pix16_t *pix)
+/* Each pass starts in the tie-break order. end[k] counts the rows
+ * already seen with rank <= k. Leave unranked entries in input order
+ * behind the ranked ones without looking their names up again. */
+static void pix16_grid_insert(size_t *map, size_t i, size_t rank,
+      size_t *end, size_t ranks)
 {
-   file_list_t *list;
+   size_t pos = end[rank];
+   size_t k;
+   if (pos < i)
+   {
+      size_t idx = map[i];
+      memmove(map + pos + 1, map + pos, (i - pos) * sizeof(*map));
+      map[pos] = idx;
+   }
+   for (k = rank; k < ranks; k++)
+      end[k]++;
+}
+
+static void pix16_order_apply(pix16_t *pix, const file_list_t *list)
+{
    size_t end[PIX16_ORDER_MAX] = {0};
    size_t i;
 
@@ -4029,26 +4043,11 @@ static void pix16_order_apply(pix16_t *pix)
       pix16_order_load();
    if (!pix16_order_n || pix->grid_count < 2)
       return;
-   list = pix16_selection_buf();
-   if (!list)
-      return;
-
    for (i = 0; i < pix->grid_count; i++)
    {
-      size_t idx = pix->grid_map[i];
-      int rank   = pix16_order_rank(list, idx);
-      size_t pos, k;
-      if (rank < 0)
-         continue;
-      pos = end[rank];
-      if (pos < i)
-      {
-         memmove(pix->grid_map + pos + 1, pix->grid_map + pos,
-               (i - pos) * sizeof(*pix->grid_map));
-         pix->grid_map[pos] = idx;
-      }
-      for (k = (size_t)rank; k < pix16_order_n; k++)
-         end[k]++;
+      int rank = pix16_order_rank(list, pix->grid_map[i]);
+      if (rank >= 0)
+         pix16_grid_insert(pix->grid_map, i, (size_t)rank, end, pix16_order_n);
    }
 }
 
@@ -4098,7 +4097,7 @@ static void pix16_order_commit(pix16_t *pix)
    pix16_order_save();
 }
 
-static void pix16_grid_sort(pix16_t *pix);
+static void pix16_grid_sort(pix16_t *pix, const file_list_t *list);
 static bool pix16_is_grid_view(void);
 
 /* the tile a grouped playlist sits inside, or PIX16_TOP_NONE */
@@ -4120,36 +4119,16 @@ static bool pix16_has_subs(const pix16_t *pix, size_t host)
    return false;
 }
 
-/* List index of the playlist whose name matches this system, or
- * PIX16_TOP_NONE */
-static size_t pix16_playlist_index(const pix16_t *pix, const char *name)
-{
-   file_list_t *list = pix16_selection_buf();
-   size_t i;
-   if (!list)
-      return PIX16_TOP_NONE;
-   for (i = 0; i < list->size; i++)
-   {
-      char base[NAME_MAX_LENGTH];
-      if (     list->list[i].type != FILE_TYPE_PLAYLIST_COLLECTION
-            || !list->list[i].path)
-         continue;
-      strlcpy(base, path_basename(list->list[i].path), sizeof(base));
-      path_remove_extension(base);
-      pix16_canon_name(base, sizeof(base));
-      if (string_is_equal_noncase(base, name))
-         return i;
-   }
-   return PIX16_TOP_NONE;
-}
-
 static void pix16_grid_build(pix16_t *pix)
 {
    file_list_t *list = pix16_selection_buf();
    size_t i, n = list ? list->size : 0;
+   size_t arcade = 0;
 
    pix->grid_count   = 0;
+   pix->sub_count    = 0;
    pix->arcade_count = 0;
+   pix->arcade_rep   = PIX16_TOP_NONE;
    pix->pce_cart     = PIX16_TOP_NONE;
    pix->pce_cd       = PIX16_TOP_NONE;
    pix->top_idx[0]   = PIX16_TOP_NONE; /* History   */
@@ -4183,7 +4162,6 @@ static void pix16_grid_build(pix16_t *pix)
          return;
       pix->sub_cap = n;
    }
-   pix->sub_count = 0;
 
    /* pix16_groups.txt: playlists shown inside another system's tile */
    for (i = 0; i < n && pix16_groups_n; i++)
@@ -4222,14 +4200,26 @@ static void pix16_grid_build(pix16_t *pix)
    }
    /* ARCADE: two or more arcade playlists share one tile; the first in
     * list order stands in for the group */
-   pix->arcade_rep = PIX16_TOP_NONE;
    for (i = 0; i < n; i++)
    {
+      const char *path = list->list[i].path;
       if (list->list[i].type != FILE_TYPE_PLAYLIST_COLLECTION)
          continue;
+      /* Find both PC Engine playlists before filtering grouped rows. */
+      if (path && !pix16_pce_grouped(pix))
+      {
+         char base[NAME_MAX_LENGTH];
+         pix16_system_base(path_basename(path), base, sizeof(base));
+         if (pix->pce_cart == PIX16_TOP_NONE
+               && string_is_equal_noncase(base, "NEC - PC Engine - TurboGrafx 16"))
+            pix->pce_cart = i;
+         else if (pix->pce_cd == PIX16_TOP_NONE
+               && string_is_equal_noncase(base, "NEC - PC Engine CD - TurboGrafx-CD"))
+            pix->pce_cd = i;
+      }
       if (pix16_sub_host(pix, i) != PIX16_TOP_NONE)
          continue;
-      if (pix16_is_arcade_playlist(list->list[i].path))
+      if (pix16_is_arcade_playlist(path))
          pix->arcade_idx[pix->arcade_count++] = i;
    }
    if (pix->arcade_count >= 2)
@@ -4238,11 +4228,7 @@ static void pix16_grid_build(pix16_t *pix)
       pix->arcade_count = 0;
 
    /* PC Engine + PC Engine CD share one tile when both are there */
-   pix->pce_cart = pix16_playlist_index(pix,
-         "NEC - PC Engine - TurboGrafx 16");
-   pix->pce_cd   = pix16_playlist_index(pix,
-         "NEC - PC Engine CD - TurboGrafx-CD");
-   if (pix->pce_cart == PIX16_TOP_NONE || pix->pce_cd == PIX16_TOP_NONE)
+   if (!pix16_pce_grouped(pix))
       pix->pce_cart = pix->pce_cd = PIX16_TOP_NONE;
 
    for (i = 0; i < n; i++)
@@ -4250,13 +4236,15 @@ static void pix16_grid_build(pix16_t *pix)
       const char *label = list->list[i].label;
       if (list->list[i].type == FILE_TYPE_PLAYLIST_COLLECTION)
       {
+         /* arcade_idx is already in list order. */
+         bool member = arcade < pix->arcade_count && pix->arcade_idx[arcade] == i;
+         if (member)
+            arcade++;
          if (pix16_is_hidden(list->list[i].path))
             ;  /* hidden by the manage window */
          else if (pix16_sub_host(pix, i) != PIX16_TOP_NONE)
             ;  /* shown inside its host's tile */
-         else if (     pix->arcade_rep != PIX16_TOP_NONE
-                    && i != pix->arcade_rep
-                    && pix16_is_arcade_playlist(list->list[i].path))
+         else if (member && i != pix->arcade_rep)
             ;  /* shown inside the ARCADE tile */
          else if (pix16_pce_grouped(pix) && i == pix->pce_cd)
             ;  /* shown inside the PC Engine tile */
@@ -4294,8 +4282,8 @@ static void pix16_grid_build(pix16_t *pix)
          pix->top_idx[1] = list->size - 1;
    }
 
-   pix16_grid_sort(pix);
-   pix16_order_apply(pix);
+   pix16_grid_sort(pix, list);
+   pix16_order_apply(pix, list);
 }
 
 /* Position of a playlist in the systems table (grid order), or -1 */
@@ -4305,9 +4293,7 @@ static int pix16_system_rank(const char *path)
    int i;
    if (!path)
       return -1;
-   strlcpy(base, path_basename(path), sizeof(base));
-   path_remove_extension(base);
-   pix16_canon_name(base, sizeof(base));
+   pix16_system_base(path_basename(path), base, sizeof(base));
    for (i = 0; pix16_systems[i].playlist; i++)
       if (string_is_equal(base, pix16_systems[i].playlist))
          return i;
@@ -4317,36 +4303,25 @@ static int pix16_system_rank(const char *path)
 /* Grid order: the ARCADE tile, then known systems by maker, consoles
  * before handhelds, oldest first; then unknown playlists in RetroArch's
  * (alphabetical) order */
-static long pix16_grid_key(const pix16_t *pix, const file_list_t *list, size_t idx)
+static void pix16_grid_sort(pix16_t *pix, const file_list_t *list)
 {
-   int rank;
-   if (pix16_arcade_grouped(pix) && idx == pix->arcade_rep)
-      return -1L;
-   rank = pix16_system_rank(list->list[idx].path);
-   return rank >= 0 ? (long)rank : 200000L + (long)idx;
-}
-
-static void pix16_grid_sort(pix16_t *pix)
-{
-   file_list_t *list = pix16_selection_buf();
-   size_t i, j;
-   if (!list)
-      return;
-   for (i = 1; i < pix->grid_count; i++)
+   /* Rank zero is the grouped arcade tile. The table's terminator
+    * gives us one extra slot for it. */
+   size_t end[sizeof(pix16_systems) / sizeof(pix16_systems[0])] = {0};
+   size_t i;
+   for (i = 0; i < pix->grid_count; i++)
    {
-      size_t v   = pix->grid_map[i];
-      long key   = pix16_grid_key(pix, list, v);
-      j = i;
-      while (j > 0)
+      size_t idx = pix->grid_map[i];
+      size_t rank = 0;
+      if (idx != pix->arcade_rep)
       {
-         size_t u    = pix->grid_map[j - 1];
-         long ukey   = pix16_grid_key(pix, list, u);
-         if (ukey <= key)
-            break;
-         pix->grid_map[j] = u;
-         j--;
+         int system_rank = pix16_system_rank(list->list[idx].path);
+         if (system_rank < 0)
+            continue;
+         rank = (size_t)system_rank + 1;
       }
-      pix->grid_map[j] = v;
+      pix16_grid_insert(pix->grid_map, i, rank, end,
+            sizeof(end) / sizeof(end[0]));
    }
 }
 
@@ -4354,9 +4329,9 @@ static void pix16_grid_sort(pix16_t *pix)
  * shown as the ARCADE tile) */
 static size_t pix16_canon(const pix16_t *pix, size_t idx)
 {
-   size_t k;
-   if (pix16_sub_host(pix, idx) != PIX16_TOP_NONE)
-      idx = pix16_sub_host(pix, idx);
+   size_t k, host = pix16_sub_host(pix, idx);
+   if (host != PIX16_TOP_NONE)
+      idx = host;
    if (pix16_pce_grouped(pix) && idx == pix->pce_cd)
       return pix->pce_cart;
    if (!pix16_arcade_grouped(pix))
@@ -4377,16 +4352,7 @@ static int pix16_top_focus(pix16_t *pix, size_t sel)
    return -1;
 }
 
-static bool pix16_grid_has(pix16_t *pix, size_t list_idx)
-{
-   size_t d;
-   list_idx = pix16_canon(pix, list_idx);
-   for (d = 0; d < pix->grid_count; d++)
-      if (pix->grid_map[d] == list_idx)
-         return true;
-   return false;
-}
-
+/* A top button or hidden entry has no tile. */
 static size_t pix16_grid_pos(pix16_t *pix, size_t list_idx)
 {
    size_t d;
@@ -4394,7 +4360,7 @@ static size_t pix16_grid_pos(pix16_t *pix, size_t list_idx)
    for (d = 0; d < pix->grid_count; d++)
       if (pix->grid_map[d] == list_idx)
          return d;
-   return 0;
+   return pix->grid_count;
 }
 
 static bool pix16_is_grid_view(void)
@@ -4781,7 +4747,6 @@ static void pix16_grid_pages(pix16_t *pix, int x0, int y0,
    int scroll, stride, glove_x = 0, glove_y = 0;
    bool glove = false;
 
-   pix16_grid_build(pix);
    pix16_grid_layout(pix, avail_w, avail_h,
          pix->grid_count ? pix->grid_count : (size_t)1);
    stride = PIX16_ROW_STRIDE;
@@ -4806,11 +4771,9 @@ static void pix16_grid_pages(pix16_t *pix, int x0, int y0,
    }
 
    pix->grid_pages = (pix->grid_count + PIX16_GRID_PER_PAGE - 1) / PIX16_GRID_PER_PAGE;
-   if (pix16_grid_has(pix, menu_st->selection_ptr))
-   {
-      sel_pos = pix16_grid_pos(pix, menu_st->selection_ptr);
-      page    = sel_pos / PIX16_GRID_PER_PAGE;
-   }
+   sel_pos = pix16_grid_pos(pix, menu_st->selection_ptr);
+   if (sel_pos < pix->grid_count)
+      page = sel_pos / PIX16_GRID_PER_PAGE;
    else /* on a top button: keep showing the same page */
       page    = (pix->grid_page < pix->grid_pages) ? pix->grid_page : 0;
    pix->grid_page  = page;
@@ -4849,7 +4812,7 @@ static void pix16_grid_pages(pix16_t *pix, int x0, int y0,
          tx       = px + (i % PIX16_GRID_COLS) * (tw + PIX16_TILE_GAP_X);
          ty       = y0 + row * stride;
          selected = !PIX16_BAR_FOCUS(pix) && !pix->arcade_open
-               && (pix->grid_map[d] == pix16_canon(pix, menu_st->selection_ptr));
+               && d == sel_pos;
          if (here) pix16_hit_add(pix, tx, ty, tw, PIX16_TILE_H, PIX16_HIT_ENTRY, pix->grid_map[d]);
          if (jrpg)
             pix16_j_grid_tile(pix, pix->grid_map[d], tx, ty, tw, selected);
@@ -5772,8 +5735,6 @@ static void pix16_systems_screen(pix16_t *pix, bool jrpg)
                + PIX16_GRID_DY;
    int grid_h  = PIX16_FB_HEIGHT - PIX16_SAFE - PIX16_FOOTER_H - 4 - grid_y;
 
-   pix16_grid_build(pix);
-
    /* back from options: put the cursor on the gear */
    if (pix->flags & PIX16_FLAG_RETURN_GEAR)
    {
@@ -5786,7 +5747,7 @@ static void pix16_systems_screen(pix16_t *pix, bool jrpg)
    }
 
    if (     pix16_top_focus(pix, menu_st->selection_ptr) < 0
-         && !pix16_grid_has(pix, menu_st->selection_ptr))
+         && pix16_grid_pos(pix, menu_st->selection_ptr) == pix->grid_count)
    {
       /* selection is on something hidden (e.g. Import Content) */
       if (pix->grid_count > 0)
@@ -11255,12 +11216,15 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
 
    pix16_update_view(pix, quick && !pix->qm_full);
 
-   /* Animated grids keep their last frame for tab slides. List entry
-    * callbacks and the setup wizard can call the video driver. */
+   /* Build once, before a loan: missing top buttons can append entries.
+    * Page animation draws at the current scroll offset. Only a tab slide
+    * needs the previous screen, which it captured above. */
+   if (at_root && !quick && tab == PIX16_TAB_LISTS)
+      pix16_grid_build(pix);
    if (!pix->swirl_active && !pix->slide_active && !pix->game_menu_open
          && ((quick && !pix->qm_full)
             || (at_root && !quick && tab == PIX16_TAB_LISTS
-               && pix->reduced_motion && !pix->wiz.open && !pix->wiz.resume
+               && !pix->wiz.open && !pix->wiz.resume
                && pix->view_h == PIX16_FB_HEIGHT)))
       own = pix16_begin_view(pix, p_disp);
 
@@ -12387,11 +12351,10 @@ static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
          n = pix->grid_count;
          if (n > 0 && !pix->arcade_open && !pix->game_menu_open)
          {
+            size_t pos = pix16_grid_pos(pix, menu_st->selection_ptr);
             pages = (n + per - 1) / per;
-            if (pix16_grid_has(pix, menu_st->selection_ptr)
-                  && !PIX16_BAR_FOCUS(pix))
+            if (pos < n && !PIX16_BAR_FOCUS(pix))
             {
-               size_t pos = pix16_grid_pos(pix, menu_st->selection_ptr);
                page = pos / per;
                in   = pos % per;
             }
@@ -12841,6 +12804,8 @@ static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
          size_t per   = PIX16_GRID_PER_PAGE;
          size_t page, in, col, row, pages;
          pos   = pix16_grid_pos(pix, menu_st->selection_ptr);
+         if (pos == cnt)
+            pos = 0;
          page  = pos / per;
          in    = pos % per;
          col   = in % PIX16_GRID_COLS;
