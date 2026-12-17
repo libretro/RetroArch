@@ -2562,7 +2562,6 @@ static bool ffmpeg_audio_resample(ffmpeg_t *handle,
 
    {
       size_t needed_out = (size_t)(aud->frames * handle->audio.ratio) + 16;
-      size_t needed_fixed = MAX(needed_out, aud->frames);
       if (aud->frames > handle->audio.float_conv_frames)
       {
          float *buf = (float*)av_realloc(handle->audio.float_conv,
@@ -2581,14 +2580,14 @@ static bool ffmpeg_audio_resample(ffmpeg_t *handle,
          handle->audio.resample_out = buf;
          handle->audio.resample_out_frames = needed_out;
       }
-      if (!handle->audio.use_float && needed_fixed > handle->audio.fixed_conv_frames)
+      if (!handle->audio.use_float && needed_out > handle->audio.fixed_conv_frames)
       {
          int16_t *buf = (int16_t*)av_realloc(handle->audio.fixed_conv,
-               needed_fixed * handle->params.channels * sizeof(int16_t));
+               needed_out * handle->params.channels * sizeof(int16_t));
          if (!buf)
             return false;
          handle->audio.fixed_conv = buf;
-         handle->audio.fixed_conv_frames = needed_fixed;
+         handle->audio.fixed_conv_frames = needed_out;
       }
    }
 

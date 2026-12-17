@@ -18,6 +18,14 @@ static void pair_copy(void *data, struct resampler_data *info)
    memcpy(info->data_out, info->data_in, info->input_frames * 2 * sizeof(float));
    info->output_frames = info->input_frames;
 }
+static void pair_half_rate(void *data, struct resampler_data *info)
+{
+   size_t f;
+   (void)data;
+   info->output_frames = info->input_frames / 2;
+   for (f = 0; f < info->output_frames; f++)
+      memcpy(info->data_out + f * 2, info->data_in + f * 4, 2 * sizeof(float));
+}
 static void release_buffers(ffmpeg_t *ff)
 {
    av_free(ff->audio.float_conv);
@@ -85,6 +93,33 @@ static int conversion_growth(unsigned stage, unsigned channels, bool integer)
    if (failed) fprintf(stderr, "audio growth stage %u wider=%d integer=%d failed\n", stage, wider, integer);
    return failed;
 }
+static int fixed_downsample_capacity(void)
+{
+   ffmpeg_t *ff = (ffmpeg_t*)calloc(1, sizeof(*ff));
+   struct record_audio_data aud = {0};
+   retro_resampler_t resampler = {0};
+   int16_t input[128];
+   unsigned i;
+   int failed;
+   if (!ff) return 1;
+   for (i = 0; i < 128; i++) input[i] = (int16_t)(i - 64);
+   ff->params.channels = 2;
+   ff->audio.ratio = 0.5;
+   resampler.process = pair_half_rate;
+   ff->audio.resampler = &resampler;
+   aud.data = input;
+   aud.frames = 64;
+   failed = !ffmpeg_audio_resample(ff, &aud) || aud.frames != 32
+         || ff->audio.fixed_conv_frames != ff->audio.resample_out_frames
+         || ff->audio.fixed_conv_frames >= 64;
+   if (!failed)
+      for (i = 0; i < 64; i++)
+         if (((const int16_t*)aud.data)[i] != input[4 * (i / 2) + i % 2])
+            failed = 1;
+   release_buffers(ff);
+   return failed;
+}
+
 static int direct_float_tail(void)
 {
    const int16_t input[] = { -32768, 32767, 1, -1 };
@@ -269,6 +304,7 @@ int record_audio_growth_test_run(void)
    failed |= silence_tail(0);
    failed |= silence_tail(1);
    failed |= direct_float_tail();
+   failed |= fixed_downsample_capacity();
    failed |= conversion_growth(1, 2, false);
    for (stage = 1; stage <= 4; stage++) failed |= conversion_growth(stage, 4, false);
    for (stage = 3; stage <= 4; stage++)
