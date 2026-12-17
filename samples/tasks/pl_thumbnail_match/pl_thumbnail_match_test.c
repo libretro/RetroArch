@@ -4272,6 +4272,24 @@ static void lane_query_slots(void)
          && m->query->lens[0] == 5 && m->query->lens[1] == 4,
          "duplicate database title preserves label and stem order");
    m->pos = 2;
+   hit.name = "Game";
+   m->index = gfx_thumbnail_match_index_new();
+   m->results = gfx_thumbnail_results_new();
+   CHECK(m->index && m->results
+         && gfx_thumbnail_match_index_add_types(m->index, "Game.png", 1)
+         && gfx_thumbnail_results_add(m->results, entries[2].path, "Title", "", "Sys") == 0,
+         "exact database title fixture");
+   gfx_thumbnail_match_index_finalize(m->index);
+   pl_thumb_match_resolve(m);
+   CHECK(m->query && m->query->count == 2 && m->query->cap == 2
+         && m->query->lens[0] == 4 && m->query->lens[1] == 5
+         && !gfx_thumbnail_results_find(m->results, entries[2].path, "Title", "Sys", 0),
+         "database title doubles as exact filename ahead of distinct label");
+   gfx_thumbnail_match_index_free(m->index);
+   gfx_thumbnail_results_free(m->results);
+   m->index = NULL;
+   m->results = NULL;
+   m->pos = 2;
    hit.name = "Database";
 #endif
    pl_thumb_match_resolve(m);

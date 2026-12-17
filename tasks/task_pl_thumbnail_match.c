@@ -1387,6 +1387,7 @@ static void pl_thumb_match_resolve(pl_thumb_match_t *m)
    const char *queries[3];
    const char *label;
    unsigned label_idx = 0;
+   unsigned stem_idx;
    unsigned query_count;
    unsigned type;
    unsigned types;
@@ -1404,8 +1405,8 @@ static void pl_thumb_match_resolve(pl_thumb_match_t *m)
    fill_pathname(m->stem, path_basename(e->path), "", sizeof(m->stem));
    label      = e->label
       ? pl_thumb_match_cut(e->label, m->name, sizeof(m->name)) : m->stem;
-   /* Collapse adjacent equal queries before reserving parser slots.
-    * Keep the label slot for exact artwork checks. */
+   /* Share equal queries while preserving the first occurrence and
+    * both exact artwork checks. */
    if (label != m->stem && string_is_equal(label, m->stem))
       label = m->stem;
 #ifdef HAVE_LIBRETRODB
@@ -1415,8 +1416,15 @@ static void pl_thumb_match_resolve(pl_thumb_match_t *m)
 #endif
    queries[label_idx] = label;
    query_count = label_idx + 1;
-   if (label != m->stem)
+   if (label == m->stem)
+      stem_idx = label_idx;
+   else if (label_idx && string_is_equal(queries[0], m->stem))
+      stem_idx = 0;
+   else
+   {
+      stem_idx = query_count;
       queries[query_count++] = m->stem;
+   }
    if (     (!m->query && !(m->query = gfx_thumbnail_match_query_new()))
          || !gfx_thumbnail_match_query_set(m->query, queries, query_count,
                (m->flags & PL_THUMB_MATCH_FLAG_OTHER_REGIONS) != 0))
@@ -1433,8 +1441,8 @@ static void pl_thumb_match_resolve(pl_thumb_match_t *m)
                   1u << type, &found) != GFX_THUMBNAIL_MATCH_FOUND
             || !found
             || gfx_thumbnail_match_query_is_exact(m->query, label_idx, found)
-            || (label != m->stem &&
-                gfx_thumbnail_match_query_is_exact(m->query, label_idx + 1, found)))
+            || (stem_idx != label_idx &&
+                gfx_thumbnail_match_query_is_exact(m->query, stem_idx, found)))
          continue;
       if (     e->rec == PL_THUMB_MATCH_NONE
             && (e->rec = gfx_thumbnail_results_add(m->results,
