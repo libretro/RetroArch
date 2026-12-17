@@ -933,6 +933,7 @@ uint32_t file_archive_get_file_crc32_size_and_ext(const char *path,
    memset(&state, 0, sizeof(state));
 
    state.type              = ARCHIVE_TRANSFER_INIT;
+   state.crc_target        = archive_path;
    userdata.crc_wanted     = true;
 
    /* Initialize and open archive first.

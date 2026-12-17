@@ -122,6 +122,8 @@ typedef struct file_archive_transfer
    bool     borrow_name;
    const char *borrowed_name;
    size_t borrowed_name_len; /* valid only when borrowed_name is set */
+   /* Borrowed during a named CRC lookup. NULL for ordinary walks. */
+   const char *crc_target;
 } file_archive_transfer_t;
 
 typedef struct

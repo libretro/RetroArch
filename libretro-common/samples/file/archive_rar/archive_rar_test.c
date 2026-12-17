@@ -88,6 +88,28 @@ static void check_borrowed_name(const char *dir)
    file_archive_parse_file_iterate_stop(&state);
 }
 
+/* A named CRC walk still reports preceding names, but must not
+ * unpack their contents to supply a checksum. */
+static void check_skipped_crc(const char *dir)
+{
+   char path[2048];
+   struct archive_extract_userdata userdata = {0};
+   file_archive_transfer_t state = {0};
+   bool returnerr = false;
+
+   archive_path(path, sizeof(path), dir, "rar5_blake2.rar", NULL);
+   state.type          = ARCHIVE_TRANSFER_INIT;
+   state.crc_target    = "other.txt";
+   userdata.crc_wanted = true;
+   file_archive_parse_file_iterate(&state, &returnerr, path, NULL,
+         NULL, &userdata);
+   file_archive_parse_file_iterate(&state, &returnerr, path, NULL,
+         NULL, &userdata);
+   if (strcmp(userdata.current_file_path, "cebula.txt") || userdata.crc)
+      fail("skip unrelated BLAKE2 member CRC", path);
+   file_archive_parse_file_iterate_stop(&state);
+}
+
 static void check_paths(void)
 {
    const char *p = "roms/set.rar#dir/game.bin";
@@ -296,6 +318,7 @@ int main(int argc, char *argv[])
    check_paths();
    check_list(dir);
    check_borrowed_name(dir);
+   check_skipped_crc(dir);
    check_read(dir, "compress_best.rar", "testdir/test.txt", 20, 0xbec8a242u);
    check_read(dir, "compress_best.rar", "LibarchiveAddingTest.html", 20111, 0x5e05a663u);
    check_read(dir, "rar5_compressed.rar", "test.bin", 1200, 0x7cca70cdu);

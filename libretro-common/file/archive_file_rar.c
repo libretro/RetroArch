@@ -327,8 +327,11 @@ static int rar_parse_file_iterate_step(void *context,
       userdata->crc  = entry->crc;
       userdata->size = entry->size;
 
-      /* A RAR 5 member may have a BLAKE2 hash in place of its CRC */
-      if (userdata->crc_wanted && !entry->has_crc)
+      /* A RAR 5 member may have a BLAKE2 hash in place of its CRC.
+       * A named lookup needs no payload from preceding members. */
+      if (   userdata->crc_wanted && !entry->has_crc
+          && (   !ctx->state->crc_target
+              || string_is_equal(name, ctx->state->crc_target)))
       {
          userdata->crc = 0;
          if (rrar_archive_extract_sink(ctx->archive, ctx->parse_index,
