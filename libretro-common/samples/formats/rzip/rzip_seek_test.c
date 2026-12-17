@@ -21,10 +21,12 @@ static int failures;
 
 static uint8_t *file_data;
 static size_t   file_len;
+static unsigned callback_reads;
 
 static int64_t read_cb(void *ud, uint64_t off, void *dst, size_t len)
 {
    (void)ud;
+   callback_reads++;
    if (off > file_len)
       return -1;
    if (len > file_len - off)
@@ -366,6 +368,29 @@ int main(int argc, char **argv)
    rzip_archive_close(a);
    if (rzip_archive_open(&a, NULL, file_len, read_cb, NULL) != RZIP_OK)
       return 2;
+   if (!argv[1])
+   {
+      /* A single cold span goes straight to the caller. A subsequent
+       * view must populate the cache independently of that buffer. */
+      rzip_seek_t *s = rzip_seek_new(a, 0, OWN_LEN);
+      uint8_t *dst = (uint8_t*)malloc(OWN_LEN + 2);
+      const uint8_t *view = NULL;
+      if (!s || !dst) return 2;
+      CHECK(rzip_seek_build(s, OWN_LEN) == 1, "single span");
+      dst[0] = dst[OWN_LEN + 1] = 123;
+      CHECK(rzip_seek_read(s, 0, dst + 1, OWN_LEN) == RZIP_OK, "direct read");
+      CHECK(dst[0] == 123 && dst[OWN_LEN + 1] == 123, "output extent");
+      callback_reads = 0;
+      CHECK(rzip_seek_view(s, 0, OWN_LEN, &view) == RZIP_OK && view
+            && callback_reads && !memcmp(view, dst + 1, OWN_LEN),
+            "direct output was not cached");
+      memset(dst + 1, 0, OWN_LEN);
+      callback_reads = 0;
+      CHECK(rzip_seek_read(s, 0, dst + 1, OWN_LEN) == RZIP_OK
+            && !callback_reads && dst[1] != 0, "reuse warm span");
+      free(dst);
+      rzip_seek_free(s);
+   }
    for (i = 0; i < n; i++)
       check_member(a, i, span ? span : 32768, "callback");
    rzip_archive_close(a);

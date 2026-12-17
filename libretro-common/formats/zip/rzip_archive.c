@@ -847,10 +847,10 @@ int rzip_seek_build(rzip_seek_t *s, uint64_t upto)
    return 0;
 }
 
-/* The span that starts at point @p, decoded: from the cache, or decoded
- * now in place of the span used longest ago. */
+/* Use a cached span if present. A full-span read can inflate a miss
+ * directly into @dst without evicting any random-access data. */
 static int rzip_seek_span(rzip_seek_t *s, uint32_t p, uint64_t end,
-      const uint8_t **data)
+      uint8_t *dst, const uint8_t **data)
 {
    const rzip_seek_point_t *pt   = &s->points[p];
    const rzip_entry_t      *e    = s->e;
@@ -872,21 +872,24 @@ static int rzip_seek_span(rzip_seek_t *s, uint32_t p, uint64_t end,
          slot = &s->r_span[i];
    }
 
-   slot->point = -1;
-   if (len > slot->cap)
+   if (!dst)
    {
-      free(slot->data);
-      slot->cap  = 0;
-      if (!(slot->data = (uint8_t*)malloc(len)))
-         return RZIP_ERROR_MEM;
-      slot->cap  = len;
+      slot->point = -1;
+      if (len > slot->cap)
+      {
+         free(slot->data);
+         slot->cap = 0;
+         if (!(slot->data = (uint8_t*)malloc(len)))
+            return RZIP_ERROR_MEM;
+         slot->cap = len;
+      }
    }
 
    rinflate_reset(s->r_inf, -15);
    if (pt->window_len)
       rinflate_set_dictionary(s->r_inf, pt->window, pt->window_len);
    rinflate_set_start_bit(s->r_inf, (int)(pt->in_bit & 7));
-   rinflate_set_out(s->r_inf, slot->data, len);
+   rinflate_set_out(s->r_inf, dst ? dst : slot->data, len);
    in_off = pt->in_bit >> 3;
    if (in_off > e->csize)
       return RZIP_ERROR_DATA;
@@ -923,6 +926,11 @@ static int rzip_seek_span(rzip_seek_t *s, uint32_t p, uint64_t end,
          return RZIP_ERROR_DATA;
    }
 
+   if (dst)
+   {
+      *data = dst;
+      return RZIP_OK;
+   }
    slot->len   = len;
    slot->point = (int32_t)p;
    slot->age   = ++s->r_clock;
@@ -933,7 +941,8 @@ static int rzip_seek_span(rzip_seek_t *s, uint32_t p, uint64_t end,
 /* The span that holds @offset, decoded: its bytes, where it starts and
  * where it ends. RZIP_ERROR_PARAM when the index has not got that far. */
 static int rzip_seek_span_at(rzip_seek_t *s, uint64_t offset,
-      const uint8_t **span, uint64_t *start, uint64_t *end)
+      uint8_t *dst, size_t room, const uint8_t **span,
+      uint64_t *start, uint64_t *end)
 {
    uint32_t lo = 0;
    uint32_t hi;
@@ -963,7 +972,9 @@ static int rzip_seek_span_at(rzip_seek_t *s, uint64_t offset,
    else
       return RZIP_ERROR_PARAM;
    *start = s->points[lo].out_off;
-   return rzip_seek_span(s, lo, *end, span);
+   if (offset != *start || *end - offset > room)
+      dst = NULL;
+   return rzip_seek_span(s, lo, *end, dst, span);
 }
 
 int rzip_seek_read(rzip_seek_t *s, uint64_t offset, uint8_t *dst, size_t len)
@@ -980,10 +991,12 @@ int rzip_seek_read(rzip_seek_t *s, uint64_t offset, uint8_t *dst, size_t len)
       size_t         take;
       int            res;
 
-      if ((res = rzip_seek_span_at(s, offset, &span, &start, &end)) != RZIP_OK)
+      if ((res = rzip_seek_span_at(s, offset, dst, len,
+               &span, &start, &end)) != RZIP_OK)
          return res;
       take = (size_t)(end - offset) < len ? (size_t)(end - offset) : len;
-      memcpy(dst, span + (size_t)(offset - start), take);
+      if (span != dst)
+         memcpy(dst, span + (size_t)(offset - start), take);
       dst    += take;
       offset += take;
       len    -= take;
@@ -1003,7 +1016,8 @@ int rzip_seek_view(rzip_seek_t *s, uint64_t offset, size_t len,
    *data = NULL;
    if (!len || offset >= s->e->size || len > s->e->size - offset)
       return RZIP_ERROR_PARAM;
-   if ((res = rzip_seek_span_at(s, offset, &span, &start, &end)) != RZIP_OK)
+   if ((res = rzip_seek_span_at(s, offset, NULL, 0,
+            &span, &start, &end)) != RZIP_OK)
       return res;
    if (len <= end - offset)
       *data = span + (size_t)(offset - start);
