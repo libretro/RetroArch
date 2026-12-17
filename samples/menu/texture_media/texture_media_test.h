@@ -203,8 +203,13 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
                      && nodes[10].thumbnails.primary.delay_timer == 1
                      && mui->status_bar.delay_timer == 5);
             }
+            nodes[24].thumbnails.primary.delay_timer = 1;
+            gfx_thumbnail_reset(&nodes[12].thumbnails.secondary);
             menu_st->selection_ptr = 36;
             materialui_render(mui, mui->last_dims, false);
+            CHECK("desktop jump skips unrelated rows and ticks old sidebar once",
+                  nodes[24].thumbnails.primary.delay_timer == 1
+                  && nodes[12].thumbnails.secondary.delay_timer == 1);
             CHECK("desktop selection change retires previous neighbours",
                   nodes[11].thumbnails.primary.status == GFX_THUMBNAIL_STATUS_UNKNOWN
                   && nodes[13].thumbnails.secondary.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
@@ -226,6 +231,27 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
             CHECK("desktop sidebar retirement preserves the idle range",
                   nodes[24].thumbnails.primary.delay_timer == 1
                   && !nodes[12].thumbnails.secondary.delay_timer);
+            gfx_thumbnail_reset(&nodes[36].thumbnails.secondary);
+            menu_st->selection_ptr = 37;
+            materialui_render(mui, mui->last_dims, false);
+            CHECK("desktop adjacent move ticks overlapping preload once",
+                  nodes[36].thumbnails.secondary.delay_timer == 1
+                  && !nodes[35].thumbnails.primary.delay_timer
+                  && nodes[24].thumbnails.primary.delay_timer == 1);
+            menu_st->selection_ptr = 47;
+            materialui_render(mui, mui->last_dims, false);
+            gfx_thumbnail_set_missing(&nodes[46].thumbnails.primary);
+            menu_st->selection_ptr = 0;
+            materialui_render(mui, mui->last_dims, false);
+            CHECK("desktop wrap retires the last preload and retains a separate sidebar",
+                  nodes[46].thumbnails.primary.status == GFX_THUMBNAIL_STATUS_UNKNOWN
+                  && mui->desktop_thumbnail_last_selection == 36
+                  && nodes[36].thumbnails.secondary.delay_timer == 3);
+            menu_st->selection_ptr = 47;
+            materialui_render(mui, mui->last_dims, false);
+            CHECK("desktop reverse wrap preserves the viewport",
+                  mui->first_onscreen_entry == 0 && mui->last_onscreen_entry < 10
+                  && nodes[24].thumbnails.primary.delay_timer == 1);
             menu_st->selection_ptr = saved_selection;
          }
          mui->desktop_thumbnail_last_selection = previous;

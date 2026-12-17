@@ -5460,7 +5460,7 @@ static void materialui_render(void *data,
          || materialui_render_process_entry == materialui_render_process_entry_playlist_dual_icon;
    scan_end = entries_end;
    if (stream_rows && mui->thumbnail_scan_size == entries_end
-         && (!desktop_rows || mui->thumbnail_scan_selection == selection)
+         && (!desktop_rows || mui->thumbnail_scan_selection < entries_end)
          && mui->thumbnail_scan_scroll == mui->scroll_y
          && mui->first_onscreen_entry <= mui->last_onscreen_entry
          && mui->last_onscreen_entry < entries_end)
@@ -5469,6 +5469,9 @@ static void materialui_render(void *data,
       scan_end   = mui->last_onscreen_entry + 1;
       if (desktop_rows)
       {
+         size_t previous[4];
+         size_t count = 0;
+         size_t old = mui->thumbnail_scan_selection;
          size_t preload_begin = selection ? selection - 1 : 0;
          size_t preload_end   = selection + 1 < entries_end ? selection + 2 : entries_end;
 
@@ -5487,16 +5490,29 @@ static void materialui_render(void *data,
          scan_begin = MIN(scan_begin, preload_begin);
          scan_end   = MAX(scan_end, preload_end);
 
-         /* Update or retire the previous sidebar if neither range
-          * will visit it. Adjacent rows remain active preloads. */
-         if (scan_sidebar < entries_end
-               && (scan_sidebar < scan_begin || scan_sidebar >= scan_end
-                  || (scan_sidebar >= gap_begin && scan_sidebar < gap_end)))
+         /* Only the last sidebar and the old preload window can
+          * still own thumbnails outside the new scan. */
+         if (scan_sidebar < entries_end)
+            previous[count++] = scan_sidebar;
+         if (old != selection)
          {
-            materialui_node_t *sidebar = (materialui_node_t*)list->list[scan_sidebar].userdata;
-            if (sidebar)
+            size_t row = old ? old - 1 : 0;
+            for (; row < entries_end && row <= old + 1; row++)
+               if (row != scan_sidebar)
+                  previous[count++] = row;
+         }
+
+         for (i = 0; i < count; i++)
+         {
+            size_t row = previous[i];
+            materialui_node_t *node;
+            if (row >= scan_begin && row < scan_end
+                  && !(row >= gap_begin && row < gap_end))
+               continue;
+            node = (materialui_node_t*)list->list[row].userdata;
+            if (node)
                materialui_render_process_entry_playlist_desktop(mui, menu_st,
-                     sidebar, scan_sidebar, selection, list->list[scan_sidebar].entry_idx,
+                     node, row, selection, list->list[row].entry_idx,
                      false, false, thumbnail_upscale_threshold, network_on_demand_thumbnails);
          }
       }
