@@ -2572,7 +2572,8 @@ static bool ffmpeg_audio_resample(ffmpeg_t *handle,
          handle->audio.float_conv = buf;
          handle->audio.float_conv_frames = aud->frames;
       }
-      if (handle->audio.resampler && needed_out > handle->audio.resample_out_frames)
+      if (handle->audio.resampler && handle->params.channels != 1
+            && needed_out > handle->audio.resample_out_frames)
       {
          float *buf = (float*)av_realloc(handle->audio.resample_out,
                needed_out * handle->params.channels * sizeof(float));
@@ -2651,6 +2652,15 @@ static bool ffmpeg_audio_resample(ffmpeg_t *handle,
             info.ratio        = handle->audio.ratio;
             handle->audio.resampler->process(
                   i == 0 ? handle->audio.resampler_data : handle->audio.resampler_pair[i - 1], &info);
+            if (ch == 1)
+            {
+               /* Mono was duplicated into one pair. Compact its left lane
+                * forward; each write is behind the next unread frame. */
+               out_frames = MIN(info.output_frames, need_out);
+               for (f = 1; f < out_frames; f++)
+                  handle->audio.pair_out[f] = handle->audio.pair_out[2 * f];
+               break;
+            }
             if (info.output_frames > handle->audio.resample_out_frames)
                info.output_frames = handle->audio.resample_out_frames;
             for (f = 0; f < info.output_frames; f++)
@@ -2664,13 +2674,13 @@ static bool ffmpeg_audio_resample(ffmpeg_t *handle,
          info.output_frames = out_frames;
       }
 
-      aud->data         = handle->audio.resample_out;
+      aud->data         = ch == 1 ? handle->audio.pair_out : handle->audio.resample_out;
       aud->frames       = info.output_frames;
 
       if (!handle->audio.use_float)
       {
          convert_float_to_s16(handle->audio.fixed_conv,
-               handle->audio.resample_out,
+               (const float*)aud->data,
                aud->frames * handle->params.channels);
          aud->data = handle->audio.fixed_conv;
       }
