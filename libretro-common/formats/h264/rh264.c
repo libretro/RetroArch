@@ -3082,8 +3082,8 @@ static void rh264_ref_wait_rows(const rh264_frame *f, const rh264_frame *ref,
    if (ref->field)
       y_last = y_last * 2 + 1;
    rows = y_last / 16 + 1;
-   if (rows > ref->mbh)
-      rows = ref->mbh;
+   if (rows > ref->mbh_frame)
+      rows = ref->mbh_frame;
    if (rh264_block_rows_final(ref->planes) < rows)
    {
 #ifdef HAVE_THREADS
@@ -9244,6 +9244,9 @@ static void rh264_frame_copy_planes(rh264_frame *dst, const rh264_frame *src)
       memcpy(dst->Ub, src->Ub, bytes);
       memcpy(dst->Vb, src->Vb, bytes);
    }
+   /* Field lists expose only the decoded parity, whose final samples now
+    * span the entire frame height in this independent reference block. */
+   rh264_block_publish_rows(dst->planes, dst->mbh_frame);
    dst->qp = src->qp;
    dst->chroma_qp_offset = src->chroma_qp_offset;
    dst->chroma_qp_offset2 = src->chroma_qp_offset2;
@@ -10426,7 +10429,7 @@ static void rh264_ctx_complete_picture(rh264_pic_ctx *c)
    c->f.rows_deblocked = 0;
    c->f.row_done       = NULL;
    if (c->f.planes)
-      rh264_block_publish_rows(c->f.planes, c->f.mbh);
+      rh264_block_publish_rows(c->f.planes, c->f.mbh_frame);
    rh264_ctx_release_refs(c);
 }
 
@@ -10620,7 +10623,7 @@ static void rh264_ctx_run_slices(rh264_video *v, rh264_pic_ctx *c,
        * picture predicting from it would wait for a row that never
        * comes. It is published whole; what it holds is what was
        * decoded, and the caller learns of the refusal. */
-      rh264_block_publish_rows(c->f.planes, c->f.mbh);
+      rh264_block_publish_rows(c->f.planes, c->f.mbh_frame);
    }
 }
 

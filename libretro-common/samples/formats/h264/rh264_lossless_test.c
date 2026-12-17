@@ -422,6 +422,79 @@ static size_t finish_pcm_nal(bw_t *w, uint8_t *nal, uint8_t header)
    return 4 + n;
 }
 
+/* Each pair starts with one PCM macroblock. The other field uses P-skip
+ * to predict every sample from that first field's reference slot. */
+static void field_reference_loan_case(int bottom_first)
+{
+   static const uint8_t params[] = {
+      0, 0, 1, 0x67, 0xf4, 0, 0x14, 0xf2, 0xd3, 0x24, /* 16x32 monochrome */
+      0, 0, 1, 0x68, 0xce, 0x38, 0x80
+   };
+   uint8_t rbsp[512] = {0}, packet[1024];
+   bw_t w = {rbsp, sizeof(rbsp), 0};
+   rh264_video *v = rh264_video_open();
+   void *owner = NULL;
+   const uint8_t *held = NULL;
+   int held_stride = 0, pair, ok = v != NULL;
+   for (pair = 0; ok && pair < 2; pair++)
+   {
+      int field, x, y, rc = 0, stride, width, height;
+      const uint8_t *plane;
+      for (field = 0; field < 2; field++)
+      {
+         size_t n = 0;
+         if (!pair && !field)
+         {
+            memcpy(packet, params, sizeof(params));
+            n = sizeof(params);
+         }
+         bw_ue(&w, 0); bw_ue(&w, field ? 0 : 2); bw_ue(&w, 0);
+         bw_fixed(&w, 0, 4); bw_bit(&w, 1); bw_bit(&w, bottom_first ^ field);
+         if (!field)
+         {
+            bw_ue(&w, pair); bw_fixed(&w, 0, 2); /* IDR marking */
+            bw_se(&w, 0); bw_ue(&w, 25);
+            while (w.pos & 7) bw_bit(&w, 0);
+            for (y = 0; y < 16; y++)
+               for (x = 0; x < 16; x++)
+                  bw_fixed(&w, 1 + x + 3*y + 64*pair, 8);
+         }
+         else
+         {
+            bw_fixed(&w, 0, 2); /* default reference count and list */
+            bw_se(&w, 0); bw_ue(&w, 1); /* skip one macroblock */
+         }
+         n += finish_pcm_nal(&w, packet + n, field ? 0x01 : 0x65);
+         rc = rh264_video_decode(v, packet, n);
+         if (rc < 0) break;
+      }
+      if (!rc) rc = rh264_video_drain(v) == 0;
+      plane = rh264_video_plane(v, 0, &stride, &width, &height);
+      ok = rc == 1 && plane && width == 16 && height == 32;
+      for (y = 0; ok && y < height; y++)
+         for (x = 0; x < width; x++)
+            if (plane[y*stride+x] != 1 + x + 3*(y/2) + 64*pair) ok = 0;
+      if (ok && !pair)
+      {
+         owner = rh264_video_retain_planes(v);
+         held = plane;
+         held_stride = stride;
+         ok = owner != NULL;
+      }
+   }
+   rh264_video_close(v);
+   if (ok)
+   {
+      int x, y;
+      for (y = 0; y < 32; y++)
+         for (x = 0; x < 16; x++)
+            if (held[y*held_stride+x] != 1 + x + 3*(y/2)) ok = 0;
+   }
+   rh264_video_release_planes(owner);
+   check(bottom_first ? "bottom field predicts top; retained pair survives close"
+                      : "top field predicts bottom; retained pair survives close", ok);
+}
+
 /* A single PCM macroblock. Its ramp patterns expose swapped component
  * depths, bit packing and precision loss in the borrowed output. */
 /* Two trailing ones in each AC block. At the top-left of each plane
@@ -1024,6 +1097,8 @@ int main(void)
    }
    {
       int format;
+      field_reference_loan_case(0);
+      field_reference_loan_case(1);
       for (format = 1; format <= 3; format++)
       {
          mixed_depth_case(8, 10, format, 25, 0);
