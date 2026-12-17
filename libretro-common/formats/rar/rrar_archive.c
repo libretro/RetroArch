@@ -2281,16 +2281,25 @@ static int rrar_fetch(const rrar_archive_t *a, uint64_t off, uint8_t *dst,
 static int rrar_head(rrar_archive_t *a, size_t pos, size_t n,
       const uint8_t **h)
 {
+   size_t have = 0;
    if (a->data)
    {
       *h = a->data + pos;
       return RRAR_OK;
    }
-   if (pos >= a->head_pos && pos - a->head_pos < a->head_len
-         && n <= a->head_len - (pos - a->head_pos))
+   if (pos >= a->head_pos && pos - a->head_pos < a->head_len)
    {
-      *h = a->head + (pos - a->head_pos);
-      return RRAR_OK;
+      size_t offset = pos - a->head_pos;
+      have = a->head_len - offset;
+      if (n <= have)
+      {
+         *h = a->head + offset;
+         return RRAR_OK;
+      }
+      /* A header may cross the read-ahead boundary, or its size
+       * field may have just told us to read more at the same offset. */
+      if (offset)
+         memmove(a->head, a->head + offset, have);
    }
    if (n > a->head_cap)
    {
@@ -2311,9 +2320,10 @@ static int rrar_head(rrar_archive_t *a, size_t pos, size_t n,
          want = a->len - pos;
       if (want < n)
          want = n;
-      if (rrar_fetch(a, pos, a->head, want) != RRAR_OK)
+      if (rrar_fetch(a, pos + have, a->head + have, want - have) != RRAR_OK)
       {
-         if (want == n || rrar_fetch(a, pos, a->head, n) != RRAR_OK)
+         if (want == n || rrar_fetch(a, pos + have, a->head + have,
+                  n - have) != RRAR_OK)
             return RRAR_ERROR_DATA;
          want = n;
       }

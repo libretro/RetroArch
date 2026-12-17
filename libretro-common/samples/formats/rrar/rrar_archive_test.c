@@ -75,6 +75,7 @@ typedef struct
    const uint8_t *data;
    size_t         len;
    unsigned       calls;
+   size_t         bytes;
 } file_t;
 
 static int64_t read_cb(void *ud, uint64_t off, void *dst, size_t len)
@@ -458,6 +459,7 @@ static int64_t count_reads(void *ud, uint64_t off, void *dst, size_t len)
 {
    file_t *f = (file_t *)ud;
    f->calls++;
+   f->bytes += len;
    return read_cb(ud, off, dst, len);
 }
 
@@ -501,11 +503,13 @@ static void check_header_walk(void)
    file.data = o.d;
    file.len = o.len;
    file.calls = 0;
+   file.bytes = 0;
    CHECK(rrar_archive_open_read(&a, file.len, count_reads, &file) == RRAR_OK,
          "read dense headers");
    if (a)
    {
       CHECK(file.calls < 32, "reuse nearby headers");
+      CHECK(file.bytes <= file.len, "avoid rereading partial headers");
       CHECK(rrar_archive_num_entries(a) == 512, "all headers");
       for (i = 0; i < 512; i++)
       {
