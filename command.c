@@ -6348,6 +6348,274 @@ end:
    return ret;
 }
 
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+static const char *command_session_detect_core(command_t *cmd,
+      const char *const *roms, unsigned count)
+{
+   core_info_list_t *list       = NULL;
+   const core_info_t *supported = NULL;
+   const char **cands           = NULL;
+   const char *match            = NULL;
+   size_t n                     = 0;
+   size_t n_cands               = 0;
+   size_t i, j, k;
+   unsigned r;
+
+   if (core_info_get_list(&list))
+      core_info_list_get_supported_cores(list, roms[0], &supported, &n);
+
+   if (n == 0)
+   {
+      command_reply_error(cmd, "LOAD_SESSION",
+            "no core supports all session content");
+      return NULL;
+   }
+
+   if (!(cands = (const char**)malloc(n * sizeof(*cands))))
+   {
+      command_reply_error(cmd, "LOAD_SESSION", "out of memory");
+      return NULL;
+   }
+   for (i = 0; i < n; i++)
+      if (supported[i].path && *supported[i].path)
+         cands[n_cands++] = supported[i].path;
+
+   for (r = 1; r < count && n_cands > 0; r++)
+   {
+      size_t kept = 0;
+      supported   = NULL;
+      n           = 0;
+      core_info_list_get_supported_cores(list, roms[r], &supported, &n);
+      for (j = 0; j < n_cands; j++)
+         for (k = 0; k < n; k++)
+            if (supported[k].path == cands[j])
+            {
+               cands[kept++] = cands[j];
+               break;
+            }
+      n_cands = kept;
+   }
+
+   if (n_cands == 1)
+      match = cands[0];
+   free((void*)cands);
+
+   if (n_cands == 0)
+   {
+      command_reply_error(cmd, "LOAD_SESSION",
+            "no core supports all session content");
+      return NULL;
+   }
+   if (n_cands > 1)
+   {
+      command_reply_error(cmd, "LOAD_SESSION",
+            "multiple cores support this content; specify one (see LIST_CORES)");
+      return NULL;
+   }
+   return match;
+}
+#endif
+
+/* LOAD_SESSION <core path>|<rom1>|<rom2>[|<rom3>[|<rom4>]][|on|off]
+ *
+ * One console for each content path, all with the one core. As with
+ * LOAD_CONTENT, every path is checked before the load is pushed, so a
+ * refused line leaves the running content alone. */
+bool command_load_session(command_t *cmd, const char *arg)
+{
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+   content_ctx_info_t content_info = {0};
+   const char *roms[CORE_SESSION_MAX + 1];
+   const char *core_arg            = NULL;
+   const char *core_path           = NULL;
+   char *buf                       = NULL;
+#if TARGET_OS_IPHONE
+   char *expanded                  = NULL;
+#endif
+   char *p                         = NULL;
+   char *sep                       = NULL;
+   struct command_reply *r         = NULL;
+   enum msg_hash_enums refusal     = MSG_UNKNOWN;
+   unsigned count                  = 0;
+   unsigned i;
+   bool pause                      = false;
+   bool ret                        = false;
+
+   if (!arg || !*arg || !strchr(arg, '|'))
+   {
+      command_reply_error(cmd, "LOAD_SESSION",
+            "a core path and 2 to %u '|' separated content paths",
+            (unsigned)CORE_SESSION_MAX);
+      return false;
+   }
+
+   if (!(buf = strdup(arg)))
+   {
+      command_reply_error(cmd, "LOAD_SESSION", "out of memory");
+      return false;
+   }
+
+   core_arg = buf;
+   p        = strchr(buf, '|');
+   *p++     = '\0';
+
+   for (;;)
+   {
+      sep = strchr(p, '|');
+      if (sep)
+         *sep = '\0';
+      if (count > CORE_SESSION_MAX)
+      {
+         command_reply_error(cmd, "LOAD_SESSION",
+               "session takes 2 to %u content paths",
+               (unsigned)CORE_SESSION_MAX);
+         goto end;
+      }
+      roms[count++] = p;
+      if (!sep)
+         break;
+      p = sep + 1;
+   }
+
+   /* Peel optional trailing "|on" or "|off" before checking ROM count,
+    * with blanks after it, as LOAD_CONTENT does. */
+   if (count > 0)
+   {
+      const char *last = roms[count - 1];
+      size_t word      = command_path_unblanked(last);
+      bool on          = word == 2 && !memcmp(last, "on", 2);
+      if (on || (word == 3 && !memcmp(last, "off", 3)))
+      {
+         pause = on;
+         count--;
+         /* An MCP client's rom3 or rom4 given as "" */
+         while (count > 2 && !*roms[count - 1])
+            count--;
+      }
+   }
+   /* Blanks ending the line are not the last path's, unless a file is
+    * named so. */
+   if (count > 0)
+   {
+      const char *last = roms[count - 1];
+      size_t word      = command_path_unblanked(last);
+      if (last[word] && !playlist_content_path_is_valid(last))
+         buf[(size_t)(last - buf) + word] = '\0';
+   }
+
+   if (count < 2 || count > CORE_SESSION_MAX)
+   {
+      command_reply_error(cmd, "LOAD_SESSION",
+            "session takes 2 to %u content paths",
+            (unsigned)CORE_SESSION_MAX);
+      goto end;
+   }
+
+   if (strlen(core_arg) >= PATH_MAX_LENGTH)
+   {
+      command_reply_error(cmd, "LOAD_SESSION", "core path is too long");
+      goto end;
+   }
+
+#if TARGET_OS_IPHONE
+   if (!(expanded = (char*)malloc(count * PATH_MAX_LENGTH)))
+   {
+      command_reply_error(cmd, "LOAD_SESSION", "out of memory");
+      goto end;
+   }
+#endif
+   for (i = 0; i < count; i++)
+   {
+      if (!*roms[i])
+      {
+         command_reply_error(cmd, "LOAD_SESSION",
+               "empty content path at slot %u", i + 1);
+         goto end;
+      }
+      if (strlen(roms[i]) >= PATH_MAX_LENGTH)
+      {
+         command_reply_error(cmd, "LOAD_SESSION",
+               "content path is too long");
+         goto end;
+      }
+#if TARGET_OS_IPHONE
+      fill_pathname_expand_special(expanded + i * PATH_MAX_LENGTH,
+            roms[i], PATH_MAX_LENGTH);
+      roms[i] = expanded + i * PATH_MAX_LENGTH;
+#endif
+      if (!playlist_content_path_is_valid(roms[i]))
+      {
+         command_reply_error(cmd, "LOAD_SESSION",
+               "no content at %s", roms[i]);
+         goto end;
+      }
+   }
+
+#ifdef HAVE_CORE_LOAD_CHECK
+   if (task_content_warning_waits(roms[0]))
+   {
+      command_reply_error(cmd, "LOAD_SESSION",
+            "could not load %s", roms[0]);
+      goto end;
+   }
+#endif
+
+   if (!*core_arg || string_is_equal(core_arg, FILE_PATH_DETECT))
+   {
+      if (!(core_path = command_session_detect_core(cmd, roms, count)))
+         goto end;
+   }
+   else
+   {
+      if (!command_core_at(cmd, "LOAD_SESSION", core_arg))
+         goto end;
+      core_path = core_arg;
+   }
+
+   if (!core_session_can_start(roms, count, false, &refusal))
+   {
+      command_reply_error(cmd, "LOAD_SESSION", "%s",
+            msg_hash_to_str(refusal));
+      goto end;
+   }
+
+   if (cmd->structured || pause)
+   {
+      if (!(r = command_reply_new("LOAD_SESSION")))
+      {
+         command_reply_error(cmd, "LOAD_SESSION", "out of memory");
+         goto end;
+      }
+      r->want_core = true;
+      r->pause     = pause;
+   }
+
+   if (!task_push_load_session_with_core(core_path, roms, count,
+            &content_info, r ? command_reply_done : NULL, r))
+   {
+      free(r);
+      command_reply_error(cmd, "LOAD_SESSION",
+            "session load refused or busy");
+      goto end;
+   }
+
+   if (r)
+      command_deferred_take(&r->deferred, cmd);
+   ret = true;
+end:
+#if TARGET_OS_IPHONE
+   free(expanded);
+#endif
+   free(buf);
+   return ret;
+#else
+   (void)arg;
+   command_reply_error(cmd, "LOAD_SESSION",
+         "multi-console sessions are not enabled in this build");
+   return false;
+#endif
+}
+
 /* CLOSE_CONTENT
  *
  * On HAVE_MENU builds this is CMD_EVENT_CLOSE_CONTENT, the same event the

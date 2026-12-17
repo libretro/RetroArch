@@ -707,6 +707,9 @@ the reason:
   up its RAM, so run some before reading it. On the network
   and stdin interfaces `<core>|<content>|on` does the same, and is
   answered there too.
+- `LOAD_SESSION`: once every console is up; one that does not come up is
+  an error. With `paused` on the session is paused then. On the network
+  and stdin interfaces `<core>|<rom1>|<rom2>|on` does the same.
 - `STATE`: once the state is applied or written. `STATE checkpoint`
   keeps one state in memory, not in a slot's file, and `STATE rollback`
   restores it: the retry after a mistake, in one request where
@@ -777,7 +780,7 @@ Every tool carries hints for the client:
   `GET_MEMORY_MAP`);
 - **destructive**: can lose unsaved progress or data, or loads code
   (`QUIT`, `RESET`, `STATE`, `REPLAY`, `WRITE_CORE_MEMORY`, `CORE`,
-  `LOAD_CONTENT`, `CLOSE_CONTENT`, `MENU`).
+  `LOAD_CONTENT`, `LOAD_SESSION`, `CLOSE_CONTENT`, `MENU`).
 
 A tool that is not read-only states `destructiveHint`, true or false,
 since its default is true; a read-only one leaves it out, as it means
