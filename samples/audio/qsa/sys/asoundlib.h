@@ -65,6 +65,9 @@ typedef struct
 } snd_pcm_channel_status_t;
 
 /* the mock's own controls, for the harness */
+const void *qsa_mock_source(void);
+const void *qsa_mock_last(void);
+void qsa_mock_limit_once(size_t limit);
 void qsa_mock_reset(void);
 void qsa_mock_set_max_fragment(int bytes);
 void qsa_mock_set_open_error(int err);

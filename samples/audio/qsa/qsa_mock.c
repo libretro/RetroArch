@@ -10,8 +10,17 @@ static int    g_handles, g_nonblock, g_paused, g_prepares, g_status;
 static int    g_max_fragment = 4096, g_open_error, g_params_error, g_rate;
 static size_t g_capacity, g_queued, g_written;
 
+static const void *g_source;
+static size_t g_limit;
+static unsigned char g_last[2048];
+const void *qsa_mock_source(void) { return g_source; }
+const void *qsa_mock_last(void) { return g_last; }
+void qsa_mock_limit_once(size_t limit) { g_limit = limit; }
+
 void qsa_mock_reset(void)
 {
+   g_limit = 0;
+   g_source = NULL;
    memset(&g_pcm, 0, sizeof(g_pcm));
    g_handles = g_nonblock = g_paused = g_prepares = 0;
    g_status  = SND_PCM_STATUS_RUNNING;
@@ -115,6 +124,12 @@ long snd_pcm_write(snd_pcm_t *pcm, const void *buf, size_t len)
       /* a blocking device would sleep; here it plays what it must */
       qsa_mock_drain(g_queued + len - g_capacity);
    }
+   g_source = buf;
+   if (g_limit && len > g_limit)
+      len = g_limit;
+   g_limit = 0;
+   if (len <= sizeof(g_last))
+      memcpy(g_last, buf, len);
    g_queued  += len;
    g_written += len;
    return (long)len;

@@ -53,6 +53,22 @@ int main(void)
          qsa_mock_device_rate(), new_rate);
    CHECK(drv->buffer_size(h) > 0, "buffer_size is zero");
 
+   /* A short direct write retains the suffix even if the caller
+    * immediately reuses its buffer. The next prefix completes it. */
+   {
+      uint8_t block[2048];
+      memset(block, 17, sizeof(block));
+      qsa_mock_limit_once(512);
+      CHECK(drv->write(h, block, sizeof(block)) == sizeof(block), "block accepted");
+      CHECK(qsa_mock_source() == block, "whole block borrowed by QSA");
+      memset(block, 31, sizeof(block));
+      CHECK(drv->write(h, block, 512) == 512, "next prefix accepted");
+      for (i = 0; i < sizeof(block); i++)
+         block[i] = i < 1536 ? 17 : 31;
+      CHECK(!memcmp(qsa_mock_last(), block, sizeof(block)), "short write suffix and next prefix");
+      qsa_mock_drain((size_t)-1);
+   }
+
    printf("   write_avail is what a write takes, across the staging and the device queue\n");
    {
       /* audio_driver.h: buffer_size() is everything between write()
