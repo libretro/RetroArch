@@ -737,7 +737,7 @@ static void direct_read_case(void)
 static void enqueue_case(void)
 {
    retro_microphone_t mic;
-   float   fin[64];
+   float   fin[64], stereo[128];
    int16_t sin_[128], want[64], got[64], junk[64];
    unsigned bad = 0, at, n, k;
 
@@ -745,12 +745,17 @@ static void enqueue_case(void)
       fin[k] = (float)sin((double)k * 0.7) * 1.3f; /* past full scale too */
    for (k = 0; k < 128; k++)
       sin_[k] = (int16_t)((k & 1) ? -7 * (int)k : 300 * (int)k - 9000);
+   for (k = 0; k < 64; k++)
+   {
+      stereo[2 * k] = fin[k];
+      stereo[2 * k + 1] = -fin[k];
+   }
    memset(junk, 0, sizeof(junk));
    for (at = 0; at < 64; at += 2)
       for (n = 0; n <= 32; n += 3)
       {
          int fill;
-         for (fill = 0; fill < 2; fill++)
+         for (fill = 0; fill < 3; fill++)
          {
             size_t sent;
             memset(&mic, 0, sizeof(mic));
@@ -759,14 +764,14 @@ static void enqueue_case(void)
             /* the head moved round to @at, the ring empty again */
             retro_spsc_write(&mic.outgoing_samples, junk, at);
             retro_spsc_read(&mic.outgoing_samples, junk, at);
-            if (fill == 0)
+            if (fill != 1)
                convert_float_to_s16(want, fin, n);
             else
                for (k = 0; k < n; k++)
                   want[k] = sin_[k << 1];
             sent = microphone_enqueue(&mic, fill == 0 ? (const void*)fin
-                  : (const void*)sin_, n,
-                  fill == 0 ? MIC_FILL_FLOAT : MIC_FILL_LEFT_S16);
+                  : fill == 1 ? (const void*)sin_ : (const void*)stereo, n,
+                  fill == 0 ? MIC_FILL_FLOAT : fill == 1 ? MIC_FILL_LEFT_S16 : MIC_FILL_LEFT_FLOAT);
             if (     sent != n
                   || retro_spsc_read_avail(&mic.outgoing_samples) != n * sizeof(int16_t)
                   || retro_spsc_read(&mic.outgoing_samples, got, n * sizeof(int16_t))

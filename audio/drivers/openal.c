@@ -145,6 +145,8 @@ typedef struct al
    al_buffer_data_static_t static_data;
    uint8_t *static_mem;
    size_t res_ptr;
+   size_t lend_bytes;
+   ALuint lend_buffer;
    ALsizei num_buffers;
    int rate;
    ALenum format;
@@ -736,6 +738,68 @@ static uint8_t *al_static_slice(al_t *al, ALuint buffer)
    return NULL;
 }
 
+static void al_queue_buffer(al_t *al, ALuint buffer, size_t rc)
+{
+   alSourceQueueBuffers(al->source, 1, &buffer);
+   if (al->queued_count < (size_t)al->num_buffers)
+      al->queued_frames[(al->queued_head + al->queued_count++)
+            % (size_t)al->num_buffers] = (uint32_t)(rc / al->frame_size);
+}
+
+static void al_kick(al_t *al)
+{
+   ALint val;
+   alGetSourcei(al->source, AL_SOURCE_STATE, &val);
+   if (val != AL_PLAYING)
+   {
+      if (val == AL_STOPPED)
+         retro_atomic_fetch_add_size(&al->underruns, 1);
+      alSourcePlay(al->source);
+   }
+}
+
+static size_t al_write_begin(void *data, size_t len, void **region)
+{
+   al_t *al = (al_t*)data;
+   size_t n = MIN(len, OPENAL_BUFSIZE);
+   *region = NULL;
+   n -= n % al->frame_size;
+   if (!n || !al->static_data || al->lend_bytes || al->is_paused)
+      return 0;
+   if (!al->res_ptr)
+      al_unqueue_buffers(al);
+   if (!al->res_ptr)
+      return 0;
+   al->lend_buffer = al->res_buf[al->res_ptr - 1];
+   *region = al_static_slice(al, al->lend_buffer);
+   if (!*region)
+      return 0;
+   al->res_ptr--;
+   al->lend_bytes = n;
+   return n;
+}
+
+static ssize_t al_write_end(void *data, size_t len)
+{
+   al_t *al = (al_t*)data;
+   ALuint buffer = al->lend_buffer;
+   if (!al->lend_bytes)
+      return 0;
+   len = MIN(len, al->lend_bytes);
+   len -= len % al->frame_size;
+   al->lend_bytes = 0;
+   if (!len)
+      al->res_buf[al->res_ptr++] = buffer;
+   else
+   {
+      al->static_data(buffer, al->format, al_static_slice(al, buffer),
+            (ALsizei)len, al->rate);
+      al_queue_buffer(al, buffer, len);
+      al_kick(al);
+   }
+   return (ssize_t)len;
+}
+
 static ssize_t al_write(void *data, const void *s, size_t len)
 {
    al_t           *al = (al_t*)data;
@@ -760,10 +824,7 @@ static ssize_t al_write(void *data, const void *s, size_t len)
       }
       else
          alBufferData(buffer, al->format, buf, (ALsizei)rc, al->rate);
-      alSourceQueueBuffers(al->source, 1, &buffer);
-      if (al->queued_count < (size_t)al->num_buffers)
-         al->queued_frames[(al->queued_head + al->queued_count++)
-               % (size_t)al->num_buffers] = (uint32_t)(rc / al->frame_size);
+      al_queue_buffer(al, buffer, rc);
 
       _len           += rc;
       buf            += rc;
@@ -777,16 +838,7 @@ static ssize_t al_write(void *data, const void *s, size_t len)
     * instead of partway through it.  Skipped entirely when nothing was
     * queued, which is what the per-chunk form did too. */
    if (_len)
-   {
-      ALint val;
-      alGetSourcei(al->source, AL_SOURCE_STATE, &val);
-      if (val != AL_PLAYING)
-      {
-         if (val == AL_STOPPED)
-            retro_atomic_fetch_add_size(&al->underruns, 1);
-         alSourcePlay(al->source);
-      }
-   }
+      al_kick(al);
 
    return _len;
 }
@@ -991,5 +1043,8 @@ audio_driver_t audio_openal = {
    al_underruns,
    al_layout,
    NULL, /* frames_consumed_fallback */
-   al_device_clock_ppm
+   al_device_clock_ppm,
+   NULL, /* thread_grant */
+   al_write_begin,
+   al_write_end
 };

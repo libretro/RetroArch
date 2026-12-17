@@ -520,17 +520,6 @@ typedef struct microphone_driver_state
    size_t input_frames_length;
 
    /**
-    * The buffer that receives samples that have been
-    * converted to floating-point format, if necessary.
-    */
-   float *converted_input_frames;
-
-   /**
-    * The length of \c converted_input_frames in bytes.
-    */
-   size_t converted_input_frames_length;
-
-   /**
     * The buffer that stores microphone samples
     * after they've been converted to floating-point format
     * and up-channeled to dual-mono.
@@ -566,19 +555,6 @@ typedef struct microphone_driver_state
     * The length of \c resampled_frames in bytes.
     */
    size_t resampled_frames_length;
-
-
-   /**
-    * The buffer that stores microphone samples
-    * after they've been resampled
-    * and converted to mono.
-    */
-   float *resampled_mono_frames;
-
-   /**
-    * The length of \c resampled_mono_frames in bytes.
-    */
-   size_t resampled_mono_frames_length;
 
    /**
     * The current microphone driver.

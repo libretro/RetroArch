@@ -2939,19 +2939,24 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
 
       while (at < frames)
       {
+         const float *pcm = w->ac3_in;
          size_t take = 1536 - w->ac3_in_frames;
          if (take > frames - at)
             take = frames - at;
 
-         memcpy((uint8_t*)w->ac3_in
-                  + (size_t)w->ac3_in_frames * w->ac3_frame_size,
-               src + at * w->ac3_frame_size, take * w->ac3_frame_size);
+         /* A complete block is borrowed only for this synchronous encode. */
+         if (take == 1536 && !((uintptr_t)(src + at * w->ac3_frame_size) % sizeof(float)))
+            pcm = (const float*)(src + at * w->ac3_frame_size);
+         else
+            memcpy((uint8_t*)w->ac3_in
+                     + (size_t)w->ac3_in_frames * w->ac3_frame_size,
+                  src + at * w->ac3_frame_size, take * w->ac3_frame_size);
          w->ac3_in_frames += (unsigned)take;
          at               += take;
 
          if (w->ac3_in_frames == 1536)
          {
-            size_t  n = rac3_encode_frame(w->ac3, w->ac3_in,
+            size_t  n = rac3_encode_frame(w->ac3, pcm,
                   w->ac3_frame, sizeof(w->ac3_frame));
             size_t  b = n ? iec61937_wrap_ac3(w->ac3_frame, n, 0,
                   w->ac3_burst, sizeof(w->ac3_burst)) : 0;

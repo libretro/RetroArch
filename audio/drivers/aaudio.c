@@ -866,6 +866,7 @@ static ssize_t aaudio_write_ac3(aaudio_t *aa, const void *s, size_t len)
 
    while (done < frames)
    {
+      const float *pcm = aa->ac3_in;
       size_t take = AAUDIO_AC3_FRAMES - aa->ac3_in_frames;
       if (take > frames - done)
          take = frames - done;
@@ -876,14 +877,18 @@ static ssize_t aaudio_write_ac3(aaudio_t *aa, const void *s, size_t len)
                || !aaudio_wait_room(aa, IEC61937_AC3_BURST_BYTES))
             break;
       }
-      memcpy((uint8_t*)aa->ac3_in
-            + (size_t)aa->ac3_in_frames * aa->ac3_frame_bytes,
-            src + done * aa->ac3_frame_bytes, take * aa->ac3_frame_bytes);
+      /* A complete block is borrowed only for this synchronous encode. */
+      if (take == AAUDIO_AC3_FRAMES && !((uintptr_t)(src + done * aa->ac3_frame_bytes) % sizeof(float)))
+         pcm = (const float*)(src + done * aa->ac3_frame_bytes);
+      else
+         memcpy((uint8_t*)aa->ac3_in
+               + (size_t)aa->ac3_in_frames * aa->ac3_frame_bytes,
+               src + done * aa->ac3_frame_bytes, take * aa->ac3_frame_bytes);
       aa->ac3_in_frames += (unsigned)take;
       done              += take;
       if (aa->ac3_in_frames == AAUDIO_AC3_FRAMES)
       {
-         size_t n = rac3_encode_frame(aa->ac3, aa->ac3_in, aa->ac3_frame,
+         size_t n = rac3_encode_frame(aa->ac3, pcm, aa->ac3_frame,
                sizeof(aa->ac3_frame));
          size_t b = n ? iec61937_wrap_ac3(aa->ac3_frame, n, 0,
                aa->ac3_burst, sizeof(aa->ac3_burst)) : 0;

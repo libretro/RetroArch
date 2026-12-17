@@ -112,6 +112,13 @@ int main(void)
    alSourcei(al->source, AL_DIRECT_CHANNELS_SOFT, AL_TRUE);
 
    /* Static: the writes, through write(), blocking on the device */
+   {
+      void *span = NULL;
+      size_t free_count = al->res_ptr;
+      CHECK(al_write_begin(al, WRITE, &span) && span, "reserve static slice");
+      CHECK(al_write_end(al, 0) == 0 && al->res_ptr == free_count,
+            "cancel returns the static slice");
+   }
    allocs = 0;
    for (w = 0; w < WRITES; w++)
    {
@@ -119,7 +126,28 @@ int main(void)
       for (i = 0; i < WRITE / sizeof(float); i++)
          buf[i] = seq_value(seq++);
       counting = 1;
-      CHECK(al_write(al, buf, WRITE) == WRITE, "write %u taken whole", w);
+      if (w & 1)
+      {
+         size_t pos = 0;
+         while (pos < WRITE)
+         {
+            void *span;
+            size_t n;
+            if (!al_wait_free(al, 1))
+               break;
+            n = al_write_begin(al, OPENAL_BUFSIZE, &span);
+            if (!n)
+               break;
+            n = MIN(n, WRITE - pos);
+            memcpy(span, (uint8_t*)buf + pos, n);
+            if (al_write_end(al, n) != (ssize_t)n)
+               break;
+            pos += n;
+         }
+         CHECK(pos == WRITE, "lent write %u taken whole", w);
+      }
+      else
+         CHECK(al_write(al, buf, WRITE) == WRITE, "write %u taken whole", w);
       counting = 0;
    }
    static_allocs = allocs;
