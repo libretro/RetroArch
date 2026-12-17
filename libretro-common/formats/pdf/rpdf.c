@@ -544,7 +544,7 @@ rpdf_t *rpdf_open(const char *path)
    RFILE *f = filestream_open(path,RETRO_VFS_FILE_ACCESS_READ,0);
    int64_t size = f ? filestream_get_size(f) : 0;
    const char *s;
-   const char *trailer, *field;
+   const char *trailer = NULL, *field;
    const char *catalog = NULL;
    unsigned offset, root, revision, visited[255];
    unsigned char *seen = NULL;
