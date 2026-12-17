@@ -46,14 +46,14 @@ static int write_document(const char *path)
       "<< /Length 1 >>\nstream\nB\nendstream",
       "[7 0 R 5 0 R]",
       "[0 0 64 32]",
-      "[3 0 R 4 0 R]"
+      "[4 0 R 3 0 R]"
    };
    const char content[] =
       "T /F1 10 Tf 2 12 Td% ignored: Q\n<4 1>% ignored: ET\rTj ET\n"
       "q BT 3 Tr 0 24 Td (hidden) Tj ET Q q 0 0 0 1 k BT /F1 20 Tf 22 12 Td <4 1> Tj ET Q\n"
       "BT 42 19 Td 3 Ts 10 TL (\\101) ' ET% trailing comment";
    enum { object_count = sizeof(objects) / sizeof(objects[0]) };
-   long offsets[object_count], xref;
+   long offsets[object_count], xref, revised_kids, revised_xref;
    unsigned i;
    int ok;
    FILE *f = fopen(path, "wb");
@@ -77,6 +77,14 @@ static int write_document(const char *path)
       fprintf(f, "%010ld 00000 n \n", offsets[i]);
    fprintf(f, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%ld\n%%%%EOF\n",
          object_count + 1, xref);
+   /* An incremental save moves the drawn page ahead of the blank page.
+    * Only Kids changes; all page and stream objects come from the base. */
+   revised_kids = ftell(f);
+   fputs("10 0 obj\n[3 0 R 4 0 R]\nendobj\n", f);
+   revised_xref = ftell(f);
+   fprintf(f, "xref\n10 1\n%010ld 00000 n \n", revised_kids);
+   fprintf(f, "trailer\n<< /Size %d /Root 1 0 R /Prev %ld >>\n"
+         "startxref\n%ld\n%%%%EOF\n", object_count + 1, xref, revised_xref);
    ok = !ferror(f);
    return fclose(f) == 0 && ok;
 }
