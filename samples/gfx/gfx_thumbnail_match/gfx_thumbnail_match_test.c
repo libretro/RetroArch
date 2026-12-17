@@ -346,12 +346,20 @@ static void test_fold(void)
       gtm_identity(&parsed, full, full + sizeof(full) - 7, true);
       gtm_identity(&parsed, first, first + 5, true);
       gtm_join_identity(&parsed);
-      if (parsed.ident_len != sizeof(full) - 1
+      if (parsed.tag_len != sizeof(full) || parsed.ident_len != sizeof(full) - 1
             || memcmp(gtm_identity_key(&parsed), "alpha\001", 6)
             || memcmp(gtm_identity_key(&parsed) + 6, full, sizeof(full) - 7)
             || gtm_identity_key(&parsed)[sizeof(full) - 1])
       {
          printf("[FAIL] reorder full identity buffer\n");
+         failures++;
+      }
+      gtm_parse_stem(&parsed, full, sizeof(full));
+      if (parsed.key_len != sizeof(parsed.key) - 1
+            || parsed.loose_len != sizeof(parsed.loose) - 1
+            || parsed.tlen != parsed.key_len || parsed.ltlen != parsed.loose_len)
+      {
+         printf("[FAIL] truncated title lengths\n");
          failures++;
       }
    }

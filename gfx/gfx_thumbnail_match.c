@@ -375,20 +375,20 @@ static const char *gtm_title_end(const char *s, const char *e)
 }
 
 static size_t gtm_fold_name(struct gtm_out *o, const char *s,
-      const char *tags, const char *e, size_t *tlen)
+      const char *tags, const char *e)
 {
+   size_t tlen;
    gtm_fold_title(o, s, tags, false);
-   *tlen = o->len;
+   tlen = o->len;
    if (tags != e)
       gtm_fold_segment(o, tags, e, false, false);
-   return o->len;
+   return tlen;
 }
 
 size_t gfx_thumbnail_match_fold(const char *in, char *out, size_t len)
 {
    struct gtm_out o;
    const char *end;
-   size_t tlen;
    if (!out || !len)
       return 0;
    out[0] = '\0';
@@ -398,7 +398,8 @@ size_t gfx_thumbnail_match_fold(const char *in, char *out, size_t len)
    o.len  = 0;
    o.size = len;
    end = in + strlen(in);
-   return gtm_fold_name(&o, in, gtm_title_end(in, end), end, &tlen);
+   gtm_fold_name(&o, in, gtm_title_end(in, end), end);
+   return o.len;
 }
 
 #define GTM_NAME_MAX   1024
@@ -468,12 +469,14 @@ struct gtm_tag
 
 struct gtm_parse
 {
-   size_t key_len;
-   size_t loose_len;
-   size_t ident_len;
-   size_t tlen;
-   size_t ltlen;
+   /* Keep size_t alignment for the lens array following query parses. */
    size_t tag_len;
+   /* Folded lengths are bounded by the fixed buffers below. */
+   uint16_t key_len;
+   uint16_t loose_len;
+   uint16_t ident_len;
+   uint16_t tlen;
+   uint16_t ltlen;
    struct gtm_tag tags[GTM_MAX_TAGS];
    uint32_t region;
    unsigned rev;
@@ -1135,13 +1138,14 @@ static void gtm_parse_stem(struct gtm_parse *p, const char *s, size_t len)
    o.len         = 0;
    o.size        = sizeof(p->key);
    p->key[0]     = '\0';
-   p->key_len    = gtm_fold_name(&o, s, tags, e, &p->tlen);
+   p->tlen       = (uint16_t)gtm_fold_name(&o, s, tags, e);
+   p->key_len    = (uint16_t)o.len;
    o.s           = p->loose;
    o.len         = 0;
    o.size        = sizeof(p->loose);
    p->loose[0]   = '\0';
    gtm_fold_title(&o, s, tags, true);
-   p->ltlen = o.len;
+   p->ltlen = (uint16_t)o.len;
    if (tags != e)
    {
       /* Both folds use the same tag rules. Rebuild only if the first
@@ -1152,7 +1156,7 @@ static void gtm_parse_stem(struct gtm_parse *p, const char *s, size_t len)
       else
          gtm_put(&o, p->key + p->tlen, p->key_len - p->tlen);
    }
-   p->loose_len = o.len;
+   p->loose_len = (uint16_t)o.len;
    gtm_parse_tags(p, tags, e);
    gtm_join_identity(p);
 }
@@ -1329,8 +1333,8 @@ static void gtm_record_metadata(struct gtm_rec *r, const struct gtm_parse *p,
 {
    r->region    = p->region;
    r->stem_len  = (uint16_t)stem_len;
-   r->tlen      = (uint16_t)p->tlen;
-   r->ltlen     = (uint16_t)p->ltlen;
+   r->tlen      = p->tlen;
+   r->ltlen     = p->ltlen;
    r->rev       = (uint16_t)p->rev;
    r->disc      = (uint8_t)p->disc;
    r->ext_types = (uint8_t)(ext | (types << 4));
