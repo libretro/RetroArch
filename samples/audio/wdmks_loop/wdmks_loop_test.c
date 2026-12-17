@@ -1943,11 +1943,16 @@ static void run_buffered_capture_error(void)
    packet_result = ERROR_OPERATION_ABORTED;
    check(wdmks_mic_wait_readable(&d, &m, sizeof(output)) == sizeof(input),
          "wait reports buffered capture after a packet error");
+   completed_packet = &m.packets[0].overlapped;
+   completion_polls = 0;
+   check(!wdmks_mic_alive(&d, &m) && !wdmks_mic_start(&d, &m) && m.packets[0].pending,
+         "failed microphone retains the outstanding packet for teardown");
    check(wdmks_mic_read(&d, &m, output, sizeof(output)) == sizeof(input)
          && !memcmp(input, output, sizeof(input)),
          "oversized read returns the captured samples in order");
    check(wdmks_mic_read(&d, &m, output, sizeof(output)) == -1,
          "next read reports the error once buffered capture is exhausted");
+   check(!completion_polls, "later reads skip polling the failed capture packet");
    fifo_write(m.fifo, output, sizeof(output));
    completion_polls = 0;
    completed_packet = &m.packets[0].overlapped;

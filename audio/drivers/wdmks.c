@@ -4273,6 +4273,7 @@ typedef struct
    bool             rt_have_last;
    bool             rt_pos_wide;
    bool             rt_barrier;
+   retro_atomic_int_t packet_failed;
    bool             retry_capture_packet; /* consumed packet still needs resubmission */
    bool             prepared; /* pin has reached PAUSE at least once */
    bool             running;
@@ -4456,6 +4457,8 @@ static bool wdmks_mic_packets_drain(wdmks_mic_t *m)
 {
    unsigned i;
 
+   if (retro_atomic_load_acquire_int(&m->packet_failed))
+      return false;
    if (m->retry_capture_packet && !wdmks_mic_requeue(m))
       return false;
 
@@ -4472,6 +4475,8 @@ static bool wdmks_mic_packets_drain(wdmks_mic_t *m)
       {
          if (GetLastError() == ERROR_IO_INCOMPLETE)
             return true;
+         /* Leave the packet pending for cancellation and reclaim at close. */
+         retro_atomic_store_release_int(&m->packet_failed, 1);
          return false;
       }
       bytes = p->header.DataUsed;
@@ -4696,7 +4701,7 @@ static bool wdmks_mic_start(void *driver_context, void *mic_context)
    unsigned     i;
 
    (void)driver_context;
-   if (!m)
+   if (!m || retro_atomic_load_acquire_int(&m->packet_failed))
       return false;
    if (m->running)
       return true;
@@ -4744,7 +4749,7 @@ static bool wdmks_mic_alive(const void *driver_context, const void *mic_context)
 {
    const wdmks_mic_t *m = (const wdmks_mic_t*)mic_context;
    (void)driver_context;
-   return m && m->running;
+   return m && m->running && !retro_atomic_load_acquire_int(&m->packet_failed);
 }
 
 static bool wdmks_mic_use_float(const void *driver_context,
@@ -4853,6 +4858,7 @@ static void *wdmks_mic_open(void *driver_context, const char *device,
       wdmks_devices_free(devices, count);
       return NULL;
    }
+   retro_atomic_int_init(&m->packet_failed, 0);
    m->stream.handle = INVALID_HANDLE_VALUE;
    m->filter        = INVALID_HANDLE_VALUE;
 
