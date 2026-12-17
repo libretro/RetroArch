@@ -40,7 +40,7 @@
  * rrar_archive parses it in place, as the zip, 7z and zstd backends
  * do. Without one (no mapping on the platform, a network share, an
  * archive over a 32-bit host's ceiling) it reads the open stream through
- * file_archive_read_at() with bounded read-ahead during the header walk. */
+ * rar_read_at() with bounded read-ahead during the header walk. */
 struct rar_context_t
 {
    rrar_archive_t *archive;
@@ -48,6 +48,7 @@ struct rar_context_t
    /* The last extracted member, owned here so the handle handed to the
     * caller stays valid until the next call. */
    uint8_t        *output;
+   uint64_t        stream_pos;
    uint32_t        parse_index;
    uint32_t        decompress_index;
    bool            to_sink;   /* the member goes to the file as it comes */
@@ -69,6 +70,16 @@ static int rar_crc_write(void *ud, const uint8_t *data, size_t len)
    return 0;
 }
 
+/* The backend owns the cursor of a freshly opened stream. Its first
+ * read and contiguous header reads need no seek. On an error the
+ * cursor is unknown, so the next request must reposition it. */
+static int64_t rar_read_at(void *ud, uint64_t off, void *dst, size_t len)
+{
+   struct rar_context_t *ctx = (struct rar_context_t*)ud;
+   return file_archive_read_at_cursor(ctx->state->archive_file, off, dst,
+         len, &ctx->stream_pos);
+}
+
 static int rar_open_archive(struct rar_context_t *ctx,
       file_archive_transfer_t *state)
 {
@@ -79,7 +90,7 @@ static int rar_open_archive(struct rar_context_t *ctx,
 #endif
    return rrar_archive_open_read(&ctx->archive,
          (uint64_t)state->archive_size,
-         file_archive_read_at, state->archive_file) == RRAR_OK;
+         rar_read_at, ctx) == RRAR_OK;
 }
 
 static void rar_parse_file_free(void *context)

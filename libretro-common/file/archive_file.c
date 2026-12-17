@@ -220,14 +220,22 @@ static int file_archive_parse_file_init(file_archive_transfer_t *state,
 
 int64_t file_archive_read_at(void *ud, uint64_t off, void *dst, size_t len)
 {
-   RFILE   *f    = (RFILE*)ud;
+   return file_archive_read_at_cursor((RFILE*)ud, off, dst, len, NULL);
+}
+
+int64_t file_archive_read_at_cursor(RFILE *f, uint64_t off, void *dst,
+      size_t len, uint64_t *cursor)
+{
    uint8_t *out  = (uint8_t*)dst;
    size_t   done = 0;
+   bool seek     = !cursor || *cursor != off;
 
+   if (cursor)
+      *cursor = (uint64_t)-1;
    if (     !f
          || (int64_t)off < 0
-         || filestream_seek(f, (int64_t)off,
-               RETRO_VFS_SEEK_POSITION_START) < 0)
+         || (seek && filestream_seek(f, (int64_t)off,
+               RETRO_VFS_SEEK_POSITION_START) < 0))
       return -1;
 
    while (done < len)
@@ -240,6 +248,8 @@ int64_t file_archive_read_at(void *ud, uint64_t off, void *dst, size_t len)
       done += (size_t)r;
    }
 
+   if (cursor && done == len)
+      *cursor = off + done;
    return (int64_t)done;
 }
 

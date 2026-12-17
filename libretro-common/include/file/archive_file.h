@@ -259,6 +259,12 @@ struct string_list* file_archive_get_file_list(const char *path, const char *val
  */
 int64_t file_archive_read_at(void *ud, uint64_t off, void *dst, size_t len);
 
+/* As above, but skip a seek when the caller owns the stream position.
+ * Initialize the cursor to zero for a fresh stream or UINT64_MAX when
+ * unknown. A short or failed read invalidates it. */
+int64_t file_archive_read_at_cursor(struct RFILE *file, uint64_t off,
+      void *dst, size_t len, uint64_t *cursor);
+
 /**
  * file_archive_perform_mode_start:
  *
