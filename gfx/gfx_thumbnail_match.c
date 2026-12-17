@@ -2200,17 +2200,23 @@ bool gfx_thumbnail_match_single(const char *name, const char * const *queries,
    if (ext < 0 || !stem_len || stem_len >= GTM_NAME_MAX)
       return false;
 
-   /* The playlist supplies a label and optionally a filename. An exact
-    * first choice wins regardless of region, without building either parse. */
-   if (num_queries <= 2 && queries[0])
+   /* With one candidate the label and fallback filename can only select
+    * the same record. Either exact match suffices regardless of region. */
+   if (num_queries <= 2)
    {
-      const char *first = queries[0];
-      size_t i;
-      for (i = 0; i < stem_len; i++)
-         if (gtm_scrub_char(first[i]) != name[i])
-            break;
-      if (i == stem_len && !first[i])
-         return true;
+      size_t j;
+      for (j = 0; j < num_queries; j++)
+      {
+         const char *query = queries[j];
+         size_t i;
+         if (!query)
+            continue;
+         for (i = 0; i < stem_len; i++)
+            if (gtm_scrub_char(query[i]) != name[i])
+               break;
+         if (i == stem_len && !query[i])
+            return true;
+      }
    }
    if (!gtm_query_grow(&q, num_queries, true))
       return false;

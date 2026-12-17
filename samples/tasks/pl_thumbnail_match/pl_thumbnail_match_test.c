@@ -3804,7 +3804,15 @@ static void lane_query_growth(void)
    oom_size = sizeof(struct gtm_parse) + 2 * bytes;
    CHECK(gfx_thumbnail_match_single("A_B.png", names, 2, true)
          && !oom_hits, "exact scrubbed label skips parse allocation");
+   names[0] = "Other (Japan)";
+   names[1] = "A&B (USA)";
+   CHECK(gfx_thumbnail_match_single("A_B (USA).png", names, 2, false)
+         && !oom_hits, "exact fallback skips allocation across regions");
+   names[0] = NULL;
+   CHECK(gfx_thumbnail_match_single("A_B (USA).png", names, 2, true)
+         && !oom_hits, "absent label permits exact fallback");
    names[0] = "One";
+   names[1] = "Two";
    oom_size = sizeof(struct gtm_parse) + 3 * bytes;
    CHECK(!gfx_thumbnail_match_single("Two.png", names, 3, true)
          && oom_hits == 1, "candidate and queries share one allocation");
