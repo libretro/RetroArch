@@ -73,6 +73,35 @@ static const char *rpdf_field(const char *s, const char *key)
    return hit && hit < end ? rpdf_space(hit+strlen(key)) : NULL;
 }
 
+static int rpdf_stream_length(const rpdf_t *p, const char *dict, unsigned *length)
+{
+   const char *value = rpdf_field(dict, "/Length");
+   const char *next;
+   unsigned number;
+   if (!value || !rpdf_number(&value, &number))
+      return 0;
+   next = rpdf_space(value);
+   if (*next != '/' && *next != '>')
+   {
+      unsigned generation;
+      const char *target;
+      if (!rpdf_number(&next, &generation) || generation != 0)
+         return 0;
+      next = rpdf_space(next);
+      if (*next != 'R')
+         return 0;
+      next = rpdf_space(next + 1);
+      if (*next != '/' && *next != '>')
+         return 0;
+      target = rpdf_object(p, number);
+      if (!target || !rpdf_number(&target, &number) ||
+          strncmp(rpdf_space(target), "endobj", 6))
+         return 0;
+   }
+   *length = number;
+   return 1;
+}
+
 static int rpdf_walk(rpdf_t *p, unsigned id, unsigned depth,
       unsigned char *seen, const char *inherited_box)
 {
@@ -227,8 +256,7 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
    s = rpdf_field(obj,"/Contents");
    if (!s || !rpdf_reference(&s,&id)) return NULL;
    obj = rpdf_object(p,id);
-   s = rpdf_field(obj,"/Length");
-   if (!s || !rpdf_number(&s,&length) ||
+   if (!rpdf_stream_length(p, obj, &length) ||
        !(s = strstr(obj,"stream"))) return NULL;
    s += 6;
    if (*s == '\r') s++;
