@@ -2009,22 +2009,19 @@ static RVP8_NOINLINE void rvp8_reset(rvp8_dec *s)
 /* Parse the frame + picture headers, size all buffers, initialize the
  * token partitions and probability tables. Returns 0 on success; on
  * failure the state needs no cleanup. */
-static int rvp8_begin_x(const uint8_t *data, size_t len, rvp8_dec *s,
-      int win_rows);
-
 int rvp8_begin(const uint8_t *data, size_t len, rvp8_dec *s)
 {
-   return rvp8_begin_x(data, len, s, 0);
+   return rvp8_begin_prefix(data, len, len, s, 0);
 }
 
 int rvp8_begin_window(const uint8_t *data, size_t len, rvp8_dec *s,
       int win_rows)
 {
-   return rvp8_begin_x(data, len, s, win_rows > 0 ? win_rows : 1);
+   return rvp8_begin_prefix(data, len, len, s, win_rows > 0 ? win_rows : 1);
 }
 
-static int rvp8_begin_x(const uint8_t *data, size_t len, rvp8_dec *s,
-      int win_rows)
+int rvp8_begin_prefix(const uint8_t *data, size_t len, size_t resident,
+      rvp8_dec *s, int win_rows)
 {
    uint32_t ft;
    int kf, w, h, mbw, mbh, i;
@@ -2044,6 +2041,12 @@ static int rvp8_begin_x(const uint8_t *data, size_t len, rvp8_dec *s,
    rvp8_reset(s);
 
    if (len < 3) return -1;
+   if (resident < len)
+   {
+      if (resident < 10) return 1;
+      if (data[0] & 1) return -1;
+      s->frontier = data + resident;
+   }
    ft = (uint32_t)data[0] | ((uint32_t)data[1]<<8) | ((uint32_t)data[2]<<16);
    kf = !(ft & 1);
    /* Version (RFC 6386 s9.1) selects the reconstruction filters:
@@ -2081,7 +2084,9 @@ static int rvp8_begin_x(const uint8_t *data, size_t len, rvp8_dec *s,
    }
    mbw = (w+15) >> 4; mbh = (h+15) >> 4;
    if ((size_t)(p0 - data) + p0s > len) return -1;
-   vp8b_init(&br, p0, (size_t)(data + len - p0));
+   if (s->frontier && (size_t)(s->frontier - p0) < p0s)
+      return 1;
+   vp8b_init(&br, p0, (size_t)((s->frontier ? s->frontier : data + len) - p0));
 
    if (kf)
       { vp8b_bit(&br); vp8b_bit(&br); } /* color_space, clamping */
@@ -2250,6 +2255,9 @@ static int rvp8_begin_x(const uint8_t *data, size_t len, rvp8_dec *s,
       /* The (num_parts - 1) 3-byte size entries must fit before the data. */
       if (tp_base < data || tp_base > end) goto pfail_tp;
       hdr_bytes = (size_t)(num_parts - 1) * 3;
+      if (s->frontier && ((size_t)(s->frontier - tp_base) < hdr_bytes
+               || br.buf == s->frontier))
+         return 1;
       if ((size_t)(end - tp_base) < hdr_bytes) goto pfail_tp;
       tp_data = tp_base + hdr_bytes;
 
@@ -2277,7 +2285,15 @@ static int rvp8_begin_x(const uint8_t *data, size_t len, rvp8_dec *s,
 
       for (np = 0; np < num_parts; np++)
       {
-         vp8b_init(&tbr[np], tp_data, part_sizes[np]);
+         /* Later partitions may not even have their first byte yet.
+          * Defer the initial fill until the first row that uses one. */
+         if (s->frontier && tp_data + part_sizes[np] > s->frontier)
+         {
+            vp8b_init(&tbr[np], tp_data, 0);
+            tbr[np].end = tp_data + part_sizes[np];
+         }
+         else
+            vp8b_init(&tbr[np], tp_data, part_sizes[np]);
          tp_data += part_sizes[np];
       }
    }
@@ -2318,8 +2334,9 @@ tp_ok:
    s->seg_enabled = seg_enabled; s->seg_abs = seg_abs;
    for (i = 0; i < 3; i++)
       s->seg_prob[i] = seg_prob[i];
+   br.end = data + len;
    s->br = br;
-   for (i = 0; i < 8; i++)
+   for (i = 0; i < num_parts; i++)
       s->tbr[i] = tbr[i];
    s->my = 0;
 
@@ -3288,6 +3305,22 @@ static void rvp8_inter_predict_split(rvp8_dec *s, int r, int mx, int my,
    }
 }
 
+void rvp8_extend(rvp8_dec *s, const uint8_t *end)
+{
+   if (s->frontier && end > s->frontier)
+      s->frontier = end < s->br.end ? end : NULL;
+}
+
+/* At most 25 blocks of 16 coefficients. Even charging 22 boolean
+ * decisions per coefficient at seven normalization bits each, 8 KiB
+ * covers a macroblock including the reader's eight-byte lookahead.
+ * Key-frame modes need fewer than 200 decisions. A complete partition
+ * retains the usual end padding. */
+static INLINE int rvp8_short(const rvp8_bool *b, const uint8_t *end, int bytes)
+{
+   return b->end > end && (b->buf >= end || end - b->buf < bytes);
+}
+
 int rvp8_rows(rvp8_dec *s, int nrows)
 {
    const int w = s->w, h = s->h, mbw = s->mbw, mbh = s->mbh;
@@ -3325,13 +3358,23 @@ int rvp8_rows(rvp8_dec *s, int nrows)
        * its row in the window; my itself stays the frame's, for every
        * edge test, map and motion vector */
       ry = my - s->win_my;
-      /* Reset left context at start of each row */
-      memset(left_nz_y, 0, sizeof(left_nz_y));
-      memset(left_nz_u, 0, sizeof(left_nz_u));
-      memset(left_nz_v, 0, sizeof(left_nz_v));
-      memset(left_bmodes, 0, sizeof(left_bmodes));
-      left_nz_dc = 0;
-      for (mx = 0; mx < mbw; mx++)
+      if (s->mx)
+      {
+         memcpy(left_nz_y, s->left_y, sizeof(left_nz_y));
+         memcpy(left_nz_u, s->left_u, sizeof(left_nz_u));
+         memcpy(left_nz_v, s->left_v, sizeof(left_nz_v));
+         memcpy(left_bmodes, s->left_modes, sizeof(left_bmodes));
+         left_nz_dc = s->left_dc;
+      }
+      else
+      {
+         memset(left_nz_y, 0, sizeof(left_nz_y));
+         memset(left_nz_u, 0, sizeof(left_nz_u));
+         memset(left_nz_v, 0, sizeof(left_nz_v));
+         memset(left_bmodes, 0, sizeof(left_bmodes));
+         left_nz_dc = 0;
+      }
+      for (mx = s->mx; mx < mbw; mx++)
       {
          int ym, uvm, is_skip = 0, seg_id = 0, mb_has_coeffs = 0, has_y2 = 0;
          uint8_t ay[16], ly[16], au[8], lu[8], av[8], lv[8];
@@ -3340,6 +3383,24 @@ int rvp8_rows(rvp8_dec *s, int nrows)
          uint8_t bmodes[16]; /* B_PRED sub-block modes */
          int bx, by;
          int mb_qp;
+
+         /* Hold the last macroblock until the declared payload is
+          * resident, even if the remaining tokens are all skipped. */
+         if (s->frontier && ((my == mbh - 1 && mx == mbw - 1)
+                  || rvp8_short(tp, s->frontier, 8192)
+                  || rvp8_short(&s->br, s->frontier, 256)))
+         {
+            s->my = my;
+            s->mx = mx;
+            memcpy(s->left_y, left_nz_y, sizeof(left_nz_y));
+            memcpy(s->left_u, left_nz_u, sizeof(left_nz_u));
+            memcpy(s->left_v, left_nz_v, sizeof(left_nz_v));
+            memcpy(s->left_modes, left_bmodes, sizeof(left_bmodes));
+            s->left_dc = left_nz_dc;
+            return RVP8_WAIT;
+         }
+         if (!mx && tp->count == -8 && tp->buf < tp->end)
+            vp8b_fill(tp);
 
          /* Read segment ID if segmentation is enabled */
          if (seg_enabled)
@@ -3733,8 +3794,8 @@ int rvp8_rows(rvp8_dec *s, int nrows)
             bpred_buf[my * mbw + mx] = (uint8_t)(ym == 4 ? 1 : 0);
 
       }
+      s->mx = 0;
    }
-
 
    s->my = my_end;
    return (my_end < mbh) ? 1 : 0;
@@ -3908,7 +3969,8 @@ int rvp8_rows_fused(rvp8_dec *s, uint32_t *rows2, int nrows,
                   (size_t)keep * 8 * s->uvs);
             s->win_my = oldest;
          }
-         rvp8_rows(s, 1);
+         if (rvp8_rows(s, 1) == RVP8_WAIT)
+            return RVP8_WAIT;
       }
       /* Each row filtered once the row below it is decoded - which
        * reads it unfiltered, as the whole-frame decode does - and in

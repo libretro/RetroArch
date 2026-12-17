@@ -592,8 +592,13 @@ enum image_loader_state image_loader_step(image_loader_t *l,
       /* Also reclaim between slices in the blocking file loader. */
       if (l->window && l->type == IMAGE_TYPE_WEBP
             && (ret == IMAGE_PROCESS_NEXT || ret == IMAGE_PROCESS_WAIT))
-         data_transfer_window_advance(l->window,
-               rwebp_still_consumed((const rwebp_t*)l->xfer));
+      {
+         size_t lo, hi;
+         size_t at = rwebp_still_consumed_pinned((const rwebp_t*)l->xfer, &lo, &hi);
+         if (!data_transfer_window_pin(l->window, lo, hi))
+            return (l->state = IMAGE_LOADER_ERROR);
+         data_transfer_window_advance(l->window, at);
+      }
 #endif
       switch (ret)
       {

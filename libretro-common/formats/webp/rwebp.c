@@ -95,7 +95,7 @@ static int rw_parse_prefix(const uint8_t *b, size_t l, size_t total, rw_ctr *c)
       const uint8_t *d = b + p + 8;
       if (sz > l - p - 8)
       {
-         /* Only a final top-level VP8L may start early. In particular
+         /* Only a final top-level image may start early. In particular
           * no later profile or frame can change this selection. */
          size_t left = total - p - 8;
          if (tag == RW_CC('V','P','8','L') && !c->vp8 && !c->vp8l
@@ -105,6 +105,16 @@ static int rw_parse_prefix(const uint8_t *b, size_t l, size_t total, rw_ctr *c)
             c->vp8l = d;
             c->vp8ls = sz;
             c->lossless = 1;
+         }
+         else if (tag == RW_CC('V','P','8',' ') && !c->vp8 && !c->vp8l
+               && sz <= left && left - sz <= (sz & 1u)
+               && l - p - 8 >= 10 && !(d[0] & 1)
+               && ((rw32(d) >> 5) & 0x7ffff) <= l - p - 8 - 10)
+         {
+            c->vp8 = d;
+            c->vp8s = sz;
+            c->alph = pend_alph;
+            c->alphs = pend_alphs;
          }
          break;
       }
@@ -2919,11 +2929,12 @@ struct rwebp
    bool      rgba;
 };
 
-size_t rwebp_still_consumed(const rwebp_t *r)
+size_t rwebp_still_consumed_pinned(const rwebp_t *r, size_t *lo, size_t *hi)
 {
    const uint8_t *next;
    const alph_st *a;
    int i;
+   if (lo && hi) *lo = *hi = 0;
    if (!r || !r->buff_data || !r->buff_len || r->phase == RWEBP_PHASE_IDLE)
       return 0;
    if (r->phase == RWEBP_PHASE_L_XFORM)
@@ -2947,10 +2958,24 @@ size_t rwebp_still_consumed(const rwebp_t *r)
    {
       const uint8_t *alpha = a->lb ? a->br.buf
             : a->raw + (size_t)a->next * a->w;
-      if (alpha < next)
-         next = alpha;
+      const uint8_t *end = a->lb ? a->br.end : a->raw + (size_t)a->w * a->h;
+      if (alpha < end && alpha < next)
+      {
+         if (lo && hi)
+         {
+            *lo = (size_t)(alpha - r->buff_data);
+            *hi = (size_t)(end - r->buff_data);
+         }
+         else
+            next = alpha;
+      }
    }
    return (size_t)(next - r->buff_data);
+}
+
+size_t rwebp_still_consumed(const rwebp_t *r)
+{
+   return rwebp_still_consumed_pinned(r, NULL, NULL);
 }
 
 /* A row made for rwebp_set_rows's caller, in byte order */
@@ -3073,37 +3098,36 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf_data,
                ? (unsigned)((c.vp8[6] | (c.vp8[7] << 8)) & 0x3FFF) : 0;
             unsigned fh = c.vp8s >= 10
                ? (unsigned)((c.vp8[8] | (c.vp8[9] << 8)) & 0x3FFF) : 0;
-            /* rwebp_set_rows: asked first, so the alpha and the colour
-             * planes are set up the one way that is taken */
-            if (     rwebp->rows
-                  && rwebp->rows->size
-                  && !rwebp->rows->size(rwebp->rows->user, fw, fh))
-               rwebp->rows = NULL;
-            /* The alpha stream, which then decodes a row at a time as
-             * the colour rows ask for it - streamed, the frame is never
-             * held.  Made whole instead, words-path VP8L alpha (a
-             * predictor or a colour cache) is unpacked to a byte plane
-             * now, while its stream is the only thing held: kept to the
-             * end, the stream and its row buffers would outweigh the
-             * plane on top of the colour planes and the image.  One
-             * whose size turns out not to match is dropped below.  A
-             * failed ALPH leaves the image opaque, as the one-shot path
-             * always has. */
-            alph_end(&rwebp->alph);   /* one a failed step left */
-            if (c.alph && c.alphs > 0 && fw && fh)
+            size_t offset = (size_t)(c.vp8 - rwebp->buff_data);
+            int rc;
+            if (!rwebp->size_sent)
             {
-               alph_begin(&rwebp->alph, c.alph, c.alphs, fw, fh);
-               if (!rwebp->rows)
-                  alph_materialize(&rwebp->alph);
+               if (rwebp->rows && rwebp->rows->size
+                     && !rwebp->rows->size(rwebp->rows->user, fw, fh))
+                  rwebp->rows = NULL;
+               rwebp->size_sent = true;
+               /* The alpha stream, which then decodes a row at a time as
+                * the colour rows ask for it - streamed, the frame is never
+                * held.  Made whole instead, words-path VP8L alpha (a
+                * predictor or a colour cache) is unpacked to a byte plane
+                * now, while its stream is the only thing held: kept to the
+                * end, the stream and its row buffers would outweigh the
+                * plane on top of the colour planes and the image.  One
+                * whose size turns out not to match is dropped below.  A
+                * failed ALPH leaves the image opaque, as the one-shot path
+                * always has. */
+               alph_end(&rwebp->alph);   /* one a failed step left */
+               if (c.alph && c.alphs > 0 && fw && fh)
+               {
+                  alph_begin(&rwebp->alph, c.alph, c.alphs, fw, fh);
+                  if (!rwebp->rows)
+                     alph_materialize(&rwebp->alph);
+               }
             }
-            /* Sliced lossy path.  rwebp_set_rows: rows instead of the
-             * image, decoded, filtered and converted together in planes a
-             * few MB rows tall */
-            if ((rwebp->rows
-                     ? rvp8_begin_window(c.vp8, c.vp8s, &rwebp->u.d,
-                        RWEBP_WINDOW_MB_ROWS)
-                     : rvp8_begin(c.vp8, c.vp8s, &rwebp->u.d)) != 0)
-               return IMAGE_PROCESS_ERROR;
+            rc = rvp8_begin_prefix(c.vp8, c.vp8s, len - offset, &rwebp->u.d,
+                  rwebp->rows ? RWEBP_WINDOW_MB_ROWS : 0);
+            if (rc > 0) return IMAGE_PROCESS_WAIT;
+            if (rc < 0) return IMAGE_PROCESS_ERROR;
             if (     rwebp->rows
                   && rwebp->rows_buf_w < (size_t)rwebp->u.d.w)
             {
@@ -3285,7 +3309,10 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf_data,
       }
 
       case RWEBP_PHASE_ROWS:
-         if (rvp8_rows(&rwebp->u.d, RWEBP_ROWS_PER_CALL) == 0)
+      {
+         int rc = rvp8_rows(&rwebp->u.d, RWEBP_ROWS_PER_CALL);
+         if (rc == RVP8_WAIT) return IMAGE_PROCESS_WAIT;
+         if (!rc)
          {
             rwebp->phase  = RWEBP_PHASE_FILTER;
             rwebp->cursor = 0;
@@ -3293,6 +3320,7 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf_data,
          *width  = (unsigned)rwebp->u.d.w;
          *height = (unsigned)rwebp->u.d.h;
          return IMAGE_PROCESS_NEXT;
+      }
 
       case RWEBP_PHASE_FILTER:
          if (rwebp->u.d.lf_level <= 0)
@@ -3319,6 +3347,7 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf_data,
       {
          int rc = rvp8_rows_fused(&rwebp->u.d, rwebp->rows_buf,
                RWEBP_ROWS_PER_CALL, rwebp_row_out, rwebp);
+         if (rc == RVP8_WAIT) return IMAGE_PROCESS_WAIT;
          *width  = (unsigned)rwebp->u.d.w;
          *height = (unsigned)rwebp->u.d.h;
          if (rc < 0)
@@ -3413,7 +3442,12 @@ void rwebp_set_avail(rwebp_t *r, size_t avail)
 {
    if (!r) return;
    if (avail > r->buff_len) avail = r->buff_len;
-   if (r->phase == RWEBP_PHASE_L_STREAM || r->phase == RWEBP_PHASE_L_PIXELS)
+   if (r->phase == RWEBP_PHASE_ROWS || r->phase == RWEBP_PHASE_FUSED)
+   {
+      if (avail <= r->avail) return;
+      rvp8_extend(&r->u.d, r->buff_data + avail);
+   }
+   else if (r->phase == RWEBP_PHASE_L_STREAM || r->phase == RWEBP_PHASE_L_PIXELS)
    {
       if (avail <= r->avail) return;
       r->u.l.br.end = r->buff_data + (avail < r->payload_end ? avail : r->payload_end);

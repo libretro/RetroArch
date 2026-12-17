@@ -46,11 +46,13 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf,
 bool rwebp_still_ready(const void *buf, size_t avail);
 
 /* Set the resident prefix after binding the full file length, then
- * grow it on IMAGE_PROCESS_WAIT. A terminal VP8L can decode in slices. */
+ * grow it on IMAGE_PROCESS_WAIT. Terminal VP8 and VP8L decode in slices. */
 void rwebp_set_avail(rwebp_t *rwebp, size_t avail);
 
 /* After NEXT or WAIT discard bytes below this offset until restart. */
 size_t rwebp_still_consumed(const rwebp_t *rwebp);
+/* As above, retaining the unread alpha interval [lo, hi) separately. */
+size_t rwebp_still_consumed_pinned(const rwebp_t *rwebp, size_t *lo, size_t *hi);
 
 /* Is this an animated WebP?  Decided from the file's first chunk: an
  * extended file (VP8X first) with the animation flag.  Needs the first

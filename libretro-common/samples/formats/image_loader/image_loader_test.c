@@ -31,6 +31,7 @@
 #include <formats/rjpeg_encode.h>
 #include <formats/image_orientation.h>
 #include <formats/rwebp.h>
+#include <formats/rvp8.h>
 #include <retro_endianness.h>
 #include "../image_cms/jpeg_fixtures.h"
 #include "../image_cms/webp_fixtures.h"
@@ -774,22 +775,22 @@ static void check_still_window(enum image_type_enum type, const uint8_t *data,
    image_texture_free(&img);
 }
 
-struct vp8l_rows_test
+struct webp_rows_test
 {
    unsigned sizes, rows, width, height;
    uint8_t *pixels;
 };
 
-static bool vp8l_size(void *ud, unsigned w, unsigned h)
+static bool webp_size(void *ud, unsigned w, unsigned h)
 {
-   struct vp8l_rows_test *t = (struct vp8l_rows_test*)ud;
+   struct webp_rows_test *t = (struct webp_rows_test*)ud;
    t->sizes++;
    return w == t->width && h == t->height;
 }
 
-static void vp8l_row(void *ud, unsigned y, const uint8_t *row)
+static void webp_row(void *ud, unsigned y, const uint8_t *row)
 {
-   struct vp8l_rows_test *t = (struct vp8l_rows_test*)ud;
+   struct webp_rows_test *t = (struct webp_rows_test*)ud;
    if (y != t->rows || y >= t->height) return;
 #ifdef MSB_FIRST
    {
@@ -803,13 +804,13 @@ static void vp8l_row(void *ud, unsigned y, const uint8_t *row)
    t->rows++;
 }
 
-static void check_vp8l_prefix(const uint8_t *src, size_t len, size_t step)
+static void check_webp_prefix(const uint8_t *src, size_t len, size_t step)
 {
    struct texture_image ref = {0};
    unsigned mode;
    if (!image_texture_load_buffer_request(&ref, IMAGE_TYPE_WEBP, src, len, NULL, NULL, NULL))
    {
-      CHECK(false, "VP8L reference");
+      CHECK(false, "WebP reference");
       return;
    }
    for (mode = 0; mode < 2; mode++)
@@ -821,8 +822,8 @@ static void check_vp8l_prefix(const uint8_t *src, size_t len, size_t step)
       unsigned w = 0, h = 0;
       int rc = IMAGE_PROCESS_WAIT;
       bool early = false;
-      struct vp8l_rows_test t = {0, 0, ref.width, ref.height, NULL};
-      struct rwebp_rows rows = {vp8l_size, vp8l_row, &t};
+      struct webp_rows_test t = {0, 0, ref.width, ref.height, NULL};
+      struct rwebp_rows rows = {webp_size, webp_row, &t};
       t.pixels = (uint8_t*)malloc(bytes);
       if (!data || !r || !t.pixels) exit(2);
       rwebp_set_buf_ptr(r, data, len);
@@ -845,17 +846,60 @@ static void check_vp8l_prefix(const uint8_t *src, size_t len, size_t step)
          released = off;
       }
       if (mode && len > 65536)
-         CHECK(early, "VP8L emits rows before the final refill");
+         CHECK(early, "WebP emits rows before the final refill");
       CHECK(rc == IMAGE_PROCESS_END && released && w == ref.width && h == ref.height
             && (mode ? (!out && t.sizes == 1 && t.rows == h) : out != NULL)
             && !memcmp(mode ? t.pixels : out, ref.pixels, bytes),
-            "VP8L refills preserve whole pixels and streamed rows");
+            "WebP refills preserve whole pixels and streamed rows");
       rwebp_free(r);
       free(out);
       free(t.pixels);
       free(data);
    }
    image_texture_free(&ref);
+}
+
+static void check_vp8_window(void)
+{
+   /* A key frame with eight token partitions. Keep the final partition
+    * long enough to cross a refill after the first seven rows. */
+   size_t alpha = 512 * 384, start = 48 + alpha;
+   size_t first = 4096, table = start + 10 + first;
+   size_t len = table + 21 + 7 * 2048 + 131072;
+   uint8_t *data = (uint8_t*)calloc(len + 1, 1);
+   size_t i;
+   if (!data) exit(2);
+   memcpy(data, "RIFF", 4);
+   exif32(data + 4, (unsigned)len + 1 - 8, 1);
+   memcpy(data + 8, "WEBPVP8X", 8);
+   data[16] = 10;
+   data[20] = 16;
+   exif32(data + 24, 511, 1);
+   exif32(data + 27, 383, 1);
+   memcpy(data + 30, "ALPH", 4);
+   exif32(data + 34, (unsigned)alpha + 1, 1);
+   for (i = 0; i < alpha; i++) data[39 + i] = (uint8_t)(i * 73 + i / 512);
+   memcpy(data + start - 8, "VP8 ", 4);
+   exif32(data + start - 4, (unsigned)(len - start), 1);
+   exif32(data + start, ((unsigned)first << 5) | 16, 1);
+   data[start + 3] = 0x9d;
+   data[start + 4] = 1;
+   data[start + 5] = 0x2a;
+   exif32(data + start + 6, 512u | (384u << 16), 1);
+   data[start + 11] = 3; /* log2 partition count after 14 zero bits */
+   for (i = 0; i < 7; i++) data[table + 3 * i + 1] = 8;
+   {
+      rvp8_dec dec = {0};
+      CHECK(rvp8_begin_prefix(data + start, len - start, table + 20 - start,
+               &dec, 0) == 1, "VP8 waits for the full partition table");
+      CHECK(rvp8_begin_prefix(data + start, len - start, table + 21 - start,
+               &dec, 0) == 0 && dec.num_parts == 8,
+            "VP8 initializes eight readers before token data arrives");
+      rvp8_abort(&dec);
+   }
+   check_webp_prefix(data, len + 1, 4093);
+   check_still_window(IMAGE_TYPE_WEBP, data, len + 1, data, len + 1);
+   free(data);
 }
 
 static void check_vp8l_window(void)
@@ -874,7 +918,7 @@ static void check_vp8l_window(void)
    exif32(data + 21, 2047u | (1023u << 14), 1);
    memcpy(data + 25, trees, sizeof(trees));
    for (i = 30; i < len; i++) data[i] = (uint8_t)(i * 73 + i / 513);
-   check_vp8l_prefix(data, len, 4093);
+   check_webp_prefix(data, len, 4093);
    check_still_window(IMAGE_TYPE_WEBP, data, len, data, len);
    free(data);
 }
@@ -1119,7 +1163,8 @@ int main(void)
    image_texture_request_t req;
    image_loader_t *l;
 
-   check_vp8l_prefix(webp_lossless_p3, sizeof(webp_lossless_p3), 1);
+   check_webp_prefix(webp_lossless_p3, sizeof(webp_lossless_p3), 1);
+   check_vp8_window();
    check_vp8l_window();
    check_webp_window(webp_lossy_p3, sizeof(webp_lossy_p3));
    check_webp_window(webp_lossless_p3, sizeof(webp_lossless_p3));

@@ -66,6 +66,10 @@ typedef struct rvp8_dec
    int       ref_lf_delta[4], mode_lf_delta[4];
    int       seg_enabled, seg_abs, seg_qp[4], seg_lf[4], seg_prob[3];
    int       my;                     /* next MB row to decode               */
+   /* A key frame paused at a macroblock boundary. */
+   const uint8_t *frontier;
+   int mx, left_dc;
+   uint8_t left_y[4], left_u[2], left_v[2], left_modes[4];
    /* rvp8_begin_window: the planes hold win_rows MB rows, the first of
     * them MB row win_my (0 and 0: the whole frame); rvp8_rows_fused's
     * MB rows filtered, upsample cursor, and whether row 0 is out */
@@ -111,6 +115,14 @@ uint32_t *rvp8_decode(const uint8_t *data, size_t len,
  *   rvp8_abort(&s);
  */
 int       rvp8_begin(const uint8_t *data, size_t len, rvp8_dec *s);
+/* For a key frame backed by len bytes with only a prefix resident.
+ * Begin returns 1 for an incomplete header, 0 on success or -1 on
+ * error. Once started, both row drivers return RVP8_WAIT for a refill.
+ * Raise the frontier with the new one-past-resident pointer. */
+#define RVP8_WAIT 2
+int       rvp8_begin_prefix(const uint8_t *data, size_t len, size_t avail,
+      rvp8_dec *s, int win_rows);
+void      rvp8_extend(rvp8_dec *s, const uint8_t *end);
 int       rvp8_rows(rvp8_dec *s, int nrows);
 uint32_t *rvp8_output(rvp8_dec *s);
 void      rvp8_filter_rows(rvp8_dec *s, int my0, int my1);
