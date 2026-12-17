@@ -29,6 +29,7 @@ static int tiles_press = -1, tiles_y;
 static uintptr_t tiles_path;
 static uintptr_t tiles_return_path;
 static size_t tiles_first_row;
+static size_t tiles_column_offset;
 
 /* A row entering the viewport reuses the slots of the row leaving it.
  * Thumbnail callbacks retain their original addresses while scrolling. */
@@ -67,6 +68,7 @@ void menu_tiles_reset(void)
       for (i = 0; i < MENU_TILES_MAX; i++)
          gfx_thumbnail_reset(&tiles_art[i]);
    tiles_initialized = false;
+   tiles_column_offset = 0;
    tiles.available = tiles.grid = false;
    tiles_press = -1;
    tiles_path = 0;
@@ -151,6 +153,7 @@ bool menu_tiles_scroll(int rows)
    if (!tiles.grid || !menu_tiles_context(&list, &path)
          || (uintptr_t)path != tiles_path || list->size != tiles.total)
       return false;
+   tiles_column_offset = 0;
    tiles_first_row = (size_t)MAX(0, (int64_t)tiles_first_row + rows);
    tiles_first_row = MIN(tiles_first_row, menu_tiles_last_start(&tiles));
    first = tiles_first_row * tiles.columns;
@@ -197,14 +200,26 @@ bool menu_tiles_action(enum menu_action action)
       return true;
    }
    if (!tiles.grid) return false;
+   /* Remember the missing columns when Down lands on a short final
+    * row. Repeated Down at the edge must not lose the return column. */
+   if (action != MENU_ACTION_DOWN && action != MENU_ACTION_UP)
+      tiles_column_offset = 0;
    switch (action)
    {
       case MENU_ACTION_LEFT: if (i) i--; break;
       case MENU_ACTION_RIGHT: if (i+1 < list->size) i++; break;
-      case MENU_ACTION_UP: if (i >= step) i -= step; break;
+      case MENU_ACTION_UP:
+         if (i >= step)
+            i = i - step + (i == list->size - 1 ? tiles_column_offset : 0);
+         tiles_column_offset = 0;
+         break;
       case MENU_ACTION_DOWN:
          if (i / step < (list->size-1) / step)
-            i = MIN(i + step, list->size-1);
+         {
+            size_t next = MIN(i + step, list->size-1);
+            tiles_column_offset = i + step - next;
+            i = next;
+         }
          break;
       case MENU_ACTION_SCROLL_UP:
          tiles_first_row = tiles_first_row > tiles.rows ? tiles_first_row - tiles.rows : 0;
@@ -337,6 +352,7 @@ bool menu_tiles_update(unsigned dims, bool blocked)
    }
    if (changed)
    {
+      tiles_column_offset = 0;
       tiles_press = -1;
       strlcpy(tiles.title, *path_basename(path) ? path_basename(path) : path, sizeof(tiles.title));
       for (i = 0; i < MENU_TILES_MAX; i++)
