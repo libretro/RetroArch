@@ -623,21 +623,22 @@ static bool xa_submit(xaudio2_t *handle)
  * output lands in the buffer XAudio2 plays instead of being copied in.
  * The span stops where the free room does, so filling it submits only
  * buffers that have a slot, and write_end never waits. */
-static size_t xa_write_begin(void *data, size_t len, void **region)
+static size_t xa_contiguous_span(xaudio2_t *handle, size_t free_bytes, void **region)
 {
-   xa_t      *xa     = (xa_t*)data;
-   xaudio2_t *handle = xa->xa;
    size_t     pos    = handle->write_buffer * handle->bufsize
          + handle->bufptr;
-   size_t     avail  = xaudio2_write_available(handle);
    size_t     to_end = (size_t)MAX_BUFFERS * handle->bufsize - pos;
+   size_t     len    = MIN(free_bytes, to_end);
 
-   if (avail > to_end)
-      avail = to_end;
-   if (len > avail)
-      len = avail;
    *region = len ? handle->buf + pos : NULL;
    return len;
+}
+
+static size_t xa_write_begin(void *data, size_t len, void **region)
+{
+   xa_t *xa = (xa_t*)data;
+   size_t avail = xaudio2_write_available(xa->xa);
+   return xa_contiguous_span(xa->xa, MIN(len, avail), region);
 }
 
 static ssize_t xa_write_end(void *data, size_t len)
@@ -777,27 +778,26 @@ static ssize_t xa_write(void *data, const void *s, size_t len)
 {
    xa_t *xa = (xa_t*)data;
    size_t done = 0;
+   size_t avail = 0;
    bool nonblock = (xa->flags & XA2_FLAG_NONBLOCK) != 0;
 
-   if (nonblock)
-   {
-      size_t avail = xaudio2_write_available(xa->xa);
-      len = MIN(len, avail);
-   }
-
-   /* A submitted slot belongs to the voice until OnBufferEnd, including
-    * when the producer has wrapped back to it with a completely full ring. */
+   /* Only this producer consumes free space. Carry the unused part of
+    * each snapshot across the end of the allocation. */
    while (done < len)
    {
       void *region;
       ssize_t written;
-      size_t span = xa_write_begin(xa, len - done, &region);
-      if (!span)
+      size_t span;
+      if (!avail)
       {
-         if (nonblock || !xa_wait_writable(xa, 1))
+         if (nonblock && done)
             break;
-         continue;
+         avail = nonblock ? xaudio2_write_available(xa->xa)
+                          : xa_wait_writable(xa, 1);
+         if (!avail)
+            break;
       }
+      span = xa_contiguous_span(xa->xa, MIN(len - done, avail), &region);
       memcpy(region, (const uint8_t*)s + done, span);
       written = xa_write_end(xa, span);
       if (written < 0)
@@ -805,6 +805,7 @@ static ssize_t xa_write(void *data, const void *s, size_t len)
       done += (size_t)written;
       if ((size_t)written < span)
          break;
+      avail -= span;
    }
    return (ssize_t)done;
 }
