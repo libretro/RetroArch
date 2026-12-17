@@ -1608,7 +1608,7 @@ typedef struct
    const uint8_t *raw;     /* method 0: the chunk's rows, borrowed     */
    vlbd          *lb;      /* method 1: the VP8L stream                */
    vbr            br;      /* its bit reader (lb points at it)         */
-   uint8_t       *lines;   /* the row, the one above, a packed row     */
+   uint8_t       *lines;   /* current and previous filtered rows     */
    uint8_t       *plane;   /* alph_materialize: every row, final       */
    unsigned       w;       /* 0: no alpha (none, or it failed: opaque) */
    unsigned       h;
@@ -1648,7 +1648,8 @@ static int alph_begin(alph_st *a, const uint8_t *data, size_t len,
       return 0;
    if (method == 0 && len - 1 < (size_t)w * h)
       return 0;
-   if (!(a->lines = (uint8_t*)malloc((size_t)w * 3)))
+   /* Unfiltered raw alpha is already in final byte order. */
+   if ((method || a->filter) && !(a->lines = (uint8_t*)malloc((size_t)w * 2)))
       return 0;
    for (k = 0; k < 256; k++)
       a->lut[k] = (uint8_t)k;
@@ -1705,31 +1706,38 @@ static void alph_stream_row(alph_st *a, unsigned y, uint8_t *row)
    }
    if (lb->st.pix8)
    {
-      /* the packed (or plain) row out of the ring, then through the
-       * palette - which, packed, reads it from the spare row */
+      /* Consume the decoder ring before the next decode can reuse it.
+       * Split at the wrap on a byte boundary, even for packed indices. */
       const uint8_t *pix = lb->st.pix8;
-      uint8_t *in  = a->bits ? a->lines + (size_t)2 * a->w : row;
-      size_t   at  = (size_t)y * cw;
-      if (lb->st.ring_mask)
+      size_t mask = lb->st.ring_mask;
+      size_t at = (size_t)y * cw;
+      x = 0;
+      while (x < a->w)
       {
-         size_t ring = (size_t)lb->st.ring_mask + 1;
-         size_t o    = at & lb->st.ring_mask;
-         size_t n1   = ring - o < (size_t)cw ? ring - o : (size_t)cw;
-         memcpy(in, pix + o, n1);
-         memcpy(in + n1, pix, (size_t)cw - n1);
-      }
-      else
-         memcpy(in, pix + at, (size_t)cw);
-      if (!a->bits)
-         for (x = 0; x < a->w; x++)
-            row[x] = a->lut[row[x]];
-      else
-      {
-         const int      per  = 8 >> a->bits;
-         const unsigned mask = (1u << per) - 1;
-         for (x = 0; x < a->w; x++)
-            row[x] = a->lut[(in[x >> a->bits]
-                  >> ((x & ((1u << a->bits) - 1)) * per)) & mask];
+         size_t pos = at + (x >> a->bits);
+         unsigned end = a->w;
+         const uint8_t *in;
+         if (mask)
+         {
+            size_t left;
+            pos &= mask;
+            left = mask + 1 - pos;
+            if (left < (size_t)cw - (x >> a->bits))
+               end = x + ((unsigned)left << a->bits);
+         }
+         in = pix + pos;
+         if (!a->bits)
+            while (x < end)
+               row[x++] = a->lut[*in++];
+         else
+         {
+            unsigned start = x;
+            unsigned per = 8u >> a->bits;
+            unsigned index_mask = (1u << per) - 1;
+            for (; x < end; x++)
+               row[x] = a->lut[(in[(x - start) >> a->bits]
+                     >> ((x & ((1u << a->bits) - 1)) * per)) & index_mask];
+         }
       }
    }
    else
@@ -1750,9 +1758,9 @@ static void alph_row(alph_st *a, unsigned y, uint32_t *out)
 
    if (!a->w || y != a->next || y >= a->h)
       return;
-   if (a->plane)
+   if (a->plane || (a->raw && !a->filter))
    {
-      const uint8_t *r = a->plane + (size_t)y * a->w;
+      const uint8_t *r = (a->plane ? a->plane : a->raw) + (size_t)y * a->w;
       for (x = 0; x < a->w; x++)
          out[x] = (out[x] & 0x00FFFFFFu) | ((uint32_t)r[x] << 24);
       a->next = y + 1;

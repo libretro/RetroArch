@@ -239,8 +239,48 @@ static void worker_lease(int borrow, int separate)
    video_player_worker_deinit();
 }
 #endif
+static void alpha_borrows(void)
+{
+   static const uint8_t raw[] = {0, 7, 42};
+   uint32_t out[2] = {0x112233, 0x445566};
+   uint8_t ring[8], row[33];
+   alph_st a;
+   vlbd *lb;
+   unsigned bits, x;
+
+   CHECK(alph_begin(&a, raw, sizeof(raw), 2, 1));
+   CHECK(!a.lines && a.raw == raw + 1);
+   alph_row(&a, 0, out);
+   CHECK(out[0] == 0x07112233 && out[1] == 0x2a445566);
+   alph_end(&a);
+
+   lb = (vlbd*)calloc(1, sizeof(*lb));
+   CHECK(lb);
+   for (x = 0; x < 8; x++) ring[x] = (uint8_t)(x * 31);
+   lb->st.pix8 = ring;
+   lb->st.ring_mask = 7;
+   lb->st.pi = 10;
+   lb->cw = 5;
+   a.lb = lb;
+   for (x = 0; x < 256; x++) a.lut[x] = (uint8_t)(255 - x);
+   for (bits = 0; bits <= 3; bits++)
+   {
+      unsigned per = 8 >> bits;
+      a.bits = bits;
+      a.w = (4u << bits) + 1;
+      alph_stream_row(&a, 1, row);
+      for (x = 0; x < a.w; x++)
+      {
+         unsigned v = ring[(5 + (x >> bits)) & 7];
+         CHECK(row[x] == 255 - ((v >> ((x * per) % 8)) & ((1u << per) - 1)));
+      }
+   }
+   free(lb);
+}
+
 int main(void)
 {
+   alpha_borrows();
    eager_canvases(0, 0, 0); eager_canvases(1, 0, 0);
    eager_canvases(0, 1, 0); eager_canvases(1, 0, 1);
    decoder_lease();
