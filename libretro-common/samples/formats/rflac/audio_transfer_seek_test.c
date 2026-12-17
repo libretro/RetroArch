@@ -65,6 +65,7 @@ static int check(const char *path, int floating, int indexed)
       goto done;
    for (lap = 0; lap < 2; lap++)
    {
+      size_t end = (size_t)size / 2;
       /* A loop must forget the previous lap's resident tail. */
       if (lap && !audio_transfer_seek(decoder, AUDIO_TYPE_FLAC, 0)) goto done;
       count = 0;
@@ -77,18 +78,23 @@ static int check(const char *path, int floating, int indexed)
                            : audio_transfer_read_s16(decoder, AUDIO_TYPE_FLAC, output.s, take, &got);
          if (!got)
          {
-            if (result != AUDIO_PROCESS_NEXT || ++i > 2
-                  || audio_transfer_buffer_tell(decoder, AUDIO_TYPE_FLAC) > (size_t)size / 2)
+            if (result != AUDIO_PROCESS_NEXT || end == (size_t)size
+                  || audio_transfer_buffer_tell(decoder, AUDIO_TYPE_FLAC) > end)
                goto done;
-            if (i == 2)
-               audio_transfer_set_avail(decoder, AUDIO_TYPE_FLAC, (size_t)size);
+            /* Poll twice at each boundary. On the second lap split
+             * the same frame repeatedly across tiny input spans. */
+            if (++i % 2 == 0)
+            {
+               end = lap && (size_t)size - end > 127 ? end + 127 : (size_t)size;
+               audio_transfer_set_avail(decoder, AUDIO_TYPE_FLAC, end);
+            }
             continue;
          }
          if (got > take || memcmp(&output, reference + count * stride, got * stride))
             goto done;
          count += got;
       }
-      if (i != 2) goto done;
+      if (lap ? i <= 2 : i != 2) goto done;
    }
    failed = 0;
 done:

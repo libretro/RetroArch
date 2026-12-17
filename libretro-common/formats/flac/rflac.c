@@ -7673,11 +7673,26 @@ static int rflac__src_hold(rflac_push_source *s, size_t from)
 
    if (need > s->carry_cap)
    {
-      if (!(buf = (uint8_t*)realloc(s->carry, need)))
+      /* A header or frame can span many small pushes. Leave room
+       * for the next one without requiring the extra space. */
+      size_t cap = s->carry_cap + s->carry_cap / 2;
+      if (cap < need)
+         cap = need;
+      buf = (uint8_t*)realloc(s->carry, cap);
+      if (!buf && cap > need)
+      {
+         cap = need;
+         buf = (uint8_t*)realloc(s->carry, cap);
+      }
+      if (!buf)
          return 0;
       s->carry     = buf;
-      s->carry_cap = need;
+      s->carry_cap = cap;
    }
+
+   /* On repeated underruns the retained prefix is already in place. */
+   if (!from)
+      done = s->carry_len;
 
    /* The source of the copy may overlap the carry itself, so it is
     * gathered forwards into a position at or below where it started. */
