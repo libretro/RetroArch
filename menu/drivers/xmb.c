@@ -6793,7 +6793,7 @@ static enum menu_action xmb_parse_menu_entry_action(
       return MENU_ACTION_NOOP;
    if (xmb->show_fullscreen_thumbnails
          && (xmb->is_file_list || xmb->is_playlist)
-         && menu_media_step_image(menu_st, action,
+         && menu_media_step_viewer(&xmb->media, menu_st, action,
                config_get_ptr()->bools.menu_navigation_wraparound_enable))
       return MENU_ACTION_NOOP;
    if (xmb->show_fullscreen_thumbnails && action == MENU_ACTION_OK

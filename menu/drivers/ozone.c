@@ -10984,7 +10984,7 @@ static enum menu_action ozone_parse_menu_entry_action(
 
    if ((ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
          && (ozone->flags & OZONE_FLAG_IS_FILE_LIST)
-         && menu_media_step_image(menu_st, action, menu_navigation_wraparound_enable))
+         && menu_media_step_viewer(&ozone->media, menu_st, action, menu_navigation_wraparound_enable))
    {
       ozone->flags &= ~OZONE_FLAG_CURSOR_MODE;
       return MENU_ACTION_NOOP;

@@ -77,8 +77,8 @@ static bool media_archive_images(struct menu_state *menu_st, const char *path,
    {
       if (!menu_entries_append(list, names->elems[i].data, "", MENU_ENUM_LABEL_FILE_BROWSER_IMAGE_OPEN_WITH_VIEWER,
                FILE_TYPE_IMAGEVIEWER, 0, 0, NULL)) goto done;
-      if (!menu_entries_append(list, i ? "tail.txt" : "notes.txt", "",
-               MSG_UNKNOWN, FILE_TYPE_PLAIN, 0, 0, NULL)) goto done;
+      if (!menu_entries_append(list, i ? "tail.txt" : "clip.webm", "",
+               MSG_UNKNOWN, i ? FILE_TYPE_PLAIN : FILE_TYPE_MOVIE, 0, 0, NULL)) goto done;
    }
    if (!menu_entries_append(list, "..", "", MENU_ENUM_LABEL_PARENT_DIRECTORY,
             FILE_TYPE_PARENT_DIRECTORY, 0, 0, NULL)) goto done;

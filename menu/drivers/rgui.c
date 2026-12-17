@@ -10436,7 +10436,7 @@ static enum menu_action rgui_parse_menu_entry_action(
    if ((rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL)
          && !(rgui->flags & (RGUI_FLAG_IS_QUICK_MENU | RGUI_FLAG_IS_EXPLORE_LIST))
          && !menu_media_controls_settings_active(&rgui->media)
-         && menu_media_step_image(menu_st, action,
+         && menu_media_step_viewer(&rgui->media, menu_st, action,
                config_get_ptr()->bools.menu_navigation_wraparound_enable))
    {
       /* navigation_set has already scheduled the selected picture. */

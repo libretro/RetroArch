@@ -19,6 +19,7 @@
 #include <file/file_path.h>
 #include <formats/image.h>
 #include "menu_media_browser.h"
+#include "menu_media_controls.h"
 #include "../configuration.h"
 #include "../defaults.h"
 #include "../playlist.h"
@@ -241,13 +242,33 @@ bool menu_media_queue_step(
    return false;
 }
 
-static bool menu_media_image_row(unsigned type)
+static bool menu_media_movie_row(const struct item_file *item)
 {
-   return type == FILE_TYPE_IMAGEVIEWER || type == FILE_TYPE_IMAGE;
+   enum image_type_enum type;
+   if (item->type != FILE_TYPE_MOVIE || !item->path)
+      return false;
+   type = image_texture_get_type(item->path);
+   return type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM;
 }
 
-bool menu_media_step_image(struct menu_state *menu_st, enum menu_action action,
-      bool wrap)
+void menu_media_viewer_begin(struct menu_media_controls *media,
+      struct menu_state *menu_st)
+{
+   file_list_t *list = menu_st && menu_st->entries.list
+      ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
+   media->viewer_opened_on_movie = list && menu_st->selection_ptr < list->size
+      && menu_media_movie_row(&list->list[menu_st->selection_ptr]);
+   media->viewer_origin_known = true;
+}
+
+static bool menu_media_viewer_row(const struct item_file *item, bool include_movies)
+{
+   return item->type == FILE_TYPE_IMAGEVIEWER || item->type == FILE_TYPE_IMAGE
+      || (include_movies && menu_media_movie_row(item));
+}
+
+bool menu_media_step_viewer(struct menu_media_controls *media,
+      struct menu_state *menu_st, enum menu_action action, bool wrap)
 {
    file_list_t *list;
    size_t next;
@@ -256,7 +277,9 @@ bool menu_media_step_image(struct menu_state *menu_st, enum menu_action action,
       return false;
    list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
    next = menu_st->selection_ptr;
-   if (!list || next >= list->size || !menu_media_image_row(list->list[next].type))
+   if (!media->viewer_origin_known)
+      menu_media_viewer_begin(media, menu_st);
+   if (!list || next >= list->size || !menu_media_viewer_row(&list->list[next], media->viewer_opened_on_movie))
       return false;
 
    for (;;)
@@ -279,7 +302,7 @@ bool menu_media_step_image(struct menu_state *menu_st, enum menu_action action,
 
       if (next == menu_st->selection_ptr)
          break;
-      if (menu_media_image_row(list->list[next].type))
+      if (menu_media_viewer_row(&list->list[next], media->viewer_opened_on_movie))
       {
          menu_st->selection_ptr = next;
          if (menu_st->driver_ctx && menu_st->driver_ctx->navigation_set)

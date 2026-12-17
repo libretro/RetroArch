@@ -16,6 +16,7 @@ typedef struct menu_media_controls
     * from the menu's thumbnail paths; borrowed, main thread */
    const char *picture_path;
    struct menu_media_queue *queue;
+   bool viewer_origin_known, viewer_opened_on_movie;
    void *settings_user;
    void (*settings_hide)(void *user);
    void (*settings_show)(void *user);

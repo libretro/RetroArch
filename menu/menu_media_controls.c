@@ -91,10 +91,13 @@ bool menu_media_controls_continuous(menu_media_controls_t *media, bool shown)
 {
    if (!shown && !menu_media_controls_settings_active(media))
    {
+      media->viewer_origin_known = media->viewer_opened_on_movie = false;
       menu_media_queue_free(media->queue);
       media->queue = NULL;
       return false;
    }
+   if (shown && !media->viewer_origin_known)
+      menu_media_viewer_begin(media, menu_state_get_ptr());
    if (!media->queue)
       media->queue = menu_media_queue_new(menu_state_get_ptr());
    return media->queue && config_get_ptr()->bools.media_player_continuous;
@@ -645,6 +648,7 @@ void menu_media_controls_cancel(menu_media_controls_t *media)
    media->subtitle = NULL;
    media->context_reset = false;
    media->settings_open = media->settings_returning = false;
+   media->viewer_origin_known = media->viewer_opened_on_movie = false;
    media->fullscreen = media->statusbars_active = false;
    media->statusbars_pointer_valid = false;
    media->subtitle_seeking = false;
