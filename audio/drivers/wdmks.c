@@ -3588,8 +3588,9 @@ static bool wdmks_start(void *data, bool is_shutdown)
    if (w->stream.looped && w->rt_ring.buffer && !w->rt_thread)
    {
       retro_atomic_store_release_int(&w->clk_ppm_pub, AUDIO_CLOCK_PPM_NONE);
-      if (w->rt_presentation)
-         retro_atomic_store_release_64(&w->rt_frames_pub, 0);
+      /* Direct writes may have advanced the cyclic count before restart. */
+      retro_atomic_store_release_64(&w->rt_frames_pub,
+            w->rt_presentation ? 0 : (int64_t)w->rt_played);
       retro_atomic_store_release_int(&w->rt_run, 1);
       if (!(w->rt_thread = sthread_create(wdmks_rt_refill_thread, w)))
          retro_atomic_store_release_int(&w->rt_run, 0);

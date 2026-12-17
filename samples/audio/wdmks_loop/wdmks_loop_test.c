@@ -1598,6 +1598,29 @@ static void run_capture_position_wait(void)
    fifo_free(m.fifo);
 }
 
+static void run_cyclic_thread_restart(void)
+{
+   wdmks_t w;
+   loop_setup(&w);
+   w.rt_clock_probed = true;
+   w.rt_event = CreateEvent(NULL, FALSE, FALSE, NULL);
+   check(w.rt_event != NULL, "cyclic restart notification event created");
+   if (w.rt_event)
+   {
+      wdmks_frames_consumed(&w);
+      hw_play(3 * FRAME);
+      check(wdmks_frames_consumed(&w) == 3, "direct playback counts three frames");
+      w.rt_pos = NULL;
+      report_position = false;
+      check(wdmks_stop(&w) && wdmks_start(&w, false) && w.rt_thread
+            && wdmks_frames_consumed(&w) == 3,
+            "refill thread inherits the direct count before its first cursor reading");
+      wdmks_stop(&w);
+      CloseHandle(w.rt_event);
+   }
+   loop_teardown(&w);
+}
+
 static void run_no_refill_queue(void)
 {
    wdmks_t w;
@@ -2205,6 +2228,7 @@ int main(void)
    run_fragment_wait();
    run_lend();
    run_lend_loop();
+   run_cyclic_thread_restart();
    run_no_refill_queue();
    run_stalled_loop_write();
    run_capture_position_wait();
