@@ -2638,9 +2638,6 @@ static void *coreaudio_mic_open(void *driver_context, const char *device,
    AudioUnitGetProperty(mic->unit, kAudioUnitProperty_MaximumFramesPerSlice,
          kAudioUnitScope_Global, 0, &max_frames, &max_frames_size);
    mic->cb_buf_size = (size_t)max_frames * mic->format.mBytesPerFrame;
-   if (!(mic->cb_buf = calloc(1, mic->cb_buf_size)))
-      goto error;
-
    fifo_size = (size_t)latency * mic->sample_rate * mic->format.mBytesPerFrame / 1000;
    if (!fifo_size)
       fifo_size = (size_t)mic->sample_rate * mic->format.mBytesPerFrame / 10;
@@ -2649,6 +2646,13 @@ static void *coreaudio_mic_open(void *driver_context, const char *device,
     * The queue falls back to ordinary storage when mirroring is unavailable. */
    if (!(mic->ring_init = retro_spsc_init_mirrored(&mic->ring, fifo_size)))
       goto error;
+
+   /* At most fifo_size bytes are published. If even a full queue leaves
+    * one maximum slice free, a mirrored ring can lend every render its
+    * entire destination, including across the physical wrap. */
+   if (!mic->ring.mirror || mic->ring.capacity - fifo_size < mic->cb_buf_size)
+      if (!(mic->cb_buf = calloc(1, mic->cb_buf_size)))
+         goto error;
 
 #if !TARGET_OS_IPHONE
    if (mic->follow_default)
