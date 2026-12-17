@@ -451,9 +451,20 @@ static bool rtga_begin(rtga_t *tga, bool supports_rgba)
       /* rtga_set_rows: the rows were declined, the image is made */
       tga->rows = NULL;
    }
+   /* skip to the data's starting position (offset usually = 0) */
+   rtga_skip(s, tga_offset);
+   rtga_skip(s, tga_map_skip);
+
    if (tga->rows)
    {
-      if ((unsigned)tga_width > tga->own_row_width)
+      /* A complete native BGRA file supplies every fallback row itself.
+       * Use the final length even when only a prefix is resident. Short
+       * files still need writable scratch for the missing rows. */
+      bool native_rows = !tga_indexed && !tga_is_RLE && tga_comp == 4
+            && !tga_right_to_left && !supports_rgba
+            && (size_t)(tga->true_end - s->img_buffer) >=
+               (size_t)tga_width * tga_height * 4;
+      if (!native_rows && (unsigned)tga_width > tga->own_row_width)
       {
          uint32_t *row = (uint32_t*)realloc(tga->own_row,
                (size_t)tga_width * sizeof(uint32_t));
@@ -472,10 +483,6 @@ static bool rtga_begin(rtga_t *tga, bool supports_rgba)
       tga->output_image = output;
    }
    tga->dst = NULL;
-
-   /* skip to the data's starting position (offset usually = 0) */
-   rtga_skip(s, tga_offset);
-   rtga_skip(s, tga_map_skip);
 
    tga->width          = tga_width;
    tga->height         = tga_height;
@@ -573,11 +580,10 @@ static void rtga_fast_rows(rtga_t *tga, int nrows)
             break;
          dst = rtga_row(tga, dst_row);
 
-#ifndef MSB_FIRST
          /* A caller that lends no row of its own, for BGRA from a
           * 32-bit file: the file's bytes are already the row, so they
           * are what done() is shown - nothing is copied. */
-         if (     dst == tga->own_row
+         if (     tga->rows && dst == tga->own_row
                && tga_comp == 4
                && !rgb16
                && !right_to_left
@@ -589,7 +595,6 @@ static void rtga_fast_rows(rtga_t *tga, int nrows)
             s->img_buffer += bytes_needed;
             continue;
          }
-#endif
 
          if (rgb16)
          {

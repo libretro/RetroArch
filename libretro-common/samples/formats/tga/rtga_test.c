@@ -650,7 +650,7 @@ static void lend_done(void *user, unsigned y, const uint8_t *px)
 {
    struct lend_dst *d = (struct lend_dst*)user;
    d->told++;
-   if (px >= d->lo && px + d->w * 4 <= d->hi)
+   if ((uintptr_t)px - (uintptr_t)d->lo <= (size_t)(d->hi - d->lo) - d->w * 4)
       d->inside++;
    if (y < 3)
       memcpy(d->copy + (size_t)y * d->w * 4, px, (size_t)d->w * 4);
@@ -660,9 +660,7 @@ static void lend_done(void *user, unsigned y, const uint8_t *px)
 
 static void test_rows_lent_from_file(void)
 {
-   /* 32-bit BGRA asked as BGRA, the caller lending no row: on a
-    * little-endian host done() is shown the file's own bytes, and
-    * they are still the pixels rtga_process_image gives. */
+   /* Native BGRA rows are byte spans on either byte order. */
    static uint8_t file[18 + 8 * 3 * 4];
    struct rtga_rows rows;
    struct lend_dst  d;
@@ -697,12 +695,18 @@ static void test_rows_lent_from_file(void)
                false);
       } while (rc == IMAGE_PROCESS_NEXT);
       rtga_free(ref);
-      ok = rc == IMAGE_PROCESS_END && out
-         && !memcmp(out, d.copy, sizeof(d.copy));
+      ok = rc == IMAGE_PROCESS_END && out;
+      for (i = 0; ok && i < (int)sizeof(d.copy); i++)
+         ok = d.copy[i] == (uint8_t)(out[i / 4] >> (8 * (i % 4)));
    }
-#ifndef MSB_FIRST
    ok = ok && d.inside == 3;
-#endif
+   /* Reusing the same decoder for a short file must provide a zero row. */
+   d.told = d.inside = 0;
+   d.hi = file + n - 1;
+   ok = ok && rtga_decode_rows(dec, file, (size_t)n - 1, false, &rows, &w, &h)
+      && d.told == 3 && d.inside == 2 && !memcmp(file + 18, d.copy, 64);
+   for (i = 64; i < (int)sizeof(d.copy); i++)
+      ok = ok && !d.copy[i];
    if (!ok)
    {
       printf("[ERROR] decode_rows 32-bit BGRA rows not lent from the file "
