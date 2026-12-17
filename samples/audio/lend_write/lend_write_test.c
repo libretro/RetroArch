@@ -22,6 +22,7 @@ static int16_t source_i[FRAMES * 2];
 static float source_f[FRAMES * 2];
 static bool core_float;
 static bool native_s16;
+static bool check_owned_float_bypass;
 static float game_gain = 1.0f;
 /* a core that sends its own 5.1, each channel its own signal */
 static int16_t source_51[FRAMES * 6];
@@ -302,6 +303,11 @@ static void run_stream(bool dev_float, bool with_lend, unsigned in_rate,
       failures++;
    }
 
+   if (check_owned_float_bypass)
+   {
+      st->fade_in_frames = AUDIO_PAUSE_TAIL_FRAMES;
+      st->output_samples_buf[0] = 1234.0f;
+   }
    captured_bytes = 0;
    begin_calls = end_calls = write_calls = 0;
    memset(captured, 0, sizeof(captured));
@@ -325,6 +331,12 @@ static void run_stream(bool dev_float, bool with_lend, unsigned in_rate,
       if (++passes > FRAMES)
          abort();
       audio_driver_pipeline_consume(st);
+   }
+   if (check_owned_float_bypass && (st->fade_in_frames
+            || st->output_samples_buf[0] != 1234.0f))
+   {
+      puts("FAIL: gain and resume fade should finish in owned float input");
+      failures++;
    }
    if (lending)
    {
@@ -513,6 +525,13 @@ int main(void)
     * driver's buffer too, after waiting for the room write() would
     * have waited for. */
    threaded = false;
+   core_float = true;
+   game_gain = 0.5f;
+   check_owned_float_bypass = true;
+   compare_case("owned float gain and fade to s16, short lend",
+         false, 48000, 508, true);
+   check_owned_float_bypass = false;
+   core_float = false;
    native_s16 = true;
    audio_null.lend_complete = true;
    game_gain = 0.5f;

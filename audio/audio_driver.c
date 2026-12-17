@@ -4843,7 +4843,7 @@ static size_t audio_driver_flush_produce(audio_driver_state_t *audio_st,
             && !audio_st->fade_in_frames
             && !audio_st->pause_mute_frames)
          *view = src_data->data_in;
-      else
+      else if (out_f != src_data->data_in)
          memcpy(out_f, src_data->data_in, in_now * 2 * sizeof(float));
       src_data->output_frames = in_now;
    }
@@ -5867,6 +5867,18 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
       size_t       carry_at  = 0;
       unsigned     parts     = 0;
       float       *own       = audio_st->output_samples_buf;
+
+      /* The s16 device narrows the whole float mix before retaining a
+       * short write. At unity ratio, gain, synthesis or conversion may
+       * already have produced that mix's writable input in our arena.
+       * Finish it there while the flush owns it. */
+      if (!dev_float && bypass && !s16_in && in_all == audio_st->input_data
+            && in_all != data
+#ifdef HAVE_DSP_FILTER
+            && !dsp
+#endif
+         )
+         own = audio_st->input_data;
 
       AUDIO_FLAGS_SET(audio_st, AUDIO_FLAG_WROTE);
       if (direct_float && !audio_st->pipe_threaded
