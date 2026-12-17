@@ -123,7 +123,13 @@ int gt_thumbnail_lookup_test(void)
          bad = 1;
       entry.label = "Other";
       if (!gfx_thumbnail_set_content_playlist(pd, pl, 0)
+            || *pd->content_img_short
             || strcmp(pd->content_img_full, "A_B (USA).png"))
+         bad = 1;
+      entry.label = "X?Y (Japan) (Rev 1)";
+      if (!gfx_thumbnail_set_content_playlist(pd, pl, 0)
+            || strcmp(pd->content_img_short, "X_Y.png")
+            || strcmp(pd->content_img, "X_Y (Japan) (Rev 1).png"))
          bad = 1;
       entry.label = "";
       if (!gfx_thumbnail_set_content_playlist(pd, pl, 0)

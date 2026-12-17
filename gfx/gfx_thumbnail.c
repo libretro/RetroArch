@@ -3191,6 +3191,28 @@ void gfx_thumbnail_fill_content_img(char *s,
    gfx_thumbnail_finish_content_img(s, len, stem_len);
 }
 
+static void gfx_thumbnail_set_label_images(gfx_thumbnail_path_data_t *path_data)
+{
+   const char *label  = path_data->content_label;
+   const char *suffix = strstr(label, " (");
+   char *short_img    = path_data->content_img_short;
+   size_t len         = sizeof(path_data->content_img_short);
+
+   gfx_thumbnail_fill_content_img(path_data->content_img,
+         sizeof(path_data->content_img), label, false);
+
+   /* Sanitising replaces bytes in place, so the short name shares
+    * the already sanitised prefix of the standard name. */
+   if (suffix && suffix != label)
+   {
+      size_t prefix = MIN((size_t)(suffix - label), len - 1);
+      memcpy(short_img, path_data->content_img, prefix);
+      strlcpy_lit(short_img + prefix, ".png", len - prefix);
+   }
+   else
+      short_img[0] = '\0';
+}
+
 /* Resets thumbnail path data
  * (blanks all internal string containers) */
 void gfx_thumbnail_path_reset(gfx_thumbnail_path_data_t *path_data)
@@ -3419,12 +3441,8 @@ bool gfx_thumbnail_set_content(gfx_thumbnail_path_data_t *path_data, const char 
          label, sizeof(path_data->content_label));
 
    /* Determine content image name */
-   gfx_thumbnail_fill_content_img(path_data->content_img,
-         sizeof(path_data->content_img),
-         path_data->content_label, false);
-   gfx_thumbnail_fill_content_img(path_data->content_img_short,
-         sizeof(path_data->content_img_short),
-         path_data->content_label, true);
+   gfx_thumbnail_set_label_images(path_data);
+
 
    /* Have to set content path to *something*...
     * Just use label value (it doesn't matter) */
@@ -3613,8 +3631,7 @@ bool gfx_thumbnail_set_content_playlist(
             path_basename(content_path),
             "", sizeof(path_data->content_label));
 
-   gfx_thumbnail_fill_content_img(path_data->content_img,
-         sizeof(path_data->content_img), path_data->content_label, false);
+   gfx_thumbnail_set_label_images(path_data);
 
    /* Without a label we already used the filename. A truncated
     * cached path may have a different basename from the original. */
@@ -3634,8 +3651,6 @@ bool gfx_thumbnail_set_content_playlist(
          path_data->content_img_full[0] = '\0';
    }
 
-   gfx_thumbnail_fill_content_img(path_data->content_img_short,
-         sizeof(path_data->content_img_short), path_data->content_label, true);
 
    /* Store playlist index */
    path_data->playlist_index = idx;
