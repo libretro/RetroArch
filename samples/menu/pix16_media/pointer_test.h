@@ -44,6 +44,43 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
          !menu_st->dialog_st.confirm_cmd && !menu_st->dialog_st.pending_cmd);
    pix->msg[0] = '\0';
    render(menu_st);
+   /* Exercise the modal through the real grid action dispatch. */
+   list = pix16_selection_buf();
+   menu_entries_clear(list);
+   for (i = 0; i < 2; i++)
+      menu_entries_append(list, i ? "Second.lpl" : "First.lpl", "",
+            MENU_ENUM_LABEL_PLAYLIST_COLLECTION_ENTRY,
+            FILE_TYPE_PLAYLIST_COLLECTION, 0, 0, NULL);
+   menu_st->selection_ptr = 0;
+   pix->order_open = true;
+   pix16_order_fill(pix);
+   pix16_draw_order(pix, true);
+   for (i = 0; i < pix->hit_count; i++)
+      if (pix->hits[i].kind == PIX16_HIT_ORDER_ROW && pix->hits[i].value == 1) break;
+   CHECK("second system is tappable", i < pix->hit_count);
+   if (i < pix->hit_count)
+   {
+      x = pix->hits[i].rect.x + 5 - pix->view_x;
+      y = pix->hits[i].rect.y + 5 - pix->view_y;
+      pix16_pointer_down(pix, x, y, 0, NULL, NULL, 0);
+      pix16_pointer_up(pix, x, y, 0, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+      CHECK("tap selects without saving", pix->order_open && pix->order_sel == 1);
+      pix16_draw_order(pix, true);
+      for (i = 0; i < pix->hit_count; i++)
+         if (pix->hits[i].kind == PIX16_HIT_ACTION && pix->hits[i].value == MENU_ACTION_INFO) break;
+      if (i < pix->hit_count)
+      {
+         x = pix->hits[i].rect.x + 5 - pix->view_x;
+         y = pix->hits[i].rect.y + 5 - pix->view_y;
+         pix16_pointer_down(pix, x, y, 0, NULL, NULL, 0);
+         pix16_pointer_up(pix, x, y, 0, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+      }
+      CHECK("Actions opens for selected system", pix->mg_open && pix->order_sel == 1);
+   }
+   pix->mg_open = pix->order_open = false;
+   pix->order_sel = 0;
+   pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+   render(menu_st);
    CHECK("menu publishes pointer targets", pix->hit_count > 0);
    for (i = 0; i < pix->hit_count; i++)
       if (pix->hits[i].kind == PIX16_HIT_GEAR) break;
@@ -248,6 +285,41 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
                CHECK("order release leaves grid and dialog intact", pix->order_open
                      && !pix->scroll_drag && menu_st->entries.begin == before
                      && menu_st->selection_ptr == selected);
+               for (i = 0; i < pix->hit_count; i++)
+                  if (pix->hits[i].kind == PIX16_HIT_ACTION &&
+                        pix->hits[i].value == MENU_ACTION_INFO) break;
+               CHECK("order Actions has a pointer target", i < pix->hit_count);
+               pix->mg_open = true;
+               pix16_mg_apply(pix, PIX16_MG_ICON);
+               pix16_mg_input(pix, MENU_ACTION_CANCEL);
+               pix16_mg_apply(pix, PIX16_MG_MERGE);
+               CHECK("cancelled icons do not replace merge targets", pix->mg_pick
+                     && !pix->mg_icon && pix16_mg_pick_count(pix) == 63);
+               pix16_draw_order(pix, kind == 0);
+               for (i = 0; i < pix->hit_count; i++)
+                  if (pix->hits[i].kind == PIX16_HIT_SCROLL) break;
+               CHECK("merge picker exposes a scrollbar", i < pix->hit_count);
+               if (i < pix->hit_count)
+               {
+                  x = pix->hits[i].rect.x + 5;
+                  first_y = pix->scroll_top + 6;
+                  menu_st->driver_ctx->wheel_scroll(pix, 4);
+                  pix16_draw_order(pix, kind == 0);
+                  hit = pix16_hit_at(pix, x - 20, first_y);
+                  CHECK("picker wheel keeps order selection", hit && hit->value == 4
+                        && pix->mg_sel == 4 && !pix->order_sel);
+                  y = pix->scroll_top + pix->scroll_track - 1;
+                  pix16_pointer_down(pix, x - pix->view_x, y - pix->view_y, 0, NULL, NULL, 0);
+                  pix16_draw_order(pix, kind == 0);
+                  hit = pix16_hit_at(pix, x - 20, first_y);
+                  CHECK("merge track reaches last page", hit && hit->value == 63 - pix->scroll_rows);
+                  pix16_pointer_up(pix, x - pix->view_x, y - pix->view_y, 0,
+                        MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+                  CHECK("merge track release preserves both windows", pix->mg_pick
+                        && pix->order_open && !pix->order_sel && menu_st->selection_ptr == selected);
+               }
+               pix16_mg_input(pix, MENU_ACTION_CANCEL);
+               pix->mg_open = false;
             }
             pix->order_open = false;
             pix->order_n = 0;
