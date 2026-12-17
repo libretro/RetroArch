@@ -415,17 +415,28 @@ static bool gfx_media_refresh_playback(gfx_media_controls_t *c,
 static int gfx_media_button_at(const gfx_media_controls_t *c, int x, int y)
 {
    const gfx_media_rect_t *buttons = c->layout.buttons;
+   const gfx_media_rect_t *panel = &c->layout.panel;
    int count = (int)c->layout.button_count;
-   int i;
+   int i, bottom;
    if (!count || x < buttons[0].x ||
-         y >= buttons[0].y + buttons[0].h ||
          x >= buttons[count-1].x + buttons[count-1].w)
+      return -1;
+   bottom = buttons[0].y + buttons[0].h;
+   /* Use half the empty padding, leaving the panel edge and any
+    * separate caption row outside the button targets. */
+   if (y >= bottom && ((!c->target.image && c->target.subtitle_tracks &&
+         !c->target.compact_captions) || y >= (bottom + panel->y + panel->h) / 2))
       return -1;
    /* Share the vertical gap with the timeline. A near miss just
     * above Play should not jump to a different playback position. */
-   if (y < buttons[0].y && (c->target.image ||
-         y < (c->layout.timeline.y + c->layout.timeline.h + buttons[0].y) / 2))
-      return -1;
+   if (y < buttons[0].y)
+   {
+      int top = c->target.image ?
+            buttons[0].y - (buttons[0].y - panel->y) / 2 :
+            (c->layout.timeline.y + c->layout.timeline.h + buttons[0].y) / 2;
+      if (y < top)
+         return -1;
+   }
    for (i = 0; i + 1 < count; i++)
       if (x < (buttons[i].x + buttons[i].w + buttons[i+1].x) / 2)
          break;

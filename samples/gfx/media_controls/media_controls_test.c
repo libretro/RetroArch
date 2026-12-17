@@ -793,6 +793,26 @@ static void pointer_focus_handoff(void)
    CHECK(c.dragging && c.press_target == -1);
    gfx_media_controls_release(&c, x - 2, y, 8000025);
    CHECK(f.seeks == 2 && f.pauses == 2);
+   /* Use the inner half of empty bottom padding, never the caption row. */
+   y = (c.layout.buttons[0].y + c.layout.buttons[0].h +
+         c.layout.panel.y + c.layout.panel.h) / 2;
+   gfx_media_controls_pointer(&c, x, y - 1, true, true, 8000026);
+   CHECK(c.press_target == 0);
+   gfx_media_controls_release(&c, x, y - 1, 8000027);
+   CHECK(f.pauses == 3 && f.seeks == 2);
+   gfx_media_controls_pointer(&c, x, y, false, true, 8000028);
+   CHECK(c.hover == (int)c.layout.button_count);
+   target.subtitle_tracks = true;
+   CHECK(gfx_media_controls_update(&c, &target, 640, 480, 8000029));
+   x = c.layout.buttons[0].x + 1;
+   y = c.layout.buttons[0].y + c.layout.buttons[0].h;
+   gfx_media_controls_pointer(&c, x, y, false, true, 8000030);
+   CHECK(c.hover == (int)c.layout.button_count);
+   target.compact_captions = true;
+   CHECK(gfx_media_controls_update(&c, &target, 640, 480, 8000031));
+   y = c.layout.buttons[0].y + c.layout.buttons[0].h;
+   gfx_media_controls_pointer(&c, x, y, false, true, 8000032);
+   CHECK(c.hover == 0);
 }
 
 static void transport(void)
@@ -2081,6 +2101,16 @@ static void shader_toolbar(void)
    CHECK(gfx_media_controls_update(&controls, &target, 640, 480, 2));
    CHECK(controls.layout.button_count == 3);
    CHECK(!gfx_media_controls_action(&controls, GFX_MEDIA_PLAY, 3));
+   {
+      const gfx_media_rect_t *b = &controls.layout.buttons[2];
+      int pad = (b->y - controls.layout.panel.y) / 2;
+      gfx_media_controls_pointer(&controls, b->x, b->y - pad, false, true, 3);
+      CHECK(controls.hover == 2);
+      gfx_media_controls_pointer(&controls, b->x, b->y + b->h + pad - 1, false, true, 3);
+      CHECK(controls.hover == 2);
+      gfx_media_controls_pointer(&controls, b->x, b->y + b->h + pad, false, true, 3);
+      CHECK(controls.hover == 3);
+   }
    CHECK(!gfx_media_controls_action(&controls, GFX_MEDIA_STOP, 3));
    CHECK(!gfx_media_controls_action(&controls, GFX_MEDIA_SEEK_FORWARD, 3));
    /* Confirm on the picture keeps the viewer: Shaders only from its
