@@ -45,7 +45,7 @@ static retro_time_t t_perf_to_usec(retro_perf_tick_t ticks)
 #define cpu_features_perf_to_usec     t_perf_to_usec
 
 /* What the wait reads of its surroundings */
-typedef struct { int unused; } thread_video_t;
+typedef struct { bool ring_timeout_precise; } thread_video_t;
 typedef struct
 {
    retro_time_t      frame_time;
