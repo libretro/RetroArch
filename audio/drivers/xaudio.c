@@ -182,8 +182,8 @@ struct xaudio2
    IXAudio2 *pXAudio2;
    IXAudio2MasteringVoice *pMasterVoice;
    IXAudio2SourceVoice *pSourceVoice;
-   WAVEFORMATEXTENSIBLE wf;
    uint32_t layout;   /* the frontend's mask the source voice carries */
+   bool float_format;
 
    /* Producer-only (emulator thread).  bufptr and write_buffer are
     * stored on every chunk copied in xa_write. */
@@ -523,8 +523,8 @@ static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
                (IXAudio2VoiceCallback*)handle, 0, 0)))
       goto error;
 
-   handle->wf      = desired_wf;
-   handle->layout  = layout;
+   handle->float_format = float_fmt;
+   handle->layout       = layout;
    /* Size whole-frame slots after a named device has selected its rate. */
    slot_frames = (((uint64_t)latency * *rate / 1000) + MAX_BUFFERS - 1)
          / MAX_BUFFERS;
@@ -540,6 +540,9 @@ static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
    if (FAILED(IXAudio2SourceVoice_Start(handle->pSourceVoice, 0,
                XAUDIO2_COMMIT_NOW)))
       goto error;
+
+   RARCH_LOG("[XAudio2] Requesting %u ms latency, using %u ms latency.\n",
+         latency, (unsigned)(slot_frames * MAX_BUFFERS * 1000 / *rate));
 
    if (list)
       string_list_free(list);
@@ -579,10 +582,6 @@ static void *xa_init(const char *dev_id, unsigned rate, unsigned latency,
    }
 
    *new_rate = rate;
-
-   RARCH_LOG("[XAudio2] Requesting %u ms latency, using %u ms latency.\n",
-         latency, (unsigned)((uint64_t)xa->xa->bufsize * MAX_BUFFERS * 1000
-               / xa->xa->wf.Format.nBlockAlign / rate));
 
 #ifdef HAVE_MMDEVICE
    xaudio_imm_start_thread(xa);
@@ -710,7 +709,7 @@ static bool xa_use_float(void *data)
 {
    xa_t *xa              = (xa_t*)data;
    xaudio2_t *handle     = xa->xa;
-   return (handle && handle->wf.Format.wBitsPerSample == 32);
+   return handle && handle->float_format;
 }
 
 static void xa_free(void *data)
