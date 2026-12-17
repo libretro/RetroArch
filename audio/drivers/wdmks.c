@@ -1676,10 +1676,31 @@ static void wdmks_packets_reclaim(HANDLE pin, wdmks_packet_t *packets,
    {
       DWORD moved = 0;
       if (     packets[i].pending
-            && GetOverlappedResult(pin, &packets[i].overlapped, &moved,
-               FALSE))
+            && (GetOverlappedResult(pin, &packets[i].overlapped, &moved,
+                  FALSE) || GetLastError() == ERROR_OPERATION_ABORTED))
          packets[i].pending = false;
    }
+}
+
+/* The header and OVERLAPPED live in the enclosing stream object. */
+static bool wdmks_packets_release(wdmks_packet_t *packets)
+{
+   unsigned i;
+   bool all_returned = true;
+   for (i = 0; i < WDMKS_PACKETS; i++)
+   {
+      if (packets[i].pending)
+      {
+         all_returned = false;
+         continue;
+      }
+      if (packets[i].overlapped.hEvent)
+         CloseHandle(packets[i].overlapped.hEvent);
+      free(packets[i].data);
+   }
+   if (!all_returned)
+      RARCH_WARN("[WDM-KS] Retaining stream state and outstanding packets after close.\n");
+   return all_returned;
 }
 
 typedef struct
@@ -3564,7 +3585,7 @@ static bool wdmks_use_float(void *data)
 static void wdmks_free(void *data)
 {
    wdmks_t *w = (wdmks_t*)data;
-   unsigned i;
+   bool all_returned;
 
    if (!w)
       return;
@@ -3619,32 +3640,15 @@ static void wdmks_free(void *data)
       wdmks_pin_close(&w->stream);
    }
 
-   for (i = 0; i < WDMKS_PACKETS; i++)
-   {
-      /* A packet the kernel did not give back may still be one it is
-       * reading out of and writing into, so its buffer, its OVERLAPPED
-       * and its event are left allocated. Losing a few kilobytes to a
-       * device that has stopped responding is cheaper than freeing
-       * memory that is still in use. */
-      if (w->packets[i].pending)
-      {
-         RARCH_WARN("[WDM-KS] A packet did not come back; leaking its"
-               " buffer rather than freeing memory the device may"
-               " still be using.\n");
-         continue;
-      }
-      if (w->packets[i].overlapped.hEvent)
-         CloseHandle(w->packets[i].overlapped.hEvent);
-      free(w->packets[i].data);
-   }
-
+   all_returned = wdmks_packets_release(w->packets);
    if (w->ac3)
       rac3_encoder_free(w->ac3);
    free(w->ac3_in);
 
    if (w->filter && w->filter != INVALID_HANDLE_VALUE)
       CloseHandle(w->filter);
-   free(w);
+   if (all_returned)
+      free(w);
 }
 
 /* The latency setting is the whole queue, divided between the
@@ -4600,7 +4604,7 @@ static bool wdmks_mic_use_float(const void *driver_context,
 static void wdmks_mic_close(void *driver_context, void *mic_context)
 {
    wdmks_mic_t *m = (wdmks_mic_t*)mic_context;
-   unsigned     i;
+   bool all_returned;
 
    (void)driver_context;
    if (!m)
@@ -4617,23 +4621,13 @@ static void wdmks_mic_close(void *driver_context, void *mic_context)
       wdmks_pin_close(&m->stream);
    }
 
-   for (i = 0; i < WDMKS_PACKETS; i++)
-   {
-      if (m->packets[i].pending)
-      {
-         RARCH_WARN("[WDM-KS] A capture packet did not come back;"
-               " leaking its buffer.\n");
-         continue;
-      }
-      if (m->packets[i].overlapped.hEvent)
-         CloseHandle(m->packets[i].overlapped.hEvent);
-      free(m->packets[i].data);
-   }
+   all_returned = wdmks_packets_release(m->packets);
    if (m->fifo)
       fifo_free(m->fifo);
    if (m->filter != INVALID_HANDLE_VALUE)
       CloseHandle(m->filter);
-   free(m);
+   if (all_returned)
+      free(m);
 }
 
 static void *wdmks_mic_open(void *driver_context, const char *device,

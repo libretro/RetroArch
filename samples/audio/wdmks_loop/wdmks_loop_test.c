@@ -1265,6 +1265,19 @@ static void run_lend_loop(void)
    loop_teardown(&w);
 }
 
+static void run_packet_release(void)
+{
+   wdmks_packet_t packets[WDMKS_PACKETS] = {0};
+   packets[0].pending = true;
+   check(!wdmks_packets_release(packets),
+         "outstanding packet keeps its enclosing stream alive");
+   packet_result = ERROR_OPERATION_ABORTED;
+   wdmks_packets_reclaim(INVALID_HANDLE_VALUE, packets, WDMKS_PACKETS);
+   check(!packets[0].pending && wdmks_packets_release(packets),
+         "confirmed cancellation releases the packet and stream");
+   packet_result = ERROR_IO_INCOMPLETE;
+}
+
 static void run_packet_wait_wrap(void)
 {
    wdmks_t w = {0};
@@ -1462,6 +1475,7 @@ int main(void)
    run_wide_register();
    run_capture_fold();
    run_packet_events();
+   run_packet_release();
    run_packet_wait_wrap();
    run_render_packet_sizes();
    run_ac3_packets();
