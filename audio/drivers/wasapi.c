@@ -963,9 +963,7 @@ static IAudioClient *wasapi_init_client_sh(IMMDevice *device,
     * period instead of the default 10 ms. The write event then fires
     * at that period, and a client blocking on it is released on a
     * grid several times finer - which, with audio_sync on, is the grid
-    * the whole frame loop is released on. Any failure here falls
-    * through to the IAudioClient path below on a fresh client, so a
-    * system that cannot do this behaves exactly as before. The periods
+    * the whole frame loop is released on. The periods
     * are for the engine's own format, so a converted stream skips it. */
    if (!convert && engine_period)
    {
@@ -1021,8 +1019,12 @@ static IAudioClient *wasapi_init_client_sh(IMMDevice *device,
                      p_default);
             }
             else
+            {
+               /* A failed initialization may leave the client unusable. */
+               RELEASE(client);
                RARCH_LOG("[WASAPI] IAudioClient3::InitializeSharedAudioStream at %u frames failed: %s; using the engine's default period.\n",
                      period, mmdevice_hresult_name(hr));
+            }
          }
          _IAudioClient3_Release(client3);
       }
@@ -1033,16 +1035,17 @@ static IAudioClient *wasapi_init_client_sh(IMMDevice *device,
       if (*engine_period)
          goto initialized;
 
-      /* Not taken, or failed partway: start again from a fresh client
-       * so the legacy path sees exactly the object it always has. */
-      RELEASE(client);
-      hr = _IMMDevice_Activate(device, IID_IAudioClient, CLSCTX_ALL, NULL,
-            (void**)&client);
-      if (FAILED(hr))
+      /* Capability queries alone leave the original client uninitialized. */
+      if (!client)
       {
-         RARCH_ERR("[WASAPI] IMMDevice::Activate failed: %s.\n",
-               mmdevice_hresult_name(hr));
-         return NULL;
+         hr = _IMMDevice_Activate(device, IID_IAudioClient, CLSCTX_ALL, NULL,
+               (void**)&client);
+         if (FAILED(hr))
+         {
+            RARCH_ERR("[WASAPI] IMMDevice::Activate failed: %s.\n",
+                  mmdevice_hresult_name(hr));
+            return NULL;
+         }
       }
    }
 #else

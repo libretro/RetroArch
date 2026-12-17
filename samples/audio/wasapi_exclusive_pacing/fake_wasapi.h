@@ -287,6 +287,7 @@ void fake_device_configure(unsigned rate, REFERENCE_TIME min_period_hns,
  * shared-mode period; when locked_period_frames > 0 another stream
  * holds the engine there and any other period is refused with
  * AUDCLNT_E_ENGINE_PERIODICITY_LOCKED. */
+unsigned fake_client_activations(void);
 void fake_device_configure_engine(unsigned engine_min_frames, unsigned locked_period_frames);
 /* The pin's PCM channel limit (0: any) and whether it takes AC-3 over
  * IEC 61937 in exclusive mode - a TV on HDMI: 2 and true. */

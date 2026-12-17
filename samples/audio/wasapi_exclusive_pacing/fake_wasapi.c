@@ -644,11 +644,15 @@ static const IAudioRenderClientVtbl render_vtbl = { r_qi, r_addref, r_release, r
 static HRESULT d_qi(IMMDevice *t, REFIID iid, void **out) { (void)t; (void)iid; *out = NULL; return E_NOINTERFACE; }
 static DWORD   d_addref(IMMDevice *t) { (void)t; return 2; }
 static DWORD   d_release(IMMDevice *t) { (void)t; return 1; }
+static unsigned client_activations;
+unsigned fake_client_activations(void) { return client_activations; }
+
 static HRESULT d_activate(IMMDevice *t, REFIID iid, DWORD ctx, void *pa, void **out)
 {
    fake_client_t *c;
    (void)t; (void)ctx; (void)pa;
    if (memcmp(iid, &IID_IAudioClient, sizeof(GUID)) != 0) { *out = NULL; return E_NOINTERFACE; }
+   client_activations++;
    c = (fake_client_t*)calloc(1, sizeof(*c));
    c->client.lpVtbl  = &client_vtbl;  c->client.fake  = c;
    c->client3.lpVtbl = &client3_vtbl; c->client3.fake = c;
