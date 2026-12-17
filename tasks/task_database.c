@@ -1438,6 +1438,47 @@ static int task_database_crc_cmp(const void *a, const void *b)
    return (x < y) ? -1 : (x > y);
 }
 
+/* For large sets, sort by one CRC byte at a time. Stable passes from
+ * low to high leave the unsigned values in order in the original array.
+ * Keep the bucket offsets off the reader thread stack. */
+static void task_database_sort_crcs(uint32_t *crcs, size_t n)
+{
+   size_t *offsets;
+   uint32_t *src = crcs;
+   uint32_t *dst;
+   unsigned shift;
+
+   if (n < 512 || n > (SIZE_MAX - 256 * sizeof(size_t)) / sizeof(*crcs)
+         || !(offsets = (size_t*)malloc(256 * sizeof(size_t) + n * sizeof(*crcs))))
+   {
+      qsort(crcs, n, sizeof(*crcs), task_database_crc_cmp);
+      return;
+   }
+
+   dst = (uint32_t*)(offsets + 256);
+   for (shift = 0; shift < 32; shift += 8)
+   {
+      size_t i;
+      size_t start = 0;
+      uint32_t *tmp;
+      memset(offsets, 0, 256 * sizeof(*offsets));
+      for (i = 0; i < n; i++)
+         offsets[(src[i] >> shift) & 255]++;
+      for (i = 0; i < 256; i++)
+      {
+         size_t count = offsets[i];
+         offsets[i] = start;
+         start += count;
+      }
+      for (i = 0; i < n; i++)
+         dst[offsets[(src[i] >> shift) & 255]++] = src[i];
+      tmp = src;
+      src = dst;
+      dst = tmp;
+   }
+   free(offsets);
+}
+
 /* CRC-32 over the stored CRCs, de-duplicated and sorted, each as four
  * big-endian bytes, so that any packing of the same ROMs gives the
  * same value.  Empty members and cue or gdi sheets are left out; a
@@ -1471,7 +1512,7 @@ static uint32_t task_database_members_fp(const scan_members_t *m)
       crcs[n++] = crc;
    }
    if (!sorted && n)
-      qsort(crcs, n, sizeof(*crcs), task_database_crc_cmp);
+      task_database_sort_crcs(crcs, n);
    if (n)
    {
       /* Compact in place. The output never overtakes the current CRC.
