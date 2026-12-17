@@ -813,7 +813,7 @@ void gfx_media_controls_pointer(gfx_media_controls_t *c, int x, int y,
             (c->statusbars_hidden || !gfx_media_inside(&c->layout.panel, x, y));
       c->pan_moved = false;
    }
-   if (c->held && c->pan_capture)
+   if (pressed && c->held && c->pan_capture)
       gfx_media_pan_move(c, x, y);
    c->last_x = x; c->last_y = y;
    /* A cancelled press may still be down. Recapturing it would
@@ -846,7 +846,8 @@ void gfx_media_controls_release(gfx_media_controls_t *c, int x, int y,
    if (!c || !c->target.user) return;
    if (c->pan_capture || c->pan_moved)
    {
-      if (c->held) gfx_media_pan_move(c, x, y);
+      /* Only held samples describe motion. A tap release can report the
+       * press origin, and a lifted touchscreen can report (0, 0). */
       gfx_media_controls_cancel_pointer(c);
       return;
    }

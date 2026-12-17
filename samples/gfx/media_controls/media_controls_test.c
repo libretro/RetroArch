@@ -2382,6 +2382,15 @@ static void image_navigation(void)
       by = media->controls.layout.buttons[0].y + 1;
       CHECK(menu_media_controls_release(media, bx, by, 23));
       CHECK(media->controls.image_zoom == 2 && !media->controls.pan_capture);
+      CHECK(media->controls.pan_x == 0.5f && media->controls.pan_y == 0.5f);
+      gfx_media_controls_pointer(&media->controls, 200, 200, false, true, 24);
+      gfx_media_controls_pointer(&media->controls, 200, 200, true, true, 25);
+      gfx_media_controls_pointer(&media->controls, 201, 202, true, true, 26);
+      CHECK(media->controls.pan_x > 0.50f && media->controls.pan_x < 0.51f);
+      CHECK(media->controls.pan_y > 0.50f && media->controls.pan_y < 0.51f);
+      gfx_media_controls_pointer(&media->controls, 0, 0, false, true, 27);
+      CHECK(menu_media_controls_release(media, 200, 200, 28));
+      CHECK(media->controls.pan_x > 0.50f && media->controls.pan_y > 0.50f);
       media->controls.pan_x = media->controls.pan_y = 0;
    }
    free(media);

@@ -5791,8 +5791,9 @@ static void materialui_render(void *data,
          controls_pointer.flags &= ~(MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED);
       }
       /* Tap releases use the press origin, including timeline seeks.
-       * Once dragging, only a scrub still tracks horizontal movement. */
-      else if (shown && mui->pointer_press_active)
+       * A captured image pan uses the live pointer on every frame,
+       * including movement below the menu's swipe threshold. */
+      else if (shown && mui->pointer_press_active && !mui->media.controls.pan_capture)
       {
          if (!(controls_pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
             controls_pointer.pos = pointer_target;
