@@ -69,6 +69,7 @@ static unsigned ioctl_calls;
 static bool report_position;
 static DWORDLONG device_position[2]; /* PlayOffset, WriteOffset */
 static LPOVERLAPPED rejected_submission;
+static DWORD submission_error = ERROR_DEVICE_NOT_CONNECTED;
 static bool reject_state_change;
 static ULONG *observed_state;
 static BOOL test_ioctl(HANDLE h, DWORD code, LPVOID in, DWORD in_size,
@@ -86,7 +87,7 @@ static BOOL test_ioctl(HANDLE h, DWORD code, LPVOID in, DWORD in_size,
    }
    if (ov && ov == rejected_submission)
    {
-      SetLastError(ERROR_DEVICE_NOT_CONNECTED);
+      SetLastError(submission_error);
       return FALSE;
    }
    if (report_position && out && out_size == sizeof(device_position) && returned && !ov)
@@ -1822,12 +1823,26 @@ static void run_lend_loop(void)
    loop_teardown(&w);
 }
 
+static void run_capture_submit_disconnect(void)
+{
+   wdmks_mic_t m = {0};
+   unsigned calls;
+   rejected_submission = &m.packets[1].overlapped;
+   check(!wdmks_mic_start(NULL, &m) && m.packets[0].pending && !m.packets[1].pending,
+         "capture disconnect preserves ownership of previously submitted packets");
+   rejected_submission = NULL;
+   calls = ioctl_calls;
+   check(!wdmks_mic_start(NULL, &m) && ioctl_calls == calls,
+         "disconnected capture pin rejects restart without further device requests");
+}
+
 static void run_capture_start_retry(void)
 {
    wdmks_mic_t m = {0};
    ULONG state = RA_KSSTATE_STOP;
    unsigned calls;
    observed_state = &state;
+   submission_error = ERROR_BUSY;
    rejected_submission = &m.packets[1].overlapped;
    check(!wdmks_mic_start(NULL, &m) && !m.running && state == RA_KSSTATE_PAUSE
          && m.packets[0].pending && !m.packets[1].pending,
@@ -1845,6 +1860,7 @@ static void run_capture_start_retry(void)
    check(wdmks_mic_start(NULL, &m) && state == RA_KSSTATE_RUN && ioctl_calls == calls + 1,
          "resume from pause needs only the RUN request");
    rejected_submission = NULL;
+   submission_error = ERROR_DEVICE_NOT_CONNECTED;
    observed_state = NULL;
 }
 
@@ -1862,11 +1878,13 @@ static void run_capture_requeue_retry(bool restart)
    m.packets[1].data = (unsigned char*)&samples[1];
    wdmks_mic_start(NULL, &m);
    m.packets[0].header.DataUsed = m.packets[1].header.DataUsed = sizeof(int16_t);
+   submission_error = ERROR_BUSY;
    completed_packet = rejected_submission = &m.packets[0].overlapped;
    completion_polls = 1;
    check(!wdmks_mic_packets_drain(&m) && FIFO_READ_AVAIL(m.fifo) == sizeof(int16_t),
          "failed requeue retains the completed sample");
    rejected_submission = NULL;
+   submission_error = ERROR_DEVICE_NOT_CONNECTED;
    completed_packet = &m.packets[1].overlapped;
    if (restart)
       check(wdmks_mic_stop(NULL, &m) && wdmks_mic_start(NULL, &m),
@@ -2367,6 +2385,7 @@ int main(void)
    run_wide_register();
    run_capture_fold();
    run_packet_events();
+   run_capture_submit_disconnect();
    run_capture_start_retry();
    run_capture_requeue_retry(false);
    run_capture_requeue_retry(true);

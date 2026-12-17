@@ -4409,6 +4409,7 @@ static size_t wdmks_mic_fold(wdmks_mic_t *m, const unsigned char *src,
 static bool wdmks_mic_packet_submit(wdmks_mic_t *m, wdmks_packet_t *p)
 {
    DWORD written = 0;
+   DWORD error;
 
    p->header.Size                         = sizeof(p->header);
    p->header.Data                         = p->data;
@@ -4434,11 +4435,14 @@ static bool wdmks_mic_packet_submit(wdmks_mic_t *m, wdmks_packet_t *p)
       p->pending = true;
       return true;
    }
-   if (GetLastError() == ERROR_IO_PENDING)
+   error = GetLastError();
+   if (error == ERROR_IO_PENDING)
    {
       p->pending = true;
       return true;
    }
+   if (error == ERROR_DEVICE_NOT_CONNECTED)
+      retro_atomic_store_release_int(&m->packet_failed, 1);
    return false;
 }
 
