@@ -1218,48 +1218,55 @@ static size_t gtm_name_length(const struct gtm_rec *r)
    return r->stem_len + gtm_exts[GTM_EXT(r)].len;
 }
 
-/* The slot of the name @s in the name table: its record + 1, or 0. */
-static uint32_t *gtm_name_slot(const gfx_thumbnail_match_index_t *idx,
-      const char *s, size_t len)
+/* Only for names already known to be unique. */
+static uint32_t *gtm_empty_slot(const gfx_thumbnail_match_index_t *idx,
+      uint32_t hash)
 {
    size_t mask = idx->names_cap - 1;
-   size_t i    = gtm_hash(s, len) & mask;
-   for (;;)
-   {
-      uint32_t *slot = &idx->names[i];
-      if (     !*slot
-            || (     gtm_name_length(&idx->recs[*slot - 1]) == len
-                  && !memcmp(idx->recs[*slot - 1].name, s, len)))
-         return slot;
+   size_t i    = hash & mask;
+   while (idx->names[i])
       i = (i + 1) & mask;
-   }
+   return &idx->names[i];
 }
 
-/* Room for one more name at half load. */
-static bool gtm_names_grow(gfx_thumbnail_match_index_t *idx)
+/* Look up before growing: a duplicate at half load needs no new slot. */
+static uint32_t *gtm_name_slot(gfx_thumbnail_match_index_t *idx,
+      const char *s, size_t len)
 {
    size_t i;
-   size_t cap = idx->names_cap ? idx->names_cap * 2 : 512;
+   size_t cap = idx->names_cap;
    uint32_t *old = idx->names;
-   if ((idx->count + 1) * 2 <= idx->names_cap)
-      return true;
+   uint32_t hash = gtm_hash(s, len);
+   if (cap)
+   {
+      i = hash & (cap - 1);
+      while (old[i])
+      {
+         const struct gtm_rec *r = &idx->recs[old[i] - 1];
+         if (gtm_name_length(r) == len && !memcmp(r->name, s, len))
+            return &old[i];
+         i = (i + 1) & (cap - 1);
+      }
+      if (idx->count < cap / 2)
+         return &old[i];
+      if (cap > (size_t)-1 / 2)
+         return NULL;
+   }
+   cap = cap ? cap * 2 : 512;
    if (!(idx->names = (uint32_t*)calloc(cap, sizeof(*idx->names))))
    {
       idx->names = old;
-      return false;
+      return NULL;
    }
    idx->names_cap = cap;
    for (i = 0; i < idx->count; i++)
    {
-      /* Existing records are unique. Only look for an empty slot. */
       const struct gtm_rec *r = &idx->recs[i];
-      size_t slot = gtm_hash(r->name, gtm_name_length(r)) & (cap - 1);
-      while (idx->names[slot])
-         slot = (slot + 1) & (cap - 1);
-      idx->names[slot] = (uint32_t)(i + 1);
+      *gtm_empty_slot(idx, gtm_hash(r->name, gtm_name_length(r))) =
+            (uint32_t)(i + 1);
    }
    free(old);
-   return true;
+   return gtm_empty_slot(idx, hash);
 }
 
 static void gtm_record_metadata(struct gtm_rec *r, const struct gtm_parse *p,
@@ -1292,10 +1299,10 @@ bool gfx_thumbnail_match_index_add_types(gfx_thumbnail_match_index_t *idx,
    ext = gtm_ext(name, len, &stem_len);
    if (ext < 0 || !stem_len || stem_len >= GTM_NAME_MAX)
       return true;
-   if (!gtm_names_grow(idx))
+   if (!(slot = gtm_name_slot(idx, name, len)))
       return false;
    /* Listed in another folder already: one record for both */
-   if (*(slot = gtm_name_slot(idx, name, len)))
+   if (*slot)
    {
       r             = &idx->recs[*slot - 1];
       r->ext_types |= (uint8_t)(types << 4);

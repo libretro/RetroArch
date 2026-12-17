@@ -330,6 +330,17 @@ static void test_name_growth(void)
             gfx_thumbnail_match_index_free(idx);
             return;
          }
+         if (!pass && (i == 255 || i == 511))
+         {
+            size_t cap = idx->names_cap;
+            if (!gfx_thumbnail_match_index_add_types(idx, name, 2)
+                  || idx->names_cap != cap || idx->count != i + 1
+                  || GTM_TYPES(&idx->recs[i]) != 3u)
+            {
+               printf("[FAIL] duplicate at half load: %s\n", name);
+               failures++;
+            }
+         }
       }
    gfx_thumbnail_match_index_free(idx);
 }
