@@ -200,8 +200,48 @@ static void incremental(void)
    }
 }
 
+static void ass_events(void)
+{
+   static const char *cases[] = {
+      "[events]\nFormat: Start, End, Text\n"
+      "Dialogue: 0:00:02.00,0:00:04.00,second\n"
+      "Dialogue: 0:00:01.01,0:00:03.00,{\\k40}first\n"
+      "Dialogue: 0:00:01.01,0:00:03.00,{\\p1}m 0 0 l 1 1",
+      "[Events]\nFormat: End,Text",
+      "[Events]\nFormat: Start,End,Text\nDialogue: 0:61:01.00,2:00:00.00,bad",
+      "[Events]\nDialogue: missing fields",
+      "[Events]\nComment: ignored"
+   };
+   size_t i;
+   for (i = 0; i < sizeof(cases) / sizeof(*cases); i++)
+   {
+      size_t size = strlen(cases[i]);
+      char *owned = (char*)malloc(size);
+      rsubtitle_srt_t *track;
+      int status;
+      assert(owned);
+      memcpy(owned, cases[i], size);
+      track = rsubtitle_ass_begin(owned, size);
+      assert(track);
+      do { status = rsubtitle_srt_iterate(track, 1); } while (!status);
+      assert(status == (i ? -1 : 1));
+      if (!i)
+      {
+         assert(rsubtitle_srt_count(track) == 2);
+         assert(!strcmp(rsubtitle_srt_cue(track, 0)->text, "first"));
+         assert(rsubtitle_srt_cue(track, 0)->start_us == 1010000);
+         assert(rsubtitle_srt_find(track, 2000000) == 0);
+         assert(rsubtitle_srt_find_from(track, 2000000, 1) == 1);
+         assert(rsubtitle_srt_find(track, 3000000) == 1);
+      }
+      rsubtitle_srt_free(track);
+   }
+   puts("PASS: SSA/ASS incremental events, overlap, drawings and invalid input");
+}
+
 int main(void)
 {
+   ass_events();
    basic();
    malformed();
    lookup_oracle();

@@ -119,6 +119,14 @@ with tempfile.TemporaryDirectory(prefix="subtitle-webm-") as temporary:
     movie = root / "captions.mkv"
     subprocess.run([os.environ.get("FFMPEG", "ffmpeg"), "-v", "error", "-y", "-i", str(source),
                     "-map", "0:0", "-map", "0:0", "-c:s", "srt", str(movie)], check=True)
+    for codec in (b"S_TEXT/ASS", b"S_TEXT/SSA"):
+        embedded = root / "styled.mkv"
+        subprocess.run([os.environ.get("FFMPEG", "ffmpeg"), "-v", "error", "-y", "-i", str(source),
+                        "-map", "0:0", "-map", "0:0", "-c:s", "ass", str(embedded)], check=True)
+        if codec == b"S_TEXT/SSA":
+            embedded.write_bytes(embedded.read_bytes().replace(b"S_TEXT/ASS", codec))
+        subprocess.run([str(binary), str(embedded)], check=True,
+                       env=dict(os.environ, SUBTITLE_EXPECT_WEBM="1"))
     source.unlink()
     env = dict(os.environ, SUBTITLE_EXPECT_WEBM="1")
     subprocess.run([str(binary), str(movie)], check=True, env=env)

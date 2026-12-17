@@ -351,12 +351,19 @@ static void embedded(const char *path, bool threaded)
 
 static void vtt_mode(bool threaded)
 {
+   static const char ass[] = "\xef\xbb\xbf[Script Info]\r\n[Events]\r\n"
+      "Format: End, Start, Style, Text\r\n"
+      "Comment: ignored\r\n"
+      "Dialogue: 0:00:01.20,0:00:00.10,Default,{\\i1}One, two{\\i0}\\N"
+      "{\\p1}m 0 0 l 1 1{\\p0}three\\hfour";
+   static const char ssa[] = "[Events]\n"
+      "Dialogue: Marked=0,0:00:00.10,0:00:01.20,Default,,0,0,0,,SSA\\ntext\n";
    static const char vtt[] = "WEBVTT\n\nSTYLE\n::cue { color: lime; }\n\n"
       "id\n00:00.100 --> 00:01.200 align:center\nWebVTT \303\251\n";
    task_subtitle_catalog_t *catalog;
    task_subtitle_request_t *request;
    rsubtitle_srt_t *track;
-   char movie[96], paths[3][96], decoy[96];
+   char movie[96], paths[5][96], decoy[96];
    FILE *file;
    unsigned i;
    unsigned long pid = (unsigned long)sample_getpid();
@@ -367,11 +374,13 @@ static void vtt_mode(bool threaded)
    sprintf(paths[0], "subtitle-vtt-%lu.en.VTT", pid);
    sprintf(paths[1], "subtitle-vtt-%lu.srt", pid);
    sprintf(paths[2], "subtitle-vtt-%lu.vtt", pid);
+   sprintf(paths[3], "subtitle-vtt-%lu.z.ASS", pid);
+   sprintf(paths[4], "subtitle-vtt-%lu.zz.ssa", pid);
    sprintf(decoy, "subtitle-vtt-%lu-other.vtt", pid);
-   for (i = 0; i < 3; i++)
+   for (i = 0; i < 5; i++)
    {
       file = fopen(paths[i], "wb");
-      assert(file && fputs(i == 1
+      assert(file && fputs(i == 3 ? ass : i == 4 ? ssa : i == 1
                ? "1\n00:00:00,100 --> 00:00:01,200\nSubRip\n" : vtt, file) >= 0);
       assert(!fclose(file));
    }
@@ -385,8 +394,8 @@ static void vtt_mode(bool threaded)
       retro_sleep(1);
    }
    assert(task_subtitle_catalog_status(catalog) == 1
-         && task_subtitle_catalog_count(catalog) == 3);
-   for (i = 0; i < 3; i++)
+         && task_subtitle_catalog_count(catalog) == 5);
+   for (i = 0; i < 5; i++)
    {
       const task_subtitle_entry_t *entry = task_subtitle_catalog_entry(catalog, i);
       const rsubtitle_vtt_cue_t *info;
@@ -401,7 +410,10 @@ static void vtt_mode(bool threaded)
       assert(rsubtitle_srt_cue(track, 0)->start_us == 100000
             && rsubtitle_srt_cue(track, 0)->end_us == 1200000);
       info = rsubtitle_vtt_cue_info(track, 0);
-      if (i == 1)
+      if (i >= 3)
+         assert(!info && !strcmp(rsubtitle_srt_cue(track, 0)->text,
+                  i == 3 ? "One, two\nthree\302\240four" : "SSA text"));
+      else if (i == 1)
          assert(!info && !strcmp(rsubtitle_srt_cue(track, 0)->text, "SubRip"));
       else
       {
@@ -428,9 +440,9 @@ static void vtt_mode(bool threaded)
    }
    drain();
    task_queue_deinit();
-   for (i = 0; i < 3; i++) assert(!remove(paths[i]));
+   for (i = 0; i < 5; i++) assert(!remove(paths[i]));
    assert(!remove(decoy));
-   puts("PASS: VTT/SRT sidecar discovery, worker metadata and cancellation");
+   puts("PASS: ASS/SSA/VTT/SRT sidecar discovery, worker metadata and cancellation");
 }
 
 int main(int argc, char **argv)

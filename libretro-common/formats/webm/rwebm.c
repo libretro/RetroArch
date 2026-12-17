@@ -13,7 +13,7 @@
  * Segment > Tracks for the track table) and then streams SimpleBlocks and
  * Block(Group)s out of the clusters in file order. Raw CodecID, private
  * data, BlockDuration and BlockAdditions are also exposed for text subtitle
- * tracks; RetroArch tasks/task_subtitle.c loads S_TEXT/UTF8 and
+ * tracks; RetroArch tasks/task_subtitle.c loads SSA/ASS, S_TEXT/UTF8 and
  * S_TEXT/WEBVTT, including cue timing and WebVTT metadata.
  *
  * The whole input is supplied up front and borrowed, not copied; returned

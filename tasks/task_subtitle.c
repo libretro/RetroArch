@@ -72,7 +72,7 @@ struct subtitle_webm
    size_t length, avail, need_hi, feed_from;
    size_t used, capacity, count, span_capacity;
    size_t header_size, header_done;
-   bool vtt;
+   bool vtt, ass;
 };
 #endif
 
@@ -109,6 +109,12 @@ static const char *subtitle_iso639(const char *code)
    return NULL;
 }
 #endif
+
+static bool subtitle_ass_extension(const char *extension)
+{
+   return extension && (string_is_equal_noncase(extension, ".ass")
+         || string_is_equal_noncase(extension, ".ssa"));
+}
 
 #ifdef HAVE_RWEBM
 static void subtitle_webm_free(struct subtitle_webm *webm)
@@ -160,6 +166,12 @@ static int subtitle_webm_open(struct subtitle_webm *webm, const char *path)
    if (!data_transfer_window_extend(webm->window, end)) return -1;
    webm->avail = end;
    return 0;
+}
+
+static bool subtitle_webm_ass(const char *id)
+{
+   return !strcmp(id, "S_TEXT/ASS") || !strcmp(id, "S_TEXT/SSA")
+      || !strcmp(id, "S_ASS") || !strcmp(id, "S_SSA");
 }
 
 static int subtitle_webm_vtt_metadata(const rwebm_packet *packet,
@@ -243,9 +255,11 @@ static int subtitle_webm_step(task_subtitle_request_t *request)
       track = rwebm_get_track(webm->demux, request->embedded_track);
       if (!track || track->type != RWEBM_TRACK_OTHER
             || (strcmp(track->codec_id, "S_TEXT/UTF8")
+               && !subtitle_webm_ass(track->codec_id)
                && strcmp(track->codec_id, "S_TEXT/WEBVTT")))
          return -1;
       if (!subtitle_webm_language(webm, request->embedded_track)) return -1;
+      webm->ass = subtitle_webm_ass(track->codec_id);
       webm->vtt = !strcmp(track->codec_id, "S_TEXT/WEBVTT");
       if (webm->vtt)
       {
@@ -312,6 +326,8 @@ static int subtitle_webm_step(task_subtitle_request_t *request)
          request->track = rsubtitle_vtt_begin_cues(text, webm->used, spans,
                webm->count, metadata, header, webm->header_size);
       }
+      else if (webm->ass)
+         request->track = rsubtitle_ass_begin_cues(text, webm->used, spans, webm->count);
       else
          request->track = rsubtitle_srt_begin_cues(text, webm->used, spans, webm->count);
       if (request->track)
@@ -795,7 +811,9 @@ static void subtitle_task_handler(retro_task_t *task)
          const char *extension = strrchr(request->path, '.');
          request->input = NULL;
          subtitle_task_close(request);
-         request->track = extension && string_is_equal_noncase(extension, ".vtt")
+         request->track = subtitle_ass_extension(extension)
+            ? rsubtitle_ass_begin(input, request->size)
+            : extension && string_is_equal_noncase(extension, ".vtt")
             ? rsubtitle_vtt_begin(input, request->size)
             : rsubtitle_srt_begin(input, request->size);
          if (!request->track)
@@ -972,6 +990,7 @@ static bool subtitle_catalog_add(task_subtitle_catalog_t *catalog,
 #endif
          || name[catalog->stem_length] != '.'
          || (!string_is_equal_noncase(name + length - 4, ".srt")
+            && !subtitle_ass_extension(name + length - 4)
             && !string_is_equal_noncase(name + length - 4, ".vtt")))
       return true;
    if (retro_dirent_is_dir(catalog->directory, NULL))
@@ -1023,6 +1042,7 @@ static int subtitle_catalog_webm(task_subtitle_catalog_t *catalog)
    track = rwebm_get_track(catalog->webm->demux, catalog->embedded_cursor);
    if (track && track->type == RWEBM_TRACK_OTHER
          && (!strcmp(track->codec_id, "S_TEXT/UTF8")
+            || subtitle_webm_ass(track->codec_id)
             || !strcmp(track->codec_id, "S_TEXT/WEBVTT")))
    {
       length = strlen(catalog->movie);

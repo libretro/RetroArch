@@ -4,6 +4,7 @@ SUBTITLE_SOURCES := $(ROOT)/formats/subtitle/rsubtitle_srt.c \
                     $(ROOT)/formats/subtitle/rsubtitle_vtt.c
 HEADERS := $(ROOT)/include/formats/rsubtitle_srt.h \
            $(ROOT)/include/formats/rsubtitle_vtt.h \
+           $(ROOT)/formats/subtitle/rsubtitle_ass_internal.h \
            $(ROOT)/formats/subtitle/rsubtitle_vtt_internal.h \
            $(ROOT)/formats/subtitle/rsubtitle_languages.h \
            $(ROOT)/formats/subtitle/rsubtitle_entities.h

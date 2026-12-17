@@ -83,6 +83,7 @@ struct rsubtitle_srt
    size_t vtt_region_cursor, vtt_region_lookup;
    size_t vtt_css_cursor;
    enum srt_stage stage;
+   unsigned ass, ass_start, ass_end, ass_text;
    unsigned line_kind, vtt, vtt_cue_seen, vtt_metadata, vtt_flags;
    int vtt_regions_done, vtt_region_started;
    int vtt_css_done, vtt_css_started;
@@ -644,6 +645,23 @@ static int srt_prepare_index(rsubtitle_srt_t *track)
    return 1;
 }
 
+#include "rsubtitle_ass_internal.h"
+
+rsubtitle_srt_t *rsubtitle_ass_begin(char *data, size_t size)
+{
+   rsubtitle_srt_t *track = rsubtitle_srt_begin(data, size);
+   if (track) track->ass = 1;
+   return track;
+}
+
+rsubtitle_srt_t *rsubtitle_ass_begin_cues(char *data, size_t size,
+      rsubtitle_srt_span_t *spans, size_t count)
+{
+   rsubtitle_srt_t *track = rsubtitle_srt_begin_cues(data, size, spans, count);
+   if (track) track->ass = 1;
+   return track;
+}
+
 static int vtt_time(const char **cursor, int64_t *time_us)
 {
    const char *p = *cursor, *start = p;
@@ -958,7 +976,8 @@ static int srt_cues_step(rsubtitle_srt_t *track)
       track->scan += length;
       return 1;
    }
-   if (!srt_append(track, &track->pending))
+   if (!(track->ass ? ass_dialogue(track, track->data + span->offset, 1)
+         : srt_append(track, &track->pending)))
       return 0;
    track->span_cursor++;
    track->scan = 0;
@@ -1242,7 +1261,8 @@ int rsubtitle_srt_iterate(rsubtitle_srt_t *track, size_t work)
             }
             break;
          case SRT_LINES:
-            if (!(track->vtt ? vtt_lines_step(track) : srt_lines_step(track)))
+            if (!(track->ass ? ass_lines_step(track)
+                  : track->vtt ? vtt_lines_step(track) : srt_lines_step(track)))
                track->stage = SRT_ERROR;
             break;
          case SRT_VTT_REGIONS:

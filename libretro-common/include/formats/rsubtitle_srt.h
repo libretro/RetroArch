@@ -59,6 +59,13 @@ rsubtitle_srt_t *rsubtitle_srt_begin(char *data, size_t size);
  * Uses the same input/cue/text limits and incremental validation/indexing. */
 rsubtitle_srt_t *rsubtitle_srt_begin_cues(char *data, size_t size,
       rsubtitle_srt_span_t *spans, size_t count);
+/* UTF-8 SSA/ASS plain-text playback. Same ownership and query API.
+ * Each line or non-overlapping Matroska packet (ReadOrder through Text)
+ * is validated incrementally and finalized in place in one bounded step
+ * (up to 65536 bytes). Style overrides and drawings are not rendered. */
+rsubtitle_srt_t *rsubtitle_ass_begin(char *data, size_t size);
+rsubtitle_srt_t *rsubtitle_ass_begin_cues(char *data, size_t size,
+      rsubtitle_srt_span_t *spans, size_t count);
 int rsubtitle_srt_iterate(rsubtitle_srt_t *track, size_t work);
 void rsubtitle_srt_free(rsubtitle_srt_t *track);
 size_t rsubtitle_srt_count(const rsubtitle_srt_t *track);
