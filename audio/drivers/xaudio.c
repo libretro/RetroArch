@@ -106,7 +106,6 @@ typedef struct
 #endif
 #endif
    xaudio2_t *xa;
-   size_t bufsize;
    uint8_t flags;
 } xa_t;
 
@@ -414,8 +413,9 @@ static void *xa_device_list_new(void *u)
 
 static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
       uint32_t layout,
-      unsigned latency, size_t len, bool float_fmt, const char *dev_id)
+      unsigned latency, bool float_fmt, const char *dev_id)
 {
+   uint64_t slot_frames;
    int32_t idx_found        = -1;
    WAVEFORMATEXTENSIBLE desired_wf;
    struct string_list *list = NULL;
@@ -549,7 +549,14 @@ static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
 
    handle->wf      = desired_wf;
    handle->layout  = layout;
-   handle->bufsize = len / MAX_BUFFERS;
+   /* Size whole-frame slots after a named device has selected its rate. */
+   slot_frames = (((uint64_t)latency * *rate / 1000) + MAX_BUFFERS - 1)
+         / MAX_BUFFERS;
+   if (!slot_frames || !desired_wf.Format.nBlockAlign
+         || slot_frames > (UINT32_C(0x80000000) / desired_wf.Format.nBlockAlign)
+         || slot_frames > SIZE_MAX / MAX_BUFFERS / desired_wf.Format.nBlockAlign)
+      goto error;
+   handle->bufsize = (size_t)slot_frames * desired_wf.Format.nBlockAlign;
    handle->buf     = (uint8_t*)malloc(handle->bufsize * MAX_BUFFERS);
    if (!handle->buf)
       goto error;
@@ -572,7 +579,6 @@ error:
 static void *xa_init(const char *dev_id, unsigned rate, unsigned latency,
        unsigned *new_rate)
 {
-   size_t bufsize;
    uint32_t layout;
    unsigned channels;
    bool want_float = (config_get_ptr()->uints.audio_format_negotiation
@@ -589,12 +595,7 @@ static void *xa_init(const char *dev_id, unsigned rate, unsigned latency,
     * to the mastering voice's speakers, so what is asked is carried. */
    layout      = audio_driver_requested_layout();
    channels    = audio_layout_channels(layout);
-   /* Each source buffer must contain a whole number of PCM frames. */
-   bufsize     = ((size_t)latency * rate / 1000 + MAX_BUFFERS - 1)
-         & ~(size_t)MAX_BUFFERS_MASK;
-   xa->bufsize = bufsize * channels * (want_float ? sizeof(float) : sizeof(int16_t));
-
-   if (!(xa->xa = xaudio2_new(&rate, channels, layout, latency, xa->bufsize, want_float, dev_id)))
+   if (!(xa->xa = xaudio2_new(&rate, channels, layout, latency, want_float, dev_id)))
    {
       RARCH_ERR("[XAudio2] Failed to init driver.\n");
       free(xa);
@@ -603,8 +604,9 @@ static void *xa_init(const char *dev_id, unsigned rate, unsigned latency,
 
    *new_rate = rate;
 
-   RARCH_LOG("[XAudio2] Requesting %u ms latency, using %d ms latency.\n",
-         latency, (int)bufsize * 1000 / rate);
+   RARCH_LOG("[XAudio2] Requesting %u ms latency, using %u ms latency.\n",
+         latency, (unsigned)((uint64_t)xa->xa->bufsize * MAX_BUFFERS * 1000
+               / xa->xa->wf.Format.nBlockAlign / rate));
 
 #ifdef HAVE_MMDEVICE
    xaudio_imm_start_thread(xa);
@@ -880,7 +882,7 @@ static size_t xa_buffer_size(void *data)
    xa_t *xa = (xa_t*)data;
    if (!xa)
       return 0;
-   return xa->bufsize;
+   return xa->xa->bufsize * MAX_BUFFERS;
 }
 
 static void xa_device_list_free(void *u, void *slp)

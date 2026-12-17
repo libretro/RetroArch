@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <windows.h>
+#include <lists/string_list.h>
 
 #include "audio/audio_driver.h"
 
@@ -240,6 +241,26 @@ int main(void)
       d->free(xa);
    }
    check(i == 8, "eight streams reopen and close immediately");
+   {
+      struct string_list *devices = d->device_list_new(NULL);
+      if (devices && devices->size)
+      {
+         xa = d->init(devices->elems[0].data, 32000, 33, &new_rate);
+         check(xa != NULL, "open a named endpoint");
+         if (xa)
+         {
+            size_t frames = (new_rate * 33 / 1000 + 15) / 16;
+            printf("  (named endpoint: requested 32000 Hz, selected %u Hz)\n", new_rate);
+            check(d->buffer_size(xa) == frames * 16 * 2 * sizeof(int16_t),
+                  "ring capacity follows the selected endpoint rate");
+            d->free(xa);
+         }
+      }
+      else
+         puts("  [skip] no named endpoint");
+      if (devices)
+         d->device_list_free(NULL, devices);
+   }
    printf("\n%s\n", failures ? "FAILURES" : "all passed");
    return failures ? 1 : 0;
 }
