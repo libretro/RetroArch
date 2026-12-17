@@ -2126,7 +2126,7 @@ static int write_rar5_entries(const char *path, const zip_entry_t *e,
          PUT32(b + q, e[i].crc);
          q += 4;
       }
-      q += rar5_vint(b + q, 0);                /* stored */
+      q += rar5_vint(b + q, e[i].method << 7); /* compression method */
       q += rar5_vint(b + q, 0);                /* host */
       q += rar5_vint(b + q, nlen);
       memcpy(b + q, e[i].name, nlen);
@@ -6679,6 +6679,25 @@ static void crc0_lane(const char *root, const char *pl_dir, bool threaded)
    sprintf(detail, "%d member lookups", stored);
    check(started && stored == 1 && file_contains(lpl, "c0_nocrc.rar#b.ct")
          && !file_contains(lpl, "c0_nocrc.rar#a.ct"), what, detail);
+
+   /* Method 7 is unsupported. Its stored CRC would otherwise match. */
+   e[1]        = e[2];
+   e[1].name   = "skip.ct";
+   e[1].crc    = crc[1];
+   e[1].method = 7;
+   if (!write_rar5_entries(p, e, 4))
+      goto fixture;
+   filestream_delete(lpl);
+   retro_atomic_store_release_int(&stored_reads, 0);
+   stored_name = "c0_nocrc.rar#";
+   started     = run_scan(dir) && scan_completed;
+   stored_name = NULL;
+   stored      = retro_atomic_load_acquire_int(&stored_reads);
+   sprintf(what, "expanded RAR with unsupported file: only missing CRC read %s", q);
+   sprintf(detail, "%d member lookups", stored);
+   check(started && stored == 1 && file_contains(lpl, "c0_nocrc.rar#b.ct")
+         && !file_contains(lpl, "c0_nocrc.rar#a.ct")
+         && !file_contains(lpl, "c0_nocrc.rar#skip.ct"), what, detail);
    return;
 
 fixture:

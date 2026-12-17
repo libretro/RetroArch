@@ -1557,7 +1557,14 @@ static scan_members_t *task_database_members_read(const char *path)
       /* With name_dirs a folder ends in '/'; rar leaves a member it
        * cannot unpack unnamed: the set may not be all here. */
       if (!len)
+      {
          blank = true;
+         /* RAR supplies a borrowed name even for an empty supported
+          * filename. An unnamed step is an unsupported member, omitted
+          * by the listing callback but still disabling set matching. */
+         if (m->rar_listing && !w->state.borrowed_name)
+            continue;
+      }
       if (!len || name[len - 1] == '/' || name[len - 1] == '\\')
       {
          /* A plain listing can handle skipped names differently. */
