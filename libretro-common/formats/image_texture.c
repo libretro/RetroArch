@@ -401,9 +401,14 @@ static void texture_compressed_free(struct texture_compressed *tc)
 {
    if (tc->source)
       data_transfer_free((data_transfer_t*)tc->source);
-   else
-      free(tc->storage);
-   free(tc->mips);
+   /* Loader payloads have the mip table immediately after the header.
+    * Keep accepting separately allocated tables and storage. */
+   if (tc->mips != (struct texture_mip*)(tc + 1))
+   {
+      if (!tc->source)
+         free(tc->storage);
+      free(tc->mips);
+   }
    free(tc);
 }
 
@@ -418,49 +423,46 @@ static enum image_loader_state image_loader_transferred(image_loader_t *l)
    if (     l->req.want_compressed
          && image_transfer_get_gpu_layout(l->xfer, l->type, l->len, &lay))
    {
-      /* The source kept or copied, so the mip pointers outlive the
-       * caller's buffer; the CPU decode is deferred to
-       * image_texture_realize_rgba */
-      struct texture_compressed *tc = (struct texture_compressed*)
-         calloc(1, sizeof(*tc));
-      if (tc)
+      /* The header, mip table and optional source copy share a lifetime.
+       * A retained transfer already owns the bytes for CPU fallback. */
+      size_t header = sizeof(struct texture_compressed)
+                    + (size_t)lay.num_mips * sizeof(struct texture_mip);
+      size_t copy = l->keep_source ? 0 : l->len;
+      struct texture_compressed *tc;
+      if (copy <= (size_t)-1 - header &&
+            (tc = (struct texture_compressed*)malloc(header + copy)))
       {
-         tc->mips    = (struct texture_mip*)
-            malloc((size_t)lay.num_mips * sizeof(*tc->mips));
-         tc->storage = l->keep_source ? (void*)l->buf : malloc(l->len);
-         if (tc->mips && tc->storage)
+         unsigned i;
+         tc->mips   = (struct texture_mip*)(tc + 1);
+         tc->source = l->keep_source;
+         if (l->keep_source)
          {
-            unsigned i;
-            if (l->keep_source)
-            {
-               tc->source     = l->keep_source;
-               l->source_kept = true;
-            }
-            else
-               memcpy(tc->storage, l->buf, l->len);
-            tc->storage_len = l->len;
-            tc->num_mips    = lay.num_mips;
-            tc->format      = lay.format;
-            tc->type        = l->type;
-            for (i = 0; i < lay.num_mips; i++)
-            {
-               tc->mips[i].data   = (const unsigned char*)tc->storage
-                                  + lay.offset[i];
-               tc->mips[i].width  = lay.width[i];
-               tc->mips[i].height = lay.height[i];
-               tc->mips[i].size   = lay.size[i];
-            }
-            l->compressed = tc;
-            l->width      = lay.width[0];
-            l->height     = lay.height[0];
-            return IMAGE_LOADER_DONE;
+            tc->storage    = (void*)l->buf;
+            l->source_kept = true;
          }
-         if (!l->keep_source)
-            free(tc->storage);
-         free(tc->mips);
-         free(tc);
-         /* Out of memory for the copy: the CPU decode below instead */
+         else
+         {
+            tc->storage = tc->mips + lay.num_mips;
+            memcpy(tc->storage, l->buf, copy);
+         }
+         tc->storage_len = l->len;
+         tc->num_mips    = lay.num_mips;
+         tc->format      = lay.format;
+         tc->type        = l->type;
+         for (i = 0; i < lay.num_mips; i++)
+         {
+            tc->mips[i].data   = (const unsigned char*)tc->storage
+                               + lay.offset[i];
+            tc->mips[i].width  = lay.width[i];
+            tc->mips[i].height = lay.height[i];
+            tc->mips[i].size   = lay.size[i];
+         }
+         l->compressed = tc;
+         l->width      = lay.width[0];
+         l->height     = lay.height[0];
+         return IMAGE_LOADER_DONE;
       }
+      /* Fall back to CPU decoding if allocation failed. */
    }
    return IMAGE_LOADER_RUNNING;
 }

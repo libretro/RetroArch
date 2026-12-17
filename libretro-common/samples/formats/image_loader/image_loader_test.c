@@ -211,7 +211,7 @@ static bool abort_now(void *ud)
  * into; one from a caller's buffer takes a copy of them. */
 static void check_compressed_source(void)
 {
-   static uint8_t dds[128 + 8];
+   static uint8_t dds[128 + 24];
    static const char *path = "image_loader_keep.dds";
    struct texture_image img;
    image_texture_request_t req;
@@ -223,10 +223,13 @@ static void check_compressed_source(void)
    dds[8]  = 0x07; dds[9] = 0x10; /* caps, height, width, pixel format */
    dds[12] = 4;                   /* height */
    dds[16] = 4;                   /* width */
+   dds[28] = 3;                   /* 4x4, 2x2 and 1x1 */
    dds[76] = 32;                  /* pixel format size */
    dds[80] = 4;                   /* fourcc */
    memcpy(dds + 84, "DXT1", 4);
    memset(dds + 128, 0x5a, 8);
+   memset(dds + 136, 0xa5, 8);
+   memset(dds + 144, 0x33, 8);
 
    memset(&req, 0, sizeof(req));
    req.want_compressed = true;
@@ -236,8 +239,20 @@ static void check_compressed_source(void)
             sizeof(dds), &req, NULL, NULL) && img.compressed,
          "a DDS from a buffer gives its compressed payload");
    if (img.compressed)
+   {
+      struct texture_compressed *tc = img.compressed;
       CHECK(!img.compressed->source && img.compressed->storage != dds,
             "and copies it: the buffer is the caller's");
+      CHECK(tc->mips == (struct texture_mip*)(tc + 1) && tc->num_mips == 3
+            && tc->storage == tc->mips + 3, "one allocation for private mips");
+      dds[144] = 0;
+      CHECK(tc->num_mips == 3 && tc->mips[2].width == 1
+            && *(const uint8_t*)tc->mips[2].data == 0x33,
+            "last mip survives caller buffer reuse");
+      dds[144] = 0x33;
+      CHECK(image_texture_realize_rgba(&img) && img.pixels,
+            "private mip CPU fallback");
+   }
    image_texture_free(&img);
 
    if (!(f = fopen(path, "wb")))
@@ -253,9 +268,25 @@ static void check_compressed_source(void)
             "and keeps the bytes it was read into");
       CHECK(!memcmp(img.compressed->mips[0].data, dds + 128, 8),
             "where the first mip lies");
+      CHECK(img.compressed->mips == (struct texture_mip*)(img.compressed + 1)
+            && img.compressed->num_mips == 3
+            && !memcmp(img.compressed->mips[2].data, dds + 144, 8),
+            "file mip table points into retained source");
+      CHECK(image_texture_realize_rgba(&img) && img.pixels,
+            "retained mip CPU fallback");
    }
    image_texture_free(&img);
    remove(path);
+
+   /* Callers can still supply independently owned parts. */
+   img.compressed = (struct texture_compressed*)calloc(1, sizeof(*img.compressed));
+   if (img.compressed)
+   {
+      img.compressed->mips = (struct texture_mip*)calloc(1, sizeof(struct texture_mip));
+      img.compressed->storage = malloc(sizeof(dds));
+      image_texture_free(&img);
+      CHECK(!img.compressed, "release separately allocated compressed payload");
+   }
 }
 
 static void *rows_begin(void *user, unsigned w, unsigned h)
