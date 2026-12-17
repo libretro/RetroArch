@@ -337,11 +337,11 @@ static const uint32_t pix16_fallback_colors[][2] = {
 
 enum pix16_hit_kind
 {
-   PIX16_HIT_ENTRY, PIX16_HIT_GEAR, PIX16_HIT_POWER, PIX16_HIT_ADD,
+   PIX16_HIT_NONE, PIX16_HIT_ENTRY, PIX16_HIT_GEAR, PIX16_HIT_POWER, PIX16_HIT_ADD,
    PIX16_HIT_ORDER, PIX16_HIT_PAGE, PIX16_HIT_TAB, PIX16_HIT_BACK, PIX16_HIT_ARCADE,
    PIX16_HIT_MANAGE, PIX16_HIT_ORDER_ROW, PIX16_HIT_WIZARD,
    PIX16_HIT_GAME, PIX16_HIT_QUIT, PIX16_HIT_PAUSE, PIX16_HIT_SCREEN,
-   PIX16_HIT_ACTION, PIX16_HIT_OSK, PIX16_HIT_SCROLL, PIX16_HIT_NONE
+   PIX16_HIT_ACTION, PIX16_HIT_OSK, PIX16_HIT_SCROLL
 };
 typedef struct pix16_hit
 {
@@ -514,7 +514,7 @@ typedef struct
    size_t scroll_count, scroll_rows, scroll_offset, scroll_depth;
    size_t scroll_origin;
    int scroll_origin_y;
-   enum pix16_hit_kind scroll_target;
+   enum pix16_hit_kind track_kind, scroll_target;
    int scroll_top, scroll_track, scroll_thumb_y, scroll_thumb_h, scroll_grab;
    bool scroll_drag, scroll_swallow, scroll_pan;
    bool press_active;
@@ -2185,6 +2185,12 @@ static int pix16_glove_bounce(const pix16_t *pix)
    return seq[(ms / 90) % 8];
 }
 
+static void pix16_clear_hits(pix16_t *pix)
+{
+   pix->hit_count = 0;
+   pix->track_kind = PIX16_HIT_NONE;
+}
+
 static void pix16_hit_add(pix16_t *pix, int x, int y, int w, int h,
       enum pix16_hit_kind kind, size_t value)
 {
@@ -2201,6 +2207,8 @@ static void pix16_hit_add(pix16_t *pix, int x, int y, int w, int h,
    hit->rect.w = right - x; hit->rect.h = bottom - y;
    hit->rect.kind = 0;
    hit->kind = kind; hit->value = value;
+   if (kind == PIX16_HIT_SCROLL)
+      pix->track_kind = (enum pix16_hit_kind)value;
 }
 
 static const pix16_hit_t *pix16_hit_at(const pix16_t *pix, int x, int y)
@@ -5707,7 +5715,7 @@ static void pix16_draw_manage(pix16_t *pix, bool jrpg)
    h = 34 + rows * row_h;
    x = PIX16_SAFE + (PIX16_FB_WIDTH - 2 * PIX16_SAFE - w) / 2;
    y = PIX16_SAFE + (PIX16_FB_HEIGHT - 2 * PIX16_SAFE - h) / 2;
-   pix->hit_count = 0;
+   pix16_clear_hits(pix);
    pix16_window(pix, x, y, w, h);
    pix->text_shadow = jrpg;
    pix16_text(pix, x + 8, y + 6, title, sel, 1, (size_t)((w - 16) / PIX16_GLYPH_W));
@@ -5756,7 +5764,7 @@ static void pix16_draw_order(pix16_t *pix, bool jrpg)
    x = PIX16_SAFE + (PIX16_FB_WIDTH - 2 * PIX16_SAFE - w) / 2;
    y = PIX16_SAFE + (PIX16_FB_HEIGHT - 2 * PIX16_SAFE - h) / 2;
 
-   pix->hit_count = 0;
+   pix16_clear_hits(pix);
    pix16_window(pix, x, y, w, h);
    pix->text_shadow = jrpg;
    pix16_text_fit(pix, x + 8, y + 6, pix16_msg(MSG_PIX16_ORDER_TITLE),
@@ -5832,7 +5840,7 @@ static void pix16_draw_arcade_picker(pix16_t *pix, bool jrpg)
    char head[NAME_MAX_LENGTH];
    int h, x, y, k;
 
-   pix->hit_count = 0;
+   pix16_clear_hits(pix);
    if (!list || count == 0)
       return;
    if (pix->arcade_sel >= count)
@@ -6026,7 +6034,7 @@ static void pix16_draw_messagebox(pix16_t *pix, const char *msg)
    const char *p;
    uint16_t text_c = pix->colors[PIX16_C_DARK_TEXT];
 
-   pix->hit_count = 0;
+   pix16_clear_hits(pix);
    for (p = msg; *p; )
    {
       uint32_t cp = pix16_utf8_next(&p);
@@ -6127,7 +6135,7 @@ static void pix16_draw_osk(pix16_t *pix)
    size_t blen;
    int i;
 
-   pix->hit_count = 0;
+   pix16_clear_hits(pix);
    if (pix->theme == PIX16_THEME_JRPG)
       pix16_window(pix, x - 4, y - 4, w + 8, h + 8);
    else
@@ -7634,7 +7642,7 @@ static void pix16_draw_pause(pix16_t *pix, bool jrpg)
    int y = (PIX16_FB_HEIGHT - h) / 2 - 8;
    unsigned k;
 
-   pix->hit_count = 0;
+   pix16_clear_hits(pix);
    if (!pix->qm_slot_valid)
       pix16_pause_refresh_slot(pix);
    if (!pix16_pause_row_enabled(pix, pix->qm_sel))
@@ -8767,7 +8775,7 @@ static void pix16_draw_screen_prompt(pix16_t *pix, bool jrpg)
    x    = (PIX16_FB_WIDTH  - w) / 2;
    y    = (PIX16_FB_HEIGHT - h) / 2;
 
-   pix->hit_count = 0;
+   pix16_clear_hits(pix);
    if (jrpg)
    {
       if (!pix16_popup_window(pix, x, y, w, h))
@@ -9033,7 +9041,7 @@ static void pix16_draw_quit_confirm(pix16_t *pix, bool jrpg)
    x     = (PIX16_FB_WIDTH  - w) / 2;
    y     = (PIX16_FB_HEIGHT - h) / 2;
 
-   pix->hit_count = 0;
+   pix16_clear_hits(pix);
    if (jrpg)
    {
       if (!pix16_popup_window(pix, x, y, w, h))
@@ -10081,7 +10089,7 @@ static void pix16_draw_wizard(pix16_t *pix, bool jrpg)
    uint16_t dim  = jrpg ? pix->colors[PIX16_C_J_DIM]  : pix->colors[PIX16_C_TEXT_DIM];
    uint16_t val  = jrpg ? pix->colors[PIX16_C_J_VALUE] : pix->colors[PIX16_C_TEXT_DIM];
 
-   pix->hit_count = 0;
+   pix16_clear_hits(pix);
    pix16_wiz_walk_poll(pix);
    n = w->rows ? w->rows->size : 0;
 
@@ -11043,17 +11051,6 @@ static bool pix16_media_frame(pix16_t *pix, video_frame_info_t *info)
 static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
       size_t i, enum menu_action action);
 
-/* Grid tiles and top buttons share HIT_ENTRY with ordinary list rows.
- * Only the active list has a matching scrollbar in the hit map. */
-static bool pix16_has_track(const pix16_t *pix, enum pix16_hit_kind target)
-{
-   size_t i;
-   for (i = pix->hit_count; i > 0; i--)
-      if (pix->hits[i - 1].kind == PIX16_HIT_SCROLL)
-         return pix->hits[i - 1].value == (size_t)target;
-   return false;
-}
-
 /* Move the viewport with the selection until the list reaches an edge. */
 static size_t pix16_list_wheel(pix16_t *pix, size_t *begin, size_t selection,
       size_t count, size_t rows, int notches)
@@ -11068,6 +11065,8 @@ static size_t pix16_list_wheel(pix16_t *pix, size_t *begin, size_t selection,
       sel = (int64_t)count - 1;
    *begin = pix16_scroll_begin((size_t)sel, count, rows,
          first < 0 ? 0 : (size_t)first);
+   /* Rows moved, but further wheel events before redraw still belong
+    * to this track. A screen change clears both via pix16_clear_hits. */
    pix->hit_count = 0;
    pix->flags |= PIX16_FLAG_FORCE_REDRAW;
    return (size_t)sel;
@@ -11108,7 +11107,7 @@ static bool pix16_media_wheel(void *data, int notches)
       return true;
    }
    if (!pix->media_active && !pix->opt_back && !MENU_ENTRIES_NEEDS_REFRESH(menu_st)
-         && pix16_has_track(pix, PIX16_HIT_ENTRY))
+         && pix->track_kind == PIX16_HIT_ENTRY)
    {
       file_list_t *list = pix16_selection_buf();
       if (list && list->size == pix->scroll_count)
@@ -11219,7 +11218,7 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
          pix16_apply_size(pix);
          pix16_update_view(pix, false);
          pix16_clip_reset(pix);
-         pix->hit_count = 0;
+         pix16_clear_hits(pix);
          pix->frame_published = false;
          pix->launch_fx_in_upload = false;
          pix16_draw_boot(pix);
@@ -11386,7 +11385,7 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
          return;
    }
    pix->flags &= ~PIX16_FLAG_FORCE_REDRAW;
-   pix->hit_count = 0;
+   pix16_clear_hits(pix);
 
    depth   = pix16_stack_depth();
    tab     = pix16_root_tab();
@@ -11969,6 +11968,7 @@ static void pix16_populate_entries(void *data, const char *path,
    if (!pix)
       return;
    pix16_cancel_press(pix);
+   pix16_clear_hits(pix);
    pix->flags |= PIX16_FLAG_FORCE_REDRAW;
 }
 
@@ -12243,7 +12243,7 @@ static void pix16_draw_game_menu(pix16_t *pix, bool jrpg)
       w = PIX16_FB_WIDTH - 2 * PIX16_SAFE;
    x = (PIX16_FB_WIDTH - w) / 2;
 
-   pix->hit_count = 0;
+   pix16_clear_hits(pix);
    if (jrpg)
    {
       if (!pix16_popup_window(pix, x, y, w, h))
@@ -12455,7 +12455,7 @@ static void pix16_grid_step(pix16_t *pix, enum menu_action action)
          if (target >= n)
             target = n - 1;
          pix16_select_entry(pix, pix->grid_map[target]);
-         pix->hit_count = 0;
+         pix16_clear_hits(pix);
          pix->flags |= PIX16_FLAG_FORCE_REDRAW;
          pix16_sfx_move(action);
       }
@@ -12471,7 +12471,7 @@ static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
    {
       pix->mouse_cursor = false;
       pix16_cancel_press(pix);
-      pix->hit_count = 0;
+      pix16_clear_hits(pix);
       pix->flags |= PIX16_FLAG_FORCE_REDRAW;
    }
 
@@ -13438,7 +13438,7 @@ static int pix16_pointer_down(void *data, unsigned x, unsigned y,
       {
          pix16_pointer_focus(pix, hit);
          pix->scroll_pan = menu_state_get_ptr()->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN
-               && pix16_has_track(pix, hit->kind);
+               && pix->track_kind == hit->kind;
       }
       if (hit && (hit->kind == PIX16_HIT_SCROLL || pix->scroll_pan))
       {
@@ -13556,7 +13556,7 @@ static int pix16_pointer_up(void *data, unsigned x, unsigned y, unsigned ptr,
          if (!pix16_selection_buf() || hit->value >= pix16_selection_buf()->size)
             return 0;
          pix16_select_entry(pix, hit->value);
-         pix->hit_count = 0;
+         pix16_clear_hits(pix);
          pix->flags |= PIX16_FLAG_FORCE_REDRAW;
          return 0;
       }
@@ -13564,7 +13564,7 @@ static int pix16_pointer_up(void *data, unsigned x, unsigned y, unsigned ptr,
       {
          pix->opt_back = false;
          pix16_switch_tab((int)hit->value);
-         pix->hit_count = 0;
+         pix16_clear_hits(pix);
          return 0;
       }
       if (hit->kind == PIX16_HIT_ACTION) command = (enum menu_action)hit->value;

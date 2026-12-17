@@ -256,9 +256,12 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
                if (pix->hits[i].kind == PIX16_HIT_SCROLL) break;
             CHECK("long list exposes a scrollbar target", i < pix->hit_count);
             if (i == pix->hit_count) break;
-            menu_st->driver_ctx->wheel_scroll(pix, 3);
+            menu_st->driver_ctx->wheel_scroll(pix, 1);
+            CHECK("wheel invalidates old row targets", !pix->hit_count);
+            menu_st->driver_ctx->wheel_scroll(pix, 1);
+            menu_st->driver_ctx->wheel_scroll(pix, 1);
             render(menu_st);
-            CHECK("wheel moves the viewport with the selected row",
+            CHECK("wheel burst moves the viewport with the selected row",
                   menu_st->entries.begin == 46 && menu_st->selection_ptr == 48
                   && menu_st->input_state.ptr == 48);
             menu_st->driver_ctx->wheel_scroll(pix, -3);
@@ -362,6 +365,8 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
                      && !pix->scroll_drag && menu_st->selection_ptr == selected);
                pix16_pointer_down(pix, left - pix->view_x, y - pix->view_y, 0, NULL, NULL, 0);
                pix16_populate_entries(pix, NULL, NULL, 0);
+               CHECK("repopulating discards old wheel and tap targets",
+                     pix->track_kind == PIX16_HIT_NONE && !pix->hit_count);
                pix->order_sel = 1;
                pix16_pointer_up(pix, left - pix->view_x, y - pix->view_y, 0,
                      MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
