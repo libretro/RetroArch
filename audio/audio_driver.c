@@ -5132,6 +5132,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
       if (use_i16)
       {
          struct resampler_data_int16 s16;
+         int16_t *out_s16       = audio_st->output_samples_int16;
          const int16_t *rs_in   = (const int16_t*)data;
          const int16_t *res_src = audio_st->output_samples_int16;
          unsigned rs_frames   = (unsigned)(samples >> 1);
@@ -5302,8 +5303,28 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
                      && audio_st->resampler_data)
                   audio_st->resampler->reset(audio_st->resampler_data);
             }
+            if (!(aflags & AUDIO_FLAG_USE_FLOAT) && audio_st->out_channels == 2
+                  && !(audio_st->virtualize && audio_st->virt_buf)
+#ifdef HAVE_PYROWAVE
+                  && (!audio_driver_pyrowave_output || audio_driver_pyrowave_lend)
+#endif
+                  && rs_frames && audio->lend_complete
+                  && audio->write_begin && audio->write_end)
+            {
+               size_t bytes = audio_driver_output_bound(i16_ratio, rs_frames)
+                     * 2 * sizeof(int16_t);
+               size_t got = audio->write_begin(audio_st->context_audio_data,
+                     bytes, &lend);
+               if (lend && got >= bytes)
+                  out_s16 = (int16_t*)lend;
+               else if (lend)
+               {
+                  audio->write_end(audio_st->context_audio_data, 0);
+                  lend = NULL;
+               }
+            }
             s16.data_in       = rs_in;
-            s16.data_out      = audio_st->output_samples_int16;
+            s16.data_out      = out_s16;
             s16.input_frames  = rs_frames;
             s16.output_frames = 0;
             s16.ratio         = i16_ratio;
@@ -5390,8 +5411,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
              * and gain_q16 tops out at 260904 (+12 dB), so |p| stays
              * under 2^33. */
             if (audio_volume_gain != 1.0f && !gained)
-               audio_driver_gain_s16(audio_st->output_samples_int16,
-                     audio_st->output_samples_int16, out_frames * 2,
+               audio_driver_gain_s16(out_s16, out_s16, out_frames * 2,
                      audio_volume_gain);
 #ifdef HAVE_AUDIOMIXER
             /* Sum the mixer voices onto the int16 game audio, in the integer
@@ -5407,7 +5427,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
                bool     override                   = true;
                float    mixer_gain                 = 0.0f;
                bool audio_driver_mixer_mute_enable  = audio_st->mixer_mute_enable;
-               int16_t *ob                         = audio_st->output_samples_int16;
+               int16_t *ob                         = out_s16;
 
                if (!audio_driver_mixer_mute_enable)
                {
@@ -5428,13 +5448,19 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
                         mixer_gain, override);
             }
 #endif
-            audio_driver_pause_track(audio_st,
-                  audio_st->output_samples_int16, out_frames, false);
+            audio_driver_pause_track(audio_st, out_s16, out_frames, false);
             AUDIO_FLAGS_SET(audio_st, AUDIO_FLAG_WROTE);
             {
-               ssize_t w = audio_driver_write_frames(audio_st, audio,
-                     audio_st->output_samples_int16, out_frames, false, true);
-               audio_driver_retain_output(audio_st, audio_st->output_samples_int16, out_frames, w);
+               ssize_t w;
+               if (lend)
+                  w = audio->write_end(audio_st->context_audio_data,
+                        (size_t)out_frames * 2 * sizeof(int16_t));
+               else
+               {
+                  w = audio_driver_write_frames(audio_st, audio,
+                        out_s16, out_frames, false, true);
+                  audio_driver_retain_output(audio_st, out_s16, out_frames, w);
+               }
                audio_st->sink_offered_raw += out_frames;
                if (!audio_st->pipe_threaded)
                   audio_st->sink_offered  += (double)out_frames * audio_st->src_ratio_orig / audio_st->src_ratio_curr;

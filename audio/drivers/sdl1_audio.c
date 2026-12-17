@@ -557,5 +557,8 @@ audio_driver_t audio_sdl1 = {
    NULL, /* device_clock_ppm */
    NULL, /* thread_grant */
    sdl1_audio_write_begin,
-   sdl1_audio_write_end
+   sdl1_audio_write_end,
+   NULL, /* presentation_position */
+   NULL, /* set_pass_bytes */
+   true  /* lend_complete */
 };

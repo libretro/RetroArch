@@ -538,6 +538,8 @@ typedef struct audio_driver
     * priming put there and the queue moves it, not adds to it; and
     * write_avail() keeps meaning what it did. */
    size_t (*set_pass_bytes)(void *data, size_t bytes);
+   /* write_end always accepts every whole frame committed within a lend. */
+   bool lend_complete;
 } audio_driver_t;
 
 /* What a driver's device-clock word holds until it has an estimate.

@@ -21,6 +21,7 @@
 static int16_t source_i[FRAMES * 2];
 static float source_f[FRAMES * 2];
 static bool core_float;
+static bool native_s16;
 /* a core that sends its own 5.1, each channel its own signal */
 static int16_t source_51[FRAMES * 6];
 static bool    core_surround;
@@ -147,6 +148,7 @@ static void run_stream(bool dev_float, bool with_lend, unsigned in_rate,
 
    memset(settings, 0, sizeof(*settings));
    settings->bools.audio_enable             = true;
+   settings->bools.audio_fastpath_s16       = native_s16;
    settings->bools.audio_sync               = true;
    settings->bools.audio_threaded_pipeline  = threaded;
    settings->uints.audio_output_sample_rate = 48000;
@@ -164,6 +166,8 @@ static void run_stream(bool dev_float, bool with_lend, unsigned in_rate,
    if (!audio_driver_init_internal(settings, false))
       abort();
    audio_driver_publish_runloop();
+   if (native_s16 && !audio_driver_mixer_use_s16(false))
+      abort();
    st->pipe_priming = false;
    /* the stage under test is the one running */
    if (     st->out_channels != audio_layout_channels(dev_layout)
@@ -381,6 +385,19 @@ int main(void)
     * driver's buffer too, after waiting for the room write() would
     * have waited for. */
    threaded = false;
+   native_s16 = true;
+   audio_null.lend_complete = true;
+   compare_case("native s16, full lend", false, 32000, 0, false);
+   if (!end_calls || !captured_bytes)
+      failures++;
+   compare_case("native s16, short lend", false, 32000, 1012, true);
+   if (!end_calls || !write_calls)
+      failures++;
+   audio_null.lend_complete = false;
+   compare_case("native s16, partial commits possible", false, 32000, 0, true);
+   if (begin_calls || !write_calls)
+      failures++;
+   native_s16 = false;
    compare_case("inline, float device, 32k -> 48k", true,  32000, 0, false);
    compare_case("inline, s16 device, 32k -> 48k",   false, 32000, 0, false);
    compare_case("inline, s16 device, unity",        false, 48000, 0, true);

@@ -1088,5 +1088,8 @@ audio_driver_t audio_sdl2 = {
    NULL, /* device_clock_ppm */
    NULL, /* thread_grant */
    sdl2_audio_write_begin,
-   sdl2_audio_write_end
+   sdl2_audio_write_end,
+   NULL, /* presentation_position */
+   NULL, /* set_pass_bytes */
+   true  /* lend_complete */
 };
