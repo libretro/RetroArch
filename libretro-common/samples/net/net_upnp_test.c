@@ -104,13 +104,15 @@ static void gateway_thread(void *data)
       strncpy(g->last_body, body, sizeof(g->last_body) - 1);
       if (!strncmp(req, "GET /desc.xml", 13))
          respond(c, 200, desc_xml);
+      else if (!strncmp(req, "POST /broken ", 13))
+         respond(c, 200, "<broken");
       else if (strncmp(req, "POST /ctl/IPConn ", 17))
          respond(c, 500, "<error/>");
       else if (!strcmp(g->last_action, "GetExternalIPAddress"))
          respond(c, 200, ext_xml);
       else if (!strcmp(g->last_action, "AddPortMapping")
             || !strcmp(g->last_action, "DeletePortMapping"))
-         respond(c, 200, "<ok/>");
+         respond(c, 200, "");
       else
          respond(c, 500, "<error/>");
       socket_close(c);
@@ -174,7 +176,7 @@ int main(void)
       return 1;
    }
    port       = ntohs(addr.sin_port);
-   g.requests = 6;
+   g.requests = 7;
    t          = sthread_create(gateway_thread, &g);
 
    snprintf(url, sizeof(url), "http://127.0.0.1:%u/desc.xml", port);
@@ -212,7 +214,10 @@ int main(void)
          "DeletePortMapping");
    CHECK(strstr(g.last_body, "<NewExternalPort>3658</NewExternalPort>") != NULL,
          "DeletePortMapping request");
-   /* the fourth request: the gateway refuses it */
+   snprintf(gw.control_url, sizeof(gw.control_url),
+         "http://127.0.0.1:%u/broken", port);
+   CHECK(!net_upnp_external_address(&gw, s, sizeof(s), 5000),
+         "malformed XML fails even with a successful status");
    snprintf(gw.control_url, sizeof(gw.control_url),
          "http://127.0.0.1:%u/nope", port);
    CHECK(!net_upnp_external_address(&gw, s, sizeof(s), 5000),

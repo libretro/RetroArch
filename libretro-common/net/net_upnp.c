@@ -118,12 +118,11 @@ static bool net_upnp_find_service(rxml_node_t *node, const char *base,
    return false;
 }
 
-bool net_upnp_parse_description(const char *xml, const char *desc_url,
+static bool net_upnp_consume_description(rxml_document_t *doc, const char *desc_url,
       struct net_upnp_gateway *gw)
 {
    bool             found = false;
    rxml_node_t     *child;
-   rxml_document_t *doc   = rxml_load_document_string(xml);
    const char      *base  = desc_url;
    if (!doc)
       return false;
@@ -142,6 +141,13 @@ bool net_upnp_parse_description(const char *xml, const char *desc_url,
    return found;
 }
 
+bool net_upnp_parse_description(const char *xml, const char *desc_url,
+      struct net_upnp_gateway *gw)
+{
+   return net_upnp_consume_description(rxml_load_document_string(xml),
+         desc_url, gw);
+}
+
 static const char *net_upnp_find_text(rxml_node_t *node, const char *name)
 {
    rxml_node_t *child;
@@ -157,10 +163,9 @@ static const char *net_upnp_find_text(rxml_node_t *node, const char *name)
    return NULL;
 }
 
-bool net_upnp_parse_external_address(const char *xml, char *s, size_t len)
+static bool net_upnp_consume_external_address(rxml_document_t *doc, char *s, size_t len)
 {
    bool             ok  = false;
-   rxml_document_t *doc = rxml_load_document_string(xml);
    if (!doc)
       return false;
    if (rxml_root_node(doc))
@@ -173,6 +178,12 @@ bool net_upnp_parse_external_address(const char *xml, char *s, size_t len)
    }
    rxml_free_document(doc);
    return ok;
+}
+
+bool net_upnp_parse_external_address(const char *xml, char *s, size_t len)
+{
+   return net_upnp_consume_external_address(rxml_load_document_string(xml),
+         s, len);
 }
 
 /* ---- transport ---- */
@@ -188,20 +199,21 @@ static int net_upnp_remaining_ms(retro_time_t deadline)
    return left > 0 ? (int)((left + 999) / 1000) : 0;
 }
 
-/* GET url, or POST body with headers, within the deadline. Returns the
- * NUL-terminated response body, or NULL. */
-static char *net_upnp_http(const char *url, const char *headers,
-      const char *body, retro_time_t deadline, int *status)
+/* GET url, or POST body with headers, within the deadline. Only take the
+ * response body when the caller needs a document. */
+static bool net_upnp_http(const char *url, const char *headers,
+      const char *body, retro_time_t deadline, rxml_document_t **doc)
 {
    struct http_connection_t *conn;
    struct http_t            *http;
-   char                     *out = NULL;
+   bool                      ok = false;
    uint8_t                  *data;
    size_t                    len = 0;
 
-   *status = 0;
+   if (doc)
+      *doc = NULL;
    if (!(conn = net_http_connection_new(url, body ? "POST" : "GET", NULL)))
-      return NULL;
+      return false;
    if (headers)
       net_http_connection_set_headers(conn, headers);
    if (body)
@@ -211,7 +223,7 @@ static char *net_upnp_http(const char *url, const char *headers,
    if (!net_http_connection_done(conn) || !(http = net_http_new(conn)))
    {
       net_http_connection_free(conn);
-      return NULL;
+      return false;
    }
    for (;;)
    {
@@ -223,32 +235,37 @@ static char *net_upnp_http(const char *url, const char *headers,
       /* in slices: Wine's poll can miss a finished connect */
       net_http_wait(http, left < 100 ? left : 100);
    }
-   *status = net_http_status(http);
-   if ((data = net_http_data(http, &len, true)))
+   ok = net_http_status(http) == 200;
+   if (ok && doc && (data = net_http_data(http, &len, true)))
    {
-      /* The body becomes ours; terminate it for the XML parser */
-      if ((out = (char*)realloc(data, len + 1)))
-         out[len] = '\0';
+      /* Keep the string parser's first-NUL boundary. The owned loader
+       * consumes the allocation even when parsing fails. */
+      char *xml = (char*)realloc(data, len + 1);
+      if (xml)
+      {
+         xml[len] = '\0';
+         *doc = rxml_load_document_owned(xml, strlen(xml));
+      }
       else
          free(data);
    }
 done:
    net_http_delete(http);
    net_http_connection_free(conn);
-   return out;
+   return ok;
 }
 
-static char *net_upnp_soap(const struct net_upnp_gateway *gw,
+static bool net_upnp_soap(const struct net_upnp_gateway *gw,
       const char *action, const char *args, retro_time_t deadline,
-      int *status)
+      rxml_document_t **doc)
 {
    char  headers[256];
    char *body;
-   char *out;
+   bool ok;
    size_t len = strlen(gw->service_type) + 2 * strlen(action)
               + strlen(args) + 256;
    if (!(body = (char*)malloc(len)))
-      return NULL;
+      return false;
    snprintf(body, len,
          "<?xml version=\"1.0\"?>"
          "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" "
@@ -257,9 +274,9 @@ static char *net_upnp_soap(const struct net_upnp_gateway *gw,
          action, gw->service_type, args, action);
    snprintf(headers, sizeof(headers), "SOAPAction: \"%s#%s\"\r\n",
          gw->service_type, action);
-   out = net_upnp_http(gw->control_url, headers, body, deadline, status);
+   ok = net_upnp_http(gw->control_url, headers, body, deadline, doc);
    free(body);
-   return out;
+   return ok;
 }
 
 /* This host's address on the route to the gateway at url */
@@ -373,17 +390,15 @@ bool net_upnp_discover(struct net_upnp_gateway *gw, int timeout_ms)
          if (net_upnp_ssdp_location(buf, (size_t)got, location,
                   sizeof(location)))
          {
-            int   status;
-            char *xml = net_upnp_http(location, NULL, NULL, deadline, &status);
-            if (xml && status == 200 && net_upnp_parse_description(xml,
-                     location, gw)
+            rxml_document_t *doc;
+            net_upnp_http(location, NULL, NULL, deadline, &doc);
+            if (net_upnp_consume_description(doc, location, gw)
                   && net_upnp_lan_addr(gw->control_url, gw->lan_addr,
                      sizeof(gw->lan_addr)))
             {
                strlcpy(gw->desc_url, location, sizeof(gw->desc_url));
                found = true;
             }
-            free(xml);
          }
       }
    }
@@ -398,9 +413,8 @@ bool net_upnp_discover(struct net_upnp_gateway *gw, int timeout_ms)
 bool net_upnp_gateway_from_url(struct net_upnp_gateway *gw,
       const char *desc_url, int timeout_ms)
 {
-   int   status;
-   bool  found = false;
-   char *xml;
+   rxml_document_t *doc;
+   bool found = false;
 
    memset(gw, 0, sizeof(*gw));
    if (!desc_url || !string_starts_with_case_insensitive(desc_url, "http://")
@@ -410,13 +424,11 @@ bool net_upnp_gateway_from_url(struct net_upnp_gateway *gw,
       memset(gw, 0, sizeof(*gw));
       return false;
    }
-   xml = net_upnp_http(desc_url, NULL, NULL, net_upnp_deadline(timeout_ms),
-         &status);
-   if (xml && status == 200 && net_upnp_parse_description(xml, desc_url, gw)
+   net_upnp_http(desc_url, NULL, NULL, net_upnp_deadline(timeout_ms), &doc);
+   if (net_upnp_consume_description(doc, desc_url, gw)
          && net_upnp_lan_addr(gw->control_url, gw->lan_addr,
             sizeof(gw->lan_addr)))
       found = true;
-   free(xml);
    if (!found)
       memset(gw, 0, sizeof(*gw));
    return found;
@@ -425,13 +437,10 @@ bool net_upnp_gateway_from_url(struct net_upnp_gateway *gw,
 bool net_upnp_external_address(const struct net_upnp_gateway *gw,
       char *s, size_t len, int timeout_ms)
 {
-   int   status;
-   bool  ok;
-   char *xml = net_upnp_soap(gw, "GetExternalIPAddress", "",
-         net_upnp_deadline(timeout_ms), &status);
-   ok = xml && status == 200 && net_upnp_parse_external_address(xml, s, len);
-   free(xml);
-   return ok;
+   rxml_document_t *doc = NULL;
+   net_upnp_soap(gw, "GetExternalIPAddress", "",
+         net_upnp_deadline(timeout_ms), &doc);
+   return net_upnp_consume_external_address(doc, s, len);
 }
 
 /* text with XML's markup characters escaped, into s */
@@ -463,8 +472,6 @@ bool net_upnp_add_port_mapping_ext(const struct net_upnp_gateway *gw,
 {
    char  args[640];
    char  desc[128];
-   char *xml;
-   int   status;
    net_upnp_escape(desc, sizeof(desc), description);
    snprintf(args, sizeof(args),
          "<NewRemoteHost></NewRemoteHost>"
@@ -477,25 +484,19 @@ bool net_upnp_add_port_mapping_ext(const struct net_upnp_gateway *gw,
          "<NewLeaseDuration>0</NewLeaseDuration>",
          external_port, udp ? "UDP" : "TCP", internal_port, gw->lan_addr,
          desc);
-   xml = net_upnp_soap(gw, "AddPortMapping", args,
-         net_upnp_deadline(timeout_ms), &status);
-   free(xml);
-   return status == 200;
+   return net_upnp_soap(gw, "AddPortMapping", args,
+         net_upnp_deadline(timeout_ms), NULL);
 }
 
 bool net_upnp_delete_port_mapping(const struct net_upnp_gateway *gw,
       unsigned port, bool udp, int timeout_ms)
 {
    char  args[256];
-   char *xml;
-   int   status;
    snprintf(args, sizeof(args),
          "<NewRemoteHost></NewRemoteHost>"
          "<NewExternalPort>%u</NewExternalPort>"
          "<NewProtocol>%s</NewProtocol>",
          port, udp ? "UDP" : "TCP");
-   xml = net_upnp_soap(gw, "DeletePortMapping", args,
-         net_upnp_deadline(timeout_ms), &status);
-   free(xml);
-   return status == 200;
+   return net_upnp_soap(gw, "DeletePortMapping", args,
+         net_upnp_deadline(timeout_ms), NULL);
 }
