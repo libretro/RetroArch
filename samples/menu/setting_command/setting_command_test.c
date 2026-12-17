@@ -2178,11 +2178,8 @@ static void lane_disc_insert(const char *dir)
          CHECK(m && m->msg && m->msg_len == strlen(m->msg),
                "a labelled disc notification must report its own length");
          retro_atomic_store_release_int(&widgets->msg_queue_tail, tail);
-         if (m)
-         {
-            free(m->msg);
-            free(m);
-         }
+         /* This plain notification owns its text in the same block. */
+         free(m);
       }
       else
          CHECK(false, "a failed selection must be notified");
