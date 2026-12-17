@@ -590,5 +590,8 @@ audio_driver_t audio_switch_libnx_audren = {
    NULL, /* device_clock_ppm */
    NULL, /* thread_grant */
    libnx_audren_audio_write_begin,
-   libnx_audren_audio_write_end
+   libnx_audren_audio_write_end,
+   NULL, /* presentation_position */
+   NULL, /* set_pass_bytes */
+   true  /* lend_complete */
 };
