@@ -3607,6 +3607,9 @@ static bool wdmks_stop(void *data)
       return false;
    if (!w->running)
       return true;
+   /* Keep servicing queued audio if the pin refuses to pause. */
+   if (!wdmks_pin_set_state(&w->stream, RA_KSSTATE_PAUSE))
+      return false;
 #ifdef HAVE_THREADS
    if (w->rt_thread)
    {
@@ -3623,8 +3626,6 @@ static bool wdmks_stop(void *data)
       retro_eventcount_notify(&w->rt_park);
    }
 #endif
-   if (!wdmks_pin_set_state(&w->stream, RA_KSSTATE_PAUSE))
-      return false;
    w->running = false;
    return true;
 }

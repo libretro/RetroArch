@@ -69,12 +69,18 @@ static unsigned ioctl_calls;
 static bool report_position;
 static DWORDLONG device_position[2]; /* PlayOffset, WriteOffset */
 static LPOVERLAPPED rejected_submission;
+static bool reject_state_change;
 static BOOL test_ioctl(HANDLE h, DWORD code, LPVOID in, DWORD in_size,
       LPVOID out, DWORD out_size, LPDWORD returned, LPOVERLAPPED ov)
 {
    (void)h; (void)code; (void)in; (void)in_size;
    (void)out; (void)out_size; (void)returned; (void)ov;
    ioctl_calls++;
+   if (reject_state_change && !ov && out_size == sizeof(ULONG))
+   {
+      SetLastError(ERROR_BUSY);
+      return FALSE;
+   }
    if (ov && ov == rejected_submission)
    {
       SetLastError(ERROR_DEVICE_NOT_CONNECTED);
@@ -1603,6 +1609,26 @@ static void run_capture_position_wait(void)
    fifo_free(m.fifo);
 }
 
+static void run_rejected_pause(void)
+{
+   wdmks_t w;
+   loop_setup(&w);
+   /* Model a running worker; a rejected pause must leave it untouched. */
+   w.rt_thread = sthread_create(wdmks_rt_refill_thread, &w);
+   check(w.rt_thread != NULL, "pause test has a joinable refill thread");
+   if (w.rt_thread)
+   {
+      sthread_t *thread = w.rt_thread;
+      reject_state_change = true;
+      check(!wdmks_stop(&w) && w.running && w.rt_thread == thread,
+            "rejected pause preserves the refill thread");
+      reject_state_change = false;
+      check(wdmks_stop(&w) && !w.running && !w.rt_thread,
+            "successful pause retry releases the refill thread");
+   }
+   loop_teardown(&w);
+}
+
 static void run_cyclic_thread_restart(void)
 {
    wdmks_t w;
@@ -2233,6 +2259,7 @@ int main(void)
    run_fragment_wait();
    run_lend();
    run_lend_loop();
+   run_rejected_pause();
    run_cyclic_thread_restart();
    run_no_refill_queue();
    run_stalled_loop_write();
