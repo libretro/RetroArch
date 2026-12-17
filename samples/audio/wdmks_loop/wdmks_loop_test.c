@@ -1336,6 +1336,16 @@ static void run_clock_fit_restart(void)
    wdmks_clock_sample_qpc(&w, 246096, 18000);
    check(wdmks_device_clock_ppm(&w, &ppm) && ppm >= 999 && ppm <= 1001,
          "rate recovers after a position reset");
+   wdmks_clock_sample_qpc(&w, 0, 0);
+   check(wdmks_device_clock_ppm(&w, &ppm), "missing timestamp preserves the rate");
+   wdmks_clock_sample_qpc(&w, 0, 19000);
+   check(!wdmks_device_clock_ppm(&w, &ppm), "timestamped frame zero clears the rate");
+   wdmks_clock_sample_qpc(&w, 0, 29000);
+   wdmks_clock_sample_qpc(&w, 1, 30000);
+   wdmks_clock_sample_qpc(&w, 48001, 31000);
+   wdmks_clock_sample_qpc(&w, 96001, 32000);
+   check(wdmks_device_clock_ppm(&w, &ppm) && ppm == 0,
+         "rate fit excludes time spent at frame zero");
 }
 
 static void run_packet_position(void)

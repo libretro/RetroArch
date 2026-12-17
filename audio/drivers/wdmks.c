@@ -3177,8 +3177,16 @@ static void wdmks_clock_sample_qpc(wdmks_t *w, uint64_t frames,
 {
    double x, y, d;
 
-   if (!w->clk_freq || !w->rate || !frames || !ticks)
+   if (!w->clk_freq || !w->rate || !ticks)
       return;
+
+   if (!frames)
+   {
+      /* A reset can leave the pin at zero until playback advances. */
+      w->clk_have_anchor = false;
+      w->clk_ppm         = AUDIO_CLOCK_PPM_NONE;
+      return;
+   }
 
    if (w->clk_have_anchor && ticks == w->clk_last_ticks && frames == w->clk_last_frames)
       return;
