@@ -3361,14 +3361,10 @@ bool gfx_thumbnail_set_system(gfx_thumbnail_path_data_t *path_data,
          {
             /* Check for history/favourites playlists */
             bool playlist_valid =
-               (   memcmp(system, "history", 8) == 0
-                && memcmp(playlist_file,
-                   FILE_PATH_CONTENT_HISTORY,
-                   sizeof(FILE_PATH_CONTENT_HISTORY)) == 0)
-               || (     memcmp(system, "favorites", 10) == 0
-                     && memcmp(playlist_file,
-                        FILE_PATH_CONTENT_FAVORITES,
-                        sizeof(FILE_PATH_CONTENT_FAVORITES)) == 0);
+                  (string_is_equal(system, "history")
+                   && string_is_equal(playlist_file, FILE_PATH_CONTENT_HISTORY))
+               || (string_is_equal(system, "favorites")
+                   && string_is_equal(playlist_file, FILE_PATH_CONTENT_FAVORITES));
 
             /* This means we have to work a little harder
              * i.e. check whether the cached playlist file
