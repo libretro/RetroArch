@@ -22,6 +22,8 @@ typedef struct menu_tile_page
    menu_tile_sort_t sort;
    menu_tile_t items[MENU_TILES_MAX];
    char title[256];
+   unsigned search_depth;
+   bool search_button;
    unsigned dims, columns, rows, header, unit, height, count;
    size_t start, total, selected;
    int hover;
@@ -39,6 +41,7 @@ static gfx_thumbnail_t tiles_art[MENU_TILES_MAX];
 static bool tiles_initialized, tiles_in_archive;
 #define MENU_TILES_EMPTY_PRESS (-4)
 #define MENU_TILES_SORT_BUTTON (-5)
+#define MENU_TILES_SEARCH_BUTTON (-12)
 #define MENU_TILES_SORT_FIRST (-6)
 #define MENU_TILES_SORT_ROWS (MENU_BROWSER_SORT_LAST + 1)
 static int tiles_press = -1, tiles_y;
@@ -80,13 +83,21 @@ void menu_tiles_list_header(int x, int y, int width, int height)
    tile_bar_h = height;
 }
 
+/* Keep the title, breadcrumbs and counter clear of the trailing actions. */
+static int menu_tiles_title_width(const menu_tile_page_t *page)
+{
+   int u = page->header;
+   int w = VIDEO_SCALE_W(page->dims);
+   return w - (2 + page->sort.available + page->search_button +
+         (w >= 10*u ? 2 : 0))*u - u/4;
+}
+
 static void menu_tiles_path_layout(const char *path, bool enabled)
 {
    int u = tiles.header;
    int x = tiles.grid ? u : tile_bar_x;
    int y = tiles.grid ? 0 : tile_bar_y;
-   int screen = VIDEO_SCALE_W(tiles.dims);
-   int w = tiles.grid ? screen-(screen < 10*u ? 3 : 5)*u-u/4 : tile_bar_w;
+   int w = tiles.grid ? menu_tiles_title_width(&tiles) : tile_bar_w;
    int h = tiles.grid ? u : tile_bar_h;
    int i, n, slots, left, space;
    size_t start[TILE_PATH_MAX], end[TILE_PATH_MAX], pos, root, depth = 0;
@@ -365,6 +376,7 @@ static int menu_tiles_hit(int x, int y)
    if (y < h)
    {
       if (x >= w - h) return -2;
+      if (tiles.search_button && x >= w-3*h) return MENU_TILES_SEARCH_BUTTON;
       if (x < h) return -3;
       return -1;
    }
@@ -667,6 +679,11 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down, int *result)
       return true;
    if (pressed != hit || hit == -1) return true;
    if (hit == -2) return menu_tiles_action(MENU_ACTION_START);
+   if (hit == MENU_TILES_SEARCH_BUTTON)
+   {
+      *result = menu_input_dialog_start_search() ? 0 : -1;
+      return true;
+   }
    if (hit >= 0)
    {
       if (tiles.start + hit >= list->size || (uintptr_t)path != tiles_path)
@@ -695,6 +712,9 @@ bool menu_tiles_update(unsigned dims, bool blocked)
    size_t start;
    settings_t *settings;
    bool changed, restore, resized, grid;
+   const menu_search_terms_t *search;
+   unsigned search_depth;
+   bool search_button;
    if (blocked || w < 160 || h < 120 || !menu_tiles_context(&list, &path))
    {
       tiles_switch_start = 0;
@@ -749,6 +769,9 @@ bool menu_tiles_update(unsigned dims, bool blocked)
    settings = config_get_ptr();
    grid = settings->uints.menu_file_browser_view == MENU_FILE_BROWSER_VIEW_TILES;
    tiles.sort.available = list->browser_sortable;
+   search = menu_entries_search_get_terms();
+   search_depth = search ? (unsigned)search->size : 0;
+   search_button = grid && list->browser_sortable && !settings->bools.menu_disable_search_button;
    if (!tiles.sort.available || tiles_path != (uintptr_t)path || grid != tiles.grid)
       tiles.sort.open = false;
    tiles.sort.key = settings->uints.menu_file_browser_sort;
@@ -769,7 +792,10 @@ bool menu_tiles_update(unsigned dims, bool blocked)
       }
    }
    changed = !tiles.grid || dims != tiles.dims || unit != tiles.unit || tiles_path != (uintptr_t)path
+         || tiles.search_depth != search_depth || tiles.search_button != search_button
          || tiles.total != list->size;
+   tiles.search_depth = search_depth;
+   tiles.search_button = search_button;
    resized = tiles.grid && (dims != tiles.dims || unit != tiles.unit) && tiles_path == (uintptr_t)path
          && tiles.total == list->size && tiles.selected == st->selection_ptr;
    if (resized)
@@ -802,7 +828,7 @@ bool menu_tiles_update(unsigned dims, bool blocked)
    tiles.grid = grid;
    {
       file_list_t *stack = MENU_LIST_GET(st->entries.list,0);
-      menu_tiles_path_layout(path, list->browser_sortable &&
+      menu_tiles_path_layout(path, list->browser_sortable && !search_depth &&
             (grid || string_is_equal(st->driver_ctx->ident,"glui")) &&
             !menu_tiles_archive_label(stack->list[stack->size-1].label));
    }
@@ -870,7 +896,10 @@ bool menu_tiles_update(unsigned dims, bool blocked)
       file_list_t *stack = MENU_LIST_GET(st->entries.list, 0);
       tiles_in_archive = menu_tiles_archive_label(stack->list[stack->size-1].label);
       tiles_column_offset = 0;
-      strlcpy(tiles.title, *path_basename(path) ? path_basename(path) : path, sizeof(tiles.title));
+      if (search_depth)
+         strlcpy(tiles.title,search->terms[search_depth-1],sizeof(tiles.title));
+      else
+         strlcpy(tiles.title, *path_basename(path) ? path_basename(path) : path, sizeof(tiles.title));
       for (i = 0; i < MENU_TILES_MAX; i++)
       {
          size_t index = tiles.items[i].index;
@@ -1030,7 +1059,7 @@ static const menu_tiles_theme_t menu_tiles_default_theme = {
    0x181A1E, 0x252A31, 0x284C60, 0x31383E, 0x79E1DB, 0x79E1DB,
    0x304655, 0x226E76, 0xFFFFFF,
    0xFFFFFFFF, 0xBFD5E6FF, 0xFFFFFFFF, 0xFFFFFFFF, 0xBFD5E6FF, 0xBFD5E6FF,
-   NULL, NULL, NULL
+   NULL, NULL, NULL, 0
 };
 
 /* The list button is drawn later in the same render pass. */
@@ -1056,11 +1085,40 @@ static void menu_tiles_surface(video_frame_info_t *info, int x, int y,
       menu_tile_rect(info,x,y,w,h,rgb);
 }
 
+static void menu_tiles_draw_search(video_frame_info_t *info, int x, int u)
+{
+   uintptr_t icon = tiles_theme->search_icon;
+   unsigned bg = tiles_view.hover == MENU_TILES_SEARCH_BUTTON
+         ? tiles_theme->button_hover : tiles_theme->button;
+   menu_tiles_surface(info,x+2,2,u-4,u-4,u/3,bg);
+   if (icon)
+      menu_tile_quad(info,x+u/6,u/6,u*2/3,u*2/3,tiles_button_fg,1.0f,&icon);
+   else
+   {
+      /* Small pixel magnifier for drivers without a search texture. */
+      int d = MAX(1,u/16), i;
+      int left = x+(u-10*d)/2, top = (u-10*d)/2;
+      for (i = 0; i < 2; i++)
+      {
+         menu_tile_rect(info,left+2*d,top+i*6*d,3*d,d,tiles_button_fg);
+         menu_tile_rect(info,left+i*6*d,top+2*d,d,3*d,tiles_button_fg);
+         menu_tile_rect(info,left+d,top+(1+4*i)*d,d,d,tiles_button_fg);
+         menu_tile_rect(info,left+5*d,top+(1+4*i)*d,d,d,tiles_button_fg);
+      }
+      for (i = 6; i < 10; i++)
+         menu_tile_rect(info,left+i*d,top+i*d,d,d,tiles_button_fg);
+   }
+   if (tiles_view.search_depth)
+      menu_tile_rect(info,x+u/3,u-u/6,u/3,MAX(1,u/16),tiles_button_fg);
+}
+
 static void menu_tiles_draw_button(video_frame_info_t *info)
 {
    int u = tiles_view.header, x = VIDEO_SCALE_W(info->dims) - (tiles_view.grid ? u : 2*u);
    int i, d = u/5;
    int y = tiles_view.grid ? 0 : (int)VIDEO_SCALE_H(info->dims)-2*u;
+   if (tiles_view.grid && tiles_view.search_button)
+      menu_tiles_draw_search(info,x-2*u,u);
    if (tiles_view.sort.available)
    {
       unsigned bg = tiles_view.hover == MENU_TILES_SORT_BUTTON || tiles_view.sort.open
@@ -1447,8 +1505,7 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
    if (measure)
    {
       strlcpy(title,tiles_view.title,sizeof(title));
-      menu_tile_clip(font,title,sizeof(title),
-            w-(tiles_view.sort.available ? 5 : 4)*u-pad,header_scale);
+      menu_tile_clip(font,title,sizeof(title),menu_tiles_title_width(&tiles_view),header_scale);
    }
    if (last_selected != tiles_view.selected || last_total != tiles_view.total
          || last_unit != u || last_font != font || last_header_scale != header_scale)
@@ -1465,11 +1522,11 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
          header_scale,false,0.0f,false);
    {
       bool trail = menu_tiles_draw_path(font,info->dims,u*7/10,header_scale,theme->header_text);
-      if (!trail && w > (tiles_view.sort.available ? 5 : 4)*u+pad)
+      if (!trail && menu_tiles_title_width(&tiles_view) > 0)
          gfx_display_draw_text(font,title,u,u*7/10,info->dims,theme->header_text,TEXT_ALIGN_LEFT,
                header_scale,false,0.0f,false);
-      if (!trail || w >= 10*u)
-         gfx_display_draw_text(font,position,w-(tiles_view.sort.available ? 4 : 3)*u,u*7/10,
+      if (w >= 10*u)
+         gfx_display_draw_text(font,position,w-(3+tiles_view.sort.available+tiles_view.search_button)*u,u*7/10,
                info->dims,theme->counter,TEXT_ALIGN_LEFT,header_scale*0.8f,false,0.0f,false);
    }
    pad = tiles_view.unit/4;
