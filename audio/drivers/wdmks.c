@@ -1854,6 +1854,7 @@ typedef struct
    uint64_t        clk_freq;
    uint64_t        clk_anchor_frames;
    uint64_t        clk_anchor_ticks;
+   uint64_t        clk_last_frames, clk_last_ticks;
    bool            clk_have_anchor;
    double          clk_sx, clk_sy, clk_sxx, clk_sxy, clk_n;
    int             clk_ppm;     /* AUDIO_CLOCK_PPM_NONE until known */
@@ -3179,17 +3180,22 @@ static void wdmks_clock_sample_qpc(wdmks_t *w, uint64_t frames,
    if (!w->clk_freq || !w->rate || !frames || !ticks)
       return;
 
-   if (!w->clk_have_anchor || ticks <= w->clk_anchor_ticks
-         || frames < w->clk_anchor_frames)
+   if (w->clk_have_anchor && ticks == w->clk_last_ticks && frames == w->clk_last_frames)
+      return;
+
+   if (!w->clk_have_anchor || ticks <= w->clk_last_ticks
+         || frames < w->clk_last_frames)
    {
-      w->clk_anchor_frames = frames;
-      w->clk_anchor_ticks  = ticks;
+      w->clk_anchor_frames = w->clk_last_frames = frames;
+      w->clk_anchor_ticks  = w->clk_last_ticks  = ticks;
       w->clk_have_anchor   = true;
       w->clk_ppm           = AUDIO_CLOCK_PPM_NONE;
       w->clk_sx = w->clk_sy = w->clk_sxx = w->clk_sxy = w->clk_n = 0.0;
       return;
    }
 
+   w->clk_last_frames = frames;
+   w->clk_last_ticks  = ticks;
    x = (double)(ticks - w->clk_anchor_ticks)
       / (double)w->clk_freq;
    y = (double)(frames - w->clk_anchor_frames);
