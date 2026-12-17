@@ -9164,8 +9164,9 @@ static void materialui_hide_fullscreen_thumbnails(
    /* Kill any existing fade in/out animations */
    gfx_animation_kill_by_tag(&alpha_tag);
 
-   /* Check whether animations are enabled */
-   if (animate && (mui->fullscreen_thumbnail_alpha > 0.0f))
+   /* Return from the built-in media viewer in one frame. A thumbnail
+    * fade here would composite the outgoing media over the file list. */
+   if (animate && !*mui->browser_path && (mui->fullscreen_thumbnail_alpha > 0.0f))
    {
       gfx_animation_ctx_entry_t animation_entry;
 
