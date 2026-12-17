@@ -12,6 +12,7 @@ typedef struct menu_tiles_theme
    void *userdata;
    void (*draw_highlight)(void *userdata, video_frame_info_t *info,
          int x, int y, unsigned width, unsigned height, unsigned radius, unsigned rgb);
+   uintptr_t (*icon_texture)(void *userdata, unsigned type);
 } menu_tiles_theme_t;
 
 bool menu_tiles_update(unsigned dims, bool blocked);

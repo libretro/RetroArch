@@ -528,7 +528,8 @@ bool menu_tiles_update(unsigned dims, bool blocked)
    return true;
 }
 
-static void menu_tile_rect(video_frame_info_t *info, int x, int y, int w, int h, unsigned rgb)
+static void menu_tile_quad(video_frame_info_t *info, int x, int y, int w, int h,
+      unsigned rgb, uintptr_t *texture)
 {
    float color[16];
    int i;
@@ -540,7 +541,12 @@ static void menu_tile_rect(video_frame_info_t *info, int x, int y, int w, int h,
       color[i+3] = 1.0f;
    }
    gfx_display_draw_quad(disp_get_ptr(), info->userdata, info->dims,
-         x, y, VIDEO_SCALE_PACK(w,h), info->dims, color, NULL);
+         x, y, VIDEO_SCALE_PACK(w,h), info->dims, color, texture);
+}
+
+static void menu_tile_rect(video_frame_info_t *info, int x, int y, int w, int h, unsigned rgb)
+{
+   menu_tile_quad(info,x,y,w,h,rgb,NULL);
 }
 
 static void menu_tiles_viewport(video_frame_info_t *info, bool begin)
@@ -573,7 +579,7 @@ static const menu_tiles_theme_t menu_tiles_default_theme = {
    0x181A1E, 0x252A31, 0x284C60, 0x31383E, 0x79E1DB, 0x79E1DB,
    0x304655, 0x226E76, 0xFFFFFF,
    0xFFFFFFFF, 0xBFD5E6FF, 0xFFFFFFFF, 0xFFFFFFFF, 0xBFD5E6FF, 0xBFD5E6FF,
-   NULL, NULL
+   NULL, NULL, NULL
 };
 
 /* The list button is drawn later in the same render pass. */
@@ -787,6 +793,9 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
       bool selected = tiles_view.start+i == tiles_view.selected;
       unsigned text_color = selected ? theme->selected_text : theme->text;
       unsigned surface = selected ? theme->selection : theme->background;
+      uintptr_t texture = 0;
+      bool preview = (tile->image || tile->movie) &&
+            retro_atomic_load_acquire_int(&tiles_art[slot].status) == GFX_THUMBNAIL_STATUS_AVAILABLE;
       const menu_tile_icons_t *icons = (3 * (surface >> 16) +
             6 * ((surface >> 8) & 255) + (surface & 255) >= 1500)
             ? &menu_tile_dark_ink : &menu_tile_light_ink;
@@ -802,7 +811,25 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
             menu_tile_rect(info,x+3,y+3+radius,3,rh-6-2*radius,theme->accent);
       }
       x += stacked ? (cw-size)/2 : pad;
-      if (tile->parent)
+      if (!preview && theme->icon_texture)
+         texture = theme->icon_texture(theme->userdata,
+               tile->parent ? FILE_TYPE_PARENT_DIRECTORY :
+               tile->folder ? FILE_TYPE_DIRECTORY :
+               tile->archive ? FILE_TYPE_CARCHIVE :
+               tile->music ? FILE_TYPE_MUSIC :
+               tile->movie ? FILE_TYPE_MOVIE :
+               tile->image ? FILE_TYPE_IMAGE : FILE_TYPE_PLAIN);
+      if (preview)
+         gfx_thumbnail_draw(info->userdata,info->dims,&tiles_art[slot],stacked ? tx : x,top,
+               VIDEO_SCALE_PACK(stacked ? tw : size,size),GFX_THUMBNAIL_ALIGN_CENTRE,1,1,NULL);
+      else if (texture)
+      {
+         unsigned rgb = tile->parent ? theme->accent :
+               tile->folder ? icons->folder : tile->archive ? icons->archive :
+               tile->music ? icons->music : tile->image ? icons->image : icons->file;
+         menu_tile_quad(info,x,top,size,size,rgb,&texture);
+      }
+      else if (tile->parent)
       {
          /* A stepped up arrow shares the grid's batched rectangles. */
          int d = MAX(1, size/12);
@@ -843,9 +870,6 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
          menu_tile_rect(info,left,y0+8*d,5*d,3*d,ink);
          menu_tile_rect(info,left+6*d,y0+7*d,5*d,3*d,ink);
       }
-      else if (retro_atomic_load_acquire_int(&tiles_art[slot].status) == GFX_THUMBNAIL_STATUS_AVAILABLE)
-         gfx_thumbnail_draw(info->userdata,info->dims,&tiles_art[slot],stacked ? tx : x,top,
-               VIDEO_SCALE_PACK(stacked ? tw : size,size),GFX_THUMBNAIL_ALIGN_CENTRE,1,1,NULL);
       else if (tile->image)
       {
          /* A landscape identifies images even when no preview is available. */
@@ -867,7 +891,7 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
          menu_tile_rect(info,x+size/3,top+size/3,size/3,2,icons->file_ink);
          menu_tile_rect(info,x+size/3,top+size/2,size/3,2,icons->file_ink);
       }
-      if (tile->movie)
+      if (tile->movie && !texture)
       {
          /* Mark videos even while a poster is pending or unavailable. */
          int d = MAX(1, MIN(size/3, u/2)/10);

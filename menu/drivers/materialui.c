@@ -8362,6 +8362,23 @@ static void materialui_draw_indicator(materialui_handle_t *mui,
          x, y, width, height, radius, color, true);
 }
 
+static uintptr_t materialui_tile_icon(void *data, unsigned type)
+{
+   materialui_handle_t *mui = (materialui_handle_t*)data;
+   unsigned icon;
+   switch (type)
+   {
+      case FILE_TYPE_PARENT_DIRECTORY: icon = MUI_TEXTURE_PARENT_DIRECTORY; break;
+      case FILE_TYPE_DIRECTORY:        icon = MUI_TEXTURE_FOLDER; break;
+      case FILE_TYPE_CARCHIVE:         icon = MUI_TEXTURE_ARCHIVE; break;
+      case FILE_TYPE_MUSIC:            icon = MUI_TEXTURE_MUSIC; break;
+      case FILE_TYPE_MOVIE:            icon = MUI_TEXTURE_VIDEO; break;
+      case FILE_TYPE_IMAGE:            icon = MUI_TEXTURE_IMAGE; break;
+      default:                         icon = MUI_TEXTURE_FILE; break;
+   }
+   return GFX_SURFACE_HANDLE(mui->textures.list[icon]);
+}
+
 static void materialui_tile_highlight(void *data, video_frame_info_t *info,
       int x, int y, unsigned width, unsigned height, unsigned radius, unsigned rgb)
 {
@@ -11589,6 +11606,7 @@ static void *materialui_init(void **userdata, bool video_is_threaded)
    materialui_prepare_colors(mui, (enum materialui_color_theme)mui->color_theme);
    mui->tile_theme.userdata = mui;
    mui->tile_theme.draw_highlight = materialui_tile_highlight;
+   mui->tile_theme.icon_texture = materialui_tile_icon;
 
    /* Initialise screensaver */
    if (!(mui->screensaver = menu_screensaver_init()))
