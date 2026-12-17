@@ -17,6 +17,28 @@ static bool pix16_test_tap_action(pix16_t *pix, enum menu_action action)
    return false;
 }
 
+static void pix16_test_edge_step(struct menu_state *menu_st, int x, int direction)
+{
+   pix16_t *pix = (pix16_t*)menu_st->userdata;
+   menu_input_pointer_t *pointer = &menu_st->input_state.pointer;
+   size_t travel = pix->scroll_track - pix->scroll_thumb_h;
+   size_t step = (pix->scroll_count - pix->scroll_rows + travel - 1) / travel;
+   size_t before = menu_st->entries.begin;
+   int y = pix->scroll_thumb_y + pix->scroll_thumb_h / 2 - pix->view_y;
+   pointer->flags = MENU_INP_PTR_FLG_PRESSED;
+   pix16_pointer_down(pix, x, y, 0, NULL, NULL, 0);
+   pointer->flags |= MENU_INP_PTR_FLG_DRAGGED;
+   pointer->pos = VIDEO_POS_PACK(0, (y + direction) * 2);
+   render(menu_st);
+   CHECK("edge step moves at most one pixel worth of rows",
+         direction > 0
+         ? menu_st->entries.begin > before && menu_st->entries.begin <= before + step
+         : menu_st->entries.begin < before && menu_st->entries.begin >= before - step);
+   pix16_pointer_up(pix, x, y, 0, MENU_INPUT_GESTURE_NONE, NULL, NULL, 0);
+   pointer->flags = 0;
+   render(menu_st);
+}
+
 static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
 {
    pix16_t *pix = (pix16_t*)menu_st->userdata;
@@ -524,6 +546,7 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
             render(menu_st);
             CHECK("thumb leaves the top with one hidden row", menu_st->entries.begin == 1
                   && pix->scroll_thumb_y > pix->scroll_top);
+            pix16_test_edge_step(menu_st, x - pix->view_x, 1);
             pix16_pointer_down(pix, x - pix->view_x, pix->scroll_top - pix->view_y, 0, NULL, NULL, 0);
             pix16_pointer_up(pix, x - pix->view_x, pix->scroll_top - pix->view_y, 0,
                   MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
@@ -533,6 +556,7 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
             render(menu_st);
             CHECK("thumb leaves room for the last row", menu_st->entries.begin == 999 - pix->scroll_rows
                   && pix->scroll_thumb_y + pix->scroll_thumb_h < pix->scroll_top + pix->scroll_track);
+            pix16_test_edge_step(menu_st, x - pix->view_x, -1);
             y = pix->scroll_top + pix->scroll_track - 1;
             pix16_pointer_down(pix, x - pix->view_x, y - pix->view_y, 0, NULL, NULL, 0);
             CHECK("pressing track moves the thumb", menu_st->entries.begin == 1000 - pix->scroll_rows);

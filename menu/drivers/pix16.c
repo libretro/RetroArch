@@ -2773,6 +2773,21 @@ static size_t pix16_scroll(size_t selection, size_t count, size_t rows)
    return menu_st->entries.begin;
 }
 
+/* Use the same rounding for drawing and dragging. On dense lists
+ * reserve the two endpoints for the first and last viewport so that
+ * one pixel in from either end corresponds to one hidden row. */
+static size_t pix16_scroll_scale(size_t pos, size_t from, size_t to, bool dense)
+{
+   if (!pos || !from)
+      return 0;
+   if (pos >= from)
+      return to;
+   if (dense && from > 2 && to >= 2)
+      return 1 + (size_t)(((uint64_t)(pos - 1) * (to - 2)
+            + (from - 2) / 2) / (from - 2));
+   return (size_t)(((uint64_t)pos * to + from / 2) / from);
+}
+
 /* Register the track after the rows so it wins overlapping hit tests. */
 static void pix16_scrollbar(pix16_t *pix, int right, int top, int track,
       size_t begin, size_t rows, size_t count, enum pix16_hit_kind target, bool jrpg)
@@ -2783,18 +2798,8 @@ static void pix16_scrollbar(pix16_t *pix, int right, int top, int track,
    th = (int)((uint64_t)track * rows / count);
    if (th < 4)
       th = 4;
-   /* Match the nearest-row rounding in pix16_scroll_drag_to so a
-    * slow drag on a long list redraws the thumb at the grabbed pixel. */
-   ty = top + (int)(((uint64_t)(track - th) * begin + (count - rows) / 2)
-         / (count - rows));
-   /* Keep the last track pixel clickable while rows remain hidden. */
-   if (track - th > 1 && begin > 0 && begin < count - rows)
-   {
-      if (ty == top)
-         ty++;
-      else if (ty == top + track - th)
-         ty--;
-   }
+   ty = top + (int)pix16_scroll_scale(begin, count - rows, track - th,
+         count - rows > (size_t)(track - th));
    pix->scroll_count = count;
    pix->scroll_rows = rows;
    pix->scroll_top = top;
@@ -13695,11 +13700,9 @@ static void pix16_scroll_drag_to(pix16_t *pix, int y)
       begin = pix->scroll_origin;
    else if (at <= 0)
       begin = 0;
-   else if (at >= travel)
-      begin = pix->scroll_count - pix->scroll_rows;
    else
-      begin = (size_t)(((uint64_t)at * (pix->scroll_count - pix->scroll_rows)
-            + (unsigned)travel / 2) / (unsigned)travel);
+      begin = pix16_scroll_scale(at, travel, pix->scroll_count - pix->scroll_rows,
+            pix->scroll_count - pix->scroll_rows > (size_t)travel);
    if (pix->scroll_target == PIX16_HIT_WIZARD)
    {
       pix->wiz.top = begin;
