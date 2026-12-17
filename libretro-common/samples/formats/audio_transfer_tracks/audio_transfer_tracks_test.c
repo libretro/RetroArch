@@ -334,6 +334,39 @@ static void opus_format_reset(void)
    ropus_reset(d);
    assert(ropus_decode_s16(d, silence, sizeof(silence), again, 1920) == 960);
    assert(!memcmp(fixed, again, sizeof(fixed)));
+   /* Six 20 ms frames per stream fill a maximum-duration packet. */
+   {
+      static const uint8_t packet[] = {
+         0xfb,6,2, 0xff,0xfe,0xff,0xfe,0xff,0xfe,0xff,0xfe,0xff,0xfe,0xff,0xfe,
+         0xfb,6,   0xff,0xfe,0xff,0xfe,0xff,0xfe,0xff,0xfe,0xff,0xfe,0xff,0xfe
+      };
+      static float full[2 * ROPUS_MAX_FRAME];
+      int i;
+      memset(full, 0x55, sizeof(full));
+      ropus_reset(d);
+      assert(ropus_decode_f32(d, packet, sizeof(packet), full,
+               2 * ROPUS_MAX_FRAME) == ROPUS_MAX_FRAME);
+      ropus_reset(d);
+      for (i = 0; i < 6; i++)
+      {
+         assert(ropus_decode_f32(d, silence, sizeof(silence), real, 1920) == 960);
+         assert(!memcmp(full + 1920 * i, real, sizeof(real)));
+      }
+   }
+   ropus_close(d);
+
+   /* Duplicate a single mono stream into both output channels. */
+   {
+      uint8_t mono[sizeof(head)];
+      memcpy(mono, head, sizeof(head));
+      mono[19] = 1;
+      mono[22] = 0;
+      d = ropus_open(mono, sizeof(mono));
+      assert(d);
+      memset(again, 0x55, sizeof(again));
+      assert(ropus_decode_s16(d, silence + 4, 3, again, 1920) == 960);
+      assert(!memcmp(fixed, again, sizeof(fixed)));
+   }
    ropus_close(d);
 }
 
