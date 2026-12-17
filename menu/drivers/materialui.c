@@ -6495,6 +6495,32 @@ static void materialui_render_menu_entry_default(
             TEXT_ALIGN_LEFT, 1.0f, false, 0.0f,
             draw_text_outside || (sublabel_y < 0));
    }
+   else if (entry_selected && !mui->browser_pane_width && mui->browser_preview
+         && mui->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_MISSING
+         && (entry_type == FILE_TYPE_IMAGEVIEWER || entry_type == FILE_TYPE_IMAGE)
+         && mui->font_data.hint.glyph_width > 0
+         && usable_width >= (int)mui->font_data.hint.glyph_width)
+   {
+      char buffer[256];
+      const char *caption;
+      gfx_animation_ctx_ticker_t ticker = mui->ticker;
+      int top = entry_y + ((int)node->entry_height
+            - (int)mui->font_data.list.line_height
+            - (int)mui->font_data.hint.line_height) / 2;
+      label_y = top + mui->font_data.list.line_ascender;
+      value_icon_y = entry_y + ((int)node->entry_height - (int)mui->icon_size) / 2;
+      ticker.selected = false;
+      ticker.s = buffer;
+      ticker.s_len = sizeof(buffer);
+      ticker.len = usable_width / mui->font_data.hint.glyph_width;
+      ticker.str = msg_hash_to_str(MSG_UNABLE_TO_DISPLAY_IMAGE);
+      gfx_animation_ticker_view(&ticker, &caption);
+      gfx_display_draw_text(mui->font_data.hint.font, caption,
+            entry_x + entry_margin, top + mui->font_data.list.line_height
+               + mui->font_data.hint.line_ascender,
+            video_dims, mui->colors.list_hint_text_highlighted,
+            TEXT_ALIGN_LEFT, 1.0f, false, 0.0f, draw_text_outside);
+   }
    else
    {
       /* If we don't have a sublabel, entry label is drawn
