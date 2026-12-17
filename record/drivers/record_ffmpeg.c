@@ -2181,11 +2181,26 @@ static enum record_audio_convert_result ffmpeg_push_audio_convert(void *data,
          || !retro_atomic_load_acquire_int(&handle->alive))
       return RECORD_CONVERT_FAILED;
    bytes = frames * channels * sizeof(int16_t);
-   /* Pending silence must precede this chunk. The regular producer also
-    * handles partial room, physical wrap and the drop-mode accounting. */
+   if (handle->audio_silence_pending)
+   {
+      if (!handle->allow_frame_drop)
+         return RECORD_CONVERT_FALLBACK;
+      ffmpeg_audio_write_silence(handle);
+   }
    if (handle->audio_silence_pending ||
          !retro_spsc_write_reserve(&handle->audio_fifo, &dst, bytes))
-      return RECORD_CONVERT_FALLBACK;
+   {
+      /* A chunk that fits across the wrap still goes through push_audio.
+       * A chunk that cannot fit is accounted without converting it. */
+      if (!handle->allow_frame_drop ||
+            (!handle->audio_silence_pending && retro_spsc_write_avail(&handle->audio_fifo) >= bytes))
+         return RECORD_CONVERT_FALLBACK;
+      handle->audio_frames_in += frames;
+      handle->audio_silence_pending += bytes;
+      handle->audio_bytes_dropped += bytes;
+      retro_eventcount_notify(&handle->data);
+      return RECORD_CONVERT_HANDLED;
+   }
    perf = ffmpeg_perf_enabled();
    performance_counter_start_plus(perf, ffmpeg_perf_push_audio);
    fill((int16_t*)dst, source, 0, frames);
