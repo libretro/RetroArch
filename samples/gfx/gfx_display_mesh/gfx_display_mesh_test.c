@@ -941,6 +941,41 @@ int main(void)
       p_disp->dispctx              = NULL;
    }
 
+   /* A complete strip followed by a single quad. Reuse and overwrite
+    * the caller's colours to exercise the lifetime of queued data. */
+   {
+      unsigned q, j;
+      float colors[16];
+      p_disp->dispctx = &rec_ctx;
+      reset();
+      for (q = 0; q < 33; q++)
+      {
+         for (j = 0; j < 16; j++)
+            colors[j] = (float)(16 * q + j);
+         gfx_display_draw_quad(p_disp, NULL, vd, q, 20,
+               VIDEO_SCALE_PACK(30, 40), vd, colors, NULL);
+      }
+      CHECK(rec_draws == 1 && rec_vertices == 190,
+            "full strip flushes before the next quad");
+      for (j = 0; j < 190; j++)
+      {
+         unsigned quad = (j + 1) / 6;
+         unsigned corner = j % 6;
+         if (corner == 4) corner = 3;
+         if (corner == 5) corner = 0;
+         CHECK(rec_uv[2 * j] == (float)(corner & 1)
+               && rec_uv[2 * j + 1] == (float)(1 - (corner >> 1))
+               && TEST_NEAR(rec_xy[2 * j], (quad + (corner & 1) * 30) / 640.0f)
+               && TEST_NEAR(rec_xy[2 * j + 1], (420 + (corner >> 1) * 40) / 480.0f)
+               && rec_col[4 * j] == (float)(16 * quad + 4 * corner)
+               && rec_col[4 * j + 3] == (float)(16 * quad + 4 * corner + 3),
+               "strip positions, UVs and colours agree at corners and seams");
+      }
+      gfx_display_flush_batch(p_disp);
+      CHECK(rec_draws == 2 && rec_vertices == 4 && rec_col[0] == 512.0f,
+            "overflow quad keeps its own colours");
+   }
+
    /* blur */
    {
       const unsigned layout = VIDEO_SCALE_PACK(320, 240);

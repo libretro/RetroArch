@@ -358,11 +358,8 @@ struct gfx_display
     * batch holds quads of the same texture joins it; anything else
     * sends what is held first, so what is drawn stays in the order it
     * was asked for. Allocated when the first quad is gathered. */
-   /* One allocation, carved into the three the coords want: they are
-    * filled together and read together, so they are kept together. */
-   float    *batch_mem;
+   /* Positions and colours share one allocation. */
    float    *batch_vertex;
-   float    *batch_tex;
    float    *batch_color;
    unsigned  batch_quads;
    uintptr_t batch_texture;

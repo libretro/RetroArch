@@ -628,13 +628,18 @@ void gfx_display_draw_bg(
             userdata);
 }
 
-/* How many quads may wait before the batch has to go out. One strip of
- * them is six vertices a quad less the two the first does not need to
- * be joined by, which is what the block below is sized for: 32 quads
- * is 190 vertices, six kilobytes for the lot. A run of quads between
- * two things that are not quads measured three or four, so this is
- * room to spare; going over it costs a draw, not a correction. */
-#define GFX_DISPLAY_BATCH_QUADS 32
+/* Every quad strip uses the same UVs. Repeat the last and first
+ * corners across each seam. The final seam is never submitted. */
+#define GFX_QUAD_UV 0,1, 1,1, 0,0, 1,0, 1,0, 0,1
+#define GFX_FOUR_UV GFX_QUAD_UV, GFX_QUAD_UV, GFX_QUAD_UV, GFX_QUAD_UV
+static const float gfx_display_batch_uv[] = {
+   GFX_FOUR_UV, GFX_FOUR_UV, GFX_FOUR_UV, GFX_FOUR_UV,
+   GFX_FOUR_UV, GFX_FOUR_UV, GFX_FOUR_UV, GFX_FOUR_UV
+};
+#undef GFX_FOUR_UV
+#undef GFX_QUAD_UV
+
+#define GFX_DISPLAY_BATCH_QUADS (sizeof(gfx_display_batch_uv) / (12 * sizeof(float)))
 #define GFX_DISPLAY_BATCH_VERTS (GFX_DISPLAY_BATCH_QUADS * 6 - 2)
 
 /* Adds one quad to the batch, in the strip order the drivers draw in -
@@ -648,10 +653,8 @@ static bool gfx_display_batch_add(gfx_display_t *p_disp,
       float x0, float x1, float y0, float y1,
       int px, int py, unsigned dims)
 {
-   unsigned video_width  = VIDEO_SCALE_W(video_dims);
-   unsigned video_height = VIDEO_SCALE_H(video_dims);
-   unsigned v, i;
-   float *vert, *tex, *col;
+   unsigned v;
+   float *vert, *col;
 
    if (!p_disp)
       return false;
@@ -659,72 +662,49 @@ static bool gfx_display_batch_add(gfx_display_t *p_disp,
    if (     p_disp->batch_quads
          && (  p_disp->batch_texture     != texture
             || p_disp->batch_userdata    != userdata
-            || VIDEO_SCALE_W(p_disp->batch_video_dims) != video_width
-            || VIDEO_SCALE_H(p_disp->batch_video_dims) != video_height))
+            || p_disp->batch_video_dims != video_dims))
       gfx_display_flush_as(p_disp, GFX_DISPLAY_FLUSH_TEXTURE);
    if (p_disp->batch_quads >= GFX_DISPLAY_BATCH_QUADS)
       gfx_display_flush_as(p_disp, GFX_DISPLAY_FLUSH_CAPACITY);
 
-   if (!p_disp->batch_mem)
+   if (!p_disp->batch_vertex)
    {
-      /* 2 + 2 + 4 floats a vertex, in one block: they are filled
-       * together and read together, so they are kept together. */
-      if (!(p_disp->batch_mem = (float*)malloc(
-                  sizeof(float) * 8 * GFX_DISPLAY_BATCH_VERTS)))
+      if (!(p_disp->batch_vertex = (float*)malloc(
+                  sizeof(float) * 6 * GFX_DISPLAY_BATCH_VERTS)))
          return false;
-      p_disp->batch_vertex = p_disp->batch_mem;
-      p_disp->batch_tex    = p_disp->batch_mem + 2 * GFX_DISPLAY_BATCH_VERTS;
-      p_disp->batch_color  = p_disp->batch_mem + 4 * GFX_DISPLAY_BATCH_VERTS;
+      p_disp->batch_color = p_disp->batch_vertex + 2 * GFX_DISPLAY_BATCH_VERTS;
    }
 
-   vert = p_disp->batch_vertex;
-   tex  = p_disp->batch_tex;
-   col  = p_disp->batch_color;
-   v    = p_disp->batch_quads ? (p_disp->batch_quads * 6 - 2) : 0;
-
-   if (p_disp->batch_quads)
+   v    = p_disp->batch_quads * 6;
+   vert = p_disp->batch_vertex + 2 * v;
+   col  = p_disp->batch_color + 4 * v;
+   if (v)
    {
-      /* Seam: the quad before ends where this one starts */
-      vert[v * 2]     = vert[(v - 1) * 2];
-      vert[v * 2 + 1] = vert[(v - 1) * 2 + 1];
-      tex [v * 2]     = tex [(v - 1) * 2];
-      tex [v * 2 + 1] = tex [(v - 1) * 2 + 1];
-      for (i = 0; i < 4; i++)
-         col[v * 4 + i] = col[(v - 1) * 4 + i];
-      v++;
-      vert[v * 2]     = x0;
-      vert[v * 2 + 1] = y0;
-      tex [v * 2]     = 0.0f;
-      tex [v * 2 + 1] = 1.0f;
-      for (i = 0; i < 4; i++)
-         col[v * 4 + i] = color[i];
-      v++;
+      /* Join the previous top right to this bottom left. */
+      vert[-4] = vert[-6];
+      vert[-3] = vert[-5];
+      vert[-2] = x0;
+      vert[-1] = y0;
+      memmove(col - 8, col - 12, 4 * sizeof(float));
+      memmove(col - 4, color, 4 * sizeof(float));
    }
-
-   for (i = 0; i < 4; i++)
+   else
    {
-      unsigned c;
-      /* bottom left, bottom right, top left, top right */
-      vert[v * 2]     = (i & 1) ? x1   : x0;
-      vert[v * 2 + 1] = (i & 2) ? y1   : y0;
-      tex [v * 2]     = (i & 1) ? 1.0f : 0.0f;
-      tex [v * 2 + 1] = (i & 2) ? 0.0f : 1.0f;
-      for (c = 0; c < 4; c++)
-         col[v * 4 + c] = color[i * 4 + c];
-      v++;
-   }
-
-   if (p_disp->batch_quads == 0)
-   {
-      p_disp->batch_first_x   = px;
-      p_disp->batch_first_y   = py;
+      p_disp->batch_first_x    = px;
+      p_disp->batch_first_y    = py;
       p_disp->batch_first_dims = dims;
+      p_disp->batch_texture    = texture;
+      p_disp->batch_userdata   = userdata;
+      p_disp->batch_video_dims = video_dims;
    }
+
+   vert[0] = vert[4] = x0;
+   vert[2] = vert[6] = x1;
+   vert[1] = vert[3] = y0;
+   vert[5] = vert[7] = y1;
+   memmove(col, color, 16 * sizeof(float));
    p_disp->batch_quads++;
    p_disp->stats.v[GFX_DISPLAY_STAT_QUADS]++;
-   p_disp->batch_texture      = texture;
-   p_disp->batch_userdata     = userdata;
-   p_disp->batch_video_dims   = video_dims;
    return true;
 }
 
@@ -760,7 +740,7 @@ static void gfx_display_flush_impl(gfx_display_t *p_disp)
    {
       coords.vertices      = p_disp->batch_quads * 6 - 2;
       coords.vertex        = p_disp->batch_vertex;
-      coords.tex_coord     = p_disp->batch_tex;
+      coords.tex_coord     = gfx_display_batch_uv;
       coords.color         = p_disp->batch_color;
       draw.pos             = VIDEO_POS_PACK(0, 0);
       draw.dims            = p_disp->batch_video_dims;
@@ -2100,10 +2080,8 @@ void gfx_display_free(void)
    gfx_display_mesh_scratch     = NULL;
    gfx_display_mesh_scratch_cap = 0;
 
-   free(p_disp->batch_mem);
-   p_disp->batch_mem           = NULL;
+   free(p_disp->batch_vertex);
    p_disp->batch_vertex        = NULL;
-   p_disp->batch_tex           = NULL;
    p_disp->batch_color         = NULL;
    p_disp->batch_quads         = 0;
    p_disp->blend_on            = false;
