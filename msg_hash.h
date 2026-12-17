@@ -35602,6 +35602,7 @@ enum msg_hash_enums
    MSG_NO_MATCHING_ENTRIES,
 
    MENU_ENUM_LABEL_VALUE_NO_ITEMS_AVAILABLE,
+   MENU_ENUM_LABEL_VALUE_FILE_BROWSER_RETRY,
    MSG_LAST,
 
    /* Ensure sizeof(enum) == sizeof(int) */

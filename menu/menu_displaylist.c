@@ -1595,6 +1595,8 @@ static int filebrowser_parse(
       info_list->browser_status = path_is_compressed
          ? MENU_ENUM_LABEL_VALUE_UNABLE_TO_READ_COMPRESSED_FILE
          : MENU_ENUM_LABEL_VALUE_DIRECTORY_NOT_FOUND;
+      menu_entries_append(info_list, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_FILE_BROWSER_RETRY),
+            "", MENU_ENUM_LABEL_VALUE_FILE_BROWSER_RETRY, MENU_SETTING_ACTION, 0, 0, NULL);
 
 #if defined(HAVE_NFSCLIENT) || defined(HAVE_SMBCLIENT)
       if (!path_is_compressed && path && *path)
