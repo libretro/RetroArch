@@ -3026,6 +3026,11 @@ static void materialui_draw_icon(
    }
 }
 
+static void materialui_draw_indicator_internal(materialui_handle_t *mui,
+      gfx_display_t *disp, void *userdata, unsigned dims,
+      int x, int y, unsigned width, unsigned height, unsigned radius, float *color,
+      bool manage_blend);
+
 static void materialui_draw_indicator(materialui_handle_t *mui,
       gfx_display_t *disp, void *userdata, unsigned dims,
       int x, int y, unsigned width, unsigned height, unsigned radius, float *color);
@@ -6151,10 +6156,10 @@ static enum materialui_entry_value_type materialui_get_entry_value_type(
 }
 
 /* Keep phase on the entry so a second toggle can reverse in flight. */
-static float materialui_switch_position(materialui_node_t *node, bool on)
+static float materialui_switch_position(float *progress, bool on)
 {
    float target = on ? 1.0f : 0.0f;
-   float phase = node->switch_progress;
+   float phase = *progress;
 
    if (phase == target)
       return target;
@@ -6166,7 +6171,7 @@ static float materialui_switch_position(materialui_node_t *node, bool on)
       float step = MAX(0.0f, anim_get_ptr()->delta_time) / 160.0f;
       phase = on ? MIN(1.0f, phase + step) : MAX(0.0f, phase - step);
    }
-   node->switch_progress = phase;
+   *progress = phase;
    return phase * phase * (3.0f - 2.0f * phase);
 }
 
@@ -6216,6 +6221,100 @@ static float materialui_switch_ink(const float *color)
    return materialui_switch_luma(color) > 0.5f ? 0.0f : 1.0f;
 }
 
+static void materialui_draw_switch(materialui_handle_t *mui, gfx_display_t *p_disp,
+      void *userdata, unsigned video_dims, int x, float y, unsigned w,
+      bool on, float position, float *switch_color, float *bg_color,
+      bool other_changed, bool manage_blend)
+{
+   unsigned h = w * 32 / 52;
+   unsigned min_width = w * 16 / 52;
+   unsigned large = w * 24 / 52;
+   unsigned thumb = min_width + (unsigned)((large - min_width) * position + 0.5f);
+   int inset = (h - thumb) / 2;
+   int stroke = MAX(1U, w * 2 / 52);
+   int top = (int)(y + (w - h) * 0.5f);
+   int thumb_x = x + inset + materialui_switch_travel(position, w - thumb - 2 * inset);
+   int thumb_y = top + inset;
+   float rim_strength = 0.0f;
+   float rim_ink = 0.0f;
+   float contrast[16], track_mix[16], thumb_mix[16], inner_mix[16];
+   float *track = switch_color;
+   float *inner = mui->color_theme == MATERIALUI_THEME_MATERIALUI ? bg_color : contrast;
+   float *handle = on ? contrast : switch_color;
+   unsigned i;
+   float ink = materialui_switch_ink(switch_color);
+
+   if (position != (on ? 1.0f : 0.0f))
+   {
+      float other_tinted[16];
+      float *other = materialui_switch_tint(mui, on ? mui->colors.list_switch_off
+            : mui->colors.list_switch_on, other_changed, other_tinted);
+      const float *off = on ? other : switch_color;
+      const float *active = on ? switch_color : other;
+      float off_ink = materialui_switch_ink(off);
+      float on_ink = materialui_switch_ink(active);
+      for (i = 0; i < 16; i++)
+      {
+         bool alpha = (i & 3) == 3;
+         float thumb_end = alpha ? active[i] : on_ink;
+         float inner_start = mui->color_theme == MATERIALUI_THEME_MATERIALUI
+               ? mui->colors.list_switch_off_background[i] : (alpha ? off[i] : off_ink);
+         track_mix[i] = off[i] + position * (active[i] - off[i]);
+         thumb_mix[i] = off[i] + position * (thumb_end - off[i]);
+         inner_mix[i] = inner_start + position * (active[i] - inner_start);
+      }
+      track = track_mix;
+      handle = thumb_mix;
+      inner = inner_mix;
+      /* The fill and thumb can cross in brightness during a fade.
+       * Give the moving thumb an edge only around that crossing. */
+      rim_strength = 1.0f - 4.0f * fabsf(materialui_switch_luma(inner)
+            - materialui_switch_luma(handle));
+      rim_ink = materialui_switch_ink(inner);
+   }
+   else
+      for (i = 0; i < 16; i += 4)
+      {
+         contrast[i] = contrast[i + 1] = contrast[i + 2] = ink;
+         contrast[i + 3] = switch_color[i + 3];
+      }
+
+   materialui_draw_indicator_internal(mui, p_disp, userdata, video_dims,
+         x, top, w, h, h * MUI_CORNER / MUI_MASK_SIZE, track, manage_blend);
+   if (position < 1.0f)
+      materialui_draw_indicator_internal(mui, p_disp, userdata, video_dims,
+            x + stroke, top + stroke, w - 2 * stroke, h - 2 * stroke,
+            (h - 2 * stroke) * MUI_CORNER / MUI_MASK_SIZE,
+            inner, manage_blend);
+   if (rim_strength > 0.0f && thumb > 2U * stroke)
+   {
+      float rim[16];
+      for (i = 0; i < 16; i++)
+         rim[i] = (i & 3) == 3 ? handle[i]
+               : handle[i] + rim_strength * (rim_ink - handle[i]);
+      materialui_draw_indicator_internal(mui, p_disp, userdata, video_dims,
+            thumb_x, thumb_y, thumb, thumb, thumb * MUI_CORNER / MUI_MASK_SIZE, rim, manage_blend);
+      thumb_x += stroke;
+      thumb_y += stroke;
+      thumb -= 2 * stroke;
+   }
+   materialui_draw_indicator_internal(mui, p_disp, userdata, video_dims,
+         thumb_x, thumb_y,
+         thumb, thumb, thumb * MUI_CORNER / MUI_MASK_SIZE,
+         handle, manage_blend);
+}
+
+static void materialui_sort_switch(void *data, video_frame_info_t *info,
+      int x, int y, unsigned size, bool on, float *progress)
+{
+   materialui_handle_t *mui = (materialui_handle_t*)data;
+   materialui_draw_switch(mui, disp_get_ptr(), info->userdata, info->dims,
+         x, y, size, on, materialui_switch_position(progress, on),
+         on ? mui->colors.list_switch_on : mui->colors.list_switch_off,
+         on ? mui->colors.list_switch_on_background : mui->colors.list_switch_off_background,
+         false, false);
+}
+
 static void materialui_render_switch_icon(
       materialui_handle_t *mui,
       materialui_node_t *node,
@@ -6245,85 +6344,10 @@ static void materialui_render_switch_icon(
     * distinguish the two states independently of colour. */
    if (GFX_SURFACE_HANDLE(mui->textures.selection) && mui->icon_size >= 16)
    {
-      unsigned w = mui->icon_size;
-      unsigned h = w * 32 / 52;
-      float position = materialui_switch_position(node, on);
-      unsigned min_width = w * 16 / 52;
-      unsigned large = w * 24 / 52;
-      unsigned thumb = min_width + (unsigned)((large - min_width) * position + 0.5f);
-      int inset = (h - thumb) / 2;
-      int stroke = MAX(1U, w * 2 / 52);
-      int top = (int)(y + (w - h) * 0.5f);
-      int thumb_x = x + inset + materialui_switch_travel(position, w - thumb - 2 * inset);
-      int thumb_y = top + inset;
-      float rim_strength = 0.0f;
-      float rim_ink = 0.0f;
-      float contrast[16], track_mix[16], thumb_mix[16], inner_mix[16];
-      float *track = switch_color;
-      float *inner = mui->color_theme == MATERIALUI_THEME_MATERIALUI ? bg_color : contrast;
-      float *handle = on ? contrast : switch_color;
-      unsigned i;
-      float ink = materialui_switch_ink(switch_color);
-
       node->switch_changed[on] = changed;
-      if (position != (on ? 1.0f : 0.0f))
-      {
-         float other_tinted[16];
-         float *other = materialui_switch_tint(mui, on ? mui->colors.list_switch_off
-               : mui->colors.list_switch_on, node->switch_changed[!on], other_tinted);
-         const float *off = on ? other : switch_color;
-         const float *active = on ? switch_color : other;
-         float off_ink = materialui_switch_ink(off);
-         float on_ink = materialui_switch_ink(active);
-         for (i = 0; i < 16; i++)
-         {
-            bool alpha = (i & 3) == 3;
-            float thumb_end = alpha ? active[i] : on_ink;
-            float inner_start = mui->color_theme == MATERIALUI_THEME_MATERIALUI
-                  ? mui->colors.list_switch_off_background[i] : (alpha ? off[i] : off_ink);
-            track_mix[i] = off[i] + position * (active[i] - off[i]);
-            thumb_mix[i] = off[i] + position * (thumb_end - off[i]);
-            inner_mix[i] = inner_start + position * (active[i] - inner_start);
-         }
-         track = track_mix;
-         handle = thumb_mix;
-         inner = inner_mix;
-         /* The fill and thumb can cross in brightness during a fade.
-          * Give the moving thumb an edge only around that crossing. */
-         rim_strength = 1.0f - 4.0f * fabsf(materialui_switch_luma(inner)
-               - materialui_switch_luma(handle));
-         rim_ink = materialui_switch_ink(inner);
-      }
-      else
-         for (i = 0; i < 16; i += 4)
-         {
-            contrast[i] = contrast[i + 1] = contrast[i + 2] = ink;
-            contrast[i + 3] = switch_color[i + 3];
-         }
-
-      materialui_draw_indicator(mui, p_disp, userdata, video_dims,
-            x, top, w, h, h * MUI_CORNER / MUI_MASK_SIZE, track);
-      if (position < 1.0f)
-         materialui_draw_indicator(mui, p_disp, userdata, video_dims,
-               x + stroke, top + stroke, w - 2 * stroke, h - 2 * stroke,
-               (h - 2 * stroke) * MUI_CORNER / MUI_MASK_SIZE,
-               inner);
-      if (rim_strength > 0.0f && thumb > 2U * stroke)
-      {
-         float rim[16];
-         for (i = 0; i < 16; i++)
-            rim[i] = (i & 3) == 3 ? handle[i]
-                  : handle[i] + rim_strength * (rim_ink - handle[i]);
-         materialui_draw_indicator(mui, p_disp, userdata, video_dims,
-               thumb_x, thumb_y, thumb, thumb, thumb * MUI_CORNER / MUI_MASK_SIZE, rim);
-         thumb_x += stroke;
-         thumb_y += stroke;
-         thumb -= 2 * stroke;
-      }
-      materialui_draw_indicator(mui, p_disp, userdata, video_dims,
-            thumb_x, thumb_y,
-            thumb, thumb, thumb * MUI_CORNER / MUI_MASK_SIZE,
-            handle);
+      materialui_draw_switch(mui, p_disp, userdata, video_dims, x, y,
+            mui->icon_size, on, materialui_switch_position(&node->switch_progress, on),
+            switch_color, bg_color, node->switch_changed[!on], true);
       return;
    }
 
@@ -10278,6 +10302,8 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
    mui->tile_theme.view_icon[0] = GFX_SURFACE_HANDLE(mui->textures.browser_icons[2]);
    mui->tile_theme.view_icon[1] = GFX_SURFACE_HANDLE(mui->textures.browser_icons[3]);
    mui->tile_theme.check_icon = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_CHECKMARK]);
+   mui->tile_theme.draw_switch = config_get_ptr()->bools.menu_materialui_switch_icons &&
+         GFX_SURFACE_HANDLE(mui->textures.selection) ? materialui_sort_switch : NULL;
    if (menu_tiles_frame(video_info, mui->font_data.hint.font,
             GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_POINTER]), mui->cursor_size,
             &mui->tile_theme))
