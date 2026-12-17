@@ -5889,15 +5889,10 @@ static int rh265_handle_nal(rh265_video *v, const uint8_t *nal, size_t len)
       /* slice segment */
       rh265_bits b;
       rh265_shdr *shp = &v->sh_tmp;
-      if (!rh265_has_escape(nal + 2, len - 2))
-      {
-         rbsp = nal + 2;
-         rbsp_size = len - 2;
-      }
-      else if (!(rbsp = rh265_unescape_scratch(v, nal + 2, len - 2, &rbsp_size,
-            &esc_pos, &esc_count, 1)))
-         return -1;
+      rbsp = nal + 2;
+      rbsp_size = len - 2;
       rh265_bits_init(&b, rbsp, rbsp_size);
+      b.escaped = 1;
       ret = rh265_parse_segment(v, &b, nal_type, (nal[1] & 7) - 1, shp);
       if (ret == 0)
       {
@@ -5924,6 +5919,14 @@ static int rh265_handle_nal(rh265_video *v, const uint8_t *nal, size_t len)
             ret = 0;                    /* a later slice of the same */
          else
          {
+         /* The header reader counts RBSP bits while walking the packet.
+          * Only CABAC needs contiguous unescaped bytes and entry offsets. */
+         if (!(is_rasl && v->rasl_skip) && rh265_has_escape(rbsp, rbsp_size))
+         {
+            rbsp = rh265_unescape_scratch(v, rbsp, rbsp_size, &rbsp_size,
+                  &esc_pos, &esc_count, 1);
+            if (!rbsp) return -1;
+         }
          v->skip_pic = 0;
          /* A new picture takes the next context round; the one it
           * leaves keeps its maps for when it comes round again, and
