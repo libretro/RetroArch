@@ -1404,13 +1404,15 @@ static void pl_thumb_match_resolve(pl_thumb_match_t *m)
    fill_pathname(m->stem, path_basename(e->path), "", sizeof(m->stem));
    label      = e->label
       ? pl_thumb_match_cut(e->label, m->name, sizeof(m->name)) : m->stem;
+   /* Collapse adjacent equal queries before reserving parser slots.
+    * Keep the label slot for exact artwork checks. */
+   if (label != m->stem && string_is_equal(label, m->stem))
+      label = m->stem;
 #ifdef HAVE_LIBRETRODB
    queries[0] = pl_thumb_match_t1(m, e);
-   if (queries[0])
+   if (queries[0] && !string_is_equal(queries[0], label))
       label_idx = 1;
 #endif
-   /* Omit the absent database title and the duplicate filename when
-    * it already serves as the label. Each slot reserves a full parse. */
    queries[label_idx] = label;
    query_count = label_idx + 1;
    if (label != m->stem)

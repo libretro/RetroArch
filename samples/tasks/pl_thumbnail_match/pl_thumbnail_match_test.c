@@ -4246,16 +4246,33 @@ static void lane_query_slots(void)
    pl_thumb_match_resolve(m);
    CHECK(m->query && m->query->count == 1 && m->query->cap == 1
          && m->query->lens[0] == 4, "filename alone reserves one parse");
+   m->pos = 0;
+   entries[0].label = "Game";
+#ifdef HAVE_LIBRETRODB
+   hit.name = "Game";
+   entries[0].anchor.crc = 1;
+   hit.anchor = &entries[0].anchor;
+   m->hits = &hit;
+   m->hit_count = 1;
+#endif
+   pl_thumb_match_resolve(m);
+   CHECK(m->query && m->query->count == 1 && m->query->cap == 1
+         && m->query->lens[0] == 4,
+         "equal title, label and stem share one slot");
    pl_thumb_match_resolve(m);
    CHECK(m->query && m->query->count == 2 && m->query->cap == 2
          && m->query->lens[0] == 5 && m->query->lens[1] == 4,
          "label precedes the filename without a database title");
 #ifdef HAVE_LIBRETRODB
-   hit.name = (char*)"Database";
+   hit.name = "Title";
    entries[2].anchor.crc = 1;
    hit.anchor = &entries[2].anchor;
-   m->hits = &hit;
-   m->hit_count = 1;
+   pl_thumb_match_resolve(m);
+   CHECK(m->query && m->query->count == 2 && m->query->cap == 2
+         && m->query->lens[0] == 5 && m->query->lens[1] == 4,
+         "duplicate database title preserves label and stem order");
+   m->pos = 2;
+   hit.name = "Database";
 #endif
    pl_thumb_match_resolve(m);
 #ifdef HAVE_LIBRETRODB
