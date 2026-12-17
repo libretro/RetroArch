@@ -7006,7 +7006,7 @@ struct rflac_ctx
     * trails the struct is not saved, because anything written there
     * belongs to the frame being abandoned. */
    rflac             *saved;
-   size_t             saved_pos;
+   int                retry_frame; /* decoder still matches saved */
    int16_t           *out_s16;
    float             *out_f32;
    size_t             out_frames;
@@ -7345,6 +7345,7 @@ int rflac_process(rflac_t *f, size_t *read, size_t *wrote)
    size_t   span_len;
    size_t   want;
    size_t   produced;
+   size_t   saved_pos = 0;
    int      checkpoint;
 
    if (read)
@@ -7429,9 +7430,13 @@ int rflac_process(rflac_t *f, size_t *read, size_t *wrote)
    {
       if (!f->saved && !(f->saved = (rflac*)malloc(sizeof(rflac))))
          return RFLAC_PROCESS_ERROR;
-      rflac__copy_checkpoint(f->saved, f->dec);
-      f->saved_pos = f->src.pos;
+      /* After rollback only the input span changes. The carry starts
+       * at zero, so capture the source position anew on every try. */
+      if (!f->retry_frame)
+         rflac__copy_checkpoint(f->saved, f->dec);
+      saved_pos = f->src.pos;
    }
+   f->retry_frame = 0;
 
    f->src.underrun = 0;
 
@@ -7467,8 +7472,9 @@ int rflac_process(rflac_t *f, size_t *read, size_t *wrote)
       if (checkpoint)
       {
          rflac__copy_checkpoint(f->dec, f->saved);
-         if (!rflac__src_hold(&f->src, f->saved_pos))
+         if (!rflac__src_hold(&f->src, saved_pos))
             return RFLAC_PROCESS_ERROR;
+         f->retry_frame = 1;
          f->src.pos = 0;
          f->src.data = NULL;
          f->src.size = 0;
@@ -7565,6 +7571,7 @@ void rflac_seek_resumed(rflac_t *f, uint64_t frame)
       return;
 
    /* Everything buffered belongs to wherever the stream used to be. */
+   f->retry_frame   = 0;
    f->src.carry_len = 0;
    f->src.data      = NULL;
    f->src.size      = 0;
@@ -7591,6 +7598,7 @@ void rflac_reset(rflac_t *f)
     * the stream from its start must not find them prepended to it, and
     * the position the decoder reports must not still be the old one. */
    rflac_set_in(f, NULL, 0);
+   f->retry_frame   = 0;
    f->src.carry_len = 0;
    f->src.underrun  = 0;
    f->eof_in        = 0;

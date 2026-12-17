@@ -14,7 +14,7 @@ static int check(const char *path, int floating, int indexed)
    size_t got, count = 0, stride = floating ? 2 * sizeof(float) : 2 * sizeof(int16_t);
    unsigned i, rate, channels, lap;
    uint64_t total;
-   int failed = 1;
+   int failed = 1, restarted = 0;
    union { float f[32]; int16_t s[32]; } output;
    if (!file || fseek(file, 0, SEEK_END) || (size = ftell(file)) <= 0
          || fseek(file, 0, SEEK_SET)) goto done;
@@ -81,6 +81,16 @@ static int check(const char *path, int floating, int indexed)
             if (result != AUDIO_PROCESS_NEXT || end == (size_t)size
                   || audio_transfer_buffer_tell(decoder, AUDIO_TYPE_FLAC) > end)
                goto done;
+            /* Abandon a partial later frame. Its retry checkpoint
+             * must not survive the rewind to the first frame. */
+            if (lap && count && !restarted)
+            {
+               if (!audio_transfer_seek(decoder, AUDIO_TYPE_FLAC, 0)) goto done;
+               restarted = 1;
+               end = (size_t)size / 2;
+               count = i = 0;
+               continue;
+            }
             /* Poll twice at each boundary. On the second lap split
              * the same frame repeatedly across tiny input spans. */
             if (++i % 2 == 0)
@@ -96,6 +106,7 @@ static int check(const char *path, int floating, int indexed)
       }
       if (lap ? i <= 2 : i != 2) goto done;
    }
+   if (!restarted) goto done;
    failed = 0;
 done:
    if (file) fclose(file);
