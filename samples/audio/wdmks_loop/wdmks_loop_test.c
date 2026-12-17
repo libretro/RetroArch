@@ -1826,15 +1826,24 @@ static void run_capture_start_retry(void)
 {
    wdmks_mic_t m = {0};
    ULONG state = RA_KSSTATE_STOP;
+   unsigned calls;
    observed_state = &state;
    rejected_submission = &m.packets[1].overlapped;
    check(!wdmks_mic_start(NULL, &m) && !m.running && state == RA_KSSTATE_PAUSE
          && m.packets[0].pending && !m.packets[1].pending,
          "failed capture submission leaves the partially queued pin paused");
    rejected_submission = &m.packets[0].overlapped;
+   calls = ioctl_calls;
    check(wdmks_mic_start(NULL, &m) && m.running && state == RA_KSSTATE_RUN
          && m.packets[WDMKS_PACKETS - 1].pending,
          "capture retry fills the remaining packets without resubmitting the first");
+   check(ioctl_calls - calls == WDMKS_PACKETS,
+         "retry submits only the remaining packets and the RUN request");
+   check(wdmks_mic_stop(NULL, &m) && state == RA_KSSTATE_PAUSE,
+         "microphone pauses with its packets queued");
+   calls = ioctl_calls;
+   check(wdmks_mic_start(NULL, &m) && state == RA_KSSTATE_RUN && ioctl_calls == calls + 1,
+         "resume from pause needs only the RUN request");
    rejected_submission = NULL;
    observed_state = NULL;
 }

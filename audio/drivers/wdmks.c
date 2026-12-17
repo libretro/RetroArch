@@ -4273,6 +4273,7 @@ typedef struct
    bool             rt_have_last;
    bool             rt_pos_wide;
    bool             rt_barrier;
+   bool             prepared; /* pin has reached PAUSE at least once */
    bool             running;
    bool             is_float;   /* what is handed over */
    bool             pin_s32;    /* the pin's integer samples become float */
@@ -4684,9 +4685,13 @@ static bool wdmks_mic_start(void *driver_context, void *mic_context)
       return false;
    if (m->running)
       return true;
-   if (     !wdmks_pin_set_state(&m->stream, RA_KSSTATE_ACQUIRE)
-         || !wdmks_pin_set_state(&m->stream, RA_KSSTATE_PAUSE))
-      return false;
+   if (!m->prepared)
+   {
+      if (     !wdmks_pin_set_state(&m->stream, RA_KSSTATE_ACQUIRE)
+            || !wdmks_pin_set_state(&m->stream, RA_KSSTATE_PAUSE))
+         return false;
+      m->prepared = true;
+   }
    if (m->stream.looped)
       m->rt_have_last = false;
    else
