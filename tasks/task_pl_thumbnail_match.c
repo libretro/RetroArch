@@ -137,7 +137,6 @@ typedef struct pl_thumb_match
    char path[PATH_MAX_LENGTH];
    char name[NAME_MAX_LENGTH];
    char stem[NAME_MAX_LENGTH];
-   char scrub[NAME_MAX_LENGTH];
    RFILE *file;
    char *buf;
    const char *out;
@@ -1133,16 +1132,6 @@ static void pl_thumb_match_finalize(pl_thumb_match_t *m)
    m->status = PL_THUMB_MATCH_RESOLVE;
 }
 
-/* Whether the menu finds @found by @name itself (label or file name). */
-static bool pl_thumb_match_is_exact(pl_thumb_match_t *m,
-      const char *found, const char *name)
-{
-   size_t _len = gfx_thumbnail_scrub_name(m->scrub, sizeof(m->scrub), name);
-   return    strncmp(found, m->scrub, _len) == 0
-          && found[_len] == '.'
-          && !strchr(found + _len + 1, '.');
-}
-
 /* @s, or its copy in @buf cut where the menu cuts its own */
 static const char *pl_thumb_match_cut(const char *s, char *buf, size_t len)
 {
@@ -1196,8 +1185,9 @@ static void pl_thumb_match_resolve(pl_thumb_match_t *m)
             || gfx_thumbnail_match_query_find(m->index, m->query,
                   1u << type, &found) != GFX_THUMBNAIL_MATCH_FOUND
             || !found
-            || pl_thumb_match_is_exact(m, found, label)
-            || pl_thumb_match_is_exact(m, found, m->stem))
+            || gfx_thumbnail_match_query_is_exact(m->query, 1, found)
+            || (label != m->stem &&
+                gfx_thumbnail_match_query_is_exact(m->query, 2, found)))
          continue;
       if (     e->rec == PL_THUMB_MATCH_NONE
             && (e->rec = gfx_thumbnail_results_add(m->results,

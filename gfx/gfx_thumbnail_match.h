@@ -106,6 +106,10 @@ enum gfx_thumbnail_match_status gfx_thumbnail_match_find_first(
 gfx_thumbnail_match_query_t *gfx_thumbnail_match_query_new(void);
 bool gfx_thumbnail_match_query_set(gfx_thumbnail_match_query_t *q,
       const char * const *queries, size_t num_queries, bool other_regions);
+/* Whether an indexed filename matches the scrubbed query at @i
+ * followed by a single extension. */
+bool gfx_thumbnail_match_query_is_exact(gfx_thumbnail_match_query_t *q,
+      size_t i, const char *found);
 /* find_first over the names added with any of @types. */
 enum gfx_thumbnail_match_status gfx_thumbnail_match_query_find(
       const gfx_thumbnail_match_index_t *idx, gfx_thumbnail_match_query_t *q,

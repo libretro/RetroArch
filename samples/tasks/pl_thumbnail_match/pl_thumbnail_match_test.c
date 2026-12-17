@@ -3773,6 +3773,40 @@ static void lane_repeated_database(void)
 }
 #endif
 
+static void lane_exact_queries(void)
+{
+   const char *names[] = { "First", "A&B.v1", "A&B.v1", NULL };
+   const char *found = NULL;
+   gfx_thumbnail_match_query_t *q = gfx_thumbnail_match_query_new();
+   gfx_thumbnail_match_index_t *idx = gfx_thumbnail_match_index_new();
+   if (!idx || !q || !gfx_thumbnail_match_query_set(q, names, 4, true)
+         || !gfx_thumbnail_match_index_add_types(idx, "First.png", 1)
+         || !gfx_thumbnail_match_index_add_types(idx, "A_B.v1.png", 2))
+   {
+      CHECK(false, "exact query fixture");
+      goto done;
+   }
+   gfx_thumbnail_match_index_finalize(idx);
+   CHECK(gfx_thumbnail_match_query_find(idx, q, 1, &found)
+         == GFX_THUMBNAIL_MATCH_FOUND
+         && gfx_thumbnail_match_query_is_exact(q, 0, found),
+         "reuse the first parsed stem");
+   CHECK(gfx_thumbnail_match_query_is_exact(q, 2, "A_B.v1.png")
+         && !gfx_thumbnail_match_query_is_exact(q, 1, "A_B.v1.extra.png")
+         && !gfx_thumbnail_match_query_is_exact(q, 3, "First.png"),
+         "scrub a deferred duplicate without accepting extra extensions");
+   CHECK(gfx_thumbnail_match_query_find(idx, q, 2, &found)
+         == GFX_THUMBNAIL_MATCH_FOUND
+         && gfx_thumbnail_match_query_is_exact(q, 1, found),
+         "parse the deferred stem for another artwork type");
+   CHECK(gfx_thumbnail_match_query_set(q, names, 1, true)
+         && !gfx_thumbnail_match_query_is_exact(q, 1, "A_B.v1.png"),
+         "reset discards old query slots");
+done:
+   gfx_thumbnail_match_index_free(idx);
+   gfx_thumbnail_match_query_free(q);
+}
+
 static void lane_folder_paths(void)
 {
    pl_thumb_match_t *m = (pl_thumb_match_t*)calloc(1, sizeof(*m));
@@ -3913,6 +3947,7 @@ int main(void)
 #endif
    lane_collection_system();
    lane_folder_paths();
+   lane_exact_queries();
    lane_history_system();
    lane_cache_lend();
    lane_names();

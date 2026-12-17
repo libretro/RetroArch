@@ -1421,7 +1421,7 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
       for (; idx->filled < end; idx->filled++)
          idx->by_loose[idx->filled] = &idx->recs[idx->filled];
       if (idx->filled == idx->count)
-         gfx_thumbnail_match_sort_begin(&idx->sort, idx->by_loose,
+         gfx_thumbnail_match_sort_begin(&idx->sort, (void*)idx->by_loose,
                idx->scratch, idx->count, sizeof(*idx->by_loose),
                gtm_cmp_loose);
       return true;
@@ -1459,7 +1459,7 @@ void gfx_thumbnail_match_index_free(gfx_thumbnail_match_index_t *idx)
       free(b);
       b = next;
    }
-   free(idx->by_loose);
+   free((void*)idx->by_loose);
    free(idx->recs);
    free(idx->names);
    free(idx->parse);
@@ -1888,6 +1888,7 @@ struct gfx_thumbnail_match_query
 #define GTM_Q_UNPARSED 0
 #define GTM_Q_PARSED   1
 #define GTM_Q_INVALID  2
+#define GTM_Q_SCRUBBED 3
 
 gfx_thumbnail_match_query_t *gfx_thumbnail_match_query_new(void)
 {
@@ -1968,14 +1969,36 @@ bool gfx_thumbnail_match_query_set(gfx_thumbnail_match_query_t *q,
    return true;
 }
 
+bool gfx_thumbnail_match_query_is_exact(gfx_thumbnail_match_query_t *q,
+      size_t i, const char *found)
+{
+   size_t k, len;
+   if (!q || i >= q->count || !found)
+      return false;
+   k = q->same[i];
+   if (q->state[k] == GTM_Q_INVALID)
+      return false;
+   len = q->lens[k];
+   /* An earlier query may have won before this one was parsed. */
+   if (q->state[k] == GTM_Q_UNPARSED)
+   {
+      gtm_scrub(q->parses[k].stem, q->queries[k], len);
+      q->state[k] = GTM_Q_SCRUBBED;
+   }
+   return    !strncmp(found, q->parses[k].stem, len)
+          && found[len] == '.'
+          && !strchr(found + len + 1, '.');
+}
+
 /* The parse of query @i, or NULL for one too long, empty or absent. */
 static const struct gtm_parse *gtm_query_parse(gfx_thumbnail_match_query_t *q,
       size_t i)
 {
    size_t k = q->same[i];
-   if (q->state[k] == GTM_Q_UNPARSED)
+   if (q->state[k] == GTM_Q_UNPARSED || q->state[k] == GTM_Q_SCRUBBED)
    {
-      gtm_scrub(q->parses[k].stem, q->queries[k], q->lens[k]);
+      if (q->state[k] == GTM_Q_UNPARSED)
+         gtm_scrub(q->parses[k].stem, q->queries[k], q->lens[k]);
       gtm_parse_stem(&q->parses[k], q->parses[k].stem, q->lens[k]);
       q->state[k] = GTM_Q_PARSED;
    }
