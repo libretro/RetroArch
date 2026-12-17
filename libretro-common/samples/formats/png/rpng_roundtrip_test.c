@@ -1121,6 +1121,7 @@ int main(int argc, char *argv[])
    /* One row can span several IDAT chunks. */
    test_stepped_identical(path, RPNG_PIXFMT_BGR24, 3, 65537, 2, false, true);
    test_stepped_identical(path, RPNG_PIXFMT_RGB48, 6, 65537, 2, true, true);
+   test_stepped_identical(path, RPNG_PIXFMT_RGBA32, 4, 65537, 2, true, false);
    test_rgba_borrow(path);
 
    /* Best-effort cleanup; not fatal if it fails. */

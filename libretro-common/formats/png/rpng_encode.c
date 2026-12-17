@@ -712,6 +712,17 @@ static unsigned filter_avg(uint8_t *target, const uint8_t *line,
 {
    size_t i, len = (size_t)width * bpp;
    unsigned cnt = 0;
+   if (!prev)
+   {
+      /* First row: the upper neighbour is zero. */
+      for (i = 0; i < len; i++)
+      {
+         unsigned left = i < bpp ? 0 : line[i - bpp];
+         target[i] = (uint8_t)(line[i] - (left >> 1));
+         cnt += rpng_abs8(target[i]);
+      }
+      return cnt;
+   }
    for (i = 0; i < bpp && i < len; i++)
    {
       target[i] = (uint8_t)(line[i] - (prev[i] >> 1));
@@ -955,9 +966,9 @@ static rpng_encoder_t *rpng_encode_begin_internal(const uint8_t *data,
          GOTO_END_ERROR();
 
    /* Keep the winning filter and one candidate. Each writable row has
-    * a spare tag byte before it. RGBA needs only a zero predictor for
-    * the first row. Other formats alternate two conversion buffers. */
-   rows = fmt == RPNG_PIXFMT_RGBA32 ? 3 : 4;
+    * a spare tag byte before it. RGBA borrows both source rows.
+    * Other formats alternate two conversion buffers. */
+   rows = fmt == RPNG_PIXFMT_RGBA32 ? 2 : 4;
    row_stride = ROW_ARENA_NEXT(64, e->line_len + 1);
    e->row_arena = (uint8_t*)malloc(rows * row_stride
          + (memory ? 0 : IDAT_CHUNK_SIZE + 8));
@@ -965,10 +976,12 @@ static rpng_encoder_t *rpng_encode_begin_internal(const uint8_t *data,
       GOTO_END_ERROR();
    e->filtered[0]  = e->row_arena + 64;
    e->filtered[1]  = e->filtered[0] + row_stride;
-   e->prev_encoded = e->filtered[1] + row_stride;
-   e->rgba_line    = rows == 4 ? e->prev_encoded + row_stride : NULL;
+   if (rows == 4)
+   {
+      e->prev_encoded = e->filtered[1] + row_stride;
+      e->rgba_line    = e->prev_encoded + row_stride;
+   }
    e->chunk_buf    = e->row_arena + rows * row_stride;
-   memset(e->prev_encoded, 0, e->line_len);
 
    e->stream = e->backend->stream_new();
 
@@ -1054,19 +1067,40 @@ rpng_encoder_t *rpng_encode_begin(const uint8_t *data,
          fmt, hdr, NULL, 0);
 }
 
+/* Consume one borrowed span before returning. Full IDAT chunks can
+ * split a span, including exactly at the end of its last byte. */
+static bool rpng_feed(rpng_encoder_t *e, const uint8_t *src, uint32_t len)
+{
+   uint32_t rd, wn;
+   enum trans_stream_error err = TRANS_STREAM_ERROR_NONE;
+   e->backend->set_in(e->stream, src, len);
+   for (;;)
+   {
+      bool ok = e->backend->trans(e->stream, false, &rd, &wn, &err);
+      e->chunk_fill += wn;
+
+      if (!ok && err != TRANS_STREAM_ERROR_BUFFER_FULL)
+         return false;
+      /* A successful call can also consume the last output byte. */
+      if ((!ok || e->chunk_fill == e->chunk_limit) && !rpng_flush_chunk(e, true))
+         return false;
+      if (ok)
+         break;
+   }
+   return true;
+}
+
 /* One row: convert, filter, feed deflate, flushing full chunks. */
 static bool rpng_encode_row(rpng_encoder_t *e)
 {
-   uint32_t rd, wn;
    uint8_t filter;
    unsigned score;
    unsigned min_sad;
    uint8_t *chosen_filtered;
    unsigned slot = 0;
    const uint8_t *line = e->rgba_line;
-   const uint8_t *prev = e->prev_encoded;
+   const uint8_t *prev = e->row ? e->prev_encoded : NULL;
    bool ret                    = true;
-   enum trans_stream_error err = TRANS_STREAM_ERROR_NONE;
    unsigned width              = e->width;
    unsigned bpp                = e->bpp;
    size_t line_len             = e->line_len;
@@ -1104,7 +1138,7 @@ static bool rpng_encode_row(rpng_encoder_t *e)
     * the next filter may overwrite. */
    filter = 0;
    min_sad = count_sad(line, line_len);
-   chosen_filtered = e->rgba_line;
+   chosen_filtered = NULL;
    score = filter_sub(e->filtered[slot], line, width, bpp);
    if (score < min_sad)
    {
@@ -1113,13 +1147,17 @@ static bool rpng_encode_row(rpng_encoder_t *e)
       chosen_filtered = e->filtered[slot];
       slot ^= 1;
    }
-   score = filter_up(e->filtered[slot], line, prev, width, bpp);
-   if (score < min_sad)
+   /* On row zero Up ties None and Paeth ties Sub. */
+   if (prev)
    {
-      filter = 2;
-      min_sad = score;
-      chosen_filtered = e->filtered[slot];
-      slot ^= 1;
+      score = filter_up(e->filtered[slot], line, prev, width, bpp);
+      if (score < min_sad)
+      {
+         filter = 2;
+         min_sad = score;
+         chosen_filtered = e->filtered[slot];
+         slot ^= 1;
+      }
    }
    score = filter_avg(e->filtered[slot], line, prev, width, bpp);
    if (score < min_sad)
@@ -1129,46 +1167,28 @@ static bool rpng_encode_row(rpng_encoder_t *e)
       chosen_filtered = e->filtered[slot];
       slot ^= 1;
    }
-   score = filter_paeth(e->filtered[slot], line, prev, width, bpp);
-   if (score < min_sad)
+   if (prev)
    {
-      filter = 4;
-      chosen_filtered = e->filtered[slot];
+      score = filter_paeth(e->filtered[slot], line, prev, width, bpp);
+      if (score < min_sad)
+      {
+         filter = 4;
+         chosen_filtered = e->filtered[slot];
+      }
    }
-   /* A borrowed RGBA row has no writable tag slot. Both candidates
-    * are disposable when the unfiltered row wins. */
-   if (!chosen_filtered)
+   if (chosen_filtered)
    {
-      chosen_filtered = e->filtered[slot];
-      memcpy(chosen_filtered, line, line_len);
+      chosen_filtered[-1] = filter;
+      if (!rpng_feed(e, chosen_filtered - 1, (uint32_t)(line_len + 1)))
+         GOTO_END_ERROR();
    }
-
-   /* Tag goes in the spare byte ahead of the winning buffer, so the
-    * row is fed to deflate in place. */
-   chosen_filtered[-1] = filter;
-
-   /* Feed this row into deflate. The loop handles the case where
-    * our chunk buffer fills mid-row (BUFFER_FULL): flush IDAT,
-    * point deflate at a fresh output buffer, and keep going.
-    *
-    * When trans() returns success with err=AGAIN, zlib has
-    * consumed what we gave it but hasn't finalized (no Z_FINISH
-    * was requested) -- that's the normal "ok, send more data
-    * next time" signal.  We break out and feed the next row. */
-   e->backend->set_in(e->stream, chosen_filtered - 1,
-         (uint32_t)(line_len + 1));
-   for (;;)
+   else
    {
-      bool ok = e->backend->trans(e->stream, false, &rd, &wn, &err);
-      e->chunk_fill += wn;
-
-      if (!ok && err != TRANS_STREAM_ERROR_BUFFER_FULL)
+      /* None: keep identical input boundaries for borrowed RGBA and
+       * converted rows. The deflater can choose different matches
+       * when the same bytes arrive in different spans. */
+      if (!rpng_feed(e, &filter, 1) || !rpng_feed(e, line, (uint32_t)line_len))
          GOTO_END_ERROR();
-      /* A successful call can also consume the last output byte. */
-      if ((!ok || e->chunk_fill == e->chunk_limit) && !rpng_flush_chunk(e, true))
-         GOTO_END_ERROR();
-      if (ok)
-         break;
    }
 
    /* This row becomes the next row's predictor.  Swapping the two

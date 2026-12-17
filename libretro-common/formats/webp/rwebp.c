@@ -981,16 +981,21 @@ typedef struct vlbd
    int sw_in[XF_MAX], sw_out[XF_MAX];
 } vlbd;
 
-/* Swap the R and B channel bytes of n words in place (ARGB <-> the
+/* Swap the R and B channel bytes of n words, optionally in place (ARGB <-> the
  * memory R,G,B,A layout). */
-static void vl_swap_px(uint32_t *p, size_t n)
+static void vl_swap_into(uint32_t *p, const uint32_t *src, size_t n)
 {
    size_t i;
    for (i = 0; i < n; i++)
    {
-      uint32_t v = p[i];
+      uint32_t v = src[i];
       p[i] = (v & 0xFF00FF00u) | ((v & 0xFF) << 16) | ((v >> 16) & 0xFF);
    }
+}
+
+static void vl_swap_px(uint32_t *p, size_t n)
+{
+   vl_swap_into(p, p, n);
 }
 
 static void vlbd_abort(vlbd *s)
@@ -1346,10 +1351,19 @@ static int vlbd_stream_begin(vlbd *s)
    if (!(s->srow = (uint32_t*)malloc((size_t)maxw * sizeof(uint32_t))))
       return -1;
    for (i = 0; i < s->nxf; i++)
-      if (     s->xf[i].type == XF_PRED
-            && !(s->sprev[i] = (uint32_t*)malloc(
+   {
+      if (s->xf[i].type != XF_PRED) continue;
+#ifndef MSB_FIRST
+      /* A sole predictor can keep its output in the work row if no
+       * unwrapping or subsequent conversion can overwrite it. */
+      if (s->nxf == 1 && !s->swap_rb && !s->cms
+            && (!s->st.ring_mask || !((s->st.ring_mask + 1) % cur)))
+         continue;
+#endif
+      if (!(s->sprev[i] = (uint32_t*)malloc(
                   (size_t)s->sw_in[i] * sizeof(uint32_t))))
          return -1;
+   }
    return 0;
 }
 
@@ -1358,26 +1372,31 @@ static uint32_t *vlbd_stream_row(vlbd *s, int y)
 {
    const int cw  = s->cw;
    uint32_t *row = s->srow;
+   const uint32_t *src;
+   size_t at = (size_t)y * cw;
    int xi;
+   if (s->st.ring_mask)
+      at &= s->st.ring_mask;
+   src = s->st.pix + at;
+   if (s->st.ring_mask && at + cw > (size_t)s->st.ring_mask + 1)
    {
-      /* out of the stream, unwrapping the ring */
-      const uint32_t *pix = s->st.pix;
-      size_t at = (size_t)y * cw;
-      if (s->st.ring_mask)
-      {
-         size_t ring = (size_t)s->st.ring_mask + 1;
-         size_t a    = at & s->st.ring_mask;
-         size_t n1   = ring - a < (size_t)cw ? ring - a : (size_t)cw;
-         if (s->lend_rows && n1 == (size_t)cw)
-            return s->st.pix + a;
-         memcpy(row, pix + a, n1 * sizeof(uint32_t));
-         memcpy(row + n1, pix, ((size_t)cw - n1) * sizeof(uint32_t));
-      }
-      else if (s->lend_rows)
-         return s->st.pix + at;
-      else
-         memcpy(row, pix + at, (size_t)cw * sizeof(uint32_t));
+      size_t first = (size_t)s->st.ring_mask + 1 - at;
+      memcpy(row, src, first * sizeof(*row));
+      memcpy(row + first, s->st.pix, (cw - first) * sizeof(*row));
+      src = row;
    }
+   else if (s->lend_rows)
+      return s->st.pix + at;
+   if (!s->nxf)
+   {
+      if (s->swap_rb)
+         vl_swap_into(row, src, cw);
+      else if (src != row)
+         memcpy(row, src, (size_t)cw * sizeof(*row));
+      return row;
+   }
+   /* The first inverse transform reads residuals directly. Later
+    * transforms run in place, leaving LZ77 history untouched. */
    for (xi = s->nxf - 1; xi >= 0; xi--)
    {
       xf_t *x = &s->xf[xi];
@@ -1393,18 +1412,18 @@ static uint32_t *vlbd_stream_row(vlbd *s, int y)
             {
                for (px2 = 0; px2 < sw; px2++)
                {
-                  int idx = (int)((row[px2] >> 8) & 0xFF);
+                  int idx = (int)((src[px2] >> 8) & 0xFF);
                   row[px2] = pal[idx < nc ? idx : 0];
                }
             }
             else
-               vl_expand_palette(row, row, ow, x);
+               vl_expand_palette(row, src, ow, x);
             break;
          }
          case XF_SUBG:
             for (px2 = 0; px2 < sw; px2++)
             {
-               uint32_t c = row[px2];
+               uint32_t c = src[px2];
                uint32_t g = (c >> 8) & 0xFF;
                uint32_t r = (((c >> 16) & 0xFF) + g) & 0xFF;
                uint32_t b2 = ((c & 0xFF) + g) & 0xFF;
@@ -1415,12 +1434,12 @@ static uint32_t *vlbd_stream_row(vlbd *s, int y)
          {
             const int bw = x->dw;
             const uint32_t *td = x->data;
-            uint32_t *prev = s->sprev[xi];
+            uint32_t *prev = s->sprev[xi] ? s->sprev[xi] : row;
+            uint32_t TL = 0xFF000000u;
             for (px2 = 0; px2 < sw; px2++)
             {
                uint32_t L  = (px2 > 0)          ? row[px2-1]  : 0xFF000000u;
                uint32_t T  = (y > 0)            ? prev[px2]   : 0xFF000000u;
-               uint32_t TL = (px2 > 0 && y > 0) ? prev[px2-1] : 0xFF000000u;
                /* TR at the last column wraps to this row's first pixel,
                 * as in the whole-image pass */
                uint32_t TR = (y > 0)
@@ -1432,9 +1451,12 @@ static uint32_t *vlbd_stream_row(vlbd *s, int y)
                if (px2 == 0 && y == 0) mode = 0;
                else if (px2 == 0) mode = 2;
                else if (y == 0) mode = 1;
-               row[px2] = px_add(row[px2], px_predict(mode, L, T, TL, TR));
+               /* Preserve the old top for the next top-left before
+                * advancing the predictor history in place. */
+               row[px2] = px_add(src[px2], px_predict(mode, L, T, TL, TR));
+               TL = T;
+               if (prev != row) prev[px2] = row[px2];
             }
-            memcpy(prev, row, (size_t)sw * sizeof(uint32_t));
             break;
          }
          case XF_CCOL:
@@ -1452,7 +1474,7 @@ static uint32_t *vlbd_stream_row(vlbd *s, int y)
                g2r = (int8_t)(td2 & 0xFF);
                g2b = (int8_t)((td2 >>  8) & 0xFF);
                r2b = (int8_t)((td2 >> 16) & 0xFF);
-               c2 = row[px2];
+               c2 = src[px2];
                g = (int)(int8_t)((c2 >> 8) & 0xFF);
                r = (int)((c2 >> 16) & 0xFF);
                b2 = (int)(c2 & 0xFF);
@@ -1464,6 +1486,7 @@ static uint32_t *vlbd_stream_row(vlbd *s, int y)
             break;
          }
       }
+      src = row;
    }
    if (s->swap_rb)
       vl_swap_px(row, s->width);

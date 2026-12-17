@@ -1071,6 +1071,42 @@ static void webp_anim(const char *name, const uint8_t *tagged, size_t tlen,
    image_cms_free(cms);
 }
 
+/* A predictor-only VP8L image. Every tile selects clamped gradient
+ * prediction (mode 12), every residual is ARGB 0x00010203. Single
+ * symbol trees let the same stream exercise a wrapped history ring
+ * just by changing the dimensions. */
+static void test_webp_predictor_rows(void)
+{
+   uint8_t input[] = {
+      0x52, 0x49, 0x46, 0x46, 0x20, 0x00, 0x00, 0x00, 0x57, 0x45,
+      0x42, 0x50, 0x56, 0x50, 0x38, 0x4c, 0x14, 0x00, 0x00, 0x00,
+      0x2f, 0x1e, 0x00, 0x04, 0x00, 0x81, 0x32, 0x14, 0xa0, 0x00,
+      0xfd, 0x2f, 0x00, 0x2a, 0xd0, 0x80, 0x0e, 0x14, 0xa0, 0x00
+   };
+   unsigned pass;
+   for (pass = 0; pass < 3; pass++)
+   {
+      unsigned w = 0, h = 0, rw = 0, rh = 0;
+      uint32_t *whole, *rows;
+      if (pass == 2)
+      {
+         /* 1025 x 1025, with a row crossing the 2^20-pixel boundary. */
+         input[21] = 0;
+         input[22] = 4;
+         input[23] = 0;
+         input[24] = 1;
+      }
+      whole = wdecode(input, sizeof(input), 0, pass == 1, &w, &h);
+      rows  = wdecode(input, sizeof(input), 1, pass == 1, &rw, &rh);
+      CHECK(whole && rows && w == (pass == 2 ? 1025u : 31u)
+            && h == (pass == 2 ? 1025u : 17u) && rw == w && rh == h
+            && !memcmp(whole, rows, (size_t)w * h * 4),
+            "VP8L predictor history matches full decode");
+      free(whole);
+      free(rows);
+   }
+}
+
 static void test_webp(void)
 {
    webp_still("WebP lossy P3", webp_lossy_p3, sizeof(webp_lossy_p3),
@@ -1207,6 +1243,7 @@ int main(void)
    test_png();
    test_apng();
    test_jpeg();
+   test_webp_predictor_rows();
    test_webp();
    test_rows_exact();
 
