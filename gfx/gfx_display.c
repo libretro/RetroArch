@@ -1600,6 +1600,16 @@ void gfx_display_draw_quad(
       dispctx->blend_end(data);
 }
 
+/* Bottom left, bottom right, top left, top right. */
+static INLINE void gfx_display_slice_rect(float *dst,
+      float left, float right, float bottom, float top)
+{
+   dst[0] = dst[4] = left;
+   dst[2] = dst[6] = right;
+   dst[1] = dst[3] = bottom;
+   dst[5] = dst[7] = top;
+}
+
 /* Draw the texture split into 9 sections, without scaling the corners.
  * The middle sections will only scale in the X axis, and the side
  * sections will only scale in the Y axis. */
@@ -1623,8 +1633,6 @@ void gfx_display_draw_texture_slice(
    gfx_display_ctx_draw_t draw;
    struct video_coords coords;
    gfx_display_ctx_driver_t *dispctx = p_disp->dispctx;
-   /* The top left piece; the grid below walks out from it */
-   float V_BL[2], V_TL[2];
    /* Nine pieces of four vertices, with two more at each of the eight
     * seams that join them into one strip */
    float tex_coord[52 * 2];
@@ -1644,15 +1652,14 @@ void gfx_display_draw_texture_slice(
       1.0f, 1.0f, 1.0f, 1.0f
    };
 
-   /* What is gathered goes out before this draws */
-   gfx_display_flush_as(disp_get_ptr(), GFX_DISPLAY_FLUSH_DRAW);
-
    /* Early-out: guard against division by zero from
     * zero display dimensions or zero texture dimensions */
    if (width == 0 || height == 0 || w == 0 || h == 0)
       return;
    if (!dispctx || !dispctx->draw)
       return;
+
+   gfx_display_flush_as(p_disp, GFX_DISPLAY_FLUSH_DRAW);
 
    /* To prevent visible seams between the corners and
     * middle segments of the sliced texture, the texture
@@ -1699,18 +1706,6 @@ void gfx_display_draw_texture_slice(
    norm_x = x / (float)width;
    norm_y = (height - y) / (float)height;
 
-   /* The four vertices of the top-left corner of the image,
-    * used as a starting point for all the other sections
-    * BL - Bottom Left
-    * BR - Bottom Right
-    * TL - Top Left
-    * TR - Top Right
-    */
-   V_BL[0] = norm_x;
-   V_BL[1] = norm_y;
-   V_TL[0] = norm_x;
-   V_TL[1] = norm_y + vert_hoff;
-
    coords.vertices          = 4;
    coords.vertex            = vert_coord;
    coords.tex_coord         = tex_coord;
@@ -1720,41 +1715,27 @@ void gfx_display_draw_texture_slice(
    draw.matrix_data         = mymat;
    draw.pipeline_id         = 0;
    draw.effect              = NULL;
-   coords.color             = (const float*)(color == NULL ? colors : color);
+   coords.color             = color ? color : colors;
 
    draw.texture             = texture;
    draw.pos                 = VIDEO_POS_PACK(0, 0);
    draw.scale_factor        = 1.0f;
    draw.rotation            = 0.0f;
 
-   /* vertex coords are specified bottom-up in this order: BL BR TL TR */
-   /* texture coords are specified top-down in this order: BL BR TL TR */
-
-   /* If someone wants to change this to not draw several times, the
-    * coordinates will need to be modified because of the triangle strip usage. */
-
-   /* One strip for the nine pieces rather than nine draws of four
-    * vertices each. The pieces are a three by three grid: four vertical
-    * lines and four horizontal ones in both vertex and texture space,
-    * and every piece is the rectangle between two of each. Consecutive
-    * pieces are joined by repeating a vertex at each end of the seam,
-    * which the rasteriser drops as zero-area - the price of a strip,
-    * and cheaper than nine viewport sets and nine blend pairs. */
+   /* Four grid lines per axis define all nine rectangles. */
    {
-      unsigned row, col, v  = 0;
-      const float *src_col  = (const float*)(color == NULL ? colors : color);
-      /* Vertex space: V_* describe the top left piece, so the lines are
-       * its edges walked across and down by the middle's size. */
+      unsigned row, col, v = 0;
+      bool strip = dispctx->handles_vertex_strip;
       float vx[4];
       float vy[4];
       float tx[4];
       float ty[4];
 
-      vx[0] = V_BL[0];
+      vx[0] = norm_x;
       vx[1] = vx[0] + vert_woff;
       vx[2] = vx[1] + vert_scaled_mid_width;
       vx[3] = vx[2] + vert_woff;
-      vy[0] = V_TL[1];
+      vy[0] = norm_y + vert_hoff;
       vy[1] = vy[0] - vert_hoff;
       vy[2] = vy[1] - vert_scaled_mid_height;
       vy[3] = vy[2] - vert_hoff;
@@ -1771,72 +1752,43 @@ void gfx_display_draw_texture_slice(
       {
          for (col = 0; col < 3; col++)
          {
-            /* BL BR TL TR, the order the strip wants */
-            float qx[4];
-            float qy[4];
-            float qu[4];
-            float qv[4];
-            unsigned i;
-
-            qx[0] = vx[col];     qx[1] = vx[col + 1];
-            qx[2] = vx[col];     qx[3] = vx[col + 1];
-            qy[0] = vy[row + 1]; qy[1] = vy[row + 1];
-            qy[2] = vy[row];     qy[3] = vy[row];
-            qu[0] = tx[col];     qu[1] = tx[col + 1];
-            qu[2] = tx[col];     qu[3] = tx[col + 1];
-            qv[0] = ty[row + 1]; qv[1] = ty[row + 1];
-            qv[2] = ty[row];     qv[3] = ty[row];
-
-            if (v && !dispctx->handles_vertex_strip)
-            {
-               /* A driver that reads a fixed four vertices gets one
-                * piece at a time, as it did before the pieces were
-                * joined: it ends in a blit, and a blit has no use for
-                * geometry it cannot walk. */
-               coords.vertices = v;
-               coords.color    = vert_color;
-               dispctx->draw(&draw, userdata,
-                     video_dims);
-               v = 0;
-            }
             if (v)
             {
-               /* Seam: the piece before ends where this one starts */
-               unsigned c;
-               vert_coord[v * 2]     = vert_coord[(v - 1) * 2];
-               vert_coord[v * 2 + 1] = vert_coord[(v - 1) * 2 + 1];
-               tex_coord [v * 2]     = tex_coord [(v - 1) * 2];
-               tex_coord [v * 2 + 1] = tex_coord [(v - 1) * 2 + 1];
-               for (c = 0; c < 4; c++)
-                  vert_color[v * 4 + c] = vert_color[(v - 1) * 4 + c];
-               v++;
-               vert_coord[v * 2]     = qx[0];
-               vert_coord[v * 2 + 1] = qy[0];
-               tex_coord [v * 2]     = qu[0];
-               tex_coord [v * 2 + 1] = qv[0];
-               for (c = 0; c < 4; c++)
-                  vert_color[v * 4 + c] = src_col[c];
-               v++;
+               /* Join the previous top right and the next bottom left. */
+               vert_coord[2 * v]     = vert_coord[2 * v - 2];
+               vert_coord[2 * v + 1] = vert_coord[2 * v - 1];
+               vert_coord[2 * v + 2] = vx[col];
+               vert_coord[2 * v + 3] = vy[row + 1];
+               tex_coord[2 * v]      = tex_coord[2 * v - 2];
+               tex_coord[2 * v + 1]  = tex_coord[2 * v - 1];
+               tex_coord[2 * v + 2]  = tx[col];
+               tex_coord[2 * v + 3]  = ty[row + 1];
+               memcpy(vert_color + 4 * v, coords.color + 12, 4 * sizeof(float));
+               memcpy(vert_color + 4 * v + 4, coords.color, 4 * sizeof(float));
+               v += 2;
             }
 
-            for (i = 0; i < 4; i++)
+            gfx_display_slice_rect(vert_coord + 2 * v,
+                  vx[col], vx[col + 1], vy[row + 1], vy[row]);
+            gfx_display_slice_rect(tex_coord + 2 * v,
+                  tx[col], tx[col + 1], ty[row + 1], ty[row]);
+            if (strip)
             {
-               unsigned c;
-               vert_coord[v * 2]     = qx[i];
-               vert_coord[v * 2 + 1] = qy[i];
-               tex_coord [v * 2]     = qu[i];
-               tex_coord [v * 2 + 1] = qv[i];
-               for (c = 0; c < 4; c++)
-                  vert_color[v * 4 + c] = src_col[i * 4 + c];
-               v++;
+               memcpy(vert_color + 4 * v, coords.color, 16 * sizeof(float));
+               v += 4;
             }
+            else
+               /* A four-vertex driver can borrow the caller's colours. */
+               dispctx->draw(&draw, userdata, video_dims);
          }
       }
 
-      coords.vertices = v;
-      coords.color    = vert_color;
-      dispctx->draw(&draw, userdata,
-            video_dims);
+      if (strip)
+      {
+         coords.vertices = v;
+         coords.color    = vert_color;
+         dispctx->draw(&draw, userdata, video_dims);
+      }
    }
 }
 

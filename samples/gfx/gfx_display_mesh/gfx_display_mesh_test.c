@@ -544,6 +544,65 @@ static void mesh_streams(gfx_display_t *display)
          "partial final batch keeps both repeated endpoints");
 }
 
+static void record_slice(gfx_display_ctx_draw_t *draw, void *data, unsigned dims)
+{
+   const struct video_coords *coords = draw->coords;
+   const float *colors = (const float*)data;
+   unsigned i;
+   (void)dims;
+   CHECK(coords->vertices == (rec_ctx.handles_vertex_strip ? 52u : 4u),
+         "slice vertex count matches driver");
+   if (!rec_ctx.handles_vertex_strip && colors)
+      CHECK(coords->color == colors, "single piece borrows corner colours");
+   for (i = 0; i < coords->vertices; i++)
+   {
+      unsigned piece = rec_ctx.handles_vertex_strip ? (i + 1) / 6 : rec_draws;
+      unsigned corner = i % 6;
+      unsigned x, y, c;
+      static const float uv[] = { 0, 0.25f, 0.75f, 1 };
+      static const float vx[] = { 8, 24, 152, 168 };
+      static const float vy[] = { 16, 32, 96, 112 };
+      if (corner == 4) corner = 3;
+      if (corner == 5) corner = 0;
+      x = piece % 3 + (corner & 1);
+      y = piece / 3 + 1 - (corner >> 1);
+      CHECK(coords->tex_coord[2 * i] == uv[x]
+            && coords->tex_coord[2 * i + 1] == uv[y],
+            "slice UV grid includes repeated seam vertices");
+      CHECK(coords->vertex[2 * i] == (colors ? vx[x] : 8 + 32 * uv[x]) / 256.0f
+            && coords->vertex[2 * i + 1] == 1.0f -
+               (colors ? vy[y] : 24 + 32 * uv[y]) / 128.0f,
+            "slice geometry preserves corners and scales down to fit");
+      for (c = 0; c < 4; c++)
+         CHECK(coords->color[4 * i + c] ==
+               (colors ? colors[4 * corner + c] : 1.0f),
+               "slice colours follow the corner order");
+   }
+   rec_draws++;
+}
+
+static void test_slices(gfx_display_t *display)
+{
+   unsigned i;
+   unsigned dims = VIDEO_SCALE_PACK(256, 128);
+   float colors[16];
+   for (i = 0; i < 16; i++)
+      colors[i] = i / 16.0f;
+   rec_ctx.draw = record_slice;
+   for (i = 0; i < 4; i++)
+   {
+      float *tint = (i & 1) ? colors : NULL;
+      reset();
+      rec_ctx.handles_vertex_strip = i >= 2;
+      gfx_display_draw_texture_slice(display, tint, dims, 8, 32,
+            VIDEO_SCALE_PACK(64, 64), tint ? VIDEO_SCALE_PACK(160, 96)
+            : VIDEO_SCALE_PACK(32, 32), dims, tint, 16, 1.0f, 7, NULL);
+      CHECK(rec_draws == (i >= 2 ? 1u : 9u), "slice draw count");
+   }
+   rec_ctx.draw = rec_draw;
+   reset();
+}
+
 int main(void)
 {
    gfx_display_t *p_disp = disp_get_ptr();
@@ -569,6 +628,7 @@ int main(void)
    rec_ctx.handles_vertex_strip   = true;
    p_disp->dispctx                = &rec_ctx;
 
+   test_slices(p_disp);
    mesh_streams(p_disp);
 
    /* create */
@@ -992,6 +1052,9 @@ int main(void)
       gfx_display_draw_quad(p_disp, NULL, vd, 10, 20,
             VIDEO_SCALE_PACK(30, 40), vd, white, NULL);
       CHECK(rec_draws == 0, "a quad is gathered, not drawn");
+      gfx_display_draw_texture_slice(p_disp, NULL, vd, 0, 0, 0, vd, vd,
+            white, 16, 1.0f, 7, NULL);
+      CHECK(rec_draws == 0, "invalid slice leaves queued quads intact");
       CHECK(gfx_display_draw_blur(p_disp, NULL, vd, 4, 6,
                VIDEO_SCALE_PACK(100, 50), 2.0f, -1.0f),
             "a driver that blurs says so");
