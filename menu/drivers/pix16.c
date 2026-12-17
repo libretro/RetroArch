@@ -11043,9 +11043,19 @@ static bool pix16_media_frame(pix16_t *pix, video_frame_info_t *info)
 static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
       size_t i, enum menu_action action);
 
-/* Wheel input moves the viewport with the selection, without sending
- * navigation actions to the grid behind the popup. */
-static size_t pix16_popup_wheel(pix16_t *pix, size_t *begin, size_t selection,
+/* Grid tiles and top buttons share HIT_ENTRY with ordinary list rows.
+ * Only the active list has a matching scrollbar in the hit map. */
+static bool pix16_has_track(const pix16_t *pix, enum pix16_hit_kind target)
+{
+   size_t i;
+   for (i = pix->hit_count; i > 0; i--)
+      if (pix->hits[i - 1].kind == PIX16_HIT_SCROLL)
+         return pix->hits[i - 1].value == (size_t)target;
+   return false;
+}
+
+/* Move the viewport with the selection until the list reaches an edge. */
+static size_t pix16_list_wheel(pix16_t *pix, size_t *begin, size_t selection,
       size_t count, size_t rows, int notches)
 {
    int64_t sel = (int64_t)selection + notches;
@@ -11077,25 +11087,37 @@ static bool pix16_media_wheel(void *data, int notches)
    {
       pix16_wiz_t *w = &pix->wiz;
       size_t count = w->rows ? w->rows->size : 0;
-      w->sel = pix16_popup_wheel(pix, &w->top, w->sel, count, PIX16_WIZ_ROWS, notches);
+      w->sel = pix16_list_wheel(pix, &w->top, w->sel, count, PIX16_WIZ_ROWS, notches);
       pix16_wiz_fix_sel(pix);
       return true;
    }
    if (pix->arcade_open && !pix->media_active)
    {
-      pix->arcade_sel = pix16_popup_wheel(pix, &pix->arcade_begin,
+      pix->arcade_sel = pix16_list_wheel(pix, &pix->arcade_begin,
             pix->arcade_sel, pix16_picker_count(pix), PIX16_PICK_ROWS, notches);
       return true;
    }
    if (pix->order_open && (!pix->mg_open || pix->mg_pick) && !pix->media_active)
    {
       if (pix->mg_open)
-         pix->mg_sel = (int)pix16_popup_wheel(pix, &pix->mg_begin,
+         pix->mg_sel = (int)pix16_list_wheel(pix, &pix->mg_begin,
                (size_t)pix->mg_sel, pix16_mg_pick_count(pix), PIX16_MG_ROWS, notches);
       else
-         pix->order_sel = (int)pix16_popup_wheel(pix, &pix->order_begin,
+         pix->order_sel = (int)pix16_list_wheel(pix, &pix->order_begin,
                (size_t)pix->order_sel, pix->order_n, PIX16_ORDER_ROWS, notches);
       return true;
+   }
+   if (!pix->media_active && !pix->opt_back && !MENU_ENTRIES_NEEDS_REFRESH(menu_st)
+         && pix16_has_track(pix, PIX16_HIT_ENTRY))
+   {
+      file_list_t *list = pix16_selection_buf();
+      if (list && list->size == pix->scroll_count)
+      {
+         menu_st->selection_ptr = pix16_list_wheel(pix, &menu_st->entries.begin,
+               menu_st->selection_ptr, list->size, pix->scroll_rows, notches);
+         menu_st->input_state.ptr = (unsigned)menu_st->selection_ptr;
+         return true;
+      }
    }
    mouse = pix->mouse_cursor;
    previous_steps = menu_st->scroll.steps;
@@ -13406,7 +13428,6 @@ static int pix16_pointer_down(void *data, unsigned x, unsigned y,
    (void)ptr; (void)cbs; (void)entry; (void)action;
    if (pix && !pix->media_active)
    {
-      size_t i;
       pix->scroll_drag = pix->scroll_pan = pix->scroll_swallow = false;
       hit = pix16_hit_at(pix, (int)x + pix->view_x, (int)y + pix->view_y);
       /* The next frame rebuilds hits, so remember identity, not a pointer. */
@@ -13416,16 +13437,8 @@ static int pix16_pointer_down(void *data, unsigned x, unsigned y,
       if (hit && hit->kind != PIX16_HIT_SCROLL)
       {
          pix16_pointer_focus(pix, hit);
-         /* A matching track distinguishes scrollable rows from grid
-          * tiles and buttons that share the same entry kind. */
-         if (menu_state_get_ptr()->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN)
-            for (i = pix->hit_count; i > 0; i--)
-               if (pix->hits[i - 1].kind == PIX16_HIT_SCROLL
-                     && pix->hits[i - 1].value == (size_t)hit->kind)
-               {
-                  pix->scroll_pan = true;
-                  break;
-               }
+         pix->scroll_pan = menu_state_get_ptr()->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN
+               && pix16_has_track(pix, hit->kind);
       }
       if (hit && (hit->kind == PIX16_HIT_SCROLL || pix->scroll_pan))
       {

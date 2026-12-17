@@ -256,6 +256,18 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
                if (pix->hits[i].kind == PIX16_HIT_SCROLL) break;
             CHECK("long list exposes a scrollbar target", i < pix->hit_count);
             if (i == pix->hit_count) break;
+            menu_st->driver_ctx->wheel_scroll(pix, 3);
+            render(menu_st);
+            CHECK("wheel moves the viewport with the selected row",
+                  menu_st->entries.begin == 46 && menu_st->selection_ptr == 48
+                  && menu_st->input_state.ptr == 48);
+            menu_st->driver_ctx->wheel_scroll(pix, -3);
+            render(menu_st);
+            CHECK("reverse wheel restores the viewport",
+                  menu_st->entries.begin == 43 && menu_st->selection_ptr == 45);
+            for (i = 0; i < pix->hit_count; i++)
+               if (pix->hits[i].kind == PIX16_HIT_SCROLL) break;
+            if (i == pix->hit_count) break;
             hit = &pix->hits[i];
             x = hit->rect.x + hit->rect.w / 2;
             y = pix->scroll_thumb_y + pix->scroll_thumb_h / 2;
