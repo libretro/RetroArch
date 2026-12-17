@@ -238,7 +238,8 @@ static int rpdf_stream_length(const rpdf_t *p, const char *dict, unsigned *lengt
       const char *target = rpdf_object(p, id);
       value = ref;
       if (!target || !rpdf_number(&target, &number) ||
-          strncmp(rpdf_dict_space(target), "endobj", 6))
+          (p->packed && p->packed[id] ? *rpdf_dict_space(target)!=0 :
+           strncmp(rpdf_dict_space(target), "endobj", 6)))
          return 0;
    }
    else if (!rpdf_number(&value, &number))
@@ -1277,6 +1278,39 @@ static const unsigned short rpdf_winansi_sid[256] = {
 
 #include "rpdf_sans.h"
 
+#include "rpdf_serif.h"
+
+/* A Type 1 subset can carry its encoding and advances separately from
+ * its PostScript outlines. Match the family after the PDF subset tag. */
+static const uint8_t *rpdf_serif_substitute(const char *font,size_t *size)
+{
+   static const struct {
+      const char *name;
+      const uint8_t *bytes;
+      size_t size;
+   } faces[] = {
+      {"NimbusRomNo9L-Regu",rpdf_serif_regular,sizeof(rpdf_serif_regular)},
+      {"NimbusRomNo9L-ReguItal",rpdf_serif_italic,sizeof(rpdf_serif_italic)},
+      {"NimbusRomNo9L-Medi",rpdf_serif_bold,sizeof(rpdf_serif_bold)},
+      {"NimbusRomNo9L-MediItal",rpdf_serif_bolditalic,sizeof(rpdf_serif_bolditalic)}
+   };
+   const char *name=rpdf_field(font,"/BaseFont");
+   unsigned i;
+   if (!name || *name++!='/') return NULL;
+   for (i=0;i<6 && name[i]>='A' && name[i]<='Z';i++) {}
+   if (i==6 && name[i]=='+') name+=7;
+   for (i=0;i<sizeof(faces)/sizeof(faces[0]);i++)
+   {
+      size_t n=strlen(faces[i].name);
+      if (!strncmp(name,faces[i].name,n) && rpdf_delimiter(name[n]))
+      {
+         if (size) *size=faces[i].size;
+         return faces[i].bytes;
+      }
+   }
+   return NULL;
+}
+
 static int rpdf_standard_sans(const char *font)
 {
    const char *name=rpdf_field(font,"/BaseFont");
@@ -1315,13 +1349,15 @@ static int rpdf_simple_face(const rpdf_t *p,const char *font,struct rpdf_cmap *m
    const char *bytes;
    unsigned short sid[391];
    unsigned first,i,id,flags=0;
+   const uint8_t *substitute=NULL;
    int encoded;
    size_t size;
    rpdf_uint_field(desc,"/Flags",&flags);
    encoded=!cff && (((flags&4) && !rpdf_field(font,"/Encoding")) ||
          rpdf_match_name(rpdf_field(font,"/Encoding"),"/MacRomanEncoding"));
    map->font=font;
-   if (!file && !rpdf_standard_sans(font))
+   if (!file && widths) substitute=rpdf_serif_substitute(font,&size);
+   if (!file && !substitute && !rpdf_standard_sans(font))
    {
       for (i=0;i<256;i++)
       {
@@ -1330,7 +1366,11 @@ static int rpdf_simple_face(const rpdf_t *p,const char *font,struct rpdf_cmap *m
       }
       goto widths_only;
    }
-   if (!file)
+   if (substitute)
+   {
+      if (!rtt_init_cff(&map->face,substitute,size,sid,391)) return 0;
+   }
+   else if (!file)
    {
       if (!rpdf_sans_face(map,rpdf_standard_sans(font))) return 0;
    }
@@ -1345,9 +1385,9 @@ static int rpdf_simple_face(const rpdf_t *p,const char *font,struct rpdf_cmap *m
    for (i=0;i<256;i++)
    {
       unsigned name=rpdf_winansi_sid[i];
-      map->simple_gid[i]=cff ? sid[name] : rtt_find_glyph(&map->face,encoded ? i : rpdf_sid_unicode[name]);
+      map->simple_gid[i]=(cff || substitute) ? sid[name] : rtt_find_glyph(&map->face,encoded ? i : rpdf_sid_unicode[name]);
       map->widths[i]=500;
-      if (!file)
+      if (!file && !substitute)
       {
          int advance,bearing;
          rtt_glyph_hmetrics(&map->face,map->simple_gid[i],&advance,&bearing);
@@ -1369,8 +1409,8 @@ static int rpdf_simple_face(const rpdf_t *p,const char *font,struct rpdf_cmap *m
                for (name=0;name<sizeof(rpdf_sid_unicode)/sizeof(*rpdf_sid_unicode);name++)
                   if (rpdf_match_name(diff,rpdf_sid_name[name])) break;
                if (name<sizeof(rpdf_sid_unicode)/sizeof(*rpdf_sid_unicode))
-                  map->simple_gid[code]=cff ? sid[name] : rtt_find_glyph(&map->face,rpdf_sid_unicode[name]);
-               else if (cff)
+                  map->simple_gid[code]=(cff || substitute) ? sid[name] : rtt_find_glyph(&map->face,rpdf_sid_unicode[name]);
+               else if (cff || substitute)
                   map->simple_gid[code]=(unsigned short)rtt_cff_named_glyph(&map->face,diff+1,after-diff-1);
                code++;
                diff=after;
@@ -1548,7 +1588,7 @@ static int rpdf_simple_string(const char **cursor,const char *end,
       if (visible && map->simple_gid[ch])
       {
          double x=origin_x+xx*(*pen),y=origin_y-xy*(*pen);
-         if (map->font_data)
+         if (map->face.data)
             rpdf_affine_glyph(map,map->simple_gid[ch],xx*size,xy*size,yx*size,yy*size,
                x,y,color,pixels,w,h);
          else
@@ -2166,7 +2206,8 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
       unsigned alpha;
       int blend;
       const uint32_t *mask;
-   } state = {0, 12, 0, 0, 0, 0, 0, 1, 1, 0, 0, NULL, 12, 0, 0}, saved[64];
+   } state = {0, 12, 0, 0, 0, 0, 0, 1, 1, 0, 0, NULL, 12, 0, 0}, *saved=NULL;
+   unsigned saved_capacity=0;
    struct rpdf_form_frame {
       struct rpdf_graphics_state state;
       const char *resume,*end,*resources,*fonts;
@@ -2579,8 +2620,15 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
       if (s == token) goto fail;
       if (s-token == 1 && *token == 'q' && !n)
       {
-         if (saved_count == sizeof(saved) / sizeof(saved[0]))
-            goto fail;
+         if (saved_count==saved_capacity)
+         {
+            unsigned capacity=saved_capacity ? saved_capacity*2 : 8;
+            struct rpdf_graphics_state *grown;
+            if (capacity>4096) goto fail;
+            grown=(struct rpdf_graphics_state*)realloc(saved,capacity*sizeof(*saved));
+            if (!grown) goto fail;
+            saved=grown; saved_capacity=capacity;
+         }
          saved[saved_count++] = state;
       }
       else if (s-token == 1 && *token == 'Q' && !n)
@@ -2704,7 +2752,7 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
          const char *map = rpdf_field(font,"/ToUnicode");
          const char *desc=rpdf_resolve(p,rpdf_field(font,"/FontDescriptor"));
          const char *cff=rpdf_resolve(p,rpdf_field(desc,"/FontFile3"));
-         state.embedded_simple=(!desc && rpdf_standard_sans(font)) || (rpdf_match_name(rpdf_field(font,"/Subtype"),"/Type1") &&
+         state.embedded_simple=(rpdf_field(font,"/Widths") && rpdf_serif_substitute(font,NULL)) || (!desc && rpdf_standard_sans(font)) || (rpdf_match_name(rpdf_field(font,"/Subtype"),"/Type1") &&
                rpdf_match_name(rpdf_field(cff,"/Subtype"),"/Type1C")) ||
                (rpdf_match_name(rpdf_field(font,"/Subtype"),"/TrueType") && rpdf_field(desc,"/FontFile2"));
          state.font = font;
@@ -3018,6 +3066,7 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
    while (map_count) rpdf_free_font(maps[--map_count]);
    while (mask_count) free(masks[--mask_count]);
    rpdf_release_clips(&clip_head,NULL);
+   free(saved);
    free(path.edges);
    free(decoded);
    return pixels;
@@ -3035,6 +3084,7 @@ fail:
    while (map_count) rpdf_free_font(maps[--map_count]);
    while (mask_count) free(masks[--mask_count]);
    rpdf_release_clips(&clip_head,NULL);
+   free(saved);
    free(path.edges);
    free(decoded);
    free(pixels);
