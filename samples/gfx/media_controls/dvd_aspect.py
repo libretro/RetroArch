@@ -8,8 +8,9 @@ import tempfile
 
 root = Path(__file__).resolve().parents[3]
 source = (root / 'gfx/gfx_thumbnail.c').read_text(encoding='utf-8')
-start = source.index('void gfx_thumbnail_get_draw_dimensions(')
-function = source[start:source.index('\n}\n', start) + 2]
+start = source.index('static void gfx_thumbnail_fit(')
+public = source.index('void gfx_thumbnail_get_draw_dimensions(', start)
+function = source[start:source.index('\n}\n', public) + 2]
 program = r'''
 #include <stdio.h>
 #include <math.h>
@@ -19,10 +20,10 @@ static video_driver_state_t mock_video;
 static unsigned failures;
 video_driver_state_t *video_state_get_ptr(void) { return &mock_video; }
 FUNCTION
-static void check(gfx_thumbnail_t *thumb, float width, float height)
+static void check_fit(gfx_thumbnail_t *thumb, unsigned bounds, float width, float height)
 {
    float actual_w, actual_h;
-   gfx_thumbnail_get_draw_dimensions(thumb, VIDEO_SCALE_PACK(1280,720),
+   gfx_thumbnail_get_draw_dimensions(thumb, bounds,
          1.0f, &actual_w, &actual_h);
    if (fabs(actual_w-width) > 0.1 || fabs(actual_h-height) > 0.1)
    {
@@ -30,10 +31,21 @@ static void check(gfx_thumbnail_t *thumb, float width, float height)
       failures++;
    }
 }
+static void check(gfx_thumbnail_t *thumb, float width, float height)
+{
+   check_fit(thumb, VIDEO_SCALE_PACK(1280,720), width, height);
+}
 int main(void)
 {
    gfx_thumbnail_t thumb;
    gfx_thumbnail_init_blank(&thumb);
+   /* Portrait, square and landscape covers in the same list column. */
+   thumb.dims = VIDEO_SCALE_PACK(600,900);
+   check_fit(&thumb, VIDEO_SCALE_PACK(120,144), 96,144);
+   thumb.dims = VIDEO_SCALE_PACK(600,600);
+   check_fit(&thumb, VIDEO_SCALE_PACK(120,144), 120,120);
+   thumb.dims = VIDEO_SCALE_PACK(800,600);
+   check_fit(&thumb, VIDEO_SCALE_PACK(120,144), 120,90);
    thumb.dims = VIDEO_SCALE_PACK(720,576);
    check(&thumb, 900,720);
    retro_atomic_store_release_int(&thumb.display_aspect, (int)(65536.0*4/3));
