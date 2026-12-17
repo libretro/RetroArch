@@ -258,6 +258,8 @@ enum stack_kind
    STACK_STATE,
    STACK_GL_EDGE,
    STACK_REPEAT,
+   STACK_SWITCH,
+   STACK_NOLAYER,
    STACK_SRGB,
    STACK_HDR_RAW,
    STACK_HDR
@@ -477,13 +479,14 @@ static const char *const stack_names[] = {
    "stack_crop", "stack_derived", "stack_over_game", "stack_over_art",
    "stack_turn", "stack_turn_back", "stack_upright_root", "stack_image_root",
    "stack_turn_aim", "stack_stereo", "stack_preset", "stack_state",
-   "stack_gl_edge", "stack_repeat", "stack_srgb", "stack_hdr_raw", "stack_hdr"
+   "stack_gl_edge", "stack_repeat", "stack_switch", "stack_nolayer",
+   "stack_srgb", "stack_hdr_raw", "stack_hdr"
 };
 static enum stack_kind stack_kind;
 static struct retro_video_screen_image stack_images[RETRO_VIDEO_SCREENS_MAX];
 static uint32_t stack_pixels[RETRO_VIDEO_SCREENS_MAX][8];
 static unsigned stack_held, stack_lent, stack_writes, stack_sent, stack_pictures;
-static unsigned stack_prev_sent, stack_phase;
+static unsigned stack_prev_sent, stack_phase, stack_switch_send;
 
 /* A mode whose @late differs from its @state switches at this frame. */
 #define SCR_SWITCH_FRAME 60
@@ -1517,6 +1520,7 @@ static void read_options(void)
    vmu_lent     = NULL;
    screens_logged_left_out = SCR_LEFT_OUT_NONE;
    stack_held = stack_lent = stack_writes = stack_phase = 0;
+   stack_switch_send = 0;
    stack_prev_sent = SCR_LEFT_OUT_NONE;
    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
    {
@@ -1626,7 +1630,7 @@ void retro_set_environment(retro_environment_t cb)
         "|stack_over_game|stack_over_art|stack_turn|stack_turn_back"
         "|stack_upright_root|stack_image_root|stack_turn_aim"
         "|stack_stereo|stack_preset|stack_state|stack_gl_edge|stack_repeat"
-        "|stack_srgb|stack_hdr_raw|stack_hdr" },
+        "|stack_switch|stack_nolayer|stack_srgb|stack_hdr_raw|stack_hdr" },
       { "video_views_test_image",
         "Image screen pixels; lend|copy" },
       { "video_views_test_image_sharp",
@@ -3005,7 +3009,9 @@ static bool screens_repeat(void)
 {
    return frames_run > SCR_SWITCH_FRAME
       && ((screens_kind == SCREENS_MODE && scr_modes[screens_mode].null)
-         || (screens_kind == SCREENS_STACK && stack_kind == STACK_REPEAT));
+         || (screens_kind == SCREENS_STACK
+            && (stack_kind == STACK_REPEAT
+               || (stack_kind == STACK_SWITCH && !stack_switch_send))));
 }
 
 static bool screens_mode_named(const char *name)
@@ -3335,6 +3341,21 @@ static void stack_add(struct retro_video_views *in, unsigned status)
          stack_rect(2, multiply, 0, frames_run > SCR_SWITCH_FRAME ? 0.5f : 0.0f,
                0.0f, 0.5f, 1.0f);
          stack_solid(2, xrgb, 0x00808080);
+         break;
+      case STACK_SWITCH:
+         if (status & RETRO_VIDEO_VIEWS_STATUS_BLEND_MULTIPLY)
+         {
+            stack_rect(2, multiply, 0, 0.5f, 0.0f, 0.5f, 1.0f);
+            stack_solid(2, xrgb, 0x00808080);
+            stack_rect(3, none, 1, -0.25f, 0.0f, 0.25f, 1.0f);
+            stack_solid(3, xrgb, 0x00C80000);
+            count = 4;
+         }
+         else
+            count = 2;
+         break;
+      case STACK_NOLAYER:
+         count = 2;
          break;
       case STACK_SRGB:
          stack_rect(2, multiply, 0, 0.5f, 0.0f, 0.5f, 1.0f);
@@ -3696,6 +3717,13 @@ void retro_run(void)
    input_poll_cb();
    if (!environ_cb(RETRO_ENVIRONMENT_GET_VIDEO_VIEWS_STATUS, &status))
       status = 0;
+   if (screens_kind == SCREENS_STACK && stack_kind == STACK_SWITCH)
+   {
+      if (last_status >= 0 && status != (unsigned)last_status)
+         stack_switch_send = 10;
+      else if (stack_switch_send)
+         stack_switch_send--;
+   }
    stereo = (status & RETRO_VIDEO_VIEWS_STATUS_STEREO) != 0;
    hmd    = (status & RETRO_VIDEO_VIEWS_STATUS_HMD) != 0;
    vr     = vr_tracking(hmd);
@@ -3801,6 +3829,11 @@ void retro_run(void)
       if (i == 0 && screens_kind == SCREENS_STACK && stack_kind == STACK_STYLES)
          rect(v[i].x, v[i].y + v[i].height / 2, v[i].width / 4,
                v[i].height / 2, fw, fh, 0xDCDCDC);
+      if (     i == 0 && screens_kind == SCREENS_STACK
+            && stack_kind == STACK_SWITCH
+            && !(status & RETRO_VIDEO_VIEWS_STATUS_BLEND_MULTIPLY))
+         rect(v[i].x + v[i].width / 2, v[i].y, v[i].width / 2,
+               v[i].height, fw, fh, 0x323232);
       if (screens_kind == SCREENS_STACK && stack_kind == STACK_GL_EDGE)
       {
          rect(v[i].x, v[i].y, v[i].width, 1, fw, fh,
@@ -3859,10 +3892,13 @@ void retro_run(void)
          last_rec_h = views.recommended_view_height;
       }
    }
-   if (     screens_kind == SCREENS_MODE && scr_modes[screens_mode].gel
+   if (     ((screens_kind == SCREENS_MODE && scr_modes[screens_mode].gel)
+          || (screens_kind == SCREENS_STACK && stack_kind == STACK_SWITCH))
          && (int)status != last_status)
    {
-      bool sent = gel_sent(status);
+      bool sent = screens_kind == SCREENS_STACK
+         ? (status & RETRO_VIDEO_VIEWS_STATUS_BLEND_MULTIPLY) != 0
+         : gel_sent(status);
       log_cb(RETRO_LOG_INFO, "[video_views] gel sent=%d baked=%d\n",
             sent ? 1 : 0, sent ? 0 : 1);
    }
@@ -3883,7 +3919,9 @@ void retro_run(void)
    {
       if (gl_clears())
          p_glDisable(GL_SCISSOR_TEST);
-      video_cb(NULL, fw, fh, 0);
+      video_cb(NULL, fw, fh,
+            screens_kind == SCREENS_STACK && stack_kind == STACK_SWITCH
+            ? fw * sizeof(uint32_t) : 0);
    }
    else if (HW_IS_VULKAN(hw_kind))
    {
@@ -3923,7 +3961,8 @@ void retro_run(void)
  * The other modes save nothing. */
 static bool saves_state(void)
 {
-   return screens_kind == SCREENS_MODE && scr_modes[screens_mode].image;
+   return (screens_kind == SCREENS_MODE && scr_modes[screens_mode].image)
+       || (screens_kind == SCREENS_STACK && stack_kind == STACK_SWITCH);
 }
 
 size_t retro_serialize_size(void)

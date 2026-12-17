@@ -1420,40 +1420,122 @@ static void test_xr_edit_hinge_gap_row(void)
 #ifdef VIDEO_SCREENS_RUNTIME_TEST
 int rarch_main(int argc, char *argv[], void *data);
 
+static void video_screens_test_ack(unsigned serial)
+{
+   const char *ack = getenv("RA_SCREEN_TEST_ACK");
+   if (ack)
+   {
+      char value[32];
+      snprintf(value, sizeof(value), "%u %u\n", serial,
+            (unsigned)video_driver_get_frame_count());
+      filestream_write_file(ack, value, strlen(value));
+   }
+}
+
 int video_screens_test_iterate(void)
 {
    static unsigned applied;
+   static unsigned sync_serial;
+   static uint64_t sync_target;
    const char *path = getenv("RA_SCREEN_TEST_SCRIPT");
    int result = runloop_iterate();
-   RFILE *file = path ? filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
-         RETRO_VFS_FILE_ACCESS_HINT_NONE) : NULL;
-   if (file)
+   if (sync_serial && video_driver_get_frame_count() >= sync_target)
    {
-      char text[128];
-      unsigned serial, screen, visible, i;
-      float x, scale;
-      if (filestream_gets(file, text, sizeof(text))
-            && sscanf(text, "%u %u %f %f %u",
-               &serial, &screen, &x, &scale, &visible) == 5
-            && serial > applied && screen <= RETRO_VIDEO_VIEWS_MAX)
+      applied = sync_serial;
+      sync_serial = 0;
+      video_screens_test_ack(applied);
+   }
+   else if (!sync_serial && path)
+   {
+      RFILE *file = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
+            RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      if (file)
       {
-         settings_t *settings = config_get_ptr();
-         const char *ack = getenv("RA_SCREEN_TEST_ACK");
-         char value[32];
-         for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
-            if (screen == i || screen == RETRO_VIDEO_VIEWS_MAX)
+         char text[128];
+         if (filestream_gets(file, text, sizeof(text)))
+         {
+            unsigned serial, screen, visible, frames, i;
+            float x, scale;
+            char cmd[32], arg[64];
+            if (     sscanf(text, "%u %u %f %f %u",
+                     &serial, &screen, &x, &scale, &visible) == 5
+                  && serial > applied && screen <= RETRO_VIDEO_VIEWS_MAX)
             {
-               settings->floats.video_screen_xr_x[i] = x;
-               settings->floats.video_screen_xr_scale[i] = scale;
-               settings->bools.video_screen_xr_visible[i] = visible != 0;
+               settings_t *settings = config_get_ptr();
+               for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+                  if (screen == i || screen == RETRO_VIDEO_VIEWS_MAX)
+                  {
+                     settings->floats.video_screen_xr_x[i] = x;
+                     settings->floats.video_screen_xr_scale[i] = scale;
+                     settings->bools.video_screen_xr_visible[i] = visible != 0;
+                  }
+               applied = serial;
+               video_screens_test_ack(applied);
             }
-         applied = serial;
-         snprintf(value, sizeof(value), "%u %u", applied,
-               (unsigned)video_driver_get_frame_count());
-         if (ack)
-            filestream_write_file(ack, value, strlen(value));
+            else if (sscanf(text, "%u %31s %u %63s",
+                     &serial, cmd, &screen, arg) == 4
+                  && serial > applied
+                  && strcmp(cmd, "display") == 0
+                  && screen < RETRO_VIDEO_VIEWS_MAX)
+            {
+               if (strcmp(arg, "default") == 0)
+                  video_driver_screen_set(screen,
+                        VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY),
+                        NULL);
+               else
+               {
+                  video_screen_values_t values;
+                  memset(&values, 0, sizeof(values));
+                  strlcpy(values.display,
+                        strcmp(arg, "auto") == 0 ? "" : arg,
+                        sizeof(values.display));
+                  video_driver_screen_set(screen,
+                        VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY),
+                        &values);
+               }
+               applied = serial;
+               video_screens_test_ack(applied);
+            }
+            else if (sscanf(text, "%u %31s %63s",
+                     &serial, cmd, arg) == 3
+                  && serial > applied
+                  && strcmp(cmd, "driver") == 0)
+            {
+               settings_t *settings = config_get_ptr();
+               if (settings)
+               {
+                  strlcpy(settings->arrays.video_driver, arg,
+                        sizeof(settings->arrays.video_driver));
+                  command_event(CMD_EVENT_REINIT, NULL);
+               }
+               applied = serial;
+               video_screens_test_ack(applied);
+            }
+            else if (sscanf(text, "%u %31s %u",
+                     &serial, cmd, &frames) == 3
+                  && serial > applied
+                  && strcmp(cmd, "sync") == 0)
+            {
+               sync_serial = serial;
+               sync_target = video_driver_get_frame_count() + frames;
+               if (!frames)
+               {
+                  applied = sync_serial;
+                  sync_serial = 0;
+                  video_screens_test_ack(applied);
+               }
+            }
+            else if (sscanf(text, "%u %31s", &serial, cmd) == 2
+                  && serial > applied
+                  && strcmp(cmd, "restart") == 0)
+            {
+               command_event(CMD_EVENT_REINIT, NULL);
+               applied = serial;
+               video_screens_test_ack(applied);
+            }
+         }
+         filestream_close(file);
       }
-      filestream_close(file);
    }
    return result;
 }

@@ -232,6 +232,9 @@ jobs:
           export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
           # Initialize the prefix with a display and wait for setup to finish.
           WINEDEBUG=-all timeout 120 xvfb-run -a sh -c 'wineboot -i && wineserver -w'
+          python3 samples/settings/video_screens/build.py --runtime \
+            --output-dir "$RUNNER_TEMP/video-screens-runtime"
+          RA_E2E_RUNTIME="$RUNNER_TEMP/video-screens-runtime/video_screens_test.exe" \
           RA_E2E_WINE=1 python3 samples/cores/video_views/e2e/run.py \
             ./retroarch.exe "$RUNNER_TEMP/views-e2e" gdi d3d8 d3d9_hlsl d3d10 d3d11 d3d12
           # And d3d9_hlsl on the device of a system without Direct3D9Ex
