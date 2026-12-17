@@ -197,6 +197,9 @@ int main(void)
          NULL, test_dispwidget.monochrome_png_path,
          test_dispwidget.gfx_widgets_path);
 
+   /* Progress queued before a start must not carry into the new load. */
+   gfx_widget_set_load_content_progress(73);
+
    /* 1. The system's own icon */
    touch(png, "Sony - PlayStation 2.png");
    touch(png, "retroarch.png");
@@ -204,6 +207,17 @@ int main(void)
    fill_pathname_join_special(want, png, "Sony - PlayStation 2.png",
          sizeof(want));
    CHECK(started, "the animation starts");
+   CHECK(state->progress == -1, "start resets earlier queued progress");
+   gfx_widget_set_load_content_progress(12);
+   gfx_widget_set_load_content_progress(87);
+   gfx_widget_load_content_animation_apply_pending();
+   CHECK(state->progress == 87, "progress follows queue order");
+   gfx_widget_set_load_content_progress(101);
+   gfx_widget_load_content_animation_apply_pending();
+   CHECK(state->progress == 100, "progress stays capped");
+   gfx_widget_set_load_content_progress(-1);
+   gfx_widget_load_content_animation_apply_pending();
+   CHECK(state->progress == -1, "progress can be hidden");
    CHECK(state->has_icon, "the system's icon is found");
    CHECK(stills == 1 && string_is_equal(submitted, want),
          "the owner loads the system's icon");
@@ -252,6 +266,7 @@ int main(void)
          "with no icon the animation still starts, without one");
    gfx_widget_load_content_animation_reset();
 
+   gfx_widget_set_load_content_progress(42);
    gfx_widget_load_content_animation.free();
    string_list_free(dbs);
    RMDIR(png);

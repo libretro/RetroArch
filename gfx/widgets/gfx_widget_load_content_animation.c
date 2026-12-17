@@ -360,12 +360,18 @@ static void gfx_widget_set_load_content_progress_state(int8_t progress)
 struct load_content_cmd
 {
    mpsc_stack_node_t link;  /* first: the stack's, from push to drain */
+   bool   start;
+   int8_t progress;         /* not a start */
+};
+
+/* Progress updates need only the common header. */
+struct load_content_start_cmd
+{
+   struct load_content_cmd base;
    size_t content_name_len;
    size_t system_name_len;
-   bool   start;
-   bool   resolved;         /* a start with something to show */
+   bool   resolved;
    bool   has_icon;
-   int8_t progress;         /* not a start */
    char   content_name[512];
    char   system_name[512];
    char   icon_directory[DIR_MAX_LENGTH];
@@ -387,7 +393,7 @@ void gfx_widget_set_load_content_progress(int8_t progress)
 }
 
 static bool gfx_widget_start_load_content_animation_resolve(
-      struct load_content_cmd *state)
+      struct load_content_start_cmd *state)
 {
 
    const char *content_path                         = path_get(RARCH_PATH_CONTENT);
@@ -648,15 +654,15 @@ icon_done:
 bool gfx_widget_start_load_content_animation(void)
 {
    bool resolved;
-   struct load_content_cmd *cmd = (struct load_content_cmd*)
+   struct load_content_start_cmd *cmd = (struct load_content_start_cmd*)
       malloc(sizeof(*cmd));
    if (!cmd)
       return false;
    resolved      = gfx_widget_start_load_content_animation_resolve(cmd);
-   cmd->start    = true;
+   cmd->base.start = true;
    cmd->resolved = resolved;
    /* The owner may free it from here on */
-   mpsc_stack_push(&load_content_pending, &cmd->link);
+   mpsc_stack_push(&load_content_pending, &cmd->base.link);
    return resolved;
 }
 
@@ -671,12 +677,13 @@ static void gfx_widget_load_content_animation_apply_pending(void)
 
    while (link)
    {
-      struct load_content_cmd *cmd = (struct load_content_cmd*)link;
-      link                         = link->next;
-      if (!cmd->start)
-         gfx_widget_set_load_content_progress_state(cmd->progress);
+      struct load_content_cmd *base = (struct load_content_cmd*)link;
+      link = link->next;
+      if (!base->start)
+         gfx_widget_set_load_content_progress_state(base->progress);
       else
       {
+         struct load_content_start_cmd *cmd = (struct load_content_start_cmd*)base;
          gfx_widget_load_content_animation_reset();
          if (cmd->resolved)
          {
@@ -696,7 +703,7 @@ static void gfx_widget_load_content_animation_apply_pending(void)
             state->status           = GFX_WIDGET_LOAD_CONTENT_BEGIN;
          }
       }
-      free(cmd);
+      free(base);
    }
 }
 
