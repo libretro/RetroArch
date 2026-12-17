@@ -9,6 +9,9 @@ typedef struct menu_tiles_theme
    unsigned background, header, selection, hover, accent, scrollbar;
    unsigned button, button_hover, button_icon;
    unsigned header_text, counter, text, selected_text, hint, selected_hint;
+   void *userdata;
+   void (*draw_highlight)(void *userdata, video_frame_info_t *info,
+         int x, int y, unsigned width, unsigned height, unsigned radius, unsigned rgb);
 } menu_tiles_theme_t;
 
 bool menu_tiles_update(unsigned dims, bool blocked);

@@ -572,7 +572,8 @@ static const menu_tile_icons_t menu_tile_light_ink = {
 static const menu_tiles_theme_t menu_tiles_default_theme = {
    0x181A1E, 0x252A31, 0x284C60, 0x31383E, 0x79E1DB, 0x79E1DB,
    0x304655, 0x226E76, 0xFFFFFF,
-   0xFFFFFFFF, 0xBFD5E6FF, 0xFFFFFFFF, 0xFFFFFFFF, 0xBFD5E6FF, 0xBFD5E6FF
+   0xFFFFFFFF, 0xBFD5E6FF, 0xFFFFFFFF, 0xFFFFFFFF, 0xBFD5E6FF, 0xBFD5E6FF,
+   NULL, NULL
 };
 
 /* The list button is drawn later in the same render pass. */
@@ -790,9 +791,16 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
             6 * ((surface >> 8) & 255) + (surface & 255) >= 1500)
             ? &menu_tile_dark_ink : &menu_tile_light_ink;
       if (selected || (int)i == tiles_view.hover)
-         menu_tile_rect(info,x+3,y+3,cw-6,rh-6,selected ? theme->selection : theme->hover);
-      if (selected)
-         menu_tile_rect(info,x+3,y+3,3,rh-6,theme->accent);
+      {
+         unsigned fill = selected ? theme->selection : theme->hover;
+         int radius = theme->draw_highlight ? MIN(u/4, (MIN(cw,rh)-6)/3) : 0;
+         if (radius > 0)
+            theme->draw_highlight(theme->userdata,info,x+3,y+3,cw-6,rh-6,radius,fill);
+         else
+            menu_tile_rect(info,x+3,y+3,cw-6,rh-6,fill);
+         if (selected)
+            menu_tile_rect(info,x+3,y+3+radius,3,rh-6-2*radius,theme->accent);
+      }
       x += stacked ? (cw-size)/2 : pad;
       if (tile->parent)
       {

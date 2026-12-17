@@ -8317,9 +8317,10 @@ MUI_NOINLINE static void materialui_render_landscape_border(
    }
 }
 
-static void materialui_draw_indicator(materialui_handle_t *mui,
+static void materialui_draw_indicator_internal(materialui_handle_t *mui,
       gfx_display_t *disp, void *userdata, unsigned dims,
-      int x, int y, unsigned width, unsigned height, unsigned radius, float *color)
+      int x, int y, unsigned width, unsigned height, unsigned radius, float *color,
+      bool manage_blend)
 {
    uintptr_t texture = GFX_SURFACE_HANDLE(mui->textures.selection);
    unsigned scale = 1;
@@ -8343,12 +8344,32 @@ static void materialui_draw_indicator(materialui_handle_t *mui,
       return;
    }
    mat = materialui_icon_mvp(disp, userdata);
-   gfx_display_blend_begin(disp->dispctx, userdata);
+   if (manage_blend)
+      gfx_display_blend_begin(disp->dispctx, userdata);
    gfx_display_draw_texture_slice(disp, userdata, dims, x, y + (int)radius,
          VIDEO_SCALE_PACK(MUI_MASK_SIZE * scale, MUI_MASK_SIZE * scale),
          VIDEO_SCALE_PACK(width, height), dims, color, MUI_CORNER * scale,
          (float)radius / (MUI_CORNER * scale), texture, mat);
-   gfx_display_blend_end(disp->dispctx, userdata);
+   if (manage_blend)
+      gfx_display_blend_end(disp->dispctx, userdata);
+}
+
+static void materialui_draw_indicator(materialui_handle_t *mui,
+      gfx_display_t *disp, void *userdata, unsigned dims,
+      int x, int y, unsigned width, unsigned height, unsigned radius, float *color)
+{
+   materialui_draw_indicator_internal(mui, disp, userdata, dims,
+         x, y, width, height, radius, color, true);
+}
+
+static void materialui_tile_highlight(void *data, video_frame_info_t *info,
+      int x, int y, unsigned width, unsigned height, unsigned radius, unsigned rgb)
+{
+   float color[16];
+   hex32_to_rgba_normalized(rgb, color, 1.0f);
+   /* The tile viewport already owns the blend state. */
+   materialui_draw_indicator_internal((materialui_handle_t*)data, disp_get_ptr(),
+         info->userdata, info->dims, x, y, width, height, radius, color, false);
 }
 
 static void materialui_render_selection_highlight(
@@ -11566,6 +11587,8 @@ static void *materialui_init(void **userdata, bool video_is_threaded)
    mui->color_theme                       = (enum materialui_color_theme)
       settings->uints.menu_materialui_color_theme;
    materialui_prepare_colors(mui, (enum materialui_color_theme)mui->color_theme);
+   mui->tile_theme.userdata = mui;
+   mui->tile_theme.draw_highlight = materialui_tile_highlight;
 
    /* Initialise screensaver */
    if (!(mui->screensaver = menu_screensaver_init()))
