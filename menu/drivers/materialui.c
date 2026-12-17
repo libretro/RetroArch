@@ -5157,15 +5157,15 @@ static void materialui_browser_update(materialui_handle_t *mui,
       if (!(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
             && mui->fullscreen_thumbnail_alpha > 0.0f)
          materialui_hide_fullscreen_thumbnails(mui, false);
-      /* Keep at most one decoded still while paging. Requests and
-       * animations retain their original thumbnail addresses. */
+      /* Keep one picture while paging. Only the current slot advances,
+       * so an outgoing animation supplies its last displayed frame. */
       if (!(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
             || type == IMAGE_TYPE_NONE || type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM)
          materialui_release_previous_picture(mui);
       else if (mui->browser_thumbnail->status == GFX_THUMBNAIL_STATUS_AVAILABLE
-            && mui->browser_thumbnail->texture && !mui->browser_thumbnail->anim
-            && !mui->browser_thumbnail->anim_player && !mui->browser_thumbnail->music_player
+            && mui->browser_thumbnail->texture && !mui->browser_thumbnail->music_player
             && !mui->browser_thumbnail->dvd_player
+            && mui->browser_name_type != IMAGE_TYPE_NONE
             && mui->browser_name_type != IMAGE_TYPE_MP4 && mui->browser_name_type != IMAGE_TYPE_WEBM)
       {
          materialui_release_previous_picture(mui);
