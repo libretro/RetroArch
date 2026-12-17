@@ -450,6 +450,24 @@ int main(void)
    printf("ok:   %u frames with input dispatched on another thread\n",
          THREADED_FRAMES);
 
+   /* More requests than cached nodes, all completed in one dispatch. */
+   {
+      unsigned i;
+      unsigned capacity = sizeof(present.feedback_slots) / sizeof(present.feedback_slots[0]);
+      for (i = 0; i < capacity + 2; i++)
+      {
+         wl_present_request(&present, surface);
+         wl_surface_commit(surface);
+      }
+      CHECK(wl_list_length(&present.feedbacks) == (int)capacity + 2,
+            "feedback beyond inline capacity was dropped");
+      wl_display_roundtrip(cdpy);
+      wl_present_dispatch(&present, cdpy);
+      CHECK(wl_list_empty(&present.feedbacks), "feedback batch still pending");
+      for (i = 0; i < capacity; i++)
+         CHECK(!present.feedback_slots[i].feedback, "completed feedback slot still busy");
+   }
+
    /* 4. Torn down with a feedback in flight */
    wl_present_request(&present, surface);
    wl_present_destroy(&present);

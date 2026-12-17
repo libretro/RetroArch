@@ -31,6 +31,13 @@ RETRO_BEGIN_DECLS
 
 struct wp_presentation;
 
+typedef struct wl_present_feedback
+{
+   struct wp_presentation_feedback *feedback;
+   struct wl_list link;
+   bool overflow;
+} wl_present_feedback_t;
+
 /* Presentation-time feedback (wp_presentation). The feedback objects
  * live on their own event queue, which only the thread presenting
  * frames dispatches, so their events never run on the thread that
@@ -42,6 +49,8 @@ typedef struct wl_present
    struct wp_presentation *presentation;
    struct wl_event_queue  *queue;
    struct wl_list          feedbacks;
+   /* Requests past the inline capacity still get compositor feedback. */
+   wl_present_feedback_t   feedback_slots[16];
    clockid_t               clock_id;
    /* The compositor's clock is one clock_gettime can read */
    bool                    clock;

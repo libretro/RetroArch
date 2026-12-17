@@ -42,7 +42,7 @@ presentation-time-server-protocol.h: $(PROTO_XML)
 presentation-time-protocol.c: $(PROTO_XML)
 	$(WAYLAND_SCANNER) private-code $< $@
 
-$(OBJS): $(GENERATED) $(CLIENT_H)
+$(OBJS): $(GENERATED) $(CLIENT_H) $(REPO_ROOT)/gfx/common/wayland_present.h
 
 %.o: %.c
 	$(CC) -c -o $@ $< $(CFLAGS)

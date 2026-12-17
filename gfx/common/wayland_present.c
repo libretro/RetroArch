@@ -21,6 +21,7 @@
 #include <poll.h>
 
 #include <features/features_cpu.h>
+#include <retro_miscellaneous.h>
 
 #include "wayland_present.h"
 #include "wayland/presentation-time.h"
@@ -34,12 +35,6 @@
 #ifndef MIN
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
 #endif
-
-typedef struct wl_present_feedback
-{
-   struct wp_presentation_feedback *feedback;
-   struct wl_list                   link;
-} wl_present_feedback_t;
 
 static void wl_present_clock_id(void *data,
       struct wp_presentation *presentation, uint32_t clock_id)
@@ -57,6 +52,16 @@ static const struct wp_presentation_listener wl_present_listener = {
    wl_present_clock_id,
 };
 
+static void wl_present_release(wl_present_feedback_t *fb)
+{
+   wl_list_remove(&fb->link);
+   wp_presentation_feedback_destroy(fb->feedback);
+   if (fb->overflow)
+      free(fb);
+   else
+      fb->feedback = NULL;
+}
+
 static void wl_present_remove(wl_present_t *present,
       struct wp_presentation_feedback *feedback)
 {
@@ -65,9 +70,7 @@ static void wl_present_remove(wl_present_t *present,
    {
       if (fb->feedback == feedback)
       {
-         wl_list_remove(&fb->link);
-         wp_presentation_feedback_destroy(fb->feedback);
-         free(fb);
+         wl_present_release(fb);
          return;
       }
    }
@@ -123,15 +126,26 @@ void wl_present_bind(wl_present_t *present, struct wl_display *dpy,
 
 void wl_present_request(wl_present_t *present, struct wl_surface *surface)
 {
-   wl_present_feedback_t *fb = (wl_present_feedback_t*)calloc(1, sizeof(*fb));
+   wl_present_feedback_t *fb = NULL;
+   unsigned i;
+   for (i = 0; i < ARRAY_SIZE(present->feedback_slots); i++)
+      if (!present->feedback_slots[i].feedback)
+      {
+         fb = &present->feedback_slots[i];
+         break;
+      }
    if (!fb)
-      return;
-
+   {
+      if (!(fb = (wl_present_feedback_t*)malloc(sizeof(*fb))))
+         return;
+      fb->overflow = true;
+   }
    if (!(fb->feedback = wp_presentation_feedback(present->presentation,
                surface)))
    {
       RARCH_ERR("[Wayland] Failed to create feedback object.\n");
-      free(fb);
+      if (fb->overflow)
+         free(fb);
       return;
    }
 
@@ -193,11 +207,7 @@ void wl_present_destroy(wl_present_t *present)
    {
       wl_present_feedback_t *fb, *tmp;
       wl_list_for_each_safe(fb, tmp, &present->feedbacks, link)
-      {
-         wl_list_remove(&fb->link);
-         wp_presentation_feedback_destroy(fb->feedback);
-         free(fb);
-      }
+         wl_present_release(fb);
       wp_presentation_destroy(present->presentation);
    }
    if (present->queue)
