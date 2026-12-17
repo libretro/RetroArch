@@ -33,6 +33,7 @@
 #include <file/file_path.h>
 #include <formats/image.h>
 #include <gfx/scaler/scaler.h>
+#include <queues/task_queue.h>
 #include <retro_inline.h>
 #include <retro_math.h>
 
@@ -2747,26 +2748,54 @@ static void rgui_process_wallpaper(
                         | RGUI_FLAG_SHOW_WALLPAPER;
 }
 
+/* Upload callbacks run on the menu thread, possibly after the menu was
+ * closed. Keep their tickets independent of the lifetime of rgui_t.
+ * The low bit identifies the left queue. */
+static uintptr_t rgui_thumbnail_ticket[2] = { 0, 1 };
+
 static void rgui_handle_thumbnail_upload(
       retro_task_t *task,
       void *task_data,
       void *user_data, const char *err)
 {
-   menu_display_common_image_upload(
-         (struct texture_image*)task_data,
-         user_data,
-         MENU_IMAGE_THUMBNAIL);
+   uintptr_t ticket = (uintptr_t)user_data;
+   unsigned left    = ticket & 1;
+   if (ticket != rgui_thumbnail_ticket[left])
+   {
+      struct texture_image *img = (struct texture_image*)task_data;
+      if (img)
+      {
+         image_texture_free(img);
+         free(img);
+      }
+      return;
+   }
+
+   menu_display_common_image_upload(task_data, NULL,
+         left ? MENU_IMAGE_LEFT_THUMBNAIL : MENU_IMAGE_THUMBNAIL);
 }
 
-static void rgui_handle_left_thumbnail_upload(
-      retro_task_t *task,
-      void *task_data,
-      void *user_data, const char *err)
+static bool rgui_cancel_thumbnail_task(retro_task_t *task, void *userdata)
 {
-   menu_display_common_image_upload(
-         (struct texture_image*)task_data,
-         user_data,
-         MENU_IMAGE_LEFT_THUMBNAIL);
+   if (task->callback != rgui_handle_thumbnail_upload
+         || task->user_data != userdata)
+      return false;
+   task_set_flags(task, RETRO_TASK_FLG_CANCELLED, true);
+   return true;
+}
+
+static void rgui_cancel_thumbnail(unsigned left, uint32_t *queue_size)
+{
+   if (*queue_size)
+   {
+      task_finder_data_t find;
+      find.func     = rgui_cancel_thumbnail_task;
+      find.userdata = (void*)rgui_thumbnail_ticket[left];
+      /* A completed task may already be waiting for its callback. */
+      rgui_thumbnail_ticket[left] += 2;
+      *queue_size = 0;
+      task_queue_find(&find);
+   }
 }
 
 static bool rgui_request_thumbnail(
@@ -2776,10 +2805,14 @@ static bool rgui_request_thumbnail(
       const char *path,
       bool *file_missing, bool fullscreen)
 {
+   unsigned left = thumbnail_id == GFX_THUMBNAIL_LEFT;
+
    /* Do nothing if current thumbnail path hasn't changed */
    if ((path && *path) && *thumbnail->path)
       if (string_is_equal(thumbnail->path, path))
          return true;
+
+   rgui_cancel_thumbnail(left, queue_size);
 
    /* 'Reset' current thumbnail */
    thumbnail->dims     = 0;
@@ -2796,18 +2829,12 @@ static bool rgui_request_thumbnail(
                || image_texture_get_type(path) == IMAGE_TYPE_WEBM
                || (fullscreen && menu_media_music_supported(path)))
             return true;
-         /* Would like to cancel any existing image load tasks
-          * here, but can't see how to do it... */
          if (task_push_image_load(thumbnail->path,
-               gfx_surface_wants_rgba(),
-               0,
-               0,
-               (thumbnail_id == GFX_THUMBNAIL_LEFT)
-                     ? rgui_handle_left_thumbnail_upload
-                     : rgui_handle_thumbnail_upload,
-               NULL))
+               gfx_surface_wants_rgba(), 0, 0,
+               rgui_handle_thumbnail_upload,
+               (void*)rgui_thumbnail_ticket[left]))
          {
-            *queue_size = *queue_size + 1;
+            *queue_size = 1;
             return true;
          }
       }
@@ -8776,6 +8803,8 @@ static void rgui_free(void *data)
    if (!rgui)
       return;
 
+   rgui_cancel_thumbnail(0, &rgui->thumbnail_queue_size);
+   rgui_cancel_thumbnail(1, &rgui->left_thumbnail_queue_size);
    rgui_media_close(rgui, false);
    rgui_camera_close(rgui);
    scaler_ctx_gen_reset(&rgui->image_scaler);
