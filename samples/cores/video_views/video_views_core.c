@@ -255,6 +255,7 @@ enum stack_kind
    STACK_TURN_AIM,
    STACK_STEREO,
    STACK_PRESET,
+   STACK_STATE,
    STACK_REPEAT,
    STACK_SRGB,
    STACK_HDR_RAW,
@@ -471,7 +472,7 @@ static const char *const stack_names[] = {
    "stack_blank_root", "stack_placement", "stack_absent", "stack_layer_off",
    "stack_crop", "stack_derived", "stack_over_game", "stack_over_art",
    "stack_turn", "stack_turn_back", "stack_upright_root", "stack_image_root",
-   "stack_turn_aim", "stack_stereo", "stack_preset",
+   "stack_turn_aim", "stack_stereo", "stack_preset", "stack_state",
    "stack_repeat", "stack_srgb", "stack_hdr_raw", "stack_hdr"
 };
 static enum stack_kind stack_kind;
@@ -1612,8 +1613,8 @@ void retro_set_environment(retro_environment_t cb)
         "|stack_placement|stack_absent|stack_layer_off|stack_crop|stack_derived"
         "|stack_over_game|stack_over_art|stack_turn|stack_turn_back"
         "|stack_upright_root|stack_image_root|stack_turn_aim"
-        "|stack_stereo|stack_preset|stack_repeat|stack_srgb|stack_hdr_raw"
-        "|stack_hdr" },
+        "|stack_stereo|stack_preset|stack_state|stack_repeat|stack_srgb"
+        "|stack_hdr_raw|stack_hdr" },
       { "video_views_test_image",
         "Image screen pixels; lend|copy" },
       { "video_views_test_image_sharp",
@@ -3293,6 +3294,18 @@ static void stack_add(struct retro_video_views *in, unsigned status)
          stack_solid(2, argb, 0x20C86400);
          scr_screens[1].show = RETRO_VIDEO_SCREEN_SHOW_SHOWN;
          scr_screens[1].flags = RETRO_VIDEO_SCREEN_FLAG_NO_SHADER;
+         break;
+      case STACK_STATE:
+         stack_rect(2, multiply, 0, 0.25f, 0.25f, 0.5f, 0.5f);
+         stack_solid(2, argb, 0x20C86400);
+         scr_screens[1].show = RETRO_VIDEO_SCREEN_SHOW_SHOWN;
+         scr_screens[1].flags = RETRO_VIDEO_SCREEN_FLAG_NO_SHADER;
+         scr_screens[3] = mkscreen("Inset", RETRO_VIDEO_SCREEN_FLAG_NO_SHADER,
+               RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_SHOW_OVER,
+               1, 0.5f, RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT, 0.5f,
+               0, 0, 0, 0);
+         stack_solid(3, xrgb, 0x00F0C814);
+         count = 4;
          break;
       case STACK_REPEAT:
          stack_rect(2, multiply, 0, frames_run > SCR_SWITCH_FRAME ? 0.5f : 0.0f,

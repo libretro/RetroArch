@@ -6286,9 +6286,6 @@ static bool vulkan_views_compose_pipelines(vk_t *vk,
       VkPipelineShaderStageCreateInfo *frag,
       VkPipelineColorBlendAttachmentState *blend)
 {
-   static const uint32_t views_compose_frag[] =
-#include "vulkan_shaders/views_compose.frag.inc"
-      ;
    unsigned i;
    VkDevice device               = vk->context->device;
    VkPipeline *variants          = vk->views.compose;
@@ -6300,8 +6297,8 @@ static bool vulkan_views_compose_pipelines(vk_t *vk,
       return false;
    if (!vk->views.compose_direct)
       pipe->renderPass = vk->views.compose_pass;
-   module->codeSize = sizeof(views_compose_frag);
-   module->pCode    = views_compose_frag;
+   module->codeSize = spirv_views_compose_frag_size;
+   module->pCode    = spirv_views_compose_frag;
    if (vkCreateShaderModule(device, module, NULL, &frag->module) == VK_SUCCESS)
    {
       blend->colorWriteMask = VK_COLOR_COMPONENT_R_BIT
