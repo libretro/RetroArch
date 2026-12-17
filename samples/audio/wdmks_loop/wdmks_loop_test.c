@@ -1186,6 +1186,21 @@ static void run_lend(void)
       wdmks_write_end(&w, got);
       check(!memcmp(pkt[1], want, 256 * sizeof(int32_t)),
             "converted in place to the pin's integers");
+      {
+         size_t first = w.next;
+         got = wdmks_write_begin(&w, 64, &region);
+         check(got == 64, "short integer packet span granted");
+         if (got == 64)
+         {
+            memcpy(region, flt, got);
+            memset(pkt[first] + got, 0x55, sizeof(float));
+            check(wdmks_write_end(&w, 128) == 64
+                  && w.packets[first].header.DataUsed == 64
+                  && !memcmp(pkt[first], want, 64)
+                  && pkt[first][64] == 0x55,
+                  "conversion and submission stop at the granted span");
+         }
+      }
       w.packet_bytes = 512;
       {
          size_t first = w.next;

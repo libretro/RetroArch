@@ -1709,7 +1709,7 @@ typedef struct
    HANDLE          filter;
    wdmks_packet_t  packets[WDMKS_PACKETS];
    size_t          packet_bytes;
-   unsigned char  *lend_packet;   /* the packet write_begin lent */
+   size_t          lend_packet_bytes; /* bytes lent from the next packet */
    /* write_begin lent the mapped loop itself, at rt_write: the looped
     * pin with no refill thread, where this thread owns the cursor */
    size_t          rt_lend_loop_bytes;
@@ -4004,8 +4004,8 @@ static size_t wdmks_write_begin(void *data, size_t len, void **region)
       span             -= span % w->frame_bytes;
       if (!span || !wdmks_packet_done(w, p))
          return 0;
-      w->lend_packet = p->data;
-      *region        = p->data;
+      w->lend_packet_bytes = span;
+      *region              = p->data;
       return span;
    }
    /* A looped pin the refill thread is not feeding (it could not be
@@ -4069,17 +4069,19 @@ static size_t wdmks_write_begin(void *data, size_t len, void **region)
 static ssize_t wdmks_write_end(void *data, size_t len)
 {
    wdmks_t *w = (wdmks_t*)data;
-   if (w->lend_packet)
+   if (w->lend_packet_bytes)
    {
-      unsigned char *span = w->lend_packet;
-      w->lend_packet      = NULL;
-      len                -= len % w->frame_bytes;
+      wdmks_packet_t *p = &w->packets[w->next];
+      if (len > w->lend_packet_bytes)
+         len = w->lend_packet_bytes;
+      w->lend_packet_bytes = 0;
+      len -= len % w->frame_bytes;
       if (!len)
          return 0;
       if (w->convert_to_s32)
-         convert_float_to_s32((int32_t*)span, (const float*)span,
+         convert_float_to_s32((int32_t*)p->data, (const float*)p->data,
                len / sizeof(float), w->stream.fmt.bits);
-      if (!wdmks_packet_submit(w, &w->packets[w->next], len))
+      if (!wdmks_packet_submit(w, p, len))
          return -1;
       w->next = (w->next + 1) % WDMKS_PACKETS;
       return (ssize_t)len;
