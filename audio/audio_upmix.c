@@ -644,6 +644,29 @@ static INLINE void audio_layout_record_surround_pair(int16_t *out, unsigned back
    }
 }
 
+/* Fold an unmatched surround pair into the fronts. Keep FC and any LFE. */
+static INLINE void audio_layout_record_unmatched_pair(int16_t *out, const int16_t *in,
+      const float *fin, size_t frames, unsigned channels)
+{
+   const unsigned surround = channels - 2;
+   size_t f;
+   for (f = 0; f < frames; f++, out += channels)
+   {
+      unsigned k;
+      for (k = 0; k < 2; k++)
+      {
+         size_t i = f * channels + k;
+         int32_t front = fin ? audio_float_to_s16_sat(fin[i]) : in[i];
+         int32_t rear = fin ? audio_float_to_s16_sat(fin[i + surround]) : in[i + surround];
+         front += (int32_t)(rear * DOWNMIX_MINUS_3DB);
+         out[k] = (int16_t)(front > 32767 ? 32767 : front < -32768 ? -32768 : front);
+         if (k + 2 < surround)
+            out[k + 2] = fin ? (int16_t)audio_float_to_s16_sat(fin[i + 2]) : in[i + 2];
+         out[k + surround] = 0;
+      }
+   }
+}
+
 static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
       const int16_t *in, const float *fin, uint32_t in_layout, size_t frames)
 {
@@ -850,21 +873,15 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
    if ((in_layout == AUDIO_LAYOUT_5POINT1 && out_layout == AUDIO_LAYOUT_5POINT1_SURROUND)
          || (in_layout == AUDIO_LAYOUT_5POINT1_SURROUND && out_layout == AUDIO_LAYOUT_5POINT1))
    {
-      /* The destination has no matching surround pair. Fold it into
-       * the fronts and leave the two destination surrounds silent. */
-      for (f = 0; f < frames; f++, out += 6)
-      {
-         for (k = 0; k < 2; k++)
-         {
-            size_t i = f * 6 + k;
-            int32_t front = fin ? audio_float_to_s16_sat(fin[i]) : in[i];
-            int32_t surround = fin ? audio_float_to_s16_sat(fin[i + 4]) : in[i + 4];
-            front += (int32_t)(surround * DOWNMIX_MINUS_3DB);
-            out[k] = (int16_t)(front > 32767 ? 32767 : front < -32768 ? -32768 : front);
-            out[k + 2] = fin ? (int16_t)audio_float_to_s16_sat(fin[i + 2]) : in[i + 2];
-            out[k + 4] = 0;
-         }
-      }
+      audio_layout_record_unmatched_pair(out, in, fin, frames, 6);
+      return;
+   }
+   if ((in_layout == (AUDIO_LAYOUT_5POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY) &&
+         out_layout == (AUDIO_LAYOUT_5POINT1_SURROUND & ~AUDIO_SPEAKER_LOW_FREQUENCY)) ||
+       (in_layout == (AUDIO_LAYOUT_5POINT1_SURROUND & ~AUDIO_SPEAKER_LOW_FREQUENCY) &&
+         out_layout == (AUDIO_LAYOUT_5POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY)))
+   {
+      audio_layout_record_unmatched_pair(out, in, fin, frames, 5);
       return;
    }
    /* Only the front left and right slots receive folded channels.
