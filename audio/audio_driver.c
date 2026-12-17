@@ -14546,13 +14546,18 @@ void audio_driver_menu_sample(retro_time_t now)
       }
    }
 
+   /* Only a live recorder needs silence beyond what the device accepts. */
+   if (!recording_st || !recording_st->data || !recording_st->driver
+         || !recording_st->driver->push_audio)
+   {
+      recording_st = NULL;
+      sample_count = device_count;
+   }
+
    while (sample_count > 1024)
    {
       unsigned dev = (device_count > 1024) ? 1024 : device_count;
-      if (  recording_st         &&
-            recording_st->data   &&
-            recording_st->driver &&
-            recording_st->driver->push_audio)
+      if (recording_st)
       {
          struct record_audio_data ffemu_data;
 
@@ -14574,10 +14579,7 @@ void audio_driver_menu_sample(retro_time_t now)
       device_count -= dev;
    }
 
-   if (     recording_st
-         && recording_st->data
-         && recording_st->driver
-         && recording_st->driver->push_audio)
+   if (recording_st)
    {
       struct record_audio_data ffemu_data;
 

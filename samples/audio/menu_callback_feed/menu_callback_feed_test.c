@@ -205,6 +205,15 @@ int main(void)
 
    record_st->data   = NULL;
    record_st->driver = NULL;
+   dev_fill = dev_capacity;
+   writes = dev_writes;
+   menu_frame(100000);
+   expect("a full device takes no menu silence with recording off",
+         dev_writes == writes && dev_would_block == 0);
+   drain(dev_capacity);
+   menu_frame(100000);
+   expect("with recording off the device still gets its capped feed",
+         dev_writes > writes && dev_fill <= dev_capacity / 2 + ms_bytes(1));
    audio_driver_deinit();
 
    if (failures)
