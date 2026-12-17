@@ -83,9 +83,11 @@ rwebp_t *rwebp_alloc(void);
 
 /* ===== Animation (animated WebP / ANMF) =====
  * Opaque handle to a fully decoded animation. rwebp_anim_decode returns
- * NULL for non-animated or malformed input, so callers can attempt it
- * unconditionally and fall back to the still-image path. Frames are
- * complete, composited RGBA canvases (memory order R,G,B,A). */
+ * NULL when no frame can be decoded; a malformed later frame leaves the
+ * decoded prefix available. Frames are complete, composited RGBA canvases
+ * (memory order R,G,B,A), owned until rwebp_anim_free. Independent canvases
+ * are transferred from the stream; dependent frames retain copied pixels
+ * so subsequent blending cannot modify an earlier result. */
 
 typedef struct rwebp_anim rwebp_anim_t;
 

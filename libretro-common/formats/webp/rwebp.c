@@ -2762,11 +2762,19 @@ rwebp_anim_t *rwebp_anim_decode(const uint8_t *buf, size_t len)
          if (!nf) goto afail;
          a->frames = nf; cap = ncap;
       }
+      /* The eager result owns each canvas until anim_free. Transfer
+       * the stream allocation when disposal or the next frame makes
+       * it independent; otherwise preserve the compositing baseline. */
       a->frames[a->num_frames].pixels =
-            (uint32_t*)malloc(canvas_px * sizeof(uint32_t));
-      if (!a->frames[a->num_frames].pixels) goto afail;
-      memcpy(a->frames[a->num_frames].pixels, px,
-            canvas_px * sizeof(uint32_t));
+            (uint32_t*)rwebp_anim_stream_take_pixels(s);
+      if (!a->frames[a->num_frames].pixels)
+      {
+         a->frames[a->num_frames].pixels =
+               (uint32_t*)malloc(canvas_px * sizeof(uint32_t));
+         if (!a->frames[a->num_frames].pixels) goto afail;
+         memcpy(a->frames[a->num_frames].pixels, px,
+               canvas_px * sizeof(uint32_t));
+      }
       a->frames[a->num_frames].duration = dur;
       a->num_frames++;
    }

@@ -10,6 +10,52 @@
 #include <rthreads/rthreads.h>
 #include <time/rtime.h>
 
+/* Trace full 4x4 heap-to-heap canvas copies in the decoder. Stack table
+ * copies and row-sized codec work are not transport copies. */
+static void *canvas_allocations[128];
+static unsigned canvas_live, canvas_copies;
+static int canvas_trace;
+static void *canvas_malloc(size_t size)
+{
+   void *p = malloc(size);
+   if (canvas_trace && p && size == 16 * sizeof(uint32_t))
+   {
+      if (canvas_live >= 128) abort();
+      canvas_allocations[canvas_live++] = p;
+   }
+   return p;
+}
+static void canvas_free(void *p)
+{
+   unsigned i;
+   for (i = 0; i < canvas_live; i++)
+      if (canvas_allocations[i] == p)
+      {
+         canvas_allocations[i] = canvas_allocations[--canvas_live];
+         break;
+      }
+   free(p);
+}
+static void *canvas_memcpy(void *dst, const void *src, size_t size)
+{
+   unsigned i, from = 0, to = 0;
+   if (size == 16 * sizeof(uint32_t))
+      for (i = 0; i < canvas_live; i++)
+      {
+         if (canvas_allocations[i] == src) from = 1;
+         if (canvas_allocations[i] == dst) to = 1;
+      }
+   if (from && to) canvas_copies++;
+   return memcpy(dst, src, size);
+}
+#define malloc canvas_malloc
+#define free canvas_free
+#define memcpy canvas_memcpy
+#include "../../../formats/webp/rwebp.c"
+#undef malloc
+#undef free
+#undef memcpy
+
 static const unsigned char anim_webp[] = {
    0x52, 0x49, 0x46, 0x46, 0xb4, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50,
    0x56, 0x50, 0x38, 0x58, 0x0a, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00,
@@ -40,6 +86,55 @@ static void independent(unsigned char *blob)
       if (!memcmp(blob + p, "ANMF", 4)) blob[p + 8 + 15] |= 2;
       p += 8 + n + (n & 1);
    }
+}
+
+static void eager_canvases(int separate, int dispose, int broken)
+{
+   unsigned char blob[sizeof(anim_webp)];
+   uint32_t reference[3][16];
+   rwebp_anim_stream_t *stream;
+   rwebp_anim_t *eager;
+   const uint32_t *pixels;
+   size_t pos;
+   int i, duration;
+   canvas_trace = 1;
+   memcpy(blob, anim_webp, sizeof(blob));
+   if (separate) independent(blob);
+   if (dispose)
+      for (pos = 12; pos + 8 <= sizeof(blob);)
+      {
+         size_t n = blob[pos+4] | ((size_t)blob[pos+5] << 8)
+               | ((size_t)blob[pos+6] << 16) | ((size_t)blob[pos+7] << 24);
+         if (!memcmp(blob + pos, "ANMF", 4)) blob[pos + 8 + 15] |= 1;
+         pos += 8 + n + (n & 1);
+      }
+   stream = rwebp_anim_stream_open(blob, sizeof(blob)); CHECK(stream);
+   for (i = 0; i < 3; i++)
+   {
+      pixels = rwebp_anim_stream_next(stream, &duration);
+      CHECK(pixels && duration == 50);
+      memcpy(reference[i], pixels, sizeof(reference[i]));
+   }
+   CHECK(!rwebp_anim_stream_next(stream, &duration));
+   rwebp_anim_stream_close(stream);
+   CHECK(canvas_live == 0);
+   if (broken)
+      blob[sizeof(blob) - 16] = 0; /* Last VP8L signature: keep two frames. */
+   canvas_copies = 0;
+   eager = rwebp_anim_decode(blob, sizeof(blob));
+   CHECK(eager && eager->num_frames == (broken ? 2 : 3) && eager->canvas_w == 4
+         && eager->canvas_h == 4);
+   CHECK(canvas_copies == (unsigned)(separate || dispose ? 0 : 2));
+   /* All retained frames must survive later decoding and stream close. */
+   for (i = 0; i < eager->num_frames; i++)
+   {
+      CHECK(eager->frames[i].duration == 50);
+      CHECK(!memcmp(eager->frames[i].pixels, reference[i], sizeof(reference[i])));
+      if (i) CHECK(eager->frames[i].pixels != eager->frames[i - 1].pixels);
+   }
+   rwebp_anim_free(eager);
+   CHECK(canvas_live == 0);
+   canvas_trace = 0;
 }
 
 static void decoder_lease(void)
@@ -146,6 +241,8 @@ static void worker_lease(int borrow, int separate)
 #endif
 int main(void)
 {
+   eager_canvases(0, 0, 0); eager_canvases(1, 0, 0);
+   eager_canvases(0, 1, 0); eager_canvases(1, 0, 1);
    decoder_lease();
 #ifdef HAVE_THREADS
    worker_lease(1, 1); worker_lease(0, 1); worker_lease(1, 0);

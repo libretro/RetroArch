@@ -70,7 +70,7 @@ WEBP_SOURCES := webp_canvas_test.c \
 
 webp_canvas_test: $(WEBP_SOURCES) $(LIBRETRO_COMM_DIR)/include/formats/rwebp.h \
  $(LIBRETRO_COMM_DIR)/include/formats/video_player.h $(LIBRETRO_COMM_DIR)/include/formats/image.h
-	$(CC) $(CFLAGS) -DHAVE_RWEBP $(WEBP_SOURCES) -o $@ $(LDFLAGS) -lm
+	$(CC) $(CFLAGS) -DHAVE_RWEBP $(filter-out $(LIBRETRO_COMM_DIR)/formats/webp/rwebp.c,$(WEBP_SOURCES)) -o $@ $(LDFLAGS) -lm
 
 webp-check: webp_canvas_test
 	./webp_canvas_test
