@@ -417,6 +417,31 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
             snprintf(slot, sizeof(slot), "%u", (unsigned)MENU_ENUM_LABEL_STATE_SLOT);
             items[0].label = slot;
             menu_st->selection_ptr = 0;
+            {
+               materialui_handle_t *slots = (materialui_handle_t*)calloc(1, sizeof(*slots));
+               CHECK("Slot title fixture allocated", slots);
+               if (slots)
+               {
+                  settings_t *settings = config_get_ptr();
+                  bool enabled = settings->bools.savestate_thumbnail_enable;
+                  settings->bools.savestate_thumbnail_enable = true;
+                  materialui_update_savestate_thumbnail_path(slots, 0);
+                  CHECK("Slot title skips hidden viewer",
+                        slots->savestate_thumbnail_key && !*slots->fullscreen_thumbnail_label);
+                  slots->flags |= MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS;
+                  materialui_update_savestate_thumbnail_path(slots, 0);
+                  CHECK("Slot title refreshes on a cached path",
+                        string_starts_with(materialui_header_title(slots),
+                           msg_hash_to_str(MENU_ENUM_LABEL_VALUE_STATE_SLOT)));
+                  menu_st->selection_ptr = rows->size;
+                  materialui_update_savestate_thumbnail_path(slots, (unsigned)rows->size);
+                  CHECK("Slot title clears on stale selection",
+                        !*materialui_header_title(slots));
+                  menu_st->selection_ptr = 0;
+                  settings->bools.savestate_thumbnail_enable = enabled;
+                  free(slots);
+               }
+            }
             materialui_update_fullscreen_thumbnail_label(mui);
             CHECK("numeric slot retains fullscreen title",
                   string_starts_with(mui->fullscreen_thumbnail_label,

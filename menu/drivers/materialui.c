@@ -2704,6 +2704,11 @@ static void materialui_update_savestate_thumbnail_path(void *data, unsigned i)
    if (!mui)
       return;
 
+   /* Opening the viewer builds its title. While open, refresh it
+    * even when the new row has no thumbnail or shares the same slot. */
+   if (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+      materialui_update_fullscreen_thumbnail_label(mui);
+
    i &= ~MENU_SAVESTATE_THUMBNAIL_FORCE_RELOAD;
 
    if (     !settings->bools.savestate_thumbnail_enable
@@ -2729,8 +2734,6 @@ static void materialui_update_savestate_thumbnail_path(void *data, unsigned i)
          mui->savestate_thumbnail_file_path[0] = '\0';
       gfx_thumbnail_reset(&mui->thumbnails.savestate);
    }
-
-   materialui_update_fullscreen_thumbnail_label(mui);
 }
 
 static void materialui_update_savestate_thumbnail_image(void *data)
@@ -11451,16 +11454,14 @@ static void materialui_navigation_set(void *data, bool scroll)
    else if (string_is_equal(mui->menu_title, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SETTINGS)))
       mui->settings_selection_ptr = selection;
 
-   /* Update possible fullscreen thumbnail label */
-   if (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
-      materialui_update_fullscreen_thumbnail_label(mui);
-
    /* Update savestate thumbnail */
    if (mui->flags & MUI_FLAG_IS_SAVESTATE_LIST)
    {
       materialui_update_savestate_thumbnail_path(mui, (unsigned)selection);
       materialui_update_savestate_thumbnail_image(mui);
    }
+   else if (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+      materialui_update_fullscreen_thumbnail_label(mui);
 
    if (show_sublabels && current_sel_only)
       materialui_compute_entries_box(mui, mui->last_dims,
