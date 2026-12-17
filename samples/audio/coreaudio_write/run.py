@@ -29,7 +29,7 @@ def main():
     parser.add_argument("--build-dir", type=pathlib.Path)
     args = parser.parse_args()
     source = args.source.read_text()
-    names = ("rb_advance", "rb_write_avail", "rb_write", "rb_read", "coreaudio_signal",
+    names = ("coreaudio_latency_frames", "rb_advance", "rb_write_avail", "rb_write", "rb_read", "coreaudio_signal",
              "coreaudio_wait", "coreaudio_audio_write_cb", "coreaudio_run",
              "coreaudio_unit_stalled", "coreaudio_write",
              "coreaudio_wait_writable", "coreaudio_frames_consumed_fallback",

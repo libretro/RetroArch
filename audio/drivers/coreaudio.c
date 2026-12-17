@@ -1008,6 +1008,13 @@ static unsigned coreaudio_get_hardware_sample_rate(AudioUnit dev)
    return 0; /* Failed to determine, caller should use fallback */
 }
 
+static uint64_t coreaudio_latency_frames(unsigned latency_ms, unsigned rate)
+{
+   if (latency_ms < 8)
+      latency_ms = 8;
+   return (uint64_t)latency_ms * rate / 1000;
+}
+
 static void *coreaudio_init(const char *device,
       unsigned rate, unsigned latency,
       unsigned *new_rate)
@@ -1171,10 +1178,7 @@ static void *coreaudio_init(const char *device,
          kAudioUnitScope_Input, 0, &cb, sizeof(cb)) != noErr)
       goto error;
 
-   /* Enforce minimum latency to prevent buffer issues */
-   if (latency < 8)
-      latency = 8;
-   buffer_frames = (uint64_t)latency * (*new_rate) / 1000;
+   buffer_frames = coreaudio_latency_frames(latency, *new_rate);
 
 #if !TARGET_OS_IPHONE
    /* The HAL's IO buffer: how much the render callback is asked for at

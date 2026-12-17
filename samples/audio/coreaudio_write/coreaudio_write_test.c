@@ -116,12 +116,12 @@ static void init(coreaudio_t *dev, unsigned ms, unsigned channels)
    stop_on_wait = 0;
    simulated_usec = 0; waits = 0; starts = 0; running_queries = 0; played = 0;
    stopped = frozen = start_fails = pause_on_wait = false;
-   dev->usable = ms * 48 * channels;
+   dev->usable = (size_t)coreaudio_latency_frames(ms, 48000) * channels;
    dev->buffer = (float*)malloc(dev->usable * sizeof(float));
    if (!dev->buffer) exit(2);
    memset(dev->buffer, 0x5a, dev->usable * sizeof(float));
    dev->channels = channels;
-   dev->period_pull = ms * 48 / 4;
+   dev->period_pull = dev->usable / channels / 4;
    dev->max_pull_frames = dev->period_pull;
    dev->want_running = true;
    dev->dev = dev->sema = dev;
@@ -458,6 +458,11 @@ int main(int argc, char **argv)
       printf("%u checks, %u failures (null output)\n", cases, failures);
       return failures ? 1 : 0;
    }
+   CHECK(coreaudio_latency_frames(0, 48000) == 384, "zero latency uses the eight ms floor");
+   CHECK(coreaudio_latency_frames(7, 44100) == 352, "subminimum latency floors before rounding");
+   CHECK(coreaudio_latency_frames(8, 48000) == 384, "exact minimum latency");
+   CHECK(coreaudio_latency_frames(9, 44100) == 396, "above-minimum latency retains complete frames");
+   CHECK(coreaudio_latency_frames(60000, 192000) == 11520000, "wide latency-rate product");
    for (j = 1; j <= 8; j++)
       if (j == 1 || !(j % 2))
          lend_at_wrap(j);
