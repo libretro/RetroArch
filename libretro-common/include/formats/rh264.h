@@ -43,8 +43,8 @@
  * rather than decoded wrongly: SP/SI switching slices; FMO/ASO and
  * redundant pictures; field-coded B and CABAC pictures and field-coded
  * macroblock pairs outside CAVLC I pictures
- * (mixing field and frame pairs requires a single all-PCM slice with
- * deblocking disabled). Frame-coded
+ * (mixed pictures require disabled deblocking, and any slice mixing
+ * field and frame pairs must use PCM throughout). Frame-coded
  * MBAFF pairs decode, as do CAVLC I/P field pictures.
  *
  * The CAVLC VLC tables are extracted verbatim from the encoder tables in

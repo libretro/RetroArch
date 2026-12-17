@@ -432,9 +432,9 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
    size_t n;
    int c, i, mb, rc, depth = ybits > cbits ? ybits : cbits;
    int cw = format == 3 ? 16 : 8, ch = format == 1 ? 8 : 16;
-   int mbaff = mbaff_mode != 0, field_pair = mbaff_mode >= 2;
-   int predict_pair = mbaff_mode >= 3, filter_pair = mbaff_mode >= 4;
-   int two_slices = mbaff_mode >= 5;
+   int mbaff = mbaff_mode != 0, field_pair = mbaff_mode >= 2 && mbaff_mode != 8;
+   int predict_pair = mbaff_mode >= 3, filter_pair = mbaff_mode >= 4 && mbaff_mode <= 6;
+   int two_slices = mbaff_mode >= 5, mixed_pairs = mbaff_mode >= 7;
    int ok = 1;
 
    bw_fixed(&w, 244, 8); bw_fixed(&w, 0, 8); bw_fixed(&w, 10, 8);
@@ -488,10 +488,10 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
          n += finish_pcm_nal(&w, au + n, 0x65);
          bw_ue(&w, 1); bw_ue(&w, 2); bw_ue(&w, 0); /* second pair, I slice */
          bw_fixed(&w, 0, 5); bw_ue(&w, 0); bw_fixed(&w, 0, 2);
-         bw_se(&w, 0); bw_ue(&w, mbaff_mode == 5 ? 0 : 2);
-         bw_se(&w, 5); bw_se(&w, 5);
+         bw_se(&w, 0); bw_ue(&w, mixed_pairs ? 1 : (mbaff_mode == 5 ? 0 : 2));
+         if (filter_pair) { bw_se(&w, 5); bw_se(&w, 5); }
       }
-      bw_bit(&w, 1); /* second pair also uses alternate lines */
+      bw_bit(&w, !mixed_pairs || !field_pair); /* second pair's coding mode */
       for (mb = 0; mb < 2; mb++)
       {
          if (two_slices)
@@ -556,12 +556,17 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
          int mb_width = c ? cw : 16;
          int col = i % width < mb_width ? i % width : mb_width - 1;
          int sample = (17 * (local_row * mb_width + col) + c + parity * 31) & ((1 << bits) - 1);
+         if (mixed_pairs)
+         {
+            sample = 1 << (bits - 1); /* DC prediction in the new slice */
+            if (i % width < mb_width) sample += parity - 2 - c;
+         }
          if (mb_type == 3) sample = 1 << (bits - 1);
          if (p[(i / width) * stride + i % width] != sample << (depth - bits))
             ok = 0;
       }
    }
-   if (ok && mb_type == 25 && !filter_pair)
+   if (ok && mb_type == 25 && !filter_pair && !mixed_pairs)
    {
       int c = ybits < cbits ? 0 : 1, st, bits;
       const uint16_t *native = (const uint16_t *)rh264_video_native_plane(v,
@@ -580,7 +585,7 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
       char label[112];
       snprintf(label, sizeof(label), "mixed-depth %dY/%dC %s %s%s",
             ybits, cbits, format == 3 ? "4:4:4" : format == 2 ? "4:2:2" : "4:2:0",
-            mb_type == 3 ? "Intra16 DC prediction" : "PCM with retained planes", two_slices ? (mbaff_mode == 5 ? " (across slices)" : " (within slices)") : filter_pair ? " (field deblocking)" : predict_pair ? " (horizontal field prediction)" : field_pair ? " (field pair)" : mbaff ? " (frame pair)" : "");
+            mb_type == 3 ? "Intra16 DC prediction" : "PCM with retained planes", mixed_pairs ? (field_pair ? " (field to frame)" : " (frame to field)") : two_slices ? (mbaff_mode == 5 ? " (across slices)" : " (within slices)") : filter_pair ? " (field deblocking)" : predict_pair ? " (horizontal field prediction)" : field_pair ? " (field pair)" : mbaff ? " (frame pair)" : "");
       check(label, ok);
    }
    if (v) rh264_video_close(v);
@@ -846,6 +851,8 @@ int main(void)
             mixed_depth_case(8, 10, format, 25, 4);
             mixed_depth_case(8, 10, format, 25, 5);
             mixed_depth_case(8, 10, format, 25, 6);
+            mixed_depth_case(8, 10, format, 25, 7);
+            mixed_depth_case(8, 10, format, 25, 8);
          }
       }
    }
