@@ -1624,7 +1624,17 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
          idx->scratch = idx->parse;
       else
          free(idx->parse);
-      free(idx->names);
+      /* At full capacity the half-loaded filename table can be an
+       * exact fit for the loose order. Sorting overwrites every slot. */
+      if (idx->count > 1 && idx->count == idx->cap
+            && idx->names_cap * sizeof(*idx->names)
+               == idx->count * sizeof(*idx->by_loose))
+      {
+         idx->by_loose = (const struct gtm_rec**)(void*)idx->names;
+         idx->owns_loose = true;
+      }
+      else
+         free(idx->names);
       idx->parse     = NULL;
       idx->names     = NULL;
       idx->names_cap = 0;
@@ -1645,7 +1655,7 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
          else if (idx->count <= (idx->cap - idx->count) * sizeof(*idx->recs)
                   / sizeof(*idx->by_loose))
             idx->by_loose = (const struct gtm_rec**)(idx->recs + idx->count);
-         else
+         else if (!idx->owns_loose)
          {
             idx->by_loose = (const struct gtm_rec**)malloc(
                   idx->count * sizeof(*idx->by_loose));

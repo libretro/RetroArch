@@ -3811,6 +3811,7 @@ static void lane_lazy_index(void)
 {
    gfx_thumbnail_match_index_t *idx;
    void *parser;
+   void *name_table;
    unsigned i;
    const unsigned limit = sizeof(struct gtm_parse) / sizeof(struct gtm_rec);
    oom_hits = 0;
@@ -3865,9 +3866,20 @@ static void lane_lazy_index(void)
    }
    oom_hits = 0;
    oom_size = i * sizeof(const struct gtm_rec*);
-   CHECK(idx && !gfx_thumbnail_match_index_finalize_step(idx)
-         && oom_hits == 1 && idx->finalized && !idx->count && !idx->scratch,
-         "failed loose order allocation for full record storage");
+   name_table = idx ? idx->names : NULL;
+   if (sizeof(const struct gtm_rec*) == 2 * sizeof(uint32_t))
+   {
+      gfx_thumbnail_match_index_finalize(idx);
+      CHECK(idx && !oom_hits && idx->finalized && idx->count == i
+            && !idx->names && idx->owns_loose && name_table
+            && (void*)idx->by_loose == name_table
+            && !strcmp(idx->by_loose[0]->name, "Full0.png"),
+            "full record storage reuses the filename table for loose order");
+   }
+   else
+      CHECK(idx && !gfx_thumbnail_match_index_finalize_step(idx)
+            && oom_hits == 1 && idx->finalized && !idx->count && !idx->scratch,
+            "failed loose order allocation for full record storage");
    oom_size = 0;
    gfx_thumbnail_match_index_free(idx);
 }
