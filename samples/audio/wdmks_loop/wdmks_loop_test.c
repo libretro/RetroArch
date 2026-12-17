@@ -1691,6 +1691,27 @@ static void run_ac3_packets(void)
       w.nonblock = true;
    }
 
+   /* Start each encoder with the same history so the entire burst can
+    * be compared with the aligned first write above. */
+   for (i = 1; i < sizeof(float); i++)
+   {
+      float backing[1536 * 2 + 1];
+      unsigned char *unaligned = (unsigned char*)backing + i;
+      rac3_encoder_free(w.ac3);
+      w.ac3 = rac3_encoder_new(48000, 3, 448);
+      check(w.ac3 != NULL, "fresh encoder for unaligned input comparison");
+      if (!w.ac3)
+         return;
+      w.next = 0;
+      memcpy(unaligned, pcm, sizeof(pcm));
+      memset(gather, 0x55, sizeof(gather));
+      memset(packets[0], 0x55, sizeof(packets[0]));
+      check(wdmks_write(&w, unaligned, sizeof(pcm)) == sizeof(pcm)
+            && !memcmp(gather, pcm, sizeof(pcm))
+            && !memcmp(packets[0], expected, sizeof(expected)),
+            "unaligned complete input is gathered and produces the aligned burst");
+   }
+
    rac3_encoder_free(w.ac3);
    w.ac3 = rac3_encoder_new(48000, 3, 448);
    check(w.ac3 != NULL, "fresh encoder for staged burst comparison");
