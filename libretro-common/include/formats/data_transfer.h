@@ -172,10 +172,15 @@ typedef int64_t (*data_transfer_read_at_t)(void *ud, uint64_t offset,
 data_transfer_t *data_transfer_open_window_reader(size_t length, size_t keep,
       data_transfer_read_at_t read_at, void *ud);
 
-/* What frees a reader's ud when the transfer is freed */
+/* Release the reader or producer user data when the transfer is freed. */
 typedef void (*data_transfer_release_t)(void *ud);
 void data_transfer_set_release(data_transfer_t *dt,
       data_transfer_release_t release);
+
+/* A complete read-only view. On success the transfer takes the owner
+ * and calls release(owner) once at teardown. The bytes cannot detach. */
+data_transfer_t *data_transfer_from_view(const uint8_t *data, size_t len,
+      void *owner, data_transfer_release_t release);
 
 const uint8_t *data_transfer_window_base(data_transfer_t *dt, size_t *len);
 /* True when the transfer is genuinely windowed - address space was

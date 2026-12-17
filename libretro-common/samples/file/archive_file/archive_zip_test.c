@@ -588,6 +588,14 @@ static void test_appledouble_exact_member_selection(void)
    }
    else
    {
+      const uint8_t *view = file_archive_entry_source_view(src);
+      if (view && memcmp(view, rom_payload, (size_t)source_size))
+      {
+         printf("[FAIL] mapped ZIP view differs from stored member\n");
+         failures++;
+      }
+      if (view)
+         printf("[SUCCESS] borrowed mapped ZIP member\n");
       source_read = file_archive_entry_source_read(src,
             source_bytes, sizeof(source_bytes));
       if (source_read != (int64_t)strlen(rom_payload)

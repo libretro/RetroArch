@@ -208,9 +208,21 @@ static data_transfer_t *task_image_archive_open(const char *path)
       return transfer;
    }
    if (size > 0 && (uint64_t)size <= (size_t)-1)
-      transfer = data_transfer_open_source((size_t)size, task_image_archive_read, source);
-   if (transfer) data_transfer_set_release(transfer, task_image_archive_close);
-   else file_archive_entry_source_close(source);
+   {
+      const uint8_t *view = file_archive_entry_source_view(source);
+      if (view)
+         transfer = data_transfer_from_view(view, (size_t)size, source,
+               task_image_archive_close);
+      else
+      {
+         transfer = data_transfer_open_source((size_t)size,
+               task_image_archive_read, source);
+         if (transfer)
+            data_transfer_set_release(transfer, task_image_archive_close);
+      }
+   }
+   if (!transfer)
+      file_archive_entry_source_close(source);
    return transfer;
 }
 #endif

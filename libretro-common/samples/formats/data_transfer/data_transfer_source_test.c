@@ -91,12 +91,48 @@ static int64_t prod(void *ud, uint8_t *dst, size_t n)
    return (int64_t)give;
 }
 
+static void *released;
+static unsigned releases;
+
+static void record_release(void *ud)
+{
+   released = ud;
+   releases++;
+}
+
+static int check_ownership(void)
+{
+   static const uint8_t bytes[] = { 1, 2, 3 };
+   struct prod owner = {0};
+   size_t len = 0;
+   data_transfer_t *dt = data_transfer_from_view(bytes, sizeof(bytes),
+         &owner, record_release);
+   if (!dt || !data_transfer_complete(dt)
+         || data_transfer_iterate(dt, 1) != sizeof(bytes)
+         || data_transfer_ptr(dt, &len) != bytes || len != sizeof(bytes)
+         || data_transfer_source_detach(dt, NULL) || releases)
+      return 1;
+   data_transfer_free(dt);
+   if (released != &owner || releases != 1)
+      return 1;
+   released = NULL;
+   dt = data_transfer_open_source(64, prod, &owner);
+   if (!dt)
+      return 1;
+   data_transfer_set_release(dt, record_release);
+   data_transfer_free(dt);
+   return released != &owner || releases != 2;
+}
+
 static int one(size_t len, int mode, const char *label, int expect_ok)
 {
    struct prod p; data_transfer_t *dt; uint8_t *out; size_t got = 0;
    int bad = 0;
    p.len = len; p.pos = 0; p.mode = mode; p.calls = 0;
    if (!(dt = data_transfer_open_source(len, prod, &p))) return 0;
+   releases = 0;
+   released = NULL;
+   data_transfer_set_release(dt, record_release);
    while (!data_transfer_complete(dt) && !data_transfer_failed(dt))
       data_transfer_iterate(dt, 4096);
    if (data_transfer_avail(dt) > len)
@@ -111,6 +147,8 @@ static int one(size_t len, int mode, const char *label, int expect_ok)
    if (!expect_ok && out)
    { printf("[FAIL] %-28s handed out a buffer after failure\n", label); bad = 1; }
    if (out) free(out); else data_transfer_free(dt);
+   if (releases != 1 || released != &p)
+      bad = 1;
    if (!bad) printf("[ok]   %-28s %s\n", label,
                     expect_ok ? "full buffer detached" : "refused, nothing handed out");
    return bad;
@@ -120,6 +158,7 @@ int main(void)
 {
    int bad = 0, i;
    size_t sizes[] = {1, 4095, 4096, 4097, 65536, 1u<<20};
+   bad |= check_ownership();
    for (i = 0; i < 6; i++)
    {
       char lbl[64];

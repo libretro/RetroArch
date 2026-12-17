@@ -382,6 +382,9 @@ typedef struct file_archive_entry_source file_archive_entry_source_t;
 
 file_archive_entry_source_t *file_archive_entry_source_open(
       const char *path, int64_t *usize);
+/* Borrow a mapped stored member until source close, without advancing
+ * the cursor. NULL when the entry needs to be read or decompressed. */
+const uint8_t *file_archive_entry_source_view(file_archive_entry_source_t *s);
 int64_t file_archive_entry_source_read(file_archive_entry_source_t *s,
       uint8_t *dst, int64_t n);
 void file_archive_entry_source_close(file_archive_entry_source_t *s);

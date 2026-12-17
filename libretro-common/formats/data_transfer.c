@@ -330,7 +330,7 @@ struct data_transfer
    size_t  wlo, whi; /* the moving window [wlo, whi)                 */
    size_t  wtell;    /* last consumer position seen by feed()        */
    data_transfer_source_read_t src_cb; /* producer-backed transfer   */
-   void   *src_ud;
+   const uint8_t *borrowed; /* complete read-only view, owned by read_ud */
    size_t  pin_lo, pin_hi; /* one borrowed coded packet, page aligned */
    size_t  wfreed;   /* page-aligned decommit frontier: everything in
                         [keep-page-ceil, wfreed) is released.  Kept
@@ -511,7 +511,7 @@ data_transfer_t *data_transfer_open_source(size_t len,
       return NULL;
    dt->len       = len;
    dt->src_cb    = read_cb;
-   dt->src_ud    = ud;
+   dt->read_ud   = ud;
    dt->committed = len;   /* the exact buffer exists in full: the
                            * fill's commit step must be a no-op */
    /* exact plain buffer: no reservation, adoptable via free() */
@@ -530,6 +530,21 @@ data_transfer_t *data_transfer_from_owned_buffer(uint8_t *data, size_t len)
       return NULL;
    dt->map = data;
    dt->len = dt->committed = dt->avail = len;
+   dt->done = 1;
+   return dt;
+}
+
+data_transfer_t *data_transfer_from_view(const uint8_t *data, size_t len,
+      void *owner, data_transfer_release_t release)
+{
+   data_transfer_t *dt;
+   if (!data || !len || !release
+         || !(dt = (data_transfer_t*)calloc(1, sizeof(*dt))))
+      return NULL;
+   dt->borrowed = data;
+   dt->read_ud  = owner;
+   dt->release  = release;
+   dt->len = dt->avail = len;
    dt->done = 1;
    return dt;
 }
@@ -1184,7 +1199,7 @@ static size_t data_transfer_prefix_iterate(data_transfer_t *dt,
       {
          /* producer: n is a pacing hint; production up to the room
           * remaining is legitimate (chunk-granular decoders) */
-         int64_t r = dt->src_cb(dt->src_ud, dt->map + dt->avail,
+         int64_t r = dt->src_cb(dt->read_ud, dt->map + dt->avail,
                chunk);
          if (r < 0)
          {
@@ -1396,7 +1411,7 @@ const uint8_t *data_transfer_ptr(data_transfer_t *dt, size_t *len)
    }
    if (len)
       *len = dt->len;
-   return dt->map;
+   return dt->borrowed ? dt->borrowed : dt->map;
 }
 
 size_t data_transfer_avail(data_transfer_t *dt)

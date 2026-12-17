@@ -1945,6 +1945,19 @@ error:
    return NULL;
 }
 
+const uint8_t *file_archive_entry_source_view(file_archive_entry_source_t *s)
+{
+#ifdef VFS_HAVE_FILE_MAPPING
+   /* Capture checked the complete stored payload against archive_size. */
+   if (s && s->state.archive_mmap_data && s->cmode == ZIP_MODE_STORED
+         && s->usize && s->usize == s->csize)
+      return s->state.archive_mmap_data + (size_t)s->fdoffset;
+#else
+   (void)s;
+#endif
+   return NULL;
+}
+
 int64_t file_archive_entry_source_read(file_archive_entry_source_t *s,
       uint8_t *dst, int64_t n)
 {
