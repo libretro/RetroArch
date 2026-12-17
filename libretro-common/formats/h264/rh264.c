@@ -54,7 +54,7 @@
  * lookup tables at open.
  *
  * What it implements: I, P and B slices with both CAVLC and CABAC
- * entropy coding; 4:2:0, 4:2:2 and 4:4:4 reconstruction (the chroma
+ * entropy coding; monochrome, 4:2:0, 4:2:2 and 4:4:4 reconstruction (the chroma
  * planes of 4:4:4 decoded as luma, ChromaArrayType 3) at 8 to 14 bits
  * per sample (High 10 / High 4:2:2 / High 4:4:4 Predictive; above 8
  * bits the planes hold uint16_t samples and the sample kernels are the
@@ -69,7 +69,7 @@
  * with display-order output; Annex-B and length-prefixed AVCC input.
  * Frame-coded MBAFF pairs decode, as do CAVLC I/P field pictures.
  *
- * What it does not implement: monochrome, separate-colour-plane
+ * What it does not implement: separate-colour-plane
  * 4:4:4, and luma and chroma at different depths; SP/SI switching
  * slices; FMO/ASO
  * and redundant pictures; field-coded B and CABAC pictures and
@@ -331,15 +331,16 @@ static int rh264_parse_sps(const uint8_t *rbsp,size_t size,rh264_sps *s){
       /* 4:4:4 with the three colour planes coded together (Cb and Cr
        * as luma-like planes, 7.4.2.1.1 ChromaArrayType 3); the
        * separate-plane form decodes three monochrome pictures and is
-       * not carried. Reconstruction requires both chroma planes. */
+       * not carried. Monochrome omits all chroma syntax. */
       if(s->chroma_format_idc==3){ if(rh264_u1(&b)) return 0; }
-      if(s->chroma_format_idc<1||s->chroma_format_idc>3) return 0;
+      if((unsigned)s->chroma_format_idc>3) return 0;
       s->bit_depth_luma   = (int)rh264_ue(&b) + 8;
       s->bit_depth_chroma = (int)rh264_ue(&b) + 8;
       /* 8..14 bits (7.4.2.1.1), luma and chroma at the same depth: the
        * planes share one sample width and one QpBdOffset domain */
       if(s->bit_depth_luma<8||s->bit_depth_luma>14) return 0;
-      if(s->bit_depth_chroma!=s->bit_depth_luma) return 0;
+      if(s->bit_depth_chroma<8||s->bit_depth_chroma>14) return 0;
+      if(s->chroma_format_idc && s->bit_depth_chroma!=s->bit_depth_luma) return 0;
       /* lossless: a macroblock at QP'Y == 0 carries its residual as
        * samples, no transform (8.5.15) */
       s->tb=rh264_u1(&b);
@@ -412,16 +413,15 @@ static int rh264_parse_sps(const uint8_t *rbsp,size_t size,rh264_sps *s){
       * is two across for both 4:2:0 and 4:2:2, but two DOWN only for
       * 4:2:0 - 4:2:2 keeps the luma height, so its vertical step is
       * one.  A field-capable sequence doubles the vertical step again. */
-     { int sw=2, sh=(s->chroma_format_idc==1?2:1)*(2-s->frame_mbs_only_flag);
+     { int sw=(s->chroma_format_idc==1 || s->chroma_format_idc==2)?2:1;
+       int sh=(s->chroma_format_idc==1?2:1)*(2-s->frame_mbs_only_flag);
        int cw=s->pic_width_in_mbs*16, ch=mbh*16;
        int fw=cw-sw*(int)(cl+cr), fh=ch-sh*(int)(ct+cb);
        if(fw<16||fh<16||fw>cw||fh>ch) return 0;
        s->frame_width=fw; s->frame_height=fh;
        /* left/top offsets of the visible window in luma samples; the
         * offsets stay within the checks above so they cannot escape the
-        * coded picture.  crop_x is always even (sw is 2) and crop_y is
-        * even whenever chroma subsamples vertically (sh is then even),
-        * so the chroma window origin below is exact. */
+        * coded picture. */
        s->crop_x=sw*(int)cl; s->crop_y=sh*(int)ct;
        s->crop_l=(int)cl; s->crop_r=(int)cr;
        s->crop_t=(int)ct; s->crop_b=(int)cb; } }
@@ -715,7 +715,7 @@ static int rh264_parse_slice_header_adv(rh264_bits *b,int nal_unit_type,int nal_
       ||(pps->weighted_bipred_idc==1&&sh->slice_type==RH264_SLICE_B)){
       int i,j;
       sh->luma_log2_denom=rh264_ue(b);
-      sh->chroma_log2_denom=rh264_ue(b);
+      sh->chroma_log2_denom=sps->chroma_format_idc ? rh264_ue(b) : 0;
       /* 7.4.3.2 bounds both denominators to 0..7; a corrupt stream can
        * signal anything, and the unit-weight defaults below shift by
        * the value read.  Compare as unsigned: rh264_ue saturates to
@@ -735,7 +735,7 @@ static int rh264_parse_slice_header_adv(rh264_bits *b,int nal_unit_type,int nal_
       for(i=0;i<sh->num_ref_idx_l0&&i<32;i++){
          if(rh264_u1(b)){ sh->wp_lw[i]=(int16_t)rh264_se(b);
                           sh->wp_lo[i]=(int16_t)rh264_se(b); }
-         if(rh264_u1(b)) for(j=0;j<2;j++){
+         if(sps->chroma_format_idc && rh264_u1(b)) for(j=0;j<2;j++){
             sh->wp_cw[i][j]=(int16_t)rh264_se(b);
             sh->wp_co[i][j]=(int16_t)rh264_se(b); }
       }
@@ -743,7 +743,7 @@ static int rh264_parse_slice_header_adv(rh264_bits *b,int nal_unit_type,int nal_
          for(i=0;i<sh->num_ref_idx_l1&&i<32;i++){
             if(rh264_u1(b)){ sh->wp1_lw[i]=(int16_t)rh264_se(b);
                              sh->wp1_lo[i]=(int16_t)rh264_se(b); }
-            if(rh264_u1(b)) for(j=0;j<2;j++){
+            if(sps->chroma_format_idc && rh264_u1(b)) for(j=0;j<2;j++){
                sh->wp1_cw[i][j]=(int16_t)rh264_se(b);
                sh->wp1_co[i][j]=(int16_t)rh264_se(b); }
          }
@@ -1490,7 +1490,8 @@ typedef struct {
     * luma motion compensation, luma-style deblocking.  Nothing
     * chroma-specific (chroma DC, intra_chroma_pred_mode, the 4:2:x
     * chroma blocks) exists in such a stream. */
-   int c444;
+   unsigned c444 : 1;
+   unsigned mono : 1;
    /* sample depth: bd bits per sample (8..14); bsh is log2 of the
     * bytes per sample (0 for 8 bits, 1 above), the shift every plane
     * offset takes to become a byte offset */
@@ -1620,7 +1621,9 @@ static void rh264_intra16x16(const rh264_frame *f, uint8_t *dst, int stride,
    else        rh264_intra16x16_8(dst, stride, mode, have_up, have_left, 8); }
 static void rh264_intra_chroma_h(const rh264_frame *f, uint8_t *dst, int stride,
       int mode, int have_up, int have_left, int ch)
-{  if (f->bsh) rh264_intra_chroma_h_16((uint16_t*)dst, stride, mode, have_up, have_left, ch, f->bd);
+{
+   if (f->mono) return;
+   if (f->bsh) rh264_intra_chroma_h_16((uint16_t*)dst, stride, mode, have_up, have_left, ch, f->bd);
    else        rh264_intra_chroma_h_8(dst, stride, mode, have_up, have_left, ch, 8); }
 static void rh264_intra4x4(const rh264_frame *f, uint8_t *dst, int stride,
       int mode, int have_up, int have_left, int have_ur, int have_ul)
@@ -2286,22 +2289,31 @@ static void rh264_tb_deblock_save(const rh264_frame *f, int mbx, int mby,
    {
       s->cur = 1;
       rh264_tb_copy(f, s->y, 16, f->Y + RH264_OFF(f, (size_t)mby*16*f->ystride + mbx*16), f->ystride, 16, 16);
-      rh264_tb_copy(f, s->u, cw, f->U + RH264_OFF(f, (size_t)mby*ch*f->cstride + mbx*cw), f->cstride, cw, ch);
-      rh264_tb_copy(f, s->v, cw, f->V + RH264_OFF(f, (size_t)mby*ch*f->cstride + mbx*cw), f->cstride, cw, ch);
+      if (!f->mono)
+      {
+         rh264_tb_copy(f, s->u, cw, f->U + RH264_OFF(f, (size_t)mby*ch*f->cstride + mbx*cw), f->cstride, cw, ch);
+         rh264_tb_copy(f, s->v, cw, f->V + RH264_OFF(f, (size_t)mby*ch*f->cstride + mbx*cw), f->cstride, cw, ch);
+      }
    }
    if (mbx > 0 && rh264_tb_mb(f, mbx-1, mby))
    {
       s->left = 1;
       rh264_tb_copy(f, s->ly, 3, f->Y + RH264_OFF(f, (size_t)mby*16*f->ystride + mbx*16 - 3), f->ystride, 3, 16);
-      rh264_tb_copy(f, s->lu, 3, f->U + RH264_OFF(f, (size_t)mby*ch*f->cstride + mbx*cw - 3), f->cstride, 3, ch);
-      rh264_tb_copy(f, s->lv, 3, f->V + RH264_OFF(f, (size_t)mby*ch*f->cstride + mbx*cw - 3), f->cstride, 3, ch);
+      if (!f->mono)
+      {
+         rh264_tb_copy(f, s->lu, 3, f->U + RH264_OFF(f, (size_t)mby*ch*f->cstride + mbx*cw - 3), f->cstride, 3, ch);
+         rh264_tb_copy(f, s->lv, 3, f->V + RH264_OFF(f, (size_t)mby*ch*f->cstride + mbx*cw - 3), f->cstride, 3, ch);
+      }
    }
    if (mby > 0 && rh264_tb_mb(f, mbx, mby-1))
    {
       s->top = 1;
       rh264_tb_copy(f, s->ty, 16, f->Y + RH264_OFF(f, ((size_t)mby*16 - 3)*f->ystride + mbx*16), f->ystride, 16, 3);
-      rh264_tb_copy(f, s->tu, cw, f->U + RH264_OFF(f, ((size_t)mby*ch - 3)*f->cstride + mbx*cw), f->cstride, cw, 3);
-      rh264_tb_copy(f, s->tv, cw, f->V + RH264_OFF(f, ((size_t)mby*ch - 3)*f->cstride + mbx*cw), f->cstride, cw, 3);
+      if (!f->mono)
+      {
+         rh264_tb_copy(f, s->tu, cw, f->U + RH264_OFF(f, ((size_t)mby*ch - 3)*f->cstride + mbx*cw), f->cstride, cw, 3);
+         rh264_tb_copy(f, s->tv, cw, f->V + RH264_OFF(f, ((size_t)mby*ch - 3)*f->cstride + mbx*cw), f->cstride, cw, 3);
+      }
    }
 }
 
@@ -2312,20 +2324,29 @@ static void rh264_tb_deblock_restore(rh264_frame *f, int mbx, int mby,
    if (s->cur)
    {
       rh264_tb_copy(f, f->Y + RH264_OFF(f, (size_t)mby*16*f->ystride + mbx*16), f->ystride, s->y, 16, 16, 16);
-      rh264_tb_copy(f, f->U + RH264_OFF(f, (size_t)mby*ch*f->cstride + mbx*cw), f->cstride, s->u, cw, cw, ch);
-      rh264_tb_copy(f, f->V + RH264_OFF(f, (size_t)mby*ch*f->cstride + mbx*cw), f->cstride, s->v, cw, cw, ch);
+      if (!f->mono)
+      {
+         rh264_tb_copy(f, f->U + RH264_OFF(f, (size_t)mby*ch*f->cstride + mbx*cw), f->cstride, s->u, cw, cw, ch);
+         rh264_tb_copy(f, f->V + RH264_OFF(f, (size_t)mby*ch*f->cstride + mbx*cw), f->cstride, s->v, cw, cw, ch);
+      }
    }
    if (s->left)
    {
       rh264_tb_copy(f, f->Y + RH264_OFF(f, (size_t)mby*16*f->ystride + mbx*16 - 3), f->ystride, s->ly, 3, 3, 16);
-      rh264_tb_copy(f, f->U + RH264_OFF(f, (size_t)mby*ch*f->cstride + mbx*cw - 3), f->cstride, s->lu, 3, 3, ch);
-      rh264_tb_copy(f, f->V + RH264_OFF(f, (size_t)mby*ch*f->cstride + mbx*cw - 3), f->cstride, s->lv, 3, 3, ch);
+      if (!f->mono)
+      {
+         rh264_tb_copy(f, f->U + RH264_OFF(f, (size_t)mby*ch*f->cstride + mbx*cw - 3), f->cstride, s->lu, 3, 3, ch);
+         rh264_tb_copy(f, f->V + RH264_OFF(f, (size_t)mby*ch*f->cstride + mbx*cw - 3), f->cstride, s->lv, 3, 3, ch);
+      }
    }
    if (s->top)
    {
       rh264_tb_copy(f, f->Y + RH264_OFF(f, ((size_t)mby*16 - 3)*f->ystride + mbx*16), f->ystride, s->ty, 16, 16, 3);
-      rh264_tb_copy(f, f->U + RH264_OFF(f, ((size_t)mby*ch - 3)*f->cstride + mbx*cw), f->cstride, s->tu, cw, cw, 3);
-      rh264_tb_copy(f, f->V + RH264_OFF(f, ((size_t)mby*ch - 3)*f->cstride + mbx*cw), f->cstride, s->tv, cw, cw, 3);
+      if (!f->mono)
+      {
+         rh264_tb_copy(f, f->U + RH264_OFF(f, ((size_t)mby*ch - 3)*f->cstride + mbx*cw), f->cstride, s->tu, cw, cw, 3);
+         rh264_tb_copy(f, f->V + RH264_OFF(f, ((size_t)mby*ch - 3)*f->cstride + mbx*cw), f->cstride, s->tv, cw, cw, 3);
+      }
    }
 }
 
@@ -2372,6 +2393,7 @@ static void rh264_deblock(rh264_frame *f, const signed char *sidc,
          a=RH264_BDS(f, rh264_alpha[idxA]); be=RH264_BDS(f, rh264_beta[idxB]); t=RH264_BDS(f, rh264_tc0[bS==4?2:bS-1][idxA]);
          rh264_filter_luma_edge_n(f, f->Y + RH264_OFF(f, (mby*16)*f->ystride+x), 1,
                f->ystride, 16, bS, a, be, t);
+         if(f->mono) continue;
          if(f->c444){
             /* luma-sized chroma, filtered as luma (chromaStyleFiltering
              * is off for ChromaArrayType 3, 8.7.2) at the chroma qP */
@@ -2430,6 +2452,7 @@ static void rh264_deblock(rh264_frame *f, const signed char *sidc,
          if(do_luma)
             rh264_filter_luma_edge_n(f, f->Y + RH264_OFF(f, y*f->ystride+mbx*16), f->ystride,
                   1, 16, bS, a, be, t);
+         if(f->mono) continue;
          if(f->c444){
             int cc;
             for(cc=0;cc<2;cc++){
@@ -2534,9 +2557,9 @@ static int rh264_decode_intra_mb_cavlc(rh264_bits *b, rh264_frame *f,
          /* no intra_chroma_pred_mode in 4:4:4: the chroma planes take
           * the luma modes; and the coded_block_pattern has luma bits
           * only (Table 9-4, ChromaArrayType 3 column) */
-         chroma_mode=f->c444?0:rh264_ue(b);
+         chroma_mode=(f->mono || f->c444)?0:rh264_ue(b);
          cbp=rh264_ue(b);
-         if(f->c444){ if((unsigned)cbp>=16)return -3; cbp=rh264_cbp_intra_noc[cbp]; }
+         if(f->mono || f->c444){ if((unsigned)cbp>=16)return -3; cbp=rh264_cbp_intra_noc[cbp]; }
          else { if((unsigned)cbp>=48)return -3; cbp=rh264_cbp_intra[cbp]; }
          cbp_luma=cbp&15; cbp_chroma=cbp>>4;
          if(cbp_luma||cbp_chroma){ int d=rh264_se(b);
@@ -2562,7 +2585,7 @@ static int rh264_decode_intra_mb_cavlc(rh264_bits *b, rh264_frame *f,
                   have_up,have_left,have_ur,have_ul,slice_first)<0) return -1;
             if(rh264_cavlc_intra_plane444(b,f,1,mbx,mby,1,modes,0,cbp_luma,
                   have_up,have_left,have_ur,have_ul,slice_first)<0) return -1;
-         } else {
+         } else if (!f->mono) {
          rh264_intra_chroma_h(f, u,f->cstride,chroma_mode,have_up,have_left,f->cmbh);
          rh264_intra_chroma_h(f, v,f->cstride,chroma_mode,have_up,have_left,f->cmbh);
          if(cbp_chroma) {
@@ -2600,9 +2623,9 @@ static int rh264_decode_intra_mb_cavlc(rh264_bits *b, rh264_frame *f,
             else { int rem=rh264_un(b,3); predm=(rem<mpm)?rem:rem+1; }
             modes[i]=predm; f->i4mode[gy*gw+gx]=(uint8_t)predm;
          }
-         chroma_mode=f->c444?0:rh264_ue(b);
+         chroma_mode=(f->mono || f->c444)?0:rh264_ue(b);
          cbp=rh264_ue(b);
-         if(f->c444){ if((unsigned)cbp>=16)return -3; cbp=rh264_cbp_intra_noc[cbp]; }
+         if(f->mono || f->c444){ if((unsigned)cbp>=16)return -3; cbp=rh264_cbp_intra_noc[cbp]; }
          else { if((unsigned)cbp>=48)return -3; cbp=rh264_cbp_intra[cbp]; }
          cbp_luma=cbp&15; cbp_chroma=cbp>>4;
          if(cbp_luma||cbp_chroma){ int d=rh264_se(b);
@@ -2668,7 +2691,7 @@ static int rh264_decode_intra_mb_cavlc(rh264_bits *b, rh264_frame *f,
                   have_up,have_left,have_ur,have_ul,slice_first)<0) return -1;
             if(rh264_cavlc_intra_plane444(b,f,1,mbx,mby,0,modes,0,cbp_luma,
                   have_up,have_left,have_ur,have_ul,slice_first)<0) return -1;
-         } else {
+         } else if (!f->mono) {
          /* chroma predict */
          rh264_intra_chroma_h(f, u,f->cstride,chroma_mode,have_up,have_left,f->cmbh);
          rh264_intra_chroma_h(f, v,f->cstride,chroma_mode,have_up,have_left,f->cmbh);
@@ -2690,7 +2713,7 @@ static int rh264_decode_intra_mb_cavlc(rh264_bits *b, rh264_frame *f,
          int chroma_mode;
          int tb; int32_t tbres[256];
          rh264_intra16x16(f, y,f->ystride,pred,have_up,have_left);
-         chroma_mode=f->c444?0:rh264_ue(b);
+         chroma_mode=(f->mono || f->c444)?0:rh264_ue(b);
          { int d=rh264_se(b);
            if(rh264_qp_apply_delta(f,d)) return -1; }
          /* luma DC (Hadamard) */
@@ -2746,7 +2769,7 @@ static int rh264_decode_intra_mb_cavlc(rh264_bits *b, rh264_frame *f,
                   have_up,have_left,have_ur,have_ul,slice_first)<0) return -1;
             if(rh264_cavlc_intra_plane444(b,f,1,mbx,mby,2,NULL,pred,cbp_luma,
                   have_up,have_left,have_ur,have_ul,slice_first)<0) return -1;
-         } else {
+         } else if (!f->mono) {
          rh264_intra_chroma_h(f, u,f->cstride,chroma_mode,have_up,have_left,f->cmbh);
          rh264_intra_chroma_h(f, v,f->cstride,chroma_mode,have_up,have_left,f->cmbh);
          if(cbp_chroma){ if(rh264_decode_chroma_residual(b,f,mbx,mby,u,v,
@@ -2760,7 +2783,7 @@ static int rh264_decode_intra_mb_cavlc(rh264_bits *b, rh264_frame *f,
           * read instead, which after an IDR is the freshly cleared grid
           * (zero, coincidentally right) but on any later picture is the
           * previous picture's counts. */
-         if(!cbp_chroma&&!f->c444){ int cx,cy; for (cy = 0; cy < f->cmbh/4; cy++)for(cx=0;cx<2;cx++){
+         if(!cbp_chroma&&!f->c444&&!f->mono){ int cx,cy; for (cy = 0; cy < f->cmbh/4; cy++)for(cx=0;cx<2;cx++){
             f->nzC[0][(mby*(f->cmbh/4)+cy)*cgw+mbx*2+cx]=0;
             f->nzC[1][(mby*(f->cmbh/4)+cy)*cgw+mbx*2+cx]=0; } }
       }
@@ -2772,7 +2795,7 @@ static int rh264_decode_intra_mb_cavlc(rh264_bits *b, rh264_frame *f,
          /* a macroblock carries 256 luma samples and, per chroma
           * component, eight columns by as many rows as the format
           * gives it - eight for 4:2:0, sixteen for 4:2:2 */
-         int r,c2,ch=f->cmbh,cw=f->c444?16:8;
+         int r,c2,ch=f->mono?0:f->cmbh,cw=f->c444?16:8;
          b->bitpos=(b->bitpos+7)&~(size_t)7;
          if((b->size*8-b->bitpos) < (size_t)(256+ch*cw*2)*(size_t)f->bd) return -1;
          /* pcm_sample_luma / chroma are bit_depth bits each (7.3.5) */
@@ -3108,6 +3131,7 @@ static void rh264_inter_pred_block(rh264_frame *f, const rh264_frame *ref,
    rh264_ref_wait_rows(f, ref, oy, bh, mvy);
    rh264_mc_luma(f, dY, f->ystride, ref->Y, ref->ystride, rw, rh,
          ox, oy, bw, bh, mvx, mvy);
+   if (f->mono) return;
    if (f->c444)
    {
       /* 4:4:4: the chroma planes are luma-sized and are predicted
@@ -3301,6 +3325,7 @@ static void rh264_weight_pred(rh264_frame *f, const rh264_slice_hdr *sh,
       for (y = 0; y < bh; y++)
          rh264_wp_row(f, f->Y + RH264_OFF(f, (oy+y)*f->ystride + ox), bw, lw,
                ld >= 1 ? 1 << (ld-1) : 0, ld, lo);
+   if (f->mono) return;
    {
       /* 4:2:2 keeps the luma height; 4:4:4 the luma width too */
       int c422 = (f->cmbh == 16) && !f->c444;
@@ -3544,7 +3569,7 @@ static int rh264_decode_pslice(rh264_bits *b, const rh264_sps *sps,
 
          /* coded_block_pattern */
          cbp = rh264_ue(b);
-         if (f->c444) { if ((unsigned)cbp >= 16) return -3; cbp = rh264_cbp_inter_noc[cbp]; }
+         if (f->mono || f->c444) { if ((unsigned)cbp >= 16) return -3; cbp = rh264_cbp_inter_noc[cbp]; }
          else { if ((unsigned)cbp >= 48) { return -3; } cbp = rh264_cbp_inter[cbp]; }
          cbp_luma = cbp & 15; cbp_chroma = cbp >> 4;
          /* transform_size_8x8_flag sits between the cbp and mb_qp_delta
@@ -3697,6 +3722,7 @@ static void rh264_b_mc_tmp(const rh264_frame *f, uint8_t *ty, uint8_t *tu,
       cmvy += (curfield == 1) ? -2 : 2;
    rh264_mc_luma(f, ty, 16, ref->Y, ref->ystride, rw, rh, ox, oy, bw, bh,
          mvx, mvy);
+   if (f->mono) return;
    if (c444)
    {
       /* luma-sized chroma, luma interpolation, 16-wide scratch */
@@ -3736,6 +3762,7 @@ static void rh264_weight_pred_list(rh264_frame *f, const rh264_slice_hdr *sh,
       for (y = 0; y < bh; y++)
          rh264_wp_row(f, f->Y + RH264_OFF(f, (oy+y)*f->ystride + ox), bw, lw,
                ld >= 1 ? 1 << (ld-1) : 0, ld, lo);
+   if (f->mono) return;
    {
       int c422 = (f->cmbh == 16) && !f->c444;
       int cox = f->c444 ? ox : (ox >> 1);
@@ -3773,7 +3800,7 @@ static void rh264_b_pred_block(rh264_frame *f, const rh264_bctx *bc,
        * scratch arena (rh264_frame.scr_bipred) rather than on the stack */
       uint8_t *t0y = f->scr_bipred,                     *t0u = t0y + RH264_OFF(f, 256), *t0v = t0y + RH264_OFF(f, 512);
       uint8_t *t1y = f->scr_bipred + RH264_OFF(f, 768), *t1u = t1y + RH264_OFF(f, 256), *t1v = t1y + RH264_OFF(f, 512);
-      int c;
+      int c, chroma_planes = f->mono ? 0 : 2;
       int c444 = f->c444;
       int c422 = (f->cmbh == 16) && !c444;
       int cs  = c444 ? 16 : 8;
@@ -3798,7 +3825,7 @@ static void rh264_b_pred_block(rh264_frame *f, const rh264_bctx *bc,
          else
             rh264_bi_block(f, f->Y + RH264_OFF(f, oy*f->ystride + ox), f->ystride,
                   t0y, 16, t1y, 16, bw, bh, w0, w1, 1 << ld, ld + 1, o);
-         for (c = 0; c < 2; c++)
+         for (c = 0; c < chroma_planes; c++)
          {
             const uint8_t *s0 = c ? t0v : t0u, *s1 = c ? t1v : t1u;
             uint8_t *pl = c ? f->V : f->U;
@@ -3824,7 +3851,7 @@ static void rh264_b_pred_block(rh264_frame *f, const rh264_bctx *bc,
              * rounded average */
             rh264_avg_block(f, f->Y + RH264_OFF(f, oy*f->ystride + ox),
                   f->ystride, t0y, 16, t1y, 16, bw, bh);
-            for (c = 0; c < 2; c++)
+            for (c = 0; c < chroma_planes; c++)
                rh264_avg_block(f, (c ? f->V : f->U)
                      + RH264_OFF(f, coy*f->cstride + cox), f->cstride,
                      c ? t0v : t0u, cs, c ? t1v : t1u, cs, cbw, cbh);
@@ -3833,7 +3860,7 @@ static void rh264_b_pred_block(rh264_frame *f, const rh264_bctx *bc,
          {
             rh264_bi_block(f, f->Y + RH264_OFF(f, oy*f->ystride + ox), f->ystride,
                   t0y, 16, t1y, 16, bw, bh, w0, w1, 32, 6, 0);
-            for (c = 0; c < 2; c++)
+            for (c = 0; c < chroma_planes; c++)
             {
                const uint8_t *s0 = c ? t0v : t0u, *s1 = c ? t1v : t1u;
                uint8_t *pl = c ? f->V : f->U;
@@ -3846,7 +3873,7 @@ static void rh264_b_pred_block(rh264_frame *f, const rh264_bctx *bc,
       {
          rh264_avg_block(f, f->Y + RH264_OFF(f, oy*f->ystride + ox), f->ystride,
                t0y, 16, t1y, 16, bw, bh);
-         for (c = 0; c < 2; c++)
+         for (c = 0; c < chroma_planes; c++)
             rh264_avg_block(f, (c ? f->V : f->U) + RH264_OFF(f, coy*f->cstride + cox),
                   f->cstride, c ? t0v : t0u, cs, c ? t1v : t1u, cs,
                   cbw, cbh);
@@ -4452,7 +4479,7 @@ static int rh264_decode_bslice(rh264_bits *b, const rh264_sps *sps,
          }
 
          cbp = rh264_ue(b);
-         if (f->c444) { if ((unsigned)cbp >= 16) return -3; cbp = rh264_cbp_inter_noc[cbp]; }
+         if (f->mono || f->c444) { if ((unsigned)cbp >= 16) return -3; cbp = rh264_cbp_inter_noc[cbp]; }
          else { if ((unsigned)cbp >= 48) return -3; cbp = rh264_cbp_inter[cbp]; }
          cbp_luma = cbp & 15; cbp_chroma = cbp >> 4;
          /* transform_size_8x8_flag sits between the cbp and mb_qp_delta
@@ -4735,6 +4762,7 @@ static void rh264_deblock_pslice(rh264_frame *f, const signed char *sidc,
                seg++;
             }
          }
+         if (f->mono) continue;
          if (f->c444)
          {
             /* luma-sized chroma, filtered as luma at the chroma qP,
@@ -4850,6 +4878,7 @@ static void rh264_deblock_pslice(rh264_frame *f, const signed char *sidc,
                seg++;
             }
          }
+         if (f->mono) continue;
          if (f->c444)
          {
             int cc;
@@ -5457,6 +5486,24 @@ static void rh264_frame_share_planes(rh264_frame *dst, const rh264_frame *src)
    dst->Y  = dst->Yb; dst->U  = dst->Ub; dst->V  = dst->Vb;
 }
 
+static void rh264_frame_init_neutral_chroma(rh264_frame *f)
+{
+   size_t n = (size_t)f->csb * f->mbh_frame * f->cmbh;
+   if (f->bsh)
+   {
+      uint16_t *u = (uint16_t *)f->Ub, *v = (uint16_t *)f->Vb;
+      uint16_t neutral = (uint16_t)(1 << (f->bd - 1));
+      size_t i;
+      for (i = 0; i < n; i++)
+         u[i] = v[i] = neutral;
+   }
+   else
+   {
+      memset(f->Ub, 128, n);
+      memset(f->Vb, 128, n);
+   }
+}
+
 /* A frame about to be written into needs a block of its own: while
  * another holder shares the one it has, it takes a fresh one, keeping
  * the layout (the plane views are offsets into the block). */
@@ -5475,6 +5522,7 @@ static int rh264_frame_own_planes(rh264_frame *f, size_t plane_len)
    f->planes = fresh;
    f->Yb = fresh; f->Ub = fresh + o_ub; f->Vb = fresh + o_vb;
    f->Y  = f->Yb; f->U  = f->Ub; f->V  = f->Vb;
+   if (f->mono) rh264_frame_init_neutral_chroma(f);
    return 0;
 }
 
@@ -5624,6 +5672,7 @@ static int rh264_frame_alloc(rh264_frame *f, const rh264_sps *sps,
    f->w = sps->frame_width;  f->h = sps->frame_height;
    f->cropx = sps->crop_x;   f->cropy = sps->crop_y;
    f->mbw = mbw;             f->mbh = mbh;
+   f->mono    = (sps->chroma_format_idc == 0);
    f->c444    = (sps->chroma_format_idc == 3);
    f->bd      = sps->bit_depth_luma ? sps->bit_depth_luma : 8;
    f->bsh     = (f->bd > 8) ? 1 : 0;
@@ -5683,6 +5732,7 @@ static int rh264_frame_alloc(rh264_frame *f, const rh264_sps *sps,
    f->Yb     = f->planes;
    f->Ub     = f->planes ? f->planes + o_ub : NULL;
    f->Vb     = f->planes ? f->planes + o_vb : NULL;
+   if (with_samples && f->mono) rh264_frame_init_neutral_chroma(f);
    f->Y = f->Yb; f->U = f->Ub; f->V = f->Vb;
    f->i4mode = f->meta;
    f->nzL    = f->meta + o_nzl;
@@ -5719,10 +5769,16 @@ static int rh264_frame_alloc(rh264_frame *f, const rh264_sps *sps,
 static void rh264_frame_reset_ex(rh264_frame *f, int keep)
 {
    int mbw = f->mbw, mbh = f->mbh_frame;
-   if (!keep) {
-   memset(f->Yb, 0, RH264_OFF(f, (size_t)f->ysb * mbh * 16));
-   memset(f->Ub, 0, RH264_OFF(f, (size_t)f->csb * mbh * f->cmbh));
-   memset(f->Vb, 0, RH264_OFF(f, (size_t)f->csb * mbh * f->cmbh)); }
+   if (!keep)
+   {
+      memset(f->Yb, 0, RH264_OFF(f, (size_t)f->ysb * mbh * 16));
+      if (!f->mono)
+      {
+         size_t bytes = RH264_OFF(f, (size_t)f->csb * mbh * f->cmbh);
+         memset(f->Ub, 0, bytes);
+         memset(f->Vb, 0, bytes);
+      }
+   }
    memset(f->i4mode, 0xff, (size_t)mbw * 4 * mbh * 4);
    memset(f->nzL, 0, (size_t)mbw * 4 * mbh * 4);
    memset(f->nzC[0], 0, (size_t)mbw*2 * mbh*(f->cmbh/4));
@@ -5744,6 +5800,16 @@ static void rh264_frame_set_field(rh264_frame *f, int fl)
            f->ystride=f->ysb; f->cstride=f->csb; f->mbh=f->mbh_frame; }
 }
 
+static int rh264_frame_matches_sps(const rh264_frame *f, const rh264_sps *s)
+{
+   return f->mono == (s->chroma_format_idc == 0) &&
+          f->c444 == (s->chroma_format_idc == 3) &&
+          f->cmbh == (s->chroma_format_idc >= 2 ? 16 : 8) &&
+          f->bd == s->bit_depth_luma && f->mbw == s->pic_width_in_mbs &&
+          f->mbh_frame == s->frame_mbs &&
+          f->cropx == s->crop_x && f->cropy == s->crop_y;
+}
+
 /* (Re)allocate the frame buffers if the SPS geometry changed. */
 /* The context's working frame and grids, for the sequence's current
  * geometry: made when the context has none, made afresh when the
@@ -5751,7 +5817,8 @@ static void rh264_frame_set_field(rh264_frame *f, int fl)
  * again where the last picture left them shared. */
 static int rh264_ctx_prepare(rh264_video *v, rh264_pic_ctx *c)
 {
-   if (c->f.Yb && c->alloc_w == v->sps.frame_width
+   if (c->f.Yb && rh264_frame_matches_sps(&c->f, &v->sps)
+              && c->alloc_w == v->sps.frame_width
               && c->alloc_h == v->sps.frame_height)
    {
       if (c->pic_mvg && rh264_mvg_refs(c->pic_mvg) > 1)
@@ -5790,7 +5857,8 @@ static int rh264_ctx_prepare(rh264_video *v, rh264_pic_ctx *c)
 static int rh264_frame_alloc_if_needed(rh264_video *v)
 {
    if (!v->have_sps) return -1;
-   if (v->alloc_w != v->sps.frame_width || v->alloc_h != v->sps.frame_height)
+   if (v->alloc_w != v->sps.frame_width || v->alloc_h != v->sps.frame_height ||
+       (v->dpb_size && !rh264_frame_matches_sps(&v->dpb[0], &v->sps)))
    {
       int n = v->sps.max_num_ref_frames, i;
       if (n < 1) n = 1;
@@ -6864,7 +6932,7 @@ static int rh264_cabac_decode_mb_ctx(rh264_cabac *cb, const rh264_sps *sps,
           * (x264 emits I_PCM in its lossless mode on noisy content).
           * The engine restarts behind the samples with its context
           * variables kept (9.3.1.2). */
-         int r, c2, k, ch = f->cmbh, cw = f->c444 ? 16 : 8;
+         int r, c2, k, ch = f->mono ? 0 : f->cmbh, cw = f->c444 ? 16 : 8;
          rh264_bits pb;
          /* (an earlier rule stepped one bit further before rounding,
           * which only differed when the prefetch held a whole number of
@@ -6956,7 +7024,7 @@ static int rh264_cabac_decode_mb_ctx(rh264_cabac *cb, const rh264_sps *sps,
    /* intra_chroma_pred_mode: TU cMax=3 (decoded for BOTH I_4x4 and
     * I_16x16); absent in 4:4:4, where the chroma planes take the luma
     * modes */
-   if (f->c444)
+   if (f->mono || f->c444)
       chroma_mode = 0;
    else
    {
@@ -6989,7 +7057,7 @@ static int rh264_cabac_decode_mb_ctx(rh264_cabac *cb, const rh264_sps *sps,
         cur->cbpLuma = cbp_luma;
         /* chroma: bin0 (any) then bin1 (dc+ac); no chroma bins at
          * all in 4:4:4 (7.3.5, ChromaArrayType 3) */
-        if (f->c444)
+        if (f->mono || f->c444)
            cbp_chroma = 0;
         else
         { int a,b,inc;
@@ -7234,7 +7302,7 @@ static int rh264_cabac_decode_mb_ctx(rh264_cabac *cb, const rh264_sps *sps,
                pu, pl, pur, pul) < 0)
          return -1;
    }
-   else
+   else if (!f->mono)
    {
    /* chroma prediction + residual (4:2:0). Bitstream order (7.3.5.3.1):
     * both chroma DC blocks first, then all chroma AC blocks. */
@@ -8176,7 +8244,7 @@ static int rh264_cabac_decode_pslice(rh264_bits *b, const rh264_sps *sps,
                      cbp |= (1 << k);
                }
                cbp_luma = cbp;
-               if (!f->c444)   /* no chroma bins in 4:4:4 */
+               if (!f->mono && !f->c444)   /* chroma bins for 4:2:0 and 4:2:2 */
                {
                   int a  = (have_left && L->avail) ? (L->cbpChroma != 0) : 0;
                   int bb = (have_up   && U->avail) ? (U->cbpChroma != 0) : 0;
@@ -8792,7 +8860,7 @@ static int rh264_cabac_decode_bslice(rh264_bits *b, const rh264_sps *sps,
                      cbp |= (1 << k);
                }
                cbp_luma = cbp;
-               if (!f->c444)   /* no chroma bins in 4:4:4 */
+               if (!f->mono && !f->c444)   /* chroma bins for 4:2:0 and 4:2:2 */
                {
                   int a  = (have_left && L->avail) ? (L->cbpChroma != 0) : 0;
                   int bb = (have_up   && U->avail) ? (U->cbpChroma != 0) : 0;
@@ -11442,9 +11510,7 @@ const uint8_t *rh264_video_plane(const rh264_video *v, int plane,
    f = (v->out_show >= 0) ? &v->out[v->out_show] : &v->cur->f;
    /* Cropping is display-only (reference reads use the full coded
     * picture), so it is applied here and nowhere else: the returned
-    * pointer starts at the visible window's origin.  crop_x is always
-    * even, and crop_y is even whenever chroma subsamples vertically,
-    * so the chroma origin divides exactly. */
+    * pointer starts at the visible window's origin. */
    if (plane == 0)      { st = f->ysb;     w = f->w;         h = f->h;
                           p = f->Yb + RH264_OFF(f, (size_t)f->cropy * st + f->cropx); }
    else                 { st = f->csb;     w = f->c444 ? f->w : (f->w+1)/2;
@@ -11700,7 +11766,7 @@ static int rh264_frame_take_desc(rh264_frame *f, const rh264_frame *s,
    if (s->w != f->w || s->h != f->h || s->mbw != f->mbw
          || s->ysb != f->ysb || s->csb != f->csb
          || s->mbh_frame != f->mbh_frame || s->cmbh != f->cmbh
-         || s->c444 != f->c444 || s->bd != f->bd || s->bsh != f->bsh
+         || s->mono != f->mono || s->c444 != f->c444 || s->bd != f->bd || s->bsh != f->bsh
          || s->qpbd != f->qpbd || s->cropx != f->cropx
          || s->cropy != f->cropy || s->field < 0 || s->field > 2)
       return -1;

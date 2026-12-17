@@ -284,14 +284,17 @@ static void oracle_case(const char *name, const char *src, int frames,
    size_t rlen;
    int nf = 0;
    long bad;
+   int mono = !strncmp(pix, "gray", 4);
+   const char *ref_pix = mono ? (!strcmp(pix, "gray") ? "yuv420p" : "yuv420p10le") : pix;
+   const char *range = mono ? "-vf scale=in_range=full:out_range=full" : "";
    snprintf(mp4, sizeof(mp4), "%s/%s.mp4", dir, name);
    snprintf(yuv, sizeof(yuv), "%s/%s.yuv", dir, name);
    snprintf(label, sizeof(label), "%s (%s %s) byte-exact vs ffmpeg",
          name, pix, x264);
    if (run("ffmpeg -v error -y -f lavfi -i \"%s\" -frames:v %d -c:v libx264 "
            "%s -pix_fmt %s %s '%s' && "
-           "ffmpeg -v error -y -i '%s' -fps_mode passthrough -f rawvideo -pix_fmt %s '%s'",
-           src, frames, rate, pix, x264, mp4, mp4, pix, yuv) != 0
+           "ffmpeg -v error -y -i '%s' -fps_mode passthrough %s -f rawvideo -pix_fmt %s '%s'",
+           src, frames, rate, pix, x264, mp4, mp4, range, ref_pix, yuv) != 0
        || !(ref = slurp(yuv, &rlen)))
    {
       check(label, 0);
@@ -690,6 +693,10 @@ int main(void)
     * weighted-prediction offsets, ten-bit I_PCM, the 16-bit kernel
     * instantiation (no SIMD) end to end. */
    printf("10-bit (uint16_t planes), byte-exact vs ffmpeg:\n");
+   oracle_case("mono_cavlc", "testsrc2=s=174x138:r=10", 8, "gray", "-crf 20",
+         "-x264-params cabac=0:bframes=2");
+   oracle_case("mono_cabac_10", "testsrc2=s=174x138:r=10", 8, "gray10le", "-crf 20",
+         "-x264-params cabac=1:bframes=2");
    oracle_case("hb_i_cavlc",   "testsrc2=s=96x80:r=10",    3, "yuv420p10le", "-crf 18",
          "-preset medium -g 1 -x264-params cabac=0:deblock=2,2");
    oracle_case("hb_ipb_cabac", "testsrc2=s=96x80:r=10",    6, "yuv420p10le", "-crf 22",

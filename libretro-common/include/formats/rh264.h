@@ -31,12 +31,12 @@
  * 4x4 and 8x8 integer transforms with scaling matrices and the Hadamard
  * DC transforms; dequantisation with correct chroma-QP derivation; the
  * in-loop deblocking filter; and picture order count types 0, 1 and 2
- * with display-order output.  Reconstruction supports 4:2:0, 4:2:2 and
+ * with display-order output.  Reconstruction supports monochrome, 4:2:0, 4:2:2 and
  * jointly coded 4:4:4 at matching luma and chroma depths of 8 to 14 bits,
- * including lossless transform bypass.
+ * including lossless transform bypass. Monochrome output provides neutral U and V.
  *
  * Out-of-scope streams are refused at the parameter-set or slice level
- * rather than decoded wrongly: monochrome, separate-colour-plane 4:4:4
+ * rather than decoded wrongly: separate-colour-plane 4:4:4
  * and unequal luma and chroma depths; SP/SI switching slices; FMO/ASO and
  * redundant pictures; field-coded B and CABAC pictures and field-coded
  * macroblock pairs (frame-coded MBAFF pairs decode; field pictures
