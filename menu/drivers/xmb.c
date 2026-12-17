@@ -9423,7 +9423,7 @@ XMB_NOINLINE static void xmb_draw_fullscreen_thumbnails(
                      (unsigned)thumbnail_box_height),
                GFX_THUMBNAIL_ALIGN_CENTRE,
                xmb->fullscreen_thumbnail_alpha,
-               1.0f,
+               gfx_media_image_scale(&xmb->media.view),
                &thumbnail_shadow);
       }
 
@@ -9460,7 +9460,7 @@ XMB_NOINLINE static void xmb_draw_fullscreen_thumbnails(
                      (unsigned)thumbnail_box_height),
                GFX_THUMBNAIL_ALIGN_CENTRE,
                xmb->fullscreen_thumbnail_alpha,
-               1.0f,
+               gfx_media_image_scale(&xmb->media.view),
                &thumbnail_shadow);
       }
 

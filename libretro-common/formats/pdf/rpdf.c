@@ -14,6 +14,7 @@ struct rpdf_page
 {
    unsigned object;
    unsigned rotation;
+   unsigned chapter;
    const char *media_box;
 };
 
@@ -24,7 +25,7 @@ struct rpdf
    char **packed;
    unsigned *offset;
    struct rpdf_page *page;
-   unsigned objects, pages;
+   unsigned objects, pages, chapters;
 };
 
 static const char *rpdf_space(const char *s)
@@ -512,6 +513,48 @@ walk:
    memset(seen, 0, p->objects);
    if (!rpdf_reference(&s,&root) || !(s = rpdf_field(rpdf_object(p,root),"/Pages")) ||
        !rpdf_reference(&s,&root) || !rpdf_walk(p,root,0,seen,NULL,0) || !p->pages) goto fail;
+   /* Resolve top-level outline destinations to physical pages once. */
+   s = catalog;
+   if (rpdf_reference(&s, &root))
+   {
+      unsigned id, i;
+      s = rpdf_field(rpdf_object(p, root), "/Outlines");
+      if (s && rpdf_reference(&s, &id))
+         s = rpdf_field(rpdf_object(p, id), "/First");
+      memset(seen, 0, p->objects);
+      while (s && rpdf_reference(&s, &id) && id < p->objects && !seen[id])
+      {
+         const char *item = rpdf_object(p, id);
+         const char *dest = rpdf_field(item, "/Dest");
+         unsigned page;
+         seen[id] |= 1;
+         if (!dest)
+         {
+            dest = rpdf_field(item, "/A");
+            if (dest && rpdf_reference(&dest, &page))
+               dest = rpdf_object(p, page);
+            if (dest)
+            {
+               const char *kind = rpdf_field(dest, "/S");
+               dest = kind && !strncmp(kind, "/GoTo", 5) && rpdf_delimiter(kind[5])
+                    ? rpdf_field(dest, "/D") : NULL;
+            }
+         }
+         if (dest && *dest == '[')
+         {
+            dest++;
+            if (rpdf_reference(&dest, &page) && page < p->objects)
+               seen[page] |= 2;
+         }
+         s = rpdf_field(item, "/Next");
+      }
+      for (i = 0; i < p->pages; i++)
+         if (seen[p->page[i].object] & 2)
+         {
+            p->page[i].chapter = 1;
+            p->chapters++;
+         }
+   }
    free(seen);
    filestream_close(f);
    return p;
@@ -520,6 +563,22 @@ fail:
    if (f) filestream_close(f);
    rpdf_close(p);
    return NULL;
+}
+
+unsigned rpdf_chapters(const rpdf_t *p)
+{
+   return p->chapters;
+}
+
+unsigned rpdf_chapter_step(const rpdf_t *p, unsigned page, int next)
+{
+   unsigned i = page;
+   while (next ? i + 1 < p->pages : i > 0)
+   {
+      i = next ? i + 1 : i - 1;
+      if (p->page[i].chapter) return i;
+   }
+   return page;
 }
 
 unsigned rpdf_pages(const rpdf_t *p)

@@ -45,7 +45,7 @@ $(TARGET): $(SOURCES)
 
 check-pdf: $(TARGET)
 	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
-		$(CC) $(CFLAGS) $(INCLUDES) pdf_state_test.c ./$(TARGET) $(LDFLAGS) \
+		$(CC) $(CFLAGS) $(DEFINES) $(INCLUDES) pdf_state_test.c $(SOURCES) $(LDFLAGS) -lm \
 			-Wl,-rpath,"$(CURDIR)" -o "$$dir/pdf_state_test"; \
 		PATH="$(CURDIR):$$PATH" "$$dir/pdf_state_test" "$$dir/state.pdf"
 

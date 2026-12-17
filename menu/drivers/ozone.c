@@ -10027,7 +10027,7 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
                      (unsigned)thumbnail_box_height),
                GFX_THUMBNAIL_ALIGN_CENTRE,
                ozone->animations.fullscreen_thumbnail_alpha,
-               1.0f,
+               gfx_media_image_scale(&ozone->media.view),
                NULL);
       }
 
@@ -10064,7 +10064,7 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
                      (unsigned)thumbnail_box_height),
                GFX_THUMBNAIL_ALIGN_CENTRE,
                ozone->animations.fullscreen_thumbnail_alpha,
-               1.0f,
+               gfx_media_image_scale(&ozone->media.view),
                NULL);
       }
 

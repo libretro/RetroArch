@@ -39,6 +39,7 @@ typedef struct gfx_media_target
    bool (*settings)(void *user);
    bool (*shaders)(void *user);
    bool (*document_zoom)(void *user, bool increase);
+   bool (*chapter)(void *user, bool next);
    bool (*document_page)(void *user, bool next);
    bool image;
    const char *source_path; /* main thread, immutable session path */
@@ -60,7 +61,7 @@ typedef struct gfx_media_controls
    gfx_media_layout_t layout;
    int64_t last_activity, drag_us;
    int last_x, last_y, hover, press_target;
-   unsigned focus;
+   unsigned focus, image_zoom;
    unsigned seek_seconds, hide_seconds;
    bool configured, subtitle_requested, subtitle_active, mouse_tip;
    bool suppress_hover;
@@ -87,9 +88,17 @@ typedef struct gfx_media_view
    bool subtitle_active, mouse_tip;
    bool compact_captions;
    bool settings_preview, audio_tracks, shaders, image, statusbars_hidden;
-   bool dvd, document;
+   bool dvd, pages, chapters;
+   unsigned image_zoom;
    char audio_language[64];
 } gfx_media_view_t;
+/* The render-thread snapshot only carries magnification for still images.
+ * Documents rerender their own viewport. */
+static INLINE float gfx_media_image_scale(const gfx_media_view_t *view)
+{
+   return 1.0f + 0.5f * view->image_zoom;
+}
+
 typedef struct gfx_media_mailbox
 {
    gfx_media_view_t views[3];

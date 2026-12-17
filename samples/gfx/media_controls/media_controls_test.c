@@ -173,6 +173,9 @@ bool gfx_thumbnail_document_zoom(void *user, bool increase)
    pdf_zoom += increase ? 1 : -1;
    return true;
 }
+unsigned rpdf_chapters(const struct rpdf *pdf) { (void)pdf; return 0; }
+bool gfx_thumbnail_document_chapter(void *user, bool next)
+{ (void)user; pdf_page += next ? 2 : -2; return true; }
 bool gfx_thumbnail_document_step(void *user, bool next)
 {
    pdf_page += next ? 1 : -1;
@@ -2028,11 +2031,11 @@ static void shader_toolbar(void)
    target.state = fake_state;
    target.image = true;
    /* An image has no transport callbacks. */
-   CHECK(!gfx_media_controls_update(&controls, &target, 640, 480, 1));
+   CHECK(gfx_media_controls_update(&controls, &target, 640, 480, 1));
    target.shaders = toolbar_settings;
    target.settings_user = &opened;
    CHECK(gfx_media_controls_update(&controls, &target, 640, 480, 2));
-   CHECK(controls.layout.button_count == 1);
+   CHECK(controls.layout.button_count == 3);
    CHECK(!gfx_media_controls_action(&controls, GFX_MEDIA_PLAY, 3));
    CHECK(!gfx_media_controls_action(&controls, GFX_MEDIA_STOP, 3));
    CHECK(!gfx_media_controls_action(&controls, GFX_MEDIA_SEEK_FORWARD, 3));
@@ -2042,10 +2045,15 @@ static void shader_toolbar(void)
    CHECK(opened == 0);
    CHECK(gfx_media_controls_action(&controls, GFX_MEDIA_FOCUS, 4));
    CHECK(gfx_media_controls_action(&controls, GFX_MEDIA_ACTIVATE, 4));
+   CHECK(gfx_media_controls_action(&controls, GFX_MEDIA_NEXT, 4));
+   CHECK(gfx_media_controls_action(&controls, GFX_MEDIA_ACTIVATE, 4));
+   CHECK(controls.image_zoom == 1);
+   CHECK(gfx_media_controls_action(&controls, GFX_MEDIA_NEXT, 4));
+   CHECK(gfx_media_controls_action(&controls, GFX_MEDIA_ACTIVATE, 4));
    CHECK(opened == 1 && player.seeks == 0);
    gfx_media_controls_publish(&controls, &mailbox);
    CHECK(gfx_media_controls_consume(&mailbox, &view));
-   CHECK(view.image && view.shaders && view.layout.button_count == 1);
+   CHECK(view.image && view.shaders && view.layout.button_count == 3);
    CHECK(view.layout.panel.h < 2 * view.layout.unit);
    target.image = false;
    target.pause = fake_pause;
@@ -2254,6 +2262,7 @@ static void image_navigation(void)
       CHECK(media->controls.row_focus == (focused != 0));
    }
    CHECK(opened == 0 && !player.seeks && !player.pauses);
+   media->controls.focus = 2;
    CHECK(menu_media_controls_action(media, MENU_ACTION_OK, 3));
    CHECK(opened == 1);
    target.document_zoom = gfx_thumbnail_document_zoom;
@@ -2261,8 +2270,9 @@ static void image_navigation(void)
    target.shaders = NULL;
    media->fullscreen = true;
    CHECK(gfx_media_controls_update(&media->controls, &target, 640, 480, 4));
-   CHECK(media->controls.layout.button_count == 2);
+   CHECK(media->controls.layout.button_count == 4);
    media->controls.row_focus = false;
+   media->controls.focus = 0;
    CHECK(menu_media_controls_action(media,MENU_ACTION_RIGHT,5) && pdf_page == 1);
    CHECK(menu_media_controls_action(media,MENU_ACTION_DOWN,6));
    CHECK(menu_media_controls_action(media,MENU_ACTION_RIGHT,7) && pdf_page == 1);
@@ -2271,6 +2281,18 @@ static void image_navigation(void)
    CHECK(menu_media_controls_action(media,MENU_ACTION_OK,10) && pdf_zoom == 0);
    CHECK(menu_media_controls_action(media,MENU_ACTION_UP,11));
    CHECK(menu_media_controls_action(media,MENU_ACTION_LEFT,12) && pdf_page == 0);
+   target.chapter = gfx_thumbnail_document_chapter;
+   CHECK(gfx_media_controls_update(&media->controls, &target, 640, 480, 13));
+   CHECK(media->controls.layout.button_count == 6);
+   media->controls.row_focus = true;
+   media->controls.focus = 3;
+   CHECK(menu_media_controls_action(media,MENU_ACTION_OK,14) && pdf_page == 1);
+   media->controls.focus = 2;
+   CHECK(menu_media_controls_action(media,MENU_ACTION_OK,15) && pdf_page == 0);
+   media->controls.focus = 5;
+   CHECK(menu_media_controls_action(media,MENU_ACTION_OK,16) && pdf_page == 2);
+   media->controls.focus = 4;
+   CHECK(menu_media_controls_action(media,MENU_ACTION_OK,17) && pdf_page == 0);
    free(media);
 }
 
@@ -2290,7 +2312,7 @@ static void still_thumbnail_navigation(void)
    static gfx_display_ctx_driver_t context;
    unsigned i, side;
    const enum menu_action actions[] = {
-      MENU_ACTION_START, MENU_ACTION_SCAN, MENU_ACTION_INFO,
+      MENU_ACTION_SCAN, MENU_ACTION_INFO,
       MENU_ACTION_UP, MENU_ACTION_DOWN, MENU_ACTION_LEFT,
       MENU_ACTION_RIGHT, MENU_ACTION_OK, MENU_ACTION_CANCEL
    };
@@ -2415,7 +2437,7 @@ static void picture_shaders(void)
    gfx_media_rect_t button;
    unsigned i, side, opened = settings_opened;
    const enum menu_action viewer_keys[] = {
-      MENU_ACTION_START, MENU_ACTION_SCAN, MENU_ACTION_INFO,
+      MENU_ACTION_SCAN, MENU_ACTION_INFO,
       MENU_ACTION_SEARCH, MENU_ACTION_SCROLL_UP, MENU_ACTION_SCROLL_DOWN,
       MENU_ACTION_UP, MENU_ACTION_DOWN, MENU_ACTION_LEFT,
       MENU_ACTION_RIGHT, MENU_ACTION_OK, MENU_ACTION_CANCEL
@@ -2461,13 +2483,13 @@ static void picture_shaders(void)
             640, 480, NULL, 1000000);
       CHECK(media->controls.target.user == picture);
       CHECK(media->controls.target.image);
-      CHECK(media->controls.layout.button_count == 1);
+      CHECK(media->controls.layout.button_count == 3);
       CHECK(media->controls.visible);
       for (i = 0; i < sizeof(viewer_keys) / sizeof(viewer_keys[0]); i++)
          CHECK(!menu_media_controls_action(media, viewer_keys[i], 1000001));
       CHECK(settings_opened == opened);
       /* A click off the toolbar is the viewer's, one on Shaders is not */
-      button = media->controls.layout.buttons[0];
+      button = media->controls.layout.buttons[2];
       CHECK(!menu_media_controls_release(media, 320, 100, 1000002));
       gfx_media_controls_pointer(&media->controls, 0, 0, false, true, 1000003);
       gfx_media_controls_pointer(&media->controls, button.x + 1, button.y + 1,
@@ -2514,7 +2536,7 @@ static void picture_shaders(void)
       menu_media_controls_thumbnail(media, primary, secondary, true,
             640, 480, NULL, 6000003);
       CHECK(!menu_media_controls_settings_active(media));
-      CHECK(!media->controls.target.user);
+      CHECK(media->controls.target.image && media->controls.layout.button_count == 2);
       CHECK(!menu_media_controls_toggle_shaders(media));
       context.media_shader_draw = thumbnail_shader_draw;
       menu_media_controls_thumbnail(media, primary, secondary, false,

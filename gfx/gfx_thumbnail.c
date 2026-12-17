@@ -2393,6 +2393,13 @@ bool gfx_thumbnail_document_zoom(void *user, bool increase)
          gfx_thumbnail_document_page(thumbnail, thumbnail->document_page, zoom);
 }
 
+bool gfx_thumbnail_document_chapter(void *user, bool next)
+{
+   gfx_thumbnail_t *t = (gfx_thumbnail_t*)user;
+   unsigned page = rpdf_chapter_step(t->document, t->document_page, next);
+   return page == t->document_page || gfx_thumbnail_document_page(t, page, t->document_zoom);
+}
+
 bool gfx_thumbnail_document_step(void *user, bool next)
 {
    gfx_thumbnail_t *thumbnail = (gfx_thumbnail_t*)user;
@@ -3395,10 +3402,10 @@ void gfx_thumbnail_draw_shader(void *userdata, unsigned video_dims,
 
 void gfx_thumbnail_draw_shader_opaque(void *userdata, unsigned video_dims,
       gfx_thumbnail_t *thumbnail, float x, float y, unsigned dims,
-      enum gfx_thumbnail_alignment alignment)
+      enum gfx_thumbnail_alignment alignment, float scale_factor)
 {
    gfx_thumbnail_draw_internal(userdata, video_dims, thumbnail, x, y, dims,
-         alignment, 1.0f, 1.0f, NULL, true, true, 0);
+         alignment, 1.0f, scale_factor, NULL, true, true, 0);
 }
 
 /* Returns currently set thumbnail 'type' (Named_Snaps,

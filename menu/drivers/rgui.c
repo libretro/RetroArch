@@ -3409,6 +3409,13 @@ static bool rgui_document_state(void *user, int64_t now, gfx_media_playback_stat
    return rgui->fs_thumbnail.is_valid;
 }
 
+static bool rgui_document_chapter(void *user, bool next)
+{
+   rgui_t *r = (rgui_t*)user;
+   unsigned page = rpdf_chapter_step(r->document, r->document_page, next);
+   return page == r->document_page || rgui_document_page(r, page, r->document_zoom);
+}
+
 static bool rgui_document_step(void *user, bool next)
 {
    rgui_t *rgui = (rgui_t*)user;
@@ -3674,8 +3681,19 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
       target.identity = rgui->document;
       target.image = true;
       target.state = rgui_document_state;
+      if (rpdf_chapters(rgui->document)) target.chapter = rgui_document_chapter;
       target.document_page = rgui_document_step;
       target.document_zoom = rgui_document_zoom;
+   }
+   if (!target.user && (rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL)
+         && rgui->fs_thumbnail.is_valid && !*rgui->media_requested_path
+         && (menu_media_selected_is_image(menu_state_get_ptr()) ||
+             menu_media_selected_in_history(menu_state_get_ptr())))
+   {
+      target.user = rgui;
+      target.identity = &rgui->fs_thumbnail;
+      target.image = true;
+      target.state = rgui_document_state;
    }
    if (target.user && !target.image) rgui_media_audio_target(rgui, &target);
    target.source_path = target.user ? rgui->media_path : NULL;
@@ -3921,7 +3939,7 @@ RGUI_NOINLINE static void rgui_render_fs_thumbnail(
       uint16_t *dst                = NULL;
       uint8_t border_width         = 1;
 
-      if (rgui->media.controls.statusbars_hidden && fs_thumbnail_width
+      if ((rgui->media.controls.statusbars_hidden || rgui->media.controls.image_zoom) && fs_thumbnail_width
             && fs_thumbnail_height && fb_width && fb_height)
       {
          unsigned draw_w = fb_width, draw_h = fb_height;
@@ -3931,18 +3949,27 @@ RGUI_NOINLINE static void rgui_render_fs_thumbnail(
             draw_w = fs_thumbnail_width * fb_height / fs_thumbnail_height;
          if (!draw_w) draw_w = 1;
          if (!draw_h) draw_h = 1;
-         if (draw_w != fs_thumbnail_width || draw_h != fs_thumbnail_height)
+         if (!rgui->media.controls.statusbars_hidden)
+         {
+            draw_w = MIN(draw_w, fs_thumbnail_width);
+            draw_h = MIN(draw_h, fs_thumbnail_height);
+         }
+         if (rgui->media.controls.image_zoom || draw_w != fs_thumbnail_width || draw_h != fs_thumbnail_height)
          {
             uint32_t step_x = (fs_thumbnail_width << 16) / draw_w;
             uint32_t step_y = (fs_thumbnail_height << 16) / draw_h;
-            uint32_t sy = 0;
+            unsigned factor = 2 + rgui->media.controls.image_zoom;
+            uint32_t start_x = ((fs_thumbnail_width - 2*fs_thumbnail_width/factor) / 2) << 16;
+            uint32_t sy = ((fs_thumbnail_height - 2*fs_thumbnail_height/factor) / 2) << 16;
             unsigned left = (fb_width - draw_w) >> 1;
             unsigned top = (fb_height - draw_h) >> 1;
+            step_x = 2*(uint64_t)step_x/factor;
+            step_y = 2*(uint64_t)step_y/factor;
             /* Sample the retained image directly into the menu's frame;
              * no resized image or intermediate buffer is needed. */
             for (y = 0; y < draw_h; y++, sy += step_y)
             {
-               uint32_t sx = 0;
+               uint32_t sx = start_x;
                unsigned x;
                src = fs_thumbnail_data + (sy >> 16) * fs_thumbnail_width;
                dst = frame_buf_data + (top + y) * rgui->frame_buf.stride + left;
@@ -6838,10 +6865,12 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
    labels[4] = "|<";
    labels[5] = ">|";
    labels[6] = "...";
-   if (view->document)
+   if (view->image)
    {
       labels[0] = "-";
       labels[1] = "+";
+      labels[2] = "<";
+      labels[3] = ">";
    }
    if (view->audio_tracks)
    {
@@ -6859,7 +6888,7 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
    {
       const gfx_media_rect_t *button = &view->layout.buttons[i];
       bool focused = (view->row_focus && view->focus == i) || view->hover == (int)i;
-      bool enabled = (view->document && i < 2) || (view->audio_tracks
+      bool enabled = (view->image && i < 2) || (view->pages && i < 4) || (view->chapters && i < 6) || (view->audio_tracks
             && i + (view->subtitle_tracks ? 2 : 1) + (view->shaders ? 1 : 0)
                == view->layout.button_count)
             || (view->subtitle_tracks
@@ -10695,7 +10724,7 @@ static enum menu_action rgui_parse_menu_entry_action(
    struct menu_state *menu_st  = menu_state_get_ptr();
    enum menu_action new_action = action;
 
-   if (rgui->document && (rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL)
+   if (rgui->media.controls.target.image && (rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL)
          && menu_media_controls_action(&rgui->media, action, menu_driver_get_current_time()))
       return MENU_ACTION_NOOP;
    if (!(rgui->flags & (RGUI_FLAG_IS_PLAYLIST | RGUI_FLAG_IS_EXPLORE_LIST

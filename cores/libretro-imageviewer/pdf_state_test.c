@@ -1,5 +1,6 @@
 /* Exercise PDF graphics state through the standalone libretro core. */
 #include <libretro.h>
+#include <formats/rpdf.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
@@ -36,7 +37,7 @@ static void video(const void *data, unsigned w, unsigned h, size_t pitch)
 static int write_document(const char *path)
 {
    const char *objects[] = {
-      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Catalog /Outlines 11 0 R /Pages 2 0 R >>",
       "<< /Type /Pages /K#69ds 10% object\n0% generation\rR /Count 2 /MediaBox 9 0 R >>",
       "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 6 0 R >> >> /Contents 8 0 R >>",
       "<< /Type /Page /Parent 2 0 R >>",
@@ -46,7 +47,10 @@ static int write_document(const char *path)
       "<< /Length 11 /Filter [/ASCII85Decode /ASCIIHexDecode /RunLengthDecode] >>\nstream\n0JG==3&!M~>\nendstream",
       "[7 0 R 5 0 R]",
       "[0 0% lower corner\n64 32% upper corner\r]",
-      "[4 0 R 3 0 R]"
+      "[4 0 R 3 0 R]",
+      "<< /First 12 0 R >>",
+      "<< /Dest [3 0 R /Fit] /Next 13 0 R >>",
+      "<< /A << /S /GoTo /D [4 0 R /Fit] >> /Next 12 0 R >>"
    };
    const char content[] =
       "T/F1 10 Tf 2 12 Td% ignored: Q\n<4 1>% ignored: ET\rTj ET\n"
@@ -111,6 +115,13 @@ int main(int argc, char **argv)
    int ok;
    if (argc != 2 || !write_document(argv[1]))
       return 1;
+   {
+      rpdf_t *p = rpdf_open(argv[1]);
+      if (!p || rpdf_chapters(p) != 2 || rpdf_chapter_step(p, 0, 1) != 1 ||
+            rpdf_chapter_step(p, 1, 0) != 0 || rpdf_chapter_step(p, 1, 1) != 1)
+         return 1;
+      rpdf_close(p);
+   }
    game.path = argv[1];
    retro_set_environment(environment);
    retro_set_input_poll(poll_input);

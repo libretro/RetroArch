@@ -491,7 +491,7 @@ bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t
       + (target->subtitle_tracks ? 1 : 0)
       + (c->playback.seekable && gfx_media_audio_count(target) > 1 ? 1 : 0);
    if (target->shaders) count++;
-   if (target->image) count = (target->document_zoom ? 2 : 0) + (target->shaders ? 1 : 0);
+   if (target->image) count = 2 + (target->document_page ? 2 : 0) + (target->chapter ? 2 : 0) + (target->shaders ? 1 : 0);
    if (!count) { gfx_media_controls_reset(c); return false; }
    unit = (int)height / 24;
    /* In portrait, height alone can make the gaps wider than the
@@ -586,10 +586,19 @@ static bool gfx_media_button(gfx_media_controls_t *c, unsigned button, int64_t n
       : c->playback.position_us;
    const int64_t maximum = (int64_t)((~(uint64_t)0) >> 1);
    int64_t step = (int64_t)(c->seek_seconds ? c->seek_seconds : 5) * 1000000;
-   if (c->target.document_zoom && button < 2)
-      return c->target.document_zoom(c->target.user, button == 1);
-   if ((c->target.image && button == 0)
-         || (c->target.shaders && button + 1 == c->layout.button_count))
+   if (c->target.image && button < 2)
+   {
+      if (c->target.document_zoom)
+         return c->target.document_zoom(c->target.user, button == 1);
+      if (button && c->image_zoom < 4) c->image_zoom++;
+      else if (!button && c->image_zoom) c->image_zoom--;
+      return true;
+   }
+   if (c->target.document_page && (button == 2 || button == 3))
+      return c->target.document_page(c->target.user, button == 3);
+   if (c->target.chapter && (button == 4 || button == 5))
+      return c->target.chapter(c->target.user, button == 5);
+   if (c->target.shaders && button + 1 == c->layout.button_count)
       return c->target.shaders && c->target.shaders(c->target.settings_user);
    if (c->target.image) return false;
    if (button == 0)
@@ -883,7 +892,9 @@ void gfx_media_controls_publish(const gfx_media_controls_t *c, gfx_media_mailbox
       v->compact_captions = c->target.compact_captions;
       v->shaders = c->target.shaders != NULL;
       v->image = c->target.image;
-      v->document = c->target.document_zoom != NULL;
+      v->pages = c->target.document_page != NULL;
+      v->chapters = c->target.chapter != NULL;
+      v->image_zoom = c->image_zoom;
       v->dvd = c->target.dvd_command != NULL;
       v->audio_tracks = gfx_media_has_audio_button(c);
       if (c->target.select_audio && c->target.audio_tracks && c->target.audio_track_count)

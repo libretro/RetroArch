@@ -515,6 +515,7 @@ void gfx_thumbnail_set_missing(gfx_thumbnail_t *thumbnail);
 void gfx_thumbnail_request_poster(const char *path, gfx_thumbnail_t *thumbnail,
       int64_t *duration_us, uint64_t *bytes);
 
+bool gfx_thumbnail_document_chapter(void *thumbnail, bool next);
 bool gfx_thumbnail_document_step(void *thumbnail, bool next);
 bool gfx_thumbnail_document_zoom(void *thumbnail, bool increase);
 
@@ -754,7 +755,7 @@ void gfx_thumbnail_draw_shader(
 /* Draw independently of the thumbnail fade animation. */
 void gfx_thumbnail_draw_shader_opaque(void *userdata, unsigned video_dims,
       gfx_thumbnail_t *thumbnail, float x, float y, unsigned dims,
-      enum gfx_thumbnail_alignment alignment);
+      enum gfx_thumbnail_alignment alignment, float scale_factor);
 
 gfx_thumbnail_state_t *gfx_thumb_get_ptr(void);
 
