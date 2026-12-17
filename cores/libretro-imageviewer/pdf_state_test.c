@@ -45,7 +45,7 @@ static int write_document(const char *path)
       /* Split BT across streams; array order differs from object order. */
       "<< /Length 1 >>\nstream\nB\nendstream",
       "[7 0 R 5 0 R]",
-      "[0 0 64 32]",
+      "[0 0% lower corner\n64 32% upper corner\r]",
       "[4 0 R 3 0 R]"
    };
    const char content[] =

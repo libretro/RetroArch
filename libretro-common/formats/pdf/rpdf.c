@@ -399,7 +399,7 @@ unsigned rpdf_pages(const rpdf_t *p)
 /* PDF numbers use a period regardless of the frontend locale. */
 static int rpdf_coordinate(const char **cursor, double *out)
 {
-   const char *s = rpdf_space(*cursor);
+   const char *s = rpdf_dict_space(*cursor);
    int negative = *s == '-';
    int digits = 0;
    double value = 0;
@@ -643,7 +643,7 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
    }
    if (!s || *s++ != '[' || !rpdf_coordinate(&s, &x_min) ||
        !rpdf_coordinate(&s, &y_min) || !rpdf_coordinate(&s, &x_max) ||
-       !rpdf_coordinate(&s, &y_max) || *rpdf_space(s) != ']' ||
+       !rpdf_coordinate(&s, &y_max) || *rpdf_dict_space(s) != ']' ||
        x_max <= x_min || y_max <= y_min ||
        x_max - x_min > 4096 || y_max - y_min > 4096)
       return NULL;
