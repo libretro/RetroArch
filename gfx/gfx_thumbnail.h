@@ -520,6 +520,9 @@ void gfx_thumbnail_flush_requests(void);
  * specified thumbnail */
 void gfx_thumbnail_reset(gfx_thumbnail_t *thumbnail);
 
+/* Move a ready still into a display-only slot. Pending sources leave it intact. */
+void gfx_thumbnail_take_still(gfx_thumbnail_t *dest, gfx_thumbnail_t *source);
+
 /* A thumbnail fed frames by a live source - the camera preview - one
  * thumbnail at a time. _begin resets @thumbnail (and any thumbnail
  * fed before) and leaves it PENDING; each frame goes up from where it

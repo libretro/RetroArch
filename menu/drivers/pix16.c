@@ -469,7 +469,7 @@ typedef struct
    retro_time_t boot_go_t0;   /* button pressed on the logo: flash, then go */
 
    menu_media_controls_t media;
-   gfx_thumbnail_t media_image, media_secondary;
+   gfx_thumbnail_t media_image, media_secondary, previous_picture;
    font_data_t *media_font;
    pix16_media_view_t media_views[3], media_view;
    retro_atomic_int_t media_states[3];
@@ -10990,6 +10990,18 @@ static void pix16_media_publish(pix16_t *pix)
       else
          view.active = false;
    }
+   if (pix->previous_picture.texture)
+   {
+      if (view.missing || (view.available && view.texture))
+         gfx_thumbnail_reset(&pix->previous_picture);
+      else
+      {
+         view.available = true;
+         view.texture = pix->previous_picture.texture;
+         view.dims = pix->previous_picture.dims;
+         view.flags = pix->previous_picture.flags;
+      }
+   }
    pix->media_views[slot] = view;
    for (i = 0; i < 3; i++)
       if (i != slot) retro_atomic_cas_int(&pix->media_states[i], 2, 0);
@@ -11002,6 +11014,7 @@ static void pix16_media_close(pix16_t *pix, bool reset)
    if (retro_atomic_load_acquire_int(&pix->media_image.status) == GFX_THUMBNAIL_STATUS_PENDING
          || retro_atomic_load_acquire_int(&pix->media_secondary.status) == GFX_THUMBNAIL_STATUS_PENDING)
       gfx_thumbnail_cancel_pending_requests();
+   gfx_thumbnail_reset(&pix->previous_picture);
    gfx_thumbnail_reset(&pix->media_image);
    gfx_thumbnail_reset(&pix->media_secondary);
    if (!reset) pix->media_active = false;
@@ -11012,6 +11025,10 @@ static void pix16_media_close(pix16_t *pix, bool reset)
 static bool pix16_media_open(pix16_t *pix)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
+   if (pix->media_active && menu_media_selected_is_image(menu_st))
+      gfx_thumbnail_take_still(&pix->previous_picture, &pix->media_image);
+   else if (pix->previous_picture.texture)
+      gfx_thumbnail_reset(&pix->previous_picture);
    if (!menu_media_open_selected_file(menu_st, &pix->media_image,
             &pix->media_secondary, pix->media_title, sizeof(pix->media_title)))
       return false;
@@ -11956,6 +11973,7 @@ static void *pix16_init(void **userdata, bool video_is_threaded)
       pix->boot_enabled = settings && settings->bools.menu_pix16_boot_screen;
       pix16_load_settings(pix);
    }
+   gfx_thumbnail_init_blank(&pix->previous_picture);
    gfx_thumbnail_init_blank(&pix->media_image);
    gfx_thumbnail_init_blank(&pix->media_secondary);
    retro_atomic_int_init(&pix->media_states[0], 0);

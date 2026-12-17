@@ -668,6 +668,7 @@ struct ozone_handle
    {
       gfx_thumbnail_t right;  /* uintptr_t alignment */
       gfx_thumbnail_t left;   /* uintptr_t alignment */
+      gfx_thumbnail_t previous_picture;
       gfx_thumbnail_t savestate;
       gfx_thumbnail_t camera;  /* Settings > Camera > Preview */
       float stream_delay;
@@ -9629,6 +9630,7 @@ static void ozone_hide_fullscreen_thumbnails(ozone_handle_t *ozone, bool animate
    else
       ozone->animations.fullscreen_thumbnail_alpha = 0.0f;
 
+   gfx_thumbnail_reset(&ozone->thumbnails.previous_picture);
    /* Disable fullscreen thumbnails */
    ozone->flags2 &= ~OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS;
    ozone_set_thumbnail_delay(ozone, true);
@@ -9812,6 +9814,15 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
       show_left_thumbnail  =
             (  left_thumbnail->status  == GFX_THUMBNAIL_STATUS_AVAILABLE
             || left_thumbnail->status  == GFX_THUMBNAIL_STATUS_PENDING);
+
+      if (ozone->thumbnails.previous_picture.texture
+            && (right_thumbnail->status == GFX_THUMBNAIL_STATUS_PENDING
+               || left_thumbnail->status == GFX_THUMBNAIL_STATUS_PENDING))
+      {
+         right_thumbnail = &ozone->thumbnails.previous_picture;
+         show_right_thumbnail = true;
+         show_left_thumbnail = false;
+      }
 
       if (((ozone->flags2 & OZONE_FLAG2_IS_QUICK_MENU) && *ozone->savestate_thumbnail_file_path)
             || (ozone->flags & OZONE_FLAG_IS_STATE_SLOT))
@@ -11904,6 +11915,7 @@ static void *ozone_init(void **userdata, bool video_is_threaded)
 
    p_disp->scale_policy = &policy;
 
+   gfx_thumbnail_init_blank(&ozone->thumbnails.previous_picture);
    ozone->reduce_motion = settings->bools.ozone_reduce_motion;
    ozone->more_ticker_selection = OZONE_ENTRY_NONE;
    retro_atomic_ptr_init(&ozone->pending_theme, NULL);
@@ -12094,6 +12106,7 @@ static void ozone_free(void *data)
 
    if (ozone)
    {
+      gfx_thumbnail_reset(&ozone->thumbnails.previous_picture);
       menu_displaylist_playlist_view_set_title_order(false);
       free(ozone->cover_path);
       ozone->cover_path = NULL;
@@ -12894,6 +12907,7 @@ static void ozone_context_destroy(void *data)
     * Under threaded video, ozone_frame() may be mid-render on
     * the video thread when this runs on the main thread. */
    menu_media_controls_context_reset(&ozone->media, true);
+   gfx_thumbnail_reset(&ozone->thumbnails.previous_picture);
    ozone->context_generation++;
    (void)retro_atomic_exchange_ptr(&ozone->pending_theme, NULL);
 
@@ -13428,6 +13442,10 @@ static void ozone_render(void *data,
 
    /* Advance animated thumbnails (animated WebP) once per frame on the
     * main thread. No-op for still images. */
+   if (ozone->thumbnails.previous_picture.texture
+         && ozone->thumbnails.left.status != GFX_THUMBNAIL_STATUS_PENDING
+         && ozone->thumbnails.right.status != GFX_THUMBNAIL_STATUS_PENDING)
+      gfx_thumbnail_reset(&ozone->thumbnails.previous_picture);
    gfx_thumbnail_animate(&ozone->thumbnails.right,
             menu_driver_get_current_time());
    gfx_thumbnail_animate(&ozone->thumbnails.left,
@@ -15667,6 +15685,12 @@ static void ozone_navigation_pointer_changed(void *data)
 static void ozone_navigation_set(void *data, bool scroll)
 {
    ozone_handle_t *ozone = (ozone_handle_t*)data;
+   if ((ozone->flags & OZONE_FLAG_IS_FILE_LIST)
+         && (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
+         && menu_media_selected_is_image(menu_state_get_ptr()))
+      gfx_thumbnail_take_still(&ozone->thumbnails.previous_picture,
+            ozone->thumbnails.left.status == GFX_THUMBNAIL_STATUS_AVAILABLE
+               ? &ozone->thumbnails.left : &ozone->thumbnails.right);
    ozone_selection_changed(ozone, true);
    if ((ozone->flags & (OZONE_FLAG_IS_FILE_LIST | OZONE_FLAG_IS_PLAYLIST))
          && (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)

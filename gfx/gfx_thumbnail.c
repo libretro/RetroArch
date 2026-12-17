@@ -2303,6 +2303,28 @@ bool gfx_thumbnail_reset_if_orphaned(gfx_thumbnail_t *thumbnail)
    return true;
 }
 
+void gfx_thumbnail_take_still(gfx_thumbnail_t *dest, gfx_thumbnail_t *source)
+{
+   if (dest == source || GFX_THUMB_STATUS_LOAD(&source->status) != GFX_THUMBNAIL_STATUS_AVAILABLE
+         || !source->texture || !source->anim_surface || source == gfx_thumb_live
+         || source->anim || source->anim_player || source->music_player || source->dvd_player)
+      return;
+
+   /* Only the completed surface changes owners. Requests and animation
+    * callbacks stay bound to the original slot. */
+   gfx_thumbnail_reset(dest);
+   dest->anim_surface = source->anim_surface;
+   source->anim_surface = NULL;
+   dest->texture = source->texture;
+   dest->dims = source->dims;
+   dest->flags = source->flags & (GFX_THUMB_FLAG_TURNS | GFX_THUMB_FLAG_CORE_ASPECT);
+   dest->alpha = 1.0f;
+   retro_atomic_store_release_int(&dest->display_aspect,
+         retro_atomic_load_acquire_int(&source->display_aspect));
+   gfx_thumbnail_reset(source);
+   GFX_THUMB_STATUS_STORE(&dest->status, GFX_THUMBNAIL_STATUS_AVAILABLE);
+}
+
 /* Resets (and free()s the current texture of) the
  * specified thumbnail */
 void gfx_thumbnail_reset(gfx_thumbnail_t *thumbnail)

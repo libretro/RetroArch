@@ -421,6 +421,7 @@ typedef struct
    int32_t scroll_y;
    int8_t gfx_thumbnails_prev;
    bool opening_file_image;
+   bool file_image_presented;
 
    rgui_particle_t particles[RGUI_NUM_PARTICLES]; /* float alignment */
 
@@ -7051,6 +7052,15 @@ static void rgui_render(void *data, unsigned dims,
    }
    current_display_cb = menu_input_dialog_get_display_kb();
 
+   /* Leave the last composed image on screen until the next decode
+    * completes. A failed request drains the queue and draws its error. */
+   if (show_fs_thumbnail && rgui->file_image_presented
+         && !rgui->fs_thumbnail.is_valid && rgui->thumbnail_queue_size
+         && !msgbox && !current_display_cb
+         && !(rgui->flags & RGUI_FLAG_SHOW_SCREENSAVER)
+         && !*rgui->media_requested_path && menu_media_selected_is_image(menu_st))
+      return;
+
    if (!(rgui->flags & RGUI_FLAG_FORCE_REDRAW))
    {
       msg_force = p_disp->flags & GFX_DISP_FLAG_MSG_FORCE;
@@ -7166,6 +7176,8 @@ static void rgui_render(void *data, unsigned dims,
    lent      = rgui_frame_loan(rgui, p_disp->framebuf_dims, fb_pitch,
          upscale_level);
 
+   rgui->file_image_presented = false;
+
    /* Render background */
    rgui_render_background(rgui, p_disp->framebuf_dims, fb_pitch);
 
@@ -7222,6 +7234,9 @@ static void rgui_render(void *data, unsigned dims,
 
       /* Draw thumbnail */
       rgui_render_fs_thumbnail(rgui, p_disp->framebuf_dims);
+      rgui->file_image_presented = rgui->fs_thumbnail.is_valid
+            && !*rgui->media_requested_path && !msgbox
+            && menu_media_selected_is_image(menu_st);
       rgui_media_gpu_cutout(rgui, p_disp->framebuf_dims);
       rgui_media_draw(rgui, p_disp->framebuf_dims);
 

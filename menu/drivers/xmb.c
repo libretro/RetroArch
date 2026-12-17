@@ -445,6 +445,7 @@ typedef struct xmb_handle
    menu_screensaver_t *screensaver;
 
    struct {
+      gfx_thumbnail_t previous_picture;
       gfx_thumbnail_t right;
       gfx_thumbnail_t left;
       gfx_thumbnail_t icon;
@@ -2426,6 +2427,7 @@ static void xmb_unload_thumbnail_textures(void *data)
    gfx_thumbnail_reset(&xmb->thumbnails.icon);
    gfx_thumbnail_reset(&xmb->thumbnails.savestate);
    gfx_thumbnail_reset(&xmb->thumbnails.camera);
+   gfx_thumbnail_reset(&xmb->thumbnails.previous_picture);
 }
 
 static void xmb_unload_icon_thumbnail_textures(void *xmb_handle_ptr)
@@ -6636,6 +6638,8 @@ static void xmb_hide_fullscreen_thumbnails(
    }
 #endif
 
+   gfx_thumbnail_reset(&xmb->thumbnails.previous_picture);
+
    /* Kill any existing fade in/out animations */
    gfx_animation_kill_by_tag(&alpha_tag);
 
@@ -8223,6 +8227,21 @@ static void xmb_render(void *data,
       gfx_thumbnail_reset(&xmb->thumbnails.right);
    }
 
+   /* Retire the old picture on the main thread once the replacement
+    * has finished fading in or the request has failed. */
+   if (xmb->thumbnails.previous_picture.texture)
+   {
+      const gfx_thumbnail_t *left  = &xmb->thumbnails.left;
+      const gfx_thumbnail_t *right = &xmb->thumbnails.right;
+      if ((right->status == GFX_THUMBNAIL_STATUS_AVAILABLE && right->alpha >= 0.9999f)
+            || (left->status == GFX_THUMBNAIL_STATUS_AVAILABLE && left->alpha >= 0.9999f)
+            || (left->status != GFX_THUMBNAIL_STATUS_PENDING
+               && right->status != GFX_THUMBNAIL_STATUS_PENDING
+               && (left->status == GFX_THUMBNAIL_STATUS_MISSING
+                  || right->status == GFX_THUMBNAIL_STATUS_MISSING)))
+         gfx_thumbnail_reset(&xmb->thumbnails.previous_picture);
+   }
+
    /* Advance animated thumbnails (animated WebP) once per frame on the
     * main thread. No-op for still images. */
    gfx_thumbnail_animate(&xmb->thumbnails.right,
@@ -9128,6 +9147,13 @@ XMB_NOINLINE static void xmb_draw_fullscreen_thumbnails(
       show_left_thumbnail  =
             (  left_thumbnail->status  == GFX_THUMBNAIL_STATUS_AVAILABLE
             || left_thumbnail->status  == GFX_THUMBNAIL_STATUS_PENDING);
+
+      if (xmb->thumbnails.previous_picture.texture)
+      {
+         right_thumbnail = &xmb->thumbnails.previous_picture;
+         show_right_thumbnail = true;
+         show_left_thumbnail = false;
+      }
 
       /* A browser picture may still be decoding after the overlay fade
        * starts. Bring its backdrop in with the picture itself. */
@@ -10774,6 +10800,7 @@ static void *xmb_init(void **userdata, bool video_is_threaded)
       return NULL;
    }
 
+   gfx_thumbnail_init_blank(&xmb->thumbnails.previous_picture);
    p_disp->scale_policy = &policy;
 
    /* Initialise last_{width,height} from the snapshot taken
@@ -11015,6 +11042,15 @@ static void xmb_navigation_pointer_changed(void *data)
 static void xmb_navigation_set(void *data, bool scroll)
 {
    xmb_handle_t *xmb = (xmb_handle_t*)data;
+   if (xmb->show_fullscreen_thumbnails && xmb->is_file_list
+         && menu_media_selected_is_image(menu_state_get_ptr()))
+   {
+      gfx_thumbnail_t *picture = xmb->thumbnails.left.status == GFX_THUMBNAIL_STATUS_AVAILABLE
+            ? &xmb->thumbnails.left : &xmb->thumbnails.right;
+      gfx_thumbnail_take_still(&xmb->thumbnails.previous_picture, picture);
+   }
+   else if (xmb->thumbnails.previous_picture.texture)
+      gfx_thumbnail_reset(&xmb->thumbnails.previous_picture);
    xmb_selection_pointer_changed(xmb, scroll);
    if (xmb->show_fullscreen_thumbnails
          && (xmb->is_file_list || (xmb->is_playlist
