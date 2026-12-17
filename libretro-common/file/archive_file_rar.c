@@ -313,8 +313,11 @@ static int rar_parse_file_iterate_step(void *context,
        * Listings still publish the current path to callers. */
       const char *name = entry->name;
       if (!file_cb && ctx->state->borrow_name
-            && strlen(name) < sizeof(userdata->current_file_path))
-         ctx->state->borrowed_name = name;
+            && entry->name_len < sizeof(userdata->current_file_path))
+      {
+         ctx->state->borrowed_name     = name;
+         ctx->state->borrowed_name_len = entry->name_len;
+      }
       else if (file_cb != rar_file_decompressed)
       {
          strlcpy(userdata->current_file_path, name,

@@ -121,6 +121,7 @@ typedef struct file_archive_transfer
     * borrowed_name is NULL. Consume the name before advancing or closing. */
    bool     borrow_name;
    const char *borrowed_name;
+   size_t borrowed_name_len; /* valid only when borrowed_name is set */
 } file_archive_transfer_t;
 
 typedef struct

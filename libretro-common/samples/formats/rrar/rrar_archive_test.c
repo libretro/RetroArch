@@ -360,7 +360,9 @@ static void mangle(const char *dir, const char *file)
                size_t   la = 0, lb = 0;
                int      xa, xb;
 
-               CHECK(!strcmp(ea->name, eb->name) && ea->size == eb->size
+               CHECK(ea->name_len == strlen(ea->name)
+                     && eb->name_len == ea->name_len
+                     && !strcmp(ea->name, eb->name) && ea->size == eb->size
                      && ea->supported == eb->supported && ea->is_dir == eb->is_dir, file);
                if (ea->is_dir || ea->size > 64u * 1024 * 1024)
                   continue;

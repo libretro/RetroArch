@@ -2180,7 +2180,7 @@ static size_t name_unicode(const uint8_t *name, size_t name_len, size_t ascii_le
 
 /* Takes the entry's name: as UTF-8, with '/' between its parts. */
 static int add_name(rrar_archive_t *a, const uint8_t *name, size_t name_len,
-      int unicode, const char **out)
+      int unicode, rrar_entry_t *entry)
 {
    /* (a UTF-16 unit is at most three bytes of UTF-8) */
    size_t need = unicode ? name_len * 3 + 8 : name_len + 1;
@@ -2230,7 +2230,8 @@ static int add_name(rrar_archive_t *a, const uint8_t *name, size_t name_len,
          if (dst[i] == '\\')
             dst[i] = '/';
    dst[n] = '\0';
-   *out   = dst;
+   entry->name     = dst;
+   entry->name_len = (uint32_t)(unicode ? strlen(dst) : n);
    a->names_len += n + 1;
    return RRAR_OK;
 }
@@ -2416,7 +2417,7 @@ static int parse_headers(rrar_archive_t *a)
             break;
          }
          if ((r = add_name(a, h + fixed, name_len,
-                     (flags & RAR_FILE_UNICODE) != 0, &e->name)) != RRAR_OK)
+                     (flags & RAR_FILE_UNICODE) != 0, e)) != RRAR_OK)
             break;
 
          is_dir = (flags & RAR_FILE_DIRECTORY) == RAR_FILE_DIRECTORY;
@@ -2617,7 +2618,7 @@ static int parse_headers5(rrar_archive_t *a)
                r = RRAR_ERROR_MEM;
                break;
             }
-            if ((r = add_name(a, h + (q - pos), (size_t)name_len, 0, &e->name)) != RRAR_OK)
+            if ((r = add_name(a, h + (q - pos), (size_t)name_len, 0, e)) != RRAR_OK)
                break;
 
             version = (unsigned)(info & 0x3f);

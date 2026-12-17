@@ -78,6 +78,7 @@ static void check_borrowed_name(const char *dir)
    file_archive_parse_file_iterate(&state, &returnerr, path, NULL,
          NULL, &userdata);
    if (!state.borrowed_name || strcmp(state.borrowed_name, "test.bin")
+         || state.borrowed_name_len != strlen("test.bin")
          || userdata.current_file_path[0])
       fail("borrowed member name", path);
    file_archive_parse_file_iterate(&state, &returnerr, path, NULL,

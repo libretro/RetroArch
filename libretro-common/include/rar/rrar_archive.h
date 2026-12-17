@@ -109,6 +109,7 @@ typedef struct rrar_entry
    /* 0: the archive has no CRC-32 for the entry (a RAR 5 archive made to
     * carry BLAKE2 hashes only), and extraction checks nothing */
    uint8_t     has_crc;
+   uint32_t    name_len;     /* bytes in the UTF-8 name, excluding NUL */
    /* How far back the packed data can refer: its dictionary size. */
    uint64_t    window;
 } rrar_entry_t;

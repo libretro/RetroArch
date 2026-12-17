@@ -1527,8 +1527,12 @@ static scan_members_t *task_database_members_read(const char *path)
          break;
       }
       if (w->state.borrowed_name)
+      {
          name = w->state.borrowed_name;
-      len = strlen(name);
+         len  = w->state.borrowed_name_len;
+      }
+      else
+         len = strlen(name);
       /* With name_dirs a folder ends in '/'; rar leaves a member it
        * cannot unpack unnamed: the set may not be all here. */
       if (!len)
