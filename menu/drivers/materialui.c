@@ -10025,6 +10025,35 @@ static void materialui_draw_keyboard(materialui_handle_t *mui,
    }
 }
 
+static void materialui_draw_media_timeline(void *driver, gfx_display_t *disp,
+      void *userdata, unsigned dims, const gfx_media_view_t *view, int progress)
+{
+   materialui_handle_t *mui = (materialui_handle_t*)driver;
+   const gfx_media_rect_t *bar = &view->layout.timeline;
+   int radius = bar->h * MUI_CORNER / MUI_MASK_SIZE;
+   float fill[16];
+   if (bar->w <= 0 || bar->h <= 0)
+      return;
+   hex32_to_rgba_normalized(0x494F50, fill, 1.0f);
+   materialui_draw_indicator(mui, disp, userdata, dims, bar->x, bar->y,
+         bar->w, bar->h, radius, fill);
+   if (progress > 0)
+   {
+      hex32_to_rgba_normalized(0x69E1DD, fill, 1.0f);
+      materialui_draw_indicator(mui, disp, userdata, dims, bar->x, bar->y,
+            progress, bar->h, MIN(radius, progress / 2), fill);
+   }
+   if (view->playback.seekable && view->playback.duration_us > 0)
+   {
+      int size = MIN(bar->w, bar->h + MAX(2, view->dragging ? bar->h : bar->h / 3));
+      int x = MAX(0, MIN(progress - size / 2, bar->w - size));
+      hex32_to_rgba_normalized(0xFFFFFF, fill, 1.0f);
+      materialui_draw_indicator(mui, disp, userdata, dims, bar->x + x,
+            bar->y - (size - bar->h) / 2, size, size,
+            size * MUI_CORNER / MUI_MASK_SIZE, fill);
+   }
+}
+
 static void materialui_draw_play_button(void *driver, gfx_display_t *disp,
       void *userdata, unsigned dims, const gfx_media_rect_t *button,
       bool paused, bool focused)
@@ -10268,7 +10297,8 @@ draw_viewer:
          video_info->dims, header_height, selection);
    menu_media_controls_draw_custom(&mui->media, p_disp, userdata,
          video_info->dims, mui->font_data.hint.font,
-         tex_list[MUI_TEXTURE_RESUME] ? materialui_draw_play_button : NULL, mui);
+         tex_list[MUI_TEXTURE_RESUME] ? materialui_draw_play_button : NULL,
+         materialui_draw_media_timeline, mui);
    if (mui->media.view.settings_preview)
    {
       unsigned preview_width = video_width / 4;

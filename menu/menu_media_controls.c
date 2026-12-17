@@ -831,12 +831,13 @@ void menu_media_controls_draw(menu_media_controls_t *media,
       gfx_display_t *display, void *userdata, unsigned dims,
       const font_data_t *font)
 {
-   menu_media_controls_draw_custom(media, display, userdata, dims, font, NULL, NULL);
+   menu_media_controls_draw_custom(media, display, userdata, dims, font, NULL, NULL, NULL);
 }
 
 void menu_media_controls_draw_custom(menu_media_controls_t *media,
       gfx_display_t *display, void *userdata, unsigned dims,
-      const font_data_t *font, menu_media_play_button_t play_button, void *driver)
+      const font_data_t *font, menu_media_play_button_t play_button,
+      menu_media_timeline_t timeline, void *driver)
 {
    const gfx_media_view_t *view;
    gfx_media_rect_t bar;
@@ -851,16 +852,22 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
    if (!view->visible || !view->layout.unit) return;
    menu_media_quad(display, userdata, dims, &view->layout.panel, 0.025f, 0.025f, 0.025f, 0.92f);
    bar = view->layout.timeline;
-   if (!view->image)
-      menu_media_quad(display, userdata, dims, &bar, 0.3f, 0.3f, 0.3f, 1.0f);
+   bar.w = 0;
    position = view->dragging ? view->drag_us : view->playback.position_us;
    if (view->playback.duration_us > 0)
    {
       double fraction = (double)position / (double)view->playback.duration_us;
       if (fraction < 0.0) fraction = 0.0;
       if (fraction > 1.0) fraction = 1.0;
-      bar.w = (int)(bar.w * fraction);
-      menu_media_quad(display, userdata, dims, &bar, 0.1f, 0.8f, 0.8f, 1.0f);
+      bar.w = (int)(view->layout.timeline.w * fraction);
+   }
+   if (!view->image && timeline)
+      timeline(driver, display, userdata, dims, view, bar.w);
+   else if (!view->image)
+   {
+      menu_media_quad(display, userdata, dims, &view->layout.timeline, 0.3f, 0.3f, 0.3f, 1.0f);
+      if (bar.w > 0)
+         menu_media_quad(display, userdata, dims, &bar, 0.1f, 0.8f, 0.8f, 1.0f);
    }
    if (!font || font->size <= 0.0f) return;
    scale = view->layout.unit * 0.75f / font->size;
