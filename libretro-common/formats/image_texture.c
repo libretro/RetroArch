@@ -702,6 +702,10 @@ enum image_loader_state image_loader_step_window(image_loader_t *l,
    st = image_loader_step(l, now, deadline);
    if (st == IMAGE_LOADER_WAIT && l->avail == l->len)
       return (l->state = IMAGE_LOADER_ERROR);
+#ifdef HAVE_RGIF
+   if (l->type == IMAGE_TYPE_GIF && st == IMAGE_LOADER_WAIT)
+      data_transfer_window_advance(dt, rgif_consumed((const rgif_t*)l->xfer));
+#endif
 #ifdef HAVE_RBMP
    if (l->type == IMAGE_TYPE_BMP && (st == IMAGE_LOADER_WAIT || st == IMAGE_LOADER_RUNNING))
       data_transfer_window_advance(dt, rbmp_consumed((const rbmp_t*)l->xfer));

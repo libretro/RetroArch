@@ -328,6 +328,37 @@ static void check_gif(rgif_t *g, const struct gif_desc *d, const char *what)
       CHECK(ok, what);
    }
 
+   /* Poison each discarded prefix, including partial codes and the
+    * boundaries where the dictionary grows or resets. */
+   {
+      uint8_t *bytes = (uint8_t*)calloc(o.n, 1);
+      void *pixels = NULL;
+      size_t at = 0, released = 0;
+      int rc = IMAGE_PROCESS_WAIT;
+      uint32_t one = 1;
+      rgif_set_buf_ptr(g, bytes, o.n);
+      while (at < o.n && rc == IMAGE_PROCESS_WAIT)
+      {
+         size_t n = o.n - at, off;
+         if (n > 37) n = 37;
+         memcpy(bytes + at, o.p + at, n);
+         at += n;
+         rgif_set_avail(g, at);
+         rc = rgif_process_image(g, &pixels, o.n, &w, &h, true);
+         if (rc != IMAGE_PROCESS_WAIT) break;
+         off = rgif_consumed(g);
+         CHECK(off >= released && off <= at && !pixels, what);
+         if (off < released || off > at) break;
+         memset(bytes + released, 0xa5, off - released);
+         released = off;
+      }
+      CHECK(rc == IMAGE_PROCESS_END && pixels && w == d->w && h == d->h, what);
+      if (pixels && *(uint8_t*)&one)
+         CHECK(!memcmp(pixels, e, (size_t)d->w * d->h * 4), what);
+      free(pixels);
+      free(bytes);
+   }
+
    /* cut short: what came before the cut, without reading past it */
    if (o.n > 40)
    {

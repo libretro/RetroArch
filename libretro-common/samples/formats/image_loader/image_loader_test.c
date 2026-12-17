@@ -698,15 +698,36 @@ static void check_gif_window(void)
       'G','I','F','8','9','a', 1,0,1,0,128,0,0, 0,0,0,255,255,255,
       44,0,0,0,0,1,0,1,0,0, 2,2,68,1,0,59
    };
-   size_t len = 196608;
+   size_t len = 327680;
    uint8_t *data = (uint8_t*)calloc(len, 1);
    struct window_input input = {data, 0};
    data_transfer_t *dt = data_transfer_open_window_reader(len, 0, window_read, &input);
    image_loader_t *l = image_loader_new(IMAGE_TYPE_GIF, NULL);
    struct texture_image img = {0};
+   size_t i, at = sizeof(gif) - 5;
+   enum image_loader_state st;
    if (!data) exit(2);
-   memcpy(data, gif, sizeof(gif));
-   CHECK(image_loader_step_window(l, dt, NULL, 0) == IMAGE_LOADER_DONE
+   memcpy(data, gif, at);
+   /* 512 sub-blocks of packed clear codes span two refills. */
+   for (i = 0; i < 512; i++)
+   {
+      unsigned j;
+      data[at++] = 255;
+      for (j = 0; j < 85; j++)
+      {
+         data[at++] = 0x24;
+         data[at++] = 0x49;
+         data[at++] = 0x92;
+      }
+   }
+   memcpy(data + at, gif + sizeof(gif) - 5, 5);
+   st = image_loader_step_window(l, dt, NULL, 0);
+   CHECK(st == IMAGE_LOADER_RUNNING && (!data_transfer_window_is_reserved(dt)
+         || data_transfer_window_resident(dt) < input.frontier),
+         "GIF releases compressed input inside the first image");
+   while (st == IMAGE_LOADER_RUNNING)
+      st = image_loader_step_window(l, dt, NULL, 0);
+   CHECK(st == IMAGE_LOADER_DONE
          && input.frontier < len && image_loader_finish(l, &img)
          && img.width == 1 && img.height == 1, "GIF still skips the remaining file");
    image_loader_free(l);

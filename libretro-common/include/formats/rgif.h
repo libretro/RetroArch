@@ -93,10 +93,12 @@ bool rgif_decode(rgif_t *g, const uint8_t *data, size_t len,
  *
  * rgif_set_avail() says how much of the buffer is resident yet; until
  * the first image is complete, rgif_process_image() returns
- * IMAGE_PROCESS_WAIT. Keep the resident prefix. rgif_header_ready() says
+ * IMAGE_PROCESS_WAIT. Keep bytes from rgif_consumed() onward.
+ * rgif_header_ready() says
  * whether @len bytes hold the header. */
 bool rgif_header_ready(const uint8_t *data, size_t len);
 bool rgif_set_buf_ptr(rgif_t *g, void *data, size_t len);
+size_t rgif_consumed(const rgif_t *g);
 void rgif_set_avail(rgif_t *g, size_t avail);
 int rgif_process_image(rgif_t *g, void **buf, size_t size,
       unsigned *width, unsigned *height, bool supports_rgba);

@@ -41,6 +41,27 @@
 
 #define RG_CODES 4096 /* 12-bit LZW codes */
 
+/* Where the image's pixels go, in the order its LZW stream gives them */
+struct rg_raster
+{
+   uint8_t *out;
+   size_t   stride;
+   unsigned x0, x1;       /* the image's columns, x0 to x1 - 1 */
+   unsigned y0, y1;       /* and rows */
+   unsigned x, y;         /* the next pixel */
+   unsigned step;         /* rows from one to the next in this pass */
+   unsigned parse;        /* interlace passes still to come */
+   unsigned blend;        /* transparent indices leave the canvas intact */
+   uint8_t *row;          /* out + y * stride */
+};
+
+struct rg_lzw
+{
+   unsigned lzw_cs, clear, codesize, codemask, avail, bits, valid, len;
+   int oldcode, first;
+   bool ended;
+};
+
 struct rgif
 {
    /* the LZW table: each code is its prefix code and one last index */
@@ -59,7 +80,10 @@ struct rgif
    size_t         len;
    size_t         avail;
    size_t         scan;
-   bool           blocks, image;
+   bool           blocks;
+   unsigned       width, height;
+   struct rg_raster raster;
+   struct rg_lzw    lzw;
 };
 
 /* The file, read as stb_image reads it: past the end, every byte is 0 */
@@ -165,22 +189,9 @@ rgif_t *rgif_new(void)
 
 void rgif_free(rgif_t *g)
 {
+   if (g) free(g->raster.out);
    free(g);
 }
-
-/* Where the image's pixels go, in the order its LZW stream gives them */
-struct rg_raster
-{
-   uint8_t *out;
-   size_t   stride;
-   unsigned x0, x1;       /* the image's columns, x0 to x1 - 1 */
-   unsigned y0, y1;       /* and rows */
-   unsigned x, y;         /* the next pixel */
-   unsigned step;         /* rows from one to the next in this pass */
-   unsigned parse;        /* interlace passes still to come */
-   unsigned blend;        /* transparent indices leave the canvas intact */
-   uint8_t *row;          /* out + y * stride */
-};
 
 /* A code's string, out to the image; the rows of an interlaced image in
  * GIF's four passes */
@@ -219,100 +230,122 @@ static void rg_emit(rgif_t *g, struct rg_raster *r, unsigned code)
    }
 }
 
-/* The image's LZW stream, as stb_image reads it; 0 where it is broken */
-static int rg_raster(rgif_t *g, struct rg_in *in, struct rg_raster *r)
+static int rg_lzw_begin(rgif_t *g, struct rg_in *in, struct rg_lzw *z)
 {
-   unsigned lzw_cs = rg_get8(in);
-   unsigned clear, codesize, codemask, avail, bits = 0, valid = 0, len = 0;
-   int      oldcode = -1, first = 1;
    unsigned i;
-
-   if (lzw_cs > 12)
+   memset(z, 0, sizeof(*z));
+   z->oldcode = -1;
+   z->first = 1;
+   z->lzw_cs = rg_get8(in);
+   if (z->lzw_cs > 12)
       return 0;
-   clear    = 1u << lzw_cs;
-   codesize = lzw_cs + 1;
-   codemask = (1u << codesize) - 1;
-   for (i = 0; i < clear; i++)
+   z->clear    = 1u << z->lzw_cs;
+   z->codesize = z->lzw_cs + 1;
+   z->codemask = (1u << z->codesize) - 1;
+   for (i = 0; i < z->clear; i++)
    {
       g->prefix[i] = -1;
       g->first[i]  = (uint8_t)i;
       g->suffix[i] = (uint8_t)i;
    }
-   avail = clear + 2;
+   z->avail = z->clear + 2;
 
+   return 1;
+}
+
+/* Return -1 only at a temporary frontier. At true EOF retain the
+ * one-shot decoder's zero padding. Dictionary entries live in g. */
+static int rg_lzw_run(rgif_t *g, struct rg_in *in, struct rg_raster *r,
+      struct rg_lzw *z, bool partial)
+{
    for (;;)
    {
       unsigned code;
-      if (valid < codesize)
+      if (z->ended || z->valid < z->codesize)
       {
-         if (!len)
+         if (!z->len)
          {
-            len = rg_get8(in); /* the next sub-block */
-            if (!len)
+            if (partial && in->at == in->len)
+               return -1;
+            z->len = rg_get8(in); /* the next sub-block */
+            if (!z->len)
                return 1;
          }
-         len--;
-         bits  |= rg_get8(in) << valid;
-         valid += 8;
+         if (z->ended)
+         {
+            size_t before = in->at;
+            rg_skip(in, z->len);
+            z->len -= (unsigned)(in->at - before);
+            if (z->len) return partial ? -1 : 1;
+            continue;
+         }
+         if (partial && in->at == in->len)
+            return -1;
+         z->len--;
+         z->bits  |= rg_get8(in) << z->valid;
+         z->valid += 8;
          continue;
       }
-      code   = bits & codemask;
-      bits >>= codesize;
-      valid -= codesize;
+      code   = z->bits & z->codemask;
+      z->bits >>= z->codesize;
+      z->valid -= z->codesize;
 
-      if (code == clear)
+      if (code == z->clear)
       {
-         codesize = lzw_cs + 1;
-         codemask = (1u << codesize) - 1;
-         avail    = clear + 2;
-         oldcode  = -1;
-         first    = 0;
+         z->codesize = z->lzw_cs + 1;
+         z->codemask = (1u << z->codesize) - 1;
+         z->avail    = z->clear + 2;
+         z->oldcode  = -1;
+         z->first    = 0;
       }
-      else if (code == clear + 1)
+      else if (code == z->clear + 1)
       {
-         /* the end: what is left of the sub-blocks is skipped */
-         rg_skip(in, len);
-         while ((len = rg_get8(in)) > 0)
-            rg_skip(in, len);
-         return 1;
+         z->ended = true;
       }
-      else if (code <= avail && code < RG_CODES)
+      else if (code <= z->avail && code < RG_CODES)
       {
-         if (first)
+         if (z->first)
             return 0; /* stb_image wants a clear code first */
-         if (oldcode >= 0)
+         if (z->oldcode >= 0)
          {
             /* past 4096 a code can never be named; stb_image still
              * counts them, up to 8192 */
-            if (avail < RG_CODES)
+            if (z->avail < RG_CODES)
             {
-               g->prefix[avail] = (int16_t)oldcode;
-               g->first[avail]  = g->first[oldcode];
-               g->suffix[avail] = code == avail ? g->first[oldcode]
+               g->prefix[z->avail] = (int16_t)z->oldcode;
+               g->first[z->avail]  = g->first[z->oldcode];
+               g->suffix[z->avail] = code == z->avail ? g->first[z->oldcode]
                   : g->first[code];
             }
-            if (++avail > 8192)
+            if (++z->avail > 8192)
                return 0;
          }
-         else if (code == avail)
+         else if (code == z->avail)
             return 0;
 
          rg_emit(g, r, code);
 
-         if ((avail & codemask) == 0 && avail <= 0x0fff)
+         if ((z->avail & z->codemask) == 0 && z->avail <= 0x0fff)
          {
-            codesize++;
-            codemask = (1u << codesize) - 1;
+            z->codesize++;
+            z->codemask = (1u << z->codesize) - 1;
          }
-         oldcode = (int)code;
+         z->oldcode = (int)code;
       }
       else
          return 0;
    }
 }
 
-bool rgif_decode(rgif_t *g, const uint8_t *data, size_t len,
-      uint8_t *out, size_t stride, unsigned order)
+static int rg_raster(rgif_t *g, struct rg_in *in, struct rg_raster *r)
+{
+   struct rg_lzw z;
+   return rg_lzw_begin(g, in, &z) && rg_lzw_run(g, in, r, &z, false) == 1;
+}
+
+static bool rg_prepare(rgif_t *g, const uint8_t *data, size_t len,
+      uint8_t *out, size_t stride, unsigned order,
+      struct rg_in *input, struct rg_raster *raster)
 {
    struct rg_in in;
    unsigned     w, h, flags, bgindex, eflags = 0, i;
@@ -408,7 +441,9 @@ bool rgif_decode(rgif_t *g, const uint8_t *data, size_t len,
             r.parse = 0;
          }
          r.row = out + (size_t)y * stride;
-         return rg_raster(g, &in, &r) != 0;
+         *input = in;
+         *raster = r;
+         return true;
       }
       else if (tag == 0x21) /* an extension */
       {
@@ -445,6 +480,15 @@ bool rgif_decode(rgif_t *g, const uint8_t *data, size_t len,
    }
 }
 
+bool rgif_decode(rgif_t *g, const uint8_t *data, size_t len,
+      uint8_t *out, size_t stride, unsigned order)
+{
+   struct rg_in in;
+   struct rg_raster r;
+   return rg_prepare(g, data, len, out, stride, order, &in, &r)
+         && rg_raster(g, &in, &r);
+}
+
 bool rgif_header_ready(const uint8_t *data, size_t len)
 {
    unsigned w, h;
@@ -459,7 +503,9 @@ bool rgif_set_buf_ptr(rgif_t *g, void *data, size_t len)
    g->len   = len;
    g->avail = len;
    g->scan = 0;
-   g->blocks = g->image = false;
+   g->blocks = false;
+   free(g->raster.out);
+   g->raster.out = NULL;
    return true;
 }
 
@@ -469,7 +515,7 @@ void rgif_set_avail(rgif_t *g, size_t avail)
       g->avail = avail < g->len ? avail : g->len;
 }
 
-/* Walk length bytes only, resuming at the next block on refill.
+/* Walk extensions only, resuming at the next block on refill.
  * Keep the prefix for the ordinary first-image decoder. A malformed
  * layout falls back to its existing whole-file handling. */
 static bool rgif_first_ready(rgif_t *g)
@@ -488,8 +534,6 @@ static bool rgif_first_ready(rgif_t *g)
       size_t left = g->avail - at;
       if (g->blocks)
       {
-         if (!p[at] && g->image)
-            return true;
          g->blocks = p[at] != 0;
          if (p[at] >= g->len - at) return false;
          g->scan += 1u + p[at];
@@ -508,8 +552,7 @@ static bool rgif_first_ready(rgif_t *g)
          if (flags & 128)
             bytes += 3u * (2u << (flags & 7));
          if (left < bytes) return false;
-         g->scan += bytes;
-         g->blocks = g->image = true;
+         return true;
       }
       else
          return false;
@@ -520,38 +563,62 @@ static bool rgif_first_ready(rgif_t *g)
 int rgif_process_image(rgif_t *g, void **buf, size_t size,
       unsigned *width, unsigned *height, bool supports_rgba)
 {
-   unsigned w, h, order;
-   size_t   len;
-   uint8_t *px;
-
+   struct rg_in in;
+   size_t len;
+   int status;
    if (!g || !g->buf || !buf)
       return IMAGE_PROCESS_ERROR;
    len = g->len ? g->len : size;
-   if (g->avail < len)
+   if (!g->raster.out)
    {
-      if (!rgif_first_ready(g))
+      unsigned order;
+      uint8_t *px;
+      if (g->avail < len && !rgif_first_ready(g))
          return IMAGE_PROCESS_WAIT;
-      len = g->avail;
+      if (!rgif_size(g->buf, g->avail, &g->width, &g->height)
+            || !g->width || !g->height
+            || (size_t)g->width * g->height > SIZE_MAX / 4)
+         return IMAGE_PROCESS_ERROR;
+      if (!(px = (uint8_t*)malloc((size_t)g->width * g->height * 4)))
+         return IMAGE_PROCESS_ERROR;
+      if (is_little_endian())
+         order = supports_rgba ? RGIF_RGBA : RGIF_BGRA;
+      else
+         order = supports_rgba ? RGIF_ABGR : RGIF_ARGB;
+      if (!rg_prepare(g, g->buf, g->avail, px, (size_t)g->width * 4,
+               order, &in, &g->raster) || !rg_lzw_begin(g, &in, &g->lzw))
+      {
+         free(px);
+         g->raster.out = NULL;
+         return IMAGE_PROCESS_ERROR;
+      }
    }
-   if (!rgif_size(g->buf, len, &w, &h) || !w || !h)
-      return IMAGE_PROCESS_ERROR;
-   if (!(px = (uint8_t*)malloc((size_t)w * h * 4)))
-      return IMAGE_PROCESS_ERROR;
-   /* the 32-bit pixel, ARGB or ABGR from the high byte, as it lies in
-    * memory */
-   if (is_little_endian())
-      order = supports_rgba ? RGIF_RGBA : RGIF_BGRA;
    else
-      order = supports_rgba ? RGIF_ABGR : RGIF_ARGB;
-   if (!rgif_decode(g, g->buf, len, px, (size_t)w * 4, order))
    {
-      free(px);
+      if (g->avail < g->scan) return IMAGE_PROCESS_WAIT;
+      in.p = g->buf;
+      in.at = g->scan;
+      in.len = g->avail;
+   }
+   status = rg_lzw_run(g, &in, &g->raster, &g->lzw, g->avail < len);
+   g->scan = in.at;
+   if (status < 0) return IMAGE_PROCESS_WAIT;
+   if (!status)
+   {
+      free(g->raster.out);
+      g->raster.out = NULL;
       return IMAGE_PROCESS_ERROR;
    }
-   *buf    = px;
-   *width  = w;
-   *height = h;
+   *buf = g->raster.out;
+   g->raster.out = NULL;
+   *width = g->width;
+   *height = g->height;
    return IMAGE_PROCESS_END;
+}
+
+size_t rgif_consumed(const rgif_t *g)
+{
+   return g && g->raster.out ? g->scan : 0;
 }
 
 /* A scan never touches bytes past the resident frontier. */
