@@ -1804,7 +1804,8 @@ static void lane_download_note(void)
          SYS), "not shown for it");
    /* A missing label must not reserve a second parse for the same stem. */
    oom_hits = 0;
-   oom_size = 2 * (sizeof(struct gtm_parse) + 2 * sizeof(size_t) + 2);
+   oom_size = sizeof(struct gtm_parse)
+         + 2 * (sizeof(struct gtm_parse) + 2 * sizeof(size_t) + 2);
    CHECK(task_pl_thumbnail_match_note_download("/p/dl.lpl",
          "/roms/Tetris (Japan).nes", "", SYS, GFX_THUMBNAIL_RESULT_BOXARTS,
          "Tetris.png", false, true), "no label: the file name fits");
@@ -3794,6 +3795,15 @@ static void lane_query_growth(void)
    CHECK(q != NULL, "allocate query for growth");
    if (!q)
       return;
+   oom_hits = 0;
+   oom_size = sizeof(struct gtm_parse) + 3 * bytes;
+   CHECK(!gfx_thumbnail_match_single("Two.png", names, 3, true)
+         && oom_hits == 1, "candidate and queries share one allocation");
+   oom_size = 0;
+   CHECK(!gfx_thumbnail_match_single("Two.png", names, (size_t)-1, true),
+         "reject overflowing single-candidate storage");
+   CHECK(gfx_thumbnail_match_single("Two.png", names, 3, true),
+         "single candidate retry after failed allocation");
    CHECK(gfx_thumbnail_match_query_set(q, names, 1, false),
          "initial query storage");
    oom_hits = 0;

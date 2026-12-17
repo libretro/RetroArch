@@ -1910,6 +1910,29 @@ void gfx_thumbnail_match_query_free(gfx_thumbnail_match_query_t *q)
    free(q);
 }
 
+/* A new set discards every parse. Keep the small lookup arrays after
+ * the parses, including an optional final parse for a single candidate.
+ * gtm_parse contains size_t, so the first two arrays are aligned. */
+static bool gtm_query_grow(gfx_thumbnail_match_query_t *q,
+      size_t count, bool candidate)
+{
+   const size_t bytes = sizeof(*q->parses) + sizeof(*q->lens)
+         + sizeof(*q->same) + sizeof(*q->state) + sizeof(*q->last);
+   const size_t extra = candidate ? sizeof(*q->parses) : 0;
+   struct gtm_parse *parses;
+   if (count > ((size_t)-1 - extra) / bytes
+         || !(parses = (struct gtm_parse*)malloc(count * bytes + extra)))
+      return false;
+   free(q->parses);
+   q->parses = parses;
+   q->lens   = (size_t*)(parses + count + (candidate ? 1 : 0));
+   q->same   = q->lens + count;
+   q->state  = (uint8_t*)(q->same + count);
+   q->last   = q->state + count;
+   q->cap    = count;
+   return true;
+}
+
 bool gfx_thumbnail_match_query_set(gfx_thumbnail_match_query_t *q,
       const char * const *queries, size_t num_queries, bool other_regions)
 {
@@ -1919,25 +1942,8 @@ bool gfx_thumbnail_match_query_set(gfx_thumbnail_match_query_t *q,
    q->count = 0;
    if (!queries)
       num_queries = 0;
-   if (num_queries > q->cap)
-   {
-      const size_t bytes = sizeof(*q->parses) + sizeof(*q->lens)
-            + sizeof(*q->same) + sizeof(*q->state) + sizeof(*q->last);
-      struct gtm_parse *parses;
-      /* A new set discards every parse. Avoid copying the old block
-       * and keep the small lookup arrays together after the parses.
-       * gtm_parse contains size_t, so the first two arrays are aligned. */
-      if (num_queries > (size_t)-1 / bytes
-            || !(parses = (struct gtm_parse*)malloc(num_queries * bytes)))
-         return false;
-      free(q->parses);
-      q->parses = parses;
-      q->lens   = (size_t*)(parses + num_queries);
-      q->same   = q->lens + num_queries;
-      q->state  = (uint8_t*)(q->same + num_queries);
-      q->last   = q->state + num_queries;
-      q->cap    = num_queries;
-   }
+   if (num_queries > q->cap && !gtm_query_grow(q, num_queries, false))
+      return false;
    q->queries       = queries;
    q->count         = num_queries;
    q->other_regions = other_regions;
@@ -2082,6 +2088,7 @@ bool gfx_thumbnail_match_single(const char *name, const char * const *queries,
       size_t num_queries, bool other_regions)
 {
    gfx_thumbnail_match_index_t idx = {0};
+   gfx_thumbnail_match_query_t q = {0};
    struct gtm_rec rec;
    const struct gtm_rec *loose = &rec;
    struct gtm_parse *p;
@@ -2092,11 +2099,12 @@ bool gfx_thumbnail_match_single(const char *name, const char * const *queries,
       return false;
    ext = gtm_ext(name, strlen(name), &stem_len);
    if (ext < 0 || !stem_len || stem_len >= GTM_NAME_MAX
-         || !(p = (struct gtm_parse*)malloc(sizeof(*p))))
+         || !gtm_query_grow(&q, num_queries, true))
       return false;
 
    /* Both sort orders contain just this record. Borrow its strings
     * until the synchronous lookup returns. */
+   p = q.parses + num_queries;
    gtm_parse_stem(p, name, stem_len);
    gtm_record_metadata(&rec, p, stem_len, ext, 1);
    rec.name      = name;
@@ -2108,8 +2116,9 @@ bool gfx_thumbnail_match_single(const char *name, const char * const *queries,
    idx.count     = 1;
    idx.types     = 1;
    idx.finalized = true;
-   matched = gfx_thumbnail_match_find_first(&idx, queries, num_queries,
-         other_regions, NULL) == GFX_THUMBNAIL_MATCH_FOUND;
-   free(p);
+   matched = gfx_thumbnail_match_query_set(&q, queries, num_queries, other_regions)
+         && gfx_thumbnail_match_query_find(&idx, &q,
+               GFX_THUMBNAIL_MATCH_ALL_TYPES, NULL) == GFX_THUMBNAIL_MATCH_FOUND;
+   free(q.parses);
    return matched;
 }
