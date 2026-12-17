@@ -527,6 +527,7 @@ struct gfx_thumbnail_match_index
    } order;
    unsigned types; /* the types any record has */
    bool finalized;
+   bool owns_loose;
 };
 
 
@@ -1570,9 +1571,22 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
       {
          if (!idx->scratch)
             idx->scratch = malloc(idx->count * sizeof(*idx->recs));
-         if (!idx->scratch || !(idx->by_loose = (const struct gtm_rec**)malloc(
-                     idx->count * sizeof(*idx->by_loose))))
+         if (!idx->scratch)
             idx->count = 0;
+         /* Records cannot grow after sorting starts. Their unused tail
+          * is pointer-aligned and outside both merge ranges. */
+         else if (idx->count <= (idx->cap - idx->count) * sizeof(*idx->recs)
+                  / sizeof(*idx->by_loose))
+            idx->by_loose = (const struct gtm_rec**)(idx->recs + idx->count);
+         else
+         {
+            idx->by_loose = (const struct gtm_rec**)malloc(
+                  idx->count * sizeof(*idx->by_loose));
+            if (idx->by_loose)
+               idx->owns_loose = true;
+            else
+               idx->count = 0;
+         }
       }
       if (!idx->count)
       {
@@ -1635,7 +1649,7 @@ void gfx_thumbnail_match_index_free(gfx_thumbnail_match_index_t *idx)
       free(b);
       b = next;
    }
-   if (idx->by_loose != &idx->order.single)
+   if (idx->owns_loose)
       free((void*)idx->by_loose);
    free(idx->recs);
    free(idx->names);

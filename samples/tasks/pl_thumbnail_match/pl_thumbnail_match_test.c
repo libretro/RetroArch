@@ -918,9 +918,6 @@ static void art(const char *type_dir, const char *name, bool present)
       filestream_delete(path);
 }
 
-/* The names fixture_init puts in its art folders, one index's worth */
-#define FX_ART 8
-
 static void fixture_init(void)
 {
    /* A fresh frame window: a frozen clock never ends a spent one */
@@ -3295,8 +3292,8 @@ static void lane_engine_oom(void)
    notified  = 0;
    oom_hits  = 0;
    leftovers = 0;
-   /* The small fixture reuses parser storage for the merge buffer. */
-   oom_size  = FX_ART * sizeof(const struct gtm_rec*);
+   /* The small fixture no longer allocates during sorting. */
+   oom_size  = sizeof(struct gtm_parse);
    task_queue_set_slow_handler_cb(count_leftovers, 1);
    push("");
    run(ONE_ITEM);
@@ -3836,6 +3833,7 @@ static void lane_lazy_index(void)
    oom_size = 2 * sizeof(struct gtm_rec);
    CHECK(idx && gfx_thumbnail_match_index_finalize_step(idx)
          && !oom_hits && !idx->parse && idx->scratch == parser
+         && !idx->owns_loose && (void*)idx->by_loose == (void*)(idx->recs + 2)
          && !gfx_thumbnail_match_index_add(idx, "Three.png"),
          "reuse parser storage and reject additions during sorting");
    oom_size = 0;
@@ -3854,6 +3852,21 @@ static void lane_lazy_index(void)
          && oom_hits == 1 && idx->finalized && !idx->count
          && !idx->parse && !idx->scratch,
          "failed sort allocation just beyond parser capacity");
+   oom_size = 0;
+   gfx_thumbnail_match_index_free(idx);
+
+   idx = gfx_thumbnail_match_index_new();
+   for (i = 0; idx && (!i || i < idx->cap); i++)
+   {
+      char name[32];
+      snprintf(name, sizeof(name), "Full%u.png", i);
+      CHECK(gfx_thumbnail_match_index_add(idx, name), "fill record %u", i);
+   }
+   oom_hits = 0;
+   oom_size = i * sizeof(const struct gtm_rec*);
+   CHECK(idx && !gfx_thumbnail_match_index_finalize_step(idx)
+         && oom_hits == 1 && idx->finalized && !idx->count && !idx->scratch,
+         "failed loose order allocation for full record storage");
    oom_size = 0;
    gfx_thumbnail_match_index_free(idx);
 }
