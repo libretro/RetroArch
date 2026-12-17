@@ -13,7 +13,6 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -716,6 +715,30 @@ static bool pl_thumb_match_has_art(pl_thumb_match_t *m, const char *name)
    return false;
 }
 
+/* Validate and decode the eight digits together. Zero also denotes
+ * the placeholder written by a manual scan. */
+static uint32_t pl_thumb_match_crc(const char *s, size_t len)
+{
+   uint32_t crc = 0;
+   size_t i;
+   if (len != 8)
+      return 0;
+   for (i = 0; i < 8; i++)
+   {
+      unsigned c = (unsigned char)s[i];
+      unsigned digit = c - '0';
+      if (digit > 9)
+      {
+         digit = (c | 0x20u) - 'a';
+         if (digit > 5)
+            return 0;
+         digit += 10;
+      }
+      crc = (crc << 4) | digit;
+   }
+   return crc;
+}
+
 /* The entry's crc or serial, kept for the rdb named after its database.
  * false on OOM. */
 static bool pl_thumb_match_anchor(pl_thumb_match_t *m,
@@ -734,13 +757,7 @@ static bool pl_thumb_match_anchor(pl_thumb_match_t *m,
    if (!bar || (db_name != m->last_db_name && strchr(db_name, '|')))
       return true;
    if (string_is_equal(bar + 1, "crc"))
-   {
-      i = 0;
-      while (i < 8 && isxdigit((unsigned char)e->crc32[i]))
-         i++;
-      if (i == 8 && bar == e->crc32 + 8)
-         e->anchor.crc = (uint32_t)strtoul(e->crc32, NULL, 16);
-   }
+      e->anchor.crc = pl_thumb_match_crc(e->crc32, (size_t)(bar - e->crc32));
    else if (string_is_equal(bar + 1, "serial") && bar > e->crc32)
    {
       e->anchor.serial     = e->crc32;

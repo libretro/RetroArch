@@ -3817,6 +3817,21 @@ static void lane_cache_lend(void)
 }
 
 #ifdef HAVE_LIBRETRODB
+static void lane_playlist_crc(void)
+{
+   static const char *invalid[] = {
+      "", "1234567", "123456789", "00000000", "0x123456", "-1234567",
+      " 1234567", "1234567G", "abcde:01", "1234567\xff"
+   };
+   size_t i;
+   CHECK(pl_thumb_match_crc("aBcD0123|crc", 8) == 0xabcd0123u
+         && pl_thumb_match_crc("FFFFFFFF", 8) == 0xffffffffu
+         && pl_thumb_match_crc("00000001", 8) == 1, "decode playlist CRC span");
+   for (i = 0; i < ARRAY_SIZE(invalid); i++)
+      CHECK(!pl_thumb_match_crc(invalid[i], strlen(invalid[i])),
+            "ignore invalid or placeholder CRC %u", (unsigned)i);
+}
+
 static void lane_repeated_database(void)
 {
    pl_thumb_match_t *m = (pl_thumb_match_t*)calloc(1, sizeof(*m));
@@ -4553,6 +4568,7 @@ int main(void)
    shim_vfs();
 #ifdef HAVE_LIBRETRODB
    lane_repeated_database();
+   lane_playlist_crc();
    lane_lazy_crc_sort();
    lane_borrow_hit_anchor();
    lane_cancel_hit_merge();
