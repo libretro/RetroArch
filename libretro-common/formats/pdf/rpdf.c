@@ -8,11 +8,18 @@
 #include <ctype.h>
 
 #define PDF_OBJECTS 65536
+struct rpdf_page
+{
+   unsigned object;
+   const char *media_box;
+};
+
 struct rpdf
 {
    char *data;
    size_t size;
-   unsigned *offset, *page;
+   unsigned *offset;
+   struct rpdf_page *page;
    unsigned objects, pages;
 };
 
@@ -65,23 +72,30 @@ static const char *rpdf_field(const char *s, const char *key)
    return hit && hit < end ? rpdf_space(hit+strlen(key)) : NULL;
 }
 
-static int rpdf_walk(rpdf_t *p, unsigned id, unsigned depth, unsigned char *seen)
+static int rpdf_walk(rpdf_t *p, unsigned id, unsigned depth,
+      unsigned char *seen, const char *inherited_box)
 {
    const char *obj = rpdf_object(p,id), *kids;
+   const char *media_box;
    if (!obj || depth > 64 || seen[id]) return 0;
    seen[id] = 1;
+   media_box = rpdf_field(obj,"/MediaBox");
+   if (!media_box)
+      media_box = inherited_box;
    kids = rpdf_field(obj,"/Kids");
    if (!kids)
    {
       if (!rpdf_field(obj,"/Contents")) return 0;
-      p->page[p->pages++] = id;
+      p->page[p->pages].object = id;
+      p->page[p->pages].media_box = media_box;
+      p->pages++;
       return 1;
    }
    if (*kids++ != '[') return 0;
    while (*(kids = rpdf_space(kids)) != ']')
    {
       unsigned child;
-      if (!rpdf_reference(&kids,&child) || !rpdf_walk(p,child,depth+1,seen)) return 0;
+      if (!rpdf_reference(&kids,&child) || !rpdf_walk(p,child,depth+1,seen,media_box)) return 0;
    }
    return 1;
 }
@@ -119,7 +133,7 @@ rpdf_t *rpdf_open(const char *path)
    if (!rpdf_number(&s,&first) || first || !rpdf_number(&s,&p->objects) ||
        !p->objects || p->objects > PDF_OBJECTS) goto fail;
    p->offset = (unsigned*)calloc(p->objects,sizeof(unsigned));
-   p->page = (unsigned*)calloc(p->objects,sizeof(unsigned));
+   p->page = (struct rpdf_page*)calloc(p->objects,sizeof(*p->page));
    seen = (unsigned char*)calloc(p->objects,1);
    if (!p->offset || !p->page || !seen) goto fail;
    for (i=0;i<p->objects;i++)
@@ -135,7 +149,7 @@ rpdf_t *rpdf_open(const char *path)
        !(s = strstr(s,"/Root"))) goto fail;
    s += 5;
    if (!rpdf_reference(&s,&root) || !(s = rpdf_field(rpdf_object(p,root),"/Pages")) ||
-       !rpdf_reference(&s,&root) || !rpdf_walk(p,root,0,seen) || !p->pages) goto fail;
+       !rpdf_reference(&s,&root) || !rpdf_walk(p,root,0,seen,NULL) || !p->pages) goto fail;
    free(seen);
    filestream_close(f);
    return p;
@@ -164,8 +178,8 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
    int in_text=0;
    int left=0,right=0,bottom=0,top=0;
    if (page >= p->pages) return NULL;
-   obj = rpdf_object(p,p->page[page]);
-   s = rpdf_field(obj,"/MediaBox");
+   obj = rpdf_object(p,p->page[page].object);
+   s = p->page[page].media_box;
    if (!s || *s++ != '[' || !rpdf_number(&s,&x) || x || !rpdf_number(&s,&y) || y ||
        !rpdf_number(&s,&w) || !rpdf_number(&s,&h) || !w || !h || w>4096 || h>4096 ||
        *rpdf_space(s) != ']') return NULL;
