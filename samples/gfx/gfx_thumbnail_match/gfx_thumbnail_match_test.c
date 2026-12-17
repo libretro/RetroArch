@@ -298,11 +298,27 @@ static void test_fold(void)
    }
    {
       const char *multi = "Game (Zulu Soft) (Alpha Soft)";
+      const char *ordered = "Game (Alpha Soft) (Alpha Soft) (Zulu Soft)";
+      const char *partial = "Game (Alpha Soft) (Zulu Soft) (Bravo Soft)";
       const char *single = "Game (USA) (Zulu Soft) [!]";
       gtm_parse_stem(&parsed, multi, strlen(multi));
       if (strcmp(gtm_identity_key(&parsed), "alpha soft\001zulu soft"))
       {
          printf("[FAIL] sorted identity tags\n");
+         failures++;
+      }
+      gtm_parse_stem(&parsed, ordered, strlen(ordered));
+      if (gtm_identity_key(&parsed) != parsed.tagbuf
+            || strcmp(parsed.tagbuf, "alpha soft\001alpha soft\001zulu soft")
+            || parsed.ident_len != strlen(parsed.tagbuf))
+      {
+         printf("[FAIL] join ordered and duplicate tags in place\n");
+         failures++;
+      }
+      gtm_parse_stem(&parsed, partial, strlen(partial));
+      if (strcmp(gtm_identity_key(&parsed), "alpha soft\001bravo soft\001zulu soft"))
+      {
+         printf("[FAIL] reorder tags after a sorted prefix\n");
          failures++;
       }
       gtm_parse_stem(&parsed, single, strlen(single));

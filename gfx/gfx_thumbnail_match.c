@@ -472,7 +472,8 @@ struct gtm_parse
    unsigned rev;
    unsigned disc;
    unsigned ntags;
-   unsigned nident;
+   uint8_t nident; /* At most GTM_MAX_TAGS (16). */
+   bool reordered;
    unsigned flags;
    char stem[GTM_NAME_MAX];
    char key[GTM_NAME_MAX + 8];
@@ -1058,19 +1059,21 @@ static void gtm_parse_tags(struct gtm_parse *p, const char *s, const char *e)
    }
 }
 
-/* A single tag is already terminated and in canonical order. */
+/* Only out-of-order tags need a separate joined string. */
 static const char *gtm_identity_key(const struct gtm_parse *p)
 {
-   return p->nident == 1 ? p->tagbuf : p->ident;
+   return p->reordered ? p->ident : p->tagbuf;
 }
 
 static void gtm_join_identity(struct gtm_parse *p)
 {
    struct gtm_out o;
    unsigned i, j;
-   if (p->nident == 1)
+   p->reordered = false;
+   if (!p->nident)
    {
-      p->ident_len = p->tag_len - 1;
+      p->tagbuf[0] = '\0';
+      p->ident_len = 0;
       return;
    }
    for (i = 1; i < p->nident; i++)
@@ -1078,8 +1081,20 @@ static void gtm_join_identity(struct gtm_parse *p)
       size_t t = p->tags[i];
       for (j = i; j > 0
             && strcmp(p->tagbuf + p->tags[j - 1], p->tagbuf + t) > 0; j--)
+      {
          p->tags[j] = p->tags[j - 1];
+         p->reordered = true;
+      }
       p->tags[j] = t;
+   }
+   if (!p->reordered)
+   {
+      /* Each offset follows the preceding tag's terminator. Keep the
+       * final terminator and replace only those between tags. */
+      for (i = 1; i < p->nident; i++)
+         p->tagbuf[p->tags[i] - 1] = '\001';
+      p->ident_len = p->tag_len - 1;
+      return;
    }
    o.s         = p->ident;
    o.len       = 0;
