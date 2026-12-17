@@ -367,6 +367,55 @@ static int rpdf_hex_digit(unsigned char ch)
    return -1;
 }
 
+struct rpdf_rect
+{
+   int left, right, bottom, top, direction;
+};
+
+static int rpdf_fill_rects(uint32_t *pixels, unsigned width, unsigned height,
+      const struct rpdf_rect *rects, unsigned count, int even_odd, uint32_t color)
+{
+   int y, x, bottom = (int)height, top = 0, left = (int)width, right = 0;
+   unsigned i;
+   int *delta;
+   for (i = 0; i < count; i++)
+   {
+      if (rects[i].bottom < bottom) bottom = rects[i].bottom;
+      if (rects[i].top > top) top = rects[i].top;
+      if (rects[i].left < left) left = rects[i].left;
+      if (rects[i].right > right) right = rects[i].right;
+   }
+   if (left >= right || bottom >= top) return 1;
+   if (count == 1)
+   {
+      for (y = bottom; y < top; y++)
+         for (x = left; x < right; x++)
+            pixels[(height-1-y)*width+x] = color;
+      return 1;
+   }
+   delta = (int*)malloc((right-left+1)*sizeof(*delta));
+   if (!delta) return 0;
+   for (y = bottom; y < top; y++)
+   {
+      int winding = 0;
+      memset(delta, 0, (right-left+1)*sizeof(*delta));
+      for (i = 0; i < count; i++)
+         if (y >= rects[i].bottom && y < rects[i].top)
+         {
+            delta[rects[i].left-left] += rects[i].direction;
+            delta[rects[i].right-left] -= rects[i].direction;
+         }
+      for (x = left; x < right; x++)
+      {
+         winding += delta[x-left];
+         if (even_odd ? winding % 2 : winding)
+            pixels[(height-1-y)*width+x] = color;
+      }
+   }
+   free(delta);
+   return 1;
+}
+
 uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
 {
    const char *obj, *s, *end;
@@ -387,7 +436,8 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
    char *decoded = NULL;
    double text_x=0, text_y=0, line_x=0;
    int in_text=0;
-   int left=0,right=0,bottom=0,top=0;
+   struct rpdf_rect first_rect, *rects = &first_rect;
+   unsigned rect_count = 0, capacity = 1;
    if (page >= p->pages) return NULL;
    obj = rpdf_object(p,p->page[page].object);
    s = p->page[page].media_box;
@@ -615,18 +665,40 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
          int y0 = (int)floor(args[1] - y_min);
          int x1 = (int)floor(args[0] + args[2] - x_min);
          int y1 = (int)floor(args[1] + args[3] - y_min);
-         left   = x0 < x1 ? x0 : x1;
-         right  = x0 < x1 ? x1 : x0;
-         bottom = y0 < y1 ? y0 : y1;
-         top    = y0 < y1 ? y1 : y0;
+         struct rpdf_rect rect;
+         rect.direction = (x1 < x0) == (y1 < y0) ? 1 : -1;
+         rect.left = x0 < x1 ? x0 : x1;
+         rect.right = x0 < x1 ? x1 : x0;
+         rect.bottom = y0 < y1 ? y0 : y1;
+         rect.top = y0 < y1 ? y1 : y0;
+         if (rect.left < 0) rect.left = 0;
+         if (rect.bottom < 0) rect.bottom = 0;
+         if (rect.right > (int)w) rect.right = (int)w;
+         if (rect.top > (int)h) rect.top = (int)h;
+         if (rect.left < rect.right && rect.bottom < rect.top)
+         {
+            if (rect_count == capacity)
+            {
+               struct rpdf_rect *grown;
+               if (capacity >= 4096) goto fail;
+               grown = (struct rpdf_rect*)realloc(rects == &first_rect ? NULL : rects,
+                     2 * capacity * sizeof(*rects));
+               if (!grown) goto fail;
+               if (capacity == 1) grown[0] = first_rect;
+               rects = grown;
+               capacity *= 2;
+            }
+            rects[rect_count++] = rect;
+         }
       }
-      else if (s-token == 1 && *token=='f' && !n)
+      else if (!n && s-token == 1 && *token == 'n')
+         rect_count = 0;
+      else if (!n && ((s-token == 1 && (*token == 'f' || *token == 'F')) ||
+                      (s-token == 2 && !memcmp(token,"f*",2))))
       {
-         int row,col;
-         for (row=bottom<0?0:bottom;row<top && row<(int)h;row++)
-            for (col=left<0?0:left;col<right && col<(int)w;col++)
-               pixels[(h-1-row)*w+col]=state.color;
-         left=right=0;
+         if (!rpdf_fill_rects(pixels, w, h, rects, rect_count, s-token == 2, state.color))
+            goto fail;
+         rect_count = 0;
       }
       else
       {
@@ -671,9 +743,11 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
    }
    *width=(int)w;
    *height=(int)h;
+   if (rects != &first_rect) free(rects);
    free(decoded);
    return pixels;
 fail:
+   if (rects != &first_rect) free(rects);
    free(decoded);
    free(pixels);
    return NULL;
