@@ -65,6 +65,16 @@ void audio_mix_s16_to_float_AVX2(float *dst, const int16_t *src,
 size_t audio_mix_gain_s16_AVX2(int16_t *dst, const int16_t *base,
       const int16_t *pcm, size_t samples, int32_t gain_q16);
 
+#if (defined(__clang__) && __clang_major__ >= 5 && \
+      ((!defined(__SCE__) && !defined(_MSC_VER)) || \
+       (defined(__AVX512BW__) && defined(__AVX512VL__)))) || \
+      (defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 7) || \
+      (defined(_MSC_VER) && !defined(__clang__) && _MSC_VER >= 1911)
+#define AUDIO_MIX_HAVE_AVX512_GAIN 1
+size_t audio_mix_gain_s16_AVX512(int16_t *dst, const int16_t *base,
+      const int16_t *pcm, size_t samples, int32_t gain_q16);
+#endif
+
 void audio_mix_add_s16_AVX2(int16_t *dst, const int16_t *base,
       const int16_t *pcm, size_t samples);
 

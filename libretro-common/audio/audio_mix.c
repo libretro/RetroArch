@@ -186,6 +186,36 @@ size_t audio_mix_gain_s16_AVX2(int16_t *dst, const int16_t *base,
    return i;
 }
 
+#ifdef AUDIO_MIX_HAVE_AVX512_GAIN
+AUDIO_MIX_TARGET("avx512f,avx512bw,avx512vl")
+size_t audio_mix_gain_s16_AVX512(int16_t *dst, const int16_t *base,
+      const int16_t *pcm, size_t samples, int32_t gain_q16)
+{
+   size_t i = 0;
+   __m512i whole    = _mm512_set1_epi32(gain_q16 >> 16);
+   __m512i fraction = _mm512_set1_epi32(gain_q16 & 0xffff);
+   __m512i half     = _mm512_set1_epi32(0x8000);
+   for (; i < samples; i += 16)
+   {
+      size_t left = samples - i;
+      __mmask16 mask = left >= 16 ? (__mmask16)0xffff
+            : (__mmask16)((1u << left) - 1);
+      __m512i x = _mm512_cvtepi16_epi32(
+            _mm256_maskz_loadu_epi16(mask, pcm + i));
+      __m512i game = _mm512_cvtepi16_epi32(
+            _mm256_maskz_loadu_epi16(mask, base + i));
+      /* Negative products need a bias of 0x7fff for halfway cases. */
+      __m512i sign = _mm512_srai_epi32(_mm512_xor_si512(x, whole), 31);
+      __m512i frac = _mm512_add_epi32(_mm512_mullo_epi32(x, fraction),
+            _mm512_add_epi32(half, sign));
+      __m512i sum = _mm512_add_epi32(game, _mm512_mullo_epi32(x, whole));
+      sum = _mm512_add_epi32(sum, _mm512_srai_epi32(frac, 16));
+      _mm512_mask_cvtsepi32_storeu_epi16(dst + i, mask, sum);
+   }
+   return samples;
+}
+#endif
+
 AUDIO_MIX_TARGET("avx2")
 void audio_mix_add_s16_AVX2(int16_t *dst, const int16_t *base,
       const int16_t *pcm, size_t samples)
