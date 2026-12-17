@@ -410,14 +410,30 @@ static bool gfx_media_refresh_playback(gfx_media_controls_t *c,
    return true;
 }
 
+/* Split the space between buttons at its midpoint. Hover, press and
+ * release must agree, including beside the wider Shaders button. */
+static int gfx_media_button_at(const gfx_media_controls_t *c, int x, int y)
+{
+   const gfx_media_rect_t *buttons = c->layout.buttons;
+   int count = (int)c->layout.button_count;
+   int i;
+   if (!count || x < buttons[0].x || y < buttons[0].y ||
+         y >= buttons[0].y + buttons[0].h ||
+         x >= buttons[count-1].x + buttons[count-1].w)
+      return -1;
+   for (i = 0; i + 1 < count; i++)
+      if (x < (buttons[i].x + buttons[i].w + buttons[i+1].x) / 2)
+         break;
+   return i;
+}
+
 static void gfx_media_update_hover(gfx_media_controls_t *c, int x, int y)
 {
-   int i;
    if (c->suppress_hover)
       return;
-   c->hover = gfx_media_inside(&c->layout.panel, x, y) ? (int)c->layout.button_count : -1;
-   for (i = 0; i < (int)c->layout.button_count; i++)
-      if (gfx_media_inside(&c->layout.buttons[i], x, y)) c->hover = i;
+   c->hover = gfx_media_button_at(c, x, y);
+   if (c->hover < 0 && gfx_media_inside(&c->layout.panel, x, y))
+      c->hover = (int)c->layout.button_count;
 }
 
 static unsigned gfx_media_base_buttons(const gfx_media_target_t *target)
@@ -785,13 +801,11 @@ void gfx_media_controls_release(gfx_media_controls_t *c, int x, int y,
          c->target.seek(c->target.user, gfx_media_drag_position(c, x), now);
    }
    else
-      for (i = 0; i < (int)c->layout.button_count; i++)
-         if (gfx_media_inside(&c->layout.buttons[i], x, y))
-         {
-            if (c->held && c->press_target != i) break;
-            gfx_media_button(c, (unsigned)i, now);
-            break;
-         }
+   {
+      i = gfx_media_button_at(c, x, y);
+      if (i >= 0 && (!c->held || c->press_target == i))
+         gfx_media_button(c, (unsigned)i, now);
+   }
    c->held = c->dragging = false;
    c->press_target = -1;
 }

@@ -761,6 +761,21 @@ static void pointer_focus_handoff(void)
    gfx_media_controls_pointer(&c, 1, 1, false, true, 4000011);
    CHECK(gfx_media_controls_update(&c, &target, 640, 480, 8000012));
    CHECK(!c.visible);
+   /* Split the first gap without allowing a drag across the boundary
+    * to activate either control. */
+   x = c.layout.buttons[0].x + c.layout.buttons[0].w;
+   CHECK(c.layout.buttons[1].x - x >= 2);
+   gfx_media_controls_pointer(&c, x, y, true, true, 8000013);
+   CHECK(c.hover == 0 && c.press_target == 0);
+   gfx_media_controls_release(&c, c.layout.buttons[1].x - 1, y, 8000014);
+   CHECK(!f.pauses && !f.seeks);
+   gfx_media_controls_pointer(&c, x, y, true, true, 8000015);
+   gfx_media_controls_release(&c, x, y, 8000016);
+   CHECK(f.pauses == 1);
+   gfx_media_controls_pointer(&c, c.layout.buttons[1].x - 1, y, false, true, 8000017);
+   CHECK(c.hover == 1);
+   gfx_media_controls_pointer(&c, c.layout.buttons[0].x - 1, y, false, true, 8000018);
+   CHECK(c.hover == (int)c.layout.button_count);
 }
 
 static void transport(void)
@@ -1707,6 +1722,18 @@ static void audio_toolbar(bool shaders)
                gfx_media_controls_pointer(&controls, button->x + button->w / 2,
                      button->y + 1, false, true, 16);
                CHECK(controls.hover == (int)i);
+               if (i > 0)
+               {
+                  int edge = controls.layout.buttons[i-1].x
+                        + controls.layout.buttons[i-1].w;
+                  int split = edge + (button->x - edge) / 2;
+                  gfx_media_controls_pointer(&controls, split - 1,
+                        button->y, false, true, 16);
+                  CHECK(controls.hover == (int)i - 1);
+                  gfx_media_controls_pointer(&controls, split,
+                        button->y, false, true, 16);
+                  CHECK(controls.hover == (int)i);
+               }
             }
          }
       }
