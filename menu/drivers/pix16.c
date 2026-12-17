@@ -600,14 +600,14 @@ typedef struct
    int  mg_icon_cat;          /* >= 0: showing that category's icons */
    int mg_sel;                /* highlighted row */
    size_t mg_n;               /* rows in the merge picker */
-   size_t mg_map[64];         /* grid indices, for the picker */
-   char mg_label[64][40];     /* their labels */
+   unsigned char mg_map[64];  /* arrange slots or popular icon indices */
    char mg_name[NAME_MAX_LENGTH];   /* system the actions apply to */
    char mg_member[NAME_MAX_LENGTH]; /* its playlist name */
 
    int order_sel;             /* highlighted row */
    size_t order_n;            /* rows in it */
-   size_t order_map[64];      /* list indices, top to bottom */
+   unsigned char order_row[64]; /* display row -> stable slot */
+   size_t order_map[64];      /* slot -> list index */
    char order_label[64][40];  /* their names, copied when it opens */
    unsigned char order_state[64]; /* 0 tile, 1 merged away, 2 hidden */
    bool picker_pce;           /* ...and it is the PC Engine one */
@@ -3831,8 +3831,8 @@ static const char *pix16_mg_pick_text(pix16_t *pix, size_t row)
    if (pix->mg_icon_more)
       return row < pix16_icon_all_n ? pix16_icon_all[row] : "";
    if (pix->mg_icon)
-      return row == 0 ? pix16_msg(MSG_PIX16_MORE) : pix->mg_label[row - 1];
-   return pix->mg_label[row];
+      return row == 0 ? pix16_msg(MSG_PIX16_MORE) : pix16_systems[pix->mg_map[row - 1]].short_name;
+   return pix->order_label[pix->mg_map[row]];
 }
 
 /* Drop a system's line from pix16_groups.txt (its tile returns) */
@@ -4111,44 +4111,50 @@ static void pix16_order_apply(pix16_t *pix, const file_list_t *list)
 static void pix16_order_commit(pix16_t *pix)
 {
    file_list_t *ol = pix16_selection_buf();
-   size_t k;
-   size_t kept = pix16_order_n;
-   char (*before)[NAME_MAX_LENGTH] = NULL;
+   bool shown[PIX16_ORDER_MAX] = {false};
+   unsigned char slots[PIX16_ORDER_MAX];
+   size_t k, j, visible = 0, kept = 0;
 
-   if (kept)
-   {
-      before = (char (*)[NAME_MAX_LENGTH])malloc(kept * sizeof(*before));
-      if (before)
-         memcpy(before, pix16_order, kept * sizeof(*before));
-   }
-   pix16_order_n = 0;
+   /* Mark names supplied by the window before reusing the saved array.
+    * The selection list owns the paths throughout this operation. */
    if (ol)
-      for (k = 0; k < pix->order_n && pix16_order_n < PIX16_ORDER_MAX; k++)
+      for (k = 0; k < pix->order_n; k++)
       {
          char base[NAME_MAX_LENGTH];
-         pix16_order_base(ol->list[pix->order_map[k]].path, base, sizeof(base));
-         if (base[0])
-            strlcpy(pix16_order[pix16_order_n++], base, sizeof(pix16_order[0]));
-      }
-   if (before)
-   {
-      size_t b;
-      for (b = 0; b < kept && pix16_order_n < PIX16_ORDER_MAX; b++)
-      {
-         size_t j;
-         bool have = false;
+         size_t idx = pix->order_map[pix->order_row[k]];
+         pix16_order_base(ol->list[idx].path, base, sizeof(base));
+         if (!base[0])
+            continue;
+         slots[visible++] = pix->order_row[k];
          for (j = 0; j < pix16_order_n; j++)
-            if (string_is_equal_noncase(before[b], pix16_order[j]))
-            {
-               have = true;
-               break;
-            }
-         if (!have)
-            strlcpy(pix16_order[pix16_order_n++], before[b],
-                  sizeof(pix16_order[0]));
+            if (!shown[j] && string_is_equal_noncase(base, pix16_order[j]))
+               shown[j] = true;
       }
-      free(before);
+
+   /* Compact unseen names in their original order, dropping duplicates,
+    * then make room for the visible prefix without a full snapshot. */
+   for (k = 0; k < pix16_order_n && visible + kept < PIX16_ORDER_MAX; k++)
+   {
+      if (shown[k])
+         continue;
+      for (j = 0; j < kept; j++)
+         if (string_is_equal_noncase(pix16_order[k], pix16_order[j]))
+            break;
+      if (j != kept)
+         continue;
+      if (kept != k)
+         memmove(pix16_order[kept], pix16_order[k], strlen(pix16_order[k]) + 1);
+      kept++;
    }
+   if (visible && kept)
+      memmove(pix16_order + visible, pix16_order, kept * sizeof(pix16_order[0]));
+
+   for (k = 0; k < visible; k++)
+   {
+      size_t idx = pix->order_map[slots[k]];
+      pix16_order_base(ol->list[idx].path, pix16_order[k], sizeof(pix16_order[0]));
+   }
+   pix16_order_n = visible + kept;
    pix16_order_save();
 }
 
@@ -5228,6 +5234,7 @@ static void pix16_order_fill(pix16_t *pix)
 {
    file_list_t *list = pix16_selection_buf();
    size_t i;
+   int ranks[PIX16_ORDER_MAX];
    pix->order_n = 0;
    if (!list)
       return;
@@ -5240,6 +5247,7 @@ static void pix16_order_fill(pix16_t *pix)
          continue;
       lbl = pix16_display_label(pix, i);
       host = pix16_group_host_of(list->list[i].path);
+      pix->order_row[pix->order_n] = (unsigned char)pix->order_n;
       pix->order_map[pix->order_n] = i;
       pix->order_state[pix->order_n] =
            (host && string_is_equal_noncase(host, "HIDDEN")) ? 2
@@ -5258,28 +5266,30 @@ static void pix16_order_fill(pix16_t *pix)
       pix16_order_load();
    if (pix16_order_n && pix->order_n > 1)
    {
-      size_t a;
-      for (a = 1; a < pix->order_n; a++)
+      /* Preserve the window's existing stable order, including -1
+       * for new playlists. Resolve each path just once. */
+      for (i = 0; i < pix->order_n; i++)
       {
-         size_t b = a;
-         while (b > 0 && pix16_order_rank(list, pix->order_map[b - 1]) >
-               pix16_order_rank(list, pix->order_map[b]))
+         size_t pos = i;
+         ranks[i] = pix16_order_rank(list, pix->order_map[i]);
+         while (pos && ranks[pix->order_row[pos - 1]] > ranks[i])
+            pos--;
+         if (pos < i)
          {
-            size_t mi = pix->order_map[b];
-            int    st = pix->order_state[b];
-            char   lb[sizeof(pix->order_label[0])];
-            strlcpy(lb, pix->order_label[b], sizeof(lb));
-            pix->order_map[b]   = pix->order_map[b - 1];
-            pix->order_state[b] = pix->order_state[b - 1];
-            memmove(pix->order_label[b], pix->order_label[b - 1],
-                  sizeof(pix->order_label[b]));
-            pix->order_map[b - 1]   = mi;
-            pix->order_state[b - 1] = st;
-            strlcpy(pix->order_label[b - 1], lb, sizeof(pix->order_label[b - 1]));
-            b--;
+            memmove(pix->order_row + pos + 1, pix->order_row + pos, i - pos);
+            pix->order_row[pos] = (unsigned char)i;
          }
       }
    }
+}
+
+static void pix16_order_move(pix16_t *pix, int delta)
+{
+   int row = pix->order_sel;
+   unsigned char slot = pix->order_row[row];
+   pix->order_row[row] = pix->order_row[row + delta];
+   pix->order_row[row + delta] = slot;
+   pix->order_sel += delta;
 }
 
 /* What the second row says: a hidden system comes back, a member splits
@@ -5312,11 +5322,11 @@ static void pix16_mg_open(pix16_t *pix)
    size_t idx;
    if (!list || (size_t)pix->order_sel >= pix->order_n)
       return;
-   idx = pix->order_map[pix->order_sel];
+   idx = pix->order_map[pix->order_row[pix->order_sel]];
    if (idx >= list->size || !list->list[idx].path)
       return;
    pix16_order_base(list->list[idx].path, pix->mg_member, sizeof(pix->mg_member));
-   strlcpy(pix->mg_name, pix->order_label[pix->order_sel], sizeof(pix->mg_name));
+   strlcpy(pix->mg_name, pix->order_label[pix->order_row[pix->order_sel]], sizeof(pix->mg_name));
    pix->mg_sel  = 0;
    pix->mg_pick = false;
    pix->mg_open = true;
@@ -5332,10 +5342,7 @@ static void pix16_mg_fill(pix16_t *pix)
    {
       if ((int)k == pix->order_sel)
          continue;
-      pix->mg_map[pix->mg_n] = pix->order_map[k];
-      strlcpy(pix->mg_label[pix->mg_n], pix->order_label[k],
-            sizeof(pix->mg_label[0]));
-      pix->mg_n++;
+      pix->mg_map[pix->mg_n++] = pix->order_row[k];
    }
 }
 
@@ -5408,10 +5415,7 @@ static void pix16_mg_apply(pix16_t *pix, int action)
             pix->mg_n = 0;
             for (k = 0; pix16_systems[k].playlist && pix->mg_n < 64; k++)
             {
-               strlcpy(pix->mg_label[pix->mg_n], pix16_systems[k].short_name,
-                     sizeof(pix->mg_label[0]));
-               pix->mg_map[pix->mg_n] = k;
-               pix->mg_n++;
+               pix->mg_map[pix->mg_n++] = (unsigned char)k;
             }
             if (pix->mg_n)
             {
@@ -5486,7 +5490,7 @@ static void pix16_mg_pick_apply(pix16_t *pix, size_t row)
    {
       if (row >= pix->mg_n || !list)
          return;
-      idx = pix->mg_map[row];
+      idx = pix->order_map[pix->mg_map[row]];
       if (idx >= list->size || !list->list[idx].path)
          return;
       pix16_order_base(list->list[idx].path, target, sizeof(target));
@@ -5643,9 +5647,10 @@ static void pix16_draw_order(pix16_t *pix, bool jrpg)
    for (i = 0; i < rows; i++)
    {
       char marked[80];
-      const char *label = pix->order_label[first + i];
+      unsigned slot = pix->order_row[first + i];
+      const char *label = pix->order_label[slot];
       int ry = y + 20 + i * row_h;
-      if (pix->order_state[first + i] == 2)
+      if (pix->order_state[slot] == 2)
       {
          snprintf(marked, sizeof(marked), "[H] %s", label);
          label = marked;
@@ -5655,9 +5660,9 @@ static void pix16_draw_order(pix16_t *pix, bool jrpg)
          pix16_vgradient(pix, x + 6, ry - 1, w - 12, row_h, pix->sel_top, pix->sel_bot);
       {
          uint16_t col = fg;
-         if (pix->order_state[first + i] == 1)
+         if (pix->order_state[slot] == 1)
             col = pix->colors[PIX16_C_VALUE];
-         else if (pix->order_state[first + i] == 2)
+         else if (pix->order_state[slot] == 2)
             col = pix->colors[PIX16_C_TEXT_DIM];
          pix16_text(pix, x + 10, ry + 1, label, col, 1,
                (size_t)((w - 22) / PIX16_GLYPH_W));
@@ -12457,46 +12462,14 @@ static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
             case MENU_ACTION_LEFT:
                if (pix->order_sel > 0)
                {
-                  size_t s = (size_t)pix->order_sel, tmp = pix->order_map[s];
-                  char tl[40];
-                  size_t k;
-                  for (k = 0; k < 40; k++)
-                     tl[k] = pix->order_label[s][k];
-                  pix->order_map[s]     = pix->order_map[s - 1];
-                  pix->order_map[s - 1] = tmp;
-                  {
-                     int st = pix->order_state[s];
-                     pix->order_state[s]     = pix->order_state[s - 1];
-                     pix->order_state[s - 1] = st;
-                  }
-                  for (k = 0; k < 40; k++)
-                     pix->order_label[s][k] = pix->order_label[s - 1][k];
-                  for (k = 0; k < 40; k++)
-                     pix->order_label[s - 1][k] = tl[k];
-                  pix->order_sel--;
+                  pix16_order_move(pix, -1);
                   pix16_sfx(PIX16_SFX_UP);
                }
                break;
             case MENU_ACTION_RIGHT:
                if ((size_t)(pix->order_sel + 1) < pix->order_n)
                {
-                  size_t s = (size_t)pix->order_sel, tmp = pix->order_map[s];
-                  char tl[40];
-                  size_t k;
-                  for (k = 0; k < 40; k++)
-                     tl[k] = pix->order_label[s][k];
-                  pix->order_map[s]     = pix->order_map[s + 1];
-                  pix->order_map[s + 1] = tmp;
-                  {
-                     int st = pix->order_state[s];
-                     pix->order_state[s]     = pix->order_state[s + 1];
-                     pix->order_state[s + 1] = st;
-                  }
-                  for (k = 0; k < 40; k++)
-                     pix->order_label[s][k] = pix->order_label[s + 1][k];
-                  for (k = 0; k < 40; k++)
-                     pix->order_label[s + 1][k] = tl[k];
-                  pix->order_sel++;
+                  pix16_order_move(pix, 1);
                   pix16_sfx(PIX16_SFX_DOWN);
                }
                break;
