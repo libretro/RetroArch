@@ -3166,6 +3166,16 @@ static void gfx_thumbnail_finish_content_img(char *s, size_t len, size_t stem_le
    strlcpy_lit(s + stem_len, ".png", len - stem_len);
 }
 
+static void gfx_thumbnail_copy_content_img(char *s, size_t len,
+      const char *src, size_t stem_len)
+{
+   if (stem_len >= len)
+      stem_len = len - 1;
+   memcpy(s, src, stem_len);
+   s[stem_len] = '\0';
+   gfx_thumbnail_finish_content_img(s, len, stem_len);
+}
+
 void gfx_thumbnail_fill_content_img(char *s,
       size_t len, const char *src, bool shorten)
 {
@@ -3184,22 +3194,21 @@ void gfx_thumbnail_fill_content_img(char *s,
    }
    else
       stem_len = strlen(src);
-   if (stem_len >= len)
-      stem_len = len - 1;
-   memcpy(s, src, stem_len);
-   s[stem_len] = '\0';
-   gfx_thumbnail_finish_content_img(s, len, stem_len);
+   gfx_thumbnail_copy_content_img(s, len, src, stem_len);
 }
 
-static void gfx_thumbnail_set_label_images(gfx_thumbnail_path_data_t *path_data)
+static void gfx_thumbnail_set_label_images(gfx_thumbnail_path_data_t *path_data,
+      size_t label_len)
 {
    const char *label  = path_data->content_label;
    const char *suffix = strstr(label, " (");
    char *short_img    = path_data->content_img_short;
    size_t len         = sizeof(path_data->content_img_short);
 
-   gfx_thumbnail_fill_content_img(path_data->content_img,
-         sizeof(path_data->content_img), label, false);
+   /* strlcpy returns the source length even when the label was clipped. */
+   gfx_thumbnail_copy_content_img(path_data->content_img,
+         sizeof(path_data->content_img), label,
+         MIN(label_len, sizeof(path_data->content_label) - 1));
 
    /* Sanitising replaces bytes in place, so the short name shares
     * the already sanitised prefix of the standard name. */
@@ -3410,6 +3419,8 @@ bool gfx_thumbnail_set_system(gfx_thumbnail_path_data_t *path_data,
  * Returns true if content is valid */
 bool gfx_thumbnail_set_content(gfx_thumbnail_path_data_t *path_data, const char *label)
 {
+   size_t label_len;
+
    if (!path_data)
       return false;
 
@@ -3437,12 +3448,11 @@ bool gfx_thumbnail_set_content(gfx_thumbnail_path_data_t *path_data, const char 
       return false;
 
    /* Cache content label */
-   strlcpy(path_data->content_label,
+   label_len = strlcpy(path_data->content_label,
          label, sizeof(path_data->content_label));
 
    /* Determine content image name */
-   gfx_thumbnail_set_label_images(path_data);
-
+   gfx_thumbnail_set_label_images(path_data, label_len);
 
    /* Have to set content path to *something*...
     * Just use label value (it doesn't matter) */
@@ -3563,7 +3573,7 @@ bool gfx_thumbnail_set_content_playlist(
    const char *db_name                = NULL;
    const struct playlist_entry *entry = NULL;
 
-   size_t path_len;
+   size_t path_len, label_len;
 
    if (!path_data)
       return false;
@@ -3624,14 +3634,14 @@ bool gfx_thumbnail_set_content_playlist(
 
    /* Get content label */
    if (content_label && *content_label)
-      strlcpy(path_data->content_label,
+      label_len = strlcpy(path_data->content_label,
             content_label, sizeof(path_data->content_label));
    else
-      fill_pathname(path_data->content_label,
+      label_len = fill_pathname(path_data->content_label,
             path_basename(content_path),
             "", sizeof(path_data->content_label));
 
-   gfx_thumbnail_set_label_images(path_data);
+   gfx_thumbnail_set_label_images(path_data, label_len);
 
    /* Without a label we already used the filename. A truncated
     * cached path may have a different basename from the original. */
