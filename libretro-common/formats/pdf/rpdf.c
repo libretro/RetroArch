@@ -428,7 +428,8 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
       double leading;
       double char_spacing;
       double word_spacing;
-   } state = {0, 12, 0, 0, 0}, saved[64];
+      double rise;
+   } state = {0, 12, 0, 0, 0, 0}, saved[64];
    unsigned saved_count = 0;
    uint32_t *pixels;
    double args[6];
@@ -542,7 +543,7 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
          if (op < end && !rpdf_delimiter(*op))
             goto fail;
          pen = text_x;
-         baseline = (int)floor(text_y-y_min);
+         baseline = (int)floor(text_y + state.rise - y_min);
          while (s < closing)
          {
             unsigned ch=(unsigned char)*s++;
@@ -624,6 +625,8 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
       else if (in_text && *token=='/' && !n) continue;
       else if (in_text && s-token==2 && !memcmp(token,"Tf",2) && n==1 &&
                args[0]>=1 && args[0]<=128) state.font_size=(int)args[0];
+      else if (in_text && s-token == 2 && !memcmp(token,"Ts",2) && n == 1)
+         state.rise = args[0];
       else if (in_text && s-token == 2 && !memcmp(token,"Tc",2) && n == 1)
          state.char_spacing = args[0];
       else if (in_text && s-token == 2 && !memcmp(token,"Tw",2) && n == 1)
