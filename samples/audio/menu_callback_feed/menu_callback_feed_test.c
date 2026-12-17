@@ -30,6 +30,8 @@ static size_t   dev_fill;
 static unsigned dev_writes, dev_would_block;
 static unsigned failures;
 static size_t   recorded_frames;
+static unsigned recorded_chunks;
+static size_t   last_recorded_chunk;
 
 static bool test_record(void *data, const struct record_audio_data *audio)
 {
@@ -43,6 +45,8 @@ static bool test_record(void *data, const struct record_audio_data *audio)
          return false;
       }
    recorded_frames += audio->frames;
+   recorded_chunks++;
+   last_recorded_chunk = audio->frames;
    return true;
 }
 
@@ -178,6 +182,23 @@ int main(void)
          dev_writes == writes && dev_would_block == 0);
    expect("the recording still gets the 20 ms that passed",
          recorded_frames >= 44100 / 50 - 1);
+
+   /* 23,220 us at 44.1 kHz yields 1024 input frames. Give the
+    * device room for exactly the first 512 after the half-buffer reserve. */
+   {
+      size_t frame_bytes = audio_driver_dev_frame_bytes(st);
+      size_t room_frames = (size_t)ceil(512 * st->src_ratio_curr);
+      dev_fill = dev_capacity - st->buffer_size / 2 - room_frames * frame_bytes;
+      writes = dev_writes;
+      recorded_frames = recorded_chunks = 0;
+      menu_frame(23220);
+      expect("the recorder gets two complete chunks at an exact boundary",
+            recorded_frames == 1024 && recorded_chunks == 2 && last_recorded_chunk == 512);
+      expect("the capped device takes the first chunk without blocking",
+            dev_writes > writes && dev_would_block == 0
+            && dev_fill <= dev_capacity / 2 + ms_bytes(1));
+      dev_fill = dev_capacity;
+   }
 
    drain(ms_bytes(LATENCY_MS / 4));
    writes = dev_writes;
