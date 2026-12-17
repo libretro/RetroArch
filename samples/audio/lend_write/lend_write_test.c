@@ -572,6 +572,11 @@ int main(void)
             false, 32000, 508, true);
       if (!write_calls || !end_calls)
          failures++;
+      compare_case(threaded ? "threaded stereo float short commit"
+                            : "inline stereo float short commit",
+            true, 32000, 508, true);
+      if (!write_calls || !end_calls)
+         failures++;
    }
    commit_limit = 0;
    core_float = false;
@@ -682,6 +687,7 @@ int main(void)
       core_surround = false;
       /* A float stereo device at unity, the bypass's copy split likewise;
        * and a ring wrapping twice inside the flush, three spans */
+      audio_null.lend_complete = true;
       for (i = 0; i < 2; i++)
       {
          char what[96];

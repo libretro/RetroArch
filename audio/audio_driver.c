@@ -4186,7 +4186,8 @@ static const float *audio_stage_narrow(audio_driver_state_t *audio_st, void *dst
  * frames; a frame the wrap would cut, and whatever has no room, is left
  * to the caller. Inline and blocking, the device is waited on first for
  * all of it, as write() would have waited for it piece by piece.
- * Returns the bytes published and records how many frames were produced. */
+ * With no stage, own already contains the finished frames. Returns the
+ * bytes published and records how many frames are ready to write. */
 static size_t audio_driver_stage_spans(audio_driver_state_t *audio_st,
       const audio_driver_t *audio, audio_stage_t stage, const void *src,
       size_t frames, size_t fb, uint8_t *own, size_t *staged)
@@ -4217,10 +4218,14 @@ static size_t audio_driver_stage_spans(audio_driver_state_t *audio_st,
             audio->write_end(audio_st->context_audio_data, 0);
          break;
       }
-      narrow_src = stage(audio_st, region, done, n, src);
+      narrow_src = NULL;
+      if (stage)
+         narrow_src = stage(audio_st, region, done, n, src);
+      else
+         memcpy(region, own + done * fb, n * fb);
       /* A short commit releases the entire lend. Preserve the stage's
        * output before committing so a retry never advances it twice. */
-      if (!audio->lend_complete && !narrow_src)
+      if (stage && !audio->lend_complete && !narrow_src)
          memcpy(own + done * fb, region, n * fb);
       written = audio->write_end(audio_st->context_audio_data, n * fb);
       if (written < (ssize_t)(n * fb))
@@ -4258,7 +4263,7 @@ static ssize_t audio_driver_stage_write(audio_driver_state_t *audio_st,
    ssize_t w;
    if (done == bytes)
       return (ssize_t)bytes;
-   if (staged < frames)
+   if (stage && staged < frames)
       stage(audio_st, own + staged * fb, staged, frames - staged, src);
    w = audio_driver_dev_write(audio_st, audio, own + done,
          bytes - done, wait_room);
@@ -5822,10 +5827,11 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
    audio_driver_extra_resample(audio_st, src_data.ratio, src_data.input_frames,
          audio_st->resampler_bypassed, false);
 
-   /* Stereo output: the output stage - the resampler or the bypass's
+   /* For complete float lends, the output stage - the resampler or the bypass's
     * copy, the mixer, the clamp, the ramp - produces its frames in the
     * driver's own buffer, so what write() would copy into it is made
-    * there. The driver lends a span for the whole flush where it can.
+    * there. Where commits can be short, the frontend keeps the finished
+    * mix in its output buffer until it knows how many bytes were taken.
     *
     * Where its ring wraps inside the flush the span is short. A float
     * device then takes the flush in parts: the resampler is given as
@@ -5853,6 +5859,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
             && audio_st->out_channels <= 2
             && !(audio_st->virtualize && audio_st->virt_buf);
       const void  *in_all    = src_data.data_in;
+      const bool direct_float = dev_float && lendable && audio->lend_complete;
       const size_t in_total  = src_data.input_frames;
       size_t       in_done   = 0;
       /* frames finished in output_samples_buf, waiting for a span */
@@ -5862,7 +5869,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
       float       *own       = audio_st->output_samples_buf;
 
       AUDIO_FLAGS_SET(audio_st, AUDIO_FLAG_WROTE);
-      if (dev_float && lendable && !audio_st->pipe_threaded
+      if (direct_float && !audio_st->pipe_threaded
             && !(AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_NONBLOCK)
             && audio->wait_writable)
          audio->wait_writable(audio_st->context_audio_data,
@@ -5879,7 +5886,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
          /* For s16, produce the float mix once and let the narrowing
           * stage commit each lend. It can rebuild a rejected suffix
           * from the mix after the driver releases the span. */
-         if (dev_float && lendable && parts < 8)
+         if (direct_float && parts < 8)
          {
             size_t got = audio->write_begin(audio_st->context_audio_data,
                   (carry + needed) * fb,
@@ -5937,6 +5944,11 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
                w = audio_driver_write_frames(audio_st, audio,
                      audio_st->output_samples_int16, out, false, true);
             }
+            else if (dev_float && lendable && !audio->lend_complete)
+               /* A short commit releases the entire lend. The finished
+                * float mix in own supplies both the spans and any retry. */
+               w = audio_driver_stage_write(audio_st, audio, NULL, NULL,
+                     out, fb, (uint8_t*)own, true);
             else
                w = audio_driver_write_frames(audio_st, audio, mix, out,
                      true, true);
