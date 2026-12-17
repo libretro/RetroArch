@@ -1,5 +1,6 @@
 /* Classic single-section PDF reader for uncompressed vector pages. */
 #include <formats/rpdf.h>
+#include <formats/rjpeg.h>
 #include <gfx/font/rtt.h>
 #include <encodings/deflate.h>
 #include "rpdf_font.h"
@@ -356,7 +357,7 @@ static int rpdf_uint_field(const char *obj, const char *name, unsigned *n)
 static int rpdf_xref_stream(rpdf_t *p, unsigned offset, const char **trailer)
 {
    const char *s = p->data + offset, *data, *obj;
-   unsigned id, gen, widths[3], i, j, stride = 0;
+   unsigned first = 0, count, id, gen, widths[3], i, j, stride = 0;
    unsigned *container = NULL, *index = NULL;
    size_t size, total = 0;
    char *owned = NULL;
@@ -368,9 +369,10 @@ static int rpdf_xref_stream(rpdf_t *p, unsigned offset, const char **trailer)
        rpdf_field(obj,"/Prev") || rpdf_field(obj,"/Encrypt") ||
        !rpdf_uint_field(obj,"/Size",&p->objects) || !id ||
        id >= p->objects || p->objects > PDF_OBJECTS) return 0;
+   count = p->objects;
    s = rpdf_field(obj,"/Index");
-   if (s && (*s++ != '[' || !rpdf_number(&s,&i) || i ||
-       !rpdf_number(&s,&i) || i != p->objects || *rpdf_space(s) != ']')) return 0;
+   if (s && (*s++ != '[' || !rpdf_number(&s,&first) || first >= p->objects ||
+       !rpdf_number(&s,&count) || !count || count > p->objects-first || *rpdf_space(s) != ']')) return 0;
    s = rpdf_field(obj,"/W");
    if (!s || *s++ != '[') return 0;
    for (j = 0; j < 3; j++)
@@ -385,8 +387,8 @@ static int rpdf_xref_stream(rpdf_t *p, unsigned offset, const char **trailer)
    index = (unsigned*)calloc(p->objects,sizeof(unsigned));
    if (!p->offset || !p->packed || !container || !index) goto done;
    p->offset[id] = offset;
-   if (!rpdf_read_stream(p,id,&data,&size,&owned) || size != p->objects*stride) goto done;
-   for (i = 0; i < p->objects; i++)
+   if (!rpdf_read_stream(p,id,&data,&size,&owned) || size != count*stride) goto done;
+   for (i = first; i < first+count; i++)
    {
       unsigned v[3] = {0,0,0};
       for (j = 0; j < 3; j++)
@@ -461,7 +463,7 @@ rpdf_t *rpdf_open(const char *path)
    const char *catalog = NULL;
    unsigned offset, root, revision;
    unsigned char *seen = NULL;
-   if (!p || size < 20 || size > 32*1024*1024) goto fail;
+   if (!p || size < 20 || size > 128*1024*1024) goto fail;
    p->size = (size_t)size;
    p->data = (char*)calloc(p->size+1,1);
    if (!p->data || filestream_read(f,p->data,size) != size ||
@@ -825,12 +827,11 @@ fail:
    return NULL;
 }
 
-static int rpdf_read_stream(const rpdf_t *p, unsigned id,
-      const char **data, size_t *size, char **owned)
+static int rpdf_raw_stream(const rpdf_t *p, unsigned id,
+      const char **data, size_t *size)
 {
-   const char *obj = rpdf_object(p,id), *s, *end, *filter;
+   const char *obj = rpdf_object(p,id), *s, *end;
    unsigned length;
-   char *decoded = NULL;
    if ((p->packed && id < p->objects && p->packed[id]) || !rpdf_stream_length(p, obj, &length) ||
        !(s = rpdf_skip_value(obj, 0)) ||
        strncmp((s = rpdf_dict_space(s)), "stream", 6)) return 0;
@@ -839,6 +840,18 @@ static int rpdf_read_stream(const rpdf_t *p, unsigned id,
    if (*s++ != '\n' || length > (size_t)(p->data+p->size-s)) return 0;
    end = s+length;
    if (strncmp(rpdf_space(end),"endstream",9)) return 0;
+   *data = s;
+   *size = length;
+   return 1;
+}
+
+static int rpdf_read_stream(const rpdf_t *p, unsigned id,
+      const char **data, size_t *size, char **owned)
+{
+   const char *s, *end, *filter, *obj = rpdf_object(p,id);
+   char *decoded = NULL;
+   if (!rpdf_raw_stream(p,id,&s,size)) return 0;
+   end = s + *size;
    filter = rpdf_field(obj, "/Filter");
    if (filter)
    {
@@ -1078,6 +1091,65 @@ static void rpdf_paint_glyph(struct rpdf_cmap *map, unsigned cid,
       }
 }
 
+struct rpdf_image
+{
+   unsigned w, h;
+   uint32_t *pixels;
+};
+
+static bool rpdf_image_size(void *user, unsigned w, unsigned h)
+{
+   struct rpdf_image *image = (struct rpdf_image*)user;
+   if (!w || !h || w != image->w || h != image->h || w > 16777216 / h)
+      return false;
+   image->pixels = (uint32_t*)malloc((size_t)w*h*sizeof(uint32_t));
+   return image->pixels != NULL;
+}
+
+static uint8_t *rpdf_image_row(void *user, unsigned y)
+{
+   struct rpdf_image *image = (struct rpdf_image*)user;
+   return (uint8_t*)(image->pixels + y*image->w);
+}
+
+static int rpdf_draw_image(const rpdf_t *p, const char *resource,
+      double left, double bottom, double sx, double sy,
+      uint32_t *pixels, unsigned w, unsigned h)
+{
+   unsigned id, x, y, jw, jh;
+   const char *obj, *data;
+   size_t len;
+   struct rpdf_image image = {0,0,NULL};
+   struct rjpeg_rows rows = {rpdf_image_size,rpdf_image_row,NULL,&image};
+   rjpeg_t *decoder;
+   int ok;
+   if (!resource || !rpdf_reference(&resource,&id)) return 0;
+   obj = rpdf_object(p,id);
+   if (!rpdf_match_name(rpdf_field(obj,"/Subtype"),"/Image") ||
+       !rpdf_match_name(rpdf_field(obj,"/Filter"),"/DCTDecode") ||
+       !rpdf_uint_field(obj,"/Width",&image.w) ||
+       !rpdf_uint_field(obj,"/Height",&image.h) ||
+       !rpdf_raw_stream(p,id,&data,&len)) return 0;
+   if (!sx || !sy) return 1;
+   if (!(decoder = rjpeg_alloc())) return 0;
+   ok = rjpeg_decode_rows(decoder,(const uint8_t*)data,len,false,&rows,&jw,&jh);
+   rjpeg_free(decoder);
+   if (ok)
+      for (y = 0; y < h; y++)
+      {
+         double v = 1.0 - (h-y-0.5-bottom)/sy;
+         if (v >= 0 && v < 1)
+            for (x = 0; x < w; x++)
+            {
+               double u = (x+0.5-left)/sx;
+               if (u >= 0 && u < 1)
+                  pixels[y*w+x] = image.pixels[(unsigned)(v*jh)*jw+(unsigned)(u*jw)];
+            }
+      }
+   free(image.pixels);
+   return ok;
+}
+
 static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int *height, unsigned scale)
 {
    const char *obj, *s, *end;
@@ -1108,7 +1180,7 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
    unsigned map_count = 0;
    struct rpdf_cmap *maps[32];
    const char *resources, *fonts;
-   char font_name[128] = {0};
+   char resource_name[128] = {0};
    struct rpdf_rect first_rect, *rects = &first_rect;
    unsigned rect_count = 0, capacity = 1;
    if (page >= p->pages) return NULL;
@@ -1172,6 +1244,10 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
    while ((s = rpdf_content_space(s, end)) < end)
    {
       const char *token = s;
+      /* Large image placement matrices are valid. Keep the smaller
+       * coordinate budget for text and vector rasterization. */
+      if ((fabs(state.sx)>256 || fabs(state.sy)>256) && *s != '/' &&
+          *s != 'Q' && !(end-s >= 2 && !memcmp(s,"Do",2))) goto fail;
       if (in_text && (*s == '(' || *s == '<'))
       {
          int hex = *s == '<';
@@ -1376,13 +1452,16 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
       else if (s-token==2 && !memcmp(token,"ET",2) && !n) in_text=0;
       else if (*token=='/' && !n)
       {
-         if (in_text)
-         {
-            if ((size_t)(s-token) >= sizeof(font_name)) goto fail;
-            memcpy(font_name,token,s-token);
-            font_name[s-token] = 0;
-         }
+         if ((size_t)(s-token) >= sizeof(resource_name)) goto fail;
+         memcpy(resource_name,token,s-token);
+         resource_name[s-token] = 0;
          continue;
+      }
+      else if (!in_text && !n && s-token==2 && !memcmp(token,"Do",2))
+      {
+         const char *images = rpdf_resolve(p,rpdf_field(resources,"/XObject"));
+         if (!rpdf_draw_image(p,rpdf_field(images,resource_name),state.tx-x_min,
+                  state.ty-y_min,state.sx,state.sy,pixels,w,h)) goto fail;
       }
       else if (s-token==2 && !memcmp(token,"cm",2) && n==6 &&
                args[1]==0 && args[2]==0)
@@ -1391,13 +1470,13 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
          state.ty += state.sy*args[5];
          state.sx *= args[0];
          state.sy *= args[3];
-         if (fabs(state.sx)>256 || fabs(state.sy)>256 ||
+         if (fabs(state.sx)>65536 || fabs(state.sy)>65536 ||
              fabs(state.tx)>1000000 || fabs(state.ty)>1000000) goto fail;
       }
       else if (in_text && s-token==2 && !memcmp(token,"Tf",2) && n==1 &&
                args[0]>=1 && args[0]<=128)
       {
-         const char *font = rpdf_resolve(p,rpdf_field(fonts,font_name));
+         const char *font = rpdf_resolve(p,rpdf_field(fonts,resource_name));
          const char *map = rpdf_field(font,"/ToUnicode");
          state.font = font;
          state.text_size = args[0];

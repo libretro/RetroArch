@@ -583,6 +583,7 @@ ifeq ($(HAVE_IMAGEVIEWER), 1)
    OBJ += cores/libretro-imageviewer/image_core.o
 endif
 ifneq ($(filter 1,$(HAVE_MENU) $(HAVE_IMAGEVIEWER)),)
+   HAVE_RPDF = 1
    OBJ += $(LIBRETRO_COMM_DIR)/formats/pdf/rpdf.o
 endif
 
@@ -2626,6 +2627,8 @@ endif
 
 ifeq ($(HAVE_RJPEG), 1)
    DEFINES += -DHAVE_RJPEG
+endif
+ifneq ($(filter 1,$(HAVE_RJPEG) $(HAVE_RPDF)),)
    OBJ += $(LIBRETRO_COMM_DIR)/formats/jpeg/rjpeg.o
 endif
 
@@ -2636,7 +2639,7 @@ endif
 
 # Colour spaces to sRGB, for rpng, rjpeg, rbmp and rwebp: once whichever
 # is built
-ifneq ($(filter 1,$(HAVE_RPNG) $(HAVE_RJPEG) $(HAVE_RBMP) $(HAVE_RWEBP)),)
+ifneq ($(filter 1,$(HAVE_RPNG) $(HAVE_RJPEG) $(HAVE_RBMP) $(HAVE_RWEBP) $(HAVE_RPDF)),)
    OBJ += $(LIBRETRO_COMM_DIR)/formats/image/image_cms.o
 endif
 

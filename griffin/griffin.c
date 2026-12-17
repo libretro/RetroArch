@@ -617,14 +617,14 @@ VIDEO IMAGE
 #include "../libretro-common/formats/png/rpng_encode.c"
 #include "../libretro-common/file/rpng_file.c"
 #endif
-#ifdef HAVE_RJPEG
+#if defined(HAVE_RJPEG) || defined(HAVE_MENU) || defined(HAVE_IMAGEVIEWER)
 #include "../libretro-common/formats/jpeg/rjpeg.c"
 #endif
 #ifdef HAVE_RBMP
 #include "../libretro-common/formats/bmp/rbmp.c"
 #endif
 #if defined(HAVE_RPNG) || defined(HAVE_RJPEG) || defined(HAVE_RBMP) \
-      || defined(HAVE_RWEBP)
+      || defined(HAVE_RWEBP) || defined(HAVE_MENU) || defined(HAVE_IMAGEVIEWER)
 #include "../libretro-common/formats/image/image_cms.c"
 #endif
 #ifdef HAVE_RWEBP
