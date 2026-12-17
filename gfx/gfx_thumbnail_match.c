@@ -2059,13 +2059,15 @@ enum gfx_thumbnail_match_status gfx_thumbnail_match_find_first(
       size_t num_queries, bool other_regions, const char **out)
 {
    enum gfx_thumbnail_match_status st = GFX_THUMBNAIL_MATCH_NONE;
-   gfx_thumbnail_match_query_t *q     = gfx_thumbnail_match_query_new();
+   gfx_thumbnail_match_query_t q = {0};
    if (out)
       *out = NULL;
-   if (q && gfx_thumbnail_match_query_set(q, queries, num_queries,
-            other_regions))
-      st = gfx_thumbnail_match_query_find(idx, q,
+   if (!idx || !idx->finalized || !idx->count || !queries || !num_queries)
+      return st;
+   /* Only the parse block needs heap storage for a single lookup. */
+   if (gfx_thumbnail_match_query_set(&q, queries, num_queries, other_regions))
+      st = gfx_thumbnail_match_query_find(idx, &q,
             GFX_THUMBNAIL_MATCH_ALL_TYPES, out);
-   gfx_thumbnail_match_query_free(q);
+   free(q.parses);
    return st;
 }

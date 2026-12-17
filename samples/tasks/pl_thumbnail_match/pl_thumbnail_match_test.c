@@ -1798,9 +1798,18 @@ static void lane_download_note(void)
          "Tetris.png never fits the Tengen entry");
    CHECK(!find_box("/roms/tetris-tengen.nes", "Tetris (USA) (Tengen) (Unl)",
          SYS), "not shown for it");
+   /* A missing label must not reserve a second parse for the same stem. */
+   oom_hits = 0;
+   oom_size = 2 * (sizeof(struct gtm_parse) + 2 * sizeof(size_t) + 2);
    CHECK(task_pl_thumbnail_match_note_download("/p/dl.lpl",
          "/roms/Tetris (Japan).nes", "", SYS, GFX_THUMBNAIL_RESULT_BOXARTS,
          "Tetris.png", false, true), "no label: the file name fits");
+   oom_size = 0;
+   CHECK(!oom_hits, "unlabelled download uses a single query slot");
+   CHECK(task_pl_thumbnail_match_note_download("/p/dl.lpl",
+         "/roms/Tetris (Canada).nes", "Unrelated", SYS,
+         GFX_THUMBNAIL_RESULT_BOXARTS, "Tetris.png", false, true),
+         "distinct filename remains a fallback after the label");
    CHECK(string_is_equal(find_box("/roms/Tetris (Japan).nes",
          "Tetris (Japan)", SYS), "Tetris.png"),
          "shown under the menu's label, the file name");

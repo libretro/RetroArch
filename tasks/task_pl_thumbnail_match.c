@@ -1932,7 +1932,7 @@ bool task_pl_thumbnail_match_note_download(const char *playlist_path,
    if (gfx_thumbnail_match_index_add(index, file_name))
    {
       gfx_thumbnail_match_index_finalize(index);
-      if (     gfx_thumbnail_match_find_first(index, queries, 2,
+      if (     gfx_thumbnail_match_find_first(index, queries, name == stem ? 1 : 2,
                   other_regions, &found)
                == GFX_THUMBNAIL_MATCH_FOUND
             && found)
