@@ -39,6 +39,24 @@ static unsigned      frame_bytes;
 
 /* Exercise a split at a contiguous-span boundary on the null PCM. */
 static int one_frame_spans;
+static int refuse_span;
+static snd_pcm_uframes_t fallback_period, fallback_frames;
+
+snd_pcm_sframes_t __real_snd_pcm_mmap_writei(snd_pcm_t *, const void *, snd_pcm_uframes_t);
+snd_pcm_sframes_t __wrap_snd_pcm_mmap_writei(snd_pcm_t *pcm, const void *buf,
+      snd_pcm_uframes_t frames)
+{
+   if (refuse_span)
+   {
+      snd_pcm_uframes_t buffer;
+      CHECK(snd_pcm_get_params(pcm, &buffer, &fallback_period) == 0,
+            "could not query the fallback period");
+      CHECK(frames <= fallback_period, "fallback staged more than a period");
+      fallback_frames += frames;
+      return frames;
+   }
+   return __real_snd_pcm_mmap_writei(pcm, buf, frames);
+}
 static const unsigned char *mapped;
 int __real_snd_pcm_mmap_begin(snd_pcm_t *, const snd_pcm_channel_area_t **,
       snd_pcm_uframes_t *, snd_pcm_uframes_t *);
@@ -46,6 +64,8 @@ int __wrap_snd_pcm_mmap_begin(snd_pcm_t *pcm, const snd_pcm_channel_area_t **are
       snd_pcm_uframes_t *off, snd_pcm_uframes_t *frames)
 {
    int rc;
+   if (refuse_span)
+      return -EAGAIN;
    if (one_frame_spans && *frames > 1)
       *frames = 1;
    rc = __real_snd_pcm_mmap_begin(pcm, areas, off, frames);
@@ -260,6 +280,21 @@ static void run_lend(void)
             CHECK(audio_alsa.write_end(h, 0) == 0, "cancel accepted frames");
             CHECK(status_queries == before, "cancel sampled the playback clock");
          }
+      }
+      {
+         size_t bytes = audio_alsa.buffer_size(h);
+         void *input = calloc(1, bytes);
+         CHECK(input && bytes, "could not allocate fallback test input");
+         if (input && bytes)
+         {
+            refuse_span = 1;
+            CHECK(audio_alsa.write(h, input, bytes) == (ssize_t)bytes,
+                  "fallback did not finish a full buffer");
+            CHECK(fallback_frames == bytes / frame_bytes && fallback_frames > fallback_period,
+                  "expected multiple fallback periods");
+            refuse_span = 0;
+         }
+         free(input);
       }
       audio_alsa.free(h);
    }
