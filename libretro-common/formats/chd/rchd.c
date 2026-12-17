@@ -381,8 +381,7 @@ struct rchd
    uint8_t           *cache;
    uint32_t           cached;
 
-   /* One hunk's worth of sector and subchannel data, before the two are
-    * interleaved into the caller's buffer. */
+   /* Only subchannel bytes need storage outside the caller's hunk. */
    uint8_t           *cd_scratch;
 
 #ifdef HAVE_RCHD_FLAC
@@ -2155,8 +2154,17 @@ static void rchd_cd_rebuild(uint8_t *sec)
       memcpy(sec + 12, header, 4);
 }
 
-/* @tag is the CD codec; the sector stream uses its base compressor and
- * the subchannel stream is always raw DEFLATE whatever the codec. */
+static uint8_t *rchd_cd_subcode(rchd_t *chd)
+{
+   if (!chd->cd_scratch)
+   {
+      size_t frames = chd->info.hunk_bytes / RCHD_CD_FRAME_SIZE;
+      if (frames)
+         chd->cd_scratch = (uint8_t*)malloc(frames * RCHD_CD_SUBCODE_SIZE);
+   }
+   return chd->cd_scratch;
+}
+
 #ifdef HAVE_RCHD_FLAC
 /* cdfl is framed differently from the other CD codecs and simply enough
  * that it does not share their path: no ECC bitmap, no length field,
@@ -2193,28 +2201,18 @@ static int rchd_decompress_cdfl(rchd_t *chd, const uint8_t *src,
    uint32_t       sector_bytes;
    rflac_t       *d;
    size_t         used = 0;
-   uint8_t       *sectors;
    uint8_t       *subcode;
    uint32_t       i;
    int            err;
-   /* Sectors decode straight into their frames of @dst, unless @dst
-    * is on an odd byte, where a sample store would be misaligned and
-    * they decode into the scratch to be copied across. */
-   int            odd = (int)((size_t)dst & 1);
+   size_t         odd = (size_t)dst & 1;
 
    if (!frames || dst_len % RCHD_CD_FRAME_SIZE)
       return RCHD_ERROR_DATA;
 
    sector_bytes = frames * RCHD_CD_SECTOR_SIZE;
 
-   if (!chd->cd_scratch)
-   {
-      chd->cd_scratch = (uint8_t*)malloc(chd->info.hunk_bytes);
-      if (!chd->cd_scratch)
-         return RCHD_ERROR_MEM;
-   }
-   sectors = chd->cd_scratch;
-   subcode = sectors + sector_bytes;
+   if (!(subcode = rchd_cd_subcode(chd)))
+      return RCHD_ERROR_MEM;
 
    if (!(d = rchd_cdfl_decoder(chd, sector_bytes)))
       return RCHD_ERROR_MEM;
@@ -2226,11 +2224,14 @@ static int rchd_decompress_cdfl(rchd_t *chd, const uint8_t *src,
     * them big-endian whatever the host. */
    for (i = 0; i < frames; i++)
    {
-      uint8_t *to = odd ? sectors + (size_t)i * RCHD_CD_SECTOR_SIZE
-                        : dst + (size_t)i * RCHD_CD_FRAME_SIZE;
-      if (rchd_flac_run(d, (int16_t*)(void*)to, RCHD_CD_SECTOR_SIZE / 4,
+      /* The subchannel gap leaves room to align 16-bit stores even
+       * on an odd destination. Slide back before filling that gap. */
+      uint8_t *to = dst + (size_t)i * RCHD_CD_FRAME_SIZE;
+      if (rchd_flac_run(d, (int16_t*)(void*)(to + odd), RCHD_CD_SECTOR_SIZE / 4,
                1, &used) != RCHD_CD_SECTOR_SIZE / 4)
          return RCHD_ERROR_DATA;
+      if (odd)
+         memmove(to, to + 1, RCHD_CD_SECTOR_SIZE);
    }
 
    /* Whatever the FLAC data did not consume is the subchannel. */
@@ -2246,9 +2247,6 @@ static int rchd_decompress_cdfl(rchd_t *chd, const uint8_t *src,
    {
       uint8_t *out = dst + (size_t)i * RCHD_CD_FRAME_SIZE;
 
-      if (odd)
-         memcpy(out, sectors + (size_t)i * RCHD_CD_SECTOR_SIZE,
-               RCHD_CD_SECTOR_SIZE);
       memcpy(out + RCHD_CD_SECTOR_SIZE,
             subcode + (size_t)i * RCHD_CD_SUBCODE_SIZE,
             RCHD_CD_SUBCODE_SIZE);
@@ -2267,7 +2265,6 @@ static int rchd_decompress_cd(rchd_t *chd, uint32_t tag,
    uint32_t base_len;
    uint32_t base_tag;
    uint32_t sub_tag;
-   uint8_t *sectors;
    uint8_t *subcode;
    uint32_t i;
    int      err;
@@ -2301,38 +2298,31 @@ static int rchd_decompress_cd(rchd_t *chd, uint32_t tag,
    sub_tag = (tag == RCHD_CODEC_CD_ZSTD) ? RCHD_CODEC_ZSTD
                                          : RCHD_CODEC_ZLIB;
 
-   /* The two streams decode whole, into one scratch buffer, and are
-    * interleaved into the caller's hunk afterwards. */
-   if (!chd->cd_scratch)
-   {
-      chd->cd_scratch = (uint8_t*)malloc(chd->info.hunk_bytes);
-      if (!chd->cd_scratch)
-         return RCHD_ERROR_MEM;
-   }
-   sectors = chd->cd_scratch;
-   subcode = sectors + (size_t)frames * RCHD_CD_SECTOR_SIZE;
+   if (!(subcode = rchd_cd_subcode(chd)))
+      return RCHD_ERROR_MEM;
 
    err = rchd_decompress(chd, base_tag, src + bitmap + lenbits, base_len,
-         sectors, frames * RCHD_CD_SECTOR_SIZE);
+         dst, frames * RCHD_CD_SECTOR_SIZE);
    if (err != RCHD_OK)
       return err;
 
-   if (frames)
    {
       uint32_t sub_off = bitmap + lenbits + base_len;
-
       err = rchd_decompress(chd, sub_tag, src + sub_off,
             src_len - sub_off, subcode, frames * RCHD_CD_SUBCODE_SIZE);
       if (err != RCHD_OK)
          return err;
    }
 
-   for (i = 0; i < frames; i++)
+   /* Expand backwards: each frame starts at or above its packed
+    * sector, so the move and subcode cannot touch earlier sectors. */
+   for (i = frames; i-- > 0; )
    {
       uint8_t *out = dst + (size_t)i * RCHD_CD_FRAME_SIZE;
 
-      memcpy(out, sectors + (size_t)i * RCHD_CD_SECTOR_SIZE,
-            RCHD_CD_SECTOR_SIZE);
+      if (i)
+         memmove(out, dst + (size_t)i * RCHD_CD_SECTOR_SIZE,
+               RCHD_CD_SECTOR_SIZE);
       memcpy(out + RCHD_CD_SECTOR_SIZE,
             subcode + (size_t)i * RCHD_CD_SUBCODE_SIZE,
             RCHD_CD_SUBCODE_SIZE);
@@ -2627,9 +2617,7 @@ static int rchd_cache_alloc(rchd_t *chd)
    return RCHD_OK;
 }
 
-/* The CD codecs decode a hunk's sectors into a scratch buffer before
- * reassembling frames; an image compressed with any of them gets it at
- * open, and one compressed with CD FLAC gets its decoder too. */
+/* Reserve subchannel storage and the CD FLAC decoder at open. */
 static void rchd_cd_scratch_alloc(rchd_t *chd)
 {
    unsigned i;
@@ -2639,8 +2627,7 @@ static void rchd_cd_scratch_alloc(rchd_t *chd)
       if (     c == RCHD_CODEC_CD_ZLIB || c == RCHD_CODEC_CD_ZSTD
             || c == RCHD_CODEC_CD_LZMA || c == RCHD_CODEC_CD_FLAC)
       {
-         if (!chd->cd_scratch)
-            chd->cd_scratch = (uint8_t*)malloc(chd->info.hunk_bytes);
+         rchd_cd_subcode(chd);
 #ifdef HAVE_RCHD_FLAC
          if (c == RCHD_CODEC_CD_FLAC)
             rchd_cdfl_decoder(chd, (chd->info.hunk_bytes

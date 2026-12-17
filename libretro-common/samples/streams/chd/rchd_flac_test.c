@@ -238,6 +238,40 @@ static rchd_writer_t *writer(uint32_t codec, uint32_t hunks,
          unit_bytes, comp, sink, NULL);
 }
 
+/* Distinct sector and subchannel patterns expose overwrites when
+ * expanding packed sector bytes into interleaved frames. */
+static void cdzl(unsigned frames)
+{
+   static uint8_t sectors[27 * CD_SECTOR], sub[27 * CD_SUBCODE];
+   static uint8_t blob[27 * CD_FRAME + 32], expect[27 * CD_FRAME];
+   unsigned bytes = frames * CD_FRAME, bitmap = (frames + 7) / 8;
+   unsigned i, lenbits = bytes >= 65536 ? 3 : 2;
+   size_t len, base;
+   rchd_writer_t *w = writer(RCHD_CODEC_CD_ZLIB, 1, bytes, CD_FRAME);
+   check(w != NULL, "cdzl: writer");
+   if (!w) return;
+   for (i = 0; i < frames * CD_SECTOR; i++)
+      sectors[i] = (uint8_t)(i * 13 + (i >> 7));
+   for (i = 0; i < frames * CD_SUBCODE; i++)
+      sub[i] = (uint8_t)(i * 7 + 3);
+   for (i = 0; i < frames; i++)
+   {
+      memcpy(expect + i * CD_FRAME, sectors + i * CD_SECTOR, CD_SECTOR);
+      memcpy(expect + i * CD_FRAME + CD_SECTOR, sub + i * CD_SUBCODE, CD_SUBCODE);
+   }
+   memset(blob, 0, bitmap + lenbits);
+   len = bitmap + lenbits;
+   base = deflate_stored(blob + len, sectors, frames * CD_SECTOR);
+   be16(blob + len - 2, (unsigned)base);
+   len += base;
+   len += deflate_stored(blob + len, sub, frames * CD_SUBCODE);
+   check(rchd_write_hunk_coded(w, 0, blob, (uint32_t)len,
+         encoding_crc16_ccitt(0xffff, expect, bytes)) == RCHD_OK, "cdzl: hunk");
+   check(rchd_write_finish(w) == RCHD_OK, "cdzl: finish");
+   rchd_write_free(w);
+   read_all("cdzl", expect, 1, bytes);
+}
+
 /* ---- cdfl ---- */
 
 static void cdfl(void)
@@ -410,6 +444,9 @@ static void av(void)
 
 int main(void)
 {
+   cdzl(1);
+   cdzl(8);
+   cdzl(27);
    cdfl();
    flac();
    av();
