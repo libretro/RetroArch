@@ -5871,13 +5871,9 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
       /* The s16 device narrows the whole float mix before retaining a
        * short write. At unity ratio, gain, synthesis or conversion may
        * already have produced that mix's writable input in our arena.
-       * Finish it there while the flush owns it. */
+       * An in-place DSP can return the same buffer with fewer frames. */
       if (!dev_float && bypass && !s16_in && in_all == audio_st->input_data
-            && in_all != data
-#ifdef HAVE_DSP_FILTER
-            && !dsp
-#endif
-         )
+            && in_all != data && in_total <= samples / 2)
          own = audio_st->input_data;
 
       AUDIO_FLAGS_SET(audio_st, AUDIO_FLAG_WROTE);
