@@ -1098,7 +1098,7 @@ error:
 static IAudioClient *wasapi_init_client(IMMDevice *device, bool *exclusive,
       bool *float_fmt, unsigned *rate, unsigned latency, unsigned channels,
       uint32_t layout, uint32_t *layout_out, unsigned *engine_period,
-      UINT32 *endpoint_frames)
+      UINT32 *endpoint_frames, REFERENCE_TIME *playback_latency)
 {
    HRESULT hr;
    IAudioClient *client;
@@ -1151,7 +1151,11 @@ static IAudioClient *wasapi_init_client(IMMDevice *device, bool *exclusive,
    {
       hr = _IAudioClient_GetStreamLatency(client, &stream_latency);
       if (SUCCEEDED(hr))
+      {
+         if (playback_latency)
+            *playback_latency = stream_latency;
          RARCH_DBG("[WASAPI] Shared stream latency is %.1fms.\n", (float)stream_latency * 100 / 1e6);
+      }
       else
          RARCH_WARN("[WASAPI] IAudioClient::GetStreamLatency failed: %s.\n",
                mmdevice_hresult_name(hr));
@@ -1630,7 +1634,7 @@ static void *wasapi_microphone_open_mic(void *driver_context, const char *device
 
    mic->client = wasapi_init_client(mic->device,
       &mic->exclusive, &float_format, &rate, latency, 1,
-      AUDIO_LAYOUT_STEREO, NULL, NULL, &frame_count);
+      AUDIO_LAYOUT_STEREO, NULL, NULL, &frame_count, NULL);
    if (!mic->client)
    {
       RARCH_ERR("[WASAPI mic] Failed to open client for capture device \"%s\".\n", mic->device_name);
@@ -1843,6 +1847,7 @@ static void *wasapi_init(const char *dev_id, unsigned rate, unsigned latency,
    bool audio_sync           = settings->bools.audio_sync;
    unsigned sh_buffer_length = settings->uints.audio_wasapi_sh_buffer_length;
    unsigned engine_period    = 0;
+   REFERENCE_TIME playback_latency = -1;
    uint32_t layout           = AUDIO_LAYOUT_STEREO;
    unsigned req_rate         = rate;
    wasapi_t *w               = (wasapi_t*)calloc(1, sizeof(wasapi_t));
@@ -1871,7 +1876,7 @@ static void *wasapi_init(const char *dev_id, unsigned rate, unsigned latency,
    if (layout == AUDIO_LAYOUT_STEREO)
       w->client = wasapi_init_client(w->device,
             &exclusive_mode, &float_format, &rate, latency, 2,
-            AUDIO_LAYOUT_STEREO, NULL, &engine_period, &frame_count);
+            AUDIO_LAYOUT_STEREO, NULL, &engine_period, &frame_count, &playback_latency);
    else
    {
       /* A wider layout, in the preferred mode first; a device that
@@ -2256,12 +2261,9 @@ static void *wasapi_init(const char *dev_id, unsigned rate, unsigned latency,
       size_t device_frames = 0;
       if (w->flags & WASAPI_FLG_EXCLUSIVE)
          device_frames = frame_count;
-      else
-      {
-         REFERENCE_TIME stream_latency = 0;
-         if (SUCCEEDED(_IAudioClient_GetStreamLatency(w->client, &stream_latency)))
-            device_frames = (size_t)((uint64_t)stream_latency * rate / 10000000);
-      }
+      else if (playback_latency >= 0 ||
+            SUCCEEDED(_IAudioClient_GetStreamLatency(w->client, &playback_latency)))
+         device_frames = (size_t)((uint64_t)playback_latency * rate / 10000000);
       audio_driver_set_device_latency(device_frames);
    }
 

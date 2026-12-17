@@ -390,7 +390,13 @@ static HRESULT c_getbuffersize(IAudioClient *t, UINT32 *n)
    *n = c->buffer_frames;
    return S_OK;
 }
-static HRESULT c_getstreamlatency(IAudioClient *t, REFERENCE_TIME *l) { *l = ((fake_client_t*)t->fake)->period_hns; return S_OK; }
+static HRESULT c_getstreamlatency(IAudioClient *t, REFERENCE_TIME *l)
+{
+   fake_client_t *c = (fake_client_t*)t->fake;
+   c->stats.latency_queries++;
+   *l = c->period_hns;
+   return S_OK;
+}
 static HRESULT c_getpadding(IAudioClient *t, UINT32 *p)
 {
    fake_client_t *c = (fake_client_t*)t->fake;
