@@ -78,7 +78,11 @@ ULONG STDMETHODCALLTYPE IMM_Release(IMMNotificationClient *This)
    LONG ref = (LONG)(retro_atomic_fetch_sub_int(
             &((MyNotificationClient*)This)->refCount, 1) - 1);
    if (ref == 0)
+   {
+      if (((MyNotificationClient*)This)->changed)
+         CloseHandle(((MyNotificationClient*)This)->changed);
       free(This);
+   }
    return (ULONG)ref;
 }
 
@@ -86,12 +90,7 @@ ULONG STDMETHODCALLTYPE IMM_Release(IMMNotificationClient *This)
 HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(IMMNotificationClient *This,
       EDataFlow flow, ERole role, LPCWSTR pwstrDefaultDeviceId)
 {
-   BOOL result = PostThreadMessage(IMMNotificationThreadId,
-         WM_AUDIO_DEFAULT_CHANGED, 0, 0);
-
-   if (!result)
-      RARCH_ERR("[MMDevice] PostThreadMessage failed: %lu, threadId: %lu\n",
-            GetLastError(), IMMNotificationThreadId);
+   SetEvent(((MyNotificationClient*)This)->changed);
 
    return S_OK;
 }
@@ -111,8 +110,6 @@ HRESULT STDMETHODCALLTYPE OnDeviceRemoved(IMMNotificationClient *This,
 HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(IMMNotificationClient *This,
       LPCWSTR pwstrDeviceId, DWORD dwNewState)
 {
-   BOOL result;
-
    /* This fires for every audio endpoint in the system, not just the
     * one in use.  Anything that exposes audio - a headset, a webcam,
     * an HDMI sink waking up, or a gamepad with a headphone jack and a
@@ -124,12 +121,7 @@ HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(IMMNotificationClient *This,
    if (!mmdevice_active_match(&mmdevice_active, pwstrDeviceId))
       return S_OK;
 
-   result = PostThreadMessage(IMMNotificationThreadId,
-         WM_AUDIO_DEVICE_STATE_CHANGED, 0, 0);
-
-   if (!result)
-      RARCH_ERR("[MMDevice] PostThreadMessage failed: %lu, threadId: %lu\n",
-            GetLastError(), IMMNotificationThreadId);
+   SetEvent(((MyNotificationClient*)This)->changed);
 
    return S_OK;
 }
@@ -158,6 +150,9 @@ static void mmdevice_watch(retro_atomic_int_t *reinit_request, HANDLE stop)
    HRESULT hr;
    IMMDeviceEnumerator *enumerator = NULL;
    MyNotificationClient *client    = NULL;
+   HANDLE events[2];
+   DWORD count = 0;
+   MSG msg;
 
    hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
    if (FAILED(hr))
@@ -182,6 +177,14 @@ static void mmdevice_watch(retro_atomic_int_t *reinit_request, HANDLE stop)
 
    client->lpVtbl   = &notificationVtbl;
    retro_atomic_int_init(&client->refCount, 1);
+   /* Registration can deliver a callback before it returns. Keep that
+    * signal on the client until its own watch loop consumes it. */
+   client->changed = CreateEvent(NULL, TRUE, FALSE, NULL);
+   if (!client->changed)
+      goto cleanup;
+   if (stop)
+      events[count++] = stop;
+   events[count++] = client->changed;
 
    hr = _IMMDeviceEnumerator_RegisterEndpointNotificationCallback(enumerator,
          (IMMNotificationClient*)client);
@@ -191,36 +194,37 @@ static void mmdevice_watch(retro_atomic_int_t *reinit_request, HANDLE stop)
       goto cleanup;
    }
 
-   IMMNotificationThreadId = GetCurrentThreadId();
-
-   while (IMMNotificationThreadId)
+   if (!stop)
    {
-      DWORD result = MsgWaitForMultipleObjects(stop ? 1 : 0, stop ? &stop : NULL,
+      /* Legacy drivers post WM_QUIT to stop the watcher. */
+      PeekMessage(&msg, NULL, 0, 0, PM_NOREMOVE);
+      IMMNotificationThreadId = GetCurrentThreadId();
+   }
+
+   while (stop || IMMNotificationThreadId)
+   {
+      DWORD result = MsgWaitForMultipleObjects(count, events,
             FALSE, 5000, QS_ALLPOSTMESSAGE);
-      if (stop && result == WAIT_OBJECT_0)
+      if ((stop && result == WAIT_OBJECT_0) || result == WAIT_FAILED)
          break;
-      if (result == WAIT_OBJECT_0 + (stop ? 1 : 0))
+      if (result == WAIT_OBJECT_0 + count - 1)
       {
-         MSG msg;
+         retro_atomic_store_release_int(reinit_request, 1);
+         break;
+      }
+      if (result == WAIT_OBJECT_0 + count)
+      {
          while (PeekMessage(&msg, NULL, 0, 0, PM_REMOVE))
-         {
-            switch (msg.message)
-            {
-               case WM_AUDIO_DEVICE_STATE_CHANGED:
-               case WM_AUDIO_DEFAULT_CHANGED:
-                  retro_atomic_store_release_int(reinit_request, 1);
-                  goto done;
-               case WM_QUIT:
-                  goto done;
-            }
-         }
+            if (msg.message == WM_QUIT)
+               goto done;
       }
    }
 
 done:
    _IMMDeviceEnumerator_UnregisterEndpointNotificationCallback(enumerator,
          (IMMNotificationClient*)client);
-   IMMNotificationThreadId = 0;
+   if (!stop)
+      IMMNotificationThreadId = 0;
 
 cleanup:
    if (client)

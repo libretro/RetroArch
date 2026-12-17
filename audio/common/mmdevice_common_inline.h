@@ -57,9 +57,6 @@
    } while (0)
 #endif
 
-#define WM_AUDIO_DEVICE_STATE_CHANGED (WM_USER + 1)
-#define WM_AUDIO_DEFAULT_CHANGED      (WM_USER + 2)
-
 extern DWORD IMMNotificationThreadId;
 
 #if defined(__cplusplus) && !defined(CINTERFACE)
@@ -111,6 +108,7 @@ typedef struct IMMNotificationClientVtbl {
 typedef struct MyNotificationClient {
     IMMNotificationClientVtbl *lpVtbl;
     retro_atomic_int_t refCount;
+    HANDLE changed;
 } MyNotificationClient;
 #endif
 
