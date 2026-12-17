@@ -245,8 +245,15 @@ static int rpdf_walk(rpdf_t *p, unsigned id, unsigned depth,
       p->pages++;
       return 1;
    }
-   if (*kids++ != '[') return 0;
-   while (*(kids = rpdf_space(kids)) != ']')
+   if (*kids != '[')
+   {
+      unsigned array_id;
+      if (!rpdf_reference(&kids, &array_id) ||
+          !(kids = rpdf_object(p, array_id)) || *kids != '[')
+         return 0;
+   }
+   kids++;
+   while (*(kids = rpdf_dict_space(kids)) != ']')
    {
       unsigned child;
       if (!rpdf_reference(&kids,&child) || !rpdf_walk(p,child,depth+1,seen,media_box,rotation)) return 0;
