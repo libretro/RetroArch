@@ -420,6 +420,36 @@ int main(void)
       }
    }
 
+   {
+      const uint32_t back = AUDIO_LAYOUT_5POINT1, side = AUDIO_LAYOUT_5POINT1_SURROUND;
+      const uint32_t lfe = AUDIO_SPEAKER_LOW_FREQUENCY;
+      const int16_t in5[] = { 100, -200, 33, 1000, -2000,
+         32000, -32000, -77, 2000, -2000 };
+      const int16_t in6[] = { 100, -200, 33, 30000, 1000, -2000,
+         32000, -32000, -77, -30000, 2000, -2000 };
+      const int16_t want5[] = { 807, -1614, 33, 0, 0, 32767, -32768, -77, 0, 0 };
+      const int16_t want6[] = { 807, -1614, 33, 0, 0, 0, 32767, -32768, -77, 0, 0, 0 };
+      const struct { uint32_t from, to; const int16_t *input, *expected; } cases[] = {
+         { back, side & ~lfe, in6, want5 }, { side, back & ~lfe, in6, want5 },
+         { back & ~lfe, side, in5, want6 }, { side & ~lfe, back, in5, want6 }
+      };
+      unsigned i, k;
+      for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+      {
+         float input[12];
+         int16_t out[12];
+         size_t bytes = 2 * audio_layout_channels(cases[i].to) * sizeof(*out);
+         for (k = 0; k < 2 * audio_layout_channels(cases[i].from); k++)
+            input[k] = cases[i].input[k] / 32768.0f;
+         memset(out, 0x55, sizeof(out));
+         audio_layout_remap_s16(out, cases[i].to, cases[i].input, cases[i].from, 2);
+         CHECK(!memcmp(out, cases[i].expected, bytes), "mixed-LFE int16 mapping %u", i);
+         memset(out, 0x55, sizeof(out));
+         audio_layout_remap_f32_to_s16(out, cases[i].to, input, cases[i].from, 2);
+         CHECK(!memcmp(out, cases[i].expected, bytes), "mixed-LFE float mapping %u", i);
+      }
+   }
+
    printf("   a device's own channel order: the permutation into it\n");
    {
       static const uint32_t hda[6] = {
