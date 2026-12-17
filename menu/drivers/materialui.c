@@ -693,7 +693,7 @@ typedef struct materialui_handle
    unsigned media_button_count;
    struct
    {
-      float hover, press;
+      float hover, press, tone;
    } media_buttons[ARRAY_SIZE(((gfx_media_layout_t*)0)->buttons)];
    struct
    {
@@ -10440,12 +10440,16 @@ static bool materialui_draw_media_button(void *driver, gfx_display_t *disp,
    bool toggled = enabled &&
          ((action == MENU_ENUM_LABEL_VALUE_MEDIA_TIP_SUBTITLES && view->subtitle_active) ||
           (action == MENU_ENUM_LABEL_VALUE_MEDIA_TIP_SHADERS && disp->media_shader_active));
-   bool tonal = toggled && (action == MENU_ENUM_LABEL_VALUE_MEDIA_TIP_SUBTITLES
+   float tone = (action == MENU_ENUM_LABEL_VALUE_MEDIA_TIP_SUBTITLES ||
+         action == MENU_ENUM_LABEL_VALUE_MEDIA_TIP_SHADERS)
+         ? materialui_control_position(&mui->media_buttons[index].tone, toggled, 160.0f)
+         : 0.0f;
+   bool tonal = tone > 0.0f && (action == MENU_ENUM_LABEL_VALUE_MEDIA_TIP_SUBTITLES
          ? GFX_SURFACE_HANDLE(mui->textures.browser_icons[MUI_MEDIA_CAPTIONS])
          : GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_SHADERS]));
    float fill[16], ink[16];
-   unsigned base = accent ? 0x69E1DD : tonal ? 0xA6EFEB : toggled ? 0x095958 : 0x292929;
-   unsigned active = (accent || tonal) ? 0xFFFFFF : 0x0D7373;
+   unsigned base = accent ? 0x69E1DD : 0x292929;
+   unsigned active = accent ? 0xFFFFFF : 0x0D7373;
    if (!enabled)
       highlight = 0.0f;
    if (selected)
@@ -10458,6 +10462,17 @@ static bool materialui_draw_media_button(void *driver, gfx_display_t *disp,
       for (i = 0; i < 16; i++)
          fill[i] += (ink[i] - fill[i]) * highlight * 0.78f;
    }
+   if (tone > 0.0f)
+   {
+      unsigned i;
+      float emphasis = selected ? 1.0f : highlight * 0.78f;
+      hex32_to_rgba_normalized(tonal ? 0xA6EFEB : 0x095958, ink, 1.0f);
+      for (i = 0; i < 16; i++)
+      {
+         float target = ink[i] + (1.0f - ink[i]) * (tonal ? emphasis : 0.0f);
+         fill[i] += (target - fill[i]) * tone;
+      }
+   }
    materialui_draw_indicator(mui, disp, userdata, dims,
          button->x + inset, button->y + inset,
          button->w - 2*inset, button->h - 2*inset,
@@ -10465,7 +10480,8 @@ static bool materialui_draw_media_button(void *driver, gfx_display_t *disp,
    if (!accent)
    {
       uintptr_t texture;
-      hex32_to_rgba_normalized(tonal ? 0x003735 : enabled ? 0xFFFFFF : 0x808080, ink, 1.0f);
+      hex32_to_rgba_normalized(tonal && fill[1] > 0.55f ? 0x003735 :
+            enabled ? 0xFFFFFF : 0x808080, ink, 1.0f);
       switch (action)
       {
          case MENU_ENUM_LABEL_VALUE_MEDIA_TIP_STOP:
