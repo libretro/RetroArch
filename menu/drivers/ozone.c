@@ -919,7 +919,6 @@ struct ozone_handle
    bool cover_details_open;
    unsigned cover_row_height;
    unsigned cover_thumbnail_type;
-   enum playlist_thumbnail_mode cover_playlist_mode;
    size_t cover_first;
    size_t cover_end;
    gfx_thumbnail_path_data_t *cover_path;
@@ -9677,7 +9676,7 @@ static void ozone_show_fullscreen_thumbnails(ozone_handle_t *ozone)
 /* The cover row streams the same right-thumbnail source. Borrow its
  * ready image for this draw while the fullscreen copy is requested. */
 static gfx_thumbnail_t *ozone_fullscreen_primary_thumbnail(ozone_handle_t *ozone,
-      struct menu_state *menu_st)
+      struct menu_state *menu_st, unsigned right_thumbnails)
 {
    gfx_thumbnail_path_data_t *path = menu_st->thumbnail_path_data;
    file_list_t *list;
@@ -9686,8 +9685,9 @@ static gfx_thumbnail_t *ozone_fullscreen_primary_thumbnail(ozone_handle_t *ozone
    if ((ozone->thumbnails.right.status == GFX_THUMBNAIL_STATUS_AVAILABLE
                && ozone->thumbnails.right.alpha >= 1.0f)
          || !ozone_uses_cover_details(ozone) || !path
-         || ozone->cover_playlist_mode != path->playlist_right_mode
-         || !gfx_thumbnail_is_enabled(path, GFX_THUMBNAIL_RIGHT))
+         || !ozone->cover_thumbnail_type
+         || ozone->cover_thumbnail_type != gfx_thumbnail_resolve_type(
+               path->playlist_right_mode, right_thumbnails))
       return &ozone->thumbnails.right;
    list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
    if (!list || selection >= list->size
@@ -9705,7 +9705,7 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
       ozone_handle_t *ozone,
       void *userdata,
       void *disp_userdata,
-      unsigned video_dims)
+      unsigned video_dims, unsigned right_thumbnails)
 {
    unsigned video_width  = VIDEO_SCALE_W(video_dims);
    unsigned video_height = VIDEO_SCALE_H(video_dims);
@@ -9732,7 +9732,7 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
       gfx_display_t *p_disp             = (gfx_display_t*)disp_userdata;
       gfx_thumbnail_t *right_thumbnail  = &ozone->thumbnails.left;
       gfx_thumbnail_t *left_thumbnail   = ozone_fullscreen_primary_thumbnail(
-            ozone, menu_state_get_ptr());
+            ozone, menu_state_get_ptr(), right_thumbnails);
       float right_thumbnail_draw_width  = 0.0f;
       float right_thumbnail_draw_height = 0.0f;
       float left_thumbnail_draw_width   = 0.0f;
@@ -13115,7 +13115,6 @@ static void ozone_update_covers(ozone_handle_t *ozone,
          }
       }
    ozone->cover_thumbnail_type = thumbnail_type;
-   ozone->cover_playlist_mode = ozone->cover_path->playlist_right_mode;
    active_content = runloop_content_loaded() ? path_get(RARCH_PATH_CONTENT) : NULL;
    active_core    = active_content ? path_get(RARCH_PATH_CORE) : NULL;
    default_core   = playlist_get_default_core_path(playlist);
@@ -16161,7 +16160,7 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
    ozone_draw_fullscreen_thumbnails(ozone,
          userdata,
          video_info->disp_userdata,
-         VIDEO_SCALE_PACK(video_width, video_height));
+         VIDEO_SCALE_PACK(video_width, video_height), video_info->menu.right_thumbnails);
    menu_media_controls_draw(&ozone->media, p_disp, userdata,
          video_info->dims, ozone->fonts.footer.font);
    font_flush(video_info->dims, &ozone->fonts.footer);

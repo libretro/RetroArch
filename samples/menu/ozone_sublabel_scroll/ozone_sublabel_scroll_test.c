@@ -642,6 +642,23 @@ int main(int argc, char *argv[])
                ozone_update_covers(ozone, entries(), menu_st, config_get_ptr());
                CHECK(node->cover->image.status == GFX_THUMBNAIL_STATUS_AVAILABLE,
                      "selecting the same artwork type discards the cover", 0, 0);
+               {
+                  size_t old_selection = menu_st->selection_ptr;
+                  size_t old_index = menu_st->thumbnail_path_data->playlist_index;
+                  enum playlist_thumbnail_mode old_mode = menu_st->thumbnail_path_data->playlist_right_mode;
+                  menu_st->selection_ptr = 0;
+                  menu_st->thumbnail_path_data->playlist_index = entries()->list[0].entry_idx;
+                  menu_st->thumbnail_path_data->playlist_right_mode = PLAYLIST_THUMBNAIL_MODE_DEFAULT;
+                  CHECK(ozone_fullscreen_primary_thumbnail(ozone, menu_st,
+                           PLAYLIST_THUMBNAIL_MODE_BOXARTS - 1) == &node->cover->image,
+                        "fullscreen skips a ready cover with the same inherited type", 0, 0);
+                  CHECK(ozone_fullscreen_primary_thumbnail(ozone, menu_st,
+                           PLAYLIST_THUMBNAIL_MODE_SCREENSHOTS - 1) == &ozone->thumbnails.right,
+                        "fullscreen borrows box art for a screenshot", 0, 0);
+                  menu_st->selection_ptr = old_selection;
+                  menu_st->thumbnail_path_data->playlist_index = old_index;
+                  menu_st->thumbnail_path_data->playlist_right_mode = old_mode;
+               }
                config_get_ptr()->uints.gfx_thumbnails = old_type;
                playlist_set_thumbnail_mode(playlist, PLAYLIST_THUMBNAIL_RIGHT,
                      PLAYLIST_THUMBNAIL_MODE_DEFAULT);

@@ -554,6 +554,7 @@ typedef struct video_frame_menu_settings
    unsigned font_color_blue;
    unsigned changed_setting_color;
    unsigned playlist_show_history_icons;
+   unsigned right_thumbnails;
    unsigned left_thumbnails;
    unsigned ozone_header_icon;
    unsigned ozone_header_separator;

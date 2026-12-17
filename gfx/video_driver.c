@@ -10760,6 +10760,7 @@ static void video_driver_build_info_base(video_frame_info_t *video_info)
       video_info->menu.font_color_blue                        = settings->uints.menu_font_color_blue;
       video_info->menu.changed_setting_color                  = settings->uints.menu_changed_setting_color;
       video_info->menu.playlist_show_history_icons            = settings->uints.playlist_show_history_icons;
+      video_info->menu.right_thumbnails                       = settings->uints.gfx_thumbnails;
       video_info->menu.left_thumbnails                        = settings->uints.menu_left_thumbnails;
       video_info->menu.ozone_header_icon                      = settings->uints.menu_ozone_header_icon;
       video_info->menu.ozone_header_separator                 = settings->uints.menu_ozone_header_separator;
