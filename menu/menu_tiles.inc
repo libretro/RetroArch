@@ -17,7 +17,8 @@ typedef struct menu_tile_page
    unsigned dims, columns, rows, header, height, count;
    size_t start, total, selected;
    int hover;
-   bool available, grid;
+   int mouse_x, mouse_y;
+   bool available, grid, stacked;
 } menu_tile_page_t;
 
 static menu_tile_page_t tiles, tiles_pending, tiles_view;
@@ -104,7 +105,7 @@ static int menu_tiles_hit(int x, int y)
             && y < (int)VIDEO_SCALE_H(tiles.dims)-h) ? -2 : -1;
    if (y < h)
    {
-      if (x >= w - 2*h && x < w - h) return -2;
+      if (x >= w - h) return -2;
       if (x < h) return -3;
       return -1;
    }
@@ -116,11 +117,13 @@ static int menu_tiles_hover(struct menu_state *st, unsigned dims)
 {
    unsigned pos = st->input_state.pointer.pos;
    unsigned pd = st->driver_ctx->set_texture ? disp_get_ptr()->framebuf_dims : dims;
+   tiles.mouse_x = tiles.mouse_y = -1;
    if (st->input_state.pointer.type != MENU_POINTER_MOUSE
          || !VIDEO_SCALE_W(pd) || !VIDEO_SCALE_H(pd))
       return -1;
-   return menu_tiles_hit(VIDEO_POS_X(pos)*VIDEO_SCALE_W(dims)/VIDEO_SCALE_W(pd),
-         VIDEO_POS_Y(pos)*VIDEO_SCALE_H(dims)/VIDEO_SCALE_H(pd));
+   tiles.mouse_x = VIDEO_POS_X(pos)*VIDEO_SCALE_W(dims)/VIDEO_SCALE_W(pd);
+   tiles.mouse_y = VIDEO_POS_Y(pos)*VIDEO_SCALE_H(dims)/VIDEO_SCALE_H(pd);
+   return menu_tiles_hit(tiles.mouse_x, tiles.mouse_y);
 }
 
 static void menu_tiles_select(size_t index)
@@ -252,7 +255,7 @@ bool menu_tiles_update(unsigned dims, bool blocked)
       if (tiles.available) menu_tiles_reset();
       return false;
    }
-   unit = MAX(32, MIN(w/6, h/13));
+   unit = MAX(32, MIN(w/(h >= w ? 8 : 6), h/13));
    changed = !tiles.grid || dims != tiles.dims || tiles_path != (uintptr_t)path
          || tiles.total != list->size;
    tiles.available = true;
@@ -271,7 +274,12 @@ bool menu_tiles_update(unsigned dims, bool blocked)
       return false;
    }
    tiles.columns = MAX(1, MIN(4, w/(unit*5)));
-   tiles.rows = MAX(1, MIN(8, (h-unit)/(2*unit)));
+   /* In portrait, put the name below the art so the alternate view
+    * still offers two columns without squeezing the metadata. */
+   tiles.stacked = tiles.columns == 1 && w >= 7*unit && h >= w;
+   if (tiles.stacked)
+      tiles.columns = 2;
+   tiles.rows = MAX(1, MIN(8, (h-unit)/((tiles.stacked ? 4 : 2)*unit)));
    tiles.height = (h-unit)/tiles.rows;
    tiles.total = list->size;
    tiles.selected = MIN(st->selection_ptr, list->size-1);
@@ -369,15 +377,11 @@ static void menu_tiles_viewport(video_frame_info_t *info, bool begin)
    if (begin && disp->dispctx->blend_begin) disp->dispctx->blend_begin(info->userdata);
 }
 
-void menu_tiles_button(video_frame_info_t *info)
+static void menu_tiles_draw_button(video_frame_info_t *info)
 {
-   int u = tiles_view.header, x = VIDEO_SCALE_W(info->dims) - 2*u;
+   int u = tiles_view.header, x = VIDEO_SCALE_W(info->dims) - (tiles_view.grid ? u : 2*u);
    int i, d = u/5;
    int y = tiles_view.grid ? 0 : (int)VIDEO_SCALE_H(info->dims)-2*u;
-   if (!tiles_view.available || !retro_atomic_load_acquire_int(&tiles_active)
-         || tiles_view.dims != info->dims || !disp_get_ptr()->dispctx)
-      return;
-   menu_tiles_viewport(info, true);
    menu_tile_rect(info, x+2, y+2, u-4, u-4,
          tiles_view.hover == -2 ? 0x226E76 : 0x304655);
    for (i = 0; i < (tiles_view.grid ? 3 : 4); i++)
@@ -387,6 +391,15 @@ void menu_tiles_button(video_frame_info_t *info)
       else
          menu_tile_rect(info, x+u/4+(i%2)*(u/2-d), y+u/4+(i/2)*(u/2-d), d,d,0xFFFFFF);
    }
+}
+
+void menu_tiles_button(video_frame_info_t *info)
+{
+   if (!tiles_view.available || tiles_view.grid || !retro_atomic_load_acquire_int(&tiles_active)
+         || tiles_view.dims != info->dims || !disp_get_ptr()->dispctx)
+      return;
+   menu_tiles_viewport(info, true);
+   menu_tiles_draw_button(info);
    menu_tiles_viewport(info, false);
 }
 
@@ -427,7 +440,8 @@ static void menu_tile_label(video_frame_info_t *info, const font_data_t *font,
          scale,false,0.0f,false);
 }
 
-bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font)
+bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
+      uintptr_t cursor, float cursor_size)
 {
    unsigned i;
    int w = VIDEO_SCALE_W(info->dims), h = VIDEO_SCALE_H(info->dims);
@@ -460,38 +474,41 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font)
    cw = w / tiles_view.columns;
    rh = tiles_view.height;
    pad = u/4;
-   scale = u * 0.39f / font->size;
+   scale = u * (tiles_view.stacked ? 0.35f : 0.39f) / font->size;
    menu_tiles_viewport(info, true);
    menu_tile_rect(info,0,0,w,h,0x181A1E);
    menu_tile_rect(info,0,0,w,u,0x252A31);
    if (tiles_view.hover == -3)
       menu_tile_rect(info,0,0,u,u,0x304655);
    menu_tile_label(info,font,"<",pad,u*7/10,u,scale,0xFFFFFFFF);
-   menu_tile_label(info,font,tiles_view.title,u,u*7/10,w-5*u,scale,0xFFFFFFFF);
+   menu_tile_label(info,font,tiles_view.title,u,u*7/10,w-4*u-pad,scale,0xFFFFFFFF);
    snprintf(position,sizeof(position),"%u/%u",(unsigned)tiles_view.selected+1,
          (unsigned)tiles_view.total);
-   menu_tile_label(info,font,position,w-4*u,u*7/10,2*u-pad,scale*0.8f,0xBFD5E6FF);
+   menu_tile_label(info,font,position,w-3*u,u*7/10,2*u-pad,scale*0.8f,0xBFD5E6FF);
    for (i = 0; i < tiles_view.count; i++)
    {
       unsigned slot = menu_tile_slot(&tiles_view, i);
       const menu_tile_t *tile = &tiles_view.items[slot];
       int x = i%tiles_view.columns*cw, y = u+i/tiles_view.columns*rh;
-      int size = MIN(rh-2*pad, u*3/2);
-      int top = y + (rh-size)/2;
+      bool stacked = tiles_view.stacked;
+      int size = stacked ? MIN(rh-2*u-pad,cw-2*pad) : MIN(rh-2*pad, u*3/2);
+      int top = y + (stacked ? pad : (rh-size)/2);
+      int tx = x + (stacked ? pad : size+2*pad);
+      int tw = cw - (stacked ? 2*pad : size+3*pad);
       bool selected = tiles_view.start+i == tiles_view.selected;
       if (selected || (int)i == tiles_view.hover)
          menu_tile_rect(info,x+3,y+3,cw-6,rh-6,selected ? 0x284C60 : 0x31383E);
       if (selected)
          menu_tile_rect(info,x+3,y+3,3,rh-6,0x79E1DB);
-      x += pad;
+      x += stacked ? (cw-size)/2 : pad;
       if (tile->folder)
       {
          menu_tile_rect(info,x,top+size/8,size*2/5,size/5,0xD89D26);
          menu_tile_rect(info,x,top+size/4,size,size*5/8,0xFFD570);
       }
       else if (retro_atomic_load_acquire_int(&tiles_art[slot].status) == GFX_THUMBNAIL_STATUS_AVAILABLE)
-         gfx_thumbnail_draw(info->userdata,info->dims,&tiles_art[slot],x,top,
-               VIDEO_SCALE_PACK(size,size),GFX_THUMBNAIL_ALIGN_CENTRE,1,1,NULL);
+         gfx_thumbnail_draw(info->userdata,info->dims,&tiles_art[slot],stacked ? tx : x,top,
+               VIDEO_SCALE_PACK(stacked ? tw : size,size),GFX_THUMBNAIL_ALIGN_CENTRE,1,1,NULL);
       else
       {
          menu_tile_rect(info,x+size/5,top+size/10,size*3/5,size*4/5,0x8FAABA);
@@ -499,9 +516,8 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font)
          menu_tile_rect(info,x+size/3,top+size/2,size/3,2,0x304655);
       }
       {
-         int tx = x+size+pad;
-         int tw = cw-size-3*pad;
-         int baseline = y+rh/2+u/7 - (tile->bytes ? pad : 0);
+         int baseline = stacked ? top+size+3*pad
+            : y+rh/2+u/7 - (tile->bytes ? pad : 0);
          const char *name = tile->name;
          size_t len = strlen(name);
          if (font_driver_get_message_width((void*)font,name,len,scale) > tw)
@@ -522,9 +538,9 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font)
             }
             memcpy(first,name,split);
             first[split] = '\0';
-            gfx_display_draw_text(font,first,tx,baseline-pad,info->dims,
+            gfx_display_draw_text(font,first,tx,stacked ? baseline : baseline-pad,info->dims,
                   0xFFFFFFFF,TEXT_ALIGN_LEFT,scale,false,0.0f,false);
-            baseline += pad;
+            baseline += stacked ? 2*pad : pad;
             name += split;
             while (*name == ' ') name++;
             menu_tile_label(info,font,name,tx,baseline,tw,scale,0xFFFFFFFF);
@@ -550,6 +566,30 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font)
       int height = MAX(u/2, (int)((h-u)*tiles_view.rows / (last+tiles_view.rows)));
       int offset = (int)((uint64_t)(h-u-height) * (tiles_view.start/tiles_view.columns) / last);
       menu_tile_rect(info,w-3,u+offset,3,height,0x79E1DB);
+   }
+   menu_tiles_draw_button(info);
+   /* Grid mode bypasses the driver's normal cursor pass. Use the same
+    * coordinates as hit testing, above the header and view switch. */
+   if (info->menu_mouse_enable && (info->fullscreen || info->input_driver_grab_mouse_state)
+         && (unsigned)tiles_view.mouse_x < (unsigned)w
+         && (unsigned)tiles_view.mouse_y < (unsigned)h)
+   {
+      int x = tiles_view.mouse_x, y = tiles_view.mouse_y;
+      if (cursor && cursor_size >= 1.0f)
+      {
+         static float white[16] = {1,1,1,1, 1,1,1,1, 1,1,1,1, 1,1,1,1};
+         gfx_display_draw_cursor(disp_get_ptr(),info->userdata,info->dims,
+               true,white,cursor_size,cursor,x,y);
+      }
+      else
+      {
+         int r = MAX(5, u/5);
+         int b = MAX(1, r/7);
+         menu_tile_rect(info,x-r-b,y-2*b,2*(r+b),4*b,0);
+         menu_tile_rect(info,x-2*b,y-r-b,4*b,2*(r+b),0);
+         menu_tile_rect(info,x-r,y-b,2*r,2*b,0xFFFFFF);
+         menu_tile_rect(info,x-b,y-r,2*b,2*r,0xFFFFFF);
+      }
    }
    menu_tiles_viewport(info, false);
    return true;

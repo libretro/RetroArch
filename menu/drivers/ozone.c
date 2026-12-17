@@ -15900,7 +15900,9 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
    if (!ozone)
       return;
 
-   if (menu_tiles_frame(video_info, ozone->fonts.footer.font))
+   if (menu_tiles_frame(video_info, ozone->fonts.footer.font,
+            GFX_SURFACE_HANDLE(ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_POINTER]),
+            ozone->dimensions.cursor_size))
       return;
    ozone->changed_setting_color = video_info->menu.changed_setting_color;
 

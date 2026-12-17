@@ -10138,7 +10138,8 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
    if (!mui)
       return;
 
-   if (menu_tiles_frame(video_info, mui->font_data.hint.font))
+   if (menu_tiles_frame(video_info, mui->font_data.hint.font,
+            GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_POINTER]), mui->cursor_size))
       return;
    mui->changed_setting_color = video_info->menu.changed_setting_color;
 

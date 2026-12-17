@@ -4,7 +4,8 @@
 #include "../gfx/gfx_thumbnail.h"
 RETRO_BEGIN_DECLS
 bool menu_tiles_update(unsigned dims, bool blocked);
-bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font);
+bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
+      uintptr_t cursor, float cursor_size);
 void menu_tiles_button(video_frame_info_t *info);
 bool menu_tiles_action(enum menu_action action);
 bool menu_tiles_scroll(int rows);
