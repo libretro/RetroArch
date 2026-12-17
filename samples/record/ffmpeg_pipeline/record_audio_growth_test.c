@@ -85,6 +85,34 @@ static int conversion_growth(unsigned stage, unsigned channels, bool integer)
    if (failed) fprintf(stderr, "audio growth stage %u wider=%d integer=%d failed\n", stage, wider, integer);
    return failed;
 }
+static int direct_float_tail(void)
+{
+   const int16_t input[] = { -32768, 32767, 1, -1 };
+   struct record_audio_data aud = {0};
+   ffmpeg_t *ff = (ffmpeg_t*)calloc(1, sizeof(*ff));
+   unsigned i;
+   int failed = 1;
+   if (!ff) return 1;
+   ff->audio.codec = avcodec_alloc_context3(NULL);
+   ff->audio.buffer = (uint8_t*)av_malloc(8 * sizeof(float));
+   if (ff->audio.codec && ff->audio.buffer)
+   {
+      ff->params.channels = 2;
+      ff->audio.use_float = true;
+      ff->audio.sample_size = sizeof(float);
+      ff->audio.codec->frame_size = 4;
+      aud.data = input;
+      aud.frames = 2;
+      failed = !ffmpeg_push_audio_thread(ff, &aud, true) || ff->audio.float_conv
+            || ff->audio.frames_in_buffer != 2 || aud.data != ff->audio.buffer;
+      for (i = 0; i < 4; i++)
+         if (((float*)ff->audio.buffer)[i] != input[i] / 32768.0f)
+            failed = 1;
+   }
+   release_buffers(ff);
+   return failed;
+}
+
 static int planar_growth(unsigned channels, bool floating)
 {
    ffmpeg_t *ff = (ffmpeg_t*)calloc(1, sizeof(*ff));
@@ -236,6 +264,7 @@ int record_audio_growth_test_run(void)
    int failed = 0;
    failed |= silence_tail(0);
    failed |= silence_tail(1);
+   failed |= direct_float_tail();
    failed |= conversion_growth(1, 2, false);
    for (stage = 1; stage <= 4; stage++) failed |= conversion_growth(stage, 4, false);
    for (stage = 3; stage <= 4; stage++)

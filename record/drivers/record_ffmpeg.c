@@ -2683,7 +2683,16 @@ static bool ffmpeg_push_audio_thread(ffmpeg_t *handle,
 {
    size_t written_frames = 0;
 
-   if (!ffmpeg_audio_resample(handle, aud))
+   if (handle->audio.use_float && !handle->audio.resampler
+         && !handle->audio.resampler_int16 && handle->audio.buffer
+         && !handle->audio.frames_in_buffer
+         && aud->frames <= (size_t)handle->audio.codec->frame_size)
+   {
+      convert_s16_to_float((float*)handle->audio.buffer,
+            (const int16_t*)aud->data, aud->frames * handle->params.channels, 1.0f);
+      aud->data = handle->audio.buffer;
+   }
+   else if (!ffmpeg_audio_resample(handle, aud))
    {
       handle->encode_failed = true;
       return false;
