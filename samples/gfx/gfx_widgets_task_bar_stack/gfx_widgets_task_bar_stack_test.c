@@ -632,7 +632,8 @@ static void test_status_length(void)
    video_frame_info_t info;
    dispgfx_widget_t *widgets;
    extern unsigned borrowed_pause_draws;
-   extern unsigned status_measures;
+   extern unsigned status_measures, pause_measures;
+   extern bool alternate_pause_label;
    const char label[] = "60 FPS";
    if (!widgets_up())
    {
@@ -648,7 +649,7 @@ static void test_status_length(void)
    info.fps_show         = true;
    info.video_st_flags   = VIDEO_FLAG_WIDGETS_PAUSED;
    borrowed_pause_draws  = 0;
-   status_measures = 0;
+   status_measures = pause_measures = 0;
    gfx_widgets_update_status(widgets, label, sizeof(label) - 1);
    text_record_reset();
    gfx_widgets_frame(&info);
@@ -656,6 +657,7 @@ static void test_status_length(void)
    CHECK(y_of(label) >= 0, "status panel draws cached label");
    gfx_widgets_update_status(widgets, label, sizeof(label) - 1);
    gfx_widgets_frame(&info);
+   CHECK(pause_measures == 1, "pause label reuses width");
    CHECK(status_measures == 1, "unchanged panel reuses width");
    gfx_widgets_update_status(widgets, "59 FPS", sizeof(label) - 1);
    gfx_widgets_frame(&info);
@@ -664,6 +666,13 @@ static void test_status_length(void)
          "/tmp/nonexistent-assets", "alternate.ttf", false);
    gfx_widgets_frame(&info);
    CHECK(status_measures == 3, "font reload refreshes width");
+   CHECK(pause_measures == 2, "font reload refreshes pause width");
+   alternate_pause_label = true;
+   text_record_reset();
+   gfx_widgets_frame(&info);
+   CHECK(pause_measures == 3 && y_of("Pause") >= 0,
+         "language change refreshes pause text and width");
+   alternate_pause_label = false;
    gfx_widgets_update_status(widgets, "", 0);
    gfx_widgets_deinit(false);
 }

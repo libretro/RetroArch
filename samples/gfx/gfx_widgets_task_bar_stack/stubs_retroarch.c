@@ -86,10 +86,12 @@ video_driver_state_t *video_state_get_ptr(void)
 
 static const char paused_label[] = "Paused";
 unsigned borrowed_pause_draws;
+unsigned pause_measures;
+bool alternate_pause_label;
 const char *msg_hash_to_str(enum msg_hash_enums msg)
 {
    if (msg == MSG_PAUSED)
-      return paused_label;
+      return alternate_pause_label ? "Pause" : paused_label;
    return msg == MSG_ERROR ? "Long translated error" : "stub message";
 }
 
@@ -105,6 +107,8 @@ int font_driver_get_message_width(void *font_data, const char *msg,
    (void)font_data;
    if (!msg)
       return 0;
+   if (msg == paused_label || !strcmp(msg, "Pause"))
+      pause_measures++;
    if (msg == dispwidget_get_ptr()->gfx_widgets_status_text)
       status_measures++;
    if (len == 0)

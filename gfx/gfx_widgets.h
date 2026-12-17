@@ -203,6 +203,13 @@ typedef struct disp_widget_msg
    bool alternative_look;
 } disp_widget_msg_t;
 
+typedef struct
+{
+   const char *text;
+   size_t len;
+   int width;
+} gfx_widget_indicator_label_t;
+
 typedef struct dispgfx_widget
 {
 #ifdef HAVE_THREADS
@@ -253,6 +260,7 @@ typedef struct dispgfx_widget
 #endif
    gfx_surface_t *gfx_widgets_icons_textures[
    MENU_WIDGETS_ICON_LAST];
+   gfx_widget_indicator_label_t indicator_labels[MENU_WIDGETS_ICON_SLOW_MOTION + 1];
    uintptr_t gfx_widgets_generic_tag;
 
    size_t current_msgs_size;

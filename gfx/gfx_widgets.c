@@ -1261,6 +1261,7 @@ static void gfx_widgets_layout(
    /* Recorded here rather than at the call sites, so context reset
     * and the in-place rebuild cannot disagree on what is loaded. */
    p_dispwidget->status_text_width = 0;
+   memset(p_dispwidget->indicator_labels, 0, sizeof(p_dispwidget->indicator_labels));
    strlcpy(p_dispwidget->last_font_path, font_path ? font_path : "",
          sizeof(p_dispwidget->last_font_path));
 
@@ -1558,9 +1559,10 @@ static int gfx_widgets_draw_indicator(
       gfx_display_ctx_driver_t *dispctx,
       void *userdata,
       unsigned video_dims,
-      uintptr_t icon, int y, int top_right_x_advance,
+      enum gfx_widgets_icon id, int y, int top_right_x_advance,
       enum msg_hash_enums msg)
 {
+   uintptr_t icon = GFX_SURFACE_HANDLE(p_dispwidget->gfx_widgets_icons_textures[id]);
    unsigned width;
 
    gfx_display_set_alpha(p_dispwidget->backdrop_orig, DEFAULT_BACKDROP);
@@ -1600,14 +1602,21 @@ static int gfx_widgets_draw_indicator(
    }
    else
    {
-      const char *txt       = msg_hash_to_str(msg);
-      unsigned height       = p_dispwidget->simple_widget_height;
-      size_t len            = strlen(txt);
+      gfx_widget_indicator_label_t *label = &p_dispwidget->indicator_labels[id];
+      const char *txt = msg_hash_to_str(msg);
+      unsigned height = p_dispwidget->simple_widget_height;
 
-      width = font_driver_get_message_width(
-            p_dispwidget->gfx_widget_fonts.regular.font,
-            txt, len, 1.0f)
-         + p_dispwidget->simple_widget_padding * 2;
+      /* Translations live in immutable tables. A language change
+       * selects a different entry, and font rebuilds clear the cache. */
+      if (label->text != txt || label->width <= 0)
+      {
+         label->text  = txt;
+         label->len   = strlen(txt);
+         label->width = font_driver_get_message_width(
+               p_dispwidget->gfx_widget_fonts.regular.font,
+               txt, label->len, 1.0f);
+      }
+      width = label->width + p_dispwidget->simple_widget_padding * 2;
 
       gfx_display_draw_quad(
             p_disp,
@@ -1621,7 +1630,7 @@ static int gfx_widgets_draw_indicator(
       );
 
       gfx_widgets_draw_text_len(&p_dispwidget->gfx_widget_fonts.regular,
-            txt, len,
+            txt, label->len,
             top_right_x_advance - width
             + p_dispwidget->simple_widget_padding,
             y + (height / 2.0f) +
@@ -2340,8 +2349,7 @@ static void gfx_widgets_frame_state(void *data)
             dispctx,
             userdata,
             video_info->dims,
-            GFX_SURFACE_HANDLE(p_dispwidget->gfx_widgets_icons_textures[
-            MENU_WIDGETS_ICON_PAUSED]),
+            MENU_WIDGETS_ICON_PAUSED,
             (onscreen_panels ? p_dispwidget->simple_widget_height : 0),
             top_right_x_advance,
             MSG_PAUSED);
@@ -2353,8 +2361,7 @@ static void gfx_widgets_frame_state(void *data)
             dispctx,
             userdata,
             video_info->dims,
-            GFX_SURFACE_HANDLE(p_dispwidget->gfx_widgets_icons_textures[
-            MENU_WIDGETS_ICON_FAST_FORWARD]),
+            MENU_WIDGETS_ICON_FAST_FORWARD,
             (onscreen_panels ? p_dispwidget->simple_widget_height : 0),
             top_right_x_advance,
             MSG_FAST_FORWARD);
@@ -2366,8 +2373,7 @@ static void gfx_widgets_frame_state(void *data)
             dispctx,
             userdata,
             video_info->dims,
-            GFX_SURFACE_HANDLE(p_dispwidget->gfx_widgets_icons_textures[
-            MENU_WIDGETS_ICON_REWIND]),
+            MENU_WIDGETS_ICON_REWIND,
             (onscreen_panels ? p_dispwidget->simple_widget_height : 0),
             top_right_x_advance,
             MSG_REWINDING);
@@ -2380,8 +2386,7 @@ static void gfx_widgets_frame_state(void *data)
             dispctx,
             userdata,
             video_info->dims,
-            GFX_SURFACE_HANDLE(p_dispwidget->gfx_widgets_icons_textures[
-            MENU_WIDGETS_ICON_SLOW_MOTION]),
+            MENU_WIDGETS_ICON_SLOW_MOTION,
             (onscreen_panels ? p_dispwidget->simple_widget_height : 0),
             top_right_x_advance,
             MSG_SLOW_MOTION);
