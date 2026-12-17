@@ -22,12 +22,14 @@
 
 /* Bit-depth template for rh265: every function whose inner loops touch
  * picture samples, instantiated once per supported depth from rh265.c
- * with RH265_BD (8 through 12) and RH265_PEL (uint8_t or uint16_t) defined.
+ * with RH265_BD (8 through 16) and RH265_PEL (uint8_t or uint16_t) defined.
  * Picture planes are stored as bytes in rh265_dec and cast to
  * RH265_PEL here; all strides count samples, not bytes.  Everything
  * depth-dependent is expressed in RH265_BD so the 8-bit instantiation
  * compiles to exactly the pre-template code. */
 
+/* The interpolation domain keeps at least two fractional bits. */
+#define RH265_MC_FRAC (RH265_BD <= 12 ? 14 - RH265_BD : 2)
 #define RH265_PIX_MAX ((1 << RH265_BD) - 1)
 #define RH265_HALF    (1 << (RH265_BD - 1))
 
@@ -245,7 +247,7 @@ static void RH265_FN(intra_pred)(rh265_dec *d, int x0, int y0, int log2_size,
 }
 
 static void RH265_FN(add_residual)(rh265_dec *d, int c_idx,
-      int px, int py, const int16_t *coeffs, int size)
+      int px, int py, const int32_t *coeffs, int size)
 {
    int stride = d->strd[c_idx];
    RH265_PEL *dst = (RH265_PEL*)d->pl[c_idx] + py * stride + px;
@@ -297,7 +299,7 @@ static void RH265_FN(mc_luma)(rh265_dec *d,
       for (j = 0; j < h; j++)
          for (i = 0; i < w; i++)
             out[j * w + i] = (int)patch[j * w + i]
-                  << (14 - RH265_BD);
+                  << RH265_MC_FRAC;
       return;
    }
    if (my == 0)
@@ -310,7 +312,7 @@ static void RH265_FN(mc_luma)(rh265_dec *d,
             const RH265_PEL *p = patch + j * (w + 7) + i;
             out[j * w + i] = (f[0]*p[0] + f[1]*p[1] + f[2]*p[2]
                   + f[3]*p[3] + f[4]*p[4] + f[5]*p[5]
-                  + f[6]*p[6] + f[7]*p[7]) >> (RH265_BD - 8);
+                  + f[6]*p[6] + f[7]*p[7]) >> (6 - RH265_MC_FRAC);
          }
       return;
    }
@@ -325,7 +327,7 @@ static void RH265_FN(mc_luma)(rh265_dec *d,
             out[j * w + i] = (f[0]*p[0] + f[1]*p[w] + f[2]*p[2*w]
                   + f[3]*p[3*w] + f[4]*p[4*w] + f[5]*p[5*w]
                   + f[6]*p[6*w] + f[7]*p[7*w])
-                  >> (RH265_BD - 8);
+                  >> (6 - RH265_MC_FRAC);
          }
       return;
    }
@@ -339,7 +341,7 @@ static void RH265_FN(mc_luma)(rh265_dec *d,
          const RH265_PEL *p = patch + j * (w + 7) + i;
          tmp[j * w + i] = (f[0]*p[0] + f[1]*p[1] + f[2]*p[2]
                + f[3]*p[3] + f[4]*p[4] + f[5]*p[5]
-               + f[6]*p[6] + f[7]*p[7]) >> (RH265_BD - 8);
+               + f[6]*p[6] + f[7]*p[7]) >> (6 - RH265_MC_FRAC);
       }
    f = rh265_qpel_filt[my];
    for (j = 0; j < h; j++)
@@ -367,7 +369,7 @@ static void RH265_FN(mc_chroma)(rh265_dec *d,
       for (j = 0; j < h; j++)
          for (i = 0; i < w; i++)
             out[j * w + i] = (int)patch[j * w + i]
-                  << (14 - RH265_BD);
+                  << RH265_MC_FRAC;
       return;
    }
    if (my == 0)
@@ -379,7 +381,7 @@ static void RH265_FN(mc_chroma)(rh265_dec *d,
          {
             const RH265_PEL *p = patch + j * (w + 3) + i;
             out[j * w + i] = (f[0]*p[0] + f[1]*p[1]
-                  + f[2]*p[2] + f[3]*p[3]) >> (RH265_BD - 8);
+                  + f[2]*p[2] + f[3]*p[3]) >> (6 - RH265_MC_FRAC);
          }
       return;
    }
@@ -393,7 +395,7 @@ static void RH265_FN(mc_chroma)(rh265_dec *d,
             const RH265_PEL *p = patch + j * w + i;
             out[j * w + i] = (f[0]*p[0] + f[1]*p[w] + f[2]*p[2*w]
                   + f[3]*p[3*w])
-                  >> (RH265_BD - 8);
+                  >> (6 - RH265_MC_FRAC);
          }
       return;
    }
@@ -404,7 +406,7 @@ static void RH265_FN(mc_chroma)(rh265_dec *d,
       {
          const RH265_PEL *p = patch + j * (w + 3) + i;
          tmp[j * w + i] = (f[0]*p[0] + f[1]*p[1]
-               + f[2]*p[2] + f[3]*p[3]) >> (RH265_BD - 8);
+               + f[2]*p[2] + f[3]*p[3]) >> (6 - RH265_MC_FRAC);
       }
    f = rh265_epel_filt[my];
    for (j = 0; j < h; j++)
@@ -431,18 +433,18 @@ static void RH265_FN(mc_write)(RH265_PEL *dst, int stride,
          for (j = 0; j < h; j++)
             for (i = 0; i < w; i++)
                dst[j * stride + i] = RH265_FN(clip_pel)(
-                     (val0[j * w + i] + (1 << (13 - RH265_BD)))
-                     >> (14 - RH265_BD));
+                     (val0[j * w + i] + (1 << (RH265_MC_FRAC - 1)))
+                     >> RH265_MC_FRAC);
       }
       else
       {
-         int shift  = denom + 14 - RH265_BD;
+         int shift  = denom + RH265_MC_FRAC;
          int offset = 1 << (shift - 1);
          int oxs    = o0 * (1 << (RH265_BD - 8));
          for (j = 0; j < h; j++)
             for (i = 0; i < w; i++)
                dst[j * stride + i] = RH265_FN(clip_pel)(
-                     ((val0[j * w + i] * w0 + offset) >> shift) + oxs);
+                     (((int64_t)val0[j * w + i] * w0 + offset) >> shift) + oxs);
       }
    }
    else
@@ -453,16 +455,16 @@ static void RH265_FN(mc_write)(RH265_PEL *dst, int stride,
             for (i = 0; i < w; i++)
                dst[j * stride + i] = RH265_FN(clip_pel)(
                      (val0[j * w + i] + val1[j * w + i]
-                      + (1 << (14 - RH265_BD))) >> (15 - RH265_BD));
+                      + (1 << RH265_MC_FRAC)) >> (1 + RH265_MC_FRAC));
       }
       else
       {
-         int log2wd = denom + 14 - RH265_BD;
+         int log2wd = denom + RH265_MC_FRAC;
          int oxp1   = (o0 + o1) * (1 << (RH265_BD - 8)) + 1;
          for (j = 0; j < h; j++)
             for (i = 0; i < w; i++)
                dst[j * stride + i] = RH265_FN(clip_pel)(
-                     (val1[j * w + i] * w1 + val0[j * w + i] * w0
+                     ((int64_t)val1[j * w + i] * w1 + (int64_t)val0[j * w + i] * w0
                            + oxp1 * (1 << log2wd))
                      >> (log2wd + 1));
       }
@@ -1028,5 +1030,12 @@ static int RH265_FN(sao_frame)(rh265_dec *d)
          return -1;
    return 0;
 }
+static const rh265_bd_fns RH265_FN(kernels) = {
+   RH265_FN(intra_pred), RH265_FN(add_residual), RH265_FN(mc_pu),
+   RH265_FN(deblock_frame), RH265_FN(sao_frame),
+   RH265_FN(deblock_rows), RH265_FN(sao_row)
+};
+
+#undef RH265_MC_FRAC
 #undef RH265_PIX_MAX
 #undef RH265_HALF

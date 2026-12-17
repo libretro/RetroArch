@@ -18,7 +18,7 @@ static void valid_counts(int first, int second, int is_b)
    header.nb_refs[0] = first;
    header.nb_refs[1] = second;
    rh265_bits_init(&bits, flags, sizeof(flags));
-   assert(rh265_parse_pred_weight_table(&bits, &header, is_b) == 0);
+   assert(rh265_parse_pred_weight_table(&bits, &header, is_b, 1) == 0);
    for (list = 0; list < (is_b ? 2 : 1); list++)
       for (i = 0; i < header.nb_refs[list]; i++)
       {
@@ -30,12 +30,28 @@ static void valid_counts(int first, int second, int is_b)
    assert(header.list_entry[0][0] == 0x5a);
 }
 
+/* At 16 bits, MC retains two fractional bits; transform-skip scaling
+ * can put a signed residual outside the 16-bit coefficient range. */
+static void full_depth_samples(void)
+{
+   uint16_t pixel;
+   int32_t coeff[16] = {16384, -16384};
+   int bright = 65535 * 4, dark = 0;
+   rh265_mc_write_16(&pixel, 1, &bright, NULL, 1, 1, 0, 0, 0, 0, 0, 0);
+   assert(pixel == 65535);
+   rh265_mc_write_16(&pixel, 1, &bright, &dark, 1, 1, 1, 0, 1, 0, 1, 0);
+   assert(pixel == 32768);
+   rh265_tskip_rescale(coeff, 2, 16);
+   assert(coeff[0] == 131072 && coeff[1] == -131072);
+}
+
 int main(void)
 {
    static const int invalid[] = {-1, 0, RH265_MAX_REFS + 1, INT_MAX};
    rh265_bits bits;
    unsigned i;
    int list;
+   full_depth_samples();
    valid_counts(1, 0, 0);
    valid_counts(RH265_MAX_REFS, 0, 0);
    valid_counts(1, RH265_MAX_REFS, 1);
@@ -47,7 +63,7 @@ int main(void)
          header.nb_refs[0] = header.nb_refs[1] = 1;
          header.nb_refs[list] = invalid[i];
          rh265_bits_init(&bits, flags, sizeof(flags));
-         assert(rh265_parse_pred_weight_table(&bits, &header, 1) == -1);
+         assert(rh265_parse_pred_weight_table(&bits, &header, 1, 1) == -1);
          assert(header.luma_w[list][0] == 0x5a5a);
          assert(header.chroma_w[list][0][0] == 0x5a5a);
       }

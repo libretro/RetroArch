@@ -1,7 +1,7 @@
 /* rh265 -- self-contained H.265/HEVC decoder for libretro-common.
  *
  * Software reconstruction of monochrome, 4:2:0, 4:2:2 and jointly coded
- * 4:4:4 at 8 through 12 bits: I, P and B slices
+ * 4:4:4 at 8 through 16 bits: I, P and B slices
  * with the full intra toolset, merge and AMVP with temporal
  * candidates, weighted prediction, the 4x4 DST and 4/8/16/32 inverse
  * DCTs, transform skip, sign-data hiding, cu_qp_delta quantisation
@@ -304,7 +304,7 @@ int rh265_video_output_timing_advance(const rh265_video *v,
       int64_t timestamp, int64_t after);
 
 /* Borrow a decoded plane (0=Y, 1=U, 2=V). Valid until the next decode call. */
-/* Active luma bit depth of the stream (8 through 12). Above 8 bits the
+/* Active luma bit depth of the stream (8 through 16). Above 8 bits the
  * plane pointers reference uint16_t samples: cast the returned byte
  * pointer and index with the sample stride. */
 /* While @skip is set, a sub-layer non-reference picture (TRAIL_N and
