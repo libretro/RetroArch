@@ -30,6 +30,7 @@
 #include <file/file_path.h>
 #include <lists/file_list.h>
 #include <streams/file_stream.h>
+#include <streams/image_texture_file.h>
 #include <formats/image.h>
 #include <queues/task_queue.h>
 
@@ -1449,7 +1450,7 @@ void gfx_thumbnail_animate(gfx_thumbnail_t *thumbnail,
  * @png_probe is its verdict on an animated PNG (-1: unknown). */
 static void gfx_thumbnail_still_landed(retro_task_t *task,
       struct texture_image *img, gfx_thumbnail_tag_t *thumbnail_tag,
-      int png_probe)
+      int png_probe, bool immediate)
 {
    gfx_thumbnail_state_t *p_gfx_thumb = &gfx_thumb_st;
    struct texture_image *src          = NULL;
@@ -1536,7 +1537,8 @@ static void gfx_thumbnail_still_landed(retro_task_t *task,
          }
       }
       else if (s)
-         up = gfx_surface_submit_image(s, img);
+         up = immediate ? gfx_surface_submit_image_now(s, img)
+                        : gfx_surface_submit_image(s, img);
 
       if (up)
       {
@@ -1637,14 +1639,14 @@ static void gfx_thumbnail_handle_upload(
 {
    (void)err;
    gfx_thumbnail_still_landed(task, (struct texture_image*)task_data,
-         (gfx_thumbnail_tag_t*)user_data, task_image_png_probe(task));
+         (gfx_thumbnail_tag_t*)user_data, task_image_png_probe(task), false);
 }
 
 static void gfx_thumbnail_set_landed(struct texture_image *img,
       int png_probe, void *item_ud)
 {
    gfx_thumbnail_still_landed(NULL, img,
-         (gfx_thumbnail_tag_t*)item_ud, png_probe);
+         (gfx_thumbnail_tag_t*)item_ud, png_probe, false);
 }
 
 /* How many stills a set takes: the cores the decode can use, where
@@ -1691,7 +1693,7 @@ static bool gfx_thumbnail_unpark(gfx_thumbnail_tag_t *tag)
       tag->thumbnail->list_id = tag->list_id;
       GFX_THUMB_STATUS_STORE(&tag->thumbnail->status,
             GFX_THUMBNAIL_STATUS_PENDING);
-      gfx_thumbnail_still_landed(NULL, NULL, tag, -1);
+      gfx_thumbnail_still_landed(NULL, NULL, tag, -1, false);
       return true;
    }
    return false;
@@ -1770,7 +1772,7 @@ void gfx_thumbnail_flush_requests(void)
       if (!queued)
          for (j = 0; j < count; j++)
             gfx_thumbnail_still_landed(NULL, NULL,
-                  gfx_thumb_pending[i + j], -1);
+                  gfx_thumb_pending[i + j], -1, false);
       i += count;
    }
 }
@@ -1959,6 +1961,56 @@ unsigned gfx_thumbnail_downscale_cap(void)
 
    return cap;
 }
+
+#ifdef HAVE_OZONE
+void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_data,
+      playlist_t *playlist, size_t idx, gfx_thumbnail_t *thumbnail,
+      unsigned upscale_threshold)
+{
+   const char *path = NULL;
+   enum image_type_enum type;
+   struct texture_image *img;
+   gfx_thumbnail_tag_t *tag;
+   image_texture_request_t req;
+   unsigned cap;
+
+   if (!gfx_thumbnail_set_content_playlist(path_data, playlist, idx)
+         || !gfx_thumbnail_is_enabled(path_data, GFX_THUMBNAIL_RIGHT)
+         || !gfx_thumbnail_update_path(path_data, GFX_THUMBNAIL_RIGHT)
+         || !gfx_thumbnail_get_path(path_data, GFX_THUMBNAIL_RIGHT, &path))
+      return;
+   type = image_texture_get_type(path);
+   if (type != IMAGE_TYPE_PNG && type != IMAGE_TYPE_JPEG)
+      return;
+   if (!(img = (struct texture_image*)calloc(1, sizeof(*img))))
+      return;
+   gfx_surface_image_request(&req, gfx_thumbnail_use_rgba(), GFX_SURFACE_REQ_HDR);
+   cap = gfx_thumbnail_downscale_cap();
+   if (!image_texture_load_request_sink(img, path, &req, cap,
+            &image_texture_downscale_sink)
+         || !(tag = (gfx_thumbnail_tag_t*)calloc(1, sizeof(*tag))))
+   {
+      image_texture_free(img);
+      free(img);
+      return;
+   }
+   image_texture_scale(img, upscale_threshold, cap);
+   tag->thumbnail = thumbnail;
+   tag->list_id = gfx_thumb_st.list_id;
+   strlcpy(tag->path, path, sizeof(tag->path));
+   thumbnail->list_id = tag->list_id;
+   thumbnail->file_hash = gfx_thumbnail_file_hash(path);
+   GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_PENDING);
+   gfx_thumbnail_still_landed(NULL, img, tag, -1, true);
+   if (GFX_THUMB_STATUS_LOAD(&thumbnail->status) == GFX_THUMBNAIL_STATUS_AVAILABLE)
+   {
+      uintptr_t alpha_tag = (uintptr_t)&thumbnail->alpha;
+      gfx_animation_kill_by_tag(&alpha_tag);
+      thumbnail->flags &= ~GFX_THUMB_FLAG_FADE_ACTIVE;
+      thumbnail->alpha = 1.0f;
+   }
+}
+#endif
 
 void gfx_thumbnail_request(
       gfx_thumbnail_path_data_t *path_data,

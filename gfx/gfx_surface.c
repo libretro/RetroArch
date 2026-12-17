@@ -1307,7 +1307,8 @@ enum gfx_surface_submit_result gfx_surface_submit_import(gfx_surface_t *s,
    return r;
 }
 
-bool gfx_surface_submit_image(gfx_surface_t *s, struct texture_image *img)
+static bool gfx_surface_submit_image_internal(gfx_surface_t *s,
+      struct texture_image *img, bool immediate)
 {
    bool ok;
    uintptr_t tex = 0;
@@ -1322,6 +1323,11 @@ bool gfx_surface_submit_image(gfx_surface_t *s, struct texture_image *img)
    }
    if (s->inflight)
    {
+      if (immediate)
+      {
+         gfx_surface_image_free(img);
+         return false;
+      }
       if (s->next_img)
          gfx_surface_image_free(s->next_img);
       s->next_img = img;
@@ -1342,7 +1348,7 @@ bool gfx_surface_submit_image(gfx_surface_t *s, struct texture_image *img)
 #ifdef HAVE_THREADS
    /* A payload the driver samples: posted, the image the surface's
     * until the completion */
-   if (     img->compressed && !img->pixels
+   if (     !immediate && img->compressed && !img->pixels
          && video_driver_thread_wrapper_active()
          && task_is_on_main_thread()
          && video_driver_supports_texture_format(img->compressed->format))
@@ -1354,7 +1360,7 @@ bool gfx_surface_submit_image(gfx_surface_t *s, struct texture_image *img)
       s->payload      = NULL;
       s->payload_free = NULL;
    }
-   if (     img->pixels && !img->compressed
+   if (     !immediate && img->pixels && !img->compressed
          && VIDEO_SCALE_FITS(img->width, img->height)
          && video_driver_thread_wrapper_active()
          && task_is_on_main_thread())
@@ -1391,6 +1397,17 @@ bool gfx_surface_submit_image(gfx_surface_t *s, struct texture_image *img)
    /* A plain load's texture is not one an in-place update knows */
    s->fmt    = GFX_SURFACE_FMT_NONE;
    return true;
+}
+
+
+bool gfx_surface_submit_image(gfx_surface_t *s, struct texture_image *img)
+{
+   return gfx_surface_submit_image_internal(s, img, false);
+}
+
+bool gfx_surface_submit_image_now(gfx_surface_t *s, struct texture_image *img)
+{
+   return gfx_surface_submit_image_internal(s, img, true);
 }
 
 gfx_surface_t *gfx_surface_still(gfx_surface_t **slot,

@@ -13016,8 +13016,7 @@ static void ozone_update_covers(ozone_handle_t *ozone,
    size_t i;
    size_t selection;
    bool refresh;
-   bool initial_local_range = ozone->cover_first == ozone->cover_end
-         && !settings->bools.network_on_demand_thumbnails;
+   bool initial_range = ozone->cover_first == ozone->cover_end;
    bool requests_cancelled = false;
    size_t first = 0, end = 0;
    playlist_t *playlist = playlist_get_cached();
@@ -13096,8 +13095,16 @@ static void ozone_update_covers(ozone_handle_t *ozone,
             continue;
          gfx_thumbnail_init_blank(&node->cover->image);
          /* Start local artwork on entry. Keep the stream delay while scrolling. */
-         if (initial_local_range)
-            node->cover->image.delay_timer = ozone->thumbnails.stream_delay;
+         if (initial_range)
+         {
+            float y = top + node->position_y + ozone->animations.scroll_y;
+            if (!settings->bools.network_on_demand_thumbnails)
+               node->cover->image.delay_timer = ozone->thumbnails.stream_delay;
+            if (y < bottom && y + OZONE_NODE_HEIGHT(node) - ozone->dimensions.entry_spacing > top)
+               gfx_thumbnail_load_initial_cover(ozone->cover_path, playlist,
+                     list->list[i].entry_idx, &node->cover->image,
+                     settings->uints.gfx_thumbnail_upscale_threshold);
+         }
       }
       if (show_sublabel || active_content)
          playlist_get_index(playlist, list->list[i].entry_idx, &entry);
