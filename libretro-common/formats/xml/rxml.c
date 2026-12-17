@@ -1971,7 +1971,8 @@ static void rxml_w_put(rxml_writer_t *w, const char *s, size_t n)
 {
    if (w->error)
       return;
-   if (w->len + n + 1 > w->cap && !rxml_w_grow(w, n))
+   /* Subtract before comparing so overflow reaches the checked grow path. */
+   if (n >= w->cap - w->len && !rxml_w_grow(w, n))
    {
       w->error = 1;
       return;
@@ -2134,8 +2135,14 @@ void rxml_write_open(rxml_writer_t *w, const char *name)
    }
    if (w->depth == w->frames_cap)
    {
-      size_t cap = w->frames_cap ? w->frames_cap * 2 : 16;
+      size_t cap;
       struct rxml_writer_frame *frames;
+      if (w->frames_cap > (size_t)-1 / sizeof(*frames) / 2)
+      {
+         w->error = 1;
+         return;
+      }
+      cap = w->frames_cap ? w->frames_cap * 2 : 16;
       if (cap > (size_t)-1 / sizeof(*frames) || !(frames =
                (struct rxml_writer_frame*)realloc(w->frames,
                   cap * sizeof(*frames))))
@@ -2217,7 +2224,8 @@ void rxml_write_close(rxml_writer_t *w)
          rxml_w_newline(w, w->depth - 1);
       rxml_w_put(w, "</", 2);
       /* reserve before copying from the buffer into itself */
-      if (!w->error && w->len + n + 2 > w->cap && !rxml_w_grow(w, n + 1))
+      if (!w->error && (n == (size_t)-1 ||
+               (n + 1 >= w->cap - w->len && !rxml_w_grow(w, n + 1))))
          w->error = 1;
       rxml_w_put(w, w->buf + off, n);
       rxml_w_put(w, ">", 1);
