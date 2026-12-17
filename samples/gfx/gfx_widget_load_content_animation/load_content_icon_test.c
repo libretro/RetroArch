@@ -223,7 +223,7 @@ int main(void)
    gfx_widget_set_load_content_progress(-1);
    gfx_widget_load_content_animation_apply_pending();
    CHECK(state->progress == -1, "progress can be hidden");
-   CHECK(state->has_icon, "the system's icon is found");
+   CHECK(state->current->has_icon, "the system's icon is found");
    CHECK(stills == 1 && string_is_equal(submitted, want),
          "the owner loads the system's icon");
    gfx_widget_load_content_animation_reset();
@@ -234,7 +234,7 @@ int main(void)
    remove(want);
    start_and_apply();
    fill_pathname_join_special(want, png, "retroarch.png", sizeof(want));
-   CHECK(state->has_icon, "the fallback icon is found");
+   CHECK(state->current->has_icon, "the fallback icon is found");
    CHECK(stills == 1 && string_is_equal(submitted, want),
          "the owner loads the fallback icon");
    gfx_widget_load_content_animation_reset();
@@ -276,7 +276,7 @@ int main(void)
    fill_pathname_join_special(want, png, "retroarch.png", sizeof(want));
    remove(want);
    start_and_apply();
-   CHECK(started && !state->has_icon && stills == 0,
+   CHECK(started && !state->current->has_icon && stills == 0,
          "with no icon the animation still starts, without one");
    gfx_widget_load_content_animation_reset();
 
@@ -292,22 +292,27 @@ int main(void)
       state->p_disp = &display;
       state->status = GFX_WIDGET_LOAD_CONTENT_WAIT;
       info.dims = VIDEO_SCALE_PACK(1280, 720);
-      CHECK(state->content_name_len == 511, "base title is bounded");
+      CHECK(state->current->content_name_len == 511, "base title is bounded");
       gfx_widget_set_load_content_progress_state(100);
-      CHECK(!strcmp(state->content_name + 511, "  100%"), "full suffix");
+      CHECK(!strcmp(state->current->content_name + 511, "  100%"), "full suffix");
       gfx_widget_load_content_animation_frame(&info, &test_dispwidget);
       gfx_widget_set_load_content_progress_state(7);
-      CHECK(!strcmp(state->content_name + 511, "  7%"), "shorter suffix");
+      CHECK(!strcmp(state->current->content_name + 511, "  7%"), "shorter suffix");
       gfx_widget_load_content_animation_frame(&info, &test_dispwidget);
       gfx_widget_set_load_content_progress_state(-1);
-      CHECK(strlen(state->content_name) == 511, "hidden suffix restores title");
+      CHECK(strlen(state->current->content_name) == 511, "hidden suffix restores title");
       gfx_widget_load_content_animation_frame(&info, &test_dispwidget);
       CHECK(draws == 6, "title and system drawn at all three stages");
-      gfx_widget_load_content_animation_reset();
+      gfx_widget_set_load_content_progress_state(80);
+      CHECK(gfx_widget_start_load_content_animation(), "queue replacement");
+      gfx_widget_load_content_animation_apply_pending();
+      CHECK(state->current && state->progress == -1, "replacement resets progress");
+      CHECK(gfx_widget_start_load_content_animation(), "queue pending start");
    }
 
    gfx_widget_set_load_content_progress(42);
    gfx_widget_load_content_animation.free();
+   CHECK(!state->current, "teardown releases the active start");
    string_list_free(dbs);
    RMDIR(png);
    RMDIR(root);

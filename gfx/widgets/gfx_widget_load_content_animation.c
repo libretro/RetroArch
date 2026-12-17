@@ -54,6 +54,31 @@ enum gfx_widget_load_content_animation_status
    GFX_WIDGET_LOAD_CONTENT_FADE_OUT
 };
 
+/* A start or a progress update from any thread, applied by the
+ * widgets' owner in iterate(). A start carries what was resolved for
+ * it on the producer's thread, under the names the widget keeps. */
+struct load_content_cmd
+{
+   mpsc_stack_node_t link;  /* first: the stack's, from push to drain */
+   bool   start;
+   int8_t progress;         /* not a start */
+};
+
+/* Progress updates need only the common header. */
+#define LOAD_CONTENT_NAME_SIZE 512
+struct load_content_start_cmd
+{
+   struct load_content_cmd base;
+   size_t content_name_len;
+   size_t system_name_len;
+   bool   resolved;
+   bool   has_icon;
+   char   content_name[LOAD_CONTENT_NAME_SIZE + sizeof("  100%") - 1];
+   char   system_name[512];
+   char   icon_file[NAME_MAX_LENGTH];
+   char   icon_path[PATH_MAX_LENGTH];
+};
+
 struct gfx_widget_load_content_animation_state
 {
    /* Hot fields - accessed every frame in _frame() */
@@ -103,20 +128,13 @@ struct gfx_widget_load_content_animation_state
 
    enum gfx_widget_load_content_animation_status status;
 
-   size_t content_name_len;
-   size_t system_name_len;
-
-   bool has_icon;
+   /* Own the resolved start command until the animation resets. */
+   struct load_content_start_cmd *current;
 
    /* Layout measures the base name. Drawing includes the optional
     * percentage suffix, updated by the widget owner on progress changes. */
    int8_t progress;
    uint8_t progress_len;
-   char content_name[512 + sizeof("  100%") - 1];
-   char system_name[512];
-   char icon_file[NAME_MAX_LENGTH];
-
-   char icon_path[PATH_MAX_LENGTH];
 };
 
 typedef struct gfx_widget_load_content_animation_state gfx_widget_load_content_animation_state_t;
@@ -168,18 +186,9 @@ static gfx_widget_load_content_animation_state_t p_w_load_content_animation_st =
 
    GFX_WIDGET_LOAD_CONTENT_IDLE,       /* status */
 
-   0,                                  /* content_name_len */
-   0,                                  /* system_name_len */
-
-   false,                              /* has_icon */
-
+   NULL,                               /* current */
    -1,                                 /* progress */
-   0,                                  /* progress_len */
-
-   {'\0'},                             /* content_name */
-   {'\0'},                             /* system_name */
-   {'\0'},                             /* icon_file */
-   {'\0'}                              /* icon_path */
+   0                                   /* progress_len */
 };
 
 /* Utilities */
@@ -200,16 +209,12 @@ static void gfx_widget_load_content_animation_reset(void)
    state->status             = GFX_WIDGET_LOAD_CONTENT_IDLE;
    state->alpha              = 0.0f;
    state->slide_offset       = 0.0f;
-   state->content_name[0]    = '\0';
-   state->system_name[0]     = '\0';
    state->progress           = -1;
    state->progress_len       = 0;
-   state->icon_file[0]       = '\0';
-   state->has_icon           = false;
    state->content_name_width = 0;
    state->system_name_width  = 0;
-   state->content_name_len   = 0;
-   state->system_name_len    = 0;
+   free(state->current);
+   state->current = NULL;
 
    gfx_surface_free(state->icon_texture);
    state->icon_texture = NULL;
@@ -224,7 +229,7 @@ static void gfx_widget_load_content_animation_load_icon(void)
    state->icon_texture = NULL;
 
    /* If widget has a valid icon set, load it */
-   if (state->has_icon)
+   if (state->current && state->current->has_icon)
    {
       state->icon_texture = gfx_surface_new_still(
             gfx_display_texture_filter());
@@ -249,7 +254,7 @@ static void gfx_widget_load_content_animation_load_icon(void)
          if (img)
          {
             img->supports_rgba = req.rgba;
-            if (image_texture_load_request_sink(img, state->icon_path, &req,
+            if (image_texture_load_request_sink(img, state->current->icon_path, &req,
                      state->icon_size, &image_texture_downscale_sink))
             {
                image_texture_scale(img, 0, state->icon_size);
@@ -263,7 +268,7 @@ static void gfx_widget_load_content_animation_load_icon(void)
          }
       }
       else
-         gfx_surface_submit_file(state->icon_texture, state->icon_path,
+         gfx_surface_submit_file(state->icon_texture, state->current->icon_path,
                gfx_surface_wants_rgba());
       state->icon_loaded_size = state->icon_size;
    }
@@ -342,7 +347,11 @@ static void gfx_widget_load_content_animation_fade_in_cb(void *userdata)
 static void gfx_widget_set_load_content_progress_state(int8_t progress)
 {
    gfx_widget_load_content_animation_state_t *state = &p_w_load_content_animation_st;
-   char *suffix = state->content_name + state->content_name_len;
+   char *suffix;
+
+   if (!state->current)
+      return;
+   suffix = state->current->content_name + state->current->content_name_len;
 
    if (progress > 100)
       progress = 100;
@@ -350,7 +359,7 @@ static void gfx_widget_set_load_content_progress_state(int8_t progress)
       return;
    state->progress = progress;
    state->progress_len = 0;
-   if (progress >= 0 && state->content_name_len)
+   if (progress >= 0 && state->current->content_name_len)
    {
       int written = snprintf(suffix, sizeof("  100%"), "  %d%%", (int)progress);
       if (written > 0 && (size_t)written < sizeof("  100%"))
@@ -361,30 +370,6 @@ static void gfx_widget_set_load_content_progress_state(int8_t progress)
    }
    *suffix = '\0';
 }
-
-/* A start or a progress update from any thread, applied by the
- * widgets' owner in iterate(). A start carries what was resolved for
- * it on the producer's thread, under the names the widget keeps. */
-struct load_content_cmd
-{
-   mpsc_stack_node_t link;  /* first: the stack's, from push to drain */
-   bool   start;
-   int8_t progress;         /* not a start */
-};
-
-/* Progress updates need only the common header. */
-struct load_content_start_cmd
-{
-   struct load_content_cmd base;
-   size_t content_name_len;
-   size_t system_name_len;
-   bool   resolved;
-   bool   has_icon;
-   char   content_name[512];
-   char   system_name[512];
-   char   icon_file[NAME_MAX_LENGTH];
-   char   icon_path[PATH_MAX_LENGTH];
-};
 
 static mpsc_stack_t load_content_pending;
 
@@ -490,7 +475,7 @@ static bool gfx_widget_start_load_content_animation_resolve(
          if (entry->label && *entry->label)
          {
             state->content_name_len = strlcpy(state->content_name,
-                  entry->label, sizeof(state->content_name));
+                  entry->label, LOAD_CONTENT_NAME_SIZE);
             has_content = true;
          }
 
@@ -550,13 +535,13 @@ static bool gfx_widget_start_load_content_animation_resolve(
       if (content_path && *content_path)
          state->content_name_len = fill_pathname(
                state->content_name, path_basename(content_path),
-               "", sizeof(state->content_name));
+               "", LOAD_CONTENT_NAME_SIZE);
       else if (core_info->display_name && *core_info->display_name)
          state->content_name_len = strlcpy(state->content_name,
-               core_info->display_name, sizeof(state->content_name));
+               core_info->display_name, LOAD_CONTENT_NAME_SIZE);
       else
          state->content_name_len = strlcpy_lit(state->content_name,
-               "RetroArch", sizeof(state->content_name));
+               "RetroArch", LOAD_CONTENT_NAME_SIZE);
    }
 
    /* Check whether system name has been set or if the name
@@ -645,7 +630,7 @@ static bool gfx_widget_start_load_content_animation_resolve(
 icon_done:
 
    /* Copy helpers can return the untruncated source length. */
-   if (state->content_name_len >= sizeof(state->content_name))
+   if (state->content_name_len >= LOAD_CONTENT_NAME_SIZE)
       state->content_name_len = strlen(state->content_name);
 
    /* Truncate long system names */
@@ -697,18 +682,10 @@ static void gfx_widget_load_content_animation_apply_pending(void)
          gfx_widget_load_content_animation_reset();
          if (cmd->resolved)
          {
-            memcpy(state->content_name, cmd->content_name,
-                  cmd->content_name_len + 1);
-            memcpy(state->system_name, cmd->system_name,
-                  cmd->system_name_len + 1);
-            strlcpy(state->icon_file, cmd->icon_file,
-                  sizeof(state->icon_file));
-            strlcpy(state->icon_path, cmd->icon_path,
-                  sizeof(state->icon_path));
-            state->content_name_len = cmd->content_name_len;
-            state->system_name_len  = cmd->system_name_len;
-            state->has_icon         = cmd->has_icon;
-            state->status           = GFX_WIDGET_LOAD_CONTENT_BEGIN;
+            base->link.next = NULL;
+            state->current  = cmd;
+            state->status   = GFX_WIDGET_LOAD_CONTENT_BEGIN;
+            continue; /* Released by reset, including on replacement. */
          }
       }
       free(base);
@@ -734,11 +711,11 @@ static void gfx_widget_load_content_animation_calculate(
    /* Get overall text width
     * > Uses cached string lengths to avoid per-call strlen() */
    content_name_width = font_driver_get_message_width(
-         font_bold->font, state->content_name,
-         state->content_name_len, 1.0f);
+         font_bold->font, state->current->content_name,
+         state->current->content_name_len, 1.0f);
    system_name_width = font_driver_get_message_width(
-         font_regular->font, state->system_name,
-         state->system_name_len, 1.0f);
+         font_regular->font, state->current->system_name,
+         state->current->system_name_len, 1.0f);
 
    state->content_name_width = (content_name_width > 0) ?
          (unsigned)content_name_width : 0;
@@ -1105,12 +1082,12 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
 
          /* > Content name, with the read percentage after it while
           *   the content is still streaming in */
-         if (state->content_name_len > 0)
+         if (state->current->content_name_len > 0)
          {
             gfx_widgets_draw_text_len(
                   font_bold,
-                  state->content_name,
-                  state->content_name_len + state->progress_len,
+                  state->current->content_name,
+                  state->current->content_name_len + state->progress_len,
                   text_x,
                   state->content_name_y,
                   VIDEO_SCALE_PACK(video_width, video_height),
@@ -1121,11 +1098,11 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
          }
 
          /* > System name */
-         if (state->system_name_len > 0)
+         if (state->current->system_name_len > 0)
          {
             gfx_widgets_draw_text_len(
                   font_regular,
-                  state->system_name, state->system_name_len,
+                  state->current->system_name, state->current->system_name_len,
                   text_x,
                   state->system_name_y,
                   VIDEO_SCALE_PACK(video_width, video_height),
@@ -1216,10 +1193,10 @@ static void gfx_widget_load_content_animation_context_reset(
    gfx_widget_load_content_animation_state_t *state = &p_w_load_content_animation_st;
 
    /* A context reset may select a different artwork directory. */
-   if (state->has_icon)
-      fill_pathname_join_special(state->icon_path,
-            menu_png_path ? menu_png_path : "", state->icon_file,
-            sizeof(state->icon_path));
+   if (state->current && state->current->has_icon)
+      fill_pathname_join_special(state->current->icon_path,
+            menu_png_path ? menu_png_path : "", state->current->icon_file,
+            sizeof(state->current->icon_path));
 
    /* Reload icon texture */
    gfx_widget_load_content_animation_load_icon();
