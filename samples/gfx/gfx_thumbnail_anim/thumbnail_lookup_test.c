@@ -110,6 +110,18 @@ int gt_thumbnail_lookup_test(void)
    if (!pd)
       return 1;
    {
+      char system[32];
+      if (gfx_thumbnail_system_name(system, sizeof(system),
+               "A.B.rdb|Other.rdb") != 3 || strcmp(system, "A.B")
+            || gfx_thumbnail_system_name(system, 5, "A.Beta.rdb") != 1
+            || strcmp(system, "A")
+            || gfx_thumbnail_system_name(system, sizeof(system), "|Other.rdb")
+            || *system
+            || gfx_thumbnail_system_name(system, 3, "MAME 2003") != 4
+            || strcmp(system, "MA"))
+         bad = 1;
+   }
+   {
       extern void *gt_playlist_entry;
       struct playlist_entry entry = {0};
       playlist_t *pl = (playlist_t*)&entry;

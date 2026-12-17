@@ -127,8 +127,8 @@ size_t gfx_thumbnail_scrub_name(char *s, size_t len, const char *src)
 
 size_t gfx_thumbnail_system_name(char *s, size_t len, const char *db_name)
 {
-   char tmp_buf[NAME_MAX_LENGTH];
-   const char *pos;
+   size_t n = 0;
+   char *ext;
 
    if (!s || !len)
       return 0;
@@ -138,14 +138,18 @@ size_t gfx_thumbnail_system_name(char *s, size_t len, const char *db_name)
    /* There is only one MAME thumbnail repo */
    if (strncmp(db_name, "MAME", 4) == 0)
       return strlcpy(s, "MAME", len);
-   /* Core info lists several databases: the first one */
-   pos = strchr(db_name, '|');
-   if (pos && (size_t)(pos - db_name) + 1 < sizeof(tmp_buf))
-      strlcpy(tmp_buf, db_name, (size_t)(pos - db_name) + 1);
-   else
-      strlcpy(tmp_buf, db_name, sizeof(tmp_buf));
-   fill_pathname(s, tmp_buf, "", len);
-   return strlen(s);
+   /* Clip the first database before removing its extension. */
+   if (len > NAME_MAX_LENGTH)
+      len = NAME_MAX_LENGTH;
+   for (; n < len - 1 && db_name[n] && db_name[n] != '|'; n++)
+      s[n] = db_name[n];
+   s[n] = '\0';
+   if ((ext = path_get_extension_mutable(s)))
+   {
+      *ext = '\0';
+      n = (size_t)(ext - s);
+   }
+   return n;
 }
 
 #define GFX_THUMB_EXT(s) { s, sizeof(s) - 1 }
