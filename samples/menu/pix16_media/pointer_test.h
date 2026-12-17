@@ -157,7 +157,55 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
    if (pix->order_n == 300)
    {
       {
-         char *path = pix16_groups_file();
+         unsigned icons;
+         for (icons = 0; icons < 2; icons++)
+         {
+            char *path = pix16_cfg_file(icons ? "pix16_icons.txt" : "pix16_names.txt");
+            FILE *rules = path && !path_is_valid(path) ? fopen(path, "wb") : NULL;
+            CHECK("override fixture uses a fresh file", rules != NULL);
+            if (rules)
+            {
+               const char *(*lookup)(const char*) = icons ? pix16_icon_of : pix16_name_of;
+               pix16_rules_t *table = icons ? &pix16_icons : &pix16_names;
+               const char *alias = icons ? NULL : "Canonical";
+               char temp[PATH_MAX_LENGTH];
+               bool blocked;
+               for (i = 0; i < 100; i++)
+                  fprintf(rules, "Long%03u=Original%03u\n", (unsigned)i, (unsigned)i);
+               fputs("long099 = Duplicate\n", rules);
+               fclose(rules);
+               pix16_ovr_loaded = false;
+               CHECK("override lookup beyond 64 prefers the first match",
+                     string_is_equal_noncase(lookup("LONG099"), "Original099"));
+               CHECK("override appends past 64", pix16_ovr_set(table, "Long100", alias, "Edited"));
+               pix16_ovr_loaded = false;
+               CHECK("aliased override survives reload",
+                     string_is_equal_noncase(lookup("Long100"), "Edited")
+                     && (!alias || string_is_equal_noncase(lookup(alias), "Edited"))
+                     && string_is_equal_noncase(lookup("Long099"), "Original099"));
+               blocked = filestream_atomic_temp_name(temp, sizeof(temp), path)
+                     && !path_is_valid(temp) && path_mkdir(temp);
+               CHECK("override blocked save fixture", blocked);
+               if (blocked)
+               {
+                  CHECK("override rolls back a blocked edit",
+                        !pix16_ovr_set(table, "Long100", alias, "Blocked")
+                        && string_is_equal_noncase(lookup("Long100"), "Edited")
+                        && (!alias || string_is_equal_noncase(lookup(alias), "Edited")));
+                  path_rmdir(temp);
+               }
+               CHECK("override clears both keys", pix16_ovr_set(table, "Long100", alias, ""));
+               pix16_ovr_loaded = false;
+               CHECK("override removal survives reload", !lookup("Long100")
+                     && (!alias || !lookup(alias)) && table->count == 101);
+               filestream_delete(path);
+               pix16_ovr_loaded = false;
+            }
+            free(path);
+         }
+      }
+      {
+         char *path = pix16_cfg_file("pix16_groups.txt");
          FILE *rules = path && !path_is_valid(path) ? fopen(path, "wb") : NULL;
          CHECK("group rule fixture uses a fresh file", rules != NULL);
          if (rules)
@@ -167,7 +215,7 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
             fputs("Dotted.Name = ARCADE\nlong000 = HIDDEN\n", rules);
             fclose(rules);
             pix16_groups_load();
-            CHECK("group rules load beyond 64", pix16_groups_n == 130);
+            CHECK("group rules load beyond 64", pix16_groups.count == 130);
             CHECK("group lookup preserves dots and first match",
                   string_is_equal_noncase(pix16_group_host_of("dir/Dotted.Name.LPL"), "ARCADE")
                   && string_is_equal_noncase(pix16_group_host_of("Dotted.Name"), "ARCADE")
@@ -175,7 +223,7 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
             pix16_groups_set("Long128", "HIDDEN");
             pix16_groups_set("long127", "HOME");
             pix16_groups_load();
-            CHECK("group edits survive reload", pix16_groups_n == 131
+            CHECK("group edits survive reload", pix16_groups.count == 131
                   && pix16_is_hidden("Long128.lpl")
                   && string_is_equal_noncase(pix16_group_host_of("Long127.lpl"), "HOME"));
             pix16_grid_build(pix);
@@ -196,7 +244,7 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
                         string_is_equal_noncase(pix16_group_host_of("Long126"), "Long299"));
                   path_rmdir(temp);
                   pix16_groups_load();
-                  CHECK("blocked edits leave saved groups intact", pix16_groups_n == 131
+                  CHECK("blocked edits leave saved groups intact", pix16_groups.count == 131
                         && pix16_is_hidden("Long128.lpl"));
                }
             }
@@ -212,7 +260,7 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
             pix16_groups_load();
             pix16_grid_build(pix);
             CHECK("split all retains absent and unrelated rules after reload",
-                  pix16_groups_n == 68 && pix->grid_count == 300 && !pix->sub_count
+                  pix16_groups.count == 68 && pix->grid_count == 300 && !pix->sub_count
                   && string_is_equal_noncase(pix16_group_host_of("Absent"), "Long299")
                   && string_is_equal_noncase(pix16_group_host_of("Long127"), "HOME"));
             pix16_groups_set("HOME", "HIDDEN");
@@ -220,7 +268,7 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
             pix16_mg_apply(pix, PIX16_MG_UNMERGE);
             menu_st->flags &= ~MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
             pix16_groups_load();
-            CHECK("reserved name only clears the selected system", pix16_groups_n == 68
+            CHECK("reserved name only clears the selected system", pix16_groups.count == 68
                   && !pix16_is_hidden("HOME.lpl")
                   && string_is_equal_noncase(pix16_group_host_of("Long000"), "HOME"));
             filestream_delete(path);
