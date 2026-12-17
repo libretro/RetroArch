@@ -89,6 +89,7 @@
  * transform-skip carve-out in 8.6.3 only applies to the
  * range-extension sizes.
  *
+ * PCM coding units reconstruct raw samples at the signalled PCM depths.
  * Transquant bypass reconstructs lossless CU residuals directly, and
  * constrained intra prediction excludes inter-coded neighbours.
  *
@@ -100,7 +101,7 @@
  * outside the common hardware wrapper's supported parameter snapshot.
  *
  * What it does not implement: 4:2:2, 4:4:4 and monochrome, sample depths
- * other than 8, 10 and 12, unequal component depths, PCM or encoding. Out-of-scope
+ * other than 8, 10 and 12, unequal component depths or encoding. Out-of-scope
  * streams are refused at the parameter-set or slice level.
  *
  * The CABAC context-init tables, coefficient scan orders and the
@@ -352,7 +353,8 @@ typedef struct
    rh265_scaling sl;          /* defaults or the SPS-coded lists */
    int amp_enabled;
    int sao_enabled;
-   int pcm_enabled;
+   int pcm_enabled, pcm_depth[2], pcm_min_log2, pcm_max_log2;
+   int pcm_filter_disabled;
    int num_st_rps;
    rh265_st_rps st_rps[RH265_MAX_ST_RPS];
    rh265_video_color_t color;
@@ -845,9 +847,18 @@ static int rh265_parse_sps(const uint8_t *rbsp, size_t size, int escaped, rh265_
    s->pcm_enabled = (int)rh265_u1(&b);
    if (s->pcm_enabled)
    {
-      rh265_un(&b, 4); rh265_un(&b, 4);  /* pcm bit depths */
-      rh265_ue(&b); rh265_ue(&b);        /* pcm cb sizes */
-      rh265_u1(&b);                      /* pcm_loop_filter_disabled */
+      unsigned min_size, diff;
+      s->pcm_depth[0] = 1 + (int)rh265_un(&b, 4);
+      s->pcm_depth[1] = 1 + (int)rh265_un(&b, 4);
+      min_size = rh265_ue(&b);
+      diff = rh265_ue(&b);
+      if (min_size > 2 || diff > 2 - min_size ||
+          s->pcm_depth[0] > s->bit_depth_luma ||
+          s->pcm_depth[1] > s->bit_depth_chroma)
+         return -1;
+      s->pcm_min_log2 = 3 + (int)min_size;
+      s->pcm_max_log2 = s->pcm_min_log2 + (int)diff;
+      s->pcm_filter_disabled = (int)rh265_u1(&b);
    }
    s->num_st_rps = (int)rh265_ue(&b);
    if (s->num_st_rps > 64) return -1;
@@ -3911,6 +3922,50 @@ static int rh265_coding_unit(rh265_dec *d, int x0, int y0, int log2_cb)
       d->part_mode = part_nxn ? RH265_PART_NxN : RH265_PART_2Nx2N;
    }
 
+   if (sps->pcm_enabled && !part_nxn &&
+       log2_cb >= sps->pcm_min_log2 && log2_cb <= sps->pcm_max_log2 &&
+       rh265_cabac_terminate(&d->cb))
+   {
+      rh265_cabac *cb = &d->cb;
+      int samples = cb_size * cb_size;
+      int bytes = (samples * sps->pcm_depth[0] +
+                   (samples / 2) * sps->pcm_depth[1]) / 8;
+      int plane;
+      /* The arithmetic decoder has consumed the final byte of the
+       * terminated substream. PCM samples start at the next byte. */
+      if (cb->end - cb->buf < bytes + 2)
+         return -1;
+      cb->bitcnt = 0;
+      for (plane = 0; plane < 3; plane++)
+      {
+         int shift = plane != 0;
+         int size = cb_size >> shift;
+         int bits = sps->pcm_depth[shift];
+         for (i = 0; i < size; i++)
+         {
+            int pos = ((y0 >> shift) + i) * d->strd[plane] + (x0 >> shift);
+            for (j = 0; j < size; j++)
+            {
+               int n, sample = 0;
+               for (n = 0; n < bits; n++)
+                  sample = (sample << 1) | rh265_cb_bit(cb);
+               sample <<= d->bd - bits;
+               if (d->bd == 8)
+                  d->pl[plane][pos + j] = (uint8_t)sample;
+               else
+                  ((uint16_t *)d->pl[plane])[pos + j] = (uint16_t)sample;
+            }
+         }
+      }
+      rh265_cabac_init_engine(cb, cb->buf, cb->end);
+      if (sps->pcm_filter_disabled)
+         for (i = 0; i < cb_size / 8; i++)
+            memset(d->bypm + ((y0 >> 3) + i) * d->w8 + (x0 >> 3), 1, cb_size / 8);
+      rh265_fill_nzc(d, x0, y0, log2_cb, 0);
+      rh265_bs_edges(d, x0, y0, log2_cb);
+      goto qp_tail;
+   }
+
    side = part_nxn ? 2 : 1;
    pb_size = cb_size >> part_nxn;
 
@@ -5521,8 +5576,7 @@ static int rh265_handle_nal(rh265_video *v, const uint8_t *nal, size_t len)
       {
          if (sp->chroma_format_idc != 1 ||
              (sp->bit_depth_luma != 8 && sp->bit_depth_luma != 10 && sp->bit_depth_luma != 12) ||
-             sp->bit_depth_chroma != sp->bit_depth_luma ||
-             sp->pcm_enabled)
+             sp->bit_depth_chroma != sp->bit_depth_luma)
             ret = -2;                   /* out of the supported profile */
          else
          {

@@ -4,7 +4,7 @@
  * with the full intra toolset, merge and AMVP with temporal
  * candidates, weighted prediction, the 4x4 DST and 4/8/16/32 inverse
  * DCTs, transform skip, sign-data hiding, cu_qp_delta quantisation
- * groups, explicit scaling lists, transquant bypass, constrained intra
+ * groups, explicit scaling lists, PCM, transquant bypass, constrained intra
  * prediction, independent and dependent slice segments, uniform and nonuniform tiles,
  * wavefront-coded pictures, the in-loop
  * deblocking filter and sample-adaptive offset. Short- and long-term
@@ -15,8 +15,8 @@
  *
  * Out-of-scope streams are refused at the parameter-set or slice level
  * rather than decoded wrongly: 4:2:2/4:4:4/monochrome, other bit
- * depths, unequal component depths and PCM-enabled streams. The common hardware wrapper
- * accepts 8 and 10 bits and refuses tiled pictures; tile reconstruction is software only.
+ * depths and unequal component depths. The common hardware wrapper
+ * accepts 8 and 10 bits and refuses PCM-enabled streams and tiled pictures.
  *
  * The persistent video API mirrors rh264_video/rvp8_video so a demuxer
  * (e.g. the MP4 glue in rmp4_video.c) can dispatch H.265 the same way:

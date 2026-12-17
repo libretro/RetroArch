@@ -726,7 +726,7 @@ static void RH265_FN(deblock_rows)(rh265_dec *d, int y_lo, int y_hi)
     * multiplication, not by a shift of a possibly negative value */
    int beta_off = d->sh.beta_offset_div2 * 2;
    int tc_off   = d->sh.tc_offset_div2 * 2;
-   int byp      = d->pps->transquant_bypass_enabled;
+   int byp      = d->pps->transquant_bypass_enabled || d->sps->pcm_filter_disabled;
    /* written by edge_keep_save before edge_keep_restore reads it,
     * both under the same kp/kq test the compiler cannot correlate */
    RH265_PEL keep[4 * 2 * 3] = {0};
@@ -869,7 +869,7 @@ static void RH265_FN(sao_ctb)(rh265_dec *d, const RH265_PEL *src,
          + y0 * d->strd[c_idx] + x0;
    const RH265_PEL *s = src + (y0 - src_y0) * src_stride + x0;
    int x, y;
-   int byp = d->pps->transquant_bypass_enabled;
+   int byp = d->pps->transquant_bypass_enabled || d->sps->pcm_filter_disabled;
 
    if (sao->type_idx[c_idx] == 1)
    {
