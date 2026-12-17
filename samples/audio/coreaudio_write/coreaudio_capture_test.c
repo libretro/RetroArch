@@ -24,7 +24,8 @@ typedef struct
    bool ring_init;
    struct { unsigned mBytesPerFrame, mChannelsPerFrame; } format;
    void *cb_buf;
-   size_t cb_buf_size, ring_size, cached_room;
+   UInt32 max_frames_per_slice;
+   size_t ring_size, cached_room;
    retro_spsc_t ring;
 } coreaudio_mic_t;
 
@@ -141,7 +142,7 @@ static void capture_case(bool mirror, bool wrap, unsigned limit, unsigned queued
    }
    assert(retro_spsc_write(&mic.ring, data, queued) == queued);
    mic.ring_size = limit;
-   mic.cb_buf_size = sizeof(scratch);
+   mic.max_frames_per_slice = sizeof(scratch) / frame_bytes;
    /* The 24-byte FIFO rounds up to 32 bytes. With a mirror it must
     * lend the entire eight-byte render even at maximum logical fill. */
    mic.cb_buf = limit == 24 && mic.ring.mirror ? NULL : scratch;
@@ -191,12 +192,16 @@ static void successive_renders(void)
    assert(retro_spsc_init(&mic.ring, 24));
    mic.ring_size = sizeof(output);
    mic.cb_buf = scratch;
-   mic.cb_buf_size = sizeof(scratch);
+   mic.max_frames_per_slice = sizeof(scratch) / 2;
    mic.format.mBytesPerFrame = 2;
    mic.format.mChannelsPerFrame = 1;
    retro_atomic_int_init(&mic.running, 1);
    mode = NORMAL;
    wakes = 0;
+   coreaudio_mic_input_cb(&mic, NULL, NULL, 1, 0, NULL);
+   coreaudio_mic_input_cb(&mic, NULL, NULL, 1, mic.max_frames_per_slice + 1, NULL);
+   coreaudio_mic_input_cb(&mic, NULL, NULL, 1, UINT32_MAX, NULL);
+   assert(!wakes && !retro_spsc_read_avail(&mic.ring));
    for (i = 0; i < 4; i++)
       coreaudio_mic_input_cb(&mic, NULL, NULL, 1, 4, NULL);
    assert(wakes == 3 && retro_spsc_read_avail(&mic.ring) == 24);

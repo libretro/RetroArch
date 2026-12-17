@@ -2041,7 +2041,7 @@ typedef struct coreaudio_mic
    retro_atomic_int_t running;
    retro_atomic_int_t initialized;
    void *cb_buf;
-   size_t cb_buf_size;
+   UInt32 max_frames_per_slice;
    unsigned sample_rate;
    bool use_float;
 #if !TARGET_OS_IPHONE
@@ -2102,7 +2102,6 @@ static OSStatus coreaudio_mic_input_cb(void *ref,
 {
    coreaudio_mic_t *mic = (coreaudio_mic_t*)ref;
    AudioBufferList list;
-   uint64_t requested_bytes;
    size_t bytes, got = 0;
    void *span = NULL;
 
@@ -2112,12 +2111,11 @@ static OSStatus coreaudio_mic_input_cb(void *ref,
    if (!mic || !retro_atomic_load_acquire_int(&mic->running))
       return noErr;
 
-   requested_bytes = (uint64_t)frames * mic->format.mBytesPerFrame;
    /* A slice larger than the buffer sized from MaximumFramesPerSlice
     * is dropped rather than allocated for on this thread. */
-   if (!requested_bytes || requested_bytes > mic->cb_buf_size)
+   if (!frames || frames > mic->max_frames_per_slice)
       return noErr;
-   bytes = (size_t)requested_bytes;
+   bytes = (size_t)frames * mic->format.mBytesPerFrame;
 
    /* The entire render must fit in free storage. Only the prefix
     * published below counts toward the configured latency limit. */
@@ -2518,7 +2516,7 @@ static void *coreaudio_mic_open(void *driver_context, const char *device,
    void *comp;
    UInt32 one = 1, zero = 0, max_frames = 4096, max_frames_size = sizeof(max_frames);
    uint64_t fifo_frames;
-   size_t fifo_size;
+   size_t fifo_size, scratch_bytes;
 
    if (!drv)
       return NULL;
@@ -2653,7 +2651,8 @@ static void *coreaudio_mic_open(void *driver_context, const char *device,
    /* AudioBuffer.mDataByteSize must represent a complete render. */
    if ((uint64_t)max_frames * mic->format.mBytesPerFrame > UINT32_MAX)
       goto error;
-   mic->cb_buf_size = (size_t)max_frames * mic->format.mBytesPerFrame;
+   mic->max_frames_per_slice = max_frames;
+   scratch_bytes = (size_t)max_frames * mic->format.mBytesPerFrame;
    /* Size the logical FIFO in complete frames. Zero latency requests
     * the default 100 ms buffer; a shorter request still fits one frame. */
    fifo_frames = (uint64_t)(latency ? latency : 100) * mic->sample_rate / 1000;
@@ -2671,8 +2670,8 @@ static void *coreaudio_mic_open(void *driver_context, const char *device,
    /* At most fifo_size bytes are published. If even a full queue leaves
     * one maximum slice free, a mirrored ring can lend every render its
     * entire destination, including across the physical wrap. */
-   if (!mic->ring.mirror || mic->ring.capacity - fifo_size < mic->cb_buf_size)
-      if (!(mic->cb_buf = malloc(mic->cb_buf_size)))
+   if (!mic->ring.mirror || mic->ring.capacity - fifo_size < scratch_bytes)
+      if (!(mic->cb_buf = malloc(scratch_bytes)))
          goto error;
 
 #if !TARGET_OS_IPHONE
