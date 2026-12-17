@@ -438,7 +438,7 @@ static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
       return NULL;
    }
 
-   list = (struct string_list*)xa_device_list_new(NULL);
+   list = dev_id ? (struct string_list*)xa_device_list_new(NULL) : NULL;
 
 #if !defined(__cplusplus) || defined(CINTERFACE)
    handle->lpVtbl = &xa_voice_vtable;
@@ -543,7 +543,7 @@ static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
    handle->wf      = desired_wf;
    handle->layout  = layout;
    handle->bufsize = len / MAX_BUFFERS;
-   handle->buf     = (uint8_t*)calloc(1, handle->bufsize * MAX_BUFFERS);
+   handle->buf     = (uint8_t*)malloc(handle->bufsize * MAX_BUFFERS);
    if (!handle->buf)
       goto error;
 
@@ -582,7 +582,9 @@ static void *xa_init(const char *dev_id, unsigned rate, unsigned latency,
     * to the mastering voice's speakers, so what is asked is carried. */
    layout      = audio_driver_requested_layout();
    channels    = audio_layout_channels(layout);
-   bufsize     = latency * rate / 1000;
+   /* Each source buffer must contain a whole number of PCM frames. */
+   bufsize     = ((size_t)latency * rate / 1000 + MAX_BUFFERS - 1)
+         & ~(size_t)MAX_BUFFERS_MASK;
    xa->bufsize = bufsize * channels * (want_float ? sizeof(float) : sizeof(int16_t));
 
    if (!(xa->xa = xaudio2_new(&rate, channels, layout, latency, xa->bufsize, want_float, dev_id)))
