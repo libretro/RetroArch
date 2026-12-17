@@ -2607,6 +2607,14 @@ static void *coreaudio_mic_open(void *driver_context, const char *device,
             kAudioUnitScope_Output, 1, &mic->format, sizeof(mic->format)) != noErr)
       goto error;
 
+#if TARGET_OS_IPHONE || (defined(MAC_OS_X_VERSION_MAX_ALLOWED) && MAC_OS_X_VERSION_MAX_ALLOWED >= 1060)
+   /* Every capture pull supplies storage, either a FIFO span or our
+    * wrap buffer. Ask the unit to omit its own output buffer. Units
+    * that reject the hint can keep their default allocation. */
+   AudioUnitSetProperty(mic->unit, kAudioUnitProperty_ShouldAllocateBuffer,
+         kAudioUnitScope_Output, 1, &zero, sizeof(zero));
+#endif
+
    cb.inputProc       = coreaudio_mic_input_cb;
    cb.inputProcRefCon = mic;
    if (AudioUnitSetProperty(mic->unit, kAudioOutputUnitProperty_SetInputCallback,
