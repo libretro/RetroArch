@@ -206,8 +206,8 @@ struct record_android_capture_egl
 {
    record_gpu_mediacodec_config_t gpu;
    dylib_t egl, gles;
-   PFNEGLGETPROCADDRESSPROC address;
-   PFNEGLTERMINATEPROC terminate;
+   record_egl_get_proc_address_t address;
+   record_egl_terminate_t terminate;
    bool initialized, failed;
 };
 #endif
@@ -2142,51 +2142,51 @@ bool record_android_capture_load_ops(record_gpu_mediacodec_config_t *config,
    proc = resolve(context, "eglQueryString");
    if (!proc)
       return false;
-   loaded.surface.query_string = (PFNEGLQUERYSTRINGPROC)proc;
+   loaded.surface.query_string = (record_egl_query_string_t)proc;
    proc = resolve(context, "eglGetConfigAttrib");
    if (!proc)
       return false;
-   loaded.surface.config_attrib = (PFNEGLGETCONFIGATTRIBPROC)proc;
+   loaded.surface.config_attrib = (record_egl_get_config_attrib_t)proc;
    proc = resolve(context, "eglCreateContext");
    if (!proc)
       return false;
-   loaded.surface.create_context = (PFNEGLCREATECONTEXTPROC)proc;
+   loaded.surface.create_context = (record_egl_create_context_t)proc;
    proc = resolve(context, "eglCreateWindowSurface");
    if (!proc)
       return false;
-   loaded.surface.create_surface = (PFNEGLCREATEWINDOWSURFACEPROC)proc;
+   loaded.surface.create_surface = (record_egl_create_window_surface_t)proc;
    proc = resolve(context, "eglDestroyContext");
    if (!proc)
       return false;
-   loaded.surface.destroy_context = (PFNEGLDESTROYCONTEXTPROC)proc;
+   loaded.surface.destroy_context = (record_egl_destroy_context_t)proc;
    proc = resolve(context, "eglDestroySurface");
    if (!proc)
       return false;
-   loaded.surface.destroy_surface = (PFNEGLDESTROYSURFACEPROC)proc;
+   loaded.surface.destroy_surface = (record_egl_destroy_surface_t)proc;
    proc = resolve(context, "eglQuerySurface");
    if (!proc)
       return false;
-   loaded.surface.query_surface = (PFNEGLQUERYSURFACEPROC)proc;
+   loaded.surface.query_surface = (record_egl_query_surface_t)proc;
    proc = resolve(context, "eglQueryAPI");
    if (!proc)
       return false;
-   loaded.surface.query_api = (PFNEGLQUERYAPIPROC)proc;
+   loaded.surface.query_api = (record_egl_query_api_t)proc;
    proc = resolve(context, "eglGetCurrentContext");
    if (!proc)
       return false;
-   loaded.surface.current_context = (PFNEGLGETCURRENTCONTEXTPROC)proc;
+   loaded.surface.current_context = (record_egl_get_current_context_t)proc;
    proc = resolve(context, "eglGetCurrentDisplay");
    if (!proc)
       return false;
-   loaded.surface.current_display = (PFNEGLGETCURRENTDISPLAYPROC)proc;
+   loaded.surface.current_display = (record_egl_get_current_display_t)proc;
    proc = resolve(context, "eglGetCurrentSurface");
    if (!proc)
       return false;
-   loaded.surface.current_surface = (PFNEGLGETCURRENTSURFACEPROC)proc;
+   loaded.surface.current_surface = (record_egl_get_current_surface_t)proc;
    proc = resolve(context, "eglMakeCurrent");
    if (!proc)
       return false;
-   loaded.surface.make_current = (PFNEGLMAKECURRENTPROC)proc;
+   loaded.surface.make_current = (record_egl_make_current_t)proc;
    proc = resolve(context, "eglPresentationTimeANDROID");
    if (!proc)
       return false;
@@ -2194,11 +2194,11 @@ bool record_android_capture_load_ops(record_gpu_mediacodec_config_t *config,
    proc = resolve(context, "eglSwapBuffers");
    if (!proc)
       return false;
-   loaded.surface.swap = (PFNEGLSWAPBUFFERSPROC)proc;
+   loaded.surface.swap = (record_egl_swap_buffers_t)proc;
    proc = resolve(context, "eglQueryString");
    if (!proc)
       return false;
-   loaded.capture.query_string = (PFNEGLQUERYSTRINGPROC)proc;
+   loaded.capture.query_string = (record_egl_query_string_t)proc;
    proc = resolve(context, "eglGetNativeClientBufferANDROID");
    if (!proc)
       return false;
@@ -2406,7 +2406,7 @@ bool record_android_capture_egl_free(record_android_capture_egl_t *e)
 }
 
 static bool record_ace_choose(
-      record_android_capture_egl_t *e, PFNEGLCHOOSECONFIGPROC choose)
+      record_android_capture_egl_t *e, record_egl_choose_config_t choose)
 {
    static const EGLint tokens[]
          = {EGL_RED_SIZE, EGL_GREEN_SIZE, EGL_BLUE_SIZE, EGL_ALPHA_SIZE};
@@ -2454,9 +2454,9 @@ bool record_android_capture_egl_new(
       unsigned mode, record_android_capture_egl_t **output)
 {
    record_android_capture_egl_t *e;
-   PFNEGLGETDISPLAYPROC display;
-   PFNEGLINITIALIZEPROC initialize;
-   PFNEGLCHOOSECONFIGPROC choose;
+   record_egl_get_display_t display;
+   record_egl_initialize_t initialize;
+   record_egl_choose_config_t choose;
    if (!output)
       return false;
    *output = NULL;
@@ -2471,11 +2471,11 @@ bool record_android_capture_egl_new(
    if (!e->egl || !e->gles)
       goto error;
    e->address
-         = (PFNEGLGETPROCADDRESSPROC)dylib_proc(e->egl, "eglGetProcAddress");
-   e->terminate = (PFNEGLTERMINATEPROC)dylib_proc(e->egl, "eglTerminate");
-   display = (PFNEGLGETDISPLAYPROC)dylib_proc(e->egl, "eglGetDisplay");
-   initialize = (PFNEGLINITIALIZEPROC)dylib_proc(e->egl, "eglInitialize");
-   choose = (PFNEGLCHOOSECONFIGPROC)dylib_proc(e->egl, "eglChooseConfig");
+         = (record_egl_get_proc_address_t)dylib_proc(e->egl, "eglGetProcAddress");
+   e->terminate = (record_egl_terminate_t)dylib_proc(e->egl, "eglTerminate");
+   display = (record_egl_get_display_t)dylib_proc(e->egl, "eglGetDisplay");
+   initialize = (record_egl_initialize_t)dylib_proc(e->egl, "eglInitialize");
+   choose = (record_egl_choose_config_t)dylib_proc(e->egl, "eglChooseConfig");
    if (!e->address || !e->terminate || !display || !initialize || !choose
          || !record_android_capture_load_ops(&e->gpu, record_ace_resolve, e))
       goto error;

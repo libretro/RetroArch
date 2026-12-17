@@ -2,7 +2,7 @@
  * GPL-3.0-or-later */
 #ifndef RECORD_ANDROID_CAPTURE_GL_H
 #define RECORD_ANDROID_CAPTURE_GL_H
-#include <EGL/egl.h>
+#include "record_egl.h"
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
 #include <boolean.h>
@@ -13,7 +13,7 @@ typedef void(GL_APIENTRYP record_capture_gl_image_target_t)(
       GLenum target, void *image);
 typedef struct record_android_capture_gl_ops
 {
-   PFNEGLQUERYSTRINGPROC query_string;
+   record_egl_query_string_t query_string;
    PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC native_buffer;
    PFNEGLCREATEIMAGEKHRPROC create_image;
    PFNEGLDESTROYIMAGEKHRPROC destroy_image;

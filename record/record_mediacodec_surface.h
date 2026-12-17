@@ -2,7 +2,7 @@
  * GPL-3.0-or-later */
 #ifndef RECORD_MEDIACODEC_SURFACE_H
 #define RECORD_MEDIACODEC_SURFACE_H
-#include <EGL/egl.h>
+#include "record_egl.h"
 #include <EGL/eglext.h>
 #include <boolean.h>
 #include <stdint.h>
@@ -11,20 +11,20 @@ RETRO_BEGIN_DECLS
 typedef struct record_mediacodec_surface record_mediacodec_surface_t;
 typedef struct record_mediacodec_surface_ops
 {
-   PFNEGLQUERYSTRINGPROC query_string;
-   PFNEGLGETCONFIGATTRIBPROC config_attrib;
-   PFNEGLCREATECONTEXTPROC create_context;
-   PFNEGLCREATEWINDOWSURFACEPROC create_surface;
-   PFNEGLDESTROYCONTEXTPROC destroy_context;
-   PFNEGLDESTROYSURFACEPROC destroy_surface;
-   PFNEGLQUERYSURFACEPROC query_surface;
-   PFNEGLQUERYAPIPROC query_api;
-   PFNEGLGETCURRENTCONTEXTPROC current_context;
-   PFNEGLGETCURRENTDISPLAYPROC current_display;
-   PFNEGLGETCURRENTSURFACEPROC current_surface;
-   PFNEGLMAKECURRENTPROC make_current;
+   record_egl_query_string_t query_string;
+   record_egl_get_config_attrib_t config_attrib;
+   record_egl_create_context_t create_context;
+   record_egl_create_window_surface_t create_surface;
+   record_egl_destroy_context_t destroy_context;
+   record_egl_destroy_surface_t destroy_surface;
+   record_egl_query_surface_t query_surface;
+   record_egl_query_api_t query_api;
+   record_egl_get_current_context_t current_context;
+   record_egl_get_current_display_t current_display;
+   record_egl_get_current_surface_t current_surface;
+   record_egl_make_current_t make_current;
    PFNEGLPRESENTATIONTIMEANDROIDPROC presentation_time;
-   PFNEGLSWAPBUFFERSPROC swap;
+   record_egl_swap_buffers_t swap;
 } record_mediacodec_surface_ops_t;
 /* Cold GLES worker only. Borrows the initialized display and encoder window,
  * which must survive free. Creates an ES3 context, optionally in the renderer
