@@ -610,31 +610,33 @@ static INLINE void audio_layout_record_surround_fronts(int16_t *out,
 }
 
 /* Keep the selected surround pair and fold the missing pair into FL/FR. */
-static void audio_layout_record_71_to_51(int16_t *out, unsigned keep,
+static INLINE void audio_layout_record_surround_pair(int16_t *out, unsigned back, unsigned keep,
       const int16_t *in, const float *fin, size_t frames)
 {
-   const unsigned fold = keep == 4 ? 6 : 4;
+   const unsigned fold = keep == back ? back + 2 : back;
    size_t f;
-   for (f = 0; f < frames; f++, out += 6)
+   for (f = 0; f < frames; f++, out += back + 2)
    {
       unsigned side;
       for (side = 0; side < 2; side++)
       {
-         size_t i = f * 8 + side;
+         size_t i = f * (back + 4) + side;
          int32_t front, surround;
          if (fin)
          {
             front = audio_float_to_s16_sat(fin[i]);
             surround = audio_float_to_s16_sat(fin[i + fold]);
-            out[2 + side] = (int16_t)audio_float_to_s16_sat(fin[i + 2]);
-            out[4 + side] = (int16_t)audio_float_to_s16_sat(fin[i + keep]);
+            if (2 + side < back)
+               out[2 + side] = (int16_t)audio_float_to_s16_sat(fin[i + 2]);
+            out[back + side] = (int16_t)audio_float_to_s16_sat(fin[i + keep]);
          }
          else
          {
             front = in[i];
             surround = in[i + fold];
-            out[2 + side] = in[i + 2];
-            out[4 + side] = in[i + keep];
+            if (2 + side < back)
+               out[2 + side] = in[i + 2];
+            out[back + side] = in[i + keep];
          }
          front += (int32_t)(surround * DOWNMIX_MINUS_3DB);
          out[side] = (int16_t)(front > 32767 ? 32767 : front < -32768 ? -32768 : front);
@@ -833,7 +835,15 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
    if (in_layout == AUDIO_LAYOUT_7POINT1 &&
          (out_layout == AUDIO_LAYOUT_5POINT1 || out_layout == AUDIO_LAYOUT_5POINT1_SURROUND))
    {
-      audio_layout_record_71_to_51(out, out_layout == AUDIO_LAYOUT_5POINT1 ? 4 : 6,
+      audio_layout_record_surround_pair(out, 4, out_layout == AUDIO_LAYOUT_5POINT1 ? 4 : 6,
+            in, fin, frames);
+      return;
+   }
+   if (in_layout == (AUDIO_LAYOUT_7POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY) &&
+         (out_layout == (AUDIO_LAYOUT_5POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY) ||
+          out_layout == (AUDIO_LAYOUT_5POINT1_SURROUND & ~AUDIO_SPEAKER_LOW_FREQUENCY)))
+   {
+      audio_layout_record_surround_pair(out, 3, (out_layout & AUDIO_SPEAKER_BACK_LEFT) ? 3 : 5,
             in, fin, frames);
       return;
    }
