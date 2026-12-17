@@ -1263,11 +1263,25 @@ static void run_lend_loop(void)
          "the cursor and the count move as the copy moves them");
    check(!memcmp(w.rt_buf + at, tone, got), "the audio is in the loop");
 
-   at  = w.rt_write;
-   got = wdmks_write_begin(&w, 64, &region);
-   check(got == 64 && region == (void*)(w.rt_buf + at), "a second lend");
-   check(wdmks_write_end(&w, 0) == 0 && w.rt_write == at,
-         "abandoned, the cursor stays");
+   {
+      unsigned char silence[64] = {0};
+      at  = w.rt_write;
+      got = wdmks_write_begin(&w, sizeof(silence), &region);
+      check(got == sizeof(silence) && region == w.rt_buf + at, "a second lend");
+      if (got == sizeof(silence))
+         memset(region, 0x55, got);
+      check(wdmks_write_end(&w, 0) == 0 && w.rt_write == at
+            && !memcmp(w.rt_buf + at, silence, sizeof(silence)),
+            "abandoned samples are silenced without advancing the cursor");
+
+      got = wdmks_write_begin(&w, sizeof(silence), &region);
+      if (got == sizeof(silence))
+         memcpy(region, tone, got);
+      check(wdmks_write_end(&w, FRAME + 1) == FRAME && w.rt_write == at + FRAME
+            && !memcmp(w.rt_buf + at, tone, FRAME)
+            && !memcmp(w.rt_buf + at + FRAME, silence, sizeof(silence) - FRAME),
+            "partial commit keeps the whole-frame prefix and silences the tail");
+   }
 
    /* Two frames before the wrap: the span ends there, and the frames
     * past it come from the next lend at the top of the loop. */
@@ -1313,7 +1327,7 @@ static void run_lend_loop(void)
    while (wdmks_write(&w, tone, sizeof(tone)) > 0) { }
    check(!wdmks_write_begin(&w, 64, &region) && !region,
          "a full loop refuses");
-   check(!w.rt_lend_loop, "and leaves no lend open");
+   check(!w.rt_lend_loop_bytes, "and leaves no lend open");
 
    loop_teardown(&w);
 }

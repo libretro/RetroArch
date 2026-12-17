@@ -1712,7 +1712,7 @@ typedef struct
    unsigned char  *lend_packet;   /* the packet write_begin lent */
    /* write_begin lent the mapped loop itself, at rt_write: the looped
     * pin with no refill thread, where this thread owns the cursor */
-   bool            rt_lend_loop;
+   size_t          rt_lend_loop_bytes;
    unsigned        next;         /* the packet a write fills */
    unsigned        frame_bytes;
    unsigned        rate;
@@ -4033,8 +4033,8 @@ static size_t wdmks_write_begin(void *data, size_t len, void **region)
       span -= span % w->frame_bytes;
       if (!span)
          return 0;
-      w->rt_lend_loop = true;
-      *region         = w->rt_buf + w->rt_write;
+      w->rt_lend_loop_bytes = span;
+      *region               = w->rt_buf + w->rt_write;
       return span;
    }
 #ifdef HAVE_THREADS
@@ -4084,16 +4084,21 @@ static ssize_t wdmks_write_end(void *data, size_t len)
       w->next = (w->next + 1) % WDMKS_PACKETS;
       return (ssize_t)len;
    }
-   if (w->rt_lend_loop)
+   if (w->rt_lend_loop_bytes)
    {
-      /* What wdmks_rt_write() does after its copy, the bytes already
-       * in place: visible to the hardware before the cursor moves */
-      w->rt_lend_loop = false;
-      len            -= len % w->frame_bytes;
-      if (!len)
-         return 0;
+      size_t span = w->rt_lend_loop_bytes;
+      w->rt_lend_loop_bytes = 0;
+      if (len > span)
+         len = span;
+      len -= len % w->frame_bytes;
+      /* The device reads the mapped loop even beyond the committed
+       * prefix. Restore silence wherever the caller discarded data. */
+      if (len < span)
+         memset(w->rt_buf + w->rt_write + len, 0, span - len);
       if (w->rt_barrier)
          MemoryBarrier();
+      if (!len)
+         return 0;
       w->rt_write          = (w->rt_write + len) % w->rt_size;
       w->rt_written_bytes += len;
       w->rt_fed            = true;
