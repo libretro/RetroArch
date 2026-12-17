@@ -50,6 +50,17 @@ static uintptr_t tiles_switch_path;
 static size_t tiles_first_row;
 static size_t tiles_column_offset;
 
+/* Main thread only. The listing owns its strings and a refresh can
+ * replace them with a partial preview before the final order arrives. */
+static char *tiles_sort_name;
+static unsigned tiles_sort_type;
+
+static void menu_tiles_forget_sort_name(void)
+{
+   free(tiles_sort_name);
+   tiles_sort_name = NULL;
+}
+
 /* Bound the history independently of directory size and nesting depth. */
 #define MENU_TILES_HISTORY 16
 static struct menu_tile_position
@@ -114,6 +125,7 @@ static void menu_tiles_publish(void)
 static void menu_tiles_release_page(void)
 {
    unsigned i;
+   menu_tiles_forget_sort_name();
    if (tiles_initialized)
       for (i = 0; i < MENU_TILES_MAX; i++)
          gfx_thumbnail_reset(&tiles_art[i]);
@@ -257,6 +269,8 @@ bool menu_tiles_scroll(int rows)
    size_t first, end, selected;
    if (tiles.sort.open)
       return true;
+   if (tiles_sort_name && rows)
+      menu_tiles_forget_sort_name();
    if (!tiles.grid || !menu_tiles_context(&list, &path)
          || (uintptr_t)path != tiles_path || list->size != tiles.total)
       return false;
@@ -293,6 +307,9 @@ bool menu_tiles_sort_action(enum menu_action action)
    const char *path;
    settings_t *settings;
    struct menu_state *st;
+   /* New navigation during a deferred sort takes priority. */
+   if (tiles_sort_name && action != MENU_ACTION_NOOP)
+      menu_tiles_forget_sort_name();
    if (!tiles.available || !sort->available ||
          (!sort->open && action != MENU_ACTION_CYCLE_THUMBNAIL_PRIMARY
                       && action != MENU_ACTION_CYCLE_THUMBNAIL_SECONDARY))
@@ -335,8 +352,16 @@ bool menu_tiles_sort_action(enum menu_action action)
    settings->flags |= SETTINGS_FLG_MODIFIED;
    st = menu_state_get_ptr();
    st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH | MENU_ST_FLAG_PREVENT_POPULATE;
-   tiles_first_row = tiles_column_offset = 0;
-   menu_tiles_select(0);
+   tiles_column_offset = 0;
+   if (st->selection_ptr < list->size)
+   {
+      const struct item_file *item = &list->list[st->selection_ptr];
+      if (item->path && item->type != FILE_TYPE_PARENT_DIRECTORY)
+      {
+         tiles_sort_name = strdup(item->path);
+         tiles_sort_type = item->type;
+      }
+   }
    return true;
 }
 
@@ -415,6 +440,8 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down, int *result)
    x = x * VIDEO_SCALE_W(tiles.dims) / VIDEO_SCALE_W(dims);
    y = y * VIDEO_SCALE_H(tiles.dims) / VIDEO_SCALE_H(dims);
    hit = menu_tiles_hit(x, y);
+   if (down && tiles_sort_name)
+      menu_tiles_forget_sort_name();
    tiles_press = down ? hit : -1;
    if (tiles.sort.open || hit == MENU_TILES_SORT_BUTTON ||
          (!down && pressed == MENU_TILES_SORT_BUTTON))
@@ -496,6 +523,21 @@ bool menu_tiles_update(unsigned dims, bool blocked)
       if (!blocked)
          tiles_return_path = 0;
       return false;
+   }
+   if (tiles_sort_name)
+   {
+      if (tiles_path != (uintptr_t)path)
+         menu_tiles_forget_sort_name();
+      else if (list->browser_sortable && !(st->flags & MENU_ST_FLAG_ENTRIES_NEED_REFRESH))
+      {
+         size_t index;
+         for (index = 0; index < list->size; index++)
+            if (list->list[index].type == tiles_sort_type &&
+                  string_is_equal(list->list[index].path, tiles_sort_name))
+               break;
+         menu_tiles_forget_sort_name();
+         menu_tiles_select(index < list->size ? index : MIN(st->selection_ptr,list->size-1));
+      }
    }
    /* Fade in the new layout without keeping the outgoing page alive. */
    tiles.switch_alpha = 0.0f;
