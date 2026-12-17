@@ -307,7 +307,8 @@ typedef struct scan_members
    uint32_t       set_fp;     /* 0: none */
    char           first_ext[16];
    bool           torrentzip; /* a zip TorrentZip wrote */
-   bool           rar_listing; /* directory matches the RAR file list */
+   bool           rar_listing; /* members came from the RAR reader */
+   bool           rar_needs_filter; /* empty or slash-terminated file name */
    bool           first_ext_used;
    uint32_t       first_ext_or_filtered; /* members checked and either
                                           * filtered out or of first_ext */
@@ -1543,8 +1544,7 @@ static scan_members_t *task_database_members_read(const char *path)
          ok = (w->state.type != ARCHIVE_TRANSFER_DEINIT_ERROR);
          break;
       }
-      /* The RAR listing omits explicit directories too. A supported
-       * file whose name ends in a slash still needs the fallback. */
+      /* The RAR listing omits explicit directories too. */
       if (m->rar_listing && w->state.rar_directory)
          continue;
       if (w->state.borrowed_name)
@@ -1567,8 +1567,9 @@ static scan_members_t *task_database_members_read(const char *path)
       }
       if (!len || name[len - 1] == '/' || name[len - 1] == '\\')
       {
-         /* A plain listing can handle skipped names differently. */
-         m->rar_listing = false;
+         /* The listing callback rejects these names only when the
+          * caller requested extension filtering. */
+         m->rar_needs_filter = true;
          continue;
       }
       if (first)
@@ -2776,7 +2777,8 @@ static bool task_database_expand_archive(manual_scan_handle_t *_db,
    size_t len;
    bool added = false;
 
-   if (!m || !m->rar_listing)
+   if (!m || !m->rar_listing
+         || (m->rar_needs_filter && !*_db->task_config->file_exts))
       return add_files_from_archive(_db, path);
 
    if (*_db->task_config->file_exts && !db_state->member_exts)
