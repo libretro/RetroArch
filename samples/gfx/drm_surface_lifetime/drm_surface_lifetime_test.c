@@ -862,6 +862,7 @@ int main(void)
       static video_frame_info_t info;
       struct retro_video_view vv[2];
       video_views_layout_params_t lp;
+      static uint32_t cropped[259 * 383 + 256];
       struct drm_page *page;
       uint32_t px;
       unsigned x, y, off;
@@ -882,7 +883,10 @@ int main(void)
       for (i = 0; i < 256 * 384; i++)
          frame_px[i] = 0x10000u * (i / 256) + (i % 256);
 
-      drm_frame(v, frame_px, VIDEO_SCALE_PACK(256, 384), 0, 256 * 4, NULL,
+      /* Padded source rows ending exactly at the last visible pixel. */
+      for (y = 0; y < 384; y++)
+         memcpy(cropped + y * 259, frame_px + y * 256, 256 * sizeof(*cropped));
+      drm_frame(v, cropped, VIDEO_SCALE_PACK(256, 384), 0, 259 * 4, NULL,
             &info);
       CHECK(v->views_surface && plane_fb
             == v->views_surface->pages[!v->views_surface->flip_page].buf.fb_id,
@@ -975,7 +979,7 @@ int main(void)
 
       /* A frame from a buffer with a pitch of its own */
       {
-         static uint32_t wide[360 * 200];
+         static uint32_t wide[360 * 199 + 349];
          same = true;
          for (y = 0; y < h; y++)
             for (x = 0; x < w; x++)
@@ -987,6 +991,10 @@ int main(void)
                if (((const uint32_t*)row)[x] != wide[y * 360 + x])
                   same = false;
          CHECK(same, "each frame is read at the pitch it comes with");
+         row = s->pages[!s->flip_page].buf.map
+            + (h - 1) * s->pages[0].buf.stride;
+         CHECK(((const uint32_t*)row)[w - 1] == wide[(h - 1) * 360 + w - 1],
+               "the last visible pixel reaches the page");
       }
 
       /* Lent: the core renders into the next page, which is flipped as is */
