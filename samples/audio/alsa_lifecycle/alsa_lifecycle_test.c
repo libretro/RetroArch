@@ -145,6 +145,12 @@ snd_pcm_sframes_t __wrap_snd_pcm_readi(snd_pcm_t *pcm, void *buffer, snd_pcm_ufr
    n_readi++;
    if (scr_readi_rc == 0)
       return (snd_pcm_sframes_t)size;
+   if (scr_readi_rc > 0)
+   {
+      int frames = scr_readi_rc;
+      scr_readi_rc = -EAGAIN;
+      return (snd_pcm_uframes_t)frames < size ? frames : (snd_pcm_sframes_t)size;
+   }
    /* An overrun stops the stream, as the device does. */
    if (scr_readi_rc == -EPIPE && scr_state >= 0)
       scr_state = SND_PCM_STATE_XRUN;
@@ -367,7 +373,24 @@ static void s_blocking_read(void)
    scr_wait_rc  = 1;
    scr_readi_rc = 0;
    got = microphone_alsa.read(drv, mic, buf, sizeof(buf));
-   CHECK(got > 0, "a delivering microphone: read returned %d", got);
+   CHECK(got == (int)sizeof(buf) && !n_wait,
+         "a ready microphone delivered %d bytes with %u waits", got, n_wait);
+
+   /* The device delivers one frame, then stalls. */
+   reset_counts();
+   scr_wait_rc  = 0;
+   scr_readi_rc = 1;
+   got = microphone_alsa.read(drv, mic, buf, sizeof(buf));
+   CHECK(got == (microphone_alsa.mic_use_float(drv, mic) ? 4 : 2),
+         "a stalled read lost its one captured frame (returned %d bytes)", got);
+
+   /* A readiness notification can race with a read that sees EAGAIN. */
+   reset_counts();
+   scr_wait_rc  = 1;
+   scr_readi_rc = -EAGAIN;
+   got = microphone_alsa.read(drv, mic, buf, sizeof(buf));
+   CHECK(got == 0 && n_wait > 0 && n_wait <= 16,
+         "stale readiness returned %d bytes after %u waits", got, n_wait);
 
    microphone_alsa.close_mic(drv, mic);
    microphone_alsa.free(drv);

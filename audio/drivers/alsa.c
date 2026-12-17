@@ -134,7 +134,6 @@ static int alsa_microphone_read(void *driver_context, void *mic_context, void *s
    uint8_t *buf                  = (uint8_t*)s;
    snd_pcm_sframes_t read        = 0;
    int errnum                    = 0;
-   bool eagain_retry             = true;
    int  laps                     = ALSA_WAIT_READABLE_LAPS;
    int  timeout_ms;
 
@@ -171,51 +170,39 @@ static int alsa_microphone_read(void *driver_context, void *mic_context, void *s
 
    while (size)
    {
-      snd_pcm_sframes_t frames;
-      int rc = snd_pcm_wait(mic->pcm, timeout_ms);
-
-      /* Nothing delivered in the time two periods take. A device that
-       * has stopped must not park the caller, so give up after a
-       * bounded number of these and return what there is. */
-      if (rc == 0)
+      /* Capture is opened nonblocking. Drain ready frames directly,
+       * including those the worker has already waited for. */
+      snd_pcm_sframes_t frames = snd_pcm_readi(mic->pcm, buf, size);
+      int rc;
+      if (frames > 0)
       {
-         if (--laps < 0)
-            break;
+         read += frames;
+         buf  += FRAMES_TO_BYTES(frames, mic->stream_info.frame_bits);
+         size -= frames;
          continue;
       }
 
+      if (frames == -EPIPE || frames == -ESTRPIPE || frames == -EINTR)
+      {
+         if (alsa_microphone_recover(mic, (int)frames) < 0)
+            return -1;
+         break;
+      }
+      if (frames < 0 && frames != -EAGAIN)
+         return -1;
+      if (laps-- <= 0 || !retro_atomic_load_acquire_int(&mic->on))
+         break;
+
+      rc = snd_pcm_wait(mic->pcm, timeout_ms);
       if (rc == -EPIPE || rc == -ESTRPIPE || rc == -EINTR)
       {
          if (alsa_microphone_recover(mic, rc) < 0)
             return -1;
-         continue;
       }
-
-      frames = snd_pcm_readi(mic->pcm, buf, size);
-
-      if (frames == -EPIPE || frames == -EINTR || frames == -ESTRPIPE)
-      {
-         if (alsa_microphone_recover(mic, (int)frames) < 0)
-            return -1;
-
-         break;
-      }
-      else if (frames == -EAGAIN)
-      {
-         /* Definitely not supposed to happen. */
-         if (eagain_retry)
-         {
-            eagain_retry = false;
-            continue;
-         }
-         break;
-      }
-      else if (frames < 0)
+      else if (rc < 0)
          return -1;
-
-      read += frames;
-      buf  += FRAMES_TO_BYTES(frames, mic->stream_info.frame_bits);
-      size -= frames;
+      if (!retro_atomic_load_acquire_int(&mic->on))
+         break;
    }
 
    return (int)FRAMES_TO_BYTES(read, mic->stream_info.frame_bits);
