@@ -1811,6 +1811,7 @@ typedef struct
     * through ACQUIRE and so back to the start of the loop. */
    bool            rt_origin;
    bool            rt_barrier;  /* writes need a barrier to be seen */
+   size_t          rt_queue_limit; /* maximum bytes queued in the mapped loop */
    size_t          rt_margin; /* frame-aligned lead in bytes for this pin */
    /* Whether audio has been placed in the loop since the last resync:
     * the hardware running past the write cursor is a dropout only
@@ -2291,12 +2292,13 @@ static void wdmks_rt_scrub(wdmks_t *w, ULONG from, ULONG to)
  * also the floor the reported latency can reach on the loop, so a
  * guess is only as good as the hardware it stays above. Kept under
  * half the loop so a fragment is left to fill, and whole frames. */
-static size_t wdmks_rt_margin(const wdmks_t *w, size_t fifo_bytes)
+static void wdmks_rt_set_limits(wdmks_t *w, size_t fifo_bytes)
 {
-   size_t bytes;
+   uint64_t bytes;
+   uint64_t limit;
 
    if (fifo_bytes)
-      bytes = fifo_bytes + (size_t)w->rate / 2000 * w->frame_bytes;
+      bytes = (uint64_t)fifo_bytes + (size_t)w->rate / 2000 * w->frame_bytes;
    else
       bytes = (size_t)w->rate * 2 / 1000 * w->frame_bytes;
    /* Under half the loop: a margin past that leaves less than a
@@ -2308,7 +2310,10 @@ static size_t wdmks_rt_margin(const wdmks_t *w, size_t fifo_bytes)
    bytes -= bytes % w->frame_bytes;
    if (bytes < w->frame_bytes)
       bytes = w->frame_bytes;
-   return bytes;
+   w->rt_margin = (size_t)bytes;
+   limit = bytes + w->rt_ahead;
+   w->rt_queue_limit = limit < w->rt_size - w->frame_bytes
+      ? (size_t)limit : w->rt_size - w->frame_bytes;
 }
 
 /* The hardware has run past the write cursor. Writing on at the
@@ -2470,9 +2475,7 @@ static size_t wdmks_rt_room(const wdmks_t *w)
    /* Held ahead of the hardware: the margin its FIFO needs and the
     * latency setting's worth of audio beyond it, never the loop - the
     * loop is larger than that on purpose. */
-   size_t   limit  = w->rt_margin + w->rt_ahead;
-   if (limit + w->frame_bytes > w->rt_size)
-      limit = w->rt_size - w->frame_bytes;
+   size_t   limit  = w->rt_queue_limit;
    if (queued >= limit)
       return 0;
    limit -= (size_t)queued;
@@ -3983,7 +3986,7 @@ static void *wdmks_init(const char *device, unsigned rate,
       /* Before the pin runs: the first sample after a start resyncs
        * the write cursor a margin ahead of the hardware, and the
        * margin is sized from the FIFO this reports. */
-      w->rt_margin = wdmks_rt_margin(w, wdmks_rt_report_latency(w));
+      wdmks_rt_set_limits(w, wdmks_rt_report_latency(w));
       /* The event before the pin runs, as the refill thread starts
        * with it and waits on nothing else */
       if (!wdmks_rt_register_event(w) || !wdmks_start(w, false))
