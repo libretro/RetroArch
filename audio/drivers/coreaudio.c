@@ -183,7 +183,7 @@ typedef OSStatus (*ca_hw_listener_t)(UInt32, void*);
 typedef OSStatus (*ca_obj_addlis_t)(ca_obj_id_t, const ca_addr_t*, ca_obj_listener_t, void*);
 typedef OSStatus (*ca_obj_remlis_t)(ca_obj_id_t, const ca_addr_t*, ca_obj_listener_t, void*);
 typedef OSStatus (*ca_hw_addlis_t)(UInt32, ca_hw_listener_t, void*);
-typedef OSStatus (*ca_hw_remlis_t)(UInt32, ca_hw_listener_t, void*);
+typedef OSStatus (*ca_hw_remlis_t)(UInt32, ca_hw_listener_t);
 
 static struct
 {
@@ -1952,40 +1952,35 @@ static OSStatus coreaudio_output_default_listener_old(UInt32 selector, void *dat
    return noErr;
 }
 
-static void coreaudio_listen_default_output(coreaudio_t *dev, bool on)
+static void coreaudio_set_default_listener(UInt32 selector, bool on, bool *listening,
+      ca_obj_listener_t listener, ca_hw_listener_t legacy_listener, void *data)
 {
    ca_addr_t prop;
-   if (!dev || on == dev->listening_default)
+   OSStatus status;
+   if (on == *listening)
       return;
    ca_prop_resolve();
-   prop.mSelector = kAudioHardwarePropertyDefaultOutputDevice;
+   prop.mSelector = selector;
    prop.mScope    = CA_SCOPE_GLOBAL;
    prop.mElement  = CA_ELEMENT_MAIN;
-
    if (ca_prop.obj_addlis && ca_prop.obj_remlis)
-   {
-      if (on)
-         ca_prop.obj_addlis(CA_SYSTEM_OBJECT, &prop,
-               coreaudio_output_default_listener, dev);
-      else
-         ca_prop.obj_remlis(CA_SYSTEM_OBJECT, &prop,
-               coreaudio_output_default_listener, dev);
-   }
-   else if (on)
-   {
-      if (!ca_prop.hw_addlis)
-         return;
-      ca_prop.hw_addlis(prop.mSelector,
-            coreaudio_output_default_listener_old, dev);
-   }
+      status = on ? ca_prop.obj_addlis(CA_SYSTEM_OBJECT, &prop, listener, data)
+                  : ca_prop.obj_remlis(CA_SYSTEM_OBJECT, &prop, listener, data);
+   else if (ca_prop.hw_addlis && ca_prop.hw_remlis)
+      status = on ? ca_prop.hw_addlis(selector, legacy_listener, data)
+                  : ca_prop.hw_remlis(selector, legacy_listener);
    else
-   {
-      if (!ca_prop.hw_remlis)
-         return;
-      ca_prop.hw_remlis(prop.mSelector,
+      return;
+   if (status == noErr)
+      *listening = on;
+}
+
+static void coreaudio_listen_default_output(coreaudio_t *dev, bool on)
+{
+   if (dev)
+      coreaudio_set_default_listener(kAudioHardwarePropertyDefaultOutputDevice, on,
+            &dev->listening_default, coreaudio_output_default_listener,
             coreaudio_output_default_listener_old, dev);
-   }
-   dev->listening_default = on;
 }
 #endif /* !TARGET_OS_IPHONE */
 
@@ -2051,6 +2046,7 @@ typedef struct coreaudio_mic
 #if !TARGET_OS_IPHONE
    AudioDeviceID device;
    bool follow_default;
+   bool listening_default;
    retro_atomic_int_t device_changed;
 #endif
 } coreaudio_mic_t;
@@ -2285,32 +2281,9 @@ static OSStatus coreaudio_mic_default_listener_old(UInt32 selector, void *data)
 
 static void coreaudio_mic_listen_default(coreaudio_mic_t *mic, bool on)
 {
-   ca_addr_t prop;
-   ca_prop_resolve();
-   prop.mSelector = kAudioHardwarePropertyDefaultInputDevice;
-   prop.mScope    = CA_SCOPE_GLOBAL;
-   prop.mElement  = CA_ELEMENT_MAIN;
-
-   if (ca_prop.obj_addlis && ca_prop.obj_remlis)
-   {
-      if (on)
-         ca_prop.obj_addlis(CA_SYSTEM_OBJECT, &prop,
-               coreaudio_mic_default_listener, mic);
-      else
-         ca_prop.obj_remlis(CA_SYSTEM_OBJECT, &prop,
-               coreaudio_mic_default_listener, mic);
-      return;
-   }
-
-   if (on)
-   {
-      if (ca_prop.hw_addlis)
-         ca_prop.hw_addlis(prop.mSelector,
-               coreaudio_mic_default_listener_old, mic);
-   }
-   else if (ca_prop.hw_remlis)
-      ca_prop.hw_remlis(prop.mSelector,
-            coreaudio_mic_default_listener_old, mic);
+   coreaudio_set_default_listener(kAudioHardwarePropertyDefaultInputDevice, on,
+         &mic->listening_default, coreaudio_mic_default_listener,
+         coreaudio_mic_default_listener_old, mic);
 }
 
 /* Move a mic that follows the default onto the new default, keeping
