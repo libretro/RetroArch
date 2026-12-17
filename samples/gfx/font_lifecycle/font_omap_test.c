@@ -35,6 +35,40 @@ static unsigned page_ink(const uint32_t *px)
    return n;
 }
 
+static void check_blit(unsigned bpp)
+{
+   omapfb_data_t data = {0};
+   omapfb_state_t state = {0};
+   omapfb_page_t page = {0};
+   uint8_t dst[6 * 5 * 4];
+   uint8_t *src = malloc(7 * bpp);
+   unsigned x, y;
+   CHECK(src != NULL, "allocate cropped input");
+   if (!src)
+      return;
+   memset(src, 0x37, 7 * bpp);
+   memset(src + 3 * bpp, 0xff, bpp);
+   memset(dst, 0xcc, sizeof(dst));
+   page.buf = dst;
+   state.si.xres = 6;
+   state.si.yres = 5;
+   data.current_state = &state;
+   data.cur_page = &page;
+   data.bpp = bpp;
+   data.fb_framesize = 6 * 5 * bpp;
+   omapfb_blit_frame(&data, src, 3, 2, 4 * bpp);
+   for (y = 0; y < 5; y++)
+      for (x = 0; x < 6 * bpp; x++)
+         CHECK(dst[y * 6 * bpp + x] == (y < 2 && x < 3 * bpp ? 0x37 : 0),
+               "cropped rows on a larger page");
+   state.si.xres = 3;
+   state.si.yres = 2;
+   data.fb_framesize = 6 * bpp;
+   omapfb_blit_frame(&data, src, 3, 2, 3 * bpp);
+   CHECK(!memcmp(dst, src, 6 * bpp), "tightly packed frame");
+   free(src);
+}
+
 int main(void)
 {
    static const char *dejavu =
@@ -46,10 +80,12 @@ int main(void)
    uint32_t *px;
    FILE *f;
 
+   check_blit(2);
+   check_blit(4);
    if (!(f = fopen(dejavu, "rb")))
    {
       printf("  skip: no %s on this runner\n", dejavu);
-      return 0;
+      return fails != 0;
    }
    fclose(f);
    read_real_files = 1;

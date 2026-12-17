@@ -772,14 +772,35 @@ static void omapfb_blend_glyph_argb8888(omapfb_data_t *pdata,
 }
 
 static void omapfb_blit_frame(omapfb_data_t *pdata, const void *src,
-      unsigned height, unsigned src_pitch)
+      unsigned width, unsigned height, unsigned src_pitch)
 {
    unsigned i;
-   void          *dst = pdata->cur_page->buf;
-   unsigned dst_pitch = pdata->current_state->si.xres * pdata->bpp;
+   uint8_t *dst = (uint8_t*)pdata->cur_page->buf;
+   unsigned page_width = pdata->current_state->si.xres;
+   unsigned page_height = pdata->current_state->si.yres;
+   unsigned dst_pitch = page_width * pdata->bpp;
+   unsigned row_bytes = (width < page_width ? width : page_width) * pdata->bpp;
 
+   if (!dst_pitch)
+      return;
+   if ((uint64_t)page_height * dst_pitch > pdata->fb_framesize)
+      page_height = pdata->fb_framesize / dst_pitch;
+   if (height > page_height)
+      height = page_height;
+   if (row_bytes > src_pitch)
+      row_bytes = src_pitch;
+   if (height == page_height && row_bytes == dst_pitch && src_pitch == dst_pitch)
+   {
+      memcpy(dst, src, (size_t)height * dst_pitch);
+      return;
+   }
+   /* Very small frames keep the previous display mode. Clear the
+    * uncovered part of the page and read only this frame's pixels. */
+   if (height < page_height || row_bytes < dst_pitch)
+      memset(dst, 0, (size_t)page_height * dst_pitch);
    for (i = 0; i < height; i++)
-      memcpy(dst + dst_pitch * i, src + src_pitch * i, dst_pitch);
+      memcpy(dst + (size_t)dst_pitch * i,
+            (const uint8_t*)src + (size_t)src_pitch * i, row_bytes);
 }
 
 typedef struct omap_video
@@ -1177,14 +1198,14 @@ static bool omap_frame(void *data, const void *frame,
    if (views)
       omap_views_draw(vid, frame, pitch, video_info, views_scale);
    else
-      omapfb_blit_frame(vid->omap, frame, VIDEO_SCALE_H(vid->dims), pitch);
+      omapfb_blit_frame(vid->omap, frame, width, height, pitch);
 
 #ifdef HAVE_MENU
    menu_driver_frame(menu_is_alive, video_info);
 
    if (vid->menu.active)
       omapfb_blit_frame(vid->omap, vid->menu.frame,
-            vid->menu.scaler.out_height,
+            vid->menu.scaler.out_width, vid->menu.scaler.out_height,
             vid->menu.scaler.out_stride);
 #endif
 
@@ -1349,6 +1370,7 @@ video_driver_t video_omap = {
    NULL, /* shader_load_begin */
    NULL, /* shader_load_step */
 #ifdef HAVE_GFX_WIDGETS
-   NULL  /* gfx_widgets_enabled */
+   NULL, /* gfx_widgets_enabled */
 #endif
+   .unpadded_tail_alignment = 4
 };
