@@ -38,6 +38,11 @@
 #endif
 
 #include <libretro.h>
+#include <formats/rpdf.h>
+#include <compat/posix_string.h>
+
+static rpdf_t *document;
+static unsigned document_page;
 
 #ifdef RARCH_INTERNAL
 #include "internal_cores.h"
@@ -69,10 +74,10 @@ static bool      slideshow_enable;
 static struct string_list *image_file_list;
 
 #ifdef STB_IMAGE_IMPLEMENTATION
-static const char* IMAGE_CORE_PREFIX(valid_extensions) = "jpg|jpeg|png|bmp|psd|tga|gif|hdr|pic|ppm|pgm";
+static const char* IMAGE_CORE_PREFIX(valid_extensions) = "pdf|jpg|jpeg|png|bmp|psd|tga|gif|hdr|pic|ppm|pgm";
 #else
 
-static const char image_formats[] =
+static const char image_formats[] = "|pdf"
 
 #ifdef HAVE_RJPEG
 "|jpg|jpeg"
@@ -154,6 +159,13 @@ void IMAGE_CORE_PREFIX(retro_init)(void)
 
 static void imageviewer_free_image(void)
 {
+   if (document)
+   {
+      rpdf_close(document);
+      document = NULL;
+      free(image_buffer);
+      image_buffer = NULL;
+   }
 #ifdef STB_IMAGE_IMPLEMENTATION
    if (image_buffer)
       free(image_buffer);
@@ -615,7 +627,7 @@ bool IMAGE_CORE_PREFIX(retro_load_game)(const struct retro_game_info *info)
 
    path_basedir(dir);
 
-   image_file_list = dir_list_new(dir, IMAGE_CORE_PREFIX(valid_extensions),
+   image_file_list = dir_list_new(dir, IMAGE_CORE_PREFIX(valid_extensions) + 4,
          false,true,false,false);
    dir_list_sort(image_file_list, false);
    free(dir);
@@ -634,7 +646,19 @@ bool IMAGE_CORE_PREFIX(retro_load_game)(const struct retro_game_info *info)
             &can_dupe))
       can_dupe = false;
 
-   if (!imageviewer_load(info->path, 0))
+   if (strcasecmp(path_get_extension(info->path), "pdf") == 0)
+   {
+      document = rpdf_open(info->path);
+      document_page = 0;
+      if (!document || !(image_buffer = rpdf_render(document, 0, &image_width, &image_height)))
+      {
+         rpdf_close(document);
+         document = NULL;
+         goto error;
+      }
+      process_new_image = true;
+   }
+   else if (!imageviewer_load(info->path, 0))
       goto error;
 
    return true;
@@ -696,6 +720,27 @@ void IMAGE_CORE_PREFIX(retro_run)(void)
 
    input     = realinput & ~previnput;
    previnput = realinput;
+
+   if (document)
+   {
+      unsigned page = document_page;
+      if ((input & (1<<RETRO_DEVICE_ID_JOYPAD_LEFT)) && page)
+         page--;
+      else if ((input & (1<<RETRO_DEVICE_ID_JOYPAD_RIGHT)) && page+1 < rpdf_pages(document))
+         page++;
+      if (page != document_page)
+      {
+         uint32_t *pixels = rpdf_render(document,page,&image_width,&image_height);
+         if (pixels)
+         {
+            free(image_buffer);
+            image_buffer = pixels;
+            document_page = page;
+            process_new_image = true;
+         }
+      }
+      goto display;
+   }
 
    if (input & (1<<RETRO_DEVICE_ID_JOYPAD_UP))
    {
@@ -781,6 +826,7 @@ void IMAGE_CORE_PREFIX(retro_run)(void)
    }
 #endif
 
+display:
    if (process_new_image)
    {
       /* RGBA > XRGB8888 */
@@ -790,7 +836,7 @@ void IMAGE_CORE_PREFIX(retro_run)(void)
       int x, y;
       uint32_t *buf = &image_buffer[0];
 
-      for (y = 0; y < image_height; y++)
+      for (y = 0; !document && y < image_height; y++)
       {
          for (x = 0; x < image_width; x++, buf++)
          {

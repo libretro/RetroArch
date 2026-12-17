@@ -9,6 +9,10 @@ endif
 
 SOURCES := \
 	image_core.c \
+	../../libretro-common/formats/pdf/rpdf.c \
+	../../libretro-common/encodings/encoding_deflate.c \
+	../../libretro-common/encodings/encoding_crc32.c \
+	../../libretro-common/features/features_cpu.c \
 	../../libretro-common/compat/compat_strcasestr.c \
 	../../libretro-common/compat/compat_strl.c \
 	../../libretro-common/compat/fopen_utf8.c \

@@ -581,6 +581,7 @@ VIDEO IMAGE
 #endif
 
 #ifdef HAVE_IMAGEVIEWER
+#include "../libretro-common/formats/pdf/rpdf.c"
 #include "../cores/libretro-imageviewer/image_core.c"
 #endif
 

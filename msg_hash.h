@@ -229,6 +229,7 @@ enum msg_file_type
    FILE_TYPE_MUSIC_OTHER,
 
    FILE_TYPE_JPEG,
+   FILE_TYPE_PDF,
    FILE_TYPE_PNG,
    FILE_TYPE_TGA,
    FILE_TYPE_BMP,

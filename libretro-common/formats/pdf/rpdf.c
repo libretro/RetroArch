@@ -1,0 +1,296 @@
+/* Classic single-section PDF reader for uncompressed vector pages. */
+#include <formats/rpdf.h>
+#include <encodings/deflate.h>
+#include "rpdf_font.h"
+#include <streams/file_stream.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+
+#define PDF_OBJECTS 65536
+struct rpdf
+{
+   char *data;
+   size_t size;
+   unsigned *offset, *page;
+   unsigned objects, pages;
+};
+
+static const char *rpdf_space(const char *s)
+{
+   while (isspace((unsigned char)*s)) s++;
+   return s;
+}
+
+static int rpdf_number(const char **cursor, unsigned *out)
+{
+   const char *s = rpdf_space(*cursor);
+   unsigned n = 0;
+   if (!isdigit((unsigned char)*s)) return 0;
+   do {
+      if (n > 100000000) return 0;
+      n = n * 10 + (*s++ - '0');
+   } while (isdigit((unsigned char)*s));
+   *out = n;
+   *cursor = s;
+   return 1;
+}
+
+static int rpdf_reference(const char **s, unsigned *id)
+{
+   unsigned generation;
+   if (!rpdf_number(s,id) || !rpdf_number(s,&generation) || generation) return 0;
+   *s = rpdf_space(*s);
+   if (**s != 'R') return 0;
+   ++*s;
+   return 1;
+}
+
+static const char *rpdf_object(const rpdf_t *p, unsigned id)
+{
+   unsigned n, gen;
+   const char *s;
+   if (!id || id >= p->objects || !p->offset[id]) return NULL;
+   s = p->data + p->offset[id];
+   if (!rpdf_number(&s,&n) || n != id || !rpdf_number(&s,&gen) || gen) return NULL;
+   s = rpdf_space(s);
+   return strncmp(s,"obj",3) ? NULL : rpdf_space(s+3);
+}
+
+static const char *rpdf_field(const char *s, const char *key)
+{
+   const char *end, *hit;
+   if (!s || !(end = strstr(s,">>"))) return NULL;
+   hit = strstr(s,key);
+   return hit && hit < end ? rpdf_space(hit+strlen(key)) : NULL;
+}
+
+static int rpdf_walk(rpdf_t *p, unsigned id, unsigned depth, unsigned char *seen)
+{
+   const char *obj = rpdf_object(p,id), *kids;
+   if (!obj || depth > 64 || seen[id]) return 0;
+   seen[id] = 1;
+   kids = rpdf_field(obj,"/Kids");
+   if (!kids)
+   {
+      if (!rpdf_field(obj,"/Contents")) return 0;
+      p->page[p->pages++] = id;
+      return 1;
+   }
+   if (*kids++ != '[') return 0;
+   while (*(kids = rpdf_space(kids)) != ']')
+   {
+      unsigned child;
+      if (!rpdf_reference(&kids,&child) || !rpdf_walk(p,child,depth+1,seen)) return 0;
+   }
+   return 1;
+}
+
+void rpdf_close(rpdf_t *p)
+{
+   if (!p) return;
+   free(p->data);
+   free(p->page);
+   free(p->offset);
+   free(p);
+}
+
+rpdf_t *rpdf_open(const char *path)
+{
+   rpdf_t *p = (rpdf_t*)calloc(1,sizeof(*p));
+   RFILE *f = filestream_open(path,RETRO_VFS_FILE_ACCESS_READ,0);
+   int64_t size = f ? filestream_get_size(f) : 0;
+   const char *s;
+   unsigned i, offset, first, root;
+   unsigned char *seen = NULL;
+   if (!p || size < 20 || size > 32*1024*1024) goto fail;
+   p->size = (size_t)size;
+   p->data = (char*)calloc(p->size+1,1);
+   if (!p->data || filestream_read(f,p->data,size) != size ||
+       memcmp(p->data,"%PDF-",5)) goto fail;
+
+   s = p->data+p->size-9;
+   while (s > p->data && strncmp(s,"startxref",9)) s--;
+   s += 9;
+   if (!rpdf_number(&s,&offset) || offset >= p->size) goto fail;
+   s = p->data+offset;
+   if (strncmp(s,"xref",4)) goto fail;
+   s += 4;
+   if (!rpdf_number(&s,&first) || first || !rpdf_number(&s,&p->objects) ||
+       !p->objects || p->objects > PDF_OBJECTS) goto fail;
+   p->offset = (unsigned*)calloc(p->objects,sizeof(unsigned));
+   p->page = (unsigned*)calloc(p->objects,sizeof(unsigned));
+   seen = (unsigned char*)calloc(p->objects,1);
+   if (!p->offset || !p->page || !seen) goto fail;
+   for (i=0;i<p->objects;i++)
+   {
+      unsigned gen;
+      if (!rpdf_number(&s,&offset) || !rpdf_number(&s,&gen)) goto fail;
+      s = rpdf_space(s);
+      if (*s == 'n' && !gen && offset < p->size) p->offset[i] = offset;
+      else if (*s != 'f') goto fail;
+      s++;
+   }
+   if (strncmp(rpdf_space(s),"trailer",7) || strstr(s,"/Encrypt") ||
+       !(s = strstr(s,"/Root"))) goto fail;
+   s += 5;
+   if (!rpdf_reference(&s,&root) || !(s = rpdf_field(rpdf_object(p,root),"/Pages")) ||
+       !rpdf_reference(&s,&root) || !rpdf_walk(p,root,0,seen) || !p->pages) goto fail;
+   free(seen);
+   filestream_close(f);
+   return p;
+fail:
+   free(seen);
+   if (f) filestream_close(f);
+   rpdf_close(p);
+   return NULL;
+}
+
+unsigned rpdf_pages(const rpdf_t *p)
+{
+   return p->pages;
+}
+
+/* Integer, origin-aligned media boxes and filled rectangles. */
+uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
+{
+   const char *obj, *s, *end;
+   unsigned id,x,y,w,h,length;
+   uint32_t *pixels, color = 0;
+   double args[6];
+   unsigned n = 0;
+   char *decoded = NULL;
+   int text_x=0, text_y=0, font_size=12;
+   int in_text=0;
+   int left=0,right=0,bottom=0,top=0;
+   if (page >= p->pages) return NULL;
+   obj = rpdf_object(p,p->page[page]);
+   s = rpdf_field(obj,"/MediaBox");
+   if (!s || *s++ != '[' || !rpdf_number(&s,&x) || x || !rpdf_number(&s,&y) || y ||
+       !rpdf_number(&s,&w) || !rpdf_number(&s,&h) || !w || !h || w>4096 || h>4096 ||
+       *rpdf_space(s) != ']') return NULL;
+   s = rpdf_field(obj,"/Contents");
+   if (!s || !rpdf_reference(&s,&id)) return NULL;
+   obj = rpdf_object(p,id);
+   s = rpdf_field(obj,"/Length");
+   if (!s || !rpdf_number(&s,&length) ||
+       !(s = strstr(obj,"stream"))) return NULL;
+   s += 6;
+   if (*s == '\r') s++;
+   if (*s++ != '\n' || length > (size_t)(p->data+p->size-s)) return NULL;
+   end = s+length;
+   if (strncmp(rpdf_space(end),"endstream",9)) return NULL;
+   pixels = (uint32_t*)malloc(w*h*sizeof(*pixels));
+   if (!pixels) return NULL;
+   if (rpdf_field(obj,"/Filter"))
+   {
+      size_t wrote = 0;
+      int status;
+      void *stream;
+      if (strncmp(rpdf_field(obj,"/Filter"),"/FlateDecode",12)) goto fail;
+      decoded = (char*)malloc(4*1024*1024+1);
+      if (!decoded || !(stream = rinflate_new(15))) goto fail;
+      rinflate_set_in(stream,(const uint8_t*)s,length);
+      rinflate_set_out(stream,(uint8_t*)decoded,4*1024*1024);
+      status = rinflate_process(stream,NULL,&wrote);
+      rinflate_free(stream);
+      if (status != RDEFLATE_PROCESS_END) goto fail;
+      decoded[wrote]=0;
+      s=decoded;
+      end=s+wrote;
+   }
+   memset(pixels,255,w*h*sizeof(*pixels));
+   while ((s=rpdf_space(s)) < end)
+   {
+      const char *token = s;
+      if (*s == '(' && in_text)
+      {
+         int pen=text_x;
+         s++;
+         while (s < end && *s != ')')
+         {
+            unsigned ch=(unsigned char)*s++;
+            int dx,dy;
+            if (ch=='\\' && s<end) ch=(unsigned char)*s++;
+            if (ch<32 || ch>126 || ch=='(') goto fail;
+            if (pen < (int)w && pen+font_size>=0 && text_y+font_size>=0 && text_y-font_size<(int)h)
+            for (dy=0;dy<font_size;dy++)
+               for (dx=0;dx<(font_size+1)/2;dx++)
+               {
+                  int bit=(dy*10/font_size)*5+(dx*10/font_size);
+                  int px=pen+dx, py=(int)h-text_y-font_size*8/10+dy;
+                  if (px>=0 && px<(int)w && py>=0 && py<(int)h &&
+                      (rpdf_font[ch-32][bit/8] & (1u<<(bit%8))))
+                     pixels[py*w+px]=color;
+               }
+            if (pen < (int)w) pen+=(font_size*6+5)/10;
+         }
+         if (s==end) goto fail;
+         s=rpdf_space(s+1);
+         if (end-s<2 || memcmp(s,"Tj",2)) goto fail;
+         s+=2;
+         text_x=pen;
+         continue;
+      }
+      while (s<end && !isspace((unsigned char)*s)) s++;
+      if (s-token==2 && !memcmp(token,"BT",2) && !n)
+      {
+         in_text=1;
+         text_x=text_y=0;
+      }
+      else if (s-token==2 && !memcmp(token,"ET",2) && !n) in_text=0;
+      else if (in_text && *token=='/' && !n) continue;
+      else if (in_text && s-token==2 && !memcmp(token,"Tf",2) && n==1 &&
+               args[0]>=1 && args[0]<=128) font_size=(int)args[0];
+      else if (in_text && s-token==2 && !memcmp(token,"Td",2) && n==2)
+      {
+         if (abs(text_x)>100000 || abs(text_y)>100000) goto fail;
+         text_x+=(int)args[0];
+         text_y+=(int)args[1];
+      }
+      else if (s-token==2 && !memcmp(token,"Tm",2) && n==6 &&
+               args[0]==1 && args[1]==0 && args[2]==0 && args[3]==1)
+      {
+         text_x=(int)args[4];
+         text_y=(int)args[5];
+      }
+      else if (s-token==1 && *token=='g' && n==1 && args[0]>=0 && args[0]<=1)
+         color=(unsigned)(args[0]*255)*0x010101u;
+      else if (s-token == 2 && !memcmp(token,"rg",2) && n==3)
+      {
+         if (args[0]<0 || args[0]>1 || args[1]<0 || args[1]>1 || args[2]<0 || args[2]>1) goto fail;
+         color = ((unsigned)(args[0]*255)<<16) | ((unsigned)(args[1]*255)<<8) | (unsigned)(args[2]*255);
+      }
+      else if (s-token == 2 && !memcmp(token,"re",2) && n==4)
+      {
+         left=(int)args[0]; bottom=(int)args[1];
+         right=(int)(args[0]+args[2]); top=(int)(args[1]+args[3]);
+      }
+      else if (s-token == 1 && *token=='f' && !n)
+      {
+         int row,col;
+         for (row=bottom<0?0:bottom;row<top && row<(int)h;row++)
+            for (col=left<0?0:left;col<right && col<(int)w;col++)
+               pixels[(h-1-row)*w+col]=color;
+         left=right=0;
+      }
+      else
+      {
+         char *after;
+         double value=strtod(token,&after);
+         if (after!=s || !(value>=-100000 && value<=100000) || n==6) goto fail;
+         args[n++]=value;
+         continue;
+      }
+      n=0;
+   }
+   if (n) goto fail;
+   *width=(int)w;
+   *height=(int)h;
+   free(decoded);
+   return pixels;
+fail:
+   free(decoded);
+   free(pixels);
+   return NULL;
+}

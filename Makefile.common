@@ -580,7 +580,7 @@ OBJ += $(LIBRETRO_COMM_DIR)/formats/image_texture.o $(LIBRETRO_COMM_DIR)/streams
        $(LIBRETRO_COMM_DIR)/formats/image/image_yuv_blit.o
 
 ifeq ($(HAVE_IMAGEVIEWER), 1)
-   OBJ += cores/libretro-imageviewer/image_core.o
+   OBJ += cores/libretro-imageviewer/image_core.o $(LIBRETRO_COMM_DIR)/formats/pdf/rpdf.o
 endif
 
 ifeq ($(HAVE_D3D9), 1)
