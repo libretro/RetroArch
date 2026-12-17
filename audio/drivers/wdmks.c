@@ -2547,10 +2547,11 @@ static ssize_t wdmks_rt_write(wdmks_t *w, const unsigned char *src,
             continue;
          }
          if (take > room)
-            take = room;
-         take -= take % w->frame_bytes;
-         if (!take)
-            break;
+         {
+            take = room - room % w->frame_bytes;
+            if (!take)
+               break;
+         }
          if (w->convert_to_s32)
          {
             /* Room for the whole frame-aligned take is available. A
@@ -2611,12 +2612,8 @@ static ssize_t wdmks_rt_write(wdmks_t *w, const unsigned char *src,
       }
 
       chunk = size - done;
-      if (chunk >= room)
+      if (chunk > room)
          chunk = room;
-      else
-         chunk -= chunk % w->frame_bytes;
-      if (!chunk)
-         break;
 
       first = w->rt_size - w->rt_write;
       if (first > chunk)
