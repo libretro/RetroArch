@@ -310,6 +310,44 @@ static void check_tile_layout(void)
 }
 #endif
 
+static void check_sao_scale_depth(void)
+{
+   static rh265_slice_decode_t decoded;
+   rh265_video *v = make_decoder(false);
+   make_slice(2, false, false, false);
+   v->pps[0].sao_offset_scale[0] = 2;
+   assert(rh265_video_get_slice_decode(v, nal, nal_size, &decoded, NULL, 0) == -1);
+   v->sps[0].bit_depth_luma = v->sps[0].bit_depth_chroma = 12;
+   assert(!rh265_video_get_slice_decode(v, nal, nal_size, &decoded, NULL, 0));
+   v->pps[0].sao_offset_scale[1] = 3;
+   assert(rh265_video_get_slice_decode(v, nal, nal_size, &decoded, NULL, 0) == -1);
+   rh265_video_close(v);
+}
+
+static void check_crop_units(void)
+{
+   static const int horizontal[4] = {1, 2, 2, 1};
+   static const int vertical[4] = {1, 2, 1, 1};
+   static rh265_video_params_t params;
+   rh265_video *v = make_decoder(false);
+   rh265_sps *s = &v->sps[0];
+   int format;
+   s->crop_left = 1;
+   s->crop_right = 2;
+   s->crop_top = 3;
+   s->crop_bottom = 4;
+   for (format = 0; format <= 3; format++)
+   {
+      s->chroma_format_idc = format;
+      assert(!rh265_video_get_params(v, 0, &params));
+      assert(params.crop_left == horizontal[format]);
+      assert(params.crop_right == 2 * horizontal[format]);
+      assert(params.crop_top == 3 * vertical[format]);
+      assert(params.crop_bottom == 4 * vertical[format]);
+   }
+   rh265_video_close(v);
+}
+
 int main(int argc, char **argv)
 {
    rh265_video *v;
@@ -439,6 +477,8 @@ int main(int argc, char **argv)
    assert(!memcmp(&decoded, &empty, sizeof(decoded)));
    rh265_video_close(v);
 #endif
+   check_crop_units();
+   check_sao_scale_depth();
    check_dependent();
    puts("PASS: HEVC weighted lists, clipped chroma offsets and borrowed "
         "long-slice metadata without pixels or DPB advancement");

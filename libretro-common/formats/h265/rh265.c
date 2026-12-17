@@ -341,7 +341,7 @@ typedef struct
    int valid;
    int chroma_format_idc;               /* 0 = monochrome, 1 = 4:2:0, 2 = 4:2:2, 3 = 4:4:4 */
    int width, height;                   /* pic_{width,height}_in_luma_samples */
-   int crop_left, crop_right, crop_top, crop_bottom;  /* conformance window, luma */
+   int crop_left, crop_right, crop_top, crop_bottom;  /* conformance window, coded units */
    int bit_depth_luma, bit_depth_chroma;
    int extended_precision;
    int log2_max_poc_lsb;
@@ -759,6 +759,18 @@ static int rh265_parse_st_rps(rh265_bits *b, const rh265_sps *s, int idx,
    return 0;
 }
 
+/* Conformance window offsets count chroma samples, or individual
+ * luma samples for a monochrome sequence. */
+static int rh265_crop_unit_x(const rh265_sps *s)
+{
+   return s->chroma_format_idc == 1 || s->chroma_format_idc == 2 ? 2 : 1;
+}
+
+static int rh265_crop_unit_y(const rh265_sps *s)
+{
+   return s->chroma_format_idc == 1 ? 2 : 1;
+}
+
 /* Walk VUI timing and HRD to reach the reconstruction extensions. */
 static int rh265_skip_hrd(rh265_bits *b, int max_sub_layer)
 {
@@ -824,9 +836,8 @@ static int rh265_parse_sps(const uint8_t *rbsp, size_t size, int escaped, rh265_
    conformance_window = (int)rh265_u1(&b);
    if (conformance_window)
    {
-      int sub_width_c  = (s->chroma_format_idc == 1 ||
-            s->chroma_format_idc == 2) ? 2 : 1;
-      int sub_height_c = s->chroma_format_idc == 1 ? 2 : 1;
+      int sub_width_c = rh265_crop_unit_x(s);
+      int sub_height_c = rh265_crop_unit_y(s);
       s->crop_left   = (int)rh265_ue(&b);
       s->crop_right  = (int)rh265_ue(&b);
       s->crop_top    = (int)rh265_ue(&b);
@@ -1250,6 +1261,9 @@ static int rh265_parse_slice_header(rh265_bits *b, int nal_type,
    p = &pps_tab[sh->pps_id];
    s = &sps_tab[p->sps_id];
    if (!s->valid) return -1;
+   if (p->sao_offset_scale[0] > (unsigned)(s->bit_depth_luma > 10 ? s->bit_depth_luma - 10 : 0) ||
+       p->sao_offset_scale[1] > (unsigned)(s->bit_depth_chroma > 10 ? s->bit_depth_chroma - 10 : 0))
+      return -1;
    if (rh265_tile_layout(p, s, NULL, NULL) < 0) return -1;
    if (!sh->first_slice_in_pic)
    {
@@ -4726,8 +4740,8 @@ static int rh265_pic_alloc(rh265_video *v, int slot)
    uint8_t *block;
    int i;
    const rh265_sps *s = d->sps;
-   int crop_x = s->chroma_format_idc == 1 || s->chroma_format_idc == 2 ? 2 : 1;
-   int crop_y = s->chroma_format_idc == 1 ? 2 : 1;
+   int crop_x = rh265_crop_unit_x(s);
+   int crop_y = rh265_crop_unit_y(s);
    /* The active context may start a new SPS while this picture is still
     * queued for display. Keep the borrowed view with the picture. */
    p->bit_depth = d->bd;
@@ -6608,10 +6622,10 @@ int rh265_video_get_params(const rh265_video *v, unsigned pps_id,
    out->bit_depth = s->bit_depth_luma;
    out->width = s->width;
    out->height = s->height;
-   out->crop_left = 2 * s->crop_left;
-   out->crop_right = 2 * s->crop_right;
-   out->crop_top = 2 * s->crop_top;
-   out->crop_bottom = 2 * s->crop_bottom;
+   out->crop_left = rh265_crop_unit_x(s) * s->crop_left;
+   out->crop_right = rh265_crop_unit_x(s) * s->crop_right;
+   out->crop_top = rh265_crop_unit_y(s) * s->crop_top;
+   out->crop_bottom = rh265_crop_unit_y(s) * s->crop_bottom;
    out->log2_min_cb = s->log2_min_cb;
    out->log2_ctb = s->log2_ctb;
    out->log2_min_tb = s->log2_min_tb;
