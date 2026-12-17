@@ -13373,6 +13373,7 @@ static void pix16_scroll_drag_to(pix16_t *pix, int y)
       menu_st->input_state.ptr = (unsigned)menu_st->selection_ptr;
       pix->opt_back = false;
    }
+   pix->hit_count = 0;
    pix->flags |= PIX16_FLAG_FORCE_REDRAW;
 }
 
@@ -13508,6 +13509,19 @@ static int pix16_pointer_up(void *data, unsigned x, unsigned y, unsigned ptr,
    const pix16_hit_t *hit;
    bool pressed = pix && pix->press_active;
 
+   /* The shared driver supplies the last held position for drags, even
+    * when the final movement never reached pix16_pointer_update. */
+   if (pressed && !pix->media_active && (pix->scroll_drag || pix->scroll_pan))
+   {
+      const menu_input_pointer_t *pointer = &menu_state_get_ptr()->input_state.pointer;
+      if ((pointer->flags & MENU_INP_PTR_FLG_DRAGGED)
+            && !(pointer->flags & MENU_INP_PTR_FLG_RESET)
+            && pointer->type != MENU_POINTER_DISABLED)
+      {
+         pix16_scroll_drag_to(pix, (int)y + pix->view_y);
+         pix->scroll_swallow = true;
+      }
+   }
    if (pix)
       pix->press_active = pix->scroll_pan = false;
    (void)ptr;

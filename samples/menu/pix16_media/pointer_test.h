@@ -335,6 +335,14 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
                   MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
             CHECK("cancelled drag release is swallowed", pix16_stack_depth() == depth);
             pointer->flags = 0;
+            /* No render between capture and the last sampled position. */
+            pix16_pointer_down(pix, x - pix->view_x, y - pix->view_y, 0, NULL, NULL, 0);
+            pointer->flags = MENU_INP_PTR_FLG_DRAGGED;
+            pix16_pointer_up(pix, x - pix->view_x, pix->scroll_top - pix->view_y, 0,
+                  MENU_INPUT_GESTURE_NONE, NULL, NULL, 0);
+            CHECK("fast thumb release reaches the first row", !menu_st->entries.begin
+                  && !pix->scroll_drag && pix16_stack_depth() == depth);
+            pointer->flags = 0;
 
             pix->hit_count = 0;
             pix16_draw_list(pix, 20, 20, 240, 160, 0, 0);
@@ -394,6 +402,15 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
                      MENU_INPUT_GESTURE_SWIPE_UP, NULL, NULL, 0);
                CHECK("row drag release leaves the grid alone", pix->order_open
                      && !pix->scroll_drag && menu_st->selection_ptr == selected);
+               pix16_draw_order(pix, kind == 0);
+               pix16_pointer_down(pix, left - pix->view_x, y - pix->view_y, 0, NULL, NULL, 0);
+               pointer->flags = MENU_INP_PTR_FLG_DRAGGED;
+               pix16_pointer_up(pix, left - pix->view_x, y - 2 * PIX16_ORDER_ROW_H - pix->view_y,
+                     0, MENU_INPUT_GESTURE_SWIPE_UP, NULL, NULL, 0);
+               CHECK("fast row release pans only on touch", pix->order_begin == (kind ? 2 : 0)
+                     && !pix->scroll_drag && !pix->scroll_pan);
+               pointer->flags = 0;
+               pix16_draw_order(pix, kind == 0);
                pix16_pointer_down(pix, left - pix->view_x, y - pix->view_y, 0, NULL, NULL, 0);
                pix16_populate_entries(pix, NULL, NULL, 0);
                CHECK("repopulating discards old wheel and tap targets",
