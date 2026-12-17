@@ -72,6 +72,7 @@
 typedef struct
 {
    void    *data;       /* s16 or f32 samples, by elem                  */
+   size_t   prefix;     /* WAVE header space, zero for plain PCM */
    size_t   frames;     /* per-channel                                  */
    size_t   cap_frames; /* allocation size                              */
    size_t   max_frames; /* hard cap from max_ms (0 = none)              */
@@ -82,26 +83,36 @@ typedef struct
 
 static int rmp4_pcm_reserve(rmp4_pcm_acc *a, size_t add_frames)
 {
-   size_t need = a->frames + add_frames;
-   if (need <= a->cap_frames)
-      return 1;
+   size_t need, limit, stride;
+   if (!a->channels || !a->elem || a->frames > (size_t)-1 - add_frames)
+      return 0;
+   stride = a->channels * a->elem;
+   limit = ((size_t)-1 - a->prefix) / stride;
+   need = a->frames + add_frames;
+   if (need > limit) return 0;
+   if (need <= a->cap_frames) return 1;
    {
       size_t ncap = a->cap_frames ? a->cap_frames : 48000;
       void *nd;
+      if (!a->cap_frames && a->max_frames && ncap > a->max_frames) ncap = a->max_frames;
+      if (ncap > limit) ncap = need;
       while (ncap < need)
-         ncap += ncap / 2;
-      nd = realloc(a->data, ncap * a->channels * a->elem);
-      if (!nd)
-         return 0;
-      a->data       = nd;
-      a->cap_frames = ncap;
+      {
+         size_t grow = ncap / 2;
+         if (!grow) grow = 1;
+         if (grow > limit - ncap) { ncap = need; break; }
+         ncap += grow;
+      }
+      nd = realloc(a->data, a->prefix + ncap * stride);
+      if (!nd) return 0;
+      a->data = nd; a->cap_frames = ncap;
    }
    return 1;
 }
 
 /* byte offset of a frame position in the accumulator */
 #define RMP4_ACC_AT(a, fr) \
-   ((uint8_t*)(a)->data + (fr) * (a)->channels * (a)->elem)
+   ((uint8_t*)(a)->data + (a)->prefix + (fr) * (a)->channels * (a)->elem)
 
 /* ==================================================================== */
 /* Opus                                                                 */
@@ -445,7 +456,8 @@ out:
 /* ==================================================================== */
 
 static int rmp4_audio_decode_any(const void *buf, size_t len,
-      size_t avail, int64_t max_ms, size_t elem, void **pcm,
+      size_t avail, int64_t max_ms, size_t elem, size_t prefix,
+      void **pcm,
       size_t *frames, unsigned *rate, unsigned *channels,
       int *need_more)
 {
@@ -491,6 +503,7 @@ static int rmp4_audio_decode_any(const void *buf, size_t len,
 
    memset(&a, 0, sizeof(a));
    a.elem = elem;
+   a.prefix = prefix;
    if (max_ms > 0)
    {
       unsigned r = (t->codec == RMP4_CODEC_OPUS)
@@ -536,43 +549,38 @@ int rmp4_audio_decode(const void *buf, size_t len, int64_t max_ms,
       int16_t **pcm, size_t *frames, unsigned *rate, unsigned *channels)
 {
    return rmp4_audio_decode_any(buf, len, len, max_ms, sizeof(int16_t),
-         (void**)pcm, frames, rate, channels, NULL);
+         0, (void**)pcm, frames, rate, channels, NULL);
 }
 
 int rmp4_audio_decode_f32(const void *buf, size_t len, int64_t max_ms,
       float **pcm, size_t *frames, unsigned *rate, unsigned *channels)
 {
    return rmp4_audio_decode_any(buf, len, len, max_ms, sizeof(float),
-         (void**)pcm, frames, rate, channels, NULL);
+         0, (void**)pcm, frames, rate, channels, NULL);
 }
 
-/* Assemble a RIFF/WAVE (IEEE-float) file from decoded PCM.  Takes
- * ownership of 'pcm' (frees it).  Shared by the whole-buffer and
- * avail-aware wav entry points. */
-static int rmp4_audio_pcm_to_wav(float *pcm, size_t frames,
+/* The accumulator already owns the samples at offset 44. Fill the
+ * header in place and hand the allocation to the caller. */
+static int rmp4_audio_finish_wav(void *data, size_t frames,
       unsigned rate, unsigned channels, void **wav, size_t *wav_size)
 {
    size_t   data_size, total;
-   uint8_t *w;
+   uint8_t *w = (uint8_t*)data;
    uint32_t v32;
    uint16_t v16;
 
+   if (!channels || frames > (UINT32_MAX - 36u) / (channels * sizeof(float))
+         || frames > ((size_t)-1 - 44) / (channels * sizeof(float)))
+   { free(data); return 0; }
    data_size = frames * channels * sizeof(float);
-   total     = 44 + data_size;
-   if (!(w = (uint8_t*)malloc(total)))
-   {
-      free(pcm);
-      return 0;
-   }
+   total = 44 + data_size;
 
 #define RMP4_W32(off, val) \
    do { v32 = (uint32_t)(val); memcpy(w + (off), &v32, 4); } while (0)
 #define RMP4_W16(off, val) \
    do { v16 = (uint16_t)(val); memcpy(w + (off), &v16, 2); } while (0)
 
-   /* RIFF/WAVE, IEEE-float 32 (format tag 3): the samples pass to the
-    * mixer's float pipeline with no quantisation anywhere between the
-    * codec and the voice.  WAV is little-endian by definition; on
+   /* RIFF/WAVE, IEEE-float 32 (format tag 3). WAV is little-endian by definition; on
     * big-endian hosts both the header fields and the samples are
     * byte-swapped into place. */
    memcpy(w, "RIFF", 4);
@@ -590,6 +598,7 @@ static int rmp4_audio_pcm_to_wav(float *pcm, size_t frames,
 #if defined(MSB_FIRST)
    {
       size_t k, n = frames * channels;
+      const float *pcm = (const float*)(w + 44);
       /* header fields were stored via memcpy of native words: redo them
        * little-endian, then swap the samples */
       static const int off32[] = { 4, 16, 24, 28, 40 };
@@ -616,13 +625,10 @@ static int rmp4_audio_pcm_to_wav(float *pcm, size_t frames,
          w[44 + 4*k + 3] = (uint8_t)(s >> 24);
       }
    }
-#else
-   memcpy(w + 44, pcm, data_size);
 #endif
 #undef RMP4_W32
 #undef RMP4_W16
 
-   free(pcm);
    *wav      = w;
    *wav_size = total;
    return 1;
@@ -631,17 +637,17 @@ static int rmp4_audio_pcm_to_wav(float *pcm, size_t frames,
 int rmp4_audio_decode_wav_avail(const void *buf, size_t len, size_t avail,
       int64_t max_ms, void **wav, size_t *wav_size, int *need_more)
 {
-   float   *pcm    = NULL;
+   void    *storage = NULL;
    size_t   frames = 0;
    unsigned rate = 0, channels = 0;
 
    *wav      = NULL;
    *wav_size = 0;
 
-   if (!rmp4_audio_decode_any(buf, len, avail, max_ms, sizeof(float),
-         (void**)&pcm, &frames, &rate, &channels, need_more))
+   if (!rmp4_audio_decode_any(buf, len, avail, max_ms, sizeof(float), 44,
+         &storage, &frames, &rate, &channels, need_more))
       return 0;
-   return rmp4_audio_pcm_to_wav(pcm, frames, rate, channels,
+   return rmp4_audio_finish_wav(storage, frames, rate, channels,
          wav, wav_size);
 }
 
