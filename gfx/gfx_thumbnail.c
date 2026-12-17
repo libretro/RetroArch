@@ -29,6 +29,7 @@
 #include <features/features_cpu.h>
 #include <string/stdstring.h>
 #include <file/file_path.h>
+#include <retro_dirent.h>
 #include <lists/file_list.h>
 #include <streams/file_stream.h>
 #include <streams/image_texture_file.h>
@@ -2231,17 +2232,78 @@ static void gfx_thumbnail_poster_done(retro_task_t *task,
       size_t length;
       enum image_type_enum type;
       struct data_transfer *transfer;
-      *tag->poster_bytes = task_image_source_size(task);
+      if (tag->poster_bytes)
+         *tag->poster_bytes = task_image_source_size(task);
       if (task_image_detach_video_stream(task, &stream, &type,
                &transfer, &buffer, &length))
       {
-         *tag->poster_duration = image_transfer_anim_stream_duration_ns(stream, type) / 1000;
+         if (tag->poster_duration)
+            *tag->poster_duration = image_transfer_anim_stream_duration_ns(stream, type) / 1000;
          image_transfer_anim_stream_free(stream, type);
          data_transfer_free(transfer);
       }
    }
    tag->path = NULL; /* Do not reopen an animation for a grid still. */
    gfx_thumbnail_still_landed(task, (struct texture_image*)data, tag, -1, false);
+}
+
+/* Keep the folder as the slot identity. Resolve a child on the worker
+ * without building a directory list or descending into subdirectories. */
+static void gfx_thumbnail_folder_scan(retro_task_t *task)
+{
+   gfx_thumbnail_tag_t *tag = (gfx_thumbnail_tag_t*)task->user_data;
+   struct RDIR *dir = retro_opendir(tag->path);
+   unsigned remaining = 32, best = 0;
+   char *child = NULL;
+   while (dir && remaining-- && retro_readdir(dir))
+   {
+      const char *name = retro_dirent_get_name(dir);
+      enum image_type_enum type;
+      unsigned rank;
+      if (!name || !*name || *name == '.')
+         continue;
+      type = image_texture_get_type(name);
+      if (type == IMAGE_TYPE_NONE)
+         continue;
+      rank = (type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM) ? 1 : 2;
+      if (rank == 2 && (string_is_equal_noncase(name,"cover.jpg")
+            || string_is_equal_noncase(name,"cover.png")
+            || string_is_equal_noncase(name,"folder.jpg")
+            || string_is_equal_noncase(name,"folder.png")))
+         rank = 3;
+      if (rank <= best || retro_dirent_is_dir(dir,NULL)
+            || strlen(tag->path) + strlen(name) + 2 > PATH_MAX_LENGTH)
+         continue;
+      if (!child && !(child = (char*)malloc(PATH_MAX_LENGTH)))
+         break;
+      fill_pathname_join(child,tag->path,name,PATH_MAX_LENGTH);
+      best = rank;
+      if (best == 3)
+         break;
+   }
+   if (dir)
+      retro_closedir(dir);
+   task->task_data = child;
+   task_set_flags(task,RETRO_TASK_FLG_FINISHED,true);
+}
+
+static void gfx_thumbnail_folder_done(retro_task_t *task,
+      void *data, void *userdata, const char *err)
+{
+   gfx_thumbnail_tag_t *tag = (gfx_thumbnail_tag_t*)userdata;
+   if (tag->list_id == gfx_thumb_st.list_id &&
+         gfx_thumbnail_has_file(tag->thumbnail,tag->path))
+   {
+      if (data && !err && task_push_image_load_ex((const char*)data,
+               GFX_THUMBNAIL_LOAD_FLAGS,0,192,gfx_thumbnail_poster_done,tag))
+      {
+         free(data);
+         return;
+      }
+      gfx_thumbnail_set_missing(tag->thumbnail);
+   }
+   free(data);
+   free(tag);
 }
 
 void gfx_thumbnail_request_poster(const char *path, gfx_thumbnail_t *thumbnail,
@@ -2251,7 +2313,8 @@ void gfx_thumbnail_request_poster(const char *path, gfx_thumbnail_t *thumbnail,
    size_t len;
    gfx_thumbnail_reset(thumbnail);
    thumbnail->file_hash = gfx_thumbnail_file_hash(path, &len);
-   *duration_us = 0;
+   if (duration_us)
+      *duration_us = 0;
    if (!(tag = gfx_thumbnail_new_tag(path, len)))
       return;
    tag->poster_duration = duration_us;
@@ -2262,7 +2325,22 @@ void gfx_thumbnail_request_poster(const char *path, gfx_thumbnail_t *thumbnail,
    tag->park = false;
    tag->parked = NULL;
    GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_PENDING);
-   if (!task_push_image_load_ex(tag->path,
+   if (!duration_us && !bytes)
+   {
+      retro_task_t *scan = task_queue_is_threaded() ? task_init() : NULL;
+      if (scan)
+      {
+         scan->handler = gfx_thumbnail_folder_scan;
+         scan->callback = gfx_thumbnail_folder_done;
+         scan->user_data = tag;
+         if (task_queue_push(scan))
+            return;
+         free(scan);
+      }
+      free(tag);
+      gfx_thumbnail_set_missing(thumbnail);
+   }
+   else if (!task_push_image_load_ex(tag->path,
             GFX_THUMBNAIL_LOAD_FLAGS | TASK_IMAGE_LOAD_BORROW_PATHS,
             0, 192, gfx_thumbnail_poster_done, tag))
    {

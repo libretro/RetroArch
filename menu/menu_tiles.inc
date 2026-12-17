@@ -35,6 +35,7 @@ static int tiles_press = -1, tiles_y;
 static uintptr_t tiles_path;
 static uintptr_t tiles_return_path;
 static retro_time_t tiles_switch_start;
+static retro_time_t tiles_folder_ready;
 static uintptr_t tiles_switch_path;
 static size_t tiles_first_row;
 static size_t tiles_column_offset;
@@ -350,6 +351,7 @@ bool menu_tiles_update(unsigned dims, bool blocked)
    const char *path;
    unsigned w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    unsigned i, header, unit, capacity, requests = 0;
+   unsigned folders[2], folder_count = 0;
    unsigned old_rows = tiles.rows;
    unsigned old_row = 0;
    uintptr_t previous_path = tiles.grid ? tiles_path : tiles_return_path;
@@ -485,6 +487,7 @@ bool menu_tiles_update(unsigned dims, bool blocked)
    start = tiles_first_row * tiles.columns;
    if (changed || start != tiles.start)
    {
+      tiles_folder_ready = menu_driver_get_current_time() + 250000;
       tiles_dirty = true;
       tiles_press = -1;
    }
@@ -550,9 +553,10 @@ bool menu_tiles_update(unsigned dims, bool blocked)
                      || type == FILE_TYPE_IMAGE || format != IMAGE_TYPE_NONE);
          /* Archive members retain media types but cannot be opened
           * by joining the archive filename and member as a directory. */
-         tile->poster = !tiles_in_archive && (tile->image || tile->movie);
+         tile->poster = !tiles_in_archive && (tile->image || tile->movie
+               || (tile->folder && !tile->parent && *name && name[0] != '.'));
       }
-      if (tile->poster && requests < 2)
+      if (tile->poster && !tile->folder && requests < 2)
       {
          char full[PATH_MAX_LENGTH];
          fill_pathname_join(full, path, name, sizeof(full));
@@ -562,11 +566,29 @@ bool menu_tiles_update(unsigned dims, bool blocked)
       }
       if (gfx_thumbnail_reset_if_orphaned(&tiles_art[slot]))
          tile->poster = true;
+      if (tile->folder && tile->poster && folder_count < 2)
+         folders[folder_count++] = i;
       /* Poster tasks fill these fields after the initial publication.
        * Only the producer writes the pending snapshot. */
       if (tile->bytes != tiles_pending.items[slot].bytes
             || tile->duration_us != tiles_pending.items[slot].duration_us)
          tiles_dirty = true;
+   }
+   /* Files first. Do not start folder scans while scrolling. */
+   if (folder_count && requests < 2 && menu_driver_get_current_time() >= tiles_folder_ready)
+   {
+      for (i = 0; i < folder_count && requests < 2; i++)
+      {
+         unsigned slot = menu_tile_slot(&tiles,folders[i]);
+         const char *name = list->list[start+folders[i]].path;
+         char full[PATH_MAX_LENGTH];
+         tiles.items[slot].poster = false;
+         if (!name || strlen(path) + strlen(name) + 2 > sizeof(full))
+            continue;
+         fill_pathname_join(full,path,name,sizeof(full));
+         gfx_thumbnail_request_poster(full,&tiles_art[slot],NULL,NULL);
+         requests++;
+      }
    }
    menu_tiles_publish();
    return true;
@@ -1016,6 +1038,11 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
          menu_tile_rect(info,x+size/3,top+size/3,size/3,2,icons->file_ink);
          menu_tile_rect(info,x+size/3,top+size/2,size/3,2,icons->file_ink);
       }
+      if (tile->folder && !tile->parent &&
+            retro_atomic_load_acquire_int(&tiles_art[slot].status) == GFX_THUMBNAIL_STATUS_AVAILABLE)
+         gfx_thumbnail_draw(info->userdata,info->dims,&tiles_art[slot],
+               x+size/5,top+size/3,VIDEO_SCALE_PACK(size*3/5,size*5/12),
+               GFX_THUMBNAIL_ALIGN_CENTRE,1,1,NULL);
       if (tile->movie && !texture)
       {
          /* Mark videos even while a poster is pending or unavailable. */
