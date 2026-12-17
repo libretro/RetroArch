@@ -3525,8 +3525,9 @@ static void write_big(const char *big_pl)
       snprintf(name, sizeof(name), "Synth %05u (U)", (unsigned)i);
       raw(w, ", \"label\": ");
       rjsonwriter_add_string(w, name);
+      /* Keep both CRC sorts unsorted so the move budget is exercised. */
       if (i < BIG_ANCHORS)
-         snprintf(name, sizeof(name), "%08X|crc", (unsigned)i + 1);
+         snprintf(name, sizeof(name), "%08X|crc", (unsigned)(BIG_ANCHORS - i));
       else
          name[0] = '\0';
       raw(w, ", \"core_path\": \"DETECT\", \"core_name\": \"DETECT\", "
@@ -3543,7 +3544,7 @@ static void write_big(const char *big_pl)
    for (i = 0; i < BIG_ANCHORS; i++)
    {
       snprintf(name, sizeof(name), "Synth %05u (USA)", (unsigned)i);
-      mp_crc_item(&body, name, (uint32_t)i + 1);
+      mp_crc_item(&body, name, (uint32_t)(BIG_ANCHORS - i));
    }
    CHECK(write_rdb(path, &body, BIG_ANCHORS), "write %s", path);
 }

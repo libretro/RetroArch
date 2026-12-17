@@ -1540,7 +1540,7 @@ void gfx_thumbnail_match_sort_begin(gfx_thumbnail_match_sort_t *s,
    s->dst   = (char*)scratch;
    s->count = count;
    s->size  = size;
-   s->width = 1;
+   s->width = count >= 16 ? 0 : 1;
    s->i     = 0;
    s->mid   = 0;
    s->j     = 0;
@@ -1557,6 +1557,21 @@ bool gfx_thumbnail_match_sort_step(gfx_thumbnail_match_sort_t *s)
    size_t size = s->size;
    if (s->width >= s->count && s->src == s->base)
       return false;
+   /* Width zero checks for an already ordered array without moving it.
+    * Charge each comparison to the same budget as a merge operation. */
+   while (!s->width)
+   {
+      if (!left)
+         return true;
+      left--;
+      if (s->cmp(s->src + s->i * size, s->src + (s->i + 1) * size) > 0)
+         s->width = 1;
+      else if (++s->i == s->count - 1)
+      {
+         s->width = s->count;
+         return true;
+      }
+   }
    for (;;)
    {
       size_t n;

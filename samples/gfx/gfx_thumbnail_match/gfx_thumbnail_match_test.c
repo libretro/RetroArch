@@ -1072,6 +1072,14 @@ static size_t step_moves(const gfx_thumbnail_match_sort_t *s,
 }
 
 /* Stable on equal keys, bounded per step, any length. */
+static size_t ordered_comparisons;
+
+static int ordered_cmp(const void *a, const void *b)
+{
+   ordered_comparisons++;
+   return sort_el_cmp_key(a, b);
+}
+
 static void test_sort(void)
 {
    static const size_t lens[] = { 0, 1, 2, 3, 7,
@@ -1079,6 +1087,42 @@ static void test_sort(void)
       GFX_THUMBNAIL_MATCH_SORT_STEP + 1, 2 * GFX_THUMBNAIL_MATCH_SORT_STEP + 3,
       5 * GFX_THUMBNAIL_MATCH_SORT_STEP + 1 };
    size_t n;
+   {
+      static struct sort_el a[GFX_THUMBNAIL_MATCH_SORT_STEP + 3];
+      static struct sort_el tmp[GTM_COUNT(a)];
+      gfx_thumbnail_match_sort_t s;
+      size_t i;
+      for (i = 0; i < GTM_COUNT(a); i++)
+      {
+         a[i].key = (unsigned)i / 3;
+         a[i].seq = (unsigned)i;
+      }
+      ordered_comparisons = 0;
+      gfx_thumbnail_match_sort_begin(&s, a, tmp, GTM_COUNT(a), sizeof(*a),
+            ordered_cmp);
+      if (!gfx_thumbnail_match_sort_step(&s)
+            || ordered_comparisons != GFX_THUMBNAIL_MATCH_SORT_STEP)
+      {
+         printf("[FAIL] ordered scan exceeded its step budget\n");
+         failures++;
+      }
+      while (gfx_thumbnail_match_sort_step(&s)) {}
+      for (i = 0; i < GTM_COUNT(a) && a[i].seq == i; i++) {}
+      if (i != GTM_COUNT(a) || ordered_comparisons != GTM_COUNT(a) - 1 || s.moved)
+      {
+         printf("[FAIL] ordered runs lost stability or merged individually\n");
+         failures++;
+      }
+      a[GTM_COUNT(a) - 1].key = 0;
+      gfx_thumbnail_match_sort_begin(&s, a, tmp, GTM_COUNT(a), sizeof(*a),
+            ordered_cmp);
+      while (gfx_thumbnail_match_sort_step(&s)) {}
+      if (a[3].seq != GTM_COUNT(a) - 1 || !s.moved)
+      {
+         printf("[FAIL] late inversion missed after ordered scan\n");
+         failures++;
+      }
+   }
    for (n = 0; n < GTM_COUNT(lens); n++)
    {
       gfx_thumbnail_match_sort_t s;
