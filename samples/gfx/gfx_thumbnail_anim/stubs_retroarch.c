@@ -201,7 +201,8 @@ bool video_driver_get_viewport_info(void *vp) { (void)vp; return false; }
 /* --- inert frontend surface --- */
 typedef struct { char pad[65536]; } gt_blob_t;
 static gt_blob_t gt_blob;
-void *config_get_ptr(void)        { return &gt_blob; }
+void *gt_settings;
+void *config_get_ptr(void)        { return gt_settings ? gt_settings : &gt_blob; }
 /* The turn lane points this at a display with a driver */
 void *gt_disp;
 void *disp_get_ptr(void)          { return gt_disp ? gt_disp : &gt_blob; }

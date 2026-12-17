@@ -26,6 +26,7 @@
 #include <streams/file_stream.h>
 #include <string/stdstring.h>
 
+#include "../../../configuration.h"
 #include "../../../gfx/gfx_thumbnail.h"
 #include "../../../gfx/gfx_thumbnail_results.h"
 
@@ -135,6 +136,27 @@ int gt_thumbnail_lookup_test(void)
    memset(&cfg, 0, sizeof(cfg));
    strlcpy(cfg.dir_thumbnails, LK_ROOT, sizeof(cfg.dir_thumbnails));
    cfg.gfx_thumbnails = 3; /* Named_Boxarts */
+
+   {
+      extern void *gt_settings;
+      static settings_t settings;
+      gfx_thumbnail_dir_config_t snapshot;
+      gt_settings = &settings;
+      settings.uints.gfx_thumbnails = 3;
+      strlcpy(settings.paths.directory_thumbnails, LK_ROOT,
+            sizeof(settings.paths.directory_thumbnails));
+      gfx_thumbnail_dir_config_capture(&snapshot);
+      lk_entry(pd, "Tetris", "/roms/t.nes");
+      if (!gfx_thumbnail_update_path(pd, GFX_THUMBNAIL_RIGHT)
+            || !path_is_valid(pd->right_path))
+         bad = 1;
+      settings.paths.directory_thumbnails[0] = '\0';
+      if (gfx_thumbnail_update_path(pd, GFX_THUMBNAIL_RIGHT))
+         bad = 1;
+      bad |= lk_case(pd, &snapshot, "worker keeps the captured directory",
+            "Tetris.png");
+      gt_settings = NULL;
+   }
 
    lk_entry(pd, "Tetris", "/roms/" LK_SYS "/t.nes");
    strlcpy(pd->system, "history", sizeof(pd->system));

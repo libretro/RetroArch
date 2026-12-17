@@ -3691,16 +3691,6 @@ void gfx_thumbnail_dir_config_capture(gfx_thumbnail_dir_config_t *cfg)
    cfg->menu_icon_thumbnails   = settings->uints.menu_icon_thumbnails;
 }
 
-bool gfx_thumbnail_update_path(
-      gfx_thumbnail_path_data_t *path_data,
-      enum gfx_thumbnail_id thumbnail_id)
-{
-   gfx_thumbnail_dir_config_t cfg;
-   gfx_thumbnail_dir_config_capture(&cfg);
-   cfg.use_results = true;
-   return gfx_thumbnail_update_path_cfg(path_data, thumbnail_id, &cfg);
-}
-
 /* Try the generated name first. On a miss, reuse the extension
  * position for every alternate format in repository order. */
 static bool gfx_thumbnail_find_local(char *path, char *extension,
@@ -3730,20 +3720,28 @@ static bool gfx_thumbnail_find_local(char *path, char *extension,
    return false;
 }
 
-bool gfx_thumbnail_update_path_cfg(
+static bool gfx_thumbnail_update_path_values(
       gfx_thumbnail_path_data_t *path_data,
       enum gfx_thumbnail_id thumbnail_id,
-      const gfx_thumbnail_dir_config_t *cfg)
+      const gfx_thumbnail_dir_config_t *cfg, const settings_t *settings)
 {
+   /* Workers supply a snapshot. Only synchronous callers pass live settings. */
+   const char *dir_thumbnails = cfg ? cfg->dir_thumbnails
+                                    : settings->paths.directory_thumbnails;
+   unsigned gfx_thumbnails = cfg ? cfg->gfx_thumbnails : settings->uints.gfx_thumbnails;
+   unsigned menu_left_thumbnails = cfg ? cfg->menu_left_thumbnails
+                                       : settings->uints.menu_left_thumbnails;
+   unsigned menu_icon_thumbnails = cfg ? cfg->menu_icon_thumbnails
+                                       : settings->uints.menu_icon_thumbnails;
+   bool playlist_allow_non_png = cfg ? cfg->playlist_allow_non_png
+                                     : settings->bools.playlist_allow_non_png;
+   bool playlist_use_filename = cfg ? cfg->playlist_use_filename
+                                    : settings->bools.playlist_use_filename;
+   bool use_results = !cfg || cfg->use_results;
    /* History and favorites need only the final directory component. */
    char content_dir[NAME_MAX_LENGTH];
    const char *system_name       = NULL;
    char *thumbnail_path          = NULL;
-   const char *dir_thumbnails    = cfg->dir_thumbnails;
-   bool playlist_allow_non_png   = cfg->playlist_allow_non_png;
-   unsigned gfx_thumbnails       = cfg->gfx_thumbnails;
-   unsigned menu_left_thumbnails = cfg->menu_left_thumbnails;
-   unsigned menu_icon_thumbnails = cfg->menu_icon_thumbnails;
 
    if (!path_data)
       return false;
@@ -3771,8 +3769,8 @@ bool gfx_thumbnail_update_path_cfg(
       return false;
 
    if (!gfx_thumbnail_is_enabled_values(path_data, thumbnail_id,
-         cfg->gfx_thumbnails, cfg->menu_left_thumbnails,
-         cfg->menu_icon_thumbnails))
+         gfx_thumbnails, menu_left_thumbnails,
+         menu_icon_thumbnails))
       return false;
 
    /* Generate new path */
@@ -3869,7 +3867,7 @@ bool gfx_thumbnail_update_path_cfg(
       }
 
       /* Explicit filename matching also accepts a title-only local image. */
-      if (!thumbnail_found && (cfg->playlist_use_filename
+      if (!thumbnail_found && (playlist_use_filename
                || path_data->playlist_use_filename))
       {
          const char *filename = *path_data->content_img_full
@@ -3891,7 +3889,7 @@ bool gfx_thumbnail_update_path_cfg(
       }
 
       /* >> Then the match the thumbnail task stored for this entry */
-      if (!thumbnail_found && cfg->use_results)
+      if (!thumbnail_found && use_results)
       {
          const char *match = gfx_thumbnail_results_lookup(
                path_data->content_path, path_data->content_label,
@@ -3910,6 +3908,22 @@ bool gfx_thumbnail_update_path_cfg(
 
    /* Final error check - is cached path empty? */
    return thumbnail_path && *thumbnail_path;
+}
+
+bool gfx_thumbnail_update_path_cfg(
+      gfx_thumbnail_path_data_t *path_data,
+      enum gfx_thumbnail_id thumbnail_id,
+      const gfx_thumbnail_dir_config_t *cfg)
+{
+   return gfx_thumbnail_update_path_values(path_data, thumbnail_id, cfg, NULL);
+}
+
+bool gfx_thumbnail_update_path(
+      gfx_thumbnail_path_data_t *path_data,
+      enum gfx_thumbnail_id thumbnail_id)
+{
+   return gfx_thumbnail_update_path_values(path_data, thumbnail_id,
+         NULL, config_get_ptr());
 }
 
 /* Getters */
