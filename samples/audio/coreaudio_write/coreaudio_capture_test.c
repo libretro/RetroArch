@@ -29,7 +29,8 @@ typedef struct
 } coreaudio_mic_t;
 
 enum { noErr = 0 };
-enum render_mode { NORMAL, SHORT_RENDER, REPLACED_BUFFER, OFFSET_BUFFER, RENDER_ERROR };
+enum render_mode { NORMAL, SHORT_RENDER, REPLACED_BUFFER, OFFSET_BUFFER,
+   EMPTY_RENDER, NULL_RENDER, RENDER_ERROR };
 static enum render_mode mode;
 static unsigned char scratch[8], replacement[8];
 static bool used_fifo;
@@ -43,6 +44,13 @@ static OSStatus render(AudioBufferList *list)
    used_fifo = dst != scratch;
    if (mode == RENDER_ERROR)
       return -1;
+   if (mode == NULL_RENDER)
+   {
+      list->mBuffers[0].mData = NULL;
+      return noErr;
+   }
+   if (mode == EMPTY_RENDER)
+      list->mBuffers[0].mDataByteSize = 0;
    if (mode == REPLACED_BUFFER)
       list->mBuffers[0].mData = dst = replacement;
    if (mode == OFFSET_BUFFER)
@@ -128,12 +136,17 @@ static void capture_case(bool mirror, bool wrap, unsigned limit, unsigned queued
    mic.format.mBytesPerFrame = frame_bytes;
    mic.format.mChannelsPerFrame = 1;
    retro_atomic_int_init(&mic.running, 1);
+   memset(scratch, 0x5a, sizeof(scratch));
    mode = result;
    wakes = 0;
    used_fifo = false;
    coreaudio_mic_input_cb(&mic, NULL, NULL, 1, (UInt32)(sizeof(scratch) / frame_bytes), NULL);
    assert(used_fifo == ((!wrap || mic.ring.mirror != 0) && mic.ring.capacity - queued >= sizeof(scratch)));
-   expected = result == RENDER_ERROR ? 0 : result == SHORT_RENDER ? 4 : 8;
+   expected = sizeof(scratch);
+   if (result == RENDER_ERROR || result == EMPTY_RENDER || result == NULL_RENDER)
+      expected = 0;
+   if (result == SHORT_RENDER)
+      expected = 4;
    if (result == OFFSET_BUFFER)
       expected = 6;
    if (expected > mic.ring_size - queued)
@@ -214,6 +227,6 @@ int main(void)
                for (i = 0; i < sizeof(requests) / sizeof(requests[0]); i++)
                   reader_case(frame, requests[i], wait_first != 0);
    }
-   puts("620 capture render cases and 112 capture reader cases passed");
+   puts("868 capture render cases and 112 capture reader cases passed");
    return 0;
 }

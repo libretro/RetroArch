@@ -2676,7 +2676,7 @@ static void *coreaudio_mic_open(void *driver_context, const char *device,
     * one maximum slice free, a mirrored ring can lend every render its
     * entire destination, including across the physical wrap. */
    if (!mic->ring.mirror || mic->ring.capacity - fifo_size < mic->cb_buf_size)
-      if (!(mic->cb_buf = calloc(1, mic->cb_buf_size)))
+      if (!(mic->cb_buf = malloc(mic->cb_buf_size)))
          goto error;
 
 #if !TARGET_OS_IPHONE
