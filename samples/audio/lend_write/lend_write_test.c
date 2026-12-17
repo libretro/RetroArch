@@ -148,8 +148,17 @@ static void pause_tail_case(bool use_float)
    size_t bytes = AUDIO_PAUSE_TAIL_FRAMES * 2 * (use_float ? sizeof(float) : sizeof(int16_t));
    audio_driver_t driver = audio_null;
    unsigned pass;
+   unsigned i;
    memset(&st, 0, sizeof(st));
    st.out_channels = 2;
+   for (i = 0; i < AUDIO_PAUSE_HIST_FRAMES; i++)
+      st.pause_hist[2 * i] = (float)(i % 128) / 128.0f;
+   st.pause_hist_fill = AUDIO_PAUSE_HIST_FRAMES;
+   if (audio_driver_pause_tail_period(&st) != 128)
+   {
+      puts("FAIL: pause fade did not select the shortest matching period");
+      failures++;
+   }
    if (use_float)
       AUDIO_FLAGS_SET(&st, AUDIO_FLAG_USE_FLOAT);
    driver.write_begin = test_begin;
@@ -173,6 +182,18 @@ static void pause_tail_case(bool use_float)
       }
    }
    span_cap = 0;
+   AUDIO_FLAGS_SET(&st, AUDIO_FLAG_NONBLOCK);
+   device_bytes = 0;
+   st.last_out[0] = 0.5f;
+   st.pause_mute_frames = 0;
+   captured_bytes = write_calls = begin_calls = 0;
+   audio_driver_pause_tail(&st, &driver, true);
+   if (captured_bytes || write_calls || begin_calls || st.last_out[0] != 0.0f
+         || st.pause_mute_frames != AUDIO_PAUSE_MUTE_FRAMES)
+   {
+      puts("FAIL: pause on a full nonblocking device");
+      failures++;
+   }
 }
 
 static void resume_silence_case(void)

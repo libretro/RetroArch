@@ -7516,6 +7516,10 @@ static unsigned audio_driver_pause_tail_period(
       {
          best_diff = diff;
          best      = p;
+         /* Squared distance cannot improve on an exact match. The
+          * ascending search already selected the shortest tied period. */
+         if (diff == 0.0f)
+            break;
       }
    }
 
@@ -7553,7 +7557,7 @@ static void audio_driver_pause_tail(audio_driver_state_t *audio_st,
       float    scratch[AUDIO_PAUSE_TAIL_FRAMES * 2];
       float   *ramp = scratch;
       void    *region = NULL;
-      unsigned period = audio_driver_pause_tail_period(audio_st);
+      unsigned period;
       unsigned n      = AUDIO_PAUSE_TAIL_FRAMES;
       float    join[2];
 
@@ -7568,6 +7572,8 @@ static void audio_driver_pause_tail(audio_driver_state_t *audio_st,
          if (room < n)
             n = (unsigned)room;
       }
+
+      period = n ? audio_driver_pause_tail_period(audio_st) : 0;
 
       /* However good the match, the repeat starts at its own value rather
        * than the one the stream stopped on, and that difference is a step at
