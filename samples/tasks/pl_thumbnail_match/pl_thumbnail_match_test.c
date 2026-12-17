@@ -3762,10 +3762,10 @@ static void lane_repeated_database(void)
 static void lane_history_system(void)
 {
    pl_thumb_match_t *m = (pl_thumb_match_t*)calloc(1, sizeof(*m));
-   pl_thumb_match_core_t cores[] = {{"folder", NULL}, {"named", "NES.rdb"}};
-   playlist_lend_row_t rows[4] = {0};
+   pl_thumb_match_core_t cores[] = {{"named", "NES.rdb"}, {"folder", NULL}};
+   playlist_lend_row_t rows[5] = {0};
    playlist_lend_t lend = {0};
-   pl_thumb_match_entry_t entries[4] = {0};
+   pl_thumb_match_entry_t entries[5] = {0};
    size_t i;
    CHECK(m != NULL, "history matcher allocation");
    if (!m)
@@ -3775,15 +3775,17 @@ static void lane_history_system(void)
    m->entries = entries;
    m->lend = &lend;
    lend.rows = rows;
-   lend.count = 4;
+   lend.count = 5;
    for (i = 0; i < lend.count; i++)
    {
-      rows[i].path = i < 2 ? "First/game.zip" : "Second/game.zip";
-      rows[i].core_path = (i & 1) ? "named" : "folder";
+      rows[i].path = i < 2 ? "First/game.zip" :
+            (i == 2 ? "bare.zip" : "Second/game.zip");
+      rows[i].core_path = (i == 1 || i == 4) ? "named" : "folder";
       m->name[0] = '\0';
       pl_thumb_match_key(m);
    }
-   CHECK(!*m->name && m->entry_count == 4 && m->system_count == 3
+   CHECK(m->folder_core == &cores[1] && m->resolved_core == &cores[0]
+         && !*m->name && m->entry_count == 4 && m->system_count == 3
          && entries[0].system == 0 && entries[1].system == 1
          && entries[2].system == 2 && entries[3].system == 1
          && string_is_equal(m->systems[0], "First")

@@ -156,6 +156,7 @@ typedef struct pl_thumb_match
    unsigned explicit_system;
    unsigned core_system; /* Task-local index, never transferred with cores */
    const pl_thumb_match_core_t *resolved_core;
+   const pl_thumb_match_core_t *folder_core; /* Cache the core, never its folder */
    pl_thumb_match_core_t *cores;
    struct RDIR *dir;
    gfx_thumbnail_match_index_t *index;
@@ -934,6 +935,11 @@ static void pl_thumb_match_key(pl_thumb_match_t *m)
          i       = m->core_system;
          goto system_ready;
       }
+      if (m->folder_core && string_is_equal(m->folder_core->core_path, path))
+      {
+         db_name = m->folder_core->db_name;
+         goto resolve_folder;
+      }
       for (j = 0; j < m->core_count; j++)
          if (string_is_equal(m->cores[j].core_path, path))
             break;
@@ -946,7 +952,11 @@ static void pl_thumb_match_key(pl_thumb_match_t *m)
     * back to the content folder. That result depends on the row. */
    if (!gfx_thumbnail_system_name(m->name, sizeof(m->name), db_name))
    {
-      if (!core || !fill_pathname_parent_dir_name(m->name, entry->path,
+      if (!core)
+         return;
+      m->folder_core = core;
+resolve_folder:
+      if (!fill_pathname_parent_dir_name(m->name, entry->path,
                sizeof(m->name)))
          return;
       core = NULL;
