@@ -3515,7 +3515,7 @@ static bool wdmks_start(void *data, bool is_shutdown)
 {
    wdmks_t *w = (wdmks_t*)data;
    (void)is_shutdown;
-   if (!w)
+   if (!w || retro_atomic_load_acquire_int(&w->dead))
       return false;
    if (w->running)
       return true;
@@ -3571,7 +3571,7 @@ static bool wdmks_stop(void *data)
 static bool wdmks_alive(void *data)
 {
    wdmks_t *w = (wdmks_t*)data;
-   return w && w->running;
+   return w && w->running && !retro_atomic_load_acquire_int(&w->dead);
 }
 
 static void wdmks_set_nonblock_state(void *data, bool state)

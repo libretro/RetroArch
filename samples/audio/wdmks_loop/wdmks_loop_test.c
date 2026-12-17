@@ -1878,6 +1878,8 @@ static void run_ac3_multiblock_write(bool reject_submit)
                == sizeof(expected) && !memcmp(packets[i], expected, sizeof(expected)),
                "submitted packet matches the uninterrupted encoder sequence");
       }
+      check(wdmks_start(&w, false) && wdmks_alive(&w),
+            "packet stream is running before the fatal error");
       w.next = 0;
       w.packets[1].pending = !reject_submit;
       if (reject_submit)
@@ -1893,6 +1895,10 @@ static void run_ac3_multiblock_write(bool reject_submit)
       rejected_submission = NULL;
       check(wdmks_write(&w, pcm[1], sizeof(pcm[1])) == -1,
             "next write reports the dead AC-3 stream");
+      check(!wdmks_alive(&w) && !wdmks_start(&w, false),
+            "fatal packet error ends playback even before stop");
+      check(wdmks_stop(&w) && !wdmks_start(&w, false) && !wdmks_alive(&w),
+            "stopping a failed packet stream does not make it resumable");
       packet_result = ERROR_IO_INCOMPLETE;
    }
    if (reference)
