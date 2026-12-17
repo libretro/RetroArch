@@ -562,6 +562,16 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
    w = (unsigned)ceil(x_max - x_min);
    h = (unsigned)ceil(y_max - y_min);
    s = rpdf_field(obj,"/Contents");
+   if (s && isdigit((unsigned char)*s))
+   {
+      const char *ref = s;
+      const char *target;
+      unsigned id;
+      if (!rpdf_reference(&ref, &id) || !(target = rpdf_object(p, id)))
+         return NULL;
+      if (*target == '[' || !strncmp(target, "null", 4))
+         s = target;
+   }
    if (!s || (!strncmp(s, "null", 4) && rpdf_delimiter(s[4])) ||
        (*s == '[' && *rpdf_dict_space(s + 1) == ']'))
    {

@@ -38,12 +38,13 @@ static int write_document(const char *path)
    const char *objects[] = {
       "<< /Type /Catalog /Pages 2 0 R >>",
       "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 64 32] >>",
-      "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 6 0 R >> >> /Contents [7 0 R 5 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 6 0 R >> >> /Contents 8 0 R >>",
       "<< /Type /Page /Parent 2 0 R >>",
       NULL,
       "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
       /* Split BT across streams; array order differs from object order. */
-      "<< /Length 1 >>\nstream\nB\nendstream"
+      "<< /Length 1 >>\nstream\nB\nendstream",
+      "[7 0 R 5 0 R]"
    };
    const char content[] =
       "T /F1 10 Tf 2 12 Td% ignored: Q\n<4 1>% ignored: ET\rTj ET\n"
