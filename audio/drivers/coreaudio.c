@@ -2111,15 +2111,20 @@ static OSStatus coreaudio_mic_input_cb(void *ref,
    if (!mic || !retro_atomic_load_acquire_int(&mic->running))
       return noErr;
 
-   /* A slice larger than the buffer sized from MaximumFramesPerSlice
-    * is dropped rather than allocated for on this thread. */
-   if (!frames || frames > mic->max_frames_per_slice)
+   if (!frames)
+      return noErr;
+   /* A replacement input can request a larger slice than at open.
+    * Only the FIFO can supply storage for it. */
+   if (frames > mic->max_frames_per_slice &&
+         (uint64_t)frames * mic->format.mBytesPerFrame > UINT32_MAX)
       return noErr;
    bytes = (size_t)frames * mic->format.mBytesPerFrame;
 
    /* The entire render must fit in free storage. Only the prefix
     * published below counts toward the configured latency limit. */
    retro_spsc_write_reserve(&mic->ring, &span, bytes);
+   if (!span && frames > mic->max_frames_per_slice)
+      return noErr;
 
    list.mNumberBuffers              = 1;
    list.mBuffers[0].mNumberChannels = mic->format.mChannelsPerFrame;

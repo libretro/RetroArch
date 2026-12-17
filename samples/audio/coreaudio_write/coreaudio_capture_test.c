@@ -199,7 +199,7 @@ static void successive_renders(void)
    mode = NORMAL;
    wakes = 0;
    coreaudio_mic_input_cb(&mic, NULL, NULL, 1, 0, NULL);
-   coreaudio_mic_input_cb(&mic, NULL, NULL, 1, mic.max_frames_per_slice + 1, NULL);
+   coreaudio_mic_input_cb(&mic, NULL, NULL, 1, (UInt32)mic.ring.capacity, NULL);
    coreaudio_mic_input_cb(&mic, NULL, NULL, 1, UINT32_MAX, NULL);
    assert(!wakes && !retro_spsc_read_avail(&mic.ring));
    for (i = 0; i < 4; i++)
@@ -210,6 +210,27 @@ static void successive_renders(void)
    assert(wakes == 4 && retro_spsc_read(&mic.ring, output, sizeof(output)) == 24);
    for (i = 0; i < 24; i++)
       assert(output[i] == (i < 18 ? (i + 6) % 8 + 1 : i - 17));
+   retro_spsc_free(&mic.ring);
+}
+
+static void larger_device_pull(void)
+{
+   coreaudio_mic_t mic = {0};
+   unsigned char output[8];
+   assert(retro_spsc_init(&mic.ring, sizeof(output)));
+   mic.ring_size = sizeof(output);
+   mic.max_frames_per_slice = 2;
+   mic.format.mBytesPerFrame = 2;
+   mic.format.mChannelsPerFrame = 1;
+   retro_atomic_int_init(&mic.running, 1);
+   mode = NORMAL;
+   wakes = 0;
+   coreaudio_mic_input_cb(&mic, NULL, NULL, 1, 4, NULL);
+   assert(used_fifo && wakes == 1);
+   /* The same pull on a full ring cannot borrow any storage. */
+   coreaudio_mic_input_cb(&mic, NULL, NULL, 1, 4, NULL);
+   assert(wakes == 1 && retro_spsc_read(&mic.ring, output, sizeof(output)) == sizeof(output));
+   assert(!memcmp(output, samples, sizeof(output)));
    retro_spsc_free(&mic.ring);
 }
 
@@ -291,7 +312,8 @@ int main(void)
                   reader_case(frame, requests[i], wait_first != 0);
    }
    successive_renders();
+   larger_device_pull();
    printf("%u capture render cases and 112 capture reader cases passed\n",
-         render_cases + 1);
+         render_cases + 2);
    return 0;
 }
