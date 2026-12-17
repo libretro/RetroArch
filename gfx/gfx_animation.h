@@ -298,6 +298,10 @@ bool gfx_animation_update(
 
 bool gfx_animation_ticker(gfx_animation_ctx_ticker_t *ticker);
 
+/* Same activity result as gfx_animation_ticker(). Draw text immediately
+ * while both the borrowed source and the scratch buffer are valid. */
+bool gfx_animation_ticker_view(gfx_animation_ctx_ticker_t *ticker, const char **text);
+
 bool gfx_animation_ticker_smooth(gfx_animation_ctx_ticker_smooth_t *ticker);
 
 /* Same activity result as gfx_animation_ticker_smooth(). For immediate

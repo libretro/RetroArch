@@ -6240,6 +6240,7 @@ static void materialui_render_menu_entry_default(
             uint32_t entry_value_color     = 0;
             unsigned entry_value_width_max = (usable_width / 2) - mui->margin;
             char value_buf[NAME_MAX_LENGTH];
+            const char *draw_value = value_buf;
 
             value_buf[0] = '\0';
 
@@ -6251,7 +6252,7 @@ static void materialui_render_menu_entry_default(
                mui->ticker_smooth.dst_str     = value_buf;
                mui->ticker_smooth.dst_str_len = sizeof(value_buf);
 
-               if (gfx_animation_ticker_smooth(&mui->ticker_smooth))
+               if (gfx_animation_ticker_smooth_view(&mui->ticker_smooth, &draw_value))
                {
                   /* If ticker is active, then value text is effectively
                    * entry_value_width_max pixels wide... */
@@ -6286,7 +6287,7 @@ static void materialui_render_menu_entry_default(
                mui->ticker.len         = entry_value_len;
                mui->ticker.str         = entry_value;
 
-               gfx_animation_ticker(&mui->ticker);
+               gfx_animation_ticker_view(&mui->ticker, &draw_value);
 
                /* Get effective width of value string
                 * > Approximate value - only the smooth ticker
@@ -6301,8 +6302,8 @@ static void materialui_render_menu_entry_default(
                   ? mui->colors.list_text_highlighted : mui->colors.list_text;
 
             /* Muted/disabled color for disabled values */
-            if (     string_is_equal(value_buf, "null")
-                  || string_is_equal(value_buf, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF)))
+            if (     string_is_equal(draw_value, "null")
+                  || string_is_equal(draw_value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF)))
                entry_value_color = mui->colors.disabled_text;
             if (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS)
             {
@@ -6316,7 +6317,7 @@ static void materialui_render_menu_entry_default(
             }
 
             /* Draw value string */
-            gfx_display_draw_text(mui->font_data.list.font, value_buf,
+            gfx_display_draw_text(mui->font_data.list.font, draw_value,
                   entry_x + value_x_offset + node->entry_width - (int)mui->margin - (int)mui->landscape_optimization.entry_margin,
                   label_y,
                   video_dims,
@@ -6373,6 +6374,7 @@ static void materialui_render_menu_entry_default(
    {
       int label_width = usable_width;
       char label_buf[NAME_MAX_LENGTH];
+      const char *draw_text = label_buf;
 
       label_buf[0] = '\0';
 
@@ -6393,7 +6395,7 @@ static void materialui_render_menu_entry_default(
             mui->ticker_smooth.dst_str     = label_buf;
             mui->ticker_smooth.dst_str_len = sizeof(label_buf);
 
-            gfx_animation_ticker_smooth(&mui->ticker_smooth);
+            gfx_animation_ticker_smooth_view(&mui->ticker_smooth, &draw_text);
          }
          else
          {
@@ -6403,11 +6405,11 @@ static void materialui_render_menu_entry_default(
             mui->ticker.len      = (size_t)(label_width / mui->font_data.list.glyph_width);
             mui->ticker.str      = entry_label;
 
-            gfx_animation_ticker(&mui->ticker);
+            gfx_animation_ticker_view(&mui->ticker, &draw_text);
          }
 
          /* Draw label string */
-         gfx_display_draw_text(mui->font_data.list.font, label_buf,
+         gfx_display_draw_text(mui->font_data.list.font, draw_text,
                (int)mui->ticker_x_offset + entry_x + entry_margin,
                label_y,
                video_dims,
@@ -6621,7 +6623,7 @@ static void materialui_render_menu_entry_playlist_list(
             mui->ticker.len      = (size_t)(usable_width / mui->font_data.list.glyph_width);
             mui->ticker.str      = entry_label;
 
-            gfx_animation_ticker(&mui->ticker);
+            gfx_animation_ticker_view(&mui->ticker, &draw_text);
          }
 
          /* Draw label string */
@@ -6781,9 +6783,9 @@ static void materialui_render_menu_entry_playlist_dual_icon(
             mui->ticker.str = entry_label;
 
             /* If ticker is inactive, centre the text */
-            if (!gfx_animation_ticker(&mui->ticker))
+            if (!gfx_animation_ticker_view(&mui->ticker, &draw_text))
             {
-               int str_width = (int)(utf8len(label_buf) *
+               int str_width = (int)(utf8len(draw_text) *
                   mui->font_data.list.glyph_width);
 
                label_x = (float)(usable_width - str_width) / 2.0f;
@@ -6882,7 +6884,7 @@ static void materialui_render_menu_entry_playlist_desktop(
             mui->ticker.len      = (size_t)(usable_width / mui->font_data.list.glyph_width);
             mui->ticker.str      = entry_label;
 
-            gfx_animation_ticker(&mui->ticker);
+            gfx_animation_ticker_view(&mui->ticker, &draw_text);
          }
 
          /* Draw text */
@@ -7074,6 +7076,7 @@ static void materialui_render_menu_entry_savestate_list(
             uint32_t entry_value_color     = 0;
             unsigned entry_value_width_max = (usable_width / 2) - mui->margin;
             char value_buf[NAME_MAX_LENGTH];
+            const char *draw_value = value_buf;
             unsigned glyph_width           = mui->font_data.list.glyph_width;
             size_t entry_value_len         = utf8len(entry_value);
             size_t entry_value_len_max     =
@@ -7096,7 +7099,7 @@ static void materialui_render_menu_entry_savestate_list(
             mui->ticker.len         = entry_value_len;
             mui->ticker.str         = entry_value;
 
-            gfx_animation_ticker(&mui->ticker);
+            gfx_animation_ticker_view(&mui->ticker, &draw_value);
 
             /* Get effective width of value string
              * > Approximate value - only the smooth ticker
@@ -7110,8 +7113,8 @@ static void materialui_render_menu_entry_savestate_list(
                   ? mui->colors.list_text_highlighted : mui->colors.list_text;
 
             /* Muted/disabled color for disabled values */
-            if (     string_is_equal(value_buf, "null")
-                  || string_is_equal(value_buf, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF)))
+            if (     string_is_equal(draw_value, "null")
+                  || string_is_equal(draw_value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF)))
                entry_value_color = mui->colors.disabled_text;
             if (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS)
             {
@@ -7125,7 +7128,7 @@ static void materialui_render_menu_entry_savestate_list(
             }
 
             /* Draw value string */
-            gfx_display_draw_text(mui->font_data.list.font, value_buf,
+            gfx_display_draw_text(mui->font_data.list.font, draw_value,
                   entry_x + node->entry_width - (int)mui->margin
                         - (int)mui->landscape_optimization.entry_margin,
                   label_y,
@@ -7192,7 +7195,7 @@ static void materialui_render_menu_entry_savestate_list(
             mui->ticker.len      = (size_t)(usable_width / mui->font_data.list.glyph_width);
             mui->ticker.str      = entry_label;
 
-            gfx_animation_ticker(&mui->ticker);
+            gfx_animation_ticker_view(&mui->ticker, &draw_text);
          }
 
          /* Draw text */
@@ -7467,9 +7470,9 @@ static void materialui_render_selected_entry_aux_playlist_desktop(
             mui->ticker.str      = mui->status_bar.str;
 
             /* If ticker is inactive, centre the text */
-            if (!gfx_animation_ticker(&mui->ticker))
+            if (!gfx_animation_ticker_view(&mui->ticker, &draw_text))
             {
-               int str_width = (int)(utf8len(metadata_buf) *
+               int str_width = (int)(utf8len(draw_text) *
                      mui->font_data.hint.glyph_width);
 
                text_x = (float)(text_width - str_width) / 2.0f;
@@ -7682,13 +7685,14 @@ static void materialui_render_browser_pane(materialui_handle_t *mui,
    }
    if (!string_is_empty(item->path) && mui->font_data.list.glyph_width > 0)
    {
+      const char *draw_text;
       mui->ticker.selected = false;
       mui->ticker.s = label;
       mui->ticker.s_len = sizeof(label);
       mui->ticker.len = (width - 2 * pad) / mui->font_data.list.glyph_width;
       mui->ticker.str = item->path;
-      gfx_animation_ticker(&mui->ticker);
-      gfx_display_draw_text(mui->font_data.list.font, label,
+      gfx_animation_ticker_view(&mui->ticker, &draw_text);
+      gfx_display_draw_text(mui->font_data.list.font, draw_text,
             x + (int)width / 2, bottom - pad - line / 2
                + mui->font_data.list.line_centre_offset,
             dims, mui->colors.list_text, TEXT_ALIGN_CENTER, 1.0f, false, 0.0f, offset != 0);

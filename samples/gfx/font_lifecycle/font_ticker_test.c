@@ -433,6 +433,27 @@ static void run_stepped_case(const struct ticker_case *c,
       t.str       = c->label;
       t.s         = dst;
       t.s_len     = sizeof(dst);
+      if (!idx)
+      {
+         const char *text = NULL;
+         t.len = chars;
+         dst[0] = '!';
+         CHECK(!gfx_animation_ticker_view(&t, &text)
+               && text == t.str && dst[0] == '!', "selected stepped label borrows source");
+         t.selected = false;
+         CHECK(!gfx_animation_ticker_view(&t, &text)
+               && text == t.str && dst[0] == '!', "idle stepped label borrows source");
+         t.s_len = 1;
+         gfx_animation_ticker_view(&t, &text);
+         CHECK(text == dst && !dst[0], "stepped output respects byte capacity");
+         t.s_len = sizeof(dst);
+         t.len = chars / 2;
+         gfx_animation_ticker_view(&t, &text);
+         CHECK(text == dst, "clipped stepped label uses scratch");
+         t.selected = true;
+         gfx_animation_ticker_view(&t, &text);
+         CHECK(text == dst, "moving stepped label uses scratch");
+      }
       gfx_animation_ticker(&t);
 
       draw(dst);

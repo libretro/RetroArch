@@ -1299,11 +1299,14 @@ static int ticker_stepped_rtl(gfx_animation_ctx_ticker_t *ticker);
 #endif
 
 static bool gfx_animation_ticker_in(gfx_animation_t *p_anim,
-      gfx_animation_ctx_ticker_t *ticker)
+      gfx_animation_ctx_ticker_t *ticker, const char **text)
 {
    size_t   str_len = 0;
    size_t   bytes   = 0;
    unsigned flags   = TICKER_SCAN_HIGH;
+
+   if (text)
+      *text = ticker->s;
 
    /* utf8cpy() computes its clamp as (len - 1), so a zero here
     * underflows to SIZE_MAX and the clamp never fires.  A caller that
@@ -1338,7 +1341,12 @@ static bool gfx_animation_ticker_in(gfx_animation_t *p_anim,
    {
       if (     ticker->str
             && ((unsigned char)*ticker->str & 0xC0) != 0x80)
-         ticker_cpy_cut(ticker->s, ticker->s_len, ticker->str, bytes);
+      {
+         if (text && bytes < ticker->s_len)
+            *text = ticker->str;
+         else
+            ticker_cpy_cut(ticker->s, ticker->s_len, ticker->str, bytes);
+      }
       else
          utf8cpy(ticker->s,
                ticker->s_len,
@@ -1467,12 +1475,17 @@ static bool gfx_animation_ticker_in(gfx_animation_t *p_anim,
 
 bool gfx_animation_ticker(gfx_animation_ctx_ticker_t *ticker)
 {
-   return gfx_animation_ticker_in(&anim_st, ticker);
+   return gfx_animation_ticker_in(&anim_st, ticker, NULL);
+}
+
+bool gfx_animation_ticker_view(gfx_animation_ctx_ticker_t *ticker, const char **text)
+{
+   return gfx_animation_ticker_in(&anim_st, ticker, text);
 }
 
 bool gfx_animation_ticker_widget(gfx_animation_ctx_ticker_t *ticker)
 {
-   return gfx_animation_ticker_in(anim_widgets, ticker);
+   return gfx_animation_ticker_in(anim_widgets, ticker, NULL);
 }
 
 /* Smooth ticker glyph width cache
