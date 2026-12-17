@@ -99,8 +99,8 @@
  * while other tiles still need reconstruction. Hardware tiles remain
  * outside the common hardware wrapper's supported parameter snapshot.
  *
- * What it does not implement: 4:2:2, 4:4:4 and monochrome, bit depths
- * above 10, PCM or encoding. Out-of-scope
+ * What it does not implement: 4:2:2, 4:4:4 and monochrome, sample depths
+ * other than 8 and 10, unequal component depths, PCM or encoding. Out-of-scope
  * streams are refused at the parameter-set or slice level.
  *
  * The CABAC context-init tables, coefficient scan orders and the

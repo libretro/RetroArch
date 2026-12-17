@@ -9,13 +9,13 @@
  * wavefront-coded pictures, the in-loop
  * deblocking filter and sample-adaptive offset. Short- and long-term
  * reference pictures are supported. Pictures decode
- * concurrently on a thread pool (rh265_video_set_thread_pool). Every
+ * concurrently on a thread pool (rh265_video_set_thread_pool).
  * Main/Main10 tile fixtures are checked against FFmpeg to the sample;
  * combined tiles+WPP uses the test encoder's reconstruction as its oracle.
  *
  * Out-of-scope streams are refused at the parameter-set or slice level
  * rather than decoded wrongly: 4:2:2/4:4:4/monochrome, other bit
- * depths and PCM. The common hardware wrapper
+ * depths, unequal component depths and PCM-enabled streams. The common hardware wrapper
  * still refuses tiled pictures; tile reconstruction is software only.
  *
  * The persistent video API mirrors rh264_video/rvp8_video so a demuxer

@@ -331,8 +331,7 @@ static int rh264_parse_sps(const uint8_t *rbsp,size_t size,rh264_sps *s){
       /* 4:4:4 with the three colour planes coded together (Cb and Cr
        * as luma-like planes, 7.4.2.1.1 ChromaArrayType 3); the
        * separate-plane form decodes three monochrome pictures and is
-       * not carried.  Monochrome and high bit depth are refused: the
-       * reconstruction pipeline is 8-bit and always has chroma. */
+       * not carried. Reconstruction requires both chroma planes. */
       if(s->chroma_format_idc==3){ if(rh264_u1(&b)) return 0; }
       if(s->chroma_format_idc<1||s->chroma_format_idc>3) return 0;
       s->bit_depth_luma   = (int)rh264_ue(&b) + 8;

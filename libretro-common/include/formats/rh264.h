@@ -31,12 +31,13 @@
  * 4x4 and 8x8 integer transforms with scaling matrices and the Hadamard
  * DC transforms; dequantisation with correct chroma-QP derivation; the
  * in-loop deblocking filter; and picture order count types 0, 1 and 2
- * with display-order output.  Reconstruction is 8-bit 4:2:0 and 4:2:2,
- * which covers the baseline, main and high profiles as commonly emitted.
+ * with display-order output.  Reconstruction supports 4:2:0, 4:2:2 and
+ * jointly coded 4:4:4 at matching luma and chroma depths of 8 to 14 bits,
+ * including lossless transform bypass.
  *
  * Out-of-scope streams are refused at the parameter-set or slice level
- * rather than decoded wrongly: 4:4:4, monochrome, high bit depths and
- * lossless transform bypass; SP/SI switching slices; FMO/ASO and
+ * rather than decoded wrongly: monochrome, separate-colour-plane 4:4:4
+ * and unequal luma and chroma depths; SP/SI switching slices; FMO/ASO and
  * redundant pictures; field-coded B and CABAC pictures and field-coded
  * macroblock pairs (frame-coded MBAFF pairs decode; field pictures
  * decode for CAVLC I/P).
@@ -102,7 +103,7 @@ int rh264_video_restart_hw(rh264_video **video);
 int rh264_video_set_extradata(rh264_video *v, const uint8_t *avcc, size_t len);
 
 /* Decode one access unit (one coded picture worth of NAL units) to internal
- * I420 planes. Accepts Annex-B or length-prefixed AVCC data. IDR pictures and
+ * Y, U and V planes. Accepts Annex-B or length-prefixed AVCC data. The
  * decoded picture leaves in display order, which with B pictures is not
  * decode order: returns 1 when a picture is ready through rh264_video_plane,
  * 0 when the data was consumed but the picture is still held for reordering,
