@@ -421,10 +421,34 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
       const char *token = s;
       if (*s == '(' && in_text)
       {
-         double pen=text_x;
-         int baseline=(int)floor(text_y-y_min);
-         s++;
-         while (s < end && *s != ')')
+         const char *closing = ++s;
+         const char *op;
+         double pen;
+         int baseline;
+         while (closing < end && *closing != ')')
+         {
+            if (*closing++ == '\\' && closing < end)
+               closing++;
+         }
+         if (closing == end || n)
+            goto fail;
+         op = rpdf_space(closing + 1);
+         if (op < end && *op == '\'')
+         {
+            if (fabs(text_y)>100000) goto fail;
+            text_x = line_x;
+            text_y -= state.leading;
+            op++;
+         }
+         else if (end-op >= 2 && !memcmp(op, "Tj", 2))
+            op += 2;
+         else
+            goto fail;
+         if (op < end && !rpdf_delimiter(*op))
+            goto fail;
+         pen = text_x;
+         baseline = (int)floor(text_y-y_min);
+         while (s < closing)
          {
             unsigned ch=(unsigned char)*s++;
             int dx,dy;
@@ -442,10 +466,7 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
                }
             if (pen < x_max) pen+=(state.font_size*6+5)/10;
          }
-         if (s==end) goto fail;
-         s=rpdf_space(s+1);
-         if (end-s<2 || memcmp(s,"Tj",2)) goto fail;
-         s+=2;
+         s = op;
          text_x=pen;
          continue;
       }

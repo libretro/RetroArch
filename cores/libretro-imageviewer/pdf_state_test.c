@@ -46,7 +46,7 @@ static int write_document(const char *path)
    const char content[] =
       "BT /F1 10 Tf 2 12 Td (A) Tj ET\n"
       "q BT /F1 20 Tf 22 12 Td (A) Tj ET Q\n"
-      "BT 42 12 Td (A) Tj ET\n";
+      "BT 42 22 Td 10 TL (A) ' ET\n";
    long offsets[6], xref;
    unsigned i;
    int ok;
