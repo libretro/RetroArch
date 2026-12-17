@@ -2239,9 +2239,15 @@ static bool gtm_query_grow(gfx_thumbnail_match_query_t *q,
    return true;
 }
 
+static uint16_t gtm_query_length(const char *query)
+{
+   size_t len = query ? strlen(query) : 0;
+   return len < GTM_NAME_MAX ? (uint16_t)len : 0;
+}
+
 static bool gtm_query_set(gfx_thumbnail_match_query_t *q,
       const char * const *queries, size_t num_queries, bool other_regions,
-      bool unique, const size_t *lengths)
+      bool unique, const uint16_t *lengths)
 {
    size_t i, j;
    if (!q)
@@ -2258,8 +2264,8 @@ static bool gtm_query_set(gfx_thumbnail_match_query_t *q,
    q->want_next     = 0;
    for (i = 0; i < num_queries; i++)
    {
-      size_t len = lengths ? lengths[i] : (queries[i] ? strlen(queries[i]) : 0);
-      q->lens[i]  = len < GTM_NAME_MAX ? (uint16_t)len : 0;
+      size_t len = lengths ? lengths[i] : gtm_query_length(queries[i]);
+      q->lens[i]  = (uint16_t)len;
       q->state[i] = q->lens[i] ? GTM_Q_UNPARSED : GTM_Q_INVALID;
       q->same[i]  = i;
       if (unique || q->state[i] == GTM_Q_INVALID)
@@ -2408,7 +2414,7 @@ static bool gtm_single_fuzzy(const char *name, size_t stem_len, int ext,
    gfx_thumbnail_match_query_t q = {0};
    struct gtm_rec *rec = &idx.work.first;
    struct gtm_parse *p;
-   size_t lengths[2];
+   uint16_t lengths[2];
    bool matched;
    /* Reject invalid label and fallback lengths before reserving parses.
     * Reuse the lengths for duplicate detection and query setup. */
@@ -2416,10 +2422,7 @@ static bool gtm_single_fuzzy(const char *name, size_t stem_len, int ext,
    {
       size_t i;
       for (i = 0; i < num_queries; i++)
-      {
-         size_t len = queries[i] ? strlen(queries[i]) : 0;
-         lengths[i] = len < GTM_NAME_MAX ? len : 0;
-      }
+         lengths[i] = gtm_query_length(queries[i]);
       if (num_queries == 2)
       {
          if (!lengths[0])
