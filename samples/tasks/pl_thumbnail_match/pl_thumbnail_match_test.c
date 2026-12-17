@@ -3842,6 +3842,9 @@ static void lane_repeated_database(void)
       entries[i].crc32 = "12345678|crc";
       m->path[0] = '\0';
       CHECK(pl_thumb_match_anchor(m, &entries[i], names[i]), "anchor");
+      if (i < 2)
+         CHECK(m->rdbs == &m->first_rdb && m->first_rdb == m->stem,
+               "single database uses task storage");
       if (i == 1 || i == 4)
          CHECK(!*m->path, "repeated database skips path construction");
       if (i != 5)
@@ -3856,11 +3859,19 @@ static void lane_repeated_database(void)
       }
    }
    CHECK(m->rdb_count == 4 && m->want_count == 8
+         && m->rdbs != &m->first_rdb && m->rdbs[0] == m->stem
          && entries[6].anchor.rdb == 0
          && entries[4].anchor.rdb == 0 && !entries[5].anchor.crc
          && entries[0].anchor.rdb == 0 && entries[1].anchor.rdb == 0
          && entries[2].anchor.rdb == 1 && entries[3].anchor.rdb == 0,
          "distinct databases sharing one artwork system");
+   m->system_art = NULL;
+   pl_thumb_match_drop_rdbs(m);
+   m->system_art = &art;
+   CHECK(pl_thumb_match_anchor(m, &entries[8], long_name)
+         && m->rdbs == &m->first_rdb && m->first_rdb != m->stem
+         && string_is_equal(m->first_rdb, expected),
+         "long first database keeps full path in owned storage");
    m->system_art = NULL;
    pl_thumb_match_drop_rdbs(m);
    free(m);

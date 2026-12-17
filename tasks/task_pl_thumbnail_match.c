@@ -178,6 +178,7 @@ typedef struct pl_thumb_match
    pl_thumb_title_block_t *rdb_titles;
    size_t rdb_used;
    char **rdbs;
+   char *first_rdb;
    const char *last_db_name; /* Borrowed during the key pass */
    unsigned last_db_index;
    uint8_t *system_art; /* PL_THUMB_ART_* during the key pass */
@@ -279,8 +280,11 @@ static void pl_thumb_match_drop_rdbs(pl_thumb_match_t *m)
    libretrodb_scan_end(m->scan);
    m->scan       = NULL;
    for (i = 0; i < m->rdb_count; i++)
-      free(m->rdbs[i]);
-   free(m->rdbs);
+      if (m->rdbs[i] != m->stem)
+         free(m->rdbs[i]);
+   if (m->rdbs != &m->first_rdb)
+      free(m->rdbs);
+   m->first_rdb  = NULL;
    m->rdbs       = NULL;
    m->last_db_name = NULL;
    m->rdb_count  = 0;
@@ -577,6 +581,22 @@ static void pl_thumb_match_playlist(pl_thumb_match_t *m, nbio_budget_t *b)
    m->status = PL_THUMB_MATCH_KEYS;
 }
 
+/* Each list starts with a slot in the task. Growth may be retried
+ * before the caller has committed its next string. */
+static char **pl_thumb_match_grow_names(char **items, char **first,
+      size_t count)
+{
+   char **grown;
+   bool promote = items == first;
+   if (!count)
+      return first;
+   grown = (char**)realloc(promote ? NULL : items,
+         (count + 1) * sizeof(*grown));
+   if (grown && promote)
+      grown[0] = *first;
+   return grown;
+}
+
 #ifdef HAVE_LIBRETRODB
 /* (rdb, crc, serial) order */
 static int pl_thumb_match_anchor_cmp(const pl_thumb_match_anchor_t *a,
@@ -713,7 +733,7 @@ static bool pl_thumb_match_anchor(pl_thumb_match_t *m,
    }
    path_len = fill_pathname_join_special(m->path, m->dir_database, db_name,
          sizeof(m->path));
-   /* Replace in place and keep the stored length for the owned copy.
+   /* Replace in place and keep the stored length for the copy.
     * Both the join and strlcpy can report more than fits. */
    ext = path_get_extension_mutable(m->path);
    if (ext)
@@ -729,12 +749,15 @@ static bool pl_thumb_match_anchor(pl_thumb_match_t *m,
    if (i == m->rdb_count)
    {
       char *copy;
-      char **rdbs = (char**)realloc(m->rdbs,
-            (m->rdb_count + 1) * sizeof(*rdbs));
+      char **rdbs = pl_thumb_match_grow_names(m->rdbs, &m->first_rdb,
+            m->rdb_count);
       if (!rdbs)
          return false;
       m->rdbs = rdbs;
-      if (!(copy = (char*)malloc(path_len + 1)))
+      /* Resolution only starts using stem after the database pass. */
+      if (!m->rdb_count && path_len < sizeof(m->stem))
+         copy = m->stem;
+      else if (!(copy = (char*)malloc(path_len + 1)))
          return false;
       memcpy(copy, m->path, path_len + 1);
       m->rdbs[m->rdb_count++] = copy;
@@ -1067,21 +1090,11 @@ resolve_folder:
    if (i == m->system_count)
    {
       char *copy;
-      /* Most collections never need a second system. Promote the two
-       * arrays independently so an allocation failure can be retried. */
-      if (!m->system_count)
-         m->systems = &m->first_system;
-      else
-      {
-         bool first = m->systems == &m->first_system;
-         char **systems = (char**)realloc(first ? NULL : m->systems,
-               (m->system_count + 1) * sizeof(*systems));
-         if (!systems)
-            return;
-         if (first)
-            systems[0] = m->first_system;
-         m->systems = systems;
-      }
+      char **systems = pl_thumb_match_grow_names(m->systems, &m->first_system,
+            m->system_count);
+      if (!systems)
+         return;
+      m->systems = systems;
 #ifdef HAVE_LIBRETRODB
       if (*m->dir_database)
       {
