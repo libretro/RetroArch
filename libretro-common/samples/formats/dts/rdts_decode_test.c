@@ -9,6 +9,22 @@
 #include <formats/audio.h>
 #include <audio/audio_mixer.h>
 
+#ifdef RDTS_TEST_LEND
+static int16_t *expected_lend;
+size_t __real_rdts_decode_frame_s16(rdts_decoder_t *, const uint8_t *,
+      size_t, int16_t *, rdts_frame_info_t *);
+size_t __wrap_rdts_decode_frame_s16(rdts_decoder_t *d, const uint8_t *src,
+      size_t len, int16_t *out, rdts_frame_info_t *info)
+{
+   if (expected_lend)
+   {
+      assert(out == expected_lend);
+      expected_lend = NULL;
+   }
+   return __real_rdts_decode_frame_s16(d, src, len, out, info);
+}
+#endif
+
 static int16_t dts_test_s16(float v)
 {
    v *= 32768.0f; v += v >= 0 ? 0.5f : -0.5f;
@@ -175,7 +191,7 @@ static void dts_test_transfer(const uint8_t *input, size_t size,
 {
    void *a;
    float *out = (float*)malloc(8192 * channels * sizeof(float));
-   int16_t *out16 = (int16_t*)malloc(131 * channels * sizeof(int16_t));
+   int16_t *out16 = (int16_t*)malloc((8192 * channels + 1) * sizeof(int16_t));
    uint8_t *prefix;
    size_t at, got, need, resident;
    unsigned rate, reported;
@@ -195,6 +211,32 @@ static void dts_test_transfer(const uint8_t *input, size_t size,
       result = audio_transfer_read_f32(a, AUDIO_TYPE_DTS, out, 8192, &got);
       assert(result >= 0 && got <= frames - at);
       assert(!memcmp(out, expected + at * channels, got * channels * sizeof(float)));
+      at += got;
+   } while (result == AUDIO_PROCESS_NEXT);
+   assert(at == frames);
+   /* Full-frame lends followed by a partial tail in the same read. */
+   assert(audio_transfer_seek(a, AUDIO_TYPE_DTS, 0));
+   at = 0;
+   do
+   {
+      size_t i;
+#ifdef RDTS_TEST_LEND
+      if (!at)
+      {
+         rdts_frame_info_t info;
+         assert(rdts_parse_frame_info(input, size, &info) == RDTS_OK);
+         if (info.layout == 3) expected_lend = out16;
+      }
+#endif
+      out16[8191 * channels] = 12345;
+      result = audio_transfer_read_s16(a, AUDIO_TYPE_DTS, out16, 8191, &got);
+      assert(result >= 0 && got <= frames - at && got <= 8191);
+      assert(out16[8191 * channels] == 12345);
+#ifdef RDTS_TEST_LEND
+      assert(!expected_lend);
+#endif
+      for (i = 0; i < got * channels; i++)
+         assert(out16[i] == dts_test_s16(expected[at * channels + i]));
       at += got;
    } while (result == AUDIO_PROCESS_NEXT);
    assert(at == frames);

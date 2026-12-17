@@ -204,6 +204,11 @@ void rdts_decoder_free(rdts_decoder_t *d);
 size_t rdts_decode_frame(rdts_decoder_t *d, const uint8_t *src, size_t len,
       float *out, rdts_frame_info_t *info);
 
+/* Same frame and channel order, written directly as interleaved signed
+ * 16-bit PCM. The caller supplies samples * channels entries. */
+size_t rdts_decode_frame_s16(rdts_decoder_t *d, const uint8_t *src, size_t len,
+      int16_t *out, rdts_frame_info_t *info);
+
 RETRO_END_DECLS
 
 #endif

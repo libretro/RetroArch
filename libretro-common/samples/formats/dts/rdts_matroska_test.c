@@ -90,7 +90,7 @@ int main(int argc, char **argv)
    assert(audio_transfer_container_track(a, AUDIO_TYPE_DTS) == (track >= 0 ? track : 0));
    expected = (float*)malloc(48000 * 12 * channels * sizeof(float));
    out = (float*)malloc(8192 * channels * sizeof(float));
-   out16 = (int16_t*)malloc(137 * channels * sizeof(int16_t));
+   out16 = (int16_t*)malloc(8192 * channels * sizeof(int16_t));
    assert(expected && out && out16);
    for (steps = 0; steps < 10000; steps++)
    {
@@ -104,7 +104,7 @@ int main(int argc, char **argv)
    fp = fopen(argv[2], "wb"); assert(fp);
    assert(fwrite(expected, sizeof(float), count * channels, fp) == count * channels); fclose(fp);
    audio_transfer_free(a, AUDIO_TYPE_DTS);
-   for (pass = 0; pass < 2; pass++)
+   for (pass = 0; pass < 3; pass++)
    {
       int selected = track < 0;
       resident = 1; prefix = (uint8_t*)malloc(resident); assert(prefix); prefix[0] = bytes[0];
@@ -127,7 +127,7 @@ int main(int argc, char **argv)
       for (steps = 0; steps < 100000; steps++)
       {
          size_t i, need;
-         result = pass ? audio_transfer_read_s16(a, AUDIO_TYPE_DTS, out16, 137, &got)
+         result = pass ? audio_transfer_read_s16(a, AUDIO_TYPE_DTS, out16, pass == 2 ? 8192 : 137, &got)
             : audio_transfer_read_f32(a, AUDIO_TYPE_DTS, out, 137, &got);
          assert(result >= 0 && got <= count - offset);
          for (i = 0; i < got * channels; i++)

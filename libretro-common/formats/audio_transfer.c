@@ -539,23 +539,7 @@ static size_t audio_transfer_ogg_page(const uint8_t *buf, size_t size,
 
 #if defined(HAVE_RWAV) || defined(HAVE_RAC3) || defined(HAVE_RATRAC3) \
  || defined(HAVE_RATRAC3P) || defined(HAVE_RDTS_DECODER)
-/* Unit-scale float (full scale +-1.0) to s16, the conversion raac
- * applies at its own edge, for the arms whose float arrives at unit
- * scale already (float WAV, AC-3).  A float source can carry anything, including
- * non-finite values, and casting one of those to int is undefined, so
- * pin and saturate before the cast. */
-static int16_t audio_transfer_unit_to_s16(float unit)
-{
-   float v = unit * 32768.0f;
-   if (!(v > -1e9f && v < 1e9f))
-      v = 0.0f;
-   v += (v >= 0.0f) ? 0.5f : -0.5f;
-   if (v >  32767.0f)
-      v =  32767.0f;
-   if (v < -32768.0f)
-      v = -32768.0f;
-   return (int16_t)(int)v;
-}
+#include "audio_pcm.h"
 #endif
 
 static uint32_t audio_transfer_le32(const uint8_t *p)
@@ -1232,8 +1216,8 @@ static unsigned audio_transfer_wave_map(uint32_t layout, unsigned dec_channels,
  * demuxed packet; the caller owns presentation timing. No CodecPrivate.
  * Buffer storage belongs to the caller until free;
  * packed bytes are borrowed directly by the decoder. Pending PCM is needed
- * only for partial reads, s16 conversion or the WAVE speaker mapping. Full
- * identity f32 frames decode straight into the caller's destination.
+ * only for partial reads, timing edits or the WAVE speaker mapping. Full
+ * identity f32 and s16 frames decode straight into the caller's destination.
  * Seek work decodes at most one frame per step, preserving ADPCM/FIR history. */
 struct audio_transfer_dts
 {
@@ -1260,8 +1244,8 @@ struct audio_transfer_dts
    bool identity, seeking, demuxed, span_packets;
 };
 
-/* Full identity float reads need no staging. Grow only for frames
- * that must survive a partial read, seek, trim or conversion. */
+/* Full identity reads need no staging. Grow only for frames that
+ * must survive a partial read, seek, trim or channel remapping. */
 static float *audio_transfer_dts_pending(struct audio_transfer_dts *a,
       size_t frames)
 {
@@ -1274,6 +1258,23 @@ static float *audio_transfer_dts_pending(struct audio_transfer_dts *a,
       a->pending_capacity = frames;
    }
    return a->pending;
+}
+
+/* A caller buffer is borrowed only for this complete frame. A zero
+ * capacity forces the float fallback for seeks and timeline edits. */
+static size_t audio_transfer_dts_decode(struct audio_transfer_dts *a,
+      const uint8_t *src, size_t bytes, rdts_frame_info_t *info,
+      float *f32, int16_t *s16, size_t capacity, bool *lent)
+{
+   if (a->identity && capacity >= info->samples && (f32 || s16))
+   {
+      *lent = true;
+      if (s16)
+         return rdts_decode_frame_s16(a->decoder, src, bytes, s16, info);
+   }
+   else if (!(f32 = audio_transfer_dts_pending(a, info->samples)))
+      return 0;
+   return rdts_decode_frame(a->decoder, src, bytes, f32, info);
 }
 
 static size_t audio_transfer_dts_end(const struct audio_transfer_dts *a)
@@ -1346,16 +1347,16 @@ static int audio_transfer_dts_movie_open(struct audio_transfer_dts *a)
    return a->track_idx >= 0 && audio_transfer_dts_packet(a) == 1;
 }
 
-/* A full, aligned identity f32 frame uses the caller's lend. Other reads
+/* A full, aligned identity frame uses the caller's buffer. Other reads
  * decode once into pending storage for timing trims or channel conversion. */
 static int audio_transfer_dts_movie_fill(struct audio_transfer_dts *a,
-      float *lend, size_t capacity)
+      float *lend, int16_t *lend16, size_t capacity)
 {
    rdts_frame_info_t info;
    int result;
    int64_t pad;
    size_t skip = 0, trim = 0, frames, got;
-   float *destination;
+   bool lent = false;
    a->movie_lent = 0;
    if (a->pending_offset < a->pending_frames) return 1;
    result = audio_transfer_dts_packet(a);
@@ -1373,14 +1374,12 @@ static int audio_transfer_dts_movie_fill(struct audio_transfer_dts *a,
    frames = info.samples - skip - trim;
    if (!audio_transfer_time_packet(&a->time, a->packet_pts, a->packet_continued)
          || !audio_transfer_time_map(&a->time, skip, frames)) return -1;
-   if (lend && a->identity && !skip && !trim && capacity >= frames
-         && a->time.pending == a->time.position
-         && (a->time.total < 0 || a->time.total - a->time.position >= (int64_t)frames))
-   { destination = lend; a->movie_lent = 1; }
-   else if (!(destination = audio_transfer_dts_pending(a, info.samples)))
-      return -1;
-   got = rdts_decode_frame(a->decoder, a->buf + a->packet_offset,
-         a->packet_size, destination, &info);
+   if (skip || trim || a->time.pending != a->time.position
+         || (a->time.total >= 0 && a->time.total - a->time.position < (int64_t)frames))
+      capacity = 0;
+   got = audio_transfer_dts_decode(a, a->buf + a->packet_offset,
+         a->packet_size, &info, lend, lend16, capacity, &lent);
+   a->movie_lent = lent;
    if (got != info.samples) return -1;
    a->packet_ready = 0;
    a->pending_offset = skip;
@@ -1403,7 +1402,8 @@ static int audio_transfer_dts_movie_read(struct audio_transfer_dts *a,
       if (++walked > 32) { a->yielded = 1; break; }
       if (a->time.total >= 0 && a->time.position >= a->time.total) break;
       result = audio_transfer_dts_movie_fill(a,
-            f32 ? f32 + done * a->channels : NULL, frames - done);
+            f32 ? f32 + done * a->channels : NULL,
+            s16 ? s16 + done * a->channels : NULL, frames - done);
       if (result < 0) { if (written) *written = done; return AUDIO_PROCESS_ERROR; }
       if (result == 2) break;
       if (a->movie_lent)
@@ -1454,7 +1454,7 @@ static int audio_transfer_dts_movie_seek_step(struct audio_transfer_dts *a)
    int result;
    int64_t end;
    a->wall = a->yielded = 0;
-   result = audio_transfer_dts_movie_fill(a, NULL, 0);
+   result = audio_transfer_dts_movie_fill(a, NULL, NULL, 0);
    if (result < 0) return -1;
    if (result == 2) return 0;
    if (result)
@@ -1483,9 +1483,8 @@ static bool audio_transfer_dts_eof(const struct audio_transfer_dts *a)
 /* Positive PCM frame count, 0 at the wall/end, -1 on error.
  * Select the destination after parsing so short reads need no retry. */
 static int audio_transfer_dts_frame(struct audio_transfer_dts *a,
-      float *lend, size_t capacity, bool *lent)
+      float *lend, int16_t *lend16, size_t capacity, bool *lent)
 {
-   float *out;
    rdts_frame_info_t info;
    enum rdts_status status;
    size_t end = audio_transfer_dts_end(a), got;
@@ -1530,14 +1529,8 @@ static int audio_transfer_dts_frame(struct audio_transfer_dts *a,
       return 0;
    }
    if (info.samples > 4096) return -1;
-   if (lend && a->identity && info.samples <= capacity)
-   {
-      out = lend;
-      *lent = true;
-   }
-   else if (!(out = audio_transfer_dts_pending(a, info.samples)))
-      return -1;
-   got = rdts_decode_frame(a->decoder, a->buf + a->position, info.frame_bytes, out, &info);
+   got = audio_transfer_dts_decode(a, a->buf + a->position,
+         info.frame_bytes, &info, lend, lend16, capacity, lent);
    if (!got) return -1;
    a->position += info.frame_bytes;
    if (a->demuxed) a->pkt_index++;
@@ -1641,7 +1634,7 @@ static int audio_transfer_dts_seek_step(struct audio_transfer_dts *a)
    if (a->demux) return audio_transfer_dts_movie_seek_step(a);
 #endif
    if (a->frame_position == a->seek_target) { a->seeking = false; return 1; }
-   got = audio_transfer_dts_frame(a, NULL, 0, NULL);
+   got = audio_transfer_dts_frame(a, NULL, NULL, 0, NULL);
    if (got < 0) return -1;
    if (!got) return audio_transfer_dts_eof(a) ? -1 : 0;
    if (a->seek_target - a->frame_position < (unsigned)got)
@@ -1682,7 +1675,8 @@ static int audio_transfer_dts_read(struct audio_transfer_dts *a,
       {
          bool lent = false;
          int got = audio_transfer_dts_frame(a,
-               f32 ? f32 + done * a->channels : NULL, frames - done, &lent);
+               f32 ? f32 + done * a->channels : NULL,
+               s16 ? s16 + done * a->channels : NULL, frames - done, &lent);
          if (got < 0) { if (written) *written = done; return AUDIO_PROCESS_ERROR; }
          if (!got) break;
          if (lent)

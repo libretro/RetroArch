@@ -42,6 +42,7 @@
 
 #include <stddef.h>
 #include <formats/rdts.h>
+#include "../audio_pcm.h"
 #include <retro_inline.h>
 
 #include <stdlib.h>
@@ -1041,8 +1042,8 @@ void rdts_decoder_free(struct rdts_decoder *d)
     free(d);
 }
 
-size_t rdts_decode_frame(struct rdts_decoder *d, const uint8_t *src,
-      size_t len, float *out, rdts_frame_info_t *info)
+static size_t rdts_decode_pcm(struct rdts_decoder *d, const uint8_t *src,
+      size_t len, float *out, int16_t *out16, rdts_frame_info_t *info)
 {
     static const uint32_t rdts_native_source_bits[10][5] = {
         {4,0,0,0,0}, {1,2,0,0,0}, {1,2,0,0,0}, {1,2,0,0,0},
@@ -1056,7 +1057,7 @@ size_t rdts_decode_frame(struct rdts_decoder *d, const uint8_t *src,
     int flags, previous_lfe;
     rdts_native_level_t level = 1.0f;
     if (!info) info = &local;
-    if (!d || !src || !out || rdts_parse_frame_info(src, len, info) != RDTS_OK
+    if (!d || !src || (!out && !out16) || rdts_parse_frame_info(src, len, info) != RDTS_OK
           || info->kind != RDTS_KIND_CORE || info->frame_bytes > len
           || info->amode > 9 || !info->samples || (info->blocks & 7))
         return 0;
@@ -1104,7 +1105,10 @@ size_t rdts_decode_frame(struct rdts_decoder *d, const uint8_t *src,
         {
             float value = d->samples[map[ch] * 256 + sample];
             if (value != value || value > 3.4028234e38f || value < -3.4028234e38f) goto invalid;
-            out[(written + sample) * info->channels + ch] = value;
+            if (out16)
+                out16[(written + sample) * info->channels + ch] = audio_transfer_unit_to_s16(value);
+            else
+                out[(written + sample) * info->channels + ch] = value;
         }
         written += count;
     }
@@ -1114,4 +1118,16 @@ size_t rdts_decode_frame(struct rdts_decoder *d, const uint8_t *src,
 invalid:
     rdts_decoder_reset(d);
     return 0;
+}
+
+size_t rdts_decode_frame(struct rdts_decoder *d, const uint8_t *src,
+      size_t len, float *out, rdts_frame_info_t *info)
+{
+    return rdts_decode_pcm(d, src, len, out, NULL, info);
+}
+
+size_t rdts_decode_frame_s16(struct rdts_decoder *d, const uint8_t *src,
+      size_t len, int16_t *out, rdts_frame_info_t *info)
+{
+    return rdts_decode_pcm(d, src, len, NULL, out, info);
 }
