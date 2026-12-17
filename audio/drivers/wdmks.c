@@ -1709,7 +1709,7 @@ typedef struct
    HANDLE          filter;
    wdmks_packet_t  packets[WDMKS_PACKETS];
    size_t          packet_bytes;
-   size_t          packet_played; /* last valid frame count on a packet pin */
+   size_t          device_played; /* last caller-sampled absolute frame count */
    size_t          lend_packet_bytes; /* bytes lent from the next packet */
    /* write_begin lent the mapped loop itself, at rt_write: the looped
     * pin with no refill thread, where this thread owns the cursor */
@@ -1772,6 +1772,7 @@ typedef struct
    volatile ULONG *rt_pos;      /* byte position, updated by the device */
    bool            rt_pos_wide; /* the register is 64 bits, not 32 */
    bool            rt_presentation;
+   bool            rt_clock_probed;
    /* When the cursor was last read, and the loop's span, as perf
     * counter marks; the span 0 until the counter's rate is known */
    retro_perf_tick_t rt_last_mark;
@@ -2646,7 +2647,7 @@ static size_t wdmks_rt_pump_once(wdmks_t *w)
          retro_atomic_store_release_64(&w->rt_frames_pub,
                (int64_t)abs_frames);
       }
-      else if (wdmks_rt_play_offset(w, &now))
+      else if (!w->rt_presentation && wdmks_rt_play_offset(w, &now))
       {
          sampled_loop = true;
          wdmks_clock_sample(w, w->rt_played);
@@ -3273,26 +3274,26 @@ static size_t wdmks_frames_consumed(void *data)
        * not wrap, so nothing is lost to a process that missed several
        * laps, and its timestamp was taken by the device rather than
        * by this thread afterwards. */
-      if (wdmks_rt_presentation(w, &abs_frames, &abs_qpc))
+      if (w->rt_presentation)
       {
-         wdmks_clock_sample_qpc(w, abs_frames, abs_qpc);
-         return (size_t)abs_frames;
+         if (wdmks_rt_presentation(w, &abs_frames, &abs_qpc))
+         {
+            wdmks_clock_sample_qpc(w, abs_frames, abs_qpc);
+            w->device_played = (size_t)abs_frames;
+         }
+         return w->device_played;
       }
       if (!wdmks_rt_play_offset(w, &now))
-      {
-         /* A missed loop sample leaves the accumulated count intact.
-          * An absolute presentation count has a different origin. */
-         return w->rt_presentation ? 0 : (size_t)w->rt_played;
-      }
+         return (size_t)w->rt_played;
       wdmks_clock_sample(w, w->rt_played);
       return (size_t)w->rt_played;
    }
    if (wdmks_position(w, &frames))
    {
       wdmks_clock_sample(w, frames);
-      w->packet_played = (size_t)frames;
+      w->device_played = (size_t)frames;
    }
-   return w->packet_played;
+   return w->device_played;
 }
 
 /* Gaps in the audio on the loop. The packet path has nothing to say:
@@ -3532,10 +3533,18 @@ static bool wdmks_start(void *data, bool is_shutdown)
     * where the hardware is now has nothing to do with where the
     * write cursor was left: the model starts over from the first
     * sample after this. */
+   w->device_played = 0;
    if (w->stream.looped)
+   {
       w->rt_origin = true;
-   else
-      w->packet_played = 0;
+      if (!w->rt_clock_probed)
+      {
+         /* Select the clock while the pin runs, before the refill thread reads it. */
+         wdmks_rt_probe_presentation(w);
+         wdmks_rt_get_position_register(w);
+         w->rt_clock_probed = true;
+      }
+   }
 #ifdef HAVE_THREADS
    if (w->stream.looped && !w->rt_thread)
    {
@@ -3960,8 +3969,6 @@ static void *wdmks_init(const char *device, unsigned rate,
          wdmks_free(w);
          return NULL;
       }
-      wdmks_rt_probe_presentation(w);
-      wdmks_rt_get_position_register(w);
 
       {
          uint64_t probe = 0;

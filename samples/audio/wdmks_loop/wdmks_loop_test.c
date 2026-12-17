@@ -1328,6 +1328,37 @@ static void run_packet_position(void)
    device_position[0] = 0;
 }
 
+static void run_presentation_gap(bool threaded)
+{
+   wdmks_t w;
+   loop_setup(&w);
+   w.rt_presentation = true;
+   if (threaded)
+      w.rt_thread = (sthread_t*)(uintptr_t)1;
+   report_position = true;
+   device_position[0] = 9000;
+   device_position[1] = 1000;
+   if (threaded)
+      wdmks_rt_pump_once(&w);
+   check(wdmks_frames_consumed(&w) == 9000, "presentation count uses the device origin");
+   report_position = false;
+   hw_play(FRAME);
+   if (threaded)
+      wdmks_rt_pump_once(&w);
+   check(wdmks_frames_consumed(&w) == 9000,
+         "missed presentation sample preserves the absolute frame count");
+   report_position = true;
+   device_position[0] += 3;
+   device_position[1] += 10;
+   if (threaded)
+      wdmks_rt_pump_once(&w);
+   check(wdmks_frames_consumed(&w) == 9003, "presentation count resumes at the device position");
+   device_position[0] = device_position[1] = 0;
+   report_position = false;
+   w.rt_thread = NULL;
+   loop_teardown(&w);
+}
+
 static void run_render_position_wrap(void)
 {
    wdmks_t w;
@@ -1978,6 +2009,8 @@ int main(void)
    run_stalled_loop_write();
    run_capture_position_wait();
    run_render_position_wrap();
+   run_presentation_gap(false);
+   run_presentation_gap(true);
    run_packet_position();
    run_ranges();
    run_wide_pcm_pin();
