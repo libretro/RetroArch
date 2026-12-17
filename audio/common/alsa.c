@@ -588,22 +588,19 @@ struct string_list *alsa_device_list_type_new(const char* type)
 
    while (*n)
    {
-      char *name = snd_device_name_get_hint(*n, "NAME");
-      char *io   = snd_device_name_get_hint(*n, "IOID");
-      char *desc = snd_device_name_get_hint(*n, "DESC");
+      char *io = snd_device_name_get_hint(*n, "IOID");
 
-      /* description of device IOID - input / output identification
-       * ("Input" or "Output"), NULL means both) */
-
-      if (!io || (string_is_equal(io, type)))
-         string_list_append(s, name, attr);
-
-      if (name)
-         free(name);
-      if (io)
-         free(io);
-      if (desc)
-         free(desc);
+      /* A missing direction means the PCM supports both. */
+      if (!io || string_is_equal(io, type))
+      {
+         char *name = snd_device_name_get_hint(*n, "NAME");
+         if (name)
+         {
+            string_list_append(s, name, attr);
+            free(name);
+         }
+      }
+      free(io);
 
       n++;
    }
