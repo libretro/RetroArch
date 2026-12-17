@@ -1465,11 +1465,11 @@ struct raac
    float         iq43s[33];                    /* the same, signed, for
                                                 * q in -16..16          */
    float         sf_gain[256];                 /* 2^((sf - 100) / 4)     */
-   /* windows */
-   float    kbd_long[2048];
-   float    kbd_short[256];
-   float    sine_long[2048];
-   float    sine_short[256];
+   /* The falling halves mirror the stored rising halves. */
+   float    kbd_long[RAAC_FRAME];
+   float    kbd_short[RAAC_FRAME / 8];
+   float    sine_long[RAAC_FRAME];
+   float    sine_short[RAAC_FRAME / 8];
    /* FFT twiddles for the two IMDCT sizes (N/4-point complex FFT) */
    float    tw512_re[1024], tw512_im[1024];    /* pre+post twiddles 2048 */
    float    tw64_re[128],  tw64_im[128];       /* pre+post twiddles 256  */
@@ -1509,6 +1509,7 @@ struct raac
     * before PS starts. The output PCM then lives in qmf[].out. */
    union
    {
+      double kbd_kernel[RAAC_FRAME + 1];  /* initialization only */
       float pcm[RAAC_MAX_CH][RAAC_FRAME];
       raac_ps_hybrid left;
    } core;
@@ -1549,17 +1550,10 @@ static double raac_bessel_i0(double x)
 
 /* Kaiser-Bessel derived window (14496-3 4.6.11.3.2): alpha 4 for the
  * long window, 6 for the short. */
-static void raac_kbd_window(float *w, int n, double alpha)
+static void raac_kbd_window(float *w, int n, double alpha, double *kern)
 {
-   double *kern = (double*)malloc(sizeof(double) * (size_t)(n / 2 + 1));
-   double  sum = 0.0, acc = 0.0;
-   int     i;
-   if (!kern)
-   {
-      for (i = 0; i < n; i++)
-         w[i] = 1.0f;   /* degraded but functional on OOM */
-      return;
-   }
+   double sum = 0.0, acc = 0.0;
+   int i;
    for (i = 0; i <= n / 2; i++)
    {
       /* the kernel is a Kaiser window over the half length: its own
@@ -1573,15 +1567,12 @@ static void raac_kbd_window(float *w, int n, double alpha)
       acc += kern[i];
       w[i] = (float)sqrt(acc / (sum));
    }
-   free(kern);
-   for (i = n / 2; i < n; i++)
-      w[i] = w[n - 1 - i];
 }
 
 static void raac_sine_window(float *w, int n)
 {
    int i;
-   for (i = 0; i < n; i++)
+   for (i = 0; i < n / 2; i++)
       w[i] = (float)sin(M_PI / n * (i + 0.5));
 }
 
@@ -2609,7 +2600,7 @@ static void raac_filterbank(raac_t *a, raac_ch *c, float out[RAAC_FRAME])
          if (w == 7)
             tail = c->overlap + flat;
          for (i = 0; i < Ls; i++)
-            tail[i] = 0.0f + buf[Ls + i] * shrt_cur[Ls + i];
+            tail[i] = 0.0f + buf[Ls + i] * shrt_cur[Ls - 1 - i];
       }
       memset(c->overlap + flat + Ls, 0, (size_t)flat * sizeof(float));
       c->prev_window_shape = c->window_shape;
@@ -2626,16 +2617,16 @@ static void raac_filterbank(raac_t *a, raac_ch *c, float out[RAAC_FRAME])
    {
       memcpy(c->overlap, buf, (size_t)flat * sizeof(float));
       for (i = 0; i < Ls; i++)
-         c->overlap[flat + i] = buf[flat + i] * shrt_cur[Ls + i];
+         c->overlap[flat + i] = buf[flat + i] * shrt_cur[Ls - 1 - i];
       memset(c->overlap + flat + Ls, 0, (size_t)flat * sizeof(float));
    }
    else
    {
       for (i = 0; i + 4 <= L; i += 4)
          RAAC_ST(c->overlap + i, RAAC_MUL(RAAC_LD(buf + i),
-                  RAAC_LD(long_cur + L + i)));
+                  RAAC_REV(RAAC_LD(long_cur + L - 4 - i))));
       for (; i < L; i++)
-         c->overlap[i] = buf[i] * long_cur[L + i];
+         c->overlap[i] = buf[i] * long_cur[L - 1 - i];
    }
    c->prev_window_shape = c->window_shape;
 }
@@ -6304,8 +6295,8 @@ static raac_t *raac_open_parsed(const raac_config *config)
    {
       int nl = (int)a->frame_len * 2;   /* 2048 or 1920 */
       int ns = nl / 8;                  /*  256 or  240 */
-      raac_kbd_window(a->kbd_long, nl, 4.0);
-      raac_kbd_window(a->kbd_short, ns, 6.0);
+      raac_kbd_window(a->kbd_long, nl, 4.0, a->core.kbd_kernel);
+      raac_kbd_window(a->kbd_short, ns, 6.0, a->core.kbd_kernel);
       raac_sine_window(a->sine_long, nl);
       raac_sine_window(a->sine_short, ns);
       raac_make_twiddles(a->tw512_re, a->tw512_im, nl / 4, nl);
