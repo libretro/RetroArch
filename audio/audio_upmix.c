@@ -18,6 +18,7 @@
 
 /* retro_environment.h spells MSVC's SSE2 target as __SSE2__ */
 #include <retro_environment.h>
+#include <compat/intrinsics.h>
 
 #if defined(__SSE2__)
 #include <emmintrin.h>
@@ -139,14 +140,16 @@ static void downmix_gains(uint32_t layout, float *gl, float *gr, unsigned *nslot
       { DOWNMIX_MINUS_3DB, 0.0f },       /* SL */
       { 0.0f, DOWNMIX_MINUS_3DB }        /* SR */
    };
-   unsigned bit, n = 0;
-   for (bit = 0; bit < 11; bit++)
-      if (layout & (1u << bit))
-      {
-         gl[n] = table[bit][0];
-         gr[n] = table[bit][1];
-         n++;
-      }
+   unsigned n = 0;
+   layout &= AUDIO_KNOWN_POSITIONS;
+   while (layout)
+   {
+      unsigned bit = compat_ctz(layout);
+      gl[n] = table[bit][0];
+      gr[n] = table[bit][1];
+      n++;
+      layout &= layout - 1;
+   }
    /* mono: the one channel to both sides at unity */
    if (n == 1)
       gl[0] = gr[0] = 1.0f;
