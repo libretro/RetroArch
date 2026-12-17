@@ -223,8 +223,45 @@ done:
    free(s.file);
 }
 
+static void optional_banks(void)
+{
+   static const uint8_t asc[] = {0x12,0x08};
+   /* Silent time-domain CCE targeting SCE 0, then a separate
+    * access unit with a minimal CRC-protected SBR extension. */
+   static const uint8_t coupled[] =
+      {0x41,0x00,0x06,0x40,0x00,0x00,0x32,0x00,0x01,0xc0};
+   static const uint8_t sbr[] = {0x00,0xc8,0x00,0x06,0x2e,0x00,0x0e};
+   raac_t *a = raac_open(asc, sizeof(asc));
+   raac_t *b = raac_open(asc, sizeof(asc));
+   size_t n = a ? raac_state_size(a) : 0;
+   uint8_t *buf = (uint8_t*)malloc(3 * n);
+   int ok = a && b && buf;
+   if (ok)
+   {
+      raac_save_state(a, buf);
+      ok = raac_decode(a, coupled, sizeof(coupled)) == 1024
+         && raac_decode(a, sbr, sizeof(sbr)) == 1024
+         && raac_state_size(a) == n;
+      if (ok)
+      {
+         raac_save_state(a, buf + n);
+         ok = raac_load_state(b, buf + n, n) == 0;
+         raac_save_state(b, buf + 2 * n);
+         ok = ok && !memcmp(buf + n, buf + 2 * n, n)
+            && raac_load_state(b, buf, n) == 0;
+         raac_save_state(b, buf + 2 * n);
+         ok = ok && !memcmp(buf, buf + 2 * n, n);
+      }
+   }
+   check("restore active CCE and SBR slots, then an empty state", ok);
+   free(buf);
+   raac_close(a);
+   raac_close(b);
+}
+
 int main(void)
 {
+   optional_banks();
    snprintf(dir, sizeof(dir), "/tmp/raac_state_%ld", (long)getpid());
    if (run("mkdir -p '%s'", dir) != 0)
       return 1;

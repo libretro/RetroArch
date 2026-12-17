@@ -1458,8 +1458,9 @@ struct raac
    int      sfi;                  /* sampling frequency index            */
    size_t   used;                 /* bytes the last unit took            */
    raac_ch *ch;                  /* core channels following the decoder */
-   raac_cce cce[RAAC_MAX_CCE];
-   raac_sbr sbr[RAAC_MAX_SBR];
+   /* Allocate each bank on first use and reuse it across resets. */
+   raac_cce *cce;
+   raac_sbr *sbr;
    raac_huff     spec[11];
    raac_huff     sfh;
    uint32_t      huff_lut[RAAC_HUFF_CAP];
@@ -5891,12 +5892,26 @@ static void raac_sbr_extension(raac_t *a, raac_sbr *s, raac_bits *b,
    }
 }
 
+static int raac_alloc_cce(raac_t *a)
+{
+   a->cce = (raac_cce*)calloc(RAAC_MAX_CCE, sizeof(raac_cce));
+   return a->cce != NULL;
+}
+
+static int raac_alloc_sbr(raac_t *a)
+{
+   a->sbr = (raac_sbr*)calloc(RAAC_MAX_SBR, sizeof(raac_sbr));
+   return a->sbr != NULL;
+}
+
 /* Apply every active CCE at one coupling point to one element, in
  * element instance tag order. */
 static void raac_couple_all(raac_t *a, int point, int is_cpe, int tag,
       unsigned ch0, float *pcm0, float *pcm1)
 {
    int t, s;
+   if (!a->cce)
+      return;
    for (t = 0; t < 16; t++)
       for (s = 0; s < RAAC_MAX_CCE; s++)
          if (a->cce[s].in_use && a->cce[s].tag == t)
@@ -6712,8 +6727,9 @@ static int raac_decode_frame(raac_t *a, const uint8_t *pkt, size_t size,
    b.bits = bit_count;
    memset(got, 0, sizeof(got));
    memset(a->sbr_map, -1, sizeof(a->sbr_map));
-   for (s = 0; s < RAAC_MAX_CCE; s++)
-      a->cce[s].present = 0;
+   if (a->cce)
+      for (s = 0; s < RAAC_MAX_CCE; s++)
+         a->cce[s].present = 0;
 
    while (!done)
    {
@@ -6768,6 +6784,8 @@ static int raac_decode_frame(raac_t *a, const uint8_t *pkt, size_t size,
          {
             unsigned  tag = raac_getbits(&b, 4);
             raac_cce *cc  = NULL;
+            if (!a->cce && !raac_alloc_cce(a))
+               return -1;
             for (s = 0; s < RAAC_MAX_CCE; s++)
                if (a->cce[s].in_use && a->cce[s].tag == (int)tag)
                {
@@ -6821,6 +6839,8 @@ static int raac_decode_frame(raac_t *a, const uint8_t *pkt, size_t size,
                   raac_sbr *sb = NULL;
                   int       is_cpe = (etab[n_elems - 1].kind == 1);
                   int       tag    = (int)etab[n_elems - 1].tag;
+                  if (!a->sbr && !raac_alloc_sbr(a))
+                     return -1;
                   for (s = 0; s < RAAC_MAX_SBR; s++)
                      if (a->sbr[s].in_use &&
                            a->sbr[s].is_cpe == is_cpe &&
@@ -6884,7 +6904,7 @@ static int raac_decode_frame(raac_t *a, const uint8_t *pkt, size_t size,
 
    /* the coupling channels first: their own TNS, and the synthesis
     * feeding time-domain coupling, so targets can consume them */
-   for (t = 0; t < 16; t++)
+   for (t = 0; a->cce && t < 16; t++)
       for (s = 0; s < RAAC_MAX_CCE; s++)
       {
          raac_cce *cc = &a->cce[s];
@@ -7231,6 +7251,10 @@ int raac_decode_f32(raac_t *a, const uint8_t *pkt, size_t size,
    return ret;
 }
 
+/* The serialized banks have fixed sizes even when absent at runtime. */
+#define RAAC_CCE_BYTES (RAAC_MAX_CCE * sizeof(raac_cce))
+#define RAAC_SBR_BYTES (RAAC_MAX_SBR * sizeof(raac_sbr))
+
 void raac_reset(raac_t *a)
 {
    unsigned ch;
@@ -7242,8 +7266,10 @@ void raac_reset(raac_t *a)
       memset(a->ch[ch].coef,    0, sizeof(a->ch[ch].coef));
       a->ch[ch].prev_window_shape = 0;
    }
-   memset(a->cce, 0, sizeof(a->cce));
-   memset(a->sbr, 0, sizeof(a->sbr));
+   if (a->cce)
+      memset(a->cce, 0, RAAC_CCE_BYTES);
+   if (a->sbr)
+      memset(a->sbr, 0, RAAC_SBR_BYTES);
    if (a->qmf)
       memset(a->qmf, 0, sizeof(raac_qmf_ch) * a->out_channels);
    if (a->ps)
@@ -7260,7 +7286,7 @@ void raac_reset(raac_t *a)
 
 static size_t raac_state_body(const raac_t *a)
 {
-   return sizeof(raac_ch) * a->channels + sizeof(a->cce) + sizeof(a->sbr)
+   return sizeof(raac_ch) * a->channels + RAAC_CCE_BYTES + RAAC_SBR_BYTES
         + (a->qmf ? sizeof(raac_qmf_ch) * a->out_channels : 0)
         + (a->ps ? sizeof(*a->ps) : 0)
         + sizeof(a->noise_state);
@@ -7302,10 +7328,16 @@ void raac_save_state(const raac_t *a, void *data)
    p += sizeof(h);
    memcpy(p, a->ch, sizeof(raac_ch) * a->channels);
    p += sizeof(raac_ch) * a->channels;
-   memcpy(p, a->cce, sizeof(a->cce));
-   p += sizeof(a->cce);
-   memcpy(p, a->sbr, sizeof(a->sbr));
-   p += sizeof(a->sbr);
+   if (a->cce)
+      memcpy(p, a->cce, RAAC_CCE_BYTES);
+   else
+      memset(p, 0, RAAC_CCE_BYTES);
+   p += RAAC_CCE_BYTES;
+   if (a->sbr)
+      memcpy(p, a->sbr, RAAC_SBR_BYTES);
+   else
+      memset(p, 0, RAAC_SBR_BYTES);
+   p += RAAC_SBR_BYTES;
    if (a->qmf)
    {
       memcpy(p, a->qmf, sizeof(raac_qmf_ch) * a->out_channels);
@@ -7319,12 +7351,27 @@ void raac_save_state(const raac_t *a, void *data)
    memcpy(p, &a->noise_state, sizeof(a->noise_state));
 }
 
+/* Read slot flags without assuming alignment of the state buffer. */
+static int raac_bank_used(const uint8_t *p, size_t stride, unsigned count)
+{
+   while (count--)
+   {
+      int in_use;
+      memcpy(&in_use, p, sizeof(in_use));
+      if (in_use)
+         return 1;
+      p += stride;
+   }
+   return 0;
+}
+
 int raac_load_state(raac_t *a, const void *data, size_t size)
 {
    uint32_t h[RAAC_STATE_HDR];
    const uint8_t *p = (const uint8_t*)data;
    size_t skip_analysis = 0, skip_high = 0, skip_filter = 0;
    size_t expected;
+   const uint8_t *banks;
    int old_ps = 0;
    if (!a || !p)
       return -1;
@@ -7362,12 +7409,24 @@ int raac_load_state(raac_t *a, const void *data, size_t size)
    if (memcmp(p, h, sizeof(h)))
       return -1;
    p += sizeof(h);
+   /* Reserve storage before replacing any live history. */
+   banks = p + sizeof(raac_ch) * a->channels;
+   if (!a->cce && raac_bank_used(banks
+            + offsetof(raac_cce, in_use), sizeof(raac_cce), RAAC_MAX_CCE)
+         && !raac_alloc_cce(a))
+      return -1;
+   if (!a->sbr && raac_bank_used(banks + RAAC_CCE_BYTES
+            + offsetof(raac_sbr, in_use), sizeof(raac_sbr), RAAC_MAX_SBR)
+         && !raac_alloc_sbr(a))
+      return -1;
    memcpy(a->ch, p, sizeof(raac_ch) * a->channels);
    p += sizeof(raac_ch) * a->channels;
-   memcpy(a->cce, p, sizeof(a->cce));
-   p += sizeof(a->cce);
-   memcpy(a->sbr, p, sizeof(a->sbr));
-   p += sizeof(a->sbr);
+   if (a->cce)
+      memcpy(a->cce, p, RAAC_CCE_BYTES);
+   p += RAAC_CCE_BYTES;
+   if (a->sbr)
+      memcpy(a->sbr, p, RAAC_SBR_BYTES);
+   p += RAAC_SBR_BYTES;
    if (a->qmf && skip_filter)
    {
       unsigned ch;
@@ -7437,6 +7496,8 @@ void raac_close(raac_t *a)
 {
    if (!a)
       return;
+   free(a->cce);
+   free(a->sbr);
    free(a->qmf);
    free(a->sbx);
    free(a->ps);
