@@ -286,8 +286,10 @@ typedef struct scan_member
    uint32_t crc;
    uint32_t hit_crc;   /* the record's crc */
    bool     hit;
+   bool     ext_checked;
    bool     is_sheet;  /* CUE and GDI sheets are excluded from set_fp */
    bool     hit_arc;   /* the record's rom_name names this archive */
+   uint32_t ext_offset; /* from name, zero when the scan filter rejects it */
 } scan_member_t;
 
 typedef struct scan_members
@@ -1607,6 +1609,8 @@ static scan_members_t *task_database_members_read(const char *path)
       m->list[m->count].size = w->userdata.size;
       m->list[m->count].name = used;
       m->list[m->count].crc  = w->userdata.crc;
+      m->list[m->count].ext_checked = false;
+      m->list[m->count].ext_offset  = 0;
       m->list[m->count].is_sheet = len >= 4 && name[len - 4] == '.'
             && (   string_is_equal_noncase(name + len - 3, "cue")
                 || string_is_equal_noncase(name + len - 3, "gdi"));
@@ -3310,21 +3314,40 @@ static bool task_database_every_wanted(manual_scan_handle_t *_db,
 /* Whether the expansion would look @mb up in database @i: in the
  * scan's extensions, and claimed by its own. */
 static bool task_database_member_gate(manual_scan_handle_t *_db,
-      database_state_handle_t *db_state, size_t i, const scan_member_t *mb)
+      database_state_handle_t *db_state, size_t i, scan_member_t *mb)
 {
-   const char *ext = path_get_extension(
-         db_state->members->names + mb->name);
+   const char *name;
+   const char *ext;
 
    if (!mb->crc || mb->hit)
       return false;
-   if (*_db->task_config->file_exts)
+   name = db_state->members->names + mb->name;
+   /* The scan filter is fixed across databases. Cache its decision
+    * only when this member is probed, after the name buffer has grown. */
+   if (mb->ext_checked)
    {
-      if (!db_state->member_exts)
+      if (!mb->ext_offset)
+         return false;
+      ext = name + mb->ext_offset;
+   }
+   else
+   {
+      ext = path_get_extension(name);
+      if (*_db->task_config->file_exts && !db_state->member_exts)
          db_state->member_exts = string_split(
                _db->task_config->file_exts, "|");
-      if (   db_state->member_exts
-          && !string_list_find_elem_prefix(db_state->member_exts, ".", ext))
-         return false;
+      /* Leave the result uncached if splitting failed so a later
+       * database can retry, as before. */
+      if (!*_db->task_config->file_exts || db_state->member_exts)
+      {
+         mb->ext_checked = true;
+         if (   db_state->member_exts
+             && !string_list_find_elem_prefix(db_state->member_exts, ".", ext))
+            return false;
+         /* An absent extension is a literal. Cache the offset of the
+          * nonempty name's terminator in that case. */
+         mb->ext_offset = (uint32_t)(*ext ? (size_t)(ext - name) : strlen(name));
+      }
    }
    return (_db->flags & DB_HANDLE_FLAG_SCAN_WITHOUT_CORE_MATCH)
       || string_list_find_elem(db_state->claim_exts[i], ext);
