@@ -51,12 +51,12 @@ typedef struct coreaudio
 #define kAudioUnitRenderAction_OutputIsSilence 1
 
 static retro_time_t simulated_usec;
-static unsigned waits, failures, cases;
+static unsigned waits, signals, failures, cases;
 static bool stopped, frozen, start_fails, pause_on_wait;
 static size_t played;
 static float input[48000 * 6];
 static float output[48000 * 6];
-static int semaphore_signal(coreaudio_t *dev) { (void)dev; return 0; }
+static int semaphore_signal(coreaudio_t *dev) { (void)dev; signals++; return 0; }
 static int semaphore_timedwait(coreaudio_t *dev, mach_timespec_t ts);
 static OSStatus AudioOutputUnitStart(coreaudio_t *dev)
 { (void)dev; return start_fails ? -1 : noErr; }
@@ -199,6 +199,7 @@ static void worst_short(unsigned channels)
    AudioUnitRenderActionFlags flags;
    unsigned i, w;
    init(&dev, 8, channels);
+   retro_atomic_store_release_int(&dev.waiters, 1);
    list.mNumberBuffers = 1;
    list.mBuffers[0].mData = data;
    for (i = 0; i < sizeof(queue) / sizeof(queue[0]); i++)
@@ -207,7 +208,9 @@ static void worst_short(unsigned channels)
          rb_write(&dev, input, queue[i] * channels);
       flags = 0;
       list.mBuffers[0].mDataByteSize = 8 * channels * sizeof(float);
+      signals = 0;
       coreaudio_audio_write_cb(&dev, &flags, NULL, 0, 8, &list);
+      CHECK(signals == (queue[i] != 0), "wake the writer when the pull frees space");
    }
    w = (unsigned)retro_atomic_load_acquire_int(&dev.worst_short);
    /* The fourth callback found nothing: eight frames short, none there. */
@@ -259,7 +262,10 @@ static void fragment_buffer(unsigned channels)
    list.mNumberBuffers = 1;
    list.mBuffers[0].mData = data;
    list.mBuffers[0].mDataByteSize = bytes;
+   signals = 0;
+   retro_atomic_store_release_int(&dev.waiters, 1);
    coreaudio_audio_write_cb(&dev, &flags, NULL, 0, 1, &list);
+   CHECK(!signals, "fragment-only output cannot wake a writer for space");
    CHECK(dev.read_ptr == 0, "fragment-only output preserves the complete frame");
    for (i = 0; i < bytes; i++)
       if (((unsigned char*)data)[i])

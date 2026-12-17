@@ -804,6 +804,9 @@ static OSStatus coreaudio_audio_write_cb(void *userdata,
    }
    else
       frames_needed = (size_t)requested_samples;
+   if (!frames_needed)
+      return noErr;
+
    avail = retro_atomic_load_acquire_size(&dev->filled);
 
    if (avail < frames_needed)
@@ -824,8 +827,6 @@ static OSStatus coreaudio_audio_write_cb(void *userdata,
        * ends mid-frame leaves the ring's read cursor offset from its
        * write cursor by a sample, which never comes back. */
       avail -= avail % dev->channels;
-      if (avail > 0)
-         rb_read(dev, outbuf, avail);
       memset(outbuf + avail, 0, (frames_needed - avail) * sizeof(float));
       if (!avail && action_flags)
          *action_flags |= kAudioUnitRenderAction_OutputIsSilence;
@@ -846,10 +847,13 @@ static OSStatus coreaudio_audio_write_cb(void *userdata,
       }
    }
    else
-      rb_read(dev, outbuf, frames_needed);
+      avail = frames_needed;
 
-   /* Wake writer if it might be waiting */
-   coreaudio_signal(dev);
+   if (avail)
+   {
+      rb_read(dev, outbuf, avail);
+      coreaudio_signal(dev);
+   }
 
    return noErr;
 }
