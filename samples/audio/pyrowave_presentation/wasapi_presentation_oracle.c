@@ -80,6 +80,35 @@ static void test_split_ac3_burst(wasapi_t *w)
    w->ac3_frame = NULL;
 }
 
+static void test_stopped_ac3_pump(void)
+{
+   wasapi_t w = {0};
+   float pcm[1536 * 2] = {0};
+   float accumulator[1536 * 2];
+   BYTE frame[IEC61937_AC3_BURST_BYTES];
+   w.flags = WASAPI_FLG_EXCLUSIVE | WASAPI_FLG_RUNNING;
+   w.ac3_in = accumulator;
+   w.ac3_frame = frame;
+   w.ac3_frame_size = 2 * sizeof(float);
+   w.fifo_size = 8192;
+   w.ac3 = rac3_encoder_new(48000, AUDIO_LAYOUT_STEREO, 256);
+   presentation_test_require(w.ac3 && retro_spsc_init(&w.ring, w.fifo_size),
+         "stopped pump setup");
+   retro_atomic_int_init(&w.ac3_inflight, 0);
+   retro_atomic_int_init(&w.pump_run, 0);
+   retro_atomic_int_init(&w.fed, 0);
+   retro_atomic_size_init(&w.fifo_pass_room, 0);
+   retro_atomic_size_init(&w.underruns, 0);
+   presentation_test_require(wasapi_write(&w, pcm, sizeof(pcm)) == sizeof(pcm) &&
+         wasapi_write(&w, pcm, sizeof(pcm)) == sizeof(pcm) &&
+         retro_spsc_read_avail(&w.ring) == IEC61937_AC3_BURST_BYTES &&
+         retro_atomic_load_acquire_int(&w.ac3_inflight) == 1536 &&
+         retro_atomic_load_acquire_size(&w.underruns) == 1,
+         "stopped pump discards whole burst and retires its PCM frames");
+   retro_spsc_free(&w.ring);
+   rac3_encoder_free(w.ac3);
+}
+
 static void test_pass_room(wasapi_t *w)
 {
    static const BYTE data[24] = {0};
@@ -110,6 +139,7 @@ void wasapi_presentation_unit(void)
    test_pass_room(w);
    test_render_retry(w);
    test_split_ac3_burst(w);
+   test_stopped_ac3_pump();
    presentation_test_require(!wasapi_presentation_position(w, &position), "unsupported capability");
    memset(&vtable, 0, sizeof(vtable));
    vtable.GetPosition = presentation_test_get_position;

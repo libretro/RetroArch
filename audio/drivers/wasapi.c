@@ -2920,15 +2920,15 @@ static ssize_t wasapi_write_ac3(wasapi_t *w, const void *data, size_t len)
          size_t n = rac3_encode_frame(w->ac3, pcm, w->ac3_frame, rac3_encoder_frame_bytes(w->ac3));
          ssize_t written = wasapi_write_ac3_burst(w, n);
          w->ac3_in_frames = 0;
-         if (written < 0)
-            return -1;
-         if ((size_t)written < IEC61937_AC3_BURST_BYTES)
+         if (written != IEC61937_AC3_BURST_BYTES)
          {
-            /* Cut short: only the pump takes room and the room was
-             * checked, so this is a blocking write that gave up (the
-             * pump stopped, or the bounded wait ran out). The stream
-             * has part of a burst; the receiver resyncs at the next
-             * preamble. Counted with the underruns for the overlay. */
+#ifdef HAVE_THREADS
+            /* The threaded writer publishes a whole burst or none.
+             * The pump cannot retire a discarded block. */
+            retro_atomic_fetch_add_int(&w->ac3_inflight, -1536);
+#endif
+            if (written < 0)
+               return -1;
 #ifdef HAVE_THREADS
             retro_atomic_fetch_add_size(&w->underruns, 1);
 #endif
@@ -2963,6 +2963,7 @@ static ssize_t wasapi_write_raw(wasapi_t *w, const void *data, size_t len)
       /* Both modes: the fifo only; the pump feeds the device.
        * Non-blocking: what fits. Blocking: wait for the pump to free
        * room, bounded as every wait here is. */
+      size_t  min_room = w->ac3 ? len : 1;
       int     laps     = 0;
       int64_t bound_us = wasapi_wait_bound_us(w, 0);
       int     laps_max = wasapi_wait_laps(bound_us);
@@ -2970,7 +2971,7 @@ static ssize_t wasapi_write_raw(wasapi_t *w, const void *data, size_t len)
       {
          size_t room = wasapi_ring_room(w);
          size_t ir   = len - _len;
-         if (!room)
+         if (room < min_room)
          {
             int key;
             if (flg & WASAPI_FLG_NONBLOCK)
@@ -2982,7 +2983,7 @@ static ssize_t wasapi_write_raw(wasapi_t *w, const void *data, size_t len)
              * the commit bumps the epoch and the commit falls
              * through. */
             key = retro_eventcount_prepare_wait(&w->park);
-            if (wasapi_ring_room(w))
+            if (wasapi_ring_room(w) >= min_room)
             {
                retro_eventcount_cancel_wait(&w->park);
                continue;
