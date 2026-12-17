@@ -6948,8 +6948,8 @@ static int64_t audio_transfer_opus_seek_to(struct audio_transfer_opus *op,
  * with room for the whole packet, decoded straight into it and
  * reported in *direct instead (pending stays empty).  Only a packet
  * whose frames all go out as decoded is taken that way: none of the
- * pre-skip left to drop off its front, and no movie timeline to map
- * it through.  The end bound still applies, by count alone. */
+ * pre-skip left to drop off its front, and no timeline gap or
+ * overlap to adjust.  The end bound still applies. */
 static int audio_transfer_opus_fill_into(struct audio_transfer_opus *op,
       int fmt, void *dst, size_t room, size_t *direct)
 {
@@ -7001,8 +7001,24 @@ static int audio_transfer_opus_fill_into(struct audio_transfer_opus *op,
          if (!r && op->time.enabled) { op->time.eof = 1; op->wall = 0; }
          return r;
       }
-      into = dst && !op->preskip_left && !op->time.enabled
-            && audio_transfer_opus_pkt_frames(pdata, plen) <= (int64_t)room;
+      into = 0;
+      if (dst && !op->preskip_left)
+      {
+         int64_t count = audio_transfer_opus_pkt_frames(pdata, plen);
+         if (count > 0 && (uint64_t)count <= room)
+         {
+            if (!op->time.enabled)
+               into = 1;
+            else if (!pad && (op->limit < 0 || count <= op->limit - op->emitted))
+            {
+               /* Preview the same timestamp rounding as the pending path.
+                * Commit only after decoding, using the actual frame count. */
+               struct audio_transfer_time next = op->time;
+               into = audio_transfer_time_map(&next, 0, (size_t)count)
+                     && next.pending == next.position;
+            }
+         }
+      }
       r    = ROPUS_ERR_ROOM;
       if (into)
       {
@@ -7133,11 +7149,21 @@ static int audio_transfer_opus_movie_read(struct audio_transfer_opus *op,
    op->yielded = 0;
    while (produced < frames)
    {
-      size_t take, skip;
+      size_t take, skip, direct = 0, room = frames - produced;
       int r;
       if (++walked > 32) { op->yielded = 1; break; }
       if (op->time.total >= 0 && op->time.position >= op->time.total) break;
-      r = audio_transfer_opus_fill(op, fmt);
+      if (op->time.total >= 0 && (uint64_t)(op->time.total - op->time.position) < room)
+         room = (size_t)(op->time.total - op->time.position);
+      r = audio_transfer_opus_fill_into(op, fmt,
+            (uint8_t*)out + produced * op->channels * elem, room, &direct);
+      if (direct)
+      {
+         op->time.position += (int64_t)direct;
+         op->time.pending  += (int64_t)direct;
+         produced += direct;
+         continue;
+      }
       if (r == -3) { op->yielded = 1; break; }
       if (r < 0) return AUDIO_PROCESS_ERROR;
       if (!r && op->wall) break;
@@ -7153,10 +7179,7 @@ static int audio_transfer_opus_movie_read(struct audio_transfer_opus *op,
       skip = audio_transfer_time_overlap(&op->time, op->pend_frames);
       op->pend_pos += skip;
       op->pend_frames -= skip;
-      take = frames - produced;
-      if (take > op->pend_frames) take = op->pend_frames;
-      if (op->time.total >= 0 && (uint64_t)(op->time.total - op->time.position) < take)
-         take = (size_t)(op->time.total - op->time.position);
+      take = room < op->pend_frames ? room : op->pend_frames;
       memcpy((uint8_t*)out + produced * op->channels * elem,
             (const uint8_t*)op->pend + op->pend_pos * op->channels * elem,
             take * op->channels * elem);

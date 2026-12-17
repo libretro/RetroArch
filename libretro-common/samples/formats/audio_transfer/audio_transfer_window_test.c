@@ -163,8 +163,11 @@ static test_sample *decode_resident(const char *path, enum audio_type_enum ty,
          pcm = np;
          cap = ncap;
       }
+      /* Force standard 20 ms Opus packets through pending PCM in the
+       * reference. The larger window reads can decode straight to out. */
       test_audio_read(ctx, ty, pcm + frames * ch,
-            chunk_frames(ch), &got);
+            ty == AUDIO_TYPE_OPUS && chunk_frames(ch) > 479
+               ? 479 : chunk_frames(ch), &got);
       if (!got)
          break;
       frames += got;
