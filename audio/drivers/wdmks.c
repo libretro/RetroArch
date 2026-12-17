@@ -4423,12 +4423,16 @@ static bool wdmks_mic_packets_drain(wdmks_mic_t *m)
       bytes = p->header.DataUsed;
       if (bytes > m->packet_bytes)
          bytes = m->packet_bytes;
-      bytes -= bytes % m->frame_bytes;
-      if (bytes)
-         m->packet_read += wdmks_mic_fold(m, p->data + m->packet_read,
-               bytes - m->packet_read);
-      if (m->packet_read < bytes)
-         return true;
+      bytes -= m->packet_read;
+      if (bytes >= m->frame_bytes)
+      {
+         size_t took = wdmks_mic_fold(m, p->data + m->packet_read, bytes);
+         if (bytes - took >= m->frame_bytes)
+         {
+            m->packet_read += took;
+            return true;
+         }
+      }
       m->packet_read = 0;
       p->pending = false;
       if (!wdmks_mic_packet_submit(m, p))
