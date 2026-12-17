@@ -6146,7 +6146,8 @@ static bool audio_driver_inline_process(audio_driver_state_t *audio_st,
    {
       /* A packed batch needs no canonical speaker slots until a
        * stretch or filter actually consumes the wide frames. */
-      if (tempo == 65536 && audio_stretch_stream_quiescent(t->stream)
+      if ((tempo == 65536 || audio_st->transport_lpf_only)
+            && audio_stretch_stream_quiescent(t->stream)
             && audio_speed_lpf_quiescent(&t->lpf))
       {
          if (frames)
@@ -6184,8 +6185,12 @@ static bool audio_driver_inline_process(audio_driver_state_t *audio_st,
       {
          if (!audio_speed_lpf_quiescent(&t->lpf))
          {
-            audio_speed_lpf_process_into(&t->lpf, output, t->output, frames);
-            output = t->output;
+            /* The raw stream may return the packed transport buffer
+             * as a view. Its unfiltered tail is already in place. */
+            void *dst = input_channels != t->channels && output == t->source
+                  ? t->source : t->output;
+            audio_speed_lpf_process_into(&t->lpf, output, dst, frames);
+            output = dst;
          }
          /* Filter-only retains ordinary pitch-changing SRC. The achieved
           * fast-forward duration was already measured above, once per input. */

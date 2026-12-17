@@ -107,7 +107,7 @@ static void independent_lpf_cases(void)
       {
          float *reference = NULL;
          size_t reference_frames = 0;
-         for (mode = 0; mode < 2; mode++)
+         for (mode = 0; mode < 3; mode++)
          {
             audio_speed_lpf_t lpf;
             struct audio_inline_transport *saved;
@@ -124,6 +124,7 @@ static void independent_lpf_cases(void)
                st->resampler_int16_free = sinc_resampler_int16_free;
                st->resampler_int16_reset = sinc_resampler_int16_reset;
             }
+            st->core_multi = mode == 2;
             snap_pause(false);
             settings->bools.audio_time_stretch = false;
             settings->bools.audio_time_stretch_lowpass = mode != 0;
@@ -133,6 +134,8 @@ static void independent_lpf_cases(void)
             CHECK(audio_driver_transport_configure(settings), "LPF-only configure");
             saved = st->inline_transport;
             CHECK((saved != NULL) == (mode != 0), "LPF-only preparation policy");
+            if (mode == 2 && saved)
+               memset(saved->output, 0x5a, 64);
             audio_speed_lpf_init(&lpf, (unsigned)st->input, 2, native);
             cutoff = audio_speed_lpf_cutoff((unsigned)st->input, tempo);
             if (cutoff) audio_speed_lpf_set(&lpf, true, cutoff);
@@ -176,6 +179,13 @@ static void independent_lpf_cases(void)
                      "LPF-only differs from native LPF plus ordinary SRC");
                CHECK(saved && audio_stretch_stream_quiescent(saved->stream)
                      && saved->cutoff == cutoff, "LPF-only retained WSOLA history");
+               if (mode == 2 && saved)
+               {
+                  unsigned byte;
+                  for (byte = 0; byte < 64; byte++)
+                     CHECK(((const uint8_t*)saved->output)[byte] == 0x5a,
+                           "wide filter-only playback wrote a second output buffer");
+               }
                CHECK(audio_driver_stop() && audio_driver_start(false), "LPF-only stop/restart");
             }
             audio_driver_deinit_internal(true);
@@ -187,7 +197,7 @@ static void independent_lpf_cases(void)
    settings->floats.slowmotion_ratio = 1;
    runloop_state_get_ptr()->flags = 0;
    audio_driver_publish_runloop();
-   printf("independent native lowpass: 10 cases, %u failures\n", failures - before);
+   printf("independent native lowpass, %u failures\n", failures - before);
 }
 
 extern bool test_frame_reversed;
