@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-static size_t preview_resizes, preview_mallocs, preview_copies;
+static size_t preview_resizes, preview_mallocs, preview_copies, preview_moves;
 static void *preview_last_resize;
 static void *preview_realloc(void *ptr, size_t size)
 {
@@ -21,6 +21,12 @@ static void *preview_memcpy(void *out, const void *in, size_t size)
    preview_copies += size;
    return memcpy(out, in, size);
 }
+static void *preview_memmove(void *out, const void *in, size_t size)
+{
+   preview_moves += size;
+   return memmove(out, in, size);
+}
+#define memmove preview_memmove
 #define realloc preview_realloc
 #define malloc preview_malloc
 #define memcpy preview_memcpy
@@ -28,6 +34,7 @@ static void *preview_memcpy(void *out, const void *in, size_t size)
 #undef realloc
 #undef malloc
 #undef memcpy
+#undef memmove
 
 static uint32_t preview_le32(const uint8_t *p)
 {
@@ -53,6 +60,39 @@ static void preview_wave(const float *pcm, size_t frames, unsigned rate,
    }
 }
 
+/* Keep decoding history unchanged while moving startup trim across two
+ * more packets. This helper tests the preview's OpusHead contract; the
+ * unchanged full preview is its PCM reference, shifted by exactly 40 ms. */
+static void preview_skip_packets(uint8_t *bytes, size_t size,
+      const float *all, const int16_t *all16, size_t frames, unsigned channels)
+{
+   size_t at, count, extra = 1920;
+   unsigned skip, rate, got_channels;
+   float *out;
+   int16_t *out16;
+   for (at = 0; at + 19 <= size; at++)
+      if (!memcmp(bytes + at, "OpusHead", 8)) break;
+   assert(at + 19 <= size && frames > extra + 48);
+   skip = (unsigned)bytes[at + 10] | ((unsigned)bytes[at + 11] << 8);
+   assert(skip + extra <= 65535);
+   bytes[at + 10] = (uint8_t)(skip + extra);
+   bytes[at + 11] = (uint8_t)((skip + extra) >> 8);
+   preview_moves = 0;
+   assert(rwebm_audio_decode_f32(bytes, size, 1, &out, &count, &rate, &got_channels));
+   assert(count == 48 && rate == 48000 && got_channels == channels);
+   assert(preview_moves <= count * channels * sizeof(float));
+   assert(!memcmp(out, all + extra * channels, count * channels * sizeof(float)));
+   free(out);
+   preview_moves = 0;
+   assert(rwebm_audio_decode(bytes, size, 1, &out16, &count, &rate, &got_channels));
+   assert(count == 48 && rate == 48000 && got_channels == channels);
+   assert(preview_moves <= count * channels * sizeof(int16_t));
+   assert(!memcmp(out16, all16 + extra * channels, count * channels * sizeof(int16_t)));
+   free(out16);
+   bytes[at + 10] = (uint8_t)skip;
+   bytes[at + 11] = (uint8_t)(skip >> 8);
+}
+
 int main(int argc, char **argv)
 {
    FILE *fp;
@@ -66,6 +106,16 @@ int main(int argc, char **argv)
    static const unsigned caps[] = {1, 7, 100, 1000};
    int vorbis;
    (void)preview_malloc;
+   assert(rwebm_opus_end_trim(-1, 960) == 0);
+   assert(rwebm_opus_end_trim(0, 0) == 0);
+   assert(rwebm_opus_end_trim(1, 960) == 1);
+   assert(rwebm_opus_end_trim(20833, 960) == 1);
+   assert(rwebm_opus_end_trim(20834, 960) == 2);
+   assert(rwebm_opus_end_trim(19999999, 960) == 960);
+   assert(rwebm_opus_end_trim(20000000, 960) == 960);
+   assert(rwebm_opus_end_trim(20000001, 960) == 960);
+   assert(rwebm_opus_end_trim((int64_t)((~(uint64_t)0) >> 1), 960) == 960);
+   assert(rwebm_opus_end_trim((int64_t)((~(uint64_t)0) >> 1), 0) == 0);
    assert(argc == 4); vorbis = !strcmp(argv[3], "vorbis");
    fp = fopen(argv[1], "rb"); assert(fp);
    assert(!fseek(fp, 0, SEEK_END)); length = ftell(fp);
@@ -81,16 +131,21 @@ int main(int argc, char **argv)
    for (i = 0; i < sizeof(caps)/sizeof(caps[0]); i++)
    {
       size_t wanted = (size_t)rate * caps[i] / 1000;
+      preview_moves = 0;
       assert(rwebm_audio_decode_f32(bytes, size, caps[i], &part, &count, &part_rate, &part_channels));
       assert(count == wanted && rate == part_rate && channels == part_channels);
+      assert(preview_moves <= count * channels * sizeof(float));
       assert(!memcmp(all, part, count * channels * sizeof(float))); free(part);
+      preview_moves = 0;
       assert(rwebm_audio_decode(bytes, size, caps[i], &part16, &count, &part_rate, &part_channels));
+      assert(preview_moves <= wanted * channels * sizeof(int16_t));
       assert(count == wanted && !memcmp(all16, part16, count * channels * sizeof(int16_t))); free(part16);
-      preview_resizes = preview_mallocs = preview_copies = 0; preview_last_resize = NULL;
+      preview_resizes = preview_mallocs = preview_copies = preview_moves = 0; preview_last_resize = NULL;
       assert(rwebm_audio_decode_wav(bytes, size, caps[i], &wave, &wave_size));
       /* The producer's allocation is returned directly, including its
        * reserved header. No Ogg staging and no PCM-to-WAVE allocation. */
       assert(!preview_mallocs && wave == preview_last_resize);
+      assert(preview_moves <= wanted * channels * sizeof(float));
       if (vorbis) assert(preview_resizes == 1);
 #ifndef MSB_FIRST
       assert(preview_copies == 44);
@@ -111,6 +166,7 @@ int main(int argc, char **argv)
       }
       free(prefix);
    }
+   if (!vorbis) preview_skip_packets(bytes, size, all, all16, frames, channels);
    free(bytes); free(all); free(all16);
    puts("PASS: borrowed preview packets, direct WAVE allocation, f32/s16 caps and short prefixes");
    return 0;

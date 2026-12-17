@@ -115,6 +115,15 @@ static int rwebm_pcm_reserve(rwebm_pcm_acc *a, size_t add_frames)
  * same number; take it from ropus rather than restating it. */
 #define RWEBM_OPUS_MAX_FRAMES ROPUS_MAX_FRAME
 
+/* A packet produces at most ROPUS_MAX_FRAME frames. Cap before the
+ * nanoseconds-to-frames multiply: container padding may be INT64_MAX. */
+static unsigned rwebm_opus_end_trim(int64_t ns, unsigned frames)
+{
+   if (ns <= 0) return 0;
+   if (ns >= (int64_t)frames * 1000000000 / 48000) return frames;
+   return (unsigned)((ns * 48000 + 999999999) / 1000000000);
+}
+
 static int rwebm_audio_decode_opus(rwebm_t *m, const rwebm_track *t,
       int track_idx, rwebm_pcm_acc *a, unsigned *rate)
 {
@@ -149,22 +158,21 @@ static int rwebm_audio_decode_opus(rwebm_t *m, const rwebm_track *t,
                (size_t)RWEBM_OPUS_MAX_FRAMES * a->channels);
       if (produced < 0)
          break;                    /* malformed packet: keep what we have */
-      if (pkt.discard_padding > 0)
-      {
-         int64_t drop = (pkt.discard_padding * 48000 + 999999999)
-               / 1000000000;
-         if (drop > produced)
-            drop = produced;
-         produced -= (int)drop;
-      }
+      produced -= (int)rwebm_opus_end_trim(pkt.discard_padding,
+            (unsigned)produced);
       if (skip)
       {
          size_t s = ((size_t)produced < skip) ? (size_t)produced : skip;
-         if (s)
+         size_t keep = (size_t)produced - s;
+         /* The decoder still synthesizes the whole packet, but samples
+          * beyond a capped preview never need to be compacted. */
+         if (a->max_frames && keep > a->max_frames - a->frames)
+            keep = a->max_frames - a->frames;
+         if (s && keep)
             memmove(RWEBM_ACC_AT(a, a->frames),
                   RWEBM_ACC_AT(a, a->frames + s),
-                  ((size_t)produced - s) * a->channels * a->elem);
-         produced -= (int)s;
+                  keep * a->channels * a->elem);
+         produced = (int)keep;
          skip     -= s;
       }
       a->frames += (size_t)produced;
