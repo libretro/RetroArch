@@ -271,6 +271,13 @@ static size_t task_database_index_budget(void)
 #define SCAN_MEMBER_HITS 64
 #endif
 
+enum scan_member_ext_state
+{
+   SCAN_EXT_UNCHECKED = 0,
+   SCAN_EXT_CHECKED,
+   SCAN_EXT_FIRST
+};
+
 /* An archive's directory, read once: each member's stored CRC (0:
  * none stored), size and name, in directory order.  Directories are
  * left out.  A first member with no stored CRC (a zstd stream, a
@@ -286,7 +293,7 @@ typedef struct scan_member
    uint32_t crc;
    uint32_t hit_crc;   /* the record's crc */
    bool     hit;
-   bool     ext_checked;
+   uint8_t  ext_state; /* enum scan_member_ext_state */
    bool     is_sheet;  /* CUE and GDI sheets are excluded from set_fp */
    bool     hit_arc;   /* the record's rom_name names this archive */
    uint32_t ext_offset; /* from name, zero when the scan filter rejects it */
@@ -1609,7 +1616,7 @@ static scan_members_t *task_database_members_read(const char *path)
       m->list[m->count].size = w->userdata.size;
       m->list[m->count].name = used;
       m->list[m->count].crc  = w->userdata.crc;
-      m->list[m->count].ext_checked = false;
+      m->list[m->count].ext_state   = SCAN_EXT_UNCHECKED;
       m->list[m->count].ext_offset  = 0;
       m->list[m->count].is_sheet = len >= 4 && name[len - 4] == '.'
             && (   string_is_equal_noncase(name + len - 3, "cue")
@@ -3314,7 +3321,8 @@ static bool task_database_every_wanted(manual_scan_handle_t *_db,
 /* Whether the expansion would look @mb up in database @i: in the
  * scan's extensions, and claimed by its own. */
 static bool task_database_member_gate(manual_scan_handle_t *_db,
-      database_state_handle_t *db_state, size_t i, scan_member_t *mb)
+      database_state_handle_t *db_state, size_t i, scan_member_t *mb,
+      int *first_claim)
 {
    const char *name;
    const char *ext;
@@ -3324,7 +3332,7 @@ static bool task_database_member_gate(manual_scan_handle_t *_db,
    name = db_state->members->names + mb->name;
    /* The scan filter is fixed across databases. Cache its decision
     * only when this member is probed, after the name buffer has grown. */
-   if (mb->ext_checked)
+   if (mb->ext_state != SCAN_EXT_UNCHECKED)
    {
       if (!mb->ext_offset)
          return false;
@@ -3340,17 +3348,28 @@ static bool task_database_member_gate(manual_scan_handle_t *_db,
        * database can retry, as before. */
       if (!*_db->task_config->file_exts || db_state->member_exts)
       {
-         mb->ext_checked = true;
+         mb->ext_state = SCAN_EXT_CHECKED;
          if (   db_state->member_exts
              && !string_list_find_elem_prefix(db_state->member_exts, ".", ext))
             return false;
          /* An absent extension is a literal. Cache the offset of the
           * nonempty name's terminator in that case. */
          mb->ext_offset = (uint32_t)(*ext ? (size_t)(ext - name) : strlen(name));
+         if (!strcmp(ext, db_state->members->first_ext))
+            mb->ext_state = SCAN_EXT_FIRST;
       }
    }
-   return (_db->flags & DB_HANDLE_FLAG_SCAN_WITHOUT_CORE_MATCH)
-      || string_list_find_elem(db_state->claim_exts[i], ext);
+   if (_db->flags & DB_HANDLE_FLAG_SCAN_WITHOUT_CORE_MATCH)
+      return true;
+   /* Members often share the first extension. Only the extension
+    * comparison survives a database change, never the core claim. */
+   if (mb->ext_state == SCAN_EXT_FIRST)
+   {
+      if (*first_claim < 0)
+         *first_claim = string_list_find_elem(db_state->claim_exts[i], ext) != 0;
+      return *first_claim != 0;
+   }
+   return string_list_find_elem(db_state->claim_exts[i], ext) != 0;
 }
 
 /* @rom_name names the archive @path: an archive name whose name less
@@ -3410,6 +3429,7 @@ static enum scan_verdict task_database_iterate_every(
    const char     *rdb = db_state->list->elems[i].data;
    size_t          k;
    unsigned        n   = 0;
+   int     first_claim = -1;
 
    /* No member can match a database without a core claim unless
     * the scan explicitly ignores core matching. */
@@ -3434,7 +3454,7 @@ static enum scan_verdict task_database_iterate_every(
        * there if the build yields, skipping the rejected prefix. */
       if (!size_known)
       {
-         if (!task_database_member_gate(_db, db_state, i, mb))
+         if (!task_database_member_gate(_db, db_state, i, mb, &first_claim))
             continue;
          if (!task_database_fill_db_min_max(db_state, NULL))
          {
@@ -3447,7 +3467,8 @@ static enum scan_verdict task_database_iterate_every(
               || db_state->min_sizes[i] > (int64_t)mb->size
               || db_state->max_sizes[i] < (int64_t)mb->size))
          continue;
-      if (size_known && !task_database_member_gate(_db, db_state, i, mb))
+      if (   size_known
+          && !task_database_member_gate(_db, db_state, i, mb, &first_claim))
          continue;
       if (   db_state->crc_index[i]
           && database_info_list_lookup_crc(&indexed, db_state->crc_index[i],
