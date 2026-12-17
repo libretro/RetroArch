@@ -5025,6 +5025,16 @@ static void materialui_release_previous_picture(materialui_handle_t *mui)
    }
 }
 
+/* Only the file browser owns the thumbnail queue here. History shares
+ * it with playlist rows, whose pending requests must remain valid. */
+static void materialui_reset_browser_selection(materialui_handle_t *mui)
+{
+   if ((mui->flags & MUI_FLAG_IS_FILE_LIST)
+         && mui->browser_thumbnail->status == GFX_THUMBNAIL_STATUS_PENDING)
+      gfx_thumbnail_cancel_pending_requests();
+   gfx_thumbnail_reset(mui->browser_thumbnail);
+}
+
 static void materialui_browser_update(materialui_handle_t *mui,
       struct menu_state *menu_st, bool opening)
 {
@@ -5135,7 +5145,7 @@ static void materialui_browser_update(materialui_handle_t *mui,
          mui->pointer_press_cancelled = true;
       if (*mui->browser_path)
       {
-         gfx_thumbnail_reset(mui->browser_thumbnail);
+         materialui_reset_browser_selection(mui);
          materialui_hide_fullscreen_thumbnails(mui, false);
       }
       mui->browser_path[0] = '\0';
@@ -5174,7 +5184,7 @@ static void materialui_browser_update(materialui_handle_t *mui,
          mui->browser_thumbnail = mui->previous_picture == &mui->browser_slots[0]
                ? &mui->browser_slots[1] : &mui->browser_slots[0];
       }
-      gfx_thumbnail_reset(mui->browser_thumbnail);
+      materialui_reset_browser_selection(mui);
       mui->browser_suspended = false;
       mui->browser_preview_due = 0;
       /* Changing playback mode alone does not change the path. */

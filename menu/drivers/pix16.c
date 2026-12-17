@@ -12339,7 +12339,13 @@ static void pix16_navigation_set(void *data, bool scroll)
    if (pix)
    {
       if (pix->media_active && !menu_media_controls_settings_active(&pix->media))
+      {
+         /* A skipped file must not complete into the next picture's slot. */
+         if (retro_atomic_load_acquire_int(&pix->media_image.status)
+               == GFX_THUMBNAIL_STATUS_PENDING)
+            gfx_thumbnail_cancel_pending_requests();
          pix16_media_open(pix);
+      }
       pix->flags |= PIX16_FLAG_FORCE_REDRAW;
    }
 }
