@@ -4523,20 +4523,25 @@ static bool wdmks_mic_rt_drain(wdmks_mic_t *m)
 
    if (!wdmks_mic_rt_sample(m))
       return false;
-   unread  = (size_t)(m->rt_captured - m->rt_taken);
-   unread -= unread % m->frame_bytes;
+   /* The sampled cursor and all completed reads are frame-aligned. */
+   unread = (size_t)(m->rt_captured - m->rt_taken);
    if (!unread)
       return true;
 
    if (m->rt_barrier)
       MemoryBarrier();
    first = m->rt_size - m->rt_read;
-   if (first > unread)
-      first = unread;
-   took = wdmks_mic_fold(m, m->rt_buf + m->rt_read, first);
-   if (took == first && unread > first)
-      took += wdmks_mic_fold(m, m->rt_buf, unread - first);
-   m->rt_read  = (m->rt_read + took) % m->rt_size;
+   took = wdmks_mic_fold(m, m->rt_buf + m->rt_read,
+         unread < first ? unread : first);
+   if (took == first)
+   {
+      m->rt_read = 0;
+      if (unread > first)
+         m->rt_read = wdmks_mic_fold(m, m->rt_buf, unread - first);
+      took += m->rt_read;
+   }
+   else
+      m->rt_read += took;
    m->rt_taken += took;
    return true;
 }
