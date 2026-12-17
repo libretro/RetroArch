@@ -3691,14 +3691,6 @@ static uint8_t materialui_count_lines(const char *str)
    return lines;
 }
 
-static bool materialui_show_sublabel_for_entry(menu_entry_t *entry, bool entry_selected)
-{
-   settings_t *settings  = config_get_ptr();
-   bool show_sublabels   = settings->bools.menu_show_sublabels;
-   bool current_sel_only = settings->bools.menu_show_sublabels_current_selection_only;
-   return show_sublabels && *entry->sublabel && (!current_sel_only || entry_selected);
-}
-
 /* Reserve the same trailing column during measurement and drawing.
  * On very narrow layouts keep the switch alongside the title only. */
 static bool materialui_has_switch_column(const materialui_handle_t *mui,
@@ -6195,7 +6187,7 @@ static void materialui_render_menu_entry_default(
    /* Draw entry sublabel
     * > Must be done before label + value, since it
     *   affects y offset positions */
-   if (materialui_show_sublabel_for_entry(entry, entry_selected))
+   if (*entry->sublabel)
    {
       /* Note: Due to the way the selection highlight
        * marker is drawn (height is effectively 1px larger
@@ -6561,7 +6553,7 @@ static void materialui_render_menu_entry_playlist_list(
    /* Draw entry sublabel
     * > Must be done before label, since it
     *   affects y offset positions */
-   if (materialui_show_sublabel_for_entry(entry, entry_selected))
+   if (*entry->sublabel)
    {
       /* Centre the title and metadata together, including their gap. */
       int vertical_margin = (node->entry_height - node->text_height
@@ -6995,7 +6987,7 @@ static void materialui_render_menu_entry_savestate_list(
    /* Draw entry sublabel
     * > Must be done before label + value, since it
     *   affects y offset positions */
-   if (materialui_show_sublabel_for_entry(entry, entry_selected))
+   if (*entry->sublabel)
    {
       /* Note: Due to the way the selection highlight
        * marker is drawn (height is effectively 1px larger
@@ -7668,7 +7660,7 @@ static void materialui_render_browser_pane(materialui_handle_t *mui,
 MUI_NOINLINE static void materialui_render_menu_list(
       materialui_handle_t *mui, gfx_display_t *p_disp,
       void *userdata, size_t selection,
-      unsigned video_dims,
+      unsigned video_dims, uint32_t menu_flags,
       int x_offset)
 {
    size_t i;
@@ -7686,8 +7678,11 @@ MUI_NOINLINE static void materialui_render_menu_list(
    bool entry_value_enabled    =
             (mui->list_view_type == MUI_LIST_VIEW_DEFAULT)
          || (mui->list_view_type == MUI_LIST_VIEW_SAVESTATE);
+   /* Use the frame snapshot before running any sublabel callbacks. */
+   bool selected_only = (menu_flags & VIDEO_MENU_FLAG_SHOW_SUBLABELS_CURRENT_SELECTION_ONLY) != 0;
    bool entry_sublabel_enabled =
-            (mui->list_view_type != MUI_LIST_VIEW_PLAYLIST_THUMB_DUAL_ICON)
+            (menu_flags & VIDEO_MENU_FLAG_SHOW_SUBLABELS)
+         && (mui->list_view_type != MUI_LIST_VIEW_PLAYLIST_THUMB_DUAL_ICON)
          && (mui->list_view_type != MUI_LIST_VIEW_PLAYLIST_THUMB_DESKTOP);
    if (!list)
       return;
@@ -7715,7 +7710,7 @@ MUI_NOINLINE static void materialui_render_menu_list(
       if (entry_value_enabled)
          entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED
                       | MENU_ENTRY_FLAG_BASELINE_ENABLED;
-      if (entry_sublabel_enabled)
+      if (entry_sublabel_enabled && (!selected_only || entry_selected))
          entry.flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
 
       menu_entry_get(&entry, 0, i, NULL, true);
@@ -9745,7 +9740,7 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
    if (list && list->size)
       materialui_render_menu_list(mui, p_disp,
             userdata, selection,
-            video_info->dims, list_x_offset);
+            video_info->dims, video_info->menu.flags, list_x_offset);
 
    /* Flush first layer of text
     * > Menu list only uses list and hint fonts */

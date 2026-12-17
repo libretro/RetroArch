@@ -158,6 +158,20 @@ static void test_sublabel_view(materialui_handle_t *mui)
    mui->word_wrap = saved_wrap;
 }
 
+static unsigned sublabel_calls[2];
+
+static int test_row_sublabel(file_list_t *list, unsigned type, unsigned i,
+      const char *label, const char *path, char *s, size_t len)
+{
+   (void)list;
+   (void)type;
+   (void)label;
+   (void)path;
+   sublabel_calls[i]++;
+   strlcpy(s, "Hint", len);
+   return 0;
+}
+
 static void test_render_row(materialui_handle_t *mui, void *userdata,
       unsigned dims, materialui_node_t *node, menu_entry_t *entry,
       bool selected, bool feedback, unsigned header, int offset)
@@ -210,6 +224,11 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
          void (*render)(materialui_handle_t*, void*, unsigned, materialui_node_t*,
                menu_entry_t*, bool, bool, unsigned, int) = materialui_render_menu_entry;
          unsigned count = 0;
+         menu_file_list_cbs_t cbs = {0};
+         enum materialui_list_view_type layout = mui->list_view_type;
+         unsigned pane = mui->browser_pane_width;
+         void (*aux)(materialui_handle_t*, void*, unsigned, unsigned, int,
+               file_list_t*, size_t) = materialui_render_selected_entry_aux;
          /* Keep a third allocated row as a sentinel outside the live list. */
          rows->size = 2;
          items[0].label = (char*)"unused";
@@ -217,14 +236,40 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
          nodes[0].icon_type = MUI_ICON_TYPE_INTERNAL;
          nodes[1].icon_type = MUI_ICON_TYPE_MENU_CONTENTLESS_CORE;
          materialui_render_menu_entry = test_render_row;
+         materialui_render_selected_entry_aux = NULL;
+         mui->browser_pane_width = 0;
+         mui->list_view_type = MUI_LIST_VIEW_DEFAULT;
+         cbs.action_sublabel = test_row_sublabel;
+         items[0].actiondata = items[1].actiondata = &cbs;
+         sublabel_calls[0] = sublabel_calls[1] = 0;
          mui->flags &= ~MUI_FLAG_SCROLLBAR_ACTIVE;
          mui->first_onscreen_entry = 0;
          mui->last_onscreen_entry = 2;
-         materialui_render_menu_list(mui, disp_get_ptr(), &count, (size_t)-1, mui->last_dims, 0);
+         materialui_render_menu_list(mui, disp_get_ptr(), &count, (size_t)-1, mui->last_dims, 0, 0);
          CHECK("render row range stops at the live list size", count == 2);
+         CHECK("hidden sublabels skip callbacks", !sublabel_calls[0] && !sublabel_calls[1]);
+         materialui_render_menu_list(mui, disp_get_ptr(), &count, 1, mui->last_dims,
+               VIDEO_MENU_FLAG_SHOW_SUBLABELS | VIDEO_MENU_FLAG_SHOW_SUBLABELS_CURRENT_SELECTION_ONLY, 0);
+         CHECK("selected row alone requests a sublabel", !sublabel_calls[0] && sublabel_calls[1] == 1);
+         sublabel_calls[0] = sublabel_calls[1] = 0;
+         materialui_render_menu_list(mui, disp_get_ptr(), &count, 1, mui->last_dims,
+               VIDEO_MENU_FLAG_SHOW_SUBLABELS, 0);
+         CHECK("all visible rows request sublabels", sublabel_calls[0] == 1 && sublabel_calls[1] == 1);
+         sublabel_calls[0] = sublabel_calls[1] = 0;
+         mui->list_view_type = MUI_LIST_VIEW_PLAYLIST_THUMB_DESKTOP;
+         materialui_render_menu_list(mui, disp_get_ptr(), &count, 1, mui->last_dims,
+               VIDEO_MENU_FLAG_SHOW_SUBLABELS, 0);
+         mui->list_view_type = MUI_LIST_VIEW_PLAYLIST_THUMB_DUAL_ICON;
+         materialui_render_menu_list(mui, disp_get_ptr(), &count, 1, mui->last_dims,
+               VIDEO_MENU_FLAG_SHOW_SUBLABELS, 0);
+         CHECK("desktop and dual icon skip sublabels", !sublabel_calls[0] && !sublabel_calls[1]);
+         items[0].actiondata = items[1].actiondata = NULL;
+         mui->list_view_type = layout;
+         mui->browser_pane_width = pane;
+         materialui_render_selected_entry_aux = aux;
          count = 0;
          rows->size = 0;
-         materialui_render_menu_list(mui, disp_get_ptr(), &count, (size_t)-1, mui->last_dims, 0);
+         materialui_render_menu_list(mui, disp_get_ptr(), &count, (size_t)-1, mui->last_dims, 0, 0);
          CHECK("empty list has no render rows", !count);
          materialui_render_menu_entry = render;
          items[0].label = items[1].label = NULL;
