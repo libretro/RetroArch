@@ -1464,7 +1464,11 @@ struct raac
    raac_huff     spec[11];
    raac_huff     sfh;
    uint32_t      huff_lut[RAAC_HUFF_CAP];
-   float         iq43[8192];                   /* |q|^(4/3)              */
+   union
+   {
+      double kbd_kernel[RAAC_FRAME + 1];  /* used before filling iq43 */
+      float iq43[8192];                   /* |q|^(4/3) */
+   } table;
    float         iq43s[33];                    /* the same, signed, for
                                                 * q in -16..16          */
    float         sf_gain[256];                 /* 2^((sf - 100) / 4)     */
@@ -1505,14 +1509,7 @@ struct raac
    int8_t   sbr_map[RAAC_MAX_CH];    /* this frame: SBR slot per
                                       * output channel, -1 if none  */
    int8_t   sbr_map_ch[RAAC_MAX_CH]; /* 0/1: which element channel  */
-   /* In mono SBR the analysis bank consumes the entire core frame
-    * before PS starts. The output PCM then lives in qmf[].out. */
-   union
-   {
-      double kbd_kernel[RAAC_FRAME + 1];  /* initialization only */
-      float pcm[RAAC_MAX_CH][RAAC_FRAME];
-      raac_ps_hybrid left;
-   } core;
+   float (*pcm)[RAAC_FRAME];     /* follows the channel histories */
    /* Spectral decoding finishes before the filterbank runs. QMF
     * analysis and synthesis follow it and never run concurrently.
     * Keep these per-call arrays off the stack on small-stack targets. */
@@ -2123,7 +2120,7 @@ static float raac_sf_gain(const raac_t *a, int sf)
 static INLINE float raac_dq(const raac_t *a, int q, float gain)
 {
    int   m = q < 0 ? -q : q;
-   float v = m < RAAC_IQ_TAB ? a->iq43[m] : (float)pow((double)m, 4.0 / 3.0);
+   float v = m < RAAC_IQ_TAB ? a->table.iq43[m] : (float)pow((double)m, 4.0 / 3.0);
    return (q < 0 ? -v : v) * gain;
 }
 
@@ -2352,7 +2349,7 @@ static void raac_dequant(raac_t *a, raac_ch *c, const int quant[RAAC_FRAME])
             {
                int   q = quant[base + i];
                int   m = q < 0 ? -q : q;
-               float v = m < RAAC_IQ_TAB ? a->iq43[m]
+               float v = m < RAAC_IQ_TAB ? a->table.iq43[m]
                                          : (float)pow((double)m, 4.0 / 3.0);
                c->coef[base + i] = (q < 0 ? -v : v) * gain;
             }
@@ -6234,12 +6231,38 @@ static raac_t *raac_open_parsed(const raac_config *config)
    unsigned channels = config->channels, frame_960 = config->frame_960;
    unsigned sbr_explicit = config->sbr_explicit, ext_freq = config->ext_freq;
    const uint8_t *pos = config->pos, *ids = config->ids;
-   int i;
-   /* The core layout is fixed at open. Parametric stereo expands
-    * output only, so it still needs just one core channel. */
-   if (!(a = (raac_t*)calloc(1, sizeof(*a) + channels * sizeof(raac_ch))))
+   int i, sbr_mode = 0;
+   size_t pcm_bytes = channels * sizeof(*a->pcm);
+
+   /* output-rate contract, fixed for the life of the instance:
+    * - explicit SBR signaling at twice the core rate turns the
+    *   doubled-rate path on (960-frame SBR is not a thing; an
+    *   explicitly signaled 960 stream is malformed)
+    * - explicit signaling at the core rate is downsampled SBR,
+    *   which is not synthesised: the stream decodes as plain LC
+    * - without signaling, cores at 16-24 kHz are upsampled from
+    *   the first frame, so streams revealing SBR data mid-stream
+    *   never switch rates; genuinely plain LC in that window costs
+    *   one QMF pair per frame and reports the doubled rate */
+   if (sbr_explicit)
+   {
+      if (frame_960 || (ext_freq != freq && ext_freq != freq * 2))
+         return NULL;
+      if (ext_freq == freq * 2)
+         sbr_mode = 1;
+   }
+   else if (!frame_960 && freq >= 16000 && freq <= 24000)
+      sbr_mode = 1;
+
+   /* Mono SBR consumes the whole core frame before PS reuses its
+    * storage for the left hybrid bands. Output then lives in qmf. */
+   if (sbr_mode && channels == 1 && pcm_bytes < sizeof(raac_ps_hybrid))
+      pcm_bytes = sizeof(raac_ps_hybrid);
+   if (!(a = (raac_t*)calloc(1, sizeof(*a) + channels * sizeof(raac_ch)
+               + pcm_bytes)))
       return NULL;
    a->ch = (raac_ch*)(a + 1);
+   a->pcm = (float (*)[RAAC_FRAME])(a->ch + channels);
    a->config = *config;
    a->sfi         = (int)sfi;
    a->sample_rate = freq;
@@ -6255,30 +6278,8 @@ static raac_t *raac_open_parsed(const raac_config *config)
    }
    a->has_wave_map = raac_make_wave_map(a->wave_map, pos, channels) == 0;
 
-   /* output-rate contract, fixed for the life of the instance:
-    * - explicit SBR signaling at twice the core rate turns the
-    *   doubled-rate path on (960-frame SBR is not a thing; an
-    *   explicitly signaled 960 stream is malformed)
-    * - explicit signaling at the core rate is downsampled SBR,
-    *   which is not synthesised: the stream decodes as plain LC
-    * - without signaling, cores at 16-24 kHz are upsampled from
-    *   the first frame, so streams revealing SBR data mid-stream
-    *   never switch rates; genuinely plain LC in that window costs
-    *   one QMF pair per frame and reports the doubled rate */
-   a->sbr_mode = 0;
+   a->sbr_mode = sbr_mode;
    a->out_rate = freq;
-   if (sbr_explicit)
-   {
-      if (frame_960 || (ext_freq != freq && ext_freq != freq * 2))
-      {
-         free(a);
-         return NULL;
-      }
-      if (ext_freq == freq * 2)
-         a->sbr_mode = 1;
-   }
-   else if (!frame_960 && freq >= 16000 && freq <= 24000)
-      a->sbr_mode = 1;
    a->out_channels = channels;
    if (a->sbr_mode)
    {
@@ -6328,27 +6329,26 @@ static raac_t *raac_open_parsed(const raac_config *config)
       }
    }
    raac_fft_tables(a);
-   for (i = 0; i < 8192; i++)
-      a->iq43[i] = (float)pow((double)i, 4.0 / 3.0);
-   for (i = 0; i <= 16; i++)
-   {
-      a->iq43s[16 + i] =  a->iq43[i];
-      a->iq43s[16 - i] = -a->iq43[i];
-   }
-   for (i = 0; i < 256; i++)
-      a->sf_gain[i] = (float)pow(2.0, 0.25 * (i - 100));
-
    {
       int nl = (int)a->frame_len * 2;   /* 2048 or 1920 */
       int ns = nl / 8;                  /*  256 or  240 */
-      raac_kbd_window(a->kbd_long, nl, 4.0, a->core.kbd_kernel);
-      raac_kbd_window(a->kbd_short, ns, 6.0, a->core.kbd_kernel);
+      raac_kbd_window(a->kbd_long, nl, 4.0, a->table.kbd_kernel);
+      raac_kbd_window(a->kbd_short, ns, 6.0, a->table.kbd_kernel);
       raac_sine_window(a->sine_long, nl);
       raac_sine_window(a->sine_short, ns);
       raac_make_twiddles(a->tw512_re, a->tw512_im, nl / 4, nl);
       raac_make_twiddles(a->tw64_re, a->tw64_im, ns / 4, ns);
       raac_make_twiddles(a->tw32_re, a->tw32_im, 32, 128);
    }
+   for (i = 0; i < 8192; i++)
+      a->table.iq43[i] = (float)pow((double)i, 4.0 / 3.0);
+   for (i = 0; i <= 16; i++)
+   {
+      a->iq43s[16 + i] =  a->table.iq43[i];
+      a->iq43s[16 - i] = -a->table.iq43[i];
+   }
+   for (i = 0; i < 256; i++)
+      a->sf_gain[i] = (float)pow(2.0, 0.25 * (i - 100));
    return a;
 }
 
@@ -6706,7 +6706,7 @@ raac_t *raac_open_adts(const uint8_t *frame, size_t size)
 static int raac_decode_frame(raac_t *a, const uint8_t *pkt, size_t size,
       size_t bit_offset, size_t bit_count,
       uint16_t *crc,
-      float pcm[RAAC_MAX_CH][RAAC_FRAME])
+      float pcm[][RAAC_FRAME])
 {
    raac_bits b;
    int       got[RAAC_MAX_CH];
@@ -6963,6 +6963,7 @@ static int raac_decode_frame(raac_t *a, const uint8_t *pkt, size_t size,
 static void raac_upsample_ps(raac_t *a, int full)
 {
    raac_sbr_scratch *sx = a->sbx;
+   float (*left)[32][2] = (float (*)[32][2])a->pcm;
    int ch, s, k, top = 32;
    if (!full)
    {
@@ -6980,14 +6981,14 @@ static void raac_upsample_ps(raac_t *a, int full)
       top = sb->kx[1] + sb->m[1];
    }
    if (a->ps->start)
-      raac_ps_apply(a->ps, a->pst, a->core.left, sx->work.right, sx->X, top);
+      raac_ps_apply(a->ps, a->pst, left, sx->work.right, sx->X, top);
    /* Each bank consumes all 32 slots before the other channel
     * overwrites X. Without PS both banks read the same mono input. */
    for (ch = 0; ch < 2; ch++)
    {
       raac_qmf_ch *q = &a->qmf[ch];
       if (a->ps->start)
-         raac_ps_hybrid_synthesis(sx->X, ch ? sx->work.right : a->core.left,
+         raac_ps_hybrid_synthesis(sx->X, ch ? sx->work.right : left,
                a->ps->is34);
       for (s = 0; s < 32; s++)
          raac_qmf_synthesis_slot(a, q, sx->X[0][s], sx->X[1][s],
@@ -7015,7 +7016,7 @@ static RAAC_NOINLINE int raac_upsample_frame(raac_t *a)
       {
          /* X is scratch until LF/HF generation replaces it below. */
          float *Wr = a->sbx->X[0][0], *Wi = a->sbx->X[1][0];
-         raac_qmf_analysis_slot(a, q, a->core.pcm[ch] + s * 32, Wr, Wi);
+         raac_qmf_analysis_slot(a, q, a->pcm[ch] + s * 32, Wr, Wi);
          for (k = 0; k < 32; k++)
          {
             X_low[k][s + 8][0] = Wr[k];
@@ -7086,7 +7087,7 @@ static int raac_decode_bits_crc(raac_t *a, const uint8_t *pkt, size_t size,
       if (a) a->used = 0;
       return -1;
    }
-   if ((ret = raac_decode_frame(a, pkt, size, bit_offset, bit_count, crc, a->core.pcm)) < 0)
+   if ((ret = raac_decode_frame(a, pkt, size, bit_offset, bit_count, crc, a->pcm)) < 0)
       return ret;
    if (a->pce_layout && a->channel_order == RAAC_ORDER_STREAM)
       memcpy(a->out_map, a->stream_map, sizeof(a->out_map));
@@ -7142,8 +7143,8 @@ void raac_copy_s16(const raac_t *a, size_t first, size_t count,
 #ifdef RAAC_HAVE_S16
    if (a->out_channels == 2 && a->out_map[0] == 0 && a->out_map[1] == 1)
    {
-      const float *l = (a->sbr_mode ? a->qmf[0].out : a->core.pcm[0]) + first;
-      const float *r = (a->sbr_mode ? a->qmf[1].out : a->core.pcm[1]) + first;
+      const float *l = (a->sbr_mode ? a->qmf[0].out : a->pcm[0]) + first;
+      const float *r = (a->sbr_mode ? a->qmf[1].out : a->pcm[1]) + first;
       size_t       n = count & ~(size_t)3;
       for (i = 0; i < n; i += 4)
       {
@@ -7156,7 +7157,7 @@ void raac_copy_s16(const raac_t *a, size_t first, size_t count,
    }
    else if (a->out_channels == 1)
    {
-      const float *p = (a->sbr_mode ? a->qmf[0].out : a->core.pcm[0]) + first;
+      const float *p = (a->sbr_mode ? a->qmf[0].out : a->pcm[0]) + first;
       size_t       n = count & ~(size_t)7;
       for (i = 0; i < n; i += 8)
          raac_v_st_s16x8(out + i, RAAC_LD(p + i), RAAC_LD(p + i + 4));
@@ -7168,7 +7169,7 @@ void raac_copy_s16(const raac_t *a, size_t first, size_t count,
    for (ch = 0; ch < a->out_channels; ch++)
    {
       unsigned     src = a->out_map[ch];
-      const float *p = (a->sbr_mode ? a->qmf[src].out : a->core.pcm[src])
+      const float *p = (a->sbr_mode ? a->qmf[src].out : a->pcm[src])
                      + first;
       int16_t     *o = out + ch;
       for (i = 0; i < count; i++, o += a->out_channels)
@@ -7197,8 +7198,8 @@ void raac_copy_f32(const raac_t *a, size_t first, size_t count,
       return;
    if (a->out_channels == 2 && a->out_map[0] == 0 && a->out_map[1] == 1)
    {
-      const float *l = (a->sbr_mode ? a->qmf[0].out : a->core.pcm[0]) + first;
-      const float *r = (a->sbr_mode ? a->qmf[1].out : a->core.pcm[1]) + first;
+      const float *l = (a->sbr_mode ? a->qmf[0].out : a->pcm[0]) + first;
+      const float *r = (a->sbr_mode ? a->qmf[1].out : a->pcm[1]) + first;
       raac_v       k = RAAC_SET1(1.0f / 32768.0f);
       size_t       n = count & ~(size_t)3;
       for (i = 0; i < n; i += 4)
@@ -7214,7 +7215,7 @@ void raac_copy_f32(const raac_t *a, size_t first, size_t count,
    }
    else if (a->out_channels == 1)
    {
-      const float *p = (a->sbr_mode ? a->qmf[0].out : a->core.pcm[0]) + first;
+      const float *p = (a->sbr_mode ? a->qmf[0].out : a->pcm[0]) + first;
       raac_v       k = RAAC_SET1(1.0f / 32768.0f);
       size_t       n = count & ~(size_t)3;
       for (i = 0; i < n; i += 4)
@@ -7226,7 +7227,7 @@ void raac_copy_f32(const raac_t *a, size_t first, size_t count,
    for (ch = 0; ch < a->out_channels; ch++)
    {
       unsigned     src = a->out_map[ch];
-      const float *p = (a->sbr_mode ? a->qmf[src].out : a->core.pcm[src])
+      const float *p = (a->sbr_mode ? a->qmf[src].out : a->pcm[src])
                      + first;
       for (i = 0; i < count; i++)
          out[i * a->out_channels + ch] = p[i] * (1.0f / 32768.0f);
