@@ -591,19 +591,26 @@ static const struct gtm_code gtm_goodtools_lower[] = {
    GTM_CODE("JE", 0x00000006UL), GTM_CODE("JUE", 0x00000007UL)
 };
 
-static const char *const gtm_exts[] = {
-   ".png", ".jpg", ".jpeg", ".bmp", ".tga",
+#define GTM_EXT_ENTRY(s) { s, sizeof(s) - 1 }
+static const struct
+{
+   char suffix[6];
+   uint8_t len;
+} gtm_exts[] = {
+   GTM_EXT_ENTRY(".png"), GTM_EXT_ENTRY(".jpg"), GTM_EXT_ENTRY(".jpeg"),
+   GTM_EXT_ENTRY(".bmp"), GTM_EXT_ENTRY(".tga"),
 #ifdef HAVE_RWEBP
-   ".webp",
+   GTM_EXT_ENTRY(".webp"),
 #endif
 #ifdef HAVE_RWEBM
-   ".webm", ".mkv",
+   GTM_EXT_ENTRY(".webm"), GTM_EXT_ENTRY(".mkv"),
 #endif
 #ifdef HAVE_RMP4
-   ".mp4",
+   GTM_EXT_ENTRY(".mp4"),
 #endif
-   NULL
+   { "", 0 }
 };
+#undef GTM_EXT_ENTRY
 
 static bool gtm_same(const char *a, const char *b, size_t n, bool nocase)
 {
@@ -1121,10 +1128,10 @@ static const char *gtm_pool_add(gfx_thumbnail_match_index_t *idx,
 static int gtm_ext(const char *name, size_t len, size_t *stem_len)
 {
    int i;
-   for (i = 0; gtm_exts[i]; i++)
+   for (i = 0; gtm_exts[i].len; i++)
    {
-      size_t n = strlen(gtm_exts[i]);
-      if (len > n && gtm_equal_nocase(name + len - n, gtm_exts[i], n))
+      size_t n = gtm_exts[i].len;
+      if (len > n && gtm_equal_nocase(name + len - n, gtm_exts[i].suffix, n))
       {
          *stem_len = len - n;
          return i;
@@ -1206,6 +1213,11 @@ static uint32_t gtm_hash(const char *s, size_t len)
    return h;
 }
 
+static size_t gtm_name_length(const struct gtm_rec *r)
+{
+   return r->stem_len + gtm_exts[GTM_EXT(r)].len;
+}
+
 /* The slot of the name @s in the name table: its record + 1, or 0. */
 static uint32_t *gtm_name_slot(const gfx_thumbnail_match_index_t *idx,
       const char *s, size_t len)
@@ -1216,7 +1228,7 @@ static uint32_t *gtm_name_slot(const gfx_thumbnail_match_index_t *idx,
    {
       uint32_t *slot = &idx->names[i];
       if (     !*slot
-            || (     strlen(idx->recs[*slot - 1].name) == len
+            || (     gtm_name_length(&idx->recs[*slot - 1]) == len
                   && !memcmp(idx->recs[*slot - 1].name, s, len)))
          return slot;
       i = (i + 1) & mask;
@@ -1239,8 +1251,12 @@ static bool gtm_names_grow(gfx_thumbnail_match_index_t *idx)
    idx->names_cap = cap;
    for (i = 0; i < idx->count; i++)
    {
-      const char *name = idx->recs[i].name;
-      *gtm_name_slot(idx, name, strlen(name)) = (uint32_t)(i + 1);
+      /* Existing records are unique. Only look for an empty slot. */
+      const struct gtm_rec *r = &idx->recs[i];
+      size_t slot = gtm_hash(r->name, gtm_name_length(r)) & (cap - 1);
+      while (idx->names[slot])
+         slot = (slot + 1) & (cap - 1);
+      idx->names[slot] = (uint32_t)(i + 1);
    }
    free(old);
    return true;

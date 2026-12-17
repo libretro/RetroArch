@@ -304,6 +304,36 @@ static void expect(const gfx_thumbnail_match_index_t *idx,
    }
 }
 
+static void test_name_growth(void)
+{
+   gfx_thumbnail_match_index_t *idx = gfx_thumbnail_match_index_new();
+   unsigned pass, i;
+   if (!idx)
+   {
+      failures++;
+      return;
+   }
+   /* Cross two growth boundaries, then merge the same names in
+    * another artwork folder without losing the original type. */
+   for (pass = 0; pass < 2; pass++)
+      for (i = 0; i < 600; i++)
+      {
+         char name[64];
+         sprintf(name, "Game.v1.%u%s", i, i & 1 ? ".JPEG" : ".png");
+         if (!gfx_thumbnail_match_index_add_types(idx, name, 1u << pass)
+               || idx->count != (pass ? 600 : i + 1)
+               || gtm_name_length(&idx->recs[i]) != strlen(name)
+               || GTM_TYPES(&idx->recs[i]) != (pass ? 3u : 1u))
+         {
+            printf("[FAIL] name table growth at %s pass %u\n", name, pass);
+            failures++;
+            gfx_thumbnail_match_index_free(idx);
+            return;
+         }
+      }
+   gfx_thumbnail_match_index_free(idx);
+}
+
 static void test_single(void)
 {
    static const char *const names[] = {
@@ -1031,6 +1061,7 @@ int main(int argc, char **argv)
    test_fold();
    test_api();
    test_single();
+   test_name_growth();
    test_api_regions();
    test_sort();
    test_finalize_steps();
