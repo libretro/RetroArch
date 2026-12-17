@@ -1,6 +1,7 @@
 /* rh265 -- self-contained H.265/HEVC decoder for libretro-common.
  *
- * Software reconstruction of monochrome, 4:2:0 and 4:2:2 at 8 through 12 bits: I, P and B slices
+ * Software reconstruction of monochrome, 4:2:0, 4:2:2 and jointly coded
+ * 4:4:4 at 8 through 12 bits: I, P and B slices
  * with the full intra toolset, merge and AMVP with temporal
  * candidates, weighted prediction, the 4x4 DST and 4/8/16/32 inverse
  * DCTs, transform skip, sign-data hiding, cu_qp_delta quantisation
@@ -14,7 +15,7 @@
  * combined tiles+WPP uses the test encoder's reconstruction as its oracle.
  *
  * Out-of-scope streams are refused at the parameter-set or slice level
- * rather than decoded wrongly: 4:4:4, other bit
+ * rather than decoded wrongly: separate-colour-plane 4:4:4, other bit
  * depths and unequal component depths. The common hardware wrapper
  * accepts 8- and 10-bit 4:2:0 and refuses PCM-enabled streams and tiled pictures.
  * Monochrome software output shares a neutral plane between the U and V views.

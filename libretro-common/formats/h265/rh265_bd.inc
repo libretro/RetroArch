@@ -41,7 +41,7 @@ static void RH265_FN(intra_pred)(rh265_dec *d, int x0, int y0, int log2_size,
 {
    const rh265_sps *sps = d->sps;
    int size = 1 << log2_size;
-   int shift = c_idx ? 1 : 0;
+   int shift = c_idx && d->sps->chroma_format_idc != 3;
    int vshift = shift && sps->chroma_format_idc != 2;
    int px = x0 >> shift, py = y0 >> vshift;
    int stride = d->strd[c_idx];
@@ -107,14 +107,14 @@ static void RH265_FN(intra_pred)(rh265_dec *d, int x0, int y0, int log2_size,
    top = &ref[2 * size];                     /* top[-1] = corner .. */
 
    /* 8.4.4.2.3 reference smoothing (luma only) */
-   if (c_idx == 0 && mode != 1 && size > 4)
+   if ((c_idx == 0 || sps->chroma_format_idc == 3) && mode != 1 && size > 4)
    {
       int min_dist = rh265_min(abs(mode - 26), abs(mode - 10));
       int thres = (size == 8) ? 7 : ((size == 16) ? 1 : 0);
       if (mode == 0 || min_dist > thres)
       {
          int strong = 0;
-         if (sps->strong_intra_smoothing && size == 32)
+         if (c_idx == 0 && sps->strong_intra_smoothing && size == 32)
          {
             int c  = top[0];
             if (abs(c + top[64] - 2 * top[32]) < (1 << (RH265_BD - 5)) &&
@@ -537,18 +537,19 @@ static void RH265_FN(mc_pu)(rh265_dec *d, int x0, int y0, int w, int h,
    if (!d->sps->chroma_format_idc) return;
    for (c = 1; c < 3; c++)
    {
-      int vshift = d->sps->chroma_format_idc != 2;
-      int xc = x0 >> 1, yc = y0 >> vshift, wc = w >> 1, hc = h >> vshift;
+      int hshift = d->sps->chroma_format_idc != 3;
+      int vshift = d->sps->chroma_format_idc == 1;
+      int xc = x0 >> hshift, yc = y0 >> vshift, wc = w >> hshift, hc = h >> vshift;
       if (!wc || !hc)
          continue;
       if (r0)
          RH265_FN(mc_chroma)(d, (const RH265_PEL*)r0->pl[c], d->strd[c], d->pw[c], d->ph[c],
-               xc + (mv->mv[0].x >> 3), yc + (mv->mv[0].y >> (2 + vshift)),
-               mv->mv[0].x & 7, (mv->mv[0].y * (2 - vshift)) & 7, val0, wc, hc);
+               xc + (mv->mv[0].x >> (2 + hshift)), yc + (mv->mv[0].y >> (2 + vshift)),
+               (mv->mv[0].x * (2 - hshift)) & 7, (mv->mv[0].y * (2 - vshift)) & 7, val0, wc, hc);
       if (r1)
          RH265_FN(mc_chroma)(d, (const RH265_PEL*)r1->pl[c], d->strd[c], d->pw[c], d->ph[c],
-               xc + (mv->mv[1].x >> 3), yc + (mv->mv[1].y >> (2 + vshift)),
-               mv->mv[1].x & 7, (mv->mv[1].y * (2 - vshift)) & 7,
+               xc + (mv->mv[1].x >> (2 + hshift)), yc + (mv->mv[1].y >> (2 + vshift)),
+               (mv->mv[1].x * (2 - hshift)) & 7, (mv->mv[1].y * (2 - vshift)) & 7,
                r0 ? val1 : val0, wc, hc);
       if (mv->pred == RH265_PF_BI)
          RH265_FN(mc_write)((RH265_PEL*)d->pl[c]
@@ -726,7 +727,8 @@ static void RH265_FN(deblock_rows)(rh265_dec *d, int y_lo, int y_hi)
    const rh265_sps *sps = d->sps;
    /* the div2 offsets are se(v) values in -6..6; scale by
     * multiplication, not by a shift of a possibly negative value */
-   int chroma_vshift = sps->chroma_format_idc != 2;
+   int chroma_hshift = sps->chroma_format_idc != 3;
+   int chroma_vshift = sps->chroma_format_idc == 1;
    int beta_off = d->sh.beta_offset_div2 * 2;
    int tc_off   = d->sh.tc_offset_div2 * 2;
    int byp      = d->pps->transquant_bypass_enabled || d->sps->pcm_filter_disabled;
@@ -774,7 +776,7 @@ static void RH265_FN(deblock_rows)(rh265_dec *d, int y_lo, int y_hi)
             if (kp || kq)
                RH265_FN(edge_keep_restore)(pix, 1, d->strd[0], 3, kp, kq, keep);
          }
-         if (d->sps->chroma_format_idc && bs == 2 && (x & 15) == 0 && (y & ((4 << chroma_vshift) - 1)) == 0 &&
+         if (d->sps->chroma_format_idc && bs == 2 && (x & ((8 << chroma_hshift) - 1)) == 0 && (y & ((4 << chroma_vshift) - 1)) == 0 &&
              (y >> chroma_vshift) + 4 <= d->ph[1])
          {
             int qp = (d->qpy[(y >> 3) * d->w8 + ((x - 1) >> 3)]
@@ -784,7 +786,7 @@ static void RH265_FN(deblock_rows)(rh265_dec *d, int y_lo, int y_hi)
             int c;
             for (c = 1; c <= 2; c++)
             {
-               RH265_PEL *pix = (RH265_PEL*)d->pl[c] + (y >> chroma_vshift) * d->strd[c] + (x >> 1);
+               RH265_PEL *pix = (RH265_PEL*)d->pl[c] + (y >> chroma_vshift) * d->strd[c] + (x >> chroma_hshift);
                if (kp || kq)
                   RH265_FN(edge_keep_save)(pix, 1, d->strd[c], 1, kp, kq, keep);
                RH265_FN(filter_chroma_edge)(pix, 1, d->strd[c],
@@ -827,8 +829,8 @@ static void RH265_FN(deblock_rows)(rh265_dec *d, int y_lo, int y_hi)
             if (kp || kq)
                RH265_FN(edge_keep_restore)(pix, d->strd[0], 1, 3, kp, kq, keep);
          }
-         if (d->sps->chroma_format_idc && bs == 2 && (y & ((8 << chroma_vshift) - 1)) == 0 && (x & 7) == 0 &&
-             (x >> 1) + 4 <= d->pw[1])
+         if (d->sps->chroma_format_idc && bs == 2 && (y & ((8 << chroma_vshift) - 1)) == 0 && (x & ((4 << chroma_hshift) - 1)) == 0 &&
+             (x >> chroma_hshift) + 4 <= d->pw[1])
          {
             int qp = (d->qpy[((y - 1) >> 3) * d->w8 + (x >> 3)]
                     + d->qpy[(y >> 3) * d->w8 + (x >> 3)] + 1) >> 1;
@@ -837,7 +839,7 @@ static void RH265_FN(deblock_rows)(rh265_dec *d, int y_lo, int y_hi)
             int c;
             for (c = 1; c <= 2; c++)
             {
-               RH265_PEL *pix = (RH265_PEL*)d->pl[c] + (y >> chroma_vshift) * d->strd[c] + (x >> 1);
+               RH265_PEL *pix = (RH265_PEL*)d->pl[c] + (y >> chroma_vshift) * d->strd[c] + (x >> chroma_hshift);
                if (kp || kq)
                   RH265_FN(edge_keep_save)(pix, d->strd[c], 1, 1, kp, kq, keep);
                RH265_FN(filter_chroma_edge)(pix, d->strd[c], 1,
@@ -862,7 +864,7 @@ static void RH265_FN(sao_ctb)(rh265_dec *d, const RH265_PEL *src,
       int c_idx, int rx, int ry)
 {
    const rh265_sao_params *sao = &d->sao[ry * d->sps->ctb_w + rx];
-   int shift = c_idx ? 1 : 0;
+   int shift = c_idx && d->sps->chroma_format_idc != 3;
    int vshift = shift && d->sps->chroma_format_idc != 2;
    int ctb = 1 << (d->sps->log2_ctb - shift);
    int x0 = rx << (d->sps->log2_ctb - shift);
@@ -916,7 +918,7 @@ static void RH265_FN(sao_ctb)(rh265_dec *d, const RH265_PEL *src,
                /* 8.7.3: a forbidden slice/tile neighbour leaves the
                 * edge-offset sample unchanged. */
                int cc = ry * d->sps->ctb_w + rx;
-               int lshift = c_idx ? 1 : 0;
+               int lshift = shift;
                int na = (((py + dy) << vshift) >> d->sps->log2_ctb)
                       * d->sps->ctb_w
                       + (((px + dx) << lshift) >> d->sps->log2_ctb);
@@ -962,7 +964,7 @@ static int RH265_FN(sao_row)(rh265_dec *d, int ry)
     * pre-SAO; the rest from the picture. */
    for (c_idx = 0; c_idx < (sps->chroma_format_idc ? 3 : 1); c_idx++)
    {
-      int shift  = c_idx && sps->chroma_format_idc != 2;
+      int shift  = c_idx && sps->chroma_format_idc == 1;
       int ctb    = 1 << (sps->log2_ctb - shift);
       size_t row = (size_t)d->strd[c_idx] * sizeof(RH265_PEL);
       size_t cap = row * (size_t)(ctb + 2);
@@ -978,7 +980,7 @@ static int RH265_FN(sao_row)(rh265_dec *d, int ry)
    {
       for (c_idx = 0; c_idx < (sps->chroma_format_idc ? 3 : 1); c_idx++)
       {
-         int shift  = c_idx && sps->chroma_format_idc != 2;
+         int shift  = c_idx && sps->chroma_format_idc == 1;
          int ctb    = 1 << (sps->log2_ctb - shift);
          int y0     = ry << (sps->log2_ctb - shift);
          int h      = rh265_min(ctb, d->ph[c_idx] - y0);
@@ -998,7 +1000,7 @@ static int RH265_FN(sao_row)(rh265_dec *d, int ry)
       for (rx = 0; rx < sps->ctb_w; rx++)
          for (c_idx = 0; c_idx < (sps->chroma_format_idc ? 3 : 1); c_idx++)
          {
-            int shift = c_idx && sps->chroma_format_idc != 2;
+            int shift = c_idx && sps->chroma_format_idc == 1;
             int y0    = ry << (sps->log2_ctb - shift);
             RH265_FN(sao_ctb)(d, (const RH265_PEL*)d->sao_band[c_idx],
                   d->strd[c_idx], y0 - 1, c_idx, rx, ry);

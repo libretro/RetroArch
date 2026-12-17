@@ -547,6 +547,10 @@ int main(void)
    oracle_case("lossy_10_b",    "mandelbrot=s=176x144:r=10", 8, "yuv420p10le",
          "-x265-params crf=22:sao=1:deblock=1:bframes=2:wpp=0:frame-threads=1");
    g_sw_only = 1;
+   oracle_case("lossless_444", "testsrc2=s=174x138:r=10", 8, "yuv444p",
+         "-x265-params lossless=1:bframes=2:pools=none");
+   oracle_case("lossy_444_12", "mandelbrot=s=256x256:r=10", 12, "yuv444p12le",
+         "-x265-params crf=22:sao=1:deblock=1:scaling-list=default:bframes=2:wpp=1:pools=1");
    oracle_case("lossless_422", "testsrc2=s=174x138:r=10", 8, "yuv422p",
          "-x265-params lossless=1:bframes=2:pools=none");
    oracle_case("lossy_422_wpp", "mandelbrot=s=256x256:r=10", 12, "yuv422p10le",
