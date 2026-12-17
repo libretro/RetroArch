@@ -4212,9 +4212,18 @@ static void video_thread_hold_until(thread_video_t *thr,
          now = at;
    }
 #endif
-   while (now < target)
+   if (now >= target)
+      return;
+   for (;;)
    {
-      int st;
+      /* Snapshot the ring before refreshing the aim. A completion
+       * before this load is visible in the presenter stats; one
+       * after it makes the ring wait return for another look. */
+      int st = video_thread_ring_load(thr);
+      if (aim)
+         target = video_thread_hold_reaim(thr, aim, target);
+      if (now >= target)
+         break;
 #if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
       if (!thr->ring_timeout_precise)
       {
@@ -4223,11 +4232,8 @@ static void video_thread_hold_until(thread_video_t *thr,
          continue;
       }
 #endif
-      st = video_thread_ring_load(thr);
       video_thread_ring_sleep_until(thr, st, target - now);
       now = video_thread_frame_now(info);
-      if (aim && video_thread_ring_load(thr) != st)
-         target = video_thread_hold_reaim(thr, aim, target);
    }
 }
 
