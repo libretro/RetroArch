@@ -6974,7 +6974,7 @@ unsigned menu_event(
 static bool menu_input_wheel_scroll(struct menu_state *menu_st,
       int notches)
 {
-   if (menu_tiles_action(notches < 0 ? MENU_ACTION_UP : MENU_ACTION_DOWN))
+   if (menu_tiles_scroll(notches))
       return true;
    if (     menu_st->driver_ctx
          && menu_st->driver_ctx->wheel_scroll)
