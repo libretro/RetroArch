@@ -12952,26 +12952,32 @@ static enum materialui_header_action materialui_header_action_at(
          || y < mui->sys_bar_height || y >= disp_get_ptr()->header_height
          || (int)x >= right)
       return MUI_HEADER_NONE;
-   if (!materialui_header_has_search(mui))
+   if (materialui_header_has_search(mui))
+   {
+      right -= size;
+      if ((int)x >= right)
+         return MUI_HEADER_SEARCH;
+      if ((mui->flags & MUI_FLAG_IS_PLAYLIST)
+            && (mui->flags & MUI_FLAG_PRIMARY_THUMBNAIL_AVAILABLE))
+      {
+         right -= size;
+         if ((int)x >= right)
+            return MUI_HEADER_SWITCH_VIEW;
+      }
+
+      /* Keep a gap beside the touch Back target. */
+      if (mui->pointer.type != MENU_POINTER_MOUSE)
+         return (int)x <= right - size ? MUI_HEADER_BACK : MUI_HEADER_NONE;
+   }
+
+   /* Mouse clicks follow the visible Back button and its hover area. */
+   if (mui->pointer.type == MENU_POINTER_MOUSE && (int)x >= size)
+      return MUI_HEADER_NONE;
    {
       menu_list_t *list = menu_state_get_ptr()->entries.list;
       return list && MENU_LIST_GET_STACK_SIZE(list, 0) > 1
             ? MUI_HEADER_BACK : MUI_HEADER_NONE;
    }
-
-   right -= size;
-   if ((int)x >= right)
-      return MUI_HEADER_SEARCH;
-   if ((mui->flags & MUI_FLAG_IS_PLAYLIST)
-         && (mui->flags & MUI_FLAG_PRIMARY_THUMBNAIL_AVAILABLE))
-   {
-      right -= size;
-      if ((int)x >= right)
-         return MUI_HEADER_SWITCH_VIEW;
-   }
-
-   /* Leave one icon width of padding before the Back target. */
-   return (int)x <= right - size ? MUI_HEADER_BACK : MUI_HEADER_NONE;
 }
 
 static int materialui_nav_tab_at(const materialui_handle_t *mui,
