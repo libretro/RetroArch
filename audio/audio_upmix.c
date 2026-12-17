@@ -522,11 +522,12 @@ void audio_downmix_rewind(void *out, bool output_float, const void *in,
             frames, layout, channels, true);
 }
 
-/* Insert the missing speakers as one silent run after the common prefix. */
+/* Insert silent speakers after the common prefix and pad the tail. */
 static INLINE void audio_layout_expand(int16_t *out, unsigned oc,
       const int16_t *in, const float *fin, unsigned ic, unsigned prefix,
-      size_t frames)
+      size_t frames, unsigned trailing)
 {
+   const unsigned gap = oc - ic - trailing;
    size_t f;
    for (f = 0; f < frames; f++, out += oc)
    {
@@ -536,16 +537,18 @@ static INLINE void audio_layout_expand(int16_t *out, unsigned oc,
          for (k = 0; k < prefix; k++)
             out[k] = (int16_t)audio_float_to_s16_sat(fin[f * ic + k]);
          for (; k < ic; k++)
-            out[k + (oc - ic)] = (int16_t)audio_float_to_s16_sat(fin[f * ic + k]);
+            out[k + gap] = (int16_t)audio_float_to_s16_sat(fin[f * ic + k]);
       }
       else
       {
          memcpy(out, in + f * ic, prefix * sizeof(*out));
          if (prefix < ic)
-            memcpy(out + prefix + (oc - ic), in + f * ic + prefix,
+            memcpy(out + prefix + gap, in + f * ic + prefix,
                   (ic - prefix) * sizeof(*out));
       }
-      memset(out + prefix, 0, (oc - ic) * sizeof(*out));
+      memset(out + prefix, 0, gap * sizeof(*out));
+      if (trailing)
+         memset(out + oc - trailing, 0, trailing * sizeof(*out));
    }
 }
 
@@ -659,24 +662,28 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
     * A stereo recording expanded to that layout has nothing to fold. */
    if (in_layout == AUDIO_LAYOUT_STEREO && mapped == AUDIO_LAYOUT_STEREO && oc > 2)
    {
-      audio_layout_expand(out, oc, in, fin, 2, 2, frames);
+      audio_layout_expand(out, oc, in, fin, 2, 2, frames, 0);
       return;
    }
-   if (in_layout == AUDIO_LAYOUT_QUAD && out_layout == AUDIO_LAYOUT_5POINT1)
+   if (in_layout == AUDIO_LAYOUT_QUAD &&
+         (out_layout == AUDIO_LAYOUT_5POINT1 || out_layout == AUDIO_LAYOUT_7POINT1))
    {
       /* Insert silent FC and LFE between the front and back pairs. */
-      audio_layout_expand(out, 6, in, fin, 4, 2, frames);
+      if (out_layout == AUDIO_LAYOUT_7POINT1)
+         audio_layout_expand(out, 8, in, fin, 4, 2, frames, 2);
+      else
+         audio_layout_expand(out, 6, in, fin, 4, 2, frames, 0);
       return;
    }
    /* Back-channel 5.1 occupies speaker bits 0 through 5. */
    if (in_layout == AUDIO_LAYOUT_5POINT1 && mapped == AUDIO_LAYOUT_5POINT1 && oc > 6)
    {
-      audio_layout_expand(out, oc, in, fin, 6, 6, frames);
+      audio_layout_expand(out, oc, in, fin, 6, 6, frames, 0);
       return;
    }
    if (in_layout == AUDIO_LAYOUT_5POINT1_SURROUND && out_layout == AUDIO_LAYOUT_7POINT1)
    {
-      audio_layout_expand(out, 8, in, fin, 6, 4, frames);
+      audio_layout_expand(out, 8, in, fin, 6, 4, frames, 0);
       return;
    }
    if (out_layout == AUDIO_LAYOUT_STEREO && in_layout == AUDIO_LAYOUT_QUAD)
