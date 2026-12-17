@@ -35,6 +35,8 @@ static enum render_mode mode;
 static unsigned char scratch[8], replacement[8];
 static bool used_fifo;
 static unsigned wakes;
+static retro_spsc_t *fifo_during_render;
+static unsigned read_during_render;
 
 static OSStatus render(AudioBufferList *list)
 {
@@ -42,6 +44,14 @@ static OSStatus render(AudioBufferList *list)
    unsigned char *dst = (unsigned char*)list->mBuffers[0].mData;
    assert(dst && list->mBuffers[0].mDataByteSize == sizeof(scratch));
    used_fifo = dst != scratch;
+   if (read_during_render)
+   {
+      unsigned char old_frame[4];
+      assert(retro_spsc_read(fifo_during_render, old_frame, read_during_render) ==
+            read_during_render);
+      for (i = 0; i < read_during_render; i++)
+         assert(old_frame[i] == 0);
+   }
    if (mode == RENDER_ERROR)
       return -1;
    if (mode == NULL_RENDER)
@@ -110,7 +120,7 @@ static void retro_eventcount_commit_wait_timeout(int *park, int key, unsigned ti
 /* DRIVER_FUNCTIONS */
 
 static void capture_case(bool mirror, bool wrap, unsigned limit, unsigned queued,
-      enum render_mode result, unsigned frame_bytes)
+      enum render_mode result, unsigned frame_bytes, bool concurrent_read)
 {
    coreaudio_mic_t mic = {0};
    unsigned char data[32] = {0};
@@ -142,8 +152,13 @@ static void capture_case(bool mirror, bool wrap, unsigned limit, unsigned queued
    mode = result;
    wakes = 0;
    used_fifo = false;
+   fifo_during_render = &mic.ring;
+   read_during_render = concurrent_read ? frame_bytes : 0;
    coreaudio_mic_input_cb(&mic, NULL, NULL, 1, (UInt32)(sizeof(scratch) / frame_bytes), NULL);
    assert(used_fifo == ((!wrap || mic.ring.mirror != 0) && mic.ring.capacity - queued >= sizeof(scratch)));
+   queued -= read_during_render;
+   read_during_render = 0;
+   fifo_during_render = NULL;
    expected = sizeof(scratch);
    if (result == RENDER_ERROR || result == EMPTY_RENDER || result == NULL_RENDER)
       expected = 0;
@@ -243,14 +258,24 @@ int main(void)
 {
    static const unsigned limits[] = {12, 16, 24};
    unsigned mirror, wrap, i_limit, queued, result, frame_bytes;
+   unsigned render_cases = 0;
    for (mirror = 0; mirror <= 1; mirror++)
       for (wrap = 0; wrap <= 1; wrap++)
          for (i_limit = 0; i_limit < sizeof(limits) / sizeof(limits[0]); i_limit++)
             for (frame_bytes = 2; frame_bytes <= 4; frame_bytes += 2)
                for (queued = 0; queued <= limits[i_limit]; queued += frame_bytes)
                   for (result = NORMAL; result <= RENDER_ERROR; result++)
+                  {
                      capture_case(mirror != 0, wrap != 0, limits[i_limit], queued,
-                           (enum render_mode)result, frame_bytes);
+                           (enum render_mode)result, frame_bytes, false);
+                     render_cases++;
+                     if (queued)
+                     {
+                        capture_case(mirror != 0, wrap != 0, limits[i_limit], queued,
+                              (enum render_mode)result, frame_bytes, true);
+                        render_cases++;
+                     }
+                  }
    {
       static const size_t requests[] = {0, 1, 3, 4, 7, 8, SIZE_MAX};
       unsigned frame, wait_first, i;
@@ -261,6 +286,7 @@ int main(void)
                   reader_case(frame, requests[i], wait_first != 0);
    }
    successive_renders();
-   puts("1441 capture render cases and 112 capture reader cases passed");
+   printf("%u capture render cases and 112 capture reader cases passed\n",
+         render_cases + 1);
    return 0;
 }
