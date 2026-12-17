@@ -3063,6 +3063,15 @@ static ssize_t wdmks_write_packets(wdmks_t *w, const unsigned char *src,
       wdmks_packet_t *p     = &w->packets[w->next];
       size_t          chunk;
 
+      chunk = size - done;
+      if (chunk > w->packet_bytes)
+         chunk = w->packet_bytes;
+      /* Whole frames only: a packet ending mid-frame rotates every
+       * channel after it, for good. */
+      chunk -= chunk % w->frame_bytes;
+      if (!chunk)
+         break;
+
       if (!wdmks_packet_done(w, p))
       {
          if (retro_atomic_load_acquire_int(&w->dead))
@@ -3084,15 +3093,6 @@ static ssize_t wdmks_write_packets(wdmks_t *w, const unsigned char *src,
             break;
          }
       }
-
-      chunk = size - done;
-      if (chunk > w->packet_bytes)
-         chunk = w->packet_bytes;
-      /* Whole frames only: a packet ending mid-frame rotates every
-       * channel after it, for good. */
-      chunk -= chunk % w->frame_bytes;
-      if (!chunk)
-         break;
 
       wdmks_store_pcm(w, p->data, src + done, chunk);
       if (!wdmks_packet_submit(w, p, chunk))

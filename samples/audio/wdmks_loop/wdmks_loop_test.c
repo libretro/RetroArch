@@ -1500,6 +1500,13 @@ static void run_packet_wait_wrap(void)
          && w.next == 1 && !memcmp(last, input, sizeof(last))
          && !memcmp(first, input + sizeof(last), sizeof(first)),
          "write fills the reported room in submission order");
+   w.next = 0;
+   w.nonblock = false;
+   completed_packet = &w.packets[1].overlapped;
+   completion_polls = 0;
+   check(wdmks_write(&w, input, sizeof(first) + 1) == sizeof(first)
+         && !completion_polls && w.next == 1,
+         "a trailing byte never polls the next held packet");
    completed_packet = NULL;
    packet_result = ERROR_OPERATION_ABORTED;
    w.next = 0;
