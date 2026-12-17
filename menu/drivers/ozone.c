@@ -7081,6 +7081,7 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
       int text_width = width - box_width - padding * 3;
       int marker_size = VIDEO_PX(30 * ozone->last_scale_factor);
       bool show_current = node && node->cover && node->cover->current_content;
+      bool title_visible;
       bool title_selected = list_focused && i == selection;
       char *sublabel = ozone->draw_entry.wrapped_sublabel_str;
       if (!node)
@@ -7152,7 +7153,7 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
          text_height += padding
                + sublabel_lines * ozone->fonts.entries_sublabel.line_height;
       text_top = y + (height - text_height) / 2;
-      title_selected = title_selected && text_top >= top
+      title_visible = text_top >= top
             && text_top + ozone->fonts.entries_label.line_height <= bottom;
       /* Font batches outlive the scissor. Keep each complete line inside
        * the viewport without hiding other lines that still fit. */
@@ -7169,7 +7170,12 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
                (unsigned)(y + height / 2 + 7 * ozone->last_scale_factor),
                (unsigned)(alpha * 255), entry, mymat);
       }
-      if (video_info->menu.flags & VIDEO_MENU_FLAG_TICKER_SMOOTH)
+      if (!title_visible)
+      {
+         if (node->cover)
+            node->cover->ticker_selected = false;
+      }
+      else if (video_info->menu.flags & VIDEO_MENU_FLAG_TICKER_SMOOTH)
       {
          ticker.font = ozone->fonts.entries_label.font;
          ticker.font_scale = 1.0f;
@@ -7202,8 +7208,7 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
          plain.s_len = sizeof(label);
          gfx_animation_ticker(&plain);
       }
-      if (text_top >= top
-            && text_top + ozone->fonts.entries_label.line_height <= bottom)
+      if (title_visible)
          gfx_display_draw_text(ozone->fonts.entries_label.font, label,
                x + box_width + padding * 2 + text_offset,
                text_top + ozone->fonts.entries_label.line_height / 2
@@ -7220,22 +7225,23 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
                   + padding + line_idx * ozone->fonts.entries_sublabel.line_height;
             if (next)
                *next++ = '\0';
-            text_offset = 0;
-            ticker.font = ozone->fonts.entries_sublabel.font;
-            ticker.font_scale = 1.0f;
-            ticker.idx = p_anim->ticker_pixel_idx;
-            ticker.type_enum = (enum gfx_animation_ticker_type)video_info->menu.ticker_type;
-            ticker.spacer = NULL;
-            ticker.x_offset = &text_offset;
-            ticker.dst_str_width = NULL;
-            ticker.selected = false;
-            ticker.field_width = text_width;
-            ticker.src_str = line;
-            ticker.dst_str = label;
-            ticker.dst_str_len = sizeof(label);
-            gfx_animation_ticker_smooth(&ticker);
             if (line_top >= top
                   && line_top + ozone->fonts.entries_sublabel.line_height <= bottom)
+            {
+               text_offset = 0;
+               ticker.font = ozone->fonts.entries_sublabel.font;
+               ticker.font_scale = 1.0f;
+               ticker.idx = p_anim->ticker_pixel_idx;
+               ticker.type_enum = (enum gfx_animation_ticker_type)video_info->menu.ticker_type;
+               ticker.spacer = NULL;
+               ticker.x_offset = &text_offset;
+               ticker.dst_str_width = NULL;
+               ticker.selected = false;
+               ticker.field_width = text_width;
+               ticker.src_str = line;
+               ticker.dst_str = label;
+               ticker.dst_str_len = sizeof(label);
+               gfx_animation_ticker_smooth(&ticker);
                gfx_display_draw_text(ozone->fonts.entries_sublabel.font, label,
                      x + box_width + padding * 2,
                      line_top + ozone->fonts.entries_sublabel.line_height / 2
@@ -7244,6 +7250,7 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
                      COLOR_TEXT_ALPHA(ozone->theme->text_sublabel_rgba,
                            (unsigned)(alpha * 255)),
                      TEXT_ALIGN_LEFT, 1.0f, false, 1.0f, false);
+            }
             if (!next)
                break;
             line = next;
