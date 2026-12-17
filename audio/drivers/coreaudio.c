@@ -1534,6 +1534,7 @@ static ssize_t coreaudio_write(void *data, const void *buf_, size_t len)
    const float *buf   = (const float *)buf_;
    size_t samples     = len / sizeof(float);
    size_t written     = 0;
+   bool waited        = false;
    /* Bound consecutive waits without progress. */
    int laps           = 8;
 
@@ -1562,9 +1563,14 @@ static ssize_t coreaudio_write(void *data, const void *buf_, size_t len)
 
       /* Only a running unit can make space for the remaining frames. */
       coreaudio_run(dev, true);
-      if (coreaudio_unit_stalled(dev) || --laps < 0)
+      /* After the first wait, a successful write means the render
+       * callback freed space. Check the unit only if progress stalls. */
+      if ((!waited || !to_write) && coreaudio_unit_stalled(dev))
+         break;
+      if (--laps < 0)
          break;
       coreaudio_wait(dev, dev->channels, 100);
+      waited = true;
    }
 
    return written * sizeof(float);

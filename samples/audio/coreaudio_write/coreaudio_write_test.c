@@ -54,6 +54,7 @@ static retro_time_t simulated_usec;
 static unsigned waits, signals, starts, running_queries, failures, cases;
 static bool stopped, frozen, start_fails, pause_on_wait;
 static size_t played;
+static unsigned stop_on_wait;
 static float input[48000 * 6];
 static float output[48000 * 6];
 static int semaphore_signal(coreaudio_t *dev) { (void)dev; signals++; return 0; }
@@ -97,7 +98,9 @@ static int semaphore_timedwait(coreaudio_t *dev, mach_timespec_t ts)
    }
    if (pause_on_wait)
       dev->is_paused = true;
-   if (frozen || !dev->unit_running)
+   if (stop_on_wait && waits == stop_on_wait)
+      stopped = true;
+   if (stopped || frozen || !dev->unit_running)
       simulated_usec += (retro_time_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
    else
    {
@@ -110,6 +113,7 @@ static int semaphore_timedwait(coreaudio_t *dev, mach_timespec_t ts)
 static void init(coreaudio_t *dev, unsigned ms, unsigned channels)
 {
    memset(dev, 0, sizeof(*dev));
+   stop_on_wait = 0;
    simulated_usec = 0; waits = 0; starts = 0; running_queries = 0; played = 0;
    stopped = frozen = start_fails = pause_on_wait = false;
    dev->usable = ms * 48 * channels;
@@ -484,6 +488,22 @@ int main(int argc, char **argv)
    CHECK(result == dev.usable * sizeof(float) && waits == 24,
          "small pulls keep a large writable wait progressing");
    CHECK(running_queries == 1, "draining FIFO needs only the initial running check");
+   free(dev.buffer);
+
+   init(&dev, 8, 2);
+   dev.period_pull = 16;
+   result = (size_t)coreaudio_write(&dev, input, 2 * dev.usable * sizeof(float));
+   CHECK(result == 2 * dev.usable * sizeof(float) && waits == 24 && running_queries == 1,
+         "a progressing blocking write needs only one running check");
+   free(dev.buffer);
+
+   init(&dev, 8, 2);
+   dev.period_pull = 16;
+   stop_on_wait = 3;
+   result = (size_t)coreaudio_write(&dev, input, 2 * dev.usable * sizeof(float));
+   CHECK(result == (dev.usable + 2 * dev.period_pull * dev.channels) * sizeof(float)
+         && waits == 3 && running_queries == 2,
+         "a mid-write stop returns the accepted prefix after the first stalled wait");
    free(dev.buffer);
 
    init(&dev, 8, 2);
