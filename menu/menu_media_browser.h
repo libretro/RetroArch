@@ -13,6 +13,10 @@ unsigned menu_media_queue_directions(const menu_media_queue_t *queue);
 bool menu_media_queue_step(menu_media_queue_t *queue,
       struct menu_state *menu_st, int direction);
 
+/* Consume fullscreen Up/Down on pictures, including at a list boundary. */
+bool menu_media_step_image(struct menu_state *menu_st, enum menu_action action,
+      bool wrap);
+
 /* Whether the selected row may open in the viewer. Directories and
  * FILE_TYPE_IMAGE rows may not: an image row is a pick, such as the menu
  * background browser's, and keeps its own OK action. */

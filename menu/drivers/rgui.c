@@ -10433,6 +10433,16 @@ static enum menu_action rgui_parse_menu_entry_action(
       rgui->flags |= RGUI_FLAG_FORCE_REDRAW;
       return MENU_ACTION_NOOP;
    }
+   if ((rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL)
+         && !(rgui->flags & (RGUI_FLAG_IS_QUICK_MENU | RGUI_FLAG_IS_EXPLORE_LIST))
+         && !menu_media_controls_settings_active(&rgui->media)
+         && menu_media_step_image(menu_st, action,
+               config_get_ptr()->bools.menu_navigation_wraparound_enable))
+   {
+      /* navigation_set has already scheduled the selected picture. */
+      rgui->flags |= RGUI_FLAG_FORCE_REDRAW;
+      return MENU_ACTION_NOOP;
+   }
 
    /* Scan user inputs */
    switch (action)

@@ -12395,6 +12395,15 @@ static enum menu_action materialui_parse_menu_entry_action(
             menu_driver_get_current_time()))
       return MENU_ACTION_NOOP;
    if ((mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+         && *mui->browser_path && !menu_media_controls_settings_active(&mui->media)
+         && menu_media_step_image(menu_st, action,
+               config_get_ptr()->bools.menu_navigation_wraparound_enable))
+   {
+      mui->fullscreen_thumbnail_selection = menu_st->selection_ptr;
+      materialui_browser_update(mui, menu_st, false);
+      return MENU_ACTION_NOOP;
+   }
+   if ((mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
          && action == MENU_ACTION_OK
          && (((mui->flags & MUI_FLAG_IS_FILE_LIST)
                && menu_media_selected_is_viewable(menu_st))

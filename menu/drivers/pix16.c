@@ -12383,7 +12383,12 @@ static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
          return MENU_ACTION_NOOP;
       if (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN
             || action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
+      {
+         if (menu_media_step_image(menu_state_get_ptr(), action,
+                  config_get_ptr()->bools.menu_navigation_wraparound_enable))
+            return MENU_ACTION_NOOP;
          return generic_menu_entry_action(userdata, entry, i, action);
+      }
       return MENU_ACTION_NOOP;
    }
    if (pix && !menu_media_controls_settings_active(&pix->media)

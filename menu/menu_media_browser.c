@@ -241,6 +241,55 @@ bool menu_media_queue_step(
    return false;
 }
 
+static bool menu_media_image_row(unsigned type)
+{
+   return type == FILE_TYPE_IMAGEVIEWER || type == FILE_TYPE_IMAGE;
+}
+
+bool menu_media_step_image(struct menu_state *menu_st, enum menu_action action,
+      bool wrap)
+{
+   file_list_t *list;
+   size_t next;
+   if ((action != MENU_ACTION_DOWN && action != MENU_ACTION_UP)
+         || !menu_st || !menu_st->entries.list)
+      return false;
+   list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+   next = menu_st->selection_ptr;
+   if (!list || next >= list->size || !menu_media_image_row(list->list[next].type))
+      return false;
+
+   for (;;)
+   {
+      if (action == MENU_ACTION_DOWN)
+      {
+         if (++next == list->size)
+         {
+            if (!wrap)
+               break;
+            next = 0;
+         }
+      }
+      else if (next)
+         next--;
+      else if (wrap)
+         next = list->size - 1;
+      else
+         break;
+
+      if (next == menu_st->selection_ptr)
+         break;
+      if (menu_media_image_row(list->list[next].type))
+      {
+         menu_st->selection_ptr = next;
+         if (menu_st->driver_ctx && menu_st->driver_ctx->navigation_set)
+            menu_st->driver_ctx->navigation_set(menu_st->userdata, true);
+         break;
+      }
+   }
+   return true;
+}
+
 bool menu_media_selected_is_viewable(struct menu_state *menu_st)
 {
    file_list_t *list;

@@ -6791,6 +6791,11 @@ static enum menu_action xmb_parse_menu_entry_action(
          && menu_media_controls_action(&xmb->media, action,
             menu_driver_get_current_time()))
       return MENU_ACTION_NOOP;
+   if (xmb->show_fullscreen_thumbnails
+         && (xmb->is_file_list || xmb->is_playlist)
+         && menu_media_step_image(menu_st, action,
+               config_get_ptr()->bools.menu_navigation_wraparound_enable))
+      return MENU_ACTION_NOOP;
    if (xmb->show_fullscreen_thumbnails && action == MENU_ACTION_OK
          && ((xmb->is_file_list && menu_media_selected_is_viewable(menu_st))
             || (xmb->is_playlist && menu_media_selected_in_history(menu_st))))
