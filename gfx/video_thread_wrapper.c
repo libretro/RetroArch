@@ -4970,7 +4970,12 @@ static bool video_thread_frame(void *data, const void *frame_,
          {
             size_t available = thr->frame.buffer_size - lent_off;
             size_t room      = available / copy_stride;
-            if ((size_t)height > room)
+            /* A single host row has no next row to locate. Its visible
+             * bytes are already a complete tightly pitched frame. */
+            if (!room && height == 1 && row_bytes && row_bytes <= available
+                  && !thr->frame.mem[thr->frame.slot[slot].mem].id)
+               copy_stride = row_bytes;
+            else if ((size_t)height > room)
             {
                /* A host loan's last visible row can fit without its
                 * trailing padding. Give the worker a packed copy: some

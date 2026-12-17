@@ -9795,6 +9795,7 @@ static void pool_slots(thread_video_t *thr, int m, void *buffer)
 static struct
 {
    unsigned calls, bpp;
+   const uint8_t *last_row;
    bool matched;
 } crop_tail;
 
@@ -9807,6 +9808,12 @@ static bool crop_tail_frame(void *data, const void *frame,
    if (!pixels || count != 12345)
       return true;
    crop_tail.calls++;
+   if (crop_tail.last_row)
+   {
+      crop_tail.matched = dims == VIDEO_SCALE_PACK(3, 1)
+         && pitch == 3 * crop_tail.bpp && pixels == crop_tail.last_row;
+      return true;
+   }
    crop_tail.matched = dims == VIDEO_SCALE_PACK(3, 4)
       && pitch == 3 * crop_tail.bpp;
    for (i = 0; crop_tail.matched && i < 4 * pitch; i++)
@@ -9862,6 +9869,14 @@ static void framebuffer_crop_tail(video_driver_state_t *video, thread_video_t *t
       }
       for (i = 0; i < thr->frame.buffer_size; i++)
          CHECK(loan[i] == (uint8_t)i, "cropped host frame: loan byte %u changed", i);
+      crop_tail.last_row = loan + 13 * crop_tail.bpp;
+      crop_tail.matched = false;
+      harness_frame_stamp(&info);
+      video->current_video->frame(thr, crop_tail.last_row, VIDEO_SCALE_PACK(3, 1),
+            12345, (unsigned)fb.pitch, NULL, &info);
+      video_thread_wait_idle();
+      CHECK(crop_tail.matched, "cropped host frame: single row copied or truncated");
+      crop_tail.last_row = NULL;
       set_driver(thr, saved);
    }
    thr->frame.buffer_size = size;
