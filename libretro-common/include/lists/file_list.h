@@ -89,6 +89,7 @@ typedef struct file_list
    struct file_list_strings *strings;
    /* Localised status message ID for the file browser, or zero. */
    unsigned browser_status;
+   bool browser_sortable;
 } file_list_t;
 
 void *file_list_get_userdata_at_offset(const file_list_t *list,

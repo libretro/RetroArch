@@ -15,7 +15,7 @@ S_UINT(menu_file_browser_sort, MENU_FILE_BROWSER_SORT,
       MENU_BROWSER_SORT_NAME, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, MENU_BROWSER_SORT_LAST-1, 1, 0,
       setting_action_ok_uint, setting_get_string_representation_uint_menu_file_browser_sort,
       "Sort By",
-      "Order content by name, modification date, size or file extension. Folders stay first.")
+      "Order files by name, modification date, size or extension. Folders stay first. Use the sort button or tilt the right stick in supported browsers.")
 S_BOOL(menu_file_browser_descending, MENU_FILE_BROWSER_DESCENDING,
       "menu_file_browser_descending",
       false, SD_FLAG_NONE, 0, 0,

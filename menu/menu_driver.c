@@ -10394,6 +10394,8 @@ bool menu_driver_iterate(
    if (menu_st->frame_work)
       menu_driver_frame_work(menu_st, p_disp, settings, current_time);
    action = menu_driver_media_launch(menu_st, action);
+   if (action != MENU_ACTION_NOOP && menu_tiles_sort_action(action))
+      action = MENU_ACTION_NOOP;
 
 #ifdef RETRO_ATOMIC_HAS_PTR
    if (retro_atomic_load_relaxed_ptr(&menu_drop_pending))
