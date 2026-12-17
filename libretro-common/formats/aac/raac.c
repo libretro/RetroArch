@@ -2311,6 +2311,22 @@ static void raac_tns_apply(raac_t *a, raac_ch *c)
 
 /* ===== filterbank: IMDCT + windowing + overlap-add (4.6.11) ===== */
 
+/* Both rises span a multiple of four samples. Preserve the float
+ * rounding of the old window store before adding the overlap. */
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 5
+__attribute__((optimize("fp-contract=off")))
+#endif
+static void raac_window_add(float *out, const float *window,
+      const float *overlap, int count)
+{
+   int i;
+   for (i = 0; i < count; i += 4)
+   {
+      raac_v x = RAAC_MUL(RAAC_LD(out + i), RAAC_LD(window + i));
+      RAAC_ST(out + i, RAAC_ADD(x, RAAC_LD(overlap + i)));
+   }
+}
+
 static void raac_filterbank(raac_t *a, raac_ch *c, float out[RAAC_FRAME])
 {
    const raac_transform *t = a->transform;
@@ -2334,25 +2350,18 @@ static void raac_filterbank(raac_t *a, raac_ch *c, float out[RAAC_FRAME])
       /* Keep the old overlap live until the leading half has been
        * windowed in the PCM destination. Only the tail needs scratch. */
       raac_imdct(a, c->coef, out, buf, nl);
-      /* first half: window with the previous frame's trailing shape */
-      switch (c->window_sequence)
+      if (c->window_sequence == 3)
       {
-         case 0:  /* only long  */
-         case 1:  /* long start */
-            for (i = 0; i + 4 <= L; i += 4)
-               RAAC_ST(out + i, RAAC_MUL(RAAC_LD(out + i),
-                        RAAC_LD(long_prev + i)));
-            for (; i < L; i++)
-               out[i] = out[i] * long_prev[i];
-            break;
-         default: /* long stop: zero head, short rise, then a flat
-                   * run that the in-place windowing leaves alone   */
-            for (i = 0; i < flat; i++)
-               out[i] = 0.0f;
-            for (i = 0; i < Ls; i++)
-               out[flat + i] = out[flat + i] * shrt_prev[i];
-            break;
+         /* Long stop: zero head, short rise, then unity gain. */
+         for (i = 0; i < flat; i++)
+            out[i] = 0.0f + c->overlap[i];
+         raac_window_add(out + flat, shrt_prev, c->overlap + flat, Ls);
+         for (i = flat + Ls; i < L; i += 4)
+            RAAC_ST(out + i, RAAC_ADD(RAAC_LD(out + i),
+                     RAAC_LD(c->overlap + i)));
       }
+      else
+         raac_window_add(out, long_prev, c->overlap, L);
    }
    else
    {
@@ -2388,10 +2397,6 @@ static void raac_filterbank(raac_t *a, raac_ch *c, float out[RAAC_FRAME])
       return;
    }
 
-   for (i = 0; i + 4 <= L; i += 4)
-      RAAC_ST(out + i, RAAC_ADD(RAAC_LD(out + i), RAAC_LD(c->overlap + i)));
-   for (; i < L; i++)
-      out[i] = out[i] + c->overlap[i];
    /* The old overlap has been consumed. Window the trailing half
     * directly into the next frame's history. */
    if (c->window_sequence == 1)
