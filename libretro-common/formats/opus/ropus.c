@@ -5334,7 +5334,8 @@ static int ropus_celt_decode(ropus_celt *st,
          out_syn[c] = st->decode_mem[c] + offset;
    }
 
-   memset(X, 0, (size_t)C * stride * sizeof(*X));
+   /* Partition decoding writes every active bin, including zero-fill
+    * partitions. Denormalization supplies silence outside these bands. */
    ropus_quant_all_bands(start, end, X, C == 2 ? X + stride : NULL,
       collapse_masks, f.pulses, f.shortBlocks, f.spread_decision,
       f.dual_stereo, f.intensity, f.tf_res,
@@ -7375,7 +7376,8 @@ static int ropus_celt_decode_q(ropus_celt_q *st,
          out_syn[c] = st->decode_mem[c] + offset;
    }
 
-   memset(X, 0, (size_t)C * stride * sizeof(*X));
+   /* Partition decoding writes every active bin, including zero-fill
+    * partitions. Denormalization supplies silence outside these bands. */
    ropus_quant_all_bands_q(start, end, X, C == 2 ? X + stride : NULL,
       collapse_masks, f.pulses, f.shortBlocks, f.spread_decision,
       f.dual_stereo, f.intensity, f.tf_res,
