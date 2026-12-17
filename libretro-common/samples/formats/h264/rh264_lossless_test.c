@@ -432,7 +432,8 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
    size_t n;
    int c, i, mb, rc, depth = ybits > cbits ? ybits : cbits;
    int cw = format == 3 ? 16 : 8, ch = format == 1 ? 8 : 16;
-   int mbaff = mbaff_mode != 0, field_pair = mbaff_mode == 2;
+   int mbaff = mbaff_mode != 0, field_pair = mbaff_mode >= 2;
+   int predict_pair = mbaff_mode == 3;
    int ok = 1;
 
    bw_fixed(&w, 244, 8); bw_fixed(&w, 0, 8); bw_fixed(&w, 10, 8);
@@ -440,7 +441,7 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
    if (format == 3) bw_bit(&w, 0); /* jointly coded */
    bw_ue(&w, ybits - 8); bw_ue(&w, cbits - 8); bw_fixed(&w, 0, 2);
    bw_ue(&w, 0); bw_ue(&w, 2); bw_ue(&w, 1); bw_bit(&w, 0);
-   bw_ue(&w, 0); bw_ue(&w, 0); bw_bit(&w, !mbaff);
+   bw_ue(&w, predict_pair); bw_ue(&w, 0); bw_bit(&w, !mbaff);
    if (mbaff) bw_bit(&w, 1); /* mb_adaptive_frame_field_flag */
    bw_fixed(&w, 4, 3); /* direct inference, no crop or VUI */
    n = finish_pcm_nal(&w, au, 0x67);
@@ -471,6 +472,22 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
          for (i = 0; i < (c ? cw * ch : 256); i++)
             bw_fixed(&w, 17 * i + c + mb * 31, c ? cbits : ybits);
    }
+   if (predict_pair)
+   {
+      bw_bit(&w, 1); /* second pair also uses alternate lines */
+      for (mb = 0; mb < 2; mb++)
+      {
+         bw_ue(&w, 2); /* Intra16 horizontal, no AC */
+         if (format != 3) bw_ue(&w, 1); /* horizontal chroma */
+         bw_se(&w, 0);
+         bw_fixed(&w, 3, 6); /* zero DC coefficients, PCM neighbour */
+         if (format == 3)
+         {
+            bw_fixed(&w, 3, 6);
+            bw_fixed(&w, 3, 6);
+         }
+      }
+   }
    n += finish_pcm_nal(&w, au + n, 0x65);
 
    rc = v ? rh264_video_decode(v, au, n) : -1;
@@ -491,14 +508,16 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
       int stride, width, height, bits = c ? cbits : ybits;
       const uint16_t *p = (const uint16_t *)rh264_video_plane(v, c,
             &stride, &width, &height);
-      if (!p || width != (c ? cw : 16) || height != (c ? ch : 16) * (1 + mbaff))
+      if (!p || width != (c ? cw : 16) * (1 + predict_pair) || height != (c ? ch : 16) * (1 + mbaff))
          ok = 0;
       else for (i = 0; i < width * height; i++)
       {
          int row = i / width, mb_height = c ? ch : 16;
          int parity = field_pair ? row % 2 : row / mb_height;
          int local_row = field_pair ? row / 2 : row % mb_height;
-         int sample = (17 * (local_row * width + i % width) + c + parity * 31) & ((1 << bits) - 1);
+         int mb_width = c ? cw : 16;
+         int col = i % width < mb_width ? i % width : mb_width - 1;
+         int sample = (17 * (local_row * mb_width + col) + c + parity * 31) & ((1 << bits) - 1);
          if (mb_type == 3) sample = 1 << (bits - 1);
          if (p[(i / width) * stride + i % width] != sample << (depth - bits))
             ok = 0;
@@ -523,7 +542,7 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
       char label[112];
       snprintf(label, sizeof(label), "mixed-depth %dY/%dC %s %s%s",
             ybits, cbits, format == 3 ? "4:4:4" : format == 2 ? "4:2:2" : "4:2:0",
-            mb_type == 3 ? "Intra16 DC prediction" : "PCM with retained planes", field_pair ? " (field pair)" : mbaff ? " (frame pair)" : "");
+            mb_type == 3 ? "Intra16 DC prediction" : "PCM with retained planes", predict_pair ? " (horizontal field prediction)" : field_pair ? " (field pair)" : mbaff ? " (frame pair)" : "");
       check(label, ok);
    }
    if (v) rh264_video_close(v);
@@ -783,6 +802,7 @@ int main(void)
          mixed_depth_case(10, 8, format, 25, 1);
          mixed_depth_case(10, 8, format, 25, 2);
          mixed_depth_case(8, 10, format, 25, 2);
+         mixed_depth_case(8, 10, format, 25, 3);
       }
    }
    if (system("ffmpeg -version >/dev/null 2>&1") != 0)
