@@ -2614,9 +2614,10 @@ static ssize_t wdmks_rt_write(wdmks_t *w, const unsigned char *src,
       }
 
       chunk = size - done;
-      if (chunk > room)
+      if (chunk >= room)
          chunk = room;
-      chunk -= chunk % w->frame_bytes;
+      else
+         chunk -= chunk % w->frame_bytes;
       if (!chunk)
          break;
 
@@ -2693,10 +2694,13 @@ static size_t wdmks_rt_pump_once(wdmks_t *w)
 
    /* The fallback clock sample also advanced the loop cursors. */
    room = sampled_loop ? wdmks_rt_room(w) : wdmks_rt_free(w);
+   if (!room)
+      return 0;
    have = retro_spsc_read_avail(&w->rt_ring);
-   if (have > room)
+   if (have >= room)
       have = room;
-   have -= have % w->frame_bytes;
+   else
+      have -= have % w->frame_bytes;
 
    if (have)
    {
