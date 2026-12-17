@@ -639,13 +639,13 @@ static void sdl_dingux_blit_frame16(sdl_dingux_video_t *vid,
          (vid->frame_padding_y * dst_pitch));
 
    /* If source and destination buffers have the
-    * same pitch, perform fast copy of raw pixel data.
+    * same tightly packed layout, copy the frame in one pass.
     * Streaming stores: the surface is written once here and next
     * touched by the display engine, and on these SoCs (256 KB L2 or
     * less) letting the copy allocate ~150 KB of lines evicts the
     * core's working set every frame.  memcpy_nt also skips the
     * read-for-ownership DRAM read of every destination line. */
-   if (src_pitch == dst_pitch)
+   if (src_pitch == dst_pitch && dst_pitch == width * sizeof(*src) && !vid->frame_padding_x)
       memcpy_nt(out_ptr, in_ptr, src_pitch * height);
    else
    {
@@ -673,9 +673,9 @@ static void sdl_dingux_blit_frame32(sdl_dingux_video_t *vid,
          (vid->frame_padding_y * dst_pitch));
 
    /* If source and destination buffers have the
-    * same pitch, perform fast copy of raw pixel data.
+    * same tightly packed layout, copy the frame in one pass.
     * Streaming stores; see the 16-bit path above. */
-   if (src_pitch == dst_pitch)
+   if (src_pitch == dst_pitch && dst_pitch == width * sizeof(*src) && !vid->frame_padding_x)
       memcpy_nt(out_ptr, in_ptr, src_pitch * height);
    else
    {
