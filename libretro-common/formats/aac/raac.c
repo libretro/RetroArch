@@ -4889,9 +4889,6 @@ typedef struct raac_ps_scratch
 {
    float L[RAAC_PS_MAX_SSB][32][2];
    float R[RAAC_PS_MAX_SSB][32][2];
-   float power[RAAC_PS_MAX_PAR][32];
-   float gain[RAAC_PS_MAX_PAR][32];
-   float XR[2][38][64];
 } raac_ps_scratch;
 
 static void raac_ps_make_filter(float (*f)[13][2], const float *proto,
@@ -5382,7 +5379,7 @@ static void raac_ps_hybrid_synthesis(float X[2][38][64], float (*in)[32][2],
 /* the decorrelated signal d from s: transient-attenuated all-pass
  * chains in the low bands, plain delays above (8.6.4.5) */
 static void raac_ps_decorrelate(raac_ps *ps, const raac_ps_tables *t,
-      raac_ps_scratch *sx, float (*out)[32][2], float (*s)[32][2])
+      float work[38][64], float (*out)[32][2], float (*s)[32][2])
 {
    static const float a[RAAC_PS_LINKS] = {
       0.65143905753106f, 0.56471812200776f, 0.48954165955695f };
@@ -5390,7 +5387,10 @@ static void raac_ps_decorrelate(raac_ps *ps, const raac_ps_tables *t,
    const int8_t *k_to_i = is34 ? raac_ps_k_to_i_34 : raac_ps_k_to_i_20;
    int i, k, m, n;
 
-   memset(sx->power, 0, sizeof(sx->power));
+   /* Hybrid analysis has consumed the mono matrix. Its real plane
+    * holds one row per parameter band until synthesis replaces it. */
+   for (i = 0; i < raac_ps_nr_par_bands[is34]; i++)
+      memset(work[i], 0, 32 * sizeof(float));
    if (is34 != ps->is34_old)
    {
       memset(ps->peak_decay_nrg,         0, sizeof(ps->peak_decay_nrg));
@@ -5402,25 +5402,25 @@ static void raac_ps_decorrelate(raac_ps *ps, const raac_ps_tables *t,
 
    for (k = 0; k < raac_ps_nr_bands[is34]; k++)
    {
-      float *p = sx->power[k_to_i[k]];
+      float *p = work[k_to_i[k]];
       for (n = 0; n < 32; n++)
          p[n] += s[k][n][0] * s[k][n][0] + s[k][n][1] * s[k][n][1];
    }
 
-   /* transient detection */
+   /* Each power value becomes its gain after its last use. */
    for (i = 0; i < raac_ps_nr_par_bands[is34]; i++)
       for (n = 0; n < 32; n++)
       {
          float decayed = 0.76592833836465f * ps->peak_decay_nrg[i];
          float denom;
-         ps->peak_decay_nrg[i] = decayed > sx->power[i][n]
-                               ? decayed : sx->power[i][n];
-         ps->power_smooth[i] += 0.25f * (sx->power[i][n]
+         ps->peak_decay_nrg[i] = decayed > work[i][n]
+                               ? decayed : work[i][n];
+         ps->power_smooth[i] += 0.25f * (work[i][n]
                - ps->power_smooth[i]);
          ps->peak_decay_diff_smooth[i] += 0.25f * (ps->peak_decay_nrg[i]
-               - sx->power[i][n] - ps->peak_decay_diff_smooth[i]);
+               - work[i][n] - ps->peak_decay_diff_smooth[i]);
          denom = 1.5f * ps->peak_decay_diff_smooth[i];
-         sx->gain[i][n] = denom > ps->power_smooth[i]
+         work[i][n] = denom > ps->power_smooth[i]
                         ? ps->power_smooth[i] / denom : 1.0f;
       }
 
@@ -5433,7 +5433,7 @@ static void raac_ps_decorrelate(raac_ps *ps, const raac_ps_tables *t,
 
    for (k = 0; k < raac_ps_nr_ap_bands[is34]; k++)
    {
-      const float *gain = sx->gain[k_to_i[k]];
+      const float *gain = work[k_to_i[k]];
       const float *phi  = t->phi_fract[is34][k];
       const float (*q)[2] = (const float (*)[2])t->q_fract[is34][k];
       float (*d)[2]       = ps->delay[k] + RAAC_PS_MAX_DELAY - 2;
@@ -5470,7 +5470,7 @@ static void raac_ps_decorrelate(raac_ps *ps, const raac_ps_tables *t,
    }
    for (; k < raac_ps_nr_bands[is34]; k++)
    {
-      const float *gain = sx->gain[k_to_i[k]];
+      const float *gain = work[k_to_i[k]];
       int          lag  = k < raac_ps_short_delay[is34] ? 14 : 1;
       float (*d)[2]     = ps->delay[k] + RAAC_PS_MAX_DELAY - lag;
       for (n = 0; n < 32; n++)
@@ -5759,10 +5759,10 @@ static void raac_ps_stereo(raac_ps *ps, const raac_ps_tables *t,
    }
 }
 
-/* X (the mono synthesis matrix) becomes the left channel's, XR the
- * right's; top is the first QMF band above the signal */
+/* Produce both hybrid channels before reusing X for synthesis.
+ * top is the first QMF band above the signal. */
 static void raac_ps_apply(raac_ps *ps, const raac_ps_tables *t,
-      raac_ps_scratch *sx, float X[2][38][64], float XR[2][38][64], int top)
+      raac_ps_scratch *sx, float X[2][38][64], int top)
 {
    const int is34 = ps->is34;
    top += raac_ps_nr_bands[is34] - 64;
@@ -5776,10 +5776,8 @@ static void raac_ps_apply(raac_ps *ps, const raac_ps_tables *t,
             (size_t)(raac_ps_nr_ap_bands[is34] - top) * sizeof(ps->ap_delay[0]));
 
    raac_ps_hybrid_analysis(ps, t, sx->L, X);
-   raac_ps_decorrelate(ps, t, sx, sx->R, sx->L);
+   raac_ps_decorrelate(ps, t, X[0], sx->R, sx->L);
    raac_ps_stereo(ps, t, sx->L, sx->R);
-   raac_ps_hybrid_synthesis(X, sx->L, is34);
-   raac_ps_hybrid_synthesis(XR, sx->R, is34);
 }
 
 /* CRC-10 covers the payload after the checksum, including fill bits. */
@@ -6926,8 +6924,7 @@ static int raac_decode_frame(raac_t *a, const uint8_t *pkt, size_t size,
 static void raac_upsample_ps(raac_t *a, int full)
 {
    raac_sbr_scratch *sx = a->sbx;
-   float (*XR)[38][64]  = a->psx->XR;
-   int s, k, top = 32;
+   int ch, s, k, top = 32;
    if (!full)
    {
       memset(sx->X, 0, sizeof(sx->X));
@@ -6944,15 +6941,18 @@ static void raac_upsample_ps(raac_t *a, int full)
       top = sb->kx[1] + sb->m[1];
    }
    if (a->ps->start)
-      raac_ps_apply(a->ps, a->pst, a->psx, sx->X, XR, top);
-   else
-      XR = sx->X;
-   for (s = 0; s < 32; s++)
+      raac_ps_apply(a->ps, a->pst, a->psx, sx->X, top);
+   /* Each bank consumes all 32 slots before the other channel
+    * overwrites X. Without PS both banks read the same mono input. */
+   for (ch = 0; ch < 2; ch++)
    {
-      raac_qmf_synthesis_slot(a, &a->qmf[0], sx->X[0][s], sx->X[1][s],
-            a->qmf[0].out + s * 64);
-      raac_qmf_synthesis_slot(a, &a->qmf[1], XR[0][s], XR[1][s],
-            a->qmf[1].out + s * 64);
+      raac_qmf_ch *q = &a->qmf[ch];
+      if (a->ps->start)
+         raac_ps_hybrid_synthesis(sx->X, ch ? a->psx->R : a->psx->L,
+               a->ps->is34);
+      for (s = 0; s < 32; s++)
+         raac_qmf_synthesis_slot(a, q, sx->X[0][s], sx->X[1][s],
+               q->out + s * 64);
    }
 }
 
