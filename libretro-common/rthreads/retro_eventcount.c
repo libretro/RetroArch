@@ -2066,6 +2066,38 @@ bool retro_eventcount_commit_wait_deadline(retro_eventcount_t *ec,
 {
    return ec_commit_wait_timeout(ec, key, timeout_us, false);
 }
+
+bool retro_eventcount_commit_wait_until(retro_eventcount_t *ec,
+      int key, int64_t deadline_us, int64_t remaining_us)
+{
+#if defined(RETRO_EC_ADDR_LINUX) && defined(FUTEX_WAIT_BITSET_PRIVATE) && LONG_MAX > 2147483647L
+   /* Native 64-bit timespec matches SYS_futex here. Preserve the
+    * relative backend on systems with a different kernel time ABI. */
+   if (remaining_us > 0 && deadline_us > 0)
+   {
+      struct timespec ts;
+      int rc;
+      if (retro_atomic_load_acquire_int(&ec->epoch) != key)
+      {
+         retro_eventcount_cancel_wait(ec);
+         return true;
+      }
+      ts.tv_sec  = (time_t)(deadline_us / 1000000);
+      ts.tv_nsec = (long)((deadline_us % 1000000) * 1000);
+      rc = syscall(SYS_futex, (void*)&ec->epoch, FUTEX_WAIT_BITSET_PRIVATE,
+            key, &ts, NULL, FUTEX_BITSET_MATCH_ANY);
+      if (rc == 0 || errno != ENOSYS)
+      {
+         bool signalled = rc == 0 || errno != ETIMEDOUT;
+         retro_atomic_fetch_sub_int(&ec->waiters, 1);
+         return signalled;
+      }
+   }
+#else
+   (void)deadline_us;
+#endif
+   return ec_commit_wait_timeout(ec, key, remaining_us, false);
+}
 #endif /* RETRO_DISABLE_HOST_CLOCK */
 
 #ifndef RETRO_DISABLE_HOST_CLOCK

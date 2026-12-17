@@ -315,6 +315,12 @@ bool retro_eventcount_commit_wait_timeout(retro_eventcount_t *ec,
 #ifndef RETRO_DISABLE_HOST_CLOCK
 bool retro_eventcount_commit_wait_deadline(retro_eventcount_t *ec,
       int key, int64_t timeout_us);
+
+/* Park until deadline_us on the monotonic microsecond clock, or until
+ * notified. Backends with relative waits use the caller's remaining_us.
+ * Pairs with prepare_wait() just like commit_wait_deadline(). */
+bool retro_eventcount_commit_wait_until(retro_eventcount_t *ec,
+      int key, int64_t deadline_us, int64_t remaining_us);
 #endif
 
 /**

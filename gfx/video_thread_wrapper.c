@@ -217,7 +217,7 @@ static VIDEO_NOINLINE void video_thread_ring_sleep(thread_video_t *thr, int stat
  * eventcount's spin before the kernel would only burn the main thread's
  * CPU every frame. */
 static void video_thread_ring_sleep_until(thread_video_t *thr, int state,
-      int64_t timeout_us)
+      int64_t deadline_us, int64_t remaining_us)
 {
    int key = retro_eventcount_prepare_wait(&thr->frame.ring);
    if (retro_atomic_load_acquire_int(&thr->frame.state) != state)
@@ -225,7 +225,8 @@ static void video_thread_ring_sleep_until(thread_video_t *thr, int state,
       retro_eventcount_cancel_wait(&thr->frame.ring);
       return;
    }
-   retro_eventcount_commit_wait_deadline(&thr->frame.ring, key, timeout_us);
+   retro_eventcount_commit_wait_until(&thr->frame.ring, key,
+         deadline_us, remaining_us);
 }
 
 /* Main thread: waits until no frame is queued or being rendered. On the
@@ -4222,7 +4223,7 @@ static void video_thread_hold_until(thread_video_t *thr,
          continue;
       }
 #endif
-      video_thread_ring_sleep_until(thr, st, target - now);
+      video_thread_ring_sleep_until(thr, st, target, target - now);
    }
 }
 

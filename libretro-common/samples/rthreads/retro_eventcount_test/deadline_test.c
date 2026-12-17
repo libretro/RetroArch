@@ -40,6 +40,14 @@ static long deadline_syscall(long number, ...)
    op = va_arg(args, int);
    (void)va_arg(args, int);
 #if defined(RETRO_EC_ADDR_LINUX)
+#if defined(FUTEX_WAIT_BITSET_PRIVATE) && LONG_MAX > 2147483647L
+   if (op == FUTEX_WAIT_BITSET_PRIVATE)
+   {
+      const struct timespec *ts = va_arg(args, const struct timespec*);
+      parks++;
+      parked_ns = (int64_t)ts->tv_sec * 1000000000 + ts->tv_nsec;
+   }
+#endif
    if (op == FUTEX_WAIT_PRIVATE)
    {
       const struct timespec *ts = va_arg(args, const struct timespec*);
@@ -127,6 +135,17 @@ int main(void)
          failed++;
       }
    }
+#if defined(FUTEX_WAIT_BITSET_PRIVATE) && LONG_MAX > 2147483647L
+   parks = 0;
+   key = retro_eventcount_prepare_wait(&ec);
+   result = retro_eventcount_commit_wait_until(&ec, key, 2000123, 100);
+   if (result || parks != 1 || parked_ns != INT64_C(2000123000)
+         || retro_atomic_load_acquire_int(&ec.waiters) != 0)
+   {
+      puts("FAIL absolute monotonic deadline");
+      failed++;
+   }
+#endif
    retro_eventcount_free(&ec);
    if (!failed) puts("PASS Linux deadlines, polling and bounded spin overrides");
    return failed != 0;
