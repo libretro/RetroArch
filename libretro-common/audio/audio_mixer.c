@@ -3032,18 +3032,34 @@ static void audio_mixer_base_flush(void)
    mix_base = NULL;
 }
 
+static INLINE void audio_mixer_add_s16(int16_t *dst, const int16_t *pcm,
+      size_t samples, int32_t gain_q16)
+{
+   const int16_t *base = audio_mixer_base_take(dst, samples);
+   size_t i;
+   if (gain_q16 == AUDIO_MIXER_GAIN_UNITY)
+   {
+      for (i = 0; i < samples; i++)
+         dst[i] = audio_mixer_sat_s16((int32_t)base[i] + pcm[i]);
+   }
+   else
+   {
+      for (i = 0; i < samples; i++)
+         dst[i] = audio_mixer_sat_s16((int32_t)base[i]
+               + audio_mixer_gain_s16(pcm[i], gain_q16));
+   }
+}
+
 static void audio_mixer_mix_wav_s16(int16_t* buffer, size_t num_frames,
       audio_mixer_voice_t* voice,
       int32_t gain_q16)
 {
-   int i;
    unsigned buf_free                = (unsigned)(num_frames * 2);
    const audio_mixer_sound_t* sound = voice->sound;
    unsigned pcm_available           = sound->types.wav.frames_s16
       * 2 - voice->types.wav.position;
    const int16_t* pcm               = sound->types.wav.pcm_s16 +
       voice->types.wav.position;
-   const int16_t* in;
 
 again:
    if (voice->sound->observer.samples && buf_free && pcm_available)
@@ -3053,13 +3069,8 @@ again:
    if (pcm_available < buf_free)
    {
       voice->mixed_frames += pcm_available / 2;
-      in = audio_mixer_base_take(buffer, pcm_available);
-      for (i = pcm_available; i != 0; i--)
-      {
-         *buffer = audio_mixer_sat_s16((int32_t)*in++
-               + audio_mixer_gain_s16(*pcm++, gain_q16));
-         buffer++;
-      }
+      audio_mixer_add_s16(buffer, pcm, pcm_available, gain_q16);
+      buffer += pcm_available;
 
       if (retro_atomic_load_acquire_int(&voice->repeat))
       {
@@ -3080,13 +3091,7 @@ again:
    }
    else
    {
-      in = audio_mixer_base_take(buffer, buf_free);
-      for (i = buf_free; i != 0; i--)
-      {
-         *buffer = audio_mixer_sat_s16((int32_t)*in++
-               + audio_mixer_gain_s16(*pcm++, gain_q16));
-         buffer++;
-      }
+      audio_mixer_add_s16(buffer, pcm, buf_free, gain_q16);
 
       voice->types.wav.position += buf_free;
       voice->mixed_frames += buf_free / 2;
@@ -3257,10 +3262,8 @@ static void audio_mixer_mix_stream_s16(int16_t* buffer, size_t num_frames,
       int32_t gain_q16,
       enum audio_type_enum type)
 {
-   int i;
    struct resampler_data_int16 info;
    int16_t *temp_buffer  = voice->types.stream.decode_buf_s16;
-   const int16_t *in;
    unsigned buf_free     = (unsigned)(num_frames * 2);
    unsigned temp_samples = 0;
    int16_t *pcm          = NULL;
@@ -3372,26 +3375,15 @@ again:
    if (voice->types.stream.samples < buf_free)
    {
       voice->mixed_frames += voice->types.stream.samples / 2;
-      in = audio_mixer_base_take(buffer, voice->types.stream.samples);
-      for (i = voice->types.stream.samples; i != 0; i--)
-      {
-         *buffer = audio_mixer_sat_s16((int32_t)*in++
-               + audio_mixer_gain_s16(*pcm++, gain_q16));
-         buffer++;
-      }
+      audio_mixer_add_s16(buffer, pcm, voice->types.stream.samples, gain_q16);
+      buffer += voice->types.stream.samples;
       buf_free -= voice->types.stream.samples;
       voice->types.stream.samples = 0;
       voice->types.stream.position = 0;
       goto again;
    }
 
-   in = audio_mixer_base_take(buffer, buf_free);
-   for (i = buf_free; i != 0; --i)
-   {
-      *buffer = audio_mixer_sat_s16((int32_t)*in++
-            + audio_mixer_gain_s16(*pcm++, gain_q16));
-      buffer++;
-   }
+   audio_mixer_add_s16(buffer, pcm, buf_free, gain_q16);
 
    voice->types.stream.position += buf_free;
    voice->types.stream.samples  -= buf_free;
@@ -3418,10 +3410,7 @@ static void audio_mixer_mix_pcm(audio_mixer_voice_t *voice, void *output,
       if (s16)
       {
          int16_t *dst = (int16_t*)output + 2 * offset;
-         const int16_t *base = audio_mixer_base_take(dst, got * 2);
-         for (i = 0; i < got * 2; i++)
-            dst[i] = audio_mixer_sat_s16((int32_t)base[i]
-                  + audio_mixer_gain_s16(pcm[i], gain));
+         audio_mixer_add_s16(dst, pcm, got * 2, gain);
       }
       else
       {
