@@ -1419,11 +1419,25 @@ static bool rsx_load_texture_data(rsx_t* rsx, rsx_texture_t *texture,
       const void *frame, unsigned width, unsigned height, unsigned pitch,
       bool rgb32, bool menu, enum texture_filter_type filter_type)
 {
+   unsigned bpp = rgb32 ? 4 : 2;
+   unsigned row;
+   unsigned y;
+
+   if (!pitch || width > pitch / bpp || height > UINT32_MAX / pitch)
+      return false;
+   row = width * bpp;
    if (!rsx_texture_reserve(rsx, texture, pitch, height * pitch))
       return false;
    /* A frame drawn into this texture, lent, is there already */
    if ((const void*)texture->data != frame)
-      memcpy(texture->data, frame, height * pitch);
+   {
+      if (row == pitch)
+         memcpy(texture->data, frame, height * pitch);
+      else
+         for (y = 0; y < height; y++)
+            memcpy((u8*)texture->data + y * pitch,
+                  (const u8*)frame + y * pitch, row);
+   }
    rsx_texture_describe(texture, width, height, pitch, rgb32, menu,
          filter_type);
    return true;
