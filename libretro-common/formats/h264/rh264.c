@@ -191,41 +191,19 @@ static uint32_t rh264_ue(rh264_bits *b){
    return (v>>(31-2*z))-1u;
 }
 static int32_t rh264_se(rh264_bits *b){ uint32_t k=rh264_ue(b); uint32_t m=(k+1)>>1; return (k&1)?(int32_t)m:-(int32_t)m; }
-/* NAL payload to RBSP (7.4.1): nal[0, len) into r, less every
- * emulation_prevention_three_byte - a 0x03 after two zero bytes and
- * before a byte of 0x03 or less, judged on the input as written.
- * Returns the bytes written.  Such a byte is rare (a few per megabyte
- * of coded data), so rather than move every byte through a test the
- * scan jumps from one 0x03 to the next with memchr, checks the
- * neighbours of each, and copies the stretches between the ones that
- * qualify whole. */
-static size_t rh264_unescape_into(const uint8_t *nal, size_t len,
-      uint8_t *r)
+/* Find the next emulation_prevention_three_byte (7.4.1), or len. */
+static size_t rh264_next_escape(const uint8_t *nal, size_t len, size_t from)
 {
-   size_t i = 2, o = 0, from = 0;
-   while (i + 1 < len)
+   while (from < len && len - from > 1)
    {
-      const uint8_t *p = (const uint8_t*)memchr(nal + i, 0x03,
-            len - 1 - i);
-      size_t k;
-      if (!p)
-         break;
-      k = (size_t)(p - nal);
-      if (!nal[k - 1] && !nal[k - 2] && nal[k + 1] <= 0x03)
-      {
-         memcpy(r + o, nal + from, k - from);
-         o   += k - from;
-         from = k + 1;
-      }
-      i = k + 1;
+      const uint8_t *p = (const uint8_t*)memchr(nal + from, 3, len - from - 1);
+      if (!p) break;
+      if (!p[-1] && !p[-2] && p[1] <= 3)
+         return (size_t)(p - nal);
+      from = (size_t)(p - nal) + 1;
    }
-   memcpy(r + o, nal + from, len - from);
-   return o + (len - from);
+   return len;
 }
-/* Into the decoder's scratch block, which only ever grows. */
-static uint8_t *rh264_unescape_scratch(struct rh264_video *v,
-      const uint8_t *nal, size_t len, size_t *out_size);
-
 
 /* ==================== rh264_ps.h ==================== */
 typedef struct { int valid,profile_idc,level_idc,log2_max_frame_num,pic_order_cnt_type,
@@ -5038,7 +5016,7 @@ typedef struct {
 #define RH264_MAX_SLICES 64
 
 /* One slice's data decode, queued on its picture's context: the RBSP
- * (its own copy - the context's unescape scratch is reused per NAL),
+ * (owned for work on the pool, borrowed for synchronous decoding),
  * the bit position the slice data starts at, the slice header, and
  * the reference lists as the submitter built them, pointing at the
  * context's snapshots. The queue is what a pool thread drains; drained
@@ -5930,19 +5908,38 @@ static int rh264_frame_alloc_if_needed(rh264_video *v)
 
 /* ---- public API ---- */
 
-static uint8_t *rh264_unescape_scratch(struct rh264_video *v,
-      const uint8_t *nal, size_t len, size_t *out_size)
+/* Read directly from a caller-owned NAL when the consumer finishes
+ * synchronously and the payload already is RBSP. A deferred consumer
+ * gets owned storage even when the payload contains no escapes. */
+static const uint8_t *rh264_read_rbsp(rh264_video *v, const uint8_t *nal,
+      size_t len, size_t *out_size, int synchronous)
 {
-   uint8_t *r;
+   size_t escape = rh264_next_escape(nal, len, 2);
    size_t need = len ? len : 1;
+   size_t from = 0, out = 0;
+   uint8_t *r;
+   if (synchronous && escape == len)
+   {
+      *out_size = len;
+      return nal;
+   }
    if (need > v->cur->rbsp_scratch_cap)
    {
-      if (!(r = (uint8_t*)realloc(v->cur->rbsp_scratch, need))) return NULL;
-      v->cur->rbsp_scratch     = r;
+      r = (uint8_t*)realloc(v->cur->rbsp_scratch, need);
+      if (!r) return NULL;
+      v->cur->rbsp_scratch = r;
       v->cur->rbsp_scratch_cap = need;
    }
    r = v->cur->rbsp_scratch;
-   *out_size = rh264_unescape_into(nal, len, r);
+   while (escape < len)
+   {
+      memcpy(r + out, nal + from, escape - from);
+      out += escape - from;
+      from = escape + 1;
+      escape = rh264_next_escape(nal, len, from);
+   }
+   memcpy(r + out, nal + from, len - from);
+   *out_size = out + len - from;
    return r;
 }
 
@@ -6031,19 +6028,6 @@ void rh264_video_close(rh264_video *v)
    free(v);
 }
 
-/* Synchronous header parsers can borrow the input when it contains no
- * emulation-prevention byte. Queued slices require owned storage. */
-static const uint8_t *rh264_header_rbsp(rh264_video *v,
-      const uint8_t *nal, size_t len, size_t *out_size)
-{
-   if (len < 4 || !memchr(nal + 2, 3, len - 3))
-   {
-      *out_size = len;
-      return nal;
-   }
-   return rh264_unescape_scratch(v, nal, len, out_size);
-}
-
 static void rh264_video_take_ps(rh264_video *v, const uint8_t *nal, size_t len)
 {
    int type;
@@ -6051,7 +6035,7 @@ static void rh264_video_take_ps(rh264_video *v, const uint8_t *nal, size_t len)
    const uint8_t *rbsp;
    if (len < 1) return;
    type = nal[0] & 0x1f;
-   rbsp = rh264_header_rbsp(v, nal + 1, len - 1, &rl);
+   rbsp = rh264_read_rbsp(v, nal + 1, len - 1, &rl, 1);
    if (!rbsp) return;
    if (type == 7)
    {
@@ -9417,19 +9401,20 @@ static int rh264_video_next_ctx(rh264_video *v, int *got_pic)
 
 static rh264_slice_job *rh264_ctx_queue_slice(struct rh264_video *v, rh264_pic_ctx *c,
       const rh264_bits *b, const rh264_slice_hdr *sh, int kind, int cabac);
-static void rh264_ctx_run_slices(struct rh264_video *v, rh264_pic_ctx *c, const struct rh264_vlc_set *vlc);
+static void rh264_ctx_run_slices(struct rh264_video *v, rh264_pic_ctx *c,
+      const struct rh264_vlc_set *vlc, const uint8_t *immediate_rbsp);
 
 static int rh264_video_decode_idr(rh264_video *v, const uint8_t *nal, size_t len, int *got_pic)
 {
    int nut, nri, rc;
    size_t rl;
-   uint8_t *rbsp;
+   const uint8_t *rbsp;
    rh264_bits b;
    rh264_slice_hdr sh;
    if (len < 1) return -1;
    nut = nal[0] & 0x1f;
    nri = (nal[0] >> 5) & 3;
-   rbsp = rh264_unescape_scratch(v, nal + 1, len - 1, &rl);
+   rbsp = rh264_read_rbsp(v, nal + 1, len - 1, &rl, !v->threaded);
    if (!rbsp) return -1;
    rh264_bits_init(&b, rbsp, rl);
    if (v->vlc_ready) b.vlc = &v->vlc;
@@ -9483,7 +9468,7 @@ static int rh264_video_decode_idr(rh264_video *v, const uint8_t *nal, size_t len
    { v->cur->pic_open = 0; return -1; }
    v->cur->vlc = v->vlc_ready ? &v->vlc : NULL;
    if (!v->threaded)
-      rh264_ctx_run_slices(v, v->cur, v->cur->vlc);
+      rh264_ctx_run_slices(v, v->cur, v->cur->vlc, rbsp);
    rc = v->cur->job_rc;
    if (rc != 0)
       v->cur->pic_open = 0;
@@ -9747,7 +9732,7 @@ static int rh264_video_decode_inter(rh264_video *v, const uint8_t *nal, size_t l
 {
    int nut, nri, rc, kind, end = 0;
    size_t rl;
-   uint8_t *rbsp;
+   const uint8_t *rbsp;
    rh264_bits b;
    rh264_slice_hdr *sh = &v->cur->sscr.sh;
    if (len < 1) return -1;
@@ -9757,7 +9742,7 @@ static int rh264_video_decode_inter(rh264_video *v, const uint8_t *nal, size_t l
     * which is after the header below, not before it. */
    nut = nal[0] & 0x1f;
    nri = (nal[0] >> 5) & 3;
-   rbsp = rh264_unescape_scratch(v, nal + 1, len - 1, &rl);
+   rbsp = rh264_read_rbsp(v, nal + 1, len - 1, &rl, !v->threaded);
    if (!rbsp) return -1;
    rh264_bits_init(&b, rbsp, rl);
    if (v->vlc_ready) b.vlc = &v->vlc;
@@ -9831,7 +9816,7 @@ static int rh264_video_decode_inter(rh264_video *v, const uint8_t *nal, size_t l
       { v->cur->pic_open = 0; return -1; }
       v->cur->vlc = v->vlc_ready ? &v->vlc : NULL;
       if (!v->threaded)
-         rh264_ctx_run_slices(v, v->cur, v->cur->vlc);
+         rh264_ctx_run_slices(v, v->cur, v->cur->vlc, rbsp);
       rc = v->cur->job_rc;
       if (rc != 0) v->cur->pic_open = 0;
       v->last_picnum = sh->frame_num_val;
@@ -9994,7 +9979,7 @@ static int rh264_video_decode_inter(rh264_video *v, const uint8_t *nal, size_t l
       }
       v->cur->vlc = v->vlc_ready ? &v->vlc : NULL;
       if (!v->threaded)
-         rh264_ctx_run_slices(v, v->cur, v->cur->vlc);
+         rh264_ctx_run_slices(v, v->cur, v->cur->vlc, rbsp);
       rc = v->cur->job_rc;
       (void)end;
       if (rc != 0) v->cur->pic_open = 0;
@@ -10077,7 +10062,7 @@ static int rh264_video_decode_inter(rh264_video *v, const uint8_t *nal, size_t l
       }
       v->cur->vlc = v->vlc_ready ? &v->vlc : NULL;
       if (!v->threaded)
-         rh264_ctx_run_slices(v, v->cur, v->cur->vlc);
+         rh264_ctx_run_slices(v, v->cur, v->cur->vlc, rbsp);
       rc = v->cur->job_rc;
    }
    (void)end;
@@ -10197,9 +10182,8 @@ static void rh264_ctx_complete_picture(rh264_pic_ctx *c)
    rh264_ctx_release_refs(c);
 }
 
-/* Queue one slice's data decode on the picture's context. Takes its
- * own copy of the RBSP; the lists point at the context's snapshots,
- * which outlive the queue. */
+/* Queue the slice header and reference-list snapshots. A pool job also
+ * takes ownership of the RBSP consumed after submission. */
 static rh264_slice_job *rh264_ctx_queue_slice(rh264_video *v, rh264_pic_ctx *c,
       const rh264_bits *b, const rh264_slice_hdr *sh, int kind, int cabac)
 {
@@ -10214,11 +10198,13 @@ static rh264_slice_job *rh264_ctx_queue_slice(rh264_video *v, rh264_pic_ctx *c,
    }
    else if (!(j = (rh264_slice_job*)calloc(1, sizeof(*j))))
       return NULL;
-   /* The slice was unescaped into the buffer of whichever context was
-    * current at the time - the one before the rotation, when this
-    * slice opened a picture - and the job takes that very buffer;
-    * its owner takes the one the pooled job came back with. */
+   /* A synchronous consumer receives its RBSP directly in run_slices. */
+   j->rbsp = spare;
+   j->rbsp_cap = spare_cap;
+   if (v->threaded)
    {
+      /* A first slice may have rotated away from the context whose
+       * scratch contains its RBSP. Swap that scratch into the job. */
       rh264_pic_ctx *o = NULL;
       int k;
       for (k = 0; k < RH264_MAX_CTX; k++)
@@ -10255,7 +10241,6 @@ static rh264_slice_job *rh264_ctx_queue_slice(rh264_video *v, rh264_pic_ctx *c,
       }
    }
    j->rbsp_len = b->size;
-   (void)c;
    j->bitpos   = b->bitpos;
    j->sh       = *sh;
    j->kind     = kind;
@@ -10275,7 +10260,8 @@ static rh264_slice_job *rh264_ctx_queue_slice(rh264_video *v, rh264_pic_ctx *c,
  * inverse VLC tables, which are read-only for the decoder's life.
  * Runs on the submitting thread today; on a pool thread once pictures
  * decode concurrently. */
-static void rh264_ctx_run_slices(rh264_video *v, rh264_pic_ctx *c, const struct rh264_vlc_set *vlc)
+static void rh264_ctx_run_slices(rh264_video *v, rh264_pic_ctx *c,
+      const struct rh264_vlc_set *vlc, const uint8_t *immediate_rbsp)
 {
    int total = c->f.mbw * c->f.mbh;
    while (c->jobs)
@@ -10303,7 +10289,8 @@ static void rh264_ctx_run_slices(rh264_video *v, rh264_pic_ctx *c, const struct 
           * partition does not use stays as the reset leaves it */
          if (j->kind != 0)
             rh264_mvg_reset(g, (size_t)(c->f.mbw * 4) * (c->f.mbh * 4));
-         rh264_bits_init(&b, j->rbsp, j->rbsp_len);
+         rh264_bits_init(&b, immediate_rbsp && !j->next ? immediate_rbsp : j->rbsp,
+               j->rbsp_len);
          b.bitpos = j->bitpos;
          if (vlc) b.vlc = vlc;
          switch (j->kind)
@@ -10379,7 +10366,7 @@ static void rh264_ctx_job(void *arg)
             break;
       } while (!retro_atomic_cas_int(&rh264_jobs_running_max, m, now));
    }
-   rh264_ctx_run_slices(c->owner, c, c->vlc);
+   rh264_ctx_run_slices(c->owner, c, c->vlc, NULL);
    retro_atomic_fetch_sub_int(&rh264_jobs_running, 1);
    retro_atomic_store_release_int(&c->busy, 0);
    retro_eventcount_notify(&rh264_rows_ec);
@@ -10436,7 +10423,7 @@ static void rh264_video_post_picture(rh264_video *v)
       retro_atomic_store_release_int(&c->busy, 0);
    }
 #endif
-   rh264_ctx_run_slices(c->owner, c, c->vlc);
+   rh264_ctx_run_slices(c->owner, c, c->vlc, NULL);
 }
 
 /* The sequence's side of a finished picture: an IDR empties the DPB,
@@ -10969,8 +10956,8 @@ static int rh264_hw_slice(rh264_video *v, const uint8_t *nal, size_t len,
       return -1;
    nut  = nal[0] & 0x1f;
    nri  = (nal[0] >> 5) & 3;
-   rbsp = rh264_header_rbsp(v, nal + 1,
-         len - 1 > RH264_HW_HDR_BYTES ? RH264_HW_HDR_BYTES : len - 1, &rl);
+   rbsp = rh264_read_rbsp(v, nal + 1,
+         len - 1 > RH264_HW_HDR_BYTES ? RH264_HW_HDR_BYTES : len - 1, &rl, 1);
    if (!rbsp)
       return -1;
    rh264_bits_init(&b, rbsp, rl);
@@ -11295,7 +11282,7 @@ static int rh264_decode_separate(rh264_video *v, const uint8_t *nal,
    unsigned plane, pps_id;
    rh264_video *component;
    int shown = 0, rc;
-   head = rh264_header_rbsp(v, nal + 1, nl - 1 < 32 ? nl - 1 : 32, &size);
+   head = rh264_read_rbsp(v, nal + 1, nl - 1 < 32 ? nl - 1 : 32, &size, 1);
    if (!head) return -1;
    rh264_bits_init(&bits, head, size);
    rh264_ue(&bits);
