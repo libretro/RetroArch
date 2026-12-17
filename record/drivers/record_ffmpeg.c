@@ -2702,7 +2702,7 @@ static bool ffmpeg_push_audio_thread(ffmpeg_t *handle,
       size_t written_bytes   = written_frames *
          handle->params.channels * handle->audio.sample_size;
 
-      if (handle->audio.buffer)
+      if (handle->audio.buffer && aud->data != handle->audio.buffer)
          memcpy(handle->audio.buffer + bytes_in_buffer,
                (const uint8_t*)aud->data + written_bytes,
                write_size);
@@ -2722,6 +2722,25 @@ static bool ffmpeg_push_audio_thread(ffmpeg_t *handle,
       handle->audio.frames_in_buffer = 0;
    }
    return true;
+}
+
+/* Read an unconverted full block straight into the empty encoder frame.
+ * The FIFO space is released before resampling or encoding can block. */
+static void ffmpeg_audio_fifo_take(ffmpeg_t *handle, void *scratch,
+      size_t bytes, bool notify_space)
+{
+   struct record_audio_data aud = {0};
+   void *dst = scratch;
+   if (!handle->audio.use_float && !handle->audio.resampler
+         && !handle->audio.resampler_int16 && !handle->audio.frames_in_buffer
+         && handle->audio.buffer)
+      dst = handle->audio.buffer;
+   retro_spsc_read(&handle->audio_fifo, dst, bytes);
+   if (notify_space)
+      retro_eventcount_notify(&handle->space);
+   aud.frames = handle->audio.codec->frame_size;
+   aud.data   = dst;
+   ffmpeg_push_audio_thread(handle, &aud, true);
 }
 
 static void ffmpeg_flush_audio(ffmpeg_t *handle)
@@ -2806,12 +2825,7 @@ static void ffmpeg_flush_buffers(ffmpeg_t *handle)
       {
          if (retro_spsc_read_avail(&handle->audio_fifo) >= audio_buf_size)
          {
-            struct record_audio_data aud = {0};
-
-            retro_spsc_read(&handle->audio_fifo, audio_buf, audio_buf_size);
-            aud.frames = handle->audio.codec->frame_size;
-            aud.data   = audio_buf;
-            ffmpeg_push_audio_thread(handle, &aud, true);
+            ffmpeg_audio_fifo_take(handle, audio_buf, audio_buf_size, false);
 
             did_work = true;
          }
@@ -2955,17 +2969,7 @@ static void ffmpeg_thread(void *data)
       }
 
       if (avail_audio && audio_buf)
-      {
-         struct record_audio_data aud = {0};
-
-         retro_spsc_read(&ff->audio_fifo, audio_buf, audio_buf_size);
-         retro_eventcount_notify(&ff->space);
-
-         aud.frames = ff->audio.codec->frame_size;
-         aud.data   = audio_buf;
-
-         ffmpeg_push_audio_thread(ff, &aud, true);
-      }
+         ffmpeg_audio_fifo_take(ff, audio_buf, audio_buf_size, true);
    }
 
    av_free(video_buf);
