@@ -382,6 +382,10 @@ bool gfx_surface_submit_buffer(gfx_surface_t *s,
 bool gfx_surface_submit_file(gfx_surface_t *s, const char *path,
       bool supports_rgba);
 
+/* Decode and upload one first-frame asset to an idle slot. */
+bool gfx_surface_submit_file_now(gfx_surface_t *slot, const char *path,
+      bool supports_rgba);
+
 /* Decode the image files at @paths, @n of them, across the cores at
  * once, then upload each as gfx_surface_submit_image does, to the
  * still of the same index in @slots (a NULL slot takes nothing). A
@@ -401,6 +405,11 @@ typedef void (*gfx_surface_path_t)(unsigned i, void *ud, char *buf,
  * one batch at a time, with uploads between batches. Returns how
  * many went up. */
 unsigned gfx_surface_submit_named(gfx_surface_t **slots, unsigned n,
+      enum texture_filter_type filter, gfx_surface_path_t path, void *ud,
+      bool supports_rgba);
+
+/* Finish uploads to idle slots before returning, for first-frame icons. */
+unsigned gfx_surface_submit_named_now(gfx_surface_t **slots, unsigned n,
       enum texture_filter_type filter, gfx_surface_path_t path, void *ud,
       bool supports_rgba);
 

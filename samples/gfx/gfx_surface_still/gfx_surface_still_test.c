@@ -1205,6 +1205,16 @@ int main(void)
       }
       for (i = 0; i < SET_N; i++)
          gfx_surface_free(slots[i]);
+      memset(slots, 0, sizeof(slots));
+      up = gfx_surface_submit_named_now(slots, SET_N, TEXTURE_FILTER_NEAREST,
+            st_set_path, NULL, true);
+      CHECK(up == SET_N - 2, "unexpected immediate upload count %u", up);
+      for (i = 0; i < SET_N; i++)
+      {
+         CHECK((GFX_SURFACE_HANDLE(slots[i]) != 0) == (i != 3 && i != 64),
+               "unexpected first-frame handle for slot %u", i);
+         gfx_surface_free(slots[i]);
+      }
       CHECK(st_live == 0, "%d live after the set went", st_live);
    }
 

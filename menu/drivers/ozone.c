@@ -3684,7 +3684,7 @@ static void ozone_load_theme_textures(ozone_handle_t *ozone,
    fill_pathname_join_special(theme_path, ozone->png_path,
          theme->name, sizeof(theme_path));
 
-   gfx_surface_submit_named(theme->textures, OZONE_THEME_TEXTURE_LAST,
+   gfx_surface_submit_named_now(theme->textures, OZONE_THEME_TEXTURE_LAST,
          gfx_display_texture_filter(), ozone_theme_texture_path,
          theme_path, supports_rgba);
 }
@@ -6239,7 +6239,7 @@ static void ozone_context_reset_horizontal_list(ozone_handle_t *ozone)
                   sizeof(texturepath));
             if (!default_icon_submitted)
             {
-               gfx_surface_submit_file(gfx_surface_still(&ozone->playlist_default_icon,
+               gfx_surface_submit_file_now(gfx_surface_still(&ozone->playlist_default_icon,
                      gfx_display_texture_filter()), texturepath, supports_rgba);
                default_icon_submitted = true;
             }
@@ -6247,7 +6247,7 @@ static void ozone_context_reset_horizontal_list(ozone_handle_t *ozone)
             node->attr |= OZONE_NODE_SHARED_ICON_BIT;
          }
          else
-            gfx_surface_submit_file(gfx_surface_still(&node->icon,
+            gfx_surface_submit_file_now(gfx_surface_still(&node->icon,
                   gfx_display_texture_filter()), texturepath, supports_rgba);
 
          strlcpy_lit(sysname + syslen, "-content.png", sizeof(sysname) - syslen);
@@ -6263,7 +6263,7 @@ static void ozone_context_reset_horizontal_list(ozone_handle_t *ozone)
                   "content.png", '-', sizeof(texturepath));
             if (!default_content_submitted)
             {
-               gfx_surface_submit_path(gfx_surface_still(&ozone->playlist_default_content_icon,
+               gfx_surface_submit_file_now(gfx_surface_still(&ozone->playlist_default_content_icon,
                      gfx_display_texture_filter()), texturepath, supports_rgba);
                default_content_submitted = true;
             }
@@ -6271,7 +6271,7 @@ static void ozone_context_reset_horizontal_list(ozone_handle_t *ozone)
             node->attr |= OZONE_NODE_SHARED_CONTENT_BIT;
          }
          else
-            gfx_surface_submit_path(gfx_surface_still(&node->content_icon,
+            gfx_surface_submit_file_now(gfx_surface_still(&node->content_icon,
                   gfx_display_texture_filter()), texturepath, supports_rgba);
 
          /* The list owns these strings until after its nodes are freed.
@@ -12773,12 +12773,12 @@ static void ozone_context_reset(void *data, bool is_threaded)
             settings->bools.ozone_collapse_sidebar, is_threaded);
 
       /* Textures init */
-      gfx_surface_submit_named(ozone->textures, OZONE_TEXTURE_LAST,
+      gfx_surface_submit_named_now(ozone->textures, OZONE_TEXTURE_LAST,
             gfx_display_texture_filter(), ozone_texture_path, ozone,
             supports_rgba);
 
       /* Sidebar textures */
-      gfx_surface_submit_named(ozone->tab_textures, OZONE_TAB_TEXTURE_LAST,
+      gfx_surface_submit_named_now(ozone->tab_textures, OZONE_TAB_TEXTURE_LAST,
             gfx_display_texture_filter(), ozone_tab_texture_path, ozone,
             supports_rgba);
 
@@ -12790,7 +12790,7 @@ static void ozone_context_reset(void *data, bool is_threaded)
       ozone->omarchy_active = (ozone->theme == &ozone_theme_omarchy);
 
       /* Icons textures init */
-      gfx_surface_submit_named(ozone->icons_textures,
+      gfx_surface_submit_named_now(ozone->icons_textures,
             OZONE_ENTRIES_ICONS_TEXTURE_LAST, gfx_display_texture_filter(),
             ozone_entries_icon_path, ozone, supports_rgba);
 
