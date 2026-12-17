@@ -459,6 +459,13 @@ struct gtm_pool
    size_t size;
 };
 
+/* Both fields are bounded by the 2 KiB tag buffer. */
+struct gtm_tag
+{
+   uint16_t offset;
+   uint16_t len;
+};
+
 struct gtm_parse
 {
    size_t key_len;
@@ -467,7 +474,7 @@ struct gtm_parse
    size_t tlen;
    size_t ltlen;
    size_t tag_len;
-   size_t tags[GTM_MAX_TAGS];
+   struct gtm_tag tags[GTM_MAX_TAGS];
    uint32_t region;
    unsigned rev;
    unsigned disc;
@@ -938,8 +945,10 @@ static void gtm_identity(struct gtm_parse *p, const char *s, const char *e,
       gtm_put(&o, s, (size_t)(e - s));
    if (!o.len)
       return;
-   p->tags[p->nident++]  = p->tag_len;
-   p->tag_len           += o.len + 1;
+   p->tags[p->nident].offset = (uint16_t)p->tag_len;
+   p->tags[p->nident].len    = (uint16_t)o.len;
+   p->nident++;
+   p->tag_len += o.len + 1;
 }
 
 /* tosec: a '(' follows directly. Only a TOSEC date, before its publisher,
@@ -1067,7 +1076,7 @@ static const char *gtm_identity_key(const struct gtm_parse *p)
 
 static void gtm_join_identity(struct gtm_parse *p)
 {
-   struct gtm_out o;
+   char *dst = p->ident;
    unsigned i, j;
    p->reordered = false;
    if (!p->nident)
@@ -1078,35 +1087,36 @@ static void gtm_join_identity(struct gtm_parse *p)
    }
    for (i = 1; i < p->nident; i++)
    {
-      size_t t = p->tags[i];
+      struct gtm_tag t = p->tags[i];
       for (j = i; j > 0
-            && strcmp(p->tagbuf + p->tags[j - 1], p->tagbuf + t) > 0; j--)
+            && strcmp(p->tagbuf + p->tags[j - 1].offset,
+                  p->tagbuf + t.offset) > 0; j--)
       {
          p->tags[j] = p->tags[j - 1];
          p->reordered = true;
       }
       p->tags[j] = t;
    }
+   /* Each separator replaces a terminator, so the joined string
+    * occupies exactly tag_len bytes in either buffer. */
+   p->ident_len = p->tag_len - 1;
    if (!p->reordered)
    {
       /* Each offset follows the preceding tag's terminator. Keep the
        * final terminator and replace only those between tags. */
       for (i = 1; i < p->nident; i++)
-         p->tagbuf[p->tags[i] - 1] = '\001';
-      p->ident_len = p->tag_len - 1;
+         p->tagbuf[p->tags[i].offset - 1] = '\001';
       return;
    }
-   o.s         = p->ident;
-   o.len       = 0;
-   o.size      = sizeof(p->ident);
-   p->ident[0] = '\0';
    for (i = 0; i < p->nident; i++)
    {
+      const struct gtm_tag *tag = &p->tags[i];
       if (i)
-         gtm_put(&o, "\001", 1);
-      gtm_put(&o, p->tagbuf + p->tags[i], strlen(p->tagbuf + p->tags[i]));
+         *dst++ = '\001';
+      memcpy(dst, p->tagbuf + tag->offset, tag->len);
+      dst += tag->len;
    }
-   p->ident_len = o.len;
+   *dst = '\0';
 }
 
 static void gtm_parse_stem(struct gtm_parse *p, const char *s, size_t len)

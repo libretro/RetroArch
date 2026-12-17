@@ -338,6 +338,23 @@ static void test_fold(void)
       printf("[FAIL] untagged title after mixed tags\n");
       failures++;
    }
+   /* Reorder unequal spans with the final NUL at the buffer limit. */
+   {
+      char full[sizeof(parsed.tagbuf)];
+      const char *first = "alpha";
+      memset(full, 'z', sizeof(full));
+      gtm_identity(&parsed, full, full + sizeof(full) - 7, true);
+      gtm_identity(&parsed, first, first + 5, true);
+      gtm_join_identity(&parsed);
+      if (parsed.ident_len != sizeof(full) - 1
+            || memcmp(gtm_identity_key(&parsed), "alpha\001", 6)
+            || memcmp(gtm_identity_key(&parsed) + 6, full, sizeof(full) - 7)
+            || gtm_identity_key(&parsed)[sizeof(full) - 1])
+      {
+         printf("[FAIL] reorder full identity buffer\n");
+         failures++;
+      }
+   }
    for (i = 0; i < GTM_COUNT(cases); i++)
    {
       size_t n = gfx_thumbnail_match_fold(cases[i][0], out, sizeof(out));
