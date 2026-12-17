@@ -173,6 +173,7 @@ typedef struct pl_thumb_match
    const pl_thumb_match_anchor_t **want; /* the entries' anchors */
    pl_thumb_match_hit_t *hits;
    pl_thumb_title_block_t *titles;
+   size_t title_offset; /* Next free byte after the terminated database path. */
    pl_thumb_title_block_t *rdb_titles;
    size_t rdb_used;
    char **rdbs;
@@ -300,6 +301,8 @@ static void pl_thumb_match_drop_titles(pl_thumb_match_t *m,
    }
    if (keep)
       keep->used = used;
+   else
+      m->title_offset = used;
 }
 #endif
 
@@ -794,19 +797,33 @@ static bool pl_thumb_match_add_hit(pl_thumb_match_t *m, const char *name,
    if (!*title)
    {
       pl_thumb_title_block_t *block = m->titles;
+      char *dst;
       if (len >= sizeof(block->data))
          return false;
-      if (!block || len >= sizeof(block->data) - block->used)
+      /* Database paths are fixed before scanning. Keep the directory
+       * intact for rematches and lend only the bytes past its NUL. */
+      if (!block && !m->title_offset)
+         m->title_offset = strlen(m->dir_database) + 1;
+      if (!block && len < sizeof(m->dir_database) - m->title_offset)
       {
-         if (!(block = (pl_thumb_title_block_t*)malloc(sizeof(*block))))
-            return false;
-         block->prev = m->titles;
-         block->used = 0;
-         m->titles = block;
+         dst = m->dir_database + m->title_offset;
+         m->title_offset += len + 1;
       }
-      *title = block->data + block->used;
-      memcpy(block->data + block->used, name, len + 1);
-      block->used += len + 1;
+      else
+      {
+         if (!block || len >= sizeof(block->data) - block->used)
+         {
+            if (!(block = (pl_thumb_title_block_t*)malloc(sizeof(*block))))
+               return false;
+            block->prev = m->titles;
+            block->used = 0;
+            m->titles = block;
+         }
+         dst = block->data + block->used;
+         block->used += len + 1;
+      }
+      memcpy(dst, name, len + 1);
+      *title = dst;
    }
    h = &m->hits[m->hit_count];
    h->name = *title;
@@ -878,7 +895,7 @@ static void pl_thumb_match_rdb(pl_thumb_match_t *m)
       libretrodb_free(db);
       m->rdb_first = m->hit_count;
       m->rdb_titles = m->titles;
-      m->rdb_used = m->titles ? m->titles->used : 0;
+      m->rdb_used = m->titles ? m->titles->used : m->title_offset;
       if (!m->scan)
          m->cur_rdb++;
       return;

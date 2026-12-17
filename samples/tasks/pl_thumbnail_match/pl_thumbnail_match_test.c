@@ -4361,9 +4361,20 @@ static void lane_borrow_hit_anchor(void)
    m.want_count = 2;
    ctx.m = &m;
    ctx.oom = false;
+   strlcpy(m.dir_database, "db", sizeof(m.dir_database));
+   oom_hits = 0;
+   oom_size = sizeof(pl_thumb_title_block_t);
    CHECK(!pl_thumb_match_rdb_record(&ctx, crc, 4, serial, 3, name, 5, 0, NULL)
          && m.hit_count == 2 && m.hits[0].name == m.hits[1].name
-         && m.titles && m.titles->used == 6, "CRC and serial share a title");
+         && !m.titles && !oom_hits && m.title_offset == 9
+         && !strcmp(m.dir_database, "db"), "share a title past the database path");
+   oom_size = 0;
+   m.title_offset = sizeof(m.dir_database) - 6;
+   CHECK(!pl_thumb_match_rdb_record(&ctx, crc, 4, NULL, 0, name, 5, 0, NULL)
+         && !m.titles && m.title_offset == sizeof(m.dir_database),
+         "exact fit after database path");
+   CHECK(!pl_thumb_match_rdb_record(&ctx, crc, 4, NULL, 0, name, 5, 0, NULL)
+         && m.titles && m.titles->used == 6, "spill to title block");
    if (m.titles)
    {
       m.rdb_titles = m.titles;
@@ -4371,10 +4382,14 @@ static void lane_borrow_hit_anchor(void)
       m.titles->used = sizeof(m.titles->data) - 1;
       CHECK(!pl_thumb_match_rdb_record(&ctx, crc, 4, NULL, 0, name, 5, 0, NULL)
             && m.titles != m.rdb_titles, "grow title storage");
-      m.hit_count = 2;
+      m.hit_count = 4;
       pl_thumb_match_drop_titles(&m, m.rdb_titles, m.rdb_used);
       CHECK(m.titles == m.rdb_titles && m.titles->used == 6, "roll back titles");
    }
+   m.hit_count = 2;
+   pl_thumb_match_drop_titles(&m, NULL, 9);
+   CHECK(!m.titles && m.title_offset == 9 && !strcmp(m.dir_database, "db"),
+         "rollback across first title block preserves directory");
    serial[0] = name[0] = 'X';
    pl_thumb_match_drop_rdbs(&m);
    CHECK(m.hit_count == 2 && m.hits[1].anchor == &m.entries[0].anchor
