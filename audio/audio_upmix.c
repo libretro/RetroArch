@@ -902,7 +902,21 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
       }
       if (in_layout == AUDIO_LAYOUT_5POINT1 || in_layout == AUDIO_LAYOUT_5POINT1_SURROUND)
       {
-         audio_layout_record_surround_fronts(out, in, fin, frames, 6, 3);
+         if (fin)
+            audio_layout_record_surround_fronts(out, NULL, fin, frames, 6, 3);
+         else
+         {
+            for (f = 0; f < frames; f++, in += 6, out += 3)
+            {
+               int32_t center = (int32_t)(in[2] * DOWNMIX_MINUS_3DB);
+               for (k = 0; k < 2; k++)
+               {
+                  int32_t front = in[k] + center + (int32_t)(in[4 + k] * DOWNMIX_MINUS_3DB);
+                  out[k] = (int16_t)(front > 32767 ? 32767 : front < -32768 ? -32768 : front);
+               }
+               out[2] = in[3];
+            }
+         }
          return;
       }
       if (in_layout == AUDIO_LAYOUT_7POINT1)
