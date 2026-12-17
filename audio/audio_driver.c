@@ -4768,9 +4768,10 @@ static void audio_driver_write_identity_s16(audio_driver_state_t *audio_st,
       ssize_t w = audio_driver_write_frames(audio_st, audio, data,
             frames, false, true);
       /* A borrowed stereo span expires on return. Fronts split from a
-       * wide ring already occupy the consumer scratch, which stays
-       * owned until pending output drains. Retain those in place. */
+       * wide ring already occupy consumer scratch. The integer DSP's
+       * input scratch also stays owned until the pending write drains. */
       if (     audio_st->pipe_threaded && audio_st->pipe_scratch
+            && data != audio_st->input_data_int16
             && (const void*)data != audio_st->pipe_scratch
             && audio_st->out_channels <= 2
             && !(audio_st->virtualize && audio_st->virt_buf))
