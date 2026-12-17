@@ -1569,7 +1569,10 @@ static bool xv_frame(void *data, const void *frame,
    /* The window's size as its events last said: no round trip */
    x11_get_video_size(xv, &window);
    if (!VIDEO_SCALE_W(window) || !VIDEO_SCALE_H(window))
+   {
+      video_info->frame_not_consumed = true;
       return true;
+   }
    /* What views are laid out on */
    if (xv->out_dims != window)
    {
@@ -1580,7 +1583,10 @@ static bool xv_frame(void *data, const void *frame,
    views_dims = xv_views_frame(xv, frame, dims, pitch, rgb32, video_info,
          menu, &skip);
    if (skip)
+   {
+      video_info->frame_not_consumed = true;
       return true;
+   }
 
    if (views_dims)
    {
@@ -1605,7 +1611,10 @@ static bool xv_frame(void *data, const void *frame,
       if (!width || !height)
          return true;
       if (!xv_check_resize(xv, width, height))
+      {
+         video_info->frame_not_consumed = true;
          return true;
+      }
       /* The views' image is laid out anew when they come back */
       xv->cur->views_last_count = (unsigned)-1;
 

@@ -4752,7 +4752,10 @@ static bool d3d9_cg_frame(void *data, const void *frame,
    {
       HWND window = win32_get_window();
       if (IsIconic(window))
+      {
+         video_info->frame_not_consumed = true;
          return true;
+      }
 
       if (!d3d9_cg_restore(d3d))
       {

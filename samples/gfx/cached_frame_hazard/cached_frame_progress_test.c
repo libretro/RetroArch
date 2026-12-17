@@ -21,12 +21,15 @@ static const void *observed;
 static unsigned observed_dims;
 static size_t observed_pitch;
 
-static bool frame_cache_snapshot(const void **data, unsigned *dims, size_t *pitch)
+static bool frame_cache_snapshot(const void **data, unsigned *dims, size_t *pitch,
+      unsigned *state)
 {
    snapshots++;
    *data = frame_cache_data;
    *dims = frame_cache_dims;
    *pitch = frame_cache_pitch;
+   if (state)
+      *state = 0;
    return true;
 }
 #ifdef FRAME_CACHE_HAZARDS

@@ -680,7 +680,10 @@ static bool xshm_frame(void *data, const void *frame,
    /* Drawn only into an image the server is done reading. While it is
     * behind on all of them the frame goes unshown, never waited for. */
    if (!(im = xshm_image_next(xshm)))
+   {
+      video_info->frame_not_consumed = true;
       return true;
+   }
    xshm->fbptr = (uint32_t*)im->image->data;
 
    if (frame && width && height)

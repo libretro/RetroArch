@@ -868,6 +868,9 @@ typedef struct thread_video
          retro_atomic_int_t busy;
          bool cached;
       } mem[VIDEO_THREAD_FRAME_MEM];
+      /* Skipped stock loan: signed pool index + 1, or an idle/consumed
+       * state. A negative index reserves the buffer for the worker. */
+      retro_atomic_int_t stock_loan;
       int spare_mem;    /* the spare's mem[] index, -1 for none */
       /* The repeated frame the push last copied, and the buffer it went
        * to: a repeat of it shares that buffer instead. mem -1 for none.
@@ -962,6 +965,8 @@ typedef struct thread_video
           * runloop_state, both of which the main thread mutates, so it
           * must not be called from the worker. */
          video_frame_info_t video_info;
+         video_views_redraw_t views;
+         bool refused_pixels;
          /* Textures the frontend released before this frame was handed
           * over: every frame that could still name one is drawn by the
           * time this one is, so the video thread frees them once it
@@ -1213,6 +1218,19 @@ bool video_thread_texture_can_update(void);
 /* Whether the caller is the video thread; false while no wrapper is
  * up. */
 bool video_thread_is_video_thread(void);
+const video_views_redraw_t *video_thread_retained_views(unsigned *dims);
+bool video_thread_cached_replay_consumed(unsigned replay);
+enum video_thread_stock_replay
+{
+   VIDEO_THREAD_STOCK_UPLOAD,
+   VIDEO_THREAD_STOCK_IN_FLIGHT,
+   VIDEO_THREAD_STOCK_REPEAT
+};
+enum video_thread_stock_replay video_thread_stock_claim(unsigned replay);
+void video_thread_stock_offer(const void *data, unsigned dims, size_t pitch,
+      unsigned replay);
+const void *video_thread_stock_take(unsigned dims, size_t pitch, unsigned replay);
+void video_thread_stock_release(bool consumed);
 
 /* Deliver completed asynchronous uploads to their done() callbacks.
  * Main thread; video_thread_frame() calls it, callers that upload

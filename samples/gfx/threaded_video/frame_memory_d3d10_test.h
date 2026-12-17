@@ -101,7 +101,7 @@ static void device_memory(void)
       }
       ptr = (uint8_t*)map.data + 2 * map.pitch + 3 * bpp;
       retro_atomic_store_release_int(map.cache_exposed, 1);
-      frame_cache_store(ptr, VIDEO_SCALE_PACK(256, 224), map.pitch);
+      frame_cache_store(ptr, VIDEO_SCALE_PACK(256, 224), map.pitch, false);
       hazard = frame_cache_hazard_acquire(ptr);
       assert(hazard >= 0);
       assert(!d3d10_frame_mem_push(&d3d, ptr, 256, 224, (unsigned)map.pitch));
@@ -143,7 +143,7 @@ static void device_memory(void)
       d3d.sw_lend.dims = VIDEO_SCALE_PACK(map.width, map.height);
       /* The legacy core-loan path requires matching texture formats. */
       d3d.sw_lend.format = desc.Format;
-      frame_cache_store(map.data, VIDEO_SCALE_PACK(256, 224), map.pitch);
+      frame_cache_store(map.data, VIDEO_SCALE_PACK(256, 224), map.pitch, false);
       hazard = frame_cache_hazard_acquire(map.data);
       assert(hazard >= 0);
       assert(!d3d10_sw_lend_push(&d3d, 0, 0, 0, 256, 224));

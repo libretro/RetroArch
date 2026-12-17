@@ -6523,6 +6523,144 @@ static void test_stack_stereo(void)
    CHECK(rect_is(&l.placements[5].dst, 320, 0, 320, 320));
 }
 
+static void test_stack_input(void)
+{
+   static t_arrange_t a;
+   struct retro_video_views in;
+   struct retro_video_view v[5];
+   video_views_layout_params_t p;
+   video_views_layout_t l;
+   video_views_rect_t vp;
+   uint32_t pos;
+   unsigned frame = VIDEO_SCALE_PACK(500, 100);
+
+   t_arrange_begin(&a, 4);
+   t_dsl(&in);
+   v[0] = mkview(  0, 0, 100, 100, 0, RETRO_VIDEO_VIEW_EYE_LEFT);
+   v[1] = mkview(100, 0, 100, 100, 0, RETRO_VIDEO_VIEW_EYE_RIGHT);
+   v[2] = mkview(200, 0, 100, 100, 1, RETRO_VIDEO_VIEW_EYE_LEFT);
+   v[3] = mkview(300, 0, 100, 100, 1, RETRO_VIDEO_VIEW_EYE_RIGHT);
+   v[4] = mkview(400, 0, 100, 100, 2, RETRO_VIDEO_VIEW_EYE_NONE);
+   in.views     = v;
+   in.num_views = 5;
+   t_dsl_screens[1].show   = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   t_dsl_screens[1].x      = 0.5f;
+   t_dsl_screens[1].width  = 0.5f;
+   t_dsl_screens[1].height = 1.0f;
+   t_dsl_screens[2].image  = NULL;
+   t_dsl_screens[2].show   = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   t_dsl_screens[2].flags  = RETRO_VIDEO_SCREEN_FLAG_NO_INPUT;
+   t_dsl_screens[3].x      = -0.5f;
+   t_dsl_screens[3].width  = 1.5f;
+   t_dsl_screens[3].height = 1.0f;
+   CHECK(video_views_validate_map(&in, &a.map, &a.scr));
+   a.map.stack.caps = RETRO_VIDEO_VIEWS_STATUS_BLEND_ALPHA
+      | RETRO_VIDEO_VIEWS_STATUS_BLEND_MULTIPLY | VIDEO_VIEWS_CAP_UPRIGHT;
+   t_arrange_run(&a);
+   params_init(&p, &a.map, 600, 200);
+   p.stretch     = true;
+   p.stereo_mode = VIDEO_STEREO_MODE_SBS_HALF;
+   video_views_layout(&p, &l);
+
+   /* Each eye is 300x200: 100px of bezel, 200px of game. Both eyes
+    * hit the left packed view at (225,25) through the two top layers. */
+   CHECK(video_views_map_point(&l, &a.map, frame, 225, 50, true, &pos));
+   CHECK(pos == VIDEO_POS_PACK(-3219, -16219));
+   CHECK(video_views_map_point(&l, &a.map, frame, 525, 50, true, &pos));
+   CHECK(pos == VIDEO_POS_PACK(-3219, -16219));
+   CHECK(video_views_map_point(&l, &a.map, frame, 150, 50, true, &pos));
+   CHECK(pos == VIDEO_POS_PACK(-29485, -16219));
+   CHECK(video_views_map_point(&l, &a.map, frame, 0, 50, true, &pos));
+   CHECK(pos == VIDEO_POS_PACK(-0x8000, -0x8000));
+   CHECK(video_views_map_point(&l, &a.map, frame, 0, 50, false, &pos));
+   CHECK(pos == VIDEO_POS_PACK(-0x7fff, -16219));
+
+   a.scr.screens[1].x = a.scr.screens[3].x = 0.0f;
+   a.scr.screens[1].width = a.scr.screens[3].width = 1.0f;
+   t_arrange_run(&a);
+   p.stereo_mode = VIDEO_STEREO_MODE_2D;
+   p.dims = VIDEO_SCALE_PACK(200, 200);
+   p.rotation = p.core_rotation = 1;
+   video_views_layout(&p, &l);
+   CHECK(video_views_map_point(&l, &a.map, frame, 50, 100, true, &pos));
+   CHECK(pos == VIDEO_POS_PACK(-67, -16219)); /* (249,25) */
+
+   p.rotation = p.core_rotation = 3;
+   video_views_layout(&p, &l);
+   CHECK(video_views_map_point(&l, &a.map, frame, 50, 100, true, &pos));
+   CHECK(pos == VIDEO_POS_PACK(65, 16217)); /* (250,74) */
+
+   a.map.upright = 1u << 1;
+   p.rotation = 0; /* One user turn; the root's total turn is zero. */
+   video_views_layout(&p, &l);
+   CHECK(video_views_map_point(&l, &a.map, frame, 50, 100, true, &pos));
+   CHECK(pos == VIDEO_POS_PACK(-67, -16219));
+
+   a.map.no_input |= 1u << 1;
+   p.rotation = p.core_rotation = 1;
+   p.stretch = false;
+   vp.pos = VIDEO_POS_PACK(-50, 0);
+   vp.dims = VIDEO_SCALE_PACK(200, 200);
+   p.custom_vp = &vp;
+   video_views_layout(&p, &l);
+   /* The root starts a quarter of the way across the turned source. */
+   CHECK(video_views_map_point(&l, &a.map, frame, 0, 50, true, &pos));
+   CHECK(pos == VIDEO_POS_PACK(-23050, -16219)); /* (74,25) */
+
+   /* An image root does not take input and does not pass the core
+    * turn on to its packed layer. The user turn still applies. */
+   a.map.layer &= ~(1u << 3);
+   a.scr.screens[3].show = RETRO_VIDEO_SCREEN_SHOW_SHOWN;
+   a.scr.screens[1].base = 3;
+   a.map.no_input &= ~(1u << 1);
+   a.map.upright = 0;
+   t_arrange_user(&a, 0, VIDEO_WINDOW_DISPLAY_OFF);
+   t_arrange_run(&a);
+   p.custom_vp = NULL;
+   p.stretch = true;
+   p.rotation = 2;
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 2);
+   CHECK(l.placements[0].flags & VIDEO_VIEWS_PLACEMENT_IMAGE);
+   CHECK(video_views_map_point(&l, &a.map, frame, 50, 100, true, &pos));
+   CHECK(pos == VIDEO_POS_PACK(-67, -16219));
+}
+
+/* Inverse CUT sampling uses output pixel centers so non-binary float
+ * crops (e.g. 0.7f * 10 = 6.99999988...) map cx=0 to texel 7, not 6. */
+static void test_map_point_cut_nonbinary(void)
+{
+   video_views_map_t map;
+   video_views_layout_t l;
+   video_views_placement_t *pl;
+   uint32_t pos;
+   unsigned frame = VIDEO_SCALE_PACK(10, 10);
+
+   memset(&map, 0, sizeof(map));
+   map.num_views   = 1;
+   map.num_screens = 1;
+   map.views[0]    = mkview(0, 0, 10, 10, 0, RETRO_VIDEO_VIEW_EYE_NONE);
+
+   memset(&l, 0, sizeof(l));
+   l.num_placements = 1;
+   pl               = &l.placements[0];
+   pl->view         = 0;
+   pl->flags        = VIDEO_VIEWS_PLACEMENT_CUT;
+   pl->dst.pos      = VIDEO_POS_PACK(0, 0);
+   pl->dst.dims     = VIDEO_SCALE_PACK(3, 3);
+   pl->src.x        = 0.7f;
+   pl->src.y        = 0.7f;
+   pl->src.width    = 0.3f;
+   pl->src.height   = 0.3f;
+
+   CHECK(video_views_map_point(&l, &map, frame, 0, 0, true, &pos));
+   CHECK(pos == VIDEO_POS_PACK(18203, 18203)); /* (7,7) in 10x10 */
+   CHECK(video_views_map_point(&l, &map, frame, 1, 1, true, &pos));
+   CHECK(pos == VIDEO_POS_PACK(25485, 25485)); /* (8,8) in 10x10 */
+   CHECK(video_views_map_point(&l, &map, frame, 2, 2, true, &pos));
+   CHECK(pos == VIDEO_POS_PACK(0x7fff, 0x7fff)); /* (9,9) in 10x10 */
+}
+
 static void test_arrange_layer_order(void)
 {
    static t_arrange_t a;
@@ -9359,6 +9497,8 @@ int main(void)
    test_stack_image_integer_turn();
    test_stack_cropped_over();
    test_stack_wide_stereo();
+   test_stack_input();
+   test_map_point_cut_nonbinary();
    test_arrange_layer_order();
    test_resolve_layer();
    test_arrange_upright();

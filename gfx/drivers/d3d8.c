@@ -3717,7 +3717,10 @@ static bool d3d8_frame(void *data, const void *frame,
 #ifndef _XBOX
       HWND window = win32_get_window();
       if (IsIconic(window))
+      {
+         video_info->frame_not_consumed = true;
          return true;
+      }
 #endif
 
       if (!d3d8_restore(d3d))

@@ -24,15 +24,16 @@
 static video_driver_state_t video_driver_st;
 static retro_atomic_ptr_t frame_cache_hazard[FRAME_CACHE_HAZARD_SLOTS];
 static retro_atomic_int_t frame_cache_generation, frame_cache_dims;
+static retro_atomic_int_t frame_cache_undrawn;
 static retro_atomic_ptr_t frame_cache_data;
 static retro_atomic_size_t frame_cache_seq, frame_cache_pitch;
+static bool on_video_thread;
 #include "cache.inc"
 
 static INLINE int video_thread_ring_load(thread_video_t *thr)
 {
    return retro_atomic_load_acquire_int(&thr->frame.state);
 }
-static bool on_video_thread;
 static bool video_thread_is_self(thread_video_t *thr) { return on_video_thread; }
 #include "memory.inc"
 
@@ -238,11 +239,11 @@ static void pinned(void *data, const void *pixels, unsigned dims, size_t pitch)
 static void retirement(void)
 {
    memset(cache_pixels, 0x5a, sizeof(cache_pixels));
-   frame_cache_store(cache_pixels + 32, VIDEO_SCALE_PACK(16, 8), 32);
+   frame_cache_store(cache_pixels + 32, VIDEO_SCALE_PACK(16, 8), 32, false);
    video_driver_cached_frame_read(cache_pixels, pinned);
    assert(video_driver_cached_frame_try_retire(cache_pixels, sizeof(cache_pixels)));
    assert(!retro_atomic_load_acquire_ptr(&frame_cache_data));
-   frame_cache_store(cache_pixels, VIDEO_SCALE_PACK(16, 8), 32);
+   frame_cache_store(cache_pixels, VIDEO_SCALE_PACK(16, 8), 32, false);
    retro_atomic_store_release_size(&video_driver_st.frame_cache_keeper, VIDEO_CACHE_KEEPER);
    assert(!video_driver_cached_frame_try_retire(cache_pixels, sizeof(cache_pixels)));
    assert(retro_atomic_load_acquire_ptr(&frame_cache_data) == cache_pixels);
@@ -341,7 +342,7 @@ static void device_memory(void)
                NULL, &d3d.chain.history[0].handle)));
       ptr = (uint8_t*)map.data + 2 * map.pitch + 3 * bpp;
       retro_atomic_store_release_int(map.cache_exposed, 1);
-      frame_cache_store(ptr, VIDEO_SCALE_PACK(256, 224), map.pitch);
+      frame_cache_store(ptr, VIDEO_SCALE_PACK(256, 224), map.pitch, false);
       hazard = frame_cache_hazard_acquire(ptr);
       assert(hazard >= 0);
       assert(!d3d11_frame_mem_push(&d3d, d3d.context, ptr, 256, 224, (unsigned)map.pitch));
@@ -374,7 +375,7 @@ static void device_memory(void)
       d3d.sw_lend.mapped_bits = 1;
       d3d.sw_lend.dims = VIDEO_SCALE_PACK(map.width, map.height);
       d3d.sw_lend.format = d3d.format;
-      frame_cache_store(map.data, VIDEO_SCALE_PACK(256, 224), map.pitch);
+      frame_cache_store(map.data, VIDEO_SCALE_PACK(256, 224), map.pitch, false);
       hazard = frame_cache_hazard_acquire(map.data);
       assert(hazard >= 0);
       assert(!d3d11_sw_lend_push(&d3d, d3d.context, 0, 0, 0, 256, 224));
