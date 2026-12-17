@@ -6073,6 +6073,22 @@ static float materialui_switch_position(materialui_node_t *node, bool on)
    return phase * phase * (3.0f - 2.0f * phase);
 }
 
+/* A symmetric curve keeps reversals on the same path. Only horizontal
+ * travel overshoots; the thumb size and colour stay within their range. */
+static int materialui_switch_travel(float position, unsigned distance)
+{
+   float offset;
+   if (position == 0.0f)
+      return 0;
+   if (position == 1.0f)
+      return (int)distance;
+   if (config_get_ptr()->uints.menu_materialui_transition_animation
+         == MATERIALUI_TRANSITION_ANIM_AUTO)
+      position += 2.0f * position * (1.0f - position) * (2.0f * position - 1.0f);
+   offset = position * distance;
+   return (int)(offset + (offset < 0.0f ? -0.5f : 0.5f));
+}
+
 static float *materialui_switch_tint(materialui_handle_t *mui, float *color,
       bool changed, float tinted[16])
 {
@@ -6141,7 +6157,7 @@ static void materialui_render_switch_icon(
       int inset = (h - thumb) / 2;
       int stroke = MAX(1U, w * 2 / 52);
       int top = (int)(y + (w - h) * 0.5f);
-      int thumb_x = x + inset + (int)((w - thumb - 2 * inset) * position + 0.5f);
+      int thumb_x = x + inset + materialui_switch_travel(position, w - thumb - 2 * inset);
       int thumb_y = top + inset;
       float rim_strength = 0.0f;
       float rim_ink = 0.0f;
