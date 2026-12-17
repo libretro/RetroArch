@@ -13064,7 +13064,7 @@ static VIDEO_NOINLINE void video_driver_msg_queue_to_widgets(
       gfx_widgets_msg_queue_push(
             NULL,
             msg_entry.msg,
-            strlen(msg_entry.msg),
+            0, /* Measured when the widget takes its copy. */
             roundf((float)msg_entry.duration / 60.0f * 1000.0f),
             msg_entry.title,
             msg_entry.icon,

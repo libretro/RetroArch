@@ -18,7 +18,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <queues/task_queue.h>
+
+static unsigned snapshots;
+#define task_get_progress_snapshot(t, s) (++snapshots, task_get_progress_snapshot(t, s))
 #include "../../../gfx/gfx_widgets.c"
+#undef task_get_progress_snapshot
 
 #include <rthreads/rthreads.h>
 
@@ -50,7 +55,7 @@ static void msg_push(retro_task_t *task, const char *msg,
       unsigned prio, unsigned duration, bool flush)
 {
    pushes++;
-   gfx_widgets_msg_queue_push(task, msg, strlen(msg), duration, NULL,
+   gfx_widgets_msg_queue_push(task, msg, 0, duration, NULL,
          MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO,
          prio, flush, false);
 }
@@ -121,14 +126,15 @@ int main(void)
       task->callback     = retired_cb;
       task->title        = strdup("muted");
       task->flags       |= RETRO_TASK_FLG_MUTE;
+      snapshots          = 0;
       passes             = 2;
       retired            = false;
       task_queue_push(task);
       while (!retired)
          task_queue_check();
-      if (retro_atomic_load_acquire_int(&dispwidget_st.task_cmds_count))
+      if (snapshots || retro_atomic_load_acquire_int(&dispwidget_st.task_cmds_count))
       {
-         printf("FAIL  a muted task's retirement sent for a widget\n");
+         printf("FAIL  unattached muted task took a snapshot or queued an update\n");
          return 1;
       }
    }

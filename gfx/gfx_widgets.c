@@ -700,7 +700,12 @@ void gfx_widgets_msg_queue_push(
       return;
    }
 
-   /* A task's goes to the widgets' owner as it stands now */
+   /* The queue sends empty completion notices even for muted tasks.
+    * Only an attached widget needs retirement. A NULL message still
+    * requests a direct update from the task snapshot. */
+   if (msg && !*msg && !task->frontend_userdata)
+      return;
+
    {
       task_progress_snapshot_t snapshot;
       gfx_widgets_task_cmd_t *cmd;

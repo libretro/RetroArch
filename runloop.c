@@ -11981,10 +11981,12 @@ void runloop_task_msg_queue_push(retro_task_t *task, const char *msg,
                   (char*)msg, 0);
 #endif
       }
+      /* Task widgets read the task snapshot. Plain notifications
+       * measure their owned text only after checking queue space. */
       gfx_widgets_msg_queue_push(
             task,
             msg,
-            strlen(msg),
+            0,
             duration,
             NULL,
             (enum message_queue_icon)MESSAGE_QUEUE_CATEGORY_INFO,

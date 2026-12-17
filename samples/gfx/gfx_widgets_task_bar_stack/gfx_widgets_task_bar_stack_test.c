@@ -385,11 +385,11 @@ static void test_deinit_with_live_tasks(void)
 static void completion_push(retro_task_t *task, const char *msg,
       unsigned prio, unsigned duration, bool flush)
 {
-   (void)prio;
-   (void)duration;
-   (void)flush;
    CHECK(msg && !*msg, "suppressed completion produced notification text");
-   task_push(task);
+   gfx_widgets_msg_queue_push(task, msg, 0, duration, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO,
+         prio, flush, false);
+   pushes++;
 }
 
 static void finish_silent_task(retro_task_t *task)
