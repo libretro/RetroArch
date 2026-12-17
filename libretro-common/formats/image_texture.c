@@ -44,28 +44,21 @@
 
 enum image_type_enum image_texture_get_type(const char *path)
 {
-   /* We are comparing against a fixed list of file
-    * extensions, the longest (jpeg) being 4 characters
-    * in length. We therefore only need to extract the first
-    * 5 characters from the extension of the input path
-    * to correctly validate a match */
-   size_t len;
-   const char *ext = NULL;
-   if (!path || *path == '\0')
+   const char *ext;
+   if (!path || !*path)
       return IMAGE_TYPE_NONE;
 
+   /* Only three- and four-byte extensions are supported. Stop at
+    * the fifth byte even if the last dot was in a directory name. */
    ext = strrchr(path, '.');
-   if (!ext || (*(++ext) == '\0'))
+   if (!ext || !ext[1] || !ext[2] || !ext[3])
       return IMAGE_TYPE_NONE;
-
-   len = strlen(ext);
-
-   /* All supported extensions are 3 or 4 characters */
-   if (len < 3 || len > 4)
+   ext++;
+   if (ext[3] && ext[4])
       return IMAGE_TYPE_NONE;
 
    /* Compare with inline lowering — avoids copy + tolower pass */
-   switch (len)
+   switch (ext[3] ? 4 : 3)
    {
       case 3:
 #ifdef HAVE_RWEBM

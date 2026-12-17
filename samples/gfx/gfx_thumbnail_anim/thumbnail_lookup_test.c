@@ -23,6 +23,7 @@
 #include <boolean.h>
 #include <compat/strl.h>
 #include <file/file_path.h>
+#include <formats/image.h>
 #include <streams/file_stream.h>
 #include <queues/task_queue.h>
 #include <string/stdstring.h>
@@ -156,6 +157,13 @@ int gt_thumbnail_lookup_test(void)
    }
    {
       char image_name[NAME_MAX_LENGTH + 8];
+      if (image_texture_get_type("clip.") != IMAGE_TYPE_NONE
+            || image_texture_get_type("clip.w") != IMAGE_TYPE_NONE
+            || image_texture_get_type("clip.we") != IMAGE_TYPE_NONE
+            || image_texture_get_type("clip.WeBp") != IMAGE_TYPE_WEBP
+            || image_texture_get_type("clip.webp2") != IMAGE_TYPE_NONE
+            || image_texture_get_type("dir.webp/clip") != IMAGE_TYPE_NONE)
+         bad = 1;
       if (!gfx_thumbnail_set_content_image(pd, "media", "clip.part.webp")
             || strcmp(pd->content_label, "clip.part")
             || strcmp(pd->content_img, "clip.part.webp"))
