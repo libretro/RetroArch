@@ -4171,10 +4171,10 @@ static ssize_t audio_driver_dev_write(audio_driver_state_t *audio_st,
  * frames; a frame the wrap would cut, and whatever has no room, is left
  * to the caller. Inline and blocking, the device is waited on first for
  * all of it, as write() would have waited for it piece by piece.
- * Returns the frames published. */
+ * Returns the bytes published and records how many frames were produced. */
 static size_t audio_driver_stage_spans(audio_driver_state_t *audio_st,
       const audio_driver_t *audio, audio_stage_t stage, const void *src,
-      size_t frames, size_t fb)
+      size_t frames, size_t fb, uint8_t *own, size_t *staged)
 {
    size_t done = 0;
    if (!audio->write_begin || !audio->write_end || !frames || !fb)
@@ -4194,6 +4194,7 @@ static size_t audio_driver_stage_spans(audio_driver_state_t *audio_st,
       size_t got    = audio->write_begin(audio_st->context_audio_data,
             (frames - done) * fb, &region);
       size_t n      = got / fb;
+      ssize_t written;
       if (!region || !n)
       {
          if (region)
@@ -4201,12 +4202,20 @@ static size_t audio_driver_stage_spans(audio_driver_state_t *audio_st,
          break;
       }
       stage(audio_st, region, done, n, src);
-      if (audio->write_end(audio_st->context_audio_data, n * fb)
-            != (ssize_t)(n * fb))
-         break;
+      /* A short commit releases the entire lend. Preserve the stage's
+       * output before committing so a retry never advances it twice. */
+      if (!audio->lend_complete)
+         memcpy(own + done * fb, region, n * fb);
+      written = audio->write_end(audio_st->context_audio_data, n * fb);
+      if (written != (ssize_t)(n * fb))
+      {
+         *staged = done + n;
+         return done * fb + (written > 0 ? (size_t)written : 0);
+      }
       done += n;
    }
-   return done;
+   *staged = done;
+   return done * fb;
 }
 
 /* @frames of @stage: lent where the driver lends, the rest produced in
@@ -4217,17 +4226,20 @@ static ssize_t audio_driver_stage_write(audio_driver_state_t *audio_st,
       const audio_driver_t *audio, audio_stage_t stage, const void *src,
       size_t frames, size_t fb, uint8_t *own, bool wait_room)
 {
-   size_t  done = audio_driver_stage_spans(audio_st, audio, stage, src,
-         frames, fb);
+   size_t staged = 0;
+   size_t done = audio_driver_stage_spans(audio_st, audio, stage, src,
+         frames, fb, own, &staged);
+   size_t bytes = frames * fb;
    ssize_t w;
-   if (done == frames)
-      return (ssize_t)(frames * fb);
-   stage(audio_st, own + done * fb, done, frames - done, src);
-   w = audio_driver_dev_write(audio_st, audio, own + done * fb,
-         (frames - done) * fb, wait_room);
+   if (done == bytes)
+      return (ssize_t)bytes;
+   if (staged < frames)
+      stage(audio_st, own + staged * fb, staged, frames - staged, src);
+   w = audio_driver_dev_write(audio_st, audio, own + done,
+         bytes - done, wait_room);
    if (w < 0)
-      return done ? (ssize_t)(done * fb) : w;
-   return (ssize_t)(done * fb) + w;
+      return done ? (ssize_t)done : w;
+   return (ssize_t)done + w;
 }
 
 /* The stages. @src is the stereo, or what the stage reads in its place. */

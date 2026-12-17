@@ -42,6 +42,7 @@ static size_t  lent_at, lent_len;   /* outstanding lend */
 static bool    lending;
 static unsigned begin_calls, end_calls, write_calls;
 static size_t  span_cap;            /* 0: full spans; else cut to this */
+static size_t commit_limit;
 /* 0: a flat area; else the device is a ring of this many bytes, whose
  * span stops where it wraps (the capture stays flat behind it) */
 static size_t  ring_bytes;
@@ -121,6 +122,11 @@ static ssize_t test_end(void *data, size_t len)
    }
    lending = false;
    end_calls++;
+   if (commit_limit && len > commit_limit)
+   {
+      memset(captured + lent_at + commit_limit, 0xab, len - commit_limit);
+      len = commit_limit;
+   }
    captured_bytes = lent_at + len;
    return (ssize_t)len;
 }
@@ -459,6 +465,11 @@ int main(void)
       compare_case(what, false, 32000, 0, false);
       snprintf(what, sizeof(what), "%sheadphone surround, short spans", threaded ? "" : "inline, ");
       compare_case(what, false, 32000, 64, true);
+      commit_limit = 16;
+      compare_case("headphone surround, partially committed span", false, 32000, 512, true);
+      if (!write_calls || !end_calls)
+         failures++;
+      commit_limit = 0;
       virtual_surround = false;
    }
 
