@@ -761,7 +761,7 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
                menu_st->driver_ctx->wheel_scroll(pix, -1);
                CHECK("wheel does not interrupt a captured drag", pix->scroll_drag && pix->order_sel == 3);
                pointer->flags = MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED;
-               pointer->pos = VIDEO_POS_PACK(0, (pix->scroll_top + pix->scroll_track - pix->view_y) * 2);
+               pointer->pos = VIDEO_POS_PACK(0, pix->scroll_top + pix->scroll_track - pix->view_y);
                pix16_pointer_update(pix);
                pix16_draw_order(pix, kind == 0);
                hit = pix16_hit_at(pix, left, first_y);
@@ -769,6 +769,26 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
                pointer->flags = 0;
                pix16_pointer_up(pix, left - pix->view_x, first_y - pix->view_y, 0,
                      MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+               {
+                  unsigned end;
+                  for (end = 0; end < 2; end++)
+                  {
+                     int edge = pix->scroll_top + (end ? pix->scroll_track - 1 : 0);
+                     int moved = edge + (end ? -5 : 5);
+                     pix16_pointer_down(pix, x - pix->view_x, edge - pix->view_y, 0, NULL, NULL, 0);
+                     CHECK("track press jumps to the requested end",
+                           pix->scroll_drag && pix->order_begin == (end ? 64 - pix->scroll_rows : 0));
+                     pointer->flags = MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED;
+                     pointer->pos = VIDEO_POS_PACK(0, moved - pix->view_y);
+                     pix16_pointer_update(pix);
+                     pix16_draw_order(pix, kind == 0);
+                     CHECK("track press follows a short drag away from the edge",
+                           pix->order_begin > 0 && pix->order_begin < 64 - pix->scroll_rows);
+                     pointer->flags = 0;
+                     pix16_pointer_up(pix, x - pix->view_x, moved - pix->view_y, 0,
+                           MENU_INPUT_GESTURE_NONE, NULL, NULL, 0);
+                  }
+               }
                menu_st->driver_ctx->wheel_scroll(pix, -100);
                pix16_draw_order(pix, kind == 0);
                hit = pix16_hit_at(pix, left, first_y);
@@ -840,7 +860,7 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
                   y = pix->scroll_thumb_y + 1;
                   pix16_pointer_down(pix, x - pix->view_x, y - pix->view_y, 0, NULL, NULL, 0);
                   pointer->flags = MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED;
-                  pointer->pos = VIDEO_POS_PACK(0, (pix->scroll_top + pix->scroll_track - pix->view_y) * 2);
+                  pointer->pos = VIDEO_POS_PACK(0, pix->scroll_top + pix->scroll_track - pix->view_y);
                   pix16_pointer_update(pix);
                   pix16_draw_wizard(pix, false);
                   CHECK("wizard drag reaches last page", w->top == 41 - PIX16_WIZ_ROWS);

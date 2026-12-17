@@ -13867,7 +13867,20 @@ static int pix16_pointer_down(void *data, unsigned x, unsigned y,
          if (!pix->scroll_pan)
          {
             pix->scroll_drag = pix->scroll_swallow = true;
-            pix->scroll_grab = grabbed ? py - pix->scroll_thumb_y : pix->scroll_thumb_h / 2;
+            if (grabbed)
+               pix->scroll_grab = py - pix->scroll_thumb_y;
+            else
+            {
+               /* A track press centres the thumb unless an endpoint
+                * clips it. Grab where the pointer actually landed. */
+               int top = py - pix->scroll_thumb_h / 2;
+               int last = pix->scroll_top + pix->scroll_track - pix->scroll_thumb_h;
+               if (top < pix->scroll_top)
+                  top = pix->scroll_top;
+               else if (top > last)
+                  top = last;
+               pix->scroll_grab = py - top;
+            }
             pix16_scroll_drag_to(pix, py);
          }
       }
