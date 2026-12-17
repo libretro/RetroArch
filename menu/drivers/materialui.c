@@ -6022,6 +6022,32 @@ static float materialui_switch_position(materialui_node_t *node, bool on)
    return phase * phase * (3.0f - 2.0f * phase);
 }
 
+static float *materialui_switch_tint(materialui_handle_t *mui, float *color,
+      bool changed, float tinted[16])
+{
+   unsigned i;
+   uint32_t tint;
+   if (!changed)
+      return color;
+   tint = menu_value_changed_tint(&mui->changed_tint[0],
+         mui->colors.list_text, mui->changed_setting_color);
+   for (i = 0; i < 16; i += 4)
+   {
+      float brightness = MAX(color[i], MAX(color[i + 1], color[i + 2]));
+      tinted[i]     = ((tint >> 24) & 0xff) * (1.0f / 255.0f) * brightness;
+      tinted[i + 1] = ((tint >> 16) & 0xff) * (1.0f / 255.0f) * brightness;
+      tinted[i + 2] = ((tint >> 8) & 0xff) * (1.0f / 255.0f) * brightness;
+      tinted[i + 3] = color[i + 3];
+   }
+   return tinted;
+}
+
+static float materialui_switch_ink(const float *color)
+{
+   return color[0] * 0.299f + color[1] * 0.587f + color[2] * 0.114f > 0.5f
+         ? 0.0f : 1.0f;
+}
+
 static void materialui_render_switch_icon(
       materialui_handle_t *mui,
       materialui_node_t *node,
@@ -6045,22 +6071,7 @@ static void materialui_render_switch_icon(
          (int)mui->landscape_optimization.entry_margin -
          (int)mui->margin - (int)mui->icon_size;
 
-   if (changed)
-   {
-      unsigned i;
-      uint32_t tint = menu_value_changed_tint(&mui->changed_tint[0],
-            mui->colors.list_text, mui->changed_setting_color);
-      for (i = 0; i < 16; i += 4)
-      {
-         float brightness = MAX(switch_color[i], MAX(switch_color[i + 1],
-                  switch_color[i + 2]));
-         changed_color[i]     = ((tint >> 24) & 0xff) * (1.0f / 255.0f) * brightness;
-         changed_color[i + 1] = ((tint >> 16) & 0xff) * (1.0f / 255.0f) * brightness;
-         changed_color[i + 2] = ((tint >>  8) & 0xff) * (1.0f / 255.0f) * brightness;
-         changed_color[i + 3] = switch_color[i + 3];
-      }
-      switch_color = changed_color;
-   }
+   switch_color = materialui_switch_tint(mui, switch_color, changed, changed_color);
 
    /* Keep the trailing icon slot. Thumb size and track fill
     * distinguish the two states independently of colour. */
@@ -6075,27 +6086,54 @@ static void materialui_render_switch_icon(
       int inset = (h - thumb) / 2;
       int stroke = MAX(1U, w * 2 / 52);
       int top = (int)(y + (w - h) * 0.5f);
-      float contrast[16];
+      float contrast[16], track_mix[16], thumb_mix[16], inner_mix[16];
+      float *track = switch_color;
+      float *inner = mui->color_theme == MATERIALUI_THEME_MATERIALUI ? bg_color : contrast;
+      float *handle = on ? contrast : switch_color;
       unsigned i;
-      float ink = (switch_color[0] * 0.299f + switch_color[1] * 0.587f
-            + switch_color[2] * 0.114f > 0.5f) ? 0.0f : 1.0f;
-      for (i = 0; i < 16; i += 4)
+      float ink = materialui_switch_ink(switch_color);
+
+      if (position > 0.0f && position < 1.0f)
       {
-         contrast[i] = contrast[i + 1] = contrast[i + 2] = ink;
-         contrast[i + 3] = switch_color[i + 3];
+         float other_tinted[16];
+         float *other = materialui_switch_tint(mui, on ? mui->colors.list_switch_off
+               : mui->colors.list_switch_on, changed, other_tinted);
+         const float *off = on ? other : switch_color;
+         const float *active = on ? switch_color : other;
+         float off_ink = materialui_switch_ink(off);
+         float on_ink = materialui_switch_ink(active);
+         for (i = 0; i < 16; i++)
+         {
+            bool alpha = (i & 3) == 3;
+            float thumb_end = alpha ? active[i] : on_ink;
+            float inner_start = mui->color_theme == MATERIALUI_THEME_MATERIALUI
+                  ? mui->colors.list_switch_off_background[i] : (alpha ? off[i] : off_ink);
+            track_mix[i] = off[i] + position * (active[i] - off[i]);
+            thumb_mix[i] = off[i] + position * (thumb_end - off[i]);
+            inner_mix[i] = inner_start + position * (active[i] - inner_start);
+         }
+         track = track_mix;
+         handle = thumb_mix;
+         inner = inner_mix;
       }
+      else
+         for (i = 0; i < 16; i += 4)
+         {
+            contrast[i] = contrast[i + 1] = contrast[i + 2] = ink;
+            contrast[i + 3] = switch_color[i + 3];
+         }
 
       materialui_draw_indicator(mui, p_disp, userdata, video_dims,
-            x, top, w, h, h * MUI_CORNER / MUI_MASK_SIZE, switch_color);
-      if (!on)
+            x, top, w, h, h * MUI_CORNER / MUI_MASK_SIZE, track);
+      if (position < 1.0f)
          materialui_draw_indicator(mui, p_disp, userdata, video_dims,
                x + stroke, top + stroke, w - 2 * stroke, h - 2 * stroke,
                (h - 2 * stroke) * MUI_CORNER / MUI_MASK_SIZE,
-               mui->color_theme == MATERIALUI_THEME_MATERIALUI ? bg_color : contrast);
+               inner);
       materialui_draw_indicator(mui, p_disp, userdata, video_dims,
             x + inset + (int)((w - thumb - 2 * inset) * position + 0.5f), top + inset,
             thumb, thumb, thumb * MUI_CORNER / MUI_MASK_SIZE,
-            on ? contrast : switch_color);
+            handle);
       return;
    }
 
