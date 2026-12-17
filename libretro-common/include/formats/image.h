@@ -505,8 +505,8 @@ void image_texture_narrow_10bit(struct texture_image *img);
  * and then their GB halves. ->width and ->height are rounded down to
  * multiples of 4, which the layout requires. Decoders always emit
  * linear images; only a consumer that hands the pixels to the GX
- * itself asks for this. False, with @img untouched, when the three-row
- * scratch cannot be allocated. */
+ * itself asks for this. False, with @img untouched, when scratch space
+ * (two rounded rows plus at most four texels) cannot be allocated. */
 bool image_texture_tile_gx(struct texture_image *img);
 
 /* Write @width x @height linear 32-bit texels, @src (ARGB8888 words,

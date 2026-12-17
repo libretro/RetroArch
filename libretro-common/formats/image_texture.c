@@ -815,56 +815,85 @@ void image_texture_narrow_10bit(struct texture_image *img)
    img->pix10 = false;
 }
 
-/* Save the first three rows, then tile the fourth in place first.
- * After k tiles we wrote at most 32*k halfwords. The next fourth-row
- * input starts at or beyond 24*tiles + 8*k, so no later tile is hit.
- * Rounding the width down only increases this separation. */
+static void image_texture_gx_row(uint16_t *d, const uint16_t *s, unsigned tiles)
+{
+   unsigned x;
+   for (x = 0; x < tiles; x++, s += 8)
+   {
+      uint16_t *out = d + (size_t)32 * x;
+      /* The last tile can overlap its own input. Load it first. */
+      uint16_t ar0 = s[0], gb0 = s[1], ar1 = s[2], gb1 = s[3];
+      uint16_t ar2 = s[4], gb2 = s[5], ar3 = s[6], gb3 = s[7];
+      out[ 0] = ar0;
+      out[16] = gb0;
+      out[ 1] = ar1;
+      out[17] = gb1;
+      out[ 2] = ar2;
+      out[18] = gb2;
+      out[ 3] = ar3;
+      out[19] = gb3;
+   }
+}
+
 bool image_texture_tile_gx(struct texture_image *img)
 {
-   unsigned src_pitch, width2, i;
-   size_t   bandsz;
-   uint16_t *band;
-   uint16_t *dst;
+   unsigned tiles, i, direct[4];
+   size_t pitch, saved;
+   uint16_t *band, *dst;
 
    if (!img || !img->pixels || !img->width || !img->height)
       return false;
 
-   src_pitch = (unsigned)(((size_t)img->width * sizeof(uint32_t)) >> 1);
-   bandsz    = (size_t)src_pitch * 3 * sizeof(uint16_t);
-   if (!(band = (uint16_t*)malloc(bandsz)))
+   pitch = (size_t)img->width * 2;
+   tiles = img->width / 4;
+   if (!tiles || img->height < 4)
+   {
+      img->width  &= ~3u;
+      img->height &= ~3u;
+      return true;
+   }
+
+   /* In units of four pixels, k tiles write up to 4*k while the next
+    * input in row r starts at or beyond r*tiles + k. Process these
+    * safe prefixes in row order: each ends before the next row starts.
+    * Rounding the output width down only increases the separation. */
+   direct[0] = 0;
+   direct[1] = tiles / 3;
+   direct[2] = 2 * tiles / 3;
+   direct[3] = tiles;
+   saved     = (size_t)8 * (3 * tiles - direct[1] - direct[2]);
+   if (!(band = (uint16_t*)malloc(saved * sizeof(*band))))
       return false;
 
    img->width  &= ~3u;
    img->height &= ~3u;
-   width2       = img->width << 1;
    dst          = (uint16_t*)img->pixels;
 
-   for (i = 0; i < img->height; i += 4, dst += 4 * width2)
+   for (i = 0; i < img->height; i += 4, dst += (size_t)32 * tiles)
    {
-      const uint16_t *src = (const uint16_t*)img->pixels + (size_t)i * src_pitch;
+      const uint16_t *src = (const uint16_t*)img->pixels + i * pitch;
+      uint16_t *tail = band;
       unsigned row;
 
-      memcpy(band, src, bandsz);
-      for (row = 4; row-- > 0; )
+      /* Save each suffix before writing its row's prefix. */
+      for (row = 0; row < 4; row++, src += pitch)
       {
-         unsigned x;
-         unsigned off      = row * 4;
-         const uint16_t *s = (row == 3 ? src : band) + (size_t)row * src_pitch;
-         uint16_t *d       = dst;
-         for (x = 0; x < width2 >> 3; x++, s += 8, d += 32)
+         size_t n = (size_t)8 * (tiles - direct[row]);
+         if (n)
          {
-            /* The last tile can overlap its own input. Load it first. */
-            uint16_t ar0 = s[0], gb0 = s[1], ar1 = s[2], gb1 = s[3];
-            uint16_t ar2 = s[4], gb2 = s[5], ar3 = s[6], gb3 = s[7];
-            d[ 0 + off] = ar0;
-            d[16 + off] = gb0;
-            d[ 1 + off] = ar1;
-            d[17 + off] = gb1;
-            d[ 2 + off] = ar2;
-            d[18 + off] = gb2;
-            d[ 3 + off] = ar3;
-            d[19 + off] = gb3;
+            memcpy(tail, src + (size_t)8 * direct[row], n * sizeof(*tail));
+            tail += n;
          }
+         if (direct[row])
+            image_texture_gx_row(dst + row * 4, src, direct[row]);
+      }
+      tail = band;
+      for (row = 0; row < 3; row++)
+      {
+         unsigned n = tiles - direct[row];
+         image_texture_gx_row(dst + (size_t)32 * direct[row] + row * 4,
+               tail, n);
+         tail += (size_t)8 * n;
       }
    }
 
