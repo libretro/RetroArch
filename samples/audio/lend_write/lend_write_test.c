@@ -198,6 +198,18 @@ static void pause_tail_case(bool use_float)
       puts("FAIL: pause on a full nonblocking device");
       failures++;
    }
+   device_bytes = bytes / AUDIO_PAUSE_TAIL_FRAMES;
+   st.last_out[0] = 0.5f;
+   st.last_out[1] = 0.75f;
+   memset(captured, 0x7f, device_bytes + 1);
+   audio_driver_pause_tail(&st, &driver, true);
+   for (i = 0; i < device_bytes && !captured[i]; i++) {}
+   if (captured_bytes != device_bytes || i != device_bytes
+         || captured[device_bytes] != 0x7f)
+   {
+      puts("FAIL: single-frame pause tail ends at silence");
+      failures++;
+   }
 }
 
 static void resume_silence_case(void)

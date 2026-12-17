@@ -7586,7 +7586,9 @@ static void audio_driver_pause_tail(audio_driver_state_t *audio_st,
             n = (unsigned)room;
       }
 
-      period = n ? audio_driver_pause_tail_period(audio_st) : 0;
+      /* With room for one frame the envelope starts at its silent end.
+       * Its waveform does not need a history search. */
+      period = n > 1 ? audio_driver_pause_tail_period(audio_st) : 0;
 
       /* However good the match, the repeat starts at its own value rather
        * than the one the stream stopped on, and that difference is a step at
