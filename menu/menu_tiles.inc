@@ -41,6 +41,7 @@ static void menu_tiles_publish(void)
          tiles_pending.available = tiles.available;
          tiles_pending.grid = false;
          tiles_pending.header = tiles.header;
+         tiles_pending.hover = tiles.hover;
          tiles_pending.dims = tiles.dims;
       }
       retro_atomic_store_release_int(&tiles_active, tiles.available);
@@ -100,6 +101,17 @@ static int menu_tiles_hit(int x, int y)
    }
    index = (y-h) / tiles.height * tiles.columns + x * tiles.columns / w;
    return index < (int)tiles.count ? index : -1;
+}
+
+static int menu_tiles_hover(struct menu_state *st, unsigned dims)
+{
+   unsigned pos = st->input_state.pointer.pos;
+   unsigned pd = st->driver_ctx->set_texture ? disp_get_ptr()->framebuf_dims : dims;
+   if (st->input_state.pointer.type != MENU_POINTER_MOUSE
+         || !VIDEO_SCALE_W(pd) || !VIDEO_SCALE_H(pd))
+      return -1;
+   return menu_tiles_hit(VIDEO_POS_X(pos)*VIDEO_SCALE_W(dims)/VIDEO_SCALE_W(pd),
+         VIDEO_POS_Y(pos)*VIDEO_SCALE_H(dims)/VIDEO_SCALE_H(pd));
 }
 
 static void menu_tiles_select(size_t index)
@@ -212,6 +224,7 @@ bool menu_tiles_update(unsigned dims, bool blocked)
          menu_tiles_reset();
          tiles.available = true;
       }
+      tiles.hover = menu_tiles_hover(st, dims);
       menu_tiles_publish();
       return false;
    }
@@ -239,15 +252,7 @@ bool menu_tiles_update(unsigned dims, bool blocked)
       for (i = 0; i < MENU_TILES_MAX; i++)
          gfx_thumbnail_reset(&tiles_art[i]);
    }
-   tiles.hover = -1;
-   if (st->input_state.pointer.type == MENU_POINTER_MOUSE)
-   {
-      unsigned pos = st->input_state.pointer.pos;
-      unsigned pd = st->driver_ctx->set_texture ? disp_get_ptr()->framebuf_dims : dims;
-      if (VIDEO_SCALE_W(pd) && VIDEO_SCALE_H(pd))
-         tiles.hover = menu_tiles_hit(VIDEO_POS_X(pos)*w/VIDEO_SCALE_W(pd),
-               VIDEO_POS_Y(pos)*h/VIDEO_SCALE_H(pd));
-   }
+   tiles.hover = menu_tiles_hover(st, dims);
    /* Keep outstanding decodes bounded, including video tasks whose
     * transfer remains resident until the first frame is ready. */
    for (i = 0; i < tiles.count; i++)
@@ -323,7 +328,8 @@ void menu_tiles_button(video_frame_info_t *info)
          || tiles_view.dims != info->dims || !disp_get_ptr()->dispctx)
       return;
    menu_tiles_viewport(info, true);
-   menu_tile_rect(info, x+2, y+2, u-4, u-4, 0x304655);
+   menu_tile_rect(info, x+2, y+2, u-4, u-4,
+         tiles_view.hover == -2 ? 0x226E76 : 0x304655);
    for (i = 0; i < (tiles_view.grid ? 3 : 4); i++)
    {
       if (tiles_view.grid)
@@ -334,32 +340,40 @@ void menu_tiles_button(video_frame_info_t *info)
    menu_tiles_viewport(info, false);
 }
 
+/* Measure in the driver's font and split only at UTF-8 boundaries. */
+static size_t menu_tile_fit(const font_data_t *font, const char *text,
+      size_t n, int space, float scale)
+{
+   size_t lo = 0, hi = n;
+   while (lo < hi)
+   {
+      size_t mid = (lo + hi + 1) / 2;
+      size_t end = mid;
+      while (end && ((unsigned char)text[end] & 0xC0) == 0x80) end--;
+      if (!end || font_driver_get_message_width((void*)font,text,end,scale) <= space)
+         lo = mid;
+      else
+         hi = mid-1;
+   }
+   while (lo && ((unsigned char)text[lo] & 0xC0) == 0x80) lo--;
+   return lo;
+}
+
 static void menu_tile_label(video_frame_info_t *info, const font_data_t *font,
       const char *name, int x, int y, int width, float scale, unsigned color)
 {
    char text[260];
-   size_t n = strlcpy(text, name, sizeof(text));
-   if (n >= sizeof(text)) n = sizeof(text)-1;
+   size_t n = strlen(name);
    if (width <= 0) return;
-   if (font_driver_get_message_width((void*)font,text,n,scale) > width)
+   if (font_driver_get_message_width((void*)font,name,n,scale) > width)
    {
-      size_t lo = 0, hi = n;
       int space = width - font_driver_get_message_width((void*)font,"...",3,scale);
-      while (lo < hi)
-      {
-         size_t mid = (lo + hi + 1) / 2;
-         size_t end = mid;
-         while (end && ((unsigned char)text[end] & 0xC0) == 0x80) end--;
-         if (!end || font_driver_get_message_width((void*)font,text,end,scale) <= space)
-            lo = mid;
-         else
-            hi = mid-1;
-      }
-      n = lo;
-      while (n && ((unsigned char)text[n] & 0xC0) == 0x80) n--;
+      n = menu_tile_fit(font,name,MIN(n,sizeof(text)-4),space,scale);
+      memcpy(text, name, n);
       memcpy(text+n, "...", 4);
+      name = text;
    }
-   gfx_display_draw_text(font, text, x,y,info->dims,color,TEXT_ALIGN_LEFT,
+   gfx_display_draw_text(font, name, x,y,info->dims,color,TEXT_ALIGN_LEFT,
          scale,false,0.0f,false);
 }
 
@@ -384,6 +398,7 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font)
          tiles_view.available = tiles_pending.available;
          tiles_view.grid = false;
          tiles_view.header = tiles_pending.header;
+         tiles_view.hover = tiles_pending.hover;
          tiles_view.dims = tiles_pending.dims;
       }
       retro_atomic_store_release_int(&tiles_lock, 0);
@@ -399,6 +414,8 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font)
    menu_tiles_viewport(info, true);
    menu_tile_rect(info,0,0,w,h,0x181A1E);
    menu_tile_rect(info,0,0,w,u,0x252A31);
+   if (tiles_view.hover == -3)
+      menu_tile_rect(info,0,0,u,u,0x304655);
    menu_tile_label(info,font,"<",pad,u*7/10,u,scale,0xFFFFFFFF);
    menu_tile_label(info,font,tiles_view.title,u,u*7/10,w-5*u,scale,0xFFFFFFFF);
    snprintf(position,sizeof(position),"%u/%u",(unsigned)tiles_view.selected+1,
@@ -434,7 +451,36 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font)
          int tx = x+size+pad;
          int tw = cw-size-3*pad;
          int baseline = y+rh/2+u/7 - (tile->bytes ? pad : 0);
-         menu_tile_label(info,font,tile->name,tx,baseline,tw,scale,0xFFFFFFFF);
+         const char *name = tile->name;
+         size_t len = strlen(name);
+         if (font_driver_get_message_width((void*)font,name,len,scale) > tw)
+         {
+            char first[sizeof(tile->name)];
+            size_t split = menu_tile_fit(font,name,len,tw,scale);
+            size_t cut = split;
+            /* Prefer a nearby separator. Keep the extension together. */
+            while (cut > split/3 && !strchr(" _-",name[cut-1])) cut--;
+            if (cut > split/3 && (cut > split/2 ||
+                  font_driver_get_message_width((void*)font,name+cut,len-cut,scale) <= tw))
+               split = cut;
+            else if (!tile->folder)
+            {
+               const char *dot = strrchr(name,'.');
+               if (dot && (size_t)(dot-name) > split/2 && dot <= name+split)
+                  split = dot-name;
+            }
+            memcpy(first,name,split);
+            first[split] = '\0';
+            gfx_display_draw_text(font,first,tx,baseline-pad,info->dims,
+                  0xFFFFFFFF,TEXT_ALIGN_LEFT,scale,false,0.0f,false);
+            baseline += pad;
+            name += split;
+            while (*name == ' ') name++;
+            menu_tile_label(info,font,name,tx,baseline,tw,scale,0xFFFFFFFF);
+         }
+         else
+            gfx_display_draw_text(font,name,tx,baseline,info->dims,
+                  0xFFFFFFFF,TEXT_ALIGN_LEFT,scale,false,0.0f,false);
          if (tile->bytes)
          {
             char detail[80], duration[24] = {0};
