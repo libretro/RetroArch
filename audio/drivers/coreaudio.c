@@ -2608,6 +2608,7 @@ static void *coreaudio_mic_open(void *driver_context, const char *device,
    {
       RARCH_WARN("[CoreAudio] Input device %u refused; using the default.\n",
             (unsigned)mic->device);
+      mic->follow_default = true;
       mic->device = CA_OBJECT_UNKNOWN;
    }
    {
