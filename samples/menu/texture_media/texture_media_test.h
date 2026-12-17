@@ -1823,7 +1823,8 @@ int main(int argc,char **argv)
                   0, NULL, NULL, 0);
             CHECK("preview press is live before the replacement list",
                   viewer->pointer_press_in_preview && !viewer->pointer_press_cancelled);
-            materialui_populate_entries(viewer, viewer->browser_directory,
+            stack = MENU_LIST_GET(menu_st->entries.list, 0);
+            materialui_populate_entries(viewer, stack->list[stack->size - 1].path,
                   MENU_ENUM_LABEL_FAVORITES_STR, FILE_TYPE_DIRECTORY);
             menu_st->input_state.pointer.type = MENU_POINTER_MOUSE;
             menu_st->input_state.pointer.flags = MENU_INP_PTR_FLG_PRESSED;
@@ -2523,6 +2524,11 @@ int main(int argc,char **argv)
             list->list[0].type = FILE_TYPE_IMAGEVIEWER;
             list->list[0].path = (char*)"first.png";
             materialui_browser_update(viewer, menu_st, false);
+            CHECK("Browser directory excludes inserted archive delimiter",
+                  materialui_browser_directory_matches(viewer, "media.zip")
+                  && !materialui_browser_directory_matches(viewer, "media.zip#")
+                  && !materialui_browser_directory_matches(viewer, "media")
+                  && !materialui_browser_directory_matches(viewer, NULL));
             CHECK("Browser path owns the archive filename",
                   materialui_browser_name(viewer) == viewer->browser_path + strlen("media.zip#")
                   && !strcmp(materialui_browser_name(viewer), "first.png"));
@@ -2551,21 +2557,20 @@ int main(int argc,char **argv)
                materialui_browser_update(viewer, menu_st, false);
                CHECK("Browser path rejects truncated preview names",
                      !*viewer->browser_path && !viewer->browser_name_offset
-                     && !viewer->browser_preview && !*viewer->browser_directory);
+                     && !viewer->browser_preview && !viewer->browser_directory_len);
                list->list[0].type = FILE_TYPE_MOVIE;
                list->list[0].path = movie;
             }
-            CHECK("History directory retains the separator and reuses siblings",
-                  !materialui_history_directory(viewer, "art/sub/a.png", 8)
-                  && !strcmp(viewer->browser_directory, "art/sub/")
-                  && materialui_history_directory(viewer, "art/sub/b.png", 8));
-            CHECK("History directory distinguishes a shorter parent",
-                  !materialui_history_directory(viewer, "art/b.png", 4)
-                  && !strcmp(viewer->browser_directory, "art/"));
-            CHECK("History directory handles bare filenames",
-                  !materialui_history_directory(viewer, "b.png", 0)
-                  && !strcmp(viewer->browser_directory, "." PATH_DEFAULT_SLASH()));
-            viewer->browser_directory[0] = 0;
+            {
+               const char *dir, *name;
+               const char *path = "art/sub/a.png";
+               CHECK("History directory borrows the path prefix",
+                     materialui_history_directory(path, &dir, &name) == 8
+                     && dir == path && !strcmp(name, "a.png"));
+               CHECK("History directory handles bare filenames",
+                     materialui_history_directory("b.png", &dir, &name) == 2
+                     && !strcmp(dir, "." PATH_DEFAULT_SLASH()) && !strcmp(name, "b.png"));
+            }
             parent->path = directory;
             materialui_browser_update(viewer, menu_st, false);
             CHECK("the same movie resolves outside the archive",
