@@ -569,6 +569,7 @@ typedef struct
 {
    unsigned battery_percent;
    int battery_percent_width;
+   int entry_index_width;
    int timedate_width;
    /* The clock text timedate_width was measured for; 0 for none */
    unsigned timedate_gen;
@@ -8434,12 +8435,12 @@ MUI_NOINLINE static void materialui_render_header(
    /* > Draw playlist index, if required */
    if (*mui->entry_index_str)
    {
-      int str_width = font_driver_get_message_width(
-            mui->font_data.hint.font,
-            mui->entry_index_str,
-            strlen(mui->entry_index_str),
-            1.0f);
-      int str_x     = (int)(video_width - str_width) >> 1;
+      int str_x;
+      if (mui->sys_bar_cache.entry_index_width <= 0)
+         mui->sys_bar_cache.entry_index_width = font_driver_get_message_width(
+               mui->font_data.hint.font, mui->entry_index_str,
+               strlen(mui->entry_index_str), 1.0f);
+      str_x = (int)(video_width - mui->sys_bar_cache.entry_index_width) >> 1;
 
       gfx_display_draw_text(mui->font_data.hint.font,
             mui->entry_index_str,
@@ -10832,6 +10833,7 @@ static void materialui_layout(materialui_handle_t *mui,
     * size will change) */
    mui->sys_bar_cache.battery_percent_str[0] = '\0';
    mui->sys_bar_cache.battery_percent_width  = 0;
+   mui->sys_bar_cache.entry_index_width      = 0;
    mui->sys_bar_cache.timedate_gen           = 0;
    mui->sys_bar_cache.timedate_width         = 0;
 
@@ -11282,6 +11284,27 @@ static bool materialui_wheel_scroll(void *data, int notches)
    return true;
 }
 
+/* Both list population and navigation can change the counter.
+ * Measure lazily on the draw thread with the current hint font. */
+static void materialui_update_entry_index(materialui_handle_t *mui,
+      size_t selection, size_t count)
+{
+   size_t offset = (mui->flags & MUI_FLAG_IS_EXPLORE_LIST)
+         ? mui->entry_index_offset : 0;
+
+   mui->sys_bar_cache.entry_index_width = 0;
+   if (selection >= count || selection < offset
+         || ((mui->flags & MUI_FLAG_IS_EXPLORE_LIST) && !offset))
+   {
+      mui->entry_index_str[0] = 0;
+      return;
+   }
+
+   snprintf(mui->entry_index_str, sizeof(mui->entry_index_str),
+         "%lu/%lu", (unsigned long)(selection - offset + 1),
+         (unsigned long)(count - offset));
+}
+
 /* The navigation pointer has been updated (for example by pressing up or down
    on the keyboard) */
 static void materialui_navigation_set(void *data, bool scroll)
@@ -11328,33 +11351,12 @@ static void materialui_navigation_set(void *data, bool scroll)
       materialui_compute_entries_box(mui, mui->last_dims,
             p_disp->header_height);
 
-   /* Update entry index text */
-   mui->entry_index_str[0] = '\0';
-   if (     config_get_ptr()->bools.playlist_show_entry_idx
-         && ((mui->flags & MUI_FLAG_IS_PLAYLIST) || (mui->flags & MUI_FLAG_IS_EXPLORE_LIST)))
-   {
-      menu_list_t *menu_list     = menu_st->entries.list;
-      size_t entry_idx_selection = selection + 1;
-      size_t list_size           = MENU_LIST_GET_SELECTION(menu_list, 0)->size;
-      unsigned entry_idx_offset  = mui->entry_index_offset;
-      bool show_entry_idx        = true;
-
-      if (mui->flags & MUI_FLAG_IS_EXPLORE_LIST)
-      {
-         if (entry_idx_selection > entry_idx_offset && entry_idx_offset)
-            entry_idx_selection -= entry_idx_offset;
-         else
-            show_entry_idx = false;
-
-         if (list_size >= entry_idx_offset)
-            list_size           -= entry_idx_offset;
-      }
-
-      if (show_entry_idx)
-         snprintf(mui->entry_index_str, sizeof(mui->entry_index_str),
-               "%lu/%lu", (unsigned long)entry_idx_selection,
-                          (unsigned long)list_size);
-   }
+   if (settings->bools.playlist_show_entry_idx
+         && (mui->flags & (MUI_FLAG_IS_PLAYLIST | MUI_FLAG_IS_EXPLORE_LIST)))
+      materialui_update_entry_index(mui, selection,
+            MENU_LIST_GET_SELECTION(menu_st->entries.list, 0)->size);
+   else
+      mui->entry_index_str[0] = 0;
 
    materialui_animate_scroll(
          mui,
@@ -11764,46 +11766,23 @@ static void materialui_populate_entries(void *data, const char *path,
    else
       mui->flags &= ~MUI_FLAG_IS_SAVESTATE_LIST;
 
-   /* Determine whether to show entry index */
-   mui->entry_index_str[0] = '\0';
-   if (     settings->bools.playlist_show_entry_idx
-         && ((mui->flags & MUI_FLAG_IS_PLAYLIST) || (mui->flags & MUI_FLAG_IS_EXPLORE_LIST)))
+   /* Explore headers are excluded from both position and total. */
+   mui->entry_index_offset = 0;
+   if ((mui->flags & MUI_FLAG_IS_EXPLORE_LIST)
+         && !string_is_equal(path, MENU_ENUM_LABEL_GOTO_EXPLORE_STR))
    {
-      menu_list_t *menu_list     = menu_st->entries.list;
-      size_t entry_idx_selection = menu_st->selection_ptr + 1;
-      size_t list_size           = MENU_LIST_GET_SELECTION(menu_list, 0)->size;
-      unsigned entry_idx_offset  = 0;
-      bool show_entry_idx        = true;
-
-      if (mui->flags & MUI_FLAG_IS_EXPLORE_LIST)
-      {
-         if (string_is_equal(path, MENU_ENUM_LABEL_GOTO_EXPLORE_STR))
-            show_entry_idx = false;
-         else
-         {
-            /* Skip header items (Search Name + Add Additional Filter + Save as View + Delete this View) */
-            if (first_type == MENU_SETTINGS_LAST + 1 || first_type == FILE_TYPE_PLAIN)
-               entry_idx_offset = 1;
-            else if (first_type == FILE_TYPE_RDB)
-               entry_idx_offset = 2;
-         }
-
-         if (entry_idx_selection > entry_idx_offset && entry_idx_offset)
-            entry_idx_selection -= entry_idx_offset;
-         else
-            show_entry_idx = false;
-
-         if (list_size >= entry_idx_offset)
-            list_size           -= entry_idx_offset;
-      }
-
-      mui->entry_index_offset = entry_idx_offset;
-
-      if (show_entry_idx)
-         snprintf(mui->entry_index_str, sizeof(mui->entry_index_str),
-            "%lu/%lu", (unsigned long)entry_idx_selection,
-                       (unsigned long)list_size);
+      if (first_type == MENU_SETTINGS_LAST + 1 || first_type == FILE_TYPE_PLAIN)
+         mui->entry_index_offset = 1;
+      else if (first_type == FILE_TYPE_RDB)
+         mui->entry_index_offset = 2;
    }
+
+   if (settings->bools.playlist_show_entry_idx
+         && (mui->flags & (MUI_FLAG_IS_PLAYLIST | MUI_FLAG_IS_EXPLORE_LIST)))
+      materialui_update_entry_index(mui, menu_st->selection_ptr,
+            MENU_LIST_GET_SELECTION(menu_st->entries.list, 0)->size);
+   else
+      mui->entry_index_str[0] = 0;
 
    /* Update navigation bar tabs
     * > Note: We do this regardless of whether

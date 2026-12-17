@@ -232,6 +232,27 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
          gfx_thumbnail_init_blank(&nodes[i].thumbnails.secondary);
       }
       {
+         unsigned saved_flags = mui->flags;
+         char saved_offset = mui->entry_index_offset;
+         mui->flags = MUI_FLAG_IS_PLAYLIST;
+         mui->sys_bar_cache.entry_index_width = 42;
+         materialui_update_entry_index(mui, 9, 12);
+         CHECK("Counter invalidates measured width",
+               !strcmp(mui->entry_index_str, "10/12")
+               && !mui->sys_bar_cache.entry_index_width);
+         mui->flags = MUI_FLAG_IS_EXPLORE_LIST;
+         mui->entry_index_offset = 2;
+         materialui_update_entry_index(mui, 2, 12);
+         CHECK("Counter excludes Explore headers",
+               !strcmp(mui->entry_index_str, "1/10"));
+         materialui_update_entry_index(mui, 1, 12);
+         CHECK("Counter hidden on header", !*mui->entry_index_str);
+         materialui_update_entry_index(mui, 12, 12);
+         CHECK("Counter hidden on stale row", !*mui->entry_index_str);
+         mui->flags = saved_flags;
+         mui->entry_index_offset = saved_offset;
+      }
+      {
          materialui_sys_bar_cache_t cache = {0};
          CHECK("Battery measures zero once",
                materialui_update_battery_text(&cache, 0) == 2
