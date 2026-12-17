@@ -114,7 +114,6 @@ struct gfx_widget_load_content_animation_state
    uint8_t progress_len;
    char content_name[512 + sizeof("  100%") - 1];
    char system_name[512];
-   char icon_directory[DIR_MAX_LENGTH];
    char icon_file[NAME_MAX_LENGTH];
 
    char icon_path[PATH_MAX_LENGTH];
@@ -179,7 +178,6 @@ static gfx_widget_load_content_animation_state_t p_w_load_content_animation_st =
 
    {'\0'},                             /* content_name */
    {'\0'},                             /* system_name */
-   {'\0'},                             /* icon_directory */
    {'\0'},                             /* icon_file */
    {'\0'}                              /* icon_path */
 };
@@ -228,9 +226,6 @@ static void gfx_widget_load_content_animation_load_icon(void)
    /* If widget has a valid icon set, load it */
    if (state->has_icon)
    {
-      char path[PATH_MAX_LENGTH];
-      fill_pathname_join_special(path, state->icon_directory,
-            state->icon_file, sizeof(path));
       state->icon_texture = gfx_surface_new_still(
             gfx_display_texture_filter());
       /* At the size it is drawn: a theme's system icon is a few
@@ -254,7 +249,7 @@ static void gfx_widget_load_content_animation_load_icon(void)
          if (img)
          {
             img->supports_rgba = req.rgba;
-            if (image_texture_load_request_sink(img, path, &req,
+            if (image_texture_load_request_sink(img, state->icon_path, &req,
                      state->icon_size, &image_texture_downscale_sink))
             {
                image_texture_scale(img, 0, state->icon_size);
@@ -268,7 +263,7 @@ static void gfx_widget_load_content_animation_load_icon(void)
          }
       }
       else
-         gfx_surface_submit_file(state->icon_texture, path,
+         gfx_surface_submit_file(state->icon_texture, state->icon_path,
                gfx_surface_wants_rgba());
       state->icon_loaded_size = state->icon_size;
    }
@@ -387,7 +382,6 @@ struct load_content_start_cmd
    bool   has_icon;
    char   content_name[512];
    char   system_name[512];
-   char   icon_directory[DIR_MAX_LENGTH];
    char   icon_file[NAME_MAX_LENGTH];
    char   icon_path[PATH_MAX_LENGTH];
 };
@@ -409,6 +403,8 @@ static bool gfx_widget_start_load_content_animation_resolve(
       struct load_content_start_cmd *state)
 {
 
+   /* Borrow only while resolving. The queued path owns its bytes. */
+   const char *icon_directory = dispwidget_get_ptr()->monochrome_png_path;
    const char *content_path                         = path_get(RARCH_PATH_CONTENT);
    const char *core_path                            = path_get(RARCH_PATH_CORE);
    playlist_t *playlist                             = playlist_get_cached();
@@ -421,9 +417,6 @@ static bool gfx_widget_start_load_content_animation_resolve(
 
    state->content_name[0]   = '\0';
    state->system_name[0]    = '\0';
-   /* The directory the widgets set at init, before any start */
-   strlcpy(state->icon_directory, dispwidget_get_ptr()->monochrome_png_path,
-         sizeof(state->icon_directory));
    state->icon_file[0]      = '\0';
    state->icon_path[0]      = '\0';
    state->content_name_len  = 0;
@@ -586,7 +579,7 @@ static bool gfx_widget_start_load_content_animation_resolve(
 
    /* Skip all icon filesystem checks if no icon directory
     * is set */
-   if (!*state->icon_directory)
+   if (!*icon_directory)
       goto icon_done;
 
    /* Get icon filename
@@ -599,7 +592,7 @@ static bool gfx_widget_start_load_content_animation_resolve(
             sizeof(state->icon_file));
 
       fill_pathname_join_special(state->icon_path,
-            state->icon_directory, state->icon_file,
+            icon_directory, state->icon_file,
             sizeof(state->icon_path));
 
       state->has_icon = path_is_valid(state->icon_path);
@@ -630,7 +623,7 @@ static bool gfx_widget_start_load_content_animation_resolve(
                sizeof(state->icon_file));
 
          fill_pathname_join_special(state->icon_path,
-               state->icon_directory, state->icon_file,
+               icon_directory, state->icon_file,
                sizeof(state->icon_path));
 
          state->has_icon = path_is_valid(state->icon_path);
@@ -643,7 +636,7 @@ static bool gfx_widget_start_load_content_animation_resolve(
    {
       strlcpy_lit(state->icon_file, "retroarch.png", sizeof(state->icon_file));
       fill_pathname_join_special(state->icon_path,
-            state->icon_directory, state->icon_file,
+            icon_directory, state->icon_file,
             sizeof(state->icon_path));
 
       state->has_icon = path_is_valid(state->icon_path);
@@ -708,8 +701,6 @@ static void gfx_widget_load_content_animation_apply_pending(void)
                   cmd->content_name_len + 1);
             memcpy(state->system_name, cmd->system_name,
                   cmd->system_name_len + 1);
-            strlcpy(state->icon_directory, cmd->icon_directory,
-                  sizeof(state->icon_directory));
             strlcpy(state->icon_file, cmd->icon_file,
                   sizeof(state->icon_file));
             strlcpy(state->icon_path, cmd->icon_path,
@@ -1224,12 +1215,11 @@ static void gfx_widget_load_content_animation_context_reset(
 {
    gfx_widget_load_content_animation_state_t *state = &p_w_load_content_animation_st;
 
-   /* Cache icon directory */
-   if (!menu_png_path || !*menu_png_path)
-      state->icon_directory[0] = '\0';
-   else
-      strlcpy(state->icon_directory, menu_png_path,
-            sizeof(state->icon_directory));
+   /* A context reset may select a different artwork directory. */
+   if (state->has_icon)
+      fill_pathname_join_special(state->icon_path,
+            menu_png_path ? menu_png_path : "", state->icon_file,
+            sizeof(state->icon_path));
 
    /* Reload icon texture */
    gfx_widget_load_content_animation_load_icon();

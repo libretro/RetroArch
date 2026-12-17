@@ -174,7 +174,7 @@ static void touch(const char *dir, const char *file)
 
 int main(void)
 {
-   const char *root = "load_content_icon_test.dir";
+   char root[] = "load_content_icon_test.dir";
    char png[PATH_MAX_LENGTH];
    char want[PATH_MAX_LENGTH];
    struct string_list *dbs = string_list_new();
@@ -251,20 +251,29 @@ int main(void)
    CHECK(state->icon_size == 72 && capped_at == 72 && capped_submits == 1
          && string_is_equal(submitted, want),
          "the icon is loaded at the size it is drawn");
+   /* A reset changes the directory for this icon and later resizes. */
+   gfx_widget_load_content_animation.context_reset(true, 0, false, "",
+         NULL, root, test_dispwidget.gfx_widgets_path);
+   fill_pathname_join_special(want, root, "retroarch.png", sizeof(want));
+   CHECK(capped_submits == 2 && string_is_equal(submitted, want),
+         "context reset switches the active artwork directory");
+   submitted[0] = '\0';
    test_dispwidget.gfx_widget_fonts.regular.line_height = 30;
    capped_at = 0;
    gfx_widget_load_content_animation.layout(&test_dispwidget, false,
          "", NULL);
-   CHECK(state->icon_size == 88 && capped_at == 88 && capped_submits == 2,
+   CHECK(state->icon_size == 88 && capped_at == 88 && capped_submits == 3
+         && string_is_equal(submitted, want),
          "a new size makes the icon again");
    capped_at = 0;
    gfx_widget_load_content_animation.layout(&test_dispwidget, false,
          "", NULL);
-   CHECK(capped_at == 0 && capped_submits == 2,
+   CHECK(capped_at == 0 && capped_submits == 3,
          "the same size keeps the icon");
    gfx_widget_load_content_animation_reset();
 
    /* 4. No icons at all: none is loaded */
+   fill_pathname_join_special(want, png, "retroarch.png", sizeof(want));
    remove(want);
    start_and_apply();
    CHECK(started && !state->has_icon && stills == 0,
