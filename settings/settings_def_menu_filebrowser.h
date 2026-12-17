@@ -16,6 +16,11 @@ S_UINT(menu_file_browser_tile_density, MENU_FILE_BROWSER_TILE_DENSITY,
       setting_action_ok_uint, setting_get_string_representation_uint_menu_file_browser_tile_density,
       "Tile Density",
       "Choose Compact to see more files or Large for bigger previews and text. Applies only to Tiles view.")
+S_BOOL(menu_file_browser_folder_previews, MENU_FILE_BROWSER_FOLDER_PREVIEWS,
+      "menu_file_browser_folder_previews",
+      true, SD_FLAG_NONE, 0, 0,
+      "Folder Previews",
+      "Show a picture or video frame inside folder icons in Tiles view. Turn off to skip folder scans and keep individual file thumbnails.")
 S_UINT(menu_file_browser_extension_display, MENU_FILE_BROWSER_EXTENSION_DISPLAY,
       "menu_file_browser_extension_display",
       DEFAULT_MENU_FILE_BROWSER_EXTENSION_DISPLAY, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, MENU_FILE_BROWSER_EXTENSION_DISPLAY_LAST-1, 1, 0,

@@ -20,7 +20,7 @@ typedef struct menu_tile_page
    int hover;
    int mouse_x, mouse_y;
    float switch_alpha;
-   bool available, grid, stacked;
+   bool available, grid, stacked, folder_previews;
 } menu_tile_page_t;
 
 static menu_tile_page_t tiles, tiles_pending, tiles_view;
@@ -518,6 +518,18 @@ bool menu_tiles_update(unsigned dims, bool blocked)
          tiles.items[i].index = SIZE_MAX;
       }
    }
+   if (tiles.folder_previews != settings->bools.menu_file_browser_folder_previews)
+   {
+      tiles.folder_previews = settings->bools.menu_file_browser_folder_previews;
+      tiles_dirty = true;
+      /* Invalidate folder callbacks without disturbing file previews or focus. */
+      for (i = 0; i < MENU_TILES_MAX; i++)
+         if (tiles.items[i].folder && tiles.items[i].index != SIZE_MAX)
+         {
+            gfx_thumbnail_reset(&tiles_art[i]);
+            tiles.items[i].index = SIZE_MAX;
+         }
+   }
    tiles.hover = menu_tiles_hover(st, dims);
    /* Keep outstanding decodes bounded, including video tasks whose
     * transfer remains resident until the first frame is ready. */
@@ -566,7 +578,7 @@ bool menu_tiles_update(unsigned dims, bool blocked)
       }
       if (gfx_thumbnail_reset_if_orphaned(&tiles_art[slot]))
          tile->poster = true;
-      if (tile->folder && tile->poster && folder_count < 2)
+      if (tiles.folder_previews && tile->folder && tile->poster && folder_count < 2)
          folders[folder_count++] = i;
       /* Poster tasks fill these fields after the initial publication.
        * Only the producer writes the pending snapshot. */
@@ -1038,7 +1050,7 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
          menu_tile_rect(info,x+size/3,top+size/3,size/3,2,icons->file_ink);
          menu_tile_rect(info,x+size/3,top+size/2,size/3,2,icons->file_ink);
       }
-      if (tile->folder && !tile->parent &&
+      if (tiles_view.folder_previews && tile->folder && !tile->parent &&
             retro_atomic_load_acquire_int(&tiles_art[slot].status) == GFX_THUMBNAIL_STATUS_AVAILABLE)
          gfx_thumbnail_draw(info->userdata,info->dims,&tiles_art[slot],
                x+size/5,top+size/3,VIDEO_SCALE_PACK(size*3/5,size*5/12),
