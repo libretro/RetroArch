@@ -62,6 +62,22 @@ bool content_load_state(const char* path, bool load_to_backup_buffer, bool autol
 bool content_load_state_notify(const char* path, bool load_to_backup_buffer,
       bool autoload, retro_task_callback_t cb, void *user_data);
 
+/* Optional metadata stored in a JSON sidecar for each save state. */
+struct state_metadata
+{
+   char *title;
+   char *note;
+};
+
+/* Read into an empty pair. The caller owns both strings. */
+void content_state_metadata_read(const char *path, struct state_metadata *meta);
+
+/* Both functions take ownership of the strings only when a disk save is queued. */
+bool content_save_state_with_metadata(const char *path, bool save_to_disk,
+      struct state_metadata *meta);
+bool content_save_state_with_metadata_notify(const char *path, bool save_to_disk,
+      struct state_metadata *meta, retro_task_callback_t cb, void *user_data);
+
 /* Save a state from memory to disk. */
 bool content_save_state(const char *path, bool save_to_disk);
 

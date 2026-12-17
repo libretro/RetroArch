@@ -40,6 +40,13 @@
 
 RETRO_BEGIN_DECLS
 
+struct command_save_state_request
+{
+   struct state_metadata *meta;
+   void (*saved)(int slot, unsigned serial);
+   unsigned serial;
+};
+
 enum event_command
 {
    CMD_SPECIAL = -1,
@@ -1515,7 +1522,8 @@ bool command_event_disk_control_append_image(const char *path);
  * way that starts them anyway. */
 bool command_event_reinit(const int flags);
 
-bool command_event_main_state(unsigned cmd);
+bool command_event_main_state(unsigned cmd,
+      const struct command_save_state_request *request);
 void command_event_refresh_savestate_thumbnail(void);
 
 RETRO_END_DECLS

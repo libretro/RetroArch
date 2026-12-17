@@ -7088,7 +7088,7 @@ void command_event_refresh_savestate_thumbnail(void)
 
 static size_t command_event_delete_state(char *s, size_t len, bool *ret)
 {
-   char path[PATH_MAX_LENGTH];
+   char path[PATH_MAX_LENGTH + STRLEN_CONST(FILE_PATH_JSON_EXTENSION)];
    size_t _len;
    settings_t *settings = config_get_ptr();
    int state_slot       = settings ? settings->ints.state_slot : 0;
@@ -7106,12 +7106,14 @@ static size_t command_event_delete_state(char *s, size_t len, bool *ret)
 
    /* The delete says whether the file was there; the thumbnail's
     * path is the state's with the extension written on its end */
-   if (     (_len = runloop_savestate_name_slot_path(path, sizeof(path),
+   if (     (_len = runloop_savestate_name_slot_path(path, PATH_MAX_LENGTH,
                runloop_state_get_ptr()->name.savestate, state_slot))
          && !filestream_delete(path))
    {
       *ret = true;
       strlcpy(path + _len, FILE_PATH_PNG_EXTENSION, sizeof(path) - _len);
+      filestream_delete(path);
+      strlcpy_lit(path + _len, FILE_PATH_JSON_EXTENSION, sizeof(path) - _len);
       filestream_delete(path);
    }
 
@@ -7671,7 +7673,7 @@ void command_event_set_savestate_garbage_collect(const char *path,
    size_t i;
    unsigned path_slot;
    const char *ext;
-   char state_to_delete[PATH_MAX_LENGTH];
+   char state_to_delete[PATH_MAX_LENGTH + STRLEN_CONST(FILE_PATH_JSON_EXTENSION)];
    if (!path || slot < 0 || !max_keep)
       return;
    ext = path_get_extension(path);
@@ -7684,7 +7686,7 @@ void command_event_set_savestate_garbage_collect(const char *path,
    state_to_delete[0] = '\0';
    command_scan_states(path, ext + STRLEN_CONST("state") - path, false,
          show_hidden_files, max_keep, slot, NULL,
-         state_to_delete, sizeof(state_to_delete));
+         state_to_delete, PATH_MAX_LENGTH);
    /* Only delete one save state per save action
     * > Conservative behaviour, designed to minimise
     *   the risk of deleting multiple incorrect files
@@ -7700,11 +7702,17 @@ void command_event_set_savestate_garbage_collect(const char *path,
       strlcpy_lit(state_to_delete + i,".png",STRLEN_CONST(".png")+1);
       filestream_delete(state_to_delete);
       RARCH_DBG("[State] Garbage collect, deleting \"%s\".\n",state_to_delete);
+      strlcpy_lit(state_to_delete + i, FILE_PATH_JSON_EXTENSION,
+            STRLEN_CONST(FILE_PATH_JSON_EXTENSION) + 1);
+      filestream_delete(state_to_delete);
+      RARCH_DBG("[State] Garbage collect, deleting \"%s\".\n",state_to_delete);
    }
 }
 
 struct command_save_state
 {
+   void (*saved)(int slot, unsigned serial);
+   unsigned serial;
    unsigned max_keep;
    int slot;
    bool show_hidden_files;
@@ -7717,9 +7725,14 @@ static void command_save_state_cb(retro_task_t *task,
    (void)task;
    if (!error && task_data)
    {
-      command_event_set_savestate_garbage_collect((const char*)task_data,
-            save->slot, save->max_keep, save->show_hidden_files);
-      runloop_savestate_files_changed();
+      if (save->max_keep)
+      {
+         command_event_set_savestate_garbage_collect((const char*)task_data,
+               save->slot, save->max_keep, save->show_hidden_files);
+         runloop_savestate_files_changed();
+      }
+      if (save->saved)
+         save->saved(save->slot, save->serial);
    }
    free(save);
 }
@@ -8137,8 +8150,10 @@ void command_event_remove_current_config(enum override_type type)
 }
 #endif
 
-bool command_event_main_state(unsigned cmd)
+bool command_event_main_state(unsigned cmd,
+      const struct command_save_state_request *request)
 {
+   struct state_metadata *meta = request ? request->meta : NULL;
    char msg[128]               = "";
    char state_path[PATH_MAX_LENGTH] = "";
    size_t _len                 = 0;
@@ -8189,7 +8204,8 @@ bool command_event_main_state(unsigned cmd)
 
                if (cmd == CMD_EVENT_SAVE_STATE)
                {
-                  if (savestate_auto_index && savestate_max_keep > 0)
+                  if ((savestate_auto_index && savestate_max_keep > 0)
+                        || (request && request->saved))
                   {
                      struct command_save_state *save =
                            (struct command_save_state*)malloc(sizeof(*save));
@@ -8197,16 +8213,19 @@ bool command_event_main_state(unsigned cmd)
                      if (save)
                      {
                         save->slot = settings->ints.state_slot;
-                        save->max_keep = savestate_max_keep;
+                        save->saved = request ? request->saved : NULL;
+                        save->serial = request ? request->serial : 0;
+                        save->max_keep = savestate_auto_index ? savestate_max_keep : 0;
                         save->show_hidden_files = settings->bools.show_hidden_files;
-                        queued = content_save_state_notify(state_path, true,
-                              command_save_state_cb, save);
+                        queued = content_save_state_with_metadata_notify(
+                              state_path, true, meta, command_save_state_cb, save);
                         if (!queued)
                            free(save);
                      }
                   }
                   else
-                     queued = content_save_state(state_path, true);
+                     queued = content_save_state_with_metadata(
+                           state_path, true, meta);
                   RARCH_LOG("[State] Save dispatch for slot %d, path "
                         "\"%s\": content_save_state queued=%s "
                         "(auto_index=%s, max_keep=%u). NOTE: actual disk "

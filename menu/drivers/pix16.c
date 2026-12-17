@@ -52,6 +52,7 @@
 #include "../../gfx/gfx_animation.h"
 #include "../../gfx/gfx_display.h"
 #include "../../msg_hash_lbl_str.h"
+#include "../../command.h"
 #include "../../configuration.h"
 #include "../../input/input_osk.h"
 #include "../../runloop.h"
@@ -90,6 +91,7 @@
  * 1080p) with the Widescreen Layout setting when the picture is wide */
 #define PIX16_FB_MAX_W        480
 #define PIX16_FB_MAX_H        270
+static unsigned pix16_pause_serial;
 static int pix16_fb_w      = 320;
 static int pix16_fb_h      = 240;
 /* The grid is justified: rows are full except the last, whose tiles
@@ -863,6 +865,7 @@ enum pix16_qm_row
    PIX16_QM_RESUME = 0,
    PIX16_QM_QUIT,
    PIX16_QM_SAVE,
+   PIX16_QM_SAVE_WITH_METADATA,
    PIX16_QM_LOAD,
    PIX16_QM_ROWS
 };
@@ -7503,7 +7506,8 @@ static void pix16_draw_pause(pix16_t *pix, bool jrpg)
 {
    static const enum msg_hash_enums labels[PIX16_QM_ROWS] = {
       MSG_PIX16_RESUME_GAME, MSG_PIX16_QUIT_GAME,
-      MSG_PIX16_SAVE_STATE,  MSG_PIX16_LOAD_STATE
+      MSG_PIX16_SAVE_STATE,  MENU_ENUM_LABEL_VALUE_SAVE_STATE_WITH_METADATA,
+      MSG_PIX16_LOAD_STATE
    };
    char title[NAME_MAX_LENGTH];
    char slot_txt[64], slot_max[64];
@@ -7557,6 +7561,8 @@ static void pix16_draw_pause(pix16_t *pix, bool jrpg)
    }
 
    pix16_pause_title(title, sizeof(title));
+   if (pix->qm_sel == PIX16_QM_LOAD && pix->qm_slot != PIX16_SLOT_NONE)
+      menu_savestate_description(title, sizeof(title), pix->qm_slot);
    pix->text_shadow = jrpg;
    pix16_text_ticker(pix, x + 12, y + 10, title,
          jrpg ? pix->colors[PIX16_C_J_GOLD] : pix->colors[PIX16_C_YELLOW],
@@ -7618,6 +7624,21 @@ static void pix16_draw_pause(pix16_t *pix, bool jrpg)
    pix->text_shadow = false;
 }
 
+static void pix16_pause_saved(int slot, unsigned serial)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   pix16_t *pix;
+   if (serial != pix16_pause_serial || menu_st->driver_ctx != &menu_ctx_pix16
+         || !(menu_st->flags & MENU_ST_FLAG_ALIVE) || !menu_st->userdata)
+      return;
+   pix = (pix16_t*)menu_st->userdata;
+   pix->qm_slot        = slot;
+   pix->qm_slot_valid  = true;
+   strlcpy(pix->qm_status, pix16_msg(MSG_PIX16_STATE_SAVED), sizeof(pix->qm_status));
+   pix->qm_status_time = menu_driver_get_current_time();
+   pix->flags         |= PIX16_FLAG_FORCE_REDRAW;
+}
+
 static void pix16_pause_do(pix16_t *pix, unsigned row)
 {
    settings_t *settings = config_get_ptr();
@@ -7632,12 +7653,18 @@ static void pix16_pause_do(pix16_t *pix, unsigned row)
          pix->quit_sel     = 1;         /* cursor on NO */
          break;
       case PIX16_QM_SAVE:
-         command_event(CMD_EVENT_SAVE_STATE, NULL);
-         /* the slot it went to is now the newest */
-         pix->qm_slot       = settings->ints.state_slot;
-         pix->qm_slot_valid = true;
-         strlcpy(pix->qm_status, pix16_msg(MSG_PIX16_STATE_SAVED), sizeof(pix->qm_status));
-         pix->qm_status_time = menu_driver_get_current_time();
+      case PIX16_QM_SAVE_WITH_METADATA:
+         {
+            struct command_save_state_request request;
+            request.meta   = NULL;
+            request.saved  = pix16_pause_saved;
+            request.serial = pix16_pause_serial;
+            pix->qm_status[0] = '\0';
+            if (row == PIX16_QM_SAVE)
+               command_event(CMD_EVENT_SAVE_STATE, &request);
+            else
+               menu_savestate_edit(&request);
+         }
          break;
       case PIX16_QM_LOAD:
          if (pix->qm_slot == PIX16_SLOT_NONE)
@@ -11675,6 +11702,8 @@ static int pix16_environ(enum menu_environ_cb type, void *data,
 static void pix16_toggle(void *userdata, bool menu_on)
 {
    pix16_t *pix = (pix16_t*)userdata;
+   /* A save can finish after the pause window has been reopened. */
+   pix16_pause_serial++;
    if (pix && menu_on)
    {
       pix->flags        |= PIX16_FLAG_FORCE_REDRAW;

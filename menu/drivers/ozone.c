@@ -497,6 +497,7 @@ typedef struct ozone_node
 #define OZONE_NODE_SHARED_ICON_BIT     0x02000000u
 #define OZONE_NODE_SHARED_CONTENT_BIT  0x04000000u
 #define OZONE_NODE_BORROWED_NAME_BIT   0x08000000u
+#define OZONE_NODE_SLOT_BIT            0x10000000u
 
 #define OZONE_NODE_HEIGHT(n)           ((n)->attr & OZONE_NODE_HEIGHT_MASK)
 #define OZONE_NODE_SUBLABEL_LINES(n) \
@@ -595,6 +596,16 @@ enum ozone_handle_flags2
     * menu_ozone_color_theme persisted; the write itself happens on
     * the main thread (ozone_render), which owns the settings. */
    OZONE_FLAG2_COLOR_THEME_WRITE_PENDING             = (1 << 15)
+};
+
+struct ozone_note_page
+{
+   uint64_t tick;
+   char *text;
+   char *lines[65];
+   unsigned count;
+   unsigned dims;
+   uint32_t font_generation;
 };
 
 struct ozone_handle
@@ -804,6 +815,10 @@ struct ozone_handle
 
    uint16_t flags2;
    retro_atomic_ptr_t pending_theme;
+   retro_atomic_ptr_t pending_note;
+   int note_slot;
+   unsigned note_serial;
+   struct ozone_note_page note;
 
    uint8_t selection_lastplayed_lines;
    uint8_t system_tab_end;
@@ -2539,6 +2554,7 @@ static uintptr_t ozone_entries_icon_get_texture(
          return icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_SETTING];
       case MENU_ENUM_LABEL_SAVESTATE_LIST:
       case MENU_ENUM_LABEL_SAVE_STATE:
+      case MENU_ENUM_LABEL_SAVE_STATE_WITH_METADATA:
       case MENU_ENUM_LABEL_CORE_CREATE_BACKUP:
       case MENU_ENUM_LABEL_GAME_SPECIFIC_CORE_OPTIONS_CREATE:
       case MENU_ENUM_LABEL_FOLDER_SPECIFIC_CORE_OPTIONS_CREATE:
@@ -6834,6 +6850,7 @@ static void ozone_compute_entries_position(ozone_handle_t *ozone,
       OZONE_NODE_SET_HEIGHT(node, ozone->dimensions.entry_height);
       OZONE_NODE_SET_WRAP(node, false);
       OZONE_NODE_SET_SUBLABEL_LINES(node, 0);
+      node->attr &= ~OZONE_NODE_SLOT_BIT;
       if (ozone->cover_list)
       {
          OZONE_NODE_SET_HEIGHT(node, ozone->cover_row_height);
@@ -6881,18 +6898,27 @@ compute_sublabel:
          {
             char wrapped_sublabel_str[MENU_LABEL_MAX_LENGTH];
 
-            wrapped_sublabel_str[0] = '\0';
+            if (     (ozone->flags & OZONE_FLAG_IS_STATE_SLOT)
+                  || entry.enum_idx == MENU_ENUM_LABEL_STATE_SLOT)
+               node->attr |= OZONE_NODE_SLOT_BIT;
 
-            (ozone->word_wrap)(wrapped_sublabel_str,
-                  sizeof(wrapped_sublabel_str),
-                  entry.sublabel,
-                  strlen(entry.sublabel),
-                  sublabel_max_width / ozone->fonts.entries_sublabel.glyph_width,
-                  ozone->fonts.entries_sublabel.wideglyph_width,
-                  0);
+            if (entry.savestate_note)
+               OZONE_NODE_SET_SUBLABEL_LINES(node, 1);
+            else
+            {
+               wrapped_sublabel_str[0] = '\0';
 
-            OZONE_NODE_SET_SUBLABEL_LINES(node,
-                  ozone_count_lines(wrapped_sublabel_str));
+               (ozone->word_wrap)(wrapped_sublabel_str,
+                     sizeof(wrapped_sublabel_str),
+                     entry.sublabel,
+                     strlen(entry.sublabel),
+                     sublabel_max_width / ozone->fonts.entries_sublabel.glyph_width,
+                     ozone->fonts.entries_sublabel.wideglyph_width,
+                     0);
+
+               OZONE_NODE_SET_SUBLABEL_LINES(node,
+                     ozone_count_lines(wrapped_sublabel_str));
+            }
             OZONE_NODE_ADD_HEIGHT(node,
                   ozone->dimensions.entry_spacing
                   + (ozone->fonts.entries_sublabel.line_height * 2));
@@ -7245,6 +7271,15 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
    }
 }
 
+static unsigned ozone_entry_button_height(const ozone_handle_t *ozone,
+      const ozone_node_t *node)
+{
+   /* Keep the slot title and its note inside the same border. */
+   if (node->attr & OZONE_NODE_SLOT_BIT)
+      return OZONE_NODE_HEIGHT(node);
+   return ozone->dimensions.entry_height;
+}
+
 static void ozone_draw_entries(
       ozone_handle_t *ozone,
       const uintptr_t *icons_tex,
@@ -7300,8 +7335,9 @@ static void ozone_draw_entries(
          - ozone->sidebar_offset
          - entry_padding * 2
          - ozone->animations.thumbnail_bar_position;
-   unsigned button_height            = ozone->dimensions.entry_height; /* height of the button (entry minus sublabel) */
-   unsigned selection_height         = button_height;
+   unsigned selection_height         = ozone->dimensions.entry_height;
+   unsigned cursor_height            = ozone->dimensions.entry_height;
+   unsigned old_cursor_height        = ozone->dimensions.entry_height;
    float invert                      = (ozone->flags & OZONE_FLAG_FADE_DIRECTION) ? -1 : 1;
    float alpha_anim                  = old_list ? alpha : 1.0f - alpha;
 
@@ -7355,6 +7391,7 @@ static void ozone_draw_entries(
       bool entry_old_selected = selection_old == i;
 
       int border_start_x, border_start_y;
+      unsigned button_height;
 
       ozone_node_t *node      = NULL;
 
@@ -7376,6 +7413,11 @@ static void ozone_draw_entries(
       if (!node || (ozone->flags & OZONE_FLAG_EMPTY_PLAYLIST))
          goto border_iterate;
 
+      button_height = ozone_entry_button_height(ozone, node);
+      if (pointer_hover ? (i == ozone->pointer_entries_selection) : entry_selected)
+         cursor_height = button_height;
+      if (entry_old_selected)
+         old_cursor_height = button_height;
       if (entry_selected)
          selection_height = OZONE_NODE_HEIGHT(node);
 
@@ -7427,7 +7469,7 @@ border_iterate:
    }
 
    if (menu_show_sublabels && menu_current_sel_only && !old_list && (selection < selection_old))
-      old_selection_y -= selection_height - button_height;
+      old_selection_y -= selection_height - ozone->dimensions.entry_height;
 
    /* Cursor(s) layer - current */
    if (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
@@ -7438,7 +7480,7 @@ border_iterate:
             video_dims,
             ozone->dimensions_sidebar_width + x_offset + entry_padding + ozone->dimensions.spacer_3px,
             entry_width - ozone->dimensions.spacer_5px,
-            button_height + ozone->dimensions.spacer_1px,
+            cursor_height + ozone->dimensions.spacer_1px,
             (int)((float)((hover_y > 0) ? hover_y : selection_y) + scroll_y),
             ozone->animations.cursor_alpha * alpha,
             mymat);
@@ -7452,7 +7494,7 @@ border_iterate:
             video_dims,
             (unsigned)ozone->dimensions_sidebar_width + x_offset + entry_padding + ozone->dimensions.spacer_3px,
             entry_width - ozone->dimensions.spacer_5px,
-            button_height + ozone->dimensions.spacer_1px,
+            old_cursor_height + ozone->dimensions.spacer_1px,
             (int)((float)old_selection_y + scroll_y),
             (1 - ozone->animations.cursor_alpha) * alpha,
             mymat);
@@ -7585,7 +7627,13 @@ border_iterate:
 
       if (menu_show_sublabels && (!menu_current_sel_only || (!cursor_in_sidebar && entry_selected)))
       {
-         if (OZONE_NODE_WRAP(node) && (sublabel_str && *sublabel_str))
+         if (e->savestate_note)
+         {
+            menu_savestate_preview(wrapped_sublabel_str, MENU_LABEL_MAX_LENGTH,
+                  sublabel_str, ozone->fonts.entries_sublabel.font, sublabel_max_width);
+            sublabel_str = wrapped_sublabel_str;
+         }
+         else if (OZONE_NODE_WRAP(node) && (sublabel_str && *sublabel_str))
          {
             wrapped_sublabel_str[0] = '\0';
 
@@ -7917,6 +7965,116 @@ border_iterate:
       font_flush(video_dims, &ozone->fonts.entries_sublabel);
 }
 
+/* The video thread can still be drawing when the menu drops its cache. */
+static void ozone_update_slot_note(ozone_handle_t *ozone, int slot)
+{
+   unsigned serial = 0;
+   const char *note = slot == MENU_SAVESTATE_ROW_NONE
+         ? NULL : menu_savestate_note(slot, &serial);
+   char *copy;
+   if (string_is_empty(note))
+   {
+      slot   = MENU_SAVESTATE_ROW_NONE;
+      serial = 0;
+   }
+   if (slot == ozone->note_slot && serial == ozone->note_serial)
+      return;
+   if (!(copy = strdup(note ? note : "")))
+      return;
+   free(retro_atomic_exchange_ptr(&ozone->pending_note, copy));
+   ozone->note_slot   = slot;
+   ozone->note_serial = serial;
+}
+
+static bool ozone_slot_note_ready(ozone_handle_t *ozone)
+{
+   if (retro_atomic_load_acquire_ptr(&ozone->pending_note))
+   {
+      free(ozone->note.text);
+      ozone->note.text = (char*)retro_atomic_exchange_ptr(&ozone->pending_note, NULL);
+      ozone->note.count = 0;
+   }
+   return !string_is_empty(ozone->note.text);
+}
+
+/* Measure only the visible page. Long words and CJK can break at a glyph. */
+static void ozone_note_layout(struct ozone_note_page *page,
+      font_data_impl_t *font, unsigned width, unsigned rows, uint64_t tick)
+{
+   unsigned dims = VIDEO_SCALE_PACK(width, rows);
+   char *p       = page->text;
+   if (page->count && page->dims == dims
+         && page->font_generation == font->metrics_generation)
+   {
+      if (tick - page->tick < page->count + 1)
+         return;
+      if (*page->lines[page->count])
+         p = page->lines[page->count];
+      else if (page->lines[0] == page->text)
+         return;
+   }
+   page->tick            = tick;
+   page->dims            = dims;
+   page->font_generation = font->metrics_generation;
+   page->count           = 0;
+   while (*p && page->count < rows && page->count + 1 < ARRAY_SIZE(page->lines))
+   {
+      char *start = p;
+      char *space = NULL;
+      unsigned used = 0;
+      page->lines[page->count++] = start;
+      while (*p && *p != '\n')
+      {
+         size_t bytes = utf8skip(p, 1) - p;
+         int advance = font->font
+               ? font_driver_get_message_width(font->font, p, bytes, 1.0f) : -1;
+         if (advance < 0)
+            advance = font->glyph_width;
+         if (*p == ' ')
+            space = p;
+         if (p != start && used + advance > width)
+         {
+            if (space && space != start)
+               p = space + 1;
+            break;
+         }
+         used += advance;
+         p    += bytes;
+      }
+      if (*p == '\n')
+         p++;
+   }
+   page->lines[page->count] = p;
+}
+
+static void ozone_draw_slot_note(ozone_handle_t *ozone, gfx_animation_t *anim,
+      unsigned video_dims, unsigned x, unsigned y, unsigned width, unsigned height)
+{
+   struct ozone_note_page *page = &ozone->note;
+   font_data_impl_t *font       = &ozone->fonts.footer;
+   unsigned i;
+   if (!width || font->line_height <= 0 || height < (unsigned)font->line_height)
+      return;
+   ozone_note_layout(page, font, width, height / font->line_height,
+         anim->ticker_slow_idx);
+   if (*page->lines[page->count] || page->lines[0] != page->text)
+      anim->flags |= GFX_ANIM_FLAG_TICKER_IS_ACTIVE;
+   for (i = 0; i < page->count; i++)
+   {
+      char *end = page->lines[i + 1];
+      char saved;
+      if (end[-1] == '\n')
+         end--;
+      saved = *end;
+      *end  = '\0';
+      gfx_display_draw_text(font->font, page->lines[i], x, y + font->line_ascender,
+            video_dims, ozone->theme->text_rgba, TEXT_ALIGN_LEFT,
+            1.0f, false, 1.0f, true);
+      *end = saved;
+      y += font->line_height;
+   }
+}
+
 static void ozone_draw_thumbnail_bar(
       ozone_handle_t *ozone,
       struct menu_state *menu_st,
@@ -7943,6 +8101,7 @@ static void ozone_draw_thumbnail_bar(
    bool show_left_thumbnail          = false;
    bool show_bg_only                 = false;
    bool cover_details                = ozone_uses_cover_details(ozone);
+   bool show_note                    = false;
    bool thumbnail_background         = ((video_info->menu.flags & VIDEO_MENU_FLAG_THUMBNAIL_BACKGROUND_ENABLE) ? true : false);
    unsigned sidebar_height           = video_height
          - ozone->dimensions.header_height
@@ -8032,6 +8191,7 @@ static void ozone_draw_thumbnail_bar(
       show_right_thumbnail            =
                ozone->thumbnails.savestate.status == GFX_THUMBNAIL_STATUS_AVAILABLE
             || ozone->thumbnails.savestate.status == GFX_THUMBNAIL_STATUS_PENDING;
+      show_note = ozone_slot_note_ready(ozone);
    }
    else if (!cover_details && !(ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR))
       return;
@@ -8051,10 +8211,18 @@ static void ozone_draw_thumbnail_bar(
     *   2) Left thumbnail, if available
     *   3) 'No thumbnail available' message */
 
-   /* > If this entry is associated with the image viewer
-    *   core, there can be only one thumbnail and no
-    *   content metadata -> centre image vertically */
-   if (ozone->flags2 & OZONE_FLAG2_SELECTION_CORE_IS_VIEWER)
+   if (show_note)
+   {
+      unsigned padding = ozone->dimensions.sidebar_entry_icon_padding;
+      right_thumbnail_y_position = ozone->dimensions.header_height
+            + ozone->dimensions.spacer_1px + padding;
+      right_thumbnail_alignment = GFX_THUMBNAIL_ALIGN_CENTRE;
+      ozone_draw_slot_note(ozone, p_anim, video_dims, thumbnail_x_position,
+            right_thumbnail_y_position + thumbnail_height + padding,
+            thumbnail_width, thumbnail_height);
+   }
+   /* Centre a lone image vertically. */
+   else if (ozone->flags2 & OZONE_FLAG2_SELECTION_CORE_IS_VIEWER)
    {
       right_thumbnail_y_position = ozone->dimensions.header_height
             + (thumbnail_height / 2)
@@ -11753,6 +11921,8 @@ static void *ozone_init(void **userdata, bool video_is_threaded)
    ozone->reduce_motion = settings->bools.ozone_reduce_motion;
    ozone->more_ticker_selection = OZONE_ENTRY_NONE;
    retro_atomic_ptr_init(&ozone->pending_theme, NULL);
+   retro_atomic_ptr_init(&ozone->pending_note, NULL);
+   ozone->note_slot = MENU_SAVESTATE_ROW_NONE;
    *userdata = ozone;
 
    for (i = 0; i < 16; i++)
@@ -11944,6 +12114,8 @@ static void ozone_free(void *data)
       ozone->cover_path = NULL;
       menu_media_controls_cancel(&ozone->media);
       ozone_free_context_textures(ozone);
+      free(retro_atomic_exchange_ptr(&ozone->pending_note, NULL));
+      free(ozone->note.text);
 
       video_coord_array_free(&ozone->fonts.footer.raster_block.carr);
       video_coord_array_free(&ozone->fonts.title.raster_block.carr);
@@ -13895,6 +14067,15 @@ static void ozone_render(void *data,
 
    if (i >= entries_end)
       menu_st->entries.begin = 0;
+
+   if (*ozone->savestate_thumbnail_file_path && ozone->show_thumbnail_bar)
+   {
+      bool dropdown;
+      ozone_update_slot_note(ozone, menu_savestate_row_slot(
+               menu_st->selection_ptr, settings->ints.state_slot, &dropdown));
+   }
+   else
+      ozone_update_slot_note(ozone, MENU_SAVESTATE_ROW_NONE);
 
    ozone->cursor_fade_started = false;
    GFX_ANIMATION_CLEAR_ACTIVE(p_anim);
@@ -16905,6 +17086,16 @@ static int ozone_environ_cb(enum menu_environ_cb type, void *data, void *userdat
          return (ozone->flags2 & (OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS | OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS)) ? 0 : -1;
       case MENU_ENVIRON_FULLSCREEN_SHADERS:
          return menu_media_controls_toggle_shaders(&ozone->media) ? 0 : -1;
+      case MENU_ENVIRON_SAVESTATE_NOTE_CHANGED:
+         /* A note can arrive after the list was measured. */
+         if (     (ozone->flags & OZONE_FLAG_IS_STATE_SLOT)
+               || (ozone->flags2 & OZONE_FLAG2_IS_QUICK_MENU))
+         {
+            ozone->flags |= OZONE_FLAG_NEED_COMPUTE;
+            if (ozone->flags & OZONE_FLAG_CURSOR_MODE)
+               ozone->preserve_scroll_on_compute = true;
+         }
+         break;
       case MENU_ENVIRON_ENABLE_MOUSE_CURSOR:
          ozone->flags |=  OZONE_FLAG_SHOW_CURSOR;
          break;

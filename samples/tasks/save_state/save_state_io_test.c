@@ -148,6 +148,7 @@
  * mirror.  A drift here shows up as a failing tick-count assertion,
  * which is the intended way to find out. */
 #define TEST_SAVE_STATE_CHUNK        (100 * 1024)
+#define TEST_SAVE_STATE_METADATA_MAX_SIZE 65536
 #define TEST_TICK_BUDGET_US          2000
 
 static int failures = 0;
@@ -419,6 +420,8 @@ bool runloop_get_savestate_path(char *path, size_t len, int slot)
 
 const char *msg_hash_to_str(enum msg_hash_enums msg)
 {
+   if (msg == MSG_STATE_METADATA_FAILED)
+      return "metadata warning";
    if (msg == MSG_SAVED_STATE_TO_SLOT)
       return "saved state %d";
    return "state message";
@@ -1318,6 +1321,147 @@ static void told_slot_cb(retro_task_t *task, void *task_data,
       sscanf(title, "saved state %d", &told_slot);
 }
 
+static const char metadata_path[] = "sst_meta.state.json";
+static unsigned metadata_warnings;
+static bool fail_metadata_write;
+static bool fail_metadata_delete;
+
+void runloop_msg_queue_push(const char *msg, size_t len, unsigned prio,
+      unsigned duration, bool flush, char *title, enum message_queue_icon icon,
+      enum message_queue_category category)
+{
+   (void)len; (void)prio; (void)duration; (void)flush; (void)title; (void)icon;
+   if (category == MESSAGE_QUEUE_CATEGORY_WARNING && !strcmp(msg, "metadata warning"))
+      metadata_warnings++;
+}
+
+bool __real_filestream_write_file_atomic(const char*, const void*, int64_t);
+int __real_filestream_delete(const char*);
+
+bool __wrap_filestream_write_file_atomic(const char *path, const void *data, int64_t size)
+{
+   if (fail_metadata_write && !strcmp(path, metadata_path))
+      return false;
+   return __real_filestream_write_file_atomic(path, data, size);
+}
+
+int __wrap_filestream_delete(const char *path)
+{
+   if (fail_metadata_delete && !strcmp(path, metadata_path))
+      return -1;
+   return __real_filestream_delete(path);
+}
+
+static void test_state_note(void)
+{
+   const char *path = "sst_meta.state";
+   struct state_metadata meta = {0};
+   struct state_metadata saved = {0};
+
+   frontend_reset();
+   core_fill(TEST_SAVE_STATE_CHUNK);
+   filestream_delete(path);
+   filestream_delete(metadata_path);
+   meta.note = strdup("Before boss");
+   okf(content_save_state_with_metadata(path, true, &meta), "note: queue save");
+   pump(1000);
+   content_state_metadata_read(path, &saved);
+   okf(!saved.title && saved.note && !strcmp(saved.note, "Before boss"),
+         "note: round-trip without a title");
+   free(saved.title);
+   free(saved.note);
+   free(meta.note);
+   filestream_delete(metadata_path);
+   filestream_delete(path);
+}
+
+static void test_metadata_limit(void)
+{
+   const char *path = "sst_meta.state";
+   size_t len = TEST_SAVE_STATE_METADATA_MAX_SIZE - (sizeof("{\"note\":\"\"}\n") - 1);
+   struct state_metadata meta = {0};
+   frontend_reset();
+   core_fill(TEST_SAVE_STATE_CHUNK);
+   filestream_delete(path);
+   filestream_delete(metadata_path);
+   metadata_warnings = 0;
+   meta.note = (char*)malloc(len + 1);
+   assert(meta.note);
+   memset(meta.note, 'a', len);
+   meta.note[len] = '\0';
+   okf(content_save_state_with_metadata(path, true, &meta), "limit: queue save");
+   pump(1000);
+   content_state_metadata_read(path, &meta);
+   okf(!metadata_warnings && file_size(metadata_path) == TEST_SAVE_STATE_METADATA_MAX_SIZE
+         && meta.note && strlen(meta.note) == len, "limit: read a full 64 KiB sidecar");
+
+   /* Escaping a quote adds one byte to the JSON. */
+   if (meta.note && strlen(meta.note) == len)
+   {
+      meta.note[0] = '"';
+      told_calls = 0;
+      okf(content_save_state_with_metadata_notify(path, true, &meta, told_cb, NULL),
+            "limit: queue overwrite");
+      pump(1000);
+      okf(told_calls == 1 && !told_error && metadata_warnings == 1
+            && !path_is_valid(metadata_path), "limit: reject oversized JSON only");
+   }
+   free(meta.title);
+   free(meta.note);
+   filestream_delete(metadata_path);
+   filestream_delete(path);
+}
+
+static void test_metadata_failure(void)
+{
+   const char *path = "sst_meta.state";
+   struct state_metadata meta = {0};
+   void *before = NULL;
+   int64_t len = 0;
+   frontend_reset();
+   core_fill(TEST_SAVE_STATE_CHUNK);
+   filestream_delete(path);
+   filestream_delete(metadata_path);
+   metadata_warnings = 0;
+   content_save_state(path, true);
+   pump(1000);
+   okf(!metadata_warnings, "metadata: absent sidecar needs no warning");
+   okf(filestream_read_file(path, &before, &len), "metadata: read original save");
+   core_mem[0] ^= 1;
+
+   okf(filestream_write_file(metadata_path, "{}", 2), "metadata: seed old sidecar");
+   meta.title = strdup("New");
+   told_calls = 0;
+   fail_metadata_write = true;
+   okf(content_save_state_with_metadata_notify(path, true, &meta, told_cb, NULL),
+         "metadata: queue overwrite");
+   pump(1000);
+   fail_metadata_write = false;
+   okf(before && file_size(path) > 0 && written_into(path, before, len),
+         "metadata: new state remains on disk");
+   free(before);
+   okf(told_calls == 1 && !told_error && !strcmp(told_path, path),
+         "metadata: failed JSON write preserves success callback");
+   okf(metadata_warnings == 1 && !path_is_valid(metadata_path),
+         "metadata: failed JSON write warns and removes stale sidecar");
+
+   okf(filestream_write_file(metadata_path, "{\"title\":\"Old\"}", 15),
+         "metadata: restore old sidecar");
+   told_calls = metadata_warnings = 0;
+   fail_metadata_delete = true;
+   content_save_state_notify(path, true, told_cb, NULL);
+   pump(1000);
+   fail_metadata_delete = false;
+   okf(told_calls == 1 && !told_error && metadata_warnings == 1,
+         "metadata: failed delete warns without failing the save");
+   content_state_metadata_read(path, &meta);
+   okf(!meta.title && !meta.note, "metadata: failed delete leaves no stale text");
+   free(meta.title);
+   free(meta.note);
+   filestream_delete(metadata_path);
+   filestream_delete(path);
+}
+
 static void test_overwrite_keeps_slot(bool threaded)
 {
    const char *path = "sst_slot.state";
@@ -1582,6 +1726,43 @@ static void drain_states(bool threaded)
    okf(!queue_busy() && !content_save_state_in_progress(NULL)
          && !content_load_state_in_progress(NULL),
          "cycles: tasks and both pending counts drain");
+}
+
+static void test_undo_save_metadata(bool threaded)
+{
+   const char *path = "sst_meta.state";
+   unsigned step;
+   frontend_reset();
+   core_fill(TEST_SAVE_STATE_CHUNK);
+   filestream_delete(path);
+   filestream_delete(metadata_path);
+   for (step = 0; step < 3; step++)
+   {
+      const char *title = step == 1 ? "Castle" : "Gate";
+      const char *note  = step == 1 ? "After boss" : "Before boss";
+      struct state_metadata meta = {0};
+      if (step == 2)
+         okf(content_undo_save_state(), "metadata: queue undo");
+      else
+      {
+         core_mem[0] = (uint8_t)step;
+         meta.title = strdup(title);
+         meta.note  = strdup(note);
+         okf(content_save_state_with_metadata(path, true, &meta),
+               "metadata: queue annotated save");
+         okf(!meta.title && !meta.note, "metadata: save took both strings");
+      }
+      drain_states(threaded);
+      content_state_metadata_read(path, &meta);
+      okf(meta.title && !strcmp(meta.title, title)
+            && meta.note && !strcmp(meta.note, note),
+            step == 2 ? "metadata: undo restored the original title and note"
+                      : "metadata: slot contains the latest title and note");
+      free(meta.title);
+      free(meta.note);
+   }
+   filestream_delete(metadata_path);
+   filestream_delete(path);
 }
 
 static void failed_conversion_cb(retro_task_t *task, void *task_data,
@@ -2265,6 +2446,10 @@ static int run_default_lane(void)
    test_undo_snapshot_failure_keeps_previous();
    test_undo_allocates_nothing();
    test_notify_without_allocation();
+   test_state_note();
+   test_metadata_limit();
+   test_metadata_failure();
+   test_undo_save_metadata(false);
    test_overwrite_keeps_slot(false);
    test_load_held_behind_save();
    test_load_waits_for_frames(false);
@@ -2295,6 +2480,7 @@ static int run_threaded_lane(void)
    task_queue_init(true, msg_push_stub);
 
    test_threaded_roundtrip();
+   test_undo_save_metadata(true);
    test_load_waits_for_frames(true);
    test_overwrite_keeps_slot(true);
    test_close_with_pending_load(true);
