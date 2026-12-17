@@ -57,8 +57,10 @@ struct bz2_src
 {
    rbzip2_t *bz;
    RFILE    *file;
-   uint8_t  *ring;      /* where the stream is not lent whole */
-   uint64_t  at;        /* read into the ring up to here */
+   const uint8_t *prefix; /* borrowed until the next stream call */
+   uint8_t  *ring;
+   uint64_t  origin;    /* file offset at ring index zero */
+   uint64_t  at;        /* end of available input */
    uint64_t  size;
    size_t    cap;       /* the ring's */
 };
@@ -92,7 +94,7 @@ static bool bz2_fill(struct bz2_src *s, uint64_t taken)
    filestream_seek(s->file, (int64_t)s->at, RETRO_VFS_SEEK_POSITION_START);
    while (s->at < to)
    {
-      size_t at = (size_t)(s->at % s->cap);
+      size_t at = (size_t)((s->at - s->origin) % s->cap);
       size_t n  = s->cap - at;
       if (n > to - s->at)
          n = (size_t)(to - s->at);
@@ -103,35 +105,46 @@ static bool bz2_fill(struct bz2_src *s, uint64_t taken)
    return true;
 }
 
-static bool bz2_src_begin(struct bz2_src *s, RFILE *file, int64_t size)
+/* Start the ring at the first unread byte. Preserve any remainder
+ * of the loan and rebind the decoder before seeking invalidates it. */
+static bool bz2_start_ring(struct bz2_src *s, uint64_t taken)
 {
-   const uint8_t *src = NULL;
-   size_t         cap = 2 * (size_t)ARCHIVE_BZ2_AHEAD;
-
-   if (size < 4 || (uint64_t)size > (uint64_t)((size_t)-1))
-      return false;
-   if (!s->bz && !(s->bz = rbzip2_new()))
-      return false;
-   s->file = file;
-   s->size = (uint64_t)size;
-   s->at   = 0;
-   filestream_seek(file, 0, RETRO_VFS_SEEK_POSITION_START);
-   if (filestream_view(file, size, &src) == size)
-   {
-      free(s->ring);
-      s->ring = NULL;
-      return rbzip2_begin_blocks(s->bz, src, (size_t)size) == RBZIP2_OK;
-   }
-   if ((uint64_t)size < (uint64_t)cap)
-      cap = (size_t)size;
+   size_t cap = 2 * (size_t)ARCHIVE_BZ2_AHEAD;
+   size_t left = (size_t)(s->at - taken);
+   if (s->size - taken < cap)
+      cap = (size_t)(s->size - taken);
    if (!s->ring || s->cap < cap)
    {
       free(s->ring);
       if (!(s->ring = (uint8_t*)malloc(cap)))
          return false;
    }
+   s->origin = taken;
    s->cap = cap;
-   return   bz2_fill(s, 0)
+   if (left)
+      memcpy(s->ring, s->prefix + (size_t)taken, left);
+   s->prefix = NULL;
+   if (taken)
+      rbzip2_input(s->bz, s->ring, left, NULL, 0);
+   return bz2_fill(s, taken);
+}
+
+static bool bz2_src_begin(struct bz2_src *s, RFILE *file, int64_t size)
+{
+   int64_t got;
+   if (size < 4 || (uint64_t)size > (uint64_t)((size_t)-1))
+      return false;
+   if (!s->bz && !(s->bz = rbzip2_new()))
+      return false;
+   s->file = file;
+   s->size = (uint64_t)size;
+   s->prefix = NULL;
+   filestream_seek(file, 0, RETRO_VFS_SEEK_POSITION_START);
+   got = filestream_view(file, size, &s->prefix);
+   s->at = got > 0 ? (uint64_t)got : 0;
+   if (got == size || got >= (int64_t)ARCHIVE_BZ2_AHEAD + 4)
+      return rbzip2_begin_blocks(s->bz, s->prefix, (size_t)got) == RBZIP2_OK;
+   return   bz2_start_ring(s, 0)
          && rbzip2_begin_ring(s->bz, s->ring, (size_t)s->at, NULL, 0)
             == RBZIP2_OK;
 }
@@ -140,19 +153,19 @@ static bool bz2_src_begin(struct bz2_src *s, RFILE *file, int64_t size)
  * end, or an error */
 static int bz2_src_next(struct bz2_src *s, const uint8_t **blk, size_t *len)
 {
-   if (     s->ring
-         && s->at < s->size
+   if (     s->at < s->size
          && s->at - rbzip2_taken(s->bz) < ARCHIVE_BZ2_AHEAD)
    {
       /* the ring filled again up to what the decoder still needs, and
        * that handed over again, in two where it wraps */
       uint64_t t    = rbzip2_taken(s->bz);
-      size_t   from = (size_t)(t % s->cap);
+      size_t   from;
       size_t   have;
       *blk = NULL;
       *len = 0;
-      if (!bz2_fill(s, t))
+      if (s->prefix ? !bz2_start_ring(s, t) : !bz2_fill(s, t))
          return RBZIP2_ERROR_DATA;
+      from = (size_t)((t - s->origin) % s->cap);
       have = (size_t)(s->at - t);
       if (have > s->cap - from)
          rbzip2_input(s->bz, s->ring + from, s->cap - from,

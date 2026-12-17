@@ -41,6 +41,8 @@
 #include <lists/string_list.h>
 #include <encodings/crc32.h>
 #include <streams/file_stream.h>
+#include <vfs/vfs_implementation.h>
+#include <libretro.h>
 
 #include "../../encodings/rbzip2/bz_write.h"
 
@@ -55,6 +57,45 @@ static void fail(const char *what, const char *detail)
 {
    printf("[FAIL] %s: %s\n", what, detail);
    failures++;
+}
+
+/* A frontend VFS that lends the first part of the archive from its
+ * own copy and counts what it is asked to read */
+static const uint8_t *lend_map;
+static int64_t        lend_len;
+static uint64_t       lend_read;
+
+static const uint8_t *lend_mapped_ptr(void *hfile, int64_t *len)
+{
+   (void)hfile;
+   *len = lend_len;
+   return lend_map;
+}
+
+static int64_t lend_read_cb(struct retro_vfs_file_handle *h, void *s,
+      uint64_t len)
+{
+   int64_t r = retro_vfs_file_read_impl((libretro_vfs_implementation_file*)h, s, len);
+   if (r > 0)
+      lend_read += (uint64_t)r;
+   return r;
+}
+
+static void lend_vfs(const uint8_t *map, int64_t len)
+{
+   static struct retro_vfs_interface iface;
+   struct retro_vfs_interface_info info;
+
+   memset(&iface, 0, sizeof(iface));
+   iface.read = lend_read_cb;
+
+   lend_map  = map;
+   lend_len  = len;
+   lend_read = 0;
+   info.required_interface_version = map ? FILESTREAM_REQUIRED_VFS_VERSION : 0;
+   info.iface                      = map ? &iface : NULL;
+   filestream_vfs_init(&info);
+   filestream_set_mapped_ptr_cb(map ? lend_mapped_ptr : NULL);
 }
 
 static void put16(uint8_t *p, unsigned v)
@@ -321,6 +362,32 @@ static void test_bz2(const char *what, size_t n, unsigned level)
       fail(what, "a member it does not have read");
    free(buf);
    buf = NULL;
+
+   /* A short loan goes into the ring immediately. A larger one lets
+    * the decoder consume blocks before switching to the ring. */
+   if (n == 1000000)
+   {
+      size_t prefixes[] = { 3, ARCHIVE_BZ2_AHEAD + 20, plen - 1 };
+      unsigned i;
+      for (i = 0; i < 3; i++)
+      {
+         size_t prefix = prefixes[i];
+         if (prefix >= plen)
+         {
+            fail(what, "fixture too small for partial view");
+            break;
+         }
+         lend_vfs(bz, (int64_t)prefix);
+         if (!file_archive_compressed_read(BZ2_PATH "#archive_bz2_test.bin",
+                  &buf, NULL, &len) || len != (int64_t)n || memcmp(buf, data, n))
+            fail(what, "partial view lost bytes at the ring transition");
+         if (lend_read != plen - prefix)
+            fail(what, "borrowed prefix read again");
+         lend_vfs(NULL, 0);
+         free(buf);
+         buf = NULL;
+      }
+   }
 
    /* a byte of the last block's changed */
    bz[plen - 20] ^= 0x10;

@@ -712,7 +712,7 @@ void rbzip2_input(rbzip2_t *bz, const uint8_t *a, size_t a_len,
    bz->in.first_len = a_len;
    bz->in.second    = b_len ? b : NULL;
    bz->in.next      = b_len ? b : NULL;
-   bz->in.next_end  = b + b_len;
+   bz->in.next_end  = b_len ? b + b_len : NULL;
 }
 
 uint64_t rbzip2_taken(const rbzip2_t *bz)
