@@ -306,6 +306,17 @@ int rchd_register_codec(rchd_t *chd, uint32_t tag,
 int rchd_open_step(rchd_t *chd, rchd_request_t *req);
 
 /**
+ * rchd_feed_buffer:
+ * For a pending open or read, lend the unfilled part of the decoder's
+ * input buffer. Returns NULL and sets *available to zero if idle.
+ * Write at most *available bytes and pass the returned pointer and the
+ * actual count to rchd_feed() or rchd_feed_at() to commit without a copy.
+ * The view expires on the next decoder operation. Obtain a fresh view
+ * after a short feed. The decoder owns the storage.
+ */
+uint8_t *rchd_feed_buffer(rchd_t *chd, size_t *available);
+
+/**
  * rchd_feed:
  * @chd        : decoder
  * @data       : bytes read for the outstanding request

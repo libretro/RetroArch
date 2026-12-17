@@ -515,6 +515,35 @@ static int rchd_parent_source(const rchd_t *parent)
    return parent->await_parent ? RCHD_SOURCE_PARENT : parent->pending_src;
 }
 
+uint8_t *rchd_feed_buffer(rchd_t *chd, size_t *available)
+{
+   if (!available)
+      return NULL;
+   *available = 0;
+   if (!chd)
+      return NULL;
+   if (chd->await_parent && chd->parent)
+      return rchd_feed_buffer(chd->parent, available);
+   if (!chd->pending || chd->pending_borrowed ||
+         chd->pending_have >= chd->pending_size)
+      return NULL;
+   *available = chd->pending_size - chd->pending_have;
+   return chd->pending + chd->pending_have;
+}
+
+/* A direct fill only commits the bytes actually read. */
+static int rchd_feed_bytes(rchd_t *chd, const void *data, size_t len)
+{
+   uint8_t *dst = chd->pending + chd->pending_have;
+   if (len > chd->pending_size - chd->pending_have)
+      len = chd->pending_size - chd->pending_have;
+   if (data != dst)
+      memcpy(dst, data, len);
+   chd->pending_have += len;
+   chd->pending_borrowed = 0;
+   return RCHD_OK;
+}
+
 int rchd_feed_at(rchd_t *chd, uint64_t offset, int source,
       const void *data, size_t len)
 {
@@ -530,13 +559,7 @@ int rchd_feed_at(rchd_t *chd, uint64_t offset, int source,
    if (!rchd_supply_matches(chd, offset, source))
       return RCHD_ERROR_STATE;
 
-   if (len > chd->pending_size - chd->pending_have)
-      len = chd->pending_size - chd->pending_have;
-
-   memcpy(chd->pending + chd->pending_have, data, len);
-   chd->pending_have += len;
-   chd->pending_borrowed = 0;
-   return RCHD_OK;
+   return rchd_feed_bytes(chd, data, len);
 }
 
 int rchd_feed_borrow(rchd_t *chd, uint64_t offset, int source,
@@ -594,12 +617,7 @@ int rchd_feed(rchd_t *chd, const void *data, size_t len)
    if (!chd->pending || chd->pending_have >= chd->pending_size)
       return RCHD_ERROR_STATE;
 
-   if (len > chd->pending_size - chd->pending_have)
-      len = chd->pending_size - chd->pending_have;
-
-   memcpy(chd->pending + chd->pending_have, data, len);
-   chd->pending_have += len;
-   return RCHD_OK;
+   return rchd_feed_bytes(chd, data, len);
 }
 
 /* -------- header -------- */

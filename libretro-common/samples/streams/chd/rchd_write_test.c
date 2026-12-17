@@ -97,10 +97,25 @@ static int drive(rchd_t *chd, int opening, const image_t *self,
       from = (req.source == RCHD_SOURCE_PARENT) ? parent : self;
       if (!from || req.offset + req.length > from->size)
          return RCHD_ERROR_DATA;
-      err = (by_offset && !opening)
-         ? rchd_feed_at(chd, req.offset, req.source,
-               from->data + req.offset, req.length)
-         : rchd_feed(chd, from->data + req.offset, req.length);
+      if (by_offset && !opening)
+      {
+         /* Fill the outstanding span in short pieces, including
+          * requests forwarded to the parent decoder. */
+         size_t available, take;
+         uint8_t *dst = rchd_feed_buffer(chd, &available);
+         if (!dst || available != req.length)
+            return RCHD_ERROR_STATE;
+         take = available > 37 ? 37 : available;
+         memcpy(dst, from->data + req.offset, take);
+         err = rchd_feed_at(chd, req.offset, req.source, dst, take);
+         if (err == RCHD_OK && take == available)
+         {
+            CHECK(!rchd_feed_buffer(chd, &available) && !available,
+                  "committed span is no longer writable");
+         }
+      }
+      else
+         err = rchd_feed(chd, from->data + req.offset, req.length);
       if (err != RCHD_OK)
          return err;
    }

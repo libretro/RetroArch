@@ -64,7 +64,6 @@ struct chdstream_ahead
    RFILE    *shared;
    RFILE    *file;
    rchd_t   *chd;
-   uint8_t  *pump;
    uint32_t  hunk_count;
    int       failed;
    bool      swab;
@@ -78,9 +77,6 @@ struct chdstream
    /* rchd never touches a file: it names the byte ranges it needs and
     * this supplies them, so the stream owns the handle. */
    RFILE    *file;
-   /* What rchd asks for is read here before it is fed; one per stream,
-    * since streams open and read on whichever thread holds them. */
-   uint8_t  *pump;
    char     *path;
    struct vfs_prefetch    *ahead;
    struct chdstream_ahead *ahead_state;
@@ -432,7 +428,7 @@ chdstream_find_track(chd_file *fd, int32_t track, metadata_t *meta)
  * returning RCHD_PENDING, so this is the whole of the I/O. */
 #define CHDSTREAM_PUMP_BYTES 65536
 
-static bool chdstream_pump(RFILE *f, rchd_t *chd, uint8_t *buf,
+static bool chdstream_pump(RFILE *f, rchd_t *chd,
       int opening, bool shared, rchd_request_t *rq)
 {
    for (;;)
@@ -440,13 +436,17 @@ static bool chdstream_pump(RFILE *f, rchd_t *chd, uint8_t *buf,
       int     e = opening ? rchd_open_step(chd, rq)
                           : rchd_read_step(chd, rq);
       int64_t got;
-      size_t  want;
+      size_t  want, available;
+      uint8_t *buf;
 
       if (e == RCHD_OK)
          return true;
       if (e != RCHD_PENDING)
          return false;
 
+      buf = rchd_feed_buffer(chd, &available);
+      if (!buf || available != rq->length)
+         return false;
       want = rq->length > CHDSTREAM_PUMP_BYTES
            ? CHDSTREAM_PUMP_BYTES : rq->length;
       /* At the offset, one call; a file shared with the reader is read
@@ -488,8 +488,9 @@ static int64_t chdstream_ahead_fetch(void *user, uint64_t off,
       return -1;
    if (!a->chd)
    {
+      uint8_t probe;
       /* The reader's file where it reads at offsets, else one of its own */
-      if (filestream_read_at(a->shared, a->pump, 1, 0) == 1)
+      if (filestream_read_at(a->shared, &probe, 1, 0) == 1)
          a->file = a->shared;
       else if (!(a->file = filestream_open(a->path,
                   RETRO_VFS_FILE_ACCESS_READ,
@@ -499,7 +500,7 @@ static int64_t chdstream_ahead_fetch(void *user, uint64_t off,
          return -1;
       }
       if (     !(a->chd = rchd_new())
-            || !chdstream_pump(a->file, a->chd, a->pump, 1,
+            || !chdstream_pump(a->file, a->chd, 1,
                   a->file == a->shared, &rq))
       {
          a->failed = 1;
@@ -510,7 +511,7 @@ static int64_t chdstream_ahead_fetch(void *user, uint64_t off,
    if (hunk >= a->hunk_count)
       return 0;
    if (     rchd_read_hunk_begin(a->chd, hunk, buf) != RCHD_OK
-         || !chdstream_pump(a->file, a->chd, a->pump, 0,
+         || !chdstream_pump(a->file, a->chd, 0,
                a->file == a->shared, &rq))
       return -1;
    if (a->swab)
@@ -532,7 +533,6 @@ static void chdstream_ahead_free(chdstream_t *stream)
       rchd_free(a->chd);
    if (a->file && a->file != a->shared)
       filestream_close(a->file);
-   free(a->pump);
    free(a);
 }
 
@@ -548,11 +548,6 @@ static void chdstream_ahead_start(chdstream_t *stream, uint32_t hunk)
       return;
    if (!(a = (struct chdstream_ahead*)calloc(1, sizeof(*a))))
       return;
-   if (!(a->pump = (uint8_t*)malloc(CHDSTREAM_PUMP_BYTES)))
-   {
-      free(a);
-      return;
-   }
    a->path       = stream->path;
    a->shared     = stream->file;
    a->hunk_count = rchd_info(stream->chd)->hunk_count;
@@ -561,7 +556,6 @@ static void chdstream_ahead_start(chdstream_t *stream, uint32_t hunk)
                stream->hunk_bytes, CHDSTREAM_AHEAD_SLOTS,
                (uint64_t)(hunk / 2) * stream->hunk_bytes)))
    {
-      free(a->pump);
       free(a);
       return;
    }
@@ -638,18 +632,15 @@ chdstream_t *chdstream_open(const char *path, int32_t track)
    rchd_request_t      rq;
    chdstream_t        *stream = NULL;
    rchd_t             *chd    = NULL;
-   uint8_t            *pump   = NULL;
    RFILE              *file   = filestream_open(path,
          RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
    uint32_t            pregap = 0;
 
    if (!file)
       return NULL;
-   if (!(pump = (uint8_t*)malloc(CHDSTREAM_PUMP_BYTES)))
-      goto error;
    if (!(chd = rchd_new()))
       goto error;
-   if (!chdstream_pump(file, chd, pump, 1, false, &rq))
+   if (!chdstream_pump(file, chd, 1, false, &rq))
       goto error;
    if (!(t = chdstream_track_of(chd, track)))
       goto error;
@@ -659,7 +650,6 @@ chdstream_t *chdstream_open(const char *path, int32_t track)
    info                    = rchd_info(chd);
    stream->chd             = NULL;
    stream->file            = NULL;
-   stream->pump            = NULL;
    stream->path            = NULL;
    stream->ahead           = NULL;
    stream->ahead_state     = NULL;
@@ -718,7 +708,6 @@ chdstream_t *chdstream_open(const char *path, int32_t track)
 
    stream->chd             = chd;
    stream->file            = file;
-   stream->pump            = pump;
    stream->frames_per_hunk = info->hunk_bytes / info->unit_bytes;
    stream->track_frame     = (uint32_t)(t->logical_offset
                                         / info->unit_bytes);
@@ -734,7 +723,6 @@ error:
       free(stream->hunkmem);
       free(stream);
    }
-   free(pump);
    if (chd)
       rchd_free(chd);
    if (file)
@@ -828,7 +816,6 @@ void chdstream_close(chdstream_t *stream)
 #ifdef HAVE_RCHD
    chdstream_ahead_free(stream);
    free(stream->path);
-   free(stream->pump);
    if (stream->chd)
       rchd_free(stream->chd);
    if (stream->file)
@@ -888,7 +875,7 @@ chdstream_load_hunk(chdstream_t *stream, uint32_t hunknum)
       if (rchd_read_hunk_begin(stream->chd, hunknum,
                stream->hunkmem) != RCHD_OK)
          return false;
-      if (!chdstream_pump(stream->file, stream->chd, stream->pump,
+      if (!chdstream_pump(stream->file, stream->chd,
                0, false, &rq))
          return false;
       if (stream->swab)
