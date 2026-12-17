@@ -10892,6 +10892,8 @@ static bool pix16_media_open(pix16_t *pix)
       return false;
    if (!*pix->media_title && menu_st->thumbnail_path_data)
       strlcpy(pix->media_title, path_basename(menu_st->thumbnail_path_data->content_path), sizeof(pix->media_title));
+   if (!pix->media_active)
+      menu_media_viewer_begin(&pix->media, menu_st);
    pix->media_active = true;
    pix->media_reopen = false;
    pix->boot_active = false;
@@ -11083,12 +11085,15 @@ static bool pix16_media_wheel(void *data, int notches)
    /* Shared menu wheel callbacks use negative notches for up. */
    while (steps--)
    {
+      enum menu_action action = notches < 0 ? MENU_ACTION_UP : MENU_ACTION_DOWN;
       if (pix->media_active)
-         generic_menu_entry_action(pix, &pix->entry, menu_st->selection_ptr,
-               notches < 0 ? MENU_ACTION_UP : MENU_ACTION_DOWN);
+      {
+         if (!menu_media_step_viewer(&pix->media, menu_st, action,
+                  config_get_ptr()->bools.menu_navigation_wraparound_enable))
+            generic_menu_entry_action(pix, &pix->entry, menu_st->selection_ptr, action);
+      }
       else
-         pix16_menu_entry_action(pix, &pix->entry, menu_st->selection_ptr,
-               notches < 0 ? MENU_ACTION_UP : MENU_ACTION_DOWN);
+         pix16_menu_entry_action(pix, &pix->entry, menu_st->selection_ptr, action);
    }
    menu_st->scroll.steps = previous_steps;
    pix->mouse_cursor = mouse;

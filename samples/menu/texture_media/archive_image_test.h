@@ -115,6 +115,18 @@ static bool media_archive_images(struct menu_state *menu_st, const char *path,
       if (!expected)
          second = again;
    }
+   /* Some drivers handle the wheel directly instead of emitting Up/Down. */
+   if (menu_st->driver_ctx->wheel_scroll &&
+         menu_st->driver_ctx->wheel_scroll(menu_st->userdata, -1))
+   {
+      if (menu_st->selection_ptr != 0 ||
+            !media_archive_wait(menu_st, draw, picture, first, -1, &again))
+      { printf("FAIL: wheel up did not restore the first picture\n"); goto done; }
+      if (!menu_st->driver_ctx->wheel_scroll(menu_st->userdata, 1) ||
+            menu_st->selection_ptr != 2 ||
+            !media_archive_wait(menu_st, draw, picture, second, -1, &again))
+      { printf("FAIL: wheel down did not restore the second picture\n"); goto done; }
+   }
    /* Leave just the displayed picture eligible and try both boundaries. */
    list->list[0].type = FILE_TYPE_PLAIN;
    config_get_ptr()->bools.menu_navigation_wraparound_enable = true;
