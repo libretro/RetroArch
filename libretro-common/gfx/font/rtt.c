@@ -359,6 +359,57 @@ static int rtt__cff_init(rtt_font_t *f)
    return 1;
 }
 
+/* A PDF Type1C stream holds CFF directly, without an sfnt wrapper.
+ * Expose the standard string IDs from its charset for simple PDF fonts. */
+int rtt_init_cff(rtt_font_t *f, const uint8_t *data, size_t size,
+      unsigned short *sid_to_glyph, unsigned sid_count)
+{
+   uint32_t pos, end, top, length, glyph = 1;
+   rtt_cff_index_t names, dicts;
+   double location;
+   unsigned format;
+   if (!f || !data || size < 4 || size > 0x7fffffffu || !sid_to_glyph)
+      return 0;
+   memset(f, 0, sizeof(*f));
+   f->data = data;
+   f->size = f->cff_len = size;
+   f->is_cff = 1;
+   f->units_per_em = 1000;
+   if (!rtt__cff_init(f) || f->cff_charstrings.count > 65535)
+      return 0;
+   f->num_glyphs = f->cff_charstrings.count;
+   memset(sid_to_glyph, 0, sid_count * sizeof(*sid_to_glyph));
+   end = f->cff_len;
+   pos = rtt__cff_index(f, data[2], end, &names);
+   if (!pos || !rtt__cff_index(f, pos, end, &dicts) ||
+       !rtt__cff_item(f, &dicts, 0, &top, &length)) return 0;
+   if (rtt__cff_dict(f, top, top+length, 15, &location, 1) != 1 || location==0)
+   {
+      for (;glyph<(unsigned)f->num_glyphs && glyph<sid_count;glyph++)
+         sid_to_glyph[glyph]=(unsigned short)glyph;
+      return 1;
+   }
+   if (location<3 || location>=end) return 0;
+   pos=(uint32_t)location;
+   format=data[pos++];
+   if (format>2) return 0;
+   while (glyph<(unsigned)f->num_glyphs)
+   {
+      unsigned sid,n=1;
+      if (end-pos<2+format) return 0;
+      sid=rtt__u16(f,pos); pos+=2;
+      if (format==1) n+=data[pos++];
+      if (format==2) { n+=rtt__u16(f,pos); pos+=2; }
+      if (n>(unsigned)f->num_glyphs-glyph) return 0;
+      while (n--)
+      {
+         if (sid<sid_count) sid_to_glyph[sid]=(unsigned short)glyph;
+         sid++; glyph++;
+      }
+   }
+   return 1;
+}
+
 /* The local subroutines for glyph @gi. */
 static void rtt__cff_glyph_subrs(const rtt_font_t *f, int gi,
       rtt_cff_index_t *subrs)

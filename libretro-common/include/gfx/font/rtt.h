@@ -152,6 +152,8 @@ int rtt_font_offset_for_index(const uint8_t *data, size_t size,
 int rtt_init(rtt_font_t *f, const uint8_t *data, size_t size,
       int fontstart);
 /* Glyph index for a Unicode code point; 0 when there is none. */
+int rtt_init_cff(rtt_font_t *f, const uint8_t *data, size_t size,
+      unsigned short *sid_to_glyph, unsigned sid_count);
 int rtt_find_glyph(const rtt_font_t *f, uint32_t cp);
 void rtt_glyph_hmetrics(const rtt_font_t *f, int gi,
       int *advance, int *lsb);
