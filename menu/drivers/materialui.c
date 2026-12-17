@@ -1314,7 +1314,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0xDEDEDE, /* on_sys_bar */
       0xFFFFFF, /* on_header */
       0x212121, /* list_text */
-      0x000000, /* list_text_highlighted */
+      0x381E72, /* list_text_highlighted */
       0x666666, /* list_hint_text */
       0x212121, /* list_hint_text_highlighted */
       0x000000, /* status_bar_text */
@@ -1322,20 +1322,20 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x3700B3, /* sys_bar_background */
       0x6200ee, /* title_bar_background */
       0xF5F5F6, /* list_background */
-      0xe7b9ff, /* list_highlighted_background */
+      0xEADDFF, /* list_highlighted_background */
       0xE1E2E1, /* nav_bar_background */
       0xFFFFFF, /* surface_background */
       0x242424, /* thumbnail_background */
-      0xe7b9ff, /* side_bar_background */
+      0xEADDFF, /* side_bar_background */
       0x9F9FA0, /* status_bar_background */
       /* List icon colours */
       0x3700B3, /* list_icon */
       0x008577, /* list_switch_on */
       0x018786, /* list_switch_on_background */
-      0x9e47ff, /* list_switch_off */
-      0x0400ba, /* list_switch_off_background */
+      0x625D69, /* list_switch_off */
+      0x79747E, /* list_switch_off_background */
       /* Navigation bar icon colours */
-      0x018786, /* nav_bar_icon_active */
+      0x67508C, /* nav_bar_icon_active */
       0x757575, /* nav_bar_icon_passive */
       0xffffff, /* nav_bar_icon_disabled */
       /* Screensaver */
@@ -1345,8 +1345,8 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x000000, /* landscape_border_shadow */
       0x000000, /* status_bar_shadow */
       0x000000, /* selection_marker_shadow */
-      0x018786, /* scrollbar */
-      0x018786, /* divider */
+      0x756A83, /* scrollbar */
+      0xCAC4D0, /* divider */
       0x000000, /* screen_fade */
       0xF5F5F6, /* missing_thumbnail_icon */
       0.3f,     /* header_shadow_opacity */
