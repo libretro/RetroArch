@@ -769,11 +769,10 @@ struct audio_transfer_flac
 #ifdef HAVE_RWEBM
    rwebm_t       *demux;
    int            track_idx;
-   /* A windowed caller's resident prefix, given before start() so the
-    * demuxer opens behind it rather than walking the whole buffer; 0
-    * is the whole buffer, as for the other WebM arms. */
-   size_t         avail;
 #endif
+   size_t         avail; /* Resident end, or zero for whole buffers. */
+   size_t         head;  /* Initial resident end on loop restart. */
+   size_t         span_start; /* File offset of the current native span. */
    const uint8_t *hdr;
    size_t         hdr_size;
    size_t         pos;
@@ -3501,8 +3500,10 @@ void audio_transfer_set_avail(void *data, enum audio_type_enum type,
          struct audio_transfer_flac *fl = (struct audio_transfer_flac*)data;
          if (!fl)
             return;
-#ifdef HAVE_RWEBM
+         if (!fl->head)
+            fl->head = avail;
          fl->avail = avail;
+#ifdef HAVE_RWEBM
          if (fl->demux)
             rwebm_set_avail(fl->demux, avail);
 #endif
@@ -4478,12 +4479,24 @@ static int audio_transfer_flac_feed(struct audio_transfer_flac *fl)
 #endif
       )
    {
-      /* Buffer mode: one span, handed over once, and it is the whole
-       * stream - which lets the decoder skip its rewind points. */
-      if (fl->fed_hdr)
+      /* Native FLAC borrows only committed bytes. On a partial frame
+       * rflac retains the tail and takes the entire offered span.
+       * Resume at its end, never at the decoded sample position. */
+      size_t end = fl->avail && fl->avail < fl->size ? fl->avail : fl->size;
+      fl->wall = 0;
+      if (fl->avail)
+         fl->cursor = fl->pos;
+      if (fl->pos >= end)
+      {
+         fl->wall = end < fl->size;
          return 0;
-      rflac_set_in(fl->handle, (const uint8_t*)fl->data, fl->size);
-      rflac_set_eof(fl->handle);
+      }
+      rflac_set_in(fl->handle, (const uint8_t*)fl->data + fl->pos,
+            end - fl->pos);
+      fl->span_start = fl->pos;
+      fl->pos = end;
+      if (end == fl->size)
+         rflac_set_eof(fl->handle);
       fl->fed_hdr = 1;
       return 1;
    }
@@ -4509,6 +4522,10 @@ static size_t audio_transfer_flac_pull(struct audio_transfer_flac *fl,
 {
    size_t produced = 0;
 
+   /* Do not retry an incomplete frame until the feeder advances. */
+   if (fl->wall && fl->pos && !audio_transfer_flac_feed(fl))
+      return 0;
+
    if (!out)
       rflac_set_out_discard(fl->handle, frames);
    else if (as_float)
@@ -4521,7 +4538,12 @@ static size_t audio_transfer_flac_pull(struct audio_transfer_flac *fl,
       size_t rd = 0, wr = 0;
       int    e  = rflac_process(fl->handle, &rd, &wr);
 
-      fl->cursor += rd;
+      /* The decoder may retain bytes across spans. Count the bytes
+       * taken from this span only, including any header read-ahead. */
+      if (fl->avail && fl->pos)
+         fl->cursor = fl->span_start + rflac_span_taken(fl->handle);
+      else
+         fl->cursor += rd;
       produced   += wr;
 
       if (e == RFLAC_PROCESS_ERROR || e == RFLAC_PROCESS_END)
@@ -4573,7 +4595,9 @@ static uint32_t audio_transfer_flac_seek_to(struct audio_transfer_flac *fl,
    {
       uint64_t at    = 0;
       uint64_t point = 0;
-      if (rflac_seek_point(fl->handle, frame, &at, &point)
+      if (!frame && fl->head)
+         fl->avail = fl->head;
+      if ((!fl->head || frame) && rflac_seek_point(fl->handle, frame, &at, &point)
                == RFLAC_PROCESS_NEXT
             && at < fl->size)
       {
@@ -4583,11 +4607,10 @@ static uint32_t audio_transfer_flac_seek_to(struct audio_transfer_flac *fl,
           * was decoded on from the point as if from frame 0: the seek
           * landed point frames past its target. */
          rflac_seek_resumed(fl->handle, point);
-         rflac_set_in(fl->handle, (const uint8_t*)fl->data + at,
-               fl->size - (size_t)at);
-         rflac_set_eof(fl->handle);
-         fl->fed_hdr = 1;
-         fl->cursor  = (size_t)at;
+         fl->pos = (size_t)at;
+         if (!audio_transfer_flac_feed(fl))
+            return 0;
+         fl->cursor = (size_t)at;
          /* The table names the boundary, not the frame; close the
           * remainder by decoding. */
          landed = rflac_tell(fl->handle);
@@ -4611,6 +4634,8 @@ static uint32_t audio_transfer_flac_seek_to(struct audio_transfer_flac *fl,
 
    /* Rewind every source this arm can have. */
    rflac_reset(fl->handle);
+   fl->pos = 0;
+   fl->wall = 0;
    fl->fed_hdr = 0;
    fl->cursor  = 0;
    fl->pg_off  = 0;
@@ -7823,12 +7848,9 @@ bool audio_transfer_seek_begin_format(void *data, enum audio_type_enum type,
             /* As for native playback, the owner feeds the new byte
              * frontier before process() reads the borrowed span. */
             rflac_seek_resumed(fl->handle, point);
-            rflac_set_in(fl->handle, (const uint8_t*)fl->data + (size_t)offset,
-                  fl->size - (size_t)offset);
-            rflac_set_eof(fl->handle);
+            fl->pos = (size_t)offset;
+            audio_transfer_flac_feed(fl);
             fl->cursor = (size_t)offset;
-            fl->fed_hdr = 1;
-            fl->wall = 0;
             fl->seek_remaining = frame - point;
             fl->seek_pending = 1;
             return true;
@@ -8013,7 +8035,10 @@ int audio_transfer_seek_step(void *data, enum audio_type_enum type)
          ? (size_t)-1 : (size_t)fl->seek_remaining;
       rflac_set_out_discard(fl->handle, want);
       result = rflac_process(fl->handle, &read, &wrote);
-      fl->cursor += read;
+      if (fl->avail && fl->pos)
+         fl->cursor = fl->span_start + rflac_span_taken(fl->handle);
+      else
+         fl->cursor += read;
       fl->seek_remaining -= wrote;
       if (!fl->seek_remaining)
       {

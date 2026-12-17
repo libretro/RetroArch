@@ -1537,10 +1537,15 @@ static void task_audio_mixer_handle_wfeed(retro_task_t *task)
                &w->punch_lo, &w->punch_hi);
          if (!ff)
             goto bail;
-         if (ff + (512 * 1024) > AMIX_WINDOW_KEEP
-               && !data_transfer_window_grow_keep(w->dt,
-                     ff + AMIX_WINDOW_MARGIN))
-            goto bail;
+         w->avail = AMIX_WINDOW_KEEP;
+         if (ff + (512 * 1024) > AMIX_WINDOW_KEEP)
+         {
+            w->avail = ff + AMIX_WINDOW_MARGIN;
+            if (!data_transfer_window_grow_keep(w->dt, w->avail))
+               goto bail;
+         }
+         if (w->avail > (size_t)flen)
+            w->avail = (size_t)flen;
       }
 #endif
 
@@ -1680,7 +1685,8 @@ static void task_audio_mixer_handle_wfeed(retro_task_t *task)
           * feed just committed is the right figure.  Monotonic: the
           * decoder clamps a value below the one it holds. */
          size_t hi = (size_t)tell + AMIX_WINDOW_LOOKAHEAD;
-         if (hi < w->avail)
+         /* Native FLAC loops restart with only the head resident. */
+         if (w->mtype != AUDIO_MIXER_TYPE_FLAC && hi < w->avail)
             hi = w->avail;
          w->avail = hi;
          audio_driver_mixer_stream_set_avail((unsigned)w->slot, hi);
