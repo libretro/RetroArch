@@ -451,9 +451,10 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
    int dc_prefix = mbaff_mode == 13 || mbaff_mode == 14;
    int chroma_dc = mb_type == 7 || mb_type == 23;
    int empty_ac = mb_type == 15 || mb_type == 23;
-   int two_ac = mbaff_mode == 15 || mbaff_mode == 16;
+   int plane_counts = mbaff_mode == 17 || mbaff_mode == 18;
+   int two_ac = mbaff_mode == 15 || mbaff_mode == 16 || plane_counts;
    int mbaff = mbaff_mode != 0;
-   int field_pair = mbaff_mode >= 2 && mbaff_mode != 8 && mbaff_mode != 10 && mbaff_mode != 12 && mbaff_mode != 14 && mbaff_mode != 16;
+   int field_pair = mbaff_mode >= 2 && mbaff_mode != 8 && mbaff_mode != 10 && mbaff_mode != 12 && mbaff_mode != 14 && mbaff_mode != 16 && mbaff_mode != 18;
    int predict_pair = mbaff_mode >= 3, filter_pair = mbaff_mode >= 4 && mbaff_mode <= 6;
    int two_slices = mbaff_mode >= 5 && !pcm_tail && !pcm_prefix && !dc_prefix && !two_ac, mixed_pairs = mbaff_mode >= 7;
    int first_idc = mbaff_mode == 7 ? 2 : !filter_pair;
@@ -515,10 +516,18 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
             {
                if (format == 3)
                {
-                  if (two_ac && has_top) bw_fixed(&w, 3, 2);
+                  if (two_ac && !plane_counts && has_top) bw_fixed(&w, 3, 2);
                   else bw_bit(&w, 1); /* zero chroma DC */
                }
-               if (two_ac) two_ac_blocks(&w, cw * ch / 16, has_top, c ^ mb);
+               if (plane_counts)
+               {
+                  for (i = 0; i < cw * ch / 16; i++)
+                  {
+                     if (c == 1) bw_bit(&w, 1); /* zero Cb AC */
+                     else bw_fixed(&w, 5, 4); /* one positive Cr AC, no zeros */
+                  }
+               }
+               else if (two_ac) two_ac_blocks(&w, cw * ch / 16, has_top, c ^ mb);
                else for (i = 0; i < cw * ch / 16; i++) bw_bit(&w, 1);
             }
          }
@@ -571,7 +580,10 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
             if (format != 3) bw_ue(&w, 1);
             bw_se(&w, 0);
             for (c = 0; c < (format == 3 ? 3 : 1); c++)
-               bw_fixed(&w, nc == 2 ? 3 : 1, nc == 2 ? 2 : 1);
+            {
+               int high_context = nc == 2 && (!plane_counts || c == 0);
+               bw_fixed(&w, high_context ? 3 : 1, high_context ? 2 : 1);
+            }
             continue;
          }
          if (pcm_tail)
@@ -634,7 +646,16 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
          uint32_t hash = 2166136261U;
          for (i = 0; i < width * height; i++)
             hash = (hash ^ (p[i / width * stride + i % width] >> (depth - bits))) * 16777619U;
-         if (hash != expected[format-1][field_pair][c]) ok = 0;
+         if (plane_counts)
+         {
+            static const uint32_t per_plane[3][2][3] = {
+               {{0xc81675c5U, 0xb20437c5U, 0x17ba37c5U}, {0x2e64e6c5U, 0xf44c9c45U, 0xd17e2985U}},
+               {{0xc81675c5U, 0x4e1696c5U, 0x28789245U}, {0x2e64e6c5U, 0x4eb0dac5U, 0x6b28f345U}},
+               {{0xc81675c5U, 0x68c16dc5U, 0x16ef7dc5U}, {0x2e64e6c5U, 0xb6d16dc5U, 0x4741bdc5U}}
+            };
+            if (hash != per_plane[format-1][field_pair][c]) ok = 0;
+         }
+         else if (hash != expected[format-1][field_pair][c]) ok = 0;
       }
       else if (dc_prefix)
       {
@@ -719,7 +740,7 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
       char label[112];
       snprintf(label, sizeof(label), "mixed-depth %dY/%dC %s %s%s",
             ybits, cbits, format == 3 ? "4:4:4" : format == 2 ? "4:2:2" : "4:2:0",
-            two_ac ? "Intra16 two AC coefficients" : empty_ac ? "Intra16 zero AC tokens" : chroma_dc ? "Intra16 chroma DC" : mb_type == 3 ? "Intra16 DC prediction" : "PCM with retained planes", mixed_pairs ? (field_pair ? " (field to frame)" : " (frame to field)") : two_slices ? (mbaff_mode == 5 ? " (across slices)" : " (within slices)") : filter_pair ? " (field deblocking)" : predict_pair ? " (horizontal field prediction)" : field_pair ? " (field pair)" : mbaff ? " (frame pair)" : "");
+            plane_counts ? "Intra16 per-plane AC counts" : two_ac ? "Intra16 two AC coefficients" : empty_ac ? "Intra16 zero AC tokens" : chroma_dc ? "Intra16 chroma DC" : mb_type == 3 ? "Intra16 DC prediction" : "PCM with retained planes", mixed_pairs ? (field_pair ? " (field to frame)" : " (frame to field)") : two_slices ? (mbaff_mode == 5 ? " (across slices)" : " (within slices)") : filter_pair ? " (field deblocking)" : predict_pair ? " (horizontal field prediction)" : field_pair ? " (field pair)" : mbaff ? " (frame pair)" : "");
       check(label, ok);
    }
    if (v) rh264_video_close(v);
@@ -990,6 +1011,8 @@ int main(void)
          mixed_depth_case(10, 8, format, format == 3 ? 15 : 23, 14);
          mixed_depth_case(8, 10, format, format == 3 ? 15 : 23, 15);
          mixed_depth_case(10, 8, format, format == 3 ? 15 : 23, 16);
+         mixed_depth_case(8, 10, format, format == 3 ? 15 : 23, 17);
+         mixed_depth_case(10, 8, format, format == 3 ? 15 : 23, 18);
          if (format != 3)
          {
             mixed_depth_case(8, 10, format, 7, 13);

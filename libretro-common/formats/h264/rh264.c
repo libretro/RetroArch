@@ -75,8 +75,8 @@
  * field-coded macroblock pairs outside CAVLC I
  * pictures. Mixed pictures support deblocking within uniform-mode slices.
  * In an unfiltered mixed slice, prediction may cross a pair-mode switch
- * after an all-PCM prefix or a prefix of Intra16 macroblocks with the same AC count
- * in every 4x4 block across all planes. Other prefixes require PCM after the switch.
+ * after an all-PCM prefix or a prefix of Intra16 macroblocks with uniform AC counts
+ * within each plane. Counts may differ between planes. Other prefixes require PCM after the switch.
  * Constrained Baseline encoding lives
  * in rh264_encode.c. Out-of-scope streams are
  * refused at the parameter-set or slice level rather than decoded
@@ -2478,22 +2478,26 @@ static void rh264_deblock(rh264_frame *f, const signed char *sidc,
    }
 }
 
-/* Restore a known uniform coefficient count and the PCM/Intra16 DC neighbour mode. */
-static void rh264_uniform_intra_context(rh264_frame *f, int mbx, int mby, int count)
+typedef struct { uint8_t plane[3]; } rh264_intra_counts;
+
+static const rh264_intra_counts rh264_pcm_counts = {{16, 16, 16}};
+
+/* Restore per-plane coefficient counts and the PCM/Intra16 DC neighbour mode. */
+static void rh264_uniform_intra_context(rh264_frame *f, int mbx, int mby, const rh264_intra_counts *counts)
 {
    int row;
    int cw = f->c444 ? 4 : 2;
    for (row = 0; row < 4; row++)
    {
       size_t pos = ((size_t)(4 * mby + row) * f->mbw + mbx) * 4;
-      memset(f->nzL + pos, count, 4);
+      memset(f->nzL + pos, counts->plane[0], 4);
       memset(f->i4mode + pos, 2, 4);
    }
    for (row = 0; !f->mono && row < f->cmbh / 4; row++)
    {
       size_t pos = ((size_t)(mby * (f->cmbh / 4) + row) * f->mbw + mbx) * cw;
-      memset(f->nzC[0] + pos, count, cw);
-      memset(f->nzC[1] + pos, count, cw);
+      memset(f->nzC[0] + pos, counts->plane[1], cw);
+      memset(f->nzC[1] + pos, counts->plane[2], cw);
    }
 }
 
@@ -2815,7 +2819,7 @@ static int rh264_decode_intra_mb_cavlc(rh264_bits *b, rh264_frame *f,
             rh264_pcm_put(f, u, r*f->cstride+c2, rh264_un(b,cbits));
          for(r=0;r<ch;r++)for(c2=0;c2<cw;c2++)
             rh264_pcm_put(f, v, r*f->cstride+c2, rh264_un(b,cbits));
-         rh264_uniform_intra_context(f, mbx, mby, 16);
+         rh264_uniform_intra_context(f, mbx, mby, &rh264_pcm_counts);
       }
       else return -2;
    return 0;
@@ -4941,37 +4945,38 @@ static void rh264_frame_set_field(rh264_frame *f, int fl);
 enum { RH264_FRAME_PAIRS = 1, RH264_FIELD_PAIRS = 2 };
 
 /* Only AC TotalCoeff enters the neighbouring Intra16 block context.
- * Return the common count, or -1 if a layout switch needs individual counts. */
-static int rh264_intra16_ac_count(const rh264_frame *f, int mbx, int mby,
-      int mb_type)
+ * Collect the count for each plane if all its 4x4 blocks agree. */
+static int rh264_intra16_ac_counts(const rh264_frame *f, int mbx, int mby,
+      int mb_type, rh264_intra_counts *counts)
 {
-   int count;
    uint8_t expected[4];
    int plane;
-   if (mb_type < 1 || mb_type > 24) return -1;
-   if (mb_type <= (f->mono || f->c444 ? 4 : 8)) return 0;
-   count = f->nzL[((size_t)mby * 4 * f->mbw + mbx) * 4];
-   memset(expected, count, sizeof(expected));
+   memset(counts, 0, sizeof(*counts));
+   if (mb_type < 1 || mb_type > 24) return 0;
+   if (mb_type <= (f->mono || f->c444 ? 4 : 8)) return 1;
    for (plane = 0; plane < (f->mono ? 1 : 3); plane++)
    {
       int width = !plane || f->c444 ? 4 : 2;
       int height = plane ? f->cmbh / 4 : 4;
       const uint8_t *nz = plane ? f->nzC[plane - 1] : f->nzL;
       int row;
+      counts->plane[plane] = nz[((size_t)mby * height * f->mbw + mbx) * width];
+      memset(expected, counts->plane[plane], width);
       for (row = 0; row < height; row++)
       {
          size_t pos = ((size_t)(mby * height + row) * f->mbw + mbx) * width;
-         if (memcmp(nz + pos, expected, width)) return -1;
+         if (memcmp(nz + pos, expected, width)) return 0;
       }
    }
-   return count;
+   return 1;
 }
 
 static int rh264_decode_islice(rh264_bits *b,const rh264_sps *sps,
       const rh264_pps *pps,rh264_slice_hdr *sh,rh264_frame *f,int *end_mb, int *pair_modes){
    int mbaddr=sh->first_mb_in_slice, total=f->mbw*f->mbh;
    int field_pair = 0, saw_field_pair = 0, saw_frame_pair = 0;
-   int prefix_count = 0, pcm_only = 0;
+   rh264_intra_counts prefix_counts = {{0, 0, 0}};
+   int uniform_prefix = 1, pcm_only = 0;
    int context_end[2];
 
    rh264_frame field_view;
@@ -5009,7 +5014,7 @@ static int rh264_decode_islice(rh264_bits *b,const rh264_sps *sps,
          {
             if (sh->disable_deblocking_filter_idc != 1)
                return -1;
-            if (prefix_count < 0)
+            if (!uniform_prefix)
                pcm_only = 1;
             else
             {
@@ -5022,7 +5027,7 @@ static int rh264_decode_islice(rh264_bits *b,const rh264_sps *sps,
                   int x, y;
                   rh264_mb_pos(addr, f->mbw, 1, &x, &y);
                   if (field_pair) y = y / 2 + (addr & 1) * (f->mbh / 2);
-                  rh264_uniform_intra_context(f, x, y, prefix_count);
+                  rh264_uniform_intra_context(f, x, y, &prefix_counts);
                }
             }
          }
@@ -5068,13 +5073,18 @@ static int rh264_decode_islice(rh264_bits *b,const rh264_sps *sps,
          if (f->mbqp) f->mbqp[mby*f->mbw+mbx] = (uint8_t)(
                f->mbaff && mb_type == 25 ? f->qpbd : RH264_QPP(f));
       }
-      if (f->mbaff && sh->disable_deblocking_filter_idc == 1 && prefix_count >= 0)
+      if (f->mbaff && sh->disable_deblocking_filter_idc == 1 && uniform_prefix)
       {
          const rh264_frame *view = field_pair ? &field_view : f;
-         int count = mb_type == 25 ? 16 : rh264_intra16_ac_count(view,
-               mbx, field_pair ? mby / 2 : mby, mb_type);
-         if (mbaddr == sh->first_mb_in_slice) prefix_count = count;
-         else if (count != prefix_count) prefix_count = -1;
+         rh264_intra_counts counts;
+         if (mb_type == 25)
+            counts = rh264_pcm_counts;
+         else
+            uniform_prefix = rh264_intra16_ac_counts(view, mbx,
+                  field_pair ? mby / 2 : mby, mb_type, &counts);
+         if (mbaddr == sh->first_mb_in_slice) prefix_counts = counts;
+         else if (memcmp(counts.plane, prefix_counts.plane, sizeof(counts.plane)))
+            uniform_prefix = 0;
          context_end[field_pair] = mbaddr + 1;
       }
       if (f->row_done && mbx == f->mbw - 1)
