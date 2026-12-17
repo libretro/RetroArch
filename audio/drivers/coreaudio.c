@@ -1132,7 +1132,6 @@ static void *coreaudio_init(const char *device,
    RARCH_LOG("[CoreAudio] Using output sample rate of %.1f Hz.\n",
          (float)real_desc.mSampleRate);
    *new_rate = real_desc.mSampleRate;
-   buffer_frames = (uint64_t)latency * (*new_rate) / 1000;
    dev->output_rate = *new_rate;
 
 
@@ -1175,6 +1174,7 @@ static void *coreaudio_init(const char *device,
    /* Enforce minimum latency to prevent buffer issues */
    if (latency < 8)
       latency = 8;
+   buffer_frames = (uint64_t)latency * (*new_rate) / 1000;
 
 #if !TARGET_OS_IPHONE
    /* The HAL's IO buffer: how much the render callback is asked for at
