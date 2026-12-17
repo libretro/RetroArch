@@ -104,9 +104,10 @@ static int shared_lend(IAudioRenderClient *renderer)
    w.frame_size = 2;
    w.engine_buffer_size = 4;
    w.fifo_size = 8;
-   if (!retro_spsc_init(&w.ring, w.fifo_size))
+   if (!wasapi_init_ring(&w))
       return 0;
-   passed = audio_wasapi.write_begin(&w, 8, &region) == 8;
+   passed = w.ring.capacity == w.fifo_size &&
+         audio_wasapi.write_begin(&w, 8, &region) == 8;
    if (passed)
       memcpy(region, "abcdefgh", 8);
    passed = passed && audio_wasapi.write_end(&w, 8) == 8 &&
@@ -180,7 +181,7 @@ int main(void)
    w.frame_size = 2;
    w.engine_buffer_size = 4;
    w.fifo_size = sizeof(queued);
-   if (!retro_spsc_init(&w.ring, w.fifo_size))
+   if (!wasapi_init_ring(&w))
       return 1;
    w.write_event = CreateEventA(NULL, FALSE, FALSE, NULL);
    passed = wasapi_write(&w, "abcdefgh", 8) == 8 &&

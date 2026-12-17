@@ -1827,6 +1827,18 @@ static bool wasapi_pump_start(wasapi_t *w);
 static void wasapi_pump_stop(wasapi_t *w);
 #endif
 
+static bool wasapi_init_ring(wasapi_t *w)
+{
+   size_t pass_bytes = 0;
+#ifdef HAVE_THREADS
+   /* Only a PCM pump can accept extra space via set_pass_bytes. */
+   if (!w->ac3)
+      pass_bytes = (size_t)WASAPI_PASS_FRAMES * w->frame_size;
+#endif
+   return w->fifo_size <= SIZE_MAX - pass_bytes &&
+         retro_spsc_init_mirrored(&w->ring, w->fifo_size + pass_bytes);
+}
+
 static void *wasapi_init(const char *dev_id, unsigned rate, unsigned latency,
       unsigned *new_rate)
 {
@@ -2012,9 +2024,6 @@ static void *wasapi_init(const char *dev_id, unsigned rate, unsigned latency,
       if (w->ac3 && fifo_bytes < (size_t)IEC61937_AC3_BURST_BYTES * 4 + 1)
          fifo_bytes     = (size_t)IEC61937_AC3_BURST_BYTES * 4 + 1;
       w->fifo_size = fifo_bytes;
-      if (!retro_spsc_init_mirrored(&w->ring, fifo_bytes
-               + (size_t)WASAPI_PASS_FRAMES * w->frame_size))
-         goto error;
       RARCH_LOG("[WASAPI] Exclusive: %u ms setting as a %u-frame fifo (%u ms, rate control holds it about half full) in front of a %u-frame device period (%.1f ms); about %u ms from write to the device.\n",
             latency,
             (unsigned)(fifo_bytes / w->frame_size),
@@ -2121,15 +2130,15 @@ static void *wasapi_init(const char *dev_id, unsigned rate, unsigned latency,
       }
 
       w->fifo_size = sh_buffer_length * w->frame_size;
-      if (!retro_spsc_init_mirrored(&w->ring, w->fifo_size
-               + (size_t)WASAPI_PASS_FRAMES * w->frame_size))
-         goto error;
       RARCH_LOG("[WASAPI] Shared: %u ms setting as a %u-frame fifo (%u ms) in front of a %u-frame engine buffer (%u ms) fed a %s-frame period at a time; %u ms in all, rate control holds the fifo about half full.\n",
             latency, sh_buffer_length, (unsigned)((uint64_t)sh_buffer_length * 1000 / rate),
             frame_count, (unsigned)((uint64_t)frame_count * 1000 / rate),
             (w->flags & WASAPI_FLG_LOWLAT) ? "small" : "480",
             (unsigned)(((uint64_t)sh_buffer_length + frame_count) * 1000 / rate));
    }
+
+   if (!wasapi_init_ring(w))
+      goto error;
 
 #ifdef HAVE_THREADS
    /* The ring is shared between the writer and the pump, in both
