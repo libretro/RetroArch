@@ -138,16 +138,20 @@ int gt_thumbnail_lookup_test(void)
       gt_playlist_entry = NULL;
    }
    {
-      char label[NAME_MAX_LENGTH + 8];
+      char label[PATH_MAX_LENGTH + 8];
       char expected[sizeof(pd->content_img)];
       memset(label, 'x', sizeof(label) - 1);
       label[sizeof(label) - 1] = '\0';
       if (!gfx_thumbnail_set_content(pd, label)
-            || strlen(pd->content_label) != NAME_MAX_LENGTH - 1)
+            || strlen(pd->content_label) != NAME_MAX_LENGTH - 1
+            || strlen(pd->content_path) != PATH_MAX_LENGTH - 1
+            || memcmp(pd->content_path, label, PATH_MAX_LENGTH - 1))
          bad = 1;
       gfx_thumbnail_fill_content_img(expected, sizeof(expected),
             pd->content_label, false);
-      if (strcmp(pd->content_img, expected))
+      if (strcmp(pd->content_img, expected)
+            || !gfx_thumbnail_set_content(pd, "A&B")
+            || strcmp(pd->content_path, "A&B"))
          bad = 1;
    }
    {

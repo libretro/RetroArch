@@ -3454,9 +3454,11 @@ bool gfx_thumbnail_set_content(gfx_thumbnail_path_data_t *path_data, const char 
    /* Determine content image name */
    gfx_thumbnail_set_label_images(path_data, label_len);
 
-   /* Have to set content path to *something*...
-    * Just use label value (it doesn't matter) */
-   strlcpy(path_data->content_path, label, sizeof(path_data->content_path));
+   /* The fallback path can hold more of the original label than
+    * content_label. Reuse the source length from strlcpy above. */
+   label_len = MIN(label_len, sizeof(path_data->content_path) - 1);
+   memcpy(path_data->content_path, label, label_len);
+   path_data->content_path[label_len] = '\0';
 
    /* Redundant error check... */
    return *path_data->content_img;
