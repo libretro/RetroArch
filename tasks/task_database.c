@@ -300,6 +300,9 @@ typedef struct scan_members
    uint32_t       set_fp;     /* 0: none */
    char           first_ext[16];
    bool           torrentzip; /* a zip TorrentZip wrote */
+   /* Keep a single ROM and its name in the directory allocation. */
+   scan_member_t first_member;
+   char          first_name[128];
 } scan_members_t;
 
 typedef struct database_state_handle
@@ -1401,8 +1404,10 @@ static void task_database_members_free(scan_members_t *m)
       for (i = 0; i < m->count; i++)
          free(m->list[i].hit_name);
    }
-   free(m->list);
-   free(m->names);
+   if (m->list != &m->first_member)
+      free(m->list);
+   if (m->names != m->first_name)
+      free(m->names);
    free(m);
 }
 
@@ -1445,7 +1450,7 @@ static uint32_t task_database_members_fp(const scan_members_t *m)
       }
       crcs[n++] = m->list[i].crc;
    }
-   if (n)
+   if (n > 1)
       qsort(crcs, n, sizeof(*crcs), task_database_crc_cmp);
    for (i = 0; i < n; i++)
    {
@@ -1479,9 +1484,9 @@ static scan_members_t *task_database_members_read(const char *path)
 #ifdef HAVE_COMPRESSION
    scan_members_walk_t *w         = (scan_members_walk_t*)calloc(1, sizeof(*w));
    scan_members_t      *m         = (scan_members_t*)calloc(1, sizeof(*m));
-   size_t               cap       = 0;
+   size_t               cap       = 1;
    size_t               used      = 0;
-   size_t               names_cap = 0;
+   size_t               names_cap = sizeof(m->first_name);
    bool                 first     = true;
    bool                 blank     = false;
    bool                 ok        = w && m;
@@ -1489,6 +1494,8 @@ static scan_members_t *task_database_members_read(const char *path)
 
    if (ok)
    {
+      m->list = &m->first_member;
+      m->names = m->first_name;
       w->state.type      = ARCHIVE_TRANSFER_INIT;
       w->state.name_dirs = true;
       file_archive_parse_file_iterate(&w->state, &returnerr, path, NULL,
@@ -1535,9 +1542,19 @@ static scan_members_t *task_database_members_read(const char *path)
       }
       if (m->count == cap)
       {
-         size_t         ncap = cap ? cap * 2 : 64;
-         scan_member_t *tmp  = (scan_member_t*)realloc(m->list,
-               ncap * sizeof(*tmp));
+         size_t ncap = cap * 2;
+         scan_member_t *tmp;
+         if (m->list == &m->first_member)
+         {
+            /* The directory count is a hint, including folders. */
+            if (w->state.step_total > ncap)
+               ncap = w->state.step_total > 64 ? 64 : w->state.step_total;
+            tmp = (scan_member_t*)malloc(ncap * sizeof(*tmp));
+            if (tmp)
+               tmp[0] = m->first_member;
+         }
+         else
+            tmp = (scan_member_t*)realloc(m->list, ncap * sizeof(*tmp));
          if (!tmp)
          {
             ok = false;
@@ -1548,11 +1565,19 @@ static scan_members_t *task_database_members_read(const char *path)
       }
       if (used + len + 1 > names_cap)
       {
-         size_t ncap = names_cap ? names_cap * 2 : 1024;
+         size_t ncap = names_cap * 2;
          char  *tmp;
          while (ncap < used + len + 1)
             ncap *= 2;
-         if (!(tmp = (char*)realloc(m->names, ncap)))
+         if (m->names == m->first_name)
+         {
+            tmp = (char*)malloc(ncap);
+            if (tmp && used)
+               memcpy(tmp, m->first_name, used);
+         }
+         else
+            tmp = (char*)realloc(m->names, ncap);
+         if (!tmp)
          {
             ok = false;
             break;
