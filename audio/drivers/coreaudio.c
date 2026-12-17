@@ -2534,6 +2534,7 @@ static void *coreaudio_mic_open(void *driver_context, const char *device,
    AURenderCallbackStruct cb;
    void *comp;
    UInt32 one = 1, zero = 0, max_frames = 4096, max_frames_size = sizeof(max_frames);
+   uint64_t fifo_frames;
    size_t fifo_size;
 
    if (!drv)
@@ -2669,9 +2670,14 @@ static void *coreaudio_mic_open(void *driver_context, const char *device,
    if ((uint64_t)max_frames * mic->format.mBytesPerFrame > UINT32_MAX)
       goto error;
    mic->cb_buf_size = (size_t)max_frames * mic->format.mBytesPerFrame;
-   fifo_size = (size_t)latency * mic->sample_rate * mic->format.mBytesPerFrame / 1000;
-   if (!fifo_size)
-      fifo_size = (size_t)mic->sample_rate * mic->format.mBytesPerFrame / 10;
+   /* Size the logical FIFO in complete frames. Zero latency requests
+    * the default 100 ms buffer; a shorter request still fits one frame. */
+   fifo_frames = (uint64_t)(latency ? latency : 100) * mic->sample_rate / 1000;
+   if (!fifo_frames)
+      fifo_frames = 1;
+   if (fifo_frames > SIZE_MAX / mic->format.mBytesPerFrame)
+      goto error;
+   fifo_size = (size_t)fifo_frames * mic->format.mBytesPerFrame;
    mic->ring_size = fifo_size;
    /* A mirrored FIFO lets AudioUnitRender write a slice across the wrap.
     * The queue falls back to ordinary storage when mirroring is unavailable. */
