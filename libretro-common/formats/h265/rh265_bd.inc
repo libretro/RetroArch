@@ -533,7 +533,7 @@ static void RH265_FN(mc_pu)(rh265_dec *d, int x0, int y0, int w, int h,
             sh->luma_w[l][ri], sh->luma_o[l][ri], 0, 0);
    }
 
-   /* chroma */
+   if (!d->sps->chroma_format_idc) return;
    for (c = 1; c < 3; c++)
    {
       int xc = x0 >> 1, yc = y0 >> 1, wc = w >> 1, hc = h >> 1;
@@ -771,7 +771,7 @@ static void RH265_FN(deblock_rows)(rh265_dec *d, int y_lo, int y_hi)
             if (kp || kq)
                RH265_FN(edge_keep_restore)(pix, 1, d->strd[0], 3, kp, kq, keep);
          }
-         if (bs == 2 && (x & 15) == 0 && (y & 7) == 0 &&
+         if (d->sps->chroma_format_idc && bs == 2 && (x & 15) == 0 && (y & 7) == 0 &&
              (y >> 1) + 4 <= d->ph[1])
          {
             int qp = (d->qpy[(y >> 3) * d->w8 + ((x - 1) >> 3)]
@@ -824,7 +824,7 @@ static void RH265_FN(deblock_rows)(rh265_dec *d, int y_lo, int y_hi)
             if (kp || kq)
                RH265_FN(edge_keep_restore)(pix, d->strd[0], 1, 3, kp, kq, keep);
          }
-         if (bs == 2 && (y & 15) == 0 && (x & 7) == 0 &&
+         if (d->sps->chroma_format_idc && bs == 2 && (y & 15) == 0 && (x & 7) == 0 &&
              (x >> 1) + 4 <= d->pw[1])
          {
             int qp = (d->qpy[((y - 1) >> 3) * d->w8 + (x >> 3)]
@@ -956,7 +956,7 @@ static int RH265_FN(sao_row)(rh265_dec *d, int ry)
     * rather than the whole picture copied and freed per picture. The
     * line above comes from the previous band, where it is still
     * pre-SAO; the rest from the picture. */
-   for (c_idx = 0; c_idx < 3; c_idx++)
+   for (c_idx = 0; c_idx < (sps->chroma_format_idc ? 3 : 1); c_idx++)
    {
       int shift  = c_idx ? 1 : 0;
       int ctb    = 1 << (sps->log2_ctb - shift);
@@ -972,7 +972,7 @@ static int RH265_FN(sao_row)(rh265_dec *d, int ry)
       }
    }
    {
-      for (c_idx = 0; c_idx < 3; c_idx++)
+      for (c_idx = 0; c_idx < (sps->chroma_format_idc ? 3 : 1); c_idx++)
       {
          int shift  = c_idx ? 1 : 0;
          int ctb    = 1 << (sps->log2_ctb - shift);
@@ -992,7 +992,7 @@ static int RH265_FN(sao_row)(rh265_dec *d, int ry)
          memcpy(band + row, pic + (size_t)y0 * row, row * (size_t)(h + below));
       }
       for (rx = 0; rx < sps->ctb_w; rx++)
-         for (c_idx = 0; c_idx < 3; c_idx++)
+         for (c_idx = 0; c_idx < (sps->chroma_format_idc ? 3 : 1); c_idx++)
          {
             int shift = c_idx ? 1 : 0;
             int y0    = ry << (sps->log2_ctb - shift);

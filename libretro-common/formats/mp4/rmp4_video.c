@@ -2750,26 +2750,38 @@ const uint32_t *rmp4_video_stream_render(rmp4_video_stream_t *s)
          return dst;
       }
 #endif
-      case 3:  /* H.264: planes valid until the next decode or drain */
+      case 3:  /* H.264 */
+      case 4:  /* H.265 */
       {
          const uint8_t *y, *u, *v;
-         int ys, uvs, w, h, cw, ch;
-         y = rh264_video_plane(s->h264, 0, &ys,  &w,  &h);
-         u = rh264_video_plane(s->h264, 1, &uvs, &cw, &ch);
-         v = rh264_video_plane(s->h264, 2, &uvs, &cw, &ch);
+         int ys, uvs, w, h, cw, ch, bd;
+         if (s->rndr_kind == 3)
+         {
+            bd = rh264_video_bit_depth(s->h264);
+            y = rh264_video_plane(s->h264, 0, &ys,  &w,  &h);
+            u = rh264_video_plane(s->h264, 1, &uvs, &cw, &ch);
+            v = rh264_video_plane(s->h264, 2, &uvs, &cw, &ch);
+         }
+         else
+         {
+            bd = rh265_video_bit_depth(s->h265);
+            y = rh265_video_plane(s->h265, 0, &ys,  &w,  &h);
+            u = rh265_video_plane(s->h265, 1, &uvs, &cw, &ch);
+            v = rh265_video_plane(s->h265, 2, &uvs, &cw, &ch);
+         }
          if (!y || !u || !v)
             return NULL;
          if ((unsigned)w > s->width)
             w = (int)s->width;
          if ((unsigned)h > s->height)
             h = (int)s->height;
-         if (rh264_video_bit_depth(s->h264) > 8)
+         if (bd > 8)
          {
             /* High 10 and friends: uint16_t samples, stride in
              * samples.  10-bit 4:2:0 goes where H.265 Main10 goes -
              * the shared HDR blits, XRGB2101010 when the caller asked
              * for it; anything else scales down to the 8-bit path. */
-            int bd = rh264_video_bit_depth(s->h264);
+
             rmp4_blit_ctx_t c;
             if (bd == 10 && cw < w && ch < h)
             {
@@ -2810,52 +2822,6 @@ const uint32_t *rmp4_video_stream_render(rmp4_video_stream_t *s)
                RMP4_BLIT_CTX(c, s, dst, w, y, u, v, ys, uvs, 0, s->emit_argb);
                c.cvsh = (ch < h) ? 1 : 0;
             }
-            rmp4_video_blit_frame(s, &c, (unsigned)h);
-         }
-         return dst;
-      }
-      case 4:  /* H.265: planes valid until the next decode or drain */
-      {
-         const uint8_t *y, *u, *v;
-         int ys, uvs, w, h, cw, ch;
-         y = rh265_video_plane(s->h265, 0, &ys,  &w,  &h);
-         u = rh265_video_plane(s->h265, 1, &uvs, &cw, &ch);
-         v = rh265_video_plane(s->h265, 2, &uvs, &cw, &ch);
-         if (!y || !u || !v)
-            return NULL;
-         if ((unsigned)w > s->width)
-            w = (int)s->width;
-         if ((unsigned)h > s->height)
-            h = (int)s->height;
-         if (rh265_video_bit_depth(s->h265) == 10)
-         {
-            /* Main10: the plane pointers reference uint16_t samples
-             * with the stride in samples; hand them to the shared
-             * high-bit-depth blits exactly as the VP9 arm does. */
-            rmp4_blit_ctx_t c;
-            if (rmp4_video_wants_fp16(s))
-            {
-               RMP4_BLIT_CTX(c, s, dst, w, y, u, v, ys, uvs, 5, 0);
-               s->is_fp16 = 1;
-            }
-            else if (s->want10)
-            {
-               RMP4_BLIT_CTX(c, s, dst, w, y, u, v, ys, uvs, 4, 0);
-               s->is10 = 1;
-            }
-            else
-               RMP4_BLIT_CTX(c, s, dst, w, y, u, v, ys, uvs, 3,
-                     s->emit_argb ? 0 : 1);
-            rmp4_video_blit_frame(s, &c, (unsigned)h);
-            return dst;
-         }
-         /* rh265 is 4:2:0 only, so the chroma-vertical-shift argument
-          * the H.264 arm derives is always 1 here; keep the same
-          * derivation anyway so the two arms stay textually parallel. */
-         {
-            rmp4_blit_ctx_t c;
-            RMP4_BLIT_CTX(c, s, dst, w, y, u, v, ys, uvs, 0, s->emit_argb);
-            c.cvsh = (ch < h) ? 1 : 0;
             rmp4_video_blit_frame(s, &c, (unsigned)h);
          }
          return dst;

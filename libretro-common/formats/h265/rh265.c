@@ -100,7 +100,8 @@
  * while other tiles still need reconstruction. Hardware tiles remain
  * outside the common hardware wrapper's supported parameter snapshot.
  *
- * What it does not implement: 4:2:2, 4:4:4 and monochrome, sample depths
+ * Monochrome pictures expose one shared neutral chroma plane for U and V.
+ * What it does not implement: 4:2:2, 4:4:4, sample depths
  * other than 8, 10 and 12, unequal component depths or encoding. Out-of-scope
  * streams are refused at the parameter-set or slice level.
  *
@@ -1097,7 +1098,7 @@ typedef struct
  * to 0 for references whose flag is absent, so the prediction stage can
  * apply the weighted formulas unconditionally when weighting is on. */
 static int rh265_parse_pred_weight_table(rh265_bits *b, rh265_shdr *sh,
-      int is_b)
+      int is_b, int chroma)
 {
    int list, i, c;
    int nlists = is_b ? 2 : 1;
@@ -1105,7 +1106,7 @@ static int rh265_parse_pred_weight_table(rh265_bits *b, rh265_shdr *sh,
    sh->luma_log2_denom = (int)rh265_ue(b);
    if (sh->luma_log2_denom > 7)
       return -1;
-   sh->chroma_log2_denom = sh->luma_log2_denom + (int)rh265_se(b);
+   sh->chroma_log2_denom = sh->luma_log2_denom + (chroma ? (int)rh265_se(b) : 0);
    if (sh->chroma_log2_denom < 0 || sh->chroma_log2_denom > 7)
       return -1;
    for (list = 0; list < nlists; list++)
@@ -1116,7 +1117,7 @@ static int rh265_parse_pred_weight_table(rh265_bits *b, rh265_shdr *sh,
       for (i = 0; i < nrefs; i++)
          lflag[i] = (uint8_t)rh265_u1(b);
       for (i = 0; i < nrefs; i++)
-         cflag[i] = (uint8_t)rh265_u1(b);
+         cflag[i] = chroma ? (uint8_t)rh265_u1(b) : 0;
       for (i = 0; i < nrefs; i++)
       {
          sh->luma_w[list][i] = (int16_t)(1 << sh->luma_log2_denom);
@@ -1272,7 +1273,7 @@ static int rh265_parse_slice_header(rh265_bits *b, int nal_type,
    if (s->sao_enabled)
    {
       sh->sao_luma   = (int)rh265_u1(b);
-      sh->sao_chroma = (int)rh265_u1(b);
+      sh->sao_chroma = s->chroma_format_idc && rh265_u1(b);
    }
    if (sh->slice_type != RH265_SLICE_I)
    {
@@ -1334,7 +1335,7 @@ static int rh265_parse_slice_header(rh265_bits *b, int nal_type,
       if ((p->weighted_pred && sh->slice_type == RH265_SLICE_P) ||
           (p->weighted_bipred && is_b))
       {
-         if (rh265_parse_pred_weight_table(b, sh, is_b) < 0)
+         if (rh265_parse_pred_weight_table(b, sh, is_b, s->chroma_format_idc) < 0)
             return -1;
       }
       sh->max_merge = 5 - (int)rh265_ue(b);
@@ -2904,6 +2905,9 @@ static int rh265_transform_unit(rh265_dec *d, int x0, int y0,
             return -1;
    }
 
+   if (!d->sps->chroma_format_idc)
+      return 0;
+
    if (log2_size > 2)
    {
       if (d->cu_pred_intra)
@@ -2975,7 +2979,7 @@ static int rh265_transform_tree(rh265_dec *d, int x0, int y0,
       split = (log2_size > sps->log2_max_tb) ||
               (d->intra_split && depth == 0) || inter_split;
 
-   if (log2_size > 2)
+   if (sps->chroma_format_idc && log2_size > 2)
    {
       if (depth == 0 || cbf_cb)
          cbf_cb = rh265_cabac_decode(&d->cb, RH265_CTX_CBF_CB_CR + depth);
@@ -3929,14 +3933,14 @@ static int rh265_coding_unit(rh265_dec *d, int x0, int y0, int log2_cb)
       rh265_cabac *cb = &d->cb;
       int samples = cb_size * cb_size;
       int bytes = (samples * sps->pcm_depth[0] +
-                   (samples / 2) * sps->pcm_depth[1]) / 8;
+                   (sps->chroma_format_idc ? samples / 2 : 0) * sps->pcm_depth[1]) / 8;
       int plane;
       /* The arithmetic decoder has consumed the final byte of the
        * terminated substream. PCM samples start at the next byte. */
       if (cb->end - cb->buf < bytes + 2)
          return -1;
       cb->bitcnt = 0;
-      for (plane = 0; plane < 3; plane++)
+      for (plane = 0; plane < (sps->chroma_format_idc ? 3 : 1); plane++)
       {
          int shift = plane != 0;
          int size = cb_size >> shift;
@@ -3993,6 +3997,7 @@ static int rh265_coding_unit(rh265_dec *d, int x0, int y0, int log2_cb)
                x0 + pb_size * j, y0 + pb_size * i, pb_size,
                prev_flag[2 * i + j], mpm_or_rem[2 * i + j]);
 
+   if (sps->chroma_format_idc)
    {
       int chroma_mode;
       if (!rh265_cabac_decode(&d->cb, RH265_CTX_INTRA_CHROMA_PRED_MODE))
@@ -4336,7 +4341,7 @@ struct rh265_video
    rh265_dec *cur;
    int        nctx;
    int alloc_w, alloc_h;      /* dimensions the frame buffers were sized for */
-   int alloc_bd;
+   int alloc_bd, alloc_chroma;
    int poc;
    int prev_poc_tid0;         /* prevTid0Pic POC for 8.3.1 */
    int length_size;           /* NAL length prefix size from hvcC, else 0 */
@@ -4383,6 +4388,21 @@ struct rh265_video
    void      *pool;
    unsigned   threads;
 };
+
+/* A synchronous slice with no emulation prevention bytes already is
+ * an RBSP. Its packet remains live until decoding returns. */
+static int rh265_has_escape(const uint8_t *p, size_t len)
+{
+   const uint8_t *end = p + len;
+   const uint8_t *q = p + (len < 2 ? len : 2);
+   while ((q = (const uint8_t*)memchr(q, 3, (size_t)(end - q))) != NULL)
+   {
+      if (!q[-1] && !q[-2])
+         return 1;
+      q++;
+   }
+   return 0;
+}
 
 /* Unescape into the decoder's scratch block instead of a fresh
  * allocation: len bytes of RBSP, then (want_esc) room for one escape
@@ -4498,18 +4518,19 @@ static int rh265_alloc_frame(rh265_video *v, const rh265_sps *s)
    d->pel_bytes = 1 + (d->bd > 8);
    d->fns       = rh265_get_fns(d->bd);
    if (v->alloc_w == s->width && v->alloc_h == s->height
-         && v->alloc_bd == d->bd && d->ipm
+         && v->alloc_bd == d->bd && v->alloc_chroma == s->chroma_format_idc && d->ipm
          && d->meta_ctbs == s->pic_size_ctbs)
       return 0;
    /* The DPB and every context go when the geometry changes; a
     * context arriving at a geometry the decoder already has, or with
     * another CTB size, takes only its own maps. */
    if (v->alloc_w != s->width || v->alloc_h != s->height
-         || v->alloc_bd != d->bd)
+         || v->alloc_bd != d->bd || v->alloc_chroma != s->chroma_format_idc)
       rh265_free_frame(v);
    else
       rh265_dec_free_meta(d);
    v->alloc_bd = d->bd;
+   v->alloc_chroma = s->chroma_format_idc;
    d->pw[0] = s->width;      d->ph[0] = s->height;
    d->pw[1] = s->width >> 1; d->ph[1] = s->height >> 1;
    d->pw[2] = d->pw[1];      d->ph[2] = d->ph[1];
@@ -4583,6 +4604,12 @@ static int rh265_pic_alloc(rh265_video *v, int slot)
    }
    for (i = 0; i < 3; i++)
    {
+      /* Both borrowed chroma views of a monochrome picture are neutral. */
+      if (i == 2 && !v->alloc_chroma)
+      {
+         off[i] = off[1];
+         continue;
+      }
       off[i] = cur;
       cur    = RH265_ARENA_NEXT(cur,
             (size_t)d->strd[i] * d->ph[i] * d->pel_bytes);
@@ -4598,6 +4625,7 @@ static int rh265_pic_alloc(rh265_video *v, int slot)
    {
       size_t n = (size_t)d->strd[i] * d->ph[i];
       p->pl[i] = p->arena + off[i];
+      if (i == 2 && !v->alloc_chroma) continue;
       if (!i)
          memset(p->pl[i], 0, n * d->pel_bytes);
       else if (d->bd == 8)
@@ -5165,6 +5193,21 @@ static void rh265_ctx_unpin(rh265_dec *d)
    d->npinned = 0;
 }
 
+static void rh265_ctx_finish_slices(rh265_dec *d)
+{
+   if (d->job_rc == 0 && d->cur && d->ctb_end >= d->sps->pic_size_ctbs
+         && !d->completed)
+   {
+      if (rh265_filters_finish(d) < 0)
+         d->job_rc = -1;
+      d->completed = 1;
+   }
+   if (d->cur && !d->completed)
+      /* refused or short: nobody may wait on it; the caller learns */
+      rh265_pic_publish_rows(d->cur, d->sps->ctb_h);
+   rh265_ctx_unpin(d);
+}
+
 /* Drain the context's slice queue in order, then complete the picture
  * once the slices cover it: the picture's own work, reading nothing
  * of the sequence. Runs on the submitting thread today and on a pool
@@ -5191,17 +5234,7 @@ static void rh265_ctx_run_slices(rh265_video *v, rh265_dec *d)
       }
       rh265_job_park(v, j);
    }
-   if (d->job_rc == 0 && d->cur && d->ctb_end >= d->sps->pic_size_ctbs
-         && !d->completed)
-   {
-      if (rh265_filters_finish(d) < 0)
-         d->job_rc = -1;
-      d->completed = 1;
-   }
-   if (d->cur && !d->completed)
-      /* refused or short: nobody may wait on it; the caller learns */
-      rh265_pic_publish_rows(d->cur, d->sps->ctb_h);
-   rh265_ctx_unpin(d);
+   rh265_ctx_finish_slices(d);
 }
 
 #ifdef HAVE_THREADS
@@ -5527,7 +5560,7 @@ static int rh265_parse_segment(rh265_video *v, rh265_bits *b,
 static int rh265_handle_nal(rh265_video *v, const uint8_t *nal, size_t len)
 {
    int nal_type, ret = 0;
-   uint8_t *rbsp;
+   const uint8_t *rbsp;
    size_t rbsp_size;
    uint32_t *esc_pos = NULL;
    int esc_count = 0;
@@ -5574,7 +5607,7 @@ static int rh265_handle_nal(rh265_video *v, const uint8_t *nal, size_t len)
       ret = rh265_parse_sps(nal + 2, len - 2, 1, sp, &id);
       if (ret == 0)
       {
-         if (sp->chroma_format_idc != 1 ||
+         if (sp->chroma_format_idc > 1 ||
              (sp->bit_depth_luma != 8 && sp->bit_depth_luma != 10 && sp->bit_depth_luma != 12) ||
              sp->bit_depth_chroma != sp->bit_depth_luma)
             ret = -2;                   /* out of the supported profile */
@@ -5611,7 +5644,12 @@ static int rh265_handle_nal(rh265_video *v, const uint8_t *nal, size_t len)
       /* slice segment */
       rh265_bits b;
       rh265_shdr *shp = &v->sh_tmp;
-      if (!(rbsp = rh265_unescape_scratch(v, nal + 2, len - 2, &rbsp_size,
+      if (!v->threaded && !rh265_has_escape(nal + 2, len - 2))
+      {
+         rbsp = nal + 2;
+         rbsp_size = len - 2;
+      }
+      else if (!(rbsp = rh265_unescape_scratch(v, nal + 2, len - 2, &rbsp_size,
             &esc_pos, &esc_count, 1)))
          return -1;
       rh265_bits_init(&b, rbsp, rbsp_size);
@@ -5788,14 +5826,21 @@ static int rh265_handle_nal(rh265_video *v, const uint8_t *nal, size_t len)
             {
                if (!shp->first_slice_in_pic && !shp->dependent_segment)
                   v->cur->slice_seq++;
-               if (!rh265_ctx_queue_slice(v, v->cur, rbsp, rbsp_size,
-                        b.bitpos, esc_pos, esc_count))
-                  return -1;
-               if (!v->threaded)
+               if (v->threaded)
                {
-                  /* one after the other: the slice runs now, and the
-                   * picture is sequenced the moment it is complete */
-                  rh265_ctx_run_slices(v, v->cur);
+                  if (!rh265_ctx_queue_slice(v, v->cur, rbsp, rbsp_size,
+                           b.bitpos, esc_pos, esc_count))
+                     return -1;
+               }
+               else
+               {
+                  int end = rh265_decode_slice_data(v, v->cur, rbsp, rbsp_size,
+                        b.bitpos, esc_pos, esc_count);
+                  if (end < 0)
+                     v->cur->job_rc = -1;
+                  else
+                     v->cur->ctb_end = end;
+                  rh265_ctx_finish_slices(v->cur);
                   if (v->cur->job_rc < 0)
                      return -1;
                   if (v->cur->completed)
@@ -6920,7 +6965,7 @@ const uint8_t *rh265_video_plane(const rh265_video *v, int plane,
       int *stride, int *width, int *height)
 {
    const rh265_sps *s;
-   int shift;
+   int shift, crop_unit;
    const rh265_pic *pic;
    if (!v || v->out_pic < 0 || plane < 0 || plane > 2)
       return NULL;
@@ -6929,19 +6974,20 @@ const uint8_t *rh265_video_plane(const rh265_video *v, int plane,
       return NULL;
    s = v->cur->sps;
    shift = plane ? 1 : 0;
+   crop_unit = s->chroma_format_idc ? 2 : 1;
    /* conformance-window offsets are coded in chroma units (SubWidthC =
     * SubHeightC = 2 for 4:2:0); the luma crop is twice the coded value */
    if (stride) *stride = v->cur->strd[plane];
-   if (width)  *width  = (s->width  - 2 * (s->crop_left + s->crop_right))
+   if (width)  *width  = (s->width  - crop_unit * (s->crop_left + s->crop_right) + shift)
          >> shift;
-   if (height) *height = (s->height - 2 * (s->crop_top + s->crop_bottom))
+   if (height) *height = (s->height - crop_unit * (s->crop_top + s->crop_bottom) + shift)
          >> shift;
    /* the returned pointer is bytes; above 8 bits the caller casts to
     * uint16_t and indexes with the sample stride, as with the VP9
     * high-bit-depth planes */
    return pic->pl[plane]
-         + (((s->crop_top << 1) >> shift) * v->cur->strd[plane]
-            + ((s->crop_left << 1) >> shift)) * v->cur->pel_bytes;
+         + (((s->crop_top * crop_unit) >> shift) * v->cur->strd[plane]
+            + ((s->crop_left * crop_unit) >> shift)) * v->cur->pel_bytes;
 }
 
 void rh265_video_set_skip_nonref(rh265_video *v, int skip)

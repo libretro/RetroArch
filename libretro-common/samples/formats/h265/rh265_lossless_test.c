@@ -341,6 +341,8 @@ static void oracle_case(const char *name, const char *src, int frames,
    size_t rlen;
    int nf = 0;
    long bad;
+   /* Monochrome output lends neutral U/V planes to planar consumers. */
+   const char *reference_pix = !strcmp(pix, "gray") ? "yuv420p" : pix;
    g_expected_slices = strstr(x265, "slices=2") ? 2 : 0;
    snprintf(mp4, sizeof(mp4), "%s/%s.mp4", dir, name);
    snprintf(yuv, sizeof(yuv), "%s/%s.yuv", dir, name);
@@ -348,8 +350,8 @@ static void oracle_case(const char *name, const char *src, int frames,
          name, pix, x265);
    if (run("ffmpeg -v error -y -f lavfi -i \"%s\" -frames:v %d -c:v libx265 "
            "-pix_fmt %s %s -tag:v hvc1 '%s' && "
-           "ffmpeg -v error -y -i '%s' -fps_mode passthrough -f rawvideo -pix_fmt %s '%s'",
-           src, frames, pix, x265, mp4, mp4, pix, yuv) != 0
+           "ffmpeg -v error -y -i '%s' -fps_mode passthrough %s -f rawvideo -pix_fmt %s '%s'",
+           src, frames, pix, x265, mp4, mp4, !strcmp(pix, "gray") ? "-vf scale=in_range=full:out_range=full" : "", reference_pix, yuv) != 0
        || !(ref = slurp(yuv, &rlen)))
    {
       check(label, 0);
@@ -545,6 +547,8 @@ int main(void)
    oracle_case("lossy_10_b",    "mandelbrot=s=176x144:r=10", 8, "yuv420p10le",
          "-x265-params crf=22:sao=1:deblock=1:bframes=2:wpp=0:frame-threads=1");
    g_sw_only = 1;
+   oracle_case("mono_b", "testsrc2=s=174x138:r=10", 8, "gray",
+         "-x265-params crf=22:sao=1:weightp=1:weightb=1:bframes=2:pools=none");
    oracle_case("lossy_12_b",    "mandelbrot=s=176x144:r=10", 8, "yuv420p12le",
          "-x265-params crf=22:sao=1:deblock=1:bframes=2:wpp=0:frame-threads=1");
    g_sw_only = getenv("RH265_SW_ONLY") != NULL;

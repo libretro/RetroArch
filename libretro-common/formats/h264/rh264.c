@@ -5904,19 +5904,27 @@ void rh264_video_close(rh264_video *v)
    free(v);
 }
 
-/* Parse one SPS or PPS NAL.  Unescaped into the current context's
- * scratch, as a slice is, rather than into an allocation of its own:
- * streams repeat their parameter sets in band, often before every IDR,
- * so this runs during playback.  Nothing of a slice is in the scratch
- * between NALs - a queued slice took its buffer with it. */
+/* Synchronous header parsers can borrow the input when it contains no
+ * emulation-prevention byte. Queued slices require owned storage. */
+static const uint8_t *rh264_header_rbsp(rh264_video *v,
+      const uint8_t *nal, size_t len, size_t *out_size)
+{
+   if (len < 4 || !memchr(nal + 2, 3, len - 3))
+   {
+      *out_size = len;
+      return nal;
+   }
+   return rh264_unescape_scratch(v, nal, len, out_size);
+}
+
 static void rh264_video_take_ps(rh264_video *v, const uint8_t *nal, size_t len)
 {
    int type;
    size_t rl;
-   uint8_t *rbsp;
+   const uint8_t *rbsp;
    if (len < 1) return;
    type = nal[0] & 0x1f;
-   rbsp = rh264_unescape_scratch(v, nal + 1, len - 1, &rl);
+   rbsp = rh264_header_rbsp(v, nal + 1, len - 1, &rl);
    if (!rbsp) return;
    if (type == 7) { if (rh264_parse_sps(rbsp, rl, &v->sps)) v->have_sps = 1; }
    else if (type == 8) { if (rh264_parse_pps(rbsp, rl, &v->pps,
@@ -10799,7 +10807,7 @@ static int rh264_hw_slice(rh264_video *v, const uint8_t *nal, size_t len,
    rh264_hw *hw = v->hw;
    rh264_slice_hdr *sh = &v->cur->sscr.sh;
    rh264_bits b;
-   uint8_t *rbsp;
+   const uint8_t *rbsp;
    size_t rl, need;
    int nut, nri;
 
@@ -10807,7 +10815,7 @@ static int rh264_hw_slice(rh264_video *v, const uint8_t *nal, size_t len,
       return -1;
    nut  = nal[0] & 0x1f;
    nri  = (nal[0] >> 5) & 3;
-   rbsp = rh264_unescape_scratch(v, nal + 1,
+   rbsp = rh264_header_rbsp(v, nal + 1,
          len - 1 > RH264_HW_HDR_BYTES ? RH264_HW_HDR_BYTES : len - 1, &rl);
    if (!rbsp)
       return -1;
