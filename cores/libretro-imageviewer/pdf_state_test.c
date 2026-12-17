@@ -38,7 +38,7 @@ static int write_document(const char *path)
    const char *objects[] = {
       "<< /Type /Catalog /Pages 2 0 R >>",
       "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 64 32] >>",
-      "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 6 0 R >> >> /Contents 5 0 R >>",
+      "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 6 0 R >> >> /Contents [5 0 R] >>",
       "<< /Type /Page /Parent 2 0 R >>",
       NULL,
       "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"

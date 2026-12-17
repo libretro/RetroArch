@@ -465,7 +465,14 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
       *height = rotation % 180 ? (int)w : (int)h;
       return pixels;
    }
-   if (!rpdf_reference(&s,&id)) return NULL;
+   if (*s == '[')
+   {
+      s = rpdf_dict_space(s + 1);
+      if (!rpdf_reference(&s, &id) || *rpdf_dict_space(s) != ']')
+         return NULL;
+   }
+   else if (!rpdf_reference(&s, &id))
+      return NULL;
    obj = rpdf_object(p,id);
    if (!rpdf_stream_length(p, obj, &length) ||
        !(s = rpdf_skip_value(obj, 0)) ||
