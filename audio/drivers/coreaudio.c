@@ -2011,6 +2011,7 @@ static void coreaudio_listen_default_output(coreaudio_t *dev, bool on)
  * The reader blocks on the condition the callback signals, timed, in
  * blocking mode.
  * ===================================================================== */
+#include <limits.h>
 #include <pthread.h>
 #include <retro_spsc.h>
 #include <rthreads/rthreads.h>
@@ -2427,6 +2428,11 @@ static int coreaudio_mic_read(void *driver_context, void *mic_context,
    coreaudio_mic_reconnect_if_changed(mic);
 #endif
 
+   /* Return complete mono int16 or float samples and a byte count
+    * representable by the microphone driver interface. */
+   if (len > INT_MAX)
+      len = INT_MAX;
+   len &= ~((size_t)mic->format.mBytesPerFrame - 1);
    if (!len)
       return 0;
 
