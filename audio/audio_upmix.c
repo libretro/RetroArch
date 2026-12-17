@@ -599,8 +599,8 @@ static INLINE void audio_layout_record_surround_fronts(int16_t *out,
       r += center + (int32_t)(sr * DOWNMIX_MINUS_3DB);
       out[0] = (int16_t)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
       out[1] = (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
-      if (out_channels == 4)
-         out[2] = out[3] = 0;
+      if (out_channels > 2)
+         memset(out + 2, 0, (out_channels - 2) * sizeof(*out));
    }
 }
 
@@ -692,6 +692,12 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
    if (out_layout == AUDIO_LAYOUT_STEREO && in_layout == AUDIO_LAYOUT_QUAD)
    {
       audio_layout_record_surround_fronts(out, in, fin, frames, 4, 2);
+      return;
+   }
+   if (out_layout == AUDIO_LAYOUT_5POINT1_SURROUND && in_layout == AUDIO_LAYOUT_QUAD)
+   {
+      /* No back speakers in the destination. Fold BL/BR into FL/FR. */
+      audio_layout_record_surround_fronts(out, in, fin, frames, 4, 6);
       return;
    }
    if (out_layout == AUDIO_LAYOUT_STEREO &&
