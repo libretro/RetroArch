@@ -2047,10 +2047,11 @@ static bool ffmpeg_push_video_impl(void *data,
    return true;
 }
 
+static const int16_t ffmpeg_silence[1024] = {0};
+
 /* Writes as much owed silence as fits, in whole frames. */
 static void ffmpeg_audio_write_silence(ffmpeg_t *handle)
 {
-   static const int16_t zeros[1024] = {0};
    size_t avail = retro_spsc_write_avail(&handle->audio_fifo);
    size_t todo  = handle->audio_silence_pending;
    size_t frame = handle->params.channels * sizeof(int16_t);
@@ -2061,8 +2062,8 @@ static void ffmpeg_audio_write_silence(ffmpeg_t *handle)
    handle->audio_silence_pending -= todo;
    while (todo)
    {
-      size_t chunk = todo < sizeof(zeros) ? todo : sizeof(zeros);
-      retro_spsc_write(&handle->audio_fifo, zeros, chunk);
+      size_t chunk = MIN(todo, sizeof(ffmpeg_silence));
+      retro_spsc_write(&handle->audio_fifo, ffmpeg_silence, chunk);
       todo -= chunk;
    }
 }
@@ -2830,7 +2831,8 @@ static void ffmpeg_flush_buffers(ffmpeg_t *handle)
 
    /* The worker has joined. No new PCM can arrive during this drain. */
    bool drain_audio = audio_buf_size != 0;
-   if (drain_audio && handle->audio_silence_pending)
+   size_t silence_bytes = MIN(audio_buf_size, handle->audio_silence_pending);
+   if (silence_bytes > sizeof(ffmpeg_silence))
    {
       audio_buf = av_malloc(audio_buf_size);
       if (!audio_buf)
@@ -2885,15 +2887,20 @@ static void ffmpeg_flush_buffers(ffmpeg_t *handle)
    }
 
    /* Pay back silence still owed, so audio runs as long as video. */
-   if (audio_buf && handle->audio_silence_pending)
+   if (drain_audio && silence_bytes)
    {
-      memset(audio_buf, 0, audio_buf_size);
+      const void *silence = ffmpeg_silence;
+      if (silence_bytes > sizeof(ffmpeg_silence))
+      {
+         memset(audio_buf, 0, silence_bytes);
+         silence = audio_buf;
+      }
       while (handle->audio_silence_pending)
       {
          struct record_audio_data aud = {0};
          size_t bytes = MIN(handle->audio_silence_pending, audio_buf_size);
          aud.frames = bytes / (sizeof(int16_t) * handle->params.channels);
-         aud.data   = audio_buf;
+         aud.data   = silence;
          ffmpeg_push_audio_thread(handle, &aud, true);
          handle->audio_silence_pending -= bytes;
       }
