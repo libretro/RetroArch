@@ -262,6 +262,7 @@ bool task_image_set_tag(void *task, uint64_t *tag)
  * the upload itself; without the capture there is no task queue. */
 retro_task_callback_t gt_still_cb;
 void *gt_still_ud;
+const char *gt_still_path;
 int   gt_still_capture;
 bool task_push_image_load_ex(const char *a, unsigned b, unsigned c,
       unsigned d, retro_task_callback_t e, void *f)
@@ -269,6 +270,7 @@ bool task_push_image_load_ex(const char *a, unsigned b, unsigned c,
    (void)a; (void)b; (void)c; (void)d;
    if (!gt_still_capture)
       return false;
+   gt_still_path = a;
    gt_still_cb = e;
    gt_still_ud = f;
    return true;

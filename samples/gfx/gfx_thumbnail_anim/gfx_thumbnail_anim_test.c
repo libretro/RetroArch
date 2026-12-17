@@ -131,6 +131,7 @@ static void reset_thumb(gfx_thumbnail_t *t)
 /* Lane 14: the still load's callback, captured by the task stub */
 extern retro_task_callback_t gt_still_cb;
 extern void *gt_still_ud;
+extern const char *gt_still_path;
 extern int   gt_still_capture;
 
 /* A decoded still as the load task would hand it over: 4x4, @seed
@@ -1384,6 +1385,25 @@ int main(void)
       gt_still_capture = 1;
       gt_async_mode    = 0;
       memset(&th, 0, sizeof(th));
+
+      /* Even a long archive member must outlive the caller's buffer. */
+      {
+         char member[PATH_MAX_LENGTH + 32];
+         memset(member, 'x', sizeof(member));
+         memcpy(member, "set.zip#", 8);
+         memcpy(member + sizeof(member) - 5, ".png", 5);
+         gt_still_cb = NULL;
+         gfx_thumbnail_request_file(member, &th, 0);
+         if (!gt_still_cb || gt_still_path == member
+               || !gt_still_path || strcmp(gt_still_path, member))
+         {
+            fprintf(stderr, "FAIL: queued archive path ownership\n");
+            ok16 = 0;
+         }
+         if (gt_still_cb)
+            gt_still_cb(NULL, NULL, gt_still_ud, NULL);
+         gfx_thumbnail_reset(&th);
+      }
 
       /* in flight: OK pressed before the decode came back */
       gt_still_cb = NULL;

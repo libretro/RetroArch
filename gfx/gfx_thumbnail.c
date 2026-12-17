@@ -175,19 +175,17 @@ typedef struct gfx_thumbnail_tag
 
 /* Queued requests outlive the caller's path. Keep a copy with the tag
  * so cancellation and completion still release both with one free. */
-static gfx_thumbnail_tag_t *gfx_thumbnail_new_tag(const char *path)
+static gfx_thumbnail_tag_t *gfx_thumbnail_new_tag(const char *path, size_t len)
 {
-   size_t len = strlen(path);
    gfx_thumbnail_tag_t *tag;
    char *copy;
-   if (len >= PATH_MAX_LENGTH)
-      len = PATH_MAX_LENGTH - 1;
+   if (len > (size_t)-1 - sizeof(*tag) - 1)
+      return NULL;
    tag = (gfx_thumbnail_tag_t*)malloc(sizeof(*tag) + len + 1);
    if (!tag)
       return NULL;
    copy = (char*)(tag + 1);
-   memcpy(copy, path, len);
-   copy[len] = '\0';
+   memcpy(copy, path, len + 1);
    tag->path = copy;
    return tag;
 }
@@ -1175,13 +1173,20 @@ static bool gfx_thumb_frame_budget(void *ud, size_t avail, size_t len)
 }
 
 /* 64-bit FNV-1a; never 0 for a non-empty path, so 0 means "none". */
-static uint64_t gfx_thumbnail_file_hash(const char *path)
+static uint64_t gfx_thumbnail_file_hash(const char *path, size_t *len)
 {
+   const char *start = path;
    uint64_t h = 0xcbf29ce484222325ULL;
    if (!path || !*path)
+   {
+      if (len)
+         *len = 0;
       return 0;
+   }
    while (*path)
       h = (h ^ (unsigned char)*path++) * 0x100000001b3ULL;
+   if (len)
+      *len = (size_t)(path - start);
    return h ? h : 1;
 }
 
@@ -1217,7 +1222,7 @@ bool gfx_thumbnail_has_file(const gfx_thumbnail_t *thumbnail, const char *path)
       default:
          return false;
    }
-   return thumbnail->file_hash == gfx_thumbnail_file_hash(path);
+   return thumbnail->file_hash == gfx_thumbnail_file_hash(path, NULL);
 }
 
 /* Main-thread transport command; the audio mixer applies its request
@@ -2037,7 +2042,7 @@ void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_data,
    tag.list_id = gfx_thumb_st.list_id;
    tag.path = path;
    thumbnail->list_id = tag.list_id;
-   thumbnail->file_hash = gfx_thumbnail_file_hash(path);
+   thumbnail->file_hash = gfx_thumbnail_file_hash(path, NULL);
    GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_PENDING);
    gfx_thumbnail_still_landed(NULL, &img, &tag, png_probe, true);
    image_texture_free(&img);
@@ -2075,9 +2080,10 @@ void gfx_thumbnail_request(
             if (path_contains_compressed_file(thumbnail_path) || path_is_valid(thumbnail_path))
             {
                gfx_thumbnail_tag_t *thumbnail_tag;
+               size_t path_len;
 
                thumbnail->file_hash = gfx_thumbnail_file_hash(
-                     thumbnail_path);
+                     thumbnail_path, &path_len);
 
                /* A WebM or MP4 that serves as its own thumbnail takes
                 * the sliding window rather than the whole-file still
@@ -2089,7 +2095,7 @@ void gfx_thumbnail_request(
                         gfx_thumbnail_upscale_threshold))
                   goto end;
 
-               if (!(thumbnail_tag = gfx_thumbnail_new_tag(thumbnail_path)))
+               if (!(thumbnail_tag = gfx_thumbnail_new_tag(thumbnail_path, path_len)))
                   goto end;
 
                /* Configure user data */
@@ -2189,7 +2195,7 @@ bool gfx_thumbnail_request_music_file(const char *path, gfx_thumbnail_t *thumbna
    if (!thumbnail || !(player = gfx_music_player_new(path))) return false;
    gfx_thumbnail_reset(thumbnail);
    thumbnail->music_player = player;
-   thumbnail->file_hash = gfx_thumbnail_file_hash(path);
+   thumbnail->file_hash = gfx_thumbnail_file_hash(path, NULL);
    thumbnail->dims = gfx_thumbnail_music_dims();
    GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_PENDING);
    gfx_music_player_poll(player, thumbnail, thumbnail->dims, 0);
@@ -2213,7 +2219,7 @@ void gfx_thumbnail_request_file(
 {
    gfx_thumbnail_state_t *p_gfx_thumb = &gfx_thumb_st;
    gfx_thumbnail_tag_t *thumbnail_tag = NULL;
-   bool borrow_path;
+   size_t path_len;
 
    if (!thumbnail)
       return;
@@ -2228,7 +2234,7 @@ void gfx_thumbnail_request_file(
        || (!path_contains_compressed_file(file_path) && !path_is_valid(file_path)))
       return;
 
-   thumbnail->file_hash = gfx_thumbnail_file_hash(file_path);
+   thumbnail->file_hash = gfx_thumbnail_file_hash(file_path, &path_len);
 
    /* Video containers take the sliding window before the still task
     * is ever queued; see gfx_thumbnail_try_video_open. */
@@ -2238,7 +2244,7 @@ void gfx_thumbnail_request_file(
    /* Load thumbnail */
    if (gfx_thumbnail_unpark(thumbnail, file_path, gfx_thumbnail_upscale_threshold))
       return;
-   if (!(thumbnail_tag = gfx_thumbnail_new_tag(file_path)))
+   if (!(thumbnail_tag = gfx_thumbnail_new_tag(file_path, path_len)))
       return;
 
    /* Configure user data.
@@ -2264,11 +2270,8 @@ void gfx_thumbnail_request_file(
    thumbnail_tag->park      = gfx_thumb_parking;
    thumbnail_tag->parked    = NULL;
 
-   /* A bounded tag can hold only a prefix of a long browser path. */
-   borrow_path = string_is_equal(file_path, thumbnail_tag->path);
-   if (task_push_image_load_ex(
-         borrow_path ? thumbnail_tag->path : file_path,
-         GFX_THUMBNAIL_LOAD_FLAGS | (borrow_path ? TASK_IMAGE_LOAD_BORROW_PATHS : 0),
+   if (task_push_image_load_ex(thumbnail_tag->path,
+         GFX_THUMBNAIL_LOAD_FLAGS | TASK_IMAGE_LOAD_BORROW_PATHS,
          gfx_thumbnail_upscale_threshold,
          gfx_thumbnail_downscale_cap(),
          gfx_thumbnail_handle_upload, thumbnail_tag))
