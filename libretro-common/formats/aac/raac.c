@@ -235,6 +235,7 @@ static INLINE raac_v raac_v_set4(float a, float b, float c, float e)
 #define RAAC_CB_NOISE      13
 
 #include "raac_tables.h"
+#include "raac_iq43.h"
 
 static const uint16_t raac_swb_offset_128_16[16] = {
    0, 4, 8, 12, 16, 20, 24, 28, 32, 40, 48, 60,
@@ -1463,14 +1464,11 @@ struct raac
    raac_sbr *sbr;
    raac_huff     spec[11];
    raac_huff     sfh;
-   uint32_t      huff_lut[RAAC_HUFF_CAP];
    union
    {
-      double kbd_kernel[RAAC_FRAME + 1];  /* used before filling iq43 */
-      float iq43[8192];                   /* |q|^(4/3) */
+      double kbd_kernel[RAAC_FRAME + 1];  /* before building codebooks */
+      uint32_t huff_lut[RAAC_HUFF_CAP];
    } table;
-   float         iq43s[33];                    /* the same, signed, for
-                                                * q in -16..16          */
    float         sf_gain[256];                 /* 2^((sf - 100) / 4)     */
    /* The falling halves mirror the stored rising halves. */
    float    kbd_long[RAAC_FRAME];
@@ -2117,10 +2115,10 @@ static float raac_sf_gain(const raac_t *a, int sf)
 }
 
 /* |q|^(4/3) * gain with q's sign */
-static INLINE float raac_dq(const raac_t *a, int q, float gain)
+static INLINE float raac_dq(int q, float gain)
 {
    int   m = q < 0 ? -q : q;
-   float v = m < RAAC_IQ_TAB ? a->table.iq43[m] : (float)pow((double)m, 4.0 / 3.0);
+   float v = m < RAAC_IQ_TAB ? raac_iq43[m] : (float)pow((double)m, 4.0 / 3.0);
    return (q < 0 ? -v : v) * gain;
 }
 
@@ -2157,7 +2155,7 @@ static int raac_spectral_data(raac_t *a, raac_bits *b, raac_ch *c,
             float            gn = coef ? raac_sf_gain(a, c->sf[g][k]) : 0.0f;
             /* |q|^(4/3) with q's sign for the values a codeword itself
              * carries, -16..16 */
-            const float     *sq = a->iq43s + 16;
+            const float     *sq = raac_iq43s + 16;
             /* the bits ahead in a register: bp is the position of cc's
              * top bit, avail how many of cc's bits are the stream's */
             size_t           bp    = b->pos;
@@ -2284,8 +2282,8 @@ static int raac_spectral_data(raac_t *a, raac_bits *b, raac_ch *c,
                      avail = 57;
                      if (co)
                      {
-                        co[i]     = raac_dq(a, q0, gn);
-                        co[i + 1] = raac_dq(a, q1, gn);
+                        co[i]     = raac_dq(q0, gn);
+                        co[i + 1] = raac_dq(q1, gn);
                      }
                      else
                      {
@@ -2346,13 +2344,7 @@ static void raac_dequant(raac_t *a, raac_ch *c, const int quant[RAAC_FRAME])
             int base = win_base + w * 128;
             int i;
             for (i = swb[k]; i < swb[k + 1]; i++)
-            {
-               int   q = quant[base + i];
-               int   m = q < 0 ? -q : q;
-               float v = m < RAAC_IQ_TAB ? a->table.iq43[m]
-                                         : (float)pow((double)m, 4.0 / 3.0);
-               c->coef[base + i] = (q < 0 ? -v : v) * gain;
-            }
+               c->coef[base + i] = raac_dq(quant[base + i], gain);
          }
       }
       win_base += glen * ((c->window_sequence == 2) ? 128 : 1024);
@@ -6307,27 +6299,6 @@ static raac_t *raac_open_parsed(const raac_config *config)
       }
    }
 
-   {
-      size_t used = 0;
-      for (i = 0; i < 11; i++)
-      {
-         int count = raac_huff_build(&a->spec[i], a->huff_lut + used,
-               RAAC_HUFF_CAP - used, raac_hcb_code[i], NULL,
-               raac_hcb_bits[i], raac_hcb_size[i], i + 1);
-         if (count < 0)
-         {
-            raac_close(a);
-            return NULL;
-         }
-         used += (size_t)count;
-      }
-      if (raac_huff_build(&a->sfh, a->huff_lut + used, RAAC_HUFF_CAP - used,
-               NULL, raac_sf_code, raac_sf_bits, 121, 0) < 0)
-      {
-         raac_close(a);
-         return NULL;
-      }
-   }
    raac_fft_tables(a);
    {
       int nl = (int)a->frame_len * 2;   /* 2048 or 1920 */
@@ -6340,12 +6311,26 @@ static raac_t *raac_open_parsed(const raac_config *config)
       raac_make_twiddles(a->tw64_re, a->tw64_im, ns / 4, ns);
       raac_make_twiddles(a->tw32_re, a->tw32_im, 32, 128);
    }
-   for (i = 0; i < 8192; i++)
-      a->table.iq43[i] = (float)pow((double)i, 4.0 / 3.0);
-   for (i = 0; i <= 16; i++)
    {
-      a->iq43s[16 + i] =  a->table.iq43[i];
-      a->iq43s[16 - i] = -a->table.iq43[i];
+      size_t used = 0;
+      for (i = 0; i < 11; i++)
+      {
+         int count = raac_huff_build(&a->spec[i], a->table.huff_lut + used,
+               RAAC_HUFF_CAP - used, raac_hcb_code[i], NULL,
+               raac_hcb_bits[i], raac_hcb_size[i], i + 1);
+         if (count < 0)
+         {
+            raac_close(a);
+            return NULL;
+         }
+         used += (size_t)count;
+      }
+      if (raac_huff_build(&a->sfh, a->table.huff_lut + used, RAAC_HUFF_CAP - used,
+               NULL, raac_sf_code, raac_sf_bits, 121, 0) < 0)
+      {
+         raac_close(a);
+         return NULL;
+      }
    }
    for (i = 0; i < 256; i++)
       a->sf_gain[i] = (float)pow(2.0, 0.25 * (i - 100));
