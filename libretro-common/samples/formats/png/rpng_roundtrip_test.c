@@ -921,6 +921,24 @@ static void test_stepped_identical(const char *path, enum rpng_pixfmt fmt,
             (int)fmt, w, h, bottom_up ? "bottom-up" : "top-down",
             with_hdr ? " hdr" : "", steps);
 
+   /* Memory output writes IDAT payloads straight into the result. */
+   if (fmt == RPNG_PIXFMT_BGR24 || fmt == RPNG_PIXFMT_RGB48)
+   {
+      uint64_t bytes = 0;
+      uint8_t *png = fmt == RPNG_PIXFMT_BGR24
+            ? rpng_save_image_bgr24_hdr_string(base, w, h, pitch,
+                  with_hdr ? &hdr : NULL, &bytes)
+            : rpng_save_image_rgb48_hdr_string((const uint16_t*)base,
+                  w, h, pitch, with_hdr ? &hdr : NULL, &bytes);
+      if (!a || !png || bytes != alen || memcmp(a, png, alen))
+      {
+         printf("[ERROR] memory PNG differs from stream fmt %d %ux%u\n",
+               (int)fmt, w, h);
+         failures++;
+      }
+      free(png);
+   }
+
    /* Abandoned after a few rows: freed, no file left half-open */
    {
       intfstream_t *intf_s = intfstream_open_file(path2,
@@ -1100,6 +1118,9 @@ int main(int argc, char *argv[])
       }
    }
 
+   /* One row can span several IDAT chunks. */
+   test_stepped_identical(path, RPNG_PIXFMT_BGR24, 3, 65537, 2, false, true);
+   test_stepped_identical(path, RPNG_PIXFMT_RGB48, 6, 65537, 2, true, true);
    test_rgba_borrow(path);
 
    /* Best-effort cleanup; not fatal if it fails. */
