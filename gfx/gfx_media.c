@@ -693,6 +693,17 @@ bool gfx_media_controls_action(gfx_media_controls_t *c,
    return false;
 }
 
+/* Use the padding around the painted timeline for seeking. The
+ * transport buttons begin one layout unit below the track's top. */
+static bool gfx_media_timeline_hit(const gfx_media_controls_t *c, int x, int y)
+{
+   gfx_media_rect_t hit = c->layout.timeline;
+   int above = hit.h / 2;
+   hit.y -= above;
+   hit.h = c->layout.unit + above;
+   return !c->target.image && gfx_media_inside(&hit, x, y);
+}
+
 void gfx_media_controls_pointer(gfx_media_controls_t *c, int x, int y,
       bool pressed, bool valid, int64_t now)
 {
@@ -717,7 +728,7 @@ void gfx_media_controls_pointer(gfx_media_controls_t *c, int x, int y,
    if (pressed && !c->held)
       c->press_target = c->hover >= 0 && c->hover < (int)c->layout.button_count ? c->hover : -1;
    if (pressed && !c->held && c->playback.seekable && c->playback.duration_us > 0
-         && gfx_media_inside(&c->layout.timeline, x, y))
+         && gfx_media_timeline_hit(c, x, y))
       c->dragging = true;
    if (pressed && c->dragging) c->drag_us = gfx_media_drag_position(c, x);
    /* Release commands come from the menu's pointer-up edge. A reset or
@@ -737,7 +748,7 @@ void gfx_media_controls_release(gfx_media_controls_t *c, int x, int y,
    if (!gfx_media_refresh_playback(c, &c->target, now) || c->release_inhibit)
       return;
    c->visible = true; c->last_activity = now;
-   if (c->dragging || (!c->held && gfx_media_inside(&c->layout.timeline, x, y)))
+   if (c->dragging || (!c->held && gfx_media_timeline_hit(c, x, y)))
    {
       if (c->playback.seekable && c->playback.duration_us > 0)
          c->target.seek(c->target.user, gfx_media_drag_position(c, x), now);
