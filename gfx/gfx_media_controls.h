@@ -73,6 +73,8 @@ typedef struct gfx_media_view
    gfx_media_layout_t layout;
    gfx_media_playback_state_t playback;
    int64_t drag_us;
+   int64_t hover_us;
+   int timeline_hover_x; /* -1 outside the seekable track */
    unsigned focus;
    unsigned seek_seconds;
    unsigned directions;

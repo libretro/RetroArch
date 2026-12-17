@@ -834,6 +834,7 @@ void gfx_media_controls_publish(const gfx_media_controls_t *c, gfx_media_mailbox
    if (slot == 3) return;
    v = &m->views[slot];
    memset(v, 0, sizeof(*v));
+   v->timeline_hover_x = -1;
    if (c)
    {
       v->settings_preview = c->settings_preview;
@@ -844,6 +845,14 @@ void gfx_media_controls_publish(const gfx_media_controls_t *c, gfx_media_mailbox
       v->layout = c->layout;
       v->playback = c->playback;
       v->drag_us = c->drag_us;
+      if (c->visible && !c->held && !c->dragging &&
+            c->hover == (int)c->layout.button_count &&
+            c->playback.seekable && c->playback.duration_us > 0 &&
+            gfx_media_timeline_hit(c,c->last_x,c->last_y))
+      {
+         v->timeline_hover_x = c->last_x;
+         v->hover_us = gfx_media_drag_position(c,c->last_x);
+      }
       v->focus = c->focus;
       v->seek_seconds = c->seek_seconds ? c->seek_seconds : 5;
       v->directions = c->target.directions;

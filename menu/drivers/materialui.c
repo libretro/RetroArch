@@ -682,6 +682,8 @@ typedef struct materialui_handle
       retro_time_t ready;
       enum msg_hash_enums label;
       int width, unit, index;
+      int64_t second;
+      char timestamp[24];
    } media_tip;
    gfx_thumbnail_t browser_slots[2];
    gfx_thumbnail_t *browser_thumbnail;
@@ -10275,15 +10277,13 @@ static void materialui_draw_media_tip(materialui_handle_t *mui,
 {
    const gfx_media_view_t *view = &mui->media.view;
    const font_data_t *font = mui->font_data.hint.font;
-   const gfx_media_rect_t *button;
    enum msg_hash_enums label;
    const char *text;
    int unit = view->layout.unit;
    int w = VIDEO_SCALE_W(info->dims), pad = unit/3;
-   int x, y, width;
+   int x, y, width, center;
    float fill[16], scale;
    if (!view->visible || view->dragging || unit <= 0 ||
-         (unsigned)view->hover >= view->layout.button_count ||
          mui->pointer.type != MENU_POINTER_MOUSE ||
          (mui->pointer.flags & MENU_INP_PTR_FLG_PRESSED) ||
          !font || font->size <= 0 || w <= 4*pad)
@@ -10291,31 +10291,60 @@ static void materialui_draw_media_tip(materialui_handle_t *mui,
       mui->media_tip.ready = 0;
       return;
    }
-   label = materialui_media_tip_label(view);
-   if (!mui->media_tip.ready || mui->media_tip.index != view->hover ||
-         mui->media_tip.label != label || mui->media_tip.unit != unit)
-   {
-      mui->media_tip.index = view->hover;
-      mui->media_tip.label = label;
-      mui->media_tip.unit = unit;
-      mui->media_tip.ready = info->frame_time + 400000;
-      mui->media_tip.width = 0;
-   }
-   if (info->frame_time < mui->media_tip.ready)
-      return;
-   text = msg_hash_to_str(label);
    scale = unit*0.75f/font->size;
-   if (!mui->media_tip.width)
-      mui->media_tip.width = font_driver_get_message_width((void*)font,text,strlen(text),scale);
-   width = mui->media_tip.width;
+   if (view->timeline_hover_x >= 0)
+   {
+      int64_t second = view->hover_us / 1000000;
+      if (mui->media_tip.index != -1 || mui->media_tip.second != second ||
+            mui->media_tip.unit != unit || !mui->media_tip.timestamp[0])
+      {
+         mui->media_tip.index = -1;
+         mui->media_tip.second = second;
+         mui->media_tip.unit = unit;
+         menu_media_controls_time(mui->media_tip.timestamp,
+               sizeof(mui->media_tip.timestamp),view->hover_us);
+         mui->media_tip.width = font_driver_get_message_width((void*)font,
+               mui->media_tip.timestamp,strlen(mui->media_tip.timestamp),scale);
+      }
+      mui->media_tip.ready = 0;
+      center = view->timeline_hover_x;
+      text = mui->media_tip.timestamp;
+      width = mui->media_tip.width;
+   }
+   else
+   {
+      const gfx_media_rect_t *button;
+      if ((unsigned)view->hover >= view->layout.button_count)
+      {
+         mui->media_tip.ready = 0;
+         return;
+      }
+      label = materialui_media_tip_label(view);
+      if (!mui->media_tip.ready || mui->media_tip.index != view->hover ||
+            mui->media_tip.label != label || mui->media_tip.unit != unit)
+      {
+         mui->media_tip.index = view->hover;
+         mui->media_tip.label = label;
+         mui->media_tip.unit = unit;
+         mui->media_tip.ready = info->frame_time + 400000;
+         mui->media_tip.width = 0;
+      }
+      if (info->frame_time < mui->media_tip.ready)
+         return;
+      text = msg_hash_to_str(label);
+      if (!mui->media_tip.width)
+         mui->media_tip.width = font_driver_get_message_width((void*)font,text,strlen(text),scale);
+      width = mui->media_tip.width;
+      button = &view->layout.buttons[view->hover];
+      center = button->x+button->w/2;
+   }
    if (width > w-4*pad)
    {
       scale *= (float)(w-4*pad)/width;
       width = w-4*pad;
    }
    width += 2*pad;
-   button = &view->layout.buttons[view->hover];
-   x = MAX(pad,MIN(button->x+(button->w-width)/2,w-width-pad));
+   x = MAX(pad,MIN(center-width/2,w-width-pad));
    y = MAX(0,view->layout.panel.y-unit-3*pad);
    hex32_to_rgba_normalized(0xF5F5F5,fill,1.0f);
    materialui_draw_indicator(mui,disp,info->userdata,info->dims,
