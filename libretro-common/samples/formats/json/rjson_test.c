@@ -405,6 +405,30 @@ static int json_probe_output(const void *data, int len, void *user)
    return len;
 }
 
+static void test_formatted_callback(void)
+{
+   struct json_output_probe p;
+   char bytes[4102], input[4097];
+   rjsonwriter_t *w;
+   memset(&p, 0, sizeof(p));
+   memset(input, 'x', sizeof(input) - 1);
+   input[sizeof(input) - 1] = 0;
+   p.bytes = bytes;
+   p.capacity = sizeof(bytes);
+   p.input = input;
+   p.input_size = sizeof(input);
+   w = rjsonwriter_open_user(json_probe_output, &p);
+   if (!w) { failures++; return; }
+   rjsonwriter_raw(w, "prefix", 6);
+   rjsonwriter_rawf(w, "%s", input);
+   if (!rjsonwriter_free(w) || p.used != sizeof(bytes) || p.calls != 2
+         || memcmp(bytes, "prefix", 6) || memcmp(bytes + 6, input, 4096))
+   {
+      printf("[ERROR] formatted callback output\n");
+      failures++;
+   }
+}
+
 static void test_writer_spans(unsigned length, unsigned fail_call, bool escaped)
 {
    struct json_output_probe p;
@@ -529,6 +553,7 @@ int main(void)
    test_writer_negative_len();
    test_open_user_tiny_block();
    test_writer_take();
+   test_formatted_callback();
    test_writer_inline_source();
    test_writer_memory_whitespace();
    test_writer_memory_limits();

@@ -827,6 +827,21 @@ rjsonwriter_t *rjsonwriter_open_user(rjsonwriter_io_t io, void *user_data)
    return writer;
 }
 
+/* Move the inline prefix once. Subsequent growth can extend the
+ * allocation in place. The caller has already checked the size. */
+static bool _rjsonwriter_resize(rjsonwriter_t *writer, int cap)
+{
+   bool local = writer->buf == writer->inline_buf;
+   char *buf = local ? (char*)malloc(cap) : (char*)realloc(writer->buf, cap);
+   if (!buf)
+      return false;
+   if (local && writer->buf_num)
+      memcpy(buf, writer->buf, writer->buf_num);
+   writer->buf = buf;
+   writer->buf_cap = cap;
+   return true;
+}
+
 static int _rjsonwriter_memory_io(const void* buf, int len, void *user)
 {
    rjsonwriter_t *writer = (rjsonwriter_t *)user;
@@ -857,19 +872,13 @@ static int _rjsonwriter_memory_io(const void* buf, int len, void *user)
    new_cap = (int)target;
    if (!writer->final_flush && (is_append || new_cap > writer->buf_cap))
    {
-      bool can_realloc   = (writer->buf != writer->inline_buf);
-      char* new_buf      = (char*)(can_realloc ? realloc(writer->buf, new_cap) : malloc(new_cap));
-      if (!new_buf)
+      if (!_rjsonwriter_resize(writer, new_cap))
          return 0;
-      if (!can_realloc)
-         memcpy(new_buf, writer->buf, writer->buf_num);
       if (is_append)
       {
-         memcpy(new_buf + writer->buf_num, buf, len);
+         memcpy(writer->buf + writer->buf_num, buf, len);
          writer->buf_num += len;
       }
-      writer->buf        = new_buf;
-      writer->buf_cap    = new_cap;
    }
    return len;
 }
@@ -1032,7 +1041,8 @@ void rjsonwriter_rawf(rjsonwriter_t *writer, const char *fmt, ...)
    va_list ap, ap2;
    if (writer->error_text)
       return;
-   if (writer->buf_num >= writer->buf_cap - 16 && !rjsonwriter_flush(writer))
+   if (!writer->buf_is_output && writer->buf_num >= writer->buf_cap - 16
+         && !rjsonwriter_flush(writer))
       return;
    available = (writer->buf_cap - writer->buf_num);
    va_start(ap, fmt);
@@ -1045,7 +1055,9 @@ void rjsonwriter_rawf(rjsonwriter_t *writer, const char *fmt, ...)
       writer->buf_num += need;
       return;
    }
-   if (!rjsonwriter_flush(writer))
+   /* A memory flush would grow without knowing the formatted size,
+    * potentially moving the entire prefix twice. */
+   if (!writer->buf_is_output && !rjsonwriter_flush(writer))
       return;
    /* Guard signed-int overflow on newcap: buf_num + need + 1 could
     * wrap past INT_MAX for a single very large formatted value. */
@@ -1057,20 +1069,15 @@ void rjsonwriter_rawf(rjsonwriter_t *writer, const char *fmt, ...)
    }
    if (writer->buf_num + need >= writer->buf_cap)
    {
-      int newcap   = writer->buf_num + need + 1;
-      char* newbuf = (char*)malloc(newcap);
-      if (!newbuf)
+      int cap = writer->buf_num + need + 1;
+      if (writer->buf_is_output && cap < writer->buf_cap * 2)
+         cap = writer->buf_cap > (int)_RJSON_MAX_SIZE / 2
+             ? (int)_RJSON_MAX_SIZE : writer->buf_cap * 2;
+      if (!_rjsonwriter_resize(writer, cap))
       {
-         if (!writer->error_text)
-            writer->error_text = "out of memory";
+         writer->error_text = "out of memory";
          return;
       }
-      if (writer->buf_num)
-         memcpy(newbuf, writer->buf, writer->buf_num);
-      if (writer->buf != writer->inline_buf)
-         free(writer->buf);
-      writer->buf = newbuf;
-      writer->buf_cap = newcap;
    }
    va_start(ap2, fmt);
    vsnprintf(writer->buf + writer->buf_num, writer->buf_cap - writer->buf_num, fmt, ap2);

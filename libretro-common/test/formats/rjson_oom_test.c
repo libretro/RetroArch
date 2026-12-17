@@ -3,23 +3,37 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-static int fail_next_malloc;
-static size_t last_size;
+static int fail_next_allocation;
+static size_t last_size, allocations;
 
 static void *test_malloc(size_t size)
 {
-   if (fail_next_malloc)
+   if (fail_next_allocation)
    {
-      fail_next_malloc = 0;
+      fail_next_allocation = 0;
       return NULL;
    }
+   allocations++;
    last_size = size;
    return malloc(size);
 }
 
+static void *test_realloc(void *ptr, size_t size)
+{
+   if (fail_next_allocation)
+   {
+      fail_next_allocation = 0;
+      return NULL;
+   }
+   allocations++;
+   return realloc(ptr, size);
+}
+
+#define realloc test_realloc
 #define malloc test_malloc
 #include "../../formats/json/rjson.c"
 #undef malloc
+#undef realloc
 
 static int test_input_storage(void)
 {
@@ -60,13 +74,49 @@ static int test_input_storage(void)
    return ok && lent_size == sizeof(rjson_t);
 }
 
+static int test_formatted_growth(void)
+{
+   char input[4097];
+   const char *out;
+   int len, ok;
+   size_t before;
+   rjsonwriter_t *w = rjsonwriter_open_memory();
+   if (!w)
+      return 0;
+   memset(input, 'x', sizeof(input) - 1);
+   input[sizeof(input) - 1] = 0;
+   rjsonwriter_raw(w, "prefix", 6);
+   before = allocations;
+   rjsonwriter_rawf(w, "%s", input);
+   out = rjsonwriter_get_memory_buffer(w, &len);
+   ok = allocations == before + 1 && out && len == 4102
+         && !memcmp(out, "prefix", 6) && !strcmp(out + 6, input);
+   rjsonwriter_rawf(w, "%s", input);
+   out = rjsonwriter_get_memory_buffer(w, &len);
+   ok = ok && allocations == before + 2 && out && len == 8198 && !memcmp(out + 6, input, 4096)
+         && !strcmp(out + 4102, input);
+   fail_next_allocation = 1;
+   rjsonwriter_rawf(w, "%s", input);
+   if (rjsonwriter_free(w) || fail_next_allocation || !ok)
+      return 0;
+
+   w = rjsonwriter_open_memory();
+   if (!w)
+      return 0;
+   rjsonwriter_raw(w, input, 1024);
+   fail_next_allocation = 1;
+   rjsonwriter_rawf(w, "%s", input);
+   ok = !fail_next_allocation && *rjsonwriter_get_error(w);
+   return !rjsonwriter_free(w) && ok;
+}
+
 int main(void)
 {
    static const char text[] = "{\"a\":1}";
    rjson_t *json;
    enum rjson_type type;
 
-   fail_next_malloc = 1;
+   fail_next_allocation = 1;
    json             = rjson_open_buffer(text, sizeof(text) - 1);
    if (json)
    {
@@ -87,7 +137,7 @@ int main(void)
       return 1;
    }
 
-   if (!test_input_storage())
+   if (!test_input_storage() || !test_formatted_growth())
       return 1;
    puts("rjson_oom_test: ok");
    return 0;
