@@ -168,6 +168,7 @@ int gt_thumbnail_turn_test(void)
     * an explicit display aspect carries it through the draw snapshot. */
    for (turns = 0; turns < 2; turns++)
    {
+      float w, h;
       unsigned expected = turns ? VIDEO_SCALE_PACK(100, 50)
             : VIDEO_SCALE_PACK(50, 100);
       gfx_thumbnail_init_blank(&th);
@@ -180,6 +181,14 @@ int gt_thumbnail_turn_test(void)
       gfx_thumbnail_draw(NULL, VIDEO_SCALE_PACK(TURN_VW, TURN_VH), &th,
             100.0f, 0.0f, VIDEO_SCALE_PACK(100, 100),
             GFX_THUMBNAIL_ALIGN_CENTRE, 1.0f, 1.0f, NULL);
+      gfx_thumbnail_get_draw_dimensions(&th, VIDEO_SCALE_PACK(100, 100),
+            0.5f, &w, &h);
+      if (w != VIDEO_SCALE_W(expected) * 0.5f ||
+          h != VIDEO_SCALE_H(expected) * 0.5f)
+      {
+         printf("[FAIL] aspect %u: scaled layout differs from draw\n", turns);
+         bad = 1;
+      }
       if (turn_draws != 1 || turn_dims != expected)
       {
          printf("[FAIL] aspect %u: drawn %ux%u, expected %ux%u\n", turns,

@@ -2735,30 +2735,25 @@ void gfx_thumbnail_process_streams(
 
 /* Thumbnail rendering */
 
-/* Determines the actual screen dimensions of a
- * thumbnail when centred with aspect correct
- * scaling within a rectangle of (width x height) */
-void gfx_thumbnail_get_draw_dimensions(
-      gfx_thumbnail_t *thumbnail,
-      unsigned dims, float scale_factor,
+/* Fit the same snapshot used for drawing without rereading the live
+ * thumbnail or constructing a second thumbnail with atomic fields. */
+static void gfx_thumbnail_fit(unsigned thumb_dims, unsigned display_aspect,
+      uint8_t flags, unsigned dims, float scale_factor,
       float *draw_width, float *draw_height)
 {
    float width                    = (float)VIDEO_SCALE_W(dims);
    float height                   = (float)VIDEO_SCALE_H(dims);
    float thumb_w, thumb_h, dw, dh;
    float thumbnail_aspect;
-   unsigned display_aspect;
    /* thumbnail_aspect / core_aspect: 1 when the core's aspect is not
     * applied, which leaves the sizes below as they are. */
    float core_ratio               = 1.0f;
-   video_driver_state_t *video_st = video_state_get_ptr();
 
    /* Sanity check */
-   if (   !thumbnail
-       || (width  < 1.0f)
+   if (   (width  < 1.0f)
        || (height < 1.0f)
-       || (VIDEO_SCALE_W(thumbnail->dims) < 1)
-       || (VIDEO_SCALE_H(thumbnail->dims) < 1))
+       || (VIDEO_SCALE_W(thumb_dims) < 1)
+       || (VIDEO_SCALE_H(thumb_dims) < 1))
    {
       *draw_width  = 0.0f;
       *draw_height = 0.0f;
@@ -2767,22 +2762,23 @@ void gfx_thumbnail_get_draw_dimensions(
 
    /* Account for display/thumbnail/core aspect ratio
     * differences */
-   thumb_w          = (float)VIDEO_SCALE_W(thumbnail->dims);
-   thumb_h          = (float)VIDEO_SCALE_H(thumbnail->dims);
-   display_aspect = (unsigned)retro_atomic_load_acquire_int(
-         (retro_atomic_int_t*)&thumbnail->display_aspect);
+   thumb_w          = (float)VIDEO_SCALE_W(thumb_dims);
+   thumb_h          = (float)VIDEO_SCALE_H(thumb_dims);
    if (display_aspect) thumb_w = thumb_h * display_aspect / 65536.0f;
    thumbnail_aspect = thumb_w / thumb_h;
-   if (!display_aspect && (thumbnail->flags & GFX_THUMB_FLAG_CORE_ASPECT))
+   if (!display_aspect && (flags & GFX_THUMB_FLAG_CORE_ASPECT))
+   {
+      video_driver_state_t *video_st = video_state_get_ptr();
       core_ratio    = (video_st && video_st->av_info.geometry.aspect_ratio > 0)
          ? thumbnail_aspect / video_st->av_info.geometry.aspect_ratio
          : 1.0f;
+   }
 
    if (thumbnail_aspect > width / height)
    {
       dw = width;
       dh = thumb_h * (dw / thumb_w) * core_ratio;
-      if ((thumbnail->flags & GFX_THUMB_FLAG_CORE_ASPECT) && dh > height)
+      if ((flags & GFX_THUMB_FLAG_CORE_ASPECT) && dh > height)
       {
          dh = height;
          dw = thumb_w * (dh / thumb_h) / core_ratio;
@@ -2810,6 +2806,26 @@ void gfx_thumbnail_get_draw_dimensions(
     *   without scaling manually... */
    *draw_width  = dw * scale_factor;
    *draw_height = dh * scale_factor;
+}
+
+/* Determines the actual screen dimensions of a
+ * thumbnail when centred with aspect correct
+ * scaling within a rectangle of (width x height) */
+void gfx_thumbnail_get_draw_dimensions(
+      gfx_thumbnail_t *thumbnail,
+      unsigned dims, float scale_factor,
+      float *draw_width, float *draw_height)
+{
+   if (!thumbnail)
+   {
+      *draw_width  = 0.0f;
+      *draw_height = 0.0f;
+      return;
+   }
+
+   gfx_thumbnail_fit(thumbnail->dims,
+         (unsigned)retro_atomic_load_acquire_int(&thumbnail->display_aspect),
+         thumbnail->flags, dims, scale_factor, draw_width, draw_height);
 }
 
 /* Only plain quads need the driver MVP. Borrow it for the thumbnail
@@ -2877,13 +2893,11 @@ static void gfx_thumbnail_draw_internal(
        * the live struct concurrently (upload callback, reset, or
        * animation tick on alpha), but these locals are stable. */
       uintptr_t thumb_texture = thumbnail->texture;
-      unsigned  thumb_width   = VIDEO_SCALE_W(thumbnail->dims);
-      unsigned  thumb_height  = VIDEO_SCALE_H(thumbnail->dims);
-      int       thumb_aspect  = retro_atomic_load_acquire_int(&thumbnail->display_aspect);
-      float     thumb_alpha   = thumbnail->alpha;
-      uint8_t   thumb_flags   = thumbnail->flags;
-
-      float thumbnail_alpha     = thumb_alpha * alpha;
+      unsigned thumb_dims = thumbnail->dims;
+      unsigned thumb_aspect = (unsigned)retro_atomic_load_acquire_int(
+            &thumbnail->display_aspect);
+      uint8_t thumb_flags = thumbnail->flags;
+      float thumbnail_alpha = thumbnail->alpha * alpha;
       float thumbnail_color[16] = {
          1.0f, 1.0f, 1.0f, 1.0f,
          1.0f, 1.0f, 1.0f, 1.0f,
@@ -2897,28 +2911,8 @@ static void gfx_thumbnail_draw_internal(
       if (thumbnail_alpha < 1.0f)
          gfx_display_set_alpha(thumbnail_color, thumbnail_alpha);
 
-      /* Get thumbnail dimensions using snapshot values
-       * > Build a temporary on the stack so
-       *   gfx_thumbnail_get_draw_dimensions reads
-       *   consistent data without touching the live struct */
-      {
-         gfx_thumbnail_t thumb_snapshot;
-         thumb_snapshot.texture = thumb_texture;
-         thumb_snapshot.dims    = VIDEO_SCALE_PACK(thumb_width, thumb_height);
-         thumb_snapshot.alpha   = thumb_alpha;
-         thumb_snapshot.flags   = thumb_flags;
-         /* Local snapshot: initialise the atomic-typed status
-          * field via _init since this is its first write --
-          * direct assignment to the C11/C++11 atomic forms is
-          * illegal.  This local is never observed by another
-          * thread, so no ordering is required. */
-         retro_atomic_int_init(&thumb_snapshot.status, GFX_THUMBNAIL_STATUS_AVAILABLE);
-         retro_atomic_int_init(&thumb_snapshot.display_aspect, thumb_aspect);
-         thumb_snapshot.delay_timer = 0.0f;
-         gfx_thumbnail_get_draw_dimensions(
-               &thumb_snapshot, dims, scale_factor,
-               &draw_width, &draw_height);
-      }
+      gfx_thumbnail_fit(thumb_dims, thumb_aspect, thumb_flags,
+            dims, scale_factor, &draw_width, &draw_height);
 
       gfx_display_blend_begin(dispctx, userdata);
 
@@ -3078,7 +3072,7 @@ static void gfx_thumbnail_draw_internal(
 #endif
             && !(shader && dispctx->media_shader_draw && thumbnail_alpha >= 0.9999f
                && gfx_display_draw_media_shader(dispctx, userdata, thumb_texture,
-                  VIDEO_SCALE_PACK(thumb_width, thumb_height), video_dims,
+                  thumb_dims, video_dims,
                   draw.pos, draw.dims)))
       {
          if (!draw.matrix_data)
