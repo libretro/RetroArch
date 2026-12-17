@@ -1402,6 +1402,7 @@ static void run_clock_fit_restart(void)
 static void run_packet_position(void)
 {
    wdmks_t w = {0};
+   unsigned calls;
    w.frame_bytes = FRAME;
    check(wdmks_start(&w, false), "packet clock stream starts");
    report_position = true;
@@ -1416,6 +1417,19 @@ static void run_packet_position(void)
    report_position = false;
    check(wdmks_stop(&w) && wdmks_start(&w, false) && !wdmks_frames_consumed(&w),
          "restarted packet clock starts empty until the device reports a position");
+   report_position = true;
+   check(wdmks_frames_consumed(&w) == 22, "restarted packet clock acquires a position");
+   position_error = ERROR_BUSY;
+   check(wdmks_frames_consumed(&w) == 22 && wdmks_alive(&w),
+         "temporary packet position error keeps playback available");
+   position_error = ERROR_DEVICE_NOT_CONNECTED;
+   check(wdmks_frames_consumed(&w) == 22 && !wdmks_alive(&w),
+         "packet position disconnect preserves the final frame count");
+   calls = ioctl_calls;
+   position_error = 0;
+   check(wdmks_frames_consumed(&w) == 22 && !wdmks_start(&w, false) && ioctl_calls == calls,
+         "disconnected packet clock returns its count without another device request");
+   report_position = false;
    device_position[0] = 0;
 }
 

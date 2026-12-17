@@ -3322,7 +3322,8 @@ static size_t wdmks_frames_consumed(void *data)
       wdmks_clock_sample(w, w->rt_played);
       return (size_t)w->rt_played;
    }
-   if (w->frame_bytes && wdmks_position_bytes(w->stream.handle, &bytes, NULL))
+   if (w->frame_bytes && !retro_atomic_load_acquire_int(&w->dead)
+         && wdmks_position_bytes(w->stream.handle, &bytes, &w->dead))
    {
       uint64_t frames = bytes / w->frame_bytes;
       wdmks_clock_sample(w, frames);
