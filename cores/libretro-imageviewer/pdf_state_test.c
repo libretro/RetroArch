@@ -100,13 +100,14 @@ static int check_frame(int blank)
       for (x = 0; x < 64; x++)
       {
          if ((frame[y][x] & 0xffffff) != 0xffffff)
-            ink[x < 20 ? 0 : x < 40 ? 1 : 2]++;
+            ink[x < 20 ? 0 : x < 40 ? 1 : 2] += 255-(frame[y][x]&255);
          if (x < 20 && frame[y][x] != frame[y][x+40])
             return 0;
       }
    if (blank)
       return !(ink[0] || ink[1] || ink[2]);
-   return ink[0] && ink[1] == 4*ink[0] && ink[2] == ink[0];
+   /* Outline coverage at double size varies slightly with antialiasing. */
+   return ink[0] && ink[1] > 3*ink[0] && ink[1] < 5*ink[0] && ink[2] == ink[0];
 }
 
 int main(int argc, char **argv)

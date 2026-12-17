@@ -1275,6 +1275,37 @@ static const unsigned short rpdf_winansi_sid[256] = {
    147, 225, 222, 223, 224, 226, 162, 227
 };
 
+#include "rpdf_sans.h"
+
+static int rpdf_standard_sans(const char *font)
+{
+   const char *name=rpdf_field(font,"/BaseFont");
+   if (rpdf_match_name(name,"/Helvetica")) return 1;
+   if (rpdf_match_name(name,"/Helvetica-Bold")) return 2;
+   return 0;
+}
+
+static int rpdf_sans_face(struct rpdf_cmap *map,int style)
+{
+   const uint8_t *data=style==2 ? rpdf_sans_bold : rpdf_sans_regular;
+   size_t len=style==2 ? sizeof(rpdf_sans_bold) : sizeof(rpdf_sans_regular);
+   size_t size=style==2 ? RPDF_SANS_BOLD_SIZE : RPDF_SANS_REGULAR_SIZE;
+   size_t written=0;
+   void *stream=rinflate_new(15);
+   int ok=0;
+   if (!stream) return 0;
+   map->font_data=(char*)malloc(size+1);
+   if (map->font_data)
+   {
+      rinflate_set_in(stream,data,len);
+      rinflate_set_out(stream,(uint8_t*)map->font_data,size+1);
+      ok=rinflate_process(stream,NULL,&written)==RDEFLATE_PROCESS_END &&
+         written==size && rtt_init(&map->face,(uint8_t*)map->font_data,size,0);
+   }
+   rinflate_free(stream);
+   return ok;
+}
+
 static int rpdf_simple_face(const rpdf_t *p,const char *font,struct rpdf_cmap *map)
 {
    const char *desc=rpdf_resolve(p,rpdf_field(font,"/FontDescriptor"));
@@ -1290,7 +1321,7 @@ static int rpdf_simple_face(const rpdf_t *p,const char *font,struct rpdf_cmap *m
    encoded=!cff && (((flags&4) && !rpdf_field(font,"/Encoding")) ||
          rpdf_match_name(rpdf_field(font,"/Encoding"),"/MacRomanEncoding"));
    map->font=font;
-   if (!file)
+   if (!file && !rpdf_standard_sans(font))
    {
       for (i=0;i<256;i++)
       {
@@ -1299,9 +1330,13 @@ static int rpdf_simple_face(const rpdf_t *p,const char *font,struct rpdf_cmap *m
       }
       goto widths_only;
    }
-   if (!rpdf_reference(p,&file,&id) ||
+   if (!file)
+   {
+      if (!rpdf_sans_face(map,rpdf_standard_sans(font))) return 0;
+   }
+   else if (!rpdf_reference(p,&file,&id) ||
        !rpdf_read_stream(p,id,&bytes,&size,&map->font_data)) return 0;
-   if (cff)
+   else if (cff)
    {
       if (!rtt_init_cff(&map->face,(const uint8_t*)bytes,size,sid,391)) return 0;
    }
@@ -1312,6 +1347,12 @@ static int rpdf_simple_face(const rpdf_t *p,const char *font,struct rpdf_cmap *m
       unsigned name=rpdf_winansi_sid[i];
       map->simple_gid[i]=cff ? sid[name] : rtt_find_glyph(&map->face,encoded ? i : rpdf_sid_unicode[name]);
       map->widths[i]=500;
+      if (!file)
+      {
+         int advance,bearing;
+         rtt_glyph_hmetrics(&map->face,map->simple_gid[i],&advance,&bearing);
+         map->widths[i]=floor(1000.0*advance/map->face.units_per_em+0.5);
+      }
    }
    {
       const char *enc=rpdf_resolve(p,rpdf_field(font,"/Encoding"));
@@ -1556,6 +1597,45 @@ static uint8_t *rpdf_image_row(void *user, unsigned y)
 {
    struct rpdf_image *image = (struct rpdf_image*)user;
    return (uint8_t*)(image->pixels + y*image->w);
+}
+
+/* Reduce oversized scan rows as they arrive, keeping the PDF image budget. */
+struct rpdf_jpeg_scan
+{
+   struct rpdf_image *image;
+   unsigned step,width,height;
+};
+
+static bool rpdf_scan_size(void *user,unsigned w,unsigned h)
+{
+   struct rpdf_jpeg_scan *scan=(struct rpdf_jpeg_scan*)user;
+   unsigned step=1;
+   if (w!=scan->image->w || h!=scan->image->h || !w || !h) return false;
+   while (((w-1)/step+1)>16777216/((h-1)/step+1)) step*=2;
+   scan->step=step;
+   scan->width=(w-1)/step+1;
+   scan->height=(h-1)/step+1;
+   scan->image->w=scan->width;
+   scan->image->h=scan->height;
+   return rpdf_image_size(scan->image,scan->width,scan->height);
+}
+
+static uint8_t *rpdf_scan_row(void *user,unsigned y)
+{
+   struct rpdf_jpeg_scan *scan=(struct rpdf_jpeg_scan*)user;
+   return scan->step==1 ? rpdf_image_row(scan->image,y) : NULL;
+}
+
+static void rpdf_scan_done(void *user,unsigned y,const uint8_t *bytes)
+{
+   struct rpdf_jpeg_scan *scan=(struct rpdf_jpeg_scan*)user;
+   unsigned x,step=scan->step;
+   if (step>1 && y%step==0)
+   {
+      uint32_t *dst=scan->image->pixels+(y/step)*scan->width;
+      for (x=0;x<scan->width;x++)
+         memcpy(dst+x,bytes+4*x*step,4);
+   }
 }
 
 /* A single filter can be a name or a one-element filter array. */
@@ -1818,7 +1898,8 @@ static int rpdf_draw_image(const rpdf_t *p, const char *resource,
    const char *obj, *data;
    size_t len;
    struct rpdf_image image = {0,0,NULL};
-   struct rjpeg_rows rows = {rpdf_image_size,rpdf_image_row,NULL,&image};
+   struct rpdf_jpeg_scan scan = {&image,0,0,0};
+   struct rjpeg_rows rows = {rpdf_scan_size,rpdf_scan_row,rpdf_scan_done,&scan};
    uint8_t *mono = NULL, *mask = NULL;
    unsigned mw=0,mh=0;
    int gray_mask=0;
@@ -1837,6 +1918,7 @@ static int rpdf_draw_image(const rpdf_t *p, const char *resource,
       if (!(decoder = rjpeg_alloc())) return 0;
       ok = rjpeg_decode_rows(decoder,(const uint8_t*)data,len,false,&rows,&jw,&jh);
       rjpeg_free(decoder);
+      jw=scan.width; jh=scan.height;
    }
    else if ((rpdf_has_filter(p,obj,"/ASCII85Decode") || rpdf_has_filter(p,obj,"/FlateDecode")) &&
             rpdf_components(p,rpdf_field(obj,"/ColorSpace"))>0)
@@ -2223,6 +2305,22 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
          int array=*s=='[';
          double xx=state.sx*ta+state.shear_x*tb,xy=state.shear_y*ta+state.sy*tb;
          double yx=state.sx*tc+state.shear_x*td,yy=state.shear_y*tc+state.sy*td;
+         if (!array)
+         {
+            const char *op=rpdf_skip_bounded(s,0,end);
+            if (!op) goto fail;
+            op=rpdf_content_space(op,end);
+            if (op<end && (*op==39 || *op==34))
+            {
+               if (*op==34)
+               {
+                  if (n!=2) goto fail;
+                  state.word_spacing=args[0]; state.char_spacing=args[1]; n=0;
+               }
+               else if (n) goto fail;
+               text_x=line_x; text_y-=state.leading;
+            }
+         }
          for (i=0;i<map_count && maps[i]->font!=state.font;i++) {}
          if (i==map_count)
          {
@@ -2245,8 +2343,8 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
             if (*s=='(' || *s=='<')
             {
                if (!rpdf_simple_string(&s,end,maps[i],&pen,state.text_size,state.char_spacing,
-                     state.word_spacing,xx*state.text_scale,xy*state.text_scale,yx,yy,state.tx+state.sx*text_x+state.shear_x*text_y-x_min,
-                     h-(state.ty+state.sy*text_y+state.shear_y*text_x-y_min),
+                     state.word_spacing,xx*state.text_scale,xy*state.text_scale,yx,yy,state.tx+state.sx*text_x+state.shear_x*text_y+yx*state.rise-x_min,
+                     h-(state.ty+state.sy*text_y+state.shear_y*text_x+yy*state.rise-y_min),
                      state.color,!state.invisible_text,pixels,w,h)) goto fail;
             }
             else
@@ -2257,8 +2355,12 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
             }
          } while (array);
          s=rpdf_content_space(s,end);
-         if (end-s<2 || memcmp(s,array ? "TJ" : "Tj",2)) goto fail;
-         s+=2;
+         if (!array && s<end && (*s==39 || *s==34)) s++;
+         else
+         {
+            if (end-s<2 || memcmp(s,array ? "TJ" : "Tj",2)) goto fail;
+            s+=2;
+         }
          text_x+=ta*pen*state.text_scale; text_y+=tb*pen*state.text_scale;
          continue;
       }
@@ -2564,12 +2666,14 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
             int right=(int)ceil((ax>bx ? ax : bx)-0.5);
             int top=(int)ceil((ay<by ? ay : by)-0.5);
             int bottom=(int)ceil((ay>by ? ay : by)-0.5);
-            if (left<0) left=0;
-            if (right>(int)w) right=(int)w;
-            if (top<0) top=0;
-            if (bottom>(int)h) bottom=(int)h;
+            if (left<state.clip.left) left=state.clip.left;
+            if (right>state.clip.right) right=state.clip.right;
+            if (top<(int)h-state.clip.top) top=(int)h-state.clip.top;
+            if (bottom>(int)h-state.clip.bottom) bottom=(int)h-state.clip.bottom;
             for (y=top;y<bottom;y++)
-               for (x=left;x<right;x++) pixels[y*w+x]=state.color;
+               for (x=left;x<right;x++)
+                  if (rpdf_inside_clip(&state.clip,x,h-1-y))
+                     pixels[y*w+x]=rpdf_blend(pixels[y*w+x],state.color,state.alpha,state.blend);
          }
       }
       else if (!in_text && !n && s-token==2 && !memcmp(token,"Do",2))
@@ -2600,7 +2704,7 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
          const char *map = rpdf_field(font,"/ToUnicode");
          const char *desc=rpdf_resolve(p,rpdf_field(font,"/FontDescriptor"));
          const char *cff=rpdf_resolve(p,rpdf_field(desc,"/FontFile3"));
-         state.embedded_simple=(rpdf_match_name(rpdf_field(font,"/Subtype"),"/Type1") &&
+         state.embedded_simple=(!desc && rpdf_standard_sans(font)) || (rpdf_match_name(rpdf_field(font,"/Subtype"),"/Type1") &&
                rpdf_match_name(rpdf_field(cff,"/Subtype"),"/Type1C")) ||
                (rpdf_match_name(rpdf_field(font,"/Subtype"),"/TrueType") && rpdf_field(desc,"/FontFile2"));
          state.font = font;
