@@ -1389,19 +1389,25 @@ static void lane_history(void)
       pl_thumb_match_core_t *cores = NULL;
       size_t count;
       unsigned k;
-      for (k = 0; k < 17; k++)
+      /* Push prepends. After cores 16..0, revisit 8 twice and 7
+       * twice to exercise wraparound, repeated hits and forward hits. */
+      for (k = 0; k < 21; k++)
       {
          struct playlist_entry item = {0};
          char path[64], core[64];
+         unsigned core_id = k < 4 ? 7 + k / 2 : k - 4;
          snprintf(path, sizeof(path), "/roms/test%u.nes", k);
-         snprintf(core, sizeof(core), "/cores/test%u_libretro.so", k);
+         snprintf(core, sizeof(core), "/cores/test%u_libretro.so", core_id);
          item.path = path;
          item.core_path = core;
          item.core_name = (char*)"Test";
          CHECK(playlist_push(playlist, &item), "add distinct history core");
       }
       count = pl_thumb_match_cores(playlist, &cores);
-      CHECK(count == 19 && string_is_equal(cores[17].core_path, HIST_CORE)
+      CHECK(count == 19
+            && string_is_equal(cores[8].core_path, "/cores/test8_libretro.so")
+            && string_is_equal(cores[9].core_path, "/cores/test7_libretro.so")
+            && string_is_equal(cores[17].core_path, HIST_CORE)
             && string_is_equal(cores[17].db_name, hist_core.databases)
             && !cores[18].db_name, "core growth preserves order and deduplicates");
       pl_thumb_match_cores_free(cores, count);

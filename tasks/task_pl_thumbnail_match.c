@@ -1710,6 +1710,7 @@ static size_t pl_thumb_match_cores(playlist_t *playlist,
       pl_thumb_match_core_t **out)
 {
    size_t i, j;
+   size_t last                  = 0;
    size_t capacity              = 0;
    size_t count                 = 0;
    size_t size                  = playlist_size(playlist);
@@ -1727,10 +1728,21 @@ static size_t pl_thumb_match_cores(playlist_t *playlist,
       if (!entry || !string_is_empty(entry->db_name))
          continue;
       core_path = entry->core_path ? entry->core_path : "";
-      for (j = 0; j < count; j++)
+      /* Start with the previous core for runs of related content.
+       * Keep an index since growing cores can move the array. */
+      for (j = last; j < count; j++)
          if (string_is_equal(cores[j].core_path, core_path))
             break;
-      if (j < count)
+      if (j == count)
+      {
+         for (j = 0; j < last; j++)
+            if (string_is_equal(cores[j].core_path, core_path))
+               break;
+         if (j == last)
+            j = count;
+      }
+      last = j;
+      if (last < count)
          continue;
       if (count == capacity)
       {
