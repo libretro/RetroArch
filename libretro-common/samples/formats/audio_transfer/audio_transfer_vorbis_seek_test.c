@@ -30,6 +30,7 @@
 #include <string.h>
 
 #include <formats/audio.h>
+#include <formats/rvorbis.h>
 
 #include "vorbis_seek_fixture.h"
 
@@ -130,8 +131,51 @@ static void test_pipeline(int s16)
    audio_transfer_free(a, AUDIO_TYPE_VORBIS);
 }
 
+/* Feed the mono fixture in windows that split the identification,
+ * setup and audio packets at different positions. */
+static size_t stream_read(size_t window, int16_t *pcm)
+{
+   rvorbis_stream_t *s = rvorbis_stream_new();
+   size_t offset = 0, frames = 0;
+   if (!s)
+      return 0;
+   rvorbis_stream_set_out_s16(s, pcm, 8192);
+   while (offset < sizeof(vorbis_seek_fixture))
+   {
+      size_t rd = 0, wr = 0;
+      size_t size = sizeof(vorbis_seek_fixture) - offset;
+      int result;
+      if (size > window) size = window;
+      rvorbis_stream_set_in(s, vorbis_seek_fixture + offset, size);
+      result = rvorbis_stream_process(s, &rd, &wr);
+      frames += wr;
+      offset += rd;
+      if (result != RVORBIS_STREAM_NEED_IN || !rd)
+         break;
+   }
+   rvorbis_stream_free(s);
+   return frames;
+}
+
+static void test_windows(void)
+{
+   static const size_t windows[] = { 1, 29, 47, 255, 511, 2048 };
+   static int16_t expected[8192], actual[8192];
+   size_t i;
+   if (stream_read(sizeof(vorbis_seek_fixture), expected) != 8192)
+      failures++;
+   for (i = 0; i < sizeof(windows) / sizeof(windows[0]); i++)
+      if (stream_read(windows[i], actual) != 8192
+            || memcmp(expected, actual, sizeof(actual)))
+      {
+         fprintf(stderr, "Vorbis window %zu differs\n", windows[i]);
+         failures++;
+      }
+}
+
 int main(void)
 {
+   test_windows();
    test_pipeline(1);
    test_pipeline(0);
    printf("audio_transfer_vorbis_seek: %s (%d failures)\n",

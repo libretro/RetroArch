@@ -6607,7 +6607,8 @@ static int rvs_packet(rvorbis_stream_t *s, const uint8_t *p, size_t n)
    {
       if (!s->have_id && rvs_is_id(p, n))
       {
-         memcpy(s->id, p, RVS_ID_LEN);
+         if (p != s->id)
+            memcpy(s->id, p, RVS_ID_LEN);
          s->have_id     = 1;
          s->serial      = s->cur_serial;
          s->have_serial = 1;
@@ -6864,37 +6865,31 @@ int rvorbis_stream_process(rvorbis_stream_t *s, size_t *read, size_t *wrote)
             {
                if (!s->seg_left && !s->pkt_ends)
                {
-                  unsigned lace;
+                  unsigned lace, run = 0;
                   if (s->seg_idx >= s->nsegs)
                      break;
-                  /* A packet that begins and ends on this page and is
-                   * all in the window is decoded where it lies. */
-                  if (!s->pkt_len && !s->discard && !s->skip_page)
+                  /* Consecutive laces of one packet share a contiguous
+                   * page body. Consume the run once, even across calls. */
+                  do
                   {
-                     unsigned k = s->seg_idx;
-                     size_t   n = 0;
-                     do
+                     lace = s->hdr[27 + s->seg_idx++];
+                     run += lace;
+                  } while (lace == 255 && s->seg_idx < s->nsegs);
+                  if (!s->pkt_len && !s->discard && !s->skip_page
+                        && lace < 255 && run <= s->in_size - s->in_pos)
+                  {
+                     const uint8_t *p = s->in + s->in_pos;
+                     s->in_pos += run;
+                     if (!rvs_packet(s, p, run))
                      {
-                        lace = s->hdr[27 + k++];
-                        n   += lace;
-                     } while (lace == 255 && k < s->nsegs);
-                     if (lace < 255 && n <= s->in_size - s->in_pos)
-                     {
-                        const uint8_t *p = s->in + s->in_pos;
-                        s->in_pos  += n;
-                        s->seg_idx  = k;
-                        if (!rvs_packet(s, p, n))
-                        {
-                           ret = RVORBIS_STREAM_ERROR;
-                           goto out;
-                        }
-                        if (s->state == RVS_DONE || s->pending > 0)
-                           break;
-                        continue;
+                        ret = RVORBIS_STREAM_ERROR;
+                        goto out;
                      }
+                     if (s->state == RVS_DONE || s->pending > 0)
+                        break;
+                     continue;
                   }
-                  lace        = s->hdr[27 + s->seg_idx++];
-                  s->seg_left = lace;
+                  s->seg_left = run;
                   s->pkt_ends = (lace < 255);
                }
                if (s->seg_left)
@@ -6913,13 +6908,18 @@ int rvorbis_stream_process(rvorbis_stream_t *s, size_t *read, size_t *wrote)
                      s->in_pos += take;
                   else
                   {
-                     if (!rvs_pkt_reserve(s, s->pkt_len + take))
+                     /* A split identification header has a known final
+                      * size. Fill its permanent slot across input windows. */
+                     int id = !s->opened && !s->have_id && s->pkt_ends
+                           && s->pkt_len + s->seg_left == RVS_ID_LEN;
+                     if (!id && !rvs_pkt_reserve(s, s->pkt_len + take))
                      {
                         s->error = RVORBIS_STREAM_ERROR;
                         ret      = RVORBIS_STREAM_ERROR;
                         goto out;
                      }
-                     memcpy(s->pkt + s->pkt_len, s->in + s->in_pos, take);
+                     memcpy((id ? s->id : s->pkt) + s->pkt_len,
+                           s->in + s->in_pos, take);
                      s->pkt_len += take;
                      s->in_pos  += take;
                   }
@@ -6940,7 +6940,9 @@ int rvorbis_stream_process(rvorbis_stream_t *s, size_t *read, size_t *wrote)
                   }
                   else if (!s->skip_page)
                   {
-                     if (!rvs_packet(s, s->pkt, s->pkt_len))
+                     const uint8_t *packet = !s->opened && !s->have_id
+                           && s->pkt_len == RVS_ID_LEN ? s->id : s->pkt;
+                     if (!rvs_packet(s, packet, s->pkt_len))
                      {
                         ret = RVORBIS_STREAM_ERROR;
                         goto out;
