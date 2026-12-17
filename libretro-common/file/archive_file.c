@@ -934,6 +934,7 @@ uint32_t file_archive_get_file_crc32_size_and_ext(const char *path,
 
    state.type              = ARCHIVE_TRANSFER_INIT;
    state.crc_target        = archive_path;
+   state.borrow_name       = true;
    userdata.crc_wanted     = true;
 
    /* Initialize and open archive first.
@@ -970,13 +971,22 @@ uint32_t file_archive_get_file_crc32_size_and_ext(const char *path,
       /* Stop when the right file in the archive is found. */
       if (archive_path)
       {
-         if (string_is_equal(userdata.current_file_path, archive_path))
+         const char *name = state.borrowed_name
+               ? state.borrowed_name : userdata.current_file_path;
+         if (string_is_equal(name, archive_path))
             break;
       }
       else
          break;
    }
 
+   /* Borrowed member names expire when the archive closes. */
+   if (found && ext && len)
+   {
+      const char *name = state.borrowed_name
+            ? state.borrowed_name : userdata.current_file_path;
+      strlcpy(ext, path_get_extension(name), len);
+   }
    if (entries)
       *entries = found ? state.step_total : 0;
    file_archive_parse_file_iterate_stop(&state);
@@ -992,8 +1002,6 @@ uint32_t file_archive_get_file_crc32_size_and_ext(const char *path,
       return 0;
    }
 
-   if (ext && len)
-      strlcpy(ext, path_get_extension(userdata.current_file_path), len);
    *size = userdata.size;
    return userdata.crc;
 }

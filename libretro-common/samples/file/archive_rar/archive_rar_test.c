@@ -110,6 +110,25 @@ static void check_skipped_crc(const char *dir)
    file_archive_parse_file_iterate_stop(&state);
 }
 
+static void check_crc_metadata(const char *dir)
+{
+   char path[2048];
+   char ext[16];
+   uint64_t size;
+   unsigned entries;
+
+   archive_path(path, sizeof(path), dir, "rar5_blake2.rar", "cebula.txt");
+   if (file_archive_get_file_crc32_size_and_ext(path, &size,
+            ext, sizeof(ext), &entries) != 0x7e5ec49eu
+         || size != 814 || !entries || strcmp(ext, "txt"))
+      fail("named member CRC metadata", path);
+
+   archive_path(path, sizeof(path), dir, "rar5_blake2.rar", "missing.txt");
+   if (file_archive_get_file_crc32_size_and_ext(path, &size,
+            ext, sizeof(ext), &entries) || size || entries || *ext)
+      fail("missing member CRC metadata", path);
+}
+
 static void check_paths(void)
 {
    const char *p = "roms/set.rar#dir/game.bin";
@@ -319,6 +338,7 @@ int main(int argc, char *argv[])
    check_list(dir);
    check_borrowed_name(dir);
    check_skipped_crc(dir);
+   check_crc_metadata(dir);
    check_read(dir, "compress_best.rar", "testdir/test.txt", 20, 0xbec8a242u);
    check_read(dir, "compress_best.rar", "LibarchiveAddingTest.html", 20111, 0x5e05a663u);
    check_read(dir, "rar5_compressed.rar", "test.bin", 1200, 0x7cca70cdu);
