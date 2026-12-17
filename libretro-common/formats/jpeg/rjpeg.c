@@ -5477,6 +5477,10 @@ bool rjpeg_iterate_image(rjpeg_t *rjpeg)
             return false;
          }
 
+         /* Exclude APP segments and tables from the row refill estimate.
+          * This cursor advances only when an entire MCU row commits. */
+         rjpeg->row_start = (size_t)(j->img_buffer - j->img_buffer_original);
+         rjpeg->row_bytes_est = rjpeg->stall_at = 0;
          rjpeg->iter_state = RJPEG_ITER_ENTROPY_ROWS;
 
          /* Initialize fused resample so we can process output rows
@@ -6222,8 +6226,18 @@ size_t rjpeg_consumed_pinned(const rjpeg_t *r, size_t *lo, size_t *hi)
    size_t at;
    unsigned i;
    bool pin = lo && hi && !*hi;
-   if (!r || !r->iter_started || !(j = r->iter_j) || !j->progressive)
+   if (!r || !r->iter_started || !(j = r->iter_j))
       return 0;
+   if (!j->progressive)
+   {
+      /* A stalled row restores its bit buffer, predictors and input
+       * cursor. Only the bytes before that checkpoint are disposable.
+       * The fused path has already consumed any borrowed ICC chunks. */
+      if (!r->iter_resample_ready || (r->iter_state != RJPEG_ITER_ENTROPY_ROWS
+               && r->iter_state != RJPEG_ITER_DONE))
+         return 0;
+      return r->row_start;
+   }
    at = (size_t)(j->img_buffer - j->img_buffer_original);
    if (r->iter_resample_ready)
    {
@@ -6311,7 +6325,7 @@ bool rjpeg_preview(const rjpeg_t *r, uint32_t *dst, unsigned *w, unsigned *h)
  * growing frontier.  Cheap scan, no allocation, no decode. */
 bool rjpeg_header_ready(const uint8_t *data, size_t len)
 {
-   bool progressive = false;
+   bool progressive = false, grey = false;
    size_t p = 0;
    if (!data || len < 2)
       return false;
@@ -6349,10 +6363,11 @@ bool rjpeg_header_ready(const uint8_t *data, size_t len)
          sos_len = ((size_t)data[p] << 8) | data[p + 1];
          if (sos_len < 2)
             return false;
-         if (p + sos_len > len)          /* whole scan header resident? */
+         if (sos_len > len - p)          /* whole scan header resident? */
             return false;
-         /* Progressive single-component scans have a block cursor. */
-         if (!progressive && p + 2 < len && data[p + 2] <= 1)
+         /* A grayscale frame uses the baseline row driver. A single
+          * component of a sequential colour frame still needs the file. */
+         if (!progressive && !grey && p + 2 < len && data[p + 2] <= 1)
             return false;
          return true;
       }
@@ -6365,11 +6380,11 @@ bool rjpeg_header_ready(const uint8_t *data, size_t len)
       if (p + 1 >= len)
          return false;
       seglen = ((size_t)data[p] << 8) | data[p + 1];
-      if (seglen < 2)
-         return false;             /* malformed */
+      if (seglen < 2 || seglen > len - p)
+         return false;
+      if ((marker == 0xC0 || marker == 0xC1) && seglen >= 8)
+         grey = data[p + 7] == 1;
       p += seglen;                 /* length includes the 2 length bytes */
-      if (p > len)
-         return false;             /* segment body not fully resident */
    }
 }
 

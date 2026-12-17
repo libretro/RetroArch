@@ -612,19 +612,44 @@ static void test_animation_orientation(void)
    CHECK(!bad, "animated WebP orientation preserves canvas composition, frame delays, channel orders and rewind");
 }
 
+struct jpeg_input
+{
+   const uint8_t *bytes;
+   size_t frontier;
+};
+
 static int64_t jpeg_read(void *ud, uint64_t off, uint8_t *dst, size_t n)
 {
-   memcpy(dst, (const uint8_t*)ud + off, n);
+   struct jpeg_input *input = (struct jpeg_input*)ud;
+   input->frontier = (size_t)off + n;
+   memcpy(dst, input->bytes + off, n);
    return (int64_t)n;
 }
 
-static void check_progressive_window(bool profile)
+enum { JPEG_W = 513, JPEG_H = 385 };
+
+enum jpeg_test_mode { TEST_PROGRESSIVE, TEST_BASELINE, TEST_GREY };
+
+static void grey_block(void *ud, unsigned c, unsigned x, unsigned y, uint8_t *px)
 {
-   enum { WIDTH = 513, HEIGHT = 385 };
+   unsigned i;
+   (void)c;
+   for (i = 0; i < 64; i++)
+   {
+      unsigned col = x + i % 8, row = y + i / 8;
+      if (row >= JPEG_H) row = JPEG_H - 1;
+      if (col >= JPEG_W) col = JPEG_W - 1;
+      px[i] = ((const uint8_t*)ud)[row * JPEG_W + col];
+   }
+}
+
+static void check_jpeg_window(enum jpeg_test_mode mode, bool profile)
+{
+   struct jpeg_input input = {0};
    size_t extra = profile ? sizeof(jpg_rgb_p3_split) - sizeof(jpg_rgb) : 0;
-   size_t cap = rjpeg_encode_bound(WIDTH, HEIGHT), n, i;
+   size_t cap = rjpeg_encode_bound(JPEG_W, JPEG_H), n, i;
    uint8_t *buf = (uint8_t*)malloc(cap);
-   uint8_t *src = (uint8_t*)malloc(WIDTH * HEIGHT);
+   uint8_t *src = (uint8_t*)malloc(JPEG_W * JPEG_H);
    rjpeg_encoder_t e;
    unsigned seed = 1, steps = 0;
    struct texture_image ref = {0}, out = {0}, preview = {0};
@@ -635,14 +660,25 @@ static void check_progressive_window(bool profile)
    data_transfer_t *dt;
    bool released = false;
    if (!src || !buf) abort();
-   for (i = 0; i < WIDTH * HEIGHT; i++)
+   for (i = 0; i < JPEG_W * JPEG_H; i++)
    {
       seed = seed * 1664525u + 1013904223u;
       src[i] = seed >> 24;
    }
    rjpeg_encoder_init(&e, 92);
-   n = rjpeg_encode_progressive(&e, buf + extra, cap - extra, WIDTH, HEIGHT,
-         RJPEG_ENCODE_420, src, WIDTH, src, WIDTH, src, WIDTH);
+   if (mode == TEST_GREY)
+   {
+      struct rjpeg_encode_source blocks = {0};
+      blocks.block = grey_block;
+      blocks.user = src;
+      blocks.grey = 1;
+      blocks.restart_interval = 17;
+      n = rjpeg_encode_blocks(&e, buf, cap, JPEG_W, JPEG_H, &blocks);
+   }
+   else
+      n = (mode == TEST_PROGRESSIVE ? rjpeg_encode_progressive : rjpeg_encode)(
+            &e, buf + extra, cap - extra, JPEG_W, JPEG_H,
+            RJPEG_ENCODE_420, src, JPEG_W, src, JPEG_W, src, JPEG_W);
    if (extra && n)
    {
       CHECK(image_texture_load_buffer(&out, IMAGE_TYPE_JPEG, buf + extra, n),
@@ -653,16 +689,16 @@ static void check_progressive_window(bool profile)
       n += extra;
    }
    CHECK(n > 131072 && image_texture_load_buffer(&ref, IMAGE_TYPE_JPEG, buf, n),
-         "progressive reference spans multiple refills");
+         "JPEG reference spans multiple refills");
    if (extra)
    {
-      CHECK(ref.pixels && out.pixels && memcmp(ref.pixels, out.pixels, WIDTH * HEIGHT * 4),
+      CHECK(ref.pixels && out.pixels && memcmp(ref.pixels, out.pixels, JPEG_W * JPEG_H * 4),
             "split P3 profile changes the reference pixels");
       image_texture_free(&out);
    }
    req.jpeg_thumbnail = true;
    req.want_fp16 = req.want_10bit = true;
-   for (i = 32; i <= 128; i *= 2)
+   for (i = 32; mode == TEST_PROGRESSIVE && i <= 128; i *= 2)
    {
       CHECK(image_texture_load_buffer_sink(NULL, NULL, &out, IMAGE_TYPE_JPEG,
                buf, n, &req, (unsigned)i, &image_texture_downscale_sink)
@@ -671,7 +707,8 @@ static void check_progressive_window(bool profile)
       image_texture_free(&out);
    }
    l = image_loader_new(IMAGE_TYPE_JPEG, &req);
-   dt = data_transfer_open_window_reader(n, 0, jpeg_read, buf);
+   input.bytes = buf;
+   dt = data_transfer_open_window_reader(n, 0, jpeg_read, &input);
    rows_declined = 0;
    sink.finish = rows_decline;
    image_loader_set_row_sink(l, 32, &sink);
@@ -680,18 +717,21 @@ static void check_progressive_window(bool profile)
       st = image_loader_step_jpeg_window(l, dt, fake_now, fake_now_v + 2000);
       if (!preview.pixels && st == IMAGE_LOADER_RUNNING)
          image_loader_jpeg_preview(l, &preview);
-      if (preview.pixels && !rows_declined
-            && data_transfer_window_resident(dt) < 65536)
+      if ((mode != TEST_PROGRESSIVE || preview.pixels) && !rows_declined
+            && input.frontier < n && data_transfer_window_resident(dt) < input.frontier)
          released = true;
    } while (st == IMAGE_LOADER_RUNNING && ++steps < 10000);
-   CHECK(preview.pixels && preview.width == 65 && preview.height == 49,
-         "DC preview before final output");
+   if (mode == TEST_PROGRESSIVE)
+      CHECK(preview.pixels && preview.width == 65 && preview.height == 49,
+            "DC preview before final output");
+   else
+      CHECK(!preview.pixels, "baseline decode has no progressive preview");
    CHECK(!data_transfer_window_is_reserved(dt) || released,
-         "progressive scan releases consumed input pages");
+         "JPEG releases input pages before the last refill");
    CHECK(st == IMAGE_LOADER_DONE && image_loader_finish(l, &out)
-         && rows_declined == 1 && out.width == WIDTH && out.height == HEIGHT
-         && ref.pixels && out.pixels && !memcmp(ref.pixels, out.pixels, WIDTH * HEIGHT * 4),
-         "window replay after sink decline matches full progressive decode");
+         && rows_declined == 1 && out.width == JPEG_W && out.height == JPEG_H
+         && ref.pixels && out.pixels && !memcmp(ref.pixels, out.pixels, JPEG_W * JPEG_H * 4),
+         "window replay after sink decline matches full JPEG decode");
    image_loader_free(l);
    data_transfer_free(dt);
    image_texture_free(&ref);
@@ -710,8 +750,10 @@ int main(void)
    image_texture_request_t req;
    image_loader_t *l;
 
-   check_progressive_window(false);
-   check_progressive_window(true);
+   check_jpeg_window(TEST_PROGRESSIVE, false);
+   check_jpeg_window(TEST_PROGRESSIVE, true);
+   check_jpeg_window(TEST_BASELINE, true);
+   check_jpeg_window(TEST_GREY, false);
    check_compressed_source();
    check_capped(png, len);
 

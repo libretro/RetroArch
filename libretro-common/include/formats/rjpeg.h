@@ -69,8 +69,10 @@ void rjpeg_set_out_rgba(rjpeg_t *rjpeg, bool rgba);
 void rjpeg_set_avail(rjpeg_t *rjpeg, size_t avail);
 bool rjpeg_need_more(const rjpeg_t *rjpeg);
 
-/* Progressive iteration may discard bytes below this offset while
- * keeping the base address stable. Other modes return zero. */
+/* Between iterations, progressive scans and fused baseline rows may
+ * discard bytes below this offset while keeping the base address stable.
+ * The current unfinished row or block stays resident. Other modes
+ * return zero. Restore discarded input before restarting from scratch. */
 size_t rjpeg_consumed(const rjpeg_t *r);
 
 /* Like rjpeg_consumed, except the caller must retain [lo, hi) even
