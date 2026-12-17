@@ -567,6 +567,8 @@ static INLINE void audio_layout_record_surround_fronts(int16_t *out,
       unsigned out_channels)
 {
    const unsigned surround = channels - (channels >= 7 ? 4 : 2);
+   const bool copy_lfe = out_channels == 3 && surround == 4;
+   const unsigned silent_channels = copy_lfe ? 0 : out_channels - 2;
    size_t f;
    for (f = 0; f < frames; f++, out += out_channels)
    {
@@ -583,8 +585,8 @@ static INLINE void audio_layout_record_surround_fronts(int16_t *out,
             l += (int32_t)(audio_float_to_s16_sat(fin[surround + 2]) * DOWNMIX_MINUS_3DB);
             r += (int32_t)(audio_float_to_s16_sat(fin[surround + 3]) * DOWNMIX_MINUS_3DB);
          }
-         if (out_channels == 3)
-            out[2] = surround == 4 ? (int16_t)audio_float_to_s16_sat(fin[3]) : 0;
+         if (copy_lfe)
+            out[2] = (int16_t)audio_float_to_s16_sat(fin[3]);
          fin += channels;
       }
       else
@@ -599,8 +601,8 @@ static INLINE void audio_layout_record_surround_fronts(int16_t *out,
             l += (int32_t)(in[surround + 2] * DOWNMIX_MINUS_3DB);
             r += (int32_t)(in[surround + 3] * DOWNMIX_MINUS_3DB);
          }
-         if (out_channels == 3)
-            out[2] = surround == 4 ? in[3] : 0;
+         if (copy_lfe)
+            out[2] = in[3];
          in += channels;
       }
       center = (int32_t)(center * DOWNMIX_MINUS_3DB);
@@ -608,8 +610,8 @@ static INLINE void audio_layout_record_surround_fronts(int16_t *out,
       r += center + (int32_t)(sr * DOWNMIX_MINUS_3DB);
       out[0] = (int16_t)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
       out[1] = (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
-      if (out_channels > 3)
-         memset(out + 2, 0, (out_channels - 2) * sizeof(*out));
+      if (silent_channels)
+         memset(out + 2, 0, silent_channels * sizeof(*out));
    }
 }
 
