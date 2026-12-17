@@ -99,13 +99,14 @@ static void retro_eventcount_commit_wait_timeout(int *park, int key, unsigned ti
 
 /* DRIVER_FUNCTIONS */
 
-static void capture_case(bool mirror, bool wrap, unsigned queued, enum render_mode result)
+static void capture_case(bool mirror, bool wrap, unsigned limit, unsigned queued,
+      enum render_mode result)
 {
    coreaudio_mic_t mic = {0};
-   unsigned char data[16] = {0};
+   unsigned char data[32] = {0};
    size_t i, expected, remaining;
-   assert(mirror ? retro_spsc_init_mirrored(&mic.ring, sizeof(data))
-                 : retro_spsc_init(&mic.ring, sizeof(data)));
+   assert(mirror ? retro_spsc_init_mirrored(&mic.ring, limit)
+                 : retro_spsc_init(&mic.ring, limit));
    /* Start the render at offset zero or four bytes before the wrap. A
     * mirrored mapping may be larger than its logical capacity. */
    remaining = mic.ring.mask + 1 - queued;
@@ -113,15 +114,17 @@ static void capture_case(bool mirror, bool wrap, unsigned queued, enum render_mo
       remaining -= 4;
    while (remaining)
    {
-      size_t step = remaining < sizeof(data) ? remaining : sizeof(data);
+      size_t step = remaining < mic.ring.capacity ? remaining : mic.ring.capacity;
       assert(retro_spsc_write(&mic.ring, data, step) == step);
       assert(retro_spsc_skip(&mic.ring, step) == step);
       remaining -= step;
    }
    assert(retro_spsc_write(&mic.ring, data, queued) == queued);
-   mic.ring_size = 12;
+   mic.ring_size = limit;
    mic.cb_buf_size = sizeof(scratch);
-   mic.cb_buf = scratch;
+   /* The 24-byte FIFO rounds up to 32 bytes. With a mirror it must
+    * lend the entire eight-byte render even at maximum logical fill. */
+   mic.cb_buf = limit == 24 && mic.ring.mirror ? NULL : scratch;
    mic.format.mBytesPerFrame = 2;
    mic.format.mChannelsPerFrame = 1;
    retro_atomic_int_init(&mic.running, 1);
@@ -129,7 +132,7 @@ static void capture_case(bool mirror, bool wrap, unsigned queued, enum render_mo
    wakes = 0;
    used_fifo = false;
    coreaudio_mic_input_cb(&mic, NULL, NULL, 1, 4, NULL);
-   assert(used_fifo == ((!wrap || mic.ring.mirror != 0) && queued <= 8));
+   assert(used_fifo == ((!wrap || mic.ring.mirror != 0) && mic.ring.capacity - queued >= sizeof(scratch)));
    expected = result == RENDER_ERROR ? 0 : result == SHORT_RENDER ? 4 : 8;
    if (result == OFFSET_BUFFER)
       expected = 6;
@@ -192,12 +195,14 @@ static void reader_case(unsigned frame_bytes, size_t request, bool wait_first)
 
 int main(void)
 {
-   unsigned mirror, wrap, queued, result;
+   unsigned mirror, wrap, limit, queued, result;
    for (mirror = 0; mirror <= 1; mirror++)
       for (wrap = 0; wrap <= 1; wrap++)
-         for (queued = 0; queued <= 12; queued += 2)
-            for (result = NORMAL; result <= RENDER_ERROR; result++)
-               capture_case(mirror != 0, wrap != 0, queued, (enum render_mode)result);
+         for (limit = 12; limit <= 24; limit += 12)
+            for (queued = 0; queued <= limit; queued += 2)
+               for (result = NORMAL; result <= RENDER_ERROR; result++)
+                  capture_case(mirror != 0, wrap != 0, limit, queued,
+                        (enum render_mode)result);
    {
       static const size_t requests[] = {0, 1, 3, 4, 7, 8, SIZE_MAX};
       unsigned frame, wait_first, i;
@@ -207,6 +212,6 @@ int main(void)
                for (i = 0; i < sizeof(requests) / sizeof(requests[0]); i++)
                   reader_case(frame, requests[i], wait_first != 0);
    }
-   puts("140 capture render cases and 112 capture reader cases passed");
+   puts("400 capture render cases and 112 capture reader cases passed");
    return 0;
 }
