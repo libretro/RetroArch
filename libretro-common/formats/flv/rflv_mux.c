@@ -207,7 +207,10 @@ static void flv_tag(rflv_mux_t *m, unsigned track, const void *data,
    m->pending = true;
 }
 
-static rflv_mux_t *flv_new(const rflv_config_t *c, enum flv_codec codec)
+/* Consume generated video records even on failure. Their allocation
+ * includes room for the audio record immediately after the video. */
+static rflv_mux_t *flv_new(const rflv_config_t *c, enum flv_codec codec,
+      uint8_t *generated)
 {
    rflv_mux_t *m;
    bool hevc = codec == FLV_HEVC, av1 = codec == FLV_AV1;
@@ -220,17 +223,24 @@ static rflv_mux_t *flv_new(const rflv_config_t *c, enum flv_codec codec)
             : c->avcc_size || c->video_timescale)
          || (c->asc ? !c->audio_timescale || !flv_asc((const uint8_t*)c->asc, c->asc_size)
             : c->asc_size || c->audio_timescale))
+   {
+      free(generated);
       return NULL;
+   }
    m = (rflv_mux_t*)calloc(1, sizeof(*m));
    if (!m)
+   {
+      free(generated);
       return NULL;
-   m->config = (uint8_t*)malloc(c->avcc_size + c->asc_size);
+   }
+   m->config = generated ? generated
+      : (uint8_t*)malloc(c->avcc_size + c->asc_size);
    if (!m->config)
    {
       free(m);
       return NULL;
    }
-   if (c->avcc_size)
+   if (!generated && c->avcc_size)
       memcpy(m->config, c->avcc, c->avcc_size);
    if (c->asc_size)
       memcpy(m->config + c->avcc_size, c->asc, c->asc_size);
@@ -262,17 +272,17 @@ static rflv_mux_t *flv_new(const rflv_config_t *c, enum flv_codec codec)
 
 rflv_mux_t *rflv_mux_new(const rflv_config_t *c)
 {
-   return flv_new(c, FLV_AVC);
+   return flv_new(c, FLV_AVC, NULL);
 }
 
 rflv_mux_t *rflv_mux_new_hevc(const rflv_config_t *c)
 {
-   return flv_new(c, FLV_HEVC);
+   return flv_new(c, FLV_HEVC, NULL);
 }
 
 rflv_mux_t *rflv_mux_new_av1(const rflv_config_t *c)
 {
-   return flv_new(c, FLV_AV1);
+   return flv_new(c, FLV_AV1, NULL);
 }
 
 rflv_mux_t *rflv_mux_new_av1_obu(const rflv_config_t *c)
@@ -282,9 +292,9 @@ rflv_mux_t *rflv_mux_new_av1_obu(const rflv_config_t *c)
    rflv_config_t config;
    rflv_mux_t *m = NULL;
    uint8_t *data;
-   size_t at = 0, used;
+   size_t at = 0, used = 4;
    int result;
-   if (!c || !c->avcc || !c->avcc_size || c->avcc_size > 65532)
+   if (!c || c->asc_size > 64 || !c->avcc || !c->avcc_size || c->avcc_size > 65532)
       return NULL;
    memset(&sequence, 0, sizeof(sequence));
    while ((result = rav1_obu_next(&obu, (const uint8_t*)c->avcc, c->avcc_size, &at, false)) > 0)
@@ -295,7 +305,9 @@ rflv_mux_t *rflv_mux_new_av1_obu(const rflv_config_t *c)
             return NULL;
          sequence = obu;
       }
-      else if (obu.type != 2 && obu.type != 5 && obu.type != 15)
+      else if (obu.type == 5)
+         used += obu.size;
+      else if (obu.type != 2 && obu.type != 15)
          return NULL;
    }
    if (result < 0 || !sequence.data)
@@ -308,7 +320,7 @@ rflv_mux_t *rflv_mux_new_av1_obu(const rflv_config_t *c)
       free(info);
       return NULL;
    }
-   data = (uint8_t*)malloc(c->avcc_size + 4);
+   data = (uint8_t*)malloc(used + sequence.size + c->asc_size);
    if (data)
    {
       data[0] = 0x81;
@@ -330,8 +342,7 @@ rflv_mux_t *rflv_mux_new_av1_obu(const rflv_config_t *c)
       config = *c;
       config.avcc = data;
       config.avcc_size = used;
-      m = rflv_mux_new_av1(&config);
-      free(data);
+      m = flv_new(&config, FLV_AV1, data);
    }
    free(info);
    return m;
@@ -654,7 +665,7 @@ rflv_mux_t *rflv_mux_new_hevc_annexb(const rflv_config_t *c)
    uint8_t *hvcc;
    rflv_config_t config;
    rflv_mux_t *m;
-   if (!c || !c->avcc || !c->avcc_size || c->avcc_size > 65536
+   if (!c || c->asc_size > 64 || !c->avcc || !c->avcc_size || c->avcc_size > 65536
          || !c->max_packet_size || c->max_packet_size > 0xfffff7)
       return NULL;
    while (at < c->avcc_size)
@@ -671,7 +682,7 @@ rflv_mux_t *rflv_mux_new_hevc_annexb(const rflv_config_t *c)
    }
    if (!sets[0] || !sets[1] || !sets[2])
       return NULL;
-   hvcc = (uint8_t*)calloc(1, total);
+   hvcc = (uint8_t*)calloc(1, total + c->asc_size);
    if (!hvcc)
       return NULL;
    if (!flv_hevc_info(sets[1], lengths[1], hvcc))
@@ -691,8 +702,7 @@ rflv_mux_t *rflv_mux_new_hevc_annexb(const rflv_config_t *c)
    config = *c;
    config.avcc = hvcc;
    config.avcc_size = total;
-   m = rflv_mux_new_hevc(&config);
-   free(hvcc);
+   m = flv_new(&config, FLV_HEVC, hvcc);
    if (!m)
       return NULL;
    m->converted = (uint8_t*)malloc(m->limit);
@@ -711,7 +721,7 @@ rflv_mux_t *rflv_mux_new_annexb(const rflv_config_t *c)
    const uint8_t *nal, *sps = NULL, *pps = NULL;
    uint8_t *avcc;
    size_t offset = 0, size, sps_size = 0, pps_size = 0;
-   if (!c || !c->avcc || !c->avcc_size || c->avcc_size > 65536
+   if (!c || c->asc_size > 64 || !c->avcc || !c->avcc_size || c->avcc_size > 65536
          || !c->max_packet_size || c->max_packet_size > 0xfffffa)
       return NULL;
    while (offset < c->avcc_size)
@@ -737,7 +747,7 @@ rflv_mux_t *rflv_mux_new_annexb(const rflv_config_t *c)
    if (!sps || !pps || sps_size + pps_size > 65536 - 11)
       return NULL;
    size = sps_size + pps_size + 11;
-   avcc = (uint8_t*)malloc(size);
+   avcc = (uint8_t*)malloc(size + c->asc_size);
    if (!avcc)
       return NULL;
    avcc[0] = 1;
@@ -752,8 +762,7 @@ rflv_mux_t *rflv_mux_new_annexb(const rflv_config_t *c)
    config = *c;
    config.avcc = avcc;
    config.avcc_size = size;
-   m = rflv_mux_new(&config);
-   free(avcc);
+   m = flv_new(&config, FLV_AVC, avcc);
    if (!m)
       return NULL;
    m->converted = (uint8_t*)malloc(m->limit);
