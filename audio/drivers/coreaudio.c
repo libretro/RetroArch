@@ -1503,11 +1503,12 @@ static void coreaudio_run(coreaudio_t *dev, bool force)
 {
    if (!dev->want_running || dev->unit_running || dev->is_paused)
       return;
-   if (     !force
-         && retro_atomic_load_acquire_size(&dev->filled)
-               < dev->period_pull * dev->channels
-         && rb_write_avail(dev))
-      return;
+   if (!force)
+   {
+      size_t filled = retro_atomic_load_acquire_size(&dev->filled);
+      if (filled < dev->usable && filled < dev->period_pull * dev->channels)
+         return;
+   }
    if (AudioOutputUnitStart(dev->dev) == noErr)
       dev->unit_running = true;
 }

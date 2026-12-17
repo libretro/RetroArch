@@ -236,6 +236,20 @@ static void partial_byte_request(unsigned channels)
    free(dev.buffer);
 }
 
+static void startup_with_short_ring(unsigned channels)
+{
+   coreaudio_t dev;
+   init(&dev, 8, channels);
+   dev.period_pull = dev.usable / channels + 1;
+   rb_write(&dev, input, dev.usable - channels);
+   coreaudio_run(&dev, false);
+   CHECK(!dev.unit_running, "a short ring still primes until full");
+   rb_write(&dev, input, channels);
+   coreaudio_run(&dev, false);
+   CHECK(dev.unit_running, "a full ring starts even below one period");
+   free(dev.buffer);
+}
+
 static void partial_write(unsigned channels)
 {
    coreaudio_t dev;
@@ -366,6 +380,7 @@ int main(int argc, char **argv)
       worst_short(j);
       partial_byte_request(j);
       partial_write(j);
+      startup_with_short_ring(j);
       fragment_buffer(j);
    }
    for (i = 0; i < 3; i++)
