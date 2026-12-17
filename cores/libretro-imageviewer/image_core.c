@@ -107,9 +107,6 @@ static const char image_formats[] = "|pdf"
 "|dds"
 #endif
 
-#if !defined(HAVE_RJPEG) && !defined(HAVE_RPNG) && !defined(HAVE_RBMP) && !defined(HAVE_RTGA) && !defined(HAVE_RWEBP) && !defined(HAVE_RDDS) && !defined(HAVE_RGIF)
-#error "can't build this core with no image formats"
-#endif
 ;
 
 /* to remove the first |, the alternative is 25 extra lines of ifdef/etc */
@@ -621,16 +618,9 @@ static bool imageviewer_load(const char *path, int image_index)
 bool IMAGE_CORE_PREFIX(retro_load_game)(const struct retro_game_info *info)
 {
    enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_XRGB8888;
-   char *dir                   = strdup(info->path);
+
 
    slideshow_enable            = false;
-
-   path_basedir(dir);
-
-   image_file_list = dir_list_new(dir, IMAGE_CORE_PREFIX(valid_extensions) + 4,
-         false,true,false,false);
-   dir_list_sort(image_file_list, false);
-   free(dir);
 
    if (!IMAGE_CORE_PREFIX(environ_cb)(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt))
    {
@@ -658,8 +648,21 @@ bool IMAGE_CORE_PREFIX(retro_load_game)(const struct retro_game_info *info)
       }
       process_new_image = true;
    }
-   else if (!imageviewer_load(info->path, 0))
-      goto error;
+   else
+   {
+      const char *extensions = strchr(IMAGE_CORE_PREFIX(valid_extensions), '|');
+      char *dir;
+      if (!extensions || !(dir = strdup(info->path)))
+         goto error;
+      path_basedir(dir);
+      image_file_list = dir_list_new(dir, extensions + 1, false,true,false,false);
+      free(dir);
+      if (!image_file_list)
+         goto error;
+      dir_list_sort(image_file_list, false);
+      if (!imageviewer_load(info->path, 0))
+         goto error;
+   }
 
    return true;
 
