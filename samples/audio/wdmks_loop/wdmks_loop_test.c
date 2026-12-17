@@ -1727,7 +1727,7 @@ static void run_ac3_packets(void)
 
 /* Mono's gather area is exactly one carrier burst. The compressed
  * frame starts immediately after it, including on a blocked write. */
-static void run_mono_ac3_packets(void)
+static void run_mono_ac3_packets(bool blocking)
 {
    wdmks_t w = {0};
    float pcm[1536] = {0};
@@ -1749,16 +1749,25 @@ static void run_mono_ac3_packets(void)
       storage[capacity] = 0xa5;
       w.ac3_in = (float*)storage;
       w.ac3_frame_size = sizeof(float);
-      w.nonblock = true;
+      w.nonblock = !blocking;
+      w.rate = 44100;
       w.frame_bytes = 4;
       w.packet_bytes = sizeof(packet);
       for (i = 0; i < 2; i++)
       {
+         unsigned calls = ioctl_calls;
          unsigned type = 0;
          size_t payload = 0;
          size_t expected = i ? max_frame : max_frame - 2;
          w.packets[i].data = packet;
          w.packets[i].pending = true;
+         if (blocking)
+         {
+            w.packets[i].overlapped.hEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
+            check(w.packets[i].overlapped.hEvent != NULL, "AC-3 timeout event created");
+            if (!w.packets[i].overlapped.hEvent)
+               break;
+         }
          completed_packet = &w.packets[i].overlapped;
          completion_polls = 0;
          check(wdmks_write(&w, pcm, sizeof(float)) == sizeof(float)
@@ -1766,11 +1775,20 @@ static void run_mono_ac3_packets(void)
                   == sizeof(pcm) - sizeof(float)
                && w.ac3_burst_len == sizeof(packet),
                "fragmented mono input stages one complete carrier burst");
-         check(completion_polls == 1, "busy full-size AC-3 packet is polled once");
+         check(completion_polls == 1 && ioctl_calls == calls && w.next == i
+               && !w.ac3_burst_at && w.packets[i].pending,
+               blocking ? "timed-out write retains the entire burst without submitting"
+                        : "busy full-size AC-3 packet is polled once");
+         if (blocking)
+            SetEvent(w.packets[i].overlapped.hEvent);
          check(wdmks_write(&w, pcm, 0) == 0 && !w.ac3_burst_len
                && iec61937_probe(packet, sizeof(packet), &type, &payload)
                && type == IEC61937_AC3 && payload == expected,
                i ? "larger 44.1 kHz frame drains" : "smaller 44.1 kHz frame drains");
+         check(wdmks_write(&w, pcm, 0) == 0 && ioctl_calls == calls + 1
+               && w.next == i + 1, "retry submits the staged burst exactly once");
+         if (blocking)
+            CloseHandle(w.packets[i].overlapped.hEvent);
          completed_packet = NULL;
          check(storage[capacity] == 0xa5, "byte after mono frame storage is intact");
       }
@@ -1798,7 +1816,8 @@ int main(void)
    run_packet_wait_wrap();
    run_render_packet_sizes();
    run_ac3_packets();
-   run_mono_ac3_packets();
+   run_mono_ac3_packets(false);
+   run_mono_ac3_packets(true);
    run_capture_loop();
    run_held_ahead();
    run_geometry(2, 46);
