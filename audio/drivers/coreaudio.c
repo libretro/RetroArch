@@ -2404,7 +2404,7 @@ static int coreaudio_mic_read(void *driver_context, void *mic_context,
       void *buf, size_t len)
 {
    coreaudio_mic_t *mic = (coreaudio_mic_t*)mic_context;
-   size_t avail, n;
+   size_t n;
 
    (void)driver_context;
    if (!mic || !mic->ring_init || !buf)
@@ -2419,22 +2419,22 @@ static int coreaudio_mic_read(void *driver_context, void *mic_context,
    }
 #endif
 
-   avail = retro_spsc_read_avail(&mic->ring);
-   n     = avail < len ? avail : len;
+   if (!len)
+      return 0;
+
+   n = retro_spsc_read(&mic->ring, buf, len);
    if (!n)
    {
-      /* Blocking: one slice's worth of wait for the callback, timed,
-       * with the ring re-checked inside the window. */
       int key = retro_eventcount_prepare_wait(&mic->park);
-      if (retro_spsc_read_avail(&mic->ring))
+      n = retro_spsc_read(&mic->ring, buf, len);
+      if (n)
          retro_eventcount_cancel_wait(&mic->park);
       else
+      {
          retro_eventcount_commit_wait_timeout(&mic->park, key, 10000);
-      avail = retro_spsc_read_avail(&mic->ring);
-      n     = avail < len ? avail : len;
+         n = retro_spsc_read(&mic->ring, buf, len);
+      }
    }
-   if (n)
-      retro_spsc_read(&mic->ring, buf, n);
    return (int)n;
 }
 
