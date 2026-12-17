@@ -1342,7 +1342,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       /* Navigation bar icon colours */
       0x1D192B, /* nav_bar_icon_active */
       0x49454F, /* nav_bar_icon_passive */
-      0xffffff, /* nav_bar_icon_disabled */
+      0xA19DA6, /* nav_bar_icon_disabled */
       /* Screensaver */
       0xF5F5F6, /* screensaver_tint */
       /* Misc. colours */
