@@ -449,6 +449,35 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
             render(menu_st);
             CHECK("reverse wheel restores the viewport",
                   menu_st->entries.begin == 43 && menu_st->selection_ptr == 45);
+            if (kind)
+            {
+               for (i = 0; i < pix->hit_count; i++)
+                  if (pix->hits[i].kind == PIX16_HIT_ENTRY && pix->hits[i].value == 46)
+                     break;
+               CHECK("playlist pan has a row below the selection", i < pix->hit_count);
+               if (i == pix->hit_count) break;
+               hit = &pix->hits[i];
+               x = hit->rect.x + hit->rect.w / 2 - pix->view_x;
+               y = hit->rect.y + hit->rect.h / 2 - pix->view_y;
+               pointer->type = MENU_POINTER_TOUCHSCREEN;
+               pointer->flags = MENU_INP_PTR_FLG_PRESSED;
+               pointer->pos = VIDEO_POS_PACK(x * 2, y * 2);
+               pix16_pointer_down(pix, x, y, 0, NULL, NULL, 0);
+               render(menu_st);
+               CHECK("playlist pan starts without selecting the touched row",
+                     pix->scroll_pan && menu_st->selection_ptr == 45);
+               pointer->flags |= MENU_INP_PTR_FLG_DRAGGED;
+               pointer->pos = VIDEO_POS_PACK(x * 2,
+                     (y - pix->scroll_track / (int)pix->scroll_rows) * 2);
+               render(menu_st);
+               CHECK("playlist pan retains the selection offset",
+                     menu_st->entries.begin == 44 && menu_st->selection_ptr == 46);
+               pix16_pointer_up(pix, x, y, 0, MENU_INPUT_GESTURE_NONE, NULL, NULL, 0);
+               CHECK("reversed playlist pan restores the original selection",
+                     menu_st->entries.begin == 43 && menu_st->selection_ptr == 45);
+               pointer->flags = 0;
+               render(menu_st);
+            }
             for (i = 0; i < pix->hit_count; i++)
                if (pix->hits[i].kind == PIX16_HIT_SCROLL) break;
             if (i == pix->hit_count) break;

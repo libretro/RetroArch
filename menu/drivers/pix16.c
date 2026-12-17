@@ -13817,8 +13817,9 @@ static int pix16_pointer_down(void *data, unsigned x, unsigned y,
       {
          pix->scroll_pan = menu_state_get_ptr()->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN
                && pix->track_kind == hit->kind;
-         /* A touch on an order row may start a pan. Select on tap. */
-         if (!pix->scroll_pan || hit->kind != PIX16_HIT_ORDER_ROW)
+         /* A pan must start with the existing selection offset.
+          * A tap focuses the touched row on release. */
+         if (!pix->scroll_pan)
             pix16_pointer_focus(pix, hit);
       }
       if (hit && (hit->kind == PIX16_HIT_SCROLL || pix->scroll_pan))
