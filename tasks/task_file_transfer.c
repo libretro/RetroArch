@@ -76,9 +76,8 @@ void task_window_progress_cb(retro_task_t *task)
  * slow media still never stalls a frame.
  *
  * The byte budget above stays with the types whose decode completes
- * on a prefix - the video stills, and WEBP, which does not decode
- * against a growing buffer the way PNG and JPEG do but starts once
- * rwebp_still_ready() says its still chunk is wholly resident.  For
+ * on a prefix - the video stills and WebP (a first frame can finish
+ * before later chunks, and VP8L can consume a growing prefix). For
  * those a racing fill just reads past the point of use.  (PNG and
  * JPEG are avail-aware and decode against the partial buffer, but
  * they still need every byte to finish, so the time budget is theirs

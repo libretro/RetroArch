@@ -79,7 +79,7 @@ static image_cms_t *rw_cms_new(const uint8_t *icc, size_t len)
    return image_cms_new(&sp, 0);
 }
 
-static int rw_parse(const uint8_t *b, size_t l, rw_ctr *c)
+static int rw_parse_prefix(const uint8_t *b, size_t l, size_t total, rw_ctr *c)
 {
    size_t p;
    const uint8_t *pend_alph = NULL;
@@ -93,7 +93,21 @@ static int rw_parse(const uint8_t *b, size_t l, rw_ctr *c)
       uint32_t tag = rw32(b+p);
       uint32_t sz  = rw32(b+p+4);
       const uint8_t *d = b + p + 8;
-      if (p + 8 + sz > l) break;
+      if (sz > l - p - 8)
+      {
+         /* Only a final top-level VP8L may start early. In particular
+          * no later profile or frame can change this selection. */
+         size_t left = total - p - 8;
+         if (tag == RW_CC('V','P','8','L') && !c->vp8 && !c->vp8l
+               && sz <= left && left - sz <= (sz & 1u)
+               && l - p - 8 >= 5)
+         {
+            c->vp8l = d;
+            c->vp8ls = sz;
+            c->lossless = 1;
+         }
+         break;
+      }
       if (tag == RW_CC('V','P','8',' ') && !c->vp8)
       {
          c->vp8 = d; c->vp8s = sz; c->lossless = 0;
@@ -142,12 +156,17 @@ static int rw_parse(const uint8_t *b, size_t l, rw_ctr *c)
    return (c->vp8 || c->vp8l);
 }
 
+static int rw_parse(const uint8_t *b, size_t l, rw_ctr *c)
+{
+   return rw_parse_prefix(b, l, l, c);
+}
+
 /* ===== VP8L LSB Bit Reader ===== */
 
-typedef struct { const uint8_t *buf, *end; uint64_t val; int nb; } vbr;
+typedef struct { const uint8_t *buf, *end; uint64_t val; int nb; bool partial; } vbr;
 
 static void vbr_init(vbr *b, const uint8_t *d, size_t l)
-{ b->buf = d; b->end = d + l; b->val = 0; b->nb = 0; }
+{ b->buf = d; b->end = d + l; b->val = 0; b->nb = 0; b->partial = false; }
 
 static INLINE void vbr_fill(vbr *b)
 { while (b->nb < 56 && b->buf < b->end)
@@ -558,7 +577,8 @@ static int vl_read_group(vbr *br, vh_group *g, int ccs, uint8_t *cl,
    ns[0] = 256 + 24 + ccs; ns[1] = 256; ns[2] = 256; ns[3] = 256; ns[4] = 40;
    for (i = 0; i < 5; i++)
    {
-      if (vh_read_codes(br, ns[i], cl) < 0) return -1;
+      if (vh_read_codes(br, ns[i], cl) < 0 || (br->partial && br->nb < 0))
+         return -1;
       if (vh_build(&g->t[i], cl, ns[i], VH_ROOT, sorted, a) < 0) return -1;
    }
    return 0;
@@ -934,8 +954,18 @@ static uint32_t *vl_decode_stream(vbr *br, int w, int h, int allow_meta)
    vlds s;
    if (vlds_begin(&s, br, w, h, allow_meta, 0, 0, w) != 0)
       return NULL;
-   while (vlds_pixels(&s, w * h) > 0)
-      ;
+   /* Transform and entropy images share the header reader. Stop a
+    * short probe before using its zero-padded pixels as tree indices. */
+   do
+   {
+      int more = vlds_pixels(&s, br->partial ? 4096 : w * h);
+      if (br->partial && br->nb < 0)
+      {
+         vlds_abort(&s);
+         return NULL;
+      }
+      if (!more) break;
+   } while (1);
    return vlds_finish(&s);
 }
 
@@ -2863,6 +2893,8 @@ struct rwebp
 {
    uint8_t *buff_data;
    size_t buff_len;
+   size_t avail, retry_at, payload_end;
+   bool size_sent;
    uint32_t *output_image;
    union
    {
@@ -2895,13 +2927,13 @@ size_t rwebp_still_consumed(const rwebp_t *r)
    if (!r || !r->buff_data || !r->buff_len || r->phase == RWEBP_PHASE_IDLE)
       return 0;
    if (r->phase == RWEBP_PHASE_L_XFORM)
-      return r->buff_len;
+      return r->avail;
    if (r->phase == RWEBP_PHASE_L_PIXELS || r->phase == RWEBP_PHASE_L_STREAM)
       return (size_t)(r->u.l.br.buf - r->buff_data);
 
    /* VP8 reads modes and token partitions concurrently. Once filtering
     * starts, only an unmaterialized alpha plane can still borrow input. */
-   next = r->buff_data + r->buff_len;
+   next = r->buff_data + r->avail;
    if (r->phase == RWEBP_PHASE_ROWS || r->phase == RWEBP_PHASE_FUSED)
    {
       const rvp8_dec *d = &r->u.d;
@@ -2987,6 +3019,20 @@ static void rwebp_proc_reset(rwebp_t *rwebp)
    rwebp->cursor = 0;
 }
 
+/* A literal consumes at most four 15-bit codes. A copy consumes two
+ * codes plus at most 10 length and 18 distance bits. Budget eight
+ * unread bytes per output pixel until the final refill. Read-ahead
+ * stays in the accumulator and a copy only increases pixel progress. */
+static int rwebp_pixel_budget(const rwebp_t *r)
+{
+   const vbr *br = &r->u.l.br;
+   size_t count;
+   if (r->avail >= r->payload_end)
+      return RWEBP_L_PX_PER_CALL;
+   count = (size_t)(br->end - br->buf) / 8;
+   return count < RWEBP_L_PX_PER_CALL ? (int)count : RWEBP_L_PX_PER_CALL;
+}
+
 int rwebp_process_image(rwebp_t *rwebp, void **buf_data,
       size_t size, unsigned *width, unsigned *height,
       bool supports_rgba)
@@ -2994,6 +3040,7 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf_data,
    size_t len;
    if (!rwebp || !rwebp->buff_data) return IMAGE_PROCESS_ERROR;
    len = rwebp->buff_len > 0 ? rwebp->buff_len : size;
+   if (!rwebp->buff_len) rwebp->avail = len;
 
    switch (rwebp->phase)
    {
@@ -3001,7 +3048,17 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf_data,
       {
          rw_ctr c;
          /* The container once, for the profile and the image both */
-         int    parsed = rw_parse(rwebp->buff_data, len, &c);
+         int parsed;
+         if (rwebp->buff_len && rwebp->avail < len)
+         {
+            if (rwebp->avail < rwebp->retry_at)
+               return IMAGE_PROCESS_WAIT;
+            len = rwebp->avail;
+            parsed = rw_parse_prefix(rwebp->buff_data, len, rwebp->buff_len, &c);
+            if (!parsed) return IMAGE_PROCESS_WAIT;
+         }
+         else
+            parsed = rw_parse(rwebp->buff_data, len, &c);
          image_cms_free(rwebp->cms);
          rwebp->cms  = parsed ? rw_cms_new(c.iccp, c.iccps) : NULL;
          rwebp->rgba = supports_rgba;
@@ -3089,7 +3146,13 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf_data,
              * state keeps a pointer to it across calls. */
             uint32_t sig, lw, lh;
             vbr *br = &rwebp->u.l.br;
-            vbr_init(br, c.vp8l, c.vp8ls);
+            size_t offset = (size_t)(c.vp8l - rwebp->buff_data);
+            size_t have = len - offset;
+            bool partial = have < c.vp8ls;
+            int rc;
+            rwebp->payload_end = offset + c.vp8ls;
+            vbr_init(br, c.vp8l, partial ? have : c.vp8ls);
+            br->partial = partial;
             sig = vbr_read(br, 8);
             lw  = vbr_read(br, 14) + 1;
             lh  = vbr_read(br, 14) + 1;
@@ -3098,44 +3161,42 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf_data,
              * its pixels complete - the pixels kept in a ring as far
              * back as a copy can reach, not a frame - unless the size
              * is declined */
-            if (     rwebp->rows
-                  && rwebp->rows->size
+            if (!rwebp->size_sent && rwebp->rows && rwebp->rows->size
                   && !rwebp->rows->size(rwebp->rows->user, lw, lh))
                rwebp->rows = NULL;
+            rwebp->size_sent = true;
             if (sig == 0x2F && vbr_read(br, 3) != 0)
-               sig = 0;                         /* unknown version */
-            if (sig == 0x2F && rwebp->rows
-                  && vlbd_begin(&rwebp->u.l.b, br, lw, lh, 0, 1) == 0)
+               sig = 0;
+            rc = sig == 0x2F ? vlbd_begin(&rwebp->u.l.b, br, lw, lh,
+                  0, rwebp->rows != NULL) : -1;
+            /* Transform subimages and Huffman trees are built together.
+             * If the prefix ran out, discard that attempt and double
+             * the probe size. Never resume a zero-padded bit reader. */
+            if (partial && (rc || br->nb < 0))
+            {
+               if (!rc) vlbd_abort(&rwebp->u.l.b);
+               rwebp->retry_at = have > c.vp8ls / 2
+                     ? rwebp->payload_end : offset + 2 * have;
+               return IMAGE_PROCESS_WAIT;
+            }
+            if (!rc)
             {
                rwebp->u.l.b.swap_rb = supports_rgba ? 1 : 0;
                rwebp->u.l.b.cms = rwebp->cms;
-               if (vlbd_stream_begin(&rwebp->u.l.b) != 0)
+               if (rwebp->rows && vlbd_stream_begin(&rwebp->u.l.b) != 0)
                {
                   vlbd_abort(&rwebp->u.l.b);
                   rwebp->rows = NULL;
                   return IMAGE_PROCESS_ERROR;
                }
-               rwebp->phase   = RWEBP_PHASE_L_STREAM;
-               rwebp->cursor  = 0;
-               *width  = lw;
+               rwebp->phase = rwebp->rows ? RWEBP_PHASE_L_STREAM
+                                           : RWEBP_PHASE_L_PIXELS;
+               rwebp->cursor = 0;
+               *width = lw;
                *height = lh;
                return IMAGE_PROCESS_NEXT;
             }
-            rwebp->rows = NULL;   /* lossless images are made whole */
-            if (sig == 0x2F
-                  && vlbd_begin(&rwebp->u.l.b, br, lw, lh, 0, 0) == 0)
-            {
-               rwebp->phase   = RWEBP_PHASE_L_PIXELS;
-               rwebp->cursor  = 0;
-               /* Channel order is fused into the final inverse
-                * transform pass (or the virtual swap stage for
-                * transform-less streams) inside vlbd_xform_rows. */
-               rwebp->u.l.b.swap_rb = supports_rgba ? 1 : 0;
-               rwebp->u.l.b.cms     = rwebp->cms;
-               *width  = lw;
-               *height = lh;
-               return IMAGE_PROCESS_NEXT;
-            }
+            rwebp->rows = NULL;
             /* Malformed header: fall through to the one-shot path,
              * which reports the failure through the usual route. */
          }
@@ -3154,9 +3215,11 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf_data,
          vlbd    *b  = &rwebp->u.l.b;
          unsigned lw = b->width, lh = b->height;
          int y       = rwebp->cursor;
-         int more    = b->st.ring_mask
-            ? vlds_pixels_ring(&b->st, RWEBP_L_PX_PER_CALL)
-            : vlds_pixels(&b->st, RWEBP_L_PX_PER_CALL);
+         int count = rwebp_pixel_budget(rwebp);
+         int more;
+         if (!count) return IMAGE_PROCESS_WAIT;
+         more = b->st.ring_mask ? vlds_pixels_ring(&b->st, count)
+                                : vlds_pixels(&b->st, count);
          /* Each row out the moment its last pixel is in - before the
           * next batch could come round the ring onto it */
          while (     y < (int)lh
@@ -3171,6 +3234,8 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf_data,
          *height = lh;
          if (y < (int)lh)
             return IMAGE_PROCESS_NEXT;
+         if (rwebp->avail < rwebp->payload_end)
+            return IMAGE_PROCESS_WAIT;
          *buf_data   = NULL;    /* the rows went to rwebp_set_rows's caller */
          rwebp->rows = NULL;
          rwebp_proc_reset(rwebp);
@@ -3178,11 +3243,19 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf_data,
       }
 
       case RWEBP_PHASE_L_PIXELS:
-         if (vlds_pixels(&rwebp->u.l.b.st, RWEBP_L_PX_PER_CALL) == 0)
+      {
+         int count = rwebp_pixel_budget(rwebp);
+         if (!count) return IMAGE_PROCESS_WAIT;
+         if (vlds_pixels(&rwebp->u.l.b.st, count) == 0)
+         {
+            if (rwebp->avail < rwebp->payload_end)
+               return IMAGE_PROCESS_WAIT;
             rwebp->phase = RWEBP_PHASE_L_XFORM;
+         }
          *width  = rwebp->u.l.b.width;
          *height = rwebp->u.l.b.height;
          return IMAGE_PROCESS_NEXT;
+      }
 
       case RWEBP_PHASE_L_XFORM:
       {
@@ -3330,7 +3403,22 @@ bool rwebp_set_buf_ptr(rwebp_t *rwebp, void *data, size_t len)
    if (!rwebp) return false;
    rwebp->buff_data = (uint8_t*)data;
    rwebp->buff_len = len;
+   rwebp->avail = len;
+   rwebp->retry_at = rwebp->payload_end = 0;
+   rwebp->size_sent = false;
    return true;
+}
+
+void rwebp_set_avail(rwebp_t *r, size_t avail)
+{
+   if (!r) return;
+   if (avail > r->buff_len) avail = r->buff_len;
+   if (r->phase == RWEBP_PHASE_L_STREAM || r->phase == RWEBP_PHASE_L_PIXELS)
+   {
+      if (avail <= r->avail) return;
+      r->u.l.br.end = r->buff_data + (avail < r->payload_end ? avail : r->payload_end);
+   }
+   r->avail = avail;
 }
 
 void rwebp_free(rwebp_t *rwebp)

@@ -31,6 +31,7 @@
 #include <formats/rjpeg_encode.h>
 #include <formats/image_orientation.h>
 #include <formats/rwebp.h>
+#include <retro_endianness.h>
 #include "../image_cms/jpeg_fixtures.h"
 #include "../image_cms/webp_fixtures.h"
 #include <streams/image_texture_file.h>
@@ -755,7 +756,7 @@ static void check_still_window(enum image_type_enum type, const uint8_t *data,
    do
    {
       st = image_loader_step_window(l, dt, fake_now, fake_now_v + 1);
-      if (!rows_declined && (type == IMAGE_TYPE_WEBP || input.frontier < len)
+      if (!rows_declined && ((type == IMAGE_TYPE_WEBP && data != src) || input.frontier < len)
             && data_transfer_window_resident(dt) < input.frontier)
          released = true;
    } while (st == IMAGE_LOADER_RUNNING && ++steps < 10000);
@@ -771,6 +772,111 @@ static void check_still_window(enum image_type_enum type, const uint8_t *data,
    data_transfer_free(dt);
    image_texture_free(&ref);
    image_texture_free(&img);
+}
+
+struct vp8l_rows_test
+{
+   unsigned sizes, rows, width, height;
+   uint8_t *pixels;
+};
+
+static bool vp8l_size(void *ud, unsigned w, unsigned h)
+{
+   struct vp8l_rows_test *t = (struct vp8l_rows_test*)ud;
+   t->sizes++;
+   return w == t->width && h == t->height;
+}
+
+static void vp8l_row(void *ud, unsigned y, const uint8_t *row)
+{
+   struct vp8l_rows_test *t = (struct vp8l_rows_test*)ud;
+   if (y != t->rows || y >= t->height) return;
+#ifdef MSB_FIRST
+   {
+      size_t i;
+      for (i = 0; i < (size_t)t->width * 4; i++)
+         t->pixels[(size_t)y * t->width * 4 + i] = row[i ^ 3];
+   }
+#else
+   memcpy(t->pixels + (size_t)y * t->width * 4, row, (size_t)t->width * 4);
+#endif
+   t->rows++;
+}
+
+static void check_vp8l_prefix(const uint8_t *src, size_t len, size_t step)
+{
+   struct texture_image ref = {0};
+   unsigned mode;
+   if (!image_texture_load_buffer_request(&ref, IMAGE_TYPE_WEBP, src, len, NULL, NULL, NULL))
+   {
+      CHECK(false, "VP8L reference");
+      return;
+   }
+   for (mode = 0; mode < 2; mode++)
+   {
+      rwebp_t *r = rwebp_alloc();
+      size_t at = 0, released = 0, bytes = (size_t)ref.width * ref.height * 4;
+      uint8_t *data = (uint8_t*)calloc(len, 1);
+      void *out = NULL;
+      unsigned w = 0, h = 0;
+      int rc = IMAGE_PROCESS_WAIT;
+      bool early = false;
+      struct vp8l_rows_test t = {0, 0, ref.width, ref.height, NULL};
+      struct rwebp_rows rows = {vp8l_size, vp8l_row, &t};
+      t.pixels = (uint8_t*)malloc(bytes);
+      if (!data || !r || !t.pixels) exit(2);
+      rwebp_set_buf_ptr(r, data, len);
+      if (mode) rwebp_set_rows(r, &rows);
+      while (at < len && rc == IMAGE_PROCESS_WAIT)
+      {
+         size_t n = len - at < step ? len - at : step;
+         size_t off;
+         memcpy(data + at, src + at, n);
+         at += n;
+         rwebp_set_avail(r, at);
+         do
+            rc = rwebp_process_image(r, &out, len, &w, &h, false);
+         while (rc == IMAGE_PROCESS_NEXT);
+         if (rc != IMAGE_PROCESS_WAIT) break;
+         if (t.rows && at < len) early = true;
+         off = rwebp_still_consumed(r);
+         if (off < released || off > at || out) break;
+         memset(data + released, 0xa5, off - released);
+         released = off;
+      }
+      if (mode && len > 65536)
+         CHECK(early, "VP8L emits rows before the final refill");
+      CHECK(rc == IMAGE_PROCESS_END && released && w == ref.width && h == ref.height
+            && (mode ? (!out && t.sizes == 1 && t.rows == h) : out != NULL)
+            && !memcmp(mode ? t.pixels : out, ref.pixels, bytes),
+            "VP8L refills preserve whole pixels and streamed rows");
+      rwebp_free(r);
+      free(out);
+      free(t.pixels);
+      free(data);
+   }
+   image_texture_free(&ref);
+}
+
+static void check_vp8l_window(void)
+{
+   /* Two green literals (0 and 255), fixed red/blue/alpha and distance.
+    * 38 tree bits followed by one bit per pixel. Exceed the row ring. */
+   static const uint8_t trees[] = {0x98, 0xff, 0x88, 0xfe, 0x07};
+   size_t i, len = 30 + 2048 * 1024 / 8;
+   uint8_t *data = (uint8_t*)calloc(len, 1);
+   if (!data) exit(2);
+   memcpy(data, "RIFF", 4);
+   exif32(data + 4, (unsigned)len - 8, 1);
+   memcpy(data + 8, "WEBPVP8L", 8);
+   exif32(data + 16, (unsigned)len - 20, 1);
+   data[20] = 0x2f;
+   exif32(data + 21, 2047u | (1023u << 14), 1);
+   memcpy(data + 25, trees, sizeof(trees));
+   for (i = 30; i < len; i++) data[i] = (uint8_t)(i * 73 + i / 513);
+   check_vp8l_prefix(data, len, 4093);
+   check_still_window(IMAGE_TYPE_WEBP, data, len, data, len);
+   free(data);
 }
 
 static void check_webp_window(const uint8_t *src, size_t size)
@@ -1013,6 +1119,8 @@ int main(void)
    image_texture_request_t req;
    image_loader_t *l;
 
+   check_vp8l_prefix(webp_lossless_p3, sizeof(webp_lossless_p3), 1);
+   check_vp8l_window();
    check_webp_window(webp_lossy_p3, sizeof(webp_lossy_p3));
    check_webp_window(webp_lossless_p3, sizeof(webp_lossless_p3));
    check_gif_window();

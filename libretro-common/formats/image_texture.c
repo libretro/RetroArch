@@ -243,8 +243,7 @@ bool image_loader_ready(enum image_type_enum type,
    {
       /* The video stills decode against a growing buffer from the
        * first byte; the picture decoders paint from a prefix once
-       * their header is resident. WEBP has no wall to stall at, so
-       * it starts only once the still's chunk is whole. */
+       * their header is resident. */
 #ifdef HAVE_RGIF
       case IMAGE_TYPE_GIF:
          return rgif_header_ready((const uint8_t*)buf, avail);
@@ -254,7 +253,8 @@ bool image_loader_ready(enum image_type_enum type,
          return true;
 #ifdef HAVE_RWEBP
       case IMAGE_TYPE_WEBP:
-         return rwebp_still_ready(buf, avail);
+         return avail >= 12 && !memcmp(buf, "RIFF", 4)
+               && !memcmp((const uint8_t*)buf + 8, "WEBP", 4);
 #endif
 #ifdef HAVE_RPNG
       case IMAGE_TYPE_PNG:
@@ -307,19 +307,10 @@ static bool image_loader_open(image_loader_t *l, bool rows)
 {
    if (!(l->xfer = image_transfer_new(l->type)))
       return false;
-   /* WEBP has no avail wall: it sees the bytes read so far and no
-    * more, and its start gate above admits it only once the still's
-    * chunk lies within them. The others wall at the frontier. */
-   if (l->type == IMAGE_TYPE_WEBP)
-      image_transfer_set_buffer_ptr(l->xfer, l->type,
-            (uint8_t*)l->buf, l->avail);
-   else
-   {
-      image_transfer_set_buffer_ptr(l->xfer, l->type,
-            (uint8_t*)l->buf, l->len);
-      if (l->avail < l->len)
-         image_transfer_set_avail(l->xfer, l->type, l->avail);
-   }
+   image_transfer_set_buffer_ptr(l->xfer, l->type,
+         (uint8_t*)l->buf, l->len);
+   if (l->avail < l->len)
+      image_transfer_set_avail(l->xfer, l->type, l->avail);
    if (l->req.want_10bit)
       image_transfer_set_want_10bit(l->xfer, l->type, 1);
    if (l->req.want_fp16)
@@ -558,14 +549,6 @@ enum image_loader_state image_loader_step(image_loader_t *l,
       if (!status) return IMAGE_LOADER_RUNNING;
       l->orientation_ready = true;
    }
-   if (l->type == IMAGE_TYPE_WEBP && l->phase == 0)
-   {
-#ifdef HAVE_RWEBP
-      if (l->avail < l->len && !rwebp_still_ready(l->buf, l->avail)) return (l->state = IMAGE_LOADER_WAIT);
-#endif
-      image_transfer_set_buffer_ptr(l->xfer, l->type, (uint8_t*)l->buf, l->avail);
-   }
-
    if (l->phase == 0)
    {
       do
@@ -605,15 +588,16 @@ enum image_loader_state image_loader_step(image_loader_t *l,
 #endif
          ret = image_transfer_process(l->xfer, l->type,
             &l->pixels, l->len, &l->width, &l->height, l->req.rgba);
+#ifdef HAVE_RWEBP
+      /* Also reclaim between slices in the blocking file loader. */
+      if (l->window && l->type == IMAGE_TYPE_WEBP
+            && (ret == IMAGE_PROCESS_NEXT || ret == IMAGE_PROCESS_WAIT))
+         data_transfer_window_advance(l->window,
+               rwebp_still_consumed((const rwebp_t*)l->xfer));
+#endif
       switch (ret)
       {
          case IMAGE_PROCESS_NEXT:
-#ifdef HAVE_RWEBP
-            /* Also reclaim between slices in the blocking file loader. */
-            if (l->window && l->type == IMAGE_TYPE_WEBP)
-               data_transfer_window_advance(l->window,
-                     rwebp_still_consumed((const rwebp_t*)l->xfer));
-#endif
             /* Pass by pass (inflate + unfilter), the abort hook between */
             if (l->should_abort && l->should_abort(l->abort_ud))
                return (l->state = IMAGE_LOADER_ERROR);

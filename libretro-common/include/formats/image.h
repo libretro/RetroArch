@@ -294,9 +294,8 @@ enum image_loader_state
 
 /* Whether a decode of @type may start on the first @avail bytes of
  * a file still being read: the header is resident for the decoders
- * that paint from a prefix (PNG, JPEG, TGA, BMP, the video stills),
- * the still's chunk is whole for WEBP. False means wait for the whole
- * file. */
+ * that paint from a prefix (PNG, JPEG, TGA, BMP, GIF, WebP and video
+ * stills). On false, retry after a refill or start with the whole file. */
 bool image_loader_ready(enum image_type_enum type,
       const void *buf, size_t avail);
 
@@ -852,11 +851,8 @@ bool image_transfer_anim_stream_set_blit_pool(void *stream,
 
 /* For decoding a still from a file whose read is still in progress:
  * declare how many leading bytes of the buffer are valid.  Monotonic.
- * Honoured by PNG, JPEG, WEBM and MP4, which report the wall two
- * different ways: the video types return IMAGE_PROCESS_WAIT from their
- * process step, while PNG and JPEG stop iterating with
- * image_transfer_need_more() true.  A no-op for BMP, TGA, WEBP and
- * DDS, whose transfers must keep seeing fully-resident buffers. */
+ * PNG, JPEG, GIF, BMP, TGA, WebP, WebM and MP4 can wait for more
+ * bytes during iteration or processing. DDS requires a full buffer. */
 void image_transfer_set_avail(void *data, enum image_type_enum type,
       size_t avail);
 

@@ -45,8 +45,11 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf,
  * byte beyond it. */
 bool rwebp_still_ready(const void *buf, size_t avail);
 
-/* After IMAGE_PROCESS_NEXT, bytes below this offset may be discarded
- * until restart. The still chunk must be complete before decoding. */
+/* Set the resident prefix after binding the full file length, then
+ * grow it on IMAGE_PROCESS_WAIT. A terminal VP8L can decode in slices. */
+void rwebp_set_avail(rwebp_t *rwebp, size_t avail);
+
+/* After NEXT or WAIT discard bytes below this offset until restart. */
 size_t rwebp_still_consumed(const rwebp_t *rwebp);
 
 /* Is this an animated WebP?  Decided from the file's first chunk: an

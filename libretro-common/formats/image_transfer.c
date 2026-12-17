@@ -797,6 +797,11 @@ void image_transfer_set_avail(void *data, enum image_type_enum type,
 {
    switch (type)
    {
+      case IMAGE_TYPE_WEBP:
+#ifdef HAVE_RWEBP
+         rwebp_set_avail((rwebp_t*)data, avail);
+#endif
+         break;
       case IMAGE_TYPE_PNG:
 #ifdef HAVE_RPNG
          rpng_set_avail((rpng_t*)data, avail);

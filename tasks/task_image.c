@@ -319,10 +319,8 @@ bool task_image_load_handler(retro_task_t *task)
 
          /* A decoder painting from a prefix walls at the resident
           * frontier: raise it each tick as the read advances.  A no-op
-          * once the read has completed.  WEBP sees the bytes it was
-          * started on and no more; it has no wall. */
-         if (     !nbio->is_finished && nbio->xfer
-               && image->type != IMAGE_TYPE_WEBP && !image->art)
+          * once the read has completed. */
+         if (!nbio->is_finished && nbio->xfer && !image->art)
          {
             size_t done = 0, total = 0;
             if (nbio_xfer_progress(nbio, &done, &total))
