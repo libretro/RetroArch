@@ -429,7 +429,8 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
       double char_spacing;
       double word_spacing;
       double rise;
-   } state = {0, 12, 0, 0, 0, 0}, saved[64];
+      int invisible_text;
+   } state = {0, 12, 0, 0, 0, 0, 0}, saved[64];
    unsigned saved_count = 0;
    uint32_t *pixels;
    double args[6];
@@ -585,7 +586,7 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
                   goto fail; /* No glyph for these control bytes. */
             }
             if (ch < 32 || ch > 126) goto fail;
-            if (pen < x_max && pen+state.font_size>=x_min && baseline+state.font_size>=0 && baseline-state.font_size<(int)h)
+            if (!state.invisible_text && pen < x_max && pen+state.font_size>=x_min && baseline+state.font_size>=0 && baseline-state.font_size<(int)h)
             for (dy=0;dy<state.font_size;dy++)
                for (dx=0;dx<(state.font_size+1)/2;dx++)
                {
@@ -625,6 +626,11 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
       else if (in_text && *token=='/' && !n) continue;
       else if (in_text && s-token==2 && !memcmp(token,"Tf",2) && n==1 &&
                args[0]>=1 && args[0]<=128) state.font_size=(int)args[0];
+      else if (in_text && s-token == 2 && !memcmp(token,"Tr",2) && n == 1)
+      {
+         if (args[0] != 0 && args[0] != 3) goto fail;
+         state.invisible_text = args[0] == 3;
+      }
       else if (in_text && s-token == 2 && !memcmp(token,"Ts",2) && n == 1)
          state.rise = args[0];
       else if (in_text && s-token == 2 && !memcmp(token,"Tc",2) && n == 1)
