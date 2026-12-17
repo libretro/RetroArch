@@ -9752,6 +9752,11 @@ int generic_menu_entry_action(
           * is the same row as the list grows, so the cursor holds
           * across the size. */
          bool rows_in_place    = menu_displaylist_staged_pending();
+         bool keep_sorted_game = rows_in_place && old_selection < old_size
+               && selection_buf->list[old_selection].type == FILE_TYPE_RPL_ENTRY
+               && menu_displaylist_playlist_view_title_order();
+         size_t game_index     = keep_sorted_game
+               ? selection_buf->list[old_selection].entry_idx : 0;
          char *preview_path    = NULL;
 
          if (     action == MENU_ACTION_NOOP
@@ -9796,6 +9801,22 @@ int generic_menu_entry_action(
                      break;
                   }
             free(preview_path);
+         }
+         else if (keep_sorted_game)
+         {
+            const menu_list_t *lists = menu_st->entries.list;
+            const file_list_t *games = lists ? MENU_LIST_GET_SELECTION(lists, 0) : NULL;
+            const file_list_t *stack = lists ? MENU_LIST_GET(lists, 0) : NULL;
+            size_t index;
+            for (index = 0; games && stack && stack->size == old_depth && index < games->size; index++)
+               if (games->list[index].type == FILE_TYPE_RPL_ENTRY
+                     && games->list[index].entry_idx == game_index)
+               {
+                  menu_st->selection_ptr = index;
+                  if (menu_st->driver_ctx && menu_st->driver_ctx->navigation_set)
+                     menu_st->driver_ctx->navigation_set(menu_st->userdata, true);
+                  break;
+               }
          }
          else if (keep_cursor && menu_st->selection_ptr != old_selection)
          {

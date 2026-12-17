@@ -34591,6 +34591,14 @@ MSG_HASH(
    "Random game"
    )
 MSG_HASH(
+   MSG_OZONE_SORT_BY_TITLE,
+   "Sort by title"
+   )
+MSG_HASH(
+   MSG_OZONE_RESTORE_PLAYLIST_ORDER,
+   "Restore playlist order"
+   )
+MSG_HASH(
    MSG_OZONE_PAGE_NAVIGATION,
    "Left/Right: Page Up/Down"
    )

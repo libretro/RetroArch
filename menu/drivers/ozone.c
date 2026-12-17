@@ -644,6 +644,8 @@ struct ozone_handle
       ozone_footer_label_t random_generic;
       ozone_footer_label_t random_playlist;
       ozone_footer_label_t random_game;
+      ozone_footer_label_t sort_by_title;
+      ozone_footer_label_t restore_playlist_order;
       ozone_footer_label_t search;
       ozone_footer_label_t delete_state;
       ozone_footer_label_t cycle_thumbnails;
@@ -893,7 +895,7 @@ struct ozone_handle
    {
       const char *label;
       enum menu_action action;
-   } more_items[14];
+   } more_items[15];
    size_t more_count;
    size_t more_selection;
    size_t more_ticker_selection;
@@ -10704,6 +10706,46 @@ static bool ozone_open_more(ozone_handle_t *ozone, struct menu_state *menu_st)
    return true;
 }
 
+static bool ozone_can_sort_playlist_view(const ozone_handle_t *ozone,
+      const file_list_t *list)
+{
+   return ozone->depth == 1 && (ozone->flags & OZONE_FLAG_IS_PLAYLIST)
+         && !(ozone->flags & (OZONE_FLAG_CURSOR_IN_SIDEBAR | OZONE_FLAG_IS_EXPLORE_LIST))
+         && !(ozone->flags2 & (OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS
+               | OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS))
+         && ozone->categories_selection_ptr > ozone->system_tab_end
+         && !ozone->media.settings_open && list && list->size > 1
+         && list->list[0].type == FILE_TYPE_RPL_ENTRY
+         && list->list[list->size - 1].type == FILE_TYPE_RPL_ENTRY
+         && !menu_displaylist_staged_pending();
+}
+
+static void ozone_sort_playlist_view(ozone_handle_t *ozone, struct menu_state *menu_st)
+{
+   file_list_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+   bool by_title;
+   if (!ozone_can_sort_playlist_view(ozone, list) || menu_st->selection_ptr >= list->size)
+      return;
+   by_title = !menu_displaylist_playlist_view_title_order();
+   menu_displaylist_playlist_view_set_title_order(by_title);
+   if (by_title && !menu_displaylist_playlist_view_title_order())
+      return;
+   menu_st->selection_ptr = menu_displaylist_playlist_view_sort(list,
+         menu_st->selection_ptr, by_title);
+   menu_entries_build_scroll_indices(menu_st, list);
+   /* Row nodes move with their games. Reconcile all previously visible
+    * covers once, now that their old range no longer describes them. */
+   if (ozone->cover_end > ozone->cover_first)
+   {
+      ozone->cover_first = 0;
+      ozone->cover_end = list->size;
+   }
+   ozone->preserve_scroll_on_compute = false;
+   ozone->flags |= OZONE_FLAG_NEED_COMPUTE;
+   ozone_set_thumbnail_content(ozone, "");
+   ozone_update_thumbnail_image(ozone);
+}
+
 static enum menu_action ozone_more_input(ozone_handle_t *ozone,
       struct menu_state *menu_st, enum menu_action action)
 {
@@ -10762,6 +10804,11 @@ static enum menu_action ozone_more_input(ozone_handle_t *ozone,
       case MENU_ACTION_OK:
       case MENU_ACTION_SELECT:
          ozone->more_open = false;
+         if (ozone->more_items[ozone->more_selection].action == MENU_ACTION_NOOP)
+         {
+            ozone_sort_playlist_view(ozone, menu_st);
+            return MENU_ACTION_NOOP;
+         }
          ozone->more_dispatching = true;
          return ozone->more_items[ozone->more_selection].action;
       case MENU_ACTION_CANCEL:
@@ -11940,6 +11987,7 @@ static void ozone_free(void *data)
 
    if (ozone)
    {
+      menu_displaylist_playlist_view_set_title_order(false);
       free(ozone->cover_path);
       ozone->cover_path = NULL;
       menu_media_controls_cancel(&ozone->media);
@@ -12221,6 +12269,10 @@ static void ozone_cache_footer_labels(ozone_handle_t *ozone)
          &ozone->footer_labels.random_playlist, MSG_OZONE_RANDOM_PLAYLIST);
    ozone_cache_footer_label(ozone,
          &ozone->footer_labels.random_game, MSG_OZONE_RANDOM_GAME);
+   ozone_cache_footer_label(ozone,
+         &ozone->footer_labels.sort_by_title, MSG_OZONE_SORT_BY_TITLE);
+   ozone_cache_footer_label(ozone,
+         &ozone->footer_labels.restore_playlist_order, MSG_OZONE_RESTORE_PLAYLIST_ORDER);
 
    ozone_cache_footer_label(ozone,
          &ozone->footer_labels.cycle_thumbnails,
@@ -13833,11 +13885,17 @@ static void ozone_render(void *data,
       unsigned gfx_thumbnail_upscale_threshold = settings->uints.gfx_thumbnail_upscale_threshold;
       bool network_on_demand_thumbnails        = settings->bools.network_on_demand_thumbnails;
 
-      /* Explore list needs cached selection index */
+      /* Search and temporary ordering can move a game to another row. */
       if (ozone->flags & OZONE_FLAG_IS_EXPLORE_LIST)
          selection = menu_st->thumbnail_path_data
             ? menu_st->thumbnail_path_data->playlist_index
             : 0;
+      else if (ozone->flags & OZONE_FLAG_IS_PLAYLIST)
+      {
+         const file_list_t *list = MENU_LIST_GET_SELECTION(menu_list, 0);
+         if (selection < list->size && list->list[selection].type == FILE_TYPE_RPL_ENTRY)
+            selection = list->list[selection].entry_idx;
+      }
 
       switch (ozone->thumbnails.pending)
       {
@@ -14379,6 +14437,8 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
    left->x = right->x - MIN(left->width, ozone->footer_labels.primary_width) - icon_spacer;
    x = left->x;
    ozone->footer_labels.more.show = (total > x - footer_margin
+         || ozone->footer_labels.sort_by_title.show
+         || ozone->footer_labels.restore_playlist_order.show
          || (group_cover_actions && (ozone->footer_labels.random_select.show
                || ozone->footer_labels.fullscreen_thumbnails.show
                || ozone->footer_labels.metadata_override.show)))
@@ -14434,6 +14494,17 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
             ozone->more_items[idx].action = MENU_ACTION_SEARCH;
       }
       label->x = x;
+   }
+   if (!ozone->more_open && (ozone->footer_labels.sort_by_title.show
+            || ozone->footer_labels.restore_playlist_order.show))
+   {
+      const ozone_footer_label_t *sort_label = ozone->footer_labels.sort_by_title.show
+            ? &ozone->footer_labels.sort_by_title : &ozone->footer_labels.restore_playlist_order;
+      size_t idx = ozone->more_count++;
+      ozone->more_items[idx].label = sort_label->str;
+      ozone->more_items[idx].action = MENU_ACTION_NOOP;
+      if (ozone->more_label_width < sort_label->width)
+         ozone->more_label_width = sort_label->width;
    }
    if (!ozone->more_open && !ozone->more_count)
       ozone->footer_labels.more.show = false;
@@ -14562,6 +14633,12 @@ static void ozone_draw_footer(
    }
    ozone->footer_labels.random_select.str = random_label->str;
    ozone->footer_labels.random_select.width = random_label->width;
+   ozone->footer_labels.sort_by_title.show = ozone_can_sort_playlist_view(ozone,
+         MENU_LIST_GET_SELECTION(menu_st->entries.list, 0));
+   ozone->footer_labels.restore_playlist_order.show = ozone->footer_labels.sort_by_title.show
+         && menu_displaylist_playlist_view_title_order();
+   if (ozone->footer_labels.restore_playlist_order.show)
+      ozone->footer_labels.sort_by_title.show = false;
 
    ozone->footer_labels.cycle_thumbnails.show      =
             ozone->footer_labels.fullscreen_thumbnails.show

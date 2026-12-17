@@ -452,6 +452,10 @@ enum filebrowser_enums filebrowser_get_type(void);
 void menu_displaylist_filebrowser_poll(void);
 /* The same for a large playlist or database query in the live menu. */
 void menu_displaylist_staged_poll(void);
+size_t menu_displaylist_playlist_view_sort(file_list_t *list,
+      size_t selection, bool by_title);
+bool menu_displaylist_playlist_view_title_order(void);
+void menu_displaylist_playlist_view_set_title_order(bool enable);
 bool menu_displaylist_staged_pending(void);
 void menu_displaylist_staged_deinit(void);
 bool menu_displaylist_filebrowser_busy(void);

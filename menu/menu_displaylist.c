@@ -5071,6 +5071,71 @@ static int menu_displaylist_playlist_row(file_list_t *info_list,
          ? 1 : -1;
 }
 
+static char *playlist_view_title_path;
+
+bool menu_displaylist_playlist_view_title_order(void)
+{
+   return playlist_view_title_path && string_is_equal(playlist_view_title_path,
+         playlist_get_conf_path(playlist_get_cached()));
+}
+
+void menu_displaylist_playlist_view_set_title_order(bool enable)
+{
+   const char *path = playlist_get_conf_path(playlist_get_cached());
+   free(playlist_view_title_path);
+   playlist_view_title_path = enable && path ? strdup(path) : NULL;
+}
+
+static int playlist_view_index_cmp(const void *a, const void *b)
+{
+   const struct item_file *left  = (const struct item_file*)a;
+   const struct item_file *right = (const struct item_file*)b;
+   return (left->entry_idx > right->entry_idx)
+        - (left->entry_idx < right->entry_idx);
+}
+
+static int playlist_view_title_cmp(const void *a, const void *b)
+{
+   const struct item_file *left  = (const struct item_file*)a;
+   const struct item_file *right = (const struct item_file*)b;
+   int order = strcasecmp(left->path ? left->path : "",
+         right->path ? right->path : "");
+   return order ? order : playlist_view_index_cmp(a, b);
+}
+
+/* The display row owns its menu callbacks and driver node. Move the
+ * complete row, leaving its underlying playlist index untouched. */
+size_t menu_displaylist_playlist_view_sort(file_list_t *list,
+      size_t selection, bool by_title)
+{
+   size_t start = 0;
+   size_t i;
+   if (!list)
+      return selection;
+   while (start < list->size)
+   {
+      size_t end = start;
+      while (end < list->size && list->list[end].type == FILE_TYPE_RPL_ENTRY)
+         end++;
+      if (end - start > 1)
+      {
+         bool selected = selection >= start && selection < end;
+         size_t index = selected ? list->list[selection].entry_idx : 0;
+         qsort(list->list + start, end - start, sizeof(*list->list),
+               by_title ? playlist_view_title_cmp : playlist_view_index_cmp);
+         if (selected)
+            for (i = start; i < end; i++)
+               if (list->list[i].entry_idx == index)
+               {
+                  selection = i;
+                  break;
+               }
+      }
+      start = end + 1;
+   }
+   return selection;
+}
+
 /* A playlist or database query over twice MENU_FILEBROWSER_ROW_BATCH
  * entries shown in the live menu builds its rows in steps, like a
  * large folder: the view shows the first batch at once, the rest is
@@ -5441,6 +5506,8 @@ static int menu_displaylist_parse_playlist(
       menu_staged_rows_t *rows;
       const file_list_t *live    = menu_st->entries.list
          ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
+      bool title_order = info_list == live && is_collection
+            && menu_displaylist_playlist_view_title_order();
       ctx.label_spacer          = label_spacer;
       ctx.path_playlist         = path_playlist;
       ctx.search_terms          = search_terms;
@@ -5452,7 +5519,11 @@ static int menu_displaylist_parse_playlist(
          int taken = menu_staged_rows_take(info_list,
                MENU_STAGED_ROWS_PLAYLIST);
          if (taken >= 0)
+         {
+            if (title_order)
+               menu_displaylist_playlist_view_sort(info_list, 0, true);
             return (unsigned)taken;
+         }
       }
 
       if (     info_list == live
@@ -5468,7 +5539,10 @@ static int menu_displaylist_parse_playlist(
             rows->ctx.search_terms = &rows->search;
          }
          /* The first batch now, the rest a budget a frame. */
-         return menu_staged_rows_first_batch(rows, info_list);
+         count = menu_staged_rows_first_batch(rows, info_list);
+         if (title_order)
+            menu_displaylist_playlist_view_sort(info_list, 0, true);
+         return count;
       }
 
       /* Rows' strings go into blocks the list owns, not a strdup() each */
@@ -5477,6 +5551,8 @@ static int menu_displaylist_parse_playlist(
       for (i = 0; i < list_size; i++)
          if (menu_displaylist_playlist_row(info_list, playlist, i, &ctx) > 0)
             count++;
+      if (title_order)
+         menu_displaylist_playlist_view_sort(info_list, 0, true);
    }
    return count;
 }

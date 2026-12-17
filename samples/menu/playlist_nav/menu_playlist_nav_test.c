@@ -141,24 +141,33 @@ static void saf_vfs_install(void)
 /* Fixtures                                                           */
 /* ------------------------------------------------------------------ */
 
-static bool write_playlist(const char *path, const char *content_dir,
-      unsigned entries)
+static bool write_playlist_order(const char *path, const char *content_dir,
+      unsigned entries, bool reverse_titles)
 {
    unsigned i;
    FILE *f = fopen(path, "wb");
    if (!f)
       return false;
-   fprintf(f, "{\n  \"version\": \"1.5\",\n  \"items\": [\n");
+   fprintf(f, "{\n  \"version\": \"1.5\",\n");
+   if (reverse_titles)
+      fprintf(f, "  \"sort_mode\": %u,\n", (unsigned)PLAYLIST_SORT_MODE_OFF);
+   fprintf(f, "  \"items\": [\n");
    for (i = 0; i < entries; i++)
       fprintf(f,
             "    { \"path\": \"%s/game%05u.bin\", \"label\": \"%s %05u\","
             " \"core_path\": \"DETECT\", \"core_name\": \"DETECT\","
             " \"crc32\": \"00000000|crc\", \"db_name\": \"t.lpl\" }%s\n",
-            content_dir, i, content_dir + 7, i,
+            content_dir, i, content_dir + 7, reverse_titles ? entries - i - 1 : i,
             (i + 1 < entries) ? "," : "");
    fprintf(f, "  ]\n}\n");
    fclose(f);
    return true;
+}
+
+static bool write_playlist(const char *path, const char *content_dir,
+      unsigned entries)
+{
+   return write_playlist_order(path, content_dir, entries, false);
 }
 
 /* As write_playlist, but recording a base_content_directory - the
@@ -939,6 +948,93 @@ static const char *title_for(const char *path)
    return NULL;
 }
 
+static void lane_staged_title_order(void)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   size_t count = MENU_FILEBROWSER_ROW_BATCH * 3;
+   unsigned remember = config_get_ptr()->uints.menu_remember_selection;
+   size_t preview_row = 7;
+   size_t index = 0;
+   char path[700];
+   file_list_t *list;
+   snprintf(path, sizeof(path), "%s/staged_title.lpl", fixture_dir);
+   config_get_ptr()->uints.menu_remember_selection = MENU_REMEMBER_SELECTION_ALWAYS;
+   CHECK(write_playlist_order(path, "/games/reverse", (unsigned)count, true),
+         "cannot write staged title fixture");
+   open_playlists_screen();
+   CHECK(open_from_playlists("staged_title.lpl"), "cannot open staged title fixture");
+   run_until_loaded();
+   menu_displaylist_playlist_view_set_title_order(true);
+   menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   run_frame();
+   list = selection_buf();
+   CHECK(list && list->size == MENU_FILEBROWSER_ROW_BATCH + 1
+         && menu_displaylist_staged_pending(), "refresh exposed %u rows",
+         (unsigned)(list ? list->size : 0));
+   if (list && list->size == MENU_FILEBROWSER_ROW_BATCH + 1)
+   {
+      set_selection(preview_row);
+      index = list->list[preview_row].entry_idx;
+      CHECK(index == MENU_FILEBROWSER_ROW_BATCH - preview_row - 1,
+            "partial list has wrong title order");
+      run_until_loaded();
+      list = selection_buf();
+      CHECK(list && list->size == count && menu_st->selection_ptr == count - index - 1
+            && list->list[menu_st->selection_ptr].entry_idx == index,
+            "adoption: size %u, row %u, index %u, wanted index %u",
+            (unsigned)(list ? list->size : 0), (unsigned)menu_st->selection_ptr,
+            (unsigned)(list && menu_st->selection_ptr < list->size ? list->list[menu_st->selection_ptr].entry_idx : 0), (unsigned)index);
+   }
+   config_get_ptr()->uints.menu_remember_selection = remember;
+   menu_displaylist_playlist_view_set_title_order(false);
+   run_until_loaded();
+   press_back();
+   unlink(path);
+}
+
+static void lane_temporary_playlist_sort(void)
+{
+   const char *titles[] = { "Zulu", "Beta", "Alpha", "beta" };
+   char path[700];
+   file_list_t *list;
+   size_t i, selected;
+   FILE *f;
+   snprintf(path, sizeof(path), "%s/view_order.lpl", fixture_dir);
+   f = fopen(path, "wb");
+   CHECK(f != NULL, "cannot create view order fixture");
+   if (!f)
+      return;
+   fprintf(f, "{\"version\":\"1.5\",\"sort_mode\":%u,\"items\":[",
+         (unsigned)PLAYLIST_SORT_MODE_OFF);
+   for (i = 0; i < ARRAY_SIZE(titles); i++)
+      fprintf(f, "%s{\"path\":\"/games/%u.rom\",\"label\":\"%s\","
+            "\"core_name\":\"DETECT\",\"core_path\":\"DETECT\"}",
+            i ? "," : "", (unsigned)i, titles[i]);
+   fputs("]}", f);
+   fclose(f);
+   open_playlists_screen();
+   CHECK(open_from_playlists("view_order.lpl"), "could not open view order fixture");
+   run_until_loaded();
+   list = selection_buf();
+   CHECK(list && list->size == ARRAY_SIZE(titles), "missing view order entries");
+   if (list && list->size == ARRAY_SIZE(titles))
+   {
+      selected = menu_displaylist_playlist_view_sort(list, 3, true);
+      CHECK(list->list[0].entry_idx == 2 && list->list[1].entry_idx == 1
+            && list->list[2].entry_idx == 3 && list->list[3].entry_idx == 0,
+            "title order or equal-title order is wrong");
+      CHECK(selected == 2 && string_is_equal(list->list[selected].label,
+               "/games/3.rom"), "equal titles lost the selected game's identity");
+      selected = menu_displaylist_playlist_view_sort(list, 0, false);
+      CHECK(selected == 2 && string_is_equal(list->list[selected].label,
+               "/games/2.rom"), "restoring order selected another game");
+      for (i = 0; i < list->size; i++)
+         CHECK(list->list[i].entry_idx == i, "playlist order was not restored");
+   }
+   press_back();
+   unlink(path);
+}
+
 /* With the core name shown after each title, it follows the label as
  * the playlist's display mode leaves it, a label too long for a title
  * is cut without anything written past it, and an entry with neither
@@ -1149,6 +1245,8 @@ int main(int argc, char *argv[])
    lane_search_cancel_restores_selection(MENU_REMEMBER_SELECTION_OFF);
    lane_search_cancel_restores_selection(MENU_REMEMBER_SELECTION_ALWAYS);
    lane_inline_core_name();
+   lane_temporary_playlist_sort();
+   lane_staged_title_order();
    lane_info_entry_without_path();
 
    CHECK(saf_read_calls > 0,
