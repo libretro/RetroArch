@@ -22,6 +22,7 @@ static int16_t source_i[FRAMES * 2];
 static float source_f[FRAMES * 2];
 static bool core_float;
 static bool native_s16;
+static float game_gain = 1.0f;
 /* a core that sends its own 5.1, each channel its own signal */
 static int16_t source_51[FRAMES * 6];
 static bool    core_surround;
@@ -159,7 +160,7 @@ static void run_stream(bool dev_float, bool with_lend, unsigned in_rate,
    settings->bools.audio_headphone_virtual_surround = virtual_surround;
 
    st->input       = in_rate;
-   st->volume_gain = 1.0f;
+   st->volume_gain = game_gain;
    audio_driver_set_core_float(core_float);
    video_state_get_ptr()->av_info.timing.fps         = 60.0;
    video_state_get_ptr()->av_info.timing.sample_rate = in_rate;
@@ -387,6 +388,15 @@ int main(void)
    threaded = false;
    native_s16 = true;
    audio_null.lend_complete = true;
+   game_gain = 0.5f;
+   compare_case("native s16, unity rate with gain", false, 48000, 0, false);
+   if (!end_calls || captured_bytes != sizeof(source_i)
+         || !memcmp(got, source_i, captured_bytes))
+      failures++;
+   compare_case("native s16, unity rate with gain and short lend", false, 48000, 508, true);
+   if (!end_calls || !write_calls)
+      failures++;
+   game_gain = 1.0f;
    compare_case("native s16 to float, full lend", true, 32000, 0, false);
    if (!end_calls || !captured_bytes)
       failures++;

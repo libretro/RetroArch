@@ -5293,22 +5293,24 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
             }
             if (aflags & AUDIO_FLAG_USE_FLOAT)
                res_src = rs_in;
-            else if (audio_volume_gain != 1.0f)
-            {
-               /* The gain carries the audio across: one pass, not a
-                * copy and then the gain over it. */
-               audio_driver_gain_s16(audio_st->output_samples_int16, rs_in,
-                     rs_frames * 2, audio_volume_gain);
-               gained = true;
-            }
-#ifdef HAVE_AUDIOMIXER
-            /* Summed with the voices straight into the scratch, below */
-            else if (aflags & AUDIO_FLAG_MIXER_ACTIVE)
-               mix_over = rs_in;
-#endif
             else
-               memcpy(audio_st->output_samples_int16, rs_in,
-                     (size_t)rs_frames * 2 * sizeof(int16_t));
+            {
+               size_t bytes = (size_t)rs_frames * 2 * sizeof(int16_t);
+               lend = audio_driver_lend_stereo_block(audio_st, audio, bytes);
+               if (lend)
+                  out_s16 = (int16_t*)lend;
+               if (audio_volume_gain != 1.0f)
+               {
+                  audio_driver_gain_s16(out_s16, rs_in, rs_frames * 2, audio_volume_gain);
+                  gained = true;
+               }
+#ifdef HAVE_AUDIOMIXER
+               else if (aflags & AUDIO_FLAG_MIXER_ACTIVE)
+                  mix_over = rs_in;
+#endif
+               else
+                  memcpy(out_s16, rs_in, bytes);
+            }
             out_frames = rs_frames;
          }
          else
