@@ -1231,6 +1231,7 @@ typedef struct
     */
    size_t frame_size;
    size_t engine_buffer_size;
+   size_t ready_bytes; /* Shared packet announced by wait_readable, still device-owned. */
    bool exclusive;
    bool running;
    /* open_mic brought COM up on its thread; close_mic releases it
@@ -1465,9 +1466,10 @@ static int wasapi_microphone_read_buffered(
    if (!bytes_available)
    {
       /* If we couldn't wait for the microphone to signal a capture event... */
-      if (!wasapi_microphone_wait_for_capture_event(mic, timeout))
+      if (!mic->ready_bytes && !wasapi_microphone_wait_for_capture_event(mic, timeout))
          return -1;
 
+      mic->ready_bytes = 0;
       return wasapi_microphone_fetch(mic, (uint8_t*)s, len);
    }
 
@@ -1478,16 +1480,7 @@ static int wasapi_microphone_read_buffered(
    return bytes_read;
 }
 
-/* Sleeps until the capture queue holds len bytes, then says how many it
- * holds.
- *
- * The same two steps wasapi_microphone_read() takes - wait on the
- * device's capture event, then drain what it delivered into the fifo -
- * without the copy out. Bounded by WASAPI_TIMEOUT for the reason given
- * below: an unbounded wait parks the caller with no way out if the
- * device stops signalling, and here the caller is the capture worker.
- * Exclusive and shared differ only inside fetch_fifo, as they do for
- * the read. */
+/* Wait at most one capture event and report the readable byte count. */
 static size_t wasapi_microphone_wait_readable(void *driver_context,
       void *mic_context, size_t len)
 {
@@ -1497,11 +1490,29 @@ static size_t wasapi_microphone_wait_readable(void *driver_context,
    if (!mic || !mic->buffer)
       return 0;
 
-   if ((avail = (int)FIFO_READ_AVAIL(mic->buffer)) >= (int)len)
+   if (mic->ready_bytes)
+      return mic->ready_bytes;
+
+   avail = (int)FIFO_READ_AVAIL(mic->buffer);
+   if ((size_t)avail >= len)
       return (size_t)avail;
 
    if (!wasapi_microphone_wait_for_capture_event(mic, WASAPI_TIMEOUT))
       return (avail > 0) ? (size_t)avail : 0;
+
+   /* An entire read can come straight from the next shared packet.
+    * Keep its size across the auto-reset event, never its data pointer. */
+   if (!avail && !mic->exclusive)
+   {
+      UINT32 frames = 0;
+      if (SUCCEEDED(_IAudioCaptureClient_GetNextPacketSize(mic->capture, &frames))
+            && frames && frames <= FIFO_WRITE_AVAIL(mic->buffer) / mic->frame_size
+            && frames * mic->frame_size >= len)
+      {
+         mic->ready_bytes = frames * mic->frame_size;
+         return mic->ready_bytes;
+      }
+   }
 
    if ((avail = wasapi_microphone_fetch(mic, NULL, 0)) < 0)
       return 0;
@@ -1766,6 +1777,7 @@ static bool wasapi_microphone_stop_mic(void *driver_context, void *mic_context)
    }
    RARCH_LOG("[WASAPI mic] Stopped capture device \"%s\".\n", mic->device_name);
    mic->running = false;
+   mic->ready_bytes = 0;
    return true;
 }
 

@@ -142,6 +142,22 @@ int main(void)
    }
    fifo_free(mic.buffer);
 
+   /* One event covers both the readiness query and the subsequent read. */
+   open_shared(&mic, PACKET_FRAMES);
+   mic.read_event = CreateEventA(NULL, FALSE, TRUE, NULL);
+   g_acquired = 0;
+   g_packets = 1;
+   got = (int)wasapi_microphone_wait_readable(NULL, &mic, sizeof(g_packet));
+   CHECK(got == sizeof(g_packet) && !g_acquired, "wait leaves packet on device", got, sizeof(g_packet));
+   got = (int)wasapi_microphone_wait_readable(NULL, &mic, sizeof(g_packet));
+   CHECK(got == sizeof(g_packet), "repeated wait sees same packet", got, sizeof(g_packet));
+   got = wasapi_microphone_read_buffered(&mic, out, sizeof(g_packet), 0);
+   CHECK(got == sizeof(g_packet) && !memcmp(out, g_packet, sizeof(g_packet)),
+         "read consumes announced packet without second event", got, sizeof(g_packet));
+   CHECK(!mic.ready_bytes && g_acquired == 1, "read clears readiness", g_acquired, 1);
+   CloseHandle(mic.read_event);
+   fifo_free(mic.buffer);
+
    /* A setting longer than the engine buffer is kept as set. */
    CHECK(wasapi_microphone_fifo_bytes(2048, FRAME_BYTES, ENGINE_FRAMES * FRAME_BYTES)
          == 2048 * FRAME_BYTES, "a longer setting is kept",
