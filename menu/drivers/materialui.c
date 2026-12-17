@@ -9058,7 +9058,10 @@ MUI_NOINLINE static void materialui_render_header(
 
    if (!show_switch_view_icon && menu_tiles_draw_path(mui->font_data.title.font,
             video_info, (int)(mui->sys_bar_height + mui->title_bar_height / 2.0f
-               + mui->font_data.title.line_centre_offset), 1.0f, mui->colors.header_text))
+               + mui->font_data.title.line_centre_offset), 1.0f, mui->colors.header_text,
+            show_search_icon && mui->pointer.type == MENU_POINTER_MOUSE &&
+            materialui_header_action_highlighted(mui,title_bar_width-(int)mui->icon_size)
+               ? title_bar_width-(int)mui->icon_size : -1))
       return;
 
    if (mui->flags & MUI_FLAG_USE_SMOOTH_TICKER)

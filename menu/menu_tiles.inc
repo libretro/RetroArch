@@ -1308,6 +1308,8 @@ static const font_data_t *tiles_font;
 static uintptr_t tiles_cursor;
 static float tiles_cursor_size;
 static void menu_tiles_draw_sort(video_frame_info_t *info);
+static int tiles_list_search_x = -1;
+static void menu_tiles_draw_action_tip(video_frame_info_t *info, int x, int y, int u);
 
 static void menu_tiles_surface(video_frame_info_t *info, int x, int y,
       int w, int h, int radius, unsigned rgb)
@@ -1409,6 +1411,7 @@ static void menu_tiles_draw_button(video_frame_info_t *info)
    }
    if (tiles_view.sort.open && tiles_font && tiles_font->size > 0)
       menu_tiles_draw_sort(info);
+   menu_tiles_draw_action_tip(info,x,y,u);
 }
 
 static void menu_tiles_draw_cursor(video_frame_info_t *info,
@@ -1484,7 +1487,7 @@ static void menu_tile_clip(const font_data_t *font, char *name, size_t capacity,
    }
 }
 
-/* Only the render thread reads or updates these two tooltip layouts. */
+/* Only the render thread reads or updates these tooltip layouts. */
 typedef struct menu_tile_tip
 {
    int part, x, y, width, rows, line, pad;
@@ -1555,10 +1558,70 @@ static void menu_tiles_draw_tip(video_frame_info_t *info,
    }
 }
 
+static void menu_tiles_draw_action_tip(video_frame_info_t *info, int x, int y, int u)
+{
+   static menu_tile_tip_t tip;
+   static unsigned last_dims;
+   static int last_x, last_y, last_unit;
+   static const font_data_t *last_font;
+   enum msg_hash_enums label;
+   int pad = u/6;
+   float scale;
+   bool above = !tiles_view.grid;
+   if (!tiles_theme->chevron_icon || tiles_view.sort.open ||
+         !tiles_font || tiles_font->size <= 0 || !u)
+      goto hide;
+   if (tiles_view.hover == -2)
+      label = tiles_view.grid ? MENU_ENUM_LABEL_VALUE_MENU_FILE_BROWSER_VIEW_LIST
+                              : MENU_ENUM_LABEL_VALUE_MENU_FILE_BROWSER_VIEW_TILES;
+   else if (tiles_view.hover == MENU_TILES_SORT_BUTTON && tiles_view.sort.available)
+   {
+      label = MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_SORT_MODE;
+      x -= u;
+   }
+   else if (tiles_view.grid && tiles_view.search_button &&
+         tiles_view.hover == MENU_TILES_SEARCH_BUTTON)
+   {
+      label = MENU_ENUM_LABEL_VALUE_SEARCH;
+      x -= 2*u;
+   }
+   else if (!tiles_view.grid && tiles_list_search_x >= 0)
+   {
+      label = MENU_ENUM_LABEL_VALUE_SEARCH;
+      x = tiles_list_search_x;
+      y = tile_bar_view.y+tile_bar_view.height-u;
+      above = false;
+   }
+   else
+      goto hide;
+   scale = 0.39f*u/tiles_font->size;
+   if (tip.part != (int)label || last_dims != info->dims ||
+         last_unit != u || last_x != x || last_y != y || last_font != tiles_font)
+   {
+      int w = VIDEO_SCALE_W(info->dims);
+      last_dims = info->dims;
+      last_x = x;
+      last_y = y;
+      last_unit = u;
+      last_font = tiles_font;
+      tip.part = (int)label;
+      tip.rows = 0;
+      menu_tiles_layout_tip(info,tiles_font,scale,&tip,msg_hash_to_str(label),
+            x,above ? pad : y+u+pad,u,pad);
+      tip.x = MAX(pad,MIN(x+(u-tip.width)/2-pad,w-tip.width-3*pad));
+      if (above)
+         tip.y = MAX(pad,y-tip.rows*tip.line-3*pad);
+   }
+   menu_tiles_draw_tip(info,tiles_font,scale,tiles_theme->header_text,&tip);
+   return;
+hide:
+   tip.part = -1;
+}
+
 /* Render-thread only. Offsets refer to the current snapshot's UTF-8
  * names and are discarded whenever a new page or font arrives. */
 bool menu_tiles_draw_path(const font_data_t *font, video_frame_info_t *info,
-      int baseline, float scale, unsigned color)
+      int baseline, float scale, unsigned color, int search_hover_x)
 {
    unsigned dims = info->dims;
    const tile_path_bar_t *bar = &tile_bar_view;
@@ -1568,6 +1631,7 @@ bool menu_tiles_draw_path(const font_data_t *font, video_frame_info_t *info,
    static float last_scale;
    int i, tip = -1, pad = bar->height/6;
    bool measure = tile_bar_measure || font != last_font || scale != last_scale;
+   tiles_list_search_x = search_hover_x;
    if (!tiles_view.available || !tiles_view.sort.available || tiles_view.dims != dims
          || bar->count < 2 || !font)
    {
@@ -1924,6 +1988,7 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
    static char status[256];
    static size_t last_selected, last_total;
    static int last_unit;
+   tiles_list_search_x = -1;
    if (!retro_atomic_load_acquire_int(&tiles_active))
    {
       reveal_at = 0;
@@ -2039,7 +2104,7 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
             tiles_view.feedback[TILE_BACK] >= 50 ? (theme->button_icon << 8) | 255 : theme->header_text,TEXT_ALIGN_LEFT,
             header_scale,false,0.0f,false);
    {
-      bool trail = menu_tiles_draw_path(font,info,u*7/10,header_scale,theme->header_text);
+      bool trail = menu_tiles_draw_path(font,info,u*7/10,header_scale,theme->header_text,-1);
       if (tiles_view.search_depth)
       {
          uintptr_t icon = theme->clear_icon;
