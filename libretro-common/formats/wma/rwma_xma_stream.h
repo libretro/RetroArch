@@ -133,6 +133,8 @@ static int stream_xma_frame(rwma_stream *s, unsigned index)
       unsigned left = length;
       if (c.left != 1)
          return RWMA_BAD_DATA;
+      /* Lanes decode serially. Only decoder-owned PCM survives the
+       * call, so the next lane can reuse the same compressed bytes. */
       packet = c.packet;
       position = c.position;
       while (left)
@@ -149,12 +151,12 @@ static int stream_xma_frame(rwma_stream *s, unsigned index)
          r.pos = position;
          r.end = 16384;
          r.error = 0;
-         if (rwma_append(s->assembly + index * 4096, &copied, 32768, &r, count))
+         if (rwma_append(s->assembly, &copied, s->capacity * 8, &r, count))
             return RWMA_BAD_DATA;
          position += count;
          left -= count;
       }
-      status = rwma_decode_xma(s->xma[index], s->assembly + index * 4096,
+      status = rwma_decode_xma(s->xma[index], s->assembly,
                                (length + 7) / 8, 0, length, &s->xma_frames[index]);
    }
    if (status)

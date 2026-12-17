@@ -232,12 +232,53 @@ static void xma_test(void)
    mixer_test(data,size);
    audio_transfer_free(context,AUDIO_TYPE_WMA);
 }
+/* Split both lanes' first 40-bit frame across packets, leaving the
+ * last lane's continuation outside the initial resident prefix. */
+static void xma_split_test(void)
+{
+   static uint8_t data[80 + 4 * 2048];
+   size_t got = 0, i;
+   void *context;
+   xma_wave(data, 3);
+   le32(data + 4, sizeof(data) - 8);
+   le32(data + 48, 4 * 2048);
+   le32(data + 76, 4 * 2048);
+   for (i = 0; i < 2; i++)
+   {
+      uint8_t *first = data + 80 + i * 2048;
+      uint8_t *next = first + 4096;
+      unsigned pos = 0;
+      first[0] = 0;
+      bits(first, &pos, 6, 1);
+      bits(first, &pos, 15, 16384 - 32 - 24);
+      memcpy(first + 2045, first + 4, 3);
+      memcpy(next + 4, first + 7, 7);
+      pos = 0;
+      bits(next, &pos, 6, 1);
+      bits(next, &pos, 15, 16);
+      next[3] = 1;
+   }
+   context = audio_transfer_new(AUDIO_TYPE_WMA);
+   audio_transfer_set_buffer_ptr(context, AUDIO_TYPE_WMA, data, sizeof(data));
+   audio_transfer_set_avail(context, AUDIO_TYPE_WMA, sizeof(data) - 2048);
+   check(audio_transfer_start(context, AUDIO_TYPE_WMA), "split XMA header");
+   check(audio_transfer_read_f32(context, AUDIO_TYPE_WMA, output, 512, &got)
+         == AUDIO_PROCESS_NEXT && !got, "split XMA waits for continuation");
+   audio_transfer_set_avail(context, AUDIO_TYPE_WMA, sizeof(data));
+   check(audio_transfer_read_f32(context, AUDIO_TYPE_WMA, output, 512, &got)
+         != AUDIO_PROCESS_ERROR && got == 512, "split XMA resumes both lanes");
+   for (i = 0; i < got * 3; i++)
+      check(output[i] == 0, "split XMA silent PCM");
+   audio_transfer_free(context, AUDIO_TYPE_WMA);
+}
+
 int main(void)
 {
    uint8_t data[512];
    size_t size;
    float_matrix_test();
    xma_test();
+   xma_split_test();
    expected();
    size = wave(data);
    transfer_test(data, size, 56);

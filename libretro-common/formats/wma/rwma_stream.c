@@ -305,7 +305,7 @@ int rwma_stream_open(rwma_stream **out, const uint8_t *data, size_t size, size_t
    if (s->asf || s->xma_streams)
    {
       if (s->xma_streams)
-         s->capacity = s->xma_streams * 4096;
+         s->capacity = 4096; /* One split frame across all serial lanes. */
       s->assembly = (uint8_t *)malloc(s->capacity);
       if (!s->assembly)
       {
