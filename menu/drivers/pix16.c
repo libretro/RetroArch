@@ -522,7 +522,7 @@ typedef struct
    pix16_hit_t hits[PIX16_MAX_HITS];
    size_t hit_count;
    size_t scroll_count, scroll_rows, scroll_offset, scroll_depth;
-   size_t scroll_origin;
+   size_t scroll_origin, scroll_origin_count;
    int scroll_origin_y;
    enum pix16_hit_kind track_kind, scroll_target;
    int scroll_top, scroll_track, scroll_thumb_y, scroll_thumb_h, scroll_grab;
@@ -13676,11 +13676,14 @@ static void pix16_scroll_drag_to(pix16_t *pix, int y)
                && list && list->size == pix->scroll_count;
          break;
    }
-   if (!valid || travel <= 0
+   /* A redraw may have replaced the track and its live row count
+    * since the press, even at the same stack depth. */
+   if (!valid || travel <= 0 || pix->track_kind != pix->scroll_target
+         || pix->scroll_count != pix->scroll_origin_count
          || pix16_stack_depth() != pix->scroll_depth
          || MENU_ENTRIES_NEEDS_REFRESH(menu_st))
    {
-      pix->scroll_drag = pix->scroll_pan = false;
+      pix16_cancel_press(pix);
       return;
    }
    /* Several rows can share a thumb pixel. Preserve the exact row on
@@ -13860,6 +13863,7 @@ static int pix16_pointer_down(void *data, unsigned x, unsigned y,
             selection = menu_state_get_ptr()->selection_ptr;
          }
          pix->scroll_origin = begin;
+         pix->scroll_origin_count = pix->scroll_count;
          pix->scroll_origin_y = (pix->scroll_pan || grabbed) ? py : -1;
          pix->scroll_depth = pix16_stack_depth();
          pix->scroll_offset = selection - begin;

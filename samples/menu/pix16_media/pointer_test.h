@@ -877,6 +877,30 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
                   y = pix->scroll_thumb_y + 1;
                   pix16_pointer_down(pix, x - pix->view_x, y - pix->view_y, 0, NULL, NULL, 0);
                   CHECK("wizard captures the thumb", pix->scroll_drag);
+                  pix16_wiz_row(pix, "new folder/", PIX16_WR_DIR, "new folder");
+                  pix16_draw_wizard(pix, false);
+                  pointer->flags = MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED;
+                  pointer->pos = VIDEO_POS_PACK(0, pix->scroll_top + pix->scroll_track - pix->view_y);
+                  pix16_pointer_update(pix);
+                  CHECK("resized wizard cancels the previous drag",
+                        !w->top && !w->sel && !pix->scroll_drag && !pix->press_active);
+                  pointer->flags = MENU_INP_PTR_FLG_DRAGGED;
+                  pix16_pointer_up(pix, x - pix->view_x, pix->scroll_top + pix->scroll_track - pix->view_y,
+                        0, MENU_INPUT_GESTURE_NONE, NULL, NULL, 0);
+                  CHECK("resized wizard ignores the old release", !w->top && !w->sel && !w->walk);
+                  pointer->flags = 0;
+                  pix16_draw_wizard(pix, false);
+                  y = pix->scroll_thumb_y + 1;
+                  pix16_pointer_down(pix, x - pix->view_x, y - pix->view_y, 0, NULL, NULL, 0);
+                  CHECK("resized wizard accepts a fresh drag", pix->scroll_drag);
+                  pix16_clear_hits(pix);
+                  pointer->flags = MENU_INP_PTR_FLG_DRAGGED;
+                  pix16_pointer_up(pix, x - pix->view_x, pix->scroll_top + pix->scroll_track - pix->view_y,
+                        0, MENU_INPUT_GESTURE_NONE, NULL, NULL, 0);
+                  CHECK("removed wizard track ignores fast release", !w->top && !w->sel && !pix->scroll_drag);
+                  pointer->flags = 0;
+                  pix16_draw_wizard(pix, false);
+                  pix16_pointer_down(pix, x - pix->view_x, y - pix->view_y, 0, NULL, NULL, 0);
                   pix16_wiz_close(pix);
                   CHECK("closing wizard cancels capture", !pix->scroll_drag && pix->scroll_swallow);
                   pix16_pointer_up(pix, x - pix->view_x, y - pix->view_y, 0,
