@@ -24,7 +24,7 @@ typedef struct menu_tile_page
 static menu_tile_page_t tiles, tiles_pending, tiles_view;
 static retro_atomic_int_t tiles_lock, tiles_active;
 static gfx_thumbnail_t tiles_art[MENU_TILES_MAX];
-static bool tiles_enabled, tiles_initialized;
+static bool tiles_initialized;
 static int tiles_press = -1, tiles_y;
 static uintptr_t tiles_path;
 static uintptr_t tiles_return_path;
@@ -188,7 +188,11 @@ bool menu_tiles_action(enum menu_action action)
       return false;
    if (action == MENU_ACTION_START)
    {
-      tiles_enabled = !tiles_enabled;
+      settings_t *settings = config_get_ptr();
+      settings->uints.menu_file_browser_view =
+            settings->uints.menu_file_browser_view == MENU_FILE_BROWSER_VIEW_TILES
+            ? MENU_FILE_BROWSER_VIEW_LIST : MENU_FILE_BROWSER_VIEW_TILES;
+      settings->flags |= SETTINGS_FLG_MODIFIED;
       tiles_press = -1;
       return true;
    }
@@ -288,7 +292,7 @@ bool menu_tiles_update(unsigned dims, bool blocked)
    tiles.available = true;
    tiles.dims = dims;
    tiles.header = unit;
-   tiles.grid = tiles_enabled;
+   tiles.grid = config_get_ptr()->uints.menu_file_browser_view == MENU_FILE_BROWSER_VIEW_TILES;
    if (!tiles.grid)
    {
       if (tiles_initialized)

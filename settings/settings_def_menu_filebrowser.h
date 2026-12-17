@@ -4,6 +4,12 @@
  * matches SDESC_<kind>_ROW; row order is menu display order;
  * h2json.py parses these rows for the Crowdin source upload. */
 
+S_UINT(menu_file_browser_view, MENU_FILE_BROWSER_VIEW,
+      "menu_file_browser_view",
+      MENU_FILE_BROWSER_VIEW_LIST, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, MENU_FILE_BROWSER_VIEW_LAST-1, 1, 0,
+      setting_action_ok_uint, setting_get_string_representation_uint_menu_file_browser_view,
+      "View",
+      "Show files as a list or as tiles with previews. The view button and Start update this setting in supported file browsers.")
 S_UINT(menu_file_browser_extension_display, MENU_FILE_BROWSER_EXTENSION_DISPLAY,
       "menu_file_browser_extension_display",
       DEFAULT_MENU_FILE_BROWSER_EXTENSION_DISPLAY, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, MENU_FILE_BROWSER_EXTENSION_DISPLAY_LAST-1, 1, 0,

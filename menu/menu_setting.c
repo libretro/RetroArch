@@ -8593,6 +8593,17 @@ static size_t setting_get_string_representation_uint_playlist_inline_core_displa
    return 0;
 }
 
+static size_t setting_get_string_representation_uint_menu_file_browser_view(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   if (!setting)
+      return 0;
+   return strlcpy(s, msg_hash_to_str(
+            *setting->value.target.unsigned_integer == MENU_FILE_BROWSER_VIEW_TILES
+            ? MENU_ENUM_LABEL_VALUE_MENU_FILE_BROWSER_VIEW_TILES
+            : MENU_ENUM_LABEL_VALUE_MENU_FILE_BROWSER_VIEW_LIST), len);
+}
+
 static size_t setting_get_string_representation_uint_menu_file_browser_extension_display(
       rarch_setting_t *setting, char *s, size_t len)
 {

@@ -220,6 +220,13 @@ enum menu_remember_selection_type
    MENU_REMEMBER_SELECTION_LAST
 };
 
+enum menu_file_browser_view_type
+{
+   MENU_FILE_BROWSER_VIEW_LIST = 0,
+   MENU_FILE_BROWSER_VIEW_TILES,
+   MENU_FILE_BROWSER_VIEW_LAST
+};
+
 enum menu_file_browser_extension_display_type
 {
    MENU_FILE_BROWSER_EXTENSION_DISPLAY_ALWAYS = 0,
