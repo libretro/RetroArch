@@ -1598,6 +1598,23 @@ static void run_capture_position_wait(void)
    fifo_free(m.fifo);
 }
 
+static void run_no_refill_queue(void)
+{
+   wdmks_t w;
+   unsigned char frame[FRAME] = {1, 2, 3, 4};
+   loop_setup(&w);
+   retro_spsc_free(&w.rt_ring);
+   w.running = false;
+   w.rt_clock_probed = true;
+   check(wdmks_start(&w, false) && !w.rt_thread
+         && wdmks_write(&w, frame, FRAME) == FRAME
+         && !memcmp(w.rt_buf + w.rt_margin, frame, FRAME),
+         "WaveRT starts and writes directly without a refill queue");
+   check(wdmks_stop(&w) && wdmks_start(&w, false) && !w.rt_thread,
+         "WaveRT restarts without a refill queue");
+   loop_teardown(&w);
+}
+
 static void run_stalled_loop_write(void)
 {
    wdmks_t w;
@@ -2186,6 +2203,7 @@ int main(void)
    run_fragment_wait();
    run_lend();
    run_lend_loop();
+   run_no_refill_queue();
    run_stalled_loop_write();
    run_capture_position_wait();
    run_capture_geometry();

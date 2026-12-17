@@ -2064,12 +2064,11 @@ static bool wdmks_rt_get_buffer(wdmks_t *w, size_t wanted)
    /* and a pass's worth on top, for set_pass_bytes() to allow */
    if (WDMKS_RT_PASS_FRAMES > (SIZE_MAX - w->rt_ring_size) / w->frame_bytes
          || !retro_spsc_init_mirrored(&w->rt_ring, w->rt_ring_size
-            + (size_t)WDMKS_RT_PASS_FRAMES * w->frame_bytes))
-      return false;
-   if (!retro_eventcount_init(&w->rt_park))
+            + (size_t)WDMKS_RT_PASS_FRAMES * w->frame_bytes)
+         || !retro_eventcount_init(&w->rt_park))
    {
       retro_spsc_free(&w->rt_ring);
-      return false;
+      RARCH_WARN("[WDM-KS] Refill queue unavailable; using direct WaveRT writes.\n");
    }
    retro_atomic_int_init(&w->rt_run, 0);
    retro_atomic_64_init(&w->rt_frames_pub, 0);
@@ -3576,7 +3575,7 @@ static bool wdmks_start(void *data, bool is_shutdown)
       }
    }
 #ifdef HAVE_THREADS
-   if (w->stream.looped && !w->rt_thread)
+   if (w->stream.looped && w->rt_ring.buffer && !w->rt_thread)
    {
       retro_atomic_store_release_int(&w->clk_ppm_pub, AUDIO_CLOCK_PPM_NONE);
       if (w->rt_presentation)
