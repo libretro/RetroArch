@@ -15,6 +15,7 @@
 #include <stdbool.h>
 
 #include "../../../gfx/video_defines.h"
+#include "../../../paths.h"
 #include <formats/image.h>
 
 extern int      gt_uploads;
@@ -215,17 +216,21 @@ int  gt_content_switching;
 int  gt_content_loaded;
 bool runloop_is_content_switching(void) { return gt_content_switching != 0; }
 bool runloop_content_loaded(void)       { return gt_content_loaded    != 0; }
-void dir_set(int t, const char *p) { (void)t; (void)p; }
+void dir_set(enum rarch_dir_type t, const char *p) { (void)t; (void)p; }
 /* The configured savestate folder the state preview starts from */
 static char gt_dir_savestate[1];
-char *dir_get_ptr(int t) { (void)t; return gt_dir_savestate; }
+char *dir_get_ptr(enum rarch_dir_type t) { (void)t; return gt_dir_savestate; }
 void runloop_path_set_redirect(void *a, const char *b, const char *c)
 { (void)a; (void)b; (void)c; }
 const char *msg_hash_to_str(unsigned id) { (void)id; return ""; }
 /* Animation queue stubs live with the fade lifecycle test. */
 float gfx_display_rotate_z(void *a, void *b) { (void)a; (void)b; return 0.0f; }
 unsigned gfx_display_texture_filter(void) { return 0; }
-bool path_is_media_type(const char *path) { (void)path; return false; }
+enum rarch_content_type path_is_media_type(const char *path)
+{
+   return path && image_texture_get_type(path) == IMAGE_TYPE_WEBP
+         ? RARCH_CONTENT_IMAGE : RARCH_CONTENT_NONE;
+}
 void *playlist_get_cached(void) { return NULL; }
 const char *playlist_get_conf_path(void *p) { (void)p; return NULL; }
 const char *playlist_get_db_name(void *p, size_t i)

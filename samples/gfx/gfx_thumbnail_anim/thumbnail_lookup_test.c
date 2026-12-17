@@ -155,6 +155,19 @@ int gt_thumbnail_lookup_test(void)
          bad = 1;
    }
    {
+      char image_name[NAME_MAX_LENGTH + 8];
+      if (!gfx_thumbnail_set_content_image(pd, "media", "clip.part.webp")
+            || strcmp(pd->content_label, "clip.part")
+            || strcmp(pd->content_img, "clip.part.webp"))
+         bad = 1;
+      memset(image_name, 'x', sizeof(image_name));
+      memcpy(image_name, "clip.", 5);
+      memcpy(image_name + sizeof(image_name) - 6, ".webp", 6);
+      if (!gfx_thumbnail_set_content_image(pd, "media", image_name)
+            || strcmp(pd->content_label, "clip"))
+         bad = 1;
+   }
+   {
       char name[16];
       gfx_thumbnail_fill_content_img(name, sizeof(name), "A&B? (USA)", true);
       if (strcmp(name, "A_B_.png"))

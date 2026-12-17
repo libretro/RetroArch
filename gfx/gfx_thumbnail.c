@@ -3472,6 +3472,7 @@ bool gfx_thumbnail_set_content_image(
 {
    enum rarch_content_type media;
    bool compressed_dir;
+   size_t label_len;
 
    if (!path_data)
       return false;
@@ -3521,14 +3522,15 @@ bool gfx_thumbnail_set_content_image(
          && (compressed_dir || path_contains_compressed_file(img_dir)))
       return false;
 
-   /* Cache content image name */
-   strlcpy(path_data->content_img,
-            img_name, sizeof(path_data->content_img));
-
-   fill_pathname(
-         path_data->content_label,
-         path_data->content_img, "",
-         sizeof(path_data->content_label));
+   /* Clip before stripping the extension, just as fill_pathname does.
+    * Reuse the filename length instead of scanning the copy again. */
+   label_len = strlcpy(path_data->content_img,
+         img_name, sizeof(path_data->content_img));
+   label_len = MIN(label_len, MIN(sizeof(path_data->content_img),
+         sizeof(path_data->content_label)) - 1);
+   memcpy(path_data->content_label, path_data->content_img, label_len);
+   path_data->content_label[label_len] = '\0';
+   path_remove_extension(path_data->content_label);
 
    /* Set file path */
    if (compressed_dir)
