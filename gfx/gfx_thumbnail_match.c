@@ -1200,16 +1200,16 @@ static int gtm_ext(const char *name, size_t len, size_t *stem_len)
 }
 
 /* What the menu scrubs before it looks for a file. */
+static char gtm_scrub_char(char c)
+{
+   return c && strchr("&*/:`\"<>?\\|", c) ? '_' : c;
+}
+
 static void gtm_scrub(char *dst, const char *src, size_t len)
 {
    size_t i;
    for (i = 0; i < len; i++)
-   {
-      char c = src[i];
-      if (c && strchr("&*/:`\"<>?\\|", c))
-         c = '_';
-      dst[i] = c;
-   }
+      dst[i] = gtm_scrub_char(src[i]);
    dst[len] = '\0';
 }
 
@@ -2197,8 +2197,22 @@ bool gfx_thumbnail_match_single(const char *name, const char * const *queries,
    if (!name || !queries || !num_queries)
       return false;
    ext = gtm_ext(name, strlen(name), &stem_len);
-   if (ext < 0 || !stem_len || stem_len >= GTM_NAME_MAX
-         || !gtm_query_grow(&q, num_queries, true))
+   if (ext < 0 || !stem_len || stem_len >= GTM_NAME_MAX)
+      return false;
+
+   /* The playlist supplies a label and optionally a filename. An exact
+    * first choice wins regardless of region, without building either parse. */
+   if (num_queries <= 2 && queries[0])
+   {
+      const char *first = queries[0];
+      size_t i;
+      for (i = 0; i < stem_len; i++)
+         if (gtm_scrub_char(first[i]) != name[i])
+            break;
+      if (i == stem_len && !first[i])
+         return true;
+   }
+   if (!gtm_query_grow(&q, num_queries, true))
       return false;
 
    /* Both sort orders contain just this record. Borrow its strings

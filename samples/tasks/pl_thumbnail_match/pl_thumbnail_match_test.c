@@ -3797,6 +3797,14 @@ static void lane_query_growth(void)
    if (!q)
       return;
    oom_hits = 0;
+   oom_size = sizeof(struct gtm_parse) + bytes;
+   CHECK(gfx_thumbnail_match_single("One.png", names, 1, false)
+         && !oom_hits, "exact filename skips parse allocation");
+   names[0] = "A&B";
+   oom_size = sizeof(struct gtm_parse) + 2 * bytes;
+   CHECK(gfx_thumbnail_match_single("A_B.png", names, 2, true)
+         && !oom_hits, "exact scrubbed label skips parse allocation");
+   names[0] = "One";
    oom_size = sizeof(struct gtm_parse) + 3 * bytes;
    CHECK(!gfx_thumbnail_match_single("Two.png", names, 3, true)
          && oom_hits == 1, "candidate and queries share one allocation");
