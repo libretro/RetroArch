@@ -8579,12 +8579,33 @@ MUI_NOINLINE static void materialui_render_header(
       }
    }
 
+   /* Centre the playlist position within the content area, excluding
+    * the side rail. Reserve space on both sides when it fits. */
+   if (*mui->entry_index_str)
+   {
+      int index_x;
+      int margin = (int)mui->sys_bar_margin;
+      if (mui->sys_bar_cache.entry_index_width <= 0)
+         mui->sys_bar_cache.entry_index_width = font_driver_get_message_width(
+               mui->font_data.hint.font, mui->entry_index_str,
+               strlen(mui->entry_index_str), 1.0f);
+      index_x = (title_bar_width - mui->sys_bar_cache.entry_index_width) / 2;
+      if (mui->sys_bar_cache.entry_index_width > 0 && index_x >= margin
+            && index_x + mui->sys_bar_cache.entry_index_width + margin <= usable_sys_bar_width)
+      {
+         gfx_display_draw_text(mui->font_data.hint.font, mui->entry_index_str,
+               index_x, sys_bar_text_y, video_dims, mui->colors.sys_bar_text,
+               TEXT_ALIGN_LEFT, 1.0f, false, 0.0f, false);
+         usable_sys_bar_width = index_x;
+      }
+   }
+
    usable_sys_bar_width    -= (2 * mui->sys_bar_margin);
    if (usable_sys_bar_width <= 0)
       usable_sys_bar_width  = 0;
 
    /* > Draw core name, if required */
-   if (menu_core_enable)
+   if (menu_core_enable && usable_sys_bar_width >= (int)mui->font_data.hint.glyph_width)
    {
       char core_title[NAME_MAX_LENGTH];
 
@@ -8616,24 +8637,6 @@ MUI_NOINLINE static void materialui_render_header(
 
       gfx_display_draw_text(mui->font_data.hint.font, draw_title,
             (int)mui->ticker_x_offset + (int)mui->sys_bar_margin,
-            sys_bar_text_y,
-            video_dims, mui->colors.sys_bar_text,
-            TEXT_ALIGN_LEFT, 1.0f, false, 0.0f, false);
-   }
-
-   /* > Draw playlist index, if required */
-   if (*mui->entry_index_str)
-   {
-      int str_x;
-      if (mui->sys_bar_cache.entry_index_width <= 0)
-         mui->sys_bar_cache.entry_index_width = font_driver_get_message_width(
-               mui->font_data.hint.font, mui->entry_index_str,
-               strlen(mui->entry_index_str), 1.0f);
-      str_x = (int)(video_width - mui->sys_bar_cache.entry_index_width) >> 1;
-
-      gfx_display_draw_text(mui->font_data.hint.font,
-            mui->entry_index_str,
-            str_x,
             sys_bar_text_y,
             video_dims, mui->colors.sys_bar_text,
             TEXT_ALIGN_LEFT, 1.0f, false, 0.0f, false);
