@@ -1528,7 +1528,7 @@ BLEND_RE = re.compile(r'\[video_views\] blend=0x([0-9a-f]+)')
 GEL_RE = re.compile(r'\[video_views\] gel sent=(\d) baked=(\d)')
 ALL_BLENDS = 0x1e0
 # Add a driver here when its L2 compositor is ready to run the oracle.
-SCREENS_STACK_DRIVERS = ('vulkan',)
+SCREENS_STACK_DRIVERS = ('vulkan', 'glcore')
 STACK_RE = re.compile(
     r'\[video_views\] stack frame=(\d+) phase=(\d+) accepted=(\d+)'
     r' sent=0x([0-9a-f]+) left_out=0x([0-9a-f]+)'
@@ -1655,6 +1655,10 @@ SCREENS_STACK_CASES = [
     ('screens-stack-preset', 'stack_preset', 0x4, [
         (400, 480, (155, 94, 125)), (120, 480, (155,) * 3),
         (1200, 480, STACK_BLUE)],
+     {'preset': 'screen_a.slangp', 'files': STACK_PRESET_FILES}),
+    ('screens-stack-state', 'stack_state', 0x4, [
+        (400, 480, (155, 94, 125)), (120, 480, (155,) * 3),
+        (1000, 330, STACK_BLUE), (1450, 630, (140, 150, 120))],
      {'preset': 'screen_a.slangp', 'files': STACK_PRESET_FILES}),
     ('screens-stack-preset-stereo', 'stack_preset', 0x4, [
         (220, 480, (55, 94, 165)), (1020, 480, (205, 94, 44)),
