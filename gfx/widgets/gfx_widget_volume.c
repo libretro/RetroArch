@@ -62,11 +62,12 @@ struct gfx_widget_volume_state
    float bar_loudest[16];
    float alpha;
    float text_alpha;
-   float db;
    float percent;
    float timer;   /* float alignment */
 
    bool mute;
+   char db_label[48];
+   char percent_label[16];
 };
 
 typedef struct gfx_widget_volume_state gfx_widget_volume_state_t;
@@ -92,10 +93,11 @@ static gfx_widget_volume_state_t p_w_volume_st = {
    COLOR_HEX_TO_FLOAT(ICON_COLOR_RED, 1.0f),
    0.0f,
    0.0f,
-   0.0f,
    1.0f,
    0.0f,
-   false
+   false,
+   {0},
+   {0}
 };
 
 static void gfx_widget_volume_frame(void* data, void *user_data)
@@ -110,8 +112,6 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
 
    if (state->alpha > 0.0f)
    {
-      char msg[128];
-      char percentage_msg[128];
       video_frame_info_t *video_info       = (video_frame_info_t*)data;
       dispgfx_widget_t *p_dispwidget       = (dispgfx_widget_t*)user_data;
       gfx_widget_font_data_t *font_regular = &p_dispwidget->gfx_widget_fonts.regular;
@@ -147,9 +147,6 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
       unsigned volume_text_y               = (bar_y / 2.0f)
          + font_regular->line_centre_offset
          + font_regular->line_descender;
-
-      msg[0]                               = '\0';
-      percentage_msg[0]                    = '\0';
 
       if (state->mute)
          volume_icon                       = GFX_SURFACE_HANDLE(state->textures[ICON_MUTE]);
@@ -267,14 +264,8 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
                );
 
          /* Text */
-         snprintf(msg, sizeof(msg), (state->db >= 0 ? "+%.1f dB" : "%.1f dB"),
-            state->db);
-
-         snprintf(percentage_msg, sizeof(percentage_msg), "%d%%",
-            (int)(state->percent * 100.0f));
-
          gfx_widgets_draw_text(font_regular,
-               msg,
+               state->db_label,
                state->widget_width - padding, volume_text_y,
                VIDEO_SCALE_PACK(video_width, video_height),
                text_color_db,
@@ -282,7 +273,7 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
                false);
 
          gfx_widgets_draw_text(font_regular,
-            percentage_msg,
+            state->percent_label,
             icon_size, volume_text_y,
             VIDEO_SCALE_PACK(video_width, video_height),
             text_color,
@@ -319,8 +310,15 @@ static void gfx_widget_volume_update_and_show_state(float new_volume, bool mute)
 
    gfx_animation_kill_widget_by_tag(&state->tag);
 
-   state->db         = new_volume;
-   state->percent    = pow(10, new_volume/20);
+   /* The fade changes opacity only. Format once on the widget thread. */
+   if (!mute)
+   {
+      state->percent = pow(10, new_volume / 20);
+      snprintf(state->db_label, sizeof(state->db_label),
+            new_volume >= 0 ? "+%.1f dB" : "%.1f dB", new_volume);
+      snprintf(state->percent_label, sizeof(state->percent_label),
+            "%d%%", (int)(state->percent * 100.0f));
+   }
    state->alpha      = DEFAULT_BACKDROP;
    state->text_alpha = 1.0f;
    state->mute       = mute;
@@ -342,18 +340,28 @@ void gfx_widget_volume_update_and_show(float new_volume, bool mute)
    mpsc_stack_push(&volume_pending, &cmd->link);
 }
 
+static void gfx_widget_volume_release(mpsc_stack_node_t *link)
+{
+   while (link)
+   {
+      mpsc_stack_node_t *next = link->next;
+      free(link);
+      link = next;
+   }
+}
+
 static void gfx_widget_volume_iterate(void *user_data,
       unsigned dims, bool fullscreen,
       const char *dir_assets, char *font_path, bool is_threaded)
 {
-   mpsc_stack_node_t *link =
-         mpsc_stack_reverse(mpsc_stack_drain(&volume_pending));
-   while (link)
+   /* The stack is newest first. Each command is an absolute volume
+    * and mute snapshot, so only the head can reach the next frame. */
+   mpsc_stack_node_t *link = mpsc_stack_drain(&volume_pending);
+   if (link)
    {
-      struct volume_cmd *cmd = (struct volume_cmd*)link;
-      link                   = link->next;
+      const struct volume_cmd *cmd = (const struct volume_cmd*)link;
       gfx_widget_volume_update_and_show_state(cmd->db, cmd->mute);
-      free(cmd);
+      gfx_widget_volume_release(link);
    }
 }
 
@@ -415,14 +423,7 @@ static void gfx_widget_volume_context_destroy(void)
 static void gfx_widget_volume_free(void)
 {
    gfx_widget_volume_state_t *state     = &p_w_volume_st;
-   mpsc_stack_node_t *link              = mpsc_stack_drain(&volume_pending);
-
-   while (link)
-   {
-      mpsc_stack_node_t *next = link->next;
-      free(link);
-      link                    = next;
-   }
+   gfx_widget_volume_release(mpsc_stack_drain(&volume_pending));
 
    /* Kill all running animations */
    gfx_animation_kill_widget_by_tag(&state->tag);

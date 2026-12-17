@@ -530,9 +530,46 @@ static void test_progress_labels(bool alternative)
    gfx_widgets_deinit(false);
 }
 
+static void test_volume_labels(void)
+{
+   extern unsigned stub_timer_starts;
+   if (!widgets_up())
+   {
+      CHECK(false, "volume widget init");
+      return;
+   }
+   pump(1);
+   stub_timer_starts = 0;
+   gfx_widget_volume_update_and_show(0.0f, false);
+   gfx_widget_volume_update_and_show(6.0f, true);
+   gfx_widget_volume_update_and_show(-6.0f, false);
+   text_record_reset();
+   pump(1);
+   CHECK(stub_timer_starts == 1, "one volume timer per batch");
+   CHECK(y_of("-6.0 dB") >= 0 && y_of("50%") >= 0, "latest volume wins");
+   text_record_reset();
+   pump(1);
+   CHECK(y_of("-6.0 dB") >= 0 && y_of("50%") >= 0, "volume persists");
+   gfx_widget_volume_update_and_show(6.0f, true);
+   text_record_reset();
+   pump(1);
+   CHECK(text_record_count() == 1 && y_of("stub message") >= 0,
+         "mute hides previous labels");
+   gfx_widget_volume_update_and_show(6.0f, false);
+   text_record_reset();
+   pump(1);
+   CHECK(y_of("+6.0 dB") >= 0 && y_of("199%") >= 0, "unmute shows gain");
+   gfx_widget_volume_update_and_show(0.0f, false);
+   text_record_reset();
+   pump(1);
+   CHECK(y_of("+0.0 dB") >= 0 && y_of("100%") >= 0, "unity gain");
+   gfx_widgets_deinit(false);
+}
+
 int main(void)
 {
    task_queue_init(false, NULL);
+   test_volume_labels();
    test_progress_labels(false);
    test_progress_labels(true);
    test_two_concurrent_task_bars();

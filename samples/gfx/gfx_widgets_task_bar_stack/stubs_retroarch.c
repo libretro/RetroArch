@@ -265,9 +265,10 @@ bool gfx_animation_push_widget(gfx_animation_ctx_entry_t *entry)
 uintptr_t stub_last_killed_animation_tag;
 bool gfx_animation_kill_widget_by_tag(uintptr_t *tag)
 { stub_last_killed_animation_tag = *tag; return true; }
+unsigned stub_timer_starts;
 void gfx_animation_timer_start_widget(float *timer,
       gfx_timer_ctx_entry_t *timer_entry)
-{ (void)timer_entry; if (timer) *timer = 0.0f; }
+{ (void)timer_entry; stub_timer_starts++; if (timer) *timer = 0.0f; }
 void gfx_animation_widgets_own(bool worker) { (void)worker; }
 void gfx_animation_update_widgets(retro_time_t current_time,
       float ticker_speed, unsigned video_dims)
@@ -298,7 +299,9 @@ void video_coord_array_free(video_coord_array_t *ca) { (void)ca; }
 #define STUB_WIDGET(name) const gfx_widget_t name = { 0 }
 
 STUB_WIDGET(gfx_widget_screenshot);
+#ifndef TEST_VOLUME_WIDGET
 STUB_WIDGET(gfx_widget_volume);
+#endif
 STUB_WIDGET(gfx_widget_generic_message);
 STUB_WIDGET(gfx_widget_libretro_message);
 STUB_WIDGET(gfx_widget_progress_message);
