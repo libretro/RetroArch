@@ -2580,25 +2580,36 @@ static void raac_filterbank(raac_t *a, raac_ch *c, float out[RAAC_FRAME])
    }
    else
    {
-      /* eight short windows, hop Ls, starting at the flat offset. The
-       * spectral hop stays 128 for both frame lengths (960-frame short
-       * windows carry 120 coefficients in 128-wide slots). */
-      /* The leading flat region is 3.5 short hops, enough for the
-       * two-hop IMDCT output. Clear it only after the last transform. */
-      float *sbuf = buf;
-      int    w;
-      memset(buf + flat, 0, (size_t)(nl - flat) * sizeof(float));
+      /* Each short block completes one hop and leaves one for the
+       * next block. Only the fifth completed hop straddles the frame
+       * boundary. By then the start of the old overlap is consumed. */
+      float *tail = buf + ns;
+      int w;
+      for (i = 0; i < flat; i++)
+         out[i] = 0.0f + c->overlap[i];
+      memset(tail, 0, (size_t)Ls * sizeof(float));
       for (w = 0; w < 8; w++)
       {
-         raac_imdct(a, c->coef + w * 128, sbuf, ns);
-         for (i = 0; i < ns; i++)
-         {
-            const float *head = (w == 0) ? shrt_prev : shrt_cur;
-            float win = (i < Ls) ? head[i] : shrt_cur[i];
-            buf[flat + w * Ls + i] += sbuf[i] * win;
-         }
+         const float *head = w ? shrt_cur : shrt_prev;
+         int start = flat + w * Ls;
+         int count = L - start;
+         if (count < 0) count = 0;
+         if (count > Ls) count = Ls;
+         /* The 960-frame mode also uses 128-wide spectral slots. */
+         raac_imdct(a, c->coef + w * 128, buf, ns);
+         for (i = 0; i < count; i++)
+            out[start + i] = (tail[i] + buf[i] * head[i])
+                  + c->overlap[start + i];
+         for (; i < Ls; i++)
+            c->overlap[start + i - L] = tail[i] + buf[i] * head[i];
+         if (w == 7)
+            tail = c->overlap + flat;
+         for (i = 0; i < Ls; i++)
+            tail[i] = 0.0f + buf[Ls + i] * shrt_cur[Ls + i];
       }
-      memset(buf, 0, (size_t)flat * sizeof(float));
+      memset(c->overlap + flat + Ls, 0, (size_t)flat * sizeof(float));
+      c->prev_window_shape = c->window_shape;
+      return;
    }
 
    for (i = 0; i + 4 <= L; i += 4)
@@ -2607,9 +2618,7 @@ static void raac_filterbank(raac_t *a, raac_ch *c, float out[RAAC_FRAME])
       out[i] = buf[i] + c->overlap[i];
    /* The old overlap has been consumed. Window the trailing half
     * directly into the next frame's history. */
-   if (c->window_sequence == 2)
-      memcpy(c->overlap, buf + L, (size_t)L * sizeof(float));
-   else if (c->window_sequence == 1)
+   if (c->window_sequence == 1)
    {
       memcpy(c->overlap, buf + L, (size_t)flat * sizeof(float));
       for (i = 0; i < Ls; i++)
