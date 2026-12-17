@@ -314,6 +314,16 @@ static void test_bgr24_roundtrip(void)
             check_stream_matches_string(abmp, alen, aframe, aw, ah,
                   aw * 3, RBMP_SOURCE_TYPE_BGR24,
                   "bgr24 aligned: whole-block stream == string");
+            {
+               uint8_t reverse[3][28];
+               unsigned y;
+               memset(reverse, 0xAA, sizeof(reverse));
+               for (y = 0; y < ah; y++)
+                  memcpy(reverse[ah - 1 - y], aframe + y * 24, 24);
+               check_stream_matches_string(abmp, alen, reverse[2], aw, ah,
+                     (unsigned)-28, RBMP_SOURCE_TYPE_BGR24,
+                     "bgr24: reversed stream skips stride gaps");
+            }
             free(abmp);
          }
          free(aframe);
@@ -409,7 +419,8 @@ static void test_path_adapter(void)
 static void test_row_primitives(void)
 {
    uint8_t line[64];
-   uint8_t row24[9];   /* 3px BGR24 payload, no slack */
+   uint8_t row24[16];
+   uint8_t tight[9];
    uint32_t row32[3];
    const uint8_t *out;
    size_t i;
@@ -430,14 +441,22 @@ static void test_row_primitives(void)
    out = rbmp_encode_row(line, row24, 4, 12, RBMP_SOURCE_TYPE_BGR24);
    CHECK(out != NULL && out != line,
          "encode_row: aligned BGR24 passes through");
+   CHECK(rbmp_encode_row(line, row24, 4, 16, RBMP_SOURCE_TYPE_BGR24) == row24
+         && rbmp_encode_row(line, row24, 4, (unsigned)-16,
+            RBMP_SOURCE_TYPE_BGR24) == row24,
+         "encode_row: borrow aligned BGR24 across gaps and reverse strides");
+   CHECK(rbmp_encode_row(line, row24, 4, 10, RBMP_SOURCE_TYPE_BGR24) == line
+         && !memcmp(line, row24, 10) && !line[10] && !line[11],
+         "encode_row: short BGR24 stride still zero fills");
    row32[0] = 0xFF112233u; row32[1] = 0xFF445566u; row32[2] = 0xFF778899u;
    out = rbmp_encode_row(line, row32, 3, 12, RBMP_SOURCE_TYPE_ARGB8888);
    CHECK(out == (const uint8_t*)row32,
          "encode_row: ARGB passes through");
 
    /* Unaligned BGR24 converts into the scratch with zeroed padding. */
+   memcpy(tight, row24, sizeof(tight));
    memset(line, 0xAA, sizeof(line));
-   out = rbmp_encode_row(line, row24, 3, 9, RBMP_SOURCE_TYPE_BGR24);
+   out = rbmp_encode_row(line, tight, 3, 9, RBMP_SOURCE_TYPE_BGR24);
    CHECK(out == line && !memcmp(line, row24, 9)
          && line[9] == 0 && line[10] == 0 && line[11] == 0,
          "encode_row: unaligned BGR24 pads into scratch");

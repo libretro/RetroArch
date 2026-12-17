@@ -75,6 +75,11 @@ uint8_t *rbmp_save_image_string(
  * is only consulted for BGR24 payload bounding. */
 size_t rbmp_row_size(unsigned width, enum rbmp_source_type type);
 
+/* True when each row can be written directly, even if the rows
+ * themselves are separated by a gap or walked in reverse. */
+bool rbmp_can_borrow_row(unsigned width, unsigned pitch,
+      enum rbmp_source_type type);
+
 const uint8_t *rbmp_encode_row(uint8_t *line, const void *row,
       unsigned width, unsigned pitch, enum rbmp_source_type type);
 

@@ -155,6 +155,22 @@ static void dump_line_32_to_24(uint8_t *line, const uint32_t *src, unsigned widt
    }
 }
 
+bool rbmp_can_borrow_row(unsigned width, unsigned pitch,
+      enum rbmp_source_type type)
+{
+   if (!width)
+      return false;
+   if (type == RBMP_SOURCE_TYPE_ARGB8888)
+      return true;
+   if (type != RBMP_SOURCE_TYPE_BGR24)
+      return false;
+   /* Keep existing padding only for an exact positive stride. Otherwise
+    * borrow only a complete payload requiring no BMP padding. */
+   return ((int)pitch >= 0 && pitch == rbmp_row_size(width, type))
+         || (!(width & 3) && ((int)pitch < 0 ? 0u - pitch : pitch)
+               >= (size_t)width * 3);
+}
+
 /* Produce one padded output row.  Returns either @line (row was
  * converted/padded into the scratch buffer) or @src directly when the
  * source row can be emitted as-is, letting callers skip a copy. */
@@ -171,14 +187,7 @@ static const uint8_t *rbmp_fill_row(uint8_t *line, const uint8_t *src,
           * naturally 4-byte aligned, so no padding exists. */
          return src;
       case RBMP_SOURCE_TYPE_BGR24:
-         /* BGR24 byte order matches the output; only row padding may
-          * need to be synthesised.  Rows are handed to the writer
-          * as-is only when the stride equals the padded row size;
-          * otherwise copy exactly the row payload (never the stride,
-          * which may be negative or wider than the row) and zero the
-          * padding so tightly-allocated source buffers are never read
-          * past their final row. */
-         if ((int)pitch >= 0 && (size_t)pitch == line_size)
+         if (rbmp_can_borrow_row(width, pitch, type))
             return src;
          copy = (size_t)width * 3;
          if ((int)pitch >= 0 && (size_t)pitch < copy)
