@@ -45,8 +45,7 @@ static void producer_span_cases(void)
                   st->pipe_ring.cached_tail = start;
                   st->pipe_ring.cached_head = start + bytes;
                   scratch = st->pipe_conv;
-                  if (!src && dst)
-                     st->pipe_conv = NULL; /* widening must land in the reservation */
+                  st->pipe_conv = NULL; /* mapped writes use the reservation */
                   CHECK(audio_driver_multi_pipe(st, &input, 37, channels,
                         layouts[layout], src), "span publish rejected");
                   st->pipe_conv = scratch;

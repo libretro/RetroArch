@@ -8544,6 +8544,33 @@ static void audio_driver_pipe_map(void *dst, const void *src, size_t frames,
       }
 }
 
+/* Narrow into the reservation's packed prefix. Both the frames and
+ * the ascending speaker slots expand toward higher addresses, so
+ * filling them from the end preserves every unread packed sample. */
+static void audio_driver_pipe_narrow_mapped(int16_t *dst, const float *src,
+      size_t frames, unsigned channels, unsigned pc, const unsigned *slots)
+{
+   convert_float_to_s16(dst, src, frames * channels);
+   while (frames)
+   {
+      unsigned c = channels;
+      unsigned slot = pc;
+      const int16_t *packed;
+      int16_t *out;
+      frames--;
+      packed = dst + frames * channels;
+      out    = dst + frames * pc;
+      while (slot)
+      {
+         slot--;
+         if (c && slot == slots[c - 1])
+            out[slot] = packed[--c];
+         else
+            out[slot] = 0;
+      }
+   }
+}
+
 static size_t audio_driver_pipe_write_mapped(audio_driver_state_t *audio_st,
       const void *data, size_t frames, unsigned channels, unsigned layout,
       const unsigned *slots, bool floating)
@@ -8562,17 +8589,8 @@ static size_t audio_driver_pipe_write_mapped(audio_driver_state_t *audio_st,
       if (n && !((uintptr_t)dst % (audio_st->pipe_float ? sizeof(float) : sizeof(int16_t))))
       {
          if (layout && floating && !audio_st->pipe_float)
-         {
-            /* Narrow packed input with the bulk converter before mapping.
-             * The opposite direction widens exactly while placing each
-             * active sample in its destination slot. */
-            size_t cap = AUDIO_PIPE_SLICE_INT16S / channels;
-            if (n > cap) n = cap;
-            convert_float_to_s16((int16_t*)audio_st->pipe_conv,
-                  (const float*)src, n * channels);
-            audio_driver_pipe_map(dst, audio_st->pipe_conv, n, channels, pc,
-                  layout, slots, audio_st->pipe_float, audio_st->pipe_float);
-         }
+            audio_driver_pipe_narrow_mapped((int16_t*)dst, (const float*)src,
+                  n, channels, pc, slots);
          else
             audio_driver_pipe_map(dst, src, n, channels, pc, layout, slots,
                   floating, audio_st->pipe_float);
