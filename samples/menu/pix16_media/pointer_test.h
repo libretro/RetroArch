@@ -324,6 +324,64 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
             pix->order_open = false;
             pix->order_n = 0;
             pix->order_sel = 0;
+            /* More collections than the former 256-row copy could hold.
+             * Use alternating hosts to exercise filtered grouped rows. */
+            {
+               static size_t indices[600], hosts[600];
+               static pix16_t picker;
+               size_t selected = menu_st->selection_ptr;
+               for (i = 0; i < 600; i++)
+               {
+                  indices[i] = i + 2;
+                  hosts[i] = i % 2;
+               }
+               picker = *pix;
+               picker.arcade_idx = indices;
+               picker.arcade_count = 301;
+               picker.sub_idx = indices;
+               picker.sub_host = hosts;
+               picker.sub_count = 600;
+               pix16_picker_open(&picker, false, kind ? 0 : PIX16_TOP_NONE, kind ? 600 : 302);
+               CHECK("group restores the selected playlist", picker.arcade_sel == 300);
+               pix16_draw_arcade_picker(&picker, false);
+               for (i = 0; i < picker.hit_count; i++)
+                  if (picker.hits[i].kind == PIX16_HIT_ARCADE && picker.hits[i].value == 300) break;
+               CHECK("group picker restores row 301", i < picker.hit_count);
+               for (i = 0; i < picker.hit_count; i++)
+                  if (picker.hits[i].kind == PIX16_HIT_SCROLL) break;
+               CHECK("group picker exposes its own track", i < picker.hit_count);
+               if (i < picker.hit_count)
+               {
+                  int top = picker.scroll_top + 5;
+                  x = picker.hits[i].rect.x + 5;
+                  menu_st->driver_ctx->wheel_scroll(&picker, -3);
+                  pix16_draw_arcade_picker(&picker, false);
+                  hit = pix16_hit_at(&picker, x - 20, top);
+                  CHECK("group wheel scrolls independently", hit && hit->value == 289
+                        && picker.arcade_sel == 297);
+                  if (hit) pix16_pointer_focus(&picker, hit);
+                  pix16_draw_arcade_picker(&picker, false);
+                  hit = pix16_hit_at(&picker, x - 20, top);
+                  CHECK("group hover is stable", hit && hit->value == 289);
+                  y = picker.scroll_thumb_y + 1;
+                  pix16_pointer_down(&picker, x - picker.view_x, y - picker.view_y, 0, NULL, NULL, 0);
+                  pointer->flags = MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED;
+                  pointer->pos = VIDEO_POS_PACK(0, 0);
+                  pix16_pointer_update(&picker);
+                  pointer->flags = 0;
+                  pix16_pointer_up(&picker, x - 20 - picker.view_x, top - picker.view_y, 0,
+                        MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+                  CHECK("group drag reaches top without opening a collection",
+                        picker.arcade_open && !picker.scroll_drag && !picker.arcade_sel
+                        && menu_st->selection_ptr == selected && pix16_stack_depth() == depth);
+               }
+               picker.pce_cart = 0;
+               picker.pce_cd = 1;
+               pix16_picker_open(&picker, true, PIX16_TOP_NONE, 600);
+               i = pix16_picker_seek(&picker, picker.arcade_sel);
+               CHECK("grouped PC Engine retains cartridge and CD before members",
+                     picker.arcade_sel == 301 && pix16_picker_next(&picker, &i) == 600);
+            }
          }
       }
       menu_entries_clear(list);

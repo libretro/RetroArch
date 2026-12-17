@@ -414,7 +414,7 @@ enum pix16_wiz_row
 enum { PIX16_BROWSE_DIR = 0, PIX16_BROWSE_GAME, PIX16_BROWSE_DAT };
 
 #define PIX16_WIZ_HIST 16
-#define PIX16_PICK_MAX 256
+#define PIX16_PICK_ROWS 9
 #define PIX16_WIZ_ROWS ((size_t)((PIX16_FB_HEIGHT - 52 - 70) / 14))
 
 typedef struct
@@ -527,7 +527,7 @@ typedef struct
    /* list index of History / Favorites, or (size_t)-1 when hidden */
    size_t top_idx[2];
    size_t picker_host;        /* tile whose picker is open */
-   size_t pick[PIX16_PICK_MAX];  /* the picker's rows (list indices) */
+   size_t arcade_begin;       /* first visible row in the picker */
    size_t arcade_rep;         /* list index standing in for the group */
    size_t pce_cart, pce_cd;   /* PC Engine playlists, or PIX16_TOP_NONE */
    size_t arcade_sel;         /* row in the picker */
@@ -3990,28 +3990,68 @@ static bool pix16_pce_grouped(const pix16_t *pix)
    return pix->pce_cart != PIX16_TOP_NONE && pix->pce_cd != PIX16_TOP_NONE;
 }
 
-/* Rows of the picker window: list indices and their labels */
-static size_t pix16_picker_items(const pix16_t *pix, size_t *idx, size_t max)
+/* Read the grid's indices in place. The cursor is local to one walk,
+ * so rebuilding the grid never leaves the picker holding an old pointer. */
+static size_t pix16_picker_next(const pix16_t *pix, size_t *cursor)
 {
-   size_t k, n = 0;
-   if (pix->picker_pce || pix->picker_host != PIX16_TOP_NONE)
+   size_t host, prefix;
+   if (!pix->picker_pce && pix->picker_host == PIX16_TOP_NONE)
+      return *cursor < pix->arcade_count
+            ? pix->arcade_idx[(*cursor)++] : PIX16_TOP_NONE;
+
+   host = pix->picker_pce ? pix->pce_cart : pix->picker_host;
+   prefix = pix->picker_pce ? 2 : 1;
+   if (*cursor < prefix)
+      return (*cursor)++ == 0 ? host : pix->pce_cd;
+   while (*cursor - prefix < pix->sub_count)
    {
-      size_t host = pix->picker_pce ? pix->pce_cart : pix->picker_host;
-      if (max >= 2 && pix->picker_pce)
-      {
-         idx[n++] = pix->pce_cart;
-         idx[n++] = pix->pce_cd;
-      }
-      else if (max >= 1)
-         idx[n++] = host;
-      for (k = 0; k < pix->sub_count && n < max; k++)
-         if (pix->sub_host[k] == host)
-            idx[n++] = pix->sub_idx[k];
-      return n;
+      size_t k = (*cursor)++ - prefix;
+      if (pix->sub_host[k] == host)
+         return pix->sub_idx[k];
    }
-   for (k = 0; k < pix->arcade_count && n < max; k++)
-      idx[n++] = pix->arcade_idx[k];
-   return n;
+   return PIX16_TOP_NONE;
+}
+
+static size_t pix16_picker_count(const pix16_t *pix)
+{
+   size_t cursor = 0, count = 0;
+   if (!pix->picker_pce && pix->picker_host == PIX16_TOP_NONE)
+      return pix->arcade_count;
+   while (pix16_picker_next(pix, &cursor) != PIX16_TOP_NONE)
+      count++;
+   return count;
+}
+
+/* Seek once, then walk only the visible rows. */
+static size_t pix16_picker_seek(const pix16_t *pix, size_t row)
+{
+   size_t cursor = 0;
+   if (!pix->picker_pce && pix->picker_host == PIX16_TOP_NONE)
+      return row;
+   while (row && pix16_picker_next(pix, &cursor) != PIX16_TOP_NONE)
+      row--;
+   return cursor;
+}
+
+static void pix16_picker_open(pix16_t *pix, bool pce, size_t host, size_t selected)
+{
+   size_t cursor = 0, row = 0, idx;
+   pix->arcade_open = true;
+   pix->picker_pce = pce;
+   pix->picker_host = host;
+   pix->arcade_sel = 0;
+   pix->arcade_begin = 0;
+   while ((idx = pix16_picker_next(pix, &cursor)) != PIX16_TOP_NONE)
+   {
+      if (idx == selected)
+      {
+         pix->arcade_sel = row;
+         break;
+      }
+      row++;
+   }
+   pix16_sfx(PIX16_SFX_OK);
+   pix->flags |= PIX16_FLAG_FORCE_REDRAW;
 }
 
 /* Optional order: pix16_order.txt next to pix16_groups.txt, one playlist
@@ -5767,25 +5807,25 @@ static void pix16_draw_order(pix16_t *pix, bool jrpg)
 static void pix16_draw_arcade_picker(pix16_t *pix, bool jrpg)
 {
    file_list_t *list = pix16_selection_buf();
-   size_t *items = pix->pick;
-   size_t count  = pix16_picker_items(pix, items, PIX16_PICK_MAX);
+   size_t cursor, count = pix16_picker_count(pix);
    int row_h  = 14;
-   int rows   = (int)count;
+   int rows   = count > PIX16_PICK_ROWS ? PIX16_PICK_ROWS : (int)count;
    int w      = (pix->picker_pce && count <= 2) ? 144 : 232;
    char head[NAME_MAX_LENGTH];
-   int h, x, y, k, begin = 0;
+   int h, x, y, k;
 
+   pix->hit_count = 0;
    if (!list || count == 0)
       return;
-   if (rows > 9)
-      rows = 9;
-   if ((int)pix->arcade_sel >= rows)
-      begin = (int)pix->arcade_sel - rows + 1;
+   if (pix->arcade_sel >= count)
+      pix->arcade_sel = count - 1;
+   pix->arcade_begin = pix16_scroll_begin(pix->arcade_sel, count,
+         (size_t)rows, pix->arcade_begin);
+   cursor = pix16_picker_seek(pix, pix->arcade_begin);
    h = 28 + rows * row_h + 6;
    x = (PIX16_FB_WIDTH  - w) / 2;
    y = (PIX16_FB_HEIGHT - h) / 2;
 
-   pix->hit_count = 0;
    if (jrpg)
    {
       if (!pix16_popup_window(pix, x, y, w, h))
@@ -5812,16 +5852,17 @@ static void pix16_draw_arcade_picker(pix16_t *pix, bool jrpg)
 
    for (k = 0; k < rows; k++)
    {
-      size_t a = (size_t)(begin + k);
+      size_t a = pix->arcade_begin + (size_t)k;
+      size_t idx = pix16_picker_next(pix, &cursor);
       char name[NAME_MAX_LENGTH];
       int ty   = y + 28 + k * row_h + 3;
       bool sel = (a == pix->arcade_sel);
       const char *ap;
       const char *label = name;
-      if (a >= count)
+      if (idx >= list->size)
          break;
       pix16_hit_add(pix, x + 6, ty - 3, w - 12, row_h, PIX16_HIT_ARCADE, a);
-      ap = list->list[items[a]].path;
+      ap = list->list[idx].path;
       if (pix->picker_pce && a < 2)
          label = pix16_msg(a == 0 ? MSG_PIX16_CARTRIDGE : MSG_PIX16_CD_ROM);
       else
@@ -5841,10 +5882,8 @@ static void pix16_draw_arcade_picker(pix16_t *pix, bool jrpg)
       else if (sel)
          pix16_cursor(pix, x + 12, ty, pix->colors[PIX16_C_DARK_TEXT]);
    }
-   if (begin > 0)
-      pix16_text(pix, x + w - 14, y + 2, "^", pix->colors[PIX16_C_J_GOLD], 1, 0);
-   if (begin + rows < (int)count)
-      pix16_text(pix, x + w - 14, y + h - 10, "v", pix->colors[PIX16_C_J_GOLD], 1, 0);
+   pix16_scrollbar(pix, x + w, y + 28, rows * row_h, pix->arcade_begin,
+         (size_t)rows, count, PIX16_HIT_ARCADE, jrpg);
    pix->text_shadow = false;
 }
 
@@ -10981,6 +11020,26 @@ static bool pix16_media_frame(pix16_t *pix, video_frame_info_t *info)
 static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
       size_t i, enum menu_action action);
 
+/* Wheel input moves the viewport with the selection, without sending
+ * navigation actions to the grid behind the popup. */
+static size_t pix16_popup_wheel(pix16_t *pix, size_t *begin, size_t selection,
+      size_t count, size_t rows, int notches)
+{
+   int64_t sel = (int64_t)selection + notches;
+   int64_t first = (int64_t)*begin + notches;
+   if (!count)
+      return 0;
+   if (sel < 0)
+      sel = 0;
+   if (sel >= (int64_t)count)
+      sel = (int64_t)count - 1;
+   *begin = pix16_scroll_begin((size_t)sel, count, rows,
+         first < 0 ? 0 : (size_t)first);
+   pix->hit_count = 0;
+   pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+   return (size_t)sel;
+}
+
 static bool pix16_media_wheel(void *data, int notches)
 {
    pix16_t *pix = (pix16_t*)data;
@@ -10990,25 +11049,20 @@ static bool pix16_media_wheel(void *data, int notches)
    if (!pix || !notches) return false;
    if (pix->scroll_drag)
       return true;
-   /* Scroll the order window independently of the underlying grid.
-    * Wheel navigation must not commit an unfinished arrangement. */
+   if (pix->arcade_open && !pix->media_active)
+   {
+      pix->arcade_sel = pix16_popup_wheel(pix, &pix->arcade_begin,
+            pix->arcade_sel, pix16_picker_count(pix), PIX16_PICK_ROWS, notches);
+      return true;
+   }
    if (pix->order_open && (!pix->mg_open || pix->mg_pick) && !pix->media_active)
    {
-      bool picker = pix->mg_open;
-      size_t count = picker ? pix16_mg_pick_count(pix) : pix->order_n;
-      size_t *begin = picker ? &pix->mg_begin : &pix->order_begin;
-      int *selection = picker ? &pix->mg_sel : &pix->order_sel;
-      int64_t sel = (int64_t)*selection + notches;
-      int64_t first = (int64_t)*begin + notches;
-      if (!count)
-         return true;
-      if (sel < 0) sel = 0;
-      if (sel >= (int64_t)count) sel = (int64_t)count - 1;
-      *selection = (int)sel;
-      *begin = pix16_scroll_begin((size_t)sel, count,
-            picker ? PIX16_MG_ROWS : PIX16_ORDER_ROWS, first < 0 ? 0 : (size_t)first);
-      pix->hit_count = 0;
-      pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+      if (pix->mg_open)
+         pix->mg_sel = (int)pix16_popup_wheel(pix, &pix->mg_begin,
+               (size_t)pix->mg_sel, pix16_mg_pick_count(pix), PIX16_MG_ROWS, notches);
+      else
+         pix->order_sel = (int)pix16_popup_wheel(pix, &pix->order_begin,
+               (size_t)pix->order_sel, pix->order_n, PIX16_ORDER_ROWS, notches);
       return true;
    }
    mouse = pix->mouse_cursor;
@@ -12625,7 +12679,7 @@ static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
                }
                break;
             case MENU_ACTION_DOWN:
-               if (pix->arcade_sel + 1 < pix16_picker_items(pix, pix->pick, PIX16_PICK_MAX))
+               if (pix->arcade_sel + 1 < pix16_picker_count(pix))
                {
                   pix->arcade_sel++;
                   pix16_sfx(PIX16_SFX_DOWN);
@@ -12636,14 +12690,18 @@ static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
                pix16_sfx(PIX16_SFX_BACK);
                break;
             case MENU_ACTION_OK:
-               if (pix->arcade_sel < pix16_picker_items(pix, pix->pick, PIX16_PICK_MAX))
                {
-                  size_t idx       = pix->pick[pix->arcade_sel];
-                  pix->arcade_open = false;
-                  menu_st->selection_ptr = idx;
-                  pix16_get_entry(pix, idx, false);
-                  return generic_menu_entry_action(userdata, &pix->entry, idx,
-                        MENU_ACTION_OK);
+                  size_t cursor = pix16_picker_seek(pix, pix->arcade_sel);
+                  size_t idx = pix16_picker_next(pix, &cursor);
+                  file_list_t *list = pix16_selection_buf();
+                  if (list && idx < list->size)
+                  {
+                     pix->arcade_open = false;
+                     menu_st->selection_ptr = idx;
+                     pix16_get_entry(pix, idx, false);
+                     return generic_menu_entry_action(userdata, &pix->entry, idx,
+                           MENU_ACTION_OK);
+                  }
                }
                break;
             default:
@@ -12747,17 +12805,8 @@ static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
                  && pix16_canon(pix, menu_st->selection_ptr) == pix->arcade_rep)
             && pix16_has_subs(pix, pix16_canon(pix, menu_st->selection_ptr)))
       {
-         size_t *pick = pix->pick, np, k;
-         pix->arcade_open = true;
-         pix->picker_pce  = false;
-         pix->picker_host = pix16_canon(pix, menu_st->selection_ptr);
-         pix->arcade_sel  = 0;
-         np = pix16_picker_items(pix, pix->pick, PIX16_PICK_MAX);
-         for (k = 0; k < np; k++)
-            if (pick[k] == menu_st->selection_ptr)
-               pix->arcade_sel = k;
-         pix16_sfx(PIX16_SFX_OK);
-         pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+         pix16_picker_open(pix, false, pix16_canon(pix, menu_st->selection_ptr),
+               menu_st->selection_ptr);
          return generic_menu_entry_action(userdata, entry, i, MENU_ACTION_NOOP);
       }
 
@@ -12766,17 +12815,8 @@ static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
             && pix16_arcade_grouped(pix)
             && pix16_canon(pix, menu_st->selection_ptr) == pix->arcade_rep)
       {
-         size_t k;
-         pix->arcade_open = true;
-         pix->picker_pce  = false;
-         pix->picker_host = PIX16_TOP_NONE;
-         pix->arcade_sel  = 0;
-         pix16_sfx(PIX16_SFX_OK);
-         /* start on the collection last opened */
-         for (k = 0; k < pix->arcade_count; k++)
-            if (pix->arcade_idx[k] == menu_st->selection_ptr)
-               pix->arcade_sel = k;
-         pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+         pix16_picker_open(pix, false, PIX16_TOP_NONE,
+               menu_st->selection_ptr);
          return generic_menu_entry_action(userdata, entry, i, MENU_ACTION_NOOP);
       }
 
@@ -12785,17 +12825,8 @@ static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
             && pix16_pce_grouped(pix)
             && pix16_canon(pix, menu_st->selection_ptr) == pix->pce_cart)
       {
-         size_t *pick = pix->pick, np, k;
-         pix->arcade_open = true;
-         pix->picker_pce  = true;
-         pix->picker_host = PIX16_TOP_NONE;
-         pix->arcade_sel  = (menu_st->selection_ptr == pix->pce_cd) ? 1 : 0;
-         np = pix16_picker_items(pix, pix->pick, PIX16_PICK_MAX);
-         for (k = 2; k < np; k++)
-            if (pick[k] == menu_st->selection_ptr)
-               pix->arcade_sel = k;
-         pix16_sfx(PIX16_SFX_OK);
-         pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+         pix16_picker_open(pix, true, PIX16_TOP_NONE,
+               menu_st->selection_ptr);
          return generic_menu_entry_action(userdata, entry, i, MENU_ACTION_NOOP);
       }
 
@@ -13179,6 +13210,9 @@ static void pix16_scroll_drag_to(pix16_t *pix, int y)
    bool valid;
    switch (pix->scroll_target)
    {
+      case PIX16_HIT_ARCADE:
+         valid = pix->arcade_open && list && pix16_picker_count(pix) == pix->scroll_count;
+         break;
       case PIX16_HIT_MANAGE:
          valid = pix->order_open && pix->mg_open && pix->mg_pick
                && pix16_mg_pick_count(pix) == pix->scroll_count;
@@ -13187,7 +13221,7 @@ static void pix16_scroll_drag_to(pix16_t *pix, int y)
          valid = pix->order_open && !pix->mg_open && pix->order_n == pix->scroll_count;
          break;
       default:
-         valid = !pix->order_open && list && list->size == pix->scroll_count;
+         valid = !pix->order_open && !pix->arcade_open && list && list->size == pix->scroll_count;
          break;
    }
    if (!valid || travel <= 0
@@ -13208,7 +13242,12 @@ static void pix16_scroll_drag_to(pix16_t *pix, int y)
    else
       begin = (size_t)(((uint64_t)at * (pix->scroll_count - pix->scroll_rows)
             + (unsigned)travel / 2) / (unsigned)travel);
-   if (pix->scroll_target == PIX16_HIT_MANAGE)
+   if (pix->scroll_target == PIX16_HIT_ARCADE)
+   {
+      pix->arcade_begin = begin;
+      pix->arcade_sel = begin + pix->scroll_offset;
+   }
+   else if (pix->scroll_target == PIX16_HIT_MANAGE)
    {
       pix->mg_begin = begin;
       pix->mg_sel = (int)(begin + pix->scroll_offset);
@@ -13291,7 +13330,12 @@ static int pix16_pointer_down(void *data, unsigned x, unsigned y,
          bool grabbed = py >= pix->scroll_thumb_y
                && py < pix->scroll_thumb_y + pix->scroll_thumb_h;
          pix->scroll_target = (enum pix16_hit_kind)hit->value;
-         if (pix->scroll_target == PIX16_HIT_MANAGE)
+         if (pix->scroll_target == PIX16_HIT_ARCADE)
+         {
+            begin = pix->arcade_begin;
+            selection = pix->arcade_sel;
+         }
+         else if (pix->scroll_target == PIX16_HIT_MANAGE)
          {
             begin = pix->mg_begin;
             selection = (size_t)pix->mg_sel;
