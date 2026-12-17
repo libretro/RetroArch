@@ -3086,6 +3086,7 @@ video_driver_t video_drm = {
    NULL, /* shader_load_begin */
    NULL, /* shader_load_step */
 #ifdef HAVE_GFX_WIDGETS
-   NULL  /* gfx_widgets_enabled */
+   NULL, /* gfx_widgets_enabled */
 #endif
+   .unpadded_tail_alignment = 4
 };

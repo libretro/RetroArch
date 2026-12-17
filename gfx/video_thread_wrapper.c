@@ -4970,9 +4970,11 @@ static bool video_thread_frame(void *data, const void *frame_,
          {
             size_t available = thr->frame.buffer_size - lent_off;
             size_t room      = available / copy_stride;
+            unsigned align   = thr->driver->unpadded_tail_alignment;
             /* A single host row has no next row to locate. Its visible
              * bytes are already a complete tightly pitched frame. */
             if (!room && height == 1 && row_bytes && row_bytes <= available
+                  && (align <= 1 || !((uintptr_t)src & (align - 1)))
                   && !thr->frame.mem[thr->frame.slot[slot].mem].id)
                copy_stride = row_bytes;
             else if ((size_t)height > room)
@@ -4983,7 +4985,8 @@ static bool video_thread_frame(void *data, const void *frame_,
                   && row_bytes <= available % copy_stride;
                if (!visible_tail)
                   height = (unsigned)room;
-               else if (filter_bpp || convert || !thr->driver->accepts_unpadded_tail)
+               else if (filter_bpp || convert || !align
+                     || (((uintptr_t)src | copy_stride) & (align - 1)))
                {
                   /* The first consumer can read the entire pitch. */
                   uint8_t *packed = video_thread_packed_buffer(thr, slot,

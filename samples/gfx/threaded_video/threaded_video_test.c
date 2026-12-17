@@ -9797,6 +9797,8 @@ static struct
    unsigned calls, bpp;
    const uint8_t *last_row;
    const uint8_t *pitched;
+   const uint8_t *pack_source;
+   unsigned pack_pitch, pack_rows;
    bool matched;
 } crop_tail;
 
@@ -9809,6 +9811,15 @@ static bool crop_tail_frame(void *data, const void *frame,
    if (!pixels || count != 12345)
       return true;
    crop_tail.calls++;
+   if (crop_tail.pack_source)
+   {
+      crop_tail.matched = dims == VIDEO_SCALE_PACK(3, crop_tail.pack_rows)
+         && pitch == 3 * crop_tail.bpp && pixels != crop_tail.pack_source;
+      for (i = 0; crop_tail.matched && i < crop_tail.pack_rows; i++)
+         crop_tail.matched = !memcmp(pixels + i * pitch,
+               crop_tail.pack_source + i * crop_tail.pack_pitch, pitch);
+      return true;
+   }
    if (crop_tail.pitched)
    {
       crop_tail.matched = dims == VIDEO_SCALE_PACK(3, 4)
@@ -9884,7 +9895,7 @@ static void framebuffer_crop_tail(video_driver_state_t *video, thread_video_t *t
       video_thread_wait_idle();
       CHECK(crop_tail.matched, "cropped host frame: single row copied or truncated");
       crop_tail.last_row = NULL;
-      probe.accepts_unpadded_tail = true;
+      probe.unpadded_tail_alignment = crop_tail.bpp;
       crop_tail.pitched = loan + crop_tail.bpp;
       crop_tail.matched = false;
       harness_frame_stamp(&info);
@@ -9893,6 +9904,21 @@ static void framebuffer_crop_tail(video_driver_state_t *video, thread_video_t *t
       video_thread_wait_idle();
       CHECK(crop_tail.matched, "cropped host frame: pitched rows copied or truncated");
       crop_tail.pitched = NULL;
+      /* Misalign only the start, then only the stride. */
+      for (pass = 0; pass < 2; pass++)
+      {
+         crop_tail.pack_source = loan + (pass ? 2 * crop_tail.bpp : crop_tail.bpp - 1);
+         crop_tail.pack_pitch  = pass ? 5 * crop_tail.bpp + 1 : (unsigned)fb.pitch;
+         crop_tail.pack_rows   = pass ? 3 : 4;
+         crop_tail.matched = false;
+         harness_frame_stamp(&info);
+         video->current_video->frame(thr, crop_tail.pack_source,
+               VIDEO_SCALE_PACK(3, crop_tail.pack_rows), 12345,
+               crop_tail.pack_pitch, NULL, &info);
+         video_thread_wait_idle();
+         CHECK(crop_tail.matched, "cropped host frame: misaligned layout %u", pass);
+      }
+      crop_tail.pack_source = NULL;
       set_driver(thr, saved);
    }
    thr->frame.buffer_size = size;

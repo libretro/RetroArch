@@ -1763,8 +1763,10 @@ typedef struct video_driver
    /* 1u << RARCH_SHADER_ type bits it runs a screen's own preset in */
    unsigned screen_presets;
    /* frame() reads only visible pixels from a pitched host frame.
-    * The last row need not have trailing pitch padding. */
-   bool accepts_unpadded_tail;
+    * The last row need not have trailing pitch padding.
+    * Zero requires packing; otherwise this is the required power-of-two
+    * byte alignment of the source address and pitch. */
+   unsigned char unpadded_tail_alignment;
 } video_driver_t;
 
 #ifdef HAVE_OPENXR
