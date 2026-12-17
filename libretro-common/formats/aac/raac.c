@@ -1364,12 +1364,23 @@ typedef struct
    float out[2 * RAAC_FRAME];
 } raac_qmf_ch;
 
+#define RAAC_PS_MAX_SSB   91
+typedef float raac_ps_hybrid[RAAC_PS_MAX_SSB][32][2];
+
 /* frame-local SBR scratch shared across channels (one channel is
  * processed at a time), allocated with the QMF state */
 typedef struct
 {
-   float X_low[32][40][2];    /* 8 history + 32 current slots */
-   float X_high[64][40][2];
+   /* PS starts only after both bands have been assembled into X. */
+   union
+   {
+      struct
+      {
+         float X_low[32][40][2];    /* 8 history + 32 current slots */
+         float X_high[64][40][2];
+      } bands;
+      raac_ps_hybrid right;
+   } work;
    float alpha0[32][2];
    float alpha1[32][2];
    float envf[2][6][48];      /* dequantised envelope and noise     */
@@ -1483,9 +1494,8 @@ struct raac
    raac_sbr_scratch *sbx;     /* shared HF scratch, same lifetime    */
    unsigned out_channels;     /* channels, or 2 for mono SBR, which
                                * may carry parametric stereo        */
-   struct raac_ps_state   *ps;      /* PS state, tables and scratch,  */
+   struct raac_ps_state   *ps;      /* PS state and tables,  */
    struct raac_ps_tables  *pst;     /* allocated for mono SBR only    */
-   struct raac_ps_scratch *psx;
    uint8_t  out_map[RAAC_MAX_CH];    /* output channel -> element
                                       * channel, by the chosen order */
    uint8_t  wave_map[RAAC_MAX_CH];   /* that map for WAVE order      */
@@ -1497,9 +1507,13 @@ struct raac
    int8_t   sbr_map[RAAC_MAX_CH];    /* this frame: SBR slot per
                                       * output channel, -1 if none  */
    int8_t   sbr_map_ch[RAAC_MAX_CH]; /* 0/1: which element channel  */
-   float    pcm[RAAC_MAX_CH][RAAC_FRAME];      /* per-frame synthesis
-                                                * scratch: too large for
-                                                * the stack at 8 ch     */
+   /* In mono SBR the analysis bank consumes the entire core frame
+    * before PS starts. The output PCM then lives in qmf[].out. */
+   union
+   {
+      float pcm[RAAC_MAX_CH][RAAC_FRAME];
+      raac_ps_hybrid left;
+   } core;
    /* transform scratch, for the same reason: one channel is processed
     * at a time and none of these outlive their call, but as locals
     * they put multiple KiB on the stack, and the threads that run a
@@ -4081,18 +4095,18 @@ static void raac_sbr_hf_assemble(raac_qmf_ch *q, raac_sbr *s,
                for (j = 0; j <= h_SL; j++)
                   g_filt += gain[idx1 - j][m] * h_smooth[j];
                q->Y[i][m + kx][0] =
-                     sx->X_high[m + kx][i + 2][0] * g_filt;
+                     sx->work.bands.X_high[m + kx][i + 2][0] * g_filt;
                q->Y[i][m + kx][1] =
-                       sx->X_high[m + kx][i + 2][1] * g_filt;
+                       sx->work.bands.X_high[m + kx][i + 2][1] * g_filt;
             }
          else
             for (m = 0; m < m_max; m++)
             {
                const float g_filt = s->gain[e][m];
                q->Y[i][m + kx][0] =
-                     sx->X_high[m + kx][i + 2][0] * g_filt;
+                     sx->work.bands.X_high[m + kx][i + 2][0] * g_filt;
                q->Y[i][m + kx][1] =
-                     sx->X_high[m + kx][i + 2][1] * g_filt;
+                     sx->work.bands.X_high[m + kx][i + 2][1] * g_filt;
             }
          if (e != c->e_a[0] && e != c->e_a[1])
             for (m = 0; m < m_max; m++)
@@ -4177,8 +4191,8 @@ static void raac_sbr_x_gen(raac_sbr *s, raac_sbr_ch *c,
    for (k = 0; k < lo0; k++)
       for (i = 0; i < i_temp; i++)
       {
-         sx->X[0][i][k] = sx->X_low[k][i + 2][0];
-         sx->X[1][i][k] = sx->X_low[k][i + 2][1];
+         sx->X[0][i][k] = sx->work.bands.X_low[k][i + 2][0];
+         sx->X[1][i][k] = sx->work.bands.X_low[k][i + 2][1];
       }
    for (k = lo0; k < hi0; k++)
       for (i = 0; i < i_temp; i++)
@@ -4192,8 +4206,8 @@ static void raac_sbr_x_gen(raac_sbr *s, raac_sbr_ch *c,
    for (k = 0; k < lo1; k++)
       for (i = i_temp; i < 38; i++)
       {
-         sx->X[0][i][k] = sx->X_low[k][i + 2][0];
-         sx->X[1][i][k] = sx->X_low[k][i + 2][1];
+         sx->X[0][i][k] = sx->work.bands.X_low[k][i + 2][0];
+         sx->X[1][i][k] = sx->work.bands.X_low[k][i + 2][1];
       }
    for (k = lo1 > s->kx[1] ? lo1 : s->kx[1]; k < hi1; k++)
       for (i = i_temp; i < i_f; i++)
@@ -4792,7 +4806,6 @@ static const uint8_t raac_ps_opd_dt_bits[8] =
 #define RAAC_PS_MAX_ENV   5
 #define RAAC_PS_MAX_PAR   34
 #define RAAC_PS_MAX_PD    17
-#define RAAC_PS_MAX_SSB   91
 #define RAAC_PS_MAX_AP    50
 #define RAAC_PS_LINKS     3
 #define RAAC_PS_MAX_DELAY 14
@@ -4884,13 +4897,6 @@ typedef struct raac_ps_state
    int8_t opd_hist[RAAC_PS_MAX_PAR];
    int8_t ipd_hist[RAAC_PS_MAX_PAR];
 } raac_ps;
-
-/* frame-local scratch */
-typedef struct raac_ps_scratch
-{
-   float L[RAAC_PS_MAX_SSB][32][2];
-   float R[RAAC_PS_MAX_SSB][32][2];
-} raac_ps_scratch;
 
 static void raac_ps_make_filter(float (*f)[13][2], const float *proto,
       int bands)
@@ -5762,7 +5768,7 @@ static void raac_ps_stereo(raac_ps *ps, const raac_ps_tables *t,
 /* Produce both hybrid channels before reusing X for synthesis.
  * top is the first QMF band above the signal. */
 static void raac_ps_apply(raac_ps *ps, const raac_ps_tables *t,
-      raac_ps_scratch *sx, float X[2][38][64], int top)
+      raac_ps_hybrid left, raac_ps_hybrid right, float X[2][38][64], int top)
 {
    const int is34 = ps->is34;
    top += raac_ps_nr_bands[is34] - 64;
@@ -5775,9 +5781,9 @@ static void raac_ps_apply(raac_ps *ps, const raac_ps_tables *t,
       memset(ps->ap_delay + top, 0,
             (size_t)(raac_ps_nr_ap_bands[is34] - top) * sizeof(ps->ap_delay[0]));
 
-   raac_ps_hybrid_analysis(ps, t, sx->L, X);
-   raac_ps_decorrelate(ps, t, X[0], sx->R, sx->L);
-   raac_ps_stereo(ps, t, sx->L, sx->R);
+   raac_ps_hybrid_analysis(ps, t, left, X);
+   raac_ps_decorrelate(ps, t, X[0], right, left);
+   raac_ps_stereo(ps, t, left, right);
 }
 
 /* CRC-10 covers the payload after the checksum, including fill bits. */
@@ -6253,7 +6259,6 @@ static raac_t *raac_open_parsed(const raac_config *config)
          a->out_channels = 2;
          a->ps  = (raac_ps*)calloc(1, sizeof(raac_ps));
          a->pst = (raac_ps_tables*)malloc(sizeof(raac_ps_tables));
-         a->psx = (raac_ps_scratch*)malloc(sizeof(raac_ps_scratch));
          if (a->pst)
             raac_ps_tables_init(a->pst);
          a->wave_map[0]  = 0;
@@ -6264,7 +6269,7 @@ static raac_t *raac_open_parsed(const raac_config *config)
       a->qmf = (raac_qmf_ch*)calloc(a->out_channels, sizeof(raac_qmf_ch));
       a->sbx = (raac_sbr_scratch*)calloc(1, sizeof(raac_sbr_scratch));
       if (!a->qmf || !a->sbx
-            || (channels == 1 && (!a->ps || !a->pst || !a->psx)))
+            || (channels == 1 && (!a->ps || !a->pst)))
       {
          raac_close(a);
          return NULL;
@@ -6931,8 +6936,8 @@ static void raac_upsample_ps(raac_t *a, int full)
       for (k = 0; k < 32; k++)
          for (s = 0; s < 38; s++)
          {
-            sx->X[0][s][k] = sx->X_low[k][s + 2][0];
-            sx->X[1][s][k] = sx->X_low[k][s + 2][1];
+            sx->X[0][s][k] = sx->work.bands.X_low[k][s + 2][0];
+            sx->X[1][s][k] = sx->work.bands.X_low[k][s + 2][1];
          }
    }
    else if (a->sbr_map[0] >= 0)
@@ -6941,14 +6946,14 @@ static void raac_upsample_ps(raac_t *a, int full)
       top = sb->kx[1] + sb->m[1];
    }
    if (a->ps->start)
-      raac_ps_apply(a->ps, a->pst, a->psx, sx->X, top);
+      raac_ps_apply(a->ps, a->pst, a->core.left, sx->work.right, sx->X, top);
    /* Each bank consumes all 32 slots before the other channel
     * overwrites X. Without PS both banks read the same mono input. */
    for (ch = 0; ch < 2; ch++)
    {
       raac_qmf_ch *q = &a->qmf[ch];
       if (a->ps->start)
-         raac_ps_hybrid_synthesis(sx->X, ch ? a->psx->R : a->psx->L,
+         raac_ps_hybrid_synthesis(sx->X, ch ? sx->work.right : a->core.left,
                a->ps->is34);
       for (s = 0; s < 32; s++)
          raac_qmf_synthesis_slot(a, q, sx->X[0][s], sx->X[1][s],
@@ -6963,7 +6968,7 @@ static RAAC_NOINLINE int raac_upsample_frame(raac_t *a)
    for (ch = 0; ch < a->channels; ch++)
    {
       raac_qmf_ch *q = &a->qmf[ch];
-      float (*X_low)[40][2] = a->sbx->X_low;
+      float (*X_low)[40][2] = a->sbx->work.bands.X_low;
       /* Write analysis directly into the low-band matrix. Only slots
        * 24..31 survive as the next frame's eight-slot prefix. */
       for (s = 0; s < 8; s++)
@@ -6976,7 +6981,7 @@ static RAAC_NOINLINE int raac_upsample_frame(raac_t *a)
       {
          /* X is scratch until LF/HF generation replaces it below. */
          float *Wr = a->sbx->X[0][0], *Wi = a->sbx->X[1][0];
-         raac_qmf_analysis_slot(a, q, a->pcm[ch] + s * 32, Wr, Wi);
+         raac_qmf_analysis_slot(a, q, a->core.pcm[ch] + s * 32, Wr, Wi);
          for (k = 0; k < 32; k++)
          {
             X_low[k][s + 8][0] = Wr[k];
@@ -7001,14 +7006,14 @@ static RAAC_NOINLINE int raac_upsample_frame(raac_t *a)
             raac_sbr_invfilter(a->sbx->alpha0, a->sbx->alpha1,
                   X_low, sb->k0);
             raac_sbr_chirp(sb, c);
-            if (raac_sbr_hf_gen(sb, c, a->sbx->X_high, X_low,
+            if (raac_sbr_hf_gen(sb, c, a->sbx->work.bands.X_high, X_low,
                   a->sbx->alpha0, a->sbx->alpha1) == 0)
             {
                raac_sbr_mapping(sb, c,
                      a->sbx->envf[a->sbr_map_ch[ch]],
                      a->sbx->noisef[a->sbr_map_ch[ch]], a->sbx);
                raac_sbr_env_estimate(sb, c, a->sbx->e_curr,
-                     a->sbx->X_high);
+                     a->sbx->work.bands.X_high);
                raac_sbr_gain_calc(sb, c, a->sbx);
                raac_sbr_x_gen(sb, c, q, a->sbx);
                full = 1;
@@ -7047,7 +7052,7 @@ static int raac_decode_bits_crc(raac_t *a, const uint8_t *pkt, size_t size,
       if (a) a->used = 0;
       return -1;
    }
-   if ((ret = raac_decode_frame(a, pkt, size, bit_offset, bit_count, crc, a->pcm)) < 0)
+   if ((ret = raac_decode_frame(a, pkt, size, bit_offset, bit_count, crc, a->core.pcm)) < 0)
       return ret;
    if (a->pce_layout && a->channel_order == RAAC_ORDER_STREAM)
       memcpy(a->out_map, a->stream_map, sizeof(a->out_map));
@@ -7103,8 +7108,8 @@ void raac_copy_s16(const raac_t *a, size_t first, size_t count,
 #ifdef RAAC_HAVE_S16
    if (a->out_channels == 2 && a->out_map[0] == 0 && a->out_map[1] == 1)
    {
-      const float *l = (a->sbr_mode ? a->qmf[0].out : a->pcm[0]) + first;
-      const float *r = (a->sbr_mode ? a->qmf[1].out : a->pcm[1]) + first;
+      const float *l = (a->sbr_mode ? a->qmf[0].out : a->core.pcm[0]) + first;
+      const float *r = (a->sbr_mode ? a->qmf[1].out : a->core.pcm[1]) + first;
       size_t       n = count & ~(size_t)3;
       for (i = 0; i < n; i += 4)
       {
@@ -7117,7 +7122,7 @@ void raac_copy_s16(const raac_t *a, size_t first, size_t count,
    }
    else if (a->out_channels == 1)
    {
-      const float *p = (a->sbr_mode ? a->qmf[0].out : a->pcm[0]) + first;
+      const float *p = (a->sbr_mode ? a->qmf[0].out : a->core.pcm[0]) + first;
       size_t       n = count & ~(size_t)7;
       for (i = 0; i < n; i += 8)
          raac_v_st_s16x8(out + i, RAAC_LD(p + i), RAAC_LD(p + i + 4));
@@ -7129,7 +7134,7 @@ void raac_copy_s16(const raac_t *a, size_t first, size_t count,
    for (ch = 0; ch < a->out_channels; ch++)
    {
       unsigned     src = a->out_map[ch];
-      const float *p = (a->sbr_mode ? a->qmf[src].out : a->pcm[src])
+      const float *p = (a->sbr_mode ? a->qmf[src].out : a->core.pcm[src])
                      + first;
       int16_t     *o = out + ch;
       for (i = 0; i < count; i++, o += a->out_channels)
@@ -7158,8 +7163,8 @@ void raac_copy_f32(const raac_t *a, size_t first, size_t count,
       return;
    if (a->out_channels == 2 && a->out_map[0] == 0 && a->out_map[1] == 1)
    {
-      const float *l = (a->sbr_mode ? a->qmf[0].out : a->pcm[0]) + first;
-      const float *r = (a->sbr_mode ? a->qmf[1].out : a->pcm[1]) + first;
+      const float *l = (a->sbr_mode ? a->qmf[0].out : a->core.pcm[0]) + first;
+      const float *r = (a->sbr_mode ? a->qmf[1].out : a->core.pcm[1]) + first;
       raac_v       k = RAAC_SET1(1.0f / 32768.0f);
       size_t       n = count & ~(size_t)3;
       for (i = 0; i < n; i += 4)
@@ -7175,7 +7180,7 @@ void raac_copy_f32(const raac_t *a, size_t first, size_t count,
    }
    else if (a->out_channels == 1)
    {
-      const float *p = (a->sbr_mode ? a->qmf[0].out : a->pcm[0]) + first;
+      const float *p = (a->sbr_mode ? a->qmf[0].out : a->core.pcm[0]) + first;
       raac_v       k = RAAC_SET1(1.0f / 32768.0f);
       size_t       n = count & ~(size_t)3;
       for (i = 0; i < n; i += 4)
@@ -7187,7 +7192,7 @@ void raac_copy_f32(const raac_t *a, size_t first, size_t count,
    for (ch = 0; ch < a->out_channels; ch++)
    {
       unsigned     src = a->out_map[ch];
-      const float *p = (a->sbr_mode ? a->qmf[src].out : a->pcm[src])
+      const float *p = (a->sbr_mode ? a->qmf[src].out : a->core.pcm[src])
                      + first;
       for (i = 0; i < count; i++)
          out[i * a->out_channels + ch] = p[i] * (1.0f / 32768.0f);
@@ -7422,7 +7427,6 @@ void raac_close(raac_t *a)
    free(a->sbx);
    free(a->ps);
    free(a->pst);
-   free(a->psx);
    free(a);
 }
 
