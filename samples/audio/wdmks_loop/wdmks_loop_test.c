@@ -1264,6 +1264,7 @@ static void run_ac3_packets(void)
 {
    wdmks_t w;
    float pcm[1536 * 2] = {0};
+   float gather[1536 * 2];
    uint8_t expected[IEC61937_AC3_BURST_BYTES];
    uint8_t packets[2][IEC61937_AC3_BURST_BYTES];
    size_t half = sizeof(expected) / 2;
@@ -1273,6 +1274,7 @@ static void run_ac3_packets(void)
    w.nonblock = true;
    w.frame_bytes = 4;
    w.ac3_frame_size = 2 * sizeof(float);
+   w.ac3_in = gather;
    w.packet_bytes = sizeof(expected);
    w.packets[0].data = packets[0];
    w.packets[1].data = packets[1];
@@ -1281,9 +1283,9 @@ static void run_ac3_packets(void)
    if (!w.ac3)
       return;
 
-   memset(w.ac3_burst, 0x55, sizeof(w.ac3_burst));
+   memset(gather, 0x55, sizeof(gather));
    check(wdmks_write(&w, pcm, sizeof(pcm)) == sizeof(pcm)
-         && w.next == 1 && !w.ac3_burst_len && w.ac3_burst[0] == 0x55,
+         && w.next == 1 && !w.ac3_burst_len && ((uint8_t*)gather)[0] == 0x55,
          "complete burst goes straight to the free packet");
    memcpy(expected, packets[0], sizeof(expected));
    check(expected[0] == 0x72 && expected[1] == 0xf8,
@@ -1298,7 +1300,8 @@ static void run_ac3_packets(void)
    w.packet_bytes = half;
    w.packets[1].pending = true;
    memset(packets, 0x55, sizeof(packets));
-   check(wdmks_write(&w, pcm, sizeof(pcm)) == sizeof(pcm)
+   check(wdmks_write(&w, pcm, sizeof(pcm) / 2) == sizeof(pcm) / 2
+         && wdmks_write(&w, pcm + 1536, sizeof(pcm) / 2) == sizeof(pcm) / 2
          && w.ac3_burst_at == half && w.ac3_burst_len == sizeof(expected)
          && !memcmp(packets[0], expected, half),
          "short packet write retains the second half of the burst");

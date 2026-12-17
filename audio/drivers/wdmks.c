@@ -1813,7 +1813,6 @@ typedef struct
    unsigned        ac3_kbps;
    size_t          ac3_frame_size;
    uint8_t         ac3_frame[RAC3_MAX_FRAME_BYTES];
-   uint8_t         ac3_burst[IEC61937_AC3_BURST_BYTES];
    /* What is left of a burst the pin took only part of.  A burst is
     * one frame to the receiver and has to go out whole. */
    size_t          ac3_burst_len;
@@ -2933,6 +2932,9 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
     * through until a whole A/52 frame's worth has been gathered. */
    if (w->ac3)
    {
+      /* After encoding, the gather buffer is free until the next input.
+       * Even mono holds 1536 floats, enough for a 6144-byte burst. */
+      uint8_t *burst = (uint8_t*)w->ac3_in;
       size_t frames = size / w->ac3_frame_size;
       size_t at     = 0;
 
@@ -2944,7 +2946,7 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
       if (w->ac3_burst_at < w->ac3_burst_len)
       {
          ssize_t sent = wdmks_write_packets(w,
-               w->ac3_burst + w->ac3_burst_at,
+               burst + w->ac3_burst_at,
                w->ac3_burst_len - w->ac3_burst_at);
          if (sent < 0)
             return -1;
@@ -2977,10 +2979,10 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
             size_t  n = rac3_encode_frame(w->ac3, pcm,
                   w->ac3_frame, sizeof(w->ac3_frame));
             wdmks_packet_t *p = &w->packets[w->next];
-            bool direct = w->packet_bytes >= sizeof(w->ac3_burst)
+            bool direct = w->packet_bytes >= IEC61937_AC3_BURST_BYTES
                   && wdmks_packet_done(w, p);
             size_t  b = n ? iec61937_wrap_ac3(w->ac3_frame, n, 0,
-                  direct ? p->data : w->ac3_burst, sizeof(w->ac3_burst)) : 0;
+                  direct ? p->data : burst, IEC61937_AC3_BURST_BYTES) : 0;
             ssize_t written;
 
             w->ac3_in_frames = 0;
@@ -2995,7 +2997,7 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
             }
             /* The burst goes out as the carrier's own samples, which
              * is what the packet path below already does. */
-            written = wdmks_write_packets(w, w->ac3_burst, b);
+            written = wdmks_write_packets(w, burst, b);
             if (written < 0)
                return -1;
             if ((size_t)written < b)
