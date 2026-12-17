@@ -2293,11 +2293,10 @@ static void ffmpeg_rotate_frame(uint8_t *dst, const uint8_t *src,
    }
 }
 
-static bool ffmpeg_push_video_thread(ffmpeg_t *handle,
-      const struct record_video_data *vid, unsigned pts_skip)
+static void ffmpeg_prepare_video_frame(ffmpeg_t *handle,
+      const struct record_video_data *vid)
 {
    struct record_video_data rotated;
-   bool ok;
 
    if (handle->params.rotation && !vid->is_dupe && vid->data)
    {
@@ -2322,10 +2321,11 @@ static bool ffmpeg_push_video_thread(ffmpeg_t *handle,
    }
 
    if (!vid->is_dupe)
-   {
       ffmpeg_scale_input(handle, vid);
-   }
+}
 
+static bool ffmpeg_encode_prepared_frame(ffmpeg_t *handle, unsigned pts_skip)
+{
    /* Leave a gap for dropped frames so A/V stays aligned. */
    handle->video.frame_cnt      += pts_skip;
 
@@ -2347,8 +2347,7 @@ static bool ffmpeg_push_video_thread(ffmpeg_t *handle,
       }
    }
 
-   ok = encode_video(handle, handle->video.conv_frame);
-   if (!ok)
+   if (!encode_video(handle, handle->video.conv_frame))
       return false;
 
    handle->video.frame_cnt++;
@@ -2806,28 +2805,34 @@ static void *ffmpeg_video_scratch(ffmpeg_t *handle)
 /* Takes the frame behind the next attr off the video ring and hands it
  * to the encoder, in place when the ring holds it in one span (always
  * on the mirrored ring), else through scratch. */
-static void ffmpeg_video_fifo_take(ffmpeg_t *handle, void *scratch)
+static void ffmpeg_video_fifo_take(ffmpeg_t *handle, void *scratch, bool wake_producer)
 {
    struct ff_video_attr attr;
    const void *src;
    size_t bytes;
+   bool borrowed;
 
    retro_spsc_read(&handle->attr_fifo, &attr, sizeof(attr));
    bytes = (size_t)VIDEO_SCALE_H(attr.vid.dims) * attr.vid.pitch;
 
-   if (bytes && retro_spsc_read_begin(&handle->video_fifo, &src) >= bytes)
-   {
+   borrowed = bytes && retro_spsc_read_begin(&handle->video_fifo, &src) >= bytes;
+   if (borrowed)
       attr.vid.data = src;
-      if (!ffmpeg_push_video_thread(handle, &attr.vid, attr.pts_skip))
-         handle->encode_failed = true;
-      retro_spsc_read_end(&handle->video_fifo, bytes);
-      return;
+   else
+   {
+      if (bytes)
+         retro_spsc_read(&handle->video_fifo, scratch, bytes);
+      attr.vid.data = scratch;
    }
 
-   if (bytes)
-      retro_spsc_read(&handle->video_fifo, scratch, bytes);
-   attr.vid.data = scratch;
-   if (!ffmpeg_push_video_thread(handle, &attr.vid, attr.pts_skip))
+   ffmpeg_prepare_video_frame(handle, &attr.vid);
+   /* Conversion has finished reading the ring. Encoding and muxing
+    * consume conv_frame and can overlap the producer's next write. */
+   if (borrowed)
+      retro_spsc_read_end(&handle->video_fifo, bytes);
+   if (wake_producer)
+      retro_eventcount_notify(&handle->space);
+   if (!ffmpeg_encode_prepared_frame(handle, attr.pts_skip))
       handle->encode_failed = true;
 }
 
@@ -2878,7 +2883,7 @@ static void ffmpeg_flush_buffers(ffmpeg_t *handle)
             && retro_spsc_read_avail(&handle->attr_fifo)
                >= sizeof(struct ff_video_attr))
       {
-         ffmpeg_video_fifo_take(handle, video_buf);
+         ffmpeg_video_fifo_take(handle, video_buf, false);
          did_work = true;
       }
    }while (did_work);
@@ -3008,10 +3013,7 @@ static void ffmpeg_thread(void *data)
       }
 
       if (avail_video && (ff->video_fifo.mirror || video_buf))
-      {
-         ffmpeg_video_fifo_take(ff, video_buf);
-         retro_eventcount_notify(&ff->space);
-      }
+         ffmpeg_video_fifo_take(ff, video_buf, true);
 
       if (avail_audio)
       {

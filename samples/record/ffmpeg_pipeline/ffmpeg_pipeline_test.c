@@ -89,14 +89,14 @@ static void paint(uint32_t *fb, ptrdiff_t stride, unsigned n)
 /* Exercise both row packing and whole-frame copies in either orientation. */
 #define PAD 24
 
-static int check_frame(const AVFrame *f, unsigned n)
+static int check_frame(const AVFrame *f, unsigned n, bool half_turn)
 {
    uint32_t want = 0xff000000u | ((n * 37u) & 0xffu) << 16
                  | ((n * 91u) & 0xffu) << 8 | ((n * 13u) & 0xffu);
    unsigned x, y;
    for (y = 0; y < (unsigned)f->height; y++)
    {
-      uint32_t exp = (y < H / 2) ? want : (want ^ 0x00ffffffu);
+      uint32_t exp = ((y < H / 2) != half_turn) ? want : (want ^ 0x00ffffffu);
       for (x = 0; x < (unsigned)f->width; x++)
       {
          uint32_t px;
@@ -310,7 +310,7 @@ void *__wrap_av_malloc(size_t size)
    return __real_av_malloc(size);
 }
 
-static int run(bool drop)
+static int run(bool drop, bool rotated_dupes)
 {
    struct record_params params;
    struct record_video_data vid;
@@ -342,6 +342,7 @@ static int run(bool drop)
       params.preset = RECORD_CONFIG_TYPE_RECORDING_MED_QUALITY;
    params.pix_fmt                    = FFEMU_PIX_ARGB8888;
    params.allow_frame_drop           = drop;
+   params.rotation                   = rotated_dupes ? 2 : 0;
    params.video_fifo_frames          = drop ? 8 : 32;
 
    remove(OUT);
@@ -379,7 +380,9 @@ static int run(bool drop)
          vid.pitch = (int)(step * (ptrdiff_t)sizeof(uint32_t));
       }
       vid.dims    = VIDEO_SCALE_PACK(W, H);
-      vid.is_dupe = false;
+      vid.is_dupe = rotated_dupes && n % 3 == 2;
+      if (vid.is_dupe)
+         vid.data = NULL;
       if (!record_ffmpeg.push_video(rec, &vid))
       {
          if (fault_mode >= 14)
@@ -512,7 +515,9 @@ static int run(bool drop)
                }
                last = n;
             }
-            if (n < 0 || !check_frame(frm, (unsigned)n))
+            if (rotated_dupes && n % 3 == 2)
+               n--;
+            if (n < 0 || !check_frame(frm, (unsigned)n, rotated_dupes))
                return 1;
             got++;
             av_frame_unref(frm);
@@ -821,7 +826,7 @@ int main(void)
          || record_finalize_test_run())
       return 1;
    if (     geometry() || open_only() || log_lines_whole()
-         || run(false) || run(true))
+         || run(false, false) || run(true, false) || run(false, true))
       return 1;
    for (fault_mode = 1; fault_mode <= 15; fault_mode++)
    {
@@ -831,7 +836,7 @@ int main(void)
 #endif
       fault_writes = fault_closes = 0;
       fault_closed = false;
-      if (run(false))
+      if (run(false, false))
          return 1;
    }
    fault_mode = 0;
