@@ -89,3 +89,21 @@ void audio_mix_volume_NEON(float *s, const float *in, float vol, size_t len)
       s[i] += in[i] * vol;
 }
 #endif
+
+#ifdef AUDIO_MIX_HAVE_AVX_TARGET
+#include <immintrin.h>
+
+__attribute__((target("avx")))
+void audio_mix_volume_AVX(float *dst, const float *src, float vol, size_t samples)
+{
+   size_t i = 0;
+   __m256 gain = _mm256_set1_ps(vol);
+   for (; samples - i >= 8; i += 8)
+   {
+      __m256 scaled = _mm256_mul_ps(_mm256_loadu_ps(src + i), gain);
+      _mm256_storeu_ps(dst + i, _mm256_add_ps(_mm256_loadu_ps(dst + i), scaled));
+   }
+   for (; i < samples; i++)
+      dst[i] += src[i] * vol;
+}
+#endif

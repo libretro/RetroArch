@@ -67,6 +67,10 @@
 #endif
 
 #include <audio/audio_mixer.h>
+#include <audio/audio_mix.h>
+#ifdef AUDIO_MIX_HAVE_AVX_TARGET
+#include <features/features_cpu.h>
+#endif
 #include <audio/audio_resampler.h>
 
 #ifdef HAVE_RWAV
@@ -803,10 +807,20 @@ static bool one_shot_resample(const float* in, size_t samples_in,
 }
 #endif
 
+#ifdef AUDIO_MIX_HAVE_AVX_TARGET
+static void (*mix_volume)(float *, const float *, float, size_t) = audio_mix_volume;
+#else
+#define mix_volume audio_mix_volume
+#endif
+
 void audio_mixer_init(unsigned rate)
 {
    unsigned i;
 
+#ifdef AUDIO_MIX_HAVE_AVX_TARGET
+   mix_volume = (cpu_features_get() & RETRO_SIMD_AVX)
+      ? audio_mix_volume_AVX : audio_mix_volume;
+#endif
    s_rate = rate;
 
    for (i = 0; i < AUDIO_MIXER_MAX_VOICES; i++)
@@ -2943,7 +2957,6 @@ static void audio_mixer_mix_wav(float* buffer, size_t num_frames,
       audio_mixer_voice_t* voice,
       float volume)
 {
-   int i;
    unsigned buf_free                = (unsigned)(num_frames * 2);
    const audio_mixer_sound_t* sound = voice->sound;
    unsigned pcm_available           = sound->types.wav.frames
@@ -2959,8 +2972,8 @@ again:
    if (pcm_available < buf_free)
    {
       voice->mixed_frames += pcm_available / 2;
-      for (i = pcm_available; i != 0; i--)
-         *buffer++ += *pcm++ * volume;
+      mix_volume(buffer, pcm, volume, pcm_available);
+      buffer += pcm_available;
 
       if (retro_atomic_load_acquire_int(&voice->repeat))
       {
@@ -2981,8 +2994,7 @@ again:
    }
    else
    {
-      for (i = buf_free; i != 0; i--)
-         *buffer++ += *pcm++ * volume;
+      mix_volume(buffer, pcm, volume, buf_free);
 
       voice->types.wav.position += buf_free;
       voice->mixed_frames += buf_free / 2;
@@ -3090,7 +3102,6 @@ static void audio_mixer_mix_stream(float* buffer, size_t num_frames,
       float volume,
       enum audio_type_enum type)
 {
-   int i;
    float* temp_buffer               = voice->types.stream.decode_buf;
    unsigned buf_free                = (unsigned)(num_frames * 2);
    unsigned temp_samples            = 0;
@@ -3222,8 +3233,8 @@ again:
    if (voice->types.stream.samples < buf_free)
    {
       voice->mixed_frames += voice->types.stream.samples / 2;
-      for (i = voice->types.stream.samples; i != 0; i--)
-         *buffer++ += *pcm++ * volume;
+      mix_volume(buffer, pcm, volume, voice->types.stream.samples);
+      buffer += voice->types.stream.samples;
 
       buf_free -= voice->types.stream.samples;
       /* A partial contribution exhausted this buffer. If the refill
@@ -3234,8 +3245,7 @@ again:
       goto again;
    }
 
-   for (i = buf_free; i != 0; --i )
-      *buffer++ += *pcm++ * volume;
+   mix_volume(buffer, pcm, volume, buf_free);
 
    voice->types.stream.position += buf_free;
    voice->types.stream.samples  -= buf_free;
