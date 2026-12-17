@@ -932,7 +932,7 @@ static bool gfx_thumbnail_try_video_open(gfx_thumbnail_t *thumbnail,
  * also what makes the thumbnail drawable and starts its fade. */
 /* @s's texture shown at @turns quarter turns clockwise */
 static void gfx_thumbnail_surface_shown(gfx_thumbnail_t *thumbnail,
-      gfx_surface_t *s, unsigned turns)
+      gfx_surface_t *s, unsigned turns, bool fade)
 {
    gfx_thumbnail_state_t *p_gfx_thumb = &gfx_thumb_st;
 
@@ -949,15 +949,18 @@ static void gfx_thumbnail_surface_shown(gfx_thumbnail_t *thumbnail,
    if (GFX_THUMB_STATUS_LOAD(&thumbnail->status) ==
          GFX_THUMBNAIL_STATUS_PENDING)
    {
+      if (!fade)
+         thumbnail->alpha = 1.0f;
       GFX_THUMB_STATUS_STORE(&thumbnail->status,
             GFX_THUMBNAIL_STATUS_AVAILABLE);
-      gfx_thumbnail_init_fade(p_gfx_thumb, thumbnail);
+      if (fade)
+         gfx_thumbnail_init_fade(p_gfx_thumb, thumbnail);
    }
 }
 
 static void gfx_thumbnail_anim_shown(void *user, gfx_surface_t *s)
 {
-   gfx_thumbnail_surface_shown((gfx_thumbnail_t*)user, s, 0);
+   gfx_thumbnail_surface_shown((gfx_thumbnail_t*)user, s, 0, true);
 }
 
 /* A still's upload has landed on the video thread: the image the
@@ -991,7 +994,7 @@ static void gfx_thumbnail_live_release(void *user, gfx_surface_t *s,
    gfx_thumbnail_t *thumbnail = (gfx_thumbnail_t*)user;
    (void)slot;
    if (thumbnail == gfx_thumb_live && thumbnail->anim_surface == s)
-      gfx_thumbnail_surface_shown(thumbnail, s, gfx_thumb_live_turns);
+      gfx_thumbnail_surface_shown(thumbnail, s, gfx_thumb_live_turns, true);
 }
 
 /* The surface for frames of @dims in @pixfmt; a different size or
@@ -1021,7 +1024,7 @@ static bool gfx_thumbnail_live_submitted(gfx_thumbnail_t *thumbnail,
    if (r == GFX_SURFACE_SUBMIT_QUEUED)
       gfx_thumb_live_turns = turns;
    else if (r == GFX_SURFACE_SUBMIT_DONE)
-      gfx_thumbnail_surface_shown(thumbnail, s, turns);
+      gfx_thumbnail_surface_shown(thumbnail, s, turns, true);
    return r == GFX_SURFACE_SUBMIT_DONE || r == GFX_SURFACE_SUBMIT_QUEUED;
 }
 
@@ -1566,10 +1569,7 @@ static void gfx_thumbnail_still_landed(retro_task_t *task,
       {
          thumbnail_tag->thumbnail->dims = dims;
          if (!s->inflight)
-         {
-            fade_enabled = true;
-            gfx_thumbnail_anim_shown(thumbnail_tag->thumbnail, s);
-         }
+            gfx_thumbnail_surface_shown(thumbnail_tag->thumbnail, s, 0, !immediate);
          img = NULL;
          goto open_anim;
       }
@@ -2024,13 +2024,6 @@ void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_data,
    GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_PENDING);
    gfx_thumbnail_still_landed(NULL, &img, &tag, png_probe, true);
    image_texture_free(&img);
-   if (GFX_THUMB_STATUS_LOAD(&thumbnail->status) == GFX_THUMBNAIL_STATUS_AVAILABLE)
-   {
-      uintptr_t alpha_tag = (uintptr_t)&thumbnail->alpha;
-      gfx_animation_kill_by_tag(&alpha_tag);
-      thumbnail->flags &= ~GFX_THUMB_FLAG_FADE_ACTIVE;
-      thumbnail->alpha = 1.0f;
-   }
 }
 #endif
 
