@@ -457,7 +457,6 @@ struct gtm_pool
 {
    struct gtm_pool *next;
    size_t used;
-   size_t size;
 };
 
 /* Both fields are bounded by the 2 KiB tag buffer. */
@@ -1174,14 +1173,14 @@ static const char *gtm_pool_add(gfx_thumbnail_match_index_t *idx,
 {
    struct gtm_pool *b = idx->pool;
    char *dst;
-   if (!b || b->size - b->used < len + 1)
+   if (!b || b->used + len >= GTM_POOL_BLOCK)
    {
-      size_t size = (len + 1 > GTM_POOL_BLOCK) ? len + 1 : GTM_POOL_BLOCK;
-      if (!(b = (struct gtm_pool*)malloc(sizeof(*b) + size)))
+      /* Every supported filename and folded key fits in a fresh block. */
+      if (len >= GTM_POOL_BLOCK
+            || !(b = (struct gtm_pool*)malloc(sizeof(*b) + GTM_POOL_BLOCK)))
          return NULL;
       b->next   = idx->pool;
       b->used   = 0;
-      b->size   = size;
       idx->pool = b;
    }
    dst       = (char*)(b + 1) + b->used;

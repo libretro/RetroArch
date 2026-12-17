@@ -464,6 +464,27 @@ static void test_name_growth(void)
    gfx_thumbnail_match_index_free(idx);
 }
 
+static void test_pool_boundary(void)
+{
+   gfx_thumbnail_match_index_t *idx = gfx_thumbnail_match_index_new();
+   struct gtm_pool *first;
+   if (!idx || !gtm_pool_add(idx, "a", 1))
+      goto fail;
+   first = idx->pool;
+   first->used = GTM_POOL_BLOCK - 2;
+   if (!gtm_pool_add(idx, "b", 1) || idx->pool != first
+         || first->used != GTM_POOL_BLOCK
+         || !gtm_pool_add(idx, "c", 1) || idx->pool->next != first
+         || idx->pool->used != 2)
+      goto fail;
+   gfx_thumbnail_match_index_free(idx);
+   return;
+fail:
+   printf("[FAIL] string pool boundary\n");
+   failures++;
+   gfx_thumbnail_match_index_free(idx);
+}
+
 static void test_stem_hash(void)
 {
    static const char stem[] = "Game II (USA) (Zulu Soft)";
@@ -1320,6 +1341,7 @@ int main(int argc, char **argv)
    test_single();
    test_shared_stems();
    test_stem_hash();
+   test_pool_boundary();
    test_name_growth();
    test_api_regions();
    test_sort();
