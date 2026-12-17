@@ -558,14 +558,15 @@ static INLINE void audio_layout_expand(int16_t *out, unsigned oc,
 
 /* Quad stores FL, FR, then the back pair.
  * Both 5.1 layouts store FL, FR, FC, LFE, then a surround pair.
- * The 7.1 layout adds another surround pair at the end.
+ * The 7.1 layout adds another surround pair at the end. The 5.0 and
+ * 7.0 layouts omit the LFE slot.
  * Recorder folds quantize each input before weighting and truncate
  * each contribution separately. */
 static INLINE void audio_layout_record_surround_fronts(int16_t *out,
       const int16_t *in, const float *fin, size_t frames, unsigned channels,
       unsigned out_channels)
 {
-   const unsigned surround = channels == 4 ? 2 : 4;
+   const unsigned surround = channels - (channels >= 7 ? 4 : 2);
    size_t f;
    for (f = 0; f < frames; f++, out += out_channels)
    {
@@ -577,10 +578,10 @@ static INLINE void audio_layout_record_surround_fronts(int16_t *out,
          center = channels == 4 ? 0 : audio_float_to_s16_sat(fin[2]);
          sl = audio_float_to_s16_sat(fin[surround]);
          sr = audio_float_to_s16_sat(fin[surround + 1]);
-         if (channels == 8)
+         if (channels >= 7)
          {
-            l += (int32_t)(audio_float_to_s16_sat(fin[6]) * DOWNMIX_MINUS_3DB);
-            r += (int32_t)(audio_float_to_s16_sat(fin[7]) * DOWNMIX_MINUS_3DB);
+            l += (int32_t)(audio_float_to_s16_sat(fin[surround + 2]) * DOWNMIX_MINUS_3DB);
+            r += (int32_t)(audio_float_to_s16_sat(fin[surround + 3]) * DOWNMIX_MINUS_3DB);
          }
          fin += channels;
       }
@@ -591,10 +592,10 @@ static INLINE void audio_layout_record_surround_fronts(int16_t *out,
          center = channels == 4 ? 0 : in[2];
          sl = in[surround];
          sr = in[surround + 1];
-         if (channels == 8)
+         if (channels >= 7)
          {
-            l += (int32_t)(in[6] * DOWNMIX_MINUS_3DB);
-            r += (int32_t)(in[7] * DOWNMIX_MINUS_3DB);
+            l += (int32_t)(in[surround + 2] * DOWNMIX_MINUS_3DB);
+            r += (int32_t)(in[surround + 3] * DOWNMIX_MINUS_3DB);
          }
          in += channels;
       }
@@ -751,6 +752,19 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
    if (out_layout == AUDIO_LAYOUT_STEREO && in_layout == AUDIO_LAYOUT_7POINT1)
    {
       audio_layout_record_surround_fronts(out, in, fin, frames, 8, 2);
+      return;
+   }
+   if (out_layout == AUDIO_LAYOUT_STEREO &&
+         (in_layout == (AUDIO_LAYOUT_5POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY) ||
+          in_layout == (AUDIO_LAYOUT_5POINT1_SURROUND & ~AUDIO_SPEAKER_LOW_FREQUENCY)))
+   {
+      audio_layout_record_surround_fronts(out, in, fin, frames, 5, 2);
+      return;
+   }
+   if (out_layout == AUDIO_LAYOUT_STEREO &&
+         in_layout == (AUDIO_LAYOUT_7POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY))
+   {
+      audio_layout_record_surround_fronts(out, in, fin, frames, 7, 2);
       return;
    }
    if (out_layout == AUDIO_LAYOUT_QUAD && in_layout == AUDIO_LAYOUT_5POINT1_SURROUND)
