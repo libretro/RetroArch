@@ -43,6 +43,7 @@ static bool tiles_initialized, tiles_in_archive;
 #define MENU_TILES_EMPTY_PRESS (-4)
 #define MENU_TILES_SORT_BUTTON (-5)
 #define MENU_TILES_SEARCH_BUTTON (-12)
+#define MENU_TILES_CLEAR_BUTTON (-13)
 #define MENU_TILES_SORT_FIRST (-6)
 #define MENU_TILES_SORT_ROWS (MENU_BROWSER_SORT_LAST + 1)
 static int tiles_press = -1, tiles_y;
@@ -89,7 +90,7 @@ static int menu_tiles_title_width(const menu_tile_page_t *page)
 {
    int u = page->header;
    int w = VIDEO_SCALE_W(page->dims);
-   return w - (2 + page->sort.available + page->search_button +
+   return w - (2 + page->sort.available + page->search_button + (page->search_depth != 0) +
          (w >= 10*u ? 2 : 0))*u - u/4;
 }
 
@@ -379,6 +380,7 @@ static int menu_tiles_hit(int x, int y)
       if (x >= w - h) return -2;
       if (tiles.search_button && x >= w-3*h) return MENU_TILES_SEARCH_BUTTON;
       if (x < h) return -3;
+      if (tiles.search_depth && x < 2*h) return MENU_TILES_CLEAR_BUTTON;
       return -1;
    }
    /* Match the integer cell width used by menu_tiles_frame. Ignore
@@ -685,6 +687,16 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down, int *result)
       *result = menu_input_dialog_start_search() ? 0 : -1;
       return true;
    }
+   if (hit == MENU_TILES_CLEAR_BUTTON)
+   {
+      const menu_search_terms_t *terms = menu_entries_search_get_terms();
+      /* Clear only the displayed term. A stale release must never
+       * navigate out of the directory. */
+      if ((uintptr_t)path != tiles_path || !terms || !terms->size
+            || terms->size != tiles.search_depth)
+         return true;
+      hit = -3;
+   }
    if (hit >= 0)
    {
       if (tiles.start + hit >= list->size || (uintptr_t)path != tiles_path)
@@ -773,6 +785,8 @@ bool menu_tiles_update(unsigned dims, bool blocked)
    search = menu_entries_search_get_terms();
    search_depth = search ? (unsigned)search->size : 0;
    search_button = grid && list->browser_sortable && !settings->bools.menu_disable_search_button;
+   if (search_depth && w < 6*header)
+      search_button = false;
    if (!tiles.sort.available || tiles_path != (uintptr_t)path || grid != tiles.grid)
       tiles.sort.open = false;
    tiles.sort.key = settings->uints.menu_file_browser_sort;
@@ -1065,7 +1079,7 @@ static const menu_tiles_theme_t menu_tiles_default_theme = {
    0x181A1E, 0x252A31, 0x284C60, 0x31383E, 0x79E1DB, 0x79E1DB,
    0x304655, 0x226E76, 0xFFFFFF,
    0xFFFFFFFF, 0xBFD5E6FF, 0xFFFFFFFF, 0xFFFFFFFF, 0xBFD5E6FF, 0xBFD5E6FF,
-   NULL, NULL, NULL, 0
+   NULL, NULL, NULL, 0, 0
 };
 
 /* The list button is drawn later in the same render pass. */
@@ -1537,9 +1551,21 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
          header_scale,false,0.0f,false);
    {
       bool trail = menu_tiles_draw_path(font,info->dims,u*7/10,header_scale,theme->header_text);
+      if (tiles_view.search_depth)
+      {
+         uintptr_t icon = theme->clear_icon;
+         unsigned bg = tiles_view.hover == MENU_TILES_CLEAR_BUTTON
+               ? theme->button_hover : theme->button;
+         menu_tiles_surface(info,u+2,2,u-4,u-4,u/3,bg);
+         if (icon)
+            menu_tile_quad(info,u+u/6,u/6,u*2/3,u*2/3,tiles_button_fg,1.0f,&icon);
+         else
+            gfx_display_draw_text(font,"X",u+u/2,u*7/10,info->dims,
+                  (tiles_button_fg << 8) | 255,TEXT_ALIGN_CENTER,header_scale,false,0.0f,false);
+      }
       if (!trail && menu_tiles_title_width(&tiles_view) > 0)
-         gfx_display_draw_text(font,title,u,u*7/10,info->dims,theme->header_text,TEXT_ALIGN_LEFT,
-               header_scale,false,0.0f,false);
+         gfx_display_draw_text(font,title,tiles_view.search_depth ? 2*u+u/6 : u,
+               u*7/10,info->dims,theme->header_text,TEXT_ALIGN_LEFT,header_scale,false,0.0f,false);
       if (w >= 10*u && !tiles_view.browser_status)
          gfx_display_draw_text(font,position,w-(3+tiles_view.sort.available+tiles_view.search_button)*u,u*7/10,
                info->dims,theme->counter,TEXT_ALIGN_LEFT,header_scale*0.8f,false,0.0f,false);

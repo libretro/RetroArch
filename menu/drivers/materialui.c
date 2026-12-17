@@ -10216,6 +10216,7 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
       mui->color_theme = (enum materialui_color_theme)materialui_color_theme;
    }
    mui->tile_theme.search_icon = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_SEARCH]);
+   mui->tile_theme.clear_icon = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_CLOSE]);
    if (menu_tiles_frame(video_info, mui->font_data.hint.font,
             GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_POINTER]), mui->cursor_size,
             &mui->tile_theme))

@@ -14,6 +14,7 @@ typedef struct menu_tiles_theme
          int x, int y, unsigned width, unsigned height, unsigned radius, unsigned rgb);
    uintptr_t (*icon_texture)(void *userdata, unsigned type);
    uintptr_t search_icon;
+   uintptr_t clear_icon;
 } menu_tiles_theme_t;
 
 void menu_tiles_list_header(int x, int y, int width, int height);
