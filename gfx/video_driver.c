@@ -788,6 +788,20 @@ video_driver_t video_null = {
    NULL, /* wrap_type_to_enum */
    NULL, /* shader_load_begin */
    NULL, /* shader_load_step */
+#ifdef HAVE_GFX_WIDGETS
+   NULL, /* gfx_widgets_enabled */
+#endif
+   NULL, /* invalidate_hw_render_cache */
+   NULL, /* read_viewport_hdr */
+   NULL, /* font_backend */
+#ifdef HAVE_OPENXR
+   NULL, /* set_vr_content_info */
+#endif
+   NULL, /* read_viewport_bgrx */
+   false, /* max_geometry_in_place */
+   false, /* views_images */
+   0, /* screen_presets */
+   1  /* unpadded_tail_alignment: frame() consumes metadata only */
 };
 
 const video_driver_t *video_drivers[] = {

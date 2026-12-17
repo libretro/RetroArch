@@ -9869,6 +9869,7 @@ static void framebuffer_crop_tail(video_driver_state_t *video, thread_video_t *t
       for (i = 0; i < thr->frame.buffer_size; i++)
          loan[i] = (uint8_t)i;
       probe.frame = crop_tail_frame;
+      probe.unpadded_tail_alignment = 0;
       set_driver(thr, &probe);
       memset(&info, 0, sizeof(info));
       video_driver_build_info(&info);
@@ -9895,14 +9896,17 @@ static void framebuffer_crop_tail(video_driver_state_t *video, thread_video_t *t
       video_thread_wait_idle();
       CHECK(crop_tail.matched, "cropped host frame: single row copied or truncated");
       crop_tail.last_row = NULL;
-      probe.unpadded_tail_alignment = crop_tail.bpp;
-      crop_tail.pitched = loan + crop_tail.bpp;
-      crop_tail.matched = false;
-      harness_frame_stamp(&info);
-      video->current_video->frame(thr, crop_tail.pitched, VIDEO_SCALE_PACK(3, 4),
-            12345, (unsigned)fb.pitch, NULL, &info);
-      video_thread_wait_idle();
-      CHECK(crop_tail.matched, "cropped host frame: pitched rows copied or truncated");
+      for (pass = 0; pass < 2; pass++)
+      {
+         probe.unpadded_tail_alignment = pass ? crop_tail.bpp : saved->unpadded_tail_alignment;
+         crop_tail.pitched = loan + crop_tail.bpp - (pass ? 0 : 1);
+         crop_tail.matched = false;
+         harness_frame_stamp(&info);
+         video->current_video->frame(thr, crop_tail.pitched, VIDEO_SCALE_PACK(3, 4),
+               12345, (unsigned)fb.pitch, NULL, &info);
+         video_thread_wait_idle();
+         CHECK(crop_tail.matched, "cropped host frame: pitched rows copied or truncated");
+      }
       crop_tail.pitched = NULL;
       /* Misalign only the start, then only the stride. */
       for (pass = 0; pass < 2; pass++)
