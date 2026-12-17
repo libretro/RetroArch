@@ -24,6 +24,7 @@ static int ac3_retry(IAudioRenderClient *renderer)
    float accumulator[1536 * 2];
    BYTE frame[RAC3_MAX_FRAME_BYTES];
    BYTE first[IEC61937_AC3_BURST_BYTES];
+   void *region = NULL;
    unsigned type;
    size_t payload;
    int passed;
@@ -39,15 +40,29 @@ static int ac3_retry(IAudioRenderClient *renderer)
    w.ac3_in = accumulator;
    w.ac3_frame_size = 2 * sizeof(float);
    w.write_event = CreateEventA(NULL, FALSE, FALSE, NULL);
-   passed = w.ac3 && wasapi_write(&w, input, sizeof(input)) == sizeof(input) &&
+   passed = w.ac3 && audio_wasapi.write_begin(&w, sizeof(input), &region) == sizeof(input) &&
+         region == accumulator && audio_wasapi.write_end(&w, 0) == 0 &&
+         audio_wasapi.write_begin(&w, sizeof(input), &region) == sizeof(input);
+   if (passed)
+      memset(region, 0, sizeof(input));
+   passed = passed && audio_wasapi.write_end(&w, sizeof(input)) == sizeof(input) &&
          retro_spsc_peek(&w.ring, first, sizeof(first)) == sizeof(first) &&
          iec61937_probe(first, sizeof(first), &type, &payload) && type == IEC61937_AC3 &&
-         wasapi_write(&w, input, sizeof(input)) == 0;
+         wasapi_write(&w, input, sizeof(input)) == 0 &&
+         audio_wasapi.write_begin(&w, sizeof(input), &region) == sizeof(input) - w.ac3_frame_size;
+   if (passed)
+      memset(region, 0, sizeof(input) - w.ac3_frame_size);
+   passed = passed && audio_wasapi.write_end(&w, sizeof(input) - w.ac3_frame_size) ==
+         (ssize_t)(sizeof(input) - w.ac3_frame_size);
    SetEvent(w.write_event);
-   passed = passed && wasapi_write(&w, input, sizeof(input)) == 0 &&
+   passed = passed && wasapi_write(&w, input, w.ac3_frame_size) == 0 &&
          !memcmp(period, first, sizeof(period));
    SetEvent(w.write_event);
-   passed = passed && wasapi_write(&w, input, sizeof(input)) == sizeof(input) &&
+   passed = passed && audio_wasapi.write_begin(&w, w.ac3_frame_size, &region) == w.ac3_frame_size &&
+         region == accumulator + 1535 * 2;
+   if (passed)
+      memset(region, 0, w.ac3_frame_size);
+   passed = passed && audio_wasapi.write_end(&w, w.ac3_frame_size) == (ssize_t)w.ac3_frame_size &&
          !memcmp(period, first + sizeof(period), sizeof(period)) &&
          retro_spsc_read(&w.ring, first, sizeof(first)) == sizeof(first) &&
          iec61937_probe(first, sizeof(first), &type, &payload) && type == IEC61937_AC3;
@@ -63,6 +78,7 @@ int main(void)
    IAudioRenderClient renderer = {&vtable, NULL};
    wasapi_t w = {0};
    BYTE queued[8];
+   void *region = NULL;
    int passed;
    w.flags = WASAPI_FLG_RUNNING | WASAPI_FLG_EXCLUSIVE | WASAPI_FLG_NONBLOCK;
    w.renderer = &renderer;
@@ -78,6 +94,16 @@ int main(void)
    passed = passed && wasapi_write(&w, "ijklmnop", 8) == 4 &&
          !memcmp(period, "abcd", 4) &&
          retro_spsc_read(&w.ring, queued, 8) == 8 && !memcmp(queued, "efghijkl", 8);
+   passed = passed && audio_wasapi.write_begin(&w, 8, &region) >= 4;
+   if (passed)
+      memcpy(region, "qrst", 4);
+   passed = passed && audio_wasapi.write_end(&w, 4) == 4 &&
+         wasapi_write(&w, "uvwx", 4) == 4 &&
+         audio_wasapi.write_begin(&w, 4, &region) == 0;
+   SetEvent(w.write_event);
+   passed = passed && audio_wasapi.write_begin(&w, 4, &region) == 4 &&
+         !memcmp(period, "qrst", 4) && audio_wasapi.write_end(&w, 0) == 0 &&
+         retro_spsc_read(&w.ring, queued, 8) == 4 && !memcmp(queued, "uvwx", 4);
    CloseHandle(w.write_event);
    retro_spsc_free(&w.ring);
    return passed && ac3_retry(&renderer) ? 0 : 1;
