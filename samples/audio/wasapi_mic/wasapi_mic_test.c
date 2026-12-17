@@ -39,6 +39,7 @@ static unsigned failures = 0;
 static BYTE     g_packet[PACKET_FRAMES * FRAME_BYTES];
 static DWORD g_flags;
 static bool g_fail_release;
+static unsigned g_fail_release_number;
 static unsigned g_acquired;
 static unsigned g_releases;
 static unsigned g_packets;      /* packets waiting */
@@ -61,7 +62,7 @@ static HRESULT cc_releasebuffer(IAudioCaptureClient *t, UINT32 n)
 {
    (void)t;
    g_releases++;
-   if (g_fail_release)
+   if (g_fail_release || g_releases == g_fail_release_number)
       return E_FAIL;
    if (n == PACKET_FRAMES && g_packets)
    {
@@ -235,6 +236,23 @@ int main(void)
    g_fail_release = false;
    got = wasapi_microphone_fetch(&mic, NULL, 0);
    CHECK(got == sizeof(g_packet) + 7, "retry queues the packet once", got, sizeof(g_packet) + 7);
+   fifo_free(mic.buffer);
+
+   /* A later packet error must not hide a successful prefetch. */
+   open_shared(&mic, 3 * PACKET_FRAMES);
+   mic.device_name = "fake";
+   mic.read_event = CreateEventA(NULL, FALSE, TRUE, NULL);
+   g_packets = 2;
+   g_releases = 0;
+   g_fail_release_number = 2;
+   got = (int)wasapi_microphone_wait_readable(NULL, &mic, sizeof(out));
+   CHECK(got == sizeof(g_packet) && g_packets == 1 && g_releases == 2,
+         "failed second release reports the first packet", got, sizeof(g_packet));
+   got = wasapi_microphone_read_buffered(&mic, out, sizeof(out), 0);
+   CHECK(got == sizeof(g_packet) && !memcmp(out, g_packet, sizeof(g_packet)),
+         "committed packet reads without another capture event", got, sizeof(g_packet));
+   g_fail_release_number = 0;
+   CloseHandle(mic.read_event);
    fifo_free(mic.buffer);
 
    /* An empty endpoint leaves queued bytes readable without a release. */

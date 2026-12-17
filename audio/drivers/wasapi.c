@@ -1553,7 +1553,8 @@ static size_t wasapi_microphone_wait_readable(void *driver_context,
    }
 
    if ((avail = wasapi_microphone_fetch(mic, NULL, len)) < 0)
-      return 0;
+      /* Earlier packets remain readable if a later acquisition fails. */
+      return FIFO_READ_AVAIL(mic->buffer);
 
    return (size_t)avail;
 }
