@@ -1653,11 +1653,13 @@ static int zip_parse_file_iterate_step_internal(
       zip_context_t *zip_context, unsigned *name_len,
       const uint8_t **cdata,
       unsigned *cmode, uint64_t *size, uint64_t *csize,
-      uint32_t *checksum, unsigned *payback)
+      uint32_t *checksum, unsigned *payback,
+      const char *needle, size_t needle_len)
 {
    uint8_t *entry;
    uint32_t signature, namelength, extralength, commentlength;
    uint64_t offset;
+   bool valid_sizes;
 
 again:
    entry = zip_context->directory_entry;
@@ -1696,37 +1698,37 @@ again:
          < (size_t)46 + namelength + extralength + commentlength)
       return -1;
 
-   /* Drop AppleDouble sidecars before the name is even copied out.
-    * Doing it here rather than in the listing callback covers every
-    * consumer of the walk - listing, extraction and the incremental
-    * entry source alike - and keeps the whole check off the callback
-    * hot path.  The end-of-central-directory record counted these
-    * entries, so take them back out of the progress denominator. */
-   if (zip_entry_is_appledouble(zip_context->directory_entry + 46, namelength))
+   offset = read_le(entry + 42, 4);
+   valid_sizes = zip64_extra(entry + 46 + namelength,
+         extralength, size, csize, &offset);
+   *payback = 46 + namelength + extralength + commentlength;
+
+   /* Single-member reads need no basename scan for unrelated names.
+    * Still reject malformed ZIP64 entries unless they are sidecars,
+    * which the listing skips regardless of their extra fields. */
+   if (needle && valid_sizes && (namelength != needle_len
+            || memcmp(entry + 46, needle, needle_len) != 0))
    {
-      zip_context->directory_entry += 46 + namelength
-         + extralength + commentlength;
-
-      if (zip_context->state && zip_context->state->step_total > 0)
-         zip_context->state->step_total--;
-
+      zip_context->directory_entry += *payback;
       goto again;
    }
 
-   *name_len = namelength;
-
-   offset   = read_le(zip_context->directory_entry + 42, 4); /* relative offset of local file header */
-
-   if (!zip64_extra(zip_context->directory_entry + 46 + namelength,
-            extralength, size, csize, &offset))
+   if (zip_entry_is_appledouble(entry + 46, namelength))
+   {
+      zip_context->directory_entry += *payback;
+      if (zip_context->state && zip_context->state->step_total > 0)
+         zip_context->state->step_total--;
+      goto again;
+   }
+   if (!valid_sizes)
       return -1;
+
+   *name_len = namelength;
 
    /* the offset is kept whole for the member's init; the pointer
     * carries it where it fits */
    zip_context->entry_offset = offset;
    *cdata   = (uint8_t*)(size_t)offset;
-
-   *payback = 46 + namelength + extralength + commentlength;
 
    return 1;
 }
@@ -1744,7 +1746,7 @@ static int zip_parse_file_iterate_step(void *context,
    unsigned payload           = 0;
    unsigned name_len          = 0;
    int ret                    = zip_parse_file_iterate_step_internal(zip_context,
-         &name_len, &cdata, &cmode, &size, &csize, &checksum, &payload);
+         &name_len, &cdata, &cmode, &size, &csize, &checksum, &payload, NULL, 0);
 
    if (ret != 1)
       return ret;
@@ -1808,15 +1810,10 @@ static bool zip_source_find(file_archive_entry_source_t *s, const char *needle)
 
    if (!len || needle[len - 1] == '/' || needle[len - 1] == '\\')
       return false;
-   for (;;)
-   {
-      if (zip_parse_file_iterate_step_internal(ctx, &name_len, &cdata,
-               &s->cmode, &s->usize, &s->csize, &s->crc, &payload) != 1)
-         return false;
-      if (name_len == len && !memcmp(ctx->directory_entry + 46, needle, len))
-         break;
-      ctx->directory_entry += payload;
-   }
+   if (zip_parse_file_iterate_step_internal(ctx, &name_len, &cdata,
+            &s->cmode, &s->usize, &s->csize, &s->crc, &payload,
+            needle, len) != 1)
+      return false;
 
    /* the local-header hop, both arms, mirroring the extract init: the
     * offset and the sizes are the archive's word, and the reads made
