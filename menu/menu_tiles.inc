@@ -37,6 +37,7 @@ typedef struct menu_tile_page
    uint8_t feedback[TILE_BUTTONS];
    int mouse_x, mouse_y;
    float switch_alpha;
+   float focus_dx, focus_dy;
    bool available, grid, stacked, folder_previews;
 } menu_tile_page_t;
 
@@ -58,6 +59,12 @@ static retro_time_t tiles_feedback_time;
 static uintptr_t tiles_path;
 static uintptr_t tiles_return_path;
 static retro_time_t tiles_switch_start;
+static struct
+{
+   retro_time_t start;
+   size_t target;
+   float dx, dy;
+} tiles_focus;
 static retro_time_t tiles_folder_ready;
 static uintptr_t tiles_switch_path;
 static size_t tiles_first_row;
@@ -233,6 +240,8 @@ static unsigned menu_tile_slot(const menu_tile_page_t *page, unsigned i)
 static void menu_tiles_copy_input(menu_tile_page_t *dst, const menu_tile_page_t *src)
 {
    dst->selected = src->selected;
+   dst->focus_dx = src->focus_dx;
+   dst->focus_dy = src->focus_dy;
    dst->hover = src->hover;
    dst->pressed_entry = src->pressed_entry;
    memcpy(dst->feedback, src->feedback, sizeof(dst->feedback));
@@ -293,6 +302,8 @@ static void menu_tiles_release_page(void)
    tiles_initialized = false;
    tiles_column_offset = 0;
    tiles.available = tiles.grid = false;
+   tiles_focus.start = 0;
+   tiles.focus_dx = tiles.focus_dy = 0;
    memset(tiles.feedback, 0, sizeof(tiles.feedback));
    tiles_feedback_time = 0;
    tiles.sort.open = false;
@@ -651,6 +662,28 @@ bool menu_tiles_action(enum menu_action action)
          break;
       default: return false;
    }
+   /* Only directional input moves the highlight. Keep logical selection
+    * immediate and use cell units so drawing and hit testing stay separate. */
+   if (i != st->selection_ptr)
+   {
+      size_t from = st->selection_ptr;
+      tiles_focus.start = 0;
+      if (action != MENU_ACTION_SCROLL_UP && action != MENU_ACTION_SCROLL_DOWN
+            && from == tiles.selected && (from / step == i / step || from % step == i % step)
+            && config_get_ptr()->uints.menu_materialui_transition_animation != MATERIALUI_TRANSITION_ANIM_NONE
+            && string_is_equal(st->driver_ctx->ident, "glui"))
+      {
+         tiles_focus.dx = (int)(from % step) - (int)(i % step);
+         tiles_focus.dy = (int)(from / step) - (int)(i / step);
+         /* Reverse from the displayed position on quick direction changes. */
+         if (tiles_focus.dx * tiles.focus_dx < 0)
+            tiles_focus.dx += tiles.focus_dx;
+         if (tiles_focus.dy * tiles.focus_dy < 0)
+            tiles_focus.dy += tiles.focus_dy;
+         tiles_focus.target = i;
+         tiles_focus.start = menu_driver_get_current_time();
+      }
+   }
    menu_tiles_select(i);
    return true;
 }
@@ -972,6 +1005,22 @@ bool menu_tiles_update(unsigned dims, bool blocked)
       tiles_dirty = true;
       tiles_press = -1;
       tiles.feedback[TILE_ENTRY] = 0;
+      tiles_focus.start = 0;
+   }
+   tiles.focus_dx = tiles.focus_dy = 0;
+   if (tiles_focus.start)
+   {
+      retro_time_t elapsed = menu_driver_get_current_time() - tiles_focus.start;
+      if (elapsed < 0 || elapsed >= 120000 || tiles.selected != tiles_focus.target
+            || tiles_press != -1 || tiles.sort.open
+            || settings->uints.menu_materialui_transition_animation == MATERIALUI_TRANSITION_ANIM_NONE)
+         tiles_focus.start = 0;
+      else
+      {
+         float remaining = 1.0f - (float)elapsed / 120000.0f;
+         tiles.focus_dx = tiles_focus.dx * remaining * remaining;
+         tiles.focus_dy = tiles_focus.dy * remaining * remaining;
+      }
    }
    tiles.start = start;
    tiles.count = (unsigned)MIN(list->size-start, capacity);
@@ -1530,6 +1579,19 @@ static const char *menu_tile_reveal(const font_data_t *font, const char *name,
    return page;
 }
 
+static void menu_tiles_highlight(video_frame_info_t *info, int x, int y,
+      int cw, int rh, unsigned fill, bool selected)
+{
+   const menu_tiles_theme_t *theme = tiles_theme;
+   int radius = theme->draw_highlight ? MIN((int)tiles_view.header/4, (MIN(cw,rh)-6)/3) : 0;
+   if (radius > 0)
+      theme->draw_highlight(theme->userdata,info,x+3,y+3,cw-6,rh-6,radius,fill);
+   else
+      menu_tile_rect(info,x+3,y+3,cw-6,rh-6,fill);
+   if (selected)
+      menu_tile_rect(info,x+3,y+3+radius,3,rh-6-2*radius,theme->accent);
+}
+
 bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
       uintptr_t cursor, float cursor_size, const menu_tiles_theme_t *theme)
 {
@@ -1544,6 +1606,7 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
    unsigned i;
    int w = VIDEO_SCALE_W(info->dims), h = VIDEO_SCALE_H(info->dims);
    int u, cw, rh, pad;
+   bool moving;
    float scale, header_scale;
    static char position[64], title[sizeof(tiles_view.title)+3];
    static char status[256];
@@ -1691,6 +1754,22 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
                info->dims,theme->hint,TEXT_ALIGN_CENTER,header_scale,false,0.0f,false);
    }
    pad = tiles_view.unit/4;
+   /* Draw before either cell's contents so moving left or up cannot
+    * cover the previous tile's icon or label. */
+   moving = tiles_view.focus_dx != 0 || tiles_view.focus_dy != 0;
+   if (moving)
+   {
+      unsigned target = (unsigned)(tiles_view.selected - tiles_view.start);
+      int x = (int)((target % tiles_view.columns + tiles_view.focus_dx)*cw + 0.5f);
+      int y = (int)((target / tiles_view.columns + tiles_view.focus_dy)*rh + 0.5f);
+      if ((unsigned)tiles_view.hover < tiles_view.count && (unsigned)tiles_view.hover != target)
+      {
+         unsigned hover = (unsigned)tiles_view.hover;
+         menu_tiles_highlight(info,hover%tiles_view.columns*cw,u+hover/tiles_view.columns*rh,
+               cw,rh,theme->hover,false);
+      }
+      menu_tiles_highlight(info,x,u+y,cw,rh,theme->selection,true);
+   }
    for (i = 0; i < tiles_view.count; i++)
    {
       unsigned slot = menu_tile_slot(&tiles_view, i);
@@ -1715,17 +1794,11 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
       const menu_tile_icons_t *icons = (3 * (surface >> 16) +
             6 * ((surface >> 8) & 255) + (surface & 255) >= 1500)
             ? &menu_tile_dark_ink : &menu_tile_light_ink;
-      if (selected || (int)i == tiles_view.hover || press)
+      if (!moving && (selected || (int)i == tiles_view.hover || press))
       {
          unsigned fill = press ? menu_tiles_mix_color(surface, text_color >> 8, press*12/200)
                                : surface;
-         int radius = theme->draw_highlight ? MIN(u/4, (MIN(cw,rh)-6)/3) : 0;
-         if (radius > 0)
-            theme->draw_highlight(theme->userdata,info,x+3,y+3,cw-6,rh-6,radius,fill);
-         else
-            menu_tile_rect(info,x+3,y+3,cw-6,rh-6,fill);
-         if (selected)
-            menu_tile_rect(info,x+3,y+3+radius,3,rh-6-2*radius,theme->accent);
+         menu_tiles_highlight(info,x,y,cw,rh,fill,selected);
       }
       x += stacked ? (cw-size)/2 : pad;
       if (!preview && theme->icon_texture)
