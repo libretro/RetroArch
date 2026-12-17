@@ -346,28 +346,7 @@ static const char *xaudio2_wave_format_name(WAVEFORMATEX *format)
    return "<unknown>";
 }
 
-static size_t xa_device_get_samplerate(int id)
-{
-#if defined(_XBOX) || !defined(HAVE_MMDEVICE)
-   size_t _len    = 0;
-   XAUDIO2_DEVICE_DETAILS dev_detail;
-   IXAudio2 *ixa2 = NULL;
-   if (SUCCEEDED(XAudio2Create(&ixa2, 0, XAUDIO2_DEFAULT_PROCESSOR)))
-   {
-      if (IXAudio2_GetDeviceDetails(ixa2, id, &dev_detail) == S_OK)
-         _len = dev_detail.OutputFormat.Format.nSamplesPerSec;
-      IXAudio2_Release(ixa2);
-   }
-   return _len;
-#elif defined(__WINRT__)
-   /* TODO/FIXME - implement? */
-   return 0;
-#else
-   return mmdevice_get_samplerate(id);
-#endif
-}
-
-static void *xa_device_list_new(void *u)
+static void *xa_device_list_with_rate(const char *name)
 {
 #if defined(_XBOX) || !defined(HAVE_MMDEVICE)
    unsigned i;
@@ -382,7 +361,10 @@ static void *xa_device_list_new(void *u)
    attr.i = 0;
 
    if (FAILED(XAudio2Create(&ixa2, 0, XAUDIO2_DEFAULT_PROCESSOR)))
+   {
+      string_list_free(sl);
       return NULL;
+   }
 
    IXAudio2_GetDeviceCount(ixa2, &dev_count);
 
@@ -395,6 +377,8 @@ static void *xa_device_list_new(void *u)
 
          if (str)
          {
+            attr.i = name && string_is_equal(name, str)
+                  ? (int)dev_detail.OutputFormat.Format.nSamplesPerSec : 0;
             string_list_append(sl, str, attr);
             free(str);
          }
@@ -407,8 +391,13 @@ static void *xa_device_list_new(void *u)
 #elif defined(__WINRT__)
    return NULL;
 #else
-   return mmdevice_list_new(u, 0 /* eRender */);
+   return mmdevice_list_new_with_rate(0 /* eRender */, name);
 #endif
+}
+
+static void *xa_device_list_new(void *u)
+{
+   return xa_device_list_with_rate(NULL);
 }
 
 static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
@@ -445,7 +434,7 @@ static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
       return NULL;
    }
 
-   list = dev_id ? (struct string_list*)xa_device_list_new(NULL) : NULL;
+   list = dev_id ? (struct string_list*)xa_device_list_with_rate(dev_id) : NULL;
 
 #if !defined(__cplusplus) || defined(CINTERFACE)
    handle->lpVtbl = &xa_voice_vtable;
@@ -474,11 +463,10 @@ static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
          {
             if (string_is_equal(dev_id, list->elems[i].data))
             {
-               size_t new_rate = 0;
+               unsigned new_rate = (unsigned)list->elems[i].attr.i;
                RARCH_LOG("[XAudio2] Found device #%d: \"%s\".\n", i,
                      list->elems[i].data);
                idx_found = (int32_t)i;
-               new_rate  = xa_device_get_samplerate((int)i);
                if (new_rate > 0)
                {
                   /* Re-derive the format at the device's native rate,

@@ -430,60 +430,6 @@ char *mmdevice_name(void *data)
    return result;
 }
 
-void *mmdevice_handle(int id, unsigned data_flow)
-{
-   HRESULT hr;
-   IMMDeviceEnumerator *enumerator = NULL;
-   IMMDevice *device               = NULL;
-   IMMDeviceCollection *collection = NULL;
-
-#ifdef __cplusplus
-   hr = CoCreateInstance(CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL,
-         IID_IMMDeviceEnumerator, (void **)&enumerator);
-#else
-   hr = CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL,
-         &IID_IMMDeviceEnumerator, (void **)&enumerator);
-#endif
-   if (FAILED(hr))
-      return NULL;
-
-   hr = _IMMDeviceEnumerator_EnumAudioEndpoints(enumerator,
-         (EDataFlow)data_flow, DEVICE_STATE_ACTIVE, &collection);
-   if (FAILED(hr))
-   {
-      RARCH_ERR("[MMDevice] Failed to enumerate audio endpoints: %s.\n", mmdevice_hresult_name(hr));
-      goto error;
-   }
-
-   hr = _IMMDeviceCollection_Item(collection, id, &device);
-   if (FAILED(hr))
-   {
-      RARCH_ERR("[MMDevice] Failed to get IMMDevice #%d: %s.\n", id, mmdevice_hresult_name(hr));
-      goto error;
-   }
-
-   return device;
-
-error:
-   RELEASE(collection);
-   RELEASE(enumerator);
-   return NULL;
-}
-
-size_t mmdevice_get_samplerate(int id)
-{
-   size_t _len       = 0;
-   bool com          = mmdevice_com_init();
-   IMMDevice *device = (IMMDevice*)mmdevice_handle(id, 0 /* eRender */);
-   if (device)
-   {
-      _len = mmdevice_samplerate(device);
-      RELEASE(device);
-   }
-   mmdevice_com_uninit(com);
-   return _len;
-}
-
 void *mmdevice_init_device(const char *id, unsigned data_flow)
 {
    HRESULT hr;
@@ -615,7 +561,7 @@ error:
    return NULL;
 }
 
-void *mmdevice_list_new(const void *u, unsigned data_flow)
+void *mmdevice_list_new_with_rate(unsigned data_flow, const char *name)
 {
    HRESULT hr;
    UINT i;
@@ -673,11 +619,17 @@ void *mmdevice_list_new(const void *u, unsigned data_flow)
       if (!(dev_name_str = mmdevice_name(device)))
          goto error;
 
+      attr.i = 0;
+      if (name && string_is_equal(name, dev_name_str))
+      {
+         attr.i = (int)mmdevice_samplerate(device);
+         name = NULL;
+      }
       br = string_list_append(sl, dev_name_str, attr);
       if (!br)
          goto error;
-      if (dev_id_str)
-         sl->elems[sl->size-1].userdata = dev_id_str;
+      sl->elems[sl->size-1].userdata = dev_id_str;
+      dev_id_str = NULL;
 
       if (dev_id_wstr)
          CoTaskMemFree(dev_id_wstr);
@@ -717,4 +669,9 @@ error:
 
    mmdevice_com_uninit(com);
    return NULL;
+}
+
+void *mmdevice_list_new(const void *u, unsigned data_flow)
+{
+   return mmdevice_list_new_with_rate(data_flow, NULL);
 }

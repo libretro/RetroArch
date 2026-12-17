@@ -57,6 +57,8 @@ void mmdevice_com_uninit(bool init);
  * COM up on the calling thread for its own duration if needed.
  */
 void *mmdevice_list_new(const void *u, unsigned data_flow);
+/* Store the native sample rate in attr.i for the first matching name. */
+void *mmdevice_list_new_with_rate(unsigned data_flow, const char *name);
 
 /**
  * Gets the friendly name of the provided IMMDevice.
@@ -68,18 +70,6 @@ char* mmdevice_name(void *data);
  * Gets the samplerate of the provided IMMDevice.
  */
 size_t mmdevice_samplerate(void *data);
-
-/**
- * Gets the handle of the IMMDevice.  The caller must hold COM on the
- * calling thread (see mmdevice_com_init()) for as long as it keeps
- * the returned device.
- */
-void *mmdevice_handle(int id, unsigned data_flow);
-
-/**
- * Self-contained like mmdevice_list_new().
- */
-size_t mmdevice_get_samplerate(int id);
 
 const char *mmdevice_hresult_name(int hr);
 
