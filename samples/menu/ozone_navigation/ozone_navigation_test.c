@@ -359,7 +359,7 @@ static void check_footer(ozone_handle_t *ozone, unsigned width,
       labels[i]->show = true;
    }
    ozone_layout_footer(ozone, width, 40 * scale, 35 * scale,
-         1.6f * scale, 51 * scale, swap);
+         1.6f * scale, 51 * scale, swap, false);
    ok_x   = ozone->footer_labels.ok.x;
    back_x = ozone->footer_labels.back.x;
 
@@ -395,7 +395,7 @@ static void check_footer(ozone_handle_t *ozone, unsigned width,
 
    ozone->footer_labels.resume.show = false;
    ozone_layout_footer(ozone, width, 40 * scale, 35 * scale,
-         1.6f * scale, 51 * scale, swap);
+         1.6f * scale, 51 * scale, swap, false);
    CHECK(ozone->footer_labels.ok.x == ok_x,
          "OK moves when Resume disappears");
    CHECK(ozone->footer_labels.back.x == back_x,
@@ -409,7 +409,7 @@ static void check_footer(ozone_handle_t *ozone, unsigned width,
       labels[i]->show = false;
    ozone->footer_labels.metadata_override.show = true;
    ozone_layout_footer(ozone, width, 40 * scale, 35 * scale,
-         1.6f * scale, 51 * scale, swap);
+         1.6f * scale, 51 * scale, swap, false);
    if (ozone->footer_labels.metadata_override.show)
       CHECK(ozone_footer_action(ozone, (unsigned)
                (ozone->footer_labels.metadata_override.x + 5 * scale))
@@ -419,7 +419,7 @@ static void check_footer(ozone_handle_t *ozone, unsigned width,
    ozone->footer_labels.search.show = true;
    ozone->footer_labels.search.width = (int)width;
    ozone_layout_footer(ozone, width, 40 * scale, 35 * scale,
-         1.6f * scale, 51 * scale, swap);
+         1.6f * scale, 51 * scale, swap, false);
    CHECK(!ozone->footer_labels.search.show, "overwide hint is still drawn");
    CHECK(ozone->footer_labels.ok.x == ok_x,
          "long translation moves OK");
@@ -499,7 +499,7 @@ static void check_cover_footer(ozone_handle_t *ozone)
    ozone->footer_labels.random_select.show = true;
    ozone->footer_labels.fullscreen_thumbnails.show = true;
    ozone->footer_labels.metadata_override.show = true;
-   ozone_layout_footer(ozone, 3840, 40, 35, 1.6f, 51, false);
+   ozone_layout_footer(ozone, 3840, 40, 35, 1.6f, 51, false, false);
    CHECK(ozone->footer_labels.search.show && ozone->footer_labels.more.show
          && !ozone->footer_labels.random_select.show
          && !ozone->footer_labels.fullscreen_thumbnails.show
@@ -513,7 +513,7 @@ static void check_cover_footer(ozone_handle_t *ozone)
    ozone->flags |= OZONE_FLAG_CURSOR_IN_SIDEBAR;
    ozone->footer_labels.random_select.show = true;
    ozone->footer_labels.manage.show = true;
-   ozone_layout_footer(ozone, 3840, 40, 35, 1.6f, 51, false);
+   ozone_layout_footer(ozone, 3840, 40, 35, 1.6f, 51, false, false);
    CHECK(ozone->footer_labels.manage.show
          && ozone->footer_labels.random_select.show && !ozone->more_count,
          "sidebar playlist actions are grouped like game actions");
@@ -648,13 +648,13 @@ static void check_confirmation(ozone_handle_t *ozone)
       ozone->footer_labels.confirm[kind].width = 20 + kind * 20;
    for (swap = 0; swap < 2; swap++)
    {
-      ozone_layout_footer(ozone, 1280, 40, 35, 1.6f, 51, swap != 0);
+      ozone_layout_footer(ozone, 1280, 40, 35, 1.6f, 51, swap != 0, false);
       ok_x = ozone->footer_labels.ok.x;
       back_x = ozone->footer_labels.back.x;
       for (kind = 0; kind < OZONE_CONFIRM_LAST; kind++)
       {
          ozone->confirm_action = (enum ozone_confirm_action)kind;
-         ozone_layout_footer(ozone, 1280, 40, 35, 1.6f, 51, swap != 0);
+         ozone_layout_footer(ozone, 1280, 40, 35, 1.6f, 51, swap != 0, false);
          CHECK(ozone->footer_labels.ok.x == ok_x
                && ozone->footer_labels.back.x == back_x,
                "changing the action verb moves primary controls");
@@ -664,8 +664,11 @@ static void check_confirmation(ozone_handle_t *ozone)
       ozone->confirm_action = OZONE_CONFIRM_OK;
       CHECK(ozone_footer_action(ozone, (unsigned)(ok_x + 62)) == MENU_ACTION_NOOP,
             "reserved space beyond a short label triggers confirmation");
+      ozone_layout_footer(ozone, 1280, 40, 35, 1.6f, 51, swap != 0, true);
+      CHECK(!ozone->footer_labels.ok.show && ozone->footer_labels.back.show,
+            "empty browser offers a confirm action or loses Back");
       ozone->flags = OZONE_FLAG_CURSOR_IN_SIDEBAR | OZONE_FLAG_EMPTY_PLAYLIST;
-      ozone_layout_footer(ozone, 1280, 40, 35, 1.6f, 51, swap != 0);
+      ozone_layout_footer(ozone, 1280, 40, 35, 1.6f, 51, swap != 0, false);
       CHECK(!ozone->footer_labels.ok.show && ozone->footer_labels.back.show,
             "empty sidebar offers a confirm action");
       CHECK(ozone_footer_action(ozone, (unsigned)ozone->footer_labels.back.x + 5)
@@ -839,7 +842,7 @@ static void check_more(ozone_handle_t *ozone)
    ozone->footer_labels.help.show = true;
    ozone->footer_labels.help.width = 1000;
    ozone->footer_labels.help.str = "Info";
-   ozone_layout_footer(ozone, 640, 40, 35, 1.6f, 51, false);
+   ozone_layout_footer(ozone, 640, 40, 35, 1.6f, 51, false, false);
    CHECK(ozone->footer_labels.more.show && ozone->more_count == 2,
          "overflow actions are not reachable through More");
    CHECK(ozone->more_items[0].action == MENU_ACTION_SEARCH
@@ -1125,7 +1128,7 @@ static void check_more_ticker(ozone_handle_t *ozone)
    p_anim->ticker_pixel_idx += 32;
    ozone->last_scale_factor = 1;
    ozone->more_open = false;
-   ozone_layout_footer(ozone, 640, 40, 35, 1.6f, 51, false);
+   ozone_layout_footer(ozone, 640, 40, 35, 1.6f, 51, false, false);
    ozone->more_open = true;
    CHECK(!ozone_more_ticker_index(ozone, p_anim, false)
          && !ozone_more_ticker_index(ozone, p_anim, true),
@@ -1272,7 +1275,7 @@ static void check_primary_fit(ozone_handle_t *ozone)
       ozone->footer_labels.search.width = 1000;
       ozone->footer_labels.search.str = "Search";
       ozone->footer_labels.search.show = true;
-      ozone_layout_footer(ozone, 640, 40, 35, 1.6f, 51, swap != 0);
+      ozone_layout_footer(ozone, 640, 40, 35, 1.6f, 51, swap != 0, false);
       ok_x = ozone->footer_labels.ok.x;
       back_x = ozone->footer_labels.back.x;
       CHECK(ozone->footer_labels.more.show && ozone->more_count == 1,
@@ -1296,15 +1299,15 @@ static void check_primary_fit(ozone_handle_t *ozone)
       CHECK(ozone_footer_action(ozone, (unsigned)((swap ? back_x : ok_x) - 1))
             == MENU_ACTION_NOOP, "truncated text extends into gap beside next control");
       ozone->footer_labels.search.show = true;
-      ozone_layout_footer(ozone, 4000, 40, 35, 1.6f, 51, swap != 0);
+      ozone_layout_footer(ozone, 4000, 40, 35, 1.6f, 51, swap != 0, false);
       CHECK(ozone->footer_labels.primary_width >= 1000
             && ozone->footer_labels.search.show && !ozone->footer_labels.more.show,
             "growing window does not restore full labels and actions");
-      ozone_layout_footer(ozone, 640, 40, 35, 1.6f, 51, swap != 0);
+      ozone_layout_footer(ozone, 640, 40, 35, 1.6f, 51, swap != 0, false);
       CHECK(ozone->footer_labels.ok.x == ok_x && ozone->footer_labels.back.x == back_x,
             "resizing changes constrained control anchors");
       ozone->footer_labels.search.show = false;
-      ozone_layout_footer(ozone, 640, 40, 35, 1.6f, 51, swap != 0);
+      ozone_layout_footer(ozone, 640, 40, 35, 1.6f, 51, swap != 0, false);
       CHECK(!ozone->footer_labels.more.show && !ozone->more_count,
             "footer offers an empty overflow panel");
       CHECK(ozone->footer_labels.ok.x >= 40 && ozone->footer_labels.back.x >= 40,

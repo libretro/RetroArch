@@ -14550,7 +14550,7 @@ static OZONE_NOINLINE void ozone_draw_footer_pad_find(
 static void ozone_layout_footer(ozone_handle_t *ozone,
       unsigned video_width, float footer_margin, float icon_size,
       float icon_padding_small, float icon_spacer,
-      bool input_menu_swap_ok_cancel_buttons)
+      bool input_menu_swap_ok_cancel_buttons, bool empty_browser)
 {
    ozone_footer_label_t *labels[14];
    static const enum menu_action actions[] = {
@@ -14570,8 +14570,8 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
    bool show_ok = ozone->more_open
          || (ozone->flags2 & (OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS
                | OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS))
-         || !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
-         || !(ozone->flags & OZONE_FLAG_EMPTY_PLAYLIST);
+         || (!empty_browser && (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
+               || !(ozone->flags & OZONE_FLAG_EMPTY_PLAYLIST)));
    unsigned primary_count = show_ok ? 2 : 1;
    ozone_footer_label_t *right = !show_ok || input_menu_swap_ok_cancel_buttons
          ? &ozone->footer_labels.back : &ozone->footer_labels.ok;
@@ -14758,7 +14758,9 @@ static void ozone_draw_footer(
    bool menu_core_enable                  = ((video_info->menu.flags & VIDEO_MENU_FLAG_CORE_ENABLE) ? true : false);
    bool input_menu_swap_ok_cancel_buttons = video_info->input_menu_swap_ok_cancel_buttons;
    size_t selection                       = ozone->selection;
-   size_t entries_end                     = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0)->size;
+   file_list_t *list                      = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+   size_t entries_end                     = list->size;
+   bool empty_browser                     = !entries_end && list->browser_status;
    float *col                             = ozone->theme_dynamic.entries_icon;
    float scale_factor                     = ozone->last_scale_factor;
    float footer_margin                    = 40 * scale_factor;
@@ -14881,7 +14883,7 @@ static void ozone_draw_footer(
          && (runloop_state_get_ptr()->flags & RUNLOOP_FLAG_CORE_RUNNING);
 
    ozone_layout_footer(ozone, video_width, footer_margin, icon_size,
-         icon_padding_small, icon_spacer, input_menu_swap_ok_cancel_buttons);
+         icon_padding_small, icon_spacer, input_menu_swap_ok_cancel_buttons, empty_browser);
 
    /* > Press to find: the one test a frame it costs */
    if (menu_st->pad_find_hint)
@@ -15400,7 +15402,7 @@ static void ozone_draw_footer(
             false);
 
    ozone->footer_labels.page_navigation.show =
-            ozone->depth > 1
+            !empty_browser && ozone->depth > 1
          && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
          && !(ozone->flags2 & (OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS
                | OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS))
