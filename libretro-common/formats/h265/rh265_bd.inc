@@ -880,11 +880,11 @@ static void RH265_FN(sao_ctb)(rh265_dec *d, const RH265_PEL *src,
    if (sao->type_idx[c_idx] == 1)
    {
       /* band offset */
-      int8_t band[32];
+      int16_t band[32];
       int k;
       memset(band, 0, sizeof(band));
       for (k = 0; k < 4; k++)
-         band[(sao->band_pos[c_idx] + k) & 31] = sao->off[c_idx][k];
+         band[(sao->band_pos[c_idx] + k) & 31] = (int16_t)(sao->off[c_idx][k] * (1 << d->pps->sao_offset_scale[c_idx != 0]));
       for (y = 0; y < h; y++)
          for (x = 0; x < w; x++)
          {
@@ -939,7 +939,7 @@ static void RH265_FN(sao_ctb)(rh265_dec *d, const RH265_PEL *src,
                edge++;             /* 0->1, 1->2 */
             /* offsets: index 1..4 -> off[0..3], 3 and 4 negated */
             {
-               int v = sao->off[c_idx][edge - 1];
+               int v = sao->off[c_idx][edge - 1] * (1 << d->pps->sao_offset_scale[c_idx != 0]);
                dst[y * d->strd[c_idx] + x] = RH265_FN(clip_pel)(cval + v);
             }
          }

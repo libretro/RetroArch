@@ -392,6 +392,7 @@ typedef struct
    int init_qp;                         /* init_qp_minus26 + 26 */
    int constrained_intra_pred;
    int transform_skip_enabled;
+   unsigned sao_offset_scale[2];
    int cu_qp_delta_enabled;
    int diff_cu_qp_delta_depth;
    int cb_qp_offset, cr_qp_offset;
@@ -757,6 +758,41 @@ static int rh265_parse_st_rps(rh265_bits *b, const rh265_sps *s, int idx,
    return 0;
 }
 
+/* Walk VUI timing and HRD to reach the reconstruction extensions. */
+static int rh265_skip_hrd(rh265_bits *b, int max_sub_layer)
+{
+   int nal = rh265_u1(b), vcl = rh265_u1(b), sub_pic = 0;
+   int layer, type;
+   if (nal || vcl)
+   {
+      sub_pic = rh265_u1(b);
+      if (sub_pic) rh265_un(b, 19);
+      rh265_un(b, sub_pic ? 12 : 8);
+      rh265_un(b, 15);
+   }
+   for (layer = 0; layer <= max_sub_layer; layer++)
+   {
+      unsigned i, cpb_minus1 = 0;
+      int low_delay = 0;
+      if (rh265_u1(b) || rh265_u1(b))
+         rh265_ue(b);                    /* elemental_duration_in_tc_minus1 */
+      else
+         low_delay = rh265_u1(b);
+      if (!low_delay) cpb_minus1 = rh265_ue(b);
+      if (cpb_minus1 > 31) return -1;
+      for (type = 0; type < 2; type++)
+         if (type ? vcl : nal)
+            for (i = 0; i <= cpb_minus1; i++)
+            {
+               rh265_ue32(b);
+               rh265_ue32(b);
+               if (sub_pic) { rh265_ue32(b); rh265_ue32(b); }
+               rh265_u1(b);
+            }
+   }
+   return rh265_bits_overrun(b) ? -1 : 0;
+}
+
 static int rh265_parse_sps(const uint8_t *rbsp, size_t size, int escaped, rh265_sps *s,
       int *out_id)
 {
@@ -906,8 +942,28 @@ static int rh265_parse_sps(const uint8_t *rbsp, size_t size, int escaped, rh265_
       rh265_u1(&b);                    /* neutral_chroma_indication_flag */
       s->sequence.field_seq = rh265_u1(&b);
       rh265_u1(&b);                    /* frame_field_info_present_flag */
+      if (rh265_u1(&b))                 /* default_display_window_flag */
+         for (i = 0; i < 4; i++) rh265_ue(&b);
+      if (rh265_u1(&b))                 /* vui_timing_info_present_flag */
+      {
+         rh265_un(&b, 32);
+         rh265_un(&b, 32);
+         if (rh265_u1(&b)) rh265_ue32(&b);
+         if (rh265_u1(&b) && rh265_skip_hrd(&b, max_sub_layers_minus1) < 0)
+            return -1;
+      }
+      if (rh265_u1(&b))                 /* bitstream_restriction_flag */
+      {
+         rh265_un(&b, 3);
+         for (i = 0; i < 5; i++) rh265_ue(&b);
+      }
    }
-   /* Remaining VUI and SPS extensions do not affect reconstruction. */
+   if (rh265_u1(&b))                    /* sps_extension_present_flag */
+   {
+      int range = rh265_u1(&b);
+      if (rh265_un(&b, 7)) return rh265_bits_overrun(&b) ? -1 : -2;
+      if (range && rh265_un(&b, 9)) return rh265_bits_overrun(&b) ? -1 : -2;
+   }
    if (rh265_bits_overrun(&b)) return -1;
 
    /* pic dims must be multiples of MinCbSizeY (A.4.1) */
@@ -1003,6 +1059,22 @@ static int rh265_parse_pps(const uint8_t *rbsp, size_t size, int escaped, rh265_
    p->lists_modification_present       = (int)rh265_u1(&b);
    p->log2_parallel_merge_level        = (int)rh265_ue(&b) + 2;
    p->slice_segment_header_extension_present = (int)rh265_u1(&b);
+   if (rh265_u1(&b))                    /* pps_extension_present_flag */
+   {
+      int range = rh265_u1(&b);
+      if (rh265_un(&b, 7)) return rh265_bits_overrun(&b) ? -1 : -2;
+      if (range)
+      {
+         if (p->transform_skip_enabled && rh265_ue(&b)) return -2;
+         /* Cross-component prediction and CU chroma QP offset lists
+          * add transform-unit syntax that this decoder cannot consume. */
+         if (rh265_un(&b, 2)) return -2;
+         p->sao_offset_scale[0] = rh265_ue(&b);
+         p->sao_offset_scale[1] = rh265_ue(&b);
+         if (p->sao_offset_scale[0] > 6 || p->sao_offset_scale[1] > 6)
+            return -1;
+      }
+   }
    if (rh265_bits_overrun(&b)) return -1;
    p->valid = 1;
    *out_id = pps_id;

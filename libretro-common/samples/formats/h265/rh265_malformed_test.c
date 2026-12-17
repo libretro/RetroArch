@@ -1,7 +1,7 @@
 /* Parameter sets whose ue(v) codes run past what any field holds.
  *
  * An SPS is read for its values and then refused when its bit depth
- * is outside the supported profile (9 here), which set_extradata
+ * differs between luma and chroma, which set_extradata
  * reports as -1; an SPS refused as malformed leaves set_extradata at 0.
  * That tells, without looking inside the decoder, whether a crafted
  * SPS was taken as a parameter set at all:
@@ -121,7 +121,7 @@ enum field { F_NONE = 0, F_ID_OVERLONG, F_ID_HUGE, F_WIDTH_HUGE,
    F_BAD_CROP_V, F_EDGE_CROP, F_BAD_CHROMA };
 
 /* An SPS for a 64x64 8-bit-or-@depth 4:2:0 picture, one field crafted */
-static void sps(bitw *w, enum field f, int depth)
+static void sps_depths(bitw *w, enum field f, int depth, int chroma_depth)
 {
    int i, layers = f == F_SEQUENCE ? 2 : f == F_INFERRED ? 6 : f == F_BAD_LAYERS ? 7 : 0;
    memset(w, 0, sizeof(*w));
@@ -168,7 +168,7 @@ static void sps(bitw *w, enum field f, int depth)
       putue(w, f == F_BAD_CROP_V ? 16 : 4);
    }
    putue(w, (uint32_t)(depth - 8));  /* bit_depth_luma_minus8 */
-   putue(w, (uint32_t)(depth - 8));  /* bit_depth_chroma_minus8 */
+   putue(w, (uint32_t)(chroma_depth - 8));  /* bit_depth_chroma_minus8 */
    putue(w, 4);                      /* log2_max_poc_lsb_minus4 */
    put1(w, f != F_INFERRED);
    for (i = f == F_INFERRED ? layers : 0; i <= layers; i++)
@@ -231,10 +231,16 @@ static void sps(bitw *w, enum field f, int depth)
          put1(w, f == F_VUI_FIELD);
          if (f == F_VUI_FIELD) { putue(w, 2); putue(w, 3); }
          put1(w, 0); put1(w, f == F_VUI_FIELD); put1(w, 0);
+         putn(w, 0, 3); /* default display window, timing, bitstream restrictions */
       }
    }
    put1(w, 0);                       /* sps_extension_present */
    trailing(w);
+}
+
+static void sps(bitw *w, enum field f, int depth)
+{
+   sps_depths(w, f, depth, depth);
 }
 
 /* set_extradata's answer for an SPS: -1 when it was read (and refused
@@ -249,7 +255,7 @@ static int feed_sps(enum field f, int depth)
    rh265_video *v = rh265_video_open();
    if (!v)
       abort();
-   sps(&w, f, depth);
+   sps_depths(&w, f, depth, 8);
    units[0] = unit;
    lens[0]  = nal(unit, 33, &w);
    n        = hvcc(buf, units, lens, 1);
@@ -299,6 +305,7 @@ static void pps(bitw *w, int override, unsigned sps_id)
                putse(w, !i && size < 2 ? value - 8 : 0);
          }
    put1(w, 1); putue(w, 1); put1(w, 1);
+   put1(w, 0); /* pps_extension_present_flag */
    trailing(w);
 }
 
@@ -400,6 +407,7 @@ static void slice_pps(bitw *w, int dependent, int extension)
    put1(w, 0); put1(w, 0); put1(w, 0); put1(w, 0);
    put1(w, 0); put1(w, 0); put1(w, 0); put1(w, 0); put1(w, 0);
    put1(w, 0); putue(w, 0); put1(w, extension);
+   put1(w, 0); /* pps_extension_present_flag */
    trailing(w);
 }
 
