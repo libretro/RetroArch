@@ -1818,6 +1818,54 @@ static void run_mono_ac3_packets(bool blocking)
    rac3_encoder_free(w.ac3);
 }
 
+static void run_ac3_multiblock_write(void)
+{
+   wdmks_t w = {0};
+   float pcm[3][1536], gather[1536 + RAC3_MAX_FRAME_BYTES / sizeof(float)];
+   uint8_t packets[3][IEC61937_AC3_BURST_BYTES];
+   uint8_t frame[RAC3_MAX_FRAME_BYTES], expected[IEC61937_AC3_BURST_BYTES];
+   rac3_encoder_t *reference = rac3_encoder_new(48000, AUDIO_SPEAKER_FRONT_CENTER, 192);
+   unsigned i, j;
+   w.ac3 = rac3_encoder_new(48000, AUDIO_SPEAKER_FRONT_CENTER, 192);
+   check(reference && w.ac3, "multi-block AC-3 encoders created");
+   if (reference && w.ac3)
+   {
+      w.frame_bytes = 4;
+      w.ac3_frame_size = sizeof(float);
+      w.packet_bytes = sizeof(expected);
+      w.ac3_in = gather;
+      w.nonblock = true;
+      memset(packets, 0, sizeof(packets));
+      for (i = 0; i < 3; i++)
+      {
+         w.packets[i].data = packets[i];
+         for (j = 0; j < 1536; j++)
+            pcm[i][j] = (float)((int)((i + 1) * j % 31) - 15) / 32.0f;
+      }
+      w.packets[1].pending = true;
+      check(wdmks_write(&w, pcm, sizeof(pcm)) == 2 * sizeof(pcm[0])
+            && w.next == 1 && w.ac3_burst_len == sizeof(expected),
+            "multi-block write accepts the submitted and staged blocks");
+      check(wdmks_write(&w, pcm[2], sizeof(pcm[2])) == 0 && w.next == 1,
+            "third block waits for the staged burst");
+      w.packets[1].pending = false;
+      check(wdmks_write(&w, pcm[2], sizeof(pcm[2])) == sizeof(pcm[2])
+            && w.next == 3 && !w.ac3_burst_len,
+            "retry drains the staged burst before accepting the third block");
+      for (i = 0; i < 3; i++)
+      {
+         size_t n = rac3_encode_frame(reference, pcm[i], frame, sizeof(frame));
+         check(n && iec61937_wrap_ac3(frame, n, 0, expected, sizeof(expected))
+               == sizeof(expected) && !memcmp(packets[i], expected, sizeof(expected)),
+               "submitted packet matches the uninterrupted encoder sequence");
+      }
+   }
+   if (reference)
+      rac3_encoder_free(reference);
+   if (w.ac3)
+      rac3_encoder_free(w.ac3);
+}
+
 int main(void)
 {
    run_fragment_wait();
@@ -1837,6 +1885,7 @@ int main(void)
    run_packet_wait_wrap();
    run_render_packet_sizes();
    run_ac3_packets();
+   run_ac3_multiblock_write();
    run_mono_ac3_packets(false);
    run_mono_ac3_packets(true);
    run_capture_loop();
