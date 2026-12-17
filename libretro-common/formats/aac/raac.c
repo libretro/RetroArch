@@ -62,6 +62,7 @@
 #include <stdint.h>
 
 #include <retro_inline.h>
+#include <stddef.h>
 #include <formats/raac.h>
 
 /* Keep decode and upsampling stack frames separate under sanitizers. */
@@ -1355,8 +1356,7 @@ typedef struct
    float x[320 + 32 * (RAAC_QMF_RING - 1)];
    float v[1280 + 128 * (RAAC_QMF_RING - 1)];
    int   xring, vring;        /* slots since the last move           */
-   float W[2][32][32][2];     /* analysis output, previous and
-                               * current frame (slot, band, re/im) */
+   float history[8][32][2];  /* final eight analysis slots (band, re/im) */
    float Y[2][38][64][2];     /* adjusted high band, previous and
                                * current frame                      */
    float g_temp[42][48];      /* gain and noise-level histories for
@@ -3618,28 +3618,6 @@ static void raac_qmf_synthesis_slot(raac_t *a, raac_qmf_ch *c,
    }
 }
 
-
-/* assemble the low-band QMF matrix for one channel: eight slots of
- * history from the previous frame's analysis, then the current
- * frame (14496-3 4.6.18.5) */
-static void raac_sbr_lf_gen(raac_qmf_ch *q, float X_low[32][40][2],
-      int kx_prev, int kx_cur)
-{
-   int i, k;
-   memset(X_low, 0, sizeof(float) * 32 * 40 * 2);
-   for (k = 0; k < kx_cur; k++)
-      for (i = 8; i < 40; i++)
-      {
-         X_low[k][i][0] = q->W[1][i - 8][k][0];
-         X_low[k][i][1] = q->W[1][i - 8][k][1];
-      }
-   for (k = 0; k < kx_prev; k++)
-      for (i = 0; i < 8; i++)
-      {
-         X_low[k][i][0] = q->W[0][i + 24][k][0];
-         X_low[k][i][1] = q->W[0][i + 24][k][1];
-      }
-}
 
 /* three-lag complex autocovariance over one band's slots, packed the
  * way the covariance solution below consumes it */
@@ -6939,7 +6917,7 @@ static int raac_decode_frame(raac_t *a, const uint8_t *pkt, size_t size,
  * history, a six-slot latency, so frames decoded before and after
  * SBR data first appears in a stream splice without a seam. */
 /* Mono SBR to two channels: the whole synthesis matrix, through
- * parametric stereo when the stream has started it, else copied. */
+ * parametric stereo when active, else shared by both synthesis banks. */
 static void raac_upsample_ps(raac_t *a, int full)
 {
    raac_sbr_scratch *sx = a->sbx;
@@ -6963,7 +6941,7 @@ static void raac_upsample_ps(raac_t *a, int full)
    if (a->ps->start)
       raac_ps_apply(a->ps, a->pst, a->psx, sx->X, XR, top);
    else
-      memcpy(XR, sx->X, sizeof(sx->X));
+      XR = sx->X;
    for (s = 0; s < 32; s++)
    {
       raac_qmf_synthesis_slot(a, &a->qmf[0], sx->X[0][s], sx->X[1][s],
@@ -6981,7 +6959,14 @@ static RAAC_NOINLINE int raac_upsample_frame(raac_t *a)
    {
       raac_qmf_ch *q = &a->qmf[ch];
       float (*X_low)[40][2] = a->sbx->X_low;
-      memcpy(q->W[0], q->W[1], sizeof(q->W[0]));
+      /* Write analysis directly into the low-band matrix. Only slots
+       * 24..31 survive as the next frame's eight-slot prefix. */
+      for (s = 0; s < 8; s++)
+         for (k = 0; k < 32; k++)
+         {
+            X_low[k][s][0] = q->history[s][k][0];
+            X_low[k][s][1] = q->history[s][k][1];
+         }
       for (s = 0; s < 32; s++)
       {
          /* X is scratch until LF/HF generation replaces it below. */
@@ -6989,11 +6974,16 @@ static RAAC_NOINLINE int raac_upsample_frame(raac_t *a)
          raac_qmf_analysis_slot(a, q, a->pcm[ch] + s * 32, Wr, Wi);
          for (k = 0; k < 32; k++)
          {
-            q->W[1][s][k][0] = Wr[k];
-            q->W[1][s][k][1] = Wi[k];
+            X_low[k][s + 8][0] = Wr[k];
+            X_low[k][s + 8][1] = Wi[k];
          }
       }
-      raac_sbr_lf_gen(q, X_low, 32, 32);
+      for (s = 0; s < 8; s++)
+         for (k = 0; k < 32; k++)
+         {
+            q->history[s][k][0] = X_low[k][s + 32][0];
+            q->history[s][k][1] = X_low[k][s + 32][1];
+         }
       full = 0;
       if (a->sbr_map[ch] >= 0)
       {
@@ -7310,9 +7300,19 @@ int raac_load_state(raac_t *a, const void *data, size_t size)
 {
    uint32_t h[RAAC_STATE_HDR];
    const uint8_t *p = (const uint8_t*)data;
-   if (!a || !p || size != raac_state_size(a))
+   size_t skip = 0;
+   if (!a || !p)
       return -1;
    raac_state_hdr(a, h);
+   if (size != raac_state_size(a))
+   {
+      /* Older QMF states stored two 32-slot frames. The last eight
+       * slots already have the current history layout. */
+      skip = 56 * sizeof(a->qmf[0].history[0]);
+      if (!a->qmf || size != raac_state_size(a) + skip * a->out_channels)
+         return -1;
+      h[1] += (uint32_t)(skip * a->out_channels);
+   }
    if (memcmp(p, h, sizeof(h)))
       return -1;
    p += sizeof(h);
@@ -7324,8 +7324,15 @@ int raac_load_state(raac_t *a, const void *data, size_t size)
    p += sizeof(a->sbr);
    if (a->qmf)
    {
-      memcpy(a->qmf, p, sizeof(raac_qmf_ch) * a->out_channels);
-      p += sizeof(raac_qmf_ch) * a->out_channels;
+      unsigned ch;
+      size_t prefix = offsetof(raac_qmf_ch, history);
+      for (ch = 0; ch < a->out_channels; ch++)
+      {
+         uint8_t *dst = (uint8_t*)&a->qmf[ch];
+         memcpy(dst, p, prefix);
+         memcpy(dst + prefix, p + prefix + skip, sizeof(raac_qmf_ch) - prefix);
+         p += sizeof(raac_qmf_ch) + skip;
+      }
    }
    if (a->ps)
    {
