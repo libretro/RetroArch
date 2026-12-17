@@ -7718,7 +7718,7 @@ static int action_ok_delete_entry(const char *path,
    /* Thumbnail must be refreshed */
    if (menu_st->driver_ctx && menu_st->driver_ctx->refresh_thumbnail_image)
       menu_st->driver_ctx->refresh_thumbnail_image(
-            menu_st->userdata, (unsigned)new_selection_ptr);
+            menu_st->userdata, (unsigned)new_selection_ptr, MENU_THUMBNAIL_REFRESH_CONTENT);
 
    return 0;
 }

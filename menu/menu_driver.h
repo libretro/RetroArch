@@ -386,6 +386,12 @@ typedef struct menu_ctx_load_image
    enum menu_image_type type;
 } menu_ctx_load_image_t;
 
+enum menu_thumbnail_refresh_reason
+{
+   MENU_THUMBNAIL_REFRESH_CONTENT,
+   MENU_THUMBNAIL_REFRESH_TYPE
+};
+
 typedef struct menu_ctx_driver
 {
    /* Set a framebuffer texture. This is used for instance by RGUI. */
@@ -448,7 +454,8 @@ typedef struct menu_ctx_driver
    int (*environ_cb)(enum menu_environ_cb type, void *data, void *userdata);
    void (*update_thumbnail_path)(void *data, unsigned i, char pos);
    void (*update_thumbnail_image)(void *data);
-   void (*refresh_thumbnail_image)(void *data, size_t i);
+   void (*refresh_thumbnail_image)(void *data, size_t i,
+         enum menu_thumbnail_refresh_reason reason);
    void (*set_thumbnail_content)(void *data, const char *s);
    int  (*osk_ptr_at_pos)(void *data, int x, int y, unsigned dims);
    bool (*osk_pointer_over_textbox)(void *data, int x, int y, unsigned dims);

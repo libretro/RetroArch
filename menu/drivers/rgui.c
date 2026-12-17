@@ -9272,7 +9272,8 @@ static void rgui_toggle_fs_thumbnail(rgui_t *rgui,
    rgui_scan_selected_entry_thumbnail(rgui, true);
 }
 
-static void rgui_refresh_thumbnail_image(void *userdata, size_t i)
+static void rgui_refresh_thumbnail_image(void *userdata, size_t i,
+      enum menu_thumbnail_refresh_reason reason)
 {
    rgui_t                *rgui = (rgui_t*)userdata;
    struct menu_state *menu_st  = menu_state_get_ptr();
@@ -9363,7 +9364,7 @@ static void rgui_action_switch_thumbnail(rgui_t *rgui)
       configuration_set_uint(settings, settings->uints.menu_left_thumbnails, cur_secondary);
    }
 
-   rgui_refresh_thumbnail_image(rgui, 0);
+   rgui_refresh_thumbnail_image(rgui, 0, MENU_THUMBNAIL_REFRESH_TYPE);
 }
 
 static void rgui_update_menu_sublabel(rgui_t *rgui, size_t selection)
@@ -10613,7 +10614,7 @@ static enum menu_action rgui_parse_menu_entry_action(
                settings->bools.menu_rgui_inline_thumbnails,
                !settings->bools.menu_rgui_inline_thumbnails);
 
-            rgui_refresh_thumbnail_image(rgui, 0);
+            rgui_refresh_thumbnail_image(rgui, 0, MENU_THUMBNAIL_REFRESH_CONTENT);
             new_action = MENU_ACTION_NOOP;
          }
          break;

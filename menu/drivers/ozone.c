@@ -12122,7 +12122,8 @@ static void ozone_update_thumbnail_image(void *data)
             ozone->title);
 }
 
-static void ozone_refresh_thumbnail_image(void *data, size_t i)
+static void ozone_refresh_thumbnail_image(void *data, size_t i,
+      enum menu_thumbnail_refresh_reason reason)
 {
    ozone_handle_t *ozone        = (ozone_handle_t*)data;
    struct menu_state   *menu_st = menu_state_get_ptr();
@@ -12130,6 +12131,8 @@ static void ozone_refresh_thumbnail_image(void *data, size_t i)
    if (!ozone || menu_media_controls_settings_active(&ozone->media))
       return;
 
+   /* Type changes are reconciled by ozone_update_covers(). */
+   if (reason == MENU_THUMBNAIL_REFRESH_CONTENT)
    {
       file_list_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
       size_t j;
@@ -12139,8 +12142,8 @@ static void ozone_refresh_thumbnail_image(void *data, size_t i)
          if (node && node->cover)
             gfx_thumbnail_reset(&node->cover->image);
       }
+      ozone->cover_load_visible = true;
    }
-   ozone->cover_load_visible = true;
 
    ozone->flags &= ~OZONE_FLAG_SKIP_THUMBNAIL_RESET;
    ozone_unload_thumbnail_textures(ozone);

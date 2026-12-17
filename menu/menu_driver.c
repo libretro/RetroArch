@@ -8765,7 +8765,8 @@ int action_cycle_thumbnail(unsigned mode)
    if (menu_st->driver_ctx)
    {
       if (menu_st->driver_ctx->refresh_thumbnail_image)
-         menu_st->driver_ctx->refresh_thumbnail_image(menu_st->userdata, menu_st->selection_ptr);
+         menu_st->driver_ctx->refresh_thumbnail_image(menu_st->userdata,
+               menu_st->selection_ptr, MENU_THUMBNAIL_REFRESH_TYPE);
    }
 
    return 0;

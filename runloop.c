@@ -9893,7 +9893,7 @@ static enum runloop_state_enum runloop_check_state(
          /* Ozone requires thumbnail refreshing */
          if (menu_st->driver_ctx && menu_st->driver_ctx->refresh_thumbnail_image)
             menu_st->driver_ctx->refresh_thumbnail_image(
-                  menu_st->userdata, i);
+                  menu_st->userdata, i, MENU_THUMBNAIL_REFRESH_CONTENT);
 
          if (reset_navigation)
             menu_st->selection_ptr = 0;

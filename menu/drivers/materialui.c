@@ -14483,7 +14483,8 @@ static void materialui_list_clear(file_list_t *list)
    }
 }
 
-static void materialui_refresh_thumbnail_image(void *userdata, size_t i)
+static void materialui_refresh_thumbnail_image(void *userdata, size_t i,
+      enum menu_thumbnail_refresh_reason reason)
 {
    materialui_handle_t *mui           = (materialui_handle_t*)userdata;
    struct menu_state *menu_st         = menu_state_get_ptr();
@@ -14559,7 +14560,7 @@ static void materialui_refresh_thumbnail_image(void *userdata, size_t i)
 static void materialui_update_thumbnail_image(void *userdata)
 {
    struct menu_state *menu_st         = menu_state_get_ptr();
-   materialui_refresh_thumbnail_image(userdata, menu_st->selection_ptr);
+   materialui_refresh_thumbnail_image(userdata, menu_st->selection_ptr, MENU_THUMBNAIL_REFRESH_CONTENT);
 }
 
 static void materialui_toggle(void *userdata, bool menu_on)

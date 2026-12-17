@@ -768,7 +768,8 @@ void ui_companion_driver_notify_thumbnails(const char *playlist_path)
 
 /* The menu shows the cached playlist; a refresh reloads its art. */
 static unsigned refreshed;
-static void count_refresh(void *data, size_t i) { refreshed++; }
+static void count_refresh(void *data, size_t i,
+      enum menu_thumbnail_refresh_reason reason) { refreshed++; }
 static menu_ctx_driver_t refresh_driver;
 static struct menu_state menu_stub;
 struct menu_state *menu_state_get_ptr(void) { return &menu_stub; }

@@ -807,12 +807,12 @@ static void test_shortened_playlist_refresh(materialui_handle_t *mui)
    mui->list_view_type = MUI_LIST_VIEW_PLAYLIST_THUMB_LIST_SMALL;
    nodes[0].thumbnails.primary.file_hash = 1;
    nodes[1].thumbnails.primary.file_hash = 2;
-   materialui_refresh_thumbnail_image(mui, 0);
+   materialui_refresh_thumbnail_image(mui, 0, MENU_THUMBNAIL_REFRESH_CONTENT);
    CHECK("thumbnail refresh stops at the shortened playlist",
          !nodes[0].thumbnails.primary.file_hash && nodes[1].thumbnails.primary.file_hash == 2);
    mui->list_view_type = MUI_LIST_VIEW_PLAYLIST_THUMB_LIST_SMALL;
    nodes[0].thumbnails.primary.file_hash = 3;
-   materialui_refresh_thumbnail_image(mui, 1);
+   materialui_refresh_thumbnail_image(mui, 1, MENU_THUMBNAIL_REFRESH_CONTENT);
    CHECK("a removed row cannot refresh the surviving thumbnail",
          nodes[0].thumbnails.primary.file_hash == 3);
    *rows = saved;

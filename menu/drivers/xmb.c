@@ -2393,7 +2393,8 @@ static unsigned xmb_get_horizontal_selection_type(xmb_handle_t *xmb)
    return 0;
 }
 
-static void xmb_refresh_thumbnail_image(void *data, size_t i)
+static void xmb_refresh_thumbnail_image(void *data, size_t i,
+      enum menu_thumbnail_refresh_reason reason)
 {
    xmb_handle_t *xmb          = (xmb_handle_t*)data;
    struct menu_state *menu_st = menu_state_get_ptr();

@@ -845,7 +845,7 @@ static void cb_task_pl_entry_thumbnail_refresh_menu(
       if (     menu_st->driver_ctx
             && menu_st->driver_ctx->refresh_thumbnail_image)
          menu_st->driver_ctx->refresh_thumbnail_image(
-               menu_st->userdata, i);
+               menu_st->userdata, i, MENU_THUMBNAIL_REFRESH_CONTENT);
 
    }
 

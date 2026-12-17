@@ -5836,7 +5836,7 @@ bool command_event(enum event_command cmd, void *data)
             if (     menu_st->driver_ctx
                   && menu_st->driver_ctx->refresh_thumbnail_image)
                menu_st->driver_ctx->refresh_thumbnail_image(
-                     menu_st->userdata, i);
+                     menu_st->userdata, i, MENU_THUMBNAIL_REFRESH_CONTENT);
 #endif
 
             _msg = msg_hash_to_str(MSG_RESET_CORE_ASSOCIATION);

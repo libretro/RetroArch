@@ -74,7 +74,7 @@ static bool media_external_settings_check(struct menu_state *menu_st,
    /* A refresh must not replace the settings page's borrowed player. */
    if (menu_st->driver_ctx->refresh_thumbnail_image)
       menu_st->driver_ctx->refresh_thumbnail_image(menu_st->userdata,
-            menu_st->selection_ptr);
+            menu_st->selection_ptr, MENU_THUMBNAIL_REFRESH_CONTENT);
    for (tick = 0; tick < 6; tick++)
    {
       menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(),

@@ -620,8 +620,22 @@ int main(int argc, char *argv[])
             ozone_node_t *node = (ozone_node_t*)entries()->list[0].userdata;
             if (node->cover)
             {
+               unsigned old_type = config_get_ptr()->uints.gfx_thumbnails;
+               playlist_set_thumbnail_mode(playlist, PLAYLIST_THUMBNAIL_RIGHT,
+                     PLAYLIST_THUMBNAIL_MODE_BOXARTS);
+               gfx_thumbnail_set_system(menu_st->thumbnail_path_data, "covers", playlist);
+               ozone_update_covers(ozone, entries(), menu_st, config_get_ptr());
+               node->cover->image.status = GFX_THUMBNAIL_STATUS_AVAILABLE;
+               config_get_ptr()->uints.gfx_thumbnails = old_type == 1 ? 2 : 1;
+               ozone_refresh_thumbnail_image(ozone, 0, MENU_THUMBNAIL_REFRESH_TYPE);
+               ozone_update_covers(ozone, entries(), menu_st, config_get_ptr());
+               CHECK(node->cover->image.status == GFX_THUMBNAIL_STATUS_AVAILABLE,
+                     "global type cycle discards a playlist's explicit cover", 0, 0);
+               config_get_ptr()->uints.gfx_thumbnails = old_type;
+               playlist_set_thumbnail_mode(playlist, PLAYLIST_THUMBNAIL_RIGHT,
+                     PLAYLIST_THUMBNAIL_MODE_DEFAULT);
                node->cover->image.status = GFX_THUMBNAIL_STATUS_MISSING;
-               ozone_refresh_thumbnail_image(ozone, 0);
+               ozone_refresh_thumbnail_image(ozone, 0, MENU_THUMBNAIL_REFRESH_CONTENT);
                CHECK(node->cover->image.status == GFX_THUMBNAIL_STATUS_UNKNOWN,
                      "artwork refresh retains a missing-image placeholder", 0, 0);
             }
