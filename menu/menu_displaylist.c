@@ -12365,13 +12365,16 @@ unsigned menu_displaylist_build_list(
                      MENU_SETTING_ACTION, 0, 0, NULL))
                count++;
 
-         if (     !settings->bools.kiosk_mode_enable
-               && frontend_driver_parse_drive_list(list, true) != 0)
-            if (menu_entries_append(list, "/",
+         if (!settings->bools.kiosk_mode_enable)
+         {
+            size_t previous_size = list->size;
+            if (frontend_driver_parse_drive_list(list, true) != 0)
+               menu_entries_append(list, "/",
                      MENU_ENUM_LABEL_FILE_DETECT_CORE_LIST_PUSH_DIR_STR,
                      MENU_ENUM_LABEL_FILE_DETECT_CORE_LIST_PUSH_DIR,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
+                     MENU_SETTING_ACTION, 0, 0, NULL);
+            count += (unsigned)(list->size - previous_size);
+         }
 #ifdef HAVE_SMBCLIENT
          {
             settings_t *settings = config_get_ptr();
@@ -12404,16 +12407,18 @@ unsigned menu_displaylist_build_list(
                &&  settings->bools.settings_show_file_browser
                &&  type != DISPLAYLIST_MANUAL_CONTENT_SCAN_DIR_LIST)
          {
-            menu_entries_append(list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MENU_FILE_BROWSER_SETTINGS),
-                  MENU_ENUM_LABEL_MENU_FILE_BROWSER_SETTINGS_STR,
-                  MENU_ENUM_LABEL_MENU_FILE_BROWSER_SETTINGS,
-                  MENU_SETTING_ACTION, 0, 0, NULL);
-            menu_entries_append(list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SETTINGS),
-                  MENU_ENUM_LABEL_MEDIA_PLAYER_SETTINGS_STR,
-                  MENU_ENUM_LABEL_MEDIA_PLAYER_SETTINGS,
-                  MENU_SETTING_ACTION, 0, 0, NULL);
+            if (menu_entries_append(list,
+                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MENU_FILE_BROWSER_SETTINGS),
+                     MENU_ENUM_LABEL_MENU_FILE_BROWSER_SETTINGS_STR,
+                     MENU_ENUM_LABEL_MENU_FILE_BROWSER_SETTINGS,
+                     MENU_SETTING_ACTION, 0, 0, NULL))
+               count++;
+            if (menu_entries_append(list,
+                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SETTINGS),
+                     MENU_ENUM_LABEL_MEDIA_PLAYER_SETTINGS_STR,
+                     MENU_ENUM_LABEL_MEDIA_PLAYER_SETTINGS,
+                     MENU_SETTING_ACTION, 0, 0, NULL))
+               count++;
          }
          break;
       }
