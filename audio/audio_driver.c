@@ -4636,30 +4636,40 @@ static void audio_driver_pause_track(audio_driver_state_t *audio_st,
                audio_st->out_rate);
    }
 #endif
-   audio_st->last_out[0] = audio_driver_pause_read(buf, is_float,
-         ((num_frames - 1) * 2) + 0);
-   audio_st->last_out[1] = audio_driver_pause_read(buf, is_float,
-         ((num_frames - 1) * 2) + 1);
-
    /* Keep the tail of what is about to be played, for the pause
     * concealment to continue from. */
    {
       size_t first = 0;
       size_t n     = num_frames;
-      size_t j;
+      size_t left;
       if (n > AUDIO_PAUSE_HIST_FRAMES)
       {
          first = n - AUDIO_PAUSE_HIST_FRAMES;
          n     = AUDIO_PAUSE_HIST_FRAMES;
       }
-      for (j = 0; j < n; j++)
+      left = n;
+      while (left)
       {
-         audio_st->pause_hist[(audio_st->pause_hist_pos * 2) + 0] =
-               audio_driver_pause_read(buf, is_float, ((first + j) * 2) + 0);
-         audio_st->pause_hist[(audio_st->pause_hist_pos * 2) + 1] =
-               audio_driver_pause_read(buf, is_float, ((first + j) * 2) + 1);
+         size_t span = AUDIO_PAUSE_HIST_FRAMES - audio_st->pause_hist_pos;
+         float *dst = audio_st->pause_hist + audio_st->pause_hist_pos * 2;
+         if (span > left)
+            span = left;
+         if (is_float)
+            memcpy(dst, (const float*)buf + first * 2, span * 2 * sizeof(float));
+         else
+         {
+            const int16_t *src = (const int16_t*)buf + first * 2;
+            size_t i;
+            for (i = 0; i < span * 2; i++)
+               dst[i] = (float)src[i] * (1.0f / 0x8000);
+         }
          audio_st->pause_hist_pos =
-               (audio_st->pause_hist_pos + 1) % AUDIO_PAUSE_HIST_FRAMES;
+               (audio_st->pause_hist_pos + (unsigned)span) % AUDIO_PAUSE_HIST_FRAMES;
+         first += span;
+         left -= span;
+         if (!left)
+            memcpy(audio_st->last_out, dst + (span - 1) * 2,
+                  2 * sizeof(float));
       }
       audio_st->pause_hist_fill =
             (audio_st->pause_hist_fill + (unsigned)n

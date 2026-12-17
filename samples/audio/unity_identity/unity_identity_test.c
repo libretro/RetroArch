@@ -406,6 +406,36 @@ static void staged_case(const char *what, bool rate_control, float volume,
    audio_driver_deinit();
 }
 
+static void pause_history_case(bool is_float)
+{
+   static audio_driver_state_t st;
+   enum { frames = AUDIO_PAUSE_HIST_FRAMES + 3 };
+   static int16_t pcm[frames * 2];
+   static float fp[frames * 2];
+   unsigned i;
+   memset(&st, 0, sizeof(st));
+   st.pause_hist_pos = AUDIO_PAUSE_HIST_FRAMES - 5;
+   for (i = 0; i < frames * 2; i++)
+   {
+      pcm[i] = (int16_t)((int)i - frames);
+      fp[i] = pcm[i] / 32768.0f;
+   }
+   audio_driver_pause_track(&st, is_float ? (void*)fp : (void*)pcm, frames, is_float);
+   for (i = 0; i < AUDIO_PAUSE_HIST_FRAMES; i++)
+   {
+      unsigned pos = (AUDIO_PAUSE_HIST_FRAMES - 5 + i) % AUDIO_PAUSE_HIST_FRAMES;
+      if (memcmp(st.pause_hist + pos * 2, fp + (i + 3) * 2, 2 * sizeof(float)))
+         break;
+   }
+   if (i != AUDIO_PAUSE_HIST_FRAMES || st.pause_hist_pos != AUDIO_PAUSE_HIST_FRAMES - 5
+         || st.pause_hist_fill != AUDIO_PAUSE_HIST_FRAMES
+         || memcmp(st.last_out, fp + (frames - 1) * 2, sizeof(st.last_out)))
+   {
+      printf("FAIL: wrapped %s pause history\n", is_float ? "float" : "int16");
+      failures++;
+   }
+}
+
 int main(void)
 {
    size_t i;
@@ -423,6 +453,8 @@ int main(void)
       source_f[i] = (float)source_i[i] / 32768.0f;
    }
    identity_case(false, false);
+   pause_history_case(false);
+   pause_history_case(true);
    identity_case(true,  false);
    identity_case(false, true);
    float_device_case();
