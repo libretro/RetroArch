@@ -1308,6 +1308,26 @@ static void run_lend(void)
 /* wdmks_rt_write() would. An integer pin keeps the copy.              */
 /* ------------------------------------------------------------------ */
 
+static void run_packet_position(void)
+{
+   wdmks_t w = {0};
+   w.frame_bytes = FRAME;
+   check(wdmks_start(&w, false), "packet clock stream starts");
+   report_position = true;
+   device_position[0] = 19 * FRAME;
+   check(wdmks_frames_consumed(&w) == 19, "packet clock reads the device count");
+   report_position = false;
+   check(wdmks_start(&w, false) && wdmks_frames_consumed(&w) == 19,
+         "already-running packet stream retains its count on a missed query");
+   report_position = true;
+   device_position[0] += 3 * FRAME;
+   check(wdmks_frames_consumed(&w) == 22, "packet clock recovers at the device count");
+   report_position = false;
+   check(wdmks_stop(&w) && wdmks_start(&w, false) && !wdmks_frames_consumed(&w),
+         "restarted packet clock starts empty until the device reports a position");
+   device_position[0] = 0;
+}
+
 static void run_render_position_wrap(void)
 {
    wdmks_t w;
@@ -1958,6 +1978,7 @@ int main(void)
    run_stalled_loop_write();
    run_capture_position_wait();
    run_render_position_wrap();
+   run_packet_position();
    run_ranges();
    run_wide_pcm_pin();
    run_wide_register();

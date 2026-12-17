@@ -1709,6 +1709,7 @@ typedef struct
    HANDLE          filter;
    wdmks_packet_t  packets[WDMKS_PACKETS];
    size_t          packet_bytes;
+   size_t          packet_played; /* last valid frame count on a packet pin */
    size_t          lend_packet_bytes; /* bytes lent from the next packet */
    /* write_begin lent the mapped loop itself, at rt_write: the looped
     * pin with no refill thread, where this thread owns the cursor */
@@ -3289,9 +3290,9 @@ static size_t wdmks_frames_consumed(void *data)
    if (wdmks_position(w, &frames))
    {
       wdmks_clock_sample(w, frames);
-      return (size_t)frames;
+      w->packet_played = (size_t)frames;
    }
-   return 0;
+   return w->packet_played;
 }
 
 /* Gaps in the audio on the loop. The packet path has nothing to say:
@@ -3533,6 +3534,8 @@ static bool wdmks_start(void *data, bool is_shutdown)
     * sample after this. */
    if (w->stream.looped)
       w->rt_origin = true;
+   else
+      w->packet_played = 0;
 #ifdef HAVE_THREADS
    if (w->stream.looped && !w->rt_thread)
    {
