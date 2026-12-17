@@ -433,10 +433,11 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
    int c, i, mb, rc, depth = ybits > cbits ? ybits : cbits;
    int cw = format == 3 ? 16 : 8, ch = format == 1 ? 8 : 16;
    int pcm_tail = mbaff_mode == 9 || mbaff_mode == 10;
+   int pcm_prefix = mbaff_mode == 11 || mbaff_mode == 12;
    int mbaff = mbaff_mode != 0;
-   int field_pair = mbaff_mode >= 2 && mbaff_mode != 8 && mbaff_mode != 10;
+   int field_pair = mbaff_mode >= 2 && mbaff_mode != 8 && mbaff_mode != 10 && mbaff_mode != 12;
    int predict_pair = mbaff_mode >= 3, filter_pair = mbaff_mode >= 4 && mbaff_mode <= 6;
-   int two_slices = mbaff_mode >= 5 && !pcm_tail, mixed_pairs = mbaff_mode >= 7;
+   int two_slices = mbaff_mode >= 5 && !pcm_tail && !pcm_prefix, mixed_pairs = mbaff_mode >= 7;
    int first_idc = mbaff_mode == 7 ? 2 : !filter_pair;
    int second_idc = mbaff_mode == 7 ? 1 : (mbaff_mode == 5 ? 0 : 2);
    int ok = 1;
@@ -569,7 +570,7 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
          int mb_width = c ? cw : 16;
          int col = i % width < mb_width ? i % width : mb_width - 1;
          int sample = (17 * (local_row * mb_width + col) + c + parity * 31) & ((1 << bits) - 1);
-         if (mixed_pairs)
+         if (mixed_pairs && !pcm_prefix)
          {
             sample = 1 << (bits - 1); /* DC prediction in the new slice */
             if (i % width < mb_width) sample += parity - 2 - c;
@@ -868,6 +869,8 @@ int main(void)
          mixed_depth_case(8, 10, format, 25, 3);
          mixed_depth_case(8, 10, format, 3, 9);
          mixed_depth_case(10, 8, format, 3, 10);
+         mixed_depth_case(8, 10, format, 25, 11);
+         mixed_depth_case(10, 8, format, 25, 12);
          if (format == 3)
          {
             mixed_depth_case(8, 10, format, 25, 4);

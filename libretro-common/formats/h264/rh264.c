@@ -74,8 +74,8 @@
  * slices, FMO/ASO, redundant pictures, field-coded B and CABAC pictures, and
  * field-coded macroblock pairs outside CAVLC I
  * pictures. Mixed pictures support deblocking within uniform-mode slices.
- * Within a mixed slice, deblocking must be disabled and all macroblocks
- * from the first pair-mode switch onward must be PCM.
+ * Within an unfiltered mixed slice, predicted macroblocks must share
+ * one uninterrupted run of a single pair mode.
  * Constrained Baseline encoding lives
  * in rh264_encode.c. Out-of-scope streams are
  * refused at the parameter-set or slice level rather than decoded
@@ -2477,6 +2477,26 @@ static void rh264_deblock(rh264_frame *f, const signed char *sidc,
    }
 }
 
+/* PCM neighbours supply DC prediction modes and TotalCoeff=16 on
+ * every block, independently of how their samples were interleaved. */
+static void rh264_pcm_context(rh264_frame *f, int mbx, int mby)
+{
+   int row;
+   int cw = f->c444 ? 4 : 2;
+   for (row = 0; row < 4; row++)
+   {
+      size_t pos = ((size_t)(4 * mby + row) * f->mbw + mbx) * 4;
+      memset(f->nzL + pos, 16, 4);
+      memset(f->i4mode + pos, 2, 4);
+   }
+   for (row = 0; !f->mono && row < f->cmbh / 4; row++)
+   {
+      size_t pos = ((size_t)(mby * (f->cmbh / 4) + row) * f->mbw + mbx) * cw;
+      memset(f->nzC[0] + pos, 16, cw);
+      memset(f->nzC[1] + pos, 16, cw);
+   }
+}
+
 static int rh264_decode_intra_mb_cavlc(rh264_bits *b, rh264_frame *f,
       int mbx, int mby, int mb_type, int t8ena, int slice_first)
 {
@@ -2795,17 +2815,7 @@ static int rh264_decode_intra_mb_cavlc(rh264_bits *b, rh264_frame *f,
             rh264_pcm_put(f, u, r*f->cstride+c2, rh264_un(b,cbits));
          for(r=0;r<ch;r++)for(c2=0;c2<cw;c2++)
             rh264_pcm_put(f, v, r*f->cstride+c2, rh264_un(b,cbits));
-         for(r=0;r<4;r++)for(c2=0;c2<4;c2++){
-            f->nzL[(mby*4+r)*gw+mbx*4+c2]=16;
-            f->i4mode[(mby*4+r)*gw+mbx*4+c2]=0xff;
-            if(f->c444){ f->nzC[0][(mby*4+r)*gw+mbx*4+c2]=16;
-                         f->nzC[1][(mby*4+r)*gw+mbx*4+c2]=16; }
-         }
-         if(!f->c444)
-         for (r = 0; r < f->cmbh/4; r++)for(c2=0;c2<2;c2++){
-            f->nzC[0][(mby*(f->cmbh/4)+r)*cgw+mbx*2+c2]=16;
-            f->nzC[1][(mby*(f->cmbh/4)+r)*cgw+mbx*2+c2]=16;
-         }
+         rh264_pcm_context(f, mbx, mby);
       }
       else return -2;
    return 0;
@@ -4934,6 +4944,7 @@ static int rh264_decode_islice(rh264_bits *b,const rh264_sps *sps,
       const rh264_pps *pps,rh264_slice_hdr *sh,rh264_frame *f,int *end_mb, int *pair_modes){
    int mbaddr=sh->first_mb_in_slice, total=f->mbw*f->mbh;
    int field_pair = 0, saw_field_pair = 0, saw_frame_pair = 0;
+   int have_prediction = 0, switched_after_prediction = 0;
    rh264_frame field_view;
    f->qp=sh->slice_qp;
    f->chroma_qp_offset=pps->chroma_qp_index_offset;
@@ -4962,7 +4973,10 @@ static int rh264_decode_islice(rh264_bits *b,const rh264_sps *sps,
       if(!rh264_more_rbsp(b)) break;   /* end of this slice's data */
       if (f->mbaff && !(mbaddr & 1))
       {
+         int previous = field_pair;
          field_pair = rh264_u1(b);
+         if (have_prediction && field_pair != previous)
+            switched_after_prediction = 1;
          if (field_pair && !saw_field_pair)
          {
             field_view = *f;
@@ -4972,11 +4986,26 @@ static int rh264_decode_islice(rh264_bits *b,const rh264_sps *sps,
          saw_frame_pair |= !field_pair;
       }
       mb_type=rh264_ue(b);
-      /* After the first mode switch only PCM can be placed without
-       * interpreting prediction neighbours in the other layout. */
-      if (saw_field_pair && saw_frame_pair &&
-            (mb_type != 25 || sh->disable_deblocking_filter_idc != 1))
-         return -1;
+      if (saw_field_pair && saw_frame_pair)
+      {
+         if (sh->disable_deblocking_filter_idc != 1 ||
+               (switched_after_prediction && mb_type != 25))
+            return -1;
+         if (!have_prediction && mb_type != 25)
+         {
+            /* The whole prefix is PCM. Recreate its known contexts in
+             * the layout used by prediction; its pixels are in place. */
+            int addr;
+            for (addr = sh->first_mb_in_slice; addr < mbaddr; addr++)
+            {
+               int x, y;
+               rh264_mb_pos(addr, f->mbw, 1, &x, &y);
+               if (field_pair) y = y / 2 + (addr & 1) * (f->mbh / 2);
+               rh264_pcm_context(f, x, y);
+            }
+         }
+      }
+      have_prediction |= mb_type != 25;
 
       if (field_pair)
       {
