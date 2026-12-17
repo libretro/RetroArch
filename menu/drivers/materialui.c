@@ -9399,13 +9399,6 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
          && mui->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_MISSING)
       menu_driver_media_startup_ready(startup_token);
 
-   /* Keep the browser visible until a still image can replace it at
-    * full opacity, including transparent images on the viewer backdrop. */
-   if (still_open && mui->browser_thumbnail.status != GFX_THUMBNAIL_STATUS_MISSING
-         && (mui->browser_thumbnail.status != GFX_THUMBNAIL_STATUS_AVAILABLE
-               || !mui->browser_thumbnail.texture))
-      return;
-
    if (viewer_open || mui->fullscreen_thumbnail_alpha > 0.0f)
    {
       int view_width;
@@ -9433,6 +9426,12 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
             viewer_open ? 1.0f : mui->fullscreen_thumbnail_alpha);
       gfx_display_draw_quad(p_disp, userdata, video_dims, 0, 0,
             video_dims, video_dims, backdrop, NULL);
+
+      /* Paging can temporarily leave the viewer without a texture. */
+      if (still_open && mui->browser_thumbnail.status != GFX_THUMBNAIL_STATUS_MISSING
+            && (mui->browser_thumbnail.status != GFX_THUMBNAIL_STATUS_AVAILABLE
+                  || !mui->browser_thumbnail.texture))
+         return;
 
       /* Get dimensions of list view */
       view_width  = (int)video_width - (mui->media.view.statusbars_hidden
@@ -10092,6 +10091,11 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
     * by menu transition animations */
    materialui_colors_set_transition_alpha(mui);
 
+   /* The viewer owns the whole viewport, including frames where the
+    * next image is pending. Never submit the browser underneath it. */
+   if (*mui->browser_path && (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS))
+      goto draw_viewer;
+
    /* Get x offset for list items, required by
     * menu transition 'slide' animations */
    list_x_offset = (int)(mui->transition_x_offset * (float)((int)video_width - (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims)));
@@ -10158,6 +10162,7 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
    font_flush(VIDEO_SCALE_PACK(video_width,
          video_height), &mui->font_data.hint);
 
+draw_viewer:
    /* Draw fullscreen thumbnails, if currently active
     * > Must be done *after* we flush the first layer
     *   of text */
