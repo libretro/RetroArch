@@ -3637,46 +3637,59 @@ static void pix16_groups_load(void)
    pix16_groups_index();
 }
 
-static bool pix16_groups_save(void)
+static void pix16_save_error(const char *file)
 {
-   char *path = pix16_groups_file();
-   RFILE *f;
-   size_t i;
-
-   if (!path)
-      return false;
-   f = filestream_open(path, RETRO_VFS_FILE_ACCESS_WRITE,
-         RETRO_VFS_FILE_ACCESS_HINT_NONE);
-   free(path);
-   if (!f)
-      return false;
-   filestream_printf(f,
-         "# pix16: where each system goes on the systems screen.\n"
-         "# Written by the + (Add System) button; safe to edit.\n"
-         "#   <playlist name> = HOME | ARCADE | <playlist it sits inside>\n");
-   for (i = 0; i < pix16_groups_n; i++)
-      filestream_printf(f, "%s = %s\n",
-            pix16_groups[i].member, pix16_groups[i].host);
-   filestream_close(f);
-   return true;
+   char msg[256];
+   snprintf(msg, sizeof(msg), "%s %s", pix16_msg(MSG_FAILED_SAVING_CONFIG_TO), file);
+   runloop_msg_queue_push(msg, strlen(msg), 1, 240, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
 }
 
-static void pix16_groups_set(const char *member, const char *host)
+static bool pix16_groups_save(void)
+{
+   static const char header[] =
+         "# pix16: where each system goes on the systems screen.\n"
+         "# Written by the + (Add System) button; safe to edit.\n"
+         "#   <playlist name> = HOME | ARCADE | <playlist it sits inside>\n";
+   char *path = pix16_groups_file();
+   RFILE *f = filestream_open_atomic(path);
+   size_t i;
+   bool ok = false;
+
+   if (f)
+   {
+      ok = filestream_write(f, header, sizeof(header) - 1) == sizeof(header) - 1;
+      for (i = 0; ok && i < pix16_groups_n; i++)
+      {
+         const pix16_group_t *g = &pix16_groups[i];
+         int len = (int)(strlen(g->member) + strlen(g->host) + 4);
+         ok = filestream_printf(f, "%s = %s\n", g->member, g->host) == len;
+      }
+      ok = filestream_commit_atomic(f, path, ok) == 0;
+   }
+   free(path);
+   if (ok)
+      pix16_groups_index();
+   else
+      pix16_groups_load();
+   return ok;
+}
+
+static bool pix16_groups_set(const char *member, const char *host)
 {
    size_t i;
    if (pix16_groups_incomplete || !member || !*member)
-      return;
+      return false;
    i = pix16_groups_find(member, strlen(member));
    if (i == pix16_groups_n)
    {
       if (!pix16_groups_reserve_one())
-         return;
+         return false;
       pix16_groups_n++;
    }
    strlcpy(pix16_groups[i].member, member, sizeof(pix16_groups[0].member));
    strlcpy(pix16_groups[i].host,   host,   sizeof(pix16_groups[0].host));
-   pix16_groups_index();
-   pix16_groups_save();
+   return pix16_groups_save();
 }
 
 /* "HOME", "ARCADE", a host playlist name, or NULL (no line for it) */
@@ -4040,12 +4053,12 @@ static const char *pix16_group_host_of(const char *path)
 
 /* Split only members in the current scan. Empty names are never loaded,
  * so they can mark removals without changing the bucket links. */
-static void pix16_groups_unmerge(const file_list_t *list, const char *member)
+static bool pix16_groups_unmerge(const file_list_t *list, const char *member)
 {
    size_t i, kept = 0;
    bool split = false;
    if (pix16_groups_incomplete || !member || !*member)
-      return;
+      return false;
    if (list && pix16_groups_has_members(member))
    {
       for (i = 0; i < list->size; i++)
@@ -4065,7 +4078,7 @@ static void pix16_groups_unmerge(const file_list_t *list, const char *member)
    {
       i = pix16_groups_find(member, strlen(member));
       if (i == pix16_groups_n)
-         return;
+         return false;
       pix16_groups[i].member[0] = '\0';
    }
    for (i = 0; i < pix16_groups_n; i++)
@@ -4077,8 +4090,7 @@ static void pix16_groups_unmerge(const file_list_t *list, const char *member)
       kept++;
    }
    pix16_groups_n = kept;
-   pix16_groups_index();
-   pix16_groups_save();
+   return pix16_groups_save();
 }
 
 /* Arcade collections: FBNeo / MAME sets, Capcom CPS boards, Naomi,
@@ -4207,7 +4219,7 @@ static size_t pix16_order_n, pix16_order_cap;
 /* First n slots are scratch for grid positions or Save. The next 2n
  * index saved names, so redraws need no allocations or name scans. */
 static size_t *pix16_order_work;
-static bool pix16_order_tried;
+static bool pix16_order_tried, pix16_order_incomplete;
 
 static bool pix16_order_reserve(size_t count)
 {
@@ -4312,9 +4324,13 @@ static void pix16_order_load(void)
    pix16_order_tried = true;
    pix16_order_n     = 0;
    path              = pix16_order_file();
+   pix16_order_incomplete = !path;
    if (path && path_is_valid(path))
+   {
       f = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
             RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      pix16_order_incomplete = !f;
+   }
    free(path);
    if (!f)
       return;
@@ -4324,32 +4340,36 @@ static void pix16_order_load(void)
       if (!line[0] || line[0] == '#')
          continue;
       if (!pix16_order_reserve(pix16_order_n + 1))
+      {
+         pix16_order_incomplete = true;
          break;
+      }
       strlcpy(pix16_order[pix16_order_n], line, sizeof(pix16_order[0]));
       pix16_order_n++;
    }
+   if (filestream_error(f))
+      pix16_order_incomplete = true;
    filestream_close(f);
    pix16_order_index();
 }
 
 static bool pix16_order_save(void)
 {
+   static const char header[] = "# pix16: the order of the systems screen.\n";
    char *path = pix16_order_file();
-   RFILE *f;
+   RFILE *f = filestream_open_atomic(path);
    size_t i;
+   bool ok = false;
 
-   if (!path)
-      return false;
-   f = filestream_open(path, RETRO_VFS_FILE_ACCESS_WRITE,
-         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   if (f)
+   {
+      ok = filestream_write(f, header, sizeof(header) - 1) == sizeof(header) - 1;
+      for (i = 0; ok && i < pix16_order_n; i++)
+         ok = filestream_printf(f, "%s\n", pix16_order[i]) == (int)strlen(pix16_order[i]) + 1;
+      ok = filestream_commit_atomic(f, path, ok) == 0;
+   }
    free(path);
-   if (!f)
-      return false;
-   filestream_printf(f, "# pix16: the order of the systems screen.\n");
-   for (i = 0; i < pix16_order_n; i++)
-      filestream_printf(f, "%s\n", pix16_order[i]);
-   filestream_close(f);
-   return true;
+   return ok;
 }
 
 /* Where a row's playlist sits in the saved arrangement: -1 when the
@@ -4451,7 +4471,7 @@ static bool pix16_order_commit(pix16_t *pix)
    size_t k, kept = 0;
    size_t visible = pix->order_n;
 
-   if (!ol || !visible)
+   if (!ol || !visible || pix16_order_incomplete)
       return false;
    if (pix16_order_n)
       memset(pix16_order_work, 0, pix16_order_n * sizeof(*pix16_order_work));
@@ -5750,7 +5770,11 @@ static void pix16_mg_apply(pix16_t *pix, int action)
          break;
       case PIX16_MG_UNMERGE:
          {
-            pix16_groups_unmerge(pix16_selection_buf(), pix->mg_member);
+            if (!pix16_groups_unmerge(pix16_selection_buf(), pix->mg_member))
+            {
+               pix16_save_error("pix16_groups.txt");
+               return;
+            }
             /* the order window stays open: rebuild its rows so a system
              * that just came back loses its [H] and its dim colour */
             pix16_order_refresh(pix);
@@ -5787,7 +5811,11 @@ static void pix16_mg_apply(pix16_t *pix, int action)
          }
          break;
       case PIX16_MG_HIDE:
-         pix16_groups_set(pix->mg_member, "HIDDEN");
+         if (!pix16_groups_set(pix->mg_member, "HIDDEN"))
+         {
+            pix16_save_error("pix16_groups.txt");
+            return;
+         }
          pix->mg_open = false;
          pix16_order_refresh(pix);
          menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
@@ -5853,7 +5881,11 @@ static void pix16_mg_pick_apply(pix16_t *pix, size_t row)
       if (idx >= list->size || !list->list[idx].path)
          return;
       pix16_order_base(list->list[idx].path, target, sizeof(target));
-      pix16_groups_set(pix->mg_member, target);
+      if (!pix16_groups_set(pix->mg_member, target))
+      {
+         pix16_save_error("pix16_groups.txt");
+         return;
+      }
    }
    pix->mg_open    = false;
    pix->mg_pick    = false;
@@ -10144,7 +10176,8 @@ static void pix16_wiz_run(pix16_t *pix)
       pix16_notify(msg);
    }
 
-   pix16_groups_set(w->system, *w->place ? w->place : "HOME");
+   if (!pix16_groups_set(w->system, *w->place ? w->place : "HOME"))
+      pix16_save_error("pix16_groups.txt");
    pix16_wiz_close(pix);
    menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
    pix16_sfx(PIX16_SFX_OK);
@@ -13121,7 +13154,10 @@ static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
             case MENU_ACTION_START:
                {
                   if (!pix16_order_commit(pix))
+                  {
+                     pix16_save_error("pix16_order.txt");
                      break;
+                  }
                   menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
                   pix->order_open  = false;
                   pix->order_focus = false;

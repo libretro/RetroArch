@@ -182,6 +182,24 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
             CHECK("group grid shows merged and hidden rules beyond 64",
                   pix->grid_count == 236 && pix->sub_count == 63
                   && pix16_sub_host(pix, 126) == 299);
+            {
+               char temp[PATH_MAX_LENGTH];
+               bool blocked = filestream_atomic_temp_name(temp, sizeof(temp), path)
+                     && !path_is_valid(temp) && path_mkdir(temp);
+               CHECK("blocked group save fixture", blocked);
+               if (blocked)
+               {
+                  pix16_groups_set("Long128", "HOME");
+                  CHECK("failed save restores hidden rule", pix16_is_hidden("Long128.lpl"));
+                  pix16_groups_unmerge(list, "Long299");
+                  CHECK("failed save restores split members",
+                        string_is_equal_noncase(pix16_group_host_of("Long126"), "Long299"));
+                  path_rmdir(temp);
+                  pix16_groups_load();
+                  CHECK("blocked edits leave saved groups intact", pix16_groups_n == 131
+                        && pix16_is_hidden("Long128.lpl"));
+               }
+            }
             pix16_groups_unmerge(list, "Long128");
             CHECK("group lookup survives removal", !pix16_is_hidden("Long128.lpl")
                   && string_is_equal_noncase(pix16_group_host_of("Long126.lpl"), "Long299"));
@@ -240,6 +258,29 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
             pix->order_n = 2;
             pix->order_sel = 0;
             pix16_order_move(pix, 1);
+            {
+               char temp[PATH_MAX_LENGTH];
+               bool blocked = filestream_atomic_temp_name(temp, sizeof(temp), path)
+                     && !path_is_valid(temp) && path_mkdir(temp);
+               CHECK("blocked order save fixture", blocked);
+               if (blocked)
+               {
+                  CHECK("blocked order save reports failure", !pix16_order_commit(pix));
+                  CHECK("failed save restores old order and keeps pending move",
+                        pix16_order_rank(list, 0) == 0 && pix->order_row[0] == 1);
+                  path_rmdir(temp);
+                  pix16_order_load();
+                  CHECK("blocked save leaves old order intact", pix16_order_rank(list, 0) == 0);
+               }
+            }
+            /* Simulate a load interrupted after the first two names. */
+            pix16_order_n = 2;
+            pix16_order_index();
+            pix16_order_incomplete = true;
+            CHECK("partial order cannot replace the saved file", !pix16_order_commit(pix));
+            pix16_order_load();
+            CHECK("complete order reload enables retry", !pix16_order_incomplete
+                  && pix16_order_n == 300 && pix16_order_rank(list, 0) == 0);
             CHECK("save order with absent systems", pix16_order_commit(pix));
             pix16_order_load();
             CHECK("saved order retains absent systems", pix16_order_n == 300
