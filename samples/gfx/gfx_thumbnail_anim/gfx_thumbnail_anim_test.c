@@ -129,8 +129,7 @@ static void reset_thumb(gfx_thumbnail_t *t)
 }
 
 /* Lane 14: the still load's callback, captured by the task stub */
-extern void (*gt_still_cb)(void *task, void *data, void *user,
-      const char *err);
+extern retro_task_callback_t gt_still_cb;
 extern void *gt_still_ud;
 extern int   gt_still_capture;
 

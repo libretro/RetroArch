@@ -11,6 +11,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <queues/task_queue.h>
 #include <stdbool.h>
 
 #include "../../../gfx/video_defines.h"
@@ -259,16 +260,16 @@ bool task_image_set_tag(void *task, uint64_t *tag)
 
 /* Lane 14 captures the still load's callback and user data, to run
  * the upload itself; without the capture there is no task queue. */
-void (*gt_still_cb)(void *task, void *data, void *user, const char *err);
+retro_task_callback_t gt_still_cb;
 void *gt_still_ud;
 int   gt_still_capture;
 bool task_push_image_load_ex(const char *a, unsigned b, unsigned c,
-      unsigned d, void *e, void *f)
+      unsigned d, retro_task_callback_t e, void *f)
 {
    (void)a; (void)b; (void)c; (void)d;
    if (!gt_still_capture)
       return false;
-   gt_still_cb = (void (*)(void*, void*, void*, const char*))e;
+   gt_still_cb = e;
    gt_still_ud = f;
    return true;
 }

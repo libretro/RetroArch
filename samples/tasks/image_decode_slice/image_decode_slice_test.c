@@ -835,10 +835,20 @@ int main(void)
             "a set's images decode, an unreadable file comes back empty");
       CHECK(set_probe_still == 3, "a set gives the still PNG verdict");
 
+      set_seen = set_good = set_null = set_probe_still = 0;
+      CHECK(task_push_image_load_set(paths, uds, 4,
+            TASK_IMAGE_LOAD_BORROW_PATHS, 0, 0, set_item_cb, 43),
+            "image set queued with borrowed strings");
+      paths[0] = NULL;
+      set_pump();
+      CHECK(set_seen == 4 && set_good == 3 && set_null == 1
+            && set_probe_still == 3, "borrowed strings outlive the path array");
+      paths[0] = "slice_fixture.png";
+
       /* cancelled before it runs: every file back, empty */
       set_seen = set_good = set_null = 0;
-      CHECK(task_push_image_load_set(paths, uds, 4, 0, 0, 0,
-            set_item_cb, 77), "second image set queued");
+      CHECK(task_push_image_load_set(paths, uds, 4, TASK_IMAGE_LOAD_BORROW_PATHS,
+            0, 0, set_item_cb, 77), "second image set queued");
       find.func     = set_cancel_finder;
       find.userdata = NULL;
       task_queue_find(&find);

@@ -318,7 +318,10 @@ enum task_image_load_flags
     * wherever the driver offers IMAGE_PIXFMT_FP16. Such a still
     * is never resampled: upscale_threshold and downscale_cap pass it
     * by. Without the flag no load returns half floats. */
-   TASK_IMAGE_LOAD_HDR  = (1 << 1)
+   TASK_IMAGE_LOAD_HDR  = (1 << 1),
+   /* Sets only. Keep each string valid until its item callback.
+    * The array itself may go away as soon as the push returns. */
+   TASK_IMAGE_LOAD_BORROW_PATHS = (1 << 2)
 };
 
 /* task_push_image_load with its options as TASK_IMAGE_LOAD_* bits. */

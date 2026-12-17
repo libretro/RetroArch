@@ -440,7 +440,7 @@ int task_image_png_probe(retro_task_t *task)
 
 typedef struct
 {
-   char *path;
+   const char *path;
    void *ud;
    struct texture_image *img;
    int png_probe;
@@ -457,6 +457,7 @@ typedef struct
    unsigned upscale_threshold;
    unsigned downscale_cap;
    uint8_t flags;
+   bool borrow_paths;
 } task_image_set_t;
 
 static bool task_image_set_cancelled(void *ud)
@@ -475,7 +476,6 @@ static void task_image_set_one(unsigned i, void *ud)
    enum image_type_enum type   = image_texture_get_type(item->path);
    struct data_transfer *dt;
    task_image_art_t art;
-   image_loader_t *l;
    const uint8_t *ptr;
    size_t len = 0;
    bool kept  = false;
@@ -521,31 +521,19 @@ static void task_image_set_one(unsigned i, void *ud)
       ptr = data_transfer_ptr(dt, &len);
    }
    if (     (artwork || data_transfer_complete(dt)) && ptr && len
-         && (l = image_loader_new(type, &set->req)))
+         && (item->img = (struct texture_image*)malloc(sizeof(*item->img))))
    {
-      image_loader_set_abort(l, task_image_set_cancelled, set->task);
-      image_loader_set_row_sink(l, set->downscale_cap,
-            &image_texture_downscale_sink);
-      image_loader_keep_source(l, dt);
-      if (     image_loader_start(l, ptr, len, len)
-            && image_loader_step(l, NULL, 0) == IMAGE_LOADER_DONE
-            && (item->img = (struct texture_image*)malloc(
-                  sizeof(*item->img))))
+      if (image_texture_load_buffer_sink_probe(dt, &kept, item->img,
+               type, ptr, len, &set->req, task_image_set_cancelled,
+               set->task, &item->png_probe, set->downscale_cap,
+               &image_texture_downscale_sink))
+         image_texture_scale(item->img,
+               set->upscale_threshold, set->downscale_cap);
+      else
       {
-         if (image_loader_finish(l, item->img))
-         {
-            item->png_probe = image_loader_png_probe(l);
-            image_texture_scale(item->img,
-                  set->upscale_threshold, set->downscale_cap);
-         }
-         else
-         {
-            free(item->img);
-            item->img = NULL;
-         }
+         free(item->img);
+         item->img = NULL;
       }
-      kept = image_loader_source_kept(l);
-      image_loader_free(l);
    }
    task_image_art_free(&art);
    if (!kept)
@@ -601,7 +589,8 @@ static void task_image_set_free(task_image_set_t *set)
          image_texture_free(set->items[i].img);
          free(set->items[i].img);
       }
-      free(set->items[i].path);
+      if (!set->borrow_paths)
+         free((void*)set->items[i].path);
    }
    free(set->items);
    free(set);
@@ -633,9 +622,13 @@ bool task_push_image_load_set(const char *const *paths,
       return false;
    }
    set->n = n;
+   set->borrow_paths = (load_flags & TASK_IMAGE_LOAD_BORROW_PATHS) != 0;
    for (i = 0; i < n; i++)
    {
-      if (!(set->items[i].path = strdup(paths[i] ? paths[i] : "")))
+      const char *path = paths[i] ? paths[i] : "";
+      if (set->borrow_paths)
+         set->items[i].path = path;
+      else if (!(set->items[i].path = strdup(path)))
       {
          task_image_set_free(set);
          return false;

@@ -1792,8 +1792,10 @@ void gfx_thumbnail_flush_requests(void)
             paths[j] = gfx_thumb_pending[i + j]->path;
             uds[j]   = gfx_thumb_pending[i + j];
          }
+         /* Each tag owns its path through gfx_thumbnail_set_landed. */
          queued = task_push_image_load_set(paths, uds, count,
-               GFX_THUMBNAIL_LOAD_FLAGS, first->upscale_threshold, cap,
+               GFX_THUMBNAIL_LOAD_FLAGS | TASK_IMAGE_LOAD_BORROW_PATHS,
+               first->upscale_threshold, cap,
                gfx_thumbnail_set_landed, first->list_id);
       }
       /* Nothing will come back for these: they land empty now */
