@@ -8101,8 +8101,7 @@ static void materialui_draw_indicator(materialui_handle_t *mui,
       texture = GFX_SURFACE_HANDLE(mui->textures.selection_large);
       scale = MUI_LARGE_MASK_SCALE;
    }
-   if (!texture || !radius || !disp->dispctx
-         || y + (int)radius > (int)VIDEO_SCALE_H(dims))
+   if (!texture || !radius || !disp->dispctx)
    {
       gfx_display_draw_quad(disp, userdata, dims, x, y,
             VIDEO_SCALE_PACK(width, height), dims, color, NULL);

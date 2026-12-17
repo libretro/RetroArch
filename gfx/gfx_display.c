@@ -1716,7 +1716,7 @@ void gfx_display_draw_texture_slice(
 
    /* Normalized coordinates for the start position of the image */
    norm_x = x / (float)width;
-   norm_y = (height - y) / (float)height;
+   norm_y = ((int)height - y) / (float)height;
 
    coords.vertices          = 4;
    coords.vertex            = vert_coord;
