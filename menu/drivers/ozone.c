@@ -12998,9 +12998,9 @@ static void ozone_update_covers(ozone_handle_t *ozone,
    bool have_existing_cover = false;
    size_t first = 0, end = 0;
    playlist_t *playlist = playlist_get_cached();
-   const char *active_content = runloop_content_loaded() ? path_get(RARCH_PATH_CONTENT) : NULL;
-   const char *active_core = active_content ? path_get(RARCH_PATH_CORE) : NULL;
-   const char *default_core = playlist ? playlist_get_default_core_path(playlist) : NULL;
+   const char *active_content, *active_core, *default_core, *default_name;
+   gfx_animation_t *anim;
+   retro_time_t frame_time;
    int top = ozone->dimensions.header_height
          + ozone->dimensions.entry_padding_vertical
          + ozone->dimensions.spacer_1px;
@@ -13047,6 +13047,12 @@ static void ozone_update_covers(ozone_handle_t *ozone,
       ozone_cancel_cover_requests(&requests_cancelled);
    ozone->cover_thumbnail_type = settings->uints.gfx_thumbnails;
    ozone->cover_playlist_mode = ozone->cover_path->playlist_right_mode;
+   active_content = runloop_content_loaded() ? path_get(RARCH_PATH_CONTENT) : NULL;
+   active_core    = active_content ? path_get(RARCH_PATH_CORE) : NULL;
+   default_core   = playlist_get_default_core_path(playlist);
+   default_name   = playlist_get_default_core_name(playlist);
+   anim           = anim_get_ptr();
+   frame_time     = menu_driver_get_current_time();
    for (i = first; i < end; i++)
    {
       ozone_node_t *node = (ozone_node_t*)list->list[i].userdata;
@@ -13064,14 +13070,14 @@ static void ozone_update_covers(ozone_handle_t *ozone,
       }
       playlist_get_index(playlist, list->list[i].entry_idx, &entry);
       ozone_cover_sublabel(node->cover, entry, ozone->cover_sublabels,
-            default_core, playlist_get_default_core_name(playlist));
+            default_core, default_name);
       node->cover->current_content = ozone_cover_is_current(entry,
             active_content, active_core, default_core);
-      gfx_thumbnail_process_stream(ozone->cover_path, anim_get_ptr(),
+      gfx_thumbnail_process_stream(ozone->cover_path, anim,
             GFX_THUMBNAIL_RIGHT, playlist, list->list[i].entry_idx,
             &node->cover->image, true, settings->uints.gfx_thumbnail_upscale_threshold,
             settings->bools.network_on_demand_thumbnails);
-      gfx_thumbnail_animate(&node->cover->image, menu_driver_get_current_time());
+      gfx_thumbnail_animate(&node->cover->image, frame_time);
    }
 }
 
