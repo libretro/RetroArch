@@ -6060,7 +6060,7 @@ __declspec(noinline)
 #endif
 static bool audio_driver_inline_process(audio_driver_state_t *audio_st,
       float slowmotion_ratio, const void *data, size_t frames, bool floating,
-      bool slowmotion, bool fastforward, unsigned layout)
+      bool slowmotion, bool fastforward, unsigned layout, unsigned input_channels)
 {
    struct audio_inline_transport *t = audio_st->inline_transport;
    int snap = retro_atomic_load_acquire_int(&audio_st->runloop_snapshot);
@@ -6130,6 +6130,29 @@ static bool audio_driver_inline_process(audio_driver_state_t *audio_st,
             cutoff ? cutoff : (t->cutoff ? t->cutoff : 20));
       t->cutoff = cutoff;
    }
+   if (input_channels == 2 && t->channels > 2)
+   {
+      /* A raw stereo batch needs no canonical speaker slots until a
+       * stretch or filter actually consumes the wide frames. */
+      if (tempo == 65536 && audio_stretch_stream_quiescent(t->stream)
+            && audio_speed_lpf_quiescent(&t->lpf))
+      {
+         if (frames)
+         {
+            t->source_progress = true;
+            audio_driver_flush(audio_st,
+                  audio_st->transport_lpf_only ? (float)duration : 1.0f,
+                  data, frames * 2, floating, audio_st->transport_lpf_only,
+                  fastforward && !follow);
+            audio_st->fold_src = NULL;
+            audio_st->extra.pending = false;
+         }
+         audio_st->last_flush_time = source_time;
+         return true;
+      }
+      audio_driver_inline_pack(t, data, frames, 2, AUDIO_LAYOUT_STEREO);
+      source = (const uint8_t*)t->source;
+   }
    do
    {
       size_t used, frames;
@@ -6176,14 +6199,11 @@ static bool audio_driver_inline_flush(audio_driver_state_t *audio_st,
    struct audio_inline_transport *t = audio_st->inline_transport;
    if (!t) return false;
    audio_driver_fold_make(audio_st, data, samples >> 1);
-   if (t->channels > 2 && floating == t->floating)
-   {
-      if (samples > AUDIO_CHUNK_SIZE_NONBLOCKING) return false;
-      audio_driver_inline_pack(t, data, samples >> 1, 2, AUDIO_LAYOUT_STEREO);
-      data = t->source;
-   }
+   if (t->channels > 2 && floating == t->floating
+         && samples > AUDIO_CHUNK_SIZE_NONBLOCKING)
+      return false;
    return audio_driver_inline_process(audio_st, slowmotion_ratio, data,
-         samples >> 1, floating, slowmotion, fastforward, AUDIO_LAYOUT_STEREO);
+         samples >> 1, floating, slowmotion, fastforward, AUDIO_LAYOUT_STEREO, 2);
 }
 
 static bool audio_driver_inline_prepare(audio_driver_state_t *audio_st,
@@ -11155,7 +11175,7 @@ static bool audio_driver_inline_multi(audio_driver_state_t *audio_st,
       bool fast = (flags & AUDIO_SNAP_FASTMOTION) != 0;
       if (n > (AUDIO_CHUNK_SIZE_NONBLOCKING >> 1)) n = AUDIO_CHUNK_SIZE_NONBLOCKING >> 1;
       audio_driver_inline_pack(t, (const uint8_t*)data + done * frame, n, channels, layout);
-      if (!audio_driver_inline_process(audio_st, ratio, t->source, n, floating, slow, fast, layout))
+      if (!audio_driver_inline_process(audio_st, ratio, t->source, n, floating, slow, fast, layout, t->channels))
          audio_driver_inline_render(audio_st, t->source, n, layout, ratio, slow, fast);
       done += n;
    }

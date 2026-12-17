@@ -762,6 +762,54 @@ static void inline_slot_order(void)
       }
 }
 
+/* A multichannel-capable core may send ordinary stereo batches. At
+ * unity the wide transport must sound like the stereo transport. */
+static void inline_raw_stereo_cases(void)
+{
+   audio_driver_state_t *st = &audio_driver_st;
+   float fin[514], reference[1024];
+   int16_t pcm[514];
+   unsigned native, wide, i;
+   size_t count = 0;
+   for (i = 0; i < 514; i++)
+   {
+      pcm[i] = (int16_t)((int)(i * 193 % 32768) - 16384);
+      fin[i] = pcm[i] / 32768.0f;
+   }
+   for (native = 0; native < 2; native++)
+      for (wide = 0; wide < 2; wide++)
+      {
+         struct audio_inline_transport *t;
+         CHECK(up(native, AUDIO_LAYOUT_STEREO, native), "unity stereo setup");
+         st->core_multi = wide;
+         CHECK(audio_driver_inline_prepare(st, native, wide ? AUDIO_PIPE_CANON_CHANNELS : 2),
+               "unity stereo transport");
+         t = st->inline_transport;
+         if (!t) return;
+         if (wide)
+         {
+            memset(t->source, 0x5a, 64);
+            memset(t->front, 0x5a, 64);
+         }
+         if (native) audio_driver_sample_batch_float(fin, 257);
+         else audio_driver_sample_batch(pcm, 257);
+         CHECK(cap_frames && cap_frames <= 512 && t->source_progress, "unity stereo output");
+         if (!wide && cap_frames <= 512)
+         {
+            count = cap_frames;
+            memcpy(reference, cap, count * 2 * sizeof(float));
+         }
+         if (wide)
+         {
+            CHECK(count == cap_frames && !memcmp(reference, cap, count * 2 * sizeof(float)),
+                  "unity stereo changed on the wide transport");
+            for (i = 0; i < 64; i++)
+               CHECK(((uint8_t*)t->source)[i] == 0x5a && ((uint8_t*)t->front)[i] == 0x5a,
+                     "unity stereo touched wide staging");
+         }
+      }
+}
+
 static void inline_wide_cases(void)
 {
    static const unsigned layouts[] = {AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1,
@@ -771,6 +819,7 @@ static void inline_wide_cases(void)
    settings_t *settings = config_get_ptr();
    unsigned native, l, fold, speed, cases = 0, before = failures;
    inline_slot_order();
+   inline_raw_stereo_cases();
    for (native = 0; native < 2; native++)
       for (l = 0; l < 4; l++)
          for (fold = 0; fold < 2; fold++)
