@@ -1518,11 +1518,7 @@ struct raac
    union
    {
       int quant[RAAC_FRAME];
-      struct
-      {
-         float win[2 * RAAC_FRAME];
-         float short_block[256];
-      } filter;
+      float win[2 * RAAC_FRAME];
       struct
       {
          float z[64], z64[64], m[64];
@@ -2556,9 +2552,7 @@ static void raac_filterbank(raac_t *a, raac_ch *c, float out[RAAC_FRAME])
    int   nl   = L * 2;
    int   ns   = Ls * 2;
    int   flat = (L - Ls) / 2;
-   /* the transform output is windowed in place: every window store
-    * below reads the same index it writes                          */
-   float *buf = a->stage.filter.win;
+   float *buf = a->stage.win;
    int   i;
 
    if (c->window_sequence != 2)
@@ -2583,34 +2577,17 @@ static void raac_filterbank(raac_t *a, raac_ch *c, float out[RAAC_FRAME])
                buf[flat + i] = buf[flat + i] * shrt_prev[i];
             break;
       }
-      /* second half: this frame's trailing shape */
-      switch (c->window_sequence)
-      {
-         case 0:  /* long tail */
-         case 3:
-            for (i = 0; i + 4 <= L; i += 4)
-               RAAC_ST(buf + L + i, RAAC_MUL(RAAC_LD(buf + L + i),
-                        RAAC_LD(long_cur + L + i)));
-            for (; i < L; i++)
-               buf[L + i] = buf[L + i] * long_cur[L + i];
-            break;
-         default: /* long start: a flat run kept as it stands, then
-                   * a short fall and a zero tail                   */
-            for (i = 0; i < Ls; i++)
-               buf[L + flat + i] = buf[L + flat + i] * shrt_cur[Ls + i];
-            for (i = L + flat + Ls; i < nl; i++)
-               buf[i] = 0.0f;
-            break;
-      }
    }
    else
    {
       /* eight short windows, hop Ls, starting at the flat offset. The
        * spectral hop stays 128 for both frame lengths (960-frame short
        * windows carry 120 coefficients in 128-wide slots). */
-      float *sbuf = a->stage.filter.short_block;
+      /* The leading flat region is 3.5 short hops, enough for the
+       * two-hop IMDCT output. Clear it only after the last transform. */
+      float *sbuf = buf;
       int    w;
-      memset(buf, 0, sizeof(a->stage.filter.win));
+      memset(buf + flat, 0, (size_t)(nl - flat) * sizeof(float));
       for (w = 0; w < 8; w++)
       {
          raac_imdct(a, c->coef + w * 128, sbuf, ns);
@@ -2621,13 +2598,32 @@ static void raac_filterbank(raac_t *a, raac_ch *c, float out[RAAC_FRAME])
             buf[flat + w * Ls + i] += sbuf[i] * win;
          }
       }
+      memset(buf, 0, (size_t)flat * sizeof(float));
    }
 
    for (i = 0; i + 4 <= L; i += 4)
       RAAC_ST(out + i, RAAC_ADD(RAAC_LD(buf + i), RAAC_LD(c->overlap + i)));
    for (; i < L; i++)
       out[i] = buf[i] + c->overlap[i];
-   memcpy(c->overlap, buf + L, sizeof(float) * (size_t)L);
+   /* The old overlap has been consumed. Window the trailing half
+    * directly into the next frame's history. */
+   if (c->window_sequence == 2)
+      memcpy(c->overlap, buf + L, (size_t)L * sizeof(float));
+   else if (c->window_sequence == 1)
+   {
+      memcpy(c->overlap, buf + L, (size_t)flat * sizeof(float));
+      for (i = 0; i < Ls; i++)
+         c->overlap[flat + i] = buf[L + flat + i] * shrt_cur[Ls + i];
+      memset(c->overlap + flat + Ls, 0, (size_t)flat * sizeof(float));
+   }
+   else
+   {
+      for (i = 0; i + 4 <= L; i += 4)
+         RAAC_ST(c->overlap + i, RAAC_MUL(RAAC_LD(buf + L + i),
+                  RAAC_LD(long_cur + L + i)));
+      for (; i < L; i++)
+         c->overlap[i] = buf[L + i] * long_cur[L + i];
+   }
    c->prev_window_shape = c->window_shape;
 }
 
