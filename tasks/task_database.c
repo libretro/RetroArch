@@ -316,6 +316,8 @@ typedef struct scan_members
    uint32_t       set_fp;     /* 0: none */
    char           first_ext[16];
    bool           torrentzip; /* a zip TorrentZip wrote */
+   bool           has_crc;         /* at least one member can be looked up */
+   bool           missing_crc;     /* a nonempty member needs expansion */
    bool           rar_listing; /* members came from the RAR reader */
    bool           first_ext_used;
    uint32_t       first_ext_or_filtered; /* members checked and either
@@ -1496,11 +1498,6 @@ static uint32_t task_database_members_fp(const scan_members_t *m,
       uint32_t crc = m->list[i].crc;
       if (!m->list[i].size || m->list[i].is_sheet)
          continue;
-      if (!crc)
-      {
-         n = 0;
-         break;
-      }
       if (n && crc < crcs[n - 1])
          sorted = false;
       crcs[n++] = crc;
@@ -1551,7 +1548,7 @@ static scan_members_t *task_database_members_read(const char *path)
    size_t               used      = 0;
    size_t               names_cap = sizeof(m->first_name);
    bool                 first     = true;
-   bool                 blank     = false;
+   bool                 skip_fp   = false;
    bool                 ok        = w && m;
    bool                 returnerr = false;
 
@@ -1606,7 +1603,7 @@ static scan_members_t *task_database_members_read(const char *path)
        * cannot unpack unnamed: the set may not be all here. */
       if (!len)
       {
-         blank = true;
+         skip_fp = true;
          /* RAR supplies a borrowed name even for an empty supported
           * filename. An unnamed step is an unsupported member, omitted
           * by the listing callback but still disabling set matching. */
@@ -1694,6 +1691,15 @@ static scan_members_t *task_database_members_read(const char *path)
       m->list[m->count].is_sheet = len >= 4 && name[len - 4] == '.'
             && (   string_is_equal_noncase(name + len - 3, "cue")
                 || string_is_equal_noncase(name + len - 3, "gdi"));
+      if (w->userdata.crc)
+         m->has_crc = true;
+      else if (w->userdata.size)
+      {
+         m->missing_crc = true;
+         /* Sheets need expansion too, but do not enter the fingerprint. */
+         if (!m->list[m->count].is_sheet)
+            skip_fp = true;
+      }
       m->list[m->count].hit_db   = 0;
       m->list[m->count].hit_name = NULL;
       m->list[m->count].hit_crc  = 0;
@@ -1710,7 +1716,7 @@ static scan_members_t *task_database_members_read(const char *path)
       task_database_members_free(m);
       return NULL;
    }
-   if (!blank && m->count)
+   if (!skip_fp && m->count)
    {
       /* The iterator is closed. Reuse its heap block for the CRCs,
        * releasing it first if the directory needs a larger array. */
@@ -2977,18 +2983,6 @@ static bool task_database_expand_archive(manual_scan_handle_t *_db,
    return added;
 }
 
-/* A member stores no CRC: only the expansion, which unpacks it for
- * one, can look it up. */
-static bool task_database_members_crc0(const scan_members_t *m)
-{
-   size_t k;
-
-   for (k = 0; m && k < m->count; k++)
-      if (m->list[k].size && !m->list[k].crc)
-         return true;
-   return false;
-}
-
 static enum scan_verdict database_info_list_iterate_end_no_match(
       manual_scan_handle_t *_db,
       database_info_handle_t *db,
@@ -3004,7 +2998,7 @@ static enum scan_verdict database_info_list_iterate_end_no_match(
    if (   !path_contains_compressed_file && path_is_compressed_file(path)
        && _db->task_config->search_archives
        && (   !db_state->members
-           || task_database_members_crc0(db_state->members)
+           || db_state->members->missing_crc
            || _db->task_config->db_usage == MANUAL_CONTENT_SCAN_USE_DB_LOOSE))
    {
       archive_added = task_database_expand_archive(_db, db_state, path);
@@ -3548,15 +3542,9 @@ static bool task_database_opens_archive_ext(manual_scan_handle_t *_db,
 static bool task_database_every_wanted(manual_scan_handle_t *_db,
       const database_state_handle_t *db_state)
 {
-   size_t k;
-
-   if (   !db_state->members || !_db->task_config->search_archives
-       || _db->task_config->db_usage == MANUAL_CONTENT_SCAN_USE_DB_LOOSE)
-      return false;
-   for (k = 0; k < db_state->members->count; k++)
-      if (db_state->members->list[k].crc)
-         return true;
-   return false;
+   return db_state->members && db_state->members->has_crc
+         && _db->task_config->search_archives
+         && _db->task_config->db_usage != MANUAL_CONTENT_SCAN_USE_DB_LOOSE;
 }
 
 /* Whether the expansion would look @mb up in database @i: in the
