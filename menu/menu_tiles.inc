@@ -101,8 +101,8 @@ static int menu_tiles_hit(int x, int y)
 {
    int w = VIDEO_SCALE_W(tiles.dims);
    int h = tiles.header;
-   int index;
-   if (x < 0 || y < 0 || x >= w)
+   unsigned column, index;
+   if (x < 0 || y < 0 || x >= w || y >= (int)VIDEO_SCALE_H(tiles.dims))
       return -1;
    if (!tiles.grid)
       return (x >= w-2*h && x < w-h && y >= (int)VIDEO_SCALE_H(tiles.dims)-2*h
@@ -113,8 +113,13 @@ static int menu_tiles_hit(int x, int y)
       if (x < h) return -3;
       return -1;
    }
-   index = (y-h) / tiles.height * tiles.columns + x * tiles.columns / w;
-   return index < (int)tiles.count ? index : -1;
+   /* Match the integer cell width used by menu_tiles_frame. Ignore
+    * leftover pixels instead of wrapping them onto the next row. */
+   column = x / (w / tiles.columns);
+   if (column >= tiles.columns)
+      return -1;
+   index = (y-h) / tiles.height * tiles.columns + column;
+   return index < tiles.count ? (int)index : -1;
 }
 
 static int menu_tiles_hover(struct menu_state *st, unsigned dims)
