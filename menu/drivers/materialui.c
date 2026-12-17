@@ -1320,16 +1320,16 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
 
    static const materialui_theme_t materialui_theme_materialui = {
       /* Text (& small inline icon) colours */
-      0xDEDEDE, /* on_sys_bar */
-      0xFFFFFF, /* on_header */
+      0x49454F, /* on_sys_bar */
+      0x1D1B20, /* on_header */
       0x212121, /* list_text */
       0x381E72, /* list_text_highlighted */
       0x666666, /* list_hint_text */
       0x212121, /* list_hint_text_highlighted */
       0x000000, /* status_bar_text */
       /* Background colours */
-      0x3700B3, /* sys_bar_background */
-      0x6200ee, /* title_bar_background */
+      0xF3EDF7, /* sys_bar_background */
+      0xF3EDF7, /* title_bar_background */
       0xF5F5F6, /* list_background */
       0xEADDFF, /* list_highlighted_background */
       0xF3EDF7, /* nav_bar_background */
@@ -1358,7 +1358,7 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0xCAC4D0, /* divider */
       0x000000, /* screen_fade */
       0xF5F5F6, /* missing_thumbnail_icon */
-      0.3f,     /* header_shadow_opacity */
+      0.10f,    /* header_shadow_opacity */
       0.35f,    /* landscape_border_shadow_opacity */
       0.45f,    /* status_bar_shadow_opacity */
       0.1f,     /* selection_marker_shadow_opacity */
