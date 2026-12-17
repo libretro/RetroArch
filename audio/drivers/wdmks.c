@@ -4621,7 +4621,7 @@ static int wdmks_mic_read(void *driver_context, void *mic_context,
          size_t take = len - done;
          if (take > avail)
             take = avail;
-         take -= take % m->out_bytes;
+         /* Both the request and buffered capture contain whole samples. */
          fifo_read(m->fifo, dst + done, take);
          done += take;
          continue;

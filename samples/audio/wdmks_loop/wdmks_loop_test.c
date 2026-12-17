@@ -1748,6 +1748,9 @@ static void run_buffered_capture_error(void)
    check(wdmks_mic_wait_readable(&d, &m, sizeof(output) + sizeof(int16_t))
          == sizeof(output) && !completion_polls,
          "full capture FIFO satisfies an oversized wait without polling");
+   check(wdmks_mic_read(&d, &m, output, sizeof(output) - 1) == 2 * sizeof(int16_t)
+         && FIFO_READ_AVAIL(m.fifo) == sizeof(int16_t) && !completion_polls,
+         "odd-sized buffered read leaves the last whole sample queued");
    completed_packet = NULL;
    packet_result = ERROR_IO_INCOMPLETE;
    fifo_free(m.fifo);
