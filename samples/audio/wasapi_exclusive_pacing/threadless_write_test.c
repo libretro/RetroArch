@@ -72,8 +72,18 @@ static int ac3_retry(IAudioRenderClient *renderer)
       memset(region, 0, w.ac3_frame_size);
    passed = passed && audio_wasapi.write_end(&w, w.ac3_frame_size) == (ssize_t)w.ac3_frame_size &&
          !memcmp(period, first + sizeof(period), sizeof(period)) &&
-         retro_spsc_read(&w.ring, first, sizeof(first)) == sizeof(first) &&
+         retro_spsc_peek(&w.ring, first, sizeof(first)) == sizeof(first) &&
          iec61937_probe(first, sizeof(first), &type, &payload) && type == IEC61937_AC3;
+   /* A blocking submit that fails before queuing the new burst must
+    * charge only the previous burst against subsequent input room. */
+   w.flags &= ~WASAPI_FLG_NONBLOCK;
+   reject_release = true;
+   SetEvent(w.write_event);
+   passed = passed && wasapi_write(&w, input, sizeof(input)) < 0;
+   reject_release = false;
+   SetEvent(w.write_event);
+   passed = passed && audio_wasapi.wait_writable(&w, w.ac3_frame_size) ==
+         sizeof(period) / w.frame_size * w.ac3_frame_size;
    CloseHandle(w.write_event);
    rac3_encoder_free(w.ac3);
    retro_spsc_free(&w.ring);

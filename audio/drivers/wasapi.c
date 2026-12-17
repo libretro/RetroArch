@@ -188,6 +188,7 @@ typedef struct
    rac3_encoder_t *ac3;
    float         *ac3_in;         /* 1536 frames of the layout */
    unsigned       ac3_in_frames;  /* collected so far */
+#ifdef HAVE_THREADS
    /* Frames the frontend has written that the device has not taken:
     * the ring's and the encoder's together, an atomic counter so
     * write_avail() reads one figure - read as two, from two threads,
@@ -197,7 +198,6 @@ typedef struct
     * a real RMW atomic rather than the fifo lock it lived under. An
     * int is ample - it counts frames bounded by the ring. */
    retro_atomic_int_t  ac3_inflight;
-#ifdef HAVE_THREADS
    /* The device's own clock, where the endpoint offers one. See the
     * acquisition in wasapi_init_client() for why the event count is
     * not the same thing. */
@@ -313,6 +313,7 @@ static const char *wasapi_wave_format_name(const WAVEFORMATEXTENSIBLE *format)
    return "<unknown>";
 }
 
+#ifdef HAVE_THREADS
 /* bytes of the carrier left the ring for the device; atomic,
  * where there is one */
 static INLINE void wasapi_ac3_drained(wasapi_t *w, size_t bytes)
@@ -333,6 +334,7 @@ static INLINE void wasapi_ac3_drained(wasapi_t *w, size_t bytes)
       }
    }
 }
+#endif
 
 #ifdef HAVE_MICROPHONE
 /* Only the microphone path reports Win32 errors through this. */
@@ -2334,7 +2336,9 @@ static HRESULT wasapi_release_audio(wasapi_t *w, BYTE *dest, UINT32 frames, size
    if (SUCCEEDED(hr) && bytes)
    {
       retro_spsc_read_end(&w->ring, bytes);
+#ifdef HAVE_THREADS
       wasapi_ac3_drained(w, bytes);
+#endif
    }
    return hr;
 }
@@ -2908,7 +2912,9 @@ static ssize_t wasapi_write_ac3(wasapi_t *w, const void *data, size_t len)
          memcpy(slot, src + done * w->ac3_frame_size, take * w->ac3_frame_size);
       w->ac3_in_frames += (unsigned)take;
       done             += take;
+#ifdef HAVE_THREADS
       retro_atomic_fetch_add_int(&w->ac3_inflight, (int)take);
+#endif
       if (w->ac3_in_frames == 1536)
       {
          size_t n = rac3_encode_frame(w->ac3, pcm, w->ac3_frame, rac3_encoder_frame_bytes(w->ac3));
@@ -3298,13 +3304,17 @@ static size_t wasapi_write_avail(void *wh)
    {
       if (w->ac3)
       {
-         /* In the frontend's frames: the buffer's frames less those in
-          * flight - the fifo's and the encoder's, one figure kept under
-          * the lock (a burst is 1536 carrier frames for 1536 layout
-          * frames, so the two counts add). */
          size_t cap = w->fifo_size / w->frame_size;
+#ifdef HAVE_THREADS
          size_t inflight =
                (size_t)retro_atomic_load_acquire_int(&w->ac3_inflight);
+#else
+         /* One thread owns both buffers. Count only PCM still staged
+          * and carrier bytes actually queued, including a partial frame. */
+         size_t bytes = retro_spsc_read_avail(&w->ring);
+         size_t inflight = w->ac3_in_frames + bytes / w->frame_size +
+               (bytes % w->frame_size != 0);
+#endif
          return (cap > inflight ? cap - inflight : 0) * w->ac3_frame_size;
       }
       return wasapi_room_at_capacity(w, w->fifo_size);
