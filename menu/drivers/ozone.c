@@ -7129,7 +7129,7 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
          node->cover->ticker_selected = false;
       if (y + height < top || y >= bottom)
          continue;
-      if (!in_sidebar && i == selection)
+      if (title_selected)
          ozone_draw_cursor(ozone, p_disp, userdata, video_dims,
                x + ozone->dimensions.spacer_3px,
                width - ozone->dimensions.spacer_5px, height, y,
