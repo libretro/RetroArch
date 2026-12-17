@@ -7637,6 +7637,7 @@ bool runloop_event_init_core(
                      title_size - _len)) >= title_size)
             _len = title_size - 1;
       }
+      video_st->title_buf_len = (uint8_t)_len;
    }
 
    if (!sys_info->info.valid_extensions)

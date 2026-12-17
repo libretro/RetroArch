@@ -2347,6 +2347,7 @@ typedef struct
    uint8_t frame_delay_target;
    uint8_t frame_delay_effective;
    bool frame_delay_pause;
+   uint8_t title_buf_len; /* Stored bytes in title_buf, excluding NUL */
    /* What the driver pacing backend last answered: the mode the
     * runloop asked it for, and why it is or is not in effect. Main
     * thread. */

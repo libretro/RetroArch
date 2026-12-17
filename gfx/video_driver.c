@@ -13579,8 +13579,8 @@ static void video_driver_frame_present(const void *data, unsigned width,
           * a title halfway through being assembled. */
          VIDEO_TITLE_LOCK(video_st);
          title = VIDEO_TITLE_SCRATCH(video_st);
-         __len = strlcpy(title, video_st->title_buf,
-               VIDEO_WINDOW_TITLE_LEN);
+         __len = video_st->title_buf_len;
+         memcpy(title, video_st->title_buf, __len + 1);
 
          __len = video_status_append(title, VIDEO_WINDOW_TITLE_LEN,
                __len, status_text, _len);
@@ -13600,8 +13600,9 @@ static void video_driver_frame_present(const void *data, unsigned width,
       last_memory_count = 0;
 
       VIDEO_TITLE_LOCK(video_st);
-      video_title_publish(video_st, strlcpy(VIDEO_TITLE_SCRATCH(video_st),
-            video_st->title_buf, VIDEO_WINDOW_TITLE_LEN));
+      memcpy(VIDEO_TITLE_SCRATCH(video_st), video_st->title_buf,
+            video_st->title_buf_len + 1);
+      video_title_publish(video_st, video_st->title_buf_len);
       VIDEO_TITLE_UNLOCK(video_st);
 
       status_text[0] = '\0';
