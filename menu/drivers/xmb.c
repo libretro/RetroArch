@@ -8206,6 +8206,9 @@ static void xmb_render(void *data,
    if (!xmb)
       return;
 
+   if (menu_tiles_update(dims, xmb->show_fullscreen_thumbnails || xmb->show_screensaver
+            || xmb->media.settings_open))
+      return;
    menu_media_controls_settings_iterate(&xmb->media);
 
    if (startup_token && xmb->thumbnails.pending == XMB_PENDING_THUMBNAIL_NONE
@@ -9543,6 +9546,8 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
    if (!xmb)
       return;
 
+   if (menu_tiles_frame(video_info, xmb->font2 ? xmb->font2 : xmb->font))
+      return;
    xmb->changed_setting_color = video_info->menu.changed_setting_color;
 
    /* Cache the per-frame size on the handle so non-render paths

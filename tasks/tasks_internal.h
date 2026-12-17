@@ -341,6 +341,7 @@ bool task_push_image_load_ex(const char *fullpath, unsigned load_flags,
  * order.  Returns false (and takes nothing) for non-image tasks,
  * non-video images, or when no stream is held. */
 struct data_transfer;
+size_t task_image_source_size(retro_task_t *task);
 bool task_image_detach_video_stream(retro_task_t *task,
       void **stream, enum image_type_enum *type,
       struct data_transfer **xfer_owner, void **buf, size_t *len);

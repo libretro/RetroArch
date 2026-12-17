@@ -171,6 +171,8 @@ typedef struct gfx_thumbnail_tag
    const char *path;
    unsigned upscale_threshold;
    bool park;                    /* land parked, not uploaded */
+   int64_t *poster_duration;     /* persistent browser slot, poster callback only */
+   uint64_t *poster_bytes;
 } gfx_thumbnail_tag_t;
 
 /* Queued requests outlive the caller's path. Keep a copy with the tag
@@ -1492,7 +1494,7 @@ static void gfx_thumbnail_still_landed(retro_task_t *task,
    bool fade_enabled                  = false;
 
    /* Sanity check */
-   if (!thumbnail_tag)
+   if (!thumbnail_tag || !thumbnail_tag->thumbnail)
       goto end;
 
    /* Ensure that we are operating on the correct
@@ -1608,6 +1610,7 @@ open_anim:
     * at the second displayed frame, which the static texture just
     * uploaded precedes.  The path-based open remains for animated
     * WEBP and any load where no stream was held. */
+   if (thumbnail_tag->path)
    {
       void *vstream               = NULL;
       struct data_transfer *vxfer = NULL;
@@ -2213,6 +2216,59 @@ void gfx_thumbnail_set_missing(gfx_thumbnail_t *thumbnail)
       return;
    gfx_thumbnail_reset(thumbnail);
    GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_MISSING);
+}
+
+static void gfx_thumbnail_poster_done(retro_task_t *task,
+      void *data, void *userdata, const char *err)
+{
+   gfx_thumbnail_tag_t *tag = (gfx_thumbnail_tag_t*)userdata;
+   /* Scrolling can reuse this stable slot before the previous task lands. */
+   if (!gfx_thumbnail_has_file(tag->thumbnail, tag->path))
+      tag->thumbnail = NULL;
+   else
+   {
+      void *stream, *buffer;
+      size_t length;
+      enum image_type_enum type;
+      struct data_transfer *transfer;
+      *tag->poster_bytes = task_image_source_size(task);
+      if (task_image_detach_video_stream(task, &stream, &type,
+               &transfer, &buffer, &length))
+      {
+         *tag->poster_duration = image_transfer_anim_stream_duration_ns(stream, type) / 1000;
+         image_transfer_anim_stream_free(stream, type);
+         data_transfer_free(transfer);
+      }
+   }
+   tag->path = NULL; /* Do not reopen an animation for a grid still. */
+   gfx_thumbnail_still_landed(task, (struct texture_image*)data, tag, -1, false);
+}
+
+void gfx_thumbnail_request_poster(const char *path, gfx_thumbnail_t *thumbnail,
+      int64_t *duration_us, uint64_t *bytes)
+{
+   gfx_thumbnail_tag_t *tag;
+   size_t len;
+   gfx_thumbnail_reset(thumbnail);
+   thumbnail->file_hash = gfx_thumbnail_file_hash(path, &len);
+   *duration_us = 0;
+   if (!(tag = gfx_thumbnail_new_tag(path, len)))
+      return;
+   tag->poster_duration = duration_us;
+   tag->poster_bytes = bytes;
+   tag->thumbnail = thumbnail;
+   tag->list_id = thumbnail->list_id = gfx_thumb_st.list_id;
+   tag->upscale_threshold = 0;
+   tag->park = false;
+   tag->parked = NULL;
+   GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_PENDING);
+   if (!task_push_image_load_ex(tag->path,
+            GFX_THUMBNAIL_LOAD_FLAGS | TASK_IMAGE_LOAD_BORROW_PATHS,
+            0, 192, gfx_thumbnail_poster_done, tag))
+   {
+      free(tag);
+      gfx_thumbnail_set_missing(thumbnail);
+   }
 }
 
 void gfx_thumbnail_request_file(

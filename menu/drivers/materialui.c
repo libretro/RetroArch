@@ -5385,6 +5385,9 @@ static void materialui_render(void *data,
    if (!mui || !list)
       return;
 
+   if (menu_tiles_update(dims, (mui->flags & (MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS | MUI_FLAG_SHOW_SCREENSAVER))
+            || mui->media.settings_open))
+      return;
    mui->mouse_hover_row = 0;
    menu_media_controls_settings_iterate(&mui->media);
    /* The viewer may fail to reopen or be dismissed before its media
@@ -10135,6 +10138,8 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
    if (!mui)
       return;
 
+   if (menu_tiles_frame(video_info, mui->font_data.hint.font))
+      return;
    mui->changed_setting_color = video_info->menu.changed_setting_color;
 
    /* Snapshot context generation — if materialui_context_destroy()

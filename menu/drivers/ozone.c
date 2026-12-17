@@ -13346,6 +13346,11 @@ static void ozone_render(void *data,
    if (!ozone)
       return;
 
+   if (menu_tiles_update(dims,
+            (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
+            || (ozone->flags & OZONE_FLAG_SHOW_SCREENSAVER)
+            || ozone->more_open || ozone->media.settings_open))
+      return;
    if (ozone->reduce_motion != settings->bools.ozone_reduce_motion)
    {
       ozone->reduce_motion = settings->bools.ozone_reduce_motion;
@@ -15895,6 +15900,8 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
    if (!ozone)
       return;
 
+   if (menu_tiles_frame(video_info, ozone->fonts.footer.font))
+      return;
    ozone->changed_setting_color = video_info->menu.changed_setting_color;
 
    /* Snapshot context generation — if ozone_context_destroy()

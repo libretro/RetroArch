@@ -11448,6 +11448,8 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
 
    if (!pix || !pix->fb)
       return;
+   if (menu_tiles_update(dims, pix->media_active || pix->media.settings_open))
+      return;
    pix16_media_update(pix, dims);
    if (pix->media_active)
    {
@@ -12065,6 +12067,8 @@ static void pix16_frame(void *data, video_frame_info_t *video_info)
 {
    pix16_t *pix                   = (pix16_t*)data;
    video_driver_state_t *video_st = video_state_get_ptr();
+   if (pix && menu_tiles_frame(video_info, pix->media_font))
+      return;
    if (pix && pix16_media_frame(pix, video_info)) return;
    /* widescreen with no game: the menu fills the whole screen whatever
     * the aspect ratio setting is (that one is for the games) */

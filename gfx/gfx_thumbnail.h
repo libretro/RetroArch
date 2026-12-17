@@ -506,6 +506,10 @@ bool gfx_thumbnail_request_music_file(const char *path, gfx_thumbnail_t *thumbna
  * that is not there - reset, status missing - without asking the disk */
 void gfx_thumbnail_set_missing(gfx_thumbnail_t *thumbnail);
 
+/* A bounded still for a persistent browser slot. Never starts playback. */
+void gfx_thumbnail_request_poster(const char *path, gfx_thumbnail_t *thumbnail,
+      int64_t *duration_us, uint64_t *bytes);
+
 void gfx_thumbnail_request_file(
       const char *file_path, gfx_thumbnail_t *thumbnail,
       unsigned gfx_thumbnail_upscale_threshold);

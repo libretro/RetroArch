@@ -20,6 +20,9 @@
 #include <formats/image.h>
 #include "menu_media_browser.h"
 #include "menu_media_controls.h"
+#include "../gfx/video_driver.h"
+#include "../gfx/gfx_display.h"
+#include "../msg_hash_lbl_str.h"
 #include "../configuration.h"
 #include "../defaults.h"
 #include "../playlist.h"
@@ -478,3 +481,5 @@ opened:
       *title = '\0';
    return true;
 }
+
+#include "menu_tiles.inc"

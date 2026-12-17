@@ -62,6 +62,7 @@
 #endif
 
 #include "menu_driver.h"
+#include "menu_media_browser.h"
 #include "menu_bind_trigger.h"
 #include "menu_dirwalk.h"
 #include "menu_timedate.h"
@@ -4654,6 +4655,8 @@ end:
 int menu_entry_action(menu_entry_t *entry, size_t i, enum menu_action action)
 {
    struct menu_state *menu_st     = &menu_driver_state;
+   if (menu_tiles_action(action))
+      return 0;
    /* A filtered archive can have no rows at all. Back still belongs
     * to the browser even when there is no entry callback to invoke. */
    if (action == MENU_ACTION_CANCEL)
@@ -5144,6 +5147,7 @@ void menu_driver_frame(bool menu_is_alive, video_frame_info_t *video_info)
 #endif
       p_disp->media_shader_active = video_info->media_shader_active;
       menu_st->driver_ctx->frame(menu_st->userdata, video_info);
+      menu_tiles_button(video_info);
       /* Nothing the menu gathered may still be waiting when the frame
        * it belongs to is over */
       gfx_display_flush_batch(p_disp);
@@ -5466,6 +5470,7 @@ void menu_driver_context_rebuild(void)
    /* context_reset loads every texture into its slot without looking
     * at what the slot held, so on its own it leaks the set already
     * loaded. Release that set first, as on a video driver swap. */
+   menu_tiles_reset();
    if (menu_st->driver_ctx->context_destroy)
       menu_st->driver_ctx->context_destroy(menu_st->userdata);
    if (menu_st->driver_ctx->context_reset)
@@ -6969,6 +6974,8 @@ unsigned menu_event(
 static bool menu_input_wheel_scroll(struct menu_state *menu_st,
       int notches)
 {
+   if (menu_tiles_action(notches < 0 ? MENU_ACTION_UP : MENU_ACTION_DOWN))
+      return true;
    if (     menu_st->driver_ctx
          && menu_st->driver_ctx->wheel_scroll)
       return menu_st->driver_ctx->wheel_scroll(
@@ -8203,6 +8210,7 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
          menu_displaylist_staged_deinit();
          if (menu_media_launch_browsing || (menu_driver_media_startup_token() & 1))
             menu_driver_media_open(NULL);
+         menu_tiles_reset();
          if (     menu_st->driver_ctx
                && menu_st->driver_ctx->context_destroy)
             menu_st->driver_ctx->context_destroy(menu_st->userdata);
@@ -8358,6 +8366,8 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
                point->retcode = 0;
                return false;
             }
+            if (menu_tiles_pointer(point->x, point->y, dims, true, &point->retcode))
+               return true;
             if (!menu_st->driver_ctx || !menu_st->driver_ctx->pointer_down)
             {
                point->retcode = 0;
@@ -8388,6 +8398,8 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
                point->retcode = 0;
                return false;
             }
+            if (menu_tiles_pointer(point->x, point->y, dims, false, &point->retcode))
+               return true;
             if (!menu_st->driver_ctx || !menu_st->driver_ctx->pointer_up)
             {
                point->retcode = 0;

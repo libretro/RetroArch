@@ -374,6 +374,15 @@ bool task_image_load_handler(retro_task_t *task)
    return true;
 }
 
+size_t task_image_source_size(retro_task_t *task)
+{
+   nbio_handle_t *nbio = task ? (nbio_handle_t*)task->state : NULL;
+   size_t length = 0;
+   if (nbio && nbio->xfer && BIT32_GET(nbio->status_flags, NBIO_FLAG_IMAGE_TASK))
+      data_transfer_ptr(nbio->xfer, &length);
+   return length;
+}
+
 bool task_image_detach_video_stream(retro_task_t *task,
       void **stream, enum image_type_enum *type,
       struct data_transfer **xfer_owner, void **buf, size_t *len)

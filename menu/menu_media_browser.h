@@ -3,6 +3,12 @@
 #include "menu_driver.h"
 #include "../gfx/gfx_thumbnail.h"
 RETRO_BEGIN_DECLS
+bool menu_tiles_update(unsigned dims, bool blocked);
+bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font);
+void menu_tiles_button(video_frame_info_t *info);
+bool menu_tiles_action(enum menu_action action);
+bool menu_tiles_pointer(int x, int y, unsigned dims, bool down, int *result);
+void menu_tiles_reset(void);
 bool menu_media_music_supported(const char *path);
 bool menu_media_open_dvd_file(gfx_thumbnail_t *primary,
       gfx_thumbnail_t *secondary, const char *path);
