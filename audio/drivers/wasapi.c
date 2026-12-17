@@ -1312,6 +1312,23 @@ static void wasapi_microphone_free(void *driver_context)
       free(wasapi);
 }
 
+/* The packet has already been checked against FIFO_WRITE_AVAIL. */
+static void wasapi_microphone_queue_silence(fifo_buffer_t *fifo, size_t bytes)
+{
+   size_t tail = fifo->size - fifo->end;
+   if (bytes < tail)
+   {
+      memset(fifo->buffer + fifo->end, 0, bytes);
+      fifo->end += bytes;
+   }
+   else
+   {
+      memset(fifo->buffer + fifo->end, 0, tail);
+      memset(fifo->buffer, 0, bytes - tail);
+      fifo->end = bytes - tail;
+   }
+}
+
 /* A reader with an empty FIFO can take its prefix straight from the
  * device packet. Queue the remainder before releasing the packet.
  * A prefetch (NULL destination) returns the resulting queue fill. */
@@ -1330,6 +1347,7 @@ static int wasapi_microphone_fetch(wasapi_microphone_handle_t *mic, uint8_t *dst
 
    do
    {
+      size_t previous_end       = mic->buffer->end;
       BYTE *mic_input           = NULL;
       UINT32 frames_read        = 0;
       UINT32 bytes_read         = 0;
@@ -1362,18 +1380,13 @@ static int wasapi_microphone_fetch(wasapi_microphone_handle_t *mic, uint8_t *dst
             delivered += direct;
             bytes_read -= (UINT32)direct;
          }
-         if (buffer_status_flags & AUDCLNT_BUFFERFLAGS_SILENT)
+         if (bytes_read)
          {
-            static const uint8_t silence[1024] = {0};
-            while (bytes_read)
-            {
-               size_t chunk = MIN(bytes_read, sizeof(silence));
-               fifo_write(mic->buffer, silence, chunk);
-               bytes_read -= (UINT32)chunk;
-            }
+            if (buffer_status_flags & AUDCLNT_BUFFERFLAGS_SILENT)
+               wasapi_microphone_queue_silence(mic->buffer, bytes_read);
+            else
+               fifo_write(mic->buffer, mic_input, bytes_read);
          }
-         else if (bytes_read)
-            fifo_write(mic->buffer, mic_input, bytes_read);
       }
       else /* Not enough space for new frames, so we can't consume this packet right now */
          frames_read = 0;
@@ -1383,6 +1396,7 @@ static int wasapi_microphone_fetch(wasapi_microphone_handle_t *mic, uint8_t *dst
       hr = _IAudioCaptureClient_ReleaseBuffer(mic->capture, frames_read);
       if (FAILED(hr))
       {
+         mic->buffer->end = previous_end;
          RARCH_ERR("[WASAPI mic] Failed to release capture device \"%s\"'s buffer after consuming %u frames: %s.\n",
             mic->device_name, frames_read, mmdevice_hresult_name(hr));
          return committed ? (int)committed : -1;

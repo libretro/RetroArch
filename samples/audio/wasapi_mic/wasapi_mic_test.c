@@ -38,6 +38,7 @@ static unsigned failures = 0;
 
 static BYTE     g_packet[PACKET_FRAMES * FRAME_BYTES];
 static DWORD g_flags;
+static bool g_fail_release;
 static unsigned g_acquired;
 static unsigned g_packets;      /* packets waiting */
 static unsigned g_taken;        /* packets the driver released whole */
@@ -58,6 +59,8 @@ static HRESULT cc_getbuffer(IAudioCaptureClient *t, BYTE **pp, UINT32 *n, DWORD 
 static HRESULT cc_releasebuffer(IAudioCaptureClient *t, UINT32 n)
 {
    (void)t;
+   if (g_fail_release)
+      return E_FAIL;
    if (n == PACKET_FRAMES && g_packets)
    {
       g_packets--;
@@ -110,6 +113,9 @@ int main(void)
    open_shared(&mic, 64);
    memset(g_packet, 0x7f, sizeof(g_packet));
    memset(out, 0x7f, sizeof(g_packet));
+   /* Leave the cursor near the ring end and dirty the destination. */
+   fifo_write(mic.buffer, g_packet, sizeof(g_packet));
+   fifo_read(mic.buffer, out, sizeof(g_packet));
    g_flags = AUDCLNT_BUFFERFLAGS_SILENT;
    g_packets = 1;
    got = wasapi_microphone_fetch(&mic, NULL, 0);
@@ -156,6 +162,20 @@ int main(void)
          "read consumes announced packet without second event", got, sizeof(g_packet));
    CHECK(!mic.ready_bytes && g_acquired == 1, "read clears readiness", g_acquired, 1);
    CloseHandle(mic.read_event);
+   fifo_free(mic.buffer);
+
+   /* A failed release must discard only the current packet's staged tail. */
+   open_shared(&mic, 2 * PACKET_FRAMES);
+   mic.device_name = "fake";
+   g_packets = 1;
+   fifo_write(mic.buffer, g_packet, 7);
+   g_fail_release = true;
+   got = wasapi_microphone_fetch(&mic, NULL, 0);
+   CHECK(got < 0 && FIFO_READ_AVAIL(mic.buffer) == 7,
+         "failed release keeps the earlier bytes", got, -1);
+   g_fail_release = false;
+   got = wasapi_microphone_fetch(&mic, NULL, 0);
+   CHECK(got == sizeof(g_packet) + 7, "retry queues the packet once", got, sizeof(g_packet) + 7);
    fifo_free(mic.buffer);
 
    /* A setting longer than the engine buffer is kept as set. */
