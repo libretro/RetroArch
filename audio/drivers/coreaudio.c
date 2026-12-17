@@ -2388,7 +2388,10 @@ static size_t coreaudio_mic_wait_readable(void *driver_context,
       return 0;
 
    avail = retro_spsc_read_avail(&mic->ring);
-   if (avail < len)
+   /* A short FIFO can fill before the worker reaches its requested
+    * slice. Drain it now if the producer cannot add another frame. */
+   if (avail < len && (!avail ||
+            mic->ring_size - avail >= mic->format.mBytesPerFrame))
    {
       int key = retro_eventcount_prepare_wait(&mic->park);
       if (retro_spsc_read_avail(&mic->ring) != avail)
