@@ -2908,18 +2908,34 @@ static ssize_t wasapi_write_ac3_burst(wasapi_t *w, size_t frame_bytes)
 #endif
       return (ssize_t)burst;
    }
-   /* The synchronous encoder has finished reading its PCM block.
-    * Reuse that storage for the burst until the raw writer returns. */
-   burst = iec61937_wrap_ac3(w->ac3_frame, frame_bytes, 0, (uint8_t*)w->ac3_in, (size_t)1536 * w->ac3_frame_size);
-   if (!burst)
-      return -1;
+   if (room >= IEC61937_AC3_BURST_BYTES)
+   {
+      /* A physical wrap prevents packing in place. Stage just the IEC
+       * preamble and word-aligned payload, then publish the padding from
+       * shared zero storage in the same ring write. */
+      static const uint8_t padding[IEC61937_AC3_BURST_BYTES] = {0};
+      size_t prefix;
+      if (frame_bytes > IEC61937_AC3_BURST_BYTES - 8)
+         return -1;
+      prefix = 8 + frame_bytes + (frame_bytes & 1);
+      if (!iec61937_burst(IEC61937_AC3, w->ac3_frame, frame_bytes, true,
+               prefix, (uint8_t*)w->ac3_in, (size_t)1536 * w->ac3_frame_size))
+         return -1;
+      burst = retro_spsc_write_pair(&w->ring, w->ac3_in, prefix,
+            padding, IEC61937_AC3_BURST_BYTES - prefix);
 #ifdef HAVE_THREADS
-   /* Room for the wrapped copy was secured before packing. */
-   retro_spsc_write(&w->ring, w->ac3_in, burst);
-   retro_atomic_store_release_int(&w->fed, 1);
-   return (ssize_t)burst;
+      if (burst)
+         retro_atomic_store_release_int(&w->fed, 1);
+#endif
+      return (ssize_t)burst;
+   }
+#ifndef HAVE_THREADS
+   /* The threadless writer may need to drain a period during the copy. */
+   burst = iec61937_wrap_ac3(w->ac3_frame, frame_bytes, 0,
+         (uint8_t*)w->ac3_in, (size_t)1536 * w->ac3_frame_size);
+   return burst ? wasapi_write_raw(w, w->ac3_in, burst) : -1;
 #else
-   return wasapi_write_raw(w, w->ac3_in, burst);
+   return 0;
 #endif
 }
 
