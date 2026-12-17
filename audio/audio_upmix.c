@@ -596,6 +596,39 @@ static INLINE void audio_layout_record_surround_stereo(int16_t *out,
    }
 }
 
+/* Keep the selected surround pair and fold the missing pair into FL/FR. */
+static void audio_layout_record_71_to_51(int16_t *out, unsigned keep,
+      const int16_t *in, const float *fin, size_t frames)
+{
+   const unsigned fold = keep == 4 ? 6 : 4;
+   size_t f;
+   for (f = 0; f < frames; f++, out += 6)
+   {
+      unsigned side;
+      for (side = 0; side < 2; side++)
+      {
+         size_t i = f * 8 + side;
+         int32_t front, surround;
+         if (fin)
+         {
+            front = audio_float_to_s16_sat(fin[i]);
+            surround = audio_float_to_s16_sat(fin[i + fold]);
+            out[2 + side] = (int16_t)audio_float_to_s16_sat(fin[i + 2]);
+            out[4 + side] = (int16_t)audio_float_to_s16_sat(fin[i + keep]);
+         }
+         else
+         {
+            front = in[i];
+            surround = in[i + fold];
+            out[2 + side] = in[i + 2];
+            out[4 + side] = in[i + keep];
+         }
+         front += (int32_t)(surround * DOWNMIX_MINUS_3DB);
+         out[side] = (int16_t)(front > 32767 ? 32767 : front < -32768 ? -32768 : front);
+      }
+   }
+}
+
 static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
       const int16_t *in, const float *fin, uint32_t in_layout, size_t frames)
 {
@@ -640,6 +673,13 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
    if (out_layout == AUDIO_LAYOUT_STEREO && in_layout == AUDIO_LAYOUT_7POINT1)
    {
       audio_layout_record_surround_stereo(out, in, fin, frames, 8);
+      return;
+   }
+   if (in_layout == AUDIO_LAYOUT_7POINT1 &&
+         (out_layout == AUDIO_LAYOUT_5POINT1 || out_layout == AUDIO_LAYOUT_5POINT1_SURROUND))
+   {
+      audio_layout_record_71_to_51(out, out_layout == AUDIO_LAYOUT_5POINT1 ? 4 : 6,
+            in, fin, frames);
       return;
    }
    downmix_gains(in_layout, gl, gr, &n);
