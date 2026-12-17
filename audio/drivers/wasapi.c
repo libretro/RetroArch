@@ -199,6 +199,7 @@ typedef struct
     * a real RMW atomic rather than the fifo lock it lived under. An
     * int is ample - it counts frames bounded by the ring. */
    retro_atomic_int_t  ac3_inflight;
+#ifdef HAVE_THREADS
    /* The device's own clock, where the endpoint offers one. See the
     * acquisition in wasapi_init_client() for why the event count is
     * not the same thing. */
@@ -232,6 +233,7 @@ typedef struct
    double         clk_sx, clk_sy, clk_sxx, clk_sxy, clk_n;
    int            clk_ppm;
    int            clk_valid;
+#endif
    /* Whether the fifo has ever been fed: a period of silence before
     * the first audio is not an underrun. On the AC-3 path the first
     * burst is 32 ms of input and an encode away from the first write,
@@ -1936,8 +1938,6 @@ static void *wasapi_init(const char *dev_id, unsigned rate, unsigned latency,
                {
                   rac3_encoder_free(w->ac3);
                   w->ac3 = NULL;
-                  RELEASE(w->clock2);
-                  RELEASE(w->clock);
                   RELEASE(w->client);
                   w->client = NULL;
                }
@@ -2165,6 +2165,7 @@ static void *wasapi_init(const char *dev_id, unsigned rate, unsigned latency,
    if (FAILED(hr))
       goto error;
 
+#ifdef HAVE_THREADS
    /* The device's own clock, where it has one. frames_consumed() is
     * specified as frames the device has consumed on its own clock,
     * and what it returned was service events counted and multiplied
@@ -2209,6 +2210,7 @@ static void *wasapi_init(const char *dev_id, unsigned rate, unsigned latency,
          w->clock2 ? "hardware position, in frames (IAudioClock2)"
          : w->clock ? "stream position (IAudioClock)"
          : "none; the service events are counted instead");
+#endif
 
 #ifdef WASAPI_PRESENTATION
    if (audio_driver_presentation_requested() && w->clock && !w->clock_start && !w->ac3)
@@ -2294,8 +2296,10 @@ error:
     * the event and the client it waits on go away. */
    wasapi_pump_stop(w);
 #endif
+#ifdef HAVE_THREADS
    RELEASE(w->clock2);
    RELEASE(w->clock);
+#endif
    RELEASE(w->renderer);
    RELEASE(w->client);
    RELEASE(w->device);
@@ -3236,8 +3240,10 @@ static void wasapi_free(void *wh)
    record_pyrowave_clock_free(w->presentation);
 #endif
 
+#ifdef HAVE_THREADS
    RELEASE(w->clock2);
    RELEASE(w->clock);
+#endif
    RELEASE(w->renderer);
    RELEASE(w->client);
    RELEASE(w->device);
@@ -3557,11 +3563,17 @@ static enum audio_thread_grant wasapi_thread_grant(void *wh)
 /* The device clock, for the statistics overlay. */
 static bool wasapi_device_clock_ppm(void *wh, double *ppm)
 {
+#ifdef HAVE_THREADS
    wasapi_t *w = (wasapi_t*)wh;
    if (!w || !w->clk_valid)
       return false;
    *ppm = (double)w->clk_ppm;
    return true;
+#else
+   (void)wh;
+   (void)ppm;
+   return false;
+#endif
 }
 
 static size_t wasapi_frames_consumed(void *wh)

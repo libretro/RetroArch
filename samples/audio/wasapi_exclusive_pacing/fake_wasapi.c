@@ -453,8 +453,12 @@ static HRESULT c_getservice(IAudioClient *t, REFIID iid, void **out)
 {
    fake_client_t *c = (fake_client_t*)t->fake;
    if (memcmp(iid, &IID_IAudioRenderClient, sizeof(GUID)) == 0) { c->refs++; *out = &c->render; return S_OK; }
-   if (memcmp(iid, &mmdevice_IID_IAudioClock, sizeof(GUID)) == 0 && c->have_clock)
-   { c->refs++; *out = &c->clock; return S_OK; }
+   if (memcmp(iid, &mmdevice_IID_IAudioClock, sizeof(GUID)) == 0)
+   {
+      c->stats.clock_requests++;
+      if (c->have_clock)
+      { c->refs++; *out = &c->clock; return S_OK; }
+   }
    *out = NULL;
    return E_NOINTERFACE;
 }

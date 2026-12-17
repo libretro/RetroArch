@@ -171,6 +171,7 @@ static int shared_lend(IAudioRenderClient *renderer)
 static int playback_lifecycle(bool exclusive)
 {
    settings_t *settings = config_get_ptr();
+   fake_device_stats_t stats;
    unsigned rate = 0;
    wasapi_t *w;
    int passed;
@@ -179,7 +180,8 @@ static int playback_lifecycle(bool exclusive)
    w = (wasapi_t*)audio_wasapi.init(NULL, 48000, 64, &rate);
    if (!w)
       return 0;
-   passed = rate == 48000 && audio_wasapi.alive(w) &&
+   fake_device_stats(&stats);
+   passed = !stats.clock_requests && rate == 48000 && audio_wasapi.alive(w) &&
          !!(w->flags & WASAPI_FLG_EXCLUSIVE) == exclusive &&
          (exclusive || w->ring.capacity == 256 * w->frame_size);
    audio_wasapi.free(w);
