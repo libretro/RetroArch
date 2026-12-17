@@ -1445,13 +1445,12 @@ static void rpdf_affine_glyph(struct rpdf_cmap *map,unsigned glyph,
 
 static int rpdf_bound(double value,int lo,int hi);
 
-static int rpdf_simple_string(const char **cursor,const char *end,
-      struct rpdf_cmap *map,double *pen,double size,double spacing,double word,
-      double xx,double xy,double yx,double yy,double origin_x,double origin_y,
-      uint32_t color,int visible,uint32_t *pixels,unsigned w,unsigned h)
+/* Return one decoded PDF string byte, zero at its delimiter, or -1 on error. */
+static int rpdf_text_byte(const char **cursor,const char *end,int hex,
+      int *depth,unsigned *value)
 {
    const char *s=*cursor;
-   int hex=*s++=='<',depth=1;
+
    while (s<end)
    {
       unsigned ch=(unsigned char)*s++;
@@ -1459,20 +1458,20 @@ static int rpdf_simple_string(const char **cursor,const char *end,
       {
          int high,low=0;
          if (isspace(ch)) continue;
-         if (ch=='>') break;
+         if (ch=='>') { *cursor=s; return 0; }
          high=rpdf_hex_digit(ch);
          while (s<end && isspace((unsigned char)*s)) s++;
-         if (s==end) return 0;
+         if (s==end) return -1;
          if (*s!='>') low=rpdf_hex_digit(*s++);
-         if (high<0 || low<0) return 0;
+         if (high<0 || low<0) return -1;
          ch=(high<<4)|low;
       }
-      else if (ch==')' && !--depth) break;
-      else if (ch=='(') depth++;
+      else if (ch==')' && !--*depth) { *cursor=s; return 0; }
+      else if (ch=='(') (*depth)++;
       else if (ch==92)
       {
          unsigned n;
-         if (s==end) return 0;
+         if (s==end) return -1;
          ch=(unsigned char)*s++;
          if (ch==13 || ch==10) { if (ch==13 && s<end && *s==10) s++; continue; }
          if (ch>='0' && ch<='7')
@@ -1488,6 +1487,23 @@ static int rpdf_simple_string(const char **cursor,const char *end,
          else if (ch=='f') ch=12;
          else if (ch=='t') ch=9;
       }
+      *value=ch;
+      *cursor=s;
+      return 1;
+   }
+   return -1;
+}
+
+static int rpdf_simple_string(const char **cursor,const char *end,
+      struct rpdf_cmap *map,double *pen,double size,double spacing,double word,
+      double xx,double xy,double yx,double yy,double origin_x,double origin_y,
+      uint32_t color,int visible,uint32_t *pixels,unsigned w,unsigned h)
+{
+   const char *s=*cursor;
+   int hex=*s++=='<',depth=1,status;
+   unsigned ch;
+   while ((status=rpdf_text_byte(&s,end,hex,&depth,&ch))>0)
+   {
       if (visible && map->simple_gid[ch])
       {
          double x=origin_x+xx*(*pen),y=origin_y-xy*(*pen);
@@ -1518,7 +1534,7 @@ static int rpdf_simple_string(const char **cursor,const char *end,
       *pen+=map->widths[ch]*size/1000+spacing+(ch==' ' ? word : 0);
    }
    *cursor=s;
-   return s<end;
+   return status==0;
 }
 
 struct rpdf_image
@@ -2210,7 +2226,13 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
          for (i=0;i<map_count && maps[i]->font!=state.font;i++) {}
          if (i==map_count)
          {
-            if (i==32 || !(maps[i]=(struct rpdf_cmap*)calloc(1,sizeof(*maps[i])))) goto fail;
+            /* Only the current text operation borrows a cached face. */
+            if (i==sizeof(maps)/sizeof(maps[0]))
+            {
+               i=--map_count;
+               rpdf_free_font(maps[i]);
+            }
+            if (!(maps[i]=(struct rpdf_cmap*)calloc(1,sizeof(*maps[i])))) goto fail;
             map_count++;
             if (!rpdf_simple_face(p,state.font,maps[i])) goto fail;
          }
@@ -2250,7 +2272,7 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
          s+=2;
          continue;
       }
-      if (in_text && (*s == '(' || (*s == '<' && !state.cid_string)))
+      if (in_text && !state.cid_string && (*s == '(' || *s == '<'))
       {
          int hex = *s == '<';
          const char *closing = ++s;
@@ -2357,7 +2379,7 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
          text_x=pen;
          continue;
       }
-      if (in_text && (*s == '[' || *s == '<') && state.font_stream)
+      if (in_text && (*s == '[' || *s == '<' || *s == '(') && (state.cid_string || state.font_stream))
       {
          unsigned i;
          int array = *s == '[';
@@ -2365,18 +2387,25 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
          for (i = 0; i < map_count && maps[i]->font != state.font; i++) {}
          if (i == map_count)
          {
-            if (i == 32 || !(maps[i] = (struct rpdf_cmap*)calloc(1,sizeof(*maps[i])))) goto fail;
+            /* Only the current text operation borrows a cached face. */
+            if (i==sizeof(maps)/sizeof(maps[0]))
+            {
+               i=--map_count;
+               rpdf_free_font(maps[i]);
+            }
+            if (!(maps[i] = (struct rpdf_cmap*)calloc(1,sizeof(*maps[i])))) goto fail;
             map_count++;
             rpdf_load_face(p,state.font,maps[i]);
-            if (!rpdf_load_cmap(p,state.font_stream,maps[i])) goto fail;
+            if (state.font_stream && !rpdf_load_cmap(p,state.font_stream,maps[i])) goto fail;
          }
          if (array) s++;
          while ((s = rpdf_content_space(s,end)) < end && *s != ']')
          {
-            if (*s == '<')
+            if (*s == '<' || *s == '(')
             {
-               s++;
-               while (s < end && *s != '>')
+               int hex=*s++=='<',depth=1,status;
+               unsigned high,low;
+               while ((status=rpdf_text_byte(&s,end,hex,&depth,&high))>0)
                {
                   unsigned cid, ch;
                   int x,y,dx,dy;
@@ -2384,7 +2413,9 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
                   int width_px = (int)ceil(fabs(state.sx)*state.font_size*0.5);
                   double px = state.tx+state.sx*pen-x_min;
                   double py = h-(state.ty+state.sy*text_y-y_min);
-                  if (end-s < 4 || !rpdf_hex_word(s,&cid) || height_px > scale*256 || width_px > scale*256 ||
+                  if (rpdf_text_byte(&s,end,hex,&depth,&low)!=1) goto fail;
+                  cid=(high<<8)|low;
+                  if (height_px > scale*256 || width_px > scale*256 ||
                       fabs(px)>1000000 || fabs(py)>1000000) goto fail;
                   if (maps[i]->embedded && cid < (unsigned)maps[i]->face.num_glyphs)
                   {
@@ -2395,12 +2426,10 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
                               state.color,pixels,w,h);
                      rtt_glyph_hmetrics(&maps[i]->face,cid,&advance,&bearing);
                      pen += state.text_size*advance/maps[i]->face.units_per_em + state.char_spacing;
-                     s += 4;
                      continue;
                   }
                   ch = maps[i]->glyph[cid];
                   if (!ch) ch = '?';
-                  s += 4;
                   x = (int)floor(px);
                   y = (int)floor(py-height_px*0.8);
                   if (!state.invisible_text)
@@ -2414,8 +2443,7 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
                         }
                   pen += state.font_size*0.55 + state.char_spacing;
                }
-               if (s == end) goto fail;
-               s++;
+               if (status<0) goto fail;
             }
             else
             {
@@ -2579,8 +2607,7 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
          state.text_size = args[0];
          state.font_stream = 0;
          if (map) rpdf_reference(p,&map,&state.font_stream);
-         state.cid_string = state.font_stream &&
-               rpdf_match_name(rpdf_field(font,"/Encoding"),"/Identity-H");
+         state.cid_string = rpdf_match_name(rpdf_field(font,"/Encoding"),"/Identity-H") != NULL;
          state.font_size=(int)args[0];
       }
       else if (s-token==2 && !memcmp(token,"Tz",2) && n==1)
