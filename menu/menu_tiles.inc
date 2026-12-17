@@ -7,7 +7,7 @@ typedef struct menu_tile
    size_t index;
    int64_t duration_us;
    uint64_t bytes;
-   bool folder, poster, parent, movie, music;
+   bool folder, poster, parent, movie, music, archive;
 } menu_tile_t;
 
 typedef struct menu_tile_page
@@ -490,6 +490,7 @@ bool menu_tiles_update(unsigned dims, bool blocked)
          tile->bytes = 0;
          tile->parent = type == FILE_TYPE_PARENT_DIRECTORY;
          tile->music = type == FILE_TYPE_MUSIC;
+         tile->archive = type == FILE_TYPE_CARCHIVE;
          tile->folder = type == FILE_TYPE_DIRECTORY || tile->parent;
          format = tile->folder ? IMAGE_TYPE_NONE : image_texture_get_type(name);
          tile->movie = type == FILE_TYPE_MOVIE || format == IMAGE_TYPE_WEBM
@@ -768,6 +769,18 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
       {
          menu_tile_rect(info,x,top+size/8,size*2/5,size/5,0xD89D26);
          menu_tile_rect(info,x,top+size/4,size,size*5/8,0xFFD570);
+      }
+      else if (tile->archive)
+      {
+         int d = MAX(1, size/14);
+         int centre = x + size/2;
+         int y0 = top + (size-12*d)/2;
+         int j;
+         menu_tile_rect(info,centre-5*d,y0,10*d,12*d,0xFFB478);
+         for (j = 0; j < 6; j++)
+            menu_tile_rect(info,centre-2*d+(j&1)*d,y0+j*d,3*d,d,0x57331F);
+         menu_tile_rect(info,centre-2*d,y0+6*d,4*d,4*d,0x57331F);
+         menu_tile_rect(info,centre-d,y0+7*d,2*d,2*d,0xFFB478);
       }
       else if (tile->music)
       {
