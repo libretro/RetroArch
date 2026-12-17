@@ -1355,6 +1355,29 @@ static void run_packet_position(void)
    device_position[0] = 0;
 }
 
+static void run_missed_lap_clock(bool presentation)
+{
+   wdmks_t w;
+   double ppm;
+   loop_setup(&w);
+   w.rt_presentation = presentation;
+   w.clk_freq = 1000;
+   wdmks_rt_advance(&w, 0);
+   wdmks_clock_sample_qpc(&w, 1, 1000);
+   wdmks_clock_sample_qpc(&w, w.rate + 1, 2000);
+   wdmks_clock_sample_qpc(&w, 2 * w.rate + 1, 3000);
+   check(wdmks_device_clock_ppm(&w, &ppm) && ppm == 0, "clock measured before missed lap");
+   w.rt_last_mark -= 2 * w.rt_ring_marks;
+   wdmks_rt_advance(&w, FRAME);
+   if (presentation)
+      check(w.clk_have_anchor && wdmks_device_clock_ppm(&w, &ppm) && ppm == 0,
+            "missed register lap preserves the presentation clock fit");
+   else
+      check(!w.clk_have_anchor && !wdmks_device_clock_ppm(&w, &ppm),
+            "missed register lap invalidates the register clock fit");
+   loop_teardown(&w);
+}
+
 static void run_presentation_gap(bool threaded)
 {
    wdmks_t w;
@@ -2060,6 +2083,8 @@ int main(void)
    run_stalled_loop_write();
    run_capture_position_wait();
    run_render_position_wrap();
+   run_missed_lap_clock(false);
+   run_missed_lap_clock(true);
    run_presentation_gap(false);
    run_presentation_gap(true);
    run_packet_position();

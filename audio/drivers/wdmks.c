@@ -2372,10 +2372,14 @@ static void wdmks_rt_advance(wdmks_t *w, ULONG v)
       if (     w->rt_have_last && w->rt_ring_marks
             && now - w->rt_last_mark > w->rt_ring_marks)
       {
-         w->rt_have_last    = false;
-         w->clk_have_anchor = false;
-         w->clk_n           = 0.0;
-         lost               = true;
+         w->rt_have_last = false;
+         /* A missed lap breaks only the register-derived frame count. */
+         if (!w->rt_presentation)
+         {
+            w->clk_have_anchor = false;
+            w->clk_ppm         = AUDIO_CLOCK_PPM_NONE;
+         }
+         lost = true;
       }
       w->rt_last_mark = now;
    }
