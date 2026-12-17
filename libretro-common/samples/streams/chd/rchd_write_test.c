@@ -499,6 +499,68 @@ static void test_v5_refused(void)
    free(im.data);
 }
 
+/* The coded map is followed immediately by two metadata entries.
+ * Each byte from the map onward should be requested exactly once. */
+static void test_open_ranges(image_t *im, size_t map, int borrow)
+{
+   uint8_t entries[16 + 5 + 16 + 6] = {0};
+   uint8_t scratch[256];
+   rchd_t *chd = rchd_new();
+   rchd_request_t req;
+   size_t next = 0, end = im->size;
+   int err;
+
+   CHECK(chd != NULL, "range reader");
+   if (!chd) return;
+   memcpy(entries, "TEST", 4);
+   entries[7] = 5;
+   be32(entries + 12, (uint32_t)(end + 21));
+   memcpy(entries + 16, "first", 5);
+   memcpy(entries + 21, "TEST", 4);
+   entries[28] = 6;
+   memcpy(entries + 37, "second", 6);
+   be32(im->data + 52, (uint32_t)end);
+   CHECK(sink(im, end, entries, sizeof(entries)), "append metadata");
+   while ((err = rchd_open_step(chd, &req)) == RCHD_PENDING)
+   {
+      size_t n = req.length;
+      CHECK(req.offset == next, "no repeated header");
+      if (req.offset != next || !n || req.offset + n > im->size || n > sizeof(scratch))
+         break;
+      if (borrow)
+      {
+         memcpy(scratch, im->data + req.offset, n);
+         CHECK(rchd_feed_borrow(chd, req.offset, req.source, scratch, n)
+               == RCHD_OK, "borrow open range");
+      }
+      else
+      {
+         size_t available;
+         uint8_t *dst = rchd_feed_buffer(chd, &available);
+         CHECK(dst && available == n, "direct open range");
+         if (!dst || available != n) break;
+         if (n > 3) n = 3;
+         memcpy(dst, im->data + req.offset, n);
+         CHECK(rchd_feed(chd, dst, n) == RCHD_OK, "short open fill");
+      }
+      next += n;
+      if (next == 124) next = map;
+   }
+   memset(scratch, 0xcc, sizeof(scratch));
+   CHECK(err == RCHD_OK && next == im->size, "complete open range");
+   CHECK(rchd_metadata_count(chd) == 2, "both entries retained");
+   if (err == RCHD_OK && rchd_metadata_count(chd) == 2)
+   {
+      const rchd_metadata_t *first = rchd_metadata(chd, 0);
+      const rchd_metadata_t *second = rchd_metadata(chd, 1);
+      CHECK(first->length == 5 && !memcmp(first->data, "first", 5), "first payload");
+      CHECK(second->length == 6 && !memcmp(second->data, "second", 6), "second payload");
+   }
+   rchd_free(chd);
+   im->size = end;
+   be32(im->data + 52, 0);
+}
+
 /* Cross full and partial CRC batches with independently readable
  * stored hunks in a coded map. */
 static void test_map_batches(unsigned count, uint32_t expected_crc)
@@ -533,6 +595,8 @@ static void test_map_batches(unsigned count, uint32_t expected_crc)
       }
       rchd_free(chd);
    }
+   test_open_ranges(&im, 124 + count * HD_HUNK, 0);
+   test_open_ranges(&im, 124 + count * HD_HUNK, 1);
    /* Stored hunks start at byte 124. Flip the first map CRC byte. */
    if (im.size > 124 + count * HD_HUNK + 10)
    {

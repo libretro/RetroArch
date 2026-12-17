@@ -298,9 +298,8 @@ struct rchd
    rchd_info_t        info;
    rchd_map_entry_t  *map;
 
-   /* Raw bytes of whatever range is being collected, and how much of it
-    * has arrived. One buffer serves every step because the steps are
-    * strictly sequential. */
+   /* Outstanding bytes may reside in staging, a caller borrow or the
+    * final metadata allocation. Only pending_owned owns staging. */
    uint8_t           *pending;
    /* What the decoder allocated, kept apart from @pending because a
     * borrowed supply points @pending at the caller's memory and this
@@ -322,13 +321,9 @@ struct rchd
    uint32_t           meta_count;
 
    uint64_t           meta_offset;   /* next entry to walk, 0 when done */
-   /* Payload length of the entry being collected, once its header has
-    * been read. Held across calls because the walk asks for the header
-    * and then for the whole entry, and re-deriving it would mean asking
-    * for the header again -- which, keyed as requests are on offset and
-    * length, is a different request that discards the first. */
-   uint32_t           meta_len;
-   int                meta_have_len;
+   /* A borrowed map header expires before the body arrives. */
+   uint8_t            map_header[16];
+   int                meta_body;
    uint64_t           map_offset;
    uint32_t           map_length;
 
@@ -920,8 +915,9 @@ static uint16_t rchd_map_crc_finish(const rchd_map_crc_t *sum)
 /* The compressed version 5 map: a tree, then a reference code per hunk,
  * then the fields each code implies, all in one bit stream
  * (FORMAT.md 2.3). */
-static int rchd_map_v5(rchd_t *chd, const uint8_t *raw, size_t raw_len)
+static int rchd_map_v5(rchd_t *chd)
 {
+   const uint8_t *raw = chd->map_header;
    static const uint32_t tree_codes = 16;
    static const uint32_t tree_bits  = 8;
    /* The map tree's decoder plus its hs->lookup: rhuff_dec_t carries its
@@ -934,7 +930,6 @@ static int rchd_map_v5(rchd_t *chd, const uint8_t *raw, size_t raw_len)
    } *hs;
    rhuff_bits_t bits;
    rchd_map_crc_t sum;
-   uint32_t     maplength;
    uint64_t     datastart;
    uint16_t     stored_crc;
    uint32_t     lengthbits;
@@ -948,10 +943,6 @@ static int rchd_map_v5(rchd_t *chd, const uint8_t *raw, size_t raw_len)
    uint32_t     n;
    int          err = RCHD_ERROR_DATA;
 
-   if (raw_len < 16)
-      return RCHD_ERROR_DATA;
-
-   maplength  = rchd_rd32(raw);
    datastart  = rchd_rd_be(raw + 4, 6);
    stored_crc = (uint16_t)rchd_rd16(raw + 10);
    lengthbits = raw[12];
@@ -959,8 +950,6 @@ static int rchd_map_v5(rchd_t *chd, const uint8_t *raw, size_t raw_len)
    parentbits = raw[14];
 
    if (lengthbits > 24 || selfbits > 24 || parentbits > 24)
-      return RCHD_ERROR_DATA;
-   if ((uint64_t)maplength + 16 > raw_len)
       return RCHD_ERROR_DATA;
 
    if (!(hs = (struct rchd_map_huff*)malloc(sizeof(*hs))))
@@ -970,7 +959,7 @@ static int rchd_map_v5(rchd_t *chd, const uint8_t *raw, size_t raw_len)
             RHUFF_LOOKUP_ENTRIES(8)) != RHUFF_OK)
       { free(hs); return RCHD_ERROR_DATA; }
 
-   rhuff_bits_init(&bits, raw + 16, maplength);
+   rhuff_bits_init(&bits, chd->pending, chd->map_length);
 
    if (rhuff_read_tree_rle(&hs->dec, &bits) != RHUFF_OK)
       { free(hs); return RCHD_ERROR_DATA; }
@@ -1108,42 +1097,43 @@ done:
  * walking it lazily would turn every track query into a round trip
  * (FORMAT.md 3.1). */
 
-static int rchd_meta_collect(rchd_t *chd)
+/* Reserve the final destination before asking for the payload. Keep
+ * the entry private until the last byte has been supplied. */
+static int rchd_meta_begin(rchd_t *chd)
 {
-   const uint8_t *p   = chd->pending;
-   uint32_t       len = (uint32_t)rchd_rd_be(p + 5, 3);
-   uint8_t       *grown;
-   size_t         base;
+   const uint8_t *p = chd->pending;
+   size_t base = chd->metadata_size;
+   uint32_t len = (uint32_t)rchd_rd_be(p + 5, 3);
+   rchd_metadata_t *m;
+   uint8_t *grown;
 
-   if (chd->meta_count >= RCHD_MAX_META_ENTRIES)
+   if (chd->meta_count >= RCHD_MAX_META_ENTRIES ||
+       (uint64_t)base + len > RCHD_MAX_METADATA ||
+       chd->meta_offset > (uint64_t)-1 - 16 - len)
       return RCHD_ERROR_DATA;
-   if ((uint64_t)chd->metadata_size + len > RCHD_MAX_METADATA)
-      return RCHD_ERROR_DATA;
 
-   base = chd->metadata_size;
-
-   if (!(grown = (uint8_t*)realloc(chd->metadata, base + len)))
+   /* Keep a valid base even for an empty first entry. */
+   if (!(grown = (uint8_t*)realloc(chd->metadata, (base || len) ? base + len : 1)))
       return RCHD_ERROR_MEM;
    chd->metadata = grown;
-   memcpy(chd->metadata + base, p + 16, len);
-   chd->metadata_size = base + len;
+   m = (rchd_metadata_t*)realloc(chd->meta, (chd->meta_count + 1) * sizeof(*m));
+   if (!m)
+      return RCHD_ERROR_MEM;
+   chd->meta = m;
+   m += chd->meta_count;
+   m->tag    = rchd_rd32(p);
+   m->flags  = p[4];
+   m->length = len;
+   m->data   = (const uint8_t*)base;
 
-   {
-      rchd_metadata_t *m = (rchd_metadata_t*)realloc(chd->meta,
-            (chd->meta_count + 1) * sizeof(*m));
-      if (!m)
-         return RCHD_ERROR_MEM;
-      chd->meta = m;
-      m[chd->meta_count].tag    = rchd_rd32(p);
-      m[chd->meta_count].flags  = p[4];
-      m[chd->meta_count].length = len;
-      /* Recorded as an offset and resolved afterwards: the block moves
-       * whenever it grows. */
-      m[chd->meta_count].data   = (const uint8_t*)base;
-      chd->meta_count++;
-   }
-
+   chd->pending = grown + base;
+   chd->pending_borrowed = 0;
+   chd->pending_size = len;
+   chd->pending_have = 0;
+   chd->pending_off = chd->meta_offset + 16;
+   chd->pending_src = RCHD_SOURCE_SELF;
    chd->meta_offset = rchd_rd_be(p + 8, 8);
+   chd->meta_body = 1;
    return RCHD_OK;
 }
 
@@ -1345,6 +1335,7 @@ int rchd_open_step(rchd_t *chd, rchd_request_t *req)
       case RCHD_OPEN_MAP:
       {
          size_t want = rchd_map_raw_bytes(chd);
+         uint64_t offset = chd->map_offset;
 
          if (want == 0)
          {
@@ -1358,15 +1349,18 @@ int rchd_open_step(rchd_t *chd, rchd_request_t *req)
                if (!ready)
                   return RCHD_PENDING;
                chd->map_length = rchd_rd32(chd->pending);
-               if (chd->map_length > RCHD_MAX_MAP_BYTES)
-                  return RCHD_ERROR_DATA;
+               memcpy(chd->map_header, chd->pending, 16);
             }
-            want = chd->map_length + 16;
+            if (!chd->map_length || chd->map_length > RCHD_MAX_MAP_BYTES ||
+                offset > (uint64_t)-1 - 16 - chd->map_length)
+               return RCHD_ERROR_DATA;
+            offset += 16;
+            want = chd->map_length;
          }
          else if (want > RCHD_MAX_MAP_BYTES)
             return RCHD_ERROR_DATA;
 
-         if ((ready = rchd_want(chd, chd->map_offset, want,
+         if ((ready = rchd_want(chd, offset, want,
                      RCHD_SOURCE_SELF, req)) < 0)
             return RCHD_ERROR_MEM;
          if (!ready)
@@ -1394,7 +1388,7 @@ int rchd_open_step(rchd_t *chd, rchd_request_t *req)
          else if (chd->info.compressors[0] == RCHD_CODEC_NONE)
             err = rchd_map_v5_raw(chd, chd->pending);
          else
-            err = rchd_map_v5(chd, chd->pending, want);
+            err = rchd_map_v5(chd);
 
          if (err != RCHD_OK)
             return err;
@@ -1404,31 +1398,31 @@ int rchd_open_step(rchd_t *chd, rchd_request_t *req)
       /* falls through */
 
       case RCHD_OPEN_META:
-         while (chd->meta_offset != 0)
+         while (chd->meta_body || chd->meta_offset != 0)
          {
-            if (!chd->meta_have_len)
+            size_t len;
+            if (!chd->meta_body)
             {
                if ((ready = rchd_want(chd, chd->meta_offset, 16,
                            RCHD_SOURCE_SELF, req)) < 0)
                   return RCHD_ERROR_MEM;
                if (!ready)
                   return RCHD_PENDING;
-
-               chd->meta_len = (uint32_t)rchd_rd_be(chd->pending + 5, 3);
-               if (chd->meta_len > RCHD_MAX_METADATA)
-                  return RCHD_ERROR_DATA;
-               chd->meta_have_len = 1;
+               if ((err = rchd_meta_begin(chd)) != RCHD_OK)
+                  return err;
             }
 
-            if ((ready = rchd_want(chd, chd->meta_offset,
-                        16 + chd->meta_len, RCHD_SOURCE_SELF, req)) < 0)
-               return RCHD_ERROR_MEM;
-            if (!ready)
+            if (rchd_read_pending(chd, req, 1))
                return RCHD_PENDING;
-
-            if ((err = rchd_meta_collect(chd)) != RCHD_OK)
-               return err;
-            chd->meta_have_len = 0;
+            len = chd->pending_size;
+            /* Borrowed input expires at the next request. Direct fills
+             * and ordinary feeds already wrote the retained bytes. */
+            if (chd->pending_borrowed)
+               memcpy(chd->metadata + chd->metadata_size, chd->pending, len);
+            chd->metadata_size += len;
+            chd->meta_count++;
+            chd->meta_body = 0;
+            chd->pending_src = -1;
          }
 
          if (chd->info.version <= 2 && chd->meta_count == 0
