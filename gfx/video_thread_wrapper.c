@@ -268,6 +268,12 @@ typedef struct video_thread_private
    struct video_thread_rec *rec_slot[2];
    struct
    {
+      uint8_t *data;
+      size_t size;
+      bool active;
+   } packed[2];
+   struct
+   {
       video_frame_memory_t map;
       retro_atomic_int_t ready;
    } mapping[VIDEO_THREAD_FRAME_MEM];
@@ -323,6 +329,25 @@ static INLINE bool video_thread_mem_writable(thread_video_t *thr, int i)
    return i >= 0 && !retro_atomic_load_acquire_int(&thr->frame.mem[i].busy)
       && (i == thr->frame.slot[0].mem) + (i == thr->frame.slot[1].mem)
          + (i == thr->frame.spare_mem) < 2;
+}
+
+/* A host loan can end at its last visible pixel. Keep its original
+ * backing in the ring for cached redraws and give the worker a full
+ * pitched extent in scratch owned by the same slot. */
+static uint8_t *video_thread_packed_buffer(thread_video_t *thr,
+      unsigned slot, size_t size)
+{
+   video_thread_private_t *priv = (video_thread_private_t*)thr;
+   if (size > priv->packed[slot].size)
+   {
+      uint8_t *data = video_thread_host_alloc(size);
+      if (!data)
+         return NULL;
+      video_thread_host_free(priv->packed[slot].data);
+      priv->packed[slot].data = data;
+      priv->packed[slot].size = size;
+   }
+   return priv->packed[slot].data;
 }
 
 /* Which frame buffers video_thread_mem_take_from() takes */
@@ -3358,7 +3383,9 @@ static void video_thread_loop(void *data)
                   /* A dupe goes to the driver as the NULL the core
                    * sent, exactly as it does without the wrapper. */
                   const void *fdata = thr->frame.slot[slot].dupe
-                     ? NULL : thr->frame.slot[slot].buffer
+                     ? NULL : ((video_thread_private_t*)thr)->packed[slot].active
+                     ? ((video_thread_private_t*)thr)->packed[slot].data
+                     : thr->frame.slot[slot].buffer
                             + thr->frame.slot[slot].offset;
                   unsigned fdims    = thr->frame.slot[slot].dims;
                   unsigned fpitch   = thr->frame.slot[slot].pitch;
@@ -4880,6 +4907,7 @@ static bool video_thread_frame(void *data, const void *frame_,
       uint8_t       *dst;
       unsigned copy_stride;
       unsigned row_bytes;
+      video_thread_private_t *priv = (video_thread_private_t*)thr;
       unsigned rows;
 
       /* A slot buffer a frame in flight still reads is swapped for a
@@ -4891,6 +4919,7 @@ static bool video_thread_frame(void *data, const void *frame_,
          thr->miss_count++;
          src = NULL;
       }
+      priv->packed[slot].active = false;
       dst = thr->frame.slot[slot].buffer;
       /* The slot holds the maximum geometry the core declared at init.
        * A core is free to hand over a bigger frame than that, so publish
@@ -4935,7 +4964,6 @@ static bool video_thread_frame(void *data, const void *frame_,
          /* Already in place, at lent_off into the slot and with the
           * pitch the core pushed (the one it was given, or its own).
           * Rows past the slot are cropped as for a copied frame. */
-         thr->frame.zero_copy_count++;
          if (held_pitch)
             copy_stride = held_pitch;
          else if (pitch)
@@ -4944,14 +4972,37 @@ static bool video_thread_frame(void *data, const void *frame_,
           * without forming height * stride, which can wrap. */
          if (copy_stride)
          {
-            size_t room = (thr->frame.buffer_size - lent_off) / copy_stride;
+            size_t available = thr->frame.buffer_size - lent_off;
+            size_t room      = available / copy_stride;
             if ((size_t)height > room)
-               height = (unsigned)room;
+            {
+               /* A host loan's last visible row can fit without its
+                * trailing padding. Give the worker a packed copy: some
+                * consumers read the entire pitch of every row. */
+               uint8_t *packed = NULL;
+               if (!thr->frame.mem[thr->frame.slot[slot].mem].id
+                     && src == dst + lent_off && pitch == copy_stride
+                     && row_bytes && height - 1 == room
+                     && row_bytes <= available % copy_stride)
+                  packed = video_thread_packed_buffer(thr, slot,
+                        (size_t)height * row_bytes);
+               if (packed)
+               {
+                  priv->packed[slot].active = true;
+                  dst         = packed;
+                  copy_stride = row_bytes;
+                  zero_copy   = false;
+               }
+               else
+                  height = (unsigned)room;
+            }
          }
          else
             height = 0;
+         if (zero_copy)
+            thr->frame.zero_copy_count++;
       }
-      else if (src)
+      if (!zero_copy && src)
       {
          uint64_t c0 = timed ? (uint64_t)cpu_features_get_perf_counter() : 0;
          if (pitch == row_bytes && copy_stride == row_bytes)
@@ -4967,7 +5018,7 @@ static bool video_thread_frame(void *data, const void *frame_,
             c_copy = (uint64_t)cpu_features_get_perf_counter() - c0;
          copied = (size_t)height * row_bytes;
          thr->frame.rep.mem = -1;
-         if (repeat && hw_slot < 0)
+         if (repeat && hw_slot < 0 && !priv->packed[slot].active)
          {
             thr->frame.rep.src    = frame_;
             thr->frame.rep.ptr    = thr->frame.slot[slot].buffer;
@@ -5599,6 +5650,8 @@ static void video_thread_free(void *data)
       free(thr->deferred);
       thr->deferred = NULL;
 
+      video_thread_host_free(((video_thread_private_t*)thr)->packed[0].data);
+      video_thread_host_free(((video_thread_private_t*)thr)->packed[1].data);
       free(thr->texture.slot[0].frame);
       free(thr->texture.slot[1].frame);
       free(thr->texture.slot[2].frame);
