@@ -45,16 +45,6 @@ static int rpdf_number(const char **cursor, unsigned *out)
    return 1;
 }
 
-static int rpdf_reference(const char **s, unsigned *id)
-{
-   unsigned generation;
-   if (!rpdf_number(s,id) || !rpdf_number(s,&generation) || generation) return 0;
-   *s = rpdf_space(*s);
-   if (**s != 'R') return 0;
-   ++*s;
-   return 1;
-}
-
 static const char *rpdf_object(const rpdf_t *p, unsigned id)
 {
    unsigned n, gen;
@@ -81,6 +71,20 @@ static const char *rpdf_dict_space(const char *s)
 static int rpdf_delimiter(char ch)
 {
    return !ch || isspace((unsigned char)ch) || strchr("()<>[]{}/%", ch);
+}
+
+static int rpdf_reference(const char **cursor, unsigned *id)
+{
+   const char *s = rpdf_dict_space(*cursor);
+   unsigned number, generation;
+   if (!rpdf_number(&s, &number)) return 0;
+   s = rpdf_dict_space(s);
+   if (!rpdf_number(&s, &generation) || generation) return 0;
+   s = rpdf_dict_space(s);
+   if (*s != 'R' || !rpdf_delimiter(s[1])) return 0;
+   *id = number;
+   *cursor = s + 1;
+   return 1;
 }
 
 /* Skip one complete dictionary value, including indirect references. */
@@ -200,28 +204,21 @@ static const char *rpdf_field(const char *s, const char *key)
 static int rpdf_stream_length(const rpdf_t *p, const char *dict, unsigned *length)
 {
    const char *value = rpdf_field(dict, "/Length");
-   const char *next;
-   unsigned number;
-   if (!value || !rpdf_number(&value, &number))
-      return 0;
-   next = rpdf_space(value);
-   if (*next != '/' && *next != '>')
+   const char *ref = value;
+   unsigned number, id;
+   if (!value) return 0;
+   if (rpdf_reference(&ref, &id))
    {
-      unsigned generation;
-      const char *target;
-      if (!rpdf_number(&next, &generation) || generation != 0)
-         return 0;
-      next = rpdf_space(next);
-      if (*next != 'R')
-         return 0;
-      next = rpdf_space(next + 1);
-      if (*next != '/' && *next != '>')
-         return 0;
-      target = rpdf_object(p, number);
+      const char *target = rpdf_object(p, id);
+      value = ref;
       if (!target || !rpdf_number(&target, &number) ||
-          strncmp(rpdf_space(target), "endobj", 6))
+          strncmp(rpdf_dict_space(target), "endobj", 6))
          return 0;
    }
+   else if (!rpdf_number(&value, &number))
+      return 0;
+   value = rpdf_dict_space(value);
+   if (*value != '/' && *value != '>') return 0;
    *length = number;
    return 1;
 }
