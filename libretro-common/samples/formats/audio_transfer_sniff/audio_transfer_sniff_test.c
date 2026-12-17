@@ -210,11 +210,45 @@ static void harden(const struct fx *f)
       }
 }
 
+/* Every G.711 code, with a resident prefix ending mid-stereo-frame. */
+static void check_g711(unsigned tag)
+{
+   static struct fx file;
+   static float out[256];
+   int16_t pcm[256];
+   unsigned i;
+   size_t got = 0;
+   void *ctx = audio_transfer_new(AUDIO_TYPE_WAV);
+   cur = &file;
+   cur->n = 0;
+   put("RIFF", 4); put32(36 + 256); put("WAVEfmt ", 8);
+   put32(16); put16(tag); put16(2); put32(8000); put32(16000);
+   put16(2); put16(8); put("data", 4); put32(256);
+   for (i = 0; i < 256; i++)
+      put8(i);
+   audio_transfer_set_buffer_ptr(ctx, AUDIO_TYPE_WAV, file.d, file.n);
+   CHECK(audio_transfer_start(ctx, AUDIO_TYPE_WAV));
+   CHECK(audio_transfer_read_s16(ctx, AUDIO_TYPE_WAV, pcm, 128, &got) >= 0
+         && got == 128);
+   CHECK(audio_transfer_seek(ctx, AUDIO_TYPE_WAV, 0));
+   audio_transfer_set_avail(ctx, AUDIO_TYPE_WAV, 44 + 127);
+   CHECK(audio_transfer_read_f32(ctx, AUDIO_TYPE_WAV, out, 128, &got) >= 0
+         && got == 63);
+   audio_transfer_set_avail(ctx, AUDIO_TYPE_WAV, file.n);
+   CHECK(audio_transfer_read_f32(ctx, AUDIO_TYPE_WAV, out + 126, 65, &got) >= 0
+         && got == 65);
+   for (i = 0; i < 256; i++)
+      CHECK(out[i] == pcm[i] * (1.0f / 32768.0f));
+   audio_transfer_free(ctx, AUDIO_TYPE_WAV);
+}
+
 static int run_checks(void)
 {
    const int32_t (*f)[2];
    unsigned i;
 
+   check_g711(6);
+   check_g711(7);
    build();
    for (i = 0; i < nfx; i++)
    {

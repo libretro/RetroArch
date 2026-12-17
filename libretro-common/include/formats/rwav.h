@@ -32,6 +32,32 @@
 
 RETRO_BEGIN_DECLS
 
+/* G.711 expansion shared by integer and float readers. */
+static INLINE short rwav_alaw_to_s16(unsigned char a)
+{
+   int t, seg;
+   a  ^= 0x55;
+   t   = (a & 0x0f) << 4;
+   seg = (a & 0x70) >> 4;
+   if (seg == 0)
+      t += 8;
+   else
+   {
+      t += 0x108;
+      t <<= seg - 1;
+   }
+   return (short)((a & 0x80) ? t : -t);
+}
+
+static INLINE short rwav_mulaw_to_s16(unsigned char u)
+{
+   int t;
+   u = (unsigned char)~u;
+   t = (((u & 0x0f) << 3) + 0x84) << ((u & 0x70) >> 4);
+   t -= 0x84;
+   return (short)((u & 0x80) ? (0x84 - (t + 0x84)) : t);
+}
+
 /* Samples as the file stores them: little-endian words, read a byte at
  * a time so that a reader working straight out of the file's bytes -
  * rather than out of rwav_load's native-order copy - stays correct on a

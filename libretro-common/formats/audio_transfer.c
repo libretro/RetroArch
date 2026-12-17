@@ -186,11 +186,9 @@ static size_t audio_transfer_ogg_page(const uint8_t *buf, size_t size,
  *     the caller's buffer as they are asked for, so the arm holds no
  *     decoded copy and buffer_tell reports the read frontier: WAV
  *     windows like the compressed arms, its residency a window rather
- *     than the file.  The uncompressed formats are read a sample at a
- *     time from the buffer; the companded and coded ones go through
- *     rwav_decode_s16, which the first pair need for their curve and
- *     the second because their payload is not addressable a frame at
- *     a time.  A block being self-contained, a read starting anywhere
+ *     than the file. Float reads expand G.711 directly into the output.
+ *     ADPCM goes through rwav_decode_s16 because its payload is not
+ *     addressable a frame at a time. A read starting anywhere
  *     decodes only the block it lands in, so seeking costs no more
  *     than on PCM.
  *
@@ -588,10 +586,10 @@ struct audio_transfer_wav
     * payload, which has no per-frame size.  Every reader tests the
     * format and takes the decoder before reaching it. */
    size_t      framesz;
-   /* s16 staging for the f32 read of a companded or block-coded
+   /* s16 staging for the f32 read of a block-coded
     * payload, which rwav decodes to s16 natively.  Owned here rather
     * than shared, and grown to the request; NULL until one is made,
-    * so a PCM or float file never allocates it. */
+    * so only ADPCM allocates it. */
    int16_t    *scratch;
    size_t      scratch_cap;  /* samples, not frames                     */
 };
@@ -8669,11 +8667,7 @@ int audio_transfer_read_s16(void *data, enum audio_type_enum type,
          want  = audio_transfer_wav_cap(w, (frames < avail) ? frames : avail);
          n     = want * ch;
          if (!want) break;
-         /* The companded and block-coded payloads are not readable a
-          * sample at a time from the buffer - a-law is a curve and
-          * ADPCM continues predictor state a block establishes - so
-          * those go through rwav's decoder, which yields s16 natively
-          * and steps into whichever block holds the cursor. */
+         /* rwav expands G.711 and decodes ADPCM to s16 natively. */
          if (w->wav.format != RWAV_FORMAT_PCM
                && w->wav.format != RWAV_FORMAT_FLOAT)
          {
@@ -8843,10 +8837,8 @@ int audio_transfer_read_f32(void *data, enum audio_type_enum type,
          want  = audio_transfer_wav_cap(w, (frames < avail) ? frames : avail);
          n     = want * ch;
          if (!want) break;
-         /* See the s16 path: these decode through rwav.  Their native
-          * result is s16, so scaling it here loses nothing. */
-         if (w->wav.format != RWAV_FORMAT_PCM
-               && w->wav.format != RWAV_FORMAT_FLOAT)
+         if (w->wav.format == RWAV_FORMAT_MS_ADPCM
+               || w->wav.format == RWAV_FORMAT_IMA_ADPCM)
          {
             /* Staged through a buffer this context owns rather than a
              * 64 KiB function-local static.  The static was shared by
@@ -8911,6 +8903,16 @@ int audio_transfer_read_f32(void *data, enum audio_type_enum type,
             for (i = 0; i < n; i++)
                out[i] = rwav_f32(src + i * 4);
 #endif
+         }
+         else if (w->wav.format == RWAV_FORMAT_ALAW)
+         {
+            for (i = 0; i < n; i++)
+               out[i] = rwav_alaw_to_s16(src[i]) * (1.0f / 32768.0f);
+         }
+         else if (w->wav.format == RWAV_FORMAT_MULAW)
+         {
+            for (i = 0; i < n; i++)
+               out[i] = rwav_mulaw_to_s16(src[i]) * (1.0f / 32768.0f);
          }
          else /* 8-bit unsigned PCM */
          {

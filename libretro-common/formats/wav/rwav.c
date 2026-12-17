@@ -602,31 +602,6 @@ void rwav_free(rwav_t *rwav)
  * predictor state that only a block's own preamble establishes.
  */
 
-static short rwav_alaw_to_s16(unsigned char a)
-{
-   int t, seg;
-   a  ^= 0x55;
-   t   = (a & 0x0f) << 4;
-   seg = (a & 0x70) >> 4;
-   if (seg == 0)
-      t += 8;
-   else
-   {
-      t += 0x108;
-      t <<= seg - 1;
-   }
-   return (short)((a & 0x80) ? t : -t);
-}
-
-static short rwav_mulaw_to_s16(unsigned char u)
-{
-   int t;
-   u = (unsigned char)~u;
-   t = (((u & 0x0f) << 3) + 0x84) << ((u & 0x70) >> 4);
-   t -= 0x84;
-   return (short)((u & 0x80) ? (0x84 - (t + 0x84)) : t);
-}
-
 /* Selects rather than branches, so compilers emit conditional moves:
  * the ADPCM decoders run it once a sample on a dependency chain, where
  * a mispredicted branch costs several times the arithmetic. */
