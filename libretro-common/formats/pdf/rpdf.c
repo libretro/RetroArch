@@ -145,19 +145,50 @@ static const char *rpdf_skip_value(const char *s, unsigned depth)
    return s;
 }
 
+static int rpdf_hex_digit(unsigned char ch)
+{
+   if (ch >= '0' && ch <= '9') return ch - '0';
+   if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+   if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+   return -1;
+}
+
+/* Compare a name without allocating a decoded copy; return its encoded end. */
+static const char *rpdf_match_name(const char *s, const char *key)
+{
+   if (!s || *s++ != '/' || *key++ != '/') return NULL;
+   while (*key)
+   {
+      unsigned char ch = (unsigned char)*s;
+      if (rpdf_delimiter((char)ch)) return NULL;
+      s++;
+      if (ch == '#')
+      {
+         int high = rpdf_hex_digit((unsigned char)*s++);
+         int low;
+         if (high < 0) return NULL;
+         low = rpdf_hex_digit((unsigned char)*s++);
+         if (low < 0) return NULL;
+         ch = (unsigned char)((high << 4) | low);
+      }
+      if (ch != (unsigned char)*key++) return NULL;
+   }
+   return rpdf_delimiter(*s) ? s : NULL;
+}
+
 static const char *rpdf_field(const char *s, const char *key)
 {
-   size_t length = strlen(key);
+
    if (!s || strncmp(s, "<<", 2))
       return NULL;
    s = rpdf_dict_space(s + 2);
    while (*s == '/')
    {
-      const char *name = s++;
+      const char *matched = rpdf_match_name(s, key);
+      if (matched) return rpdf_dict_space(matched);
+      s++;
       while (!rpdf_delimiter(*s))
          s++;
-      if ((size_t)(s - name) == length && !memcmp(name, key, length))
-         return rpdf_dict_space(s);
       s = rpdf_skip_value(rpdf_dict_space(s), 0);
       if (!s)
          return NULL;
@@ -237,7 +268,7 @@ static int rpdf_walk(rpdf_t *p, unsigned id, unsigned depth,
    if (!kids)
    {
       const char *type = rpdf_field(obj, "/Type");
-      if (!type || strncmp(type, "/Page", 5) || !rpdf_delimiter(type[5]))
+      if (!rpdf_match_name(type, "/Page"))
          return 0;
       p->page[p->pages].rotation = rotation;
       p->page[p->pages].object = id;
@@ -419,14 +450,6 @@ static const char *rpdf_content_space(const char *s, const char *end)
    return s;
 }
 
-static int rpdf_hex_digit(unsigned char ch)
-{
-   if (ch >= '0' && ch <= '9') return ch - '0';
-   if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
-   if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
-   return -1;
-}
-
 struct rpdf_rect
 {
    int left, right, bottom, top, direction;
@@ -499,9 +522,10 @@ static int rpdf_read_stream(const rpdf_t *p, unsigned id,
       int array = *filter == '[';
       if (array)
          filter = rpdf_dict_space(filter + 1);
-      if (strncmp(filter, "/FlateDecode", 12) || !rpdf_delimiter(filter[12]))
+      filter = rpdf_match_name(filter, "/FlateDecode");
+      if (!filter)
          goto fail;
-      if (array && *rpdf_dict_space(filter + 12) != ']')
+      if (array && *rpdf_dict_space(filter) != ']')
          goto fail;
       decoded = (char*)malloc(4*1024*1024+1);
       if (!decoded || !(stream = rinflate_new(15))) goto fail;
