@@ -3939,36 +3939,29 @@ bool gfx_thumbnail_update_path_cfg(
 size_t gfx_thumbnail_get_content_dir(gfx_thumbnail_path_data_t *path_data,
       char *s, size_t len)
 {
-   size_t _len;
-   char *last_slash;
-   char tmp_buf[NAME_MAX_LENGTH];
-   const char *dir_start;
+   const char *path, *end, *start;
+   size_t name_len;
    if (!path_data || !*path_data->content_path)
       return 0;
-   if (!(last_slash = find_last_slash(path_data->content_path)))
+   path = path_data->content_path;
+   end = find_last_slash(path);
+   if (!end || end == path || (size_t)(end - path + 1) >= PATH_MAX_LENGTH)
       return 0;
-   _len = last_slash + 1 - path_data->content_path;
-   if (!((_len > 1) && (_len < PATH_MAX_LENGTH)))
-      return 0;
-   /* The historical implementation copied the whole directory
-    * portion of content_path into tmp_buf and then took its
-    * basename.  But content_path is sized PATH_MAX_LENGTH (2048)
-    * and tmp_buf only NAME_MAX_LENGTH (256), so a directory
-    * portion longer than 255 chars (reachable on systems with
-    * deep folder hierarchies) caused strlcpy to write up to
-    * _len-1 bytes into the 256-byte tmp_buf -- a stack overflow.
-    *
-    * Since the goal is the *basename* of the directory (i.e.
-    * the segment between the second-to-last and last slashes),
-    * skip the prefix copy: we only need the tail.  Anchor the
-    * copy at the latest position that still lets the segment
-    * fit in tmp_buf, then take its basename. */
-   dir_start = path_data->content_path;
-   if (_len > sizeof(tmp_buf))
-      dir_start = last_slash + 1 - sizeof(tmp_buf);
-   strlcpy(tmp_buf, dir_start,
-         (last_slash - dir_start + 1) * sizeof(char));
-   return strlcpy(s, path_basename_nocompression(tmp_buf), len);
+
+   /* Preserve the historical trailing NAME_MAX_LENGTH - 1 bytes for
+    * a single overlong directory component. */
+   start = end;
+   while (start > path && (size_t)(end - start) < NAME_MAX_LENGTH - 1
+         && !PATH_CHAR_IS_SLASH(start[-1]))
+      start--;
+   name_len = (size_t)(end - start);
+   if (len)
+   {
+      size_t copied = MIN(name_len, len - 1);
+      memmove(s, start, copied);
+      s[copied] = '\0';
+   }
+   return name_len;
 }
 
 /* Gets the common savestate thumbnail path. */

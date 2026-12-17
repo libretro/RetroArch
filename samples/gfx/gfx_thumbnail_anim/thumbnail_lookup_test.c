@@ -110,6 +110,21 @@ int gt_thumbnail_lookup_test(void)
       if (*name)
          bad = 1;
    }
+   {
+      char dir[8];
+      size_t n = NAME_MAX_LENGTH + 5;
+      memset(pd->content_path, 'a', n);
+      strlcpy(pd->content_path + n, "/system/game.rom", sizeof(pd->content_path) - n);
+      if (gfx_thumbnail_get_content_dir(pd, dir, 4) != 6 || strcmp(dir, "sys"))
+         bad = 1;
+      pd->content_path[n - 1] = 'z';
+      strlcpy(pd->content_path + n, "/game.rom", sizeof(pd->content_path) - n);
+      if (gfx_thumbnail_get_content_dir(pd, NULL, 0) != NAME_MAX_LENGTH - 1)
+         bad = 1;
+      strlcpy(pd->content_path, "one//game.rom", sizeof(pd->content_path));
+      if (gfx_thumbnail_get_content_dir(pd, dir, sizeof(dir)) || *dir)
+         bad = 1;
+   }
    fill_pathname_join_special(lk_dir, LK_ROOT, LK_SYS, sizeof(lk_dir));
    fill_pathname_join_special(lk_dir, lk_dir, "Named_Boxarts", sizeof(lk_dir));
    path_mkdir(lk_dir);
