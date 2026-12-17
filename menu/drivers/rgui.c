@@ -6511,6 +6511,40 @@ static void rgui_media_gpu_cutout(rgui_t *rgui, unsigned dims)
          (unsigned)(right - x), (unsigned)(bottom - y), 0);
 }
 
+struct rgui_ass_context
+{
+   rgui_t *rgui;
+   int width, height;
+};
+
+static void rgui_ass_rect(void *user, int x, int y, int w, int h, uint32_t color)
+{
+   struct rgui_ass_context *target = (struct rgui_ass_context*)user;
+   rgui_t *rgui = target->rgui;
+   rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride,
+         VIDEO_SCALE_PACK(target->width, target->height), x, y, w, h,
+         argb32_to_pixel_platform_format(color));
+}
+
+static int rgui_ass_glyph(void *user, const char *text, int x, int y, int px,
+      uint32_t color, unsigned flags, int paint)
+{
+   struct rgui_ass_context *target = (struct rgui_ass_context*)user;
+   rgui_t *rgui = target->rgui;
+   uint16_t ink = argb32_to_pixel_platform_format(color);
+   (void)px;
+   (void)flags;
+   if (paint && x + 2*(int)rgui->font_width_stride < target->width
+         && y + (int)rgui->font_height_stride < target->height)
+   {
+      if (rgui->fonts.regular && rgui->font_dims == VIDEO_SCALE_PACK(FONT_WIDTH, FONT_HEIGHT))
+         rgui_blit_line_extended(rgui, x, y, text, ink, rgui->colors.shadow_color);
+      else
+         rgui_blit_line(rgui, x, y, text, ink, rgui->colors.shadow_color);
+   }
+   return rgui->font_width_stride;
+}
+
 RGUI_NOINLINE static void rgui_media_subtitle_draw(rgui_t *rgui, unsigned dims)
 {
    char wrapped[GFX_MEDIA_SUBTITLE_TEXT_SIZE];
@@ -6524,9 +6558,19 @@ RGUI_NOINLINE static void rgui_media_subtitle_draw(rgui_t *rgui, unsigned dims)
    int bottom;
    gfx_media_subtitle_consume(&rgui->media.subtitle_mailbox,
          &rgui->media.subtitle_view);
-   if (!rgui->media.subtitle_view.text[0] || !rgui->font_width_stride
+   if (!rgui->font_width_stride
          || !rgui->font_height_stride || width < 96 || height < 96)
       return;
+   {
+      struct rgui_ass_context ctx;
+      rsubtitle_ass_target_t target;
+      ctx.rgui = rgui; ctx.width = width; ctx.height = height;
+      target.user = &ctx;
+      target.width = width; target.height = height;
+      target.glyph = rgui_ass_glyph; target.rect = rgui_ass_rect;
+      if (menu_media_ass_draw(&rgui->media, &target)) return;
+   }
+   if (!rgui->media.subtitle_view.text[0]) return;
    alignment = rgui->media.subtitle_view.alignment;
    color = rgui->media.subtitle_view.argb
       ? argb32_to_pixel_platform_format(rgui->media.subtitle_view.argb)

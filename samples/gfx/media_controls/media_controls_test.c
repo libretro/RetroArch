@@ -474,6 +474,8 @@ void gfx_display_draw_text(const font_data_t *font, const char *text,
    if (!text || !*text || scale <= 0.0f)
       printf("draw text failure: text=%s scale=%f\n", text ? text : "(null)", scale);
    CHECK(text && *text && scale > 0.0f);
+   if (!strcmp(text, "@"))
+      CHECK(x == 100 && y > 45 && y < 70 && color == 0xff0000ffU);
    if (!strcmp(text, "Styled sign"))
       CHECK(x > 500 && y < 50 && color == 0x112233ffU);
    if (strcmp(text, "-12") == 0) seek_captions |= 1;
@@ -1821,6 +1823,27 @@ static void subtitles_without_transport(void)
    menu_media_controls_draw(media, NULL, NULL, VIDEO_SCALE_PACK(640, 480), &font);
    drawing = false;
    CHECK(captions == before + 3);
+   {
+      static const char script[] = "[Script Info]\nPlayResX: 640\nPlayResY: 480\n"
+         "[Events]\nFormat: Start,End,Text\n"
+         "Dialogue: 0:00:00.00,0:00:02.00,{\\an7\\pos(100,40)\\fs20\\c&HFF&}@";
+      char *input = (char*)malloc(sizeof(script));
+      int status;
+      CHECK(input != NULL);
+      memcpy(input, script, sizeof(script));
+      view.ass = rsubtitle_ass_begin(input, sizeof(script)-1);
+      do { status = rsubtitle_srt_iterate(view.ass, 64); } while (!status);
+      CHECK(status == 1);
+      view.ass_time = 500000;
+      gfx_media_subtitle_publish(&media->subtitle_mailbox, &view);
+      rsubtitle_srt_free(view.ass);
+      view.ass = NULL;
+      drawing = true;
+      menu_media_controls_draw(media, NULL, NULL, VIDEO_SCALE_PACK(640, 480), &font);
+      menu_media_controls_draw(media, NULL, NULL, VIDEO_SCALE_PACK(640, 480), &font);
+      drawing = false;
+      CHECK(captions == before + 5);
+   }
    gfx_media_subtitle_publish(&media->subtitle_mailbox, NULL);
    before = captions;
    drawing = true;

@@ -59,10 +59,10 @@ rsubtitle_srt_t *rsubtitle_srt_begin(char *data, size_t size);
  * Uses the same input/cue/text limits and incremental validation/indexing. */
 rsubtitle_srt_t *rsubtitle_srt_begin_cues(char *data, size_t size,
       rsubtitle_srt_span_t *spans, size_t count);
-/* UTF-8 SSA/ASS plain-text playback. Same ownership and query API.
+/* UTF-8 SSA/ASS playback. Same ownership and query API.
  * Each line or non-overlapping Matroska packet (ReadOrder through Text)
  * is validated incrementally and finalized in place in one bounded step
- * (up to 65536 bytes). Drawings are omitted. */
+ * (up to 65536 bytes). Vector-only cues have empty fallback text. */
 rsubtitle_srt_t *rsubtitle_ass_begin(char *data, size_t size);
 rsubtitle_srt_t *rsubtitle_ass_begin_cues(char *data, size_t size,
       rsubtitle_srt_span_t *spans, size_t count);
@@ -76,7 +76,25 @@ typedef struct rsubtitle_ass_style
 {
    uint32_t argb;
    unsigned alignment;
+   uint32_t secondary;
+   unsigned size, flags;
+   char face[64];
 } rsubtitle_ass_style_t;
+
+typedef struct rsubtitle_ass_event
+{
+   const char *script;
+   rsubtitle_ass_style_t base;
+   unsigned width, height;
+} rsubtitle_ass_event_t;
+
+/* The event and font data borrow immutable storage from the track. */
+int rsubtitle_ass_event(const rsubtitle_srt_t *track, size_t index,
+      rsubtitle_ass_event_t *event);
+const uint8_t *rsubtitle_ass_font(const rsubtitle_srt_t *track,
+      const char *name, size_t *size);
+/* Release a successful immutable track loan with rsubtitle_srt_free. */
+rsubtitle_srt_t *rsubtitle_ass_retain(rsubtitle_srt_t *track);
 const rsubtitle_ass_style_t *rsubtitle_ass_style(
       const rsubtitle_srt_t *track, size_t index);
 int rsubtitle_srt_iterate(rsubtitle_srt_t *track, size_t work);

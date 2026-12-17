@@ -680,6 +680,51 @@ void menu_media_controls_time(char *out, size_t size, int64_t us)
          (unsigned)((seconds / 60) % 60), (unsigned)(seconds % 60));
 }
 
+struct menu_ass_context
+{
+   gfx_display_t *display;
+   void *userdata;
+   const font_data_t *font;
+   unsigned dims;
+};
+
+static void menu_ass_rect(void *user, int x, int y, int w, int h, uint32_t color)
+{
+   struct menu_ass_context *ctx = (struct menu_ass_context*)user;
+   gfx_media_rect_t rect;
+   rect.x = x; rect.y = y; rect.w = w; rect.h = h;
+   menu_media_quad(ctx->display, ctx->userdata, ctx->dims, &rect,
+         ((color >> 16) & 255)/255.0f, ((color >> 8) & 255)/255.0f,
+         (color & 255)/255.0f, (color >> 24)/255.0f);
+}
+
+static int menu_ass_glyph(void *user, const char *text, int x, int y, int px,
+      uint32_t color, unsigned flags, int paint)
+{
+   struct menu_ass_context *ctx = (struct menu_ass_context*)user;
+   float scale = px / ctx->font->size;
+   if (!paint)
+      return font_driver_get_message_width((void*)ctx->font, text, strlen(text), scale);
+   color = (color << 8) | (color >> 24);
+   gfx_display_draw_text(ctx->font, text, (float)x, y + px * 0.85f,
+         ctx->dims, color, TEXT_ALIGN_LEFT, scale, true, 0.0f, false);
+   if (flags & 1)
+      gfx_display_draw_text(ctx->font, text, x + 1.0f, y + px * 0.85f,
+            ctx->dims, color, TEXT_ALIGN_LEFT, scale, false, 0.0f, false);
+   return 0;
+}
+
+int menu_media_ass_draw(menu_media_controls_t *media, rsubtitle_ass_target_t *target)
+{
+   int64_t time_us;
+   rsubtitle_srt_t *track = gfx_media_subtitle_acquire(&media->subtitle_mailbox, &time_us);
+   int drawn;
+   if (!track) return 0;
+   drawn = rsubtitle_ass_render(track, time_us, target);
+   rsubtitle_srt_free(track);
+   return drawn;
+}
+
 static void menu_media_subtitle_draw(menu_media_controls_t *media,
       gfx_display_t *display, void *userdata, unsigned dims,
       const font_data_t *font)
@@ -695,9 +740,16 @@ static void menu_media_subtitle_draw(menu_media_controls_t *media,
    uint32_t color;
    float scale;
    gfx_media_subtitle_consume(&media->subtitle_mailbox, &media->subtitle_view);
-   if (!media->subtitle_view.text[0] || !font || font->size <= 0.0f
-         || width < 96 || height < 96)
-      return;
+   if (!font || font->size <= 0.0f || width < 96 || height < 96) return;
+   {
+      struct menu_ass_context ctx;
+      rsubtitle_ass_target_t target;
+      ctx.display = display; ctx.userdata = userdata; ctx.font = font; ctx.dims = dims;
+      target.user = &ctx; target.width = width; target.height = height;
+      target.glyph = menu_ass_glyph; target.rect = menu_ass_rect;
+      if (menu_media_ass_draw(media, &target)) return;
+   }
+   if (!media->subtitle_view.text[0]) return;
    alignment = media->subtitle_view.alignment;
    color = media->subtitle_view.argb;
    color = color ? (color << 8) | (color >> 24) : 0xffffffffU;

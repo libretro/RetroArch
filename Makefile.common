@@ -1143,6 +1143,7 @@ ifeq ($(HAVE_MENU_COMMON), 1)
           menu/menu_media_controls.o \
           gfx/gfx_media_subtitle.o \
           tasks/task_subtitle.o \
+          $(LIBRETRO_COMM_DIR)/formats/subtitle/rsubtitle_ass.o \
           $(LIBRETRO_COMM_DIR)/formats/subtitle/rsubtitle_srt.o \
           $(LIBRETRO_COMM_DIR)/formats/subtitle/rsubtitle_vtt.o \
           menu/menu_media_browser.o \

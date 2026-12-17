@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <boolean.h>
 #include <retro_atomic.h>
+#include <formats/rsubtitle_ass.h>
 #include <retro_common_api.h>
 
 #define GFX_MEDIA_SUBTITLE_TEXT_SIZE 1024
@@ -14,6 +15,9 @@ typedef struct gfx_media_subtitle_view
 {
    char text[GFX_MEDIA_SUBTITLE_TEXT_SIZE];
    char track[128];
+   /* Borrowed until publication. Consumers acquire through the mailbox. */
+   rsubtitle_srt_t *ass;
+   int64_t ass_time;
    unsigned track_count;
    unsigned alignment;
    uint32_t argb;
@@ -25,6 +29,9 @@ typedef struct gfx_media_subtitle_mailbox
 {
    gfx_media_subtitle_view_t views[3];
    retro_atomic_int_t states[3];
+   retro_atomic_int_t ass_lock;
+   rsubtitle_srt_t *ass;
+   int64_t ass_time;
 } gfx_media_subtitle_mailbox_t;
 
 RETRO_BEGIN_DECLS
@@ -45,6 +52,8 @@ const gfx_media_subtitle_view_t *gfx_media_subtitle_view(
       const gfx_media_subtitle_t *subtitle);
 void gfx_media_subtitle_publish(gfx_media_subtitle_mailbox_t *mailbox,
       const gfx_media_subtitle_view_t *view);
+rsubtitle_srt_t *gfx_media_subtitle_acquire(gfx_media_subtitle_mailbox_t *mailbox,
+      int64_t *time_us);
 bool gfx_media_subtitle_consume(gfx_media_subtitle_mailbox_t *mailbox,
       gfx_media_subtitle_view_t *view);
 

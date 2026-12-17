@@ -64,6 +64,7 @@ void menu_media_controls_cancel(menu_media_controls_t *media);
 void menu_media_controls_context_reset(menu_media_controls_t *media, bool preserve);
 void menu_media_controls_resume(menu_media_controls_t *media,
       const gfx_media_target_t *target, int64_t now);
+int menu_media_ass_draw(menu_media_controls_t *media, rsubtitle_ass_target_t *target);
 void menu_media_controls_subtitle_caption(const gfx_media_subtitle_view_t *view,
       char *text, size_t size);
 void menu_media_controls_time(char *out, size_t size, int64_t us);

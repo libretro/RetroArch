@@ -210,6 +210,12 @@ static void media_subtitle_text(gfx_media_subtitle_t *subtitle,
    size_t count = rsubtitle_srt_count(subtitle->track), used = 0;
    unsigned cues = 0;
    const rsubtitle_ass_style_t *style = rsubtitle_ass_style(subtitle->track, index);
+   rsubtitle_ass_event_t event;
+   if (rsubtitle_ass_event(subtitle->track, index, &event))
+   {
+      view->ass = subtitle->track;
+      view->ass_time = position_us;
+   }
    while (index < count && cues++ < 8)
    {
       const rsubtitle_srt_cue_t *cue = rsubtitle_srt_cue(subtitle->track, index);
@@ -301,12 +307,32 @@ const gfx_media_subtitle_view_t *gfx_media_subtitle_view(
    return subtitle ? &subtitle->view : NULL;
 }
 
+/* Only the pointer/time pair is locked. Neither rendering nor track
+ * destruction runs under the lock. Publishing NULL retires the loan. */
+rsubtitle_srt_t *gfx_media_subtitle_acquire(gfx_media_subtitle_mailbox_t *mailbox,
+      int64_t *time_us)
+{
+   rsubtitle_srt_t *track;
+   if (!retro_atomic_cas_int(&mailbox->ass_lock, 0, 1)) return NULL;
+   track = rsubtitle_ass_retain(mailbox->ass);
+   *time_us = mailbox->ass_time;
+   retro_atomic_store_release_int(&mailbox->ass_lock, 0);
+   return track;
+}
+
 void gfx_media_subtitle_publish(gfx_media_subtitle_mailbox_t *mailbox,
       const gfx_media_subtitle_view_t *view)
 {
    unsigned slot, i;
+   rsubtitle_srt_t *old;
    if (!mailbox)
       return;
+   while (!retro_atomic_cas_int(&mailbox->ass_lock, 0, 1)) {}
+   old = mailbox->ass;
+   mailbox->ass = view ? rsubtitle_ass_retain(view->ass) : NULL;
+   mailbox->ass_time = view ? view->ass_time : 0;
+   retro_atomic_store_release_int(&mailbox->ass_lock, 0);
+   rsubtitle_srt_free(old);
    for (slot = 0; slot < 3; slot++)
       if (retro_atomic_cas_int(&mailbox->states[slot], 0, 1))
          break;
@@ -316,6 +342,7 @@ void gfx_media_subtitle_publish(gfx_media_subtitle_mailbox_t *mailbox,
       mailbox->views[slot] = *view;
    else
       memset(&mailbox->views[slot], 0, sizeof(mailbox->views[slot]));
+   mailbox->views[slot].ass = NULL;
    for (i = 0; i < 3; i++)
       if (i != slot)
          retro_atomic_cas_int(&mailbox->states[i], 2, 0);

@@ -16,6 +16,7 @@ SOURCES := media_controls_test.c ../../../gfx/gfx_media.c ../../../menu/menu_med
  ../../../menu/menu_media_browser.c ../../../libretro-common/lists/file_list.c \
  ../../../libretro-common/compat/compat_strldup.c ../../../libretro-common/compat/compat_strl.c \
  ../../../libretro-common/compat/compat_strcasestr.c
+SOURCES += $(LRC)/formats/subtitle/rsubtitle_ass.c $(LRC)/gfx/font/rtt.c
 SOURCES += ../../../gfx/gfx_media_subtitle.c $(LRC)/formats/subtitle/rsubtitle_srt.c $(LRC)/formats/subtitle/rsubtitle_vtt.c \
            $(LRC)/string/stdstring.c $(LRC)/encodings/encoding_utf.c
 ifeq ($(THREADS),1)
@@ -39,6 +40,9 @@ endif
 LDFLAGS += -lm
 all: $(TARGET)
 $(TARGET): $(SOURCES) ../../../gfx/gfx_media_controls.h \
+           $(LRC)/formats/subtitle/rsubtitle_ass_internal.h \
+           $(LRC)/formats/subtitle/rsubtitle_ass_workspace.h \
+           $(LRC)/include/formats/rsubtitle_ass.h \
            $(LRC)/formats/subtitle/rsubtitle_vtt_internal.h \
            $(LRC)/formats/subtitle/rsubtitle_languages.h
 	$(CC) $(CFLAGS) $(SOURCES) -o $@ $(LDFLAGS)

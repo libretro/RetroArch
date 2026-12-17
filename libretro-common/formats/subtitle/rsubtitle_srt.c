@@ -28,6 +28,7 @@
  */
 
 #include <stdlib.h>
+#include "rsubtitle_ass_workspace.h"
 #include <string.h>
 #include <formats/rsubtitle_srt.h>
 #include <formats/rsubtitle_vtt.h>
@@ -64,11 +65,31 @@ struct ass_named_style
    rsubtitle_ass_style_t style;
 };
 
+struct ass_event_data
+{
+   const char *script;
+   char *plain;
+   uint32_t primary;
+   rsubtitle_ass_style_t style;
+};
+
+struct ass_font_data
+{
+   char *name;
+   uint8_t *data;
+   size_t size;
+};
+
 struct rsubtitle_srt
 {
+   retro_atomic_int_t references;
+   struct ass_workspace workspace;
+   struct ass_font_data *fonts;
+   unsigned font_count, font_bits, font_value, font_active;
+   unsigned ass_x, ass_y, ass_face, ass_size, ass_secondary, ass_flags[4];
    char *ass_header;
    struct ass_named_style *ass_names;
-   rsubtitle_ass_style_t *ass_styles;
+   struct ass_event_data *ass_styles;
    unsigned ass_count, ass_name, ass_color, ass_align, ass_style_field;
    char *data;
    const char *vtt_identifier, *vtt_settings;
@@ -252,7 +273,9 @@ static int srt_append(rsubtitle_srt_t *track,
       {
          next = realloc(track->ass_styles, capacity * sizeof(*track->ass_styles));
          if (!next) return 0;
-         track->ass_styles = (rsubtitle_ass_style_t*)next;
+         track->ass_styles = (struct ass_event_data*)next;
+         memset(track->ass_styles + track->capacity, 0,
+               (capacity - track->capacity) * sizeof(*track->ass_styles));
       }
       track->capacity = capacity;
    }
@@ -666,7 +689,12 @@ static int srt_prepare_index(rsubtitle_srt_t *track)
 rsubtitle_srt_t *rsubtitle_ass_begin(char *data, size_t size)
 {
    rsubtitle_srt_t *track = rsubtitle_srt_begin(data, size);
-   if (track) track->ass = 1;
+   if (track)
+   {
+      track->ass = 1;
+      retro_atomic_int_init(&track->references, 1);
+      retro_atomic_int_init(&track->workspace.busy, 0);
+   }
    return track;
 }
 
@@ -674,7 +702,12 @@ rsubtitle_srt_t *rsubtitle_ass_begin_cues(char *data, size_t size,
       rsubtitle_srt_span_t *spans, size_t count)
 {
    rsubtitle_srt_t *track = rsubtitle_srt_begin_cues(data, size, spans, count);
-   if (track) track->ass = 1;
+   if (track)
+   {
+      track->ass = 1;
+      retro_atomic_int_init(&track->references, 1);
+      retro_atomic_int_init(&track->workspace.busy, 0);
+   }
    return track;
 }
 
@@ -1379,10 +1412,28 @@ rsubtitle_srt_t *rsubtitle_srt_take(char *data, size_t size)
    return track;
 }
 
+struct ass_workspace *rsubtitle_ass_workspace(rsubtitle_srt_t *track)
+{
+   return &track->workspace;
+}
+
+rsubtitle_srt_t *rsubtitle_ass_retain(rsubtitle_srt_t *track)
+{
+   if (!track || !track->ass || track->stage != SRT_READY) return NULL;
+   retro_atomic_fetch_add_int(&track->references, 1);
+   return track;
+}
+
 void rsubtitle_srt_free(rsubtitle_srt_t *track)
 {
-   if (!track)
+   size_t i;
+   if (!track || (track->ass && retro_atomic_fetch_sub_int(&track->references, 1) != 1))
       return;
+   if (track->workspace.destroy)
+      track->workspace.destroy(track->workspace.canvas);
+   if (track->ass_styles)
+      for (i = 0; i < track->count; i++) free(track->ass_styles[i].plain);
+   free(track->fonts);
    rsubtitle_srt_free(track->vtt_header);
    rsubtitle_vtt_text_free(track->vtt_text);
    rsubtitle_vtt_regions_free(track->vtt_regions);

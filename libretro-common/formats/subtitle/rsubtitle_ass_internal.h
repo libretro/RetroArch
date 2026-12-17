@@ -100,7 +100,101 @@ const rsubtitle_ass_style_t *rsubtitle_ass_style(
 {
    if (index >= rsubtitle_srt_count(track) || !track->ass_styles)
       return NULL;
-   return &track->ass_styles[track->entries[index].order];
+   {
+      const rsubtitle_ass_style_t *style = &track->ass_styles[track->entries[index].order].style;
+      return style->argb || style->alignment || style->size || style->flags
+         || style->face[0] || style->secondary ? style : NULL;
+   }
+}
+
+int rsubtitle_ass_event(const rsubtitle_srt_t *track, size_t index,
+      rsubtitle_ass_event_t *event)
+{
+   const struct ass_event_data *data;
+   if (!event || index >= rsubtitle_srt_count(track) || !track->ass_styles) return 0;
+   data = &track->ass_styles[track->entries[index].order];
+   event->script = data->script;
+   event->base = data->style;
+   event->base.argb = data->primary;
+   event->width = track->ass_x ? track->ass_x : track->ass_y ? track->ass_y * 4 / 3 : 384;
+   event->height = track->ass_y ? track->ass_y : track->ass_x ? (track->ass_x * 3 + 3) / 4 : 288;
+   if (!event->height) event->height = 1;
+   return 1;
+}
+
+static unsigned ass_unsigned(const char *p)
+{
+   uint64_t n;
+   return srt_number(&p, 1, 5, 65535, &n) ? (unsigned)n : 0;
+}
+
+static unsigned ass_fold(unsigned c)
+{
+   return c >= 'A' && c <= 'Z' ? c + 32 : c;
+}
+
+const uint8_t *rsubtitle_ass_font(const rsubtitle_srt_t *track,
+      const char *name, size_t *size)
+{
+   unsigned i;
+   if (!track || !name || !*name || !size) return NULL;
+   for (i = 0; i < track->font_count; i++)
+   {
+      const struct ass_font_data *font = &track->fonts[i];
+      const char *a = font->name, *b = name;
+      while (*b)
+      {
+         if (*b == ' ') { b++; continue; }
+         if (*a == ' ') { a++; continue; }
+         if (ass_fold((unsigned char)*a) != ass_fold((unsigned char)*b)) break;
+         a++; b++;
+      }
+      if (!*b && (!*a || *a == '.' || *a == '_') && font->size)
+      {
+         *size = font->size;
+         return font->data;
+      }
+   }
+   return NULL;
+}
+
+/* Six-bit SSA font encoding. Output always trails the line being read. */
+static int ass_font_line(rsubtitle_srt_t *track, char *line)
+{
+   struct ass_font_data *font;
+   if (!strncmp(line, "fontname:", 9))
+   {
+      track->font_active = 0;
+      if (track->font_count == 32) return 1;
+      if (!track->fonts)
+         track->fonts = (struct ass_font_data*)calloc(32, sizeof(*track->fonts));
+      if (!track->fonts) return 0;
+      font = &track->fonts[track->font_count++];
+      font->name = ass_trim(line + 9);
+      track->font_active = 1;
+      track->font_bits = track->font_value = 0;
+      return 1;
+   }
+   if (!track->font_active || !*line) return 1;
+   font = &track->fonts[track->font_count - 1];
+   if (!font->data) font->data = (uint8_t*)line;
+   while (*line)
+   {
+      unsigned value = (unsigned char)*line++ - 33u;
+      if (value > 63)
+      {
+         font->size = track->font_active = 0;
+         break;
+      }
+      track->font_value = (track->font_value << 6) | value;
+      track->font_bits += 6;
+      if (track->font_bits >= 8)
+      {
+         track->font_bits -= 8;
+         font->data[font->size++] = (uint8_t)(track->font_value >> track->font_bits);
+      }
+   }
+   return 1;
 }
 
 static unsigned ass_alignment(const char *p, int legacy)
@@ -149,7 +243,11 @@ static int ass_style_line(rsubtitle_srt_t *track, char *p, int format)
    struct ass_named_style named;
    memset(&named, 0, sizeof(named));
    if (format)
+   {
       track->ass_name = track->ass_color = track->ass_align = 0;
+      track->ass_face = track->ass_size = track->ass_secondary = 0;
+      memset(track->ass_flags, 0, sizeof(track->ass_flags));
+   }
    for (i = 1; p && i <= 64; i++)
    {
       char *next = strchr(p, ',');
@@ -157,14 +255,31 @@ static int ass_style_line(rsubtitle_srt_t *track, char *p, int format)
       p = ass_trim(p);
       if (format)
       {
+         if (ass_equal(p, "fontname")) track->ass_face = i;
+         if (ass_equal(p, "fontsize")) track->ass_size = i;
+         if (ass_equal(p, "secondarycolour")) track->ass_secondary = i;
+         if (ass_equal(p, "bold")) track->ass_flags[0] = i;
+         if (ass_equal(p, "italic")) track->ass_flags[1] = i;
+         if (ass_equal(p, "underline")) track->ass_flags[2] = i;
+         if (ass_equal(p, "strikeout")) track->ass_flags[3] = i;
          if (ass_equal(p, "name")) track->ass_name = i;
          if (ass_equal(p, "primarycolour")) track->ass_color = i;
          if (ass_equal(p, "alignment")) track->ass_align = i;
       }
+      else if (i == track->ass_face && strlen(p) < sizeof(named.style.face))
+         strcpy(named.style.face, p);
+      else if (i == track->ass_size) named.style.size = ass_unsigned(p);
+      else if (i == track->ass_secondary) named.style.secondary = ass_primary(p);
       else if (i == track->ass_name) named.name = p;
       else if (i == track->ass_color) named.style.argb = ass_primary(p);
       else if (i == track->ass_align)
          named.style.alignment = ass_alignment(p, track->line_kind == 2);
+      else if (p[0] == '-' || ass_unsigned(p))
+      {
+         unsigned j;
+         for (j = 0; j < 4; j++)
+            if (i == track->ass_flags[j]) named.style.flags |= 1u << j;
+      }
       p = next;
    }
    if (named.name && *named.name && track->ass_count < 256)
@@ -188,7 +303,10 @@ static int ass_dialogue(rsubtitle_srt_t *track, char *p, int embedded)
    unsigned i, fields = embedded ? 9 : track->ass_text;
    int drawing = 0, unmatched = 0;
    char *text, *out;
-   rsubtitle_ass_style_t style = {0, 0};
+   rsubtitle_ass_style_t style = {0};
+   char *plain = NULL;
+   const char *script;
+   int has_path = 0;
    uint32_t primary;
    unsigned depth = 0;
    for (i = 1; i < fields; i++)
@@ -214,8 +332,16 @@ static int ass_dialogue(rsubtitle_srt_t *track, char *p, int embedded)
       p = next;
    }
    if (track->pending.end_us <= track->pending.start_us) return 1;
+   /* Keep the timed script in its original allocation. Only markup
+    * needs a separate plain-text projection for legacy cue queries. */
+   script = p;
+   if (strpbrk(p, "{\\"))
+   {
+      plain = (char*)malloc(strlen(p) + 1);
+      if (!plain) return 0;
+   }
    primary = style.argb;
-   text = out = p;
+   text = out = plain ? plain : p;
    while (*p)
    {
       if (!unmatched && *p == '{')
@@ -257,7 +383,11 @@ static int ass_dialogue(rsubtitle_srt_t *track, char *p, int embedded)
          if (!drawing) *out++ = *p;
          p++;
       }
-      else if (drawing) p++;
+      else if (drawing)
+      {
+         if (*p == 'm' || *p == 'n') has_path = 1;
+         p++;
+      }
       else if (*p == '\\' && (p[1] == 'N' || p[1] == 'n' || p[1] == 'h'))
       {
          if (p[1] == 'h')
@@ -271,17 +401,28 @@ static int ass_dialogue(rsubtitle_srt_t *track, char *p, int embedded)
       else *out++ = *p++;
    }
    *out = 0;
-   if (out == text) return 1;
+   if (out == text && !has_path)
+   {
+      free(plain);
+      return 1;
+   }
    track->pending.text = text;
    track->pending.length = out - text;
-   if (!srt_append(track, &track->pending)) return 0;
-   if (!track->ass_styles && (style.argb || style.alignment))
+   if (!srt_append(track, &track->pending))
    {
-      track->ass_styles = (rsubtitle_ass_style_t*)calloc(track->capacity,
-            sizeof(*track->ass_styles));
-      if (!track->ass_styles) return 0;
+      free(plain);
+      return 0;
    }
-   if (track->ass_styles) track->ass_styles[track->count - 1] = style;
+   if (!track->ass_styles)
+   {
+      track->ass_styles = (struct ass_event_data*)calloc(track->capacity,
+            sizeof(*track->ass_styles));
+      if (!track->ass_styles) { free(plain); return 0; }
+   }
+   track->ass_styles[track->count - 1].style = style;
+   track->ass_styles[track->count - 1].primary = primary;
+   track->ass_styles[track->count - 1].plain = plain;
+   track->ass_styles[track->count - 1].script = script;
    return 1;
 }
 
@@ -321,12 +462,26 @@ static int ass_lines_step(rsubtitle_srt_t *track)
    data[end] = 0;
    track->scan = track->line_begin = end + (end < track->written);
    while (*line == ' ' || *line == '\t') line++;
+   if (track->line_kind == 5 && !ass_equal(line, "[events]")
+         && !ass_equal(line, "[graphics]") && !ass_equal(line, "[v4+ styles]")
+         && !ass_equal(line, "[script info]") && !ass_equal(line, "[v4 styles]"))
+      return ass_font_line(track, line);
    if (*line == '[')
    {
       line = ass_trim(line);
       track->line_kind = ass_equal(line, "[events]") ? 1
          : ass_equal(line, "[v4 styles]") ? 2
-         : ass_equal(line, "[v4+ styles]") ? 3 : 0;
+         : ass_equal(line, "[v4+ styles]") ? 3
+         : ass_equal(line, "[script info]") ? 4
+         : !track->ass_header && ass_equal(line, "[fonts]") ? 5 : 0;
+      track->font_active = 0;
+      track->ass_face = 2;
+      track->ass_size = 3;
+      track->ass_secondary = 5;
+      track->ass_flags[0] = 8;
+      track->ass_flags[1] = 9;
+      track->ass_flags[2] = track->line_kind == 3 ? 10 : 0;
+      track->ass_flags[3] = track->line_kind == 3 ? 11 : 0;
       track->ass_name = 1;
       track->ass_color = 4;
       track->ass_align = track->line_kind == 2 ? 13 : 19;
@@ -339,6 +494,12 @@ static int ass_lines_step(rsubtitle_srt_t *track)
    if (!track->line_kind || !(value = strchr(line, ':'))) return 1;
    *value++ = 0;
    line = ass_trim(line);
+   if (track->line_kind == 4)
+   {
+      if (ass_equal(line, "playresx")) track->ass_x = ass_unsigned(ass_trim(value));
+      if (ass_equal(line, "playresy")) track->ass_y = ass_unsigned(ass_trim(value));
+      return 1;
+   }
    if (track->line_kind >= 2)
    {
       if (ass_equal(line, "format")) return ass_style_line(track, value, 1);

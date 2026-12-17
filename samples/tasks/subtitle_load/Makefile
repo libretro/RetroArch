@@ -39,7 +39,10 @@ endif
 
 all: $(TARGET)
 
-$(call sample_objs,$(LRC)/formats/subtitle/rsubtitle_srt.o): $(LRC)/formats/subtitle/rsubtitle_ass_internal.h
+$(call sample_objs,$(LRC)/formats/subtitle/rsubtitle_srt.o): \
+   $(LRC)/formats/subtitle/rsubtitle_ass_internal.h \
+   $(LRC)/formats/subtitle/rsubtitle_ass_workspace.h \
+   $(LRC)/include/formats/rsubtitle_srt.h
 
 $(call sample_objs,$(LRC)/formats/subtitle/rsubtitle_vtt.o): \
    $(LRC)/formats/subtitle/rsubtitle_vtt_internal.h \
