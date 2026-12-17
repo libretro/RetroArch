@@ -1382,6 +1382,31 @@ static void lane_history(void)
    CHECK(gfx_thumbnail_results_open(config->path)
          & GFX_THUMBNAIL_RESULTS_RESOLVE,
          "no playlist given: still to resolve");
+   playlist = playlist_init(config);
+   CHECK(playlist != NULL, "reload history for core growth");
+   if (playlist)
+   {
+      pl_thumb_match_core_t *cores = NULL;
+      size_t count;
+      unsigned k;
+      for (k = 0; k < 17; k++)
+      {
+         struct playlist_entry item = {0};
+         char path[64], core[64];
+         snprintf(path, sizeof(path), "/roms/test%u.nes", k);
+         snprintf(core, sizeof(core), "/cores/test%u_libretro.so", k);
+         item.path = path;
+         item.core_path = core;
+         item.core_name = (char*)"Test";
+         CHECK(playlist_push(playlist, &item), "add distinct history core");
+      }
+      count = pl_thumb_match_cores(playlist, &cores);
+      CHECK(count == 19 && string_is_equal(cores[17].core_path, HIST_CORE)
+            && string_is_equal(cores[17].db_name, hist_core.databases)
+            && !cores[18].db_name, "core growth preserves order and deduplicates");
+      pl_thumb_match_cores_free(cores, count);
+      playlist_free(playlist);
+   }
    hist_core.databases = NULL;
    task_queue_deinit();
    gfx_thumbnail_results_deinit();

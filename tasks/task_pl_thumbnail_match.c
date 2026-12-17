@@ -1710,13 +1710,13 @@ static size_t pl_thumb_match_cores(playlist_t *playlist,
       pl_thumb_match_core_t **out)
 {
    size_t i, j;
+   size_t capacity              = 0;
    size_t count                 = 0;
    size_t size                  = playlist_size(playlist);
    pl_thumb_match_core_t *cores = NULL;
 
    for (i = 0; i < size; i++)
    {
-      pl_thumb_match_core_t *grown;
       const char *core_path;
       size_t path_size, db_size;
       char *copy;
@@ -1732,10 +1732,27 @@ static size_t pl_thumb_match_cores(playlist_t *playlist,
             break;
       if (j < count)
          continue;
-      if (!(grown = (pl_thumb_match_core_t*)realloc(cores,
-            (count + 1) * sizeof(*cores))))
-         break;
-      cores = grown;
+      if (count == capacity)
+      {
+         /* Grow by distinct cores, capped by the remaining rows. */
+         size_t extra = count ? count : 1;
+         pl_thumb_match_core_t *grown = NULL;
+         if (extra > size - i)
+            extra = size - i;
+         if (extra > 1 && count + extra <= (size_t)-1 / sizeof(*cores))
+            grown = (pl_thumb_match_core_t*)realloc(cores,
+                  (count + extra) * sizeof(*cores));
+         if (!grown)
+         {
+            extra = 1;
+            if (count == (size_t)-1 / sizeof(*cores)
+                  || !(grown = (pl_thumb_match_core_t*)realloc(cores,
+                     (count + 1) * sizeof(*cores))))
+               break;
+         }
+         cores = grown;
+         capacity += extra;
+      }
       /* A rematch can keep the cores beyond the playlist lend. Keep
        * both strings together so they survive a move of the array. */
       playlist_get_db_name(playlist, i, &db_name);
