@@ -859,6 +859,142 @@ static void check_webp_prefix(const uint8_t *src, size_t len, size_t step)
    image_texture_free(&ref);
 }
 
+/* Wrap two frames without changing their image subchunks. The second
+ * blends over the first. Poison every retired byte between refills. */
+static void check_anmf_prefix(const uint8_t *chunks, size_t n,
+      unsigned w, unsigned h)
+{
+   size_t frame = 24 + n, len = 44 + 2 * frame, second = 44 + frame;
+   size_t at = second + 8, floor = second, bytes = (size_t)w * h * 4;
+   uint8_t *src = (uint8_t*)calloc(len, 1);
+   uint8_t *data = (uint8_t*)calloc(len, 1);
+   rwebp_anim_stream_t *ref, *s;
+   const uint32_t *first, *expected, *got = NULL;
+   int i, delay = 0, want = 0;
+   bool advanced = false, stable = true;
+   if (!src || !data) exit(2);
+   memcpy(src, "RIFF", 4);
+   exif32(src + 4, (unsigned)len - 8, 1);
+   memcpy(src + 8, "WEBPVP8X", 8);
+   src[16] = 10;
+   src[20] = 18;
+   exif32(src + 24, w - 1, 1);
+   exif32(src + 27, h - 1, 1);
+   memcpy(src + 30, "ANIM", 4);
+   src[34] = 6;
+   for (i = 0; i < 2; i++)
+   {
+      uint8_t *p = src + 44 + i * frame;
+      memcpy(p, "ANMF", 4);
+      exif32(p + 4, (unsigned)n + 16, 1);
+      exif32(p + 14, w - 1, 1);
+      exif32(p + 17, h - 1, 1);
+      p[20] = (uint8_t)(30 + i);
+      memcpy(p + 24, chunks, n);
+   }
+   memcpy(data, src, at);
+   ref = rwebp_anim_stream_open(src, len);
+   s = rwebp_anim_stream_open_avail(data, len, at, NULL);
+   first = rwebp_anim_stream_next(s, &delay);
+   expected = rwebp_anim_stream_next(ref, &want);
+   CHECK(first && expected && delay == want && !memcmp(first, expected, bytes),
+         "ANMF first frame matches");
+   while (at < len && !got)
+   {
+      size_t lo, hi;
+      size_t add = len - at < 4093 ? len - at : 4093;
+      memcpy(data + at, src + at, add);
+      at += add;
+      rwebp_anim_stream_set_avail(s, at);
+      got = rwebp_anim_stream_next(s, &delay);
+      if (got) break;
+      rwebp_anim_stream_next_span(s, &lo, &hi);
+      if (!rwebp_anim_stream_waiting(s) || lo < floor || lo > at
+            || hi != len || lo != rwebp_anim_stream_consumed(s)
+            || !first || !expected || memcmp(first, expected, bytes))
+      {
+         stable = false;
+         break;
+      }
+      if (lo > second + 24) advanced = true;
+      memset(data + floor, 0xa5, lo - floor);
+      floor = lo;
+   }
+   expected = rwebp_anim_stream_next(ref, &want);
+   CHECK(stable && advanced && at == len && !rwebp_anim_stream_waiting(s)
+         && got && expected && delay == want && !memcmp(got, expected, bytes),
+         "ANMF releases input while preserving canvas, blend and delay");
+   CHECK(!rwebp_anim_stream_next(s, NULL) && !rwebp_anim_stream_waiting(s),
+         "ANMF end is distinct from a refill");
+   memcpy(data, src, len);
+   rwebp_anim_stream_rewind(s);
+   rwebp_anim_stream_set_avail(s, second + n - 128);
+   CHECK(rwebp_anim_stream_next(s, NULL) && !rwebp_anim_stream_next(s, NULL)
+         && rwebp_anim_stream_waiting(s), "ANMF pauses before rewind");
+   rwebp_anim_stream_rewind(s);
+   rwebp_anim_stream_set_avail(s, len);
+   first = rwebp_anim_stream_next(s, NULL);
+   got = rwebp_anim_stream_next(s, &delay);
+   CHECK(first && got && expected && delay == want && !memcmp(got, expected, bytes),
+         "ANMF rewind drops partial decode state");
+   if (!memcmp(chunks, "VP8 ", 4))
+   {
+      uint32_t *slot = (uint32_t*)malloc(bytes);
+      uint32_t *replacement = (uint32_t*)malloc(bytes);
+      if (!slot || !replacement) exit(2);
+      for (i = 0; i < 2; i++)
+      {
+         size_t consumed, j;
+         memset(slot, 0x5a, bytes);
+         memcpy(data, src, len);
+         rwebp_anim_stream_rewind(s);
+         rwebp_anim_stream_set_avail(s, len - 65536);
+         CHECK(rwebp_anim_stream_set_output_stride(s, NULL, 0)
+               && rwebp_anim_stream_next(s, NULL)
+               && rwebp_anim_stream_set_output_stride(s, slot, w),
+               "ANMF accepts a lend for a partial opaque frame");
+         CHECK(!rwebp_anim_stream_next(s, NULL) && rwebp_anim_stream_waiting(s),
+               "ANMF pauses with a lend");
+         consumed = rwebp_anim_stream_consumed(s);
+         CHECK(consumed > second + 24 && consumed <= len - 65536,
+               "ANMF retires bytes before publishing a lend");
+         if (consumed > len - 65536) break;
+         memset(data, 0xa5, consumed);
+         CHECK(rwebp_anim_stream_set_output_stride(s, i ? NULL : replacement, w),
+               "ANMF replaces or withdraws a lend while paused");
+         rwebp_anim_stream_set_avail(s, len);
+         got = rwebp_anim_stream_next(s, &delay);
+         for (j = 0; j < bytes / 4 && slot[j] == 0x5a5a5a5au; j++) {}
+         CHECK(j == bytes / 4 && got && got != slot && (i || got == replacement)
+               && expected && delay == want && !memcmp(got, expected, bytes),
+               "ANMF writes only the final destination");
+      }
+      free(slot);
+      free(replacement);
+   }
+   memcpy(data, src, len);
+   rwebp_anim_stream_rewind(s);
+   rwebp_anim_stream_set_avail(s, len - 65536);
+   CHECK(rwebp_anim_stream_next(s, NULL) && !rwebp_anim_stream_next(s, NULL)
+         && rwebp_anim_stream_waiting(s), "ANMF pauses before changing order");
+   rwebp_anim_stream_set_avail(s, second + 8);
+   CHECK(!rwebp_anim_stream_next(s, NULL) && rwebp_anim_stream_waiting(s),
+         "ANMF respects a lowered input bound");
+   rwebp_anim_stream_set_argb(s, 1);
+   rwebp_anim_stream_rewind(ref);
+   rwebp_anim_stream_set_argb(ref, 1);
+   rwebp_anim_stream_next(ref, NULL);
+   expected = rwebp_anim_stream_next(ref, &want);
+   rwebp_anim_stream_set_avail(s, len);
+   got = rwebp_anim_stream_next(s, &delay);
+   CHECK(got && expected && delay == want && !memcmp(got, expected, bytes),
+         "ANMF resumes in the changed canvas order");
+   rwebp_anim_stream_close(s);
+   rwebp_anim_stream_close(ref);
+   free(data);
+   free(src);
+}
+
 static void check_vp8_window(void)
 {
    /* A key frame with eight token partitions. Keep the final partition
@@ -897,6 +1033,8 @@ static void check_vp8_window(void)
             "VP8 initializes eight readers before token data arrives");
       rvp8_abort(&dec);
    }
+   check_anmf_prefix(data + 30, len + 1 - 30, 512, 384);
+   check_anmf_prefix(data + start - 8, len + 1 - (start - 8), 512, 384);
    check_webp_prefix(data, len + 1, 4093);
    check_still_window(IMAGE_TYPE_WEBP, data, len + 1, data, len + 1);
    free(data);
@@ -918,6 +1056,7 @@ static void check_vp8l_window(void)
    exif32(data + 21, 2047u | (1023u << 14), 1);
    memcpy(data + 25, trees, sizeof(trees));
    for (i = 30; i < len; i++) data[i] = (uint8_t)(i * 73 + i / 513);
+   check_anmf_prefix(data + 12, len - 12, 2048, 1024);
    check_webp_prefix(data, len, 4093);
    check_still_window(IMAGE_TYPE_WEBP, data, len, data, len);
    free(data);

@@ -546,19 +546,17 @@ bool gfx_anim_preview_feed(gfx_anim_preview_t *p)
       }
       if (anchor > floor_off && anchor - floor_off < margin)
          margin = anchor - floor_off;
-      /* A frame larger than the lookahead (a lossless 4K WEBP or APNG
-       * frame can be tens of MB) would never fit below the wall: the
-       * decoder refuses it, consumed never moves, and the paced feed
-       * extends to the same short target every tick.  The indexing
-       * types name the next frame's span; cover it in one unpaced
-       * extend, exactly the burst a lap or an open already pays. */
+      /* Target the frame end even when it exceeds lookahead. WebP
+       * and movie decoders can wait between bounded refills. APNG
+       * still needs its whole frame before the next decode call. */
       image_transfer_anim_stream_next_span(p->stream, p->type,
             &span_lo, &span_hi);
       if (span_hi > span_lo && span_hi > anchor && span_hi - anchor > ahead)
       {
          ahead  = span_hi - anchor;
-         /* Movie packets exceeding lookahead still use bounded reads. */
-         budget = (p->type == IMAGE_TYPE_WEBM || p->type == IMAGE_TYPE_MP4)
+         /* Movie packets and WebP frames can wait for bounded reads. */
+         budget = (p->type == IMAGE_TYPE_WEBM || p->type == IMAGE_TYPE_MP4
+               || p->type == IMAGE_TYPE_WEBP)
             ? GFX_ANIM_PREVIEW_FEED_BUDGET : 0;
       }
       /* The paced budget is sized for a decoder that takes one sample
@@ -599,7 +597,9 @@ bool gfx_anim_preview_feed(gfx_anim_preview_t *p)
          else if (p->feed_res_hi <= anchor)
             budget = 0;
       }
-      if (demand_jump) budget = GFX_ANIM_PREVIEW_FEED_BUDGET;
+      if (demand_jump || (p->type == IMAGE_TYPE_WEBP
+               && image_transfer_anim_stream_waiting(p->stream, p->type)))
+         budget = GFX_ANIM_PREVIEW_FEED_BUDGET;
       p->feed_tell = anchor;
       hi = (ahead > (size_t)-1 - anchor) ? (size_t)-1 : anchor + ahead;
       if (!data_transfer_window_feed_budget(p->dt, anchor,
@@ -629,7 +629,19 @@ const uint32_t *gfx_anim_preview_next(gfx_anim_preview_t *p,
    int d = 0;
    if (!p || !p->stream)
       return NULL;
-   frame = image_transfer_anim_stream_next(p->stream, p->type, &d);
+   /* This synchronous interface returns NULL at end of pass. The
+    * video player drives the stream directly and yields on waits. */
+   for (;;)
+   {
+      size_t before;
+      frame = image_transfer_anim_stream_next(p->stream, p->type, &d);
+      if (frame || !p->windowed || p->type != IMAGE_TYPE_WEBP
+            || !image_transfer_anim_stream_waiting(p->stream, p->type))
+         break;
+      before = p->feed_res_hi;
+      if (!gfx_anim_preview_feed(p) || p->feed_res_hi <= before)
+         break;
+   }
    if (native_argb)
       *native_argb = p->native_argb;
    /* <= 0 is undefined by the container spec (browsers substitute

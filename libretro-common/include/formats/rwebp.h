@@ -140,11 +140,13 @@ void rwebp_anim_stream_get_info(const rwebp_anim_stream_t *stream,
  * returned pointer refers to the stream's internal canvas: it is valid
  * until the next call into the stream and must not be freed. Returns
  * NULL at the end of one pass; call rwebp_anim_stream_rewind to loop.
- * On a progressive stream NULL is also returned, with nothing consumed,
- * when the next frame's bytes lie past the wall declared by
- * rwebp_anim_stream_set_avail. */
+ * A progressive stream also returns NULL on input waits. The canvas
+ * stays intact while compressed bytes may already be consumed. */
 const uint32_t *rwebp_anim_stream_next(rwebp_anim_stream_t *stream,
       int *duration_ms);
+
+/* True if the last next() needs another refill. Rewind clears it. */
+bool rwebp_anim_stream_waiting(const rwebp_anim_stream_t *stream);
 
 /* Progressive open over a partially-resident buffer: only the first
  * 'avail' bytes are guaranteed present.  The container is walked chunk
@@ -156,10 +158,9 @@ const uint32_t *rwebp_anim_stream_next(rwebp_anim_stream_t *stream,
  * NULL with *need_more set (may be NULL): retry with a larger prefix.
  * A VP8X EXIF flag also waits for orientation metadata (or a complete
  * scan without it) before opening, so display geometry stays fixed.
- * Frames are indexed lazily as the wall advances; a chunk whose bytes
- * are not yet resident is not decoded (next() returns NULL, nothing
- * consumed).  rwebp_anim_stream_open(buf, len) is this with
- * avail == len. */
+ * Frames are indexed lazily. A partial frame may decode privately
+ * before all of its bytes are resident. rwebp_anim_stream_open(buf, len)
+ * is this with avail == len. */
 rwebp_anim_stream_t *rwebp_anim_stream_open_avail(const uint8_t *buf,
       size_t len, size_t avail, int *need_more);
 
@@ -170,13 +171,11 @@ void rwebp_anim_stream_set_avail(rwebp_anim_stream_t *stream, size_t avail);
 
 /* Byte cursor for a windowing feeder.  media_floor is the offset of the
  * first ANMF chunk header (fixed for the stream's life); consumed is
- * where the decoder's next read lands - the header of the next frame
+ * the earliest byte still needed inside a partial frame, the next header
  * to decode, the scan position once every indexed frame is out, the
  * buffer length once the file is exhausted.  rewind() drops it back to
  * the floor.  next_span reports the byte range [lo, hi) the next frame
- * occupies (chunk header to chunk end) so the feeder can make a frame
- * larger than its lookahead resident before asking for it; 0/0 when no
- * frame is indexed at the cursor. */
+ * still needs, or 0/0 when no frame is indexed at the cursor. */
 size_t rwebp_anim_stream_media_floor(const rwebp_anim_stream_t *stream);
 size_t rwebp_anim_stream_consumed(const rwebp_anim_stream_t *stream);
 void rwebp_anim_stream_next_span(const rwebp_anim_stream_t *stream,

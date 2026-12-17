@@ -1826,6 +1826,10 @@ void *image_transfer_anim_stream_new_hw_deferred_avail(void *buf, size_t len,
 bool image_transfer_anim_stream_waiting(const void *stream,
       enum image_type_enum type)
 {
+#ifdef HAVE_RWEBP
+   if (type == IMAGE_TYPE_WEBP)
+      return rwebp_anim_stream_waiting((const rwebp_anim_stream_t*)stream);
+#endif
 #ifdef HAVE_RGIF
    if (type == IMAGE_TYPE_GIF)
       return rgif_anim_waiting((const rgif_anim_t*)stream);
