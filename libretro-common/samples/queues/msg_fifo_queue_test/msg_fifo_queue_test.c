@@ -145,12 +145,12 @@ static const char *expected_text;
 static size_t expected_len;
 static unsigned consumed;
 
-static void check_borrow(const char *msg, unsigned duration,
-      enum message_queue_category category)
+static void check_borrow(const char *msg, size_t len,
+      unsigned duration, enum message_queue_category category)
 {
    CHECK(msg && (!expected_text || msg == expected_text),
          "consumer did not borrow the queued text");
-   CHECK(msg && strlen(msg) == expected_len, "wrong consumed length");
+   CHECK(msg && len == expected_len && strlen(msg) == len, "wrong consumed length");
    CHECK(duration == 17 && category == MESSAGE_QUEUE_CATEGORY_WARNING,
          "wrong consumed metadata");
    consumed++;

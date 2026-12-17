@@ -455,6 +455,11 @@ void gfx_widgets_reload_assets(void);
 /* Main thread: move an existing widget to a task with no frontend data. */
 void gfx_widgets_task_transfer(retro_task_t *from, retro_task_t *to);
 
+/* Copy a NUL-terminated message with its known byte count excluding
+ * the terminator. Pass zero to measure after checking queue space. */
+void gfx_widgets_push_notification(const char *msg, size_t len,
+      unsigned duration, enum message_queue_category category);
+
 void gfx_widgets_msg_queue_push(retro_task_t *task, const char *msg,
       unsigned duration, enum message_queue_category category);
 

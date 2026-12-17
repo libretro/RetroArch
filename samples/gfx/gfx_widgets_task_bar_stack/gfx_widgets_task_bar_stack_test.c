@@ -582,7 +582,11 @@ static void test_plain_message(bool wrap)
    pump(1);
    if (wrap)
       dispwidget_get_ptr()->msg_queue_default_rect_width = 70;
-   gfx_widgets_msg_queue_push(NULL, text, 3000, MESSAGE_QUEUE_CATEGORY_INFO);
+   if (wrap)
+      gfx_widgets_push_notification(text, sizeof(text) - 1, 3000,
+            MESSAGE_QUEUE_CATEGORY_INFO);
+   else
+      gfx_widgets_msg_queue_push(NULL, text, 3000, MESSAGE_QUEUE_CATEGORY_INFO);
    queued = dispwidget_get_ptr()->msg_queue[0];
    owned = queued->msg;
    text[0] = 'X';

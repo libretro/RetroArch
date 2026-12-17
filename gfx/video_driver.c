@@ -13050,10 +13050,10 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
 }
 
 #if defined(HAVE_GFX_WIDGETS)
-static void video_driver_msg_to_widgets(const char *msg, unsigned duration,
-      enum message_queue_category category)
+static void video_driver_msg_to_widgets(const char *msg, size_t len,
+      unsigned duration, enum message_queue_category category)
 {
-   gfx_widgets_msg_queue_push(NULL, msg,
+   gfx_widgets_push_notification(msg, len,
          roundf((float)duration / 60.0f * 1000.0f), category);
 }
 #endif

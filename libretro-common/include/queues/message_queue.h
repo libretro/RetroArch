@@ -127,10 +127,10 @@ const char *msg_queue_pull(msg_queue_t *queue);
 bool msg_queue_extract(msg_queue_t *queue, msg_queue_entry_t *queue_entry);
 
 /* Remove the highest priority message and lend its text to cb until
- * it returns. As with msg_queue_extract(), missing text is empty and
- * the byte limit is sizeof(msg_queue_entry_t.msg) - 1. */
-typedef void (*msg_queue_consumer_t)(const char *msg, unsigned duration,
-      enum message_queue_category category);
+ * it returns. len excludes the terminator. As with msg_queue_extract(),
+ * missing text is empty and the limit is sizeof(msg_queue_entry_t.msg) - 1. */
+typedef void (*msg_queue_consumer_t)(const char *msg, size_t len,
+      unsigned duration, enum message_queue_category category);
 
 bool msg_queue_consume(msg_queue_t *queue, msg_queue_consumer_t cb);
 

@@ -656,51 +656,56 @@ static void gfx_widgets_task_cmds_apply(dispgfx_widget_t *p_dispwidget)
    }
 }
 
+void gfx_widgets_push_notification(const char *msg, size_t len,
+      unsigned duration, enum message_queue_category category)
+{
+   dispgfx_widget_t *p_dispwidget = &dispwidget_st;
+   disp_widget_msg_t *msg_widget;
+   int tail;
+
+   /* Only this producer advances tail. A free slot stays available
+    * while we build the message, so reject overflow before copying. */
+   if (!gfx_widgets_pending_space(p_dispwidget, &tail))
+      return;
+
+   if (!len && *msg)
+      len = strlen(msg);
+   if (len >= (size_t)-1 - sizeof(*msg_widget))
+      return;
+   msg_widget = (disp_widget_msg_t*)malloc(sizeof(*msg_widget) + len + 1);
+   if (!msg_widget)
+      return;
+
+   /* Only clear the header, since the text is overwritten. */
+   memset(msg_widget, 0, sizeof(*msg_widget));
+   msg_widget->msg     = (char*)(msg_widget + 1);
+   msg_widget->msg_len = len;
+   memcpy(msg_widget->msg, msg, len + 1);
+   msg_widget->duration = duration;
+   msg_widget->alpha    = 1.0f;
+   msg_widget->seq      = p_dispwidget->msg_seq;
+   /* Default to small single line size and grow when necessary */
+   msg_widget->flags    = DISPWIDG_FLAG_SMALL;
+
+   if (category == MESSAGE_QUEUE_CATEGORY_WARNING)
+      msg_widget->flags |= DISPWIDG_FLAG_CATEGORY_WARNING;
+   else if (category == MESSAGE_QUEUE_CATEGORY_ERROR)
+      msg_widget->flags |= DISPWIDG_FLAG_CATEGORY_ERROR;
+   else if (category == MESSAGE_QUEUE_CATEGORY_SUCCESS)
+      msg_widget->flags |= DISPWIDG_FLAG_CATEGORY_SUCCESS;
+
+   gfx_widgets_pending_publish(p_dispwidget, tail, msg_widget);
+   p_dispwidget->msg_seq++;
+}
+
 void gfx_widgets_msg_queue_push(retro_task_t *task, const char *msg,
       unsigned duration, enum message_queue_category category)
 {
    dispgfx_widget_t *p_dispwidget = &dispwidget_st;
 
-   /* A plain message touches only the pending ring and the widget it
-    * allocates, which the consumer measures */
    if (!task)
    {
-      disp_widget_msg_t *msg_widget;
-      size_t len;
-      int tail;
-
-      /* Only this producer advances tail. A free slot stays available
-       * while we build the message, so reject overflow before copying. */
-      if (!gfx_widgets_pending_space(p_dispwidget, &tail))
-         return;
-
-      /* Only clear the header, since the text is overwritten. */
-      len = strlen(msg);
-      if (len >= (size_t)-1 - sizeof(*msg_widget))
-         return;
-      msg_widget = (disp_widget_msg_t*)malloc(sizeof(*msg_widget) + len + 1);
-      if (!msg_widget)
-         return;
-
-      memset(msg_widget, 0, sizeof(*msg_widget));
-      msg_widget->msg     = (char*)(msg_widget + 1);
-      msg_widget->msg_len = len;
-      memcpy(msg_widget->msg, msg, len + 1);
-      msg_widget->duration = duration;
-      msg_widget->alpha    = 1.0f;
-      msg_widget->seq      = p_dispwidget->msg_seq;
-      /* Default to small single line size and grow when necessary */
-      msg_widget->flags    = DISPWIDG_FLAG_SMALL;
-
-      if (category == MESSAGE_QUEUE_CATEGORY_WARNING)
-         msg_widget->flags |= DISPWIDG_FLAG_CATEGORY_WARNING;
-      else if (category == MESSAGE_QUEUE_CATEGORY_ERROR)
-         msg_widget->flags |= DISPWIDG_FLAG_CATEGORY_ERROR;
-      else if (category == MESSAGE_QUEUE_CATEGORY_SUCCESS)
-         msg_widget->flags |= DISPWIDG_FLAG_CATEGORY_SUCCESS;
-
-      gfx_widgets_pending_publish(p_dispwidget, tail, msg_widget);
-      p_dispwidget->msg_seq++;
+      gfx_widgets_push_notification(msg, 0, duration, category);
       return;
    }
 
