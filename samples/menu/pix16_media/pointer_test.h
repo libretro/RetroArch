@@ -113,6 +113,9 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
    pix->order_open = true;
    pix16_order_fill(pix);
    pix16_draw_order(pix, true);
+   i = pix->hit_count;
+   pix16_draw_grid_footer(pix);
+   CHECK("grid footer cannot save System Order", i && pix->hit_count == i);
    for (i = 0; i < pix->hit_count; i++)
       if (pix->hits[i].kind == PIX16_HIT_ORDER_ROW && pix->hits[i].value == 1) break;
    CHECK("second system is tappable", i < pix->hit_count);
@@ -134,6 +137,10 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
          pix16_pointer_up(pix, x, y, 0, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
       }
       CHECK("Actions opens for selected system", pix->mg_open && pix->order_sel == 1);
+      pix16_draw_order(pix, true);
+      i = pix->hit_count;
+      pix16_j_grid_footer(pix, PIX16_FB_HEIGHT - PIX16_SAFE - PIX16_FOOTER_H);
+      CHECK("grid footer cannot activate a highlighted action", i && pix->hit_count == i);
    }
    pix->mg_open = pix->order_open = false;
    pix->order_sel = 0;

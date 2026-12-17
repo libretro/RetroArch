@@ -6736,7 +6736,11 @@ static size_t pix16_guide_build(pix16_t *pix, pix16_guide_item_t *g)
    size_t n                   = 0;
 
 #define PIX16_G(k, l) do { g[n].key = (k); g[n].label = (l); n++; } while (0)
-   if (pix->order_focus || pix->order_open)
+   /* System Order draws its own controls. A second OK target here
+    * would save the order or run the highlighted management action. */
+   if (pix->order_open)
+      return 0;
+   if (pix->order_focus)
    {
       PIX16_G('A', pix16_msg(MSG_PIX16_GUIDE_ORDER));
       return n;
