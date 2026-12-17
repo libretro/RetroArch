@@ -5862,7 +5862,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
       float       *own       = audio_st->output_samples_buf;
 
       AUDIO_FLAGS_SET(audio_st, AUDIO_FLAG_WROTE);
-      if (lendable && !audio_st->pipe_threaded
+      if (dev_float && lendable && !audio_st->pipe_threaded
             && !(AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_NONBLOCK)
             && audio->wait_writable)
          audio->wait_writable(audio_st->context_audio_data,
@@ -5876,7 +5876,10 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
          bool   sanitized;
 
          lend = NULL;
-         if (lendable && parts < 8)
+         /* For s16, produce the float mix once and let the narrowing
+          * stage commit each lend. It can rebuild a rejected suffix
+          * from the mix after the driver releases the span. */
+         if (dev_float && lendable && parts < 8)
          {
             size_t got = audio->write_begin(audio_st->context_audio_data,
                   (carry + needed) * fb,
@@ -5960,8 +5963,6 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
          fits = 0;
          if (bypass)
             fits = cap < rest ? cap : rest;
-         else if (!dev_float && cap >= needed)
-            fits = rest;
          else if (rest)
          {
             if (audio_st->resampler && audio_st->resampler->fit
@@ -5974,20 +5975,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
                fits = rest;
          }
 
-         if (!dev_float && fits)
-         {
-            const float *mix = own;
-            out = audio_driver_flush_produce(audio_st, &src_data, in_all,
-                  s16_in, in_done, fits, own, bypass, aflags, &sanitized,
-                  &mix);
-            /* finish only reads a view: see the produce */
-            audio_driver_flush_finish(audio_st, (float*)mix, out, sanitized,
-                  aflags);
-            convert_float_to_s16((int16_t*)lend, mix, out * 2);
-            in_done += fits;
-            filled  = out;
-         }
-         else if (fits)
+         if (fits)
          {
             /* Straight into the span, as much input as is sure to fit */
             out = audio_driver_flush_produce(audio_st, &src_data, in_all,
@@ -5998,7 +5986,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
             in_done += fits;
             filled  += out;
          }
-         else if (dev_float && rest && cap && !carry)
+         else if (rest && cap && !carry)
          {
             /* A sliver before the wrap, too small for the bound: enough
              * input to fill it, produced in the frontend's buffer, the
@@ -6017,17 +6005,6 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
             carry = out - take;
             carry_at = take;
             filled += take;
-         }
-         else if (!dev_float && rest)
-         {
-            /* An int16 device whose span is short: narrowed into the
-             * spans on the way out */
-            audio->write_end(audio_st->context_audio_data, filled * fb);
-            if (filled)
-               audio_driver_flush_offered(audio_st, filled, (ssize_t)(filled * fb), fb);
-            lend  = NULL;
-            parts = 8; /* no further lend: the staged write takes the rest */
-            continue;
          }
          {
             ssize_t w = audio->write_end(audio_st->context_audio_data,

@@ -17,6 +17,7 @@ SOURCES_C := \
 	../../../audio/audio_stretch.c \
 	../../../audio/audio_speed_lpf.c \
 	stubs_retroarch.c \
+	$(LIBRETRO_COMM_DIR)/audio/audio_mix.c \
 	$(LIBRETRO_COMM_DIR)/lists/string_list.c \
 	$(LIBRETRO_COMM_DIR)/lists/dir_list.c \
 	$(LIBRETRO_COMM_DIR)/file/file_path.c \

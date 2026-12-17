@@ -5,6 +5,11 @@
 #undef audio_init_thread
 #undef audio_thread_parked
 #undef command_event
+void audio_mixer_mix_s16_into_float(float *dst, int16_t *scratch,
+      unsigned frames, int32_t gain_override, bool override)
+{
+   unreachable("audio_mixer_mix_s16_into_float");
+}
 #ifdef HAVE_PYROWAVE
 void record_pyrowave_receiver_audio_control(bool exiting) { (void)exiting; }
 bool record_pyrowave_receiver_audio_enabled(void) { return false; }

@@ -562,6 +562,20 @@ int main(void)
    core_float = false;
    compare_case("inline, short spans",              true,  32000, 64, true);
 
+   core_float = true;
+   commit_limit = 37; /* Cut inside a stereo frame and an int16 sample. */
+   for (i = 0; i < 2; i++)
+   {
+      threaded = i != 0;
+      compare_case(threaded ? "threaded stereo s16 short commit"
+                            : "inline stereo s16 short commit",
+            false, 32000, 508, true);
+      if (!write_calls || !end_calls)
+         failures++;
+   }
+   commit_limit = 0;
+   core_float = false;
+
    /* A wider device: the upmix produces its frames in the driver's
     * buffer, and the core's stereo through the binaural render does on
     * headphones - threaded and inline, float and int16 devices. */
