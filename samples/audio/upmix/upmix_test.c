@@ -388,6 +388,17 @@ int main(void)
             "sides into a back recording: back %d %d, left %d", out[4], out[5], out[0]);
    }
 
+   {
+      const int16_t quad[] = { 100, -200, 1000, -2000 };
+      const int16_t back[] = { 100, -200, 0, 0, 1000, -2000 };
+      const int16_t side[] = { 807, -1614, 0, 0, 0, 0 };
+      int16_t out[6];
+      audio_layout_remap_s16(out, AUDIO_LAYOUT_5POINT1, quad, AUDIO_LAYOUT_QUAD, 1);
+      CHECK(!memcmp(out, back, sizeof(back)), "quad back pair misplaced in back 5.1");
+      audio_layout_remap_s16(out, AUDIO_LAYOUT_5POINT1_SURROUND, quad, AUDIO_LAYOUT_QUAD, 1);
+      CHECK(!memcmp(out, side, sizeof(side)), "quad back pair folded incorrectly in side 5.1");
+   }
+
    printf("   a device's own channel order: the permutation into it\n");
    {
       static const uint32_t hda[6] = {

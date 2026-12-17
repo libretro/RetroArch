@@ -810,7 +810,8 @@ static bool record_capture(void *data, const struct record_audio_data *io)
 }
 static void check_record_chunks(void)
 {
-   static const unsigned layouts[] = { AUDIO_LAYOUT_STEREO, AUDIO_LAYOUT_5POINT1,
+   static const unsigned layouts[] = { AUDIO_SPEAKER_FRONT_CENTER,
+      AUDIO_LAYOUT_STEREO, AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1,
       AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1 };
    static const size_t sizes[] = {1, 31, 1024, 5000};
    static float input_f[5000 * 8];
