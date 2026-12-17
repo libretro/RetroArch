@@ -510,10 +510,7 @@ image_box_rows_t *image_box_rows_new(unsigned w, unsigned h, unsigned cap)
    {
       b->mode = BOX_ROWS_UNDECIDED;
       scaler_stream_init(&b->st);
-      if (     !(b->out = (uint32_t*)malloc((size_t)dw * dh
-                  * sizeof(uint32_t)))
-            || (f == 1 && !(b->work = (uint32_t*)malloc(
-                     (size_t)bw * sizeof(uint32_t)))))
+      if (!(b->out = (uint32_t*)malloc((size_t)dw * dh * sizeof(uint32_t))))
          goto fail;
       return b;
    }
@@ -530,21 +527,17 @@ fail:
    return NULL;
 }
 
-/* A row of 4-byte pixels in memory order as pixel words: lane k is
- * bits 8k, as the decoders' surfaces hold them.  On a little-endian
- * host an aligned row already is that, and is used where it lies. */
-static const uint32_t *box_rows_words(image_box_rows_t *b,
-      const uint8_t *px, unsigned n)
+/* Store memory-order bytes as words, with lane k at bit 8k. */
+static void box_rows_store(uint32_t *dst, const uint8_t *px, unsigned n)
 {
-   unsigned x;
 #ifndef MSB_FIRST
-   if (!((uintptr_t)px & 3))
-      return (const uint32_t*)px;
-#endif
+   memcpy(dst, px, (size_t)n * sizeof(*dst));
+#else
+   unsigned x;
    for (x = 0; x < n; x++, px += 4)
-      b->work[x] = (uint32_t)px[0]         | ((uint32_t)px[1] <<  8)
-                | ((uint32_t)px[2] << 16) | ((uint32_t)px[3] << 24);
-   return b->work;
+      dst[x] = (uint32_t)px[0]         | ((uint32_t)px[1] <<  8)
+             | ((uint32_t)px[2] << 16) | ((uint32_t)px[3] << 24);
+#endif
 }
 
 /* A box row made: into the stream, or kept */
@@ -604,19 +597,28 @@ void image_box_rows_put(image_box_rows_t *b, unsigned y, const uint8_t *px)
 
    if (f == 1)
    {
+      uint32_t *dst;
       if (b->mode == BOX_ROWS_STREAM)
-         box_rows_emit(b, box_rows_words(b, px, bw));
-      else
       {
-         uint32_t *drow = b->box + (size_t)y * bw;
 #ifndef MSB_FIRST
-         memcpy(drow, px, (size_t)bw * sizeof(uint32_t));
-#else
-         memcpy(drow, box_rows_words(b, px, bw),
-               (size_t)bw * sizeof(uint32_t));
+         /* Check each row: a decoder's pitch need not preserve alignment. */
+         if (!((uintptr_t)px & 3))
+         {
+            box_rows_emit(b, (const uint32_t*)px);
+            return;
+         }
 #endif
-         box_rows_emit(b, drow);
+         if (!b->work && !(b->work = (uint32_t*)malloc((size_t)bw * sizeof(uint32_t))))
+         {
+            b->failed = true;
+            return;
+         }
+         dst = b->work;
       }
+      else
+         dst = b->box + (size_t)y * bw;
+      box_rows_store(dst, px, bw);
+      box_rows_emit(b, dst);
       return;
    }
 
