@@ -246,7 +246,6 @@ typedef struct
    retro_atomic_int_t fed;
    unsigned       ac3_frame_size;
    uint8_t        ac3_frame[RAC3_MAX_FRAME_BYTES];
-   uint8_t        ac3_burst[IEC61937_AC3_BURST_BYTES];
    uint8_t flags;
    /* The speaker layout the stream opened with, as the frontend's
     * mask (WAVEFORMATEXTENSIBLE's bits): what the device took, which
@@ -2794,9 +2793,10 @@ static ssize_t wasapi_write_ac3_burst(wasapi_t *w, size_t frame_bytes)
       retro_spsc_write_end(&w->ring, 0);
    }
 #endif
-   /* A split span or a blocking write waiting for room uses the raw writer. */
-   burst = iec61937_wrap_ac3(w->ac3_frame, frame_bytes, 0, w->ac3_burst, sizeof(w->ac3_burst));
-   return burst ? wasapi_write_raw(w, w->ac3_burst, burst) : -1;
+   /* The synchronous encoder has finished reading its PCM block.
+    * Reuse that storage for the burst until the raw writer returns. */
+   burst = iec61937_wrap_ac3(w->ac3_frame, frame_bytes, 0, (uint8_t*)w->ac3_in, (size_t)1536 * w->ac3_frame_size);
+   return burst ? wasapi_write_raw(w, w->ac3_in, burst) : -1;
 }
 
 /* AC-3: float frames of the layout in, bursts to the fifo. Frames are
