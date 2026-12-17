@@ -53,7 +53,7 @@ $(TARGET): $(SOURCES) ../../../include/formats/rdvd_demux.h ../../../include/for
 $(TARGET_TEST): rdvd_highlight_test.c $(filter-out rdvd_packet_test.c,$(SOURCES)) ../../../include/formats/rdvd_packet.h ../../../include/formats/rmpeg1_ps.h
 	$(CC) $(CFLAGS) $(DEMUX_PACKET) rdvd_highlight_test.c $(filter-out rdvd_packet_test.c,$(SOURCES)) -o $@ $(LDFLAGS)
 
-$(TARGET_TEST2): rdvd_spu_test.c $(RDVD) ../../../include/formats/rdvd_spu.h
+$(TARGET_TEST2): rdvd_spu_test.c $(RDVD) ../../../include/formats/rdvd_spu.h ../../../formats/dvd/rdvd_spu_internal.h
 	$(CC) $(CFLAGS) -DRDVD_ONLY -DRDVD_WITH_SPU rdvd_spu_test.c $(RDVD) -o $@ $(LDFLAGS)
 
 $(TARGET_TEST3): rdvd_ifo_test.c $(RDVD) ../../../include/formats/rdvd_ifo.h
@@ -152,7 +152,7 @@ rdvd_vm_test$(EXE): rdvd_vm_test.c ../../../formats/dvd/rdvd_vm.c ../../../inclu
 rdvd_nav_test$(EXE): rdvd_nav_test.c ../../../formats/dvd/rdvd_nav.c ../../../formats/dvd/rdvd_vm.c $(RDVD) ../../../include/formats/rdvd_nav.h
 	$(CC) $(CFLAGS) -DRDVD_ONLY -DRDVD_WITH_IFO -DRDVD_WITH_SOURCE rdvd_nav_test.c ../../../formats/dvd/rdvd_nav.c ../../../formats/dvd/rdvd_vm.c $(RDVD) -o $@ $(LDFLAGS)
 
-rdvd_overlay_test$(EXE): rdvd_overlay_test.c ../../../formats/dvd/rdvd_overlay.c $(RDVD) ../../../include/formats/rdvd_overlay.h
+rdvd_overlay_test$(EXE): rdvd_overlay_test.c ../../../formats/dvd/rdvd_overlay.c $(RDVD) ../../../include/formats/rdvd_overlay.h ../../../formats/dvd/rdvd_spu_internal.h
 	$(CC) $(CFLAGS) -DRDVD_ONLY -DRDVD_WITH_PACKET -DRDVD_WITH_SPU rdvd_overlay_test.c ../../../formats/dvd/rdvd_overlay.c $(RDVD) -o $@ $(LDFLAGS)
 
 rdvd_css_disc_test$(EXE): rdvd_css_disc_test.c ../../../streams/rdvd_css_disc.c ../../../formats/dvd/rdvd_css.c ../../../include/streams/rdvd_css_disc.h

@@ -292,7 +292,14 @@ static void test_replacement(void)
    count = spu(false, false);
    bytes[4] = 0xa0;
    bytes[5] = 0x90;
-   CHECK(rdvd_overlay_feed(o, bytes, count, 2500, 7, &n) == RDVD_OVERLAY_READY);
+   /* Assemble a replacement while the first unit still has a stop
+    * command pending. The caller can reuse each fragment at once. */
+   CHECK(rdvd_overlay_feed(o, bytes, 1, 2500, 7, &n) == RDVD_OVERLAY_MORE && n == 1);
+   bytes[0] = 0xcc;
+   CHECK(rdvd_overlay_feed(o, bytes + 1, count - 1, 2600, 7, &n) ==
+         RDVD_OVERLAY_READY && n == count - 1);
+   memset(bytes, 0xcc, count);
+   CHECK(rdvd_overlay_feed(o, bytes, 1, 2700, 7, &n) == RDVD_OVERLAY_BUSY && !n);
    CHECK(rdvd_overlay_tick(o, 2500, 7));
    render(o);
    CHECK(output[9] == 0xa5ffffffu); /* New packet is not its display start. */
@@ -302,6 +309,7 @@ static void test_replacement(void)
    CHECK(rdvd_overlay_tick(o, 3524, 7));
    render(o);
    CHECK(output[9] == 0xa5000000u && output[17] == 0xa5ffffffu);
+   count = spu(false, false);
    rdvd_overlay_reset(o, 9);
    rdvd_overlay_palette(o, palette);
    CHECK(rdvd_overlay_feed(o, bytes, count, 1000, 9, &n) == RDVD_OVERLAY_READY);

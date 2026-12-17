@@ -9,10 +9,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <formats/rdvd_overlay.h>
+#include "rdvd_spu_internal.h"
 
 #define DVD_WIDTH 720
 #define DVD_HEIGHT 576
-#define DVD_UNIT_BYTES 65535
 
 typedef struct rdvd_overlay_display
 {
@@ -23,8 +23,8 @@ typedef struct rdvd_overlay_display
 
 struct rdvd_overlay
 {
-   rdvd_spu_stream_t *stream;
-   uint8_t *current, *pending;
+   rdvd_spu_stream_t stream;
+   uint8_t *current;
    rdvd_spu_packet_t unit;
    rdvd_overlay_display_t display;
    uint64_t epoch, now, pending_pts, hli_start, hli_end, select_end;
@@ -33,7 +33,7 @@ struct rdvd_overlay
    uint32_t palette[16];
    rdvd_highlight_t hli;
    uint8_t pci[RDVD_PCI_BYTES - 1], command[8];
-   uint8_t regions[DVD_UNIT_BYTES];
+   uint8_t regions[RDVD_SPU_MAX_BYTES];
    uint8_t indices[DVD_WIDTH * DVD_HEIGHT];
    bool enabled, have_unit, controls_done, have_hli, hli_live;
    bool activated, have_command, forced_done, failed, bitmap_valid;
@@ -138,23 +138,12 @@ static bool overlay_validate(const rdvd_spu_packet_t *unit)
 
 rdvd_overlay_t *rdvd_overlay_new(void)
 {
-   static const uint8_t fragment = 0;
-   rdvd_spu_packet_t unit;
-   size_t consumed;
    rdvd_overlay_t *o = (rdvd_overlay_t *)calloc(1, sizeof(*o));
    if (!o)
       return NULL;
-   o->stream = rdvd_spu_stream_new();
-   o->current = (uint8_t *)malloc(DVD_UNIT_BYTES);
-   o->pending = (uint8_t *)malloc(DVD_UNIT_BYTES);
-   if (!o->stream || !o->current || !o->pending)
-   {
-      rdvd_overlay_free(o);
-      return NULL;
-   }
-   /* Reserve the stream reader's fragment storage during construction. */
-   if (rdvd_spu_stream_feed(o->stream, &fragment, 1, 0, &consumed, &unit) !=
-       RDVD_SPU_MORE)
+   o->current = (uint8_t *)malloc(RDVD_SPU_MAX_BYTES);
+   o->stream.buffer = (uint8_t *)malloc(RDVD_SPU_MAX_BYTES);
+   if (!o->current || !o->stream.buffer)
    {
       rdvd_overlay_free(o);
       return NULL;
@@ -167,9 +156,8 @@ void rdvd_overlay_free(rdvd_overlay_t *o)
 {
    if (!o)
       return;
-   rdvd_spu_stream_free(o->stream);
    free(o->current);
-   free(o->pending);
+   free(o->stream.buffer);
    free(o);
 }
 
@@ -177,7 +165,7 @@ void rdvd_overlay_reset(rdvd_overlay_t *o, uint64_t epoch)
 {
    if (!o)
       return;
-   rdvd_spu_stream_reset(o->stream);
+   rdvd_spu_stream_reset(&o->stream);
    memset(&o->unit, 0, sizeof(o->unit));
    memset(&o->display, 0, sizeof(o->display));
    memset(&o->hli, 0, sizeof(o->hli));
@@ -197,7 +185,7 @@ void rdvd_overlay_stream_reset(rdvd_overlay_t *o)
 {
    if (!o)
       return;
-   rdvd_spu_stream_reset(o->stream);
+   rdvd_spu_stream_reset(&o->stream);
    memset(&o->unit, 0, sizeof(o->unit));
    memset(&o->display, 0, sizeof(o->display));
    o->pending_bytes = 0;
@@ -237,7 +225,7 @@ enum rdvd_overlay_result rdvd_overlay_feed(rdvd_overlay_t *o,
       return RDVD_OVERLAY_ERROR;
    if (o->pending_bytes)
       return RDVD_OVERLAY_BUSY;
-   status = rdvd_spu_stream_feed(o->stream, data, size, pts, consumed, &unit);
+   status = rdvd_spu_stream_feed(&o->stream, data, size, pts, consumed, &unit);
    if (status == RDVD_SPU_MORE)
       return RDVD_OVERLAY_MORE;
    if (status != RDVD_SPU_READY || unit.pts == RDVD_SPU_NO_PTS ||
@@ -246,8 +234,10 @@ enum rdvd_overlay_result rdvd_overlay_feed(rdvd_overlay_t *o,
    o->pending_delay = overlay_u16(unit.data + unit.control_offset);
    if (unit.pts > (uint64_t)-1 - (uint64_t)o->pending_delay * 1024)
       return RDVD_OVERLAY_ERROR;
-   /* Control programs and future display survive caller/PES reuse. */
-   memcpy(o->pending, unit.data, unit.size);
+   /* Fragments already occupy the pending slot. Only whole packets
+    * borrow PES bytes. The busy check protects this slot until tick. */
+   if (unit.data != o->stream.buffer)
+      memcpy(o->stream.buffer, unit.data, unit.size);
    o->pending_bytes = unit.size;
    o->pending_pts = unit.pts;
    return RDVD_OVERLAY_READY;
@@ -422,8 +412,8 @@ bool rdvd_overlay_tick(rdvd_overlay_t *o, uint64_t now, uint64_t epoch)
       if (!overlay_controls(o,
                             o->pending_pts + (uint64_t)o->pending_delay * 1024))
          return false;
-      o->current = o->pending;
-      o->pending = old;
+      o->current = o->stream.buffer;
+      o->stream.buffer = old;
       rdvd_spu_packet_read(o->current, o->pending_bytes, &o->unit);
       o->unit.pts = o->pending_pts;
       o->pending_bytes = 0;

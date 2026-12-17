@@ -28,13 +28,7 @@
  * DTS, DEMUX, PACKET, SPU, IFO and SOURCE. */
 
 #if !defined(RDVD_ONLY) || defined(RDVD_WITH_SPU)
-struct rdvd_spu_stream
-{
-   uint64_t pts;
-   uint8_t *buffer;
-   size_t have;
-   size_t expected;
-};
+#include "rdvd_spu_internal.h"
 #endif
 
 #if !defined(RDVD_ONLY) || defined(RDVD_WITH_LPCM)
@@ -748,7 +742,7 @@ bool rdvd_spu_packet_read(const uint8_t *data, size_t size, rdvd_spu_packet_t *o
    if (!out)
       return false;
    memset(out, 0, sizeof(*out));
-   if (!data || size < 9 || size > 65535 || rdvd_spu_u16(data) != size)
+   if (!data || size < 9 || size > RDVD_SPU_MAX_BYTES || rdvd_spu_u16(data) != size)
       return false;
    control = rdvd_spu_u16(data + 2);
    if (control < 4 || control > size - 5)
@@ -811,7 +805,7 @@ enum rdvd_spu_result rdvd_spu_stream_feed(rdvd_spu_stream_t *stream,
    }
    if (!stream->buffer)
    {
-      stream->buffer = (uint8_t*)malloc(65535);
+      stream->buffer = (uint8_t*)malloc(RDVD_SPU_MAX_BYTES);
       if (!stream->buffer) goto error;
    }
    if (stream->have < 2)
