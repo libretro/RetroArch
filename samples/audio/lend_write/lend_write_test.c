@@ -151,16 +151,17 @@ static void narrow_commit_case(void)
    driver.write_end = test_end;
    driver.lend_complete = false;
    convert_float_to_s16(expected, input, 8);
-   for (pass = 0; pass < 2; pass++)
+   for (pass = 0; pass < 3; pass++)
    {
       ssize_t n;
       captured_bytes = write_calls = 0;
-      commit_limit = pass ? 4 : 0;
+      memset(scratch, 0, sizeof(scratch));
+      commit_limit = pass ? 3 + pass : 0;
       n = audio_driver_stage_write(&audio_driver_st, &driver, audio_stage_narrow,
             input, 4, 4, (uint8_t*)scratch, false);
       if (n != sizeof(expected) || captured_bytes != sizeof(expected)
-            || memcmp(captured, expected, sizeof(expected)) || write_calls != pass
-            || (!pass && memcmp(scratch, untouched, sizeof(scratch))))
+            || memcmp(captured, expected, sizeof(expected)) || write_calls != (pass != 0)
+            || memcmp(scratch, untouched, pass ? commit_limit & ~(size_t)1 : sizeof(scratch)))
       {
          puts("FAIL: narrowing across full and partial commits");
          failures++;

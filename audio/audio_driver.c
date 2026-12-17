@@ -4219,15 +4219,19 @@ static size_t audio_driver_stage_spans(audio_driver_state_t *audio_st,
       if (!audio->lend_complete && !narrow_src)
          memcpy(own + done * fb, region, n * fb);
       written = audio->write_end(audio_st->context_audio_data, n * fb);
-      if (written != (ssize_t)(n * fb))
+      if (written < (ssize_t)(n * fb))
       {
-         /* Narrowing reads stable float input and has no filter state.
-          * Reproduce the original span only when a retry needs it. */
+         size_t accepted = written > 0 ? (size_t)written : 0;
+         /* A byte-granular commit may split an int16 sample. Rebuild
+          * that sample too, then retry from its first unwritten byte. */
          if (narrow_src)
-            convert_float_to_s16((int16_t*)(own + done * fb), narrow_src,
-                  n * fb / sizeof(int16_t));
+         {
+            size_t skip = accepted / sizeof(int16_t);
+            convert_float_to_s16((int16_t*)(own + done * fb) + skip,
+                  narrow_src + skip, n * fb / sizeof(int16_t) - skip);
+         }
          *staged = done + n;
-         return done * fb + (written > 0 ? (size_t)written : 0);
+         return done * fb + accepted;
       }
       done += n;
    }
