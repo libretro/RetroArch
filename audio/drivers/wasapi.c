@@ -1254,41 +1254,29 @@ static size_t wasapi_microphone_fifo_bytes(size_t frames, size_t frame_size,
    return bytes < engine_bytes ? engine_bytes : bytes;
 }
 
-static void wasapi_microphone_close_mic(void *driver_context, void *mic_context)
+static void wasapi_microphone_free_handle(wasapi_microphone_handle_t *mic)
 {
-   DWORD ir;
-   HANDLE write_event;
-   wasapi_microphone_t     *wasapi = (wasapi_microphone_t*)driver_context;
-   wasapi_microphone_handle_t *mic = (wasapi_microphone_handle_t*)mic_context;
-
-   if (!wasapi || !mic)
-      return;
-
-   write_event = mic->read_event;
-
-   if (mic->client)
-      _IAudioClient_Stop(mic->client);
-
    RELEASE(mic->capture);
    RELEASE(mic->client);
    RELEASE(mic->device);
    mmdevice_com_uninit(mic->com_init);
 
+   if (mic->read_event)
+      CloseHandle(mic->read_event);
    fifo_deinitialize(&mic->fifo);
    if (mic->device_name)
       free(mic->device_name);
    free(mic);
+}
 
-   ir = WaitForSingleObject(write_event, WASAPI_TIMEOUT);
-   if (ir == WAIT_FAILED)
-   {
-      RARCH_ERR("[WASAPI mic] WaitForSingleObject failed: %s.\n",
-            wasapi_error(GetLastError()));
-   }
-
-   /* If event isn't signaled log and leak */
-   if (ir == WAIT_OBJECT_0)
-      CloseHandle(write_event);
+static void wasapi_microphone_close_mic(void *driver_context, void *mic_context)
+{
+   wasapi_microphone_handle_t *mic = (wasapi_microphone_handle_t*)mic_context;
+   if (!driver_context || !mic)
+      return;
+   if (mic->client)
+      _IAudioClient_Stop(mic->client);
+   wasapi_microphone_free_handle(mic);
 }
 
 static void *wasapi_microphone_init(void)
@@ -1749,17 +1737,7 @@ static void *wasapi_microphone_open_mic(void *driver_context, const char *device
    return mic;
 
 error:
-   RELEASE(mic->capture);
-   RELEASE(mic->client);
-   RELEASE(mic->device);
-   mmdevice_com_uninit(mic->com_init);
-
-   if (mic->read_event)
-      CloseHandle(mic->read_event);
-   fifo_deinitialize(&mic->fifo);
-   if (mic->device_name)
-      free(mic->device_name);
-   free(mic);
+   wasapi_microphone_free_handle(mic);
    return NULL;
 }
 

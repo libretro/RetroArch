@@ -16,7 +16,18 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "fake_wasapi_mic.h"
+
+static unsigned closed_handles;
+static BOOL count_close(HANDLE h)
+{
+   closed_handles++;
+   return CloseHandle(h);
+}
+
+#define CloseHandle count_close
 #include "wasapi_mic_sim.c"
+#undef CloseHandle
 
 static unsigned failures = 0;
 
@@ -348,6 +359,16 @@ int main(void)
       CHECK(client == NULL, "a wider layout is refused, not converted", client != NULL, 0);
       RELEASE(client);
       fake_device_configure_mix_channels(0);
+   }
+
+   {
+      wasapi_microphone_t driver = {0};
+      wasapi_microphone_handle_t *idle = calloc(1, sizeof(*idle));
+      unsigned before = closed_handles;
+      idle->read_event = CreateEventA(NULL, FALSE, FALSE, NULL);
+      wasapi_microphone_close_mic(&driver, idle);
+      CHECK(closed_handles == before + 1, "close releases unsignaled capture event",
+            closed_handles - before, 1);
    }
 
    if (failures)
