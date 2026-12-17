@@ -2378,6 +2378,17 @@ static void coreaudio_mic_free(void *driver_context)
    free(drv);
 }
 
+/* A single read can return at most the logical FIFO capacity and
+ * INT_MAX bytes, rounded down to complete mono int16 or float samples. */
+static size_t coreaudio_mic_read_size(const coreaudio_mic_t *mic, size_t len)
+{
+   if (len > mic->ring_size)
+      len = mic->ring_size;
+   if (len > INT_MAX)
+      len = INT_MAX;
+   return len & ~((size_t)mic->format.mBytesPerFrame - 1);
+}
+
 /* Sleeps until the capture fifo holds len bytes, then says how many it
  * holds. The same bounded wait coreaudio_mic_read() does - one slice of
  * the render callback's period - without the copy, so a unit that has
@@ -2399,10 +2410,7 @@ static size_t coreaudio_mic_wait_readable(void *driver_context,
 #endif
 
    avail = retro_spsc_read_avail(&mic->ring);
-   /* A short FIFO can fill before the worker reaches its requested
-    * slice. Drain it now if the producer cannot add another frame. */
-   if (avail < len && (!avail ||
-            mic->ring_size - avail >= mic->format.mBytesPerFrame))
+   if (avail < coreaudio_mic_read_size(mic, len))
    {
       int key = retro_eventcount_prepare_wait(&mic->park);
       if (retro_spsc_read_avail(&mic->ring) != avail)
@@ -2428,11 +2436,7 @@ static int coreaudio_mic_read(void *driver_context, void *mic_context,
    coreaudio_mic_reconnect_if_changed(mic);
 #endif
 
-   /* Return complete mono int16 or float samples and a byte count
-    * representable by the microphone driver interface. */
-   if (len > INT_MAX)
-      len = INT_MAX;
-   len &= ~((size_t)mic->format.mBytesPerFrame - 1);
+   len = coreaudio_mic_read_size(mic, len);
    if (!len)
       return 0;
 
