@@ -3995,7 +3995,7 @@ error:
    PLTE, and/or tRNS)
  **/
 static enum png_chunk_type rpng_read_chunk_header(
-      uint8_t *buf, uint32_t chunk_size)
+      const uint8_t *buf, uint32_t chunk_size)
 {
    int i;
    /* Read chunk type as a big-endian 32-bit word for fast comparison */
@@ -4036,6 +4036,13 @@ static enum png_chunk_type rpng_read_chunk_header(
       return PNG_CHUNK_iCCP;
 
    return PNG_CHUNK_NOOP;
+}
+
+/* Shared with the APNG window walker. A new colour chunk must never
+ * be read by the CMS parser from a skipped payload. */
+bool rpng_chunk_ignored(const uint8_t *header)
+{
+   return rpng_read_chunk_header(header, rpng_dword_be(header)) == PNG_CHUNK_NOOP;
 }
 
 static bool rpng_can_read_idat(const rpng_t *r)

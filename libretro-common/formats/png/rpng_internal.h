@@ -90,6 +90,8 @@ struct image_cms *rpng_cms_from_png(const uint8_t *buf, size_t len);
  * the PNG's own chunks give; before the first rpng_process_image */
 void rpng_lend_cms(rpng_t *rpng, const struct image_cms *cms);
 
+bool rpng_chunk_ignored(const uint8_t *header);
+
 int rpng_process_slice(rpng_t *r, const uint8_t *base, size_t off,
       uint32_t size, bool final, void **pixels, bool rgba);
 

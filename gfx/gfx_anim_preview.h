@@ -159,10 +159,10 @@ gfx_anim_preview_t *gfx_anim_preview_open(const char *path, int png_probe);
  * admission is deferred to the player; open does not construct a backend. */
 gfx_anim_preview_t *gfx_anim_preview_open_hw(const char *path, int png_probe);
 
-/* Cheap "does this file animate?" from its head alone, without opening
+/* Cheap "does this file animate?" from its headers, without opening
  * a session: 1 animated, 0 a still (or a type without an animation
- * decoder), -1 unreadable.  Reads 4 KiB of a PNG (acTL precedes the
- * first IDAT) and 32 bytes of a WebP (VP8X's animation flag); answers
+ * decoder), -1 unreadable.  Reads 4 KiB of a PNG then follows chunk
+ * headers if the verdict is still unknown and 32 bytes of a WebP (VP8X's animation flag); answers
  * 1 for WEBM and MP4 without reading.  Lets a still request take the
  * anim-first route - the animation's first frame IS the still - for
  * an animated file, instead of a whole-file still decode that the

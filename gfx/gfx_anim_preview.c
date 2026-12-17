@@ -131,6 +131,40 @@ bool gfx_anim_preview_mem_ok(gfx_anim_preview_t *p, uint64_t px)
 
 /* --- probe ----------------------------------------------------------------- */
 
+#ifdef HAVE_RPNG
+/* A large ancillary chunk may put acTL beyond the cheap head probe.
+ * Follow chunk lengths with header reads until the verdict is known. */
+static int gfx_anim_png_probe(RFILE *fp, const uint8_t *head, size_t len)
+{
+   int more = 0;
+   int64_t at = 8, size;
+   if (rpng_is_apng_ex(head, len, &more)) return 1;
+   if (!more || len < 4096) return 0;
+   size = filestream_get_size(fp);
+   while (size >= 12 && at <= size - 12)
+   {
+      uint8_t h[8];
+      uint32_t n;
+      if (filestream_seek(fp, at, RETRO_VFS_SEEK_POSITION_START) < 0
+            || filestream_read(fp, h, sizeof(h)) != sizeof(h))
+         return -1;
+      n = (uint32_t)h[0] << 24 | (uint32_t)h[1] << 16
+            | (uint32_t)h[2] << 8 | h[3];
+      if (n > size - at - 12) return 0;
+      if (!memcmp(h + 4, "acTL", 4)) return 1;
+      if (!memcmp(h + 4, "IDAT", 4) || !memcmp(h + 4, "IEND", 4))
+         break;
+      at += (int64_t)n + 12;
+   }
+   return 0;
+}
+
+static bool gfx_anim_png_ensure(void *user, size_t lo, size_t hi)
+{
+   return data_transfer_window_ensure((data_transfer_t*)user, lo, hi);
+}
+#endif
+
 int gfx_anim_preview_probe(const char *path)
 {
    enum image_type_enum type;
@@ -156,20 +190,21 @@ int gfx_anim_preview_probe(const char *path)
       return -1;
    }
    got = filestream_read(fp, head, (type == IMAGE_TYPE_PNG) ? 4096 : 32);
-   filestream_close(fp);
    if (got <= 0)
    {
+      filestream_close(fp);
       free(head);
       return -1;
    }
 #ifdef HAVE_RPNG
    if (type == IMAGE_TYPE_PNG)
-      result = rpng_is_apng_ex(head, (size_t)got, &more) ? 1 : 0;
+      result = gfx_anim_png_probe(fp, head, (size_t)got);
 #endif
 #ifdef HAVE_RWEBP
    if (type == IMAGE_TYPE_WEBP)
       result = rwebp_is_animated_ex(head, (size_t)got, &more) ? 1 : 0;
 #endif
+   filestream_close(fp);
    (void)more;
    free(head);
    return result;
@@ -285,45 +320,9 @@ static gfx_anim_preview_t *gfx_anim_preview_open_internal(const char *path,
       return NULL;
 
 #ifdef HAVE_RPNG
-   /* PNG is the dominant thumbnail format and almost all of them are
-    * still images, so deciding "animated?" only after reading the whole
-    * file would add a full extra read to the common path.  APNG puts
-    * its acTL control chunk before the first IDAT, i.e. within the
-    * first few hundred bytes, so probe a small header window first and
-    * bail out early for ordinary PNGs.  A caller with a verdict from a
-    * still decode that held the whole file passes it and skips the
-    * probe. */
-   if (type == IMAGE_TYPE_PNG && png_probe == 0)
+   if (type == IMAGE_TYPE_PNG && (png_probe == 0
+            || (png_probe < 0 && gfx_anim_preview_probe(path) != 1)))
       return NULL;
-   if (type == IMAGE_TYPE_PNG && png_probe < 0)
-   {
-      uint8_t *probe;
-      int64_t  got  = 0;
-      int      more = 0;
-      RFILE   *fp   = filestream_open(path,
-            RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
-      if (!fp)
-         return NULL;
-      if (!(probe = (uint8_t*)malloc(4096)))
-      {
-         filestream_close(fp);
-         return NULL;
-      }
-      got = filestream_read(fp, probe, 4096);
-      filestream_close(fp);
-      if (got <= 0)
-      {
-         free(probe);
-         return NULL;
-      }
-      if (!rpng_is_apng_ex(probe, (size_t)got, &more))
-      {
-         (void)more;
-         free(probe);
-         return NULL;
-      }
-      free(probe);
-   }
 #else
    (void)png_probe;
 #endif
@@ -390,6 +389,17 @@ static gfx_anim_preview_t *gfx_anim_preview_open_internal(const char *path,
                   &need_lo, &need_hi);
          if (stream || !need_more || avail >= blen)
             break;
+#ifdef HAVE_RPNG
+         if (reserved && type == IMAGE_TYPE_PNG)
+         {
+            stream = rpng_apng_stream_open_window(base, blen, avail,
+                  gfx_anim_png_ensure, dt);
+            if (stream)
+               data_transfer_window_punch(dt, avail,
+                     rpng_apng_stream_media_floor(stream));
+            break;
+         }
+#endif
          if (need_hi > need_lo && need_hi > avail && need_hi <= blen)
          {
             /* The demuxer named the exact bytes that unblock it (a box
@@ -563,6 +573,9 @@ bool gfx_anim_preview_feed(gfx_anim_preview_t *p)
       size_t res_hi = 0;
       size_t span_lo = 0, span_hi = 0;
       bool demand_jump = false;
+      if (p->type == IMAGE_TYPE_PNG && anchor > p->feed_res_hi
+            && anchor > p->feed_tell && p->feed_res_hi)
+         data_transfer_window_skip(p->dt, anchor);
       if (p->type == IMAGE_TYPE_WEBM && (anchor > p->feed_res_hi
             || anchor < p->feed_tell))
       {

@@ -267,6 +267,60 @@ static void bytewise(const uint8_t *src, size_t len)
    free(buf);
 }
 
+static void add_gap(uint8_t *dst, const uint8_t *src, size_t len, size_t at)
+{
+   static const uint8_t header[] = {0, 0, 1, 0, 'r', 'a', 'N', 'd'};
+   static const uint8_t crc[] = {0xa1, 0x49, 0x3d, 0x3c};
+   memcpy(dst, src, at);
+   memcpy(dst + at, header, 8);
+   memset(dst + at + 8, 0, 256);
+   memcpy(dst + at + 264, crc, 4);
+   memcpy(dst + at + 268, src + at, len - at);
+}
+
+struct sparse_input
+{
+   uint8_t file[sizeof(palette) + 268];
+   uint8_t visible[sizeof(palette) + 268];
+};
+
+static bool read_header(void *user, size_t lo, size_t hi)
+{
+   struct sparse_input *in = (struct sparse_input*)user;
+   CHECK(lo < hi && hi <= sizeof(in->file));
+   CHECK(hi <= 33 + 12 || lo >= 33 + 268);
+   memcpy(in->visible + lo, in->file + lo, hi - lo);
+   return true;
+}
+
+static void sparse_open(void)
+{
+   struct sparse_input in;
+   rpng_apng_stream_t *s, *ref;
+   size_t floor;
+   int i, da, db;
+   add_gap(in.file, palette, sizeof(palette), 33);
+   memset(in.visible, 0xa5, sizeof(in.visible));
+   memcpy(in.visible, in.file, 33);
+   s = rpng_apng_stream_open_window(in.visible, sizeof(in.file), 33,
+         read_header, &in);
+   ref = rpng_apng_stream_open(palette, sizeof(palette));
+   CHECK(s && ref);
+   floor = rpng_apng_stream_media_floor(s);
+   CHECK(floor == rpng_apng_stream_media_floor(ref) + 268);
+   memset(in.visible, 0xa5, floor);
+   memcpy(in.visible + floor, in.file + floor, sizeof(in.file) - floor);
+   rpng_apng_stream_set_avail(s, sizeof(in.file));
+   for (i = 0; i < 3; i++)
+   {
+      const uint32_t *a = rpng_apng_stream_next(s, &da);
+      const uint32_t *b = rpng_apng_stream_next(ref, &db);
+      CHECK(a && b && da == db && !memcmp(a, b, 16 * sizeof(*a)));
+   }
+   rpng_apng_stream_close(s);
+   rpng_apng_stream_close(ref);
+}
+
 /* Split the last 58-byte compressed payload after one byte, inside
  * the zlib header. The two fdAT chunks carry sequence numbers 4 and 5. */
 static void split_frame(void)
@@ -284,6 +338,21 @@ static void split_frame(void)
    memcpy(buf + at + sizeof(insert), rgba + at, sizeof(rgba) - at);
    memcpy(buf + sizeof(buf) - 16, crc, sizeof(crc));
    bytewise(buf, sizeof(buf));
+   {
+      uint8_t gap[sizeof(buf) + 268];
+      size_t start = at + 4;
+      int d;
+      rpng_apng_stream_t *s;
+      add_gap(gap, buf, sizeof(buf), start);
+      s = rpng_apng_stream_open_avail(gap, sizeof(gap), start + 12, NULL);
+      CHECK(s && rpng_apng_stream_next(s, &d) && rpng_apng_stream_next(s, &d));
+      CHECK(!rpng_apng_stream_next(s, &d) && rpng_apng_stream_waiting(s));
+      CHECK(rpng_apng_stream_feed_frontier(s) == start + 268);
+      rpng_apng_stream_set_avail(s, sizeof(gap));
+      CHECK(rpng_apng_stream_next(s, &d));
+      rpng_apng_stream_close(s);
+      bytewise(gap, sizeof(gap));
+   }
 }
 
 static void resume_output(void)
@@ -400,6 +469,7 @@ int main(void)
    fallback(over, sizeof(over)); fallback(previous, sizeof(previous));
    fallback(partial, sizeof(partial)); progressive();
    resume_output();
+   sparse_open();
    split_frame();
    bytewise(rgba, sizeof(rgba));
    bytewise(adam7, sizeof(adam7));

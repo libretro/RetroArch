@@ -277,6 +277,15 @@ bool rpng_is_apng(const uint8_t *buf, size_t len)
    return rpng_is_apng_ex(buf, len, NULL);
 }
 
+/* acTL and fcTL are ignored by the still decoder but have payloads
+ * the animation index needs. fdAT and IDAT are indexed by offset. */
+static bool apng_header_only(const uint8_t *chunk)
+{
+   const uint8_t *type = chunk + 4;
+   return !memcmp(type, "IDAT", 4) || (rpng_chunk_ignored(chunk)
+         && memcmp(type, "acTL", 4) && memcmp(type, "fcTL", 4));
+}
+
 /* Index the file: capture IHDR, optional PLTE/tRNS, acTL, and every
  * fcTL and its following IDAT/fdAT run.  Returns false on malformed or
  * non-APNG input. */
@@ -310,9 +319,7 @@ static bool apng_index(rpng_apng_stream_t *s)
       if (clen > s->len - p - 12)
          return false;
       chunk_total = (size_t)clen + 12;
-      /* Data spans need only their header and (for fdAT) sequence. */
-      if (p + chunk_total > s->avail && memcmp(typ, "IDAT", 4)
-            && memcmp(typ, "fdAT", 4))
+      if (p + chunk_total > s->avail && !apng_header_only(s->buf + p))
          break;
 
       if (!memcmp(typ, "IHDR", 4))
@@ -558,6 +565,43 @@ rpng_apng_stream_t *rpng_apng_stream_open_avail(const uint8_t *buf,
    return s;
 }
 
+/* Keep the headers available for the ordinary index and CMS walks.
+ * Stop at the first animated data header so no unread image payload
+ * is ever advertised as resident. */
+rpng_apng_stream_t *rpng_apng_stream_open_window(const uint8_t *buf,
+      size_t len, size_t prefix, rpng_apng_ensure_t ensure, void *user)
+{
+   size_t p = 8;
+   bool animated = false, frame = false;
+   if (!buf || !ensure || prefix < 8 || prefix > len || memcmp(buf, png_magic, 8))
+      return NULL;
+   while (len - p >= 12)
+   {
+      const uint8_t *type = buf + p + 4;
+      size_t end;
+      uint32_t size;
+      if (p + 12 > prefix && !ensure(user, p, p + 12))
+         return NULL;
+      size = apng_be32(buf + p);
+      if (size > len - p - 12) return NULL;
+      end = p + 12 + size;
+      if (!memcmp(type, "acTL", 4)) animated = true;
+      if (!memcmp(type, "fcTL", 4)) frame = true;
+      if (!memcmp(type, "IEND", 4)) return NULL;
+      if (!memcmp(type, "IDAT", 4) || !memcmp(type, "fdAT", 4))
+      {
+         if (!animated) return NULL;
+         if (frame)
+            return rpng_apng_stream_open_avail(buf, len, p + 12, NULL);
+      }
+      if (end > prefix && !apng_header_only(buf + p)
+            && !ensure(user, p, end))
+         return NULL;
+      p = end;
+   }
+   return NULL;
+}
+
 /* Declare how many leading bytes are readable.  An exact store, not a
  * raise: a windowing feeder takes pages back behind the decoder and
  * rewinds its window at a loop, so the bound must be allowed to fall or
@@ -596,6 +640,24 @@ size_t rpng_apng_stream_consumed(const rpng_apng_stream_t *s)
    if (s->index_done)
       return s->len;
    return s->scan_pos < s->avail ? s->scan_pos : s->avail;
+}
+
+/* The index can jump past an ignored body. Keep consumed bounded by
+ * the readable prefix for sequential readers, but let a seekable feeder
+ * go straight to the next required header or compressed slice. */
+size_t rpng_apng_stream_feed_frontier(const rpng_apng_stream_t *s)
+{
+   if (s && !s->index_done && s->cursor >= s->indexed)
+      return s->scan_pos;
+   if (s && s->pending)
+   {
+      const struct apng_frame *f = &s->frames[s->cursor];
+      if (s->part < f->num_parts)
+         return f->parts[s->part].off + s->pos;
+      if (!s->index_done && s->scan_frame == s->cursor)
+         return s->scan_pos;
+   }
+   return rpng_apng_stream_consumed(s);
 }
 
 void rpng_apng_stream_next_span(const rpng_apng_stream_t *s,

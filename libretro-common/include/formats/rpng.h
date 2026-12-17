@@ -93,6 +93,13 @@ bool rpng_apng_stream_set_output_stride(rpng_apng_stream_t *s,
  * the previous canvas intact and resumes on the next call. */
 rpng_apng_stream_t *rpng_apng_stream_open_avail(const uint8_t *buf,
       size_t len, size_t avail, int *need_more);
+/* During open, ensure makes [lo,hi) readable until the header and
+ * colour setup are cached. Restore the window at media_floor before
+ * playback. Ignored chunk bodies need not be mapped. */
+typedef bool (*rpng_apng_ensure_t)(void *user, size_t lo, size_t hi);
+rpng_apng_stream_t *rpng_apng_stream_open_window(const uint8_t *buf,
+      size_t len, size_t prefix, rpng_apng_ensure_t ensure, void *user);
+size_t rpng_apng_stream_feed_frontier(const rpng_apng_stream_t *s);
 void rpng_apng_stream_set_avail(rpng_apng_stream_t *s, size_t avail);
 
 /* consumed advances within IDAT/fdAT as input is drained. Rewind

@@ -996,6 +996,10 @@ size_t image_transfer_anim_stream_consumed(void *stream,
 
 size_t image_transfer_anim_stream_feed_frontier(void *stream, enum image_type_enum type)
 {
+#ifdef HAVE_RPNG
+   if (type == IMAGE_TYPE_PNG)
+      return rpng_apng_stream_feed_frontier((rpng_apng_stream_t*)stream);
+#endif
 #ifdef HAVE_RWEBM
    if (type == IMAGE_TYPE_WEBM)
       return rwebm_video_stream_feed_frontier((rwebm_video_stream_t*)stream);
