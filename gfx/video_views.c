@@ -2356,7 +2356,7 @@ bool video_views_map_point(const video_views_layout_t *layout,
       const video_views_map_t *map, unsigned frame_dims,
       int x, int y, bool report_oob, uint32_t *res_pos)
 {
-   unsigned i;
+   unsigned i, turn, tw, th, tx, ty, sx, sy;
    int best      = -1;
    double best_d = 0.0;
    bool no_input = false;
@@ -2422,12 +2422,37 @@ bool video_views_map_point(const video_views_layout_t *layout,
    if (cy >= dst_h)
       cy = dst_h - 1;
 
-   px       = video_views_norm(ref->x
-         + (unsigned)cx * ref->width  / (unsigned)dst_w,
-         VIDEO_SCALE_W(frame_dims));
-   py       = video_views_norm(ref->y
-         + (unsigned)cy * ref->height / (unsigned)dst_h,
-         VIDEO_SCALE_H(frame_dims));
+   turn = VIDEO_VIEWS_PLACEMENT_TURN(pl->flags);
+   tw   = (turn & 1u) ? ref->height : ref->width;
+   th   = (turn & 1u) ? ref->width : ref->height;
+   if (pl->flags & VIDEO_VIEWS_PLACEMENT_CUT)
+   {
+      /* The cut is in turned space; undo it before the turn, sampling
+       * at output pixel center so non-binary float crops do not truncate
+       * below their start texel. */
+      double ux = (pl->src.x + pl->src.width  * ((double)cx + 0.5) / dst_w) * tw;
+      double uy = (pl->src.y + pl->src.height * ((double)cy + 0.5) / dst_h) * th;
+      tx = ux <= 0.0 ? 0 : (unsigned)ux;
+      ty = uy <= 0.0 ? 0 : (unsigned)uy;
+      if (tx >= tw)
+         tx = tw - 1;
+      if (ty >= th)
+         ty = th - 1;
+   }
+   else
+   {
+      tx = (unsigned)cx * tw / (unsigned)dst_w;
+      ty = (unsigned)cy * th / (unsigned)dst_h;
+   }
+   switch (turn)
+   {
+      case 1: sx = th - 1 - ty; sy = tx; break;
+      case 2: sx = tw - 1 - tx; sy = th - 1 - ty; break;
+      case 3: sx = ty; sy = tw - 1 - tx; break;
+      default: sx = tx; sy = ty; break;
+   }
+   px = video_views_norm(ref->x + sx, VIDEO_SCALE_W(frame_dims));
+   py = video_views_norm(ref->y + sy, VIDEO_SCALE_H(frame_dims));
    *res_pos = VIDEO_POS_PACK(px, py);
    return true;
 }

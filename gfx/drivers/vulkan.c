@@ -17111,7 +17111,11 @@ static bool vulkan_frame(void *data, const void *frame,
       && !(vk->context->flags & VK_CTX_FLAG_SWAP_INTERVAL_EMULATION_LOCK);
 #endif
 #ifdef HAVE_PYROWAVE
-   if (vk->pyrowave_quiescing) return true;
+   if (vk->pyrowave_quiescing)
+   {
+      video_info->frame_not_consumed = true;
+      return true;
+   }
 #endif
 #ifdef HAVE_OPENXR
    if (xr_inline)
@@ -17138,7 +17142,10 @@ static bool vulkan_frame(void *data, const void *frame,
    if ((vk->context->flags & VK_CTX_FLAG_FRAME_SLOT_PENDING)
          && !vulkan_context_continue_frame(
                VULKAN_CTX_DATA_FROM_CONTEXT(vk->context)))
+   {
+      video_info->frame_not_consumed = true;
       return true;
+   }
 #endif
    frame = vulkan_movie_prepare(vk, frame);
    vk->movie_pending = false;
