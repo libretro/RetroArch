@@ -1332,28 +1332,30 @@ static bool gfx_display_mesh_draw_native(gfx_display_t *p_disp,
          0.0f, 0.5f, 0.0f, 0.0f,
          0.0f, 0.0f, 0.0f, 0.0f,
          0.5f, 0.5f, 0.0f, 1.0f };
-      float mvp[16];
-      float tint[4];
+      static const float white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+      float transformed[16];
+      const float *mvp = to_display;
       uintptr_t texture = (md->program == GFX_MESH_PROGRAM_TEXTURED)
             ? md->texture : 0;
-      unsigned r, c, k;
-      for (k = 0; k < 4; k++)
-         tint[k] = md->color ? md->color[k] : 1.0f;
+
       if (md->mvp)
       {
-         for (c = 0; c < 4; c++)
-            for (r = 0; r < 4; r++)
-            {
-               float sum = 0.0f;
-               for (k = 0; k < 4; k++)
-                  sum += to_display[k * 4 + r] * md->mvp[c * 4 + k];
-               mvp[c * 4 + r] = sum;
-            }
+         unsigned i;
+         /* Only x and y need arithmetic. Scale before adding to
+          * preserve the order of the original matrix product. */
+         for (i = 0; i < 16; i += 4)
+         {
+            float w = md->mvp[i + 3];
+            transformed[i]     = 0.5f * md->mvp[i]     + 0.5f * w;
+            transformed[i + 1] = 0.5f * md->mvp[i + 1] + 0.5f * w;
+            transformed[i + 2] = 0.0f;
+            transformed[i + 3] = w;
+         }
+         mvp = transformed;
       }
-      else
-         memcpy(mvp, to_display, sizeof(mvp));
       gfx_display_flush_as(p_disp, GFX_DISPLAY_FLUSH_DRAW);
-      if (dispctx->mesh_draw(userdata, video_dims, mesh, mvp, texture, tint))
+      if (dispctx->mesh_draw(userdata, video_dims, mesh, mvp, texture,
+               md->color ? md->color : white))
          return true;
    }
    return false;

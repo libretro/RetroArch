@@ -433,6 +433,10 @@ static unsigned mesh_stream_many(void *user, gfx_display_mesh_vertex_t *vertices
             0.0f, 0, 0, 255, 128, 64, 255);
    return 9600;
 }
+static float stream_tint[16] = { 0.25f, 0.5f, 0.75f, 1.0f };
+static const float stream_transform[16] = {
+   2, 4, 6, 8,  -1, 3, 5, 1,  0, 0, 1, 0,  1, 2, 3, 4
+};
 static bool mesh_stream_native(void *data, unsigned dims, const gfx_display_mesh_t *mesh,
       const float *mvp, uintptr_t texture, const float *tint)
 {
@@ -441,7 +445,17 @@ static bool mesh_stream_native(void *data, unsigned dims, const gfx_display_mesh
    (void)data; (void)texture; (void)tint;
    CHECK(!mesh->id && mesh->vertex_count == 3 && dims && mvp,
          "native stream has a distinct synchronous descriptor");
-   if (mesh_stream_decline) return false;
+   if (mesh_stream_decline)
+   {
+      CHECK(tint[0] == 1 && tint[3] == 1 && mvp[0] == 0.5f
+            && mvp[10] == 0 && mvp[12] == 0.5f && mvp[15] == 1,
+            "native default transform and white tint");
+      return false;
+   }
+   CHECK(tint == stream_tint && mvp[0] == 5 && mvp[1] == 6
+         && mvp[2] == 0 && mvp[3] == 8 && mvp[4] == 0 && mvp[5] == 2
+         && mvp[10] == 0 && mvp[12] == 2.5f && mvp[15] == 4,
+         "native draw borrows tint and flattens transformed depth");
    mesh_stream_lends++;
    CHECK(gfx_display_mesh_stream_fill(stream, mesh->vertex_count, lent) && lent[1].x == 1.0f,
          "producer writes into the native lend");
@@ -456,11 +470,15 @@ static void mesh_streams(gfx_display_t *display)
    stream.write = mesh_stream_write;
    stream.user = &mesh_stream_writes;
    stream.vertex_count = 3;
+   draw.color = stream_tint;
+   draw.mvp = stream_transform;
    rec_ctx.mesh_draw = mesh_stream_native;
    old = rec_draws;
    gfx_display_mesh_stream_draw(display, NULL, VIDEO_SCALE_PACK(640, 480), &stream, &draw);
    CHECK(mesh_stream_lends == 1 && mesh_stream_writes == 1 && rec_draws == old,
          "a native lend avoids fallback materialization and conversion");
+   draw.color = NULL;
+   draw.mvp = NULL;
    mesh_stream_decline = true;
    gfx_display_mesh_stream_draw(display, NULL, VIDEO_SCALE_PACK(640, 480), &stream, &draw);
    CHECK(mesh_stream_writes == 2 && rec_draws == old + 1 && rec_vertices == 5,
