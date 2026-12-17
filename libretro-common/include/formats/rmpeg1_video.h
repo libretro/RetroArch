@@ -64,6 +64,12 @@ rmpeg1_video_t *rmpeg1_video_init(void);
 void            rmpeg1_video_free(rmpeg1_video_t *v);
 void            rmpeg1_video_reset(rmpeg1_video_t *v);
 
+/* How many pictures a caller may keep with rmpeg1_video_hold() at once, at
+ * most RMPEG1_VIDEO_MAX_HOLDS; the decoder keeps one picture's planes more
+ * for each. Before the first sequence header only, false after it. */
+#define RMPEG1_VIDEO_MAX_HOLDS 4
+bool rmpeg1_video_set_holds(rmpeg1_video_t *v, unsigned n);
+
 /* Append elementary stream bytes. Returns bytes consumed; short only when
  * the internal window is full, in which case drain with _decode() first. */
 size_t rmpeg1_video_write(rmpeg1_video_t *v, const uint8_t *data, size_t len);
@@ -95,6 +101,13 @@ int rmpeg1_video_decode(rmpeg1_video_t *v, rmpeg1_video_frame_t *out);
  * _decode(); tags count lent bytes as they are used. */
 int rmpeg1_video_decode_lent(rmpeg1_video_t *v, const uint8_t *data,
       size_t len, bool ends, size_t *used, rmpeg1_video_frame_t *out);
+
+/* Keep the frame the last _decode() gave out: its planes stay as they are,
+ * and where they are, until rmpeg1_video_release(), through decoding,
+ * resets and changes of picture size alike. Returns a handle, or -1 when
+ * every hold set is in use. */
+int  rmpeg1_video_hold(rmpeg1_video_t *v, const rmpeg1_video_frame_t *f);
+void rmpeg1_video_release(rmpeg1_video_t *v, int handle);
 
 /* Signal that no more input is coming. A picture is normally known to be
  * complete only when the following start code arrives, so without this the

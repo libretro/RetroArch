@@ -119,6 +119,21 @@ typedef struct
 
 #define RMPEG1_WINDOW          (1024 * 1024)
 #define RMPEG1_TAGS 32           /* tags pending at once */
+#define RMPEG1_SLOTS (3 + RMPEG1_VIDEO_MAX_HOLDS)
+
+/* Once a slice or a picture, out of the decode loop's body, which then
+ * keeps the macroblock decoders inlined */
+#if defined(__GNUC__) || defined(__clang__)
+#define RMPEG1_COLD static __attribute__((noinline))
+#elif defined(_MSC_VER) && _MSC_VER >= 1300
+#define RMPEG1_COLD static __declspec(noinline)
+#else
+#define RMPEG1_COLD static
+#endif
+/* picture_structure */
+#define RM2_STRUCT_TOP    1
+#define RM2_STRUCT_BOTTOM 2
+#define RM2_STRUCT_FRAME  3
 #define RMPEG1_MAX_W           4095
 #define RMPEG1_MAX_H           2800
 
@@ -198,10 +213,24 @@ struct rmpeg1_video
     * becomes bwd. That one-picture delay is the reordering B pictures
     * require -- they are transmitted after the reference they predict
     * forward from, and displayed before it. */
-   /* All nine planes are views into plane_arena, each starting on a
-    * 64-byte boundary. */
+   /* Every plane is a view into plane_arena, each starting on a 64-byte
+    * boundary: three slots, and one more for each hold asked for. A held
+    * slot is not decoded into; an arena replaced at a change of size
+    * while holds are in it is kept in retired until the last goes. */
    uint8_t  *plane_arena;
-   uint8_t  *plane[3][3];     /* [slot][Y, Cb, Cr] */
+   uint8_t  *plane[RMPEG1_SLOTS][3];     /* [slot][Y, Cb, Cr] */
+   uint8_t  *hold_arena[RMPEG1_VIDEO_MAX_HOLDS];   /* NULL: handle unused */
+   uint8_t  *retired[RMPEG1_VIDEO_MAX_HOLDS];
+   int       hold_slot[RMPEG1_VIDEO_MAX_HOLDS];
+   unsigned  slots, holds;
+   uint8_t   held[RMPEG1_SLOTS];  /* holds on each slot of plane_arena */
+   /* Per macroblock of the frame being decoded: bit 0 set once its top
+    * field's lines are decoded whole, bit 1 its bottom field's. Kept with
+    * holds only, whose slots do not decode into the slot a picture would
+    * otherwise have: what a corrupt slice leaves is filled the same for
+    * any slot, so holding a picture changes none. */
+   uint8_t  *cover;
+   unsigned  slice_first;   /* the slice's first macroblock, or -1 */
    int       slot_cur, slot_fwd, slot_bwd;
    bool      have_fwd, have_bwd;
    unsigned  bwd_tref;
@@ -481,23 +510,45 @@ static bool alloc_planes(rmpeg1_video_t *v)
    csz = (size_t)v->c_stride * (v->mb_h * 8);
 
    {
-      int k, j;
-      size_t yreg = (ysz + 63) & ~(size_t)63;
-      size_t creg = (csz + 63) & ~(size_t)63;
-      size_t cur  = 0;
+      unsigned k, j;
+      size_t yreg  = (ysz + 63) & ~(size_t)63;
+      size_t creg  = (csz + 63) & ~(size_t)63;
+      size_t cur   = 0;
+      bool   kept  = false;
 
-      free(v->plane_arena);
-      v->plane_arena = (uint8_t *)calloc(1, 3 * (yreg + 2 * creg));
-      if (!v->plane_arena)
+      for (k = 0; k < RMPEG1_VIDEO_MAX_HOLDS; k++)
+         if (v->plane_arena && v->hold_arena[k] == v->plane_arena)
+            kept = true;
+      /* There is room: every retired arena and this one have a hold */
+      if (kept)
       {
-         for (k = 0; k < 3; k++)
+         for (k = 0; k + 1 < RMPEG1_VIDEO_MAX_HOLDS && v->retired[k]; k++);
+         v->retired[k] = v->plane_arena;
+      }
+      else
+         free(v->plane_arena);
+
+      memset(v->held, 0, sizeof(v->held));
+      free(v->cover);
+      v->cover       = v->holds
+                     ? (uint8_t *)calloc(1, (size_t)v->mb_w * v->mb_h) : NULL;
+      v->slots       = 3 + v->holds;
+      v->plane_arena = (uint8_t *)calloc(1, v->slots * (yreg + 2 * creg));
+      if (!v->plane_arena || (v->holds && !v->cover))
+      {
+         free(v->plane_arena);
+         free(v->cover);
+         v->plane_arena = NULL;
+         v->cover       = NULL;
+         for (k = 0; k < RMPEG1_SLOTS; k++)
             for (j = 0; j < 3; j++)
                v->plane[k][j] = NULL;
+         v->slots       = 0;
          v->plane_bytes = 0;
          return false;
       }
 
-      for (k = 0; k < 3; k++)
+      for (k = 0; k < v->slots; k++)
       {
          v->plane[k][0] = v->plane_arena + cur; cur += yreg;
          v->plane[k][1] = v->plane_arena + cur; cur += creg;
@@ -1172,6 +1223,99 @@ static void mb_plane_ptrs(rmpeg1_video_t *v, unsigned addr,
 
 /* Predict a whole macroblock from the reference, then add whatever residual
  * blocks the coded block pattern says are present. */
+/* The macroblocks the slice just decoded whole are the picture's own:
+ * its first to its last, or to the one it stopped in, not that one. A
+ * field picture's macroblock is its field's lines of the two frame
+ * macroblocks it spans. */
+RMPEG1_COLD void cover_slice(rmpeg1_video_t *v, bool ok)
+{
+   unsigned a, end;
+   bool     frame = !v->mpeg2 || v->m2_structure == RM2_STRUCT_FRAME;
+   unsigned n     = v->mb_w * (frame ? v->mb_h : v->m2_mb_rows);
+
+   if (v->slice_first == (unsigned)-1)
+      return;
+   end = ok ? v->mb_addr + 1 : v->mb_addr;
+   if (end > n)
+      end = n;
+   if (end <= v->slice_first)
+      return;
+   if (frame)
+      memset(v->cover + v->slice_first, 3, end - v->slice_first);
+   else
+   {
+      uint8_t bit = (uint8_t)(1u << (v->m2_structure - 1));
+      for (a = v->slice_first; a < end; a++)
+      {
+         unsigned mx = a % v->mb_w, my = a / v->mb_w, r;
+         for (r = 2 * my; r <= 2 * my + 1 && r < v->mb_h; r++)
+            v->cover[(size_t)r * v->mb_w + mx] |= bit;
+      }
+   }
+}
+
+/* Whether every macroblock of the frame has both fields' lines: eight at
+ * a time, as almost every frame has */
+static bool frame_whole(const rmpeg1_video_t *v)
+{
+   const uint64_t all = ((uint64_t)0x03030303u << 32) | 0x03030303u;
+   const size_t   n   = (size_t)v->mb_w * v->mb_h;
+   size_t         i   = 0;
+
+   for (; i + 8 <= n; i += 8)
+   {
+      uint64_t w;
+      memcpy(&w, v->cover + i, 8);
+      if (w != all)
+         return false;
+   }
+   for (; i < n; i++)
+      if (v->cover[i] != 3)
+         return false;
+   return true;
+}
+
+/* Lines of the fields in @mask that the frame being decoded did not get,
+ * where a slice was corrupt or missing, are the newest reference's, or
+ * grey before there is one: what shows there does not hang on what the
+ * slot held before. */
+RMPEG1_COLD void conceal(rmpeg1_video_t *v, unsigned mask)
+{
+   const int ref = v->have_bwd ? v->slot_bwd : -1;
+   unsigned  mx, my, line, k;
+
+   if (mask == 3 && frame_whole(v))
+      return;
+   for (my = 0; my < v->mb_h; my++)
+      for (mx = 0; mx < v->mb_w; mx++)
+      {
+         uint8_t *cv   = &v->cover[(size_t)my * v->mb_w + mx];
+         unsigned miss = mask & ~(unsigned)*cv & 3u;
+         if (!miss)
+            continue;
+         for (line = 0; line < 16; line++)
+            if (miss & (1u << (line & 1)))
+            {
+               size_t o = ((size_t)my * 16 + line) * v->y_stride + (size_t)mx * 16;
+               if (ref >= 0)
+                  memmove(RM_Y(v, v->slot_cur) + o, RM_Y(v, ref) + o, 16);
+               else
+                  memset(RM_Y(v, v->slot_cur) + o, 128, 16);
+            }
+         for (line = 0; line < 8; line++)
+            if (miss & (1u << (line & 1)))
+               for (k = 1; k < 3; k++)
+               {
+                  size_t o = ((size_t)my * 8 + line) * v->c_stride + (size_t)mx * 8;
+                  if (ref >= 0)
+                     memmove(v->plane[v->slot_cur][k] + o, v->plane[ref][k] + o, 8);
+                  else
+                     memset(v->plane[v->slot_cur][k] + o, 128, 8);
+               }
+         *cv |= (uint8_t)miss;
+      }
+}
+
 static bool decode_inter_macroblock(rmpeg1_video_t *v, unsigned addr,
       unsigned flags, const int mv[2][2], unsigned cbp)
 {
@@ -1508,6 +1652,8 @@ static bool decode_slice(rmpeg1_video_t *v, unsigned vertical_pos, size_t end)
       }
 
       v->mb_addr += increment;
+      if (first)
+         v->slice_first = v->mb_addr;
 
       if (v->coding_type == RMPEG1_PIC_I)
       {
@@ -1621,9 +1767,6 @@ static bool decode_slice(rmpeg1_video_t *v, unsigned vertical_pos, size_t end)
  * twice its stride: field pictures decode into, and predict from, those
  * views, and nothing is ever copied between field and frame form. */
 
-#define RM2_STRUCT_TOP    1
-#define RM2_STRUCT_BOTTOM 2
-#define RM2_STRUCT_FRAME  3
 
 #define RM2_MT_FIELD      1   /* field (frame pictures) / field (field pictures) */
 #define RM2_MT_FRAME      2   /* frame (frame pictures) / 16x8 (field pictures)  */
@@ -2297,6 +2440,8 @@ static bool m2_decode_slice(rmpeg1_video_t *v, unsigned vertical_pos, size_t end
          m2_reset_dc(v);
       }
       v->mb_addr += increment;
+      if (first)
+         v->slice_first = v->mb_addr;
 
       /* macroblock_modes */
       if (v->coding_type == RMPEG1_PIC_I)
@@ -2654,6 +2799,17 @@ static bool picture_decodable(const rmpeg1_video_t *v)
    return false;
 }
 
+/* A slot to decode into: neither a reference nor held. There is always
+ * one, since there are as many slots more than three as holds. */
+static int free_slot(const rmpeg1_video_t *v)
+{
+   unsigned k;
+   for (k = 0; k < v->slots; k++)
+      if ((int)k != v->slot_fwd && (int)k != v->slot_bwd && !v->held[k])
+         return (int)k;
+   return v->slot_cur;
+}
+
 static void fill_frame(rmpeg1_video_t *v, int slot,
       rmpeg1_video_frame_t *out, unsigned tref, unsigned ctype, uint64_t tag)
 {
@@ -2687,6 +2843,14 @@ static void emit_frame(rmpeg1_video_t *v, rmpeg1_video_frame_t *out,
 {
    memset(out, 0, sizeof(*out));
 
+   /* The frame just decoded is whole before anything shows or predicts
+    * from it */
+   if (v->cover)
+   {
+      conceal(v, 3);
+      memset(v->cover, 0, (size_t)v->mb_w * v->mb_h);
+   }
+
    if (type == RMPEG1_PIC_B)
    {
       fill_frame(v, v->slot_cur, out, tref, type, tag);
@@ -2701,7 +2865,7 @@ static void emit_frame(rmpeg1_video_t *v, rmpeg1_video_frame_t *out,
 
       v->slot_fwd = v->slot_bwd;
       v->slot_bwd = v->slot_cur;
-      v->slot_cur = freed;
+      v->slot_cur = v->held[freed] ? free_slot(v) : freed;
    }
 
    v->have_fwd  = v->have_bwd;
@@ -2759,11 +2923,66 @@ rmpeg1_video_t *rmpeg1_video_init(void)
 
 void rmpeg1_video_free(rmpeg1_video_t *v)
 {
+   unsigned k;
    if (!v)
       return;
    free(v->buf);
    free(v->plane_arena);
+   free(v->cover);
+   for (k = 0; k < RMPEG1_VIDEO_MAX_HOLDS; k++)
+      free(v->retired[k]);
    free(v);
+}
+
+bool rmpeg1_video_set_holds(rmpeg1_video_t *v, unsigned n)
+{
+   if (!v || v->plane_arena || n > RMPEG1_VIDEO_MAX_HOLDS)
+      return false;
+   v->holds = n;
+   return true;
+}
+
+int rmpeg1_video_hold(rmpeg1_video_t *v, const rmpeg1_video_frame_t *f)
+{
+   unsigned h, k;
+   if (!v || !f || !f->y)
+      return -1;
+   for (h = 0; h < v->holds && v->hold_arena[h]; h++);
+   for (k = 0; k < v->slots && v->plane[k][0] != f->y; k++);
+   if (h == v->holds || k == v->slots)
+      return -1;
+   v->hold_arena[h] = v->plane_arena;
+   v->hold_slot[h]  = (int)k;
+   v->held[k]++;
+   /* A picture given out from the slot being decoded into moves the
+    * next one to another */
+   if ((int)k == v->slot_cur)
+      v->slot_cur = free_slot(v);
+   return (int)h;
+}
+
+void rmpeg1_video_release(rmpeg1_video_t *v, int handle)
+{
+   uint8_t *arena;
+   unsigned k;
+   if (!v || handle < 0 || handle >= RMPEG1_VIDEO_MAX_HOLDS
+         || !(arena = v->hold_arena[handle]))
+      return;
+   v->hold_arena[handle] = NULL;
+   if (arena == v->plane_arena)
+   {
+      v->held[v->hold_slot[handle]]--;
+      return;
+   }
+   for (k = 0; k < RMPEG1_VIDEO_MAX_HOLDS; k++)
+      if (v->hold_arena[k] == arena)
+         return;
+   for (k = 0; k < RMPEG1_VIDEO_MAX_HOLDS; k++)
+      if (v->retired[k] == arena)
+      {
+         free(arena);
+         v->retired[k] = NULL;
+      }
 }
 
 void rmpeg1_video_flush(rmpeg1_video_t *v)
@@ -2810,6 +3029,8 @@ void rmpeg1_video_reset(rmpeg1_video_t *v)
    v->m2_field_open = false;
    v->m2_second = false;
    v->m2_orphan = false;
+   if (v->cover)
+      memset(v->cover, 0, (size_t)v->mb_w * v->mb_h);
 }
 
 static void compact(rmpeg1_video_t *v)
@@ -3072,9 +3293,16 @@ int rmpeg1_video_decode(rmpeg1_video_t *v, rmpeg1_video_frame_t *out)
                   break;
                }
 
-               if (!(v->mpeg2 ? m2_decode_slice(v, (unsigned)code, end)
-                              : decode_slice(v, (unsigned)code, end)))
-                  v->errors++;
+               {
+                  bool ok;
+                  v->slice_first = (unsigned)-1;
+                  ok = v->mpeg2 ? m2_decode_slice(v, (unsigned)code, end)
+                                : decode_slice(v, (unsigned)code, end);
+                  if (!ok)
+                     v->errors++;
+                  if (v->cover)
+                     cover_slice(v, ok);
+               }
 
                /* Resynchronise on the slice boundary we already found rather
                 * than wherever the bit cursor stopped: a slice that ended
@@ -3110,6 +3338,9 @@ int rmpeg1_video_decode(rmpeg1_video_t *v, rmpeg1_video_frame_t *out)
                   {
                      if (!v->m2_second)
                      {
+                        /* The second field may predict from this one */
+                        if (v->cover)
+                           conceal(v, 1u << (v->m2_structure - 1));
                         /* The first field: the frame waits for the second */
                         v->m2_field_open      = true;
                         v->m2_first_structure = v->m2_structure;

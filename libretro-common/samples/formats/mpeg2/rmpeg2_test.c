@@ -29,6 +29,9 @@
  * picture, and the same pixels as when they were checked against FFmpeg.
  * Lent rather than written, however the bytes arrive, each gives the same
  * frames, tags and protected pictures.
+ * Frames held stay as they were through decoding and a change of size,
+ * and holding them changes no frame, nor how a corrupt slice's
+ * macroblocks are filled.
  *
  * With a stream and a reference (raw 4:2:0 frames, one per decoded
  * picture, as `ffmpeg -fps_mode passthrough -f rawvideo` writes them):
@@ -315,6 +318,138 @@ static void test_lent_positions(const char *name, const unsigned char *data, siz
    prot_n = 0;
 }
 
+/* The first frame held to the end, and every other frame held as it
+ * comes out and let go at the next: each the same when let go as when it
+ * came out, and the frames the same as with none held. Then the two still
+ * held through the stream again with a narrower picture, which makes the
+ * planes again: each still there and the same. */
+static void test_holds(const char *name, const unsigned char *data, size_t len,
+      unsigned long want)
+{
+   static unsigned char narrow[8192];
+   rmpeg1_video_t      *v = rmpeg1_video_init();
+   rmpeg1_video_frame_t f, kept[2];
+   unsigned long        h = 2166136261UL, at_hold[2];
+   int                  handle[2] = { -1, -1 };
+   unsigned             frames = 0, changed = 0, i;
+   int                  flushed = 0;
+
+   CHECK(v != NULL);
+   if (!v)
+      return;
+   CHECK(rmpeg1_video_set_holds(v, 2));
+   CHECK(rmpeg1_video_write(v, data, len) == len);
+   for (;;)
+   {
+      if (!rmpeg1_video_decode(v, &f))
+      {
+         if (flushed)
+            break;
+         rmpeg1_video_flush(v);
+         flushed = 1;
+         continue;
+      }
+      h = frame_hash(h, &f);
+      i = frames++ ? 1 : 0;
+      if (handle[i] >= 0)
+      {
+         changed += frame_hash(2166136261UL, &kept[i]) != at_hold[i];
+         rmpeg1_video_release(v, handle[i]);
+      }
+      kept[i]    = f;
+      at_hold[i] = frame_hash(2166136261UL, &f);
+      handle[i]  = rmpeg1_video_hold(v, &f);
+      CHECK(handle[i] >= 0);
+   }
+   CHECK(!rmpeg1_video_set_holds(v, 1));
+   printf("%s holds: %u frames, %u changed while held\n", name, frames, changed);
+   CHECK(frames == 8 && h == want && changed == 0);
+
+   /* A sequence header that is not 64 wide makes the planes again */
+   CHECK(len <= sizeof(narrow) && data[3] == 0xB3 && data[4] == 0x04);
+   if (len <= sizeof(narrow))
+   {
+      memcpy(narrow, data, len);
+      narrow[4] = 0x02;
+      rmpeg1_video_reset(v);
+      CHECK(rmpeg1_video_write(v, narrow, len) == len);
+      rmpeg1_video_flush(v);
+      while (rmpeg1_video_decode(v, &f))
+         CHECK(f.width == 32);
+      CHECK(rmpeg1_video_width(v) == 32);
+      for (i = 0; i < 2; i++)
+      {
+         CHECK(frame_hash(2166136261UL, &kept[i]) == at_hold[i]);
+         rmpeg1_video_release(v, handle[i]);
+      }
+   }
+   rmpeg1_video_free(v);
+}
+
+/* The frames' hashes from a decoder with two holds, used as test_holds()
+ * uses them when @hold is set */
+static unsigned decode_hashes(const unsigned char *data, size_t len, int hold,
+      unsigned long *hash, unsigned max, unsigned *errors)
+{
+   rmpeg1_video_t      *v = rmpeg1_video_init();
+   rmpeg1_video_frame_t f;
+   int                  handle[2] = { -1, -1 };
+   unsigned             n = 0, i;
+
+   if (!v)
+      return 0;
+   rmpeg1_video_set_holds(v, 2);
+   rmpeg1_video_write(v, data, len);
+   rmpeg1_video_flush(v);
+   while (rmpeg1_video_decode(v, &f) && n < max)
+   {
+      hash[n] = frame_hash(2166136261UL, &f);
+      i = n++ ? 1 : 0;
+      if (hold)
+      {
+         if (handle[i] >= 0)
+            rmpeg1_video_release(v, handle[i]);
+         handle[i] = rmpeg1_video_hold(v, &f);
+      }
+   }
+   *errors = rmpeg1_video_errors(v);
+   rmpeg1_video_free(v);
+   return n;
+}
+
+/* A slice made corrupt in every picture after the first, on a decoder
+ * with holds: the macroblocks it leaves are filled the same whatever the
+ * slot decoded into held before, so the frames are the same whether
+ * pictures are held or not */
+static void test_conceal(const char *name, const unsigned char *data, size_t len)
+{
+   static unsigned char bad[8192];
+   unsigned long        a[16], b[16];
+   unsigned             na, nb, ea, eb, pictures = 0, same = 0, i;
+   size_t               k;
+
+   CHECK(len <= sizeof(bad));
+   if (len > sizeof(bad))
+      return;
+   memcpy(bad, data, len);
+   for (k = 0; k + 12 < len; k++)
+   {
+      if (!bad[k] && !bad[k + 1] && bad[k + 2] == 1 && bad[k + 3] == 0x00)
+         pictures++;
+      /* the second slice of the picture: its data after the header */
+      if (pictures > 1 && !bad[k] && !bad[k + 1] && bad[k + 2] == 1 && bad[k + 3] == 0x02)
+         memset(bad + k + 6, 0xFF, 4);
+   }
+
+   na = decode_hashes(bad, len, 0, a, 16, &ea);
+   nb = decode_hashes(bad, len, 1, b, 16, &eb);
+   for (i = 0; i < na && i < nb; i++)
+      same += a[i] == b[i];
+   printf("%s concealed: %u slice errors, %u of %u frames the same held\n",
+         name, ea, same, na);
+   CHECK(ea > 0 && ea == eb && na == 8 && nb == 8 && same == na);
+}
+
 /* Access unit by access unit - a picture with the headers before it,
  * each tagged with its number - every frame comes out with the tag of
  * the picture it is (a field pair, its first field's): that picture's
@@ -501,6 +636,12 @@ int main(int argc, char **argv)
       test_lent("progressive", m2_prog,  sizeof(m2_prog),  0x595061e8UL);
       test_lent("interlaced",  m2_ilace, sizeof(m2_ilace), 0xe0cab4caUL);
       test_lent("tools",       m2_tools, sizeof(m2_tools), 0x5c9b314eUL);
+      test_holds("progressive", m2_prog,  sizeof(m2_prog),  0x595061e8UL);
+      test_holds("interlaced",  m2_ilace, sizeof(m2_ilace), 0xe0cab4caUL);
+      test_holds("tools",       m2_tools, sizeof(m2_tools), 0x5c9b314eUL);
+      test_conceal("progressive", m2_prog,  sizeof(m2_prog));
+      test_conceal("interlaced",  m2_ilace, sizeof(m2_ilace));
+      test_conceal("tools",       m2_tools, sizeof(m2_tools));
       test_lent_positions("progressive", m2_prog,  sizeof(m2_prog));
       test_lent_positions("interlaced",  m2_ilace, sizeof(m2_ilace));
       test_lent_positions("tools",       m2_tools, sizeof(m2_tools));
