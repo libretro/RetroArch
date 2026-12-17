@@ -516,7 +516,13 @@ static void flac_art_parser(void)
    CHECK(result == -1, "malformed picture lengths are rejected");
    memset(&art, 0, sizeof(art));
    CHECK(task_image_art_scan(&art, data, 3, 3) == -1, "truncated FLAC is rejected");
-   CHECK(task_image_art_path("album.FLAC") && !task_image_art_path("album.flac.png"),
+   CHECK(task_image_art_path("album.FLAC") && task_image_art_path("a.Mp3")
+         && task_image_art_path("a.M4a") && task_image_art_path("a.m4B")
+         && task_image_art_path("a.OGg") && task_image_art_path("a.ogA")
+         && task_image_art_path("a.OpUs") && !task_image_art_path("album.flac.png")
+         && !task_image_art_path("a.") && !task_image_art_path("a.m4")
+         && !task_image_art_path("a.opu") && !task_image_art_path("a.ogga")
+         && !task_image_art_path("a.mp4") && !task_image_art_path(NULL),
          "artwork suffix detection is case independent and exact");
 }
 

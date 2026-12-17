@@ -8,15 +8,27 @@
 static bool task_image_art_path(const char *path)
 {
    const char *ext = path ? strrchr(path, '.') : NULL;
-   char suffix[6];
-   size_t i, n = ext ? strlen(ext) : 0;
-   if (n < 4 || n > 5) return false;
-   for (i = 0; i <= n; i++) suffix[i] = ext[i] >= 'A' && ext[i] <= 'Z'
-      ? (char)(ext[i] + 'a' - 'A') : ext[i];
-   return !strcmp(suffix, ".flac") || !strcmp(suffix, ".mp3")
-      || !strcmp(suffix, ".m4a") || !strcmp(suffix, ".m4b")
-      || !strcmp(suffix, ".ogg") || !strcmp(suffix, ".oga")
-      || !strcmp(suffix, ".opus");
+   if (!ext)
+      return false;
+
+   /* Fold ASCII letters for comparison. Match digits exactly. */
+   switch (ext[1] | 0x20)
+   {
+      case 'f':
+         return (ext[2] | 0x20) == 'l' && (ext[3] | 0x20) == 'a'
+             && (ext[4] | 0x20) == 'c' && !ext[5];
+      case 'm':
+         return (((ext[2] | 0x20) == 'p' && ext[3] == '3')
+             || (ext[2] == '4' && ((ext[3] | 0x20) == 'a'
+                                || (ext[3] | 0x20) == 'b'))) && !ext[4];
+      case 'o':
+         if ((ext[2] | 0x20) == 'g')
+            return ((ext[3] | 0x20) == 'g' || (ext[3] | 0x20) == 'a')
+                && !ext[4];
+         return (ext[2] | 0x20) == 'p' && (ext[3] | 0x20) == 'u'
+             && (ext[4] | 0x20) == 's' && !ext[5];
+   }
+   return false;
 }
 
 #endif

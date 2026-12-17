@@ -489,7 +489,7 @@ static void task_image_set_one(unsigned i, void *ud)
    const uint8_t *ptr;
    size_t len = 0;
    bool kept  = false;
-   bool artwork = task_image_art_path(item->path);
+   bool artwork = type == IMAGE_TYPE_NONE && task_image_art_path(item->path);
 
    item->png_probe = -1;
    if (     (type == IMAGE_TYPE_NONE && !artwork)
@@ -688,8 +688,8 @@ bool task_push_image_load_ex(const char *fullpath, unsigned load_flags,
       retro_task_callback_t cb, void *user_data)
 {
    bool supports_rgba = (load_flags & TASK_IMAGE_LOAD_RGBA) ? true : false;
-   bool artwork = task_image_art_path(fullpath);
    enum image_type_enum type = image_texture_get_type(fullpath);
+   bool artwork = type == IMAGE_TYPE_NONE && task_image_art_path(fullpath);
    nbio_handle_t             *nbio   = NULL;
    struct nbio_image_handle   *image = NULL;
    retro_task_t                   *t;
