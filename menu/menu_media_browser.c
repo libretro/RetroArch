@@ -313,6 +313,19 @@ bool menu_media_step_viewer(struct menu_media_controls *media,
    return true;
 }
 
+bool menu_media_selected_is_image(const struct menu_state *menu_st)
+{
+   const file_list_t *list;
+   unsigned type;
+   if (!menu_st || !menu_st->entries.list)
+      return false;
+   list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+   if (!list || menu_st->selection_ptr >= list->size)
+      return false;
+   type = list->list[menu_st->selection_ptr].type;
+   return type == FILE_TYPE_IMAGEVIEWER || type == FILE_TYPE_IMAGE;
+}
+
 bool menu_media_selected_is_viewable(struct menu_state *menu_st)
 {
    file_list_t *list;

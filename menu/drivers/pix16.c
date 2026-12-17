@@ -447,7 +447,7 @@ typedef struct pix16_media_view
    uintptr_t texture;
    unsigned dims;
    uint8_t flags;
-   bool active, available, missing;
+   bool active, available, missing, missing_image;
    char title[NAME_MAX_LENGTH];
 } pix16_media_view_t;
 
@@ -10896,6 +10896,8 @@ static void pix16_media_publish(pix16_t *pix)
    view.available = retro_atomic_load_acquire_int(&pix->media_image.status)
       == GFX_THUMBNAIL_STATUS_AVAILABLE;
    view.missing = retro_atomic_load_acquire_int(&pix->media_image.status) == GFX_THUMBNAIL_STATUS_MISSING;
+   view.missing_image = view.active && view.missing
+         && menu_media_selected_is_image(menu_state_get_ptr());
    view.texture = pix->media_image.texture;
    view.dims = pix->media_image.dims;
    view.flags = pix->media_image.flags;
@@ -11042,6 +11044,10 @@ static bool pix16_media_frame(pix16_t *pix, video_frame_info_t *info)
             1.0f, 1.0f, NULL);
       menu_driver_media_startup_ready(menu_driver_media_startup_token());
    }
+   if (view->missing_image && pix->media_font)
+      gfx_display_draw_text(pix->media_font, msg_hash_to_str(MSG_UNABLE_TO_DISPLAY_IMAGE),
+            w * 0.5f, h * 0.51f, dims, 0xffffffffU, TEXT_ALIGN_CENTER,
+            (h / 20) * 0.65f / pix->media_font->size, false, 0.0f, false);
    if (bars)
    {
       pix16_media_quad(display, info->userdata, dims, 0, bar, 0.12f);

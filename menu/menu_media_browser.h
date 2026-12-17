@@ -20,6 +20,8 @@ void menu_media_viewer_begin(struct menu_media_controls *media,
 bool menu_media_step_viewer(struct menu_media_controls *media,
       struct menu_state *menu_st, enum menu_action action, bool wrap);
 
+bool menu_media_selected_is_image(const struct menu_state *menu_st);
+
 /* Whether the selected row may open in the viewer. Directories and
  * FILE_TYPE_IMAGE rows may not: an image row is a pick, such as the menu
  * background browser's, and keeps its own OK action. */

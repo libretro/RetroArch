@@ -9017,7 +9017,9 @@ static void xmb_draw_no_thumbnail_available(
       return;
 
    xmb_draw_text(shadows_enable, xmb, video_info,
-         msg_hash_to_str(MSG_NO_THUMBNAIL_AVAILABLE),
+         msg_hash_to_str(xmb->is_file_list
+               && menu_media_selected_is_image(menu_state_get_ptr())
+               ? MSG_UNABLE_TO_DISPLAY_IMAGE : MSG_NO_THUMBNAIL_AVAILABLE),
          x_position + (view_width / 2),
          video_height - y_position - ((view_height - icon_size) / 2),
          1, 1, TEXT_ALIGN_CENTER,

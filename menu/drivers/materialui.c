@@ -9162,7 +9162,9 @@ MUI_NOINLINE static void materialui_draw_no_thumbnail_available(
 
    if (line && height >= 2 * line + line / 2)
    {
-      label = msg_hash_to_str(MSG_NO_THUMBNAIL_AVAILABLE);
+      label = msg_hash_to_str((mui->flags & MUI_FLAG_IS_FILE_LIST)
+               && menu_media_selected_is_image(menu_state_get_ptr())
+               ? MSG_UNABLE_TO_DISPLAY_IMAGE : MSG_NO_THUMBNAIL_AVAILABLE);
       text_width = materialui_missing_caption_width(mui, label);
    }
    if (text_width > 0 && (unsigned)text_width + line <= view_width

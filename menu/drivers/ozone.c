@@ -10059,16 +10059,9 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
             && !show_left_thumbnail)
       {
          enum msg_hash_enums message = MSG_NO_THUMBNAIL_AVAILABLE;
-         if (ozone->flags & OZONE_FLAG_IS_FILE_LIST)
-         {
-            struct menu_state *menu_st = menu_state_get_ptr();
-            file_list_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
-            size_t i = menu_st->selection_ptr;
-            if (list && i < list->size &&
-                  (list->list[i].type == FILE_TYPE_IMAGEVIEWER ||
-                   list->list[i].type == FILE_TYPE_IMAGE))
-               message = MSG_UNABLE_TO_DISPLAY_IMAGE;
-         }
+         if ((ozone->flags & OZONE_FLAG_IS_FILE_LIST)
+               && menu_media_selected_is_image(menu_state_get_ptr()))
+            message = MSG_UNABLE_TO_DISPLAY_IMAGE;
          ozone_draw_no_thumbnail_available(
             ozone,
             p_disp,

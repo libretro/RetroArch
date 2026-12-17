@@ -3658,6 +3658,8 @@ static bool rgui_load_image(
             break;
       }
 
+      if (type == MENU_IMAGE_THUMBNAIL && !rgui->thumbnail_queue_size)
+         rgui->flags |= RGUI_FLAG_FORCE_REDRAW;
       return false;
    }
 
@@ -3917,8 +3919,13 @@ RGUI_NOINLINE static void rgui_render_fs_thumbnail(
             rgui->colors.bg_dark_color,
             false);
 
-      /* Draw "No thumbnail available" */
-      if (     !(rgui->flags & RGUI_FLAG_ENTRY_HAS_THUMBNAIL)
+      if (!rgui->thumbnail_queue_size
+            && ((!*rgui->media_requested_path && *rgui->fs_thumbnail.path)
+               || rgui->media_gpu.status == GFX_THUMBNAIL_STATUS_MISSING)
+            && menu_media_selected_is_image(menu_state_get_ptr()))
+         rgui_render_messagebox(rgui, msg_hash_to_str(MSG_UNABLE_TO_DISPLAY_IMAGE),
+               false, fb_dims);
+      else if (     !(rgui->flags & RGUI_FLAG_ENTRY_HAS_THUMBNAIL)
             && !(rgui->flags & RGUI_FLAG_ENTRY_HAS_LEFT_THUMBNAIL))
          rgui_render_messagebox(rgui,
             msg_hash_to_str(MSG_NO_THUMBNAIL_AVAILABLE), false, fb_dims);
