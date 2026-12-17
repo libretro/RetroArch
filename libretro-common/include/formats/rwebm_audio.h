@@ -51,7 +51,9 @@ int rwebm_audio_decode_f32(const void *buf, size_t len, int64_t max_ms,
 
 /* Same, but returns a complete in-memory RIFF/WAVE file (IEEE-float
  * samples from the float pipelines, so nothing quantises between the
- * codec and the mixer's float voice), ready for audio_mixer_load_wav / AUDIO_MIXER_TYPE_WAV. */
+ * codec and the mixer's float voice), ready for audio_mixer_load_wav /
+ * AUDIO_MIXER_TYPE_WAV. PCM is written after a reserved header in the
+ * returned allocation; no second full PCM buffer is copied or allocated. */
 int rwebm_audio_decode_wav(const void *buf, size_t len, int64_t max_ms,
       void **wav, size_t *wav_size);
 

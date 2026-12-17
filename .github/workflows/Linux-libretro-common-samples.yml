@@ -848,6 +848,11 @@ jobs:
         working-directory: libretro-common/samples/formats/dts
         run: make -j2 check check-matroska SANITIZER=address,undefined
 
+      - name: Borrowed Matroska preview packets and direct WAVE output
+        if: matrix.group == 'formats'
+        working-directory: libretro-common/samples/formats/rvorbis_codebook
+        run: make -j2 check-preview SANITIZER=address,undefined
+
       - name: Indexed Matroska AAC seeks
         if: matrix.group == 'formats'
         working-directory: libretro-common/samples/formats/audio_transfer_tracks

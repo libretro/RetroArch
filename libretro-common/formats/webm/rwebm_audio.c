@@ -28,18 +28,15 @@
  * start of the stream and DiscardPadding from the end of the packets
  * that carry it.
  *
- * Vorbis (A_VORBIS) uses the preview helper's Ogg adapter here: packets
- * are wrapped into a well-formed in-memory Ogg stream (one packet per
- * page, correct CRCs, granule positions derived from the container
- * timestamps) and handed to rvorbis. Granules only influence edge
- * trimming in the puller, so container-derived values are exact enough
- * for preview purposes; the final page's granule is given a small
- * surplus so the decoder never under-delivers the tail. */
+ * Vorbis (A_VORBIS) lends Matroska packets directly to rvorbis's native
+ * packet API. Decoders interleave into the final PCM allocation. WAVE
+ * output reserves its header in that allocation before decoding, so no
+ * synthesized Ogg stream or second PCM buffer is needed. */
 
 /*
  * What it implements: preview decoding of the first supported WebM
  * audio track to s16/f32, including Opus startup/end trimming and Vorbis
- * packet repacking.
+ * borrowed packet decoding.
  *
  * What it does not implement: mixing multiple audio tracks or audio
  * encoding.
@@ -48,7 +45,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <encodings/crc32.h>
+#include <limits.h>
 #include <formats/rwebm.h>
 #include <formats/rwebm_audio.h>
 
@@ -70,32 +67,43 @@ typedef struct
    size_t   cap_frames; /* allocation size                              */
    size_t   max_frames; /* hard cap from max_ms (0 = none)              */
    unsigned channels;
+   size_t   prefix;     /* bytes reserved before PCM, e.g. a WAVE header */
    size_t   elem;       /* sizeof(int16_t) or sizeof(float): selects
                          * the s16 or the float codec pipeline          */
 } rwebm_pcm_acc;
 
 static int rwebm_pcm_reserve(rwebm_pcm_acc *a, size_t add_frames)
 {
-   size_t need = a->frames + add_frames;
-   if (need <= a->cap_frames)
-      return 1;
+   size_t need, limit, stride;
+   if (!a->channels || !a->elem || a->frames > (size_t)-1 - add_frames)
+      return 0;
+   stride = a->channels * a->elem;
+   limit = ((size_t)-1 - a->prefix) / stride;
+   need = a->frames + add_frames;
+   if (need > limit) return 0;
+   if (need <= a->cap_frames) return 1;
    {
       size_t ncap = a->cap_frames ? a->cap_frames : 48000;
       void *nd;
+      if (!a->cap_frames && a->max_frames && ncap > a->max_frames) ncap = a->max_frames;
+      if (ncap > limit) ncap = need;
       while (ncap < need)
-         ncap += ncap / 2;
-      nd = realloc(a->data, ncap * a->channels * a->elem);
-      if (!nd)
-         return 0;
-      a->data       = nd;
-      a->cap_frames = ncap;
+      {
+         size_t grow = ncap / 2;
+         if (!grow) grow = 1;
+         if (grow > limit - ncap) { ncap = need; break; }
+         ncap += grow;
+      }
+      nd = realloc(a->data, a->prefix + ncap * stride);
+      if (!nd) return 0;
+      a->data = nd; a->cap_frames = ncap;
    }
    return 1;
 }
 
 /* byte offset of a frame position in the accumulator */
 #define RWEBM_ACC_AT(a, fr) \
-   ((uint8_t*)(a)->data + (fr) * (a)->channels * (a)->elem)
+   ((uint8_t*)(a)->data + (a)->prefix + (fr) * (a)->channels * (a)->elem)
 
 /* ==================================================================== */
 /* Opus                                                                 */
@@ -172,79 +180,10 @@ static int rwebm_audio_decode_opus(rwebm_t *m, const rwebm_track *t,
 #endif /* HAVE_ROPUS */
 
 /* ==================================================================== */
-/* Vorbis: in-memory Ogg synthesis feeding rvorbis                      */
+/* Vorbis: borrowed Matroska packets, interleaved into final output      */
 /* ==================================================================== */
 
 #ifdef HAVE_RVORBIS
-typedef struct
-{
-   uint8_t *data;
-   size_t   size;
-   size_t   cap;
-   uint32_t serial;
-   uint32_t seq;
-} rwebm_ogg;
-
-static int rwebm_ogg_reserve(rwebm_ogg *g, size_t add)
-{
-   if (g->size + add <= g->cap)
-      return 1;
-   {
-      size_t ncap = g->cap ? g->cap : 65536;
-      uint8_t *nd;
-      while (ncap < g->size + add)
-         ncap += ncap / 2;
-      if (!(nd = (uint8_t*)realloc(g->data, ncap)))
-         return 0;
-      g->data = nd;
-      g->cap  = ncap;
-   }
-   return 1;
-}
-
-/* Append one packet as one Ogg page. Packets of 255*255 bytes and up
- * would need continued pages; Vorbis packets never approach that, so
- * they are rejected instead. */
-static int rwebm_ogg_page(rwebm_ogg *g, const uint8_t *pkt, size_t len,
-      uint64_t granule, int bos, int eos)
-{
-   size_t   nseg = len / 255 + 1;
-   size_t   head = 27 + nseg;
-   size_t   page_off = g->size;
-   uint8_t *p;
-   size_t   k;
-   uint32_t crc = 0;
-
-   if (nseg > 255)
-      return 0;
-   if (!rwebm_ogg_reserve(g, head + len))
-      return 0;
-
-   p = g->data + page_off;
-   memcpy(p, "OggS", 4);
-   p[4] = 0;                                   /* stream structure v0   */
-   p[5] = (uint8_t)((bos ? 2 : 0) | (eos ? 4 : 0));
-   for (k = 0; k < 8; k++)
-      p[6 + k]  = (uint8_t)(granule >> (8 * k));
-   for (k = 0; k < 4; k++)
-      p[14 + k] = (uint8_t)(g->serial >> (8 * k));
-   for (k = 0; k < 4; k++)
-      p[18 + k] = (uint8_t)(g->seq >> (8 * k));
-   p[22] = p[23] = p[24] = p[25] = 0;          /* CRC placeholder       */
-   p[26] = (uint8_t)nseg;
-   for (k = 0; k + 1 < nseg; k++)
-      p[27 + k] = 255;
-   p[27 + nseg - 1] = (uint8_t)(len % 255);
-   memcpy(p + head, pkt, len);
-   g->size += head + len;
-   g->seq++;
-
-   crc = encoding_crc32_ogg(crc, p, head + len);
-   for (k = 0; k < 4; k++)
-      p[22 + k] = (uint8_t)(crc >> (8 * k));
-   return 1;
-}
-
 /* Split a Xiph-laced CodecPrivate into its three Vorbis headers. */
 static int rwebm_xiph_split(const uint8_t *cp, size_t cps,
       const uint8_t *out[3], size_t out_len[3])
@@ -283,99 +222,47 @@ static int rwebm_audio_decode_vorbis(rwebm_t *m, const rwebm_track *t,
       int track_idx, rwebm_pcm_acc *a, unsigned *rate)
 {
    const uint8_t *hdr[3];
-   size_t         hdr_len[3];
-   rwebm_ogg      g;
-   rwebm_packet   pkt;
-   rwebm_packet   pend;
-   int            have_pend = 0;
-   int            ok        = 0;
-   unsigned       srate     = t->sample_rate ? t->sample_rate : 48000;
-   uint64_t       dur_ns    = (uint64_t)rwebm_duration_ns(m);
-   rvorbis       *v         = NULL;
-
-   if (!rwebm_xiph_split(t->codec_private, t->codec_private_size,
-         hdr, hdr_len))
-      return 0;
-
-   memset(&g, 0, sizeof(g));
-   g.serial = 0x52415741;   /* arbitrary but fixed */
-
-   if (!rwebm_ogg_page(&g, hdr[0], hdr_len[0], 0, 1, 0)) goto out;
-   if (!rwebm_ogg_page(&g, hdr[1], hdr_len[1], 0, 0, 0)) goto out;
-   if (!rwebm_ogg_page(&g, hdr[2], hdr_len[2], 0, 0, 0)) goto out;
-
-   /* One packet per page. A page's granule is the stream position at
-    * its end, i.e. the next packet's start; derive both from container
-    * timestamps, and give the final page a small surplus so the
-    * decoder's end trim never under-delivers. */
-   while (rwebm_read_packet(m, &pkt) == 1)
-   {
-      if (pkt.track != track_idx)
-         continue;
-      if (have_pend)
-      {
-         uint64_t gran = ((uint64_t)pkt.timestamp * srate + 500000000)
-               / 1000000000;
-         if (!rwebm_ogg_page(&g, pend.data, pend.size, gran, 0, 0))
-            goto out;
-      }
-      pend      = pkt;
-      have_pend = 1;
-   }
-   if (have_pend)
-   {
-      uint64_t gran = (dur_ns * srate + 500000000) / 1000000000 + 8192;
-      if (!rwebm_ogg_page(&g, pend.data, pend.size, gran, 0, 1))
-         goto out;
-   }
-   else
-      goto out;
-
-   /* Decode the synthesized stream. */
-   {
-      int err = 0;
-      v = rvorbis_open_memory(g.data, (int)g.size, &err, NULL);
-      if (!v)
-         goto out;
-   }
-   {
-      rvorbis_info info = rvorbis_get_info(v);
-      if (info.channels < 1 || info.channels > 2)
-         goto out;
-      a->channels = (unsigned)info.channels;
-      *rate       = info.sample_rate;
-   }
+   size_t hdr_len[3];
+   rvorbis *v;
+   rvorbis_info info;
+   int error = 0;
+   if (!rwebm_xiph_split(t->codec_private, t->codec_private_size, hdr, hdr_len)
+         || hdr_len[0] > INT_MAX || hdr_len[2] > INT_MAX) return 0;
+   v = rvorbis_open_packets(hdr[0], (int)hdr_len[0], hdr[2], (int)hdr_len[2], &error, NULL);
+   if (!v) return 0;
+   info = rvorbis_get_info(v);
+   if (info.channels < 1 || info.channels > 2 || !info.sample_rate)
+   { rvorbis_close(v); return 0; }
+   a->channels = (unsigned)info.channels;
+   *rate = info.sample_rate;
    for (;;)
    {
-      int got;
-      size_t chunk = 8192;
-      if (a->max_frames)
-      {
-         if (a->frames >= a->max_frames)
-            break;
-         if (a->max_frames - a->frames < chunk)
-            chunk = a->max_frames - a->frames;
-      }
-      if (!rwebm_pcm_reserve(a, chunk))
-         break;
+      rwebm_packet pkt;
+      size_t take;
+      int got, result = rwebm_read_packet_track(m, track_idx, &pkt);
+      if (result == RWEBM_READ_YIELD) continue;
+      if (result != 1) break;
+      /* Encoded input is borrowed only for this call. The native decoder
+       * owns its overlap/pending PCM; read it directly into the accumulator. */
+      got = rvorbis_packet_decode(v, pkt.data, pkt.size, a->elem == sizeof(int16_t));
+      if (got < 0) break;
+      if (!got) continue;
+      take = (size_t)got;
+      if (a->max_frames && take > a->max_frames - a->frames)
+         take = a->max_frames - a->frames;
+      if (!rwebm_pcm_reserve(a, take)) break;
       if (a->elem == sizeof(float))
-         got = rvorbis_get_samples_float_interleaved(v, (int)a->channels,
-               (float*)RWEBM_ACC_AT(a, a->frames),
-               (int)(chunk * a->channels));
+         got = rvorbis_packet_read_float(v, (int)a->channels,
+               (float*)RWEBM_ACC_AT(a, a->frames), (int)(take * a->channels));
       else
-         got = rvorbis_get_samples_s16_interleaved(v, (int)a->channels,
-            (int16_t*)RWEBM_ACC_AT(a, a->frames),
-            (int)(chunk * a->channels));
-      if (got <= 0)
-         break;
+         got = rvorbis_packet_read_s16(v, (int)a->channels,
+               (int16_t*)RWEBM_ACC_AT(a, a->frames), (int)(take * a->channels));
+      if (got <= 0) break;
       a->frames += (size_t)got;
+      if (a->max_frames && a->frames >= a->max_frames) break;
    }
-   ok = a->frames > 0;
-out:
-   if (v)
-      rvorbis_close(v);
-   free(g.data);
-   return ok;
+   rvorbis_close(v);
+   return a->frames > 0;
 }
 #endif /* HAVE_RVORBIS */
 
@@ -384,7 +271,7 @@ out:
 /* ==================================================================== */
 
 static int rwebm_audio_decode_any(const void *buf, size_t len,
-      size_t avail, int64_t max_ms, size_t elem, void **pcm,
+      size_t avail, int64_t max_ms, size_t elem, size_t prefix, void **pcm,
       size_t *frames, unsigned *rate, unsigned *channels,
       int *need_more)
 {
@@ -424,7 +311,7 @@ static int rwebm_audio_decode_any(const void *buf, size_t len,
       goto out;
 
    memset(&a, 0, sizeof(a));
-   a.elem = elem;
+   a.elem = elem; a.prefix = prefix;
    if (max_ms > 0)
    {
       unsigned r = (t->codec == RWEBM_CODEC_OPUS)
@@ -464,32 +351,30 @@ out:
 int rwebm_audio_decode(const void *buf, size_t len, int64_t max_ms,
       int16_t **pcm, size_t *frames, unsigned *rate, unsigned *channels)
 {
-   return rwebm_audio_decode_any(buf, len, len, max_ms, sizeof(int16_t),
+   return rwebm_audio_decode_any(buf, len, len, max_ms, sizeof(int16_t), 0,
          (void**)pcm, frames, rate, channels, NULL);
 }
 
 int rwebm_audio_decode_f32(const void *buf, size_t len, int64_t max_ms,
       float **pcm, size_t *frames, unsigned *rate, unsigned *channels)
 {
-   return rwebm_audio_decode_any(buf, len, len, max_ms, sizeof(float),
+   return rwebm_audio_decode_any(buf, len, len, max_ms, sizeof(float), 0,
          (void**)pcm, frames, rate, channels, NULL);
 }
 
-static int rwebm_audio_pcm_to_wav(float *pcm, size_t frames,
+static int rwebm_audio_finish_wav(void *data, size_t frames,
       unsigned rate, unsigned channels, void **wav, size_t *wav_size)
 {
    size_t   data_size, total;
-   uint8_t *w;
+   uint8_t *w = (uint8_t*)data;
    uint32_t v32;
    uint16_t v16;
 
+   if (!channels || frames > (UINT32_MAX - 36u) / (channels * sizeof(float))
+         || frames > ((size_t)-1 - 44) / (channels * sizeof(float)))
+   { free(data); return 0; }
    data_size = frames * channels * sizeof(float);
-   total     = 44 + data_size;
-   if (!(w = (uint8_t*)malloc(total)))
-   {
-      free(pcm);
-      return 0;
-   }
+   total = 44 + data_size;
 
 #define RWEBM_W32(off, val) \
    do { v32 = (uint32_t)(val); memcpy(w + (off), &v32, 4); } while (0)
@@ -514,6 +399,7 @@ static int rwebm_audio_pcm_to_wav(float *pcm, size_t frames,
 #if defined(MSB_FIRST)
    {
       size_t k, n = frames * channels;
+      const float *pcm = (const float*)(w + 44);
       /* header fields were stored via memcpy of native words: redo them
        * little-endian, then swap the samples */
       static const int off32[] = { 4, 16, 24, 28, 40 };
@@ -540,13 +426,10 @@ static int rwebm_audio_pcm_to_wav(float *pcm, size_t frames,
          w[44 + 4*k + 3] = (uint8_t)(s >> 24);
       }
    }
-#else
-   memcpy(w + 44, pcm, data_size);
 #endif
 #undef RWEBM_W32
 #undef RWEBM_W16
 
-   free(pcm);
    *wav      = w;
    *wav_size = total;
    return 1;
@@ -555,17 +438,17 @@ static int rwebm_audio_pcm_to_wav(float *pcm, size_t frames,
 int rwebm_audio_decode_wav_avail(const void *buf, size_t len, size_t avail,
       int64_t max_ms, void **wav, size_t *wav_size, int *need_more)
 {
-   float   *pcm    = NULL;
+   void    *storage = NULL;
    size_t   frames = 0;
    unsigned rate = 0, channels = 0;
 
    *wav      = NULL;
    *wav_size = 0;
 
-   if (!rwebm_audio_decode_any(buf, len, avail, max_ms, sizeof(float),
-         (void**)&pcm, &frames, &rate, &channels, need_more))
+   if (!rwebm_audio_decode_any(buf, len, avail, max_ms, sizeof(float), 44,
+         &storage, &frames, &rate, &channels, need_more))
       return 0;
-   return rwebm_audio_pcm_to_wav(pcm, frames, rate, channels,
+   return rwebm_audio_finish_wav(storage, frames, rate, channels,
          wav, wav_size);
 }
 

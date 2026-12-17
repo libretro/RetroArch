@@ -25,6 +25,19 @@ endif
 
 all: $(TARGET)
 
+PREVIEW_TARGET := rwebm_preview_test$(EXE)
+PREVIEW_SOURCES := rwebm_preview_test.c $(filter-out rvorbis_codebook_test.c,$(SOURCES)) \
+	$(LIBRETRO_COMM_DIR)/formats/webm/rwebm.c \
+	$(LIBRETRO_COMM_DIR)/formats/vorbis/rvorbis.c \
+	$(LIBRETRO_COMM_DIR)/formats/opus/ropus.c
+ifeq ($(OS),Windows_NT)
+PREVIEW_LIBS := -lwinmm
+endif
+$(PREVIEW_TARGET): $(PREVIEW_SOURCES) $(LIBRETRO_COMM_DIR)/formats/webm/rwebm_audio.c
+	$(CC) $(CFLAGS) -DHAVE_ROPUS $(PREVIEW_SOURCES) -o $@ $(LDFLAGS) $(PREVIEW_LIBS)
+check-preview: $(PREVIEW_TARGET)
+	RUNNER="$(RUNNER)" python3 check_preview.py ./$(PREVIEW_TARGET)
+
 %.o: %.c
 	$(CC) -c -o $@ $< $(CFLAGS)
 
@@ -39,7 +52,8 @@ check: $(TARGET)
 	./$(TARGET)
 
 clean:
+	rm -f rwebm_preview_test rwebm_preview_test.exe
 	rm -rf $(SAMPLE_OBJDIR)
 	rm -f $(TARGET) $(TARGET).exe $(OBJS)
 
-.PHONY: all check clean
+.PHONY: all check check-preview clean
