@@ -37,6 +37,7 @@ static unsigned failures = 0;
 #define PACKET_FRAMES  480u    /* what the engine hands over at a time */
 
 static BYTE     g_packet[PACKET_FRAMES * FRAME_BYTES];
+static unsigned g_acquired;
 static unsigned g_packets;      /* packets waiting */
 static unsigned g_taken;        /* packets the driver released whole */
 
@@ -46,6 +47,7 @@ static DWORD   cc_release(IAudioCaptureClient *t) { (void)t; return 0; }
 static HRESULT cc_getbuffer(IAudioCaptureClient *t, BYTE **pp, UINT32 *n, DWORD *flags, UINT64 *p, UINT64 *q)
 {
    (void)t; (void)p; (void)q;
+   g_acquired++;
    *flags = 0;
    *pp    = g_packets ? g_packet : NULL;
    *n     = g_packets ? PACKET_FRAMES : 0;
@@ -111,10 +113,12 @@ int main(void)
 
    /* With the FIFO full, a packet waits rather than being dropped, and
     * goes in once the FIFO is read. */
-   open_shared(&mic, 64);
+   open_shared(&mic, PACKET_FRAMES + 1);
+   g_acquired = 0;
    g_packets = 4;
    g_taken   = 0;
    wasapi_microphone_fetch_fifo(&mic);
+   CHECK(g_acquired == 1, "only the packet that fits was acquired", g_acquired, 1);
    CHECK(g_packets > 0, "a packet with no room waits", g_packets, 1);
    {
       unsigned waiting = g_packets;

@@ -1365,7 +1365,7 @@ static int wasapi_microphone_fetch_fifo(wasapi_microphone_handle_t *mic)
 
       /* If this is a shared-mode stream and
        * we didn't run out of room in the sample queue... */
-      if (!mic->exclusive && frames_read > 0)
+      if (!mic->exclusive && frames_read > 0 && FIFO_WRITE_AVAIL(mic->buffer) >= mic->frame_size)
       {
          hr = _IAudioCaptureClient_GetNextPacketSize(mic->capture, &next_packet_size);
          /* Get the number of frames that the mic has for us. */
@@ -1380,7 +1380,7 @@ static int wasapi_microphone_fetch_fifo(wasapi_microphone_handle_t *mic)
       else
          next_packet_size = 0;
    }
-   while (next_packet_size != 0);
+   while (next_packet_size != 0 && next_packet_size <= FIFO_WRITE_AVAIL(mic->buffer) / mic->frame_size);
    return (int)FIFO_READ_AVAIL(mic->buffer);
 }
 
