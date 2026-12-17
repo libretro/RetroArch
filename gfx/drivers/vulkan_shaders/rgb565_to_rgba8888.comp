@@ -11,10 +11,10 @@ layout(set = 0, binding = 4, std430) readonly buffer SSBO
 layout(set = 0, binding = 0, std140) uniform UBO
 {
 	uvec2 resolution;
-	uint word_stride;
-	// First word of the source rectangle: a frame lent to the core
+	uint pixel_stride;
+	// First pixel of the source rectangle: a frame lent to the core
 	// and pushed back as a window into the loan starts partway in.
-	uint word_offset;
+	uint pixel_offset;
 };
 
 vec3 rgb565_to_rgb888(uint word)
@@ -30,14 +30,15 @@ void main()
 
 	if (all(lessThan(first_output_pixel, resolution)))
 	{
-		uint word = packed_pixels[word_offset + first_input_pixel.y * word_stride + first_input_pixel.x];
-		uint lo_word = word & 0xffffu;
-		uint hi_word = word >> 16u;
-		vec3 lo = rgb565_to_rgb888(lo_word);
-		vec3 hi = rgb565_to_rgb888(hi_word);
-
-		imageStore(uImage, ivec2(first_output_pixel), vec4(lo, 1.0));
+		uint pixel = pixel_offset + first_input_pixel.y * pixel_stride + first_output_pixel.x;
+		uint word = packed_pixels[pixel >> 1u];
+		bool high = (pixel & 1u) != 0u;
+		uint first = high ? word >> 16u : word;
+		imageStore(uImage, ivec2(first_output_pixel), vec4(rgb565_to_rgb888(first), 1.0));
 		if (first_output_pixel.x + 1u < resolution.x)
-			imageStore(uImage, ivec2(first_output_pixel) + ivec2(1, 0), vec4(hi, 1.0));
+		{
+			uint second = high ? packed_pixels[(pixel >> 1u) + 1u] : word >> 16u;
+			imageStore(uImage, ivec2(first_output_pixel) + ivec2(1, 0), vec4(rgb565_to_rgb888(second), 1.0));
+		}
 	}
 }

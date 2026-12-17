@@ -3226,11 +3226,9 @@ static void vulkan_copy_staging_to_dynamic(vk_t *vk, VkCommandBuffer cmd,
 
       ubo[0] = VIDEO_SCALE_W(dynamic->dims);
       ubo[1] = VIDEO_SCALE_H(dynamic->dims);
-      ubo[2] = (uint32_t)(staging->stride / 4); /* in terms of u32 words */
-      /* The shader converts pixel pairs, one word each, so the window
-       * has to start on a pair: vulkan_frame_window() only reports a
-       * window whose byte origin is word-aligned. */
-      ubo[3] = (uint32_t)((src_y * staging->stride + (size_t)src_x * bpp) / 4);
+      /* RGB565 pixel units preserve both halves of a storage word. */
+      ubo[2] = (uint32_t)(staging->stride / bpp);
+      ubo[3] = (uint32_t)((src_y * staging->stride + (size_t)src_x * bpp) / bpp);
 
       VULKAN_IMAGE_LAYOUT_TRANSITION(
             cmd,
@@ -3611,23 +3609,24 @@ static int vulkan_frame_mem_find(vk_t *vk, const void *frame,
    unsigned bpp  = vulkan_format_to_bpp(vk->tex_fmt);
    unsigned w    = VIDEO_SCALE_W(dims);
    unsigned h    = VIDEO_SCALE_H(dims);
-   unsigned word = (VK_REMAP_TO_TEXFMT(vk->tex_fmt) != vk->tex_fmt)
-      ? 4 : bpp;
+   bool convert = VK_REMAP_TO_TEXFMT(vk->tex_fmt) != vk->tex_fmt;
 
-   if (!p || !bpp || !pitch || pitch % word || pitch < (size_t)w * bpp)
+   if (!p || !bpp || !pitch || pitch % bpp || pitch < (size_t)w * bpp)
       return -1;
    for (i = 0; i < VK_FRAME_MEM_MAX; i++)
    {
       const struct vk_texture *tex = &vk->frame_mem[i].tex;
       uintptr_t base               = (uintptr_t)tex->mapped;
+      /* The conversion reads uint words, including the word containing
+       * the last pixel. A trailing partial word cannot be addressed. */
+      size_t readable = convert ? tex->size & ~(size_t)3 : tex->size;
       size_t off;
-      if (!base || p < base || p - base >= tex->size)
+      if (!base || p < base || p - base >= readable)
          continue;
       off = (size_t)(p - base);
-      if (     off % word
-            || (off % pitch) % bpp
-            || tex->size - off < (size_t)w * bpp
-            || (tex->size - off - (size_t)w * bpp) / pitch < (size_t)h - 1)
+      if (     off % bpp
+            || readable - off < (size_t)w * bpp
+            || (readable - off - (size_t)w * bpp) / pitch < (size_t)h - 1)
          return -1;
       *y = (unsigned)(off / pitch);
       *x = (unsigned)((off % pitch) / bpp);
