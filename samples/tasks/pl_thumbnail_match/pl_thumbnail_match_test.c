@@ -3863,6 +3863,8 @@ static void lane_lazy_index(void)
    }
    oom_hits = 0;
    oom_size = (limit + 1) * sizeof(struct gtm_rec);
+   if (idx && idx->pool)
+      idx->pool->used = GTM_POOL_BLOCK - oom_size + 1;
    CHECK(idx && !gfx_thumbnail_match_index_finalize_step(idx)
          && oom_hits == 1 && idx->finalized && !idx->count
          && !idx->parse && !idx->scratch,
@@ -3872,6 +3874,28 @@ static void lane_lazy_index(void)
 
    idx = near_full_index(1);
    i = idx ? (unsigned)idx->count : 0;
+   oom_hits = 0;
+   oom_size = i * sizeof(struct gtm_rec);
+   if (idx && idx->pool)
+      idx->pool->used = GTM_POOL_BLOCK - oom_size - i * sizeof(*idx->by_loose);
+   CHECK(idx && gfx_thumbnail_match_index_finalize_step(idx)
+         && !oom_hits && idx->borrowed_scratch && !idx->owns_loose
+         && idx->scratch == (char*)(idx->pool + 1) + idx->pool->used
+         && (char*)idx->scratch + oom_size == (char*)idx->by_loose,
+         "both sort buffers fit exactly in the pool tail");
+   gfx_thumbnail_match_index_finalize(idx);
+   CHECK(idx && idx->finalized && idx->count == i && !idx->scratch
+         && !strcmp(idx->by_loose[0]->name, "Full0.png"),
+         "pool-backed merge preserves loose order");
+   oom_size = 0;
+   gfx_thumbnail_match_index_free(idx);
+
+   idx = near_full_index(1);
+   CHECK(idx && gfx_thumbnail_match_index_finalize_step(idx)
+         && idx->borrowed_scratch, "cancel a pool-backed sort");
+   gfx_thumbnail_match_index_free(idx);
+
+   idx = near_full_index(1);
    oom_hits = 0;
    oom_size = i * sizeof(const struct gtm_rec*);
    if (idx && idx->pool && idx->pool->used <= GTM_POOL_BLOCK - oom_size)

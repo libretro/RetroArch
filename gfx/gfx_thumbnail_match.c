@@ -533,6 +533,7 @@ struct gfx_thumbnail_match_index
    unsigned types; /* the types any record has */
    bool finalized;
    bool owns_loose;
+   bool borrowed_scratch;
    uint8_t inline_used;
    char inline_text[64]; /* Stable across record growth and sorting. */
 };
@@ -1646,13 +1647,10 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
       }
       if (idx->count)
       {
-         if (!idx->scratch)
-            idx->scratch = malloc(idx->count * sizeof(*idx->recs));
-         if (!idx->scratch)
-            idx->count = 0;
+         size_t pool_end = GTM_POOL_BLOCK;
          /* Records cannot grow after sorting starts. Their unused tail
           * is pointer-aligned and outside both merge ranges. */
-         else if (idx->count <= (idx->cap - idx->count) * sizeof(*idx->recs)
+         if (idx->count <= (idx->cap - idx->count) * sizeof(*idx->recs)
                   / sizeof(*idx->by_loose))
             idx->by_loose = (const struct gtm_rec**)(idx->recs + idx->count);
          else if (!idx->owns_loose)
@@ -1660,9 +1658,12 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
             size_t bytes = idx->count * sizeof(*idx->by_loose);
             /* Listing has ended. Work back from the pointer-aligned
              * block end since the last string may end on any byte. */
-            if (idx->pool && bytes <= GTM_POOL_BLOCK - idx->pool->used)
+            if (idx->pool && bytes <= pool_end - idx->pool->used)
+            {
+               pool_end -= bytes;
                idx->by_loose = (const struct gtm_rec**)(void*)(
-                     (char*)(idx->pool + 1) + GTM_POOL_BLOCK - bytes);
+                     (char*)(idx->pool + 1) + pool_end);
+            }
             else
             {
                idx->by_loose = (const struct gtm_rec**)malloc(bytes);
@@ -1671,6 +1672,18 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
                else
                   idx->count = 0;
             }
+         }
+         /* Leave any loose pointers at the end untouched by both passes. */
+         if (idx->count && !idx->scratch)
+         {
+            size_t bytes = idx->count * sizeof(*idx->recs);
+            if (idx->pool && bytes <= pool_end - idx->pool->used)
+            {
+               idx->scratch = (char*)(idx->pool + 1) + pool_end - bytes;
+               idx->borrowed_scratch = true;
+            }
+            else if (!(idx->scratch = malloc(bytes)))
+               idx->count = 0;
          }
       }
       if (!idx->count)
@@ -1701,7 +1714,8 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
                gtm_cmp_loose);
       return true;
    }
-   free(idx->scratch);
+   if (!idx->borrowed_scratch)
+      free(idx->scratch);
    idx->scratch   = NULL;
    idx->finalized = true;
    return false;
@@ -1740,7 +1754,8 @@ void gfx_thumbnail_match_index_free(gfx_thumbnail_match_index_t *idx)
       free(idx->recs);
    free(idx->names);
    free(idx->parse);
-   free(idx->scratch);
+   if (!idx->borrowed_scratch)
+      free(idx->scratch);
    free(idx);
 }
 
