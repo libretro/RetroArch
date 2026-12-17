@@ -416,10 +416,120 @@ static int rpdf_fill_rects(uint32_t *pixels, unsigned width, unsigned height,
    return 1;
 }
 
+static int rpdf_read_stream(const rpdf_t *p, unsigned id,
+      const char **data, size_t *size, char **owned)
+{
+   const char *obj = rpdf_object(p,id), *s, *end, *filter;
+   unsigned length;
+   char *decoded = NULL;
+   if (!rpdf_stream_length(p, obj, &length) ||
+       !(s = rpdf_skip_value(obj, 0)) ||
+       strncmp((s = rpdf_dict_space(s)), "stream", 6)) return 0;
+   s += 6;
+   if (*s == '\r') s++;
+   if (*s++ != '\n' || length > (size_t)(p->data+p->size-s)) return 0;
+   end = s+length;
+   if (strncmp(rpdf_space(end),"endstream",9)) return 0;
+   filter = rpdf_field(obj, "/Filter");
+   if (filter)
+   {
+      size_t wrote = 0;
+      int status;
+      void *stream;
+      int array = *filter == '[';
+      if (array)
+         filter = rpdf_dict_space(filter + 1);
+      if (strncmp(filter, "/FlateDecode", 12) || !rpdf_delimiter(filter[12]))
+         goto fail;
+      if (array && *rpdf_dict_space(filter + 12) != ']')
+         goto fail;
+      decoded = (char*)malloc(4*1024*1024+1);
+      if (!decoded || !(stream = rinflate_new(15))) goto fail;
+      rinflate_set_in(stream,(const uint8_t*)s,length);
+      rinflate_set_out(stream,(uint8_t*)decoded,4*1024*1024);
+      status = rinflate_process(stream,NULL,&wrote);
+      rinflate_free(stream);
+      if (status != RDEFLATE_PROCESS_END) goto fail;
+      decoded[wrote]=0;
+      s=decoded;
+      end=s+wrote;
+   }
+   *data = s;
+   *size = (size_t)(end-s);
+   *owned = decoded;
+   return 1;
+fail:
+   free(decoded);
+   return 0;
+}
+
+/* PDF treats a Contents array as one concatenated stream. */
+static int rpdf_read_contents(const rpdf_t *p, const char *refs,
+      const char **data, size_t *size, char **owned)
+{
+   const size_t limit = 32 * 1024 * 1024;
+   char *joined = NULL;
+   size_t used = 0, capacity = 0;
+   unsigned id, count = 0;
+   int array = *refs == '[';
+   if (array)
+      refs = rpdf_dict_space(refs + 1);
+   do
+   {
+      const char *part;
+      size_t length;
+      char *decoded;
+      if (++count > 4096 || !rpdf_reference(&refs, &id))
+         goto fail;
+      refs = rpdf_dict_space(refs);
+      if (!rpdf_read_stream(p, id, &part, &length, &decoded))
+         goto fail;
+      if (count == 1 && (!array || *refs == ']'))
+      {
+         *data = part;
+         *size = length;
+         *owned = decoded;
+         return 1;
+      }
+      if (length > limit - used)
+      {
+         free(decoded);
+         goto fail;
+      }
+      if (used + length + 1 > capacity)
+      {
+         size_t next = capacity * 2;
+         char *grown;
+         if (next < used + length + 1) next = used + length + 1;
+         if (next > limit + 1) next = limit + 1;
+         grown = (char*)realloc(joined, next);
+         if (!grown)
+         {
+            free(decoded);
+            goto fail;
+         }
+         joined = grown;
+         capacity = next;
+      }
+      memcpy(joined + used, part, length);
+      used += length;
+      free(decoded);
+   } while (*refs != ']');
+   joined[used] = 0;
+   *data = joined;
+   *size = used;
+   *owned = joined;
+   return 1;
+fail:
+   free(joined);
+   return 0;
+}
+
 uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
 {
-   const char *obj, *s, *end, *filter;
-   unsigned id,w,h,length;
+   const char *obj, *s, *end;
+   unsigned w,h;
+   size_t length;
    double x_min, y_min, x_max, y_max;
    struct rpdf_graphics_state
    {
@@ -465,49 +575,11 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
       *height = rotation % 180 ? (int)w : (int)h;
       return pixels;
    }
-   if (*s == '[')
-   {
-      s = rpdf_dict_space(s + 1);
-      if (!rpdf_reference(&s, &id) || *rpdf_dict_space(s) != ']')
-         return NULL;
-   }
-   else if (!rpdf_reference(&s, &id))
+   if (!rpdf_read_contents(p, s, &s, &length, &decoded))
       return NULL;
-   obj = rpdf_object(p,id);
-   if (!rpdf_stream_length(p, obj, &length) ||
-       !(s = rpdf_skip_value(obj, 0)) ||
-       strncmp((s = rpdf_dict_space(s)), "stream", 6)) return NULL;
-   s += 6;
-   if (*s == '\r') s++;
-   if (*s++ != '\n' || length > (size_t)(p->data+p->size-s)) return NULL;
-   end = s+length;
-   if (strncmp(rpdf_space(end),"endstream",9)) return NULL;
+   end = s + length;
    pixels = (uint32_t*)malloc(w*h*sizeof(*pixels));
-   if (!pixels) return NULL;
-   filter = rpdf_field(obj, "/Filter");
-   if (filter)
-   {
-      size_t wrote = 0;
-      int status;
-      void *stream;
-      int array = *filter == '[';
-      if (array)
-         filter = rpdf_dict_space(filter + 1);
-      if (strncmp(filter, "/FlateDecode", 12) || !rpdf_delimiter(filter[12]))
-         goto fail;
-      if (array && *rpdf_dict_space(filter + 12) != ']')
-         goto fail;
-      decoded = (char*)malloc(4*1024*1024+1);
-      if (!decoded || !(stream = rinflate_new(15))) goto fail;
-      rinflate_set_in(stream,(const uint8_t*)s,length);
-      rinflate_set_out(stream,(uint8_t*)decoded,4*1024*1024);
-      status = rinflate_process(stream,NULL,&wrote);
-      rinflate_free(stream);
-      if (status != RDEFLATE_PROCESS_END) goto fail;
-      decoded[wrote]=0;
-      s=decoded;
-      end=s+wrote;
-   }
+   if (!pixels) goto fail;
    memset(pixels,255,w*h*sizeof(*pixels));
    while ((s = rpdf_content_space(s, end)) < end)
    {
