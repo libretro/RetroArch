@@ -5283,6 +5283,9 @@ bool audio_transfer_start(void *data, enum audio_type_enum type)
                   return false;
                v->handle = rvorbis_open_packets(id, (int)id_len,
                      setup, (int)setup_len, &err, NULL);
+               free(v->scratch.bytes);
+               v->scratch.bytes = NULL;
+               v->scratch.capacity = 0;
                if (!v->handle)
                   return false;
                v->packet = 1;

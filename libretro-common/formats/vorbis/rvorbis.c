@@ -6089,6 +6089,11 @@ rvorbis * rvorbis_open_packets(const unsigned char *id_header, int id_len,
          /* Nothing to pump: there is no stream to read the first
           * frame out of ahead of the caller feeding it. */
          f->first_frame_pending = 0;
+         /* Detach the parsed setup before its owner releases it. Keep
+          * an empty, valid cursor until the first audio packet arrives. */
+         f->stream = f->stream_start = f->stream_end = f->segments;
+         f->stream_len = f->packet_left = 0;
+         f->packet_ready = 0;
          return f;
       }
    }
@@ -6351,7 +6356,7 @@ static int rvs_pkt_reserve(rvorbis_stream_t *s, size_t need)
       return 1;
    if (need > RVS_MAX_PACKET)
       return 0;
-   cap = s->pkt_cap ? s->pkt_cap : 4096;
+   cap = s->pkt_cap ? s->pkt_cap : 512;
    while (cap < need)
       cap <<= 1;
    if (cap > RVS_MAX_PACKET)
@@ -6590,6 +6595,17 @@ static int rvs_wanted(const rvorbis_stream_t *s, uint8_t first)
    return !(first & 1);
 }
 
+/* Packet mode computes laces in next_segment(), leaving the decoder's
+ * page table available for split input. A packet shorter than 255 bytes
+ * cannot span pages, so its final size is known on the first fragment.
+ * Longer packets stay in heap storage across continuation pages. */
+static uint8_t *rvs_inline_packet(rvorbis_stream_t *s, size_t size)
+{
+   if (s->opened)
+      return size < sizeof(s->dec->segments) ? s->dec->segments : NULL;
+   return !s->have_id && size == RVS_ID_LEN ? s->id : NULL;
+}
+
 /* One packet, read where it lies: the input window when the whole of it
  * is there, else what was gathered.  Returns 0 on a hard failure. */
 static int rvs_packet(rvorbis_stream_t *s, const uint8_t *p, size_t n)
@@ -6627,6 +6643,10 @@ static int rvs_packet(rvorbis_stream_t *s, const uint8_t *p, size_t n)
             s->error = RVORBIS_STREAM_ERROR;
             return 0;
          }
+         /* Setup can dwarf every subsequent audio packet. */
+         free(s->pkt);
+         s->pkt = NULL;
+         s->pkt_cap = 0;
          s->opened   = 1;
          s->channels = rvorbis_get_info(s->dec).channels;
 
@@ -6908,17 +6928,15 @@ int rvorbis_stream_process(rvorbis_stream_t *s, size_t *read, size_t *wrote)
                      s->in_pos += take;
                   else
                   {
-                     /* A split identification header has a known final
-                      * size. Fill its permanent slot across input windows. */
-                     int id = !s->opened && !s->have_id && s->pkt_ends
-                           && s->pkt_len + s->seg_left == RVS_ID_LEN;
-                     if (!id && !rvs_pkt_reserve(s, s->pkt_len + take))
+                     size_t need = s->pkt_len + s->seg_left;
+                     uint8_t *slot = rvs_inline_packet(s, need);
+                     if (!slot && !rvs_pkt_reserve(s, need))
                      {
                         s->error = RVORBIS_STREAM_ERROR;
                         ret      = RVORBIS_STREAM_ERROR;
                         goto out;
                      }
-                     memcpy((id ? s->id : s->pkt) + s->pkt_len,
+                     memcpy((slot ? slot : s->pkt) + s->pkt_len,
                            s->in + s->in_pos, take);
                      s->pkt_len += take;
                      s->in_pos  += take;
@@ -6940,9 +6958,8 @@ int rvorbis_stream_process(rvorbis_stream_t *s, size_t *read, size_t *wrote)
                   }
                   else if (!s->skip_page)
                   {
-                     const uint8_t *packet = !s->opened && !s->have_id
-                           && s->pkt_len == RVS_ID_LEN ? s->id : s->pkt;
-                     if (!rvs_packet(s, packet, s->pkt_len))
+                     const uint8_t *slot = rvs_inline_packet(s, s->pkt_len);
+                     if (!rvs_packet(s, slot ? slot : s->pkt, s->pkt_len))
                      {
                         ret = RVORBIS_STREAM_ERROR;
                         goto out;
