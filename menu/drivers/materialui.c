@@ -721,6 +721,7 @@ typedef struct materialui_handle
       gfx_surface_t *selection;
       gfx_surface_t *selection_medium;
       gfx_surface_t *selection_large;
+      gfx_surface_t *browser_icons[4];
       gfx_surface_t *list[MUI_TEXTURE_LAST];
    } textures;
 
@@ -2892,6 +2893,57 @@ static void materialui_init_selection_mask(gfx_surface_t **slot, unsigned scale)
             gfx_display_texture_filter()), img);
 }
 
+/* Draw the browser symbols once on a 24-unit grid. Their white masks
+ * take the current theme colour at draw time, just like back.png. */
+static void materialui_init_browser_icons(materialui_handle_t *mui)
+{
+   enum { scale = 3, size = 24 * scale };
+   unsigned icon;
+   for (icon = 0; icon < 4; icon++)
+   {
+      unsigned x, y;
+      struct texture_image *img = (struct texture_image*)calloc(1, sizeof(*img));
+      if (!img)
+         return;
+      img->width = img->height = size;
+      img->pixels = (uint32_t*)malloc(size * size * sizeof(uint32_t));
+      if (!img->pixels)
+      {
+         free(img);
+         return;
+      }
+      for (y = 0; y < size; y++)
+         for (x = 0; x < size; x++)
+         {
+            float px = (x + 0.5f) / scale;
+            float py = (y + 0.5f) / scale;
+            float dx, dy, coverage;
+            if (icon == 2) /* Four rounded tiles */
+            {
+               dx = MAX(0.0f, fabsf(px - (px < 12 ? 7 : 17)) - 3);
+               dy = MAX(0.0f, fabsf(py - (py < 12 ? 7 : 17)) - 3);
+            }
+            else
+            {
+               int row = py < 9 ? 0 : py < 15 ? 1 : 2;
+               float left = 4, right = 20;
+               if (icon == 3) /* Bulleted list */
+                  left = 10;
+               else /* Sort direction */
+                  right -= 5 * (icon ? 2-row : row);
+               dx = MAX(0.0f, MAX(left-px, px-right));
+               if (icon == 3)
+                  dx = MIN(dx, fabsf(px-4));
+               dy = py - (6 + 6*row);
+            }
+            coverage = 0.5f + scale * (1.0f - sqrtf(dx*dx + dy*dy));
+            img->pixels[y*size+x] = ((uint32_t)(255 * MAX(0.0f, MIN(1.0f, coverage))) << 24) | 0xffffff;
+         }
+      gfx_surface_submit_image(gfx_surface_still(&mui->textures.browser_icons[icon],
+               gfx_display_texture_filter()), img);
+   }
+}
+
 static void materialui_context_reset_textures(materialui_handle_t *mui,
       const char *assets)
 {
@@ -2899,6 +2951,7 @@ static void materialui_context_reset_textures(materialui_handle_t *mui,
    materialui_init_selection_mask(&mui->textures.selection, 1);
    materialui_init_selection_mask(&mui->textures.selection_medium, MUI_MEDIUM_MASK_SCALE);
    materialui_init_selection_mask(&mui->textures.selection_large, MUI_LARGE_MASK_SCALE);
+   materialui_init_browser_icons(mui);
    /* submit_named resolves all paths synchronously before decoding. */
    materialui_icon_prefix(&prefix, assets);
    /* The set decoded across the cores, then up in order */
@@ -10219,6 +10272,11 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
    mui->tile_theme.clear_icon = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_CLOSE]);
    mui->tile_theme.icon_backplate = GFX_SURFACE_HANDLE(mui->textures.selection_medium);
    mui->tile_theme.play_icon = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_RESUME]);
+   mui->tile_theme.back_icon = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_BACK]);
+   mui->tile_theme.sort_icon[0] = GFX_SURFACE_HANDLE(mui->textures.browser_icons[0]);
+   mui->tile_theme.sort_icon[1] = GFX_SURFACE_HANDLE(mui->textures.browser_icons[1]);
+   mui->tile_theme.view_icon[0] = GFX_SURFACE_HANDLE(mui->textures.browser_icons[2]);
+   mui->tile_theme.view_icon[1] = GFX_SURFACE_HANDLE(mui->textures.browser_icons[3]);
    if (menu_tiles_frame(video_info, mui->font_data.hint.font,
             GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_POINTER]), mui->cursor_size,
             &mui->tile_theme))
@@ -11716,6 +11774,11 @@ static void materialui_free_textures(materialui_handle_t *mui)
    mui->textures.selection_medium = NULL;
    gfx_surface_free(mui->textures.selection_large);
    mui->textures.selection_large = NULL;
+   for (i = 0; i < 4; i++)
+   {
+      gfx_surface_free(mui->textures.browser_icons[i]);
+      mui->textures.browser_icons[i] = NULL;
+   }
    for (i = 0; i < MUI_TEXTURE_LAST; i++)
    {
       gfx_surface_free(mui->textures.list[i]);
