@@ -465,6 +465,13 @@ int main(void)
          audio_layout_remap_s16(out, AUDIO_LAYOUT_STEREO, input, layout, 2);
          CHECK(!memcmp(out, stereo, sizeof(stereo)), "front-channel stereo fold, LFE=%u", lfe);
          memset(out, 0x55, sizeof(out));
+         audio_layout_remap_s16(out, AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_LOW_FREQUENCY,
+               input, layout, 2);
+         for (f = 0; f < 2; f++)
+            CHECK(!memcmp(out + f * 3, stereo + f * 2, 2 * sizeof(*out))
+                  && out[f * 3 + 2] == (lfe ? in4[f * 4 + 3] : 0),
+                  "front-channel 2.1 fold frame %u, LFE=%u", f, lfe);
+         memset(out, 0x55, sizeof(out));
          audio_layout_remap_s16(out, AUDIO_LAYOUT_5POINT1, input, layout, 2);
          for (f = 0; f < 2; f++)
          {
