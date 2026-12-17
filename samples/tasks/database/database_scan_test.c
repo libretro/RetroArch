@@ -6698,6 +6698,23 @@ static void crc0_lane(const char *root, const char *pl_dir, bool threaded)
    check(started && stored == 1 && file_contains(lpl, "c0_nocrc.rar#b.ct")
          && !file_contains(lpl, "c0_nocrc.rar#a.ct")
          && !file_contains(lpl, "c0_nocrc.rar#skip.ct"), what, detail);
+
+   /* A slash-terminated file is listed without an extension filter.
+    * It must not force a lookup for either occurrence of a.ct. */
+   e[1]      = e[0];
+   e[1].name = "folder/";
+   if (!write_rar5_entries(p, e, 4))
+      goto fixture;
+   filestream_delete(lpl);
+   retro_atomic_store_release_int(&stored_reads, 0);
+   stored_name = "c0_nocrc.rar#a.ct";
+   started     = run_scan(dir) && scan_completed;
+   stored_name = NULL;
+   stored      = retro_atomic_load_acquire_int(&stored_reads);
+   sprintf(what, "expanded RAR with slash name: stored CRC reused %s", q);
+   sprintf(detail, "%d member lookups", stored);
+   check(started && stored == 0 && file_contains(lpl, "c0_nocrc.rar#b.ct")
+         && !file_contains(lpl, "c0_nocrc.rar#a.ct"), what, detail);
    return;
 
 fixture:

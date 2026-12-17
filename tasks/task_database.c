@@ -2770,6 +2770,8 @@ static bool task_database_expand_archive(manual_scan_handle_t *_db,
 {
    const scan_members_t *m = db_state->members;
    uint32_t *first = NULL;
+   struct string_list *listing = NULL;
+   size_t entry;
    size_t count;
    size_t split;
    size_t cursor = 0;
@@ -2777,9 +2779,15 @@ static bool task_database_expand_archive(manual_scan_handle_t *_db,
    size_t len;
    bool added = false;
 
-   if (!m || !m->rar_listing
-         || (m->rar_needs_filter && !*_db->task_config->file_exts))
+   if (!m || !m->rar_listing)
       return add_files_from_archive(_db, path);
+
+   /* Only the unfiltered listing includes empty and slash-terminated
+    * filenames. Use it for order, keeping the cached CRCs for ordinary
+    * files instead of reopening the archive for each of them. */
+   if (m->rar_needs_filter && !*_db->task_config->file_exts)
+      if (!(listing = file_archive_get_file_list(path, NULL)))
+         return false;
 
    if (*_db->task_config->file_exts && !db_state->member_exts)
       db_state->member_exts = string_split_packed(_db->task_config->file_exts, "|");
@@ -2848,10 +2856,18 @@ static bool task_database_expand_archive(manual_scan_handle_t *_db,
       }
    }
    len = strlen(path);
-   for (i = 0; i < count; i++)
+   i = 0;
+   for (entry = 0; entry < (listing ? listing->size : count); entry++)
    {
-      const char *name = m->names + m->list[i].name;
-      const scan_member_t *member = split ? &m->list[i] : NULL;
+      const char *name = i < count ? m->names + m->list[i].name : NULL;
+      const scan_member_t *member;
+      if (listing && (!name || strcmp(name, listing->elems[entry].data)))
+      {
+         append_archive_member(_db, path, len, listing->elems[entry].data, 0, 0);
+         added = true;
+         continue;
+      }
+      member = split ? &m->list[i] : NULL;
       if (first)
       {
          size_t slots = 2 * count;
@@ -2886,7 +2902,9 @@ static bool task_database_expand_archive(manual_scan_handle_t *_db,
       append_archive_member(_db, path, len, name,
             member ? member->crc : 0, member ? member->size : 0);
       added = true;
+      i++;
    }
+   string_list_free(listing);
    free(first);
    return added;
 }
