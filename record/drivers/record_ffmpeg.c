@@ -2961,6 +2961,7 @@ static void ffmpeg_thread(void *data)
    size_t audio_buf_size = ff->config.audio_enable ?
       (ff->audio.codec->frame_size * ff->params.channels * sizeof(int16_t)) : 0;
    void *audio_buf       = NULL;
+   size_t queued_audio   = 0;
 
    if (!ff->video_fifo.mirror && !video_buf)
    {
@@ -2986,9 +2987,13 @@ static void ffmpeg_thread(void *data)
       if (retro_spsc_read_avail(&ff->attr_fifo) >= sizeof(struct ff_video_attr))
          avail_video = true;
 
-      if (ff->config.audio_enable)
-         if (retro_spsc_read_avail(&ff->audio_fifo) >= audio_buf_size)
-            avail_audio = true;
+      if (audio_buf_size)
+      {
+         /* Only this worker drains the FIFO until it joins. */
+         if (queued_audio < audio_buf_size)
+            queued_audio = retro_spsc_read_avail(&ff->audio_fifo);
+         avail_audio = queued_audio >= audio_buf_size;
+      }
 
       if (!avail_video && !avail_audio)
       {
@@ -2996,8 +3001,8 @@ static void ffmpeg_thread(void *data)
          if (     !retro_atomic_load_acquire_int(&ff->alive)
                || retro_spsc_read_avail(&ff->attr_fifo)
                   >= sizeof(struct ff_video_attr)
-               || (  ff->config.audio_enable
-                  && retro_spsc_read_avail(&ff->audio_fifo) >= audio_buf_size))
+               || (audio_buf_size &&
+                  (queued_audio = retro_spsc_read_avail(&ff->audio_fifo)) >= audio_buf_size))
             retro_eventcount_cancel_wait(&ff->data);
          else
             retro_eventcount_commit_wait(&ff->data, key);
@@ -3010,12 +3015,16 @@ static void ffmpeg_thread(void *data)
          retro_eventcount_notify(&ff->space);
       }
 
-      if (avail_audio && audio_buf_size &&
-            !ffmpeg_audio_fifo_take(ff, &audio_buf, ff->audio.codec->frame_size, true))
+      if (avail_audio)
       {
-         ff->encode_failed = true;
-         retro_atomic_store_release_int(&ff->alive, 0);
-         retro_eventcount_notify(&ff->space);
+         if (ffmpeg_audio_fifo_take(ff, &audio_buf, ff->audio.codec->frame_size, true))
+            queued_audio -= audio_buf_size;
+         else
+         {
+            ff->encode_failed = true;
+            retro_atomic_store_release_int(&ff->alive, 0);
+            retro_eventcount_notify(&ff->space);
+         }
       }
    }
 
