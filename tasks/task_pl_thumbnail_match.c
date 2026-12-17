@@ -156,6 +156,7 @@ typedef struct pl_thumb_match
    playlist_lend_t *lend;
    pl_thumb_match_entry_t *entries;
    char **systems;
+   char *first_system;
    const char *collection_db; /* Borrowed from playlist_config.path once resolved */
    const char *explicit_db;   /* Borrowed from the held playlist rows */
    unsigned collection_system;
@@ -180,6 +181,7 @@ typedef struct pl_thumb_match
    const char *last_db_name; /* Borrowed during the key pass */
    unsigned last_db_index;
    uint8_t *system_art; /* PL_THUMB_ART_* during the key pass */
+   uint8_t first_art;
    void *scratch;
    libretrodb_scan_t *scan;
    gfx_thumbnail_match_sort_t sort;
@@ -285,7 +287,8 @@ static void pl_thumb_match_drop_rdbs(pl_thumb_match_t *m)
    free((void*)m->want);
    m->want       = NULL;
    m->want_count = 0;
-   free(m->system_art);
+   if (m->system_art != &m->first_art)
+      free(m->system_art);
    m->system_art = NULL;
 }
 
@@ -1064,19 +1067,37 @@ resolve_folder:
    if (i == m->system_count)
    {
       char *copy;
-      char **systems = (char**)realloc(m->systems,
-            (m->system_count + 1) * sizeof(*systems));
-      if (!systems)
-         return;
-      m->systems = systems;
+      /* Most collections never need a second system. Promote the two
+       * arrays independently so an allocation failure can be retried. */
+      if (!m->system_count)
+         m->systems = &m->first_system;
+      else
+      {
+         bool first = m->systems == &m->first_system;
+         char **systems = (char**)realloc(first ? NULL : m->systems,
+               (m->system_count + 1) * sizeof(*systems));
+         if (!systems)
+            return;
+         if (first)
+            systems[0] = m->first_system;
+         m->systems = systems;
+      }
 #ifdef HAVE_LIBRETRODB
       if (*m->dir_database)
       {
-         uint8_t *art = (uint8_t*)realloc(m->system_art,
-               (m->system_count + 1) * sizeof(*art));
-         if (!art)
-            return;
-         m->system_art                 = art;
+         if (!m->system_count)
+            m->system_art = &m->first_art;
+         else
+         {
+            bool first = m->system_art == &m->first_art;
+            uint8_t *art = (uint8_t*)realloc(first ? NULL : m->system_art,
+                  (m->system_count + 1) * sizeof(*art));
+            if (!art)
+               return;
+            if (first)
+               art[0] = m->first_art;
+            m->system_art = art;
+         }
          m->system_art[m->system_count] = PL_THUMB_ART_UNKNOWN;
       }
 #endif
@@ -1542,7 +1563,8 @@ static void pl_thumb_match_free(pl_thumb_match_t *m)
    gfx_thumbnail_match_query_free(m->query);
    for (i = 0; i < m->system_count; i++)
       free(m->systems[i]);
-   free(m->systems);
+   if (m->systems != &m->first_system)
+      free(m->systems);
    pl_thumb_match_cores_free(m->cores, m->core_count);
    free(m->buf);
    gfx_thumbnail_results_free(m->results);

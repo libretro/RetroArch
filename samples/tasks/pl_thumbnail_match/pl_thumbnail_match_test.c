@@ -4270,6 +4270,15 @@ static void lane_collection_system(void)
       rows[i].path = "game.zip";
       m->name[0] = '\0';
       pl_thumb_match_key(m);
+      if (!i)
+      {
+         CHECK(m->systems == &m->first_system
+               && string_is_equal(m->first_system, "Other"),
+               "first system uses task storage");
+#ifdef HAVE_LIBRETRODB
+         CHECK(m->system_art == &m->first_art, "first artwork flag uses task storage");
+#endif
+      }
       if (i == 4)
          CHECK(!*m->name, "repeat skips system name extraction");
    }
