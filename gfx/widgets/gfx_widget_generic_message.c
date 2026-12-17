@@ -136,24 +136,24 @@ static void gfx_widget_generic_message_reset(bool cancel_pending)
       state->message_updated = false;
 }
 
-/* Builds the fixed message with @skip leading characters of the name
- * dropped, and returns how wide it comes out. */
-static int gfx_widget_generic_message_build_fixed(
+/* Keep the prefix in place while fitting the name. Truncate the
+ * name and then the suffix at the same byte boundary as strlcat. */
+static void gfx_widget_generic_message_build_fixed(
       gfx_widget_generic_message_state_t *state,
-      gfx_widget_font_data_t *font_msg_queue,
-      size_t skip)
+      size_t offset, const char *name, const char *end, size_t suffix_len)
 {
-   const char *name = utf8skip(state->name, skip);
-
-   strlcpy(state->message, state->prefix, sizeof(state->message));
-   if (skip)
-      strlcat(state->message, "...", sizeof(state->message));
-   strlcat(state->message, name,          sizeof(state->message));
-   strlcat(state->message, state->suffix, sizeof(state->message));
-   state->message_len = strlen(state->message);
-
-   return font_driver_get_message_width(font_msg_queue->font,
-         state->message, state->message_len, 1.0f);
+   size_t room = sizeof(state->message) - offset - 1;
+   size_t len  = end - name;
+   if (len > room)
+      len = room;
+   memcpy(state->message + offset, name, len);
+   offset += len;
+   room   -= len;
+   if (suffix_len > room)
+      suffix_len = room;
+   memcpy(state->message + offset, state->suffix, suffix_len);
+   state->message_len = offset + suffix_len;
+   state->message[state->message_len] = '\0';
 }
 
 /* Fixed layout: constant box, left-aligned message and a reserved
@@ -163,6 +163,9 @@ static void gfx_widget_generic_message_layout_fixed(
       gfx_widget_generic_message_state_t *state,
       dispgfx_widget_t *p_dispwidget)
 {
+   const char *end = state->name + strlen(state->name);
+   size_t suffix_len = strlen(state->suffix);
+   size_t offset = strlen(state->prefix);
    unsigned area;
    int text_width;
    unsigned slot_width                    = 0;
@@ -187,8 +190,11 @@ static void gfx_widget_generic_message_layout_fixed(
    area                  = state->bg_width - (state->text_padding * 2);
    area                  = (area > slot_width) ? area - slot_width : 0;
 
-   text_width            = gfx_widget_generic_message_build_fixed(
-         state, font_msg_queue, 0);
+   memcpy(state->message, state->prefix, offset);
+   gfx_widget_generic_message_build_fixed(state, offset, state->name,
+         end, suffix_len);
+   text_width = font_driver_get_message_width(font_msg_queue->font,
+         state->message, state->message_len, 1.0f);
 
    /* Past the widest fit the leading characters go. Binary searched,
     * so a long path costs a handful of width measurements rather
@@ -197,19 +203,26 @@ static void gfx_widget_generic_message_layout_fixed(
    {
       size_t lo = 1;
       size_t hi = utf8len(state->name);
+      size_t built = 0;
 
+      /* The 64-byte prefix and ellipsis always fit the 512-byte line. */
+      memcpy(state->message + offset, "...", 3);
+      offset += 3;
       while (lo < hi)
       {
-         size_t mid = lo + ((hi - lo) >> 1);
-
-         if (gfx_widget_generic_message_build_fixed(
-                  state, font_msg_queue, mid) <= (int)area)
-            hi     = mid;
+         built = lo + ((hi - lo) >> 1);
+         gfx_widget_generic_message_build_fixed(state, offset,
+               utf8skip(state->name, built), end, suffix_len);
+         if (font_driver_get_message_width(font_msg_queue->font,
+                  state->message, state->message_len, 1.0f) <= (int)area)
+            hi = built;
          else
-            lo     = mid + 1;
+            lo = built + 1;
       }
 
-      gfx_widget_generic_message_build_fixed(state, font_msg_queue, lo);
+      if (built != lo)
+         gfx_widget_generic_message_build_fixed(state, offset,
+               utf8skip(state->name, lo), end, suffix_len);
    }
 }
 
