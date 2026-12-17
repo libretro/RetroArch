@@ -213,6 +213,27 @@ static int planar_growth(unsigned channels, bool floating)
    if (failed) fprintf(stderr, "planar growth/order channels=%u float=%d failed\n", channels, floating);
    return failed;
 }
+static int wrapped_silence(void)
+{
+   ffmpeg_t ff = {0};
+   uint8_t bytes[60];
+   unsigned i;
+   int failed;
+   ff.params.channels = 3;
+   ff.audio_silence_pending = 60;
+   if (!retro_spsc_init(&ff.audio_fifo, 64)) return 1;
+   memset(bytes, 0x55, sizeof(bytes));
+   retro_spsc_write(&ff.audio_fifo, bytes, 60);
+   retro_spsc_read(&ff.audio_fifo, bytes, 54);
+   ffmpeg_audio_write_silence(&ff);
+   failed = ff.audio_silence_pending != 6 ||
+         retro_spsc_read(&ff.audio_fifo, bytes, 60) != 60;
+   for (i = 0; i < 60; i++)
+      if (bytes[i] != (i < 6 ? 0x55 : 0)) failed = 1;
+   retro_spsc_free(&ff.audio_fifo);
+   return failed;
+}
+
 static int silence_tail(unsigned whole_frames)
 {
    const char *path = "silence_tail.mkv";
@@ -316,6 +337,7 @@ int record_audio_growth_test_run(void)
    unsigned stage;
    int failed = 0;
    failed |= silence_tail(0);
+   failed |= wrapped_silence();
    failed |= silence_tail(1);
    failed |= direct_float_tail();
    failed |= fixed_downsample_capacity();

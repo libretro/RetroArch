@@ -2062,8 +2062,11 @@ static void ffmpeg_audio_write_silence(ffmpeg_t *handle)
    handle->audio_silence_pending -= todo;
    while (todo)
    {
-      size_t chunk = MIN(todo, sizeof(ffmpeg_silence));
-      retro_spsc_write(&handle->audio_fifo, ffmpeg_silence, chunk);
+      void *dst;
+      size_t span = retro_spsc_write_begin(&handle->audio_fifo, &dst);
+      size_t chunk = MIN(todo, span);
+      memset(dst, 0, chunk);
+      retro_spsc_write_end(&handle->audio_fifo, chunk);
       todo -= chunk;
    }
 }
