@@ -183,12 +183,26 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
             materialui_render(mui, mui->last_dims, false);
             nodes[0].thumbnails.primary.delay_timer = 1;
             nodes[47].thumbnails.secondary.delay_timer = 1;
+            nodes[24].thumbnails.primary.delay_timer = 1;
             materialui_render(mui, mui->last_dims, false);
             CHECK("idle desktop skips distant rows and ticks offscreen metadata",
                   mui->status_bar.delay_timer == 3
                   && nodes[0].thumbnails.primary.delay_timer == 1
                   && nodes[47].thumbnails.secondary.delay_timer == 1
                   && mui->first_onscreen_entry == 32);
+            CHECK("desktop skips gap above viewport",
+                  nodes[24].thumbnails.primary.delay_timer == 1);
+            mui->scroll_y = 0;
+            materialui_render(mui, mui->last_dims, false);
+            {
+               size_t visible_end = mui->last_onscreen_entry;
+               nodes[10].thumbnails.primary.delay_timer = 1;
+               materialui_render(mui, mui->last_dims, false);
+               CHECK("desktop skips gap below viewport without extending visible list",
+                     visible_end < 10 && mui->last_onscreen_entry == visible_end
+                     && nodes[10].thumbnails.primary.delay_timer == 1
+                     && mui->status_bar.delay_timer == 5);
+            }
             menu_st->selection_ptr = 36;
             materialui_render(mui, mui->last_dims, false);
             CHECK("desktop selection change retires previous neighbours",

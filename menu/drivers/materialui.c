@@ -5105,7 +5105,7 @@ static void materialui_render(void *data,
    unsigned dims_w = VIDEO_SCALE_W(dims);
    unsigned dims_h = VIDEO_SCALE_H(dims);
    size_t i, scan_begin = 0, scan_end;
-   size_t scan_selection;
+   size_t scan_selection, gap_begin = (size_t)-1, gap_end = 0;
    bool stream_rows, desktop_rows;
    float scroll_y_max;
    float overscroll_max;
@@ -5467,9 +5467,23 @@ static void materialui_render(void *data,
       scan_end   = mui->last_onscreen_entry + 1;
       if (desktop_rows)
       {
-         /* Keep the selection and both preloads active during scrolling. */
-         scan_begin = MIN(scan_begin, selection ? selection - 1 : 0);
-         scan_end   = MAX(scan_end, selection + 1 < entries_end ? selection + 2 : entries_end);
+         size_t preload_begin = selection ? selection - 1 : 0;
+         size_t preload_end   = selection + 1 < entries_end ? selection + 2 : entries_end;
+
+         /* A full pass already retired rows between the viewport
+          * and the selection's preload range. */
+         if (preload_end < scan_begin)
+         {
+            gap_begin = preload_end;
+            gap_end   = scan_begin;
+         }
+         else if (scan_end < preload_begin)
+         {
+            gap_begin = scan_end;
+            gap_end   = preload_begin;
+         }
+         scan_begin = MIN(scan_begin, preload_begin);
+         scan_end   = MAX(scan_end, preload_end);
       }
    }
    mui->first_onscreen_entry = 0;
@@ -5479,7 +5493,21 @@ static void materialui_render(void *data,
    {
       int entry_x;
       int entry_y;
-      materialui_node_t *node = (materialui_node_t*)list->list[i].userdata;
+      materialui_node_t *node;
+
+      if (i == gap_begin)
+      {
+         /* Jumping past the bottom edge bypasses the normal
+          * first-offscreen-row check below. */
+         if (first_entry_found)
+         {
+            mui->last_onscreen_entry = i - 1;
+            last_entry_found = true;
+         }
+         i = gap_end;
+      }
+      node = (materialui_node_t*)list->list[i].userdata;
+
 
       /* Sanity check */
       if (!node)
