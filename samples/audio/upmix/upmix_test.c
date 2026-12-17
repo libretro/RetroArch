@@ -399,6 +399,27 @@ int main(void)
       CHECK(!memcmp(out, side, sizeof(side)), "quad back pair folded incorrectly in side 5.1");
    }
 
+   {
+      const uint32_t layouts[] = { AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_5POINT1_SURROUND,
+         AUDIO_LAYOUT_7POINT1 };
+      const int16_t source[] = { 11, -22, 33, -44, 55, -66, 77, -88 };
+      const int16_t without_lfe[] = { 11, -22, 33, 55, -66, 77, -88 };
+      const int16_t with_silent_lfe[] = { 11, -22, 33, 0, 55, -66, 77, -88 };
+      int16_t out[8];
+      unsigned i;
+      for (i = 0; i < sizeof(layouts) / sizeof(layouts[0]); i++)
+      {
+         uint32_t reduced = layouts[i] & ~AUDIO_SPEAKER_LOW_FREQUENCY;
+         unsigned channels = audio_layout_channels(layouts[i]);
+         audio_layout_remap_s16(out, reduced, source, layouts[i], 1);
+         CHECK(!memcmp(out, without_lfe, (channels - 1) * sizeof(*out)),
+               "dropping LFE changed speaker order for mask %u", (unsigned)layouts[i]);
+         audio_layout_remap_s16(out, layouts[i], without_lfe, reduced, 1);
+         CHECK(!memcmp(out, with_silent_lfe, channels * sizeof(*out)),
+               "silent LFE misplaced for mask %u", (unsigned)layouts[i]);
+      }
+   }
+
    printf("   a device's own channel order: the permutation into it\n");
    {
       static const uint32_t hda[6] = {
