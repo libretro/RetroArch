@@ -1147,6 +1147,8 @@ static void pl_thumb_match_resolve(pl_thumb_match_t *m)
 {
    const char *queries[3];
    const char *label;
+   unsigned label_idx = 0;
+   unsigned query_count;
    unsigned type;
    unsigned types;
    pl_thumb_match_entry_t *e;
@@ -1165,13 +1167,17 @@ static void pl_thumb_match_resolve(pl_thumb_match_t *m)
       ? pl_thumb_match_cut(e->label, m->name, sizeof(m->name)) : m->stem;
 #ifdef HAVE_LIBRETRODB
    queries[0] = pl_thumb_match_t1(m, e);
-#else
-   queries[0] = NULL;
+   if (queries[0])
+      label_idx = 1;
 #endif
-   queries[1] = label;
-   queries[2] = m->stem;
+   /* Omit the absent database title and the duplicate filename when
+    * it already serves as the label. Each slot reserves a full parse. */
+   queries[label_idx] = label;
+   query_count = label_idx + 1;
+   if (label != m->stem)
+      queries[query_count++] = m->stem;
    if (     (!m->query && !(m->query = gfx_thumbnail_match_query_new()))
-         || !gfx_thumbnail_match_query_set(m->query, queries, 3,
+         || !gfx_thumbnail_match_query_set(m->query, queries, query_count,
                (m->flags & PL_THUMB_MATCH_FLAG_OTHER_REGIONS) != 0))
    {
       pl_thumb_match_fail(m);
@@ -1185,9 +1191,9 @@ static void pl_thumb_match_resolve(pl_thumb_match_t *m)
             || gfx_thumbnail_match_query_find(m->index, m->query,
                   1u << type, &found) != GFX_THUMBNAIL_MATCH_FOUND
             || !found
-            || gfx_thumbnail_match_query_is_exact(m->query, 1, found)
+            || gfx_thumbnail_match_query_is_exact(m->query, label_idx, found)
             || (label != m->stem &&
-                gfx_thumbnail_match_query_is_exact(m->query, 2, found)))
+                gfx_thumbnail_match_query_is_exact(m->query, label_idx + 1, found)))
          continue;
       if (     e->rec == PL_THUMB_MATCH_NONE
             && (e->rec = gfx_thumbnail_results_add(m->results,

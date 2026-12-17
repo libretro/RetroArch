@@ -3773,6 +3773,48 @@ static void lane_repeated_database(void)
 }
 #endif
 
+static void lane_query_slots(void)
+{
+   pl_thumb_match_t *m = (pl_thumb_match_t*)calloc(1, sizeof(*m));
+   pl_thumb_match_entry_t entries[4] = {0};
+#ifdef HAVE_LIBRETRODB
+   pl_thumb_match_hit_t hit = {0};
+#endif
+   size_t i;
+   CHECK(m != NULL, "query slot matcher allocation");
+   if (!m)
+      return;
+   m->entries = entries;
+   m->entry_count = 4;
+   for (i = 0; i < m->entry_count; i++)
+      entries[i].path = "roms/Game.zip";
+   entries[1].label = entries[2].label = "Title";
+   pl_thumb_match_resolve(m);
+   CHECK(m->query && m->query->count == 1 && m->query->cap == 1
+         && m->query->lens[0] == 4, "filename alone reserves one parse");
+   pl_thumb_match_resolve(m);
+   CHECK(m->query && m->query->count == 2 && m->query->cap == 2
+         && m->query->lens[0] == 5 && m->query->lens[1] == 4,
+         "label precedes the filename without a database title");
+#ifdef HAVE_LIBRETRODB
+   hit.name = (char*)"Database";
+   hit.anchor.crc = entries[2].anchor.crc = 1;
+   m->hits = &hit;
+   m->hit_count = 1;
+#endif
+   pl_thumb_match_resolve(m);
+#ifdef HAVE_LIBRETRODB
+   CHECK(m->query && m->query->count == 3 && m->query->lens[0] == 8
+         && m->query->lens[1] == 5 && m->query->lens[2] == 4,
+         "database title remains first");
+#endif
+   pl_thumb_match_resolve(m);
+   CHECK(m->query && m->query->count == 1 && m->query->lens[0] == 4,
+         "filename alone after a larger query");
+   gfx_thumbnail_match_query_free(m->query);
+   free(m);
+}
+
 static void lane_exact_queries(void)
 {
    const char *names[] = { "First", "A&B.v1", "A&B.v1", NULL };
@@ -3948,6 +3990,7 @@ int main(void)
    lane_collection_system();
    lane_folder_paths();
    lane_exact_queries();
+   lane_query_slots();
    lane_history_system();
    lane_cache_lend();
    lane_names();
