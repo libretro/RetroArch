@@ -5804,14 +5804,19 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
             /* What is written: the frontend's buffer, or - an int16
              * device's bypass with nothing to change the input - the
              * input itself, narrowed where it lies */
-            const float *mix = own;
+            const float *mix;
             if (carry && carry_at)
             {
-               if (rest)
-                  memmove(own, own + carry_at * 2, carry * 2 * sizeof(float));
+               size_t capacity = audio_st->output_samples_buf_length
+                     / (2 * sizeof(float));
+               size_t used = carry_at + carry;
+               if (!rest || (used <= capacity &&
+                     audio_driver_output_bound(src_data.ratio, rest) <= capacity - used))
+                  own += carry_at * 2;
                else
-                  mix = own + carry_at * 2;
+                  memmove(own, own + carry_at * 2, carry * 2 * sizeof(float));
             }
+            mix = own;
             out = carry;
             if (rest)
             {
