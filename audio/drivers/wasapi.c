@@ -157,8 +157,8 @@ typedef struct
    size_t              late_usec_max;
    size_t              late_over_period; /* wakes a whole period late or worse */
    bool                mmcss;          /* the scheduler class took */
-   /* Frames the device has consumed, kept by the pump alone (load
-    * and store on the atomic; single writer):
+   /* Frames the device has consumed, published by the pump alone (one store
+    * per period):
     * exclusive counts successfully released periods, shared counts
     * engine periods signalled. For the frontend's sink rate estimate. */
    retro_atomic_64_t   consumed;
@@ -2546,6 +2546,8 @@ static void wasapi_pump_thread(void *data)
          w->mmcss_enable, w->thread_priority);
    int64_t   due_usec  = 0;
    int64_t   period_us = 0;
+   /* Resume from the previous pump's final published position on restart. */
+   int64_t   consumed  = retro_atomic_load_acquire_64(&w->consumed);
 
    /* A period late is a period of silence. Under the scheduler's Pro
     * Audio class where it took, and otherwise at the priority this
@@ -2644,12 +2646,8 @@ static void wasapi_pump_thread(void *data)
          wasapi_presentation_commit(w, frame_count, (UINT32)(audio_bytes / w->frame_size));
 #endif
          /* Each period released is one the device takes; silence
-          * counts too, the device's clock does not stop for it.
-          * Single writer (this thread): load and store suffice. */
-         retro_atomic_store_release_64(&w->consumed,
-               retro_atomic_load_acquire_64(&w->consumed)
-                     + (int64_t)frame_count);
-         wasapi_park_notify(w);
+          * counts too, the device's clock does not stop for it. */
+         consumed += frame_count;
       }
       else
       {
@@ -2666,11 +2664,10 @@ static void wasapi_pump_thread(void *data)
           * during an underrun, when the engine plays silence of its
           * own, and read the same pin 400 to 1000 ppm slow that
           * exclusive read at +11. */
-         retro_atomic_store_release_64(&w->consumed,
-               retro_atomic_load_acquire_64(&w->consumed)
-                     + (int64_t)w->sh_period_frames);
-         wasapi_park_notify(w);
+         consumed += w->sh_period_frames;
       }
+      retro_atomic_store_release_64(&w->consumed, consumed);
+      wasapi_park_notify(w);
    }
 
    /* The class is the thread's, so it is given back where the thread
