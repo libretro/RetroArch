@@ -916,6 +916,7 @@ struct ozone_handle
    enum ozone_confirm_action confirm_action;
    bool cover_sublabels;
    bool cover_list_enabled;
+   bool cover_list_repopulated;
    bool cover_list;
    bool cover_details_open;
    unsigned cover_row_height;
@@ -13042,7 +13043,8 @@ static void ozone_update_covers(ozone_handle_t *ozone,
    size_t selection;
    unsigned downscale_cap = UINT_MAX;
    bool refresh;
-   bool initial_range = ozone->cover_first == ozone->cover_end;
+   bool initial_range = ozone->cover_list_repopulated
+         || ozone->cover_first == ozone->cover_end;
    bool requests_cancelled = false;
    size_t first = 0, end = 0;
    playlist_t *playlist = playlist_get_cached();
@@ -13077,6 +13079,7 @@ static void ozone_update_covers(ozone_handle_t *ozone,
       ozone->cover_path = gfx_thumbnail_path_init();
    if (!ozone->cover_path)
       return;
+   ozone->cover_list_repopulated = false;
    /* The stream API mutates content paths: keep selected-item metadata
     * on its own path container, borrowing only the system name here. */
    gfx_thumbnail_set_system(ozone->cover_path,
@@ -16593,6 +16596,8 @@ static void ozone_populate_entries(
    if (!ozone)
       return;
 
+   /* A replacement list may have exactly the previous visible range. */
+   ozone->cover_list_repopulated = true;
    ozone->more_open = false;
    ozone->more_count = 0;
 
