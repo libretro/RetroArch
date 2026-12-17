@@ -102,6 +102,7 @@ typedef struct
    int fn[FAKE_SLOTS], poc0[FAKE_SLOTS], poc1[FAKE_SLOTS];
    int sample[FAKE_SLOTS];    /* decode index of its picture          */
    int ndecoded;
+   int idr_pic_id;
    int errors;
    char first_error[160];
    /* the shown pictures' decode indices, in order */
@@ -211,6 +212,7 @@ static int fake_decode(void *dec, const rh264_hw_pic_t *pic)
    fake.poc0[pic->slot]    = pic->poc[0];
    fake.poc1[pic->slot]    = pic->poc[1];
    fake.sample[pic->slot]  = cur_sample;
+   if (pic->idr) fake.idr_pic_id = pic->idr_pic_id;
    fake.ndecoded++;
    return 0;
 }
@@ -594,6 +596,37 @@ static void hw_case(const char *name, const char *src, int frames,
    }
 }
 
+/* A 16x16 Baseline I_PCM picture. A 16-bit frame_num followed by
+ * idr_pic_id 65535 puts 00 00 03 00 inside the slice header. */
+static void escaped_header_case(void)
+{
+   static const uint8_t avcc[] = {
+      1, 66, 0, 10, 0xff, 0xe1, 0, 7, 0x67, 66, 0, 10, 0x8d, 0xd3, 0xc8,
+      1, 0, 4, 0x68, 0xce, 0x38, 0x80
+   };
+   static const uint8_t header[] = {
+      0x65, 0xb8, 0, 0, 3, 0, 4, 0, 0, 8, 0x68
+   };
+   uint8_t packet[4 + sizeof(header) + 384 + 1];
+   unsigned len = sizeof(packet) - 4;
+   rh264_video *v = rh264_video_open();
+   int ok = 0;
+   packet[0] = packet[1] = 0;
+   packet[2] = (uint8_t)(len >> 8);
+   packet[3] = (uint8_t)len;
+   memcpy(packet + 4, header, sizeof(header));
+   memset(packet + 4 + sizeof(header), 0x80, 385);
+   memset(&fake, 0, sizeof(fake));
+   if (v && rh264_video_set_extradata(v, avcc, sizeof(avcc)) == 0 &&
+       rh264_video_set_hw(v, 1) && rh264_video_decode(v, packet, sizeof(packet)) >= 0)
+   {
+      rh264_video_drain(v);
+      ok = fake.ndecoded == 1 && fake.idr_pic_id == 65535 && !fake.errors;
+   }
+   check("escaped IDR header preserves idr_pic_id at backend submission", ok);
+   if (v) rh264_video_close(v);
+}
+
 int main(void)
 {
    result_t r;
@@ -609,6 +642,7 @@ int main(void)
       return 2;
    rh264_set_hw_backend(&fake_ops);
 
+   escaped_header_case();
    hw_case("baseline", "testsrc2=s=176x144:r=25", 40,
          "-profile:v baseline -preset medium -g 12", 1);
    hw_case("main_bpyr", "testsrc2=s=176x144:r=25", 60,
