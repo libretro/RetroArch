@@ -838,7 +838,7 @@ static void check_record_chunks(void)
             memset(&st, 0, sizeof(st));
             /* Init carves the remap staging out of the int16 arena; the
              * stand-up carves it here, and the push must never grow it. */
-            st.record_remap = (int16_t*)malloc(2 * AUDIO_RECORD_REMAP_INT16S * sizeof(int16_t));
+            st.record_remap = (int16_t*)malloc(AUDIO_RECORD_REMAP_INT16S * sizeof(int16_t));
             st.record_remap_frames = AUDIO_RECORD_REMAP_INT16S;
             before = realloc_calls;
             for (size = 0; size < 4; size++)

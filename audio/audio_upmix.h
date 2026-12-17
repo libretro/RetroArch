@@ -96,6 +96,8 @@ void audio_downmix_s16_to_float(float *out, const int16_t *in, size_t frames,
  * positions only the source has folded into the destination's fronts
  * at the BS.775 gains, LFE dropped. The recorder's frame from any
  * batch. Equal layouts are a copy. */
+void audio_layout_remap_f32_to_s16(int16_t *out, uint32_t out_layout,
+      const float *in, uint32_t in_layout, size_t frames);
 void audio_layout_remap_s16(int16_t *out, uint32_t out_layout,
       const int16_t *in, uint32_t in_layout, size_t frames);
 

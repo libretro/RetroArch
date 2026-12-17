@@ -300,7 +300,7 @@ static void owned_staging(audio_driver_state_t *st)
 {
    st->multi_fold          = malloc(HARNESS_FOLD_FRAMES * 2 * sizeof(float));
    st->multi_fold_frames   = HARNESS_FOLD_FRAMES;
-   st->record_remap        = (int16_t*)malloc(2 * HARNESS_REMAP_INT16S * sizeof(int16_t));
+   st->record_remap        = (int16_t*)malloc(HARNESS_REMAP_INT16S * sizeof(int16_t));
    st->record_remap_frames = HARNESS_REMAP_INT16S;
    owned[5]                = st->multi_fold;
    owned[6]                = st->record_remap;
@@ -666,6 +666,21 @@ static void record_case(void)
       fl = tone_energy(r, frames, 2, 0, REC_HZ(tone_hz[0]));
       bl = tone_energy(r, frames, 2, 0, REC_HZ(tone_hz[4]));
       CHECK(fabs(bl / fl - 0.5) < 0.1, "the fold to the stereo recording is not -3 dB on BL (%.3f of %.3f)", bl, fl);
+      {
+         int16_t *packed = (int16_t*)malloc(frames * 6 * sizeof(int16_t));
+         int16_t *expected = (int16_t*)malloc(frames * 2 * sizeof(int16_t));
+         CHECK(packed && expected, "recording reference buffers");
+         if (packed && expected)
+         {
+            convert_float_to_s16(packed, inf, frames * 6);
+            audio_layout_remap_s16(expected, AUDIO_LAYOUT_STEREO, packed,
+                  AUDIO_LAYOUT_5POINT1, frames);
+            CHECK(!memcmp(rec_cap, expected, frames * 2 * sizeof(int16_t)),
+                  "recording remap differs from narrowing before the fold");
+         }
+         free(expected);
+         free(packed);
+      }
       free(r);
    }
    rs->driver = NULL; rs->data = NULL;

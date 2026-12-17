@@ -1255,11 +1255,7 @@ static void audio_driver_mixer_reap(void);
  * and int16 paths; sized for float, the larger. */
 #define AUDIO_MULTI_FOLD_FRAMES        (AUDIO_CHUNK_SIZE_NONBLOCKING >> 1)
 
-/* Recorder remap staging (audio_driver_state_t::record_remap): two
- * halves of one batch slice at the widest frame either side can carry
- * (a multichannel core is bounded at 2 + 2 * extra pairs, a recorder
- * layout at the same), so it too is a fixed region carved at init. In
- * int16 samples per half. */
+/* One batch slice of recorder output, measured in int16 samples. */
 #define AUDIO_RECORD_REMAP_CHANNELS    16
 #define AUDIO_RECORD_REMAP_INT16S      ((AUDIO_CHUNK_SIZE_NONBLOCKING >> 1) \
                                         * AUDIO_RECORD_REMAP_CHANNELS)
@@ -6295,7 +6291,7 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
    size_t i16_record              = AUDIO_ARENA_NEXT(i16_in_scratch,
          max_buffer_samples, AUDIO_ARENA_ALIGN_INT16);
 #endif
-   size_t i16_total               = i16_record + 2 * AUDIO_RECORD_REMAP_INT16S;
+   size_t i16_total               = i16_record + AUDIO_RECORD_REMAP_INT16S;
    size_t f32_input               = 0;
    size_t f32_synth               = AUDIO_ARENA_NEXT(f32_input,
          max_buffer_samples, AUDIO_ARENA_ALIGN_FLOAT);
@@ -10293,20 +10289,15 @@ static void audio_driver_record_push(audio_driver_state_t *audio_st,
    while (frames)
    {
       size_t n = frames > capacity ? capacity : frames;
-      const int16_t *src = (const int16_t*)data;
-      if (is_float)
-      {
-         /* Separate halves keep conversion input out of the remap output. */
-         int16_t *n16 = audio_st->record_remap + need;
-         convert_float_to_s16(n16, (const float*)data, n * channels);
-         src = n16;
-      }
-      if (rlayout != layout)
-      {
-         audio_layout_remap_s16(audio_st->record_remap, rlayout, src, layout, n);
-         src = audio_st->record_remap;
-      }
-      ffemu_data.data   = src;
+      if (!is_float)
+         audio_layout_remap_s16(audio_st->record_remap, rlayout,
+               (const int16_t*)data, layout, n);
+      else if (rlayout == layout)
+         convert_float_to_s16(audio_st->record_remap, (const float*)data, n * channels);
+      else
+         audio_layout_remap_f32_to_s16(audio_st->record_remap, rlayout,
+               (const float*)data, layout, n);
+      ffemu_data.data   = audio_st->record_remap;
       ffemu_data.frames = n;
       record_st->driver->push_audio(record_st->data, &ffemu_data);
       data = (const uint8_t*)data + n * channels * (is_float ? sizeof(float) : sizeof(int16_t));

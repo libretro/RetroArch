@@ -492,8 +492,8 @@ void audio_downmix_s16_to_float(float *out, const int16_t *in, size_t frames,
    downmix_s16_to(NULL, out, gain / 0x8000, in, frames, layout, channels);
 }
 
-void audio_layout_remap_s16(int16_t *out, uint32_t out_layout,
-      const int16_t *in, uint32_t in_layout, size_t frames)
+static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
+      const int16_t *in, const float *fin, uint32_t in_layout, size_t frames)
 {
    const unsigned oc = audio_layout_channels(out_layout);
    const unsigned ic = audio_layout_channels(in_layout);
@@ -502,7 +502,7 @@ void audio_layout_remap_s16(int16_t *out, uint32_t out_layout,
    int  ol = -1, orr = -1;
    unsigned bit, n = 0, k;
    size_t f;
-   if (in_layout == out_layout)
+   if (in && in_layout == out_layout)
    {
       memcpy(out, in, frames * ic * sizeof(int16_t));
       return;
@@ -524,12 +524,14 @@ void audio_layout_remap_s16(int16_t *out, uint32_t out_layout,
       memset(out, 0, oc * sizeof(int16_t));
       for (k = 0; k < n; k++)
       {
+         int16_t sample = fin ? (int16_t)audio_float_to_s16_sat(fin[f * ic + k])
+               : in[f * ic + k];
          if (dst[k] >= 0)
-            out[dst[k]] = in[k];
+            out[dst[k]] = sample;
          else
          {
-            l += (int32_t)(in[k] * gl[k]);
-            r += (int32_t)(in[k] * gr[k]);
+            l += (int32_t)(sample * gl[k]);
+            r += (int32_t)(sample * gr[k]);
          }
       }
       if (ol >= 0 && l)
@@ -543,8 +545,19 @@ void audio_layout_remap_s16(int16_t *out, uint32_t out_layout,
          out[orr] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
       }
       out += oc;
-      in  += ic;
    }
+}
+
+void audio_layout_remap_s16(int16_t *out, uint32_t out_layout,
+      const int16_t *in, uint32_t in_layout, size_t frames)
+{
+   audio_layout_remap_to_s16(out, out_layout, in, NULL, in_layout, frames);
+}
+
+void audio_layout_remap_f32_to_s16(int16_t *out, uint32_t out_layout,
+      const float *in, uint32_t in_layout, size_t frames)
+{
+   audio_layout_remap_to_s16(out, out_layout, NULL, in, in_layout, frames);
 }
 
 /* The slot of a position in a frame of the layout: the count of set
