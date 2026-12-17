@@ -55,7 +55,8 @@ void audio_mix_volume_NEON(float *out,
 #endif
 
 #if defined(AUDIO_MIX_HAVE_SSE2) && (defined(__clang__) || \
-      (defined(__GNUC__) && __GNUC__ >= 5))
+      (defined(__GNUC__) && __GNUC__ >= 5) || \
+      (defined(_MSC_VER) && _MSC_VER >= 1911 && !defined(_M_ARM64EC)))
 #define AUDIO_MIX_HAVE_AVX_TARGET 1
 void audio_mix_s16_to_float_AVX2(float *dst, const int16_t *src,
       float scale, size_t samples);

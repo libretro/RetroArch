@@ -93,7 +93,15 @@ void audio_mix_volume_NEON(float *s, const float *in, float vol, size_t len)
 #ifdef AUDIO_MIX_HAVE_AVX_TARGET
 #include <immintrin.h>
 
-__attribute__((target("avx")))
+/* MSVC exposes explicit AVX intrinsics in a baseline x86 build. Keep
+ * those instructions inside the functions selected by the CPU check. */
+#if defined(_MSC_VER) && !defined(__clang__)
+#define AUDIO_MIX_TARGET(isa) __declspec(noinline)
+#else
+#define AUDIO_MIX_TARGET(isa) __attribute__((target(isa)))
+#endif
+
+AUDIO_MIX_TARGET("avx")
 void audio_mix_volume_AVX(float *dst, const float *src, float vol, size_t samples)
 {
    size_t i = 0;
@@ -135,7 +143,7 @@ void audio_mix_add_s16_SSE2(int16_t *dst, const int16_t *base,
       audio_mix_add_s16_tail(dst + i, base + i, pcm + i, samples - i);
 }
 #ifdef AUDIO_MIX_HAVE_AVX_TARGET
-__attribute__((target("avx2")))
+AUDIO_MIX_TARGET("avx2")
 void audio_mix_s16_to_float_AVX2(float *dst, const int16_t *src,
       float scale, size_t samples)
 {
@@ -152,7 +160,7 @@ void audio_mix_s16_to_float_AVX2(float *dst, const int16_t *src,
       dst[i] += src[i] * scale;
 }
 
-__attribute__((target("avx2")))
+AUDIO_MIX_TARGET("avx2")
 void audio_mix_add_s16_AVX2(int16_t *dst, const int16_t *base,
       const int16_t *pcm, size_t samples)
 {
@@ -213,7 +221,7 @@ void audio_mix_clip_SSE2(float *buffer, size_t samples)
 }
 #endif
 #ifdef AUDIO_MIX_HAVE_AVX_TARGET
-__attribute__((target("avx")))
+AUDIO_MIX_TARGET("avx")
 void audio_mix_clip_AVX(float *buffer, size_t samples)
 {
    size_t i = 0;
