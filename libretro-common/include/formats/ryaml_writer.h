@@ -57,8 +57,9 @@ RETRO_BEGIN_DECLS
 
 typedef struct ryaml_writer ryaml_writer_t;
 
-/* Takes @len bytes; returns 0 on failure, which the writer keeps and
- * reports from then on. */
+/* Consumes @len bytes synchronously; the span is borrowed only for the
+ * call and may bypass staging. Returns 0 on failure, which the writer
+ * keeps and reports without making further output calls. */
 typedef int (*ryaml_writer_io_t)(const void *buf, size_t len, void *user_data);
 
 /**

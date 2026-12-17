@@ -28,6 +28,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 
 #include <formats/rjson.h>
 #include <formats/rjson_helpers.h>
@@ -381,6 +382,73 @@ static void test_writer_take(void)
    printf("[SUCCESS] writer take\n");
 }
 
+struct json_output_probe
+{
+   char *bytes;
+   const char *input;
+   size_t used, capacity, input_size, borrowed;
+   unsigned calls, fail_call;
+};
+
+static int json_probe_output(const void *data, int len, void *user)
+{
+   struct json_output_probe *p = (struct json_output_probe*)user;
+   uintptr_t offset = (uintptr_t)data - (uintptr_t)p->input;
+   p->calls++;
+   if (offset <= p->input_size && (size_t)len <= p->input_size - offset)
+      p->borrowed += (size_t)len;
+   if (p->calls == p->fail_call) return len - 1;
+   if (len < 0 || (size_t)len > p->capacity - p->used) return 0;
+   memcpy(p->bytes + p->used, data, (size_t)len);
+   p->used += (size_t)len;
+   return len;
+}
+
+static void test_writer_spans(unsigned length, unsigned fail_call, bool escaped)
+{
+   struct json_output_probe p;
+   rjsonwriter_t *w, *memory;
+   char *input = (char*)malloc((size_t)length + 1);
+   const char *expected;
+   int expected_size;
+   bool ok, flushed, freed;
+   memset(&p, 0, sizeof(p));
+   p.capacity = (size_t)length * 2 + 128;
+   p.bytes = (char*)malloc(p.capacity);
+   if (!input || !p.bytes) { free(input); free(p.bytes); failures++; return; }
+   memset(input, 'x', length); input[length] = 0;
+   if (escaped) { input[20] = '"'; input[3000] = '\n'; input[5000] = '\\'; }
+   p.input = input; p.input_size = length; p.fail_call = fail_call;
+   memory = rjsonwriter_open_memory(); w = rjsonwriter_open_user(json_probe_output, &p);
+   if (!memory || !w)
+   {
+      if (memory) rjsonwriter_free(memory);
+      if (w) rjsonwriter_free(w);
+      free(input); free(p.bytes); failures++; return;
+   }
+   rjsonwriter_add_string_len(memory, input, (int)length);
+   expected = rjsonwriter_get_memory_buffer(memory, &expected_size);
+   rjsonwriter_add_string_len(w, input, (int)length);
+   flushed = rjsonwriter_flush(w);
+   if (fail_call)
+   {
+      unsigned calls = p.calls;
+      rjsonwriter_raw(w, input, (int)length);
+      rjsonwriter_rawf(w, "%s", input);
+      ok = !flushed && *rjsonwriter_get_error(w) && p.calls == calls && calls == fail_call;
+   }
+   else
+   {
+      size_t borrowed = length < 1024 ? 0 : escaped ? length - 23 : length;
+      ok = flushed && expected && p.used == (size_t)expected_size
+         && !memcmp(p.bytes, expected, p.used) && p.borrowed == borrowed;
+   }
+   freed = rjsonwriter_free(w);
+   if (freed != !fail_call || (fail_call && p.calls != fail_call)) ok = false;
+   if (!ok) { printf("[ERROR] callback span %u failure %u escaped %d\n", length, fail_call, escaped); failures++; }
+   rjsonwriter_free(memory); free(input); free(p.bytes);
+}
+
 int main(void)
 {
    failures += rjson_span_test();
@@ -392,6 +460,11 @@ int main(void)
    test_writer_negative_len();
    test_open_user_tiny_block();
    test_writer_take();
+   test_writer_spans(1023, 0, false); test_writer_spans(1024, 0, false);
+   test_writer_spans(1025, 0, false); test_writer_spans(8193, 0, false);
+   test_writer_spans(8193, 0, true);
+   test_writer_spans(8193, 1, false); test_writer_spans(8193, 2, false);
+   test_writer_spans(8193, 3, false);
 
    if (failures)
    {

@@ -958,10 +958,20 @@ void rjsonwriter_raw(rjsonwriter_t *writer, const char *buf, int len)
     * overflow.  A caller that somehow passes a huge len would
     * pre-patch compute a negative sum, skip the flush, then memcpy
     * past the existing buffer below. */
-   if (len < 0)
+   if (len <= 0 || writer->error_text)
       return;
-   if ((size_t)writer->buf_num + (size_t)len > (size_t)writer->buf_cap)
-      rjsonwriter_flush(writer);
+   if (!writer->buf_is_output && len >= writer->buf_cap)
+   {
+      /* The sink borrows this span only for its synchronous call.
+       * Memory writers still copy into their retained output buffer. */
+      if (rjsonwriter_flush(writer)
+            && writer->io(buf, len, writer->user_data) != len)
+         writer->error_text = "output error";
+      return;
+   }
+   if ((size_t)writer->buf_num + (size_t)len > (size_t)writer->buf_cap
+         && !rjsonwriter_flush(writer))
+      return;
    if (len == 1)
    {
       if (buf[0] > ' ' ||
@@ -977,7 +987,8 @@ void rjsonwriter_raw(rjsonwriter_t *writer, const char *buf, int len)
       writer->buf_num += add;
       if (len == add)
          return;
-      rjsonwriter_flush(writer);
+      if (!rjsonwriter_flush(writer))
+         return;
       len -= add;
       buf += add;
       if (writer->buf_num + len <= writer->buf_cap)
@@ -994,8 +1005,10 @@ void rjsonwriter_rawf(rjsonwriter_t *writer, const char *fmt, ...)
 {
    int available, need;
    va_list ap, ap2;
-   if (writer->buf_num >= writer->buf_cap - 16)
-      rjsonwriter_flush(writer);
+   if (writer->error_text)
+      return;
+   if (writer->buf_num >= writer->buf_cap - 16 && !rjsonwriter_flush(writer))
+      return;
    available = (writer->buf_cap - writer->buf_num);
    va_start(ap, fmt);
    need = vsnprintf(writer->buf + writer->buf_num, available, fmt, ap);
@@ -1007,7 +1020,8 @@ void rjsonwriter_rawf(rjsonwriter_t *writer, const char *fmt, ...)
       writer->buf_num += need;
       return;
    }
-   rjsonwriter_flush(writer);
+   if (!rjsonwriter_flush(writer))
+      return;
    /* Guard signed-int overflow on newcap: buf_num + need + 1 could
     * wrap past INT_MAX for a single very large formatted value. */
    if ((size_t)writer->buf_num + (size_t)need + 1 > _RJSON_MAX_SIZE)

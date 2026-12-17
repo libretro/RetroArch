@@ -212,8 +212,10 @@ enum rjsonwriter_option
    RJSONWRITER_OPTION_SKIP_WHITESPACE = (1<<0)
 };
 
-/* Custom data output callback
- * Should return len on success and < len on a write error. */
+/* Custom data output callback. The span is borrowed only for this
+ * synchronous call and must be consumed before returning. Large spans
+ * may bypass staging. Return len on success and < len on a write error;
+ * the writer makes no further output calls after a write error. */
 typedef int (*rjsonwriter_io_t)(const void* buf, int len, void *user_data);
 typedef struct rjsonwriter rjsonwriter_t;
 
@@ -253,12 +255,12 @@ void rjsonwriter_set_options(rjsonwriter_t *writer, int rjsonwriter_option_flags
 
 /* Flush any buffered output data to the output stream.
  * Returns true if the data was successfully written. Once writing fails once,
- * no more data will be written and flush will always returns false */
+ * no more data will be written and flush will always return false */
 bool rjsonwriter_flush(rjsonwriter_t *writer);
 
 /* Returns a string describing an error or "" if there was none.
- * The only error possible is "output error" after the io function failed.
- * If rjsonwriter_rawf were used manually, "out of memory" is also possible. */
+ * Reports output callback failures, allocation failures or an output
+ * buffer exceeding the memory-writer limit. */
 const char *rjsonwriter_get_error(rjsonwriter_t *writer);
 
 /* Used by the inline functions below to append raw data */

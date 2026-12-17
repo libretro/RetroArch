@@ -75,7 +75,7 @@ struct ryaml_writer
 
 static void ryw_flush(ryaml_writer_t *w)
 {
-   if (w->io && w->len)
+   if (w->io && w->len && !w->err)
    {
       if (!w->io(w->buf, w->len, w->user))
          w->err = 1;
@@ -92,6 +92,7 @@ static void ryw_put(ryaml_writer_t *w, const char *s, size_t n)
       if (w->io)
       {
          ryw_flush(w);
+         if (w->err) return;
          if (n + 1 > w->cap)
          {
             /* larger than the stage: straight through */

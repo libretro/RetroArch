@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 #include <formats/ryaml.h>
 #include <formats/ryaml_writer.h>
 
@@ -414,12 +415,90 @@ static void refused(void)
    CHECK(ryaml_writer_error(w) && !ryaml_writer_free(w), "two values for one document");
 }
 
+struct yaml_output_probe
+{
+   char *bytes;
+   const char *input;
+   size_t used, capacity, input_size, borrowed;
+   unsigned calls, fail_call;
+};
+static int yaml_probe_output(const void *data, size_t len, void *user)
+{
+   struct yaml_output_probe *p = (struct yaml_output_probe*)user;
+   uintptr_t offset = (uintptr_t)data - (uintptr_t)p->input;
+   p->calls++;
+   if (offset <= p->input_size && len <= p->input_size - offset) p->borrowed += len;
+   if (p->calls == p->fail_call || len > p->capacity - p->used) return 0;
+   memcpy(p->bytes + p->used, data, len); p->used += len;
+   return 1;
+}
+static void callback_spans(size_t length, unsigned fail_call)
+{
+   struct yaml_output_probe p;
+   ryaml_writer_t *w, *memory;
+   char *input = (char*)malloc(length + 1);
+   const char *expected;
+   size_t expected_size;
+   unsigned before;
+   int freed;
+   memset(&p, 0, sizeof(p)); p.capacity = length + 128;
+   p.bytes = (char*)malloc(p.capacity);
+   CHECK(input && p.bytes, "callback fixture allocation");
+   if (!input || !p.bytes) { free(input); free(p.bytes); return; }
+   memset(input, 'x', length); input[0] = ' '; input[length] = 0;
+   p.input = input; p.input_size = length; p.fail_call = fail_call;
+   w = ryaml_writer_new(yaml_probe_output, &p); memory = ryaml_writer_new(NULL, NULL);
+   CHECK(w && memory, "callback writers opened");
+   if (!w || !memory)
+   {
+      if (w) ryaml_writer_free(w);
+      if (memory) ryaml_writer_free(memory);
+      free(input); free(p.bytes); return;
+   }
+   ryaml_writer_scalar(memory, input, length);
+   expected = ryaml_writer_memory(memory, &expected_size);
+   ryaml_writer_scalar(w, input, length);
+   if (fail_call < 3 && fail_call)
+   {
+      before = p.calls;
+      CHECK(ryaml_writer_error(w) && before == fail_call, "failure stops the scalar immediately");
+      ryaml_writer_scalar(w, input, length);
+      CHECK(p.calls == before, "no more output after callback failure");
+   }
+   freed = ryaml_writer_free(w);
+   CHECK(freed == !fail_call, "callback final result");
+   if (fail_call) CHECK(p.calls == fail_call, "free does not retry failed output");
+   else
+   {
+      CHECK(expected && p.used == expected_size && !memcmp(p.bytes, expected, p.used),
+            "callback bytes equal memory output");
+      CHECK(p.borrowed == (length < 4096 ? 0 : length), "large scalar stays borrowed");
+   }
+   ryaml_writer_free(memory); free(input); free(p.bytes);
+}
+
+static void callback_invalid_document(void)
+{
+   struct yaml_output_probe p;
+   ryaml_writer_t *w;
+   memset(&p, 0, sizeof(p)); p.fail_call = 1;
+   w = ryaml_writer_new(yaml_probe_output, &p); CHECK(w, "invalid callback writer opened");
+   if (!w) return;
+   S(w, "one"); S(w, "two");
+   CHECK(ryaml_writer_error(w), "second root value fails");
+   CHECK(!ryaml_writer_free(w) && !p.calls, "free does not emit after an existing document error");
+}
+
 int main(void)
 {
    layout();
    tricky_scalars();
    round_trip();
    refused();
+   callback_spans(4095, 0); callback_spans(4096, 0);
+   callback_spans(4097, 0); callback_spans(8193, 0);
+   callback_spans(8193, 1); callback_spans(8193, 2); callback_spans(8193, 3);
+   callback_invalid_document();
    printf(fails ? "ryaml_writer: %d FAILED\n" : "ryaml_writer: ok\n", fails);
    return fails ? 1 : 0;
 }
