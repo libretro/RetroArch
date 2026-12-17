@@ -7679,6 +7679,7 @@ bool runloop_event_init_core(
                settings->paths.directory_video_shader);
 #endif
    }
+   video_driver_views_refresh_hdr(video_st, settings);
 
    /* Cannot access these settings-related parameters
     * until *after* config overrides have been loaded */

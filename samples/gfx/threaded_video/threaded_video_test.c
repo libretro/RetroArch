@@ -145,6 +145,9 @@ static retro_atomic_int_t imglane_hold_go;
 static uint32_t           imglane_px[48 * 32];
 static video_views_layout_t imglane_layout;
 static video_views_stack_t imglane_stack;
+static uintptr_t           imglane_first_image;
+static unsigned            imglane_first_image_dims;
+static unsigned            imglane_left_out;
 
 /* Sentinels: one run means every upload posted before it has run and
  * its completion is out for the main thread. A node is the wrapper's
@@ -9156,6 +9159,112 @@ static void lane_window_layout_lent(void)
    if (failures == had)
       fprintf(stderr, "[pass] window lent lane (a window's slot is laid out again only on a change)\n");
 }
+
+static uint32_t wlent_redraw_flags(void *unused)
+{
+   return vkept_flags(unused) | (1u << GFX_CTX_FLAGS_VIDEO_WINDOWS);
+}
+
+static void test_window_redraw_restriction(void)
+{
+   static video_views_redraw_t retained;
+   static video_frame_info_t frame;
+   static video_windows_frame_t window;
+   static video_views_screens_t screens;
+   static const unsigned turns[] = { 0, 1, 3, 0 };
+   struct retro_video_view views[2];
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings = config_get_ptr();
+   uint32_t (*get_flags)(void*) = video_st->current_video_context.get_flags;
+   bool saved_windows = settings->bools.video_windows_enable;
+   bool saved_images  = video_st->views_images;
+   unsigned dims      = VIDEO_SCALE_PACK(640, 480);
+   unsigned add       = RETRO_VIDEO_VIEWS_STATUS_BLEND_ADD;
+   unsigned had       = failures;
+   unsigned state, step;
+
+   video_thread_wait_idle();
+   settings->bools.video_windows_enable       = true;
+   video_st->views_images                    = true;
+   video_st->current_video_context.get_flags = wlent_redraw_flags;
+   video_driver_views_publish_caps(add);
+   memset(views, 0, sizeof(views));
+   views[0].width = views[0].height = 32;
+   views[1]        = views[0];
+   views[1].x      = 32;
+   views[1].screen = 1;
+   memset(&retained, 0, sizeof(retained));
+   retained.core_dims = VIDEO_SCALE_PACK(64, 32);
+   retained.core_gen  = video_st->windows_redraw.core_gen + 1;
+   retained.presented = true;
+   retained.settings.stereo_mode = VIDEO_STEREO_MODE_2D;
+   memcpy(retained.scaled, views, sizeof(views));
+   memset(&screens, 0, sizeof(screens));
+   screens.count = 2;
+   screens.screens[1].blend = RETRO_VIDEO_SCREEN_BLEND_ADD;
+   screens.screens[1].x = 1.0f;
+   screens.screens[1].width = screens.screens[1].height = 1.0f;
+
+   for (state = RETRO_VIDEO_SCREEN_STATE_ACTIVE;
+         state <= RETRO_VIDEO_SCREEN_STATE_ABSENT;
+         state += RETRO_VIDEO_SCREEN_STATE_ABSENT - RETRO_VIDEO_SCREEN_STATE_ACTIVE)
+   {
+      screens.screens[1].state = state;
+      CHECK(video_views_validate(views, 2, &retained.core),
+            "window restriction: invalid packed fixture");
+      retained.core.layer = retained.core.upright = 2;
+      retained.core_gen++;
+      video_views_stack_resolve(&retained.core, &screens,
+            add | VIDEO_VIEWS_CAP_UPRIGHT);
+      for (step = 0; step < ARRAY_SIZE(turns); step++)
+      {
+         unsigned bounds = turns[step] ? 0 : 2;
+         unsigned left_out = !bounds || state == RETRO_VIDEO_SCREEN_STATE_ABSENT
+            ? 2 : 0;
+         bool laid, copied;
+         const video_window_layout_t *published;
+         retained.settings.core_rotation = retained.settings.rotation = turns[step];
+         memset(&frame, 0, sizeof(frame));
+         frame.dims = dims;
+         video_driver_redraw_views(&frame, retained.core_dims, &retained);
+         CHECK(frame.views.stack.caps == add && frame.views.stack.bounds == bounds
+               && frame.views.left_out == left_out,
+               "window restriction: wrong frame eligibility at state %u step %u", state, step);
+         CHECK(frame.windows && frame.windows->core_gen == retained.core_gen
+               && frame.windows->core.stack.caps == add
+               && frame.windows->core.stack.bounds == bounds
+               && frame.windows->core.left_out == left_out,
+               "window restriction: stale redraw map at state %u step %u", state, step);
+
+         /* Exercise the lent cache independently of the redraw cache. */
+         window.core = frame.views;
+         window.core_gen = retained.core_gen;
+         window.core_dims = retained.core_dims;
+         wlent_settings = retained.settings;
+         wlent_rounds(&window, 1, dims, &laid, &copied);
+         published = video_driver_published_window_layout(1);
+         CHECK(published && published->core_map.stack.bounds == bounds
+               && published->core_map.left_out == left_out
+               && copied == (step != 2),
+               "window restriction: stale lent map or extra copy at state %u step %u",
+               state, step);
+         wlent_rounds(&window, 1, dims, &laid, &copied);
+         CHECK(!laid && !copied,
+               "window restriction: unchanged lend rebuilt at state %u step %u",
+               state, step);
+      }
+   }
+   CHECK(retained.core.stack.bounds == 2
+         && retained.core.stack.caps == (add | VIDEO_VIEWS_CAP_UPRIGHT),
+         "window restriction: the retained snapshot was modified");
+   video_driver_publish_window_layout(1, 0, 0, NULL, NULL, 0, 0);
+   video_driver_views_publish_caps(0);
+   video_st->current_video_context.get_flags = get_flags;
+   video_st->views_images                   = saved_images;
+   settings->bools.video_windows_enable    = saved_windows;
+   if (failures == had)
+      fprintf(stderr, "[pass] window redraw restriction (both caches follow eligibility and restore)\n");
+}
 #endif
 
 /* ------------------------------------------------------------------ */
@@ -12546,7 +12655,7 @@ static bool imgrst_show(unsigned serial)
    in.screens     = &screen;
    in.num_screens = 1;
    map.image      = 1;
-   if (!video_screen_images_set(&in, &map, &left_out) || left_out)
+   if (!video_screen_images_set(&in, &map, 0, &left_out) || left_out)
       return false;
    video_screen_images_frame(&map, 1, 0);
    return true;
@@ -12767,6 +12876,9 @@ static bool imglane_frame(void *data, const void *frame, unsigned dims,
    {
       imglane_layout = video_info->views_layout;
       imglane_stack  = video_info->views.stack;
+      imglane_first_image      = video_info->views.image_tex[1];
+      imglane_first_image_dims = video_info->views.image_dims[1];
+      imglane_left_out         = video_info->views.left_out;
    }
    if (tex && (!imglane_ours(tex) || !retro_atomic_load_acquire_int(
          &imglane_live[tex - IMGLANE_TAG])))
@@ -13069,6 +13181,393 @@ static uintptr_t stacklane_redraw(void *unused)
    return 1;
 }
 
+static uint32_t stacklane_fallback_flags(void *unused)
+{
+   return vkept_flags(unused) | (1u << GFX_CTX_FLAGS_VIDEO_VIEWS_FALLBACK);
+}
+
+static void test_stack_caps(void)
+{
+   static uint32_t pixels[320 * 240];
+   static uint32_t replacement[4 * 2];
+   static struct retro_video_screen screens[5];
+   static video_views_layout_t both_layout;
+   struct retro_video_screen_buffer buf;
+   struct retro_video_screen_image image, root;
+   struct retro_video_view views[3];
+   struct retro_video_views map;
+   settings_t *settings = config_get_ptr();
+   video_driver_state_t *video_st = video_state_get_ptr();
+   uint32_t (*get_flags)(void*);
+   unsigned had = failures;
+   unsigned out = 0;
+   unsigned saved_turn = runloop_state_get_ptr()->system.rotation;
+   unsigned saved_rotation = settings->uints.video_rotation;
+   unsigned saved_stereo = settings->uints.video_stereo_mode;
+   bool saved_aspect = settings->bools.video_force_aspect;
+   bool saved_dupe = settings->bools.video_skip_dupe_frames;
+   unsigned saved_output;
+   uintptr_t kept_image;
+   bool images;
+   const unsigned add = RETRO_VIDEO_VIEWS_STATUS_BLEND_ADD;
+   const unsigned alpha = RETRO_VIDEO_VIEWS_STATUS_BLEND_ALPHA;
+
+   set_threaded_via_setting(true);
+   run_frames(3);
+   if (!imglane_install())
+   {
+      CHECK(false, "stack caps: no lane driver");
+      return;
+   }
+   get_flags = video_st->current_video_context.get_flags;
+   video_st->current_video_context.get_flags = vkept_flags;
+   saved_output = video_driver_get_output_dims();
+   video_driver_set_output_dims(VIDEO_SCALE_PACK(320, 240));
+   settings->uints.video_rotation = 0;
+   settings->uints.video_stereo_mode = VIDEO_STEREO_MODE_2D;
+   settings->bools.video_force_aspect = false;
+   settings->bools.video_skip_dupe_frames = false;
+   CHECK(!(video_driver_views_status() & VIDEO_VIEWS_CAP_BLENDS),
+         "stack caps: legacy init reported compositor support");
+   video_driver_views_publish_caps(add | RETRO_VIDEO_VIEWS_STATUS_HMD);
+   CHECK((video_driver_views_status() & (VIDEO_VIEWS_CAP_BLENDS
+            | RETRO_VIDEO_VIEWS_STATUS_HMD)) == add,
+         "stack caps: published ADD-only support missing or widened");
+   video_st->views_images = false;
+   CHECK(!(video_driver_views_status() & VIDEO_VIEWS_CAP_BLENDS),
+         "stack caps: compositor reported support without images");
+   video_st->views_images = true;
+   video_st->current_video_context.get_flags = stacklane_fallback_flags;
+   CHECK(!(video_driver_views_status() & (VIDEO_VIEWS_CAP_BLENDS
+            | RETRO_VIDEO_VIEWS_STATUS_SCREENS | RETRO_VIDEO_VIEWS_STATUS_IMAGES)),
+         "stack caps: fallback reported screens or blends");
+   video_st->current_video_context.get_flags = vkept_flags;
+
+   memset(&buf, 0, sizeof(buf));
+   buf.screen = 1;
+   buf.width = buf.height = 2;
+   buf.format = RETRO_VIDEO_SCREEN_FORMAT_ARGB8888;
+   if (!video_screen_images_lend(&buf, video_driver_views_status()))
+   {
+      CHECK(false, "stack caps: ADD-only production status refused ARGB lend");
+      goto done;
+   }
+   memset(buf.data, 0x7f, buf.pitch * buf.height);
+   memset(&image, 0, sizeof(image));
+   image.data   = buf.data;
+   image.width  = buf.width;
+   image.height = buf.height;
+   image.pitch  = buf.pitch;
+   image.format = buf.format;
+   image.serial = 1;
+   memset(views, 0, sizeof(views));
+   views[0].width = 320;
+   views[0].height = 80;
+   views[1] = views[2] = views[0];
+   views[1].y = 80;
+   views[1].screen = 2;
+   views[2].y = 160;
+   views[2].screen = 3;
+   memset(screens, 0, sizeof(screens));
+   screens[1].show = screens[2].show = screens[3].show = screens[4].show =
+      RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   screens[1].blend = RETRO_VIDEO_SCREEN_BLEND_ADD;
+   screens[1].image = &image;
+   screens[2].blend = RETRO_VIDEO_SCREEN_BLEND_ADD;
+   screens[2].flags = RETRO_VIDEO_SCREEN_FLAG_UPRIGHT;
+   screens[3].blend = ~0u;
+   screens[4].blend = RETRO_VIDEO_SCREEN_BLEND_MULTIPLY;
+   screens[4].state = RETRO_VIDEO_SCREEN_STATE_ABSENT;
+   memset(&map, 0, sizeof(map));
+   map.views = views;
+   map.num_views = 3;
+   map.flags = RETRO_VIDEO_VIEWS_FLAG_SCREENS;
+   map.screens = screens;
+   map.num_screens = 5;
+   map.screens_left_out = &out;
+
+   runloop_state_get_ptr()->system.rotation = 1;
+   /* Simulate a configuration whose preset writes HDR. The open lend
+    * and unrelated SCREENS/IMAGES support survive the change. */
+   video_driver_views_publish_caps(0);
+   CHECK((video_driver_views_status() & (VIDEO_VIEWS_CAP_BLENDS
+            | RETRO_VIDEO_VIEWS_STATUS_SCREENS | RETRO_VIDEO_VIEWS_STATUS_IMAGES))
+         == (RETRO_VIDEO_VIEWS_STATUS_SCREENS | RETRO_VIDEO_VIEWS_STATUS_IMAGES),
+         "stack caps: incompatible preset altered unrelated support");
+   CHECK(video_driver_set_views(&map) && out == 0x1e,
+         "stack caps: incompatible SET left out 0x%x", out);
+   CHECK(retro_atomic_load_acquire_int(&imglane_landings) == 0,
+         "stack caps: left-out hand-in uploaded");
+   video_driver_views_publish_caps(add);
+   CHECK(video_driver_set_views(&map) && out == 0x1c,
+         "stack caps: ADD-only rotated SET left out 0x%x", out);
+   screens[0].flags = RETRO_VIDEO_SCREEN_FLAG_UPRIGHT;
+   CHECK(video_driver_set_views(&map) && out == 0x19,
+         "stack caps: UPRIGHT root must exempt its UPRIGHT layer (0x%x)", out);
+   screens[0].flags = 0;
+   root        = image;
+   root.data   = pixels;
+   root.format = RETRO_PIXEL_FORMAT_XRGB8888;
+   screens[4].show  = RETRO_VIDEO_SCREEN_SHOW_SHOWN;
+   screens[4].state = RETRO_VIDEO_SCREEN_STATE_ACTIVE;
+   screens[4].image = &root;
+   screens[2].base  = 4;
+   CHECK(video_driver_set_views(&map) && out == 0x8,
+         "stack caps: image root must exempt its UPRIGHT layer (0x%x)", out);
+   screens[4].show  = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   screens[4].state = RETRO_VIDEO_SCREEN_STATE_ABSENT;
+   screens[4].image = NULL;
+   screens[2].base  = 0;
+   runloop_state_get_ptr()->system.rotation = 0;
+   CHECK(video_driver_set_views(&map) && out == 0x18,
+         "stack caps: unturned SET left out 0x%x", out);
+   video_driver_frame(pixels, 320, 240, 320 * sizeof(uint32_t));
+   video_thread_wait_idle();
+   CHECK(imglane_sync(), "stack caps: upload did not run");
+   video_driver_frame(NULL, 320, 240, 0);
+   video_thread_wait_idle();
+   CHECK(imglane_stack.caps == add && imglane_stack.bounds == 0x6
+         && video_st->views_core.rules_out == 0x8
+         && (video_st->views_core.unshaded & 0x1e) == 0x1e
+         && retro_atomic_load_acquire_int(&imglane_landings) == 1,
+         "stack caps: ADD arrangement lost independent rules");
+
+   screens[1].x = 1.0f;
+   screens[1].height = 1.0f;
+   screens[2].blend = RETRO_VIDEO_SCREEN_BLEND_ALPHA;
+   video_driver_views_publish_caps(add | alpha);
+   image.data = NULL;
+   CHECK(video_driver_set_views(&map) && out == 0x18,
+         "stack caps: two-style map refused");
+   video_driver_frame(pixels, 320, 240, 320 * sizeof(uint32_t));
+   video_thread_wait_idle();
+   CHECK(imglane_stack.bounds == 0x6 && imglane_layout.num_placements == 3,
+         "stack caps: two-style frame drew %u placements (bounds 0x%x)",
+         imglane_layout.num_placements, imglane_stack.bounds);
+   kept_image = imglane_first_image;
+   CHECK(imglane_ours(kept_image), "stack caps: no retained ADD texture");
+   both_layout = imglane_layout;
+
+   /* The driver can change presets before another app-thread refresh. */
+   video_driver_views_publish_caps(0);
+   CHECK(video_thread_run_blocking(stacklane_redraw, NULL)
+         && !imglane_stack.caps && !imglane_stack.bounds
+         && imglane_left_out == 0x1e
+         && imglane_layout.num_placements == 1,
+         "stack caps: worker redraw used withdrawn blends");
+   video_driver_views_publish_caps(alpha);
+   CHECK(video_thread_run_blocking(stacklane_redraw, NULL)
+         && imglane_stack.caps == alpha && imglane_stack.bounds == 0x4
+         && imglane_left_out == 0x1a
+         && imglane_layout.num_placements == 2
+         && imglane_layout.placements[0].dst.dims
+            != both_layout.placements[0].dst.dims,
+         "stack caps: partial worker redraw did not refit the surviving stack");
+   video_driver_views_publish_caps(add | alpha);
+   CHECK(video_thread_run_blocking(stacklane_redraw, NULL)
+         && imglane_stack.caps == (add | alpha) && imglane_stack.bounds == 0x6
+         && imglane_left_out == 0x18
+         && video_views_layout_same(&imglane_layout, &both_layout)
+         && imglane_first_image == kept_image,
+         "stack caps: restoring support must redraw the unchanged snapshot");
+
+   /* A newer image for different packed pixels must wait for them. */
+   views[0].width--;
+   image.data = replacement;
+   image.aspect_ratio = 3.0f;
+   image.serial++;
+   CHECK(video_driver_set_views(&map) && out == 0x18,
+         "stack caps: aspect-only replacement map refused");
+   video_driver_frame(NULL, 320, 240, 0);
+   video_thread_wait_idle();
+   CHECK(imglane_sync(), "stack caps: aspect-only repeat did not drain");
+   CHECK(retro_atomic_load_acquire_int(&imglane_landings) == 1,
+         "stack caps: incompatible repeat uploaded an aspect-only replacement");
+
+   image.width = 4;
+   image.pitch = 4 * sizeof(uint32_t);
+   image.serial++;
+   CHECK(video_driver_set_views(&map) && out == 0x18,
+         "stack caps: changed map refused (0x%x)", out);
+   video_driver_frame(NULL, 320, 240, 0);
+   video_thread_wait_idle();
+   CHECK(imglane_sync(), "stack caps: incompatible repeat did not drain");
+   video_driver_frame(NULL, 320, 240, 0);
+   video_thread_wait_idle();
+   CHECK(imglane_first_image == kept_image
+         && imglane_first_image_dims == VIDEO_SCALE_PACK(2, 2)
+         && video_views_layout_same(&imglane_layout, &both_layout)
+         && retro_atomic_load_acquire_int(&imglane_landings) == 1,
+         "stack caps: incompatible repeat used the replacement image");
+   video_driver_views_publish_caps(0);
+   video_driver_frame(NULL, 320, 240, 0);
+   video_thread_wait_idle();
+   CHECK(!imglane_stack.caps && !imglane_stack.bounds
+         && video_st->views_core.rules_out == 0x8 && out == 0x18,
+         "stack caps: repeat did not clear live support independently of SET");
+   video_driver_views_publish_caps(add | alpha);
+   video_driver_frame(NULL, 320, 240, 0);
+   video_thread_wait_idle();
+   CHECK(imglane_stack.caps == (add | alpha) && imglane_stack.bounds == 0x6
+         && imglane_first_image == kept_image,
+         "stack caps: repeat did not restore the held stack");
+   video_driver_frame(pixels, 320, 240, 320 * sizeof(uint32_t));
+   video_thread_wait_idle();
+   CHECK(imglane_sync(), "stack caps: new frame upload did not run");
+   video_driver_frame(NULL, 320, 240, 0);
+   video_thread_wait_idle();
+   CHECK(imglane_ours(imglane_first_image) && imglane_first_image != kept_image
+         && imglane_first_image_dims == VIDEO_SCALE_PACK(4, 2)
+         && !video_views_layout_same(&imglane_layout, &both_layout)
+         && retro_atomic_load_acquire_int(&imglane_landings) == 2,
+         "stack caps: new pixels did not draw the replacement and new bounds");
+
+   views[0].width--;
+   screens[1].state = RETRO_VIDEO_SCREEN_STATE_ABSENT;
+   screens[1].height = 0.0f;
+   screens[1].image = NULL;
+   CHECK(video_driver_set_views(&map) && out == 0x18,
+         "stack caps: image removal map refused");
+   video_driver_frame(NULL, 320, 240, 0);
+   video_thread_wait_idle();
+   CHECK(!imglane_first_image,
+         "stack caps: incompatible repeat named a retired texture");
+
+done:
+   runloop_state_get_ptr()->system.rotation = saved_turn;
+   settings->uints.video_rotation = saved_rotation;
+   settings->uints.video_stereo_mode = saved_stereo;
+   settings->bools.video_force_aspect = saved_aspect;
+   settings->bools.video_skip_dupe_frames = saved_dupe;
+   video_driver_set_output_dims(saved_output);
+   video_st->current_video_context.get_flags = get_flags;
+   imglane_remove();
+   set_threaded_via_setting(false);
+   get_flags = video_st->current_video_context.get_flags;
+   images    = video_st->views_images;
+   video_st->current_video_context.get_flags = vkept_flags;
+   video_st->views_images = true;
+   CHECK(!(video_driver_views_status() & VIDEO_VIEWS_CAP_BLENDS),
+         "stack caps: compositor support survived driver teardown");
+   video_st->current_video_context.get_flags = get_flags;
+   video_st->views_images = images;
+   if (failures == had)
+      fprintf(stderr, "[pass] stack caps (published support, SET and repeat)\n");
+}
+
+#ifdef HAVE_SLANG
+static void test_stack_hdr_caps(void)
+{
+   static struct video_shader hdr;
+   static uint32_t pixels[320 * 240];
+   settings_t *settings = config_get_ptr();
+   video_driver_state_t *st = video_state_get_ptr();
+   video_screen_shaders_slot_t *slot = &st->screen_shaders.slot[0];
+   uint32_t (*get_flags)(void*) = st->current_video_context.get_flags;
+   struct retro_video_view views[2];
+   struct retro_video_screen screens[2];
+   struct retro_video_views map;
+   video_screen_values_t display;
+   unsigned preset_types = st->screen_presets;
+   unsigned out = 0, had = failures;
+   bool shaders = settings->bools.video_shader_enable;
+   bool in_use = st->screen_prefs.in_use;
+
+   set_threaded_via_setting(true);
+   run_frames(3);
+   if (!imglane_install())
+   {
+      CHECK(false, "stack HDR: no lane driver");
+      return;
+   }
+   get_flags = st->current_video_context.get_flags;
+   st->current_video_context.get_flags = vkept_flags;
+   st->screen_presets = 1u << RARCH_SHADER_SLANG;
+   settings->bools.video_shader_enable = true;
+   st->screen_prefs.in_use = true;
+   video_driver_views_publish_caps(VIDEO_VIEWS_CAP_BLENDS);
+   strlcpy(st->screen_shaders.directory, settings->paths.directory_video_shader,
+         sizeof(st->screen_shaders.directory));
+
+   memset(&map, 0, sizeof(map));
+   memset(views, 0, sizeof(views));
+   memset(screens, 0, sizeof(screens));
+   views[0].width = 320;
+   views[0].height = 120;
+   views[1] = views[0];
+   views[1].y = 120;
+   views[1].screen = 1;
+   screens[1].show = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   screens[1].width = screens[1].height = 1.0f;
+   map.flags = RETRO_VIDEO_VIEWS_FLAG_SCREENS;
+   map.screens_left_out = &out;
+   map.screens = screens;
+   map.views = views;
+   map.num_screens = map.num_views = 2;
+   CHECK(video_driver_set_views(&map) && !out, "stack HDR: SDR layer refused");
+   video_driver_frame(pixels, 320, 240, 320 * sizeof(uint32_t));
+   video_thread_wait_idle();
+   CHECK(imglane_stack.bounds & 2, "stack HDR: SDR layer was not retained");
+
+   hdr.passes = 1;
+   hdr.hdr_mode = 2;
+   slot->preset = &hdr;
+   slot->type = RARCH_SHADER_SLANG;
+   slot->screens = 4;
+   video_driver_screen_shaders_tick();
+   CHECK((video_driver_views_status() & VIDEO_VIEWS_CAP_BLENDS)
+         == VIDEO_VIEWS_CAP_BLENDS, "stack HDR: unused HDR slot masked blends");
+   slot->screens = 2;
+   video_driver_screen_shaders_tick();
+   CHECK(!(video_driver_views_status() & VIDEO_VIEWS_CAP_BLENDS),
+         "stack HDR: enabled HDR layer did not mask blends");
+   slot->preset = NULL;
+   CHECK(video_thread_run_blocking(stacklane_redraw, NULL) != 0
+         && !(imglane_stack.bounds & 2),
+         "stack HDR: redraw consulted the live preset instead of the publication");
+   slot->preset = &hdr;
+
+   map.num_views = map.num_screens = 1;
+   CHECK(video_driver_set_views(&map) && !out
+         && !(video_driver_views_status() & VIDEO_VIEWS_CAP_BLENDS),
+         "stack HDR: withholding the layer re-enabled blends");
+   memset(&display, 0, sizeof(display));
+   strlcpy(display.display, VIDEO_WINDOW_DISPLAY_OFF, sizeof(display.display));
+   video_driver_screen_set(1, VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY),
+         &display);
+   CHECK((video_driver_views_status() & VIDEO_VIEWS_CAP_BLENDS)
+         == VIDEO_VIEWS_CAP_BLENDS, "stack HDR: Display Off masked blends");
+
+   memset(slot, 0, sizeof(*slot));
+   video_driver_screen_set(1, VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY),
+         NULL);
+   video_driver_clear_views();
+   /* Pre-SET_VIDEO_VIEWS (e.g. during retro_load_game): refreshing HDR
+    * restriction after screen_shaders_prepare/init masks blends immediately. */
+   slot->preset  = &hdr;
+   slot->type    = RARCH_SHADER_SLANG;
+   slot->screens = 1;
+   video_driver_views_refresh_hdr(st, settings);
+   CHECK(!(video_driver_views_status() & VIDEO_VIEWS_CAP_BLENDS),
+         "stack HDR: pre-SET refresh did not mask blends");
+   memset(slot, 0, sizeof(*slot));
+   video_driver_views_refresh_hdr(st, settings);
+   CHECK((video_driver_views_status() & VIDEO_VIEWS_CAP_BLENDS)
+         == VIDEO_VIEWS_CAP_BLENDS,
+         "stack HDR: clearing pre-SET HDR slot did not restore blends");
+   st->screen_prefs.in_use = in_use;
+   settings->bools.video_shader_enable = shaders;
+   st->screen_presets = preset_types;
+   st->current_video_context.get_flags = get_flags;
+   video_driver_clear_views();
+   video_driver_views_publish_caps(0);
+   imglane_remove();
+   set_threaded_via_setting(false);
+   if (failures == had)
+      fprintf(stderr, "[pass] stack HDR caps (owner, redraw, unused, withheld, Off)\n");
+}
+#endif
+
 static void test_stack_redraw(void)
 {
    static uint32_t pixels[320 * 240];
@@ -13111,6 +13610,7 @@ static void test_stack_redraw(void)
    output    = video_driver_get_output_dims();
    get_flags = video_st->current_video_context.get_flags;
    video_st->current_video_context.get_flags = vkept_flags;
+   video_driver_views_publish_caps(caps);
    settings->bools.video_force_aspect     = false;
    settings->bools.video_skip_dupe_frames = false;
    settings->uints.video_stereo_mode     = VIDEO_STEREO_MODE_2D;
@@ -13202,13 +13702,7 @@ static void test_stack_redraw(void)
             break;
       }
       if (step < 6)
-      {
          CHECK(video_driver_set_views(&map), "stack redraw: map refused");
-         /* Task 5 will supply driver capability. Exercise arrangement
-          * now by enabling it only on this validated fixture map. */
-         video_st->views.stack.caps = caps;
-         video_st->views.rules_out &= ~6u;
-      }
       if (!step)
       {
          video_driver_frame(pixels, 320, 240, 320 * sizeof(uint32_t));
@@ -13273,6 +13767,7 @@ static void test_stack_redraw(void)
    settings->bools.video_force_aspect = saved_aspect;
    settings->bools.video_skip_dupe_frames = saved_dupe;
    video_st->current_video_context.get_flags = get_flags;
+   video_driver_views_publish_caps(0);
    video_driver_set_output_dims(output);
    imglane_remove();
    if (menu)
@@ -13847,7 +14342,7 @@ static void test_layer_lend(void)
          && map.layer == 2 && map.stack.argb == 2 && !map.rules_out,
          "layer lend: ADD map did not carry ARGB metadata");
    out = 0; /* The fixture supplies ADD support at the store boundary. */
-   CHECK(video_screen_images_set(&in, &map, &out) && !out,
+   CHECK(video_screen_images_set(&in, &map, 0, &out) && !out,
          "layer lend: ADD image was not taken");
    video_screen_images_frame(&map, 2, 0);
    CHECK(layer_lend_source == buf.data
@@ -13882,7 +14377,7 @@ static void test_layer_lend(void)
       }
       screens[1].image = &bad;
       out = 0;
-      CHECK(!video_screen_images_set(&in, &map, &out) && !out,
+      CHECK(!video_screen_images_set(&in, &map, 0, &out) && !out,
             "layer lend: mismatch %u changed the submission", i);
    }
    screens[1].image = &im;
@@ -13901,7 +14396,7 @@ static void test_layer_lend(void)
    CHECK(video_views_validate_map(&in, &map, NULL) && map.stack.argb == 2,
          "layer lend: NULL repeat lost ARGB metadata");
    out = 0;
-   CHECK(video_screen_images_set(&in, &map, &out) && !out,
+   CHECK(video_screen_images_set(&in, &map, 0, &out) && !out,
          "layer lend: old serial was lost");
    video_screen_images_frame(&map, 2, 0);
    CHECK(retro_atomic_load_acquire_int(&imglane_landings) == 2
@@ -13913,7 +14408,7 @@ static void test_layer_lend(void)
 
    im.data   = buf.data;
    im.serial = 2;
-   CHECK(video_screen_images_set(&in, &map, &out) && !out,
+   CHECK(video_screen_images_set(&in, &map, 0, &out) && !out,
          "layer lend: open lend did not survive");
    video_screen_images_frame(&map, 2, 0);
    CHECK(retro_atomic_load_acquire_int(&imglane_landings) == 3
@@ -13937,7 +14432,7 @@ static void test_layer_lend(void)
          im.data = bytes;
       }
       im.serial = 3 + i;
-      CHECK(video_screen_images_set(&in, &map, &out) && !out,
+      CHECK(video_screen_images_set(&in, &map, 0, &out) && !out,
             "layer lend: copy %u was refused", i);
       video_screen_images_frame(&map, 2, 0);
       CHECK(retro_atomic_load_acquire_int(&imglane_landings) == (int)(4 + i)
@@ -13953,7 +14448,7 @@ static void test_layer_lend(void)
    memcpy(unaligned, rgb565, 2 * sizeof(uint16_t));
    memcpy((uint8_t*)unaligned + im.pitch, rgb565 + 2, 2 * sizeof(uint16_t));
    CHECK(video_views_validate_map(&in, &map, NULL)
-         && video_screen_images_set(&in, &map, &out) && !out,
+         && video_screen_images_set(&in, &map, 0, &out) && !out,
          "layer lend: odd-pitch RGB565 copy refused");
    video_screen_images_frame(&map, 2, 0);
    CHECK(retro_atomic_load_acquire_int(&imglane_landings) == 7
@@ -13983,7 +14478,7 @@ static bool layer_alpha_take(struct retro_video_views *in,
    if (!video_views_validate_map(in, map, NULL))
       return false;
    out = map->rules_out;
-   return video_screen_images_set(in, map, &out) && !out;
+   return video_screen_images_set(in, map, 0, &out) && !out;
 }
 
 static void test_layer_upload_alpha(void)
@@ -20085,6 +20580,8 @@ int main(int argc, char *argv[])
    if (getenv("HARNESS_VERBOSE"))
       rarch_argv[rarch_argc++] = (char*)"-v";
 
+   CHECK(!(video_driver_views_status() & VIDEO_VIEWS_CAP_BLENDS),
+         "stack caps: compositor support before video init");
    if (!retroarch_main_init(rarch_argc, rarch_argv))
    {
       fprintf(stderr, "FAIL: retroarch_main_init failed\n");
@@ -20272,6 +20769,22 @@ int main(int argc, char *argv[])
       test_layer_upload_alpha();
       goto shutdown;
    }
+   if (getenv("HARNESS_STACK_CAPS_ONLY"))
+   {
+      test_stack_caps();
+#ifdef HAVE_SLANG
+      test_stack_hdr_caps();
+#endif
+      goto shutdown;
+   }
+#ifdef HAVE_VIDEO_WINDOWS
+   if (getenv("HARNESS_WINDOW_RESTRICTION_ONLY"))
+   {
+      lane_window_layout_lent();
+      test_window_redraw_restriction();
+      goto shutdown;
+   }
+#endif
    if (getenv("HARNESS_STACK_REDRAW_ONLY"))
    {
       /* The fixture's texture handles are only meaningful to its
@@ -20467,6 +20980,7 @@ int main(int argc, char *argv[])
       lane_views_layout_kept();
 #ifdef HAVE_VIDEO_WINDOWS
       lane_window_layout_lent();
+      test_window_redraw_restriction();
 #endif
       lane_movie_ring();
       lane_suppress_screensaver();
@@ -20474,6 +20988,10 @@ int main(int argc, char *argv[])
       lane_presentable_refresh();
       lane_size_pair_round_trip();
       lane_screen_image_restart();
+      test_stack_caps();
+#ifdef HAVE_SLANG
+      test_stack_hdr_caps();
+#endif
       test_stack_redraw();
       test_cached_views(false);
       test_cached_views(true);

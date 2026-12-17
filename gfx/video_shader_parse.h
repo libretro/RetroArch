@@ -257,6 +257,8 @@ struct video_shader
     * VIDEO_SCALE_PACK, or 0 for the real one. Taken from the settings
     * when the preset is loaded. */
    unsigned sim_source_dims;
+   /* HDR inferred from the final Slang pass's format declaration. */
+   bool slang_final_hdr;
 };
 
 static INLINE int video_shader_get_hdr_mode(const struct video_shader *shader)

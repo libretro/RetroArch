@@ -137,6 +137,9 @@ int video_screen_prefs_over_base(const char *display);
 /* Pure. The Over value naming @base into @s. */
 size_t video_screen_prefs_over_value(unsigned base, char *s, size_t len);
 
+unsigned video_screen_prefs_upright_out(const video_views_map_t *map,
+      const video_views_screens_t *screens, unsigned caps, bool turned);
+
 /* Pure. Arrange @map's screens and stacks from @resolved, @defaults
  * (resolve()'s return per screen) and the core's @screens (NULL: none).
  * Reads validation's masks and map->stack.caps; keeps validation's

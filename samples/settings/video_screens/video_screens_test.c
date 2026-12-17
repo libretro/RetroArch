@@ -7002,7 +7002,7 @@ static void test_screens_layer_left_out(void)
    window_test_run();
    CHECK(screens_test_image_placed(3, 0) == 1);
    CHECK(layer_test_set(&gel, true) && images_test_left_out == 0x8);
-   CHECK(video_st->views.rules_out == 0x8 && video_st->views.layer == 0x8);
+   CHECK(!video_st->views.rules_out && video_st->views.layer == 0x8);
    for (n = 0; n < 3; n++)
    {
       images_test_repeat();

@@ -2205,6 +2205,12 @@ typedef struct
     * RETRO_VIDEO_VIEWS_STATUS_IMAGES */
    bool views_images;
    bool views_images_arranged;
+   retro_atomic_int_t views_caps;
+   retro_atomic_int_t views_hdr_restricted;
+   /* Main-thread history for HDR layers a core stopped submitting. */
+   unsigned views_hdr_layers;
+   uint32_t views_hdr_bases;
+   bool views_hdr_described;
    unsigned screen_presets;
 
 #ifdef HAVE_VIDEO_FILTER
@@ -2414,6 +2420,7 @@ typedef struct
     * last frame */
    video_views_map_t views_split;
    video_views_map_t views_core;
+   video_views_screens_t views_core_screens;
    video_views_map_t views_frame;
    /* Main-thread metadata for the software pixels the frame cache
     * accepted on a skipped refresh. */
@@ -2977,6 +2984,10 @@ void video_driver_set_output_dims(unsigned dims);
 
 bool video_driver_set_views(struct retro_video_views *views);
 
+/* The active inner driver's complete mask for the current configuration.
+ * Publish no blend bits when an active preset writes HDR10 or scRGB. */
+void video_driver_views_publish_caps(unsigned caps);
+
 /* A headset is showing the core's own stereo views. */
 bool video_driver_vr_content_active(void);
 void video_driver_clear_views(void);
@@ -3009,8 +3020,13 @@ int video_driver_screen_shown_read(unsigned screen, video_screen_shown_t *out);
 int video_driver_screen_shown_stamp(unsigned screen);
 /* RETRO_VIDEO_VIEWS_STATUS_ flags for the current driver and settings. */
 unsigned video_driver_views_status(void);
+/* Restrict a driver-owned frame after its compositor setup fails. */
+void video_driver_views_without_blends(video_frame_info_t *info, unsigned dims);
 /* Main thread: true once after the status changes. */
 bool video_driver_views_status_changed(void);
+/* Main thread: refresh configured per-screen HDR blend restriction. */
+void video_driver_views_refresh_hdr(video_driver_state_t *video_st,
+      const settings_t *settings);
 /* The size the menu and widgets lay out at: the output size, or one
  * eye's UI size when views are drawn side by side or top-bottom. */
 unsigned video_driver_get_ui_dims(void);
