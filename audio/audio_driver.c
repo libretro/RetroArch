@@ -8561,19 +8561,15 @@ static size_t audio_driver_pipe_write_mapped(audio_driver_state_t *audio_st,
       if (n > frames - done) n = frames - done;
       if (n && !((uintptr_t)dst % (audio_st->pipe_float ? sizeof(float) : sizeof(int16_t))))
       {
-         if (layout && floating != audio_st->pipe_float)
+         if (layout && floating && !audio_st->pipe_float)
          {
-            /* Keep the bulk SIMD converters on mixed-format sources. Only
-             * packed active channels enter scratch; canonical silence is
-             * written directly into the reservation, never converted. */
-            size_t cap = (AUDIO_PIPE_SLICE_INT16S / 2) * 2 / channels;
+            /* Narrow packed input with the bulk converter before mapping.
+             * The opposite direction widens exactly while placing each
+             * active sample in its destination slot. */
+            size_t cap = AUDIO_PIPE_SLICE_INT16S / channels;
             if (n > cap) n = cap;
-            if (floating)
-               convert_float_to_s16((int16_t*)audio_st->pipe_conv,
-                     (const float*)src, n * channels);
-            else
-               convert_s16_to_float((float*)audio_st->pipe_conv,
-                     (const int16_t*)src, n * channels, 1.0f);
+            convert_float_to_s16((int16_t*)audio_st->pipe_conv,
+                  (const float*)src, n * channels);
             audio_driver_pipe_map(dst, audio_st->pipe_conv, n, channels, pc,
                   layout, slots, audio_st->pipe_float, audio_st->pipe_float);
          }
