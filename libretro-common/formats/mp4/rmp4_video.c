@@ -491,10 +491,10 @@ static void rmp4_video_blit_yuv_hbd(uint32_t *dst, unsigned dst_stride,
       unsigned w, unsigned h,
       const uint16_t *y, int ys,
       const uint16_t *u, const uint16_t *v, int uvs,
-      int chsh, int cvsh, int bd, unsigned matrix, int range, int argb)
+      int chsh, int cvsh, int bd, int cbd, unsigned matrix, int range, int argb)
 {
    const int16_t *k = rmp4_video_coefs(matrix, h, range);
-   int sh = bd - 8;
+   int sh = bd - 8, csh = cbd - 8;
    unsigned j, i;
    for (j = 0; j < h; j++)
    {
@@ -503,8 +503,8 @@ static void rmp4_video_blit_yuv_hbd(uint32_t *dst, unsigned dst_stride,
       const uint16_t *vr = v + (size_t)(j >> cvsh) * uvs;
       uint32_t       *dr = dst + (size_t)j * dst_stride;
       for (i = 0; i < w; i++)
-         dr[i] = rmp4_video_yuv_px(yr[i] >> sh, ur[i >> chsh] >> sh,
-               vr[i >> chsh] >> sh, k, range, argb);
+         dr[i] = rmp4_video_yuv_px(yr[i] >> sh, ur[i >> chsh] >> csh,
+               vr[i >> chsh] >> csh, k, range, argb);
    }
 }
 
@@ -2326,7 +2326,7 @@ typedef struct
    const void *y, *u, *v;
    unsigned dst_stride, w;
    int ys, uvs;
-   int chsh, cvsh, bd;
+   int chsh, cvsh, bd, cbd;
    unsigned matrix, transfer, range, primaries, max_cll;
    const rwebm_video_hdr_tone_t *tone;
    int argb;
@@ -2396,7 +2396,7 @@ static void rmp4_video_blit_rows(void *arg, unsigned row0, unsigned rows)
                (const uint16_t*)c->y + (size_t)row0 * c->ys, c->ys,
                (const uint16_t*)c->u + crow * c->uvs,
                (const uint16_t*)c->v + crow * c->uvs, c->uvs,
-               c->chsh, c->cvsh, c->bd, c->matrix, c->range, c->argb);
+               c->chsh, c->cvsh, c->bd, c->cbd ? c->cbd : c->bd, c->matrix, c->range, c->argb);
          break;
       case 3:
          rwebm_video_blit_i420_hbd_tone(dst, c->dst_stride, c->w, rows,
@@ -2466,6 +2466,7 @@ static void rmp4_video_blit_frame(rmp4_video_stream_t *s,
       (c).uvs        = (uvs_); \
       (c).chsh       = 1; \
       (c).cvsh       = 1; \
+      (c).cbd        = 0; \
       (c).bd         = 8; \
       (c).matrix     = (s_)->matrix; \
       (c).transfer   = (s_)->transfer; \
@@ -2754,17 +2755,27 @@ const uint32_t *rmp4_video_stream_render(rmp4_video_stream_t *s)
       case 4:  /* H.265 */
       {
          const uint8_t *y, *u, *v;
-         int ys, uvs, w, h, cw, ch, bd;
+         int ys, uvs, w, h, cw, ch, bd, ybd, cbd;
          if (s->rndr_kind == 3)
          {
             bd = rh264_video_bit_depth(s->h264);
-            y = rh264_video_plane(s->h264, 0, &ys,  &w,  &h);
-            u = rh264_video_plane(s->h264, 1, &uvs, &cw, &ch);
-            v = rh264_video_plane(s->h264, 2, &uvs, &cw, &ch);
+            y = rh264_video_native_plane(s->h264, 0, &ys,  &w,  &h, &ybd);
+            u = rh264_video_native_plane(s->h264, 1, &uvs, &cw, &ch, &cbd);
+            v = rh264_video_native_plane(s->h264, 2, &uvs, &cw, &ch, NULL);
+            /* The HDR and 10-bit packed blitters take uniform 10-bit
+             * samples. Only these conversions need a normalized view. */
+            if (y && u && v && bd == 10 && ybd != cbd &&
+                (s->want10 || s->transfer == 16 || s->transfer == 18))
+            {
+               y = rh264_video_plane(s->h264, 0, &ys, &w, &h);
+               u = rh264_video_plane(s->h264, 1, &uvs, &cw, &ch);
+               v = rh264_video_plane(s->h264, 2, &uvs, &cw, &ch);
+               ybd = cbd = bd;
+            }
          }
          else
          {
-            bd = rh265_video_bit_depth(s->h265);
+            ybd = cbd = bd = rh265_video_bit_depth(s->h265);
             y = rh265_video_plane(s->h265, 0, &ys,  &w,  &h);
             u = rh265_video_plane(s->h265, 1, &uvs, &cw, &ch);
             v = rh265_video_plane(s->h265, 2, &uvs, &cw, &ch);
@@ -2783,7 +2794,7 @@ const uint32_t *rmp4_video_stream_render(rmp4_video_stream_t *s)
              * for it; anything else scales down to the 8-bit path. */
 
             rmp4_blit_ctx_t c;
-            if (bd == 10 && cw < w && ch < h)
+            if (ybd == cbd && bd == 10 && cw < w && ch < h)
             {
                if (rmp4_video_wants_fp16(s))
                {
@@ -2804,7 +2815,8 @@ const uint32_t *rmp4_video_stream_render(rmp4_video_stream_t *s)
                RMP4_BLIT_CTX(c, s, dst, w, y, u, v, ys, uvs, 2, s->emit_argb);
                c.chsh = (cw < w) ? 1 : 0;
                c.cvsh = (ch < h) ? 1 : 0;
-               c.bd   = bd;
+               c.bd   = ybd;
+               c.cbd  = cbd;
             }
             rmp4_video_blit_frame(s, &c, (unsigned)h);
             return dst;

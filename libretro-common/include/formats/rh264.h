@@ -34,9 +34,11 @@
  * with display-order output.  Reconstruction supports monochrome, 4:2:0, 4:2:2 and
  * 4:4:4 with joint or separate colour planes at matching depths of 8 to 14 bits,
  * including lossless transform bypass. Monochrome output provides neutral U and V.
- * Progressive CAVLC I_PCM pictures with deblocking disabled also accept unequal
- * component depths. Their smaller samples are left-shifted without precision
- * loss to the larger depth reported by rh264_video_bit_depth.
+ * Progressive 4:2:0 also supports unequal component depths at 8 to 14 bits.
+ * Mixed-depth 4:2:2 and jointly coded 4:4:4 currently require progressive
+ * CAVLC I_PCM pictures with deblocking disabled. rh264_video_native_plane
+ * borrows the unscaled samples. rh264_video_plane expands a narrower plane
+ * on demand to the common depth reported by rh264_video_bit_depth.
  *
  * Out-of-scope streams are refused at the parameter-set or slice level
  * rather than decoded wrongly: SP/SI switching slices; FMO/ASO and
@@ -203,6 +205,12 @@ int rh264_video_jobs_at_once(void);
 
 int rh264_video_bit_depth(const rh264_video *v);
 unsigned rh264_video_reorder_depth(const rh264_video *v);
+
+/* The native component values, without upshifting a narrower component.
+ * Storage uses bytes if rh264_video_bit_depth() is 8, uint16_t otherwise.
+ * Stride counts samples and depth reports the returned component's precision. */
+const uint8_t *rh264_video_native_plane(const rh264_video *v, int plane,
+      int *stride, int *width, int *height, int *depth);
 
 /* Borrow a decoded plane (0=Y, 1=U, 2=V). Valid until the next decode call. */
 /* Retain the current software picture's plane block on the decode owner.

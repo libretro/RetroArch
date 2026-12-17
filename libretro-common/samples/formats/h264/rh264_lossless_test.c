@@ -424,7 +424,7 @@ static size_t finish_pcm_nal(bw_t *w, uint8_t *nal, uint8_t header)
 
 /* A single PCM macroblock. Its ramp patterns expose swapped component
  * depths, bit packing and precision loss in the borrowed output. */
-static void mixed_pcm_case(int ybits, int cbits, int mb_type)
+static void mixed_depth_case(int ybits, int cbits, int mb_type)
 {
    uint8_t rbsp[2048] = {0}, au[4096];
    bw_t w = {rbsp, sizeof(rbsp), 0};
@@ -434,7 +434,7 @@ static void mixed_pcm_case(int ybits, int cbits, int mb_type)
    int ok = 1;
 
    bw_fixed(&w, 244, 8); bw_fixed(&w, 0, 8); bw_fixed(&w, 10, 8);
-   bw_ue(&w, 0); bw_ue(&w, 1); /* SPS 0, 4:2:0 */
+   bw_ue(&w, 0); bw_ue(&w, mb_type == 0 ? 2 : 1); /* SPS 0 */
    bw_ue(&w, ybits - 8); bw_ue(&w, cbits - 8); bw_fixed(&w, 0, 2);
    bw_ue(&w, 0); bw_ue(&w, 2); bw_ue(&w, 1); bw_bit(&w, 0);
    bw_ue(&w, 0); bw_ue(&w, 0); bw_fixed(&w, 12, 4);
@@ -449,15 +449,21 @@ static void mixed_pcm_case(int ybits, int cbits, int mb_type)
    bw_fixed(&w, 0, 4); bw_ue(&w, 0); bw_fixed(&w, 0, 2);
    bw_se(&w, 0); bw_ue(&w, 1); /* disable deblocking */
    bw_ue(&w, mb_type);
-   while (w.pos & 7) bw_bit(&w, 0);
-   for (c = 0; c < 3; c++)
+   if (mb_type == 3)
+   {
+      bw_ue(&w, 0); /* DC chroma prediction */
+      bw_se(&w, 0); /* mb_qp_delta */
+      bw_bit(&w, 1); /* zero luma DC coefficients */
+   }
+   else while (w.pos & 7) bw_bit(&w, 0);
+   for (c = 0; mb_type != 3 && c < 3; c++)
       for (i = 0; i < (c ? 64 : 256); i++)
          bw_fixed(&w, 17 * i + c, c ? cbits : ybits);
    n += finish_pcm_nal(&w, au + n, 0x65);
 
    rc = v ? rh264_video_decode(v, au, n) : -1;
    if (!rc) rc = rh264_video_drain(v);
-   if (rc == 1 && mb_type == 25)
+   if (rc == 1 && mb_type != 0)
    {
       size_t size = rh264_video_state_size(v);
       void *state = malloc(size);
@@ -466,7 +472,7 @@ static void mixed_pcm_case(int ybits, int cbits, int mb_type)
          ok = 0;
       free(state);
    }
-   if (mb_type != 25)
+   if (mb_type == 0)
       ok = v && rc < 0;
    else if (rc != 1 || rh264_video_bit_depth(v) != depth)
       ok = 0;
@@ -480,11 +486,27 @@ static void mixed_pcm_case(int ybits, int cbits, int mb_type)
       else for (i = 0; i < width * height; i++)
       {
          int sample = (17 * i + c) & ((1 << bits) - 1);
+         if (mb_type == 3) sample = 1 << (bits - 1);
          if (p[(i / width) * stride + i % width] != sample << (depth - bits))
             ok = 0;
       }
    }
-   check(mb_type != 25 ? "mixed-depth non-PCM refused" :
+   if (ok && mb_type == 25)
+   {
+      int c = ybits < cbits ? 0 : 1, st, bits;
+      const uint16_t *native = (const uint16_t *)rh264_video_native_plane(v,
+            c, &st, NULL, NULL, &bits);
+      const uint16_t *expanded = (const uint16_t *)rh264_video_plane(v,
+            c, NULL, NULL, NULL);
+      void *owner = rh264_video_retain_planes(v);
+      rh264_video_close(v);
+      v = NULL;
+      ok = owner && native && expanded && native != expanded &&
+           bits == (c ? cbits : ybits) && native[1] == 17 + c &&
+           expanded[1] == (17 + c) << (depth - bits);
+      rh264_video_release_planes(owner);
+   }
+   check(mb_type == 0 ? "4:2:2 mixed-depth non-PCM refused" : mb_type == 3 ? "4:2:0 mixed-depth Intra16 DC prediction" :
          (ybits > cbits ? "mixed-depth PCM, wider luma" : "mixed-depth PCM, wider chroma"), ok);
    if (v) rh264_video_close(v);
 }
@@ -730,9 +752,13 @@ int main(void)
          remove(made);
       return bad != 0;
    }
-   mixed_pcm_case(8, 10, 25);
-   mixed_pcm_case(10, 8, 25);
-   mixed_pcm_case(10, 8, 0);
+   mixed_depth_case(8, 10, 25);
+   mixed_depth_case(10, 8, 25);
+   mixed_depth_case(10, 8, 0);
+   mixed_depth_case(8, 10, 3);
+   mixed_depth_case(10, 8, 3);
+   mixed_depth_case(10, 12, 3);
+   mixed_depth_case(14, 9, 25);
    if (system("ffmpeg -version >/dev/null 2>&1") != 0)
    {
       printf("rh264_lossless_test: ffmpeg is required (with libx264)\n");
