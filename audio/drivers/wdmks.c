@@ -4391,6 +4391,8 @@ static bool wdmks_mic_packets_drain(wdmks_mic_t *m)
       if (!wdmks_mic_packet_submit(m, p))
          return false;
       m->next = (m->next + 1) % WDMKS_PACKETS;
+      if (!FIFO_WRITE_AVAIL(m->fifo))
+         break;
    }
    return true;
 }

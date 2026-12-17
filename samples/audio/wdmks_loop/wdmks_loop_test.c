@@ -1454,11 +1454,18 @@ static void run_partial_capture_packet(bool stereo)
    check(wdmks_mic_wait_readable(&d, &m, sizeof(out)) == 2 * sizeof(queued)
          && m.packet_read == m.frame_bytes && ioctl_calls == calls,
          "capture fills available FIFO space and retains the packet tail");
+   m.packets[1].pending = true;
+   completed_packet = &m.packets[1].overlapped;
+   completion_polls = 0;
    check(wdmks_mic_read(&d, &m, out, sizeof(out)) == sizeof(out)
          && out[0] == queued && !memcmp(out + 1, mono, sizeof(mono))
          && m.next == 1 && !m.packet_read && ioctl_calls == calls + 1,
          stereo ? "resumed stereo capture averages each pair and drops the incomplete frame"
                 : "read resumes the capture packet in order and resubmits it once");
+   check(!completion_polls, "full FIFO defers the next packet completion poll");
+   d.nonblock = true;
+   check(wdmks_mic_read(&d, &m, out, sizeof(queued)) == 0
+         && completion_polls == 1, "an empty FIFO polls the next packet on demand");
    completed_packet = NULL;
    fifo_free(m.fifo);
 }
