@@ -1327,6 +1327,12 @@ static void run_clock_fit_restart(void)
    wdmks_clock_sample_qpc(&w, 192098, 15000);
    check(wdmks_device_clock_ppm(&w, &ppm) && ppm == 0,
          "rate fit excludes the pause and measures the restarted stream");
+   wdmks_clock_sample_qpc(&w, 1, 16000);
+   check(!wdmks_device_clock_ppm(&w, &ppm), "position reset invalidates the rate");
+   wdmks_clock_sample_qpc(&w, 48049, 17000);
+   wdmks_clock_sample_qpc(&w, 96097, 18000);
+   check(wdmks_device_clock_ppm(&w, &ppm) && ppm >= 999 && ppm <= 1001,
+         "rate recovers after a position reset");
 }
 
 static void run_packet_position(void)

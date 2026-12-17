@@ -3175,20 +3175,13 @@ static void wdmks_clock_sample_qpc(wdmks_t *w, uint64_t frames,
    if (!w->clk_freq || !w->rate || !frames || !ticks)
       return;
 
-   if (!w->clk_have_anchor)
+   if (!w->clk_have_anchor || ticks <= w->clk_anchor_ticks
+         || frames < w->clk_anchor_frames)
    {
       w->clk_anchor_frames = frames;
       w->clk_anchor_ticks  = ticks;
       w->clk_have_anchor   = true;
-      w->clk_sx = w->clk_sy = w->clk_sxx = w->clk_sxy = w->clk_n = 0.0;
-      return;
-   }
-   if (     ticks <= w->clk_anchor_ticks
-         || frames < w->clk_anchor_frames)
-   {
-      /* The pin was restarted, or the counter did not move. */
-      w->clk_anchor_frames = frames;
-      w->clk_anchor_ticks  = ticks;
+      w->clk_ppm           = AUDIO_CLOCK_PPM_NONE;
       w->clk_sx = w->clk_sy = w->clk_sxx = w->clk_sxy = w->clk_n = 0.0;
       return;
    }
