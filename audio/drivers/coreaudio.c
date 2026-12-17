@@ -2023,6 +2023,7 @@ static void coreaudio_listen_default_output(coreaudio_t *dev, bool on)
  * The reader blocks on the condition the callback signals, timed, in
  * blocking mode.
  * ===================================================================== */
+#include <pthread.h>
 #include <retro_spsc.h>
 #include <rthreads/rthreads.h>
 #include <rthreads/retro_eventcount.h>
@@ -2055,6 +2056,8 @@ typedef struct coreaudio_mic
     * the prepare/commit window, so a slice landing between the check
     * and the park costs nothing rather than one timeout. */
    retro_eventcount_t park;
+   pthread_mutex_t control_lock;
+   bool capture_requested;
    AudioStreamBasicDescription format;
    retro_atomic_int_t running;
    retro_atomic_int_t initialized;
@@ -2318,22 +2321,17 @@ static void coreaudio_mic_listen_default(coreaudio_mic_t *mic, bool on)
 /* Move a mic that follows the default onto the new default, keeping
  * the format - and so the rate reported to the core - it opened with;
  * the unit's own converter covers any difference to the new hardware. */
-static void coreaudio_mic_reconnect_if_changed(coreaudio_mic_t *mic)
+static void coreaudio_mic_reconnect(coreaudio_mic_t *mic)
 {
    AudioDeviceID dev;
-   bool was_running;
-
-   if (!retro_atomic_load_acquire_int(&mic->device_changed))
-      return;
-   retro_atomic_store_release_int(&mic->device_changed, 0);
    dev = coreaudio_mic_default_device();
    if (dev == CA_OBJECT_UNKNOWN || (dev == mic->device &&
-         retro_atomic_load_acquire_int(&mic->initialized)))
+         retro_atomic_load_acquire_int(&mic->initialized) &&
+         (!mic->capture_requested || retro_atomic_load_acquire_int(&mic->running))))
       return;
    RARCH_LOG("[CoreAudio] Default input device changed; reconnecting.\n");
 
-   was_running = retro_atomic_load_acquire_int(&mic->running) != 0;
-   if (was_running)
+   if (retro_atomic_load_acquire_int(&mic->running))
       AudioOutputUnitStop(mic->unit);
    retro_atomic_store_release_int(&mic->running, 0);
    if (retro_atomic_load_acquire_int(&mic->initialized))
@@ -2355,8 +2353,18 @@ static void coreaudio_mic_reconnect_if_changed(coreaudio_mic_t *mic)
    mic->device = dev;
    retro_atomic_store_release_int(&mic->initialized, 1);
 
-   if (was_running && AudioOutputUnitStart(mic->unit) == noErr)
+   if (mic->capture_requested && AudioOutputUnitStart(mic->unit) == noErr)
       retro_atomic_store_release_int(&mic->running, 1);
+}
+
+static void coreaudio_mic_reconnect_if_changed(coreaudio_mic_t *mic)
+{
+   if (!retro_atomic_load_acquire_int(&mic->device_changed))
+      return;
+   pthread_mutex_lock(&mic->control_lock);
+   retro_atomic_store_release_int(&mic->device_changed, 0);
+   coreaudio_mic_reconnect(mic);
+   pthread_mutex_unlock(&mic->control_lock);
 }
 #endif /* !TARGET_OS_IPHONE */
 
@@ -2535,6 +2543,11 @@ static void *coreaudio_mic_open(void *driver_context, const char *device,
    if (!(mic = (coreaudio_mic_t*)calloc(1, sizeof(*mic))))
       return NULL;
 
+   if (pthread_mutex_init(&mic->control_lock, NULL) != 0)
+   {
+      free(mic);
+      return NULL;
+   }
    retro_atomic_int_init(&mic->running, 0);
    retro_atomic_int_init(&mic->initialized, 0);
    mic->sample_rate = rate;
@@ -2710,6 +2723,7 @@ static void coreaudio_mic_close(void *driver_context, void *mic_context)
    if (mic->ring_init)
       retro_spsc_free(&mic->ring);
    retro_eventcount_free(&mic->park);
+   pthread_mutex_destroy(&mic->control_lock);
    if (drv && drv->mic == mic)
       drv->mic = NULL;
    free(mic);
@@ -2725,32 +2739,49 @@ static bool coreaudio_mic_alive(const void *driver_context, const void *mic_cont
 static bool coreaudio_mic_start(void *driver_context, void *mic_context)
 {
    coreaudio_mic_t *mic = (coreaudio_mic_t*)mic_context;
+   bool success = false;
    (void)driver_context;
-   if (!mic || !mic->unit || !retro_atomic_load_acquire_int(&mic->initialized))
+   if (!mic || !mic->unit)
       return false;
-   if (retro_atomic_load_acquire_int(&mic->running))
-      return true;
-   coreaudio_mic_drain(mic);
-   if (AudioOutputUnitStart(mic->unit) != noErr)
+   pthread_mutex_lock(&mic->control_lock);
+   if (retro_atomic_load_acquire_int(&mic->initialized))
    {
-      RARCH_ERR("[CoreAudio] Failed to start the microphone.\n");
-      return false;
+      if (retro_atomic_load_acquire_int(&mic->running))
+         success = true;
+      else
+      {
+         coreaudio_mic_drain(mic);
+         if (AudioOutputUnitStart(mic->unit) == noErr)
+         {
+            retro_atomic_store_release_int(&mic->running, 1);
+            success = true;
+         }
+         else
+            RARCH_ERR("[CoreAudio] Failed to start the microphone.\n");
+      }
    }
-   retro_atomic_store_release_int(&mic->running, 1);
-   return true;
+   if (success)
+      mic->capture_requested = true;
+   pthread_mutex_unlock(&mic->control_lock);
+   return success;
 }
 
 static bool coreaudio_mic_stop(void *driver_context, void *mic_context)
 {
    coreaudio_mic_t *mic = (coreaudio_mic_t*)mic_context;
-   OSStatus status;
+   OSStatus status = noErr;
    (void)driver_context;
-   if (!mic || !mic->unit || !retro_atomic_load_acquire_int(&mic->running))
+   if (!mic || !mic->unit)
       return true;
-   status = AudioOutputUnitStop(mic->unit);
-   /* Not running from here on either way. */
-   retro_atomic_store_release_int(&mic->running, 0);
-   coreaudio_mic_drain(mic);
+   pthread_mutex_lock(&mic->control_lock);
+   mic->capture_requested = false;
+   if (retro_atomic_load_acquire_int(&mic->running))
+   {
+      status = AudioOutputUnitStop(mic->unit);
+      retro_atomic_store_release_int(&mic->running, 0);
+      coreaudio_mic_drain(mic);
+   }
+   pthread_mutex_unlock(&mic->control_lock);
    return status == noErr;
 }
 
