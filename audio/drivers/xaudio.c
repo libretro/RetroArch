@@ -52,6 +52,7 @@
 #endif
 
 #include <retro_atomic.h>
+#include <features/features_cpu.h>
 
 #ifdef HAVE_MMDEVICE
 #include "../common/mmdevice_common.h"
@@ -731,38 +732,46 @@ static void xa_free(void *data)
 /* Sleep on the event the voice's OnBufferEnd callback sets until at
  * least len bytes fit across the queued buffers, capped at half the
  * total so the wait always ends. Returns the free space then, or 0 when
- * the event stays silent past the timeout. */
+ * free space stops increasing for the timeout. */
 static size_t xa_wait_writable(void *data, size_t len)
 {
    xa_t *xa          = (xa_t*)data;
    xaudio2_t *handle = xa->xa;
    size_t total      = handle->bufsize * (size_t)MAX_BUFFERS;
-   size_t avail;
-   int    laps       = 8;
+   size_t last_avail = 0;
+   int64_t deadline  = 0;
 
    if (len > total / 2)
       len = total / 2;
 
    for (;;)
    {
-      avail = xaudio2_write_available(handle);
+      int key;
+      int64_t now;
+      size_t avail = xaudio2_write_available(handle);
       if (avail >= len)
          return avail;
-      /* Each wait is bounded; this bounds the loop, for a voice that
-       * keeps completing buffers but never frees enough. */
-      if (--laps < 0)
-         return 0;
+      key = retro_eventcount_prepare_wait(&handle->park);
+      avail = xaudio2_write_available(handle);
+      if (avail >= len)
       {
-         int key = retro_eventcount_prepare_wait(&handle->park);
-         if (xaudio2_write_available(handle) >= len)
-         {
-            retro_eventcount_cancel_wait(&handle->park);
-            continue;
-         }
-         if (!retro_eventcount_commit_wait_timeout(&handle->park,
-                  key, (int64_t)XAUDIO_TIMEOUT * 1000))
-            return 0;
+         retro_eventcount_cancel_wait(&handle->park);
+         return avail;
       }
+      /* Only a completed slot renews the stall timeout. The producer
+       * does not advance the write head while it waits. */
+      now = cpu_features_get_time_usec();
+      if (!deadline || avail > last_avail)
+         deadline = now + (int64_t)XAUDIO_TIMEOUT * 1000;
+      last_avail = avail;
+      if (now >= deadline)
+      {
+         retro_eventcount_cancel_wait(&handle->park);
+         return 0;
+      }
+      if (!retro_eventcount_commit_wait_timeout(&handle->park, key,
+               deadline - now) && xaudio2_write_available(handle) == avail)
+         return 0;
    }
 }
 
