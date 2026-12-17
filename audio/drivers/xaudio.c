@@ -25,6 +25,7 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 #include <boolean.h>
 
 #include <compat/msvc.h>
@@ -454,10 +455,33 @@ static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
       free(temp);
    }
 #else
+#if defined(HAVE_MMDEVICE) && !defined(_XBOX) && !defined(__WINRT__)
+   if (idx_found >= 0)
+   {
+      /* XAudio2 2.7 puts the default endpoint first. Resolve the
+       * selected MMDevice ID in the engine's own enumeration. */
+      UINT32 i, count = 0;
+      wchar_t *id;
+      if (FAILED(IXAudio2_GetDeviceCount(handle->pXAudio2, &count)))
+         goto error;
+      id = utf8_to_utf16_string_alloc((const char*)list->elems[idx_found].userdata);
+      if (!id)
+         goto error;
+      for (i = 0; i < count; i++)
+      {
+         XAUDIO2_DEVICE_DETAILS details;
+         if (SUCCEEDED(IXAudio2_GetDeviceDetails(handle->pXAudio2, i, &details))
+               && wcscmp(details.DeviceID, id) == 0)
+            break;
+      }
+      free(id);
+      if (i == count)
+         goto error;
+      idx_found = (int32_t)i;
+   }
+#endif
    if (idx_found == -1)
       idx_found = 0;
-   /* FIXME 2.7: idx_found order depends on OS default device,
-    * therefore index can be correct only by accident */
    hr = IXAudio2_CreateMasteringVoice(handle->pXAudio2,
                &handle->pMasterVoice, channels, *rate, 0, idx_found, NULL);
 #endif
