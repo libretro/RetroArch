@@ -1561,7 +1561,12 @@ static void run_stalled_loop_write(void)
    check(w.rt_event != NULL, "stalled loop notification event created");
    if (w.rt_event)
    {
+      void *region = NULL;
       report_position = true;
+      calls = ioctl_calls;
+      check(!wdmks_write_begin(&w, FRAME - 1, &region) && !region
+            && ioctl_calls == calls && w.rt_origin,
+            "subframe direct lend skips the device query and preserves the cursor origin");
       /* Fill to the write limit, then wake without moving the device. */
       {
          size_t room = wdmks_rt_free(&w);

@@ -4042,9 +4042,12 @@ static size_t wdmks_write_begin(void *data, size_t len, void **region)
 {
    wdmks_t *w = (wdmks_t*)data;
    *region    = NULL;
-   if (     w && !w->stream.looped && !w->ac3
-         && w->stream.handle != INVALID_HANDLE_VALUE
-         && !retro_atomic_load_acquire_int(&w->dead))
+   if (!w || w->ac3 || !w->frame_bytes || len < w->frame_bytes
+         || w->stream.handle == INVALID_HANDLE_VALUE
+         || retro_atomic_load_acquire_int(&w->dead))
+      return 0;
+
+   if (!w->stream.looped)
    {
       /* The packet next to go, once the device has given it back */
       wdmks_packet_t *p = &w->packets[w->next];
@@ -4064,12 +4067,11 @@ static size_t wdmks_write_begin(void *data, size_t len, void **region)
     * runs over the span at write_end, and until it has, the loop the
     * hardware is playing would hold float bits; the copy puts only
     * finished samples there. */
-   if (     w && w->stream.looped && !w->ac3 && !w->convert_to_s32 && w->rt_buf
-         && w->stream.handle != INVALID_HANDLE_VALUE
+   if (!w->convert_to_s32 && w->rt_buf
 #ifdef HAVE_THREADS
          && !w->rt_thread
 #endif
-         && !retro_atomic_load_acquire_int(&w->dead))
+      )
    {
       /* Sampling the register first: it may resync rt_write */
       size_t room = wdmks_rt_free(w);
@@ -4086,8 +4088,7 @@ static size_t wdmks_write_begin(void *data, size_t len, void **region)
       return span;
    }
 #ifdef HAVE_THREADS
-   if (     !w || !w->running || !w->stream.looped || !w->rt_thread
-         || w->ac3 || len < w->frame_bytes || retro_atomic_load_acquire_int(&w->dead))
+   if (!w->running || !w->rt_thread)
       return 0;
    {
       void *ptr;
