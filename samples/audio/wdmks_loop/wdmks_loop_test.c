@@ -1458,9 +1458,9 @@ static void run_render_position_wrap(void)
    loop_setup(&w);
    w.rt_pos = NULL;
    report_position = true;
-   device_position[0] = LOOP_BYTES - 2 * FRAME;
+   device_position[0] = LOOP_BYTES - 2 * FRAME + 1;
    check(wdmks_frames_consumed(&w) == 0, "position property establishes playback origin");
-   device_position[0] = FRAME;
+   device_position[0] = FRAME + 1;
    check(wdmks_frames_consumed(&w) == 3, "position property counts frames across wrap");
    check(wdmks_frames_consumed(&w) == 3, "stationary position keeps the same frame count");
    device_position[0] += 2 * FRAME;
@@ -1472,6 +1472,9 @@ static void run_render_position_wrap(void)
    device_position[0] += 3 * FRAME;
    check(wdmks_frames_consumed(&w) == 8,
          "next valid position includes frames played across the missed sample");
+   device_position[0] += FRAME - 1;
+   check(wdmks_frames_consumed(&w) == 8 && w.rt_last_pos == device_position[0],
+         "position property retains subframe progress from a mid-frame origin");
    device_position[0] = 0;
    report_position = false;
    loop_teardown(&w);

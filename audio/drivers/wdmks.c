@@ -1862,7 +1862,25 @@ typedef struct
 
 /* ---- WaveRT: the mapped buffer and the position register ---------- */
 
-static bool wdmks_position(wdmks_t *w, uint64_t *frames);
+static bool wdmks_position_bytes(HANDLE pin, uint64_t *bytes)
+{
+   ra_ksproperty_t       prop;
+   ra_ksaudio_position_t pos;
+   DWORD                 written = 0;
+
+   prop.Set   = ra_ks_propsetid_audio;
+   prop.Id    = RA_KSPROPERTY_AUDIO_POSITION;
+   prop.Flags = RA_KSPROPERTY_TYPE_GET;
+
+   if (!DeviceIoControl(pin, RA_IOCTL_KS_PROPERTY,
+            &prop, sizeof(prop), &pos, sizeof(pos), &written, NULL))
+      return false;
+   if (written < sizeof(pos))
+      return false;
+
+   *bytes = pos.PlayOffset;
+   return true;
+}
 
 /* Asks the pin for its buffer. The notification form is tried first
  * because a driver that supports it will also signal an event, which
@@ -2430,27 +2448,19 @@ static void wdmks_rt_advance(wdmks_t *w, ULONG v)
 
 static bool wdmks_rt_play_offset(wdmks_t *w, ULONG *offset)
 {
+   ULONG v;
    if (w->rt_pos)
+      v = wdmks_rt_register_read(w);
+   else
    {
-      ULONG v = wdmks_rt_register_read(w);
-
-      wdmks_rt_advance(w, v);
-      *offset = v;
-      return true;
-   }
-   {
-      uint64_t frames = 0;
-      ULONG    v;
-
-      if (!wdmks_position(w, &frames))
+      uint64_t bytes;
+      if (!wdmks_position_bytes(w->stream.handle, &bytes))
          return false;
-      /* A position in the loop, the same as the register above. */
-      v = (ULONG)((frames * w->frame_bytes) % w->rt_size);
-
-      wdmks_rt_advance(w, v);
-      *offset = v;
-      return true;
+      v = wdmks_rt_byte_offset(bytes, w->rt_size);
    }
+   wdmks_rt_advance(w, v);
+   *offset = v;
+   return true;
 }
 
 /* Free space, from the count rather than from the two positions: the
@@ -3159,26 +3169,6 @@ static ssize_t wdmks_write_packets(wdmks_t *w, const unsigned char *src,
  * cancellation. Nothing acts on this; it is logged and offered to the
  * overlay so it can be compared against the sink estimate that does
  * drive rate control. */
-static bool wdmks_position(wdmks_t *w, uint64_t *frames)
-{
-   ra_ksproperty_t       prop;
-   ra_ksaudio_position_t pos;
-   DWORD                 written = 0;
-
-   prop.Set   = ra_ks_propsetid_audio;
-   prop.Id    = RA_KSPROPERTY_AUDIO_POSITION;
-   prop.Flags = RA_KSPROPERTY_TYPE_GET;
-
-   if (!DeviceIoControl(w->stream.handle, RA_IOCTL_KS_PROPERTY,
-            &prop, sizeof(prop), &pos, sizeof(pos), &written, NULL))
-      return false;
-   if (written < sizeof(pos) || !w->frame_bytes)
-      return false;
-
-   *frames = (uint64_t)(pos.PlayOffset / w->frame_bytes);
-   return true;
-}
-
 /* frames is what the caller has just read, so this does not read it
  * again. On a pin with no position register that read is an ioctl,
  * and doing it twice a frame for two consumers of the same number is
@@ -3256,7 +3246,7 @@ static void wdmks_clock_sample(wdmks_t *w, uint64_t frames)
 static size_t wdmks_frames_consumed(void *data)
 {
    wdmks_t *w = (wdmks_t*)data;
-   uint64_t frames = 0;
+   uint64_t bytes;
 
    if (!w || w->stream.handle == INVALID_HANDLE_VALUE)
       return 0;
@@ -3313,8 +3303,9 @@ static size_t wdmks_frames_consumed(void *data)
       wdmks_clock_sample(w, w->rt_played);
       return (size_t)w->rt_played;
    }
-   if (wdmks_position(w, &frames))
+   if (w->frame_bytes && wdmks_position_bytes(w->stream.handle, &bytes))
    {
+      uint64_t frames = bytes / w->frame_bytes;
       wdmks_clock_sample(w, frames);
       w->device_played = (size_t)frames;
    }
@@ -4006,7 +3997,7 @@ static void *wdmks_init(const char *device, unsigned rate,
          RARCH_LOG("[WDM-KS] WaveRT position: register %s, position"
                " property %s.\n",
                w->rt_pos ? "yes" : "no",
-               wdmks_position(w, &probe) ? "yes" : "no");
+               wdmks_position_bytes(w->stream.handle, &probe) ? "yes" : "no");
       }
       RARCH_LOG("[WDM-KS] WaveRT loop of %u bytes, %u ms; %u ms held"
             " ahead of the hardware%s.\n",
@@ -4469,18 +4460,10 @@ static bool wdmks_mic_rt_sample(wdmks_mic_t *m)
       v = wdmks_rt_register_value(m->rt_pos, m->rt_pos_wide, m->rt_size);
    else
    {
-      ra_ksproperty_t       prop;
-      ra_ksaudio_position_t pos;
-      DWORD                 written = 0;
-
-      prop.Set   = ra_ks_propsetid_audio;
-      prop.Id    = RA_KSPROPERTY_AUDIO_POSITION;
-      prop.Flags = RA_KSPROPERTY_TYPE_GET;
-      if (!DeviceIoControl(m->stream.handle, RA_IOCTL_KS_PROPERTY,
-               &prop, sizeof(prop), &pos, sizeof(pos), &written, NULL)
-            || written < sizeof(pos))
+      uint64_t bytes;
+      if (!wdmks_position_bytes(m->stream.handle, &bytes))
          return false;
-      v = wdmks_rt_byte_offset(pos.PlayOffset, m->rt_size);
+      v = wdmks_rt_byte_offset(bytes, m->rt_size);
    }
    /* Keep the read origin and every resync on a complete frame. */
    v -= v % m->frame_bytes;
