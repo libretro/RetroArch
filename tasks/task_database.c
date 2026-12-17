@@ -106,17 +106,21 @@ static bool scan_results_ensure_capacity(scan_results_t *sr)
    return true;
 }
 
-static bool scan_results_add(scan_results_t *sr,
-   const char *entry_path, const char *entry_label,
+/* Takes ownership of entry_path, including on failure. */
+static bool scan_results_add_owned_path(scan_results_t *sr,
+   char *entry_path, const char *entry_label,
    const char *db_crc, const char *db_name, const char *archive_name)
 {
    scan_result_t *result;
 
-   if (!scan_results_ensure_capacity(sr))
+   if (!entry_path || !scan_results_ensure_capacity(sr))
+   {
+      free(entry_path);
       return false;
+   }
 
    result               = &sr->results[sr->count];
-   result->entry_path   = strdup(entry_path);
+   result->entry_path   = entry_path;
    result->entry_label  = strdup(entry_label);
    result->db_crc       = strdup(db_crc);
    result->db_name      = strdup(db_name);
@@ -146,6 +150,14 @@ static bool scan_results_add(scan_results_t *sr,
 
    sr->count++;
    return true;
+}
+
+static bool scan_results_add(scan_results_t *sr,
+   const char *entry_path, const char *entry_label,
+   const char *db_crc, const char *db_name, const char *archive_name)
+{
+   return scan_results_add_owned_path(sr, strdup(entry_path), entry_label,
+         db_crc, db_name, archive_name);
 }
 
 static scan_result_t *scan_results_find(scan_results_t *sr,
@@ -2799,24 +2811,10 @@ static bool task_database_result_add(manual_scan_handle_t *_db,
       database_state_handle_t *db_state, const char *rec_name,
       uint32_t rec_crc, const char *archive_name)
 {
-   char entry_lbl[128];
+   char entry_lbl[128] = {0};
    char db_playlist_base_str[NAME_MAX_LENGTH];
-   /* TODO/FIXME - heap allocations are done here to avoid
-    * running out of stack space on systems with a limited stack size.
-    * We should use less fullsize paths in the future so that we don't
-    * need to have all these big char arrays here */
-   size_t str_len                 = PATH_MAX_LENGTH * sizeof(char);
-   /* db_crc holds one of two things: a serial with "|serial" after it,
-    * or a CRC as "%08lX|crc" - thirteen bytes.  It was a PATH_MAX_LENGTH
-    * heap allocation for both, per matched entry, which is four
-    * kilobytes to hold thirteen.
-    *
-    * The worst case is still large, because db_state->serial is itself
-    * a 4 KiB field, so it cannot simply move to the stack - that is
-    * what the note below about limited stack sizes is about.  Take a
-    * small buffer for what actually occurs and fall back to the heap
-    * only for a serial that does not fit, which no real disc serial
-    * comes close to. */
+   /* Keep CRCs and short serials on the stack. A long serial may
+    * require up to a full path buffer, so allocate it separately. */
    char  db_crc_buf[128];
    size_t db_crc_len              = (*db_state->serial)
       ? (strlen(db_state->serial) + STRLEN_CONST("|serial") + 1)
@@ -2824,7 +2822,7 @@ static bool task_database_result_add(manual_scan_handle_t *_db,
    char* db_crc                   = (db_crc_len <= sizeof(db_crc_buf))
       ? db_crc_buf
       : (char*)malloc(db_crc_len);
-   char* entry_path_str           = (char*)malloc(str_len);
+   char *entry_path_str;
    char *hash                     = NULL;
    const char *db_ref             = db_playlist_base_str;
    const char         *db_path    =
@@ -2832,30 +2830,37 @@ static bool task_database_result_add(manual_scan_handle_t *_db,
    const char         *entry_path =
       database_info_get_current_element_name(_db->content_list, _db->content_list_index);
 
-   /* NULL-check both mallocs: the 'db_crc[0] = ...' /
-    * 'entry_path_str[0] = ...' writes below NULL-deref on OOM.
-    * free(NULL) in the teardown at the end of the function is
-    * safe, so we can bail early; clean up whichever succeeded
-    * and fail, so the scanner continues with the next content
-    * entry rather than silently mismatching.
-    *
-    * db_path is also checked here: database_info_get_current_name()
-    * returns NULL when the database handle/list is missing (and the
-    * matched element's data may itself be NULL). A NULL db_path is
-    * fed straight into path_basename_nocompression()/fill_pathname()
-    * below, where strrchr()/strlcpy() dereference it and crash. With
-    * no database name there is no meaningful playlist filename to
-    * build, so treat it like the OOM case and skip this entry. */
-   if (!db_crc || !entry_path_str || !db_path)
+   size_t path_len   = entry_path ? strlen(entry_path) : 0;
+   size_t member_len = 0;
+   bool join_member  = archive_name && *archive_name
+         && path_len < PATH_MAX_LENGTH - 1;
+
+   /* Build the retained path once, with the same limit as the file
+    * browser. Include the member for the multidisk test below. */
+   if (path_len >= PATH_MAX_LENGTH)
+      path_len = PATH_MAX_LENGTH - 1;
+   if (join_member)
+   {
+      member_len = strlen(archive_name);
+      if (member_len > PATH_MAX_LENGTH - path_len - 2)
+         member_len = PATH_MAX_LENGTH - path_len - 2;
+   }
+   if (!db_crc || !db_path || !(entry_path_str = (char*)malloc(
+               path_len + member_len + (join_member ? 2 : 1))))
    {
       if (db_crc != db_crc_buf)
          free(db_crc);
-      free(entry_path_str);
       return false;
    }
-
-   db_crc[0]                      = '\0';
-   entry_path_str[0]              = '\0';
+   if (join_member)
+      fill_pathname_join_delim(entry_path_str, entry_path ? entry_path : "",
+            archive_name, '#', path_len + member_len + 2);
+   else
+   {
+      if (path_len)
+         memcpy(entry_path_str, entry_path, path_len);
+      entry_path_str[path_len] = '\0';
+   }
 
    fill_pathname(db_playlist_base_str,
          path_basename_nocompression(db_path), ".lpl", sizeof(db_playlist_base_str));
@@ -2870,14 +2875,6 @@ static bool task_database_result_add(manual_scan_handle_t *_db,
    else
       snprintf(db_crc, db_crc_len, "%08lX|crc",
       (unsigned long)rec_crc);
-
-   if (entry_path)
-      strlcpy(entry_path_str, entry_path, str_len);
-
-   /* Joined first: the multidisk test below reads the member too. */
-   if (archive_name && *archive_name)
-      fill_pathname_join_delim(entry_path_str,
-            entry_path_str, archive_name, '#', str_len);
 
    /* Use database name for label if found,
     * otherwise use filename without extension */
@@ -2895,12 +2892,14 @@ static bool task_database_result_add(manual_scan_handle_t *_db,
    }
    else if (entry_path && *entry_path)
    {
-      char *delim = (char*)strchr(entry_path, '#');
+      char *delim = strchr(entry_path_str, '#');
 
       if (delim)
          *delim = '\0';
       fill_pathname(entry_lbl,
-            path_basename_nocompression(entry_path), "", sizeof(entry_lbl));
+            path_basename_nocompression(entry_path_str), "", sizeof(entry_lbl));
+      if (delim)
+         *delim = '#';
 
       RARCH_LOG("[Scanner] Faulty match for: \"%s\", CRC: 0x%08X.\n", entry_path_str, db_state->crc);
    }
@@ -2916,13 +2915,12 @@ static bool task_database_result_add(manual_scan_handle_t *_db,
 
    /* Accumulate result instead of immediately updating playlist */
 
-   if (!scan_results_add(&_db->scan_results, entry_path_str, entry_lbl, db_crc,
-            db_ref, archive_name))
+   if (!scan_results_add_owned_path(&_db->scan_results, entry_path_str,
+            entry_lbl, db_crc, db_ref, archive_name))
       RARCH_ERR("[Scanner] Failed to add result for: \"%s\".\n", entry_lbl);
 
    if (db_crc != db_crc_buf)
       free(db_crc);
-   free(entry_path_str);
    return true;
 }
 
