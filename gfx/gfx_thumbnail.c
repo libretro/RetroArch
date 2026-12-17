@@ -3471,6 +3471,7 @@ bool gfx_thumbnail_set_content_image(
       const char *img_dir, const char *img_name)
 {
    enum rarch_content_type media;
+   bool compressed_dir;
 
    if (!path_data)
       return false;
@@ -3515,8 +3516,9 @@ bool gfx_thumbnail_set_content_image(
       return false;
 
    /* Streamed media in archives keeps its content-core load path. */
+   compressed_dir = path_is_compressed_file(img_dir);
    if (media != RARCH_CONTENT_IMAGE
-         && (path_is_compressed_file(img_dir) || path_contains_compressed_file(img_dir)))
+         && (compressed_dir || path_contains_compressed_file(img_dir)))
       return false;
 
    /* Cache content image name */
@@ -3529,31 +3531,31 @@ bool gfx_thumbnail_set_content_image(
          sizeof(path_data->content_label));
 
    /* Set file path */
-   if (path_is_compressed_file(img_dir))
+   if (compressed_dir)
       fill_pathname_join_delim(path_data->content_path,
             img_dir, img_name, '#', sizeof(path_data->content_path));
    else
       fill_pathname_join_special(path_data->content_path,
             img_dir, img_name, sizeof(path_data->content_path));
 
-   /* Set core name to "imageviewer" */
-   strlcpy_lit(path_data->content_core_name,
-         "imageviewer",
-         sizeof(path_data->content_core_name));
-
-   /* Set database name (arbitrarily) to "_images_"
-    * (required for compatibility with gfx_thumbnail_update_path(),
-    * but not actually used...) */
-   strlcpy_lit(path_data->content_db_name,
-         "_images_", sizeof(path_data->content_db_name));
-
+   /* Thumbnail lookup requires a database name even for media
+    * that provides its own preview. */
 #if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
-   if (path_is_media_type(img_name) == RARCH_CONTENT_MUSIC)
+   if (media == RARCH_CONTENT_MUSIC)
    {
-      strlcpy_lit(path_data->content_core_name, "musicplayer", sizeof(path_data->content_core_name));
-      strlcpy_lit(path_data->content_db_name, "_music_", sizeof(path_data->content_db_name));
+      strlcpy_lit(path_data->content_core_name,
+            "musicplayer", sizeof(path_data->content_core_name));
+      strlcpy_lit(path_data->content_db_name,
+            "_music_", sizeof(path_data->content_db_name));
    }
+   else
 #endif
+   {
+      strlcpy_lit(path_data->content_core_name,
+            "imageviewer", sizeof(path_data->content_core_name));
+      strlcpy_lit(path_data->content_db_name,
+            "_images_", sizeof(path_data->content_db_name));
+   }
 
    /* Redundant error check */
    return *path_data->content_path;
