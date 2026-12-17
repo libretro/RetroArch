@@ -13,7 +13,7 @@ typedef struct menu_tile
 
 typedef struct menu_tile_sort
 {
-   unsigned key, focus;
+   unsigned key, focus, density;
    float opening;
    bool available, open, descending;
 } menu_tile_sort_t;
@@ -55,6 +55,7 @@ static bool tiles_initialized, tiles_in_archive;
 #define MENU_TILES_CLEAR_BUTTON (-13)
 #define MENU_TILES_SORT_FIRST (-6)
 #define MENU_TILES_SORT_ROWS (MENU_BROWSER_SORT_LAST + 1)
+#define MENU_TILES_DENSITY_PREV (-14)
 static int tiles_press = -1, tiles_y;
 static retro_time_t tiles_feedback_time;
 static uintptr_t tiles_path;
@@ -348,11 +349,10 @@ static bool menu_tiles_context(file_list_t **out, const char **path)
           || menu_tiles_archive_label(label));
 }
 
-/* The five choices share a hit map with the popup drawn above List
- * or below the Tiles header. Leave room for the title and edge inset. */
+/* Tiles adds a density control below the five common sort options. */
 typedef struct menu_sort_box
 {
-   int x, y, width, row;
+   int x, y, width, row, rows;
 } menu_sort_box_t;
 
 static menu_sort_box_t menu_tiles_sort_box(const menu_tile_page_t *page)
@@ -362,10 +362,11 @@ static menu_sort_box_t menu_tiles_sort_box(const menu_tile_page_t *page)
    int u = page->header, pad = u/6;
    int bottom = page->grid ? h : h-2*u;
    int top = page->grid ? u : 0;
-   box.row = MIN(u,(bottom-top-2*pad)/(MENU_TILES_SORT_ROWS+1));
-   box.width = MIN(7*u,w-2*pad);
+   box.rows = MENU_TILES_SORT_ROWS + page->grid;
+   box.row = MIN(u,(bottom-top-2*pad)/(box.rows+1));
+   box.width = MIN((page->grid ? 8 : 7)*u,w-2*pad);
    box.x = MAX(pad,w-box.width-(page->grid ? pad : u));
-   box.y = page->grid ? top+pad : bottom-pad-box.row*(MENU_TILES_SORT_ROWS+1);
+   box.y = page->grid ? top+pad : bottom-pad-box.row*(box.rows+1);
    return box;
 }
 
@@ -381,8 +382,13 @@ static int menu_tiles_hit(int x, int y)
       menu_sort_box_t box = menu_tiles_sort_box(&tiles);
       int offset = y-box.y-box.row;
       if (x >= box.x && x < box.x+box.width &&
-            offset >= 0 && offset < MENU_TILES_SORT_ROWS*box.row)
+            offset >= 0 && offset < box.rows*box.row)
+      {
+         if (offset >= MENU_TILES_SORT_ROWS*box.row &&
+               x >= box.x+box.width/2 && x < box.x+box.width/2+box.row)
+            return MENU_TILES_DENSITY_PREV;
          return MENU_TILES_SORT_FIRST - offset/box.row;
+      }
       return -1;
    }
    if (tiles.sort.available)
@@ -569,11 +575,16 @@ bool menu_tiles_sort_action(enum menu_action action)
    switch (action)
    {
       case MENU_ACTION_UP:
-         sort->focus = sort->focus ? sort->focus-1 : MENU_TILES_SORT_ROWS-1;
+         sort->focus = sort->focus ? sort->focus-1 : MENU_TILES_SORT_ROWS+tiles.grid-1;
          return true;
       case MENU_ACTION_DOWN:
-         sort->focus = (sort->focus+1) % MENU_TILES_SORT_ROWS;
+         sort->focus = (sort->focus+1) % (MENU_TILES_SORT_ROWS+tiles.grid);
          return true;
+      case MENU_ACTION_LEFT:
+      case MENU_ACTION_RIGHT:
+         if (sort->focus != MENU_TILES_SORT_ROWS)
+            return true;
+         break;
       case MENU_ACTION_CANCEL:
          sort->open = false;
          return true;
@@ -584,6 +595,14 @@ bool menu_tiles_sort_action(enum menu_action action)
          return true;
    }
    settings = config_get_ptr();
+   if (tiles.grid && sort->focus == MENU_TILES_SORT_ROWS)
+   {
+      unsigned delta = action == MENU_ACTION_LEFT ? MENU_TILE_DENSITY_LAST-1 : 1;
+      sort->density = (sort->density + delta) % MENU_TILE_DENSITY_LAST;
+      settings->uints.menu_file_browser_tile_density = sort->density;
+      settings->flags |= SETTINGS_FLG_MODIFIED;
+      return true;
+   }
    /* Keep the toggle visible while the directory is reordered. */
    sort->open = sort->focus == MENU_BROWSER_SORT_LAST &&
          settings->bools.menu_materialui_switch_icons &&
@@ -764,6 +783,11 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down, int *result)
          return true;
       if (!tiles.sort.open)
          return menu_tiles_sort_action(MENU_ACTION_CYCLE_THUMBNAIL_PRIMARY);
+      if (hit == MENU_TILES_DENSITY_PREV)
+      {
+         tiles.sort.focus = MENU_TILES_SORT_ROWS;
+         return menu_tiles_sort_action(MENU_ACTION_LEFT);
+      }
       if (hit <= MENU_TILES_SORT_FIRST)
       {
          tiles.sort.focus = MENU_TILES_SORT_FIRST-hit;
@@ -921,7 +945,10 @@ bool menu_tiles_update(unsigned dims, bool blocked)
    if (grid)
    {
       /* Scale only the cells. Keep header hit targets independent of density. */
-      switch (settings->uints.menu_file_browser_tile_density)
+      tiles.sort.density = settings->uints.menu_file_browser_tile_density;
+      if (tiles.sort.density >= MENU_TILE_DENSITY_LAST)
+         tiles.sort.density = MENU_TILE_DENSITY_STANDARD;
+      switch (tiles.sort.density)
       {
          case MENU_TILE_DENSITY_COMPACT:
             unit = MAX(32, header * 4 / 5);
@@ -1456,12 +1483,13 @@ static void menu_tiles_draw_sort(video_frame_info_t *info)
       MENU_ENUM_LABEL_VALUE_MENU_BROWSER_SORT_DATE,
       MENU_ENUM_LABEL_VALUE_MENU_BROWSER_SORT_SIZE,
       MENU_ENUM_LABEL_VALUE_MENU_BROWSER_SORT_TYPE,
-      MENU_ENUM_LABEL_VALUE_MENU_FILE_BROWSER_DESCENDING
+      MENU_ENUM_LABEL_VALUE_MENU_FILE_BROWSER_DESCENDING,
+      MENU_ENUM_LABEL_VALUE_MENU_FILE_BROWSER_TILE_DENSITY
    };
    const menu_tiles_theme_t *t = tiles_theme;
    menu_sort_box_t box = menu_tiles_sort_box(&tiles_view);
    int i, r = box.row, p = r/4;
-   int height = (MENU_TILES_SORT_ROWS+1)*r;
+   int height = (box.rows+1)*r;
    float scale = 0.39f*r/tiles_font->size;
    float opening = tiles_view.sort.opening;
    unsigned panel = t->draw_highlight
@@ -1471,7 +1499,7 @@ static void menu_tiles_draw_sort(video_frame_info_t *info)
    menu_tiles_surface(info,box.x,box.y,box.width,height,r/2,panel);
    menu_tile_quad(info,box.x+p,box.y+MENU_TILES_SORT_ROWS*r,box.width-2*p,1,
          t->text >> 8,0.18f,NULL);
-   for (i = 0; i <= MENU_TILES_SORT_ROWS; i++)
+   for (i = 0; i <= box.rows; i++)
    {
       int y = box.y+i*r;
       int label_width = box.width-r-p*2;
@@ -1482,7 +1510,8 @@ static void menu_tiles_draw_sort(video_frame_info_t *info)
       {
          unsigned index = i-1;
          bool focus = index == tiles_view.sort.focus;
-         bool hover = tiles_view.hover == MENU_TILES_SORT_FIRST-(i-1);
+         bool hover = tiles_view.hover == MENU_TILES_SORT_FIRST-(i-1) ||
+               (index == MENU_TILES_SORT_ROWS && tiles_view.hover == MENU_TILES_DENSITY_PREV);
          bool checked = index == MENU_BROWSER_SORT_LAST
                ? tiles_view.sort.descending : index == tiles_view.sort.key;
          if (focus || hover)
@@ -1494,7 +1523,30 @@ static void menu_tiles_draw_sort(video_frame_info_t *info)
             menu_tiles_surface(info,box.x+inset,y+2,box.width-2*inset,r-4,(r-4)/2,fill);
             ink = focus ? t->selected_text : t->text;
          }
-         if (index == MENU_BROWSER_SORT_LAST && t->draw_switch && r >= 20)
+         if (index == MENU_TILES_SORT_ROWS)
+         {
+            static const enum msg_hash_enums density_labels[] = {
+               MENU_ENUM_LABEL_VALUE_MENU_TILE_DENSITY_COMPACT,
+               MENU_ENUM_LABEL_VALUE_MENU_TILE_DENSITY_STANDARD,
+               MENU_ENUM_LABEL_VALUE_MENU_TILE_DENSITY_LARGE
+            };
+            int left = box.x+box.width/2, right = box.x+box.width;
+            int baseline = y+r*2/3;
+            /* Keep full-size arrow targets even on narrow screens. */
+            int arrow = MIN(r,box.width/8);
+            if (box.width < 7*r)
+               label_scale *= 0.8f;
+            label_width = box.width/2-2*p;
+            strlcpy(label,msg_hash_to_str(density_labels[tiles_view.sort.density]),sizeof(label));
+            menu_tile_clip(tiles_font,label,sizeof(label),right-left-2*arrow,label_scale);
+            gfx_display_draw_text(tiles_font,"<",left+arrow/2,baseline,info->dims,
+                  ink,TEXT_ALIGN_CENTER,scale,false,0.0f,false);
+            gfx_display_draw_text(tiles_font,label,(left+right)/2,baseline,info->dims,
+                  ink,TEXT_ALIGN_CENTER,scale,false,0.0f,false);
+            gfx_display_draw_text(tiles_font,">",right-arrow/2,baseline,info->dims,
+                  ink,TEXT_ALIGN_CENTER,scale,false,0.0f,false);
+         }
+         else if (index == MENU_BROWSER_SORT_LAST && t->draw_switch && r >= 20)
          {
             unsigned size = r*4/5;
             gfx_display_t *disp = disp_get_ptr();
