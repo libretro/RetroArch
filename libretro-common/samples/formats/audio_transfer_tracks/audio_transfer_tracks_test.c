@@ -5,6 +5,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <formats/audio.h>
 #include <formats/rwebm.h>
 #include <formats/ropus.h>
@@ -311,6 +312,31 @@ static void indexed_aac_seek(const char *path, int indexed)
    free(data);
    puts("PASS AAC late, backward, near-end and early seeks match linear audio");
 }
+static void opus_format_reset(void)
+{
+   /* Two uncoupled mono streams, with a self-delimited first packet. */
+   static const uint8_t head[] = {
+      'O','p','u','s','H','e','a','d', 1,2, 0,0, 0x80,0xbb,0,0,
+      0,0, 1,2,0, 0,1
+   };
+   static const uint8_t silence[] = {0xf8,2,0xff,0xfe, 0xf8,0xff,0xfe};
+   static int16_t fixed[1920], again[1920];
+   static float real[1920];
+   ropus_t *d = ropus_open(head, sizeof(head));
+   assert(d);
+   assert(ropus_decode_s16(d, silence, sizeof(silence), fixed, 1920) == 960);
+   assert(ropus_decode_f32(d, silence, sizeof(silence), real, 1920)
+         == ROPUS_ERR_FMT);
+   ropus_reset(d);
+   assert(ropus_decode_f32(d, silence, sizeof(silence), real, 1920) == 960);
+   assert(ropus_decode_s16(d, silence, sizeof(silence), again, 1920)
+         == ROPUS_ERR_FMT);
+   ropus_reset(d);
+   assert(ropus_decode_s16(d, silence, sizeof(silence), again, 1920) == 960);
+   assert(!memcmp(fixed, again, sizeof(fixed)));
+   ropus_close(d);
+}
+
 static void opus_duration(void)
 {
    /* TOC-only probes. The decoder still checks packet framing. */
@@ -343,6 +369,7 @@ int main(int argc, char **argv)
    fixture("fixtures/aac-mp4.bin", AUDIO_TYPE_AAC);
    fixture("fixtures/aac-webm.bin", AUDIO_TYPE_AAC);
    opus_duration();
+   opus_format_reset();
    fixture("fixtures/opus.bin", AUDIO_TYPE_OPUS);
    fixture("fixtures/vorbis.bin", AUDIO_TYPE_VORBIS);
    fixture("fixtures/flac.bin", AUDIO_TYPE_FLAC);

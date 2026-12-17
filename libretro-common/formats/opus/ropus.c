@@ -10548,9 +10548,14 @@ unsigned ropus_packet_frames(const void *pkt, size_t len)
  * substream, so it runs the same path with nb_streams == 1 and no
  * table.
  *
- * Each substream needs its own decoder state.  They are allocated for
- * the count the header states rather than a worst case, one pipeline's
- * worth being about 24 KB. */
+ * Each substream needs its own history, but only one output format
+ * is active between resets. Allocate both alternatives in place. */
+typedef union
+{
+   ropus_dec_q q;
+   ropus_dec_f f;
+} ropus_stream_state;
+
 struct ropus
 {
    int channels;            /* output channels                          */
@@ -10562,15 +10567,10 @@ struct ropus
    /* Output channel -> decoded channel, or 255 for a silent one.  The
     * identity for family 0. */
    uint8_t mapping[ROPUS_MAX_CHANNELS];
-   ropus_dec_q *q;          /* nb_streams of each                       */
-   ropus_dec_f *f;
-   /* One substream's output, before it is scattered.  Per context, not
-    * shared: the mixer runs several voices at once and a static here
-    * would have them writing over each other.  Only a multistream
-    * context needs it - a single stream decodes straight into the
-    * caller's buffer, as it always did. */
-   int16_t *sub_q;          /* 5760 * 2, or NULL                        */
-   float   *sub_f;
+   ropus_stream_state *streams;
+   /* One substream at a time, in the selected sample format. Single
+    * streams decode straight into the caller's buffer. */
+   void *sub;
    ropus_frame_scratch fscr;
 };
 
@@ -10657,29 +10657,18 @@ ropus_t *ropus_open(const void *head, size_t head_size)
       return NULL;
    }
 
-   o->q = (ropus_dec_q *)calloc((size_t)o->nb_streams, sizeof(*o->q));
-   o->f = (ropus_dec_f *)calloc((size_t)o->nb_streams, sizeof(*o->f));
-   if (o->nb_streams > 1)
+   o->streams = (ropus_stream_state *)malloc(
+         (size_t)o->nb_streams * sizeof(*o->streams));
+   if (o->streams && o->nb_streams > 1)
    {
-      o->sub_q = (int16_t *)calloc((size_t)ROPUS_MAX_FRAME * 2,
-            sizeof(int16_t));
-      o->sub_f = (float   *)calloc((size_t)ROPUS_MAX_FRAME * 2,
-            sizeof(float));
+      /* Coupled streams come first, so stream zero is the widest. */
+      size_t samples = (size_t)ROPUS_MAX_FRAME * ropus_stream_channels(o, 0);
+      o->sub = malloc(samples * sizeof(float));
    }
-   if (   !o->q || !o->f
-       || (o->nb_streams > 1 && (!o->sub_q || !o->sub_f)))
+   if (!o->streams || (o->nb_streams > 1 && !o->sub))
    {
-      free(o->sub_q);
-      free(o->sub_f);
-      free(o->q);
-      free(o->f);
-      free(o);
+      ropus_close(o);
       return NULL;
-   }
-   for (i = 0; i < o->nb_streams; i++)
-   {
-      ropus_dec_q_init(&o->q[i], ropus_stream_channels(o, i));
-      ropus_dec_f_init(&o->f[i], ropus_stream_channels(o, i));
    }
    return o;
 }
@@ -10688,10 +10677,8 @@ void ropus_close(ropus_t *o)
 {
    if (o)
    {
-      free(o->sub_q);
-      free(o->sub_f);
-      free(o->q);
-      free(o->f);
+      free(o->sub);
+      free(o->streams);
    }
    free(o);
 }
@@ -10708,13 +10695,25 @@ unsigned ropus_preskip(const ropus_t *o)
 
 void ropus_reset(ropus_t *o)
 {
+   /* The next decode initializes the selected union member afresh. */
+   o->fmt = ROPUS_FMT_NONE;
+}
+
+static int ropus_select_format(ropus_t *o, int fmt)
+{
    int i;
+   if (o->fmt != ROPUS_FMT_NONE)
+      return o->fmt == fmt;
    for (i = 0; i < o->nb_streams; i++)
    {
-      ropus_dec_q_init(&o->q[i], ropus_stream_channels(o, i));
-      ropus_dec_f_init(&o->f[i], ropus_stream_channels(o, i));
+      int channels = ropus_stream_channels(o, i);
+      if (fmt == ROPUS_FMT_S16)
+         ropus_dec_q_init(&o->streams[i].q, channels);
+      else
+         ropus_dec_f_init(&o->streams[i].f, channels);
    }
-   o->fmt = ROPUS_FMT_NONE;
+   o->fmt = fmt;
+   return 1;
 }
 
 /* TOC -> mode / bandwidth-index / silk-frames-per-frame.               */
@@ -10752,9 +10751,8 @@ int ropus_decode_s16(ropus_t *o, const void *pkt, size_t len,
    const uint8_t *d = (const uint8_t *)pkt;
    int32_t left = (int32_t)len;
    int mode, bw, nfp, fr, s, total = 0;
-   if (o->fmt == ROPUS_FMT_F32)
+   if (!ropus_select_format(o, ROPUS_FMT_S16))
       return ROPUS_ERR_FMT;
-   o->fmt = ROPUS_FMT_S16;
 
    /* Each substream is a packet in its own right, laid end to end.
     * All but the last are self-delimited so their extent is known
@@ -10768,7 +10766,7 @@ int ropus_decode_s16(ropus_t *o, const void *pkt, size_t len,
       int      c;
       /* One stream: its channels are the output's, so decode there
        * directly and skip the scatter entirely. */
-      int16_t *sub  = o->sub_q ? o->sub_q : out;
+      int16_t *sub  = o->sub ? (int16_t *)o->sub : out;
       if (ropus_packet_parse(d, left, &pk, s < o->nb_streams - 1,
                &used) < 0)
          return ROPUS_ERR_PACKET;
@@ -10782,7 +10780,7 @@ int ropus_decode_s16(ropus_t *o, const void *pkt, size_t len,
       ropus_toc_props(d[0], &mode, &bw, &nfp);
       for (fr = 0; fr < pk.nframes; fr++)
       {
-         int r = ropus_decode_frame_q(&o->q[s], &o->fscr, pk.frames[fr],
+         int r = ropus_decode_frame_q(&o->streams[s].q, &o->fscr, pk.frames[fr],
             pk.sizes[fr], sub + got * sch, pk.frame_size, mode, bw,
             (d[0] & 4) ? 2 : 1, nfp, 1);
          if (r <= 0)
@@ -10842,9 +10840,8 @@ int ropus_decode_f32(ropus_t *o, const void *pkt, size_t len,
    const uint8_t *d = (const uint8_t *)pkt;
    int32_t left = (int32_t)len;
    int mode, bw, nfp, fr, s, total = 0;
-   if (o->fmt == ROPUS_FMT_S16)
+   if (!ropus_select_format(o, ROPUS_FMT_F32))
       return ROPUS_ERR_FMT;
-   o->fmt = ROPUS_FMT_F32;
 
    /* See the s16 path: substreams end to end, all but the last
     * self-delimited, scattered by the mapping table. */
@@ -10855,7 +10852,7 @@ int ropus_decode_f32(ropus_t *o, const void *pkt, size_t len,
       int32_t  used = 0;
       int      got  = 0;
       int      c;
-      float   *sub  = o->sub_f ? o->sub_f : out;
+      float   *sub  = o->sub ? (float *)o->sub : out;
       if (ropus_packet_parse(d, left, &pk, s < o->nb_streams - 1,
                &used) < 0)
          return ROPUS_ERR_PACKET;
@@ -10869,7 +10866,7 @@ int ropus_decode_f32(ropus_t *o, const void *pkt, size_t len,
       ropus_toc_props(d[0], &mode, &bw, &nfp);
       for (fr = 0; fr < pk.nframes; fr++)
       {
-         int r = ropus_decode_frame_f(&o->f[s], &o->fscr, pk.frames[fr],
+         int r = ropus_decode_frame_f(&o->streams[s].f, &o->fscr, pk.frames[fr],
             pk.sizes[fr], sub + got * sch, pk.frame_size, mode, bw,
             (d[0] & 4) ? 2 : 1, nfp, 1);
          if (r <= 0)
