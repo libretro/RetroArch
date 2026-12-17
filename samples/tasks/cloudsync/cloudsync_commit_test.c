@@ -38,7 +38,7 @@ static int test_rename(const char *old_path, const char *new_path)
 static const char *directory = "cloudsync_commit_test_files";
 static char local_path[128], fetching_path[160];
 static retro_atomic_int_t off_main, ownership_checks;
-static int live, retired, failures, expect_old, expect_failure;
+static int live, retired, failures, expect_old, expect_failure, wait_checks;
 static void *pending_fetch;
 
 #define CHECK(c) do { if (!(c)) { \
@@ -219,6 +219,32 @@ static void lane(bool threaded, bool deletion, bool owned, bool no_memory,
    filestream_delete(manifest);
 }
 
+/* The transfer the sync waits for lands at the third check. */
+static bool sync_pending(void *data)
+{
+   if (++wait_checks == 3)
+      task_cloud_sync_waiting_set((task_cloud_sync_state_t*)data, 0);
+   return !retired;
+}
+
+/* --cloudsync: task_queue_wait() has to outlast the sync's own wait
+ * for a transfer. */
+static void wait_lane(bool threaded)
+{
+   retro_task_t *task = task_init();
+   task_cloud_sync_state_t *st = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
+   retired = wait_checks = expect_old = expect_failure = 0;
+   retro_atomic_int_init(&st->waiting, 1);
+   retro_atomic_int_init(&st->phase, CLOUD_SYNC_PHASE_END);
+   st->cb = done;
+   task_cloud_sync_task_setup(task, st, "Cloud Sync");
+   task_queue_init(threaded, NULL);
+   task_queue_push(task);
+   task_queue_wait(sync_pending, st);
+   CHECK(retired == 1);
+   task_queue_deinit();
+}
+
 int main(void)
 {
    unsigned t;
@@ -233,6 +259,7 @@ int main(void)
    snprintf(fetching_path, sizeof(fetching_path), "%s.rafetching", local_path);
    for (t = 0; t < 2; t++)
    {
+      wait_lane(t != 0);
       lane(t != 0, false, false, false, true);
       lane(t != 0, false, true, false, true);
       lane(t != 0, false, false, true, true);

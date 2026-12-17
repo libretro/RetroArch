@@ -2307,10 +2307,7 @@ static void task_cloud_sync_task_step(retro_task_t *task,
     * published beforehand is visible once the loads observe it. */
    if (task_cloud_sync_waiting_get(sync_state) >
          ((task_cloud_sync_phase_get(sync_state) == CLOUD_SYNC_PHASE_DIFF) ? 4 : 0))
-   {
-      task->when = cpu_features_get_time_usec() + 17 * 1000; /* 17ms */
       return;
-   }
 
    if (task_get_flags(task) & RETRO_TASK_FLG_FINISHED)
        goto task_finished;
