@@ -207,6 +207,7 @@ struct rjpeg
     * instead of failing); its size() has been asked, and the answer
     * the rows got, kept for every later ask */
    bool                    rows_soft;
+   unsigned                thumbnail_cap;
    bool                    rows_sized;
    bool                    rows_ok;
 };
@@ -378,6 +379,8 @@ struct rjpeg_jpeg_s
    /* Single arena allocation for all component buffers.
     * When non-NULL, raw_data/raw_coeff/linebuf point into this
     * arena and must NOT be individually freed. */
+   unsigned thumbnail_cap;
+   int block_side, coeff_stride;
    int    plane_ring;   /* 1 = component planes may be ring-sized (set
                          * by the iterative driver before SOF; the
                          * monolithic path always decodes whole images
@@ -3104,16 +3107,25 @@ static int rjpeg_process_frame_header(rjpeg_jpeg *z, int scan)
       size_t arena_size = 0;
       size_t offsets_data[4], offsets_coeff[4], offsets_linebuf[4];
       uint8_t *arena;
+      unsigned longest = s->img_x > s->img_y ? s->img_x : s->img_y;
+      int side = 8;
+      if (z->plane_ring && z->thumbnail_cap)
+         while (side > 1 && longest / (16 / side) >= z->thumbnail_cap)
+            side /= 2;
+      z->block_side = side;
+      /* A compact block carries the low-frequency square and one
+       * bit per coefficient for refinement of discarded frequencies. */
+      z->coeff_stride = side == 8 ? 64 : side * side + 4;
 
       for (i = 0; i < s->img_n; ++i)
       {
          z->img_comp[i].x        = (s->img_x * z->img_comp[i].h + h_max-1) / h_max;
          z->img_comp[i].y        = (s->img_y * z->img_comp[i].v + v_max-1) / v_max;
-         z->img_comp[i].w2       = z->img_mcu_x * z->img_comp[i].h * 8;
-         z->img_comp[i].h2       = z->img_mcu_y * z->img_comp[i].v * 8;
+         z->img_comp[i].coeff_w  = z->img_mcu_x * z->img_comp[i].h;
+         z->img_comp[i].coeff_h  = z->img_mcu_y * z->img_comp[i].v;
+         z->img_comp[i].w2       = z->img_comp[i].coeff_w * side;
+         z->img_comp[i].h2       = z->img_comp[i].coeff_h * side;
          z->img_comp[i].ring_h2  = z->img_comp[i].h2;
-         z->img_comp[i].coeff_w  = (z->img_comp[i].w2 + 7) >> 3;
-         z->img_comp[i].coeff_h  = (z->img_comp[i].h2 + 7) >> 3;
          /* The scans only ever fill coefficients; the planes are
           * written by the finish phase, which on the iterative path
           * inverse-transforms and emits one MCU row at a time - so, as
@@ -3122,7 +3134,7 @@ static int rjpeg_process_frame_header(rjpeg_jpeg *z, int scan)
           * whole planes and keeps them whole. */
          if (z->plane_ring)
          {
-            int span = z->img_comp[i].v * 8 * 3;
+            int span = z->img_comp[i].v * side * 3;
             if (span < z->img_comp[i].ring_h2)
                z->img_comp[i].ring_h2 = span;
          }
@@ -3132,15 +3144,15 @@ static int rjpeg_process_frame_header(rjpeg_jpeg *z, int scan)
          arena_size += (size_t)z->img_comp[i].w2 * z->img_comp[i].ring_h2 + 15;
          arena_size = (arena_size + 15) & ~(size_t)15;
 
-         /* raw_coeff: coeff_w * coeff_h * 64 shorts + 15 for alignment */
+         /* raw_coeff: coeff_w * coeff_h * coeff_stride shorts + 15 for alignment */
          offsets_coeff[i] = arena_size;
          arena_size += (size_t)z->img_comp[i].coeff_w
-                     * z->img_comp[i].coeff_h * 64 * sizeof(short) + 15;
+                     * z->img_comp[i].coeff_h * z->coeff_stride * sizeof(short) + 15;
          arena_size = (arena_size + 15) & ~(size_t)15;
 
          /* linebuf: img_x + 3 bytes (resample scratch, used later) */
          offsets_linebuf[i] = arena_size;
-         arena_size += (size_t)s->img_x + 3;
+         arena_size += ((size_t)s->img_x * side + 7) / 8 + 3;
          arena_size = (arena_size + 15) & ~(size_t)15;
       }
 
@@ -4526,6 +4538,7 @@ static void rjpeg_iter_init(rjpeg_t *rjpeg, rjpeg_jpeg *j)
    j->huff_dc_defined = 0; j->huff_ac_defined = 0;
    j->dequant_defined = 0;
    j->comp_arena = NULL; j->comp_arena_size = 0;
+   j->thumbnail_cap = rjpeg->thumbnail_cap;
    j->plane_ring = 1;   /* iterative: fused decode may ring the planes */
    j->img_n = 0;
    j->app14_transform = -1;   /* no Adobe APP14 seen yet */
@@ -5143,6 +5156,93 @@ static int rjpeg_prog_block(rjpeg_jpeg *j, int n, short *block)
    }
 }
 
+/* Refinement reads a correction bit for each previously nonzero
+ * coefficient, even outside the low-frequency square. Reconstruct only
+ * the current spectral band. Commit the mask after the block succeeds. */
+static int rjpeg_compact_block(rjpeg_jpeg *j, int n, short *stored)
+{
+   int side = j->block_side;
+   short block[64] = {0};
+   uint64_t mask;
+   int k;
+   if (!j->spec_start)
+   {
+      block[0] = stored[0];
+      if (!rjpeg_prog_block(j, n, block)) return 0;
+      stored[0] = block[0];
+      return 1;
+   }
+   if (!j->succ_high && j->eob_run)
+   {
+      --j->eob_run;
+      return 1;
+   }
+   memcpy(&mask, stored + side * side, sizeof(mask));
+   if (j->succ_high)
+      for (k = j->spec_start; k <= j->spec_end; k++)
+      {
+         int pos = rjpeg_jpeg_dezigzag[k];
+         int x = pos & 7, y = pos >> 3;
+         if (x < side && y < side)
+            block[pos] = stored[y * side + x];
+         else if ((mask >> pos) & 1)
+            block[pos] = 1;
+      }
+   if (!rjpeg_prog_block(j, n, block)) return 0;
+   for (k = j->spec_start; k <= j->spec_end; k++)
+   {
+      int pos = rjpeg_jpeg_dezigzag[k];
+      int x = pos & 7, y = pos >> 3;
+      if (x < side && y < side)
+         stored[y * side + x] = block[pos];
+      else if (block[pos])
+         mask |= (uint64_t)1 << pos;
+   }
+   memcpy(stored + side * side, &mask, sizeof(mask));
+   return 1;
+}
+
+/* Reduced inverse DCT. Each non-DC basis is sqrt(2) times the
+ * cosine at the output sample centre in Q12. JPEG scales the two
+ * dimensional sum by 1/8 regardless of the output block size. */
+static void rjpeg_small_idct(uint8_t *dst, int stride, const short *src,
+      const uint8_t *quant, int side)
+{
+   static const int16_t basis[4][4] = {
+      {4096, 5352, 4096, 2217}, {4096, 2217, -4096, -5352},
+      {4096,-2217,-4096, 5352}, {4096,-5352, 4096, -2217}
+   };
+   int64_t tmp[4][4];
+   int x, y, k;
+   if (side == 1)
+   {
+      *dst = rjpeg_clamp(128 + ((src[0] * quant[0] + 4) >> 3));
+      return;
+   }
+   for (y = 0; y < side; y++)
+      for (x = 0; x < side; x++)
+      {
+         int64_t sum = 0;
+         for (k = 0; k < side; k++)
+         {
+            int b = side == 4 ? basis[x][k] : (x && k ? -4096 : 4096);
+            sum += (int64_t)b * src[y * side + k] * quant[8 * y + k];
+         }
+         tmp[y][x] = sum;
+      }
+   for (y = 0; y < side; y++)
+      for (x = 0; x < side; x++)
+      {
+         int64_t sum = 0;
+         for (k = 0; k < side; k++)
+         {
+            int b = side == 4 ? basis[y][k] : (y && k ? -4096 : 4096);
+            sum += tmp[k][x] * b;
+         }
+         dst[y * stride + x] = rjpeg_clamp(128 + (int)((sum + (1 << 26)) >> 27));
+      }
+}
+
 /* One block row or 128 blocks, whichever comes first. The cursor always
  * names the next uncommitted block, including inside an interleaved MCU. */
 static bool rjpeg_progressive_step(rjpeg_t *r)
@@ -5162,8 +5262,9 @@ static bool rjpeg_progressive_step(rjpeg_t *r)
       int x = r->prog_col * h + r->prog_block % h;
       int y = r->iter_mcu_row * v + r->prog_block / h;
       short *block = j->img_comp[n].coeff
-         + 64 * ((size_t)y * j->img_comp[n].coeff_w + x);
-      if (!rjpeg_prog_block(j, n, block))
+         + j->coeff_stride * ((size_t)y * j->img_comp[n].coeff_w + x);
+      if (!(j->block_side == 8 ? rjpeg_prog_block(j, n, block)
+                               : rjpeg_compact_block(j, n, block)))
       {
          if (j->hit_wall) r->need_more = true;
          else r->iter_state = RJPEG_ITER_ERROR;
@@ -5653,6 +5754,18 @@ bool rjpeg_iterate_image(rjpeg_t *rjpeg)
                rjpeg->iter_state = RJPEG_ITER_ERROR;
                return false;
             }
+            /* Entropy traversal uses original dimensions until EOI. */
+            if (j->block_side < 8)
+            {
+               int n, d = 8 / j->block_side;
+               j->img_x = (j->img_x + d - 1) / d;
+               j->img_y = (j->img_y + d - 1) / d;
+               for (n = 0; n < j->img_n; n++)
+               {
+                  j->img_comp[n].x = (j->img_comp[n].x + d - 1) / d;
+                  j->img_comp[n].y = (j->img_comp[n].y + d - 1) / d;
+               }
+            }
             /* All scans consumed - transition to IDCT phase, which
              * emits the output as it goes (see FINISH_PROG): the
              * planes may be ring-sized, so there is no later pass that
@@ -5707,6 +5820,7 @@ prog_error:
           * first plane row of the next.  The planes never exist whole
           * and are never read back cold in a separate resample pass;
           * rjpeg_process_image finds the output already made. */
+         int side = j->block_side;
          int m = rjpeg->iter_finish_row;
          int n;
 
@@ -5716,18 +5830,26 @@ prog_error:
             for (n = 0; n < j->img_n; ++n)
             {
                int v   = j->img_comp[n].v;
-               int wb  = (j->img_comp[n].x + 7) >> 3;
-               int hb  = (j->img_comp[n].y + 7) >> 3;
+               int wb  = (j->img_comp[n].x + side - 1) / side;
+               int hb  = (j->img_comp[n].y + side - 1) / side;
                int br  = m * v;
                int end = br + v < hb ? br + v : hb;
                for (; br < end; ++br)
                {
                   uint8_t *dst = j->img_comp[n].data
                      + (size_t)j->img_comp[n].w2
-                     * (size_t)((br * 8) % j->img_comp[n].ring_h2);
+                     * (size_t)((br * side) % j->img_comp[n].ring_h2);
                   const short *src = j->img_comp[n].coeff
-                     + (size_t)64 * ((size_t)br * j->img_comp[n].coeff_w);
+                     + (size_t)j->coeff_stride * ((size_t)br * j->img_comp[n].coeff_w);
                   int i;
+                  if (side < 8)
+                  {
+                     for (i = 0; i < wb; ++i)
+                        rjpeg_small_idct(dst + i * side, j->img_comp[n].w2,
+                              src + j->coeff_stride * i,
+                              j->dequant[j->img_comp[n].tq], side);
+                     continue;
+                  }
                   for (i = 0; i < wb; ++i)
                      j->dequant_idct_block_kernel(dst + i * 8,
                            j->img_comp[n].w2, (short*)src + 64 * i,
@@ -5740,7 +5862,7 @@ prog_error:
             if (m >= j->img_mcu_y)
                max_row = j->img_y;
             else
-               max_row = (unsigned)(m - 1) * j->img_v_max * 8;
+               max_row = (unsigned)(m - 1) * j->img_v_max * side;
             if (max_row > j->img_y)
                max_row = j->img_y;
             if (!rjpeg_output_rows(j, rjpeg->iter_res, rjpeg->iter_output,
@@ -6034,6 +6156,12 @@ void rjpeg_set_rows(rjpeg_t *rjpeg, const struct rjpeg_rows *rows)
    rjpeg->rows_sized = false;
 }
 
+void rjpeg_set_thumbnail_cap(rjpeg_t *rjpeg, unsigned cap)
+{
+   if (rjpeg && !rjpeg->iter_j && !rjpeg->process)
+      rjpeg->thumbnail_cap = cap;
+}
+
 void rjpeg_set_out_rgba(rjpeg_t *rjpeg, bool rgba)
 {
    if (rjpeg)
@@ -6160,7 +6288,7 @@ bool rjpeg_preview(const rjpeg_t *r, uint32_t *dst, unsigned *w, unsigned *h)
             unsigned bx = x * step * j->img_comp[n].h / j->img_h_max;
             unsigned by = y * step * j->img_comp[n].v / j->img_v_max;
             size_t i = (size_t)by * j->img_comp[n].coeff_w + bx;
-            int dc = j->img_comp[n].coeff[64 * i];
+            int dc = j->img_comp[n].coeff[j->coeff_stride * i];
             c[n] = rjpeg_clamp(128 + ((dc * j->dequant[j->img_comp[n].tq][0] + 4) >> 3));
          }
          if (j->img_n == 1)

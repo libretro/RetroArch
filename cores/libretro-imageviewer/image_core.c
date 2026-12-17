@@ -323,6 +323,7 @@ static unsigned imageviewer_request(image_texture_request_t *req)
    req->want_10bit      = false;
    req->want_fp16       = false;
    req->want_compressed = false;
+   req->jpeg_thumbnail  = false;
 #ifdef RARCH_INTERNAL
    {
       gfx_surface_requirements_t want;

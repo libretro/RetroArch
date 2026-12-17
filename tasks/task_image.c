@@ -216,6 +216,7 @@ static int task_image_thumbnail_setup(nbio_handle_t *nbio, bool partial)
    gfx_surface_image_request(&req, want.rgba,
          (image->flags & IMAGE_FLAG_WANT_HDR) ? GFX_SURFACE_REQ_HDR : 0);
 
+   req.jpeg_thumbnail = true;
    if (!(image->loader = image_loader_new(image->type, &req)))
       return -1;
    /* Headed for image_texture_scale's cap: where the decoder can, the
@@ -565,6 +566,7 @@ static void task_image_set_handler(retro_task_t *task)
    gfx_surface_image_request(&set->req, want.rgba,
          (set->flags & IMAGE_FLAG_WANT_HDR) ? GFX_SURFACE_REQ_HDR : 0);
 
+   set->req.jpeg_thumbnail = true;
    image_texture_set_run_ex(set->n, task_image_set_one, task,
          data_transfer_pool_flush);
    task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);

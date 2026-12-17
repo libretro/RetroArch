@@ -629,7 +629,8 @@ static void check_progressive_window(bool profile)
    unsigned seed = 1, steps = 0;
    struct texture_image ref = {0}, out = {0}, preview = {0};
    struct image_row_sink sink = image_texture_downscale_sink;
-   image_loader_t *l = image_loader_new(IMAGE_TYPE_JPEG, NULL);
+   image_texture_request_t req = {0};
+   image_loader_t *l;
    enum image_loader_state st;
    data_transfer_t *dt;
    bool released = false;
@@ -659,6 +660,17 @@ static void check_progressive_window(bool profile)
             "split P3 profile changes the reference pixels");
       image_texture_free(&out);
    }
+   req.jpeg_thumbnail = true;
+   req.want_fp16 = req.want_10bit = true;
+   for (i = 32; i <= 128; i *= 2)
+   {
+      CHECK(image_texture_load_buffer_sink(NULL, NULL, &out, IMAGE_TYPE_JPEG,
+               buf, n, &req, (unsigned)i, &image_texture_downscale_sink)
+            && out.pixels && out.width == i && out.height == 3*i/4
+            && !out.pix10 && !out.fp16, "compact JPEG feeds capped rows on HDR displays");
+      image_texture_free(&out);
+   }
+   l = image_loader_new(IMAGE_TYPE_JPEG, &req);
    dt = data_transfer_open_window_reader(n, 0, jpeg_read, buf);
    rows_declined = 0;
    sink.finish = rows_decline;

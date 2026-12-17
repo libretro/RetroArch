@@ -1439,6 +1439,7 @@ void gfx_surface_image_request(image_texture_request_t *req,
    req->want_fp16       = (flags & GFX_SURFACE_REQ_HDR)
       && (formats & IMAGE_PIXFMT_FP16);
    req->want_compressed = (flags & GFX_SURFACE_REQ_COMPRESSED) ? true : false;
+   req->jpeg_thumbnail  = false;
 }
 
 bool gfx_surface_submit_buffer(gfx_surface_t *s,

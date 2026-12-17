@@ -243,6 +243,7 @@ static void gfx_widget_load_content_animation_load_icon(void)
          req.want_10bit      = false;
          req.want_fp16       = false;
          req.want_compressed = false;
+         req.jpeg_thumbnail  = true;
          if (img)
          {
             img->supports_rgba = req.rgba;
@@ -715,8 +716,8 @@ static void gfx_widget_load_content_animation_layout(
     * is made again */
    if (state->icon_texture && state->icon_loaded_size != state->icon_size)
       gfx_widget_load_content_animation_load_icon();
-   state->icon_x_start = (float)(last_video_width  - state->icon_size) * 0.5f;
-   state->icon_y       = (float)(last_video_height - state->icon_size) * 0.5f;
+   state->icon_x_start = ((float)last_video_width  - state->icon_size) * 0.5f;
+   state->icon_y       = ((float)last_video_height - state->icon_size) * 0.5f;
    /* > Note: cannot determine state->icon_x_end
     *   until text strings are set */
 
@@ -724,7 +725,7 @@ static void gfx_widget_load_content_animation_layout(
    state->bg_width  = last_video_width;
    state->bg_height = state->icon_size + (widget_padding * 2);
    state->bg_x      = 0.0f;
-   state->bg_y      = (float)(last_video_height - state->bg_height) * 0.5f;
+   state->bg_y      = ((float)last_video_height - state->bg_height) * 0.5f;
 
    /* Background shadow layout */
    state->bg_shadow_height   = (unsigned)((float)state->bg_height * 0.3f);
@@ -734,7 +735,7 @@ static void gfx_widget_load_content_animation_layout(
    /* Margin shadow layout */
    state->margin_shadow_width   = widget_padding;
    state->margin_shadow_left_x  = 0.0f;
-   state->margin_shadow_right_x = (float)(last_video_width - widget_padding);
+   state->margin_shadow_right_x = (float)last_video_width - widget_padding;
 
    /* Text layout */
    state->text_x_start   = state->icon_x_start +

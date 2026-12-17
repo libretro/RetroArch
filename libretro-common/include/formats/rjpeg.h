@@ -46,6 +46,11 @@ int rjpeg_process_image(rjpeg_t *rjpeg, void **buf,
 
 bool rjpeg_set_buf_ptr(rjpeg_t *rjpeg, void *data, size_t len);
 
+/* Before rjpeg_start, opt into reduced progressive output. Select
+ * the largest divisor of 2, 4 or 8 that keeps the longer side at
+ * least cap pixels. Dimensions round up. Zero keeps full resolution. */
+void rjpeg_set_thumbnail_cap(rjpeg_t *rjpeg, unsigned cap);
+
 /* Optional: declare the output byte order (supports_rgba) before
  * iteration, so the fused iterate+resample can emit final pixels in
  * the caller's order.  Without it the fusion emits BGRA and

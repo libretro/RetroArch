@@ -2031,6 +2031,7 @@ void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_data,
    if (type != IMAGE_TYPE_PNG && type != IMAGE_TYPE_JPEG)
       return;
    gfx_surface_image_request(&req, gfx_thumbnail_use_rgba(), GFX_SURFACE_REQ_HDR);
+   req.jpeg_thumbnail = true;
    if (*downscale_cap == UINT_MAX)
       *downscale_cap = gfx_thumbnail_downscale_cap();
    if (!image_texture_load_request_sink_probe(&img, path, &req, NULL, NULL,

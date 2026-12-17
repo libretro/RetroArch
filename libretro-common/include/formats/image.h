@@ -276,6 +276,10 @@ typedef struct
     * rather than its CPU decode; the caller then samples it as such or
     * decodes it later with image_texture_realize_rgba() */
    bool want_compressed;
+   /* Permit reduced progressive JPEG reconstruction for a capped
+    * row sink. Its source dimensions and filtering may then differ
+    * from a full decode followed by image_texture_scale. */
+   bool jpeg_thumbnail;
 } image_texture_request_t;
 
 typedef struct image_loader image_loader_t;

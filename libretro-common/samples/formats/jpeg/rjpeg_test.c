@@ -1001,7 +1001,7 @@ static void test_rows_match_image(void)
  * prefix that grows, gives every row in order and no image; refused by
  * size(), it makes the image as it would have, and gives no row */
 static int set_rows_decode(const unsigned char *jpg, size_t len, bool rgba,
-      size_t chunk, const struct rjpeg_rows *rows, uint8_t **image,
+      size_t chunk, unsigned cap, const struct rjpeg_rows *rows, uint8_t **image,
       unsigned *w, unsigned *h)
 {
    rjpeg_t *r     = rjpeg_alloc();
@@ -1025,6 +1025,7 @@ static int set_rows_decode(const unsigned char *jpg, size_t len, bool rgba,
          rjpeg_set_avail(r, avail);
       }
    }
+   rjpeg_set_thumbnail_cap(r, cap);
    rjpeg_set_rows(r, rows);
    if (rjpeg_start(r))
    {
@@ -1044,6 +1045,30 @@ static int set_rows_decode(const unsigned char *jpg, size_t len, bool rgba,
    *image = (uint8_t*)data;
    rjpeg_free(r);
    return ret;
+}
+
+static void test_thumbnail(void)
+{
+   unsigned w = 0, h = 0, d;
+   int ok;
+   decode_whole(rows_prog, sizeof(rows_prog), 0, &w, &h, &ok);
+   check(ok, "progressive thumbnail reference");
+   for (d = 2; d <= 8; d *= 2)
+   {
+      unsigned cap = (w > h ? w : h) / d;
+      unsigned aw = 0, ah = 0, bw = 0, bh = 0;
+      uint8_t *a = NULL, *b = NULL;
+      int whole = set_rows_decode(rows_prog, sizeof(rows_prog), true,
+            0, cap, NULL, &a, &aw, &ah);
+      int prefix = set_rows_decode(rows_prog, sizeof(rows_prog), true,
+            1, cap, NULL, &b, &bw, &bh);
+      check(whole == IMAGE_PROCESS_END && prefix == IMAGE_PROCESS_END
+            && a && b && aw == (w+d-1)/d && ah == (h+d-1)/d
+            && aw == bw && ah == bh && !memcmp(a, b, (size_t)aw*ah*4),
+            "compact refinement agrees across one-byte refills");
+      free(a);
+      free(b);
+   }
 }
 
 static void test_set_rows(void)
@@ -1104,7 +1129,7 @@ static void test_set_rows(void)
                {
                   c.mode = 3;
                   ret = set_rows_decode(files[f].jpg, files[f].len, rgba != 0,
-                        chunks[k], &rows, &got, &rw, &rh);
+                        chunks[k], 0, &rows, &got, &rw, &rh);
                   check(ret == IMAGE_PROCESS_ERROR && !got && !fail_row_alloc
                         && !c.bad && c.next == 1, "failed row is not replayed");
                   fail_row_alloc = false;
@@ -1113,7 +1138,7 @@ static void test_set_rows(void)
                }
 #endif
                ret = set_rows_decode(files[f].jpg, files[f].len, rgba != 0,
-                     chunks[k], &rows, &got, &rw, &rh);
+                     chunks[k], 0, &rows, &got, &rw, &rh);
                sprintf(msg, "%s, %s, %s, set_rows%s", files[f].name,
                      rgba ? "RGBA" : "BGRA",
                      chunks[k] ? "prefix" : "whole",
@@ -1151,6 +1176,7 @@ int main(void)
    test_undefined_tables();
    test_unscanned_coefficients();
    test_rows_match_image();
+   test_thumbnail();
    test_set_rows();
 
    if (failures)

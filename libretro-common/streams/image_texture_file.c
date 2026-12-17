@@ -136,6 +136,7 @@ bool image_texture_load_ex(struct texture_image *out_img,
    req.want_10bit      = out_img->pix10;
    req.want_fp16       = false;
    req.want_compressed = true;
+   req.jpeg_thumbnail  = false;
    return image_texture_load_request(out_img, path, &req,
          should_abort, ud);
 }

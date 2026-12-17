@@ -285,6 +285,9 @@ int main(void)
    test_dispwidget.gfx_widget_fonts.bold.line_height    = 25;
    gfx_widget_load_content_animation.layout(&test_dispwidget, false,
          "", NULL);
+   CHECK(state->icon_y == ((float)VIDEO_SCALE_H(test_dispwidget.last_video_dims)
+            - state->icon_size) * 0.5f && state->bg_y <= state->icon_y,
+         "small viewports centre the icon without unsigned wrap");
    capped_at      = 0;
    capped_submits = 0;
    start_and_apply();

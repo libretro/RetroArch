@@ -820,6 +820,7 @@ static uint32_t *ct_decode(companion_thumbs_t *t, struct ct_job *job,
       req.want_10bit      = false;
       req.want_fp16       = false;
       req.want_compressed = false;
+      req.jpeg_thumbnail  = true;
       if (!image_texture_load_request_sink_ex(&img, path, &req,
                should_abort, ud, cap, &image_texture_downscale_sink))
          return NULL;

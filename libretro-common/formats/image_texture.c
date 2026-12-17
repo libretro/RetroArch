@@ -316,7 +316,18 @@ static bool image_loader_open(image_loader_t *l, bool rows)
    /* An image headed for a cap goes there a row at a time where the
     * decoder can, never made at full size (8-bit only: the sink sums
     * 8-bit lanes) */
-   if (rows && l->sink && !l->req.want_10bit && !l->req.want_fp16)
+   if (rows && l->sink)
+   {
+#ifdef HAVE_RJPEG
+      /* JPEG always emits 8-bit channels, including on HDR displays. */
+      if (l->type == IMAGE_TYPE_JPEG && l->req.jpeg_thumbnail)
+         rjpeg_set_thumbnail_cap((rjpeg_t*)l->xfer, l->sink_cap);
+      else
+#endif
+      if (l->req.want_10bit || l->req.want_fp16)
+         rows = false;
+   }
+   if (rows && l->sink)
       image_transfer_bind_rows(&l->rows_hook, l->xfer, l->type,
             image_loader_rows_size, image_loader_rows_done, l);
    if (!image_transfer_start(l->xfer, l->type))
@@ -849,6 +860,7 @@ static void image_texture_request_of(const struct texture_image *img,
    req->want_10bit      = img->pix10;
    req->want_fp16       = false;
    req->want_compressed = true;
+   req->jpeg_thumbnail  = false;
 }
 
 
