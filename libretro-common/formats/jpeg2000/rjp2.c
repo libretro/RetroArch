@@ -379,13 +379,62 @@ static uint32_t jp_long(const uint8_t *p)
    return ((uint32_t)jp_word(p) << 16) | jp_word(p + 2);
 }
 
-static int jp_codestream(struct jp_image *im, const uint8_t *p, const uint8_t *end)
+static unsigned jp_byte(float f)
 {
-   int siz = 0, cod = 0, qcd = 0, tile = 0;
-   unsigned c, r;
+   if (f <= -128)
+      return 0;
+   if (f >= 127)
+      return 255;
+   return (unsigned)(128.5f + f);
+}
+
+static int jp_finish_tile(struct jp_image *im,uint32_t *out,unsigned stride)
+{
+   unsigned w=im->w,h=im->h,c,r,i;
+   float *tmp;
+   tmp = (float *)malloc((w > h ? w : h) * sizeof(float));
+   if (!tmp)
+      return 0;
+   for (c = 0; c < im->n; c++)
+      for (r = 1; r <= im->levels; r++)
+      {
+         unsigned rw = jp_dim(w, im->levels - r), rh = jp_dim(h, im->levels - r);
+         for (i = 0; i < rh; i++)
+            jp_line(im->plane[c] + i * w, 1, rw, tmp);
+         for (i = 0; i < rw; i++)
+            jp_line(im->plane[c] + i, w, rh, tmp);
+      }
+   for (i = 0; i < w * h; i++)
+   {
+      float a = im->plane[0][i], b = a, d = a;
+      if (im->n == 3)
+      {
+         b = im->plane[1][i];
+         d = im->plane[2][i];
+         if (im->mct)
+         {
+            float y = a, cb = b, cr = d;
+            a = y + 1.402f * cr;
+            b = y - 0.344136f * cb - 0.714136f * cr;
+            d = y + 1.772f * cb;
+         }
+      }
+      out[(i/w)*stride+i%w] = (jp_byte(a) << 16) | (jp_byte(b) << 8) | jp_byte(d);
+   }
+   free(tmp);
+   return 1;
+}
+
+static int jp_codestream(struct jp_image *im, const uint8_t *p, const uint8_t *end,uint32_t *out)
+{
+   int siz = 0, cod = 0, qcd = 0;
+   unsigned c,width=im->w,height=im->h,tw=0,th=0,cols=0,rows=0,tile=0,done=0;
+   unsigned r;
+   struct tile_state { struct jp_image image; unsigned packet,part; } *tiles=NULL;
+   int ok=0;
    const uint8_t *tile_end = NULL;
    if (end - p < 2 || jp_word(p) != 0xff4f)
-      return 0;
+      goto fail;
    p += 2;
    while (end - p >= 4)
    {
@@ -393,43 +442,57 @@ static int jp_codestream(struct jp_image *im, const uint8_t *p, const uint8_t *e
       const uint8_t *s = p + 4;
       if (marker == 0xff93)
       {
-         if (!tile || s - 2 > tile_end)
-            return 0;
-         p += 2;
-         for (r = 0; r <= im->levels; r++)
-            for (c = 0; c < im->n; c++)
-               if (!jp_packet(im, &p, tile_end, r, c))
-                  return 0;
-         return p == tile_end && end - p >= 2 && jp_word(p) == 0xffd9;
+         struct tile_state *ts;
+         unsigned total=(im->levels+1)*im->n;
+         if (!tiles || !tile_end || p+2>tile_end) goto fail;
+         ts=tiles+tile;
+         p+=2;
+         while (p<tile_end && ts->packet<total)
+         {
+            if (!jp_packet(&ts->image,&p,tile_end,ts->packet/im->n,ts->packet%im->n)) goto fail;
+            ts->packet++;
+         }
+         if (p!=tile_end) goto fail;
+         tile_end=NULL;
+         if (ts->packet==total)
+         {
+            if (!jp_finish_tile(&ts->image,out+(tile/cols)*th*width+(tile%cols)*tw,width)) goto fail;
+            for (c=0;c<im->n;c++) {free(ts->image.plane[c]);ts->image.plane[c]=NULL;}
+            done++;
+         }
+         if (end-p>=2 && jp_word(p)==0xffd9) {ok=done==cols*rows;break;}
+         continue;
       }
       if (length < 2 || (size_t)length + 2 > (size_t)(end - p))
-         return 0;
+         goto fail;
       if (marker == 0xff51)
       {
          if (siz || length < 41 || jp_word(s) || jp_long(s + 2) != im->w ||
              jp_long(s + 6) != im->h || jp_long(s + 10) || jp_long(s + 14) ||
-             jp_long(s + 18) < im->w || jp_long(s + 22) < im->h || jp_long(s + 26) ||
+             !jp_long(s + 18) || !jp_long(s + 22) || jp_long(s + 26) ||
              jp_long(s + 30))
-            return 0;
+            goto fail;
          im->n = jp_word(s + 34);
          if ((im->n != 1 && im->n != 3) || length != 38 + 3 * im->n)
-            return 0;
+            goto fail;
          for (c = 0; c < im->n; c++)
          {
             if (memcmp(s + 36 + 3 * c, "\7\1\1", 3))
-               return 0;
-            im->plane[c] = (float *)calloc((size_t)im->w * im->h, sizeof(float));
-            if (!im->plane[c])
-               return 0;
+               goto fail;
          }
+         tw=jp_long(s+18); th=jp_long(s+22);
+         if (tw>width) tw=width;
+         if (th>height) th=height;
+         cols=1+(width-1)/tw; rows=1+(height-1)/th;
+         if (cols>65535/rows) goto fail;
          siz = 1;
       }
       else if (marker == 0xff52)
       {
-         if (!siz || cod || length != 12 || s[0] || s[1] || jp_word(s + 2) != 1 || s[4] > 1 ||
+         if (!siz || cod || length != 12 || s[0] || s[1]>1 || jp_word(s + 2) != 1 || s[4] > 1 ||
              (s[4] && im->n != 3) || s[5] > 10 || s[6] > 6 || s[7] > 6 || s[6] + s[7] > 8 ||
              s[8] || s[9])
-            return 0;
+            goto fail;
          im->levels = s[5];
          im->mct = s[4];
          im->blockw = 4u << s[6];
@@ -440,7 +503,7 @@ static int jp_codestream(struct jp_image *im, const uint8_t *p, const uint8_t *e
       {
          unsigned bands = 1 + 3 * im->levels;
          if (!cod || qcd || length != 3 + 2 * bands || (s[0] & 31) != 2)
-            return 0;
+            goto fail;
          im->guard = s[0] >> 5;
          for (r = 0; r < bands; r++)
             im->quant[r] = jp_word(s + 1 + 2 * r);
@@ -449,36 +512,46 @@ static int jp_codestream(struct jp_image *im, const uint8_t *p, const uint8_t *e
       else if (marker == 0xff90)
       {
          unsigned bytes;
-         if (!siz || !cod || !qcd || tile || length != 10 || jp_word(s) || s[6] || s[7] > 1)
-            return 0;
-         bytes = jp_long(s + 2);
-         if (bytes < 14 || bytes > (size_t)(end - p))
-            return 0;
+         struct tile_state *ts;
+         if (!siz || !cod || !qcd || tile_end || length!=10) goto fail;
+         if ((cols>1 && tw%(1u<<im->levels)) || (rows>1 && th%(1u<<im->levels))) goto fail;
+         if (!tiles && !(tiles=(struct tile_state*)calloc(cols*rows,sizeof(*tiles)))) goto fail;
+         tile=jp_word(s);
+         if (tile>=cols*rows) goto fail;
+         ts=tiles+tile;
+         if (ts->part!=s[6] || ts->packet==(im->levels+1)*im->n) goto fail;
+         if (!ts->part++)
+         {
+            unsigned w=width-(tile%cols)*tw,h=height-(tile/cols)*th;
+            ts->image=*im;
+            ts->image.w=w<tw ? w : tw;
+            ts->image.h=h<th ? h : th;
+            for (c=0;c<im->n;c++)
+               if (!(ts->image.plane[c]=(float*)calloc((size_t)ts->image.w*ts->image.h,sizeof(float)))) goto fail;
+         }
+         bytes=jp_long(s+2);
+         if (bytes<14 || bytes>(size_t)(end-p)) goto fail;
          tile_end = p + bytes;
-         tile = 1;
+
       }
       else if (marker != 0xff64)
-         return 0;
+         goto fail;
       p += length + 2;
    }
-   return 0;
-}
-
-static unsigned jp_byte(float f)
-{
-   if (f <= -128)
-      return 0;
-   if (f >= 127)
-      return 255;
-   return (unsigned)(128.5f + f);
+fail:
+   if (tiles)
+   {
+      for (tile=0;tile<cols*rows;tile++)
+         for (c=0;c<im->n;c++) free(tiles[tile].image.plane[c]);
+      free(tiles);
+   }
+   return ok;
 }
 
 uint32_t *rjp2_decode(const uint8_t *src, size_t size, unsigned w, unsigned h)
 {
    struct jp_image im;
-   unsigned c, r, i;
    uint32_t *out = NULL;
-   float *tmp = NULL;
    if (!src || size < 2 || !w || !h || w > 8192 || h > 8192 || w > 8388608 / h)
       return NULL;
    memset(&im, 0, sizeof(im));
@@ -503,43 +576,7 @@ uint32_t *rjp2_decode(const uint8_t *src, size_t size, unsigned w, unsigned h)
          size -= bytes;
       }
    }
-   if (!jp_codestream(&im, src, src + size))
-      goto done;
-   tmp = (float *)malloc((w > h ? w : h) * sizeof(float));
-   if (!tmp)
-      goto done;
-   for (c = 0; c < im.n; c++)
-      for (r = 1; r <= im.levels; r++)
-      {
-         unsigned rw = jp_dim(w, im.levels - r), rh = jp_dim(h, im.levels - r);
-         for (i = 0; i < rh; i++)
-            jp_line(im.plane[c] + i * w, 1, rw, tmp);
-         for (i = 0; i < rw; i++)
-            jp_line(im.plane[c] + i, w, rh, tmp);
-      }
-   out = (uint32_t *)malloc((size_t)w * h * sizeof(*out));
-   if (!out)
-      goto done;
-   for (i = 0; i < w * h; i++)
-   {
-      float a = im.plane[0][i], b = a, d = a;
-      if (im.n == 3)
-      {
-         b = im.plane[1][i];
-         d = im.plane[2][i];
-         if (im.mct)
-         {
-            float y = a, cb = b, cr = d;
-            a = y + 1.402f * cr;
-            b = y - 0.344136f * cb - 0.714136f * cr;
-            d = y + 1.772f * cb;
-         }
-      }
-      out[i] = (jp_byte(a) << 16) | (jp_byte(b) << 8) | jp_byte(d);
-   }
-done:
-   for (c = 0; c < 3; c++)
-      free(im.plane[c]);
-   free(tmp);
+   out=(uint32_t*)malloc((size_t)w*h*sizeof(*out));
+   if (out && !jp_codestream(&im,src,src+size,out)) {free(out);out=NULL;}
    return out;
 }

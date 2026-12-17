@@ -13,6 +13,7 @@ SOURCES := \
 	../../libretro-common/formats/image/image_cms.c \
 	../../libretro-common/formats/jbig2/rjbig2.c \
 	../../libretro-common/formats/jpeg2000/rjp2.c \
+	../../libretro-common/utils/md5.c \
 	../../libretro-common/formats/pdf/rpdf.c \
 	../../libretro-common/gfx/font/rtt.c \
 	../../libretro-common/encodings/encoding_deflate.c \

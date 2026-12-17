@@ -454,8 +454,8 @@ static void rtt__cff_glyph_subrs(const rtt_font_t *f, int gi,
       memset(subrs, 0, sizeof(*subrs));
 }
 
-int rtt_init(rtt_font_t *f, const uint8_t *data, size_t size,
-      int fontstart)
+static int rtt_init_face(rtt_font_t *f, const uint8_t *data, size_t size,
+      int fontstart,int require_cmap)
 {
    uint32_t cmap, cmap_len = 0, maxp, maxp_len = 0, head, hhea, dummy;
 
@@ -477,7 +477,7 @@ int rtt_init(rtt_font_t *f, const uint8_t *data, size_t size,
    f->glyf = rtt__find_table(f, (uint32_t)fontstart, "glyf", &f->glyf_len);
    f->loca = rtt__find_table(f, (uint32_t)fontstart, "loca", &f->loca_len);
 
-   if (!cmap || !head || !hhea || !maxp || !f->hmtx)
+   if ((require_cmap && !cmap) || !head || !hhea || !maxp || !f->hmtx)
       return 0;
    if (!f->glyf || !f->loca)
    {
@@ -505,8 +505,8 @@ int rtt_init(rtt_font_t *f, const uint8_t *data, size_t size,
    if (f->units_per_em <= 0 || f->num_glyphs <= 0)
       return 0;
 
-   rtt__select_cmap(f, cmap, cmap_len);
-   if (!f->cmap_sub)
+   if (cmap) rtt__select_cmap(f, cmap, cmap_len);
+   if (require_cmap && !f->cmap_sub)
       return 0;
    if (f->is_cff && !rtt__cff_init(f))
       return 0;
@@ -515,12 +515,24 @@ int rtt_init(rtt_font_t *f, const uint8_t *data, size_t size,
 }
 
 /* ------------------------------------------------------------------ */
+int rtt_init(rtt_font_t *f,const uint8_t *data,size_t size,int fontstart)
+{
+   return rtt_init_face(f,data,size,fontstart,1);
+}
+
+/* Identity CID fonts use glyph indices directly and can omit cmap. */
+int rtt_init_glyphs(rtt_font_t *f,const uint8_t *data,size_t size)
+{
+   return rtt_init_face(f,data,size,0,0);
+}
+
 /* cmap lookup                                                        */
 /* ------------------------------------------------------------------ */
 
 int rtt_find_glyph(const rtt_font_t *f, uint32_t cp)
 {
    uint32_t sub = f->cmap_sub;
+   if (!sub) return 0;
 
    switch (f->cmap_format)
    {
