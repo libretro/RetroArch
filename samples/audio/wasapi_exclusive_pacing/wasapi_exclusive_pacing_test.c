@@ -363,6 +363,8 @@ static void ac3_bitstream_case(void)
    audio_wasapi.set_nonblock_state(ctx, false);   /* audio sync on: blocking writes */
    fake_device_capture(true);
    audio_wasapi.start(ctx, false);
+   CHECK(audio_wasapi.wait_writable(ctx, frame_bytes) == audio_wasapi.buffer_size(ctx),
+         "empty AC-3 wait returns layout PCM bytes");
    for (i = 0; i < writes; i++)
    {
       unsigned f;
@@ -398,6 +400,10 @@ static void ac3_bitstream_case(void)
          n = (ssize_t)lent;
          if (lent < bytes)
             n += audio_wasapi.write(ctx, (uint8_t*)buf + lent, bytes - lent);
+         if (!i)
+            CHECK(audio_wasapi.wait_writable(ctx, frame_bytes) ==
+                  audio_wasapi.buffer_size(ctx) - bytes,
+                  "AC-3 wait counts the partial encoder block");
          CHECK(n == (ssize_t)(frames_per_write * frame_bytes), "write %u took %d of %u bytes", i, (int)n, (unsigned)(frames_per_write * frame_bytes));
       }
    }

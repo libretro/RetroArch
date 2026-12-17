@@ -3405,7 +3405,15 @@ static size_t wasapi_wait_writable(void *wh, size_t len)
       /* a whole pass, where the frontend was allowed one */
       if (pass > cap)
          cap = pass;
-      if (len > cap)
+      if (w->ac3 && len)
+      {
+         /* The caller counts layout PCM bytes. The ring counts carrier
+          * bytes, and must also accommodate the unfinished PCM block. */
+         size_t frames = len / w->ac3_frame_size + (len % w->ac3_frame_size != 0);
+         frames = MIN(frames, cap / w->frame_size);
+         len = (frames + w->ac3_in_frames) * w->frame_size;
+      }
+      else if (len > cap)
          len = cap;
       bound_us = wasapi_wait_bound_us(w, len);
       laps_max = wasapi_wait_laps(bound_us);
@@ -3419,7 +3427,7 @@ static size_t wasapi_wait_writable(void *wh, size_t len)
          retro_atomic_store_release_size(&w->park_want, len
                + (w->ring.capacity - w->fifo_size - pass));
          key = retro_eventcount_prepare_wait(&w->park);
-         if (wasapi_ring_room(w) >= len)
+         if ((room = wasapi_ring_room(w)) >= len)
          {
             retro_eventcount_cancel_wait(&w->park);
             retro_atomic_store_release_size(&w->park_want, 0);
@@ -3428,7 +3436,7 @@ static size_t wasapi_wait_writable(void *wh, size_t len)
          retro_eventcount_commit_wait_timeout(&w->park, key, bound_us);
          retro_atomic_store_release_size(&w->park_want, 0);
       }
-      return room;
+      return w->ac3 ? wasapi_write_avail(w) : room;
    }
 #else
    while (!wasapi_ring_room(w))
