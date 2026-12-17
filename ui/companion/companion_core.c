@@ -3317,11 +3317,12 @@ size_t companion_core_thumbnail_path(companion_core_t *core,
       return _len;
    if (*stem && key != stem)
    {
-      char stem_name[NAME_MAX_LENGTH];
-      size_t stem_len = gfx_thumbnail_scrub_name(stem_name, sizeof(stem_name), stem);
-      if (     !string_is_equal(stem_name, name)
+      /* The cache key still borrows the label, so the stem can change. */
+      size_t stem_len = strlen(stem);
+      gfx_thumbnail_scrub_name_in_place(stem);
+      if (     (stem_len != name_len || memcmp(stem, name, name_len))
             && (_len = companion_core_thumbnail_probe(s, len, dir_len,
-                  stem_name, stem_len)))
+                  stem, stem_len)))
          return _len;
    }
    /* Scrubbing preserves byte count. Only the results lookup needs

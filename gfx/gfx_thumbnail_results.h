@@ -50,6 +50,8 @@ unsigned gfx_thumbnail_result_type_of(const char *dir);
 /* @src with & * / : ` " < > ? \ | as '_', as the thumbnail
  * repository names files. Returns the length written. */
 size_t gfx_thumbnail_scrub_name(char *s, size_t len, const char *src);
+/* Replace characters in a writable NUL-terminated name without resizing it. */
+void gfx_thumbnail_scrub_name_in_place(char *s);
 /* The thumbnails/<system> folder for a db_name: "MAME" for any
  * "MAME...", else the first of "A|B" without its extension. */
 size_t gfx_thumbnail_system_name(char *s, size_t len, const char *db_name);

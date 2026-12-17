@@ -108,15 +108,21 @@ unsigned gfx_thumbnail_result_type_of(const char *dir)
    return GFX_THUMBNAIL_RESULT_TYPES;
 }
 
-size_t gfx_thumbnail_scrub_name(char *s, size_t len, const char *src)
+void gfx_thumbnail_scrub_name_in_place(char *s)
 {
    char *p;
-   if (!s || !len)
-      return 0;
-   strlcpy(s, src ? src : "", len);
    for (p = s; (p = strpbrk(p, "&*/:`\"<>?\\|")); p++)
       *p = '_';
-   return strlen(s);
+}
+
+size_t gfx_thumbnail_scrub_name(char *s, size_t len, const char *src)
+{
+   size_t n;
+   if (!s || !len)
+      return 0;
+   n = strlcpy(s, src ? src : "", len);
+   gfx_thumbnail_scrub_name_in_place(s);
+   return n < len ? n : len - 1;
 }
 
 size_t gfx_thumbnail_system_name(char *s, size_t len, const char *db_name)
