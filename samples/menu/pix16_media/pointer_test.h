@@ -121,6 +121,61 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
          && pix->grid_count == 12 * PIX16_GRID_PER_PAGE + 1
          && pix->hits[11].value == pix->grid_map[pix->grid_count - 1]);
    pix->grid_page = pix->grid_pages = pix->hit_count = 0;
+   menu_entries_clear(list);
+   for (i = 0; i < 300; i++)
+   {
+      char name[32];
+      snprintf(name, sizeof(name), "Long%03u.lpl", (unsigned)i);
+      menu_entries_append(list, name, "", MENU_ENUM_LABEL_PLAYLIST_COLLECTION_ENTRY,
+            FILE_TYPE_PLAYLIST_COLLECTION, 0, 0, NULL);
+   }
+   pix->order_open = true;
+   pix16_order_fill(pix, false);
+   CHECK("large library exposes every system", pix->order_n == 300);
+   if (pix->order_n == 300)
+   {
+      pix->order_sel = 0;
+      pix16_draw_order(pix, true);
+      menu_st->driver_ctx->wheel_scroll(pix, 400);
+      pix16_draw_order(pix, true);
+      CHECK("wheel reaches system 300", pix->order_sel == 299
+            && pix->order_begin + pix->scroll_rows == 300);
+      pix16_mg_open(pix);
+      CHECK("system 300 has the right actions", !strcmp(pix->mg_member, "Long299"));
+      pix16_mg_apply(pix, PIX16_MG_MERGE);
+      CHECK("merge targets include systems past 255", pix16_mg_pick_count(pix) == 299
+            && strstr(pix16_mg_pick_text(pix, 298), "Long298"));
+      pix->mg_open = pix->mg_pick = false;
+      pix16_order_move(pix, -1);
+      {
+         char *path = pix16_order_file();
+         CHECK("saved order fixture has a fresh path", path && !path_is_valid(path));
+         if (path && !path_is_valid(path))
+         {
+            CHECK("save large library order", pix16_order_commit(pix));
+            pix16_order_load();
+            pix16_order_fill(pix, false);
+            CHECK("saved order survives reload past 255", pix16_order_n == 300
+                  && pix16_order_rank(list, 299) == 298 && pix16_order_rank(list, 298) == 299);
+            pix16_grid_build(pix);
+            CHECK("large library grid follows saved order", pix->grid_count == 300
+                  && pix->grid_map[298] == 299 && pix->grid_map[299] == 298);
+            /* Keep saved entries that are absent from a later scan. */
+            pix->order_n = 2;
+            pix->order_sel = 0;
+            pix16_order_move(pix, 1);
+            CHECK("save order with absent systems", pix16_order_commit(pix));
+            pix16_order_load();
+            CHECK("saved order retains absent systems", pix16_order_n == 300
+                  && pix16_order_rank(list, 1) == 0 && pix16_order_rank(list, 0) == 1
+                  && pix16_order_rank(list, 299) == 298 && pix16_order_rank(list, 298) == 299);
+            filestream_delete(path);
+            pix16_order_load();
+         }
+         free(path);
+      }
+      pix->order_sel = pix->order_begin = 0;
+   }
    /* Exercise the modal through the real grid action dispatch. */
    menu_entries_clear(list);
    for (i = 0; i < 2; i++)
@@ -145,7 +200,7 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
       pix16_pointer_up(pix, x, y, 0, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
       CHECK("tap selects without saving", pix->order_open && pix->order_sel == 1);
       {
-         unsigned char slot = pix->order_row[1];
+         size_t slot = pix->order_row[1];
          size_t saved = pix16_order_n;
          pix16_draw_order(pix, true);
          CHECK("last row has no move down target", !pix16_test_tap_action(pix, MENU_ACTION_RIGHT));
@@ -450,13 +505,11 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
 
             /* System Order has its own viewport over the grid. */
             pix->order_open = true;
+            pix16_order_fill(pix, false);
+            CHECK("large library fixture has at least 64 rows", pix->order_n >= 64);
+            if (pix->order_n < 64) break;
             pix->order_n = 64;
             pix->order_sel = 0;
-            for (i = 0; i < pix->order_n; i++)
-            {
-               pix->order_row[i] = (unsigned char)i;
-               pix->order_map[i] = i;
-            }
             before = menu_st->entries.begin;
             pix16_draw_order(pix, kind == 0);
             for (i = 0; i < pix->hit_count; i++)
