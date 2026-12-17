@@ -203,6 +203,14 @@ static void test_render_row(materialui_handle_t *mui, void *userdata,
    (*count)++;
 }
 
+static int test_key_measure(void *data, const char *msg, size_t len, float scale)
+{
+   (void)msg;
+   (void)scale;
+   (*(unsigned*)data)++;
+   return (int)len * 10;
+}
+
 static void test_idle_playlist_stream(materialui_handle_t *mui)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
@@ -251,6 +259,27 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
          CHECK("Counter hidden on stale row", !*mui->entry_index_str);
          mui->flags = saved_flags;
          mui->entry_index_offset = saved_offset;
+      }
+      {
+         materialui_key_width_t key = {0};
+         font_renderer_t renderer = {0};
+         font_data_t font = {0};
+         unsigned calls = 0;
+         char label[] = "Enter";
+         renderer.get_message_width = test_key_measure;
+         font.renderer = &renderer;
+         font.renderer_data = &calls;
+         CHECK("Keyboard width measured once for unchanged key",
+               materialui_key_width(&key, &font, label) == 50
+               && materialui_key_width(&key, &font, label) == 50 && calls == 1);
+         memcpy(label, "Upper", sizeof(label));
+         CHECK("Keyboard width refreshes for in-place change",
+               materialui_key_width(&key, &font, label) == 50 && calls == 2);
+         CHECK("Keyboard width measures full long labels",
+               materialui_key_width(&key, &font, "Longer") == 60 && calls == 3);
+         memset(&key, 0, sizeof(key));
+         CHECK("Keyboard width refreshes after reset",
+               materialui_key_width(&key, &font, label) == 50 && calls == 4);
       }
       {
          materialui_sys_bar_cache_t cache = {0};

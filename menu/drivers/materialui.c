@@ -576,6 +576,13 @@ typedef struct
    char battery_percent_str[MUI_BATTERY_PERCENT_MAX_LENGTH];
 } materialui_sys_bar_cache_t;
 
+/* A single UTF-8 character or an ASCII action such as "Enter". */
+typedef struct
+{
+   int width;
+   char label[6];
+} materialui_key_width_t;
+
 /* This structure holds all runtime parameters
  * for the status bar (used to display auxiliary
  * information at the bottom of the current list
@@ -834,6 +841,7 @@ typedef struct materialui_handle
 
    /* The box's button labels as last measured */
    menu_dialog_label_widths_t label_widths;
+   materialui_key_width_t key_widths[44];
 
    /* The message box's text as last wrapped and measured, by the
     * thread that draws it: a box whose text and font are unchanged
@@ -9483,6 +9491,26 @@ static void materialui_restore_list_alpha(materialui_handle_t *mui, bool animate
       mui->transition_alpha = 1.0f;
 }
 
+/* Candidate text can change in place. Compare the bytes and never
+ * retain a pointer into the keyboard grid. */
+static int materialui_key_width(materialui_key_width_t *key,
+      font_data_t *font, const char *label)
+{
+   size_t len;
+   int width;
+   if (font && key->width > 0 && !strcmp(key->label, label))
+      return key->width;
+
+   len   = strlen(label);
+   width = font_driver_get_message_width(font, label, len, 1.0f);
+   if (font && width > 0 && len < sizeof(key->label))
+   {
+      memcpy(key->label, label, len + 1);
+      key->width = width;
+   }
+   return width;
+}
+
 static void materialui_draw_keyboard(materialui_handle_t *mui,
       gfx_display_t *disp, void *userdata, unsigned dims,
       char *grid[], unsigned selected)
@@ -9497,7 +9525,7 @@ static void materialui_draw_keyboard(materialui_handle_t *mui,
          VIDEO_SCALE_PACK(VIDEO_SCALE_W(dims), height - height / 2),
          dims, mui->colors.list_background, NULL);
 
-   for (i = 0; i < 44; i++)
+   for (i = 0; i < ARRAY_SIZE(mui->key_widths); i++)
    {
       int x, y, w, h, gap;
       const char *label = grid[i];
@@ -9531,8 +9559,8 @@ static void materialui_draw_keyboard(materialui_handle_t *mui,
       /* ASCII keyboard pages spell out the action keys. */
       if (label[1] && w > 4 * gap)
       {
-         int width = font_driver_get_message_width(mui->font_data.list.font,
-               label, strlen(label), 1.0f);
+         int width = materialui_key_width(&mui->key_widths[i],
+               mui->font_data.list.font, label);
          if (width > w - 4 * gap)
             scale = (float)(w - 4 * gap) / width;
       }
@@ -10827,6 +10855,8 @@ static void materialui_layout(materialui_handle_t *mui,
    materialui_init_font(p_disp, &mui->font_data.title, title_font_size, video_is_threaded, "a");
    materialui_init_font(p_disp, &mui->font_data.list, list_font_size, video_is_threaded, "a");
    materialui_init_font(p_disp, &mui->font_data.hint, hint_font_size, video_is_threaded, "t");
+
+   memset(mui->key_widths, 0, sizeof(mui->key_widths));
 
    /* When updating the layout, the system bar
     * cache must be invalidated (since all text
