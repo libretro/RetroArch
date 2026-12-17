@@ -669,7 +669,7 @@ static void large_playlist_progressive(const char *fixture_dir, bool leave)
          break;
    }
    buf = selection_buf();
-   CHECK(previewed && frames > 1 && max_inserts <= MENU_FILEBROWSER_ROW_FRAME_MAX + 1,
+   CHECK(previewed && frames > 1 && max_inserts <= MENU_STAGED_ROW_FRAME_MAX + 1,
          "large playlist rows are built in bounded steps");
    CHECK(buf && buf->size == LARGE_PLAYLIST_ENTRIES,
          "large playlist ends with every entry and no loading row");

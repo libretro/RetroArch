@@ -1262,9 +1262,13 @@ static void menu_filebrowser_row_extension(menu_filebrowser_rows_t *rows)
 static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
 {
    unsigned n = 0;
+   /* Keep smaller listings responsive across several polls. Amortise
+    * the wait between polls for very large listings on fast machines. */
+   size_t row_limit = MIN(MENU_FILEBROWSER_ROW_FRAME_MAX,
+         MAX(MENU_STAGED_ROW_FRAME_MAX, rows->source.size / 4));
    /* This runs on the main thread even with a threaded task queue. */
    retro_perf_tick_t mark = CPU_FEATURES_MARK();
-   while (rows->index < rows->source.size && n < MENU_FILEBROWSER_ROW_FRAME_MAX)
+   while (rows->index < rows->source.size && n < row_limit)
    {
       int appended;
       struct string_list_elem *elem = &rows->source.elems[rows->index];
@@ -5208,7 +5212,7 @@ static void menu_staged_rows_reap(void)
    if (!list)
       return;
    mark = CPU_FEATURES_MARK();
-   while (list->size && n++ < MENU_FILEBROWSER_ROW_FRAME_MAX)
+   while (list->size && n++ < MENU_STAGED_ROW_FRAME_MAX)
    {
       if (!(n & 15) && CPU_FEATURES_MARK_TO_USEC(CPU_FEATURES_MARK() - mark) >= 1000)
          return;
@@ -5363,7 +5367,7 @@ static void menu_staged_rows_step(menu_staged_rows_t *rows)
 {
    unsigned n = 0;
    retro_perf_tick_t mark = CPU_FEATURES_MARK();
-   while (rows->index < rows->size && n++ < MENU_FILEBROWSER_ROW_FRAME_MAX)
+   while (rows->index < rows->size && n++ < MENU_STAGED_ROW_FRAME_MAX)
    {
       if (!(n & 15)
             && CPU_FEATURES_MARK_TO_USEC(CPU_FEATURES_MARK() - mark) >= 2000)

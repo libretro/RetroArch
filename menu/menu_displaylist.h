@@ -446,7 +446,8 @@ enum filebrowser_enums filebrowser_get_type(void);
  * each frame's step runs to its time budget, at most ROW_FRAME_MAX
  * rows (the bound where the clock is coarse). */
 #define MENU_FILEBROWSER_ROW_BATCH 512
-#define MENU_FILEBROWSER_ROW_FRAME_MAX 2048
+#define MENU_FILEBROWSER_ROW_FRAME_MAX 8192
+#define MENU_STAGED_ROW_FRAME_MAX 2048
 #define MENU_FILEBROWSER_CACHE_WINDOW 256
 #define MENU_FILEBROWSER_CACHE_FOLDERS 4
 void menu_displaylist_filebrowser_poll(void);
