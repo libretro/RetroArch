@@ -76,7 +76,7 @@
  * pictures. Mixed pictures support deblocking within uniform-mode slices.
  * In an unfiltered mixed slice, prediction may cross a pair-mode switch
  * after an all-PCM prefix or a prefix of Intra16 macroblocks with no coded
- * AC or subsampled chroma residual. Other prefixes require PCM after the switch.
+ * AC on any plane. Other prefixes require PCM after the switch.
  * Constrained Baseline encoding lives
  * in rh264_encode.c. Out-of-scope streams are
  * refused at the parameter-set or slice level rather than decoded
@@ -5013,7 +5013,11 @@ static int rh264_decode_islice(rh264_bits *b,const rh264_sps *sps,
          return -1;
       if (f->mbaff)
       {
-         int count = mb_type == 25 ? 16 : (mb_type >= 1 && mb_type <= 4 ? 0 : -1);
+         /* Chroma DC has a separate coeff_token table. Only AC counts
+          * enter the neighbouring block contexts of Intra16 MBs. */
+         int dc_only_limit = f->mono || f->c444 ? 4 : 8;
+         int count = mb_type == 25 ? 16 :
+               (mb_type >= 1 && mb_type <= dc_only_limit ? 0 : -1);
          if (mbaddr == sh->first_mb_in_slice) prefix_count = count;
          else if (count != prefix_count) prefix_count = -1;
          context_end[field_pair] = mbaddr + 1;
