@@ -1743,6 +1743,19 @@ static void run_ac3_packets(void)
    w.packets[(w.next + 1) % WDMKS_PACKETS].pending = true;
    check(wdmks_wait_writable(&w, half * 2) == half * 2,
          "one reachable carrier packet reports stereo float input bytes");
+   {
+      unsigned calls = ioctl_calls;
+      w.next = 0;
+      w.packet_bytes = sizeof(expected);
+      w.packets[0].pending = true;
+      memset(gather, 0x55, sizeof(pcm));
+      memset(expected, 0x55, sizeof(expected));
+      packet_result = ERROR_OPERATION_ABORTED;
+      check(wdmks_write(&w, pcm, sizeof(pcm)) == -1 && w.packets[0].pending
+            && !memcmp(gather, expected, sizeof(expected)) && ioctl_calls == calls,
+            "fatal packet completion stops AC-3 wrapping and submission");
+      packet_result = ERROR_IO_INCOMPLETE;
+   }
    rac3_encoder_free(w.ac3);
 }
 

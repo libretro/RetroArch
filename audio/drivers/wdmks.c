@@ -3025,11 +3025,14 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
             wdmks_packet_t *p = &w->packets[w->next];
             bool fits = w->packet_bytes >= IEC61937_AC3_BURST_BYTES;
             bool direct = n && fits && wdmks_packet_writable(w, p);
-            size_t  b = n ? iec61937_wrap_ac3(frame, n, 0,
-                  direct ? p->data : burst, IEC61937_AC3_BURST_BYTES) : 0;
+            size_t b;
             ssize_t written;
 
             w->ac3_in_frames = 0;
+            if (!n || (fits && !direct && retro_atomic_load_acquire_int(&w->dead)))
+               return -1;
+            b = iec61937_wrap_ac3(frame, n, 0, direct ? p->data : burst,
+                  IEC61937_AC3_BURST_BYTES);
             if (!b)
                return -1;
             if (direct)
@@ -3041,15 +3044,7 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
             }
             /* The burst goes out as the carrier's own samples, which
              * is what the packet path below already does. */
-            if (fits)
-            {
-               /* The packet stayed busy for this write. */
-               if (retro_atomic_load_acquire_int(&w->dead))
-                  return -1;
-               written = 0;
-            }
-            else
-               written = wdmks_write_packets(w, burst, b);
+            written = fits ? 0 : wdmks_write_packets(w, burst, b);
             if (written < 0)
                return -1;
             if ((size_t)written < b)
