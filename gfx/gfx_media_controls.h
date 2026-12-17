@@ -80,7 +80,7 @@ typedef struct gfx_media_view
    unsigned directions;
    unsigned audio_track_number;
    int hover;
-   bool visible, row_focus, dragging, subtitle_tracks;
+   bool visible, row_focus, dragging, subtitle_tracks, button_pressed;
    bool compact_captions;
    bool settings_preview, audio_tracks, shaders, image, statusbars_hidden;
    bool dvd;

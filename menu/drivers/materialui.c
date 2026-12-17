@@ -678,6 +678,11 @@ typedef struct materialui_handle
    menu_input_pointer_t pointer;                      /* int64_t alignment */
    menu_media_controls_t media;
    float scrub_progress;
+   unsigned media_button_count;
+   struct
+   {
+      float hover, press;
+   } media_buttons[ARRAY_SIZE(((gfx_media_layout_t*)0)->buttons)];
    struct
    {
       retro_time_t ready;
@@ -10364,24 +10369,46 @@ static void materialui_draw_media_tip(materialui_handle_t *mui,
 
 static bool materialui_draw_media_button(void *driver, gfx_display_t *disp,
       void *userdata, unsigned dims, const gfx_media_rect_t *button,
-      bool primary, bool paused, bool focused)
+      bool primary, bool paused, bool focused, bool enabled)
 {
    materialui_handle_t *mui = (materialui_handle_t*)driver;
+   const gfx_media_view_t *view = &mui->media.view;
+   unsigned index = (unsigned)(button - view->layout.buttons);
+   bool selected = focused && view->row_focus && view->focus == index;
+   bool pressed = enabled && view->button_pressed && view->hover == (int)index;
+   bool hover = enabled && !view->dragging && view->hover == (int)index &&
+         (pressed || mui->pointer.type == MENU_POINTER_MOUSE);
+   float highlight = materialui_control_position(&mui->media_buttons[index].hover,
+         hover, hover ? MUI_ANIM_DURATION_TOUCH_IN : MUI_ANIM_DURATION_TOUCH_OUT);
+   float push = materialui_control_position(&mui->media_buttons[index].press,
+         pressed, pressed ? MUI_ANIM_DURATION_TOUCH_IN : MUI_ANIM_DURATION_TOUCH_OUT);
    int size = MIN(button->w, button->h);
+   int inset = enabled ? (int)(size * 0.075f * push + 0.5f) : 0;
    int cx = button->x + button->w / 2;
    int cy = button->y + button->h / 2;
+   bool accent = primary && (!paused || mui->textures.list[MUI_TEXTURE_RESUME]);
    float fill[16], ink[16];
-   if (!primary || (paused && !mui->textures.list[MUI_TEXTURE_RESUME]))
+   unsigned base = accent ? 0x69E1DD : 0x292929;
+   unsigned active = accent ? 0xFFFFFF : 0x0D7373;
+   if (!enabled)
+      highlight = 0.0f;
+   if (selected)
+      base = enabled ? active : 0x374242;
+   hex32_to_rgba_normalized(base, fill, 1.0f);
+   if (highlight > 0.0f && !selected)
    {
-      hex32_to_rgba_normalized(focused ? 0x0D7373 : 0x292929, fill, 1.0f);
-      materialui_draw_indicator(mui, disp, userdata, dims, button->x, button->y,
-            button->w, button->h, size * MUI_CORNER / MUI_MASK_SIZE, fill);
-      return false;
+      unsigned i;
+      hex32_to_rgba_normalized(active, ink, 1.0f);
+      for (i = 0; i < 16; i++)
+         fill[i] += (ink[i] - fill[i]) * highlight * 0.78f;
    }
-   hex32_to_rgba_normalized(focused ? 0xFFFFFF : 0x69E1DD, fill, 1.0f);
+   materialui_draw_indicator(mui, disp, userdata, dims,
+         button->x + inset, button->y + inset,
+         button->w - 2*inset, button->h - 2*inset,
+         (size - 2*inset) * MUI_CORNER / MUI_MASK_SIZE, fill);
+   if (!accent)
+      return false;
    hex32_to_rgba_normalized(0x003735, ink, 1.0f);
-   materialui_draw_indicator(mui, disp, userdata, dims, button->x, button->y,
-         button->w, button->h, size * MUI_CORNER / MUI_MASK_SIZE, fill);
    if (paused)
       materialui_draw_icon(userdata, disp, dims, size,
             GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_RESUME]),
@@ -10626,6 +10653,11 @@ draw_viewer:
    if (!mui->media.view.visible || mui->media.view.image ||
          !mui->media.view.playback.seekable || mui->media.view.playback.duration_us <= 0)
       mui->scrub_progress = 0.0f;
+   if (mui->media_button_count && (!mui->media.view.visible ||
+         mui->media_button_count != mui->media.view.layout.button_count))
+      memset(mui->media_buttons, 0, sizeof(mui->media_buttons));
+   mui->media_button_count = mui->media.view.visible
+         ? mui->media.view.layout.button_count : 0;
    menu_media_controls_draw_custom(&mui->media, p_disp, userdata,
          video_info->dims, mui->font_data.hint.font,
          materialui_draw_media_button,

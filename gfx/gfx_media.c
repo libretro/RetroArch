@@ -874,6 +874,8 @@ void gfx_media_controls_publish(const gfx_media_controls_t *c, gfx_media_mailbox
          }
       }
       v->hover = c->hover;
+      v->button_pressed = c->held && !c->dragging &&
+            c->press_target >= 0 && c->press_target == c->hover;
       v->visible = c->visible;
       v->row_focus = c->row_focus;
       v->dragging = c->dragging;

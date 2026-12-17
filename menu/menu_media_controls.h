@@ -74,7 +74,7 @@ void menu_media_controls_frame(menu_media_controls_t *media);
 /* Return true when the driver supplied the icon in place of the label. */
 typedef bool (*menu_media_button_t)(void *driver, gfx_display_t *display,
       void *userdata, unsigned dims, const gfx_media_rect_t *button,
-      bool primary, bool paused, bool focused);
+      bool primary, bool paused, bool focused, bool enabled);
 typedef void (*menu_media_timeline_t)(void *driver, gfx_display_t *display,
       void *userdata, unsigned dims, const gfx_media_view_t *view, int progress);
 void menu_media_controls_draw_custom(menu_media_controls_t *media,

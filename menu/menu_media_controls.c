@@ -924,7 +924,7 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
       {
          /* On pictures the first button is Shaders, never Play/Pause. */
          if (draw_button(driver, display, userdata, dims, button,
-                  !view->image && !i, view->playback.paused, focused))
+                  !view->image && !i, view->playback.paused, focused, enabled))
             continue;
       }
       else
