@@ -668,6 +668,7 @@ typedef struct materialui_handle
    size_t browser_directory_len; /* excludes any separator added by the join */
    size_t browser_name_offset;
    bool browser_suspended, browser_resume_paused;
+   bool savestate_thumbnail_dirty;
    bool browser_preview;
    bool browser_thumbnails_enabled;
    bool browser_archived;
@@ -2716,6 +2717,10 @@ static void materialui_update_savestate_thumbnail_path(void *data, unsigned i)
                settings->ints.state_slot, &slot_dropdown))
                == MENU_SAVESTATE_ROW_NONE)
    {
+      /* A failed file request can also have MISSING status. Retire
+       * its file state before reusing the empty placeholder. */
+      if (*mui->savestate_thumbnail_file_path)
+         mui->savestate_thumbnail_dirty = true;
       mui->savestate_thumbnail_file_path[0] = '\0';
       mui->savestate_thumbnail_key = 0;
       return;
@@ -2732,7 +2737,9 @@ static void materialui_update_savestate_thumbnail_path(void *data, unsigned i)
                   mui->savestate_thumbnail_key)
             || !path_is_valid(mui->savestate_thumbnail_file_path))
          mui->savestate_thumbnail_file_path[0] = '\0';
-      gfx_thumbnail_reset(&mui->thumbnails.savestate);
+      /* The paired image callback resets missing previews itself.
+       * gfx_thumbnail_request_file() resets before loading a file. */
+      mui->savestate_thumbnail_dirty = true;
    }
 }
 
@@ -2743,20 +2750,23 @@ static void materialui_update_savestate_thumbnail_image(void *data)
    if (!mui)
       return;
 
-   /* If path is empty, just reset thumbnail */
    if (!*mui->savestate_thumbnail_file_path)
    {
-      gfx_thumbnail_reset(&mui->thumbnails.savestate);
+      if (mui->savestate_thumbnail_dirty
+            || mui->thumbnails.savestate.status != GFX_THUMBNAIL_STATUS_MISSING)
+         gfx_thumbnail_reset(&mui->thumbnails.savestate);
       /* Allow showing missing thumbnail placeholder */
       mui->thumbnails.savestate.status = GFX_THUMBNAIL_STATUS_MISSING;
       mui->thumbnails.savestate.alpha  = 1.0f;
    }
-   else if (mui->thumbnails.savestate.status == GFX_THUMBNAIL_STATUS_UNKNOWN)
+   else if (mui->savestate_thumbnail_dirty
+         || mui->thumbnails.savestate.status == GFX_THUMBNAIL_STATUS_UNKNOWN)
       gfx_thumbnail_request_file(
             mui->savestate_thumbnail_file_path,
             &mui->thumbnails.savestate,
             config_get_ptr()->uints.gfx_thumbnail_upscale_threshold);
 
+   mui->savestate_thumbnail_dirty = false;
    mui->thumbnails.savestate.flags |= GFX_THUMB_FLAG_CORE_ASPECT | GFX_THUMB_FLAG_BG_ONLY;
 }
 

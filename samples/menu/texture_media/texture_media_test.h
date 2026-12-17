@@ -424,17 +424,42 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
                {
                   settings_t *settings = config_get_ptr();
                   bool enabled = settings->bools.savestate_thumbnail_enable;
+                  gfx_thumbnail_t *thumb = &slots->thumbnails.savestate;
+                  gfx_thumbnail_init_blank(thumb);
                   settings->bools.savestate_thumbnail_enable = true;
                   materialui_update_savestate_thumbnail_path(slots, 0);
                   CHECK("Slot title skips hidden viewer",
                         slots->savestate_thumbnail_key && !*slots->fullscreen_thumbnail_label);
+                  /* Exercise the placeholder without loading a real slot. */
+                  slots->savestate_thumbnail_file_path[0] = 0;
+                  materialui_update_savestate_thumbnail_image(slots);
+                  CHECK("Slot placeholder consumes pending refresh",
+                        !slots->savestate_thumbnail_dirty && thumb->alpha == 1.0f
+                        && thumb->status == GFX_THUMBNAIL_STATUS_MISSING);
+                  thumb->delay_timer = 1.0f;
+                  materialui_update_savestate_thumbnail_image(slots);
+                  CHECK("Slot placeholder avoids a second reset", thumb->delay_timer == 1.0f);
+                  materialui_update_savestate_thumbnail_path(slots,
+                        MENU_SAVESTATE_THUMBNAIL_FORCE_RELOAD);
+                  CHECK("Slot forced reload defers reset to image callback",
+                        slots->savestate_thumbnail_dirty && thumb->delay_timer == 1.0f);
+                  slots->savestate_thumbnail_file_path[0] = 0;
+                  materialui_update_savestate_thumbnail_image(slots);
+                  CHECK("Slot forced reload resets existing placeholder",
+                        !slots->savestate_thumbnail_dirty && thumb->delay_timer == 0.0f);
                   slots->flags |= MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS;
                   materialui_update_savestate_thumbnail_path(slots, 0);
                   CHECK("Slot title refreshes on a cached path",
                         string_starts_with(materialui_header_title(slots),
                            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_STATE_SLOT)));
+                  thumb->file_hash = 42;
+                  strlcpy(slots->savestate_thumbnail_file_path, "missing.png",
+                        sizeof(slots->savestate_thumbnail_file_path));
                   menu_st->selection_ptr = rows->size;
                   materialui_update_savestate_thumbnail_path(slots, (unsigned)rows->size);
+                  materialui_update_savestate_thumbnail_image(slots);
+                  CHECK("Slot placeholder retires failed file state",
+                        !thumb->file_hash && !slots->savestate_thumbnail_dirty);
                   CHECK("Slot title clears on stale selection",
                         !*materialui_header_title(slots));
                   menu_st->selection_ptr = 0;
