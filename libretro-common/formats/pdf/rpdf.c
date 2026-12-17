@@ -553,6 +553,13 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
    if (page >= p->pages) return NULL;
    obj = rpdf_object(p,p->page[page].object);
    s = p->page[page].media_box;
+   if (s && *s != '[')
+   {
+      unsigned box_id;
+      if (!rpdf_reference(&s, &box_id))
+         return NULL;
+      s = rpdf_object(p, box_id);
+   }
    if (!s || *s++ != '[' || !rpdf_coordinate(&s, &x_min) ||
        !rpdf_coordinate(&s, &y_min) || !rpdf_coordinate(&s, &x_max) ||
        !rpdf_coordinate(&s, &y_max) || *rpdf_space(s) != ']' ||
