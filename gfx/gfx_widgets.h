@@ -322,6 +322,7 @@ typedef struct dispgfx_widget
     * (256) bytes long when statistics or core status messages are
     * active.  Zero means the buffer is empty. */
    size_t gfx_widgets_status_text_len;
+   int status_text_width; /* Positive while text and regular font match */
    char assets_pkg_dir[DIR_MAX_LENGTH];
    char xmb_path[PATH_MAX_LENGTH];                /* TODO/FIXME - decouple from XMB */
    char ozone_path[PATH_MAX_LENGTH];              /* TODO/FIXME - decouple from Ozone */
@@ -546,6 +547,19 @@ static INLINE size_t gfx_widgets_copy_status(char *dst,
    memcpy(dst, src, len);
    dst[len] = '\0';
    return len;
+}
+
+/* Keep the persistent panel copy and its measurement across frames. */
+static INLINE void gfx_widgets_update_status(dispgfx_widget_t *widgets,
+      const char *text, size_t len)
+{
+   if (len == widgets->gfx_widgets_status_text_len
+         && !memcmp(widgets->gfx_widgets_status_text, text, len))
+      return;
+
+   widgets->gfx_widgets_status_text_len = gfx_widgets_copy_status(
+         widgets->gfx_widgets_status_text, text, len);
+   widgets->status_text_width = 0;
 }
 
 #ifdef HAVE_THREADS

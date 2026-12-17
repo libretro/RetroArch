@@ -97,12 +97,16 @@ unsigned *msg_hash_get_uint(enum msg_hash_action type)
 { static unsigned v; (void)type; return &v; }
 
 /* --- font metrics --- */
+unsigned status_measures;
+
 int font_driver_get_message_width(void *font_data, const char *msg,
       size_t len, float scale)
 {
    (void)font_data;
    if (!msg)
       return 0;
+   if (msg == dispwidget_get_ptr()->gfx_widgets_status_text)
+      status_measures++;
    if (len == 0)
       len = strlen(msg);
    /* Deliberately non-zero and proportional: a zero here would make

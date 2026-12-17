@@ -13960,8 +13960,7 @@ static void video_driver_frame_present(const void *data, unsigned width,
          if (!retro_atomic_load_relaxed_int(&p_dispwidget->worker))
 #endif
          {
-            p_dispwidget->gfx_widgets_status_text_len = gfx_widgets_copy_status(
-                  p_dispwidget->gfx_widgets_status_text, status_line, _len);
+            gfx_widgets_update_status(p_dispwidget, status_line, _len);
          }
       }
       else

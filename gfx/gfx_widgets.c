@@ -1260,6 +1260,7 @@ static void gfx_widgets_layout(
 
    /* Recorded here rather than at the call sites, so context reset
     * and the in-place rebuild cannot disagree on what is loaded. */
+   p_dispwidget->status_text_width = 0;
    strlcpy(p_dispwidget->last_font_path, font_path ? font_path : "",
          sizeof(p_dispwidget->last_font_path));
 
@@ -2289,9 +2290,16 @@ static void gfx_widgets_frame_state(void *data)
          txt_len = p_dispwidget->gfx_widgets_status_text_len;
       }
 
-      txt_width    = font_driver_get_message_width(
-            p_dispwidget->gfx_widget_fonts.regular.font,
-            txt, txt_len, 1.0f);
+      txt_width = p_dispwidget->status_text_width;
+      if (txt_width <= 0)
+      {
+         txt_width = font_driver_get_message_width(
+               p_dispwidget->gfx_widget_fonts.regular.font,
+               txt, txt_len, 1.0f);
+         /* The translated fallback may change independently. */
+         if (txt == p_dispwidget->gfx_widgets_status_text)
+            p_dispwidget->status_text_width = txt_width;
+      }
       total_width  = txt_width
          + p_dispwidget->simple_widget_padding * 2;
 
@@ -3132,11 +3140,7 @@ void gfx_widgets_worker_step(void *data,
 
    /* The panels' text, carried with the frame */
    if (status_text_len)
-   {
-      memcpy(p_dispwidget->gfx_widgets_status_text, status_text,
-            status_text_len + 1);
-      p_dispwidget->gfx_widgets_status_text_len = status_text_len;
-   }
+      gfx_widgets_update_status(p_dispwidget, status_text, status_text_len);
    /* What the frame carried, not what the setting says now: this runs
     * on the video thread under the threaded wrapper. */
    gfx_animation_update_widgets(video_info->frame_time,
