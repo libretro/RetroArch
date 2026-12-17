@@ -1640,14 +1640,20 @@ static int pix16_text(pix16_t *pix, int x, int y, const char *s,
    return (int)n * PIX16_UNIT_W;
 }
 
-static size_t pix16_units(const char *s)
+/* For a fit check, stop as soon as the next glyph exceeds the limit. */
+static size_t pix16_measure_units(const char *s, size_t limit)
 {
    size_t n = 0;
    if (!s)
       return 0;
-   while (*s)
+   while (*s && n <= limit)
       n += (size_t)pix16_cp_units(pix16_utf8_next(&s));
    return n;
+}
+
+static size_t pix16_units(const char *s)
+{
+   return pix16_measure_units(s, (size_t)-1);
 }
 
 /* Width of a string in pixels, unscaled */
@@ -1665,7 +1671,7 @@ static size_t pix16_strlen_glyphs(const char *s)
 /* Width of s once cut to cols columns */
 static int pix16_text_w_max(const char *s, size_t cols)
 {
-   int w = pix16_text_w(s);
+   int w = (int)pix16_measure_units(s, cols * 2) * PIX16_UNIT_W;
    return w < (int)cols * PIX16_GLYPH_W ? w : (int)cols * PIX16_GLYPH_W;
 }
 
@@ -1775,20 +1781,25 @@ static const char *pix16_msg(enum msg_hash_enums id)
 }
 
 /* Text that fits in max_chars, adding ".." when truncated */
+static void pix16_text_ellipsis(pix16_t *pix, int x, int y, const char *s,
+      uint16_t color, size_t max_chars)
+{
+   if (max_chars > 2)
+   {
+      int w = pix16_text(pix, x, y, s, color, 1, max_chars - 2);
+      pix16_text(pix, x + w, y, "..", color, 1, 0);
+   }
+}
+
 static void pix16_text_fit(pix16_t *pix, int x, int y, const char *s,
       uint16_t color, size_t max_chars)
 {
-   size_t len = pix16_strlen_glyphs(s);
-   if (max_chars == 0)
+   if (!max_chars)
       return;
-   if (len <= max_chars)
+   if (pix16_measure_units(s, max_chars * 2) <= max_chars * 2)
       pix16_text(pix, x, y, s, color, 1, 0);
-   else if (max_chars > 2)
-   {
-      int w = pix16_text(pix, x, y, s, color, 1, max_chars - 2);
-      pix16_text(pix, x + w, y,
-            "..", color, 1, 0);
-   }
+   else
+      pix16_text_ellipsis(pix, x, y, s, color, max_chars);
 }
 
 /* Milliseconds a moving label (its text at its place) has been on
@@ -1821,6 +1832,21 @@ static retro_time_t pix16_tick_ms(pix16_t *pix, const char *s, int x, int y)
    return (now - pix->tick[slot].t0) / 1000;
 }
 
+/* Keep a cell of overhang for accents and shadows. Walk into the
+ * original UTF-8 string and rasterise only the visible stretch. */
+static void pix16_ticker_span(pix16_t *pix, int x, int y, const char *s,
+      uint16_t color)
+{
+   int right = pix->clip_x1 + PIX16_GLYPH_W;
+   if (x >= right)
+      return;
+   while (*s && x + 2 * PIX16_GLYPH_W < pix->clip_x0)
+      x += pix16_cp_units(pix16_utf8_next(&s)) * PIX16_UNIT_W;
+   if (*s && x < right)
+      pix16_text(pix, x, y, s, color, 1,
+            (size_t)(right - x) / PIX16_GLYPH_W + 2);
+}
+
 /* Selected rows: a label too long for its space sits still for a
  * second, then scrolls to the left, loops round and rests again */
 #define PIX16_TICK_WAIT_MS 1000
@@ -1829,25 +1855,25 @@ static retro_time_t pix16_tick_ms(pix16_t *pix, const char *s, int x, int y)
 static void pix16_text_ticker(pix16_t *pix, int x, int y, const char *s,
       uint16_t color, size_t max_chars, bool selected)
 {
-   size_t len = pix16_strlen_glyphs(s);
+   int width;
    int off = 0;
    int cx0, cy0, cx1, cy1;
 
-   if (!selected || len <= max_chars || max_chars < 3)
+   if (!selected || pix->reduced_motion || max_chars < 3)
    {
       pix16_text_fit(pix, x, y, s, color, max_chars);
       return;
    }
-   if (pix->reduced_motion)
+   width = pix16_text_w(s);
+   if ((size_t)width <= max_chars * PIX16_GLYPH_W)
    {
-      /* resting only: no scrolling */
-      pix16_text_fit(pix, x, y, s, color, max_chars);
+      pix16_text(pix, x, y, s, color, 1, 0);
       return;
    }
 
    {
       retro_time_t ms = pix16_tick_ms(pix, s, x, y);
-      int period      = pix16_text_w(s) + PIX16_TICK_GAP * PIX16_GLYPH_W;
+      int period      = width + PIX16_TICK_GAP * PIX16_GLYPH_W;
       int scroll_ms   = period * 1000 / PIX16_TICK_PX_S;
       if (ms >= PIX16_TICK_WAIT_MS)
       {
@@ -1858,8 +1884,7 @@ static void pix16_text_ticker(pix16_t *pix, int x, int y, const char *s,
       }
       if (off == 0)
       {
-         /* resting: the start of the name, cut at the edge */
-         pix16_text_fit(pix, x, y, s, color, max_chars);
+         pix16_text_ellipsis(pix, x, y, s, color, max_chars);
          return;
       }
       cx0 = pix->clip_x0; cy0 = pix->clip_y0;
@@ -1867,8 +1892,8 @@ static void pix16_text_ticker(pix16_t *pix, int x, int y, const char *s,
       pix16_clip_set(pix, x > cx0 ? x : cx0, cy0,
             x + (int)max_chars * PIX16_GLYPH_W + 1 < cx1
                ? x + (int)max_chars * PIX16_GLYPH_W + 1 : cx1, cy1);
-      pix16_text(pix, x - off, y, s, color, 1, 0);
-      pix16_text(pix, x - off + period, y, s, color, 1, 0);
+      pix16_ticker_span(pix, x - off, y, s, color);
+      pix16_ticker_span(pix, x - off + period, y, s, color);
       pix->clip_x0 = cx0; pix->clip_y0 = cy0;
       pix->clip_x1 = cx1; pix->clip_y1 = cy1;
    }
@@ -3268,7 +3293,8 @@ static void pix16_art_draw(pix16_t *pix, const struct pix16_art *art,
     * set, whatever shape the console is; a very wide one is pulled back
     * in so it never spills out of the box */
    int zoom   = ((bh * 3 / 4) * 100) / (int)art->h;
-   int x, y, ox, oy;
+   int x, y, ox, oy, left, right, top, bottom;
+   unsigned step, remainder, first, phase;
 
    if (zoom < 1)
       zoom = 1;
@@ -3285,21 +3311,37 @@ static void pix16_art_draw(pix16_t *pix, const struct pix16_art *art,
    ox = bx + (bw - (int)dw) / 2;
    oy = by + (bh - (int)dh) / 2;
 
-   for (y = 0; y < (int)dh; y++)
+   left   = ox < pix->clip_x0 ? pix->clip_x0 - ox : 0;
+   right  = ox + (int)dw > pix->clip_x1 ? pix->clip_x1 - ox : (int)dw;
+   top    = oy < pix->clip_y0 ? pix->clip_y0 - oy : 0;
+   bottom = oy + (int)dh > pix->clip_y1 ? pix->clip_y1 - oy : (int)dh;
+   if (left >= right || top >= bottom)
+      return;
+
+   /* Advance floor(x * width / dw) by its integer and fractional
+    * parts. Start at the clipped column so the sampling grid stays put. */
+   step      = art->w / dw;
+   remainder = art->w % dw;
+   first     = (unsigned)left * art->w / dw;
+   phase     = (unsigned)left * art->w % dw;
+   for (y = top; y < bottom; y++)
    {
       unsigned sy = (unsigned)y * art->h / dh;
-      int py      = oy + y;
-      if (py < pix->clip_y0 || py >= pix->clip_y1)
-         continue;
-      for (x = 0; x < (int)dw; x++)
+      size_t si   = (size_t)sy * art->w + first;
+      unsigned fraction = phase;
+      uint16_t *dst = pix->fb + (size_t)(oy + y - pix->fb_y) * pix->fb_stride
+            + (ox + left - pix->fb_x);
+      for (x = left; x < right; x++, dst++)
       {
-         unsigned sx = (unsigned)x * art->w / dw;
-         size_t   si = (size_t)sy * art->w + sx;
-         int px      = ox + x;
-         if (px < pix->clip_x0 || px >= pix->clip_x1 || !art->mask[si])
-            continue;
-         pix->fb[(size_t)(py - pix->fb_y) * pix->fb_stride
-               + (px - pix->fb_x)] = art->px[si];
+         if (art->mask[si])
+            *dst = art->px[si];
+         si += step;
+         fraction += remainder;
+         if (fraction >= dw)
+         {
+            fraction -= dw;
+            si++;
+         }
       }
    }
 }
