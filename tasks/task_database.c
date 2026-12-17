@@ -390,6 +390,7 @@ typedef struct database_state_handle
    /* The member the every-member pass and the archive's entries go on
     * from in the next step, and the scan's extensions, split once. */
    size_t member_next;
+   size_t member_first;   /* earliest hit in directory order */
    size_t member_pending; /* not yet matched or permanently excluded */
    struct string_list *member_exts;
    /* The lookup's pass, and whether archive_crc holds the archive's
@@ -3293,7 +3294,10 @@ static enum scan_verdict task_database_pass_begin(
    db_state->member_next = 0;
    db_state->crc_pass    = (uint8_t)pass;
    if (pass == DB_CRC_PASS_EVERY)
+   {
+      db_state->member_first   = db_state->members->count;
       db_state->member_pending = db_state->members->count;
+   }
    return SCAN_VERDICT_CONTINUE;
 }
 
@@ -3534,7 +3538,12 @@ static enum scan_verdict task_database_iterate_every(
          if (hits->count)
          {
             if (task_database_every_hold(mb, i, hits, name))
+            {
+               /* A later database can match an earlier member. */
+               if (k < db_state->member_first)
+                  db_state->member_first = k;
                db_state->member_pending--;
+            }
             n++;
          }
          database_info_list_free(hits);
@@ -3558,24 +3567,16 @@ static enum scan_verdict task_database_iterate_every(
    return database_info_list_iterate_next(db_state);
 }
 
-/* Every member hit is the one record; its first member in @first. */
-static bool task_database_every_one(const scan_members_t *m, size_t *first)
+/* All hits refer to the same database record as the first hit. */
+static bool task_database_every_one(const scan_members_t *m, size_t first)
 {
    size_t k;
-   size_t f = m->count;
-
-   for (k = 0; k < m->count; k++)
-   {
-      if (!m->list[k].hit)
-         continue;
-      if (f == m->count)
-         f = k;
-      else if (   m->list[k].hit_db  != m->list[f].hit_db
-               || m->list[k].hit_crc != m->list[f].hit_crc)
+   for (k = first + 1; k < m->count; k++)
+      if (   m->list[k].hit
+          && (   m->list[k].hit_db  != m->list[first].hit_db
+              || m->list[k].hit_crc != m->list[first].hit_crc))
          return false;
-   }
-   *first = f;
-   return f < m->count;
+   return true;
 }
 
 /* The archive's passes are over: the members it held are its entries,
@@ -3588,13 +3589,10 @@ static enum scan_verdict task_database_archive_end(
    scan_members_t *m = db_state->members;
    size_t          len = strlen(name);
    size_t          first;
-   size_t          k = 0;
+   size_t          k = db_state->member_first;
    unsigned        n = 0;
 
-   if (m)
-      while (k < m->count && !m->list[k].hit)
-         k++;
-   if (!m || k == m->count)
+   if (!m || db_state->crc_pass != DB_CRC_PASS_EVERY || k >= m->count)
       return database_info_list_iterate_end_no_match(_db, db, db_state,
             name, path_contains_compressed_file);
 
@@ -3827,7 +3825,7 @@ static enum scan_verdict task_database_archive_next(
       database_info_handle_t *db, const char *name,
       bool path_contains_compressed_file)
 {
-   size_t first;
+   size_t first = db_state->member_first;
 
    if (   (   db_state->crc_pass == DB_CRC_PASS_MEMBER
            || db_state->crc_pass == DB_CRC_PASS_SETFP)
@@ -3850,8 +3848,10 @@ static enum scan_verdict task_database_archive_next(
     * it.  A disc track's record never is: Flycast lists zip but loads
     * every zip as a Naomi cart. */
    if (   db_state->crc_pass == DB_CRC_PASS_EVERY
-       && task_database_every_one(db_state->members, &first)
+       && !db_state->member_next
+       && first < db_state->members->count
        && db_state->members->list[first].hit_arc
+       && task_database_every_one(db_state->members, first)
        && task_database_opens_archive_ext(_db, db_state,
             db_state->members->list[first].hit_db, path_get_extension(name)))
    {
