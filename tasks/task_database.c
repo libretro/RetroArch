@@ -3411,34 +3411,43 @@ static enum scan_verdict task_database_iterate_every(
    size_t          k;
    unsigned        n   = 0;
 
-   /* The cheap question first: a database no member can be looked up
-    * in costs no index walk. */
-   for (k = db_state->member_next; k < m->count; k++)
-      if (task_database_member_gate(_db, db_state, i, &m->list[k]))
-         break;
-   if (k == m->count || !rdb || !*rdb)
+   /* No member can match a database without a core claim unless
+    * the scan explicitly ignores core matching. */
+   if (   !rdb || !*rdb
+       || (   !(_db->flags & DB_HANDLE_FLAG_SCAN_WITHOUT_CORE_MATCH)
+           && (!db_state->claim_exts[i] || !db_state->claim_exts[i]->size)))
    {
       db_state->member_next = 0;
       return database_info_list_iterate_next(db_state);
    }
 
-   if (   !(db_state->flags[i] & DB_STATE_FLAG_SIZE_CHECKED)
-       && !task_database_fill_db_min_max(db_state, NULL))
-      return SCAN_VERDICT_CONTINUE;
-
-   for (; k < m->count; k++)
+   for (k = db_state->member_next; k < m->count; k++)
    {
       database_info_list_t  indexed;
       scan_member_t        *mb    = &m->list[k];
       database_info_list_t *hits  = NULL;
       bool                  query = false;
+      bool             size_known = (db_state->flags[i]
+            & DB_STATE_FLAG_SIZE_CHECKED) != 0;
 
-      if (!task_database_member_gate(_db, db_state, i, mb))
-         continue;
+      /* Build the index only on the first eligible member. Resume
+       * there if the build yields, skipping the rejected prefix. */
+      if (!size_known)
+      {
+         if (!task_database_member_gate(_db, db_state, i, mb))
+            continue;
+         if (!task_database_fill_db_min_max(db_state, NULL))
+         {
+            db_state->member_next = k;
+            return SCAN_VERDICT_CONTINUE;
+         }
+      }
       if (   db_state->min_sizes[i] > 0
           && (   !mb->size
               || db_state->min_sizes[i] > (int64_t)mb->size
               || db_state->max_sizes[i] < (int64_t)mb->size))
+         continue;
+      if (size_known && !task_database_member_gate(_db, db_state, i, mb))
          continue;
       if (   db_state->crc_index[i]
           && database_info_list_lookup_crc(&indexed, db_state->crc_index[i],
