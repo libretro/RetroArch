@@ -12982,7 +12982,7 @@ static void ozone_cover_sublabel(ozone_cover_t *cover,
       const struct playlist_entry *entry, bool enabled,
       const char *default_core, const char *default_name)
 {
-   size_t len;
+   size_t len = 0;
    size_t system_len = 0;
    size_t core_size = sizeof(cover->sublabel);
    const char *core_name;
@@ -13007,10 +13007,9 @@ static void ozone_cover_sublabel(ozone_cover_t *cover,
       if (len + 1 < core_size)
       {
          cover->sublabel[len++] = ' ';
-         utf8cpy(cover->sublabel + len, core_size - len, core_name, core_size - len);
+         len += utf8cpy(cover->sublabel + len, core_size - len, core_name, core_size - len);
       }
    }
-   len = strlen(cover->sublabel);
    if (system_len && len + 1 < sizeof(cover->sublabel))
    {
       if (len)
