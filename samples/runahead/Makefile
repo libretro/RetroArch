@@ -60,7 +60,7 @@ INSTANCE_OBJS   := runahead_copy_instance_test.o $(filter-out runahead_copy_test
 # loaded
 ELF_CORES := unique_core.so plain_core.so
 
-all: $(TARGET) $(CHECK_TARGET) $(INSTANCE_TARGET) runahead_tmpdir_test runahead_tmpdir_switch2_test $(ELF_CORES)
+all: $(TARGET) $(CHECK_TARGET) $(INSTANCE_TARGET) runahead_tmpdir_test runahead_tmpdir_switch2_test runahead_tmpdir_android_test $(ELF_CORES)
 
 # GNU ld and lld both keep the binding
 unique_core.so: elf_core.c
@@ -83,10 +83,15 @@ input_list_fragment.c: $(CORE_DIR)/runahead.c
 # runahead_tmp_dir_private(), against real directories
 runahead_tmpdir_fragment.c: $(CORE_DIR)/runahead.c
 	sed -n '/===== BEGIN runahead tmp dir check =====/,/===== END runahead tmp dir check =====/p' $< > $@
+runahead_tmpdir_alloc_fragment.c: $(CORE_DIR)/runahead.c
+	sed -n '/===== BEGIN runahead tmpdir alloc =====/,/===== END runahead tmpdir alloc =====/p' $< > $@
+TMPDIR_ANDROID_OBJS := $(call sample_objs,$(LIBRETRO_COMM_DIR)/compat/compat_strl.o $(LIBRETRO_COMM_DIR)/compat/compat_strldup.o)
 runahead_tmpdir_test: runahead_tmpdir_test.c runahead_tmpdir_fragment.c
 	$(CC) $(CFLAGS) $(flags) -o $@ runahead_tmpdir_test.c $(LDFLAGS)
 runahead_tmpdir_switch2_test: runahead_tmpdir_test.c runahead_tmpdir_fragment.c
 	$(CC) $(CFLAGS) $(flags) -D__SWITCH2__ -o $@ runahead_tmpdir_test.c $(LDFLAGS)
+runahead_tmpdir_android_test: runahead_tmpdir_test.c runahead_tmpdir_fragment.c runahead_tmpdir_alloc_fragment.c $(TMPDIR_ANDROID_OBJS)
+	$(CC) $(CFLAGS) $(flags) -DANDROID -o $@ runahead_tmpdir_test.c $(TMPDIR_ANDROID_OBJS) $(LDFLAGS)
 
 preempt_slab_fragment.c: $(CORE_DIR)/runahead.c
 	sed -n '/===== BEGIN preempt slab =====/,/===== END preempt slab =====/p' $< > $@
@@ -111,16 +116,17 @@ $(CHECK_TARGET): $(CHECK_OBJS)
 $(INSTANCE_TARGET): $(INSTANCE_OBJS)
 	$(CC) -o$@ $(INSTANCE_OBJS) $(LDFLAGS)
 
-check: $(TARGET) $(CHECK_TARGET) $(INSTANCE_TARGET) runahead_tmpdir_test runahead_tmpdir_switch2_test $(ELF_CORES)
+check: $(TARGET) $(CHECK_TARGET) $(INSTANCE_TARGET) runahead_tmpdir_test runahead_tmpdir_switch2_test runahead_tmpdir_android_test $(ELF_CORES)
 	./$(TARGET)
 	./$(CHECK_TARGET)
 	./$(INSTANCE_TARGET)
 	./runahead_tmpdir_test
 	./runahead_tmpdir_switch2_test
+	./runahead_tmpdir_android_test
 
 clean:
 	rm -rf $(SAMPLE_OBJDIR)
-	rm -f $(OBJS) runahead_copy_check_test.o runahead_copy_instance_test.o runahead_copy_fragment.c preempt_mask_fragment.c dense_cache_fragment.c preempt_slab_fragment.c input_list_fragment.c runahead_tmpdir_fragment.c
-	rm -f $(TARGET) $(CHECK_TARGET) $(INSTANCE_TARGET) runahead_tmpdir_test runahead_tmpdir_switch2_test $(ELF_CORES)
+	rm -f $(OBJS) runahead_copy_check_test.o runahead_copy_instance_test.o runahead_copy_fragment.c preempt_mask_fragment.c dense_cache_fragment.c preempt_slab_fragment.c input_list_fragment.c runahead_tmpdir_fragment.c runahead_tmpdir_alloc_fragment.c
+	rm -f $(TARGET) $(CHECK_TARGET) $(INSTANCE_TARGET) runahead_tmpdir_test runahead_tmpdir_switch2_test runahead_tmpdir_android_test $(ELF_CORES)
 
 .PHONY: clean all check

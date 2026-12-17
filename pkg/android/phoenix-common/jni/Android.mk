@@ -230,7 +230,10 @@ ifneq ($(META_QUEST_BUILD),1)
    DEFINES += -DHAVE_OVERLAY
 endif
 
-DEFINES += -DHAVE_LINK
+# libco/x86.c makes .data executable, which SELinux refuses since Android 10
+ifneq ($(TARGET_ARCH_ABI),x86)
+   DEFINES += -DHAVE_LINK
+endif
 
 ifeq ($(HAVE_RETROSSL),1)
    DEFINES += -DHAVE_RETROSSL

@@ -503,6 +503,7 @@ void runahead_secondary_core_destroy(void *data)
    }
 }
 
+/* ===== BEGIN runahead tmpdir alloc ===== */
 static char *get_tmpdir_alloc(const char *override_dir)
 {
    char *path         = NULL;
@@ -534,8 +535,10 @@ static char *get_tmpdir_alloc(const char *override_dir)
 #endif
 #else
    const char *src    = NULL;
-#if defined ANDROID
-   src                = override_dir;
+#ifdef ANDROID
+   src                = android_app_cores_dir();
+   if (!src || !*src)
+      src             = override_dir;
 #else
    {
       char *tmpdir    = getenv("TMPDIR");
@@ -556,6 +559,7 @@ static char *get_tmpdir_alloc(const char *override_dir)
 #endif
    return path;
 }
+/* ===== END runahead tmpdir alloc ===== */
 
 /* ===== BEGIN runahead tmp dir check =====
  * Whether the copy may go into @dir. On Windows, Android and the
