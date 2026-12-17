@@ -2048,8 +2048,7 @@ typedef struct coreaudio_mic
    size_t ring_size;
    bool ring_init;
    /* The reader's park, notified by the capture callback after each
-    * slice it writes (and on the ones it cannot: a full ring still
-    * moves the epoch, so a parked reader re-checks). An eventcount,
+    * slice it publishes. An eventcount,
     * as in sdl2_audio's mic: the callback's notify is an atomic bump
     * and a load with no reader parked - no lock ever on the capture
     * thread - and the reader's timed waits re-check the ring inside
@@ -2117,7 +2116,8 @@ static OSStatus coreaudio_mic_input_cb(void *ref,
 {
    coreaudio_mic_t *mic = (coreaudio_mic_t*)ref;
    AudioBufferList list;
-   size_t bytes;
+   size_t bytes, got = 0;
+   void *span = NULL;
 
    (void)bus;
    (void)io_data;
@@ -2131,34 +2131,44 @@ static OSStatus coreaudio_mic_input_cb(void *ref,
    if (!bytes || bytes > mic->cb_buf_size)
       return noErr;
 
+   /* Render into unpublished FIFO storage whenever a slice fits in
+    * one span. The consumer can only increase the available room. */
+   if (bytes <= mic->ring_size
+         && retro_spsc_write_avail(&mic->ring) >=
+            mic->ring.capacity - mic->ring_size + bytes)
+      retro_spsc_write_reserve(&mic->ring, &span, bytes);
+
    list.mNumberBuffers              = 1;
    list.mBuffers[0].mNumberChannels = mic->format.mChannelsPerFrame;
    list.mBuffers[0].mDataByteSize   = (UInt32)bytes;
-   list.mBuffers[0].mData           = mic->cb_buf;
+   list.mBuffers[0].mData           = span ? span : mic->cb_buf;
 
    if (AudioUnitRender(mic->unit, flags, ts, 1, frames, &list) == noErr
          && list.mBuffers[0].mData && list.mBuffers[0].mDataByteSize)
    {
-      size_t got = list.mBuffers[0].mDataByteSize;
-      size_t room, excess;
+      got = list.mBuffers[0].mDataByteSize;
       if (got > bytes)
          got = bytes;
-      /* Lock-free: the ring is SPSC and this thread is its only
-       * producer.  Room is measured against ring_size, not the
-       * rounded-up physical capacity. */
+      got -= got % mic->format.mBytesPerFrame;
+   }
+
+   if (span && list.mBuffers[0].mData == span)
+      retro_spsc_write_end(&mic->ring, got);
+   else
+   {
+      size_t room, excess;
+      if (span)
+         retro_spsc_write_end(&mic->ring, 0);
       room   = retro_spsc_write_avail(&mic->ring);
       excess = mic->ring.capacity - mic->ring_size;
-      room          = room > excess ? room - excess : 0;
+      room   = room > excess ? room - excess : 0;
       if (got > room)
-         got = room;
-      /* Keep complete input frames when only part of the slice fits. */
-      got -= got % mic->format.mBytesPerFrame;
+         got = room - room % mic->format.mBytesPerFrame;
       if (got)
-      {
          retro_spsc_write(&mic->ring, list.mBuffers[0].mData, got);
-         retro_eventcount_notify(&mic->park);
-      }
    }
+   if (got)
+      retro_eventcount_notify(&mic->park);
    /* Always noErr: an error return can stop the callbacks for good. */
    return noErr;
 }
