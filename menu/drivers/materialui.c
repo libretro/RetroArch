@@ -782,6 +782,7 @@ typedef struct materialui_handle
    materialui_nav_bar_t nav_bar; /* unsigned alignment */
    /* Colour theme parameters */
    materialui_colors_t colors;   /* uint32_t alignment */
+   menu_tiles_theme_t tile_theme;
    uint32_t flags;
    uint32_t context_generation;
 
@@ -2200,6 +2201,31 @@ static void materialui_prepare_colors(
    mui->colors.status_bar_text            = (current_theme->status_bar_text            << 8) | 0xFF;
    /* Disabled color */
    mui->colors.disabled_text              = (current_theme->list_text                  << 8) | 0x7F;
+
+   mui->tile_theme.background    = current_theme->list_background;
+   mui->tile_theme.header        = current_theme->title_bar_background;
+   mui->tile_theme.selection     = current_theme->list_highlighted_background;
+   mui->tile_theme.accent        = current_theme->list_switch_on;
+   mui->tile_theme.scrollbar     = current_theme->scrollbar;
+   mui->tile_theme.button        = current_theme->list_highlighted_background;
+   mui->tile_theme.button_icon   = current_theme->list_text_highlighted;
+   mui->tile_theme.header_text   = mui->colors.header_text;
+   mui->tile_theme.counter       = mui->colors.header_text;
+   mui->tile_theme.text          = mui->colors.list_text;
+   mui->tile_theme.selected_text = mui->colors.list_text_highlighted;
+   mui->tile_theme.hint          = mui->colors.list_hint_text;
+   mui->tile_theme.selected_hint = mui->colors.list_hint_text_highlighted;
+   /* Precompose the same 8% hover layer used by list rows. */
+   mui->tile_theme.hover = mui->tile_theme.button_hover = 0;
+   for (i = 0; i < 24; i += 8)
+   {
+      unsigned bg = (mui->tile_theme.background >> i) & 255;
+      unsigned fg = (current_theme->list_text >> i) & 255;
+      unsigned button = (mui->tile_theme.button >> i) & 255;
+      unsigned icon = (mui->tile_theme.button_icon >> i) & 255;
+      mui->tile_theme.hover |= ((92 * bg + 8 * fg + 50) / 100) << i;
+      mui->tile_theme.button_hover |= ((92 * button + 8 * icon + 50) / 100) << i;
+   }
 
    for (i = 0; i < ARRAY_SIZE(materialui_color_map); i++)
    {
@@ -10138,8 +10164,14 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
    if (!mui)
       return;
 
+   if (mui->color_theme != materialui_color_theme)
+   {
+      materialui_prepare_colors(mui, (enum materialui_color_theme)materialui_color_theme);
+      mui->color_theme = (enum materialui_color_theme)materialui_color_theme;
+   }
    if (menu_tiles_frame(video_info, mui->font_data.hint.font,
-            GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_POINTER]), mui->cursor_size))
+            GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_POINTER]), mui->cursor_size,
+            &mui->tile_theme))
       return;
    mui->changed_setting_color = video_info->menu.changed_setting_color;
 
@@ -10205,16 +10237,6 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
          && menu_driver_get_current_time() >= mui->draw_entry_hold_until)
    {
       materialui_restore_list_alpha(mui, true);
-   }
-
-   /* Update theme colours, if required */
-   if (mui->color_theme != materialui_color_theme)
-   {
-      materialui_prepare_colors(mui,
-            (enum materialui_color_theme)
-            materialui_color_theme);
-      mui->color_theme = (enum materialui_color_theme)
-         materialui_color_theme;
    }
 
    /* Update line ticker(s) */

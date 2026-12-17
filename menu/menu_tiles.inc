@@ -557,19 +557,39 @@ static void menu_tiles_viewport(video_frame_info_t *info, bool begin)
    if (begin && disp->dispctx->blend_begin) disp->dispctx->blend_begin(info->userdata);
 }
 
+typedef struct menu_tile_icons
+{
+   unsigned tab, folder, archive, zipper, music, image_ink, image, file, file_ink;
+} menu_tile_icons_t;
+
+static const menu_tile_icons_t menu_tile_dark_ink = {
+   0x794500, 0xAC6900, 0xA74519, 0xFFFFFF, 0x6844A0, 0xFFFFFF, 0x266682, 0x526B78, 0xFFFFFF
+};
+static const menu_tile_icons_t menu_tile_light_ink = {
+   0xD89D26, 0xFFD570, 0xFFB478, 0x57331F, 0xC4B5FD, 0x183E58, 0x93D5F5, 0x8FAABA, 0x304655
+};
+
+static const menu_tiles_theme_t menu_tiles_default_theme = {
+   0x181A1E, 0x252A31, 0x284C60, 0x31383E, 0x79E1DB, 0x79E1DB,
+   0x304655, 0x226E76, 0xFFFFFF,
+   0xFFFFFFFF, 0xBFD5E6FF, 0xFFFFFFFF, 0xFFFFFFFF, 0xBFD5E6FF, 0xBFD5E6FF
+};
+
+/* The list button is drawn later in the same render pass. */
+static unsigned tiles_button_bg, tiles_button_fg;
+
 static void menu_tiles_draw_button(video_frame_info_t *info)
 {
    int u = tiles_view.header, x = VIDEO_SCALE_W(info->dims) - (tiles_view.grid ? u : 2*u);
    int i, d = u/5;
    int y = tiles_view.grid ? 0 : (int)VIDEO_SCALE_H(info->dims)-2*u;
-   menu_tile_rect(info, x+2, y+2, u-4, u-4,
-         tiles_view.hover == -2 ? 0x226E76 : 0x304655);
+   menu_tile_rect(info, x+2, y+2, u-4, u-4, tiles_button_bg);
    for (i = 0; i < (tiles_view.grid ? 3 : 4); i++)
    {
       if (tiles_view.grid)
-         menu_tile_rect(info, x+u/4, u/4+i*d, u/2, MAX(2,d/2), 0xFFFFFF);
+         menu_tile_rect(info, x+u/4, u/4+i*d, u/2, MAX(2,d/2), tiles_button_fg);
       else
-         menu_tile_rect(info, x+u/4+(i%2)*(u/2-d), y+u/4+(i/2)*(u/2-d), d,d,0xFFFFFF);
+         menu_tile_rect(info, x+u/4+(i%2)*(u/2-d), y+u/4+(i/2)*(u/2-d), d,d,tiles_button_fg);
    }
 }
 
@@ -669,7 +689,7 @@ static void menu_tile_measure(menu_tile_lines_t *lines, const menu_tile_t *tile,
 }
 
 bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
-      uintptr_t cursor, float cursor_size)
+      uintptr_t cursor, float cursor_size, const menu_tiles_theme_t *theme)
 {
    static menu_tile_lines_t lines[MENU_TILES_MAX];
    static const font_data_t *last_font;
@@ -711,6 +731,10 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
       }
       retro_atomic_store_release_int(&tiles_lock, 0);
    }
+   if (!theme)
+      theme = &menu_tiles_default_theme;
+   tiles_button_bg = tiles_view.hover == -2 ? theme->button_hover : theme->button;
+   tiles_button_fg = theme->button_icon;
    if (!tiles_view.grid || tiles_view.dims != info->dims || !font || font->size <= 0
          || !disp_get_ptr()->dispctx)
       return false;
@@ -722,10 +746,10 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
    if (last_font != font || last_scale != scale)
       measure = true;
    menu_tiles_viewport(info, true);
-   menu_tile_rect(info,0,0,w,h,0x181A1E);
-   menu_tile_rect(info,0,0,w,u,0x252A31);
+   menu_tile_rect(info,0,0,w,h,theme->background);
+   menu_tile_rect(info,0,0,w,u,theme->header);
    if (tiles_view.hover == -3)
-      menu_tile_rect(info,0,0,u,u,0x304655);
+      menu_tile_rect(info,0,0,u,u,theme->button);
    if (measure)
    {
       strlcpy(title,tiles_view.title,sizeof(title));
@@ -741,12 +765,13 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
       last_total = tiles_view.total;
       last_unit = u;
    }
-   gfx_display_draw_text(font,"<",pad,u*7/10,info->dims,0xFFFFFFFF,TEXT_ALIGN_LEFT,
+   gfx_display_draw_text(font,"<",pad,u*7/10,info->dims,
+         tiles_view.hover == -3 ? (theme->button_icon << 8) | 255 : theme->header_text,TEXT_ALIGN_LEFT,
          scale,false,0.0f,false);
    if (w > 4*u+pad)
-      gfx_display_draw_text(font,title,u,u*7/10,info->dims,0xFFFFFFFF,TEXT_ALIGN_LEFT,
+      gfx_display_draw_text(font,title,u,u*7/10,info->dims,theme->header_text,TEXT_ALIGN_LEFT,
             scale,false,0.0f,false);
-   gfx_display_draw_text(font,position,w-3*u,u*7/10,info->dims,0xBFD5E6FF,TEXT_ALIGN_LEFT,
+   gfx_display_draw_text(font,position,w-3*u,u*7/10,info->dims,theme->counter,TEXT_ALIGN_LEFT,
          scale*0.8f,false,0.0f,false);
    for (i = 0; i < tiles_view.count; i++)
    {
@@ -759,10 +784,15 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
       int tx = x + (stacked ? pad : size+2*pad);
       int tw = cw - (stacked ? 2*pad : size+3*pad);
       bool selected = tiles_view.start+i == tiles_view.selected;
+      unsigned text_color = selected ? theme->selected_text : theme->text;
+      unsigned surface = selected ? theme->selection : theme->background;
+      const menu_tile_icons_t *icons = (3 * (surface >> 16) +
+            6 * ((surface >> 8) & 255) + (surface & 255) >= 1500)
+            ? &menu_tile_dark_ink : &menu_tile_light_ink;
       if (selected || (int)i == tiles_view.hover)
-         menu_tile_rect(info,x+3,y+3,cw-6,rh-6,selected ? 0x284C60 : 0x31383E);
+         menu_tile_rect(info,x+3,y+3,cw-6,rh-6,selected ? theme->selection : theme->hover);
       if (selected)
-         menu_tile_rect(info,x+3,y+3,3,rh-6,0x79E1DB);
+         menu_tile_rect(info,x+3,y+3,3,rh-6,theme->accent);
       x += stacked ? (cw-size)/2 : pad;
       if (tile->parent)
       {
@@ -772,13 +802,13 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
          int y0 = top + (size-9*d)/2;
          int j;
          for (j = 0; j < 5; j++)
-            menu_tile_rect(info,centre-j*d-d/2,y0+j*d,(2*j+1)*d,d,0x79E1DB);
-         menu_tile_rect(info,centre-d-d/2,y0+5*d,3*d,4*d,0x79E1DB);
+            menu_tile_rect(info,centre-j*d-d/2,y0+j*d,(2*j+1)*d,d,theme->accent);
+         menu_tile_rect(info,centre-d-d/2,y0+5*d,3*d,4*d,theme->accent);
       }
       else if (tile->folder)
       {
-         menu_tile_rect(info,x,top+size/8,size*2/5,size/5,0xD89D26);
-         menu_tile_rect(info,x,top+size/4,size,size*5/8,0xFFD570);
+         menu_tile_rect(info,x,top+size/8,size*2/5,size/5,icons->tab);
+         menu_tile_rect(info,x,top+size/4,size,size*5/8,icons->folder);
       }
       else if (tile->archive)
       {
@@ -786,11 +816,11 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
          int centre = x + size/2;
          int y0 = top + (size-12*d)/2;
          int j;
-         menu_tile_rect(info,centre-5*d,y0,10*d,12*d,0xFFB478);
+         menu_tile_rect(info,centre-5*d,y0,10*d,12*d,icons->archive);
          for (j = 0; j < 6; j++)
-            menu_tile_rect(info,centre-2*d+(j&1)*d,y0+j*d,3*d,d,0x57331F);
-         menu_tile_rect(info,centre-2*d,y0+6*d,4*d,4*d,0x57331F);
-         menu_tile_rect(info,centre-d,y0+7*d,2*d,2*d,0xFFB478);
+            menu_tile_rect(info,centre-2*d+(j&1)*d,y0+j*d,3*d,d,icons->zipper);
+         menu_tile_rect(info,centre-2*d,y0+6*d,4*d,4*d,icons->zipper);
+         menu_tile_rect(info,centre-d,y0+7*d,2*d,2*d,icons->archive);
       }
       else if (tile->music)
       {
@@ -798,7 +828,7 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
          int d = MAX(1, size/14);
          int left = x + (size-11*d)/2;
          int y0 = top + (size-11*d)/2;
-         unsigned ink = 0xC4B5FD;
+         unsigned ink = icons->music;
          menu_tile_rect(info,left+3*d,y0,8*d,2*d,ink);
          menu_tile_rect(info,left+3*d,y0+2*d,2*d,6*d,ink);
          menu_tile_rect(info,left+9*d,y0+2*d,2*d,5*d,ink);
@@ -814,8 +844,8 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
          int d = MAX(1, size/14);
          int left = x + (size-14*d)/2;
          int y0 = top + (size-11*d)/2;
-         unsigned ink = 0x183E58;
-         menu_tile_rect(info,left,y0,14*d,11*d,0x93D5F5);
+         unsigned ink = icons->image_ink;
+         menu_tile_rect(info,left,y0,14*d,11*d,icons->image);
          menu_tile_rect(info,left+2*d,y0+2*d,2*d,2*d,ink);
          menu_tile_rect(info,left+8*d,y0+5*d,2*d,d,ink);
          menu_tile_rect(info,left+7*d,y0+6*d,4*d,d,ink);
@@ -825,9 +855,9 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
       }
       else
       {
-         menu_tile_rect(info,x+size/5,top+size/10,size*3/5,size*4/5,0x8FAABA);
-         menu_tile_rect(info,x+size/3,top+size/3,size/3,2,0x304655);
-         menu_tile_rect(info,x+size/3,top+size/2,size/3,2,0x304655);
+         menu_tile_rect(info,x+size/5,top+size/10,size*3/5,size*4/5,icons->file);
+         menu_tile_rect(info,x+size/3,top+size/3,size/3,2,icons->file_ink);
+         menu_tile_rect(info,x+size/3,top+size/2,size/3,2,icons->file_ink);
       }
       if (tile->movie)
       {
@@ -853,7 +883,7 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
             memcpy(text,name,line->split);
             text[line->split] = '\0';
             gfx_display_draw_text(font,text,tx,stacked ? baseline : baseline-pad,info->dims,
-                  0xFFFFFFFF,TEXT_ALIGN_LEFT,scale,false,0.0f,false);
+                  text_color,TEXT_ALIGN_LEFT,scale,false,0.0f,false);
             baseline += stacked ? 2*pad : pad;
             name += line->tail;
             if (line->clipped)
@@ -864,14 +894,14 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
             }
             if (tw > 0)
                gfx_display_draw_text(font,name,tx,baseline,info->dims,
-                     0xFFFFFFFF,TEXT_ALIGN_LEFT,scale,false,0.0f,false);
+                     text_color,TEXT_ALIGN_LEFT,scale,false,0.0f,false);
          }
          else
             gfx_display_draw_text(font,name,tx,baseline,info->dims,
-                  0xFFFFFFFF,TEXT_ALIGN_LEFT,scale,false,0.0f,false);
+                  text_color,TEXT_ALIGN_LEFT,scale,false,0.0f,false);
          if (tile->bytes && tw > 0)
             gfx_display_draw_text(font,line->detail,tx,baseline+2*pad,info->dims,
-                  0xBFD5E6FF,TEXT_ALIGN_LEFT,scale*0.82f,false,0.0f,false);
+                  selected ? theme->selected_hint : theme->hint,TEXT_ALIGN_LEFT,scale*0.82f,false,0.0f,false);
       }
    }
    measure = false;
@@ -882,7 +912,7 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
       size_t last = menu_tiles_last_start(&tiles_view);
       int height = MAX(u/2, (int)((h-u)*tiles_view.rows / (last+tiles_view.rows)));
       int offset = (int)((uint64_t)(h-u-height) * (tiles_view.start/tiles_view.columns) / last);
-      menu_tile_rect(info,w-3,u+offset,3,height,0x79E1DB);
+      menu_tile_rect(info,w-3,u+offset,3,height,theme->scrollbar);
    }
    menu_tiles_draw_button(info);
    /* Grid mode bypasses the driver's normal cursor pass. Use the same

@@ -9547,7 +9547,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
       return;
 
    if (menu_tiles_frame(video_info, xmb->font2 ? xmb->font2 : xmb->font,
-            GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_POINTER]), xmb->cursor_size))
+            GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_POINTER]), xmb->cursor_size, NULL))
       return;
    xmb->changed_setting_color = video_info->menu.changed_setting_color;
 

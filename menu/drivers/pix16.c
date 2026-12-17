@@ -12117,7 +12117,7 @@ static void pix16_frame(void *data, video_frame_info_t *video_info)
 {
    pix16_t *pix                   = (pix16_t*)data;
    video_driver_state_t *video_st = video_state_get_ptr();
-   if (pix && menu_tiles_frame(video_info, pix->media_font, 0, 0))
+   if (pix && menu_tiles_frame(video_info, pix->media_font, 0, 0, NULL))
       return;
    if (pix && pix16_media_frame(pix, video_info)) return;
    /* widescreen with no game: the menu fills the whole screen whatever

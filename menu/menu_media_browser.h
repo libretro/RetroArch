@@ -3,9 +3,17 @@
 #include "menu_driver.h"
 #include "../gfx/gfx_thumbnail.h"
 RETRO_BEGIN_DECLS
+typedef struct menu_tiles_theme
+{
+   /* Surfaces and accents use RGB, text uses packed RGBA. */
+   unsigned background, header, selection, hover, accent, scrollbar;
+   unsigned button, button_hover, button_icon;
+   unsigned header_text, counter, text, selected_text, hint, selected_hint;
+} menu_tiles_theme_t;
+
 bool menu_tiles_update(unsigned dims, bool blocked);
 bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
-      uintptr_t cursor, float cursor_size);
+      uintptr_t cursor, float cursor_size, const menu_tiles_theme_t *theme);
 void menu_tiles_button(video_frame_info_t *info);
 bool menu_tiles_action(enum menu_action action);
 bool menu_tiles_activation_visible(size_t index, bool list_visible);
