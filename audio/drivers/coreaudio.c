@@ -477,7 +477,8 @@ static void rb_write(coreaudio_t *dev, const float *data, size_t count)
       first = count;
 
    memcpy(dev->buffer + dev->write_ptr, data, first * sizeof(float));
-   memcpy(dev->buffer, data + first, (count - first) * sizeof(float));
+   if (count > first)
+      memcpy(dev->buffer, data + first, (count - first) * sizeof(float));
 
    dev->write_ptr = (dev->write_ptr + count) & (dev->capacity - 1);
    retro_atomic_fetch_add_size(&dev->filled, count);
@@ -490,7 +491,8 @@ static void rb_read(coreaudio_t *dev, float *data, size_t count)
       first = count;
 
    memcpy(data, dev->buffer + dev->read_ptr, first * sizeof(float));
-   memcpy(data + first, dev->buffer, (count - first) * sizeof(float));
+   if (count > first)
+      memcpy(data + first, dev->buffer, (count - first) * sizeof(float));
 
    dev->read_ptr = (dev->read_ptr + count) & (dev->capacity - 1);
    retro_atomic_fetch_sub_size(&dev->filled, count);
