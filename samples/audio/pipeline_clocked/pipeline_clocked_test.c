@@ -501,7 +501,6 @@ static bool pipeline_up(unsigned latency_ms)
    st->output_samples_int16 = (int16_t*)malloc(1 << 20);
    st->output_samples_int16_length = 1 << 20;
    st->pipe_scratch         = (uint8_t*)malloc(1 << 20);
-   st->pipe_conv            = (uint8_t*)malloc(1 << 20);
    st->pipe_pass_frames     = per_frame;
    st->pipe_latency         = latency_ms;
    st->pipe_float           = false;
@@ -553,7 +552,6 @@ static void pipeline_down(void)
    slock_free(st->state_lock);
    free(st->output_samples_buf);
    free(st->pipe_scratch);
-   free(st->pipe_conv);
    free(st->input_data);
    free(st->synth_buf);
    free(st->output_samples_int16);

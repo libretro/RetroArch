@@ -16,7 +16,6 @@ static void producer_span_cases(void)
                {
                   unsigned slots[AUDIO_PIPE_CANON_CHANNELS], c, bit, channels = 0;
                   size_t f, start, frames, bytes, used;
-                  uint8_t *scratch;
                   CHECK(pipe_up(src, dst), "span setup");
                   /* Force a small, non-frame-divisible ring and only seven
                    * frames of available space in the pressure variant. */
@@ -44,11 +43,8 @@ static void producer_span_cases(void)
                   retro_atomic_size_init(&st->pipe_ring.tail, start);
                   st->pipe_ring.cached_tail = start;
                   st->pipe_ring.cached_head = start + bytes;
-                  scratch = st->pipe_conv;
-                  st->pipe_conv = NULL; /* mapped writes use the reservation */
                   CHECK(audio_driver_multi_pipe(st, &input, 37, channels,
                         layouts[layout], src), "span publish rejected");
-                  st->pipe_conv = scratch;
                   used = retro_spsc_read_avail(&st->pipe_ring) - bytes;
                   frames = full ? 7 : 37;
                   CHECK(used == frames * st->pipe_frame_bytes, "span accepted wrong prefix");

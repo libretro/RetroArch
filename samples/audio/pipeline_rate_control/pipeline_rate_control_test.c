@@ -294,7 +294,6 @@ static bool pipeline_up(size_t ring_bytes)
    st->buffer_size          = scripted_driver.buffer_size(st->context_audio_data);
    st->output_samples_buf   = (float*)malloc(65536);
    st->pipe_scratch         = (uint8_t*)malloc(65536);
-   st->pipe_conv            = (uint8_t*)malloc(65536);
    st->pipe_pass_frames     = 800;
    st->pipe_float           = dev_float;
    st->pipe_frame_bytes     = dev_float ? 2 * sizeof(float) : 2 * sizeof(int16_t);

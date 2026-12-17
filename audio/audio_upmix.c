@@ -28,6 +28,7 @@
 #endif
 
 #include "audio_upmix.h"
+#include "audio_sample_convert.h"
 
 #define UPMIX_LFE_HZ      120.0
 #define UPMIX_CENTRE_GAIN 0.5f        /* -6 dB on the sum */
@@ -154,7 +155,7 @@ static void downmix_gains(uint32_t layout, float *gl, float *gr, unsigned *nslot
  * output adds the channels' products in channel order, so a pair of
  * frames in a vector gives the scalar result bit for bit wherever the
  * compiler does not fuse the multiply and add. */
-static void downmix_f32_scalar(float *out, const float *in, size_t frames,
+static void downmix_f32_scalar(float *out, int16_t *pcm, const float *in, size_t frames,
       unsigned n, const float *gl, const float *gr)
 {
    unsigned c;
@@ -167,9 +168,16 @@ static void downmix_f32_scalar(float *out, const float *in, size_t frames,
          l += in[c] * gl[c];
          r += in[c] * gr[c];
       }
-      out[0] = l;
-      out[1] = r;
-      out   += 2;
+      if (pcm)
+      {
+         *pcm++ = (int16_t)audio_float_to_s16_sat(l);
+         *pcm++ = (int16_t)audio_float_to_s16_sat(r);
+      }
+      else
+      {
+         *out++ = l;
+         *out++ = r;
+      }
       in    += n;
    }
 }
@@ -209,10 +217,19 @@ static void downmix_s16_scalar(int16_t *out, float *outf, float factor,
    }
 }
 
+#if defined(__SSE2__) || defined(__ARM_NEON) || defined(__ARM_NEON__) || defined(__ALTIVEC__)
+static INLINE void downmix_narrow_four(int16_t *dst, const float *pair)
+{
+   unsigned i;
+   for (i = 0; i < 4; i++)
+      dst[i] = (int16_t)audio_float_to_s16_sat(pair[i]);
+}
+#endif
+
 /* Two frames a vector: lanes l0 r0 l1 r1, each channel's sample
  * broadcast against its gains. */
 #if defined(__SSE2__)
-static size_t downmix_f32_simd(float *out, const float *in, size_t frames,
+static size_t downmix_f32_simd(float *out, int16_t *pcm, const float *in, size_t frames,
       unsigned n, const float *gl, const float *gr)
 {
    __m128 g[11];
@@ -228,7 +245,14 @@ static size_t downmix_f32_simd(float *out, const float *in, size_t frames,
       for (c = 0; c < n; c++)
          acc = _mm_add_ps(acc, _mm_mul_ps(
                   _mm_setr_ps(a[c], a[c], b[c], b[c]), g[c]));
-      _mm_storeu_ps(out + f * 2, acc);
+      if (pcm)
+      {
+         float pair[4];
+         _mm_storeu_ps(pair, acc);
+         downmix_narrow_four(pcm + f * 2, pair);
+      }
+      else
+         _mm_storeu_ps(out + f * 2, acc);
    }
    return f;
 }
@@ -287,7 +311,7 @@ static size_t downmix_s16_simd(int16_t *out, float *outf, float factor,
    return f;
 }
 #elif defined(__ARM_NEON) || defined(__ARM_NEON__)
-static size_t downmix_f32_simd(float *out, const float *in, size_t frames,
+static size_t downmix_f32_simd(float *out, int16_t *pcm, const float *in, size_t frames,
       unsigned n, const float *gl, const float *gr)
 {
    float32x4_t g[11];
@@ -306,7 +330,14 @@ static size_t downmix_f32_simd(float *out, const float *in, size_t frames,
       for (c = 0; c < n; c++)
          acc = vaddq_f32(acc, vmulq_f32(
                   vcombine_f32(vdup_n_f32(a[c]), vdup_n_f32(b[c])), g[c]));
-      vst1q_f32(out + f * 2, acc);
+      if (pcm)
+      {
+         float pair[4];
+         vst1q_f32(pair, acc);
+         downmix_narrow_four(pcm + f * 2, pair);
+      }
+      else
+         vst1q_f32(out + f * 2, acc);
    }
    return f;
 }
@@ -347,7 +378,7 @@ static size_t downmix_s16_simd(int16_t *out, float *outf, float factor,
    return f;
 }
 #elif defined(__ALTIVEC__)
-static size_t downmix_f32_simd(float *out, const float *in, size_t frames,
+static size_t downmix_f32_simd(float *out, int16_t *pcm, const float *in, size_t frames,
       unsigned n, const float *gl, const float *gr)
 {
    union { vector float v; float f[4]; } g[11], v, acc;
@@ -370,10 +401,10 @@ static size_t downmix_f32_simd(float *out, const float *in, size_t frames,
          acc.v  = vec_add(acc.v, vec_madd(v.v, g[c].v,
                   (vector float)vec_splat_u32(0)));
       }
-      out[f * 2]     = acc.f[0];
-      out[f * 2 + 1] = acc.f[1];
-      out[f * 2 + 2] = acc.f[2];
-      out[f * 2 + 3] = acc.f[3];
+      if (pcm)
+         downmix_narrow_four(pcm + f * 2, acc.f);
+      else
+         memcpy(out + f * 2, acc.f, sizeof(acc.f));
    }
    return f;
 }
@@ -388,10 +419,10 @@ static size_t downmix_s16_simd(int16_t *out, float *outf, float factor,
    return 0;
 }
 #else
-static size_t downmix_f32_simd(float *out, const float *in, size_t frames,
+static size_t downmix_f32_simd(float *out, int16_t *pcm, const float *in, size_t frames,
       unsigned n, const float *gl, const float *gr)
 {
-   (void)out; (void)in; (void)frames; (void)n; (void)gl; (void)gr;
+   (void)out; (void)pcm; (void)in; (void)frames; (void)n; (void)gl; (void)gr;
    return 0;
 }
 
@@ -405,7 +436,7 @@ static size_t downmix_s16_simd(int16_t *out, float *outf, float factor,
 }
 #endif
 
-void audio_downmix_f32(float *out, const float *in, size_t frames, uint32_t layout, unsigned channels)
+static void downmix_f32_to(float *out, int16_t *pcm, const float *in, size_t frames, uint32_t layout, unsigned channels)
 {
    float gl[11], gr[11];
    unsigned n;
@@ -413,8 +444,20 @@ void audio_downmix_f32(float *out, const float *in, size_t frames, uint32_t layo
    downmix_gains(layout, gl, gr, &n);
    if (n != channels)
       return;
-   done = downmix_f32_simd(out, in, frames, n, gl, gr);
-   downmix_f32_scalar(out + done * 2, in + done * n, frames - done, n, gl, gr);
+   done = downmix_f32_simd(out, pcm, in, frames, n, gl, gr);
+   downmix_f32_scalar(out ? out + done * 2 : NULL, pcm ? pcm + done * 2 : NULL,
+         in + done * n, frames - done, n, gl, gr);
+}
+
+void audio_downmix_f32(float *out, const float *in, size_t frames, uint32_t layout, unsigned channels)
+{
+   downmix_f32_to(out, NULL, in, frames, layout, channels);
+}
+
+void audio_downmix_f32_to_s16(int16_t *out, const float *in, size_t frames,
+      uint32_t layout, unsigned channels)
+{
+   downmix_f32_to(NULL, out, in, frames, layout, channels);
 }
 
 static void downmix_s16_to(int16_t *out, float *outf, float factor,

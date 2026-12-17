@@ -287,7 +287,7 @@ static audio_driver_t scripted = {
  * buffers the frontend really does free - upmix_buf, upmix_i16 -
  * are not here, and must not be: deinit frees them and this would
  * double it. */
-static void *owned[8];
+static void *owned[7];
 
 /* The staging sizes init uses, from audio_driver.c */
 #define HARNESS_FOLD_FRAMES   (AUDIO_CHUNK_SIZE_NONBLOCKING >> 1)
@@ -302,8 +302,8 @@ static void owned_staging(audio_driver_state_t *st)
    st->multi_fold_frames   = HARNESS_FOLD_FRAMES;
    st->record_remap        = (int16_t*)malloc(2 * HARNESS_REMAP_INT16S * sizeof(int16_t));
    st->record_remap_frames = HARNESS_REMAP_INT16S;
-   owned[6]                = st->multi_fold;
-   owned[7]                = st->record_remap;
+   owned[5]                = st->multi_fold;
+   owned[6]                = st->record_remap;
 }
 
 
@@ -418,9 +418,7 @@ static bool pipe_up(bool core_float, bool float_dev)
    scripted_threaded.wait_writable = dev_wait_writable;
    st->current_audio     = &scripted_threaded;
    st->pipe_scratch      = (uint8_t*)malloc(65536);
-   st->pipe_conv         = (uint8_t*)malloc(65536);
    owned[4]              = st->pipe_scratch;
-   owned[5]              = st->pipe_conv;
    st->pipe_pass_frames  = 800;
    st->pipe_float        = float_dev;
    /* a multi-channel core and a 5.1 device: the canonical wide
@@ -1312,6 +1310,20 @@ static void stereo_ring_fold_case(bool source_float, bool ring_float,
    {
       ini[f] = (int16_t)((int)(f * 7919 % 65536) - 32768);
       inf[f] = ini[f] / 20000.0f;
+   }
+   /* Conversion after the fold must keep the bulk converter's rounding,
+    * saturation and NaN result for both vector pairs and the odd tail. */
+   if (source_float && !ring_float)
+   {
+      static const uint32_t bits[] = {
+         0x37800000u, 0xb7800000u, 0x7f800000u, 0xff800000u, 0x7fc00000u
+      };
+      for (f = 0; f < sizeof(bits) / sizeof(bits[0]); f++)
+      {
+         memset(inf + f * 6, 0, 6 * sizeof(float));
+         memcpy(inf + f * 6, &bits[f], sizeof(float));
+      }
+      memcpy(inf + (frames - 1) * 6, inf, 6 * sizeof(float));
    }
    audio_downmix_s16(fi, ini, frames, AUDIO_LAYOUT_5POINT1, 6);
    audio_downmix_f32(ff, inf, frames, AUDIO_LAYOUT_5POINT1, 6);

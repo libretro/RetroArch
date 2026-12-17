@@ -704,12 +704,9 @@ typedef struct
    int16_t *arena_int16;                                 /* ptr alignment */
    float   *arena_float;                                 /* ptr alignment */
    /* Native-format frames from one producer to the audio consumer.
-    * pipe_scratch is the consumer bounce buffer; pipe_conv is producer
-    * conversion staging. Both live in pipe_arena. */
+    * pipe_scratch points to the consumer buffer in pipe_arena. */
    retro_spsc_t pipe_ring;
    uint8_t *pipe_scratch;
-   uint8_t *pipe_conv;
-   /* Both in pipe_arena, each a pass at the widest frame the ring can carry. */
    void    *pipe_arena;
    /* Written once by the wrapper thread as it leaves its loop, read by
     * the producer's wait. Its own field, not a bit in flags: the main

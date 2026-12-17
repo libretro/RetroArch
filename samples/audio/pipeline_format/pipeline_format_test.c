@@ -73,9 +73,6 @@ static void run_case(bool floating, bool threaded, unsigned latency)
    st->pipe_priming = false;
    captured_samples = 0;
    memset(captured, 0, sizeof(captured));
-   /* Defined padding makes accidental reads beyond converted samples visible. */
-   if (st->pipe_conv)
-      memset(st->pipe_conv, 0, AUDIO_PIPE_SLICE_INT16S * sizeof(float));
    if (floating)
       audio_driver_sample_batch_float(source_f, FRAMES);
    else

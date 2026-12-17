@@ -33,6 +33,7 @@
 #endif
 
 #include "audio_driver.h"
+#include "audio_sample_convert.h"
 #ifdef HAVE_PYROWAVE
 #include "audio_pyrowave.h"
 #include "../record/record_pyrowave_receiver.h"
@@ -2318,7 +2319,6 @@ static bool audio_driver_deinit_internal(bool audio_enable)
    audio_st->sample_out               = NULL;
    audio_st->sample_lent              = false;
    audio_st->pipe_scratch             = NULL;
-   audio_st->pipe_conv                = NULL;
    if (audio_st->pipe_arena)
       memalign_free(audio_st->pipe_arena);
    audio_st->pipe_arena               = NULL;
@@ -3959,41 +3959,6 @@ static bool audio_driver_mixer_use_s16(bool is_float)
           ;
 }
 
-/* Saturating, NaN-safe float -> s16 conversion of one sample.
- *
- * Mirrors the scalar tail of convert_float_to_s16() exactly - same
- * round-half-away-from-zero, same NaN handling - so a value converted here
- * is bit-identical to one converted by the shared routine.
- *
- * Casting a non-finite or out-of-int32-range float to an integer is
- * undefined.  On x86 it yields the "integer indefinite" INT32_MIN, so a NaN
- * or a large POSITIVE sample emerges as full-scale negative; other targets
- * saturate, or produce something else again.  convert_float_to_s16() guards
- * against this, but three sites in this file open-coded the same conversion
- * without the guard.  They all route through here now.
- *
- * The NaN test is on the bit pattern rather than (v != v) because -ffast-math
- * (implied by -Ofast on HAVE_C_A7A7 builds) is entitled to fold the latter to
- * false.  Returns a value already clamped to the s16 range, so callers that
- * sum it onto existing audio only need their own overflow clamp.
- */
-static INLINE int32_t audio_float_to_s16_sat(float v)
-{
-   uint32_t bits;
-   float    scaled = v * 0x8000;
-
-   memcpy(&bits, &scaled, sizeof(bits));
-   if ((bits & 0x7FFFFFFFu) > 0x7F800000u)
-      return 0;
-
-   scaled += (scaled >= 0.0f ? 0.5f : -0.5f);
-
-   if (scaled >  32767.0f)
-      return  32767;
-   if (scaled < -32768.0f)
-      return -32768;
-   return (int32_t)scaled;
-}
 
 #ifdef HAVE_AUDIOMIXER
 /* Cross-format voice folds.  A voice's format is fixed at play() time but the
@@ -6490,20 +6455,16 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
       audio_pipeline_layout_init(&audio_driver_st.pipe_layouts, AUDIO_LAYOUT_STEREO);
       audio_driver_pipe_marks_clear(&audio_driver_st);
       audio_driver_st.pipe_pass_frames    = pass_frames;
-      /* A pass of the widest frame for the consumer's front split and
-       * parked write tail, and the producer's staging, whichever format
-       * the ring carries. */
+      /* One consumer slice for the front split and parked write tail. */
       if (!audio_driver_st.pipe_arena)
          audio_driver_st.pipe_arena = memalign_alloc(64,
-               2 * (AUDIO_PIPE_SLICE_INT16S / 2) * 2 * sizeof(float));
+               AUDIO_PIPE_SLICE_INT16S * sizeof(float));
       if (!audio_driver_st.pipe_arena)
       {
          RARCH_ERR("[Audio] Cannot allocate the pipeline scratch. Exiting...\n");
          return false;
       }
       audio_driver_st.pipe_scratch = (uint8_t*)audio_driver_st.pipe_arena;
-      audio_driver_st.pipe_conv    = audio_driver_st.pipe_scratch
-            + (AUDIO_PIPE_SLICE_INT16S / 2) * 2 * sizeof(float);
       retro_atomic_store_release_int(&audio_driver_st.pipe_ctrl_avail, -1);
       retro_atomic_store_release_int(&audio_driver_st.pipe_first_publish, 1);
       audio_driver_st.pipe_underruns_seen = 0;
@@ -8648,8 +8609,7 @@ static void audio_driver_pipe_widen_in_place(void *buf, size_t n,
 
 /* A wider layout folded straight into the ring's reservation: one pass,
  * the fold the classic entry would publish, spread over the frame in
- * place on a wide ring. A float source for an int16 ring folds into
- * pipe_conv and is converted from there. */
+ * place on a wide ring. */
 static size_t audio_driver_pipe_write_folded(audio_driver_state_t *audio_st,
       const void *data, size_t frames, unsigned channels, unsigned layout,
       bool floating)
@@ -8694,14 +8654,8 @@ static size_t audio_driver_pipe_write_folded(audio_driver_state_t *audio_st,
          audio_downmix_s16_to_float((float*)dst, (const int16_t*)src,
                n, layout, channels, 1.0f);
       else
-      {
-         if (n > AUDIO_PIPE_SLICE_INT16S / 2)
-            n = AUDIO_PIPE_SLICE_INT16S / 2;
-         audio_downmix_f32((float*)audio_st->pipe_conv, (const float*)src,
+         audio_downmix_f32_to_s16((int16_t*)dst, (const float*)src,
                n, layout, channels);
-         convert_float_to_s16((int16_t*)dst,
-               (const float*)audio_st->pipe_conv, n * 2);
-      }
       if (pc > 2)
          audio_driver_pipe_widen_in_place(dst, n, pc, audio_st->pipe_float);
       if (contiguous)

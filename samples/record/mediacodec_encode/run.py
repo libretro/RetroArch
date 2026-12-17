@@ -19,7 +19,7 @@ compiler = shlex.split(os.environ.get("CC", "cc"))
 flags = ["-O1", "-g1", "-std=c89", "-pedantic", "-Wall", "-Wextra", "-Werror",
          "-Wno-long-long", "-Wframe-larger-than=2048", "-DHAVE_DYLIB",
          "-DRECORD_MEDIACODEC_TEST", "-I" + str(here),
-         "-I" + str(root / "libretro-common/include"),
+         "-I" + str(root / "libretro-common/include"), "-I" + str(root / "audio"),
          "-I" + str(java_home / "include"), "-I" + str(java_home / "include" / platform)]
 if "clang" in subprocess.check_output(compiler + ["--version"], text=True).lower():
     flags += ["-Wno-c99-extensions"]
@@ -30,9 +30,8 @@ with tempfile.TemporaryDirectory(prefix="mediacodec-encode-") as directory:
     # Compile the actual shipping hook and ownership functions without unrelated
     # legacy audio functions, which have different historical stack budgets.
     shipping_audio = (root / "audio/audio_driver.c").read_text(encoding="utf-8")
-    audio_fragment = []
-    for signature in ("static INLINE int32_t audio_float_to_s16_sat(",
-                      "static float audio_driver_pause_read(",
+    audio_fragment = ['#include "audio_sample_convert.h"']
+    for signature in ("static float audio_driver_pause_read(",
                       "static void audio_driver_pause_write(",
                       "static void audio_driver_pause_track(",
                       "void audio_driver_state_lock(void)\n{",
