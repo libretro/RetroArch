@@ -297,8 +297,19 @@ font_data_t *gfx_display_font_file(gfx_display_t *p_disp, const char *fontpath,
 
 /* --- animation --- */
 bool stub_finish_animation;
+#ifdef TEST_PROGRESS_WIDGET
+gfx_timer_ctx_entry_t *stub_capture_timer;
+gfx_animation_ctx_entry_t *stub_capture_fade;
+#endif
 bool gfx_animation_push_widget(gfx_animation_ctx_entry_t *entry)
 {
+#ifdef TEST_PROGRESS_WIDGET
+   if (stub_capture_fade)
+   {
+      stub_capture_fade->cb = entry->cb;
+      stub_capture_fade->userdata = entry->userdata;
+   }
+#endif
    if (stub_finish_animation)
       *entry->subject = entry->target_value;
    return true;
@@ -309,7 +320,17 @@ bool gfx_animation_kill_widget_by_tag(uintptr_t *tag)
 unsigned stub_timer_starts;
 void gfx_animation_timer_start_widget(float *timer,
       gfx_timer_ctx_entry_t *timer_entry)
-{ (void)timer_entry; stub_timer_starts++; if (timer) *timer = 0.0f; }
+{
+#ifdef TEST_PROGRESS_WIDGET
+   if (stub_capture_timer)
+      *stub_capture_timer = *timer_entry;
+#else
+   (void)timer_entry;
+#endif
+   stub_timer_starts++;
+   if (timer)
+      *timer = 0.0f;
+}
 void gfx_animation_widgets_own(bool worker) { (void)worker; }
 void gfx_animation_update_widgets(retro_time_t current_time,
       float ticker_speed, unsigned video_dims)
@@ -352,7 +373,9 @@ STUB_WIDGET(gfx_widget_generic_message);
 #ifndef TEST_LIBRETRO_WIDGET
 STUB_WIDGET(gfx_widget_libretro_message);
 #endif
+#ifndef TEST_PROGRESS_WIDGET
 STUB_WIDGET(gfx_widget_progress_message);
+#endif
 STUB_WIDGET(gfx_widget_load_content_animation);
 STUB_WIDGET(gfx_widget_camera_pip);
 STUB_WIDGET(gfx_widget_achievement_popup);

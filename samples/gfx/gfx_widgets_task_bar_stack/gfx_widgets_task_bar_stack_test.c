@@ -677,6 +677,55 @@ static void test_status_length(void)
    gfx_widgets_deinit(false);
 }
 
+static void test_progress_priority(void)
+{
+   extern unsigned stub_timer_starts;
+   extern size_t last_measured_draw_len;
+   extern gfx_timer_ctx_entry_t *stub_capture_timer;
+   extern gfx_animation_ctx_entry_t *stub_capture_fade;
+   gfx_timer_ctx_entry_t timer = {0};
+   gfx_animation_ctx_entry_t fade = {0};
+   char label[300] = "Winner";
+   if (!widgets_up())
+   {
+      CHECK(false, "progress widget init");
+      return;
+   }
+   stub_timer_starts = 0;
+   gfx_widget_set_progress_message("Older", 100, 2, 20);
+   gfx_widget_set_progress_message(label, 100, 2, 40);
+   gfx_widget_set_progress_message("Lower", 100, 1, 60);
+   memset(label, 'x', sizeof(label) - 1);
+   label[sizeof(label) - 1] = 0;
+   text_record_reset();
+   pump(1);
+   CHECK(y_of("Winner") >= 0 && stub_timer_starts == 1,
+         "latest highest priority wins with one timer");
+   gfx_widget_set_progress_message("Blocked", 100, 1, 80);
+   text_record_reset();
+   pump(1);
+   CHECK(y_of("Winner") >= 0 && stub_timer_starts == 1,
+         "lower priority cannot restart active progress");
+   stub_capture_timer = &timer;
+   gfx_widget_set_progress_message(label, 100, 2, -1);
+   pump(1);
+   CHECK(last_measured_draw_len == 255 && stub_timer_starts == 2,
+         "equal priority replaces with bounded progress text");
+   stub_capture_timer = NULL;
+   stub_capture_fade = &fade;
+   if (timer.cb)
+      timer.cb(timer.userdata);
+   stub_capture_fade = NULL;
+   if (fade.cb)
+      fade.cb(fade.userdata);
+   gfx_widget_set_progress_message("After fade", 100, 0, 0);
+   text_record_reset();
+   pump(1);
+   CHECK(y_of("After fade") >= 0, "fade releases active priority");
+   gfx_widget_set_progress_message("Pending", 100, 3, 100);
+   gfx_widgets_deinit(false);
+}
+
 static void test_libretro_message(void)
 {
    extern bool stub_finish_animation;
@@ -750,6 +799,7 @@ int main(void)
    test_plain_message(true);
    test_status_handoff();
    test_status_length();
+   test_progress_priority();
    test_libretro_message();
    test_volume_labels();
    test_progress_labels(false);

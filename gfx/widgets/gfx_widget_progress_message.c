@@ -16,7 +16,7 @@
  */
 #include <stdlib.h>
 
-#include <compat/strl.h>
+#include <string.h>
 #include <string/stdstring.h>
 #include <queues/mpsc_stack.h>
 
@@ -24,20 +24,30 @@
 #include "../gfx_animation.h"
 #include "../gfx_display.h"
 
+/* A message from any thread, applied by the widgets' owner in
+ * iterate() */
+struct progress_message_cmd
+{
+   mpsc_stack_node_t link;  /* first: the stack's, from push to drain */
+   unsigned duration;
+   unsigned priority;
+   int8_t   progress;
+   uint8_t  len; /* NUL-terminated message follows the command */
+};
+
 /* Widget state */
 
 struct gfx_widget_progress_message_state
 {
    unsigned widget_width;
    unsigned widget_height;
-   unsigned text_width;
    unsigned bar_bg_width;
    unsigned bar_bg_height;
 
    unsigned bar_max_width;
    unsigned bar_height;
 
-   unsigned priority;
+   struct progress_message_cmd *current;
 
    float timer;      /* float alignment */
    float alpha;
@@ -52,10 +62,6 @@ struct gfx_widget_progress_message_state
    float bar_bg_color[16];
    float bar_color[16];
    float bar_disabled_color[16];
-
-   int8_t progress;
-   char message[256];
-   bool active;
 };
 
 typedef struct gfx_widget_progress_message_state gfx_widget_progress_message_state_t;
@@ -64,14 +70,13 @@ static gfx_widget_progress_message_state_t p_w_progress_message_st = {
 
    0,                                  /* widget_width */
    0,                                  /* widget_height */
-   0,                                  /* text_width */
    0,                                  /* bar_bg_width */
    0,                                  /* bar_bg_height */
 
    0,                                  /* bar_max_width */
    0,                                  /* bar_height */
 
-   0,                                  /* priority */
+   NULL,                               /* current */
 
    0.0f,                               /* timer */
    0.0f,                               /* alpha */
@@ -90,10 +95,6 @@ static gfx_widget_progress_message_state_t p_w_progress_message_st = {
    COLOR_HEX_TO_FLOAT(0x3A3A3A, 1.0f), /* bar_bg_color */
    COLOR_HEX_TO_FLOAT(0x198AC6, 1.0f), /* bar_color */
    COLOR_HEX_TO_FLOAT(0x000000, 1.0f), /* bar_disabled_color */
-
-   -1,                                 /* progress */
-   {'\0'},                             /* message */
-   false,                              /* active */
 };
 
 /* Callbacks */
@@ -103,7 +104,8 @@ static void gfx_widget_progress_message_fadeout_cb(void *userdata)
    gfx_widget_progress_message_state_t *state = (gfx_widget_progress_message_state_t*)userdata;
 
    /* Deactivate widget */
-   state->active = false;
+   free(state->current);
+   state->current = NULL;
 }
 
 static void gfx_widget_progress_message_fadeout(void *userdata)
@@ -127,43 +129,19 @@ static void gfx_widget_progress_message_fadeout(void *userdata)
 /* Widget interface */
 
 static void gfx_widget_set_progress_message_state(
-      const char *message, unsigned duration,
-      unsigned priority, int8_t progress)
+      struct progress_message_cmd *cmd)
 {
-   size_t _len;
    gfx_timer_ctx_entry_t timer;
-   dispgfx_widget_t *p_dispwidget             = dispwidget_get_ptr();
    gfx_widget_progress_message_state_t *state = &p_w_progress_message_st;
-   gfx_widget_font_data_t *font_regular       = &p_dispwidget->gfx_widget_fonts.regular;
    uintptr_t alpha_tag                        = (uintptr_t)&state->alpha;
    uintptr_t timer_tag                        = (uintptr_t)&state->timer;
-
-   /* Ensure we have a valid message string */
-   if (!message || !*message)
-      return;
-
-   /* If widget is currently active, ignore new
-    * message if it has a lower priority */
-   if (state->active && (state->priority > priority))
-      return;
-
-   /* Cache message parameters */
-   _len              = strlcpy(state->message, message, sizeof(state->message));
-   state->priority   = priority;
-   state->progress   = progress;
-
-   /* Cache text width */
-   state->text_width = font_driver_get_message_width(
-         font_regular->font,
-         state->message, _len,
-         1.0f);
 
    /* Kill any existing timer/animation */
    gfx_animation_kill_widget_by_tag(&timer_tag);
    gfx_animation_kill_widget_by_tag(&alpha_tag);
 
    /* Start new message timer */
-   timer.duration = duration;
+   timer.duration = cmd->duration;
    timer.cb       = gfx_widget_progress_message_fadeout;
    timer.userdata = state;
 
@@ -172,20 +150,9 @@ static void gfx_widget_set_progress_message_state(
    /* Set initial widget opacity */
    state->alpha  = 1.0f;
 
-   /* Set 'active' flag */
-   state->active = true;
+   free(state->current);
+   state->current = cmd;
 }
-
-/* A message from any thread, applied by the widgets' owner in
- * iterate() */
-struct progress_message_cmd
-{
-   mpsc_stack_node_t link;  /* first: the stack's, from push to drain */
-   unsigned duration;
-   unsigned priority;
-   int8_t   progress;
-   char     message[256];
-};
 
 static mpsc_stack_t progress_message_pending;
 
@@ -194,14 +161,23 @@ void gfx_widget_set_progress_message(
       unsigned priority, int8_t progress)
 {
    struct progress_message_cmd *cmd;
+   size_t len;
+   char *text;
    if (!message || !*message)
       return;
-   if (!(cmd = (struct progress_message_cmd*)malloc(sizeof(*cmd))))
+   len = strlen(message);
+   if (len > 255)
+      len = 255;
+   cmd = (struct progress_message_cmd*)malloc(sizeof(*cmd) + len + 1);
+   if (!cmd)
       return;
    cmd->duration = duration;
    cmd->priority = priority;
    cmd->progress = progress;
-   strlcpy(cmd->message, message, sizeof(cmd->message));
+   cmd->len      = (uint8_t)len;
+   text          = (char*)(cmd + 1);
+   memcpy(text, message, len);
+   text[len]     = '\0';
    mpsc_stack_push(&progress_message_pending, &cmd->link);
 }
 
@@ -209,15 +185,33 @@ static void gfx_widget_progress_message_iterate(void *user_data,
       unsigned dims, bool fullscreen,
       const char *dir_assets, char *font_path, bool is_threaded)
 {
-   mpsc_stack_node_t *link =
-         mpsc_stack_reverse(mpsc_stack_drain(&progress_message_pending));
+   mpsc_stack_node_t *link = mpsc_stack_drain(&progress_message_pending);
+   struct progress_message_cmd *best = NULL;
+
+   /* Newest first: keep the first command at the highest priority.
+    * A tie with the previously displayed message still replaces it. */
    while (link)
    {
       struct progress_message_cmd *cmd = (struct progress_message_cmd*)link;
-      link                             = link->next;
-      gfx_widget_set_progress_message_state(cmd->message, cmd->duration,
-            cmd->priority, cmd->progress);
-      free(cmd);
+      link = link->next;
+      if (!best || cmd->priority > best->priority)
+      {
+         free(best);
+         best = cmd;
+      }
+      else
+         free(cmd);
+   }
+   if (best)
+   {
+      struct progress_message_cmd *current = p_w_progress_message_st.current;
+      if (current && current->priority > best->priority)
+         free(best);
+      else
+      {
+         best->link.next = NULL;
+         gfx_widget_set_progress_message_state(best);
+      }
    }
 }
 
@@ -268,7 +262,7 @@ static void gfx_widget_progress_message_frame(void *data, void *user_data)
 {
    gfx_widget_progress_message_state_t *state = &p_w_progress_message_st;
 
-   if (state->active)
+   if (state->current)
    {
       video_frame_info_t *video_info       = (video_frame_info_t*)data;
       dispgfx_widget_t *p_dispwidget       = (dispgfx_widget_t*)user_data;
@@ -315,9 +309,9 @@ static void gfx_widget_progress_message_frame(void *data, void *user_data)
             NULL);
 
       /* Draw progress bar */
-      if (state->progress >= 0)
+      if (state->current->progress >= 0)
       {
-         bar_width = (unsigned)((((float)state->progress / 100.0f) * (float)state->bar_max_width) + 0.5f);
+         bar_width = (unsigned)((((float)state->current->progress / 100.0f) * (float)state->bar_max_width) + 0.5f);
          if (bar_width > state->bar_max_width)
             bar_width = state->bar_max_width;
 
@@ -338,9 +332,9 @@ static void gfx_widget_progress_message_frame(void *data, void *user_data)
             NULL);
 
       /* Draw message text */
-      gfx_widgets_draw_text(
+      gfx_widgets_draw_text_len(
             font_regular,
-            state->message,
+            (const char*)(state->current + 1), state->current->len,
             state->text_x,
             state->text_y,
             VIDEO_SCALE_PACK(video_width, video_height),
@@ -379,7 +373,8 @@ static void gfx_widget_progress_message_free(void)
 
    /* Deactivate widget */
    state->alpha  = 0.0f;
-   state->active = false;
+   free(state->current);
+   state->current = NULL;
 }
 
 /* Widget definition */
@@ -387,7 +382,7 @@ static void gfx_widget_progress_message_free(void)
 static bool gfx_widget_progress_message_visible(void)
 {
    gfx_widget_progress_message_state_t *state = &p_w_progress_message_st;
-   return state->active;
+   return state->current != NULL;
 }
 
 const gfx_widget_t gfx_widget_progress_message = {
