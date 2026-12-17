@@ -4815,6 +4815,8 @@ static bool manual_scan_end_flush_tick(
    nbio_budget_t b;
    bool first = true;
    size_t str_len = PATH_MAX_LENGTH * sizeof(char);
+   const char *last_db = NULL;
+   char db_name_noext[PATH_MAX_LENGTH];
 
    if (!manual_scan->flush_started)
    {
@@ -4857,7 +4859,6 @@ static bool manual_scan_end_flush_tick(
           || manual_scan_group_flush_next(manual_scan))
    {
       scan_result_t *result = &sr->results[manual_scan->flush_pos];
-      char db_name_noext[PATH_MAX_LENGTH];
       /* The key identifying which playlist this result belongs to:
        * the fixed playlist file when one is set, else the database
        * name.  The fixed path never equals a db_name, so comparing
@@ -4878,8 +4879,14 @@ static bool manual_scan_end_flush_tick(
       }
       first = false;
 
-      strlcpy(db_name_noext, result->db_name, sizeof(db_name_noext));
-      path_remove_extension(db_name_noext);
+      /* Results own their names throughout the flush. Reuse the
+       * display name across consecutive matches within this slice. */
+      if (!last_db || !string_is_equal(last_db, result->db_name))
+      {
+         last_db = result->db_name;
+         strlcpy(db_name_noext, last_db, sizeof(db_name_noext));
+         path_remove_extension(db_name_noext);
+      }
 
       if (manual_scan->group)
       {
