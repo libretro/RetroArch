@@ -2941,6 +2941,19 @@ static size_t wdmks_free_bytes(wdmks_t *w, wdmks_packet_t **blocked)
    return i * w->packet_bytes;
 }
 
+/* Wait only for the next packet, then verify completion before reuse. */
+static bool wdmks_packet_writable(wdmks_t *w, wdmks_packet_t *p)
+{
+   if (wdmks_packet_done(w, p))
+      return true;
+   if (w->nonblock || retro_atomic_load_acquire_int(&w->dead))
+      return false;
+   if (WaitForSingleObject(p->overlapped.hEvent,
+            wdmks_watchdog_ms(w, w->packet_bytes)) != WAIT_OBJECT_0)
+      return false;
+   return wdmks_packet_done(w, p);
+}
+
 static ssize_t wdmks_write_packets(wdmks_t *w, const unsigned char *src,
       size_t size);
 
@@ -3011,7 +3024,7 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
                   frame, rac3_encoder_frame_bytes(w->ac3));
             wdmks_packet_t *p = &w->packets[w->next];
             bool fits = w->packet_bytes >= IEC61937_AC3_BURST_BYTES;
-            bool direct = fits && wdmks_packet_done(w, p);
+            bool direct = n && fits && wdmks_packet_writable(w, p);
             size_t  b = n ? iec61937_wrap_ac3(frame, n, 0,
                   direct ? p->data : burst, IEC61937_AC3_BURST_BYTES) : 0;
             ssize_t written;
@@ -3028,9 +3041,9 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
             }
             /* The burst goes out as the carrier's own samples, which
              * is what the packet path below already does. */
-            if (fits && w->nonblock)
+            if (fits)
             {
-               /* The direct path already polled this packet. */
+               /* The packet stayed busy for this write. */
                if (retro_atomic_load_acquire_int(&w->dead))
                   return -1;
                written = 0;
@@ -3080,26 +3093,11 @@ static ssize_t wdmks_write_packets(wdmks_t *w, const unsigned char *src,
       if (!chunk)
          break;
 
-      if (!wdmks_packet_done(w, p))
+      if (!wdmks_packet_writable(w, p))
       {
-         if (retro_atomic_load_acquire_int(&w->dead))
-            return done ? (ssize_t)done : -1;
-         if (w->nonblock)
-            break;
-         /* The packet the device still holds is the one to wait on:
-          * waiting on any other would return at a moment this write
-          * cannot use. Bounded, so a device that stops taking
-          * packets returns what it took rather than holding the
-          * audio thread for good. */
-         if (WaitForSingleObject(p->overlapped.hEvent,
-                  wdmks_watchdog_ms(w, w->packet_bytes)) != WAIT_OBJECT_0)
-            break;
-         if (!wdmks_packet_done(w, p))
-         {
-            if (!done && retro_atomic_load_acquire_int(&w->dead))
-               return -1;
-            break;
-         }
+         if (!done && retro_atomic_load_acquire_int(&w->dead))
+            return -1;
+         break;
       }
 
       wdmks_store_pcm(w, p->data, src + done, chunk);

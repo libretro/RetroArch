@@ -1672,6 +1672,25 @@ static void run_ac3_packets(void)
    check(expected[0] == 0x72 && expected[1] == 0xf8,
          "packet starts with the IEC61937 sync word");
 
+   w.packets[1].overlapped.hEvent = CreateEvent(NULL, TRUE, TRUE, NULL);
+   check(w.packets[1].overlapped.hEvent != NULL, "blocking AC-3 packet event created");
+   if (w.packets[1].overlapped.hEvent)
+   {
+      w.nonblock = false;
+      w.packets[1].pending = true;
+      completed_packet = &w.packets[1].overlapped;
+      completion_polls = 0;
+      check(wdmks_write(&w, pcm, sizeof(pcm)) == sizeof(pcm)
+            && completion_polls == 2 && w.next == 2 && !w.ac3_burst_len
+            && ((uint8_t*)gather)[0] == 0x55
+            && packets[1][0] == 0x72 && packets[1][1] == 0xf8,
+            "blocking write wraps directly in the packet returned during its wait");
+      completed_packet = NULL;
+      CloseHandle(w.packets[1].overlapped.hEvent);
+      w.packets[1].overlapped.hEvent = NULL;
+      w.nonblock = true;
+   }
+
    rac3_encoder_free(w.ac3);
    w.ac3 = rac3_encoder_new(48000, 3, 448);
    check(w.ac3 != NULL, "fresh encoder for staged burst comparison");
