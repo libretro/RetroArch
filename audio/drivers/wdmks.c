@@ -4183,6 +4183,7 @@ typedef struct
    volatile ULONG  *rt_pos;
    HANDLE           rt_event;
    size_t           packet_bytes;
+   size_t           packet_read;     /* bytes consumed from the completed packet */
    size_t           rt_size;
    size_t           rt_read;
    uint64_t         rt_captured;   /* bytes the hardware has written */
@@ -4356,8 +4357,7 @@ static bool wdmks_mic_packet_submit(wdmks_mic_t *m, wdmks_packet_t *p)
 
 /* Takes what the packets that have come back hold, in order, and hands
  * each one back to the pin. Stops at the first still out, or when the
- * fifo cannot take a whole packet - a packet left completed keeps its
- * data until the fifo has drained. */
+ * fifo fills. Resume a partially consumed packet after a read. */
 static bool wdmks_mic_packets_drain(wdmks_mic_t *m)
 {
    unsigned i;
@@ -4366,21 +4366,27 @@ static bool wdmks_mic_packets_drain(wdmks_mic_t *m)
    {
       wdmks_packet_t *p     = &m->packets[m->next];
       DWORD           moved = 0;
+      size_t          bytes;
 
       if (!p->pending)
          return false;
-      if (!GetOverlappedResult(m->stream.handle, &p->overlapped, &moved, FALSE))
+      if (!m->packet_read && !GetOverlappedResult(m->stream.handle,
+               &p->overlapped, &moved, FALSE))
       {
          if (GetLastError() == ERROR_IO_INCOMPLETE)
             return true;
          return false;
       }
-      if (p->header.DataUsed > m->packet_bytes)
-         p->header.DataUsed = (ULONG)m->packet_bytes;
-      if (FIFO_WRITE_AVAIL(m->fifo)
-            < (size_t)(p->header.DataUsed / m->frame_bytes) * m->out_bytes)
+      bytes = p->header.DataUsed;
+      if (bytes > m->packet_bytes)
+         bytes = m->packet_bytes;
+      bytes -= bytes % m->frame_bytes;
+      if (bytes)
+         m->packet_read += wdmks_mic_fold(m, p->data + m->packet_read,
+               bytes - m->packet_read);
+      if (m->packet_read < bytes)
          return true;
-      wdmks_mic_fold(m, p->data, p->header.DataUsed);
+      m->packet_read = 0;
       p->pending = false;
       if (!wdmks_mic_packet_submit(m, p))
          return false;

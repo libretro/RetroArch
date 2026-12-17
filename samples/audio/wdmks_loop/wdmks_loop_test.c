@@ -1426,6 +1426,38 @@ static void run_lend_loop(void)
    loop_teardown(&w);
 }
 
+static void run_partial_capture_packet(void)
+{
+   wdmks_mic_driver_t d = {0};
+   wdmks_mic_t m = {0};
+   int16_t packet[] = {101, 202, 303};
+   int16_t queued = -1;
+   int16_t out[4] = {0};
+   unsigned calls = ioctl_calls;
+   m.fifo = fifo_new(2 * sizeof(queued));
+   check(m.fifo != NULL, "partial packet capture FIFO created");
+   if (!m.fifo)
+      return;
+   fifo_write(m.fifo, &queued, sizeof(queued));
+   m.frame_bytes = m.out_bytes = sizeof(queued);
+   m.running = true;
+   m.packet_bytes = sizeof(packet);
+   m.packets[0].data = (unsigned char*)packet;
+   m.packets[0].pending = true;
+   m.packets[0].header.DataUsed = sizeof(packet);
+   completed_packet = &m.packets[0].overlapped;
+   completion_polls = 1;
+   check(wdmks_mic_wait_readable(&d, &m, sizeof(out)) == 2 * sizeof(queued)
+         && m.packet_read == sizeof(queued) && ioctl_calls == calls,
+         "capture fills available FIFO space and retains the packet tail");
+   check(wdmks_mic_read(&d, &m, out, sizeof(out)) == sizeof(out)
+         && out[0] == queued && !memcmp(out + 1, packet, sizeof(packet))
+         && m.next == 1 && !m.packet_read && ioctl_calls == calls + 1,
+         "read resumes the capture packet in order and resubmits it once");
+   completed_packet = NULL;
+   fifo_free(m.fifo);
+}
+
 static void run_buffered_capture_error(void)
 {
    wdmks_mic_driver_t d = {0};
@@ -1677,6 +1709,7 @@ int main(void)
    run_wide_register();
    run_capture_fold();
    run_packet_events();
+   run_partial_capture_packet();
    run_buffered_capture_error();
    run_packet_release();
    run_packet_wait_wrap();
