@@ -191,6 +191,11 @@ int gt_thumbnail_lookup_test(void)
    bad |= lk_case(pd, &cfg, "then the file name", "Tetris (USA).png");
    lk_entry(pd, "Tetris (U) [!]", "/roms/tet-u.nes");
    bad |= lk_case(pd, &cfg, "then the stored match", "Tetris (USA).png");
+   cfg.playlist_use_filename = true;
+   strlcpy(pd->content_img_full, "Missing (USA).png", sizeof(pd->content_img_full));
+   bad |= lk_case(pd, &cfg, "stored match after a short title miss",
+         "Tetris (USA).png");
+   cfg.playlist_use_filename = false;
    lk_entry(pd, "Gone (U)", "/roms/gone.nes");
    bad |= lk_case(pd, &cfg, "a stored match whose file is gone shows nothing",
          NULL);

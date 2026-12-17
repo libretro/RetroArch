@@ -3845,37 +3845,26 @@ bool gfx_thumbnail_update_path_cfg(
    }
    else
    {
-      char tmp_buf[DIR_MAX_LENGTH];
       const char *type = gfx_thumbnail_get_type(gfx_thumbnails,
             menu_left_thumbnails, menu_icon_thumbnails, path_data, thumbnail_id);
-      bool thumbnail_found = false;
-      /* > Normal content: assemble path */
+      size_t dir_len, capacity;
+      char *name;
+      bool thumbnail_found;
 
-      /* >> Base + system name */
-      fill_pathname_join_special(thumbnail_path, dir_thumbnails,
-            system_name, PATH_MAX_LENGTH * sizeof(char));
+      /* Keep the directory prefix in the destination. Only the name
+       * changes between the label, filename, short title and stored match. */
+      fill_pathname_join_special_ext(thumbnail_path, dir_thumbnails,
+            system_name, type, "", DIR_MAX_LENGTH);
+      dir_len  = fill_pathname_slash(thumbnail_path, PATH_MAX_LENGTH);
+      name     = thumbnail_path + dir_len;
+      capacity = PATH_MAX_LENGTH - dir_len;
 
-      /* >> Add type */
-      fill_pathname_join_special(tmp_buf, thumbnail_path, type, sizeof(tmp_buf));
-
-      thumbnail_path[0] = '\0';
-
-      /* >> Add content image - first try with label (database name) */
-      if (*path_data->content_img)
+      strlcpy(name, path_data->content_img, capacity);
+      thumbnail_found = gfx_thumbnail_find_local(thumbnail_path, NULL,
+            playlist_allow_non_png);
+      if (!thumbnail_found && *path_data->content_img_full)
       {
-         fill_pathname_join_special(thumbnail_path, tmp_buf,
-               path_data->content_img, PATH_MAX_LENGTH * sizeof(char));
-         thumbnail_found = gfx_thumbnail_find_local(thumbnail_path, NULL,
-               playlist_allow_non_png);
-      }
-
-      /* >> Add content image - second try with full file name */
-      if (   !thumbnail_found 
-          && *path_data->content_img_full)
-      {
-         thumbnail_path[0] = '\0';
-         fill_pathname_join_special(thumbnail_path, tmp_buf,
-               path_data->content_img_full, PATH_MAX_LENGTH * sizeof(char));
+         strlcpy(name, path_data->content_img_full, capacity);
          thumbnail_found = gfx_thumbnail_find_local(thumbnail_path, NULL,
                playlist_allow_non_png);
       }
@@ -3890,18 +3879,15 @@ bool gfx_thumbnail_update_path_cfg(
          if (bracket && bracket != filename)
          {
             size_t title_len = bracket - filename;
-            size_t dir_len = fill_pathname_join_special(thumbnail_path,
-                  tmp_buf, "", PATH_MAX_LENGTH);
-            if (dir_len < PATH_MAX_LENGTH
-                  && title_len + sizeof(".png") <= PATH_MAX_LENGTH - dir_len)
+            if (title_len + sizeof(".png") <= capacity)
             {
-               memcpy(thumbnail_path + dir_len, filename, title_len);
-               memcpy(thumbnail_path + dir_len + title_len, ".png", sizeof(".png"));
+               memcpy(name, filename, title_len);
+               memcpy(name + title_len, ".png", sizeof(".png"));
                thumbnail_found = gfx_thumbnail_find_local(thumbnail_path,
-                     thumbnail_path + dir_len + title_len, playlist_allow_non_png);
+                     name + title_len, playlist_allow_non_png);
             }
             else
-               thumbnail_path[0] = '\0';
+               *name = '\0';
          }
       }
 
@@ -3914,9 +3900,10 @@ bool gfx_thumbnail_update_path_cfg(
                playlist_allow_non_png);
          if (match && gfx_thumbnail_name_allowed(match,
                   playlist_allow_non_png))
-            fill_pathname_join_special(thumbnail_path, tmp_buf,
-                  match, PATH_MAX_LENGTH * sizeof(char));
+            strlcpy(name, match, capacity);
       }
+      if (!*name)
+         *thumbnail_path = '\0';
 
       /* This logic is valid for locally stored thumbnails. For optional downloads,
        * gfx_thumbnail_get_img_name() is used */
