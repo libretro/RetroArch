@@ -1281,6 +1281,36 @@ static void run_lend(void)
 /* wdmks_rt_write() would. An integer pin keeps the copy.              */
 /* ------------------------------------------------------------------ */
 
+static void run_stalled_loop_write(void)
+{
+   wdmks_t w;
+   unsigned char frame[FRAME] = {0};
+   unsigned calls;
+   loop_setup(&w);
+   w.nonblock = false;
+   w.rt_pos = NULL;
+   w.rt_event = CreateEvent(NULL, TRUE, TRUE, NULL);
+   check(w.rt_event != NULL, "stalled loop notification event created");
+   if (w.rt_event)
+   {
+      report_zero_position = true;
+      /* Fill to the write limit, then wake without moving the device. */
+      {
+         size_t room = wdmks_rt_free(&w);
+         w.rt_written_bytes += room;
+         w.rt_write = (w.rt_write + room) % w.rt_size;
+      }
+      calls = ioctl_calls;
+      check(wdmks_write(&w, frame, sizeof(frame)) == 0
+            && ioctl_calls - calls == 1 + WDMKS_WAIT_LAPS,
+            "stalled write samples position once initially and once per wake");
+      report_zero_position = false;
+      CloseHandle(w.rt_event);
+      w.rt_event = NULL;
+   }
+   loop_teardown(&w);
+}
+
 static void run_lend_loop(void)
 {
    static unsigned char tone[4096];
@@ -1614,6 +1644,7 @@ int main(void)
    run_fragment_wait();
    run_lend();
    run_lend_loop();
+   run_stalled_loop_write();
    run_ranges();
    run_wide_pcm_pin();
    run_wide_register();

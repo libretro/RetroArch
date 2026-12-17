@@ -2570,8 +2570,7 @@ static ssize_t wdmks_rt_write(wdmks_t *w, const unsigned char *src,
          /* The notification event, which is what keeps this fed
           * when the process is not in the foreground */
          wdmks_rt_wait_room(w);
-         if (!(room = wdmks_rt_free(w)))
-            continue;
+         continue;
       }
 
       chunk = size - done;
