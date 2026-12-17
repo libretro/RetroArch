@@ -210,13 +210,24 @@ static int rpdf_walk(rpdf_t *p, unsigned id, unsigned depth,
    if (angle)
    {
       unsigned degrees;
-      int negative = *angle == '-';
+      const char *ref = angle;
+      unsigned angle_id;
+      int indirect = rpdf_reference(&ref, &angle_id);
+      int negative;
+      if (indirect)
+      {
+         ref = rpdf_dict_space(ref);
+         if ((*ref != '/' && *ref != '>') || !(angle = rpdf_object(p, angle_id)))
+            return 0;
+      }
+      negative = *angle == '-';
       if (negative || *angle == '+')
          angle++;
       if (!rpdf_number(&angle, &degrees) || degrees % 90)
          return 0;
-      angle = rpdf_space(angle);
-      if (*angle != '/' && *angle != '>')
+      angle = rpdf_dict_space(angle);
+      if (indirect ? (strncmp(angle, "endobj", 6) || !rpdf_delimiter(angle[6]))
+                   : (*angle != '/' && *angle != '>'))
          return 0;
       rotation = degrees % 360;
       if (negative && rotation)
