@@ -167,19 +167,6 @@ static void gfx_widgets_msg_queue_free(
  * widgets' owner), release/acquire on the two cursors, no lock.  Each
  * side reads its own cursor relaxed and the other's with an acquire
  * load, which is what carries the slot pointer across. */
-static bool gfx_widgets_pending_push(dispgfx_widget_t *p_dispwidget,
-      disp_widget_msg_t *msg_widget)
-{
-   int tail = retro_atomic_load_relaxed_int(&p_dispwidget->msg_queue_tail);
-   int head = retro_atomic_load_acquire_int(&p_dispwidget->msg_queue_head);
-   if (tail - head >= MSG_QUEUE_PENDING_MAX)
-      return false;
-   p_dispwidget->msg_queue[(unsigned)tail & (MSG_QUEUE_PENDING_MAX - 1)]
-         = msg_widget;
-   retro_atomic_store_release_int(&p_dispwidget->msg_queue_tail, tail + 1);
-   return true;
-}
-
 static disp_widget_msg_t *gfx_widgets_pending_pop(dispgfx_widget_t *p_dispwidget)
 {
    disp_widget_msg_t *msg_widget;
@@ -667,6 +654,13 @@ void gfx_widgets_msg_queue_push(
    if (!task)
    {
       disp_widget_msg_t *msg_widget;
+      int tail = retro_atomic_load_relaxed_int(&p_dispwidget->msg_queue_tail);
+      int head = retro_atomic_load_acquire_int(&p_dispwidget->msg_queue_head);
+
+      /* Only this producer advances tail. A free slot stays available
+       * while we build the message, so reject overflow before copying. */
+      if (tail - head >= MSG_QUEUE_PENDING_MAX)
+         return;
 
       /* Keep the complete string even when the caller omitted its
        * length. Only clear the header, since the text is overwritten. */
@@ -694,11 +688,9 @@ void gfx_widgets_msg_queue_push(
       else if (category == MESSAGE_QUEUE_CATEGORY_SUCCESS)
          msg_widget->flags |= DISPWIDG_FLAG_CATEGORY_SUCCESS;
 
-      if (!gfx_widgets_pending_push(p_dispwidget, msg_widget))
-      {
-         free(msg_widget);
-         return;
-      }
+      p_dispwidget->msg_queue[(unsigned)tail & (MSG_QUEUE_PENDING_MAX - 1)]
+            = msg_widget;
+      retro_atomic_store_release_int(&p_dispwidget->msg_queue_tail, tail + 1);
       p_dispwidget->msg_seq++;
       return;
    }

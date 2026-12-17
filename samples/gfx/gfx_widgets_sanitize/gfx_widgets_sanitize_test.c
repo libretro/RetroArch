@@ -202,10 +202,25 @@ static void test_titles(void)
  * and free paths run. */
 static void test_queue_overflow(void)
 {
+   dispgfx_widget_t *widgets = dispwidget_get_ptr();
+   uint32_t seq;
    int i;
 
    if (!widgets_up())
       return;
+
+   seq = widgets->msg_seq;
+   for (i = 0; i < MSG_QUEUE_PENDING_MAX; i++)
+      push("queued", NULL, 0);
+   CHECK(widgets->msg_seq == seq + MSG_QUEUE_PENDING_MAX,
+         "all pending slots are usable");
+   push("overflow", NULL, 0);
+   CHECK(widgets->msg_seq == seq + MSG_QUEUE_PENDING_MAX,
+         "overflow leaves the sequence unchanged");
+   pump(1);
+   push("refill", NULL, 0);
+   CHECK(widgets->msg_seq == seq + MSG_QUEUE_PENDING_MAX + 1,
+         "producer can reuse a consumed slot");
 
    for (i = 0; i < 256; i++)
    {
