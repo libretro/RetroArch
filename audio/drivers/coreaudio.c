@@ -1357,7 +1357,8 @@ static void *coreaudio_init(const char *device,
    /* End the ring on a frame boundary so every writable frame can be
     * lent, including the final frame before the cursor wraps. */
    dev->usable = buffer_samples;
-   dev->buffer = (float *)calloc(buffer_samples ? buffer_samples : 1, sizeof(float));
+   /* Only published samples are read. The callback supplies underrun silence. */
+   dev->buffer = (float *)malloc((buffer_samples ? buffer_samples : 1) * sizeof(float));
    if (!dev->buffer)
       goto error;
 

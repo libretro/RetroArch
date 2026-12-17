@@ -112,8 +112,9 @@ static void init(coreaudio_t *dev, unsigned ms, unsigned channels)
    simulated_usec = 0; waits = 0; starts = 0; played = 0;
    stopped = frozen = start_fails = pause_on_wait = false;
    dev->usable = ms * 48 * channels;
-   dev->buffer = (float*)calloc(dev->usable, sizeof(float));
+   dev->buffer = (float*)malloc(dev->usable * sizeof(float));
    if (!dev->buffer) exit(2);
+   memset(dev->buffer, 0x5a, dev->usable * sizeof(float));
    dev->channels = channels;
    dev->period_pull = ms * 48 / 4;
    dev->max_pull_frames = dev->period_pull;
@@ -250,6 +251,31 @@ static void startup_with_short_ring(unsigned channels)
    free(dev.buffer);
 }
 
+static void unpublished_lend(unsigned channels)
+{
+   coreaudio_t dev;
+   void *span = NULL;
+   size_t i;
+   size_t bytes = channels * sizeof(float);
+   init(&dev, 8, channels);
+   CHECK(coreaudio_write_begin(&dev, bytes, &span) == bytes && span,
+         "an empty playback ring lends the first frame");
+   if (span)
+   {
+      memcpy(span, input, bytes);
+      render(&dev);
+      for (i = 0; i < played; i++)
+         if (output[i] != 0.0f)
+            break;
+      CHECK(i == played && !dev.read_ptr, "an unpublished frame renders as silence");
+      coreaudio_write_end(&dev, bytes);
+      render(&dev);
+      CHECK(!memcmp(output + dev.period_pull * channels, input, bytes),
+            "the first frame becomes audible after publication");
+   }
+   free(dev.buffer);
+}
+
 static void partial_write(unsigned channels)
 {
    coreaudio_t dev;
@@ -380,6 +406,7 @@ int main(int argc, char **argv)
       worst_short(j);
       partial_byte_request(j);
       partial_write(j);
+      unpublished_lend(j);
       startup_with_short_ring(j);
       fragment_buffer(j);
    }
