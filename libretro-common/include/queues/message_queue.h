@@ -114,6 +114,11 @@ void msg_queue_push(msg_queue_t *queue, const char *msg,
  **/
 const char *msg_queue_pull(msg_queue_t *queue);
 
+/* Advance one pull and copy the message into dst, including a terminator.
+ * Empty queues produce an empty string. NULL or zero capacity skips the
+ * copy while still counting the pull. */
+void msg_queue_pull_copy(msg_queue_t *queue, char *dst, size_t capacity);
+
 /**
  * msg_queue_extract:
  * @queue             : pointer to queue object

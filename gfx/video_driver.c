@@ -13065,6 +13065,7 @@ static void video_driver_frame_present(const void *data, unsigned width,
    unsigned dims        = VIDEO_SCALE_PACK(width, height);
    settings_t *settings = config_get_ptr();
    static char video_driver_msg[256];
+   const char *frame_msg = "";
    static retro_time_t last_render_time;
    static retro_time_t curr_time;
    static retro_time_t fps_time;
@@ -13116,7 +13117,6 @@ static void video_driver_frame_present(const void *data, unsigned width,
    video_driver_publish_vp_params();
 
    status_text[0]                 = '\0';
-   video_driver_msg[0]            = '\0';
 
    if (!video_driver_active)
       return;
@@ -13765,12 +13765,20 @@ static void video_driver_frame_present(const void *data, unsigned width,
       if (video_info.font_enable)
 #endif
       {
-         const char *msg                 = NULL;
-         msg                             = msg_queue_pull(&runloop_st->msg_queue);
-         runloop_st->msg_queue_size      = msg_queue_size(&runloop_st->msg_queue);
-
-         if (msg)
-            strlcpy(video_driver_msg, msg, sizeof(video_driver_msg));
+         /* Hidden and skipped frames still count towards duration. */
+         if (render_frame && !video_info.notifications_hidden
+#if HAVE_MENU
+               && !(video_info.menu_st_flags & MENU_ST_FLAG_SCREENSAVER_ACTIVE)
+#endif
+            )
+         {
+            msg_queue_pull_copy(&runloop_st->msg_queue,
+                  video_driver_msg, sizeof(video_driver_msg));
+            frame_msg = video_driver_msg;
+         }
+         else
+            msg_queue_pull_copy(&runloop_st->msg_queue, NULL, 0);
+         runloop_st->msg_queue_size = msg_queue_size(&runloop_st->msg_queue);
       }
    }
 
@@ -13851,14 +13859,7 @@ static void video_driver_frame_present(const void *data, unsigned width,
       if (frame_cb(
                video_st->data, data, dims,
                video_st->frame_count, (unsigned)pitch,
-#if HAVE_MENU
-                  ((video_info.menu_st_flags & MENU_ST_FLAG_SCREENSAVER_ACTIVE) > 0)
-               || video_info.notifications_hidden
-#else
-               video_info.notifications_hidden
-#endif
-               ? ""
-               : video_driver_msg,
+               frame_msg,
                &video_info))
          video_st->main_flags |=  VIDEO_FLAG_ACTIVE;
       else

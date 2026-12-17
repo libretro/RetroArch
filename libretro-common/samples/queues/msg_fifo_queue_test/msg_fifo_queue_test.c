@@ -213,6 +213,30 @@ static void t_extract_text(void)
    msg_queue_deinitialize(&q);
 }
 
+static void t_pull_copy(void)
+{
+   msg_queue_t q;
+   char dst[5] = "old";
+   msg_queue_initialize(&q, 2);
+   msg_queue_push(&q, "next", 1, 1, NULL, MESSAGE_QUEUE_ICON_DEFAULT,
+         MESSAGE_QUEUE_CATEGORY_INFO);
+   msg_queue_push(&q, "longer", 2, 4, NULL, MESSAGE_QUEUE_ICON_DEFAULT,
+         MESSAGE_QUEUE_CATEGORY_INFO);
+   msg_queue_pull_copy(&q, NULL, 0);
+   msg_queue_pull_copy(&q, dst, 0);
+   CHECK(!strcmp(dst, "old"), "hidden pulls wrote text");
+   msg_queue_pull_copy(&q, dst, sizeof(dst));
+   CHECK(!strcmp(dst, "long") && msg_queue_size(&q) == 2,
+         "truncation or duration changed");
+   CHECK(!strcmp(msg_queue_pull(&q), "longer") && msg_queue_size(&q) == 1,
+         "copy changed the original or lost a pull");
+   msg_queue_pull_copy(&q, dst, sizeof(dst));
+   CHECK(!strcmp(dst, "next"), "exact fit on expiry");
+   msg_queue_pull_copy(&q, dst, sizeof(dst));
+   CHECK(!dst[0], "empty queue left stale text");
+   msg_queue_deinitialize(&q);
+}
+
 /* Pull's lifetime: duration N returns the message N times, then it is
  * gone; the pointer after expiry is the queue's temporary. */
 static void t_lifetime(void)
@@ -410,6 +434,7 @@ int main(void)
    }
    t_consume();
    t_extract_text();
+   t_pull_copy();
    printf("   lifetime\n");        t_lifetime();
    printf("   allocation failure\n"); t_alloc_failure();
    printf("   construction\n");     t_msg_init();

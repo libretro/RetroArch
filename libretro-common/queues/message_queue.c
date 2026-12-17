@@ -255,6 +255,22 @@ static struct queue_elem *msg_queue_remove_front(msg_queue_t *queue)
    return front;
 }
 
+static struct queue_elem *msg_queue_pull_front(msg_queue_t *queue)
+{
+   struct queue_elem *front;
+   if (!queue || queue->ptr <= 1)
+      return NULL;
+
+   front = queue->elems[1];
+   if (--front->duration == 0)
+   {
+      /* Keep the last pull readable until the next pull or clear. */
+      free(queue->tmp);
+      queue->tmp = msg_queue_remove_front(queue);
+   }
+   return front;
+}
+
 /**
  * msg_queue_pull:
  * @queue             : pointer to queue object
@@ -266,24 +282,8 @@ static struct queue_elem *msg_queue_remove_front(msg_queue_t *queue)
  **/
 const char *msg_queue_pull(msg_queue_t *queue)
 {
-   struct queue_elem *front  = NULL;
-
-   /* Nothing in queue. */
-   if (!queue || queue->ptr == 1)
-      return NULL;
-
-   front = queue->elems[1];
-   front->duration--;
-   if (front->duration > 0)
-      return front->msg_size ? (const char*)(front + 1) : NULL;
-
-   /* The removed node is kept whole until the next pull or clear, so
-    * the message it returns stays valid that long. */
-   free(queue->tmp);
-   front      = msg_queue_remove_front(queue);
-   queue->tmp = front;
-
-   return front->msg_size ? (const char*)(front + 1) : NULL;
+   struct queue_elem *front = msg_queue_pull_front(queue);
+   return front && front->msg_size ? (const char*)(front + 1) : NULL;
 }
 
 static void msg_queue_copy_text(char *dst, size_t capacity,
@@ -298,6 +298,18 @@ static void msg_queue_copy_text(char *dst, size_t capacity,
       memcpy(dst, src, capacity - 1);
       dst[capacity - 1] = '\0';
    }
+}
+
+void msg_queue_pull_copy(msg_queue_t *queue, char *dst, size_t capacity)
+{
+   struct queue_elem *front = msg_queue_pull_front(queue);
+   if (!dst || !capacity)
+      return;
+   if (!front)
+      dst[0] = '\0';
+   else
+      msg_queue_copy_text(dst, capacity, (const char*)(front + 1),
+            front->msg_size);
 }
 
 /**
