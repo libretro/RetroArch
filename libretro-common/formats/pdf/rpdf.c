@@ -351,13 +351,14 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
    {
       uint32_t color;
       int font_size;
-   } state = {0, 12}, saved[64];
+      double leading;
+   } state = {0, 12, 0}, saved[64];
    unsigned saved_count = 0;
    uint32_t *pixels;
    double args[6];
    unsigned n = 0;
    char *decoded = NULL;
-   double text_x=0, text_y=0;
+   double text_x=0, text_y=0, line_x=0;
    int in_text=0;
    int left=0,right=0,bottom=0,top=0;
    if (page >= p->pages) return NULL;
@@ -464,22 +465,34 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
       else if (s-token==2 && !memcmp(token,"BT",2) && !n)
       {
          in_text=1;
-         text_x=text_y=0;
+         line_x=text_x=text_y=0;
       }
       else if (s-token==2 && !memcmp(token,"ET",2) && !n) in_text=0;
       else if (in_text && *token=='/' && !n) continue;
       else if (in_text && s-token==2 && !memcmp(token,"Tf",2) && n==1 &&
                args[0]>=1 && args[0]<=128) state.font_size=(int)args[0];
-      else if (in_text && s-token==2 && !memcmp(token,"Td",2) && n==2)
+      else if (in_text && s-token == 2 && !memcmp(token,"TL",2) && n == 1)
+         state.leading = args[0];
+      else if (in_text && s-token == 2 && token[0] == 'T' &&
+               (token[1] == 'd' || token[1] == 'D') && n == 2)
       {
-         if (fabs(text_x)>100000 || fabs(text_y)>100000) goto fail;
-         text_x+=args[0];
-         text_y+=args[1];
+         if (fabs(line_x)>100000 || fabs(text_y)>100000) goto fail;
+         if (token[1] == 'D')
+            state.leading = -args[1];
+         line_x += args[0];
+         text_x = line_x;
+         text_y += args[1];
+      }
+      else if (in_text && s-token == 2 && !memcmp(token,"T*",2) && !n)
+      {
+         if (fabs(text_y)>100000) goto fail;
+         text_x = line_x;
+         text_y -= state.leading;
       }
       else if (s-token==2 && !memcmp(token,"Tm",2) && n==6 &&
                args[0]==1 && args[1]==0 && args[2]==0 && args[3]==1)
       {
-         text_x=args[4];
+         line_x=text_x=args[4];
          text_y=args[5];
       }
       else if (s-token==1 && *token=='g' && n==1 && args[0]>=0 && args[0]<=1)
