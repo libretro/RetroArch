@@ -665,6 +665,37 @@ static void lane_store_order(void)
       fprintf(stderr, "[pass] store order\n");
 }
 
+static void lane_shared_artwork(void)
+{
+   gfx_thumbnail_results_t *older = gfx_thumbnail_results_new();
+   gfx_thumbnail_results_t *newer = gfx_thumbnail_results_new();
+   char filename[] = "Game.png";
+   size_t a = gfx_thumbnail_results_add(older, "/game", "Game", "", "Sys");
+   size_t b = gfx_thumbnail_results_add(newer, "/game", "Game", "", "Sys");
+   const char *stored;
+   CHECK(gfx_thumbnail_results_set(older, a, GFX_THUMBNAIL_RESULT_BOXARTS, filename)
+         && gfx_thumbnail_results_set(older, a, GFX_THUMBNAIL_RESULT_TITLES, "Other.png")
+         && gfx_thumbnail_results_set(older, a, GFX_THUMBNAIL_RESULT_SNAPS, "Game.png")
+         && gfx_thumbnail_results_set(newer, b, GFX_THUMBNAIL_RESULT_TITLES, "New.png"),
+         "populate artwork in reverse order");
+   filename[0] = 'X';
+   stored = gfx_thumbnail_results_find(older, "/game", "Game", "Sys",
+         GFX_THUMBNAIL_RESULT_SNAPS);
+   CHECK(stored && !strcmp(stored, "Game.png")
+         && stored == gfx_thumbnail_results_find(older, "/game", "Game", "Sys",
+               GFX_THUMBNAIL_RESULT_BOXARTS), "equal artwork shares owned storage");
+   newer = gfx_thumb_results_merge(newer, older);
+   stored = gfx_thumbnail_results_find(newer, "/game", "Game", "Sys",
+         GFX_THUMBNAIL_RESULT_SNAPS);
+   CHECK(stored && !strcmp(stored, "Game.png")
+         && stored == gfx_thumbnail_results_find(newer, "/game", "Game", "Sys",
+               GFX_THUMBNAIL_RESULT_BOXARTS)
+         && string_is_equal(gfx_thumbnail_results_find(newer, "/game", "Game",
+               "Sys", GFX_THUMBNAIL_RESULT_TITLES), "New.png"),
+         "merged names share storage after source release and newer titles win");
+   gfx_thumbnail_results_free(newer);
+}
+
 static void lane_forget(void)
 {
    static char playlist[PATH_MAX_LENGTH];
@@ -4750,6 +4781,7 @@ int main(void)
    lane_table_steps_bounded();
    lane_store();
    lane_store_order();
+   lane_shared_artwork();
    lane_forget();
    lane_rename();
    lane_resolve(false);

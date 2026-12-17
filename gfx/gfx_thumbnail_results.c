@@ -346,11 +346,21 @@ size_t gfx_thumbnail_results_add_kept(gfx_thumbnail_results_t *t,
 bool gfx_thumbnail_results_set(gfx_thumbnail_results_t *t, size_t rec,
       unsigned type, const char *name)
 {
+   const char **names;
+   unsigned i;
    if (     !t || t->sorting || rec >= t->count || !name
          || type >= GFX_THUMBNAIL_RESULT_TYPES)
       return false;
-   return (t->recs[rec].names[type] = gfx_thumb_results_intern(t, name))
-      != NULL;
+   /* Cache reads and note merges deliver one folder at a time.
+    * All names in this record live until the table is freed. */
+   names = t->recs[rec].names;
+   for (i = 0; i < GFX_THUMBNAIL_RESULT_TYPES; i++)
+      if (names[i] && string_is_equal(names[i], name))
+      {
+         names[type] = names[i];
+         return true;
+      }
+   return (names[type] = gfx_thumb_results_intern(t, name)) != NULL;
 }
 
 bool gfx_thumbnail_results_sort_step(gfx_thumbnail_results_t *t)
