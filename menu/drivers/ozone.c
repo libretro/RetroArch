@@ -12995,7 +12995,6 @@ static void ozone_update_covers(ozone_handle_t *ozone,
    size_t i;
    bool refresh;
    bool requests_cancelled = false;
-   bool have_existing_cover = false;
    size_t first = 0, end = 0;
    playlist_t *playlist = playlist_get_cached();
    const char *active_content, *active_core, *default_core, *default_name;
@@ -13017,17 +13016,10 @@ static void ozone_update_covers(ozone_handle_t *ozone,
       if (end > list->size)
          end = list->size;
    }
-   for (i = ozone->cover_first; i < ozone->cover_end && i < list->size; i++)
-   {
-      ozone_node_t *node = (ozone_node_t*)list->list[i].userdata;
-      if (node && node->cover)
-      {
+   if (first != ozone->cover_first || end != ozone->cover_end)
+      for (i = ozone->cover_first; i < ozone->cover_end && i < list->size; i++)
          if (i < first || i >= end)
-            ozone_free_cover(node, &requests_cancelled);
-         else
-            have_existing_cover = true;
-      }
-   }
+            ozone_free_cover((ozone_node_t*)list->list[i].userdata, &requests_cancelled);
    ozone->cover_first = first;
    ozone->cover_end = end;
    if (first == end || !menu_st->thumbnail_path_data)
@@ -13043,8 +13035,16 @@ static void ozone_update_covers(ozone_handle_t *ozone,
    refresh = ozone->cover_thumbnail_type != settings->uints.gfx_thumbnails
          || ozone->cover_playlist_mode != ozone->cover_path->playlist_right_mode;
    /* Cancel before queuing any replacement, including newly visible rows. */
-   if (refresh && have_existing_cover)
-      ozone_cancel_cover_requests(&requests_cancelled);
+   if (refresh && !requests_cancelled)
+      for (i = first; i < end; i++)
+      {
+         ozone_node_t *node = (ozone_node_t*)list->list[i].userdata;
+         if (node && node->cover)
+         {
+            ozone_cancel_cover_requests(&requests_cancelled);
+            break;
+         }
+      }
    ozone->cover_thumbnail_type = settings->uints.gfx_thumbnails;
    ozone->cover_playlist_mode = ozone->cover_path->playlist_right_mode;
    active_content = runloop_content_loaded() ? path_get(RARCH_PATH_CONTENT) : NULL;
