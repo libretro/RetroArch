@@ -25,10 +25,9 @@
  * so a demuxer (e.g. the MP4 glue in rmp4_video.c) can dispatch H.265
  * the same way.
  *
- * What it implements: Main-profile intra pictures (IDR, CRA and TRAIL
- * I slices) in 8-bit 4:2:0; the CABAC engine (the arithmetic core is
- * the same M-coder as H.264, ported from rh264.c) with the full
- * context-init tables; the coding quadtree with intra 2Nx2N and NxN
+ * Intra pictures (IDR, CRA and TRAIL I slices) support monochrome,
+ * 4:2:0, 4:2:2 and joint 4:4:4. Intra decoding implements the CABAC
+ * engine with the full context-init tables, the coding quadtree with intra 2Nx2N and NxN
  * partitions; all 35 intra prediction modes with reference-sample
  * substitution, [1 2 1] smoothing and the 32x32 strong-intra-smoothing
  * bilinear filter; the complete residual syntax -- last-significant
@@ -5360,31 +5359,47 @@ static int rh265_decode_slice_data(rh265_video *v, rh265_dec *d, const uint8_t *
 }
 
 
-/* Queue the slice just parsed on @d: the job takes the decoder's
- * unescape buffer, the one the slice was parsed from, and the decoder
- * takes the one a pooled job came back with. */
+/* Escaped slices transfer their scratch buffer to the worker. For a slice
+ * parsed directly from the packet, retain its bytes only when queued. */
 static rh265_slice_job *rh265_ctx_queue_slice(rh265_video *v, rh265_dec *d,
       const uint8_t *rbsp, size_t rbsp_size, size_t data_bit,
       const uint32_t *esc_pos, int esc_count)
 {
-   uint8_t *spare     = NULL;
-   size_t spare_cap   = 0;
    rh265_slice_job *j = rh265_job_take(v);
-   if (j)
-   {
-      spare     = j->buf;
-      spare_cap = j->cap;
-      j->next   = NULL;          /* every other field is set below */
-   }
-   else if (!(j = (rh265_slice_job*)calloc(1, sizeof(*j))))
+   if (!j && !(j = (rh265_slice_job*)calloc(1, sizeof(*j))))
       return NULL;
-   j->buf       = v->nal_scratch;
-   j->cap       = v->nal_scratch_cap;
-   j->rbsp_off  = (size_t)(rbsp - v->nal_scratch);
+   j->next = NULL;
+   if (esc_pos)
+   {
+      uint8_t *spare = j->buf;
+      size_t spare_cap = j->cap;
+      j->buf = v->nal_scratch;
+      j->cap = v->nal_scratch_cap;
+      j->rbsp_off = (size_t)(rbsp - j->buf);
+      j->esc_off = (size_t)((const uint8_t*)esc_pos - j->buf);
+      v->nal_scratch = spare;
+      v->nal_scratch_cap = spare_cap;
+   }
+   else
+   {
+      if (j->cap < rbsp_size)
+      {
+         uint8_t *grown = (uint8_t*)realloc(j->buf, rbsp_size);
+         if (!grown)
+         {
+            rh265_job_park(v, j);
+            return NULL;
+         }
+         j->buf = grown;
+         j->cap = rbsp_size;
+      }
+      memcpy(j->buf, rbsp, rbsp_size);
+      j->rbsp_off = 0;
+      j->esc_off = 0;
+   }
    j->rbsp_size = rbsp_size;
-   j->data_bit  = data_bit;
-   j->esc_off   = esc_pos ? (size_t)((const uint8_t*)esc_pos - v->nal_scratch) : 0;
-   j->esc_count = esc_pos ? esc_count : 0;
+   j->data_bit = data_bit;
+   j->esc_count = esc_count;
    j->slice_seq = d->slice_seq;
    RH265_SHDR_COPY(&j->sh, &d->sh);
    memcpy(j->ref_list, d->ref_list, sizeof(j->ref_list));
@@ -5394,8 +5409,6 @@ static rh265_slice_job *rh265_ctx_queue_slice(rh265_video *v, rh265_dec *d,
    j->max_merge = d->max_merge;
    j->slice_tmvp = d->slice_tmvp;
    j->col_ref   = d->col_ref;
-   v->nal_scratch     = spare;
-   v->nal_scratch_cap = spare_cap;
    if (d->jobs_tail)
       d->jobs_tail->next = j;
    else
@@ -5876,7 +5889,7 @@ static int rh265_handle_nal(rh265_video *v, const uint8_t *nal, size_t len)
       /* slice segment */
       rh265_bits b;
       rh265_shdr *shp = &v->sh_tmp;
-      if (!v->threaded && !rh265_has_escape(nal + 2, len - 2))
+      if (!rh265_has_escape(nal + 2, len - 2))
       {
          rbsp = nal + 2;
          rbsp_size = len - 2;
