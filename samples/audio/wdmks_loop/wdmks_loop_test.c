@@ -1435,7 +1435,7 @@ static void run_buffered_capture_error(void)
    m.out_bytes = m.frame_bytes = sizeof(int16_t);
    m.running = true;
    m.packets[0].pending = true;
-   m.fifo = fifo_new(sizeof(input));
+   m.fifo = fifo_new(sizeof(output));
    check(m.fifo != NULL, "capture FIFO created");
    if (!m.fifo)
       return;
@@ -1448,6 +1448,13 @@ static void run_buffered_capture_error(void)
          "oversized read returns the captured samples in order");
    check(wdmks_mic_read(&d, &m, output, sizeof(output)) == -1,
          "next read reports the error once buffered capture is exhausted");
+   fifo_write(m.fifo, output, sizeof(output));
+   completion_polls = 0;
+   completed_packet = &m.packets[0].overlapped;
+   check(wdmks_mic_wait_readable(&d, &m, sizeof(output) + sizeof(int16_t))
+         == sizeof(output) && !completion_polls,
+         "full capture FIFO satisfies an oversized wait without polling");
+   completed_packet = NULL;
    packet_result = ERROR_IO_INCOMPLETE;
    fifo_free(m.fifo);
 }

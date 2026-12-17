@@ -4528,6 +4528,10 @@ static size_t wdmks_mic_wait_readable(void *driver_context,
    if (!m || !m->running)
       return 0;
 
+   /* Only a read can make space once the capture FIFO is full. */
+   if (len > m->fifo->size - 1)
+      len = m->fifo->size - 1;
+
    for (;;)
    {
       bool drained;
