@@ -37,6 +37,37 @@ static unsigned char got[4096];
 static size_t        got_bytes;
 static unsigned      frame_bytes;
 
+/* Exercise a split at a contiguous-span boundary on the null PCM. */
+static int one_frame_spans;
+static const unsigned char *mapped;
+int __real_snd_pcm_mmap_begin(snd_pcm_t *, const snd_pcm_channel_area_t **,
+      snd_pcm_uframes_t *, snd_pcm_uframes_t *);
+int __wrap_snd_pcm_mmap_begin(snd_pcm_t *pcm, const snd_pcm_channel_area_t **areas,
+      snd_pcm_uframes_t *off, snd_pcm_uframes_t *frames)
+{
+   int rc;
+   if (one_frame_spans && *frames > 1)
+      *frames = 1;
+   rc = __real_snd_pcm_mmap_begin(pcm, areas, off, frames);
+   if (!rc && *frames)
+      mapped = (const unsigned char*)(*areas)[0].addr + *off * frame_bytes;
+   return rc;
+}
+
+snd_pcm_sframes_t __real_snd_pcm_mmap_commit(snd_pcm_t *, snd_pcm_uframes_t, snd_pcm_uframes_t);
+snd_pcm_sframes_t __wrap_snd_pcm_mmap_commit(snd_pcm_t *pcm, snd_pcm_uframes_t off,
+      snd_pcm_uframes_t frames)
+{
+   size_t bytes = frames * frame_bytes;
+   if (mapped && bytes <= sizeof(got) - got_bytes)
+   {
+      memcpy(got + got_bytes, mapped, bytes);
+      got_bytes += bytes;
+   }
+   mapped = NULL;
+   return __real_snd_pcm_mmap_commit(pcm, off, frames);
+}
+
 snd_pcm_chmap_t *__wrap_snd_pcm_get_chmap(snd_pcm_t *pcm)
 {
    snd_pcm_chmap_t *m;
@@ -198,15 +229,29 @@ static void run_lend(void)
          printf("      [skip] the null PCM lends no span here\n");
       else
       {
+         unsigned char input[3 * 6 * sizeof(float)];
+         unsigned f;
+         got_bytes = 0;
          fill((unsigned char*)region, 1, 6, flt);
          CHECK(audio_alsa.write_end(h, frame_bytes) == (ssize_t)frame_bytes,
                "the commit did not take the frame");
          for (k = 0; k < 6; k++)
          {
-            float v = sample_at((const unsigned char*)region, k, flt);
+            float v = sample_at(got, k, flt);
             CHECK(v == (float)(alsa51[k] + 1),
                   "card channel %u carries %g, slot %u expected", k, v, alsa51[k]);
          }
+         got_bytes = 0;
+         one_frame_spans = 1;
+         fill(input, 3, 6, flt);
+         CHECK(audio_alsa.write(h, input, 3 * frame_bytes) == (ssize_t)(3 * frame_bytes),
+               "ordinary mmap write did not take three frames");
+         one_frame_spans = 0;
+         CHECK(got_bytes == 3 * frame_bytes, "expected three frames in direct mmap commits");
+         for (f = 0; f < 3; f++)
+            for (k = 0; k < 6; k++)
+               CHECK(sample_at(got, f * 6 + k, flt) == (float)(f * 10 + alsa51[k] + 1),
+                     "wrong mapped sample at frame %u, channel %u", f, k);
          span = audio_alsa.write_begin(h, frame_bytes, &region);
          CHECK(span >= frame_bytes, "could not borrow another frame to cancel");
          if (span)

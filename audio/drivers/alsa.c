@@ -558,6 +558,20 @@ static bool alsa_start(void *data, bool is_shutdown)
    return true;
 }
 
+static size_t alsa_write_begin(void *data, size_t len, void **region);
+
+static void alsa_mmap_start_if_ready(alsa_t *alsa)
+{
+   if (snd_pcm_state(alsa->pcm) == SND_PCM_STATE_PREPARED)
+   {
+      snd_pcm_sframes_t avail = snd_pcm_avail_update(alsa->pcm);
+      if (     avail >= 0
+            && alsa->stream_info.buffer_frames - (snd_pcm_uframes_t)avail
+               >= alsa->stream_info.start_frames)
+         snd_pcm_start(alsa->pcm);
+   }
+}
+
 /* Only the current write owns these staged frames. A short transfer
  * consumes a prefix, and EAGAIN leaves the entire suffix available. */
 typedef struct
@@ -574,6 +588,25 @@ static INLINE snd_pcm_sframes_t alsa_writei(alsa_t *alsa, const void *buf,
    {
       if (!stage->remaining)
       {
+         /* For a packed mmap span, reorder straight into the PCM. Keep
+          * the staged path for devices that cannot lend this region. */
+         if (alsa->stream_info.mmap)
+         {
+            size_t fb = alsa->stream_info.frame_bits / 8;
+            void *region;
+            size_t bytes = alsa_write_begin(alsa, size * fb, &region);
+            if (bytes)
+            {
+               snd_pcm_uframes_t count = bytes / fb;
+               audio_layout_permute(region, buf, count,
+                     alsa->stream_info.channels, alsa->stream_info.order,
+                     alsa->stream_info.has_float ? sizeof(float) : sizeof(int16_t));
+               frames = snd_pcm_mmap_commit(alsa->pcm, alsa->lend_off, count);
+               if (frames > 0)
+                  alsa_mmap_start_if_ready(alsa);
+               return frames ? frames : -EAGAIN;
+            }
+         }
          if (size > alsa->stage_frames)
             size = alsa->stage_frames;
          audio_layout_permute(alsa->stage, buf, size,
@@ -1151,14 +1184,7 @@ static ssize_t alsa_write_end(void *data, size_t len)
    /* A zero-frame commit releases the lend without advancing playback. */
    if (!c)
       return 0;
-   if (snd_pcm_state(alsa->pcm) == SND_PCM_STATE_PREPARED)
-   {
-      snd_pcm_sframes_t avail = snd_pcm_avail_update(alsa->pcm);
-      if (     avail >= 0
-            && alsa->stream_info.buffer_frames - (snd_pcm_uframes_t)avail
-               >= alsa->stream_info.start_frames)
-         snd_pcm_start(alsa->pcm);
-   }
+   alsa_mmap_start_if_ready(alsa);
    alsa->frames_written += (uint64_t)c;
    alsa_clock_sample(alsa);
    return (ssize_t)c * (ssize_t)fb;
