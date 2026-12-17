@@ -533,6 +533,8 @@ struct gfx_thumbnail_match_index
    unsigned types; /* the types any record has */
    bool finalized;
    bool owns_loose;
+   uint8_t inline_used;
+   char inline_text[64]; /* Stable across record growth and sorting. */
 };
 
 
@@ -1181,6 +1183,14 @@ static const char *gtm_pool_add(gfx_thumbnail_match_index_t *idx,
    char *dst;
    if (!b || b->used + len >= GTM_POOL_BLOCK)
    {
+      if (!b && len < sizeof(idx->inline_text) - idx->inline_used)
+      {
+         dst = idx->inline_text + idx->inline_used;
+         idx->inline_used += (uint8_t)(len + 1);
+         memcpy(dst, s, len);
+         dst[len] = '\0';
+         return dst;
+      }
       /* Every supported filename and folded key fits in a fresh block. */
       if (len >= GTM_POOL_BLOCK
             || !(b = (struct gtm_pool*)malloc(sizeof(*b) + GTM_POOL_BLOCK)))

@@ -476,7 +476,12 @@ static void test_pool_boundary(void)
 {
    gfx_thumbnail_match_index_t *idx = gfx_thumbnail_match_index_new();
    struct gtm_pool *first;
-   if (!idx || !gtm_pool_add(idx, "a", 1))
+   if (!idx || gtm_pool_add(idx, "a", 1) != idx->inline_text || idx->pool)
+      goto fail;
+   idx->inline_used = sizeof(idx->inline_text) - 2;
+   if (!gtm_pool_add(idx, "z", 1) || idx->pool
+         || idx->inline_used != sizeof(idx->inline_text)
+         || !gtm_pool_add(idx, "a", 1) || !idx->pool)
       goto fail;
    first = idx->pool;
    first->used = GTM_POOL_BLOCK - 2;
@@ -564,6 +569,7 @@ static void test_single(void)
 {
    static const char *const names[] = {
       "Tetris.png", "Tetris (Japan).jpg", "Tetris (USA) (Tengen) (Unl).png",
+      "A Long Game Title That Spans Both Storage Areas (USA).png",
       "Game (USA) (Zulu Soft).png", "Game (Zulu Soft) (USA).png",
       "Game (Zulu Soft) (Alpha Soft).png",
       "The Fight (Japan).png", "The Big Fight (Europe).png",
@@ -591,7 +597,9 @@ static void test_single(void)
          size_t used = strlen(names[i]) + 1 + p->key_len + 1
                + (shared ? 0 : p->loose_len + 1)
                + (p->ident_len && !suffix ? p->ident_len + 1 : 0);
-         if ((r->key + offset == r->loose) != shared || idx->pool->used != used
+         if ((r->key + offset == r->loose) != shared
+               || (idx->pool != NULL) != (used > sizeof(idx->inline_text))
+               || idx->inline_used + (idx->pool ? idx->pool->used : 0) != used
                || (suffix && r->ident != r->key + (p->key_len - p->ident_len))
                || strcmp(r->key, p->key) || strcmp(r->loose, p->loose)
                || strcmp(r->ident, gtm_identity_key(p)))
