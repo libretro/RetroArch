@@ -5095,10 +5095,10 @@ static uint32_t materialui_pointer_target(const materialui_handle_t *mui)
    return mui->pointer.pos;
 }
 
-/* Desktop rows are ordered and have equal height. Use their stored
+/* Playlist rows have ordered top and bottom edges. Use their stored
  * coordinates to match the render loop's pixel rounding even after
  * many fractional row heights have accumulated. */
-static size_t materialui_desktop_row_bound(const file_list_t *list,
+static size_t materialui_playlist_row_bound(const file_list_t *list,
       float origin, int edge, bool use_bottom)
 {
    size_t lo = 0;
@@ -5485,51 +5485,56 @@ static void materialui_render(void *data,
          || materialui_render_process_entry == materialui_render_process_entry_playlist_dual_icon;
    scan_end = entries_end;
    if (stream_rows && mui->thumbnail_scan_size == entries_end
-         && (!desktop_rows || mui->thumbnail_scan_selection < entries_end)
-         && (desktop_rows || mui->thumbnail_scan_scroll == mui->scroll_y)
+         && (desktop_rows ? mui->thumbnail_scan_selection < entries_end
+                          : mui->thumbnail_scan_selection == (size_t)-1)
          && mui->first_onscreen_entry <= mui->last_onscreen_entry
          && mui->last_onscreen_entry < entries_end)
    {
-      scan_begin = mui->first_onscreen_entry;
-      scan_end   = mui->last_onscreen_entry + 1;
+      /* List and dual-icon layouts must also visit the old viewport
+       * to release thumbnails. Desktop only needs its preload range. */
+      size_t extra_begin = mui->first_onscreen_entry;
+      size_t extra_end   = mui->last_onscreen_entry + 1;
+      scan_begin = extra_begin;
+      scan_end   = extra_end;
+      if (desktop_rows)
+      {
+         extra_begin = selection ? selection - 1 : 0;
+         extra_end   = selection + 1 < entries_end ? selection + 2 : entries_end;
+      }
+
+      if (mui->thumbnail_scan_scroll != mui->scroll_y)
+      {
+         float origin = (float)header_height - mui->scroll_y;
+         int bottom = (int)dims_h - (int)VIDEO_SCALE_H(mui->nav_bar_layout_dims)
+               - (int)mui->status_bar.height;
+         scan_begin = materialui_playlist_row_bound(list, origin, (int)header_height, true);
+         scan_end   = materialui_playlist_row_bound(list, origin, bottom, false);
+         if (scan_begin >= scan_end || scan_end > entries_end)
+         {
+            scan_begin = 0;
+            scan_end   = entries_end;
+         }
+      }
+
+      /* Visit overlapping rows once and skip any gap. */
+      if (extra_end < scan_begin)
+      {
+         gap_begin = extra_end;
+         gap_end   = scan_begin;
+      }
+      else if (scan_end < extra_begin)
+      {
+         gap_begin = scan_end;
+         gap_end   = extra_begin;
+      }
+      scan_begin = MIN(scan_begin, extra_begin);
+      scan_end   = MAX(scan_end, extra_end);
+
       if (desktop_rows)
       {
          size_t previous[4];
          size_t count = 0;
          size_t old = mui->thumbnail_scan_selection;
-         size_t preload_begin = selection ? selection - 1 : 0;
-         size_t preload_end   = selection + 1 < entries_end ? selection + 2 : entries_end;
-
-         /* Only the sidebar and preloads own desktop thumbnails.
-          * Scrolling alone requires no cleanup of the old viewport. */
-         if (mui->thumbnail_scan_scroll != mui->scroll_y)
-         {
-            float origin = (float)header_height - mui->scroll_y;
-            int bottom = (int)dims_h - (int)VIDEO_SCALE_H(mui->nav_bar_layout_dims)
-                  - (int)mui->status_bar.height;
-            scan_begin = materialui_desktop_row_bound(list, origin, (int)header_height, true);
-            scan_end   = materialui_desktop_row_bound(list, origin, bottom, false);
-            if (scan_begin >= scan_end || scan_end > entries_end)
-            {
-               scan_begin = 0;
-               scan_end   = entries_end;
-            }
-         }
-
-         /* A full pass already retired rows between the viewport
-          * and the selection's preload range. */
-         if (preload_end < scan_begin)
-         {
-            gap_begin = preload_end;
-            gap_end   = scan_begin;
-         }
-         else if (scan_end < preload_begin)
-         {
-            gap_begin = scan_end;
-            gap_end   = preload_begin;
-         }
-         scan_begin = MIN(scan_begin, preload_begin);
-         scan_end   = MAX(scan_end, preload_end);
 
          /* Only the last sidebar and the old preload window can
           * still own thumbnails outside the new scan. */

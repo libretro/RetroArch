@@ -138,11 +138,16 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
             mui->first_onscreen_entry == 16 && mui->last_onscreen_entry < 32
             && nodes[0].thumbnails.primary.delay_timer == 1
             && nodes[63].thumbnails.secondary.delay_timer == 1);
+      nodes[24].thumbnails.primary.delay_timer = 1;
       nodes[16].thumbnails.primary.delay_timer = 1;
       mui->scroll_y = 32 * 64;
       materialui_render(mui, mui->last_dims, false);
       CHECK("scroll retires previously visible stream rows",
             mui->first_onscreen_entry == 32 && !nodes[16].thumbnails.primary.delay_timer);
+      CHECK("dual icon stream skips gap and distant rows",
+            nodes[24].thumbnails.primary.delay_timer == 1
+            && nodes[0].thumbnails.primary.delay_timer == 1
+            && nodes[63].thumbnails.secondary.delay_timer == 1);
       rows->size = 48;
       nodes[0].thumbnails.primary.delay_timer = 1;
       materialui_render(mui, mui->last_dims, false);
@@ -277,6 +282,35 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
          mui->status_bar.last_selected = last_selected;
          mui->status_bar.delay_timer = timer;
          mui->thumbnail_stream_delay = delay;
+         anim_get_ptr()->delta_time = delta;
+      }
+      materialui_render_process_entry = materialui_render_process_entry_playlist_thumb_list;
+      mui->thumbnail_scan_size = 0;
+      for (i = 0; i < rows->size; i++)
+      {
+         nodes[i].y = (i / 2) * 128 + (i % 2) * 48;
+         nodes[i].entry_height = i % 2 ? 80 : 48;
+      }
+      mui->scroll_y = 32 * 64;
+      materialui_render(mui, mui->last_dims, false);
+      nodes[32].thumbnails.primary.delay_timer = 1;
+      nodes[24].thumbnails.primary.delay_timer = 1;
+      mui->scroll_y = 48.5f;
+      materialui_render(mui, mui->last_dims, false);
+      CHECK("variable height stream skips gap and releases old viewport",
+            mui->first_onscreen_entry == 1 && mui->last_onscreen_entry < 16
+            && !nodes[32].thumbnails.primary.delay_timer
+            && nodes[24].thumbnails.primary.delay_timer == 1);
+      {
+         float delta = anim_get_ptr()->delta_time;
+         anim_get_ptr()->delta_time = 1;
+         gfx_thumbnail_reset(&nodes[2].thumbnails.primary);
+         mui->scroll_y = 128;
+         materialui_render(mui, mui->last_dims, false);
+         CHECK("overlapping stream rows advance once",
+               mui->first_onscreen_entry == 2
+               && nodes[2].thumbnails.primary.delay_timer == 1
+               && !nodes[1].thumbnails.primary.delay_timer);
          anim_get_ptr()->delta_time = delta;
       }
       mui->playlist = playlist;
