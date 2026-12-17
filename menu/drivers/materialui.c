@@ -4577,22 +4577,14 @@ static bool materialui_render_process_entry_playlist_desktop(
       bool network_on_demand_thumbnails)
 {
    gfx_animation_t *p_anim = anim_get_ptr();
-   bool is_selected        =
-            (entry_idx == selection)
-         || (entry_idx == selection - 1)
-         || (entry_idx == selection + 1);
-   /* We want to load (and keep in memory)
-    * thumbnails for the currently selected
-    * entry *and* the last entry for which
-    * thumbnail data was available. This allows
-    * us to keep showing 'old' thumbnails in the
-    * sidebar while waiting for new ones to load
-    * (otherwise the sidebar is left blank,
-    * which looks ugly...)
-    * Also load keep next and previous for
-    * smoother fullscreen thumbnail browsing */
+   bool is_selected = entry_idx == selection;
+   /* Preload adjacent rows for fullscreen navigation and retain the
+    * previous sidebar artwork until the selected row is ready. Only
+    * the selection owns the metadata timer and sidebar index. */
    bool is_on_screen = is_selected
-         || (entry_idx == mui->desktop_thumbnail_last_selection);
+         || (selection > 0 && entry_idx == selection - 1)
+         || (entry_idx > 0 && entry_idx - 1 == selection)
+         || entry_idx == mui->desktop_thumbnail_last_selection;
 
    /* Advance animated thumbnails for on-screen entries (no-op for
     * still images) */
@@ -7142,7 +7134,8 @@ static void materialui_render_selected_entry_aux_playlist_desktop(
    unsigned video_width  = VIDEO_SCALE_W(video_dims);
    unsigned video_height = VIDEO_SCALE_H(video_dims);
    math_matrix_4x4 mymat    = {{ 0.0f }};
-   materialui_node_t *node = (materialui_node_t*)list->list[selection].userdata;
+   materialui_node_t *node = list && selection < list->size
+         ? (materialui_node_t*)list->list[selection].userdata : NULL;
    float background_x      = (float)(x_offset + (int)mui->landscape_optimization.border_width);
    float background_y      = (float)header_height;
    /* Note: If landscape optimisations are enabled,
@@ -7224,7 +7217,8 @@ static void materialui_render_selected_entry_aux_playlist_desktop(
        * entry instead (this ensures we always
        * display *something* in the sidebar
        * - leaving it blank is ugly...) */
-      if (     (primary_thumbnail->status   == GFX_THUMBNAIL_STATUS_UNKNOWN)
+      if (     mui->desktop_thumbnail_last_selection < list->size
+            && (primary_thumbnail->status   == GFX_THUMBNAIL_STATUS_UNKNOWN)
             && (secondary_thumbnail->status == GFX_THUMBNAIL_STATUS_UNKNOWN))
       {
          materialui_node_t *last_node = (materialui_node_t*)list->list[mui->desktop_thumbnail_last_selection].userdata;

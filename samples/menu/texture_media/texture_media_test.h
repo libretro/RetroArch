@@ -148,6 +148,40 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
       materialui_render(mui, mui->last_dims, false);
       CHECK("resizing the playlist invalidates the idle range",
             !nodes[0].thumbnails.primary.delay_timer && mui->last_onscreen_entry < rows->size);
+      {
+         size_t previous = mui->desktop_thumbnail_last_selection;
+         size_t last_selected = mui->status_bar.last_selected;
+         float timer = mui->status_bar.delay_timer;
+         float delay = mui->thumbnail_stream_delay;
+         float delta = anim_get_ptr()->delta_time;
+         mui->flags |= MUI_FLAG_STATUSBAR_ENABLED;
+         mui->flags &= ~MUI_FLAG_STATUSBAR_CACHED;
+         mui->desktop_thumbnail_last_selection = 4;
+         mui->status_bar.last_selected = 12;
+         mui->status_bar.delay_timer = 0;
+         mui->thumbnail_stream_delay = 100;
+         anim_get_ptr()->delta_time = 1;
+         for (i = 11; i <= 13; i++)
+         {
+            gfx_thumbnail_set_missing(&nodes[i].thumbnails.primary);
+            gfx_thumbnail_set_missing(&nodes[i].thumbnails.secondary);
+            materialui_render_process_entry_playlist_desktop(mui, menu_st,
+                  &nodes[i], i, 12, i, false, false, 0, false);
+            if (i == 11)
+               CHECK("desktop preload preserves previous sidebar artwork",
+                     mui->desktop_thumbnail_last_selection == 4);
+         }
+         CHECK("desktop preload keeps both adjacent thumbnails active",
+               nodes[11].thumbnails.primary.status == GFX_THUMBNAIL_STATUS_MISSING
+               && nodes[13].thumbnails.secondary.status == GFX_THUMBNAIL_STATUS_MISSING);
+         CHECK("desktop selection advances metadata once per frame",
+               mui->status_bar.delay_timer == 1 && mui->desktop_thumbnail_last_selection == 12);
+         mui->desktop_thumbnail_last_selection = previous;
+         mui->status_bar.last_selected = last_selected;
+         mui->status_bar.delay_timer = timer;
+         mui->thumbnail_stream_delay = delay;
+         anim_get_ptr()->delta_time = delta;
+      }
       mui->playlist = playlist;
       materialui_render_process_entry = process;
       *rows = saved;
