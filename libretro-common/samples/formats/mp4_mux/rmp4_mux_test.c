@@ -67,6 +67,10 @@ typedef struct
    size_t         size, cap, at;
    unsigned       writes, mark;
    int            fail_after;   /* fail the nth write; 0 never */
+   size_t         config_len;
+   const void    *caller_config;
+   unsigned       config_writes, seeks;
+   bool           fail_config;
 } membuf_t;
 
 static bool mem_write(void *user, const void *data, size_t len)
@@ -75,6 +79,16 @@ static bool mem_write(void *user, const void *data, size_t len)
    b->writes++;
    if (b->fail_after && (int)b->writes >= b->fail_after)
       return false;
+   if (b->config_len && len == b->config_len)
+   {
+      size_t i;
+      b->config_writes++;
+      CHECK(data != b->caller_config);
+      for (i = 0; i < len; i++)
+         CHECK(((const unsigned char*)data)[i]
+               == (i == 0 ? 1 : i == 4 ? 255 : (i * 37 + 11) % 256));
+      if (b->fail_config) return false;
+   }
    if (b->at + len > b->cap)
    {
       size_t cap = (b->at + len) * 2 + 4096;
@@ -94,6 +108,7 @@ static bool mem_write(void *user, const void *data, size_t len)
 static bool mem_seek(void *user, uint64_t offset)
 {
    membuf_t *b = (membuf_t*)user;
+   b->seeks++;
    if (offset > b->size)
       return false;
    b->at = (size_t)offset;
@@ -608,6 +623,64 @@ static void test_avc_aac(const char *dir)
    free(b.p);
 }
 
+/* Large codec records should be lent from the muxer's retained config,
+ * after preceding fields and before following fields and the mdat patch. */
+static void test_bulk_config(size_t length, unsigned fail)
+{
+   membuf_t b;
+   rmp4_mux_track_t track;
+   rmp4_mux_t *m;
+   unsigned char *config = (unsigned char*)malloc(length);
+   static const unsigned char sample[8] = { 0, 0, 0, 4, 0x65, 1, 2, 3 };
+   size_t i;
+   unsigned before;
+   CHECK(config != NULL);
+   if (!config) return;
+   for (i = 0; i < length; i++)
+      config[i] = (unsigned char)(i == 0 ? 1 : i == 4 ? 255 : (i * 37 + 11) % 256);
+   memset(&track, 0, sizeof(track)); memset(&b, 0, sizeof(b));
+   track.codec = RMP4_MUX_H264; track.timescale = 90000;
+   track.width = track.height = 16; track.max_samples = 1;
+   track.config = config; track.config_len = length;
+   m = open_mux(&b, &track, 1); CHECK(m != NULL);
+   if (!m) { free(config); free(b.p); return; }
+   /* The caller can change its record after open; close uses its owned copy. */
+   memset(config, 0xee, length);
+   CHECK(rmp4_mux_write(m, 0, sample, sizeof(sample), 0, 0, true));
+   b.config_len = length >= 4096 ? length : 0; b.caller_config = config;
+   before = b.writes;
+   if (fail == 1) b.fail_after = (int)before + 1; /* preceding field flush */
+   if (fail == 2) b.fail_config = true;          /* direct configuration */
+   if (fail == 3) b.fail_after = (int)before + 3; /* following field flush */
+   CHECK(rmp4_mux_close(m) == !fail);
+   CHECK(b.config_writes == (length >= 4096 && fail != 1 ? 1u : 0u));
+   if (fail)
+   {
+      CHECK(b.writes == before + fail && b.seeks == 0);
+   }
+   else
+   {
+      rmp4_t *reader = rmp4_open_memory(b.p, b.size);
+      CHECK(reader != NULL && b.seeks == 1);
+      if (reader)
+      {
+         const rmp4_track *t = rmp4_get_track(reader, 0);
+         rmp4_packet packet;
+         CHECK(t && t->codec_private_size == length);
+         if (t && t->codec_private_size == length)
+            for (i = 0; i < length; i++)
+               CHECK(t->codec_private[i]
+                     == (i == 0 ? 1 : i == 4 ? 255 : (i * 37 + 11) % 256));
+         CHECK(rmp4_read_packet(reader, &packet) == 1);
+         CHECK(packet.size == sizeof(sample) && !memcmp(packet.data, sample, sizeof(sample)));
+         rmp4_close(reader);
+      }
+   }
+   printf("bulk config %lu bytes, failure %u: %u direct writes, %u seeks\n",
+         (unsigned long)length, fail, b.config_writes, b.seeks);
+   free(config); free(b.p);
+}
+
 int main(int argc, char **argv)
 {
    const char *dir = argc > 1 ? argv[1] : NULL;
@@ -615,6 +688,11 @@ int main(int argc, char **argv)
    test_mpeg4(dir);
    test_mjpeg(dir);
    test_avc_aac(dir);
+   test_bulk_config(4095, 0);
+   test_bulk_config(4096, 0); test_bulk_config(4097, 0);
+   test_bulk_config(16387, 0);
+   test_bulk_config(16387, 1); test_bulk_config(16387, 2);
+   test_bulk_config(16387, 3);
 
    if (failures)
       printf("\n%u check(s) failed\n", failures);

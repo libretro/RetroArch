@@ -81,6 +81,9 @@ typedef struct
    uint32_t       skip;
 } rmp4_mux_track_t;
 
+/* Callbacks run synchronously. write must consume len bytes before returning
+ * true; data is borrowed only for the call and must not be retained. False
+ * makes the muxer fail. Write spans may exceed the small-header buffer. */
 struct rmp4_mux_io
 {
    bool (*write)(void *user, const void *data, size_t len);
