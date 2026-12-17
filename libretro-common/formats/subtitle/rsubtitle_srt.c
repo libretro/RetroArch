@@ -66,6 +66,7 @@ struct ass_named_style
 
 struct rsubtitle_srt
 {
+   char *ass_header;
    struct ass_named_style *ass_names;
    rsubtitle_ass_style_t *ass_styles;
    unsigned ass_count, ass_name, ass_color, ass_align, ass_style_field;
@@ -677,6 +678,25 @@ rsubtitle_srt_t *rsubtitle_ass_begin_cues(char *data, size_t size,
    return track;
 }
 
+int rsubtitle_ass_take_header(rsubtitle_srt_t *track, char *header, size_t size)
+{
+   if (!track || !track->ass || track->stage != SRT_CUES || track->scan
+         || track->span_cursor || track->ass_header || !header || size < 2
+         || size - 1 > RSUBTITLE_SRT_MAX_INPUT - track->size || header[size - 1])
+   {
+      free(header);
+      return 0;
+   }
+   track->ass_header = header;
+   size--;
+   if (!header[size - 1]) size--;
+   track->written = size;
+   if (size >= 3 && !memcmp(header, "\xef\xbb\xbf", 3))
+      track->scan = track->line_begin = 3;
+   track->stage = SRT_LINES;
+   return 1;
+}
+
 static int vtt_time(const char **cursor, int64_t *time_us)
 {
    const char *p = *cursor, *start = p;
@@ -962,6 +982,7 @@ static int srt_cues_step(rsubtitle_srt_t *track)
    {
       free(track->spans);
       track->spans = NULL;
+      if (track->ass) ass_release_styles(track);
       free(track->vtt_spans);
       track->vtt_spans = NULL;
       return srt_prepare_index(track);
@@ -1366,7 +1387,7 @@ void rsubtitle_srt_free(rsubtitle_srt_t *track)
    rsubtitle_vtt_text_free(track->vtt_text);
    rsubtitle_vtt_regions_free(track->vtt_regions);
    rsubtitle_vtt_css_tree_free(track->vtt_css);
-   free(track->ass_names);
+   ass_release_styles(track);
    free(track->ass_styles);
    free(track->vtt_spans);
    free(track->vtt_cues);

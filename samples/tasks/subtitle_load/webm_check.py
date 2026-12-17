@@ -95,6 +95,19 @@ def webvtt(data, mode):
     return output
 
 
+def ass_header(data, header):
+    output = bytearray()
+    for ident, body in ebml.elements(data):
+        if ident in (0xBF, 0x114D9B74, 0x1C53BB6B, 0x63A2):
+            continue
+        if ident in (0x18538067, 0x1654AE6B, 0xAE):
+            body = ass_header(body, header)
+            if ident == 0xAE and header:
+                body += ebml.element(0x63A2, header)
+        output += ebml.element(ident, body)
+    return output
+
+
 def languages(data, fields):
     output = bytearray()
     first_track = True
@@ -127,6 +140,22 @@ with tempfile.TemporaryDirectory(prefix="subtitle-webm-") as temporary:
             embedded.write_bytes(embedded.read_bytes().replace(b"S_TEXT/ASS", codec))
         subprocess.run([str(binary), str(embedded)], check=True,
                        env=dict(os.environ, SUBTITLE_EXPECT_WEBM="1"))
+        original_ass = embedded.read_bytes()
+        header = (b"\xef\xbb\xbf[V4+ Styles]\r\nFormat: Name, Alignment, PrimaryColour\r\n"
+                  b"Style: Default,7,&H00332211\r\n[Events]\r\nDialogue: ignored\0")
+        if codec == b"S_TEXT/SSA":
+            header = b"[V4 Styles]\rFormat: Name, Alignment, PrimaryColour\rStyle: Default,5,3351057"
+        embedded.write_bytes(ass_header(original_ass, header))
+        subprocess.run([str(binary), str(embedded)], check=True,
+                       env=dict(os.environ, SUBTITLE_EXPECT_WEBM="1", SUBTITLE_EXPECT_ASS="1"))
+        embedded.write_bytes(ass_header(original_ass, None))
+        subprocess.run([str(binary), str(embedded)], check=True,
+                       env=dict(os.environ, SUBTITLE_EXPECT_WEBM="1", SUBTITLE_EXPECT_ASS="0"))
+        if malformed:
+            embedded.write_bytes(ass_header(original_ass, b"[V4 Styles]\nStyle: \xff"))
+            subprocess.run([str(binary), str(embedded)], check=True,
+                           env=dict(os.environ, SUBTITLE_EXPECT_WEBM="1", SUBTITLE_EXPECT_FAILURE="1"))
+        print("PASS: embedded styles and headerless playback", codec, flush=True)
     source.unlink()
     env = dict(os.environ, SUBTITLE_EXPECT_WEBM="1")
     subprocess.run([str(binary), str(movie)], check=True, env=env)

@@ -66,6 +66,10 @@ rsubtitle_srt_t *rsubtitle_srt_begin_cues(char *data, size_t size,
 rsubtitle_srt_t *rsubtitle_ass_begin(char *data, size_t size);
 rsubtitle_srt_t *rsubtitle_ass_begin_cues(char *data, size_t size,
       rsubtitle_srt_span_t *spans, size_t count);
+/* Optional Matroska CodecPrivate. Consumes the malloc-allocated header
+ * even on failure. Size includes an appended NUL. Call once after
+ * rsubtitle_ass_begin_cues and before iteration. */
+int rsubtitle_ass_take_header(rsubtitle_srt_t *track, char *header, size_t size);
 /* Cue-wide ASS alignment (1..9, numeric keypad) and primary color
  * (opaque ARGB). Zero for either property means use the player default. */
 typedef struct rsubtitle_ass_style

@@ -261,12 +261,12 @@ static int subtitle_webm_step(task_subtitle_request_t *request)
       if (!subtitle_webm_language(webm, request->embedded_track)) return -1;
       webm->ass = subtitle_webm_ass(track->codec_id);
       webm->vtt = !strcmp(track->codec_id, "S_TEXT/WEBVTT");
-      if (webm->vtt)
+      if (webm->vtt || (webm->ass && track->codec_private_size))
       {
          webm->header_size = track->codec_private_size;
          if (!webm->header_size || webm->header_size >= RSUBTITLE_SRT_MAX_INPUT)
             return -1;
-         webm->header = (char*)malloc(webm->header_size);
+         webm->header = (char*)malloc(webm->header_size + (webm->ass ? 1 : 0));
          if (!webm->header) return -1;
       }
       return 0;
@@ -327,7 +327,17 @@ static int subtitle_webm_step(task_subtitle_request_t *request)
                webm->count, metadata, header, webm->header_size);
       }
       else if (webm->ass)
+      {
          request->track = rsubtitle_ass_begin_cues(text, webm->used, spans, webm->count);
+         if (request->track && webm->header)
+         {
+            char *header = webm->header;
+            webm->header = NULL;
+            header[webm->header_size] = 0;
+            if (!rsubtitle_ass_take_header(request->track, header, webm->header_size + 1))
+               return -1;
+         }
+      }
       else
          request->track = rsubtitle_srt_begin_cues(text, webm->used, spans, webm->count);
       if (request->track)

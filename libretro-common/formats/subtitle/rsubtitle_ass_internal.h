@@ -196,7 +196,7 @@ static int ass_dialogue(rsubtitle_srt_t *track, char *p, int embedded)
       char *next = strchr(p, ',');
       if (!next) return 0;
       *next++ = 0;
-      if (!embedded && i == track->ass_style_field)
+      if (i == (embedded ? 3 : track->ass_style_field))
       {
          unsigned n = track->ass_count;
          p = ass_trim(p);
@@ -285,15 +285,40 @@ static int ass_dialogue(rsubtitle_srt_t *track, char *p, int embedded)
    return 1;
 }
 
+/* Names borrow header or sidecar bytes only during cue construction. */
+static void ass_release_styles(rsubtitle_srt_t *track)
+{
+   free(track->ass_names);
+   free(track->ass_header);
+   track->ass_names = NULL;
+   track->ass_header = NULL;
+   track->ass_count = 0;
+}
+
 static int ass_lines_step(rsubtitle_srt_t *track)
 {
    size_t end = track->scan;
-   char *line = track->data + track->line_begin, *value;
-   if (end < track->written && track->data[end] != '\n')
-      return ++track->scan - track->line_begin <= 65536;
+   char *data = track->ass_header ? track->ass_header : track->data;
+   char *line = data + track->line_begin, *value;
+   if (end < track->written && data[end] != '\n' && data[end] != '\r')
+   {
+      unsigned length = track->ass_header
+         ? srt_utf8_scalar(data + end, track->written - end) : 1;
+      track->scan += length;
+      return length && track->scan - track->line_begin <= 65536;
+   }
    if (end == track->written && end == track->line_begin)
+   {
+      if (track->ass_header)
+      {
+         track->scan = 0;
+         track->stage = SRT_CUES;
+         return 1;
+      }
+      ass_release_styles(track);
       return track->count && srt_prepare_index(track);
-   track->data[end] = 0;
+   }
+   data[end] = 0;
    track->scan = track->line_begin = end + (end < track->written);
    while (*line == ' ' || *line == '\t') line++;
    if (*line == '[')
@@ -320,6 +345,8 @@ static int ass_lines_step(rsubtitle_srt_t *track)
       if (ass_equal(line, "style")) return ass_style_line(track, value, 0);
       return 1;
    }
+   /* Matroska packets have fixed fields and their own timestamps. */
+   if (track->ass_header) return 1;
    if (ass_equal(line, "format")) return ass_format(track, value);
    if (ass_equal(line, "dialogue")) return ass_dialogue(track, value, 0);
    return 1;

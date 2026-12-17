@@ -296,6 +296,18 @@ static void embedded(const char *path, bool threaded)
          && cue->end_us == 1200000 - shift_us);
    assert(!strcmp(cue->text, getenv("SUBTITLE_EXPECT_UTF16")
             ? "Z\360\237\230\200" : "first caf\303\251"));
+   if (getenv("SUBTITLE_EXPECT_ASS"))
+   {
+      size_t index;
+      for (index = 0; index < 2; index++)
+      {
+         const rsubtitle_ass_style_t *style = rsubtitle_ass_style(track, index);
+         if (*getenv("SUBTITLE_EXPECT_ASS") == '1')
+            assert(style && style->alignment == 7 && style->argb == 0xff112233U);
+         else
+            assert(!style);
+      }
+   }
    if (getenv("SUBTITLE_EXPECT_WEBVTT"))
    {
       const rsubtitle_vtt_cue_t *info = rsubtitle_vtt_cue_info(track, 0);
