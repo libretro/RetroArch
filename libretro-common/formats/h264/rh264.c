@@ -74,7 +74,8 @@
  * slices, FMO/ASO, redundant pictures, field-coded B and CABAC pictures, and
  * field-coded macroblock pairs outside CAVLC I
  * pictures. Mixed pictures support deblocking within uniform-mode slices.
- * A slice mixing field and frame pairs must be unfiltered and all PCM.
+ * Within a mixed slice, deblocking must be disabled and all macroblocks
+ * from the first pair-mode switch onward must be PCM.
  * Constrained Baseline encoding lives
  * in rh264_encode.c. Out-of-scope streams are
  * refused at the parameter-set or slice level rather than decoded
@@ -4932,7 +4933,7 @@ enum { RH264_FRAME_PAIRS = 1, RH264_FIELD_PAIRS = 2 };
 static int rh264_decode_islice(rh264_bits *b,const rh264_sps *sps,
       const rh264_pps *pps,rh264_slice_hdr *sh,rh264_frame *f,int *end_mb, int *pair_modes){
    int mbaddr=sh->first_mb_in_slice, total=f->mbw*f->mbh;
-   int field_pair = 0, saw_field_pair = 0, saw_frame_pair = 0, all_pcm = 1;
+   int field_pair = 0, saw_field_pair = 0, saw_frame_pair = 0;
    rh264_frame field_view;
    f->qp=sh->slice_qp;
    f->chroma_qp_offset=pps->chroma_qp_index_offset;
@@ -4971,10 +4972,10 @@ static int rh264_decode_islice(rh264_bits *b,const rh264_sps *sps,
          saw_frame_pair |= !field_pair;
       }
       mb_type=rh264_ue(b);
-      all_pcm &= mb_type == 25;
-      /* Mixed frame/field boundaries need separate neighbour derivation. */
+      /* After the first mode switch only PCM can be placed without
+       * interpreting prediction neighbours in the other layout. */
       if (saw_field_pair && saw_frame_pair &&
-            (!all_pcm || sh->disable_deblocking_filter_idc != 1))
+            (mb_type != 25 || sh->disable_deblocking_filter_idc != 1))
          return -1;
 
       if (field_pair)

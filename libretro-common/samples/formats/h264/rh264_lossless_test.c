@@ -432,9 +432,11 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
    size_t n;
    int c, i, mb, rc, depth = ybits > cbits ? ybits : cbits;
    int cw = format == 3 ? 16 : 8, ch = format == 1 ? 8 : 16;
-   int mbaff = mbaff_mode != 0, field_pair = mbaff_mode >= 2 && mbaff_mode != 8;
+   int pcm_tail = mbaff_mode == 9 || mbaff_mode == 10;
+   int mbaff = mbaff_mode != 0;
+   int field_pair = mbaff_mode >= 2 && mbaff_mode != 8 && mbaff_mode != 10;
    int predict_pair = mbaff_mode >= 3, filter_pair = mbaff_mode >= 4 && mbaff_mode <= 6;
-   int two_slices = mbaff_mode >= 5, mixed_pairs = mbaff_mode >= 7;
+   int two_slices = mbaff_mode >= 5 && !pcm_tail, mixed_pairs = mbaff_mode >= 7;
    int first_idc = mbaff_mode == 7 ? 2 : !filter_pair;
    int second_idc = mbaff_mode == 7 ? 1 : (mbaff_mode == 5 ? 0 : 2);
    int ok = 1;
@@ -496,6 +498,15 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
       bw_bit(&w, !mixed_pairs || !field_pair); /* second pair's coding mode */
       for (mb = 0; mb < 2; mb++)
       {
+         if (pcm_tail)
+         {
+            bw_ue(&w, 25);
+            while (w.pos & 7) bw_bit(&w, 0);
+            for (c = 0; c < 3; c++)
+               for (i = 0; i < (c ? cw * ch : 256); i++)
+                  bw_fixed(&w, 17 * i + c + mb * 31, c ? cbits : ybits);
+            continue;
+         }
          if (two_slices)
          {
             /* Joint 4:4:4 DC prediction without neighbours. Each plane
@@ -564,6 +575,13 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
             if (i % width < mb_width) sample += parity - 2 - c;
          }
          if (mb_type == 3) sample = 1 << (bits - 1);
+         if (pcm_tail && i % width >= mb_width)
+         {
+            int pcm_row = field_pair ? row % mb_height : row / 2;
+            int pcm_mb = field_pair ? row / mb_height : row % 2;
+            sample = (17 * (pcm_row * mb_width + i % mb_width) + c +
+                  pcm_mb * 31) & ((1 << bits) - 1);
+         }
          if (p[(i / width) * stride + i % width] != sample << (depth - bits))
             ok = 0;
       }
@@ -848,6 +866,8 @@ int main(void)
          mixed_depth_case(10, 8, format, 25, 2);
          mixed_depth_case(8, 10, format, 25, 2);
          mixed_depth_case(8, 10, format, 25, 3);
+         mixed_depth_case(8, 10, format, 3, 9);
+         mixed_depth_case(10, 8, format, 3, 10);
          if (format == 3)
          {
             mixed_depth_case(8, 10, format, 25, 4);
