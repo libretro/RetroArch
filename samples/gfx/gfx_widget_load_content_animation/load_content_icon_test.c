@@ -67,12 +67,17 @@ bool path_is_valid(const char *path)
    return path && stat(path, &st) == 0;
 }
 
-playlist_t *playlist_get_cached(void) { return NULL; }
-char *playlist_get_conf_path(playlist_t *p) { (void)p; return NULL; }
+static struct playlist_entry test_entry;
+static char *playlist_path;
+playlist_t *playlist_get_cached(void)
+{
+   return playlist_path ? (playlist_t*)&test_entry : NULL;
+}
+char *playlist_get_conf_path(playlist_t *p) { (void)p; return playlist_path; }
 void playlist_get_index(playlist_t *p, size_t i,
       const struct playlist_entry **e) { (void)p; (void)i; *e = NULL; }
 void playlist_get_index_by_path(playlist_t *p, const char *s,
-      const struct playlist_entry **e) { (void)p; (void)s; *e = NULL; }
+      const struct playlist_entry **e) { (void)p; (void)s; *e = &test_entry; }
 bool playlist_index_is_valid(playlist_t *p, size_t i, const char *a,
       const char *b) { (void)p; (void)i; (void)a; (void)b; return false; }
 struct menu_state *menu_state_get_ptr(void)
@@ -227,6 +232,31 @@ int main(void)
    CHECK(stills == 1 && string_is_equal(submitted, want),
          "the owner loads the system's icon");
    gfx_widget_load_content_animation_reset();
+
+   /* The displayed label is shortened only after the icon lookup. */
+   {
+      char path[] = "lists/ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz1234.lpl";
+      char history[] = "lists/content_history.lpl";
+      const char *icon = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz1234.png";
+      playlist_path = path;
+      touch(png, icon);
+      start_and_apply();
+      fill_pathname_join_special(want, png, icon, sizeof(want));
+      CHECK(string_is_equal(submitted, want), "full playlist name selects icon");
+      CHECK(state->current->system_name_len == 54 &&
+            string_is_equal(state->current->system_name,
+               "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxy..."),
+            "long playlist label retains ellipsis");
+      gfx_widget_load_content_animation_reset();
+      remove(want);
+
+      playlist_path = history;
+      start_and_apply();
+      CHECK(string_is_equal(state->current->system_name, test_core_name),
+            "history playlist falls back to core name");
+      gfx_widget_load_content_animation_reset();
+      playlist_path = NULL;
+   }
 
    /* 2. No icon for the system: the 'retroarch' one */
    fill_pathname_join_special(want, png, "Sony - PlayStation 2.png",

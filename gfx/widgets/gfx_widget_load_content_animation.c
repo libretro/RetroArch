@@ -74,7 +74,7 @@ struct load_content_start_cmd
    bool   resolved;
    bool   has_icon;
    char   content_name[LOAD_CONTENT_NAME_SIZE + sizeof("  100%") - 1];
-   char   system_name[512];
+   char   system_name[55]; /* 54 displayed bytes plus terminator */
    char   icon_file[NAME_MAX_LENGTH];
    char   icon_path[PATH_MAX_LENGTH];
 };
@@ -395,17 +395,15 @@ static bool gfx_widget_start_load_content_animation_resolve(
    playlist_t *playlist                             = playlist_get_cached();
    core_info_t *core_info                           = NULL;
 
-   bool playlist_entry_found                        = false;
    bool has_content                                 = false;
-   bool has_system                                  = false;
+   char system_path[512];
+   const char *system_name                          = NULL;
    bool has_db_name                                 = false;
 
    state->content_name[0]   = '\0';
-   state->system_name[0]    = '\0';
    state->icon_file[0]      = '\0';
    state->icon_path[0]      = '\0';
    state->content_name_len  = 0;
-   state->system_name_len   = 0;
    state->has_icon          = false;
 
    /* Sanity check - we require a valid core path,
@@ -469,8 +467,6 @@ static bool gfx_widget_start_load_content_animation_resolve(
        * available information */
       if (entry)
       {
-         playlist_entry_found = true;
-
          /* Get entry label */
          if (entry->label && *entry->label)
          {
@@ -482,47 +478,33 @@ static bool gfx_widget_start_load_content_animation_resolve(
          /* Get entry db_name, */
          if (entry->db_name && *entry->db_name)
          {
-            state->system_name_len = fill_pathname(
-                  state->system_name, entry->db_name, "",
-                  sizeof(state->system_name));
-
-            has_system  = true;
-            has_db_name = true;
+            fill_pathname(system_path, entry->db_name, "", sizeof(system_path));
+            system_name = system_path;
          }
       }
 
       /* If content was found in playlist but the entry
        * did not have a db_name, use playlist name itself
        * as the system name */
-      if (      playlist_entry_found
-            && !has_system)
+      if (entry && !system_name)
       {
          const char *playlist_path = playlist_get_conf_path(playlist);
 
          if (playlist_path && *playlist_path)
          {
             size_t system_name_len;
-            char new_system_name[512];
-
-            fill_pathname(new_system_name, playlist_path, "", sizeof(new_system_name));
-            system_name_len = fill_pathname_base(
-                  state->system_name, new_system_name,
-                  sizeof(state->system_name));
+            size_t path_len = fill_pathname(system_path, playlist_path,
+                  "", sizeof(system_path));
+            system_name = path_basename(system_path);
+            system_name_len = path_len - (system_name - system_path);
 
             /* Exclude history and favourites playlists */
-            if (   string_ends_with_size(state->system_name, "_history",
+            if (   !system_name_len
+                || string_ends_with_size(system_name, "_history",
                      system_name_len, STRLEN_CONST("_history"))
-                || string_ends_with_size(state->system_name, "_favorites",
+                || string_ends_with_size(system_name, "_favorites",
                      system_name_len, STRLEN_CONST("_favorites")))
-               state->system_name[0] = '\0';
-
-            /* Check whether a valid system name was found */
-            if (*state->system_name)
-            {
-               state->system_name_len = system_name_len;
-               has_system  = true;
-               has_db_name = true;
-            }
+               system_name = NULL;
          }
       }
    }
@@ -546,21 +528,10 @@ static bool gfx_widget_start_load_content_animation_resolve(
 
    /* Check whether system name has been set or if the name
     * is a copy of info file database with multiple entries */
-   if (!has_system || memchr(state->system_name, '|', state->system_name_len))
-   {
-      /* Use core display name, if available */
-      if (core_info->display_name && *core_info->display_name)
-         state->system_name_len = strlcpy(state->system_name,
-               core_info->display_name, sizeof(state->system_name));
-      /* Otherwise, just use 'RetroArch' as a fallback */
-      else
-         state->system_name_len = strlcpy_lit(state->system_name,
-               "RetroArch", sizeof(state->system_name));
-   }
-
-   /* > Content name has been determined
-    * > System name has been determined
-    * All that remains is the icon */
+   has_db_name = system_name != NULL;
+   if (!system_name || strchr(system_name, '|'))
+      system_name = (core_info->display_name && *core_info->display_name)
+            ? core_info->display_name : "RetroArch";
 
    /* Skip all icon filesystem checks if no icon directory
     * is set */
@@ -572,7 +543,7 @@ static bool gfx_widget_start_load_content_animation_resolve(
    if (has_db_name)
    {
       fill_pathname(state->icon_file,
-            state->system_name,
+            system_name,
             ".png",
             sizeof(state->icon_file));
 
@@ -600,7 +571,7 @@ static bool gfx_widget_start_load_content_animation_resolve(
          core_db_name = databases_list->elems[0].data;
 
       if (   (core_db_name && *core_db_name)
-          && !string_is_equal(core_db_name, state->system_name))
+          && !string_is_equal(core_db_name, system_name))
       {
          fill_pathname(state->icon_file,
                core_db_name,
@@ -633,7 +604,10 @@ icon_done:
    if (state->content_name_len >= LOAD_CONTENT_NAME_SIZE)
       state->content_name_len = strlen(state->content_name);
 
-   /* Truncate long system names */
+   /* Keep the unabridged name for icon lookup above. Only the
+    * displayed label needs to survive the producer. */
+   state->system_name_len = strlcpy(state->system_name, system_name,
+         sizeof(state->system_name));
    if (state->system_name_len > 54)
    {
       state->system_name[51]  = '.';
