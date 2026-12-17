@@ -203,7 +203,7 @@ static void test_render_row(materialui_handle_t *mui, void *userdata,
    (*count)++;
 }
 
-static int test_key_measure(void *data, const char *msg, size_t len, float scale)
+static int test_materialui_measure(void *data, const char *msg, size_t len, float scale)
 {
    (void)msg;
    (void)scale;
@@ -261,12 +261,14 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
          mui->entry_index_offset = saved_offset;
       }
       {
+         font_data_t *saved_font = mui->font_data.list.font;
+         const char *caption = "Missing";
          materialui_key_width_t key = {0};
          font_renderer_t renderer = {0};
          font_data_t font = {0};
          unsigned calls = 0;
          char label[] = "Enter";
-         renderer.get_message_width = test_key_measure;
+         renderer.get_message_width = test_materialui_measure;
          font.renderer = &renderer;
          font.renderer_data = &calls;
          CHECK("Keyboard width measured once for unchanged key",
@@ -280,6 +282,23 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
          memset(&key, 0, sizeof(key));
          CHECK("Keyboard width refreshes after reset",
                materialui_key_width(&key, &font, label) == 50 && calls == 4);
+
+         calls = 0;
+         mui->font_data.list.font = &font;
+         CHECK("Caption width measured once for unchanged text",
+               materialui_missing_caption_width(mui, caption) == 70
+               && materialui_missing_caption_width(mui, caption) == 70
+               && calls == 1);
+         mui->missing_caption_generation--;
+         CHECK("Caption refreshes after font change",
+               materialui_missing_caption_width(mui, caption) == 70 && calls == 2);
+         CHECK("Caption refreshes after translation change",
+               materialui_missing_caption_width(mui, "Absent") == 60 && calls == 3);
+         mui->font_data.list.font = NULL;
+         CHECK("Caption hidden without font",
+               !materialui_missing_caption_width(mui, caption) && calls == 3);
+         mui->font_data.list.font = saved_font;
+         mui->missing_caption = NULL;
       }
       {
          materialui_sys_bar_cache_t cache = {0};

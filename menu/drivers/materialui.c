@@ -843,6 +843,11 @@ typedef struct materialui_handle
    menu_dialog_label_widths_t label_widths;
    materialui_key_width_t key_widths[44];
 
+   /* Borrowed from the translation table. */
+   const char *missing_caption;
+   uint32_t missing_caption_generation;
+   int missing_caption_width;
+
    /* The message box's text as last wrapped and measured, by the
     * thread that draws it: a box whose text and font are unchanged
     * draws from here. len is 0 when it holds nothing. */
@@ -8939,16 +8944,34 @@ static unsigned materialui_missing_thumbnail_size(unsigned width,
    return preferred > height ? height : preferred;
 }
 
+static int materialui_missing_caption_width(materialui_handle_t *mui,
+      const char *label)
+{
+   uint32_t generation;
+   if (!mui->font_data.list.font)
+      return 0;
+
+   generation = font_driver_get_generation();
+   if (mui->missing_caption != label
+         || mui->missing_caption_generation != generation
+         || mui->missing_caption_width <= 0)
+   {
+      mui->missing_caption = label;
+      mui->missing_caption_generation = generation;
+      mui->missing_caption_width = font_driver_get_message_width(
+            mui->font_data.list.font, label, strlen(label), 1.0f);
+   }
+   return mui->missing_caption_width;
+}
+
 MUI_NOINLINE static void materialui_draw_no_thumbnail_available(
       materialui_handle_t *mui, gfx_display_t *p_disp, void *userdata,
       unsigned video_dims, unsigned header_height,
       unsigned view_width, unsigned view_height)
 {
-   const char *label = msg_hash_to_str(MSG_NO_THUMBNAIL_AVAILABLE);
+   const char *label = NULL;
    unsigned line = mui->font_data.list.line_height;
-   int text_width = mui->font_data.list.font
-         ? font_driver_get_message_width(mui->font_data.list.font,
-               label, strlen(label), 1.0f) : 0;
+   int text_width = 0;
    unsigned width = view_width / 3;
    unsigned height = view_height / 3;
    unsigned caption, size, x, y, top;
@@ -8956,6 +8979,11 @@ MUI_NOINLINE static void materialui_draw_no_thumbnail_available(
    if (!width || !height)
       return;
 
+   if (line && height >= 2 * line + line / 2)
+   {
+      label = msg_hash_to_str(MSG_NO_THUMBNAIL_AVAILABLE);
+      text_width = materialui_missing_caption_width(mui, label);
+   }
    if (text_width > 0 && (unsigned)text_width + line <= view_width
          && (unsigned)text_width + line > width)
       width = (unsigned)text_width + line;
@@ -10856,6 +10884,7 @@ static void materialui_layout(materialui_handle_t *mui,
    materialui_init_font(p_disp, &mui->font_data.list, list_font_size, video_is_threaded, "a");
    materialui_init_font(p_disp, &mui->font_data.hint, hint_font_size, video_is_threaded, "t");
 
+   mui->missing_caption = NULL;
    memset(mui->key_widths, 0, sizeof(mui->key_widths));
 
    /* When updating the layout, the system bar
