@@ -240,6 +240,44 @@ static void test_render_row(materialui_handle_t *mui, void *userdata,
    (*count)++;
 }
 
+static void test_materialui_switch_tween(materialui_node_t *node)
+{
+   settings_t *settings = config_get_ptr();
+   gfx_animation_t *anim = anim_get_ptr();
+   unsigned saved_mode = settings->uints.menu_materialui_transition_animation;
+   float saved_delta = anim->delta_time;
+   float saved_phase = node->switch_progress;
+   float opening, reversing;
+
+   settings->uints.menu_materialui_transition_animation = MATERIALUI_TRANSITION_ANIM_AUTO;
+   node->switch_progress = -1.0f;
+   CHECK("An initially enabled switch appears at rest",
+         materialui_switch_position(node, true) == 1.0f);
+   node->switch_progress = -1.0f;
+   CHECK("An initially disabled switch appears at rest",
+         materialui_switch_position(node, false) == 0.0f);
+   anim->delta_time = 80.0f;
+   opening = materialui_switch_position(node, true);
+   anim->delta_time = 40.0f;
+   reversing = materialui_switch_position(node, false);
+   CHECK("Switch reverses from its current position",
+         opening > reversing && opening < 1.0f && reversing > 0.0f);
+   anim->delta_time = 250.0f;
+   CHECK("A late frame lands on the switch endpoint",
+         materialui_switch_position(node, false) == 0.0f);
+   anim->delta_time = 40.0f;
+   opening = materialui_switch_position(node, true);
+   settings->uints.menu_materialui_transition_animation = MATERIALUI_TRANSITION_ANIM_NONE;
+   CHECK("Disabling transitions finishes an in-flight switch",
+         opening > 0.0f && opening < 1.0f && materialui_switch_position(node, true) == 1.0f);
+   CHECK("A switch with transitions disabled closes immediately",
+         materialui_switch_position(node, false) == 0.0f);
+
+   node->switch_progress = saved_phase;
+   anim->delta_time = saved_delta;
+   settings->uints.menu_materialui_transition_animation = saved_mode;
+}
+
 static void test_materialui_metadata(void)
 {
    char text[MENU_LABEL_MAX_LENGTH] = "Core";
@@ -364,6 +402,7 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
          mui->flags = saved_flags;
          mui->entry_index_offset = saved_offset;
       }
+      test_materialui_switch_tween(&nodes[0]);
       test_materialui_metadata();
       test_materialui_icon_prefix();
       test_materialui_font_paths();
