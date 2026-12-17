@@ -2121,6 +2121,11 @@ static void wdmks_rt_get_position_register(wdmks_t *w)
       RARCH_LOG("[WDM-KS] No position register; asking the pin instead.\n");
 }
 
+static ULONG wdmks_rt_byte_offset(uint64_t position, size_t loop)
+{
+   return (ULONG)(position < loop ? position : position % loop);
+}
+
 /* A register's value, brought into the loop. A 64-bit register is a
  * byte count the low word alone cannot place once it passes 2^32 on a
  * loop that is not a power of two, so the whole of it is read; the
@@ -2131,14 +2136,17 @@ static ULONG wdmks_rt_register_value(volatile ULONG *reg, bool wide,
    ULONG lo, hi, hi2;
 
    if (!wide)
-      return *reg;
+   {
+      lo = *reg;
+      return lo < loop ? lo : lo % (ULONG)loop;
+   }
    do
    {
       hi  = reg[1];
       lo  = reg[0];
       hi2 = reg[1];
    } while (hi != hi2);
-   return (ULONG)((((uint64_t)hi << 32) | lo) % loop);
+   return wdmks_rt_byte_offset(((uint64_t)hi << 32) | lo, loop);
 }
 
 static ULONG wdmks_rt_register_read(const wdmks_t *w)
@@ -2425,8 +2433,6 @@ static bool wdmks_rt_play_offset(wdmks_t *w, ULONG *offset)
    if (w->rt_pos)
    {
       ULONG v = wdmks_rt_register_read(w);
-      if (v >= (ULONG)w->rt_size)
-         v %= (ULONG)w->rt_size;
 
       wdmks_rt_advance(w, v);
       *offset = v;
@@ -4474,10 +4480,8 @@ static bool wdmks_mic_rt_sample(wdmks_mic_t *m)
                &prop, sizeof(prop), &pos, sizeof(pos), &written, NULL)
             || written < sizeof(pos))
          return false;
-      v = (ULONG)(pos.PlayOffset % m->rt_size);
+      v = wdmks_rt_byte_offset(pos.PlayOffset, m->rt_size);
    }
-   if (v >= (ULONG)m->rt_size)
-      v %= (ULONG)m->rt_size;
    /* Keep the read origin and every resync on a complete frame. */
    v -= v % m->frame_bytes;
 

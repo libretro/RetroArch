@@ -616,7 +616,12 @@ static void run_wide_register(void)
          "the position is the whole count modulo the loop");
    check(wdmks_rt_register_read(&w) != (ULONG)(reg[0] % LOOP_BYTES),
          "which is not where the low word alone would put it");
+   reg[1] = 0;
+   reg[0] = LOOP_BYTES - 1;
+   check(wdmks_rt_register_read(&w) == LOOP_BYTES - 1, "in-range wide offset is preserved");
    w.rt_pos_wide = false;
+   reg[0] = LOOP_BYTES;
+   check(wdmks_rt_register_read(&w) == 0, "narrow register wraps at the loop boundary");
    reg[0]        = 1000;
    check(wdmks_rt_register_read(&w) == 1000, "a 32-bit register is read as it is");
 }
