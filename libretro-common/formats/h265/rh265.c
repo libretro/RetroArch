@@ -2071,7 +2071,7 @@ typedef struct rh265_slice_job
    struct rh265_slice_job *next;
    uint8_t   *buf;
    size_t     cap;
-   size_t     rbsp_off, rbsp_size, data_bit, esc_off;
+   size_t     rbsp_off, rbsp_size, data_bit;
    int        esc_count;
    int        slice_seq;
    rh265_shdr sh;
@@ -4529,8 +4529,8 @@ struct rh265_video
    int64_t packet_timestamp;
    rh265_hw_t *hw;
    rh265_raw_parameters_t *raw_parameters;
-   /* NAL scratch, grown on demand and kept for the decoder's lifetime:
-    * the unescaped RBSP followed by the escape-position list. */
+   /* Reusable NAL scratch holds the optional escape-position list first,
+    * followed by the unescaped RBSP. A queued job takes the block. */
    uint8_t  *nal_scratch;
    size_t    nal_scratch_cap;
    /* pictures decode concurrently on the pool (frame threading); the
@@ -4618,10 +4618,8 @@ static int rh265_has_escape(const uint8_t *p, size_t len)
    return 0;
 }
 
-/* Unescape into the decoder's scratch block instead of a fresh
- * allocation: len bytes of RBSP, then (want_esc) room for one escape
- * position per three input bytes, the list starting on a 64-byte
- * boundary. The block only ever grows. */
+/* Slices with entry points need escape positions to translate substream
+ * offsets. For other slices the whole block holds RBSP bytes. */
 static uint8_t *rh265_unescape_scratch(struct rh265_video *v,
       const uint8_t *nal, size_t len, size_t *out_size,
       uint32_t **esc_pos, int *esc_count, int want_esc)
@@ -5363,20 +5361,19 @@ static int rh265_decode_slice_data(rh265_video *v, rh265_dec *d, const uint8_t *
  * parsed directly from the packet, retain its bytes only when queued. */
 static rh265_slice_job *rh265_ctx_queue_slice(rh265_video *v, rh265_dec *d,
       const uint8_t *rbsp, size_t rbsp_size, size_t data_bit,
-      const uint32_t *esc_pos, int esc_count)
+      int esc_count, int in_scratch)
 {
    rh265_slice_job *j = rh265_job_take(v);
    if (!j && !(j = (rh265_slice_job*)calloc(1, sizeof(*j))))
       return NULL;
    j->next = NULL;
-   if (esc_pos)
+   if (in_scratch)
    {
       uint8_t *spare = j->buf;
       size_t spare_cap = j->cap;
       j->buf = v->nal_scratch;
       j->cap = v->nal_scratch_cap;
       j->rbsp_off = (size_t)(rbsp - j->buf);
-      j->esc_off = (size_t)((const uint8_t*)esc_pos - j->buf);
       v->nal_scratch = spare;
       v->nal_scratch_cap = spare_cap;
    }
@@ -5395,7 +5392,6 @@ static rh265_slice_job *rh265_ctx_queue_slice(rh265_video *v, rh265_dec *d,
       }
       memcpy(j->buf, rbsp, rbsp_size);
       j->rbsp_off = 0;
-      j->esc_off = 0;
    }
    j->rbsp_size = rbsp_size;
    j->data_bit = data_bit;
@@ -5471,7 +5467,7 @@ static void rh265_ctx_run_slices(rh265_video *v, rh265_dec *d)
          int r;
          rh265_ctx_restore_slice(d, j);
          r = rh265_decode_slice_data(v, d, j->buf + j->rbsp_off, j->rbsp_size,
-               j->data_bit, j->esc_count ? (const uint32_t*)(j->buf + j->esc_off) : NULL,
+               j->data_bit, j->esc_count ? (const uint32_t*)j->buf : NULL,
                j->esc_count);
          if (r < 0)
             d->job_rc = -1;
@@ -5924,7 +5920,7 @@ static int rh265_handle_nal(rh265_video *v, const uint8_t *nal, size_t len)
          if (!(is_rasl && v->rasl_skip) && rh265_has_escape(rbsp, rbsp_size))
          {
             rbsp = rh265_unescape_scratch(v, rbsp, rbsp_size, &rbsp_size,
-                  &esc_pos, &esc_count, 1);
+                  &esc_pos, &esc_count, shp->num_entry_points != 0);
             if (!rbsp) return -1;
          }
          v->skip_pic = 0;
@@ -6077,7 +6073,7 @@ static int rh265_handle_nal(rh265_video *v, const uint8_t *nal, size_t len)
                if (v->threaded)
                {
                   if (!rh265_ctx_queue_slice(v, v->cur, rbsp, rbsp_size,
-                           b.bitpos, esc_pos, esc_count))
+                           b.bitpos, esc_count, rbsp != nal + 2))
                      return -1;
                }
                else
