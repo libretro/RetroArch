@@ -6860,36 +6860,44 @@ bool command_write_memory(command_t *cmd, const char *arg)
 }
 #endif
 
+static void command_event_queue_volume(float volume)
+{
+   char msg[128];
+   int len = snprintf(msg, sizeof(msg), "%s: %.1f dB",
+         msg_hash_to_str(MSG_AUDIO_VOLUME), volume);
+
+   if (len < 0)
+      return;
+   if ((size_t)len >= sizeof(msg))
+      len = sizeof(msg) - 1;
+
+   runloop_msg_queue_push(msg, len, 1, 180, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+   RARCH_LOG("[Audio] %s.\n", msg);
+}
+
 void command_event_set_volume(
       settings_t *settings,
       float gain,
       bool widgets_active,
       bool audio_driver_mute_enable)
 {
-   size_t _len;
-   char msg[128];
    float new_volume = settings->floats.audio_volume + gain;
    new_volume       = MAX(new_volume, -80.0f);
    new_volume       = MIN(new_volume, 12.0f);
    configuration_set_float(settings, settings->floats.audio_volume, new_volume);
-   _len             = strlcpy(msg, msg_hash_to_str(MSG_AUDIO_VOLUME),
-         sizeof(msg));
-   _len            += strlcpy_lit(msg + _len, ": ", sizeof(msg) - _len);
-   _len            += snprintf(msg + _len, sizeof(msg) - _len, "%.1f",
-         new_volume);
-   _len            += strlcpy_lit(msg + _len, " dB", sizeof(msg) - _len);
 
-#if defined(HAVE_GFX_WIDGETS)
+#ifdef HAVE_GFX_WIDGETS
    if (widgets_active)
+   {
       gfx_widget_volume_update_and_show(new_volume,
             audio_driver_mute_enable);
+      RARCH_LOG("[Audio] %s: %.1f dB.\n",
+            msg_hash_to_str(MSG_AUDIO_VOLUME), new_volume);
+   }
    else
 #endif
-      runloop_msg_queue_push(msg, _len, 1, 180, true, NULL,
-            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
-
-   RARCH_LOG("[Audio] %s.\n", msg);
-
+      command_event_queue_volume(new_volume);
    audio_set_float(AUDIO_ACTION_VOLUME_GAIN, new_volume);
 }
 
@@ -6904,23 +6912,11 @@ void command_event_set_mixer_volume(
       settings_t *settings,
       float gain)
 {
-   size_t _len;
-   char msg[128];
    float new_volume = settings->floats.audio_mixer_volume + gain;
    new_volume       = MAX(new_volume, -80.0f);
    new_volume       = MIN(new_volume, 12.0f);
    configuration_set_float(settings, settings->floats.audio_mixer_volume, new_volume);
-   _len             = strlcpy(msg, msg_hash_to_str(MSG_AUDIO_VOLUME),
-         sizeof(msg));
-   _len            += strlcpy_lit(msg + _len, ": ", sizeof(msg) - _len);
-   _len            += snprintf(msg + _len, sizeof(msg) - _len, "%.1f",
-         new_volume);
-   _len            += strlcpy_lit(msg + _len, " dB", sizeof(msg) - _len);
-   runloop_msg_queue_push(msg, _len, 1, 180, true, NULL,
-         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
-
-   RARCH_LOG("[Audio] %s.\n", msg);
-
+   command_event_queue_volume(new_volume);
    audio_set_float(AUDIO_ACTION_VOLUME_GAIN, new_volume);
 }
 
