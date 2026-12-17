@@ -2769,7 +2769,7 @@ static bool wasapi_push_sh(wasapi_t *w)
 #ifndef HAVE_THREADS
 /* Threadless shared PCM: fill one endpoint packet in playback order,
  * then stage only the caller bytes that the endpoint could not take. */
-static ssize_t wasapi_write_shared_nonblock(wasapi_t *w, const uint8_t *src, size_t len)
+static ssize_t wasapi_write_shared_once(wasapi_t *w, const uint8_t *src, size_t len)
 {
    UINT32 padding, frames;
    size_t space, queued, prefix, accepted, packet, direct;
@@ -3008,32 +3008,16 @@ static ssize_t wasapi_write_raw(wasapi_t *w, const void *data, size_t len)
    else
    {
       if (flg & WASAPI_FLG_NONBLOCK)
-         return wasapi_write_shared_nonblock(w, (const uint8_t*)data, len);
-      else
+         return wasapi_write_shared_once(w, (const uint8_t*)data, len);
+      while (_len < len)
       {
-         while (_len < len)
-         {
-            size_t ir;
-            size_t __len       = len - _len;
-            size_t write_avail;
-            if (!wasapi_push_sh(w))
-               return -1;
-            write_avail        = wasapi_ring_room(w);
-            if (!write_avail)
-            {
-               /* The fifo and the engine are both full: wait a period
-                * for the engine to take some. */
-               if (!(WaitForSingleObject(w->write_event, WASAPI_TIMEOUT) == WAIT_OBJECT_0))
-                  break;
-               continue;
-            }
-            ir = (__len < write_avail) ? __len : write_avail;
-            {
-               const void *_data = (char*)data + _len;
-               retro_spsc_write(&w->ring, _data, ir);
-               _len += ir;
-            }
-         }
+         ssize_t accepted = wasapi_write_shared_once(w,
+               (const uint8_t*)data + _len, len - _len);
+         if (accepted < 0)
+            return _len ? (ssize_t)_len : -1;
+         if (!accepted && WaitForSingleObject(w->write_event, WASAPI_TIMEOUT) != WAIT_OBJECT_0)
+            break;
+         _len += (size_t)accepted;
       }
    }
 #endif

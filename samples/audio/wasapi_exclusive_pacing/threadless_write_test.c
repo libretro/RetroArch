@@ -3,6 +3,7 @@
 #include "wasapi_sim.c"
 
 static bool reject_release;
+static unsigned fail_on_release;
 static BYTE period[IEC61937_AC3_BURST_BYTES / 2];
 
 static HRESULT get_period(IAudioRenderClient *client, UINT32 frames, BYTE **dest)
@@ -15,6 +16,8 @@ static HRESULT get_period(IAudioRenderClient *client, UINT32 frames, BYTE **dest
 static HRESULT release_period(IAudioRenderClient *client, UINT32 frames, DWORD flags)
 {
    (void)client;
+   if (fail_on_release && !--fail_on_release)
+      return E_FAIL;
    return !reject_release && (frames == 2 || frames == 768) && !flags ? S_OK : E_FAIL;
 }
 
@@ -132,6 +135,17 @@ static int shared_lend(IAudioRenderClient *renderer)
    passed = passed && wasapi_write(&w, "ijklmnop", 8) == 4 &&
          !memcmp(period, "abcd", 4) &&
          retro_spsc_read(&w.ring, period, 8) == 8 && !memcmp(period, "efghijkl", 8);
+   /* A blocking call can span submissions. Failure on the second one
+    * must report the accepted prefix and retain its queued tail. */
+   w.flags &= ~WASAPI_FLG_NONBLOCK;
+   fail_on_release = 2;
+   passed = passed && wasapi_write(&w, "abcdefghijkl", 12) == 8 &&
+         retro_spsc_read_avail(&w.ring) == 4;
+   passed = passed && wasapi_write(&w, "ijkl", 4) == 4 &&
+         !memcmp(period, "efgh", 4) && retro_spsc_read(&w.ring, period, 4) == 4 &&
+         !memcmp(period, "ijkl", 4);
+   passed = passed && wasapi_write(&w, "mnop", 4) == 4 &&
+         !memcmp(period, "mnop", 4) && !retro_spsc_read_avail(&w.ring);
    retro_spsc_free(&w.ring);
    return passed;
 }
