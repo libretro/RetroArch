@@ -34871,6 +34871,10 @@ MSG_HASH(
    "Toggle metadata"
    )
 MSG_HASH(
+   MSG_UNABLE_TO_DISPLAY_IMAGE,
+   "Unable to display image"
+   )
+MSG_HASH(
    MSG_NO_THUMBNAIL_AVAILABLE,
    "No thumbnail available"
    )

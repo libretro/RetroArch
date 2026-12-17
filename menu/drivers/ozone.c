@@ -6537,7 +6537,7 @@ static void ozone_draw_no_thumbnail_available(
       unsigned y_position,
       unsigned view_width,
       unsigned view_height,
-      bool draw_text,
+      const char *message,
       math_matrix_4x4 *mymat)
 {
    unsigned video_height = VIDEO_SCALE_H(video_dims);
@@ -6547,7 +6547,7 @@ static void ozone_draw_no_thumbnail_available(
 
    ozone->flags                     |= OZONE_FLAG_NO_THUMBNAIL_AVAILABLE;
 
-   if (draw_text)
+   if (message)
       icon_size *= 2;
 
    if (dispctx)
@@ -6572,12 +6572,12 @@ static void ozone_draw_no_thumbnail_available(
       gfx_display_blend_end(dispctx, userdata);
    }
 
-   if (!draw_text)
+   if (!message)
       return;
 
    gfx_display_draw_text(
          ozone->fonts.footer.font,
-         msg_hash_to_str(MSG_NO_THUMBNAIL_AVAILABLE),
+         message,
          x_position + (view_width / 2),
          video_height - y_position - ((view_height - icon_size) / 2),
          video_dims,
@@ -8201,7 +8201,7 @@ static void ozone_draw_thumbnail_bar(
             right_thumbnail_y_position,
             thumbnail_width,
             thumbnail_height,
-            false,
+            NULL,
             mymat);
       return;
    }
@@ -8262,7 +8262,7 @@ static void ozone_draw_thumbnail_bar(
             right_thumbnail_y_position + thumbnail_height,
             thumbnail_width,
             thumbnail_height,
-            false,
+            NULL,
             mymat);
    }
 
@@ -10055,10 +10055,20 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
                NULL);
       }
 
-      /* Show "No thumbnail available" */
       if (     !show_right_thumbnail
             && !show_left_thumbnail)
       {
+         enum msg_hash_enums message = MSG_NO_THUMBNAIL_AVAILABLE;
+         if (ozone->flags & OZONE_FLAG_IS_FILE_LIST)
+         {
+            struct menu_state *menu_st = menu_state_get_ptr();
+            file_list_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+            size_t i = menu_st->selection_ptr;
+            if (list && i < list->size &&
+                  (list->list[i].type == FILE_TYPE_IMAGEVIEWER ||
+                   list->list[i].type == FILE_TYPE_IMAGE))
+               message = MSG_UNABLE_TO_DISPLAY_IMAGE;
+         }
          ozone_draw_no_thumbnail_available(
             ozone,
             p_disp,
@@ -10068,7 +10078,7 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
             thumbnail_y,
             view_width,
             view_height,
-            true,
+            msg_hash_to_str(message),
             NULL);
       }
    }
