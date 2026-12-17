@@ -76,6 +76,7 @@
  * --wrap=malloc,--wrap=calloc where the linker has it */
 #ifdef RJPEG_TEST_COUNT_ALLOCS
 static unsigned long allocs;
+static size_t largest_calloc;
 void *__real_malloc(size_t n);
 void *__real_calloc(size_t n, size_t m);
 static bool fail_row_alloc;
@@ -89,7 +90,12 @@ void *__wrap_malloc(size_t n)
    }
    return __real_malloc(n);
 }
-void *__wrap_calloc(size_t n, size_t m) { allocs++; return __real_calloc(n, m); }
+void *__wrap_calloc(size_t n, size_t m)
+{
+   allocs++;
+   if (n * m > largest_calloc) largest_calloc = n * m;
+   return __real_calloc(n, m);
+}
 #endif
 
 static const unsigned char rjpeg_valid[] = {
@@ -1058,9 +1064,20 @@ static void test_thumbnail(void)
       unsigned cap = (w > h ? w : h) / d;
       unsigned aw = 0, ah = 0, bw = 0, bh = 0;
       uint8_t *a = NULL, *b = NULL;
-      int whole = set_rows_decode(rows_prog, sizeof(rows_prog), true,
+      int whole, prefix;
+#ifdef RJPEG_TEST_COUNT_ALLOCS
+      largest_calloc = 0;
+#endif
+      whole = set_rows_decode(rows_prog, sizeof(rows_prog), true,
             0, cap, NULL, &a, &aw, &ah);
-      int prefix = set_rows_decode(rows_prog, sizeof(rows_prog), true,
+#ifdef RJPEG_TEST_COUNT_ALLOCS
+      /* 37x29, 4:2:0: 20 visible luma blocks and six per chroma
+       * plane. At half scale each uses 16 values and 3 mask words.
+       * Include the aligned sample planes and line buffers. */
+      if (d == 2)
+         check(largest_calloc <= 2016, "compact half-scale progressive arena");
+#endif
+      prefix = set_rows_decode(rows_prog, sizeof(rows_prog), true,
             1, cap, NULL, &b, &bw, &bh);
       check(whole == IMAGE_PROCESS_END && prefix == IMAGE_PROCESS_END
             && a && b && aw == (w+d-1)/d && ah == (h+d-1)/d

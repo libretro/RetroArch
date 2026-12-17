@@ -2114,7 +2114,13 @@ static int rjpeg_parse_entropy_coded_data(rjpeg_jpeg *z)
                      {
                         int      x2 = (i*z->img_comp[n].h + x);
                         int      y2 = (j*z->img_comp[n].v + y);
-                        short *data = z->img_comp[n].coeff + 64 * (x2 + y2 * z->img_comp[n].coeff_w);
+                        short dummy[64];
+                        short *data = dummy;
+                        /* Padding still consumes DC bits and updates the predictor. */
+                        if (x2 < z->img_comp[n].coeff_w && y2 < z->img_comp[n].coeff_h)
+                           data = z->img_comp[n].coeff + 64 * ((size_t)y2 * z->img_comp[n].coeff_w + x2);
+                        else
+                           dummy[0] = 0;
                         if (!rjpeg_jpeg_decode_block_prog_dc(z, data, &z->huff_dc[z->img_comp[n].hd], n))
                            return 0;
                      }
@@ -3115,18 +3121,20 @@ static int rjpeg_process_frame_header(rjpeg_jpeg *z, int scan)
          while (side > 1 && longest / (16 / side) >= z->thumbnail_cap)
             side /= 2;
       z->block_side = side;
-      /* A compact block carries the low-frequency square and one
-       * bit per coefficient for refinement of discarded frequencies. */
-      z->coeff_stride = side == 8 ? 64 : side * side + 4;
+      /* At half size only 48 discarded frequencies need a refinement
+       * bit. Smaller squares still need four 16-bit mask words. */
+      z->coeff_stride = side == 8 ? 64 : side * side + (side == 4 ? 3 : 4);
 
       for (i = 0; i < s->img_n; ++i)
       {
          z->img_comp[i].x        = (s->img_x * z->img_comp[i].h + h_max-1) / h_max;
          z->img_comp[i].y        = (s->img_y * z->img_comp[i].v + v_max-1) / v_max;
-         z->img_comp[i].coeff_w  = z->img_mcu_x * z->img_comp[i].h;
-         z->img_comp[i].coeff_h  = z->img_mcu_y * z->img_comp[i].v;
-         z->img_comp[i].w2       = z->img_comp[i].coeff_w * side;
-         z->img_comp[i].h2       = z->img_comp[i].coeff_h * side;
+         /* Keep the sample planes MCU-aligned. Only visible blocks
+          * participate in AC scans and the final inverse transform. */
+         z->img_comp[i].coeff_w  = (z->img_comp[i].x + 7) >> 3;
+         z->img_comp[i].coeff_h  = (z->img_comp[i].y + 7) >> 3;
+         z->img_comp[i].w2       = z->img_mcu_x * z->img_comp[i].h * side;
+         z->img_comp[i].h2       = z->img_mcu_y * z->img_comp[i].v * side;
          z->img_comp[i].ring_h2  = z->img_comp[i].h2;
          /* The scans only ever fill coefficients; the planes are
           * written by the finish phase, which on the iterative path
@@ -5159,6 +5167,14 @@ static int rjpeg_prog_block(rjpeg_jpeg *j, int n, short *block)
    }
 }
 
+/* For a 4x4 square, pack the four right-hand columns of the
+ * first four rows into bits 0..15 and the bottom half into 16..47. */
+static INLINE int rjpeg_refinement_bit(int side, int pos)
+{
+   if (side != 4) return pos;
+   return pos < 32 ? (pos >> 3) * 4 + (pos & 7) - 4 : pos - 16;
+}
+
 /* Refinement reads a correction bit for each previously nonzero
  * coefficient, even outside the low-frequency square. Reconstruct only
  * the current spectral band. Commit the mask after the block succeeds. */
@@ -5166,7 +5182,7 @@ static int rjpeg_compact_block(rjpeg_jpeg *j, int n, short *stored)
 {
    int side = j->block_side;
    short block[64] = {0};
-   uint64_t mask;
+   unsigned short *mask = (unsigned short*)(stored + side * side);
    int k;
    if (!j->spec_start)
    {
@@ -5180,7 +5196,6 @@ static int rjpeg_compact_block(rjpeg_jpeg *j, int n, short *stored)
       --j->eob_run;
       return 1;
    }
-   memcpy(&mask, stored + side * side, sizeof(mask));
    if (j->succ_high)
       for (k = j->spec_start; k <= j->spec_end; k++)
       {
@@ -5188,8 +5203,12 @@ static int rjpeg_compact_block(rjpeg_jpeg *j, int n, short *stored)
          int x = pos & 7, y = pos >> 3;
          if (x < side && y < side)
             block[pos] = stored[y * side + x];
-         else if ((mask >> pos) & 1)
-            block[pos] = 1;
+         else
+         {
+            int bit = rjpeg_refinement_bit(side, pos);
+            if (mask[bit >> 4] & (1u << (bit & 15)))
+               block[pos] = 1;
+         }
       }
    if (!rjpeg_prog_block(j, n, block)) return 0;
    for (k = j->spec_start; k <= j->spec_end; k++)
@@ -5199,9 +5218,11 @@ static int rjpeg_compact_block(rjpeg_jpeg *j, int n, short *stored)
       if (x < side && y < side)
          stored[y * side + x] = block[pos];
       else if (block[pos])
-         mask |= (uint64_t)1 << pos;
+      {
+         int bit = rjpeg_refinement_bit(side, pos);
+         mask[bit >> 4] |= (uint16_t)(1u << (bit & 15));
+      }
    }
-   memcpy(stored + side * side, &mask, sizeof(mask));
    return 1;
 }
 
@@ -5264,8 +5285,13 @@ static bool rjpeg_progressive_step(rjpeg_t *r)
       int v = single ? 1 : j->img_comp[n].v;
       int x = r->prog_col * h + r->prog_block % h;
       int y = r->iter_mcu_row * v + r->prog_block / h;
-      short *block = j->img_comp[n].coeff
-         + j->coeff_stride * ((size_t)y * j->img_comp[n].coeff_w + x);
+      short dummy[64];
+      short *block = dummy;
+      if (x < j->img_comp[n].coeff_w && y < j->img_comp[n].coeff_h)
+         block = j->img_comp[n].coeff
+            + j->coeff_stride * ((size_t)y * j->img_comp[n].coeff_w + x);
+      else
+         memset(dummy, 0, sizeof(dummy));
       if (!(j->block_side == 8 ? rjpeg_prog_block(j, n, block)
                                : rjpeg_compact_block(j, n, block)))
       {
