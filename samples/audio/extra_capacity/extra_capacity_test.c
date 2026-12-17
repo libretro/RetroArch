@@ -810,7 +810,8 @@ static bool record_capture(void *data, const struct record_audio_data *io)
 }
 static void check_record_chunks(void)
 {
-   static const unsigned layouts[] = { AUDIO_LAYOUT_STEREO, AUDIO_LAYOUT_5POINT1, AUDIO_LAYOUT_7POINT1 };
+   static const unsigned layouts[] = { AUDIO_LAYOUT_STEREO, AUDIO_LAYOUT_5POINT1,
+      AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1 };
    static const size_t sizes[] = {1, 31, 1024, 5000};
    static float input_f[5000 * 8];
    static int16_t input_i[5000 * 8], narrow[5000 * 8], expected[5000 * 8];
@@ -825,8 +826,8 @@ static void check_record_chunks(void)
       input_i[i] = (int16_t)((int)(i * 7919 % 65536) - 32768);
       input_f[i] = input_i[i] / 16384.0f;
    }
-   for (from = 0; from < 3; from++)
-      for (to = 0; to < 3; to++)
+   for (from = 0; from < sizeof(layouts) / sizeof(layouts[0]); from++)
+      for (to = 0; to < sizeof(layouts) / sizeof(layouts[0]); to++)
          for (lane = 0; lane < 2; lane++)
          {
             unsigned channels = audio_layout_channels(layouts[from]);
