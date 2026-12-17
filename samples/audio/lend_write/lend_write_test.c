@@ -162,12 +162,15 @@ static void pause_tail_case(bool use_float)
    }
    if (use_float)
       AUDIO_FLAGS_SET(&st, AUDIO_FLAG_USE_FLOAT);
-   driver.write_begin = test_begin;
-   driver.write_end = test_end;
-   for (pass = 0; pass < 3; pass++)
+   for (pass = 0; pass < (use_float ? 3u : 4u); pass++)
    {
-      driver.lend_complete = pass != 0;
+      unsigned expected_begins = pass == 2 && !use_float ? 2 : (pass != 0);
+      unsigned expected_writes = !pass || (pass == 2 && use_float) || pass == 3;
+      driver.write_begin = pass ? test_begin : NULL;
+      driver.write_end = pass ? test_end : NULL;
+      driver.lend_complete = pass == 1 || pass == 2;
       span_cap = pass == 2 ? bytes / 2 : 0;
+      commit_limit = pass == 3 ? 3 : 0;
       st.last_out[0] = 0.5f;
       st.last_out[1] = -0.75f;
       captured_bytes = write_calls = begin_calls = end_calls = 0;
@@ -175,14 +178,14 @@ static void pause_tail_case(bool use_float)
       if (!pass)
          memcpy(expected, captured, bytes);
       if (captured_bytes != bytes || memcmp(expected, captured, bytes)
-            || write_calls != (pass != 1) || begin_calls != (pass != 0)
+            || write_calls != expected_writes || begin_calls != expected_begins
             || begin_calls != end_calls)
       {
          puts("FAIL: stereo pause tail across full and short lends");
          failures++;
       }
    }
-   span_cap = 0;
+   commit_limit = span_cap = 0;
    AUDIO_FLAGS_SET(&st, AUDIO_FLAG_NONBLOCK);
    device_bytes = 0;
    st.last_out[0] = 0.5f;

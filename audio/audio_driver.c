@@ -7426,17 +7426,16 @@ static void audio_driver_write_float(audio_driver_state_t *audio_st,
    else
    {
       int16_t buf[AUDIO_PAUSE_TAIL_FRAMES * 2];
-      size_t bytes;
-      void *region;
       if (frames > AUDIO_PAUSE_TAIL_FRAMES)
          frames = AUDIO_PAUSE_TAIL_FRAMES;
-      bytes = frames * 2 * sizeof(int16_t);
-      region = audio_driver_lend_stereo_block(audio_st, audio, bytes);
-      convert_float_to_s16(region ? (int16_t*)region : buf, data, frames * 2);
-      if (region)
-         audio->write_end(audio_st->context_audio_data, bytes);
-      else
-         audio_driver_write_frames(audio_st, audio, buf, frames, false, false);
+      if (audio_st->out_channels == 2 && !(audio_st->virtualize && audio_st->virt_buf))
+      {
+         audio_driver_stage_write(audio_st, audio, audio_stage_narrow, data,
+               frames, 2 * sizeof(int16_t), (uint8_t*)buf, false);
+         return;
+      }
+      convert_float_to_s16(buf, data, frames * 2);
+      audio_driver_write_frames(audio_st, audio, buf, frames, false, false);
    }
 }
 
