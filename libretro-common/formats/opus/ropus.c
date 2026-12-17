@@ -5104,7 +5104,7 @@ typedef struct
       float   f[240 * 2];
       int16_t q[240 * 2];
    } redundant;
-   /* SILK finishes resampling into stage.silk before any CELT call.
+   /* SILK finishes resampling into PCM before any CELT call.
     * The next substream starts only after both have finished. */
    union
    {
@@ -5112,14 +5112,10 @@ typedef struct
       float   f[2 * ROPUS_MAX_CODED];
       int16_t q[2 * ROPUS_MAX_CODED];
    } bands;
-   /* SILK planes are interleaved before CELT starts. The norm and
-    * Hadamard buffers are dead when synthesis writes one spectrum. */
+   /* The norm and Hadamard buffers are dead when synthesis writes
+    * one spectrum. */
    union
    {
-      struct
-      {
-         int16_t bl[960], br[960];
-      } silk;
       struct
       {
          float norm[2 * ROPUS_MAX_NORM], had[ROPUS_MAX_BAND];
@@ -9594,7 +9590,17 @@ static void ropus_resampler_up2_HQ(int32_t *S, int16_t *out,
    }
 }
 
-static int16_t *ropus_resampler_IIR_FIR_interpol(int16_t *out,
+/* Exactly one PCM pointer is active. Interleave as we resample, before
+ * hybrid CELT or a transition tail adds to the output. */
+typedef struct
+{
+   int16_t *q;
+   float *f;
+   int channels;
+   int duplicate;
+} ropus_silk_output;
+
+static int ropus_resampler_IIR_FIR_interpol(const ropus_silk_output *out, int pos,
       int16_t *buf, int32_t max_index_Q16, int32_t index_increment_Q16)
 {
    int32_t index_Q16, res_Q15, table_index;
@@ -9620,12 +9626,30 @@ static int16_t *ropus_resampler_IIR_FIR_interpol(int16_t *out,
          ropus_resampler_frac_FIR_12[11 - table_index][1]);
       res_Q15 = ROPUS_SILK_SMLABB(res_Q15, buf_ptr[7],
          ropus_resampler_frac_FIR_12[11 - table_index][0]);
-      *out++ = (int16_t)ROPUS_SILK_SAT16(ROPUS_SILK_RSHIFT_ROUND(res_Q15, 15));
+      {
+         int16_t sample = (int16_t)ROPUS_SILK_SAT16(
+               ROPUS_SILK_RSHIFT_ROUND(res_Q15, 15));
+         if (out->q)
+         {
+            out->q[pos] = sample;
+            if (out->duplicate)
+               out->q[pos + 1] = sample;
+         }
+         else
+         {
+            float value = sample * (1.f / 32768.f);
+            out->f[pos] = value;
+            if (out->duplicate)
+               out->f[pos + 1] = value;
+         }
+         pos += out->channels;
+      }
    }
-   return out;
+   return pos;
 }
 
-static void ropus_silk_resampler_run(ropus_silk_resampler *S, int16_t *out,
+static void ropus_silk_resampler_run(ropus_silk_resampler *S,
+      const ropus_silk_output *out, int pos,
       const int16_t *in, int32_t inLen)
 {
    int16_t buf[2 * 160 + ROPUS_RESAMPLER_ORDER_FIR_12];
@@ -9644,8 +9668,10 @@ static void ropus_silk_resampler_run(ropus_silk_resampler *S, int16_t *out,
    for (;;)
    {
       ropus_resampler_up2_HQ(S->sIIR, up + 2 * delay, in, batch - delay);
-      out = ropus_resampler_IIR_FIR_interpol(out, buf, batch << 17,
-            S->invRatio_Q16);
+      /* A discarded right channel still advances the filter history. */
+      if (pos >= 0)
+         pos = ropus_resampler_IIR_FIR_interpol(out, pos, buf, batch << 17,
+               S->invRatio_Q16);
       remaining -= batch;
       if (!remaining)
          break;
@@ -9828,11 +9854,11 @@ static void ropus_silk2_decode_frame_ch(ropus_silk2 *s,
 }
 
 /* Decode one frame of a SILK packet (mono or stereo) to 48 kHz
- * interleaved-by-caller output: out48[ch] buffers.
+ * interleaved PCM.
  * Returns per-channel 48 kHz sample count or <0.                       */
 static int ropus_silk2_decode(ropus_silk2 *s, ropus_silk_scratch *work,
       ropus_ec *dec,
-      int16_t *out48_l, int16_t *out48_r, int nch, int fs_kHz,
+      const ropus_silk_output *out, int nch, int fs_kHz,
       int nb_subfr, int nFramesPerPacket, int newPacket)
 {
    int i, n, nOut, frame_length;
@@ -9928,11 +9954,11 @@ static int ropus_silk2_decode(ropus_silk2 *s, ropus_silk_scratch *work,
    s->prev_decode_only_middle = decode_only_middle;
 
    nOut = frame_length * 48 / fs_kHz;
-   ropus_silk_resampler_run(&s->resampler[0], out48_l, &buf[0][1],
+   ropus_silk_resampler_run(&s->resampler[0], out, 0, &buf[0][1],
       frame_length);
    if (nch == 2)
-      ropus_silk_resampler_run(&s->resampler[1], out48_r, &buf[1][1],
-      frame_length);
+      ropus_silk_resampler_run(&s->resampler[1], out,
+            out->channels == 2 ? 1 : -1, &buf[1][1], frame_length);
    return nOut;
 }
 
@@ -10029,29 +10055,17 @@ static int ropus_decode_frame_q(ropus_dec_q *st,
       if (!celt_accum)
          return -10;                     /* frames < 10 ms in hybrid:  */
                                          /* unsupported (never emitted)*/
-      memset(pcm, 0, audiosize * st->channels * sizeof(int16_t));
       {
-         int16_t *bl = scr->stage.silk.bl;
-         int16_t *br = scr->stage.silk.br;
          int fr, done = 0;
          for (fr = 0; fr < nfp; fr++)
          {
-            int r = ropus_silk2_decode(&st->silk, &scr->bands.silk, &dec, bl, br,
+            ropus_silk_output out = { pcm + done * st->channels, NULL,
+               st->channels, st->channels == 2 && stream_channels == 1 };
+            int r = ropus_silk2_decode(&st->silk, &scr->bands.silk, &dec, &out,
                st->stream_channels, fs_khz, nb_subfr, nfp,
                newPacket && fr == 0);
             if (r <= 0)
                return -2;
-            if (st->stream_channels == 2 && st->channels == 2)
-               for (i = 0; i < r; i++)
-               {
-                  pcm[2 * (done + i)] = bl[i];
-                  pcm[2 * (done + i) + 1] = br[i];
-               }
-            else if (st->channels == 2)
-               for (i = 0; i < r; i++)
-                  pcm[2 * (done + i)] = pcm[2 * (done + i) + 1] = bl[i];
-            else
-               memcpy(pcm + done, bl, r * sizeof(int16_t));
             done += r;
          }
       }
@@ -10237,8 +10251,6 @@ static int ropus_decode_frame_f(ropus_dec_f *st,
    if (mode != ROPUS_MODE_CELT)
    {
       int fs_khz, nb_subfr;
-      int16_t *bl = scr->stage.silk.bl;
-      int16_t *br = scr->stage.silk.br;
       int fr;
       if (st->prev_mode == ROPUS_MODE_CELT)
          ropus_silk2_init(&st->silk);
@@ -10249,25 +10261,13 @@ static int ropus_decode_frame_f(ropus_dec_f *st,
       nb_subfr = audiosize == 480 ? 2 : 4;
       for (fr = 0; fr < nfp; fr++)
       {
-         int r = ropus_silk2_decode(&st->silk, &scr->bands.silk, &dec, bl, br,
+         ropus_silk_output out = { NULL, pcm + silk_n * st->channels,
+            st->channels, st->channels == 2 && stream_channels == 1 };
+         int r = ropus_silk2_decode(&st->silk, &scr->bands.silk, &dec, &out,
             st->stream_channels, fs_khz, nb_subfr, nfp,
             newPacket && fr == 0);
          if (r <= 0)
             return -2;
-         /* Write SILK at output scale. Hybrid CELT and the transition
-          * tail add to these samples during deemphasis. */
-         if (st->channels == 2)
-         {
-            const int16_t *right = st->stream_channels == 2 ? br : bl;
-            for (i = 0; i < r; i++)
-            {
-               pcm[2 * (silk_n + i)]     = bl[i] * (1.f / 32768.f);
-               pcm[2 * (silk_n + i) + 1] = right[i] * (1.f / 32768.f);
-            }
-         }
-         else
-            for (i = 0; i < r; i++)
-               pcm[silk_n + i] = bl[i] * (1.f / 32768.f);
          silk_n += r;
       }
    }
