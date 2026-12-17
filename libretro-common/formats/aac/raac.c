@@ -29,8 +29,7 @@
  * MDCT filterbank (via an FFT) with KBD/sine windowing and 50 percent
  * overlap-add. Spec-defined constant tables (Huffman codebooks,
  * scalefactor band offsets, TNS band limits) are transcribed from
- * ISO/IEC 14496-3; windows, twiddles and TNS coefficient maps are
- * computed at open from their defining formulas.
+ * ISO/IEC 14496-3. Windows and twiddles are generated offline.
  *
  * What it implements: AAC-LC (audio object type 2) raw access units,
  * channel configurations 1 through 7 and configuration 0 with an
@@ -1331,6 +1330,24 @@ typedef struct
    uint8_t pos[RAAC_MAX_CH], ids[RAAC_MAX_CH];
 } raac_config;
 
+#include "raac_transform.h"
+
+/* The falling window halves mirror the stored rising halves. */
+typedef struct
+{
+   const float *kbd_long, *kbd_short, *sine_long, *sine_short;
+   const float *long_re, *long_im, *short_re, *short_im;
+} raac_transform;
+
+static const raac_transform raac_transform_1024 = {
+   raac_kbd1024, raac_kbd128, raac_sine1024, raac_sine128,
+   raac_tw_re1024, raac_tw_im1024, raac_tw_re128, raac_tw_im128
+};
+static const raac_transform raac_transform_960 = {
+   raac_kbd960, raac_kbd120, raac_sine960, raac_sine120,
+   raac_tw_re960, raac_tw_im960, raac_tw_re120, raac_tw_im120
+};
+
 struct raac
 {
    raac_config config;
@@ -1346,29 +1363,12 @@ struct raac
    raac_cce *cce;
    raac_sbr *sbr;
    float         sf_gain[256];                 /* 2^((sf - 100) / 4)     */
-   /* The falling halves mirror the stored rising halves. */
-   float    kbd_long[RAAC_FRAME];
-   float    kbd_short[RAAC_FRAME / 8];
-   float    sine_long[RAAC_FRAME];
-   float    sine_short[RAAC_FRAME / 8];
-   /* FFT twiddles for the two IMDCT sizes (N/4-point complex FFT) */
-   union
-   {
-      double kbd_kernel[RAAC_FRAME + 1]; /* before twiddle generation */
-      struct
-      {
-         float long_re[1024], long_im[1024];
-         float short_re[128], short_im[128];
-      } tw;
-   } table;
+   const raac_transform *transform;
    float    fft_input[RAAC_FRAME];            /* real then imaginary, reused for scatter */
    float    fft2_re[512], fft2_im[512];        /* FFT output             */
-   uint8_t  fft_rev[128];  /* reversed base of each four-input butterfly */
-   float    fft_twr[508], fft_twi[508]; /* 4 + 8 + ... + 256 */
    unsigned frame_len;                          /* 1024, or 960 when the
                                                 * short frame length is
                                                 * signalled at open     */
-   float    tw32_re[64], tw32_im[64];        /* SBR QMF transforms   */
    int      sbr_mode;         /* doubled output rate active (fixed at
                                * open: explicit SBR signaling, or the
                                * implicit 16-24 kHz window) */
@@ -1410,50 +1410,6 @@ struct raac
    uint32_t noise_state;                        /* PNS LCG               */
 };
 
-/* ===== windows and twiddles ===== */
-
-static double raac_bessel_i0(double x)
-{
-   double sum = 1.0, term = 1.0;
-   int    k;
-   for (k = 1; k < 64; k++)
-   {
-      term *= (x / (2.0 * k)) * (x / (2.0 * k));
-      sum  += term;
-      if (term < 1e-21 * sum)
-         break;
-   }
-   return sum;
-}
-
-/* Kaiser-Bessel derived window (14496-3 4.6.11.3.2): alpha 4 for the
- * long window, 6 for the short. */
-static void raac_kbd_window(float *w, int n, double alpha, double *kern)
-{
-   double sum = 0.0, acc = 0.0;
-   int i;
-   for (i = 0; i <= n / 2; i++)
-   {
-      /* the kernel is a Kaiser window over the half length: its own
-       * argument spans -1..1 across n/2 points, so 4i/n - 1 */
-      double t = 4.0 * i / n - 1.0;
-      kern[i]  = raac_bessel_i0(M_PI * alpha * sqrt(1.0 - t * t));
-      sum     += kern[i];
-   }
-   for (i = 0; i < n / 2; i++)
-   {
-      acc += kern[i];
-      w[i] = (float)sqrt(acc / (sum));
-   }
-}
-
-static void raac_sine_window(float *w, int n)
-{
-   int i;
-   for (i = 0; i < n / 2; i++)
-      w[i] = (float)sin(M_PI / n * (i + 0.5));
-}
-
 /* ===== IMDCT via N/4-point complex FFT =====
  *
  * Standard formulation: pre-twiddle the N/2 spectral pairs, run an
@@ -1467,14 +1423,10 @@ static void raac_sine_window(float *w, int n)
  * together (their twiddles are 1 and -i); the rest go two at a time as
  * radix-2^2 butterflies, four of them at once, and a last single pass
  * when the count is odd. The radix-2 pass of length len has its
- * twiddles at a->fft_tw*[len / 2 - 4 ..]. */
+ * twiddles at raac_fft_{re,im}512[len / 2 - 4 ..]. */
 #define RAAC_FFT_MAX   512
-#define RAAC_FFT_BITS  9
-/* Keep passes through 32 for QMF. In 960 mode the remaining 480
- * entries hold mixed-radix roots instead of the larger FFT passes. */
-#define RAAC_MR_OFFSET (32 - 4)
 #define RAAC_MR_ROOT   480
-static void raac_fft(const raac_t *a, const float *in_re, const float *in_im,
+static void raac_fft(const float *in_re, const float *in_im,
       float *re, float *im, int n)
 {
    int i, len, shift = 0;
@@ -1483,7 +1435,7 @@ static void raac_fft(const raac_t *a, const float *in_re, const float *in_im,
    for (i = 0; i < n; i += 4)
    {
       /* Reversing the low two bits gives fixed quarter offsets. */
-      int   j0 = a->fft_rev[i >> 2] >> shift, j1 = j0 + n / 2;
+      int   j0 = raac_fft_rev[i >> 2] >> shift, j1 = j0 + n / 2;
       int   j2 = j0 + n / 4, j3 = j1 + n / 4;
       float b0r = in_re[j0] + in_re[j1], b0i = in_im[j0] + in_im[j1];
       float b1r = in_re[j0] - in_re[j1], b1i = in_im[j0] - in_im[j1];
@@ -1501,8 +1453,8 @@ static void raac_fft(const raac_t *a, const float *in_re, const float *in_im,
          /* passes len and 2 * len: with q = len / 2, points k, k + q,
           * k + 2q, k + 3q of each run of 4q */
          int          q   = len >> 1, s, k;
-         const float *w1r = a->fft_twr + q - 4, *w1i = a->fft_twi + q - 4;
-         const float *w2r = a->fft_twr + len - 4, *w2i = a->fft_twi + len - 4;
+         const float *w1r = raac_fft_re512 + q - 4, *w1i = raac_fft_im512 + q - 4;
+         const float *w2r = raac_fft_re512 + len - 4, *w2i = raac_fft_im512 + len - 4;
          for (s = 0; s < n; s += 4 * q)
          {
             float *r0 = re + s, *i0 = im + s;
@@ -1544,8 +1496,8 @@ static void raac_fft(const raac_t *a, const float *in_re, const float *in_im,
       else
       {
          int          half = len >> 1, s, k;
-         const float *wr   = a->fft_twr + half - 4;
-         const float *wi   = a->fft_twi + half - 4;
+         const float *wr   = raac_fft_re512 + half - 4;
+         const float *wi   = raac_fft_im512 + half - 4;
          for (s = 0; s < n; s += len)
          {
             float *ar = re + s, *ai = im + s;
@@ -1565,37 +1517,6 @@ static void raac_fft(const raac_t *a, const float *in_re, const float *in_im,
          }
       }
    }
-}
-
-static void raac_fft_tables(raac_t *a)
-{
-   int i, len;
-   int limit = a->frame_len == 960 ? 32 : RAAC_FFT_MAX;
-   for (i = 0; i < limit; i += 4)
-   {
-      int r = 0, k;
-      for (k = 0; k < RAAC_FFT_BITS; k++)
-         if (i & (1 << k))
-            r |= 1 << (RAAC_FFT_BITS - 1 - k);
-      a->fft_rev[i >> 2] = (uint8_t)r;
-   }
-   for (len = 8; len <= limit; len <<= 1)
-   {
-      int half = len >> 1, k;
-      for (k = 0; k < half; k++)
-      {
-         double ang = -2.0 * M_PI * k / len;
-         a->fft_twr[half - 4 + k] = (float)cos(ang);
-         a->fft_twi[half - 4 + k] = (float)sin(ang);
-      }
-   }
-   if (a->frame_len == 960)
-      for (i = 0; i < RAAC_MR_ROOT; i++)
-      {
-         double ang = -2.0 * M_PI * i / RAAC_MR_ROOT;
-         a->fft_twr[RAAC_MR_OFFSET + i] = (float)cos(ang);
-         a->fft_twi[RAAC_MR_OFFSET + i] = (float)sin(ang);
-      }
 }
 
 /* Mixed-radix complex FFT for the 960-frame transforms, whose cores
@@ -1656,10 +1577,11 @@ static void raac_imdct(raac_t *a, const float *x, float *out,
    /* the twiddle arrays hold this instance's frame-length variant:
     * 512/64-point tables in 1024 mode, 480/60-point in 960 mode */
    int    lng = (n >= 1920);
-   const float *pr  = lng ? a->table.tw.long_re : a->table.tw.short_re;
-   const float *pi_ = lng ? a->table.tw.long_im : a->table.tw.short_im;
-   const float *qr  = lng ? a->table.tw.long_re + n4 : a->table.tw.short_re + n4;
-   const float *qi  = lng ? a->table.tw.long_im + n4 : a->table.tw.short_im + n4;
+   const raac_transform *t = a->transform;
+   const float *pr  = lng ? t->long_re : t->short_re;
+   const float *pi_ = lng ? t->long_im : t->short_im;
+   const float *qr  = pr + n4;
+   const float *qi  = pi_ + n4;
    float *v   = a->fft_input;
    int    k;
 
@@ -1684,12 +1606,12 @@ static void raac_imdct(raac_t *a, const float *x, float *out,
          fim[k] = xr * pi_[k] + xi * pr[k];
       }
    if ((n4 & (n4 - 1)) == 0)
-      raac_fft(a, fre, fim, a->fft2_re, a->fft2_im, n4);
+      raac_fft(fre, fim, a->fft2_re, a->fft2_im, n4);
    else
    {
       /* The 60-point transform uses every eighth 480-point root. */
-      const float *wr = a->fft_twr + RAAC_MR_OFFSET;
-      const float *wi = a->fft_twi + RAAC_MR_OFFSET;
+      const float *wr = raac_fft_re480;
+      const float *wi = raac_fft_im480;
       /* Each recursive level needs at most half its parent's space,
        * so each component fits in n2 floats. The final scatter below
        * overwrites both destinations after the recursion returns. */
@@ -1749,23 +1671,6 @@ static void raac_imdct(raac_t *a, const float *x, float *out,
       out[n4 + k]      = -v[n2 - 1 - k] * s;
       tail[k]          = -v[n4 - 1 - k] * s;
       tail[n4 + k]     = -v[k] * s;
-   }
-}
-
-/* twr/twi hold the pre-twiddles in [0..n4) and the post-twiddles in
- * [n4..n2): pre exp(-j*pi*(4k+1)/(4M)), post exp(-j*pi*k/M), M = n/2. */
-static void raac_make_twiddles(float *twr, float *twi, int n4, int n)
-{
-   int    m = n / 2;
-   int    k;
-   for (k = 0; k < n4; k++)
-   {
-      double pre  = -M_PI * (4.0 * k + 1.0) / (4.0 * m);
-      double post = -M_PI * k / m;
-      twr[k]      = (float)cos(pre);
-      twi[k]      = (float)sin(pre);
-      twr[n4 + k] = (float)cos(post);
-      twi[n4 + k] = (float)sin(post);
    }
 }
 
@@ -2419,10 +2324,11 @@ static void raac_tns_apply(raac_t *a, raac_ch *c)
 
 static void raac_filterbank(raac_t *a, raac_ch *c, float out[RAAC_FRAME])
 {
-   const float *long_cur  = c->window_shape ? a->kbd_long  : a->sine_long;
-   const float *shrt_cur  = c->window_shape ? a->kbd_short : a->sine_short;
-   const float *long_prev = c->prev_window_shape ? a->kbd_long  : a->sine_long;
-   const float *shrt_prev = c->prev_window_shape ? a->kbd_short : a->sine_short;
+   const raac_transform *t = a->transform;
+   const float *long_cur  = c->window_shape ? t->kbd_long  : t->sine_long;
+   const float *shrt_cur  = c->window_shape ? t->kbd_short : t->sine_short;
+   const float *long_prev = c->prev_window_shape ? t->kbd_long  : t->sine_long;
+   const float *shrt_prev = c->prev_window_shape ? t->kbd_short : t->sine_short;
    /* frame geometry: everything below derives from the frame length
     * (1024: 2048/256-point transforms, flat run 448, short hop 128;
     * 960: 1920/240, flat run 420, hop 120) */
@@ -3411,16 +3317,16 @@ static void raac_imdct_half128(raac_t *a, const float in[64],
    for (k = 0; k < 32; k++)
    {
       float xr = in[2 * k], xi = in[63 - 2 * k];
-      float pr = a->tw32_re[k], pi_ = a->tw32_im[k];
+      float pr = raac_tw_re64[k], pi_ = raac_tw_im64[k];
       fre[k] = xr * pr - xi * pi_;
       fim[k] = xr * pi_ + xi * pr;
    }
-   raac_fft(a, fre, fim, a->fft2_re, a->fft2_im, 32);
+   raac_fft(fre, fim, a->fft2_re, a->fft2_im, 32);
    fre = a->fft2_re;
    fim = a->fft2_im;
    for (k = 0; k < 32; k++)
    {
-      float qr = a->tw32_re[32 + k], qi = a->tw32_im[32 + k];
+      float qr = raac_tw_re64[32 + k], qi = raac_tw_im64[32 + k];
       float yr = fre[k] * qr - fim[k] * qi;
       float yi = fre[k] * qi + fim[k] * qr;
       /* The middle half is the negated, reversed DCT-IV result. */
@@ -6182,20 +6088,7 @@ static raac_t *raac_open_parsed(const raac_config *config)
       }
    }
 
-   raac_fft_tables(a);
-   {
-      int nl = (int)a->frame_len * 2;   /* 2048 or 1920 */
-      int ns = nl / 8;                  /*  256 or  240 */
-      raac_kbd_window(a->kbd_long, nl, 4.0, a->table.kbd_kernel);
-      raac_kbd_window(a->kbd_short, ns, 6.0, a->table.kbd_kernel);
-      raac_sine_window(a->sine_long, nl);
-      raac_sine_window(a->sine_short, ns);
-      raac_make_twiddles(a->table.tw.long_re, a->table.tw.long_im,
-            nl / 4, nl);
-      raac_make_twiddles(a->table.tw.short_re, a->table.tw.short_im,
-            ns / 4, ns);
-      raac_make_twiddles(a->tw32_re, a->tw32_im, 32, 128);
-   }
+   a->transform = frame_960 ? &raac_transform_960 : &raac_transform_1024;
    for (i = 0; i < 256; i++)
       a->sf_gain[i] = (float)pow(2.0, 0.25 * (i - 100));
    return a;
