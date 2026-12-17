@@ -11335,9 +11335,8 @@ static bool pix16_media_frame(pix16_t *pix, video_frame_info_t *info)
       image.texture = view->texture; image.dims = view->dims;
       image.flags = view->flags; image.alpha = 1.0f;
       retro_atomic_store_release_int(&image.status, GFX_THUMBNAIL_STATUS_AVAILABLE);
-      gfx_thumbnail_draw_shader(info->userdata, dims, &image, 0, (float)bar,
-            VIDEO_SCALE_PACK(w, h - 2 * bar), GFX_THUMBNAIL_ALIGN_CENTRE,
-            1.0f, gfx_media_image_scale(&pix->media.view), NULL);
+      menu_media_draw_thumbnail(&pix->media.view, false, info->userdata, dims, &image, 0, (float)bar,
+            VIDEO_SCALE_PACK(w, h - 2 * bar), 1.0f, NULL);
       menu_driver_media_startup_ready(menu_driver_media_startup_token());
    }
    if (view->missing_image && pix->media_font)

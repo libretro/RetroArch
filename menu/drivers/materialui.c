@@ -9954,22 +9954,19 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
 
          /* Thumbnail */
          if (still_open)
-            gfx_thumbnail_draw_shader_opaque(userdata, video_dims, primary_thumbnail,
+            menu_media_draw_thumbnail(&mui->media.view, true, userdata, video_dims, primary_thumbnail,
                   primary_thumbnail_x, primary_thumbnail_y,
                   VIDEO_SCALE_PACK((unsigned)thumbnail_box_width, (unsigned)thumbnail_box_height),
-                  GFX_THUMBNAIL_ALIGN_CENTRE, gfx_media_image_scale(&mui->media.view));
+                   1.0f, NULL);
          else
-            gfx_thumbnail_draw_shader(
-                  userdata,
+            menu_media_draw_thumbnail(&mui->media.view, false, userdata,
                   video_dims,
                   primary_thumbnail,
                   primary_thumbnail_x,
                   primary_thumbnail_y,
                   VIDEO_SCALE_PACK((unsigned)thumbnail_box_width,
                         (unsigned)thumbnail_box_height),
-                  GFX_THUMBNAIL_ALIGN_CENTRE,
                   mui->fullscreen_thumbnail_alpha,
-                  gfx_media_image_scale(&mui->media.view),
                   NULL);
       }
 
@@ -9996,17 +9993,14 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
                   NULL);
 
          /* Thumbnail */
-         gfx_thumbnail_draw_shader(
-               userdata,
+         menu_media_draw_thumbnail(&mui->media.view, false, userdata,
                video_dims,
                secondary_thumbnail,
                secondary_thumbnail_x,
                secondary_thumbnail_y,
                VIDEO_SCALE_PACK((unsigned)thumbnail_box_width,
                      (unsigned)thumbnail_box_height),
-               GFX_THUMBNAIL_ALIGN_CENTRE,
                mui->fullscreen_thumbnail_alpha,
-               gfx_media_image_scale(&mui->media.view),
                NULL);
       }
 

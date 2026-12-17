@@ -41,6 +41,7 @@ typedef struct gfx_media_target
    bool (*chapter)(void *user, bool next);
    bool (*document_page)(void *user, bool next);
    bool image;
+   unsigned image_dims;
    const char *source_path; /* main thread, immutable session path */
    const struct gfx_anim_preview_audio_track *audio_tracks;
    bool (*select_audio)(void *user, int index, int64_t now);
@@ -61,6 +62,9 @@ typedef struct gfx_media_controls
    int64_t last_activity, drag_us;
    int last_x, last_y, hover, press_target;
    unsigned focus, image_zoom;
+   int pan_width, pan_height;
+   bool pan_capture, pan_moved;
+   float pan_x, pan_y; /* Fraction of available travel, -1 to +1. */
    unsigned seek_seconds, hide_seconds;
    bool configured, subtitle_requested, subtitle_active, mouse_tip;
    bool suppress_hover;
@@ -89,6 +93,7 @@ typedef struct gfx_media_view
    bool settings_preview, audio_tracks, shaders, image, statusbars_hidden;
    bool dvd, pages, chapters;
    unsigned image_zoom;
+   float pan_x, pan_y;
    char audio_language[64];
 } gfx_media_view_t;
 /* Magnify the complete image or page around the centre of its viewport. */

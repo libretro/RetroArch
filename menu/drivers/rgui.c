@@ -3671,6 +3671,7 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
       target.user = rgui;
       target.identity = rgui->document;
       target.image = true;
+      target.image_dims = rgui->fs_thumbnail.dims;
       target.state = rgui_document_state;
       if (rpdf_chapters(rgui->document)) target.chapter = rgui_document_chapter;
       target.document_page = rgui_document_step;
@@ -3683,6 +3684,7 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
       target.user = rgui;
       target.identity = &rgui->fs_thumbnail;
       target.image = true;
+      target.image_dims = rgui->fs_thumbnail.dims;
       target.state = rgui_document_state;
    }
    if (target.user && !target.image) rgui_media_audio_target(rgui, &target);
@@ -3957,8 +3959,8 @@ RGUI_NOINLINE static void rgui_render_fs_thumbnail(
             /* Clip each axis independently once it reaches the screen edge. */
             draw_w = MIN(scaled_w, fb_width);
             draw_h = MIN(scaled_h, fb_height);
-            start_x = (scaled_w - draw_w) * (uint64_t)step_x / 2;
-            sy = (scaled_h - draw_h) * (uint64_t)step_y / 2;
+            start_x = (1.0 - rgui->media.controls.pan_x) * (scaled_w - draw_w) * step_x / 2;
+            sy = (1.0 - rgui->media.controls.pan_y) * (scaled_h - draw_h) * step_y / 2;
             left = (fb_width - draw_w) / 2;
             top = (fb_height - draw_h) / 2;
             /* Sample the retained image directly into the menu's frame;

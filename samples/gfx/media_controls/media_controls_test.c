@@ -2361,6 +2361,29 @@ static void image_navigation(void)
    CHECK(menu_media_controls_action(media,MENU_ACTION_OK,16) && pdf_page == 2);
    media->controls.focus = 4;
    CHECK(menu_media_controls_action(media,MENU_ACTION_OK,17) && pdf_page == 0);
+   /* The same pointer gesture pans a page or still image. At a limit,
+    * reversing direction must move immediately. A release over the
+    * toolbar must not activate its button. */
+   for (focused = 0; focused < 2; focused++)
+   {
+      int bx, by;
+      target.document_page = focused ? gfx_thumbnail_document_step : NULL;
+      target.chapter = NULL;
+      target.image_dims = VIDEO_SCALE_PACK(640, 480);
+      CHECK(gfx_media_controls_update(&media->controls, &target, 640, 480, 18));
+      media->controls.image_zoom = 2;
+      gfx_media_controls_pointer(&media->controls, 20, 20, false, true, 19);
+      gfx_media_controls_pointer(&media->controls, 20, 20, true, true, 20);
+      gfx_media_controls_pointer(&media->controls, 600, 400, true, true, 21);
+      CHECK(media->controls.pan_x == 1 && media->controls.pan_y == 1);
+      gfx_media_controls_pointer(&media->controls, 440, 280, true, true, 22);
+      CHECK(media->controls.pan_x == 0.5f && media->controls.pan_y == 0.5f);
+      bx = media->controls.layout.buttons[0].x + 1;
+      by = media->controls.layout.buttons[0].y + 1;
+      CHECK(menu_media_controls_release(media, bx, by, 23));
+      CHECK(media->controls.image_zoom == 2 && !media->controls.pan_capture);
+      media->controls.pan_x = media->controls.pan_y = 0;
+   }
    free(media);
 }
 

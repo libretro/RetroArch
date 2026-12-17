@@ -410,10 +410,31 @@ bool menu_media_controls_update(menu_media_controls_t *media,
       media->tip_deadline = 0;
    gfx_media_controls_publish(&media->controls, &media->mailbox);
    menu_media_display_publish(media, false);
-   return bars_changed || subtitle_changed || old_dragging != media->controls.dragging ||
+   return (media->controls.pan_capture && (old_x != media->controls.last_x || old_y != media->controls.last_y)) ||
+         bars_changed || subtitle_changed || old_dragging != media->controls.dragging ||
          old_tip != media->controls.mouse_tip ||
          (media->controls.mouse_tip && (old_x != media->controls.last_x ||
                old_y != media->controls.last_y));
+}
+
+void menu_media_draw_thumbnail(const gfx_media_view_t *view, bool opaque,
+      void *userdata, unsigned video_dims, gfx_thumbnail_t *thumbnail,
+      float x, float y, unsigned dims, float alpha, gfx_thumbnail_shadow_t *shadow)
+{
+   float scale = gfx_media_image_scale(view);
+   if (view->pan_x || view->pan_y)
+   {
+      float w, h;
+      gfx_thumbnail_get_draw_dimensions(thumbnail, dims, scale, &w, &h);
+      if (w > VIDEO_SCALE_W(dims)) x += view->pan_x * (w - VIDEO_SCALE_W(dims)) * 0.5f;
+      if (h > VIDEO_SCALE_H(dims)) y += view->pan_y * (h - VIDEO_SCALE_H(dims)) * 0.5f;
+   }
+   if (opaque)
+      gfx_thumbnail_draw_shader_opaque(userdata, video_dims, thumbnail, x, y, dims,
+            GFX_THUMBNAIL_ALIGN_CENTRE, scale);
+   else
+      gfx_thumbnail_draw_shader(userdata, video_dims, thumbnail, x, y, dims,
+            GFX_THUMBNAIL_ALIGN_CENTRE, alpha, scale, shadow);
 }
 
 void menu_media_controls_thumbnail(menu_media_controls_t *media,
@@ -472,6 +493,7 @@ void menu_media_controls_thumbnail(menu_media_controls_t *media,
          target.identity = (const void*)picture->texture;
          target.state    = menu_media_controls_image_state;
          target.image    = true;
+         target.image_dims = picture->dims;
          if (picture->document)
          {
             target.identity = picture->document;
@@ -649,6 +671,14 @@ bool menu_media_controls_release(menu_media_controls_t *media,
    const gfx_media_rect_t *panel = &media->controls.layout.panel;
    if (!media->controls.target.user) return false;
    /* Off a picture's toolbar the click is the viewer's. */
+   if (media->controls.pan_capture || media->controls.pan_moved)
+   {
+      bool dragged = media->controls.pan_moved ||
+            (media->controls.held && ((int)x != media->controls.last_x || (int)y != media->controls.last_y));
+      gfx_media_controls_release(&media->controls, (int)x, (int)y, now);
+      gfx_media_controls_publish(&media->controls, &media->mailbox);
+      return dragged;
+   }
    if (     media->controls.target.image
          && (   (int)x <  panel->x || (int)x >= panel->x + panel->w
              || (int)y <  panel->y || (int)y >= panel->y + panel->h))

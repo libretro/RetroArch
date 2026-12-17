@@ -355,6 +355,7 @@ static unsigned gfx_media_audio_current(const gfx_media_target_t *target)
 void gfx_media_controls_cancel_pointer(gfx_media_controls_t *c)
 {
    if (!c) return;
+   c->pan_capture = c->pan_moved = false;
    c->held = c->dragging = false;
    c->hover = c->press_target = -1;
    c->release_inhibit = true;
@@ -552,6 +553,8 @@ bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t
    c->target = *target;
    if (layout_changed && c->held)
       gfx_media_controls_cancel_pointer(c);
+   c->pan_width = width;
+   c->pan_height = height;
    c->layout.unit = unit;
    c->layout.panel.x = outer;
    c->layout.panel.w = (int)width - 2 * outer;
@@ -622,6 +625,7 @@ static bool gfx_media_button(gfx_media_controls_t *c, unsigned button, int64_t n
    {
       if (button && c->image_zoom < 4) c->image_zoom++;
       else if (!button && c->image_zoom) c->image_zoom--;
+      if (!c->image_zoom) c->pan_x = c->pan_y = 0;
       return true;
    }
    if (c->target.document_page && (button == 2 || button == 3))
@@ -758,6 +762,27 @@ static bool gfx_media_timeline_hit(const gfx_media_controls_t *c, int x, int y)
          gfx_media_button_at(c, x, y) < 0;
 }
 
+static float gfx_media_pan_axis(float pos, int delta, float travel)
+{
+   if (travel <= 0) return 0;
+   pos += 2.0f * delta / travel;
+   return pos < -1 ? -1 : pos > 1 ? 1 : pos;
+}
+
+static void gfx_media_pan_move(gfx_media_controls_t *c, int x, int y)
+{
+   float w = VIDEO_SCALE_W(c->target.image_dims);
+   float h = VIDEO_SCALE_H(c->target.image_dims);
+   float fit, scale;
+   if (!w || !h || (x == c->last_x && y == c->last_y)) return;
+   fit = c->pan_width / w;
+   if (fit * h > c->pan_height) fit = c->pan_height / h;
+   scale = fit * (1.0f + 0.5f * c->image_zoom);
+   c->pan_x = gfx_media_pan_axis(c->pan_x, x-c->last_x, w*scale-c->pan_width);
+   c->pan_y = gfx_media_pan_axis(c->pan_y, y-c->last_y, h*scale-c->pan_height);
+   c->pan_moved = true;
+}
+
 void gfx_media_controls_pointer(gfx_media_controls_t *c, int x, int y,
       bool pressed, bool valid, int64_t now)
 {
@@ -782,6 +807,14 @@ void gfx_media_controls_pointer(gfx_media_controls_t *c, int x, int y,
          (x != c->last_x || y != c->last_y) &&
          c->hover >= 0 && (unsigned)c->hover < c->layout.button_count)
       c->row_focus = false;
+   if (pressed && !c->release_inhibit && !c->held)
+   {
+      c->pan_capture = c->target.image && c->image_zoom &&
+            (c->statusbars_hidden || !gfx_media_inside(&c->layout.panel, x, y));
+      c->pan_moved = false;
+   }
+   if (c->held && c->pan_capture)
+      gfx_media_pan_move(c, x, y);
    c->last_x = x; c->last_y = y;
    /* A cancelled press may still be down. Recapturing it would
     * treat the next up sample as a lost release and block a new tap. */
@@ -796,7 +829,12 @@ void gfx_media_controls_pointer(gfx_media_controls_t *c, int x, int y,
    /* Release commands come from the menu's pointer-up edge. A reset or
     * lost release cancels, rather than committing a stale drag later. */
    lost_release = !pressed && c->held;
-   if (lost_release) gfx_media_controls_cancel_pointer(c);
+   if (lost_release)
+   {
+      bool moved = c->pan_moved;
+      gfx_media_controls_cancel_pointer(c);
+      c->pan_moved = moved; /* The menu may deliver pointer-up after polling. */
+   }
    c->held = pressed;
    if (!pressed && !lost_release) c->release_inhibit = false;
 }
@@ -806,6 +844,12 @@ void gfx_media_controls_release(gfx_media_controls_t *c, int x, int y,
 {
    int i;
    if (!c || !c->target.user) return;
+   if (c->pan_capture || c->pan_moved)
+   {
+      if (c->held) gfx_media_pan_move(c, x, y);
+      gfx_media_controls_cancel_pointer(c);
+      return;
+   }
    if (c->release_inhibit) return;
    if (!gfx_media_refresh_playback(c, &c->target, now) || c->release_inhibit)
       return;
@@ -924,6 +968,8 @@ void gfx_media_controls_publish(const gfx_media_controls_t *c, gfx_media_mailbox
       v->pages = c->target.document_page != NULL;
       v->chapters = c->target.chapter != NULL;
       v->image_zoom = c->image_zoom;
+      v->pan_x = c->pan_x;
+      v->pan_y = c->pan_y;
       v->dvd = c->target.dvd_command != NULL;
       v->audio_tracks = gfx_media_has_audio_button(c);
       if (c->target.select_audio && c->target.audio_tracks && c->target.audio_track_count)

@@ -10017,17 +10017,14 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
                   NULL);
 
          /* Thumbnail */
-         gfx_thumbnail_draw_shader(
-               userdata,
+         menu_media_draw_thumbnail(&ozone->media.view, false, userdata,
                video_dims,
                right_thumbnail,
                right_thumbnail_x,
                thumbnail_y,
                VIDEO_SCALE_PACK((unsigned)thumbnail_box_width,
                      (unsigned)thumbnail_box_height),
-               GFX_THUMBNAIL_ALIGN_CENTRE,
                ozone->animations.fullscreen_thumbnail_alpha,
-               gfx_media_image_scale(&ozone->media.view),
                NULL);
       }
 
@@ -10054,17 +10051,14 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
                   NULL);
 
          /* Thumbnail */
-         gfx_thumbnail_draw_shader(
-               userdata,
+         menu_media_draw_thumbnail(&ozone->media.view, false, userdata,
                video_dims,
                left_thumbnail,
                left_thumbnail_x,
                thumbnail_y,
                VIDEO_SCALE_PACK((unsigned)thumbnail_box_width,
                      (unsigned)thumbnail_box_height),
-               GFX_THUMBNAIL_ALIGN_CENTRE,
                ozone->animations.fullscreen_thumbnail_alpha,
-               gfx_media_image_scale(&ozone->media.view),
                NULL);
       }
 

@@ -73,6 +73,10 @@ bool menu_media_controls_complete(menu_media_controls_t *media);
 bool menu_media_controls_update(menu_media_controls_t *media,
       const gfx_media_target_t *target, unsigned width, unsigned height,
       const menu_input_pointer_t *pointer, int64_t now);
+void menu_media_draw_thumbnail(const gfx_media_view_t *view, bool opaque,
+      void *userdata, unsigned video_dims, gfx_thumbnail_t *thumbnail,
+      float x, float y, unsigned dims, float alpha, gfx_thumbnail_shadow_t *shadow);
+
 void menu_media_controls_thumbnail(menu_media_controls_t *media,
       gfx_thumbnail_t *primary, gfx_thumbnail_t *secondary, bool shown,
       unsigned width, unsigned height, const menu_input_pointer_t *pointer,
