@@ -45,9 +45,9 @@
  * macroblock pairs outside CAVLC I pictures
  * (mixed pictures allow filtering within uniform-mode slices; a slice
  * mixing field and frame pairs requires disabled deblocking). Prediction
- * may cross a mode switch after PCM or Intra16 pairs with uniform
- * per-plane AC counts within each pair. Counts may vary between pairs.
- * Otherwise only PCM is supported after the switch. Frame-coded
+ * may cross a mode switch when neighbouring pairs from earlier runs
+ * are PCM or Intra16 with uniform per-plane AC counts within each pair.
+ * Otherwise the current pair must use PCM. Frame-coded
  * MBAFF pairs decode, as do CAVLC I/P field pictures.
  *
  * The CAVLC VLC tables are extracted verbatim from the encoder tables in
