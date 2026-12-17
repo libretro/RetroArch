@@ -13509,6 +13509,10 @@ static void pix16_pointer_update(pix16_t *pix)
       if (!message && !(pointer.flags & MENU_INP_PTR_FLG_DRAGGED)
             && (pix->mouse_cursor || (pointer.flags & MENU_INP_PTR_FLG_PRESSED))
             && (hit = pix16_hit_at(pix, pix->pointer_x, pix->pointer_y))
+            /* System Order acts on the selected row from the footer.
+             * Crossing other rows to get there must not change it.
+             * A click or touch selects the row in pix16_pointer_down. */
+            && hit->kind != PIX16_HIT_ORDER_ROW
             && (!keyboard || hit->kind == PIX16_HIT_OSK))
          pix16_pointer_focus(pix, hit);
    }

@@ -154,6 +154,12 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
          pix16_order_refresh(pix);
          CHECK("refresh keeps pending order", pix->order_row[0] == slot);
          pix16_draw_order(pix, false);
+         /* Cross the second row on the way from the first to the footer. */
+         pointer->flags = 0;
+         pointer->pos = VIDEO_POS_PACK(x, y);
+         pix16_pointer_update(pix);
+         CHECK("crossing rows preserves the system selected for moving",
+               !pix->order_sel && pix->order_row[0] == slot);
          CHECK("first row has no move up target", !pix16_test_tap_action(pix, MENU_ACTION_LEFT));
          pointer->type = MENU_POINTER_TOUCHSCREEN;
          CHECK("move down restores the selected system", pix16_test_tap_action(pix, MENU_ACTION_RIGHT)
@@ -462,6 +468,20 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
                int first_y = pix->scroll_top + 6;
                int left = pix->hits[i].rect.x - 20;
                x = pix->hits[i].rect.x + pix->hits[i].rect.w / 2;
+               pix->order_sel = (int)pix->scroll_rows - 1;
+               pix16_order_move(pix, 1);
+               pix16_draw_order(pix, kind == 0);
+               CHECK("move down scrolls to follow the last visible system",
+                     pix->order_begin == 1 && pix->order_row[pix->order_sel] == pix->scroll_rows - 1);
+               pix16_order_move(pix, -1);
+               pix->order_sel = 1;
+               pix16_order_move(pix, -1);
+               pix16_draw_order(pix, kind == 0);
+               CHECK("move up scrolls to follow the first visible system",
+                     !pix->order_begin && pix->order_row[0] == 1);
+               pix16_order_move(pix, 1);
+               pix->order_sel = 0;
+               pix16_draw_order(pix, kind == 0);
                /* A rebuilt hit map must not turn a held press into a
                 * tap on the row that moved underneath it. */
                pix16_pointer_down(pix, left - pix->view_x, first_y - pix->view_y, 0, NULL, NULL, 0);
