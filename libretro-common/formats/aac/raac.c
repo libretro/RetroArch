@@ -1365,7 +1365,6 @@ struct raac
    float         sf_gain[256];                 /* 2^((sf - 100) / 4)     */
    const raac_transform *transform;
    float    fft_input[RAAC_FRAME];            /* real then imaginary, reused for scatter */
-   float    fft2_re[512], fft2_im[512];        /* FFT output             */
    unsigned frame_len;                          /* 1024, or 960 when the
                                                 * short frame length is
                                                 * signalled at open     */
@@ -1521,7 +1520,7 @@ static void raac_fft(const float *in_re, const float *in_im,
 
 /* Mixed-radix complex FFT for the 960-frame transforms, whose cores
  * are 480 = 2^5*3*5 and 60 = 2^2*3*5 points. Recursive decimation in
- * time over radices 5/3/2, out-of-place per level into caller scratch,
+ * time over radices 5/3/2, alternating two buffers at each level,
  * with a shared full-size root-of-unity table (every sub-length
  * divides the root length, so twiddle indices stay integral). The
  * radix-2 transform above keeps the 1024-frame path unchanged. */
@@ -1539,10 +1538,12 @@ static void raac_fft_mr(const float *in_re, const float *in_im,
    }
    r = (n % 5 == 0) ? 5 : ((n % 3 == 0) ? 3 : 2);
    m = n / r;
+   /* Each child writes its own m-point slice of scratch. The parent
+    * output is still unused, so lend it to each child in turn. */
    for (q = 0; q < r; q++)
       raac_fft_mr(in_re + q * stride, in_im + q * stride,
             sc_re + q * m, sc_im + q * m, m, stride * r,
-            w_re, w_im, root, sc_re + n, sc_im + n);
+            w_re, w_im, root, out_re, out_im);
    for (j = 0; j < r; j++)
       for (k = 0; k < m; k++)
       {
@@ -1605,22 +1606,16 @@ static void raac_imdct(raac_t *a, const float *x, float *out,
          fre[k] = xr * pr[k] - xi * pi_[k];
          fim[k] = xr * pi_[k] + xi * pr[k];
       }
+   /* Both destinations hold n2 floats. Use their first halves for
+    * the FFT and their second halves for mixed-radix scratch. The
+    * post-twiddle consumes both results into v before the scatter. */
    if ((n4 & (n4 - 1)) == 0)
-      raac_fft(fre, fim, a->fft2_re, a->fft2_im, n4);
+      raac_fft(fre, fim, out, tail, n4);
    else
-   {
-      /* The 60-point transform uses every eighth 480-point root. */
-      const float *wr = raac_fft_re480;
-      const float *wi = raac_fft_im480;
-      /* Each recursive level needs at most half its parent's space,
-       * so each component fits in n2 floats. The final scatter below
-       * overwrites both destinations after the recursion returns. */
-      raac_fft_mr(fre, fim, a->fft2_re, a->fft2_im, n4, 1, wr, wi, RAAC_MR_ROOT,
-            out, tail);
-   }
-   /* Both FFTs have consumed their input. Reuse it for v. */
-   fre = a->fft2_re;
-   fim = a->fft2_im;
+      raac_fft_mr(fre, fim, out, tail, n4, 1, raac_fft_re480,
+            raac_fft_im480, RAAC_MR_ROOT, out + n4, tail + n4);
+   fre = out;
+   fim = tail;
    if (!(n4 & 3))
    {
       /* post-twiddle in place, then v[2k] = yr[k] and
@@ -3312,7 +3307,8 @@ static int raac_sbr_make_f_derived(raac_sbr *s)
 static void raac_imdct_half128(raac_t *a, const float in[64],
       float out[64], float scale)
 {
-   float *fre = a->fft_input, *fim = fre + RAAC_FRAME / 2;
+   /* The 32-point QMF FFT fits both complex buffers in fft_input. */
+   float *fre = a->fft_input, *fim = fre + 32;
    int    k;
    for (k = 0; k < 32; k++)
    {
@@ -3321,9 +3317,9 @@ static void raac_imdct_half128(raac_t *a, const float in[64],
       fre[k] = xr * pr - xi * pi_;
       fim[k] = xr * pi_ + xi * pr;
    }
-   raac_fft(fre, fim, a->fft2_re, a->fft2_im, 32);
-   fre = a->fft2_re;
-   fim = a->fft2_im;
+   raac_fft(fre, fim, fre + 64, fim + 64, 32);
+   fre += 64;
+   fim += 64;
    for (k = 0; k < 32; k++)
    {
       float qr = raac_tw_re64[32 + k], qi = raac_tw_im64[32 + k];
