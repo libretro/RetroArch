@@ -47,6 +47,7 @@
  * genre's name; ID3v2.3's TYER, TDAT and TIME as "YYYY-MM-DD hh:mm";
  * MP4's trkn and disk as "3" or "3/12"; ASF's numbers in decimal; a
  * Vorbis comment given more than once as its values joined by ';'.
+ * Numeric ID3 genres with a magnitude above 0x7fffffff are kept as text.
  * Beyond FFmpeg: ASF's WM/Year is the date, ID3v1 fills what an ID3v2
  * tag leaves out field by field, and an APE tag, which FFmpeg's MP3
  * demuxer does not read, what both leave out (its Year is the date; of

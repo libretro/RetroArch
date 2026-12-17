@@ -484,7 +484,8 @@ static void get_text(rtags_src *s, size_t *left, int enc, rtags_out *o)
 }
 
 /* A number at the start of @t, as sscanf's "%d" takes one: blanks,
- * a sign, digits. Returns 1 for one, with @v (0 past 0x7fffffff) */
+ * a sign, digits. A magnitude above 0x7fffffff is not a genre number;
+ * return 0 so that the original tag text is kept on every long width. */
 static int lead_int(const char *t, long *v)
 {
    int neg = 0, any = 0;
@@ -495,8 +496,9 @@ static int lead_int(const char *t, long *v)
    *v = 0;
    while (*t >= '0' && *t <= '9')
    {
-      if (*v < 0x10000000L)
-         *v = *v * 10 + (*t - '0');
+      if (*v > (0x7fffffffL - (*t - '0')) / 10)
+         return 0;
+      *v = *v * 10 + (*t - '0');
       any = 1;
       t++;
    }

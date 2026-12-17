@@ -456,7 +456,7 @@ static void build_ogg(void)
    {
       uint8_t rest[300];
       memcpy(rest, pkt + 255, n - 255);
-      memcpy(rest + n - 255, "\x05vor", 4);
+      memcpy(rest + (n - 255), "\x05vor", 4);
       ogg_page(0x1234, 0x01, 2, lace, 2, rest, n - 255 + 4);
    }
 
@@ -629,6 +629,46 @@ static void expect(const struct fx *f, enum rtags_field field, const char *want)
    }
 }
 
+/* Oversized decimal text must not wrap into a genre on 32-bit long. */
+static void numeric_genres(void)
+{
+   static const struct { const char *input; const char *output; } cases[] = {
+      { "0", "Blues" }, { "17", "Rock" }, { "(17)", "Rock" },
+      { " +17", "Rock" }, { "(-0)", "Blues" },
+      { "00000000000000000000000017", "Rock" }, { "17tail", "Rock" },
+      { "191", "Psybient" }, { "192", "192" }, { "-17", "-17" },
+      { "2147483647", "2147483647" }, { "2147483648", "2147483648" },
+      { "-2147483648", "-2147483648" }, { "2684354559", "2684354559" },
+      { "21474836480", "21474836480" },
+      { "214748364817", "214748364817" },
+      { "(214748364817)", "(214748364817)" },
+      { "-214748364817", "-214748364817" },
+      { "999999999999999999999999999", "999999999999999999999999999" }
+   };
+   static struct fx fixture;
+   size_t i;
+   unsigned version;
+   uint8_t encoded[128];
+   for (version = 2; version <= 4; version++)
+      for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+      {
+         cur = &fixture;
+         fixture.name = "numeric ID3 genre";
+         fixture.n = frames_n = 0;
+         if (version < 4)
+            tframe_s(version == 2, version == 2 ? "TCO" : "TCON", cases[i].input);
+         else
+         {
+            size_t len = strlen(cases[i].input);
+            encoded[0] = 0;
+            memcpy(encoded + 1, cases[i].input, len);
+            frame24("TCON", encoded, len + 1, 0);
+         }
+         id3_tag(version, 0, 0, 0);
+         expect(&fixture, RTAGS_GENRE, cases[i].output);
+      }
+}
+
 static void expect_all(const struct fx *f, const char *const want[RTAGS_FIELDS])
 {
    int k;
@@ -721,6 +761,8 @@ static int run_checks(void)
    CHECK(rtags_get(fx_v24.d, fx_v24.n, RTAGS_TITLE, NULL, 0) == 0);
    CHECK(rtags_get(NULL, 0, RTAGS_TITLE, small, 4) == 0 && !small[0]);
    CHECK(rtags_get(fx_v24.d, fx_v24.n, RTAGS_FIELDS, small, 4) == 0 && !small[0]);
+
+   numeric_genres();
 
    CHECK(!strcmp(rtags_genre_name(0), "Blues"));
    CHECK(!strcmp(rtags_genre_name(191), "Psybient"));
