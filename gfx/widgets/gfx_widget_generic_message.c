@@ -270,7 +270,7 @@ static void gfx_widget_generic_message_slide_in_cb(void *userdata)
 
 /* Widget interface */
 static void gfx_widget_set_generic_message_state(
-      const char *msg, unsigned duration)
+      const char *msg, size_t len, unsigned duration)
 {
    dispgfx_widget_t *p_dispwidget            = dispwidget_get_ptr();
    gfx_widget_generic_message_state_t *state = &p_w_generic_message_st;
@@ -283,8 +283,8 @@ static void gfx_widget_set_generic_message_state(
       return;
 
    /* Cache message parameters */
-   state->message_len      = strlcpy(state->message,
-         msg, sizeof(state->message));
+   memcpy(state->message, msg, len + 1);
+   state->message_len      = len;
    state->message_duration = duration;
    state->progress[0]      = '\0';
    state->fixed            = false;
@@ -353,29 +353,43 @@ struct generic_message_cmd
    mpsc_stack_node_t link;  /* first: the stack's, from push to drain */
    unsigned duration;
    uint8_t  kind;           /* enum generic_message_cmd_kind */
-   char     msg[512];       /* SET: the message; PROGRESS: the label */
-   char     prefix[64];
-   char     suffix[8];
-   char     slot[32];
-   char     name[PATH_MAX_LENGTH];
+   size_t   len;
+};
+
+/* Only fixed messages carry decoration. The owned text (message,
+ * progress label or shader name) follows the appropriate header. */
+struct generic_message_fixed_cmd
+{
+   struct generic_message_cmd base;
+   char prefix[64];
+   char suffix[8];
+   char slot[32];
 };
 
 static mpsc_stack_t generic_message_pending;
 
 static struct generic_message_cmd *generic_message_cmd_new(uint8_t kind,
-      unsigned duration)
+      unsigned duration, const char *text, size_t capacity)
 {
-   struct generic_message_cmd *cmd = (struct generic_message_cmd*)
-      malloc(sizeof(*cmd));
+   size_t header = kind == GENERIC_MESSAGE_CMD_FIXED
+         ? sizeof(struct generic_message_fixed_cmd)
+         : sizeof(struct generic_message_cmd);
+   size_t len = text ? strlen(text) : 0;
+   struct generic_message_cmd *cmd;
+   char *dst;
+
+   if (len >= capacity)
+      len = capacity - 1;
+   cmd = (struct generic_message_cmd*)malloc(header + len + 1);
    if (!cmd)
       return NULL;
-   cmd->kind      = kind;
-   cmd->duration  = duration;
-   cmd->msg[0]    = '\0';
-   cmd->prefix[0] = '\0';
-   cmd->suffix[0] = '\0';
-   cmd->slot[0]   = '\0';
-   cmd->name[0]   = '\0';
+   cmd->kind     = kind;
+   cmd->duration = duration;
+   cmd->len      = len;
+   dst           = (char*)cmd + header;
+   if (len)
+      memcpy(dst, text, len);
+   dst[len] = '\0';
    return cmd;
 }
 
@@ -385,22 +399,22 @@ void gfx_widget_set_generic_message(
    struct generic_message_cmd *cmd;
    if (!msg || !*msg)
       return;
-   if (!(cmd = generic_message_cmd_new(GENERIC_MESSAGE_CMD_SET, duration)))
-      return;
-   strlcpy(cmd->msg, msg, sizeof(cmd->msg));
-   mpsc_stack_push(&generic_message_pending, &cmd->link);
+   cmd = generic_message_cmd_new(GENERIC_MESSAGE_CMD_SET, duration,
+         msg, sizeof(p_w_generic_message_st.message));
+   if (cmd)
+      mpsc_stack_push(&generic_message_pending, &cmd->link);
 }
 
 static void gfx_widget_set_generic_message_fixed_state(
-      const struct generic_message_cmd *cmd)
+      const struct generic_message_fixed_cmd *cmd)
 {
    gfx_widget_generic_message_state_t *state = &p_w_generic_message_st;
 
    strlcpy(state->prefix, cmd->prefix, sizeof(state->prefix));
-   strlcpy(state->name,   cmd->name,   sizeof(state->name));
+   memcpy(state->name, cmd + 1, cmd->base.len + 1);
    strlcpy(state->suffix, cmd->suffix, sizeof(state->suffix));
    strlcpy(state->slot,   cmd->slot,   sizeof(state->slot));
-   state->message_duration = cmd->duration;
+   state->message_duration = cmd->base.duration;
    state->progress[0]      = '\0';
    state->fixed            = true;
 
@@ -415,31 +429,30 @@ void gfx_widget_set_generic_message_fixed(const char *prefix,
       const char *name, const char *suffix, const char *slot,
       unsigned duration)
 {
-   struct generic_message_cmd *cmd;
+   struct generic_message_fixed_cmd *cmd;
 
    if (!prefix || !*prefix)
       return;
-   if (!(cmd = generic_message_cmd_new(GENERIC_MESSAGE_CMD_FIXED,
-               duration)))
+   cmd = (struct generic_message_fixed_cmd*)generic_message_cmd_new(
+         GENERIC_MESSAGE_CMD_FIXED, duration, name,
+         sizeof(p_w_generic_message_st.name));
+   if (!cmd)
       return;
    strlcpy(cmd->prefix, prefix, sizeof(cmd->prefix));
-   if (name)
-      strlcpy(cmd->name,   name,   sizeof(cmd->name));
-   if (suffix)
-      strlcpy(cmd->suffix, suffix, sizeof(cmd->suffix));
-   if (slot)
-      strlcpy(cmd->slot,   slot,   sizeof(cmd->slot));
-   mpsc_stack_push(&generic_message_pending, &cmd->link);
+   strlcpy(cmd->suffix, suffix ? suffix : "", sizeof(cmd->suffix));
+   strlcpy(cmd->slot, slot ? slot : "", sizeof(cmd->slot));
+   mpsc_stack_push(&generic_message_pending, &cmd->base.link);
 }
 
-static void gfx_widget_set_generic_message_progress_state(const char *label)
+static void gfx_widget_set_generic_message_progress_state(
+      const char *label, size_t len)
 {
    gfx_widget_generic_message_state_t *state = &p_w_generic_message_st;
 
    /* Only a message that reserved a slot takes a label */
    if (state->fixed && *state->slot)
    {
-      strlcpy(state->progress, label, sizeof(state->progress));
+      memcpy(state->progress, label, len + 1);
 
       /* Restart the wait timer so the box stays up while loading;
        * a pending slide-in picks up the change by itself */
@@ -451,12 +464,10 @@ static void gfx_widget_set_generic_message_progress_state(const char *label)
 void gfx_widget_set_generic_message_progress(const char *label)
 {
    struct generic_message_cmd *cmd = generic_message_cmd_new(
-         GENERIC_MESSAGE_CMD_PROGRESS, 0);
-   if (!cmd)
-      return;
-   if (label)
-      strlcpy(cmd->msg, label, sizeof(cmd->msg));
-   mpsc_stack_push(&generic_message_pending, &cmd->link);
+         GENERIC_MESSAGE_CMD_PROGRESS, 0, label,
+         sizeof(p_w_generic_message_st.progress));
+   if (cmd)
+      mpsc_stack_push(&generic_message_pending, &cmd->link);
 }
 
 static void gfx_widget_generic_message_apply_pending(void)
@@ -471,13 +482,16 @@ static void gfx_widget_generic_message_apply_pending(void)
       switch (cmd->kind)
       {
          case GENERIC_MESSAGE_CMD_SET:
-            gfx_widget_set_generic_message_state(cmd->msg, cmd->duration);
+            gfx_widget_set_generic_message_state((const char*)(cmd + 1),
+                  cmd->len, cmd->duration);
             break;
          case GENERIC_MESSAGE_CMD_FIXED:
-            gfx_widget_set_generic_message_fixed_state(cmd);
+            gfx_widget_set_generic_message_fixed_state(
+                  (const struct generic_message_fixed_cmd*)cmd);
             break;
          case GENERIC_MESSAGE_CMD_PROGRESS:
-            gfx_widget_set_generic_message_progress_state(cmd->msg);
+            gfx_widget_set_generic_message_progress_state(
+                  (const char*)(cmd + 1), cmd->len);
             break;
       }
       free(cmd);
