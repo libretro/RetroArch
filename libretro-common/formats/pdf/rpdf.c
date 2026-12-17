@@ -19,6 +19,7 @@ struct rpdf_page
    unsigned rotation;
    unsigned chapter;
    const char *media_box;
+   const char *resources;
 };
 
 struct rpdf
@@ -245,7 +246,7 @@ static int rpdf_stream_length(const rpdf_t *p, const char *dict, unsigned *lengt
 }
 
 static int rpdf_walk(rpdf_t *p, unsigned id, unsigned depth,
-      unsigned char *seen, const char *inherited_box, unsigned rotation)
+      unsigned char *seen, const char *inherited_box, unsigned rotation,const char *resources)
 {
    const char *obj, *kids;
    const char *media_box;
@@ -254,6 +255,10 @@ next_node:
    obj = rpdf_object(p,id);
    if (!obj || depth > 64 || seen[id]) return 0;
    seen[id] = 1;
+   {
+      const char *local=rpdf_field(obj,"/Resources");
+      if (local) resources=local;
+   }
    media_box = rpdf_field(obj,"/MediaBox");
    if (!media_box)
       media_box = inherited_box;
@@ -293,6 +298,7 @@ next_node:
       p->page[p->pages].rotation = rotation;
       p->page[p->pages].object = id;
       p->page[p->pages].media_box = media_box;
+      p->page[p->pages].resources=resources;
       p->pages++;
       return 1;
    }
@@ -314,7 +320,7 @@ next_node:
          inherited_box = media_box;
          goto next_node;
       }
-      if (!rpdf_walk(p,child,depth+1,seen,media_box,rotation)) return 0;
+      if (!rpdf_walk(p,child,depth+1,seen,media_box,rotation,resources)) return 0;
    }
    return 1;
 }
@@ -581,7 +587,7 @@ rpdf_t *rpdf_open(const char *path)
    s += 4;
    if (!(trailer = strstr(s, "trailer"))) goto fail;
    trailer = rpdf_dict_space(trailer + 7);
-   field = rpdf_field(trailer, "/Size");
+   field = rpdf_bounded_field(trailer,"/Size",p->data+p->size);
    if (!field || !rpdf_number(&field, &p->objects) ||
        !p->objects || p->objects > PDF_OBJECTS) goto fail;
    p->offset = (unsigned*)calloc(p->objects,sizeof(unsigned));
@@ -612,7 +618,7 @@ walk:
    s = catalog;
    memset(seen, 0, p->objects);
    if (!rpdf_reference(&s,&root) || !(s = rpdf_field(rpdf_object(p,root),"/Pages")) ||
-       !rpdf_reference(&s,&root) || !rpdf_walk(p,root,0,seen,NULL,0) || !p->pages) goto fail;
+       !rpdf_reference(&s,&root) || !rpdf_walk(p,root,0,seen,NULL,0,NULL) || !p->pages) goto fail;
    /* Resolve top-level outline destinations to physical pages once. */
    s = catalog;
    if (rpdf_reference(&s, &root))
@@ -738,6 +744,7 @@ static const char *rpdf_content_space(const char *s, const char *end)
 }
 
 #include "rpdf_path.h"
+#include "rpdf_fax.h"
 
 static int rpdf_asciihex(const char *s, const char *end, char *out, size_t *size)
 {
@@ -1614,9 +1621,11 @@ static int rpdf_draw_image(const rpdf_t *p, const char *resource,
          if (inflate && (pred==1 || (pred>=10 && pred<=15 && cols==jw && colors==3)))
          {
             rinflate_set_in(inflate,(const uint8_t*)data,len);
-            rinflate_set_out(inflate,rgb,needed);
+            /* Some producers append an ASCIIHex end marker to RGB samples. */
+            rinflate_set_out(inflate,rgb,needed+(pred==1));
             ok=rinflate_process(inflate,NULL,&wrote)==RDEFLATE_PROCESS_END &&
-                  wrote==needed && (pred==1 || rpdf_png_rows(rgb,jh,jw*3,3));
+                  (wrote==needed || (pred==1 && wrote==needed+1 && rgb[needed]=='>')) &&
+                  (pred==1 || rpdf_png_rows(rgb,jh,jw*3,3));
          }
          if (inflate) rinflate_free(inflate);
       }
@@ -1632,6 +1641,20 @@ static int rpdf_draw_image(const rpdf_t *p, const char *resource,
    {
       jw=image.w; jh=image.h;
       ok=rpdf_indexed_image(p,id,rpdf_field(obj,"/ColorSpace"),&image);
+   }
+   else if (rpdf_has_filter(p,obj,"/CCITTFaxDecode"))
+   {
+      const char *params=rpdf_resolve(p,rpdf_field(obj,"/DecodeParms"));
+      const char *k=rpdf_field(params,"/K"),*align=rpdf_field(params,"/EncodedByteAlign");
+      const char *black=rpdf_field(params,"/BlackIs1");
+      unsigned columns=1728;
+      double group;
+      jw=image.w; jh=image.h;
+      rpdf_uint_field(params,"/Columns",&columns);
+      if (!k || !rpdf_coordinate(&k,&group) || group>=0 || columns!=jw) return 0;
+      mono=rpdf_fax_g4((const uint8_t*)data,len,jw,jh,align && !strncmp(align,"true",4),
+            black && !strncmp(black,"true",4));
+      ok=mono!=NULL;
    }
    else if (rpdf_has_filter(p,obj,"/JPXDecode"))
    {
@@ -1717,7 +1740,17 @@ static const char *rpdf_inline_stencil(const char *s,const char *end,int *paint)
        !rpdf_uint_field(dict,"/H",&height) || height!=1 ||
        !rpdf_uint_field(dict,"/BPC",&bpc) || bpc!=1 ||
        !rpdf_field(dict,"/IM") || strncmp(rpdf_field(dict,"/IM"),"true",4) ||
-       rpdf_field(dict,"/D") || !rpdf_match_name(filter,"/AHx")) return NULL;
+       rpdf_field(dict,"/D") || (filter && !rpdf_match_name(filter,"/AHx"))) return NULL;
+   if (!filter)
+   {
+      s+=2;
+      if (s==end || !isspace((unsigned char)*s)) return NULL;
+      if (*s++==13 && s<end && *s==10) s++;
+      if (s==end) return NULL;
+      *paint=!((unsigned char)*s++ & 128);
+      s=rpdf_content_space(s,end);
+      return end-s>=2 && !memcmp(s,"EI",2) && rpdf_delimiter(s[2]) ? s+2 : NULL;
+   }
    s=rpdf_content_space(s+2,end);
    if (s==end || (high=rpdf_hex_digit(*s++))<0) return NULL;
    s=rpdf_content_space(s,end);
@@ -1825,7 +1858,7 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
    int pending_clip = 0;
    if (page >= p->pages) return NULL;
    obj = rpdf_object(p,p->page[page].object);
-   resources = rpdf_resolve(p,rpdf_field(obj,"/Resources"));
+   resources = rpdf_resolve(p,p->page[page].resources);
    fonts = rpdf_resolve(p,rpdf_field(resources,"/Font"));
    s = p->page[page].media_box;
    if (s && *s != '[')
@@ -1963,6 +1996,16 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
          if (end-s<2 || memcmp(s,array ? "TJ" : "Tj",2)) goto fail;
          s+=2;
          text_x+=ta*pen*state.text_scale; text_y+=tb*pen*state.text_scale;
+         continue;
+      }
+      if (in_text && state.invisible_text && *s=='[' && !state.font_stream)
+      {
+         /* An OCR layer can position invisible words with TJ as well as Tj. */
+         const char *after=rpdf_skip_bounded(s,0,end);
+         if (!after || after>end) goto fail;
+         s=rpdf_content_space(after,end);
+         if (end-s<2 || memcmp(s,"TJ",2) || !rpdf_delimiter(s[2])) goto fail;
+         s+=2;
          continue;
       }
       if (in_text && (*s == '(' || (*s == '<' && !state.cid_string)))
@@ -2349,7 +2392,7 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
             ((unsigned)(args[0]*255)<<16)|((unsigned)(args[1]*255)<<8)|(unsigned)(args[2]*255);
       }
       else if ((s-token==3 && !memcmp(token,"SCN",3) && (n==1 || n==3)) ||
-               (s-token==1 && n==1 && (*token=='J' || *token=='j' || *token=='M'))) {}
+               (s-token==1 && n==1 && (*token=='J' || *token=='j' || *token=='M' || *token=='i'))) {}
       else if (s-token==1 && *token=='g' && n==1 && args[0]>=0 && args[0]<=1)
          state.color=(unsigned)(args[0]*255)*0x010101u;
       else if (s-token == 2 && !memcmp(token,"rg",2) && n==3)
@@ -2490,7 +2533,8 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
       n=0;
    }
    }
-   if (n || saved_count) goto fail;
+   /* Page graphics state is discarded here, including unmatched saves. */
+   if (n) goto fail;
    if (p->page[page].rotation == 180)
    {
       unsigned i, count = w * h;
