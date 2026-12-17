@@ -2742,6 +2742,33 @@ static bool wasapi_push_sh(wasapi_t *w)
 static ssize_t wasapi_write_raw(wasapi_t *w, const void *data, size_t len);
 
 
+static ssize_t wasapi_write_ac3_burst(wasapi_t *w, size_t frame_bytes)
+{
+   size_t burst;
+   if (!frame_bytes)
+      return -1;
+#ifdef HAVE_THREADS
+   if (wasapi_ring_room(w) >= IEC61937_AC3_BURST_BYTES)
+   {
+      void *dest;
+      size_t span = retro_spsc_write_begin(&w->ring, &dest);
+      if (span >= IEC61937_AC3_BURST_BYTES)
+      {
+         burst = iec61937_wrap_ac3(w->ac3_frame, frame_bytes, 0, (uint8_t*)dest, span);
+         retro_spsc_write_end(&w->ring, burst);
+         if (!burst)
+            return -1;
+         retro_atomic_store_release_int(&w->fed, 1);
+         return (ssize_t)burst;
+      }
+      retro_spsc_write_end(&w->ring, 0);
+   }
+#endif
+   /* A split span or a blocking write waiting for room uses the raw writer. */
+   burst = iec61937_wrap_ac3(w->ac3_frame, frame_bytes, 0, w->ac3_burst, sizeof(w->ac3_burst));
+   return burst ? wasapi_write_raw(w, w->ac3_burst, burst) : -1;
+}
+
 /* AC-3: float frames of the layout in, bursts to the fifo. Frames are
  * collected until a syncframe's worth, encoded, wrapped, and the
  * burst written to the fifo through the raw path, which blocks or
@@ -2780,12 +2807,11 @@ static ssize_t wasapi_write_ac3(wasapi_t *w, const void *data, size_t len)
       if (w->ac3_in_frames == 1536)
       {
          size_t n = rac3_encode_frame(w->ac3, pcm, w->ac3_frame, sizeof(w->ac3_frame));
-         size_t b = n ? iec61937_wrap_ac3(w->ac3_frame, n, 0, w->ac3_burst, sizeof(w->ac3_burst)) : 0;
-         ssize_t written = b ? wasapi_write_raw(w, w->ac3_burst, b) : -1;
+         ssize_t written = wasapi_write_ac3_burst(w, n);
          w->ac3_in_frames = 0;
          if (written < 0)
             return -1;
-         if ((size_t)written < b)
+         if ((size_t)written < IEC61937_AC3_BURST_BYTES)
          {
             /* Cut short: only the pump takes room and the room was
              * checked, so this is a blocking write that gave up (the
