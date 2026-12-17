@@ -9265,6 +9265,9 @@ static bool pix16_is_root_dir(const char *d)
 
 static void pix16_wiz_walk_stop(pix16_t *pix)
 {
+   /* A release from the old directory must not activate a new row. */
+   if (pix->scroll_target == PIX16_HIT_WIZARD)
+      pix->scroll_drag = false;
    dir_list_iter_free(pix->wiz.walk);
    if (pix->wiz.walk_list)
       string_list_free(pix->wiz.walk_list);
@@ -9825,6 +9828,27 @@ static void pix16_wiz_run(pix16_t *pix)
    pix16_sfx(PIX16_SFX_OK);
 }
 
+/* Remember the child directly in the asynchronous selection hint.
+ * After consecutive Back actions the directory can end in a slash,
+ * while the directory iterator returns the child without it. */
+static void pix16_wiz_parent(pix16_t *pix)
+{
+   pix16_wiz_t *w = &pix->wiz;
+   size_t len = strlen(w->dir);
+   if (pix16_is_root_dir(w->dir))
+      w->dir[0] = w->hint[0] = '\0';
+   else
+   {
+      strlcpy(w->hint, w->dir, sizeof(w->hint));
+      if (len && PATH_CHAR_IS_SLASH(w->hint[len - 1]))
+         w->hint[len - 1] = '\0';
+      path_parent_dir(w->dir, len);
+   }
+   pix16_wiz_build(pix);
+   if (!w->walk)
+      w->hint[0] = '\0';
+}
+
 static void pix16_wiz_input(pix16_t *pix, enum menu_action action)
 {
    pix16_wiz_t *w = &pix->wiz;
@@ -9872,17 +9896,7 @@ static void pix16_wiz_input(pix16_t *pix, enum menu_action action)
       case MENU_ACTION_CANCEL:
          pix16_sfx(PIX16_SFX_BACK);
          if (w->step == PIX16_WIZ_BROWSE && *w->dir)
-         {
-            /* up a folder */
-            char from[PATH_MAX_LENGTH];
-            strlcpy(from, w->dir, sizeof(from));
-            if (pix16_is_root_dir(w->dir))
-               w->dir[0] = '\0';
-            else
-               path_parent_dir(w->dir, strlen(w->dir));
-            pix16_wiz_build(pix);
-            strlcpy(w->hint, from, sizeof(w->hint));
-         }
+            pix16_wiz_parent(pix);
          else if (w->hist_n > 0)
          {
             int h         = w->hist[--w->hist_n];
@@ -9950,21 +9964,13 @@ static void pix16_wiz_input(pix16_t *pix, enum menu_action action)
                pix16_wiz_enter(pix, PIX16_WIZ_BROWSE, true);
                break;
             case PIX16_WR_DIR:
+               w->hint[0] = '\0';
                strlcpy(w->dir, val, sizeof(w->dir));
                pix16_wiz_build(pix);
                break;
             case PIX16_WR_UP:
-            {
-               char from[PATH_MAX_LENGTH];
-               strlcpy(from, w->dir, sizeof(from));
-               if (pix16_is_root_dir(w->dir))
-                  w->dir[0] = '\0';
-               else
-                  path_parent_dir(w->dir, strlen(w->dir));
-               pix16_wiz_build(pix);
-               strlcpy(w->hint, from, sizeof(w->hint));
+               pix16_wiz_parent(pix);
                break;
-            }
             case PIX16_WR_USE_DIR:
                strlcpy(w->pick, w->dir, sizeof(w->pick));
                pix16_wiz_after_browse(pix);
@@ -10113,10 +10119,7 @@ static void pix16_draw_wizard(pix16_t *pix, bool jrpg)
       pix16_fill(pix, x + 10, y + 58, PIX16_WIZ_W - 20, 1,
             pix->colors[PIX16_C_J_BORDER_LO]);
 
-   if (w->sel < w->top)
-      w->top = w->sel;
-   if (w->sel >= w->top + PIX16_WIZ_ROWS)
-      w->top = w->sel - PIX16_WIZ_ROWS + 1;
+   w->top = pix16_scroll_begin(w->sel, n, PIX16_WIZ_ROWS, w->top);
 
    for (k = 0; k < PIX16_WIZ_ROWS; k++)
    {
@@ -10154,10 +10157,9 @@ static void pix16_draw_wizard(pix16_t *pix, bool jrpg)
       else if (sel)
          pix16_cursor(pix, x + 12, ty, pix->colors[PIX16_C_DARK_TEXT]);
    }
-   if (w->top > 0)
-      pix16_text(pix, x + PIX16_WIZ_W - 14, row_y0 - 4, "^", gold, 1, 0);
-   if (w->top + PIX16_WIZ_ROWS < n)
-      pix16_text(pix, x + PIX16_WIZ_W - 14, y + PIX16_WIZ_H - 11, "v", gold, 1, 0);
+   pix16_scrollbar(pix, x + PIX16_WIZ_W, row_y0 - 3,
+         (int)PIX16_WIZ_ROWS * PIX16_WIZ_RH, w->top, PIX16_WIZ_ROWS, n,
+         PIX16_HIT_WIZARD, jrpg);
    pix->text_shadow = false;
 }
 
@@ -11049,6 +11051,14 @@ static bool pix16_media_wheel(void *data, int notches)
    if (!pix || !notches) return false;
    if (pix->scroll_drag)
       return true;
+   if (pix->wiz.open && !pix->media_active)
+   {
+      pix16_wiz_t *w = &pix->wiz;
+      size_t count = w->rows ? w->rows->size : 0;
+      w->sel = pix16_popup_wheel(pix, &w->top, w->sel, count, PIX16_WIZ_ROWS, notches);
+      pix16_wiz_fix_sel(pix);
+      return true;
+   }
    if (pix->arcade_open && !pix->media_active)
    {
       pix->arcade_sel = pix16_popup_wheel(pix, &pix->arcade_begin,
@@ -13215,6 +13225,9 @@ static void pix16_scroll_drag_to(pix16_t *pix, int y)
    bool valid;
    switch (pix->scroll_target)
    {
+      case PIX16_HIT_WIZARD:
+         valid = pix->wiz.open && pix->wiz.rows && pix->wiz.rows->size == pix->scroll_count;
+         break;
       case PIX16_HIT_ARCADE:
          valid = pix->arcade_open && list && pix16_picker_count(pix) == pix->scroll_count;
          break;
@@ -13226,7 +13239,8 @@ static void pix16_scroll_drag_to(pix16_t *pix, int y)
          valid = pix->order_open && !pix->mg_open && pix->order_n == pix->scroll_count;
          break;
       default:
-         valid = !pix->order_open && !pix->arcade_open && list && list->size == pix->scroll_count;
+         valid = !pix->order_open && !pix->arcade_open && !pix->wiz.open
+               && list && list->size == pix->scroll_count;
          break;
    }
    if (!valid || travel <= 0
@@ -13247,7 +13261,13 @@ static void pix16_scroll_drag_to(pix16_t *pix, int y)
    else
       begin = (size_t)(((uint64_t)at * (pix->scroll_count - pix->scroll_rows)
             + (unsigned)travel / 2) / (unsigned)travel);
-   if (pix->scroll_target == PIX16_HIT_ARCADE)
+   if (pix->scroll_target == PIX16_HIT_WIZARD)
+   {
+      pix->wiz.top = begin;
+      pix->wiz.sel = begin + pix->scroll_offset;
+      pix16_wiz_fix_sel(pix);
+   }
+   else if (pix->scroll_target == PIX16_HIT_ARCADE)
    {
       pix->arcade_begin = begin;
       pix->arcade_sel = begin + pix->scroll_offset;
@@ -13335,7 +13355,12 @@ static int pix16_pointer_down(void *data, unsigned x, unsigned y,
          bool grabbed = py >= pix->scroll_thumb_y
                && py < pix->scroll_thumb_y + pix->scroll_thumb_h;
          pix->scroll_target = (enum pix16_hit_kind)hit->value;
-         if (pix->scroll_target == PIX16_HIT_ARCADE)
+         if (pix->scroll_target == PIX16_HIT_WIZARD)
+         {
+            begin = pix->wiz.top;
+            selection = pix->wiz.sel;
+         }
+         else if (pix->scroll_target == PIX16_HIT_ARCADE)
          {
             begin = pix->arcade_begin;
             selection = pix->arcade_sel;

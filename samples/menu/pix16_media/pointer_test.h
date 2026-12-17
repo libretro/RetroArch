@@ -324,6 +324,55 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
             pix->order_open = false;
             pix->order_n = 0;
             pix->order_sel = 0;
+            /* The file count is visible at the end but cannot be chosen. */
+            {
+               size_t selected = menu_st->selection_ptr;
+               pix16_wiz_t *w = &pix->wiz;
+               w->open = true;
+               w->step = PIX16_WIZ_BROWSE;
+               w->rows = string_list_new();
+               w->vals = string_list_new();
+               w->top = w->sel = 0;
+               for (i = 0; i < 40; i++)
+                  pix16_wiz_row(pix, "folder/", PIX16_WR_DIR, "folder");
+               pix16_wiz_row(pix, "3 files", PIX16_WR_INFO, NULL);
+               pix16_draw_wizard(pix, false);
+               for (i = 0; i < pix->hit_count; i++)
+                  if (pix->hits[i].kind == PIX16_HIT_SCROLL) break;
+               CHECK("wizard has a scrollbar", i < pix->hit_count);
+               if (i < pix->hit_count)
+               {
+                  x = pix->hits[i].rect.x + 5;
+                  menu_st->driver_ctx->wheel_scroll(pix, 3);
+                  pix16_draw_wizard(pix, false);
+                  CHECK("wizard wheel shifts visible rows", w->sel == 3 && w->top == 3);
+                  y = pix->scroll_thumb_y + 1;
+                  pix16_pointer_down(pix, x - pix->view_x, y - pix->view_y, 0, NULL, NULL, 0);
+                  pointer->flags = MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED;
+                  pointer->pos = VIDEO_POS_PACK(0, (pix->scroll_top + pix->scroll_track - pix->view_y) * 2);
+                  pix16_pointer_update(pix);
+                  pix16_draw_wizard(pix, false);
+                  CHECK("wizard drag reaches last page", w->top == 41 - PIX16_WIZ_ROWS);
+                  pointer->flags = 0;
+                  pix16_pointer_up(pix, x - 20 - pix->view_x, pix->scroll_top - pix->view_y, 0,
+                        MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+                  CHECK("wizard release leaves folder and grid alone", !w->walk && !pix->scroll_drag
+                        && menu_st->selection_ptr == selected && pix16_stack_depth() == depth);
+                  menu_st->driver_ctx->wheel_scroll(pix, 100);
+                  CHECK("wizard skips file count", w->sel == 39);
+                  menu_st->driver_ctx->wheel_scroll(pix, -100);
+                  CHECK("wizard wheel reaches top", !w->top && !w->sel);
+                  pix16_draw_wizard(pix, false);
+                  y = pix->scroll_thumb_y + 1;
+                  pix16_pointer_down(pix, x - pix->view_x, y - pix->view_y, 0, NULL, NULL, 0);
+                  CHECK("wizard captures the thumb", pix->scroll_drag);
+                  pix16_wiz_close(pix);
+                  CHECK("closing wizard cancels capture", !pix->scroll_drag && pix->scroll_swallow);
+                  pix16_pointer_up(pix, x - pix->view_x, y - pix->view_y, 0,
+                        MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+               }
+               pix16_wiz_close(pix);
+            }
             /* More collections than the former 256-row copy could hold.
              * Use alternating hosts to exercise filtered grouped rows. */
             {
