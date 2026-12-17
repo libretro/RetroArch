@@ -30,6 +30,7 @@
 #include <formats/rm3u.h>
 #include <formats/rm3u_stream.h>
 #include <encodings/crc32.h>
+#include <lrc_hash.h>
 #include <streams/interface_stream.h>
 #include <streams/file_stream.h>
 #if !defined(_WIN32) && !defined(ORBIS) \
@@ -2684,7 +2685,7 @@ static int task_database_iterate_playlist(
    return 1;
 }
 #endif
-static void append_archive_member(manual_scan_handle_t *_db,
+static bool append_archive_member(manual_scan_handle_t *_db,
       const char *path, size_t len, const char *name)
 {
    union string_list_elem_attr attr;
@@ -2695,13 +2696,14 @@ static void append_archive_member(manual_scan_handle_t *_db,
       char *new_path = string_list_append_alloc(_db->content_list,
             len + 1 + name_len, attr);
       if (!new_path)
-         return;
+         return false;
       memcpy(new_path, path, len);
       new_path[len] = '#';
       memcpy(new_path + len + 1, name, name_len);
+      return true;
    }
-   else
-      string_list_append(_db->content_list, path, attr);
+   string_list_append(_db->content_list, path, attr);
+   return false;
 }
 
 static bool add_files_from_archive(manual_scan_handle_t *_db,
@@ -2720,12 +2722,20 @@ static bool add_files_from_archive(manual_scan_handle_t *_db,
    return i != 0;
 }
 #ifdef HAVE_LIBRETRODB
+/* Owned by the expanded content list element, like its path. */
+typedef struct scan_member_crc
+{
+   uint64_t size;
+   uint32_t crc;
+} scan_member_crc_t;
+
 /* The RAR reader already supplied the supported files in listing
  * order. Borrow their names until the content list owns each path. */
 static bool task_database_expand_archive(manual_scan_handle_t *_db,
       database_state_handle_t *db_state, const char *path)
 {
    const scan_members_t *m = db_state->members;
+   const scan_member_t **first;
    size_t i;
    size_t len;
    bool added = false;
@@ -2735,16 +2745,41 @@ static bool task_database_expand_archive(manual_scan_handle_t *_db,
 
    if (*_db->task_config->file_exts && !db_state->member_exts)
       db_state->member_exts = string_split(_db->task_config->file_exts, "|");
+   /* Named reads take the first supported entry with that name,
+    * even when a later duplicate has a different stored CRC. */
+   first = (const scan_member_t**)calloc(m->count, 2 * sizeof(*first));
    len = strlen(path);
    for (i = 0; i < m->count; i++)
    {
       const char *name = m->names + m->list[i].name;
+      const scan_member_t *member = NULL;
       if (db_state->member_exts && !string_list_find_elem_prefix(
                db_state->member_exts, ".", path_get_extension(name)))
          continue;
-      append_archive_member(_db, path, len, name);
+      if (first)
+      {
+         size_t slots = 2 * m->count;
+         size_t pos   = djb2_calculate(name) % slots;
+         while (first[pos] && strcmp(m->names + first[pos]->name, name))
+            pos = (pos + 1 == slots) ? 0 : pos + 1;
+         if (!first[pos])
+            first[pos] = &m->list[i];
+         member = first[pos];
+      }
+      if (append_archive_member(_db, path, len, name) && member && member->crc)
+      {
+         struct string_list *list = _db->content_list;
+         scan_member_crc_t *saved = (scan_member_crc_t*)malloc(sizeof(*saved));
+         if (saved)
+         {
+            saved->size = member->size;
+            saved->crc  = member->crc;
+            list->elems[list->size - 1].userdata = saved;
+         }
+      }
       added = true;
    }
+   free(first);
    return added;
 }
 
@@ -6618,9 +6653,18 @@ static enum scan_step task_manual_scan_iterate_step(retro_task_t *task,
 
             path_contains_compressed_file      = path_contains_compressed_file(content_path);
             /* Reminder - remove this shortcut when serial scan inside zip is solved */
-            if (path_contains_compressed_file)
-               if (dbinfo->type == DATABASE_TYPE_ITERATE)
-                  dbinfo->type   = DATABASE_TYPE_ITERATE_ARCHIVE;
+            if (path_contains_compressed_file && dbinfo->type == DATABASE_TYPE_ITERATE)
+            {
+               const struct string_list_elem *elem =
+                     &manual_scan->content_list->elems[manual_scan->content_list_index];
+               if (elem->attr.i == RARCH_COMPRESSED_FILE_IN_ARCHIVE && elem->userdata)
+               {
+                  const scan_member_crc_t *saved = (const scan_member_crc_t*)elem->userdata;
+                  dbstate->crc  = saved->crc;
+                  dbstate->size = saved->size;
+               }
+               dbinfo->type = DATABASE_TYPE_ITERATE_ARCHIVE;
+            }
 
             current_verdict = (enum scan_verdict)task_database_iterate(manual_scan, content_path, dbstate, dbinfo,
                      path_contains_compressed_file, b);

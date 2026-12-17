@@ -6559,7 +6559,7 @@ static void crc0_lane(const char *root, const char *pl_dir, bool threaded)
    char           db[512], dir[512], p[1024], lpl[1024];
    char           what[80], detail[64];
    db_rec_t       rec;
-   zip_entry_t    e[2];
+   zip_entry_t    e[3];
    int            stored;
    bool           started;
    unsigned       j;
@@ -6639,6 +6639,26 @@ static void crc0_lane(const char *root, const char *pl_dir, bool threaded)
    sprintf(detail, "%d member lookups", stored);
    check(started && stored == 1 && file_contains(lpl, "c0_nocrc.rar#b.ct"),
          what, detail);
+
+   /* A later a.ct would match, but a named read always takes the
+    * first one. Only b.ct needs a read to get its missing CRC. */
+   e[0].data = d[2];
+   e[0].crc  = crc[2];
+   e[2]      = e[1];
+   e[2].name = "a.ct";
+   sprintf(p, "%s/c0_nocrc.rar", dir);
+   if (!write_rar5_entries(p, e, 3))
+      goto fixture;
+   filestream_delete(lpl);
+   retro_atomic_store_release_int(&stored_reads, 0);
+   stored_name = "c0_nocrc.rar#";
+   started     = run_scan(dir) && scan_completed;
+   stored_name = NULL;
+   stored      = retro_atomic_load_acquire_int(&stored_reads);
+   sprintf(what, "expanded RAR: first name wins, only missing CRC read %s", q);
+   sprintf(detail, "%d member lookups", stored);
+   check(started && stored == 1 && file_contains(lpl, "c0_nocrc.rar#b.ct")
+         && !file_contains(lpl, "c0_nocrc.rar#a.ct"), what, detail);
    return;
 
 fixture:
