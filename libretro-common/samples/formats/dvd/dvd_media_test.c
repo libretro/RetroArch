@@ -274,6 +274,43 @@ static void angle_cell_support(void)
    view.location.cell = 2;
    CHECK(!dvd_navigation_cell_supported(&view));
 }
+static void audio_capacity(void)
+{
+   dvd_media_t *p = (dvd_media_t*)calloc(1, sizeof(*p));
+   rdvd_decoded_t out;
+   static float pcm[DVD_AUDIO_FRAMES * 6];
+   size_t i, write = 0;
+   CHECK(p != NULL);
+   if (!p) return;
+   memset(&out, 0, sizeof(out));
+   out.pcm = pcm;
+   out.frames = DVD_AUDIO_FRAMES;
+   out.channels = 6;
+   out.layout = 0x60f; /* FL FR FC LFE SL SR. */
+   out.sample_rate = 48000;
+   out.pts = 90000;
+   for (i = 0; i < DVD_AUDIO_FRAMES; i++)
+   {
+      pcm[i * 6] = 0.125f;
+      pcm[i * 6 + 1] = -0.25f;
+      pcm[i * 6 + 2] = 0.0625f;
+      pcm[i * 6 + 3] = 0.5f;
+      pcm[i * 6 + 4] = -0.0625f;
+      pcm[i * 6 + 5] = 0.125f;
+   }
+   CHECK(dvd_audio(p, &out, &write, 2, 3));
+   CHECK(write == 1 && p->audio[0].frames == DVD_AUDIO_FRAMES);
+   CHECK(p->audio[0].pts == 90000 && p->audio[0].epoch == 2);
+   for (i = 0; i < DVD_AUDIO_FRAMES; i++)
+   {
+      CHECK(p->audio[0].pcm[i * 2] == dvd_sample(0.125f));
+      CHECK(p->audio[0].pcm[i * 2 + 1] ==
+            dvd_sample(-0.25f + 0.0625f * 0.70710678f + 0.125f * 0.70710678f));
+   }
+   out.frames++;
+   CHECK(!dvd_audio(p, &out, &write, 2, 3));
+   free(p);
+}
 int main(int argc, char **argv)
 {
    unsigned i;
@@ -285,6 +322,7 @@ int main(int argc, char **argv)
    if (argc < 2)
       return 1;
    presentation();
+   audio_capacity();
    angle_cell_support();
    CHECK(dvd_software_region(0xfd) == 2 && dvd_software_region(0xfe) == 1);
    CHECK(dvd_software_region(0) == 1 && dvd_software_region(255) == 0);

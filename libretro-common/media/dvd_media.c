@@ -18,6 +18,11 @@
 #define DVD_COMMAND_SLOTS 32
 #define DVD_PCI_SLOTS 8
 #define DVD_NAV_VIDEO_SLOTS 2
+#ifdef HAVE_RDTS_DECODER
+#define DVD_AUDIO_FRAMES 4096
+#else
+#define DVD_AUDIO_FRAMES 1536
+#endif
 #define DVD_CMD_POINTER (1u << 16)
 #define DVD_CMD_SEEK (1u << 17)
 #define DVD_PTS_MASK (((uint64_t)1 << 33) - 1)
@@ -48,7 +53,7 @@ typedef struct dvd_video_slot
 } dvd_video_slot_t;
 typedef struct dvd_audio_slot
 {
-   int16_t pcm[1536 * 2];
+   int16_t pcm[DVD_AUDIO_FRAMES * 2];
    uint64_t pts;
    size_t frames;
    unsigned epoch, rate;
@@ -184,7 +189,7 @@ static bool dvd_audio(dvd_media_t *p, const rdvd_decoded_t *out, size_t *write,
    unsigned generation =
        p->navigation_worker ? p->navigation_worker->audio_generation : 0;
    if ((out->sample_rate != 48000 && out->sample_rate != 96000) ||
-       out->frames > 1536 || !out->channels || out->channels > 8)
+       out->frames > DVD_AUDIO_FRAMES || !out->channels || out->channels > 8)
       return false;
    if (!dvd_wait(p, &p->ar, *write, DVD_AUDIO_SLOTS))
       return false;
@@ -427,7 +432,11 @@ static bool dvd_navigation_command(dvd_navigation_worker_t *w,
          unsigned next = (current + step) % count;
          unsigned format = view->ifo.data[base + 4 + 8 * next] >> 5;
          if ((view->pgc.data[12 + 2 * next] & 128) &&
-             (format == 0 || format == 4))
+             (format == 0 || format == 4
+#ifdef HAVE_RDTS_DECODER
+              || format == 6
+#endif
+              ))
          {
             rdvd_nav_control(w->nav, RDVD_NAV_AUDIO, next, w->now);
             break;
@@ -1614,7 +1623,12 @@ void dvd_media_run(retro_environment_t environment, retro_video_refresh_t video,
       message.msg =
           result == -2 ? "DVD CSS key could not be established for this title."
           : result == -3 ? "DVD audio format is unsupported; native playback "
-                           "accepts AC-3 or LPCM."
+                           "accepts AC-3, LPCM"
+#ifdef HAVE_RDTS_DECODER
+                           " or DTS core."
+#else
+                           "."
+#endif
           : result == -4 ? "DVD interleaved-angle playback is unsupported."
                          : "DVD playback failed: unsupported or damaged title.";
       message.frames = 600;

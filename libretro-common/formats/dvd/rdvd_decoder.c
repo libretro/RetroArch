@@ -1,9 +1,9 @@
 /* Copyright (C) 2026 The RetroArch team. SPDX-License-Identifier: MIT */
 /*
  * What it implements: program-stream decoding to MPEG-1/2 video and selected
- * AC-3/LPCM audio, with navigation and subpicture packet delivery.
+ * AC-3/LPCM audio and optional DTS core audio, with navigation and subpicture packet delivery.
  *
- * What it does not implement: DTS synthesis, CSS decryption or disc navigation;
+ * What it does not implement: DTS-HD extension synthesis, CSS decryption or disc navigation;
  * input program-stream bytes must already be decrypted.
  */
 #include <stdlib.h>
@@ -11,6 +11,9 @@
 #include <formats/rdvd_decoder.h>
 #include <formats/rdvd_demux.h>
 #include <formats/rdvd_ac3.h>
+#ifdef HAVE_RDTS_DECODER
+#include <formats/rdvd_dts.h>
+#endif
 #include <formats/rdvd_lpcm.h>
 
 enum rdvd_decode_pending
@@ -18,7 +21,8 @@ enum rdvd_decode_pending
    RDVD_PENDING_NONE,
    RDVD_PENDING_VIDEO,
    RDVD_PENDING_AC3,
-   RDVD_PENDING_LPCM
+   RDVD_PENDING_LPCM,
+   RDVD_PENDING_DTS
 };
 struct rdvd_decoder
 {
@@ -27,6 +31,10 @@ struct rdvd_decoder
    rac3_decoder_t *audio;
    rdvd_demux_t demux;
    rdvd_ac3_t ac3;
+#ifdef HAVE_RDTS_DECODER
+   rdts_decoder_t *dts_decoder;
+   rdvd_dts_t dts;
+#endif
    rdvd_lpcm_t lpcm;
    const uint8_t *video_data;
    size_t video_left;
@@ -44,8 +52,13 @@ struct rdvd_decoder
    bool subpicture_enabled;
    unsigned subpicture_index;
    enum rdvd_packet_kind selected_kind;
+#ifdef HAVE_RDTS_DECODER
+   uint8_t assembly[RDVD_DTS_BUFFER_BYTES];
+   float pcm[4096 * 6];
+#else
    uint8_t assembly[RDVD_AC3_BUFFER_BYTES];
    float pcm[1536 * 8];
+#endif
 };
 
 void rdvd_decoder_free(rdvd_decoder_t *d)
@@ -55,6 +68,9 @@ void rdvd_decoder_free(rdvd_decoder_t *d)
    rmpeg1_ps_free(d->ps);
    rmpeg1_video_free(d->video);
    rac3_decoder_free(d->audio);
+#ifdef HAVE_RDTS_DECODER
+   rdts_decoder_free(d->dts_decoder);
+#endif
    free(d);
 }
 
@@ -66,6 +82,11 @@ void rdvd_decoder_reset(rdvd_decoder_t *d)
    rmpeg1_video_reset(d->video);
    rac3_decoder_reset(d->audio);
    rdvd_ac3_reset(&d->ac3);
+#ifdef HAVE_RDTS_DECODER
+   if (d->dts_decoder)
+      rdts_decoder_reset(d->dts_decoder);
+   rdvd_dts_reset(&d->dts);
+#endif
    rdvd_lpcm_reset(&d->lpcm);
    d->video_data = NULL;
    d->video_left = 0;
@@ -91,9 +112,17 @@ rdvd_decoder_t *rdvd_decoder_new(unsigned video_index, unsigned audio_index)
    d->ps = rmpeg1_ps_init(0);
    d->video = rmpeg1_video_init();
    d->audio = rac3_decoder_new();
+#ifdef HAVE_RDTS_DECODER
+   d->dts_decoder = rdts_decoder_new();
+#endif
    if (!d->ps || !d->video || !d->audio || !rdvd_demux_init(&d->demux, d->ps) ||
        !rdvd_ac3_init(&d->ac3, audio_index, d->assembly, sizeof(d->assembly)) ||
-       !rdvd_lpcm_init(&d->lpcm, audio_index))
+       !rdvd_lpcm_init(&d->lpcm, audio_index)
+#ifdef HAVE_RDTS_DECODER
+       || !d->dts_decoder
+       || !rdvd_dts_init(&d->dts, audio_index, d->assembly, sizeof(d->assembly))
+#endif
+       )
    {
       rdvd_decoder_free(d);
       return NULL;
@@ -120,7 +149,11 @@ bool rdvd_decoder_select_audio(rdvd_decoder_t *d, enum rdvd_packet_kind kind,
 {
    if (!d || index > 7 ||
        (kind != RDVD_PACKET_NONE && kind != RDVD_PACKET_AC3 &&
-        kind != RDVD_PACKET_LPCM))
+        kind != RDVD_PACKET_LPCM
+#ifdef HAVE_RDTS_DECODER
+        && kind != RDVD_PACKET_DTS
+#endif
+        ))
       return false;
    rdvd_decoder_reset(d);
    return rdvd_decoder_audio_stream(d, kind, index);
@@ -130,12 +163,22 @@ bool rdvd_decoder_audio_stream(rdvd_decoder_t *d, enum rdvd_packet_kind kind,
 {
    if (!d || d->failed || index > 7 ||
        (kind != RDVD_PACKET_NONE && kind != RDVD_PACKET_AC3 &&
-        kind != RDVD_PACKET_LPCM))
+        kind != RDVD_PACKET_LPCM
+#ifdef HAVE_RDTS_DECODER
+        && kind != RDVD_PACKET_DTS
+#endif
+        ))
       return false;
    rac3_decoder_reset(d->audio);
    rdvd_ac3_reset(&d->ac3);
+#ifdef HAVE_RDTS_DECODER
+   if (d->dts_decoder)
+      rdts_decoder_reset(d->dts_decoder);
+   rdvd_dts_reset(&d->dts);
+#endif
    rdvd_lpcm_reset(&d->lpcm);
-   if (d->pending == RDVD_PENDING_AC3 || d->pending == RDVD_PENDING_LPCM)
+   if (d->pending == RDVD_PENDING_AC3 || d->pending == RDVD_PENDING_LPCM ||
+       d->pending == RDVD_PENDING_DTS)
       d->pending = RDVD_PENDING_NONE;
    d->audio_pts = RMPEG1_PS_NO_PTS;
    d->audio_remainder = 0;
@@ -145,6 +188,9 @@ bool rdvd_decoder_audio_stream(rdvd_decoder_t *d, enum rdvd_packet_kind kind,
    d->audio_selected = true;
    d->selected_kind = kind;
    d->audio_index = d->ac3.index = d->lpcm.index = index;
+#ifdef HAVE_RDTS_DECODER
+   d->dts.index = index;
+#endif
    return true;
 }
 bool rdvd_decoder_select_subpicture(rdvd_decoder_t *d, unsigned index,
@@ -282,6 +328,33 @@ enum rdvd_decode_result rdvd_decoder_poll(rdvd_decoder_t *d,
          }
          d->pending = RDVD_PENDING_NONE;
       }
+#ifdef HAVE_RDTS_DECODER
+      if (d->pending == RDVD_PENDING_DTS)
+      {
+         rdvd_dts_frame_t frame;
+         enum rdvd_dts_result status;
+         size_t before = d->dts.remaining;
+         rdvd_audio_anchor(d, d->dts.used);
+         status = rdvd_dts_next(&d->dts, &frame);
+         if (status == RDVD_DTS_ERROR)
+            goto error;
+         if (!rdvd_audio_advance(d, before - d->dts.remaining))
+            goto error;
+         if (status == RDVD_DTS_FRAME)
+         {
+            rdts_frame_info_t info;
+            out->frames = rdts_decode_frame(d->dts_decoder, frame.data, frame.size,
+                                            d->pcm, &info);
+            if (!out->frames)
+               goto error;
+            out->sample_rate = info.sample_rate;
+            out->channels = info.channels;
+            out->layout = info.layout;
+            return rdvd_decoded_audio(d, out);
+         }
+         d->pending = RDVD_PENDING_NONE;
+      }
+#endif
       if (d->pending == RDVD_PENDING_LPCM)
       {
          rdvd_lpcm_block_t block;
@@ -320,7 +393,11 @@ enum rdvd_decode_result rdvd_decoder_poll(rdvd_decoder_t *d,
             return RDVD_DECODE_MORE;
          if (d->unsupported && !d->audio_kind)
             goto error;
-         if (d->ac3.used || d->lpcm.used)
+         if (d->ac3.used || d->lpcm.used
+#ifdef HAVE_RDTS_DECODER
+             || d->dts.used
+#endif
+             )
             goto error;
          if (!d->flushed)
          {
@@ -343,9 +420,12 @@ enum rdvd_decode_result rdvd_decoder_poll(rdvd_decoder_t *d,
       }
       if (!d->audio_selected && !d->audio_kind &&
           ((packet.pes.type == RMPEG1_PS_AUDIO &&
-            packet.pes.index == d->audio_index) ||
-           (packet.dvd_valid && packet.dvd.kind == RDVD_PACKET_DTS &&
-            packet.dvd.index == d->audio_index)))
+            packet.pes.index == d->audio_index)
+#ifndef HAVE_RDTS_DECODER
+           || (packet.dvd_valid && packet.dvd.kind == RDVD_PACKET_DTS &&
+            packet.dvd.index == d->audio_index)
+#endif
+            ))
       {
          d->unsupported = true;
       }
@@ -361,7 +441,11 @@ enum rdvd_decode_result rdvd_decoder_poll(rdvd_decoder_t *d,
       else if (packet.dvd_valid && packet.dvd.index == d->audio_index &&
                (!d->audio_selected || packet.dvd.kind == d->selected_kind) &&
                (packet.dvd.kind == RDVD_PACKET_AC3 ||
-                packet.dvd.kind == RDVD_PACKET_LPCM) &&
+                packet.dvd.kind == RDVD_PACKET_LPCM
+#ifdef HAVE_RDTS_DECODER
+                || packet.dvd.kind == RDVD_PACKET_DTS
+#endif
+                ) &&
                (!d->audio_kind || d->audio_kind == (unsigned)packet.dvd.kind))
       {
          if (!d->audio_kind)
@@ -372,10 +456,14 @@ enum rdvd_decode_result rdvd_decoder_poll(rdvd_decoder_t *d,
          d->anchor_pending = false;
          if (packet.pes.pts != RMPEG1_PS_NO_PTS && packet.dvd.first_access_unit)
          {
-            unsigned origin = packet.dvd.kind == RDVD_PACKET_AC3 ? 1 : 4;
+            unsigned origin = packet.dvd.kind == RDVD_PACKET_LPCM ? 4 : 1;
             bool synchronized = packet.dvd.kind == RDVD_PACKET_AC3
                                     ? d->ac3.synchronized
                                     : d->lpcm.synchronized;
+#ifdef HAVE_RDTS_DECODER
+            if (packet.dvd.kind == RDVD_PACKET_DTS)
+               synchronized = d->dts.synchronized;
+#endif
             if (packet.dvd.first_access_unit < origin)
                goto error;
             d->anchor_bytes = packet.dvd.first_access_unit - origin;
@@ -398,6 +486,14 @@ enum rdvd_decode_result rdvd_decoder_poll(rdvd_decoder_t *d,
                goto error;
             d->pending = RDVD_PENDING_AC3;
          }
+#ifdef HAVE_RDTS_DECODER
+         else if (packet.dvd.kind == RDVD_PACKET_DTS)
+         {
+            if (!rdvd_dts_feed(&d->dts, &packet.dvd))
+               goto error;
+            d->pending = RDVD_PENDING_DTS;
+         }
+#endif
          else
          {
             if (!rdvd_lpcm_feed(&d->lpcm, &packet.dvd))

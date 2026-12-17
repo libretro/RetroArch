@@ -30,6 +30,20 @@ DEMUX_PACKET := -DRDVD_ONLY -DRDVD_WITH_DEMUX -DRDVD_WITH_PACKET
 all: $(TARGET_SOURCE_KEY) $(KEYCHECK_TARGET) $(MENU_TARGETS) $(CSS_TARGET) $(TARGET) $(TARGET_TEST) $(TARGET_TEST2) $(TARGET_TEST3) $(TARGET_TEST4) $(TARGET_TEST5) $(TARGET_TEST6) $(TARGET_TEST7) $(TARGET_TEST8) $(TARGET_TEST9) $(TARGET_TEST10) $(TARGET_TEST11)
 
 DECODER_SOURCES := ../../../formats/dvd/rdvd_decoder.c $(RDVD) ../../../formats/mpeg1/rmpeg1_ps.c ../../../formats/mpeg1/rmpeg1_video.c ../../../formats/ac3/rac3_frame.c ../../../formats/ac3/rac3_decode.c ../../../formats/ac3/rac3_encode.c ../../../formats/lpcm/rlpcm.c
+DTS_SOURCES := ../../../formats/dts/rdts.c ../../../formats/dts/rdts_decode.c
+rdvd_dts_test$(EXE): rdvd_dts_test.c $(DECODER_SOURCES) $(DTS_SOURCES) ../../../include/formats/rdvd_dts.h
+	$(CC) $(CFLAGS) -DHAVE_RDTS_DECODER rdvd_dts_test.c $(DECODER_SOURCES) $(DTS_SOURCES) -o $@ $(LDFLAGS) -lm
+
+rdvd_dts_nav_test$(EXE): rdvd_nav_test.c ../../../formats/dvd/rdvd_nav.c ../../../formats/dvd/rdvd_vm.c $(RDVD)
+	$(CC) $(CFLAGS) -DHAVE_RDTS_DECODER -DRDVD_ONLY -DRDVD_WITH_IFO -DRDVD_WITH_SOURCE rdvd_nav_test.c ../../../formats/dvd/rdvd_nav.c ../../../formats/dvd/rdvd_vm.c $(RDVD) -o $@ $(LDFLAGS)
+
+check-dts: rdvd_dts_test$(EXE) rdvd_dts_nav_test$(EXE) rdvd_dts_disc_test$(EXE)
+	python3 check_dts.py ./rdvd_dts_test$(EXE)
+	./rdvd_dts_nav_test$(EXE)
+	@mkdir -p rdvd-dts-disc-fixture
+	cd rdvd-dts-disc-fixture && ../rdvd_dts_disc_test$(EXE)
+	@rmdir rdvd-dts-disc-fixture
+
 $(TARGET_TEST10): rdvd_decoder_test.c $(DECODER_SOURCES) ../../../include/formats/rdvd_decoder.h ../mpeg2/rmpeg2_fixtures.h
 	$(CC) $(CFLAGS) rdvd_decoder_test.c $(DECODER_SOURCES) -o $@ $(LDFLAGS) -lm
 
@@ -62,6 +76,8 @@ VFS_REAL_LIBS := -lpthread -lrt
 endif
 VFS_REAL_SOURCES := ../../../formats/lpcm/rlpcm.c ../../../formats/ac3/rac3_frame.c ../../../formats/ac3/rac3_decode.c ../../../rthreads/tpool.c ../../../rthreads/retro_eventcount.c ../../../rthreads/rthreads.c ../../../features/features_cpu.c ../../../compat/fopen_utf8.c ../../../compat/compat_strl.c ../../../encodings/encoding_utf.c ../../../file/file_path.c ../../../file/file_path_io.c ../../../file/retro_dirent.c ../../../streams/file_stream.c ../../../string/rstrtod.c ../../../time/rtime.c ../../../vfs/vfs_implementation.c
 DISC_SOURCES := ../../../formats/dvd/rdvd_keycheck.c ../../../formats/mpeg1/rmpeg1_video.c ../../../formats/dvd/rdvd_css.c ../../../streams/rdvd_disc.c ../../../streams/cdfs_file.c ../../../formats/cdfs/cdfs.c ../../../streams/interface_stream.c ../../../streams/memory_stream.c ../../../string/stdstring.c ../../../lists/string_list.c ../../../compat/compat_posix_string.c ../../../compat/compat_strcasestr.c ../../../encodings/encoding_crc32.c ../../../formats/mpeg1/rmpeg1_ps.c
+rdvd_dts_disc_test$(EXE): rdvd_disc_test.c $(DISC_SOURCES) $(VFS_REAL_SOURCES) $(RDVD) $(DTS_SOURCES)
+	$(CC) $(filter-out -std=c89 -Werror,$(CFLAGS)) -std=gnu99 -DHAVE_THREADS -DHAVE_RDTS_DECODER rdvd_disc_test.c $(DISC_SOURCES) $(VFS_REAL_SOURCES) $(RDVD) $(DTS_SOURCES) -o $@ $(LDFLAGS) $(VFS_REAL_LIBS) -lm
 $(TARGET_TEST11): rdvd_disc_test.c $(DISC_SOURCES) $(VFS_REAL_SOURCES) $(RDVD)
 	$(CC) $(filter-out -std=c89 -Werror,$(CFLAGS)) -std=gnu99 -DHAVE_THREADS rdvd_disc_test.c $(DISC_SOURCES) $(VFS_REAL_SOURCES) $(RDVD) -o $@ $(LDFLAGS) $(VFS_REAL_LIBS) -lm
 $(TARGET_SOURCE_KEY): rdvd_disc_key_test.c rdvd_disc_test.c $(DISC_SOURCES) $(VFS_REAL_SOURCES) $(RDVD)
@@ -105,6 +121,8 @@ check: all
 	./$(TARGET_TEST9)
 
 clean:
+	rm -f rdvd_dts_test rdvd_dts_test.exe
+	rm -f rdvd_dts_nav_test rdvd_dts_nav_test.exe rdvd_dts_disc_test rdvd_dts_disc_test.exe
 	rm -f $(KEYCHECK_TARGET) $(MENU_TARGETS) $(CSS_TARGET) rdvd_css_disc_setup_test rdvd_css_disc_setup_test.exe
 	rm -f rdvd_disc_test rdvd_disc_test.exe
 	rm -f rdvd_disc_key_test rdvd_disc_key_test.exe
@@ -126,7 +144,7 @@ clean:
 
 	rm -f rdvd_h262_test rdvd_h262_test.exe
 
-.PHONY: all check clean
+.PHONY: all check check-dts clean
 
 rdvd_vm_test$(EXE): rdvd_vm_test.c ../../../formats/dvd/rdvd_vm.c ../../../include/formats/rdvd_vm.h
 	$(CC) $(CFLAGS) rdvd_vm_test.c ../../../formats/dvd/rdvd_vm.c -o $@ $(LDFLAGS)

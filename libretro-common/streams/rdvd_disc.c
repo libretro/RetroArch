@@ -275,9 +275,14 @@ static bool rdvd_disc_audio(rdvd_disc_t *d)
       if (index > 7)
          return false;
       format = d->vts.data[0x204 + 8 * i] >> 5;
-      if (format == 0 || format == 4)
+      if (format == 0 || format == 4
+#ifdef HAVE_RDTS_DECODER
+          || format == 6
+#endif
+          )
       {
-         d->info.audio_kind = format == 0 ? RDVD_PACKET_AC3 : RDVD_PACKET_LPCM;
+         d->info.audio_kind = format == 0 ? RDVD_PACKET_AC3 :
+               format == 4 ? RDVD_PACKET_LPCM : RDVD_PACKET_DTS;
          d->info.audio_index = index;
          return true;
       }

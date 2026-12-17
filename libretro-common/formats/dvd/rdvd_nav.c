@@ -196,7 +196,11 @@ static bool rdvd_nav_refresh(rdvd_nav_session_t *n, bool choose)
             continue;
          attr = ifo->data + base + 4 + 8 * i;
          kind = rdvd_nav_audio_kind(attr[0] >> 5);
-         supported = kind == RDVD_PACKET_AC3 || kind == RDVD_PACKET_LPCM;
+         supported = kind == RDVD_PACKET_AC3 || kind == RDVD_PACKET_LPCM
+#ifdef HAVE_RDTS_DECODER
+               || kind == RDVD_PACKET_DTS
+#endif
+               ;
          if (fallback == 15 || (!fallback_supported && supported))
          {
             fallback = i;

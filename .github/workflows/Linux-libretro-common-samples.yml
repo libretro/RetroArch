@@ -932,6 +932,7 @@ jobs:
           set -euo pipefail
           fixture=$(mktemp --suffix=.vob)
           trap 'rm -f "$fixture"' EXIT
+          make SANITIZER=address,undefined check-dts
           ffmpeg -hide_banner -loglevel error -f lavfi -i color=size=720x576:rate=25 \
             -f lavfi -i sine=sample_rate=48000 -t 0.4 \
             -c:v mpeg2video -b:v 2000k -c:a ac3 -ac 2 -ar 48000 -f dvd -y "$fixture"
@@ -958,6 +959,8 @@ jobs:
             ./rdvd_vfs_real_test "$fixture" "$reference"
             ./rdvd_decoder_test "$fixture"
           done
+          make SANITIZER=address,undefined DVD_TEST_DTS=1 -f Makefile -f ../../../../cores/libretro-media/dvd_test.mk dvdworker-test
+          python3 check_dts.py ./rdvd_dts_test ./dvdworker_test
 
       - name: Author and navigate an original DVD menu fixture
         if: matrix.group == 'formats'
@@ -2395,6 +2398,14 @@ jobs:
           timeout 120 wine ./rdvd_decoder_test.exe
           timeout 120 wine ./rdvd_vm_test.exe
           timeout 120 wine ./rdvd_nav_test.exe
+          make CC=x86_64-w64-mingw32-gcc EXE=.exe rdvd_dts_test.exe rdvd_dts_nav_test.exe
+          dts_fixture=$(mktemp --suffix=.dts)
+          trap 'rm -f "$dts_fixture"' EXIT
+          ffmpeg -hide_banner -loglevel error -f lavfi -i sine=sample_rate=48000:duration=0.07 \
+            -ac 6 -c:a dca -strict -2 -b:a 768k -y "$dts_fixture"
+          timeout 120 wine ./rdvd_dts_test.exe "$(winepath -w "$dts_fixture")"
+          timeout 120 wine ./rdvd_dts_nav_test.exe
+          rm -f "$dts_fixture"
           timeout 120 wine ./rdvd_overlay_test.exe
           timeout 120 wine ./rdvd_css_test.exe
           timeout 120 wine ./rdvd_css_disc_test.exe

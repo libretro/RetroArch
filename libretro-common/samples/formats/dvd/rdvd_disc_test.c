@@ -105,8 +105,13 @@ static void source(void)
    info = rdvd_disc_info(d);
    CHECK(info && info->titles == 1 && info->chapters == 2 &&
          info->chapter == 1);
+#ifdef HAVE_RDTS_DECODER
+   CHECK(info && info->audio_known && info->audio_kind == RDVD_PACKET_DTS &&
+         info->audio_index == 0);
+#else
    CHECK(info && info->audio_known && info->audio_kind == RDVD_PACKET_AC3 &&
          info->audio_index == 3);
+#endif
    CHECK(rdvd_disc_read(d, output, 0) == 0);
    CHECK(rdvd_disc_read(d, output, 1000) == 1000);
    CHECK(!memcmp(output, payload, 1000));

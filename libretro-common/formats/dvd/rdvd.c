@@ -1,8 +1,8 @@
 /* Copyright (C) 2026 The RetroArch team. SPDX-License-Identifier: MIT */
 /*
  * What it implements: DVD program-stream/private-packet handling,
- * LPCM/AC-3 packet assembly, SPU parsing, IFO navigation tables and VOB
- * source ranges.
+ * LPCM/AC-3 packet assembly and optional DTS core assembly, SPU parsing,
+ * IFO navigation tables and VOB source ranges.
  *
  * What it does not implement: disc authoring. VM command execution and
  * CSS decryption are separate helpers in rdvd_vm.c and rdvd_css.c.
@@ -13,15 +13,19 @@
 
 #include <formats/rdvd_lpcm.h>
 #include <formats/rdvd_ac3.h>
+#ifdef HAVE_RDTS_DECODER
+#include <formats/rdvd_dts.h>
+#endif
 #include <formats/rdvd_demux.h>
 #include <formats/rdvd_packet.h>
 #include <formats/rdvd_spu.h>
 #include <formats/rdvd_ifo.h>
 #include <formats/rdvd_source.h>
 
-/* Every piece builds by default. A test that wants only some defines
+/* Every enabled piece builds by default. DTS requires HAVE_RDTS_DECODER.
+ * A test that wants only some defines
  * RDVD_ONLY and an RDVD_WITH_<piece> per piece wanted, of LPCM, AC3,
- * DEMUX, PACKET, SPU, IFO and SOURCE. */
+ * DTS, DEMUX, PACKET, SPU, IFO and SOURCE. */
 
 #if !defined(RDVD_ONLY) || defined(RDVD_WITH_SPU)
 struct rdvd_spu_stream
@@ -292,6 +296,152 @@ enum rdvd_ac3_result rdvd_ac3_next(rdvd_ac3_t *audio,
    frame->size = info.frame_bytes;
    frame->info = info;
    return RDVD_AC3_FRAME;
+}
+#endif
+
+#if defined(HAVE_RDTS_DECODER) && (!defined(RDVD_ONLY) || defined(RDVD_WITH_DTS))
+bool rdvd_dts_init(rdvd_dts_t *audio, unsigned index,
+      uint8_t *buffer, size_t capacity)
+{
+   if (!audio)
+      return false;
+   memset(audio, 0, sizeof(*audio));
+   if (!buffer || capacity < RDVD_DTS_BUFFER_BYTES || index > 7)
+      return false;
+   audio->buffer = buffer;
+   audio->index = index;
+   return true;
+}
+
+void rdvd_dts_reset(rdvd_dts_t *audio)
+{
+   if (!audio)
+      return;
+   audio->input = NULL;
+   audio->remaining = audio->used = 0;
+   audio->synchronized = audio->borrowing = audio->failed = false;
+}
+
+bool rdvd_dts_feed(rdvd_dts_t *audio, const rdvd_packet_t *packet)
+{
+   size_t offset = 0;
+   if (!audio || !audio->buffer || audio->failed || audio->borrowing
+         || !packet || packet->kind != RDVD_PACKET_DTS
+         || packet->index != audio->index || (!packet->data && packet->size))
+      return false;
+   if (!audio->synchronized)
+   {
+      if (!packet->frame_count)
+         return true;
+      if (!packet->first_access_unit)
+         return false;
+      offset = packet->first_access_unit - 1;
+      if (offset > packet->size)
+         return false;
+      audio->synchronized = true;
+   }
+   audio->input = packet->data ? packet->data + offset : NULL;
+   audio->remaining = packet->size - offset;
+   audio->borrowing = true;
+   return true;
+}
+
+static enum rdvd_dts_result rdvd_dts_fail(rdvd_dts_t *audio)
+{
+   audio->failed = true;
+   audio->borrowing = false;
+   audio->input = NULL;
+   audio->remaining = audio->used = 0;
+   return RDVD_DTS_ERROR;
+}
+
+enum rdvd_dts_result rdvd_dts_next(rdvd_dts_t *audio,
+      rdvd_dts_frame_t *frame)
+{
+   rdts_frame_info_t info;
+   const uint8_t *data;
+   size_t available, take;
+   enum rdts_status status;
+   if (frame)
+      memset(frame, 0, sizeof(*frame));
+   if (!audio || !audio->buffer || !frame)
+      return RDVD_DTS_ERROR;
+   if (audio->failed)
+      return RDVD_DTS_ERROR;
+   if (!audio->borrowing)
+      return RDVD_DTS_MORE;
+   if (!audio->remaining)
+   {
+      audio->borrowing = false;
+      audio->input = NULL;
+      return RDVD_DTS_MORE;
+   }
+   if (audio->used && audio->used < 16)
+   {
+      take = 16 - audio->used;
+      if (take > audio->remaining)
+         take = audio->remaining;
+      memcpy(audio->buffer + audio->used, audio->input, take);
+      audio->used += take;
+      audio->input += take;
+      audio->remaining -= take;
+   }
+   data = audio->used ? audio->buffer : audio->input;
+   available = audio->used ? audio->used : audio->remaining;
+   status = rdts_parse_frame_info(data, available, &info);
+   if (status == RDTS_NEED_MORE)
+   {
+      if (!audio->used)
+      {
+         memcpy(audio->buffer, audio->input, audio->remaining);
+         audio->used = audio->remaining;
+         audio->remaining = 0;
+      }
+      audio->borrowing = false;
+      audio->input = NULL;
+      return RDVD_DTS_MORE;
+   }
+   if (status != RDTS_OK || info.kind != RDTS_KIND_CORE
+         || info.frame_bytes > RDVD_DTS_BUFFER_BYTES || !info.frame_bytes)
+      return rdvd_dts_fail(audio);
+   if (audio->used)
+   {
+      if (audio->used > info.frame_bytes)
+         return rdvd_dts_fail(audio);
+      take = info.frame_bytes - audio->used;
+      if (take > audio->remaining)
+         take = audio->remaining;
+      memcpy(audio->buffer + audio->used, audio->input, take);
+      audio->used += take;
+      audio->input += take;
+      audio->remaining -= take;
+      if (audio->used < info.frame_bytes)
+      {
+         audio->borrowing = false;
+         audio->input = NULL;
+         return RDVD_DTS_MORE;
+      }
+      frame->data = audio->buffer;
+      audio->used = 0;
+   }
+   else if (audio->remaining < info.frame_bytes)
+   {
+      memcpy(audio->buffer, audio->input, audio->remaining);
+      audio->used = audio->remaining;
+      audio->remaining = 0;
+      audio->input = NULL;
+      audio->borrowing = false;
+      return RDVD_DTS_MORE;
+   }
+   else
+   {
+      frame->data = audio->input;
+      audio->input += info.frame_bytes;
+      audio->remaining -= info.frame_bytes;
+   }
+   frame->size = info.frame_bytes;
+   frame->info = info;
+   return RDVD_DTS_FRAME;
 }
 #endif
 

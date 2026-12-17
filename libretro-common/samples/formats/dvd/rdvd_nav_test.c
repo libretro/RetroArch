@@ -403,9 +403,17 @@ static void preferred_audio(void)
    CHECK(rdvd_nav_service(n, 0, &a) == RDVD_NAV_ROUTE);
    CHECK(rdvd_nav_button_command(n, jump_title, 0));
    CHECK(rdvd_nav_service(n, 0, &a) == RDVD_NAV_ROUTE);
+#ifdef HAVE_RDTS_DECODER
+   CHECK(rdvd_nav_view(n)->audio_kind == RDVD_PACKET_DTS && rdvd_nav_view(n)->audio_index == 0);
+#else
    CHECK(rdvd_nav_view(n)->audio_kind == RDVD_PACKET_AC3 && rdvd_nav_view(n)->audio_index == 1);
+#endif
    CHECK(!rdvd_nav_control(n, RDVD_NAV_AUDIO, 7, 0));
+#ifdef HAVE_RDTS_DECODER
+   CHECK(rdvd_nav_view(n)->audio_index == 0);
+#else
    CHECK(rdvd_nav_view(n)->audio_index == 1);
+#endif
    CHECK(rdvd_nav_control(n, RDVD_NAV_AUDIO, 15, 0));
    CHECK(rdvd_nav_control(n, RDVD_NAV_ROOT_MENU, 0, 0));
    CHECK(rdvd_nav_service(n, 0, &a) == RDVD_NAV_ROUTE);

@@ -34,12 +34,14 @@ typedef struct rdvd_decoded
    rdvd_packet_t subpicture;
 } rdvd_decoded_t;
 
-/* One owner decodes MPEG-2 video and one DVD AC-3 or LPCM substream.
+/* One owner decodes MPEG-2 video and one DVD AC-3, LPCM or DTS core substream.
+ * DTS requires HAVE_RDTS_DECODER; DTS-HD extensions are not decoded.
  * Stream indices are zero-based. No filesystem, clock or presentation
  * policy: the caller supplies decrypted program-stream bytes. */
 rdvd_decoder_t *rdvd_decoder_new(unsigned video_index, unsigned audio_index);
 void rdvd_decoder_free(rdvd_decoder_t *decoder);
-/* Explicit IFO-selected codec/index. NONE disables audio; AC3/LPCM select
+/* Explicit IFO-selected codec/index. NONE disables audio; AC3/LPCM (or DTS
+ * with HAVE_RDTS_DECODER) select
  * one physical substream. Resets decode state. new() defaults to probing
  * the first supported codec at its supplied index for standalone VOBs. */
 bool rdvd_decoder_select_audio(rdvd_decoder_t *decoder,
