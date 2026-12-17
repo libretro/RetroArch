@@ -677,6 +677,12 @@ typedef struct materialui_handle
    /* Pointer info */
    menu_input_pointer_t pointer;                      /* int64_t alignment */
    menu_media_controls_t media;
+   struct
+   {
+      retro_time_t ready;
+      enum msg_hash_enums label;
+      int width, unit, index;
+   } media_tip;
    gfx_thumbnail_t browser_slots[2];
    gfx_thumbnail_t *browser_thumbnail;
    gfx_thumbnail_t *previous_picture;
@@ -10239,6 +10245,85 @@ static void materialui_draw_media_timeline(void *driver, gfx_display_t *disp,
    }
 }
 
+static enum msg_hash_enums materialui_media_tip_label(const gfx_media_view_t *view)
+{
+   unsigned i = (unsigned)view->hover;
+   unsigned end = view->layout.button_count;
+   if (view->shaders && i == --end)
+      return MENU_ENUM_LABEL_VALUE_MEDIA_TIP_SHADERS;
+   if (view->subtitle_tracks && i == --end)
+      return MENU_ENUM_LABEL_VALUE_MEDIA_TIP_SUBTITLES;
+   if (view->audio_tracks && i == --end)
+      return MENU_ENUM_LABEL_VALUE_MEDIA_TIP_AUDIO;
+   switch (i)
+   {
+      case 0:
+         return view->playback.paused ? MENU_ENUM_LABEL_VALUE_MEDIA_TIP_PLAY
+                                      : MENU_ENUM_LABEL_VALUE_MEDIA_TIP_PAUSE;
+      case 1: return MENU_ENUM_LABEL_VALUE_MEDIA_TIP_BACK;
+      case 2: return MENU_ENUM_LABEL_VALUE_MEDIA_TIP_FORWARD;
+      case 3: return view->dvd ? MENU_ENUM_LABEL_VALUE_MEDIA_TIP_DVD
+                               : MENU_ENUM_LABEL_VALUE_MEDIA_TIP_STOP;
+      case 4: return MENU_ENUM_LABEL_VALUE_MEDIA_TIP_PREVIOUS;
+      case 5: return MENU_ENUM_LABEL_VALUE_MEDIA_TIP_NEXT;
+      default: return MENU_ENUM_LABEL_VALUE_MEDIA_TIP_SETTINGS;
+   }
+}
+
+static void materialui_draw_media_tip(materialui_handle_t *mui,
+      gfx_display_t *disp, video_frame_info_t *info)
+{
+   const gfx_media_view_t *view = &mui->media.view;
+   const font_data_t *font = mui->font_data.hint.font;
+   const gfx_media_rect_t *button;
+   enum msg_hash_enums label;
+   const char *text;
+   int unit = view->layout.unit;
+   int w = VIDEO_SCALE_W(info->dims), pad = unit/3;
+   int x, y, width;
+   float fill[16], scale;
+   if (!view->visible || view->dragging || unit <= 0 ||
+         (unsigned)view->hover >= view->layout.button_count ||
+         mui->pointer.type != MENU_POINTER_MOUSE ||
+         (mui->pointer.flags & MENU_INP_PTR_FLG_PRESSED) ||
+         !font || font->size <= 0 || w <= 4*pad)
+   {
+      mui->media_tip.ready = 0;
+      return;
+   }
+   label = materialui_media_tip_label(view);
+   if (!mui->media_tip.ready || mui->media_tip.index != view->hover ||
+         mui->media_tip.label != label || mui->media_tip.unit != unit)
+   {
+      mui->media_tip.index = view->hover;
+      mui->media_tip.label = label;
+      mui->media_tip.unit = unit;
+      mui->media_tip.ready = info->frame_time + 400000;
+      mui->media_tip.width = 0;
+   }
+   if (info->frame_time < mui->media_tip.ready)
+      return;
+   text = msg_hash_to_str(label);
+   scale = unit*0.75f/font->size;
+   if (!mui->media_tip.width)
+      mui->media_tip.width = font_driver_get_message_width((void*)font,text,strlen(text),scale);
+   width = mui->media_tip.width;
+   if (width > w-4*pad)
+   {
+      scale *= (float)(w-4*pad)/width;
+      width = w-4*pad;
+   }
+   width += 2*pad;
+   button = &view->layout.buttons[view->hover];
+   x = MAX(pad,MIN(button->x+(button->w-width)/2,w-width-pad));
+   y = MAX(0,view->layout.panel.y-unit-3*pad);
+   hex32_to_rgba_normalized(0xF5F5F5,fill,1.0f);
+   materialui_draw_indicator(mui,disp,info->userdata,info->dims,
+         x,y,width,unit+2*pad,pad,fill);
+   gfx_display_draw_text(font,text,x+width/2,y+pad+unit*3/4,info->dims,
+         0x202020FF,TEXT_ALIGN_CENTER,scale,false,0.0f,false);
+}
+
 static bool materialui_draw_media_button(void *driver, gfx_display_t *disp,
       void *userdata, unsigned dims, const gfx_media_rect_t *button,
       bool primary, bool paused, bool focused)
@@ -10504,6 +10589,7 @@ draw_viewer:
          video_info->dims, mui->font_data.hint.font,
          materialui_draw_media_button,
          materialui_draw_media_timeline, mui);
+   materialui_draw_media_tip(mui,p_disp,video_info);
    if (mui->media.view.settings_preview)
    {
       unsigned preview_width = video_width / 4;
