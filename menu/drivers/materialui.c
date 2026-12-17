@@ -5105,7 +5105,7 @@ static void materialui_render(void *data,
    unsigned dims_w = VIDEO_SCALE_W(dims);
    unsigned dims_h = VIDEO_SCALE_H(dims);
    size_t i, scan_begin = 0, scan_end;
-   size_t scan_selection, gap_begin = (size_t)-1, gap_end = 0;
+   size_t scan_selection, scan_sidebar, gap_begin = (size_t)-1, gap_end = 0;
    bool stream_rows, desktop_rows;
    float scroll_y_max;
    float overscroll_max;
@@ -5448,12 +5448,12 @@ static void materialui_render(void *data,
        && (!(mui->flags & MUI_FLAG_OVERSCROLL_ACTIVE)))
       mui->scroll_y = materialui_clamp_scroll(mui->scroll_y, scroll_y_max);
 
-   /* Desktop can reuse the visible range once the sidebar has
-    * caught up and a full pass has retired the old selection. */
+   /* A complete pass retires rows outside the visible and preload
+    * ranges, except for the previous sidebar while artwork loads. */
    scan_selection = selection;
+   scan_sidebar   = mui->desktop_thumbnail_last_selection;
    desktop_rows = materialui_render_process_entry == materialui_render_process_entry_playlist_desktop;
-   stream_rows = (desktop_rows && selection < entries_end
-         && mui->desktop_thumbnail_last_selection == selection)
+   stream_rows = (desktop_rows && selection < entries_end)
          || materialui_render_process_entry == materialui_render_process_entry_playlist_thumb_list
          || materialui_render_process_entry == materialui_render_process_entry_playlist_dual_icon;
    scan_end = entries_end;
@@ -5484,6 +5484,19 @@ static void materialui_render(void *data,
          }
          scan_begin = MIN(scan_begin, preload_begin);
          scan_end   = MAX(scan_end, preload_end);
+
+         /* Tick retained artwork exactly once even when it falls
+          * outside both ranges. It cannot be the selected row. */
+         if (scan_sidebar < entries_end
+               && (scan_sidebar < scan_begin || scan_sidebar >= scan_end
+                  || (scan_sidebar >= gap_begin && scan_sidebar < gap_end)))
+         {
+            materialui_node_t *sidebar = (materialui_node_t*)list->list[scan_sidebar].userdata;
+            if (sidebar)
+               materialui_render_process_entry_playlist_desktop(mui, menu_st,
+                     sidebar, scan_sidebar, selection, list->list[scan_sidebar].entry_idx,
+                     false, false, thumbnail_upscale_threshold, network_on_demand_thumbnails);
+         }
       }
    }
    mui->first_onscreen_entry = 0;
@@ -5660,7 +5673,8 @@ static void materialui_render(void *data,
    }
 
    mui->thumbnail_scan_size = (stream_rows && i == scan_end && first_entry_found
-         && (!desktop_rows || scan_selection == selection)
+         && (!desktop_rows || (scan_selection == selection
+            && scan_sidebar == mui->desktop_thumbnail_last_selection))
          && header_height == p_disp->header_height) ? entries_end : 0;
    mui->thumbnail_scan_selection = desktop_rows ? selection : (size_t)-1;
    mui->thumbnail_scan_scroll = mui->scroll_y;

@@ -208,6 +208,21 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
             CHECK("desktop selection change retires previous neighbours",
                   nodes[11].thumbnails.primary.status == GFX_THUMBNAIL_STATUS_UNKNOWN
                   && nodes[13].thumbnails.secondary.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
+            nodes[24].thumbnails.primary.delay_timer = 1;
+            gfx_thumbnail_reset(&nodes[12].thumbnails.secondary);
+            materialui_render(mui, mui->last_dims, false);
+            CHECK("desktop skips idle rows while retaining previous sidebar",
+                  mui->desktop_thumbnail_last_selection == 12
+                  && nodes[12].thumbnails.primary.status == GFX_THUMBNAIL_STATUS_MISSING
+                  && nodes[12].thumbnails.secondary.delay_timer == 1
+                  && nodes[24].thumbnails.primary.delay_timer == 1);
+            gfx_thumbnail_set_missing(&nodes[36].thumbnails.primary);
+            gfx_thumbnail_set_missing(&nodes[36].thumbnails.secondary);
+            materialui_render(mui, mui->last_dims, false);
+            materialui_render(mui, mui->last_dims, false);
+            CHECK("desktop retires previous sidebar after artwork changes",
+                  mui->desktop_thumbnail_last_selection == 36
+                  && nodes[12].thumbnails.primary.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
             menu_st->selection_ptr = saved_selection;
          }
          mui->desktop_thumbnail_last_selection = previous;
