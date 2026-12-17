@@ -279,6 +279,34 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
                   !cache->icons[3].image);
             materialui_context_destroy_playlist_icons(mui);
          }
+#ifdef HAVE_RPNG
+         if (!native_gpu && cache->size == ARRAY_SIZE(names))
+         {
+            unsigned saved_uploads = uploads;
+            uint32_t saved_pixels = uploaded_pixels;
+            uint32_t saved_hash = media_archive_upload_hash;
+            fill_pathname_join(mui->sysicons_path, dir, "art", sizeof(mui->sysicons_path));
+            materialui_context_reset_playlist_icons(mui);
+            CHECK("old playlist artwork is pending at rebuild",
+                  cache->icons[0].image && cache->icons[0].image->decoding);
+            materialui_refresh_playlist_icon_list(mui, mui->sysicons_path, true, true);
+            materialui_context_reset_playlist_icons(mui);
+            for (i = 0; i < cache->size; i++)
+               wait_playlist_artwork(&cache->icons[i]);
+            CHECK("reordered playlists keep artwork with its filename",
+                  cache->size == 2
+                  && string_is_equal(cache->icons[0].playlist_file, "Aardvark.lpl")
+                  && string_is_equal(cache->icons[1].playlist_file, "Alpha.lpl")
+                  && cache->icons[0].image && !cache->icons[0].image->decoding
+                  && !cache->icons[0].image->handle
+                  && cache->icons[1].image && cache->icons[1].image->handle);
+            CHECK("retired cache does not upload a second PNG", uploads == saved_uploads + 1);
+            materialui_context_destroy_playlist_icons(mui);
+            uploads = saved_uploads;
+            uploaded_pixels = saved_pixels;
+            media_archive_upload_hash = saved_hash;
+         }
+#endif
          settings->bools.menu_texture_mipmapping = mip;
          gfx_display_texture_filter();
          strlcpy(mui->sysicons_path, saved_path, sizeof(mui->sysicons_path));

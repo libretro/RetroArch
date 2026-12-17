@@ -139,6 +139,9 @@ with tempfile.TemporaryDirectory(prefix='rgui-media-') as temp:
   # A separate artwork directory lets the same playlist recover after a miss.
   import base64
   (icons/'art').mkdir()
+  # Rebuilding from this directory moves Alpha from index zero to one.
+  for name in ('Aardvark','Alpha'):
+   (icons/'art'/(name+'.lpl')).touch()
   (icons/'art'/'Alpha.png').write_bytes(base64.b64decode(
    'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4z8DwHwQBEPgD/U6VwW8AAAAASUVORK5CYII='))
   env['MEDIA_TEST_PLAYLIST_ICONS']=str(icons)
