@@ -9506,7 +9506,7 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
          else
          {
             thumbnail_box_width   = view_width - (int)(margin * 4);
-            primary_thumbnail_x   = (int)(margin);
+            primary_thumbnail_x   = (view_width - thumbnail_box_width) / 2;
             secondary_thumbnail_x = primary_thumbnail_x;
          }
       }
