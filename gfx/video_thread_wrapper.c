@@ -4951,17 +4951,18 @@ static bool video_thread_frame(void *data, const void *frame_,
       else if (src)
       {
          uint64_t c0 = timed ? (uint64_t)cpu_features_get_perf_counter() : 0;
-         if (pitch == copy_stride)
+         if (pitch == row_bytes && copy_stride == row_bytes)
             memcpy(dst, src, (size_t)height * copy_stride);
          else
          {
             unsigned i;
-            for (i = 0; i < height; i++, src += pitch, dst += copy_stride)
-               memcpy(dst, src, row_bytes);
+            for (i = 0; i < height; i++)
+               memcpy(dst + (size_t)i * copy_stride,
+                     src + (size_t)i * pitch, row_bytes);
          }
          if (timed)
             c_copy = (uint64_t)cpu_features_get_perf_counter() - c0;
-         copied = (size_t)height * copy_stride;
+         copied = (size_t)height * row_bytes;
          thr->frame.rep.mem = -1;
          if (repeat && hw_slot < 0)
          {
