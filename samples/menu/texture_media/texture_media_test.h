@@ -336,7 +336,7 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
                   materialui_header_title(mui) == mui->menu_title);
             mui->flags |= MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS;
             CHECK("Header borrows browser filename",
-                  materialui_header_title(mui) == mui->browser_name);
+                  materialui_header_title(mui) == materialui_browser_name(mui));
             mui->browser_path[0] = 0;
             CHECK("Header uses formatted label outside browser",
                   materialui_header_title(mui) == mui->fullscreen_thumbnail_label);
@@ -2523,6 +2523,9 @@ int main(int argc,char **argv)
             list->list[0].type = FILE_TYPE_IMAGEVIEWER;
             list->list[0].path = (char*)"first.png";
             materialui_browser_update(viewer, menu_st, false);
+            CHECK("Browser path owns the archive filename",
+                  materialui_browser_name(viewer) == viewer->browser_path + strlen("media.zip#")
+                  && !strcmp(materialui_browser_name(viewer), "first.png"));
             list->list[0].path = (char*)"second.png";
             materialui_browser_update(viewer, menu_st, false);
             CHECK("another image at the archive root keeps the archive separator",
@@ -2537,6 +2540,21 @@ int main(int argc,char **argv)
             materialui_browser_update(viewer, menu_st, false);
             CHECK("switching to a movie inside the same archive clears the path",
                   !*viewer->browser_path);
+            CHECK("Browser path reset clears the borrowed name",
+                  !viewer->browser_name_offset && !*materialui_browser_name(viewer));
+            {
+               char oversized[sizeof(viewer->browser_path)];
+               memset(oversized, 'a', sizeof(oversized));
+               memcpy(oversized + sizeof(oversized) - 5, ".png", 5);
+               list->list[0].type = FILE_TYPE_IMAGEVIEWER;
+               list->list[0].path = oversized;
+               materialui_browser_update(viewer, menu_st, false);
+               CHECK("Browser path rejects truncated preview names",
+                     !*viewer->browser_path && !viewer->browser_name_offset
+                     && !viewer->browser_preview && !*viewer->browser_directory);
+               list->list[0].type = FILE_TYPE_MOVIE;
+               list->list[0].path = movie;
+            }
             CHECK("History directory retains the separator and reuses siblings",
                   !materialui_history_directory(viewer, "art/sub/a.png", 8)
                   && !strcmp(viewer->browser_directory, "art/sub/")
@@ -2551,7 +2569,7 @@ int main(int argc,char **argv)
             parent->path = directory;
             materialui_browser_update(viewer, menu_st, false);
             CHECK("the same movie resolves outside the archive",
-                  string_is_equal(viewer->browser_name, movie));
+                  string_is_equal(materialui_browser_name(viewer), movie));
             list->list[0].type = FILE_TYPE_DIRECTORY;
             materialui_browser_update(viewer, menu_st, false);
             CHECK("a directory with the cached movie name clears the preview",
@@ -2559,7 +2577,7 @@ int main(int argc,char **argv)
             list->list[0].type = FILE_TYPE_MOVIE;
             materialui_browser_update(viewer, menu_st, false);
             CHECK("the movie resolves again after a same-name directory",
-                  string_is_equal(viewer->browser_name, movie));
+                  string_is_equal(materialui_browser_name(viewer), movie));
             list->list[0].path = (char*)"unsupported.avi";
             materialui_browser_update(viewer, menu_st, false);
             CHECK("a replaced movie row does not inherit the previous format",
@@ -2579,7 +2597,7 @@ int main(int argc,char **argv)
       {
          unsigned dims = viewer->last_dims;
          unsigned pane = viewer->browser_pane_width;
-         char initial = viewer->browser_name[0];
+         char initial = viewer->browser_path[viewer->browser_name_offset];
          viewer->last_dims = VIDEO_SCALE_PACK(1280, 720);
          viewer->browser_pane_width = 480;
          {
@@ -2591,12 +2609,12 @@ int main(int argc,char **argv)
                   && viewer->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
          }
          /* Selection changed before the old preview was redrawn. */
-         viewer->browser_name[0] = '?';
+         viewer->browser_path[viewer->browser_name_offset] = '?';
          test_release(viewer, 1000, 360);
          CHECK("a stale preview tap cannot open the new selection",
                !test_showing(viewer)
                && viewer->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
-         viewer->browser_name[0] = initial;
+         viewer->browser_path[viewer->browser_name_offset] = initial;
          {
             struct item_file *item = &list->list[menu_st->selection_ptr];
             char *path = item->path;
@@ -2653,16 +2671,16 @@ int main(int argc,char **argv)
             !viewer->media.settings_returning);
       viewer->browser_thumbnail.status = GFX_THUMBNAIL_STATUS_UNKNOWN;
       {
-         char initial = viewer->browser_name[0];
+         char initial = viewer->browser_path[viewer->browser_name_offset];
          size_t selected = menu_st->selection_ptr;
          /* The old row now belongs to a different file. */
-         viewer->browser_name[0] = '?';
+         viewer->browser_path[viewer->browser_name_offset] = '?';
          viewer->media.settings_returning = true;
          materialui_media_settings_show(viewer);
          CHECK("a removed file cannot reopen the replacement row",
                !test_showing(viewer) && !viewer->media.settings_returning
                && menu_st->selection_ptr == selected);
-         viewer->browser_name[0] = initial;
+         viewer->browser_path[viewer->browser_name_offset] = initial;
          {
             struct item_file *item = &list->list[selected];
             unsigned type = item->type;

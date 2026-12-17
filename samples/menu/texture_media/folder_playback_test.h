@@ -371,7 +371,7 @@ static bool media_folder_drive(struct menu_state *menu_st,
       if (!entries || stage(viewer) != 3) return false;
       for (selected = 0; selected < entries->size; selected++)
          if (string_is_equal(entries->list[selected].path,
-                  ((materialui_handle_t*)viewer)->browser_name))
+                  materialui_browser_name((materialui_handle_t*)viewer)))
             break;
       if (selected == entries->size) return false;
 #endif
