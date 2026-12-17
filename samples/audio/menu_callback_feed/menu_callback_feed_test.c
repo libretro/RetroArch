@@ -51,7 +51,7 @@ static bool test_record(void *data, const struct record_audio_data *audio)
 }
 
 static const record_driver_t test_recorder = {
-   NULL, NULL, NULL, test_record, NULL, "test"
+   NULL, NULL, NULL, test_record, NULL, "test", NULL
 };
 
 static void *test_init(const char *device, unsigned rate, unsigned latency,

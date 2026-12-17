@@ -196,5 +196,5 @@ const record_driver_t record_wav = {
    NULL,
    record_wav_push_audio,
    record_wav_finalize,
-   "wav",
+   "wav", NULL,
 };

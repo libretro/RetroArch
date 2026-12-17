@@ -600,7 +600,7 @@ static bool rec_push_audio(void *d, const struct record_audio_data *a)
    rec_frames += a->frames;
    return true;
 }
-static record_driver_t rec_driver = { NULL, NULL, NULL, rec_push_audio, NULL, "capture" };
+static record_driver_t rec_driver = { NULL, NULL, NULL, rec_push_audio, NULL, "capture", NULL };
 
 /* A 5.1 core recorded: the recorder opened in the core's layout gets
  * its six channels as they are; a stereo batch meanwhile lands in the

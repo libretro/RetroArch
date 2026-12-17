@@ -112,6 +112,11 @@ struct record_audio_data
    size_t frames;
 };
 
+/* Fill a recorder-owned span with interleaved native int16 samples.
+ * The source and fill callback are borrowed for this push only. */
+typedef void (*record_audio_fill_t)(int16_t *dst, const void *source,
+      size_t first_frame, size_t frames);
+
 typedef struct record_driver
 {
    void *(*init)(const struct record_params *params);
@@ -122,6 +127,8 @@ typedef struct record_driver
          const struct record_audio_data *audio_data);
    bool  (*finalize)(void *data);
    const char *ident;
+   bool (*push_audio_convert)(void *data, size_t frames, unsigned channels,
+         record_audio_fill_t fill, const void *source);
 } record_driver_t;
 
 

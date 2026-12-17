@@ -513,7 +513,7 @@ const record_driver_t record_vulkan = {
    NULL,
    rvk_audio,
    rvk_finalize,
-   "vulkan"
+   "vulkan", NULL
 };
 bool record_vulkan_frame_info(struct video_frame_info *info, bool capture)
 {

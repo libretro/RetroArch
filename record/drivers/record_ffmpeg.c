@@ -3058,5 +3058,5 @@ const record_driver_t record_ffmpeg = {
    ffmpeg_push_video,
    ffmpeg_push_audio,
    ffmpeg_finalize,
-   "ffmpeg",
+   "ffmpeg", NULL,
 };

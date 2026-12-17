@@ -710,5 +710,5 @@ const record_driver_t record_avfoundation = {
    avfoundation_record_push_video,
    avfoundation_record_push_audio,
    avfoundation_record_finalize,
-   "avfoundation"
+   "avfoundation", NULL
 };

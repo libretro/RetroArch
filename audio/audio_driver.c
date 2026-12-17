@@ -10419,12 +10419,36 @@ menu_device_write:
 }
 #endif
 
+struct audio_record_conversion
+{
+   const void *data;
+   uint32_t layout, output_layout;
+   unsigned channels;
+   bool floating;
+};
+
+static void audio_driver_record_convert(int16_t *dst, const void *context,
+      size_t first, size_t frames)
+{
+   const struct audio_record_conversion *src = (const struct audio_record_conversion*)context;
+   size_t offset = first * src->channels;
+   if (!src->floating)
+      audio_layout_remap_s16(dst, src->output_layout,
+            (const int16_t*)src->data + offset, src->layout, frames);
+   else if (src->output_layout == src->layout)
+      convert_float_to_s16(dst, (const float*)src->data + offset, frames * src->channels);
+   else
+      audio_layout_remap_f32_to_s16(dst, src->output_layout,
+            (const float*)src->data + offset, src->layout, frames);
+}
+
 /* Recording keeps its native int16 bypass; conversion/remap uses one chunk. */
 static void audio_driver_record_push(audio_driver_state_t *audio_st,
       const void *data, size_t frames, unsigned channels, uint32_t layout, bool is_float)
 {
    recording_state_t *record_st = recording_state_get_ptr();
    struct record_audio_data ffemu_data;
+   struct audio_record_conversion conversion;
    uint32_t rlayout   = record_st->layout ? record_st->layout : AUDIO_LAYOUT_STEREO;
    unsigned rchannels = record_st->channels ? record_st->channels : 2;
    size_t capacity, need;
@@ -10454,22 +10478,30 @@ static void audio_driver_record_push(audio_driver_state_t *audio_st,
       ? (AUDIO_CHUNK_SIZE_NONBLOCKING >> 1) : frames;
    need = capacity * (channels > rchannels ? channels : rchannels);
    /* Init reserves one full-width slice in arena_int16. */
-   if (!audio_st->record_remap || need > audio_st->record_remap_frames)
+   if (!record_st->driver->push_audio_convert &&
+         (!audio_st->record_remap || need > audio_st->record_remap_frames))
       return;
+   conversion.layout = layout;
+   conversion.output_layout = rlayout;
+   conversion.channels = channels;
+   conversion.floating = is_float;
    while (frames)
    {
       size_t n = frames > capacity ? capacity : frames;
-      if (!is_float)
-         audio_layout_remap_s16(audio_st->record_remap, rlayout,
-               (const int16_t*)data, layout, n);
-      else if (rlayout == layout)
-         convert_float_to_s16(audio_st->record_remap, (const float*)data, n * channels);
+      conversion.data = data;
+      if (record_st->driver->push_audio_convert)
+      {
+         if (!record_st->driver->push_audio_convert(record_st->data, n, rchannels,
+                  audio_driver_record_convert, &conversion))
+            return;
+      }
       else
-         audio_layout_remap_f32_to_s16(audio_st->record_remap, rlayout,
-               (const float*)data, layout, n);
-      ffemu_data.data   = audio_st->record_remap;
-      ffemu_data.frames = n;
-      record_st->driver->push_audio(record_st->data, &ffemu_data);
+      {
+         audio_driver_record_convert(audio_st->record_remap, &conversion, 0, n);
+         ffemu_data.data   = audio_st->record_remap;
+         ffemu_data.frames = n;
+         record_st->driver->push_audio(record_st->data, &ffemu_data);
+      }
       data = (const uint8_t*)data + n * channels * (is_float ? sizeof(float) : sizeof(int16_t));
       frames -= n;
    }

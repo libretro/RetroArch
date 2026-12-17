@@ -734,7 +734,7 @@ static bool session_record(void *data, const struct record_video_data *video)
 }
 
 static const record_driver_t session_recorder = {
-   NULL, NULL, session_record, NULL, NULL, "session"
+   NULL, NULL, session_record, NULL, NULL, "session", NULL
 };
 
 /* Console k hands over a w x h frame of @value */

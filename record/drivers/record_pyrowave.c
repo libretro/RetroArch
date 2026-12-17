@@ -431,16 +431,16 @@ static void record_pyrowave_release_context(void *data)
    record_pyrowave_retired = (record_pyrowave_context_t*)data;
 }
 
-static bool record_pyrowave_audio_block(record_pyrowave_context_t *c,
-      const struct record_audio_data *audio)
+static bool record_pyrowave_audio_blocks(record_pyrowave_context_t *c,
+      const struct record_audio_data *audio, unsigned channels, record_audio_fill_t fill)
 {
-   const int16_t *source;
-   size_t remaining;
+   size_t first = 0, remaining;
    if (!c->pcm || !c->armed || (audio && !audio->frames)) return true;
    if (retro_atomic_load_acquire_int(&c->stop) || retro_atomic_load_acquire_int(&c->failed)) return false;
-   if (!audio || !audio->data || (video_state_get_ptr()->av_info.timing.sample_rate != c->config.audio_rate)
+   if (!audio || !audio->data || channels != c->config.audio_channels
+         || video_state_get_ptr()->av_info.timing.sample_rate != c->config.audio_rate
          || c->samples > UINT64_MAX - audio->frames) goto error;
-   source = (const int16_t*)audio->data; remaining = audio->frames;
+   remaining = audio->frames;
    while (remaining)
    {
       void *span;
@@ -450,27 +450,36 @@ static bool record_pyrowave_audio_block(record_pyrowave_context_t *c,
       if (result == RECORD_GPU_QUEUE_ERROR) goto error;
       if (result == RECORD_GPU_QUEUE_OK)
       {
-         samples = frames * c->config.audio_channels;
+         const int16_t *pcm;
+         samples = frames * channels;
          if (samples * 2 > capacity) { record_pyrowave_pcm_cancel(c->pcm); goto error; }
          /* The worker owns the pool span after submit. PCM on the wire is LE. */
-#ifdef LSB_FIRST
-         memcpy(span, source, samples * sizeof(*source));
-#else
+         if (fill)
+         {
+            fill((int16_t*)span, audio->data, first, frames);
+            pcm = (const int16_t*)span;
+         }
+         else
+            pcm = (const int16_t*)audio->data + first * channels;
+#ifdef MSB_FIRST
          {
             size_t i;
             for (i = 0; i < samples; i++)
             {
-               uint16_t value = (uint16_t)source[i];
+               uint16_t value = (uint16_t)pcm[i];
                ((uint8_t*)span)[2 * i] = (uint8_t)value;
                ((uint8_t*)span)[2 * i + 1] = (uint8_t)(value >> 8);
             }
          }
+#else
+         if (!fill)
+            memcpy(span, pcm, samples * sizeof(*pcm));
 #endif
          if (!record_pyrowave_pcm_submit(c->pcm, c->samples, frames))
          { record_pyrowave_pcm_cancel(c->pcm); goto error; }
          record_pyrowave_dispatch_notify(c->job);
       }
-      c->samples += frames; source += frames * c->config.audio_channels; remaining -= frames;
+      c->samples += frames; first += frames; remaining -= frames;
    }
    return true;
 error:
@@ -481,7 +490,17 @@ error:
 static bool record_pyrowave_audio(void *data, const struct record_audio_data *audio)
 {
    record_pyrowave_context_t *c = (record_pyrowave_context_t*)data;
-   return c->frontend || record_pyrowave_audio_block(c, audio);
+   return c->frontend || record_pyrowave_audio_blocks(c, audio, c->config.audio_channels, NULL);
+}
+
+static bool record_pyrowave_audio_convert(void *data, size_t frames, unsigned channels,
+      record_audio_fill_t fill, const void *source)
+{
+   record_pyrowave_context_t *c = (record_pyrowave_context_t*)data;
+   struct record_audio_data audio;
+   audio.data = source;
+   audio.frames = frames;
+   return c->frontend || record_pyrowave_audio_blocks(c, &audio, channels, fill);
 }
 static int record_pyrowave_mixed_audio(void *user, const void *data,
       size_t remaining, bool floating, uint64_t pts)
@@ -540,7 +559,7 @@ static bool record_pyrowave_tap_remove(record_pyrowave_context_t *c)
 
 const record_driver_t record_pyrowave = {
    record_pyrowave_init, record_pyrowave_release_context, NULL, record_pyrowave_audio,
-   record_pyrowave_finalize, "pyrowave"
+   record_pyrowave_finalize, "pyrowave", record_pyrowave_audio_convert
 };
 
 bool record_pyrowave_frame_info(struct video_frame_info *info, bool capture)
@@ -941,7 +960,7 @@ void record_pyrowave_poll(void)
    }
 }
 #else
-const record_driver_t record_pyrowave = { NULL, NULL, NULL, NULL, NULL, "pyrowave" };
+const record_driver_t record_pyrowave = { NULL, NULL, NULL, NULL, NULL, "pyrowave", NULL };
 bool record_pyrowave_frontend_active(void) { return false; }
 bool record_pyrowave_frontend_pause(void) { return false; }
 bool record_pyrowave_reset_pending(void) { return false; }

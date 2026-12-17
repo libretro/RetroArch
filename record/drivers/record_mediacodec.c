@@ -484,7 +484,7 @@ failed:
    return false;
 }
 const record_driver_t record_mediacodec = {record_mc_init, record_mc_release,
-      NULL, record_mc_audio, record_mc_finalize, "mediacodec"};
+      NULL, record_mc_audio, record_mc_finalize, "mediacodec", NULL};
 
 void record_mediacodec_frame_info(struct video_frame_info *info, bool capture)
 {
@@ -754,7 +754,7 @@ void record_mediacodec_poll(void)
 }
 #else
 const record_driver_t record_mediacodec
-      = {NULL, NULL, NULL, NULL, NULL, "mediacodec"};
+      = {NULL, NULL, NULL, NULL, NULL, "mediacodec", NULL};
 void record_mediacodec_frame_info(struct video_frame_info *info, bool capture)
 {
    (void)capture;

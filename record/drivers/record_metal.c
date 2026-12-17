@@ -248,7 +248,7 @@ static bool record_metal_audio(void *data,const struct record_audio_data *audio)
    }
    ctx->audio_frames+=audio->frames; return true;
 }
-const record_driver_t record_metal={record_metal_init,record_metal_release,NULL,record_metal_audio,record_metal_finalize,"metal"};
+const record_driver_t record_metal={record_metal_init,record_metal_release,NULL,record_metal_audio,record_metal_finalize,"metal", NULL};
 void record_metal_frame_info(struct video_frame_info *info,bool capture)
 {
    record_metal_context_t *ctx=record_metal_active;
@@ -361,7 +361,7 @@ void record_metal_poll(void)
    }
 }
 #else
-const record_driver_t record_metal={NULL,NULL,NULL,NULL,NULL,"metal"};
+const record_driver_t record_metal={NULL,NULL,NULL,NULL,NULL,"metal", NULL};
 void record_metal_frame_info(struct video_frame_info *info,bool capture)
 {
    (void)capture; info->recording_gpu=NULL; info->recording_gpu_timestamp=0;

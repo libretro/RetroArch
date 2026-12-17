@@ -808,6 +808,24 @@ static bool record_capture(void *data, const struct record_audio_data *io)
    record_calls++;
    return true;
 }
+static bool record_capture_convert(void *data, size_t frames, unsigned channels,
+      record_audio_fill_t fill, const void *source)
+{
+   int16_t span[29 * AUDIO_PIPE_CANON_CHANNELS];
+   size_t first = 0;
+   CHECK(channels == record_state.channels);
+   while (first < frames)
+   {
+      struct record_audio_data block;
+      block.frames = frames - first < 29 ? frames - first : 29;
+      block.data = span;
+      fill(span, source, first, block.frames);
+      record_capture(data, &block);
+      first += block.frames;
+   }
+   return true;
+}
+
 static void check_record_chunks(void)
 {
    static const unsigned layouts[] = { AUDIO_SPEAKER_FRONT_CENTER,
@@ -868,6 +886,13 @@ static void check_record_chunks(void)
             audio_driver_record_push(&st, input, 5000, channels, layouts[from], lane);
             CHECK(realloc_calls == before && record_made == 5000);
             free(st.record_remap);
+            st.record_remap = NULL;
+            st.record_remap_frames = 0;
+            driver.push_audio_convert = record_capture_convert;
+            record_made = record_calls = 0;
+            audio_driver_record_push(&st, input, 5000, channels, layouts[from], lane);
+            CHECK(record_made == 5000 && realloc_calls == before);
+            driver.push_audio_convert = NULL;
          }
    /* No staging carved (a driver that never initialised): the push
     * drops the audio rather than allocating on the callback. */

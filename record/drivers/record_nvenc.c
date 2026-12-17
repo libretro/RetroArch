@@ -315,7 +315,7 @@ static bool record_nvenc_audio(void *data, const struct record_audio_data *audio
 }
 
 const record_driver_t record_nvenc = {
-   record_nvenc_init, record_nvenc_release, NULL, record_nvenc_audio, record_nvenc_finalize, "nvenc"
+   record_nvenc_init, record_nvenc_release, NULL, record_nvenc_audio, record_nvenc_finalize, "nvenc", NULL
 };
 
 void record_nvenc_frame_info(struct video_frame_info *info, bool capture)
@@ -502,7 +502,7 @@ void record_nvenc_poll(void)
    }
 }
 #else
-const record_driver_t record_nvenc = { NULL, NULL, NULL, NULL, NULL, "nvenc" };
+const record_driver_t record_nvenc = { NULL, NULL, NULL, NULL, NULL, "nvenc", NULL };
 void record_nvenc_frame_info(struct video_frame_info *info, bool capture)
 {
    (void)capture;
