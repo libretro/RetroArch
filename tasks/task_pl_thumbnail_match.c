@@ -125,7 +125,7 @@ typedef struct pl_thumb_match_entry
 typedef struct pl_thumb_match_core
 {
    char *core_path;    /* "" for an entry without one */
-   char *db_name;      /* NULL: none; the content's folder stands in */
+   const char *db_name; /* After core_path in the same allocation, or NULL */
 } pl_thumb_match_core_t;
 
 typedef struct pl_thumb_match
@@ -219,10 +219,7 @@ static void pl_thumb_match_cores_free(pl_thumb_match_core_t *cores,
 {
    size_t i;
    for (i = 0; i < count; i++)
-   {
       free(cores[i].core_path);
-      free(cores[i].db_name);
-   }
    free(cores);
 }
 
@@ -1721,6 +1718,8 @@ static size_t pl_thumb_match_cores(playlist_t *playlist,
    {
       pl_thumb_match_core_t *grown;
       const char *core_path;
+      size_t path_size, db_size;
+      char *copy;
       const char *db_name                = NULL;
       const struct playlist_entry *entry = NULL;
 
@@ -1737,11 +1736,25 @@ static size_t pl_thumb_match_cores(playlist_t *playlist,
             (count + 1) * sizeof(*cores))))
          break;
       cores = grown;
-      if (!(cores[count].core_path = strdup(core_path)))
-         break;
+      /* A rematch can keep the cores beyond the playlist lend. Keep
+       * both strings together so they survive a move of the array. */
       playlist_get_db_name(playlist, i, &db_name);
-      cores[count].db_name = string_is_empty(db_name)
-         ? NULL : strdup(db_name);
+      path_size = strlen(core_path) + 1;
+      db_size   = string_is_empty(db_name) ? 0 : strlen(db_name) + 1;
+      copy = db_size <= (size_t)-1 - path_size
+         ? (char*)malloc(path_size + db_size) : NULL;
+      if (!copy)
+      {
+         /* Retain the folder fallback if only the path fits. */
+         if (!db_size || !(copy = (char*)malloc(path_size)))
+            break;
+         db_size = 0;
+      }
+      memcpy(copy, core_path, path_size);
+      if (db_size)
+         memcpy(copy + path_size, db_name, db_size);
+      cores[count].core_path = copy;
+      cores[count].db_name   = db_size ? copy + path_size : NULL;
       count++;
    }
    *out = cores;

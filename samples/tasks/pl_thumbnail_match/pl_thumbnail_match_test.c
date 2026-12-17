@@ -1316,6 +1316,16 @@ static void lane_history(void)
    task_queue_init(false, NULL);
    playlist = playlist_init(config);
    CHECK(playlist && playlist_size(playlist) == 3, "history loads");
+   if (playlist)
+   {
+      pl_thumb_match_core_t *cores = NULL;
+      size_t count = pl_thumb_match_cores(playlist, &cores);
+      CHECK(count == 2 && string_is_equal(cores[0].core_path, HIST_CORE)
+            && cores[0].db_name == cores[0].core_path + sizeof(HIST_CORE)
+            && string_is_equal(cores[0].db_name, hist_core.databases)
+            && !cores[1].db_name, "history stores each core and database together");
+      pl_thumb_match_cores_free(cores, count);
+   }
    CHECK(task_push_pl_thumbnail_match(config, playlist, thumbs_dir, "",
          false, true), "push history");
    /* The task keeps nothing of the caller's playlist */
