@@ -413,6 +413,18 @@ static void s_blocking_read(void)
    CHECK(got == 0 && n_wait > 0 && n_wait <= 16,
          "stale readiness returned %d bytes after %u waits", got, n_wait);
 
+   /* Use the real null PCM state transitions after the scripted refusal. */
+   reset_counts();
+   scr_pause_rc = -ENOSYS;
+   CHECK(microphone_alsa.stop_mic(drv, mic), "stop failed after pause refusal");
+   CHECK(!microphone_alsa.mic_alive(drv, mic) && n_drop == 1,
+         "pause refusal did not stop capture with one drop");
+   CHECK(microphone_alsa.stop_mic(drv, mic) && n_drop == 1,
+         "repeated stop dropped the device again");
+   CHECK(microphone_alsa.start_mic(drv, mic) && n_prepare == 1 && n_start == 1
+         && microphone_alsa.mic_alive(drv, mic), "dropped capture did not restart");
+   scr_pause_rc = 0;
+
    microphone_alsa.close_mic(drv, mic);
    microphone_alsa.free(drv);
 }

@@ -103,7 +103,7 @@ static int alsa_microphone_start_prepared(alsa_microphone_handle_t *mic)
    if ((rc = snd_pcm_start(mic->pcm)) < 0)
       return rc;
    if (!retro_atomic_load_acquire_int(&mic->on))
-      snd_pcm_pause(mic->pcm, 1);
+      alsa_stop_pcm(mic->pcm);
    return 0;
 }
 

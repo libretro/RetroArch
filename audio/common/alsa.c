@@ -476,6 +476,11 @@ bool alsa_start_pcm(snd_pcm_t *pcm)
             goto error;
 
          break;
+      case SND_PCM_STATE_SETUP:
+         /* A capture device that refused pause was stopped with drop. */
+         if ((errnum = snd_pcm_prepare(pcm)) < 0)
+            goto error;
+         /* fall through */
       case SND_PCM_STATE_PREPARED:
          /* If we're starting this stream for the first time... */
          if ((errnum = snd_pcm_start(pcm)) < 0) /* ..but we failed... */
@@ -524,6 +529,8 @@ bool alsa_stop_pcm(snd_pcm_t *pcm)
    pcm_state = snd_pcm_state(pcm);
    switch (pcm_state)
    {
+      case SND_PCM_STATE_SETUP:
+         return true;
       case SND_PCM_STATE_PAUSED:
          RARCH_DBG("[ALSA] %s stream \"%s\" is already paused, no action needed.\n",
             snd_pcm_stream_name(snd_pcm_stream(pcm)),
@@ -535,8 +542,8 @@ bool alsa_stop_pcm(snd_pcm_t *pcm)
             snd_pcm_name(pcm));
          return true;
       case SND_PCM_STATE_RUNNING:
-         /* If we're pausing an active stream... */
-         if ((errnum = snd_pcm_pause(pcm, true)) < 0) /* ...but we failed... */
+         /* Stop recording even when the device cannot preserve its queue. */
+         if (snd_pcm_pause(pcm, true) < 0 && (errnum = snd_pcm_drop(pcm)) < 0)
             goto error;
 
          break;
