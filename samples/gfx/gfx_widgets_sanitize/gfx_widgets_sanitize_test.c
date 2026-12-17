@@ -484,6 +484,8 @@ static void test_plain_message_storage(void)
          gfx_widgets_deinit(false);
          return;
       }
+      CHECK(msg->msg == (char*)(msg + 1),
+            "plain text shares the widget allocation");
       original = (uintptr_t)msg->msg;
       pump(1);
       if (widgets->current_msgs_size != 1 || widgets->current_msgs[0] != msg)

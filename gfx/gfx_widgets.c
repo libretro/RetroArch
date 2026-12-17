@@ -666,12 +666,21 @@ void gfx_widgets_msg_queue_push(
     * allocates, which the consumer measures */
    if (!task)
    {
-      disp_widget_msg_t *msg_widget =
-         (disp_widget_msg_t*)calloc(1, sizeof(*msg_widget));
+      disp_widget_msg_t *msg_widget;
 
+      /* Keep the complete string even when the caller omitted its
+       * length. Only clear the header, since the text is overwritten. */
+      len = strlen(msg);
+      if (len >= (size_t)-1 - sizeof(*msg_widget))
+         return;
+      msg_widget = (disp_widget_msg_t*)malloc(sizeof(*msg_widget) + len + 1);
       if (!msg_widget)
          return;
 
+      memset(msg_widget, 0, sizeof(*msg_widget));
+      msg_widget->msg     = (char*)(msg_widget + 1);
+      msg_widget->msg_len = len;
+      memcpy(msg_widget->msg, msg, len + 1);
       msg_widget->duration = duration;
       msg_widget->alpha    = 1.0f;
       msg_widget->seq      = p_dispwidget->msg_seq;
@@ -685,20 +694,8 @@ void gfx_widgets_msg_queue_push(
       else if (category == MESSAGE_QUEUE_CATEGORY_SUCCESS)
          msg_widget->flags |= DISPWIDG_FLAG_CATEGORY_SUCCESS;
 
-      /* Keep the byte count needed for duplication. The queued string
-       * includes the entire message even if the caller omitted its length. */
-      len = strlen(msg);
-      msg_widget->msg = (char*)malloc(len + 1);
-      if (msg_widget->msg)
-         memcpy(msg_widget->msg, msg, len + 1);
-      msg_widget->msg_len = len;
-
-      /* Never animated and never shown: nothing to unwind when the
-       * ring has no room */
-      if (     !msg_widget->msg
-            || !gfx_widgets_pending_push(p_dispwidget, msg_widget))
+      if (!gfx_widgets_pending_push(p_dispwidget, msg_widget))
       {
-         free(msg_widget->msg);
          free(msg_widget);
          return;
       }
@@ -885,12 +882,12 @@ static void gfx_widgets_msg_queue_free(
       gfx_animation_kill_widget_by_tag(&_tag);
    }
 
-   /* Free it */
-   if (msg->msg)
+   /* Only task titles have independent storage. */
+   if (msg->flags & DISPWIDG_FLAG_TASK)
+   {
       free(msg->msg);
-
-   if (msg->msg_new)
       free(msg->msg_new);
+   }
 
    p_dispwidget->flags &= ~DISPGFX_WIDGET_FLAG_MOVING;
 }

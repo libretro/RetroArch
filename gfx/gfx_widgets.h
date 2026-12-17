@@ -174,6 +174,8 @@ typedef struct
 
 typedef struct disp_widget_msg
 {
+   /* Plain text follows the struct in the same allocation. Tasks
+    * own separate strings for the current and incoming titles. */
    char *msg;
    char *msg_new;
    /* What a task's updates find this widget by: the value the task
