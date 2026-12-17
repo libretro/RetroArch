@@ -1022,9 +1022,12 @@ static void alpha8_rows(int argb)
       { alpha8_p8, sizeof(alpha8_p8), 64, 40, 3, 24 },
    };
    unsigned char want[64 * 40];
-   unsigned i, x, y;
+   unsigned i, x, y, filter;
    for (i = 0; i < sizeof(fx) / sizeof(fx[0]); i++)
+   for (filter = 0; filter < (i == 0 ? 4u : 1u); filter++)
    {
+      unsigned char filtered[sizeof(alpha8_q4)];
+      const unsigned char *file = fx[i].file;
       struct rwebp_rows rows;
       struct rows_seen  seen;
       rwebp_t  *ref = rwebp_alloc(), *r = rwebp_alloc();
@@ -1038,8 +1041,20 @@ static void alpha8_rows(int argb)
             for (x = 0; x < fx[i].w; x++)
                want[y * fx[i].w + x] = (unsigned char)
                   ((x + 2 * y) % 4 * 85);
+      if (filter)
+      {
+         /* Treat the packed palette values as filtered residuals. */
+         CHECK(fx[i].w == ALPHA_W && fx[i].h == ALPHA_H);
+         memcpy(filtered, alpha8_q4, sizeof(filtered));
+         CHECK(!memcmp(filtered + 30, "ALPH", 4) && filtered[38] == 1);
+         filtered[38] |= (unsigned char)(filter << 2);
+         file = filtered;
+         for (y = 0; y < ALPHA_H; y++)
+            for (x = 0; x < ALPHA_W; x++)
+               want[y * ALPHA_W + x] += (unsigned char)alpha_pred(filter, want, x, y);
+      }
       CHECK(ref && r);
-      rwebp_set_buf_ptr(ref, (void*)fx[i].file, fx[i].len);
+      rwebp_set_buf_ptr(ref, (void*)file, fx[i].len);
       do rc = rwebp_process_image(ref, (void**)&img, 0, &w, &h, !argb);
       while (rc == IMAGE_PROCESS_NEXT);
       CHECK(rc == IMAGE_PROCESS_END && img && w == fx[i].w && h == fx[i].h);
@@ -1053,7 +1068,7 @@ static void alpha8_rows(int argb)
       rows.size = still_size_any;
       rows.done = still_row;
       rows.user = &seen;
-      rwebp_set_buf_ptr(r, (void*)fx[i].file, fx[i].len);
+      rwebp_set_buf_ptr(r, (void*)file, fx[i].len);
       CHECK(rwebp_set_rows(r, &rows));
       do rc = rwebp_process_image(r, (void**)&got, 0, &rw, &rh, !argb);
       while (rc == IMAGE_PROCESS_NEXT);

@@ -1519,9 +1519,10 @@ static INLINE int alph_grad(int a, int b, int c)
    return ((g & ~0xFF) == 0) ? g : (g < 0) ? 0 : 255;
 }
 
-/* In-place row unfilter, per libwebp WebPUnfilters. prev == NULL on row 0. */
+/* Read residuals from src. The destination can replace either src or
+ * prev: the gradient saves the old top value before writing each byte. */
 static void alph_unfilter_row(int filter, const uint8_t *prev,
-      uint8_t *row, int width)
+      const uint8_t *src, uint8_t *row, int width)
 {
    int i;
    switch (filter)
@@ -1531,24 +1532,24 @@ static void alph_unfilter_row(int filter, const uint8_t *prev,
          int pred = prev ? prev[0] : 0;
          for (i = 0; i < width; i++)
          {
-            row[i] = (uint8_t)(pred + row[i]);
+            row[i] = (uint8_t)(pred + src[i]);
             pred = row[i];
          }
          break;
       }
       case 2: /* vertical */
-         if (!prev) { alph_unfilter_row(1, NULL, row, width); break; }
+         if (!prev) { alph_unfilter_row(1, NULL, src, row, width); break; }
          for (i = 0; i < width; i++)
-            row[i] = (uint8_t)(prev[i] + row[i]);
+            row[i] = (uint8_t)(prev[i] + src[i]);
          break;
       case 3: /* gradient */
-         if (!prev) { alph_unfilter_row(1, NULL, row, width); break; }
+         if (!prev) { alph_unfilter_row(1, NULL, src, row, width); break; }
          {
             int top = prev[0], top_left = top, left = top;
             for (i = 0; i < width; i++)
             {
                top = prev[i];
-               left = (uint8_t)(row[i] + alph_grad(left, top, top_left));
+               left = (uint8_t)(src[i] + alph_grad(left, top, top_left));
                top_left = top;
                row[i] = (uint8_t)left;
             }
@@ -1578,7 +1579,8 @@ typedef struct
    const uint8_t *raw;     /* method 0: the chunk's rows, borrowed     */
    vlbd          *lb;      /* method 1: the VP8L stream                */
    vbr            br;      /* its bit reader (lb points at it)         */
-   uint8_t       *lines;   /* current and previous filtered rows     */
+   uint8_t       *lines;   /* decoded residuals and/or predictor history */
+   uint8_t        first;   /* horizontal predictor for the next row */
    uint8_t       *plane;   /* alph_materialize: every row, final       */
    unsigned       w;       /* 0: no alpha (none, or it failed: opaque) */
    unsigned       h;
@@ -1607,6 +1609,7 @@ static int alph_begin(alph_st *a, const uint8_t *data, size_t len,
       unsigned w, unsigned h)
 {
    int method, rsrv, k;
+   size_t lines;
 
    memset(a, 0, sizeof(*a));
    if (len < 1 || w == 0 || h == 0)
@@ -1618,8 +1621,10 @@ static int alph_begin(alph_st *a, const uint8_t *data, size_t len,
       return 0;
    if (method == 0 && len - 1 < (size_t)w * h)
       return 0;
-   /* Unfiltered raw alpha is already in final byte order. */
-   if ((method || a->filter) && !(a->lines = (uint8_t*)malloc((size_t)w * 2)))
+   /* Raw residuals stay in the chunk. Only vertical and gradient
+    * prediction need the entire previous row. */
+   lines = method + (a->filter >= 2);
+   if (lines && !(a->lines = (uint8_t*)malloc((size_t)w * lines)))
       return 0;
    for (k = 0; k < 256; k++)
       a->lut[k] = (uint8_t)k;
@@ -1723,29 +1728,45 @@ static void alph_stream_row(alph_st *a, unsigned y, uint8_t *row)
  * no alpha at all, leaves the row opaque. */
 static void alph_row(alph_st *a, unsigned y, uint32_t *out)
 {
-   uint8_t *row, *prev;
+   const uint8_t *src;
    unsigned x;
 
    if (!a->w || y != a->next || y >= a->h)
       return;
-   if (a->plane || (a->raw && !a->filter))
-   {
-      const uint8_t *r = (a->plane ? a->plane : a->raw) + (size_t)y * a->w;
-      for (x = 0; x < a->w; x++)
-         out[x] = (out[x] & 0x00FFFFFFu) | ((uint32_t)r[x] << 24);
-      a->next = y + 1;
-      return;
-   }
-   row  = a->lines + (size_t)(y & 1) * a->w;
-   prev = a->lines + (size_t)((y & 1) ^ 1) * a->w;
-   if (a->lb)
-      alph_stream_row(a, y, row);
+   if (a->plane)
+      src = a->plane + (size_t)y * a->w;
    else
-      memcpy(row, a->raw + (size_t)y * a->w, a->w);
-   alph_unfilter_row(a->filter, y ? prev : NULL, row, (int)a->w);
+   {
+      if (a->lb)
+      {
+         alph_stream_row(a, y, a->lines);
+         src = a->lines;
+      }
+      else
+         src = a->raw + (size_t)y * a->w;
+
+      if (a->filter == 1)
+      {
+         uint8_t pred = a->first;
+         for (x = 0; x < a->w; x++)
+         {
+            pred = (uint8_t)(pred + src[x]);
+            out[x] = (out[x] & 0x00FFFFFFu) | ((uint32_t)pred << 24);
+         }
+         a->first = (uint8_t)(out[0] >> 24);
+         a->next++;
+         return;
+      }
+      if (a->filter >= 2)
+      {
+         uint8_t *history = a->lines + (a->lb ? a->w : 0);
+         alph_unfilter_row(a->filter, y ? history : NULL, src, history, (int)a->w);
+         src = history;
+      }
+   }
    for (x = 0; x < a->w; x++)
-      out[x] = (out[x] & 0x00FFFFFFu) | ((uint32_t)row[x] << 24);
-   a->next = y + 1;
+      out[x] = (out[x] & 0x00FFFFFFu) | ((uint32_t)src[x] << 24);
+   a->next++;
 }
 
 /* A words-path VP8L stream's rows (a predictor or colour cache), all
@@ -1764,7 +1785,7 @@ static void alph_materialize(alph_st *a)
    {
       uint8_t *row = plane + (size_t)y * a->w;
       alph_stream_row(a, y, row);
-      alph_unfilter_row(a->filter, y ? row - a->w : NULL, row, (int)a->w);
+      alph_unfilter_row(a->filter, y ? row - a->w : NULL, row, row, (int)a->w);
    }
    vlbd_abort(a->lb);
    free(a->lb);
