@@ -1889,6 +1889,20 @@ static void lane_download_note(void)
    CHECK(!oom_hits, "single download skips the directory string pool");
    CHECK(string_is_equal(find_box("/roms/t.nes", "Tetris (USA)", SYS),
          "Tetris.png"), "shown at once");
+   {
+      const char *box = find_box("/roms/t.nes", "Tetris (USA)", SYS);
+      CHECK(box && box == gfx_thumbnail_results_lookup("/roms/t.nes",
+            "Tetris (USA)", SYS, GFX_THUMBNAIL_RESULT_SNAPS, false)
+            && box == gfx_thumbnail_results_lookup("/roms/t.nes",
+            "Tetris (USA)", SYS, GFX_THUMBNAIL_RESULT_TITLES, false),
+            "three folders share one stored filename");
+      CHECK(gfx_thumbnail_results_note_types("/p/dl.lpl", "/roms/t.nes",
+            "Tetris (USA)", SYS, (1u << GFX_THUMBNAIL_RESULT_BOXARTS)
+            | (1u << GFX_THUMBNAIL_RESULT_LOGOS), "Tetris.png")
+            && box == gfx_thumbnail_results_lookup("/roms/t.nes",
+            "Tetris (USA)", SYS, GFX_THUMBNAIL_RESULT_LOGOS, false),
+            "adding a folder reuses the stored filename");
+   }
    CHECK(!task_pl_thumbnail_match_note_downloads("/p/dl.lpl",
          "/roms/tetris-tengen.nes", "Tetris (USA) (Tengen) (Unl)", SYS,
          1u << GFX_THUMBNAIL_RESULT_BOXARTS, "Tetris.png", false, true),

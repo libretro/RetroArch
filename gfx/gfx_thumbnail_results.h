@@ -141,6 +141,10 @@ bool gfx_thumbnail_results_install(const char *playlist_path,
  * @save, once nothing for it is @busy. */
 bool gfx_thumbnail_results_take(gfx_thumbnail_results_save_t *save,
       gfx_thumbnail_results_busy_t busy, void *userdata);
+/* Store one owned filename for every selected artwork type in this record. */
+bool gfx_thumbnail_results_note_types(const char *playlist_path,
+      const char *content_path, const char *label, const char *system,
+      unsigned types, const char *name);
 bool gfx_thumbnail_results_note(const char *playlist_path,
       const char *content_path, const char *label, const char *system,
       unsigned type, const char *name);

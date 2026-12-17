@@ -756,37 +756,60 @@ bool gfx_thumbnail_results_take(gfx_thumbnail_results_save_t *save,
    return false;
 }
 
-bool gfx_thumbnail_results_note(const char *playlist_path,
+bool gfx_thumbnail_results_note_types(const char *playlist_path,
       const char *content_path, const char *label, const char *system,
-      unsigned type, const char *name)
+      unsigned types, const char *name)
 {
    const char *key[4];
+   const char *stored = NULL;
+   unsigned type;
    gfx_thumbnail_results_t *n;
    size_t rec;
    gfx_thumb_results_slot_t *slot = gfx_thumb_results_slot(playlist_path);
 
    if (     !slot || !content_path || !label || !system || !name
-         || type >= GFX_THUMBNAIL_RESULT_TYPES)
+         || !types || types >> GFX_THUMBNAIL_RESULT_TYPES)
       return false;
    if (!slot->notes && !(slot->notes = gfx_thumbnail_results_new()))
       return false;
    n      = slot->notes;
+   if (n->sorting)
+      return false;
    key[0] = content_path;
    key[1] = label;
    key[2] = "";
    key[3] = system;
    if ((rec = gfx_thumb_results_note_rec(n, key)) < n->count)
    {
-      if (string_is_equal(n->recs[rec].names[type], name))
+      for (type = 0; type < GFX_THUMBNAIL_RESULT_TYPES; type++)
+         if ((types & (1u << type))
+               && string_is_equal(n->recs[rec].names[type], name))
+         {
+            stored = n->recs[rec].names[type];
+            types &= ~(1u << type);
+         }
+      if (!types)
          return true;
    }
    else if ((rec = gfx_thumbnail_results_add(n, content_path, label,
          "", system)) == (size_t)-1)
       return false;
-   if (!gfx_thumbnail_results_set(n, rec, type, name))
+   if (!stored && !(stored = gfx_thumb_results_intern(n, name)))
       return false;
+   for (type = 0; type < GFX_THUMBNAIL_RESULT_TYPES; type++)
+      if (types & (1u << type))
+         n->recs[rec].names[type] = stored;
    slot->dirty = true;
    return true;
+}
+
+bool gfx_thumbnail_results_note(const char *playlist_path,
+      const char *content_path, const char *label, const char *system,
+      unsigned type, const char *name)
+{
+   return type < GFX_THUMBNAIL_RESULT_TYPES
+         && gfx_thumbnail_results_note_types(playlist_path, content_path,
+               label, system, 1u << type, name);
 }
 
 const char *gfx_thumbnail_results_lookup(const char *content_path,

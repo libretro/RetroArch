@@ -2180,8 +2180,7 @@ bool task_pl_thumbnail_match_note_downloads(const char *playlist_path,
    const char *queries[2];
    const char *name;
    unsigned type;
-   bool matched = false;
-   bool noted = false;
+   unsigned pending = 0;
 
    if (     string_is_empty(content_path)
          || other_regions != gfx_thumbnail_results_other_regions()
@@ -2202,16 +2201,10 @@ bool task_pl_thumbnail_match_note_downloads(const char *playlist_path,
             allow_non_png);
       if (match && gfx_thumbnail_name_allowed(match, allow_non_png))
          continue;
-      if (!matched)
-      {
-         if (!gfx_thumbnail_match_single(file_name, queries,
-                  name == stem ? 1 : 2, other_regions))
-            return false;
-         matched = true;
-      }
-      if (gfx_thumbnail_results_note(playlist_path, content_path,
-               name, system, type, file_name))
-         noted = true;
+      pending |= 1u << type;
    }
-   return noted;
+   return pending && gfx_thumbnail_match_single(file_name, queries,
+            name == stem ? 1 : 2, other_regions)
+         && gfx_thumbnail_results_note_types(playlist_path, content_path,
+               name, system, pending, file_name);
 }
