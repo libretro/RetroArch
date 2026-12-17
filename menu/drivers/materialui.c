@@ -828,6 +828,7 @@ typedef struct materialui_handle
    enum msg_hash_enums reset_setting;
    float reset_scroll_y;
    bool pointer_blocked;
+   bool suppress_viewer_return_hover;
    bool pointer_outside_list;
    bool ignore_launch_press;
    bool pointer_press_active;
@@ -5232,6 +5233,7 @@ static bool materialui_get_selected_thumbnails(
 static bool materialui_mouse_hover(const materialui_handle_t *mui)
 {
    return mui->pointer.type == MENU_POINTER_MOUSE && !mui->pointer_blocked
+         && !mui->suppress_viewer_return_hover
          && !mui->transition_alpha_lock && !mui->pointer_press_active
          && !(mui->pointer.flags & (MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED))
          && !(mui->flags & (MUI_FLAG_SCROLLBAR_DRAGGED | MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS));
@@ -5468,7 +5470,13 @@ static void materialui_render(void *data,
    p_disp->framebuf_dims   = dims;
 
    /* Read pointer state */
-   menu_input_get_pointer_state(&mui->pointer);
+   {
+      uint32_t previous_pos = mui->pointer.pos;
+      menu_input_get_pointer_state(&mui->pointer);
+      if (mui->pointer.pos != previous_pos || mui->pointer.type != MENU_POINTER_MOUSE
+            || (mui->pointer.flags & MENU_INP_PTR_FLG_PRESSED))
+         mui->suppress_viewer_return_hover = false;
+   }
    /* Match menu_driver's release routing. Drop list inertia but
     * leave the live gesture available to the dialog. */
    mui->pointer_blocked = (menu_st->flags & MENU_ST_FLAG_INP_DLG_KB_DISPLAY)
@@ -8422,7 +8430,8 @@ static bool materialui_header_action_highlighted(const materialui_handle_t *mui,
       return false;
 
    return mui->pointer.type != MENU_POINTER_DISABLED
-         && (pressed || mui->pointer.type == MENU_POINTER_MOUSE)
+         && (pressed || (mui->pointer.type == MENU_POINTER_MOUSE
+               && !mui->suppress_viewer_return_hover))
          && !(mui->pointer.flags & MENU_INP_PTR_FLG_DRAGGED)
          && VIDEO_POS_X(pointer_target) >= x
          && VIDEO_POS_X(pointer_target) < x + size
@@ -9134,6 +9143,9 @@ static void materialui_hide_fullscreen_thumbnails(
       mui->fullscreen_thumbnail_alpha = 0.0f;
 
    /* Disable fullscreen thumbnails */
+   if ((mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+         && mui->pointer.type == MENU_POINTER_MOUSE)
+      mui->suppress_viewer_return_hover = true;
    mui->flags &= ~MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS;
    gfx_thumbnail_set_stream_delay(mui->thumbnail_stream_delay);
 }
