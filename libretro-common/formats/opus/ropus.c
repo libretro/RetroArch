@@ -5060,11 +5060,10 @@ static void ropus_mdct_backward(const float *in, float *out,
    }
 }
 
-/* Per-context scratch shared by sequential substreams. Hybrid mixing
- * and transitions need the SILK PCM and redundancy across CELT calls. */
+/* Per-context scratch shared by sequential substreams. Transitions keep
+ * redundant audio live across the main CELT call. */
 typedef struct
 {
-   int16_t pcm_silk[2880 * 2];
    union
    {
       float   f[240 * 2];
@@ -5207,7 +5206,7 @@ static void ropus_comb_filter(float *y, float *x, int T0, int T1, int N,
 
 /* deemphasis, float, downsample==1 (48 kHz output).                    */
 static void ropus_deemphasis(float *in[], float *pcm, int N, int C,
-      float *mem)
+      float *mem, int accum)
 {
    if (C == 2)
    {
@@ -5221,8 +5220,10 @@ static void ropus_deemphasis(float *in[], float *pcm, int N, int C,
          float tmp1 = x1[j] + ROPUS_VERY_SMALL + m1;
          m0 = ROPUS_PREEMPH_COEF0 * tmp0;
          m1 = ROPUS_PREEMPH_COEF0 * tmp1;
-         pcm[2 * j]     = tmp0 * (1.f / ROPUS_CELT_SIG_SCALE);
-         pcm[2 * j + 1] = tmp1 * (1.f / ROPUS_CELT_SIG_SCALE);
+         tmp0 *= 1.f / ROPUS_CELT_SIG_SCALE;
+         tmp1 *= 1.f / ROPUS_CELT_SIG_SCALE;
+         pcm[2 * j]     = accum ? tmp0 + pcm[2 * j] : tmp0;
+         pcm[2 * j + 1] = accum ? tmp1 + pcm[2 * j + 1] : tmp1;
       }
       mem[0] = m0;
       mem[1] = m1;
@@ -5236,7 +5237,8 @@ static void ropus_deemphasis(float *in[], float *pcm, int N, int C,
       {
          float tmp = x[j] + ROPUS_VERY_SMALL + m;
          m = ROPUS_PREEMPH_COEF0 * tmp;
-         pcm[j] = tmp * (1.f / ROPUS_CELT_SIG_SCALE);
+         tmp *= 1.f / ROPUS_CELT_SIG_SCALE;
+         pcm[j] = accum ? tmp + pcm[j] : tmp;
       }
       mem[0] = m;
    }
@@ -5248,7 +5250,7 @@ static void ropus_deemphasis(float *in[], float *pcm, int N, int C,
 /* ==================================================================== */
 static int ropus_celt_decode(ropus_celt *st,
       ropus_frame_scratch *scr, const uint8_t *data, int len,
-      float *pcm, int frame_size, ropus_ec *dec)
+      float *pcm, int frame_size, ropus_ec *dec, int accum)
 {
    int c, i, N, CC = st->channels, C = st->stream_channels;
    int start = st->start, end = st->end;
@@ -5383,7 +5385,7 @@ static int ropus_celt_decode(ropus_celt *st,
 
    st->rng = dec->rng;
 
-   ropus_deemphasis(out_syn, pcm, N, CC, st->preemph_memD);
+   ropus_deemphasis(out_syn, pcm, N, CC, st->preemph_memD, accum);
    st->loss_duration = 0;
    if (ropus_ec_tell(dec) > 8 * len)
       return -2;
@@ -10336,8 +10338,7 @@ static int ropus_decode_frame_f(ropus_dec_f *st,
    int start_band = 0;
    int F2_5 = 120, F5 = 240, F20 = 960;
    float *redundant_audio = scr->redundant.f;
-   int16_t *pcm_silk = scr->pcm_silk;
-   int have_silk = 0, silk_n = 0;
+   int silk_n = 0;
    int celt_ret = 0;
 
    st->stream_channels = stream_channels;
@@ -10363,21 +10364,22 @@ static int ropus_decode_frame_f(ropus_dec_f *st,
             newPacket && fr == 0);
          if (r <= 0)
             return -2;
-         if (st->stream_channels == 2 && st->channels == 2)
+         /* Write SILK at output scale. Hybrid CELT and the transition
+          * tail add to these samples during deemphasis. */
+         if (st->channels == 2)
+         {
+            const int16_t *right = st->stream_channels == 2 ? br : bl;
             for (i = 0; i < r; i++)
             {
-               pcm_silk[2 * (silk_n + i)] = bl[i];
-               pcm_silk[2 * (silk_n + i) + 1] = br[i];
+               pcm[2 * (silk_n + i)]     = bl[i] * (1.f / 32768.f);
+               pcm[2 * (silk_n + i) + 1] = right[i] * (1.f / 32768.f);
             }
-         else if (st->channels == 2)
-            for (i = 0; i < r; i++)
-               pcm_silk[2 * (silk_n + i)]
-                  = pcm_silk[2 * (silk_n + i) + 1] = bl[i];
+         }
          else
-            memcpy(pcm_silk + silk_n, bl, r * sizeof(int16_t));
+            for (i = 0; i < r; i++)
+               pcm[silk_n + i] = bl[i] * (1.f / 32768.f);
          silk_n += r;
       }
-      have_silk = 1;
    }
 
    if (mode == ROPUS_MODE_HYBRID)
@@ -10420,7 +10422,7 @@ static int ropus_decode_frame_f(ropus_dec_f *st,
       st->celt.start = 0;
       ropus_ec_dec_init(&rdec, data + len, redundancy_bytes);
       ropus_celt_decode(&st->celt, scr, data + len, redundancy_bytes,
-         redundant_audio, F5, &rdec);
+         redundant_audio, F5, &rdec, 0);
    }
 
    st->celt.start = start_band;
@@ -10432,26 +10434,20 @@ static int ropus_decode_frame_f(ropus_dec_f *st,
             && !st->prev_redundancy)
          ropus_celt_reset(&st->celt);
       celt_ret = ropus_celt_decode(&st->celt, scr, data, len, pcm,
-         celt_frame_size, &dec);
+         celt_frame_size, &dec, mode == ROPUS_MODE_HYBRID);
    }
    else
    {
       static const uint8_t silence[2] = { 0xFF, 0xFF };
-      for (i = 0; i < audiosize * st->channels; i++)
-         pcm[i] = 0;
       if (st->prev_mode == ROPUS_MODE_HYBRID
             && !(redundancy && celt_to_silk && st->prev_redundancy))
       {
          ropus_ec sdec;
          st->celt.start = 0;
          ropus_ec_dec_init(&sdec, silence, 2);
-         ropus_celt_decode(&st->celt, scr, silence, 2, pcm, F2_5, &sdec);
+         ropus_celt_decode(&st->celt, scr, silence, 2, pcm, F2_5, &sdec, 1);
       }
    }
-
-   if (have_silk)
-      for (i = 0; i < silk_n * st->channels; i++)
-         pcm[i] = pcm[i] + (1.f / 32768.f) * pcm_silk[i];
 
    if (redundancy && !celt_to_silk)
    {
@@ -10460,7 +10456,7 @@ static int ropus_decode_frame_f(ropus_dec_f *st,
       st->celt.start = 0;
       ropus_ec_dec_init(&rdec, data + len, redundancy_bytes);
       ropus_celt_decode(&st->celt, scr, data + len, redundancy_bytes,
-         redundant_audio, F5, &rdec);
+         redundant_audio, F5, &rdec, 0);
       ropus_smooth_fade(pcm + st->channels * (audiosize - F2_5),
          redundant_audio + st->channels * F2_5,
          pcm + st->channels * (audiosize - F2_5), F2_5, st->channels);
