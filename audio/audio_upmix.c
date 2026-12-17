@@ -802,6 +802,12 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
          fold[fold_count++] = n;
       n++;
    }
+   if (!direct_count && !fold_count)
+   {
+      if (frames && oc)
+         memset(out, 0, frames * oc * sizeof(*out));
+      return;
+   }
    for (f = 0; f < frames; f++)
    {
       int32_t l = 0, r = 0;
