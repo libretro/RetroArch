@@ -10614,6 +10614,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
          color_theme,
          xmb_item_color,
          video_info, selection);
+   xmb->media.animate_buttons = true;
    menu_media_controls_draw(&xmb->media, p_disp, userdata,
          video_info->dims, xmb->font2 ? xmb->font2 : xmb->font);
    if (xmb->media.view.settings_preview)

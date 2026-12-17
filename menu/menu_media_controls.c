@@ -1106,9 +1106,26 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
    const char *labels[10];
    unsigned i;
    int64_t position;
+   float step = 0.0f;
    float scale;
    view = &media->view;
    menu_media_subtitle_draw(media, display, userdata, dims, font);
+   if (media->animate_buttons && view->visible && view->layout.unit)
+   {
+      int64_t dt = display->frame_time - media->button_time;
+      if (!media->button_time || dt < 0 || dt > 250000 ||
+            media->button_count != view->layout.button_count)
+      {
+         memset(media->highlight, 0, sizeof(media->highlight));
+         memset(media->press, 0, sizeof(media->press));
+         dt = 16667;
+      }
+      media->button_time = display->frame_time;
+      media->button_count = view->layout.button_count;
+      step = dt / 100000.0f;
+   }
+   else
+      media->button_time = 0;
    if (!view->visible || !view->layout.unit) return;
    menu_media_quad(display, userdata, dims, &view->layout.panel, 0.025f, 0.025f, 0.025f, 0.92f);
    bar = view->layout.timeline;
@@ -1192,16 +1209,36 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
       else
       {
          enum menu_media_icon icon = menu_media_icon_for(view,i);
+         gfx_media_rect_t fill = *button;
+         float light = focused ? 1.0f : 0.0f;
+         if (media->animate_buttons)
+         {
+            bool over = enabled && view->hover == (int)i;
+            float h = media->highlight[i] + (over ? step : -step);
+            float p = media->press[i] + (over && view->button_pressed ? step : -step) * 1.5f;
+            int inset;
+            h = media->highlight[i] = h < 0 ? 0 : h > 1 ? 1 : h;
+            p = media->press[i] = p < 0 ? 0 : p > 1 ? 1 : p;
+            light = view->row_focus && view->focus == i ? 1.0f :
+                  h * h * (3.0f - 2.0f * h);
+            /* Keep the icon and pointer target stationary. */
+            inset = (int)((fill.w < fill.h ? fill.w : fill.h) * 0.075f * p + 0.5f);
+            fill.x += inset;
+            fill.w -= inset * 2;
+            inset = (inset + 1) / 2;
+            fill.y += inset;
+            fill.h -= inset * 2;
+         }
          active = enabled && ((icon == MEDIA_ICON_CC && view->subtitle_active) ||
                (icon == MEDIA_ICON_SHADER && display->media_shader_active));
          if (active)
-            menu_media_quad(display, userdata, dims, button,
-                  focused ? 1.0f : 0.65f, focused ? 1.0f : 0.94f,
-                  focused ? 1.0f : 0.92f, 1.0f);
+            menu_media_quad(display, userdata, dims, &fill,
+                  0.65f + light * 0.35f, 0.94f + light * 0.06f,
+                  0.92f + light * 0.08f, 1.0f);
          else
-            menu_media_quad(display, userdata, dims, button,
-                  focused ? 0.05f : 0.16f, focused ? 0.45f : 0.16f,
-                  focused ? 0.45f : 0.16f, 1.0f);
+            menu_media_quad(display, userdata, dims, &fill,
+                  0.16f - light * 0.11f, 0.16f + light * 0.29f,
+                  0.16f + light * 0.29f, 1.0f);
          if (menu_media_draw_icon(media,display,userdata,dims,font,i,icon,enabled,active,labels[i]))
             continue;
       }

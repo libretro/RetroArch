@@ -16271,6 +16271,7 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
          userdata,
          video_info->disp_userdata,
          VIDEO_SCALE_PACK(video_width, video_height), video_info->menu.right_thumbnails);
+   ozone->media.animate_buttons = !ozone->reduce_motion;
    menu_media_controls_draw(&ozone->media, p_disp, userdata,
          video_info->dims, ozone->fonts.footer.font);
    font_flush(video_info->dims, &ozone->fonts.footer);
