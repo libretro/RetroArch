@@ -1796,22 +1796,29 @@ void gfx_display_rotate_z(gfx_display_t *p_disp,
       math_matrix_4x4 *matrix, float cosine, float sine, void *data)
 {
    gfx_display_ctx_driver_t *dispctx  = p_disp->dispctx;
-   math_matrix_4x4 *b                 = (dispctx->get_default_mvp)
-      ? (math_matrix_4x4*)dispctx->get_default_mvp(data)
+   const math_matrix_4x4 *base = dispctx->get_default_mvp
+      ? (const math_matrix_4x4*)dispctx->get_default_mvp(data)
       : NULL;
-   if (b)
+   unsigned col;
+
+   if (!base)
+      return;
+   if (cosine == 1.0f && sine == 0.0f)
    {
-      math_matrix_4x4 rot             = {
-         {  0.0f,          0.0f,          0.0f,          0.0f ,
-            0.0f,          0.0f,          0.0f,          0.0f ,
-            0.0f,          0.0f,          1.0f,          0.0f ,
-            0.0f,          0.0f,          0.0f,          1.0f }
-      };
-      MAT_ELEM_4X4(rot, 0, 0)            = cosine;
-      MAT_ELEM_4X4(rot, 0, 1)            = -sine;
-      MAT_ELEM_4X4(rot, 1, 0)            = sine;
-      MAT_ELEM_4X4(rot, 1, 1)            = cosine;
-      matrix_4x4_multiply(*matrix, rot, *b);
+      *matrix = *base;
+      return;
+   }
+
+   /* Left multiplication by a Z rotation changes only x and y.
+    * Read both before writing so the output may alias the source. */
+   for (col = 0; col < 4; col++)
+   {
+      float x = MAT_ELEM_4X4(*base, 0, col);
+      float y = MAT_ELEM_4X4(*base, 1, col);
+      MAT_ELEM_4X4(*matrix, 0, col) = cosine * x - sine * y;
+      MAT_ELEM_4X4(*matrix, 1, col) = sine * x + cosine * y;
+      MAT_ELEM_4X4(*matrix, 2, col) = MAT_ELEM_4X4(*base, 2, col);
+      MAT_ELEM_4X4(*matrix, 3, col) = MAT_ELEM_4X4(*base, 3, col);
    }
 }
 

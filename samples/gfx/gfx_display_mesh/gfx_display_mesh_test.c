@@ -603,6 +603,52 @@ static void test_slices(gfx_display_t *display)
    reset();
 }
 
+static void *record_default_mvp(void *data)
+{
+   return data;
+}
+
+static void test_rotate_z(gfx_display_t *display)
+{
+   static const float angles[][2] = {
+      {1, 0}, {0, 1}, {0, -1}, {-1, 0}, {0.6f, -0.8f}
+   };
+   math_matrix_4x4 base, result, expected;
+   unsigned i, j;
+   for (i = 0; i < 16; i++)
+      base.data[i] = ((int)i - 7) * 0.125f;
+
+   result = base;
+   gfx_display_rotate_z(display, &result, 0, 1, &base);
+   CHECK(!memcmp(&result, &base, sizeof(base)), "missing MVP hook leaves output alone");
+   rec_ctx.get_default_mvp = record_default_mvp;
+   gfx_display_rotate_z(display, &result, 0, 1, NULL);
+   CHECK(!memcmp(&result, &base, sizeof(base)), "missing MVP leaves output alone");
+
+   for (i = 0; i < sizeof(angles) / sizeof(angles[0]); i++)
+   {
+      math_matrix_4x4 rot = {{0}};
+      float c = angles[i][0];
+      float s = angles[i][1];
+      MAT_ELEM_4X4(rot, 0, 0) = c;
+      MAT_ELEM_4X4(rot, 0, 1) = -s;
+      MAT_ELEM_4X4(rot, 1, 0) = s;
+      MAT_ELEM_4X4(rot, 1, 1) = c;
+      MAT_ELEM_4X4(rot, 2, 2) = 1;
+      MAT_ELEM_4X4(rot, 3, 3) = 1;
+      matrix_4x4_multiply(expected, rot, base);
+      memset(&result, 0, sizeof(result));
+      gfx_display_rotate_z(display, &result, c, s, &base);
+      for (j = 0; j < 16; j++)
+         CHECK(TEST_NEAR(result.data[j], expected.data[j]), "Z rotation matches full product");
+      result = base;
+      gfx_display_rotate_z(display, &result, c, s, &result);
+      for (j = 0; j < 16; j++)
+         CHECK(TEST_NEAR(result.data[j], expected.data[j]), "in-place Z rotation");
+   }
+   rec_ctx.get_default_mvp = NULL;
+}
+
 int main(void)
 {
    gfx_display_t *p_disp = disp_get_ptr();
@@ -628,6 +674,7 @@ int main(void)
    rec_ctx.handles_vertex_strip   = true;
    p_disp->dispctx                = &rec_ctx;
 
+   test_rotate_z(p_disp);
    test_slices(p_disp);
    mesh_streams(p_disp);
 
