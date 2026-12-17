@@ -4185,9 +4185,7 @@ static retro_time_t video_thread_hold_reaim(thread_video_t *thr,
 
 /* The hold's wait, to @target on the clock. @now is from before the
  * frame was handed over - its copy, a drain of the ring - and the wait
- * is for what is left of it once that is done: where a mark costs no
- * clock read, the instant is told again first, and is kept if it did
- * not move on (the mark's rate not known yet).
+ * is for what is left after the handoff and any presenter update.
  *
  * It waits on the frame ring, bounded by the target. A ring wake is the
  * video thread claiming or presenting a frame; with @aim, a hold on the
@@ -4204,14 +4202,6 @@ static void video_thread_hold_until(thread_video_t *thr,
       retro_time_t now, retro_time_t target,
       video_thread_hold_aim_t *aim)
 {
-#ifdef CPU_FEATURES_PERF_COUNTER_CHEAP
-   if (now < target)
-   {
-      retro_time_t at = VIDEO_THREAD_NOW(info);
-      if (at > now)
-         now = at;
-   }
-#endif
    if (now >= target)
       return;
    for (;;)
@@ -4222,18 +4212,17 @@ static void video_thread_hold_until(thread_video_t *thr,
       int st = video_thread_ring_load(thr);
       if (aim)
          target = video_thread_hold_reaim(thr, aim, target);
+      now = video_thread_frame_now(info);
       if (now >= target)
          break;
 #if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
       if (!thr->ring_timeout_precise)
       {
          retro_sleep_us((unsigned)(target - now));
-         now = video_thread_frame_now(info);
          continue;
       }
 #endif
       video_thread_ring_sleep_until(thr, st, target - now);
-      now = video_thread_frame_now(info);
    }
 }
 
