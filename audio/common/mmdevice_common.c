@@ -183,7 +183,7 @@ static void mmdevice_watch(retro_atomic_int_t *reinit_request, HANDLE stop)
    client->lpVtbl   = &notificationVtbl;
    retro_atomic_int_init(&client->refCount, 1);
 
-   _IMMDeviceEnumerator_RegisterEndpointNotificationCallback(enumerator,
+   hr = _IMMDeviceEnumerator_RegisterEndpointNotificationCallback(enumerator,
          (IMMNotificationClient*)client);
    if (FAILED(hr))
    {
@@ -220,14 +220,14 @@ static void mmdevice_watch(retro_atomic_int_t *reinit_request, HANDLE stop)
 done:
    _IMMDeviceEnumerator_UnregisterEndpointNotificationCallback(enumerator,
          (IMMNotificationClient*)client);
+   IMMNotificationThreadId = 0;
 
 cleanup:
-   free(client);
-   client = NULL;
+   if (client)
+      IMM_Release((IMMNotificationClient*)client);
 
    RELEASE(enumerator);
 
-   IMMNotificationThreadId = 0;
    CoUninitialize();
 #endif
 }
