@@ -10564,6 +10564,7 @@ void audio_driver_session_begin(unsigned consoles)
          ? (float*)calloc(frames * 2, sizeof(float)) : NULL;
    audio_st->session_mix_frames   = audio_st->session_mix ? frames : 0;
    audio_st->session_mix_capacity = audio_st->session_mix_frames;
+   audio_st->session_mix_used     = 0;
    memset(audio_st->session_cursor, 0, sizeof(audio_st->session_cursor));
    audio_st->session_left_out     = 0;
    audio_st->session_consoles     = consoles;
@@ -10591,11 +10592,8 @@ void audio_driver_session_resize(void)
       audio_st->session_mix          = mix;
       audio_st->session_mix_capacity = frames;
    }
-   /* past the end nothing was summed since the last flush, but a shrink
-    * left what lay there: the mix adds into zeros */
-   if (frames > had)
-      memset(audio_st->session_mix + had * 2, 0,
-            (frames - had) * 2 * sizeof(float));
+   if (audio_st->session_mix_used > frames)
+      audio_st->session_mix_used = frames;
    for (k = 0; k < audio_st->session_consoles; k++)
       if (audio_st->session_cursor[k] > frames)
          audio_st->session_cursor[k] = frames;
@@ -10611,6 +10609,7 @@ void audio_driver_session_end(void)
    audio_st->session_mix          = NULL;
    audio_st->session_mix_frames   = 0;
    audio_st->session_mix_capacity = 0;
+   audio_st->session_mix_used     = 0;
    memset(audio_st->session_cursor, 0, sizeof(audio_st->session_cursor));
    audio_st->session_left_out     = 0;
 }
@@ -10641,7 +10640,14 @@ static size_t audio_driver_session_skip(audio_driver_state_t *audio_st,
    size_t room = audio_st->session_mix_frames
          - audio_st->session_cursor[console];
 
-   audio_st->session_cursor[console] += frames < room ? frames : room;
+   size_t end = audio_st->session_cursor[console] + MIN(frames, room);
+   if (end > audio_st->session_mix_used)
+   {
+      memset(audio_st->session_mix + audio_st->session_mix_used * 2, 0,
+            (end - audio_st->session_mix_used) * 2 * sizeof(float));
+      audio_st->session_mix_used = end;
+   }
+   audio_st->session_cursor[console] = end;
    return frames;
 }
 
@@ -10659,7 +10665,7 @@ static size_t audio_driver_session_add(audio_driver_state_t *audio_st,
    size_t cursor = audio_st->session_cursor[console];
    size_t n      = audio_st->session_mix_frames - cursor;
    float *mix;
-   size_t i;
+   size_t i, overlap;
 
    if (audio_st->session_left_out & (1u << console))
       return audio_driver_session_skip(audio_st, console, frames);
@@ -10668,13 +10674,18 @@ static size_t audio_driver_session_add(audio_driver_state_t *audio_st,
    if (!n)
       return frames;
    mix = audio_st->session_mix + cursor * 2;
-   for (i = 0; i < n * 2; i++)
+   overlap = MIN(n, audio_st->session_mix_used - cursor);
+   for (i = 0; i < overlap * 2; i++)
    {
       float v = mix[i] + data[i] * (1.0f / 32768.0f);
       if      (v >  1.0f) v =  1.0f;
       else if (v < -1.0f) v = -1.0f;
       mix[i] = v;
    }
+   for (; i < n * 2; i++)
+      mix[i] = data[i] * (1.0f / 32768.0f);
+   if (n > overlap)
+      audio_st->session_mix_used = cursor + n;
    audio_st->session_cursor[console] = cursor + n;
    return frames;
 }
@@ -10691,7 +10702,7 @@ static size_t audio_driver_session_add_float(audio_driver_state_t *audio_st,
    size_t cursor = audio_st->session_cursor[console];
    size_t n      = audio_st->session_mix_frames - cursor;
    float *mix;
-   size_t i;
+   size_t i, overlap;
 
    if (audio_st->session_left_out & (1u << console))
       return audio_driver_session_skip(audio_st, console, frames);
@@ -10700,13 +10711,23 @@ static size_t audio_driver_session_add_float(audio_driver_state_t *audio_st,
    if (!n)
       return frames;
    mix = audio_st->session_mix + cursor * 2;
-   for (i = 0; i < n * 2; i++)
+   overlap = MIN(n, audio_st->session_mix_used - cursor);
+   for (i = 0; i < overlap * 2; i++)
    {
       float v = mix[i] + data[i];
       if      (v >  1.0f) v =  1.0f;
       else if (v < -1.0f) v = -1.0f;
       mix[i] = v;
    }
+   for (; i < n * 2; i++)
+   {
+      float v = 0.0f + data[i];
+      if      (v >  1.0f) v =  1.0f;
+      else if (v < -1.0f) v = -1.0f;
+      mix[i] = v;
+   }
+   if (n > overlap)
+      audio_st->session_mix_used = cursor + n;
    audio_st->session_cursor[console] = cursor + n;
    return frames;
 }
@@ -10799,27 +10820,22 @@ __declspec(noinline)
 static void audio_driver_session_flush(audio_driver_state_t *audio_st)
 {
    size_t n    = audio_st->session_cursor[0];
-   size_t used = n;
+   size_t carry;
    unsigned k;
 
-   for (k = 1; k < audio_st->session_consoles; k++)
-      if (audio_st->session_cursor[k] > used)
-         used = audio_st->session_cursor[k];
-   if (!used)
+   if (!n)
       return;
-   if (n)
-   {
 #ifdef HAVE_REWIND
-      if (state_manager_frame_is_reversed())
-         audio_driver_session_reverse(audio_st->session_mix, n);
+   if (state_manager_frame_is_reversed())
+      audio_driver_session_reverse(audio_st->session_mix, n);
 #endif
-      audio_driver_session_submit(audio_st, AUDIO_FLAGS_GET(audio_st),
-            audio_st->session_mix, n);
-   }
-   memmove(audio_st->session_mix, audio_st->session_mix + n * 2,
-         (used - n) * 2 * sizeof(float));
-   memset(audio_st->session_mix + (used - n) * 2, 0,
-         n * 2 * sizeof(float));
+   audio_driver_session_submit(audio_st, AUDIO_FLAGS_GET(audio_st),
+         audio_st->session_mix, n);
+   carry = audio_st->session_mix_used - n;
+   if (carry)
+      memmove(audio_st->session_mix, audio_st->session_mix + n * 2,
+            carry * 2 * sizeof(float));
+   audio_st->session_mix_used = carry;
    for (k = 0; k < audio_st->session_consoles; k++)
       audio_st->session_cursor[k] = audio_st->session_cursor[k] > n
             ? audio_st->session_cursor[k] - n : 0;

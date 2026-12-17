@@ -249,6 +249,18 @@ static void test_session_mix(void)
    expect("session mix: a float console 1 is heard, each iteration, with"
          " console 2 once it sends",
          ok && !(st->session_left_out & 1u));
+   audio_driver_session_leave_out(0);
+   mix_frames = 0;
+   audio_driver_sample_batch_slot[CORE_INSTANCE_CONSOLE_SLOT(1)](c1000, 100);
+   audio_driver_frame_end();
+   expect("session mix: surplus waits for the main console", mix_frames == 0);
+   audio_driver_sample_batch(source_i, 800);
+   audio_driver_frame_end();
+   ok = mix_frames == 800;
+   for (i = 0; i < 800 * 2; i++)
+      if (mix_out[i] != (i < 100 * 2 ? 1000 : 0))
+         ok = false;
+   expect("session mix: a silent console preserves overlap and clears fresh frames", ok);
    audio_driver_session_end();
    record_st->driver = was;
 }

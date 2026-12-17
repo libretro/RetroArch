@@ -1327,6 +1327,7 @@ typedef struct
    size_t session_mix_frames;
    /* Frames allocated; only grows, so a rate change back costs nothing */
    size_t session_mix_capacity;
+   size_t session_mix_used; /* frames initialized by a console or a silent skip */
    size_t session_cursor[AUDIO_SESSION_CONSOLES];
    unsigned session_consoles;
    /* bit k: console k is not heard */

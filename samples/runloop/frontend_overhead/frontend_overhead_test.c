@@ -13506,7 +13506,9 @@ static void lane_session_threads(void)
          && !(audio_st->session_left_out & (1u << 2));
       if (mixed)
       {
-         memcpy(before, audio_st->session_mix + at * 2, sizeof(before));
+         for (i = 0; i < 4 * 2; i++)
+            before[i] = at + i / 2 < audio_st->session_mix_used
+                  ? audio_st->session_mix[at * 2 + i] : 0.0f;
          audio_driver_sample_batch_float_slot[CORE_INSTANCE_CONSOLE_SLOT(2)](
                half, 4);
          for (i = 0; mixed && i < 4 * 2; i++)
