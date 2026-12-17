@@ -225,7 +225,9 @@ static int rpdf_walk(rpdf_t *p, unsigned id, unsigned depth,
    kids = rpdf_field(obj,"/Kids");
    if (!kids)
    {
-      if (!rpdf_field(obj,"/Contents")) return 0;
+      const char *type = rpdf_field(obj, "/Type");
+      if (!type || strncmp(type, "/Page", 5) || !rpdf_delimiter(type[5]))
+         return 0;
       p->page[p->pages].rotation = rotation;
       p->page[p->pages].object = id;
       p->page[p->pages].media_box = media_box;
@@ -365,7 +367,20 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
    w = (unsigned)ceil(x_max - x_min);
    h = (unsigned)ceil(y_max - y_min);
    s = rpdf_field(obj,"/Contents");
-   if (!s || !rpdf_reference(&s,&id)) return NULL;
+   if (!s || (!strncmp(s, "null", 4) && rpdf_delimiter(s[4])) ||
+       (*s == '[' && *rpdf_dict_space(s + 1) == ']'))
+   {
+      /* A uniform page only needs its final dimensions. */
+      unsigned rotation = p->page[page].rotation;
+      pixels = (uint32_t*)malloc(w*h*sizeof(*pixels));
+      if (!pixels)
+         return NULL;
+      memset(pixels, 255, w*h*sizeof(*pixels));
+      *width  = rotation % 180 ? (int)h : (int)w;
+      *height = rotation % 180 ? (int)w : (int)h;
+      return pixels;
+   }
+   if (!rpdf_reference(&s,&id)) return NULL;
    obj = rpdf_object(p,id);
    if (!rpdf_stream_length(p, obj, &length) ||
        !(s = rpdf_skip_value(obj, 0)) ||
