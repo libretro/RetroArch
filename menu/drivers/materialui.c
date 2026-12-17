@@ -505,6 +505,7 @@ typedef struct
    float x;
    float y;
    enum materialui_node_icon_type icon_type;
+   float switch_progress; /* Negative until the first draw. */
    bool reserve_file_icon;
 } materialui_node_t;
 
@@ -5983,6 +5984,26 @@ static enum materialui_entry_value_type materialui_get_entry_value_type(
    return value_type;
 }
 
+/* Keep phase on the entry so a second toggle can reverse in flight. */
+static float materialui_switch_position(materialui_node_t *node, bool on)
+{
+   float target = on ? 1.0f : 0.0f;
+   float phase = node->switch_progress;
+
+   if (phase == target)
+      return target;
+   if (phase < 0.0f || config_get_ptr()->uints.menu_materialui_transition_animation
+         == MATERIALUI_TRANSITION_ANIM_NONE)
+      phase = target;
+   else
+   {
+      float step = MAX(0.0f, anim_get_ptr()->delta_time) / 160.0f;
+      phase = on ? MIN(1.0f, phase + step) : MAX(0.0f, phase - step);
+   }
+   node->switch_progress = phase;
+   return phase * phase * (3.0f - 2.0f * phase);
+}
+
 static void materialui_render_switch_icon(
       materialui_handle_t *mui,
       materialui_node_t *node,
@@ -6029,7 +6050,10 @@ static void materialui_render_switch_icon(
    {
       unsigned w = mui->icon_size;
       unsigned h = w * 32 / 52;
-      unsigned thumb = w * (on ? 24 : 16) / 52;
+      float position = materialui_switch_position(node, on);
+      unsigned small = w * 16 / 52;
+      unsigned large = w * 24 / 52;
+      unsigned thumb = small + (unsigned)((large - small) * position + 0.5f);
       int inset = (h - thumb) / 2;
       int stroke = MAX(1U, w * 2 / 52);
       int top = (int)(y + (w - h) * 0.5f);
@@ -6051,7 +6075,7 @@ static void materialui_render_switch_icon(
                (h - 2 * stroke) * MUI_CORNER / MUI_MASK_SIZE,
                mui->color_theme == MATERIALUI_THEME_MATERIALUI ? bg_color : contrast);
       materialui_draw_indicator(mui, p_disp, userdata, video_dims,
-            x + (on ? (int)(w - thumb) - inset : inset), top + inset,
+            x + inset + (int)((w - thumb - 2 * inset) * position + 0.5f), top + inset,
             thumb, thumb, thumb * MUI_CORNER / MUI_MASK_SIZE,
             on ? contrast : switch_color);
       return;
@@ -13738,6 +13762,7 @@ static void materialui_list_insert(void *userdata,
 
    node->icon_type          = MUI_ICON_TYPE_NONE;
    node->icon_texture_index = 0;
+   node->switch_progress    = -1.0f;
    node->reserve_file_icon  = false;
    node->entry_width        = 0.0f;
    node->entry_height       = 0.0f;
