@@ -2095,15 +2095,12 @@ static void coreaudio_mic_set_format(coreaudio_mic_t *mic, bool use_float)
 }
 
 /* The input callback, on the real-time thread. */
-/* Discard whatever is buffered, from the consumer side: skipping
- * read_avail() bytes is safe against a live producer, unlike
- * retro_spsc_clear(), which requires both sides quiesced.  Every
- * caller has stopped the unit first anyway; this just does not
- * depend on AudioOutputUnitStop() having joined the IO thread. */
+/* Skip clamps the discard to published bytes. An in-flight render's
+ * unpublished reservation stays valid. */
 static void coreaudio_mic_drain(coreaudio_mic_t *mic)
 {
    if (mic && mic->ring_init)
-      retro_spsc_skip(&mic->ring, retro_spsc_read_avail(&mic->ring));
+      retro_spsc_skip(&mic->ring, mic->ring.capacity);
 }
 
 static OSStatus coreaudio_mic_input_cb(void *ref,
