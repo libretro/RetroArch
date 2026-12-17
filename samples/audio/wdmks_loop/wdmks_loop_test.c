@@ -1285,6 +1285,47 @@ static void run_lend(void)
 /* wdmks_rt_write() would. An integer pin keeps the copy.              */
 /* ------------------------------------------------------------------ */
 
+static void run_capture_position_wait(void)
+{
+   wdmks_mic_driver_t d = {0};
+   wdmks_mic_t m = {0};
+   int16_t loop[8] = {0};
+   int16_t out = 0;
+   unsigned calls;
+
+   m.frame_bytes = m.out_bytes = sizeof(out);
+   m.rate = RATE;
+   m.rt_size = sizeof(loop);
+   m.rt_buf = (unsigned char*)loop;
+   m.stream.looped = m.running = true;
+   m.fifo = fifo_new(sizeof(loop));
+   m.rt_event = CreateEvent(NULL, TRUE, TRUE, NULL);
+   check(m.fifo && m.rt_event, "capture position wait fixture created");
+   if (m.fifo && m.rt_event)
+   {
+      report_zero_position = true;
+      calls = ioctl_calls;
+      check(wdmks_mic_read(&d, &m, &out, sizeof(out)) == 0
+            && ioctl_calls - calls == 1 + WDMKS_WAIT_LAPS,
+            "stalled capture read samples position once initially and once per wake");
+
+      /* One captured frame reaches the end of the loop at position zero. */
+      loop[7] = -321;
+      m.rt_read = m.rt_last_pos = sizeof(loop) - sizeof(out);
+      calls = ioctl_calls;
+      check(wdmks_mic_wait_readable(&d, &m, sizeof(out)) == sizeof(out)
+            && ioctl_calls == calls + 1,
+            "one capture position query makes the wrapped frame readable");
+      check(wdmks_mic_read(&d, &m, &out, sizeof(out)) == sizeof(out)
+            && out == loop[7] && ioctl_calls == calls + 1,
+            "reading the buffered frame needs no second position query");
+      report_zero_position = false;
+   }
+   if (m.rt_event)
+      CloseHandle(m.rt_event);
+   fifo_free(m.fifo);
+}
+
 static void run_stalled_loop_write(void)
 {
    wdmks_t w;
@@ -1716,6 +1757,7 @@ int main(void)
    run_lend();
    run_lend_loop();
    run_stalled_loop_write();
+   run_capture_position_wait();
    run_ranges();
    run_wide_pcm_pin();
    run_wide_register();
