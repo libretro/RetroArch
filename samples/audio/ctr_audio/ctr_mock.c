@@ -75,9 +75,15 @@ u32 osConvertVirtToPhys(const void *vaddr)
    return (u32)(uintptr_t)vaddr;
 }
 
+unsigned mock_flushes;
+const void *mock_flush_addr[4];
+u32 mock_flush_size[4];
+
 Result GSPGPU_FlushDataCache(const void *adr, u32 size)
 {
-   (void)adr;
+   mock_flush_addr[mock_flushes % 4] = adr;
+   mock_flush_size[mock_flushes % 4] = size;
+   mock_flushes++;
    (void)size;
    return 0;
 }
