@@ -512,7 +512,9 @@ typedef struct
    pix16_hit_t hits[PIX16_MAX_HITS];
    size_t hit_count;
    size_t scroll_count, scroll_rows, scroll_offset, scroll_depth;
-   uint64_t scroll_bias;
+   size_t scroll_origin;
+   int scroll_origin_y;
+   bool scroll_order;
    int scroll_top, scroll_track, scroll_thumb_y, scroll_thumb_h, scroll_grab;
    bool scroll_drag, scroll_swallow;
    uint32_t pointer_pos;
@@ -605,7 +607,7 @@ typedef struct
    char mg_member[NAME_MAX_LENGTH]; /* its playlist name */
 
    int order_sel;             /* highlighted row */
-   size_t order_n;            /* rows in it */
+   size_t order_n, order_begin; /* rows and first visible row */
    unsigned char order_row[64]; /* display row -> stable slot */
    size_t order_map[64];      /* slot -> list index */
    char order_label[64][40];  /* their names, copied when it opens */
@@ -2714,11 +2716,9 @@ static const char *pix16_entry_value(const menu_entry_t *entry)
 }
 
 /* Keep the selection on screen */
-static size_t pix16_scroll(size_t selection, size_t count, size_t rows)
+static size_t pix16_scroll_begin(size_t selection, size_t count, size_t rows,
+      size_t begin)
 {
-   struct menu_state *menu_st = menu_state_get_ptr();
-   size_t begin               = menu_st->entries.begin;
-
    if (rows == 0)
       return 0;
    if (selection < begin)
@@ -2730,8 +2730,39 @@ static size_t pix16_scroll(size_t selection, size_t count, size_t rows)
    else if (begin > count - rows)
       begin = count - rows;
 
-   menu_st->entries.begin = begin;
    return begin;
+}
+
+static size_t pix16_scroll(size_t selection, size_t count, size_t rows)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   menu_st->entries.begin = pix16_scroll_begin(selection, count, rows,
+         menu_st->entries.begin);
+   return menu_st->entries.begin;
+}
+
+/* Register the track after the rows so it wins overlapping hit tests. */
+static void pix16_scrollbar(pix16_t *pix, int right, int top, int track,
+      size_t begin, size_t rows, size_t count, bool order, bool jrpg)
+{
+   int th, ty;
+   if (!rows || count <= rows || track <= 4)
+      return;
+   th = (int)((uint64_t)track * rows / count);
+   if (th < 4)
+      th = 4;
+   ty = top + (int)((uint64_t)(track - th) * begin / (count - rows));
+   pix->scroll_count = count;
+   pix->scroll_rows = rows;
+   pix->scroll_top = top;
+   pix->scroll_track = track;
+   pix->scroll_thumb_y = ty;
+   pix->scroll_thumb_h = th;
+   pix16_hit_add(pix, right - 10, top, 12, track, PIX16_HIT_SCROLL, order);
+   pix16_fill(pix, right - 4, top, 1, track,
+         pix->colors[jrpg ? PIX16_C_J_EDGE : PIX16_C_LAVENDER]);
+   pix16_fill(pix, right - 5, ty, 3, th,
+         pix->colors[jrpg ? PIX16_C_J_GOLD : PIX16_C_YELLOW]);
 }
 
 /* ------------------------------------------------------------------
@@ -2931,13 +2962,8 @@ static void pix16_draw_list(pix16_t *pix, int x, int y, int w, int h,
             max_label, selected);
    }
 
-   /* scroll markers */
-   if (begin > 0)
-      pix16_text(pix, x + w - 10, y + 1, "^",
-            pix->colors[PIX16_C_LAVENDER], 1, 0);
-   if (begin + rows < count)
-      pix16_text(pix, x + w - 10, y + h - 9, "v",
-            pix->colors[PIX16_C_LAVENDER], 1, 0);
+   pix16_scrollbar(pix, x + w, y + 4, (int)rows * PIX16_ROW_H,
+         begin, rows, count, false, false);
 }
 
 /* Word-wrapped text block; returns number of lines drawn */
@@ -5637,12 +5663,15 @@ static void pix16_draw_manage(pix16_t *pix, bool jrpg)
    pix->text_shadow = false;
 }
 
+#define PIX16_ORDER_ROW_H 12
+#define PIX16_ORDER_ROWS ((PIX16_FB_HEIGHT - 2 * PIX16_SAFE - 40) / PIX16_ORDER_ROW_H)
+
 /* System order window: the grid's systems as a list the user reorders */
 static void pix16_draw_order(pix16_t *pix, bool jrpg)
 {
    int w        = PIX16_FB_WIDTH - 2 * PIX16_SAFE - 16;
-   int row_h    = 12;
-   int max_rows = (PIX16_FB_HEIGHT - 2 * PIX16_SAFE - 40) / 12;
+   int row_h    = PIX16_ORDER_ROW_H;
+   int max_rows = PIX16_ORDER_ROWS;
    int rows     = (int)pix->order_n;
    int first    = 0;
    int h, x, y, i;
@@ -5651,8 +5680,10 @@ static void pix16_draw_order(pix16_t *pix, bool jrpg)
 
    if (rows > max_rows)
       rows = max_rows;
-   if (pix->order_sel >= rows)
-      first = pix->order_sel - rows + 1;
+   /* Hovering a visible row must not move the list under the pointer. */
+   pix->order_begin = pix16_scroll_begin((size_t)pix->order_sel,
+         pix->order_n, (size_t)rows, pix->order_begin);
+   first = (int)pix->order_begin;
    h = 46 + rows * row_h;
    x = PIX16_SAFE + (PIX16_FB_WIDTH - 2 * PIX16_SAFE - w) / 2;
    y = PIX16_SAFE + (PIX16_FB_HEIGHT - 2 * PIX16_SAFE - h) / 2;
@@ -5706,6 +5737,8 @@ static void pix16_draw_order(pix16_t *pix, bool jrpg)
          pix16_text_fit(pix, hx, hy + 2, pix16_msg(MSG_PIX16_ORDER_ACTIONS),
                fg, (size_t)((x + w - 8 - hx) / PIX16_GLYPH_W));
    }
+   pix16_scrollbar(pix, x + w, y + 19, rows * row_h, pix->order_begin,
+         (size_t)rows, pix->order_n, true, jrpg);
    pix->text_shadow = false;
    if (pix->mg_open)
       pix16_draw_manage(pix, jrpg);
@@ -6519,28 +6552,8 @@ static void pix16_j_list(pix16_t *pix, int x, int y, int w, int h)
    if (begin + rows < count)
       pix16_text(pix, x + w - 14, y + h - 10, "v", pix->colors[PIX16_C_J_GOLD], 1, 0);
 
-   /* scroll thumb: how far through the list this window sits */
-   if (count > rows)
-   {
-      int top   = y + 6 + ((h - 12) - (int)rows * PIX16_J_ROW_H) / 2;
-      int track = (int)rows * PIX16_J_ROW_H;
-      int th    = (int)((long)track * (long)rows / (long)count);
-      int ty;
-      if (th < 4)
-         th = 4;
-      ty = top + (int)((long)(track - th) * (long)begin
-            / (long)(count - rows));
-      pix->scroll_count = count;
-      pix->scroll_rows = rows;
-      pix->scroll_top = top;
-      pix->scroll_track = track;
-      pix->scroll_thumb_y = ty;
-      pix->scroll_thumb_h = th;
-      /* A generous hit width makes the thin track usable on touch. */
-      pix16_hit_add(pix, x + w - 10, top, 12, track, PIX16_HIT_SCROLL, 0);
-      pix16_fill(pix, x + w - 4, top, 1, track, pix->colors[PIX16_C_J_EDGE]);
-      pix16_fill(pix, x + w - 5, ty, 3, th, pix->colors[PIX16_C_J_GOLD]);
-   }
+   pix16_scrollbar(pix, x + w, row_y0, (int)rows * PIX16_J_ROW_H,
+         begin, rows, count, false, true);
 }
 
 static void pix16_j_help(pix16_t *pix, const char *text,
@@ -10952,10 +10965,31 @@ static bool pix16_media_wheel(void *data, int notches)
 {
    pix16_t *pix = (pix16_t*)data;
    struct menu_state *menu_st = menu_state_get_ptr();
-   unsigned steps;
+   unsigned steps, previous_steps;
    bool mouse;
    if (!pix || !notches) return false;
+   if (pix->scroll_drag)
+      return true;
+   /* Scroll the order window independently of the underlying grid.
+    * Wheel navigation must not commit an unfinished arrangement. */
+   if (pix->order_open && !pix->mg_open && !pix->media_active)
+   {
+      int64_t sel = (int64_t)pix->order_sel + notches;
+      int64_t first = (int64_t)pix->order_begin + notches;
+      if (!pix->order_n)
+         return true;
+      if (sel < 0) sel = 0;
+      if (sel >= (int64_t)pix->order_n) sel = (int64_t)pix->order_n - 1;
+      pix->order_sel = (int)sel;
+      pix->order_begin = pix16_scroll_begin((size_t)sel, pix->order_n,
+            PIX16_ORDER_ROWS, first < 0 ? 0 : (size_t)first);
+      pix->hit_count = 0;
+      pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+      return true;
+   }
    mouse = pix->mouse_cursor;
+   previous_steps = menu_st->scroll.steps;
+   menu_st->scroll.steps = 1;
    steps = notches < 0 ? (unsigned)(-(notches + 1)) + 1 : (unsigned)notches;
    MENU_ENTRY_INITIALIZE(pix->entry);
    /* Shared menu wheel callbacks use negative notches for up. */
@@ -10968,6 +11002,7 @@ static bool pix16_media_wheel(void *data, int notches)
          pix16_menu_entry_action(pix, &pix->entry, menu_st->selection_ptr,
                notches < 0 ? MENU_ACTION_UP : MENU_ACTION_DOWN);
    }
+   menu_st->scroll.steps = previous_steps;
    pix->mouse_cursor = mouse;
    return true;
 }
@@ -13117,23 +13152,39 @@ static void pix16_scroll_drag_to(pix16_t *pix, int y)
    int travel = pix->scroll_track - pix->scroll_thumb_h;
    int at = y - pix->scroll_top - pix->scroll_grab;
    size_t begin;
-   if (!list || list->size != pix->scroll_count || travel <= 0
+   if (travel <= 0 || pix->scroll_order != pix->order_open
+         || (pix->scroll_order
+            ? pix->mg_open || pix->order_n != pix->scroll_count
+            : !list || list->size != pix->scroll_count)
          || pix16_stack_depth() != pix->scroll_depth
          || MENU_ENTRIES_NEEDS_REFRESH(menu_st))
    {
       pix->scroll_drag = false;
       return;
    }
-   if (at < 0) at = 0;
-   if (at > travel) at = travel;
-   begin = (size_t)(((uint64_t)at * (pix->scroll_count - pix->scroll_rows)
-         + pix->scroll_bias + (unsigned)travel / 2) / (unsigned)travel);
-   if (begin > pix->scroll_count - pix->scroll_rows)
+   /* Several rows can share a thumb pixel. Preserve the exact row on
+    * grab, but never carry its rounding error to the track endpoints. */
+   if (pix->scroll_origin_y >= 0 && y == pix->scroll_origin_y)
+      begin = pix->scroll_origin;
+   else if (at <= 0)
+      begin = 0;
+   else if (at >= travel)
       begin = pix->scroll_count - pix->scroll_rows;
-   menu_st->entries.begin = begin;
-   menu_st->selection_ptr = begin + pix->scroll_offset;
-   menu_st->input_state.ptr = (unsigned)menu_st->selection_ptr;
-   pix->opt_back = false;
+   else
+      begin = (size_t)(((uint64_t)at * (pix->scroll_count - pix->scroll_rows)
+            + (unsigned)travel / 2) / (unsigned)travel);
+   if (pix->scroll_order)
+   {
+      pix->order_begin = begin;
+      pix->order_sel = (int)(begin + pix->scroll_offset);
+   }
+   else
+   {
+      menu_st->entries.begin = begin;
+      menu_st->selection_ptr = begin + pix->scroll_offset;
+      menu_st->input_state.ptr = (unsigned)menu_st->selection_ptr;
+      pix->opt_back = false;
+   }
    pix->flags |= PIX16_FLAG_FORCE_REDRAW;
 }
 
@@ -13156,9 +13207,10 @@ static void pix16_pointer_update(pix16_t *pix)
       pix->mouse_cursor = false;
    if (pix->scroll_drag)
    {
-      if (pointer.type == MENU_POINTER_DISABLED || (pointer.flags & MENU_INP_PTR_FLG_RESET))
+      if (pointer.type == MENU_POINTER_DISABLED || (pointer.flags & MENU_INP_PTR_FLG_RESET)
+            || !(pointer.flags & MENU_INP_PTR_FLG_PRESSED))
          pix->scroll_drag = false;
-      else if (pointer.flags & MENU_INP_PTR_FLG_PRESSED)
+      else
          pix16_scroll_drag_to(pix, pix->pointer_y);
       return;
    }
@@ -13194,17 +13246,18 @@ static int pix16_pointer_down(void *data, unsigned x, unsigned y,
       hit = pix16_hit_at(pix, (int)x + pix->view_x, (int)y + pix->view_y);
       if (hit && hit->kind == PIX16_HIT_SCROLL)
       {
-         size_t begin = menu_state_get_ptr()->entries.begin;
+         bool order = hit->value != 0;
+         size_t begin = order ? pix->order_begin : menu_state_get_ptr()->entries.begin;
+         size_t selection = order ? (size_t)pix->order_sel : menu_state_get_ptr()->selection_ptr;
          int py = (int)y + pix->view_y;
          bool grabbed = py >= pix->scroll_thumb_y
                && py < pix->scroll_thumb_y + pix->scroll_thumb_h;
-         pix->scroll_bias = grabbed
-               ? (uint64_t)begin * (pix->scroll_track - pix->scroll_thumb_h)
-                 - (uint64_t)(pix->scroll_thumb_y - pix->scroll_top)
-                    * (pix->scroll_count - pix->scroll_rows) : 0;
+         pix->scroll_order = order;
+         pix->scroll_origin = begin;
+         pix->scroll_origin_y = grabbed ? py : -1;
          pix->scroll_drag = pix->scroll_swallow = true;
          pix->scroll_depth = pix16_stack_depth();
-         pix->scroll_offset = menu_state_get_ptr()->selection_ptr - begin;
+         pix->scroll_offset = selection - begin;
          if (pix->scroll_offset >= pix->scroll_rows) pix->scroll_offset = 0;
          pix->scroll_grab = grabbed ? py - pix->scroll_thumb_y : pix->scroll_thumb_h / 2;
          pix16_scroll_drag_to(pix, py);

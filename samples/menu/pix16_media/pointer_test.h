@@ -128,11 +128,13 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
    }
    CHECK("real System Information rows", pix16_selection_buf()->size > 8);
    menu_st->selection_ptr = 5;
-   menu_st->scroll.steps = 1;
+   menu_st->scroll.steps = 5;
    menu_st->driver_ctx->wheel_scroll(pix, -1);
    CHECK("System Information wheel up selects previous row", menu_st->selection_ptr == 4);
    menu_st->driver_ctx->wheel_scroll(pix, 1);
    CHECK("System Information wheel down selects next row", menu_st->selection_ptr == 5);
+   CHECK("wheel restores keyboard acceleration", menu_st->scroll.steps == 5);
+   menu_st->scroll.steps = 1;
    snprintf(playlist, sizeof(playlist), "%s.lpl", fixture);
    playlist_file = fopen(playlist, "wb");
    CHECK("create playlist click fixture", playlist_file != NULL);
@@ -147,12 +149,12 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
          {
             size_t depth = pix16_stack_depth(), before;
             menu_entries_clear(list);
-            for (row = 0; row < 100; row++)
+            for (row = 0; row < 1000; row++)
                menu_entries_append(list, playlist, "",
                      MENU_ENUM_LABEL_PLAYLIST_COLLECTION_ENTRY,
                      FILE_TYPE_PLAYLIST_COLLECTION, 0, 0, NULL);
             menu_st->selection_ptr = 45;
-            menu_st->entries.begin = 40;
+            menu_st->entries.begin = 43;
             pix->flags |= PIX16_FLAG_FORCE_REDRAW;
             for (i = 0; i < 300; i++) render(menu_st);
             for (i = 0; i < pix->hit_count; i++)
@@ -172,7 +174,7 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
             pointer->flags |= MENU_INP_PTR_FLG_DRAGGED;
             pointer->pos = VIDEO_POS_PACK(0, (pix->scroll_top + pix->scroll_track + 20 - pix->view_y) * 2);
             render(menu_st);
-            CHECK("captured drag outside track reaches bottom", menu_st->entries.begin == 100 - pix->scroll_rows);
+            CHECK("captured drag outside track reaches bottom", menu_st->entries.begin == 1000 - pix->scroll_rows);
             pointer->pos = VIDEO_POS_PACK(0, 0);
             render(menu_st);
             CHECK("drag clamps to list top", menu_st->entries.begin == 0);
@@ -184,7 +186,7 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
             render(menu_st);
             y = pix->scroll_top + pix->scroll_track - 1;
             pix16_pointer_down(pix, x - pix->view_x, y - pix->view_y, 0, NULL, NULL, 0);
-            CHECK("pressing track moves the thumb", menu_st->entries.begin == 100 - pix->scroll_rows);
+            CHECK("pressing track moves the thumb", menu_st->entries.begin == 1000 - pix->scroll_rows);
             pointer->flags = MENU_INP_PTR_FLG_RESET;
             render(menu_st);
             CHECK("pointer reset cancels scrollbar capture", !pix->scroll_drag);
@@ -192,6 +194,64 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
                   MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
             CHECK("cancelled drag release is swallowed", pix16_stack_depth() == depth);
             pointer->flags = 0;
+
+            pix->hit_count = 0;
+            pix16_draw_list(pix, 20, 20, 240, 160, 0, 0);
+            hit = pix16_hit_at(pix, 256, pix->scroll_top + 1);
+            CHECK("classic list track wins over the row", hit && hit->kind == PIX16_HIT_SCROLL);
+
+            /* System Order has its own viewport over the grid. */
+            pix->order_open = true;
+            pix->order_n = 64;
+            pix->order_sel = 0;
+            for (i = 0; i < pix->order_n; i++)
+            {
+               pix->order_row[i] = (unsigned char)i;
+               pix->order_map[i] = i;
+            }
+            before = menu_st->entries.begin;
+            pix16_draw_order(pix, kind == 0);
+            for (i = 0; i < pix->hit_count; i++)
+               if (pix->hits[i].kind == PIX16_HIT_SCROLL) break;
+            CHECK("System Order exposes its own scrollbar", i < pix->hit_count);
+            if (i < pix->hit_count)
+            {
+               size_t selected = menu_st->selection_ptr;
+               int first_y = pix->scroll_top + 6;
+               int left = pix->hits[i].rect.x - 20;
+               x = pix->hits[i].rect.x + pix->hits[i].rect.w / 2;
+               menu_st->driver_ctx->wheel_scroll(pix, 3);
+               pix16_draw_order(pix, kind == 0);
+               hit = pix16_hit_at(pix, left, first_y);
+               CHECK("order wheel scrolls three rows", hit && hit->value == 3);
+               if (hit) pix16_pointer_focus(pix, hit);
+               pix16_draw_order(pix, kind == 0);
+               hit = pix16_hit_at(pix, left, first_y);
+               CHECK("hover keeps the same row under the pointer", hit && hit->value == 3);
+               y = pix->scroll_thumb_y + pix->scroll_thumb_h / 2;
+               pix16_pointer_down(pix, x - pix->view_x, y - pix->view_y, 0, NULL, NULL, 0);
+               menu_st->driver_ctx->wheel_scroll(pix, -1);
+               CHECK("wheel does not interrupt a captured drag", pix->scroll_drag && pix->order_sel == 3);
+               pointer->flags = MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED;
+               pointer->pos = VIDEO_POS_PACK(0, (pix->scroll_top + pix->scroll_track - pix->view_y) * 2);
+               pix16_pointer_update(pix);
+               pix16_draw_order(pix, kind == 0);
+               hit = pix16_hit_at(pix, left, first_y);
+               CHECK("order drag reaches final page", hit && hit->value == 64 - pix->scroll_rows);
+               pointer->flags = 0;
+               pix16_pointer_up(pix, left - pix->view_x, first_y - pix->view_y, 0,
+                     MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+               menu_st->driver_ctx->wheel_scroll(pix, -100);
+               pix16_draw_order(pix, kind == 0);
+               hit = pix16_hit_at(pix, left, first_y);
+               CHECK("order wheel clamps at first row", hit && hit->value == 0 && !pix->order_sel);
+               CHECK("order release leaves grid and dialog intact", pix->order_open
+                     && !pix->scroll_drag && menu_st->entries.begin == before
+                     && menu_st->selection_ptr == selected);
+            }
+            pix->order_open = false;
+            pix->order_n = 0;
+            pix->order_sel = 0;
          }
       }
       menu_entries_clear(list);
