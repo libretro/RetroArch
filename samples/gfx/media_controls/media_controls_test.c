@@ -776,6 +776,23 @@ static void pointer_focus_handoff(void)
    CHECK(c.hover == 1);
    gfx_media_controls_pointer(&c, c.layout.buttons[0].x - 1, y, false, true, 8000018);
    CHECK(c.hover == (int)c.layout.button_count);
+   /* The lower half of the vertical gap belongs to Play. A scrub
+    * starting above it stays captured even when crossing the row. */
+   x = c.layout.buttons[0].x + 1;
+   y = (c.layout.timeline.y + c.layout.timeline.h + c.layout.buttons[0].y) / 2;
+   gfx_media_controls_pointer(&c, x, y, true, true, 8000019);
+   CHECK(c.press_target == 0 && !c.dragging);
+   gfx_media_controls_release(&c, x, y, 8000020);
+   CHECK(f.pauses == 2 && !f.seeks);
+   gfx_media_controls_pointer(&c, x, y - 1, true, true, 8000021);
+   CHECK(c.dragging && c.press_target == -1);
+   gfx_media_controls_pointer(&c, x, y + 1, true, true, 8000022);
+   gfx_media_controls_release(&c, x, y + 1, 8000023);
+   CHECK(f.seeks == 1 && f.pauses == 2);
+   gfx_media_controls_pointer(&c, x - 2, y, true, true, 8000024);
+   CHECK(c.dragging && c.press_target == -1);
+   gfx_media_controls_release(&c, x - 2, y, 8000025);
+   CHECK(f.seeks == 2 && f.pauses == 2);
 }
 
 static void transport(void)

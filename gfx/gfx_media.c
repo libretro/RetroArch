@@ -417,9 +417,14 @@ static int gfx_media_button_at(const gfx_media_controls_t *c, int x, int y)
    const gfx_media_rect_t *buttons = c->layout.buttons;
    int count = (int)c->layout.button_count;
    int i;
-   if (!count || x < buttons[0].x || y < buttons[0].y ||
+   if (!count || x < buttons[0].x ||
          y >= buttons[0].y + buttons[0].h ||
          x >= buttons[count-1].x + buttons[count-1].w)
+      return -1;
+   /* Share the vertical gap with the timeline. A near miss just
+    * above Play should not jump to a different playback position. */
+   if (y < buttons[0].y && (c->target.image ||
+         y < (c->layout.timeline.y + c->layout.timeline.h + buttons[0].y) / 2))
       return -1;
    for (i = 0; i + 1 < count; i++)
       if (x < (buttons[i].x + buttons[i].w + buttons[i+1].x) / 2)
@@ -740,7 +745,8 @@ static bool gfx_media_timeline_hit(const gfx_media_controls_t *c, int x, int y)
    int above = hit.h / 2;
    hit.y -= above;
    hit.h = c->layout.unit + above;
-   return !c->target.image && gfx_media_inside(&hit, x, y);
+   return !c->target.image && gfx_media_inside(&hit, x, y) &&
+         gfx_media_button_at(c, x, y) < 0;
 }
 
 void gfx_media_controls_pointer(gfx_media_controls_t *c, int x, int y,
