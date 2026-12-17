@@ -4295,20 +4295,23 @@ static void wdmks_mic_device_list_free(const void *driver_context,
 static size_t wdmks_mic_fold(wdmks_mic_t *m, const unsigned char *src,
       size_t bytes)
 {
-   size_t frames = bytes / m->frame_bytes;
-   size_t room   = FIFO_WRITE_AVAIL(m->fifo) / m->out_bytes;
-   size_t at;
-
-   if (frames > room)
-      frames = room;
-   if (!frames)
-      return 0;
+   size_t room = FIFO_WRITE_AVAIL(m->fifo);
+   size_t frames, at;
 
    if (m->frame_bytes == m->out_bytes && !m->pin_s32)
    {
-      fifo_write(m->fifo, src, frames * m->out_bytes);
-      return frames * m->frame_bytes;
+      if (bytes > room)
+         bytes = room;
+      bytes -= bytes % m->out_bytes;
+      if (bytes)
+         fifo_write(m->fifo, src, bytes);
+      return bytes;
    }
+
+   frames = bytes / m->frame_bytes;
+   room /= m->out_bytes;
+   if (frames > room)
+      frames = room;
 
    for (at = 0; at < frames; )
    {

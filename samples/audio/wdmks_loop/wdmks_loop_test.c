@@ -690,9 +690,13 @@ static void run_capture_fold(void)
 
    /* A fifo with room for two samples takes two frames of the three. */
    fifo_free(m.fifo);
-   m.fifo        = fifo_new(2 * 4);   /* two floats */
+   m.fifo        = fifo_new(2 * sizeof(float) + 1);
    took = wdmks_mic_fold(&m, (const unsigned char*)f32, 12);
    check(took == 8, "only what the fifo takes, in whole samples");
+   fifo_read(m.fifo, outf, sizeof(outf));
+   took = wdmks_mic_fold(&m, (const unsigned char*)f32, sizeof(float) + 1);
+   check(took == sizeof(float) && FIFO_READ_AVAIL(m.fifo) == sizeof(float),
+         "mono capture leaves a partial input sample unconsumed");
    fifo_free(m.fifo);
 }
 
