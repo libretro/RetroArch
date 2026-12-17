@@ -2715,15 +2715,25 @@ static int ropus_interp_bits2pulses(int start, int end, int skip_start,
    return codedBands;
 }
 
-static int ropus_compute_allocation(int start, int end, const int *offsets,
-      const int *cap, int alloc_trim, int *intensity, int *dual_stereo,
+/* Bit allocation finishes before the first spectrum is decoded. */
+typedef struct
+{
+   int cap[ROPUS_NBANDS], offsets[ROPUS_NBANDS];
+   int bits1[ROPUS_NBANDS], bits2[ROPUS_NBANDS];
+   int thresh[ROPUS_NBANDS], trim_offset[ROPUS_NBANDS];
+} ropus_celt_alloc_scratch;
+
+static int ropus_compute_allocation(int start, int end,
+      ropus_celt_alloc_scratch *work, int alloc_trim,
+      int *intensity, int *dual_stereo,
       int32_t total, int32_t *balance, int *pulses, int *ebits,
       int *fine_priority, int C, int LM, ropus_ec *ec)
 {
    int lo, hi, len, j, codedBands, skip_start;
    int skip_rsv, intensity_rsv, dual_stereo_rsv;
-   int bits1[ROPUS_NBANDS], bits2[ROPUS_NBANDS];
-   int thresh[ROPUS_NBANDS], trim_offset[ROPUS_NBANDS];
+   const int *cap = work->cap, *offsets = work->offsets;
+   int *bits1 = work->bits1, *bits2 = work->bits2;
+   int *thresh = work->thresh, *trim_offset = work->trim_offset;
    const int16_t *eBands = ropus_eband5ms;
 
    total = ropus_imax(total, 0);
@@ -2862,20 +2872,18 @@ typedef struct
    int codedBands;
    int32_t balance;
    int tf_res[ROPUS_NBANDS];
-   int cap[ROPUS_NBANDS];
-   int offsets[ROPUS_NBANDS];
    int fine_quant[ROPUS_NBANDS];
    int pulses[ROPUS_NBANDS];
    int fine_priority[ROPUS_NBANDS];
    int anti_collapse_rsv;
    int shortBlocks;
-   int LM, N, C, CC, effEnd;
+   int LM, N;
 } ropus_celt_frame;
 
 /* The bitstream front-end of celt_decode_with_ec: everything up to and
  * including fine energy.  Returns 0 on success. */
 static int ropus_celt_front(ropus_celt *st, ropus_ec *dec, int len,
-      int frame_size, ropus_celt_frame *f)
+      int frame_size, ropus_celt_alloc_scratch *work, ropus_celt_frame *f)
 {
    int i, c, LM, M, N, spread_decision;
    int32_t total_bits, tell, bits;
@@ -2893,9 +2901,6 @@ static int ropus_celt_front(ropus_celt *st, ropus_ec *dec, int len,
 
    f->LM = LM;
    f->N = N;
-   f->C = C;
-   f->CC = st->channels;
-   f->effEnd = end;                        /* effEBands == nbEBands     */
 
    total_bits = len * 8;
    tell = ropus_ec_tell(dec);
@@ -2954,7 +2959,7 @@ static int ropus_celt_front(ropus_celt *st, ropus_ec *dec, int len,
       spread_decision = ropus_ec_dec_icdf(dec, ropus_spread_icdf, 5);
    f->spread_decision = spread_decision;
 
-   ropus_init_caps(f->cap, LM, C);
+   ropus_init_caps(work->cap, LM, C);
 
    dynalloc_logp = 6;
    total_bits <<= ROPUS_BITRES;
@@ -2968,7 +2973,7 @@ static int ropus_celt_front(ropus_celt *st, ropus_ec *dec, int len,
       dynalloc_loop_logp = dynalloc_logp;
       boost = 0;
       while (tell + (dynalloc_loop_logp << ROPUS_BITRES) < total_bits
-            && boost < f->cap[i])
+            && boost < work->cap[i])
       {
          int flag = ropus_ec_dec_bit_logp(dec, dynalloc_loop_logp);
          tell = ropus_ec_tell_frac(dec);
@@ -2978,7 +2983,7 @@ static int ropus_celt_front(ropus_celt *st, ropus_ec *dec, int len,
          total_bits -= quanta;
          dynalloc_loop_logp = 1;
       }
-      f->offsets[i] = boost;
+      work->offsets[i] = boost;
       if (boost > 0)
          dynalloc_logp = ropus_imax(2, dynalloc_logp - 1);
    }
@@ -2992,8 +2997,8 @@ static int ropus_celt_front(ropus_celt *st, ropus_ec *dec, int len,
       && bits >= ((LM + 2) << ROPUS_BITRES) ? (1 << ROPUS_BITRES) : 0;
    bits -= f->anti_collapse_rsv;
 
-   f->codedBands = ropus_compute_allocation(start, end, f->offsets,
-      f->cap, f->alloc_trim, &f->intensity, &f->dual_stereo, bits,
+   f->codedBands = ropus_compute_allocation(start, end, work,
+      f->alloc_trim, &f->intensity, &f->dual_stereo, bits,
       &f->balance, f->pulses, f->fine_quant, f->fine_priority, C, LM, dec);
 
    ropus_unquant_fine_energy(start, end, st->oldEBands,
@@ -5110,6 +5115,7 @@ typedef struct
    union
    {
       ropus_silk_scratch silk;
+      ropus_celt_alloc_scratch alloc;
       float   f[2 * ROPUS_MAX_CODED];
       int16_t q[2 * ROPUS_MAX_CODED];
    } bands;
@@ -5316,13 +5322,12 @@ static int ropus_celt_decode(ropus_celt *st,
    float max_background_increase;
 
    (void)data;
-   memset(&f, 0, sizeof f);
    oldBandE = st->oldEBands;
    oldLogE = st->oldLogE;
    oldLogE2 = st->oldLogE2;
    backgroundLogE = st->backgroundLogE;
 
-   if (ropus_celt_front(st, dec, len, frame_size, &f))
+   if (ropus_celt_front(st, dec, len, frame_size, &scr->bands.alloc, &f))
       return -1;
    N = f.N;
    stride = ROPUS_CODED_BINS << f.LM;
@@ -5356,7 +5361,7 @@ static int ropus_celt_decode(ropus_celt *st,
       for (i = 0; i < C * ROPUS_NBANDS; i++)
          oldBandE[i] = -28.f;
 
-   ropus_celt_synthesis(X, out_syn, scr, oldBandE, start, f.effEnd, C, CC,
+   ropus_celt_synthesis(X, out_syn, scr, oldBandE, start, end, C, CC,
       f.isTransient, f.LM, f.silence);
 
    c = 0;
@@ -7212,7 +7217,8 @@ static void ropus_celt_init_q(ropus_celt_q *st, int channels)
 
 /* Fixed front-end: identical symbol flow; fixed energy + Q15 pf gain.  */
 static int ropus_celt_front_q(ropus_celt_q *st, ropus_ec *dec, int len,
-      int frame_size, ropus_celt_frame *f, int16_t *pf_gain_q)
+      int frame_size, ropus_celt_alloc_scratch *work, ropus_celt_frame *f,
+      int16_t *pf_gain_q)
 {
    int i, LM, M, N, spread_decision;
    int32_t total_bits, tell, bits;
@@ -7231,9 +7237,6 @@ static int ropus_celt_front_q(ropus_celt_q *st, ropus_ec *dec, int len,
 
    f->LM = LM;
    f->N = N;
-   f->C = C;
-   f->CC = st->channels;
-   f->effEnd = end;
 
    total_bits = len * 8;
    tell = ropus_ec_tell(dec);
@@ -7292,7 +7295,7 @@ static int ropus_celt_front_q(ropus_celt_q *st, ropus_ec *dec, int len,
       spread_decision = ropus_ec_dec_icdf(dec, ropus_spread_icdf, 5);
    f->spread_decision = spread_decision;
 
-   ropus_init_caps(f->cap, LM, C);
+   ropus_init_caps(work->cap, LM, C);
 
    dynalloc_logp = 6;
    total_bits <<= ROPUS_BITRES;
@@ -7306,7 +7309,7 @@ static int ropus_celt_front_q(ropus_celt_q *st, ropus_ec *dec, int len,
       dynalloc_loop_logp = dynalloc_logp;
       boost = 0;
       while (tell + (dynalloc_loop_logp << ROPUS_BITRES) < total_bits
-            && boost < f->cap[i])
+            && boost < work->cap[i])
       {
          int flag = ropus_ec_dec_bit_logp(dec, dynalloc_loop_logp);
          tell = ropus_ec_tell_frac(dec);
@@ -7316,7 +7319,7 @@ static int ropus_celt_front_q(ropus_celt_q *st, ropus_ec *dec, int len,
          total_bits -= quanta;
          dynalloc_loop_logp = 1;
       }
-      f->offsets[i] = boost;
+      work->offsets[i] = boost;
       if (boost > 0)
          dynalloc_logp = ropus_imax(2, dynalloc_logp - 1);
    }
@@ -7330,8 +7333,8 @@ static int ropus_celt_front_q(ropus_celt_q *st, ropus_ec *dec, int len,
       && bits >= ((LM + 2) << ROPUS_BITRES) ? (1 << ROPUS_BITRES) : 0;
    bits -= f->anti_collapse_rsv;
 
-   f->codedBands = ropus_compute_allocation(start, end, f->offsets,
-      f->cap, f->alloc_trim, &f->intensity, &f->dual_stereo, bits,
+   f->codedBands = ropus_compute_allocation(start, end, work,
+      f->alloc_trim, &f->intensity, &f->dual_stereo, bits,
       &f->balance, f->pulses, f->fine_quant, f->fine_priority, C, LM, dec);
 
    ropus_unquant_fine_energy_q(start, end, st->oldEBands,
@@ -7358,13 +7361,13 @@ static int ropus_celt_decode_q(ropus_celt_q *st,
    int16_t max_background_increase;
 
    (void)data;
-   memset(&f, 0, sizeof f);
    oldBandE = st->oldEBands;
    oldLogE = st->oldLogE;
    oldLogE2 = st->oldLogE2;
    backgroundLogE = st->backgroundLogE;
 
-   if (ropus_celt_front_q(st, dec, len, frame_size, &f, &pf_gain))
+   if (ropus_celt_front_q(st, dec, len, frame_size, &scr->bands.alloc,
+            &f, &pf_gain))
       return -1;
    N = f.N;
    stride = ROPUS_CODED_BINS << f.LM;
@@ -7398,7 +7401,7 @@ static int ropus_celt_decode_q(ropus_celt_q *st,
       for (i = 0; i < C * ROPUS_NBANDS; i++)
          oldBandE[i] = -(28 << ROPUS_DB_SHIFT);
 
-   ropus_celt_synthesis_q(X, out_syn, scr, oldBandE, start, f.effEnd, C, CC,
+   ropus_celt_synthesis_q(X, out_syn, scr, oldBandE, start, end, C, CC,
       f.isTransient, f.LM, f.silence);
 
    c = 0;
