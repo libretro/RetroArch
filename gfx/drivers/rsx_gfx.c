@@ -3754,7 +3754,8 @@ video_driver_t video_gcm =
 #endif
    NULL, /* invalidate_hw_render_cache */
    NULL, /* read_viewport_hdr */
-   &rsx_font
+   &rsx_font,
+   .accepts_unpadded_tail = true
 };
 
 gfx_display_ctx_driver_t gfx_display_ctx_rsx = {

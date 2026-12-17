@@ -1762,6 +1762,9 @@ typedef struct video_driver
    bool views_images;
    /* 1u << RARCH_SHADER_ type bits it runs a screen's own preset in */
    unsigned screen_presets;
+   /* frame() reads only visible pixels from a pitched host frame.
+    * The last row need not have trailing pitch padding. */
+   bool accepts_unpadded_tail;
 } video_driver_t;
 
 #ifdef HAVE_OPENXR

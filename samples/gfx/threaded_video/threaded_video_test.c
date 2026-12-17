@@ -9796,6 +9796,7 @@ static struct
 {
    unsigned calls, bpp;
    const uint8_t *last_row;
+   const uint8_t *pitched;
    bool matched;
 } crop_tail;
 
@@ -9808,6 +9809,12 @@ static bool crop_tail_frame(void *data, const void *frame,
    if (!pixels || count != 12345)
       return true;
    crop_tail.calls++;
+   if (crop_tail.pitched)
+   {
+      crop_tail.matched = dims == VIDEO_SCALE_PACK(3, 4)
+         && pitch == 4 * crop_tail.bpp && pixels == crop_tail.pitched;
+      return true;
+   }
    if (crop_tail.last_row)
    {
       crop_tail.matched = dims == VIDEO_SCALE_PACK(3, 1)
@@ -9877,6 +9884,15 @@ static void framebuffer_crop_tail(video_driver_state_t *video, thread_video_t *t
       video_thread_wait_idle();
       CHECK(crop_tail.matched, "cropped host frame: single row copied or truncated");
       crop_tail.last_row = NULL;
+      probe.accepts_unpadded_tail = true;
+      crop_tail.pitched = loan + crop_tail.bpp;
+      crop_tail.matched = false;
+      harness_frame_stamp(&info);
+      video->current_video->frame(thr, crop_tail.pitched, VIDEO_SCALE_PACK(3, 4),
+            12345, (unsigned)fb.pitch, NULL, &info);
+      video_thread_wait_idle();
+      CHECK(crop_tail.matched, "cropped host frame: pitched rows copied or truncated");
+      crop_tail.pitched = NULL;
       set_driver(thr, saved);
    }
    thr->frame.buffer_size = size;

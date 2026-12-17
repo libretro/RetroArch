@@ -4977,25 +4977,27 @@ static bool video_thread_frame(void *data, const void *frame_,
                copy_stride = row_bytes;
             else if ((size_t)height > room)
             {
-               /* A host loan's last visible row can fit without its
-                * trailing padding. Give the worker a packed copy: some
-                * consumers read the entire pitch of every row. */
-               uint8_t *packed = NULL;
-               if (!thr->frame.mem[thr->frame.slot[slot].mem].id
-                     && src == dst + lent_off && pitch == copy_stride
-                     && row_bytes && height - 1 == room
-                     && row_bytes <= available % copy_stride)
-                  packed = video_thread_packed_buffer(thr, slot,
-                        (size_t)height * row_bytes);
-               if (packed)
-               {
-                  priv->packed[slot].active = true;
-                  dst         = packed;
-                  copy_stride = row_bytes;
-                  zero_copy   = false;
-               }
-               else
+               bool visible_tail = !thr->frame.mem[thr->frame.slot[slot].mem].id
+                  && src == dst + lent_off && pitch == copy_stride
+                  && row_bytes && height - 1 == room
+                  && row_bytes <= available % copy_stride;
+               if (!visible_tail)
                   height = (unsigned)room;
+               else if (filter_bpp || convert || !thr->driver->accepts_unpadded_tail)
+               {
+                  /* The first consumer can read the entire pitch. */
+                  uint8_t *packed = video_thread_packed_buffer(thr, slot,
+                        (size_t)height * row_bytes);
+                  if (packed)
+                  {
+                     priv->packed[slot].active = true;
+                     dst         = packed;
+                     copy_stride = row_bytes;
+                     zero_copy   = false;
+                  }
+                  else
+                     height = (unsigned)room;
+               }
             }
          }
          else
