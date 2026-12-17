@@ -577,14 +577,20 @@ static void animation(void)
             rgif_anim_t *stream = NULL;
             unsigned w = 0, h = 0;
             int more = 0, frames = -1, loops = -1, duration = 0;
+            uint32_t saved[6];
+            const uint32_t *shown = NULL;
+            size_t advances = 0;
+            uint8_t *input = (uint8_t*)malloc(o.n);
+            if (!input) exit(1);
+            memcpy(input, o.p, o.n);
             while (!stream)
             {
-               stream = rgif_anim_open_avail(o.p, o.n, avail, &more);
+               stream = rgif_anim_open_avail(input, o.n, avail, &more);
                if (!stream && (!more || avail == o.n)) break;
                if (!stream) avail = avail + step < o.n ? avail + step : o.n;
             }
             CHECK(stream != NULL, "animated GIF progressive open");
-            if (!stream) continue;
+            if (!stream) { free(input); continue; }
             rgif_anim_get_info(stream, &w, &h, &frames, &loops);
             CHECK(w == 3 && h == 2 && frames == 0 && loops == 3, "GIF axes and repeats");
             CHECK(rgif_anim_set_argb(stream, order), "GIF output order");
@@ -597,13 +603,26 @@ static void animation(void)
                   frame = rgif_anim_next(stream, &duration);
                   if (frame || duration != -1) break;
                   CHECK(rgif_anim_waiting(stream), "GIF waiting for bytes");
-                  CHECK(before == rgif_anim_consumed(stream), "GIF wait keeps cursor");
+                  CHECK(before <= rgif_anim_consumed(stream)
+                        && rgif_anim_consumed(stream) <= avail, "GIF retired prefix");
+                  if (shown)
+                     CHECK(!memcmp(saved, shown, sizeof(saved)), "GIF stable across waits");
+                  if (before < rgif_anim_consumed(stream))
+                  {
+                     advances++;
+                     memset(input, 0xa5, rgif_anim_consumed(stream));
+                     rgif_anim_set_avail(stream, before);
+                     CHECK(!rgif_anim_next(stream, &duration) && duration == -1,
+                           "GIF lowered frontier while suspended");
+                  }
                   if (avail == o.n) break;
                   avail = avail + step < o.n ? avail + step : o.n;
                   rgif_anim_set_avail(stream, avail);
                }
                CHECK(frame && duration == (int)(f + 1) * 10, "GIF frame delay");
                if (!frame) break;
+               shown = frame;
+               memcpy(saved, frame, sizeof(saved));
                for (y = 0; y < 2; y++)
                   for (x = 0; x < 3; x++)
                   {
@@ -632,9 +651,31 @@ static void animation(void)
             CHECK(!rgif_anim_next(stream, &duration) && duration == 0, "GIF pass EOF");
             rgif_anim_get_info(stream, NULL, NULL, &frames, NULL);
             CHECK(frames == 5, "GIF frame count after scan");
+            CHECK(mode != 1 || advances > 4, "GIF releases LZW bytes mid-frame");
+            memcpy(input, o.p, o.n);
             rgif_anim_rewind(stream);
             CHECK(rgif_anim_next(stream, &duration) && duration == 10, "GIF rewind");
+            if (mode == 1)
+            {
+               size_t lo, hi;
+               rgif_anim_next_span(stream, &lo, &hi);
+               CHECK(hi > lo, "GIF second frame span");
+               rgif_anim_set_avail(stream, hi - 1);
+               CHECK(!rgif_anim_next(stream, &duration) && rgif_anim_waiting(stream),
+                     "GIF suspended before terminator");
+               CHECK(rgif_anim_set_argb(stream, !order), "GIF suspended order change");
+               rgif_anim_rewind(stream);
+               CHECK(!rgif_anim_waiting(stream)
+                     && rgif_anim_consumed(stream) == rgif_anim_media_floor(stream),
+                     "GIF suspended rewind");
+               rgif_anim_set_avail(stream, o.n);
+               CHECK(rgif_anim_next(stream, &duration) && duration == 10,
+                     "GIF restart after suspended rewind");
+               CHECK(rgif_anim_next(stream, &duration) && duration == 20,
+                     "GIF local palette after suspended rewind");
+            }
             rgif_anim_close(stream);
+            free(input);
          }
       /* Every shorter logical file remains bounded, including frame interiors. */
       for (x = 0; x < o.n; x++)

@@ -105,10 +105,12 @@ int rgif_process_image(rgif_t *g, void **buf, size_t size,
 
 /* Streaming animation borrows the file until close and keeps one canvas
  * plus storage for the largest restore-to-previous rectangle seen.
- * next returns its canvas until the next call;
+ * Frames crossing a refill also use a reusable byte per rectangle pixel.
+ * During waits consumed() advances over decoded sub-block bytes while
+ * the previously returned canvas remains visible.
  * transparent pixels preserve prior content. NULL with duration -1 needs
  * more resident bytes; other NULL ends the pass. Frame count is zero until
- * EOF; open already verifies at least two images. Loops: 0 infinite, N passes.
+ * EOF; open verifies two image headers. Loops: 0 infinite, N passes.
  * Default output is RGBA bytes; selecting native ARGB order also converts
  * retained pixels when changed mid-animation. */
 typedef struct rgif_anim rgif_anim_t;
