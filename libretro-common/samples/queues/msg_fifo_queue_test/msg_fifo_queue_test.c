@@ -170,7 +170,7 @@ static void t_consume(void)
       text[i] = 0;
       msg_queue_push(&q, text, 2, 17, "unused", MESSAGE_QUEUE_ICON_DEFAULT,
             MESSAGE_QUEUE_CATEGORY_WARNING);
-      expected_text = q.elems[1]->msg;
+      expected_text = (const char*)(q.elems[1] + 1);
       expected_len = i > 1023 ? 1023 : i;
       CHECK(!msg_queue_consume(&q, NULL), "missing callback accepted");
       CHECK(msg_queue_consume(&q, check_borrow), "failed to consume");
@@ -181,6 +181,35 @@ static void t_consume(void)
    CHECK(msg_queue_consume(&q, check_borrow), "missing text skipped");
    CHECK(!msg_queue_consume(&q, check_borrow), "empty queue consumed");
    CHECK(consumed == 5, "unexpected callback count");
+   msg_queue_deinitialize(&q);
+}
+
+static void t_extract_text(void)
+{
+   msg_queue_t q;
+   msg_queue_entry_t entry;
+   char text[1026];
+   size_t i;
+   msg_queue_initialize(&q, 1);
+   memset(text, 'x', sizeof(text));
+   for (i = sizeof(text) - 1; i >= 1022; i--)
+   {
+      size_t len = i > 1023 ? 1023 : i;
+      text[i] = 0;
+      msg_queue_push(&q, text, 1, 1, text, MESSAGE_QUEUE_ICON_DEFAULT,
+            MESSAGE_QUEUE_CATEGORY_INFO);
+      CHECK(msg_queue_extract(&q, &entry), "extract failed");
+      CHECK(!memcmp(entry.msg, text, len) && !entry.msg[len], "message limit");
+      CHECK(!memcmp(entry.title, text, len) && !entry.title[len], "title limit");
+   }
+   msg_queue_push(&q, NULL, 1, 1, "title", MESSAGE_QUEUE_ICON_DEFAULT,
+         MESSAGE_QUEUE_CATEGORY_INFO);
+   CHECK(msg_queue_extract(&q, &entry) && !entry.msg[0]
+         && !strcmp(entry.title, "title"), "title without message");
+   msg_queue_push(&q, "", 1, 1, NULL, MESSAGE_QUEUE_ICON_DEFAULT,
+         MESSAGE_QUEUE_CATEGORY_INFO);
+   CHECK(msg_queue_extract(&q, &entry) && !entry.msg[0]
+         && !entry.title[0], "empty message without title");
    msg_queue_deinitialize(&q);
 }
 
@@ -205,10 +234,10 @@ static void t_lifetime(void)
    /* One block per node: message and title live inside it. */
    msg_queue_push(&q, "blk", 2, 5, "ttl", MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
    {
-      const char *base = (const char*)q.elems[1];
-      CHECK(q.elems[1]->msg   > base && q.elems[1]->msg   < base + sizeof(struct queue_elem) + 8, "the message is not in the node's block");
-      CHECK(q.elems[1]->title > base && q.elems[1]->title < base + sizeof(struct queue_elem) + 8, "the title is not in the node's block");
-      CHECK(!strcmp(q.elems[1]->msg, "blk") && !strcmp(q.elems[1]->title, "ttl"), "the block's strings are wrong");
+      const char *text = (const char*)(q.elems[1] + 1);
+      CHECK(q.elems[1]->msg_size == 4 && q.elems[1]->title_size == 4,
+            "wrong stored string sizes");
+      CHECK(!memcmp(text, "blk\0ttl", 8), "the block's strings are wrong");
    }
    msg_queue_clear(&q);
    /* Zero is one pull, not forever: a core's message shorter than a
@@ -242,7 +271,7 @@ static void t_alloc_failure(void)
             "a push whose allocation failed reported success");
       fail_alloc_at = -1;
       CHECK(q.ptr == 2, "allocation %d failed and the queue has %u nodes, not 1", at, (unsigned)(q.ptr - 1));
-      CHECK(q.elems[1] && q.elems[1]->msg && !strcmp(q.elems[1]->msg, "keep"),
+      CHECK(q.elems[1] && q.elems[1]->msg_size == 5 && !strcmp((const char*)(q.elems[1] + 1), "keep"),
             "allocation %d failed and the front changed", at);
       heap_invariants(&q, "after a failed push");
    }
@@ -380,6 +409,7 @@ int main(void)
       t_heap(cap, 2000);
    }
    t_consume();
+   t_extract_text();
    printf("   lifetime\n");        t_lifetime();
    printf("   allocation failure\n"); t_alloc_failure();
    printf("   construction\n");     t_msg_init();

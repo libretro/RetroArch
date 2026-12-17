@@ -28,15 +28,15 @@
 
 struct queue_elem
 {
-   char *msg;                          /* both point into the node's own block */
-   char *title;
+   /* Message then title follow the header. Sizes include the NUL,
+    * with zero reserved for an absent string. */
+   size_t msg_size;
+   size_t title_size;
    unsigned duration;
    unsigned prio;
    enum message_queue_icon icon;
    enum message_queue_category category;
 };
-#include <compat/strl.h>
-#include <compat/posix_string.h>
 
 bool msg_queue_initialize(msg_queue_t *queue, size_t len)
 {
@@ -135,8 +135,7 @@ bool msg_queue_try_push(msg_queue_t *queue, const char *msg,
 
    /* The node and its strings are one block - the node first, the
     * strings after it - allocated before the heap is touched, so a
-    * failure leaves the queue as it was, and freed as one. The node's
-    * pointers point into the block; nothing frees them on their own. */
+    * failure leaves the queue as it was, and freed as one. */
    {
       size_t msg_len   = msg   ? strlen(msg)   + 1 : 0;
       size_t title_len = title ? strlen(title) + 1 : 0;
@@ -154,19 +153,12 @@ bool msg_queue_try_push(msg_queue_t *queue, const char *msg,
          return false;
       new_elem        = (struct queue_elem*)block;
       block          += sizeof(struct queue_elem);
-      new_elem->msg   = NULL;
-      new_elem->title = NULL;
+      new_elem->msg_size   = msg_len;
+      new_elem->title_size = title_len;
       if (msg)
-      {
-         new_elem->msg = block;
          memcpy(block, msg, msg_len);
-         block += msg_len;
-      }
       if (title)
-      {
-         new_elem->title = block;
-         memcpy(block, title, title_len);
-      }
+         memcpy(block + msg_len, title, title_len);
    }
 
    /* A duration is pulls: a message asked for none at all is shown
@@ -283,7 +275,7 @@ const char *msg_queue_pull(msg_queue_t *queue)
    front = queue->elems[1];
    front->duration--;
    if (front->duration > 0)
-      return front->msg;
+      return front->msg_size ? (const char*)(front + 1) : NULL;
 
    /* The removed node is kept whole until the next pull or clear, so
     * the message it returns stays valid that long. */
@@ -291,7 +283,21 @@ const char *msg_queue_pull(msg_queue_t *queue)
    front      = msg_queue_remove_front(queue);
    queue->tmp = front;
 
-   return front->msg;
+   return front->msg_size ? (const char*)(front + 1) : NULL;
+}
+
+static void msg_queue_copy_text(char *dst, size_t capacity,
+      const char *src, size_t size)
+{
+   if (!size)
+      dst[0] = '\0';
+   else if (size <= capacity)
+      memcpy(dst, src, size);
+   else
+   {
+      memcpy(dst, src, capacity - 1);
+      dst[capacity - 1] = '\0';
+   }
 }
 
 /**
@@ -317,14 +323,10 @@ bool msg_queue_extract(msg_queue_t *queue, msg_queue_entry_t *queue_entry)
    queue_entry->prio     = front->prio;
    queue_entry->icon     = front->icon;
    queue_entry->category = front->category;
-   queue_entry->msg[0]   = '\0';
-   queue_entry->title[0] = '\0';
-
-   if (front->msg)
-      strlcpy(queue_entry->msg, front->msg, sizeof(queue_entry->msg));
-
-   if (front->title)
-      strlcpy(queue_entry->title, front->title, sizeof(queue_entry->title));
+   msg_queue_copy_text(queue_entry->msg, sizeof(queue_entry->msg),
+         (const char*)(front + 1), front->msg_size);
+   msg_queue_copy_text(queue_entry->title, sizeof(queue_entry->title),
+         (const char*)(front + 1) + front->msg_size, front->title_size);
 
    free(front);
 
@@ -334,6 +336,7 @@ bool msg_queue_extract(msg_queue_t *queue, msg_queue_entry_t *queue_entry)
 bool msg_queue_consume(msg_queue_t *queue, msg_queue_consumer_t cb)
 {
    struct queue_elem *front;
+   char *msg;
    size_t len;
    const size_t limit = sizeof(((msg_queue_entry_t*)0)->msg) - 1;
 
@@ -343,13 +346,14 @@ bool msg_queue_consume(msg_queue_t *queue, msg_queue_consumer_t cb)
    /* Detach before calling out so even a queue clear cannot invalidate
     * the borrowed string. The node owns both strings in one block. */
    front = msg_queue_remove_front(queue);
-   len = front->msg ? strlen(front->msg) : 0;
+   msg = (char*)(front + 1);
+   len = front->msg_size ? front->msg_size - 1 : 0;
    if (len > limit)
    {
       len = limit;
-      front->msg[len] = '\0';
+      msg[len] = '\0';
    }
-   cb(front->msg ? front->msg : "", len, front->duration, front->category);
+   cb(front->msg_size ? msg : "", len, front->duration, front->category);
    free(front);
    return true;
 }
