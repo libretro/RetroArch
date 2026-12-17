@@ -8460,18 +8460,15 @@ typedef struct
 
 typedef struct
 {
-   int fs_kHz;
-   int frame_length, subfr_length, nb_subfr, ltp_mem_length;
-   int LPC_order;
-   int nFramesPerPacket, nFramesDecoded;
-   int VAD_flags[ROPUS_SILK_MAX_FRAMES];
-   int LBRR_flag, LBRR_flags[ROPUS_SILK_MAX_FRAMES];
-   int ec_prevSignalType;
+   /* At most 320 samples per frame and 80 per subframe. */
+   uint16_t frame_length, ltp_mem_length;
    int16_t ec_prevLagIndex;
-   int prevSignalType;
-   int lagPrev;
+   uint8_t fs_kHz, subfr_length, nb_subfr, LPC_order;
+   uint8_t nFramesDecoded;
+   uint8_t VAD_flags[ROPUS_SILK_MAX_FRAMES];
+   uint8_t ec_prevSignalType;
    int8_t LastGainIndex;
-   int first_frame_after_reset;
+   uint8_t first_frame_after_reset;
    ropus_silk_indices indices;
    const ropus_nlsf_cb *psNLSF_CB;
    const uint8_t *pitch_lag_low_bits_iCDF;
@@ -8485,14 +8482,14 @@ typedef struct
 
 /* silk decode_indices (silk/decode_indices.c) */
 static void ropus_silk_decode_indices(ropus_silk_state *st, ropus_ec *dec,
-      int FrameIndex, int decode_LBRR, int condCoding /*0 indep,2 cond*/)
+      int FrameIndex, int condCoding /*0 indep,2 cond*/)
 {
    int i, k, Ix;
    int decode_absolute_lagIndex, delta_lagIndex;
    int16_t ec_ix[ROPUS_SILK_MAX_LPC_ORDER];
    uint8_t pred_Q8[ROPUS_SILK_MAX_LPC_ORDER];
 
-   if (decode_LBRR || st->VAD_flags[FrameIndex])
+   if (st->VAD_flags[FrameIndex])
       Ix = ropus_ec_dec_icdf(dec, ropus_type_offset_VAD_iCDF, 8) + 2;
    else
       Ix = ropus_ec_dec_icdf(dec, ropus_type_offset_no_VAD_iCDF, 8);
@@ -9824,16 +9821,10 @@ typedef struct
 
 static void ropus_silk2_init(ropus_silk2 *s)
 {
-   int n;
-   memset(s, 0, sizeof(*s));
-   for (n = 0; n < 2; n++)
-   {
-      s->ch[n].lagPrev = 100;
-      s->ch[n].LastGainIndex = 10;
-      s->ch[n].first_frame_after_reset = 1;
-      s->prev_gain_Q16[n] = 65536;
-   }
+   /* Channel and resampler histories are initialized on first use. */
+   memset(&s->sStereo, 0, sizeof(s->sStereo));
    s->nChannelsInternal = 0;
+   s->prev_decode_only_middle = 0;
 }
 
 static void ropus_silk2_decode_frame_ch(ropus_silk2 *s,
@@ -9845,7 +9836,7 @@ static void ropus_silk2_decode_frame_ch(ropus_silk2 *s,
    ropus_silk_scratch *work = &scr->bands.silk;
    int mv_len;
    memset(&ctrl, 0, sizeof ctrl);
-   ropus_silk_decode_indices(st, dec, st->nFramesDecoded, 0, condCoding);
+   ropus_silk_decode_indices(st, dec, st->nFramesDecoded, condCoding);
    /* Excitation consumes all pulses before synthesis writes PCM. The
     * 320-sample channel plane also fits the padded 120-sample frame
     * at 12 kHz, whose final shell ends at sample 128. */
@@ -9854,14 +9845,12 @@ static void ropus_silk2_decode_frame_ch(ropus_silk2 *s,
    ropus_silk_decode_parameters(st, &ctrl, condCoding);
    ropus_silk_decode_core(st, &ctrl, pOut, &s->prev_gain_Q16[n],
       work->sLTP_Q15, scr->stage.lpc_Q14);
-   st->prevSignalType = st->indices.signalType;
    st->first_frame_after_reset = 0;
    mv_len = st->ltp_mem_length - st->frame_length;
    memmove(st->outBuf, &st->outBuf[st->frame_length],
       mv_len * sizeof(int16_t));
    memcpy(&st->outBuf[mv_len], pOut,
       st->frame_length * sizeof(int16_t));
-   st->lagPrev = ctrl.pitchL[st->nb_subfr - 1];
 }
 
 /* Decode one frame of a SILK packet (mono or stereo) to 48 kHz
@@ -9878,18 +9867,18 @@ static int ropus_silk2_decode(ropus_silk2 *s, ropus_frame_scratch *scr,
    int decode_only_middle = 0, has_side;
    int16_t (*buf)[2 + ROPUS_SILK_MAX_FRAME_LEN] = work->buf;
 
+   /* A newly coded side channel starts fresh on mono-to-stereo
+    * transitions, just as on the first SILK frame after a reset. */
+   for (n = s->nChannelsInternal; n < nch; n++)
+   {
+      memset(&s->ch[n], 0, sizeof(s->ch[n]));
+      s->ch[n].LastGainIndex = 10;
+      s->ch[n].first_frame_after_reset = 1;
+      s->prev_gain_Q16[n] = 65536;
+   }
    if (newPacket)
       for (n = 0; n < nch; n++)
          s->ch[n].nFramesDecoded = 0;
-   if (nch > s->nChannelsInternal && s->nChannelsInternal > 0)
-   {
-      /* mono -> stereo transition: reset side channel */
-      memset(&s->ch[1], 0, sizeof(s->ch[1]));
-      s->ch[1].lagPrev = 100;
-      s->ch[1].LastGainIndex = 10;
-      s->ch[1].first_frame_after_reset = 1;
-      s->prev_gain_Q16[1] = 65536;
-   }
    if (s->ch[0].nFramesDecoded == 0)
       for (n = 0; n < nch; n++)
       {
@@ -9898,7 +9887,6 @@ static int ropus_silk2_decode(ropus_silk2 *s, ropus_frame_scratch *scr,
             ropus_silk_set_fs(&s->ch[n], fs_kHz, nb_subfr);
             ropus_silk_resampler_init(&s->resampler[n], fs_kHz);
          }
-         s->ch[n].nFramesPerPacket = nFramesPerPacket;
       }
    s->nChannelsInternal = nch;
    frame_length = s->ch[0].frame_length;
@@ -9909,8 +9897,7 @@ static int ropus_silk2_decode(ropus_silk2 *s, ropus_frame_scratch *scr,
       {
          for (i = 0; i < nFramesPerPacket; i++)
             s->ch[n].VAD_flags[i] = ropus_ec_dec_bit_logp(dec, 1);
-         s->ch[n].LBRR_flag = ropus_ec_dec_bit_logp(dec, 1);
-         if (s->ch[n].LBRR_flag)
+         if (ropus_ec_dec_bit_logp(dec, 1)) /* LBRR */
             return -1;
       }
    }
@@ -9927,9 +9914,7 @@ static int ropus_silk2_decode(ropus_silk2 *s, ropus_frame_scratch *scr,
       {
          memset(s->ch[1].outBuf, 0, sizeof(s->ch[1].outBuf));
          memset(s->ch[1].lpc_Q14, 0, sizeof(s->ch[1].lpc_Q14));
-         s->ch[1].lagPrev = 100;
          s->ch[1].LastGainIndex = 10;
-         s->ch[1].prevSignalType = 0;
          s->ch[1].first_frame_after_reset = 1;
       }
    }
