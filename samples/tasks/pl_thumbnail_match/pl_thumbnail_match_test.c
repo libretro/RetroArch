@@ -3824,6 +3824,8 @@ static void lane_repeated_database(void)
    pl_thumb_match_entry_t entries[9] = {0};
    static char long_name[PATH_MAX_LENGTH], expected[PATH_MAX_LENGTH];
    char repeated[] = "MAME 2003.lpl";
+   const char *keys[] = { "00000001|crc", "ABC|serial", "00000001|crc",
+      "ABCD|serial", "00000003|crc" };
    const char *names[] = { "MAME 2003.lpl", repeated,
       "MAME 2010.lpl", repeated, repeated, "MAME|Other",
       "MAME 2003", "Other.v1.lpl", long_name };
@@ -3839,12 +3841,23 @@ static void lane_repeated_database(void)
    strlcpy(m->dir_database, "db.v1", sizeof(m->dir_database));
    for (i = 0; i < lend.count; i++)
    {
-      entries[i].crc32 = "12345678|crc";
+      entries[i].crc32 = i < ARRAY_SIZE(keys) ? keys[i] : "12345678|crc";
       m->path[0] = '\0';
       if (i == 4)
       {
+         pl_thumb_match_entry_t duplicate = {0};
          oom_hits = 0;
          oom_size = lend.count * sizeof(*m->want);
+         duplicate.crc32 = "ABC|serial";
+         CHECK(pl_thumb_match_anchor(m, &duplicate, repeated)
+               && duplicate.anchor.serial_len == 3 && !oom_hits
+               && m->want_count == 4 && m->want == m->pending.anchors,
+               "repeated serial keeps its row without promoting the lookup list");
+         memset(&duplicate, 0, sizeof(duplicate));
+         duplicate.crc32 = keys[0];
+         CHECK(pl_thumb_match_anchor(m, &duplicate, repeated)
+               && duplicate.anchor.crc == 1 && !oom_hits && m->want_count == 4,
+               "repeated CRC shares lookup only within the same database");
          CHECK(!pl_thumb_match_anchor(m, &entries[i], names[i])
                && oom_hits == 1 && m->want == m->pending.anchors
                && m->want_count == 4, "failed growth preserves inline anchors");
@@ -3887,6 +3900,11 @@ static void lane_repeated_database(void)
          && m->rdbs == &m->first_rdb && m->first_rdb != m->stem
          && string_is_equal(m->first_rdb, expected),
          "long first database keeps full path in owned storage");
+   /* Collect distinct keys before creating a tie to test sort stability. */
+   memset(entries, 0, 3 * sizeof(*entries));
+   entries[0].crc32 = "00000001|crc";
+   entries[1].crc32 = "00000002|crc";
+   entries[2].crc32 = "00000003|crc";
    for (i = 0; i < 3; i++)
       CHECK(pl_thumb_match_anchor(m, &entries[i], long_name), "inline anchor");
    entries[8].anchor.crc = 3;

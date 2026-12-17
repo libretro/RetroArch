@@ -794,6 +794,16 @@ static bool pl_thumb_match_anchor(pl_thumb_match_t *m,
    m->last_db_name  = db_name;
    m->last_db_index = i;
 rdb_ready:
+   e->anchor.rdb = i;
+   /* Only the lookup list needs unique keys. Keep each row's own
+    * anchor for title resolution and bound the scan to four slots. */
+   if (m->want == m->pending.anchors)
+   {
+      size_t j;
+      for (j = 0; j < m->want_count; j++)
+         if (!pl_thumb_match_anchor_cmp(m->want[j], &e->anchor))
+            return true;
+   }
    if (!m->want)
       m->want = m->pending.anchors;
    else if (m->want_count == ARRAY_SIZE(m->pending.anchors))
@@ -807,7 +817,6 @@ rdb_ready:
             sizeof(m->pending.anchors));
       m->want = want;
    }
-   e->anchor.rdb            = i;
    m->want[m->want_count++] = &e->anchor;
    return true;
 }
