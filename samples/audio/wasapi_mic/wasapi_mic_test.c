@@ -96,12 +96,12 @@ int main(void)
    open_shared(&mic, 64);
    g_packets = 3;
    g_taken   = 0;
-   got = wasapi_microphone_fetch_fifo(&mic);
+   got = wasapi_microphone_fetch(&mic, NULL, 0);
    CHECK(got >= (int)(PACKET_FRAMES * FRAME_BYTES),
          "a packet longer than the setting is fetched", got, PACKET_FRAMES * FRAME_BYTES);
    CHECK(g_taken >= 1, "the packet was released whole", g_taken, 1);
    fifo_read(mic.buffer, out, (size_t)got);
-   got = wasapi_microphone_fetch_fifo(&mic);
+   got = wasapi_microphone_fetch(&mic, NULL, 0);
    CHECK(got >= (int)(PACKET_FRAMES * FRAME_BYTES),
          "and the next one after it is read", got, PACKET_FRAMES * FRAME_BYTES);
    fifo_free(mic.buffer);
@@ -112,7 +112,7 @@ int main(void)
    memset(out, 0x7f, sizeof(g_packet));
    g_flags = AUDCLNT_BUFFERFLAGS_SILENT;
    g_packets = 1;
-   got = wasapi_microphone_fetch_fifo(&mic);
+   got = wasapi_microphone_fetch(&mic, NULL, 0);
    CHECK(got == sizeof(g_packet), "silent packet keeps its duration", got, sizeof(g_packet));
    if (got == sizeof(g_packet))
    {
@@ -122,6 +122,24 @@ int main(void)
    }
    CHECK(g_packets == 0, "silent packet released", g_packets, 0);
    g_flags = 0;
+   fifo_free(mic.buffer);
+
+   /* A read spanning two packets queues just the unread tail. */
+   open_shared(&mic, 2 * PACKET_FRAMES);
+   g_packets = 2;
+   {
+      size_t i;
+      size_t direct = sizeof(g_packet) + 7;
+      for (i = 0; i < sizeof(g_packet); i++)
+         g_packet[i] = (BYTE)i;
+      got = wasapi_microphone_fetch(&mic, out, direct);
+      CHECK(got == (int)direct, "direct read count", got, direct);
+      CHECK(!memcmp(out, g_packet, sizeof(g_packet)) &&
+            !memcmp(out + sizeof(g_packet), g_packet, 7), "direct packet order", got, direct);
+      got = wasapi_microphone_read_buffered(&mic, out, sizeof(out), 0);
+      CHECK(got == (int)sizeof(g_packet) - 7 &&
+            !memcmp(out, g_packet + 7, sizeof(g_packet) - 7), "queued packet tail", got, sizeof(g_packet) - 7);
+   }
    fifo_free(mic.buffer);
 
    /* A setting longer than the engine buffer is kept as set. */
@@ -136,13 +154,13 @@ int main(void)
    g_acquired = 0;
    g_packets = 4;
    g_taken   = 0;
-   wasapi_microphone_fetch_fifo(&mic);
+   wasapi_microphone_fetch(&mic, NULL, 0);
    CHECK(g_acquired == 1, "only the packet that fits was acquired", g_acquired, 1);
    CHECK(g_packets > 0, "a packet with no room waits", g_packets, 1);
    {
       unsigned waiting = g_packets;
       fifo_read(mic.buffer, out, FIFO_READ_AVAIL(mic.buffer));
-      wasapi_microphone_fetch_fifo(&mic);
+      wasapi_microphone_fetch(&mic, NULL, 0);
       CHECK(g_packets < waiting, "and goes in once there is room", g_packets, waiting);
    }
    fifo_free(mic.buffer);

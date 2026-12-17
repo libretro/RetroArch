@@ -1311,17 +1311,14 @@ static void wasapi_microphone_free(void *driver_context)
       free(wasapi);
 }
 
-/**
- * Flushes microphone's most recent input to the provided context's FIFO queue.
- * WASAPI requires that fetched input be consumed in its entirety,
- * so the returned value may be less than the queue's size
- * if the next packet won't fit in it.
- * @param microphone Pointer to the microphone context.
- * @return The number of bytes in the queue after fetching input,
- * or -1 if there was an error.
- */
-static int wasapi_microphone_fetch_fifo(wasapi_microphone_handle_t *mic)
+/* A reader with an empty FIFO can take its prefix straight from the
+ * device packet. Queue the remainder before releasing the packet.
+ * A prefetch (NULL destination) returns the resulting queue fill. */
+static int wasapi_microphone_fetch(wasapi_microphone_handle_t *mic, uint8_t *dst, size_t len)
 {
+   size_t delivered = 0;
+   size_t committed = 0;
+   size_t room = FIFO_WRITE_AVAIL(mic->buffer);
    UINT32 next_packet_size = 0;
    /* Shared-mode capture streams split their input buffer into multiple packets,
     * while exclusive-mode capture streams just use the one.
@@ -1342,14 +1339,28 @@ static int wasapi_microphone_fetch_fifo(wasapi_microphone_handle_t *mic)
       {
          RARCH_ERR("[WASAPI mic] Failed to get capture device \"%s\"'s buffer: %s.\n",
             mic->device_name, mmdevice_hresult_name(hr));
-         return -1;
+         return committed ? (int)committed : -1;
       }
       bytes_read = (UINT32)(frames_read * mic->frame_size);
 
       /* If the queue has room for the packets we just got,
        * then enqueue the bytes directly from the mic's buffer */
-      if (FIFO_WRITE_AVAIL(mic->buffer) >= bytes_read && bytes_read > 0)
+      if (room >= bytes_read && bytes_read > 0)
       {
+         size_t direct = MIN(len - delivered, bytes_read);
+         room -= bytes_read;
+         if (direct)
+         {
+            if (buffer_status_flags & AUDCLNT_BUFFERFLAGS_SILENT)
+               memset(dst + delivered, 0, direct);
+            else
+            {
+               memcpy(dst + delivered, mic_input, direct);
+               mic_input += direct;
+            }
+            delivered += direct;
+            bytes_read -= (UINT32)direct;
+         }
          if (buffer_status_flags & AUDCLNT_BUFFERFLAGS_SILENT)
          {
             static const uint8_t silence[1024] = {0};
@@ -1360,7 +1371,7 @@ static int wasapi_microphone_fetch_fifo(wasapi_microphone_handle_t *mic)
                bytes_read -= (UINT32)chunk;
             }
          }
-         else
+         else if (bytes_read)
             fifo_write(mic->buffer, mic_input, bytes_read);
       }
       else /* Not enough space for new frames, so we can't consume this packet right now */
@@ -1373,12 +1384,14 @@ static int wasapi_microphone_fetch_fifo(wasapi_microphone_handle_t *mic)
       {
          RARCH_ERR("[WASAPI mic] Failed to release capture device \"%s\"'s buffer after consuming %u frames: %s.\n",
             mic->device_name, frames_read, mmdevice_hresult_name(hr));
-         return -1;
+         return committed ? (int)committed : -1;
       }
+
+      committed = delivered;
 
       /* If this is a shared-mode stream and
        * we didn't run out of room in the sample queue... */
-      if (!mic->exclusive && frames_read > 0 && FIFO_WRITE_AVAIL(mic->buffer) >= mic->frame_size)
+      if (!mic->exclusive && frames_read > 0 && room >= mic->frame_size)
       {
          hr = _IAudioCaptureClient_GetNextPacketSize(mic->capture, &next_packet_size);
          /* Get the number of frames that the mic has for us. */
@@ -1386,15 +1399,15 @@ static int wasapi_microphone_fetch_fifo(wasapi_microphone_handle_t *mic)
          {
             RARCH_ERR("[WASAPI mic] Failed to get capture device \"%s\"'s next packet size: %s.\n",
                       mic->device_name, mmdevice_hresult_name(hr));
-            return -1;
+            return committed ? (int)committed : -1;
          }
       }
       /* Exclusive-mode streams only deliver one packet at a time, though it's bigger. */
       else
          next_packet_size = 0;
    }
-   while (next_packet_size != 0 && next_packet_size <= FIFO_WRITE_AVAIL(mic->buffer) / mic->frame_size);
-   return (int)FIFO_READ_AVAIL(mic->buffer);
+   while (next_packet_size != 0 && next_packet_size <= room / mic->frame_size);
+   return dst ? (int)delivered : (int)FIFO_READ_AVAIL(mic->buffer);
 }
 
 /**
@@ -1455,14 +1468,11 @@ static int wasapi_microphone_read_buffered(
       if (!wasapi_microphone_wait_for_capture_event(mic, timeout))
          return -1;
 
-      bytes_available = wasapi_microphone_fetch_fifo(mic);
-      /* If we couldn't fetch samples from the microphone... */
-      if (bytes_available < 0)
-         return -1;
+      return wasapi_microphone_fetch(mic, (uint8_t*)s, len);
    }
 
    /* Now that we have samples available, let's give them to the core */
-   bytes_read = MIN((int)len, bytes_available);
+   bytes_read = (int)MIN(len, (size_t)bytes_available);
    fifo_read(mic->buffer, s, bytes_read);
    /* Read data from the sample queue and store it in the provided buffer */
    return bytes_read;
@@ -1493,7 +1503,7 @@ static size_t wasapi_microphone_wait_readable(void *driver_context,
    if (!wasapi_microphone_wait_for_capture_event(mic, WASAPI_TIMEOUT))
       return (avail > 0) ? (size_t)avail : 0;
 
-   if ((avail = wasapi_microphone_fetch_fifo(mic)) < 0)
+   if ((avail = wasapi_microphone_fetch(mic, NULL, 0)) < 0)
       return 0;
 
    return (size_t)avail;
