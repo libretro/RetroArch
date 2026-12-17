@@ -245,7 +245,7 @@ typedef struct
     * suite. An atomic now. */
    retro_atomic_int_t fed;
    unsigned       ac3_frame_size;
-   uint8_t        ac3_frame[RAC3_MAX_FRAME_BYTES];
+   uint8_t       *ac3_frame;       /* Encoded output, allocated with ac3_in. */
    uint8_t flags;
    /* The speaker layout the stream opened with, as the frontend's
     * mask (WAVEFORMATEXTENSIBLE's bits): what the device took, which
@@ -1928,10 +1928,15 @@ static void *wasapi_init(const char *dev_id, unsigned rate, unsigned latency,
                   enc_ch >= 5 ? 640 : enc_ch >= 3 ? 448 : 256);
             if (w->client)
             {
+               size_t pcm_samples = (size_t)1536 * enc_ch;
                w->ac3 = rac3_encoder_new(rate, enc_layout, enc_ch >= 5 ? 640 : enc_ch >= 3 ? 448 : 256);
-               w->ac3_in = (float*)calloc((size_t)1536 * enc_ch, sizeof(float));
-               if (!w->ac3 || !w->ac3_in)
+               if (w->ac3)
+                  w->ac3_in = (float*)malloc(pcm_samples * sizeof(float)
+                        + rac3_encoder_frame_bytes(w->ac3));
+               if (!w->ac3_in)
                {
+                  rac3_encoder_free(w->ac3);
+                  w->ac3 = NULL;
                   RELEASE(w->clock2);
                   RELEASE(w->clock);
                   RELEASE(w->client);
@@ -1939,6 +1944,7 @@ static void *wasapi_init(const char *dev_id, unsigned rate, unsigned latency,
                }
                else
                {
+                  w->ac3_frame    = (uint8_t*)(w->ac3_in + pcm_samples);
                   w->layout       = enc_layout;
                   w->ac3_frame_size = enc_ch * sizeof(float);
                   float_format    = false;   /* the carrier: 16-bit stereo */
@@ -2836,7 +2842,7 @@ static ssize_t wasapi_write_ac3(wasapi_t *w, const void *data, size_t len)
       retro_atomic_fetch_add_int(&w->ac3_inflight, (int)take);
       if (w->ac3_in_frames == 1536)
       {
-         size_t n = rac3_encode_frame(w->ac3, pcm, w->ac3_frame, sizeof(w->ac3_frame));
+         size_t n = rac3_encode_frame(w->ac3, pcm, w->ac3_frame, rac3_encoder_frame_bytes(w->ac3));
          ssize_t written = wasapi_write_ac3_burst(w, n);
          w->ac3_in_frames = 0;
          if (written < 0)

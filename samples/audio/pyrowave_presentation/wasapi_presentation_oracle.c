@@ -60,12 +60,13 @@ static void test_split_ac3_burst(wasapi_t *w)
    BYTE expected[IEC61937_AC3_BURST_BYTES];
    BYTE actual[IEC61937_AC3_BURST_BYTES];
    float pcm[1536];
+   BYTE frame[] = { 't', 'e', 's', 't' };
    size_t bytes = sizeof(expected);
    w->ac3_in = pcm;
    w->ac3_frame_size = sizeof(float);
    w->fifo_size = 8192;
    presentation_test_require(retro_spsc_init(&w->ring, w->fifo_size), "split burst ring");
-   memcpy(w->ac3_frame, "test", 4);
+   w->ac3_frame = frame;
    presentation_test_require(iec61937_wrap_ac3(w->ac3_frame, 4, 0, expected, bytes) == bytes,
          "reference burst");
    /* Leave the empty, non-mirrored ring with only 4096 contiguous bytes. */
@@ -76,6 +77,7 @@ static void test_split_ac3_burst(wasapi_t *w)
          !memcmp(expected, actual, bytes), "split AC-3 burst including padding");
    retro_spsc_free(&w->ring);
    w->ac3_in = NULL;
+   w->ac3_frame = NULL;
 }
 
 void wasapi_presentation_unit(void)
