@@ -61,6 +61,10 @@ void audio_mix_volume_NEON(float *out,
 void audio_mix_s16_to_float_AVX2(float *dst, const int16_t *src,
       float scale, size_t samples);
 
+/* Mix complete vectors and return the number of samples consumed. */
+size_t audio_mix_gain_s16_AVX2(int16_t *dst, const int16_t *base,
+      const int16_t *pcm, size_t samples, int32_t gain_q16);
+
 void audio_mix_add_s16_AVX2(int16_t *dst, const int16_t *base,
       const int16_t *pcm, size_t samples);
 

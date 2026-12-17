@@ -808,7 +808,7 @@ static bool one_shot_resample(const float* in, size_t samples_in,
 #endif
 
 #ifdef AUDIO_MIX_HAVE_AVX_TARGET
-static bool mix_s16_to_float_avx2;
+static bool mix_has_avx2;
 static void (*mix_clip)(float *, size_t) = audio_mix_clip_SSE2;
 static void (*mix_unity_s16)(int16_t *, const int16_t *, const int16_t *, size_t)
       = audio_mix_add_s16_SSE2;
@@ -829,7 +829,7 @@ void audio_mixer_init(unsigned rate)
 
 #ifdef AUDIO_MIX_HAVE_AVX_TARGET
    uint64_t features = cpu_features_get();
-   mix_s16_to_float_avx2 = (features & RETRO_SIMD_AVX2) != 0;
+   mix_has_avx2 = (features & RETRO_SIMD_AVX2) != 0;
    mix_clip = (features & RETRO_SIMD_AVX) ? audio_mix_clip_AVX : audio_mix_clip_SSE2;
    mix_unity_s16 = (features & RETRO_SIMD_AVX2)
       ? audio_mix_add_s16_AVX2 : audio_mix_add_s16_SSE2;
@@ -3027,35 +3027,45 @@ static void audio_mixer_base_flush(void)
    mix_base = NULL;
 }
 
-static void audio_mixer_add_s16(int16_t *dst, const int16_t *pcm,
+static void audio_mixer_add_scaled_s16(int16_t *dst, const int16_t *base,
+      const int16_t *pcm, size_t samples, int32_t gain_q16)
+{
+   size_t i;
+   /* Split the Q16 gain so both partial products fit in int32_t.
+    * Use the full product sign to round half away from zero. */
+   int32_t whole    = gain_q16 >> 16;
+   int32_t fraction = gain_q16 & 0xffff;
+   i = 0;
+#ifdef AUDIO_MIX_HAVE_AVX_TARGET
+   if (samples >= 16 && mix_has_avx2)
+      i = audio_mix_gain_s16_AVX2(dst, base, pcm, samples, gain_q16);
+#endif
+   for (; i < samples; i++)
+   {
+      int32_t sample = pcm[i];
+      int32_t bias   = 0x8000 - ((sample ^ gain_q16) < 0);
+      int32_t scaled = sample * whole
+            + ((sample * fraction + bias) >> 16);
+      dst[i] = audio_mixer_sat_s16((int32_t)base[i] + scaled);
+   }
+}
+
+static INLINE void audio_mixer_add_s16(int16_t *dst, const int16_t *pcm,
       size_t samples, int32_t gain_q16)
 {
    const int16_t *base = audio_mixer_base_take(dst, samples);
-   size_t i;
    if (gain_q16 == AUDIO_MIXER_GAIN_UNITY)
    {
 #ifdef AUDIO_MIX_HAVE_SSE2
       mix_unity_s16(dst, base, pcm, samples);
 #else
+      size_t i;
       for (i = 0; i < samples; i++)
          dst[i] = audio_mixer_sat_s16((int32_t)base[i] + pcm[i]);
 #endif
    }
    else
-   {
-      /* Split the Q16 gain so both partial products fit in int32_t.
-       * Use the full product sign to round half away from zero. */
-      int32_t whole    = gain_q16 >> 16;
-      int32_t fraction = gain_q16 & 0xffff;
-      for (i = 0; i < samples; i++)
-      {
-         int32_t sample = pcm[i];
-         int32_t bias   = 0x8000 - ((sample ^ gain_q16) < 0);
-         int32_t scaled = sample * whole
-               + ((sample * fraction + bias) >> 16);
-         dst[i] = audio_mixer_sat_s16((int32_t)base[i] + scaled);
-      }
-   }
+      audio_mixer_add_scaled_s16(dst, base, pcm, samples, gain_q16);
 }
 
 static void audio_mixer_mix_wav_s16(int16_t* buffer, size_t num_frames,
@@ -3407,7 +3417,7 @@ static INLINE void audio_mixer_add_s16_to_float(float *dst,
    size_t i;
 #ifdef AUDIO_MIX_HAVE_AVX_TARGET
    /* Keep short spans in the inline loop. */
-   if (frames >= 32 && mix_s16_to_float_avx2)
+   if (frames >= 32 && mix_has_avx2)
    {
       audio_mix_s16_to_float_AVX2(dst, pcm, scale, frames * 2);
       return;

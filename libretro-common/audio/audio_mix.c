@@ -161,6 +161,32 @@ void audio_mix_s16_to_float_AVX2(float *dst, const int16_t *src,
 }
 
 AUDIO_MIX_TARGET("avx2")
+size_t audio_mix_gain_s16_AVX2(int16_t *dst, const int16_t *base,
+      const int16_t *pcm, size_t samples, int32_t gain_q16)
+{
+   size_t i = 0;
+   __m256i whole    = _mm256_set1_epi32(gain_q16 >> 16);
+   __m256i fraction = _mm256_set1_epi32(gain_q16 & 0xffff);
+   __m256i half     = _mm256_set1_epi32(0x8000);
+   for (; samples - i >= 8; i += 8)
+   {
+      __m256i x = _mm256_cvtepi16_epi32(
+            _mm_loadu_si128((const __m128i *)(pcm + i)));
+      __m256i game = _mm256_cvtepi16_epi32(
+            _mm_loadu_si128((const __m128i *)(base + i)));
+      /* Negative products need a bias of 0x7fff for halfway cases. */
+      __m256i sign = _mm256_srai_epi32(_mm256_xor_si256(x, whole), 31);
+      __m256i frac = _mm256_add_epi32(_mm256_mullo_epi32(x, fraction),
+            _mm256_add_epi32(half, sign));
+      __m256i sum = _mm256_add_epi32(game, _mm256_mullo_epi32(x, whole));
+      sum = _mm256_add_epi32(sum, _mm256_srai_epi32(frac, 16));
+      _mm_storeu_si128((__m128i *)(dst + i), _mm_packs_epi32(
+               _mm256_castsi256_si128(sum), _mm256_extracti128_si256(sum, 1)));
+   }
+   return i;
+}
+
+AUDIO_MIX_TARGET("avx2")
 void audio_mix_add_s16_AVX2(int16_t *dst, const int16_t *base,
       const int16_t *pcm, size_t samples)
 {
