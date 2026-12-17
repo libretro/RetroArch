@@ -107,12 +107,23 @@ int main(void)
    total = d->buffer_size(xa);
    /* 33 ms requests 1455 frames, rounded up to 91 per voice buffer. */
    check(total == 16 * 91 * 2 * sizeof(int16_t), "all sixteen slots hold whole frames");
-   check(d->write_avail(xa) == 15 * 91 * 2 * sizeof(int16_t),
-         "the empty queue exposes fifteen whole slots");
+   check(d->write_avail(xa) == total,
+         "the empty queue exposes its full reported capacity");
    if (failures)
    {
       d->free(xa);
       return 1;
+   }
+   {
+      void *region = NULL;
+      size_t got = d->write_begin(xa, total, &region);
+      check(region && got == total, "one lend covers the empty ring");
+      if (region)
+      {
+         memset(region, 0, got);
+         check(d->write_end(xa, got) == (ssize_t)got,
+               "commit all sixteen voice buffers at once");
+      }
    }
 
    printf("lends and writes, one stream\n");
@@ -219,8 +230,10 @@ int main(void)
       d->set_nonblock_state(xa, true);
       d->write_begin(xa, slot, &start);
       d->write_end(xa, 0);
-      check(d->write(xa, silence, sizeof(silence)) == (ssize_t)(15 * slot),
-            "a large nonblocking write stops at the initial free room");
+      check(d->write(xa, silence, 4) == 4 && d->write_avail(xa) == total - 4,
+            "a staged frame takes exactly one frame of room");
+      check(d->write(xa, silence, 15 * slot - 4) == (ssize_t)(15 * slot - 4),
+            "a nonblocking write fills the first fifteen slots");
       d->wait_writable(xa, BLOCK);
       check(d->write(xa, block, BLOCK) == (ssize_t)BLOCK,
             "a staged write crosses the end of the ring");

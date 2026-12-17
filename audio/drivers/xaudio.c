@@ -75,18 +75,6 @@ typedef struct xaudio2 xaudio2_t;
  * modern ARM/PowerPC; Apple Silicon's effective coherency granule is
  * 128, where this still removes the sharing, just less tightly. */
 #define XA_CACHE_LINE    64
-/* Bytes writable without blocking: free queue slots minus what the
- * current staging sub-buffer has already consumed.  The previous form
- * ignored bufptr, overstating free space by up to one sub-buffer
- * (1/16 of the whole window) in the rate-control occupancy report and
- * the nonblocking clamp.  At a full queue this reports 0 rather than
- * underflowing size_t on the bufptr subtraction; the staging remainder
- * it forgoes there cannot be flushed without blocking anyway. */
-/* Bytes-writable computation lives in xaudio2_write_available()
- * below the struct definition: it reads the cross-thread `buffers`
- * counter exactly once, with acquire semantics.  The macro it
- * replaces read the field twice, so the occupancy report could mix
- * two different counter values. */
 #define XAUDIO_TIMEOUT   256
 
 enum xa_flags
@@ -224,10 +212,7 @@ struct xaudio2
 static INLINE size_t xaudio2_write_available(xaudio2_t *handle)
 {
    int buffers = retro_atomic_load_acquire_int(&handle->buffers);
-   if (buffers < MAX_BUFFERS - 1)
-      return handle->bufsize * (size_t)(MAX_BUFFERS - buffers - 1)
-            - handle->bufptr;
-   return 0;
+   return handle->bufsize * (size_t)(MAX_BUFFERS - buffers) - handle->bufptr;
 }
 
 #if !defined(__cplusplus) || defined(CINTERFACE)
@@ -618,11 +603,15 @@ static bool xa_submit(xaudio2_t *handle)
    xa2buffer.LoopCount  = 0;
    xa2buffer.pContext   = NULL;
 
+   /* Publish ownership before the engine can complete this slot. */
+   retro_atomic_fetch_add_int(&handle->buffers, 1);
    if (FAILED(IXAudio2SourceVoice_SubmitSourceBuffer(
                handle->pSourceVoice, &xa2buffer, NULL)))
+   {
+      retro_atomic_fetch_sub_int(&handle->buffers, 1);
       return false;
+   }
 
-   retro_atomic_fetch_add_int(&handle->buffers, 1);
    handle->bufptr       = 0;
    handle->write_buffer = (handle->write_buffer + 1) & MAX_BUFFERS_MASK;
    return true;
@@ -665,86 +654,6 @@ static ssize_t xa_write_end(void *data, size_t len)
          return -1;
    }
    return (ssize_t)done;
-}
-
-static ssize_t xa_write(void *data, const void *s, size_t len)
-{
-   size_t _len           = 0;
-   size_t bytes          = len;
-   xa_t *xa              = (xa_t*)data;
-   xaudio2_t *handle     = xa->xa;
-   const uint8_t *buffer = (const uint8_t*)s;
-
-   if (xa->flags & XA2_FLAG_NONBLOCK)
-   {
-      size_t avail = xaudio2_write_available(xa->xa);
-
-      bytes = MIN(bytes, avail);
-   }
-
-   while (bytes)
-   {
-      size_t room = handle->bufsize - handle->bufptr;
-      size_t need = MIN(bytes, room);
-
-      /* Batch a staged copy across adjacent writable voice buffers.
-       * Keep the single-slot path for a full queue so a blocking write
-       * can still fill its staging slot before waiting for a callback. */
-      if (bytes > room && bytes - room >= handle->bufsize)
-      {
-         void *region;
-         size_t span = xa_write_begin(data, bytes, &region);
-         if (span > room)
-         {
-            memcpy(region, buffer, span);
-            if (xa_write_end(data, span) < 0)
-               return -1;
-            buffer += span;
-            _len   += span;
-            bytes  -= span;
-            continue;
-         }
-      }
-
-      if (need > 0)
-      {
-         memcpy(handle->buf + handle->write_buffer *
-               handle->bufsize + handle->bufptr,
-               buffer, need);
-         handle->bufptr += need;
-         buffer         += need;
-         _len           += need;
-         bytes          -= need;
-      }
-
-      if (handle->bufptr == handle->bufsize)
-      {
-         /* A period with no completion is a voice that has stopped, not
-          * a device gone: the bytes already staged stay staged and are
-          * submitted on the next write that finds a slot, and this one
-          * returns what it took. A failed submit below is what -1 is
-          * for. */
-         while (retro_atomic_load_acquire_int(&handle->buffers)
-               == MAX_BUFFERS - 1)
-         {
-            int key = retro_eventcount_prepare_wait(&handle->park);
-            if (retro_atomic_load_acquire_int(&handle->buffers)
-                  != MAX_BUFFERS - 1)
-            {
-               retro_eventcount_cancel_wait(&handle->park);
-               break;
-            }
-            if (!retro_eventcount_commit_wait_timeout(&handle->park,
-                     key, (int64_t)XAUDIO_TIMEOUT * 1000))
-               return (ssize_t)_len;
-         }
-
-         if (!xa_submit(handle))
-            return -1;
-      }
-   }
-
-   return _len;
 }
 
 static bool xa_stop(void *data)
@@ -820,7 +729,7 @@ static size_t xa_wait_writable(void *data, size_t len)
 {
    xa_t *xa          = (xa_t*)data;
    xaudio2_t *handle = xa->xa;
-   size_t total      = handle->bufsize * (size_t)(MAX_BUFFERS - 1);
+   size_t total      = handle->bufsize * (size_t)MAX_BUFFERS;
    size_t avail;
    int    laps       = 8;
 
@@ -848,6 +757,42 @@ static size_t xa_wait_writable(void *data, size_t len)
             return 0;
       }
    }
+}
+
+static ssize_t xa_write(void *data, const void *s, size_t len)
+{
+   xa_t *xa = (xa_t*)data;
+   size_t done = 0;
+   bool nonblock = (xa->flags & XA2_FLAG_NONBLOCK) != 0;
+
+   /* Only a failed submission leaves a full slot at the write head. */
+   if (len && xa->xa->bufptr == xa->xa->bufsize && !xa_submit(xa->xa))
+      return -1;
+
+   if (nonblock)
+   {
+      size_t avail = xaudio2_write_available(xa->xa);
+      len = MIN(len, avail);
+   }
+
+   /* A submitted slot belongs to the voice until OnBufferEnd, including
+    * when the producer has wrapped back to it with a completely full ring. */
+   while (done < len)
+   {
+      void *region;
+      size_t span = xa_write_begin(xa, len - done, &region);
+      if (!span)
+      {
+         if (nonblock || !xa_wait_writable(xa, 1))
+            break;
+         continue;
+      }
+      memcpy(region, (const uint8_t*)s + done, span);
+      if (xa_write_end(xa, span) < 0)
+         return -1;
+      done += span;
+   }
+   return (ssize_t)done;
 }
 
 static size_t xa_write_avail(void *data)
