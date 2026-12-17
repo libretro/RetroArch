@@ -174,6 +174,18 @@ bool  audio_transfer_set_demuxed_ptr(void *data, enum audio_type_enum type,
       const void *packets, size_t packets_size,
       const uint32_t *sizes, size_t num_packets);
 
+/* Borrow non-contiguous, complete packets in one source buffer. Currently
+ * supported by DTS core only. Offsets are increasing and non-overlapping;
+ * setup is not needed. The source and both metadata arrays belong to the
+ * caller. Growth/relocation follows set_demuxed_ptr's identical-prefix
+ * contract. Every supplied packet must remain resident until consumed.
+ * buffer_tell reports the earliest encoded byte needed by the next read;
+ * after a seek the owner must readmit retired input before decoding.
+ * Returns false for other codecs or a change of mode after start. */
+bool audio_transfer_set_demuxed_spans(void *data, enum audio_type_enum type,
+      const void *buffer, size_t size, const size_t *offsets,
+      const uint32_t *sizes, size_t num_packets);
+
 /* Exact decoded contribution of one borrowed demuxed packet, without
  * decoding or changing the active cursor. Call after start(). index is
  * its zero-based position since the stream head: Vorbis packet zero

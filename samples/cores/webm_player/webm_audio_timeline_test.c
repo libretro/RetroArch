@@ -77,6 +77,20 @@ static int timeline_allocation_failure(void)
          || p.atimes != times || *sizes != 7 || times->pts != 123) failed = 1;
    timeline_fail_allocation = 0;
    if (media_audio_read(&p, output, 1, &got) != AUDIO_PROCESS_ERROR_END || got) failed = 1;
+#ifdef HAVE_RDTS_DECODER
+   p.atype = AUDIO_TYPE_DTS; p.atime_failed = 0;
+   p.aoffsets = (size_t*)malloc(sizeof(*p.aoffsets));
+   if (!p.aoffsets) { free(sizes); free(times); return 1; }
+   p.aoffsets[0] = 42;
+   {
+      size_t *old = p.aoffsets;
+      timeline_fail_allocation = 3; timeline_allocation_count = 0;
+      if (media_audio_packet_reserve(&p) || !p.atime_failed || p.aoffsets != old
+            || p.asizes != sizes || p.atimes != times || p.aoffsets[0] != 42) failed = 1;
+      timeline_fail_allocation = 0;
+   }
+   free(p.aoffsets);
+#endif
    free(sizes); free(times);
    printf("Metadata allocation failure: retained tables and stopped reader %s\n", failed ? "FAIL" : "PASS");
    return failed;
@@ -127,8 +141,7 @@ static int timeline_packet_measure(void)
       static int16_t pcm[256 * 8];
       unsigned source_channels = 0;
       int status = AUDIO_PROCESS_NEXT, queried = 0;
-      if (!decoder || !audio_transfer_set_demuxed_ptr(decoder, p->atype,
-               setup, setup_size, p->apkts, p->apkts_used, p->asizes, p->anpkts)
+      if (!decoder || !media_audio_bind(p, decoder, setup, setup_size)
             || !audio_transfer_start(decoder, p->atype)
             || !audio_transfer_info(decoder, p->atype, &source_channels, NULL, NULL)
             || !source_channels || source_channels > 8)
@@ -159,7 +172,7 @@ static int timeline_packet_measure(void)
             for (i = 0; i < p->anpkts; i++)
             {
                int frames = audio_transfer_demuxed_packet_frames(decoder, p->atype,
-                     p->apkts + offset, p->asizes[i], i);
+                     media_audio_packet_data(p, i, offset), p->asizes[i], i);
                if (frames < 0) { audio_transfer_free(decoder, p->atype); return 1; }
                predicted += (unsigned)frames;
                offset += p->asizes[i];
@@ -209,7 +222,8 @@ int main(int argc, char **argv)
    {
       unsigned channels = (unsigned)atoi(getenv("EXPECT_DTS_CHANNELS"));
       if (media_player.atype != AUDIO_TYPE_DTS || !media_player.actx
-            || media_player.dts_channels != (channels > 2 ? channels : 0))
+            || media_player.dts_channels != (channels > 2 ? channels : 0)
+            || media_player.apkts || media_player.aark.base || !media_player.aoffsets)
       { retro_unload_game(); retro_deinit(); return 1; }
    }
 #endif

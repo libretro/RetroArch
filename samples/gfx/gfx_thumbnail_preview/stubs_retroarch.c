@@ -147,7 +147,7 @@ int task_image_png_probe(void *t) { (void)t; return -1; }
 bool task_push_image_load_set(const char *const *paths,
       void *const *item_uds, unsigned n, unsigned load_flags,
       unsigned upscale_threshold, unsigned downscale_cap,
-      void (*cb)(void *img, int png_probe, void *ud), uint64_t tag)
+      void (*cb)(struct texture_image *img, int png_probe, void *ud), uint64_t tag)
 {
    unsigned i;
    (void)paths; (void)load_flags; (void)upscale_threshold;

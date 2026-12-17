@@ -664,6 +664,9 @@ jobs:
           # self-contained regression tests came to be compiled every
           # run and never executed.
           declare -a NORUN_TARGETS=(
+            # Requires an encoded input and output path; the native DTS
+            # step below generates fixtures and checks independent PCM.
+            rdts_decode_test
             # Creates DVD-named fixtures in the working directory. The
             # DVD VOB step below runs it in a fresh temporary directory.
             rdvd_disc_test

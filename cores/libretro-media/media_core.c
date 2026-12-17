@@ -203,13 +203,14 @@ typedef struct
    uint8_t     *apkts;               /* concatenated audio packets
                                         (arena base; re-read after
                                         every ensure)                   */
-   data_transfer_arena_t aark;       /* backing for apkts: reserved to
-                                        the file's own length - the
-                                        audio track cannot exceed the
-                                        file it came from - so growth
-                                        never copies and never spikes  */
+   data_transfer_arena_t aark;       /* growable storage for codecs using
+                                        concatenated packets; DTS borrows
+                                        file spans instead             */
    uint32_t    *asizes;
    struct media_audio_time *atimes;
+#ifdef HAVE_RDTS_DECODER
+   size_t      *aoffsets;            /* borrowed DTS packet spans in file_buf */
+#endif
    size_t       amapped, amap_bytes, atime_cursor;
    int64_t      araw_frames, asource, atime_bias, atime_end;
    int          atime_ready, atime_failed;
@@ -400,13 +401,43 @@ static void media_audio_trim_reset(media_player_t *p)
       p->atrim_left = (uint64_t)(trim - p->apreskip);
 }
 
-/* Both arrays grow under the core owner; borrowed decoder bindings are
+/* DTS borrows packet spans from the stable prefix. The core owns both
+ * the metadata arrays and source residency, and refreshes bindings after
+ * metadata growth. Other codecs retain their concatenated packet adapter. */
+static bool media_audio_bind(media_player_t *p, void *decoder,
+      const void *setup, size_t setup_size)
+{
+#ifdef HAVE_RDTS_DECODER
+   if (p->atype == AUDIO_TYPE_DTS)
+   {
+      if (setup_size) return false;
+      return audio_transfer_set_demuxed_spans(decoder, p->atype, p->file_buf,
+            (size_t)p->file_len, p->aoffsets, p->asizes, p->anpkts);
+   }
+#endif
+   return audio_transfer_set_demuxed_ptr(decoder, p->atype, setup, setup_size,
+         p->apkts, p->apkts_used, p->asizes, p->anpkts);
+}
+
+static const uint8_t *media_audio_packet_data(media_player_t *p, size_t index, size_t offset)
+{
+#ifdef HAVE_RDTS_DECODER
+   if (p->atype == AUDIO_TYPE_DTS) return p->file_buf + p->aoffsets[index];
+#endif
+   (void)index;
+   return p->apkts + offset;
+}
+
+/* Packet metadata grows under the core owner; borrowed decoder bindings are
  * refreshed by the pump after a successful append. */
 static bool media_audio_packet_reserve(media_player_t *p)
 {
    size_t cap;
    uint32_t *sizes;
    struct media_audio_time *times;
+#ifdef HAVE_RDTS_DECODER
+   size_t *offsets = NULL;
+#endif
    if (p->atime_failed) goto failed;
    if (p->anpkts < p->anpkts_cap) return true;
    cap = p->anpkts_cap ? p->anpkts_cap : 2048;
@@ -414,14 +445,31 @@ static bool media_audio_packet_reserve(media_player_t *p)
    cap *= 2;
    sizes = (uint32_t*)malloc(cap * sizeof(*sizes));
    times = (struct media_audio_time*)malloc(cap * sizeof(*times));
-   if (!sizes || !times) { free(sizes); free(times); goto failed; }
+#ifdef HAVE_RDTS_DECODER
+   if (p->atype == AUDIO_TYPE_DTS) offsets = (size_t*)malloc(cap * sizeof(*offsets));
+   if (p->atype == AUDIO_TYPE_DTS && !offsets)
+   { free(sizes); free(times); goto failed; }
+#endif
+   if (!sizes || !times)
+   {
+#ifdef HAVE_RDTS_DECODER
+      free(offsets);
+#endif
+      free(sizes); free(times); goto failed;
+   }
    if (p->anpkts)
    {
       memcpy(sizes, p->asizes, p->anpkts * sizeof(*sizes));
       memcpy(times, p->atimes, p->anpkts * sizeof(*times));
+#ifdef HAVE_RDTS_DECODER
+      if (offsets) memcpy(offsets, p->aoffsets, p->anpkts * sizeof(*offsets));
+#endif
    }
    free(p->asizes); free(p->atimes);
    p->asizes = sizes; p->atimes = times;
+#ifdef HAVE_RDTS_DECODER
+   free(p->aoffsets); p->aoffsets = offsets;
+#endif
    /* A later append can fail before the pump's final growth update.
     * Refresh borrowed table pointers immediately, even at old count. */
    if (p->actx)
@@ -440,8 +488,7 @@ static bool media_audio_packet_reserve(media_player_t *p)
          setup = at->codec_private; size = at->codec_private_size;
       }
 #endif
-      if (!audio_transfer_set_demuxed_ptr(p->actx, p->atype, setup, size,
-               p->apkts, p->apkts_used, p->asizes, p->anpkts)) goto failed;
+      if (!media_audio_bind(p, p->actx, setup, size)) goto failed;
    }
    p->anpkts_cap = cap;
    return true;
@@ -486,7 +533,8 @@ static int media_audio_map(media_player_t *p)
    {
       struct media_audio_time *t = &p->atimes[p->amapped];
       int frames = audio_transfer_demuxed_packet_frames(p->actx, p->atype,
-            p->apkts + p->amap_bytes, p->asizes[p->amapped], p->amapped);
+            media_audio_packet_data(p, p->amapped, p->amap_bytes),
+            p->asizes[p->amapped], p->amapped);
       int64_t pts, skip, start, anchor;
       if (frames < 0 || p->araw_frames > maximum - frames
             || !media_audio_ns_frames(t->pts, p->arate, &pts)) goto failed;
@@ -1495,6 +1543,13 @@ static size_t media_native_consumed(media_player_t *p)
       if (gathered < consumed)
          consumed = gathered;
    }
+#if defined(MEDIA_HAVE_AUDIO) && defined(HAVE_RDTS_DECODER)
+   if (p->actx && !p->aeof && p->atype == AUDIO_TYPE_DTS)
+   {
+      size_t audio = audio_transfer_buffer_tell(p->actx, p->atype);
+      if (audio < consumed) consumed = audio;
+   }
+#endif
    return consumed;
 }
 
@@ -1552,6 +1607,9 @@ static void media_free_player(media_player_t *p)
    p->dts_pcm = NULL; p->dts_channels = 0;
 #endif
    data_transfer_arena_release(&p->aark);
+#ifdef HAVE_RDTS_DECODER
+   free(p->aoffsets); p->aoffsets = NULL;
+#endif
    free(p->asizes);
    free(p->atimes);
    p->atimes = NULL;
@@ -1800,6 +1858,15 @@ static bool media_seek_audio(media_player_t *p, int64_t want)
    int16_t scratch[MEDIA_AUDIO_CHUNK * 2];
    if (!p->actx)
       return true;
+#ifdef HAVE_RDTS_DECODER
+   if (p->atype == AUDIO_TYPE_DTS && p->dt && p->discarded)
+   {
+      /* Span-backed replay needs the file bytes again; pending PCM owns
+       * only the current frame. The core is the sole retirement owner. */
+      if (!data_transfer_refill(p->dt, 0)) return false;
+      p->discarded = 0;
+   }
+#endif
    if (!audio_transfer_seek(p->actx, p->atype, 0))
       return false;
    p->apos = 0;
@@ -3009,7 +3076,8 @@ mp4_presented:
                  "arrived.\n");
    }
 
-   /* Both demuxers can retain unread laces behind their walk cursor. */
+   /* Demuxers can retain unread laces behind their walk cursors; borrowed
+    * DTS packets additionally pin the audio decoder's unread source. */
    if (p->dt && p->webm && p->pending_seek_ns < 0)
    {
       size_t mfloor   = rwebm_media_floor(p->webm);
@@ -3114,10 +3182,15 @@ static void media_native_pump(media_player_t *p)
 #ifdef MEDIA_HAVE_AUDIO
       if (p->atrack >= 0 && pkt.track == p->atrack)
       {
-         if (!data_transfer_arena_ensure(&p->aark,
-               p->apkts_used + pkt.size))
-            return;
-         p->apkts = p->aark.base;
+#ifdef HAVE_RDTS_DECODER
+         if (p->atype != AUDIO_TYPE_DTS)
+#endif
+         {
+            if (!data_transfer_arena_ensure(&p->aark,
+                  p->apkts_used + pkt.size))
+               return;
+            p->apkts = p->aark.base;
+         }
          if (!media_audio_packet_reserve(p)) return;
          {
             const rwebm_track *at = rwebm_get_track(p->wgather, p->atrack);
@@ -3128,6 +3201,11 @@ static void media_native_pump(media_player_t *p)
             p->atimes[p->anpkts].pts = pkt.timestamp - (int64_t)at->codec_delay_ns;
             p->atimes[p->anpkts].continued = pkt.timestamp_continuation;
          }
+#ifdef HAVE_RDTS_DECODER
+         if (p->atype == AUDIO_TYPE_DTS)
+            p->aoffsets[p->anpkts] = (size_t)(pkt.data - p->file_buf);
+         else
+#endif
          memcpy(p->apkts + p->apkts_used, pkt.data, pkt.size);
          p->asizes[p->anpkts++] = (uint32_t)pkt.size;
          p->apkts_used         += pkt.size;
@@ -3185,9 +3263,7 @@ static void media_native_pump(media_player_t *p)
       if (p->actx)
       {
          const rwebm_track *at = rwebm_get_track(p->wgather, p->atrack);
-         audio_transfer_set_demuxed_ptr(p->actx, p->atype,
-               at->codec_private, at->codec_private_size,
-               p->apkts, p->apkts_used, p->asizes, p->anpkts);
+         media_audio_bind(p, p->actx, at->codec_private, at->codec_private_size);
       }
    }
 #else
@@ -3590,9 +3666,8 @@ bool MEDIA_CORE_PREFIX(retro_load_game)(const struct retro_game_info *info)
     * completion below, load-time behaviour unchanged. */
    {
       size_t l = 0;
-      /* the audio blob's ceiling: packets are a subset of the file,
-       * so the file's own length bounds them - reserve that much
-       * address space and the blob commits only what it holds */
+      /* The prefix has one retirement owner. Video, gather and borrowed
+       * audio spans pin the lowest byte still needed by any cursor. */
       if (!(p->dt = data_transfer_open_prefix(info->path, 0)))
          goto error;
       p->file_buf = (uint8_t*)data_transfer_ptr(p->dt, &l);
@@ -3821,9 +3896,7 @@ bool MEDIA_CORE_PREFIX(retro_load_game)(const struct retro_game_info *info)
          const rwebm_track *at = rwebm_get_track(p->webm, p->atrack);
          p->actx = audio_transfer_new(p->atype);
          if (p->actx
-               && audio_transfer_set_demuxed_ptr(p->actx, p->atype,
-                  at->codec_private, at->codec_private_size,
-                  p->apkts, p->apkts_used, p->asizes, p->anpkts)
+               && media_audio_bind(p, p->actx, at->codec_private, at->codec_private_size)
                && (p->atype != AUDIO_TYPE_AAC
                   || audio_transfer_set_start_trim(p->actx,
                      p->atype, p->atrim))
@@ -3850,6 +3923,9 @@ bool MEDIA_CORE_PREFIX(retro_load_game)(const struct retro_game_info *info)
                audio_transfer_free(p->actx, p->atype);
             p->actx = NULL;
             data_transfer_arena_release(&p->aark);
+#ifdef HAVE_RDTS_DECODER
+            free(p->aoffsets); p->aoffsets = NULL;
+#endif
             free(p->asizes);
             free(p->atimes);
             p->atimes = NULL;

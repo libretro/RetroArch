@@ -36,6 +36,28 @@ def codec_delay(data):
         result += element(ident, body)
     return result
 
+def borrow_fixture(source, destination):
+    """Two real DTS packets separated by enough inert bytes to retire pages."""
+    top = list(elements(source.read_bytes()))
+    segment = dict(elements(dict(top)[0x18538067]))
+    packets = []
+    for ident, body in elements(dict(top)[0x18538067]):
+        if ident == 0x1F43B675:
+            for kind, packet in elements(body):
+                if kind == 0xA3 and packet[0] == 0x82:
+                    packets.append(packet[4:])
+    if len(packets) < 2:
+        raise ValueError('missing DTS fixture packets')
+    cluster = element(0xE7, b'\0')
+    cluster += element(0xA3, b'\x82\0\0\x80' + packets[0])
+    cluster += element(0xEC, bytes(9 * 1024 * 1024))
+    cluster += element(0xA3, b'\x82\0\x0b\x80' + packets[1])
+    cluster += element(0xA3, b'\x81\0\x20\x80\0')
+    body = element(0x1654AE6B, segment[0x1654AE6B]) + element(0x1F43B675, cluster)
+    destination.write_bytes(element(0x1A45DFA3, dict(top)[0x1A45DFA3])
+                            + element(0x18538067, body))
+
+
 binary = Path(sys.argv[1]).resolve()
 runner = shlex.split(os.environ.get('RUNNER', ''))
 ffmpeg = os.environ.get('FFMPEG', 'ffmpeg')
@@ -59,6 +81,13 @@ with tempfile.TemporaryDirectory() as temporary:
                             '-c:v', 'libvpx', '-deadline', 'realtime', '-c:a', 'dca',
                             '-strict', '-2', '-b:a', '768k', '-avoid_negative_ts', 'disabled',
                             *extra, str(movie)], check=True)
+            if channels == 2 and case == 0 and len(sys.argv) > 2:
+                spaced = root / 'dts-borrow.mkv'
+                borrow_fixture(movie, spaced)
+                spaced_arg = str(spaced)
+                if runner == ['wine']:
+                    spaced_arg = subprocess.check_output(['winepath', '-w', spaced_arg], text=True).strip()
+                subprocess.run([*runner, str(Path(sys.argv[2]).resolve()), spaced_arg], check=True)
             pan = {1: 'pan=stereo|c0=c0|c1=c0', 2: 'anull',
                    6: 'pan=stereo|c0=FL+0.70710678*FC+0.70710678*SL|c1=FR+0.70710678*FC+0.70710678*SR'}[channels]
             pcm = array.array('h')

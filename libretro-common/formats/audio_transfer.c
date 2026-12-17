@@ -1252,6 +1252,7 @@ struct audio_transfer_dts
    const uint8_t *buf;
    rdts_decoder_t *decoder;
    const uint32_t *pkt_sizes;
+   const size_t *pkt_offsets;
    float *pending;
    size_t num_packets, pkt_index;
    size_t size, avail, position, pending_frames, pending_offset, need;
@@ -1268,7 +1269,7 @@ struct audio_transfer_dts
    unsigned requested_track;
    int track_idx, packet_ready, packet_continued, wall, yielded, movie_lent, invalid_buffer;
 #endif
-   bool identity, seeking, demuxed;
+   bool identity, seeking, demuxed, span_packets;
 };
 
 static size_t audio_transfer_dts_end(const struct audio_transfer_dts *a)
@@ -1468,6 +1469,11 @@ static int audio_transfer_dts_movie_seek_step(struct audio_transfer_dts *a)
 #endif
 
 
+static bool audio_transfer_dts_eof(const struct audio_transfer_dts *a)
+{
+   return a->demuxed ? a->pkt_index >= a->num_packets : a->position >= a->size;
+}
+
 /* Positive PCM frame count, 0 at the wall/end, -1 bad input, or -2 when
  * the caller's output lend is smaller than the next coded frame. */
 static int audio_transfer_dts_frame(struct audio_transfer_dts *a, float *out, size_t capacity)
@@ -1478,7 +1484,16 @@ static int audio_transfer_dts_frame(struct audio_transfer_dts *a, float *out, si
    a->need = 0;
    if (a->demuxed)
    {
-      if (a->pkt_index >= a->num_packets) return a->position == end ? 0 : -1;
+      if (a->pkt_index >= a->num_packets)
+         return a->span_packets || a->position == end ? 0 : -1;
+      if (a->span_packets)
+      {
+         size_t start = a->pkt_offsets[a->pkt_index];
+         if (a->pkt_index && (a->pkt_offsets[a->pkt_index - 1] > start
+               || a->pkt_sizes[a->pkt_index - 1] > start - a->pkt_offsets[a->pkt_index - 1]))
+            return -1;
+         a->position = start;
+      }
       if (a->position > end || !a->pkt_sizes[a->pkt_index]
             || a->pkt_sizes[a->pkt_index] > end - a->position) return -1;
       end = a->position + a->pkt_sizes[a->pkt_index];
@@ -1524,6 +1539,12 @@ static bool audio_transfer_dts_start(struct audio_transfer_dts *a)
    if (a->invalid_buffer) return false;
 #endif
    head = a->buf; size = audio_transfer_dts_end(a);
+   if (a->span_packets && a->num_packets)
+   {
+      size_t start = a->pkt_offsets[0];
+      if (start > a->size || a->pkt_sizes[0] > a->size - start) return false;
+      head += start;
+   }
 #ifdef HAVE_RWEBM
    if (!a->demuxed && size >= 4 && !memcmp(head, "\x1a\x45\xdf\xa3", 4))
    {
@@ -1613,7 +1634,7 @@ static int audio_transfer_dts_seek_step(struct audio_transfer_dts *a)
    if (a->frame_position == a->seek_target) { a->seeking = false; return 1; }
    got = audio_transfer_dts_frame(a, a->pending, 4096);
    if (got < 0) return -1;
-   if (!got) return a->position >= a->size ? -1 : 0;
+   if (!got) return audio_transfer_dts_eof(a) ? -1 : 0;
    if (a->seek_target - a->frame_position < (unsigned)got)
    {
       a->pending_frames = (size_t)got;
@@ -1682,7 +1703,7 @@ static int audio_transfer_dts_read(struct audio_transfer_dts *a,
       a->pending_offset += take; done += take; a->frame_position += take;
    }
    if (written) *written = done;
-   return !done && a->position >= a->size ? AUDIO_PROCESS_END : AUDIO_PROCESS_NEXT;
+   return !done && audio_transfer_dts_eof(a) ? AUDIO_PROCESS_END : AUDIO_PROCESS_NEXT;
 }
 #endif
 
@@ -3314,8 +3335,9 @@ bool audio_transfer_set_demuxed_ptr(void *data, enum audio_type_enum type,
          struct audio_transfer_dts *a = (struct audio_transfer_dts*)data;
          if (!a || setup_size || (!packets && packets_size)
                || (!sizes && num_packets) || a->position > packets_size
-               || a->pkt_index > num_packets || (a->decoder && !a->demuxed))
+               || a->pkt_index > num_packets || (a->decoder && (!a->demuxed || a->span_packets)))
             return false;
+         a->pkt_offsets = NULL; a->span_packets = false;
          a->buf = (const uint8_t*)packets; a->size = packets_size;
          a->pkt_sizes = sizes; a->num_packets = num_packets; a->demuxed = true;
          return true;
@@ -3327,6 +3349,28 @@ bool audio_transfer_set_demuxed_ptr(void *data, enum audio_type_enum type,
    }
    (void)data; (void)setup; (void)setup_size;
    (void)packets; (void)packets_size; (void)sizes; (void)num_packets;
+   return false;
+}
+
+bool audio_transfer_set_demuxed_spans(void *data, enum audio_type_enum type,
+      const void *buffer, size_t size, const size_t *offsets,
+      const uint32_t *sizes, size_t num_packets)
+{
+#ifdef HAVE_RDTS_DECODER
+   if (type == AUDIO_TYPE_DTS)
+   {
+      struct audio_transfer_dts *a = (struct audio_transfer_dts*)data;
+      if (!a || (!buffer && size) || ((!offsets || !sizes) && num_packets)
+            || a->pkt_index > num_packets || a->position > size
+            || (a->decoder && (!a->demuxed || !a->span_packets))) return false;
+      a->buf = (const uint8_t*)buffer; a->size = size;
+      a->pkt_offsets = offsets; a->pkt_sizes = sizes; a->num_packets = num_packets;
+      a->span_packets = a->demuxed = true;
+      return true;
+   }
+#endif
+   (void)data; (void)type; (void)buffer; (void)size;
+   (void)offsets; (void)sizes; (void)num_packets;
    return false;
 }
 
@@ -9022,6 +9066,8 @@ size_t audio_transfer_buffer_tell(void *data, enum audio_type_enum type)
             return a->packet_ready && a->packet_offset < at ? a->packet_offset : at;
          }
 #endif
+         if (a->span_packets && a->pkt_index < a->num_packets)
+            return a->pkt_offsets[a->pkt_index];
          return a->position;
       }
 #endif

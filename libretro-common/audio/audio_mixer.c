@@ -25,7 +25,8 @@
  *
  * The model: a sound is loaded once from a memory buffer
  * (audio_mixer_load_wav / _ogg / _flac / _mp3 / _m4a / _opus / _weba /
- * _mod, each present when its codec is built in), then played on one
+ * _mod and optional native codecs such as AC-3, ATRAC and DTS, each
+ * present when its codec is built in), then played on one
  * of AUDIO_MIXER_MAX_VOICES voices with a volume, an optional repeat,
  * and a stop callback; audio_mixer_mix and audio_mixer_mix_s16 fold
  * every live voice into the frontend's output block at the rate given
@@ -38,7 +39,10 @@
  * mapped by the resampler layer) and mixed with integer gain and
  * saturation by audio_mixer_mix_s16.  Nothing is decoded in one
  * pipeline and converted into the other - a WAV sound keeps its source
- * bytes so either pipeline builds from the original, and frame counts
+ * bytes so either pipeline builds from the original. The legacy WAV
+ * loader copies its data chunk because its caller retains the input;
+ * load_wav_stream and the source-owner API provide the retained-source
+ * route. Frame counts
  * are tracked per pipeline because the two resamplers need not agree
  * to the sample.  audio_mixer_has_float_voices lets the frontend skip
  * the float mix entirely when nothing needs it.

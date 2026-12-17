@@ -17,6 +17,79 @@ static int16_t dts_test_s16(float v)
    return (int16_t)v;
 }
 
+static void dts_test_spans(const uint8_t *input, size_t size,
+      const float *expected, size_t frames, unsigned channels)
+{
+   rdts_frame_info_t info;
+   size_t count = 0, at = 0, used = 31, offset, got, steps, total_size;
+   size_t *offsets = (size_t*)malloc((size / 96) * sizeof(*offsets)), *moved_offsets;
+   uint32_t *sizes = (uint32_t*)malloc((size / 96) * sizeof(*sizes)), *moved_sizes;
+   uint8_t *source, *moved, sync;
+   float *out = (float*)malloc(4096 * channels * sizeof(float));
+   void *a = audio_transfer_new(AUDIO_TYPE_DTS);
+   unsigned first_frames = 0;
+   int result;
+   assert(offsets && sizes && out && a);
+   total_size = size + (size / 96) * 17 + 128;
+   source = (uint8_t*)malloc(total_size); assert(source); memset(source, 0xa5, total_size);
+   while (at < size)
+   {
+      assert(rdts_parse_frame_info(input + at, size - at, &info) == RDTS_OK);
+      if (!count) first_frames = info.samples;
+      offsets[count] = used; sizes[count++] = info.frame_bytes;
+      memcpy(source + used, input + at, info.frame_bytes);
+      at += info.frame_bytes; used += info.frame_bytes + 17;
+   }
+   assert(count > 1);
+   assert(!audio_transfer_set_demuxed_spans(a, AUDIO_TYPE_NONE, source, total_size, offsets, sizes, count));
+   assert(audio_transfer_set_demuxed_spans(a, AUDIO_TYPE_DTS, source, total_size, offsets, sizes, 1));
+   assert(audio_transfer_start(a, AUDIO_TYPE_DTS));
+   assert(audio_transfer_read_f32(a, AUDIO_TYPE_DTS, out, 17, &got) >= 0 && got == 17);
+   assert(!memcmp(out, expected, got * channels * sizeof(float)));
+   moved = (uint8_t*)malloc(total_size);
+   moved_offsets = (size_t*)malloc(count * sizeof(*moved_offsets));
+   moved_sizes = (uint32_t*)malloc(count * sizeof(*moved_sizes));
+   assert(moved && moved_offsets && moved_sizes);
+   memcpy(moved, source, total_size);
+   memcpy(moved_offsets, offsets, count * sizeof(*offsets)); memcpy(moved_sizes, sizes, count * sizeof(*sizes));
+   assert(audio_transfer_set_demuxed_spans(a, AUDIO_TYPE_DTS, moved, total_size, moved_offsets, moved_sizes, count));
+   free(source); free(offsets); free(sizes);
+   assert(audio_transfer_buffer_tell(a, AUDIO_TYPE_DTS) == moved_offsets[1]);
+   assert(!audio_transfer_set_demuxed_ptr(a, AUDIO_TYPE_DTS, NULL, 0, moved, total_size, moved_sizes, count));
+   /* Mutating an unread packet proves the source is borrowed, rather than
+    * cached. Already-decoded pending PCM survives both relocation and edits. */
+   sync = moved[moved_offsets[1]]; moved[moved_offsets[1]] = 0;
+   assert(audio_transfer_read_f32(a, AUDIO_TYPE_DTS, out, first_frames - 17, &got) >= 0 && got == first_frames - 17);
+   assert(!memcmp(out, expected + 17 * channels, got * channels * sizeof(float)));
+   assert(audio_transfer_read_f32(a, AUDIO_TYPE_DTS, out, 1, &got) == AUDIO_PROCESS_ERROR && !got);
+   moved[moved_offsets[1]] = sync;
+   assert(audio_transfer_seek(a, AUDIO_TYPE_DTS, 0));
+   assert(audio_transfer_buffer_tell(a, AUDIO_TYPE_DTS) == moved_offsets[0]);
+   offset = 0;
+   do
+   {
+      result = audio_transfer_read_f32(a, AUDIO_TYPE_DTS, out, 137, &got);
+      assert(result >= 0 && got <= frames - offset);
+      assert(!memcmp(out, expected + offset * channels, got * channels * sizeof(float)));
+      offset += got;
+   } while (result == AUDIO_PROCESS_NEXT);
+   assert(offset == frames);
+   assert(audio_transfer_seek_begin(a, AUDIO_TYPE_DTS, frames + 1));
+   for (steps = 0; steps < count + 2; steps++)
+   {
+      result = audio_transfer_seek_step(a, AUDIO_TYPE_DTS);
+      if (result) break;
+   }
+   assert(result < 0 && steps < count + 2);
+   audio_transfer_free(a, AUDIO_TYPE_DTS);
+   a = audio_transfer_new(AUDIO_TYPE_DTS); assert(a);
+   moved_offsets[0] = total_size;
+   assert(audio_transfer_set_demuxed_spans(a, AUDIO_TYPE_DTS, moved, total_size, moved_offsets, moved_sizes, 1));
+   assert(!audio_transfer_start(a, AUDIO_TYPE_DTS));
+   audio_transfer_free(a, AUDIO_TYPE_DTS);
+   free(moved); free(moved_offsets); free(moved_sizes); free(out);
+}
+
 static void dts_test_packets(const uint8_t *input, size_t size, size_t frames)
 {
    void *raw = audio_transfer_new(AUDIO_TYPE_DTS), *a;
@@ -93,6 +166,7 @@ static void dts_test_packets(const uint8_t *input, size_t size, size_t frames)
    assert(!audio_transfer_start(a, AUDIO_TYPE_DTS));
    audio_transfer_free(a, AUDIO_TYPE_DTS);
    audio_transfer_free(raw, AUDIO_TYPE_DTS);
+   dts_test_spans(input, size, expected, frames, channels);
    free(grown); free(moved); free(expected); free(out);
 }
 
