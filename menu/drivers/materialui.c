@@ -11499,20 +11499,14 @@ static void materialui_update_entry_index(materialui_handle_t *mui,
          (unsigned long)(count - offset));
 }
 
-/* The navigation pointer has been updated (for example by pressing up or down
-   on the keyboard) */
-static void materialui_navigation_set(void *data, bool scroll)
+static void materialui_update_selected_entry(materialui_handle_t *mui)
 {
    settings_t *settings       = config_get_ptr();
-   materialui_handle_t *mui   = (materialui_handle_t*)data;
    gfx_display_t *p_disp      = disp_get_ptr();
    struct menu_state *menu_st = menu_state_get_ptr();
    size_t selection           = menu_st->selection_ptr;
    bool show_sublabels        = settings->bools.menu_show_sublabels;
    bool current_sel_only      = settings->bools.menu_show_sublabels_current_selection_only;
-
-   if (!mui)
-      return;
 
    if (mui->flags & MUI_FLAG_IS_PLAYLIST)
    {
@@ -11549,10 +11543,17 @@ static void materialui_navigation_set(void *data, bool scroll)
             MENU_LIST_GET_SELECTION(menu_st->entries.list, 0)->size);
    else
       mui->entry_index_str[0] = 0;
+}
 
+static void materialui_navigation_set(void *data, bool scroll)
+{
+   materialui_handle_t *mui = (materialui_handle_t*)data;
+   if (!mui)
+      return;
+   materialui_update_selected_entry(mui);
    materialui_animate_scroll(
          mui,
-         materialui_get_scroll(mui, p_disp),
+         materialui_get_scroll(mui, disp_get_ptr()),
          (scroll) ? MUI_ANIM_DURATION_SCROLL : 0, MUI_SCROLL_SELECTION);
 }
 
@@ -13541,8 +13542,11 @@ static int materialui_pointer_up(void *userdata,
                   if (ptr != selection)
                      menu_st->selection_ptr = ptr;
 
-                  /* Set navigation for selection remembering */
-                  materialui_navigation_set(mui, false);
+                  /* Keep a clicked setting under the mouse for repeat clicks. */
+                  if (menu_input->pointer.type == MENU_POINTER_MOUSE)
+                     materialui_update_selected_entry(mui);
+                  else
+                     materialui_navigation_set(mui, false);
 
                   /* Perform a MENU_ACTION_SELECT on currently
                    * active item
