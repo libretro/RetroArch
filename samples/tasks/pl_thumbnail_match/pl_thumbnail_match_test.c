@@ -4171,6 +4171,7 @@ static void lane_lazy_index(void)
 static void lane_query_growth(void)
 {
    const char *names[] = { "One", "Two", "Two" };
+   char label[] = "Game";
    gfx_thumbnail_match_query_t *q = gfx_thumbnail_match_query_new();
    size_t bytes = sizeof(struct gtm_query_slot) + sizeof(size_t)
          + sizeof(uint16_t) + 2;
@@ -4198,6 +4199,15 @@ static void lane_query_growth(void)
    names[0] = NULL;
    CHECK(gfx_thumbnail_match_single("A_B (USA).png", names, 2, true)
          && !oom_hits, "absent label permits exact fallback");
+   names[1] = "Game";
+   CHECK(gfx_thumbnail_match_single("Game (USA).png", names, 2, true)
+         && !oom_hits, "absent label reserves only the fallback parse");
+   names[0] = label;
+   CHECK(gfx_thumbnail_match_single("Game (USA).png", names, 2, true)
+         && !oom_hits, "equal names reserve one fuzzy parse");
+   names[1] = "";
+   CHECK(gfx_thumbnail_match_single("Game (USA).png", names, 2, true)
+         && !oom_hits, "empty fallback reserves only the label parse");
    names[0] = "One";
    names[1] = "Two";
    oom_size = sizeof(struct gtm_parse) + 3 * bytes;

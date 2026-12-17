@@ -2427,6 +2427,20 @@ bool gfx_thumbnail_match_single(const char *name, const char * const *queries,
          if (query && gtm_scrub_equal(query, name, stem_len) && !query[stem_len])
             return true;
       }
+      /* Keep the exact path above comparison-free between queries.
+       * Reserve parser storage only for distinct, nonempty names. */
+      if (num_queries == 2)
+      {
+         if (!queries[0] || !*queries[0])
+         {
+            queries++;
+            num_queries = 1;
+         }
+         else if (!queries[1] || !*queries[1] || !strcmp(queries[0], queries[1]))
+            num_queries = 1;
+      }
+      if (!queries[0] || !*queries[0])
+         return false;
    }
    if (!gtm_query_grow(&q, num_queries, true))
       return false;
@@ -2444,7 +2458,7 @@ bool gfx_thumbnail_match_single(const char *name, const char * const *queries,
    idx.count     = 1;
    idx.types     = 1;
    gtm_finalize_single(&idx);
-   matched = gfx_thumbnail_match_query_set(&q, queries, num_queries, other_regions)
+   matched = gtm_query_set(&q, queries, num_queries, other_regions, num_queries <= 2)
          && gfx_thumbnail_match_query_find(&idx, &q,
                GFX_THUMBNAIL_MATCH_ALL_TYPES, NULL) == GFX_THUMBNAIL_MATCH_FOUND;
    free(q.parses);
