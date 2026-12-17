@@ -188,11 +188,11 @@ static int alsa_microphone_read(void *driver_context, void *mic_context, void *s
       if (frames == -EPIPE || frames == -ESTRPIPE || frames == -EINTR)
       {
          if (alsa_microphone_recover(mic, (int)frames) < 0)
-            return -1;
+            goto error;
          break;
       }
       if (frames < 0 && frames != -EAGAIN)
-         return -1;
+         goto error;
       if (laps-- <= 0 || !retro_atomic_load_acquire_int(&mic->on))
          break;
 
@@ -200,13 +200,17 @@ static int alsa_microphone_read(void *driver_context, void *mic_context, void *s
       if (rc == -EPIPE || rc == -ESTRPIPE || rc == -EINTR)
       {
          if (alsa_microphone_recover(mic, rc) < 0)
-            return -1;
+            goto error;
       }
       else if (rc < 0)
-         return -1;
+         goto error;
    }
 
    return (int)FRAMES_TO_BYTES(read, mic->stream_info.frame_bits);
+
+error:
+   /* The caller owns every complete frame read before the failure. */
+   return read ? (int)FRAMES_TO_BYTES(read, mic->stream_info.frame_bits) : -1;
 }
 
 static bool alsa_microphone_mic_alive(const void *driver_context, const void *mic_context)

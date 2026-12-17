@@ -140,6 +140,7 @@ int __wrap_snd_pcm_start(snd_pcm_t *pcm)
 
 /* The capture read: what readi returns, and how often it was called. */
 static int      scr_readi_rc = -EAGAIN;
+static int      scr_after_partial = -EAGAIN;
 static unsigned n_readi;
 static void *stop_on_read_drv, *stop_on_read_mic;
 
@@ -158,7 +159,7 @@ snd_pcm_sframes_t __wrap_snd_pcm_readi(snd_pcm_t *pcm, void *buffer, snd_pcm_ufr
          microphone_alsa.stop_mic(stop_on_read_drv, stop_on_read_mic);
          stop_on_read_mic = NULL;
       }
-      scr_readi_rc = -EAGAIN;
+      scr_readi_rc = scr_after_partial;
       return (snd_pcm_uframes_t)frames < size ? frames : (snd_pcm_sframes_t)size;
    }
    /* An overrun stops the stream, as the device does. */
@@ -410,6 +411,24 @@ static void s_blocking_read(void)
    got = microphone_alsa.read(drv, mic, buf, sizeof(buf));
    CHECK(got == (microphone_alsa.mic_use_float(drv, mic) ? 4 : 2),
          "a stalled read lost its one captured frame (returned %d bytes)", got);
+
+   /* Device removal can surface either on the next read or in a wait. */
+   scr_readi_rc = 1;
+   scr_after_partial = -ENODEV;
+   got = microphone_alsa.read(drv, mic, buf, sizeof(buf));
+   CHECK(got == (microphone_alsa.mic_use_float(drv, mic) ? 4 : 2),
+         "read error lost the captured frame (returned %d bytes)", got);
+   CHECK(microphone_alsa.read(drv, mic, buf, sizeof(buf)) < 0,
+         "read error before any frames did not reach the caller");
+
+   scr_readi_rc = 1;
+   scr_after_partial = -EAGAIN;
+   scr_wait_rc = -ENODEV;
+   got = microphone_alsa.read(drv, mic, buf, sizeof(buf));
+   CHECK(got == (microphone_alsa.mic_use_float(drv, mic) ? 4 : 2),
+         "wait error lost the captured frame (returned %d bytes)", got);
+   CHECK(microphone_alsa.read(drv, mic, buf, sizeof(buf)) < 0,
+         "wait error before any frames did not reach the caller");
 
    /* A readiness notification can race with a read that sees EAGAIN. */
    reset_counts();
