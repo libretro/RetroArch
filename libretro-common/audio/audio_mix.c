@@ -169,6 +169,11 @@ void audio_mix_add_s16_AVX2(int16_t *dst, const int16_t *base,
 #endif
 #endif
 
+/* MSVC /fp:fast can fold these comparisons into a clamp that replaces
+ * a NaN. Preserve unordered comparisons in the scalar path and tails. */
+#if defined(_MSC_VER) && !defined(__clang__) && defined(_M_FP_FAST)
+#pragma float_control(precise, on, push)
+#endif
 void audio_mix_clip_C(float *buffer, size_t samples)
 {
    size_t i;
@@ -180,6 +185,10 @@ void audio_mix_clip_C(float *buffer, size_t samples)
          buffer[i] = 1.0f;
    }
 }
+
+#if defined(_MSC_VER) && !defined(__clang__) && defined(_M_FP_FAST)
+#pragma float_control(pop)
+#endif
 
 /* Select the signed limit only for out-of-range samples. Copying the
  * original bits in the other lanes preserves NaNs and subnormals even

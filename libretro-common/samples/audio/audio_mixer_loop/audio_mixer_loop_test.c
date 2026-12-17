@@ -711,12 +711,12 @@ static int check_float_clip(void)
    static const uint32_t input[] = {
       0x40000000, 0x80000000, 0x00000001, 0x80000001, 0x7fc12345,
       0x7f800000, 0xff800000, 0x3f800000, 0xbf800000, 0xbf800001,
-      0x3f800001, 0xc0000000
+      0x7fa12345, 0xc0000000
    };
    static const uint32_t expected[] = {
       0x40000000, 0x80000000, 0x00000001, 0x80000001, 0x7fc12345,
       0x3f800000, 0xbf800000, 0x3f800000, 0xbf800000, 0xbf800000,
-      0x3f800000, 0xc0000000
+      0x7fa12345, 0xc0000000
    };
    float samples[sizeof(input) / sizeof(input[0])];
    memcpy(samples, input, sizeof(input));
