@@ -567,6 +567,7 @@ typedef struct
  * performance */
 typedef struct
 {
+   unsigned battery_percent;
    int battery_percent_width;
    int timedate_width;
    /* The clock text timedate_width was measured for; 0 for none */
@@ -8177,6 +8178,18 @@ static bool materialui_header_has_search(const materialui_handle_t *mui)
                      | MUI_FLAG_IS_CORE_UPDATER_LIST));
 }
 
+/* Return the length to measure, or zero when the width is still valid. */
+static size_t materialui_update_battery_text(materialui_sys_bar_cache_t *cache,
+      unsigned percent)
+{
+   if (cache->battery_percent_str[0] && cache->battery_percent == percent)
+      return 0;
+
+   cache->battery_percent = percent;
+   return snprintf(cache->battery_percent_str,
+         sizeof(cache->battery_percent_str), "%u%%", percent);
+}
+
 /* Frame path: runs on the draw thread under threaded video, so the
  * display preferences come from the video_info snapshot the main
  * thread assembled, never the live settings. */
@@ -8267,30 +8280,16 @@ MUI_NOINLINE static void materialui_render_header(
    if (battery_level_enable)
    {
       gfx_display_ctx_powerstate_t powerstate;
-      char percent_str[MUI_BATTERY_PERCENT_MAX_LENGTH];
-      percent_str[0] = '\0';
-      menu_display_powerstate(&powerstate, percent_str, sizeof(percent_str));
+      menu_get_powerstate(&powerstate);
 
       if (powerstate.battery_enabled)
       {
-         /* Need to determine pixel width of percent string
-          * > This is somewhat expensive, so utilise a cache
-          *   and only update when the string actually changes */
-         if (!string_is_equal(percent_str,
-                  mui->sys_bar_cache.battery_percent_str))
-         {
-            /* Cache new string */
-            strlcpy(mui->sys_bar_cache.battery_percent_str, percent_str,
-                  MUI_BATTERY_PERCENT_MAX_LENGTH * sizeof(char));
-
-            /* Cache width */
+         size_t len = materialui_update_battery_text(&mui->sys_bar_cache,
+               powerstate.percent);
+         if (len)
             mui->sys_bar_cache.battery_percent_width =
-               font_driver_get_message_width(
-                  mui->font_data.hint.font,
-                  mui->sys_bar_cache.battery_percent_str,
-                  strlen(mui->sys_bar_cache.battery_percent_str),
-                  1.0f);
-         }
+               font_driver_get_message_width(mui->font_data.hint.font,
+                     mui->sys_bar_cache.battery_percent_str, len, 1.0f);
 
          if (mui->sys_bar_cache.battery_percent_width > 0)
          {

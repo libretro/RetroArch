@@ -918,9 +918,7 @@ const char *menu_display_timedate(unsigned style, unsigned separator,
    return datetime_cache[datetime_shown];
 }
 
-/* Display current (battery) power state */
-size_t menu_display_powerstate(gfx_display_ctx_powerstate_t *powerstate,
-      char *s, size_t len)
+void menu_get_powerstate(gfx_display_ctx_powerstate_t *powerstate)
 {
    static retro_time_t powerstate_last_time_us;
    int percent                    = 0;
@@ -951,8 +949,16 @@ size_t menu_display_powerstate(gfx_display_ctx_powerstate_t *powerstate,
          powerstate->charging  = true;
       if (percent > 0)
          powerstate->percent   = (unsigned)percent;
-      return snprintf(s, len, "%u%%", powerstate->percent);
    }
+}
+
+/* Display current (battery) power state */
+size_t menu_display_powerstate(gfx_display_ctx_powerstate_t *powerstate,
+      char *s, size_t len)
+{
+   menu_get_powerstate(powerstate);
+   if (powerstate->battery_enabled)
+      return snprintf(s, len, "%u%%", powerstate->percent);
    return 0;
 }
 

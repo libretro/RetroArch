@@ -815,6 +815,8 @@ retro_time_t menu_driver_get_current_time(void);
 const char *menu_display_timedate(unsigned style, unsigned separator,
       size_t *len, unsigned *gen);
 
+void menu_get_powerstate(gfx_display_ctx_powerstate_t *powerstate);
+
 size_t menu_display_powerstate(gfx_display_ctx_powerstate_t *powerstate, char *s, size_t len);
 
 /* The cap for a menu wallpaper, which is drawn over the whole window:

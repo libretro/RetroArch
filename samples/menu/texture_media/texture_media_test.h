@@ -232,6 +232,19 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
          gfx_thumbnail_init_blank(&nodes[i].thumbnails.secondary);
       }
       {
+         materialui_sys_bar_cache_t cache = {0};
+         CHECK("Battery measures zero once",
+               materialui_update_battery_text(&cache, 0) == 2
+               && !strcmp(cache.battery_percent_str, "0%")
+               && !materialui_update_battery_text(&cache, 0));
+         CHECK("Battery measures changed percentage",
+               materialui_update_battery_text(&cache, 100) == 4
+               && !strcmp(cache.battery_percent_str, "100%"));
+         cache.battery_percent_str[0] = 0;
+         CHECK("Battery remeasures after layout reset",
+               materialui_update_battery_text(&cache, 100) == 4);
+      }
+      {
          void (*render)(materialui_handle_t*, void*, unsigned, materialui_node_t*,
                menu_entry_t*, bool, bool, unsigned, int) = materialui_render_menu_entry;
          unsigned count = 0;
