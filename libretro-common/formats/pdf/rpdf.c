@@ -828,7 +828,7 @@ fail:
 }
 
 static int rpdf_raw_stream(const rpdf_t *p, unsigned id,
-      const char **data, size_t *size)
+      const char **data, size_t *size, int content)
 {
    const char *obj = rpdf_object(p,id), *s, *end;
    unsigned length;
@@ -839,9 +839,22 @@ static int rpdf_raw_stream(const rpdf_t *p, unsigned id,
    if (*s == '\r') s++;
    if (*s++ != '\n' || length > (size_t)(p->data+p->size-s)) return 0;
    end = s+length;
-   if (strncmp(rpdf_space(end),"endstream",9)) return 0;
+   if (strncmp(rpdf_space(end),"endstream",9))
+   {
+      unsigned i;
+      const char *limit = p->data + p->size;
+      /* Some producers count CRLF as one byte in page instructions. */
+      if (!content || rpdf_field(obj, "/Filter"))
+         return 0;
+      end = s;
+      for (i = 0; i < length && end < limit; i++, end++)
+         if (*end == '\r' && limit - end >= 2 && end[1] == '\n')
+            end++;
+      if (i != length || strncmp(rpdf_space(end), "endstream", 9))
+         return 0;
+   }
    *data = s;
-   *size = length;
+   *size = (size_t)(end - s);
    return 1;
 }
 
@@ -850,7 +863,7 @@ static int rpdf_read_stream(const rpdf_t *p, unsigned id,
 {
    const char *s, *end, *filter, *obj = rpdf_object(p,id);
    char *decoded = NULL;
-   if (!rpdf_raw_stream(p,id,&s,size)) return 0;
+   if (!rpdf_raw_stream(p,id,&s,size,1)) return 0;
    end = s + *size;
    filter = rpdf_field(obj, "/Filter");
    if (filter)
@@ -1142,7 +1155,7 @@ static int rpdf_draw_image(const rpdf_t *p, const char *resource,
        !rpdf_is_dct_stream(p,obj) ||
        !rpdf_uint_field(obj,"/Width",&image.w) ||
        !rpdf_uint_field(obj,"/Height",&image.h) ||
-       !rpdf_raw_stream(p,id,&data,&len)) return 0;
+       !rpdf_raw_stream(p,id,&data,&len,0)) return 0;
    if (!sx || !sy) return 1;
    if (!(decoder = rjpeg_alloc())) return 0;
    ok = rjpeg_decode_rows(decoder,(const uint8_t*)data,len,false,&rows,&jw,&jh);
