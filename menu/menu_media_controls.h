@@ -31,7 +31,7 @@ typedef struct menu_media_controls
    int64_t statusbars_activity; /* main-thread inactivity clock */
    unsigned statusbars_pointer;
    unsigned statusbar_width, statusbar_height; /* reserved only while shown */
-   bool dock_video_controls;
+   bool dock_media_controls;
    bool fullscreen, statusbars_active, statusbars_pointer_valid;
    unsigned resume_audio_track; /* demux index + 1; zero automatic */
    bool subtitle_seeking, context_reset; /* main thread */

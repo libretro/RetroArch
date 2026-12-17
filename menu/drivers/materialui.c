@@ -5582,7 +5582,7 @@ static void materialui_render(void *data,
       mui->media.settings_hide = materialui_media_settings_hide;
       mui->media.settings_show = materialui_media_settings_show;
       mui->media.picture_path  = mui->browser_path;
-      mui->media.dock_video_controls = true;
+      mui->media.dock_media_controls = true;
       mui->media.statusbar_width = VIDEO_SCALE_W(materialui_visible_nav_dims(mui));
       mui->media.statusbar_height = VIDEO_SCALE_H(materialui_visible_nav_dims(mui));
       if (mui->pointer_blocked)

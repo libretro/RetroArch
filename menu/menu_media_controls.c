@@ -309,8 +309,8 @@ bool menu_media_controls_update(menu_media_controls_t *media,
       type = target->source_path ? image_texture_get_type(target->source_path) : IMAGE_TYPE_NONE;
       active.subtitle_tracks = settings->bools.media_player_subtitles
          && (active.dvd_command || type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM);
-      active.docked = media->dock_video_controls && !active.image;
-      if (active.docked && active.subtitle_tracks)
+      active.docked = media->dock_media_controls;
+      if (active.docked && !active.image && active.subtitle_tracks)
       {
          const gfx_media_subtitle_view_t *sub = gfx_media_subtitle_view(media->subtitle);
          /* Keep CC accessible without reserving a blank track label. */
@@ -920,10 +920,11 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
       float label_scale = scale;
       if (button->w <= 4)
          continue;
-      if (draw_button && !view->image)
+      if (draw_button)
       {
+         /* On pictures the first button is Shaders, never Play/Pause. */
          if (draw_button(driver, display, userdata, dims, button,
-                  !i, view->playback.paused, focused))
+                  !view->image && !i, view->playback.paused, focused))
             continue;
       }
       else
