@@ -295,11 +295,15 @@ bool menu_tiles_update(unsigned dims, bool blocked)
    tiles.grid = config_get_ptr()->uints.menu_file_browser_view == MENU_FILE_BROWSER_VIEW_TILES;
    if (!tiles.grid)
    {
+      /* Retain the grid's first row across a visit to List. The normal
+       * visibility checks below still follow a changed selection. */
       if (tiles_initialized)
       {
          menu_tiles_reset();
          tiles.available = true;
       }
+      if (!changed || restore)
+         tiles_return_path = (uintptr_t)path;
       tiles.hover = menu_tiles_hover(st, dims);
       menu_tiles_publish();
       return false;
