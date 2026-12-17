@@ -1013,6 +1013,7 @@ static void *coreaudio_init(const char *device,
       unsigned rate, unsigned latency,
       unsigned *new_rate)
 {
+   uint64_t buffer_frames;
    size_t buffer_samples;
    UInt32 i_size;
    AudioStreamBasicDescription real_desc;
@@ -1144,6 +1145,7 @@ static void *coreaudio_init(const char *device,
    RARCH_LOG("[CoreAudio] Using output sample rate of %.1f Hz.\n",
          (float)real_desc.mSampleRate);
    *new_rate = real_desc.mSampleRate;
+   buffer_frames = (uint64_t)latency * (*new_rate) / 1000;
    dev->output_rate = *new_rate;
 
 
@@ -1203,7 +1205,8 @@ static void *coreaudio_init(const char *device,
     * either way, so what was actually taken is read back and logged
     * rather than assumed. */
    {
-      UInt32 period    = (UInt32)((latency * (*new_rate)) / 1000 / 4);
+      UInt32 period    = buffer_frames / 4 > UINT32_MAX
+            ? UINT32_MAX : (UInt32)(buffer_frames / 4);
       UInt32 wanted    = period;
       UInt32 got       = 0;
       UInt32 size      = sizeof(got);
@@ -1322,9 +1325,6 @@ static void *coreaudio_init(const char *device,
    if (AudioUnitInitialize(dev->dev) != noErr)
       goto error;
 
-   /* Calculate buffer size in samples (stereo) */
-   buffer_samples   = (latency * (*new_rate)) / 1000;
-
 #if !TARGET_OS_IPHONE
    /* Never fewer than four of the device's periods. The latency
     * setting alone was enough while the period was held at 512 or
@@ -1346,26 +1346,30 @@ static void *coreaudio_init(const char *device,
     * whose largest pull is bigger than its period it is the wrong
     * multiple of the wrong number. */
    {
-      size_t floor_frames = dev->period_frames * 4;
-      if (dev->max_pull_frames * 2 > floor_frames)
-         floor_frames = dev->max_pull_frames * 2;
-      if (floor_frames && buffer_samples < floor_frames)
+      uint64_t floor_frames = (uint64_t)dev->period_frames * 4;
+      if ((uint64_t)dev->max_pull_frames * 2 > floor_frames)
+         floor_frames = (uint64_t)dev->max_pull_frames * 2;
+      if (buffer_frames < floor_frames)
       {
-         RARCH_LOG("[CoreAudio] A %u-frame period and pulls of up to %u need a larger buffer than the %u ms setting gives; using %u frames.\n",
+         RARCH_LOG("[CoreAudio] A %u-frame period and pulls of up to %u need a larger buffer than the %u ms setting gives; using %llu frames.\n",
                (unsigned)dev->period_frames, (unsigned)dev->max_pull_frames,
-               latency, (unsigned)floor_frames);
-         buffer_samples = floor_frames;
+               latency, (unsigned long long)floor_frames);
+         buffer_frames = floor_frames;
       }
    }
 #endif
 
-   buffer_samples  *= dev->channels;
+   if (!dev->channels || buffer_frames > SIZE_MAX / sizeof(float) / dev->channels)
+      goto error;
+   buffer_samples = (size_t)buffer_frames * dev->channels;
 
    /* Round up to next power of 2 for fast modulo via masking; the ring
     * holds the setting, not the container. */
    dev->capacity = 1;
    while (dev->capacity < buffer_samples)
       dev->capacity <<= 1;
+   if (dev->capacity > SIZE_MAX / sizeof(float))
+      goto error;
    dev->usable = buffer_samples;
 
    dev->buffer = (float *)calloc(dev->capacity, sizeof(float));
