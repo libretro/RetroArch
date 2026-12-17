@@ -1285,13 +1285,21 @@ static int64_t task_audio_mixer_opus_end_granule(struct data_transfer *dt,
    size_t   i;
    long     last = -1;
    int64_t  ret  = -1;
-   uint8_t *buf;
+   uint8_t *scratch = NULL;
+   const uint8_t *buf;
    if (n < 27)
       return -1;
-   if (!(buf = (uint8_t*)malloc(win)))
-      return -1;
-   if (!data_transfer_window_peek(dt, base, buf, n))
-      goto done;
+   /* At open the entire fallback buffer and the initial head are live. */
+   if (!data_transfer_window_is_reserved(dt) || flen <= AMIX_WINDOW_KEEP)
+      buf = data_transfer_window_base(dt, NULL) + base;
+   else
+   {
+      if (!(scratch = (uint8_t*)malloc(n)))
+         return -1;
+      if (!data_transfer_window_peek(dt, base, scratch, n))
+         goto done;
+      buf = scratch;
+   }
    for (i = 0; i + 27 <= n; i++)
       if (buf[i] == 'O' && buf[i + 1] == 'g' && buf[i + 2] == 'g'
             && buf[i + 3] == 'S' && buf[i + 4] == 0
@@ -1308,7 +1316,7 @@ static int64_t task_audio_mixer_opus_end_granule(struct data_transfer *dt,
          ret = (int64_t)g;
    }
 done:
-   free(buf);
+   free(scratch);
    return ret;
 }
 #endif
@@ -1480,8 +1488,8 @@ static void task_audio_mixer_handle_wfeed(retro_task_t *task)
           * a windowable cursor. A file that reached here as raw AAC
           * but is really an MP4 (or anything
           * without the syncword) falls back to the classic load. */
-         uint8_t sync[2];
-         if (!data_transfer_window_peek(w->dt, 0, sync, 2)
+         const uint8_t *sync = base;
+         if (flen < 2
                || !((sync[0] == 0xFF && (sync[1] & 0xF6) == 0xF0)
                   || (sync[0] == 0x56 && (sync[1] & 0xE0) == 0xE0)))
             goto bail;

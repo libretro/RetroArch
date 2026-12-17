@@ -673,27 +673,44 @@ static void gfx_anim_preview_audio_win_release(void *owner)
 
 /* End offset of the MP4 moov box within the head, or 0. */
 static size_t gfx_anim_preview_audio_meta_end(struct data_transfer *dt,
-      size_t blen, size_t *lo_out)
+      const uint8_t *head, size_t keep, size_t blen, size_t *lo_out)
 {
    size_t pos = 0;
    int    n   = 0;
-   while (pos + 8 <= blen && n++ < 64)
+   while (blen - pos >= 8 && n++ < 64)
    {
-      uint8_t  h[16];
+      uint8_t tmp[8];
+      const uint8_t *h, *ext;
       uint64_t sz;
       size_t   hs = 8;
-      if (!data_transfer_window_peek(dt, pos, h, 8))
-         return 0;
+      /* The initial head is intact until the caller punches holes. */
+      if (pos + 8 <= keep)
+         h = head + pos;
+      else
+      {
+         if (!data_transfer_window_peek(dt, pos, tmp, 8))
+            return 0;
+         h = tmp;
+      }
       sz = ((uint64_t)h[0] << 24) | ((uint64_t)h[1] << 16)
          | ((uint64_t)h[2] << 8)  |  (uint64_t)h[3];
       if (sz == 1)
       {
          int i;
-         if (!data_transfer_window_peek(dt, pos + 8, h + 8, 8))
+         uint8_t large[8];
+         if (blen - pos < 16)
             return 0;
+         if (pos + 16 <= keep)
+            ext = head + pos + 8;
+         else
+         {
+            if (!data_transfer_window_peek(dt, pos + 8, large, 8))
+               return 0;
+            ext = large;
+         }
          sz = 0;
          for (i = 0; i < 8; i++)
-            sz = (sz << 8) | (uint64_t)h[8 + i];
+            sz = (sz << 8) | (uint64_t)ext[i];
          hs = 16;
       }
       else if (sz == 0)
@@ -774,10 +791,13 @@ static gfx_anim_preview_audio_win_t *gfx_anim_preview_audio_source(
    if (p->type == IMAGE_TYPE_MP4)
    {
       size_t probe_len = 0;
-      if (data_transfer_window_base(w->dt, &probe_len) && probe_len)
+      const uint8_t *head = data_transfer_window_base(w->dt, &probe_len);
+      if (head && probe_len)
       {
          size_t meta_lo  = 0;
-         size_t meta_end = gfx_anim_preview_audio_meta_end(w->dt, probe_len, &meta_lo);
+         size_t meta_end = gfx_anim_preview_audio_meta_end(w->dt, head,
+               data_transfer_window_is_reserved(w->dt) ? keep : probe_len,
+               probe_len, &meta_lo);
          if (!meta_end)
          {  /* no moov found: leave the floor-derived head */ }
          else if (meta_end <= GFX_ANIM_PREVIEW_AUDIO_HEAD_MAX)
