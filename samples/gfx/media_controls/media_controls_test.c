@@ -3,6 +3,7 @@
 #include <string.h>
 #include <rthreads/rthreads.h>
 #include "../../../gfx/gfx_media_controls.h"
+#include "../../../gfx/gfx_surface.h"
 #include "../../../gfx/gfx_anim_preview.h"
 #include "../../../gfx/gfx_media_display.h"
 #include "../../../menu/menu_media_controls.h"
@@ -610,6 +611,8 @@ static void dvd_transport(void)
    free(m);
 }
 
+static unsigned icon_attempts;
+
 static void menu_transport(void)
 {
    menu_media_controls_t *m = (menu_media_controls_t*)calloc(1, sizeof(*m));
@@ -620,6 +623,8 @@ static void menu_transport(void)
    unsigned before, old_quads;
    int x, y;
    CHECK(m != NULL); if (!m) return;
+   menu_media_icons_init(m);
+   CHECK(icon_attempts == MEDIA_ICON_COUNT);
    memset(&f, 0, sizeof(f)); memset(&target, 0, sizeof(target));
    memset(&pointer, 0, sizeof(pointer)); memset(&font, 0, sizeof(font));
    font.size = 20.0f;
@@ -683,7 +688,34 @@ static void menu_transport(void)
    CHECK(menu_media_controls_release(m, (unsigned)x, (unsigned)y, 1015));
    CHECK(f.seeks == before); /* reset/entry held release is consumed */
    CHECK(!menu_media_controls_action(m, MENU_ACTION_CANCEL, 1016));
+   menu_media_icons_free(m);
    free(m);
+}
+
+/* Exercise the text fallback when no GPU surfaces are available. */
+enum texture_filter_type gfx_display_texture_filter(void)
+{
+   return TEXTURE_FILTER_LINEAR;
+}
+
+gfx_surface_t *gfx_surface_still(gfx_surface_t **slot,
+      enum texture_filter_type filter)
+{
+   CHECK(slot && !*slot && filter == TEXTURE_FILTER_LINEAR);
+   return NULL;
+}
+
+bool gfx_surface_submit_image_now_borrowed(gfx_surface_t *surface,
+      struct texture_image *image)
+{
+   CHECK(!surface && image && image->pixels && image->width && image->height);
+   icon_attempts++;
+   return false;
+}
+
+void gfx_surface_free(gfx_surface_t *surface)
+{
+   CHECK(!surface);
 }
 
 static void pointer_focus_handoff(void)

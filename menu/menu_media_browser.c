@@ -484,4 +484,6 @@ opened:
    return true;
 }
 
+#ifndef GFX_MEDIA_ONLY
 #include "menu_tiles.inc"
+#endif
