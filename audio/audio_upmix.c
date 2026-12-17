@@ -808,21 +808,25 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
          memset(out, 0, frames * oc * sizeof(*out));
       return;
    }
-   if (!fold_count && oc == 2 && direct_count == 2 &&
-         direct[1].src == direct[0].src + 1)
+   if (!fold_count && oc == 2 && direct_count == 2)
    {
       /* Both outputs are assigned in speaker order by the map above. */
-      for (f = 0; f < frames; f++, out += 2)
-      {
-         size_t i = f * ic + direct[0].src;
-         if (fin)
+      const unsigned first = direct[0].src, second = direct[1].src;
+      if (fin)
+         for (f = 0; f < frames; f++, out += 2)
          {
-            out[0] = (int16_t)audio_float_to_s16_sat(fin[i]);
-            out[1] = (int16_t)audio_float_to_s16_sat(fin[i + 1]);
+            out[0] = (int16_t)audio_float_to_s16_sat(fin[f * ic + first]);
+            out[1] = (int16_t)audio_float_to_s16_sat(fin[f * ic + second]);
          }
-         else
-            memcpy(out, in + i, 2 * sizeof(*out));
-      }
+      else if (second == first + 1)
+         for (f = 0; f < frames; f++, out += 2)
+            memcpy(out, in + f * ic + first, 2 * sizeof(*out));
+      else
+         for (f = 0; f < frames; f++, out += 2)
+         {
+            out[0] = in[f * ic + first];
+            out[1] = in[f * ic + second];
+         }
       return;
    }
    for (f = 0; f < frames; f++)
