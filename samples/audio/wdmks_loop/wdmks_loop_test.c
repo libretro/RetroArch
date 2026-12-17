@@ -1241,9 +1241,15 @@ static void run_lend_loop(void)
    printf("-- lend pair, no refill thread --\n");
    loop_setup(&w);
 
+   /* The margin from this mid-frame register value lands one byte
+    * before wrap. The first lend starts at the next complete frame. */
+   fake_pos = (ULONG)(w.rt_size - wdmks_rt_margin(&w) - 1);
    fill_tone(tone, sizeof(tone), 11);
    got = wdmks_write_begin(&w, sizeof(tone), &region);
    at  = w.rt_write;
+   check(at == 0 && w.rt_written_bytes - w.rt_played_bytes
+         == wdmks_rt_margin(&w) + 1,
+         "mid-frame playback resync includes the alignment byte across wrap");
    check(region == (void*)(w.rt_buf + at),
          "the loop is lent at the write cursor");
    check(got && got <= sizeof(tone) && got % FRAME == 0
