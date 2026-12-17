@@ -115,6 +115,9 @@ int main(void)
    check(total == 16 * 91 * 2 * sizeof(int16_t), "all sixteen slots hold whole frames");
    check(d->write_avail(xa) == total,
          "the empty queue exposes its full reported capacity");
+   check(d->write(xa, block, (size_t)PTRDIFF_MAX + 1) == -1
+         && d->write_avail(xa) == total,
+         "an unrepresentable write is rejected before accepting bytes");
    if (failures)
    {
       d->free(xa);
@@ -228,6 +231,14 @@ int main(void)
    }
 
    d->free(xa);
+   if (sizeof(size_t) == 4)
+   {
+      /* At 44.1 kHz stereo s16 this asks for a ring just over 2 GiB. */
+      xa = d->init(NULL, RATE, 12200000, &new_rate);
+      check(!xa, "ring capacity must fit the signed write result");
+      if (xa)
+         d->free(xa);
+   }
    xa = d->init(NULL, RATE, 33, &new_rate);
    if (!xa)
       return 1;

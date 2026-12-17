@@ -486,7 +486,7 @@ static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
          / MAX_BUFFERS;
    if (!slot_frames || !desired_wf.Format.nBlockAlign
          || slot_frames > (UINT32_C(0x80000000) / desired_wf.Format.nBlockAlign)
-         || slot_frames > SIZE_MAX / MAX_BUFFERS / desired_wf.Format.nBlockAlign)
+         || slot_frames > (size_t)PTRDIFF_MAX / MAX_BUFFERS / desired_wf.Format.nBlockAlign)
       goto error;
    handle->bufsize = (size_t)slot_frames * desired_wf.Format.nBlockAlign;
    handle->buf     = (uint8_t*)malloc(handle->bufsize * MAX_BUFFERS);
@@ -738,6 +738,11 @@ static ssize_t xa_write(void *data, const void *s, size_t len)
    size_t done = 0;
    size_t avail = 0;
    bool nonblock = (xa->flags & XA2_FLAG_NONBLOCK) != 0;
+
+   /* A blocking write can span multiple rings. Its accepted byte count
+    * must still fit in the signed return type. */
+   if (len > (size_t)PTRDIFF_MAX)
+      return -1;
 
    /* Only this producer consumes free space. Carry the unused part of
     * each snapshot across the end of the allocation. */
