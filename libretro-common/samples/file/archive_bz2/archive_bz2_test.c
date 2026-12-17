@@ -158,6 +158,18 @@ static int extract_cb(const char *name, const char *valid_exts,
    if (file_archive_perform_mode(out, valid_exts, cdata, cmode,
             csize, size, checksum, userdata))
       (*(unsigned*)userdata->cb_data)++;
+   if (!strcmp(name, "archive_bz2_test.bin"))
+   {
+      /* Repeat without a file sink, using the size measured at listing. */
+      file_archive_transfer_t *state = userdata->transfer;
+      file_archive_file_handle_t handle = {0};
+      if (!state->backend->stream_decompress_data_to_file_init(
+               state->context, &handle, cdata, cmode, csize, size)
+            || state->backend->stream_decompress_data_to_file_iterate(
+               state->context, &handle) != 1
+            || !handle.data || encoding_crc32(0, handle.data, (size_t)size) != checksum)
+         fail("listed bzip2 member", "in-memory decode differs");
+   }
    return 1;
 }
 

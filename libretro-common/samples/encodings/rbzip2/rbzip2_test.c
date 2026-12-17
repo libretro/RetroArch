@@ -270,6 +270,22 @@ int main(void)
       if (e != RBZIP2_OK || at != 350000 || blocks < 4)
          fail("a stream's blocks one after another", blocks);
    }
+   /* Reuse the block decoder, but keep the output until the final CRC. */
+   if (rbzip2_begin_blocks(bz, s, sn) != RBZIP2_OK)
+      fail("begin growing output", 0);
+   else
+   {
+      uint8_t *dst;
+      int e;
+      while ((e = rbzip2_step_alloc(bz, &dst, &w)) == RBZIP2_PENDING)
+         if (dst || w)
+            fail("unfinished output handed off", 0);
+      if (e != RBZIP2_OK || !dst || w != 350000 || memcmp(dst, d, w))
+         fail("complete growing output", 0);
+      else
+         dst[w] = 0;
+      free(dst);
+   }
    for (i = 0; i < 40; i++)
       ring_decodes(bz, s, sn, d, 350000, i);
    /* half of it given, as if the rest were still to be read: a block
@@ -328,6 +344,14 @@ int main(void)
    s[sizeof(fx_a) - 2] ^= 0x10;      /* the stream's */
    if (rbzip2_decode(bz, o, n, s, sizeof(fx_a), &w) != RBZIP2_ERROR_DATA)
       fail("the stream CRC changed", 0);
+   if (rbzip2_begin_blocks(bz, s, sizeof(fx_a)) == RBZIP2_OK)
+   {
+      uint8_t *dst;
+      int e;
+      while ((e = rbzip2_step_alloc(bz, &dst, &w)) == RBZIP2_PENDING) { }
+      if (e != RBZIP2_ERROR_DATA || dst || w)
+         fail("failed stream handed off growing output", 0);
+   }
    memcpy(s, fx_a, sizeof(fx_a));
    s[14] |= 0x80;                    /* the randomised bit */
    if (rbzip2_decode(bz, o, n, s, sizeof(fx_a), &w) != RBZIP2_ERROR_DATA)

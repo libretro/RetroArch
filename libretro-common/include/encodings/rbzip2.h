@@ -168,6 +168,12 @@ uint64_t rbzip2_taken(const rbzip2_t *bz);
  **/
 int rbzip2_step_block(rbzip2_t *bz, const uint8_t **block, size_t *len);
 
+/* After begin_blocks or begin_ring, use this instead of step_block
+ * for the entire stream. Each pending step appends one decoded block.
+ * Only RBZIP2_OK hands the caller a malloc buffer with one spare byte.
+ * On pending or error *dst is NULL and the decoder retains storage. */
+int rbzip2_step_alloc(rbzip2_t *bz, uint8_t **dst, size_t *wrote);
+
 /**
  * rbzip2_decode_alloc:
  * @dst      : receives the decoded octets, allocated with malloc() and

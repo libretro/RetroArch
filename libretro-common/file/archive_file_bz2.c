@@ -129,7 +129,8 @@ static bool bz2_start_ring(struct bz2_src *s, uint64_t taken)
    return bz2_fill(s, taken);
 }
 
-static bool bz2_src_begin(struct bz2_src *s, RFILE *file, int64_t size)
+static bool bz2_src_begin(struct bz2_src *s, RFILE *file, int64_t size,
+      uint8_t *dst, size_t capacity)
 {
    int64_t got;
    if (size < 4 || (uint64_t)size > (uint64_t)((size_t)-1))
@@ -142,16 +143,17 @@ static bool bz2_src_begin(struct bz2_src *s, RFILE *file, int64_t size)
    filestream_seek(file, 0, RETRO_VFS_SEEK_POSITION_START);
    got = filestream_view(file, size, &s->prefix);
    s->at = got > 0 ? (uint64_t)got : 0;
-   if (got == size || got >= (int64_t)ARCHIVE_BZ2_AHEAD + 4)
-      return rbzip2_begin_blocks(s->bz, s->prefix, (size_t)got) == RBZIP2_OK;
-   return   bz2_start_ring(s, 0)
-         && rbzip2_begin_ring(s->bz, s->ring, (size_t)s->at, NULL, 0)
-            == RBZIP2_OK;
+   if (got != size && got < (int64_t)ARCHIVE_BZ2_AHEAD + 4
+         && !bz2_start_ring(s, 0))
+      return false;
+   if (dst)
+      return rbzip2_begin(s->bz, dst, capacity,
+            s->prefix ? s->prefix : s->ring, (size_t)s->at) == RBZIP2_OK;
+   return rbzip2_begin_blocks(s->bz, s->prefix ? s->prefix : s->ring,
+         (size_t)s->at) == RBZIP2_OK;
 }
 
-/* The next block: RBZIP2_PENDING with it, RBZIP2_OK at the stream's
- * end, or an error */
-static int bz2_src_next(struct bz2_src *s, const uint8_t **blk, size_t *len)
+static bool bz2_src_ready(struct bz2_src *s)
 {
    if (     s->at < s->size
          && s->at - rbzip2_taken(s->bz) < ARCHIVE_BZ2_AHEAD)
@@ -161,10 +163,8 @@ static int bz2_src_next(struct bz2_src *s, const uint8_t **blk, size_t *len)
       uint64_t t    = rbzip2_taken(s->bz);
       size_t   from;
       size_t   have;
-      *blk = NULL;
-      *len = 0;
       if (s->prefix ? !bz2_start_ring(s, t) : !bz2_fill(s, t))
-         return RBZIP2_ERROR_DATA;
+         return false;
       from = (size_t)((t - s->origin) % s->cap);
       have = (size_t)(s->at - t);
       if (have > s->cap - from)
@@ -173,6 +173,13 @@ static int bz2_src_next(struct bz2_src *s, const uint8_t **blk, size_t *len)
       else
          rbzip2_input(s->bz, s->ring + from, have, NULL, 0);
    }
+   return true;
+}
+
+static int bz2_src_next(struct bz2_src *s, const uint8_t **blk, size_t *len)
+{
+   if (!bz2_src_ready(s))
+      return RBZIP2_ERROR_DATA;
    return rbzip2_step_block(s->bz, blk, len);
 }
 
@@ -194,7 +201,7 @@ static bool bz2_pass(struct bz2_src *s, RFILE *file, int64_t size,
    const uint8_t *blk;
    size_t         len;
    int            e;
-   if (!bz2_src_begin(s, file, size))
+   if (!bz2_src_begin(s, file, size, NULL, 0))
       return false;
    while ((e = bz2_src_next(s, &blk, &len)) == RBZIP2_PENDING)
       if (!sink(ud, blk, len))
@@ -202,15 +209,12 @@ static bool bz2_pass(struct bz2_src *s, RFILE *file, int64_t size,
    return e == RBZIP2_OK;
 }
 
-/* A member gathered whole: grown as it comes when its size is not
- * known, or put where it goes when it is; @max past which it is not
- * kept, which is not a failure */
+/* Listing needs the full size and CRC, but keeps only small members. */
 struct bz2_whole
 {
    uint8_t *data;
    size_t   len;
    size_t   cap;
-   size_t   max;
    uint32_t crc;
    uint64_t total;
    bool     dropped;
@@ -223,7 +227,7 @@ static bool bz2_gather(void *ud, const uint8_t *blk, size_t len)
    w->total += len;
    if (w->dropped)
       return true;
-   if (len > w->max - w->len)
+   if (len > ARCHIVE_BZ2_KEEP - w->len)
    {
       free(w->data);
       w->data    = NULL;
@@ -290,7 +294,6 @@ static int bz2_parse_file_iterate_step(void *context,
    ctx->parsed = true;
 
    memset(&w, 0, sizeof(w));
-   w.max = ARCHIVE_BZ2_KEEP;
    if (     !bz2_pass(&ctx->src, ctx->state->archive_file,
                ctx->state->archive_size, bz2_gather, &w)
          || w.total > UINT32_MAX
@@ -341,7 +344,7 @@ static bool bz2_stream_decompress_data_to_file_init(
       return true;
    ctx->streaming = true;
    return bz2_src_begin(&ctx->src, ctx->state->archive_file,
-         ctx->state->archive_size);
+         ctx->state->archive_size, NULL, 0);
 }
 
 /* The member kept from its listing; or to the file a block a call; or
@@ -365,17 +368,28 @@ static int bz2_stream_decompress_data_to_file_iterate(
    }
    if (!ctx->data)
    {
-      struct bz2_whole w;
-      memset(&w, 0, sizeof(w));
-      w.max = (size_t)-1;
-      if (     !bz2_pass(&ctx->src, ctx->state->archive_file,
-                  ctx->state->archive_size, bz2_gather, &w)
-            || w.total != ctx->size)
+      /* Listing already measured the member. Decode into its final
+       * allocation even when the compressed input wraps in the ring. */
+      int e;
+      size_t wrote = 0;
+      uint8_t *dst = (uint8_t*)malloc(ctx->size ? ctx->size : 1);
+      if (!dst || !bz2_src_begin(&ctx->src, ctx->state->archive_file,
+               ctx->state->archive_size, dst, ctx->size))
       {
-         free(w.data);
+         free(dst);
          return -1;
       }
-      ctx->data = w.data;
+      do
+      {
+         e = bz2_src_ready(&ctx->src)
+               ? rbzip2_step(ctx->src.bz, &wrote) : RBZIP2_ERROR_DATA;
+      } while (e == RBZIP2_PENDING);
+      if (e != RBZIP2_OK || wrote != ctx->size)
+      {
+         free(dst);
+         return -1;
+      }
+      ctx->data = dst;
    }
    handle->data = ctx->data;
    return 1;
@@ -418,21 +432,22 @@ static int64_t bz2_file_read(const char *path, const char *needle,
             filestream_delete(optional_outfile);
       }
    }
-   else
+   else if (bz2_src_begin(&src, file, filestream_get_size(file), NULL, 0))
    {
-      struct bz2_whole w;
-      memset(&w, 0, sizeof(w));
-      w.max = (size_t)-1;
-      ok    = bz2_pass(&src, file, filestream_get_size(file), bz2_gather,
-            &w);
-      if (ok && (w.data || (w.data = (uint8_t*)malloc(1))))
+      uint8_t *dst;
+      size_t wrote;
+      int e;
+      do
       {
-         w.data[w.len] = '\0';
-         *buf          = w.data;
-         size          = (int64_t)w.len;
+         e = bz2_src_ready(&src)
+               ? rbzip2_step_alloc(src.bz, &dst, &wrote) : RBZIP2_ERROR_DATA;
+      } while (e == RBZIP2_PENDING);
+      if (e == RBZIP2_OK)
+      {
+         dst[wrote] = 0;
+         *buf = dst;
+         size = (int64_t)wrote;
       }
-      else
-         free(w.data);
    }
    bz2_src_free(&src);
    filestream_close(file);

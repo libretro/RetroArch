@@ -592,6 +592,7 @@ static int rbz_start(rbzip2_t *bz, const uint8_t *src, size_t src_len)
       }
    }
 
+   bz->out.at       = 0;
    bz->max_block    = max_block;
    bz->combined     = 0;
    bz->in.p         = src + 4;
@@ -720,6 +721,39 @@ uint64_t rbzip2_taken(const rbzip2_t *bz)
    return bz ? rbz_taken(&bz->in) : 0;
 }
 
+static int rbz_step_owned(rbzip2_t *bz)
+{
+   int e;
+   bz->out.dst  = bz->own;
+   bz->out.cap  = bz->own_cap;
+   bz->out.grow = 1;
+   e            = rbz_next(bz);
+   bz->own      = bz->out.dst;
+   bz->own_cap  = bz->out.cap;
+   return e;
+}
+
+int rbzip2_step_alloc(rbzip2_t *bz, uint8_t **dst, size_t *wrote)
+{
+   int e;
+   *dst = NULL;
+   *wrote = 0;
+   if (!bz || !bz->blocks)
+      return RBZIP2_ERROR_DATA;
+   e = rbz_step_owned(bz);
+   if (e != RBZIP2_OK)
+      return e;
+   /* Even an empty stream has a spare byte for the caller. */
+   if (!bz->own && !(bz->own = (uint8_t*)malloc(1)))
+      return RBZIP2_ERROR_MEM;
+   *dst = bz->own;
+   *wrote = bz->out.at;
+   bz->own = bz->out.dst = NULL;
+   bz->own_cap = bz->out.cap = bz->out.at = 0;
+   bz->blocks = 0;
+   return RBZIP2_OK;
+}
+
 int rbzip2_step_block(rbzip2_t *bz, const uint8_t **block, size_t *len)
 {
    int e;
@@ -729,13 +763,8 @@ int rbzip2_step_block(rbzip2_t *bz, const uint8_t **block, size_t *len)
       return RBZIP2_ERROR_DATA;
    /* each block from the start of the decoder's own buffer, which
     * grows to the largest */
-   bz->out.dst  = bz->own;
-   bz->out.cap  = bz->own_cap;
-   bz->out.at   = 0;
-   bz->out.grow = 1;
-   e            = rbz_next(bz);
-   bz->own      = bz->out.dst;
-   bz->own_cap  = bz->out.cap;
+   bz->out.at = 0;
+   e = rbz_step_owned(bz);
    if (e == RBZIP2_PENDING)
    {
       *block = bz->own;
