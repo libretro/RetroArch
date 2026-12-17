@@ -49,6 +49,8 @@ endif
 
 all: $(TARGET) $(EMPTY_TARGET) $(TARGET_TEST)
 
+$(EMPTY_OBJ) $(call sample_objs,$(LIBRETRO_COMM_DIR)/formats/audio_transfer.o): $(LIBRETRO_COMM_DIR)/formats/audio_ogg.h
+
 %.o: %.c
 	$(CC) -c -o $@ $< $(CFLAGS)
 

@@ -100,33 +100,7 @@
 #include <formats/rmodtracker.h>
 #endif
 #if defined(HAVE_ROPUS) || defined(HAVE_RFLAC) || defined(HAVE_RVORBIS)
-/* Validate the Ogg page at off and return its total size (header plus
- * body), or 0 if there is no valid page there.  On success the body
- * offset and segment count are stored. */
-static size_t audio_transfer_ogg_page(const uint8_t *buf, size_t size,
-      size_t off, size_t *body, unsigned *nsegs)
-{
-   size_t hdr, total;
-   unsigned i, n;
-   if (off + 27 > size)
-      return 0;
-   if (memcmp(buf + off, "OggS", 4) != 0 || buf[off + 4] != 0)
-      return 0;
-   n   = buf[off + 26];
-   hdr = 27 + n;
-   if (off + hdr > size)
-      return 0;
-   total = hdr;
-   for (i = 0; i < n; i++)
-      total += buf[off + 27 + i];
-   if (off + total > size)
-      return 0;
-   if (body)
-      *body = off + hdr;
-   if (nsegs)
-      *nsegs = n;
-   return total;
-}
+#include "audio_ogg.h"
 #endif
 
 #ifdef HAVE_ROPUS
@@ -1104,16 +1078,7 @@ struct audio_transfer_opus
                               * bound instead of scanning to EOF at open;
                               * -1 means do the full forward scan. */
    int64_t     emitted;      /* frames handed out so far                 */
-   /* Reassembly for a packet that spans Ogg pages, which is the only
-    * thing that needs a copy - an ordinary packet is read from the
-    * page in place.  Allocated on the first one that does, the way
-    * the Vorbis arm's asm_buf is, rather than carried inline: page
-    * spanning is rare, AUDIO_OPUS_MAX_PACKET is large, and every
-    * context paid for it whether or not it ever spanned.  It also sat
-    * between the two halves of the hot state, so the fields the read
-    * path touches were 60 KiB apart and in different pages. */
-   uint8_t    *asm_buf;      /* only for packets spanning pages          */
-   size_t      asm_cap;
+   uint8_t    *asm_buf;      /* only for discontiguous packet bytes */
    ropus_t    *handle;
    unsigned    channels;
    size_t      pkt_index;   /* next packet to decode                     */
@@ -4980,90 +4945,12 @@ static int audio_transfer_ogg_survey(const uint8_t *b, size_t size,
    return found;
 }
 
-/* Assemble the next packet of the chosen bitstream, skipping pages
- * belonging to any other.  Shaped like the Opus arm's assembler, with
- * the serial test added; a packet spanning pages is gathered into
- * asm_buf, otherwise it aliases the buffer. */
 static int audio_transfer_vorbis_ogg_pkt(struct audio_transfer_vorbis *v,
       const uint8_t **pdata, uint32_t *plen)
 {
-   const uint8_t *b = (const uint8_t*)v->data;
-   size_t asm_len = 0;
-   for (;;)
-   {
-      size_t   body = 0, start, run = 0;
-      unsigned nsegs = 0;
-      size_t   psz = audio_transfer_ogg_page(b, v->size, v->pg_off,
-            &body, &nsegs);
-      uint32_t ser;
-      int      done = 0;
-      if (!psz)
-         return asm_len ? -1 : 0;
-      ser = (uint32_t)b[v->pg_off + 14]
-          | ((uint32_t)b[v->pg_off + 15] << 8)
-          | ((uint32_t)b[v->pg_off + 16] << 16)
-          | ((uint32_t)b[v->pg_off + 17] << 24);
-      if (ser != v->ogg_serial)
-      {
-         v->pg_off += psz;            /* another stream's page         */
-         v->seg_idx = 0;
-         continue;
-      }
-      if (v->seg_idx == 0)
-         v->body_off = body;
-      if (asm_len && v->seg_idx == 0 && !(b[v->pg_off + 5] & 0x01))
-         return -1;
-      start = v->body_off;
-      while (v->seg_idx < nsegs)
-      {
-         unsigned lace = b[v->pg_off + 27 + v->seg_idx];
-         run += lace;
-         v->seg_idx++;
-         if (lace < 255)
-         {
-            done = 1;
-            break;
-         }
-      }
-      v->body_off = start + run;
-      if (v->seg_idx >= nsegs && !done)
-      {
-         if (run)
-         {
-            if (asm_len + run > v->asm_cap)
-               return -1;
-            /* Only a nonempty fragment needs assembly storage.
-             * Empty pages leave the next packet directly borrowable. */
-            if (!v->asm_buf && !(v->asm_buf = (uint8_t*)malloc(v->asm_cap)))
-               return -1;
-            memcpy(v->asm_buf + asm_len, b + start, run);
-            asm_len += run;
-         }
-         v->pg_off += psz;
-         v->seg_idx = 0;
-         continue;
-      }
-      if (v->seg_idx >= nsegs)
-      {
-         v->pg_off += psz;
-         v->seg_idx = 0;
-      }
-      if (!asm_len)
-      {
-         *pdata = b + start;
-         *plen  = (uint32_t)run;
-      }
-      else
-      {
-         if (asm_len + run > v->asm_cap)
-            return -1;
-         memcpy(v->asm_buf + asm_len, b + start, run);
-         asm_len += run;
-         *pdata   = v->asm_buf;
-         *plen    = (uint32_t)asm_len;
-      }
-      return 1;
-   }
+   return audio_transfer_ogg_packet((const uint8_t*)v->data, v->size,
+         &v->ogg_serial, &v->pg_off, &v->seg_idx, &v->body_off,
+         &v->asm_buf, v->asm_cap, pdata, plen);
 }
 #endif
 
@@ -6669,98 +6556,12 @@ bool audio_transfer_info(void *data, enum audio_type_enum type,
 }
 
 #ifdef HAVE_ROPUS
-/* Room for the reassembly buffer, allocated on the first packet that
- * needs it and never grown after: AUDIO_OPUS_MAX_PACKET is the whole
- * of what one can be, so a request past it is a malformed stream and
- * not a reason to reallocate - which is what the fixed array this
- * replaces already enforced. */
-static int audio_transfer_opus_asm(struct audio_transfer_opus *op,
-      size_t need)
-{
-   if (need > AUDIO_OPUS_MAX_PACKET)
-      return 0;
-   if (!op->asm_buf)
-   {
-      if (!(op->asm_buf = (uint8_t*)malloc(AUDIO_OPUS_MAX_PACKET)))
-         return 0;
-      op->asm_cap = AUDIO_OPUS_MAX_PACKET;
-   }
-   return 1;
-}
-
-/* Assemble the next Opus packet from the Ogg pages.  Returns 1 with
- * the packet bytes (aliasing the buffer unless it spans pages, in
- * which case it is copied into asm_buf), 0 at end of stream, < 0 on a
- * malformed stream. */
 static int audio_transfer_opus_next_pkt(struct audio_transfer_opus *op,
       const uint8_t **pdata, uint32_t *plen)
 {
-   size_t asm_len = 0;
-   int    spans   = 0;
-   for (;;)
-   {
-      size_t body = 0;
-      unsigned nsegs = 0;
-      size_t psz = audio_transfer_ogg_page(op->buf, op->buf_size,
-            op->pg_off, &body, &nsegs);
-      size_t start;
-      size_t run = 0;
-      int    done = 0;
-      if (!psz)
-         return asm_len ? -1 : 0;   /* out of pages                   */
-      if (op->seg_idx == 0)
-         op->body_off = body;
-      if (asm_len && op->seg_idx == 0 && !(op->buf[op->pg_off + 5] & 0x01))
-         return -1;                 /* continuation page not flagged  */
-      start = op->body_off;
-      while (op->seg_idx < nsegs)
-      {
-         unsigned lace = op->buf[op->pg_off + 27 + op->seg_idx];
-         run += lace;
-         op->seg_idx++;
-         if (lace < 255)
-         {
-            done = 1;
-            break;
-         }
-      }
-      op->body_off = start + run;
-      if (op->seg_idx >= nsegs && !done)
-      {
-         /* packet continues on the next page: stash what we have */
-         if (run)
-         {
-            if (!audio_transfer_opus_asm(op, asm_len + run))
-               return -1;
-            memcpy(op->asm_buf + asm_len, op->buf + start, run);
-            asm_len += run;
-         }
-         spans       = 1;
-         op->pg_off += psz;
-         op->seg_idx = 0;
-         continue;
-      }
-      if (op->seg_idx >= nsegs)
-      {
-         op->pg_off += psz;
-         op->seg_idx = 0;
-      }
-      if (!spans)
-      {
-         *pdata = op->buf + start;
-         *plen  = (uint32_t)run;
-      }
-      else
-      {
-         if (!audio_transfer_opus_asm(op, asm_len + run))
-            return -1;
-         memcpy(op->asm_buf + asm_len, op->buf + start, run);
-         asm_len += run;
-         *pdata  = op->asm_buf;
-         *plen   = (uint32_t)asm_len;
-      }
-      return 1;
-   }
+   return audio_transfer_ogg_packet(op->buf, op->buf_size, NULL,
+         &op->pg_off, &op->seg_idx, &op->body_off, &op->asm_buf,
+         AUDIO_OPUS_MAX_PACKET, pdata, plen);
 }
 
 /* Decode the next Opus packet into the pending buffer in the requested
