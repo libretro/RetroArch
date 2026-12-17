@@ -70,7 +70,8 @@
  * Frame-coded MBAFF pairs decode, as do CAVLC I/P field pictures.
  *
  * What it does not implement: separate-colour-plane
- * 4:4:4, and luma and chroma at different depths; SP/SI switching
+ * 4:4:4, and mixed-depth reconstruction outside progressive CAVLC
+ * I_PCM pictures with deblocking disabled; SP/SI switching
  * slices; FMO/ASO
  * and redundant pictures; field-coded B and CABAC pictures and
  * field-coded macroblock pairs. Constrained Baseline encoding lives
@@ -336,11 +337,8 @@ static int rh264_parse_sps(const uint8_t *rbsp,size_t size,rh264_sps *s){
       if((unsigned)s->chroma_format_idc>3) return 0;
       s->bit_depth_luma   = (int)rh264_ue(&b) + 8;
       s->bit_depth_chroma = (int)rh264_ue(&b) + 8;
-      /* 8..14 bits (7.4.2.1.1), luma and chroma at the same depth: the
-       * planes share one sample width and one QpBdOffset domain */
       if(s->bit_depth_luma<8||s->bit_depth_luma>14) return 0;
       if(s->bit_depth_chroma<8||s->bit_depth_chroma>14) return 0;
-      if(s->chroma_format_idc && s->bit_depth_chroma!=s->bit_depth_luma) return 0;
       /* lossless: a macroblock at QP'Y == 0 carries its residual as
        * samples, no transform (8.5.15) */
       s->tb=rh264_u1(&b);
@@ -790,6 +788,30 @@ static int rh264_parse_slice_header_adv(rh264_bits *b,int nal_unit_type,int nal_
       if(sh->disable_deblocking_filter_idc!=1){
          sh->slice_alpha_c0_offset=rh264_se(b)*2;
          sh->slice_beta_offset=rh264_se(b)*2; }
+   }
+   if (sps->chroma_format_idc && sps->bit_depth_luma != sps->bit_depth_chroma)
+   {
+      /* Check all macroblock types before a worker can publish this slice.
+       * PCM payloads are byte aligned, so validation skips the samples. */
+      rh264_bits scan = *b;
+      size_t chroma_samples = (size_t)64 << (sps->chroma_format_idc - 1);
+      size_t bits = 256 * sps->bit_depth_luma +
+            2 * chroma_samples * sps->bit_depth_chroma;
+      if (!sps->frame_mbs_only_flag || sh->slice_type != RH264_SLICE_I ||
+          pps->entropy_coding_mode_flag || sh->disable_deblocking_filter_idc != 1)
+         return 0;
+      while (scan.size && !scan.buf[scan.size - 1]) scan.size--;
+      do
+      {
+         if (rh264_ue(&scan) != 25)
+            return 0;
+         scan.bitpos = (scan.bitpos + 7) & ~(size_t)7;
+         if (scan.bitpos > scan.size * 8 || bits > scan.size * 8 - scan.bitpos)
+            return 0;
+         scan.bitpos += bits;
+      } while (rh264_more_rbsp(&scan));
+      if (scan.bitpos / 8 + 1 != scan.size || scan.buf[scan.size - 1] != 0x80)
+         return 0;
    }
    return 1;
 }
@@ -1492,6 +1514,7 @@ typedef struct {
     * chroma blocks) exists in such a stream. */
    unsigned c444 : 1;
    unsigned mono : 1;
+   unsigned pcm_shift_y : 3, pcm_shift_c : 3; /* expand to output depth */
    /* sample depth: bd bits per sample (8..14); bsh is log2 of the
     * bytes per sample (0 for 8 bits, 1 above), the shift every plane
     * offset takes to become a byte offset */
@@ -2796,15 +2819,17 @@ static int rh264_decode_intra_mb_cavlc(rh264_bits *b, rh264_frame *f,
           * component, eight columns by as many rows as the format
           * gives it - eight for 4:2:0, sixteen for 4:2:2 */
          int r,c2,ch=f->mono?0:f->cmbh,cw=f->c444?16:8;
+         int ybits = f->bd - f->pcm_shift_y, cbits = f->bd - f->pcm_shift_c;
+         size_t needed = (size_t)256 * ybits + (size_t)2 * ch * cw * cbits;
          b->bitpos=(b->bitpos+7)&~(size_t)7;
-         if((b->size*8-b->bitpos) < (size_t)(256+ch*cw*2)*(size_t)f->bd) return -1;
-         /* pcm_sample_luma / chroma are bit_depth bits each (7.3.5) */
+         if (b->bitpos > b->size * 8 || needed > b->size * 8 - b->bitpos)
+            return -1;
          for(r=0;r<16;r++)for(c2=0;c2<16;c2++)
-            rh264_pcm_put(f, y, r*f->ystride+c2, rh264_un(b,f->bd));
+            rh264_pcm_put(f, y, r*f->ystride+c2, rh264_un(b,ybits) << f->pcm_shift_y);
          for(r=0;r<ch;r++)for(c2=0;c2<cw;c2++)
-            rh264_pcm_put(f, u, r*f->cstride+c2, rh264_un(b,f->bd));
+            rh264_pcm_put(f, u, r*f->cstride+c2, rh264_un(b,cbits) << f->pcm_shift_c);
          for(r=0;r<ch;r++)for(c2=0;c2<cw;c2++)
-            rh264_pcm_put(f, v, r*f->cstride+c2, rh264_un(b,f->bd));
+            rh264_pcm_put(f, v, r*f->cstride+c2, rh264_un(b,cbits) << f->pcm_shift_c);
          for(r=0;r<4;r++)for(c2=0;c2<4;c2++){
             f->nzL[(mby*4+r)*gw+mbx*4+c2]=16;
             f->i4mode[(mby*4+r)*gw+mbx*4+c2]=0xff;
@@ -5675,6 +5700,10 @@ static int rh264_frame_alloc(rh264_frame *f, const rh264_sps *sps,
    f->mono    = (sps->chroma_format_idc == 0);
    f->c444    = (sps->chroma_format_idc == 3);
    f->bd      = sps->bit_depth_luma ? sps->bit_depth_luma : 8;
+   if (!f->mono && sps->bit_depth_chroma > f->bd)
+      f->bd = sps->bit_depth_chroma;
+   f->pcm_shift_y = f->bd - sps->bit_depth_luma;
+   f->pcm_shift_c = f->mono ? 0 : f->bd - sps->bit_depth_chroma;
    f->bsh     = (f->bd > 8) ? 1 : 0;
    f->qpbd    = 6 * (f->bd - 8);
    f->ystride = mbw * 16;    f->cstride = f->c444 ? mbw * 16 : mbw * 8;
@@ -5805,7 +5834,9 @@ static int rh264_frame_matches_sps(const rh264_frame *f, const rh264_sps *s)
    return f->mono == (s->chroma_format_idc == 0) &&
           f->c444 == (s->chroma_format_idc == 3) &&
           f->cmbh == (s->chroma_format_idc >= 2 ? 16 : 8) &&
-          f->bd == s->bit_depth_luma && f->mbw == s->pic_width_in_mbs &&
+          f->bd - (int)f->pcm_shift_y == s->bit_depth_luma &&
+          (f->mono || f->bd - (int)f->pcm_shift_c == s->bit_depth_chroma) &&
+          f->mbw == s->pic_width_in_mbs &&
           f->mbh_frame == s->frame_mbs &&
           f->cropx == s->crop_x && f->cropy == s->crop_y;
 }
@@ -11771,6 +11802,10 @@ static int rh264_frame_take_desc(rh264_frame *f, const rh264_frame *s,
          || s->cropy != f->cropy || s->field < 0 || s->field > 2)
       return -1;
    *f = *s;
+   /* The active SPS supplies the shifts, including for older states
+    * where these bits in the frame descriptor were padding. */
+   f->pcm_shift_y = live.pcm_shift_y;
+   f->pcm_shift_c = live.pcm_shift_c;
    rh264_frame_ptrs(f, &live);
    f->ystride = f->field ? f->ysb * 2 : f->ysb;
    f->cstride = f->field ? f->csb * 2 : f->csb;
