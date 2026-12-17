@@ -1260,6 +1260,57 @@ static void run_lend_loop(void)
    loop_teardown(&w);
 }
 
+static void run_ac3_packets(void)
+{
+   wdmks_t w;
+   float pcm[1536 * 2] = {0};
+   uint8_t expected[IEC61937_AC3_BURST_BYTES];
+   uint8_t packets[2][IEC61937_AC3_BURST_BYTES];
+   size_t half = sizeof(expected) / 2;
+
+   memset(&w, 0, sizeof(w));
+   memset(packets, 0x55, sizeof(packets));
+   w.nonblock = true;
+   w.frame_bytes = 4;
+   w.ac3_frame_size = 2 * sizeof(float);
+   w.packet_bytes = sizeof(expected);
+   w.packets[0].data = packets[0];
+   w.packets[1].data = packets[1];
+   w.ac3 = rac3_encoder_new(48000, 3, 448);
+   check(w.ac3 != NULL, "stereo AC-3 encoder created");
+   if (!w.ac3)
+      return;
+
+   memset(w.ac3_burst, 0x55, sizeof(w.ac3_burst));
+   check(wdmks_write(&w, pcm, sizeof(pcm)) == sizeof(pcm)
+         && w.next == 1 && !w.ac3_burst_len && w.ac3_burst[0] == 0x55,
+         "complete burst goes straight to the free packet");
+   memcpy(expected, packets[0], sizeof(expected));
+   check(expected[0] == 0x72 && expected[1] == 0xf8,
+         "packet starts with the IEC61937 sync word");
+
+   rac3_encoder_free(w.ac3);
+   w.ac3 = rac3_encoder_new(48000, 3, 448);
+   check(w.ac3 != NULL, "fresh encoder for staged burst comparison");
+   if (!w.ac3)
+      return;
+   w.next = 0;
+   w.packet_bytes = half;
+   w.packets[1].pending = true;
+   memset(packets, 0x55, sizeof(packets));
+   check(wdmks_write(&w, pcm, sizeof(pcm)) == sizeof(pcm)
+         && w.ac3_burst_at == half && w.ac3_burst_len == sizeof(expected)
+         && !memcmp(packets[0], expected, half),
+         "short packet write retains the second half of the burst");
+   check(wdmks_write(&w, pcm, sizeof(pcm)) == 0 && w.next == 1
+         && packets[1][0] == 0x55, "busy packet holds off new input");
+   w.packets[1].pending = false;
+   check(wdmks_write(&w, pcm, 0) == 0 && !w.ac3_burst_len
+         && !memcmp(packets[1], expected + half, half),
+         "released packet receives the remaining carrier bytes");
+   rac3_encoder_free(w.ac3);
+}
+
 int main(void)
 {
    run_fragment_wait();
@@ -1270,6 +1321,7 @@ int main(void)
    run_wide_register();
    run_capture_fold();
    run_packet_events();
+   run_ac3_packets();
    run_capture_loop();
    run_held_ahead();
    run_geometry(2, 46);
