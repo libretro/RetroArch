@@ -3735,7 +3735,8 @@ bool gfx_thumbnail_update_path_cfg(
       enum gfx_thumbnail_id thumbnail_id,
       const gfx_thumbnail_dir_config_t *cfg)
 {
-   char content_dir[DIR_MAX_LENGTH];
+   /* History and favorites need only the final directory component. */
+   char content_dir[NAME_MAX_LENGTH];
    const char *system_name       = NULL;
    char *thumbnail_path          = NULL;
    const char *dir_thumbnails    = cfg->dir_thumbnails;
@@ -3762,8 +3763,6 @@ bool gfx_thumbnail_update_path_cfg(
       default:
          return false;
    }
-
-   content_dir[0]    = '\0';
 
    /* Sundry error checking */
    if ((!dir_thumbnails || !*dir_thumbnails)

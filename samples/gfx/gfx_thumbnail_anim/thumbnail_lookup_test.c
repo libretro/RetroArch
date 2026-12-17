@@ -136,6 +136,15 @@ int gt_thumbnail_lookup_test(void)
    strlcpy(cfg.dir_thumbnails, LK_ROOT, sizeof(cfg.dir_thumbnails));
    cfg.gfx_thumbnails = 3; /* Named_Boxarts */
 
+   lk_entry(pd, "Tetris", "/roms/" LK_SYS "/t.nes");
+   strlcpy(pd->system, "history", sizeof(pd->system));
+   pd->content_db_name[0] = '\0';
+   bad |= lk_case(pd, &cfg, "history uses the parent directory", "Tetris.png");
+   strlcpy(pd->system, "favorites", sizeof(pd->system));
+   bad |= lk_case(pd, &cfg, "favorites use the parent directory", "Tetris.png");
+   strlcpy(pd->content_path, "t.nes", sizeof(pd->content_path));
+   bad |= lk_case(pd, &cfg, "no parent directory gives no match", NULL);
+
    lk_file("Game.v2.jpeg", true);
    lk_file("Game.v2.bmp", true);
    lk_entry(pd, "Game.v2", "/roms/test.nes");
