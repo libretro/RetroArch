@@ -671,9 +671,13 @@ void gfx_widgets_msg_queue_push(
       else if (category == MESSAGE_QUEUE_CATEGORY_SUCCESS)
          msg_widget->flags |= DISPWIDG_FLAG_CATEGORY_SUCCESS;
 
-      /* Measured by the consumer, which owns the font */
-      msg_widget->msg      = strdup(msg);
-      msg_widget->msg_len  = len;
+      /* Keep the byte count needed for duplication. The queued string
+       * includes the entire message even if the caller omitted its length. */
+      len = strlen(msg);
+      msg_widget->msg = (char*)malloc(len + 1);
+      if (msg_widget->msg)
+         memcpy(msg_widget->msg, msg, len + 1);
+      msg_widget->msg_len = len;
 
       /* Never animated and never shown: nothing to unwind when the
        * ring has no room */
@@ -1941,8 +1945,8 @@ static void gfx_widgets_draw_regular_msg(
          + (rect_height - msg->text_height) / 2.0f
          + p_dispwidget->gfx_widget_fonts.msg_queue.line_ascender;
 
-   gfx_widgets_draw_text(&p_dispwidget->gfx_widget_fonts.msg_queue,
-      msg->msg,
+   gfx_widgets_draw_text_len(&p_dispwidget->gfx_widget_fonts.msg_queue,
+      msg->msg, msg->msg_len,
       (msg->flags & DISPWIDG_FLAG_SMALL)
          ? p_dispwidget->msg_queue_task_text_start_x
          : p_dispwidget->msg_queue_regular_text_start,

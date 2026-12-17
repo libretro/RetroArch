@@ -533,6 +533,29 @@ static void test_progress_labels(bool alternative)
    gfx_widgets_deinit(false);
 }
 
+static void test_plain_message(bool wrap)
+{
+   char text[] = "Alpha Bravo";
+   if (!widgets_up())
+   {
+      CHECK(false, "plain message widget init");
+      return;
+   }
+   pump(1);
+   if (wrap)
+      dispwidget_get_ptr()->msg_queue_default_rect_width = 70;
+   gfx_widgets_msg_queue_push(NULL, text, wrap ? sizeof(text) - 1 : 0,
+         3000, NULL, MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO,
+         0, false, false);
+   text[0] = 'X';
+   text_record_reset();
+   pump(4);
+   CHECK(measured_draws > 0, "plain message supplies byte length");
+   CHECK(y_of(wrap ? "Alpha\nBravo" : "Alpha Bravo") >= 0,
+         "plain message retains queued text across frames");
+   gfx_widgets_deinit(false);
+}
+
 static void test_status_length(void)
 {
    video_frame_info_t info;
@@ -603,6 +626,8 @@ static void test_volume_labels(void)
 int main(void)
 {
    task_queue_init(false, NULL);
+   test_plain_message(false);
+   test_plain_message(true);
    test_status_length();
    test_volume_labels();
    test_progress_labels(false);
