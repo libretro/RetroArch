@@ -22,6 +22,9 @@ typedef struct menu_tile_page
 } menu_tile_page_t;
 
 static menu_tile_page_t tiles, tiles_pending, tiles_view;
+/* The producer owns tiles_dirty. Access tiles_pending_dirty only under
+ * tiles_lock so a missed frame never loses a pending page change. */
+static bool tiles_dirty, tiles_pending_dirty;
 static retro_atomic_int_t tiles_lock, tiles_active;
 static gfx_thumbnail_t tiles_art[MENU_TILES_MAX];
 static bool tiles_initialized;
@@ -48,6 +51,14 @@ static unsigned menu_tile_slot(const menu_tile_page_t *page, unsigned i)
    return (unsigned)((page->start + i) % (page->columns * page->rows));
 }
 
+static void menu_tiles_copy_input(menu_tile_page_t *dst, const menu_tile_page_t *src)
+{
+   dst->selected = src->selected;
+   dst->hover = src->hover;
+   dst->mouse_x = src->mouse_x;
+   dst->mouse_y = src->mouse_y;
+}
+
 static void menu_tiles_publish(void)
 {
    if (!tiles.available)
@@ -57,7 +68,17 @@ static void menu_tiles_publish(void)
    }
    if (retro_atomic_cas_int(&tiles_lock, 0, 1))
    {
-      if (tiles.grid) tiles_pending = tiles;
+      if (tiles.grid)
+      {
+         if (tiles_dirty || !tiles_pending.grid)
+         {
+            tiles_pending = tiles;
+            tiles_pending_dirty = true;
+            tiles_dirty = false;
+         }
+         else
+            menu_tiles_copy_input(&tiles_pending, &tiles);
+      }
       else
       {
          tiles_pending.available = tiles.available;
@@ -413,7 +434,11 @@ bool menu_tiles_update(unsigned dims, bool blocked)
       tiles_first_row = tiles.selected / tiles.columns + 1 - tiles.rows;
    tiles_first_row = MIN(tiles_first_row, menu_tiles_last_start(&tiles));
    start = tiles_first_row * tiles.columns;
-   if (start != tiles.start) tiles_press = -1;
+   if (changed || start != tiles.start)
+   {
+      tiles_dirty = true;
+      tiles_press = -1;
+   }
    tiles.start = start;
    tiles.count = (unsigned)MIN(list->size-start, capacity);
    tiles_path = (uintptr_t)path;
@@ -426,7 +451,6 @@ bool menu_tiles_update(unsigned dims, bool blocked)
    if (changed)
    {
       tiles_column_offset = 0;
-      tiles_press = -1;
       strlcpy(tiles.title, *path_basename(path) ? path_basename(path) : path, sizeof(tiles.title));
       for (i = 0; i < MENU_TILES_MAX; i++)
       {
@@ -456,6 +480,7 @@ bool menu_tiles_update(unsigned dims, bool blocked)
       if (!name) name = "";
       if (tile->index != start+i || strncmp(tile->name, name, sizeof(tile->name)-1))
       {
+         tiles_dirty = true;
          if (tile->index != SIZE_MAX)
             gfx_thumbnail_reset(&tiles_art[slot]);
          tile->index = start+i;
@@ -477,6 +502,11 @@ bool menu_tiles_update(unsigned dims, bool blocked)
       }
       if (gfx_thumbnail_reset_if_orphaned(&tiles_art[slot]))
          tile->poster = true;
+      /* Poster tasks fill these fields after the initial publication.
+       * Only the producer writes the pending snapshot. */
+      if (tile->bytes != tiles_pending.items[slot].bytes
+            || tile->duration_us != tiles_pending.items[slot].duration_us)
+         tiles_dirty = true;
    }
    menu_tiles_publish();
    return true;
@@ -590,7 +620,16 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
    }
    if (retro_atomic_cas_int(&tiles_lock, 0, 1))
    {
-      if (tiles_pending.grid) tiles_view = tiles_pending;
+      if (tiles_pending.grid)
+      {
+         if (tiles_pending_dirty || !tiles_view.grid)
+         {
+            tiles_view = tiles_pending;
+            tiles_pending_dirty = false;
+         }
+         else
+            menu_tiles_copy_input(&tiles_view, &tiles_pending);
+      }
       else
       {
          tiles_view.available = tiles_pending.available;
