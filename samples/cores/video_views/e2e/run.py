@@ -1536,6 +1536,25 @@ STACK_RE = re.compile(
 STACK_LATE_RE = re.compile(r'\[video_views\] stack frame=\d+ phase=1')
 STACK_GREY = (100, 100, 100)
 STACK_BLUE = (40, 100, 220)
+STACK_GEL = (50, 50, 50)
+STACK_SWITCH_ART = [
+    (80, 480, (200, 0, 0)), (240, 480, (200, 0, 0)),
+    (640, 480, STACK_GREY), (1120, 480, STACK_GEL),
+    (1520, 480, STACK_GEL),
+]
+STACK_SWITCH_BEZEL_OFF = [
+    (80, 480, BLACK), (240, 480, STACK_GREY),
+    (640, 480, STACK_GREY), (1120, 480, STACK_GEL),
+    (1520, 480, BLACK),
+]
+STACK_SWITCH_ALL_OFF = [
+    (80, 480, BLACK), (240, 480, STACK_GREY),
+    (640, 480, STACK_GREY), (1120, 480, STACK_GREY),
+    (1520, 480, BLACK),
+]
+# Run-ahead two frames on, through its second instance
+RUN_AHEAD_SECOND = {'run_ahead_enabled': 'true', 'run_ahead_frames': '2',
+                    'run_ahead_secondary_instance': 'true'}
 STACK_PRESET_FILES = {CORE_FILE: 'video_screen3_shader = "{art}"\n'}
 STACK_ALPHA_POINTS = [
     (240, 240, STACK_GREY), (478, 240, (60,) * 3),
@@ -1680,6 +1699,14 @@ SCREENS_STACK_CASES = [
     ('screens-stack-repeat', 'stack_repeat', 0x4, [
         (400, 480, STACK_GREY), (1200, 480, (50,) * 3)],
      {'until': STACK_LATE_RE}),
+    ('screens-stack-nolayer', 'stack_nolayer', 0x0, STACK_SWITCH_ALL_OFF, {}),
+    ('screens-stack-switch', 'stack_switch', 0xc, STACK_SWITCH_ART,
+     {'switch': True}),
+    ('screens-stack-threaded', 'stack_switch', 0xc, STACK_SWITCH_ART,
+     {'switch': True, 'settings': {'video_threaded': 'true'}}),
+    ('screens-stack-runahead', 'stack_switch', 0xc, STACK_SWITCH_ART,
+     {'switch': True, 'settings': RUN_AHEAD_SECOND,
+      'drivers': ('gl', 'glcore', 'vulkan')}),
     ('screens-stack-cfinal', 'stack_preset', 0x4, [
         (400, 480, (155, 94, 125)), (120, 480, (155,) * 3),
         (1200, 480, STACK_BLUE)],
@@ -1715,7 +1742,8 @@ HDR_STACK_CASES = [
     # The SDR preset inverts un-baked 200 to 55, then one gel gives 28.
     ('hdr-stack-recover', 'stack_hdr', (28,) * 3, [0, ALL_BLENDS],
      [(0, 1, 4, 4), (1, 1, 0, 0), (1, 1, 4, 0)],
-     {'preset': 'hdr10_pass.slangp', 'switch': 'screen_a.slangp'}),
+     {'preset': 'hdr10_pass.slangp', 'switch': 'screen_a.slangp',
+      'pre_shot': ([(800, 480, STACK_GREY)], True)}),
 ]
 # With no screen placed the menu still lays out over the whole window,
 # as it does over a frame without views: the second case, which the
@@ -1859,10 +1887,6 @@ def screens_image_sbs(colours):
                                SCREENS_IMAGE_BESIDE_OUT)
     return points
 
-
-# Run-ahead two frames on, through its second instance
-RUN_AHEAD_SECOND = {'run_ahead_enabled': 'true', 'run_ahead_frames': '2',
-                    'run_ahead_secondary_instance': 'true'}
 
 # The image modes, on IMAGES_DRIVERS. Entries as SCREENS_DRAW_CASES',
 # with 'opts' added to the core's options, 'blends' pixels that must be
@@ -3961,6 +3985,60 @@ def case_dir(root, driver, name, hw='off'):
     return os.path.realpath(os.path.join(root, driver + '-' + name))
 
 
+def take_shot(port, d, dest, p, timeout=10):
+    """Ask RetroArch for a screenshot and move it out of d/shots/."""
+    shots_dir = os.path.join(d, 'shots')
+    send('SCREENSHOT', port)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and p.poll() is None:
+        pngs = sorted(x for x in os.listdir(shots_dir) if x.endswith('.png'))
+        if pngs:
+            src = os.path.join(shots_dir, pngs[0])
+            if png_done(src):
+                os.replace(src, dest)
+                return dest
+        time.sleep(0.05)
+    return None
+
+
+def send_screen_cmd(script_path, ack_path, serial, text, p, timeout=20):
+    """Write one acknowledged runtime harness script command and wait."""
+    tmp = script_path + '.tmp'
+    with open(tmp, 'w') as f:
+        f.write('%d %s\n' % (serial, text))
+    os.replace(tmp, script_path)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and p.poll() is None:
+        if os.path.exists(ack_path):
+            with open(ack_path, errors='replace') as f:
+                body = f.read()
+            if body.endswith('\n'):
+                parts = body.strip().split()
+                if parts and parts[0].isdigit() and int(parts[0]) >= serial:
+                    return True
+        time.sleep(0.02)
+    return False
+
+
+def check_png_points(path, points, raw, tolerance, label=''):
+    """Verify (x, y, rgb) probes against one captured screenshot."""
+    prefix = (label + ': ') if label else ''
+    if not path or not os.path.exists(path):
+        return [prefix + 'no screenshot']
+    w, h, bpp, rows = read_png(path, raw)
+    if (w, h) != (W, H):
+        return [prefix + 'screenshot is %dx%d, want %dx%d' % (w, h, W, H)]
+    if tolerance is None:
+        tolerance = HDR_TOLERANCE if png_depth(path) == 16 and not raw \
+            else TOLERANCE
+    errors = []
+    for x, y, want in points:
+        got = tuple(rows[y][x * bpp:x * bpp + 3])
+        if any(abs(g - e) > tolerance for g, e in zip(got, want)):
+            errors.append(prefix + '(%d,%d) got %s want %s' % (x, y, got, want))
+    return errors
+
+
 def run_case(retroarch, root, driver, case, hw='off', menu=False,
              opts=None, args=(), gpu=None, pointer=(), env_extra=None,
              pointer_check=None, raw=False, passes=None, after=None,
@@ -3968,7 +4046,8 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
              flips=(), shown=(), moves=(), until=None, aim=(), aimed=None,
              files=None, screens=None, screenshot=True, window_shots=False,
              window_title=SCREEN2_WINDOW, cmds=(), window_wait=None,
-             point_tolerance=None, aim_check=None):
+             point_tolerance=None, aim_check=None, pre_shot=None,
+             screen_steps=None, bin_override=None):
     """gpu, a list, gets RetroArch's GPU memory in MiB sampled while it
     settles. pointer, window points, has the menu open with the pointer
     at each in turn, in d/pointer-N.png; pointer_check(d) gives the
@@ -4036,15 +4115,23 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
              ' exit 99;; esac;' + helper +
              ' WAYLAND_DISPLAY=video-views-e2e-no-socket; export WAYLAND_DISPLAY;'
              ' exec "$0" "$@"')
+    exe = bin_override or retroarch
     cmd = ['gamescope', '--backend', 'headless',
            '-w', str(W), '-h', str(H), '-W', str(W), '-H', str(H),
            '-r', '60'] + \
         (['--hdr-enabled', '--hdr-debug-force-support'] if hdr else []) + \
         ['--', 'sh', '-c', guard,
-         retroarch, '--config', cfg, '-L', CORE, '--verbose'] + list(args)
+         exe, '--config', cfg, '-L', CORE, '--verbose'] + list(args)
     env = isolated_env()
     if hdr:
         env.update(hdr_env() if XVFB else {'ENABLE_GAMESCOPE_WSI': '1'})
+    script_path = ack_path = None
+    if screen_steps:
+        script_path = os.path.join(d, 'screens.txt')
+        ack_path = os.path.join(d, 'screens.ack')
+        open(script_path, 'w').close()
+        env['RA_SCREEN_TEST_SCRIPT'] = winpath(script_path) if WINE else script_path
+        env['RA_SCREEN_TEST_ACK'] = winpath(ack_path) if WINE else ack_path
     env.update(env_extra or {})
     # Xvfb has no XVideo adaptor: the stand-in's, preloaded
     if driver == 'xvideo' and XV_STANDIN:
@@ -4082,14 +4169,19 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
         # A D3DCompiler_47.dll next to the binary (vkd3d-utils, say)
         # over Wine's own.
         env['WINEDLLOVERRIDES'] = 'd3dcompiler_47=n,b'
-        cmd = cmd[:cmd.index(retroarch)] + [
-            'wine', retroarch, '--config', winpath(cfg), '-L',
+        if bin_override:
+            front_dir = winpath(os.path.dirname(retroarch))
+            env['WINEPATH'] = front_dir + (
+                ';' + env['WINEPATH'] if env.get('WINEPATH') else '')
+        cmd = cmd[:cmd.index(exe)] + [
+            'wine', exe, '--config', winpath(cfg), '-L',
             winpath(CORE), '--verbose'] + [
                 a.replace('=/', '=Z:/') for a in args]
     log = open(os.path.join(d, 'run.log'), 'w')
     p = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
                          env=env, start_new_session=True)
-    shot, window_got, flipped, unlogged = None, [], [], []
+    shot, pre_path, step_shots = None, None, []
+    window_got, flipped, unlogged = [], [], []
     try:
         if not wait_for_views(p, d):
             startup_stack(p, d)
@@ -4132,6 +4224,27 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
             mib = gpu_mib(pid) if pid else None
             if mib is not None:
                 gpu.append(mib)
+        if pre_shot:
+            pre_path = take_shot(port, d, os.path.join(d, 'pre-cmd.png'), p)
+        if screen_steps:
+            serial = 0
+            for label, wait_re, step_cmds, step_pts in screen_steps:
+                if wait_re and not wait_for_views(p, d, 20, wait_re):
+                    unlogged.append('%s: never logged /%s/'
+                                    % (label, wait_re.pattern))
+                    break
+                ok = True
+                for sc in step_cmds:
+                    serial += 1
+                    if not send_screen_cmd(script_path, ack_path, serial, sc, p):
+                        unlogged.append('%s: "%s" not acknowledged' % (label, sc))
+                        ok = False
+                        break
+                if not ok:
+                    break
+                if step_pts is not None:
+                    dest = os.path.join(d, 'step-%s.png' % label)
+                    step_shots.append((label, take_shot(port, d, dest, p), step_pts))
         for c in cmds:
             for b in c[:-1] if isinstance(c, tuple) else ():
                 send(b, port)
@@ -4236,23 +4349,23 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
                              surface=surface)
     elif driver == 'vulkan':
         errors += validation_errors(log_text(d))
+    if pre_shot:
+        pre_pts, pre_raw = pre_shot
+        errors += check_png_points(pre_path, pre_pts, pre_raw,
+                                   point_tolerance, 'pre-switch')
+    for label, path, step_pts in step_shots:
+        errors += check_png_points(path, step_pts, raw,
+                                   point_tolerance, label)
+    if screen_steps and len(step_shots) < sum(
+            1 for _, _, _, pts in screen_steps if pts is not None):
+        errors.append('not all screen_steps completed')
     if not screenshot:
         return errors
     if not shot:
         return errors + ['no screenshot (see %s)'
                          % os.path.join(d, 'run.log')]
-    w, h, bpp, rows = read_png(shot, raw)
-    if (w, h) != (W, H):
-        return errors + ['screenshot is %dx%d, want %dx%d' % (w, h, W, H)]
-    tolerance = point_tolerance
-    if tolerance is None:
-        tolerance = HDR_TOLERANCE if png_depth(shot) == 16 and not raw \
-            else TOLERANCE
-    for x, y, want in points(d) if callable(points) else points:
-        got = tuple(rows[y][x * bpp:x * bpp + 3])
-        if any(abs(g - e) > tolerance for g, e in zip(got, want)):
-            errors.append('(%d,%d) got %s want %s' % (x, y, got, want))
-    return errors
+    return errors + check_png_points(
+        shot, points(d) if callable(points) else points, raw, point_tolerance)
 
 
 def noise(x, y):
@@ -4547,7 +4660,13 @@ def run_hdr_case(retroarch, root, driver, case):
                       moves=extra.get('moves', ()),
                       window_title=extra.get('window_title', SCREEN2_WINDOW),
                       files=extra.get('files'))
-    text, at = log_text(case_dir(root, driver, name)), 0
+    d = case_dir(root, driver, name)
+    upright_usable = (name in ('hdr-screens-upright-over', 'hdr-window-upright-over')
+                      and blend_caps(d) == [ALL_BLENDS])
+    if name == 'hdr-window-upright-over' and upright_usable:
+        lines = list(lines) + [SECOND_OUTPUT_SDR]
+        absent = [line for line in absent if line != SECOND_OUTPUT_SDR]
+    text, at = log_text(d), 0
     for line in lines:
         at = text.find(line, at)
         if at < 0:
@@ -4559,9 +4678,7 @@ def run_hdr_case(retroarch, root, driver, case):
     if 'chained' in extra and XVFB:
         errors += chain_errors(text, extra['chained'])
     if 'left_out' in extra:
-        d = case_dir(root, driver, name)
-        usable = name == 'hdr-screens-upright-over' and blend_caps(d) == [ALL_BLENDS]
-        errors += left_out_errors(d, [0] if usable else extra['left_out'])
+        errors += left_out_errors(d, [0] if upright_usable else extra['left_out'])
     return errors
 
 
@@ -5186,6 +5303,7 @@ def run_screens_stack_case(retroarch, root, driver, case):
     if isinstance(hw, dict):
         hw = hw[driver]
     extra.pop('drivers', None)
+    switch = extra.pop('switch', False)
     mapopt = extra.pop('map', 'ds')
     gun = extra.pop('gun', ())
     if not XVFB or WINE:
@@ -5200,6 +5318,11 @@ def run_screens_stack_case(retroarch, root, driver, case):
         return not offscreen and abs(x - want[0]) <= 2 and abs(y - want[1]) <= 2
 
     settings = dict(SCREENS_AIM_SETTINGS, **extra.pop('settings', {}))
+    run_ahead = 'run_ahead_enabled' in settings
+    if run_ahead and not WINE:
+        env_extra = dict(extra.get('env_extra') or {})
+        env_extra['TMPDIR'] = case_dir(root, driver, name, hw)
+        extra['env_extra'] = env_extra
     opts = {'video_views_test_screens': mode}
     if extra.pop('copy', False):
         opts['video_views_test_image'] = 'copy'
@@ -5214,11 +5337,67 @@ def run_screens_stack_case(retroarch, root, driver, case):
         art = winpath(os.path.join(HERE, art_name + ext))
         extra['files'] = {p: v.format(art=art)
                           for p, v in extra.get('files', {}).items()}
+    if switch:
+        runtime = os.environ.get('RA_E2E_RUNTIME')
+        if not runtime and os.path.basename(retroarch).startswith('video_screens_test'):
+            runtime = retroarch
+        if not runtime or not os.path.exists(runtime):
+            return ['%s requires RA_E2E_RUNTIME (build with '
+                    'samples/settings/video_screens/build.py --runtime)' % name]
+        fallback = 'gdi' if WINE else 'sdl2'
+        extra['bin_override'] = runtime
+        extra['screenshot'] = False
+        extra['screen_steps'] = [
+            ('art', None, ['sync 4'], STACK_SWITCH_ART),
+            ('bezel-off', STACK_LATE_RE,
+             ['display 3 off', 'sync 6'], STACK_SWITCH_BEZEL_OFF),
+            ('all-off', None,
+             ['display 2 off', 'sync 6'], STACK_SWITCH_ALL_OFF),
+            ('reenabled', None,
+             ['display 2 auto', 'display 3 auto', 'sync 6'], STACK_SWITCH_ART),
+            ('restarted', None,
+             ['restart', 'sync 8'], STACK_SWITCH_ART),
+            ('fallback', None,
+             ['driver ' + fallback, 'sync 12'], STACK_SWITCH_BEZEL_OFF),
+            ('restored', None,
+             ['driver ' + driver, 'sync 12'], STACK_SWITCH_ART),
+        ]
     extra.setdefault('point_tolerance', 2)
     errors = run_case(retroarch, root, driver, (name, mapopt, settings, points),
                       hw=hw, opts=opts, screens=1, aim=[p for p, _ in gun],
                       aimed=aimed, aim_check=gun_hit, **extra)
     d = case_dir(root, driver, name, hw)
+    if switch:
+        if run_ahead:
+            states = [(0, 1, sent, 0), (0, 1, 0, 0), (0, 1, sent, 0)]
+        else:
+            states = [(0, 1, sent, 0), (1, 1, sent, 0),
+                      (1, 1, 0, 0), (1, 1, sent, 0)]
+        got, matches = stack_status_errors(d, [ALL_BLENDS, 0, ALL_BLENDS],
+                                           states, phases=not run_ahead)
+        errors += got
+        if matches:
+            if matches[0][0] != '1':
+                errors.append('no first-frame stack result')
+            if not any(int(row[1]) == 1 for row in matches):
+                errors.append('switch never reached NULL-refresh phase 1')
+            if any(int(row[3], 16) == sent and int(row[5], 16) != sent
+                   for row in matches):
+                errors.append('switch did not retain images on sent=0x%x' % sent)
+        gels = []
+        for g in GEL_RE.findall(log_text(d)):
+            if not gels or gels[-1] != g:
+                gels.append(g)
+        want_gels = [('1', '0'), ('0', '1'), ('1', '0')]
+        if gels != want_gels:
+            errors.append('gel (sent, baked) %s, want %s' % (gels, want_gels))
+        imgs = []
+        for s in statuses(d):
+            if not imgs or imgs[-1] != s[4]:
+                imgs.append(s[4])
+        if imgs != [1, 0, 1]:
+            errors.append('images status %s, want [1, 0, 1]' % imgs)
+        return errors
     repeat = mode == 'stack_repeat'
     states = [(0, 1, sent, 0)]
     if repeat:
