@@ -7339,7 +7339,11 @@ static void rgui_render(void *data, unsigned dims,
       unsigned sublabel_y            = (rgui->term_layout.height * rgui->font_height_stride) + rgui->term_layout.start_y + 4;
       unsigned term_end_x            = rgui->term_layout.start_x + (rgui->term_layout.width * rgui->font_width_stride);
       bool show_entries              = (rgui->flags & RGUI_FLAG_DRAW_ENTRY_SKIP) ? false : true;
-      bool show_mini_thumbnails      = rgui->media.settings_open || (rgui_inline_thumbnails
+      bool browser_image = rgui_inline_thumbnails
+            && !(rgui->flags & (RGUI_FLAG_IS_PLAYLIST | RGUI_FLAG_IS_EXPLORE_LIST
+                  | RGUI_FLAG_IS_QUICK_MENU))
+            && !*rgui->media_requested_path && menu_media_selected_is_image(menu_st);
+      bool show_mini_thumbnails      = browser_image || rgui->media.settings_open || (rgui_inline_thumbnails
             && rgui->playlist_index >= 0
             && (   (rgui->flags & RGUI_FLAG_IS_PLAYLIST)
                ||  (rgui->flags & RGUI_FLAG_IS_EXPLORE_LIST)
@@ -7547,6 +7551,7 @@ static void rgui_render(void *data, unsigned dims,
          char type_str_buf[NAME_MAX_LENGTH];
          menu_entry_t *entry = &rgui->render_entry;
          const char *entry_value                     = NULL;
+         unsigned value_end_x                        = term_end_x;
          size_t entry_title_max_len                  = 0;
          unsigned entry_value_len                    = 0;
          enum rgui_entry_value_type entry_value_type = RGUI_ENTRY_VALUE_NONE;
@@ -7611,6 +7616,8 @@ static void rgui_render(void *data, unsigned dims,
             }
 
             entry_title_max_len -= (thumbnail_width / rgui->font_width_stride);
+            if (browser_image)
+               value_end_x -= thumbnail_width;
          }
 
          /* Get 'type' of entry value component */
@@ -7738,7 +7745,7 @@ static void rgui_render(void *data, unsigned dims,
 
                   /* Print entry value */
                   rgui_blit_line(rgui,
-                        ticker_x_offset + term_end_x - ((entry_value_len + 1) * rgui->font_width_stride),
+                        ticker_x_offset + value_end_x - ((entry_value_len + 1) * rgui->font_width_stride),
                         y,
                         type_str_buf,
                         entry_value_color, rgui->colors.shadow_color);
@@ -9307,6 +9314,17 @@ static void rgui_scan_selected_entry_thumbnail(rgui_t *rgui, bool force_load)
       const struct item_file *item = &list->list[selection];
       enum image_type_enum type = image_texture_get_type(item->path);
       file_list_t *stack = MENU_LIST_GET(menu_list, 0);
+      /* Do not decode an invisible preview on selection or Back. */
+      if (!(rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL)
+            && !settings->bools.menu_rgui_inline_thumbnails
+            && (item->type == FILE_TYPE_IMAGEVIEWER || item->type == FILE_TYPE_IMAGE)
+            && type != IMAGE_TYPE_MP4 && type != IMAGE_TYPE_WEBM)
+      {
+         rgui_cancel_thumbnail(0, &rgui->thumbnail_queue_size);
+         if (!rgui->fs_thumbnail.is_valid)
+            rgui->fs_thumbnail.path[0] = '\0';
+         return;
+      }
       if (stack && stack->size && (item->type == FILE_TYPE_IMAGEVIEWER
                || item->type == FILE_TYPE_IMAGE || type == IMAGE_TYPE_MP4
                || type == IMAGE_TYPE_WEBM
@@ -9393,27 +9411,41 @@ static void rgui_toggle_fs_thumbnail(rgui_t *rgui,
          && !*rgui->media_requested_path
          && menu_media_selected_is_image(menu_state_get_ptr());
 
-   /* It is possible that we are waiting for a 'right' thumbnail
-    * image to load at this point. If so, and we are displaying
-    * inline thumbnails, then 'fs_thumbnail' and 'mini_thumbnail'
-    * can get mixed up. To avoid this, we simply 'reset' the
-    * currently inactive right thumbnail. */
    if (menu_rgui_inline_thumbnails && !*rgui->media_requested_path)
    {
+      bool opening = (rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL) != 0;
+      thumbnail_t *outgoing = opening ? &rgui->mini_thumbnail : &rgui->fs_thumbnail;
+
       if (*rgui->savestate_thumbnail_file_path)
          rgui_reset_savestate_thumbnail(rgui);
 
-      if (rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL)
+      if (menu_media_selected_is_image(menu_state_get_ptr()))
       {
-         rgui->mini_thumbnail.dims     = 0;
-         rgui->mini_thumbnail.is_valid = false;
-         rgui->mini_thumbnail.path[0]  = '\0';
+         thumbnail_t *incoming = opening ? &rgui->fs_thumbnail : &rgui->mini_thumbnail;
+         /* The callback scales into whichever view is active on delivery.
+          * Transfer a pending path so the scan below can reuse the request
+          * if it still matches, or cancel it if selection has moved. */
+         if (rgui->thumbnail_queue_size && *outgoing->path)
+         {
+            if (incoming->is_valid && string_is_equal(incoming->path, outgoing->path))
+               rgui_cancel_thumbnail(0, &rgui->thumbnail_queue_size);
+            else
+            {
+               incoming->is_valid = false;
+               incoming->dims = 0;
+               strlcpy(incoming->path, outgoing->path, sizeof(incoming->path));
+            }
+         }
+         /* A completed preview has its own buffer. Keep it for Back. */
+         if (opening && outgoing->is_valid)
+            outgoing = NULL;
       }
-      else
+
+      if (outgoing)
       {
-         rgui->fs_thumbnail.dims       = 0;
-         rgui->fs_thumbnail.is_valid   = false;
-         rgui->fs_thumbnail.path[0]    = '\0';
+         outgoing->dims     = 0;
+         outgoing->is_valid = false;
+         outgoing->path[0]  = '\0';
       }
    }
 
