@@ -2976,13 +2976,23 @@ static ssize_t wdmks_write(void *data, const void *buf, size_t size)
          {
             size_t  n = rac3_encode_frame(w->ac3, pcm,
                   w->ac3_frame, sizeof(w->ac3_frame));
+            wdmks_packet_t *p = &w->packets[w->next];
+            bool direct = w->packet_bytes >= sizeof(w->ac3_burst)
+                  && wdmks_packet_done(w, p);
             size_t  b = n ? iec61937_wrap_ac3(w->ac3_frame, n, 0,
-                  w->ac3_burst, sizeof(w->ac3_burst)) : 0;
+                  direct ? p->data : w->ac3_burst, sizeof(w->ac3_burst)) : 0;
             ssize_t written;
 
             w->ac3_in_frames = 0;
             if (!b)
                return -1;
+            if (direct)
+            {
+               if (!wdmks_packet_submit(w, p, b))
+                  return -1;
+               w->next = (w->next + 1) % WDMKS_PACKETS;
+               continue;
+            }
             /* The burst goes out as the carrier's own samples, which
              * is what the packet path below already does. */
             written = wdmks_write_packets(w, w->ac3_burst, b);
