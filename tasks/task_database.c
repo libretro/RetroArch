@@ -310,6 +310,9 @@ typedef struct scan_members
    uint32_t       set_fp;     /* 0: none */
    char           first_ext[16];
    bool           torrentzip; /* a zip TorrentZip wrote */
+   bool           first_ext_used;
+   uint32_t       first_ext_or_filtered; /* members checked and either
+                                          * filtered out or of first_ext */
    /* Keep a single ROM and its name in the directory allocation. */
    scan_member_t first_member;
    char          first_name[128];
@@ -3351,12 +3354,19 @@ static bool task_database_member_gate(manual_scan_handle_t *_db,
          mb->ext_state = SCAN_EXT_CHECKED;
          if (   db_state->member_exts
              && !string_list_find_elem_prefix(db_state->member_exts, ".", ext))
+         {
+            db_state->members->first_ext_or_filtered++;
             return false;
+         }
          /* An absent extension is a literal. Cache the offset of the
           * nonempty name's terminator in that case. */
          mb->ext_offset = (uint32_t)(*ext ? (size_t)(ext - name) : strlen(name));
          if (!strcmp(ext, db_state->members->first_ext))
+         {
             mb->ext_state = SCAN_EXT_FIRST;
+            db_state->members->first_ext_used = true;
+            db_state->members->first_ext_or_filtered++;
+         }
       }
    }
    if (_db->flags & DB_HANDLE_FLAG_SCAN_WITHOUT_CORE_MATCH)
@@ -3439,6 +3449,21 @@ static enum scan_verdict task_database_iterate_every(
    {
       db_state->member_next = 0;
       return database_info_list_iterate_next(db_state);
+   }
+
+   /* Once every member has passed through the scan filter, the
+    * remaining candidates may all share one extension. Check it
+    * once for this database before walking the members again. */
+   if (m->count > 1 && m->first_ext_or_filtered == m->count)
+   {
+      if (   !m->first_ext_used
+          || (   !(_db->flags & DB_HANDLE_FLAG_SCAN_WITHOUT_CORE_MATCH)
+              && !string_list_find_elem(db_state->claim_exts[i], m->first_ext)))
+      {
+         db_state->member_next = 0;
+         return database_info_list_iterate_next(db_state);
+      }
+      first_claim = 1;
    }
 
    for (k = db_state->member_next; k < m->count; k++)
