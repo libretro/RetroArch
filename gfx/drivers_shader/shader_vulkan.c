@@ -6598,8 +6598,8 @@ void vulkan_filter_chain_set_frame_direction(
    slang_chain_set_frame_direction(chain, direction);
 }
 
-bool vulkan_filter_chain_set_final_target(vulkan_filter_chain_t *chain,
-      VkRenderPass render_pass)
+static bool slang_chain_select_final_target(vulkan_filter_chain_t *chain,
+      VkRenderPass render_pass, bool make)
 {
    unsigned i;
    struct slang_pass *pass = chain->pass_count
@@ -6616,7 +6616,7 @@ bool vulkan_filter_chain_set_final_target(vulkan_filter_chain_t *chain,
          pass->draw_pipeline = pass->target_pipelines[i];
          return true;
       }
-   for (i = 0; i < SLANG_PASS_TARGETS; i++)
+   for (i = 0; make && i < SLANG_PASS_TARGETS; i++)
       if (pass->target_passes[i] == VK_NULL_HANDLE)
       {
          if (!slang_pass_make_pipeline(pass, render_pass,
@@ -6630,6 +6630,18 @@ bool vulkan_filter_chain_set_final_target(vulkan_filter_chain_t *chain,
          return true;
       }
    return false;
+}
+
+bool vulkan_filter_chain_set_final_target(vulkan_filter_chain_t *chain,
+      VkRenderPass render_pass)
+{
+   return slang_chain_select_final_target(chain, render_pass, true);
+}
+
+bool vulkan_filter_chain_use_final_target(vulkan_filter_chain_t *chain,
+      VkRenderPass render_pass)
+{
+   return slang_chain_select_final_target(chain, render_pass, false);
 }
 
 void vulkan_filter_chain_forget_final_targets(vulkan_filter_chain_t *chain)

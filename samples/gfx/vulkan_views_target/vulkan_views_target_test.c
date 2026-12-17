@@ -35,6 +35,7 @@
 #define VULKAN_OUTPUT_LISTS_HDR10 1
 #define VULKAN_OUTPUT_LISTS_SCRGB 2
 #define VK_FLAG_SOURCE_HDR10 (1 << 17)
+#define VK_FLAG_HW_ENABLE (1 << 4)
 #define VULKAN_IMAGE_LAYOUT_TRANSITION(cmd, img, a, b, c, d, e, f) \
    do { (void)(cmd); (void)(img); } while (0)
 
@@ -117,6 +118,7 @@ typedef struct
    struct { unsigned bit_depth; } swapchain_settings;
    uint32_t flags;
    unsigned num_swapchain_images;
+   unsigned swapchain_dims;
    struct vulkan_openxr *xr;
 } test_context_t;
 
@@ -137,7 +139,15 @@ typedef struct
    struct vk_image view_retired[2];
    struct vulkan_filter_chain *chain_retired[RETRO_VIDEO_VIEWS_MAX];
    int own_retired_gen[VIDEO_SCREEN_SHADERS_SLOTS];
+   VkImageView hw_unorm_view;
 } test_chain_t;
+
+struct retro_vulkan_image
+{
+   VkImageView image_view;
+   VkImageLayout image_layout;
+   VkImageViewCreateInfo create_info;
+};
 
 typedef struct vulkan_filter_chain vulkan_filter_chain_t;
 
@@ -197,6 +207,8 @@ typedef struct
    test_chain_t *chain;
    uint32_t flags;
    struct vk_image offscreen_buffer;
+   void *movie_texture;
+   struct { const struct retro_vulkan_image *image; } hw;
    vulkan_filter_chain_t *filter_chain;
    vulkan_filter_chain_t *filter_chain_default;
    VkRenderPass render_pass;
@@ -219,7 +231,7 @@ typedef struct
    VkViewport vk_vp;
    math_matrix_4x4 mvp, mvp_no_rot;
    struct { VkSampler linear, nearest; } samplers;
-   struct { bool smooth; } video;
+   struct { bool smooth, source_fp16; } video;
    struct vk_per_frame
    {
       struct vk_texture view_images[RETRO_VIDEO_VIEWS_MAX];
@@ -237,14 +249,25 @@ typedef struct
       video_views_chains_t chains;
       struct vk_image ui;
       struct vk_image canvas;
+      struct vk_image stack_canvas;
+      struct vk_image members[VIDEO_VIEWS_MAX_PLACEMENTS];
       VkFormat ui_format;
       VkRenderPass ui_render_pass;
       VkRenderPass render_pass;
+      VkRenderPass compose_pass;
       char preset[64];
       unsigned last_index;
       unsigned copied;
       bool fp16;
       bool canvas_fp16;
+      bool compose_ready;
+      bool compose_direct;
+      bool compose_failed;
+      unsigned compose_output_dims;
+      retro_atomic_int_t allowed;
+      video_views_target_t stack_target;
+      video_views_target_t member_targets[VIDEO_VIEWS_MAX_PLACEMENTS];
+      unsigned member_images, shaded_members;
       bool scanlines_logged;
       bool preset_hdr_logged;
       struct vk_target_pass targets[VK_VIEWS_TARGETS];
@@ -506,6 +529,24 @@ static bool vulkan_filter_chain_update_swapchain_info(
    retargets++;
    return true;
 }
+
+static bool reject_final_target;
+static unsigned published_caps;
+
+static void video_driver_views_publish_caps(unsigned caps)
+{
+   published_caps = caps;
+}
+
+static bool vulkan_filter_chain_set_final_target(vulkan_filter_chain_t *chain,
+      VkRenderPass render_pass)
+{
+   (void)chain;
+   return !render_pass || !reject_final_target;
+}
+
+#define vulkan_filter_chain_use_final_target vulkan_filter_chain_set_final_target
+#define VIDEO_NOINLINE
 
 /* A view's stock chain, made whenever asked */
 static vulkan_filter_chain_t *vulkan_views_create_stock(vk_t *vk,
@@ -773,6 +814,8 @@ static bool vulkan_openxr_slot_create(vulkan_openxr_t *xr, unsigned slot,
 /* The format the last image view was made in, and the pass the last
  * framebuffer was made for */
 static VkFormat view_format_made;
+static unsigned views_made;
+static bool fail_image_view;
 static VkRenderPass framebuffer_pass;
 
 static VkResult test_create_image_view(VkDevice device,
@@ -781,8 +824,11 @@ static VkResult test_create_image_view(VkDevice device,
 {
    (void)device;
    (void)alloc;
+   if (fail_image_view)
+      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+   views_made++;
    view_format_made = info->format;
-   *view = (VkImageView)(uintptr_t)1;
+   *view = (VkImageView)(uintptr_t)views_made;
    return VK_SUCCESS;
 }
 
@@ -1147,8 +1193,10 @@ static void vulkan_views_fill(vk_t *vk, const video_views_rect_t *cut,
 
 static void vulkan_views_draw_stock(vk_t *vk, struct vk_texture *src,
       const struct retro_video_view *v, const VkViewport *vp,
-      const VkRect2D *sci, const math_matrix_4x4 *mvp, VkSampler sampler)
+      const VkRect2D *sci, const math_matrix_4x4 *mvp, VkSampler sampler,
+      const float *compose)
 {
+   (void)compose;
    stock_draws++;
    if (vk->views.target)
       stock_targeted++;
@@ -1241,6 +1289,8 @@ static void init(vk_t *vk, test_context_t *context, test_chain_t *chain)
    began_pass = VK_NULL_HANDLE;
    mixed_passes = 0;
    view_format_made = VK_FORMAT_UNDEFINED;
+   views_made = 0;
+   fail_image_view = false;
    framebuffer_pass = VK_NULL_HANDLE;
    quads_drawn = mixed_quads = eye_dims = 0;
    quad_pipeline = VK_NULL_HANDLE;
@@ -1306,6 +1356,191 @@ static void test_desktop_failure(bool ui)
    CHECK(warnings == 1 && allocations == 1 && destructions == 1);
    CHECK(!vulkan_vv_target_ensure(&vk, &target, image, dims));
    CHECK(warnings == 1 && allocations == 1);
+}
+
+static void test_compose_setup_failure(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   init(&vk, &context, &chain);
+   vk.pipelines.stock_rect = (VkPipeline)(uintptr_t)1;
+   vk.views.compose_pass = (VkRenderPass)(uintptr_t)2;
+   vk.views.compose_ready = true;
+   context.swapchain_dims = VIDEO_SCALE_PACK(64, 32);
+   vulkan_views_publish(&vk);
+   CHECK(published_caps == (VIDEO_VIEWS_CAP_UPRIGHT | VIDEO_VIEWS_CAP_BLENDS));
+   reject_final_target = true;
+   vulkan_views_warm_compose(&vk, (vulkan_filter_chain_t*)(uintptr_t)1);
+   reject_final_target = false;
+   vulkan_views_publish(&vk);
+   CHECK(published_caps == VIDEO_VIEWS_CAP_UPRIGHT);
+
+   vulkan_views_compose_reset(&vk);
+   fail_allocation = 1;
+   CHECK(!vulkan_views_stack_canvas(&vk, context.swapchain_dims));
+   CHECK(published_caps == VIDEO_VIEWS_CAP_UPRIGHT);
+   CHECK(allocations == 1 && warnings == 1);
+   CHECK(!vulkan_views_stack_canvas(&vk, context.swapchain_dims));
+   CHECK(allocations == 1 && warnings == 1);
+   fail_allocation = 0;
+   context.swapchain_dims = VIDEO_SCALE_PACK(80, 32);
+   vulkan_views_compose_reset(&vk);
+   CHECK(vulkan_views_stack_canvas(&vk, context.swapchain_dims));
+   vulkan_views_publish(&vk);
+   CHECK(published_caps == (VIDEO_VIEWS_CAP_UPRIGHT | VIDEO_VIEWS_CAP_BLENDS));
+   CHECK(allocations == 2 && warnings == 1);
+}
+
+static void test_compose_member_failure(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   video_frame_info_t info;
+   video_views_picks_t picks;
+   vulkan_filter_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
+   unsigned dims = VIDEO_SCALE_PACK(128, 64);
+   init(&vk, &context, &chain);
+   memset(&info, 0, sizeof(info));
+   memset(&picks, 0, sizeof(picks));
+   memset(chains, 0, sizeof(chains));
+   vk.views.compose_pass = (VkRenderPass)(uintptr_t)2;
+   vk.views.compose_ready = vk.views.compose_direct = true;
+   vk.pipelines.stock_rect = (VkPipeline)(uintptr_t)1;
+   info.views.num_screens = info.views.num_views = 2;
+   info.views.views[0].width = info.views.views[1].width = 128;
+   info.views.views[0].height = info.views.views[1].height = 64;
+   info.views.views[1].screen = 1;
+   info.views.layer = 2;
+   info.views.stack.caps = VIDEO_VIEWS_CAP_BLENDS;
+   info.views.stack.bounds = 2;
+   info.views.stack.count = 1;
+   info.views.stack.order[0] = 1;
+   info.views.stack.layers[1].blend = RETRO_VIDEO_SCREEN_BLEND_ALPHA;
+   info.views.stack.layers[1].x = 1.0f;
+   info.views.stack.layers[1].width = info.views.stack.layers[1].height = 1.0f;
+   info.views_settings.stretch = true;
+   video_driver_views_layout(&info.views_settings, &info.views, dims,
+         VIDEO_STEREO_MODE_2D, true, 0, &info.views_layout);
+   CHECK(info.views_layout.num_placements == 2);
+   chains[1] = (vulkan_filter_chain_t*)(uintptr_t)2;
+   fail_allocation = 2;
+   CHECK(!vulkan_views_prepare_members(&vk, &info, chains, &picks, 1,
+            true, dims, false));
+   CHECK(!vk.views.shaded_members && allocations == 1);
+   vulkan_views_compose_fail(&vk);
+   video_driver_views_without_blends(&info, dims);
+   CHECK(published_caps == VIDEO_VIEWS_CAP_UPRIGHT);
+   CHECK(info.views_layout.num_placements == 1
+         && info.views_layout.placements[0].view == 0
+         && info.views_layout.placements[0].dst.dims == dims);
+}
+
+static void test_compose_hw_unorm_view(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   video_frame_info_t info;
+   video_views_picks_t picks;
+   vulkan_filter_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
+   struct retro_vulkan_image hw_img;
+   int dummy_next = 0;
+   unsigned dims = VIDEO_SCALE_PACK(128, 64);
+
+   init(&vk, &context, &chain);
+   memset(&info, 0, sizeof(info));
+   memset(&picks, 0, sizeof(picks));
+   memset(chains, 0, sizeof(chains));
+   memset(&hw_img, 0, sizeof(hw_img));
+   vk.flags = VK_FLAG_HW_ENABLE;
+   vk.views.compose_pass = (VkRenderPass)(uintptr_t)2;
+   vk.views.compose_ready = vk.views.compose_direct = true;
+   vk.pipelines.stock_rect = (VkPipeline)(uintptr_t)1;
+   hw_img.image_view = (VkImageView)(uintptr_t)0x99;
+   hw_img.create_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+   hw_img.create_info.image = (VkImage)(uintptr_t)0x88;
+   hw_img.create_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+   hw_img.create_info.format = VK_FORMAT_B8G8R8A8_UNORM;
+   vk.hw.image = &hw_img;
+
+   info.views.num_screens = 2;
+   info.views.num_views = 1;
+   info.views.views[0].width = 128;
+   info.views.views[0].height = 64;
+   info.views.layer = 2;
+   info.views.image = 2;
+   info.views.image_tex[1] = 1;
+   info.views.stack.caps = VIDEO_VIEWS_CAP_BLENDS;
+   info.views.stack.bounds = 2;
+   info.views.stack.count = 1;
+   info.views.stack.order[0] = 1;
+   info.views.stack.layers[1].blend = RETRO_VIDEO_SCREEN_BLEND_MULTIPLY;
+   info.views.stack.layers[1].width = info.views.stack.layers[1].height = 1.0f;
+   info.views_settings.stretch = true;
+   video_driver_views_layout(&info.views_settings, &info.views, dims,
+         VIDEO_STEREO_MODE_2D, true, 0, &info.views_layout);
+   CHECK(info.views_layout.num_placements == 2);
+
+   /* Non-sRGB HW image creates no UNORM view */
+   CHECK(vulkan_views_prepare_members(&vk, &info, chains, &picks, 1,
+            true, dims, false));
+   CHECK(views_made == 0 && chain.hw_unorm_view == VK_NULL_HANDLE);
+
+   /* 8-bit sRGB HW image creates one UNORM twin view per slot */
+   hw_img.create_info.format = VK_FORMAT_B8G8R8A8_SRGB;
+   CHECK(vulkan_views_prepare_members(&vk, &info, chains, &picks, 1,
+            true, dims, false));
+   CHECK(views_made == 1 && view_format_made == VK_FORMAT_B8G8R8A8_UNORM
+         && chain.hw_unorm_view != VK_NULL_HANDLE);
+   /* Reused within the same slot */
+   CHECK(vulkan_views_prepare_members(&vk, &info, chains, &picks, 1,
+            true, dims, false));
+   CHECK(views_made == 1);
+
+   /* Shaded root + image layer needs no UNORM view */
+   chain.hw_unorm_view = VK_NULL_HANDLE;
+   chains[0] = (vulkan_filter_chain_t*)(uintptr_t)2;
+   CHECK(vulkan_views_prepare_members(&vk, &info, chains, &picks, 0,
+            true, dims, false));
+   CHECK(views_made == 1 && chain.hw_unorm_view == VK_NULL_HANDLE);
+   chains[0] = NULL;
+   vk.views.shaded_members = 0;
+
+   /* Movie texture overrides HW image and needs no UNORM view */
+   vk.movie_texture = &dummy_next;
+   CHECK(vulkan_views_prepare_members(&vk, &info, chains, &picks, 1,
+            true, dims, false));
+   CHECK(views_made == 1 && chain.hw_unorm_view == VK_NULL_HANDLE);
+   vk.movie_texture = NULL;
+
+   /* Other 8-bit sRGB formats map to their UNORM twins */
+   CHECK(vulkan_srgb_to_unorm(VK_FORMAT_R8G8B8A8_SRGB)
+         == VK_FORMAT_R8G8B8A8_UNORM);
+   CHECK(vulkan_srgb_to_unorm(VK_FORMAT_A8B8G8R8_SRGB_PACK32)
+         == VK_FORMAT_A8B8G8R8_UNORM_PACK32);
+   CHECK(vulkan_srgb_to_unorm(VK_FORMAT_R8_SRGB) == VK_FORMAT_R8_UNORM);
+
+   /* Chained pNext declines without calling vkCreateImageView */
+   hw_img.create_info.pNext = &dummy_next;
+   CHECK(!vulkan_views_prepare_members(&vk, &info, chains, &picks, 1,
+            true, dims, false));
+   CHECK(views_made == 1 && !vk.views.shaded_members);
+   hw_img.create_info.pNext = NULL;
+
+   /* vkCreateImageView failure withdraws blend caps and keeps root full */
+   fail_image_view = true;
+   CHECK(!vulkan_views_prepare_members(&vk, &info, chains, &picks, 1,
+            true, dims, false));
+   fail_image_view = false;
+   CHECK(!vk.views.shaded_members && chain.hw_unorm_view == VK_NULL_HANDLE);
+   vulkan_views_compose_fail(&vk);
+   video_driver_views_without_blends(&info, dims);
+   CHECK(published_caps == VIDEO_VIEWS_CAP_UPRIGHT);
+   CHECK(info.views_layout.num_placements == 1
+         && info.views_layout.placements[0].view == 0
+         && info.views_layout.placements[0].dst.dims == dims);
 }
 
 /* A screen load's chain is refused at its finalize once a new
@@ -3837,6 +4072,9 @@ int main(void)
 {
    test_desktop_failure(false);
    test_desktop_failure(true);
+   test_compose_setup_failure();
+   test_compose_member_failure();
+   test_compose_hw_unorm_view();
    test_retirement_saturation();
    test_own_moved();
    test_xr_draw_unready();
@@ -3892,6 +4130,6 @@ int main(void)
    test_xr_own_take();
    test_xr_draw_image_layers();
    test_xr_own_settle();
-   printf("%u failed (53 Vulkan target cases)\n", failures);
+   printf("%u failed (60 Vulkan target cases)\n", failures);
    return failures ? 1 : 0;
 }

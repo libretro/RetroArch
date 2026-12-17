@@ -54,6 +54,7 @@ cut = '\n\n'.join(function(source, name) for name in (
         'vulkan_views_vp',
         'vulkan_views_sci',
         'vulkan_views_fill',
+        'vulkan_views_draw_final',
         'vulkan_views_draw_direct',
         'vulkan_views_draw_image',
         'vulkan_window_encodes',
