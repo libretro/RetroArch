@@ -387,6 +387,13 @@ int main(void)
    threaded = false;
    native_s16 = true;
    audio_null.lend_complete = true;
+   compare_case("native s16 to float, full lend", true, 32000, 0, false);
+   if (!end_calls || !captured_bytes)
+      failures++;
+   compare_case("native s16 to float, short lend", true, 32000, 1012, true);
+   if (!end_calls || !write_calls)
+      failures++;
+   compare_case("native s16 to float, unity", true, 48000, 0, false);
    compare_case("native s16, full lend", false, 32000, 0, false);
    if (!end_calls || !captured_bytes)
       failures++;

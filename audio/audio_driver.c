@@ -4831,8 +4831,8 @@ static void audio_driver_flush_finish(audio_driver_state_t *audio_st,
    /* Clamp float samples to [-1.0, 1.0] before writing to the
     * audio driver.  Three sources can produce out-of-range values:
     *
-    *   1. Volume gain above 0 dB (up to +12 dB ≈ 3.98× multiplier).
-    *   2. Sinc resampler overshoot on transients — Gibbs phenomenon
+    *   1. Volume gain above 0 dB (up to +12 dB â‰ˆ 3.98Ã— multiplier).
+    *   2. Sinc resampler overshoot on transients â€” Gibbs phenomenon
     *      causes up to ~28% overshoot on step edges even at unity gain.
     *   3. Mixer voice summation adding on top of core audio.
     *
@@ -4928,6 +4928,28 @@ static void audio_driver_flush_to_float(audio_driver_state_t *audio_st,
    }
    else
       convert_s16_to_float(audio_st->input_data, data, samples, gain);
+}
+
+/* Only a complete commit can release this storage without retaining a tail. */
+static void *audio_driver_lend_stereo_block(audio_driver_state_t *audio_st,
+      const audio_driver_t *audio, size_t bytes)
+{
+   void *region = NULL;
+   size_t got;
+   if (!bytes || !audio->lend_complete || !audio->write_begin || !audio->write_end
+         || audio_st->out_channels != 2 || (audio_st->virtualize && audio_st->virt_buf)
+#ifdef HAVE_PYROWAVE
+         || (audio_driver_pyrowave_output && !audio_driver_pyrowave_lend)
+#endif
+      )
+      return NULL;
+   got = audio->write_begin(audio_st->context_audio_data, bytes, &region);
+   if (region && got < bytes)
+   {
+      audio->write_end(audio_st->context_audio_data, 0);
+      return NULL;
+   }
+   return region;
 }
 
 static void audio_driver_flush(audio_driver_state_t *audio_st,
@@ -5138,6 +5160,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
          unsigned rs_frames   = (unsigned)(samples >> 1);
          double   i16_ratio;
          unsigned out_frames;
+         void *output;
          /* The master gain already applied on the way into the output
           * scratch (see the unity branch). */
          bool gained          = false;
@@ -5303,25 +5326,12 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
                      && audio_st->resampler_data)
                   audio_st->resampler->reset(audio_st->resampler_data);
             }
-            if (!(aflags & AUDIO_FLAG_USE_FLOAT) && audio_st->out_channels == 2
-                  && !(audio_st->virtualize && audio_st->virt_buf)
-#ifdef HAVE_PYROWAVE
-                  && (!audio_driver_pyrowave_output || audio_driver_pyrowave_lend)
-#endif
-                  && rs_frames && audio->lend_complete
-                  && audio->write_begin && audio->write_end)
+            if (rs_frames && !(aflags & AUDIO_FLAG_USE_FLOAT))
             {
-               size_t bytes = audio_driver_output_bound(i16_ratio, rs_frames)
-                     * 2 * sizeof(int16_t);
-               size_t got = audio->write_begin(audio_st->context_audio_data,
-                     bytes, &lend);
-               if (lend && got >= bytes)
+               lend = audio_driver_lend_stereo_block(audio_st, audio,
+                     audio_driver_output_bound(i16_ratio, rs_frames) * 2 * sizeof(int16_t));
+               if (lend)
                   out_s16 = (int16_t*)lend;
-               else if (lend)
-               {
-                  audio->write_end(audio_st->context_audio_data, 0);
-                  lend = NULL;
-               }
             }
             s16.data_in       = rs_in;
             s16.data_out      = out_s16;
@@ -5336,10 +5346,14 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
 
          if (aflags & AUDIO_FLAG_USE_FLOAT)
          {
+            float *out_f;
+            lend = audio_driver_lend_stereo_block(audio_st, audio,
+                  (size_t)out_frames * 2 * sizeof(float));
+            out_f = lend ? (float*)lend : audio_st->output_samples_buf;
             /* Float-output driver: fold volume into the single s16 -> float
              * pass at the output rate.  The integer resampler already
              * saturated to the s16 range. */
-            convert_s16_to_float(audio_st->output_samples_buf,
+            convert_s16_to_float(out_f,
                   res_src, out_frames * 2,
                   audio_volume_gain);
 #ifdef HAVE_AUDIOMIXER
@@ -5365,29 +5379,14 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
                 * s16 was already converted to float above. */
                if (audio_mixer_has_s16_voices())
                   audio_mixer_fold_s16_voices_into_float(
-                        audio_st->output_samples_buf,
+                        out_f,
                         audio_st->output_samples_int16, out_frames,
                         mixer_gain, override);
-               audio_mixer_mix(audio_st->output_samples_buf,
+               audio_mixer_mix(out_f,
                      out_frames, mixer_gain, override);
             }
 #endif
-            audio_driver_pause_track(audio_st,
-                  audio_st->output_samples_buf, out_frames, true);
-            AUDIO_FLAGS_SET(audio_st, AUDIO_FLAG_WROTE);
-            {
-               ssize_t w = audio_driver_write_frames(audio_st, audio,
-                     audio_st->output_samples_buf, out_frames, true, true);
-               audio_driver_retain_output(audio_st, audio_st->output_samples_buf, out_frames, w);
-               audio_st->sink_offered_raw += out_frames;
-               if (!audio_st->pipe_threaded)
-                  audio_st->sink_offered  += (double)out_frames * audio_st->src_ratio_orig / audio_st->src_ratio_curr;
-               if (w > 0)
-                  audio_st->sink_accepted += (uint64_t)w / audio_driver_dev_frame_bytes(audio_st);
-            }
-            audio_driver_sink_refused(audio_st);
-            if (!audio_st->pipe_threaded)
-               audio_driver_sink_poll(audio_st);
+            output = out_f;
          }
          else
          {
@@ -5448,29 +5447,30 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
                         mixer_gain, override);
             }
 #endif
-            audio_driver_pause_track(audio_st, out_s16, out_frames, false);
-            AUDIO_FLAGS_SET(audio_st, AUDIO_FLAG_WROTE);
-            {
-               ssize_t w;
-               if (lend)
-                  w = audio->write_end(audio_st->context_audio_data,
-                        (size_t)out_frames * 2 * sizeof(int16_t));
-               else
-               {
-                  w = audio_driver_write_frames(audio_st, audio,
-                        out_s16, out_frames, false, true);
-                  audio_driver_retain_output(audio_st, out_s16, out_frames, w);
-               }
-               audio_st->sink_offered_raw += out_frames;
-               if (!audio_st->pipe_threaded)
-                  audio_st->sink_offered  += (double)out_frames * audio_st->src_ratio_orig / audio_st->src_ratio_curr;
-               if (w > 0)
-                  audio_st->sink_accepted += (uint64_t)w / audio_driver_dev_frame_bytes(audio_st);
-            }
-            audio_driver_sink_refused(audio_st);
-            if (!audio_st->pipe_threaded)
-               audio_driver_sink_poll(audio_st);
+            output = out_s16;
          }
+         {
+            bool dev_float = (aflags & AUDIO_FLAG_USE_FLOAT) != 0;
+            size_t fb = audio_driver_dev_frame_bytes(audio_st);
+            ssize_t w;
+            audio_driver_pause_track(audio_st, output, out_frames, dev_float);
+            AUDIO_FLAGS_SET(audio_st, AUDIO_FLAG_WROTE);
+            if (lend)
+               w = audio->write_end(audio_st->context_audio_data, (size_t)out_frames * fb);
+            else
+            {
+               w = audio_driver_write_frames(audio_st, audio, output, out_frames, dev_float, true);
+               audio_driver_retain_output(audio_st, output, out_frames, w);
+            }
+            audio_st->sink_offered_raw += out_frames;
+            if (!audio_st->pipe_threaded)
+               audio_st->sink_offered += (double)out_frames * audio_st->src_ratio_orig / audio_st->src_ratio_curr;
+            if (w > 0)
+               audio_st->sink_accepted += (uint64_t)w / fb;
+         }
+         audio_driver_sink_refused(audio_st);
+         if (!audio_st->pipe_threaded)
+            audio_driver_sink_poll(audio_st);
          return;
       }
    }
