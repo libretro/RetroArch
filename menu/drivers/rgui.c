@@ -9268,7 +9268,14 @@ static void rgui_toggle_fs_thumbnail(rgui_t *rgui,
    if (rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL)
       rgui->flags &= ~RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL;
    else
+   {
+      /* Reopening a failed picture should retry the file: it may have
+       * been repaired since the last attempt at the same path. */
+      if (!rgui->fs_thumbnail.is_valid && !rgui->thumbnail_queue_size
+            && menu_media_selected_is_image(menu_state_get_ptr()))
+         rgui->fs_thumbnail.path[0] = '\0';
       rgui->flags |=  RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL;
+   }
 
    /* It is possible that we are waiting for a 'right' thumbnail
     * image to load at this point. If so, and we are displaying
