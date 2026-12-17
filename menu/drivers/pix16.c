@@ -20,6 +20,7 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <ctype.h>
 #include <limits.h>
 #include <time.h>
 #include <stddef.h>
@@ -4105,7 +4106,8 @@ static void pix16_picker_open(pix16_t *pix, bool pce, size_t host, size_t select
  * name per line. Applied once per grid build, never in the sort. */
 static char (*pix16_order)[NAME_MAX_LENGTH];
 static size_t pix16_order_n, pix16_order_cap;
-/* Reused as rank boundaries during grid builds and presence flags on Save. */
+/* First n slots are scratch for grid positions or Save. The next 2n
+ * index saved names, so redraws need no allocations or name scans. */
 static size_t *pix16_order_work;
 static bool pix16_order_tried;
 
@@ -4120,9 +4122,9 @@ static bool pix16_order_reserve(size_t count)
       return false;
    while (cap < count)
       cap *= 2;
-   if (cap > SIZE_MAX / sizeof(*names) || cap > SIZE_MAX / sizeof(*work))
+   if (cap > SIZE_MAX / sizeof(*names) || cap > SIZE_MAX / (3 * sizeof(*work)))
       return false;
-   work = (size_t*)realloc(pix16_order_work, cap * sizeof(*work));
+   work = (size_t*)realloc(pix16_order_work, 3 * cap * sizeof(*work));
    if (!work)
       return false;
    pix16_order_work = work;
@@ -4157,14 +4159,58 @@ static char *pix16_order_file(void)
    return path;
 }
 
+/* As before, truncate to the saved name width before removing the
+ * last extension. Lookups can borrow this prefix without copying it. */
+static size_t pix16_order_stem_len(const char *base, size_t limit)
+{
+   size_t len = 0, dot = limit;
+   while (len < limit && base[len])
+   {
+      if (base[len] == '.')
+         dot = len;
+      len++;
+   }
+   return dot < len ? dot : len;
+}
+
 static void pix16_order_base(const char *path, char *out, size_t len)
 {
-   const char *b = path ? path_basename(path) : NULL;
-   out[0] = '\0';
-   if (!b)
+   const char *base = path ? path_basename(path) : NULL;
+   size_t n;
+   if (!len)
       return;
-   strlcpy(out, b, len);
-   path_remove_extension(out);
+   n = base ? pix16_order_stem_len(base, len - 1) : 0;
+   if (n)
+      memcpy(out, base, n);
+   out[n] = '\0';
+}
+
+static size_t pix16_order_hash(const char *name, size_t len)
+{
+   uint32_t hash = 5381;
+   while (len--)
+      hash = hash * 33 + tolower((unsigned char)*name++);
+   return hash;
+}
+
+static void pix16_order_index(void)
+{
+   size_t i, buckets = 2 * pix16_order_n;
+   size_t *index;
+   if (!buckets)
+      return;
+   index = pix16_order_work + pix16_order_n;
+   memset(index, 0, buckets * sizeof(*index));
+   /* Rank plus one keeps zero empty. Insert in file order so the first
+    * occurrence still wins when a name appears more than once. */
+   for (i = 0; i < pix16_order_n; i++)
+   {
+      size_t pos = pix16_order_hash(pix16_order[i], strlen(pix16_order[i])) % buckets;
+      while (index[pos])
+         if (++pos == buckets)
+            pos = 0;
+      index[pos] = i + 1;
+   }
 }
 
 static void pix16_order_load(void)
@@ -4193,6 +4239,7 @@ static void pix16_order_load(void)
       pix16_order_n++;
    }
    filestream_close(f);
+   pix16_order_index();
 }
 
 static bool pix16_order_save(void)
@@ -4219,14 +4266,25 @@ static bool pix16_order_save(void)
  * arrangement does not name it, so it sorts after the named ones */
 static int pix16_order_rank(const file_list_t *list, size_t idx)
 {
-   char base[NAME_MAX_LENGTH];
-   size_t k;
-   if (!list || idx >= list->size || !list->list[idx].path)
+   const char *base;
+   const size_t *index;
+   size_t pos, len, buckets = 2 * pix16_order_n;
+   if (!buckets || !list || idx >= list->size || !list->list[idx].path)
       return -1;
-   pix16_order_base(list->list[idx].path, base, sizeof(base));
-   for (k = 0; k < pix16_order_n; k++)
-      if (string_is_equal_noncase(base, pix16_order[k]))
-         return (int)k;
+
+   base = path_basename(list->list[idx].path);
+   len = pix16_order_stem_len(base, NAME_MAX_LENGTH - 1);
+   index = pix16_order_work + pix16_order_n;
+   pos = pix16_order_hash(base, len) % buckets;
+   while (index[pos])
+   {
+      size_t rank = index[pos] - 1;
+      const char *name = pix16_order[rank];
+      if (strlen(name) == len && string_starts_with_case_insensitive(base, name))
+         return (int)rank;
+      if (++pos == buckets)
+         pos = 0;
+   }
    return -1;
 }
 
@@ -4250,19 +4308,44 @@ static void pix16_grid_insert(size_t *map, size_t i, size_t rank,
 
 static void pix16_order_apply(pix16_t *pix, const file_list_t *list)
 {
-   size_t i;
-
+   size_t i, next = 0;
+   size_t *dest;
    if (!pix16_order_tried)
       pix16_order_load();
    if (!pix16_order_n || pix->grid_count < 2)
       return;
+
+   /* Members stored in sub_idx never appear as grid tiles. Its unused
+    * tail can hold one destination per tile throughout this pass. */
+   dest = pix->sub_idx + pix->sub_count;
    memset(pix16_order_work, 0, pix16_order_n * sizeof(*pix16_order_work));
    for (i = 0; i < pix->grid_count; i++)
    {
       int rank = pix16_order_rank(list, pix->grid_map[i]);
+      dest[i] = rank < 0 ? pix16_order_n : (size_t)rank;
       if (rank >= 0)
-         pix16_grid_insert(pix->grid_map, i, (size_t)rank, pix16_order_work, pix16_order_n);
+         pix16_order_work[rank]++;
    }
+   for (i = 0; i < pix16_order_n; i++)
+   {
+      size_t count = pix16_order_work[i];
+      pix16_order_work[i] = next;
+      next += count;
+   }
+   /* Assign in original order to keep ties stable, then permute in
+    * place. Unranked playlists follow all saved names. */
+   for (i = 0; i < pix->grid_count; i++)
+      dest[i] = dest[i] == pix16_order_n ? next++ : pix16_order_work[dest[i]]++;
+   for (i = 0; i < pix->grid_count; i++)
+      while (dest[i] != i)
+      {
+         size_t j = dest[i];
+         size_t tmp = pix->grid_map[j];
+         pix->grid_map[j] = pix->grid_map[i];
+         pix->grid_map[i] = tmp;
+         dest[i] = dest[j];
+         dest[j] = j;
+      }
 }
 
 /* Writes the arrangement the window shows: the rows in their order, then
@@ -4325,7 +4408,10 @@ static bool pix16_order_commit(pix16_t *pix)
    }
    pix16_order_n = visible + kept;
    if (pix16_order_save())
+   {
+      pix16_order_index();
       return true;
+   }
    pix16_order_load();
    return false;
 }

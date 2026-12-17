@@ -169,6 +169,36 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
             CHECK("saved order retains absent systems", pix16_order_n == 300
                   && pix16_order_rank(list, 1) == 0 && pix16_order_rank(list, 0) == 1
                   && pix16_order_rank(list, 299) == 298 && pix16_order_rank(list, 298) == 299);
+            /* Exercise stable ties, unranked entries and a duplicate
+             * saved name without changing the saved file. */
+            {
+               static const char *const paths[] = {
+                  "Other.lpl", "A.B.lpl", "Missing.lpl", "a.b.LPL", "First"
+               };
+               menu_entries_clear(list);
+               for (i = 0; i < 5; i++)
+               {
+                  menu_entries_append(list, paths[i], "", MENU_ENUM_LABEL_PLAYLIST_COLLECTION_ENTRY,
+                        FILE_TYPE_PLAYLIST_COLLECTION, 0, 0, NULL);
+                  pix->grid_map[i] = i;
+               }
+               pix16_order_n = 3;
+               strlcpy(pix16_order[0], "FIRST", sizeof(pix16_order[0]));
+               strlcpy(pix16_order[1], "a.b", sizeof(pix16_order[1]));
+               strlcpy(pix16_order[2], "A.B", sizeof(pix16_order[2]));
+               pix16_order_index();
+               CHECK("rank lookup prefers first duplicate", pix16_order_rank(list, 1) == 1
+                     && pix16_order_rank(list, 3) == 1 && pix16_order_rank(list, 4) == 0);
+               pix->grid_count = 5;
+               pix->sub_count = 1;
+               pix->sub_idx[0] = 77;
+               pix16_order_apply(pix, list);
+               CHECK("stable ties and unranked playlists", pix->grid_map[0] == 4
+                     && pix->grid_map[1] == 1 && pix->grid_map[2] == 3
+                     && pix->grid_map[3] == 0 && pix->grid_map[4] == 2);
+               CHECK("stable group storage", pix->sub_idx[0] == 77);
+               pix->sub_count = 0;
+            }
             filestream_delete(path);
             pix16_order_load();
          }
