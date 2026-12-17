@@ -101,7 +101,7 @@
  * outside the common hardware wrapper's supported parameter snapshot.
  *
  * Monochrome pictures expose one shared neutral chroma plane for U and V.
- * What it does not implement: 4:2:2, 4:4:4, sample depths
+ * What it does not implement: 4:4:4, sample depths
  * outside 8 through 12, unequal component depths or encoding. Out-of-scope
  * streams are refused at the parameter-set or slice level.
  *
@@ -339,7 +339,7 @@ typedef struct
 typedef struct
 {
    int valid;
-   int chroma_format_idc;               /* 1 = 4:2:0 (only accepted value) */
+   int chroma_format_idc;               /* 0 = monochrome, 1 = 4:2:0, 2 = 4:2:2 */
    int width, height;                   /* pic_{width,height}_in_luma_samples */
    int crop_left, crop_right, crop_top, crop_bottom;  /* conformance window, luma */
    int bit_depth_luma, bit_depth_chroma;
@@ -2237,9 +2237,10 @@ static void rh265_tskip_rescale(int16_t *coeffs, int log2_size, int bd)
 static const uint8_t rh265_qp_c[14]={29,30,31,32,33,33,34,34,35,35,36,36,37,37};
 static const uint8_t rh265_level_scale[6]={40,45,51,57,64,72};
 
-static int rh265_chroma_qp(int qp_y, int offset, int bd)
+static int rh265_chroma_qp(int qp_y, int offset, int bd, int format)
 {
    int qp_i = rh265_clip3(-6 * (bd - 8), 57, qp_y + offset);
+   if (format == 2) return rh265_min(qp_i, 51);
    if (qp_i < 30) return qp_i;
    if (qp_i > 43) return qp_i - 6;
    return rh265_qp_c[qp_i - 30];
@@ -2342,7 +2343,7 @@ static int rh265_residual_coding(rh265_dec *d, int x0, int y0,
       int off = (c_idx == 1)
             ? pps->cb_qp_offset + d->sh.cb_qp_offset
             : pps->cr_qp_offset + d->sh.cr_qp_offset;
-      qp = rh265_chroma_qp(d->qp_y, off, d->bd) + 6 * (d->bd - 8);
+      qp = rh265_chroma_qp(d->qp_y, off, d->bd, d->sps->chroma_format_idc) + 6 * (d->bd - 8);
    }
    shift = d->bd + log2_size - 5;
    add   = 1 << (shift - 1);
@@ -2661,7 +2662,7 @@ static int rh265_residual_coding(rh265_dec *d, int x0, int y0,
    else
       rh265_idct(coeffs, log2_size, d->bd);
 
-   d->fns->add_residual(d, c_idx, x0 >> shiftc, y0 >> shiftc,
+   d->fns->add_residual(d, c_idx, x0 >> shiftc, y0 >> (shiftc && d->sps->chroma_format_idc != 2),
          coeffs, trafo_size);
    return 0;
 }
@@ -2908,47 +2909,30 @@ static int rh265_transform_unit(rh265_dec *d, int x0, int y0,
    if (!d->sps->chroma_format_idc)
       return 0;
 
-   if (log2_size > 2)
+   if (log2_size > 2 || blk_idx == 3)
    {
-      if (d->cu_pred_intra)
+      int log2_c = log2_size > 2 ? log2_size - 1 : 2;
+      int cx = log2_size > 2 ? x0 : xBase;
+      int cy = log2_size > 2 ? y0 : yBase;
+      int blocks = d->sps->chroma_format_idc == 2 ? 2 : 1;
+      int plane, i;
+      for (plane = 1; plane <= 2; plane++)
       {
-         d->cur_zaddr = rh265_zaddr(d, x0, y0);
-         d->fns->intra_pred(d, x0, y0, log2_size - 1, 1, chroma_mode);
+         int flags = plane == 1 ? cbf_cb : cbf_cr;
+         for (i = 0; i < blocks; i++)
+         {
+            int ty = cy + (i << log2_c);
+            if (d->cu_pred_intra)
+            {
+               d->cur_zaddr = rh265_zaddr(d, cx, ty);
+               d->fns->intra_pred(d, cx, ty, log2_c, plane, chroma_mode);
+            }
+            if ((flags & (1 << i)) &&
+                rh265_residual_coding(d, cx, ty, log2_c, scan_idx_c,
+                   plane, chroma_mode) < 0)
+               return -1;
+         }
       }
-      if (cbf_cb)
-         if (rh265_residual_coding(d, x0, y0, log2_size - 1, scan_idx_c, 1,
-               chroma_mode) < 0)
-            return -1;
-      if (d->cu_pred_intra)
-      {
-         d->cur_zaddr = rh265_zaddr(d, x0, y0);
-         d->fns->intra_pred(d, x0, y0, log2_size - 1, 2, chroma_mode);
-      }
-      if (cbf_cr)
-         if (rh265_residual_coding(d, x0, y0, log2_size - 1, scan_idx_c, 2,
-               chroma_mode) < 0)
-            return -1;
-   }
-   else if (blk_idx == 3)
-   {
-      if (d->cu_pred_intra)
-      {
-         d->cur_zaddr = rh265_zaddr(d, xBase, yBase);
-         d->fns->intra_pred(d, xBase, yBase, log2_size, 1, chroma_mode);
-      }
-      if (cbf_cb)
-         if (rh265_residual_coding(d, xBase, yBase, log2_size, scan_idx_c, 1,
-               chroma_mode) < 0)
-            return -1;
-      if (d->cu_pred_intra)
-      {
-         d->cur_zaddr = rh265_zaddr(d, xBase, yBase);
-         d->fns->intra_pred(d, xBase, yBase, log2_size, 2, chroma_mode);
-      }
-      if (cbf_cr)
-         if (rh265_residual_coding(d, xBase, yBase, log2_size, scan_idx_c, 2,
-               chroma_mode) < 0)
-            return -1;
    }
    return 0;
 }
@@ -2982,9 +2966,17 @@ static int rh265_transform_tree(rh265_dec *d, int x0, int y0,
    if (sps->chroma_format_idc && log2_size > 2)
    {
       if (depth == 0 || cbf_cb)
+      {
          cbf_cb = rh265_cabac_decode(&d->cb, RH265_CTX_CBF_CB_CR + depth);
+         if (sps->chroma_format_idc == 2 && (!split || log2_size == 3))
+            cbf_cb |= rh265_cabac_decode(&d->cb, RH265_CTX_CBF_CB_CR + depth) << 1;
+      }
       if (depth == 0 || cbf_cr)
+      {
          cbf_cr = rh265_cabac_decode(&d->cb, RH265_CTX_CBF_CB_CR + depth);
+         if (sps->chroma_format_idc == 2 && (!split || log2_size == 3))
+            cbf_cr |= rh265_cabac_decode(&d->cb, RH265_CTX_CBF_CB_CR + depth) << 1;
+      }
    }
 
    if (split)
@@ -3933,7 +3925,7 @@ static int rh265_coding_unit(rh265_dec *d, int x0, int y0, int log2_cb)
       rh265_cabac *cb = &d->cb;
       int samples = cb_size * cb_size;
       int bytes = (samples * sps->pcm_depth[0] +
-                   (sps->chroma_format_idc ? samples / 2 : 0) * sps->pcm_depth[1]) / 8;
+                   (sps->chroma_format_idc ? (samples >> (sps->chroma_format_idc != 2)) : 0) * sps->pcm_depth[1]) / 8;
       int plane;
       /* The arithmetic decoder has consumed the final byte of the
        * terminated substream. PCM samples start at the next byte. */
@@ -3944,10 +3936,11 @@ static int rh265_coding_unit(rh265_dec *d, int x0, int y0, int log2_cb)
       {
          int shift = plane != 0;
          int size = cb_size >> shift;
+         int vshift = shift && sps->chroma_format_idc != 2;
          int bits = sps->pcm_depth[shift];
-         for (i = 0; i < size; i++)
+         for (i = 0; i < (cb_size >> vshift); i++)
          {
-            int pos = ((y0 >> shift) + i) * d->strd[plane] + (x0 >> shift);
+            int pos = ((y0 >> vshift) + i) * d->strd[plane] + (x0 >> shift);
             for (j = 0; j < size; j++)
             {
                int n, sample = 0;
@@ -4012,6 +4005,14 @@ static int rh265_coding_unit(rh265_dec *d, int x0, int y0, int log2_cb)
       }
    }
 
+   if (sps->chroma_format_idc == 2)
+   {
+      static const uint8_t mode422[35] = {
+         0,1,2,2,2,2,3,5,7,8,10,12,13,15,17,18,19,20,
+         21,22,23,23,24,24,25,25,26,27,27,28,28,29,29,30,31
+      };
+      d->intra_pred_mode_c = mode422[d->intra_pred_mode_c];
+   }
    d->pu_log2 = log2_cb;
    d->pu_x0 = x0;
    d->pu_y0 = y0;
@@ -4564,7 +4565,7 @@ static int rh265_alloc_frame(rh265_video *v, const rh265_sps *s)
    v->alloc_bd = d->bd;
    v->alloc_chroma = s->chroma_format_idc;
    d->pw[0] = s->width;      d->ph[0] = s->height;
-   d->pw[1] = s->width >> 1; d->ph[1] = s->height >> 1;
+   d->pw[1] = s->width >> 1; d->ph[1] = s->height >> (s->chroma_format_idc != 2);
    d->pw[2] = d->pw[1];      d->ph[2] = d->ph[1];
    d->strd[0] = (d->pw[0] + 15) & ~15;
    d->strd[1] = (d->pw[1] + 15) & ~15;
@@ -5639,7 +5640,7 @@ static int rh265_handle_nal(rh265_video *v, const uint8_t *nal, size_t len)
       ret = rh265_parse_sps(nal + 2, len - 2, 1, sp, &id);
       if (ret == 0)
       {
-         if (sp->chroma_format_idc > 1 ||
+         if (sp->chroma_format_idc > 2 ||
              (sp->bit_depth_luma < 8 || sp->bit_depth_luma > 12) ||
              sp->bit_depth_chroma != sp->bit_depth_luma)
             ret = -2;                   /* out of the supported profile */
@@ -6997,7 +6998,7 @@ const uint8_t *rh265_video_plane(const rh265_video *v, int plane,
       int *stride, int *width, int *height)
 {
    const rh265_sps *s;
-   int shift, crop_unit;
+   int shift, crop_unit, vshift, crop_y;
    const rh265_pic *pic;
    if (!v || v->out_pic < 0 || plane < 0 || plane > 2)
       return NULL;
@@ -7007,18 +7008,20 @@ const uint8_t *rh265_video_plane(const rh265_video *v, int plane,
    s = v->cur->sps;
    shift = plane ? 1 : 0;
    crop_unit = s->chroma_format_idc ? 2 : 1;
-   /* conformance-window offsets are coded in chroma units (SubWidthC =
-    * SubHeightC = 2 for 4:2:0); the luma crop is twice the coded value */
+   vshift = shift && s->chroma_format_idc != 2;
+   crop_y = s->chroma_format_idc == 1 ? 2 : 1;
+   /* conformance-window offsets are in chroma sample units (one luma
+    * sample for monochrome) */
    if (stride) *stride = v->cur->strd[plane];
    if (width)  *width  = (s->width  - crop_unit * (s->crop_left + s->crop_right) + shift)
          >> shift;
-   if (height) *height = (s->height - crop_unit * (s->crop_top + s->crop_bottom) + shift)
-         >> shift;
+   if (height) *height = (s->height - crop_y * (s->crop_top + s->crop_bottom) + vshift)
+         >> vshift;
    /* the returned pointer is bytes; above 8 bits the caller casts to
     * uint16_t and indexes with the sample stride, as with the VP9
     * high-bit-depth planes */
    return pic->pl[plane]
-         + (((s->crop_top * crop_unit) >> shift) * v->cur->strd[plane]
+         + (((s->crop_top * crop_y) >> vshift) * v->cur->strd[plane]
             + ((s->crop_left * crop_unit) >> shift)) * v->cur->pel_bytes;
 }
 
