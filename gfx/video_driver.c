@@ -709,8 +709,8 @@ static void *video_null_init(const video_info_t *video)
  * not - which is how every real driver learns the value too. */
 static unsigned video_null_bfi;
 
-static bool video_null_frame(void *a, const void *b, unsigned dims,
-uint64_t e, unsigned f, const char *g, video_frame_info_t *h)
+bool video_null_frame(void *a, const void *b, unsigned dims,
+      uint64_t e, unsigned f, const char *g, video_frame_info_t *h)
 {
    if (h)
       video_null_bfi = h->black_frame_insertion;

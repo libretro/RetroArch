@@ -9854,6 +9854,24 @@ static void framebuffer_crop_tail(video_driver_state_t *video, thread_video_t *t
    /* The null driver exercises host loans without device-specific maps. */
    if (strcmp(saved->ident, "null") != 0)
       return;
+   if (saved->frame == video_null_frame)
+   {
+      uint32_t core_pixels[32];
+      unsigned slot = VIDEO_THREAD_RING_TAIL_OF(
+            retro_atomic_load_acquire_int(&thr->frame.state));
+      uint8_t before = thr->frame.slot[slot].buffer[0];
+      memset(core_pixels, before ^ 0xff, sizeof(core_pixels));
+      memset(&info, 0, sizeof(info));
+      video_driver_build_info(&info);
+      harness_frame_stamp(&info);
+      video->current_video->frame(thr, core_pixels, VIDEO_SCALE_PACK(4, 4),
+            12344, sizeof(core_pixels) / 4, NULL, &info);
+      video_thread_wait_idle();
+      CHECK(thr->frame.slot[slot].count == 12344 && !thr->frame.slot[slot].dupe,
+            "null driver lost the real frame submission");
+      CHECK(thr->frame.slot[slot].buffer[0] == before,
+            "null driver copied unused core pixels");
+   }
    crop_tail.bpp = thr->info.source_fp16 ? 8 : (thr->info.rgb32 ? 4 : 2);
    thr->frame.pixel_capacity = 16;
    thr->frame.buffer_size = 16 * crop_tail.bpp;

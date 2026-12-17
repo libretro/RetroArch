@@ -3820,6 +3820,8 @@ extern video_driver_t video_network;
 extern video_driver_t video_hub75;
 extern video_driver_t video_oga;
 extern video_driver_t video_null;
+bool video_null_frame(void *data, const void *frame, unsigned dims,
+      uint64_t count, unsigned pitch, const char *msg, video_frame_info_t *info);
 
 extern const gfx_ctx_driver_t gfx_ctx_osmesa;
 extern const gfx_ctx_driver_t gfx_ctx_sdl1_gl;

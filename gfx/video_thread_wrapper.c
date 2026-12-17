@@ -5008,7 +5008,10 @@ static bool video_thread_frame(void *data, const void *frame_,
          if (zero_copy)
             thr->frame.zero_copy_count++;
       }
-      if (!zero_copy && src)
+      /* The null callback reads presentation metadata only. Publish the
+       * real frame as usual, without copying pixels no worker consumes. */
+      if (!zero_copy && src
+            && (thr->driver->frame != video_null_frame || filter_bpp || convert))
       {
          uint64_t c0 = timed ? (uint64_t)cpu_features_get_perf_counter() : 0;
          if (pitch == row_bytes && copy_stride == row_bytes)
