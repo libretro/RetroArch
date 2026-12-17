@@ -61,7 +61,7 @@ def main():
                     entries = sorted(set(re.findall(rb'\b((?:VS|PS|GS|CS)Main\w*)\s*\(',data)))
                     entries = [entry.decode() for entry in entries]
                     if name in ('planar11','planar11_array','planar12','nv12'):entries=['main']
-                if name=='views':entries=['VSMain','PSRect','PSLayer','PSAnaglyph','PSInterlaced']
+                if name=='views':entries=['VSMain','PSRect','PSLayer','PSAnaglyph','PSInterlaced']+(['PSCompose'] if model>=4 else [])
                 for entry in entries:
                     profile = stage(entry)+'_%d_0'%model
                     suffix = '.dxil' if model==6 else '.dxbc' if model>=4 else '.cso'

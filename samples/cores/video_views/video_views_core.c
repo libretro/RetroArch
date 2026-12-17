@@ -370,6 +370,9 @@ static enum hw_kind hw_kind   = HW_OFF;
 static bool hw_gl_compat;
 static bool hw_gles3;
 static bool hw_vk_srgb;
+#ifdef _WIN32
+static bool hw_d3d11_srgb;
+#endif
 static enum pattern_kind pattern = PATTERN_SOLID;
 static bool large_max;
 static bool rgb565;
@@ -1389,6 +1392,9 @@ static void read_options(void)
    hw_gl_compat = false;
    hw_gles3     = false;
    hw_vk_srgb   = false;
+#ifdef _WIN32
+   hw_d3d11_srgb = false;
+#endif
    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
    {
       if (!strcmp(var.value, "gl"))
@@ -1417,6 +1423,11 @@ static void read_options(void)
 #ifdef _WIN32
       else if (!strcmp(var.value, "d3d11"))
          hw_kind = HW_D3D11;
+      else if (!strcmp(var.value, "d3d11_srgb"))
+      {
+         hw_kind       = HW_D3D11;
+         hw_d3d11_srgb = true;
+      }
       else if (!strcmp(var.value, "d3d12"))
          hw_kind = HW_D3D12;
       else if (!strcmp(var.value, "d3d9"))
@@ -1584,7 +1595,7 @@ void retro_set_environment(retro_environment_t cb)
       { "video_views_test_map_change_frame",
         "Frames before the map changes; 60|5|10|30|180|300|600" },
       { "video_views_test_hw",
-        "Hardware rendering; off|gl|gl_topleft|gl_compat|vulkan|vulkan_keep|vulkan_srgb|d3d11|d3d12|d3d9|gles3" },
+        "Hardware rendering; off|gl|gl_topleft|gl_compat|vulkan|vulkan_keep|vulkan_srgb|d3d11|d3d11_srgb|d3d12|d3d9|gles3" },
       { "video_views_test_max",
         "Declared maximum size; normal|large" },
       { "video_views_test_fps",
@@ -1871,7 +1882,8 @@ static bool d3d_send(unsigned fw, unsigned fh)
       desc.Height             = th;
       desc.MipLevels          = 1;
       desc.ArraySize          = 1;
-      desc.Format             = DXGI_FORMAT_B8G8R8A8_UNORM;
+      desc.Format             = hw_d3d11_srgb
+         ? DXGI_FORMAT_B8G8R8A8_UNORM_SRGB : DXGI_FORMAT_B8G8R8A8_UNORM;
       desc.SampleDesc.Count   = 1;
       desc.Usage              = D3D11_USAGE_DEFAULT;
       desc.BindFlags          = D3D11_BIND_SHADER_RESOURCE;
@@ -3352,7 +3364,11 @@ static void stack_answer(unsigned status, int accepted)
    unsigned phase = frames_run > SCR_SWITCH_FRAME;
    unsigned held  = stack_held;
    if (accepted)
-      stack_held |= stack_pictures & ~scr_left_out;
+   {
+      stack_held = (stack_held & (stack_pictures | scr_left_out))
+         | (stack_pictures & ~scr_left_out);
+      stack_writes &= stack_held;
+   }
    if (     stack_sent == stack_prev_sent
          && status == (unsigned)last_status && accepted == last_accepted
          && stack_phase == phase && held == stack_held

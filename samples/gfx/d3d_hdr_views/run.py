@@ -79,6 +79,15 @@ HALF_SPREAD = 32
 # Cases under HALF, HDR10 only: name, video_views_test_screens, drivers
 HALF_CASES = (('none', 'noshader', ('d3d11', 'd3d12')),
               ('image', 'image', ('d3d11',)))
+E2E_DIR = os.path.join(HERE, '..', '..', 'cores', 'video_views', 'e2e')
+STACK_SDR_INIT = os.path.join(E2E_DIR, 'pass.slangp')
+STACK_SDR_RECOVER = os.path.join(E2E_DIR, 'screen_a.slangp')
+# Stack HDR transitions: mode_name, video_hdr_mode, hdr-writing preset,
+# drivers that advertise L2 blends on SDR presets.
+STACK_CASES = (
+    ('hdr10', '1', os.path.join(E2E_DIR, 'hdr10_pass.slangp'), ('d3d11',)),
+    ('scrgb', '2', os.path.join(E2E_DIR, 'stack_scrgb.slangp'), ('d3d11',)),
+)
 # The share of the main window each of the picture's red and blue
 # quarters must take at least
 IMAGE_SHARE = 0.002
@@ -104,7 +113,7 @@ def hue(r, g, b):
 
 
 def write_cfg(d, driver, mode, windows, screens=None, preset=False,
-              fmt=None):
+              fmt=None, port=None, extra_cfg=None):
     cfg = {
         'video_driver': driver,
         'video_context_driver': '',
@@ -152,6 +161,11 @@ def write_cfg(d, driver, mode, windows, screens=None, preset=False,
     }
     if preset:
         cfg['video_shader_enable'] = 'true'
+    if port is not None:
+        cfg['network_cmd_enable'] = 'true'
+        cfg['network_cmd_port'] = str(port)
+    if extra_cfg:
+        cfg.update(extra_cfg)
     with open(os.path.join(d, 'retroarch.cfg'), 'w') as f:
         for k in sorted(cfg):
             f.write('%s = "%s"\n' % (k, cfg[k]))
@@ -378,6 +392,199 @@ def run_case(exe, out_dir, driver, mode_name, mode, layout, windows,
     return errors
 
 
+def pq_encode(y):
+    """ST.2084 PQ OETF for luminance normalized to 10000 nits."""
+    m1 = 2610.0 / 16384.0
+    m2 = 2523.0 / 32.0
+    c1 = 3424.0 / 4096.0
+    c2 = 2413.0 / 128.0
+    c3 = 2392.0 / 128.0
+    ym = max(y, 0.0) ** m1
+    return ((c1 + c2 * ym) / (1.0 + c3 * ym)) ** m2
+
+
+def sdr_to_hdr_byte(v, mode_name, paper_white=400.0, max_nits=1000.0):
+    """Expected 8-bit swapchain code for grey SDR code v (0..255)."""
+    lin = (v / 255.0) ** 2.4
+    if mode_name == 'scrgb':
+        out = min(max(lin * (paper_white / 80.0), 0.0), 1.0)
+        return int(round(out * 255.0))
+    peak_ratio = max_nits / paper_white
+    if lin >= 0.0001:
+        denom = max(1.0 - lin * (1.0 - 1.0 / peak_ratio), 0.0001)
+        lin = lin / denom
+    out = min(max(pq_encode(lin * (paper_white / 10000.0)), 0.0), 1.0)
+    return int(round(out * 255.0))
+
+
+def log_text_in(d):
+    text = ''
+    for f in sorted(os.listdir(d)):
+        if f.endswith('.log'):
+            with open(os.path.join(d, f), errors='replace') as fh:
+                text += fh.read()
+    return text
+
+
+def center_rgb(shot):
+    i = ((H // 2) * W + (W // 2)) * 3
+    return (shot[i], shot[i + 1], shot[i + 2])
+
+
+def wait_settled(display, ra, timeout=45):
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline and ra.poll() is None:
+        time.sleep(1.5)
+        cur = grab(display)
+        if cur is None:
+            continue
+        if cur == last:
+            return cur
+        last = cur
+    return None
+
+
+def wait_log(d, ra, pred, timeout=45):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and ra.poll() is None:
+        if pred(log_text_in(d)):
+            return True
+        time.sleep(0.3)
+    return pred(log_text_in(d))
+
+
+def check_grey(errors, label, rgb, want, tol=6):
+    if any(abs(c - want) > tol for c in rgb):
+        errors.append('%s center pixel %s, want (%d, %d, %d) +/-%d'
+                      % (label, rgb, want, want, want, tol))
+
+
+def run_stack_case(exe, out_dir, driver, mode_name, mode, hdr_preset,
+                   supports_blends):
+    """Exercise SDR -> HDR-writing -> SDR preset transitions on stack_hdr."""
+    name = '%s-%s-stack' % (driver, mode_name)
+    d = tempfile.mkdtemp(prefix='ra-hdr-stack-')
+    port = E2E.free_port()
+    extra_cfg = {
+        'video_hdr_paper_white_nits': '400',
+        'video_hdr_max_nits': '1000',
+        'video_hdr_use_display_peak': 'false',
+        'video_hdr_expand_gamut': '0',
+        'video_scale_integer': 'false',
+        'aspect_ratio_index': '22',
+        'video_smooth': 'false',
+    }
+    write_cfg(d, driver, mode, 'false', 'stack_hdr', True,
+              port=port, extra_cfg=extra_cfg)
+    display = ':%d' % (90 + os.getpid() % 50)
+    xvfb = subprocess.Popen(['Xvfb', display, '-screen', '0',
+                             '%dx%dx24' % (W, H)],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL)
+    env = dict(os.environ, DISPLAY=display, WINEDEBUG='-all',
+               WINEDLLOVERRIDES='d3dcompiler_47=n', RETROARCH_DXGI_HDR='1')
+    run_log = open(os.path.join(out_dir, name + '.run.log'), 'w')
+    ra = None
+    shots = {}
+    errors = []
+    try:
+        time.sleep(1)
+        ra = subprocess.Popen(
+            ['wine', exe, '--config',
+             winpath(os.path.join(d, 'retroarch.cfg')),
+             '-L', winpath(E2E.CORE), '--verbose',
+             '--set-shader=' + winpath(STACK_SDR_INIT)],
+            cwd=os.path.dirname(exe), env=env,
+            stdout=run_log, stderr=subprocess.STDOUT)
+        if not wait_log(d, ra, lambda t: bool(E2E.STACK_RE.search(t))):
+            errors.append('core never logged stack state in SDR init phase')
+        shots['sdr0'] = wait_settled(display, ra)
+
+        applied = len(E2E.SHADER_APPLIED_RE.findall(log_text_in(d)))
+        E2E.send('SET_SHADER ' + winpath(hdr_preset), port)
+        if not wait_log(d, ra, lambda t: (
+                len(E2E.SHADER_APPLIED_RE.findall(t)) > applied)):
+            errors.append('HDR preset %s never applied'
+                          % os.path.basename(hdr_preset))
+        if not wait_log(d, ra, lambda t: any(
+                int(m[1]) == 1 and int(m[3], 16) == 0 and int(m[4], 16) == 0
+                for m in E2E.STACK_RE.findall(t))):
+            errors.append('core never entered baked phase=1 sent=0x0 under %s'
+                          % os.path.basename(hdr_preset))
+        shots['hdr'] = wait_settled(display, ra)
+
+        applied = len(E2E.SHADER_APPLIED_RE.findall(log_text_in(d)))
+        E2E.send('SET_SHADER ' + winpath(STACK_SDR_RECOVER), port)
+        if not wait_log(d, ra, lambda t: (
+                len(E2E.SHADER_APPLIED_RE.findall(t)) > applied)):
+            errors.append('SDR recovery preset never applied')
+        if supports_blends and not wait_log(d, ra, lambda t: any(
+                int(m[1]) == 1 and int(m[3], 16) == 4 and int(m[4], 16) == 0
+                for m in E2E.STACK_RE.findall(t))):
+            errors.append('core never resumed sending layer after SDR recovery')
+        shots['sdr1'] = wait_settled(display, ra)
+    finally:
+        if ra and ra.poll() is None:
+            ra.kill()
+        subprocess.run(['wineserver', '-k'], env=env,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        xvfb.kill()
+        xvfb.wait()
+        run_log.close()
+
+    text = ''
+    for f in sorted(os.listdir(d)):
+        if f.endswith('.log'):
+            shutil.copy(os.path.join(d, f),
+                        os.path.join(out_dir, '%s.%s' % (name, f)))
+            with open(os.path.join(d, f), errors='replace') as fh:
+                text += fh.read()
+    shutil.rmtree(d, ignore_errors=True)
+    errors += ['"%s" in the log' % line for line in ABSENT if line in text]
+
+    for tag, shot in shots.items():
+        if shot is None:
+            errors.append('no settled screen for phase %s' % tag)
+            continue
+        subprocess.run(['convert', '-size', '%dx%d' % (W, H), '-depth', '8',
+                        'rgb:-',
+                        os.path.join(out_dir, '%s-%s.png' % (name, tag))],
+                       input=shot)
+
+    caps = []
+    for m in E2E.BLEND_RE.findall(text):
+        val = int(m, 16)
+        if not caps or caps[-1] != val:
+            caps.append(val)
+    matches = E2E.STACK_RE.findall(text)
+    if sum(row[0] == '1' for row in matches) != 1:
+        errors.append('expected one uninterrupted core run starting at frame 1')
+
+    want_caps = [E2E.ALL_BLENDS, 0, E2E.ALL_BLENDS] if supports_blends else [0]
+    if caps != want_caps:
+        errors.append('blend masks %s, want %s'
+                      % ([hex(v) for v in caps], [hex(v) for v in want_caps]))
+
+    if shots.get('hdr') is not None:
+        check_grey(errors, 'hdr preset', center_rgb(shots['hdr']), 100, tol=5)
+    if supports_blends:
+        if shots.get('sdr0') is not None:
+            want0 = sdr_to_hdr_byte(100, mode_name)
+            check_grey(errors, 'sdr init', center_rgb(shots['sdr0']),
+                       want0, tol=6)
+        if shots.get('sdr1') is not None:
+            want1 = sdr_to_hdr_byte(28, mode_name)
+            check_grey(errors, 'sdr recover', center_rgb(shots['sdr1']),
+                       want1, tol=6)
+    else:
+        if shots.get('sdr1') is not None:
+            want1 = sdr_to_hdr_byte(155, mode_name)
+            check_grey(errors, 'control sdr recover',
+                       center_rgb(shots['sdr1']), want1, tol=6)
+    return errors
+
+
 def main():
     if len(sys.argv) < 3:
         print(__doc__)
@@ -422,6 +629,17 @@ def main():
                     print('    ' + e)
             else:
                 print('PASS %s %s source' % (driver, fmt))
+        for mode_name, mode, hdr_preset, blend_drivers in STACK_CASES:
+            errors = run_stack_case(exe, out_dir, driver, mode_name, mode,
+                                    hdr_preset, driver in blend_drivers)
+            what = '%s %s stack' % (driver, mode_name)
+            if errors:
+                fails += 1
+                print('FAIL %s' % what)
+                for e in errors:
+                    print('    ' + e)
+            else:
+                print('PASS %s' % what)
     print('d3d_hdr_views: %s' % ('%d case(s) failed' % fails if fails
                                   else 'all cases passed'))
     return 1 if fails else 0

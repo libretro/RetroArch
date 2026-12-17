@@ -61,7 +61,7 @@
     "gfx/drivers/d3d_sm4_shaders/opaque_sm4.hlsl.h": "b09dc2c0403068bdbf809e08905e9e5abb122bb264c8bf68153f052e6e2b8542",
     "gfx/drivers/d3d_sm4_shaders/planar_sm4.hlsl": "5ec1dfd968324024318d9be96ad103c1bc7ef00a5fbeb3f4f9195fa80c9086e3",
     "gfx/drivers/d3d_sm4_shaders/sprite_sm4.hlsl.h": "961e1af4448b815d244ab2e1cd5a8ca87459cc8e952e10794cbfd0185442ff6b",
-    "gfx/drivers/d3d_sm4_shaders/views_sm4.hlsl.h": "d12d62154571f1846f6ec4e815ef5e2569ed47af6af1558a872e2e41ceddf1cb",
+    "gfx/drivers/d3d_sm4_shaders/views_sm4.hlsl.h": "902a76a1c9950173e05ccf3b38f65c40058a0894e373430a386eb97ad83a4185",
     "gfx/drivers/d3d_sm4_shaders/effects/bloom_sm4.hlsl.h": "9133d176d0309042cf6fd3f72c74762103ec101c838b702c8312aeb9bbd8bb63",
     "gfx/drivers/d3d_sm4_shaders/effects/bokeh_sm4.hlsl.h": "87d6741bdb7a9f18404f08417fe1e2473f8aa3f72edd916866a1df03ca03c6d7",
     "gfx/drivers/d3d_sm4_shaders/effects/ribbon_simple_sm4.hlsl.h": "b1b0effdb1ca9ca59956ea9a864ccf959c258774d6fad7ab0acf0899fa6d84b1",
@@ -334,10 +334,10 @@
       "profile": "vs_6_0",
       "file": "precompiled/views.VSMain.dxil",
       "bytes": 2624,
-      "sha256": "3ffc03fc8d789890803f1fa0e2c08c49ca94f638dbe2221ba69afda3d091b6e3",
-      "source_fingerprint": "64a2979293227d1f",
-      "source_bytes": 1490,
-      "source_sha256": "eb718971e7e397b4994d8668d0188c126f72cf5038142934c761b7391566dc52",
+      "sha256": "84423fa98e3a977b6482c2587fc467723e82b37fad72addc533980cd6db306ce",
+      "source_fingerprint": "5b5e05d4cba425ad",
+      "source_bytes": 2664,
+      "source_sha256": "cd5a65279d3f592ac48a6d81de0217091e40b4d8511a17f71203b9375ccfdf73",
       "raster_fallback": false
     },
     {
@@ -346,10 +346,10 @@
       "profile": "ps_6_0",
       "file": "precompiled/views.PSRect.dxil",
       "bytes": 2508,
-      "sha256": "31392fbb508eaac1134414d2cbe4176bc3e835c1b04130cb850b22bff0ad17d2",
-      "source_fingerprint": "64a2979293227d1f",
-      "source_bytes": 1490,
-      "source_sha256": "eb718971e7e397b4994d8668d0188c126f72cf5038142934c761b7391566dc52",
+      "sha256": "eba007a54d6ea3dda00521c7384305789d1a4f89f94fb8abde0c233fd262a65a",
+      "source_fingerprint": "5b5e05d4cba425ad",
+      "source_bytes": 2664,
+      "source_sha256": "cd5a65279d3f592ac48a6d81de0217091e40b4d8511a17f71203b9375ccfdf73",
       "raster_fallback": false
     },
     {
@@ -359,9 +359,9 @@
       "file": "precompiled/views.PSLayer.dxil",
       "bytes": 2188,
       "sha256": "a9852fdba1424cff3dafaa0a61a863594630db7c6539ad7fce209eae38aec086",
-      "source_fingerprint": "64a2979293227d1f",
-      "source_bytes": 1490,
-      "source_sha256": "eb718971e7e397b4994d8668d0188c126f72cf5038142934c761b7391566dc52",
+      "source_fingerprint": "5b5e05d4cba425ad",
+      "source_bytes": 2664,
+      "source_sha256": "cd5a65279d3f592ac48a6d81de0217091e40b4d8511a17f71203b9375ccfdf73",
       "raster_fallback": false
     },
     {
@@ -371,9 +371,9 @@
       "file": "precompiled/views.PSAnaglyph.dxil",
       "bytes": 2600,
       "sha256": "9b5f9fc8000aad2fa43ddd4e6017a57e8c670e758a4995f21d0bee5e2af2f8f1",
-      "source_fingerprint": "64a2979293227d1f",
-      "source_bytes": 1490,
-      "source_sha256": "eb718971e7e397b4994d8668d0188c126f72cf5038142934c761b7391566dc52",
+      "source_fingerprint": "5b5e05d4cba425ad",
+      "source_bytes": 2664,
+      "source_sha256": "cd5a65279d3f592ac48a6d81de0217091e40b4d8511a17f71203b9375ccfdf73",
       "raster_fallback": false
     },
     {
@@ -383,9 +383,21 @@
       "file": "precompiled/views.PSInterlaced.dxil",
       "bytes": 2400,
       "sha256": "5aabb26f3530ae63e31fb0f93942d0db9a60da489e529e6df54306047c64b235",
-      "source_fingerprint": "64a2979293227d1f",
-      "source_bytes": 1490,
-      "source_sha256": "eb718971e7e397b4994d8668d0188c126f72cf5038142934c761b7391566dc52",
+      "source_fingerprint": "5b5e05d4cba425ad",
+      "source_bytes": 2664,
+      "source_sha256": "cd5a65279d3f592ac48a6d81de0217091e40b4d8511a17f71203b9375ccfdf73",
+      "raster_fallback": false
+    },
+    {
+      "program": "views",
+      "entry": "PSCompose",
+      "profile": "ps_6_0",
+      "file": "precompiled/views.PSCompose.dxil",
+      "bytes": 3568,
+      "sha256": "f70b1d0f8685436a4d331c91e564d6f1aae1671397c0a132aa362bf39080a7d2",
+      "source_fingerprint": "5b5e05d4cba425ad",
+      "source_bytes": 2664,
+      "source_sha256": "cd5a65279d3f592ac48a6d81de0217091e40b4d8511a17f71203b9375ccfdf73",
       "raster_fallback": false
     },
     {
