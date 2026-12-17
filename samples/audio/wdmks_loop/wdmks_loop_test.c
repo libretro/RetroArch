@@ -1332,10 +1332,13 @@ static void run_presentation_gap(bool threaded)
 {
    wdmks_t w;
    loop_setup(&w);
-   w.rt_presentation = true;
+   report_position = true;
+   device_position[0] = 0;
+   device_position[1] = 999;
+   wdmks_rt_probe_presentation(&w);
+   check(w.rt_presentation, "timestamped frame zero selects the presentation clock");
    if (threaded)
       w.rt_thread = (sthread_t*)(uintptr_t)1;
-   report_position = true;
    device_position[0] = 9000;
    device_position[1] = 1000;
    if (threaded)
@@ -1348,8 +1351,14 @@ static void run_presentation_gap(bool threaded)
    check(wdmks_frames_consumed(&w) == 9000,
          "missed presentation sample preserves the absolute frame count");
    report_position = true;
-   device_position[0] += 3;
-   device_position[1] += 10;
+   device_position[0] = 0;
+   device_position[1] = 0;
+   if (threaded)
+      wdmks_rt_pump_once(&w);
+   check(wdmks_frames_consumed(&w) == 9000,
+         "untimestamped presentation reply preserves the last frame count");
+   device_position[0] = 9003;
+   device_position[1] = 1010;
    if (threaded)
       wdmks_rt_pump_once(&w);
    check(wdmks_frames_consumed(&w) == 9003, "presentation count resumes at the device position");

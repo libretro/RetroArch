@@ -2079,7 +2079,7 @@ static bool wdmks_rt_presentation(wdmks_t *w, uint64_t *frames,
 
    if (     !DeviceIoControl(w->stream.handle, RA_IOCTL_KS_PROPERTY,
                &inn, sizeof(inn), &out, sizeof(out), &written, NULL)
-         || written < sizeof(out))
+         || written < sizeof(out) || !out.u64QPCPosition)
       return false;
 
    *frames = out.u64PositionInBlocks;
@@ -2094,7 +2094,7 @@ static void wdmks_rt_probe_presentation(wdmks_t *w)
    uint64_t frames = 0, qpc = 0;
 
    w->rt_presentation = true;
-   if (wdmks_rt_presentation(w, &frames, &qpc) && qpc)
+   if (wdmks_rt_presentation(w, &frames, &qpc))
    {
       RARCH_LOG("[WDM-KS] Presentation position: available, and the"
             " device timestamps it - the wrapping cursor is not used"
