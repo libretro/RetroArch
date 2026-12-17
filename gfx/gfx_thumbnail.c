@@ -21,6 +21,7 @@
  */
 
 #include <memory/mem_stats.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
@@ -1965,14 +1966,13 @@ unsigned gfx_thumbnail_downscale_cap(void)
 #ifdef HAVE_OZONE
 void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_data,
       playlist_t *playlist, size_t idx, gfx_thumbnail_t *thumbnail,
-      unsigned upscale_threshold)
+      unsigned upscale_threshold, unsigned *downscale_cap)
 {
    const char *path = NULL;
    enum image_type_enum type;
    struct texture_image *img;
    gfx_thumbnail_tag_t *tag;
    image_texture_request_t req;
-   unsigned cap;
 
    if (!gfx_thumbnail_set_content_playlist(path_data, playlist, idx)
          || !gfx_thumbnail_is_enabled(path_data, GFX_THUMBNAIL_RIGHT)
@@ -1985,8 +1985,9 @@ void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_data,
    if (!(img = (struct texture_image*)calloc(1, sizeof(*img))))
       return;
    gfx_surface_image_request(&req, gfx_thumbnail_use_rgba(), GFX_SURFACE_REQ_HDR);
-   cap = gfx_thumbnail_downscale_cap();
-   if (!image_texture_load_request_sink(img, path, &req, cap,
+   if (*downscale_cap == UINT_MAX)
+      *downscale_cap = gfx_thumbnail_downscale_cap();
+   if (!image_texture_load_request_sink(img, path, &req, *downscale_cap,
             &image_texture_downscale_sink)
          || !(tag = (gfx_thumbnail_tag_t*)calloc(1, sizeof(*tag))))
    {
@@ -1994,7 +1995,7 @@ void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_data,
       free(img);
       return;
    }
-   image_texture_scale(img, upscale_threshold, cap);
+   image_texture_scale(img, upscale_threshold, *downscale_cap);
    tag->thumbnail = thumbnail;
    tag->list_id = gfx_thumb_st.list_id;
    strlcpy(tag->path, path, sizeof(tag->path));

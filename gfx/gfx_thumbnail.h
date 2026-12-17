@@ -476,10 +476,10 @@ bool gfx_thumbnail_reset_if_orphaned(gfx_thumbnail_t *thumbnail);
 unsigned gfx_thumbnail_downscale_cap(void);
 
 #ifdef HAVE_OZONE
-/* Try a local still for a newly allocated cover before its first draw. */
+/* Share downscale_cap across the opening batch, starting at UINT_MAX. */
 void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_data,
       playlist_t *playlist, size_t idx, gfx_thumbnail_t *thumbnail,
-      unsigned upscale_threshold);
+      unsigned upscale_threshold, unsigned *downscale_cap);
 #endif
 
 void gfx_thumbnail_request(

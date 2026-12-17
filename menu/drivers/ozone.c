@@ -18,6 +18,7 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <limits.h>
 #include <memory/mempool.h>
 #include <retro_miscellaneous.h>
 #include <retro_inline.h>
@@ -13015,6 +13016,7 @@ static void ozone_update_covers(ozone_handle_t *ozone,
 {
    size_t i;
    size_t selection;
+   unsigned downscale_cap = UINT_MAX;
    bool refresh;
    bool initial_range = ozone->cover_first == ozone->cover_end;
    bool requests_cancelled = false;
@@ -13103,7 +13105,7 @@ static void ozone_update_covers(ozone_handle_t *ozone,
             if (y < bottom && y + OZONE_NODE_HEIGHT(node) - ozone->dimensions.entry_spacing > top)
                gfx_thumbnail_load_initial_cover(ozone->cover_path, playlist,
                      list->list[i].entry_idx, &node->cover->image,
-                     settings->uints.gfx_thumbnail_upscale_threshold);
+                     settings->uints.gfx_thumbnail_upscale_threshold, &downscale_cap);
          }
       }
       if (show_sublabel || active_content)
