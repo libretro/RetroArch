@@ -1611,7 +1611,6 @@ static void gfx_widgets_draw_task_msg(
 
    unsigned msg_queue_height         = p_dispwidget->msg_queue_height;
    unsigned text_color;
-   unsigned bar_width;
 
    unsigned rect_margin;
    unsigned rect_x;
@@ -1623,31 +1622,46 @@ static void gfx_widgets_draw_task_msg(
    float *msg_queue_current_background;
    float *msg_queue_current_progress;
 
-   size_t _len                       = 0;
-   unsigned task_percentage_offset   = 0;
-   char task_percentage[16]          = "";
-   bool draw_msg_new                 = msg->msg_new != NULL;
-   bool msg_alternative              = msg->alternative_look;
+   /* Fixed-size rows avoid formatting and pointer relocations. */
+   static const char percentages[][5] = {
+      "0%", "1%", "2%", "3%", "4%", "5%", "6%", "7%", "8%", "9%",
+      "10%", "11%", "12%", "13%", "14%", "15%", "16%", "17%", "18%", "19%",
+      "20%", "21%", "22%", "23%", "24%", "25%", "26%", "27%", "28%", "29%",
+      "30%", "31%", "32%", "33%", "34%", "35%", "36%", "37%", "38%", "39%",
+      "40%", "41%", "42%", "43%", "44%", "45%", "46%", "47%", "48%", "49%",
+      "50%", "51%", "52%", "53%", "54%", "55%", "56%", "57%", "58%", "59%",
+      "60%", "61%", "62%", "63%", "64%", "65%", "66%", "67%", "68%", "69%",
+      "70%", "71%", "72%", "73%", "74%", "75%", "76%", "77%", "78%", "79%",
+      "80%", "81%", "82%", "83%", "84%", "85%", "86%", "87%", "88%", "89%",
+      "90%", "91%", "92%", "93%", "94%", "95%", "96%", "97%", "98%", "99%",
+      "100%"
+   };
+   const char *label = NULL;
+   bool draw_msg_new = msg->msg_new != NULL;
+   bool msg_alternative = msg->alternative_look;
+   bool finished = (msg->flags & DISPWIDG_FLAG_TASK_FINISHED) != 0;
+   unsigned progress = (unsigned)msg->task_progress;
+   bool show_progress = !finished && progress < ARRAY_SIZE(percentages);
 
-   if (msg->flags & DISPWIDG_FLAG_TASK_FINISHED)
+   if (show_progress)
+      label = percentages[progress];
+   else if (finished && (msg->flags & DISPWIDG_FLAG_TASK_ERROR))
+      label = msg_hash_to_str(MSG_ERROR);
+
+   if (msg_alternative)
+      rect_width = video_width;
+   else
    {
-      if (msg->flags & DISPWIDG_FLAG_TASK_ERROR)
-         _len = strlcpy(task_percentage, msg_hash_to_str(MSG_ERROR), sizeof(task_percentage));
+      size_t len = show_progress ? (progress < 10 ? 2 : progress < 100 ? 3 : 4)
+            : (label ? strlen(label) : 0);
+      rect_width = p_dispwidget->simple_widget_padding + msg->width
+            + p_dispwidget->msg_queue_icon_size_x / 2
+            + (unsigned)(p_dispwidget->gfx_widget_fonts.msg_queue.glyph_width * len);
    }
-   else if (msg->task_progress >= 0 && msg->task_progress <= 100)
-      _len = snprintf(task_percentage, sizeof(task_percentage),
-            "%i%%", msg->task_progress);
-
-   task_percentage_offset = (unsigned)(p_dispwidget->gfx_widget_fonts.msg_queue.glyph_width * _len);
-   rect_width             = (msg_alternative)
-         ? video_width
-         : p_dispwidget->simple_widget_padding + msg->width + (p_dispwidget->msg_queue_icon_size_x / 2) + task_percentage_offset;
-   bar_width              = rect_width * msg->task_progress / 100.0f;
    text_color             = COLOR_TEXT_ALPHA(TEXT_COLOR_INFO, (unsigned)(msg->alpha * 255.0f));
 
    /* Rect */
-   if (     msg->flags & DISPWIDG_FLAG_TASK_FINISHED
-         && msg_alternative)
+   if (finished && msg_alternative)
       msg_queue_current_background = msg_queue_task_progress;
    else
       msg_queue_current_background = msg_queue_background;
@@ -1695,10 +1709,9 @@ static void gfx_widgets_draw_task_msg(
          );
 
    /* Progress bar */
-   if (    !(msg->flags & DISPWIDG_FLAG_TASK_FINISHED)
-         && (msg->task_progress >= 0)
-         && (msg->task_progress <= 100))
+   if (show_progress)
    {
+      unsigned bar_width = rect_width * progress / 100.0f;
       msg_queue_current_progress = msg_queue_task_progress;
 
       gfx_display_set_alpha(msg_queue_current_progress, msg->alpha);
@@ -1811,18 +1824,20 @@ static void gfx_widgets_draw_task_msg(
                gfx_display_output_dims(p_disp, video_dims));
    }
 
-   /* Progress text */
-   text_color = COLOR_TEXT_ALPHA(TEXT_COLOR_INFO, (unsigned)(msg->alpha * 128));
-   gfx_widgets_draw_text(&p_dispwidget->gfx_widget_fonts.msg_queue,
-      task_percentage,
-      rect_x + rect_width - (msg_alternative
-            ? p_dispwidget->gfx_widget_fonts.msg_queue.glyph_width * 3
-            : p_dispwidget->gfx_widget_fonts.msg_queue.glyph_width),
-      text_y_base,
-      video_dims,
-      text_color,
-      TEXT_ALIGN_RIGHT,
-      true);
+   if (label)
+   {
+      text_color = COLOR_TEXT_ALPHA(TEXT_COLOR_INFO, (unsigned)(msg->alpha * 128));
+      gfx_widgets_draw_text(&p_dispwidget->gfx_widget_fonts.msg_queue,
+         label,
+         rect_x + rect_width - (msg_alternative
+               ? p_dispwidget->gfx_widget_fonts.msg_queue.glyph_width * 3
+               : p_dispwidget->gfx_widget_fonts.msg_queue.glyph_width),
+         text_y_base,
+         video_dims,
+         text_color,
+         TEXT_ALIGN_RIGHT,
+         true);
+   }
 }
 
 static void gfx_widgets_draw_regular_msg(

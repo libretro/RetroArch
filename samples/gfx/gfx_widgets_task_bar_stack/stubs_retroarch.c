@@ -85,7 +85,7 @@ video_driver_state_t *video_state_get_ptr(void)
 { return (video_driver_state_t*)s_video_state; }
 
 const char *msg_hash_to_str(enum msg_hash_enums msg)
-{ (void)msg; return "stub message"; }
+{ return msg == MSG_ERROR ? "Long translated error" : "stub message"; }
 
 unsigned *msg_hash_get_uint(enum msg_hash_action type)
 { static unsigned v; (void)type; return &v; }

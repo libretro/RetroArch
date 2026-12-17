@@ -482,9 +482,59 @@ static void test_delayed_handoff(void)
       }
 }
 
+static void test_progress_labels(bool alternative)
+{
+   retro_task_t task;
+   disp_widget_msg_t *widget;
+   char title[] = "Progress";
+   int i;
+
+   if (!widgets_up())
+   {
+      CHECK(false, "progress widget init");
+      return;
+   }
+   harness_task_init(&task, 101, title, 0, alternative);
+   task_push(&task);
+   pump(4);
+   widget = task_widget(&task);
+   CHECK(widget, "progress widget created");
+   if (widget)
+   {
+      for (i = -1; i <= 101; i++)
+      {
+         char expected[16];
+         widget->task_progress = (int8_t)i;
+         text_record_reset();
+         pump(1);
+         CHECK(y_of(title) >= 0, "progress title drawn");
+         if (i < 0 || i > 100)
+            CHECK(text_record_count() == 1, "unknown progress hides percentage");
+         else
+         {
+            snprintf(expected, sizeof(expected), "%d%%", i);
+            CHECK(y_of(expected) >= 0, "percentage matches progress");
+         }
+      }
+      widget->task_progress = 100;
+      widget->flags |= DISPWIDG_FLAG_TASK_FINISHED;
+      text_record_reset();
+      pump(1);
+      CHECK(text_record_count() == 1 && y_of(title) >= 0,
+            "completed task hides percentage");
+      widget->flags |= DISPWIDG_FLAG_TASK_ERROR;
+      text_record_reset();
+      pump(1);
+      CHECK(y_of("Long translated error") >= 0, "full translated error label");
+   }
+   gfx_widgets_deinit(false);
+}
+
 int main(void)
 {
    task_queue_init(false, NULL);
+   test_progress_labels(false);
+   test_progress_labels(true);
    test_two_concurrent_task_bars();
    test_title_churn(true);
    test_title_churn(false);
