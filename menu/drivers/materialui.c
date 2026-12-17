@@ -667,7 +667,9 @@ typedef struct materialui_handle
    /* Pointer info */
    menu_input_pointer_t pointer;                      /* int64_t alignment */
    menu_media_controls_t media;
-   gfx_thumbnail_t browser_thumbnail;
+   gfx_thumbnail_t browser_slots[2];
+   gfx_thumbnail_t *browser_thumbnail;
+   gfx_thumbnail_t *previous_picture;
    retro_time_t browser_preview_due;
    char browser_path[PATH_MAX_LENGTH];
    size_t browser_directory_len; /* excludes any separator added by the join */
@@ -4940,7 +4942,7 @@ static void materialui_media_settings_show(void *user)
          /* The original file disappeared. Leave the browser at its
           * current selection without playing the replacement row. */
          menu_media_controls_cancel(&mui->media);
-         gfx_thumbnail_reset(&mui->browser_thumbnail);
+         gfx_thumbnail_reset(mui->browser_thumbnail);
          mui->flags |= MUI_FLAG_NEED_COMPUTE;
          return;
       }
@@ -4968,10 +4970,10 @@ static void materialui_request_browser_media(materialui_handle_t *mui, bool musi
    mui->browser_suspended = false;
 #ifdef HAVE_AUDIOMIXER
    if (music_view)
-      gfx_thumbnail_request_music_file(mui->browser_path, &mui->browser_thumbnail);
+      gfx_thumbnail_request_music_file(mui->browser_path, mui->browser_thumbnail);
    else
 #endif
-      gfx_thumbnail_request_file(mui->browser_path, &mui->browser_thumbnail,
+      gfx_thumbnail_request_file(mui->browser_path, mui->browser_thumbnail,
             config_get_ptr()->uints.gfx_thumbnail_upscale_threshold);
 }
 
@@ -5013,6 +5015,15 @@ static size_t materialui_history_directory(const char *path,
    return *name - path;
 }
 
+static void materialui_release_previous_picture(materialui_handle_t *mui)
+{
+   if (mui->previous_picture)
+   {
+      gfx_thumbnail_reset(mui->previous_picture);
+      mui->previous_picture = NULL;
+   }
+}
+
 static void materialui_browser_update(materialui_handle_t *mui,
       struct menu_state *menu_st, bool opening)
 {
@@ -5034,16 +5045,16 @@ static void materialui_browser_update(materialui_handle_t *mui,
    /* A missing browser file will never publish a playback target.
     * Release the selection so navigation can load another file. */
    if (mui->media.settings_returning && *mui->browser_path
-         && mui->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_MISSING)
+         && mui->browser_thumbnail->status == GFX_THUMBNAIL_STATUS_MISSING)
       mui->media.settings_returning = false;
    if (menu_media_controls_settings_active(&mui->media))
    {
       /* A context reset may have discarded the viewer texture. Reload
        * its saved path without consulting the settings menu selection. */
       if (mui->media.settings_returning && viewing && *mui->browser_path
-            && mui->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN)
+            && mui->browser_thumbnail->status == GFX_THUMBNAIL_STATUS_UNKNOWN)
          materialui_request_browser_media(mui, menu_media_music_supported(mui->browser_path));
-      gfx_thumbnail_animate(&mui->browser_thumbnail, menu_driver_get_current_time());
+      gfx_thumbnail_animate(mui->browser_thumbnail, menu_driver_get_current_time());
       return;
    }
    if ((mui->flags & MUI_FLAG_IS_FILE_LIST) && list && stack && stack->size
@@ -5098,7 +5109,7 @@ static void materialui_browser_update(materialui_handle_t *mui,
       mui->browser_name_music = false;
       /* History supplies the full path on every frame. Reuse its
        * components only while the selected path still matches. */
-      if (!mui->browser_thumbnail.music_player
+      if (!mui->browser_thumbnail->music_player
             && string_is_equal(name, mui->browser_path))
       {
          directory = mui->browser_path;
@@ -5123,7 +5134,7 @@ static void materialui_browser_update(materialui_handle_t *mui,
          mui->pointer_press_cancelled = true;
       if (*mui->browser_path)
       {
-         gfx_thumbnail_reset(&mui->browser_thumbnail);
+         gfx_thumbnail_reset(mui->browser_thumbnail);
          materialui_hide_fullscreen_thumbnails(mui, false);
       }
       mui->browser_path[0] = '\0';
@@ -5136,7 +5147,7 @@ static void materialui_browser_update(materialui_handle_t *mui,
    if (mui->pointer_press_in_preview && !mui->browser_preview)
       mui->pointer_press_cancelled = true;
    if (!same_directory || !same_name
-         || music_view != (mui->browser_thumbnail.music_player != NULL))
+         || music_view != (mui->browser_thumbnail->music_player != NULL))
    {
       /* A redraw can replace the file between press and release. */
       if (mui->pointer_press_in_preview)
@@ -5146,7 +5157,23 @@ static void materialui_browser_update(materialui_handle_t *mui,
       if (!(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
             && mui->fullscreen_thumbnail_alpha > 0.0f)
          materialui_hide_fullscreen_thumbnails(mui, false);
-      gfx_thumbnail_reset(&mui->browser_thumbnail);
+      /* Keep at most one decoded still while paging. Requests and
+       * animations retain their original thumbnail addresses. */
+      if (!(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+            || type == IMAGE_TYPE_NONE || type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM)
+         materialui_release_previous_picture(mui);
+      else if (mui->browser_thumbnail->status == GFX_THUMBNAIL_STATUS_AVAILABLE
+            && mui->browser_thumbnail->texture && !mui->browser_thumbnail->anim
+            && !mui->browser_thumbnail->anim_player && !mui->browser_thumbnail->music_player
+            && !mui->browser_thumbnail->dvd_player
+            && mui->browser_name_type != IMAGE_TYPE_MP4 && mui->browser_name_type != IMAGE_TYPE_WEBM)
+      {
+         materialui_release_previous_picture(mui);
+         mui->previous_picture = mui->browser_thumbnail;
+         mui->browser_thumbnail = mui->previous_picture == &mui->browser_slots[0]
+               ? &mui->browser_slots[1] : &mui->browser_slots[0];
+      }
+      gfx_thumbnail_reset(mui->browser_thumbnail);
       mui->browser_suspended = false;
       mui->browser_preview_due = 0;
       /* Changing playback mode alone does not change the path. */
@@ -5189,13 +5216,13 @@ static void materialui_browser_update(materialui_handle_t *mui,
    }
 
    /* The selected picture may have been repaired since a failed preview. */
-   if (opening && mui->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_MISSING
+   if (opening && mui->browser_thumbnail->status == GFX_THUMBNAIL_STATUS_MISSING
          && menu_media_selected_is_image(menu_st))
-      gfx_thumbnail_reset(&mui->browser_thumbnail);
+      gfx_thumbnail_reset(mui->browser_thumbnail);
 
    /* Resolve the path even when previews are disabled, but avoid
     * opening a decoder or queuing an image until it can be shown. */
-   if (mui->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN)
+   if (mui->browser_thumbnail->status == GFX_THUMBNAIL_STATUS_UNKNOWN)
    {
       /* Skip files passed during rapid navigation. Explicit opens
        * and already loaded previews never wait for the stream delay. */
@@ -5216,21 +5243,26 @@ static void materialui_browser_update(materialui_handle_t *mui,
       }
       materialui_request_browser_media(mui, music_view);
    }
+   if (mui->previous_picture &&
+         (mui->browser_thumbnail->status == GFX_THUMBNAIL_STATUS_MISSING ||
+          (mui->browser_thumbnail->status == GFX_THUMBNAIL_STATUS_AVAILABLE &&
+           mui->browser_thumbnail->texture)))
+      materialui_release_previous_picture(mui);
    if (mui->browser_preview || (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS))
    {
       if (mui->browser_suspended)
       {
-         gfx_thumbnail_set_paused(&mui->browser_thumbnail, mui->browser_resume_paused,
+         gfx_thumbnail_set_paused(mui->browser_thumbnail, mui->browser_resume_paused,
                menu_driver_get_current_time());
          mui->browser_suspended = false;
       }
-      gfx_thumbnail_animate(&mui->browser_thumbnail, menu_driver_get_current_time());
+      gfx_thumbnail_animate(mui->browser_thumbnail, menu_driver_get_current_time());
    }
    else if (!mui->browser_suspended && gfx_thumbnail_get_playback_state(
-            &mui->browser_thumbnail, menu_driver_get_current_time(), &state))
+            mui->browser_thumbnail, menu_driver_get_current_time(), &state))
    {
       mui->browser_resume_paused = state.paused;
-      gfx_thumbnail_set_paused(&mui->browser_thumbnail, true, menu_driver_get_current_time());
+      gfx_thumbnail_set_paused(mui->browser_thumbnail, true, menu_driver_get_current_time());
       mui->browser_suspended = true;
    }
 }
@@ -6411,11 +6443,11 @@ static void materialui_render_menu_entry_default(
    /* Fit the selected media into the leading icon column. Keep the
     * ordinary file icon until the first frame is ready. */
    if (entry_selected && !mui->browser_pane_width && mui->browser_preview
-         && mui->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_AVAILABLE
-         && mui->browser_thumbnail.texture)
+         && mui->browser_thumbnail->status == GFX_THUMBNAIL_STATUS_AVAILABLE
+         && mui->browser_thumbnail->texture)
    {
       unsigned side = MIN(mui->icon_size, node->entry_height) * 3 / 4;
-      gfx_thumbnail_draw(userdata, video_dims, &mui->browser_thumbnail,
+      gfx_thumbnail_draw(userdata, video_dims, mui->browser_thumbnail,
             entry_x + (int)mui->landscape_optimization.entry_margin
                + (mui->margin + mui->icon_size - side) / 2.0f,
             entry_y + (node->entry_height - side) / 2.0f,
@@ -6506,7 +6538,7 @@ static void materialui_render_menu_entry_default(
             draw_text_outside || (sublabel_y < 0));
    }
    else if (entry_selected && !mui->browser_pane_width && mui->browser_preview
-         && mui->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_MISSING
+         && mui->browser_thumbnail->status == GFX_THUMBNAIL_STATUS_MISSING
          && (entry_type == FILE_TYPE_IMAGEVIEWER || entry_type == FILE_TYPE_IMAGE)
          && mui->font_data.hint.glyph_width > 0
          && usable_width >= (int)mui->font_data.hint.glyph_width)
@@ -7901,12 +7933,12 @@ static void materialui_render_browser_pane(materialui_handle_t *mui,
    gfx_display_draw_quad(disp, userdata, dims, x, header,
          VIDEO_SCALE_PACK(mui->entry_divider_width, bottom - header), dims,
          mui->colors.entry_divider, NULL);
-   if (mui->browser_preview && mui->browser_thumbnail.texture)
-      gfx_thumbnail_draw(userdata, dims, &mui->browser_thumbnail,
+   if (mui->browser_preview && mui->browser_thumbnail->texture)
+      gfx_thumbnail_draw(userdata, dims, mui->browser_thumbnail,
             x + (int)pad, header + pad, VIDEO_SCALE_PACK(width - 2 * pad, height),
             GFX_THUMBNAIL_ALIGN_CENTRE, mui->transition_alpha, 1.0f, NULL);
    else if (mui->browser_preview
-         && mui->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_MISSING
+         && mui->browser_thumbnail->status == GFX_THUMBNAIL_STATUS_MISSING
          && (item->type == FILE_TYPE_IMAGEVIEWER || item->type == FILE_TYPE_IMAGE)
          && mui->font_data.hint.glyph_width > 0)
    {
@@ -9119,7 +9151,7 @@ static bool materialui_get_selected_thumbnails(
 
    if (*mui->browser_path)
    {
-      *primary_thumbnail = *secondary_thumbnail = &mui->browser_thumbnail;
+      *primary_thumbnail = *secondary_thumbnail = mui->browser_thumbnail;
       return true;
    }
 
@@ -9159,6 +9191,7 @@ static void materialui_hide_fullscreen_thumbnails(
 {
    uintptr_t alpha_tag = (uintptr_t)&mui->fullscreen_thumbnail_alpha;
    mui->artwork_position_until = 0;
+   materialui_release_previous_picture(mui);
 
    /* Back may close the viewer before the finger lifts. Do not pass
     * that release through to the browser underneath. */
@@ -9166,9 +9199,9 @@ static void materialui_hide_fullscreen_thumbnails(
       materialui_cancel_pointer_press(mui);
 
 #ifdef HAVE_AUDIOMIXER
-   if ((mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS) && mui->browser_thumbnail.music_player
+   if ((mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS) && mui->browser_thumbnail->music_player
          && !menu_media_controls_settings_active(&mui->media))
-      gfx_thumbnail_reset(&mui->browser_thumbnail);
+      gfx_thumbnail_reset(mui->browser_thumbnail);
 #endif
 
    /* Kill any existing fade in/out animations */
@@ -9391,12 +9424,12 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
    if (startup_token
          && (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
          && mui->fullscreen_thumbnail_alpha >= 0.9999f
-         && mui->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_AVAILABLE
-         && mui->browser_thumbnail.alpha >= 0.9999f)
+         && mui->browser_thumbnail->status == GFX_THUMBNAIL_STATUS_AVAILABLE
+         && mui->browser_thumbnail->alpha >= 0.9999f)
       menu_driver_media_startup_ready(startup_token);
 
    if (startup_token
-         && mui->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_MISSING)
+         && mui->browser_thumbnail->status == GFX_THUMBNAIL_STATUS_MISSING)
       menu_driver_media_startup_ready(startup_token);
 
    if (viewer_open || mui->fullscreen_thumbnail_alpha > 0.0f)
@@ -9427,12 +9460,6 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
       gfx_display_draw_quad(p_disp, userdata, video_dims, 0, 0,
             video_dims, video_dims, backdrop, NULL);
 
-      /* Paging can temporarily leave the viewer without a texture. */
-      if (still_open && mui->browser_thumbnail.status != GFX_THUMBNAIL_STATUS_MISSING
-            && (mui->browser_thumbnail.status != GFX_THUMBNAIL_STATUS_AVAILABLE
-                  || !mui->browser_thumbnail.texture))
-         return;
-
       /* Get dimensions of list view */
       view_width  = (int)video_width - (mui->media.view.statusbars_hidden
             ? 0 : (int)VIDEO_SCALE_W(materialui_visible_nav_dims(mui)));
@@ -9452,6 +9479,16 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
       if (!materialui_get_selected_thumbnails(
                mui, selection, &primary_thumbnail, &secondary_thumbnail))
          return;
+
+      if (still_open
+            && primary_thumbnail->status != GFX_THUMBNAIL_STATUS_MISSING
+            && (primary_thumbnail->status != GFX_THUMBNAIL_STATUS_AVAILABLE
+                  || !primary_thumbnail->texture))
+      {
+         if (!mui->previous_picture)
+            return;
+         primary_thumbnail = mui->previous_picture;
+      }
 
       /* Get number of 'active' thumbnails */
       show_primary_thumbnail =
@@ -10176,7 +10213,7 @@ draw_viewer:
       unsigned preview_height = video_height / 4;
       unsigned right = video_width > VIDEO_SCALE_W(mui->nav_bar_layout_dims)
          ? video_width - VIDEO_SCALE_W(mui->nav_bar_layout_dims) : video_width;
-      gfx_thumbnail_draw_shader(userdata, video_info->dims, &mui->browser_thumbnail,
+      gfx_thumbnail_draw_shader(userdata, video_info->dims, mui->browser_thumbnail,
             (float)(right > preview_width ? right - preview_width : 0),
             (float)(video_height - preview_height) / 2.0f,
             VIDEO_SCALE_PACK(preview_width, preview_height), GFX_THUMBNAIL_ALIGN_CENTRE,
@@ -11358,7 +11395,9 @@ static void *materialui_init(void **userdata, bool video_is_threaded)
    if (!(mui = (materialui_handle_t*)calloc(1, sizeof(materialui_handle_t))))
       goto error;
 
-   gfx_thumbnail_init_blank(&mui->browser_thumbnail);
+   gfx_thumbnail_init_blank(&mui->browser_slots[0]);
+   gfx_thumbnail_init_blank(&mui->browser_slots[1]);
+   mui->browser_thumbnail = &mui->browser_slots[0];
    *userdata = mui;
 
    /* Get DPI/screen-size-aware base unit size for
@@ -11499,7 +11538,8 @@ static void materialui_free(void *data)
       return;
 
    menu_media_controls_cancel(&mui->media);
-   gfx_thumbnail_reset(&mui->browser_thumbnail);
+   materialui_release_previous_picture(mui);
+   gfx_thumbnail_reset(mui->browser_thumbnail);
    materialui_free_textures(mui);
    materialui_context_bg_destroy(mui);
 
@@ -11547,7 +11587,7 @@ static void materialui_reset_media_context(materialui_handle_t *mui)
     * Sample its current position before the renderer discards it. */
    if (menu_media_controls_settings_active(&mui->media)
          && !mui->media.controls.target.user && *mui->browser_path)
-      gfx_media_controls_thumbnail_target(&mui->browser_thumbnail,
+      gfx_media_controls_thumbnail_target(mui->browser_thumbnail,
             &mui->media.controls.target);
    menu_media_controls_context_reset(&mui->media, true);
 }
@@ -11564,7 +11604,8 @@ static void materialui_context_destroy(void *data)
     * on the video thread when this runs on the main thread. */
    materialui_reset_media_context(mui);
    mui->context_generation++;
-   gfx_thumbnail_reset(&mui->browser_thumbnail);
+   materialui_release_previous_picture(mui);
+   gfx_thumbnail_reset(mui->browser_thumbnail);
 
    /* Free standard menu textures */
    materialui_free_textures(mui);
@@ -13777,7 +13818,7 @@ static int materialui_pointer_up(void *userdata,
                    * is waiting for its stream delay or first frame. */
                   materialui_browser_update(mui, menu_st, true);
                   if (mui->browser_preview &&
-                      mui->browser_thumbnail.status != GFX_THUMBNAIL_STATUS_MISSING)
+                      mui->browser_thumbnail->status != GFX_THUMBNAIL_STATUS_MISSING)
                      materialui_show_fullscreen_thumbnails(mui, menu_st, selection);
                }
                return 0;
