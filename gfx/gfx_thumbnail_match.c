@@ -1058,10 +1058,21 @@ static void gtm_parse_tags(struct gtm_parse *p, const char *s, const char *e)
    }
 }
 
+/* A single tag is already terminated and in canonical order. */
+static const char *gtm_identity_key(const struct gtm_parse *p)
+{
+   return p->nident == 1 ? p->tagbuf : p->ident;
+}
+
 static void gtm_join_identity(struct gtm_parse *p)
 {
    struct gtm_out o;
    unsigned i, j;
+   if (p->nident == 1)
+   {
+      p->ident_len = p->tag_len - 1;
+      return;
+   }
    for (i = 1; i < p->nident; i++)
    {
       size_t t = p->tags[i];
@@ -1350,7 +1361,7 @@ bool gfx_thumbnail_match_index_add_types(gfx_thumbnail_match_index_t *idx,
          && !memcmp(p->loose, p->key, p->key_len)
          ? r->key : gtm_pool_add(idx, p->loose, p->loose_len);
    if (!r->loose || !(r->ident = p->ident_len
-            ? gtm_pool_add(idx, p->ident, p->ident_len) : ""))
+            ? gtm_pool_add(idx, gtm_identity_key(p), p->ident_len) : ""))
       return false;
    gtm_record_metadata(r, p, stem_len, ext, types);
    *slot        = (uint32_t)(++idx->count);
@@ -1780,7 +1791,7 @@ static bool gtm_same_game(const struct gtm_rec *r, const struct gtm_parse *q)
    return !(r->flags & GTM_NOTAGS)
       && (r->disc == q->disc || !r->disc || (!q->disc && r->disc == 1)
          || (!q->disc && (q->flags & GTM_GROUP) && !(r->flags & GTM_TAPE)))
-      && !strcmp(r->ident, q->ident);
+      && !strcmp(r->ident, gtm_identity_key(q));
 }
 
 /* Strict: r shares w's region, is World or untagged, or is Europe for a
@@ -2171,7 +2182,7 @@ bool gfx_thumbnail_match_single(const char *name, const char * const *queries,
    rec.name      = name;
    rec.key       = p->key;
    rec.loose     = p->loose;
-   rec.ident     = p->ident;
+   rec.ident     = gtm_identity_key(p);
    idx.recs      = &rec;
    idx.count     = 1;
    idx.types     = 1;

@@ -296,8 +296,27 @@ static void test_fold(void)
       printf("[FAIL] truncated key lost loose tags\n");
       failures++;
    }
+   {
+      const char *multi = "Game (Zulu Soft) (Alpha Soft)";
+      const char *single = "Game (USA) (Zulu Soft) [!]";
+      gtm_parse_stem(&parsed, multi, strlen(multi));
+      if (strcmp(gtm_identity_key(&parsed), "alpha soft\001zulu soft"))
+      {
+         printf("[FAIL] sorted identity tags\n");
+         failures++;
+      }
+      gtm_parse_stem(&parsed, single, strlen(single));
+      if (gtm_identity_key(&parsed) != parsed.tagbuf
+            || parsed.ident_len != strlen("zulu soft")
+            || strcmp(gtm_identity_key(&parsed), "zulu soft"))
+      {
+         printf("[FAIL] borrow lone identity after multiple tags\n");
+         failures++;
+      }
+   }
    gtm_parse_stem(&parsed, "Fight", 5);
-   if (parsed.region || parsed.tlen != 5 || parsed.ltlen != 5
+   if (parsed.region || parsed.ident_len || *gtm_identity_key(&parsed)
+         || parsed.tlen != 5 || parsed.ltlen != 5
          || strcmp(parsed.key, "fight") || strcmp(parsed.loose, "fight"))
    {
       printf("[FAIL] untagged title after mixed tags\n");
@@ -410,7 +429,8 @@ static void test_single(void)
                + (shared ? 0 : p->loose_len + 1)
                + (p->ident_len ? p->ident_len + 1 : 0);
          if ((r->key == r->loose) != shared || idx->pool->used != used
-               || strcmp(r->key, p->key) || strcmp(r->loose, p->loose))
+               || strcmp(r->key, p->key) || strcmp(r->loose, p->loose)
+               || strcmp(r->ident, gtm_identity_key(p)))
          {
             printf("[FAIL] pooled matching keys for %s\n", names[i]);
             failures++;
