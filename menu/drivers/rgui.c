@@ -330,6 +330,8 @@ typedef struct
    retro_time_t draw_entry_hold_until;
    rpdf_t *document;
    unsigned document_page;
+   bool spread;
+   struct gfx_spread_reader *reader;
    gfx_media_cpu_t *media_player;
    gfx_thumbnail_t media_gpu;
    /* Settings > Camera > Preview: each frame point-sampled into a
@@ -3334,6 +3336,8 @@ static void rgui_media_close(rgui_t *rgui, bool context_reset)
    rgui_media_gpu_publish(rgui, &draw);
    rpdf_close(rgui->document);
    rgui->document = NULL;
+   gfx_spread_close(rgui->reader); rgui->reader=NULL;
+   rgui->spread=false;
    gfx_media_cpu_retire(rgui->media_player);
    rgui->media_player = NULL;
    if (retro_atomic_load_acquire_int(&rgui->media_gpu.status)
@@ -3373,30 +3377,66 @@ static bool rgui_media_present(void *user, const video_player_frame_t *frame)
       rgui_process_thumbnail(rgui, thumbnails[i], &queue_size,
             settings->uints.menu_rgui_thumbnail_downscaler,
             settings->bools.menu_rgui_thumbnail_dither, &image);
-      strlcpy(thumbnails[i]->path, rgui->media_path, sizeof(thumbnails[i]->path));
+      if (*rgui->media_path)
+         strlcpy(thumbnails[i]->path, rgui->media_path, sizeof(thumbnails[i]->path));
    }
    return rgui->fs_thumbnail.is_valid
       && (menu_media_music_supported(rgui->media_path) || rgui->mini_thumbnail.is_valid);
 }
 
-static bool rgui_document_page(rgui_t *rgui, unsigned page)
+static bool rgui_scroll_spread(void *user,float rows)
 {
-   video_player_frame_t frame = {0};
-   int w, h;
-   unsigned i;
-   uint32_t *pixels = rpdf_render_view(rgui->document, page, 0, &w, &h);
-   if (!pixels) return false;
-   for (i = 0; i < (unsigned)(w*h); i++) pixels[i] |= 0xff000000u;
-   frame.native = true;
-   frame.pixels = pixels;
-   frame.width = w;
-   frame.height = h;
-   if (rgui_media_present(rgui, &frame))
-      RARCH_LOG("[PDF] Displaying page %u/%u (%dx%d).\n", page+1, rpdf_pages(rgui->document), w, h);
-   free(pixels);
-   rgui->document_page = page;
+   rgui_t *r=(rgui_t*)user;
+   struct texture_image view={0};
+   video_player_frame_t frame={0};
+   unsigned page;
+   if (!gfx_spread_move(r->reader,rows,&view,&page)) return false;
+   frame.native=true; frame.pixels=view.pixels; frame.width=view.width; frame.height=view.height;
+   if (!rgui_media_present(r,&frame)) return false;
+   r->document_page=page;
+   r->flags|=RGUI_FLAG_FORCE_REDRAW;
+   return true;
+}
+
+static bool rgui_show_view(rgui_t *rgui,unsigned page,const char *path,bool spread)
+{
+   struct texture_image image={0};
+   video_player_frame_t frame={0};
+   bool shown;
+   if (spread)
+   {
+      struct gfx_spread_reader *old=rgui->reader;
+      rgui->reader=gfx_spread_open(rgui->document,page,path,false);
+      if (!rgui_scroll_spread(rgui,0))
+      { gfx_spread_close(rgui->reader); rgui->reader=old; return false; }
+      gfx_spread_close(old); rgui->spread=true;
+      return true;
+   }
+   if (!gfx_thumbnail_read_view(&image,rgui->document,page,path,NULL,false))
+   { image_texture_free(&image); return false; }
+   frame.native=true; frame.pixels=image.pixels;
+   frame.width=image.width; frame.height=image.height;
+   shown=rgui_media_present(rgui,&frame);
+   if (shown && rgui->document)
+      RARCH_LOG("[PDF] Displaying page %u/%u (%dx%d).\n",page+1,rpdf_pages(rgui->document),image.width,image.height);
+   image_texture_free(&image);
+   if (!shown) return false;
+   rgui->document_page=page;
+   gfx_spread_close(rgui->reader); rgui->reader=NULL;
+   rgui->spread=spread;
    rgui->flags |= RGUI_FLAG_FORCE_REDRAW;
    return true;
+}
+
+static bool rgui_document_page(rgui_t *rgui,unsigned page)
+{
+   return rgui_show_view(rgui,page,NULL,rgui->spread);
+}
+
+static bool rgui_toggle_spread(void *user,const char *path)
+{
+   rgui_t *r=(rgui_t*)user;
+   return rgui_show_view(r,r->document_page,path,!r->spread);
 }
 
 static bool rgui_document_state(void *user, int64_t now, gfx_media_playback_state_t *out)
@@ -3419,8 +3459,9 @@ static bool rgui_document_step(void *user, bool next)
 {
    rgui_t *rgui = (rgui_t*)user;
    unsigned page = rgui->document_page;
-   if (next && page+1 < rpdf_pages(rgui->document)) page++;
-   if (!next && page) page--;
+   unsigned step=rgui->spread ? 2 : 1;
+   if (next && page+step < rpdf_pages(rgui->document)) page+=step;
+   if (!next && page) page=page>step ? page-step : 0;
    return page == rgui->document_page || rgui_document_page(rgui,page);
 }
 
@@ -3671,6 +3712,9 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
       target.user = rgui;
       target.identity = rgui->document;
       target.image = true;
+      target.spread = rgui_toggle_spread;
+      target.scroll_spread = rgui_scroll_spread;
+      target.spread_active = rgui->spread;
       target.image_dims = rgui->fs_thumbnail.dims;
       target.state = rgui_document_state;
       if (rpdf_chapters(rgui->document)) target.chapter = rgui_document_chapter;
@@ -3684,11 +3728,15 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
       target.user = rgui;
       target.identity = &rgui->fs_thumbnail;
       target.image = true;
+      target.spread = rgui_toggle_spread;
+      target.scroll_spread = rgui_scroll_spread;
+      target.spread_active = rgui->spread;
       target.image_dims = rgui->fs_thumbnail.dims;
       target.state = rgui_document_state;
    }
    if (target.user && !target.image) rgui_media_audio_target(rgui, &target);
-   target.source_path = target.user ? rgui->media_path : NULL;
+   target.source_path = target.image && !rgui->document ? rgui->fs_thumbnail.path :
+         target.user ? rgui->media_path : NULL;
    menu_input_get_pointer_state(&rgui->media_pointer);
    rgui->media.settings_user = rgui;
    rgui->media.settings_hide = rgui_media_settings_hide;
@@ -6886,7 +6934,7 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
    {
       const gfx_media_rect_t *button = &view->layout.buttons[i];
       bool focused = (view->row_focus && view->focus == i) || view->hover == (int)i;
-      bool enabled = (view->image && i < 2) || (view->pages && i < 4) || (view->chapters && i < 6) || (view->audio_tracks
+      bool enabled = (view->spread && i+1+view->shaders==view->layout.button_count) || (view->image && i < 2) || (view->pages && i < 4) || (view->chapters && i < 6) || (view->audio_tracks
             && i + (view->subtitle_tracks ? 2 : 1) + (view->shaders ? 1 : 0)
                == view->layout.button_count)
             || (view->subtitle_tracks
@@ -6898,7 +6946,7 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
       size_t columns = rgui->font_width_stride
          ? (size_t)button->w / rgui->font_width_stride : 0;
       enum menu_media_icon icon = menu_media_icon_for(view,i);
-      bool active = enabled && ((icon == MEDIA_ICON_CC && view->subtitle_active) ||
+      bool active = enabled && ((icon == MEDIA_ICON_SPREAD && view->spread_active) || (icon == MEDIA_ICON_CC && view->subtitle_active) ||
             (icon == MEDIA_ICON_SHADER && rgui->media_shader_active));
       uint16_t ink = active ? rgui->colors.bg_dark_color :
             enabled ? rgui->colors.normal_color : rgui->colors.disabled_color;

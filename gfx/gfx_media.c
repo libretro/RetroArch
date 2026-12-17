@@ -524,7 +524,7 @@ bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t
       + (target->subtitle_tracks ? 1 : 0)
       + (c->playback.seekable && gfx_media_audio_count(target) > 1 ? 1 : 0);
    if (target->shaders) count++;
-   if (target->image) count = 2 + (target->document_page ? 2 : 0) + (target->chapter ? 2 : 0) + (target->shaders ? 1 : 0);
+   if (target->image) count = 2 + (target->spread ? 1 : 0) + (target->document_page ? 2 : 0) + (target->chapter ? 2 : 0) + (target->shaders ? 1 : 0);
    if (!count) { gfx_media_controls_reset(c); return false; }
    unit = (int)height / 24;
    /* In portrait, height alone can make the gaps wider than the
@@ -632,6 +632,12 @@ static bool gfx_media_button(gfx_media_controls_t *c, unsigned button, int64_t n
       return c->target.document_page(c->target.user, button == 3);
    if (c->target.chapter && (button == 4 || button == 5))
       return c->target.chapter(c->target.user, button == 5);
+   if (c->target.spread && button + 1 + (c->target.shaders ? 1u : 0u) == c->layout.button_count)
+   {
+      bool changed=c->target.spread(c->target.user,c->target.source_path);
+      if (changed) c->row_focus=false;
+      return changed;
+   }
    if (c->target.shaders && button + 1 == c->layout.button_count)
       return c->target.shaders && c->target.shaders(c->target.settings_user);
    if (c->target.image) return false;
@@ -775,6 +781,12 @@ static void gfx_media_pan_move(gfx_media_controls_t *c, int x, int y)
    float h = VIDEO_SCALE_H(c->target.image_dims);
    float fit, scale;
    if (!w || !h || (x == c->last_x && y == c->last_y)) return;
+   if (c->target.spread_active && c->target.scroll_spread && c->pan_height>0 && y!=c->last_y)
+   {
+      c->target.scroll_spread(c->target.user,(float)(c->last_y-y)/c->pan_height);
+      c->pan_moved=true;
+      if (!c->image_zoom) return;
+   }
    fit = c->pan_width / w;
    if (fit * h > c->pan_height) fit = c->pan_height / h;
    scale = fit * (1.0f + 0.5f * c->image_zoom);
@@ -809,7 +821,7 @@ void gfx_media_controls_pointer(gfx_media_controls_t *c, int x, int y,
       c->row_focus = false;
    if (pressed && !c->release_inhibit && !c->held)
    {
-      c->pan_capture = c->target.image && c->image_zoom &&
+      c->pan_capture = c->target.image && (c->image_zoom || c->target.spread_active) &&
             (c->statusbars_hidden || !gfx_media_inside(&c->layout.panel, x, y));
       c->pan_moved = false;
    }
@@ -968,7 +980,9 @@ void gfx_media_controls_publish(const gfx_media_controls_t *c, gfx_media_mailbox
       v->image = c->target.image;
       v->pages = c->target.document_page != NULL;
       v->chapters = c->target.chapter != NULL;
-      v->image_zoom = c->image_zoom;
+      v->spread = c->target.spread != NULL;
+   v->spread_active = c->target.spread_active;
+   v->image_zoom = c->image_zoom;
       v->pan_x = c->pan_x;
       v->pan_y = c->pan_y;
       v->dvd = c->target.dvd_command != NULL;

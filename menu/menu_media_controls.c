@@ -490,10 +490,15 @@ void menu_media_controls_thumbnail(menu_media_controls_t *media,
       if (picture)
       {
          target.user     = picture;
-         target.identity = (const void*)picture->texture;
+         target.identity = (const void*)(uintptr_t)picture->file_hash;
          target.state    = menu_media_controls_image_state;
          target.image    = true;
          target.image_dims = picture->dims;
+         target.spread = gfx_thumbnail_toggle_spread;
+         target.spread_active = picture->spread;
+         target.scroll_spread = gfx_thumbnail_scroll_spread;
+         target.source_path = media->picture_path && *media->picture_path ? media->picture_path :
+               menu_state_get_ptr()->thumbnail_path_data->content_path;
          if (picture->document)
          {
             target.identity = picture->document;
@@ -517,6 +522,15 @@ bool menu_media_controls_action(
          || media->controls.target.image)
       && (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN
          || action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT);
+   if (media->fullscreen && !media->settings_open && !media->controls.row_focus &&
+       media->controls.target.spread_active && media->controls.target.scroll_spread &&
+       !menu_input_dialog_get_display_kb() && (action==MENU_ACTION_UP || action==MENU_ACTION_DOWN ||
+       action==MENU_ACTION_SCROLL_UP || action==MENU_ACTION_SCROLL_DOWN))
+   {
+      float step=(action==MENU_ACTION_UP || action==MENU_ACTION_SCROLL_UP) ? -0.12f : 0.12f;
+      media->controls.target.scroll_spread(media->controls.target.user,step);
+      return true;
+   }
    if (media->fullscreen && !file_navigation
          && !media->settings_open && media->controls.target.image
          && !menu_input_dialog_get_display_kb())
@@ -974,7 +988,10 @@ static const uint16_t media_masks[MEDIA_ICON_COUNT][16] = {
      0x79e6, 0x79e6, 0x6186, 0x6186, 0x7ffe, 0x7ffe, 0x0000, 0x0000 },
    /* Shader */
    { 0x0000, 0x0000, 0x0180, 0x03c0, 0x0ff0, 0x1c38, 0x399c, 0xfbdf,
-     0xfbdf, 0x399c, 0x1c38, 0x0ff0, 0x03c0, 0x0180, 0x0000, 0x0000 }
+     0xfbdf, 0x399c, 0x1c38, 0x0ff0, 0x03c0, 0x0180, 0x0000, 0x0000 },
+   /* Two facing pages */
+   { 0,0,0x7efe,0x4242,0x4242,0x4242,0x4242,0x4242,
+     0x4242,0x4242,0x4242,0x4242,0x4242,0x7efe,0,0 }
 };
 
 const uint16_t *menu_media_icon_rows(enum menu_media_icon icon)
@@ -985,6 +1002,7 @@ const uint16_t *menu_media_icon_rows(enum menu_media_icon icon)
 enum menu_media_icon menu_media_icon_for(const gfx_media_view_t *view, unsigned index)
 {
    unsigned end = view->layout.button_count;
+   if (view->spread && index + 1 + view->shaders == end) return MEDIA_ICON_SPREAD;
    if (view->pages && (index == 2 || index == 3)) return index == 2 ? MEDIA_ICON_BACK : MEDIA_ICON_FORWARD;
    if (view->chapters && (index == 4 || index == 5)) return index == 4 ? MEDIA_ICON_PREVIOUS : MEDIA_ICON_NEXT;
    if (view->image && index < 2) return MEDIA_ICON_COUNT; /* Draw the zoom label. */
@@ -1071,6 +1089,8 @@ enum msg_hash_enums menu_media_tip_label(const gfx_media_view_t *view,
       unsigned i)
 {
    unsigned end = view->layout.button_count;
+   if (view->spread && i + 1 + view->shaders == end)
+      return view->spread_active ? MENU_ENUM_LABEL_VALUE_MEDIA_SINGLE_VIEW : MENU_ENUM_LABEL_VALUE_MEDIA_MULTI_VIEW;
    if (view->pages && (i == 2 || i == 3))
       return i == 2 ? MENU_ENUM_LABEL_VALUE_MEDIA_PREV_PAGE : MENU_ENUM_LABEL_VALUE_MEDIA_NEXT_PAGE;
    if (view->chapters && (i == 4 || i == 5))
@@ -1229,7 +1249,7 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
    for (i = 0; i < view->layout.button_count; i++)
    {
       const gfx_media_rect_t *button = &view->layout.buttons[i];
-      bool enabled = (view->image && i < 2) || (view->pages && i < 4) || (view->chapters && i < 6) || (view->audio_tracks
+      bool enabled = (view->spread && i+1+view->shaders==view->layout.button_count) || (view->image && i < 2) || (view->pages && i < 4) || (view->chapters && i < 6) || (view->audio_tracks
             && i + (view->subtitle_tracks ? 2 : 1) + (view->shaders ? 1 : 0) == view->layout.button_count)
             || (view->subtitle_tracks && i + 1 + (view->shaders ? 1 : 0) == view->layout.button_count)
             || (view->shaders && i + 1 == view->layout.button_count)
@@ -1271,7 +1291,7 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
             fill.y += inset;
             fill.h -= inset * 2;
          }
-         active = enabled && ((icon == MEDIA_ICON_CC && view->subtitle_active) ||
+         active = enabled && ((icon == MEDIA_ICON_SPREAD && view->spread_active) || (icon == MEDIA_ICON_CC && view->subtitle_active) ||
                (icon == MEDIA_ICON_SHADER && display->media_shader_active));
          if (active)
             menu_media_quad(display, userdata, dims, &fill,

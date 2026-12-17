@@ -40,6 +40,9 @@ typedef struct gfx_media_target
    bool (*shaders)(void *user);
    bool (*chapter)(void *user, bool next);
    bool (*document_page)(void *user, bool next);
+   bool (*spread)(void *user,const char *path);
+   bool (*scroll_spread)(void *user,float rows);
+   bool spread_active;
    bool image;
    unsigned image_dims;
    const char *source_path; /* main thread, immutable session path */
@@ -91,7 +94,7 @@ typedef struct gfx_media_view
    bool subtitle_active, mouse_tip;
    bool compact_captions;
    bool settings_preview, audio_tracks, shaders, image, statusbars_hidden;
-   bool dvd, pages, chapters;
+   bool dvd, pages, chapters, spread, spread_active;
    unsigned image_zoom;
    float pan_x, pan_y;
    char audio_language[64];

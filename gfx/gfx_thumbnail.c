@@ -2352,36 +2352,248 @@ void gfx_thumbnail_request_poster(const char *path, gfx_thumbnail_t *thumbnail,
 #ifdef HAVE_MENU
 #include "../verbosity.h"
 #include <formats/rpdf.h>
-static bool gfx_thumbnail_document_page(gfx_thumbnail_t *thumbnail, unsigned page)
+#include <lists/dir_list.h>
+#include <streams/image_texture_file.h>
+
+static bool gfx_thumbnail_read_page(struct texture_image *image,struct rpdf *pdf,
+      unsigned page,const char *path)
+{
+   if (pdf)
+   {
+      int w,h;
+      unsigned i;
+      image->pixels=rpdf_render_view(pdf,page,0,&w,&h);
+      if (!image->pixels) return false;
+      image->width=w;
+      image->height=h;
+      for (i=0;i<image->width*image->height;i++)
+      {
+         uint32_t rgb=image->pixels[i];
+         image->pixels[i]=0xff000000u | (image->supports_rgba ?
+               ((rgb&255)<<16)|(rgb&0xff00)|((rgb>>16)&255) : rgb);
+      }
+      return true;
+   }
+   if (path)
+   {
+      image_texture_request_t request={0};
+      request.rgba=image->supports_rgba;
+      return image_texture_load_request(image,path,&request,NULL,NULL) && image->pixels;
+   }
+   return false;
+}
+
+bool gfx_thumbnail_read_view(struct texture_image *image,struct rpdf *pdf,
+      unsigned page,const char *path,const char *next_path,bool spread)
+{
+   struct texture_image other={0};
+   uint32_t *pixels;
+   unsigned x,y,left,right,w,h;
+   double scale;
+   other.supports_rgba=image->supports_rgba;
+   if (!gfx_thumbnail_read_page(image,pdf,page,path))
+      return false;
+   if (!spread || (pdf && page+1>=rpdf_pages(pdf)) || (!pdf && !next_path)) return true;
+   if (!gfx_thumbnail_read_page(&other,pdf,page+1,next_path))
+   {
+      image_texture_free(&other);
+      return true;
+   }
+   /* Fit both pages at equal height, bounded by the upload texture size. */
+   h=MAX(image->height,other.height);
+   scale=(double)image->width/image->height+(double)other.width/other.height;
+   if (h>4096) h=4096;
+   if (h*scale>4092) h=MAX(1u,(unsigned)(4092/scale));
+   left=MAX(1u,(unsigned)((double)image->width*h/image->height));
+   right=MAX(1u,(unsigned)((double)other.width*h/other.height));
+   if (left>4092 || right>4092) { image_texture_free(&other); return true; }
+   w=left+4+right;
+   pixels=(uint32_t*)calloc((size_t)w*h,sizeof(*pixels));
+   if (pixels)
+   {
+      for (y=0;y<h;y++)
+      {
+         uint32_t *dst=pixels+y*w;
+         const uint32_t *l=image->pixels+(size_t)((uint64_t)y*image->height/h)*image->width;
+         const uint32_t *r=other.pixels+(size_t)((uint64_t)y*other.height/h)*other.width;
+         for (x=0;x<left;x++) dst[x]=l[(uint64_t)x*image->width/left];
+         for (x=0;x<right;x++) dst[left+4+x]=r[(uint64_t)x*other.width/right];
+      }
+      image_texture_free(image);
+      image->pixels=pixels; image->width=w; image->height=h;
+      image->supports_rgba=other.supports_rgba;
+   }
+   image_texture_free(&other);
+   return true;
+}
+
+struct gfx_spread_reader
+{
+   struct rpdf *pdf;
+   struct string_list *files;
+   unsigned count,start,width,height,first[2];
+   double position;
+   bool rgba;
+   struct texture_image rows[2];
+   struct texture_image view;
+};
+
+void gfx_spread_close(struct gfx_spread_reader *r)
+{
+   if (!r) return;
+   if (r->files) dir_list_free(r->files);
+   image_texture_free(&r->rows[0]);
+   image_texture_free(&r->rows[1]);
+   image_texture_free(&r->view);
+   free(r);
+}
+
+struct gfx_spread_reader *gfx_spread_open(struct rpdf *pdf,unsigned page,const char *path,bool rgba)
+{
+   struct gfx_spread_reader *r=(struct gfx_spread_reader*)calloc(1,sizeof(*r));
+   if (!r) return NULL;
+   r->first[0]=r->first[1]=~0u;
+   r->pdf=pdf; r->rgba=rgba;
+   if (pdf) r->count=rpdf_pages(pdf);
+   else if (path)
+   {
+      char dir[PATH_MAX_LENGTH];
+      fill_pathname_basedir(dir,path,sizeof(dir));
+      r->files=dir_list_new(dir,"png|jpg|jpeg|bmp|tga|webp|dds|gif",false,false,false,false);
+      if (r->files)
+      {
+         dir_list_sort(r->files,false);
+         r->count=r->files->size;
+         for (page=0;page<r->count;page++)
+            if (string_is_equal(path_basename(path),path_basename(r->files->elems[page].data))) break;
+      }
+   }
+   if (page>=r->count) { gfx_spread_close(r); return NULL; }
+   r->start=page%2;
+   r->position=(page-r->start)/2;
+   return r;
+}
+
+static struct texture_image *gfx_spread_row(struct gfx_spread_reader *r,unsigned row)
+{
+   unsigned first=r->start+row*2,slot=row%2;
+   struct texture_image image={0};
+   image.supports_rgba=r->rgba;
+   if (r->first[slot]==first) return &r->rows[slot];
+   if (!gfx_thumbnail_read_view(&image,r->pdf,first,r->files ? r->files->elems[first].data : NULL,
+         r->files && first+1<r->count ? r->files->elems[first+1].data : NULL,true))
+   { image_texture_free(&image); return NULL; }
+   image_texture_free(&r->rows[slot]);
+   r->rows[slot]=image; r->first[slot]=first;
+   return &r->rows[slot];
+}
+
+/* Borrow a viewport assembled from the two rows intersecting the scroll position. */
+bool gfx_spread_move(struct gfx_spread_reader *r,float rows,struct texture_image *out,unsigned *page)
+{
+   unsigned row,x,y,offset;
+   unsigned last;
+   double position;
+   struct texture_image *top,*bottom=NULL;
+   if (!r) return false;
+   last=(r->count-1-r->start)/2;
+   position=r->position+rows;
+   if (position<0) position=0;
+   if (position>last) position=last;
+   row=(unsigned)position;
+   if (!(top=gfx_spread_row(r,row))) return false;
+   if (position>row && row<last && !(bottom=gfx_spread_row(r,row+1))) return false;
+   if (!r->view.pixels)
+   {
+      r->width=MIN(top->width,2560u);
+      r->height=MAX(1u,(unsigned)((uint64_t)top->height*r->width/top->width));
+      if (r->height>4096) { r->width=MAX(1u,r->width*4096/r->height); r->height=4096; }
+      r->view.pixels=(uint32_t*)malloc((size_t)r->width*r->height*4);
+      if (!r->view.pixels) return false;
+      r->view.width=r->width; r->view.height=r->height; r->view.supports_rgba=r->rgba;
+   }
+   offset=(unsigned)((position-row)*r->height);
+   for (y=0;y<r->height;y++)
+   {
+      unsigned local=y+offset;
+      struct texture_image *src=local<r->height ? top : bottom;
+      uint32_t *dst=r->view.pixels+(size_t)y*r->width;
+      unsigned sw,sh,dx,dy;
+      double scale;
+      local%=r->height;
+      scale=MIN((double)r->width/src->width,(double)r->height/src->height);
+      sw=MAX(1u,(unsigned)(src->width*scale)); sh=MAX(1u,(unsigned)(src->height*scale));
+      dx=(r->width-sw)/2; dy=(r->height-sh)/2;
+      memset(dst,0,r->width*sizeof(*dst));
+      if (local<dy || local>=dy+sh || (row+(y+offset>=r->height)>0 && local<3)) continue;
+      {
+         const uint32_t *line=src->pixels+(size_t)((uint64_t)(local-dy)*src->height/sh)*src->width;
+         if (sw==src->width) memcpy(dst+dx,line,sw*4);
+         else for (x=0;x<sw;x++) dst[dx+x]=line[(uint64_t)x*src->width/sw];
+      }
+   }
+   r->position=position;
+   *page=r->start+2*row;
+   *out=r->view;
+   return true;
+}
+
+bool gfx_thumbnail_scroll_spread(void *user,float rows)
+{
+   gfx_thumbnail_t *t=(gfx_thumbnail_t*)user;
+   struct texture_image view={0};
+   gfx_surface_t *surface;
+   unsigned page;
+   if (!gfx_spread_move(t->reader,rows,&view,&page)) return false;
+   surface=gfx_thumbnail_anim_surface(t,0,0,0);
+   if (!gfx_surface_submit_image_now_borrowed(surface,&view)) return false;
+   t->document_page=page;
+   gfx_thumbnail_surface_shown(t,surface,0,false);
+   return true;
+}
+
+static bool gfx_thumbnail_show_view(gfx_thumbnail_t *thumbnail,unsigned page,const char *path,bool spread)
 {
    struct texture_image image = {0};
    gfx_surface_t *surface;
-   unsigned i;
-   int w, h;
    bool shown;
-   image.pixels = rpdf_render_view(thumbnail->document, page, 0, &w, &h);
-   if (!image.pixels) return false;
-   image.width = w;
-   image.height = h;
-   image.supports_rgba = gfx_thumbnail_use_rgba();
-   for (i = 0; i < image.width * image.height; i++)
+   image.supports_rgba=gfx_thumbnail_use_rgba();
+   if (spread)
    {
-      uint32_t rgb = image.pixels[i] & 0x00ffffff;
-      image.pixels[i] = image.supports_rgba
-            ? 0xff000000u | ((rgb & 255) << 16) | (rgb & 0xff00) | (rgb >> 16)
-            : 0xff000000u | rgb;
+      struct gfx_spread_reader *old=thumbnail->reader;
+      thumbnail->reader=gfx_spread_open(thumbnail->document,page,path,image.supports_rgba);
+      if (!gfx_thumbnail_scroll_spread(thumbnail,0))
+      { gfx_spread_close(thumbnail->reader); thumbnail->reader=old; return false; }
+      gfx_spread_close(old);
+      thumbnail->spread=true;
+      return true;
    }
+   if (!gfx_thumbnail_read_view(&image,thumbnail->document,page,path,NULL,false))
+   { image_texture_free(&image); return false; }
    surface = gfx_thumbnail_anim_surface(thumbnail, 0, 0, 0);
    shown = gfx_surface_submit_image_now_borrowed(surface, &image);
+   if (shown && thumbnail->document) RARCH_LOG("[PDF] Displaying page %u/%u (%dx%d).\n", page+1, rpdf_pages(thumbnail->document), image.width, image.height);
    image_texture_free(&image);
    if (!shown) return false;
-   RARCH_LOG("[PDF] Displaying page %u/%u (%dx%d).\n", page+1, rpdf_pages(thumbnail->document), w, h);
+   gfx_spread_close(thumbnail->reader); thumbnail->reader=NULL;
+   thumbnail->spread=spread;
    thumbnail->document_page = page;
    GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_PENDING);
    gfx_thumbnail_surface_shown(thumbnail, surface, 0, false);
    return true;
 }
 
+
+static bool gfx_thumbnail_document_page(gfx_thumbnail_t *t,unsigned page)
+{
+   return gfx_thumbnail_show_view(t,page,NULL,t->spread);
+}
+
+bool gfx_thumbnail_toggle_spread(void *user,const char *path)
+{
+   gfx_thumbnail_t *t=(gfx_thumbnail_t*)user;
+   return gfx_thumbnail_show_view(t,t->document_page,path,!t->spread);
+}
 
 bool gfx_thumbnail_document_chapter(void *user, bool next)
 {
@@ -2396,10 +2608,10 @@ bool gfx_thumbnail_document_step(void *user, bool next)
    unsigned page;
    if (!thumbnail || !thumbnail->document) return false;
    page = thumbnail->document_page;
-   if (next && page+1 < rpdf_pages(thumbnail->document))
-      gfx_thumbnail_document_page(thumbnail, page+1);
+   if (next && page+(thumbnail->spread ? 2u : 1u) < rpdf_pages(thumbnail->document))
+      gfx_thumbnail_document_page(thumbnail, page+(thumbnail->spread ? 2 : 1));
    else if (!next && page)
-      gfx_thumbnail_document_page(thumbnail, page-1);
+      gfx_thumbnail_document_page(thumbnail, page-(thumbnail->spread && page>=2 ? 2 : 1));
    return true;
 }
 #endif
@@ -2549,6 +2761,8 @@ void gfx_thumbnail_reset(gfx_thumbnail_t *thumbnail)
    rpdf_close(thumbnail->document);
    thumbnail->document = NULL;
    thumbnail->document_page = 0;
+   gfx_spread_close(thumbnail->reader); thumbnail->reader=NULL;
+   thumbnail->spread=false;
 #endif
    /* A live source ends with its thumbnail. */
    if (thumbnail == gfx_thumb_live)

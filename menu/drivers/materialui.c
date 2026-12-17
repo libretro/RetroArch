@@ -10474,6 +10474,16 @@ static bool materialui_draw_media_button(void *driver, gfx_display_t *disp,
             enabled ? 0xFFFFFF : 0x808080, ink, 1.0f);
       switch (action)
       {
+         case MENU_ENUM_LABEL_VALUE_MEDIA_SINGLE_VIEW:
+         case MENU_ENUM_LABEL_VALUE_MEDIA_MULTI_VIEW:
+         {
+            int side=MAX(2,size/4),height=MAX(3,size/2);
+            if (view->spread_active)
+               hex32_to_rgba_normalized(0x69E1DD,ink,1.0f);
+            materialui_draw_indicator(mui,disp,userdata,dims,cx-side-1,cy-height/2,side,height,1,ink);
+            materialui_draw_indicator(mui,disp,userdata,dims,cx+1,cy-height/2,side,height,1,ink);
+            return true;
+         }
          case MENU_ENUM_LABEL_VALUE_MEDIA_TIP_STOP:
          {
             int side = MAX(2, size*3/5);

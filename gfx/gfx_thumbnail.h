@@ -270,6 +270,8 @@ typedef struct
    void *anim_player;
    struct rpdf *document;
    unsigned document_page;
+   bool spread;
+   struct gfx_spread_reader *reader;
    void *music_player; /* explicit fullscreen music only; never a preview */
    void *dvd_player; /* explicit fullscreen DVD viewer */
    void *music_gpu; /* main-owned hold on the displayed scene */
@@ -340,6 +342,8 @@ static INLINE void gfx_thumbnail_init_blank(gfx_thumbnail_t *t)
    t->anim_player     = NULL;
    t->document = NULL;
    t->document_page = 0;
+   t->spread = false;
+   t->reader = NULL;
    t->music_player    = NULL;
    t->dvd_player      = NULL;
    retro_atomic_int_init(&t->display_aspect, 0);
@@ -515,6 +519,14 @@ void gfx_thumbnail_set_missing(gfx_thumbnail_t *thumbnail);
 void gfx_thumbnail_request_poster(const char *path, gfx_thumbnail_t *thumbnail,
       int64_t *duration_us, uint64_t *bytes);
 
+struct texture_image;
+bool gfx_thumbnail_read_view(struct texture_image *image,struct rpdf *document,
+      unsigned page,const char *path,const char *next_path,bool spread);
+struct gfx_spread_reader *gfx_spread_open(struct rpdf *pdf,unsigned page,const char *path,bool rgba);
+void gfx_spread_close(struct gfx_spread_reader *reader);
+bool gfx_spread_move(struct gfx_spread_reader *reader,float rows,struct texture_image *view,unsigned *page);
+bool gfx_thumbnail_scroll_spread(void *user,float rows);
+bool gfx_thumbnail_toggle_spread(void *user,const char *path);
 bool gfx_thumbnail_document_chapter(void *thumbnail, bool next);
 bool gfx_thumbnail_document_step(void *thumbnail, bool next);
 
