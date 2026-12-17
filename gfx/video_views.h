@@ -376,6 +376,16 @@ double video_views_aspect(const struct retro_video_view *v);
 bool video_views_extent(const video_views_map_t *map, unsigned screen,
       unsigned rotation, double *w, double *h);
 
+typedef struct video_views_extent
+{
+   float x, y, width, height;
+} video_views_extent_t;
+
+/* Bounds in the root's displayed units, including eligible ABSENT
+ * members. Aspect is pre-turn; core_rotation is in quarter turns. */
+bool video_views_stack_bounds(const video_views_map_t *map, unsigned root,
+      float aspect, unsigned core_rotation, video_views_extent_t *out);
+
 /* A view or an image: @screen has something to draw, left out or not. */
 bool video_views_has_place(const video_views_map_t *map, unsigned screen);
 
@@ -424,9 +434,15 @@ bool video_views_snapshot(const video_views_map_t *map,
 #define VIDEO_VIEWS_PLACEMENT_BLANK (1u << 0)   /* drawn black */
 #define VIDEO_VIEWS_PLACEMENT_INSET (1u << 1)   /* drawn over its base's */
 #define VIDEO_VIEWS_PLACEMENT_IMAGE (1u << 2)   /* view holds the screen */
+#define VIDEO_VIEWS_PLACEMENT_LAYER (1u << 3)
+#define VIDEO_VIEWS_PLACEMENT_BLEND_BITS(b) ((b) << 4)
+#define VIDEO_VIEWS_PLACEMENT_BLEND(flags)  (((flags) >> 4) & 3u)
+#define VIDEO_VIEWS_PLACEMENT_TURN_BITS(t) (((t) & 3u) << 6)
+#define VIDEO_VIEWS_PLACEMENT_TURN(flags)  (((flags) >> 6) & 3u)
 /* Bits 8-15 hold 255 minus the opacity, so flags 0 is solid. */
 #define VIDEO_VIEWS_PLACEMENT_ALPHA_BITS(a) ((255u - (a)) << 8)
 #define VIDEO_VIEWS_PLACEMENT_ALPHA(flags)  (255u - (((flags) >> 8) & 0xffu))
+#define VIDEO_VIEWS_PLACEMENT_CUT (1u << 16)
 
 /* One view drawn into one eye's area. */
 typedef struct video_views_placement
@@ -435,6 +451,8 @@ typedef struct video_views_placement
    unsigned view;            /* the map's view, or an IMAGE's screen */
    unsigned area;            /* 0: left eye or the only area, 1: right eye */
    unsigned flags;           /* VIDEO_VIEWS_PLACEMENT_* */
+   /* Fraction of the turned source, used only with PLACEMENT_CUT. */
+   video_views_extent_t src;
 } video_views_placement_t;
 
 typedef struct video_views_layout
@@ -466,6 +484,7 @@ typedef struct video_views_layout_settings
    unsigned stereo_mode;
    unsigned screen_layout;
    unsigned rotation;
+   unsigned core_rotation;    /* rotation minus this is the user's turn */
    bool stretch;
    bool swap_eyes;
    bool scale_integer;   /* global; the map's integer bits decide */
@@ -485,6 +504,7 @@ typedef struct video_views_layout_params
    unsigned screen_layout;
    unsigned exclude_screens;
    unsigned rotation;
+   unsigned core_rotation;
    bool swap_eyes;
    /* The global Integer Scale, read only for a root sharing its area
     * whose On came from the core's INTEGER; the map's bits decide */
