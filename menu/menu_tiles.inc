@@ -19,7 +19,7 @@ typedef struct menu_tile_sort
 
 enum menu_tile_button
 {
-   TILE_BACK, TILE_SEARCH, TILE_CLEAR, TILE_SORT, TILE_VIEW, TILE_BUTTONS
+   TILE_BACK, TILE_SEARCH, TILE_CLEAR, TILE_SORT, TILE_VIEW, TILE_ENTRY, TILE_BUTTONS
 };
 
 typedef struct menu_tile_page
@@ -33,6 +33,7 @@ typedef struct menu_tile_page
    unsigned dims, columns, rows, header, unit, height, count;
    size_t start, total, selected;
    int hover;
+   unsigned pressed_entry;
    uint8_t feedback[TILE_BUTTONS];
    int mouse_x, mouse_y;
    float switch_alpha;
@@ -233,6 +234,7 @@ static void menu_tiles_copy_input(menu_tile_page_t *dst, const menu_tile_page_t 
 {
    dst->selected = src->selected;
    dst->hover = src->hover;
+   dst->pressed_entry = src->pressed_entry;
    memcpy(dst->feedback, src->feedback, sizeof(dst->feedback));
    dst->mouse_x = src->mouse_x;
    dst->mouse_y = src->mouse_y;
@@ -405,13 +407,13 @@ static int menu_tiles_hit(int x, int y)
 static void menu_tiles_update_buttons(struct menu_state *st, unsigned dims,
       const settings_t *settings)
 {
-   static const int hits[TILE_BUTTONS] = {
+   static const int hits[TILE_ENTRY] = {
       -3, MENU_TILES_SEARCH_BUTTON, MENU_TILES_CLEAR_BUTTON, MENU_TILES_SORT_BUTTON, -2
    };
    unsigned pos = st->input_state.pointer.pos;
    unsigned pd = st->driver_ctx->set_texture ? disp_get_ptr()->framebuf_dims : dims;
    bool mouse = st->input_state.pointer.type == MENU_POINTER_MOUSE;
-   bool down = tiles_press < -1 && !(st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED);
+   bool down = tiles_press != -1 && !(st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED);
    int hit = -1, step = 0;
    retro_time_t now = 0;
    unsigned i;
@@ -421,6 +423,8 @@ static void menu_tiles_update_buttons(struct menu_state *st, unsigned dims,
       int x = VIDEO_POS_X(pos)*VIDEO_SCALE_W(dims)/VIDEO_SCALE_W(pd);
       int y = VIDEO_POS_Y(pos)*VIDEO_SCALE_H(dims)/VIDEO_SCALE_H(pd);
       hit = menu_tiles_hit(x, y);
+      if (tiles_press >= 0 && abs(y-tiles_y) > (int)tiles.height/2)
+         down = false;
       if (mouse)
       {
          tiles.mouse_x = x;
@@ -433,9 +437,24 @@ static void menu_tiles_update_buttons(struct menu_state *st, unsigned dims,
    for (i = 0; i < TILE_BUTTONS; i++)
    {
       int level = tiles.feedback[i];
-      int target = tiles.hover == hits[i] || (i == TILE_SORT && tiles.sort.open) ? 100 : 0;
-      if (down && hit == hits[i] && tiles_press == hit)
+      int target = 0;
+      if (i == TILE_ENTRY)
+      {
+         /* Only one tile can be held. Keep its index through release,
+          * but never carry the previous tint into a different cell. */
+         if (tiles.grid && down && hit >= 0 && tiles_press == hit
+               && string_is_equal(st->driver_ctx->ident, "glui"))
+         {
+            if (tiles.pressed_entry != (unsigned)hit)
+               level = 0;
+            tiles.pressed_entry = (unsigned)hit;
+            target = 200;
+         }
+      }
+      else if (down && hit == hits[i] && tiles_press == hit)
          target = 200;
+      else if (tiles.hover == hits[i] || (i == TILE_SORT && tiles.sort.open))
+         target = 100;
       if (level == target)
          continue;
       if (!step)
@@ -451,7 +470,7 @@ static void menu_tiles_update_buttons(struct menu_state *st, unsigned dims,
          }
       }
       tiles.feedback[i] = level < target ? MIN(target, level + step*(target == 200 ? 3 : 1))
-                                         : MAX(target, level - step);
+                                         : MAX(target, level - step*(i == TILE_ENTRY ? 2 : 1));
    }
    tiles_feedback_time = now;
 }
@@ -952,6 +971,7 @@ bool menu_tiles_update(unsigned dims, bool blocked)
       tiles_folder_ready = menu_driver_get_current_time() + 250000;
       tiles_dirty = true;
       tiles_press = -1;
+      tiles.feedback[TILE_ENTRY] = 0;
    }
    tiles.start = start;
    tiles.count = (unsigned)MIN(list->size-start, capacity);
@@ -1157,12 +1177,20 @@ static void menu_tiles_surface(video_frame_info_t *info, int x, int y,
       menu_tile_rect(info,x,y,w,h,rgb);
 }
 
+static unsigned menu_tiles_mix_color(unsigned base, unsigned end, unsigned level)
+{
+   unsigned shift, rgb = 0;
+   for (shift = 0; shift < 24; shift += 8)
+      rgb |= ((((base >> shift) & 255) * (100-level) +
+               ((end >> shift) & 255) * level + 50) / 100) << shift;
+   return rgb;
+}
+
 static unsigned menu_tiles_button_color(enum menu_tile_button button)
 {
    unsigned level = tiles_view.feedback[button];
    unsigned base = button == TILE_BACK ? tiles_theme->header : tiles_theme->button;
    unsigned end = button == TILE_BACK ? tiles_theme->button : tiles_theme->button_hover;
-   unsigned shift, rgb = 0;
    if (!level) return base;
    if (level == 100) return end;
    if (level > 100)
@@ -1171,10 +1199,7 @@ static unsigned menu_tiles_button_color(enum menu_tile_button button)
       end = tiles_theme->button_icon;
       level = (level - 100) / 8;
    }
-   for (shift = 0; shift < 24; shift += 8)
-      rgb |= ((((base >> shift) & 255) * (100-level) +
-               ((end >> shift) & 255) * level + 50) / 100) << shift;
-   return rgb;
+   return menu_tiles_mix_color(base, end, level);
 }
 
 static void menu_tiles_draw_search(video_frame_info_t *info, int x, int u)
@@ -1678,6 +1703,7 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
       int tx = x + (stacked ? pad : size+2*pad);
       int tw = cw - (stacked ? 2*pad : size+3*pad);
       bool selected = tiles_view.start+i == tiles_view.selected;
+      unsigned press = i == tiles_view.pressed_entry ? tiles_view.feedback[TILE_ENTRY] : 0;
       unsigned text_color = selected ? theme->selected_text : theme->text;
       unsigned surface = selected ? theme->selection :
             (int)i == tiles_view.hover ? theme->hover : theme->background;
@@ -1689,9 +1715,10 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
       const menu_tile_icons_t *icons = (3 * (surface >> 16) +
             6 * ((surface >> 8) & 255) + (surface & 255) >= 1500)
             ? &menu_tile_dark_ink : &menu_tile_light_ink;
-      if (selected || (int)i == tiles_view.hover)
+      if (selected || (int)i == tiles_view.hover || press)
       {
-         unsigned fill = selected ? theme->selection : theme->hover;
+         unsigned fill = press ? menu_tiles_mix_color(surface, text_color >> 8, press*12/200)
+                               : surface;
          int radius = theme->draw_highlight ? MIN(u/4, (MIN(cw,rh)-6)/3) : 0;
          if (radius > 0)
             theme->draw_highlight(theme->userdata,info,x+3,y+3,cw-6,rh-6,radius,fill);
