@@ -23,6 +23,7 @@
 #include "../config.h"
 #endif
 
+#include <encodings/utf.h>
 #include <file/file_path.h>
 #include <streams/file_stream.h>
 #include <string/stdstring.h>
@@ -319,6 +320,27 @@ static disp_widget_msg_t *gfx_widgets_pending_next(dispgfx_widget_t *p_dispwidge
    return gfx_widgets_pending_pop(p_dispwidget);
 }
 
+/* With word_wrap's two-line limit only the first break can be
+ * inserted. An existing newline consumes that break. */
+static char *gfx_widgets_wrap_space(char *text, unsigned columns)
+{
+   char *space = NULL;
+   unsigned count = 0;
+   while (*text && *text != '\n')
+   {
+      if (*text == ' ')
+         space = text;
+      if (++count >= columns)
+      {
+         if (space)
+            return space;
+         count = 0;
+      }
+      text += (unsigned char)*text < 0x80 ? 1 : utf8skip(text, 1) - text;
+   }
+   return NULL;
+}
+
 /* Width, wrap and height of a plain message, from the font the widgets
  * draw with, on the thread that owns it: the consumer of the message
  * queue (gfx_widgets_iterate_frame()), not whoever pushed it. Task
@@ -337,18 +359,10 @@ static void gfx_widgets_msg_measure(dispgfx_widget_t *p_dispwidget,
          len,
          1.0f);
    msg_widget->text_height             = p_dispwidget->gfx_widget_fonts.msg_queue.line_height;
-   /* The queue already owns a copy. Only wrapping needs a destination. */
    if (text_width > rect_width)
    {
-      int wrap_length;
-      size_t msg_len = len + 2; /* Inserted newline and terminator */
-      char *msg_new  = (char*)malloc(msg_len);
-      if (!msg_new)
-      {
-         msg_widget->width = text_width + (p_dispwidget->simple_widget_padding / 2);
-         return;
-      }
-      msg_new[0] = '\0';
+      char *space;
+      char *last_break;
 
       /* If the second line is too short, the widget may
        * look unappealing - ensure that second line is at
@@ -356,18 +370,18 @@ static void gfx_widgets_msg_measure(dispgfx_widget_t *p_dispwidget,
       if ((text_width - (text_width >> 2)) < rect_width)
          rect_width = text_width - (text_width >> 2);
 
-      msg_widget->msg_len      = word_wrap(msg_new, msg_len, msg_widget->msg, len,
-            (int)((len * rect_width) / text_width),
-            100, 2);
+      space = gfx_widgets_wrap_space(msg_widget->msg,
+            (unsigned)((len * rect_width) / text_width));
+      last_break = strrchr(msg_widget->msg, '\n');
+      if (!last_break)
+         last_break = space;
 
-      /* Recalculate widget width with longest wrapped line */
-      wrap_length              = string_index_last_occurance(msg_new, '\n');
-      if (wrap_length != -1)
+      /* Measure the original prefix before replacing the space, as
+       * font drivers may stop measuring at the first newline. */
+      if (last_break)
       {
-         len                  -= wrap_length;
-
-         if ((int)len < wrap_length)
-            len       = wrap_length;
+         size_t offset = last_break - msg_widget->msg;
+         len = MAX(offset, len - offset);
 
          text_width            = font_driver_get_message_width(
             p_dispwidget->gfx_widget_fonts.msg_queue.font,
@@ -377,8 +391,8 @@ static void gfx_widgets_msg_measure(dispgfx_widget_t *p_dispwidget,
          msg_widget->flags    &= ~DISPWIDG_FLAG_SMALL;
       }
 
-      free(msg_widget->msg);
-      msg_widget->msg = msg_new;
+      if (space)
+         *space = '\n';
       msg_widget->text_height *= 2;
    }
    else

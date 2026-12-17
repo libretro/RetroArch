@@ -536,6 +536,8 @@ static void test_progress_labels(bool alternative)
 static void test_plain_message(bool wrap)
 {
    char text[] = "Alpha Bravo";
+   disp_widget_msg_t *queued;
+   char *owned;
    if (!widgets_up())
    {
       CHECK(false, "plain message widget init");
@@ -547,9 +549,12 @@ static void test_plain_message(bool wrap)
    gfx_widgets_msg_queue_push(NULL, text, wrap ? sizeof(text) - 1 : 0,
          3000, NULL, MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO,
          0, false, false);
+   queued = dispwidget_get_ptr()->msg_queue[0];
+   owned = queued->msg;
    text[0] = 'X';
    text_record_reset();
    pump(4);
+   CHECK(queued->msg == owned, "wrapping keeps the queued buffer");
    CHECK(measured_draws > 0, "plain message supplies byte length");
    CHECK(y_of(wrap ? "Alpha\nBravo" : "Alpha Bravo") >= 0,
          "plain message retains queued text across frames");
