@@ -150,6 +150,17 @@ static void lane_names(void)
 {
    char s[PATH_MAX_LENGTH];
    unsigned had = failures;
+   unsigned i;
+
+   /* The direct matcher must agree with the menu for every byte,
+    * including NUL and non-ASCII bytes in UTF-8 filenames. */
+   for (i = 0; i < 256; i++)
+   {
+      s[0] = (char)i;
+      s[1] = '\0';
+      gfx_thumbnail_scrub_name_in_place(s);
+      CHECK(gtm_scrub_char((char)i) == s[0], "matcher scrub byte %u", i);
+   }
 
    gfx_thumbnail_scrub_name(s, sizeof(s), "A&B*C/D:E`F\"G<H>I?J\\K|L");
    CHECK(string_is_equal(s, "A_B_C_D_E_F_G_H_I_J_K_L"), "scrub: %s", s);

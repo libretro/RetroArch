@@ -1202,7 +1202,14 @@ static int gtm_ext(const char *name, size_t len, size_t *stem_len)
 /* What the menu scrubs before it looks for a file. */
 static char gtm_scrub_char(char c)
 {
-   return c && strchr("&*/:`\"<>?\\|", c) ? '_' : c;
+   switch (c)
+   {
+      case '&': case '*': case '/': case ':': case '`': case '"':
+      case '<': case '>': case '?': case '\\': case '|':
+         return '_';
+      default:
+         return c;
+   }
 }
 
 static void gtm_scrub(char *dst, const char *src, size_t len)
