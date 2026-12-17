@@ -331,6 +331,24 @@ bool msg_queue_extract(msg_queue_t *queue, msg_queue_entry_t *queue_entry)
    return true;
 }
 
+bool msg_queue_consume(msg_queue_t *queue, msg_queue_consumer_t cb)
+{
+   struct queue_elem *front;
+   const size_t limit = sizeof(((msg_queue_entry_t*)0)->msg) - 1;
+
+   if (!queue || queue->ptr <= 1 || !cb)
+      return false;
+
+   /* Detach before calling out so even a queue clear cannot invalidate
+    * the borrowed string. The node owns both strings in one block. */
+   front = msg_queue_remove_front(queue);
+   if (front->msg && strlen(front->msg) > limit)
+      front->msg[limit] = '\0';
+   cb(front->msg ? front->msg : "", front->duration, front->category);
+   free(front);
+   return true;
+}
+
 /**
  * msg_queue_size:
  * @queue             : pointer to queue object

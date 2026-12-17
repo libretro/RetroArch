@@ -141,6 +141,49 @@ static void t_heap(unsigned capacity, unsigned rounds)
    msg_queue_deinitialize(&q);
 }
 
+static const char *expected_text;
+static size_t expected_len;
+static unsigned consumed;
+
+static void check_borrow(const char *msg, unsigned duration,
+      enum message_queue_category category)
+{
+   CHECK(msg && (!expected_text || msg == expected_text),
+         "consumer did not borrow the queued text");
+   CHECK(msg && strlen(msg) == expected_len, "wrong consumed length");
+   CHECK(duration == 17 && category == MESSAGE_QUEUE_CATEGORY_WARNING,
+         "wrong consumed metadata");
+   consumed++;
+}
+
+static void t_consume(void)
+{
+   msg_queue_t q;
+   char text[1026];
+   size_t i;
+   msg_queue_initialize(&q, 2);
+   msg_queue_push(&q, NULL, 1, 17, "title", MESSAGE_QUEUE_ICON_DEFAULT,
+         MESSAGE_QUEUE_CATEGORY_WARNING);
+   memset(text, 'x', sizeof(text));
+   for (i = sizeof(text) - 1; i >= 1022; i--)
+   {
+      text[i] = 0;
+      msg_queue_push(&q, text, 2, 17, "unused", MESSAGE_QUEUE_ICON_DEFAULT,
+            MESSAGE_QUEUE_CATEGORY_WARNING);
+      expected_text = q.elems[1]->msg;
+      expected_len = i > 1023 ? 1023 : i;
+      CHECK(!msg_queue_consume(&q, NULL), "missing callback accepted");
+      CHECK(msg_queue_consume(&q, check_borrow), "failed to consume");
+      CHECK(msg_queue_size(&q) == 1, "wrong remaining queue size");
+   }
+   expected_text = NULL;
+   expected_len = 0;
+   CHECK(msg_queue_consume(&q, check_borrow), "missing text skipped");
+   CHECK(!msg_queue_consume(&q, check_borrow), "empty queue consumed");
+   CHECK(consumed == 5, "unexpected callback count");
+   msg_queue_deinitialize(&q);
+}
+
 /* Pull's lifetime: duration N returns the message N times, then it is
  * gone; the pointer after expiry is the queue's temporary. */
 static void t_lifetime(void)
@@ -336,6 +379,7 @@ int main(void)
       printf("   capacity %u, 2000 random push/pull/extract\n", cap);
       t_heap(cap, 2000);
    }
+   t_consume();
    printf("   lifetime\n");        t_lifetime();
    printf("   allocation failure\n"); t_alloc_failure();
    printf("   construction\n");     t_msg_init();

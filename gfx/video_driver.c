@@ -13050,20 +13050,11 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
 }
 
 #if defined(HAVE_GFX_WIDGETS)
-/* The queue's first message to the widgets. Not inlined: the entry's
- * two 1 KiB strings would sit in the frame's stack. */
-static VIDEO_NOINLINE void video_driver_msg_queue_to_widgets(
-      runloop_state_t *runloop_st)
+static void video_driver_msg_to_widgets(const char *msg, unsigned duration,
+      enum message_queue_category category)
 {
-   msg_queue_entry_t msg_entry;
-   bool msg_found             = msg_queue_extract(
-         &runloop_st->msg_queue, &msg_entry);
-   runloop_st->msg_queue_size = msg_queue_size(&runloop_st->msg_queue);
-
-   if (msg_found)
-      gfx_widgets_msg_queue_push(NULL, msg_entry.msg,
-            roundf((float)msg_entry.duration / 60.0f * 1000.0f),
-            msg_entry.category);
+   gfx_widgets_msg_queue_push(NULL, msg,
+         roundf((float)duration / 60.0f * 1000.0f), category);
 }
 #endif
 
@@ -13763,7 +13754,10 @@ static void video_driver_frame_present(const void *data, unsigned width,
        * queue instead */
 #if defined(HAVE_GFX_WIDGETS)
       if (widgets_active)
-         video_driver_msg_queue_to_widgets(runloop_st);
+      {
+         msg_queue_consume(&runloop_st->msg_queue, video_driver_msg_to_widgets);
+         runloop_st->msg_queue_size = msg_queue_size(&runloop_st->msg_queue);
+      }
       /* ...otherwise, just output message via
        * regular OSD notification text (if enabled) */
       else if (video_info.font_enable)
