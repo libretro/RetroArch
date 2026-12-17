@@ -586,30 +586,16 @@ static size_t menu_tile_fit(const font_data_t *font, const char *text,
    return lo;
 }
 
-static const char *menu_tile_clip(const font_data_t *font, const char *name,
-      int width, float scale, char *text, size_t capacity)
+static void menu_tile_clip(const font_data_t *font, char *name, size_t capacity,
+      int width, float scale)
 {
    size_t n = strlen(name);
    if (font_driver_get_message_width((void*)font,name,n,scale) > width)
    {
       int space = width - font_driver_get_message_width((void*)font,"...",3,scale);
       n = menu_tile_fit(font,name,MIN(n,capacity-4),space,scale);
-      if (text != name)
-         memcpy(text, name, n);
-      memcpy(text+n, "...", 4);
-      return text;
+      memcpy(name+n, "...", 4);
    }
-   return name;
-}
-
-static void menu_tile_label(video_frame_info_t *info, const font_data_t *font,
-      const char *name, int x, int y, int width, float scale, unsigned color)
-{
-   char text[260];
-   if (width <= 0) return;
-   name = menu_tile_clip(font,name,width,scale,text,sizeof(text));
-   gfx_display_draw_text(font, name, x,y,info->dims,color,TEXT_ALIGN_LEFT,
-         scale,false,0.0f,false);
 }
 
 /* Render-thread only. Offsets refer to the current snapshot's UTF-8
@@ -635,7 +621,7 @@ static void menu_tile_measure(menu_tile_lines_t *lines, const menu_tile_t *tile,
       snprintf(lines->detail,sizeof(lines->detail),"%s%s%.1f %s",duration,*duration ? "   " : "",
             tile->bytes >= 1048576 ? tile->bytes/1048576.0 : tile->bytes/1024.0,
             tile->bytes >= 1048576 ? "MB" : "KB");
-      menu_tile_clip(font,lines->detail,width,scale*0.82f,lines->detail,sizeof(lines->detail));
+      menu_tile_clip(font,lines->detail,sizeof(lines->detail),width,scale*0.82f);
    }
    lines->wrapped = font_driver_get_message_width((void*)font,name,len,scale) > width;
    if (!lines->wrapped)
@@ -677,7 +663,9 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
    int w = VIDEO_SCALE_W(info->dims), h = VIDEO_SCALE_H(info->dims);
    int u, cw, rh, pad;
    float scale;
-   char position[64];
+   static char position[64], title[sizeof(tiles_view.title)+3];
+   static size_t last_selected, last_total;
+   static int last_unit;
    if (!retro_atomic_load_acquire_int(&tiles_active))
    {
       tiles_view.available = false;
@@ -722,11 +710,28 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
    menu_tile_rect(info,0,0,w,u,0x252A31);
    if (tiles_view.hover == -3)
       menu_tile_rect(info,0,0,u,u,0x304655);
-   menu_tile_label(info,font,"<",pad,u*7/10,u,scale,0xFFFFFFFF);
-   menu_tile_label(info,font,tiles_view.title,u,u*7/10,w-4*u-pad,scale,0xFFFFFFFF);
-   snprintf(position,sizeof(position),"%u/%u",(unsigned)tiles_view.selected+1,
-         (unsigned)tiles_view.total);
-   menu_tile_label(info,font,position,w-3*u,u*7/10,2*u-pad,scale*0.8f,0xBFD5E6FF);
+   if (measure)
+   {
+      strlcpy(title,tiles_view.title,sizeof(title));
+      menu_tile_clip(font,title,sizeof(title),w-4*u-pad,scale);
+   }
+   if (last_selected != tiles_view.selected || last_total != tiles_view.total
+         || last_unit != u || last_font != font || last_scale != scale)
+   {
+      snprintf(position,sizeof(position),"%u/%u",(unsigned)tiles_view.selected+1,
+            (unsigned)tiles_view.total);
+      menu_tile_clip(font,position,sizeof(position),2*u-pad,scale*0.8f);
+      last_selected = tiles_view.selected;
+      last_total = tiles_view.total;
+      last_unit = u;
+   }
+   gfx_display_draw_text(font,"<",pad,u*7/10,info->dims,0xFFFFFFFF,TEXT_ALIGN_LEFT,
+         scale,false,0.0f,false);
+   if (w > 4*u+pad)
+      gfx_display_draw_text(font,title,u,u*7/10,info->dims,0xFFFFFFFF,TEXT_ALIGN_LEFT,
+            scale,false,0.0f,false);
+   gfx_display_draw_text(font,position,w-3*u,u*7/10,info->dims,0xBFD5E6FF,TEXT_ALIGN_LEFT,
+         scale*0.8f,false,0.0f,false);
    for (i = 0; i < tiles_view.count; i++)
    {
       unsigned slot = menu_tile_slot(&tiles_view, i);
