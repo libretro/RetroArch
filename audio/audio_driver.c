@@ -93,11 +93,15 @@
 
 #ifdef HAVE_MICROPHONE
 #include "microphone_driver.h"
+#ifdef ANDROID
+#include "common/android_audio.h"
+#endif
 #endif
 
 #include "../command.h"
 #include "../configuration.h"
 #include "../core_instance.h"
+#include "../core_session.h"
 #include "../driver.h"
 #include "../frontend/frontend_driver.h"
 #include "../retroarch.h"
@@ -18137,6 +18141,43 @@ static void microphone_driver_capture_thread(void *data);
 #endif
 
 static bool mic_driver_open_mic_internal(retro_microphone_t* microphone);
+
+#ifdef ANDROID
+/* A session's core has its handle by now. Without the permission Java
+ * puts the question up and says no; the handle waits for the answer. */
+static bool mic_driver_awaits_permission(retro_microphone_t *microphone)
+{
+   if (microphone->flags & MICROPHONE_FLAG_ASKED)
+      return true;
+   if (core_session_pending() < 2)
+      return false;
+   /* An old answer goes first: the new one can beat Java's return */
+   retro_atomic_store_release_int(&mic_driver_st.permission_answer, 0);
+   if (frontend_android_microphone_permission())
+      return false;
+   microphone->flags |= MICROPHONE_FLAG_ASKED;
+   RARCH_LOG("[Microphone] Waiting for the permission to record.\n");
+   return true;
+}
+
+void microphone_driver_take_permission(void)
+{
+   retro_microphone_t *microphone = &mic_driver_st.microphone;
+   int answer = retro_atomic_fetch_and_int(&mic_driver_st.permission_answer, 0);
+
+   if (!answer || !(microphone->flags & MICROPHONE_FLAG_ASKED))
+      return;
+   microphone->flags &= ~MICROPHONE_FLAG_ASKED;
+   if (answer < 0)
+   {
+      RARCH_ERR("[Microphone] Not allowed to record; microphone will not be used.\n");
+      microphone_driver_close_mic(microphone);
+   }
+   else if (mic_driver_st.driver_context)
+      microphone_driver_start();
+}
+#endif
+
 bool microphone_driver_start(void)
 {
    microphone_driver_state_t *mic_st = &mic_driver_st;
@@ -18148,6 +18189,10 @@ bool microphone_driver_start(void)
       /* If this microphone was requested before the driver was ready...*/
       if (microphone->flags & MICROPHONE_FLAG_PENDING)
       {
+#ifdef ANDROID
+         if (mic_driver_awaits_permission(microphone))
+            return true;
+#endif
          retro_assert(microphone->microphone_context == NULL);
          /* The microphone context shouldn't have been created yet */
 
@@ -19483,8 +19528,11 @@ retro_microphone_t *microphone_driver_open_mic(const retro_microphone_params_t *
    mic_driver_microphone_handle_init(&mic_st->microphone, params);
 
    /* If driver_context is NULL, the handle won't have
-    * a valid microphone context (but we'll create one later) */
-   if (driver_context)
+    * a valid microphone context (but we'll create one later).
+    * Nor on a session's cothread: a driver's open may need the OS stack,
+    * as Android's does to ask Java for the permission.
+    * core_run_session_deferred() opens it after the consoles' run. */
+   if (driver_context && !core_session_in_cothread())
    {
       /* If the microphone driver is ready to open a microphone... */
       if (mic_driver_open_mic_internal(&mic_st->microphone)) /* If the microphone was successfully initialized... */
@@ -19493,9 +19541,9 @@ retro_microphone_t *microphone_driver_open_mic(const retro_microphone_params_t *
          goto error;
    }
    else
-   { /* If the driver isn't ready to create a microphone... */
+   { /* If the driver can't create a microphone yet... */
       mic_st->microphone.flags |= MICROPHONE_FLAG_PENDING;
-      RARCH_LOG("[Microphone] Microphone requested before driver context was ready; deferring initialization.\n");
+      RARCH_LOG("[Microphone] Microphone requested before it could be opened; deferring initialization.\n");
    }
 
    return &mic_st->microphone;

@@ -261,6 +261,8 @@ static unsigned console_failures;
 
 #if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
 unsigned core_session_count;
+bool core_session_in_run;
+bool core_session_uses_cothreads(void) { return false; }
 #endif
 const char *core_session_rom(unsigned console)
 {
@@ -282,6 +284,46 @@ bool core_session_link_interface(unsigned console, void *data)
    return false;
 }
 void video_driver_session_present(void) {}
+/* What core_run() puts off to after a session's frame: linked, never
+ * reached, as no session comes up here */
+bool command_event(enum event_command cmd, void *data)
+{
+   (void)cmd;
+   (void)data;
+   return false;
+}
+bool driver_set_audio_input_rate(bool video_timing_changed)
+{
+   (void)video_timing_changed;
+   return false;
+}
+recording_state_t *recording_state_get_ptr(void)
+{
+   static recording_state_t recording;
+   return &recording;
+}
+unsigned verbosity_get_log_level(void) { return 0; }
+bool video_driver_is_hw_context(void) { return false; }
+bool video_display_server_has_resolution_list(void) { return false; }
+bool video_display_server_set_refresh_rate(float hz)
+{
+   (void)hz;
+   return false;
+}
+void video_switch_refresh_rate_maybe(float *refresh_rate, bool *switched)
+{
+   (void)refresh_rate;
+   (void)switched;
+}
+void video_monitor_set_refresh_rate(float hz) { (void)hz; }
+void ui_companion_driver_msg_queue_push(const char *msg, unsigned priority,
+      unsigned duration, bool flush)
+{
+   (void)msg;
+   (void)priority;
+   (void)duration;
+   (void)flush;
+}
 
 char *dir_get_ptr(enum rarch_dir_type type)
 {

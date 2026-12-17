@@ -36,6 +36,18 @@
 static JNIEnv *test_env;
 static int     failures;
 static unsigned env_lookups;
+static const void *watched;
+static unsigned watched_frees;
+
+/* Linked with --wrap=free, to see a close let go of its stream */
+void __real_free(void *ptr);
+void __wrap_free(void *ptr);
+void __wrap_free(void *ptr)
+{
+   if (ptr && ptr == watched)
+      watched_frees++;
+   __real_free(ptr);
+}
 
 static JNIEnv *get_env(void)
 {
@@ -188,6 +200,19 @@ static void test_readdir(void)
    check(d && !retro_vfs_readdir_saf(d), "readdir of an empty directory");
    check(d && retro_vfs_closedir_saf(d) == 0 && env_lookups == 1,
          "empty directory needs no JNI lookup at close");
+
+   d = retro_vfs_opendir_saf(TREE, "/roms", false);
+   check(d && retro_vfs_readdir_saf(d), "read one entry before Java is refused");
+   if (d)
+   {
+      JNIEnv *env = test_env;
+      test_env    = NULL;
+      watched     = d;
+      check(retro_vfs_closedir_saf(d) == -1 && watched_frees == 1,
+            "close without a JNI environment fails and frees the stream");
+      watched     = NULL;
+      test_env    = env;
+   }
 }
 
 static void test_copy_open(void)

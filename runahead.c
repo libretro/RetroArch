@@ -3030,6 +3030,8 @@ static bool runahead_run_session(runloop_state_t *runloop_st, int count,
       runahead_err(runloop_st);
       runahead_session_msg(MSG_RUNAHEAD_FAILED_TO_LOAD_STATE, 3 * 60);
    }
+   /* what the hidden frames put off, with no state held */
+   core_run_session_deferred();
    return advanced;
 }
 #endif

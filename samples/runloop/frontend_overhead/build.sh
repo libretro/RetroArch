@@ -2,7 +2,8 @@
 # Builds the frontend-overhead harness.
 #
 # Links the SHIPPING objects of a built RetroArch with only main()
-# replaced - nothing is stubbed. Requires a completed NON-Qt build
+# replaced, and runloop.c built again with Android's SAF check - nothing
+# is stubbed. Requires a completed NON-Qt build
 # (with Qt enabled main() lives in ui_qt.o and drags the Qt UI in).
 #
 # The harness is meant to run under a sanitizer, so the build it links
@@ -46,11 +47,22 @@ if [ ! -f "$objdir/video_driver.o" ] && [ ! -f "$objdir/gfx/video_driver.o" ]; t
    exit 1
 fi
 
+# core_session.c's SAF refusal and what asks for it, which only an
+# Android build compiles, and runloop.c with its part of the refusal
+sed -n '/===== BEGIN session SAF refusal =====/,/===== END session SAF refusal =====/p' \
+   core_session.c > $out/session_saf_fragment.c
+sed -n '/^static JNIEnv \*android_saf_getenv(void)/,/^}/p' \
+   frontend/drivers/platform_unix.c >> $out/session_saf_fragment.c
+
 sed "s#-o $objdir/retroarch\.o#-Dmain=rarch_harness_unused_main -o $out/retroarch_nomain.o#" \
    "$cc_line" | sh
 
-sed -e "s#-o $objdir/retroarch\.o#-o $out/harness_main.o#" \
+sed -e "s#-o $objdir/retroarch\.o#-DCORE_SESSION_SAF -o $out/harness_main.o#" \
     -e "s# retroarch\.c# $out/frontend_overhead_test.c#" \
+   "$cc_line" | sh
+
+sed -e "s#-o $objdir/retroarch\.o#-DCORE_SESSION_SAF -o $out/runloop_saf.o#" \
+    -e "s# retroarch\.c# runloop.c#" \
    "$cc_line" | sh
 
 rm -f retroarch retroarch_debug
@@ -64,6 +76,7 @@ fi
 # rcheevos hooks; with no achievements built in nothing calls them
 # and the flags do nothing.
 sed -e "s#$objdir/retroarch\.o#$out/retroarch_nomain.o $out/harness_main.o#" \
+    -e "s#$objdir/runloop\.o#$out/runloop_saf.o#" \
     -e "s#-o retroarch\(_debug\)\? #-o $out/frontend_overhead_test -Wl,--wrap=rcheevos_hardcore_active -Wl,--wrap=rcheevos_load -Wl,--wrap=rcheevos_test -Wl,--wrap=rcheevos_idle #" \
    "$ld_line" | sh
 

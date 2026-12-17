@@ -41,9 +41,30 @@ bool core_session_request(const char *const *roms, unsigned count,
  * plain read, as the frame asks it each iteration. */
 #if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
 extern unsigned core_session_count;
+extern bool core_session_in_run;
 #define core_session_pending() (core_session_count + 0u)
+#define core_session_in_cothread() (core_session_in_run)
+bool core_session_uses_cothreads(void);
 #else
 #define core_session_pending() 0u
+#define core_session_in_cothread() false
+#define core_session_uses_cothreads() false
+#endif
+
+#if defined(ANDROID) && defined(HAVE_SAF) && defined(HAVE_LINK) \
+      && defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+#define CORE_SESSION_SAF
+#endif
+
+#ifdef CORE_SESSION_SAF
+/* On a cothread, whose stack Java may refuse: a saf:// path is refused
+ * there every time. */
+bool core_session_saf_refused(void);
+/* The same for Android's VFS, about to enter Java for such a path: with
+ * one warning a session. */
+bool core_session_saf_refuse(void);
+#else
+#define core_session_saf_refuse() false
 #endif
 
 const char *core_session_rom(unsigned console);

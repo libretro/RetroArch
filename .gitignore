@@ -318,6 +318,7 @@ samples/gfx/rslc_image/pattern_core.so
 samples/gfx/rslc_image/pattern_core.dll
 samples/gfx/rslc_image/out/
 samples/runloop/frontend_overhead/link-hashes.*
+samples/runloop/frontend_overhead/session_saf_fragment.c
 samples/**/*.o
 libretro-common/samples/**/*_test
 libretro-common/samples/**/*_test_*

@@ -472,6 +472,20 @@ static runloop_state_t runloop_state;
 /* What the memory map's generation is set from: counts on across every
  * map and every core, so no two maps ever share a generation */
 static unsigned runloop_mmap_generation;
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+static bool core_session_av_deferred;
+static bool core_session_audio_deferred;
+#ifdef HAVE_MICROPHONE
+static bool core_session_mic_deferred;
+#endif
+#ifdef HAVE_ACCESSIBILITY
+static bool core_session_speak_pending;
+static bool core_session_speak_enable;
+static unsigned core_session_speak_speed;
+static size_t core_session_speak_last; /* where its last message starts */
+static char core_session_speak_buf[1024];
+#endif
+#endif
 
 /* Defined here, before its first user: the SET_MESSAGE_EXT STATUS
  * path in the environment callback defers through this machinery,
@@ -1929,6 +1943,12 @@ static void runloop_deinit_core_options(
       }
       path_clear(RARCH_PATH_CORE_OPTIONS);
    }
+#ifdef CORE_SESSION_SAF
+   else if (!*core_options->conf_path)
+   {
+      /* a file never read, see runloop_core_options_unread() */
+   }
+#endif
    else
    {
       const char *path = core_options->conf_path;
@@ -1946,6 +1966,45 @@ static void runloop_deinit_core_options(
       core_option_manager_free(core_options);
    ui_companion_driver_notify_core_options();
 }
+
+#ifdef CORE_SESSION_SAF
+/* Setting options again saves them to their file, then reads it. Where
+ * saf:// is refused that would lose them, and at unload the file's. */
+static bool runloop_core_options_keep(const core_option_manager_t *core_options)
+{
+   const char *path = path_get(RARCH_PATH_CORE_OPTIONS);
+
+   if (!core_options || !core_session_saf_refused())
+      return false;
+   if (!path || !*path)
+      path = core_options->conf_path;
+   /* empty: runloop_core_options_unread() */
+   if (*path && strncmp(path, "saf://", STRLEN_CONST("saf://")))
+      return false;
+   RARCH_LOG("[Environ] Kept the core options as they are: their saf:// file"
+         " cannot be used while linked consoles run.\n");
+   return true;
+}
+
+/* New options whose saf:// file was refused, theirs or the one they are
+ * first taken from, are never saved: the values in it would be lost. */
+static void runloop_core_options_unread(core_option_manager_t *core_options,
+      const char *src_path)
+{
+   const char *path;
+
+   if (!core_options || !core_session_saf_refused())
+      return;
+   path = core_options->conf_path;
+   if (strncmp(path, "saf://", STRLEN_CONST("saf://")))
+      path = src_path;
+   if (strncmp(path, "saf://", STRLEN_CONST("saf://")))
+      return;
+   RARCH_WARN("[Environ] Changed core options will not be saved: \"%s\""
+         " cannot be read while linked consoles run.\n", path);
+   core_options->conf_path[0] = '\0';
+}
+#endif
 
 static bool validate_per_core_options(char *s,
       size_t len, bool mkdir,
@@ -2130,6 +2189,9 @@ static core_option_manager_t *runloop_init_core_options(
                src_options_path, options_v2,
                categories_enabled)))
       ui_companion_driver_notify_core_options();
+#ifdef CORE_SESSION_SAF
+   runloop_core_options_unread(opt, src_options_path);
+#endif
    return opt;
 }
 
@@ -2158,12 +2220,15 @@ static core_option_manager_t *runloop_init_core_variables(
    if (*options_path && (opt = core_option_manager_new_vars(options_path,
                src_options_path, vars)))
       ui_companion_driver_notify_core_options();
+#ifdef CORE_SESSION_SAF
+   runloop_core_options_unread(opt, src_options_path);
+#endif
    return opt;
 }
 
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
-core_option_manager_t *runloop_core_options_new(const void *defs,
-      unsigned kind)
+core_option_manager_t *runloop_core_options_new(core_option_manager_t *old,
+      const void *defs, unsigned kind)
 {
    char *path0;
    settings_t *settings                    = config_get_ptr();
@@ -2174,6 +2239,13 @@ core_option_manager_t *runloop_core_options_new(const void *defs,
    const char *path                        = path_get(RARCH_PATH_CORE_OPTIONS);
    uint32_t flags0                         = runloop_st->flags
       & (RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE | RUNLOOP_FLAG_FOLDER_OPTIONS_ACTIVE);
+
+#ifdef CORE_SESSION_SAF
+   if (runloop_core_options_keep(old))
+      return old;
+#endif
+   if (old)
+      core_option_manager_free(old);
 
    /* on the heap: PATH_MAX_LENGTH would pass the frame limit */
    if (!(path0 = strdup(path ? path : "")))
@@ -2652,6 +2724,17 @@ static enum retro_capture_status RETRO_CALLCONV runloop_mic_status_none(
 
 static bool runloop_calendar_held(void);
 
+/* 0 where it cannot be asked: Android asks Java, which a cothread's
+ * stack cannot enter */
+static float runloop_display_refresh_rate(void)
+{
+#ifdef ANDROID
+   if (core_session_in_cothread())
+      return 0.0f;
+#endif
+   return video_driver_get_refresh_rate();
+}
+
 bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
 {
    unsigned p;
@@ -2685,6 +2768,27 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
 
       return true;
    }
+
+#ifdef CORE_SESSION_SAF
+   /* Kept options are answered for as set ones: after a false, a core
+    * would try an older call or go without options */
+   switch (cmd)
+   {
+      case RETRO_ENVIRONMENT_SET_VARIABLES:
+      case RETRO_ENVIRONMENT_SET_CORE_OPTIONS:
+      case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL:
+         if (runloop_core_options_keep(*core_options))
+            return true;
+         break;
+      case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2:
+      case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL:
+         if (runloop_core_options_keep(*core_options))
+            return settings->bools.core_option_category_enable;
+         break;
+      default:
+         break;
+   }
+#endif
 
    switch (cmd)
    {
@@ -3057,8 +3161,10 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
          if (slot > CORE_INSTANCE_SHADOW_SLOT && msg->msg)
          {
-            snprintf(tagged_msg, sizeof(tagged_msg), "(P%u) %s",
-                  CORE_INSTANCE_SLOT_CONSOLE(slot) + 1, msg->msg);
+            size_t _len = snprintf(tagged_msg, sizeof(tagged_msg), "(P%u) ",
+                  CORE_INSTANCE_SLOT_CONSOLE(slot) + 1);
+            utf8cpy(tagged_msg + _len, sizeof(tagged_msg) - _len, msg->msg,
+                  sizeof(tagged_msg));
             tagged     = *msg;
             tagged.msg = tagged_msg;
             msg        = &tagged;
@@ -3095,8 +3201,10 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          /* an empty status message clears it, untagged */
          if (slot > CORE_INSTANCE_SHADOW_SLOT && msg->msg && *msg->msg)
          {
-            snprintf(tagged_msg, sizeof(tagged_msg), "(P%u) %s",
-                  CORE_INSTANCE_SLOT_CONSOLE(slot) + 1, msg->msg);
+            size_t _len = snprintf(tagged_msg, sizeof(tagged_msg), "(P%u) ",
+                  CORE_INSTANCE_SLOT_CONSOLE(slot) + 1);
+            utf8cpy(tagged_msg + _len, sizeof(tagged_msg) - _len, msg->msg,
+                  sizeof(tagged_msg));
             tagged     = *msg;
             tagged.msg = tagged_msg;
             msg        = &tagged;
@@ -3935,13 +4043,25 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
                   != MAX(audio_latency_current, settings->uints.audio_latency_floor))
             {
                RARCH_LOG("[Environ] Setting audio latency to %u ms.\n", audio_latency_new);
-               command_event(CMD_EVENT_AUDIO_REINIT, NULL);
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+               if (core_session_in_cothread())
+                  core_session_audio_deferred = true;
+               else
+#endif
+                  command_event(CMD_EVENT_AUDIO_REINIT, NULL);
             }
 #ifdef HAVE_MICROPHONE
             if (     settings->bools.microphone_enable
                   && microphone_latency_current != MAX(
                         runloop_st->audio_latency, settings->uints.microphone_latency))
-               command_event(CMD_EVENT_MICROPHONE_REINIT, NULL);
+            {
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+               if (core_session_in_cothread())
+                  core_session_mic_deferred = true;
+               else
+#endif
+                  command_event(CMD_EVENT_MICROPHONE_REINIT, NULL);
+            }
 #endif
          }
          break;
@@ -3997,6 +4117,10 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          /* Frames go to instance 0's callbacks */
          if (slot != CORE_INSTANCE_MAIN_SLOT)
             return false;
+#ifdef ANDROID
+         if (core_session_pending() >= 2)
+            return false;
+#endif
 
          RARCH_LOG("[Environ] GET_CAMERA_INTERFACE.\n");
          cb->start                        = driver_camera_start;
@@ -4024,6 +4148,10 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          if (slot != CORE_INSTANCE_MAIN_SLOT || !cb
                || cb->interface_version < 2)
             return false;
+#ifdef ANDROID
+         if (core_session_pending() >= 2)
+            return false;
+#endif
 
          RARCH_LOG("[Environ] GET_CAMERA_INTERFACE_V2.\n");
          cb->interface_version            = 2;
@@ -4057,6 +4185,10 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          /* Instance 0 keeps the location callbacks */
          if (slot != CORE_INSTANCE_MAIN_SLOT)
             return false;
+#ifdef ANDROID
+         if (core_session_pending() >= 2)
+            return false;
+#endif
 
          RARCH_LOG("[Environ] GET_LOCATION_INTERFACE.\n");
          cb->start                       = driver_location_start;
@@ -4168,9 +4300,14 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
             struct retro_system_av_info session_info;
             runloop_st->consoles[0].av_info =
                *(const struct retro_system_av_info*)data;
+            core_session_av_changed(0, true);
+            if (core_session_in_cothread())
+            {
+               core_session_av_deferred = true;
+               return true;
+            }
             session_info        = video_state_get_ptr()->av_info;
             session_info.timing = runloop_st->consoles[0].av_info.timing;
-            core_session_av_changed(0, true);
             return runloop_set_system_av_info(&session_info);
          }
 #endif
@@ -4633,6 +4770,8 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
       case RETRO_ENVIRONMENT_GET_VFS_AUTHORIZED_LOCATIONS:
       {
 #if defined(ANDROID) && defined(HAVE_SAF)
+         if (core_session_in_cothread())
+            return false;
          return android_get_vfs_authorized_locations(
                (struct retro_vfs_authorized_locations*)data);
 #else
@@ -4890,7 +5029,7 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
                && (!(runloop_st->flags & RUNLOOP_FLAG_FORCE_NONBLOCK))
                && !(input_state_get_ptr()->flags & INP_FLAG_NONBLOCKING)))
          {
-            float refresh_rate = video_driver_get_refresh_rate();
+            float refresh_rate = runloop_display_refresh_rate();
             if (refresh_rate == 0.0f)
                refresh_rate = settings->floats.video_refresh_rate;
             if (    (refresh_rate < throttle_state->rate)
@@ -4975,7 +5114,7 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
           * display [possibly 0 if unimplemented, which is a valid
           * answer for this envcall]. */
          if (target_refresh_rate <= 0.0f)
-            target_refresh_rate    = video_driver_get_refresh_rate();
+            target_refresh_rate    = runloop_display_refresh_rate();
 
 #ifdef HAVE_OPENXR
          /* The headset's rate only while the runloop iterates at it:
@@ -5440,6 +5579,10 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
 #endif
 
       case RETRO_ENVIRONMENT_GET_DEVICE_POWER:
+#ifdef ANDROID
+         if (core_session_in_cothread())
+            return false;
+#endif
          {
             struct retro_device_power *status = (struct retro_device_power *)data;
             frontend_ctx_driver_t *frontend = frontend_get_ptr();
@@ -8497,9 +8640,11 @@ void core_options_reset(const char* label)
  * options file is active (game-specific, folder-specific,
  * or the per-core/global 'default' file), without freeing
  * anything and without user-facing notifications.
- * Returns false only if a write was attempted and failed.
+ * Returns false if nothing could be written: the write
+ * failed, or the options have no file to be saved in.
  * If @out_path is non-NULL, receives the file path used
- * (or NULL when there are no core options). */
+ * (empty when they have none, or NULL when there are no
+ * core options). */
 static bool runloop_core_options_write(const char **out_path)
 {
    runloop_state_t *runloop_st     = &runloop_state;
@@ -8586,9 +8731,9 @@ void runloop_core_options_save(void)
 {
    const char *path = NULL;
 
-   if (!runloop_core_options_write(&path))
-      RARCH_ERR("[Core] Failed to save core options to \"%s\".\n",
-            path ? path : "UNKNOWN");
+   /* no path: not to be saved, which is no failure here */
+   if (!runloop_core_options_write(&path) && path && *path)
+      RARCH_ERR("[Core] Failed to save core options to \"%s\".\n", path);
 }
 
 void core_options_flush(void)
@@ -8730,6 +8875,34 @@ const char *runloop_notice_frame(struct runloop_notices *notices)
    return notice ? notice->msg : NULL;
 }
 
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_ACCESSIBILITY)
+/* All that a run's consoles show goes into one call: most narrators drop
+ * a second one while they still talk */
+static void core_session_speak_add(const char *msg)
+{
+   size_t _len = 0;
+   if (core_session_speak_pending)
+   {
+      if (string_is_equal(core_session_speak_buf + core_session_speak_last,
+               msg))
+         return;
+      _len = strlen(core_session_speak_buf);
+      /* full: no room for the longest separator and a character */
+      if (_len > sizeof(core_session_speak_buf) - 8)
+         return;
+      if (!strchr(".!?", core_session_speak_buf[_len - 1]))
+         core_session_speak_buf[_len++] = '.';
+      core_session_speak_buf[_len++]    = ' ';
+   }
+   core_session_speak_last = _len;
+   /* pending: the buffer is not empty */
+   if (utf8cpy(core_session_speak_buf + _len,
+            sizeof(core_session_speak_buf) - _len, msg,
+            sizeof(core_session_speak_buf)))
+      core_session_speak_pending = true;
+}
+#endif
+
 void runloop_msg_queue_push(
       const char *msg,
       size_t len,
@@ -8780,10 +8953,24 @@ void runloop_msg_queue_push(
    if (is_accessibility_enabled(
             accessibility_enable,
             access_st->enabled))
-      accessibility_speak_priority(
-            accessibility_enable,
-            accessibility_narrator_speech_speed,
-            (char*) msg, 0);
+   {
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+      if (core_session_in_cothread())
+      {
+         if (msg && *msg)
+         {
+            core_session_speak_add(msg);
+            core_session_speak_enable  = accessibility_enable;
+            core_session_speak_speed   = accessibility_narrator_speech_speed;
+         }
+      }
+      else
+#endif
+         accessibility_speak_priority(
+               accessibility_enable,
+               accessibility_narrator_speech_speed,
+               (char*) msg, 0);
+   }
 #endif
 #if defined(HAVE_GFX_WIDGETS)
    if (widgets_active)
@@ -11581,6 +11768,10 @@ int runloop_iterate(void)
 #endif
    }
 
+#if defined(ANDROID) && defined(HAVE_MICROPHONE)
+   microphone_driver_take_permission();
+#endif
+
    /* Away, the audio device is stopped before the runloop waits for the
     * platform: after the reinit above and the background save, either
     * of which can start it again. */
@@ -12945,6 +13136,52 @@ static void runloop_load_deferred_auto_state(void)
    runloop_st->auto_state_load_core_ran  = false;
 }
 
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+/* What a console asked for on a cothread, done on the OS stack */
+void core_run_session_deferred(void)
+{
+   runloop_state_t *runloop_st = &runloop_state;
+   if (core_session_av_deferred)
+   {
+      struct retro_system_av_info session_info;
+      core_session_av_deferred = false;
+      session_info             = video_state_get_ptr()->av_info;
+      session_info.timing      = runloop_st->consoles[0].av_info.timing;
+      runloop_set_system_av_info(&session_info);
+   }
+   if (core_session_audio_deferred)
+   {
+      core_session_audio_deferred = false;
+      command_event(CMD_EVENT_AUDIO_REINIT, NULL);
+   }
+#ifdef HAVE_MICROPHONE
+   if (core_session_mic_deferred)
+   {
+      core_session_mic_deferred = false;
+      command_event(CMD_EVENT_MICROPHONE_REINIT, NULL);
+   }
+   {
+      /* One a console opened in its run. After the restart, which
+       * opens a waiting one itself. */
+      microphone_driver_state_t *mic_st = microphone_state_get_ptr();
+      if (     mic_st->driver_context
+            && (mic_st->microphone.flags & MICROPHONE_FLAG_PENDING))
+         microphone_driver_start();
+   }
+#endif
+#ifdef HAVE_ACCESSIBILITY
+   if (core_session_speak_pending)
+   {
+      core_session_speak_pending = false;
+      accessibility_speak_priority(
+            core_session_speak_enable,
+            core_session_speak_speed,
+            core_session_speak_buf, 0);
+   }
+#endif
+}
+#endif
+
 bool core_run(void)
 {
    runloop_state_t *runloop_st = &runloop_state;
@@ -13028,7 +13265,11 @@ bool core_run(void)
    if (session)
       core_session_polled = false;
 #endif
-   if (early_polling)
+   if (early_polling
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+         || (session && core_session_uses_cothreads())
+#endif
+      )
    {
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
       if (session)
@@ -13059,6 +13300,7 @@ bool core_run(void)
       {
          core_session_run();
          video_driver_session_present();
+         core_run_session_deferred();
          /* the fallback below is for an iteration no console polled */
          if (core_session_polled)
             current_core->flags |= RETRO_CORE_FLAG_INPUT_POLLED;

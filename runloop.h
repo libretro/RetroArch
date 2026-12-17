@@ -1331,9 +1331,10 @@ void runloop_session_input_state(void);
 
 /* A console's options, @defs as SET_* command @kind carries them, read
  * from instance 0's option files. Never written: free it with
- * core_option_manager_free. */
-core_option_manager_t *runloop_core_options_new(const void *defs,
-      unsigned kind);
+ * core_option_manager_free. @old, NULL for none, is freed; or it is
+ * kept and returned, where the file is on saf:// and that is refused. */
+core_option_manager_t *runloop_core_options_new(core_option_manager_t *old,
+      const void *defs, unsigned kind);
 
 /* Console @console's save names as a single game of @content_path would
  * have them from @save_root; a name console 0 or a lower console has

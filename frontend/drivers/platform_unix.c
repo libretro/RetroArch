@@ -59,11 +59,15 @@
 #include <sys/stat.h>
 #include "../../audio/device_list.h"
 #include "../../audio/common/android_audio.h"
+#ifdef HAVE_MICROPHONE
+#include "../../audio/microphone_driver.h"
+#endif
 #ifdef HAVE_AAUDIO
 #include "../../audio/audio_driver.h"
 #endif
 #ifdef HAVE_SAF
 #include <vfs/vfs_implementation_saf.h>
+#include "../../core_session.h"
 #include "../../menu/menu_cbs.h"
 #endif
 #endif
@@ -1403,6 +1407,16 @@ bool frontend_android_microphone_permission(void)
    return granted == JNI_TRUE;
 }
 
+#ifdef HAVE_MICROPHONE
+/* Called by Java on the UI thread, so the answer is only left here */
+JNIEXPORT void JNICALL Java_com_retroarch_browser_retroactivity_RetroActivityCommon_microphoneAnswered(
+      JNIEnv *env, jobject this_obj, jboolean granted)
+{
+   retro_atomic_store_release_int(
+         &microphone_state_get_ptr()->permission_answer, granted ? 1 : -1);
+}
+#endif
+
 bool frontend_android_audio_device_caps(int32_t id,
       unsigned *max_channels, bool *ac3)
 {
@@ -2015,6 +2029,13 @@ static char *android_saf_tree_path(JNIEnv *env, jobjectArray trees, jsize i)
    path = android_saf_serialize_tree(env, tree);
    (*env)->DeleteLocalRef(env, tree);
    return path;
+}
+
+/* The VFS asks for this on each call that enters Java for a saf:// path,
+ * and fails the call when it gets NULL */
+static JNIEnv *android_saf_getenv(void)
+{
+   return core_session_saf_refuse() ? NULL : jni_thread_getenv();
 }
 
 static bool android_vfs_authorized_locations_refresh(void)
@@ -3923,7 +3944,7 @@ static void frontend_unix_init(void *data)
    GET_METHOD_ID(env, android_app->getPersistedSafTrees, class,
          "getPersistedSafTrees", "()[Ljava/lang/String;");
 
-   android_app->have_saf = retro_vfs_init_saf(jni_thread_getenv, android_app->activity->clazz);
+   android_app->have_saf = retro_vfs_init_saf(android_saf_getenv, android_app->activity->clazz);
 
    if (android_app->have_saf)
       android_vfs_authorized_locations_refresh();
