@@ -341,7 +341,7 @@ enum pix16_hit_kind
    PIX16_HIT_ORDER, PIX16_HIT_PAGE, PIX16_HIT_TAB, PIX16_HIT_BACK, PIX16_HIT_ARCADE,
    PIX16_HIT_MANAGE, PIX16_HIT_ORDER_ROW, PIX16_HIT_WIZARD,
    PIX16_HIT_GAME, PIX16_HIT_QUIT, PIX16_HIT_PAUSE, PIX16_HIT_SCREEN,
-   PIX16_HIT_ACTION, PIX16_HIT_OSK, PIX16_HIT_SCROLL
+   PIX16_HIT_ACTION, PIX16_HIT_OSK, PIX16_HIT_SCROLL, PIX16_HIT_NONE
 };
 typedef struct pix16_hit
 {
@@ -516,7 +516,10 @@ typedef struct
    int scroll_origin_y;
    enum pix16_hit_kind scroll_target;
    int scroll_top, scroll_track, scroll_thumb_y, scroll_thumb_h, scroll_grab;
-   bool scroll_drag, scroll_swallow;
+   bool scroll_drag, scroll_swallow, scroll_pan;
+   bool press_active;
+   enum pix16_hit_kind press_kind;
+   size_t press_value;
    uint32_t pointer_pos;
    enum menu_pointer_type pointer_type;
    int pointer_x, pointer_y;
@@ -2214,6 +2217,14 @@ static const pix16_hit_t *pix16_hit_at(const pix16_t *pix, int x, int y)
 }
 
 static void pix16_pointer_update(pix16_t *pix);
+
+/* Discard a pending tap as well as a captured drag when its list changes. */
+static void pix16_cancel_press(pix16_t *pix)
+{
+   pix->scroll_drag = pix->scroll_pan = false;
+   if (pix->press_active)
+      pix->scroll_swallow = true;
+}
 
 static void pix16_glove_cursor(pix16_t *pix, int x, int y)
 {
@@ -9266,8 +9277,9 @@ static bool pix16_is_root_dir(const char *d)
 static void pix16_wiz_walk_stop(pix16_t *pix)
 {
    /* A release from the old directory must not activate a new row. */
-   if (pix->scroll_target == PIX16_HIT_WIZARD)
-      pix->scroll_drag = false;
+   if ((pix->scroll_target == PIX16_HIT_WIZARD && pix->scroll_drag)
+         || (pix->press_active && pix->press_kind == PIX16_HIT_WIZARD))
+      pix16_cancel_press(pix);
    dir_list_iter_free(pix->wiz.walk);
    if (pix->wiz.walk_list)
       string_list_free(pix->wiz.walk_list);
@@ -11053,6 +11065,7 @@ static bool pix16_media_wheel(void *data, int notches)
    if (!pix || !notches) return false;
    if (pix->scroll_drag)
       return true;
+   pix16_cancel_press(pix);
    if (pix->wiz.open && !pix->media_active)
    {
       pix16_wiz_t *w = &pix->wiz;
@@ -11926,7 +11939,7 @@ static void pix16_populate_entries(void *data, const char *path,
    pix16_t *pix = (pix16_t*)data;
    if (!pix)
       return;
-   pix->scroll_drag = false;
+   pix16_cancel_press(pix);
    pix->flags |= PIX16_FLAG_FORCE_REDRAW;
 }
 
@@ -12382,7 +12395,7 @@ static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
    if (pix && action != MENU_ACTION_NOOP)
    {
       pix->mouse_cursor = false;
-      pix->scroll_drag = false;
+      pix16_cancel_press(pix);
       pix->hit_count = 0;
       pix->flags |= PIX16_FLAG_FORCE_REDRAW;
    }
@@ -13252,12 +13265,23 @@ static void pix16_scroll_drag_to(pix16_t *pix, int y)
          || pix16_stack_depth() != pix->scroll_depth
          || MENU_ENTRIES_NEEDS_REFRESH(menu_st))
    {
-      pix->scroll_drag = false;
+      pix->scroll_drag = pix->scroll_pan = false;
       return;
    }
    /* Several rows can share a thumb pixel. Preserve the exact row on
     * grab, but never carry its rounding error to the track endpoints. */
-   if (pix->scroll_origin_y >= 0 && y == pix->scroll_origin_y)
+   if (pix->scroll_pan)
+   {
+      /* Use the original touch, not accumulated frame deltas, so
+       * reversing the gesture restores the original viewport. */
+      int row_h = pix->scroll_track / (int)pix->scroll_rows;
+      int64_t first = (int64_t)pix->scroll_origin
+            + (pix->scroll_origin_y - y) / row_h;
+      begin = first < 0 ? 0 : (size_t)first;
+      if (begin > pix->scroll_count - pix->scroll_rows)
+         begin = pix->scroll_count - pix->scroll_rows;
+   }
+   else if (pix->scroll_origin_y >= 0 && y == pix->scroll_origin_y)
       begin = pix->scroll_origin;
    else if (at <= 0)
       begin = 0;
@@ -13314,13 +13338,22 @@ static void pix16_pointer_update(pix16_t *pix)
       pix->mouse_cursor = true;
    else if (pointer.type == MENU_POINTER_TOUCHSCREEN)
       pix->mouse_cursor = false;
+   if (pointer.type == MENU_POINTER_DISABLED || (pointer.flags & MENU_INP_PTR_FLG_RESET)
+         || !(pointer.flags & MENU_INP_PTR_FLG_PRESSED))
+   {
+      pix16_cancel_press(pix);
+   }
+   else if (pix->scroll_pan && (pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
+      pix->scroll_drag = pix->scroll_swallow = true;
    if (pix->scroll_drag)
    {
-      if (pointer.type == MENU_POINTER_DISABLED || (pointer.flags & MENU_INP_PTR_FLG_RESET)
-            || !(pointer.flags & MENU_INP_PTR_FLG_PRESSED))
-         pix->scroll_drag = false;
-      else
-         pix16_scroll_drag_to(pix, pix->pointer_y);
+      pix16_scroll_drag_to(pix, pix->pointer_y);
+      return;
+   }
+   if (pix->press_active && (pointer.flags & MENU_INP_PTR_FLG_PRESSED))
+   {
+      if (moved && pix->mouse_cursor)
+         pix->flags |= PIX16_FLAG_FORCE_REDRAW;
       return;
    }
    if (moved || (pointer.flags & MENU_INP_PTR_FLG_PRESSED))
@@ -13351,15 +13384,34 @@ static int pix16_pointer_down(void *data, unsigned x, unsigned y,
    (void)ptr; (void)cbs; (void)entry; (void)action;
    if (pix && !pix->media_active)
    {
-      pix->scroll_swallow = false;
+      size_t i;
+      pix->scroll_drag = pix->scroll_pan = pix->scroll_swallow = false;
       hit = pix16_hit_at(pix, (int)x + pix->view_x, (int)y + pix->view_y);
-      if (hit && hit->kind == PIX16_HIT_SCROLL)
+      /* The next frame rebuilds hits, so remember identity, not a pointer. */
+      pix->press_active = true;
+      pix->press_kind = hit ? hit->kind : PIX16_HIT_NONE;
+      pix->press_value = hit ? hit->value : 0;
+      if (hit && hit->kind != PIX16_HIT_SCROLL)
+      {
+         pix16_pointer_focus(pix, hit);
+         /* A matching track distinguishes scrollable rows from grid
+          * tiles and buttons that share the same entry kind. */
+         if (menu_state_get_ptr()->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN)
+            for (i = pix->hit_count; i > 0; i--)
+               if (pix->hits[i - 1].kind == PIX16_HIT_SCROLL
+                     && pix->hits[i - 1].value == (size_t)hit->kind)
+               {
+                  pix->scroll_pan = true;
+                  break;
+               }
+      }
+      if (hit && (hit->kind == PIX16_HIT_SCROLL || pix->scroll_pan))
       {
          size_t begin, selection;
          int py = (int)y + pix->view_y;
          bool grabbed = py >= pix->scroll_thumb_y
                && py < pix->scroll_thumb_y + pix->scroll_thumb_h;
-         pix->scroll_target = (enum pix16_hit_kind)hit->value;
+         pix->scroll_target = pix->scroll_pan ? hit->kind : (enum pix16_hit_kind)hit->value;
          if (pix->scroll_target == PIX16_HIT_WIZARD)
          {
             begin = pix->wiz.top;
@@ -13386,16 +13438,17 @@ static int pix16_pointer_down(void *data, unsigned x, unsigned y,
             selection = menu_state_get_ptr()->selection_ptr;
          }
          pix->scroll_origin = begin;
-         pix->scroll_origin_y = grabbed ? py : -1;
-         pix->scroll_drag = pix->scroll_swallow = true;
+         pix->scroll_origin_y = (pix->scroll_pan || grabbed) ? py : -1;
          pix->scroll_depth = pix16_stack_depth();
          pix->scroll_offset = selection - begin;
          if (pix->scroll_offset >= pix->scroll_rows) pix->scroll_offset = 0;
-         pix->scroll_grab = grabbed ? py - pix->scroll_thumb_y : pix->scroll_thumb_h / 2;
-         pix16_scroll_drag_to(pix, py);
+         if (!pix->scroll_pan)
+         {
+            pix->scroll_drag = pix->scroll_swallow = true;
+            pix->scroll_grab = grabbed ? py - pix->scroll_thumb_y : pix->scroll_thumb_h / 2;
+            pix16_scroll_drag_to(pix, py);
+         }
       }
-      else if (hit)
-         pix16_pointer_focus(pix, hit);
    }
    return 0;
 }
@@ -13406,7 +13459,11 @@ static int pix16_pointer_up(void *data, unsigned x, unsigned y, unsigned ptr,
 {
    pix16_t *pix = (pix16_t*)data;
    const pix16_rect_t *r;
+   const pix16_hit_t *hit;
+   bool pressed = pix && pix->press_active;
 
+   if (pix)
+      pix->press_active = pix->scroll_pan = false;
    (void)ptr;
    (void)cbs;
    (void)entry;
@@ -13433,10 +13490,12 @@ static int pix16_pointer_up(void *data, unsigned x, unsigned y, unsigned ptr,
          pix16_boot_press(pix);
       return 0;
    }
-   if (!pix->empty_show || pix->screen_prompt
-         || pix16_hit_at(pix, (int)x + pix->view_x, (int)y + pix->view_y))
+   hit = pix16_hit_at(pix, (int)x + pix->view_x, (int)y + pix->view_y);
+   if (pressed && (hit ? hit->kind != pix->press_kind || hit->value != pix->press_value
+                       : pix->press_kind != PIX16_HIT_NONE))
+      return 0;
+   if (!pix->empty_show || pix->screen_prompt || hit)
    {
-      const pix16_hit_t *hit = pix16_hit_at(pix, (int)x + pix->view_x, (int)y + pix->view_y);
       enum menu_action command = MENU_ACTION_OK;
       bool mouse = pix->pointer_type == MENU_POINTER_MOUSE;
       if (MENU_ENTRIES_NEEDS_REFRESH(menu_state_get_ptr())

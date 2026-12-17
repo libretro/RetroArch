@@ -257,6 +257,47 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
                int first_y = pix->scroll_top + 6;
                int left = pix->hits[i].rect.x - 20;
                x = pix->hits[i].rect.x + pix->hits[i].rect.w / 2;
+               /* A rebuilt hit map must not turn a held press into a
+                * tap on the row that moved underneath it. */
+               pix16_pointer_down(pix, left - pix->view_x, first_y - pix->view_y, 0, NULL, NULL, 0);
+               pix->order_begin = 2;
+               pix->order_sel = 5;
+               pix16_draw_order(pix, kind == 0);
+               pointer->flags = MENU_INP_PTR_FLG_PRESSED;
+               pointer->pos = VIDEO_POS_PACK(left - pix->view_x, first_y - pix->view_y);
+               pix16_pointer_update(pix);
+               CHECK("held press does not refocus a replacement row", pix->order_sel == 5);
+               pointer->flags = 0;
+               pix16_pointer_up(pix, left - pix->view_x, first_y - pix->view_y, 0,
+                     MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+               CHECK("moved row does not receive a stale tap", pix->order_sel == 5);
+               pix->order_begin = pix->order_sel = 0;
+               pix16_draw_order(pix, kind == 0);
+               y = first_y + 5 * PIX16_ORDER_ROW_H;
+               pix16_pointer_down(pix, left - pix->view_x, y - pix->view_y, 0, NULL, NULL, 0);
+               pointer->flags = MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED;
+               pointer->pos = VIDEO_POS_PACK(left - pix->view_x,
+                     y - 3 * PIX16_ORDER_ROW_H - pix->view_y);
+               pix16_pointer_update(pix);
+               CHECK("touch pans rows while mouse drag leaves them in place",
+                     pix->order_begin == (kind ? 3 : 0));
+               pix16_draw_order(pix, kind == 0);
+               pointer->pos = VIDEO_POS_PACK(left - pix->view_x, y - pix->view_y);
+               pix16_pointer_update(pix);
+               CHECK("reversing a pan restores the viewport", !pix->order_begin);
+               pointer->flags = 0;
+               pix16_pointer_up(pix, left - pix->view_x, y - pix->view_y, 0,
+                     MENU_INPUT_GESTURE_SWIPE_UP, NULL, NULL, 0);
+               CHECK("row drag release leaves the grid alone", pix->order_open
+                     && !pix->scroll_drag && menu_st->selection_ptr == selected);
+               pix16_pointer_down(pix, left - pix->view_x, y - pix->view_y, 0, NULL, NULL, 0);
+               pix16_populate_entries(pix, NULL, NULL, 0);
+               pix->order_sel = 1;
+               pix16_pointer_up(pix, left - pix->view_x, y - pix->view_y, 0,
+                     MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+               CHECK("repopulating cancels even a same-index tap", pix->order_sel == 1);
+               pix->order_begin = pix->order_sel = 0;
+               pix16_draw_order(pix, kind == 0);
                menu_st->driver_ctx->wheel_scroll(pix, 3);
                pix16_draw_order(pix, kind == 0);
                hit = pix16_hit_at(pix, left, first_y);
