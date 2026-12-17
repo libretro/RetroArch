@@ -2643,14 +2643,18 @@ static ssize_t wdmks_rt_write(wdmks_t *w, const unsigned char *src,
  * refill moves it once per notification, and a ring of one fragment
  * feeds exactly what a fragment plays, so a late pass leaves a deficit
  * nothing repays. */
-static void wdmks_rt_geometry(unsigned latency, unsigned rate,
+static bool wdmks_rt_geometry(unsigned latency, unsigned rate,
       unsigned frame_bytes, size_t *ahead, size_t *loop)
 {
-   size_t a = (size_t)latency * rate / 1000 * frame_bytes;
-   if (a < (size_t)frame_bytes * 64)
-      a = (size_t)frame_bytes * 64;
-   *ahead = a;
-   *loop  = a * 2;
+   uint64_t frames = (uint64_t)latency * rate / 1000;
+   if (frames < 64)
+      frames = 64;
+   /* The pin accepts a 32-bit byte count for the two fragments. */
+   if (!frame_bytes || frames > UINT32_MAX / 2 / frame_bytes)
+      return false;
+   *ahead = (size_t)frames * frame_bytes;
+   *loop  = *ahead * 2;
+   return true;
 }
 
 #ifdef HAVE_THREADS
@@ -3964,7 +3968,12 @@ static void *wdmks_init(const char *device, unsigned rate,
        * four times the setting put the notification two settings'
        * worth apart. */
       size_t ahead, wanted;
-      wdmks_rt_geometry(latency, w->rate, w->frame_bytes, &ahead, &wanted);
+      if (!wdmks_rt_geometry(latency, w->rate, w->frame_bytes, &ahead, &wanted))
+      {
+         RARCH_ERR("[WDM-KS] Requested WaveRT playback buffer is too large.\n");
+         wdmks_free(w);
+         return NULL;
+      }
       w->rt_ahead = ahead;
       if (!wdmks_rt_get_buffer(w, wanted))
       {

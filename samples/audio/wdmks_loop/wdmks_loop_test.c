@@ -1052,7 +1052,11 @@ static void run_geometry(unsigned latency_ms, unsigned fifo)
    size_t        under_before = 0, under_late = 0, under_after = 0;
    char          what[96];
 
-   wdmks_rt_geometry(latency_ms, RATE, FRAME, &ahead, &loop);
+   if (!wdmks_rt_geometry(latency_ms, RATE, FRAME, &ahead, &loop))
+   {
+      check(false, "test playback geometry fits the pin byte limit");
+      return;
+   }
    snprintf(what, sizeof(what), "-- geometry: %u ms setting, %u-frame FIFO:"
          " loop %u bytes, %u held --", latency_ms, fifo,
          (unsigned)loop, (unsigned)ahead);
@@ -1471,6 +1475,17 @@ static void run_presentation_gap(bool threaded)
       }
    }
    loop_teardown(&w);
+}
+
+static void run_geometry_limit(void)
+{
+   size_t ahead, loop;
+   unsigned frames = UINT32_MAX / 8;
+   check(wdmks_rt_geometry(frames, 1000, 4, &ahead, &loop)
+         && ahead == (size_t)frames * 4 && loop == UINT32_MAX - 7,
+         "largest representable stereo playback loop keeps both fragments");
+   check(!wdmks_rt_geometry(frames + 1, 1000, 4, &ahead, &loop),
+         "a playback loop above the pin byte limit is rejected");
 }
 
 static void run_large_ring_resync(void)
@@ -2146,6 +2161,7 @@ int main(void)
    run_lend_loop();
    run_stalled_loop_write();
    run_capture_position_wait();
+   run_geometry_limit();
    run_large_ring_resync();
    run_render_position_wrap();
    run_missed_lap_clock(false);
