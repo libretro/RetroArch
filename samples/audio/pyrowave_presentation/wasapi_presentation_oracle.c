@@ -80,6 +80,26 @@ static void test_split_ac3_burst(wasapi_t *w)
    w->ac3_frame = NULL;
 }
 
+static void test_pass_room(wasapi_t *w)
+{
+   static const BYTE data[24] = {0};
+   w->flags = WASAPI_FLG_EXCLUSIVE;
+   w->fifo_size = 16;
+   presentation_test_require(retro_spsc_init(&w->ring, 32), "pass room ring");
+   retro_atomic_size_init(&w->fifo_pass_room, 8);
+   presentation_test_require(wasapi_write_avail(w) == 16 && wasapi_ring_room(w) == 24,
+         "pass room is available only to the writer");
+   retro_spsc_write(&w->ring, data, 12);
+   presentation_test_require(wasapi_write_avail(w) == 4 && wasapi_ring_room(w) == 12,
+         "partially filled FIFO reports configured room");
+   retro_spsc_write(&w->ring, data, 8);
+   presentation_test_require(!wasapi_write_avail(w) && wasapi_ring_room(w) == 4,
+         "occupancy above configured capacity clamps reported room to zero");
+   retro_spsc_free(&w->ring);
+   retro_atomic_store_release_size(&w->fifo_pass_room, 0);
+   w->flags = 0;
+}
+
 void wasapi_presentation_unit(void)
 {
    IAudioClockVtbl vtable;
@@ -87,6 +107,7 @@ void wasapi_presentation_unit(void)
    wasapi_t *w = (wasapi_t*)calloc(1, sizeof(*w));
    audio_presentation_position_t position;
    presentation_test_require(w != NULL, "allocation");
+   test_pass_room(w);
    test_render_retry(w);
    test_split_ac3_burst(w);
    presentation_test_require(!wasapi_presentation_position(w, &position), "unsupported capability");
