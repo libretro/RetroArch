@@ -2134,6 +2134,7 @@ static OSStatus coreaudio_mic_input_cb(void *ref,
       got = list.mBuffers[0].mDataByteSize;
       if (got > bytes)
          got = bytes;
+      got = coreaudio_mic_whole_bytes(mic, got);
       if (mic->ring.capacity != mic->ring_size)
       {
          if (mic->cached_room < got)
@@ -2144,10 +2145,8 @@ static OSStatus coreaudio_mic_input_cb(void *ref,
          }
          if (got > mic->cached_room)
             got = mic->cached_room;
-      }
-      got = coreaudio_mic_whole_bytes(mic, got);
-      if (mic->ring.capacity != mic->ring_size)
          mic->cached_room -= got;
+      }
    }
 
    if (span)

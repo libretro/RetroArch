@@ -29,7 +29,7 @@ typedef struct
 } coreaudio_mic_t;
 
 enum { noErr = 0 };
-enum render_mode { NORMAL, SHORT_RENDER, REPLACED_BUFFER, OFFSET_BUFFER,
+enum render_mode { NORMAL, SHORT_RENDER, SUBFRAME_RENDER, REPLACED_BUFFER, OFFSET_BUFFER,
    EMPTY_RENDER, NULL_RENDER, RENDER_ERROR };
 static enum render_mode mode;
 static unsigned char scratch[8], replacement[8];
@@ -61,6 +61,8 @@ static OSStatus render(AudioBufferList *list)
    }
    if (mode == SHORT_RENDER)
       list->mBuffers[0].mDataByteSize = 5;
+   if (mode == SUBFRAME_RENDER)
+      list->mBuffers[0].mDataByteSize = 1;
    for (i = 0; i < list->mBuffers[0].mDataByteSize; i++)
       dst[i] = (unsigned char)(i + 1);
    return noErr;
@@ -147,6 +149,11 @@ static void capture_case(bool mirror, bool wrap, unsigned limit, unsigned queued
       expected = 0;
    if (result == SHORT_RENDER)
       expected = 4;
+   if (result == SUBFRAME_RENDER)
+   {
+      expected = 0;
+      assert(mic.cached_room == 0);
+   }
    if (result == OFFSET_BUFFER)
       expected = 6;
    if (expected > mic.ring_size - queued)
@@ -254,6 +261,6 @@ int main(void)
                   reader_case(frame, requests[i], wait_first != 0);
    }
    successive_renders();
-   puts("1261 capture render cases and 112 capture reader cases passed");
+   puts("1441 capture render cases and 112 capture reader cases passed");
    return 0;
 }
