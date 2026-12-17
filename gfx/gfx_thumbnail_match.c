@@ -1341,20 +1341,26 @@ static uint32_t *gtm_empty_slot(const gfx_thumbnail_match_index_t *idx,
 
 /* Look up before growing: a duplicate at half load needs no new slot. */
 static uint32_t *gtm_name_slot(gfx_thumbnail_match_index_t *idx,
-      const char *s, size_t len)
+      const char *s, size_t len, size_t stem_len, uint32_t *same_stem)
 {
    size_t i;
    size_t cap = idx->names_cap;
    uint32_t *old = idx->names;
-   uint32_t hash = gtm_hash(s, len);
+   uint32_t hash = gtm_hash(s, stem_len);
    if (cap)
    {
       i = hash & (cap - 1);
       while (old[i])
       {
          const struct gtm_rec *r = &idx->recs[old[i] - 1];
-         if (gtm_name_length(r) == len && !memcmp(r->name, s, len))
-            return &old[i];
+         if (r->stem_len == stem_len && !memcmp(r->name, s, stem_len))
+         {
+            if (gtm_name_length(r) == len
+                  && !memcmp(r->name + stem_len, s + stem_len, len - stem_len))
+               return &old[i];
+            /* Keep the index across table growth and record reallocations. */
+            *same_stem = old[i];
+         }
          i = (i + 1) & (cap - 1);
       }
       if (idx->count < cap / 2)
@@ -1372,7 +1378,7 @@ static uint32_t *gtm_name_slot(gfx_thumbnail_match_index_t *idx,
    for (i = 0; i < idx->count; i++)
    {
       const struct gtm_rec *r = &idx->recs[i];
-      *gtm_empty_slot(idx, gtm_hash(r->name, gtm_name_length(r))) =
+      *gtm_empty_slot(idx, gtm_hash(r->name, r->stem_len)) =
             (uint32_t)(i + 1);
    }
    free(old);
@@ -1399,6 +1405,7 @@ bool gfx_thumbnail_match_index_add_types(gfx_thumbnail_match_index_t *idx,
    struct gtm_parse *p;
    struct gtm_rec *r;
    uint32_t *slot;
+   uint32_t same_stem = 0;
    size_t len;
    size_t stem_len = 0;
    int ext;
@@ -1418,7 +1425,7 @@ bool gfx_thumbnail_match_index_add_types(gfx_thumbnail_match_index_t *idx,
          return false;
       idx->parse = p;
    }
-   if (!(slot = gtm_name_slot(idx, name, len)))
+   if (!(slot = gtm_name_slot(idx, name, len, stem_len, &same_stem)))
       return false;
    /* Listed in another folder already: one record for both */
    if (*slot)
@@ -1439,6 +1446,15 @@ bool gfx_thumbnail_match_index_add_types(gfx_thumbnail_match_index_t *idx,
       idx->cap  = cap;
    }
    r = &idx->recs[idx->count];
+   if (same_stem)
+   {
+      /* Only the filename and artwork types depend on the extension. */
+      *r = idx->recs[same_stem - 1];
+      if (!(r->name = gtm_pool_add(idx, name, len)))
+         return false;
+      r->ext_types = (uint8_t)(ext | (types << 4));
+      goto publish;
+   }
    gtm_parse_stem(p, name, stem_len);
    if (     !(r->name = gtm_pool_add(idx, name, len))
          || !(r->key  = gtm_pool_add(idx, p->key, p->key_len)))
@@ -1470,6 +1486,7 @@ bool gfx_thumbnail_match_index_add_types(gfx_thumbnail_match_index_t *idx,
          return false;
    }
    gtm_record_metadata(r, p, stem_len, ext, types);
+publish:
    *slot        = (uint32_t)(++idx->count);
    idx->types  |= types;
    return true;

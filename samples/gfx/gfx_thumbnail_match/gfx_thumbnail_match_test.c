@@ -464,6 +464,43 @@ static void test_name_growth(void)
    gfx_thumbnail_match_index_free(idx);
 }
 
+static void test_shared_stems(void)
+{
+   gfx_thumbnail_match_index_t *idx = gfx_thumbnail_match_index_new();
+   const char *jpg = "Game II (Zulu Soft) (USA).jpg";
+   const char *png = "Game II (Zulu Soft) (USA).png";
+   const char *found = NULL;
+   unsigned i;
+   if (!idx || !gfx_thumbnail_match_index_add_types(idx, jpg, 1))
+      goto fail;
+   for (i = 1; i < 256; i++)
+   {
+      char name[32];
+      sprintf(name, "Other%u.png", i);
+      if (!gfx_thumbnail_match_index_add(idx, name))
+         goto fail;
+   }
+   /* Grow both arrays while adding an extension variant. */
+   if (!gfx_thumbnail_match_index_add_types(idx, png, 2)
+         || !gfx_thumbnail_match_index_add_types(idx, png, 4)
+         || idx->count != 257 || GTM_TYPES(idx->recs) != 1
+         || GTM_TYPES(&idx->recs[256]) != 6
+         || idx->recs[0].key != idx->recs[256].key
+         || idx->recs[0].loose != idx->recs[256].loose
+         || idx->recs[0].ident != idx->recs[256].ident)
+      goto fail;
+   gfx_thumbnail_match_index_finalize(idx);
+   if (gfx_thumbnail_match_find(idx, "Game II (Zulu Soft) (USA)", &found)
+         != GFX_THUMBNAIL_MATCH_FOUND || !found || strcmp(found, png))
+      goto fail;
+   gfx_thumbnail_match_index_free(idx);
+   return;
+fail:
+   printf("[FAIL] shared stems across index growth\n");
+   failures++;
+   gfx_thumbnail_match_index_free(idx);
+}
+
 static void test_single(void)
 {
    static const char *const names[] = {
@@ -1262,6 +1299,7 @@ int main(int argc, char **argv)
    test_query_lengths();
    test_api();
    test_single();
+   test_shared_stems();
    test_name_growth();
    test_api_regions();
    test_sort();
