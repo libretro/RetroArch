@@ -294,7 +294,7 @@ static const char *xaudio2_wave_format_name(WAVEFORMATEX *format)
    return "<unknown>";
 }
 
-static void *xa_device_list_with_rate(const char *name)
+static void *xa_device_list_with_rate(const char *name, int index)
 {
 #if defined(_XBOX) || !defined(HAVE_MMDEVICE)
    unsigned i;
@@ -325,7 +325,8 @@ static void *xa_device_list_with_rate(const char *name)
 
          if (str)
          {
-            attr.i = name && string_is_equal(name, str)
+            attr.i = name && (string_is_equal(name, str) ||
+                  (index >= 0 && sl->size == (size_t)index))
                   ? (int)dev_detail.OutputFormat.Format.nSamplesPerSec : 0;
             string_list_append(sl, str, attr);
             free(str);
@@ -339,13 +340,13 @@ static void *xa_device_list_with_rate(const char *name)
 #elif defined(__WINRT__)
    return NULL;
 #else
-   return mmdevice_list_new_with_rate(0 /* eRender */, name);
+   return mmdevice_list_new_with_rate(0 /* eRender */, name, index);
 #endif
 }
 
 static void *xa_device_list_new(void *u)
 {
-   return xa_device_list_with_rate(NULL);
+   return xa_device_list_with_rate(NULL, -1);
 }
 
 static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
@@ -384,12 +385,19 @@ static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
    if (!retro_eventcount_init(&handle->park))
       goto error;
 
-   list = dev_id ? (struct string_list*)xa_device_list_with_rate(dev_id) : NULL;
-
    handle->lpVtbl = &xa_voice_vtable;
 
    if (dev_id)
    {
+      int index = -1;
+      if (isdigit((unsigned char)dev_id[0]))
+      {
+         char *end;
+         unsigned long parsed = strtoul(dev_id, &end, 0);
+         if (!*end && parsed <= INT32_MAX)
+            index = (int)parsed;
+      }
+      list = (struct string_list*)xa_device_list_with_rate(dev_id, index);
       /* Search for device name first */
       if (list && list->elems)
       {
@@ -399,27 +407,20 @@ static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
          {
             if (string_is_equal(dev_id, list->elems[i].data))
             {
-               int new_rate = list->elems[i].attr.i;
                RARCH_LOG("[XAudio2] Found device #%d: \"%s\".\n", i,
                      list->elems[i].data);
                idx_found = (int32_t)i;
-               if (new_rate > 0)
-                  *rate = (unsigned)new_rate;
                break;
             }
          }
 
-         /* A missing display name may itself start with a number. */
-         if (idx_found == -1 && isdigit((unsigned char)dev_id[0]))
+         if (idx_found == -1 && index >= 0 && (size_t)index < list->size)
          {
-            char *end;
-            unsigned long index = strtoul(dev_id, &end, 0);
-            if (!*end && index < list->size && index <= INT32_MAX)
-            {
-               idx_found = (int32_t)index;
-               RARCH_LOG("[XAudio2] Using device index %d.\n", idx_found);
-            }
+            idx_found = index;
+            RARCH_LOG("[XAudio2] Using device index %d.\n", idx_found);
          }
+         if (idx_found >= 0 && list->elems[idx_found].attr.i > 0)
+            *rate = (unsigned)list->elems[idx_found].attr.i;
       }
    }
 

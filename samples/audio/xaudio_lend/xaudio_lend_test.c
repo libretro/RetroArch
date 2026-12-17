@@ -335,6 +335,9 @@ int main(void)
       struct string_list *devices = d->device_list_new(NULL);
       if (devices && devices->size)
       {
+#if _WIN32_WINNT >= 0x0602
+         unsigned selected_rate = 0;
+#endif
          xa = d->init(devices->elems[0].data, 32000, 33, &new_rate);
          check(xa != NULL, "open a named endpoint");
          if (xa)
@@ -346,14 +349,16 @@ int main(void)
             d->free(xa);
          }
 #if _WIN32_WINNT >= 0x0602
-         xa = d->init("0 - RetroArch test missing endpoint", 32000, 33, &new_rate);
+         xa = d->init("0 - RetroArch test missing endpoint", 32000, 33, &selected_rate);
          check(xa && last_open_used_default_endpoint(),
                "a missing endpoint name requests the system default");
          if (xa)
             d->free(xa);
-         xa = d->init("0", 32000, 33, &new_rate);
+         xa = d->init("0", 32000, 33, &selected_rate);
          check(xa && !last_open_used_default_endpoint(),
                "a numeric index requests the enumerated endpoint");
+         check(xa && selected_rate == new_rate,
+               "index and name select the same sample rate");
          if (xa)
             d->free(xa);
 #endif

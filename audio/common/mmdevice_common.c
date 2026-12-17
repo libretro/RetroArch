@@ -565,7 +565,7 @@ error:
    return NULL;
 }
 
-void *mmdevice_list_new_with_rate(unsigned data_flow, const char *name)
+void *mmdevice_list_new_with_rate(unsigned data_flow, const char *name, int index)
 {
    HRESULT hr;
    UINT i;
@@ -629,6 +629,8 @@ void *mmdevice_list_new_with_rate(unsigned data_flow, const char *name)
          attr.i = (int)mmdevice_samplerate(device);
          name = NULL;
       }
+      else if (name && index >= 0 && i == (unsigned)index)
+         attr.i = (int)mmdevice_samplerate(device);
       br = string_list_append(sl, dev_name_str, attr);
       if (!br)
          goto error;
@@ -677,5 +679,5 @@ error:
 
 void *mmdevice_list_new(const void *u, unsigned data_flow)
 {
-   return mmdevice_list_new_with_rate(data_flow, NULL);
+   return mmdevice_list_new_with_rate(data_flow, NULL, -1);
 }
