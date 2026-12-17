@@ -145,39 +145,9 @@ static bool xaudio_imm_start_thread(xa_t *xa)
 }
 #endif
 
-#if defined(__cplusplus) && !defined(CINTERFACE)
-struct xaudio2 : public IXAudio2VoiceCallback
-#else
 struct xaudio2
-#endif
 {
-#if defined(__cplusplus) && !defined(CINTERFACE)
-   xaudio2() :
-      buf(0), pXAudio2(0), pMasterVoice(0),
-      pSourceVoice(0), bufsize(0), bufptr(0),
-      write_buffer(0), buffers(0)
-   {}
-
-   virtual ~xaudio2() {}
-
-   STDMETHOD_(void, OnBufferStart) (void *) {}
-   STDMETHOD_(void, OnBufferEnd) (void *)
-   {
-      /* XAudio2's engine thread: one atomic and a gated wake - no
-       * syscall unless the writer is actually parked, where SetEvent
-       * was one per buffer regardless. */
-      retro_atomic_fetch_sub_int(&buffers, 1);
-      retro_eventcount_notify(&park);
-   }
-   STDMETHOD_(void, OnLoopEnd) (void *) {}
-   STDMETHOD_(void, OnStreamEnd) () {}
-   STDMETHOD_(void, OnVoiceError) (void *, HRESULT) {}
-   STDMETHOD_(void, OnVoiceProcessingPassEnd) () {}
-   STDMETHOD_(void, OnVoiceProcessingPassStart) (UINT32) {}
-#else
    const IXAudio2VoiceCallbackVtbl *lpVtbl;
-#endif
-
    uint8_t *buf;
    IXAudio2 *pXAudio2;
    IXAudio2MasteringVoice *pMasterVoice;
@@ -216,7 +186,6 @@ static INLINE size_t xaudio2_write_available(xaudio2_t *handle)
    return handle->bufsize * (size_t)(MAX_BUFFERS - buffers) - handle->bufptr;
 }
 
-#if !defined(__cplusplus) || defined(CINTERFACE)
 static void WINAPI xa_voice_on_buffer_end(IXAudio2VoiceCallback *handle_, void *data)
 {
    xaudio2_t *handle = (xaudio2_t*)handle_;
@@ -239,7 +208,6 @@ const struct IXAudio2VoiceCallbackVtbl xa_voice_vtable = {
    xa_dummy_voidp,
    xa_dummy_voidp_hresult,
 };
-#endif
 
 /* The source voice's format. Stereo is the plain WAVEFORMATEX it
  * always was; a wider layout is a WAVEFORMATEXTENSIBLE with the
@@ -304,11 +272,7 @@ static void xaudio2_free(xaudio2_t *handle)
 
    free(handle->buf);
 
-#if defined(__cplusplus) && !defined(CINTERFACE)
-   delete handle;
-#else
    free(handle);
-#endif
 
 #if !defined(_XBOX) && !defined(__WINRT__)
    CoUninitialize();
@@ -400,16 +364,12 @@ static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
       return NULL;
 #endif
 
-#if defined(__cplusplus) && !defined(CINTERFACE)
-   handle = new xaudio2;
-#else
    handle = (xaudio2_t*)calloc(1, sizeof(*handle));
    /* calloc zero-fill is not a portable initializer for an atomic -
     * initialize it explicitly.  (The C++ path handles this in the
     * constructor's mem-initializer list.) */
    if (handle)
       retro_atomic_int_init(&handle->buffers, 0);
-#endif
 
    if (!handle)
    {
@@ -426,9 +386,7 @@ static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
 
    list = dev_id ? (struct string_list*)xa_device_list_with_rate(dev_id) : NULL;
 
-#if !defined(__cplusplus) || defined(CINTERFACE)
    handle->lpVtbl = &xa_voice_vtable;
-#endif
 
    if (FAILED(XAudio2Create(&handle->pXAudio2, 0, XAUDIO2_DEFAULT_PROCESSOR)))
       goto error;
