@@ -200,37 +200,32 @@ static int rmp4_audio_decode_aac(rmp4_t *m, const rmp4_track *t,
       skip = (size_t)((t->media_skip * *rate
             + t->sample_rate / 2) / t->sample_rate);
 
-   while (rmp4_read_packet(m, &pkt) == 1)
+   /* Decode priming packets for overlap history, but only convert
+    * and interleave the portion retained by the edit and preview. */
+   while ((!a->max_frames || a->frames < a->max_frames)
+         && rmp4_read_packet(m, &pkt) == 1)
    {
+      size_t first, take;
       int produced;
       if (pkt.track != track_idx)
          continue;
-      if (!rmp4_pcm_reserve(a, raac_frame_len(d)))
-         break;
-      if (a->elem == sizeof(float))
-         produced = raac_decode_f32(d, pkt.data, pkt.size,
-               (float*)RMP4_ACC_AT(a, a->frames));
-      else
-         produced = raac_decode_s16(d, pkt.data, pkt.size,
-               (int16_t*)RMP4_ACC_AT(a, a->frames));
+      produced = raac_decode(d, pkt.data, pkt.size);
       if (produced < 0)
          break;                    /* malformed packet: keep what we have */
-      if (skip)
-      {
-         size_t s = ((size_t)produced < skip) ? (size_t)produced : skip;
-         if (s)
-            memmove(RMP4_ACC_AT(a, a->frames),
-                  RMP4_ACC_AT(a, a->frames + s),
-                  ((size_t)produced - s) * a->channels * a->elem);
-         produced -= (int)s;
-         skip     -= s;
-      }
-      a->frames += (size_t)produced;
-      if (a->max_frames && a->frames >= a->max_frames)
-      {
-         a->frames = a->max_frames;
+      first = skip < (size_t)produced ? skip : (size_t)produced;
+      skip -= first;
+      take = (size_t)produced - first;
+      if (!take)
+         continue;
+      if (a->max_frames && take > a->max_frames - a->frames)
+         take = a->max_frames - a->frames;
+      if (!rmp4_pcm_reserve(a, take))
          break;
-      }
+      if (a->elem == sizeof(float))
+         raac_copy_f32(d, first, take, (float*)RMP4_ACC_AT(a, a->frames));
+      else
+         raac_copy_s16(d, first, take, (int16_t*)RMP4_ACC_AT(a, a->frames));
+      a->frames += take;
    }
    raac_close(d);
    return a->frames > 0;

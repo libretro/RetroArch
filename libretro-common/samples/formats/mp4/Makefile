@@ -2,6 +2,7 @@ include ../../sample_objdir.mk
 
 TARGET := rmp4_fragment_test
 TARGET_TEST := rmp4_language_test
+AAC_TEST := rmp4_aac_test
 VORBIS_TEST := rmp4_vorbis_test
 
 LIBRETRO_COMM_DIR := ../../..
@@ -17,7 +18,7 @@ endif
 
 OBJS := $(call sample_objs,$(SOURCES:.c=.o))
 
-all: $(TARGET) $(TARGET_TEST) $(VORBIS_TEST)
+all: $(TARGET) $(TARGET_TEST) $(VORBIS_TEST) $(AAC_TEST)
 
 $(OBJS): $(LIBRETRO_COMM_DIR)/formats/mp4/rmp4.c \
          $(LIBRETRO_COMM_DIR)/include/formats/rmp4.h
@@ -41,13 +42,17 @@ $(TARGET_TEST): rmp4_language_test.c $(LIBRETRO_COMM_DIR)/formats/mp4/rmp4.c \
 $(VORBIS_TEST): rmp4_vorbis_test.c $(LIBRETRO_COMM_DIR)/formats/mp4/rmp4_audio.c
 	$(CC) $(CFLAGS) -DHAVE_RVORBIS $^ -o $@ $(LDFLAGS)
 
-check: $(TARGET) $(TARGET_TEST) $(VORBIS_TEST)
+$(AAC_TEST): rmp4_aac_test.c $(LIBRETRO_COMM_DIR)/formats/mp4/rmp4_audio.c
+	$(CC) $(CFLAGS) -DHAVE_RAAC $^ -o $@ $(LDFLAGS)
+
+check: $(TARGET) $(TARGET_TEST) $(VORBIS_TEST) $(AAC_TEST)
 	./$(TARGET)
 	./$(TARGET_TEST)
 	./$(VORBIS_TEST)
+	./$(AAC_TEST)
 
 clean:
 	rm -rf $(SAMPLE_OBJDIR)
-	rm -f $(TARGET) $(TARGET).exe $(TARGET_TEST) $(TARGET_TEST).exe $(VORBIS_TEST) $(VORBIS_TEST).exe $(OBJS)
+	rm -f $(TARGET) $(TARGET).exe $(TARGET_TEST) $(TARGET_TEST).exe $(VORBIS_TEST) $(VORBIS_TEST).exe $(AAC_TEST) $(AAC_TEST).exe $(OBJS)
 
 .PHONY: all check clean
