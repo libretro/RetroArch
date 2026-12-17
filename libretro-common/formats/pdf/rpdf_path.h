@@ -206,7 +206,7 @@ struct rpdf_radial {
 
 static uint32_t rpdf_radial_color(const struct rpdf_radial *gradient,double x,double y)
 {
-   double t=fmin(1.0,hypot((x-gradient->cx)/gradient->rx,
+   double t=rpdf_fmin(1.0,hypot((x-gradient->cx)/gradient->rx,
                            (y-gradient->cy)/gradient->ry))*(gradient->count-1);
    unsigned i=(unsigned)t,j=i+1<gradient->count ? i+1 : i,k,color=0;
    for (k=0;k<3;k++)
@@ -220,15 +220,15 @@ static void rpdf_stroke_path(const struct rpdf_path *path,struct rpdf_clip clip,
       double thickness,unsigned alpha,int mode,const struct rpdf_radial *gradient)
 {
    unsigned i;
-   double radius=fmax(1.0,thickness)*0.5;
+   double radius=rpdf_fmax(1.0,thickness)*0.5;
    for (i=0;i<path->count;i++)
    {
       struct rpdf_point a=path->edges[i].a,b=path->edges[i].b;
       double dx=b.x-a.x,dy=b.y-a.y,length=dx*dx+dy*dy;
-      int x,y,left=rpdf_bound(floor(fmin(a.x,b.x)-radius),clip.left,clip.right);
-      int right=rpdf_bound(ceil(fmax(a.x,b.x)+radius),clip.left,clip.right);
-      int bottom=rpdf_bound(floor(fmin(a.y,b.y)-radius),clip.bottom,clip.top);
-      int top=rpdf_bound(ceil(fmax(a.y,b.y)+radius),clip.bottom,clip.top);
+      int x,y,left=rpdf_bound(floor(rpdf_fmin(a.x,b.x)-radius),clip.left,clip.right);
+      int right=rpdf_bound(ceil(rpdf_fmax(a.x,b.x)+radius),clip.left,clip.right);
+      int bottom=rpdf_bound(floor(rpdf_fmin(a.y,b.y)-radius),clip.bottom,clip.top);
+      int top=rpdf_bound(ceil(rpdf_fmax(a.y,b.y)+radius),clip.bottom,clip.top);
       if (path->edges[i].implicit) continue;
       for (y=bottom;y<top;y++)
          for (x=left;x<right;x++)

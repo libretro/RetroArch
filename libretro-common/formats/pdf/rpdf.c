@@ -12,6 +12,22 @@
 #include <ctype.h>
 #include <math.h>
 
+#if defined(_MSC_VER) && _MSC_VER < 1800
+#include <float.h>
+static double rpdf_fmin(double a, double b)
+{
+   return a < b || _isnan(b) ? a : b;
+}
+
+static double rpdf_fmax(double a, double b)
+{
+   return a > b || _isnan(b) ? a : b;
+}
+#else
+#define rpdf_fmin fmin
+#define rpdf_fmax fmax
+#endif
+
 #define PDF_OBJECTS 65536
 struct rpdf_page
 {
@@ -443,7 +459,7 @@ static int rpdf_xref_stream(rpdf_t *p, unsigned offset, const char **trailer)
    for (;;)
    {
       unsigned section_size,saved_offset,predictor;
-      const char *parms;
+      const char *parms, *ranges;
       for (i=0;i<revisions;i++) if (offsets[i]==offset) goto done;
       if (revisions==255) goto done;
       offsets[revisions++]=offset;
@@ -464,7 +480,7 @@ static int rpdf_xref_stream(rpdf_t *p, unsigned offset, const char **trailer)
       first=0; stride=0;
       count = section_size;
       s = rpdf_field(obj,"/Index");
-      const char *ranges=s;
+      ranges = s;
       if (ranges)
       {
          unsigned last=0;
@@ -1510,7 +1526,7 @@ static void rpdf_affine_glyph(struct rpdf_cmap *map,unsigned glyph,
    {
       double u=i&1 ? x1 : x0,v=i&2 ? y1 : y0;
       double dx=px+xx*u+yx*v,dy=py-xy*u-yy*v;
-      l=fmin(l,dx); r=fmax(r,dx); t=fmin(t,dy); b=fmax(b,dy);
+      l=rpdf_fmin(l,dx); r=rpdf_fmax(r,dx); t=rpdf_fmin(t,dy); b=rpdf_fmax(b,dy);
    }
    left=rpdf_bound(floor(l),0,w); right=rpdf_bound(ceil(r),0,w);
    top=rpdf_bound(floor(t),0,h); bottom=rpdf_bound(ceil(b),0,h);
@@ -1791,7 +1807,7 @@ static int rpdf_function_table(const rpdf_t *p,const char *ref,unsigned n,
           (c0 && !rpdf_numbers(c0,a,n)) || (c1 && !rpdf_numbers(c1,b,n))) return 0;
       for (i=0;i<256;i++)
          for (k=0;k<n;k++)
-            table[i][k]=(uint8_t)(255*fmin(1,fmax(0,a[k]+pow(i/255.0,power)*(b[k]-a[k])) )+0.5);
+            table[i][k]=(uint8_t)(255*rpdf_fmin(1,rpdf_fmax(0,a[k]+pow(i/255.0,power)*(b[k]-a[k])) )+0.5);
    }
    else if (type==0)
    {
@@ -1810,7 +1826,7 @@ static int rpdf_function_table(const rpdf_t *p,const char *ref,unsigned n,
       if (length<(size_t)count*n*(bits/8)) { free(owned); return 0; }
       for (i=0;i<256;i++)
       {
-         double t=fmin(count-1,fmax(0,encode[0]+(encode[1]-encode[0])*i/255));
+         double t=rpdf_fmin(count-1,rpdf_fmax(0,encode[0]+(encode[1]-encode[0])*i/255));
          unsigned lo=(unsigned)t,hi=lo+1<count ? lo+1 : lo;
          for (k=0;k<n;k++)
          {
@@ -1819,7 +1835,7 @@ static int rpdf_function_table(const rpdf_t *p,const char *ref,unsigned n,
             double a=bits==8 ? l[0]/255.0 : (256*l[0]+l[1])/65535.0;
             double b=bits==8 ? h[0]/255.0 : (256*h[0]+h[1])/65535.0;
             double v=decode[2*k]+(decode[2*k+1]-decode[2*k])*(a+(b-a)*(t-lo));
-            table[i][k]=(uint8_t)(255*fmin(1,fmax(0,v))+0.5);
+            table[i][k]=(uint8_t)(255*rpdf_fmin(1,rpdf_fmax(0,v))+0.5);
          }
       }
       free(owned);
@@ -1845,7 +1861,7 @@ static int rpdf_function_table(const rpdf_t *p,const char *ref,unsigned n,
             double t=i/255.0,u;
             if (t<left || t>right) continue;
             u=right>left ? (t-left)/(right-left) : 0;
-            memcpy(table[i],child[(unsigned)(255*fmin(1,fmax(0,a+(b-a)*u))+0.5)],n);
+            memcpy(table[i],child[(unsigned)(255*rpdf_fmin(1,rpdf_fmax(0,a+(b-a)*u))+0.5)],n);
          }
          left=right;
       }
@@ -2676,7 +2692,7 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
                if (type==3) t=(hypot(u,v)-c[2])/(c[5]-c[2]);
                else t=(u*(c[2]-c[0])+v*(c[3]-c[1]))/
                      ((c[2]-c[0])*(c[2]-c[0])+(c[3]-c[1])*(c[3]-c[1]));
-               pixels[(h-1-y)*w+x]=colors[(unsigned)(fmin(1,fmax(0,t))*255+0.5)];
+               pixels[(h-1-y)*w+x]=colors[(unsigned)(rpdf_fmin(1,rpdf_fmax(0,t))*255+0.5)];
             }
       }
       else if (!n && ((s-token==3 && (!memcmp(token,"BDC",3) || !memcmp(token,"BMC",3))) ||
@@ -2834,7 +2850,7 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
          uint8_t cmyk[4]={0};
          const char *space=*token=='s' ? state.fill_space : state.stroke_space;
          if (rpdf_process_inks(space,inks)!=n) goto fail;
-         for (i=0;i<n;i++) cmyk[inks[i]]=(uint8_t)(255*fmin(1,fmax(0,args[i])));
+         for (i=0;i<n;i++) cmyk[inks[i]]=(uint8_t)(255*rpdf_fmin(1,rpdf_fmax(0,args[i])));
          if (*token=='s') state.color=rpdf_sample_color(cmyk,4);
          else { state.stroke=rpdf_sample_color(cmyk,4); state.gradient.count=0; }
       }
