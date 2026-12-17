@@ -702,6 +702,31 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
       audio_layout_record_surround_stereo(out, in, fin, frames, 8);
       return;
    }
+   if (out_layout == AUDIO_LAYOUT_QUAD &&
+         (in_layout == AUDIO_LAYOUT_7POINT1 || in_layout == AUDIO_LAYOUT_5POINT1))
+   {
+      /* Both sources have a matching back pair. Fold center into both
+       * fronts and, for 7.1, add the corresponding side contribution. */
+      for (f = 0; f < frames; f++, out += 4)
+      {
+         size_t base = f * ic;
+         int32_t center = fin ? audio_float_to_s16_sat(fin[base + 2]) : in[base + 2];
+         center = (int32_t)(center * DOWNMIX_MINUS_3DB);
+         for (k = 0; k < 2; k++)
+         {
+            size_t i = base + k;
+            int32_t front = center + (fin ? audio_float_to_s16_sat(fin[i]) : in[i]);
+            if (in_layout == AUDIO_LAYOUT_7POINT1)
+            {
+               int32_t side = fin ? audio_float_to_s16_sat(fin[i + 6]) : in[i + 6];
+               front += (int32_t)(side * DOWNMIX_MINUS_3DB);
+            }
+            out[k] = (int16_t)(front > 32767 ? 32767 : front < -32768 ? -32768 : front);
+            out[k + 2] = fin ? (int16_t)audio_float_to_s16_sat(fin[i + 4]) : in[i + 4];
+         }
+      }
+      return;
+   }
    if (in_layout == AUDIO_LAYOUT_7POINT1 &&
          (out_layout == AUDIO_LAYOUT_5POINT1 || out_layout == AUDIO_LAYOUT_5POINT1_SURROUND))
    {
