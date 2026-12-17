@@ -3305,44 +3305,42 @@ static const int ropus_ordery_table[] =
    15,  0,  8,  7, 12,  3, 11,  4, 14,  1,  9,  6, 13,  2, 10,  5,
 };
 
-static void ropus_deinterleave_hadamard(float *tmp, float *X, int N0,
-      int stride, int hadamard)
+static void ropus_deinterleave_hadamard(float *dst, const float *src,
+      int N0, int stride, int hadamard)
 {
-   int i, j, N = N0 * stride;
+   int i, j;
    if (hadamard)
    {
       const int *ordery = ropus_ordery_table + stride - 2;
       for (i = 0; i < stride; i++)
          for (j = 0; j < N0; j++)
-            tmp[ordery[i] * N0 + j] = X[j * stride + i];
+            dst[ordery[i] * N0 + j] = src[j * stride + i];
    }
    else
    {
       for (i = 0; i < stride; i++)
          for (j = 0; j < N0; j++)
-            tmp[i * N0 + j] = X[j * stride + i];
+            dst[i * N0 + j] = src[j * stride + i];
    }
-   memcpy(X, tmp, N * sizeof(*X));
 }
 
-static void ropus_interleave_hadamard(float *tmp, float *X, int N0,
-      int stride, int hadamard)
+static void ropus_interleave_hadamard(float *dst, const float *src,
+      int N0, int stride, int hadamard)
 {
-   int i, j, N = N0 * stride;
+   int i, j;
    if (hadamard)
    {
       const int *ordery = ropus_ordery_table + stride - 2;
       for (i = 0; i < stride; i++)
          for (j = 0; j < N0; j++)
-            tmp[j * stride + i] = X[ordery[i] * N0 + j];
+            dst[j * stride + i] = src[ordery[i] * N0 + j];
    }
    else
    {
       for (i = 0; i < stride; i++)
          for (j = 0; j < N0; j++)
-            tmp[j * stride + i] = X[i * N0 + j];
+            dst[j * stride + i] = src[i * N0 + j];
    }
-   memcpy(X, tmp, N * sizeof(*X));
 }
 
 static void ropus_stereo_merge(float *X, float *Y, float mid, int N)
@@ -3699,7 +3697,7 @@ static unsigned ropus_quant_band(ropus_band_ctx *ctx, float *X,
    if (tf_change > 0)
       recombine = tf_change;
    if (lowband_scratch && lowband
-         && (recombine || ((N_B & 1) == 0 && tf_change < 0) || rp_B0 > 1))
+         && (recombine || ((N_B & 1) == 0 && tf_change < 0)))
    {
       memcpy(lowband_scratch, lowband, N * sizeof(*lowband));
       lowband = lowband_scratch;
@@ -3727,16 +3725,23 @@ static unsigned ropus_quant_band(ropus_band_ctx *ctx, float *X,
    }
    rp_B0 = B;
    N_B0 = N_B;
-   if (rp_B0 > 1 && lowband)
-      ropus_deinterleave_hadamard(ctx->had_f, lowband,
-         N_B >> recombine, rp_B0 << recombine, longBlocks);
-
-   cm = ropus_quant_partition(ctx, X, N, b, B, lowband, LM, gain, fill);
-
-   /* resynthesis (always on for the decoder) */
    if (rp_B0 > 1)
-      ropus_interleave_hadamard(ctx->had_f, X, N_B >> recombine,
-         rp_B0 << recombine, longBlocks);
+   {
+      /* Borrow the unwritten band for the deinterleaved folding input.
+       * Once partition decoding finishes, interleave directly into X. */
+      float *band = ctx->had_f;
+      if (lowband)
+      {
+         ropus_deinterleave_hadamard(X, lowband,
+               N_B >> recombine, rp_B0 << recombine, longBlocks);
+         lowband = X;
+      }
+      cm = ropus_quant_partition(ctx, band, N, b, B, lowband, LM, gain, fill);
+      ropus_interleave_hadamard(X, band, N_B >> recombine,
+            rp_B0 << recombine, longBlocks);
+   }
+   else
+      cm = ropus_quant_partition(ctx, X, N, b, B, lowband, LM, gain, fill);
    N_B = N_B0;
    B = rp_B0;
    for (k = 0; k < time_divide; k++)
@@ -5872,44 +5877,42 @@ static void ropus_haar1_q(ropus_norm *X, int N0, int stride)
       }
 }
 
-static void ropus_deinterleave_hadamard_q(ropus_norm *tmp, ropus_norm *X,
+static void ropus_deinterleave_hadamard_q(ropus_norm *dst, const ropus_norm *src,
       int N0, int stride, int hadamard)
 {
-   int i, j, N = N0 * stride;
+   int i, j;
    if (hadamard)
    {
       const int *ordery = ropus_ordery_table + stride - 2;
       for (i = 0; i < stride; i++)
          for (j = 0; j < N0; j++)
-            tmp[ordery[i] * N0 + j] = X[j * stride + i];
+            dst[ordery[i] * N0 + j] = src[j * stride + i];
    }
    else
    {
       for (i = 0; i < stride; i++)
          for (j = 0; j < N0; j++)
-            tmp[i * N0 + j] = X[j * stride + i];
+            dst[i * N0 + j] = src[j * stride + i];
    }
-   memcpy(X, tmp, N * sizeof(*X));
 }
 
-static void ropus_interleave_hadamard_q(ropus_norm *tmp, ropus_norm *X,
+static void ropus_interleave_hadamard_q(ropus_norm *dst, const ropus_norm *src,
       int N0, int stride, int hadamard)
 {
-   int i, j, N = N0 * stride;
+   int i, j;
    if (hadamard)
    {
       const int *ordery = ropus_ordery_table + stride - 2;
       for (i = 0; i < stride; i++)
          for (j = 0; j < N0; j++)
-            tmp[j * stride + i] = X[ordery[i] * N0 + j];
+            dst[j * stride + i] = src[ordery[i] * N0 + j];
    }
    else
    {
       for (i = 0; i < stride; i++)
          for (j = 0; j < N0; j++)
-            tmp[j * stride + i] = X[i * N0 + j];
+            dst[j * stride + i] = src[i * N0 + j];
    }
-   memcpy(X, tmp, N * sizeof(*X));
 }
 
 static void ropus_stereo_merge_q(ropus_norm *X, ropus_norm *Y,
@@ -6137,7 +6140,7 @@ static unsigned ropus_quant_band_q(ropus_band_ctx *ctx, ropus_norm *X,
    if (tf_change > 0)
       recombine = tf_change;
    if (lowband_scratch && lowband
-         && (recombine || ((N_B & 1) == 0 && tf_change < 0) || rp_B0 > 1))
+         && (recombine || ((N_B & 1) == 0 && tf_change < 0)))
    {
       memcpy(lowband_scratch, lowband, N * sizeof(*lowband));
       lowband = lowband_scratch;
@@ -6165,15 +6168,23 @@ static unsigned ropus_quant_band_q(ropus_band_ctx *ctx, ropus_norm *X,
    }
    rp_B0 = B;
    N_B0 = N_B;
-   if (rp_B0 > 1 && lowband)
-      ropus_deinterleave_hadamard_q(ctx->had_q, lowband,
-         N_B >> recombine, rp_B0 << recombine, longBlocks);
-
-   cm = ropus_quant_partition_q(ctx, X, N, b, B, lowband, LM, gain, fill);
-
    if (rp_B0 > 1)
-      ropus_interleave_hadamard_q(ctx->had_q, X, N_B >> recombine,
-         rp_B0 << recombine, longBlocks);
+   {
+      /* Borrow the unwritten band for the deinterleaved folding input.
+       * Once partition decoding finishes, interleave directly into X. */
+      ropus_norm *band = ctx->had_q;
+      if (lowband)
+      {
+         ropus_deinterleave_hadamard_q(X, lowband,
+               N_B >> recombine, rp_B0 << recombine, longBlocks);
+         lowband = X;
+      }
+      cm = ropus_quant_partition_q(ctx, band, N, b, B, lowband, LM, gain, fill);
+      ropus_interleave_hadamard_q(X, band, N_B >> recombine,
+            rp_B0 << recombine, longBlocks);
+   }
+   else
+      cm = ropus_quant_partition_q(ctx, X, N, b, B, lowband, LM, gain, fill);
    N_B = N_B0;
    B = rp_B0;
    for (k = 0; k < time_divide; k++)
