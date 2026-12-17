@@ -196,8 +196,10 @@ static gfx_thumbnail_tag_t *gfx_thumbnail_new_tag(const char *path, size_t len)
  * decode them at once (gfx_thumbnail_flush_requests) */
 #define GFX_THUMB_SET_MAX     8
 #define GFX_THUMB_PENDING_MAX 64
-static gfx_thumbnail_tag_t *gfx_thumb_pending[GFX_THUMB_PENDING_MAX];
-static unsigned             gfx_thumb_pending_n;
+/* Also the image set's callback data array. The task copies the
+ * pointers during submission, so the slots can be reused next frame. */
+static void    *gfx_thumb_pending[GFX_THUMB_PENDING_MAX];
+static unsigned gfx_thumb_pending_n;
 
 
 static gfx_thumbnail_state_t gfx_thumb_st = {0}; /* uint64_t alignment */
@@ -1795,17 +1797,20 @@ void gfx_thumbnail_flush_requests(void)
    while (i < n)
    {
       const char *paths[GFX_THUMB_SET_MAX];
-      void *uds[GFX_THUMB_SET_MAX];
-      gfx_thumbnail_tag_t *first = gfx_thumb_pending[i];
+      gfx_thumbnail_tag_t *first = (gfx_thumbnail_tag_t*)gfx_thumb_pending[i];
       unsigned j, count          = n - i;
       bool queued;
       if (count > width)
          count = width;
-      /* One threshold to a set */
+      /* Collect paths while finding the end of this threshold group. */
       for (j = 1; j < count; j++)
-         if (gfx_thumb_pending[i + j]->upscale_threshold
-               != first->upscale_threshold)
+      {
+         const gfx_thumbnail_tag_t *next =
+               (const gfx_thumbnail_tag_t*)gfx_thumb_pending[i + j];
+         if (next->upscale_threshold != first->upscale_threshold)
             break;
+         paths[j] = next->path;
+      }
       count = j;
       if (count == 1)
          queued = task_push_image_load_ex(first->path,
@@ -1814,13 +1819,9 @@ void gfx_thumbnail_flush_requests(void)
                gfx_thumbnail_handle_upload, first);
       else
       {
-         for (j = 0; j < count; j++)
-         {
-            paths[j] = gfx_thumb_pending[i + j]->path;
-            uds[j]   = gfx_thumb_pending[i + j];
-         }
          /* Each tag owns its path through gfx_thumbnail_set_landed. */
-         queued = task_push_image_load_set(paths, uds, count,
+         paths[0] = first->path;
+         queued = task_push_image_load_set(paths, &gfx_thumb_pending[i], count,
                GFX_THUMBNAIL_LOAD_FLAGS | TASK_IMAGE_LOAD_BORROW_PATHS,
                first->upscale_threshold, cap,
                gfx_thumbnail_set_landed, first->list_id);
@@ -1829,7 +1830,7 @@ void gfx_thumbnail_flush_requests(void)
       if (!queued)
          for (j = 0; j < count; j++)
             gfx_thumbnail_still_landed(NULL, NULL,
-                  gfx_thumb_pending[i + j], -1, false);
+                  (gfx_thumbnail_tag_t*)gfx_thumb_pending[i + j], -1, false);
       i += count;
    }
 }
