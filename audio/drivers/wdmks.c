@@ -3435,6 +3435,7 @@ static size_t wdmks_wait_writable(void *data, size_t len)
    wdmks_t *w    = (wdmks_t*)data;
    unsigned laps = WDMKS_WAIT_LAPS;
    size_t   cap;
+   DWORD    watchdog_ms = 0;
 
    if (   !w || w->stream.handle == INVALID_HANDLE_VALUE
        || retro_atomic_load_acquire_int(&w->dead))
@@ -3485,9 +3486,10 @@ static size_t wdmks_wait_writable(void *data, size_t len)
             continue;
          }
          /* a pass's room takes a pass to come, not a fragment */
+         if (!watchdog_ms)
+            watchdog_ms = wdmks_watchdog_ms(w, len > w->rt_ahead ? len : w->rt_ahead);
          retro_eventcount_commit_wait_timeout(&w->rt_park, key,
-               (int64_t)wdmks_watchdog_ms(w,
-                  len > w->rt_ahead ? len : w->rt_ahead) * 1000);
+               (int64_t)watchdog_ms * 1000);
          retro_atomic_store_release_size(&w->rt_want, 0);
          continue;
       }
@@ -3499,6 +3501,8 @@ static size_t wdmks_wait_writable(void *data, size_t len)
          return avail;
       if (!laps--)
          return 0;
+      if (!watchdog_ms)
+         watchdog_ms = wdmks_watchdog_ms(w, w->stream.looped ? w->rt_size : w->packet_bytes);
       if (w->stream.looped)
       {
          /* The notification event - which is what the frontend's
@@ -3506,19 +3510,14 @@ static size_t wdmks_wait_writable(void *data, size_t len)
           * device has actually freed room. The same wait the write
           * path uses, and bounded: a device that has stopped returns
           * nothing rather than holding the audio thread. */
-         wdmks_rt_wait_room(w);
+         WaitForSingleObject(w->rt_event, watchdog_ms);
          continue;
       }
 
       if (!p || retro_atomic_load_acquire_int(&w->dead))
          return 0;
 
-      /* The same watchdog the write path uses for the same wait -
-       * this had grown its own copy of the arithmetic, with its own
-       * floor and no ceiling, which is two policies for one question. */
-      if (WaitForSingleObject(p->overlapped.hEvent,
-               wdmks_watchdog_ms(w, w->packet_bytes)) != WAIT_OBJECT_0)
-         continue;
+      WaitForSingleObject(p->overlapped.hEvent, watchdog_ms);
       /* Recheck the completion result on the next scan. */
    }
 }
