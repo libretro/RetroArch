@@ -387,11 +387,63 @@ static int test_canvas_close(const char *path)
    return bad;
 }
 
+void gfx_thumbnail_init_fade(gfx_thumbnail_state_t *state, gfx_thumbnail_t *thumbnail);
+
+static gfx_animation_ctx_entry_t fade_entry;
+static unsigned fade_pushes, fade_kills;
+static bool refuse_fade;
+
+bool gfx_animation_push(gfx_animation_ctx_entry_t *entry)
+{
+   fade_entry = *entry;
+   fade_pushes++;
+   return !refuse_fade;
+}
+
+bool gfx_animation_kill_by_tag(uintptr_t *tag)
+{
+   (void)tag;
+   fade_kills++;
+   return true;
+}
+
+static int test_fade_lifecycle(void)
+{
+   gfx_thumbnail_state_t state = {0};
+   gfx_thumbnail_t th;
+   int bad;
+   state.fade_duration = 50;
+   state.fade_missing = true;
+   reset_thumb(&th);
+   gfx_thumbnail_set_missing(&th);
+   gfx_thumbnail_init_fade(&state, &th);
+   gfx_thumbnail_init_fade(&state, &th);
+   bad = fade_pushes != 1 || !(th.flags & GFX_THUMB_FLAG_FADE_ACTIVE);
+   if (fade_entry.cb)
+      fade_entry.cb(fade_entry.userdata);
+   bad |= (th.flags & GFX_THUMB_FLAG_FADE_ACTIVE) != 0;
+   gfx_thumbnail_reset(&th);
+   bad |= fade_kills != 0;
+
+   gfx_thumbnail_set_missing(&th);
+   refuse_fade = true;
+   gfx_thumbnail_init_fade(&state, &th);
+   refuse_fade = false;
+   bad |= th.alpha != 1.0f || (th.flags & GFX_THUMB_FLAG_FADE_ACTIVE);
+   gfx_thumbnail_init_fade(&state, &th);
+   gfx_thumbnail_reset(&th);
+   bad |= fade_kills != 1;
+   printf("[%s] thumbnail fade completion, refusal and cancellation\n", bad ? "FAIL" : "ok");
+   return bad;
+}
+
 int main(void)
 {
    gfx_thumbnail_t th;
    char path[256];
    int i, bad = 0;
+
+   bad |= test_fade_lifecycle();
 
    /* materialise the embedded animation */
    snprintf(path, sizeof(path), "/tmp/gfx_thumb_anim_%d.webp",

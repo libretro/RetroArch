@@ -342,7 +342,7 @@ static void gfx_thumbnail_fade_cb(void *userdata)
 {
    gfx_thumbnail_t *thumbnail = (gfx_thumbnail_t*)userdata;
    if (thumbnail)
-      thumbnail->flags |= GFX_THUMB_FLAG_FADE_ACTIVE;
+      thumbnail->flags &= ~GFX_THUMB_FLAG_FADE_ACTIVE;
 }
 
 /* Initialises thumbnail 'fade in' animation */
@@ -387,8 +387,9 @@ static void gfx_thumbnail_init_fade(
       {
          gfx_animation_ctx_entry_t animation_entry;
 
+         if (thumbnail->flags & GFX_THUMB_FLAG_FADE_ACTIVE)
+            return;
          thumbnail->alpha                 = 0.0f;
-         thumbnail->flags                |= GFX_THUMB_FLAG_FADE_ACTIVE;
 
          animation_entry.easing_enum      = EASING_OUT_QUAD;
          animation_entry.tag              = (uintptr_t)&thumbnail->alpha;
@@ -398,7 +399,10 @@ static void gfx_thumbnail_init_fade(
          animation_entry.cb               = gfx_thumbnail_fade_cb;
          animation_entry.userdata         = thumbnail;
 
-         gfx_animation_push(&animation_entry);
+         if (gfx_animation_push(&animation_entry))
+            thumbnail->flags |= GFX_THUMB_FLAG_FADE_ACTIVE;
+         else
+            thumbnail->alpha = 1.0f;
       }
       else
          thumbnail->alpha = 1.0f;

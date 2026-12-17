@@ -220,8 +220,7 @@ char *dir_get_ptr(int t) { (void)t; return gt_dir_savestate; }
 void runloop_path_set_redirect(void *a, const char *b, const char *c)
 { (void)a; (void)b; (void)c; }
 const char *msg_hash_to_str(unsigned id) { (void)id; return ""; }
-bool gfx_animation_push(void *e) { (void)e; return true; }
-bool gfx_animation_kill_by_tag(uintptr_t *t) { (void)t; return true; }
+/* Animation queue stubs live with the fade lifecycle test. */
 float gfx_display_rotate_z(void *a, void *b) { (void)a; (void)b; return 0.0f; }
 unsigned gfx_display_texture_filter(void) { return 0; }
 bool path_is_media_type(const char *path) { (void)path; return false; }

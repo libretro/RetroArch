@@ -101,7 +101,7 @@ all: $(TARGET)
 
 $(UUT_OBJ): $(UUT_SRC)
 	$(CC) -c -o $@.tmp.o $< $(UUT_CFLAGS)
-	objcopy --globalize-symbol=gfx_thumbnail_anim_open $@.tmp.o $@
+	objcopy --globalize-symbol=gfx_thumbnail_anim_open --globalize-symbol=gfx_thumbnail_init_fade $@.tmp.o $@
 	rm -f $@.tmp.o
 
 %.o: %.c
