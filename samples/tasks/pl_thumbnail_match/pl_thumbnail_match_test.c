@@ -3808,6 +3808,30 @@ static void lane_repeated_database(void)
 }
 #endif
 
+static void lane_lazy_index(void)
+{
+   gfx_thumbnail_match_index_t *idx;
+   oom_hits = 0;
+   oom_size = sizeof(struct gtm_parse);
+   idx = gfx_thumbnail_match_index_new();
+   CHECK(idx && gfx_thumbnail_match_index_add(idx, "notes.txt")
+         && !idx->parse && !oom_hits, "ignored names need no parser");
+   CHECK(idx && !gfx_thumbnail_match_index_finalize_step(idx)
+         && idx->finalized && !gfx_thumbnail_match_index_add(idx, "One.png")
+         && !oom_hits, "empty index closes without allocating");
+   gfx_thumbnail_match_index_free(idx);
+   idx = gfx_thumbnail_match_index_new();
+   CHECK(idx && !gfx_thumbnail_match_index_add(idx, "One.png")
+         && oom_hits == 1 && !idx->count, "first parser allocation fails");
+   oom_size = 0;
+   CHECK(idx && gfx_thumbnail_match_index_add(idx, "One.png")
+         && gfx_thumbnail_match_index_add(idx, "Two.png")
+         && gfx_thumbnail_match_index_finalize_step(idx)
+         && !gfx_thumbnail_match_index_add(idx, "Three.png"),
+         "retry parser allocation and reject additions during sorting");
+   gfx_thumbnail_match_index_free(idx);
+}
+
 static void lane_query_growth(void)
 {
    const char *names[] = { "One", "Two", "Two" };
@@ -4110,6 +4134,7 @@ int main(void)
    lane_folder_paths();
    lane_exact_queries();
    lane_query_slots();
+   lane_lazy_index();
    lane_query_growth();
    lane_history_system();
    lane_cache_lend();

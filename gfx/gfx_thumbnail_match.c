@@ -513,7 +513,7 @@ struct gfx_thumbnail_match_index
    struct gtm_rec *recs;
    const struct gtm_rec **by_loose;
    struct gtm_pool *pool;
-   struct gtm_parse *parse; /* freed when finalize begins */
+   struct gtm_parse *parse; /* first supported name until finalize begins */
    void *scratch;
    uint32_t *names; /* record + 1 by name hash, until finalize */
    gfx_thumbnail_match_sort_t sort;
@@ -1309,16 +1309,8 @@ static int gtm_cmp_loose(const void *pa, const void *pb)
 
 gfx_thumbnail_match_index_t *gfx_thumbnail_match_index_new(void)
 {
-   gfx_thumbnail_match_index_t *idx = (gfx_thumbnail_match_index_t*)
-      calloc(1, sizeof(*idx));
-   if (!idx)
-      return NULL;
-   if (!(idx->parse = (struct gtm_parse*)malloc(sizeof(*idx->parse))))
-   {
-      free(idx);
-      return NULL;
-   }
-   return idx;
+   return (gfx_thumbnail_match_index_t*)calloc(1,
+         sizeof(gfx_thumbnail_match_index_t));
 }
 
 static uint32_t gtm_hash(const char *s, size_t len)
@@ -1410,12 +1402,21 @@ bool gfx_thumbnail_match_index_add_types(gfx_thumbnail_match_index_t *idx,
    size_t stem_len = 0;
    int ext;
    types &= GFX_THUMBNAIL_MATCH_ALL_TYPES;
-   if (!idx || !name || !idx->parse || !types)
+   if (!idx || !name || !types)
+      return false;
+   p = idx->parse;
+   if (!p && (idx->finalized || idx->scratch))
       return false;
    len = strlen(name);
    ext = gtm_ext(name, len, &stem_len);
    if (ext < 0 || !stem_len || stem_len >= GTM_NAME_MAX)
       return true;
+   if (!p)
+   {
+      if (!(p = (struct gtm_parse*)malloc(sizeof(*p))))
+         return false;
+      idx->parse = p;
+   }
    if (!(slot = gtm_name_slot(idx, name, len)))
       return false;
    /* Listed in another folder already: one record for both */
@@ -1436,7 +1437,6 @@ bool gfx_thumbnail_match_index_add_types(gfx_thumbnail_match_index_t *idx,
       idx->recs = recs;
       idx->cap  = cap;
    }
-   p = idx->parse;
    r = &idx->recs[idx->count];
    gtm_parse_stem(p, name, stem_len);
    if (     !(r->name = gtm_pool_add(idx, name, len))
@@ -1546,7 +1546,9 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
 {
    if (!idx || idx->finalized)
       return false;
-   if (idx->parse)
+   /* Sort scratch persists across steps. An empty index may never
+    * have allocated a parser. */
+   if (!idx->scratch)
    {
       free(idx->parse);
       free(idx->names);
