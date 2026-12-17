@@ -2780,6 +2780,7 @@ static void wdmks_rt_refill_thread(void *data)
    retro_perf_tick_t loop  = 0;
    HMODULE      avrt       = NULL;
    HANDLE       mmtask     = NULL;
+   DWORD        watchdog_ms = wdmks_watchdog_ms(w, w->rt_size);
 
    /* A pass a loop late is a lap the position cannot be followed
     * across, and at a loop of a few milliseconds that is one ordinary
@@ -2821,7 +2822,7 @@ static void wdmks_rt_refill_thread(void *data)
    while (retro_atomic_load_acquire_int(&w->rt_run))
    {
       retro_perf_tick_t now;
-      WaitForSingleObject(w->rt_event, wdmks_watchdog_ms(w, w->rt_size));
+      WaitForSingleObject(w->rt_event, watchdog_ms);
       if (!retro_atomic_load_acquire_int(&w->rt_run))
          break;
       /* The gap since the last pass, which is what the position's
