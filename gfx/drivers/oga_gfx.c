@@ -1110,24 +1110,16 @@ static bool oga_frame(void *data, const void *frame,
 
       if (!lent)
       {
-         int    dst_pitch = vid->frame_surface->pitch;
-         size_t row       = (pitch < (unsigned)dst_pitch)
-            ? (size_t)pitch : (size_t)dst_pitch;
-         int    yy        = (int)height;
+         size_t dst_pitch = (size_t)vid->frame_surface->pitch;
+         size_t bpp       = vid->frame_surface->rk_format == RK_FORMAT_BGRA_8888 ? 4 : 2;
+         size_t row       = MIN((size_t)width * bpp, MIN((size_t)pitch, dst_pitch));
+         unsigned y;
 
-         /* Rows that are packed on both sides are one copy */
-         if (pitch == (unsigned)dst_pitch)
-            memcpy(dst, src, (size_t)dst_pitch * height);
+         if (row == pitch && row == dst_pitch)
+            memcpy(dst, src, row * height);
          else
-         {
-            while (yy > 0)
-            {
-                memcpy(dst, src, row);
-                src += pitch;
-                dst += dst_pitch;
-                --yy;
-            }
-         }
+            for (y = 0; y < height; y++)
+               memcpy(dst + y * dst_pitch, src + (size_t)y * pitch, row);
       }
 
       if (!oga_views_frame(vid, frame, dims, width, height, sx, sy,
