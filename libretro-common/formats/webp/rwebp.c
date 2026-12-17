@@ -1621,9 +1621,9 @@ static int alph_begin(alph_st *a, const uint8_t *data, size_t len,
       return 0;
    if (method == 0 && len - 1 < (size_t)w * h)
       return 0;
-   /* Raw residuals stay in the chunk. Only vertical and gradient
+   /* Only filtered VP8L needs a residual row. Vertical and gradient
     * prediction need the entire previous row. */
-   lines = method + (a->filter >= 2);
+   lines = (method && a->filter) + (a->filter >= 2);
    if (lines && !(a->lines = (uint8_t*)malloc((size_t)w * lines)))
       return 0;
    for (k = 0; k < 256; k++)
@@ -1663,9 +1663,18 @@ static int alph_begin(alph_st *a, const uint8_t *data, size_t len,
    return 1;
 }
 
-/* Row y of a method-1 stream's green, into row: the stream decoded
- * through that row and no further */
-static void alph_stream_row(alph_st *a, unsigned y, uint8_t *row)
+/* Unfiltered streams can write the alpha byte directly into the
+ * colour row. Filtering and materialization need contiguous bytes. */
+static INLINE void alph_store(uint8_t *row, uint32_t *out, unsigned x,
+      uint8_t alpha)
+{
+   if (out)
+      out[x] = (out[x] & 0x00FFFFFFu) | ((uint32_t)alpha << 24);
+   else
+      row[x] = alpha;
+}
+
+static void alph_stream_row(alph_st *a, unsigned y, uint8_t *row, uint32_t *out)
 {
    vlbd    *lb   = a->lb;
    const int cw  = lb->cw;
@@ -1702,16 +1711,16 @@ static void alph_stream_row(alph_st *a, unsigned y, uint8_t *row)
          }
          in = pix + pos;
          if (!a->bits)
-            while (x < end)
-               row[x++] = a->lut[*in++];
+            for (; x < end; x++)
+               alph_store(row, out, x, a->lut[*in++]);
          else
          {
             unsigned start = x;
             unsigned per = 8u >> a->bits;
             unsigned index_mask = (1u << per) - 1;
             for (; x < end; x++)
-               row[x] = a->lut[(in[(x - start) >> a->bits]
-                     >> ((x & ((1u << a->bits) - 1)) * per)) & index_mask];
+               alph_store(row, out, x, a->lut[(in[(x - start) >> a->bits]
+                     >> ((x & ((1u << a->bits) - 1)) * per)) & index_mask]);
          }
       }
    }
@@ -1719,7 +1728,7 @@ static void alph_stream_row(alph_st *a, unsigned y, uint8_t *row)
    {
       const uint32_t *argb = vlbd_stream_row(lb, (int)y);
       for (x = 0; x < a->w; x++)
-         row[x] = (uint8_t)((argb[x] >> 8) & 0xFF);   /* green */
+         alph_store(row, out, x, (uint8_t)(argb[x] >> 8));   /* green */
    }
 }
 
@@ -1739,7 +1748,13 @@ static void alph_row(alph_st *a, unsigned y, uint32_t *out)
    {
       if (a->lb)
       {
-         alph_stream_row(a, y, a->lines);
+         if (!a->filter)
+         {
+            alph_stream_row(a, y, NULL, out);
+            a->next++;
+            return;
+         }
+         alph_stream_row(a, y, a->lines, NULL);
          src = a->lines;
       }
       else
@@ -1784,7 +1799,7 @@ static void alph_materialize(alph_st *a)
    for (y = 0; y < a->h; y++)
    {
       uint8_t *row = plane + (size_t)y * a->w;
-      alph_stream_row(a, y, row);
+      alph_stream_row(a, y, row, NULL);
       alph_unfilter_row(a->filter, y ? row - a->w : NULL, row, row, (int)a->w);
    }
    vlbd_abort(a->lb);

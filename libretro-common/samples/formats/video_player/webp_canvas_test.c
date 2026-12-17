@@ -242,7 +242,7 @@ static void worker_lease(int borrow, int separate)
 static void alpha_borrows(void)
 {
    static const uint8_t raw[] = {0, 7, 42};
-   uint32_t out[2] = {0x112233, 0x445566};
+   uint32_t out[33] = {0x112233, 0x445566}, words[8], scratch[5];
    uint8_t ring[8], row[33];
    alph_st a;
    vlbd *lb;
@@ -268,13 +268,29 @@ static void alpha_borrows(void)
       unsigned per = 8 >> bits;
       a.bits = bits;
       a.w = (4u << bits) + 1;
-      alph_stream_row(&a, 1, row);
+      alph_stream_row(&a, 1, row, NULL);
+      a.next = 1;
+      a.h = 2;
+      for (x = 0; x < a.w; x++) out[x] = 0xff123456u;
+      alph_row(&a, 1, out);
+      CHECK(a.next == 2 && !a.lines);
       for (x = 0; x < a.w; x++)
       {
          unsigned v = ring[(5 + (x >> bits)) & 7];
+         CHECK(out[x] == (0x123456u | ((uint32_t)row[x] << 24)));
          CHECK(row[x] == 255 - ((v >> ((x * per) % 8)) & ((1u << per) - 1)));
       }
    }
+   /* The word decoder also wraps, and only its green byte is alpha. */
+   lb->st.pix8 = NULL;
+   lb->st.pix = words;
+   lb->srow = scratch;
+   lb->width = a.w = 5;
+   a.next = 1;
+   for (x = 0; x < 8; x++) words[x] = 0xffab00cdu | (x << 8);
+   alph_row(&a, 1, out);
+   for (x = 0; x < a.w; x++)
+      CHECK(out[x] == (0x123456u | (((5u + x) & 7u) << 24)));
    free(lb);
 }
 
