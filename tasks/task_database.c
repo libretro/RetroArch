@@ -291,7 +291,7 @@ typedef struct scan_member
    uint32_t hit_crc;   /* the record's crc */
    bool     hit;
    uint8_t  ext_state; /* enum scan_member_ext_state */
-   bool     is_sheet;  /* CUE and GDI sheets are excluded from set_fp */
+   bool     in_fp;     /* nonempty file other than a CUE or GDI sheet */
    bool     hit_arc;   /* the record's rom_name names this archive */
    uint32_t ext_offset; /* from name, zero when the scan filter rejects it */
 } scan_member_t;
@@ -1496,7 +1496,7 @@ static uint32_t task_database_members_fp(const scan_members_t *m,
    for (i = 0; i < m->count; i++)
    {
       uint32_t crc = m->list[i].crc;
-      if (!m->list[i].size || m->list[i].is_sheet)
+      if (!m->list[i].in_fp)
          continue;
       if (n && crc < crcs[n - 1])
          sorted = false;
@@ -1547,6 +1547,7 @@ static scan_members_t *task_database_members_read(const char *path)
    size_t               cap       = 1;
    size_t               used      = 0;
    size_t               names_cap = sizeof(m->first_name);
+   size_t               fp_count  = 0;
    bool                 first     = true;
    bool                 skip_fp   = false;
    bool                 ok        = w && m;
@@ -1688,16 +1689,18 @@ static scan_members_t *task_database_members_read(const char *path)
       m->list[m->count].crc  = w->userdata.crc;
       m->list[m->count].ext_state   = SCAN_EXT_UNCHECKED;
       m->list[m->count].ext_offset  = 0;
-      m->list[m->count].is_sheet = len >= 4 && name[len - 4] == '.'
-            && (   string_is_equal_noncase(name + len - 3, "cue")
-                || string_is_equal_noncase(name + len - 3, "gdi"));
+      m->list[m->count].in_fp = w->userdata.size
+            && !(len >= 4 && name[len - 4] == '.'
+               && (   string_is_equal_noncase(name + len - 3, "cue")
+                   || string_is_equal_noncase(name + len - 3, "gdi")));
+      fp_count += m->list[m->count].in_fp;
       if (w->userdata.crc)
          m->has_crc = true;
       else if (w->userdata.size)
       {
          m->missing_crc = true;
          /* Sheets need expansion too, but do not enter the fingerprint. */
-         if (!m->list[m->count].is_sheet)
+         if (m->list[m->count].in_fp)
             skip_fp = true;
       }
       m->list[m->count].hit_db   = 0;
@@ -1716,15 +1719,15 @@ static scan_members_t *task_database_members_read(const char *path)
       task_database_members_free(m);
       return NULL;
    }
-   if (!skip_fp && m->count)
+   if (!skip_fp && fp_count)
    {
       /* The iterator is closed. Reuse its heap block for the CRCs,
        * releasing it first if the directory needs a larger array. */
       uint32_t *crcs = (uint32_t*)w;
-      if (m->count > sizeof(*w) / sizeof(*crcs))
+      if (fp_count > sizeof(*w) / sizeof(*crcs))
       {
          free(w);
-         crcs = (uint32_t*)malloc(m->count * sizeof(*crcs));
+         crcs = (uint32_t*)malloc(fp_count * sizeof(*crcs));
       }
       if (crcs)
          m->set_fp = task_database_members_fp(m, crcs);
