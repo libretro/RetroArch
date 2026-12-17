@@ -19,6 +19,8 @@
 #define FRAMES   800
 #define CAPTURE  (FRAMES * 2 + 256)
 static int16_t source_i[FRAMES * 2];
+static float source_f[FRAMES * 2];
+static bool core_float;
 /* a core that sends its own 5.1, each channel its own signal */
 static int16_t source_51[FRAMES * 6];
 static bool    core_surround;
@@ -110,6 +112,11 @@ static ssize_t test_end(void *data, size_t len)
    (void)data;
    if (!lending || len > lent_len)
       abort();
+   if (core_float && !len)
+   {
+      puts("FAIL: abandoned a writable float-to-s16 span");
+      failures++;
+   }
    lending = false;
    end_calls++;
    captured_bytes = lent_at + len;
@@ -151,7 +158,7 @@ static void run_stream(bool dev_float, bool with_lend, unsigned in_rate,
 
    st->input       = in_rate;
    st->volume_gain = 1.0f;
-   audio_driver_set_core_float(false);
+   audio_driver_set_core_float(core_float);
    video_state_get_ptr()->av_info.timing.fps         = 60.0;
    video_state_get_ptr()->av_info.timing.sample_rate = in_rate;
    if (!audio_driver_init_internal(settings, false))
@@ -173,6 +180,8 @@ static void run_stream(bool dev_float, bool with_lend, unsigned in_rate,
    if (core_surround)
       audio_driver_sample_batch_multi_int16(source_51, FRAMES, 6,
             AUDIO_LAYOUT_5POINT1);
+   else if (core_float)
+      audio_driver_sample_batch_float_slot[0](source_f, FRAMES);
    else
       audio_driver_sample_batch(source_i, FRAMES);
    if (threaded != st->pipe_threaded)
@@ -348,7 +357,10 @@ int main(void)
    audio_null.wait_writable = test_wait;
    audio_null.layout        = test_layout;
    for (i = 0; i < FRAMES * 2; i++)
+   {
       source_i[i] = (int16_t)((int)(i % 1000) - 500);
+      source_f[i] = source_i[i] / 400.0f;
+   }
    for (i = 0; i < FRAMES * 6; i++)
       source_51[i] = (int16_t)((int)((i * (7 + i % 6)) % 2000) - 1000);
 #ifdef HAVE_PYROWAVE
@@ -372,6 +384,14 @@ int main(void)
    compare_case("inline, float device, 32k -> 48k", true,  32000, 0, false);
    compare_case("inline, s16 device, 32k -> 48k",   false, 32000, 0, false);
    compare_case("inline, s16 device, unity",        false, 48000, 0, true);
+   core_float = true;
+   compare_case("inline, float input to short s16 spans", false, 48000, 508, false);
+   if (captured_bytes != sizeof(source_i) || end_calls < 2)
+   {
+      puts("FAIL: expected the complete float input across multiple s16 spans");
+      failures++;
+   }
+   core_float = false;
    compare_case("inline, short spans",              true,  32000, 64, true);
 
    /* A wider device: the upmix produces its frames in the driver's

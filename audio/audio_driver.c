@@ -5878,19 +5878,20 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
                fits = rest;
          }
 
-         if (!dev_float && rest && !carry && span >= needed)
+         if (!dev_float && rest && !carry && (span >= needed || bypass))
          {
-            /* An int16 device with the whole flush's room: produced in
-             * the float buffer, narrowed into the span */
+            /* With the resampler bypassed, each frame fits one device
+             * frame, even when the lend covers only part of the block. */
+            size_t in_now = bypass && span < rest ? span : rest;
             const float *mix = own;
             out = audio_driver_flush_produce(audio_st, &src_data, in_all,
-                  s16_in, in_done, rest, own, bypass, aflags, &sanitized,
+                  s16_in, in_done, in_now, own, bypass, aflags, &sanitized,
                   &mix);
             /* finish only reads a view: see the produce */
             audio_driver_flush_finish(audio_st, (float*)mix, out, sanitized,
                   aflags);
             convert_float_to_s16((int16_t*)lend, mix, out * 2);
-            in_done = in_total;
+            in_done += in_now;
             filled  = out;
          }
          else if (fits)
