@@ -1481,7 +1481,7 @@ audio_mixer_sound_t* audio_mixer_load_weba_track(void *buffer, size_t size,
       size_t avail, int track)
 {
 #if defined(HAVE_RWEBM) && (defined(HAVE_ROPUS) || defined(HAVE_RVORBIS) \
- || defined(HAVE_RAAC) || defined(HAVE_RFLAC))
+ || defined(HAVE_RAAC) || defined(HAVE_RFLAC) || defined(HAVE_RDTS_DECODER))
    audio_mixer_sound_t* sound;
    /* Bound the sniff to what is resident.  This runs before the sound
     * exists, so sound_set_avail cannot have been applied yet - and
@@ -1498,6 +1498,10 @@ audio_mixer_sound_t* audio_mixer_load_weba_track(void *buffer, size_t size,
       mt = AUDIO_MIXER_TYPE_OPUS;
    else if (ty == AUDIO_TYPE_VORBIS)
       mt = AUDIO_MIXER_TYPE_OGG;
+#ifdef HAVE_RDTS_DECODER
+   else if (ty == AUDIO_TYPE_DTS)
+      mt = AUDIO_MIXER_TYPE_DTS;
+#endif
 #ifdef HAVE_RAAC
    else if (ty == AUDIO_TYPE_AAC)
       mt = AUDIO_MIXER_TYPE_M4A;
@@ -2278,7 +2282,7 @@ static bool audio_mixer_play_stream(
             (void*)sound->types.stream.data, sound->types.stream.size);
 
 #if (defined(HAVE_RWEBM) && (defined(HAVE_ROPUS) || defined(HAVE_RVORBIS) \
-      || defined(HAVE_RAAC) || defined(HAVE_RFLAC))) \
+      || defined(HAVE_RAAC) || defined(HAVE_RFLAC) || defined(HAVE_RDTS_DECODER))) \
     || (defined(HAVE_RAAC) && defined(HAVE_RMP4)) || defined(HAVE_RWMA) || defined(HAVE_RWAV) || defined(HAVE_RDTS_DECODER)
       /* Windowed container: bound the header parse to the resident head,
        * so opening does not walk to the end of a file whose middle is
@@ -2463,7 +2467,7 @@ static bool audio_mixer_play_stream_s16(
       audio_transfer_set_buffer_ptr(xfer, type,
             (void*)sound->types.stream.data, sound->types.stream.size);
 #if (defined(HAVE_RWEBM) && (defined(HAVE_ROPUS) || defined(HAVE_RVORBIS) \
-      || defined(HAVE_RAAC) || defined(HAVE_RFLAC))) \
+      || defined(HAVE_RAAC) || defined(HAVE_RFLAC) || defined(HAVE_RDTS_DECODER))) \
     || (defined(HAVE_RAAC) && defined(HAVE_RMP4)) || defined(HAVE_RWMA) || defined(HAVE_RWAV) || defined(HAVE_RDTS_DECODER)
       /* Windowed container: bound the header parse to the head (see the
        * f32 path). */

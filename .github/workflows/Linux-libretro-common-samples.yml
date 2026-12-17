@@ -846,7 +846,7 @@ jobs:
       - name: Native DTS core PCM and streaming mixer
         if: matrix.group == 'formats'
         working-directory: libretro-common/samples/formats/dts
-        run: make -j2 check SANITIZER=address,undefined
+        run: make -j2 check check-matroska SANITIZER=address,undefined
 
       - name: Indexed Matroska AAC seeks
         if: matrix.group == 'formats'

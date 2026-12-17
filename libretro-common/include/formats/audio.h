@@ -94,7 +94,7 @@ enum audio_type_enum
                      * OpenMG (.oma, .aa3) or WAVE (.at3); up to 7.1,
                      * handed over in the WAV shape for its channel
                      * count, as AC-3 is. Encrypted OpenMG is refused. */
-   AUDIO_TYPE_DTS /* Native DTS core (.dts or demuxed packets), WAVE-shaped PCM. */
+   AUDIO_TYPE_DTS /* Native DTS core (.dts, Matroska or demuxed packets), WAVE-shaped PCM. */
 };
 
 /* The linear-PCM format an AUDIO_TYPE_LPCM handle will use, for a
@@ -231,7 +231,7 @@ enum audio_type_enum audio_transfer_ogg_audio_type(const void *buf,
 
 /* Identify the first supported audio codec of a WebM or Matroska
  * buffer (.weba, .mka, .mkv): AUDIO_TYPE_OPUS, AUDIO_TYPE_VORBIS,
- * AUDIO_TYPE_AAC or AUDIO_TYPE_FLAC, whose buffer modes all accept the
+ * AUDIO_TYPE_AAC, AUDIO_TYPE_FLAC or AUDIO_TYPE_DTS, whose buffer modes accept the
  * whole file; AUDIO_TYPE_NONE if it is not one of those containers or
  * carries no supported track. */
 enum audio_type_enum audio_transfer_webm_audio_type(const void *buf,

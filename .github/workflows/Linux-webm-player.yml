@@ -94,3 +94,4 @@ jobs:
           make -j2 check CC=x86_64-w64-mingw32-gcc OS=Windows_NT EXE=.exe SAMPLE_OBJDIR=obj-win RUNNER=wine
           make -j2 check-wma CC=x86_64-w64-mingw32-gcc OS=Windows_NT EXE=.exe SAMPLE_OBJDIR=obj-win RUNNER=wine
           make -j2 check-dts DTS=1 WMA=0 MP4=0 CC=x86_64-w64-mingw32-gcc OS=Windows_NT EXE=.exe SAMPLE_OBJDIR=obj-win-dts RUNNER=wine
+          make -C ../../../libretro-common/samples/formats/dts -j2 -B check-matroska CC=x86_64-w64-mingw32-gcc OS=Windows_NT EXE=.exe SAMPLE_OBJDIR=obj-win-matroska RUNNER=wine

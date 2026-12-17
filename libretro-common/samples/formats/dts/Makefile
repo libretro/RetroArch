@@ -1,5 +1,6 @@
 include ../../sample_objdir.mk
 TARGET := rdts_decode_test
+MATROSKA_TARGET := rdts_matroska_test$(EXE)
 LIBRETRO_COMM_DIR := ../../..
 COMMON_SOURCES := \
 	$(LIBRETRO_COMM_DIR)/audio/audio_mix.c \
@@ -25,6 +26,7 @@ COMMON_SOURCES := \
 	$(LIBRETRO_COMM_DIR)/formats/audio_transfer.c \
 	$(LIBRETRO_COMM_DIR)/formats/dts/rdts.c \
 	$(LIBRETRO_COMM_DIR)/formats/dts/rdts_decode.c \
+	$(LIBRETRO_COMM_DIR)/formats/webm/rwebm.c \
 	$(LIBRETRO_COMM_DIR)/lists/string_list.c \
 	$(LIBRETRO_COMM_DIR)/memmap/memalign.c \
 	$(LIBRETRO_COMM_DIR)/streams/file_stream.c \
@@ -36,7 +38,7 @@ COMMON_SOURCES := \
 OBJS := rdts_decode_test.o $(call sample_objs,$(COMMON_SOURCES:.c=.o))
 CFLAGS += -O2 -g1 -std=gnu89 -Wall -Wextra -Wno-unused-parameter \
  -Werror=declaration-after-statement -ffunction-sections -fdata-sections \
- -DHAVE_RDTS_DECODER -D_GNU_SOURCE -I$(LIBRETRO_COMM_DIR)/include
+ -DHAVE_RDTS_DECODER -DHAVE_RWEBM -D_GNU_SOURCE -I$(LIBRETRO_COMM_DIR)/include
 LDFLAGS += -lm
 ifeq ($(OS),Windows_NT)
 LDFLAGS += -lwinmm
@@ -53,6 +55,10 @@ else
 CFLAGS += -Werror=frame-larger-than=2048
 endif
 all: $(TARGET)
+$(MATROSKA_TARGET): rdts_matroska_test.o $(filter-out rdts_decode_test.o,$(OBJS))
+	$(CC) -o $@ $^ $(LDFLAGS)
+check-matroska: $(MATROSKA_TARGET)
+	RUNNER="$(RUNNER)" python3 check_matroska.py ./$(MATROSKA_TARGET)
 $(TARGET): $(OBJS)
 	$(CC) -o $@ $^ $(LDFLAGS)
 %.o: %.c
@@ -68,6 +74,7 @@ $(call sample_objs,$(LIBRETRO_COMM_DIR)/audio/audio_mixer.o): $(LIBRETRO_COMM_DI
 check: all
 	python3 check.py ./$(TARGET)
 clean:
+	rm -f rdts_matroska_test rdts_matroska_test.exe rdts_matroska_test.o
 	rm -rf $(SAMPLE_OBJDIR)
 	rm -f $(TARGET) $(TARGET).exe rdts_decode_test.o
-.PHONY: all check clean
+.PHONY: all check check-matroska clean

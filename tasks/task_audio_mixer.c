@@ -23,7 +23,7 @@
 #include <formats/data_transfer.h>
 #include <streams/data_transfer_file.h>
 #include <formats/audio.h>
-#if defined(HAVE_RWEBM) && (defined(HAVE_RVORBIS) || defined(HAVE_ROPUS))
+#if defined(HAVE_RWEBM) && (defined(HAVE_RVORBIS) || defined(HAVE_ROPUS) || defined(HAVE_RDTS_DECODER))
 #include <formats/rwebm.h>
 #endif
 #include <formats/rwav.h>
@@ -1544,7 +1544,7 @@ static void task_audio_mixer_handle_wfeed(retro_task_t *task)
       }
 #endif
 
-#if defined(HAVE_RWEBM) && (defined(HAVE_RVORBIS) || defined(HAVE_ROPUS))
+#if defined(HAVE_RWEBM) && (defined(HAVE_RVORBIS) || defined(HAVE_ROPUS) || defined(HAVE_RDTS_DECODER))
       if (w->mtype == AUDIO_MIXER_TYPE_WEBA)
       {
          /* Parse the container header bounded by the head, the way the
@@ -1569,9 +1569,13 @@ static void task_audio_mixer_handle_wfeed(retro_task_t *task)
             for (i = 0; i < rwebm_num_tracks(probe); i++)
             {
                const rwebm_track *tr = rwebm_get_track(probe, i);
-               if (!tr || tr->type != RWEBM_TRACK_AUDIO
-                     || !tr->codec_private_size)
+               if (!tr || tr->type != RWEBM_TRACK_AUDIO)
                   continue;
+#ifdef HAVE_RDTS_DECODER
+               if (tr->codec == RWEBM_CODEC_DTS && !tr->codec_private_size)
+                  ok = true;
+#endif
+               if (!tr->codec_private_size && !ok) continue;
 #ifdef HAVE_RVORBIS
                if (tr->codec == RWEBM_CODEC_VORBIS)
                   ok = true;
@@ -1826,15 +1830,15 @@ static bool task_audio_mixer_try_windowed(const char *fullpath,
    if (string_is_equal_noncase(ext, "opus"))
       mtype = AUDIO_MIXER_TYPE_OPUS;
 #endif
-#if defined(HAVE_RWEBM) && (defined(HAVE_RVORBIS) || defined(HAVE_ROPUS))
-   /* A .weba holding Vorbis or Opus streams.  rwebm's header parse is bounded
+#if defined(HAVE_RWEBM) && (defined(HAVE_RVORBIS) || defined(HAVE_ROPUS) || defined(HAVE_RDTS_DECODER))
+   /* Matroska/WebM holding Vorbis, Opus or optional DTS core streams.  rwebm's header parse is bounded
     * by whatever prefix it is told is resident, the packet walk runs
     * monotonically forward through the clusters, and a loop seek
     * rewinds it to the first one.  The arm's own whole-file dependency
     * went when it stopped pre-walking the packets to find the end.
-    * The codec is confirmed from the head below - both are windowable
-    * now, but a track in neither is not. */
-   if (string_is_equal_noncase(ext, "weba"))
+    * The codec is confirmed from the head below; unsupported codecs use the full-load fallback. */
+   if (string_is_equal_noncase(ext, "weba") || string_is_equal_noncase(ext, "mka")
+         || string_is_equal_noncase(ext, "mkv"))
       mtype = AUDIO_MIXER_TYPE_WEBA;
 #endif
    if (mtype == AUDIO_MIXER_TYPE_NONE)

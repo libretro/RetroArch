@@ -337,6 +337,40 @@ struct rwebm
    struct rwebm_language languages[RWEBM_MAX_TRACKS];
 };
 
+static const uint8_t *rwebm_rebase_pointer(const uint8_t *p,
+      const uint8_t *old, const uint8_t *base, size_t size)
+{
+   if (!p || (uintptr_t)p < (uintptr_t)old
+         || (uintptr_t)p - (uintptr_t)old > size) return p;
+   return base + ((uintptr_t)p - (uintptr_t)old);
+}
+
+bool rwebm_set_buffer(rwebm_t *w, const uint8_t *data, size_t size)
+{
+   const uint8_t *old;
+   int i;
+   if (!w || !data || size != w->size) return false;
+   if (w->data == data) return true;
+   old = w->data;
+   w->clusters_begin = rwebm_rebase_pointer(w->clusters_begin, old, data, size);
+   w->seg_body = rwebm_rebase_pointer(w->seg_body, old, data, size);
+   w->segment_end = rwebm_rebase_pointer(w->segment_end, old, data, size);
+   w->avail_end = rwebm_rebase_pointer(w->avail_end, old, data, size);
+   w->cur = rwebm_rebase_pointer(w->cur, old, data, size);
+   w->pending_additions = rwebm_rebase_pointer(w->pending_additions, old, data, size);
+   w->lace_data = rwebm_rebase_pointer(w->lace_data, old, data, size);
+   for (i = 0; i < 256; i++)
+      w->lace_frame_ptr[i] = rwebm_rebase_pointer(w->lace_frame_ptr[i], old, data, size);
+   for (i = 0; i < w->num_tracks; i++)
+   {
+      w->tracks[i].codec_private = rwebm_rebase_pointer(w->tracks[i].codec_private, old, data, size);
+      w->languages[i].text = (const char*)rwebm_rebase_pointer(
+            (const uint8_t*)w->languages[i].text, old, data, size);
+   }
+   w->data = data;
+   return true;
+}
+
 /* Positive TrackNumber selects its positions, including when another
  * track precedes it in the same CuePoint. Zero retains the legacy first
  * position. Damaged optional points do not prevent sequential playback. */

@@ -19,6 +19,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <boolean.h>
 
 #include <retro_common_api.h>
 #include <formats/video_color.h>
@@ -132,6 +133,11 @@ rwebm_t *rwebm_open_memory(const uint8_t *data, size_t size);
 
 void rwebm_close(rwebm_t *webm);
 
+/* Retarget an identically sized borrowed buffer without moving a cursor.
+ * The resident bytes must be identical. Call before retiring the old base;
+ * outstanding packet views expire. No payload is copied or allocated. */
+bool rwebm_set_buffer(rwebm_t *webm, const uint8_t *data, size_t size);
+
 /* Track enumeration. */
 int                rwebm_num_tracks(const rwebm_t *webm);
 
@@ -193,8 +199,9 @@ void rwebm_read_span(const rwebm_t *webm, size_t *lo, size_t *hi);
 rwebm_t *rwebm_open_memory_avail(const uint8_t *data, size_t size,
       size_t avail, int *need_more);
 
-/* Raise the number of valid bytes (monotonic; clamped to the file
- * size).  Until it reaches the segment end, rwebm_read_packet returns
+/* Set the readable upper boundary, clamped to the file size. Prefix
+ * growth raises it; a window owner may lower it after a seek. Until
+ * it reaches the segment end, rwebm_read_packet returns
  * RWEBM_READ_AGAIN instead of end-of-stream at the wall. */
 void rwebm_set_avail(rwebm_t *webm, size_t avail);
 

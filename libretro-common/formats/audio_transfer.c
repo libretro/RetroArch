@@ -37,7 +37,7 @@
  * (.dts) are available with HAVE_RDTS_DECODER, with f32/s16 pulls, borrowed
  * packed input, progressive prefix admission and exact-history bounded seeks.
  * DTS-HD extensions are not decoded. DTS accepts raw frames or externally
- * demuxed Matroska packets; whole-container DTS buffer mode is not supported.
+ * demuxed Matroska packets or a complete Matroska buffer (.mka/.mkv).
  * The arms own codec adaptation -
  * walking Ogg pages into packets, feeding rflac and rmp3 their spans,
  * batching ropus packets, stepping raac access units - so that the
@@ -151,7 +151,7 @@ static size_t audio_transfer_ogg_page(const uint8_t *buf, size_t size,
 #include <formats/rmp4.h>
 #endif
 #if defined(HAVE_RWEBM) && (defined(HAVE_ROPUS) \
- || defined(HAVE_RVORBIS) || defined(HAVE_RAAC) || defined(HAVE_RFLAC))
+ || defined(HAVE_RVORBIS) || defined(HAVE_RAAC) || defined(HAVE_RFLAC) || defined(HAVE_RDTS_DECODER))
 #include <formats/rwebm.h>
 #endif
 
@@ -622,7 +622,8 @@ static size_t audio_transfer_wav_cap(const struct audio_transfer_wav *w, size_t 
 
 #endif
 
-#if defined(HAVE_RAAC) || defined(HAVE_ROPUS) || defined(HAVE_RVORBIS) || defined(HAVE_RFLAC)
+#if defined(HAVE_RAAC) || defined(HAVE_ROPUS) || defined(HAVE_RVORBIS) || defined(HAVE_RFLAC) \
+      || (defined(HAVE_RDTS_DECODER) && defined(HAVE_RWEBM))
 /* Container movie time is separate from the decoder's post-trim source
  * count. Only internally demuxed inputs enable this state: callers of
  * set_demuxed_ptr already own their presentation mapping. The state is
@@ -1260,6 +1261,14 @@ struct audio_transfer_dts
    unsigned rate, channels, decoded_channels;
    int map_a[6], map_b[6];
    float map_g[6];
+#ifdef HAVE_RWEBM
+   rwebm_t *demux;
+   struct audio_transfer_time time;
+   int64_t packet_pts, packet_padding;
+   size_t packet_offset, packet_size;
+   unsigned requested_track;
+   int track_idx, packet_ready, packet_continued, wall, yielded, movie_lent, invalid_buffer;
+#endif
    bool identity, seeking, demuxed;
 };
 
@@ -1267,6 +1276,198 @@ static size_t audio_transfer_dts_end(const struct audio_transfer_dts *a)
 {
    return !a->demuxed && a->avail && a->avail < a->size ? a->avail : a->size;
 }
+
+#ifdef HAVE_RWEBM
+/* Packet bytes belong to the encoded-buffer owner. Retain offsets only;
+ * the owner may move the resident prefix between calls. */
+static int audio_transfer_dts_packet(struct audio_transfer_dts *a)
+{
+   rwebm_packet p;
+   int result;
+   if (a->packet_ready) return 1;
+   if (a->time.eof) return 0;
+   result = rwebm_read_packet_track(a->demux, a->track_idx, &p);
+   if (result == RWEBM_READ_AGAIN || result == RWEBM_READ_YIELD)
+   {
+      size_t lo = 0, hi = 0, end = audio_transfer_dts_end(a);
+      a->wall = result == RWEBM_READ_AGAIN;
+      a->yielded = result == RWEBM_READ_YIELD;
+      if (a->wall)
+      {
+         rwebm_read_span(a->demux, &lo, &hi);
+         a->need = hi > end ? hi : end + (a->size - end > 32 ? 32 : a->size - end);
+      }
+      return 2;
+   }
+   if (result < 0) return -1;
+   if (!result)
+   {
+      a->time.eof = 1;
+      if (a->time.total < 0) a->time.total = a->time.end > 0 ? a->time.end : 0;
+      a->total = (uint64_t)a->time.total;
+      return 0;
+   }
+   if (p.track != a->track_idx || !p.size) return -1;
+   a->packet_offset = (size_t)(p.data - a->buf);
+   a->packet_size = p.size;
+   a->packet_pts = p.timestamp;
+   a->packet_padding = p.discard_padding;
+   a->packet_continued = p.timestamp_continuation;
+   a->packet_ready = 1;
+   return 1;
+}
+
+static int audio_transfer_dts_movie_open(struct audio_transfer_dts *a)
+{
+   if (!a->demux)
+   {
+      int i;
+      const rwebm_track *track = NULL;
+      a->demux = rwebm_open_memory_avail(a->buf, a->size, audio_transfer_dts_end(a), NULL);
+      if (!a->demux) return 0;
+      a->track_idx = -1;
+      for (i = 0; i < rwebm_num_tracks(a->demux); i++)
+      {
+         const rwebm_track *t = rwebm_get_track(a->demux, i);
+         if (t && (!a->requested_track || a->requested_track - 1 == (unsigned)i)
+               && t->type == RWEBM_TRACK_AUDIO && t->codec == RWEBM_CODEC_DTS
+               && !t->codec_private_size)
+         { track = t; a->track_idx = i; break; }
+      }
+      if (!track || track->codec_delay_ns > ((~(uint64_t)0) >> 1)) return 0;
+      a->time.enabled = 1;
+      a->time.total = -1;
+      a->time.delay_ns = (int64_t)track->codec_delay_ns;
+   }
+   return a->track_idx >= 0 && audio_transfer_dts_packet(a) == 1;
+}
+
+/* A full, aligned identity f32 frame uses the caller's lend. Other reads
+ * decode once into pending storage for timing trims or channel conversion. */
+static int audio_transfer_dts_movie_fill(struct audio_transfer_dts *a,
+      float *lend, size_t capacity)
+{
+   rdts_frame_info_t info;
+   int result;
+   int64_t pad;
+   size_t skip = 0, trim = 0, frames, got;
+   float *destination = a->pending;
+   a->movie_lent = 0;
+   if (a->pending_offset < a->pending_frames) return 1;
+   result = audio_transfer_dts_packet(a);
+   if (result != 1) return result;
+   if (a->packet_offset > audio_transfer_dts_end(a)
+         || a->packet_size > audio_transfer_dts_end(a) - a->packet_offset
+         || rdts_parse_frame_info(a->buf + a->packet_offset, a->packet_size, &info) != RDTS_OK
+         || info.kind != RDTS_KIND_CORE || info.frame_bytes != a->packet_size
+         || info.layout != a->layout || info.sample_rate != a->rate
+         || info.channels != a->decoded_channels || info.samples > 4096)
+      return -1;
+   if (!audio_transfer_time_frames(a->packet_padding, a->rate, &pad)) return -1;
+   if (pad < 0) skip = (uint64_t)(-pad) > info.samples ? info.samples : (size_t)(-pad);
+   else trim = (uint64_t)pad > info.samples ? info.samples : (size_t)pad;
+   frames = info.samples - skip - trim;
+   if (!audio_transfer_time_packet(&a->time, a->packet_pts, a->packet_continued)
+         || !audio_transfer_time_map(&a->time, skip, frames)) return -1;
+   if (lend && a->identity && !skip && !trim && capacity >= frames
+         && a->time.pending == a->time.position
+         && (a->time.total < 0 || a->time.total - a->time.position >= (int64_t)frames))
+   { destination = lend; a->movie_lent = 1; }
+   got = rdts_decode_frame(a->decoder, a->buf + a->packet_offset,
+         a->packet_size, destination, &info);
+   if (got != info.samples) return -1;
+   a->packet_ready = 0;
+   a->pending_offset = skip;
+   a->pending_frames = skip + frames;
+   if (!frames) { a->yielded = 1; return 2; }
+   return 1;
+}
+
+static int audio_transfer_dts_movie_read(struct audio_transfer_dts *a,
+      float *f32, int16_t *s16, size_t frames, size_t *written)
+{
+   size_t done = 0;
+   unsigned walked = 0;
+   a->wall = a->yielded = 0; a->need = 0;
+   while (done < frames)
+   {
+      int result;
+      size_t take, skip, i;
+      unsigned ch;
+      if (++walked > 32) { a->yielded = 1; break; }
+      if (a->time.total >= 0 && a->time.position >= a->time.total) break;
+      result = audio_transfer_dts_movie_fill(a,
+            f32 ? f32 + done * a->channels : NULL, frames - done);
+      if (result < 0) { if (written) *written = done; return AUDIO_PROCESS_ERROR; }
+      if (result == 2) break;
+      if (a->movie_lent)
+      {
+         take = a->pending_frames;
+         a->pending_offset = take;
+         a->time.pending += (int64_t)take;
+         a->time.position += (int64_t)take;
+         done += take;
+         continue;
+      }
+      take = audio_transfer_time_silence(&a->time, frames - done, !result);
+      if (take)
+      {
+         if (f32) memset(f32 + done * a->channels, 0, take * a->channels * sizeof(float));
+         else memset(s16 + done * a->channels, 0, take * a->channels * sizeof(int16_t));
+         done += take;
+         continue;
+      }
+      if (!result) break;
+      skip = audio_transfer_time_overlap(&a->time, a->pending_frames - a->pending_offset);
+      a->pending_offset += skip;
+      take = a->pending_frames - a->pending_offset;
+      if (take > frames - done) take = frames - done;
+      if (a->time.total >= 0 && (uint64_t)(a->time.total - a->time.position) < take)
+         take = (size_t)(a->time.total - a->time.position);
+      for (i = 0; i < take; i++) for (ch = 0; ch < a->channels; ch++)
+      {
+         const float *source = a->pending + (a->pending_offset + i) * a->decoded_channels;
+         float value = source[a->map_a[ch]];
+         if (a->map_b[ch] >= 0) value += source[a->map_b[ch]];
+         value *= a->map_g[ch];
+         if (f32) f32[(done + i) * a->channels + ch] = value;
+         else s16[(done + i) * a->channels + ch] = audio_transfer_unit_to_s16(value);
+      }
+      a->pending_offset += take;
+      a->time.pending += (int64_t)take;
+      a->time.position += (int64_t)take;
+      done += take;
+   }
+   a->frame_position = (uint64_t)a->time.position;
+   if (written) *written = done;
+   return done || a->wall || a->yielded ? AUDIO_PROCESS_NEXT : AUDIO_PROCESS_END;
+}
+
+static int audio_transfer_dts_movie_seek_step(struct audio_transfer_dts *a)
+{
+   int result;
+   int64_t end;
+   a->wall = a->yielded = 0;
+   result = audio_transfer_dts_movie_fill(a, NULL, 0);
+   if (result < 0) return -1;
+   if (result == 2) return 0;
+   if (result)
+   {
+      if (!audio_transfer_time_add(a->time.pending,
+               (int64_t)(a->pending_frames - a->pending_offset), &end)) return -1;
+      if (end <= 0 || (uint64_t)end <= a->seek_target)
+      { a->pending_offset = a->pending_frames; return 0; }
+      a->time.position = (int64_t)a->seek_target;
+      a->pending_offset += audio_transfer_time_overlap(&a->time,
+            a->pending_frames - a->pending_offset);
+   }
+   else if (a->seek_target > a->total) return -1;
+   a->time.position = (int64_t)a->seek_target;
+   a->frame_position = a->seek_target; a->seeking = false;
+   return 1;
+}
+#endif
+
 
 /* Positive PCM frame count, 0 at the wall/end, -1 bad input, or -2 when
  * the caller's output lend is smaller than the next coded frame. */
@@ -1317,14 +1518,43 @@ static int audio_transfer_dts_frame(struct audio_transfer_dts *a, float *out, si
 static bool audio_transfer_dts_start(struct audio_transfer_dts *a)
 {
    rdts_frame_info_t info;
-   if (!a || !a->buf || a->decoder
-         || (a->demuxed && (!a->num_packets || !a->pkt_sizes
+   const uint8_t *head;
+   size_t size;
+   if (!a || !a->buf || a->decoder) return false;
+#ifdef HAVE_RWEBM
+   if (a->invalid_buffer) return false;
+#endif
+   head = a->buf; size = audio_transfer_dts_end(a);
+#ifdef HAVE_RWEBM
+   if (!a->demuxed && size >= 4 && !memcmp(head, "\x1a\x45\xdf\xa3", 4))
+   {
+      if (!audio_transfer_dts_movie_open(a)) return false;
+      head = a->buf + a->packet_offset; size = a->packet_size;
+   }
+#endif
+   if ((a->demuxed && (!a->num_packets || !a->pkt_sizes
                || a->pkt_sizes[0] > a->size))
-         || rdts_parse_frame_info(a->buf, a->demuxed ? a->pkt_sizes[0]
-               : audio_transfer_dts_end(a), &info) != RDTS_OK
+         || rdts_parse_frame_info(head, a->demuxed ? a->pkt_sizes[0] : size, &info) != RDTS_OK
          || info.kind != RDTS_KIND_CORE || info.channels > 6 || info.amode > 9
          || (a->demuxed && info.frame_bytes != a->pkt_sizes[0]))
       return false;
+#ifdef HAVE_RWEBM
+   if (a->demux)
+   {
+      int i;
+      int64_t duration = 0;
+      if (info.frame_bytes != a->packet_size) return false;
+      a->time.rate = info.sample_rate;
+      for (i = 0; i < rwebm_num_tracks(a->demux); i++)
+         if (rwebm_get_track(a->demux, i)->type == RWEBM_TRACK_VIDEO)
+            duration = rwebm_duration_ns(a->demux);
+      if (duration > 0)
+      {
+         if (!audio_transfer_time_frames(duration, info.sample_rate, &a->time.total)) return false;
+         a->total = (uint64_t)a->time.total;
+      }
+   }
+#endif
    a->decoded_channels = info.channels; a->rate = info.sample_rate;
    a->layout = info.layout;
    a->channels = audio_transfer_wave_map(info.layout, info.channels,
@@ -1337,7 +1567,11 @@ static bool audio_transfer_dts_start(struct audio_transfer_dts *a)
       a->decoder = NULL; a->pending = NULL;
       return false;
    }
-   if (!a->demuxed && audio_transfer_dts_end(a) == a->size)
+   if (!a->demuxed
+#ifdef HAVE_RWEBM
+         && !a->demux
+#endif
+         && audio_transfer_dts_end(a) == a->size)
    {
       size_t samples = 0;
       if (rdts_scan(a->buf, a->size, NULL, NULL, &samples)) a->total = samples;
@@ -1348,6 +1582,18 @@ static bool audio_transfer_dts_start(struct audio_transfer_dts *a)
 static bool audio_transfer_dts_seek_begin(struct audio_transfer_dts *a, uint64_t target)
 {
    if (!a || !a->decoder || (a->total && target > a->total)) return false;
+#ifdef HAVE_RWEBM
+   if (a->invalid_buffer) return false;
+   if (a->demux)
+   {
+      if (target > ((~(uint64_t)0) >> 1)) return false;
+      rwebm_rewind(a->demux);
+      if (a->avail) { a->avail = 1; rwebm_set_avail(a->demux, 1); }
+      a->packet_ready = a->wall = a->yielded = 0;
+      a->time.first_ready = a->time.ready = a->time.eof = 0;
+      a->time.end = a->time.pending = a->time.position = 0;
+   }
+#endif
    rdts_decoder_reset(a->decoder);
    a->position = a->pending_frames = a->pending_offset = a->need = a->pkt_index = 0;
    a->frame_position = 0; a->seek_target = target; a->seeking = target != 0;
@@ -1358,7 +1604,13 @@ static int audio_transfer_dts_seek_step(struct audio_transfer_dts *a)
 {
    int got;
    if (!a || !a->decoder) return -1;
+#ifdef HAVE_RWEBM
+   if (a->invalid_buffer) return -1;
+#endif
    if (!a->seeking) return 1;
+#ifdef HAVE_RWEBM
+   if (a->demux) return audio_transfer_dts_movie_seek_step(a);
+#endif
    if (a->frame_position == a->seek_target) { a->seeking = false; return 1; }
    got = audio_transfer_dts_frame(a, a->pending, 4096);
    if (got < 0) return -1;
@@ -1381,12 +1633,18 @@ static int audio_transfer_dts_read(struct audio_transfer_dts *a,
    size_t done = 0;
    if (written) *written = 0;
    if (!a || !a->decoder) return AUDIO_PROCESS_ERROR;
+#ifdef HAVE_RWEBM
+   if (a->invalid_buffer) return AUDIO_PROCESS_ERROR;
+#endif
    if (a->seeking)
    {
       int result = audio_transfer_dts_seek_step(a);
       if (result < 0) return AUDIO_PROCESS_ERROR;
       if (!result) return AUDIO_PROCESS_NEXT;
    }
+#ifdef HAVE_RWEBM
+   if (a->demux) return audio_transfer_dts_movie_read(a, f32, s16, frames, written);
+#endif
    while (done < frames)
    {
       size_t take, i;
@@ -2324,7 +2582,14 @@ void audio_transfer_set_buffer_ptr(void *data, enum audio_type_enum type,
       case AUDIO_TYPE_DTS:
       {
          struct audio_transfer_dts *a = (struct audio_transfer_dts*)data;
-         if (a) { a->buf = (const uint8_t*)ptr; a->size = len; }
+         if (a)
+         {
+#ifdef HAVE_RWEBM
+            if (a->demux && !rwebm_set_buffer(a->demux, (const uint8_t*)ptr, len))
+            { a->invalid_buffer = 1; break; }
+#endif
+            a->buf = (const uint8_t*)ptr; a->size = len;
+         }
          break;
       }
 #endif
@@ -3110,7 +3375,14 @@ void audio_transfer_set_avail(void *data, enum audio_type_enum type,
    {
 #ifdef HAVE_RDTS_DECODER
       case AUDIO_TYPE_DTS:
-         if (data) ((struct audio_transfer_dts*)data)->avail = avail;
+         if (data)
+         {
+            struct audio_transfer_dts *a = (struct audio_transfer_dts*)data;
+            a->avail = avail;
+#ifdef HAVE_RWEBM
+            if (a->demux) rwebm_set_avail(a->demux, audio_transfer_dts_end(a));
+#endif
+         }
          break;
 #endif
 #ifdef HAVE_RWAV
@@ -3294,7 +3566,7 @@ enum audio_type_enum audio_transfer_ogg_audio_type(const void *buf,
 }
 
 #if defined(HAVE_RWEBM) && (defined(HAVE_ROPUS) \
- || defined(HAVE_RVORBIS) || defined(HAVE_RAAC) || defined(HAVE_RFLAC))
+ || defined(HAVE_RVORBIS) || defined(HAVE_RAAC) || defined(HAVE_RFLAC) || defined(HAVE_RDTS_DECODER))
 /* Open a WebM container with the header parse bounded by the bytes the
  * caller says are actually there.
  *
@@ -3324,7 +3596,7 @@ enum audio_type_enum audio_transfer_webm_audio_track_type(const void *buf,
       size_t len, int track)
 {
 #if defined(HAVE_RWEBM) && (defined(HAVE_ROPUS) \
- || defined(HAVE_RVORBIS) || defined(HAVE_RAAC) || defined(HAVE_RFLAC))
+ || defined(HAVE_RVORBIS) || defined(HAVE_RAAC) || defined(HAVE_RFLAC) || defined(HAVE_RDTS_DECODER))
    rwebm_t *wm;
    int i;
    enum audio_type_enum found = AUDIO_TYPE_NONE;
@@ -3337,8 +3609,13 @@ enum audio_type_enum audio_transfer_webm_audio_track_type(const void *buf,
    for (i = 0; i < rwebm_num_tracks(wm) && found == AUDIO_TYPE_NONE; i++)
    {
       const rwebm_track *t = rwebm_get_track(wm, i);
-      if ((track >= 0 && i != track) || !t || t->type != RWEBM_TRACK_AUDIO || !t->codec_private_size)
+      if ((track >= 0 && i != track) || !t || t->type != RWEBM_TRACK_AUDIO)
          continue;
+#ifdef HAVE_RDTS_DECODER
+      if (t->codec == RWEBM_CODEC_DTS && !t->codec_private_size)
+         found = AUDIO_TYPE_DTS;
+#endif
+      if (!t->codec_private_size) continue;
 #ifdef HAVE_ROPUS
       if (t->codec == RWEBM_CODEC_OPUS)
          found = AUDIO_TYPE_OPUS;
@@ -3374,7 +3651,7 @@ enum audio_type_enum audio_transfer_webm_audio_type(const void *buf, size_t len)
 /* Explicit choices use the demuxer's index, including non-audio entries.
  * A different codec or missing track must fail instead of falling back. */
 #if (defined(HAVE_RWEBM) && (defined(HAVE_RFLAC) || defined(HAVE_RVORBIS) \
-      || defined(HAVE_ROPUS) || defined(HAVE_RAAC))) \
+      || defined(HAVE_ROPUS) || defined(HAVE_RAAC) || defined(HAVE_RDTS_DECODER))) \
       || (defined(HAVE_RMP4) && defined(HAVE_RAAC))
 static bool audio_transfer_track_container(const void *data, size_t size,
       size_t avail, bool mp4)
@@ -3408,6 +3685,16 @@ bool audio_transfer_set_container_track(void *data, enum audio_type_enum type,
       return false;
    switch (type)
    {
+#if defined(HAVE_RDTS_DECODER) && defined(HAVE_RWEBM)
+      case AUDIO_TYPE_DTS:
+      {
+         struct audio_transfer_dts *a = (struct audio_transfer_dts*)data;
+         if (a->decoder || a->demux || a->demuxed || (track >= 0
+               && !audio_transfer_track_container(a->buf, a->size, a->avail, false))) return false;
+         a->requested_track = (unsigned)track + 1;
+         return true;
+      }
+#endif
 #if defined(HAVE_RAC3) && defined(HAVE_RMP4)
       case AUDIO_TYPE_AC3:
       {
@@ -3480,6 +3767,13 @@ int audio_transfer_container_track(const void *data, enum audio_type_enum type)
       return -1;
    switch (type)
    {
+#if defined(HAVE_RDTS_DECODER) && defined(HAVE_RWEBM)
+      case AUDIO_TYPE_DTS:
+      {
+         const struct audio_transfer_dts *a = (const struct audio_transfer_dts*)data;
+         return a->decoder && a->demux ? a->track_idx : -1;
+      }
+#endif
 #if defined(HAVE_RAC3) && defined(HAVE_RMP4)
       case AUDIO_TYPE_AC3:
       {
@@ -8685,7 +8979,19 @@ size_t audio_transfer_buffer_tell(void *data, enum audio_type_enum type)
    switch (type)
    {
 #ifdef HAVE_RDTS_DECODER
-      case AUDIO_TYPE_DTS: return data ? ((struct audio_transfer_dts*)data)->position : 0;
+      case AUDIO_TYPE_DTS:
+      {
+         const struct audio_transfer_dts *a = (const struct audio_transfer_dts*)data;
+         if (!a) return 0;
+#ifdef HAVE_RWEBM
+         if (a->demux)
+         {
+            size_t at = rwebm_consumed(a->demux);
+            return a->packet_ready && a->packet_offset < at ? a->packet_offset : at;
+         }
+#endif
+         return a->position;
+      }
 #endif
 #ifdef HAVE_RWMA
       case AUDIO_TYPE_WMA:
@@ -9294,7 +9600,13 @@ void audio_transfer_free(void *data, enum audio_type_enum type)
       case AUDIO_TYPE_DTS:
       {
          struct audio_transfer_dts *a = (struct audio_transfer_dts*)data;
-         if (a) { rdts_decoder_free(a->decoder); free(a->pending); }
+         if (a)
+         {
+#ifdef HAVE_RWEBM
+            rwebm_close(a->demux);
+#endif
+            rdts_decoder_free(a->decoder); free(a->pending);
+         }
          break;
       }
 #endif
