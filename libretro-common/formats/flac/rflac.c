@@ -54,6 +54,7 @@
  * stream) are papered over at the refill and process layers, which is
  * what the span carry above depends on. */
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include <retro_inline.h>
@@ -7323,6 +7324,21 @@ static void rflac__swap_s16(int16_t *p, size_t n)
       p[i] = (int16_t)rflac__swap_endian_uint16((uint16_t)p[i]);
 }
 
+/* Save and restore only the live part of the bit reader's cache.
+ * Lines before nextL2Line are consumed and cannot be read again until
+ * a refill overwrites them. The current L1 word and CRC follow L2.
+ * Stop before the trailing sample storage, even when it is aligned
+ * inside the struct's tail padding. */
+static void rflac__copy_checkpoint(rflac *dst, const rflac *src)
+{
+   size_t start = offsetof(rflac, bs) + offsetof(rflac_bs, cacheL2);
+   size_t next  = start + src->bs.nextL2Line * sizeof(src->bs.cacheL2[0]);
+
+   memcpy(dst, src, start);
+   memcpy((uint8_t*)dst + next, (const uint8_t*)src + next,
+         offsetof(rflac, pExtraData) - next);
+}
+
 int rflac_process(rflac_t *f, size_t *read, size_t *wrote)
 {
    size_t   start_pos;
@@ -7413,7 +7429,7 @@ int rflac_process(rflac_t *f, size_t *read, size_t *wrote)
    {
       if (!f->saved && !(f->saved = (rflac*)malloc(sizeof(rflac))))
          return RFLAC_PROCESS_ERROR;
-      memcpy(f->saved, f->dec, sizeof(rflac));
+      rflac__copy_checkpoint(f->saved, f->dec);
       f->saved_pos = f->src.pos;
    }
 
@@ -7450,7 +7466,7 @@ int rflac_process(rflac_t *f, size_t *read, size_t *wrote)
        * is, which is what rflac_set_eof states. */
       if (checkpoint)
       {
-         memcpy(f->dec, f->saved, sizeof(rflac));
+         rflac__copy_checkpoint(f->dec, f->saved);
          if (!rflac__src_hold(&f->src, f->saved_pos))
             return RFLAC_PROCESS_ERROR;
          f->src.pos = 0;
