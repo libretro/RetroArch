@@ -82,6 +82,14 @@ snd_pcm_sframes_t __wrap_snd_pcm_writei(snd_pcm_t *pcm, const void *buf, snd_pcm
    return (snd_pcm_sframes_t)size;
 }
 
+static unsigned status_queries;
+int __real_snd_pcm_status(snd_pcm_t *pcm, snd_pcm_status_t *status);
+int __wrap_snd_pcm_status(snd_pcm_t *pcm, snd_pcm_status_t *status)
+{
+   status_queries++;
+   return __real_snd_pcm_status(pcm, status);
+}
+
 snd_pcm_type_t __real_snd_pcm_type(snd_pcm_t *pcm);
 snd_pcm_type_t __wrap_snd_pcm_type(snd_pcm_t *pcm)
 {
@@ -198,6 +206,14 @@ static void run_lend(void)
             float v = sample_at((const unsigned char*)region, k, flt);
             CHECK(v == (float)(alsa51[k] + 1),
                   "card channel %u carries %g, slot %u expected", k, v, alsa51[k]);
+         }
+         span = audio_alsa.write_begin(h, frame_bytes, &region);
+         CHECK(span >= frame_bytes, "could not borrow another frame to cancel");
+         if (span)
+         {
+            unsigned before = status_queries;
+            CHECK(audio_alsa.write_end(h, 0) == 0, "cancel accepted frames");
+            CHECK(status_queries == before, "cancel sampled the playback clock");
          }
       }
       audio_alsa.free(h);

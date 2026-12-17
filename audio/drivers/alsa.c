@@ -1146,7 +1146,10 @@ static ssize_t alsa_write_end(void *data, size_t len)
       alsa_recover(alsa, (int)c);
       return 0;
    }
-   if (c && snd_pcm_state(alsa->pcm) == SND_PCM_STATE_PREPARED)
+   /* A zero-frame commit releases the lend without advancing playback. */
+   if (!c)
+      return 0;
+   if (snd_pcm_state(alsa->pcm) == SND_PCM_STATE_PREPARED)
    {
       snd_pcm_sframes_t avail = snd_pcm_avail_update(alsa->pcm);
       if (     avail >= 0
