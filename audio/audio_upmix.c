@@ -125,9 +125,7 @@ void audio_layout_permute(void *out, const void *in, size_t frames,
  * position's bit order. */
 #define DOWNMIX_MINUS_3DB 0.70710678f
 
-static void downmix_gains(uint32_t layout, float *gl, float *gr, unsigned *nslots)
-{
-   static const float table[11][2] = {
+static const float downmix_gain_table[11][2] = {
       { 1.0f, 0.0f },              /* FL */
       { 0.0f, 1.0f },              /* FR */
       { DOWNMIX_MINUS_3DB, DOWNMIX_MINUS_3DB },/* FC */
@@ -139,14 +137,17 @@ static void downmix_gains(uint32_t layout, float *gl, float *gr, unsigned *nslot
       { 0.5f, 0.5f },              /* BC */
       { DOWNMIX_MINUS_3DB, 0.0f },       /* SL */
       { 0.0f, DOWNMIX_MINUS_3DB }        /* SR */
-   };
+};
+
+static void downmix_gains(uint32_t layout, float *gl, float *gr, unsigned *nslots)
+{
    unsigned n = 0;
    layout &= AUDIO_KNOWN_POSITIONS;
    while (layout)
    {
       unsigned bit = compat_ctz(layout);
-      gl[n] = table[bit][0];
-      gr[n] = table[bit][1];
+      gl[n] = downmix_gain_table[bit][0];
+      gr[n] = downmix_gain_table[bit][1];
       n++;
       layout &= layout - 1;
    }
@@ -652,6 +653,7 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
    unsigned dst = 0, n = 0, k;
    uint32_t positions = (in_layout | out_layout) & AUDIO_KNOWN_POSITIONS;
    uint32_t mapped = in_layout & out_layout & AUDIO_KNOWN_POSITIONS;
+   uint32_t known_input = in_layout & AUDIO_KNOWN_POSITIONS;
    size_t f;
    if (in && in_layout == out_layout)
    {
@@ -791,10 +793,8 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
    }
    if ((in_layout & ~out_layout) && (out_layout & AUDIO_LAYOUT_STEREO))
    {
-      downmix_gains(in_layout, gl, gr, &n);
       if (out_layout & AUDIO_SPEAKER_FRONT_LEFT)  ol  = 0;
       if (out_layout & AUDIO_SPEAKER_FRONT_RIGHT) orr = (out_layout & AUDIO_SPEAKER_FRONT_LEFT) ? 1 : 0;
-      n = 0;
    }
    while (positions)
    {
@@ -807,8 +807,14 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
             direct[direct_count].src = n;
             direct[direct_count++].dst = dst;
          }
-         else if ((ol >= 0 && gl[n] != 0.0f) || (orr >= 0 && gr[n] != 0.0f))
-            fold[fold_count++] = n;
+         else if (ol >= 0 || orr >= 0)
+         {
+            unsigned bit = compat_ctz(p);
+            gl[n] = known_input == p ? 1.0f : downmix_gain_table[bit][0];
+            gr[n] = known_input == p ? 1.0f : downmix_gain_table[bit][1];
+            if ((ol >= 0 && gl[n] != 0.0f) || (orr >= 0 && gr[n] != 0.0f))
+               fold[fold_count++] = n;
+         }
          n++;
       }
       if (out_layout & p)
