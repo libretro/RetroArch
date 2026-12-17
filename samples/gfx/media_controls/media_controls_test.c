@@ -665,15 +665,16 @@ static void menu_transport(void)
    quads = captions = 0;
    drawing = true;
    menu_media_controls_frame(m);
-   menu_media_controls_draw(m, NULL, NULL, VIDEO_SCALE_PACK(640,480), &font);
+   menu_media_controls_draw(m, &test_display, NULL, VIDEO_SCALE_PACK(640,480), &font);
    drawing = false;
-   CHECK(quads >= 9 && captions == 8);
+   /* Seven text buttons, playback time and the timeline hover time. */
+   CHECK(m->view.mouse_tip && quads >= 9 && captions == 9);
    old_quads = quads;
    menu_media_controls_cancel(m);
    CHECK(!menu_media_controls_release(m, (unsigned)x, (unsigned)y, 1013));
    drawing = true;
    menu_media_controls_frame(m);
-   menu_media_controls_draw(m, NULL, NULL, VIDEO_SCALE_PACK(640,480), &font);
+   menu_media_controls_draw(m, &test_display, NULL, VIDEO_SCALE_PACK(640,480), &font);
    drawing = false;
    CHECK(quads == old_quads);
    pointer.flags = MENU_INP_PTR_FLG_PRESSED;
@@ -683,6 +684,48 @@ static void menu_transport(void)
    CHECK(f.seeks == before); /* reset/entry held release is consumed */
    CHECK(!menu_media_controls_action(m, MENU_ACTION_CANCEL, 1016));
    free(m);
+}
+
+static void pointer_focus_handoff(void)
+{
+   fake_player_t f;
+   gfx_media_controls_t c;
+   gfx_media_target_t target;
+   int x, y;
+   memset(&f, 0, sizeof(f)); memset(&target, 0, sizeof(target));
+   gfx_media_controls_reset(&c);
+   f.available = f.state.seekable = true;
+   f.state.duration_us = 100000000;
+   f.state.position_us = 10000000;
+   target.user = &f;
+   target.identity = &f;
+   target.state = fake_state; target.pause = fake_pause; target.seek = fake_seek;
+   CHECK(gfx_media_controls_update(&c, &target, 640, 480, 1000));
+   CHECK(c.visible && c.layout.timeline.w > 0);
+   gfx_media_controls_configure(&c, 5, 3);
+   gfx_media_controls_pointer(&c, 1, 1, false, true, 4000011);
+   CHECK(c.visible);
+   /* A parked mouse yields to the controller until the user moves
+    * over the toolbar or presses a button at the same coordinates. */
+   x = c.layout.buttons[2].x + 1;
+   y = c.layout.buttons[2].y + 1;
+   gfx_media_controls_pointer(&c, x, y, false, true, 4000011);
+   CHECK(c.hover == 2);
+   c.mouse_tip = true;
+   CHECK(gfx_media_controls_action(&c, GFX_MEDIA_FOCUS, 4000011));
+   gfx_media_controls_pointer(&c, x, y, false, true, 4000011);
+   CHECK(c.row_focus && c.hover == -1 && !c.mouse_tip);
+   gfx_media_controls_pointer(&c, x + 1, y, false, true, 4000011);
+   CHECK(!c.row_focus && c.hover == 2);
+   CHECK(gfx_media_controls_action(&c, GFX_MEDIA_FOCUS, 4000011));
+   gfx_media_controls_pointer(&c, x + 1, y, true, true, 4000011);
+   CHECK(c.row_focus && c.press_target == 2);
+   gfx_media_controls_release(&c, 1, 1, 4000011);
+   gfx_media_controls_pointer(&c, x, y, false, true, 4000011);
+   CHECK(!c.row_focus && c.hover == 2);
+   gfx_media_controls_pointer(&c, 1, 1, false, true, 4000011);
+   CHECK(gfx_media_controls_update(&c, &target, 640, 480, 8000012));
+   CHECK(!c.visible);
 }
 
 static void transport(void)
@@ -928,7 +971,7 @@ static void menu_preferences(void)
    CHECK(f.last_seek == 12000000);
    drawing = true;
    menu_media_controls_frame(m);
-   menu_media_controls_draw(m, NULL, NULL, VIDEO_SCALE_PACK(640, 480), &font);
+   menu_media_controls_draw(m, &test_display, NULL, VIDEO_SCALE_PACK(640, 480), &font);
    drawing = false;
    CHECK(seek_captions == 3);
    test_settings.uints.media_player_seek_seconds = 2;
@@ -1594,7 +1637,7 @@ static void audio_toolbar(bool shaders)
       font.size = 20.0f;
       drawing = true;
       menu_media_controls_frame(menu);
-      menu_media_controls_draw(menu, NULL, NULL, VIDEO_SCALE_PACK(640, 480), &font);
+      menu_media_controls_draw(menu, &test_display, NULL, VIDEO_SCALE_PACK(640, 480), &font);
       drawing = false;
       CHECK(audio_captions == 3);
       free(menu);
@@ -1824,7 +1867,7 @@ static void subtitles_without_transport(void)
    before = captions;
    drawing = true;
    menu_media_controls_frame(media);
-   menu_media_controls_draw(media, NULL, NULL, VIDEO_SCALE_PACK(640, 480), &font);
+   menu_media_controls_draw(media, &test_display, NULL, VIDEO_SCALE_PACK(640, 480), &font);
    drawing = false;
    CHECK(!media->view.visible && captions == before + 2);
    strcpy(view.text, "Styled sign");
@@ -1832,7 +1875,7 @@ static void subtitles_without_transport(void)
    view.argb = 0xff112233U;
    gfx_media_subtitle_publish(&media->subtitle_mailbox, &view);
    drawing = true;
-   menu_media_controls_draw(media, NULL, NULL, VIDEO_SCALE_PACK(640, 480), &font);
+   menu_media_controls_draw(media, &test_display, NULL, VIDEO_SCALE_PACK(640, 480), &font);
    drawing = false;
    CHECK(captions == before + 3);
    {
@@ -1851,8 +1894,8 @@ static void subtitles_without_transport(void)
       rsubtitle_srt_free(view.ass);
       view.ass = NULL;
       drawing = true;
-      menu_media_controls_draw(media, NULL, NULL, VIDEO_SCALE_PACK(640, 480), &font);
-      menu_media_controls_draw(media, NULL, NULL, VIDEO_SCALE_PACK(640, 480), &font);
+      menu_media_controls_draw(media, &test_display, NULL, VIDEO_SCALE_PACK(640, 480), &font);
+      menu_media_controls_draw(media, &test_display, NULL, VIDEO_SCALE_PACK(640, 480), &font);
       drawing = false;
       CHECK(captions == before + 5);
    }
@@ -1860,7 +1903,7 @@ static void subtitles_without_transport(void)
    before = captions;
    drawing = true;
    menu_media_controls_frame(media);
-   menu_media_controls_draw(media, NULL, NULL, VIDEO_SCALE_PACK(640, 480), &font);
+   menu_media_controls_draw(media, &test_display, NULL, VIDEO_SCALE_PACK(640, 480), &font);
    drawing = false;
    CHECK(captions == before);
    menu_media_controls_cancel(media);
@@ -2589,6 +2632,7 @@ int main(void)
    subtitles_without_transport();
    playback_preferences();
    menu_preferences();
+   pointer_focus_handoff();
    transport();
    explicit_playback();
    failed_seek_transport();

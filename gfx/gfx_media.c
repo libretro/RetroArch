@@ -734,8 +734,15 @@ void gfx_media_controls_pointer(gfx_media_controls_t *c, int x, int y,
       c->visible = true;
       c->last_activity = now;
    }
-   c->last_x = x; c->last_y = y;
    gfx_media_update_hover(c, x, y);
+   /* Hover takes over playback navigation. Keep the pad's target
+    * through taps, captured gestures and picture navigation. */
+   if (c->row_focus && !c->target.image && !pressed && !c->held &&
+         !c->release_inhibit && c->last_x >= 0 &&
+         (x != c->last_x || y != c->last_y) &&
+         c->hover >= 0 && (unsigned)c->hover < c->layout.button_count)
+      c->row_focus = false;
+   c->last_x = x; c->last_y = y;
    /* A cancelled press may still be down. Recapturing it would
     * treat the next up sample as a lost release and block a new tap. */
    if (pressed && c->release_inhibit)
