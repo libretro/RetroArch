@@ -450,6 +450,32 @@ int main(void)
       }
    }
 
+   {
+      const uint32_t front = AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_FRONT_CENTER;
+      const int16_t in3[] = { 32600, -200, 1000, 100, -32600, -1000 };
+      const int16_t in4[] = { 32600, -200, 1000, -30000, 100, -32600, -1000, 30000 };
+      const int16_t stereo[] = { 32767, 507, -607, -32768 };
+      unsigned lfe;
+      for (lfe = 0; lfe <= 1; lfe++)
+      {
+         uint32_t layout = front | (lfe ? AUDIO_SPEAKER_LOW_FREQUENCY : 0);
+         const int16_t *input = lfe ? in4 : in3;
+         int16_t out[12];
+         unsigned f;
+         audio_layout_remap_s16(out, AUDIO_LAYOUT_STEREO, input, layout, 2);
+         CHECK(!memcmp(out, stereo, sizeof(stereo)), "front-channel stereo fold, LFE=%u", lfe);
+         memset(out, 0x55, sizeof(out));
+         audio_layout_remap_s16(out, AUDIO_LAYOUT_5POINT1, input, layout, 2);
+         for (f = 0; f < 2; f++)
+         {
+            const int16_t *frame = out + f * 6;
+            CHECK(!memcmp(frame, in3 + f * 3, 3 * sizeof(*frame))
+                  && frame[3] == (lfe ? in4[f * 4 + 3] : 0) && !frame[4] && !frame[5],
+                  "front-channel expansion frame %u, LFE=%u", f, lfe);
+         }
+      }
+   }
+
    printf("   a device's own channel order: the permutation into it\n");
    {
       static const uint32_t hda[6] = {
