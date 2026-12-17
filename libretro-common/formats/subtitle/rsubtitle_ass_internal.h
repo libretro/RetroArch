@@ -27,7 +27,7 @@
  * styled-text layout.
  */
 
-/* Plain-text SSA v4 / ASS v4+ events for the shared timed cue index.
+/* Timed SSA v4 / ASS v4+ events for the shared timed cue index.
  * All fields and display text are split or compacted in owned storage. */
 static char *ass_trim(char *p)
 {
@@ -64,6 +64,7 @@ static int ass_time(const char *p, int64_t *us)
 static int ass_format(rsubtitle_srt_t *track, char *p)
 {
    unsigned i, start = 0, end = 0;
+   track->ass_style_field = 0;
    for (i = 1; i <= 32; i++)
    {
       char *next = strchr(p, ',');
@@ -78,6 +79,7 @@ static int ass_format(rsubtitle_srt_t *track, char *p)
          return 1;
       }
       if (!next || !*p) return 0;
+      if (ass_equal(p, "style")) track->ass_style_field = i;
       if (ass_equal(p, "start"))
       {
          if (start) return 0;
@@ -93,6 +95,92 @@ static int ass_format(rsubtitle_srt_t *track, char *p)
    return 0;
 }
 
+const rsubtitle_ass_style_t *rsubtitle_ass_style(
+      const rsubtitle_srt_t *track, size_t index)
+{
+   if (index >= rsubtitle_srt_count(track) || !track->ass_styles)
+      return NULL;
+   return &track->ass_styles[track->entries[index].order];
+}
+
+static unsigned ass_alignment(const char *p, int legacy)
+{
+   static const unsigned map[] = {0,1,2,3,0,7,8,9,0,4,5,6};
+   uint64_t n;
+   if (!srt_number(&p, 1, 2, legacy ? 11 : 9, &n)) return 0;
+   return legacy ? map[n] : (unsigned)n;
+}
+
+/* ASS stores the red channel in the least significant byte. */
+static uint32_t ass_primary(const char *p)
+{
+   uint32_t value = 0;
+   unsigned count = 0;
+   if (p[0] == '&' && (p[1] == 'H' || p[1] == 'h'))
+   {
+      p += 2;
+      while (count < 8)
+      {
+         unsigned c = (unsigned char)*p++;
+         if (c >= '0' && c <= '9') c -= '0';
+         else if (c >= 'A' && c <= 'F') c -= 'A' - 10;
+         else if (c >= 'a' && c <= 'f') c -= 'a' - 10;
+         else break;
+         value = value * 16 + c;
+         count++;
+      }
+      if (!count) return 0;
+   }
+   else
+   {
+      uint64_t n;
+      int negative = *p == '-';
+      if (negative) p++;
+      if (!srt_number(&p, 1, 10, 0xffffffffU, &n)) return 0;
+      value = negative ? 0u - (uint32_t)n : (uint32_t)n;
+   }
+   return 0xff000000U | ((value & 255) << 16) | (value & 0xff00)
+      | ((value >> 16) & 255);
+}
+
+static int ass_style_line(rsubtitle_srt_t *track, char *p, int format)
+{
+   unsigned i;
+   struct ass_named_style named;
+   memset(&named, 0, sizeof(named));
+   if (format)
+      track->ass_name = track->ass_color = track->ass_align = 0;
+   for (i = 1; p && i <= 64; i++)
+   {
+      char *next = strchr(p, ',');
+      if (next) *next++ = 0;
+      p = ass_trim(p);
+      if (format)
+      {
+         if (ass_equal(p, "name")) track->ass_name = i;
+         if (ass_equal(p, "primarycolour")) track->ass_color = i;
+         if (ass_equal(p, "alignment")) track->ass_align = i;
+      }
+      else if (i == track->ass_name) named.name = p;
+      else if (i == track->ass_color) named.style.argb = ass_primary(p);
+      else if (i == track->ass_align)
+         named.style.alignment = ass_alignment(p, track->line_kind == 2);
+      p = next;
+   }
+   if (named.name && *named.name && track->ass_count < 256)
+   {
+      if (!(track->ass_count % 16))
+      {
+         void *next = realloc(track->ass_names,
+               (track->ass_count + 16) * sizeof(*track->ass_names));
+         if (!next) return 0;
+         track->ass_names = (struct ass_named_style*)next;
+      }
+      track->ass_names[track->ass_count++] = named;
+   }
+   return 1;
+}
+
 /* Matroska replaces the two timestamps with ReadOrder and supplies
  * timing separately. Both forms leave the final Text field unsplit. */
 static int ass_dialogue(rsubtitle_srt_t *track, char *p, int embedded)
@@ -100,11 +188,25 @@ static int ass_dialogue(rsubtitle_srt_t *track, char *p, int embedded)
    unsigned i, fields = embedded ? 9 : track->ass_text;
    int drawing = 0, unmatched = 0;
    char *text, *out;
+   rsubtitle_ass_style_t style = {0, 0};
+   uint32_t primary;
+   unsigned depth = 0;
    for (i = 1; i < fields; i++)
    {
       char *next = strchr(p, ',');
       if (!next) return 0;
       *next++ = 0;
+      if (!embedded && i == track->ass_style_field)
+      {
+         unsigned n = track->ass_count;
+         p = ass_trim(p);
+         while (n--)
+            if (!strcmp(p, track->ass_names[n].name))
+            {
+               style = track->ass_names[n].style;
+               break;
+            }
+      }
       if (!embedded && i == track->ass_start
             && !ass_time(ass_trim(p), &track->pending.start_us)) return 0;
       if (!embedded && i == track->ass_end
@@ -112,6 +214,7 @@ static int ass_dialogue(rsubtitle_srt_t *track, char *p, int embedded)
       p = next;
    }
    if (track->pending.end_us <= track->pending.start_us) return 1;
+   primary = style.argb;
    text = out = p;
    while (*p)
    {
@@ -120,10 +223,29 @@ static int ass_dialogue(rsubtitle_srt_t *track, char *p, int embedded)
          char *close = strchr(p, '}');
          if (close)
          {
+            depth = 0;
             while (++p < close)
             {
-               if (*p != '\\') continue;
-               if (p[1] == 'r') drawing = 0;
+               if (*p == '(') depth++;
+               if (*p == ')' && depth) depth--;
+               if (depth || *p != '\\') continue;
+               if (p[1] == 'a')
+               {
+                  unsigned align = p[2] == 'n' ? ass_alignment(p + 3, 0)
+                     : ass_alignment(p + 2, 1);
+                  if (align) style.alignment = align;
+               }
+               if (out == text && (p[1] == 'c' || (p[1] == '1' && p[2] == 'c')))
+               {
+                  const char *color = p + (p[1] == '1' ? 3 : 2);
+                  if (*color == '&') style.argb = ass_primary(color);
+                  else if (color == close || *color == '\\') style.argb = primary;
+               }
+               if (p[1] == 'r')
+               {
+                  drawing = 0;
+                  if (out == text) style.argb = primary;
+               }
                if (p[1] == 'p' && p[2] >= '0' && p[2] <= '9')
                   drawing = p[2] != '0';
             }
@@ -152,7 +274,15 @@ static int ass_dialogue(rsubtitle_srt_t *track, char *p, int embedded)
    if (out == text) return 1;
    track->pending.text = text;
    track->pending.length = out - text;
-   return srt_append(track, &track->pending);
+   if (!srt_append(track, &track->pending)) return 0;
+   if (!track->ass_styles && (style.argb || style.alignment))
+   {
+      track->ass_styles = (rsubtitle_ass_style_t*)calloc(track->capacity,
+            sizeof(*track->ass_styles));
+      if (!track->ass_styles) return 0;
+   }
+   if (track->ass_styles) track->ass_styles[track->count - 1] = style;
+   return 1;
 }
 
 static int ass_lines_step(rsubtitle_srt_t *track)
@@ -168,7 +298,14 @@ static int ass_lines_step(rsubtitle_srt_t *track)
    while (*line == ' ' || *line == '\t') line++;
    if (*line == '[')
    {
-      track->line_kind = ass_equal(ass_trim(line), "[events]");
+      line = ass_trim(line);
+      track->line_kind = ass_equal(line, "[events]") ? 1
+         : ass_equal(line, "[v4 styles]") ? 2
+         : ass_equal(line, "[v4+ styles]") ? 3 : 0;
+      track->ass_name = 1;
+      track->ass_color = 4;
+      track->ass_align = track->line_kind == 2 ? 13 : 19;
+      track->ass_style_field = 4;
       track->ass_start = 2;
       track->ass_end = 3;
       track->ass_text = 10;
@@ -177,6 +314,12 @@ static int ass_lines_step(rsubtitle_srt_t *track)
    if (!track->line_kind || !(value = strchr(line, ':'))) return 1;
    *value++ = 0;
    line = ass_trim(line);
+   if (track->line_kind >= 2)
+   {
+      if (ass_equal(line, "format")) return ass_style_line(track, value, 1);
+      if (ass_equal(line, "style")) return ass_style_line(track, value, 0);
+      return 1;
+   }
    if (ass_equal(line, "format")) return ass_format(track, value);
    if (ass_equal(line, "dialogue")) return ass_dialogue(track, value, 0);
    return 1;

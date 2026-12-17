@@ -474,6 +474,8 @@ void gfx_display_draw_text(const font_data_t *font, const char *text,
    if (!text || !*text || scale <= 0.0f)
       printf("draw text failure: text=%s scale=%f\n", text ? text : "(null)", scale);
    CHECK(text && *text && scale > 0.0f);
+   if (!strcmp(text, "Styled sign"))
+      CHECK(x > 500 && y < 50 && color == 0x112233ffU);
    if (strcmp(text, "-12") == 0) seek_captions |= 1;
    if (strcmp(text, "+12") == 0) seek_captions |= 2;
    if (!strcmp(text, "A1")) audio_captions |= 1;
@@ -1811,6 +1813,14 @@ static void subtitles_without_transport(void)
    menu_media_controls_draw(media, NULL, NULL, VIDEO_SCALE_PACK(640, 480), &font);
    drawing = false;
    CHECK(!media->view.visible && captions == before + 2);
+   strcpy(view.text, "Styled sign");
+   view.alignment = 9;
+   view.argb = 0xff112233U;
+   gfx_media_subtitle_publish(&media->subtitle_mailbox, &view);
+   drawing = true;
+   menu_media_controls_draw(media, NULL, NULL, VIDEO_SCALE_PACK(640, 480), &font);
+   drawing = false;
+   CHECK(captions == before + 3);
    gfx_media_subtitle_publish(&media->subtitle_mailbox, NULL);
    before = captions;
    drawing = true;

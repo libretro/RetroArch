@@ -209,6 +209,7 @@ static void media_subtitle_text(gfx_media_subtitle_t *subtitle,
    size_t index = rsubtitle_srt_find(subtitle->track, position_us);
    size_t count = rsubtitle_srt_count(subtitle->track), used = 0;
    unsigned cues = 0;
+   const rsubtitle_ass_style_t *style = rsubtitle_ass_style(subtitle->track, index);
    while (index < count && cues++ < 8)
    {
       const rsubtitle_srt_cue_t *cue = rsubtitle_srt_cue(subtitle->track, index);
@@ -238,6 +239,12 @@ static void media_subtitle_text(gfx_media_subtitle_t *subtitle,
       if (view->truncated)
          break;
       index = rsubtitle_srt_find_from(subtitle->track, position_us, index + 1);
+   }
+   /* A combined block has no single speaker's style. */
+   if (style && cues == 1 && index == count)
+   {
+      view->alignment = style->alignment;
+      view->argb = style->argb;
    }
    if (index < count)
       view->truncated = true;

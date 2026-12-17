@@ -62,10 +62,19 @@ rsubtitle_srt_t *rsubtitle_srt_begin_cues(char *data, size_t size,
 /* UTF-8 SSA/ASS plain-text playback. Same ownership and query API.
  * Each line or non-overlapping Matroska packet (ReadOrder through Text)
  * is validated incrementally and finalized in place in one bounded step
- * (up to 65536 bytes). Style overrides and drawings are not rendered. */
+ * (up to 65536 bytes). Drawings are omitted. */
 rsubtitle_srt_t *rsubtitle_ass_begin(char *data, size_t size);
 rsubtitle_srt_t *rsubtitle_ass_begin_cues(char *data, size_t size,
       rsubtitle_srt_span_t *spans, size_t count);
+/* Cue-wide ASS alignment (1..9, numeric keypad) and primary color
+ * (opaque ARGB). Zero for either property means use the player default. */
+typedef struct rsubtitle_ass_style
+{
+   uint32_t argb;
+   unsigned alignment;
+} rsubtitle_ass_style_t;
+const rsubtitle_ass_style_t *rsubtitle_ass_style(
+      const rsubtitle_srt_t *track, size_t index);
 int rsubtitle_srt_iterate(rsubtitle_srt_t *track, size_t work);
 void rsubtitle_srt_free(rsubtitle_srt_t *track);
 size_t rsubtitle_srt_count(const rsubtitle_srt_t *track);

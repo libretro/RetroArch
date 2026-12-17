@@ -15,6 +15,8 @@ typedef struct gfx_media_subtitle_view
    char text[GFX_MEDIA_SUBTITLE_TEXT_SIZE];
    char track[128];
    unsigned track_count;
+   unsigned alignment;
+   uint32_t argb;
    bool truncated, off, discovering;
 } gfx_media_subtitle_view_t;
 

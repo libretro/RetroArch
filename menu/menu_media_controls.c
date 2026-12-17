@@ -691,11 +691,16 @@ static void menu_media_subtitle_draw(menu_media_controls_t *media,
    int width = VIDEO_SCALE_W(dims);
    int height = VIDEO_SCALE_H(dims);
    int line_height, glyph_width, max_width, bottom;
+   unsigned alignment;
+   uint32_t color;
    float scale;
    gfx_media_subtitle_consume(&media->subtitle_mailbox, &media->subtitle_view);
    if (!media->subtitle_view.text[0] || !font || font->size <= 0.0f
          || width < 96 || height < 96)
       return;
+   alignment = media->subtitle_view.alignment;
+   color = media->subtitle_view.argb;
+   color = color ? (color << 8) | (color >> 24) : 0xffffffffU;
    line_height = height / 28;
    if (line_height < 12)
       line_height = 12;
@@ -719,6 +724,10 @@ static void menu_media_subtitle_draw(menu_media_controls_t *media,
    }
    bottom = media->view.visible ? media->view.layout.panel.y - line_height / 2
       : height - line_height;
+   if (alignment >= 7)
+      bottom = ((int)count + 1) * line_height;
+   else if (alignment >= 4)
+      bottom = (height + (int)count * line_height) / 2;
    for (i = 0; i < count; i++)
    {
       gfx_media_rect_t background;
@@ -726,21 +735,26 @@ static void menu_media_subtitle_draw(menu_media_controls_t *media,
             strlen(lines[i]), scale);
       int y = bottom - ((int)count - (int)i) * line_height;
       float line_scale = scale;
-      if (y < line_height)
+      float center = width * 0.5f;
+      if (y < line_height || y > height - line_height)
          continue;
       if (text_width > max_width)
       {
          line_scale *= (float)max_width / text_width;
          text_width = max_width;
       }
-      background.x = (width - text_width) / 2 - line_height / 4;
+      if (alignment % 3 == 1)
+         center = (width - max_width + text_width) * 0.5f;
+      else if (alignment && !(alignment % 3))
+         center = (width + max_width - text_width) * 0.5f;
+      background.x = (int)(center - text_width * 0.5f) - line_height / 4;
       background.y = y;
       background.w = text_width + line_height / 2;
       background.h = line_height;
       menu_media_quad(display, userdata, dims, &background,
             0.0f, 0.0f, 0.0f, 0.75f);
-      gfx_display_draw_text(font, lines[i], width * 0.5f,
-            y + line_height * 0.8f, dims, 0xffffffffU,
+      gfx_display_draw_text(font, lines[i], center,
+            y + line_height * 0.8f, dims, color,
             TEXT_ALIGN_CENTER, line_scale, false, 0.0f, false);
    }
 }

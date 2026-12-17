@@ -356,7 +356,8 @@ static void vtt_mode(bool threaded)
       "Comment: ignored\r\n"
       "Dialogue: 0:00:01.20,0:00:00.10,Default,{\\i1}One, two{\\i0}\\N"
       "{\\p1}m 0 0 l 1 1{\\p0}three\\hfour";
-   static const char ssa[] = "[Events]\n"
+   static const char ssa[] = "[V4 Styles]\nFormat: Name, PrimaryColour, Alignment\n"
+      "Style: Default,255,6\n[Events]\n"
       "Dialogue: Marked=0,0:00:00.10,0:00:01.20,Default,,0,0,0,,SSA\\ntext\n";
    static const char vtt[] = "WEBVTT\n\nSTYLE\n::cue { color: lime; }\n\n"
       "id\n00:00.100 --> 00:01.200 align:center\nWebVTT \303\251\n";
@@ -410,6 +411,11 @@ static void vtt_mode(bool threaded)
       assert(rsubtitle_srt_cue(track, 0)->start_us == 100000
             && rsubtitle_srt_cue(track, 0)->end_us == 1200000);
       info = rsubtitle_vtt_cue_info(track, 0);
+      if (i == 4)
+      {
+         const rsubtitle_ass_style_t *style = rsubtitle_ass_style(track, 0);
+         assert(style && style->alignment == 8 && style->argb == 0xffff0000U);
+      }
       if (i >= 3)
          assert(!info && !strcmp(rsubtitle_srt_cue(track, 0)->text,
                   i == 3 ? "One, two\nthree\302\240four" : "SSA text"));

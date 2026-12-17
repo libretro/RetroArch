@@ -203,10 +203,12 @@ static void incremental(void)
 static void ass_events(void)
 {
    static const char *cases[] = {
-      "[events]\nFormat: Start, End, Text\n"
-      "Dialogue: 0:00:02.00,0:00:04.00,second\n"
-      "Dialogue: 0:00:01.01,0:00:03.00,{\\k40}first\n"
-      "Dialogue: 0:00:01.01,0:00:03.00,{\\p1}m 0 0 l 1 1",
+      "[V4+ Styles]\nFormat: Alignment, Name, PrimaryColour\n"
+      "Style: 7,Sign,&H00332211\n"
+      "[events]\nFormat: Start, End, Style, Text\n"
+      "Dialogue: 0:00:02.00,0:00:04.00,Sign,second\n"
+      "Dialogue: 0:00:01.01,0:00:03.00,Sign,{\\an9\\1c&HFF0000&\\k40}first\n"
+      "Dialogue: 0:00:01.01,0:00:03.00,Sign,{\\p1}m 0 0 l 1 1",
       "[Events]\nFormat: End,Text",
       "[Events]\nFormat: Start,End,Text\nDialogue: 0:61:01.00,2:00:00.00,bad",
       "[Events]\nDialogue: missing fields",
@@ -227,6 +229,11 @@ static void ass_events(void)
       assert(status == (i ? -1 : 1));
       if (!i)
       {
+         const rsubtitle_ass_style_t *first = rsubtitle_ass_style(track, 0);
+         const rsubtitle_ass_style_t *second = rsubtitle_ass_style(track, 1);
+         assert(first && first->alignment == 9 && first->argb == 0xff0000ffU);
+         assert(second && second->alignment == 7 && second->argb == 0xff112233U);
+         assert(!rsubtitle_ass_style(track, 2));
          assert(rsubtitle_srt_count(track) == 2);
          assert(!strcmp(rsubtitle_srt_cue(track, 0)->text, "first"));
          assert(rsubtitle_srt_cue(track, 0)->start_us == 1010000);

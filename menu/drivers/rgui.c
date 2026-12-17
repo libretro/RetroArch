@@ -6519,13 +6519,18 @@ RGUI_NOINLINE static void rgui_media_subtitle_draw(rgui_t *rgui, unsigned dims)
    unsigned count = 0, i;
    unsigned width = VIDEO_SCALE_W(dims);
    unsigned height = VIDEO_SCALE_H(dims);
-   unsigned columns;
+   unsigned columns, alignment;
+   uint16_t color;
    int bottom;
    gfx_media_subtitle_consume(&rgui->media.subtitle_mailbox,
          &rgui->media.subtitle_view);
    if (!rgui->media.subtitle_view.text[0] || !rgui->font_width_stride
          || !rgui->font_height_stride || width < 96 || height < 96)
       return;
+   alignment = rgui->media.subtitle_view.alignment;
+   color = rgui->media.subtitle_view.argb
+      ? argb32_to_pixel_platform_format(rgui->media.subtitle_view.argb)
+      : rgui->colors.normal_color;
    columns = width * 4 / (5 * rgui->font_width_stride);
    wrapped[0] = '\0';
    word_wrap(wrapped, sizeof(wrapped), rgui->media.subtitle_view.text,
@@ -6542,6 +6547,10 @@ RGUI_NOINLINE static void rgui_media_subtitle_draw(rgui_t *rgui, unsigned dims)
    }
    bottom = rgui->media.view.visible ? rgui->media.view.layout.panel.y - 2
       : (int)height - (int)rgui->font_height_stride;
+   if (alignment >= 7)
+      bottom = (count + 1) * rgui->font_height_stride;
+   else if (alignment >= 4)
+      bottom = (height + count * rgui->font_height_stride) / 2;
    for (i = 0; i < count; i++)
    {
       size_t len = utf8len(lines[i]);
@@ -6556,8 +6565,13 @@ RGUI_NOINLINE static void rgui_media_subtitle_draw(rgui_t *rgui, unsigned dims)
       else
          glyphs = (unsigned)len;
       x = (width - glyphs * rgui->font_width_stride) / 2;
+      if (alignment % 3 == 1)
+         x = width / 10;
+      else if (alignment && !(alignment % 3))
+         x = width - width / 10 - glyphs * rgui->font_width_stride;
       y = bottom - ((int)count - (int)i) * rgui->font_height_stride;
-      if (y < (int)rgui->font_height_stride)
+      if (y < (int)rgui->font_height_stride
+            || y > (int)height - (int)rgui->font_height_stride)
          continue;
       rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims, x - 2, y - 1,
             glyphs * rgui->font_width_stride + 4, rgui->font_height_stride,
@@ -6565,9 +6579,9 @@ RGUI_NOINLINE static void rgui_media_subtitle_draw(rgui_t *rgui, unsigned dims)
       if (rgui->fonts.regular
             && rgui->font_dims == VIDEO_SCALE_PACK(FONT_WIDTH, FONT_HEIGHT))
          rgui_blit_line_extended(rgui, x, y, lines[i],
-               rgui->colors.normal_color, rgui->colors.shadow_color);
+               color, rgui->colors.shadow_color);
       else
-         rgui_blit_line(rgui, x, y, lines[i], rgui->colors.normal_color,
+         rgui_blit_line(rgui, x, y, lines[i], color,
                rgui->colors.shadow_color);
    }
 }

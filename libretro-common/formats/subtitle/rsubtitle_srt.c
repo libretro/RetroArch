@@ -58,8 +58,17 @@ enum vtt_line_kind
    VTT_SIGNATURE, VTT_SKIP, VTT_STYLE, VTT_REGION
 };
 
+struct ass_named_style
+{
+   const char *name;
+   rsubtitle_ass_style_t style;
+};
+
 struct rsubtitle_srt
 {
+   struct ass_named_style *ass_names;
+   rsubtitle_ass_style_t *ass_styles;
+   unsigned ass_count, ass_name, ass_color, ass_align, ass_style_field;
    char *data;
    const char *vtt_identifier, *vtt_settings;
    rsubtitle_srt_t *vtt_header;
@@ -237,6 +246,12 @@ static int srt_append(rsubtitle_srt_t *track,
          if (!next)
             return 0;
          track->vtt_cues = (rsubtitle_vtt_entry_t*)next;
+      }
+      if (track->ass_styles)
+      {
+         next = realloc(track->ass_styles, capacity * sizeof(*track->ass_styles));
+         if (!next) return 0;
+         track->ass_styles = (rsubtitle_ass_style_t*)next;
       }
       track->capacity = capacity;
    }
@@ -1351,6 +1366,8 @@ void rsubtitle_srt_free(rsubtitle_srt_t *track)
    rsubtitle_vtt_text_free(track->vtt_text);
    rsubtitle_vtt_regions_free(track->vtt_regions);
    rsubtitle_vtt_css_tree_free(track->vtt_css);
+   free(track->ass_names);
+   free(track->ass_styles);
    free(track->vtt_spans);
    free(track->vtt_cues);
    free(track->vtt_blocks);
