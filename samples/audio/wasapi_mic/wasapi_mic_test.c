@@ -166,6 +166,24 @@ int main(void)
    CloseHandle(mic.read_event);
    fifo_free(mic.buffer);
 
+   /* Only the prefix of a multi-packet wait needs staging. */
+   open_shared(&mic, 3 * PACKET_FRAMES);
+   mic.read_event = CreateEventA(NULL, FALSE, TRUE, NULL);
+   g_acquired = 0;
+   g_packets = 2;
+   got = (int)wasapi_microphone_wait_readable(NULL, &mic, sizeof(g_packet) + 7);
+   CHECK(got == 2 * sizeof(g_packet) && g_acquired == 1 &&
+         mic.ready_bytes == sizeof(g_packet), "wait leaves final packet on endpoint",
+         g_acquired, 1);
+   got = wasapi_microphone_read_buffered(&mic, out, sizeof(g_packet) + 7, 0);
+   CHECK(got == sizeof(g_packet) + 7 && g_acquired == 2 &&
+         !memcmp(out, g_packet, sizeof(g_packet)) &&
+         !memcmp(out + sizeof(g_packet), g_packet, 7) &&
+         FIFO_READ_AVAIL(mic.buffer) == sizeof(g_packet) - 7,
+         "read combines staged prefix and device packet", got, sizeof(g_packet) + 7);
+   CloseHandle(mic.read_event);
+   fifo_free(mic.buffer);
+
    /* The announced packet fits only after the queued prefix is read. */
    open_shared(&mic, PACKET_FRAMES);
    fifo_write(mic.buffer, "head", 4);

@@ -1328,9 +1328,26 @@ static void wasapi_microphone_queue_silence(fifo_buffer_t *fifo, size_t bytes)
    }
 }
 
+/* A wait can leave its final shared packet on the endpoint. Remember only
+ * its size so the read can copy directly after draining the queued prefix. */
+static bool wasapi_microphone_announce(wasapi_microphone_handle_t *mic,
+      UINT32 frames, size_t want)
+{
+   size_t avail = FIFO_READ_AVAIL(mic->buffer);
+   size_t bytes;
+   if (!frames || frames > mic->engine_buffer_size / mic->frame_size)
+      return false;
+   bytes = (size_t)frames * mic->frame_size;
+   if (avail > INT_MAX || bytes > INT_MAX - avail ||
+         (avail + bytes < want && bytes < FIFO_WRITE_AVAIL(mic->buffer)))
+      return false;
+   mic->ready_bytes = bytes;
+   return true;
+}
+
 /* A reader with an empty FIFO can take its prefix straight from the
  * device packet. Queue the remainder before releasing the packet.
- * A prefetch (NULL destination) returns the resulting queue fill. */
+ * A prefetch (NULL destination) reports queued and announced bytes. */
 static int wasapi_microphone_fetch(wasapi_microphone_handle_t *mic, uint8_t *dst, size_t len)
 {
    size_t delivered = 0;
@@ -1367,7 +1384,7 @@ static int wasapi_microphone_fetch(wasapi_microphone_handle_t *mic, uint8_t *dst
        * then enqueue the bytes directly from the mic's buffer */
       if (room >= bytes_read && bytes_read > 0)
       {
-         size_t direct = MIN(len - delivered, bytes_read);
+         size_t direct = dst ? MIN(len - delivered, bytes_read) : 0;
          room -= bytes_read;
          if (direct)
          {
@@ -1417,6 +1434,8 @@ static int wasapi_microphone_fetch(wasapi_microphone_handle_t *mic, uint8_t *dst
                       mic->device_name, mmdevice_hresult_name(hr));
             return committed ? (int)committed : -1;
          }
+         if (!dst && len && wasapi_microphone_announce(mic, next_packet_size, len))
+            return (int)(FIFO_READ_AVAIL(mic->buffer) + mic->ready_bytes);
       }
       /* Exclusive-mode streams only deliver one packet at a time, though it's bigger. */
       else
@@ -1521,25 +1540,14 @@ static size_t wasapi_microphone_wait_readable(void *driver_context,
       UINT32 frames = 0;
       if (SUCCEEDED(_IAudioCaptureClient_GetNextPacketSize(mic->capture, &frames)))
       {
-         size_t bytes;
          if (!frames)
             return (size_t)avail;
-         if (frames <= mic->engine_buffer_size / mic->frame_size)
-         {
-            bytes = frames * mic->frame_size;
-            /* If the packet fills the remaining FIFO room, prefetching
-             * cannot collect another packet. Read this one in place. */
-            if (bytes <= (size_t)(INT_MAX - avail) &&
-                  (bytes >= len - (size_t)avail || bytes >= FIFO_WRITE_AVAIL(mic->buffer)))
-            {
-               mic->ready_bytes = bytes;
-               return (size_t)avail + bytes;
-            }
-         }
+         if (wasapi_microphone_announce(mic, frames, len))
+            return (size_t)avail + mic->ready_bytes;
       }
    }
 
-   if ((avail = wasapi_microphone_fetch(mic, NULL, 0)) < 0)
+   if ((avail = wasapi_microphone_fetch(mic, NULL, len)) < 0)
       return 0;
 
    return (size_t)avail;
