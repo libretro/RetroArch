@@ -646,7 +646,8 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
    unsigned fold[11], direct_count = 0, fold_count = 0;
    float gl[11], gr[11];    /* the fold of a source slot without a destination */
    int  ol = -1, orr = -1;
-   unsigned bit, n = 0, k;
+   unsigned dst = 0, n = 0, k;
+   uint32_t positions = (in_layout | out_layout) & AUDIO_KNOWN_POSITIONS;
    uint32_t mapped = in_layout & out_layout & AUDIO_KNOWN_POSITIONS;
    size_t f;
    if (in && in_layout == out_layout)
@@ -792,19 +793,23 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
       if (out_layout & AUDIO_SPEAKER_FRONT_RIGHT) orr = (out_layout & AUDIO_SPEAKER_FRONT_LEFT) ? 1 : 0;
       n = 0;
    }
-   for (bit = 0; bit < 11; bit++)
+   while (positions)
    {
-      uint32_t p = 1u << bit;
-      if (!(in_layout & p))
-         continue;
-      if (out_layout & p)
+      uint32_t p = positions & -positions;
+      positions &= positions - 1;
+      if (in_layout & p)
       {
-         direct[direct_count].src = n;
-         direct[direct_count++].dst = audio_layout_channels(out_layout & (p - 1));
+         if (out_layout & p)
+         {
+            direct[direct_count].src = n;
+            direct[direct_count++].dst = dst;
+         }
+         else if ((ol >= 0 && gl[n] != 0.0f) || (orr >= 0 && gr[n] != 0.0f))
+            fold[fold_count++] = n;
+         n++;
       }
-      else if ((ol >= 0 && gl[n] != 0.0f) || (orr >= 0 && gr[n] != 0.0f))
-         fold[fold_count++] = n;
-      n++;
+      if (out_layout & p)
+         dst++;
    }
    if (!direct_count && !fold_count)
    {
