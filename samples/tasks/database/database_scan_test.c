@@ -2117,7 +2117,8 @@ static int write_rar5_entries(const char *path, const zip_entry_t *e,
       q += rar5_vint(b + q, 2);                /* a file */
       q += rar5_vint(b + q, 2);                /* data follows */
       q += rar5_vint(b + q, e[i].len);
-      q += rar5_vint(b + q, e[i].crc ? 4 : 0); /* a CRC field */
+      /* A NULL payload denotes a directory, otherwise bit 2 signals CRC. */
+      q += rar5_vint(b + q, !e[i].data ? 1 : (e[i].crc ? 4 : 0));
       q += rar5_vint(b + q, e[i].len);         /* unpacked */
       q += rar5_vint(b + q, 0);                /* attributes */
       if (e[i].crc)
@@ -2131,7 +2132,8 @@ static int write_rar5_entries(const char *path, const zip_entry_t *e,
       memcpy(b + q, e[i].name, nlen);
       q += nlen;
       rar5_head(f, b, q);
-      fwrite(e[i].data, 1, e[i].len, f);
+      if (e[i].data)
+         fwrite(e[i].data, 1, e[i].len, f);
    }
    rar5_head(f, end_head, sizeof(end_head));
    if (fflush(f) != 0 || ferror(f))
@@ -6559,7 +6561,7 @@ static void crc0_lane(const char *root, const char *pl_dir, bool threaded)
    char           db[512], dir[512], p[1024], lpl[1024];
    char           what[80], detail[64];
    db_rec_t       rec;
-   zip_entry_t    e[3];
+   zip_entry_t    e[4];
    int            stored;
    bool           started;
    unsigned       j;
@@ -6656,6 +6658,24 @@ static void crc0_lane(const char *root, const char *pl_dir, bool threaded)
    stored_name = NULL;
    stored      = retro_atomic_load_acquire_int(&stored_reads);
    sprintf(what, "expanded RAR: first name wins, only missing CRC read %s", q);
+   sprintf(detail, "%d member lookups", stored);
+   check(started && stored == 1 && file_contains(lpl, "c0_nocrc.rar#b.ct")
+         && !file_contains(lpl, "c0_nocrc.rar#a.ct"), what, detail);
+
+   /* An explicit folder must not force fresh reads of stored CRCs. */
+   e[3] = e[2];
+   e[2] = e[1];
+   memset(&e[1], 0, sizeof(e[1]));
+   e[1].name = "folder";
+   if (!write_rar5_entries(p, e, 4))
+      goto fixture;
+   filestream_delete(lpl);
+   retro_atomic_store_release_int(&stored_reads, 0);
+   stored_name = "c0_nocrc.rar#";
+   started     = run_scan(dir) && scan_completed;
+   stored_name = NULL;
+   stored      = retro_atomic_load_acquire_int(&stored_reads);
+   sprintf(what, "expanded RAR with folder: only missing CRC read %s", q);
    sprintf(detail, "%d member lookups", stored);
    check(started && stored == 1 && file_contains(lpl, "c0_nocrc.rar#b.ct")
          && !file_contains(lpl, "c0_nocrc.rar#a.ct"), what, detail);

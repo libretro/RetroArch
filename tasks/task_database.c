@@ -1543,6 +1543,10 @@ static scan_members_t *task_database_members_read(const char *path)
          ok = (w->state.type != ARCHIVE_TRANSFER_DEINIT_ERROR);
          break;
       }
+      /* The RAR listing omits explicit directories too. A supported
+       * file whose name ends in a slash still needs the fallback. */
+      if (m->rar_listing && w->state.rar_directory)
+         continue;
       if (w->state.borrowed_name)
       {
          name = w->state.borrowed_name;
