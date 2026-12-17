@@ -7018,16 +7018,15 @@ static unsigned ozone_cover_wrap_sublabel(ozone_handle_t *ozone,
             source, strlen(source), text_width / glyph_width,
             ozone->fonts.entries_sublabel.wideglyph_width, 0);
    line_end = strchr(wrapped, '\n');
+   if (!line_end)
+      return 1;
+   line_end = strchr(line_end + 1, '\n');
    if (line_end)
    {
-      line_end = strchr(line_end + 1, '\n');
-      if (line_end)
-      {
-         *line_end = '\0';
-         strlcat(wrapped, "...", sizeof(ozone->draw_entry.wrapped_sublabel_str));
-      }
+      *line_end = '\0';
+      strlcat(wrapped, "...", sizeof(ozone->draw_entry.wrapped_sublabel_str));
    }
-   return ozone_count_lines(wrapped);
+   return 2;
 }
 
 static uint64_t ozone_cover_ticker_index(ozone_cover_t *cover,
