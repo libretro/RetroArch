@@ -1998,6 +1998,7 @@ void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_data,
       unsigned upscale_threshold, unsigned *downscale_cap)
 {
    const char *path = NULL;
+   enum gfx_thumbnail_lookup lookup = GFX_THUMB_PATH_UNCHECKED;
    enum image_type_enum type;
    struct texture_image img = {0};
    gfx_thumbnail_tag_t tag = {0};
@@ -2007,8 +2008,11 @@ void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_data,
    if (!gfx_thumbnail_set_content_playlist(path_data, playlist, idx))
       return;
    path = gfx_thumbnail_update_path_values(path_data, GFX_THUMBNAIL_RIGHT,
-         NULL, config_get_ptr(), NULL);
-   if (!path)
+         NULL, config_get_ptr(), &lookup);
+   /* A local miss already ruled out this file. Archive members can
+    * still be opened even when the filesystem cannot stat them. */
+   if (!path || (lookup == GFX_THUMB_PATH_MISSING
+            && !path_contains_compressed_file(path)))
       return;
    type = image_texture_get_type(path);
    if (type != IMAGE_TYPE_PNG && type != IMAGE_TYPE_JPEG)
