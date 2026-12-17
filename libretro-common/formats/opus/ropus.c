@@ -2276,7 +2276,6 @@ static const int16_t ropus_mdct_twiddles_q[1800] = {
 #define ROPUS_SHORT_MDCT  120
 #define ROPUS_MAXLM       3
 #define ROPUS_DECODE_BUFFER_SIZE 2048
-#define ROPUS_LPC_ORDER   24
 #define ROPUS_MAX_FINE_BITS 8
 #define ROPUS_BITRES      3
 /* Largest signalled pitch: (16 << 5) + 511 - 1 = 1022.
@@ -2838,11 +2837,9 @@ typedef struct
    float preemph_memD[2];
    int history_pos;
    float decode_mem[2][ROPUS_DECODE_BUFFER_SIZE + ROPUS_OVERLAP];
-   float lpc[2 * ROPUS_LPC_ORDER];
    float oldEBands[2 * ROPUS_NBANDS];
-   float oldLogE[2 * ROPUS_NBANDS];
-   float oldLogE2[2 * ROPUS_NBANDS];
-   float backgroundLogE[2 * ROPUS_NBANDS];
+   int log_index;
+   float log_energy[2][2 * ROPUS_NBANDS];
 } ropus_celt;
 
 static void ropus_celt_init(ropus_celt *st, int channels)
@@ -2854,7 +2851,7 @@ static void ropus_celt_init(ropus_celt *st, int channels)
    st->start = 0;
    st->end = ROPUS_NBANDS;
    for (i = 0; i < 2 * ROPUS_NBANDS; i++)
-      st->oldLogE[i] = st->oldLogE2[i] = -28.f;
+      st->log_energy[0][i] = st->log_energy[1][i] = -28.f;
 }
 
 /* Per-frame decode context shared between the front-end and synthesis. */
@@ -5314,18 +5311,16 @@ static int ropus_celt_decode(ropus_celt *st,
 
    ropus_celt_frame f;
    float *out_syn[2];
-   float *oldBandE, *oldLogE, *oldLogE2, *backgroundLogE;
+   float *oldBandE, *oldLogE, *oldLogE2;
    uint8_t collapse_masks[2 * ROPUS_NBANDS];
    int anti_collapse_on = 0;
    float *X       = scr->bands.f;
    float *normbuf = scr->stage.norm_f;
-   float max_background_increase;
 
    (void)data;
    oldBandE = st->oldEBands;
-   oldLogE = st->oldLogE;
-   oldLogE2 = st->oldLogE2;
-   backgroundLogE = st->backgroundLogE;
+   oldLogE = st->log_energy[st->log_index];
+   oldLogE2 = st->log_energy[st->log_index ^ 1];
 
    if (ropus_celt_front(st, dec, len, frame_size, &scr->bands.alloc, &f))
       return -1;
@@ -5405,18 +5400,14 @@ static int ropus_celt_decode(ropus_celt *st,
 
    if (!f.isTransient)
    {
-      memcpy(oldLogE2, oldLogE, 2 * ROPUS_NBANDS * sizeof(float));
-      memcpy(oldLogE, oldBandE, 2 * ROPUS_NBANDS * sizeof(float));
+      /* Recycle the older slot. Both slots are cleared outside the
+       * active bands below, so the local pointers need no swap. */
+      memcpy(oldLogE2, oldBandE, sizeof(st->log_energy[0]));
+      st->log_index ^= 1;
    }
    else
       for (i = 0; i < 2 * ROPUS_NBANDS; i++)
          oldLogE[i] = ropus_minf(oldLogE[i], oldBandE[i]);
-
-   /* No packet loss concealment: only this frame contributes. */
-   max_background_increase = (1 << f.LM) * 0.001f;
-   for (i = 0; i < 2 * ROPUS_NBANDS; i++)
-      backgroundLogE[i] = ropus_minf(
-         backgroundLogE[i] + max_background_increase, oldBandE[i]);
 
    c = 0;
    do
@@ -7197,9 +7188,8 @@ typedef struct
    int history_pos;
    ropus_sig decode_mem[2][ROPUS_DECODE_BUFFER_SIZE + ROPUS_OVERLAP];
    int16_t oldEBands[2 * ROPUS_NBANDS];
-   int16_t oldLogE[2 * ROPUS_NBANDS];
-   int16_t oldLogE2[2 * ROPUS_NBANDS];
-   int16_t backgroundLogE[2 * ROPUS_NBANDS];
+   int log_index;
+   int16_t log_energy[2][2 * ROPUS_NBANDS];
 } ropus_celt_q;
 
 static void ropus_celt_init_q(ropus_celt_q *st, int channels)
@@ -7211,7 +7201,7 @@ static void ropus_celt_init_q(ropus_celt_q *st, int channels)
    st->start = 0;
    st->end = ROPUS_NBANDS;
    for (i = 0; i < 2 * ROPUS_NBANDS; i++)
-      st->oldLogE[i] = st->oldLogE2[i] = -(28 << ROPUS_DB_SHIFT);
+      st->log_energy[0][i] = st->log_energy[1][i] = -(28 << ROPUS_DB_SHIFT);
 }
 
 /* Fixed front-end: identical symbol flow; fixed energy + Q15 pf gain.  */
@@ -7352,18 +7342,16 @@ static int ropus_celt_decode_q(ropus_celt_q *st,
    ropus_celt_frame f;
    int16_t pf_gain = 0;
    ropus_sig *out_syn[2];
-   int16_t *oldBandE, *oldLogE, *oldLogE2, *backgroundLogE;
+   int16_t *oldBandE, *oldLogE, *oldLogE2;
    uint8_t collapse_masks[2 * ROPUS_NBANDS];
    int anti_collapse_on = 0;
    ropus_norm *X       = scr->bands.q;
    ropus_norm *normbuf = scr->stage.norm_q;
-   int16_t max_background_increase;
 
    (void)data;
    oldBandE = st->oldEBands;
-   oldLogE = st->oldLogE;
-   oldLogE2 = st->oldLogE2;
-   backgroundLogE = st->backgroundLogE;
+   oldLogE = st->log_energy[st->log_index];
+   oldLogE2 = st->log_energy[st->log_index ^ 1];
 
    if (ropus_celt_front_q(st, dec, len, frame_size, &scr->bands.alloc,
             &f, &pf_gain))
@@ -7444,18 +7432,14 @@ static int ropus_celt_decode_q(ropus_celt_q *st,
 
    if (!f.isTransient)
    {
-      memcpy(oldLogE2, oldLogE, 2 * ROPUS_NBANDS * sizeof(int16_t));
-      memcpy(oldLogE, oldBandE, 2 * ROPUS_NBANDS * sizeof(int16_t));
+      /* Recycle the older slot. Both slots are cleared outside the
+       * active bands below, so the local pointers need no swap. */
+      memcpy(oldLogE2, oldBandE, sizeof(st->log_energy[0]));
+      st->log_index ^= 1;
    }
    else
       for (i = 0; i < 2 * ROPUS_NBANDS; i++)
          oldLogE[i] = ropus_min16(oldLogE[i], oldBandE[i]);
-
-   max_background_increase = (int16_t)(1 << f.LM);
-   for (i = 0; i < 2 * ROPUS_NBANDS; i++)
-      backgroundLogE[i] = ropus_min16(
-         (int16_t)(backgroundLogE[i] + max_background_increase),
-         oldBandE[i]);
 
    c = 0;
    do
