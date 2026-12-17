@@ -390,6 +390,7 @@ typedef struct database_state_handle
    /* The member the every-member pass and the archive's entries go on
     * from in the next step, and the scan's extensions, split once. */
    size_t member_next;
+   size_t member_pending; /* not yet matched or permanently excluded */
    struct string_list *member_exts;
    /* The lookup's pass, and whether archive_crc holds the archive's
     * own CRC or its read is under way. */
@@ -3291,6 +3292,8 @@ static enum scan_verdict task_database_pass_begin(
    db_state->entry_index = 0;
    db_state->member_next = 0;
    db_state->crc_pass    = (uint8_t)pass;
+   if (pass == DB_CRC_PASS_EVERY)
+      db_state->member_pending = db_state->members->count;
    return SCAN_VERDICT_CONTINUE;
 }
 
@@ -3330,8 +3333,17 @@ static bool task_database_member_gate(manual_scan_handle_t *_db,
    const char *name;
    const char *ext;
 
-   if (!mb->crc || mb->hit)
+   if (mb->hit)
       return false;
+   if (!mb->crc)
+   {
+      if (mb->ext_state == SCAN_EXT_UNCHECKED)
+      {
+         mb->ext_state = SCAN_EXT_CHECKED;
+         db_state->member_pending--;
+      }
+      return false;
+   }
    name = db_state->members->names + mb->name;
    /* The scan filter is fixed across databases. Cache its decision
     * only when this member is probed, after the name buffer has grown. */
@@ -3356,6 +3368,7 @@ static bool task_database_member_gate(manual_scan_handle_t *_db,
              && !string_list_find_elem_prefix(db_state->member_exts, ".", ext))
          {
             db_state->members->first_ext_or_filtered++;
+            db_state->member_pending--;
             return false;
          }
          /* An absent extension is a literal. Cache the offset of the
@@ -3406,26 +3419,30 @@ static bool task_database_names_archive(const char *rom_name,
 
 /* @mb's first record in @hits, held as database @i's; @name is the
  * archive. */
-static void task_database_every_hold(scan_member_t *mb, size_t i,
-      const database_info_list_t *hits, const char *name)
+static bool task_database_every_hold(scan_member_t *mb, size_t i,
+      database_info_list_t *hits, const char *name)
 {
    size_t j;
 
-   if (!hits)
-      return;
    for (j = 0; j < hits->count; j++)
    {
-      const database_info_t *rec = &hits->list[j];
+      database_info_t *rec = &hits->list[j];
 
       if (rec->crc32 != mb->crc)
          continue;
       mb->hit      = true;
       mb->hit_db   = i;
       mb->hit_crc  = rec->crc32;
-      mb->hit_name = (rec->name && *rec->name) ? strdup(rec->name) : NULL;
+      /* Take the title before the temporary result list is freed. */
+      if (rec->name && *rec->name)
+      {
+         mb->hit_name = rec->name;
+         rec->name    = NULL;
+      }
       mb->hit_arc  = task_database_names_archive(rec->rom_name, name);
-      return;
+      return true;
    }
+   return false;
 }
 
 /* One database's lookup of each member's stored CRC, as the expansion
@@ -3498,7 +3515,12 @@ static enum scan_verdict task_database_iterate_every(
       if (   db_state->crc_index[i]
           && database_info_list_lookup_crc(&indexed, db_state->crc_index[i],
                rdb, mb->crc, 0, DB_EXTRACT_SCAN_FIELDS | DB_EXTRACT_ROM_NAME))
+      {
+         /* A clean index miss owns no records and needs no cleanup. */
+         if (!indexed.list)
+            continue;
          hits = &indexed;
+      }
       else
       {
          char q[50];
@@ -3507,11 +3529,14 @@ static enum scan_verdict task_database_iterate_every(
                DB_EXTRACT_SCAN_FIELDS | DB_EXTRACT_ROM_NAME);
          query = true;
       }
-      task_database_every_hold(mb, i, hits, name);
       if (hits)
       {
          if (hits->count)
+         {
+            if (task_database_every_hold(mb, i, hits, name))
+               db_state->member_pending--;
             n++;
+         }
          database_info_list_free(hits);
          if (query)
             free(hits);
@@ -3519,11 +3544,17 @@ static enum scan_verdict task_database_iterate_every(
       /* A query walks the database: one a step. */
       if (query || n == SCAN_MEMBER_HITS)
       {
+         if (!db_state->member_pending)
+            break;
          db_state->member_next = k + 1;
          return SCAN_VERDICT_CONTINUE;
       }
    }
    db_state->member_next = 0;
+   /* The first hit wins. Finish this pass through the usual list-end
+    * path once no later database can contribute another member. */
+   if (!db_state->member_pending)
+      db_state->list_index = db_state->list->size - 1;
    return database_info_list_iterate_next(db_state);
 }
 
