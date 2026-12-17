@@ -4340,12 +4340,13 @@ static void lane_lazy_crc_sort(void)
 static void lane_borrow_hit_anchor(void)
 {
    pl_thumb_match_t m;
-   pl_thumb_match_anchor_t scan;
-   char serial[] = "ABC";
+   pl_thumb_match_rdb_ctx_t ctx;
+   uint8_t crc[] = {0, 0, 0, 1};
+   uint8_t serial[] = "ABC";
    char name[] = "Title";
    memset(&m, 0, sizeof(m));
-   m.entries = (pl_thumb_match_entry_t*)calloc(1, sizeof(*m.entries));
-   m.want = (const pl_thumb_match_anchor_t**)malloc(sizeof(*m.want));
+   m.entries = (pl_thumb_match_entry_t*)calloc(2, sizeof(*m.entries));
+   m.want = (const pl_thumb_match_anchor_t**)malloc(2 * sizeof(*m.want));
    if (!m.entries || !m.want)
    {
       CHECK(false, "allocate serial fixture");
@@ -4355,13 +4356,28 @@ static void lane_borrow_hit_anchor(void)
    m.entries[0].anchor.serial = "ABC|serial";
    m.entries[0].anchor.serial_len = 3;
    m.want[0] = &m.entries[0].anchor;
-   m.want_count = 1;
-   scan = m.entries[0].anchor;
-   scan.serial = serial;
-   CHECK(pl_thumb_match_add_hit(&m, name, &scan), "add serial hit");
+   m.entries[1].anchor.crc = 1;
+   m.want[1] = &m.entries[1].anchor;
+   m.want_count = 2;
+   ctx.m = &m;
+   ctx.oom = false;
+   CHECK(!pl_thumb_match_rdb_record(&ctx, crc, 4, serial, 3, name, 5, 0, NULL)
+         && m.hit_count == 2 && m.hits[0].name == m.hits[1].name
+         && m.titles && m.titles->used == 6, "CRC and serial share a title");
+   if (m.titles)
+   {
+      m.rdb_titles = m.titles;
+      m.rdb_used = m.titles->used;
+      m.titles->used = sizeof(m.titles->data) - 1;
+      CHECK(!pl_thumb_match_rdb_record(&ctx, crc, 4, NULL, 0, name, 5, 0, NULL)
+            && m.titles != m.rdb_titles, "grow title storage");
+      m.hit_count = 2;
+      pl_thumb_match_drop_titles(&m, m.rdb_titles, m.rdb_used);
+      CHECK(m.titles == m.rdb_titles && m.titles->used == 6, "roll back titles");
+   }
    serial[0] = name[0] = 'X';
    pl_thumb_match_drop_rdbs(&m);
-   CHECK(m.hit_count == 1 && m.hits[0].anchor == &m.entries[0].anchor
+   CHECK(m.hit_count == 2 && m.hits[1].anchor == &m.entries[0].anchor
          && !strcmp(m.hits[0].name, "Title"),
          "hit borrows playlist anchor and owns transient database title");
    pl_thumb_match_drop_playlist(&m);
@@ -4377,7 +4393,8 @@ static void lane_cancel_hit_merge(void)
    m.hit_cap = count * 2;
    m.hits = (pl_thumb_match_hit_t*)calloc(m.hit_cap, sizeof(*m.hits));
    m.entries = (pl_thumb_match_entry_t*)calloc(count, sizeof(*m.entries));
-   if (!m.hits || !m.entries)
+   m.want = (const pl_thumb_match_anchor_t**)malloc(sizeof(*m.want));
+   if (!m.hits || !m.entries || !m.want)
    {
       CHECK(false, "allocate hits");
       pl_thumb_match_drop_playlist(&m);
@@ -4385,14 +4402,15 @@ static void lane_cancel_hit_merge(void)
    }
    for (i = 0; i < count; i++)
    {
+      const char *title = NULL;
       m.entries[i].anchor.crc = (uint32_t)(count - i);
-      m.hits[i].anchor = &m.entries[i].anchor;
-      m.hits[i].name = strdup("hit");
-      m.hit_count++;
+      m.want[0] = &m.entries[i].anchor;
+      m.want_count = 1;
+      CHECK(pl_thumb_match_add_hit(&m, "hit", 3, &title, m.want[0]), "add hit");
    }
    pl_thumb_match_rdb(&m);
    pl_thumb_match_hit_sort(&m);
-   CHECK(m.sort.src == (char*)(m.hits + count) && !m.scratch
+   CHECK(m.titles && m.titles->prev && m.sort.src == (char*)(m.hits + count) && !m.scratch
          && m.hits[0].name == m.hits[3].name,
          "interrupt borrowed hit sort during partial write back");
    pl_thumb_match_drop_playlist(&m);

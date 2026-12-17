@@ -103,8 +103,15 @@ typedef struct pl_thumb_match_anchor
 typedef struct pl_thumb_match_hit
 {
    const pl_thumb_match_anchor_t *anchor; /* Borrowed from fixed playlist entries. */
-   char *name;
+   const char *name;
 } pl_thumb_match_hit_t;
+
+typedef struct pl_thumb_title_block
+{
+   struct pl_thumb_title_block *prev;
+   size_t used;
+   char data[4096];
+} pl_thumb_title_block_t;
 #endif
 
 /* Pointers borrow from the task's own playlist. */
@@ -165,6 +172,9 @@ typedef struct pl_thumb_match
 #ifdef HAVE_LIBRETRODB
    const pl_thumb_match_anchor_t **want; /* the entries' anchors */
    pl_thumb_match_hit_t *hits;
+   pl_thumb_title_block_t *titles;
+   pl_thumb_title_block_t *rdb_titles;
+   size_t rdb_used;
    char **rdbs;
    const char *last_db_name; /* Borrowed during the key pass */
    unsigned last_db_index;
@@ -278,15 +288,18 @@ static void pl_thumb_match_drop_rdbs(pl_thumb_match_t *m)
    m->system_art = NULL;
 }
 
-/* The hits from @first on */
-static void pl_thumb_match_drop_hits(pl_thumb_match_t *m, size_t first)
+/* Roll back a partial scan or release all titles, even mid-merge. */
+static void pl_thumb_match_drop_titles(pl_thumb_match_t *m,
+      pl_thumb_title_block_t *keep, size_t used)
 {
-   /* Cancellation can interrupt a merge back into hits. Only the
-    * source still holds exactly one copy of each owned name. */
-   const pl_thumb_match_hit_t *hits = m->status == PL_THUMB_MATCH_HIT_SORT
-         ? (const pl_thumb_match_hit_t*)m->sort.src : m->hits;
-   while (m->hit_count > first)
-      free(hits[--m->hit_count].name);
+   while (m->titles != keep)
+   {
+      pl_thumb_title_block_t *block = m->titles;
+      m->titles = block->prev;
+      free(block);
+   }
+   if (keep)
+      keep->used = used;
 }
 #endif
 
@@ -295,7 +308,9 @@ static void pl_thumb_match_drop_playlist(pl_thumb_match_t *m)
 {
 #ifdef HAVE_LIBRETRODB
    pl_thumb_match_drop_rdbs(m);
-   pl_thumb_match_drop_hits(m, 0);
+   pl_thumb_match_drop_titles(m, NULL, 0);
+   m->hit_count = 0;
+   m->rdb_titles = NULL;
    free(m->hits);
    m->hits      = NULL;
    m->hit_cap   = 0;
@@ -757,9 +772,9 @@ static const pl_thumb_match_anchor_t *pl_thumb_match_find_anchor(
    return NULL;
 }
 
-/* @name for @a, if an entry has @a. false on OOM. */
+/* Both keys of one scan record share a single stable title. */
 static bool pl_thumb_match_add_hit(pl_thumb_match_t *m, const char *name,
-      const pl_thumb_match_anchor_t *a)
+      size_t len, const char **title, const pl_thumb_match_anchor_t *a)
 {
    const pl_thumb_match_anchor_t *anchor = pl_thumb_match_find_anchor(m, a);
    pl_thumb_match_hit_t *h;
@@ -776,9 +791,25 @@ static bool pl_thumb_match_add_hit(pl_thumb_match_t *m, const char *name,
       m->hits    = hits;
       m->hit_cap = cap;
    }
-   h    = &m->hits[m->hit_count];
-   if (!(h->name = strdup(name)))
-      return false;
+   if (!*title)
+   {
+      pl_thumb_title_block_t *block = m->titles;
+      if (len >= sizeof(block->data))
+         return false;
+      if (!block || len >= sizeof(block->data) - block->used)
+      {
+         if (!(block = (pl_thumb_title_block_t*)malloc(sizeof(*block))))
+            return false;
+         block->prev = m->titles;
+         block->used = 0;
+         m->titles = block;
+      }
+      *title = block->data + block->used;
+      memcpy(block->data + block->used, name, len + 1);
+      block->used += len + 1;
+   }
+   h = &m->hits[m->hit_count];
+   h->name = *title;
    h->anchor = anchor;
    m->hit_count++;
    return true;
@@ -799,10 +830,9 @@ static int pl_thumb_match_rdb_record(void *ctx, const uint8_t *key,
    pl_thumb_match_anchor_t crc;
    pl_thumb_match_anchor_t serial;
    pl_thumb_match_rdb_ctx_t *c = (pl_thumb_match_rdb_ctx_t*)ctx;
+   const char *title = name && name_len ? NULL : "";
 
    /* Absent or too long to read: "" leaves the anchor's names unknown */
-   if (!name)
-      name = "";
    memset(&crc, 0, sizeof(crc));
    memset(&serial, 0, sizeof(serial));
    crc.rdb    = c->m->cur_rdb;
@@ -812,8 +842,8 @@ static int pl_thumb_match_rdb_record(void *ctx, const uint8_t *key,
               | ((uint32_t)key[2] << 8)  |  (uint32_t)key[3];
    serial.serial     = (const char*)key2;
    serial.serial_len = key2_len;
-   if (     (crc.crc && !pl_thumb_match_add_hit(c->m, name, &crc))
-         || (key2_len && !pl_thumb_match_add_hit(c->m, name, &serial)))
+   if (     (crc.crc && !pl_thumb_match_add_hit(c->m, name, name_len, &title, &crc))
+         || (key2_len && !pl_thumb_match_add_hit(c->m, name, name_len, &title, &serial)))
       c->oom = true;
    return c->oom;
 }
@@ -847,6 +877,8 @@ static void pl_thumb_match_rdb(pl_thumb_match_t *m)
       }
       libretrodb_free(db);
       m->rdb_first = m->hit_count;
+      m->rdb_titles = m->titles;
+      m->rdb_used = m->titles ? m->titles->used : 0;
       if (!m->scan)
          m->cur_rdb++;
       return;
@@ -863,7 +895,10 @@ static void pl_thumb_match_rdb(pl_thumb_match_t *m)
    if (r > 0)
       return;
    if (r < 0 || !libretrodb_scan_complete(m->scan))
-      pl_thumb_match_drop_hits(m, m->rdb_first);
+   {
+      m->hit_count = m->rdb_first;
+      pl_thumb_match_drop_titles(m, m->rdb_titles, m->rdb_used);
+   }
    libretrodb_scan_end(m->scan);
    m->scan = NULL;
    m->cur_rdb++;
