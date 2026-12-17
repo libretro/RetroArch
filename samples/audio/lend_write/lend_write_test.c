@@ -141,6 +141,34 @@ static void test_free(void *data) { (void)data; }
 
 static bool threaded = true;
 
+static void narrow_commit_case(void)
+{
+   const float input[8] = { -1.0f, 0.1f, 0.2f, -0.3f, 0.4f, 0.5f, 0.6f, 1.0f };
+   int16_t expected[8], scratch[8] = {0}, untouched[8] = {0};
+   audio_driver_t driver = audio_null;
+   size_t pass;
+   driver.write_begin = test_begin;
+   driver.write_end = test_end;
+   driver.lend_complete = false;
+   convert_float_to_s16(expected, input, 8);
+   for (pass = 0; pass < 2; pass++)
+   {
+      ssize_t n;
+      captured_bytes = write_calls = 0;
+      commit_limit = pass ? 4 : 0;
+      n = audio_driver_stage_write(&audio_driver_st, &driver, audio_stage_narrow,
+            input, 4, 4, (uint8_t*)scratch, false);
+      if (n != sizeof(expected) || captured_bytes != sizeof(expected)
+            || memcmp(captured, expected, sizeof(expected)) || write_calls != pass
+            || (!pass && memcmp(scratch, untouched, sizeof(scratch))))
+      {
+         puts("FAIL: narrowing across full and partial commits");
+         failures++;
+      }
+   }
+   commit_limit = 0;
+}
+
 static void run_stream(bool dev_float, bool with_lend, unsigned in_rate,
       size_t cap, uint8_t *out, size_t *out_bytes)
 {
@@ -379,6 +407,7 @@ int main(void)
 #endif
 
    fit_case();
+   narrow_commit_case();
 
    /* Real resampling into the lent span, float and int16 devices. */
    compare_case("float device, 32k -> 48k", true,  32000, 0, false);

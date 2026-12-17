@@ -4165,6 +4165,14 @@ static ssize_t audio_driver_dev_write(audio_driver_state_t *audio_st,
    return w;
 }
 
+/* a float stereo mix narrowed for an int16 stereo device */
+static void audio_stage_narrow(audio_driver_state_t *audio_st, void *dst,
+      size_t first, size_t n, const void *src)
+{
+   (void)audio_st;
+   convert_float_to_s16((int16_t*)dst, (const float*)src + first * 2, n * 2);
+}
+
 /* @frames of @stage into the driver's own buffer, in as many spans as
  * it lends - two where its ring wraps - rather than produced in the
  * stage's buffer and copied in by write(). Each span takes whole
@@ -4204,11 +4212,15 @@ static size_t audio_driver_stage_spans(audio_driver_state_t *audio_st,
       stage(audio_st, region, done, n, src);
       /* A short commit releases the entire lend. Preserve the stage's
        * output before committing so a retry never advances it twice. */
-      if (!audio->lend_complete)
+      if (!audio->lend_complete && stage != audio_stage_narrow)
          memcpy(own + done * fb, region, n * fb);
       written = audio->write_end(audio_st->context_audio_data, n * fb);
       if (written != (ssize_t)(n * fb))
       {
+         /* Narrowing reads stable float input and has no filter state.
+          * Reproduce the original span only when a retry needs it. */
+         if (stage == audio_stage_narrow)
+            stage(audio_st, own + done * fb, done, n, src);
          *staged = done + n;
          return done * fb + (written > 0 ? (size_t)written : 0);
       }
@@ -4287,14 +4299,6 @@ static void audio_stage_binaural_s16(audio_driver_state_t *audio_st,
    audio_binaural_process(&audio_st->binaural, ears,
          (const float*)src + first * 6, n);
    convert_float_to_s16((int16_t*)dst, ears, n * 2);
-}
-
-/* a float stereo mix narrowed for an int16 stereo device */
-static void audio_stage_narrow(audio_driver_state_t *audio_st, void *dst,
-      size_t first, size_t n, const void *src)
-{
-   (void)audio_st;
-   convert_float_to_s16((int16_t*)dst, (const float*)src + first * 2, n * 2);
 }
 
 static ssize_t audio_driver_write_frames(audio_driver_state_t *audio_st,
