@@ -322,11 +322,16 @@ int ealsa_mock_ioctl(int fd, unsigned long req, void *arg)
          if (!room)        { errno = EAGAIN; return -1; }
          if (x->frames < room)
             room = x->frames;
-         if (!first_len)
+         if (caps.max_write_frames && room > caps.max_write_frames)
+            room = caps.max_write_frames;
+         if (first_len < sizeof(first_bytes))
          {
             size_t fb = (took_format == M_FMT_FLOAT_LE ? 4 : 2) * took_channels;
-            first_len = room * fb < sizeof(first_bytes) ? room * fb : sizeof(first_bytes);
-            memcpy(first_bytes, x->buf, first_len);
+            size_t bytes = sizeof(first_bytes) - first_len;
+            if (room * fb < bytes)
+               bytes = room * fb;
+            memcpy(first_bytes + first_len, x->buf, bytes);
+            first_len += bytes;
          }
          queued    += room;
          written   += room;

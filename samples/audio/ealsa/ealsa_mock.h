@@ -16,6 +16,7 @@
 typedef struct
 {
    unsigned rate_min, rate_max;
+   unsigned max_write_frames; /* zero accepts all available frames */
    unsigned channels_min, channels_max;
    int      allow_float;             /* the device takes FLOAT_LE */
    int      allow_s16;

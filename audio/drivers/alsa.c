@@ -1865,6 +1865,8 @@ static ssize_t tinyalsa_write(void *data, const void *buf, size_t len)
    const uint8_t *p = (const uint8_t*)buf;
    size_t   frames  = len * 8 / ea->frame_bits;
    size_t   written = 0;
+   size_t   staged  = 0;
+   const uint8_t *next_staged = NULL;
 
    while (frames)
    {
@@ -1874,11 +1876,17 @@ static ssize_t tinyalsa_write(void *data, const void *buf, size_t len)
       x.result = 0;
       if (ea->permute)
       {
-         if (x.frames > ea->stage_frames)
-            x.frames = ea->stage_frames;
-         audio_layout_permute(ea->stage, p, x.frames, ea->channels,
-               ea->order, ea->has_float ? sizeof(float) : sizeof(int16_t));
-         x.buf = ea->stage;
+         /* Keep the unaccepted suffix in device order across short
+          * transfers and retries within this write. */
+         if (!staged)
+         {
+            staged = frames > ea->stage_frames ? ea->stage_frames : frames;
+            audio_layout_permute(ea->stage, p, staged, ea->channels,
+                  ea->order, ea->has_float ? sizeof(float) : sizeof(int16_t));
+            next_staged = ea->stage;
+         }
+         x.frames = staged;
+         x.buf    = (void*)next_staged;
       }
 
       if (ealsa_ioctl(ea->fd, EALSA_IOCTL_WRITEI_FRAMES, &x) < 0)
@@ -1920,6 +1928,11 @@ static ssize_t tinyalsa_write(void *data, const void *buf, size_t len)
       }
       if (x.result <= 0)
          break;
+      if (staged)
+      {
+         staged      -= x.result;
+         next_staged += (size_t)x.result * ea->frame_bits / 8;
+      }
       p                   += (size_t)x.result * ea->frame_bits / 8;
       frames              -= x.result;
       written             += x.result;
