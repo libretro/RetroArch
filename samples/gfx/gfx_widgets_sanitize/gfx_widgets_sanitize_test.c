@@ -279,11 +279,19 @@ static void test_queued_across_reinit(void)
  * word. Asymmetric dimensions, so a transposition cannot pass. */
 extern unsigned stub_draw_dims;
 extern unsigned stub_draw_count;
+extern bool stub_borrowed_mvp;
+extern bool stub_zero_mvp;
+
+static void *test_default_mvp(void *data)
+{
+   return data;
+}
 
 static void test_icon_draw_size(void)
 {
    gfx_display_ctx_driver_t dispctx;
    unsigned before;
+   math_matrix_4x4 base = {0};
 
    if (!widgets_up())
       return;
@@ -305,6 +313,20 @@ static void test_icon_draw_size(void)
          "the icon draw's width did not survive the packed word");
    CHECK(VIDEO_SCALE_H(stub_draw_dims) == 16,
          "the icon draw's height did not survive the packed word");
+
+   CHECK(stub_zero_mvp, "driver-handled transforms keep the zero matrix");
+   dispctx.handles_transform = false;
+   dispctx.get_default_mvp = test_default_mvp;
+   base.data[0] = 1.0f;
+   gfx_widgets_draw_icon(&base, &s_disp, VIDEO_SCALE_PACK(640, 480),
+         VIDEO_SCALE_PACK(64, 16), 1, 0, 0, 0, 1, 0, NULL);
+   CHECK(stub_borrowed_mvp, "unrotated icon borrows the driver matrix");
+   gfx_widgets_draw_icon(&base, &s_disp, VIDEO_SCALE_PACK(640, 480),
+         VIDEO_SCALE_PACK(64, 16), 1, 0, 0, 1, 0, 1, NULL);
+   CHECK(!stub_borrowed_mvp, "rotated icon uses a private matrix");
+   gfx_widgets_draw_icon(NULL, &s_disp, VIDEO_SCALE_PACK(640, 480),
+         VIDEO_SCALE_PACK(64, 16), 1, 0, 0, 0, 1, 0, NULL);
+   CHECK(stub_zero_mvp, "missing driver matrix keeps the zero fallback");
 
    s_disp.dispctx = NULL;
    gfx_widgets_deinit(false);

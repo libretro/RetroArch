@@ -195,6 +195,8 @@ void gfx_display_draw_text(const font_data_t *font, const char *text,
  * itself is what gets checked. */
 unsigned stub_draw_dims;
 unsigned stub_draw_count;
+bool stub_borrowed_mvp;
+bool stub_zero_mvp;
 
 void gfx_display_draw(gfx_display_ctx_driver_t *dispctx,
       gfx_display_ctx_draw_t *draw, void *data,
@@ -204,6 +206,10 @@ void gfx_display_draw(gfx_display_ctx_driver_t *dispctx,
    unsigned video_height = VIDEO_SCALE_H(video_dims);
    if (draw)
    {
+      static const math_matrix_4x4 zero = {0};
+      stub_borrowed_mvp = data && draw->matrix_data == data;
+      stub_zero_mvp = draw->matrix_data &&
+            !memcmp(draw->matrix_data, &zero, sizeof(zero));
       stub_draw_dims = draw->dims;
       stub_draw_count++;
    }

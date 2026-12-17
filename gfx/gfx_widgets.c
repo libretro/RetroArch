@@ -987,6 +987,7 @@ void gfx_widgets_draw_icon(
    gfx_display_ctx_draw_t draw;
    struct video_coords coords;
    math_matrix_4x4 mymat;
+   bool rotate;
    gfx_display_t            *p_disp  = (gfx_display_t*)data_disp;
    gfx_display_ctx_driver_t *dispctx = p_disp->dispctx;
 
@@ -998,10 +999,20 @@ void gfx_widgets_draw_icon(
    if (!dispctx)
       return;
 
-   memset(&mymat, 0, sizeof(mymat));
+   /* Borrow the driver matrix for this draw when no rotation is
+    * needed. Preserve the zero matrix fallback for missing MVPs. */
+   rotate = !dispctx->handles_transform && (cosine != 1.0f || sine != 0.0f);
+   draw.matrix_data = NULL;
+   if (!dispctx->handles_transform && !rotate && dispctx->get_default_mvp)
+      draw.matrix_data = dispctx->get_default_mvp(userdata);
 
-   if (!dispctx->handles_transform)
-      gfx_display_rotate_z(p_disp, &mymat, cosine, sine, userdata);
+   if (!draw.matrix_data)
+   {
+      memset(&mymat, 0, sizeof(mymat));
+      if (rotate)
+         gfx_display_rotate_z(p_disp, &mymat, cosine, sine, userdata);
+      draw.matrix_data = &mymat;
+   }
 
    coords.vertices      = 4;
    coords.vertex        = NULL;
@@ -1015,7 +1026,6 @@ void gfx_widgets_draw_icon(
    draw.scale_factor    = 1.0f;
    draw.rotation        = radians;
    draw.coords          = &coords;
-   draw.matrix_data     = &mymat;
    draw.texture         = texture;
    draw.pipeline_id     = 0;
    draw.effect          = NULL;
