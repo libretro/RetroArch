@@ -29,6 +29,9 @@
 
 extern audio_driver_t audio_xa;
 extern void fail_nth_submit(unsigned n);
+#if _WIN32_WINNT >= 0x0602
+extern int last_open_used_default_endpoint(void);
+#endif
 
 static unsigned failures = 0;
 
@@ -300,6 +303,13 @@ int main(void)
                   "ring capacity follows the selected endpoint rate");
             d->free(xa);
          }
+#if _WIN32_WINNT >= 0x0602
+         xa = d->init("RetroArch test missing endpoint", 32000, 33, &new_rate);
+         check(xa && last_open_used_default_endpoint(),
+               "a missing endpoint name requests the system default");
+         if (xa)
+            d->free(xa);
+#endif
       }
       else
          puts("  [skip] no named endpoint");

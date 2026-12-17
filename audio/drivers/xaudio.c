@@ -483,9 +483,6 @@ static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
       }
    }
 
-   if (idx_found == -1)
-      idx_found = 0;
-
 #if (_WIN32_WINNT >= 0x0602 /*_WIN32_WINNT_WIN8*/)
    {
       wchar_t *temp = NULL;
@@ -510,6 +507,8 @@ static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
          free(temp);
    }
 #else
+   if (idx_found == -1)
+      idx_found = 0;
    /* FIXME 2.7: idx_found order depends on OS default device,
     * therefore index can be correct only by accident */
    if (FAILED(IXAudio2_CreateMasteringVoice(handle->pXAudio2,
