@@ -264,7 +264,9 @@ enum stack_kind
    STACK_HDR_RAW,
    STACK_HDR,
    STACK_WINDOW,
-   STACK_WINDOW_REPEAT
+   STACK_WINDOW_REPEAT,
+   STACK_XR,
+   STACK_TRACKED
 };
 
 /* The GL the hardware mode uses, loaded through the frontend's
@@ -483,7 +485,7 @@ static const char *const stack_names[] = {
    "stack_turn_aim", "stack_stereo", "stack_preset", "stack_state",
    "stack_gl_edge", "stack_repeat", "stack_switch", "stack_nolayer",
    "stack_srgb", "stack_hdr_raw", "stack_hdr",
-   "stack_window", "stack_window_repeat"
+   "stack_window", "stack_window_repeat", "stack_xr", "stack_tracked"
 };
 static enum stack_kind stack_kind;
 static struct retro_video_screen_image stack_images[RETRO_VIDEO_SCREENS_MAX];
@@ -1634,7 +1636,7 @@ void retro_set_environment(retro_environment_t cb)
         "|stack_upright_root|stack_image_root|stack_turn_aim"
         "|stack_stereo|stack_preset|stack_state|stack_gl_edge|stack_repeat"
         "|stack_switch|stack_nolayer|stack_srgb|stack_hdr_raw|stack_hdr"
-        "|stack_window|stack_window_repeat" },
+        "|stack_window|stack_window_repeat|stack_xr|stack_tracked" },
       { "video_views_test_image",
         "Image screen pixels; lend|copy" },
       { "video_views_test_image_sharp",
@@ -3408,6 +3410,30 @@ static void stack_add(struct retro_video_views *in, unsigned status)
          count = 5;
          for (i = 2; i < count; i++)
             scr_screens[i].base = 1;
+         break;
+      case STACK_XR:
+         stack_rect(2, none, 0, -0.25f, 0.0f, 0.25f, 1.0f);
+         stack_solid(2, xrgb, 0x00C80000);
+         stack_rect(3, add, 1, 0.0f, 0.0f, 0.5f, 1.0f);
+         stack_solid(3, xrgb, 0x00282828);
+         stack_rect(4, multiply, 2, 0.5f, 0.0f, 0.5f, 1.0f);
+         stack_solid(4, argb, 0x8000FF00);
+         stack_rect(1, none, 3, 0.25f, 0.25f, 0.25f, 0.5f);
+         stack_rect(5, add, 4, 0.25f, 0.25f, 0.25f, 0.5f);
+         stack_solid(5, xrgb, 0x00001400);
+         count = 6;
+         break;
+      case STACK_TRACKED:
+         scr_screens[1].show = RETRO_VIDEO_SCREEN_SHOW_SHOWN;
+         stack_rect(2, add, 0, -0.25f, 0.0f, 1.5f, 1.0f);
+         stack_solid(2, xrgb, 0x00282828);
+         stack_rect(3, none, 0, -0.25f, 0.0f, 0.25f, 1.0f);
+         stack_solid(3, xrgb, 0x00C80000);
+         scr_screens[3].base = 1;
+         stack_rect(4, multiply, 1, 0.5f, 0.0f, 0.5f, 1.0f);
+         stack_solid(4, argb, 0x8000FF00);
+         scr_screens[4].base = 1;
+         count = 5;
          break;
    }
    in->flags    |= RETRO_VIDEO_VIEWS_FLAG_SCREENS;

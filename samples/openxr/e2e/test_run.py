@@ -119,7 +119,7 @@ class GlLanes(unittest.TestCase):
     def test_extra_cases_gl_only(self):
         names = {c['name'] for c in run.CASES}
         self.assertTrue(all(c['name'] not in names for c in run.GL_EXTRA))
-        self.assertEqual(len(run.CASES), 234)
+        self.assertEqual(len(run.CASES), 238)
 
     def test_screens_lanes(self):
         # A hidden, a blank, a left-out tracked and a turned core's
@@ -164,6 +164,17 @@ class GlLanes(unittest.TestCase):
                     self.assertIn(lane + '-' + c['name'], names)
                 else:
                     self.assertNotIn(lane + '-' + c['name'], names)
+
+    def test_screens_stack_lanes(self):
+        names = [c['name'] for c in self.gl_cases]
+        for c in run.SCREEN_STACK_CASES:
+            self.assertIn(c, run.CASES)
+            for lane, driver, context in run.GL_LANES:
+                self.assertEqual(lane + '-' + c['name'] in names,
+                                 driver == 'glcore')
+        for lane, driver, context in run.GL_LANES:
+            self.assertEqual(lane + '-screens-stack-gl' in names,
+                             driver == 'gl')
 
     def test_edit_lanes(self):
         names = [c['name'] for c in self.gl_cases]

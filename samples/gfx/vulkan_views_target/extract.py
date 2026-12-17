@@ -15,7 +15,7 @@ def function(source, name):
     masked = re.sub(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"',
                     lambda m: ' ' * len(m[0]), source, flags=re.S)
     match = re.search(r'(?:static )?(?:VIDEO_NOINLINE )?'
-                      r'(?:bool|void|int|unsigned|VkFormat|VkRenderPass|VkPipeline|vulkan_filter_chain_t \*) *'
+                      r'(?:bool|void|int|unsigned|uint32_t|VkFormat|VkRenderPass|VkPipeline|vulkan_filter_chain_t \*) *'
                       + re.escape(name)
                       + r'\([^;]*?\)\s*\{', masked)
     if not match:
@@ -76,11 +76,17 @@ parts.append(function(driver, 'vulkan_views_sci'))
 parts.append(function(driver, 'vulkan_xr_inset'))
 parts.append(function(driver, 'vulkan_views_target_use'))
 parts.append(function(driver, 'vulkan_views_image_passes'))
+parts.append(function(driver, 'vulkan_xr_turn_mvp'))
+parts.append(function(driver, 'vulkan_xr_stack_chain'))
+parts.append(function(driver, 'vulkan_xr_stage_member'))
+parts.append(function(driver, 'vulkan_xr_draw_member'))
+parts.append(function(driver, 'vulkan_xr_draw_stack'))
 parts.append(function(driver, 'vulkan_xr_draw_screen'))
 parts.append(function(driver, 'vulkan_xr_slot_ensure'))
 parts.append(function(driver, 'vulkan_xr_copy_ui'))
 parts.append(function(driver, 'vulkan_xr_eye_views'))
 parts.append(function(driver, 'vulkan_xr_draw_projection'))
+parts.append(function(driver, 'vulkan_xr_preset_gen'))
 parts.append(function(driver, 'vulkan_xr_same'))
 parts.append(function(driver, 'vulkan_xr_keep'))
 parts.append(function(driver, 'vulkan_xr_stock'))
@@ -110,7 +116,7 @@ for name in ('own_of', 'own_built', 'image_own_of', 'image_built',
     parts.append(function(shared, 'VV_FN(' + name + ')'))
 for name in ('vulkan_views_own_writes_hdr',
              'vulkan_views_own_fail', 'vulkan_views_warm_compose',
-             'vulkan_views_own_retarget',
+             'vulkan_views_own_retarget', 'vulkan_xr_retarget',
              'vulkan_xr_own_take', 'vulkan_xr_own_settle'):
     parts.append(function(driver, name))
 # The test supplies a stand-in for the shared file-scope shader.

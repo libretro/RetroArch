@@ -4729,6 +4729,192 @@ SCREEN_IMAGE_SHADER_CASES = [
          IMAGE_INVERTED, tuple(255 - v for v in GREEN))},
 ]
 
+BLEND_RE = re.compile(r'\[video_views\] blend=0x([0-9a-f]+)')
+STACK_XR_SIZE = (1.6, 0.768)
+STACK_TRACKED_TOP_SIZE = (1.6, 0.64)
+STACK_TRACKED_BOT_SIZE = (1.06667, 0.64)
+
+
+def check_stack_points(path, points, what):
+    errors = []
+    for (fx, fy), want in points:
+        c, _ = colour(path, fx, fy)
+        if not near(c, want):
+            errors.append('%s at %g,%g shows %s, want %s'
+                          % (what, fx, fy, c, want))
+    return errors
+
+
+def check_screens_stack_xr(res):
+    """stack_xr: root 0's stack flattens per eye into one slot with
+    aspect from bounds, mono art in both eyes, and packed layer 1 over
+    the root."""
+    errors = image_status(res, '1')
+    blend = BLEND_RE.findall(res.log)
+    if not blend or blend[-1] != '1e0':
+        errors.append('blend status %s, want 1e0' % blend[-1:])
+    fr = last_snap(res)
+    if not fr:
+        return errors + no_quads(res)
+    q = [x for x in quads(fr) if not x['flags'] & BLEND]
+    left = [x for x in q if x['eye'] == 'left']
+    right = [x for x in q if x['eye'] == 'right']
+    if len(q) != 2 or len(left) != 1 or len(right) != 1:
+        return errors + ['want root 0 left and right quads alone, got %s'
+                         % [(x['eye'], x['size']) for x in q]]
+    for x in (left[0], right[0]):
+        if not sized(x, STACK_XR_SIZE):
+            errors.append('root 0 %s size %s, want %s'
+                          % (x['eye'], x['size'], STACK_XR_SIZE))
+    errors += check_stack_points(image(res, fr, left[0]), (
+        ((0.10, 0.5), (200, 0, 0)),
+        ((0.30, 0.5), (240, 140, 90)),
+        ((0.50, 0.5), (40, 120, 220)),
+        ((0.80, 0.5), (100, 100, 25)),
+    ), 'left eye')
+    errors += check_stack_points(image(res, fr, right[0]), (
+        ((0.10, 0.5), (200, 0, 0)),
+        ((0.30, 0.5), (90, 140, 240)),
+        ((0.50, 0.5), (40, 120, 220)),
+        ((0.80, 0.5), (25, 100, 100)),
+    ), 'right eye')
+    return errors
+
+
+def check_screens_stack_laser(res):
+    """stack_xr with laser Always: image-over-root hits root 0, bezel
+    then goes offscreen, and image-over-packed-layer hits topmost packed
+    layer 1."""
+    guns = kinds(core_events(res), 'gun')
+    errors = []
+    i_root = find(guns, 0, lambda g: not g['offscreen']
+                  and packed_at(g, (300, 120)))
+    i_off = -1
+    if i_root < 0:
+        errors.append('aiming through image layer never hit root 0: %s'
+                      % guns[-5:])
+    else:
+        i_off = find(guns, i_root + 1, lambda g: g['offscreen'])
+        if i_off < 0:
+            errors.append('aiming at the bezel never went offscreen after root 0: %s'
+                          % guns[i_root:i_root + 5])
+    if find(guns, i_off + 1 if i_off >= 0 else 0, lambda g: not g['offscreen']
+            and packed_at(g, (400, 360))) < 0:
+        errors.append('aiming through top art never hit packed layer 1: %s'
+                      % guns[-5:])
+    return errors
+
+
+def check_screens_stack_tracked(res):
+    """stack_tracked: projected root 0 and its layer are omitted from
+    quads while unrelated root 1's stack keeps its quad and art."""
+    errors = []
+    fr = last_snap(res)
+    if not fr:
+        return no_quads(res)
+    projs = projections(fr)
+    if len(projs) != 1:
+        errors.append('want one projection layer, got %d' % len(projs))
+    q = [x for x in quads(fr) if not x['flags'] & BLEND]
+    if len(q) != 1 or q[0]['eye'] != 'both':
+        return errors + ['want root 1 quad alone beside projection, got %s'
+                         % [(x['eye'], x['size']) for x in q]]
+    if not sized(q[0], STACK_TRACKED_BOT_SIZE):
+        errors.append('root 1 size %s, want %s'
+                      % (q[0]['size'], STACK_TRACKED_BOT_SIZE))
+    errors += check_stack_points(image(res, fr, q[0]), (
+        ((0.10, 0.5), (200, 0, 0)),
+        ((0.40, 0.5), (40, 100, 220)),
+        ((0.80, 0.5), (20, 100, 110)),
+    ), 'root 1')
+    return errors
+
+
+def check_screens_stack_tracked_fallback(res):
+    """stack_tracked with projection failure: root 0 falls back to a
+    stereo quad pair with its stack restored alongside root 1's stack."""
+    errors = []
+    fr = last_snap(res)
+    if not fr:
+        return no_quads(res)
+    if projections(fr):
+        errors.append('projection stayed active on fallback')
+    q = [x for x in quads(fr) if not x['flags'] & BLEND]
+    left = [x for x in q if x['eye'] == 'left']
+    right = [x for x in q if x['eye'] == 'right']
+    both = [x for x in q if x['eye'] == 'both']
+    if (len(left), len(right), len(both)) != (1, 1, 1):
+        return errors + ['want root 0 stereo quads and root 1 quad, got %s'
+                         % [(x['eye'], x['size']) for x in q]]
+    for x in (left[0], right[0]):
+        if not sized(x, STACK_TRACKED_TOP_SIZE):
+            errors.append('restored root 0 %s size %s, want %s'
+                          % (x['eye'], x['size'], STACK_TRACKED_TOP_SIZE))
+    if not sized(both[0], STACK_TRACKED_BOT_SIZE):
+        errors.append('root 1 size %s, want %s'
+                      % (both[0]['size'], STACK_TRACKED_BOT_SIZE))
+    errors += check_stack_points(image(res, fr, left[0]), (
+        ((0.08, 0.5), (40, 40, 40)),
+        ((0.50, 0.5), (240, 140, 90)),
+    ), 'fallback left')
+    errors += check_stack_points(image(res, fr, right[0]), (
+        ((0.08, 0.5), (40, 40, 40)),
+        ((0.50, 0.5), (90, 140, 240)),
+    ), 'fallback right')
+    errors += check_stack_points(image(res, fr, both[0]), (
+        ((0.10, 0.5), (200, 0, 0)),
+        ((0.40, 0.5), (40, 100, 220)),
+        ((0.80, 0.5), (20, 100, 110)),
+    ), 'fallback root 1')
+    return errors
+
+
+def check_screens_stack_gl(res):
+    """gl reports FALLBACK while a headset runs: SCREENS, IMAGES and all
+    blend flags stay clear."""
+    errors = []
+    status = STATUS_RE.findall(res.log)
+    if not status or status[-1][4] != '0' or status[-1][5] != '0':
+        errors.append('status %s, want screens=0 images=0' % status[-1:])
+    blend = BLEND_RE.findall(res.log)
+    if not blend or blend[-1] != '0':
+        errors.append('blend status %s, want 0' % blend[-1:])
+    fr = last_snap(res)
+    if not fr:
+        return errors + no_quads(res)
+    for x in quads(fr):
+        if sized(x, STACK_XR_SIZE):
+            errors.append('gl fallback quad took stack bounds size %s'
+                          % (x['size'],))
+    return errors
+
+
+SCREEN_STACK_CASES = [
+    {'name': 'screens-stack-xr', 'map': '3ds',
+     'options': {'video_views_test_screens': 'stack_xr'}, 'steps': SETTLE,
+     'check': check_screens_stack_xr},
+    {'name': 'screens-stack-laser', 'map': '3ds',
+     'options': {'video_views_test_screens': 'stack_xr'},
+     'settings': {'video_openxr_laser': '1'},
+     'steps': [('wait', 6),
+               ('script', 'aim right 0.48 0.0 -0.3 0.48 0.0 -1.8'),
+               ('wait', 1),
+               ('script', 'aim right -0.64 0.0 -0.3 -0.64 0.0 -1.8'),
+               ('wait', 1),
+               ('script', 'aim right 0.0 0.0 -0.3 0.0 0.0 -1.8'),
+               ('wait', 2)],
+     'check': check_screens_stack_laser},
+    {'name': 'screens-stack-tracked', 'map': '3ds',
+     'options': {'video_views_test_vr': 'local',
+                 'video_views_test_screens': 'stack_tracked'},
+     'steps': SETTLE, 'check': check_screens_stack_tracked},
+    {'name': 'screens-stack-tracked-fallback', 'map': '3ds',
+     'options': {'video_views_test_vr': 'local',
+                 'video_views_test_screens': 'stack_tracked'},
+     'script': 'fail eyes\n', 'steps': SETTLE,
+     'check': check_screens_stack_tracked_fallback},
+]
+
 
 # ---- Edit Screens ----
 # The 3DS quads as in the laser cases. While editing, the menu's quad is
@@ -9357,11 +9543,15 @@ GL_EXTRA = [
     {'name': 'screens-image-gl', 'map': 'ds',
      'options': {'video_views_test_screens': 'image'}, 'steps': SETTLE,
      'check': check_screens_image_gl},
+    {'name': 'screens-stack-gl', 'map': '3ds',
+     'options': {'video_views_test_screens': 'stack_xr'}, 'steps': SETTLE,
+     'check': check_screens_stack_gl},
 ]
 CASES += CUSTOM_CASES
 CASES += SCREENS_CASES
 CASES += SCREEN_SHADER_CASES
 CASES += SCREEN_IMAGE_SHADER_CASES
+CASES += SCREEN_STACK_CASES
 CASES += EDIT_CASES
 
 # The cases each GL driver's lanes run, by name in CASES or GL_EXTRA.
@@ -9423,7 +9613,7 @@ GL_BASE = {
            'tracked-reinit-resized', 'tracked-reinit-paused',
            'tracked-reinit-local', 'tracked-reinit-local-hw',
            'tracked-reinit-poses', 'tracked-reinit-paused-hw',
-           'screens-image-gl'],
+           'screens-image-gl', 'screens-stack-gl'],
 }
 # The edit cases whose work is a host's or a driver's own: the plan and
 # its edit count, the hold and hand-over, the outlines, the handle and
@@ -9444,6 +9634,7 @@ for custom_driver in GL_BASE:
 GL_BASE['glcore'] += GL_EDIT_MENU
 GL_BASE['glcore'] += [c['name'] for c in SCREEN_SHADER_CASES]
 GL_BASE['glcore'] += [c['name'] for c in SCREEN_IMAGE_SHADER_CASES]
+GL_BASE['glcore'] += [c['name'] for c in SCREEN_STACK_CASES]
 
 # Where a GL host's answer is its own, by driver.
 GL_CHECKS = {
@@ -9516,7 +9707,7 @@ GL_ONLY = {'gl-glx': ('3ds-stereo', 'no-map', 'menu', 'menu-closes',
                       'tracked', 'tracked-menu', 'tracked-recenter',
                       'tracked-reinit', 'pace-2', 'session-lost',
                       'hw-teardown') + tuple(c['name'] for c in CUSTOM_CASES)
-            + ('edit-grab', 'screens-image-gl')}
+            + ('edit-grab', 'screens-image-gl', 'screens-stack-gl')}
 
 
 def gl_cases():
