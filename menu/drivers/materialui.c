@@ -3700,11 +3700,13 @@ disabled:
 /* > Returns number of lines in a string */
 static uint8_t materialui_count_lines(const char *str)
 {
-   unsigned c     = 0;
-   uint8_t lines  = 1;
+   uint8_t lines = 1;
 
-   for (c = 0; str[c]; c++)
-      lines += (str[c] == '\n');
+   while ((str = strchr(str, '\n')) != NULL)
+   {
+      lines++;
+      str++;
+   }
    return lines;
 }
 
@@ -3728,6 +3730,12 @@ static const char *materialui_sublabel_view(const materialui_handle_t *mui,
    size_t len = strlen(entry->sublabel);
    /* At exactly the column limit a space may still become a break. */
    if (columns > 0 && len < (size_t)columns)
+      return entry->sublabel;
+
+   /* Standard wrapping only replaces ASCII spaces. Paths and IDs
+    * without any can be drawn and measured directly, even when long.
+    * Wide-glyph wrapping can insert breaks between characters. */
+   if (mui->word_wrap == word_wrap && !memchr(entry->sublabel, ' ', len))
       return entry->sublabel;
 
    entry->label[0] = '\0';

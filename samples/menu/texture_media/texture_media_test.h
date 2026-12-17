@@ -115,6 +115,16 @@ static void test_sublabel_view(materialui_handle_t *mui)
    CHECK("short sublabel borrows text and preserves explicit lines",
          view == entry.sublabel && materialui_count_lines(view) == 2
          && !strcmp(entry.label, "untouched"));
+   mui->word_wrap = word_wrap;
+   strlcpy(entry.sublabel, "folder/subfolder/game.zip", sizeof(entry.sublabel));
+   view = materialui_sublabel_view(mui, &entry, 5);
+   CHECK("unbroken path sublabel borrows source beyond column limit",
+         view == entry.sublabel && materialui_count_lines(view) == 1
+         && !strcmp(entry.label, "untouched"));
+   strlcpy(entry.sublabel, "first\n\nsecond\n", sizeof(entry.sublabel));
+   view = materialui_sublabel_view(mui, &entry, 3);
+   CHECK("unbroken sublabel preserves blank and trailing lines",
+         view == entry.sublabel && materialui_count_lines(view) == 4);
    strlcpy(entry.sublabel, "one two", sizeof(entry.sublabel));
    view = materialui_sublabel_view(mui, &entry, 7);
    CHECK("exact width sublabel still wraps",
