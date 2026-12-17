@@ -2478,6 +2478,7 @@ static void wdmks_store_pcm(wdmks_t *w, unsigned char *dst,
 static ssize_t wdmks_rt_write(wdmks_t *w, const unsigned char *src,
       size_t size)
 {
+   size -= size % w->frame_bytes;
 #ifdef HAVE_THREADS
    /* The refill thread owns the register, the accounting and the
     * mapped loop; this side owns the ring. The park is on ring room
@@ -2557,7 +2558,6 @@ static ssize_t wdmks_rt_write(wdmks_t *w, const unsigned char *src,
     * was taken is returned instead, which is a short write. */
    unsigned laps = WDMKS_WAIT_LAPS;
 
-   size -= size % w->frame_bytes;
    while (done < size)
    {
       size_t chunk;

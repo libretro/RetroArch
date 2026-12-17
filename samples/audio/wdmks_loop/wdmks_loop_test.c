@@ -284,6 +284,10 @@ static void run_fragment_wait(void)
       retro_atomic_store_release_int(&w.rt_run, 1);
       wait_model = &w;
       wait_elapsed = 0;
+      retro_spsc_skip(&w.rt_ring, FRAME);
+      check(wdmks_write(&w, tone, FRAME + 1) == FRAME
+            && !wait_elapsed && !wdmks_rt_ring_room(&w),
+            "filling the last frame never parks for a trailing byte");
       if (mode == 0)
          check(wdmks_wait_writable(&w, sizeof(tone)) >= sizeof(tone),
                "writable wait survives a normal fragment");
