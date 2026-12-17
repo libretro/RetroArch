@@ -1155,16 +1155,12 @@ struct audio_transfer_opus
    struct audio_transfer_time time;
    int yielded;
 
-   /* Pending output has ROPUS_MAX_FRAME * channels interleaved samples.
-    * pend_samples is passed to the decoder as its output capacity.
-    * fmt latches one pipeline; pend_elem records its 2- or 4-byte element.
-    * Rewinding to frame 0 clears fmt, so changing pipelines afterwards
-    * reallocates the buffer rather than reinterpreting its contents. */
+   /* Only buffered packets need storage. Rewind clears pending frames
+    * and permits a sample format change, so track capacity in bytes. */
    size_t      pend_frames;
    size_t      pend_pos;
    void       *pend;        /* int16_t* when fmt 1, float* when fmt 2  */
-   size_t      pend_elem;   /* sizeof the element pend holds, 0 if none */
-   size_t      pend_samples;/* room at pend, in interleaved samples     */
+   size_t      pend_bytes;
 };
 
 /* Opus packet duration in 48 kHz frames from the TOC (RFC 6716 s3). */
@@ -6957,31 +6953,14 @@ static int audio_transfer_opus_fill_into(struct audio_transfer_opus *op,
    int      into    = 0;
    size_t elem = (fmt == 1) ? sizeof(int16_t) : sizeof(float);
 
-   /* The decoder writes ROPUS_MAX_FRAME * channels samples into
-    * this and is given no bound, so the buffer is made to fit before
-    * the first packet of a format goes through it.  A format change
-    * can only follow a rewind, which leaves nothing pending. */
-   if (!op->pend || op->pend_elem != elem)
-   {
-      if (!op->channels)
-         return -1;
-      free(op->pend);
-      op->pend_elem    = 0;
-      op->pend_samples = 0;
-      if (!(op->pend = calloc((size_t)ROPUS_MAX_FRAME
-                  * (size_t)op->channels, elem)))
-         return -1;
-      op->pend_elem    = elem;
-      op->pend_samples = (size_t)ROPUS_MAX_FRAME * (size_t)op->channels;
-      op->pend_frames = 0;
-      op->pend_pos    = 0;
-   }
+   if (!op->channels)
+      return -1;
 
    while (op->pend_frames == 0)
    {
       const uint8_t *pdata;
       uint32_t plen;
-      int64_t  pad = 0;
+      int64_t  pad = 0, count;
       int r;
       unsigned skip;
       if (op->time.enabled && op->time.eof) return 0;
@@ -7001,10 +6980,10 @@ static int audio_transfer_opus_fill_into(struct audio_transfer_opus *op,
          if (!r && op->time.enabled) { op->time.eof = 1; op->wall = 0; }
          return r;
       }
+      count = audio_transfer_opus_pkt_frames(pdata, plen);
       into = 0;
       if (dst && !op->preskip_left)
       {
-         int64_t count = audio_transfer_opus_pkt_frames(pdata, plen);
          if (count > 0 && (uint64_t)count <= room)
          {
             if (!op->time.enabled)
@@ -7029,18 +7008,29 @@ static int audio_transfer_opus_fill_into(struct audio_transfer_opus *op,
             r = ropus_decode_f32(op->handle, pdata, plen,
                   (float*)dst, room * op->channels);
       }
-      /* Refused for room before anything was decoded: the TOC
-       * undercounted a malformed packet, which pending can still take
-       * and the decoder then judges as it always has. */
+      /* Reserve only a whole packet, growing on demand. Keep maximum
+       * room for a refused direct write or an unusable duration. */
       if (r == ROPUS_ERR_ROOM)
       {
+         size_t frames = into || count <= 0 || count > ROPUS_MAX_FRAME
+               ? ROPUS_MAX_FRAME : (size_t)count;
+         size_t bytes = frames * op->channels * elem;
+         if (bytes > op->pend_bytes)
+         {
+            void *pending = malloc(bytes);
+            if (!pending)
+               return -1;
+            free(op->pend);
+            op->pend = pending;
+            op->pend_bytes = bytes;
+         }
          into = 0;
          if (fmt == 1)
             r = ropus_decode_s16(op->handle, pdata, plen,
-                  (int16_t*)op->pend, op->pend_samples);
+                  (int16_t*)op->pend, op->pend_bytes / elem);
          else
             r = ropus_decode_f32(op->handle, pdata, plen,
-                  (float*)op->pend, op->pend_samples);
+                  (float*)op->pend, op->pend_bytes / elem);
       }
       if (r < 0)
          return -1;
