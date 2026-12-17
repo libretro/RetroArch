@@ -596,8 +596,6 @@ typedef struct
    float delay_timer;
    float alpha;
    char str[MENU_LABEL_MAX_LENGTH];
-   char runtime_fallback_str[NAME_MAX_LENGTH];
-   char last_played_fallback_str[NAME_MAX_LENGTH];
 } materialui_status_bar_t;
 
 /* Contains the playlist filename and texture pointer
@@ -4591,6 +4589,21 @@ static bool materialui_render_process_entry_playlist_dual_icon(
    return true;
 }
 
+/* Playlist values already include their labels. Only build a translated
+ * fallback when needed, directly in the cached status text. */
+static void materialui_append_metadata(char *dst, size_t size, size_t *len,
+      const char *value, enum msg_hash_enums label)
+{
+   strlcpy_append(dst, size, len, MUI_TICKER_SPACER);
+   if (!value || !*value)
+   {
+      strlcpy_append(dst, size, len, msg_hash_to_str(label));
+      strlcpy_append(dst, size, len, " ");
+      value = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DISABLED);
+   }
+   strlcpy_append(dst, size, len, value);
+}
+
 /* Used for 'desktop'-layout playlists
  * > MUI_LIST_VIEW_PLAYLIST_THUMB_DESKTOP
  * Always returns true */
@@ -4717,35 +4730,11 @@ static bool materialui_render_process_entry_playlist_desktop(
                if (PLAYLIST_RUNTIME_STATUS(entry) == PLAYLIST_RUNTIME_UNKNOWN)
                   runtime_update_playlist(mui->playlist, playlist_idx);
 
-               if (entry->runtime_str && *entry->runtime_str)
-                  runtime_str = entry->runtime_str;
-
-               if (entry->last_played_str && *entry->last_played_str)
-                  last_played_str = entry->last_played_str;
+               runtime_str = entry->runtime_str;
+               last_played_str = entry->last_played_str;
             }
 
-            /* Set fallback strings, if required */
-            if (!runtime_str || !*runtime_str)
-               runtime_str = mui->status_bar.runtime_fallback_str;
-
-            if (!last_played_str || !*last_played_str)
-               last_played_str = mui->status_bar.last_played_fallback_str;
-
-            /* Generate metadata string.
-             *
-             * Pre-conversion this used the unsafe pattern
-             *   _len += strlcpy(buf + _len, src, sizeof(buf) - _len)
-             * which is NOT self-bounding: strlcpy returns
-             * strlen(src), not bytes-actually-written, so on a
-             * truncating call (long core_name from a crafted
-             * playlist entry, long runtime / last-played strings,
-             * verbose locale, ...) _len overshoots
-             * sizeof(status_bar.str), the next len-_len subtraction
-             * underflows size_t to ~SIZE_MAX, and the subsequent
-             * strlcpy treats the destination as essentially
-             * infinite.  Adjacent struct fields
-             * (runtime_fallback_str, last_played_fallback_str,
-             * ...) get corrupted on the heap. */
+            /* Keep the write position bounded even if a field is truncated. */
             _len = 0;
             strlcpy_append(mui->status_bar.str, sizeof(mui->status_bar.str),
                   &_len, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_SUBLABEL_CORE));
@@ -4753,14 +4742,10 @@ static bool materialui_render_process_entry_playlist_desktop(
                   &_len, " ");
             strlcpy_append(mui->status_bar.str, sizeof(mui->status_bar.str),
                   &_len, core_name);
-            strlcpy_append(mui->status_bar.str, sizeof(mui->status_bar.str),
-                  &_len, MUI_TICKER_SPACER);
-            strlcpy_append(mui->status_bar.str, sizeof(mui->status_bar.str),
-                  &_len, runtime_str);
-            strlcpy_append(mui->status_bar.str, sizeof(mui->status_bar.str),
-                  &_len, MUI_TICKER_SPACER);
-            strlcpy_append(mui->status_bar.str, sizeof(mui->status_bar.str),
-                  &_len, last_played_str);
+            materialui_append_metadata(mui->status_bar.str, sizeof(mui->status_bar.str),
+                  &_len, runtime_str, MENU_ENUM_LABEL_VALUE_PLAYLIST_SUBLABEL_RUNTIME);
+            materialui_append_metadata(mui->status_bar.str, sizeof(mui->status_bar.str),
+                  &_len, last_played_str, MENU_ENUM_LABEL_VALUE_PLAYLIST_SUBLABEL_LAST_PLAYED);
 
             /* All metadata is cached */
             mui->flags |= MUI_FLAG_STATUSBAR_CACHED;
@@ -10291,8 +10276,6 @@ static void materialui_status_bar_init(materialui_handle_t *mui,
    mui->status_bar.alpha                       = 0.0f;
    mui->status_bar.height                      = 0;
    mui->status_bar.str[0]                      = '\0';
-   mui->status_bar.runtime_fallback_str[0]     = '\0';
-   mui->status_bar.last_played_fallback_str[0] = '\0';
 
    /* Determine enable state */
    if (    (mui->list_view_type == MUI_LIST_VIEW_PLAYLIST_THUMB_DESKTOP)
@@ -10302,34 +10285,7 @@ static void materialui_status_bar_init(materialui_handle_t *mui,
       mui->flags &= ~MUI_FLAG_STATUSBAR_ENABLED;
 
    if (mui->flags & MUI_FLAG_STATUSBAR_ENABLED)
-   {
-      size_t _len;
-      /* Determine status bar height */
       mui->status_bar.height = (unsigned)(((float)mui->font_data.hint.line_height * 1.6f) + 0.5f);
-
-      /* Cache fallback runtime/last played strings
-       * (Why do we do this here instead of once in
-       *  materialui_init()? Because re-caching the
-       *  values each time allows us to handle changes
-       *  in user interface language settings) */
-      _len = strlcpy(mui->status_bar.runtime_fallback_str,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_SUBLABEL_RUNTIME),
-            sizeof(mui->status_bar.runtime_fallback_str));
-      mui->status_bar.runtime_fallback_str[  _len] = ' ';
-      mui->status_bar.runtime_fallback_str[++_len] = '\0';
-      strlcpy(mui->status_bar.runtime_fallback_str + _len,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DISABLED),
-            sizeof(mui->status_bar.runtime_fallback_str) - _len);
-
-      _len = strlcpy(mui->status_bar.last_played_fallback_str,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_SUBLABEL_LAST_PLAYED),
-            sizeof(mui->status_bar.last_played_fallback_str));
-      mui->status_bar.last_played_fallback_str[  _len] = ' ';
-      mui->status_bar.last_played_fallback_str[++_len] = '\0';
-      strlcpy(mui->status_bar.last_played_fallback_str + _len,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DISABLED),
-            sizeof(mui->status_bar.last_played_fallback_str) - _len);
-   }
 }
 
 /* Determines appropriate thumbnail dimensions based
@@ -11137,8 +11093,6 @@ static void *materialui_init(void **userdata, bool video_is_threaded)
    /* Ensure status bar has sane initial values */
    mui->status_bar.height                      = 0;
    mui->status_bar.str[0]                      = '\0';
-   mui->status_bar.runtime_fallback_str[0]     = '\0';
-   mui->status_bar.last_played_fallback_str[0] = '\0';
 
    /* Initialise playlist icon list */
    mui->textures.playlist.size                 = 0;

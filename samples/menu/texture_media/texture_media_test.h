@@ -213,6 +213,36 @@ static void test_render_row(materialui_handle_t *mui, void *userdata,
    (*count)++;
 }
 
+static void test_materialui_metadata(void)
+{
+   char text[MENU_LABEL_MAX_LENGTH] = "Core";
+   char expected[MENU_LABEL_MAX_LENGTH];
+   char small[6] = "Core";
+   size_t len = 4;
+   materialui_append_metadata(text, sizeof(text), &len, "Runtime: 1h",
+         MENU_ENUM_LABEL_VALUE_PLAYLIST_SUBLABEL_RUNTIME);
+   materialui_append_metadata(text, sizeof(text), &len, "",
+         MENU_ENUM_LABEL_VALUE_PLAYLIST_SUBLABEL_LAST_PLAYED);
+   snprintf(expected, sizeof(expected), "Core%sRuntime: 1h%s%s %s",
+         MUI_TICKER_SPACER, MUI_TICKER_SPACER,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_SUBLABEL_LAST_PLAYED),
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DISABLED));
+   CHECK("Metadata keeps available fields and translates empty ones",
+         !strcmp(text, expected) && len == strlen(text));
+   len = 4;
+   materialui_append_metadata(text, sizeof(text), &len, NULL,
+         MENU_ENUM_LABEL_VALUE_PLAYLIST_SUBLABEL_RUNTIME);
+   snprintf(expected, sizeof(expected), "Core%s%s %s", MUI_TICKER_SPACER,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_SUBLABEL_RUNTIME),
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DISABLED));
+   CHECK("Metadata handles missing runtime", !strcmp(text, expected));
+   len = 4;
+   materialui_append_metadata(small, sizeof(small), &len, NULL,
+         MENU_ENUM_LABEL_VALUE_PLAYLIST_SUBLABEL_RUNTIME);
+   CHECK("Metadata stops at the destination limit",
+         len == sizeof(small) - 1 && !small[len]);
+}
+
 static void test_materialui_font_paths(void)
 {
    materialui_font_paths_t paths;
@@ -283,6 +313,7 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
          mui->flags = saved_flags;
          mui->entry_index_offset = saved_offset;
       }
+      test_materialui_metadata();
       test_materialui_font_paths();
       {
          font_data_t *saved_font = mui->font_data.list.font;
