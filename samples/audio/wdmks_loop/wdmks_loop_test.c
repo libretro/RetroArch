@@ -66,12 +66,18 @@ retro_time_t      test_mark_to_usec(retro_perf_tick_t span);
 
 /* A packet goes to a device that takes it at once. */
 static unsigned ioctl_calls;
+static bool report_zero_position;
 static BOOL test_ioctl(HANDLE h, DWORD code, LPVOID in, DWORD in_size,
       LPVOID out, DWORD out_size, LPDWORD returned, LPOVERLAPPED ov)
 {
    (void)h; (void)code; (void)in; (void)in_size;
    (void)out; (void)out_size; (void)returned; (void)ov;
    ioctl_calls++;
+   if (report_zero_position && out && returned && !ov)
+   {
+      memset(out, 0, out_size);
+      *returned = out_size;
+   }
    return TRUE;
 }
 #define DeviceIoControl test_ioctl
@@ -1106,7 +1112,15 @@ static void run_lend(void)
    memcpy(region, tone, got);
    check(wdmks_write_end(&w, got) == (ssize_t)got, "and publishes it");
    check(retro_spsc_read_avail(&w.rt_ring) == got, "into the ring");
-   wdmks_rt_pump_once(&w);
+   {
+      unsigned calls = ioctl_calls;
+      w.rt_pos = NULL;
+      report_zero_position = true;
+      check(wdmks_rt_pump_once(&w) == got && ioctl_calls == calls + 1,
+            "one position ioctl supplies both clock and room for the refill");
+      report_zero_position = false;
+      w.rt_pos = &fake_pos;
+   }
    check(find_in_loop(&w, tone, got) < w.rt_size,
          "the pump moves it into the loop unchanged");
 

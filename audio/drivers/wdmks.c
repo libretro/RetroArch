@@ -2630,6 +2630,7 @@ static size_t wdmks_rt_pump_once(wdmks_t *w)
 {
    size_t room;
    size_t have;
+   bool sampled_loop = false;
 
    /* The absolute position where the miniport gives one - it cannot
     * wrap - and the register's accumulation otherwise. Both feed the
@@ -2645,6 +2646,7 @@ static size_t wdmks_rt_pump_once(wdmks_t *w)
       }
       else if (wdmks_rt_play_offset(w, &now))
       {
+         sampled_loop = true;
          wdmks_clock_sample(w, w->rt_played);
          retro_atomic_store_release_64(&w->rt_frames_pub,
                (int64_t)w->rt_played);
@@ -2652,7 +2654,8 @@ static size_t wdmks_rt_pump_once(wdmks_t *w)
    }
    retro_atomic_store_release_int(&w->clk_ppm_pub, w->clk_ppm);
 
-   room = wdmks_rt_free(w);
+   /* The fallback clock sample also advanced the loop cursors. */
+   room = sampled_loop ? wdmks_rt_room(w) : wdmks_rt_free(w);
    have = retro_spsc_read_avail(&w->rt_ring);
    if (have > room)
       have = room;
