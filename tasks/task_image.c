@@ -453,9 +453,8 @@ typedef struct
 
 typedef struct
 {
-   retro_task_t *task;
-   task_image_set_cb_t cb;
    uint64_t tag;
+   task_image_set_cb_t cb;
    image_texture_request_t req;
    unsigned n;
    unsigned upscale_threshold;
@@ -481,7 +480,8 @@ static bool task_image_set_cancelled(void *ud)
  * decode both stop once the set is cancelled. */
 static void task_image_set_one(unsigned i, void *ud)
 {
-   task_image_set_t      *set  = (task_image_set_t*)ud;
+   retro_task_t          *task = (retro_task_t*)ud;
+   task_image_set_t      *set  = (task_image_set_t*)task->state;
    task_image_set_item_t *item = task_image_set_items(set) + i;
    enum image_type_enum type   = image_texture_get_type(item->path);
    struct data_transfer *dt;
@@ -494,7 +494,7 @@ static void task_image_set_one(unsigned i, void *ud)
    memset(&art, 0, sizeof(art));
    item->png_probe = -1;
    if (     (type == IMAGE_TYPE_NONE && !artwork)
-         || task_image_set_cancelled(set->task)
+         || task_image_set_cancelled(task)
          || !(dt = task_image_transfer_open(item->path)))
       return;
    if (artwork)
@@ -502,7 +502,7 @@ static void task_image_set_one(unsigned i, void *ud)
       int result = 0;
       do
       {
-         if (task_image_set_cancelled(set->task)) break;
+         if (task_image_set_cancelled(task)) break;
          ptr = data_transfer_ptr(dt, &len);
          result = task_image_art_scan(&art, ptr, len, data_transfer_avail(dt));
          if (art.skip_to)
@@ -515,7 +515,7 @@ static void task_image_set_one(unsigned i, void *ud)
                || data_transfer_failed(dt) || data_transfer_capped(dt)) break;
          data_transfer_iterate(dt, 65536);
       } while (true);
-      if (task_image_set_cancelled(set->task) || result != 1)
+      if (task_image_set_cancelled(task) || result != 1)
       {
          task_image_art_free(&art);
          data_transfer_free(dt);
@@ -535,7 +535,7 @@ static void task_image_set_one(unsigned i, void *ud)
    {
       if (image_texture_load_buffer_sink_probe(dt, &kept, item->img,
                type, ptr, len, &set->req, task_image_set_cancelled,
-               set->task, &item->png_probe, set->downscale_cap,
+               task, &item->png_probe, set->downscale_cap,
                &image_texture_downscale_sink))
          image_texture_scale(item->img,
                set->upscale_threshold, set->downscale_cap);
@@ -563,9 +563,8 @@ static void task_image_set_handler(retro_task_t *task)
    gfx_surface_query_requirements(0, &want);
    gfx_surface_image_request(&set->req, want.rgba,
          (set->flags & IMAGE_FLAG_WANT_HDR) ? GFX_SURFACE_REQ_HDR : 0);
-   set->task                = task;
 
-   image_texture_set_run_ex(set->n, task_image_set_one, set,
+   image_texture_set_run_ex(set->n, task_image_set_one, task,
          data_transfer_pool_flush);
    task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
 }
