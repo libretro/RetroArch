@@ -549,13 +549,15 @@ static INLINE void audio_layout_expand(int16_t *out, unsigned oc,
    }
 }
 
-/* Both 5.1 layouts store FL, FR, FC, LFE, then a surround pair.
+/* Quad stores FL, FR, then the back pair.
+ * Both 5.1 layouts store FL, FR, FC, LFE, then a surround pair.
  * The 7.1 layout adds another surround pair at the end.
  * Recorder folds quantize each input before weighting and truncate
  * each contribution separately. */
 static INLINE void audio_layout_record_surround_stereo(int16_t *out,
       const int16_t *in, const float *fin, size_t frames, unsigned channels)
 {
+   const unsigned surround = channels == 4 ? 2 : 4;
    size_t f;
    for (f = 0; f < frames; f++, out += 2)
    {
@@ -564,9 +566,9 @@ static INLINE void audio_layout_record_surround_stereo(int16_t *out,
       {
          l = audio_float_to_s16_sat(fin[0]);
          r = audio_float_to_s16_sat(fin[1]);
-         center = audio_float_to_s16_sat(fin[2]);
-         sl = audio_float_to_s16_sat(fin[4]);
-         sr = audio_float_to_s16_sat(fin[5]);
+         center = channels == 4 ? 0 : audio_float_to_s16_sat(fin[2]);
+         sl = audio_float_to_s16_sat(fin[surround]);
+         sr = audio_float_to_s16_sat(fin[surround + 1]);
          if (channels == 8)
          {
             l += (int32_t)(audio_float_to_s16_sat(fin[6]) * DOWNMIX_MINUS_3DB);
@@ -578,9 +580,9 @@ static INLINE void audio_layout_record_surround_stereo(int16_t *out,
       {
          l = in[0];
          r = in[1];
-         center = in[2];
-         sl = in[4];
-         sr = in[5];
+         center = channels == 4 ? 0 : in[2];
+         sl = in[surround];
+         sr = in[surround + 1];
          if (channels == 8)
          {
             l += (int32_t)(in[6] * DOWNMIX_MINUS_3DB);
@@ -669,6 +671,11 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
    if (in_layout == AUDIO_LAYOUT_5POINT1_SURROUND && out_layout == AUDIO_LAYOUT_7POINT1)
    {
       audio_layout_expand(out, 8, in, fin, 6, 4, frames);
+      return;
+   }
+   if (out_layout == AUDIO_LAYOUT_STEREO && in_layout == AUDIO_LAYOUT_QUAD)
+   {
+      audio_layout_record_surround_stereo(out, in, fin, frames, 4);
       return;
    }
    if (out_layout == AUDIO_LAYOUT_STEREO &&
