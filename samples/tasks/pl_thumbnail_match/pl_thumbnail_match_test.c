@@ -3811,6 +3811,12 @@ static void lane_query_growth(void)
    oom_size = sizeof(struct gtm_parse) + bytes;
    CHECK(gfx_thumbnail_match_single("One.png", names, 1, false)
          && !oom_hits, "exact filename skips parse allocation");
+   names[0] = "A&";
+   CHECK(gfx_thumbnail_match_single("A_.png", names, 1, false)
+         && !oom_hits, "even stem with scrubbed final byte");
+   names[0] = "?";
+   CHECK(gfx_thumbnail_match_single("_.png", names, 1, false)
+         && !oom_hits, "single scrubbed byte");
    names[0] = "A&B";
    oom_size = sizeof(struct gtm_parse) + 2 * bytes;
    CHECK(gfx_thumbnail_match_single("A_B.png", names, 2, true)
