@@ -435,7 +435,8 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
    int pcm_tail = mbaff_mode == 9 || mbaff_mode == 10;
    int pcm_prefix = mbaff_mode == 11 || mbaff_mode == 12;
    int dc_prefix = mbaff_mode == 13 || mbaff_mode == 14;
-   int chroma_dc = mb_type == 7;
+   int chroma_dc = mb_type == 7 || mb_type == 23;
+   int empty_ac = mb_type == 15 || mb_type == 23;
    int mbaff = mbaff_mode != 0;
    int field_pair = mbaff_mode >= 2 && mbaff_mode != 8 && mbaff_mode != 10 && mbaff_mode != 12 && mbaff_mode != 14;
    int predict_pair = mbaff_mode >= 3, filter_pair = mbaff_mode >= 4 && mbaff_mode <= 6;
@@ -469,7 +470,7 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
    for (mb = 0; mb <= mbaff; mb++)
    {
       bw_ue(&w, mb_type);
-      if (mb_type == 3 || chroma_dc)
+      if (mb_type != 25)
       {
          if (format != 3) bw_ue(&w, 0); /* DC chroma prediction */
          bw_se(&w, 0); /* mb_qp_delta */
@@ -480,6 +481,7 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
             bw_bit(&w, 1);      /* total_zeros = 0 */
          }
          else bw_bit(&w, 1); /* zero luma DC coefficients */
+         if (empty_ac) bw_fixed(&w, 0xffff, 16); /* sixteen zero luma AC tokens */
          if (chroma_dc)
          {
             for (c = 1; c < 3; c++)
@@ -489,7 +491,15 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
                bw_bit(&w, 1); /* total_zeros = 0 */
             }
          }
-         if (format == 3) bw_fixed(&w, 3, 2); /* and Cb / Cr DC */
+         if (empty_ac)
+         {
+            for (c = 1; c < 3; c++)
+            {
+               if (format == 3) bw_bit(&w, 1); /* zero chroma DC */
+               for (i = 0; i < cw * ch / 16; i++) bw_bit(&w, 1);
+            }
+         }
+         else if (format == 3) bw_fixed(&w, 3, 2); /* and Cb / Cr DC */
       }
       else while (w.pos & 7) bw_bit(&w, 0);
       for (c = 0; mb_type == 25 && c < 3; c++)
@@ -663,7 +673,7 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
       char label[112];
       snprintf(label, sizeof(label), "mixed-depth %dY/%dC %s %s%s",
             ybits, cbits, format == 3 ? "4:4:4" : format == 2 ? "4:2:2" : "4:2:0",
-            chroma_dc ? "Intra16 chroma DC" : mb_type == 3 ? "Intra16 DC prediction" : "PCM with retained planes", mixed_pairs ? (field_pair ? " (field to frame)" : " (frame to field)") : two_slices ? (mbaff_mode == 5 ? " (across slices)" : " (within slices)") : filter_pair ? " (field deblocking)" : predict_pair ? " (horizontal field prediction)" : field_pair ? " (field pair)" : mbaff ? " (frame pair)" : "");
+            empty_ac ? "Intra16 zero AC tokens" : chroma_dc ? "Intra16 chroma DC" : mb_type == 3 ? "Intra16 DC prediction" : "PCM with retained planes", mixed_pairs ? (field_pair ? " (field to frame)" : " (frame to field)") : two_slices ? (mbaff_mode == 5 ? " (across slices)" : " (within slices)") : filter_pair ? " (field deblocking)" : predict_pair ? " (horizontal field prediction)" : field_pair ? " (field pair)" : mbaff ? " (frame pair)" : "");
       check(label, ok);
    }
    if (v) rh264_video_close(v);
@@ -930,6 +940,8 @@ int main(void)
          mixed_depth_case(10, 8, format, 25, 12);
          mixed_depth_case(8, 10, format, 3, 13);
          mixed_depth_case(10, 8, format, 3, 14);
+         mixed_depth_case(8, 10, format, format == 3 ? 15 : 23, 13);
+         mixed_depth_case(10, 8, format, format == 3 ? 15 : 23, 14);
          if (format != 3)
          {
             mixed_depth_case(8, 10, format, 7, 13);

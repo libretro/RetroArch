@@ -46,7 +46,7 @@
  * (mixed pictures allow filtering within uniform-mode slices; a slice
  * mixing field and frame pairs requires disabled deblocking). Prediction
  * may cross a mode switch after an all-PCM prefix or a prefix of Intra16
- * macroblocks without coded AC on any plane. Otherwise
+ * macroblocks with zero AC coefficients on every plane. Otherwise
  * only PCM is supported after the switch. Frame-coded
  * MBAFF pairs decode, as do CAVLC I/P field pictures.
  *
