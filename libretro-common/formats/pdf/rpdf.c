@@ -1,6 +1,8 @@
 /* Classic single-section PDF reader for uncompressed vector pages. */
 #include <formats/rpdf.h>
 #include <formats/rjpeg.h>
+#include <formats/rjbig2.h>
+#include <formats/rjp2.h>
 #include <gfx/font/rtt.h>
 #include <encodings/deflate.h>
 #include "rpdf_font.h"
@@ -1129,16 +1131,33 @@ static uint8_t *rpdf_image_row(void *user, unsigned y)
 }
 
 /* A single filter can be a name or a one-element filter array. */
-static int rpdf_is_dct_stream(const rpdf_t *p, const char *obj)
+static int rpdf_has_filter(const rpdf_t *p, const char *obj, const char *name)
 {
    const char *filter = rpdf_resolve(p, rpdf_field(obj, "/Filter"));
    const char *end;
    if (!filter || *filter != '[')
-      return rpdf_match_name(filter, "/DCTDecode") != NULL;
+      return rpdf_match_name(filter, name) != NULL;
    filter = rpdf_dict_space(filter + 1);
    end = rpdf_skip_value(filter, 0);
    return end && *rpdf_dict_space(end) == ']' &&
-         rpdf_match_name(rpdf_resolve(p, filter), "/DCTDecode") != NULL;
+         rpdf_match_name(rpdf_resolve(p, filter), name) != NULL;
+}
+
+static uint8_t *rpdf_soft_mask(const rpdf_t *p,const char *ref,
+      unsigned *w,unsigned *h)
+{
+   const char *obj,*data;
+   size_t size;
+   unsigned id;
+   if (!rpdf_reference(&ref,&id)) return NULL;
+   obj=rpdf_object(p,id);
+   if (!rpdf_match_name(rpdf_field(obj,"/Subtype"),"/Image") ||
+       !rpdf_match_name(rpdf_field(obj,"/ColorSpace"),"/DeviceGray") ||
+       !rpdf_has_filter(p,obj,"/JBIG2Decode") ||
+       rpdf_field(obj,"/DecodeParms") || rpdf_field(obj,"/Decode") ||
+       !rpdf_uint_field(obj,"/Width",w) || !rpdf_uint_field(obj,"/Height",h) ||
+       !rpdf_raw_stream(p,id,&data,&size,0)) return NULL;
+   return rjbig2_decode((const uint8_t*)data,size,*w,*h);
 }
 
 static int rpdf_draw_image(const rpdf_t *p, const char *resource,
@@ -1150,19 +1169,43 @@ static int rpdf_draw_image(const rpdf_t *p, const char *resource,
    size_t len;
    struct rpdf_image image = {0,0,NULL};
    struct rjpeg_rows rows = {rpdf_image_size,rpdf_image_row,NULL,&image};
+   uint8_t *mono = NULL, *mask = NULL;
+   unsigned mw=0,mh=0;
+   const char *mask_ref;
    rjpeg_t *decoder;
    int ok;
    if (!resource || !rpdf_reference(&resource,&id)) return 0;
    obj = rpdf_object(p,id);
    if (!rpdf_match_name(rpdf_field(obj,"/Subtype"),"/Image") ||
-       !rpdf_is_dct_stream(p,obj) ||
        !rpdf_uint_field(obj,"/Width",&image.w) ||
        !rpdf_uint_field(obj,"/Height",&image.h) ||
        !rpdf_raw_stream(p,id,&data,&len,0)) return 0;
    if (!sx || !sy) return 1;
-   if (!(decoder = rjpeg_alloc())) return 0;
-   ok = rjpeg_decode_rows(decoder,(const uint8_t*)data,len,false,&rows,&jw,&jh);
-   rjpeg_free(decoder);
+   if (rpdf_has_filter(p,obj,"/DCTDecode"))
+   {
+      if (!(decoder = rjpeg_alloc())) return 0;
+      ok = rjpeg_decode_rows(decoder,(const uint8_t*)data,len,false,&rows,&jw,&jh);
+      rjpeg_free(decoder);
+   }
+   else if (rpdf_has_filter(p,obj,"/JPXDecode"))
+   {
+      jw=image.w; jh=image.h;
+      image.pixels=rjp2_decode((const uint8_t*)data,len,jw,jh);
+      ok=image.pixels!=NULL;
+   }
+   else if (rpdf_has_filter(p,obj,"/JBIG2Decode") &&
+            rpdf_match_name(rpdf_field(obj,"/ColorSpace"),"/DeviceGray") &&
+            !rpdf_field(obj,"/Decode") && !rpdf_field(obj,"/DecodeParms"))
+   {
+      jw = image.w;
+      jh = image.h;
+      mono = rjbig2_decode((const uint8_t*)data,len,jw,jh);
+      ok = mono != NULL;
+   }
+   else return 0;
+   mask_ref=rpdf_field(obj,"/SMask");
+   if (ok && mask_ref && !(mask=rpdf_soft_mask(p,mask_ref,&mw,&mh)))
+      ok=0;
    if (ok)
       for (y = 0; y < h; y++)
       {
@@ -1172,11 +1215,72 @@ static int rpdf_draw_image(const rpdf_t *p, const char *resource,
             {
                double u = (x+0.5-left)/sx;
                if (u >= 0 && u < 1)
-                  pixels[y*w+x] = image.pixels[(unsigned)(v*jh)*jw+(unsigned)(u*jw)];
+               {
+                  unsigned ix = (unsigned)(u*jw), iy = (unsigned)(v*jh);
+                  if (mask)
+                  {
+                     unsigned mx=(unsigned)(u*mw), my=(unsigned)(v*mh);
+                     if (mask[my*((mw+7)/8)+mx/8] & (128u >> (mx%8))) continue;
+                  }
+                  pixels[y*w+x] = mono ? ((mono[iy*((jw+7)/8)+ix/8] &
+                        (128u >> (ix%8))) ? 0 : 0xffffff) : image.pixels[iy*jw+ix];
+               }
             }
       }
+   free(mask);
+   free(mono);
    free(image.pixels);
    return ok;
+}
+
+/* A one-pixel image stencil is a solid or transparent unit rectangle. */
+static const char *rpdf_inline_stencil(const char *s,const char *end,int *paint)
+{
+   char dict[512];
+   const char *start=s,*filter;
+   unsigned width,height,bpc;
+   int high,low;
+   while (s<end)
+   {
+      s=rpdf_content_space(s,end);
+      if (end-s>=2 && !memcmp(s,"ID",2) && rpdf_delimiter(s[2])) break;
+      if (s==end || *s!='/') return NULL;
+      s=rpdf_skip_value(s,0);
+      if (!s || s>=end) return NULL;
+      s=rpdf_skip_value(rpdf_content_space(s,end),0);
+      if (!s || s>end) return NULL;
+   }
+   if (end-s<2 || s-start>(int)sizeof(dict)-5) return NULL;
+   memcpy(dict,"<<",2);
+   memcpy(dict+2,start,s-start);
+   memcpy(dict+2+(s-start),">>",3);
+   filter=rpdf_field(dict,"/F");
+   if (filter && *filter=='[')
+   {
+      const char *item=rpdf_dict_space(filter+1);
+      const char *next=rpdf_skip_value(item,0);
+      if (!next || *rpdf_dict_space(next)!=']') return NULL;
+      filter=item;
+   }
+   if (!rpdf_uint_field(dict,"/W",&width) || width!=1 ||
+       !rpdf_uint_field(dict,"/H",&height) || height!=1 ||
+       !rpdf_uint_field(dict,"/BPC",&bpc) || bpc!=1 ||
+       !rpdf_field(dict,"/IM") || strncmp(rpdf_field(dict,"/IM"),"true",4) ||
+       rpdf_field(dict,"/D") || !rpdf_match_name(filter,"/AHx")) return NULL;
+   s=rpdf_content_space(s+2,end);
+   if (s==end || (high=rpdf_hex_digit(*s++))<0) return NULL;
+   s=rpdf_content_space(s,end);
+   if (s<end && *s!='>')
+   {
+      low=rpdf_hex_digit(*s++);
+      if (low<0) return NULL;
+      s=rpdf_content_space(s,end);
+   }
+   if (s==end || *s++!='>') return NULL;
+   s=rpdf_content_space(s,end);
+   if (end-s<2 || memcmp(s,"EI",2) || !rpdf_delimiter(s[2])) return NULL;
+   *paint=!(high&8);
+   return s+2;
 }
 
 static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int *height, unsigned scale)
@@ -1276,7 +1380,17 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
       /* Large image placement matrices are valid. Keep the smaller
        * coordinate budget for text and vector rasterization. */
       if ((fabs(state.sx)>256 || fabs(state.sy)>256) && *s != '/' &&
-          *s != 'Q' && !(end-s >= 2 && !memcmp(s,"Do",2))) goto fail;
+          *s != 'Q' && !(end-s >= 2 && !memcmp(s,"BI",2)) && !(end-s >= 2 && !memcmp(s,"Do",2))) goto fail;
+      /* Marked-content properties annotate the following drawing commands. */
+      if (!n && end-s >= 2 && !memcmp(s,"<<",2))
+      {
+         const char *after = rpdf_skip_value(s,0);
+         if (!after || after > end) goto fail;
+         s = rpdf_content_space(after,end);
+         if (end-s < 3 || memcmp(s,"BDC",3) || !rpdf_delimiter(s[3])) goto fail;
+         s += 3;
+         continue;
+      }
       if (in_text && (*s == '(' || *s == '<'))
       {
          int hex = *s == '<';
@@ -1361,11 +1475,11 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
                   }
                   ch &= 255;
                }
-               else if (ch == 'n' || ch == 'r' || ch == 't' ||
-                        ch == 'b' || ch == 'f')
+               else if (!state.invisible_text && (ch == 'n' || ch == 'r' || ch == 't' ||
+                        ch == 'b' || ch == 'f'))
                   goto fail; /* No glyph for these control bytes. */
             }
-            if (ch < 32 || ch > 126) goto fail;
+            if (!state.invisible_text && (ch < 32 || ch > 126)) goto fail;
             if (!state.invisible_text && pen*scale < x_max && pen*scale+bitmap_size>=x_min && baseline+bitmap_size>=0 && baseline-bitmap_size<(int)h)
             for (dy=0;dy<bitmap_size;dy++)
                for (dx=0;dx<(bitmap_size+1)/2;dx++)
@@ -1473,6 +1587,12 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
             goto fail;
          state = saved[--saved_count];
       }
+      else if (!n && s-token==3 && !memcmp(token,"EMC",3)) {}
+      else if (in_text && state.invisible_text && s-token==2 &&
+               ((!memcmp(token,"Tz",2) && n==1) || (!memcmp(token,"Tm",2) && n==6)))
+      {
+         if (n==6) { line_x=text_x=args[4]; text_y=args[5]; }
+      }
       else if (s-token==2 && !memcmp(token,"BT",2) && !n)
       {
          in_text=1;
@@ -1485,6 +1605,27 @@ static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int
          memcpy(resource_name,token,s-token);
          resource_name[s-token] = 0;
          continue;
+      }
+      else if (!in_text && !n && s-token==2 && !memcmp(token,"BI",2))
+      {
+         int paint;
+         s=rpdf_inline_stencil(s,end,&paint);
+         if (!s) goto fail;
+         if (paint)
+         {
+            double ax=state.tx-x_min, bx=ax+state.sx;
+            double ay=h-(state.ty-y_min), by=ay-state.sy;
+            int x,y,left=(int)ceil((ax<bx ? ax : bx)-0.5);
+            int right=(int)ceil((ax>bx ? ax : bx)-0.5);
+            int top=(int)ceil((ay<by ? ay : by)-0.5);
+            int bottom=(int)ceil((ay>by ? ay : by)-0.5);
+            if (left<0) left=0;
+            if (right>(int)w) right=(int)w;
+            if (top<0) top=0;
+            if (bottom>(int)h) bottom=(int)h;
+            for (y=top;y<bottom;y++)
+               for (x=left;x<right;x++) pixels[y*w+x]=state.color;
+         }
       }
       else if (!in_text && !n && s-token==2 && !memcmp(token,"Do",2))
       {

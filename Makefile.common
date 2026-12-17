@@ -584,6 +584,8 @@ ifeq ($(HAVE_IMAGEVIEWER), 1)
 endif
 ifneq ($(filter 1,$(HAVE_MENU) $(HAVE_IMAGEVIEWER)),)
    HAVE_RPDF = 1
+   OBJ += $(LIBRETRO_COMM_DIR)/formats/jbig2/rjbig2.o
+   OBJ += $(LIBRETRO_COMM_DIR)/formats/jpeg2000/rjp2.o
    OBJ += $(LIBRETRO_COMM_DIR)/formats/pdf/rpdf.o
 endif
 

@@ -11,6 +11,8 @@ SOURCES := \
 	image_core.c \
 	../../libretro-common/formats/jpeg/rjpeg.c \
 	../../libretro-common/formats/image/image_cms.c \
+	../../libretro-common/formats/jbig2/rjbig2.c \
+	../../libretro-common/formats/jpeg2000/rjp2.c \
 	../../libretro-common/formats/pdf/rpdf.c \
 	../../libretro-common/gfx/font/rtt.c \
 	../../libretro-common/encodings/encoding_deflate.c \
@@ -49,6 +51,10 @@ check-pdf: $(TARGET)
 	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
 		$(CC) $(CFLAGS) $(DEFINES) $(INCLUDES) pdf_state_test.c $(SOURCES) $(LDFLAGS) -lm \
 			-Wl,-rpath,"$(CURDIR)" -o "$$dir/pdf_state_test"; \
+		$(CC) $(CFLAGS) $(INCLUDES) ../../libretro-common/test/formats/test_pdf_scan.c \
+			../../libretro-common/formats/jbig2/rjbig2.c ../../libretro-common/formats/jpeg2000/rjp2.c \
+			$(LDFLAGS) -lm -o "$$dir/pdf_scan_test"; \
+		"$$dir/pdf_scan_test"; \
 		PATH="$(CURDIR):$$PATH" "$$dir/pdf_state_test" "$$dir/state.pdf"
 
 clean:

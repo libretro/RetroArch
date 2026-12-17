@@ -581,6 +581,8 @@ VIDEO IMAGE
 #endif
 
 #if defined(HAVE_MENU) || defined(HAVE_IMAGEVIEWER)
+#include "../libretro-common/formats/jbig2/rjbig2.c"
+#include "../libretro-common/formats/jpeg2000/rjp2.c"
 #include "../libretro-common/formats/pdf/rpdf.c"
 #endif
 #ifdef HAVE_IMAGEVIEWER
