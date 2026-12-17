@@ -730,7 +730,17 @@ XA2_DECLARE_INTERFACE(IXAudio2VoiceCallback)
 #define IXAudio2MasteringVoice_DestroyVoice IXAudio2Voice_DestroyVoice
 #define IXAudio2MasteringVoice_GetChannelMask(This,pChannelMask) ((This)->lpVtbl->GetChannelMask(This,pChannelMask))
 
-#endif /* #ifndef __cplusplus */
+#elif !defined(CINTERFACE)
+/* Native C++ calls used by the driver, as in xaudio27.h. */
+#define IXAudio2_Release(This) (This)->Release()
+#define IXAudio2_CreateSourceVoice(This,voice,format,flags,ratio,callback,sends,effects) (This)->CreateSourceVoice(voice,format,flags,ratio,callback,sends,effects)
+#define IXAudio2_CreateMasteringVoice(This,voice,channels,rate,flags,id,effects,category) (This)->CreateMasteringVoice(voice,channels,rate,flags,id,effects,category)
+#define IXAudio2SourceVoice_Start(This,flags,op) (This)->Start(flags,op)
+#define IXAudio2SourceVoice_Stop(This,flags,op) (This)->Stop(flags,op)
+#define IXAudio2SourceVoice_SubmitSourceBuffer(This,buffer,wma) (This)->SubmitSourceBuffer(buffer,wma)
+#define IXAudio2SourceVoice_DestroyVoice(This) (This)->DestroyVoice()
+#define IXAudio2MasteringVoice_DestroyVoice(This) (This)->DestroyVoice()
+#endif
 
 /**************************************************************************
  *
@@ -750,7 +760,7 @@ XA2_DECLARE_INTERFACE(IXAudio2VoiceCallback)
  *
  **************************************************************************/
 
-#ifdef __cplusplus__
+#ifdef __cplusplus
 
 /* We're an xaudio2 client */
 #define XAUDIO2_STDAPI extern "C" __declspec(dllimport) HRESULT __stdcall

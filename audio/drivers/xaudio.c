@@ -419,6 +419,11 @@ static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
       return NULL;
    }
 
+   /* Every error below destroys the eventcount, including failures
+    * before a voice exists. The C++ callback is allocated with new. */
+   if (!retro_eventcount_init(&handle->park))
+      goto error;
+
    list = dev_id ? (struct string_list*)xa_device_list_with_rate(dev_id) : NULL;
 
 #if !defined(__cplusplus) || defined(CINTERFACE)
@@ -515,9 +520,6 @@ static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
                &handle->pSourceVoice, &desired_wf.Format,
                XAUDIO2_VOICE_NOSRC, XAUDIO2_DEFAULT_FREQ_RATIO,
                (IXAudio2VoiceCallback*)handle, 0, 0)))
-      goto error;
-
-   if (!retro_eventcount_init(&handle->park))
       goto error;
 
    handle->wf      = desired_wf;
