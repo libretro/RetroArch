@@ -808,6 +808,7 @@ static bool one_shot_resample(const float* in, size_t samples_in,
 #endif
 
 #ifdef AUDIO_MIX_HAVE_AVX_TARGET
+static bool mix_pcm_avx2;
 static void (*mix_clip)(float *, size_t) = audio_mix_clip_SSE2;
 static void (*mix_unity_s16)(int16_t *, const int16_t *, const int16_t *, size_t)
       = audio_mix_add_s16_SSE2;
@@ -828,6 +829,7 @@ void audio_mixer_init(unsigned rate)
 
 #ifdef AUDIO_MIX_HAVE_AVX_TARGET
    uint64_t features = cpu_features_get();
+   mix_pcm_avx2 = (features & RETRO_SIMD_AVX2) != 0;
    mix_clip = (features & RETRO_SIMD_AVX) ? audio_mix_clip_AVX : audio_mix_clip_SSE2;
    mix_unity_s16 = (features & RETRO_SIMD_AVX2)
       ? audio_mix_add_s16_AVX2 : audio_mix_add_s16_SSE2;
@@ -3421,8 +3423,14 @@ static void audio_mixer_mix_pcm(audio_mixer_voice_t *voice, void *output,
       else
       {
          float *dst = (float*)output + 2 * offset;
-         for (i = 0; i < got * 2; i++)
-            dst[i] += pcm[i] * (volume / 32768.0f);
+#ifdef AUDIO_MIX_HAVE_AVX_TARGET
+         /* Keep short ring spans in the inline loop. */
+         if (got >= 32 && mix_pcm_avx2)
+            audio_mix_s16_to_float_AVX2(dst, pcm, volume / 32768.0f, got * 2);
+         else
+#endif
+            for (i = 0; i < got * 2; i++)
+               dst[i] += pcm[i] * (volume / 32768.0f);
       }
       voice->sound->pcm_end(voice->sound->pcm_user, got);
       voice->mixed_frames += got;

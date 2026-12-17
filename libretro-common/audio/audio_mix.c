@@ -136,6 +136,23 @@ void audio_mix_add_s16_SSE2(int16_t *dst, const int16_t *base,
 }
 #ifdef AUDIO_MIX_HAVE_AVX_TARGET
 __attribute__((target("avx2")))
+void audio_mix_s16_to_float_AVX2(float *dst, const int16_t *src,
+      float scale, size_t samples)
+{
+   size_t i = 0;
+   __m256 gain = _mm256_set1_ps(scale);
+   for (; samples - i >= 8; i += 8)
+   {
+      __m128i packed = _mm_loadu_si128((const __m128i *)(src + i));
+      __m256 value   = _mm256_cvtepi32_ps(_mm256_cvtepi16_epi32(packed));
+      _mm256_storeu_ps(dst + i, _mm256_add_ps(_mm256_loadu_ps(dst + i),
+               _mm256_mul_ps(value, gain)));
+   }
+   for (; i < samples; i++)
+      dst[i] += src[i] * scale;
+}
+
+__attribute__((target("avx2")))
 void audio_mix_add_s16_AVX2(int16_t *dst, const int16_t *base,
       const int16_t *pcm, size_t samples)
 {
