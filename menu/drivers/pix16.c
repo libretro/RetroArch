@@ -3486,14 +3486,71 @@ static int pix16_system_rank(const char *path);
 /* Where each system's tile goes, as the + button set it up:
  * pix16_groups.txt in the config folder, one line per playlist,
  *    <playlist name> = HOME | ARCADE | <playlist it sits inside> */
-#define PIX16_GROUPS_MAX 64
 typedef struct
 {
    char member[NAME_MAX_LENGTH];
    char host[NAME_MAX_LENGTH];
+   size_t head, next; /* bucket head and chain link, one-based */
 } pix16_group_t;
-static pix16_group_t *pix16_groups;   /* PIX16_GROUPS_MAX entries */
-static size_t pix16_groups_n;
+static pix16_group_t *pix16_groups;
+static size_t pix16_groups_n, pix16_groups_cap;
+static bool pix16_groups_incomplete;
+
+static size_t pix16_name_hash(const char *name, size_t len)
+{
+   uint32_t hash = 5381;
+   while (len--)
+      hash = hash * 33 + tolower((unsigned char)*name++);
+   return hash;
+}
+
+static bool pix16_groups_reserve_one(void)
+{
+   size_t cap;
+   pix16_group_t *groups;
+   if (pix16_groups_n < pix16_groups_cap)
+      return true;
+   if (pix16_groups_cap > SIZE_MAX / sizeof(*groups) / 2)
+      return false;
+   cap = pix16_groups_cap ? pix16_groups_cap * 2 : 8;
+   groups = (pix16_group_t*)realloc(pix16_groups, cap * sizeof(*groups));
+   if (!groups)
+      return false;
+   pix16_groups = groups;
+   pix16_groups_cap = cap;
+   return true;
+}
+
+/* Index in reverse so a duplicate still resolves to its first line. */
+static void pix16_groups_index(void)
+{
+   size_t i;
+   for (i = 0; i < pix16_groups_n; i++)
+      pix16_groups[i].head = 0;
+   for (i = pix16_groups_n; i > 0; i--)
+   {
+      pix16_group_t *g = &pix16_groups[i - 1];
+      size_t bucket = pix16_name_hash(g->member, strlen(g->member)) % pix16_groups_n;
+      g->next = pix16_groups[bucket].head;
+      pix16_groups[bucket].head = i;
+   }
+}
+
+static size_t pix16_groups_find(const char *base, size_t len)
+{
+   size_t link;
+   if (!pix16_groups_n)
+      return 0;
+   link = pix16_groups[pix16_name_hash(base, len) % pix16_groups_n].head;
+   while (link)
+   {
+      const pix16_group_t *g = &pix16_groups[link - 1];
+      if (strlen(g->member) == len && string_starts_with_case_insensitive(base, g->member))
+         return link - 1;
+      link = g->next;
+   }
+   return pix16_groups_n;
+}
 
 static char *pix16_groups_file(void)
 {
@@ -3537,26 +3594,29 @@ static void pix16_groups_load(void)
    RFILE *f   = NULL;
 
    pix16_groups_n = 0;
-   if (!pix16_groups && !(pix16_groups = (pix16_group_t*)
-            calloc(PIX16_GROUPS_MAX, sizeof(*pix16_groups))))
-   {
-      free(path);
-      return;
-   }
+   pix16_groups_incomplete = !path;
    if (path && path_is_valid(path))
+   {
       f = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
             RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      pix16_groups_incomplete = !f;
+   }
    free(path);
    if (!f)
       return;
-   while (pix16_groups_n < PIX16_GROUPS_MAX
-         && filestream_gets(f, line, sizeof(line)))
+   while (filestream_gets(f, line, sizeof(line)))
    {
       char *eq;
       pix16_trim(line);
       if (!line[0] || line[0] == '#' || !(eq = strstr(line, " = ")))
          continue;
       *eq = '\0';
+      if (!pix16_groups_reserve_one())
+      {
+         /* Never rewrite a partial file after an allocation failure. */
+         pix16_groups_incomplete = true;
+         break;
+      }
       strlcpy(pix16_groups[pix16_groups_n].member, line,
             sizeof(pix16_groups[0].member));
       strlcpy(pix16_groups[pix16_groups_n].host, eq + 3,
@@ -3566,7 +3626,10 @@ static void pix16_groups_load(void)
       if (pix16_groups[pix16_groups_n].member[0])
          pix16_groups_n++;
    }
+   if (filestream_error(f))
+      pix16_groups_incomplete = true;
    filestream_close(f);
+   pix16_groups_index();
 }
 
 static bool pix16_groups_save(void)
@@ -3596,19 +3659,18 @@ static bool pix16_groups_save(void)
 static void pix16_groups_set(const char *member, const char *host)
 {
    size_t i;
-   if (!pix16_groups)
+   if (pix16_groups_incomplete || !member || !*member)
       return;
-   for (i = 0; i < pix16_groups_n; i++)
-      if (string_is_equal_noncase(pix16_groups[i].member, member))
-         break;
+   i = pix16_groups_find(member, strlen(member));
    if (i == pix16_groups_n)
    {
-      if (pix16_groups_n >= PIX16_GROUPS_MAX)
+      if (!pix16_groups_reserve_one())
          return;
       pix16_groups_n++;
    }
    strlcpy(pix16_groups[i].member, member, sizeof(pix16_groups[0].member));
    strlcpy(pix16_groups[i].host,   host,   sizeof(pix16_groups[0].host));
+   pix16_groups_index();
    pix16_groups_save();
 }
 
@@ -3932,18 +3994,17 @@ static const char *pix16_mg_pick_text(pix16_t *pix, size_t row)
 static void pix16_groups_clear(const char *member)
 {
    size_t i;
-   if (!pix16_groups || !member || !member[0])
+   if (pix16_groups_incomplete || !member || !*member)
       return;
-   for (i = 0; i < pix16_groups_n; i++)
-   {
-      if (!string_is_equal_noncase(pix16_groups[i].member, member))
-         continue;
+   i = pix16_groups_find(member, strlen(member));
+   if (i == pix16_groups_n)
+      return;
+   pix16_groups_n--;
+   if (i < pix16_groups_n)
       memmove(&pix16_groups[i], &pix16_groups[i + 1],
-            (pix16_groups_n - i - 1) * sizeof(pix16_groups[0]));
-      pix16_groups_n--;
-      pix16_groups_save();
-      return;
-   }
+            (pix16_groups_n - i) * sizeof(pix16_groups[0]));
+   pix16_groups_index();
+   pix16_groups_save();
 }
 
 /* How many systems sit inside this one (0 means it is nobody's host) */
@@ -3970,17 +4031,19 @@ static bool pix16_is_hidden(const char *path)
 
 static const char *pix16_group_host_of(const char *path)
 {
-   char base[NAME_MAX_LENGTH];
-   size_t i;
+   const char *base;
+   size_t i, len;
    if (!path || !pix16_groups_n)
       return NULL;
-   strlcpy(base, path_basename(path), sizeof(base));
-   if (string_is_equal_noncase(path_get_extension(base), "lpl"))
-      path_remove_extension(base);
-   for (i = 0; i < pix16_groups_n; i++)
-      if (string_is_equal_noncase(pix16_groups[i].member, base))
-         return pix16_groups[i].host;
-   return NULL;
+   base = path_basename(path);
+   len = strlen(base);
+   if (len >= NAME_MAX_LENGTH)
+      len = NAME_MAX_LENGTH - 1;
+   /* Members may already be bare names containing dots. */
+   if (len >= 4 && string_starts_with_case_insensitive(base + len - 4, ".lpl"))
+      len -= 4;
+   i = pix16_groups_find(base, len);
+   return i < pix16_groups_n ? pix16_groups[i].host : NULL;
 }
 
 /* Arcade collections: FBNeo / MAME sets, Capcom CPS boards, Naomi,
@@ -4185,14 +4248,6 @@ static void pix16_order_base(const char *path, char *out, size_t len)
    out[n] = '\0';
 }
 
-static size_t pix16_order_hash(const char *name, size_t len)
-{
-   uint32_t hash = 5381;
-   while (len--)
-      hash = hash * 33 + tolower((unsigned char)*name++);
-   return hash;
-}
-
 static void pix16_order_index(void)
 {
    size_t i, buckets = 2 * pix16_order_n;
@@ -4205,7 +4260,7 @@ static void pix16_order_index(void)
     * occurrence still wins when a name appears more than once. */
    for (i = 0; i < pix16_order_n; i++)
    {
-      size_t pos = pix16_order_hash(pix16_order[i], strlen(pix16_order[i])) % buckets;
+      size_t pos = pix16_name_hash(pix16_order[i], strlen(pix16_order[i])) % buckets;
       while (index[pos])
          if (++pos == buckets)
             pos = 0;
@@ -4275,7 +4330,7 @@ static int pix16_order_rank(const file_list_t *list, size_t idx)
    base = path_basename(list->list[idx].path);
    len = pix16_order_stem_len(base, NAME_MAX_LENGTH - 1);
    index = pix16_order_work + pix16_order_n;
-   pos = pix16_order_hash(base, len) % buckets;
+   pos = pix16_name_hash(base, len) % buckets;
    while (index[pos])
    {
       size_t rank = index[pos] - 1;
@@ -4442,7 +4497,7 @@ static void pix16_grid_build(pix16_t *pix)
 {
    file_list_t *list = pix16_selection_buf();
    size_t i, n = list ? list->size : 0;
-   size_t arcade = 0;
+   size_t arcade = 0, sub = 0;
 
    pix->grid_count   = 0;
    pix->sub_count    = 0;
@@ -4486,7 +4541,7 @@ static void pix16_grid_build(pix16_t *pix)
    for (i = 0; i < n && pix16_groups_n; i++)
    {
       const char *host;
-      size_t j;
+      size_t j, host_len;
       if (list->list[i].type != FILE_TYPE_PLAYLIST_COLLECTION)
          continue;
       host = pix16_group_host_of(list->list[i].path);
@@ -4494,22 +4549,21 @@ static void pix16_grid_build(pix16_t *pix)
             || string_is_equal_noncase(host, "ARCADE")
             || string_is_equal_noncase(host, "HIDDEN"))
          continue;
+      host_len = strlen(host);
       for (j = 0; j < n; j++)
       {
-         char base[NAME_MAX_LENGTH];
-         const char *hh;
+         const char *base, *hh;
          if (j == i || list->list[j].type != FILE_TYPE_PLAYLIST_COLLECTION
                || !list->list[j].path)
             continue;
-         strlcpy(base, path_basename(list->list[j].path), sizeof(base));
-         path_remove_extension(base);
-         if (!string_is_equal_noncase(base, host))
+         base = path_basename(list->list[j].path);
+         if (pix16_order_stem_len(base, NAME_MAX_LENGTH - 1) != host_len
+               || !string_starts_with_case_insensitive(base, host))
             continue;
          /* one level only: the host must be a tile of its own */
          hh = pix16_group_host_of(list->list[j].path);
-         if (hh && !string_is_equal_noncase(hh, "HOME"))
-            break;
-         if (pix16_is_arcade_playlist(list->list[j].path))
+         if (hh ? !string_is_equal_noncase(hh, "HOME")
+                : pix16_is_arcade_builtin(list->list[j].path))
             break;
          pix->sub_idx[pix->sub_count]  = i;
          pix->sub_host[pix->sub_count] = j;
@@ -4536,8 +4590,12 @@ static void pix16_grid_build(pix16_t *pix)
                && string_is_equal_noncase(base, "NEC - PC Engine CD - TurboGrafx-CD"))
             pix->pce_cd = i;
       }
-      if (pix16_sub_host(pix, i) != PIX16_TOP_NONE)
+      /* sub_idx was populated in ascending playlist order. */
+      if (sub < pix->sub_count && pix->sub_idx[sub] == i)
+      {
+         sub++;
          continue;
+      }
       if (pix16_is_arcade_playlist(path))
          pix->arcade_idx[pix->arcade_count++] = i;
    }
@@ -4550,18 +4608,21 @@ static void pix16_grid_build(pix16_t *pix)
    if (!pix16_pce_grouped(pix))
       pix->pce_cart = pix->pce_cd = PIX16_TOP_NONE;
 
+   sub = 0;
    for (i = 0; i < n; i++)
    {
       const char *label = list->list[i].label;
       if (list->list[i].type == FILE_TYPE_PLAYLIST_COLLECTION)
       {
-         /* arcade_idx is already in list order. */
+         bool grouped = sub < pix->sub_count && pix->sub_idx[sub] == i;
          bool member = arcade < pix->arcade_count && pix->arcade_idx[arcade] == i;
+         if (grouped)
+            sub++;
          if (member)
             arcade++;
          if (pix16_is_hidden(list->list[i].path))
             ;  /* hidden by the manage window */
-         else if (pix16_sub_host(pix, i) != PIX16_TOP_NONE)
+         else if (grouped)
             ;  /* shown inside its host's tile */
          else if (member && i != pix->arcade_rep)
             ;  /* shown inside the ARCADE tile */
@@ -12193,7 +12254,7 @@ static void pix16_free(void *data)
 #endif
    free(pix16_groups);
    pix16_groups   = NULL;
-   pix16_groups_n = 0;
+   pix16_groups_n = pix16_groups_cap = 0;
    free(pix->sub_host);
    pix16_wiz_close(pix);
    if (pix16_wiz_owner == pix)

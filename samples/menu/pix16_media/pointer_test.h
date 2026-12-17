@@ -134,6 +134,40 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
    CHECK("large library exposes every system", pix->order_n == 300);
    if (pix->order_n == 300)
    {
+      {
+         char *path = pix16_groups_file();
+         FILE *rules = path && !path_is_valid(path) ? fopen(path, "wb") : NULL;
+         CHECK("group rule fixture uses a fresh file", rules != NULL);
+         if (rules)
+         {
+            for (i = 0; i < 128; i++)
+               fprintf(rules, "Long%03u = %s\n", (unsigned)i, i < 64 ? "HOME" : "Long299");
+            fputs("Dotted.Name = ARCADE\nlong000 = HIDDEN\n", rules);
+            fclose(rules);
+            pix16_groups_load();
+            CHECK("group rules load beyond 64", pix16_groups_n == 130);
+            CHECK("group lookup preserves dots and first match",
+                  string_is_equal_noncase(pix16_group_host_of("dir/Dotted.Name.LPL"), "ARCADE")
+                  && string_is_equal_noncase(pix16_group_host_of("Dotted.Name"), "ARCADE")
+                  && string_is_equal_noncase(pix16_group_host_of("LONG000.lpl"), "HOME"));
+            pix16_groups_set("Long128", "HIDDEN");
+            pix16_groups_set("long127", "HOME");
+            pix16_groups_load();
+            CHECK("group edits survive reload", pix16_groups_n == 131
+                  && pix16_is_hidden("Long128.lpl")
+                  && string_is_equal_noncase(pix16_group_host_of("Long127.lpl"), "HOME"));
+            pix16_grid_build(pix);
+            CHECK("group grid shows merged and hidden rules beyond 64",
+                  pix->grid_count == 236 && pix->sub_count == 63
+                  && pix16_sub_host(pix, 126) == 299);
+            pix16_groups_clear("Long128");
+            CHECK("group lookup survives removal", !pix16_is_hidden("Long128.lpl")
+                  && string_is_equal_noncase(pix16_group_host_of("Long126.lpl"), "Long299"));
+            filestream_delete(path);
+            pix16_groups_load();
+         }
+         free(path);
+      }
       pix->order_sel = 0;
       pix16_draw_order(pix, true);
       menu_st->driver_ctx->wheel_scroll(pix, 400);
