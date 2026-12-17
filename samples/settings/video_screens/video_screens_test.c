@@ -17234,6 +17234,14 @@ static void logo_test_draw(gfx_display_ctx_draw_t *draw, void *data,
 {
    (void)data;
    (void)video_dims;
+   /* Inspect the borrowed vertices while the draw is live. */
+   CHECK(draw->coords && draw->coords->color);
+   if (draw->coords && draw->coords->color)
+   {
+      unsigned i;
+      for (i = 0; i < 16; i++)
+         CHECK(draw->coords->color[i] == 1.0f);
+   }
    logo_test_seen = *draw;
    logo_test_draws++;
 }

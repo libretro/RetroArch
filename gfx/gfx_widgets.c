@@ -2502,8 +2502,9 @@ void gfx_widgets_frame(void *data)
 
 void gfx_widgets_draw_idle_logo(void *data, uintptr_t texture)
 {
-   unsigned i, side;
-   float white[16];
+   /* The logo can draw independently of widget initialization. */
+   static float white[16] = COLOR_HEX_TO_FLOAT(BG_COLOR_WHITE, 1.0f);
+   unsigned side;
    video_frame_info_t *video_info = (video_frame_info_t*)data;
    gfx_display_t *p_disp          = (gfx_display_t*)video_info->disp_userdata;
    void *userdata                 = video_info->userdata;
@@ -2515,8 +2516,6 @@ void gfx_widgets_draw_idle_logo(void *data, uintptr_t texture)
    side = ((width < height) ? width : height) / 4;
    if (!side)
       return;
-   for (i = 0; i < 16; i++)
-      white[i] = 1.0f;
    gfx_display_blend_begin(p_disp->dispctx, userdata);
    gfx_widgets_draw_icon(userdata, p_disp, video_info->dims,
          VIDEO_SCALE_PACK(side, side), texture,
