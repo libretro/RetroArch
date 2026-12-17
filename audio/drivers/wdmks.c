@@ -2506,6 +2506,15 @@ static void wdmks_store_pcm(wdmks_t *w, unsigned char *dst,
       memcpy(dst, src, bytes);
 }
 
+/* Each write fits within one lap of the mapped buffer. */
+static void wdmks_rt_commit_write(wdmks_t *w, size_t bytes)
+{
+   size_t tail = w->rt_size - w->rt_write;
+   w->rt_write = bytes < tail ? w->rt_write + bytes : bytes - tail;
+   w->rt_written_bytes += bytes;
+   w->rt_fed = true;
+}
+
 static ssize_t wdmks_rt_write(wdmks_t *w, const unsigned char *src,
       size_t size)
 {
@@ -2625,9 +2634,7 @@ static ssize_t wdmks_rt_write(wdmks_t *w, const unsigned char *src,
       if (w->rt_barrier)
          MemoryBarrier();
 
-      w->rt_write          = (w->rt_write + chunk) % w->rt_size;
-      w->rt_written_bytes += chunk;
-      w->rt_fed            = true;
+      wdmks_rt_commit_write(w, chunk);
       done                += chunk;
       room                -= chunk;
    }
@@ -2704,9 +2711,7 @@ static size_t wdmks_rt_pump_once(wdmks_t *w)
          retro_spsc_read(&w->rt_ring, w->rt_buf, have - first);
       if (w->rt_barrier)
          MemoryBarrier();
-      w->rt_write          = (w->rt_write + have) % w->rt_size;
-      w->rt_written_bytes += have;
-      w->rt_fed            = true;
+      wdmks_rt_commit_write(w, have);
 
       /* Against a parked wait_writable(): its store of what it needs
        * and its look at the ring, here the ring moved and then the
@@ -4151,9 +4156,7 @@ static ssize_t wdmks_write_end(void *data, size_t len)
          MemoryBarrier();
       if (!len)
          return 0;
-      w->rt_write          = (w->rt_write + len) % w->rt_size;
-      w->rt_written_bytes += len;
-      w->rt_fed            = true;
+      wdmks_rt_commit_write(w, len);
       return (ssize_t)len;
    }
 #ifdef HAVE_THREADS
