@@ -29,6 +29,8 @@ DRIVER_SOURCES = \
 	$(ROOT)/libretro-common/rthreads/rthreads.c \
 	$(ROOT)/libretro-common/rthreads/retro_eventcount.c \
 	$(ROOT)/libretro-common/queues/retro_spsc.c \
+	$(ROOT)/samples/audio/mixer_fold_stub.c \
+	$(ROOT)/libretro-common/audio/audio_mix.c \
 	$(ROOT)/libretro-common/audio/conversion/float_to_s16.c \
 	$(ROOT)/libretro-common/audio/conversion/s16_to_float.c \
 	$(ROOT)/libretro-common/audio/resampler/audio_resampler.c \

@@ -31,6 +31,8 @@ SOURCES_C := \
 	$(LIBRETRO_COMM_DIR)/queues/fifo_queue.c \
 	$(LIBRETRO_COMM_DIR)/audio/conversion/mono_to_stereo_float.c \
 	$(LIBRETRO_COMM_DIR)/audio/conversion/stereo_to_mono_float.c \
+	../mixer_fold_stub.c \
+	$(LIBRETRO_COMM_DIR)/audio/audio_mix.c \
 	$(LIBRETRO_COMM_DIR)/audio/conversion/float_to_s16.c \
 	$(LIBRETRO_COMM_DIR)/audio/conversion/s16_to_float.c \
 	$(LIBRETRO_COMM_DIR)/audio/resampler/audio_resampler.c \
