@@ -822,6 +822,7 @@ typedef struct materialui_handle
    int pointer_press_nav_tab;
    enum materialui_header_action pointer_press_header;
    bool transition_alpha_lock;
+   bool animate_tab_indicator;
    /* Set when a pending MUI_FLAG_NEED_COMPUTE was raised by something that
     * did not change the list contents - only entry geometry. The compute
     * pass then keeps the user's scroll position instead of re-deriving it
@@ -8941,6 +8942,14 @@ static void materialui_draw_destination(materialui_handle_t *mui,
    if (active || hovered)
    {
       unsigned w = MAX(h, MIN(h * 2, width * 9 / 10));
+      /* Follow the existing tab slide. Keep the icon and hit area fixed
+       * while the indicator expands and settles around the new selection. */
+      if (active && mui->animate_tab_indicator && mui->transition_x_offset != 0.0f)
+      {
+         float remaining = fabsf(mui->transition_x_offset);
+         float scale = 1.0f + remaining * (0.36f - 0.56f * remaining);
+         w = MAX(h, (unsigned)(w * scale + 0.5f));
+      }
       if (active)
          icon_color = mui->color_theme == MATERIALUI_THEME_MATERIALUI
                ? mui->colors.nav_bar_icon_active : mui->colors.nav_bar_background;
@@ -11987,6 +11996,7 @@ static void materialui_init_transition_animation(materialui_handle_t *mui,
    unsigned transition_animation       = settings->uints.menu_materialui_transition_animation;
 
    /* Cancel in-flight motion even when the new list appears instantly. */
+   mui->animate_tab_indicator = false;
    gfx_animation_kill_by_tag(&alpha_tag);
    gfx_animation_kill_by_tag(&x_offset_tag);
    mui->transition_x_offset = 0.0f;
@@ -12044,6 +12054,7 @@ static void materialui_init_transition_animation(materialui_handle_t *mui,
       /* We're not changing menu levels here, so set
        * slide to match horizontal list 'movement'
        * direction */
+      mui->animate_tab_indicator = transition_animation == MATERIALUI_TRANSITION_ANIM_AUTO;
       if (    mui->nav_bar.active_menu_tab_index
             < mui->nav_bar.last_active_menu_tab_index)
       {
