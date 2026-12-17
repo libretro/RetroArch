@@ -631,6 +631,17 @@ int main(int argc, char *argv[])
                ozone_update_covers(ozone, entries(), menu_st, config_get_ptr());
                CHECK(node->cover->image.status == GFX_THUMBNAIL_STATUS_AVAILABLE,
                      "global type cycle discards a playlist's explicit cover", 0, 0);
+               config_get_ptr()->uints.gfx_thumbnails = PLAYLIST_THUMBNAIL_MODE_BOXARTS - 1;
+               playlist_set_thumbnail_mode(playlist, PLAYLIST_THUMBNAIL_RIGHT,
+                     PLAYLIST_THUMBNAIL_MODE_DEFAULT);
+               ozone_update_covers(ozone, entries(), menu_st, config_get_ptr());
+               CHECK(node->cover->image.status == GFX_THUMBNAIL_STATUS_AVAILABLE,
+                     "inheriting the same artwork type discards the cover", 0, 0);
+               playlist_set_thumbnail_mode(playlist, PLAYLIST_THUMBNAIL_RIGHT,
+                     PLAYLIST_THUMBNAIL_MODE_BOXARTS);
+               ozone_update_covers(ozone, entries(), menu_st, config_get_ptr());
+               CHECK(node->cover->image.status == GFX_THUMBNAIL_STATUS_AVAILABLE,
+                     "selecting the same artwork type discards the cover", 0, 0);
                config_get_ptr()->uints.gfx_thumbnails = old_type;
                playlist_set_thumbnail_mode(playlist, PLAYLIST_THUMBNAIL_RIGHT,
                      PLAYLIST_THUMBNAIL_MODE_DEFAULT);

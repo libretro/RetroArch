@@ -3120,25 +3120,13 @@ static const char *gfx_thumbnail_get_type(
       switch (thumbnail_id)
       {
          case GFX_THUMBNAIL_RIGHT:
-            if (   path_data->playlist_right_mode 
-                != PLAYLIST_THUMBNAIL_MODE_DEFAULT)
-               type = (unsigned)path_data->playlist_right_mode - 1;
-            else
-               type = gfx_thumbnails;
+            type = gfx_thumbnail_resolve_type(path_data->playlist_right_mode, gfx_thumbnails);
             break;
          case GFX_THUMBNAIL_LEFT:
-            if (   path_data->playlist_left_mode 
-                != PLAYLIST_THUMBNAIL_MODE_DEFAULT)
-               type = (unsigned)path_data->playlist_left_mode - 1;
-            else
-               type = left_thumbnails;
+            type = gfx_thumbnail_resolve_type(path_data->playlist_left_mode, left_thumbnails);
             break;
          case GFX_THUMBNAIL_ICON:
-            if (   path_data->playlist_icon_mode 
-                != PLAYLIST_THUMBNAIL_MODE_DEFAULT)
-               type = (unsigned)path_data->playlist_icon_mode - 1;
-            else
-               type = icon_thumbnails;
+            type = gfx_thumbnail_resolve_type(path_data->playlist_icon_mode, icon_thumbnails);
             break;
          default:
             goto end;

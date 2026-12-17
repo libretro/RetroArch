@@ -13056,6 +13056,7 @@ static void ozone_update_covers(ozone_handle_t *ozone,
 {
    size_t i;
    size_t selection;
+   unsigned thumbnail_type;
    unsigned downscale_cap = UINT_MAX;
    bool refresh;
    bool initial_range = ozone->cover_load_visible
@@ -13099,9 +13100,9 @@ static void ozone_update_covers(ozone_handle_t *ozone,
     * on its own path container, borrowing only the system name here. */
    gfx_thumbnail_set_system(ozone->cover_path,
          menu_st->thumbnail_path_data->system, playlist);
-   refresh = ozone->cover_playlist_mode != ozone->cover_path->playlist_right_mode
-         || (ozone->cover_path->playlist_right_mode == PLAYLIST_THUMBNAIL_MODE_DEFAULT
-               && ozone->cover_thumbnail_type != settings->uints.gfx_thumbnails);
+   thumbnail_type = gfx_thumbnail_resolve_type(ozone->cover_path->playlist_right_mode,
+         settings->uints.gfx_thumbnails);
+   refresh = ozone->cover_thumbnail_type != thumbnail_type;
    /* Cancel before queuing any replacement, including newly visible rows. */
    if (refresh && !requests_cancelled)
       for (i = first; i < end; i++)
@@ -13113,7 +13114,7 @@ static void ozone_update_covers(ozone_handle_t *ozone,
             break;
          }
       }
-   ozone->cover_thumbnail_type = settings->uints.gfx_thumbnails;
+   ozone->cover_thumbnail_type = thumbnail_type;
    ozone->cover_playlist_mode = ozone->cover_path->playlist_right_mode;
    active_content = runloop_content_loaded() ? path_get(RARCH_PATH_CONTENT) : NULL;
    active_core    = active_content ? path_get(RARCH_PATH_CORE) : NULL;

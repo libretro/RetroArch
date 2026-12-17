@@ -96,6 +96,13 @@ void gfx_thumbnail_path_reset(gfx_thumbnail_path_data_t *path_data);
 
 /* Utility Functions */
 
+/* Playlist modes include an extra entry for inheriting the global type. */
+static INLINE unsigned gfx_thumbnail_resolve_type(
+      enum playlist_thumbnail_mode mode, unsigned global_type)
+{
+   return mode == PLAYLIST_THUMBNAIL_MODE_DEFAULT ? global_type : (unsigned)mode - 1;
+}
+
 /* Returns true if specified thumbnail is enabled
  * (i.e. if 'type' is not equal to MENU_ENUM_LABEL_VALUE_OFF) */
 bool gfx_thumbnail_is_enabled(gfx_thumbnail_path_data_t *path_data, enum gfx_thumbnail_id thumbnail_id);
