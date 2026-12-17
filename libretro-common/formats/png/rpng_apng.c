@@ -27,7 +27,8 @@
  * mirroring the rwebp_anim_stream / video-stream contract so the shared
  * image_transfer animation surface can drive it.  Memory use is
  * independent of the frame count: a single persistent canvas is kept
- * and each frame is blended onto it.
+ * and each frame is blended onto it. Restore-to-previous frames keep
+ * one packed backup sized to the largest such rectangle encountered.
  *
  * Each APNG frame is decoded by synthesising a minimal standalone PNG -
  * the file's own IHDR (with the frame's fcTL sub-dimensions), PLTE and
@@ -133,6 +134,7 @@ struct rpng_apng_stream
     * dispose op so the region can be cleared/restored when the next
     * frame is prepared, without a second full canvas except when
     * DISPOSE_PREVIOUS demands it. */
+   size_t    prev_capacity;  /* pixels in prev_save                */
    uint32_t *prev_save;      /* saved region for DISPOSE_PREVIOUS  */
    /* Reusable scratch for the per-frame synthesised PNG.  Frames are
     * decoded one at a time and the buffer is only ever handed to the
@@ -865,26 +867,38 @@ const uint32_t *rpng_apng_stream_next(rpng_apng_stream_t *s,
                (size_t)s->canvas_w * s->canvas_h, sizeof(uint32_t));
       if (!s->canvas)
          return NULL;
-      apng_apply_prev_dispose(s, f);
-   }
-
-   /* For DISPOSE_PREVIOUS, save this frame's target region before it is
-    * overwritten so it can be restored after. */
-   if (f->dispose == APNG_DISPOSE_PREVIOUS)
-   {
-      int y;
-      /* Sized once, to the canvas, which every frame fits (checked when
-       * the frames are indexed): not reallocated frame by frame. */
-      if (!s->prev_save)
-         s->prev_save = (uint32_t*)malloc(
-               (size_t)s->canvas_w * s->canvas_h * sizeof(uint32_t));
-      if (s->prev_save)
+      if (f->dispose == APNG_DISPOSE_PREVIOUS)
       {
-         for (y = 0; y < (int)f->height; y++)
-            memcpy(s->prev_save + (size_t)y * f->width,
-                  s->canvas + (size_t)(f->y_off + y) * s->canvas_w
-                  + f->x_off, (size_t)f->width * sizeof(uint32_t));
+         size_t pixels = (size_t)f->width * f->height;
+         int reuse = s->have_prev && s->prev_dispose == APNG_DISPOSE_PREVIOUS
+               && s->prev_x == (int)f->x_off && s->prev_y == (int)f->y_off
+               && s->prev_w == (int)f->width && s->prev_h == (int)f->height;
+         /* Preserve the preceding snapshot until disposal has run.
+          * Frame dimensions were checked against the canvas at index time. */
+         if (pixels > s->prev_capacity)
+         {
+            uint32_t *saved = (uint32_t*)realloc(s->prev_save,
+                  pixels * sizeof(uint32_t));
+            if (!saved)
+               return NULL;
+            s->prev_save = saved;
+            s->prev_capacity = pixels;
+         }
+         /* Matching PREVIOUS frames share the same baseline. SOURCE
+          * overwrites every target pixel; OVER still needs it restored. */
+         if (!reuse || f->blend != APNG_BLEND_SOURCE)
+            apng_apply_prev_dispose(s, f);
+         if (!reuse)
+         {
+            unsigned y;
+            for (y = 0; y < f->height; y++)
+               memcpy(s->prev_save + (size_t)y * f->width,
+                     s->canvas + (size_t)(f->y_off + y) * s->canvas_w
+                     + f->x_off, (size_t)f->width * sizeof(uint32_t));
+         }
       }
+      else
+         apng_apply_prev_dispose(s, f);
    }
 
    frame = apng_decode_frame(s, f, &fw, &fh);

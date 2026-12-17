@@ -78,6 +78,7 @@ struct rgif_anim
    rgif_t *decoder;
    const uint8_t *data; /* borrowed until close */
    uint8_t *canvas, *previous;
+   size_t previous_bytes;
    size_t len, avail, start, at;
    unsigned width, height, colours, background, order;
    unsigned x, y, w, h;
@@ -640,8 +641,7 @@ rgif_anim_t *rgif_anim_open_avail(const uint8_t *data, size_t len,
    bytes = (size_t)w * h * 4;
    s->decoder = rgif_new();
    s->canvas = (uint8_t*)malloc(bytes);
-   s->previous = (uint8_t*)malloc(bytes);
-   if (!s->decoder || !s->canvas || !s->previous)
+   if (!s->decoder || !s->canvas)
    {
       rgif_anim_close(s);
       return NULL;
@@ -726,12 +726,9 @@ bool rgif_anim_set_argb(rgif_anim_t *s, int argb)
    if (!s) return false;
    if (s->frames && s->order != order)
    {
-      unsigned y;
       rg_anim_convert(s->canvas, (size_t)s->width * s->height, s->order, order);
       if (s->dispose == 3)
-         for (y = s->y; y < s->y + s->h; y++)
-            rg_anim_convert(s->previous + ((size_t)y * s->width + s->x) * 4,
-                  s->w, s->order, order);
+         rg_anim_convert(s->previous, (size_t)s->w * s->h, s->order, order);
    }
    s->order = order;
    return true;
@@ -745,7 +742,7 @@ static void rg_anim_rect(rgif_anim_t *s, int restore)
    for (y = s->y; y < s->y + s->h; y++)
    {
       uint8_t *canvas = s->canvas + (size_t)y * stride + (size_t)s->x * 4;
-      uint8_t *saved = s->previous + (size_t)y * stride + (size_t)s->x * 4;
+      uint8_t *saved = s->previous + (size_t)(y - s->y) * s->w * 4;
       if (restore) memcpy(canvas, saved, (size_t)s->w * 4);
       else memcpy(saved, canvas, (size_t)s->w * 4);
    }
@@ -776,7 +773,7 @@ const uint32_t *rgif_anim_next(rgif_anim_t *s, int *duration_ms)
    size_t need;
    unsigned flags, colours, i, iw, ih;
    uint8_t (*table)[4];
-   int status;
+   int status, reuse;
    if (duration_ms) *duration_ms = 0;
    if (!s || s->done) return NULL;
    if (s->frames == INT_MAX) { s->done = 1; return NULL; }
@@ -802,6 +799,18 @@ const uint32_t *rgif_anim_next(rgif_anim_t *s, int *duration_ms)
       s->done = 1;
       return NULL;
    }
+   /* Grow before restoring so allocation failure leaves the last frame
+    * intact. The validated rectangle fits in the checked canvas size. */
+   reuse = frame.dispose == 3 && s->dispose == 3
+         && s->x == r.x0 && s->y == r.y0 && s->w == iw && s->h == ih;
+   if (frame.dispose == 3 && (size_t)iw * ih * 4 > s->previous_bytes)
+   {
+      size_t bytes = (size_t)iw * ih * 4;
+      uint8_t *previous = (uint8_t*)realloc(s->previous, bytes);
+      if (!previous) { s->done = 1; return NULL; }
+      s->previous = previous;
+      s->previous_bytes = bytes;
+   }
    /* Apply the preceding frame's disposal before replacing its rectangle. */
    if (!s->frames)
       rg_anim_clear(s, 0, 0, s->width, s->height, frame.transparent >= 0);
@@ -811,7 +820,10 @@ const uint32_t *rgif_anim_next(rgif_anim_t *s, int *duration_ms)
       rg_anim_rect(s, 1);
    s->x = r.x0; s->y = r.y0; s->w = iw; s->h = ih;
    r.x1 = r.x0 + s->w; r.y1 = r.y0 + s->h;
-   if (frame.dispose == 3) rg_anim_rect(s, 0);
+   /* Transparent indices need the restore, but consecutive identical
+    * rectangles already have the same baseline saved. */
+   s->dispose = 0;
+   if (frame.dispose == 3 && !reuse) rg_anim_rect(s, 0);
    flags = rg_get8(&in);
    colours = flags & 0x80 ? 2u << (flags & 7) : s->colours;
    table = s->decoder->pal;

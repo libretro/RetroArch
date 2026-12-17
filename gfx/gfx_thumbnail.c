@@ -431,7 +431,7 @@ static void gfx_thumbnail_init_fade(
  * of the animation). Decode COST does not need a tight cap here: the
  * player's per-vsync budget already makes large animations lower
  * their own frame rate instead of stalling the menu, so the pixel cap
- * only bounds MEMORY (two full canvases are kept while animating).
+ * bounds memory for the canvas and a worst-case full-frame backup.
  * Admit anything up to a full 4K canvas - which also covers tall
  * portrait sources like 1920x2880 - and leave everything beyond that
  * as a static image. */

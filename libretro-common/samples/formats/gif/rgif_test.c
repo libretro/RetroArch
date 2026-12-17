@@ -493,6 +493,44 @@ static void animation(void)
       put8(&o, 0x81); put8(&o, 0); put8(&o, 0);
       put(&o, global, 12);
       put(&o, "\x21\xff\x0bNETSCAPE2.0\x03\x01\x02\0\0", 19);
+      /* Restore a nonzero-offset strip twice, then grow the saved
+       * region. Change channel order while the strip is pending. */
+      {
+         struct out seq = {0};
+         rgif_anim_t *stream;
+         const uint32_t *frame;
+         uint32_t expected;
+         int duration;
+         put(&seq, o.p, o.n);
+         anim_image(&seq, 0, interlace);
+         for (f = 0; f < 3; f++)
+         {
+            size_t at = seq.n;
+            anim_image(&seq, f == 2 ? 4 : 1, interlace);
+            if (f < 2) seq.p[at + 9] = 1; /* image left after the GCE */
+            seq.p[at + 3] = 12 | (seq.p[at + 3] & 1);
+         }
+         anim_image(&seq, 2, interlace);
+         put8(&seq, 0x3B);
+         stream = rgif_anim_open_avail(seq.p, seq.n, seq.n, NULL);
+         CHECK(stream != NULL, "GIF restore sequence");
+         if (stream)
+         {
+            CHECK(rgif_anim_next(stream, &duration), "GIF baseline");
+            CHECK(rgif_anim_next(stream, &duration), "GIF strip");
+            CHECK(rgif_anim_set_argb(stream, true), "GIF pending order");
+            CHECK(rgif_anim_next(stream, &duration), "GIF repeated strip");
+            frame = rgif_anim_next(stream, &duration);
+            CHECK(frame && frame[1] != frame[0], "GIF wider overlay");
+            frame = rgif_anim_next(stream, &duration);
+            expected = 0xFF000000u | ((uint32_t)global[3] << 16)
+                  | ((uint32_t)global[4] << 8) | global[5];
+            CHECK(frame && frame[1] == expected && frame[4] == expected,
+                  "GIF packed saved rows restored");
+            rgif_anim_close(stream);
+         }
+         free(seq.p);
+      }
       for (f = 0; f < 5; f++) anim_image(&o, f, interlace);
       put8(&o, 0x3B);
       for (order = 0; order < 2; order++)

@@ -35,11 +35,13 @@
 /* Inspect output ownership and count compositor writes to the canvas.
  * rpng itself stays separately compiled and writes decoded pixels normally. */
 static uintptr_t watched_begin, watched_end;
-static size_t canvas_copy_bytes, canvas_clear_bytes;
+static size_t canvas_copy_bytes, canvas_clear_bytes, saved_bytes;
 static void *watch_copy(void *dst, const void *src, size_t n)
 {
    if ((uintptr_t)dst >= watched_begin && (uintptr_t)dst < watched_end)
       canvas_copy_bytes += n;
+   if ((uintptr_t)src >= watched_begin && (uintptr_t)src < watched_end)
+      saved_bytes += n;
    return memcpy(dst, src, n);
 }
 static void *watch_clear(void *dst, int value, size_t n)
@@ -48,9 +50,18 @@ static void *watch_clear(void *dst, int value, size_t n)
       canvas_clear_bytes += n;
    return memset(dst, value, n);
 }
+static void *refuse_growth;
+static void *watch_realloc(void *ptr, size_t n)
+{
+   if (ptr && ptr == refuse_growth)
+      return NULL;
+   return realloc(ptr, n);
+}
+#define realloc watch_realloc
 #define memcpy watch_copy
 #define memset watch_clear
 #include "../../../formats/png/rpng_apng.c"
+#undef realloc
 #undef memcpy
 #undef memset
 
@@ -493,16 +504,17 @@ static void test_bad_canvas_decode(void)
  * not decoder stores or reference work. */
 static void test_disposal_overlap(void)
 {
-   static const unsigned target[11][4] = {
+   static const unsigned target[13][4] = {
       {2,2,2,1}, {4,4,1,0}, {2,2,3,1},
       {2,2,2,1}, {2,2,2,1}, {1,1,6,4},
-      {1,1,2,1}, {4,1,1,1}, {1,4,2,0}, {2,2,2,2}, {2,1,2,2}
+      {1,1,2,1}, {4,1,1,1}, {1,4,2,0}, {2,2,2,2}, {2,1,2,2},
+      {2,2,2,1}, {4,3,1,1}
    };
    const char *name = "covered disposal writes";
    unsigned mode, scenario, i;
    int before = failures;
    for (mode = 1; mode <= 2; mode++)
-      for (scenario = 0; scenario < 11; scenario++)
+      for (scenario = 0; scenario < 13; scenario++)
       {
          rpng_apng_stream_t *stream, *reference;
          unsigned px = scenario == 10 ? 1 : 2;
@@ -525,8 +537,8 @@ static void test_disposal_overlap(void)
             {
                w=target[scenario][0]; h=target[scenario][1];
                x=target[scenario][2]; y=target[scenario][3];
-               disposal = scenario == 3 ? 2 : 0;
-               blending = scenario == 4;
+               disposal = (scenario == 3 || scenario >= 11) ? 2 : 0;
+               blending = scenario == 4 || scenario == 11;
             }
             if (i == 3) { w=1; h=1; x=0; y=0; blending=1; }
             put_fctl(w, h, x, y);
@@ -547,26 +559,43 @@ static void test_disposal_overlap(void)
                expected = rpng_apng_stream_next(reference, &dur);
                watched_begin = (uintptr_t)stream->canvas;
                watched_end = watched_begin + 7*5*sizeof(uint32_t);
-               canvas_copy_bytes = canvas_clear_bytes = 0;
+               canvas_copy_bytes = canvas_clear_bytes = saved_bytes = 0;
+               if (mode == 2 && scenario == 12 && i == 2)
+               {
+                  refuse_growth = stream->prev_save;
+                  check(!rpng_apng_stream_next(stream, &dur), name,
+                        "failed backup growth advanced playback");
+                  refuse_growth = NULL;
+                  check(stream->prev_capacity == 4 && !canvas_copy_bytes
+                        && !saved_bytes, name, "failed growth changed disposal state");
+               }
                actual = rpng_apng_stream_next(stream, &dur);
                watched_begin = watched_end = 0;
                check(actual && expected, name, "frame decode failed");
                if (actual && expected)
                   check(!memcmp(actual, expected, 7*5*sizeof(uint32_t)),
                         name, "disposal changed pixels");
+               if (i == 1)
+                  check(stream->prev_capacity == (mode == 2 ? pw * ph : 0),
+                        name, "backup larger than first rectangle");
                if (i == 2)
                {
                   unsigned x, y, pixels = 0;
                   size_t bytes;
                   for (y = 1; y < 1+ph; y++)
                      for (x = px; x < px+pw; x++)
-                        if (scenario == 3 || scenario == 4
+                        if ((scenario == 3 && mode == 1) || scenario == 4 || scenario >= 11
                               || x < target[scenario][2]
                               || x >= target[scenario][2] + target[scenario][0]
                               || y < target[scenario][3]
                               || y >= target[scenario][3] + target[scenario][1])
                            pixels++;
                   bytes = pixels * sizeof(uint32_t);
+                  if (scenario == 3 || scenario == 11)
+                     check(saved_bytes == (mode == 2 ? 0 : 4 * sizeof(uint32_t)),
+                           name, "duplicate baseline save");
+                  if (scenario == 12)
+                     check(stream->prev_capacity == 12, name, "backup growth");
                   check(canvas_copy_bytes == (mode == 2 ? bytes : 0),
                         name, "unexpected restore copy");
                   check(canvas_clear_bytes == (mode == 1 ? bytes : 0),

@@ -101,8 +101,9 @@ void rgif_set_avail(rgif_t *g, size_t avail);
 int rgif_process_image(rgif_t *g, void **buf, size_t size,
       unsigned *width, unsigned *height, bool supports_rgba);
 
-/* Streaming animation borrows the file until close and retains two canvases,
- * independent of frame count. next returns its canvas until the next call;
+/* Streaming animation borrows the file until close and keeps one canvas
+ * plus storage for the largest restore-to-previous rectangle seen.
+ * next returns its canvas until the next call;
  * transparent pixels preserve prior content. NULL with duration -1 needs
  * more resident bytes; other NULL ends the pass. Frame count is zero until
  * EOF; open already verifies at least two images. Loops: 0 infinite, N passes.
