@@ -3098,9 +3098,12 @@ float video_driver_get_aspect_ratio(void);
  * makes. NULL when there is none; *pitch is then left alone. */
 static INLINE void *video_driver_filter_lend(
       const video_poke_interface_t *poke, void *driver_data,
-      unsigned dims, unsigned bpp, unsigned *pitch)
+      unsigned dims, unsigned bpp, unsigned *pitch,
+      const void *input, size_t input_pitch, unsigned input_height)
 {
    struct retro_framebuffer fb;
+   uintptr_t src = (uintptr_t)input;
+   uintptr_t dst;
    if (     !poke || !poke->get_current_software_framebuffer || !driver_data)
       return NULL;
    fb.data         = NULL;
@@ -3120,6 +3123,14 @@ static INLINE void *video_driver_filter_lend(
          || (((uintptr_t)fb.data | fb.pitch) & (bpp - 1))
          || fb.pitch != (unsigned)fb.pitch
          || fb.pitch < (size_t)fb.width * bpp)
+      return NULL;
+   /* A core may have drawn into the same driver's framebuffer. Keep
+    * its pixels intact while the filter reads them. Divide the byte
+    * distance by the row count to compare spans without overflow. */
+   dst = (uintptr_t)fb.data;
+   if (dst >= src
+         ? (input_height && (dst - src) / input_height < input_pitch)
+         : (VIDEO_SCALE_H(dims) && (src - dst) / VIDEO_SCALE_H(dims) < fb.pitch))
       return NULL;
    *pitch = (unsigned)fb.pitch;
    return fb.data;

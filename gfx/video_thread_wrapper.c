@@ -2593,7 +2593,7 @@ static void video_thread_filter(thread_video_t *lend_thr, void *filter,
       retro_atomic_store_release_size(&video_st->frame_cache_keeper,
             VIDEO_CACHE_KEEPER);
       lent = video_driver_filter_lend(lend_thr->poke, lend_thr->driver_data,
-            out_dims, out_bpp, &out_pitch);
+            out_dims, out_bpp, &out_pitch, *data, *pitch, VIDEO_SCALE_H(*dims));
       if (!lent)
          retro_atomic_store_release_size(&video_st->frame_cache_keeper, 0);
    }

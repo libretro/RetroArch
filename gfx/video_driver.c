@@ -13747,7 +13747,7 @@ static void video_driver_frame_present(const void *data, unsigned width,
             VIDEO_CACHE_KEEPER);
       if ((output = video_driver_filter_lend(video_st->poke,
                   video_st->data, output_dims, video_st->state_out_bpp,
-                  &output_pitch)))
+                  &output_pitch, data, pitch, VIDEO_SCALE_H(dims))))
          filter_lent = true;
       else
       {
