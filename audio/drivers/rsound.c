@@ -493,5 +493,8 @@ audio_driver_t audio_rsound = {
    NULL, /* device_clock_ppm */
    NULL, /* thread_grant */
    rs_write_begin,
-   rs_write_end
+   rs_write_end,
+   NULL, /* presentation_position */
+   NULL, /* set_pass_bytes */
+   true  /* lend_complete */
 };

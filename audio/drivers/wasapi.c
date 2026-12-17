@@ -3522,5 +3522,6 @@ audio_driver_t audio_wasapi = {
    wasapi_write_begin,
    wasapi_write_end,
    wasapi_presentation_position,
-   wasapi_set_pass_bytes
+   wasapi_set_pass_bytes,
+   true  /* lend_complete */
 };
