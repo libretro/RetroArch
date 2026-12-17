@@ -659,6 +659,19 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
          if (args[0]<0 || args[0]>1 || args[1]<0 || args[1]>1 || args[2]<0 || args[2]>1) goto fail;
          state.color = ((unsigned)(args[0]*255)<<16) | ((unsigned)(args[1]*255)<<8) | (unsigned)(args[2]*255);
       }
+      else if (s-token == 1 && *token == 'k' && n == 4)
+      {
+         unsigned channel;
+         uint32_t rgb = 0;
+         if (args[3] < 0 || args[3] > 1) goto fail;
+         for (channel = 0; channel < 3; channel++)
+         {
+            double ink = args[channel] + args[3];
+            if (args[channel] < 0 || args[channel] > 1) goto fail;
+            rgb = (rgb << 8) | (ink >= 1 ? 0u : (unsigned)((1-ink)*255));
+         }
+         state.color = rgb;
+      }
       else if (s-token == 2 && !memcmp(token,"re",2) && n==4)
       {
          int x0 = (int)floor(args[0] - x_min);
