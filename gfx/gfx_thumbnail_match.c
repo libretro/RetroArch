@@ -1245,20 +1245,30 @@ static bool gtm_scrub_equal(const char *query, const char *name, size_t len)
    return i == len;
 }
 
-static void gtm_parse_query(struct gtm_query_slot *p, const char *src, size_t len)
+static size_t gtm_clean_prefix(const char *src)
 {
-   size_t i = strcspn(src, "&*/:`\"<>?\\|");
+   return strcspn(src, "&*/:`\"<>?\\|");
+}
+
+static void gtm_parse_query_into(struct gtm_parse *p, char *stem,
+      const char *src, size_t len, size_t i)
+{
    if (i < len)
    {
-      memcpy(p->stem, src, i);
-      p->stem[i++] = '_';
+      memcpy(stem, src, i);
+      stem[i++] = '_';
       for (; i < len; i++)
-         p->stem[i] = gtm_scrub_char(src[i]);
-      p->stem[len] = '\0';
-      src = p->stem;
+         stem[i] = gtm_scrub_char(src[i]);
+      stem[len] = '\0';
+      src = stem;
    }
-   p->parsed.query_stem = src;
-   gtm_parse_stem(&p->parsed, src, len);
+   p->query_stem = src;
+   gtm_parse_stem(p, src, len);
+}
+
+static void gtm_parse_query(struct gtm_query_slot *p, const char *src, size_t len)
+{
+   gtm_parse_query_into(&p->parsed, p->stem, src, len, gtm_clean_prefix(src));
 }
 
 static int gtm_cmp_span(const char *a, size_t an, const char *b, size_t bn)
@@ -1990,21 +2000,24 @@ static enum gfx_thumbnail_match_status gtm_find(
       const struct gtm_want *want, const struct gtm_rec **hit,
       unsigned *tier, const struct gtm_rec *skip)
 {
-   struct gtm_query_slot *q;
+   struct gtm_parse *q;
    enum gfx_thumbnail_match_status st = GFX_THUMBNAIL_MATCH_NONE;
-   size_t len;
+   size_t len, prefix, extra;
    *hit = NULL;
    if (tier)
       *tier = GTM_T0;
    if (!idx || !idx->finalized || !idx->count || !query)
       return st;
-   len = strlen(query);
+   /* A one-shot lookup needs trailing storage only for a scrubbed name. */
+   prefix = gtm_clean_prefix(query);
+   len = query[prefix] ? prefix + 1 + strlen(query + prefix + 1) : prefix;
    if (!len || len >= GTM_NAME_MAX)
       return st;
-   if (!(q = (struct gtm_query_slot*)malloc(sizeof(*q))))
+   extra = prefix < len ? len + 1 : 0;
+   if (!(q = (struct gtm_parse*)malloc(sizeof(*q) + extra)))
       return st;
-   gtm_parse_query(q, query, len);
-   st = gtm_find_parsed(idx, &q->parsed, query, len, GFX_THUMBNAIL_MATCH_ALL_TYPES,
+   gtm_parse_query_into(q, (char*)(q + 1), query, len, prefix);
+   st = gtm_find_parsed(idx, q, query, len, GFX_THUMBNAIL_MATCH_ALL_TYPES,
          want, hit, tier, skip);
    free(q);
    return st;

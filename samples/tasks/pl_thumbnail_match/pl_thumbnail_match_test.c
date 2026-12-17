@@ -3923,6 +3923,19 @@ static void lane_exact_queries(void)
       goto done;
    }
    gfx_thumbnail_match_index_finalize(idx);
+   oom_hits = 0;
+   oom_size = sizeof(struct gtm_parse);
+   CHECK(gfx_thumbnail_match_find(idx, names[0], &found)
+         == GFX_THUMBNAIL_MATCH_NONE && !found && oom_hits == 1,
+         "one-shot clean query reserves no stem");
+   oom_size += sizeof("A&B.v1");
+   CHECK(gfx_thumbnail_match_find(idx, names[1], &found)
+         == GFX_THUMBNAIL_MATCH_NONE && !found && oom_hits == 2,
+         "one-shot scrubbed query reserves only its terminated stem");
+   oom_size = 0;
+   CHECK(gfx_thumbnail_match_find(idx, names[1], &found)
+         == GFX_THUMBNAIL_MATCH_FOUND && !strcmp(found, "A_B.v1.png"),
+         "one-shot scrubbed query succeeds after allocation failure");
    found = names[0];
    CHECK(gfx_thumbnail_match_query_find(idx, q, 4, &found)
          == GFX_THUMBNAIL_MATCH_NONE && !found
