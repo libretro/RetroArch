@@ -2638,10 +2638,6 @@ static uintptr_t materialui_get_playlist_icon(
 static void materialui_update_fullscreen_thumbnail_label(
       materialui_handle_t *mui)
 {
-   struct menu_state *menu_st  = menu_state_get_ptr();
-   size_t selection            = menu_st->selection_ptr;
-   menu_entry_t selected_entry;
-
    if (*mui->browser_path)
    {
       strlcpy(mui->fullscreen_thumbnail_label, mui->browser_name,
@@ -2654,16 +2650,10 @@ static void materialui_update_fullscreen_thumbnail_label(
     * are shown) */
    mui->fullscreen_thumbnail_label[0] = '\0';
 
-   /* > Get menu entry */
-   MENU_ENTRY_INITIALIZE(selected_entry);
-   selected_entry.flags |= MENU_ENTRY_FLAG_LABEL_ENABLED;
-   menu_entry_get(&selected_entry, 0, selection, NULL, true);
-
-   menu_update_fullscreen_thumbnail_label(
-         mui->fullscreen_thumbnail_label,
-         sizeof(mui->fullscreen_thumbnail_label),
-         (string_to_unsigned(selected_entry.label) == MENU_ENUM_LABEL_STATE_SLOT) ? false : true,
-         NULL);
+   /* The shared formatter handles numeric state slots separately
+    * from named Quick Menu actions in the same entry lookup. */
+   menu_update_fullscreen_thumbnail_label(mui->fullscreen_thumbnail_label,
+         sizeof(mui->fullscreen_thumbnail_label), true, NULL);
 }
 
 static void materialui_update_savestate_thumbnail_path(void *data, unsigned i)
@@ -11580,6 +11570,22 @@ static void materialui_init_transition_animation(materialui_handle_t *mui,
    }
 }
 
+#if defined(HAVE_LIBRETRODB)
+static bool materialui_is_explore_list(const char *label, const struct item_file *first)
+{
+   if (!string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_EXPLORE_LIST_STR)
+         && !string_is_equal(label, MENU_ENUM_LABEL_EXPLORE_TAB_STR))
+      return false;
+
+   /* Quick Menu and intermediary lists can share the Explore title. */
+   return !first || (first->type <= MENU_SETTINGS_LAST
+         && !string_is_equal(first->label, MENU_ENUM_LABEL_RUN_STR)
+         && !string_is_equal(first->label, MENU_ENUM_LABEL_RESUME_CONTENT_STR)
+         && !string_is_equal(first->label, MENU_ENUM_LABEL_STATE_SLOT_STR)
+         && !string_is_equal(first->label, MENU_ENUM_LABEL_EXPLORE_INITIALISING_LIST_STR));
+}
+#endif
+
 /* A new list has been pushed */
 static void materialui_populate_entries(void *data, const char *path,
       const char *label, unsigned i)
@@ -11587,6 +11593,9 @@ static void materialui_populate_entries(void *data, const char *path,
    materialui_handle_t *mui   = (materialui_handle_t*)data;
    struct menu_state *menu_st = menu_state_get_ptr();
    settings_t *settings       = config_get_ptr();
+   const file_list_t *rows;
+   const struct item_file *first;
+   unsigned first_type;
    uint8_t remember_selection = settings->uints.menu_remember_selection;
 
    if (!mui || !settings)
@@ -11702,44 +11711,18 @@ static void materialui_populate_entries(void *data, const char *path,
     * message as the first item - thus a playlist is
     * valid if the first item is of the correct
     * FILE_TYPE_RPL_ENTRY type */
-   mui->playlist = NULL;
-   if (mui->flags & MUI_FLAG_IS_PLAYLIST)
-   {
-      menu_list_t *menu_list     = menu_st->entries.list;
-      file_list_t *list          = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
-      size_t list_size           = list ? list->size : 0;
-
-      if (   (list)
-          && (list_size > 0)
-          && (list->list[0].type == FILE_TYPE_RPL_ENTRY))
-         mui->playlist = playlist_get_cached();
-   }
+   rows  = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+   first = rows && rows->size ? &rows->list[0] : NULL;
+   first_type = first ? first->type : 0;
+   mui->playlist = ((mui->flags & MUI_FLAG_IS_PLAYLIST)
+         && first && first_type == FILE_TYPE_RPL_ENTRY)
+         ? playlist_get_cached() : NULL;
 
 #if defined(HAVE_LIBRETRODB)
-   /* Explore list */
-   if (     string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_EXPLORE_LIST_STR)
-         || string_is_equal(label, MENU_ENUM_LABEL_EXPLORE_TAB_STR))
-      mui->flags |=  MUI_FLAG_IS_EXPLORE_LIST;
+   if (materialui_is_explore_list(label, first))
+      mui->flags |= MUI_FLAG_IS_EXPLORE_LIST;
    else
       mui->flags &= ~MUI_FLAG_IS_EXPLORE_LIST;
-
-   if (mui->flags & MUI_FLAG_IS_EXPLORE_LIST)
-   {
-      menu_entry_t entry;
-      MENU_ENTRY_INITIALIZE(entry);
-      entry.flags |= MENU_ENTRY_FLAG_LABEL_ENABLED;
-      menu_entry_get(&entry, 0, 0, NULL, true);
-
-      /* Quick Menu under Explore list must also be Quick Menu */
-      if (     string_is_equal(entry.label, MENU_ENUM_LABEL_RUN_STR)
-            || string_is_equal(entry.label, MENU_ENUM_LABEL_RESUME_CONTENT_STR)
-            || string_is_equal(entry.label, MENU_ENUM_LABEL_STATE_SLOT_STR)
-            /* Treat intermediary non-playlist entry menus as a normal list */
-            || string_is_equal(entry.label, MENU_ENUM_LABEL_EXPLORE_INITIALISING_LIST_STR)
-            || entry.type > MENU_SETTINGS_LAST
-         )
-         mui->flags &= ~MUI_FLAG_IS_EXPLORE_LIST;
-   }
 #endif
 
    if (     mui->flags & MUI_FLAG_IS_PLAYLIST
@@ -11800,13 +11783,9 @@ static void materialui_populate_entries(void *data, const char *path,
          else
          {
             /* Skip header items (Search Name + Add Additional Filter + Save as View + Delete this View) */
-            menu_entry_t entry;
-            MENU_ENTRY_INITIALIZE(entry);
-            menu_entry_get(&entry, 0, 0, NULL, true);
-
-            if (entry.type == MENU_SETTINGS_LAST + 1 || entry.type == FILE_TYPE_PLAIN)
+            if (first_type == MENU_SETTINGS_LAST + 1 || first_type == FILE_TYPE_PLAIN)
                entry_idx_offset = 1;
-            else if (entry.type == FILE_TYPE_RDB)
+            else if (first_type == FILE_TYPE_RDB)
                entry_idx_offset = 2;
          }
 

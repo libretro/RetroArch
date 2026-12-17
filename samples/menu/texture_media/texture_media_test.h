@@ -231,6 +231,36 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
                file_list_t*, size_t) = materialui_render_selected_entry_aux;
          /* Keep a third allocated row as a sentinel outside the live list. */
          rows->size = 2;
+         {
+            char slot[32];
+            char title[NAME_MAX_LENGTH];
+            char path_start = mui->browser_path[0];
+            size_t selected = menu_st->selection_ptr;
+            strlcpy(title, mui->fullscreen_thumbnail_label, sizeof(title));
+            snprintf(slot, sizeof(slot), "%u", (unsigned)MENU_ENUM_LABEL_STATE_SLOT);
+            items[0].label = slot;
+            mui->browser_path[0] = 0;
+            menu_st->selection_ptr = 0;
+            materialui_update_fullscreen_thumbnail_label(mui);
+            CHECK("numeric slot retains fullscreen title",
+                  string_starts_with(mui->fullscreen_thumbnail_label,
+                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_STATE_SLOT)));
+            menu_st->selection_ptr = rows->size;
+            materialui_update_fullscreen_thumbnail_label(mui);
+            CHECK("stale selection clears fullscreen title", !*mui->fullscreen_thumbnail_label);
+            menu_st->selection_ptr = selected;
+            mui->browser_path[0] = path_start;
+            strlcpy(mui->fullscreen_thumbnail_label, title, sizeof(title));
+#if defined(HAVE_LIBRETRODB)
+            items[0].label = (char*)MENU_ENUM_LABEL_RUN_STR;
+            CHECK("Explore distinguishes Quick Menu and empty lists",
+                  !materialui_is_explore_list(MENU_ENUM_LABEL_EXPLORE_TAB_STR, items)
+                  && materialui_is_explore_list(MENU_ENUM_LABEL_EXPLORE_TAB_STR, NULL));
+            items[0].label = NULL;
+            CHECK("Explore accepts unlabeled entries",
+                  materialui_is_explore_list(MENU_ENUM_LABEL_DEFERRED_EXPLORE_LIST_STR, items));
+#endif
+         }
          items[0].label = (char*)"unused";
          items[1].label = (char*)"core-id";
          nodes[0].icon_type = MUI_ICON_TYPE_INTERNAL;
