@@ -34,9 +34,8 @@
  * with display-order output.  Reconstruction supports monochrome, 4:2:0, 4:2:2 and
  * 4:4:4 with joint or separate colour planes at matching depths of 8 to 14 bits,
  * including lossless transform bypass. Monochrome output provides neutral U and V.
- * Progressive 4:2:0 also supports unequal component depths at 8 to 14 bits.
- * Mixed-depth 4:2:2 and jointly coded 4:4:4 currently require progressive
- * CAVLC I_PCM pictures with deblocking disabled. rh264_video_native_plane
+ * Progressive 4:2:0, 4:2:2 and jointly coded 4:4:4 also support unequal
+ * component depths at 8 to 14 bits. rh264_video_native_plane
  * borrows the unscaled samples. rh264_video_plane expands a narrower plane
  * on demand to the common depth reported by rh264_video_bit_depth.
  *

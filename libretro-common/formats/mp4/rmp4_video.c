@@ -2764,7 +2764,7 @@ const uint32_t *rmp4_video_stream_render(rmp4_video_stream_t *s)
             v = rh264_video_native_plane(s->h264, 2, &uvs, &cw, &ch, NULL);
             /* The HDR and 10-bit packed blitters take uniform 10-bit
              * samples. Only these conversions need a normalized view. */
-            if (y && u && v && bd == 10 && ybd != cbd &&
+            if (y && u && v && bd == 10 && ybd != cbd && cw < w && ch < h &&
                 (s->want10 || s->transfer == 16 || s->transfer == 18))
             {
                y = rh264_video_plane(s->h264, 0, &ys, &w, &h);
