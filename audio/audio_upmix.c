@@ -760,6 +760,29 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
    }
    if (out_layout == (AUDIO_LAYOUT_7POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY))
    {
+      if (in_layout == AUDIO_LAYOUT_5POINT1 || in_layout == AUDIO_LAYOUT_5POINT1_SURROUND)
+      {
+         const unsigned keep = in_layout == AUDIO_LAYOUT_5POINT1 ? 3 : 5;
+         const unsigned silent = in_layout == AUDIO_LAYOUT_5POINT1 ? 5 : 3;
+         for (f = 0; f < frames; f++, out += 7)
+         {
+            size_t base = f * 6;
+            if (fin)
+            {
+               for (k = 0; k < 3; k++)
+                  out[k] = (int16_t)audio_float_to_s16_sat(fin[base + k]);
+               for (k = 0; k < 2; k++)
+                  out[keep + k] = (int16_t)audio_float_to_s16_sat(fin[base + 4 + k]);
+            }
+            else
+            {
+               memcpy(out, in + base, 3 * sizeof(*out));
+               memcpy(out + keep, in + base + 4, 2 * sizeof(*out));
+            }
+            out[silent] = out[silent + 1] = 0;
+         }
+         return;
+      }
       if (in_layout == (AUDIO_LAYOUT_5POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY))
       {
          audio_layout_expand(out, 7, in, fin, 5, 5, frames, 0);
