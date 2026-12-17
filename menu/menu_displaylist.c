@@ -5066,6 +5066,16 @@ static int menu_displaylist_playlist_row(file_list_t *info_list,
    /* Add menu entry */
    if (!entry_valid)
       return 0;
+   /* A filtered list grows with its matches. At a growth boundary,
+    * reserve only the rows still possible if normal growth would
+    * exceed that bound. */
+   if (ctx->search_terms && info_list->size == info_list->capacity)
+   {
+      size_t remaining = playlist_size(playlist) - i;
+      if (remaining <= info_list->capacity
+            && remaining <= (size_t)-1 - info_list->size)
+         file_list_reserve(info_list, info_list->size + remaining);
+   }
    return menu_entries_append(info_list, lbl, entry_path,
          MENU_ENUM_LABEL_PLAYLIST_ENTRY, FILE_TYPE_RPL_ENTRY, 0, i, NULL)
          ? 1 : -1;
