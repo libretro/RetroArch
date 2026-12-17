@@ -312,6 +312,7 @@ bool menu_tiles_update(unsigned dims, bool blocked)
    const char *path;
    unsigned w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    unsigned i, unit, capacity, requests = 0;
+   uintptr_t previous_path = tiles.grid ? tiles_path : tiles_return_path;
    size_t start;
    bool changed, restore;
    if (blocked || w < 160 || h < 120 || !menu_tiles_context(&list, &path))
@@ -337,25 +338,27 @@ bool menu_tiles_update(unsigned dims, bool blocked)
    unit = MAX(32, MIN(w/(h >= w ? 8 : 6), h/13));
    changed = !tiles.grid || dims != tiles.dims || tiles_path != (uintptr_t)path
          || tiles.total != list->size;
-   if (tiles.grid && tiles_path != (uintptr_t)path)
+   /* List can enter or leave a folder while the grid is suspended. */
+   if (tiles_path != (uintptr_t)path && !restore)
    {
       file_list_t *stack = MENU_LIST_GET(st->entries.list, 0);
       size_t depth = stack->size - 1;
       struct menu_tile_position *pos = &tiles_history[depth % MENU_TILES_HISTORY];
+      if (previous_path && depth && (uintptr_t)stack->list[depth-1].path == previous_path)
+      {
+         struct menu_tile_position *parent = &tiles_history[(depth-1) % MENU_TILES_HISTORY];
+         parent->path = previous_path;
+         parent->first_row = tiles_first_row;
+         parent->total = tiles.total;
+         parent->dims = tiles.dims;
+      }
       if (pos->path == (uintptr_t)path && pos->dims == dims && pos->total == list->size)
       {
          tiles_first_row = pos->first_row;
+         tiles.total = pos->total;
          restore = true;
       }
       pos->path = 0;
-      if (depth && (uintptr_t)stack->list[depth-1].path == tiles_path)
-      {
-         pos = &tiles_history[(depth-1) % MENU_TILES_HISTORY];
-         pos->path = tiles_path;
-         pos->first_row = tiles_first_row;
-         pos->total = tiles.total;
-         pos->dims = tiles.dims;
-      }
    }
    tiles.available = true;
    tiles.dims = dims;
@@ -372,6 +375,7 @@ bool menu_tiles_update(unsigned dims, bool blocked)
       }
       if (!changed || restore)
          tiles_return_path = (uintptr_t)path;
+      tiles_path = (uintptr_t)path;
       tiles.hover = menu_tiles_hover(st, dims);
       menu_tiles_publish();
       return false;
