@@ -69,23 +69,35 @@ static void test_free(void *p)
 #undef realloc
 #undef free
 
-static void exercise(size_t nth, int incremental)
+static void exercise(size_t nth, int incremental, size_t padding)
 {
-   static const char xml[] =
+   static const char short_xml[] =
       "<root a='x&amp;y'><child>one</child><child><![CDATA[two]]></child></root>";
+   static const char start[] = "<root a='x&amp;y'>prefix&amp;";
+   static const char end[] = "&#x21;</root>";
+   size_t len = padding ? sizeof(start) - 1 + padding + sizeof(end) - 1
+                        : sizeof(short_xml) - 1;
+   char *xml;
    rxml_document_t *doc = NULL;
    rxml_parse_error_t error;
    rxml_parse_t *parse;
    int state;
-   owned_input = malloc(sizeof(xml));
+   owned_input = xml = (char*)malloc(len + 1);
    assert(owned_input);
-   memcpy(owned_input, xml, sizeof(xml));
+   if (!padding)
+      memcpy(xml, short_xml, sizeof(short_xml));
+   else
+   {
+      memcpy(xml, start, sizeof(start) - 1);
+      memset(xml + sizeof(start) - 1, 'z', padding);
+      memcpy(xml + sizeof(start) - 1 + padding, end, sizeof(end));
+   }
    allocation_count = live_allocations = input_frees = 0;
    failure_at = nth;
    if (incremental)
    {
       parse = rxml_parse_begin_owned((char*)owned_input,
-            sizeof(xml) - 1, RXML_OPT_STRICT_EOF);
+            len, RXML_OPT_STRICT_EOF);
       if (parse)
       {
          do { state = rxml_parse_step(parse, 3); } while (!state);
@@ -94,11 +106,20 @@ static void exercise(size_t nth, int incremental)
    }
    else
       doc = rxml_load_document_owned_opts((char*)owned_input,
-            sizeof(xml) - 1, RXML_OPT_STRICT_EOF, &error);
+            len, RXML_OPT_STRICT_EOF, &error);
    if (!nth)
    {
       assert(doc);
+      assert(!strcmp(rxml_node_attrib(rxml_root_node(doc), "a"), "x&y"));
       assert(!strcmp(rxml_root_node(doc)->name, "root"));
+      if (padding)
+      {
+         assert(!strncmp(rxml_root_node(doc)->data, "prefix&", 7));
+         assert(strlen(rxml_root_node(doc)->data) == padding + 8);
+         assert(rxml_root_node(doc)->data[padding + 7] == '!');
+      }
+      else
+         assert(allocation_count == (size_t)(3 + incremental));
    }
    rxml_free_document(doc);
    assert(!live_allocations);
@@ -110,8 +131,12 @@ int main(void)
    size_t nth;
    for (nth = 0; nth <= 32; ++nth)
    {
-      exercise(nth, 0);
-      exercise(nth, 1);
+      exercise(nth, 0, 0);
+      exercise(nth, 1, 0);
+      exercise(nth, 0, 120);
+      exercise(nth, 1, 120);
+      exercise(nth, 0, 8192);
+      exercise(nth, 1, 8192);
    }
    puts("rxml owned allocation failures: PASS");
    return 0;

@@ -171,6 +171,7 @@ struct rxml_frame
 struct rxml_parser
 {
    const unsigned char *p;   /* cursor into NUL-terminated input */
+   char acc_local[128];
    char *acc;                /* text / attribute value accumulator */
    size_t acc_len;
    size_t acc_cap;
@@ -216,12 +217,16 @@ RXML_COLD static int rxml_acc_reserve(struct rxml_parser *ps, size_t extra)
    char *na;
    if (need <= ps->acc_cap)
       return 1;
-   cap = ps->acc_cap;
+   cap = ps->acc == ps->acc_local ? 4096 : ps->acc_cap;
    while (cap < need)
       cap <<= 1;
-   na = (char*)realloc(ps->acc, cap);
+   /* Short decoded runs stay with the parser. Only the first growth
+    * moves bytes out of local storage. */
+   na = (char*)realloc(ps->acc == ps->acc_local ? NULL : ps->acc, cap);
    if (!na)
       return 0;
+   if (ps->acc == ps->acc_local)
+      memcpy(na, ps->acc_local, ps->acc_len);
    ps->acc     = na;
    ps->acc_cap = cap;
    return 1;
@@ -1642,17 +1647,16 @@ static rxml_document_t *rxml_parse_owned(char *buf, size_t len,
    ps.opts       = opts;
    ps.p          = (const unsigned char*)buf;
    ps.stop       = (const unsigned char*)buf + len + 1;
-   ps.acc_cap    = 4096;
-   ps.acc        = (char*)malloc(ps.acc_cap);
+   ps.acc_cap    = sizeof(ps.acc_local);
+   ps.acc        = ps.acc_local;
    ps.frames_cap = 32;
    ps.frames     = (struct rxml_frame*)malloc(ps.frames_cap * sizeof(*ps.frames));
    ps.doc        = (rxml_document_t*)malloc(sizeof(*ps.doc));
 
-   if (!ps.acc || !ps.frames || !ps.doc)
+   if (!ps.frames || !ps.doc)
    {
       if (err)
          rxml_error_position(buf, 0, err);
-      free(ps.acc);
       free(ps.frames);
       free(ps.doc);
       free(buf);
@@ -1674,7 +1678,8 @@ static rxml_document_t *rxml_parse_owned(char *buf, size_t len,
       r = rxml_parse_document(&ps);
    }
 
-   free(ps.acc);
+   if (ps.acc != ps.acc_local)
+      free(ps.acc);
    free(ps.frames);
 
    /* r > 0: fully parsed; r < 0: input ended mid-construct, which the
@@ -1733,16 +1738,15 @@ rxml_parse_t *rxml_parse_begin_owned(char *buf, size_t len, unsigned opts)
    parse->len           = len;
    parse->ps.opts       = opts;
    parse->ps.p          = (const unsigned char*)buf;
-   parse->ps.acc_cap    = 4096;
-   parse->ps.acc        = (char*)malloc(parse->ps.acc_cap);
+   parse->ps.acc_cap    = sizeof(parse->ps.acc_local);
+   parse->ps.acc        = parse->ps.acc_local;
    parse->ps.frames_cap = 32;
    parse->ps.frames     = (struct rxml_frame*)malloc(
          parse->ps.frames_cap * sizeof(*parse->ps.frames));
    parse->ps.doc        = (rxml_document_t*)malloc(sizeof(*parse->ps.doc));
 
-   if (!parse->ps.acc || !parse->ps.frames || !parse->ps.doc)
+   if (!parse->ps.frames || !parse->ps.doc)
    {
-      free(parse->ps.acc);
       free(parse->ps.frames);
       free(parse->ps.doc);
       free(buf);
@@ -1809,7 +1813,8 @@ rxml_document_t *rxml_parse_end(rxml_parse_t *parse)
    else if (parse->ps.doc)
       rxml_free_document(parse->ps.doc);   /* unfinished or failed */
 
-   free(parse->ps.acc);
+   if (parse->ps.acc != parse->ps.acc_local)
+      free(parse->ps.acc);
    free(parse->ps.frames);
    free(parse);
    return doc;
@@ -1821,7 +1826,8 @@ void rxml_parse_abort(rxml_parse_t *parse)
       return;
    if (parse->ps.doc)
       rxml_free_document(parse->ps.doc);
-   free(parse->ps.acc);
+   if (parse->ps.acc != parse->ps.acc_local)
+      free(parse->ps.acc);
    free(parse->ps.frames);
    free(parse);
 }
