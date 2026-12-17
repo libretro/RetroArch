@@ -1470,7 +1470,12 @@ static void run_presentation_gap(bool threaded)
       check(w.rt_event != NULL, "restart notification event created");
       if (w.rt_event)
       {
-         check(wdmks_stop(&w) && wdmks_start(&w, false) && w.rt_thread,
+         /* The simulated pump has published its final count. Give stop
+          * a joinable refill thread with rt_run already clear. */
+         w.rt_thread = sthread_create(wdmks_rt_refill_thread, &w);
+         check(w.rt_thread && wdmks_stop(&w) && wdmks_frames_consumed(&w) == 9003,
+               "stopped presentation stream retains the last threaded count on a missed query");
+         check(wdmks_start(&w, false) && w.rt_thread,
                "presentation stream restarts with a refill thread");
          check(wdmks_frames_consumed(&w) == 0,
                "restarted thread holds zero until its first valid presentation sample");

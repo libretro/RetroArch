@@ -1709,7 +1709,7 @@ typedef struct
    HANDLE          filter;
    wdmks_packet_t  packets[WDMKS_PACKETS];
    size_t          packet_bytes;
-   size_t          device_played; /* last caller-sampled absolute frame count */
+   size_t          device_played; /* last known absolute frame count */
    size_t          lend_packet_bytes; /* bytes lent from the next packet */
    /* write_begin lent the mapped loop itself, at rt_write: the looped
     * pin with no refill thread, where this thread owns the cursor */
@@ -3617,6 +3617,8 @@ static bool wdmks_stop(void *data)
          SetEvent(w->rt_event);
       sthread_join(w->rt_thread);
       w->rt_thread = NULL;
+      if (w->rt_presentation)
+         w->device_played = (size_t)retro_atomic_load_acquire_64(&w->rt_frames_pub);
       /* A writer parked on ring room must see the stream go. */
       retro_eventcount_notify(&w->rt_park);
    }
