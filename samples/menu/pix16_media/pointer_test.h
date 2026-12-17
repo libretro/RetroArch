@@ -309,11 +309,27 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
             CHECK("scroll release does not activate a playlist", !pix->scroll_drag
                   && pix16_stack_depth() == depth);
             render(menu_st);
+            CHECK("thumb reaches the top at the first row", pix->scroll_thumb_y == pix->scroll_top);
+            menu_st->driver_ctx->wheel_scroll(pix, 1);
+            render(menu_st);
+            CHECK("thumb leaves the top with one hidden row", menu_st->entries.begin == 1
+                  && pix->scroll_thumb_y > pix->scroll_top);
+            pix16_pointer_down(pix, x - pix->view_x, pix->scroll_top - pix->view_y, 0, NULL, NULL, 0);
+            pix16_pointer_up(pix, x - pix->view_x, pix->scroll_top - pix->view_y, 0,
+                  MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+            CHECK("pressing the first track pixel reveals the first row", !menu_st->entries.begin);
+            render(menu_st);
+            menu_st->driver_ctx->wheel_scroll(pix, (int)(999 - pix->scroll_rows));
+            render(menu_st);
+            CHECK("thumb leaves room for the last row", menu_st->entries.begin == 999 - pix->scroll_rows
+                  && pix->scroll_thumb_y + pix->scroll_thumb_h < pix->scroll_top + pix->scroll_track);
             y = pix->scroll_top + pix->scroll_track - 1;
             pix16_pointer_down(pix, x - pix->view_x, y - pix->view_y, 0, NULL, NULL, 0);
             CHECK("pressing track moves the thumb", menu_st->entries.begin == 1000 - pix->scroll_rows);
             pointer->flags = MENU_INP_PTR_FLG_RESET;
             render(menu_st);
+            CHECK("thumb reaches the bottom on the last page",
+                  pix->scroll_thumb_y + pix->scroll_thumb_h == pix->scroll_top + pix->scroll_track);
             CHECK("pointer reset cancels scrollbar capture", !pix->scroll_drag);
             pix16_pointer_up(pix, x - pix->view_x, y - pix->view_y, 0,
                   MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);

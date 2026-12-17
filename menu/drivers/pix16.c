@@ -2775,6 +2775,14 @@ static void pix16_scrollbar(pix16_t *pix, int right, int top, int track,
     * slow drag on a long list redraws the thumb at the grabbed pixel. */
    ty = top + (int)(((uint64_t)(track - th) * begin + (count - rows) / 2)
          / (count - rows));
+   /* Keep the last track pixel clickable while rows remain hidden. */
+   if (track - th > 1 && begin > 0 && begin < count - rows)
+   {
+      if (ty == top)
+         ty++;
+      else if (ty == top + track - th)
+         ty--;
+   }
    pix->scroll_count = count;
    pix->scroll_rows = rows;
    pix->scroll_top = top;
