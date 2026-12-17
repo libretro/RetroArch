@@ -464,6 +464,25 @@ static void test_name_growth(void)
    gfx_thumbnail_match_index_free(idx);
 }
 
+static void test_stem_hash(void)
+{
+   static const char stem[] = "Game II (USA) (Zulu Soft)";
+   char shifted[sizeof(stem) + 3];
+   size_t len, offset;
+   for (len = 1; len < sizeof(stem); len++)
+      for (offset = 0; offset < 4; offset++)
+      {
+         memset(shifted, '!', sizeof(shifted));
+         memcpy(shifted + offset, stem, len);
+         if (gtm_hash(shifted + offset, len) != gtm_hash(stem, len))
+         {
+            printf("[FAIL] stem hash depends on alignment or suffix\n");
+            failures++;
+            return;
+         }
+      }
+}
+
 static void test_shared_stems(void)
 {
    gfx_thumbnail_match_index_t *idx = gfx_thumbnail_match_index_new();
@@ -1300,6 +1319,7 @@ int main(int argc, char **argv)
    test_api();
    test_single();
    test_shared_stems();
+   test_stem_hash();
    test_name_growth();
    test_api_regions();
    test_sort();

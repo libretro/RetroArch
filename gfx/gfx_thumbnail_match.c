@@ -1316,11 +1316,23 @@ gfx_thumbnail_match_index_t *gfx_thumbnail_match_index_new(void)
 
 static uint32_t gtm_hash(const char *s, size_t len)
 {
-   uint32_t h = 2166136261UL;
-   size_t i;
-   for (i = 0; i < len; i++)
-      h = (h ^ (unsigned char)s[i]) * 16777619UL;
-   return h;
+   /* Bucket numbers are local to this index, so native byte order is
+    * fine. Pool strings need not be aligned. Mix the high bits down
+    * before masking into a power-of-two table. */
+   uint32_t h = 2166136261U ^ (uint32_t)len;
+   while (len >= sizeof(uint32_t))
+   {
+      uint32_t word;
+      memcpy(&word, s, sizeof(word));
+      h = (h ^ word) * 16777619U;
+      s += sizeof(word);
+      len -= sizeof(word);
+   }
+   while (len--)
+      h = (h ^ (unsigned char)*s++) * 16777619U;
+   h ^= h >> 16;
+   h *= 0x7feb352dU;
+   return h ^ (h >> 15);
 }
 
 static size_t gtm_name_length(const struct gtm_rec *r)
