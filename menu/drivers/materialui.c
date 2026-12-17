@@ -3710,6 +3710,22 @@ static bool materialui_has_switch_column(const materialui_handle_t *mui,
          && width >= (int)mui->icon_size * 3;
 }
 
+/* Both word wrappers copy shorter strings unchanged. Borrow the
+ * entry text for this measurement or draw, including embedded newlines.
+ * At exactly the column limit a space may still become a line break. */
+static const char *materialui_sublabel_view(const materialui_handle_t *mui,
+      const char *text, int columns, char *scratch, size_t capacity)
+{
+   size_t len = strlen(text);
+   if (columns > 0 && len < (size_t)columns && len < capacity)
+      return text;
+
+   scratch[0] = '\0';
+   mui->word_wrap(scratch, capacity, text, len, columns,
+         mui->font_data.hint.wideglyph_width, 0);
+   return scratch;
+}
+
 /* > Returns number of lines required to display
  *   the sublabel of entry 'entry_idx' */
 static uint8_t materialui_count_sublabel_lines(
@@ -3725,8 +3741,6 @@ static uint8_t materialui_count_sublabel_lines(
 
    if (!show_sublabels || (current_sel_only && !entry_selected))
       return 0;
-
-   wrapped_sublabel_str[0] = '\0';
 
    /* Get entry sublabel */
    MENU_ENTRY_INITIALIZE(entry);
@@ -3745,14 +3759,9 @@ static uint8_t materialui_count_sublabel_lines(
       usable_width -= (int)(mui->icon_size + mui->margin);
    sublabel_width_max = usable_width - (int)mui->sublabel_padding;
 
-   (mui->word_wrap)(
-         wrapped_sublabel_str, sizeof(wrapped_sublabel_str),
-         entry.sublabel, strlen(entry.sublabel),
+   return materialui_count_lines(materialui_sublabel_view(mui, entry.sublabel,
          sublabel_width_max / (int)mui->font_data.hint.glyph_width,
-         mui->font_data.hint.wideglyph_width, 0);
-
-   /* Return number of lines in wrapped string */
-   return materialui_count_lines(wrapped_sublabel_str);
+         wrapped_sublabel_str, sizeof(wrapped_sublabel_str)));
 }
 
 /* Used for standard, non-playlist entries
@@ -6180,8 +6189,7 @@ static void materialui_render_menu_entry_default(
       int sublabel_width = usable_width - (int)mui->sublabel_padding;
       int sublabel_y;
       char wrapped_sublabel[MENU_LABEL_MAX_LENGTH];
-
-      wrapped_sublabel[0] = '\0';
+      const char *sublabel;
 
       /* Label + sublabel 'block' is drawn at the
        * vertical centre of the current node.
@@ -6202,11 +6210,9 @@ static void materialui_render_menu_entry_default(
             value_icon_y = entry_y + (node->entry_height - mui->icon_size) * 0.5f;
       }
 
-      /* Wrap sublabel string */
-      (mui->word_wrap)(wrapped_sublabel, sizeof(wrapped_sublabel),
-            entry->sublabel, strlen(entry->sublabel),
+      sublabel = materialui_sublabel_view(mui, entry->sublabel,
             sublabel_width / (int)mui->font_data.hint.glyph_width,
-            mui->font_data.hint.wideglyph_width, 0);
+            wrapped_sublabel, sizeof(wrapped_sublabel));
 
       /* Draw sublabel string
        * > Note: We must allow text to be drawn off-screen
@@ -6214,7 +6220,7 @@ static void materialui_render_menu_entry_default(
        *   entries with very long sublabels may get 'clipped' too
        *   early as they are scrolled upwards beyond the top edge
        *   of the screen */
-      gfx_display_draw_text(mui->font_data.hint.font, wrapped_sublabel,
+      gfx_display_draw_text(mui->font_data.hint.font, sublabel,
             entry_x + entry_margin,
             sublabel_y,
             video_dims,
@@ -6559,20 +6565,17 @@ static void materialui_render_menu_entry_playlist_list(
             - (float)mui->sublabel_gap) / 2.0f;
       int sublabel_y;
       char wrapped_sublabel[MENU_LABEL_MAX_LENGTH];
-
-      wrapped_sublabel[0] = '\0';
+      const char *sublabel;
 
       /* Label + sublabel 'block' is drawn at the
        * vertical centre of the current node */
       label_y      = entry_y + vertical_margin + mui->font_data.list.line_ascender;
       sublabel_y   = entry_y + vertical_margin + mui->font_data.list.line_height + (int)mui->sublabel_gap + mui->font_data.hint.line_ascender;
 
-      /* Wrap sublabel string */
-      (mui->word_wrap)(wrapped_sublabel, sizeof(wrapped_sublabel),
-            entry->sublabel, strlen(entry->sublabel),
+      sublabel = materialui_sublabel_view(mui, entry->sublabel,
             (int)((usable_width - (int)mui->sublabel_padding)
                / mui->font_data.hint.glyph_width),
-            mui->font_data.hint.wideglyph_width, 0);
+            wrapped_sublabel, sizeof(wrapped_sublabel));
 
       /* Draw sublabel string
        * > Note: We must allow text to be drawn off-screen
@@ -6580,7 +6583,7 @@ static void materialui_render_menu_entry_playlist_list(
        *   entries with very long sublabels may get 'clipped' too
        *   early as they are scrolled upwards beyond the top edge
        *   of the screen */
-      gfx_display_draw_text(mui->font_data.hint.font, wrapped_sublabel,
+      gfx_display_draw_text(mui->font_data.hint.font, sublabel,
             entry_x + entry_margin,
             sublabel_y,
             video_dims,
@@ -7024,8 +7027,7 @@ static void materialui_render_menu_entry_savestate_list(
       int vertical_margin = ((node->entry_height - node->text_height) / 2.0f) - (float)mui->sublabel_gap + 1.0f;
       int sublabel_y;
       char wrapped_sublabel[MENU_LABEL_MAX_LENGTH];
-
-      wrapped_sublabel[0] = '\0';
+      const char *sublabel;
 
       /* Label + sublabel 'block' is drawn at the
        * vertical centre of the current node.
@@ -7038,12 +7040,10 @@ static void materialui_render_menu_entry_savestate_list(
       value_icon_y = label_y + (mui->dip_base_unit_size / 60.0f) - (mui->font_data.list.line_ascender / 2.0f) - (mui->icon_size / 2.0f);
       sublabel_y   = entry_y + vertical_margin + mui->font_data.list.line_height + (int)mui->sublabel_gap + mui->font_data.hint.line_ascender;
 
-      /* Wrap sublabel string */
-      (mui->word_wrap)(wrapped_sublabel, sizeof(wrapped_sublabel),
-            entry->sublabel, strlen(entry->sublabel),
+      sublabel = materialui_sublabel_view(mui, entry->sublabel,
             (int)((usable_width - (int)mui->sublabel_padding)
                / mui->font_data.hint.glyph_width),
-            mui->font_data.hint.wideglyph_width, 0);
+            wrapped_sublabel, sizeof(wrapped_sublabel));
 
       /* Draw sublabel string
        * > Note: We must allow text to be drawn off-screen
@@ -7051,7 +7051,7 @@ static void materialui_render_menu_entry_savestate_list(
        *   entries with very long sublabels may get 'clipped' too
        *   early as they are scrolled upwards beyond the top edge
        *   of the screen */
-      gfx_display_draw_text(mui->font_data.hint.font, wrapped_sublabel,
+      gfx_display_draw_text(mui->font_data.hint.font, sublabel,
             entry_x + entry_margin,
             sublabel_y,
             video_dims,

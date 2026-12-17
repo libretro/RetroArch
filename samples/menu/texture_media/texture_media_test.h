@@ -97,6 +97,31 @@ static uint32_t native_background[320 * 240];
    printf("%s: %s\n",passed?"ok":"FAIL",message); if(!passed)failures++; } while(0)
 
 #ifdef TEST_MATERIALUI
+static void test_sublabel_view(materialui_handle_t *mui)
+{
+   const char *wide = "\xe6\x97\xa5\xe6\x9c\xac";
+   const char *text = "one\ntwo";
+   size_t (*saved_wrap)(char *, size_t, const char *, size_t, int, int, unsigned)
+         = mui->word_wrap;
+   char expected[32] = {0};
+   char scratch[32] = "untouched";
+   const char *view = materialui_sublabel_view(mui, text, 8, scratch, sizeof(scratch));
+   CHECK("short sublabel borrows text and preserves explicit lines",
+         view == text && materialui_count_lines(view) == 2
+         && !strcmp(scratch, "untouched"));
+   view = materialui_sublabel_view(mui, "one two", 7, scratch, sizeof(scratch));
+   CHECK("exact width sublabel still wraps",
+         view == scratch && !strcmp(view, "one\ntwo"));
+   mui->word_wrap = word_wrap_wideglyph;
+   view = materialui_sublabel_view(mui, wide, 7, scratch, sizeof(scratch));
+   CHECK("short wide sublabel borrows source", view == wide);
+   word_wrap_wideglyph(expected, sizeof(expected), wide, strlen(wide),
+         3, mui->font_data.hint.wideglyph_width, 0);
+   view = materialui_sublabel_view(mui, wide, 3, scratch, sizeof(scratch));
+   CHECK("wide sublabel preserves wrapping", view == scratch && !strcmp(view, expected));
+   mui->word_wrap = saved_wrap;
+}
+
 static void test_idle_playlist_stream(materialui_handle_t *mui)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
@@ -2006,6 +2031,7 @@ int main(int argc,char **argv)
          CHECK("disabling pointer input ends the drag without another click",
                !(viewer->flags & MUI_FLAG_SCROLLBAR_DRAGGED)
                && gfx_thumb_get_ptr()->stream_delay == viewer->thumbnail_stream_delay);
+         test_sublabel_view(viewer);
          test_idle_playlist_stream(viewer);
          menu_st->input_state.pointer.type = MENU_POINTER_MOUSE;
          materialui_animate_scroll(viewer, viewer->scroll_y + 64.0f,
