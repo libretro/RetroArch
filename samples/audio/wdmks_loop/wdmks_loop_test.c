@@ -1473,6 +1473,17 @@ static void run_presentation_gap(bool threaded)
    loop_teardown(&w);
 }
 
+static void run_large_ring_resync(void)
+{
+   wdmks_t w = {0};
+   w.frame_bytes = 4;
+   w.rt_size = UINT32_MAX - 3;
+   w.rt_margin = 16;
+   wdmks_rt_resync(&w, (ULONG)(w.rt_size - 1), false);
+   check(w.rt_write == 16 && w.rt_written_bytes == 17,
+         "resync across the 32-bit boundary keeps the aligned margin");
+}
+
 static void run_render_position_wrap(void)
 {
    wdmks_t w;
@@ -2135,6 +2146,7 @@ int main(void)
    run_lend_loop();
    run_stalled_loop_write();
    run_capture_position_wait();
+   run_large_ring_resync();
    run_render_position_wrap();
    run_missed_lap_clock(false);
    run_missed_lap_clock(true);

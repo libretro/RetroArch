@@ -2341,7 +2341,7 @@ static void wdmks_rt_resync(wdmks_t *w, ULONG v, bool whole)
       if (w->rt_barrier)
          MemoryBarrier();
    }
-   w->rt_write         = (size_t)((v + margin) % w->rt_size);
+   w->rt_write         = wdmks_rt_byte_offset((uint64_t)v + margin, w->rt_size);
    w->rt_written_bytes = w->rt_played_bytes + margin;
    /* The margin is silence, not audio: it does not count as fed. */
    w->rt_fed           = false;
