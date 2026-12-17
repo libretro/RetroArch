@@ -69,6 +69,8 @@
 
 struct _rjson_stack { enum rjson_type type; size_t count; };
 
+enum { RJSON_INPUT_BLOCK_SIZE = 512 };
+
 struct rjson
 {
    /* Order of the top few struct elements have an impact on performance */
@@ -95,8 +97,8 @@ struct rjson
    char error_text[80];
    char inline_string[512];
 
-   /* Must be at the end of the struct, can be allocated with custom size */
-   unsigned char input_buf[512];
+   /* Only refillable readers need a writable input block. */
+   unsigned char *input_buf;
 };
 
 enum _rjson_token
@@ -162,12 +164,14 @@ typedef unsigned int _rjson_char_t;
 #undef rjson_next
 #undef RJSON_BORROWED
 
-void _rjson_setup(rjson_t *json, rjson_io_t io, void *user_data, int input_len)
+static void _rjson_setup(rjson_t *json, rjson_io_t io, void *user_data,
+      unsigned char *input_buf, int input_len)
 {
    json->io                  = io;
    json->user_data           = user_data;
+   json->input_buf           = input_buf;
    json->input_len           = input_len;
-   json->input_p             = json->input_end = json->input_buf + input_len;
+   json->input_p             = json->input_end = input_buf ? input_buf + input_len : NULL;
 
    json->stack               = json->inline_stack;
    json->stack_top           = json->stack;
@@ -189,7 +193,7 @@ void _rjson_setup(rjson_t *json, rjson_io_t io, void *user_data, int input_len)
 /* Reads @data where it lies, with no io; user_data keeps its start. */
 static void _rjson_setup_borrowed(rjson_t *json, const char *data, size_t length)
 {
-   _rjson_setup(json, NULL, (void*)data, 0);
+   _rjson_setup(json, NULL, (void*)data, NULL, 0);
    json->input_p         = (const unsigned char *)data;
    json->input_end       = json->input_p + length;
    json->source_column_p = json->input_p;
@@ -204,9 +208,9 @@ rjson_t *rjson_open_user(rjson_io_t io, void *user_data, int io_block_size)
       io_block_size = 16;
    else if ((size_t)io_block_size > _RJSON_MAX_SIZE)
       io_block_size = (int)_RJSON_MAX_SIZE;
-   json = (rjson_t*)malloc(
-         sizeof(rjson_t) - sizeof(((rjson_t*)0)->input_buf) + io_block_size);
-   if (json) _rjson_setup(json, io, user_data, io_block_size);
+   json = (rjson_t*)malloc(sizeof(*json) + io_block_size);
+   if (json)
+      _rjson_setup(json, io, user_data, (unsigned char*)(json + 1), io_block_size);
    return json;
 }
 
@@ -221,16 +225,17 @@ static int _rjson_buffer_io(void* buf, int len, void *user)
 
 rjson_t *rjson_open_buffer(const void *buffer, size_t len)
 {
-   /* One block: the reader, then the read cursor and end of buffer
-    * just past it, so rjson_free releases both. */
-   rjson_t *json   = (rjson_t *)malloc(sizeof(rjson_t) + sizeof(const char *)*2);
+   /* One allocation for the reader, two aligned cursors and refill bytes. */
+   rjson_t *json = (rjson_t*)malloc(sizeof(*json) + 2 * sizeof(const char*)
+         + RJSON_INPUT_BLOCK_SIZE);
    const char **ud;
    if (!json)
       return NULL;
    ud    = (const char **)(json + 1);
    ud[0] = (const char *)buffer;
    ud[1] = ud[0] + len;
-   _rjson_setup(json, _rjson_buffer_io, (void*)ud, sizeof(json->input_buf));
+   _rjson_setup(json, _rjson_buffer_io, (void*)ud,
+         (unsigned char*)(ud + 2), RJSON_INPUT_BLOCK_SIZE);
    return json;
 }
 
@@ -241,7 +246,7 @@ rjson_t *rjson_open_string(const char *string, size_t len)
 
 rjson_t *rjson_open_lent(void *buffer, size_t len)
 {
-   /* parsed in place: the handle's input block stays unused */
+   /* No refill block for in-place input. */
    rjson_t *json = (rjson_t *)malloc(sizeof(rjson_t));
    if (json)
       _rjson_setup_borrowed(json, (const char *)buffer, len);
@@ -751,10 +756,12 @@ bool rjson_parse_quick(const char *string, size_t len, void* context, char optio
       void (*error_handler        )(void *context, int line, int col, const char* error))
 {
    const char *user_data[2];
+   unsigned char input_buf[RJSON_INPUT_BLOCK_SIZE];
    rjson_t json;
    user_data[0] = string;
    user_data[1] = string + len;
-   _rjson_setup(&json, _rjson_buffer_io, (void*)user_data, sizeof(json.input_buf));
+   _rjson_setup(&json, _rjson_buffer_io, (void*)user_data,
+         input_buf, sizeof(input_buf));
    rjson_set_options(&json, option_flags);
    if (rjson_parse(&json, context,
          object_member_handler, string_handler, number_handler,
