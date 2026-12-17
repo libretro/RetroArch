@@ -2400,15 +2400,42 @@ enum gfx_thumbnail_match_status gfx_thumbnail_match_find_first(
    return st;
 }
 
-bool gfx_thumbnail_match_single(const char *name, const char * const *queries,
-      size_t num_queries, bool other_regions)
+/* Keep the temporary index and parser state off the exact-match path. */
+static bool gtm_single_fuzzy(const char *name, size_t stem_len, int ext,
+      const char * const *queries, size_t num_queries, bool other_regions)
 {
    gfx_thumbnail_match_index_t idx = {0};
    gfx_thumbnail_match_query_t q = {0};
-   struct gtm_rec rec;
+   struct gtm_rec *rec = &idx.work.first;
    struct gtm_parse *p;
-   size_t stem_len = 0;
    bool matched;
+   if (!gtm_query_grow(&q, num_queries, true))
+      return false;
+
+   /* Both sort orders contain just this record. Borrow its strings
+    * until the synchronous lookup returns. */
+   p = (struct gtm_parse*)(q.parses + num_queries);
+   gtm_parse_stem(p, name, stem_len);
+   gtm_record_metadata(rec, p, stem_len, ext, 1);
+   rec->name     = name;
+   rec->key      = p->key;
+   rec->loose    = p->loose;
+   rec->ident    = gtm_identity_key(p);
+   idx.recs      = rec;
+   idx.count     = 1;
+   idx.types     = 1;
+   gtm_finalize_single(&idx);
+   matched = gtm_query_set(&q, queries, num_queries, other_regions, num_queries <= 2)
+         && gfx_thumbnail_match_query_find(&idx, &q,
+               GFX_THUMBNAIL_MATCH_ALL_TYPES, NULL) == GFX_THUMBNAIL_MATCH_FOUND;
+   free(q.parses);
+   return matched;
+}
+
+bool gfx_thumbnail_match_single(const char *name, const char * const *queries,
+      size_t num_queries, bool other_regions)
+{
+   size_t stem_len = 0;
    int ext;
    if (!name || !queries || !num_queries)
       return false;
@@ -2442,25 +2469,5 @@ bool gfx_thumbnail_match_single(const char *name, const char * const *queries,
       if (!queries[0] || !*queries[0])
          return false;
    }
-   if (!gtm_query_grow(&q, num_queries, true))
-      return false;
-
-   /* Both sort orders contain just this record. Borrow its strings
-    * until the synchronous lookup returns. */
-   p = (struct gtm_parse*)(q.parses + num_queries);
-   gtm_parse_stem(p, name, stem_len);
-   gtm_record_metadata(&rec, p, stem_len, ext, 1);
-   rec.name      = name;
-   rec.key       = p->key;
-   rec.loose     = p->loose;
-   rec.ident     = gtm_identity_key(p);
-   idx.recs      = &rec;
-   idx.count     = 1;
-   idx.types     = 1;
-   gtm_finalize_single(&idx);
-   matched = gtm_query_set(&q, queries, num_queries, other_regions, num_queries <= 2)
-         && gfx_thumbnail_match_query_find(&idx, &q,
-               GFX_THUMBNAIL_MATCH_ALL_TYPES, NULL) == GFX_THUMBNAIL_MATCH_FOUND;
-   free(q.parses);
-   return matched;
+   return gtm_single_fuzzy(name, stem_len, ext, queries, num_queries, other_regions);
 }
