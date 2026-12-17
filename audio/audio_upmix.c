@@ -732,6 +732,19 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
          audio_layout_expand(out, 6, in, fin, 4, 2, frames, 0);
       return;
    }
+   if (out_layout == (AUDIO_LAYOUT_7POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY))
+   {
+      if (in_layout == (AUDIO_LAYOUT_5POINT1 & ~AUDIO_SPEAKER_LOW_FREQUENCY))
+      {
+         audio_layout_expand(out, 7, in, fin, 5, 5, frames, 0);
+         return;
+      }
+      if (in_layout == (AUDIO_LAYOUT_5POINT1_SURROUND & ~AUDIO_SPEAKER_LOW_FREQUENCY))
+      {
+         audio_layout_expand(out, 7, in, fin, 5, 3, frames, 0);
+         return;
+      }
+   }
    /* Back-channel 5.1 occupies speaker bits 0 through 5. */
    if (in_layout == AUDIO_LAYOUT_5POINT1 && mapped == AUDIO_LAYOUT_5POINT1 && oc > 6)
    {
