@@ -12637,24 +12637,12 @@ static bool vulkan_views_write_wanted(const vk_t *vk,
 
 /* Each view in copy_views of the software frame in @src's buffer, whose
  * frame starts at (x, y), straight into the image vulkan_views_images()
- * made: the frame is not copied, nor the views out of it. False when it
- * can't be, as for an R5G6B5 view not starting on a word, which the
- * conversion can't. */
-static bool vulkan_views_write(vk_t *vk, struct vk_per_frame *pf,
+ * made. The compute upload addresses RGB565 origins in pixels. */
+static void vulkan_views_write(vk_t *vk, struct vk_per_frame *pf,
       const video_frame_info_t *video_info, unsigned copy_views,
       struct vk_texture *src, unsigned x, unsigned y)
 {
    unsigned i;
-   bool convert = VK_REMAP_TO_TEXFMT(src->format) != src->format;
-   /* The conversion takes a word, two texels, at a time */
-   for (i = 0; convert && i < video_info->views.num_views; i++)
-   {
-      const struct retro_video_view *v = &video_info->views.views[i];
-      if (     (copy_views & (1u << i))
-            && (((size_t)(y + v->y) * src->stride
-               + (size_t)(x + v->x) * 2) & 3))
-         return false;
-   }
    for (i = 0; i < video_info->views.num_views; i++)
    {
       const struct retro_video_view *v = &video_info->views.views[i];
@@ -12668,7 +12656,6 @@ static bool vulkan_views_write(vk_t *vk, struct vk_per_frame *pf,
       RARCH_LOG("[Vulkan] Views' presets have each view of a software "
             "frame written straight in.\n");
    }
-   return true;
 }
 
 static void vulkan_views_vp(const video_views_rect_t *r, VkViewport *vp)
@@ -17809,11 +17796,11 @@ static bool vulkan_frame(void *data, const void *frame,
    if (views_pending)
    {
       bool upload;
-      views_written = views && views_copy
-         && vulkan_views_write(vk, chain, video_info, copy_views,
-               &views_buf, views_buf_x, views_buf_y);
+      views_written = views && views_copy;
       if (views_written)
       {
+         vulkan_views_write(vk, chain, video_info, copy_views,
+               &views_buf, views_buf_x, views_buf_y);
          vk->views.copied     = copy_views;
          vk->views.last_index = frame_index;
       }
