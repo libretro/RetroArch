@@ -6061,9 +6061,9 @@ static void materialui_render_switch_icon(
       unsigned w = mui->icon_size;
       unsigned h = w * 32 / 52;
       float position = materialui_switch_position(node, on);
-      unsigned small = w * 16 / 52;
+      unsigned min_width = w * 16 / 52;
       unsigned large = w * 24 / 52;
-      unsigned thumb = small + (unsigned)((large - small) * position + 0.5f);
+      unsigned thumb = min_width + (unsigned)((large - min_width) * position + 0.5f);
       int inset = (h - thumb) / 2;
       int stroke = MAX(1U, w * 2 / 52);
       int top = (int)(y + (w - h) * 0.5f);
