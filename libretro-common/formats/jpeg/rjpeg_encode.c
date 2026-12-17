@@ -131,6 +131,70 @@ static void build_huff(rjpeg_encoder_t *e, unsigned t, const uint8_t *bits,
    }
 }
 
+/* T.81 Annex K. Join the two lightest trees, keeping each tree's
+ * leaves in a chain. Symbol 256 reserves the all-ones padding code.
+ * Even the largest 4:2:2 frame has at most 8192*8192*63 AC symbols
+ * per table, including the two chroma components together. */
+static int optimize_table(rjpeg_huffman_workspace_t *w, unsigned t)
+{
+   uint32_t *freq = w->count[t];
+   int16_t next[257];
+   uint8_t depth[257] = {0};
+   uint16_t hist[257] = {0};
+   int i, j, max = 0, n = 0;
+   freq[256] = 1;
+   for (i = 0; i <= 256; i++) next[i] = -1;
+   for (;;)
+   {
+      int a = -1, b = -1, tail;
+      for (i = 0; i <= 256; i++)
+         if (freq[i])
+         {
+            if (a < 0 || freq[i] <= freq[a])
+            {
+               b = a;
+               a = i;
+            }
+            else if (b < 0 || freq[i] <= freq[b])
+               b = i;
+         }
+      if (b < 0) break;
+      freq[a] += freq[b];
+      freq[b] = 0;
+      for (tail = a; next[tail] >= 0; tail = next[tail]) depth[tail]++;
+      depth[tail]++;
+      next[tail] = (int16_t)b;
+      for (i = b; i >= 0; i = next[i]) depth[i]++;
+   }
+   for (i = 0; i <= 256; i++)
+      if (depth[i])
+      {
+         hist[depth[i]]++;
+         if (depth[i] > max) max = depth[i];
+      }
+   if (!max) return 0;
+   /* Keep the original depth ordering when assigning shortened codes. */
+   for (i = 1; i <= max; i++)
+      for (j = 0; j < 256; j++)
+         if (depth[j] == i) w->vals[t][n++] = (uint8_t)j;
+   for (i = max; i > 16; i--)
+      while (hist[i])
+      {
+         /* Collapse a sibling pair and split a shorter leaf. */
+         for (j = i - 2; j > 0 && !hist[j]; j--) { }
+         if (!j || hist[i] < 2) return 0;
+         hist[i] -= 2;
+         hist[i-1]++;
+         hist[j]--;
+         hist[j+1] += 2;
+      }
+   for (i = 16; i > 0 && !hist[i]; i--) { }
+   hist[i]--; /* remove the reserved code */
+   for (i = 1; i <= 16; i++) w->bits[t][i-1] = (uint8_t)hist[i];
+   build_huff(&w->tables, t, w->bits[t], w->vals[t]);
+   return 1;
+}
+
 void rjpeg_encoder_init(rjpeg_encoder_t *e, unsigned quality)
 {
    unsigned scale, t, i;
@@ -177,6 +241,8 @@ enum rjpeg_scan_mode { RJPEG_SEQUENTIAL, RJPEG_DC, RJPEG_AC };
 typedef struct
 {
    enum rjpeg_scan_mode scan;
+   rjpeg_huffman_workspace_t *work;
+   int counting;
    uint8_t *p;
    size_t   pos, cap;
    uint32_t acc;
@@ -289,58 +355,106 @@ typedef struct
    unsigned       w, h;     /* the plane's own size */
 } rjpeg_plane_t;
 
-/* One block of samples, level-shifted, transformed, quantised and coded */
+static void emit_symbol(rjpeg_bw_t *b, const rjpeg_encoder_t *e,
+      unsigned table, unsigned symbol, int value, unsigned size)
+{
+   if (b->counting)
+      b->work->count[table][symbol]++;
+   else
+   {
+      unsigned len = e->len[table][symbol];
+      if (!len)
+      {
+         b->overflow = 1;
+         return;
+      }
+      put_bits(b, e->code[table][symbol], len);
+      if (size)
+         put_bits(b, (uint32_t)(value < 0 ? value - 1 : value), size);
+   }
+}
+
+static int quantize(int c, uint32_t recip)
+{
+   uint32_t m = (uint32_t)(c < 0 ? -c : c);
+   int v = (int)((m * recip + 32768u) >> 16);
+   return c < 0 ? -v : v;
+}
+
+static unsigned magnitude_bits(int value)
+{
+   unsigned mag = (unsigned)(value < 0 ? -value : value), bits = 0;
+   while (mag)
+   {
+      mag >>= 1;
+      bits++;
+   }
+   return bits;
+}
+
+/* Quantise in coding order directly from the transformed block. */
 static void code_coefs(rjpeg_bw_t *b, int *d, const rjpeg_encoder_t *e,
       unsigned t, int *pred)
 {
-   int      q[64];
-   unsigned i, j, run;
-   int      diff, mag, cat;
+   unsigned i, j, run = 0;
+   unsigned ac = 2 * t + 1;
    const uint32_t *recip = e->recip[t];
-   const uint16_t *dcc = e->code[2 * t],     *acc = e->code[2 * t + 1];
-   const uint8_t  *dcl = e->len[2 * t],      *acl = e->len[2 * t + 1];
-
+   int flat = 0;
    if (b->scan == RJPEG_DC)
    {
-      /* The unscaled AAN DC term is just the sum of the samples. */
       for (i = 1; i < 64; i++) d[0] += d[i];
    }
    else
    {
+      /* A constant row transforms to its sum and seven zeroes.
+       * If all rows are constant, only column zero needs a DCT. */
       for (j = 0; j < 8; j++)
-         fdct_1d(d + j * 8, 1);
-      for (i = 0; i < 8; i++)
-         fdct_1d(d + i, 8);
+      {
+         int *row = d + 8 * j;
+         for (i = 1; i < 8 && row[i] == row[0]; i++) { }
+         if (i < 8) break;
+      }
+      if (j == 8)
+      {
+         for (i = 1; i < 8 && d[8*i] == d[0]; i++) { }
+         flat = i == 8;
+         if (flat)
+            d[0] *= 64;
+         else
+         {
+            for (j = 0; j < 8; j++)
+            {
+               d[8*j] *= 8;
+               memset(d + 8*j + 1, 0, 7 * sizeof(*d));
+            }
+            fdct_1d(d, 8);
+         }
+      }
+      else
+      {
+         for (j = 0; j < 8; j++) fdct_1d(d + j * 8, 1);
+         for (i = 0; i < 8; i++) fdct_1d(d + i, 8);
+      }
    }
-
-   for (i = 0; i < (b->scan == RJPEG_DC ? 1u : 64u); i++)
-   {
-      unsigned r = rjpeg_zigzag[i];
-      int      c = d[r];
-      uint32_t m = (uint32_t)(c < 0 ? -c : c);
-      int      v = (int)((m * recip[r] + 32768u) >> 16);
-      q[i] = c < 0 ? -v : v;
-   }
-
    if (b->scan != RJPEG_AC)
    {
-      /* DC: the difference from the last block of the component */
-      diff  = q[0] - *pred;
-      *pred = q[0];
-      mag   = diff < 0 ? -diff : diff;
-      for (cat = 0; mag >> cat; cat++)
-         ;
-      put_bits(b, dcc[cat], dcl[cat]);
-      if (cat)
-         put_bits(b, (uint32_t)(diff < 0 ? diff - 1 : diff), (unsigned)cat);
+      int dc = quantize(d[0], recip[0]);
+      int diff = dc - *pred;
+      unsigned cat = magnitude_bits(diff);
+      *pred = dc;
+      emit_symbol(b, e, 2 * t, cat, diff, cat);
       if (b->scan == RJPEG_DC) return;
    }
-
-   /* AC: run, size and the bits, ZRL for sixteen zeros, EOB after the last */
-   run = 0;
+   if (flat)
+   {
+      emit_symbol(b, e, ac, 0, 0, 0);
+      return;
+   }
    for (i = 1; i < 64; i++)
    {
-      int v = q[i];
+      unsigned r = rjpeg_zigzag[i];
+      int v = quantize(d[r], recip[r]);
+      unsigned cat;
       if (!v)
       {
          run++;
@@ -348,18 +462,15 @@ static void code_coefs(rjpeg_bw_t *b, int *d, const rjpeg_encoder_t *e,
       }
       while (run > 15)
       {
-         put_bits(b, acc[0xF0], acl[0xF0]);
+         emit_symbol(b, e, ac, 0xF0, 0, 0);
          run -= 16;
       }
-      mag = v < 0 ? -v : v;
-      for (cat = 0; mag >> cat; cat++)
-         ;
-      put_bits(b, acc[(run << 4) | (unsigned)cat], acl[(run << 4) | (unsigned)cat]);
-      put_bits(b, (uint32_t)(v < 0 ? v - 1 : v), (unsigned)cat);
+      cat = magnitude_bits(v);
+      emit_symbol(b, e, ac, (run << 4) | cat, v, cat);
       run = 0;
    }
    if (run)
-      put_bits(b, acc[0], acl[0]);
+      emit_symbol(b, e, ac, 0, 0, 0);
 }
 
 /* One block from (x, y) of a plane, past-the-edge samples repeating the
@@ -432,12 +543,21 @@ static void put_headers(rjpeg_bw_t *b, const rjpeg_encoder_t *e,
       put_byte(b, 1); put_byte(b, 0x11);      put_byte(b, 0);
    }
 
-   put_dht(b, 0x00, rjpeg_dc_lum_bits, rjpeg_dc_vals);
-   put_dht(b, 0x10, rjpeg_ac_lum_bits, rjpeg_ac_lum_vals);
-   if (ncomp == 3)
+   if (b->work)
    {
-      put_dht(b, 0x01, rjpeg_dc_chr_bits, rjpeg_dc_vals);
-      put_dht(b, 0x11, rjpeg_ac_chr_bits, rjpeg_ac_chr_vals);
+      for (i = 0; i < ntab * 2; i++)
+         put_dht(b, ((i & 1) << 4) | (i >> 1),
+               b->work->bits[i], b->work->vals[i]);
+   }
+   else
+   {
+      put_dht(b, 0x00, rjpeg_dc_lum_bits, rjpeg_dc_vals);
+      put_dht(b, 0x10, rjpeg_ac_lum_bits, rjpeg_ac_lum_vals);
+      if (ncomp == 3)
+      {
+         put_dht(b, 0x01, rjpeg_dc_chr_bits, rjpeg_dc_vals);
+         put_dht(b, 0x11, rjpeg_ac_chr_bits, rjpeg_ac_chr_vals);
+      }
    }
 
    if (restart)
@@ -462,6 +582,8 @@ static void put_headers(rjpeg_bw_t *b, const rjpeg_encoder_t *e,
 
 static void init_writer(rjpeg_bw_t *b, uint8_t *dst, size_t cap)
 {
+   b->work     = NULL;
+   b->counting = 0;
    b->scan     = RJPEG_SEQUENTIAL;
    b->p        = dst;
    b->pos      = 0;
@@ -541,74 +663,12 @@ static void code_source_block(rjpeg_bw_t *b, const struct rjpeg_encode_source *s
    code_coefs(b, d, e, t, pred);
 }
 
-size_t rjpeg_encode_blocks(const rjpeg_encoder_t *e, uint8_t *dst, size_t cap,
-      unsigned width, unsigned height, const struct rjpeg_encode_source *src)
-{
-   rjpeg_bw_t b;
-   unsigned   ncomp, mcu_w, mcu_h, vs, mx, my;
-   unsigned   restart, left, rst = 0;
-   int        pred[3] = { 0, 0, 0 };
-
-   if (!e || !dst || !src || !src->block || !width || !height
-         || width > 65535 || height > 65535 || src->restart_interval > 65535)
-      return 0;
-
-   ncomp   = src->grey ? 1 : 3;
-   vs      = ncomp == 3 && src->sampling == RJPEG_ENCODE_420 ? 2 : 1;
-   mcu_w   = ncomp == 3 ? 16 : 8;
-   mcu_h   = 8 * vs;
-   restart = src->restart_interval;
-   left    = restart;
-
-   init_writer(&b, dst, cap);
-   put_headers(&b, e, width, height, ncomp, vs, restart);
-   if (b.overflow)
-      return 0;
-
-   for (my = 0; my < height; my += mcu_h)
-   {
-      for (mx = 0; mx < width; mx += mcu_w)
-      {
-         /* Every restart_interval MCUs, but not before the first:
-          * the bits byte-aligned, RSTn, the predictions back to 0 */
-         if (restart)
-         {
-            if (!left)
-            {
-               flush_bits(&b);
-               put_byte(&b, 0xFF);
-               put_byte(&b, 0xD0 + (rst++ & 7));
-               pred[0] = pred[1] = pred[2] = 0;
-               left    = restart;
-            }
-            left--;
-         }
-
-         if (ncomp == 1)
-            code_source_block(&b, src, 0, mx, my, e, 0, &pred[0]);
-         else
-         {
-            unsigned by;
-            for (by = 0; by < vs; by++)
-            {
-               code_source_block(&b, src, 0, mx,     my + by * 8, e, 0, &pred[0]);
-               code_source_block(&b, src, 0, mx + 8, my + by * 8, e, 0, &pred[0]);
-            }
-            code_source_block(&b, src, 1, mx / 2, my / vs, e, 1, &pred[1]);
-            code_source_block(&b, src, 2, mx / 2, my / vs, e, 1, &pred[2]);
-         }
-      }
-      if (b.overflow)
-         return 0;
-   }
-   return finish(&b);
-}
-
-/* One interleaved DC scan followed by one AC scan per component.
- * Revisit the source instead of storing an image of coefficients. */
-static size_t rjpeg_write_progressive(const rjpeg_encoder_t *e, uint8_t *dst,
+/* Shared traversal for spectral selection and both optimization passes.
+ * Keep the same restart boundaries and DC predictors in both passes. */
+static size_t rjpeg_write_scans(const rjpeg_encoder_t *e, uint8_t *dst,
       size_t cap, unsigned width, unsigned height,
-      const struct rjpeg_encode_source *src, const rjpeg_plane_t *planes)
+      const struct rjpeg_encode_source *src, const rjpeg_plane_t *planes,
+      unsigned progressive, rjpeg_huffman_workspace_t *work, int counting)
 {
    rjpeg_bw_t b;
    unsigned components = src->grey ? 1 : 3;
@@ -619,9 +679,15 @@ static size_t rjpeg_write_progressive(const rjpeg_encoder_t *e, uint8_t *dst,
    if (!e || !dst || !width || width > 65535 || !height || height > 65535
          || restart > 65535) return 0;
    init_writer(&b, dst, cap);
-   b.scan = RJPEG_DC;
-   put_headers(&b, e, width, height, components, vs, restart);
-   for (scan = 0; scan <= components; scan++)
+   b.work = work;
+   b.counting = counting;
+   /* AC histograms do not depend on order or restart predictors.
+    * Count both bands during one interleaved source visit. Omit AC
+    * for MCU padding that the single-component scans never visit. */
+   b.scan = progressive && !counting ? RJPEG_DC : RJPEG_SEQUENTIAL;
+   if (!counting)
+      put_headers(&b, e, width, height, components, vs, restart);
+   for (scan = 0; scan <= (progressive && !counting ? components : 0); scan++)
    {
       unsigned x, y, c, dx, dy, left = restart, rst = 0;
       unsigned w = scan > 1 ? (width + hs-1)/hs : width;
@@ -629,8 +695,8 @@ static size_t rjpeg_write_progressive(const rjpeg_encoder_t *e, uint8_t *dst,
       int pred[3] = {0, 0, 0};
       if (scan)
       {
-         flush_bits(&b);
          b.scan = RJPEG_AC;
+         flush_bits(&b);
          put_marker_len(&b, 0xDA, 8);
          put_byte(&b, 1);
          put_byte(&b, scan);
@@ -645,9 +711,12 @@ static size_t rjpeg_write_progressive(const rjpeg_encoder_t *e, uint8_t *dst,
             if (b.overflow) return 0;
             if (restart && !left)
             {
-               flush_bits(&b);
-               put_byte(&b, 0xff);
-               put_byte(&b, 0xd0 + (rst++ & 7));
+               if (!counting)
+               {
+                  flush_bits(&b);
+                  put_byte(&b, 0xff);
+                  put_byte(&b, 0xd0 + (rst++ & 7));
+               }
                pred[0] = pred[1] = pred[2] = 0;
                left = restart;
             }
@@ -659,15 +728,55 @@ static size_t rjpeg_write_progressive(const rjpeg_encoder_t *e, uint8_t *dst,
                for (dy = 0; dy < (!scan && !c ? vs : 1); dy++)
                   for (dx = 0; dx < (!scan && !c ? hs : 1); dx++)
                   {
+                     unsigned px = bx + 8 * dx, py = by + 8 * dy;
+                     if (counting && progressive)
+                        b.scan = !c && (px >= width || py >= height)
+                              ? RJPEG_DC : RJPEG_SEQUENTIAL;
                      if (planes)
-                        code_block(&b, &planes[c], bx+8*dx, by+8*dy, e, c != 0, &pred[c]);
+                        code_block(&b, &planes[c], px, py, e, c != 0, &pred[c]);
                      else
-                        code_source_block(&b, src, c, bx+8*dx, by+8*dy, e, c != 0, &pred[c]);
+                        code_source_block(&b, src, c, px, py, e, c != 0, &pred[c]);
                   }
             }
          }
    }
-   return finish(&b);
+   return counting ? 1 : finish(&b);
+}
+
+static size_t rjpeg_optimized(const rjpeg_encoder_t *e,
+      rjpeg_huffman_workspace_t *work, unsigned progressive,
+      uint8_t *dst, size_t cap, unsigned width, unsigned height,
+      const struct rjpeg_encode_source *src, const rjpeg_plane_t *planes)
+{
+   unsigned t;
+   if (!work || !cap) return 0;
+   memset(work->count, 0, sizeof(work->count));
+   if (!rjpeg_write_scans(e, dst, cap, width, height, src, planes,
+            progressive, work, 1))
+      return 0;
+   memcpy(work->tables.qt, e->qt, sizeof(e->qt));
+   memcpy(work->tables.recip, e->recip, sizeof(e->recip));
+   memset(work->tables.len, 0, sizeof(work->tables.len));
+   for (t = 0; t < (src->grey ? 2u : 4u); t++)
+      if (!optimize_table(work, t)) return 0;
+   return rjpeg_write_scans(&work->tables, dst, cap, width, height,
+         src, planes, progressive, work, 0);
+}
+
+size_t rjpeg_encode_optimized_blocks(const rjpeg_encoder_t *e,
+      rjpeg_huffman_workspace_t *work, unsigned progressive,
+      uint8_t *dst, size_t cap, unsigned width, unsigned height,
+      const struct rjpeg_encode_source *src)
+{
+   if (!src || !src->block) return 0;
+   return rjpeg_optimized(e, work, progressive, dst, cap, width, height, src, NULL);
+}
+
+size_t rjpeg_encode_blocks(const rjpeg_encoder_t *e, uint8_t *dst, size_t cap,
+      unsigned width, unsigned height, const struct rjpeg_encode_source *src)
+{
+   if (!src || !src->block) return 0;
+   return rjpeg_write_scans(e, dst, cap, width, height, src, NULL, 0, NULL, 0);
 }
 
 size_t rjpeg_encode_progressive_blocks(const rjpeg_encoder_t *e,
@@ -675,10 +784,11 @@ size_t rjpeg_encode_progressive_blocks(const rjpeg_encoder_t *e,
       const struct rjpeg_encode_source *src)
 {
    if (!src || !src->block) return 0;
-   return rjpeg_write_progressive(e, dst, cap, width, height, src, NULL);
+   return rjpeg_write_scans(e, dst, cap, width, height, src, NULL, 1, NULL, 0);
 }
 
-size_t rjpeg_encode_progressive(const rjpeg_encoder_t *e, uint8_t *dst,
+static size_t rjpeg_encode_planes(const rjpeg_encoder_t *e,
+      rjpeg_huffman_workspace_t *work, unsigned progressive, uint8_t *dst,
       size_t cap, unsigned width, unsigned height, enum rjpeg_encode_sampling sampling,
       const uint8_t *y, size_t y_stride, const uint8_t *cb, size_t cb_stride,
       const uint8_t *cr, size_t cr_stride)
@@ -693,5 +803,27 @@ size_t rjpeg_encode_progressive(const rjpeg_encoder_t *e, uint8_t *dst,
    pl[2].p = cr; pl[2].stride = cr_stride;
    pl[1].w = pl[2].w = (width + 1)/2;
    pl[1].h = pl[2].h = sampling == RJPEG_ENCODE_420 ? (height + 1)/2 : height;
-   return rjpeg_write_progressive(e, dst, cap, width, height, &src, pl);
+   if (work)
+      return rjpeg_optimized(e, work, progressive, dst, cap, width, height, &src, pl);
+   return rjpeg_write_scans(e, dst, cap, width, height, &src, pl, 1, NULL, 0);
+}
+
+size_t rjpeg_encode_progressive(const rjpeg_encoder_t *e, uint8_t *dst,
+      size_t cap, unsigned width, unsigned height, enum rjpeg_encode_sampling sampling,
+      const uint8_t *y, size_t y_stride, const uint8_t *cb, size_t cb_stride,
+      const uint8_t *cr, size_t cr_stride)
+{
+   return rjpeg_encode_planes(e, NULL, 1, dst, cap, width, height, sampling,
+         y, y_stride, cb, cb_stride, cr, cr_stride);
+}
+
+size_t rjpeg_encode_optimized(const rjpeg_encoder_t *e,
+      rjpeg_huffman_workspace_t *work, unsigned progressive,
+      uint8_t *dst, size_t cap, unsigned width, unsigned height,
+      enum rjpeg_encode_sampling sampling, const uint8_t *y, size_t y_stride,
+      const uint8_t *cb, size_t cb_stride, const uint8_t *cr, size_t cr_stride)
+{
+   if (!work) return 0;
+   return rjpeg_encode_planes(e, work, progressive, dst, cap, width, height,
+         sampling, y, y_stride, cb, cb_stride, cr, cr_stride);
 }
