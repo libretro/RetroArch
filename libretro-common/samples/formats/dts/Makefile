@@ -57,7 +57,7 @@ endif
 all: $(TARGET)
 ifeq ($(shell uname -s),Linux)
 rdts_decode_test.o: CFLAGS += -DRDTS_TEST_LEND
-$(TARGET): LDFLAGS += -Wl,--wrap=rdts_decode_frame_s16
+$(TARGET): LDFLAGS += -Wl,--wrap=rdts_decode_frame_s16 -Wl,--wrap=rdts_decode_preroll
 endif
 $(call sample_objs,$(LIBRETRO_COMM_DIR)/formats/dts/rdts_decode.o) $(call sample_objs,$(LIBRETRO_COMM_DIR)/formats/audio_transfer.o): $(LIBRETRO_COMM_DIR)/formats/audio_pcm.h
 $(MATROSKA_TARGET): rdts_matroska_test.o $(filter-out rdts_decode_test.o,$(OBJS))

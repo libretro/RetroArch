@@ -204,6 +204,11 @@ void rdts_decoder_free(rdts_decoder_t *d);
 size_t rdts_decode_frame(rdts_decoder_t *d, const uint8_t *src, size_t len,
       float *out, rdts_frame_info_t *info);
 
+/* Validate and advance synthesis and predictor history without writing
+ * PCM. Returns the same sample count as rdts_decode_frame. */
+size_t rdts_decode_preroll(rdts_decoder_t *d, const uint8_t *src, size_t len,
+      rdts_frame_info_t *info);
+
 /* Same frame and channel order, written directly as interleaved signed
  * 16-bit PCM. The caller supplies samples * channels entries. */
 size_t rdts_decode_frame_s16(rdts_decoder_t *d, const uint8_t *src, size_t len,

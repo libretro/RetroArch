@@ -10,6 +10,17 @@
 #include <audio/audio_mixer.h>
 
 #ifdef RDTS_TEST_LEND
+static size_t preroll_samples;
+size_t __real_rdts_decode_preroll(rdts_decoder_t *, const uint8_t *,
+      size_t, rdts_frame_info_t *);
+size_t __wrap_rdts_decode_preroll(rdts_decoder_t *d, const uint8_t *src,
+      size_t len, rdts_frame_info_t *info)
+{
+   size_t n = __real_rdts_decode_preroll(d, src, len, info);
+   preroll_samples += n;
+   return n;
+}
+
 static int16_t *expected_lend;
 size_t __real_rdts_decode_frame_s16(rdts_decoder_t *, const uint8_t *,
       size_t, int16_t *, rdts_frame_info_t *);
@@ -252,11 +263,28 @@ static void dts_test_transfer(const uint8_t *input, size_t size,
       at += got;
    } while (result == AUDIO_PROCESS_NEXT);
    assert(at == frames);
+#ifdef RDTS_TEST_LEND
+   preroll_samples = 0;
+#endif
    at = frames / 2 + 17;
    assert(audio_transfer_seek_begin(a, AUDIO_TYPE_DTS, at));
    steps = 0;
    while (!(result = audio_transfer_seek_step(a, AUDIO_TYPE_DTS))) assert(++steps < 1000);
    assert(result == 1);
+#ifdef RDTS_TEST_LEND
+   {
+      size_t pos = 0, skipped = 0;
+      while (skipped < at)
+      {
+         rdts_frame_info_t info;
+         assert(rdts_parse_frame_info(input + pos, size - pos, &info) == RDTS_OK);
+         if (info.samples > at - skipped) break;
+         skipped += info.samples;
+         pos += info.frame_bytes;
+      }
+      assert(preroll_samples == skipped);
+   }
+#endif
    assert(audio_transfer_read_f32(a, AUDIO_TYPE_DTS, out, 97, &got) == AUDIO_PROCESS_NEXT);
    assert(got == 97 && !memcmp(out, expected + at * channels, got * channels * sizeof(float)));
    audio_transfer_free(a, AUDIO_TYPE_DTS);

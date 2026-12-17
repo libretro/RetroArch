@@ -1057,7 +1057,7 @@ static size_t rdts_decode_pcm(struct rdts_decoder *d, const uint8_t *src,
     int flags, previous_lfe;
     rdts_native_level_t level = 1.0f;
     if (!info) info = &local;
-    if (!d || !src || (!out && !out16) || rdts_parse_frame_info(src, len, info) != RDTS_OK
+    if (!d || !src || rdts_parse_frame_info(src, len, info) != RDTS_OK
           || info->kind != RDTS_KIND_CORE || info->frame_bytes > len
           || info->amode > 9 || !info->samples || (info->blocks & 7))
         return 0;
@@ -1107,7 +1107,7 @@ static size_t rdts_decode_pcm(struct rdts_decoder *d, const uint8_t *src,
             if (value != value || value > 3.4028234e38f || value < -3.4028234e38f) goto invalid;
             if (out16)
                 out16[(written + sample) * info->channels + ch] = audio_transfer_unit_to_s16(value);
-            else
+            else if (out)
                 out[(written + sample) * info->channels + ch] = value;
         }
         written += count;
@@ -1123,11 +1123,19 @@ invalid:
 size_t rdts_decode_frame(struct rdts_decoder *d, const uint8_t *src,
       size_t len, float *out, rdts_frame_info_t *info)
 {
+    if (!out) return 0;
     return rdts_decode_pcm(d, src, len, out, NULL, info);
+}
+
+size_t rdts_decode_preroll(struct rdts_decoder *d, const uint8_t *src,
+      size_t len, rdts_frame_info_t *info)
+{
+    return rdts_decode_pcm(d, src, len, NULL, NULL, info);
 }
 
 size_t rdts_decode_frame_s16(struct rdts_decoder *d, const uint8_t *src,
       size_t len, int16_t *out, rdts_frame_info_t *info)
 {
+    if (!out) return 0;
     return rdts_decode_pcm(d, src, len, NULL, out, info);
 }

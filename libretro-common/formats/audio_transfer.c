@@ -1374,6 +1374,23 @@ static int audio_transfer_dts_movie_fill(struct audio_transfer_dts *a,
    frames = info.samples - skip - trim;
    if (!audio_transfer_time_packet(&a->time, a->packet_pts, a->packet_continued)
          || !audio_transfer_time_map(&a->time, skip, frames)) return -1;
+   /* Decide after timestamp mapping so a trimmed packet spanning the
+    * target keeps its audible tail. Consume at most one packet per step. */
+   if (!lend && !lend16 && a->seeking)
+   {
+      int64_t end;
+      if (!audio_transfer_time_add(a->time.pending, (int64_t)frames, &end))
+         return -1;
+      if (end <= 0 || (uint64_t)end <= a->seek_target)
+      {
+         if (rdts_decode_preroll(a->decoder, a->buf + a->packet_offset,
+                  a->packet_size, &info) != frames + skip + trim)
+            return -1;
+         a->packet_ready = 0;
+         a->yielded = 1;
+         return 2;
+      }
+   }
    if (skip || trim || a->time.pending != a->time.position
          || (a->time.total >= 0 && a->time.total - a->time.position < (int64_t)frames))
       capacity = 0;
@@ -1529,8 +1546,12 @@ static int audio_transfer_dts_frame(struct audio_transfer_dts *a,
       return 0;
    }
    if (info.samples > 4096) return -1;
-   got = audio_transfer_dts_decode(a, a->buf + a->position,
-         info.frame_bytes, &info, lend, lend16, capacity, lent);
+   if (!lend && !lend16 && a->seeking && a->frame_position <= a->seek_target
+         && info.samples <= a->seek_target - a->frame_position)
+      got = rdts_decode_preroll(a->decoder, a->buf + a->position, info.frame_bytes, &info);
+   else
+      got = audio_transfer_dts_decode(a, a->buf + a->position,
+            info.frame_bytes, &info, lend, lend16, capacity, lent);
    if (!got) return -1;
    a->position += info.frame_bytes;
    if (a->demuxed) a->pkt_index++;
