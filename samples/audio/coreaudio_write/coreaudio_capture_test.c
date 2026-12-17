@@ -100,7 +100,7 @@ static void retro_eventcount_commit_wait_timeout(int *park, int key, unsigned ti
 /* DRIVER_FUNCTIONS */
 
 static void capture_case(bool mirror, bool wrap, unsigned limit, unsigned queued,
-      enum render_mode result)
+      enum render_mode result, unsigned frame_bytes)
 {
    coreaudio_mic_t mic = {0};
    unsigned char data[32] = {0};
@@ -125,19 +125,20 @@ static void capture_case(bool mirror, bool wrap, unsigned limit, unsigned queued
    /* The 24-byte FIFO rounds up to 32 bytes. With a mirror it must
     * lend the entire eight-byte render even at maximum logical fill. */
    mic.cb_buf = limit == 24 && mic.ring.mirror ? NULL : scratch;
-   mic.format.mBytesPerFrame = 2;
+   mic.format.mBytesPerFrame = frame_bytes;
    mic.format.mChannelsPerFrame = 1;
    retro_atomic_int_init(&mic.running, 1);
    mode = result;
    wakes = 0;
    used_fifo = false;
-   coreaudio_mic_input_cb(&mic, NULL, NULL, 1, 4, NULL);
+   coreaudio_mic_input_cb(&mic, NULL, NULL, 1, (UInt32)(sizeof(scratch) / frame_bytes), NULL);
    assert(used_fifo == ((!wrap || mic.ring.mirror != 0) && mic.ring.capacity - queued >= sizeof(scratch)));
    expected = result == RENDER_ERROR ? 0 : result == SHORT_RENDER ? 4 : 8;
    if (result == OFFSET_BUFFER)
       expected = 6;
    if (expected > mic.ring_size - queued)
       expected = mic.ring_size - queued;
+   expected -= expected % frame_bytes;
    assert(wakes == (expected != 0));
    assert(retro_spsc_read(&mic.ring, data, sizeof(data)) == queued + expected);
    for (i = 0; i < queued; i++)
@@ -195,14 +196,15 @@ static void reader_case(unsigned frame_bytes, size_t request, bool wait_first)
 
 int main(void)
 {
-   unsigned mirror, wrap, limit, queued, result;
+   unsigned mirror, wrap, limit, queued, result, frame_bytes;
    for (mirror = 0; mirror <= 1; mirror++)
       for (wrap = 0; wrap <= 1; wrap++)
          for (limit = 12; limit <= 24; limit += 12)
-            for (queued = 0; queued <= limit; queued += 2)
-               for (result = NORMAL; result <= RENDER_ERROR; result++)
-                  capture_case(mirror != 0, wrap != 0, limit, queued,
-                        (enum render_mode)result);
+            for (frame_bytes = 2; frame_bytes <= 4; frame_bytes += 2)
+               for (queued = 0; queued <= limit; queued += frame_bytes)
+                  for (result = NORMAL; result <= RENDER_ERROR; result++)
+                     capture_case(mirror != 0, wrap != 0, limit, queued,
+                           (enum render_mode)result, frame_bytes);
    {
       static const size_t requests[] = {0, 1, 3, 4, 7, 8, SIZE_MAX};
       unsigned frame, wait_first, i;
@@ -212,6 +214,6 @@ int main(void)
                for (i = 0; i < sizeof(requests) / sizeof(requests[0]); i++)
                   reader_case(frame, requests[i], wait_first != 0);
    }
-   puts("400 capture render cases and 112 capture reader cases passed");
+   puts("620 capture render cases and 112 capture reader cases passed");
    return 0;
 }

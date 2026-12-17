@@ -2103,6 +2103,12 @@ static void coreaudio_mic_drain(coreaudio_mic_t *mic)
       retro_spsc_skip(&mic->ring, mic->ring.capacity);
 }
 
+/* Capture uses packed mono int16 or float, so a frame is 2 or 4 bytes. */
+static INLINE size_t coreaudio_mic_whole_bytes(const coreaudio_mic_t *mic, size_t bytes)
+{
+   return bytes & ~((size_t)mic->format.mBytesPerFrame - 1);
+}
+
 static OSStatus coreaudio_mic_input_cb(void *ref,
       AudioUnitRenderActionFlags *flags, const AudioTimeStamp *ts,
       UInt32 bus, UInt32 frames, AudioBufferList *io_data)
@@ -2149,7 +2155,7 @@ static OSStatus coreaudio_mic_input_cb(void *ref,
          if (got > room)
             got = room;
       }
-      got -= got % mic->format.mBytesPerFrame;
+      got = coreaudio_mic_whole_bytes(mic, got);
    }
 
    if (span)
@@ -2388,7 +2394,7 @@ static size_t coreaudio_mic_read_size(const coreaudio_mic_t *mic, size_t len)
       len = mic->ring_size;
    if (len > INT_MAX)
       len = INT_MAX;
-   return len & ~((size_t)mic->format.mBytesPerFrame - 1);
+   return coreaudio_mic_whole_bytes(mic, len);
 }
 
 /* Sleeps until the capture fifo holds len bytes, then says how many it
