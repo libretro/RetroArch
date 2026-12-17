@@ -429,7 +429,7 @@ static unsigned gfx_media_base_buttons(const gfx_media_target_t *target)
  * draw the audio selector only in a slot reserved by the current layout. */
 static bool gfx_media_has_audio_button(const gfx_media_controls_t *c)
 {
-   return c->layout.button_count > gfx_media_base_buttons(&c->target)
+   return !c->target.image && c->layout.button_count > gfx_media_base_buttons(&c->target)
       + (c->target.subtitle_tracks ? 1u : 0u) + (c->target.shaders ? 1u : 0u);
 }
 

@@ -1,5 +1,6 @@
 /* Classic single-section PDF reader for uncompressed vector pages. */
 #include <formats/rpdf.h>
+#include <gfx/font/rtt.h>
 #include <encodings/deflate.h>
 #include "rpdf_font.h"
 #include <streams/file_stream.h>
@@ -904,8 +905,14 @@ static int rpdf_hex_word(const char *s, unsigned *word)
 /* Cache the Latin subset of a two-byte CID font's bfchar mapping. */
 struct rpdf_cmap
 {
-   unsigned stream;
    unsigned char glyph[65536];
+   rtt_font_t face;
+   rtt_scratch_t scratch;
+   char *font_data;
+   int embedded;
+   const char *font;
+   uint8_t *coverage;
+   size_t capacity;
 };
 
 static int rpdf_load_cmap(const rpdf_t *p, unsigned id, struct rpdf_cmap *map)
@@ -934,11 +941,85 @@ static int rpdf_load_cmap(const rpdf_t *p, unsigned id, struct rpdf_cmap *map)
       data++;
    }
    free(owned);
-   map->stream = id;
    return 1;
 }
 
-uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
+/* Identity-H subsets retain the document's glyph indices. Read outlines and
+ * advances from the embedded sfnt, including glyphs representing ligatures. */
+static void rpdf_load_face(const rpdf_t *p, const char *font, struct rpdf_cmap *map)
+{
+   const char *kids = rpdf_field(font, "/DescendantFonts");
+   const char *desc, *file, *bytes;
+   unsigned id;
+   size_t size;
+   map->font = font;
+   if (!rpdf_match_name(rpdf_field(font,"/Encoding"),"/Identity-H") ||
+       !kids || *kids++ != '[' || !rpdf_reference(&kids,&id)) return;
+   desc = rpdf_object(p,id);
+   if (!rpdf_match_name(rpdf_field(desc,"/CIDToGIDMap"),"/Identity")) return;
+   desc = rpdf_resolve(p,rpdf_field(desc,"/FontDescriptor"));
+   file = rpdf_field(desc,"/FontFile2");
+   if (!file) file = rpdf_field(desc,"/FontFile3");
+   if (!file || !rpdf_reference(&file,&id) ||
+       !rpdf_read_stream(p,id,&bytes,&size,&map->font_data)) return;
+   if (map->font_data && size)
+   {
+      char *compact = (char*)realloc(map->font_data,size);
+      if (compact) bytes = map->font_data = compact;
+   }
+   map->embedded = rtt_init(&map->face,(const uint8_t*)bytes,size,0);
+}
+
+static void rpdf_free_font(struct rpdf_cmap *map)
+{
+   rtt_scratch_free(&map->scratch);
+   free(map->coverage);
+   free(map->font_data);
+   free(map);
+}
+
+static void rpdf_paint_glyph(struct rpdf_cmap *map, unsigned cid,
+      double px, double py, double em_x, double em_y, uint32_t color,
+      uint32_t *pixels, unsigned width, unsigned height)
+{
+   float sx = rtt_scale_for_em_to_pixels(&map->face,(float)em_x);
+   float sy = rtt_scale_for_em_to_pixels(&map->face,(float)em_y);
+   int x0,y0,x1,y1,left,top,right,bottom,x,y;
+   size_t needed;
+   if (!rtt_glyph_box(&map->face,cid,&x0,&y0,&x1,&y1)) return;
+   left = (int)floor(px+x0*sx);
+   right = (int)ceil(px+x1*sx);
+   top = (int)floor(py-y1*sy);
+   bottom = (int)ceil(py-y0*sy);
+   if (left < 0) left = 0;
+   if (top < 0) top = 0;
+   if (right > (int)width) right = width;
+   if (bottom > (int)height) bottom = height;
+   if (left >= right || top >= bottom) return;
+   needed = (size_t)(right-left)*(bottom-top);
+   if (needed > map->capacity)
+   {
+      uint8_t *coverage = (uint8_t*)realloc(map->coverage,needed);
+      if (!coverage) return;
+      map->coverage = coverage;
+      map->capacity = needed;
+   }
+   rtt_render_glyph_at(&map->face,&map->scratch,map->coverage,right-left,bottom-top,
+         right-left,sx,sy,(float)(left-px),(float)(top-py),cid,0);
+   for (y=top; y<bottom; y++)
+      for (x=left; x<right; x++)
+      {
+         unsigned a = map->coverage[(y-top)*(right-left)+x-left];
+         uint32_t bg = pixels[y*width+x], rgb = 0;
+         unsigned shift;
+         if (!a) continue;
+         for (shift=0; shift<=16; shift+=8)
+            rgb |= ((((color>>shift)&255)*a + ((bg>>shift)&255)*(255-a)+127)/255)<<shift;
+         pixels[y*width+x] = rgb;
+      }
+}
+
+static uint32_t *rpdf_render_scaled(const rpdf_t *p,unsigned page,int *width,int *height, unsigned scale)
 {
    const char *obj, *s, *end;
    unsigned w,h;
@@ -954,7 +1035,10 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
       double rise;
       int invisible_text;
       double sx, sy, tx, ty;
-   } state = {0, 12, 0, 0, 0, 0, 0, 1, 1, 0, 0}, saved[64];
+      const char *font;
+      double text_size;
+      unsigned font_stream;
+   } state = {0, 12, 0, 0, 0, 0, 0, 1, 1, 0, 0, NULL, 12, 0}, saved[64];
    unsigned saved_count = 0;
    uint32_t *pixels;
    double args[6];
@@ -962,7 +1046,7 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
    char *decoded = NULL;
    double text_x=0, text_y=0, line_x=0;
    int in_text=0;
-   unsigned map_count = 0, font_stream = 0;
+   unsigned map_count = 0;
    struct rpdf_cmap *maps[32];
    const char *resources, *fonts;
    char font_name[128] = {0};
@@ -986,6 +1070,14 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
        x_max <= x_min || y_max <= y_min ||
        x_max - x_min > 4096 || y_max - y_min > 4096)
       return NULL;
+   /* Keep the same maximum surface dimensions for large-format pages. */
+   while (scale > 1 && (scale*(x_max-x_min)>4096 || scale*(y_max-y_min)>4096))
+      scale--;
+   state.sx = state.sy = scale;
+   x_min *= scale;
+   y_min *= scale;
+   x_max *= scale;
+   y_max *= scale;
    w = (unsigned)ceil(x_max - x_min);
    h = (unsigned)ceil(y_max - y_min);
    s = rpdf_field(obj,"/Contents");
@@ -1028,6 +1120,7 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
          const char *op;
          double pen;
          int baseline;
+         int bitmap_size = state.font_size*(int)scale;
          unsigned nesting = 1;
          if (hex)
             closing = (const char*)memchr(s, '>', (size_t)(end-s));
@@ -1067,7 +1160,7 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
          if (op < end && !rpdf_delimiter(*op))
             goto fail;
          pen = text_x;
-         baseline = (int)floor(text_y + state.rise - y_min);
+         baseline = (int)floor(scale*(text_y + state.rise) - y_min);
          while (s < closing)
          {
             unsigned ch=(unsigned char)*s++;
@@ -1109,12 +1202,12 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
                   goto fail; /* No glyph for these control bytes. */
             }
             if (ch < 32 || ch > 126) goto fail;
-            if (!state.invisible_text && pen < x_max && pen+state.font_size>=x_min && baseline+state.font_size>=0 && baseline-state.font_size<(int)h)
-            for (dy=0;dy<state.font_size;dy++)
-               for (dx=0;dx<(state.font_size+1)/2;dx++)
+            if (!state.invisible_text && pen*scale < x_max && pen*scale+bitmap_size>=x_min && baseline+bitmap_size>=0 && baseline-bitmap_size<(int)h)
+            for (dy=0;dy<bitmap_size;dy++)
+               for (dx=0;dx<(bitmap_size+1)/2;dx++)
                {
-                  int bit=(dy*10/state.font_size)*5+(dx*10/state.font_size);
-                  int px=(int)floor(pen-x_min)+dx, py=(int)h-baseline-state.font_size*8/10+dy;
+                  int bit=(dy*10/bitmap_size)*5+(dx*10/bitmap_size);
+                  int px=(int)floor(pen*scale-x_min)+dx, py=(int)h-baseline-bitmap_size*8/10+dy;
                   if (px>=0 && px<(int)w && py>=0 && py<(int)h &&
                       (rpdf_font[ch-32][bit/8] & (1u<<(bit%8))))
                      pixels[py*w+px]=state.color;
@@ -1127,16 +1220,17 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
          text_x=pen;
          continue;
       }
-      if (in_text && *s == '[' && font_stream)
+      if (in_text && *s == '[' && state.font_stream)
       {
          unsigned i;
          double pen = text_x;
-         for (i = 0; i < map_count && maps[i]->stream != font_stream; i++) {}
+         for (i = 0; i < map_count && maps[i]->font != state.font; i++) {}
          if (i == map_count)
          {
             if (i == 32 || !(maps[i] = (struct rpdf_cmap*)calloc(1,sizeof(*maps[i])))) goto fail;
             map_count++;
-            if (!rpdf_load_cmap(p,font_stream,maps[i])) goto fail;
+            rpdf_load_face(p,state.font,maps[i]);
+            if (!rpdf_load_cmap(p,state.font_stream,maps[i])) goto fail;
          }
          s++;
          while ((s = rpdf_content_space(s,end)) < end && *s != ']')
@@ -1152,8 +1246,20 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
                   int width_px = (int)ceil(fabs(state.sx)*state.font_size*0.5);
                   double px = state.tx+state.sx*pen-x_min;
                   double py = h-(state.ty+state.sy*text_y-y_min);
-                  if (end-s < 4 || !rpdf_hex_word(s,&cid) || height_px > 256 || width_px > 256 ||
+                  if (end-s < 4 || !rpdf_hex_word(s,&cid) || height_px > (int)scale*256 || width_px > (int)scale*256 ||
                       fabs(px)>1000000 || fabs(py)>1000000) goto fail;
+                  if (maps[i]->embedded && cid < (unsigned)maps[i]->face.num_glyphs)
+                  {
+                     int advance, bearing;
+                     if (!state.invisible_text)
+                        rpdf_paint_glyph(maps[i],cid,px,py,
+                              fabs(state.sx)*state.text_size,fabs(state.sy)*state.text_size,
+                              state.color,pixels,w,h);
+                     rtt_glyph_hmetrics(&maps[i]->face,cid,&advance,&bearing);
+                     pen += state.text_size*advance/maps[i]->face.units_per_em + state.char_spacing;
+                     s += 4;
+                     continue;
+                  }
                   ch = maps[i]->glyph[cid];
                   if (!ch) ch = '?';
                   s += 4;
@@ -1177,7 +1283,7 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
             {
                double adjust;
                if (!rpdf_coordinate(&s,&adjust) || s>end) goto fail;
-               pen -= adjust*state.font_size/1000;
+               pen -= adjust*state.text_size/1000;
             }
          }
          if (s == end) goto fail;
@@ -1234,8 +1340,10 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
       {
          const char *font = rpdf_resolve(p,rpdf_field(fonts,font_name));
          const char *map = rpdf_field(font,"/ToUnicode");
-         font_stream = 0;
-         if (map) rpdf_reference(&map,&font_stream);
+         state.font = font;
+         state.text_size = args[0];
+         state.font_stream = 0;
+         if (map) rpdf_reference(&map,&state.font_stream);
          state.font_size=(int)args[0];
       }
       else if (in_text && s-token == 2 && !memcmp(token,"Tr",2) && n == 1)
@@ -1384,16 +1492,21 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
    }
    *width=(int)w;
    *height=(int)h;
-   while (map_count) free(maps[--map_count]);
+   while (map_count) rpdf_free_font(maps[--map_count]);
    if (rects != &first_rect) free(rects);
    free(decoded);
    return pixels;
 fail:
-   while (map_count) free(maps[--map_count]);
+   while (map_count) rpdf_free_font(maps[--map_count]);
    if (rects != &first_rect) free(rects);
    free(decoded);
    free(pixels);
    return NULL;
+}
+
+uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
+{
+   return rpdf_render_scaled(p,page,width,height,1);
 }
 
 uint32_t *rpdf_render_view(const rpdf_t *pdf, unsigned page, unsigned zoom,
@@ -1402,7 +1515,7 @@ uint32_t *rpdf_render_view(const rpdf_t *pdf, unsigned page, unsigned zoom,
    uint32_t *pixels;
    int w, h, vw, vh, left, top, y;
    if (zoom > RPDF_MAX_ZOOM) return NULL;
-   pixels = rpdf_render(pdf,page,&w,&h);
+   pixels = rpdf_render_scaled(pdf,page,&w,&h,3);
    if (!pixels) return NULL;
    vw = 2*w / (2+(int)zoom);
    vh = 2*h / (2+(int)zoom);
