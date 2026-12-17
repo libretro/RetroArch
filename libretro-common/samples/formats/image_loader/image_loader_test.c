@@ -277,6 +277,15 @@ static bool rows_finish(void *user, uint32_t **pixels, unsigned *w, unsigned *h)
    return true;
 }
 
+static unsigned rows_declined;
+
+static bool rows_decline(void *user, uint32_t **pixels, unsigned *w, unsigned *h)
+{
+   rows_declined++;
+   rows_finish(user, pixels, w, h);
+   return false;
+}
+
 static void rows_release(void *user)
 {
    (void)user;
@@ -327,6 +336,16 @@ static void check_capped(const uint8_t *png, size_t len)
                      &ctx.sink) && !result.pixels && result.width == W
                   && result.height == H && !memcmp(dst, ref.pixels, sizeof(dst)),
                   "external rows match the whole decode in either channel order");
+            image_texture_free(&result);
+            ctx.sink.finish = rows_decline;
+            rows_declined = 0;
+            memset(&result, 0, sizeof(result));
+            CHECK(image_texture_load_buffer_sink(NULL, NULL, &result,
+                     IMAGE_TYPE_PNG, png, len, &req, 1, &ctx.sink)
+                  && rows_declined == 1 && result.pixels
+                  && result.width == W && result.height == H
+                  && !memcmp(result.pixels, ref.pixels, sizeof(dst)),
+                  "declined row finish retries with a full decode");
             image_texture_free(&result);
          }
          image_texture_scale(&ref,  0, caps[i]);

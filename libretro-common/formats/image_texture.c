@@ -40,21 +40,7 @@
 #include <formats/image.h>
 #include <formats/image_orientation.h>
 #include <formats/data_transfer.h>
-#ifdef HAVE_RPNG
-#include <formats/rpng.h>
-#endif
-#ifdef HAVE_RJPEG
-#include <formats/rjpeg.h>
-#endif
-#ifdef HAVE_RTGA
-#include <formats/rtga.h>
-#endif
-#ifdef HAVE_RBMP
-#include <formats/rbmp.h>
-#endif
-#ifdef HAVE_RWEBP
-#include <formats/rwebp.h>
-#endif
+#include "image_transfer_rows.h"
 
 enum image_type_enum image_texture_get_type(const char *path)
 {
@@ -193,7 +179,7 @@ struct image_loader
     * rows_hook is what the decoder reads the hooks through */
    const struct image_row_sink *sink;
    void *sink_state;
-   void *rows_hook;
+   union image_transfer_rows rows_hook;
    unsigned sink_cap;
    uint8_t phase;  /* 0: the transfer, 1: the pixels */
    bool pix10;
@@ -226,9 +212,7 @@ static void image_loader_rows_end(image_loader_t *l)
 {
    if (l->sink_state)
       l->sink->release(l->sink_state);
-   free(l->rows_hook);
    l->sink_state = NULL;
-   l->rows_hook  = NULL;
 }
 
 bool image_loader_ready(enum image_type_enum type,
@@ -271,6 +255,16 @@ bool image_loader_ready(enum image_type_enum type,
    return false;
 }
 
+/* Both callers provide zeroed storage. */
+static void image_loader_init(image_loader_t *l, enum image_type_enum type,
+      const image_texture_request_t *req)
+{
+   l->type  = type;
+   l->state = IMAGE_LOADER_RUNNING;
+   if (req)
+      l->req = *req;
+}
+
 image_loader_t *image_loader_new(enum image_type_enum type,
       const image_texture_request_t *req)
 {
@@ -279,10 +273,7 @@ image_loader_t *image_loader_new(enum image_type_enum type,
       return NULL;
    if (!(l = (image_loader_t*)calloc(1, sizeof(*l))))
       return NULL;
-   l->type  = type;
-   l->state = IMAGE_LOADER_RUNNING;
-   if (req)
-      l->req = *req;
+   image_loader_init(l, type, req);
    return l;
 }
 
@@ -317,7 +308,7 @@ static bool image_loader_open(image_loader_t *l, bool rows)
     * decoder can, never made at full size (8-bit only: the sink sums
     * 8-bit lanes) */
    if (rows && l->sink && !l->req.want_10bit && !l->req.want_fp16)
-      l->rows_hook = image_transfer_set_rows(l->xfer, l->type,
+      image_transfer_bind_rows(&l->rows_hook, l->xfer, l->type,
             image_loader_rows_size, image_loader_rows_done, l);
    if (!image_transfer_start(l->xfer, l->type))
    {
@@ -617,10 +608,8 @@ void *image_loader_detach_anim_stream(image_loader_t *l)
    return image_transfer_detach_anim_stream(l->xfer, l->type);
 }
 
-void image_loader_free(image_loader_t *l)
+static void image_loader_release(image_loader_t *l)
 {
-   if (!l)
-      return;
    if (l->xfer)
       image_transfer_free(l->xfer, l->type);
    /* After the transfer: the decoder reads the hooks until it goes */
@@ -629,6 +618,13 @@ void image_loader_free(image_loader_t *l)
       texture_compressed_free(l->compressed);
    free(l->orientation_pixels.seen);
    free(l->pixels);
+}
+
+void image_loader_free(image_loader_t *l)
+{
+   if (!l)
+      return;
+   image_loader_release(l);
    free(l);
 }
 
@@ -651,24 +647,27 @@ bool image_texture_load_buffer_sink_probe(data_transfer_t *keep,
       bool (*should_abort)(void *ud), void *abort_ud, int *png_probe,
       unsigned cap, const struct image_row_sink *sink)
 {
-   image_loader_t *l;
+   image_loader_t loader;
+   image_loader_t *l = &loader;
    enum image_loader_state st;
 
    if (!out_img)
       return false;
    out_img->compressed = NULL;
    out_img->planar     = NULL;
-   if (!ptr || !len || !(l = image_loader_new(type, req)))
+   if (!ptr || !len || type == IMAGE_TYPE_NONE)
    {
       image_texture_clear(out_img);
       return false;
    }
+   memset(l, 0, sizeof(*l));
+   image_loader_init(l, type, req);
    image_loader_set_abort(l, should_abort, abort_ud);
    image_loader_set_row_sink(l, cap, sink);
    image_loader_keep_source(l, keep);
    if (!image_loader_start(l, ptr, len, len))
    {
-      image_loader_free(l);
+      image_loader_release(l);
       return false;
    }
    st = image_loader_step(l, NULL, 0);
@@ -678,10 +677,10 @@ bool image_texture_load_buffer_sink_probe(data_transfer_t *keep,
    {
       if (png_probe)
          *png_probe = image_loader_png_probe(l);
-      image_loader_free(l);
+      image_loader_release(l);
       return true;
    }
-   image_loader_free(l);
+   image_loader_release(l);
    image_texture_clear(out_img);
    return false;
 }
