@@ -533,9 +533,13 @@ static int ropus_packet_parse(const uint8_t *data, int32_t len,
 /* ==================================================================== */
 /* Tables extracted verbatim from libopus v1.4 (BSD).            */
 
+/* Short-block bin boundaries. The last band is the widest and is
+ * borrowed for lowband scratch until it is decoded. */
+#define ROPUS_LAST_BAND_START 78
+#define ROPUS_CODED_BINS      100
 static const int16_t ropus_eband5ms[] = {
 /*0  200 400 600 800  1k 1.2 1.4 1.6  2k 2.4 2.8 3.2  4k 4.8 5.6 6.8  8k 9.6 12k 15.6 */
-  0,  1,  2,  3,  4,  5,  6,  7,  8, 10, 12, 14, 16, 20, 24, 28, 34, 40, 48, 60, 78, 100
+  0,  1,  2,  3,  4,  5,  6,  7,  8, 10, 12, 14, 16, 20, 24, 28, 34, 40, 48, 60, ROPUS_LAST_BAND_START, ROPUS_CODED_BINS
 };
 
 static const uint8_t ropus_band_allocation[] = {
@@ -3388,11 +3392,7 @@ typedef struct
    uint32_t seed;
    int avoid_split_noise;   /* unused at decode but kept for parity     */
    int disable_inv;
-   /* hadamard (de)interleave scratch, N <= 1024: decoder-owned so the
-    * 4 KiB float / 2 KiB Q14 tmp is not a quant_band stack frame on
-    * 8 KiB thread stacks.  Purely transient within one call, so one
-    * buffer serves the whole band recursion.  had_q is int16_t spelled
-    * out because the ropus_norm typedef appears later in the file. */
+   /* Hadamard permutations visit one band at a time. */
    float   *had_f;
    int16_t *had_q;
 } ropus_band_ctx;
@@ -5060,6 +5060,12 @@ static void ropus_mdct_backward(const float *in, float *out,
    }
 }
 
+/* The last band produces no folding history. Only denormalization
+ * expands the coded spectrum to the full 120 bins per short block. */
+#define ROPUS_MAX_CODED (ROPUS_CODED_BINS << ROPUS_MAXLM)
+#define ROPUS_MAX_NORM  (ROPUS_LAST_BAND_START << ROPUS_MAXLM)
+#define ROPUS_MAX_BAND  (ROPUS_MAX_CODED - ROPUS_MAX_NORM)
+
 /* Per-context scratch shared by sequential substreams. Transitions keep
  * redundant audio live across the main CELT call. */
 typedef struct
@@ -5072,8 +5078,8 @@ typedef struct
    /* Band coefficients survive from quantization through synthesis. */
    union
    {
-      float   f[2 * 960 + 960];
-      int16_t q[2 * 960 + 960];
+      float   f[2 * ROPUS_MAX_CODED];
+      int16_t q[2 * ROPUS_MAX_CODED];
    } bands;
    /* SILK planes are interleaved before CELT starts. The norm and
     * Hadamard buffers are dead when synthesis writes one spectrum. */
@@ -5085,11 +5091,11 @@ typedef struct
       } silk;
       struct
       {
-         float norm[2 * 960], had[1024];
+         float norm[2 * ROPUS_MAX_NORM], had[ROPUS_MAX_BAND];
       } f;
       struct
       {
-         int16_t norm[2 * 960], had[1024];
+         int16_t norm[2 * ROPUS_MAX_NORM], had[ROPUS_MAX_BAND];
       } q;
       float freq_f[960];
       int32_t freq_q[960];
@@ -5102,9 +5108,8 @@ static void ropus_celt_synthesis(const float *X, float *out_syn[],
       int isTransient, int LM, int silence)
 {
    int c, b;
-   int M, B, N, NB, shift;
+   int M, B, NB, shift;
    float *freq = scr->stage.freq_f;
-   N = ROPUS_SHORT_MDCT << LM;
    M = 1 << LM;
    if (isTransient)
    {
@@ -5123,7 +5128,7 @@ static void ropus_celt_synthesis(const float *X, float *out_syn[],
    for (c = 0; c < CC; c++)
    {
       if (c < C)
-         ropus_denormalise_bands(X + c * N, freq,
+         ropus_denormalise_bands(X + c * M * ROPUS_CODED_BINS, freq,
                oldBandE + c * ROPUS_NBANDS, start, effEnd, M, silence);
       for (b = 0; b < B; b++)
          ropus_mdct_backward(&freq[b], out_syn[c] + NB * b,
@@ -5252,7 +5257,7 @@ static int ropus_celt_decode(ropus_celt *st,
       ropus_frame_scratch *scr, const uint8_t *data, int len,
       float *pcm, int frame_size, ropus_ec *dec, int accum)
 {
-   int c, i, N, CC = st->channels, C = st->stream_channels;
+   int c, i, N, stride, CC = st->channels, C = st->stream_channels;
    int start = st->start, end = st->end;
 
    ropus_celt_frame f;
@@ -5275,6 +5280,7 @@ static int ropus_celt_decode(ropus_celt *st,
    if (ropus_celt_front(st, dec, len, frame_size, &f))
       return -1;
    N = f.N;
+   stride = ROPUS_CODED_BINS << f.LM;
 
    c = 0;
    do
@@ -5287,8 +5293,8 @@ static int ropus_celt_decode(ropus_celt *st,
          * sizeof(float));
    } while (++c < CC);
 
-   memset(X, 0, sizeof scr->bands.f);
-   ropus_quant_all_bands(start, end, X, C == 2 ? X + N : NULL,
+   memset(X, 0, (size_t)C * stride * sizeof(*X));
+   ropus_quant_all_bands(start, end, X, C == 2 ? X + stride : NULL,
       collapse_masks, f.pulses, f.shortBlocks, f.spread_decision,
       f.dual_stereo, f.intensity, f.tf_res,
       (int32_t)len * (8 << ROPUS_BITRES) - f.anti_collapse_rsv,
@@ -5302,7 +5308,7 @@ static int ropus_celt_decode(ropus_celt *st,
       f.fine_priority, len * 8 - ropus_ec_tell(dec), dec, C);
 
    if (anti_collapse_on)
-      ropus_anti_collapse(X, collapse_masks, f.LM, C, N, start, end,
+      ropus_anti_collapse(X, collapse_masks, f.LM, C, stride, start, end,
          oldBandE, oldLogE, oldLogE2, f.pulses, st->rng);
 
    if (f.silence)
@@ -6970,7 +6976,7 @@ static void ropus_celt_synthesis_q(const ropus_norm *X, ropus_sig *out_syn[],
    for (c = 0; c < CC; c++)
    {
       if (c < C)
-         ropus_denormalise_bands_q(X + c * N, freq,
+         ropus_denormalise_bands_q(X + c * M * ROPUS_CODED_BINS, freq,
                oldBandE + c * ROPUS_NBANDS, start, effEnd, M, silence);
       for (b = 0; b < B; b++)
          ropus_mdct_backward_q(&freq[b], out_syn[c] + NB * b,
@@ -7291,7 +7297,7 @@ static int ropus_celt_decode_q(ropus_celt_q *st,
       ropus_frame_scratch *scr, const uint8_t *data,
       int len, int16_t *pcm, int frame_size, ropus_ec *dec, int accum)
 {
-   int c, i, N, CC = st->channels, C = st->stream_channels;
+   int c, i, N, stride, CC = st->channels, C = st->stream_channels;
    int start = st->start, end = st->end;
 
    ropus_celt_frame f;
@@ -7315,6 +7321,7 @@ static int ropus_celt_decode_q(ropus_celt_q *st,
    if (ropus_celt_front_q(st, dec, len, frame_size, &f, &pf_gain))
       return -1;
    N = f.N;
+   stride = ROPUS_CODED_BINS << f.LM;
 
    c = 0;
    do
@@ -7326,8 +7333,8 @@ static int ropus_celt_decode_q(ropus_celt_q *st,
          * sizeof(ropus_sig));
    } while (++c < CC);
 
-   memset(X, 0, sizeof scr->bands.q);
-   ropus_quant_all_bands_q(start, end, X, C == 2 ? X + N : NULL,
+   memset(X, 0, (size_t)C * stride * sizeof(*X));
+   ropus_quant_all_bands_q(start, end, X, C == 2 ? X + stride : NULL,
       collapse_masks, f.pulses, f.shortBlocks, f.spread_decision,
       f.dual_stereo, f.intensity, f.tf_res,
       (int32_t)len * (8 << ROPUS_BITRES) - f.anti_collapse_rsv,
@@ -7341,7 +7348,7 @@ static int ropus_celt_decode_q(ropus_celt_q *st,
       f.fine_priority, len * 8 - ropus_ec_tell(dec), dec, C);
 
    if (anti_collapse_on)
-      ropus_anti_collapse_q(X, collapse_masks, f.LM, C, N, start, end,
+      ropus_anti_collapse_q(X, collapse_masks, f.LM, C, stride, start, end,
          oldBandE, oldLogE, oldLogE2, f.pulses, st->rng);
 
    if (f.silence)
