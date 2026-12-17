@@ -3074,7 +3074,11 @@ static void video_thread_tex_retire_run(thread_video_t *thr,
          video_views_map_t *core = &((video_thread_private_t*)thr)->retained_views.core;
          for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
             if (core->image_tex[s] == list->id)
+            {
                core->image_tex[s] = 0;
+               core->image_gen[s] = 0;
+               core->image_argb  &= ~(1u << s);
+            }
          thr->poke->unload_texture(thr->driver_data, false, list->id);
       }
       free(list);

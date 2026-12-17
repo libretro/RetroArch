@@ -5168,8 +5168,7 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
             return false;
          return video_screen_images_lend(
                (struct retro_video_screen_buffer*)data,
-               (video_driver_views_status()
-                & RETRO_VIDEO_VIEWS_STATUS_IMAGES) != 0);
+               video_driver_views_status());
 
       case RETRO_ENVIRONMENT_GET_JIT_CAPABLE:
          {

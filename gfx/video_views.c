@@ -886,6 +886,7 @@ bool video_views_select_screens(const video_views_map_t *map,
       out->blank    |= ((map->blank    >> s) & 1u) << j;
       out->over     |= ((map->over     >> s) & 1u) << j;
       out->image    |= ((map->image    >> s) & 1u) << j;
+      out->image_argb |= ((map->image_argb >> s) & 1u) << j;
       out->nearest  |= ((map->nearest  >> s) & 1u) << j;
       out->integer  |= ((map->integer  >> s) & 1u) << j;
       out->integer_core |= ((map->integer_core >> s) & 1u) << j;

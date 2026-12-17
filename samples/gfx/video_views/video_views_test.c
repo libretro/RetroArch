@@ -7847,6 +7847,7 @@ static void test_select_screens_image(void)
    map_dsi(&map);
    map.image_tex[2] = 77;
    map.image_gen[2] = 3;
+   map.image_argb   = 0x4;
    map.nearest      = 0x4;
    CHECK(video_views_select_screens(&map, 0x5, &out, index));
    CHECK(out.num_screens == 2 && out.num_views == 1 && index[0] == 0);
@@ -7854,11 +7855,13 @@ static void test_select_screens_image(void)
    CHECK(out.image_dims[1] == VIDEO_SCALE_PACK(48, 32));
    CHECK(out.image_aspect[1] == 1.5f);
    CHECK(out.image_tex[1] == 77 && out.image_gen[1] == 3);
+   CHECK(out.image_argb == 0x2);
    CHECK(out.image_dims[0] == 0 && out.image_tex[0] == 0);
 
    CHECK(video_views_select_screens(&map, 0x4, &out, index));
    CHECK(out.num_screens == 1 && out.num_views == 0);
    CHECK(out.image == 0x1 && out.nearest == 0x1);
+   CHECK(out.image_argb == 0x1);
    CHECK(   out.image_dims[0] == VIDEO_SCALE_PACK(48, 32)
          && out.image_aspect[0] == 1.5f && out.image_tex[0] == 77);
    params_init(&p, &out, 1600, 960);
