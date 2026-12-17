@@ -10848,6 +10848,8 @@ static uint16_t *pix16_begin_view(pix16_t *pix, gfx_display_t *disp)
    return own;
 }
 
+static void pix16_set_texture(void *data);
+
 static void pix16_finish_view(pix16_t *pix, gfx_display_t *disp, uint16_t *own)
 {
    pix->frame_published = own != NULL;
@@ -10866,6 +10868,11 @@ static void pix16_finish_view(pix16_t *pix, gfx_display_t *disp, uint16_t *own)
    }
    else
       disp->flags |= GFX_DISP_FLAG_FB_DIRTY;
+
+   /* The run loop presents before its usual texture upload. On return
+    * from the viewer, submit the restored browser in this frame. */
+   if (pix->media_blank && !own)
+      pix16_set_texture(pix);
 }
 
 /* For effects that sample the original image, keep that image in
