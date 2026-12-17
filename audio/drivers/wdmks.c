@@ -2390,7 +2390,9 @@ static void wdmks_rt_advance(wdmks_t *w, ULONG v)
       w->rt_last_pos  = v;
       w->rt_have_last = true;
    }
-   else if (v >= w->rt_last_pos)
+   else if (v == w->rt_last_pos)
+      return;
+   else if (v > w->rt_last_pos)
       w->rt_played_bytes += (uint64_t)(v - w->rt_last_pos);
    else
       w->rt_played_bytes += (uint64_t)(v + w->rt_size - w->rt_last_pos);

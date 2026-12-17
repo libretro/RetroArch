@@ -1381,7 +1381,7 @@ static void run_missed_lap_clock(bool presentation)
    wdmks_clock_sample_qpc(&w, 2 * w.rate + 1, 3000);
    check(wdmks_device_clock_ppm(&w, &ppm) && ppm == 0, "clock measured before missed lap");
    w.rt_last_mark -= 2 * w.rt_ring_marks;
-   wdmks_rt_advance(&w, FRAME);
+   wdmks_rt_advance(&w, 0);
    if (presentation)
       check(w.clk_have_anchor && wdmks_device_clock_ppm(&w, &ppm) && ppm == 0,
             "missed register lap preserves the presentation clock fit");
