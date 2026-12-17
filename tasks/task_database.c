@@ -66,10 +66,10 @@
 typedef struct scan_result
 {
    char *entry_path;       /* Full path to the ROM file */
+   /* entry_label owns the block containing all three strings. */
    char *entry_label;      /* Display label (usually game name) */
    char *db_crc;           /* CRC or serial identifier */
    char *db_name;          /* Database/playlist name (e.g., "Sega - Genesis.lpl") */
-   char *archive_name;     /* Archive entry name if inside zip, NULL otherwise */
 } scan_result_t;
 
 /* Result accumulation infrastructure */
@@ -106,58 +106,50 @@ static bool scan_results_ensure_capacity(scan_results_t *sr)
    return true;
 }
 
-/* Takes ownership of entry_path, including on failure. */
+/* Takes ownership of entry_path, including on failure. M3U processing
+ * can drop a path separately, but the other strings live together. */
 static bool scan_results_add_owned_path(scan_results_t *sr,
    char *entry_path, const char *entry_label,
-   const char *db_crc, const char *db_name, const char *archive_name)
+   const char *db_crc, const char *db_name)
 {
    scan_result_t *result;
+   size_t label_len = strlen(entry_label) + 1;
+   size_t crc_len   = strlen(db_crc) + 1;
+   size_t name_len  = strlen(db_name) + 1;
+   char *metadata;
 
-   if (!entry_path || !scan_results_ensure_capacity(sr))
+   if (   !entry_path
+       || label_len > (size_t)-1 - crc_len
+       || label_len + crc_len > (size_t)-1 - name_len
+       || !scan_results_ensure_capacity(sr)
+       || !(metadata = (char*)malloc(label_len + crc_len + name_len)))
    {
       free(entry_path);
       return false;
    }
 
-   result               = &sr->results[sr->count];
-   result->entry_path   = entry_path;
-   result->entry_label  = strdup(entry_label);
-   result->db_crc       = strdup(db_crc);
-   result->db_name      = strdup(db_name);
+   result              = &sr->results[sr->count];
+   result->entry_path  = entry_path;
+   result->entry_label = metadata;
+   result->db_crc      = metadata + label_len;
+   result->db_name     = result->db_crc + crc_len;
+   memcpy(result->entry_label, entry_label, label_len);
+   memcpy(result->db_crc, db_crc, crc_len);
+   memcpy(result->db_name, db_name, name_len);
 
 #ifdef DEBUG
    RARCH_DBG("[Scanner] Adding scan result %d: %s %s\n",sr->count, entry_path, db_name);
 #endif
-
-   result->archive_name = archive_name ? strdup(archive_name) : NULL;
-
-   if (   !result->entry_path || !result->entry_label
-       || !result->db_crc     || !result->db_name)
-   {
-      /* Allocation failed, cleanup */
-      if (result->entry_path)
-         free(result->entry_path);
-      if (result->entry_label)
-         free(result->entry_label);
-      if (result->db_crc)
-         free(result->db_crc);
-      if (result->db_name)
-         free(result->db_name);
-      if (result->archive_name)
-         free(result->archive_name);
-      return false;
-   }
-
    sr->count++;
    return true;
 }
 
 static bool scan_results_add(scan_results_t *sr,
    const char *entry_path, const char *entry_label,
-   const char *db_crc, const char *db_name, const char *archive_name)
+   const char *db_crc, const char *db_name)
 {
    return scan_results_add_owned_path(sr, strdup(entry_path), entry_label,
-         db_crc, db_name, archive_name);
+         db_crc, db_name);
 }
 
 static scan_result_t *scan_results_find(scan_results_t *sr,
@@ -175,16 +167,8 @@ static void scan_results_free(scan_results_t *sr)
    size_t i;
    for (i = 0; i < sr->count; i++)
    {
-      if (sr->results[i].entry_path)
-         free(sr->results[i].entry_path);
-      if (sr->results[i].entry_label)
-         free(sr->results[i].entry_label);
-      if (sr->results[i].db_crc)
-         free(sr->results[i].db_crc);
-      if (sr->results[i].db_name)
-         free(sr->results[i].db_name);
-      if (sr->results[i].archive_name)
-         free(sr->results[i].archive_name);
+      free(sr->results[i].entry_path);
+      free(sr->results[i].entry_label);
    }
    if (sr->results)
       free(sr->results);
@@ -1274,7 +1258,7 @@ static void task_database_iterate_m3u(
          own->entry_path = NULL;
       }
       if (!scan_results_add(&_db->scan_results, m3u_path, collapsed_title,
-                            first_matched_crc, first_matched_db, NULL))
+                            first_matched_crc, first_matched_db))
       {
          RARCH_ERR("[Scanner] Failed to add M3U result: \"%s\".\n", m3u_path);
       }
@@ -1300,17 +1284,7 @@ static void task_database_iterate_m3u(
             write_idx++;
          }
          else
-         {
-            /* Free any remaining allocated fields */
-            if (_db->scan_results.results[i].entry_label)
-               free(_db->scan_results.results[i].entry_label);
-            if (_db->scan_results.results[i].db_crc)
-               free(_db->scan_results.results[i].db_crc);
-            if (_db->scan_results.results[i].db_name)
-               free(_db->scan_results.results[i].db_name);
-            if (_db->scan_results.results[i].archive_name)
-               free(_db->scan_results.results[i].archive_name);
-         }
+            free(_db->scan_results.results[i].entry_label);
       }
       _db->scan_results.count = write_idx;
    }
@@ -2916,7 +2890,7 @@ static bool task_database_result_add(manual_scan_handle_t *_db,
    /* Accumulate result instead of immediately updating playlist */
 
    if (!scan_results_add_owned_path(&_db->scan_results, entry_path_str,
-            entry_lbl, db_crc, db_ref, archive_name))
+            entry_lbl, db_crc, db_ref))
       RARCH_ERR("[Scanner] Failed to add result for: \"%s\".\n", entry_lbl);
 
    if (db_crc != db_crc_buf)
@@ -4166,9 +4140,7 @@ static int task_database_iterate_playlist_lutro(
                     path,
                     game_title,
                     (char*)"00000000|crc",
-                    "Lutro.lpl",
-                    ""
-                    );
+                    "Lutro.lpl");
 
    return SCAN_VERDICT_MATCHED_DB;
 }
@@ -6754,7 +6726,7 @@ static enum scan_step task_manual_scan_iterate_step(retro_task_t *task,
                         scan_results_add(&manual_scan->scan_results,
                                          content_path, label,
                                          (char*)"00000000|crc",
-                                         db_name, "");
+                                         db_name);
                      }
                   }
                }
