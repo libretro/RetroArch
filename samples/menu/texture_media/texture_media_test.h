@@ -327,12 +327,23 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
          {
             char slot[32];
             char title[NAME_MAX_LENGTH];
+            uint32_t saved_flags = mui->flags;
             char path_start = mui->browser_path[0];
             size_t selected = menu_st->selection_ptr;
+            mui->browser_path[0] = 'x';
+            mui->flags &= ~MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS;
+            CHECK("Header keeps menu title outside fullscreen",
+                  materialui_header_title(mui) == mui->menu_title);
+            mui->flags |= MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS;
+            CHECK("Header borrows browser filename",
+                  materialui_header_title(mui) == mui->browser_name);
+            mui->browser_path[0] = 0;
+            CHECK("Header uses formatted label outside browser",
+                  materialui_header_title(mui) == mui->fullscreen_thumbnail_label);
+            mui->flags = saved_flags;
             strlcpy(title, mui->fullscreen_thumbnail_label, sizeof(title));
             snprintf(slot, sizeof(slot), "%u", (unsigned)MENU_ENUM_LABEL_STATE_SLOT);
             items[0].label = slot;
-            mui->browser_path[0] = 0;
             menu_st->selection_ptr = 0;
             materialui_update_fullscreen_thumbnail_label(mui);
             CHECK("numeric slot retains fullscreen title",
@@ -1455,8 +1466,13 @@ int main(int argc,char **argv)
       }
       CHECK("opened file reaches internal fullscreen view", tick < 4000);
       CHECK("fullscreen statusbar modes", media_statusbars_check(menu_st, &viewer->media, render));
+#if defined(TEST_MATERIALUI)
+      CHECK("fullscreen viewer title is the active filename",
+            string_is_equal(materialui_header_title(viewer), path_basename(argv[1])));
+#else
       CHECK("fullscreen viewer title is the active filename",
             string_is_equal(viewer->fullscreen_thumbnail_label, path_basename(argv[1])));
+#endif
       if (first_frame)
       {
          printf("startup presentation: frames=%u nonblack=%u readback=%u\n",

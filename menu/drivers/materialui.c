@@ -2650,15 +2650,20 @@ static uintptr_t materialui_get_playlist_icon(
  * Playlist icons END
  * ============================== */
 
+/* The browser owns its filename until the preview changes or closes.
+ * Resolve it at draw time so the header follows the active preview. */
+static const char *materialui_header_title(const materialui_handle_t *mui)
+{
+   if (!(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS))
+      return mui->menu_title;
+   return *mui->browser_path ? mui->browser_name : mui->fullscreen_thumbnail_label;
+}
+
 static void materialui_update_fullscreen_thumbnail_label(
       materialui_handle_t *mui)
 {
    if (*mui->browser_path)
-   {
-      strlcpy(mui->fullscreen_thumbnail_label, mui->browser_name,
-            sizeof(mui->fullscreen_thumbnail_label));
       return;
-   }
 
    /* Cache selected entry label
     * (used as menu title when fullscreen thumbnails
@@ -8240,7 +8245,7 @@ MUI_NOINLINE static void materialui_render_header(
       && (mui->flags & MUI_FLAG_PRIMARY_THUMBNAIL_AVAILABLE);
    bool use_landscape_layout             = (!(mui->flags & MUI_FLAG_IS_PORTRAIT)) &&
          (mui->last_landscape_layout_optimization != MATERIALUI_LANDSCAPE_LAYOUT_OPTIMIZATION_DISABLED);
-   const char *menu_title                = mui->menu_title;
+   const char *menu_title                = materialui_header_title(mui);
    bool battery_level_enable             = video_info->battery_level_enable;
    bool menu_timedate_enable             = video_info->timedate_enable;
    unsigned menu_timedate_style          = video_info->menu.timedate_style;
@@ -8492,11 +8497,6 @@ MUI_NOINLINE static void materialui_render_header(
       return;
 
    /* > Draw title string */
-
-   /* >> If fullscreen thumbnail view is enabled, title
-    *    is the label of the currently selected entry */
-   if (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
-      menu_title = mui->fullscreen_thumbnail_label;
 
    if (mui->flags & MUI_FLAG_USE_SMOOTH_TICKER)
    {
