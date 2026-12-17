@@ -1102,28 +1102,6 @@ struct audio_transfer_opus
    size_t      pend_bytes;
 };
 
-/* Opus packet duration in 48 kHz frames from the TOC (RFC 6716 s3). */
-static int64_t audio_transfer_opus_pkt_frames(const uint8_t *d, size_t n)
-{
-   static const int16_t fs[32] = {
-      480, 960, 1920, 2880, 480, 960, 1920, 2880,   /* SILK NB/MB      */
-      480, 960, 1920, 2880,                         /* SILK WB         */
-      480, 960, 480, 960,                           /* hybrid          */
-      120, 240, 480, 960, 120, 240, 480, 960,       /* CELT NB/WB      */
-      120, 240, 480, 960, 120, 240, 480, 960        /* CELT SWB/FB     */
-   };
-   int count;
-   if (!n)
-      return 0;
-   switch (d[0] & 3)
-   {
-      case 0: count = 1; break;
-      case 3: count = n >= 2 ? (d[1] & 0x3F) : 0; break;
-      default: count = 2; break;
-   }
-   return (int64_t)fs[d[0] >> 3] * count;
-}
-
 #endif
 
 
@@ -3197,10 +3175,10 @@ int audio_transfer_demuxed_packet_frames(void *data, enum audio_type_enum type,
       case AUDIO_TYPE_OPUS:
       {
          struct audio_transfer_opus *o = (struct audio_transfer_opus*)data;
-         int64_t frames;
+         unsigned frames;
          if (!o->setup || !o->handle) return -1;
-         frames = audio_transfer_opus_pkt_frames((const uint8_t*)packet, size);
-         return frames > 0 && frames <= 5760 ? (int)frames : -1;
+         frames = ropus_packet_frames(packet, size);
+         return frames ? (int)frames : -1;
       }
 #endif
 #ifdef HAVE_RAAC
@@ -6684,7 +6662,7 @@ static int64_t audio_transfer_opus_seek_to(struct audio_transfer_opus *op,
          return -1;
       if (r == 0)
          return -1;        /* asked past the end of the stream         */
-      d = audio_transfer_opus_pkt_frames(pdata, plen);
+      d = ropus_packet_frames(pdata, plen);
       if (d <= 0)
          return -1;
       /* End trimming uses the raw duration of the entire stream,
@@ -6770,7 +6748,7 @@ static int audio_transfer_opus_fill_into(struct audio_transfer_opus *op,
          if (!r && op->time.enabled) { op->time.eof = 1; op->wall = 0; }
          return r;
       }
-      count = audio_transfer_opus_pkt_frames(pdata, plen);
+      count = ropus_packet_frames(pdata, plen);
       into = 0;
       if (dst && !op->preskip_left)
       {
@@ -6802,7 +6780,7 @@ static int audio_transfer_opus_fill_into(struct audio_transfer_opus *op,
        * room for a refused direct write or an unusable duration. */
       if (r == ROPUS_ERR_ROOM)
       {
-         size_t frames = into || count <= 0 || count > ROPUS_MAX_FRAME
+         size_t frames = into || count <= 0
                ? ROPUS_MAX_FRAME : (size_t)count;
          size_t bytes = frames * op->channels * elem;
          if (bytes > op->pend_bytes)
@@ -6977,7 +6955,7 @@ static int audio_transfer_opus_movie_read(struct audio_transfer_opus *op,
 static int audio_transfer_opus_movie_header(struct audio_transfer_opus *op,
       const uint8_t *packet, uint32_t size, int64_t pad)
 {
-   int64_t raw = audio_transfer_opus_pkt_frames(packet, size);
+   int64_t raw = ropus_packet_frames(packet, size);
    int64_t frames, exact;
    unsigned skip;
    if (raw <= 0 || !audio_transfer_time_add(op->toc_total, raw, &op->toc_total)) return -1;

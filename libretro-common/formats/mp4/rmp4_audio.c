@@ -114,11 +114,6 @@ static int rmp4_pcm_reserve(rmp4_pcm_acc *a, size_t add_frames)
 /* ==================================================================== */
 
 #ifdef HAVE_ROPUS
-/* Maximum frames one Opus packet can produce: 120 ms at 48 kHz. */
-/* The reserve above and the room passed to the decoder are the
- * same number; take it from ropus rather than restating it. */
-#define RMP4_OPUS_MAX_FRAMES ROPUS_MAX_FRAME
-
 static int rmp4_audio_decode_opus(rmp4_t *m, const rmp4_track *t,
       int track_idx, rmp4_pcm_acc *a, unsigned *rate)
 {
@@ -135,10 +130,13 @@ static int rmp4_audio_decode_opus(rmp4_t *m, const rmp4_track *t,
 
    while (rmp4_read_packet(m, &pkt) == 1)
    {
+      size_t room;
       int produced;
       if (pkt.track != track_idx)
          continue;
-      if (!rmp4_pcm_reserve(a, RMP4_OPUS_MAX_FRAMES))
+      /* Synthesis needs the full packet, including any pre-skip. */
+      room = ropus_packet_frames(pkt.data, pkt.size);
+      if (!room || !rmp4_pcm_reserve(a, room))
          break;
       /* the two pipelines are genuinely different decoders (s16 is
        * the fixed-point build, f32 the float build), not conversions
@@ -146,28 +144,26 @@ static int rmp4_audio_decode_opus(rmp4_t *m, const rmp4_track *t,
       if (a->elem == sizeof(float))
          produced = ropus_decode_f32(o, pkt.data, pkt.size,
                (float*)RMP4_ACC_AT(a, a->frames),
-               (size_t)RMP4_OPUS_MAX_FRAMES * a->channels);
+               room * a->channels);
       else
          produced = ropus_decode_s16(o, pkt.data, pkt.size,
                (int16_t*)RMP4_ACC_AT(a, a->frames),
-               (size_t)RMP4_OPUS_MAX_FRAMES * a->channels);
+               room * a->channels);
       if (produced < 0)
          break;                    /* malformed packet: keep what we have */
-      if (skip)
       {
-         size_t s = ((size_t)produced < skip) ? (size_t)produced : skip;
-         if (s)
+         size_t first = skip < (size_t)produced ? skip : (size_t)produced;
+         size_t take = (size_t)produced - first;
+         skip -= first;
+         if (a->max_frames && take > a->max_frames - a->frames)
+            take = a->max_frames - a->frames;
+         if (first && take)
             memmove(RMP4_ACC_AT(a, a->frames),
-                  RMP4_ACC_AT(a, a->frames + s),
-                  ((size_t)produced - s) * a->channels * a->elem);
-         produced -= (int)s;
-         skip     -= s;
-      }
-      a->frames += (size_t)produced;
-      if (a->max_frames && a->frames >= a->max_frames)
-      {
-         a->frames = a->max_frames;
-         break;
+                  RMP4_ACC_AT(a, a->frames + first),
+                  take * a->channels * a->elem);
+         a->frames += take;
+         if (a->max_frames && a->frames == a->max_frames)
+            break;
       }
    }
    ropus_close(o);

@@ -110,11 +110,6 @@ static int rwebm_pcm_reserve(rwebm_pcm_acc *a, size_t add_frames)
 /* ==================================================================== */
 
 #ifdef HAVE_ROPUS
-/* Maximum frames one Opus packet can produce: 120 ms at 48 kHz. */
-/* The reserve above and the room passed to the decoder are the
- * same number; take it from ropus rather than restating it. */
-#define RWEBM_OPUS_MAX_FRAMES ROPUS_MAX_FRAME
-
 /* A packet produces at most ROPUS_MAX_FRAME frames. Cap before the
  * nanoseconds-to-frames multiply: container padding may be INT64_MAX. */
 static unsigned rwebm_opus_end_trim(int64_t ns, unsigned frames)
@@ -140,10 +135,13 @@ static int rwebm_audio_decode_opus(rwebm_t *m, const rwebm_track *t,
 
    while (rwebm_read_packet(m, &pkt) == 1)
    {
+      size_t room;
       int produced;
       if (pkt.track != track_idx)
          continue;
-      if (!rwebm_pcm_reserve(a, RWEBM_OPUS_MAX_FRAMES))
+      /* Synthesis needs the full packet, including any pre-skip. */
+      room = ropus_packet_frames(pkt.data, pkt.size);
+      if (!room || !rwebm_pcm_reserve(a, room))
          break;
       /* the two pipelines are genuinely different decoders (s16 is
        * the fixed-point build, f32 the float build), not conversions
@@ -151,11 +149,11 @@ static int rwebm_audio_decode_opus(rwebm_t *m, const rwebm_track *t,
       if (a->elem == sizeof(float))
          produced = ropus_decode_f32(o, pkt.data, pkt.size,
                (float*)RWEBM_ACC_AT(a, a->frames),
-               (size_t)RWEBM_OPUS_MAX_FRAMES * a->channels);
+               room * a->channels);
       else
          produced = ropus_decode_s16(o, pkt.data, pkt.size,
                (int16_t*)RWEBM_ACC_AT(a, a->frames),
-               (size_t)RWEBM_OPUS_MAX_FRAMES * a->channels);
+               room * a->channels);
       if (produced < 0)
          break;                    /* malformed packet: keep what we have */
       produced -= (int)rwebm_opus_end_trim(pkt.discard_padding,

@@ -10525,6 +10525,22 @@ static int ropus_decode_frame_f(ropus_dec_f *st,
 
 #include <formats/ropus.h>
 
+unsigned ropus_packet_frames(const void *pkt, size_t len)
+{
+   const uint8_t *d = (const uint8_t*)pkt;
+   unsigned count, frames;
+   if (!d || !len)
+      return 0;
+   switch (d[0] & 3)
+   {
+      case 0: count = 1; break;
+      case 3: count = len >= 2 ? (d[1] & 0x3f) : 0; break;
+      default: count = 2; break;
+   }
+   frames = count * ropus_toc_frame_size(d[0]);
+   return frames <= ROPUS_MAX_FRAME ? frames : 0;
+}
+
 /* An Opus stream above stereo is several streams (RFC 7845 s5.1.1):
  * nb_streams substreams, the first nb_coupled of them stereo and the
  * rest mono, decoded independently and then scattered to the output

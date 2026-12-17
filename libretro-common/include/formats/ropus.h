@@ -78,6 +78,11 @@ unsigned ropus_preskip(const ropus_t *o);
  * back to the start of a stream. */
 void ropus_reset(ropus_t *o);
 
+/* Duration in 48 kHz frames from the first substream's TOC, or zero
+ * for a missing or invalid duration. This does not validate the payload.
+ * Pass the actual sample capacity to the decoder even after probing. */
+unsigned ropus_packet_frames(const void *pkt, size_t len);
+
 /* Decode one Opus packet into interleaved 48 kHz PCM.  Returns the
  * number of frames produced, or < 0 on malformed input.  The OpusHead
  * output gain is applied.  The first call selects the decoder's output

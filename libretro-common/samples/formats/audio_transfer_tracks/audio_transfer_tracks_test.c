@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <formats/audio.h>
 #include <formats/rwebm.h>
+#include <formats/ropus.h>
 static float pcm[512];
 static size_t tone(void *decoder, enum audio_type_enum type, unsigned wanted)
 {
@@ -310,6 +311,25 @@ static void indexed_aac_seek(const char *path, int indexed)
    free(data);
    puts("PASS AAC late, backward, near-end and early seeks match linear audio");
 }
+static void opus_duration(void)
+{
+   /* TOC-only probes. The decoder still checks packet framing. */
+   static const uint8_t silk[] = {0x19};       /* two 60 ms frames */
+   static const uint8_t hybrid[] = {0x66};     /* two 10 ms frames */
+   static const uint8_t celt[] = {0x80};       /* one 2.5 ms frame */
+   uint8_t multi[] = {0x83, 0xf0};            /* 48 with VBR and padding */
+   assert(ropus_packet_frames(NULL, 0) == 0);
+   assert(ropus_packet_frames(silk, 1) == ROPUS_MAX_FRAME);
+   assert(ropus_packet_frames(hybrid, 1) == 960);
+   assert(ropus_packet_frames(celt, 1) == 120);
+   assert(ropus_packet_frames(multi, 1) == 0);
+   assert(ropus_packet_frames(multi, 2) == ROPUS_MAX_FRAME);
+   multi[1] = 49;
+   assert(ropus_packet_frames(multi, 2) == 0);
+   multi[1] = 0;
+   assert(ropus_packet_frames(multi, 2) == 0);
+}
+
 int main(int argc, char **argv)
 {
    setvbuf(stdout, NULL, _IONBF, 0);
@@ -322,6 +342,7 @@ int main(int argc, char **argv)
    assert(audio_transfer_container_track(NULL, AUDIO_TYPE_AAC) == -1);
    fixture("fixtures/aac-mp4.bin", AUDIO_TYPE_AAC);
    fixture("fixtures/aac-webm.bin", AUDIO_TYPE_AAC);
+   opus_duration();
    fixture("fixtures/opus.bin", AUDIO_TYPE_OPUS);
    fixture("fixtures/vorbis.bin", AUDIO_TYPE_VORBIS);
    fixture("fixtures/flac.bin", AUDIO_TYPE_FLAC);
