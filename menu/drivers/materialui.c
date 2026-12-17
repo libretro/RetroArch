@@ -716,6 +716,7 @@ typedef struct materialui_handle
       materialui_playlist_icons_t playlist;  /* ptr alignment */
       gfx_surface_t *bg;
       gfx_surface_t *selection;
+      gfx_surface_t *selection_medium;
       gfx_surface_t *selection_large;
       gfx_surface_t *list[MUI_TEXTURE_LAST];
    } textures;
@@ -2820,6 +2821,7 @@ static void materialui_texture_file_path(unsigned i, void *ud, char *buf,
  * per context so themes only need to supply the tint. */
 #define MUI_CORNER 16
 #define MUI_MASK_SIZE (2 * MUI_CORNER + 2)
+#define MUI_MEDIUM_MASK_SCALE 2
 #define MUI_LARGE_MASK_SCALE 4
 static void materialui_init_selection_mask(gfx_surface_t **slot, unsigned scale)
 {
@@ -2854,6 +2856,7 @@ static void materialui_context_reset_textures(materialui_handle_t *mui,
 {
    materialui_icon_prefix_t prefix;
    materialui_init_selection_mask(&mui->textures.selection, 1);
+   materialui_init_selection_mask(&mui->textures.selection_medium, MUI_MEDIUM_MASK_SCALE);
    materialui_init_selection_mask(&mui->textures.selection_large, MUI_LARGE_MASK_SCALE);
    /* submit_named resolves all paths synchronously before decoding. */
    materialui_icon_prefix(&prefix, assets);
@@ -8095,11 +8098,17 @@ static void materialui_draw_indicator(materialui_handle_t *mui,
    uintptr_t texture = GFX_SURFACE_HANDLE(mui->textures.selection);
    unsigned scale = 1;
    math_matrix_4x4 *mat;
-   /* Keep the native mask for small radii, even without mipmaps. */
-   if (radius >= 24 && GFX_SURFACE_HANDLE(mui->textures.selection_large))
+   /* Avoid magnifying the small mask or heavily minifying the large
+    * one on controls just above the native corner radius. */
+   if (radius >= 27 && GFX_SURFACE_HANDLE(mui->textures.selection_large))
    {
       texture = GFX_SURFACE_HANDLE(mui->textures.selection_large);
       scale = MUI_LARGE_MASK_SCALE;
+   }
+   else if (radius > MUI_CORNER && GFX_SURFACE_HANDLE(mui->textures.selection_medium))
+   {
+      texture = GFX_SURFACE_HANDLE(mui->textures.selection_medium);
+      scale = MUI_MEDIUM_MASK_SCALE;
    }
    if (!texture || !radius || !disp->dispctx)
    {
@@ -11282,6 +11291,8 @@ static void materialui_free_textures(materialui_handle_t *mui)
    size_t i;
    gfx_surface_free(mui->textures.selection);
    mui->textures.selection = NULL;
+   gfx_surface_free(mui->textures.selection_medium);
+   mui->textures.selection_medium = NULL;
    gfx_surface_free(mui->textures.selection_large);
    mui->textures.selection_large = NULL;
    for (i = 0; i < MUI_TEXTURE_LAST; i++)
