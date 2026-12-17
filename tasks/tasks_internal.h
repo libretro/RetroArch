@@ -292,9 +292,10 @@ bool task_push_pl_thumbnail_match(const playlist_config_t *playlist_config,
 /* An on-demand download saved under another name than the label:
  * shown for the entry only if it matches it under @other_regions,
  * while the store still matches under that rule. Main thread. */
-bool task_pl_thumbnail_match_note_download(const char *playlist_path,
+/* @types is a bit per artwork folder. Returns true if any was noted. */
+bool task_pl_thumbnail_match_note_downloads(const char *playlist_path,
       const char *content_path, const char *label, const char *system,
-      unsigned type, const char *file_name, bool allow_non_png,
+      unsigned types, const char *file_name, bool allow_non_png,
       bool other_regions);
 
 /* downscale_cap: if non-zero, the decoded image is capped to this many

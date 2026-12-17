@@ -2169,9 +2169,9 @@ bool task_push_pl_thumbnail_match(const playlist_config_t *playlist_config,
          dir_database, flags, 0, cores, core_count, lend, NULL);
 }
 
-bool task_pl_thumbnail_match_note_download(const char *playlist_path,
+bool task_pl_thumbnail_match_note_downloads(const char *playlist_path,
       const char *content_path, const char *label, const char *system,
-      unsigned type, const char *file_name, bool allow_non_png,
+      unsigned types, const char *file_name, bool allow_non_png,
       bool other_regions)
 {
    char stem_buf[NAME_MAX_LENGTH];
@@ -2179,7 +2179,9 @@ bool task_pl_thumbnail_match_note_download(const char *playlist_path,
    const char *stem;
    const char *queries[2];
    const char *name;
-   const char *match;
+   unsigned type;
+   bool matched = false;
+   bool noted = false;
 
    if (     string_is_empty(content_path)
          || other_regions != gfx_thumbnail_results_other_regions()
@@ -2188,15 +2190,28 @@ bool task_pl_thumbnail_match_note_download(const char *playlist_path,
    stem = pl_thumb_match_stem(content_path, stem_buf, sizeof(stem_buf));
    name = string_is_empty(label) ? stem
       : pl_thumb_match_cut(label, cut, sizeof(cut));
-   /* The folder match may have picked a closer name the menu shows */
-   match = gfx_thumbnail_results_lookup(content_path, name, system, type,
-         allow_non_png);
-   if (match && gfx_thumbnail_name_allowed(match, allow_non_png))
-      return false;
    queries[0] = name;
    queries[1] = stem;
-   return gfx_thumbnail_match_single(file_name, queries,
-            name == stem ? 1 : 2, other_regions)
-         && gfx_thumbnail_results_note(playlist_path, content_path,
-               name, system, type, file_name);
+   for (type = 0; type < GFX_THUMBNAIL_RESULT_TYPES; type++)
+   {
+      const char *match;
+      if (!(types & (1u << type)))
+         continue;
+      /* A closer folder match takes precedence only for this type. */
+      match = gfx_thumbnail_results_lookup(content_path, name, system, type,
+            allow_non_png);
+      if (match && gfx_thumbnail_name_allowed(match, allow_non_png))
+         continue;
+      if (!matched)
+      {
+         if (!gfx_thumbnail_match_single(file_name, queries,
+                  name == stem ? 1 : 2, other_regions))
+            return false;
+         matched = true;
+      }
+      if (gfx_thumbnail_results_note(playlist_path, content_path,
+               name, system, type, file_name))
+         noted = true;
+   }
+   return noted;
 }

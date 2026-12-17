@@ -44,8 +44,12 @@
 /* Engine and task allocations of oom_size bytes fail, to fake running out. */
 static size_t oom_size;
 static unsigned oom_hits;
+static size_t counted_size;
+static unsigned counted_allocations;
 static void *oom_malloc(size_t size)
 {
+   if (counted_size && size == counted_size)
+      counted_allocations++;
    if (oom_size && size == oom_size)
    {
       oom_hits++;
@@ -1865,16 +1869,29 @@ static void lane_download_note(void)
    gfx_thumbnail_results_open("/p/dl.lpl");
    oom_hits = 0;
    oom_size = sizeof(struct gtm_pool) + GTM_POOL_BLOCK;
-   CHECK(task_pl_thumbnail_match_note_download("/p/dl.lpl", "/roms/t.nes",
-         "Tetris (USA)", SYS, GFX_THUMBNAIL_RESULT_BOXARTS, "Tetris.png",
+   counted_size = sizeof(struct gtm_parse)
+         + 2 * (sizeof(struct gtm_query_slot) + sizeof(size_t)
+               + sizeof(uint16_t) + 2);
+   counted_allocations = 0;
+   CHECK(task_pl_thumbnail_match_note_downloads("/p/dl.lpl", "/roms/t.nes",
+         "Tetris (USA)", SYS, (1u << GFX_THUMBNAIL_RESULT_BOXARTS)
+         | (1u << GFX_THUMBNAIL_RESULT_SNAPS)
+         | (1u << GFX_THUMBNAIL_RESULT_TITLES), "Tetris.png",
          false, true), "Tetris.png fits Tetris (USA)");
+   counted_size = 0;
+   CHECK(counted_allocations == 1, "three folders share one fuzzy allocation");
+   CHECK(string_is_equal(gfx_thumbnail_results_lookup("/roms/t.nes",
+         "Tetris (USA)", SYS, GFX_THUMBNAIL_RESULT_SNAPS, false), "Tetris.png")
+         && string_is_equal(gfx_thumbnail_results_lookup("/roms/t.nes",
+         "Tetris (USA)", SYS, GFX_THUMBNAIL_RESULT_TITLES, false), "Tetris.png"),
+         "short name also noted for snaps and titles");
    oom_size = 0;
    CHECK(!oom_hits, "single download skips the directory string pool");
    CHECK(string_is_equal(find_box("/roms/t.nes", "Tetris (USA)", SYS),
          "Tetris.png"), "shown at once");
-   CHECK(!task_pl_thumbnail_match_note_download("/p/dl.lpl",
+   CHECK(!task_pl_thumbnail_match_note_downloads("/p/dl.lpl",
          "/roms/tetris-tengen.nes", "Tetris (USA) (Tengen) (Unl)", SYS,
-         GFX_THUMBNAIL_RESULT_BOXARTS, "Tetris.png", false, true),
+         1u << GFX_THUMBNAIL_RESULT_BOXARTS, "Tetris.png", false, true),
          "Tetris.png never fits the Tengen entry");
    CHECK(!find_box("/roms/tetris-tengen.nes", "Tetris (USA) (Tengen) (Unl)",
          SYS), "not shown for it");
@@ -1883,28 +1900,28 @@ static void lane_download_note(void)
    oom_size = sizeof(struct gtm_parse)
          + 2 * (sizeof(struct gtm_query_slot) + sizeof(size_t)
                + sizeof(uint16_t) + 2);
-   CHECK(task_pl_thumbnail_match_note_download("/p/dl.lpl",
-         "/roms/Tetris (Japan).nes", "", SYS, GFX_THUMBNAIL_RESULT_BOXARTS,
+   CHECK(task_pl_thumbnail_match_note_downloads("/p/dl.lpl",
+         "/roms/Tetris (Japan).nes", "", SYS, 1u << GFX_THUMBNAIL_RESULT_BOXARTS,
          "Tetris.png", false, true), "no label: the file name fits");
    oom_size = 0;
    CHECK(!oom_hits, "unlabelled download uses a single query slot");
-   CHECK(task_pl_thumbnail_match_note_download("/p/dl.lpl",
+   CHECK(task_pl_thumbnail_match_note_downloads("/p/dl.lpl",
          "/roms/Tetris (Canada).nes", "Unrelated", SYS,
-         GFX_THUMBNAIL_RESULT_BOXARTS, "Tetris.png", false, true),
+         1u << GFX_THUMBNAIL_RESULT_BOXARTS, "Tetris.png", false, true),
          "distinct filename remains a fallback after the label");
    CHECK(string_is_equal(find_box("/roms/Tetris (Japan).nes",
          "Tetris (Japan)", SYS), "Tetris.png"),
          "shown under the menu's label, the file name");
-   CHECK(!task_pl_thumbnail_match_note_download("/p/dl.lpl", "/roms/e.nes",
-         "Tetris (Europe)", SYS, GFX_THUMBNAIL_RESULT_BOXARTS, "Tetris.jpg",
+   CHECK(!task_pl_thumbnail_match_note_downloads("/p/dl.lpl", "/roms/e.nes",
+         "Tetris (Europe)", SYS, 1u << GFX_THUMBNAIL_RESULT_BOXARTS, "Tetris.jpg",
          false, true), "no JPEG while non-PNG is off");
    CHECK(!find_box("/roms/e.nes", "Tetris (Europe)", SYS),
          "the JPEG is not shown");
-   CHECK(task_pl_thumbnail_match_note_download("/p/dl.lpl", "/roms/e.nes",
-         "Tetris (Europe)", SYS, GFX_THUMBNAIL_RESULT_BOXARTS, "Tetris.jpg",
+   CHECK(task_pl_thumbnail_match_note_downloads("/p/dl.lpl", "/roms/e.nes",
+         "Tetris (Europe)", SYS, 1u << GFX_THUMBNAIL_RESULT_BOXARTS, "Tetris.jpg",
          true, true), "a JPEG while non-PNG is on");
-   CHECK(!task_pl_thumbnail_match_note_download("/p/none.lpl", "/roms/u.nes",
-         "Tetris (USA)", SYS, GFX_THUMBNAIL_RESULT_BOXARTS, "Tetris.png",
+   CHECK(!task_pl_thumbnail_match_note_downloads("/p/none.lpl", "/roms/u.nes",
+         "Tetris (USA)", SYS, 1u << GFX_THUMBNAIL_RESULT_BOXARTS, "Tetris.png",
          false, true), "a playlist not open notes nothing");
 
    t   = gfx_thumbnail_results_new();
@@ -1919,16 +1936,16 @@ static void lane_download_note(void)
    gfx_thumbnail_results_sort(t);
    CHECK(gfx_thumbnail_results_install("/p/dl.lpl", t, NULL, true),
          "install the folder match");
-   CHECK(!task_pl_thumbnail_match_note_download("/p/dl.lpl", "/roms/usa.nes",
-         "Tetris (USA)", SYS, GFX_THUMBNAIL_RESULT_BOXARTS, "Tetris.png",
+   CHECK(!task_pl_thumbnail_match_note_downloads("/p/dl.lpl", "/roms/usa.nes",
+         "Tetris (USA)", SYS, 1u << GFX_THUMBNAIL_RESULT_BOXARTS, "Tetris.png",
          true, true), "no note over a JPEG match while non-PNG is on");
-   CHECK(task_pl_thumbnail_match_note_download("/p/dl.lpl", "/roms/usa.nes",
-         "Tetris (USA)", SYS, GFX_THUMBNAIL_RESULT_BOXARTS, "Tetris.png",
+   CHECK(task_pl_thumbnail_match_note_downloads("/p/dl.lpl", "/roms/usa.nes",
+         "Tetris (USA)", SYS, 1u << GFX_THUMBNAIL_RESULT_BOXARTS, "Tetris.png",
          false, true), "a JPEG match the menu hides does not block a PNG");
    CHECK(string_is_equal(find_box("/roms/usa.nes", "Tetris (USA)", SYS),
          "Tetris.png"), "the PNG is shown");
-   CHECK(!task_pl_thumbnail_match_note_download("/p/dl.lpl", "/roms/j.nes",
-         "Tetris (Japan)", SYS, GFX_THUMBNAIL_RESULT_BOXARTS, "Tetris.png",
+   CHECK(!task_pl_thumbnail_match_note_downloads("/p/dl.lpl", "/roms/j.nes",
+         "Tetris (Japan)", SYS, 1u << GFX_THUMBNAIL_RESULT_BOXARTS, "Tetris.png",
          false, true), "no note over the folder match");
    CHECK(string_is_equal(find_box("/roms/j.nes", "Tetris (Japan)", SYS),
          "Tetris (Japan) (Rev 1).png"), "the folder match still shows");
@@ -2585,19 +2602,19 @@ static void lane_regions_note(void)
 
    gfx_thumbnail_results_set_other_regions(false);
    gfx_thumbnail_results_open("/p/rn.lpl");
-   CHECK(!task_pl_thumbnail_match_note_download("/p/rn.lpl",
-         "/roms/zelda.nes", label, SYS, GFX_THUMBNAIL_RESULT_SNAPS, file,
+   CHECK(!task_pl_thumbnail_match_note_downloads("/p/rn.lpl",
+         "/roms/zelda.nes", label, SYS, 1u << GFX_THUMBNAIL_RESULT_SNAPS, file,
          false, false), "strict: no Europe snap for a USA entry");
-   CHECK(!task_pl_thumbnail_match_note_download("/p/rn.lpl",
-         "/roms/zelda.nes", label, SYS, GFX_THUMBNAIL_RESULT_SNAPS, file,
+   CHECK(!task_pl_thumbnail_match_note_downloads("/p/rn.lpl",
+         "/roms/zelda.nes", label, SYS, 1u << GFX_THUMBNAIL_RESULT_SNAPS, file,
          false, true), "an any download notes nothing in a strict store");
    gfx_thumbnail_results_set_other_regions(true);
    gfx_thumbnail_results_open("/p/rn.lpl");
-   CHECK(!task_pl_thumbnail_match_note_download("/p/rn.lpl",
-         "/roms/zelda.nes", label, SYS, GFX_THUMBNAIL_RESULT_SNAPS, file,
+   CHECK(!task_pl_thumbnail_match_note_downloads("/p/rn.lpl",
+         "/roms/zelda.nes", label, SYS, 1u << GFX_THUMBNAIL_RESULT_SNAPS, file,
          false, false), "a strict download notes nothing once any is set");
-   CHECK(task_pl_thumbnail_match_note_download("/p/rn.lpl",
-         "/roms/zelda.nes", label, SYS, GFX_THUMBNAIL_RESULT_SNAPS, file,
+   CHECK(task_pl_thumbnail_match_note_downloads("/p/rn.lpl",
+         "/roms/zelda.nes", label, SYS, 1u << GFX_THUMBNAIL_RESULT_SNAPS, file,
          false, true), "any region: the Europe snap");
    gfx_thumbnail_results_deinit();
    if (failures == had)

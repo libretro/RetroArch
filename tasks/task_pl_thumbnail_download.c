@@ -735,6 +735,7 @@ static void pl_thumb_note_short_name(pl_thumb_handle_t *pl_thumb)
 {
    char content_dir[DIR_MAX_LENGTH];
    char path[PATH_MAX_LENGTH];
+   unsigned types = 0;
    unsigned type_idx;
    gfx_thumbnail_path_data_t *pd = pl_thumb->thumbnail_path_data;
    const char *system_name       = pl_thumb_system_name(pd,
@@ -753,12 +754,14 @@ static void pl_thumb_note_short_name(pl_thumb_handle_t *pl_thumb)
       _len = fill_pathname_slash(path, sizeof(path));
       strlcpy(path + _len, pd->content_img_short, sizeof(path) - _len);
       if (path_is_valid(path))
-         task_pl_thumbnail_match_note_download(pl_thumb->playlist_path,
-               pd->content_path, pd->content_label, system_name,
-               gfx_thumbnail_result_type_of(sub_dir), pd->content_img_short,
-               pl_thumb->thumb_dir_config.playlist_allow_non_png,
-               pl_thumb->thumb_dir_config.playlist_thumbnail_other_regions);
+         types |= 1u << gfx_thumbnail_result_type_of(sub_dir);
    }
+   if (types)
+      task_pl_thumbnail_match_note_downloads(pl_thumb->playlist_path,
+            pd->content_path, pd->content_label, system_name,
+            types, pd->content_img_short,
+            pl_thumb->thumb_dir_config.playlist_allow_non_png,
+            pl_thumb->thumb_dir_config.playlist_thumbnail_other_regions);
 }
 #endif
 
