@@ -3759,6 +3759,33 @@ static void lane_repeated_database(void)
 }
 #endif
 
+static void lane_folder_paths(void)
+{
+   pl_thumb_match_t *m = (pl_thumb_match_t*)calloc(1, sizeof(*m));
+   static char expected[PATH_MAX_LENGTH], long_name[PATH_MAX_LENGTH];
+   const char *names[] = { "", "NES", "MAME/", long_name, "Other" };
+   size_t i;
+   CHECK(m != NULL, "folder path matcher allocation");
+   if (!m)
+      return;
+   memset(long_name, 'x', sizeof(long_name) - 1);
+   for (i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+   {
+      unsigned t;
+      strlcpy(m->dir_thumbnails, i ? "thumbs/" : "", sizeof(m->dir_thumbnails));
+      for (t = 0; t < GFX_THUMBNAIL_RESULT_TYPES; t++)
+      {
+         fill_pathname_join_special(expected, m->dir_thumbnails, names[i],
+               sizeof(expected));
+         fill_pathname_join_special(expected, expected,
+               gfx_thumbnail_result_type_dir(t), sizeof(expected));
+         pl_thumb_match_folder_path(m, names[i], t);
+         CHECK(string_is_equal(m->path, expected), "artwork folder prefix reuse");
+      }
+   }
+   free(m);
+}
+
 static void lane_history_system(void)
 {
    pl_thumb_match_t *m = (pl_thumb_match_t*)calloc(1, sizeof(*m));
@@ -3871,6 +3898,7 @@ int main(void)
    lane_repeated_database();
 #endif
    lane_collection_system();
+   lane_folder_paths();
    lane_history_system();
    lane_cache_lend();
    lane_names();

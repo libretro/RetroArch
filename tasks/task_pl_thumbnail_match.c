@@ -192,6 +192,7 @@ typedef struct pl_thumb_match
    uint32_t out_crc;
    unsigned cur_system;
    unsigned cur_type;
+   unsigned folder_offset;
    unsigned depth;
    int member;
    enum pl_thumb_match_status status;
@@ -201,6 +202,23 @@ typedef struct pl_thumb_match
    bool regions_ok;
    bool listed;        /* a record is serialized */
 } pl_thumb_match_t;
+
+/* Both the availability check and directory listing visit types from
+ * zero in order. Only the type suffix changes within each pass. */
+static void pl_thumb_match_folder_path(pl_thumb_match_t *m,
+      const char *system_name, unsigned type)
+{
+   if (!type)
+   {
+      fill_pathname_join_special(m->path, m->dir_thumbnails, system_name,
+            sizeof(m->path));
+      /* Use the actual prefix length even if the join truncated it. */
+      m->folder_offset = *m->path
+            ? (unsigned)fill_pathname_slash(m->path, sizeof(m->path)) : 0;
+   }
+   strlcpy(m->path + m->folder_offset, gfx_thumbnail_result_type_dir(type),
+         sizeof(m->path) - m->folder_offset);
+}
 
 static const char *const pl_thumb_match_keys[4] =
 {
@@ -602,10 +620,7 @@ static bool pl_thumb_match_has_art(pl_thumb_match_t *m, const char *name)
    unsigned t;
    for (t = 0; t < GFX_THUMBNAIL_RESULT_TYPES; t++)
    {
-      fill_pathname_join_special(m->path, m->dir_thumbnails, name,
-            sizeof(m->path));
-      fill_pathname_join_special(m->path, m->path,
-            gfx_thumbnail_result_type_dir(t), sizeof(m->path));
+      pl_thumb_match_folder_path(m, name, t);
       if (path_is_directory(m->path))
          return true;
    }
@@ -1071,10 +1086,7 @@ static void pl_thumb_match_list(pl_thumb_match_t *m)
    }
    if (!m->dir)
    {
-      fill_pathname_join_special(m->path, m->dir_thumbnails,
-            m->systems[m->cur_system], sizeof(m->path));
-      fill_pathname_join_special(m->path, m->path,
-            gfx_thumbnail_result_type_dir(m->cur_type), sizeof(m->path));
+      pl_thumb_match_folder_path(m, m->systems[m->cur_system], m->cur_type);
       if (     !(m->dir = retro_opendir(m->path))
             || retro_dirent_error(m->dir))
          pl_thumb_match_next_folder(m);
