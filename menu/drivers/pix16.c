@@ -5689,6 +5689,22 @@ static void pix16_mg_input(pix16_t *pix, enum menu_action action)
 #define PIX16_MG_ROW_H 14
 #define PIX16_MG_ROWS ((PIX16_FB_HEIGHT - 2 * PIX16_SAFE - 34) / PIX16_MG_ROW_H)
 
+/* Keep Back above the scrollable rows, including on narrow layouts. */
+static void pix16_order_header(pix16_t *pix, int x, int y, int w,
+      const char *title, uint16_t color, bool jrpg)
+{
+   const char *back = pix16_msg(MSG_PIX16_GUIDE_BACK);
+   int label_w = pix16_text_w_max(back, 8);
+   int label_x = x + w - 8 - label_w;
+   int button_x = label_x - pix16_okback_width(pix, false);
+   pix16_text_fit(pix, x + 8, y + 6, title, color,
+         (size_t)((button_x - x - 16) / PIX16_GLYPH_W));
+   pix16_okback(pix, button_x, y + 4, false, jrpg);
+   pix16_text_fit(pix, label_x, y + 6, back, color, 8);
+   pix16_hit_add(pix, label_x, y + 3, label_w, 13,
+         PIX16_HIT_ACTION, MENU_ACTION_CANCEL);
+}
+
 /* Actions for one system: merge it into another tile, split it out,
  * or hide it from the grid. Merging works like ARCADE: one tile that
  * opens a picker of the systems inside it. */
@@ -5733,7 +5749,10 @@ static void pix16_draw_manage(pix16_t *pix, bool jrpg)
    pix16_clear_hits(pix);
    pix16_window(pix, x, y, w, h);
    pix->text_shadow = jrpg;
-   pix16_text(pix, x + 8, y + 6, title, sel, 1, (size_t)((w - 16) / PIX16_GLYPH_W));
+   if (pix->mg_pick)
+      pix16_order_header(pix, x, y, w, title, sel, jrpg);
+   else
+      pix16_text(pix, x + 8, y + 6, title, sel, 1, (size_t)((w - 16) / PIX16_GLYPH_W));
    for (i = 0; i < rows; i++)
    {
       int row = first + i;
@@ -5782,8 +5801,7 @@ static void pix16_draw_order(pix16_t *pix, bool jrpg)
    pix16_clear_hits(pix);
    pix16_window(pix, x, y, w, h);
    pix->text_shadow = jrpg;
-   pix16_text_fit(pix, x + 8, y + 6, pix16_msg(MSG_PIX16_ORDER_TITLE),
-         sel, (size_t)((w - 16) / PIX16_GLYPH_W));
+   pix16_order_header(pix, x, y, w, pix16_msg(MSG_PIX16_ORDER_TITLE), sel, jrpg);
    for (i = 0; i < rows; i++)
    {
       char marked[80];

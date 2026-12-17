@@ -1,4 +1,22 @@
 /* Exercise the shipping hit map and pointer callbacks without a window. */
+static bool pix16_test_tap_back(pix16_t *pix)
+{
+   size_t i;
+   for (i = 0; i < pix->hit_count; i++)
+   {
+      const pix16_hit_t *hit = &pix->hits[i];
+      if (hit->kind == PIX16_HIT_ACTION && hit->value == MENU_ACTION_CANCEL)
+      {
+         int x = hit->rect.x + hit->rect.w / 2 - pix->view_x;
+         int y = hit->rect.y + hit->rect.h / 2 - pix->view_y;
+         pix16_pointer_down(pix, x, y, 0, NULL, NULL, 0);
+         pix16_pointer_up(pix, x, y, 0, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+         return true;
+      }
+   }
+   return false;
+}
+
 static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
 {
    pix16_t *pix = (pix16_t*)menu_st->userdata;
@@ -141,6 +159,18 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
       i = pix->hit_count;
       pix16_j_grid_footer(pix, PIX16_FB_HEIGHT - PIX16_SAFE - PIX16_FOOTER_H);
       CHECK("grid footer cannot activate a highlighted action", i && pix->hit_count == i);
+      pix16_mg_apply(pix, PIX16_MG_MERGE);
+      pix16_draw_order(pix, false);
+      CHECK("Back exits merge picker without merging", pix->mg_pick && pix16_test_tap_back(pix)
+            && !pix->mg_pick && pix->mg_open && pix->order_sel == 1);
+      pix16_mg_apply(pix, PIX16_MG_ICON);
+      pix16_draw_order(pix, true);
+      CHECK("Back exits icon picker without applying", pix->mg_pick && pix16_test_tap_back(pix)
+            && !pix->mg_pick && !pix->mg_icon && pix->mg_open);
+      pix16_mg_input(pix, MENU_ACTION_CANCEL);
+      pix16_draw_order(pix, true);
+      CHECK("Back closes System Order without saving", pix16_test_tap_back(pix)
+            && !pix->order_open && !MENU_ENTRIES_NEEDS_REFRESH(menu_st));
    }
    pix->mg_open = pix->order_open = false;
    pix->order_sel = 0;
