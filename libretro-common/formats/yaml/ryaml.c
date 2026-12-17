@@ -52,7 +52,8 @@
 
 #define RYAML_CHUNK_MIN     (64 * 1024)
 #define RYAML_NODES_MIN     256
-#define RYAML_STACK_MIN     32
+#define RYAML_STACK_MIN     16
+#define RYAML_ANCHOR_MIN     8
 
 /* Character classes, one table lookup instead of a chain of compares.
  * The hot question in the line loop is "does this byte end a plain
@@ -142,6 +143,9 @@ struct ryaml_parser
    const char         *end;
    const char         *doc;
    ryaml_t            *y;
+   /* These tables live only for the duration of ryaml_parse_ex(). */
+   struct ryaml_frame  frames[RYAML_STACK_MIN];
+   struct ryaml_anchor anchors[RYAML_ANCHOR_MIN];
    struct ryaml_frame *stk;
    int                 sp;
    int                 stk_cap;
@@ -266,13 +270,16 @@ static int ryaml_push(struct ryaml_parser *ps, int32_t node, int32_t indent)
          return 0;
       }
       ncap = ps->stk_cap ? (ps->stk_cap * 2) : RYAML_STACK_MIN;
-      tmp  = (struct ryaml_frame*)realloc(ps->stk,
+      tmp  = (struct ryaml_frame*)realloc(
+            ps->stk == ps->frames ? NULL : ps->stk,
             (size_t)ncap * sizeof(struct ryaml_frame));
       if (!tmp)
       {
          ps->err = 1;
          return 0;
       }
+      if (ps->stk == ps->frames)
+         memcpy(tmp, ps->frames, sizeof(ps->frames));
       ps->stk     = tmp;
       ps->stk_cap = ncap;
    }
@@ -774,14 +781,17 @@ static const char *ryaml_anchor(struct ryaml_parser *ps, int32_t node,
          ps->err = 1;
          return NULL;
       }
-      ncap = ps->anc_cap ? (ps->anc_cap * 2) : 16;
-      tmp  = (struct ryaml_anchor*)realloc(ps->anc,
+      ncap = ps->anc_cap ? (ps->anc_cap * 2) : RYAML_ANCHOR_MIN;
+      tmp  = (struct ryaml_anchor*)realloc(
+            ps->anc == ps->anchors ? NULL : ps->anc,
             (size_t)ncap * sizeof(struct ryaml_anchor));
       if (!tmp)
       {
          ps->err = 1;
          return NULL;
       }
+      if (ps->anc == ps->anchors)
+         memcpy(tmp, ps->anchors, sizeof(ps->anchors));
       ps->anc     = tmp;
       ps->anc_cap = ncap;
    }
@@ -1370,6 +1380,7 @@ ryaml_t *ryaml_parse_ex(const char *buf, size_t len,
       size_t *err_line, size_t *err_col)
 {
    struct ryaml_parser ps;
+   int                 ok;
    ryaml_t            *y;
 
    /* Indentation is signed 32-bit; scanners subtract document pointers. */
@@ -1393,16 +1404,17 @@ ryaml_t *ryaml_parse_ex(const char *buf, size_t len,
          && (uint8_t)buf[2] == 0xBF)
       ps.p += 3;
 
-   ps.stk = (struct ryaml_frame*)malloc(
-         RYAML_STACK_MIN * sizeof(struct ryaml_frame));
-   if (!ps.stk)
-   {
-      free(y);
-      return NULL;
-   }
+   ps.stk     = ps.frames;
    ps.stk_cap = RYAML_STACK_MIN;
+   ps.anc     = ps.anchors;
+   ps.anc_cap = RYAML_ANCHOR_MIN;
 
-   if (!ryaml_run(&ps))
+   ok = ryaml_run(&ps);
+   if (ps.stk != ps.frames)
+      free(ps.stk);
+   if (ps.anc != ps.anchors)
+      free(ps.anc);
+   if (!ok)
    {
       if (err_line || err_col)
       {
@@ -1423,14 +1435,10 @@ ryaml_t *ryaml_parse_ex(const char *buf, size_t len,
          if (err_col)
             *err_col = (size_t)(ps.p - ls) + 1;
       }
-      free(ps.stk);
-      free(ps.anc);
       ryaml_free(y);
       return NULL;
    }
 
-   free(ps.stk);
-   free(ps.anc);
    return y;
 }
 

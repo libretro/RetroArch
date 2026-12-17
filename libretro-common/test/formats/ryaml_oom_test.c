@@ -80,6 +80,7 @@ static void test_allocations(void)
       p += sprintf(p, "k%d: v\n", i);
    for (i = 0; i < 40; i++)
       p += sprintf(p, "a%d: &x%d \"line\\n\"\nb%d: *x%d\n", i, i, i, i);
+   p += sprintf(p, "early: *x0\n");
    for (i = 0; i < 2; i++)
    {
       p += sprintf(p, "long%d: \"\\n", i);
@@ -96,11 +97,15 @@ static void test_allocations(void)
    for (j = 0; j < 80; j++)
       *p++ = ' ';
    p += sprintf(p, "leaf: yes\n");
+   p += sprintf(p, "after: done\n");
    assert(p - doc < 200000);
    allocation_count = 0;
    y = ryaml_parse(doc, (size_t)(p - doc));
    assert(y);
    total = allocation_count;
+   /* Resolve an original anchor after growth and unwind to the root. */
+   assert(ryaml_val_equals(y, ryaml_find_child(y, ryaml_root(y), "early"), "line\n"));
+   assert(ryaml_val_equals(y, ryaml_find_child(y, ryaml_root(y), "after"), "done"));
    node = ryaml_find_child(y, ryaml_root(y), "plain");
    value = ryaml_val(y, node, &len);
    assert(len == 6 && value == strstr(doc, "shared"));
@@ -222,6 +227,16 @@ static void test_indentation(void)
 
 int main(void)
 {
+   static const char input[] = "top:\n  name: &a shared\n  copy: *a\n";
+   ryaml_t *y = ryaml_parse(input, sizeof(input) - 1);
+   int top;
+   assert(y);
+   top = ryaml_find_child(y, ryaml_root(y), "top");
+   assert(ryaml_val_equals(y, ryaml_find_child(y, top, "copy"), "shared"));
+   /* Only the document and its node array need heap storage. */
+   assert(allocation_count == 2);
+   ryaml_free(y);
+   assert(!live_allocations);
    test_allocations();
    test_limits();
    test_indentation();
