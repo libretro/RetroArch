@@ -347,12 +347,17 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
    const char *obj, *s, *end;
    unsigned id,w,h,length;
    double x_min, y_min, x_max, y_max;
-   uint32_t *pixels, color = 0;
+   struct rpdf_graphics_state
+   {
+      uint32_t color;
+      int font_size;
+   } state = {0, 12}, saved[64];
+   unsigned saved_count = 0;
+   uint32_t *pixels;
    double args[6];
    unsigned n = 0;
    char *decoded = NULL;
    double text_x=0, text_y=0;
-   int font_size=12;
    int in_text=0;
    int left=0,right=0,bottom=0,top=0;
    if (page >= p->pages) return NULL;
@@ -424,17 +429,17 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
             int dx,dy;
             if (ch=='\\' && s<end) ch=(unsigned char)*s++;
             if (ch<32 || ch>126 || ch=='(') goto fail;
-            if (pen < x_max && pen+font_size>=x_min && baseline+font_size>=0 && baseline-font_size<(int)h)
-            for (dy=0;dy<font_size;dy++)
-               for (dx=0;dx<(font_size+1)/2;dx++)
+            if (pen < x_max && pen+state.font_size>=x_min && baseline+state.font_size>=0 && baseline-state.font_size<(int)h)
+            for (dy=0;dy<state.font_size;dy++)
+               for (dx=0;dx<(state.font_size+1)/2;dx++)
                {
-                  int bit=(dy*10/font_size)*5+(dx*10/font_size);
-                  int px=(int)floor(pen-x_min)+dx, py=(int)h-baseline-font_size*8/10+dy;
+                  int bit=(dy*10/state.font_size)*5+(dx*10/state.font_size);
+                  int px=(int)floor(pen-x_min)+dx, py=(int)h-baseline-state.font_size*8/10+dy;
                   if (px>=0 && px<(int)w && py>=0 && py<(int)h &&
                       (rpdf_font[ch-32][bit/8] & (1u<<(bit%8))))
-                     pixels[py*w+px]=color;
+                     pixels[py*w+px]=state.color;
                }
-            if (pen < x_max) pen+=(font_size*6+5)/10;
+            if (pen < x_max) pen+=(state.font_size*6+5)/10;
          }
          if (s==end) goto fail;
          s=rpdf_space(s+1);
@@ -444,7 +449,19 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
          continue;
       }
       while (s<end && !isspace((unsigned char)*s)) s++;
-      if (s-token==2 && !memcmp(token,"BT",2) && !n)
+      if (s-token == 1 && *token == 'q' && !n)
+      {
+         if (saved_count == sizeof(saved) / sizeof(saved[0]))
+            goto fail;
+         saved[saved_count++] = state;
+      }
+      else if (s-token == 1 && *token == 'Q' && !n)
+      {
+         if (!saved_count)
+            goto fail;
+         state = saved[--saved_count];
+      }
+      else if (s-token==2 && !memcmp(token,"BT",2) && !n)
       {
          in_text=1;
          text_x=text_y=0;
@@ -452,7 +469,7 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
       else if (s-token==2 && !memcmp(token,"ET",2) && !n) in_text=0;
       else if (in_text && *token=='/' && !n) continue;
       else if (in_text && s-token==2 && !memcmp(token,"Tf",2) && n==1 &&
-               args[0]>=1 && args[0]<=128) font_size=(int)args[0];
+               args[0]>=1 && args[0]<=128) state.font_size=(int)args[0];
       else if (in_text && s-token==2 && !memcmp(token,"Td",2) && n==2)
       {
          if (fabs(text_x)>100000 || fabs(text_y)>100000) goto fail;
@@ -466,11 +483,11 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
          text_y=args[5];
       }
       else if (s-token==1 && *token=='g' && n==1 && args[0]>=0 && args[0]<=1)
-         color=(unsigned)(args[0]*255)*0x010101u;
+         state.color=(unsigned)(args[0]*255)*0x010101u;
       else if (s-token == 2 && !memcmp(token,"rg",2) && n==3)
       {
          if (args[0]<0 || args[0]>1 || args[1]<0 || args[1]>1 || args[2]<0 || args[2]>1) goto fail;
-         color = ((unsigned)(args[0]*255)<<16) | ((unsigned)(args[1]*255)<<8) | (unsigned)(args[2]*255);
+         state.color = ((unsigned)(args[0]*255)<<16) | ((unsigned)(args[1]*255)<<8) | (unsigned)(args[2]*255);
       }
       else if (s-token == 2 && !memcmp(token,"re",2) && n==4)
       {
@@ -482,7 +499,7 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
          int row,col;
          for (row=bottom<0?0:bottom;row<top && row<(int)h;row++)
             for (col=left<0?0:left;col<right && col<(int)w;col++)
-               pixels[(h-1-row)*w+col]=color;
+               pixels[(h-1-row)*w+col]=state.color;
          left=right=0;
       }
       else
@@ -496,7 +513,7 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
       }
       n=0;
    }
-   if (n) goto fail;
+   if (n || saved_count) goto fail;
    if (p->page[page].rotation == 180)
    {
       unsigned i, count = w * h;
