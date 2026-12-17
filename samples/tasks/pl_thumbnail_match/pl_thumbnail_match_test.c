@@ -3731,7 +3731,7 @@ static void lane_repeated_database(void)
    char repeated[] = "MAME 2003.lpl";
    const char *names[] = { "MAME 2003.lpl", repeated,
       "MAME 2010.lpl", repeated, repeated, "MAME|Other" };
-   bool art = true;
+   uint8_t art = PL_THUMB_ART_PRESENT;
    size_t i;
    CHECK(m != NULL, "database matcher allocation");
    if (!m)
@@ -3792,6 +3792,9 @@ static void lane_history_system(void)
          && string_is_equal(m->systems[1], "NES")
          && string_is_equal(m->systems[2], "Second"),
          "reuse named core system while resolving folders per row");
+#ifdef HAVE_LIBRETRODB
+   CHECK(!m->system_art, "no database directory needs no artwork flags");
+#endif
    for (i = 0; i < m->system_count; i++)
       free(m->systems[i]);
    free(m->systems);
@@ -3823,6 +3826,12 @@ static void lane_collection_system(void)
    rows[3].db_name = "";
    rows[4].db_name = repeated;
    rows[5].db_name = "Other.rdb";
+#ifdef HAVE_LIBRETRODB
+   strlcpy(m->dir_database, "db", sizeof(m->dir_database));
+   strlcpy(m->dir_thumbnails, FIX "/missing-art", sizeof(m->dir_thumbnails));
+   rows[2].crc32 = "00000000|crc";
+   rows[4].crc32 = "12345678|crc";
+#endif
    for (i = 0; i < lend.count; i++)
    {
       rows[i].path = "game.zip";
@@ -3838,6 +3847,14 @@ static void lane_collection_system(void)
          && string_is_equal(m->systems[1], "MAME")
          && string_is_equal(m->collection_db, "MAME 2003.lpl"),
          "collection fallback survives explicit systems");
+#ifdef HAVE_LIBRETRODB
+   CHECK(m->system_art && m->system_count == 3
+         && m->system_art[0] == PL_THUMB_ART_UNKNOWN
+         && m->system_art[1] == PL_THUMB_ART_UNKNOWN
+         && m->system_art[2] == PL_THUMB_ART_MISSING
+         && !entries[4].anchor.crc && !m->want_count,
+         "probe only systems with usable anchors and discard missing artwork anchors");
+#endif
    for (i = 0; i < m->system_count; i++)
       free(m->systems[i]);
    free(m->systems);

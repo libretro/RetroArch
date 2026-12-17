@@ -169,7 +169,7 @@ typedef struct pl_thumb_match
    char **rdbs;
    const char *last_db_name; /* Borrowed during the key pass */
    unsigned last_db_index;
-   bool *system_art;   /* the system has a thumbnail folder */
+   uint8_t *system_art; /* PL_THUMB_ART_* during the key pass */
    void *scratch;
    libretrodb_scan_t *scan;
    gfx_thumbnail_match_sort_t sort;
@@ -594,14 +594,15 @@ static bool pl_thumb_match_sort_done(pl_thumb_match_t *m)
    return true;
 }
 
-/* Whether a thumbnail folder of the system in m->name exists; the rdb
- * of one without any is not read. */
-static bool pl_thumb_match_has_art(pl_thumb_match_t *m)
+enum { PL_THUMB_ART_UNKNOWN, PL_THUMB_ART_MISSING, PL_THUMB_ART_PRESENT };
+
+/* A cached system hit may leave m->name pointing at another system. */
+static bool pl_thumb_match_has_art(pl_thumb_match_t *m, const char *name)
 {
    unsigned t;
    for (t = 0; t < GFX_THUMBNAIL_RESULT_TYPES; t++)
    {
-      fill_pathname_join_special(m->path, m->dir_thumbnails, m->name,
+      fill_pathname_join_special(m->path, m->dir_thumbnails, name,
             sizeof(m->path));
       fill_pathname_join_special(m->path, m->path,
             gfx_thumbnail_result_type_dir(t), sizeof(m->path));
@@ -619,7 +620,8 @@ static bool pl_thumb_match_anchor(pl_thumb_match_t *m,
    unsigned i;
    const char *bar;
 
-   if (!db_name || !*m->dir_database || !m->system_art[e->system])
+   if (!db_name || !*m->dir_database
+         || m->system_art[e->system] == PL_THUMB_ART_MISSING)
       return true;
    bar = strchr(e->crc32, '|');
    /* The cached name already passed the single-database check. */
@@ -641,6 +643,17 @@ static bool pl_thumb_match_anchor(pl_thumb_match_t *m,
    /* A manual scan writes 00000000 */
    if (!e->anchor.crc && !e->anchor.serial)
       return true;
+   /* Only probe folders on the first usable anchor for this system. */
+   if (m->system_art[e->system] == PL_THUMB_ART_UNKNOWN)
+   {
+      if (!pl_thumb_match_has_art(m, m->systems[e->system]))
+      {
+         m->system_art[e->system] = PL_THUMB_ART_MISSING;
+         memset(&e->anchor, 0, sizeof(e->anchor));
+         return true;
+      }
+      m->system_art[e->system] = PL_THUMB_ART_PRESENT;
+   }
    /* Compare the raw database name, since multiple databases can
     * share a normalized thumbnail system (e.g. MAME). */
    if (m->last_db_name && string_is_equal(db_name, m->last_db_name))
@@ -973,14 +986,14 @@ resolve_folder:
          return;
       m->systems = systems;
 #ifdef HAVE_LIBRETRODB
+      if (*m->dir_database)
       {
-         bool *art = (bool*)realloc(m->system_art,
+         uint8_t *art = (uint8_t*)realloc(m->system_art,
                (m->system_count + 1) * sizeof(*art));
          if (!art)
             return;
          m->system_art                 = art;
-         m->system_art[m->system_count] = *m->dir_database
-               && pl_thumb_match_has_art(m);
+         m->system_art[m->system_count] = PL_THUMB_ART_UNKNOWN;
       }
 #endif
       if (!(copy = strdup(m->name)))
