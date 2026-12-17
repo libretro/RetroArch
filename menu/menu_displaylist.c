@@ -1302,7 +1302,7 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
    rows->index = 0;
    free(rows->stems);
    rows->stems = NULL;
-   rows->list.browser_empty = rows->count == 0;
+   rows->list.browser_status = rows->count ? 0 : MENU_ENUM_LABEL_VALUE_NO_ITEMS_AVAILABLE;
    rows->ready = true;
    menu_displaylist_dirwalk_refresh(0);
 }
@@ -1592,17 +1592,15 @@ static int filebrowser_parse(
 
    if (!ret)
    {
-      const char *str = path_is_compressed
-         ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_UNABLE_TO_READ_COMPRESSED_FILE)
-         : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DIRECTORY_NOT_FOUND);
+      info_list->browser_status = path_is_compressed
+         ? MENU_ENUM_LABEL_VALUE_UNABLE_TO_READ_COMPRESSED_FILE
+         : MENU_ENUM_LABEL_VALUE_DIRECTORY_NOT_FOUND;
 
 #if defined(HAVE_NFSCLIENT) || defined(HAVE_SMBCLIENT)
       if (!path_is_compressed && path && *path)
          filebrowser_log_net_failure(path);
 #endif
 
-      menu_entries_append(info_list, str, "",
-            MENU_ENUM_LABEL_VALUE_DIRECTORY_NOT_FOUND, 0, 0, 0, NULL);
       goto end;
    }
 
@@ -1717,7 +1715,7 @@ static int filebrowser_parse(
       menu_file_browser_prepare_extensions(info_list,
             settings->uints.menu_file_browser_extension_display);
 
-   info_list->browser_empty = count == 0;
+   info_list->browser_status = count ? 0 : MENU_ENUM_LABEL_VALUE_NO_ITEMS_AVAILABLE;
 
 #if TARGET_OS_IPHONE || (TARGET_OS_OSX && defined(HAVE_APPLE_STORE))
    {

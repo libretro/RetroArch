@@ -7407,10 +7407,10 @@ static void rgui_render(void *data, unsigned dims,
       y         = rgui->term_layout.start_y;
       new_start = menu_st->entries.begin;
 
-      if (show_entries && menu_list && MENU_LIST_GET_SELECTION(menu_list, 0)->browser_empty
+      if (show_entries && menu_list && MENU_LIST_GET_SELECTION(menu_list, 0)->browser_status
             && entries_end < rgui->term_layout.height)
       {
-         const char *msg = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_ITEMS_AVAILABLE);
+         const char *msg = msg_hash_to_str((enum msg_hash_enums)MENU_LIST_GET_SELECTION(menu_list, 0)->browser_status);
          size_t glyphs = utf8len(msg);
          if (glyphs > rgui->term_layout.width)
          {

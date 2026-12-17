@@ -6520,9 +6520,9 @@ static void xmb_draw_items(
 
    xmb_action_bar_layout(xmb, video_dims, &bar);
 
-   if (list->browser_empty)
+   if (list->browser_status)
       xmb_draw_text(shadows_enable, xmb, video_info,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_ITEMS_AVAILABLE),
+            msg_hash_to_str((enum msg_hash_enums)list->browser_status),
             VIDEO_SCALE_W(video_dims) * 0.5f,
             (xmb->margins_screen_top + bar.y) * 0.5f,
             1, xmb->alpha_list, TEXT_ALIGN_CENTER, video_dims, xmb->font);

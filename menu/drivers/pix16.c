@@ -2864,10 +2864,10 @@ static void pix16_draw_footer(pix16_t *pix, bool at_root)
 }
 
 /* Generic list: rows with a highlighted, tab-coloured selection */
-static void pix16_draw_empty_folder(pix16_t *pix, int x, int y, int w, int h,
+static void pix16_draw_browser_status(pix16_t *pix, enum msg_hash_enums message, int x, int y, int w, int h,
       uint16_t color)
 {
-   const char *msg = pix16_msg(MENU_ENUM_LABEL_VALUE_NO_ITEMS_AVAILABLE);
+   const char *msg = pix16_msg(message);
    size_t cols = (size_t)w / PIX16_GLYPH_W;
    pix16_text_fit(pix, x + (w - pix16_text_w_max(msg, cols)) / 2,
          y + (h - PIX16_GLYPH_H) / 2, msg, color, cols);
@@ -2892,11 +2892,11 @@ static void pix16_draw_list(pix16_t *pix, int x, int y, int w, int h,
    if (menu_st->flags & MENU_ST_FLAG_ENTRIES_NONBLOCKING_REFRESH)
       count = 0;
 
-   if (list && list->browser_empty
+   if (list && list->browser_status
          && !(menu_st->flags & MENU_ST_FLAG_ENTRIES_NONBLOCKING_REFRESH))
    {
       if (count < rows)
-         pix16_draw_empty_folder(pix, inner_x, y + (int)count * PIX16_ROW_H,
+         pix16_draw_browser_status(pix, (enum msg_hash_enums)list->browser_status, inner_x, y + (int)count * PIX16_ROW_H,
                inner_w, h - (int)count * PIX16_ROW_H, pix->colors[PIX16_C_VALUE]);
       if (!count)
          return;
@@ -6444,11 +6444,11 @@ static void pix16_j_list(pix16_t *pix, int x, int y, int w, int h)
    if (menu_st->flags & MENU_ST_FLAG_ENTRIES_NONBLOCKING_REFRESH)
       count = 0;
 
-   if (list && list->browser_empty
+   if (list && list->browser_status
          && !(menu_st->flags & MENU_ST_FLAG_ENTRIES_NONBLOCKING_REFRESH))
    {
       if (count < rows)
-         pix16_draw_empty_folder(pix, x + 6, y + (int)count * PIX16_J_ROW_H,
+         pix16_draw_browser_status(pix, (enum msg_hash_enums)list->browser_status, x + 6, y + (int)count * PIX16_J_ROW_H,
                w - 12, h - (int)count * PIX16_J_ROW_H, pix->colors[PIX16_C_J_DIM]);
       if (!count)
          return;

@@ -1354,7 +1354,7 @@ static menu_list_t *menu_list_new(const menu_ctx_driver_t *menu_driver_ctx)
       list->menu_stack[i]->size           = 0;
       list->menu_stack[i]->userdata_free  = NULL;
       list->menu_stack[i]->strings        = NULL;
-      list->menu_stack[i]->browser_empty  = false;
+      list->menu_stack[i]->browser_status  = 0;
       list->menu_stack[i]->actiondata_free = menu_entries_cbs_free;
    }
 
@@ -1375,7 +1375,7 @@ static menu_list_t *menu_list_new(const menu_ctx_driver_t *menu_driver_ctx)
       list->selection_buf[i]->size           = 0;
       list->selection_buf[i]->userdata_free  = NULL;
       list->selection_buf[i]->strings        = NULL;
-      list->selection_buf[i]->browser_empty  = false;
+      list->selection_buf[i]->browser_status  = 0;
       list->selection_buf[i]->actiondata_free = menu_entries_cbs_free;
    }
 
@@ -4659,7 +4659,7 @@ int menu_entry_action(menu_entry_t *entry, size_t i, enum menu_action action)
    if (action == MENU_ACTION_CANCEL)
    {
       file_list_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
-      if (list && list->browser_empty && !list->size)
+      if (list && list->browser_status && !list->size)
          return generic_menu_entry_action(menu_st->userdata, entry, i, action);
    }
    if (     menu_st->driver_ctx
@@ -9399,7 +9399,7 @@ int generic_menu_entry_action(
    file_list_t *selection_buf     = menu_list ? MENU_LIST_GET_SELECTION(menu_list, (unsigned)0) : NULL;
    file_list_t *menu_stack        = menu_list ? MENU_LIST_GET(menu_list, (unsigned)0) : NULL;
    size_t selection_buf_size      = selection_buf ? selection_buf->size : 0;
-   bool empty_browser             = selection_buf && selection_buf->browser_empty;
+   bool empty_browser             = selection_buf && selection_buf->browser_status;
    menu_file_list_cbs_t *cbs      = i < selection_buf_size ?
       (menu_file_list_cbs_t*)selection_buf->list[i].actiondata : NULL;
 #ifdef HAVE_ACCESSIBILITY

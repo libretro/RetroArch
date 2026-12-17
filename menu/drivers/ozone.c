@@ -7392,7 +7392,7 @@ static void ozone_draw_entries(
    alpha          *= ozone->animations.alpha;
    alpha_uint32    = (uint32_t)(alpha * 255.0f);
 
-   if (!old_list && selection_buf && selection_buf->browser_empty)
+   if (!old_list && selection_buf && selection_buf->browser_status)
    {
       int icon = ozone->dimensions.entry_icon_size;
       int line = ozone->fonts.entries_label.line_height;
@@ -7411,7 +7411,7 @@ static void ozone_draw_entries(
                icon_y, 0.0f, 1.0f, ozone->theme_dynamic.entries_icon, mymat);
          gfx_display_blend_end(dispctx, userdata);
          gfx_display_draw_text(ozone->fonts.entries_label.font,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_ITEMS_AVAILABLE),
+               msg_hash_to_str((enum msg_hash_enums)selection_buf->browser_status),
                center, icon_y + icon + gap + line / 2
                      + ozone->fonts.entries_label.line_centre_offset, video_dims,
                COLOR_TEXT_ALPHA(ozone->theme->text_sublabel_rgba, alpha_uint32),

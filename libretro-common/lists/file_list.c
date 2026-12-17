@@ -521,7 +521,7 @@ bool file_list_deinitialize(file_list_t *list)
       return false;
    list->capacity = 0;
    list->size     = 0;
-   list->browser_empty = false;
+   list->browser_status = 0;
    return true;
 }
 
@@ -545,7 +545,7 @@ void file_list_clear(file_list_t *list)
    }
 
    list->size = 0;
-   list->browser_empty = false;
+   list->browser_status = 0;
    /* Rewound only while no one else holds it: a holder keeps reading
     * what is in its blocks */
    if (list->strings)

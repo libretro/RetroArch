@@ -7790,7 +7790,7 @@ MUI_NOINLINE static void materialui_render_menu_list(
    if (!list)
       return;
 
-   if (list->browser_empty)
+   if (list->browser_status)
    {
       int width = (int)VIDEO_SCALE_W(video_dims)
             - VIDEO_SCALE_W(mui->nav_bar_layout_dims) - (int)mui->browser_pane_width;
@@ -7811,7 +7811,7 @@ MUI_NOINLINE static void materialui_render_menu_list(
                GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_FOLDER]),
                center - icon / 2, icon_y, 0, 1, mui->colors.list_icon, &mat);
          gfx_display_draw_text(mui->font_data.list.font,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_ITEMS_AVAILABLE),
+               msg_hash_to_str((enum msg_hash_enums)list->browser_status),
                center, icon_y + icon + gap + line / 2
                      + mui->font_data.list.line_centre_offset, video_dims,
                mui->colors.list_text, TEXT_ALIGN_CENTER, 1.0f, false, 0.0f, x_offset != 0);
@@ -9904,7 +9904,7 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
       materialui_update_scrollbar(mui, video_info->dims,
             header_height, list_x_offset);
 
-   if (list && (list->size || list->browser_empty))
+   if (list && (list->size || list->browser_status))
       materialui_render_menu_list(mui, p_disp,
             userdata, selection,
             video_info->dims, video_info->menu.flags, list_x_offset);
