@@ -2416,10 +2416,13 @@ static size_t coreaudio_mic_wait_readable(void *driver_context,
    if (avail < coreaudio_mic_read_size(mic, len))
    {
       int key = retro_eventcount_prepare_wait(&mic->park);
-      if (retro_spsc_read_avail(&mic->ring) != avail)
+      size_t ready = retro_spsc_read_avail(&mic->ring);
+      if (ready != avail)
+      {
          retro_eventcount_cancel_wait(&mic->park);
-      else
-         retro_eventcount_commit_wait_timeout(&mic->park, key, 10000);
+         return ready;
+      }
+      retro_eventcount_commit_wait_timeout(&mic->park, key, 10000);
       avail = retro_spsc_read_avail(&mic->ring);
    }
    return avail;
