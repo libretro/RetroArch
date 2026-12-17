@@ -92,16 +92,11 @@ static bool alsa_microphone_start_mic(void *driver_context, void *mic_context);
  * capture must cost a dropped slice rather than a parked worker. */
 #define ALSA_WAIT_READABLE_LAPS 8
 
-/* snd_pcm_recover() leaves an overrun or suspended stream prepared,
- * not running, and a signal leaves a stream as it was - which can be
- * prepared and never started. Only a microphone the frontend has on is
- * restarted. Should the frontend turn it off meanwhile, it is paused
- * again here, as stop_mic() finds it prepared and does nothing. */
-static int alsa_microphone_recover(alsa_microphone_handle_t *mic, int err)
+/* A stop can race the transition out of PREPARED. Check the frontend
+ * flag on both sides of start, as stop may have found nothing to pause. */
+static int alsa_microphone_start_prepared(alsa_microphone_handle_t *mic)
 {
-   int rc = snd_pcm_recover(mic->pcm, err, 1);
-   if (rc < 0)
-      return rc;
+   int rc;
    if (     !retro_atomic_load_acquire_int(&mic->on)
          || snd_pcm_state(mic->pcm) != SND_PCM_STATE_PREPARED)
       return 0;
@@ -110,6 +105,12 @@ static int alsa_microphone_recover(alsa_microphone_handle_t *mic, int err)
    if (!retro_atomic_load_acquire_int(&mic->on))
       snd_pcm_pause(mic->pcm, 1);
    return 0;
+}
+
+static int alsa_microphone_recover(alsa_microphone_handle_t *mic, int err)
+{
+   int rc = snd_pcm_recover(mic->pcm, err, 1);
+   return rc < 0 ? rc : alsa_microphone_start_prepared(mic);
 }
 
 /* How long one capture wait may block: two periods, the time the device
@@ -140,7 +141,9 @@ static int alsa_microphone_read(void *driver_context, void *mic_context, void *s
    if (!driver_context || !mic || !buf)
       return -1;
 
-   size        = BYTES_TO_FRAMES(len, mic->stream_info.frame_bits);
+   size = BYTES_TO_FRAMES(len, mic->stream_info.frame_bits);
+   if (!size || !retro_atomic_load_acquire_int(&mic->on))
+      return 0;
 
    /* A capture the caller has not read in time overruns and stops; one
     * the system suspended stops too. Either is prepared again by
@@ -160,15 +163,15 @@ static int alsa_microphone_read(void *driver_context, void *mic_context, void *s
 
       /* A resume can bring it straight back to RUNNING; only a
        * prepared stream is started. */
-      if (errnum >= 0 && snd_pcm_state(mic->pcm) == SND_PCM_STATE_PREPARED)
-         errnum = snd_pcm_start(mic->pcm);
+      if (errnum >= 0)
+         errnum = alsa_microphone_start_prepared(mic);
       if (errnum < 0)
          return -1;
    }
 
    timeout_ms = alsa_microphone_wait_ms(mic);
 
-   while (size)
+   while (size && retro_atomic_load_acquire_int(&mic->on))
    {
       /* Capture is opened nonblocking. Drain ready frames directly,
        * including those the worker has already waited for. */
@@ -201,8 +204,6 @@ static int alsa_microphone_read(void *driver_context, void *mic_context, void *s
       }
       else if (rc < 0)
          return -1;
-      if (!retro_atomic_load_acquire_int(&mic->on))
-         break;
    }
 
    return (int)FRAMES_TO_BYTES(read, mic->stream_info.frame_bits);

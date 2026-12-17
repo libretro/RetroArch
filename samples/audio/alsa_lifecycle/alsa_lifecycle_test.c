@@ -135,6 +135,7 @@ int __wrap_snd_pcm_start(snd_pcm_t *pcm)
 /* The capture read: what readi returns, and how often it was called. */
 static int      scr_readi_rc = -EAGAIN;
 static unsigned n_readi;
+static void *stop_on_read_drv, *stop_on_read_mic;
 
 snd_pcm_sframes_t __real_snd_pcm_readi(snd_pcm_t *pcm, void *buffer, snd_pcm_uframes_t size);
 snd_pcm_sframes_t __wrap_snd_pcm_readi(snd_pcm_t *pcm, void *buffer, snd_pcm_uframes_t size)
@@ -146,6 +147,11 @@ snd_pcm_sframes_t __wrap_snd_pcm_readi(snd_pcm_t *pcm, void *buffer, snd_pcm_ufr
    if (scr_readi_rc > 0)
    {
       int frames = scr_readi_rc;
+      if (stop_on_read_mic)
+      {
+         microphone_alsa.stop_mic(stop_on_read_drv, stop_on_read_mic);
+         stop_on_read_mic = NULL;
+      }
       scr_readi_rc = -EAGAIN;
       return (snd_pcm_uframes_t)frames < size ? frames : (snd_pcm_sframes_t)size;
    }
@@ -477,6 +483,24 @@ static void s_stopped_capture(void)
    got = microphone_alsa.read(drv, mic, buf, sizeof(buf));
    CHECK(got < 0 && n_start == 0 && n_recover == 0,
          "a paused capture: read returned %d, %u start(s)", got, n_start);
+
+   /* Stop while readi is returning its first frame. */
+   reset_counts();
+   scr_state = SND_PCM_STATE_RUNNING;
+   scr_readi_rc = 1;
+   stop_on_read_drv = drv;
+   stop_on_read_mic = mic;
+   got = microphone_alsa.read(drv, mic, buf, sizeof(buf));
+   CHECK(got == (microphone_alsa.mic_use_float(drv, mic) ? 4 : 2)
+         && n_readi == 1 && !n_wait, "stop after one frame: %d bytes, %u reads, %u waits",
+         got, n_readi, n_wait);
+
+   reset_counts();
+   scr_state = SND_PCM_STATE_PREPARED;
+   got = microphone_alsa.read(drv, mic, buf, sizeof(buf));
+   CHECK(got == 0 && !n_start && !n_readi && !n_wait,
+         "late read after stop: %d bytes, %u starts, %u reads, %u waits",
+         got, n_start, n_readi, n_wait);
 
    reset_counts();
    microphone_alsa.close_mic(drv, mic);
