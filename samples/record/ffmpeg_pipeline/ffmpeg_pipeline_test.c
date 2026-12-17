@@ -337,9 +337,12 @@ static int run(bool drop, bool rotated_dupes)
    params.video_record_threads       = drop ? 2 : 1;
    params.aspect_ratio               = (float)W / H;
    params.preset                     = RECORD_CONFIG_TYPE_RECORDING_LOSSLESS_QUALITY;
-   /* Exercise drain and worker scratch allocations on the float AAC path. */
+   /* Force rate conversion so the worker and drain still need scratch. */
    if (fault_mode == 12 || fault_mode == 14)
+   {
+      params.samplerate = 47999;
       params.preset = RECORD_CONFIG_TYPE_RECORDING_MED_QUALITY;
+   }
    params.pix_fmt                    = FFEMU_PIX_ARGB8888;
    params.allow_frame_drop           = drop;
    params.rotation                   = rotated_dupes ? 2 : 0;

@@ -2690,6 +2690,15 @@ static bool ffmpeg_audio_resample(ffmpeg_t *handle,
    return true;
 }
 
+static bool ffmpeg_encode_buffered_audio(ffmpeg_t *handle)
+{
+   if (!encode_audio(handle, false))
+      return false;
+   handle->audio.frame_cnt += handle->audio.frames_in_buffer;
+   handle->audio.frames_in_buffer = 0;
+   return true;
+}
+
 static bool ffmpeg_push_audio_thread(ffmpeg_t *handle,
       struct record_audio_data *aud, bool require_block)
 {
@@ -2733,11 +2742,8 @@ static bool ffmpeg_push_audio_thread(ffmpeg_t *handle,
             && require_block)
          break;
 
-      if (!encode_audio(handle, false))
+      if (!ffmpeg_encode_buffered_audio(handle))
          return false;
-
-      handle->audio.frame_cnt       += handle->audio.frames_in_buffer;
-      handle->audio.frames_in_buffer = 0;
    }
    return true;
 }
@@ -2750,6 +2756,35 @@ static bool ffmpeg_audio_fifo_take(ffmpeg_t *handle, void **scratch,
    struct record_audio_data aud = {0};
    size_t bytes = frames * handle->params.channels * sizeof(int16_t);
    void *dst;
+   /* Convert each readable span before releasing it. A wrap can split a
+    * multichannel frame, so the destination offset is measured in samples. */
+   if (handle->audio.use_float && !handle->audio.resampler
+         && !handle->audio.resampler_int16 && !handle->audio.frames_in_buffer
+         && handle->audio.buffer && frames)
+   {
+      const void *first, *second;
+      size_t first_bytes;
+      size_t got = retro_spsc_read_begin_pair(&handle->audio_fifo, &first,
+            &first_bytes, &second, bytes);
+      if (got == bytes && !(first_bytes % sizeof(int16_t))
+            && !((uintptr_t)first % sizeof(int16_t))
+            && !((uintptr_t)second % sizeof(int16_t)))
+      {
+         float *out = (float*)handle->audio.buffer;
+         size_t samples = first_bytes / sizeof(int16_t);
+         convert_s16_to_float(out, (const int16_t*)first, samples, 1.0f);
+         if (second)
+            convert_s16_to_float(out + samples, (const int16_t*)second,
+                  (bytes - first_bytes) / sizeof(int16_t), 1.0f);
+         retro_spsc_read_end(&handle->audio_fifo, bytes);
+         if (notify_space)
+            retro_eventcount_notify(&handle->space);
+         handle->audio.frames_in_buffer = frames;
+         return frames < (size_t)handle->audio.codec->frame_size
+               || ffmpeg_encode_buffered_audio(handle);
+      }
+      retro_spsc_read_end(&handle->audio_fifo, 0);
+   }
    if (!handle->audio.use_float && !handle->audio.resampler
          && !handle->audio.resampler_int16 && !handle->audio.frames_in_buffer
          && handle->audio.buffer)
@@ -2771,12 +2806,8 @@ static bool ffmpeg_audio_fifo_take(ffmpeg_t *handle, void **scratch,
 
 static void ffmpeg_flush_audio(ffmpeg_t *handle)
 {
-   if (     handle->audio.frames_in_buffer
-         && encode_audio(handle, false))
-   {
-      handle->audio.frame_cnt       += handle->audio.frames_in_buffer;
-      handle->audio.frames_in_buffer = 0;
-   }
+   if (handle->audio.frames_in_buffer)
+      ffmpeg_encode_buffered_audio(handle);
 
    encode_audio(handle, true);
 }

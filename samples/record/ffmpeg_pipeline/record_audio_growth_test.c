@@ -213,6 +213,34 @@ static int planar_growth(unsigned channels, bool floating)
    if (failed) fprintf(stderr, "planar growth/order channels=%u float=%d failed\n", channels, floating);
    return failed;
 }
+static int wrapped_float_tail(void)
+{
+   ffmpeg_t ff = {0};
+   AVCodecContext codec = {0};
+   uint8_t padding[60] = {0};
+   const int16_t input[] = {-32768, 32767, 45, -1, 0, 900};
+   float output[6] = {0};
+   void *scratch = NULL;
+   unsigned i;
+   int failed;
+   codec.frame_size = 4;
+   ff.params.channels = 3;
+   ff.audio.codec = &codec;
+   ff.audio.buffer = (uint8_t*)output;
+   ff.audio.use_float = true;
+   if (!retro_spsc_init(&ff.audio_fifo, 64)) return 1;
+   retro_spsc_write(&ff.audio_fifo, padding, sizeof(padding));
+   retro_spsc_read(&ff.audio_fifo, padding, sizeof(padding));
+   retro_spsc_write(&ff.audio_fifo, input, sizeof(input));
+   failed = !ffmpeg_audio_fifo_take(&ff, &scratch, 2, false)
+         || scratch || ff.audio.frames_in_buffer != 2 || retro_spsc_read_avail(&ff.audio_fifo);
+   for (i = 0; i < 6; i++)
+      if (output[i] != input[i] / 32768.0f) failed = 1;
+   av_free(scratch);
+   retro_spsc_free(&ff.audio_fifo);
+   return failed;
+}
+
 static int wrapped_silence(void)
 {
    ffmpeg_t ff = {0};
@@ -347,6 +375,7 @@ int record_audio_growth_test_run(void)
    int failed = 0;
    failed |= silence_tail(0, false);
    failed |= wrapped_silence();
+   failed |= wrapped_float_tail();
    failed |= silence_tail(1, false);
    failed |= silence_tail(0, true);
    failed |= direct_float_tail();
