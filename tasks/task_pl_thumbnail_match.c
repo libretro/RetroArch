@@ -162,6 +162,8 @@ typedef struct pl_thumb_match
    const pl_thumb_match_anchor_t **want; /* the entries' anchors */
    pl_thumb_match_hit_t *hits;
    char **rdbs;
+   const char *last_db_name; /* Borrowed during the key pass */
+   unsigned last_db_index;
    bool *system_art;   /* the system has a thumbnail folder */
    void *scratch;
    libretrodb_scan_t *scan;
@@ -261,6 +263,7 @@ static void pl_thumb_match_drop_rdbs(pl_thumb_match_t *m)
       free(m->rdbs[i]);
    free(m->rdbs);
    m->rdbs       = NULL;
+   m->last_db_name = NULL;
    m->rdb_count  = 0;
    free((void*)m->want);
    m->want       = NULL;
@@ -646,6 +649,13 @@ static bool pl_thumb_match_anchor(pl_thumb_match_t *m,
    /* A manual scan writes 00000000 */
    if (!e->anchor.crc && !e->anchor.serial)
       return true;
+   /* Compare the raw database name, since multiple databases can
+    * share a normalized thumbnail system (e.g. MAME). */
+   if (m->last_db_name && string_is_equal(db_name, m->last_db_name))
+   {
+      i = m->last_db_index;
+      goto rdb_ready;
+   }
    fill_pathname_join_special(m->path, m->dir_database, db_name,
          sizeof(m->path));
    path_remove_extension(m->path);
@@ -665,6 +675,9 @@ static bool pl_thumb_match_anchor(pl_thumb_match_t *m,
          return false;
       m->rdbs[m->rdb_count++] = copy;
    }
+   m->last_db_name  = db_name;
+   m->last_db_index = i;
+rdb_ready:
    if (!m->want && !(m->want = (const pl_thumb_match_anchor_t**)malloc(
          m->lend->count * sizeof(*m->want))))
       return false;

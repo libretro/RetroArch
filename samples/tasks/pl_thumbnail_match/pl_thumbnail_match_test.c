@@ -3681,6 +3681,42 @@ static void lane_cache_lend(void)
    pl_thumb_match_free(m);
 }
 
+#ifdef HAVE_LIBRETRODB
+static void lane_repeated_database(void)
+{
+   pl_thumb_match_t *m = (pl_thumb_match_t*)calloc(1, sizeof(*m));
+   playlist_lend_t lend = {0};
+   pl_thumb_match_entry_t entries[4] = {0};
+   char repeated[] = "MAME 2003.lpl";
+   const char *names[] = { "MAME 2003.lpl", repeated,
+      "MAME 2010.lpl", "MAME 2003.lpl" };
+   bool art = true;
+   size_t i;
+   CHECK(m != NULL, "database matcher allocation");
+   if (!m)
+      return;
+   m->lend = &lend;
+   lend.count = 4;
+   m->system_art = &art;
+   strlcpy(m->dir_database, "db", sizeof(m->dir_database));
+   for (i = 0; i < lend.count; i++)
+   {
+      entries[i].crc32 = "12345678|crc";
+      m->path[0] = '\0';
+      CHECK(pl_thumb_match_anchor(m, &entries[i], names[i]), "anchor");
+      if (i == 1)
+         CHECK(!*m->path, "repeated database skips path construction");
+   }
+   CHECK(m->rdb_count == 2 && m->want_count == 4
+         && entries[0].anchor.rdb == 0 && entries[1].anchor.rdb == 0
+         && entries[2].anchor.rdb == 1 && entries[3].anchor.rdb == 0,
+         "distinct databases sharing one artwork system");
+   m->system_art = NULL;
+   pl_thumb_match_drop_rdbs(m);
+   free(m);
+}
+#endif
+
 static void lane_collection_system(void)
 {
    pl_thumb_match_t *m = (pl_thumb_match_t*)calloc(1, sizeof(*m));
@@ -3723,6 +3759,9 @@ static void lane_collection_system(void)
 int main(void)
 {
    shim_vfs();
+#ifdef HAVE_LIBRETRODB
+   lane_repeated_database();
+#endif
    lane_collection_system();
    lane_cache_lend();
    lane_names();
