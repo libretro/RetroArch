@@ -317,7 +317,7 @@ typedef struct coreaudio
    size_t write_ptr;          /* Only touched by main thread */
    size_t read_ptr;           /* Only touched by audio callback */
    retro_atomic_size_t filled; /* Samples currently in buffer */
-   /* Samples the device has asked the render callback for, since the
+   /* Frames the device has asked the render callback for, since the
     * unit started. Written only by the callback, read by the frontend
     * through coreaudio_frames_consumed(). */
    retro_atomic_size_t consumed;
@@ -746,6 +746,10 @@ static OSStatus coreaudio_audio_write_cb(void *userdata,
       }
    }
 
+   /* A render period elapses even when the supplied buffers are short
+    * or the ring underruns. Track device time in native frame units. */
+   retro_atomic_fetch_add_size(&dev->consumed, number_frames);
+
    if (!io_data || io_data->mNumberBuffers < 1)
       return noErr;
 
@@ -843,10 +847,6 @@ static OSStatus coreaudio_audio_write_cb(void *userdata,
    }
    else
       rb_read(dev, outbuf, frames_needed);
-
-   /* What the device took, silence included: an underrun still consumes
-    * a period of device time, and it is device time this measures. */
-   retro_atomic_fetch_add_size(&dev->consumed, frames_needed);
 
    /* Wake writer if it might be waiting */
    coreaudio_signal(dev);
@@ -1784,10 +1784,7 @@ static void coreaudio_device_list_free(void *data, void *array_list_data)
  * WASAPI pump and the ASIO callback do it, and unlike ALSA, which has a
  * queue to subtract. Silence during an underrun counts: the period
  * elapsed whether or not there was audio for it, and this measures
- * elapsed device time rather than delivered audio.
- *
- * The ring is counted in samples, so the interleaved stereo the output
- * bus is fixed to makes a frame two of them. */
+ * elapsed device time rather than delivered audio. */
 /* The device clock, for the statistics overlay. What the HAL reports
  * itself where it does, since it is computed by something with better
  * information than this fit has; the fit otherwise. */
@@ -1847,7 +1844,7 @@ static size_t coreaudio_frames_consumed(void *data)
    }
 #endif
 
-   return retro_atomic_load_acquire_size(&dev->consumed) / dev->channels;
+   return retro_atomic_load_acquire_size(&dev->consumed);
 }
 
 /* What this driver counted for itself: the frames each render
@@ -1860,7 +1857,7 @@ static size_t coreaudio_frames_consumed_fallback(void *data)
    coreaudio_t *dev = (coreaudio_t*)data;
    if (!dev)
       return 0;
-   return retro_atomic_load_acquire_size(&dev->consumed) / dev->channels;
+   return retro_atomic_load_acquire_size(&dev->consumed);
 }
 
 /* The lend pair: the ring the render callback drains, handed out to
