@@ -5701,10 +5701,23 @@ static void rh264_frame_init_neutral_chroma(rh264_frame *f)
    }
 }
 
+/* The first field remains interleaved at its original parity in the new
+ * working block. The incoming field reconstructs the intervening rows. */
+static void rh264_copy_field_rows(uint8_t *dst, const uint8_t *src,
+      size_t row_bytes, int rows, int parity)
+{
+   int y;
+   for (y = parity; y < rows; y += 2)
+   {
+      size_t offset = (size_t)y * row_bytes;
+      memcpy(dst + offset, src + offset, row_bytes);
+   }
+}
+
 /* A frame about to be written into needs a block of its own: while
  * another holder shares the one it has, it takes a fresh one, keeping
  * the layout (the plane views are offsets into the block). */
-static int rh264_frame_own_planes(rh264_frame *f, size_t plane_len)
+static int rh264_frame_own_planes(rh264_frame *f, int preserve_field)
 {
    uint8_t *fresh;
    size_t o_ub, o_vb;
@@ -5716,9 +5729,22 @@ static int rh264_frame_own_planes(rh264_frame *f, size_t plane_len)
    }
    o_ub  = (size_t)(f->Ub - f->planes);
    o_vb  = (size_t)(f->Vb - f->planes);
-   fresh = rh264_planes_new(plane_len);
+   fresh = rh264_planes_new(f->plane_len);
    if (!fresh)
       return -1;
+   if (preserve_field)
+   {
+      int parity = f->field - 1;
+      rh264_copy_field_rows(fresh, f->Yb, RH264_OFF(f, (size_t)f->ysb),
+            f->mbh_frame * 16, parity);
+      if (!f->mono)
+      {
+         size_t bytes = RH264_OFF(f, (size_t)f->csb);
+         int rows = f->mbh_frame * f->cmbh;
+         rh264_copy_field_rows(fresh + o_ub, f->Ub, bytes, rows, parity);
+         rh264_copy_field_rows(fresh + o_vb, f->Vb, bytes, rows, parity);
+      }
+   }
    rh264_planes_release(f->planes);
    f->planes = fresh;
    f->Yb = fresh; f->Ub = fresh + o_ub; f->Vb = fresh + o_vb;
@@ -6036,7 +6062,7 @@ static int rh264_ctx_prepare(rh264_video *v, rh264_pic_ctx *c)
          c->pic_mvg = fresh;
          c->slice_mvg = NULL;
       }
-      return rh264_frame_own_planes(&c->f, c->f.plane_len);
+      return rh264_frame_own_planes(&c->f, 0);
    }
    if (rh264_frame_alloc(&c->f, &v->sps, RH264_FRAME_ALLOC_WORKING) != 0) return -1;
    free(c->mvg);
@@ -9226,32 +9252,6 @@ static int rh264_cabac_decode_bslice(rh264_bits *b, const rh264_sps *sps,
    return 0;
 }
 
-/* Copy the pixel planes of src into dst (both already allocated at the same
- * geometry). Used to place the just-decoded picture into the reference list. */
-static void rh264_frame_copy_planes(rh264_frame *dst, const rh264_frame *src)
-{
-   /* The destination may be sharing its block with a picture waiting
-    * to be shown or a reference still in use: a field written into it
-    * must not land in those. */
-   if (rh264_frame_own_planes(dst, dst->plane_len) < 0)
-      return;
-   memcpy(dst->Yb, src->Yb, RH264_OFF(src, (size_t)src->ysb * src->mbh_frame * 16));
-   /* Monochrome blocks already have neutral chroma from allocation,
-    * including a fresh destination made above for a retained picture. */
-   if (!src->mono)
-   {
-      size_t bytes = RH264_OFF(src, (size_t)src->csb * src->mbh_frame * src->cmbh);
-      memcpy(dst->Ub, src->Ub, bytes);
-      memcpy(dst->Vb, src->Vb, bytes);
-   }
-   /* Field lists expose only the decoded parity, whose final samples now
-    * span the entire frame height in this independent reference block. */
-   rh264_block_publish_rows(dst->planes, dst->mbh_frame);
-   dst->qp = src->qp;
-   dst->chroma_qp_offset = src->chroma_qp_offset;
-   dst->chroma_qp_offset2 = src->chroma_qp_offset2;
-}
-
 /* Picture order count for the picture just parsed (8.2.1). Type 0 rebuilds
  * the count from its wrapping LSB against the previous reference picture;
  * type 2 makes it follow decode order, doubled, with non-reference pictures
@@ -9420,7 +9420,7 @@ static int rh264_build_field_list(rh264_video *v, const rh264_frame **l0,
    return n;
 }
 
-/* A complete field pair shares the full frame block and carries the
+/* A field reference or output shares the frame block and carries the
  * quantizer state that was recorded when field samples were copied. */
 static void rh264_share_picture_planes(rh264_video *v, rh264_frame *dst)
 {
@@ -9659,7 +9659,11 @@ static int rh264_video_decode_idr(rh264_video *v, const uint8_t *nal, size_t len
             && v->cur_field && v->cur_field != fld;
       /* The picture leaving is sequenced by the rotation, which needs
        * it still open; it closes once the new one has its context. */
-      if (!second && rh264_video_next_ctx(v, got_pic) != 0) return -1;
+      if (second)
+      {
+         if (rh264_frame_own_planes(&v->cur->f, 1) != 0) return -1;
+      }
+      else if (rh264_video_next_ctx(v, got_pic) != 0) return -1;
       v->cur->pic_open = 0;
       v->cur->sps = v->sps;
       v->cur->pps = v->pps;
@@ -9858,12 +9862,7 @@ static void rh264_dpb_insert(rh264_video *v, int picnum, int lt)
          if (!used) { slot = i; break; }
       }
    }
-   /* The working block must remain writable for the second field. Only
-    * a reference inserted while the pair is open needs its own copy. */
-   if (v->cur_field && v->pair_open)
-      rh264_frame_copy_planes(&v->dpb[slot], &v->cur->f);
-   else
-      rh264_share_picture_planes(v, &v->dpb[slot]);
+   rh264_share_picture_planes(v, &v->dpb[slot]);
    v->dpb_fields[slot] = (uint8_t)(v->cur_field ? (1 << (v->cur_field - 1))
                                                 : 3);
    v->pair_slot = (v->cur_field && v->pair_open) ? slot : -1;
@@ -10004,7 +10003,11 @@ static int rh264_video_decode_inter(rh264_video *v, const uint8_t *nal, size_t l
       int fld = sh->field_pic_flag ? (sh->bottom_field_flag ? 2 : 1) : 0;
       int second = fld && v->pair_open && v->pair_frame_num == sh->frame_num
             && v->cur_field && v->cur_field != fld;
-      if (!second && rh264_video_next_ctx(v, got_pic) != 0) return -1;
+      if (second)
+      {
+         if (rh264_frame_own_planes(&v->cur->f, 1) != 0) return -1;
+      }
+      else if (rh264_video_next_ctx(v, got_pic) != 0) return -1;
       v->cur->pic_open = 0;
       v->cur->sps = v->sps;
       v->cur->pps = v->pps;
@@ -12402,7 +12405,7 @@ static void rh264_state_frame(rh264_state_io *io, rh264_video *v,
          io->fail = 1;
          return;
       }
-      if (have[1] && rh264_frame_own_planes(f, f->plane_len) != 0)
+      if (have[1] && rh264_frame_own_planes(f, 0) != 0)
       {
          io->fail = 1;
          return;
