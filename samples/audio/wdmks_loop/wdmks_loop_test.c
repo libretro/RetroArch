@@ -1285,6 +1285,10 @@ static void run_ac3_packets(void)
    uint8_t expected[IEC61937_AC3_BURST_BYTES];
    uint8_t packets[2][IEC61937_AC3_BURST_BYTES];
    size_t half = sizeof(expected) / 2;
+   size_t i;
+
+   for (i = 0; i < sizeof(pcm) / sizeof(*pcm); i++)
+      pcm[i] = (float)((int)(i % 31) - 15) / 32.0f;
 
    memset(&w, 0, sizeof(w));
    memset(packets, 0x55, sizeof(packets));
@@ -1317,13 +1321,19 @@ static void run_ac3_packets(void)
    w.packet_bytes = half;
    w.packets[1].pending = true;
    memset(packets, 0x55, sizeof(packets));
-   check(wdmks_write(&w, pcm, sizeof(pcm) / 2) == sizeof(pcm) / 2
-         && wdmks_write(&w, pcm + 1536, sizeof(pcm) / 2) == sizeof(pcm) / 2
+   check(wdmks_start(&w, false), "packet stream starts");
+   check(wdmks_write(&w, pcm, sizeof(pcm) / 2) == sizeof(pcm) / 2,
+         "half a PCM block is gathered before pause");
+   check(wdmks_stop(&w) && wdmks_start(&w, false),
+         "packet stream resumes with a partial PCM block");
+   check(wdmks_write(&w, pcm + 1536, sizeof(pcm) / 2) == sizeof(pcm) / 2
          && w.ac3_burst_at == half && w.ac3_burst_len == sizeof(expected)
          && !memcmp(packets[0], expected, half),
          "short packet write retains the second half of the burst");
    check(wdmks_write(&w, pcm, sizeof(pcm)) == 0 && w.next == 1
          && packets[1][0] == 0x55, "busy packet holds off new input");
+   check(wdmks_stop(&w) && wdmks_start(&w, false),
+         "packet stream resumes with a partially submitted burst");
    w.packets[1].pending = false;
    check(wdmks_write(&w, pcm, 0) == 0 && !w.ac3_burst_len
          && !memcmp(packets[1], expected + half, half),
