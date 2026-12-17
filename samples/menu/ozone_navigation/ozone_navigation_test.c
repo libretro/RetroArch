@@ -304,6 +304,11 @@ static void check_footer_font_refresh(ozone_handle_t *ozone)
    original_width = ozone->footer_labels.back.width;
    original_label = ozone->footer_labels.back.str;
    footer_width_calls = 0;
+   ozone->more_items[0].label = "Fullscreen thumbnails";
+   ozone->more_items[1].label = "Sort";
+   ozone->more_count = 2;
+   ozone->more_selection = 1;
+   ozone->more_label_width = (int)strlen(ozone->more_items[0].label) * footer_width_unit;
    ozone->more_open = true;
    ozone_refresh_footer_labels(ozone);
    CHECK(!footer_width_calls && ozone->more_open,
@@ -314,8 +319,10 @@ static void check_footer_font_refresh(ozone_handle_t *ozone)
    ozone_refresh_footer_labels(ozone);
    CHECK(footer_width_calls && ozone->footer_labels.back.width == original_width * 2,
          "rebuilt footer font retains stale label widths");
-   CHECK(!ozone->more_open && !ozone->more_count,
-         "rebuilt footer font retains More's old geometry");
+   CHECK(ozone->more_open && ozone->more_count == 2 && ozone->more_selection == 1,
+         "rebuilt footer font loses the focused More action");
+   CHECK(ozone->more_label_width == (int)strlen(ozone->more_items[0].label) * footer_width_unit,
+         "rebuilt footer font retains More's old label width");
    CHECK(ozone->footer_labels.back.str == original_label,
          "footer font refresh does not borrow the cached translation");
    footer_width_calls = 0;
