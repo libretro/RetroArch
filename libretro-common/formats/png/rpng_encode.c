@@ -259,19 +259,6 @@ static void copy_argb_line(uint8_t *dst, const uint32_t *src, unsigned width)
    }
 }
 
-/* RGBA32 is already the on-wire channel order for colour type 6 - R,G,B,A,
- * one byte each, in memory order - so the row needs no swizzle at all,
- * only the move into the filter scratch buffer.
- *
- * That move cannot be elided by pointing rgba_line at the caller's row:
- * the winning filter's tag byte is written at chosen_filtered[-1], and
- * when the "none" filter wins chosen_filtered *is* rgba_line, which would
- * scribble one byte into the caller's surface. */
-static void copy_rgba_line(uint8_t *dst, const uint8_t *src, unsigned width)
-{
-   memcpy(dst, src, (size_t)width * 4);
-}
-
 /* B,G,R -> R,G,B: the outer two bytes of every pixel trade places.  This
  * ran a byte at a time ahead of filters that are all vectorised, and on
  * a 3840x2160 capture it was two thirds of the row work outside deflate.
@@ -871,10 +858,7 @@ struct rpng_encoder
    uint8_t *row_arena;
    uint8_t *rgba_line;
    uint8_t *prev_encoded;
-   uint8_t *up_filtered;
-   uint8_t *sub_filtered;
-   uint8_t *avg_filtered;
-   uint8_t *paeth_filtered;
+   uint8_t *filtered[2];
    /* chunk_buf is the IDAT-chunk staging buffer:
     *   [0..4):        length field (filled in at flush time)
     *   [4..8):        "IDAT"
@@ -909,7 +893,7 @@ rpng_encoder_t *rpng_encode_begin(const uint8_t *data,
    struct png_ihdr ihdr = {0};
    bool ret             = true;
    size_t row_stride;
-   uint8_t *prev_base, *rgba_base, *up_base, *sub_base, *avg_base, *paeth_base;
+   size_t rows;
    rpng_encoder_t *e    = NULL;
 
    if (!intf_s)
@@ -944,37 +928,20 @@ rpng_encoder_t *rpng_encode_begin(const uint8_t *data,
       if (!png_write_hdr_chunks(intf_s, hdr))
          GOTO_END_ERROR();
 
-   /* Per-row scratch.  ~width*bpp each -- trivial compared to the
-    * frame-sized encode_buf the old full-buffer path allocated. */
-   /* Every row buffer carries one spare byte in front so the PNG filter
-    * tag can be written immediately before the filtered data and the
-    * whole thing handed to deflate as one span.  The old shape copied
-    * the winning row into a separate tag+data buffer, a full extra pass
-    * over the row for nothing. */
-   /* The six row buffers and the IDAT staging buffer come out of one
-    * block. Each row's data (the byte after its tag slot) starts on a
-    * 64-byte boundary, so the filter passes that read the current and
-    * previous rows together stream from aligned lines. The previous-row
-    * buffer is the only one read before it is written and is zeroed. */
-   row_stride     = ROW_ARENA_NEXT(64, e->line_len + 1);
-   e->row_arena   = (uint8_t*)malloc(6 * row_stride + IDAT_CHUNK_SIZE + 8);
+   /* Keep the winning filter and one candidate. Each writable row has
+    * a spare tag byte before it. RGBA needs only a zero predictor for
+    * the first row. Other formats alternate two conversion buffers. */
+   rows = fmt == RPNG_PIXFMT_RGBA32 ? 3 : 4;
+   row_stride = ROW_ARENA_NEXT(64, e->line_len + 1);
+   e->row_arena = (uint8_t*)malloc(rows * row_stride + IDAT_CHUNK_SIZE + 8);
    if (!e->row_arena)
       GOTO_END_ERROR();
-   prev_base      = e->row_arena + 0 * row_stride + 63;
-   rgba_base      = e->row_arena + 1 * row_stride + 63;
-   up_base        = e->row_arena + 2 * row_stride + 63;
-   sub_base       = e->row_arena + 3 * row_stride + 63;
-   avg_base       = e->row_arena + 4 * row_stride + 63;
-   paeth_base     = e->row_arena + 5 * row_stride + 63;
-   e->chunk_buf   = e->row_arena + 6 * row_stride;
-   memset(prev_base, 0, e->line_len + 1);
-
-   e->prev_encoded   = prev_base  + 1;
-   e->rgba_line      = rgba_base  + 1;
-   e->up_filtered    = up_base    + 1;
-   e->sub_filtered   = sub_base   + 1;
-   e->avg_filtered   = avg_base   + 1;
-   e->paeth_filtered = paeth_base + 1;
+   e->filtered[0]  = e->row_arena + 64;
+   e->filtered[1]  = e->filtered[0] + row_stride;
+   e->prev_encoded = e->filtered[1] + row_stride;
+   e->rgba_line    = rows == 4 ? e->prev_encoded + row_stride : NULL;
+   e->chunk_buf    = e->row_arena + rows * row_stride;
+   memset(e->prev_encoded, 0, e->line_len);
 
    e->stream = e->backend->stream_new();
 
@@ -1060,9 +1027,12 @@ static bool rpng_encode_row(rpng_encoder_t *e)
 {
    uint32_t rd, wn;
    uint8_t filter;
-   unsigned none_score, up_score, sub_score, avg_score, paeth_score;
+   unsigned score;
    unsigned min_sad;
    uint8_t *chosen_filtered;
+   unsigned slot = 0;
+   const uint8_t *line = e->rgba_line;
+   const uint8_t *prev = e->prev_encoded;
    bool ret                    = true;
    enum trans_stream_error err = TRANS_STREAM_ERROR_NONE;
    unsigned width              = e->width;
@@ -1076,7 +1046,9 @@ static bool rpng_encode_row(rpng_encoder_t *e)
          copy_argb_line(e->rgba_line, (const uint32_t*)data, width);
          break;
       case RPNG_PIXFMT_RGBA32:
-         copy_rgba_line(e->rgba_line, data, width);
+         line = data;
+         if (e->row)
+            prev = data - e->pitch;
          break;
       case RPNG_PIXFMT_RGB48:
          copy_rgb48_line(e->rgba_line, (const uint16_t*)data, width);
@@ -1096,21 +1068,48 @@ static bool rpng_encode_row(rpng_encoder_t *e)
          break;
    }
 
-   /* Filter selection unchanged from the previous implementation:
-    * try every filter, pick the one with lowest sum-of-abs-deviation. */
-   none_score  = count_sad(e->rgba_line, line_len);
-   up_score    = filter_up   (e->up_filtered,    e->rgba_line, e->prev_encoded, width, bpp);
-   sub_score   = filter_sub  (e->sub_filtered,   e->rgba_line,                  width, bpp);
-   avg_score   = filter_avg  (e->avg_filtered,   e->rgba_line, e->prev_encoded, width, bpp);
-   paeth_score = filter_paeth(e->paeth_filtered, e->rgba_line, e->prev_encoded, width, bpp);
-
-   filter          = 0;
-   min_sad         = none_score;
+   /* Test in tie-break order. Only a new winner changes which buffer
+    * the next filter may overwrite. */
+   filter = 0;
+   min_sad = count_sad(line, line_len);
    chosen_filtered = e->rgba_line;
-   if (sub_score < min_sad)   { filter = 1; chosen_filtered = e->sub_filtered;   min_sad = sub_score;   }
-   if (up_score < min_sad)    { filter = 2; chosen_filtered = e->up_filtered;    min_sad = up_score;    }
-   if (avg_score < min_sad)   { filter = 3; chosen_filtered = e->avg_filtered;   min_sad = avg_score;   }
-   if (paeth_score < min_sad) { filter = 4; chosen_filtered = e->paeth_filtered;                        }
+   score = filter_sub(e->filtered[slot], line, width, bpp);
+   if (score < min_sad)
+   {
+      filter = 1;
+      min_sad = score;
+      chosen_filtered = e->filtered[slot];
+      slot ^= 1;
+   }
+   score = filter_up(e->filtered[slot], line, prev, width, bpp);
+   if (score < min_sad)
+   {
+      filter = 2;
+      min_sad = score;
+      chosen_filtered = e->filtered[slot];
+      slot ^= 1;
+   }
+   score = filter_avg(e->filtered[slot], line, prev, width, bpp);
+   if (score < min_sad)
+   {
+      filter = 3;
+      min_sad = score;
+      chosen_filtered = e->filtered[slot];
+      slot ^= 1;
+   }
+   score = filter_paeth(e->filtered[slot], line, prev, width, bpp);
+   if (score < min_sad)
+   {
+      filter = 4;
+      chosen_filtered = e->filtered[slot];
+   }
+   /* A borrowed RGBA row has no writable tag slot. Both candidates
+    * are disposable when the unfiltered row wins. */
+   if (!chosen_filtered)
+   {
+      chosen_filtered = e->filtered[slot];
+      memcpy(chosen_filtered, line, line_len);
+   }
 
    /* Tag goes in the spare byte ahead of the winning buffer, so the
     * row is fed to deflate in place. */
@@ -1165,13 +1164,14 @@ static bool rpng_encode_row(rpng_encoder_t *e)
    /* This row becomes the next row's predictor.  Swapping the two
     * buffers replaces a second full-row copy; both were allocated
     * the same way, so either can serve as either. */
+   if (e->rgba_line)
    {
       uint8_t *tmp    = e->prev_encoded;
       e->prev_encoded = e->rgba_line;
       e->rgba_line    = tmp;
    }
-   e->data += e->pitch;
-   e->row++;
+   if (++e->row < e->height)
+      e->data += e->pitch;
 
 end:
    return ret;

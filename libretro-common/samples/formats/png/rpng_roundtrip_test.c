@@ -945,6 +945,44 @@ out:
    remove(path2);
 }
 
+/* Compare borrowed, unaligned RGBA rows against a converted source.
+ * The zero row selects None. Its preceding byte belongs to the caller. */
+static void test_rgba_borrow(const char *path)
+{
+   uint8_t src[3 * 17 + 1], saved[sizeof(src)];
+   uint32_t argb[12];
+   uint8_t *a = NULL, *b = NULL;
+   size_t alen = 0, blen = 0;
+   unsigned x, y, steps = 0;
+   memset(src, 0xa5, sizeof(src));
+   for (y = 0; y < 3; y++)
+      for (x = 0; x < 4; x++)
+      {
+         uint8_t *p = src + 1 + (2 - y) * 17 + x * 4;
+         uint32_t v = y ? 0xff123456u + x : 0;
+         argb[y * 4 + x] = v;
+         p[0] = (uint8_t)(v >> 16);
+         p[1] = (uint8_t)(v >> 8);
+         p[2] = (uint8_t)v;
+         p[3] = (uint8_t)(v >> 24);
+      }
+   memcpy(saved, src, sizeof(src));
+   if (encode_to(path, (const uint8_t*)argb, 4, 3, 16,
+            RPNG_PIXFMT_ARGB32, NULL, false, NULL))
+      a = read_whole(path, &alen);
+   if (encode_to(path, src + 35, 4, 3, -17,
+            RPNG_PIXFMT_RGBA32, NULL, true, &steps))
+      b = read_whole(path, &blen);
+   if (!a || !b || alen != blen || memcmp(a, b, alen)
+         || memcmp(src, saved, sizeof(src)))
+   {
+      printf("[ERROR] borrowed RGBA changed the source or encoded bytes\n");
+      failures++;
+   }
+   free(a);
+   free(b);
+}
+
 int main(int argc, char *argv[])
 {
    const char *path = "./rpng_roundtrip_tmp.png";
@@ -1061,6 +1099,8 @@ int main(int argc, char *argv[])
                fmts[fi].fmt == RPNG_PIXFMT_RGB48);
       }
    }
+
+   test_rgba_borrow(path);
 
    /* Best-effort cleanup; not fatal if it fails. */
    remove(path);
