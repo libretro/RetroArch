@@ -434,10 +434,11 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
    int cw = format == 3 ? 16 : 8, ch = format == 1 ? 8 : 16;
    int pcm_tail = mbaff_mode == 9 || mbaff_mode == 10;
    int pcm_prefix = mbaff_mode == 11 || mbaff_mode == 12;
+   int dc_prefix = mbaff_mode == 13 || mbaff_mode == 14;
    int mbaff = mbaff_mode != 0;
-   int field_pair = mbaff_mode >= 2 && mbaff_mode != 8 && mbaff_mode != 10 && mbaff_mode != 12;
+   int field_pair = mbaff_mode >= 2 && mbaff_mode != 8 && mbaff_mode != 10 && mbaff_mode != 12 && mbaff_mode != 14;
    int predict_pair = mbaff_mode >= 3, filter_pair = mbaff_mode >= 4 && mbaff_mode <= 6;
-   int two_slices = mbaff_mode >= 5 && !pcm_tail && !pcm_prefix, mixed_pairs = mbaff_mode >= 7;
+   int two_slices = mbaff_mode >= 5 && !pcm_tail && !pcm_prefix && !dc_prefix, mixed_pairs = mbaff_mode >= 7;
    int first_idc = mbaff_mode == 7 ? 2 : !filter_pair;
    int second_idc = mbaff_mode == 7 ? 1 : (mbaff_mode == 5 ? 0 : 2);
    int ok = 1;
@@ -447,7 +448,7 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
    if (format == 3) bw_bit(&w, 0); /* jointly coded */
    bw_ue(&w, ybits - 8); bw_ue(&w, cbits - 8); bw_fixed(&w, 0, 2);
    bw_ue(&w, 0); bw_ue(&w, 2); bw_ue(&w, 1); bw_bit(&w, 0);
-   bw_ue(&w, predict_pair); bw_ue(&w, 0); bw_bit(&w, !mbaff);
+   bw_ue(&w, dc_prefix ? 2 : predict_pair); bw_ue(&w, 0); bw_bit(&w, !mbaff);
    if (mbaff) bw_bit(&w, 1); /* mb_adaptive_frame_field_flag */
    bw_fixed(&w, 4, 3); /* direct inference, no crop or VUI */
    n = finish_pcm_nal(&w, au, 0x67);
@@ -461,7 +462,7 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
    bw_fixed(&w, 0, 4); /* frame_num */
    if (mbaff) bw_bit(&w, 0); /* frame picture */
    bw_ue(&w, 0); bw_fixed(&w, 0, 2);
-   bw_se(&w, 0); bw_ue(&w, first_idc);
+   bw_se(&w, dc_prefix ? 18 : 0); bw_ue(&w, first_idc);
    if (first_idc != 1) { bw_se(&w, 2); bw_se(&w, 2); }
    if (mbaff) bw_bit(&w, field_pair); /* mb_field_decoding_flag */
    for (mb = 0; mb <= mbaff; mb++)
@@ -471,7 +472,13 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
       {
          if (format != 3) bw_ue(&w, 0); /* DC chroma prediction */
          bw_se(&w, 0); /* mb_qp_delta */
-         bw_bit(&w, 1); /* zero luma DC coefficients */
+         if (dc_prefix)
+         {
+            bw_fixed(&w, 1, 2); /* one trailing one in the DC block */
+            bw_bit(&w, mb);     /* opposite signs in the two macroblocks */
+            bw_bit(&w, 1);      /* total_zeros = 0 */
+         }
+         else bw_bit(&w, 1); /* zero luma DC coefficients */
          if (format == 3) bw_fixed(&w, 3, 2); /* and Cb / Cr DC */
       }
       else while (w.pos & 7) bw_bit(&w, 0);
@@ -486,7 +493,22 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
                bw_fixed(&w, sample, c ? cbits : ybits);
             }
    }
-   if (predict_pair)
+   if (dc_prefix)
+   {
+      int pair;
+      for (pair = 1; pair <= 2; pair++)
+      {
+         bw_bit(&w, pair == 1 ? !field_pair : field_pair);
+         for (mb = 0; mb < 2; mb++)
+         {
+            bw_ue(&w, 2); /* horizontal Intra16 */
+            if (format != 3) bw_ue(&w, 1);
+            bw_se(&w, 0); bw_bit(&w, 1); /* zero DC, nC=0 */
+            if (format == 3) bw_fixed(&w, 3, 2);
+         }
+      }
+   }
+   else if (predict_pair)
    {
       if (two_slices)
       {
@@ -546,8 +568,23 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
       int stride, width, height, bits = c ? cbits : ybits;
       const uint16_t *p = (const uint16_t *)rh264_video_plane(v, c,
             &stride, &width, &height);
-      if (!p || width != (c ? cw : 16) * (1 + predict_pair) || height != (c ? ch : 16) * (1 + mbaff))
+      if (!p || width != (c ? cw : 16) * (1 + predict_pair + dc_prefix) || height != (c ? ch : 16) * (1 + mbaff))
          ok = 0;
+      else if (dc_prefix)
+      {
+         for (i = 0; i < width * height; i++)
+         {
+            int row = i / width;
+            int lower_mb = field_pair ? row % 2 : row >= 16;
+            /* JM 19: the bottom frame MB predicts DC from the top MB,
+             * while the two field MBs each start at the midpoint. */
+            int sample = 1 << (bits - 1);
+            if (!c)
+               sample = field_pair ? (lower_mb ? 122 : 135) : (lower_mb ? 512 : 538);
+            if (p[row * stride + i % width] != sample << (depth - bits))
+               ok = 0;
+         }
+      }
       else if (filter_pair)
       {
          /* Hash visible native samples in raster order, independent of stride
@@ -871,6 +908,8 @@ int main(void)
          mixed_depth_case(10, 8, format, 3, 10);
          mixed_depth_case(8, 10, format, 25, 11);
          mixed_depth_case(10, 8, format, 25, 12);
+         mixed_depth_case(8, 10, format, 3, 13);
+         mixed_depth_case(10, 8, format, 3, 14);
          if (format == 3)
          {
             mixed_depth_case(8, 10, format, 25, 4);

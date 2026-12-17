@@ -44,8 +44,10 @@
  * redundant pictures; field-coded B and CABAC pictures and field-coded
  * macroblock pairs outside CAVLC I pictures
  * (mixed pictures allow filtering within uniform-mode slices; a slice
- * mixing field and frame pairs requires disabled deblocking, with all
- * predicted macroblocks in one uninterrupted run of a single pair mode). Frame-coded
+ * mixing field and frame pairs requires disabled deblocking). Prediction
+ * may cross a mode switch after an all-PCM prefix or a prefix of Intra16
+ * macroblocks without coded AC or subsampled chroma residual. Otherwise
+ * only PCM is supported after the switch. Frame-coded
  * MBAFF pairs decode, as do CAVLC I/P field pictures.
  *
  * The CAVLC VLC tables are extracted verbatim from the encoder tables in
