@@ -18,9 +18,11 @@ typedef struct menu_tile_sort
    bool available, open, descending;
 } menu_tile_sort_t;
 
+#define TILE_PATH_MAX 6
 enum menu_tile_button
 {
-   TILE_BACK, TILE_SEARCH, TILE_CLEAR, TILE_SORT, TILE_VIEW, TILE_ENTRY, TILE_BUTTONS
+   TILE_BACK, TILE_SEARCH, TILE_CLEAR, TILE_SORT, TILE_VIEW, TILE_ENTRY, TILE_CRUMB,
+   TILE_BUTTONS = TILE_CRUMB + TILE_PATH_MAX - 1
 };
 
 typedef struct menu_tile_page
@@ -76,7 +78,6 @@ static uintptr_t tiles_switch_path;
 static size_t tiles_first_row;
 static size_t tiles_column_offset;
 
-#define TILE_PATH_MAX 6
 #define TILE_PATH_HIT (-20)
 typedef struct tile_path_bar
 {
@@ -133,6 +134,7 @@ static void menu_tiles_path_layout(const char *path, bool enabled)
    if ((uintptr_t)path != tiles_path)
       tile_bar_skip = 0;
    tile_bar_dirty = true;
+   memset(tiles.feedback + TILE_CRUMB, 0, TILE_BUTTONS - TILE_CRUMB);
    tile_bar.count = 0;
    tile_bar.skipped = tile_bar_skip != 0;
    tile_bar.x = x;
@@ -462,7 +464,7 @@ static void menu_tiles_update_buttons(struct menu_state *st, unsigned dims,
    tiles.hover = mouse ? hit : -1;
    /* Blend from the current level so a quick reversal never jumps.
     * 100 is the theme hover colour, 200 is a held press. */
-   for (i = 0; i < TILE_BUTTONS; i++)
+   for (i = 0; i < TILE_CRUMB + (unsigned)MAX(0,tile_bar.count-1); i++)
    {
       int level = tiles.feedback[i];
       int target = 0;
@@ -479,10 +481,14 @@ static void menu_tiles_update_buttons(struct menu_state *st, unsigned dims,
             target = 200;
          }
       }
-      else if (down && hit == hits[i] && tiles_press == hit)
-         target = 200;
-      else if (tiles.hover == hits[i] || (i == TILE_SORT && tiles.sort.open))
-         target = 100;
+      else
+      {
+         int id = i >= TILE_CRUMB ? TILE_PATH_HIT - ((int)i - TILE_CRUMB) : hits[i];
+         if (down && hit == id && tiles_press == hit)
+            target = 200;
+         else if (tiles.hover == id || (i == TILE_SORT && tiles.sort.open))
+            target = 100;
+      }
       if (level == target)
          continue;
       if (!step)
@@ -1480,11 +1486,13 @@ static void menu_tile_clip(const font_data_t *font, char *name, size_t capacity,
 
 /* Render-thread only. Offsets refer to the current snapshot's UTF-8
  * names and are discarded whenever a new page or font arrives. */
-bool menu_tiles_draw_path(const font_data_t *font, unsigned dims,
+bool menu_tiles_draw_path(const font_data_t *font, video_frame_info_t *info,
       int baseline, float scale, unsigned color)
 {
+   unsigned dims = info->dims;
    const tile_path_bar_t *bar = &tile_bar_view;
    static char text[TILE_PATH_MAX][sizeof(bar->part[0].name)+3];
+   static int chip_width[TILE_PATH_MAX];
    static const font_data_t *last_font;
    static float last_scale;
    int i, pad = bar->height/6;
@@ -1497,13 +1505,28 @@ bool menu_tiles_draw_path(const font_data_t *font, unsigned dims,
       bool hover = tiles_view.hover == TILE_PATH_HIT-i;
       int left = bar->part[i].left;
       int width = bar->part[i].width;
+      unsigned level = current ? 0 : tiles_view.feedback[TILE_CRUMB+i];
       if (tile_bar_measure || font != last_font || scale != last_scale)
       {
          strlcpy(text[i],bar->part[i].name,sizeof(text[i]));
          menu_tile_clip(font,text[i],sizeof(text[i]),width-(current ? pad : 3*pad),scale);
+         if (!current)
+         {
+            int measured = font_driver_get_message_width((void*)font,text[i],strlen(text[i]),scale);
+            chip_width[i] = MIN(width-2*pad,measured+2*pad);
+         }
+      }
+      if (level && tiles_theme->draw_highlight)
+      {
+         int height = bar->height-2*pad;
+         unsigned fill = menu_tiles_mix_color(tiles_theme->header,color >> 8,level/10);
+         menu_tiles_surface(info,left,bar->y+pad,chip_width[i],height,
+               MIN(height,chip_width[i])/2,fill);
+         if (!tiles_view.grid)
+            gfx_display_blend_end(disp_get_ptr()->dispctx,info->userdata);
       }
       gfx_display_draw_text(font,text[i],left+pad,baseline,dims,
-            current || hover ? color : (color & 0xFFFFFF00) | 0xC0,
+            current || hover || level ? color : (color & 0xFFFFFF00) | 0xC0,
             TEXT_ALIGN_LEFT,scale,false,0.0f,false);
       if (!current)
          gfx_display_draw_text(font,bar->skipped && i+2 == bar->count ? "..." : ">",
@@ -1914,7 +1937,7 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
             tiles_view.feedback[TILE_BACK] >= 50 ? (theme->button_icon << 8) | 255 : theme->header_text,TEXT_ALIGN_LEFT,
             header_scale,false,0.0f,false);
    {
-      bool trail = menu_tiles_draw_path(font,info->dims,u*7/10,header_scale,theme->header_text);
+      bool trail = menu_tiles_draw_path(font,info,u*7/10,header_scale,theme->header_text);
       if (tiles_view.search_depth)
       {
          uintptr_t icon = theme->clear_icon;

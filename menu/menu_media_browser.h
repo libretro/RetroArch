@@ -26,7 +26,7 @@ typedef struct menu_tiles_theme
 } menu_tiles_theme_t;
 
 void menu_tiles_list_header(int x, int y, int width, int height);
-bool menu_tiles_draw_path(const font_data_t *font, unsigned dims,
+bool menu_tiles_draw_path(const font_data_t *font, video_frame_info_t *info,
       int baseline, float scale, unsigned color);
 bool menu_tiles_update(unsigned dims, bool blocked);
 bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,

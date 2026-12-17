@@ -9038,7 +9038,7 @@ MUI_NOINLINE static void materialui_render_header(
    /* > Draw title string */
 
    if (!show_switch_view_icon && menu_tiles_draw_path(mui->font_data.title.font,
-            video_dims, (int)(mui->sys_bar_height + mui->title_bar_height / 2.0f
+            video_info, (int)(mui->sys_bar_height + mui->title_bar_height / 2.0f
                + mui->font_data.title.line_centre_offset), 1.0f, mui->colors.header_text))
       return;
 
