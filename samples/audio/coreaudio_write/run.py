@@ -51,7 +51,18 @@ def main():
         result = subprocess.run([str(exe)])
         if result.returncode:
             return result.returncode
-        return subprocess.run([str(exe), "null-output"]).returncode
+        subprocess.run([str(exe), "null-output"], check=True)
+
+        capture = (HERE / "coreaudio_capture_test.c").read_text()
+        test = pathlib.Path(tmp) / "capture.c"
+        exe = pathlib.Path(tmp) / "capture.exe"
+        test.write_text(capture.replace("/* DRIVER_FUNCTIONS */",
+                                        function(source, "coreaudio_mic_input_cb")))
+        common = ROOT / "libretro-common"
+        subprocess.run([args.cc, "-std=gnu99", "-Wall", "-Wextra", "-Werror",
+                        "-I" + str(common / "include"), str(test),
+                        str(common / "queues/retro_spsc.c"), "-o", str(exe)], check=True)
+        return subprocess.run([str(exe)]).returncode
 
 
 if __name__ == "__main__":

@@ -1,0 +1,111 @@
+/* Compile the driver's capture callback with a deterministic AudioUnitRender
+ * and the production SPSC queue. No Apple SDK or microphone is required. */
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include <retro_spsc.h>
+
+typedef unsigned UInt32;
+typedef int OSStatus;
+typedef unsigned AudioUnitRenderActionFlags;
+typedef struct { double sample_time; } AudioTimeStamp;
+typedef struct
+{
+   unsigned mNumberBuffers;
+   struct { unsigned mNumberChannels, mDataByteSize; void *mData; } mBuffers[1];
+} AudioBufferList;
+
+typedef struct
+{
+   retro_atomic_int_t running;
+   int park, unit;
+   struct { unsigned mBytesPerFrame, mChannelsPerFrame; } format;
+   void *cb_buf;
+   size_t cb_buf_size, ring_size;
+   retro_spsc_t ring;
+} coreaudio_mic_t;
+
+enum { noErr = 0 };
+enum render_mode { NORMAL, SHORT_RENDER, REPLACED_BUFFER, RENDER_ERROR };
+static enum render_mode mode;
+static unsigned char scratch[8], replacement[8];
+static bool used_fifo;
+static unsigned wakes;
+
+static OSStatus render(AudioBufferList *list)
+{
+   unsigned i;
+   unsigned char *dst = (unsigned char*)list->mBuffers[0].mData;
+   assert(dst && list->mBuffers[0].mDataByteSize == sizeof(scratch));
+   used_fifo = dst != scratch;
+   if (mode == RENDER_ERROR)
+      return -1;
+   if (mode == REPLACED_BUFFER)
+      list->mBuffers[0].mData = dst = replacement;
+   if (mode == SHORT_RENDER)
+      list->mBuffers[0].mDataByteSize = 5;
+   for (i = 0; i < list->mBuffers[0].mDataByteSize; i++)
+      dst[i] = (unsigned char)(i + 1);
+   return noErr;
+}
+
+#define AudioUnitRender(unit, flags, ts, bus, frames, list) \
+   ((void)(flags), (void)(ts), render(list))
+#define retro_eventcount_notify(park) ((void)(park), ++wakes)
+
+/* DRIVER_FUNCTIONS */
+
+static void capture_case(bool mirror, bool wrap, unsigned queued, enum render_mode result)
+{
+   coreaudio_mic_t mic = {0};
+   unsigned char data[16] = {0};
+   size_t i, expected, remaining;
+   assert(mirror ? retro_spsc_init_mirrored(&mic.ring, sizeof(data))
+                 : retro_spsc_init(&mic.ring, sizeof(data)));
+   /* Start the render at offset zero or four bytes before the wrap. A
+    * mirrored mapping may be larger than its logical capacity. */
+   remaining = mic.ring.mask + 1 - queued;
+   if (wrap)
+      remaining -= 4;
+   while (remaining)
+   {
+      size_t step = remaining < sizeof(data) ? remaining : sizeof(data);
+      assert(retro_spsc_write(&mic.ring, data, step) == step);
+      assert(retro_spsc_skip(&mic.ring, step) == step);
+      remaining -= step;
+   }
+   assert(retro_spsc_write(&mic.ring, data, queued) == queued);
+   mic.ring_size = 12;
+   mic.cb_buf_size = sizeof(scratch);
+   mic.cb_buf = scratch;
+   mic.format.mBytesPerFrame = 2;
+   mic.format.mChannelsPerFrame = 1;
+   retro_atomic_int_init(&mic.running, 1);
+   mode = result;
+   wakes = 0;
+   used_fifo = false;
+   coreaudio_mic_input_cb(&mic, NULL, NULL, 1, 4, NULL);
+   assert(used_fifo == ((!wrap || mic.ring.mirror != 0) && queued <= 8));
+   expected = result == RENDER_ERROR ? 0 : result == SHORT_RENDER ? 4 : 8;
+   if (expected > mic.ring_size - queued)
+      expected = mic.ring_size - queued;
+   assert(wakes == (expected != 0));
+   assert(retro_spsc_read(&mic.ring, data, sizeof(data)) == queued + expected);
+   for (i = 0; i < queued; i++)
+      assert(data[i] == 0);
+   for (i = 0; i < expected; i++)
+      assert(data[queued + i] == i + 1);
+   retro_spsc_free(&mic.ring);
+}
+
+int main(void)
+{
+   unsigned mirror, wrap, queued, result;
+   for (mirror = 0; mirror <= 1; mirror++)
+      for (wrap = 0; wrap <= 1; wrap++)
+         for (queued = 0; queued <= 12; queued += 2)
+            for (result = NORMAL; result <= RENDER_ERROR; result++)
+               capture_case(mirror != 0, wrap != 0, queued, (enum render_mode)result);
+   puts("112 capture cases passed");
+   return 0;
+}
