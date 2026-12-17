@@ -39,7 +39,7 @@ static struct fixture fixture(unsigned format, unsigned bits, unsigned channels)
    format = tag;
    f.offset = 28 + fmt;
    f.channels = channels;
-   f.unit = format == 17 || format == 2 ? 8 : channels * bits/8;
+   f.unit = format == 17 || format == 2 ? 8 * channels : channels * bits/8;
    f.per_unit = format == 17 ? 9 : format == 2 ? 4 : 1;
    f.frames = f.per_unit > 1 ? f.per_unit*2 : 64;
    payload = f.frames/f.per_unit*f.unit;
@@ -224,6 +224,55 @@ static void pcm32_mix(const struct fixture *f, bool s16,
    if (s16) audio_mixer_mix_s16(out_i, (unsigned)f->frames, AUDIO_MIXER_GAIN_UNITY, false);
    else audio_mixer_mix(out_f, (unsigned)f->frames, 1.0f, false);
    audio_mixer_stop(voice); audio_mixer_destroy(sound);
+}
+
+/* Compare preloaded compressed sounds with the same samples supplied
+ * as PCM16. Distinct predictors in block two exercise scratch reuse. */
+static void compressed_mix_case(unsigned tag, unsigned ch)
+{
+   static int16_t decoded[512], got_i[128], ref_i[128];
+   static float got_f[128], ref_f[128];
+   struct fixture f = fixture(tag, tag == 6 || tag == 7 ? 8 : 4, ch);
+   struct fixture ref = fixture(1, 16, ch);
+   rwav_t h;
+   unsigned mode;
+   size_t i;
+   if (f.per_unit > 1)
+      for (i = 0; i < 2; i++)
+      {
+         unsigned c;
+         unsigned char *p = f.data + f.offset + i * f.unit;
+         memset(p, 0, f.unit);
+         for (c = 0; c < ch; c++)
+         {
+            unsigned sample = 100 + 50 * c + 400 * (unsigned)i;
+            if (tag == 17)
+               put16(p + 4 * c, sample);
+            else
+            {
+               put16(p + ch + 2 * c, 16);
+               put16(p + 3 * ch + 2 * c, sample);
+               put16(p + 5 * ch + 2 * c, sample + 10);
+            }
+         }
+         p[f.unit - 1] = 0x31;
+      }
+   assert(rwav_parse(&h, f.data, f.size) == RWAV_ITERATE_DONE);
+   assert(rwav_decode_s16(&h, f.data, 0, f.frames, decoded) == f.frames);
+   for (i = 0; i < f.frames * ch; i++)
+      put16(ref.data + ref.offset + 2 * i, (uint16_t)decoded[i]);
+   ref.frames = f.frames;
+   audio_mixer_init(48000);
+   for (mode = 0; mode < 2; mode++)
+   {
+      pcm32_mix(&f, mode != 0, got_i, got_f);
+      pcm32_mix(&ref, mode != 0, ref_i, ref_f);
+      assert(!memcmp(got_i, ref_i, f.frames * 2 * sizeof(*got_i)));
+      assert(!memcmp(got_f, ref_f, f.frames * 2 * sizeof(*got_f)));
+   }
+   audio_mixer_done();
+   free(ref.data);
+   free(f.data);
 }
 
 static void pcm32_case(unsigned channels, unsigned valid)
@@ -792,6 +841,13 @@ int main(void)
    {
       static const unsigned valid_bits[] = {0, 16, 20, 24, 32};
       unsigned ch, v;
+      for (ch = 1; ch <= 8; ch++)
+      {
+         compressed_mix_case(2, ch);
+         compressed_mix_case(17, ch);
+         compressed_mix_case(6, ch);
+         compressed_mix_case(7, ch);
+      }
       for (ch = 1; ch <= 8; ch++)
          for (v = 0; v < sizeof(valid_bits) / sizeof(valid_bits[0]); v++)
             pcm32_case(ch, valid_bits[v]);

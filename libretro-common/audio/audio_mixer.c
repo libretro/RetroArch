@@ -480,6 +480,68 @@ static void audio_mixer_downmix_f32(float *buf, size_t frames,
 #endif /* AUDIO_MIXER_HAS_STREAM */
 
 #ifdef HAVE_RWAV
+/* Each ADPCM block restarts its predictors. Fold it before decoding
+ * the next one so scratch is independent of the clip duration. */
+static bool wav_fold_adpcm(const rwav_t *wav, const uint8_t *src,
+      float *f, int16_t *s)
+{
+   unsigned ch = wav->numchannels;
+   const int32_t (*co)[2] = audio_transfer_fold_q15(AUDIO_TYPE_WAV, ch);
+   size_t block = wav->samplesperblock;
+   size_t pos   = 0;
+   int16_t *tmp;
+   if (block > wav->numsamples)
+      block = wav->numsamples;
+   if (!block || !(tmp = (int16_t*)malloc(block * ch * sizeof(*tmp))))
+      return false;
+   while (pos < wav->numsamples)
+   {
+      size_t i, got = rwav_decode_s16(wav, src, pos, block, tmp);
+      if (!got)
+         break;
+      for (i = 0; i < got; i++)
+      {
+         const int16_t *in = tmp + i * ch;
+         unsigned c;
+         if (f)
+         {
+            float l = 0.0f, r = 0.0f;
+            for (c = 0; c < ch; c++)
+            {
+               float v = in[c] * (1.0f / 32768.0f);
+               l += v * (float)co[c][0] * (1.0f / 32768.0f);
+               r += v * (float)co[c][1] * (1.0f / 32768.0f);
+            }
+            *f++ = l;
+            *f++ = r;
+         }
+         else
+         {
+            int64_t l = 0, r = 0;
+            for (c = 0; c < ch; c++)
+            {
+               l += (int64_t)in[c] * co[c][0];
+               r += (int64_t)in[c] * co[c][1];
+            }
+            *s++ = audio_mixer_sat_s16_64((l >= 0 ? l + 16384 : l - 16384) >> 15);
+            *s++ = audio_mixer_sat_s16_64((r >= 0 ? r + 16384 : r - 16384) >> 15);
+         }
+      }
+      pos += got;
+   }
+   free(tmp);
+   return pos == wav->numsamples;
+}
+
+static INLINE int16_t wav_8bit_s16(const rwav_t *wav, uint8_t v)
+{
+   if (wav->format == RWAV_FORMAT_ALAW)
+      return rwav_alaw_to_s16(v);
+   if (wav->format == RWAV_FORMAT_MULAW)
+      return rwav_mulaw_to_s16(v);
+   return (int16_t)(((int)v - 128) * 256);
+}
+
 /* One sample of a WAV frame, whatever width the file stores, in the
  * unit scale the float pipeline mixes at.  Only the multichannel fold
  * below needs it; the one- and two-channel paths stay specialised. */
@@ -498,7 +560,7 @@ static float wav_sample_unit(const rwav_t *wav, const uint8_t *src,
       case 24:
          return rwav_s24_to_float(p);
       case 8:
-         return ((float)*p - 128.0f) / 128.0f;
+         return wav_8bit_s16(wav, *p) * (1.0f / 32768.0f);
       default:
          return (float)rwav_s16(p) / 32768.0f;
    }
@@ -542,72 +604,29 @@ static bool wav_to_float(const rwav_t* wav, const uint8_t* src,
 
    *pcm = f;
 
-   /* The companded and block-coded payloads are not readable a sample
-    * at a time - rwav decodes those, natively to s16, and the fold or
-    * the scale below works from that.  Everything else is read in
-    * place as it always was. */
-   if (wav->format != RWAV_FORMAT_PCM && wav->format != RWAV_FORMAT_FLOAT)
+   if (wav->format == RWAV_FORMAT_MS_ADPCM || wav->format == RWAV_FORMAT_IMA_ADPCM)
    {
-      rwav_t   h   = *wav;
-      int16_t *tmp;
-      size_t   i, got;
-      h.dataoffset = 0;
-      if (wav->numchannels <= 2)
+      /* The retained payload starts at offset zero. Stereo already
+       * matches the output layout. Spread mono backwards in place. */
+      if (wav->numchannels > 2)
       {
-         /* Decoded into the tail of the output itself, no scratch:
-          * the s16 take a half (stereo) or a quarter (mono) of the
-          * buffer's bytes, at its end, and the forward pass writes
-          * each float at or before the bytes of every sample still
-          * to be read.  Those are read through memcpy, a byte access,
-          * so no float store can be ordered ahead of one. */
-         size_t         n = wav->numsamples * wav->numchannels;
-         const uint8_t *t = (const uint8_t*)(f + len) - n * sizeof(int16_t);
-         int16_t        v;
-         got = rwav_decode_s16(&h, src, 0, wav->numsamples,
-               (int16_t*)t);
+         if (wav->numchannels <= 8 && wav_fold_adpcm(wav, src, f, NULL))
+            return true;
+      }
+      else if (rwav_decode_adpcm_f32(wav, src, 0, wav->numsamples, f) == wav->numsamples)
+      {
          if (wav->numchannels == 1)
-            for (i = 0; i < got; i++)
+            for (i = wav->numsamples; i-- > 0; )
             {
-               memcpy(&v, t + i * sizeof(v), sizeof(v));
-               f[2 * i]     = (float)v * (1.0f / 32768.0f);
-               f[2 * i + 1] = f[2 * i];
-            }
-         else
-            for (i = 0; i < got * 2; i++)
-            {
-               memcpy(&v, t + i * sizeof(v), sizeof(v));
-               f[i] = (float)v * (1.0f / 32768.0f);
+               float v = f[i];
+               f[2 * i]     = v;
+               f[2 * i + 1] = v;
             }
          return true;
       }
-      if (!(tmp = (int16_t*)malloc(wav->numsamples
-            * wav->numchannels * sizeof(int16_t))))
-      {
-         memalign_free(f);
-         *pcm = NULL;
-         return false;
-      }
-      got = rwav_decode_s16(&h, src, 0, wav->numsamples, tmp);
-      {
-         const int32_t (*co)[2] =
-               audio_transfer_fold_q15(AUDIO_TYPE_WAV, wav->numchannels);
-         unsigned c;
-         for (i = 0; i < got; i++)
-         {
-            float l = 0.0f, r = 0.0f;
-            for (c = 0; c < wav->numchannels; c++)
-            {
-               float v = (float)tmp[i * wav->numchannels + c]
-                       * (1.0f / 32768.0f);
-               l += v * (float)co[c][0] * (1.0f / 32768.0f);
-               r += v * (float)co[c][1] * (1.0f / 32768.0f);
-            }
-            f[2 * i]     = l;
-            f[2 * i + 1] = r;
-         }
-      }
-      free(tmp);
-      return true;
+      memalign_free(f);
+      *pcm = NULL;
+      return false;
    }
 
    /* More channels than the specialised paths below know: fold. */
@@ -665,7 +684,7 @@ static bool wav_to_float(const rwav_t* wav, const uint8_t* src,
       {
          for (i = wav->numsamples; i != 0; i--, src++)
          {
-            float sample = ((float)*src - 128.0f) * (1.0f / 128.0f);
+            float sample = wav_8bit_s16(wav, *src) * (1.0f / 32768.0f);
             *f++         = sample;
             *f++         = sample;
          }
@@ -674,8 +693,8 @@ static bool wav_to_float(const rwav_t* wav, const uint8_t* src,
       {
          for (i = wav->numsamples; i != 0; i--, src += 2)
          {
-            *f++ = ((float)src[0] - 128.0f) * (1.0f / 128.0f);
-            *f++ = ((float)src[1] - 128.0f) * (1.0f / 128.0f);
+            *f++ = wav_8bit_s16(wav, src[0]) * (1.0f / 32768.0f);
+            *f++ = wav_8bit_s16(wav, src[1]) * (1.0f / 32768.0f);
          }
       }
    }
@@ -896,61 +915,29 @@ static bool wav_to_s16(const rwav_t* wav, const uint8_t* src,
 
    *pcm = s;
 
-   /* The companded and block-coded payloads are not readable a sample
-    * at a time - rwav decodes those, natively to s16.  The header is
-    * copied with its data offset zeroed because the caller hands over
-    * the payload alone, not the file it came from. */
-   if (wav->format != RWAV_FORMAT_PCM && wav->format != RWAV_FORMAT_FLOAT)
+   if (wav->format == RWAV_FORMAT_MS_ADPCM || wav->format == RWAV_FORMAT_IMA_ADPCM)
    {
-      rwav_t   h   = *wav;
-      int16_t *tmp;
-      size_t   i, got;
-      h.dataoffset = 0;
-      if (wav->numchannels <= 2)
+      /* The retained payload starts at offset zero. Stereo already
+       * matches the output layout. Spread mono backwards in place. */
+      if (wav->numchannels > 2)
       {
-         /* Decoded straight into the output, no scratch: stereo is
-          * already its layout, and mono lands in the first half and
-          * is spread out from the end, each pair written at or past
-          * the sample it is read from. */
-         got = rwav_decode_s16(&h, src, 0, wav->numsamples, s);
+         if (wav->numchannels <= 8 && wav_fold_adpcm(wav, src, NULL, s))
+            return true;
+      }
+      else if (rwav_decode_s16(wav, src, 0, wav->numsamples, s) == wav->numsamples)
+      {
          if (wav->numchannels == 1)
-            for (i = got; i-- > 0; )
+            for (i = wav->numsamples; i-- > 0; )
             {
-               int16_t v    = s[i];
+               int16_t v = s[i];
                s[2 * i]     = v;
                s[2 * i + 1] = v;
             }
          return true;
       }
-      if (!(tmp = (int16_t*)malloc(wav->numsamples
-            * wav->numchannels * sizeof(int16_t))))
-      {
-         memalign_free(s);
-         *pcm = NULL;
-         return false;
-      }
-      got = rwav_decode_s16(&h, src, 0, wav->numsamples, tmp);
-      {
-         const int32_t (*co)[2] =
-               audio_transfer_fold_q15(AUDIO_TYPE_WAV, wav->numchannels);
-         unsigned c;
-         for (i = 0; i < got; i++)
-         {
-            int64_t l = 0, r = 0;
-            for (c = 0; c < wav->numchannels; c++)
-            {
-               int32_t v = tmp[i * wav->numchannels + c];
-               l += (int64_t)v * co[c][0];
-               r += (int64_t)v * co[c][1];
-            }
-            s[2 * i]     = audio_mixer_sat_s16_64(
-                  (l >= 0 ? l + 16384 : l - 16384) >> 15);
-            s[2 * i + 1] = audio_mixer_sat_s16_64(
-                  (r >= 0 ? r + 16384 : r - 16384) >> 15);
-         }
-      }
-      free(tmp);
-      return true;
+      memalign_free(s);
+      *pcm = NULL;
+      return false;
    }
 
    /* See wav_to_float: more channels than the paths below know about
@@ -968,7 +955,9 @@ static bool wav_to_s16(const rwav_t* wav, const uint8_t* src,
          for (c = 0; c < wav->numchannels; c++)
          {
             int32_t v;
-            if (wav->bitspersample == 64)
+            if (wav->bitspersample == 8)
+               v = wav_8bit_s16(wav, src[i2 * wav->numchannels + c]);
+            else if (wav->bitspersample == 64)
                v = rwav_f64_to_s16(src + (i2 * wav->numchannels + c) * 8);
             else if (wav->format == RWAV_FORMAT_PCM && wav->bitspersample == 32)
                v = rwav_s32_to_s16(src + (i2 * wav->numchannels + c) * 4);
@@ -1052,7 +1041,7 @@ static bool wav_to_s16(const rwav_t* wav, const uint8_t* src,
       {
          for (i = wav->numsamples; i != 0; i--, src++)
          {
-            int16_t v = (int16_t)(((int)*src - 128) * 256);
+            int16_t v = wav_8bit_s16(wav, *src);
             *s++      = v;
             *s++      = v;
          }
@@ -1061,8 +1050,8 @@ static bool wav_to_s16(const rwav_t* wav, const uint8_t* src,
       {
          for (i = wav->numsamples; i != 0; i--, src += 2)
          {
-            *s++ = (int16_t)(((int)src[0] - 128) * 256);
-            *s++ = (int16_t)(((int)src[1] - 128) * 256);
+            *s++ = wav_8bit_s16(wav, src[0]);
+            *s++ = wav_8bit_s16(wav, src[1]);
          }
       }
    }
@@ -2127,7 +2116,7 @@ void audio_mixer_destroy(audio_mixer_sound_t* sound)
 #ifdef HAVE_RWAV
 /* Whether a WAV's pipelines can be sized at all: two output samples a
  * frame, padded to 16 and held as floats, a decode scratch of one s16
- * a channel a frame where more than two are folded, and the frame
+ * per channel per frame for one multichannel ADPCM block, and the frame
  * count kept as an unsigned.  rwav bounds the count by the payload,
  * but the pipelines expand it up to eightfold (8-bit mono to stereo
  * float), which still wraps a 32-bit size_t on a large enough file. */
