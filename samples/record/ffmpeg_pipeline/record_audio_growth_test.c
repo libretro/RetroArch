@@ -181,6 +181,13 @@ static int planar_growth(unsigned channels, bool floating)
       else
          ((int16_t*)ff->audio.buffer)[i] = (int16_t)i;
    fail_at = 1; realloc_calls = 0;
+   if (channels == 1)
+   {
+      failed = planarize_audio(ff) != ff->audio.buffer || realloc_calls || ff->audio.planar_buf;
+      fail_at = 0;
+      release_buffers(ff);
+      return failed;
+   }
    if (encode_audio(ff, false) || !ff->encode_failed || ff->audio.planar_buf
          || ff->audio.planar_buf_frames) failed = 1;
    fail_at = 0;

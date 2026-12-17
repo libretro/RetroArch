@@ -2383,10 +2383,10 @@ static void planarize_s16(int16_t *out, const int16_t *in,
          out[ch * frames + i] = in[i * channels + ch];
 }
 
-static bool planarize_audio(ffmpeg_t *handle)
+static uint8_t *planarize_audio(ffmpeg_t *handle)
 {
-   if (!handle->audio.is_planar)
-      return true;
+   if (!handle->audio.is_planar || handle->params.channels == 1)
+      return handle->audio.buffer;
 
    if (handle->audio.frames_in_buffer > handle->audio.planar_buf_frames)
    {
@@ -2403,7 +2403,7 @@ static bool planarize_audio(ffmpeg_t *handle)
             handle->audio.frames_in_buffer * handle->params.channels *
             handle->audio.sample_size);
       if (!new_buf)
-         return false;
+         return NULL;
       handle->audio.planar_buf = new_buf;
 
       handle->audio.planar_buf_frames = handle->audio.frames_in_buffer;
@@ -2417,7 +2417,7 @@ static bool planarize_audio(ffmpeg_t *handle)
       planarize_s16((int16_t*)handle->audio.planar_buf,
             (const int16_t*)handle->audio.buffer,
             handle->audio.frames_in_buffer, handle->params.channels);
-   return true;
+   return (uint8_t*)handle->audio.planar_buf;
 }
 
 static bool encode_audio(ffmpeg_t *handle, bool dry)
@@ -2434,10 +2434,11 @@ static bool encode_audio(ffmpeg_t *handle, bool dry)
 #else
       int nb_channels = handle->audio.codec->channels;
 #endif
+      uint8_t *samples = planarize_audio(handle);
       frame->nb_samples     = (int)handle->audio.frames_in_buffer;
       frame->pts            = handle->audio.frame_cnt;
 
-      if (!planarize_audio(handle))
+      if (!samples)
       {
          handle->encode_failed = true;
          return false;
@@ -2460,9 +2461,7 @@ static bool encode_audio(ffmpeg_t *handle, bool dry)
       if (avcodec_fill_audio_frame(frame,
             nb_channels,
             handle->audio.codec->sample_fmt,
-            handle->audio.is_planar
-            ? (uint8_t*)handle->audio.planar_buf :
-            handle->audio.buffer,
+            samples,
             samples_size, 1) < 0)
       {
          handle->encode_failed = true;
