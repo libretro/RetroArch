@@ -67,6 +67,7 @@ retro_time_t      test_mark_to_usec(retro_perf_tick_t span);
 /* A packet goes to a device that takes it at once. */
 static unsigned ioctl_calls;
 static bool report_position;
+static DWORD position_error;
 static DWORDLONG device_position[2]; /* PlayOffset, WriteOffset */
 static LPOVERLAPPED rejected_submission;
 static DWORD submission_error = ERROR_DEVICE_NOT_CONNECTED;
@@ -88,6 +89,11 @@ static BOOL test_ioctl(HANDLE h, DWORD code, LPVOID in, DWORD in_size,
    if (ov && ov == rejected_submission)
    {
       SetLastError(submission_error);
+      return FALSE;
+   }
+   if (position_error && out && out_size == sizeof(device_position) && !ov)
+   {
+      SetLastError(position_error);
       return FALSE;
    }
    if (report_position && out && out_size == sizeof(device_position) && returned && !ov)
@@ -1606,6 +1612,18 @@ static void run_capture_position_wait(void)
       check(wdmks_mic_read(&d, &m, &out, sizeof(out)) == sizeof(out)
             && out == loop[7] && ioctl_calls == calls + 1,
             "reading the buffered frame needs no second position query");
+      fifo_write(m.fifo, &loop[7], sizeof(out));
+      position_error = ERROR_BUSY;
+      check(wdmks_mic_wait_readable(&d, &m, 2 * sizeof(out)) == sizeof(out)
+            && wdmks_mic_alive(&d, &m), "temporary position error keeps capture available");
+      position_error = ERROR_DEVICE_NOT_CONNECTED;
+      check(wdmks_mic_wait_readable(&d, &m, 2 * sizeof(out)) == sizeof(out)
+            && !wdmks_mic_alive(&d, &m), "position disconnect leaves buffered capture readable");
+      position_error = 0;
+      calls = ioctl_calls;
+      check(wdmks_mic_read(&d, &m, &out, sizeof(out)) == sizeof(out) && out == loop[7]
+            && wdmks_mic_read(&d, &m, &out, sizeof(out)) == -1 && ioctl_calls == calls,
+            "disconnected WaveRT capture drains the FIFO without another position query");
       report_position = false;
    }
    if (m.rt_event)

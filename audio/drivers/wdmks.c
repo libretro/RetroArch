@@ -1860,7 +1860,7 @@ typedef struct
 
 /* ---- WaveRT: the mapped buffer and the position register ---------- */
 
-static bool wdmks_position_bytes(HANDLE pin, uint64_t *bytes)
+static bool wdmks_position_bytes(HANDLE pin, uint64_t *bytes, retro_atomic_int_t *failed)
 {
    ra_ksproperty_t       prop;
    ra_ksaudio_position_t pos;
@@ -1872,7 +1872,11 @@ static bool wdmks_position_bytes(HANDLE pin, uint64_t *bytes)
 
    if (!DeviceIoControl(pin, RA_IOCTL_KS_PROPERTY,
             &prop, sizeof(prop), &pos, sizeof(pos), &written, NULL))
+   {
+      if (failed && GetLastError() == ERROR_DEVICE_NOT_CONNECTED)
+         retro_atomic_store_release_int(failed, 1);
       return false;
+   }
    if (written < sizeof(pos))
       return false;
 
@@ -2454,7 +2458,7 @@ static bool wdmks_rt_play_offset(wdmks_t *w, ULONG *offset)
    else
    {
       uint64_t bytes;
-      if (!wdmks_position_bytes(w->stream.handle, &bytes))
+      if (!wdmks_position_bytes(w->stream.handle, &bytes, NULL))
          return false;
       v = wdmks_rt_byte_offset(bytes, w->rt_size);
    }
@@ -3318,7 +3322,7 @@ static size_t wdmks_frames_consumed(void *data)
       wdmks_clock_sample(w, w->rt_played);
       return (size_t)w->rt_played;
    }
-   if (w->frame_bytes && wdmks_position_bytes(w->stream.handle, &bytes))
+   if (w->frame_bytes && wdmks_position_bytes(w->stream.handle, &bytes, NULL))
    {
       uint64_t frames = bytes / w->frame_bytes;
       wdmks_clock_sample(w, frames);
@@ -4021,7 +4025,7 @@ static void *wdmks_init(const char *device, unsigned rate,
          RARCH_LOG("[WDM-KS] WaveRT position: register %s, position"
                " property %s.\n",
                w->rt_pos ? "yes" : "no",
-               wdmks_position_bytes(w->stream.handle, &probe) ? "yes" : "no");
+               wdmks_position_bytes(w->stream.handle, &probe, NULL) ? "yes" : "no");
       }
       RARCH_LOG("[WDM-KS] WaveRT loop of %u bytes, %u ms; %u ms held"
             " ahead of the hardware%s.\n",
@@ -4277,7 +4281,7 @@ typedef struct
    bool             rt_have_last;
    bool             rt_pos_wide;
    bool             rt_barrier;
-   retro_atomic_int_t packet_failed;
+   retro_atomic_int_t capture_failed;
    bool             retry_capture_packet; /* consumed packet still needs resubmission */
    bool             prepared; /* pin has reached PAUSE at least once */
    bool             running;
@@ -4442,7 +4446,7 @@ static bool wdmks_mic_packet_submit(wdmks_mic_t *m, wdmks_packet_t *p)
       return true;
    }
    if (error == ERROR_DEVICE_NOT_CONNECTED)
-      retro_atomic_store_release_int(&m->packet_failed, 1);
+      retro_atomic_store_release_int(&m->capture_failed, 1);
    return false;
 }
 
@@ -4465,7 +4469,7 @@ static bool wdmks_mic_packets_drain(wdmks_mic_t *m)
 {
    unsigned i;
 
-   if (retro_atomic_load_acquire_int(&m->packet_failed))
+   if (retro_atomic_load_acquire_int(&m->capture_failed))
       return false;
    if (m->retry_capture_packet && !wdmks_mic_requeue(m))
       return false;
@@ -4484,7 +4488,7 @@ static bool wdmks_mic_packets_drain(wdmks_mic_t *m)
          if (GetLastError() == ERROR_IO_INCOMPLETE)
             return true;
          /* Leave the packet pending for cancellation and reclaim at close. */
-         retro_atomic_store_release_int(&m->packet_failed, 1);
+         retro_atomic_store_release_int(&m->capture_failed, 1);
          return false;
       }
       bytes = p->header.DataUsed;
@@ -4527,7 +4531,8 @@ static bool wdmks_mic_rt_sample(wdmks_mic_t *m)
    else
    {
       uint64_t bytes;
-      if (!wdmks_position_bytes(m->stream.handle, &bytes))
+      if (retro_atomic_load_acquire_int(&m->capture_failed)
+            || !wdmks_position_bytes(m->stream.handle, &bytes, &m->capture_failed))
          return false;
       v = wdmks_rt_byte_offset(bytes, m->rt_size);
    }
@@ -4709,7 +4714,7 @@ static bool wdmks_mic_start(void *driver_context, void *mic_context)
    unsigned     i;
 
    (void)driver_context;
-   if (!m || retro_atomic_load_acquire_int(&m->packet_failed))
+   if (!m || retro_atomic_load_acquire_int(&m->capture_failed))
       return false;
    if (m->running)
       return true;
@@ -4757,7 +4762,7 @@ static bool wdmks_mic_alive(const void *driver_context, const void *mic_context)
 {
    const wdmks_mic_t *m = (const wdmks_mic_t*)mic_context;
    (void)driver_context;
-   return m && m->running && !retro_atomic_load_acquire_int(&m->packet_failed);
+   return m && m->running && !retro_atomic_load_acquire_int(&m->capture_failed);
 }
 
 static bool wdmks_mic_use_float(const void *driver_context,
@@ -4866,7 +4871,7 @@ static void *wdmks_mic_open(void *driver_context, const char *device,
       wdmks_devices_free(devices, count);
       return NULL;
    }
-   retro_atomic_int_init(&m->packet_failed, 0);
+   retro_atomic_int_init(&m->capture_failed, 0);
    m->stream.handle = INVALID_HANDLE_VALUE;
    m->filter        = INVALID_HANDLE_VALUE;
 
