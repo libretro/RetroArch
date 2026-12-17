@@ -12,6 +12,7 @@
 struct rpdf_page
 {
    unsigned object;
+   unsigned rotation;
    const char *media_box;
 };
 
@@ -103,19 +104,37 @@ static int rpdf_stream_length(const rpdf_t *p, const char *dict, unsigned *lengt
 }
 
 static int rpdf_walk(rpdf_t *p, unsigned id, unsigned depth,
-      unsigned char *seen, const char *inherited_box)
+      unsigned char *seen, const char *inherited_box, unsigned rotation)
 {
    const char *obj = rpdf_object(p,id), *kids;
    const char *media_box;
+   const char *angle;
    if (!obj || depth > 64 || seen[id]) return 0;
    seen[id] = 1;
    media_box = rpdf_field(obj,"/MediaBox");
    if (!media_box)
       media_box = inherited_box;
+   angle = rpdf_field(obj, "/Rotate");
+   if (angle)
+   {
+      unsigned degrees;
+      int negative = *angle == '-';
+      if (negative || *angle == '+')
+         angle++;
+      if (!rpdf_number(&angle, &degrees) || degrees % 90)
+         return 0;
+      angle = rpdf_space(angle);
+      if (*angle != '/' && *angle != '>')
+         return 0;
+      rotation = degrees % 360;
+      if (negative && rotation)
+         rotation = 360 - rotation;
+   }
    kids = rpdf_field(obj,"/Kids");
    if (!kids)
    {
       if (!rpdf_field(obj,"/Contents")) return 0;
+      p->page[p->pages].rotation = rotation;
       p->page[p->pages].object = id;
       p->page[p->pages].media_box = media_box;
       p->pages++;
@@ -125,7 +144,7 @@ static int rpdf_walk(rpdf_t *p, unsigned id, unsigned depth,
    while (*(kids = rpdf_space(kids)) != ']')
    {
       unsigned child;
-      if (!rpdf_reference(&kids,&child) || !rpdf_walk(p,child,depth+1,seen,media_box)) return 0;
+      if (!rpdf_reference(&kids,&child) || !rpdf_walk(p,child,depth+1,seen,media_box,rotation)) return 0;
    }
    return 1;
 }
@@ -179,7 +198,7 @@ rpdf_t *rpdf_open(const char *path)
        !(s = strstr(s,"/Root"))) goto fail;
    s += 5;
    if (!rpdf_reference(&s,&root) || !(s = rpdf_field(rpdf_object(p,root),"/Pages")) ||
-       !rpdf_reference(&s,&root) || !rpdf_walk(p,root,0,seen,NULL) || !p->pages) goto fail;
+       !rpdf_reference(&s,&root) || !rpdf_walk(p,root,0,seen,NULL,0) || !p->pages) goto fail;
    free(seen);
    filestream_close(f);
    return p;
@@ -370,6 +389,35 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
       n=0;
    }
    if (n) goto fail;
+   if (p->page[page].rotation == 180)
+   {
+      unsigned i, count = w * h;
+      for (i = 0; i < count / 2; i++)
+      {
+         uint32_t tmp = pixels[i];
+         pixels[i] = pixels[count - 1 - i];
+         pixels[count - 1 - i] = tmp;
+      }
+   }
+   else if (p->page[page].rotation)
+   {
+      unsigned x, y;
+      uint32_t *rotated = (uint32_t*)malloc(w*h*sizeof(*rotated));
+      if (!rotated)
+         goto fail;
+      for (y = 0; y < h; y++)
+         for (x = 0; x < w; x++)
+         {
+            unsigned dst = p->page[page].rotation == 90
+                  ? x*h + h-1-y : (w-1-x)*h + y;
+            rotated[dst] = pixels[y*w+x];
+         }
+      free(pixels);
+      pixels = rotated;
+      x = w;
+      w = h;
+      h = x;
+   }
    *width=(int)w;
    *height=(int)h;
    free(decoded);
