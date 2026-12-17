@@ -465,6 +465,8 @@ typedef struct
    /* Navigation bar icon colours */
    float nav_bar_icon_active[16];
    float nav_bar_indicator[16];
+   float row_hover_color[16];
+   float nav_hover_color[16];
    float nav_bar_icon_passive[16];
    float nav_bar_icon_disabled[16];
    /* Misc. colours */
@@ -764,6 +766,7 @@ typedef struct materialui_handle
 
    /* Touch feedback animation parameters */
    uintptr_t touch_feedback_node;
+   unsigned mouse_hover_row; /* One-based; zero when outside a row. */
    unsigned touch_feedback_selection;
 
    unsigned thumbnail_width_max;
@@ -2196,6 +2199,8 @@ static void materialui_prepare_colors(
             (float)m->alpha);
    }
 
+   hex32_to_rgba_normalized(current_theme->list_text, mui->colors.row_hover_color, 0.08f);
+   hex32_to_rgba_normalized(current_theme->nav_bar_icon_passive, mui->colors.nav_hover_color, 0.08f);
    /* M3 pairs a secondary container with its own foreground colour. */
    hex32_to_rgba_normalized(color_theme == MATERIALUI_THEME_MATERIALUI
          ? 0xE8DEF8 : current_theme->nav_bar_icon_active,
@@ -5211,6 +5216,14 @@ static bool materialui_get_selected_thumbnails(
       gfx_thumbnail_t **primary_thumbnail,
       gfx_thumbnail_t **secondary_thumbnail);
 
+static bool materialui_mouse_hover(const materialui_handle_t *mui)
+{
+   return mui->pointer.type == MENU_POINTER_MOUSE && !mui->pointer_blocked
+         && !mui->transition_alpha_lock && !mui->pointer_press_active
+         && !(mui->pointer.flags & (MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED))
+         && !(mui->flags & (MUI_FLAG_SCROLLBAR_DRAGGED | MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS));
+}
+
 /* The menu driver dispatches stationary taps and holds at the
  * press origin. Keep their feedback on that same target even if
  * the pointer crosses a divider below the drag threshold. */
@@ -5304,6 +5317,7 @@ static void materialui_render(void *data,
    if (!mui || !list)
       return;
 
+   mui->mouse_hover_row = 0;
    menu_media_controls_settings_iterate(&mui->media);
    /* The viewer may fail to reopen or be dismissed before its media
     * loads. Stop waiting so browser previews can follow selection again. */
@@ -5776,6 +5790,8 @@ static void materialui_render(void *data,
             {
                /* Pointer selection is always updated */
                menu_input->ptr = (unsigned)i;
+               if (materialui_mouse_hover(mui))
+                  mui->mouse_hover_row = (unsigned)i + 1;
 
                /* If pointer is pressed and stationary... */
                if (       (mui->pointer.flags & MENU_INP_PTR_FLG_PRESSED)
@@ -8114,7 +8130,7 @@ static void materialui_render_selection_highlight(
             video_dims, highlight_color, NULL);
 
       /* Draw shadow, if required */
-      if (mui->flags & MUI_FLAG_SHOW_SELECTION_MARKER_SHADOW)
+      if (shadow_top_colour && (mui->flags & MUI_FLAG_SHOW_SELECTION_MARKER_SHADOW))
       {
          gfx_display_draw_quad(
                p_disp,
@@ -8662,9 +8678,12 @@ MUI_NOINLINE static void materialui_render_header(
          TEXT_ALIGN_LEFT, 1.0f, false, 0.0f, false);
 }
 
+static int materialui_nav_tab_at(const materialui_handle_t *mui,
+      unsigned x, unsigned y);
+
 static void materialui_draw_destination(materialui_handle_t *mui,
       gfx_display_t *disp, void *userdata, unsigned dims,
-      uintptr_t texture, bool active, float cx, float cy,
+      uintptr_t texture, unsigned tab_index, bool active, float cx, float cy,
       unsigned width, unsigned height, math_matrix_4x4 *mat)
 {
    /* Fit the M3 64 x 32 indicator and 24-unit icon inside the
@@ -8673,14 +8692,19 @@ static void materialui_draw_destination(materialui_handle_t *mui,
    unsigned h = MAX(1U, size * 3 / 4);
    unsigned icon_size = MAX(1U, h * 3 / 4);
    float *icon_color = mui->colors.nav_bar_icon_passive;
-   if (active)
+   bool hovered = !active && materialui_mouse_hover(mui)
+         && materialui_nav_tab_at(mui, VIDEO_POS_X(mui->pointer.pos),
+               VIDEO_POS_Y(mui->pointer.pos)) == (int)tab_index;
+   if (active || hovered)
    {
       unsigned w = MAX(h, MIN(h * 2, width * 9 / 10));
-      icon_color = mui->color_theme == MATERIALUI_THEME_MATERIALUI
-            ? mui->colors.nav_bar_icon_active : mui->colors.nav_bar_background;
+      if (active)
+         icon_color = mui->color_theme == MATERIALUI_THEME_MATERIALUI
+               ? mui->colors.nav_bar_icon_active : mui->colors.nav_bar_background;
       materialui_draw_indicator(mui, disp, userdata, dims,
             (int)(cx - w * 0.5f), (int)(cy - h * 0.5f), w, h,
-            h * MUI_CORNER / MUI_MASK_SIZE, mui->colors.nav_bar_indicator);
+            h * MUI_CORNER / MUI_MASK_SIZE,
+            active ? mui->colors.nav_bar_indicator : mui->colors.nav_hover_color);
    }
    materialui_draw_icon(userdata, disp, dims, icon_size, texture,
          cx - icon_size * 0.5f, cy - icon_size * 0.5f, 0, 1,
@@ -8768,7 +8792,7 @@ static void materialui_render_nav_bar_bottom(materialui_handle_t *mui,
    {
       materialui_nav_bar_menu_tab_t *tab = &mui->nav_bar.menu_tabs[i];
       materialui_draw_destination(mui, p_disp, userdata, video_dims,
-            tex_list[tab->texture_index], i == mui->nav_bar.active_menu_tab_index,
+            tex_list[tab->texture_index], (unsigned)i + 1, i == mui->nav_bar.active_menu_tab_index,
             ((float)i + 1.5f) * tab_width, nav_bar_y + nav_bar_height * 0.5f, tab_width, nav_bar_height, mymat);
    }
 }
@@ -8852,7 +8876,7 @@ static void materialui_render_nav_bar_right(materialui_handle_t *mui,
    {
       materialui_nav_bar_menu_tab_t *tab = &mui->nav_bar.menu_tabs[i];
       materialui_draw_destination(mui, p_disp, userdata, video_dims,
-            tex_list[tab->texture_index], i == mui->nav_bar.active_menu_tab_index,
+            tex_list[tab->texture_index], (unsigned)i + 1, i == mui->nav_bar.active_menu_tab_index,
             nav_bar_x + nav_bar_width * 0.5f, ((float)i + 1.5f) * tab_height, nav_bar_width, tab_height, mymat);
    }
 }
@@ -9878,6 +9902,12 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
          userdata,
          video_info->dims,
          header_height, list_x_offset);
+
+   if (mui->mouse_hover_row && mui->mouse_hover_row - 1 != selection
+         && materialui_mouse_hover(mui) && mui->transition_alpha >= 1.0f)
+      materialui_render_selection_highlight(mui, p_disp, userdata, video_info->dims,
+            header_height, list_x_offset, mui->mouse_hover_row - 1,
+            mui->colors.row_hover_color, NULL, NULL);
 
    /* Draw 'short press' touch feedback highlight */
    materialui_render_entry_touch_feedback(
@@ -13038,22 +13068,39 @@ static int materialui_pointer_down(void *userdata,
       int drag_margin_horz;
       int drag_margin_vert;
 
-      /* Determine horizontal width of scrollbar
-       * 'grab box' */
-      drag_margin_horz = 2 * (int)mui->margin;
-      /* > If this is a landscape layout with navigation
-       *   bar on the right, and landscape optimisations
-       *   are disabled (or inhibited due to insufficient
-       *   screen width), need to increase 'grab box' size
-       *   (otherwise the active region is too close to the
-       *   navigation bar) */
-      if (     (!(mui->flags & MUI_FLAG_IS_PORTRAIT))
-            &&   (mui->flags & MUI_FLAG_LAST_AUTO_ROTATE_NAVBAR))
+      if (menu_st->input_state.pointer.type == MENU_POINTER_MOUSE)
       {
-         if (mui->landscape_optimization.border_width <= mui->margin)
-            drag_margin_horz += (int)mui->margin;
-         else if (mui->landscape_optimization.border_width <= 2 * mui->margin)
-            drag_margin_horz += (int)((2 * mui->margin) - mui->landscape_optimization.entry_margin);
+         /* Leave nearby row controls clickable with a precision pointer. */
+         drag_margin_horz = MAX(1, (int)mui->scrollbar.width / 2);
+         drag_margin_vert = drag_margin_horz;
+      }
+      else
+      {
+         /* Determine horizontal width of scrollbar
+          * 'grab box' */
+         drag_margin_horz = 2 * (int)mui->margin;
+         /* > If this is a landscape layout with navigation
+          *   bar on the right, and landscape optimisations
+          *   are disabled (or inhibited due to insufficient
+          *   screen width), need to increase 'grab box' size
+          *   (otherwise the active region is too close to the
+          *   navigation bar) */
+         if (     (!(mui->flags & MUI_FLAG_IS_PORTRAIT))
+               &&   (mui->flags & MUI_FLAG_LAST_AUTO_ROTATE_NAVBAR))
+         {
+            if (mui->landscape_optimization.border_width <= mui->margin)
+               drag_margin_horz += (int)mui->margin;
+            else if (mui->landscape_optimization.border_width <= 2 * mui->margin)
+               drag_margin_horz += (int)((2 * mui->margin) - mui->landscape_optimization.entry_margin);
+         }
+
+         /* Determine vertical height of scrollbar
+          * 'grab box' */
+         drag_margin_vert = 2 * (int)mui->margin;
+         /* > If scrollbar is very short, increase 'grab
+          *   box' size */
+         if (mui->scrollbar.height < mui->margin)
+            drag_margin_vert += (int)(mui->margin - mui->scrollbar.height);
       }
 
       /* Check whether pointer X position is within
@@ -13061,14 +13108,6 @@ static int materialui_pointer_down(void *userdata,
       if (   ((int)x < mui->scrollbar.x - drag_margin_horz)
           || ((int)x > mui->scrollbar.x + (int)mui->scrollbar.width))
          return 0;
-
-      /* Determine vertical height of scrollbar
-       * 'grab box' */
-      drag_margin_vert = 2 * (int)mui->margin;
-      /* > If scrollbar is very short, increase 'grab
-       *   box' size */
-      if (mui->scrollbar.height < mui->margin)
-         drag_margin_vert += (int)(mui->margin - mui->scrollbar.height);
 
       /* Check whether pointer Y position is within
        * scrollbar 'grab box' */
