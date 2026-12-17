@@ -154,6 +154,8 @@ typedef struct pl_thumb_match
    const char *explicit_db;   /* Borrowed from the held playlist rows */
    unsigned collection_system;
    unsigned explicit_system;
+   unsigned core_system; /* Task-local index, never transferred with cores */
+   const pl_thumb_match_core_t *resolved_core;
    pl_thumb_match_core_t *cores;
    struct RDIR *dir;
    gfx_thumbnail_match_index_t *index;
@@ -222,19 +224,6 @@ static void pl_thumb_match_cores_free(pl_thumb_match_core_t *cores,
       free(cores[i].db_name);
    }
    free(cores);
-}
-
-/* The push's lookup for @core_path, or NULL: it made none. */
-static const pl_thumb_match_core_t *pl_thumb_match_core(
-      const pl_thumb_match_t *m, const char *core_path)
-{
-   size_t i;
-   if (!core_path)
-      core_path = "";
-   for (i = 0; i < m->core_count; i++)
-      if (string_is_equal(m->cores[i].core_path, core_path))
-         return &m->cores[i];
-   return NULL;
 }
 
 static bool pl_thumb_match_within(void *ud)
@@ -892,6 +881,7 @@ static void pl_thumb_match_key(pl_thumb_match_t *m)
    pl_thumb_match_entry_t *e;
    const char *db_name;
    const playlist_lend_row_t *entry;
+   const pl_thumb_match_core_t *core = NULL;
    bool explicit_system;
 
    if (m->pos >= m->lend->count)
@@ -935,20 +925,31 @@ static void pl_thumb_match_key(pl_thumb_match_t *m)
    }
    else
    {
-      const pl_thumb_match_core_t *core =
-         pl_thumb_match_core(m, entry->core_path);
-      if (!core)
+      const char *path = entry->core_path ? entry->core_path : "";
+      size_t j;
+      if (m->resolved_core && string_is_equal(m->resolved_core->core_path, path))
+      {
+         db_name = m->resolved_core->db_name;
+         i       = m->core_system;
+         goto system_ready;
+      }
+      for (j = 0; j < m->core_count; j++)
+         if (string_is_equal(m->cores[j].core_path, path))
+            break;
+      if (j == m->core_count)
          return;
+      core = &m->cores[j];
       db_name = core->db_name;
    }
    /* Only history/favourites without an explicit database can fall
     * back to the content folder. That result depends on the row. */
-   if (!gfx_thumbnail_system_name(m->name, sizeof(m->name), db_name)
-         && (explicit_system
-            || (m->flags & PL_THUMB_MATCH_FLAG_COLLECTION)
-            || !fill_pathname_parent_dir_name(m->name, entry->path,
-                  sizeof(m->name))))
-      return;
+   if (!gfx_thumbnail_system_name(m->name, sizeof(m->name), db_name))
+   {
+      if (!core || !fill_pathname_parent_dir_name(m->name, entry->path,
+               sizeof(m->name)))
+         return;
+      core = NULL;
+   }
    for (i = 0; i < m->system_count; i++)
       if (string_is_equal(m->systems[i], m->name))
          break;
@@ -984,6 +985,11 @@ static void pl_thumb_match_key(pl_thumb_match_t *m)
    {
       m->collection_db     = db_name;
       m->collection_system = i;
+   }
+   else if (core)
+   {
+      m->resolved_core = core;
+      m->core_system   = i;
    }
 system_ready:
    e         = &m->entries[m->entry_count++];

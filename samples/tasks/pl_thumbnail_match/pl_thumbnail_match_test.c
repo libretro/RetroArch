@@ -3717,6 +3717,46 @@ static void lane_repeated_database(void)
 }
 #endif
 
+static void lane_history_system(void)
+{
+   pl_thumb_match_t *m = (pl_thumb_match_t*)calloc(1, sizeof(*m));
+   pl_thumb_match_core_t cores[] = {{"folder", NULL}, {"named", "NES.rdb"}};
+   playlist_lend_row_t rows[4] = {0};
+   playlist_lend_t lend = {0};
+   pl_thumb_match_entry_t entries[4] = {0};
+   size_t i;
+   CHECK(m != NULL, "history matcher allocation");
+   if (!m)
+      return;
+   m->cores = cores;
+   m->core_count = 2;
+   m->entries = entries;
+   m->lend = &lend;
+   lend.rows = rows;
+   lend.count = 4;
+   for (i = 0; i < lend.count; i++)
+   {
+      rows[i].path = i < 2 ? "First/game.zip" : "Second/game.zip";
+      rows[i].core_path = (i & 1) ? "named" : "folder";
+      m->name[0] = '\0';
+      pl_thumb_match_key(m);
+   }
+   CHECK(!*m->name && m->entry_count == 4 && m->system_count == 3
+         && entries[0].system == 0 && entries[1].system == 1
+         && entries[2].system == 2 && entries[3].system == 1
+         && string_is_equal(m->systems[0], "First")
+         && string_is_equal(m->systems[1], "NES")
+         && string_is_equal(m->systems[2], "Second"),
+         "reuse named core system while resolving folders per row");
+   for (i = 0; i < m->system_count; i++)
+      free(m->systems[i]);
+   free(m->systems);
+#ifdef HAVE_LIBRETRODB
+   free(m->system_art);
+#endif
+   free(m);
+}
+
 static void lane_collection_system(void)
 {
    pl_thumb_match_t *m = (pl_thumb_match_t*)calloc(1, sizeof(*m));
@@ -3770,6 +3810,7 @@ int main(void)
    lane_repeated_database();
 #endif
    lane_collection_system();
+   lane_history_system();
    lane_cache_lend();
    lane_names();
    lane_table();
