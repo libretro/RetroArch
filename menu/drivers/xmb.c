@@ -3772,6 +3772,7 @@ static void xmb_tab_remember_selection(xmb_handle_t *xmb,
    const char *path;
    const char *label;
    char *new_path, *new_label;
+   bool path_changed, label_changed;
 
    if (!list || selection >= list->size)
       return;
@@ -3784,19 +3785,24 @@ static void xmb_tab_remember_selection(xmb_handle_t *xmb,
       path = "";
    if (!label)
       label = "";
-   if (!string_is_equal(saved->path, path)
-         || !string_is_equal(saved->label, label))
+   path_changed  = !string_is_equal(saved->path, path);
+   label_changed = !string_is_equal(saved->label, label);
+   if (path_changed || label_changed)
    {
-      new_path  = strdup(path);
-      new_label = strdup(label);
+      new_path  = path_changed ? strdup(path) : saved->path;
+      new_label = label_changed ? strdup(label) : saved->label;
       if (!new_path || !new_label)
       {
-         free(new_path);
-         free(new_label);
+         if (path_changed)
+            free(new_path);
+         if (label_changed)
+            free(new_label);
          return;
       }
-      free(saved->path);
-      free(saved->label);
+      if (path_changed)
+         free(saved->path);
+      if (label_changed)
+         free(saved->label);
       saved->path  = new_path;
       saved->label = new_label;
    }
@@ -5722,6 +5728,20 @@ XMB_NOINLINE static void xmb_draw_item_sublabel(
    }
 }
 
+/* The caller owns entry's scratch path until this row finishes drawing. */
+static const char *xmb_content_entry_path(menu_entry_t *entry)
+{
+   char *base = (char*)path_basename(entry->path);
+   char *extension = strrchr(base, '.');
+   if (*base && extension != base)
+   {
+      if (extension)
+         *extension = '\0';
+      return base;
+   }
+   return entry->path;
+}
+
 XMB_NOINLINE static int xmb_draw_item(
       const xmb_draw_ctx_t *ctx,
       size_t i,
@@ -5745,6 +5765,8 @@ XMB_NOINLINE static int xmb_draw_item(
    bool                      shadows_enable = ctx->shadows_enable;
 
    menu_entry_t *entry = &xmb->draw_entry;
+   const char *entry_path;
+   const char *entry_label;
    float icon_x, icon_y, label_offset, gfx_icon_x, gfx_icon_y, gfx_icon_height, gfx_icon_width;
    gfx_animation_ctx_ticker_t ticker;
    gfx_animation_ctx_ticker_smooth_t ticker_smooth;
@@ -5825,7 +5847,6 @@ XMB_NOINLINE static int xmb_draw_item(
 
    MENU_ENTRY_INITIALIZE((*entry));
    entry->flags |= MENU_ENTRY_FLAG_PATH_ENABLED
-                | MENU_ENTRY_FLAG_LABEL_ENABLED
                 | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
                 | MENU_ENTRY_FLAG_VALUE_ENABLED
                 | MENU_ENTRY_FLAG_BASELINE_ENABLED;
@@ -5833,21 +5854,11 @@ XMB_NOINLINE static int xmb_draw_item(
       entry->flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
    menu_entry_get(entry, 0, i, list, true);
    entry_type               = entry->type;
+   /* The list owns this identifier for the synchronous row draw. */
+   entry_label = list->list[i].label ? list->list[i].label : "";
 
-   if (entry_type == FILE_TYPE_CONTENTLIST_ENTRY)
-   {
-      /* Sized to the only thing that can ever be copied in here.
-       * entry->path is char[256]; PATH_MAX_LENGTH is 2048, and this
-       * buffer sits in a frame that is entered once per visible entry
-       * per frame. */
-      char entry_path[sizeof(entry->path)];
-      /* Source from entry->path so the copy never overlaps its own
-       * destination; fortified strlcpy() traps on overlap. */
-      fill_pathname(entry_path, path_basename(entry->path), "",
-            sizeof(entry_path));
-      if (*entry_path)
-         strlcpy(entry->path, entry_path, sizeof(entry->path));
-   }
+   entry_path = entry_type == FILE_TYPE_CONTENTLIST_ENTRY
+         ? xmb_content_entry_path(entry) : entry->path;
 
    /* Only show switch icons with bool type options */
    if (show_switch_icons && entry->setting_type == ST_BOOL)
@@ -5949,7 +5960,7 @@ XMB_NOINLINE static int xmb_draw_item(
    if (*entry->rich_label)
       ticker_str                = entry->rich_label;
    else
-      ticker_str                = entry->path;
+      ticker_str                = entry_path;
 
    if (use_smooth_ticker)
    {
@@ -6039,33 +6050,32 @@ XMB_NOINLINE static int xmb_draw_item(
          video_dims, xmb->font);
 
    /* Entry value */
-   tmp[0]                       = '\0';
-
-   if (use_smooth_ticker)
-   {
-      ticker_smooth.selected    = (i == current);
-      ticker_smooth.field_width = (unsigned)value_width;
-      ticker_smooth.src_str     = entry->value;
-      ticker_smooth.dst_str     = tmp;
-      ticker_smooth.dst_str_len = sizeof(tmp);
-
-      if (*entry->value)
-         gfx_animation_ticker_smooth(&ticker_smooth);
-   }
-   else
-   {
-      ticker.s                  = tmp;
-      ticker.s_len              = sizeof(tmp);
-      ticker.len                = (unsigned)(value_width / MAX(1.0f, xmb->font_glyph_width));
-      ticker.selected           = (i == current);
-      ticker.str                = entry->value;
-
-      if (*entry->value)
-         gfx_animation_ticker(&ticker);
-   }
-
    if (draw_text_value)
    {
+      tmp[0]                       = '\0';
+
+      if (use_smooth_ticker)
+      {
+         ticker_smooth.selected    = (i == current);
+         ticker_smooth.field_width = (unsigned)value_width;
+         ticker_smooth.src_str     = entry->value;
+         ticker_smooth.dst_str     = tmp;
+         ticker_smooth.dst_str_len = sizeof(tmp);
+
+         if (*entry->value)
+            gfx_animation_ticker_smooth(&ticker_smooth);
+      }
+      else
+      {
+         ticker.s                  = tmp;
+         ticker.s_len              = sizeof(tmp);
+         ticker.len                = (unsigned)(value_width / MAX(1.0f, xmb->font_glyph_width));
+         ticker.selected           = (i == current);
+         ticker.str                = entry->value;
+
+         if (*entry->value)
+            gfx_animation_ticker(&ticker);
+      }
       xmb_draw_text_internal(shadows_enable, xmb, video_info, tmp,
             (float)ticker_x_offset
                   + node->x
@@ -6094,7 +6104,7 @@ XMB_NOINLINE static int xmb_draw_item(
       )
    {
       uintptr_t texture        = xmb_icon_get_id(xmb, ctx->core_node, node,
-            entry->enum_idx, entry->path, entry->label,
+            entry->enum_idx, entry_path, entry_label,
             entry_type, (i == current), entry->flags & MENU_ENTRY_FLAG_CHECKED,
             video_info->menu.input_turbo_bind,
             video_info->menu.input_turbo_button);

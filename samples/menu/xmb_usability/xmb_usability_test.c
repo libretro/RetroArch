@@ -19,6 +19,8 @@
 static unsigned failures;
 static unsigned label_pixels;
 static unsigned value_pixels;
+static const char *test_value = "setting-value";
+static unsigned value_ticker_calls;
 static unsigned label_characters;
 static unsigned value_characters;
 static unsigned info_calls;
@@ -57,6 +59,8 @@ bool xmb_test_ticker(gfx_animation_ctx_ticker_smooth_t *ticker)
 {
    if (string_is_equal(ticker->src_str, "selected-title"))
       label_pixels = ticker->field_width;
+   if (string_is_equal(ticker->src_str, test_value))
+      value_ticker_calls++;
    if (string_is_equal(ticker->src_str, "setting-value"))
       value_pixels = ticker->field_width;
    strlcpy(ticker->dst_str, ticker->src_str, ticker->dst_str_len);
@@ -68,6 +72,8 @@ bool xmb_test_basic_ticker(gfx_animation_ctx_ticker_t *ticker)
 {
    if (string_is_equal(ticker->str, "selected-title"))
       label_characters = ticker->len;
+   if (string_is_equal(ticker->str, test_value))
+      value_ticker_calls++;
    if (string_is_equal(ticker->str, "setting-value"))
       value_characters = ticker->len;
    strlcpy(ticker->s, ticker->str, ticker->s_len);
@@ -123,7 +129,7 @@ static size_t xmb_test_value(file_list_t *list, unsigned *spacing,
    (void)index;
    (void)label;
    strlcpy(newpath, path, path_length);
-   return strlcpy(value, "setting-value", value_length);
+   return strlcpy(value, test_value, value_length);
 }
 
 static void xmb_test_memory(xmb_handle_t *xmb, file_list_t *list)
@@ -166,6 +172,65 @@ static void xmb_test_memory(xmb_handle_t *xmb, file_list_t *list)
    list->size = 2;
 }
 
+static void xmb_test_borrowed_paths(void)
+{
+   static const char *paths[] = {
+      "/folder/game.ext", "/folder/game", "/folder/.hidden",
+      "/folder/.hidden.ext", "/folder/", "archive.tar.gz", "", "."
+   };
+   static menu_entry_t entry;
+   char expected[sizeof(entry.path)];
+   unsigned i;
+   for (i = 0; i < sizeof(paths) / sizeof(paths[0]); i++)
+   {
+      const char *view;
+      strlcpy(entry.path, paths[i], sizeof(entry.path));
+      fill_pathname(expected, path_basename(paths[i]), "", sizeof(expected));
+      if (!*expected)
+         strlcpy(expected, paths[i], sizeof(expected));
+      view = xmb_content_entry_path(&entry);
+      CHECK(string_is_equal(view, expected), "borrowed path must preserve basename/extension display rules");
+      CHECK(view >= entry.path && view < entry.path + sizeof(entry.path),
+            "display path must borrow draw-entry storage rather than another buffer");
+      if (i == 0)
+         CHECK(view == entry.path + STRLEN_CONST("/folder/"),
+               "directory prefix must be skipped by a view, without compacting the path");
+   }
+}
+
+static void xmb_test_snapshot_storage(xmb_handle_t *xmb)
+{
+   file_list_t list;
+   xmb_tab_selection_t *saved;
+   char *unchanged;
+   memset(&list, 0, sizeof(list));
+   file_list_append(&list, "game-a", "title-a", FILE_TYPE_PLAIN, 0, 0);
+   xmb_tab_remember_selection(xmb, &list, 0);
+   saved = xmb_tab_selection_get(xmb, false);
+   CHECK(saved != NULL, "selection snapshot exists");
+   if (saved)
+   {
+      unchanged = saved->path;
+      file_list_set_label_at_offset(&list, 0, "title-b");
+      CHECK(string_is_equal(saved->label, "title-a"), "snapshot must outlive a replaced list label");
+      xmb_tab_remember_selection(xmb, &list, 0);
+      CHECK(saved->path == unchanged && string_is_equal(saved->label, "title-b"),
+            "label-only updates must keep the owned path allocation");
+      unchanged = saved->label;
+      free(list.list[0].path);
+      list.list[0].path = strdup("game-b");
+      CHECK(string_is_equal(saved->path, "game-a"), "snapshot must outlive a replaced list path");
+      xmb_tab_remember_selection(xmb, &list, 0);
+      CHECK(saved->label == unchanged && string_is_equal(saved->path, "game-b"),
+            "path-only updates must keep the owned label allocation");
+      file_list_deinitialize(&list);
+      CHECK(string_is_equal(saved->path, "game-b") && string_is_equal(saved->label, "title-b"),
+            "selection snapshot must retain ownership after list destruction");
+   }
+   else
+      file_list_deinitialize(&list);
+}
+
 static void xmb_test_render(xmb_handle_t *xmb, file_list_t *list)
 {
    xmb_node_t node;
@@ -185,6 +250,7 @@ static void xmb_test_render(xmb_handle_t *xmb, file_list_t *list)
    list->list[1].userdata = &node;
    list->list[1].actiondata = &cbs;
    cbs.action_get_value = xmb_test_value;
+   file_list_set_label_at_offset(list, 1, "internal-render-label");
    ctx.xmb = xmb;
    ctx.list = list;
    ctx.menu_st = menu_state_get_ptr();
@@ -209,6 +275,7 @@ static void xmb_test_render(xmb_handle_t *xmb, file_list_t *list)
    video.menu.xmb_vertical_fade_factor = 100;
    ctx.video_dims = VIDEO_SCALE_PACK(400, 240);
    xmb_draw_item(&ctx, 1, 0);
+   CHECK(!*xmb->draw_entry.label, "rendering must not copy the list-owned icon identifier into entry scratch");
    CHECK(node.alpha == 0.6f && node.label_alpha == 0.8f,
          "drawing must not write animation subjects");
    CHECK(measured_alpha > 0 && measured_alpha < node.label_alpha,
@@ -235,6 +302,15 @@ static void xmb_test_render(xmb_handle_t *xmb, file_list_t *list)
    xmb_draw_item(&ctx, 1, 0);
    CHECK(label_characters == 8 && value_characters == 4,
          "wide glyphs must receive a conservative basic ticker budget");
+   test_value = "(DIR)";
+   video.menu.flags = VIDEO_MENU_FLAG_TICKER_SMOOTH;
+   value_ticker_calls = 0;
+   xmb_draw_item(&ctx, 1, 0);
+   CHECK(value_ticker_calls == 0, "icon-only values must not produce intermediate smooth ticker text");
+   video.menu.flags = 0;
+   xmb_draw_item(&ctx, 1, 0);
+   CHECK(value_ticker_calls == 0, "icon-only values must not produce intermediate basic ticker text");
+   test_value = "setting-value";
    list->list[1].userdata = NULL;
    list->list[1].actiondata = NULL;
 }
@@ -473,6 +549,8 @@ int main(int argc, char **argv)
    file_list_append(&list, "other-title", "", FILE_TYPE_PLAIN, 0, 0);
    xmb_test_controls_setting(argc > 1 ? argv[1] : NULL);
    xmb_test_memory(xmb, &list);
+   xmb_test_borrowed_paths();
+   xmb_test_snapshot_storage(xmb);
    xmb_test_render(xmb, &list);
    xmb_test_actions(xmb, &list);
    xmb_free(xmb);
