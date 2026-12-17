@@ -2783,7 +2783,7 @@ static int database_info_list_iterate_new(
  * False when the entry could not be built. */
 static bool task_database_result_add(manual_scan_handle_t *_db,
       database_state_handle_t *db_state, const char *rec_name,
-      uint32_t rec_crc, const char *archive_name)
+      uint32_t rec_crc, const char *archive_name, size_t member_len)
 {
    char entry_lbl[128] = {0};
    char db_playlist_base_str[NAME_MAX_LENGTH];
@@ -2805,20 +2805,17 @@ static bool task_database_result_add(manual_scan_handle_t *_db,
       database_info_get_current_element_name(_db->content_list, _db->content_list_index);
 
    size_t path_len   = entry_path ? strlen(entry_path) : 0;
-   size_t member_len = 0;
-   bool join_member  = archive_name && *archive_name
+   bool join_member  = member_len
          && path_len < PATH_MAX_LENGTH - 1;
 
    /* Build the retained path once, with the same limit as the file
     * browser. Include the member for the multidisk test below. */
    if (path_len >= PATH_MAX_LENGTH)
       path_len = PATH_MAX_LENGTH - 1;
-   if (join_member)
-   {
-      member_len = strlen(archive_name);
-      if (member_len > PATH_MAX_LENGTH - path_len - 2)
-         member_len = PATH_MAX_LENGTH - path_len - 2;
-   }
+   if (!join_member)
+      member_len = 0;
+   else if (member_len > PATH_MAX_LENGTH - path_len - 2)
+      member_len = PATH_MAX_LENGTH - path_len - 2;
    if (!db_crc || !db_path || !(entry_path_str = (char*)malloc(
                path_len + member_len + (join_member ? 2 : 1))))
    {
@@ -3002,7 +2999,8 @@ static enum scan_verdict database_info_list_iterate_found_match(
 
    if (   !db_info_entry
        || !task_database_result_add(_db, db_state, db_info_entry->name,
-            db_info_entry->crc32, archive_name))
+            db_info_entry->crc32, archive_name,
+            archive_name ? strlen(archive_name) : 0))
       return SCAN_VERDICT_ERROR;
    return task_database_matched(_db, db_state);
 }
@@ -3574,6 +3572,7 @@ static enum scan_verdict task_database_archive_end(
    for (; k < m->count; k++)
    {
       const char *member = m->names + m->list[k].name;
+      size_t member_len;
 
       if (!m->list[k].hit)
          continue;
@@ -3586,7 +3585,8 @@ static enum scan_verdict task_database_archive_end(
       }
       /* Its archive#member path would be cut short.  A member
        * database's entry and a disc set's are the archive alone. */
-      if (len + 1 + strlen(member) >= PATH_MAX_LENGTH)
+      member_len = strlen(member);
+      if (len + 1 + member_len >= PATH_MAX_LENGTH)
       {
          if (   !(db_state->flags[m->list[k].hit_db]
                   & DB_STATE_FLAG_ARCHIVE_MEMBER)
@@ -3594,11 +3594,11 @@ static enum scan_verdict task_database_archive_end(
                   && (   compat_strcasestr(name, " (Disk ")
                       || compat_strcasestr(member, " (Disk "))))
             continue;
-         member = NULL;
+         member_len = 0;
       }
       db_state->list_index = m->list[k].hit_db;
       if (!task_database_result_add(_db, db_state, m->list[k].hit_name,
-               m->list[k].hit_crc, member))
+               m->list[k].hit_crc, member, member_len))
          return SCAN_VERDICT_ERROR;
       n++;
    }
@@ -3831,7 +3831,7 @@ static enum scan_verdict task_database_archive_next(
 
       db_state->list_index = mb->hit_db;
       if (!task_database_result_add(_db, db_state, mb->hit_name,
-               mb->hit_crc, NULL))
+               mb->hit_crc, NULL, 0))
          return SCAN_VERDICT_ERROR;
       return task_database_matched(_db, db_state);
    }
