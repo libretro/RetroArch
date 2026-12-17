@@ -194,6 +194,8 @@ typedef struct pl_thumb_match
    libretrodb_scan_t *scan;
    gfx_thumbnail_match_sort_t sort;
    size_t want_count;
+   size_t want_begin;
+   size_t want_end;
    size_t hit_count;
    size_t hit_cap;
    size_t rdb_count;
@@ -299,6 +301,7 @@ static void pl_thumb_match_drop_rdbs(pl_thumb_match_t *m)
       free((void*)m->want);
    m->want       = NULL;
    m->want_count = 0;
+   m->want_begin = m->want_end = 0;
    if (m->system_art != &m->first_art)
       free(m->system_art);
    m->system_art = NULL;
@@ -829,12 +832,31 @@ static void pl_thumb_match_want_sort(pl_thumb_match_t *m)
    m->status  = PL_THUMB_MATCH_RDB;
 }
 
+/* Both the sorted keys and the scan advance in database order.
+ * Select the next range even if opening its database later fails. */
+static void pl_thumb_match_select_rdb(pl_thumb_match_t *m)
+{
+   size_t lo = m->cur_rdb ? m->want_end : 0;
+   size_t hi = m->want_count;
+   m->want_begin = lo;
+   if (m->cur_rdb + 1 < m->rdb_count)
+      while (lo < hi)
+      {
+         size_t mid = lo + (hi - lo) / 2;
+         if (m->want[mid]->rdb <= m->cur_rdb)
+            lo = mid + 1;
+         else
+            hi = mid;
+      }
+   m->want_end = hi;
+}
+
 static const pl_thumb_match_anchor_t *pl_thumb_match_find_anchor(
       const pl_thumb_match_t *m,
       const pl_thumb_match_anchor_t *a)
 {
-   size_t lo = 0;
-   size_t hi = m->want_count;
+   size_t lo = m->want_begin;
+   size_t hi = m->want_end;
    while (lo < hi)
    {
       size_t mid = lo + (hi - lo) / 2;
@@ -959,11 +981,21 @@ static void pl_thumb_match_rdb(pl_thumb_match_t *m)
    }
    if (!m->scan)
    {
-      libretrodb_t *db = libretrodb_new();
+      libretrodb_t *db;
+      pl_thumb_match_select_rdb(m);
+      if (m->want_begin == m->want_end)
+      {
+         m->cur_rdb++;
+         return;
+      }
+      db = libretrodb_new();
       /* The scan reads through a stream of its own */
       if (db && libretrodb_open(m->rdbs[m->cur_rdb], db, false) == 0)
       {
-         m->scan = libretrodb_scan_begin(db, "crc", "serial", NULL, "name");
+         /* Zero CRCs denote serials and sort before every CRC. */
+         m->scan = libretrodb_scan_begin(db,
+               m->want[m->want_end - 1]->crc ? "crc" : NULL,
+               m->want[m->want_begin]->crc ? NULL : "serial", NULL, "name");
          libretrodb_close(db);
       }
       libretrodb_free(db);

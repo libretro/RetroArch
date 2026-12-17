@@ -3893,6 +3893,37 @@ static void lane_repeated_database(void)
          && entries[0].anchor.rdb == 0 && entries[1].anchor.rdb == 0
          && entries[2].anchor.rdb == 1 && entries[3].anchor.rdb == 0,
          "distinct databases sharing one artwork system");
+   m->pos = lend.count;
+   pl_thumb_match_key(m);
+   while (m->status == PL_THUMB_MATCH_WANT_SORT)
+      pl_thumb_match_want_sort(m);
+   for (i = 0; i < 4; i++)
+   {
+      m->cur_rdb = (unsigned)i;
+      pl_thumb_match_select_rdb(m);
+      CHECK(m->want_begin == (i ? i + 4 : 0) && m->want_end == i + 5,
+            "database %u has its own sorted range", (unsigned)i);
+      CHECK(pl_thumb_match_find_anchor(m, &entries[0].anchor)
+            == (i ? NULL : &entries[0].anchor),
+            "only first database sees its CRC");
+   }
+   /* Reuse the two serial keys with an empty database between them. */
+   m->want[0] = &entries[1].anchor;
+   m->want[1] = &entries[3].anchor;
+   entries[3].anchor.rdb = 2;
+   m->want_count = 2;
+   m->rdb_count = 3;
+   m->cur_rdb = 0;
+   pl_thumb_match_select_rdb(m);
+   m->cur_rdb = 1;
+   pl_thumb_match_rdb(m);
+   CHECK(m->cur_rdb == 2 && !m->scan && m->want_begin == 1 && m->want_end == 1,
+         "skip an empty database range");
+   pl_thumb_match_select_rdb(m);
+   CHECK(m->want_begin == 1 && m->want_end == 2
+         && pl_thumb_match_find_anchor(m, &entries[3].anchor) == &entries[3].anchor,
+         "serial-only range after an empty database");
+   m->rdb_count = 4;
    m->system_art = NULL;
    pl_thumb_match_drop_rdbs(m);
    m->system_art = &art;
@@ -4433,6 +4464,7 @@ static void lane_borrow_hit_anchor(void)
    m.entries[1].anchor.crc = 1;
    m.want[1] = &m.entries[1].anchor;
    m.want_count = 2;
+   pl_thumb_match_select_rdb(&m);
    ctx.m = &m;
    ctx.oom = false;
    strlcpy(m.dir_database, "db", sizeof(m.dir_database));
@@ -4495,6 +4527,7 @@ static void lane_cancel_hit_merge(void)
       m.entries[i].anchor.crc = (uint32_t)(count - i);
       m.want[0] = &m.entries[i].anchor;
       m.want_count = 1;
+      pl_thumb_match_select_rdb(&m);
       CHECK(pl_thumb_match_add_hit(&m, "hit", 3, &title, m.want[0]), "add hit");
    }
    pl_thumb_match_rdb(&m);
