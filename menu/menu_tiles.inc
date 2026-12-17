@@ -32,6 +32,15 @@ static uintptr_t tiles_return_path;
 static size_t tiles_first_row;
 static size_t tiles_column_offset;
 
+/* Bound the history independently of directory size and nesting depth. */
+#define MENU_TILES_HISTORY 16
+static struct menu_tile_position
+{
+   uintptr_t path;
+   size_t first_row, total;
+   unsigned dims;
+} tiles_history[MENU_TILES_HISTORY];
+
 /* A row entering the viewport reuses the slots of the row leaving it.
  * Thumbnail callbacks retain their original addresses while scrolling. */
 static unsigned menu_tile_slot(const menu_tile_page_t *page, unsigned i)
@@ -74,6 +83,7 @@ void menu_tiles_reset(void)
    tiles_press = -1;
    tiles_path = 0;
    tiles_return_path = 0;
+   memset(tiles_history, 0, sizeof(tiles_history));
    menu_tiles_publish();
 }
 
@@ -317,6 +327,26 @@ bool menu_tiles_update(unsigned dims, bool blocked)
    unit = MAX(32, MIN(w/(h >= w ? 8 : 6), h/13));
    changed = !tiles.grid || dims != tiles.dims || tiles_path != (uintptr_t)path
          || tiles.total != list->size;
+   if (tiles.grid && tiles_path != (uintptr_t)path)
+   {
+      file_list_t *stack = MENU_LIST_GET(st->entries.list, 0);
+      size_t depth = stack->size - 1;
+      struct menu_tile_position *pos = &tiles_history[depth % MENU_TILES_HISTORY];
+      if (pos->path == (uintptr_t)path && pos->dims == dims && pos->total == list->size)
+      {
+         tiles_first_row = pos->first_row;
+         restore = true;
+      }
+      pos->path = 0;
+      if (depth && (uintptr_t)stack->list[depth-1].path == tiles_path)
+      {
+         pos = &tiles_history[(depth-1) % MENU_TILES_HISTORY];
+         pos->path = tiles_path;
+         pos->first_row = tiles_first_row;
+         pos->total = tiles.total;
+         pos->dims = tiles.dims;
+      }
+   }
    tiles.available = true;
    tiles.dims = dims;
    tiles.header = unit;
