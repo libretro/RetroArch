@@ -41,8 +41,16 @@ $(TARGET): $(SOURCES) $(HEADERS)
 subtitle_srt_fault_test: subtitle_srt_fault_test.c $(SUBTITLE_SOURCES) $(HEADERS)
 	$(CC) $(CFLAGS) $< -o $@ $(LDFLAGS)
 
-subtitle_ass_test: subtitle_ass_test.c ../../gfx/font/rtt_fonts.h $(SUBTITLE_SOURCES) $(HEADERS) $(ROOT)/formats/subtitle/rsubtitle_ass.c $(ROOT)/include/formats/rsubtitle_ass.h $(ROOT)/gfx/font/rtt.c
-	$(CC) $(CFLAGS) $< $(SUBTITLE_SOURCES) $(ROOT)/formats/subtitle/rsubtitle_ass.c $(ROOT)/gfx/font/rtt.c -o $@ $(LDFLAGS) -lm
+# encoding_utf uses the SDK boolean.h mapping to Clang's _Bool.
+ifneq ($(findstring clang,$(shell $(CC) --version 2>/dev/null)),)
+subtitle_ass_test: CFLAGS += -Wno-c99-extensions
+endif
+ASS_SOURCES := $(SUBTITLE_SOURCES) $(ROOT)/formats/subtitle/rsubtitle_ass.c \
+               $(ROOT)/gfx/font/rtt.c $(ROOT)/encodings/encoding_utf.c \
+               $(ROOT)/compat/compat_strl.c
+subtitle_ass_test: subtitle_ass_test.c ../../gfx/font/rtt_fonts.h $(ASS_SOURCES) \
+                   $(HEADERS) $(ROOT)/include/formats/rsubtitle_ass.h
+	$(CC) $(CFLAGS) $< $(ASS_SOURCES) -o $@ $(LDFLAGS) -lm
 
 check: all
 	./subtitle_ass_test

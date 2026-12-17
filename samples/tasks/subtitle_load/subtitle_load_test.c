@@ -38,6 +38,7 @@
 #include <retro_timers.h>
 #include "../../../tasks/task_subtitle.h"
 #include <formats/rsubtitle_vtt.h>
+#include "../../../libretro-common/samples/gfx/font/rtt_fonts.h"
 
 static retro_atomic_int_t embedded_read_bytes;
 int64_t subtitle_test_filestream_read_real(RFILE *stream, void *data, int64_t length);
@@ -296,6 +297,16 @@ static void embedded(const char *path, bool threaded)
          && cue->end_us == 1200000 - shift_us);
    assert(!strcmp(cue->text, getenv("SUBTITLE_EXPECT_UTF16")
             ? "Z\360\237\230\200" : "first caf\303\251"));
+   if (getenv("SUBTITLE_EXPECT_FONT"))
+   {
+      size_t size = 0;
+      const uint8_t *font = rsubtitle_ass_font(track, "Test Face", &size);
+      assert(font && size == sizeof(rtt_test_ttf) + 65536);
+      assert(!memcmp(font, rtt_test_ttf, sizeof(rtt_test_ttf)));
+      assert(!font[size - 1]);
+      assert(!rsubtitle_ass_font(track, "cover", &size));
+      puts("PASS: Matroska font retained after closing sparse input");
+   }
    if (getenv("SUBTITLE_EXPECT_ASS"))
    {
       size_t index;

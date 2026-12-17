@@ -133,6 +133,44 @@ static unsigned ass_fold(unsigned c)
    return c >= 'A' && c <= 'Z' ? c + 32 : c;
 }
 
+uint8_t *rsubtitle_ass_reserve_font(rsubtitle_srt_t *track,
+      const char *name, size_t size)
+{
+   size_t length;
+   struct ass_font_data *font;
+   if (!track || !track->ass || !track->spans || track->span_cursor
+         || track->font_count >= 32 || !name || !*name || !size
+         || size > RSUBTITLE_SRT_MAX_INPUT - track->font_bytes)
+      return NULL;
+   length = strlen(name);
+   if (length > 255) return NULL;
+   if (!track->fonts)
+      track->fonts = (struct ass_font_data*)calloc(32, sizeof(*track->fonts));
+   if (!track->fonts) return NULL;
+   font = &track->fonts[track->font_count];
+   font->data = (uint8_t*)malloc(size + length + 1);
+   if (!font->data) return NULL;
+   font->size = size;
+   font->name = (char*)font->data + size;
+   memcpy(font->name, name, length + 1);
+   track->font_count++;
+   track->font_bytes += size;
+   return font->data;
+}
+
+const uint8_t *rsubtitle_ass_next_font(const rsubtitle_srt_t *track,
+      unsigned *index, size_t *size)
+{
+   while (*index < track->font_count)
+   {
+      const struct ass_font_data *font = &track->fonts[(*index)++];
+      if (!font->size) continue;
+      *size = font->size;
+      return font->data;
+   }
+   return NULL;
+}
+
 const uint8_t *rsubtitle_ass_font(const rsubtitle_srt_t *track,
       const char *name, size_t *size)
 {

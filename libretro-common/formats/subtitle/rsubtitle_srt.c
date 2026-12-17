@@ -85,6 +85,7 @@ struct rsubtitle_srt
    retro_atomic_int_t references;
    struct ass_workspace workspace;
    struct ass_font_data *fonts;
+   size_t font_bytes;
    unsigned font_count, font_bits, font_value, font_active;
    unsigned ass_x, ass_y, ass_face, ass_size, ass_secondary, ass_flags[4];
    char *ass_header;
@@ -1433,6 +1434,9 @@ void rsubtitle_srt_free(rsubtitle_srt_t *track)
       track->workspace.destroy(track->workspace.canvas);
    if (track->ass_styles)
       for (i = 0; i < track->count; i++) free(track->ass_styles[i].plain);
+   /* Sidecar fonts live inside data. Packet tracks own each allocation. */
+   if (track->span_count && track->fonts)
+      for (i = 0; i < track->font_count; i++) free(track->fonts[i].data);
    free(track->fonts);
    rsubtitle_srt_free(track->vtt_header);
    rsubtitle_vtt_text_free(track->vtt_text);

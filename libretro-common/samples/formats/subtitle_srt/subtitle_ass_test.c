@@ -77,7 +77,7 @@ static void embedded_font(const unsigned char *font, size_t size)
 {
    static const char prefix[] = "[Fonts]\nfontname: Test_0.ttf\n";
    static const char suffix[] = "\n[Events]\nFormat: Start,End,Text\n"
-      "Dialogue: 0:00:00.00,0:00:04.00,{\\fnTest\\fs32}A";
+      "Dialogue: 0:00:00.00,0:00:04.00,{\\fnTest\\fs32}A{\\fnRTT Test}O";
    char *data = (char*)malloc(sizeof(prefix) + size*2 + sizeof(suffix));
    size_t i, n = sizeof(prefix)-1;
    unsigned acc = 0, bits_pending = 0, column = 0;
@@ -105,6 +105,34 @@ static void embedded_font(const unsigned char *font, size_t size)
    free(data);
 }
 
+static void attached_font(void)
+{
+   static const char packet[] = "0,0,Default,,0,0,0,,{\\fnRTT Test}A";
+   rsubtitle_ass_target_t target = {NULL,640,360,glyph,rect};
+   rsubtitle_srt_span_t *span = (rsubtitle_srt_span_t*)calloc(1, sizeof(*span));
+   char *text = (char*)malloc(sizeof(packet));
+   rsubtitle_srt_t *track;
+   uint8_t *dst;
+   int status;
+   assert(span && text);
+   memcpy(text, packet, sizeof(packet));
+   span->length = sizeof(packet)-1;
+   span->end_us = 1000000;
+   track = rsubtitle_ass_begin_cues(text, sizeof(packet), span, 1);
+   assert(track);
+   dst = rsubtitle_ass_reserve_font(track, "other.otf", sizeof(rtt_test_cff));
+   assert(dst);
+   memcpy(dst, rtt_test_cff, sizeof(rtt_test_cff));
+   assert(!rsubtitle_ass_reserve_font(track, "large.ttf", RSUBTITLE_SRT_MAX_INPUT));
+   do { status = rsubtitle_srt_iterate(track, 1); } while (!status);
+   assert(status == 1);
+   glyphs = area = 0;
+   assert(rsubtitle_ass_render(track, 0, &target));
+   assert(!glyphs && area > 0);
+   rsubtitle_srt_free(track);
+   puts("PASS: packet selects an attached CFF font by family");
+}
+
 int main(int argc, char **argv)
 {
    static const char motion[] = EVENT "{\\an7\\move(10,20,110,40,0,2000)"
@@ -127,6 +155,7 @@ int main(int argc, char **argv)
    assert(!glyphs && area > 150 && area < 300);
    draw(EVENT "{\\fad(1000,0)}A", 500000);
    assert((colors[0] >> 24) == 127);
+   attached_font();
    embedded_font(rtt_test_ttf, sizeof(rtt_test_ttf));
    embedded_font(rtt_test_cff, sizeof(rtt_test_cff));
    if (argc == 2)

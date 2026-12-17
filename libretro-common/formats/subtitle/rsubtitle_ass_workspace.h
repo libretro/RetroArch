@@ -32,5 +32,7 @@ struct ass_workspace
    void (*destroy)(void *);
 };
 
+const uint8_t *rsubtitle_ass_next_font(const rsubtitle_srt_t *track,
+      unsigned *index, size_t *size);
 struct ass_workspace *rsubtitle_ass_workspace(rsubtitle_srt_t *track);
 #endif

@@ -22,6 +22,7 @@
 #include <formats/rsubtitle_ass.h>
 #include "rsubtitle_ass_workspace.h"
 #include <gfx/font/rtt.h>
+#include <encodings/utf.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -41,6 +42,7 @@ struct ass_canvas
    rtt_font_t font;
    rtt_scratch_t scratch;
    const uint8_t *face;
+   char selected[64];
    uint8_t mask[256 * 256];
    struct ass_point points[512];
    int cuts[512];
@@ -330,20 +332,82 @@ static void ass_tags(struct ass_canvas *c, const char *p, const char *end, int n
    }
 }
 
+static unsigned ass_name_word(const uint8_t *p)
+{
+   return ((unsigned)p[0] << 8) | p[1];
+}
+
+static unsigned ass_name_fold(unsigned c)
+{
+   return c >= 'A' && c <= 'Z' ? c + 32 : c;
+}
+
+/* Unicode and Windows name records store UTF-16BE. Compare borrowed
+ * table bytes with the requested family, full name or PostScript name. */
+static int ass_face_matches(const rtt_font_t *font, const uint16_t *name, size_t units)
+{
+   uint32_t length;
+   const uint8_t *table = rtt_table(font, "name", &length);
+   unsigned i, count, strings;
+   if (!table || length < 6 || !units) return 0;
+   count = ass_name_word(table + 2);
+   strings = ass_name_word(table + 4);
+   if (count > (length - 6) / 12 || strings > length) return 0;
+   for (i = 0; i < count; i++)
+   {
+      const uint8_t *r = table + 6 + 12*i;
+      unsigned platform = ass_name_word(r);
+      unsigned id = ass_name_word(r + 6);
+      unsigned bytes = ass_name_word(r + 8);
+      unsigned offset = strings + ass_name_word(r + 10);
+      size_t j;
+      if ((platform != 0 && platform != 3)
+            || (id != 1 && id != 4 && id != 6 && id != 16)
+            || bytes != units * 2 || offset > length || bytes > length - offset)
+         continue;
+      for (j = 0; j < units; j++)
+         if (ass_name_fold(ass_name_word(table + offset + j*2)) != ass_name_fold(name[j]))
+            break;
+      if (j == units) return 1;
+   }
+   return 0;
+}
+
+/* Cache misses too, so the fallback font does not rescan attachments
+ * for each glyph. The cache and all font bytes share the track lifetime. */
+static int ass_select_face(struct ass_canvas *c)
+{
+   const uint8_t *face;
+   size_t size, units;
+   unsigned index;
+   uint16_t name[64];
+   if (!c->pen.face[0]) return 0;
+   if (!strcmp(c->selected, c->pen.face)) return c->face != NULL;
+   strcpy(c->selected, c->pen.face);
+   c->face = NULL;
+   face = rsubtitle_ass_font(c->track, c->selected, &size);
+   if (face && rtt_init(&c->font, face, size, 0))
+   {
+      c->face = face;
+      return 1;
+   }
+   units = utf8_conv_utf16(name, 64, c->selected, strlen(c->selected));
+   index = 0;
+   while ((face = rsubtitle_ass_next_font(c->track, &index, &size)) != NULL)
+      if (size && rtt_init(&c->font, face, size, 0) && ass_face_matches(&c->font, name, units))
+      {
+         c->face = face;
+         return 1;
+      }
+   return 0;
+}
+
 static int ass_custom(struct ass_canvas *c, const char *s, int px, uint32_t ink, int split)
 {
-   size_t size;
-   const uint8_t *face = rsubtitle_ass_font(c->track, c->pen.face, &size);
    int gi, advance, lsb, x0, y0, x1, y1, w, h, row, x, y;
    unsigned cp = (unsigned char)*s++;
    float scale;
-   if (!face) return 0;
-   if (c->face != face)
-   {
-      c->face = NULL;
-      if (!rtt_init(&c->font, face, size, 0)) return 0;
-      c->face = face;
-   }
+   if (!ass_select_face(c)) return 0;
    if (cp >= 128)
    {
       cp &= cp < 224 ? 31 : cp < 240 ? 15 : 7;

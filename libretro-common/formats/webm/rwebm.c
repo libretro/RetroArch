@@ -26,7 +26,7 @@
  *
  * SeekHead may name a bounded Cues span for the input owner to admit.
  * What it does not implement: chapters,
- * tags, attachments, subtitle rendering, and encrypted streams. Unrecognised
+ * tags, subtitle rendering, and encrypted streams. Unrecognised
  * codecs retain their raw CodecID so callers can skip their packets.
  *
  * SPDX-License-Identifier: MIT  (RetroArch libretro-common)
@@ -75,6 +75,10 @@
 #define ID_AUDIO           0xE1u
 #define ID_SAMPLINGFREQ    0xB5u
 #define ID_CHANNELS        0x9Fu
+#define ID_ATTACHMENTS     0x1941A469u
+#define ID_ATTACHEDFILE    0x61A7u
+#define ID_FILENAME        0x466Eu
+#define ID_FILEDATA        0x465Cu
 #define ID_CLUSTER         0x1F43B675u
 #define ID_TIMESTAMP       0xE7u
 #define ID_SIMPLEBLOCK     0xA3u
@@ -287,6 +291,7 @@ struct rwebm
 {
    const uint8_t *data;
    size_t         size;
+   size_t         attachments, attachments_end;
    rwebm_track    tracks[RWEBM_MAX_TRACKS];
    int            num_tracks;
    int64_t        timestamp_scale;  /* ns per tick; default 1000000        */
@@ -1182,6 +1187,15 @@ static int rwebm_read_packet_filtered(rwebm_t *webm, rwebm_packet *pkt,
          continue;
       }
       if (sz > (uint64_t)(webm->segment_end - body)) return -1;
+      if (selected >= 0 && id == ID_ATTACHMENTS)
+      {
+         /* Keep offsets only. A sparse reader can jump over cover art
+          * and load a requested font later, after the window moves. */
+         webm->attachments = (size_t)(body - webm->data);
+         webm->attachments_end = webm->attachments + (size_t)sz;
+         webm->cur = r.p = body + (size_t)sz;
+         continue;
+      }
       if (selected >= 0 && id == ID_BLOCKGROUP)
       {
          int match = webm_group_selected(webm, body, (size_t)sz, selected);
@@ -1492,6 +1506,60 @@ int rwebm_read_packet_track(rwebm_t *webm, int track, rwebm_packet *pkt)
    return rwebm_read_packet_filtered(webm, pkt, track);
 }
 
+static int webm_attachment_header(rwebm_peek_t peek, void *user,
+      size_t *at, size_t limit, uint32_t *id, size_t *end)
+{
+   uint8_t bytes[12];
+   ebml_reader r;
+   uint64_t size;
+   size_t n = limit - *at;
+   int ok;
+   if (n > sizeof(bytes)) n = sizeof(bytes);
+   if (!n || !peek(user, *at, bytes, n)) return 0;
+   r.p = bytes;
+   r.end = bytes + n;
+   *id = ebml_read_id(&r);
+   size = ebml_read_vint(&r, 1, &ok);
+   *at += (size_t)(r.p - bytes);
+   if (!*id || !ok || size > limit - *at) return 0;
+   *end = *at + (size_t)size;
+   return 1;
+}
+
+int rwebm_next_attachment(const rwebm_t *w, size_t *cursor,
+      rwebm_peek_t peek, void *user, rwebm_attachment_t *out)
+{
+   size_t at, end, next;
+   unsigned fields = 0;
+   uint32_t id;
+   if (!w || !cursor || !peek || !out) return -1;
+   at = *cursor ? *cursor : w->attachments;
+   if (at >= w->attachments_end) return 0;
+   if (at < w->attachments || !webm_attachment_header(peek, user,
+            &at, w->attachments_end, &id, &end)) return -1;
+   *cursor = end;
+   if (id != ID_ATTACHEDFILE) return RWEBM_READ_YIELD;
+   out->name[0] = 0;
+   out->size = out->offset = 0;
+   while (at < end)
+   {
+      if (++fields > 64 || !webm_attachment_header(peek, user,
+               &at, end, &id, &next)) return RWEBM_READ_YIELD;
+      if (id == ID_FILENAME && next - at < sizeof(out->name))
+      {
+         if (!peek(user, at, out->name, next - at)) return -1;
+         out->name[next - at] = 0;
+      }
+      else if (id == ID_FILEDATA)
+      {
+         out->offset = at;
+         out->size = next - at;
+      }
+      at = next;
+   }
+   return out->name[0] && out->size ? 1 : RWEBM_READ_YIELD;
+}
+
 /* SeekHead positions are relative to Segment data, not the file header. */
 static void parse_seekhead(rwebm_t *w, const uint8_t *p, const uint8_t *end)
 {
@@ -1682,6 +1750,11 @@ rwebm_t *rwebm_open_memory_avail(const uint8_t *data, size_t size,
                   w->duration_ticks = be_float(ibody, (size_t)isz);
                ir.p = ibody + isz;
             }
+         }
+         else if (eid == ID_ATTACHMENTS)
+         {
+            w->attachments = (size_t)(ebody - data);
+            w->attachments_end = w->attachments + (size_t)esz;
          }
          else if (eid == ID_TRACKS)
          {

@@ -91,6 +91,10 @@ typedef struct rsubtitle_ass_event
 /* The event and font data borrow immutable storage from the track. */
 int rsubtitle_ass_event(const rsubtitle_srt_t *track, size_t index,
       rsubtitle_ass_event_t *event);
+/* Before iterating a Matroska track, reserve final storage and fill
+ * exactly size bytes. NULL means unavailable. The track owns the bytes. */
+uint8_t *rsubtitle_ass_reserve_font(rsubtitle_srt_t *track,
+      const char *name, size_t size);
 const uint8_t *rsubtitle_ass_font(const rsubtitle_srt_t *track,
       const char *name, size_t *size);
 /* Release a successful immutable track loan with rsubtitle_srt_free. */

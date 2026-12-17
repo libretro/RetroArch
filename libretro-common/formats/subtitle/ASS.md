@@ -27,8 +27,13 @@ can take a reference with `rsubtitle_ass_retain` and release it with
 - A sidecar can include up to 32 encoded fonts under `[Fonts]`. Match the
   face to the attachment filename stem, ignoring case, spaces and an
   underscore suffix. For example, `\fnTest Face` selects `TestFace_0.ttf`.
-  RTT reads TrueType and CFF data in place. There is no system font search
-  or Matroska attachment extraction.
+  If the filename does not match, RTT checks the font's Unicode family,
+  typographic family, full name and PostScript name. There is no system
+  font search.
+- Matroska SSA and ASS tracks also load TTF and OTF attachments. The
+  worker inspects up to 256 attachment entries and accepts up to 32 fonts
+  totaling 16 MiB. It reads each font directly into track storage in
+  chunks of at most 64 KiB. RTT borrows those bytes for rendering.
 - `\k` changes syllable color. `\K` and `\kf` sweep across embedded glyphs
   and advance by character on the fallback driver. `\ko` uses the basic
   syllable timing without outline suppression. `\fad` fades the cue.

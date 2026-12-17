@@ -176,6 +176,20 @@ int rwebm_read_packet(rwebm_t *webm, rwebm_packet *pkt);
 #define RWEBM_READ_YIELD 3
 int rwebm_read_packet_track(rwebm_t *webm, int track, rwebm_packet *pkt);
 
+/* After a track walk, enumerate Matroska attachments by file offset.
+ * Start cursor at zero. peek reads exactly size bytes without changing
+ * the packet window. Each call inspects one top-level attachment child.
+ * 1 = named file, 0 = done, RWEBM_READ_YIELD = skip, -1 = invalid. */
+typedef bool (*rwebm_peek_t)(void *user, size_t offset, void *dst, size_t size);
+typedef struct rwebm_attachment
+{
+   size_t offset, size;
+   char name[256];
+} rwebm_attachment_t;
+
+int rwebm_next_attachment(const rwebm_t *webm, size_t *cursor,
+      rwebm_peek_t peek, void *user, rwebm_attachment_t *out);
+
 /* Optional exclusive-owner notification for validated Void payloads.
  * All cursors over the borrowed buffer must skip these inert bytes.
  * Return zero to refuse the packet walk. Callback/user are borrowed
