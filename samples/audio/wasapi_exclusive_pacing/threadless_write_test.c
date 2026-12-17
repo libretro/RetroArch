@@ -72,6 +72,48 @@ static int ac3_retry(IAudioRenderClient *renderer)
    return passed;
 }
 
+static HRESULT get_padding(IAudioClient *client, UINT32 *padding)
+{
+   *padding = *(UINT32*)client->fake;
+   return S_OK;
+}
+
+static int shared_lend(IAudioRenderClient *renderer)
+{
+   IAudioClientVtbl vtable = {0};
+   UINT32 padding = 2;
+   IAudioClient client = {&vtable, &padding};
+   wasapi_t w = {0};
+   void *region = NULL;
+   int passed;
+   vtable.GetCurrentPadding = get_padding;
+   w.flags = WASAPI_FLG_RUNNING | WASAPI_FLG_NONBLOCK;
+   w.client = &client;
+   w.renderer = renderer;
+   w.frame_size = 2;
+   w.engine_buffer_size = 4;
+   w.fifo_size = 8;
+   if (!retro_spsc_init(&w.ring, w.fifo_size))
+      return 0;
+   passed = audio_wasapi.write_begin(&w, 8, &region) == 8;
+   if (passed)
+      memcpy(region, "abcdefgh", 8);
+   passed = passed && audio_wasapi.write_end(&w, 8) == 8 &&
+         !audio_wasapi.write_begin(&w, 4, &region);
+   padding = 0;
+   passed = passed && audio_wasapi.write_begin(&w, 4, &region) == 4 &&
+         !memcmp(period, "abcd", 4) && audio_wasapi.write_end(&w, 0) == 0 &&
+         retro_spsc_read_avail(&w.ring) == 4;
+   passed = passed && audio_wasapi.write_begin(&w, 4, &region) == 4 &&
+         !memcmp(period, "efgh", 4);
+   if (passed)
+      memcpy(region, "ijkl", 4);
+   passed = passed && audio_wasapi.write_end(&w, 4) == 4 &&
+         !memcmp(period, "ijkl", 4) && !retro_spsc_read_avail(&w.ring);
+   retro_spsc_free(&w.ring);
+   return passed;
+}
+
 int main(void)
 {
    static const IAudioRenderClientVtbl vtable = {NULL, NULL, NULL, get_period, release_period};
@@ -106,5 +148,5 @@ int main(void)
          retro_spsc_read(&w.ring, queued, 8) == 4 && !memcmp(queued, "uvwx", 4);
    CloseHandle(w.write_event);
    retro_spsc_free(&w.ring);
-   return passed && ac3_retry(&renderer) ? 0 : 1;
+   return passed && ac3_retry(&renderer) && shared_lend(&renderer) ? 0 : 1;
 }

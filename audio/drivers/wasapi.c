@@ -3037,15 +3037,21 @@ static size_t wasapi_write_begin(void *wh, size_t len, void **region)
       return frames * w->ac3_frame_size;
    }
 #ifndef HAVE_THREADS
-   if (!(w->flags & WASAPI_FLG_EXCLUSIVE) || !len)
+   if (!len)
       return 0;
 #endif
    {
       void  *ptr  = NULL;
-      size_t room = wasapi_ring_room(w);
-      size_t span;
+      size_t room, span;
 #ifndef HAVE_THREADS
-      if (!room && wasapi_drain_exclusive(w, 0) == S_OK)
+      if (!(w->flags & WASAPI_FLG_EXCLUSIVE) && retro_spsc_read_avail(&w->ring) &&
+            !wasapi_push_sh(w))
+         return 0;
+#endif
+      room = wasapi_ring_room(w);
+#ifndef HAVE_THREADS
+      if (!room && (w->flags & WASAPI_FLG_EXCLUSIVE) &&
+            wasapi_drain_exclusive(w, 0) == S_OK)
          room = wasapi_ring_room(w);
 #endif
       span = retro_spsc_write_begin(&w->ring, &ptr);
@@ -3076,10 +3082,6 @@ static ssize_t wasapi_write_end(void *wh, size_t len)
          return -1;
       return wasapi_write_ac3(w, slot, len);
    }
-#ifndef HAVE_THREADS
-   if (!(w->flags & WASAPI_FLG_EXCLUSIVE))
-      return -1;
-#endif
 #ifdef WASAPI_PRESENTATION
    if (w->presentation && len % w->frame_size)
    {
@@ -3092,6 +3094,10 @@ static ssize_t wasapi_write_end(void *wh, size_t len)
 #ifdef HAVE_THREADS
    if (len)
       retro_atomic_store_release_int(&w->fed, 1);
+#else
+   /* The ring owns the committed bytes even when submission needs a retry. */
+   if (len && !(w->flags & WASAPI_FLG_EXCLUSIVE) && (w->flags & WASAPI_FLG_NONBLOCK))
+      wasapi_push_sh(w);
 #endif
    return (ssize_t)len;
 }
