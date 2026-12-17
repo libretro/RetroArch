@@ -7157,11 +7157,15 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
             && text_top + ozone->fonts.entries_label.line_height <= bottom;
       /* Font batches outlive the scissor. Keep each complete line inside
        * the viewport without hiding other lines that still fit. */
-      MENU_ENTRY_INITIALIZE((*entry));
-      entry->flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
-      menu_entry_get(entry, 0, (unsigned)i, list, true);
-      if (show_current && y + (height - marker_size) / 2 >= top
-            && y + (height + marker_size) / 2 <= bottom)
+      show_current = show_current && y + (height - marker_size) / 2 >= top
+            && y + (height + marker_size) / 2 <= bottom;
+      if (title_visible || show_current)
+      {
+         MENU_ENTRY_INITIALIZE((*entry));
+         entry->flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+         menu_entry_get(entry, 0, (unsigned)i, list, true);
+      }
+      if (show_current)
       {
          entry->flags |= MENU_ENTRY_FLAG_CHECKED;
          gfx_display_set_alpha(ozone->theme_dynamic.entries_checkmark, alpha);
