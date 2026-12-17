@@ -628,6 +628,28 @@ static void run_capture_fold(void)
    check(out16[0] == 200 && out16[1] == -300 && out16[2] == 32767
          && out16[3] == -16384, "each the average of its pair, without wrapping");
 
+   {
+      int16_t stereo[2 * 131];
+      int16_t mono[131];
+      size_t i;
+      for (i = 0; i < ARRAY_SIZE(mono); i++)
+      {
+         stereo[2 * i]     = (int16_t)i;
+         stereo[2 * i + 1] = (int16_t)(i + 2);
+      }
+      took = wdmks_mic_fold(&m, (const unsigned char*)stereo, sizeof(stereo));
+      check(took == sizeof(stereo) && FIFO_READ_AVAIL(m.fifo) == sizeof(mono),
+            "multi-batch capture includes the final short batch");
+      if (FIFO_READ_AVAIL(m.fifo) == sizeof(mono))
+      {
+         fifo_read(m.fifo, mono, sizeof(mono));
+         for (i = 0; i < ARRAY_SIZE(mono); i++)
+            if (mono[i] != (int16_t)(i + 1))
+               break;
+         check(i == ARRAY_SIZE(mono), "converted batches preserve sample order");
+      }
+   }
+
    m.frame_bytes = 8;
    m.out_bytes   = 4;
    m.is_float    = true;

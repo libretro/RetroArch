@@ -4238,7 +4238,7 @@ static size_t wdmks_mic_fold(wdmks_mic_t *m, const unsigned char *src,
 {
    size_t frames = bytes / m->frame_bytes;
    size_t room   = FIFO_WRITE_AVAIL(m->fifo) / m->out_bytes;
-   size_t i;
+   size_t at;
 
    if (frames > room)
       frames = room;
@@ -4251,39 +4251,52 @@ static size_t wdmks_mic_fold(wdmks_mic_t *m, const unsigned char *src,
       return frames * m->frame_bytes;
    }
 
-   for (i = 0; i < frames; i++)
+   for (at = 0; at < frames; )
    {
-      const unsigned char *f = src + i * m->frame_bytes;
-      if (m->pin_s32)
+      union {
+         float f32[64];
+         int16_t s16[64];
+      } batch;
+      size_t count = frames - at;
+      size_t i;
+      if (count > ARRAY_SIZE(batch.f32))
+         count = ARRAY_SIZE(batch.f32);
+      for (i = 0; i < count; i++)
       {
-         int32_t l, r;
-         float   o;
-         memcpy(&l, f, sizeof(l));
-         if (m->frame_bytes == 8)
+         const unsigned char *f = src + (at + i) * m->frame_bytes;
+         if (m->pin_s32)
          {
+            int32_t l, r;
+            float   o;
+            memcpy(&l, f, sizeof(l));
+            if (m->frame_bytes == 8)
+            {
+               memcpy(&r, f + 4, sizeof(r));
+               o = ((float)l + (float)r) * (0.5f / 2147483648.0f);
+            }
+            else
+               o = (float)l * (1.0f / 2147483648.0f);
+            batch.f32[i] = o;
+         }
+         else if (m->is_float)
+         {
+            float l, r, o;
+            memcpy(&l, f,     sizeof(l));
             memcpy(&r, f + 4, sizeof(r));
-            o = ((float)l + (float)r) * (0.5f / 2147483648.0f);
+            o = (l + r) * 0.5f;
+            batch.f32[i] = o;
          }
          else
-            o = (float)l * (1.0f / 2147483648.0f);
-         fifo_write(m->fifo, &o, sizeof(o));
+         {
+            int16_t l, r, o;
+            memcpy(&l, f,     sizeof(l));
+            memcpy(&r, f + 2, sizeof(r));
+            o = (int16_t)(((int)l + (int)r) / 2);
+            batch.s16[i] = o;
+         }
       }
-      else if (m->is_float)
-      {
-         float l, r, o;
-         memcpy(&l, f,     sizeof(l));
-         memcpy(&r, f + 4, sizeof(r));
-         o = (l + r) * 0.5f;
-         fifo_write(m->fifo, &o, sizeof(o));
-      }
-      else
-      {
-         int16_t l, r, o;
-         memcpy(&l, f,     sizeof(l));
-         memcpy(&r, f + 2, sizeof(r));
-         o = (int16_t)(((int)l + (int)r) / 2);
-         fifo_write(m->fifo, &o, sizeof(o));
-      }
+      fifo_write(m->fifo, &batch, count * m->out_bytes);
+      at += count;
    }
    return frames * m->frame_bytes;
 }
