@@ -3069,7 +3069,7 @@ static INLINE uint32_t ropus_lcg_rand(uint32_t seed)
    (ropus_pvq_u_row[ropus_imin(n, k)][ropus_imax(n, k)])
 #define ROPUS_PVQ_V(n, k) (ROPUS_PVQ_U(n, k) + ROPUS_PVQ_U(n, (k) + 1))
 
-static float ropus_cwrsi(int n, int k, uint32_t i, int *y)
+static float ropus_cwrsi(int n, int k, uint32_t i, float *y)
 {
    uint32_t p;
    int s, k0;
@@ -3145,7 +3145,7 @@ static float ropus_cwrsi(int n, int k, uint32_t i, int *y)
    return yy;
 }
 
-static float ropus_decode_pulses(int *y, int n, int k, ropus_ec *dec)
+static float ropus_decode_pulses(float *y, int n, int k, ropus_ec *dec)
 {
    return ropus_cwrsi(n, k, ropus_ec_dec_uint(dec, ROPUS_PVQ_V(n, k)), y);
 }
@@ -3153,7 +3153,7 @@ static float ropus_decode_pulses(int *y, int n, int k, ropus_ec *dec)
 /* ==================================================================== */
 /* PVQ vector reconstruction, float pipeline (celt/vq.c).               */
 /* ==================================================================== */
-static void ropus_normalise_residual(const int *iy, float *X, int N,
+static void ropus_normalise_residual(float *X, int N,
       float Ryy, float gain)
 {
    int i;
@@ -3164,22 +3164,22 @@ static void ropus_normalise_residual(const int *iy, float *X, int N,
       __m128 gv = _mm_set1_ps(g);
       for (; i + 4 <= N; i += 4)
          _mm_storeu_ps(&X[i], _mm_mul_ps(gv,
-            _mm_cvtepi32_ps(_mm_loadu_si128((const __m128i *)&iy[i]))));
+            _mm_loadu_ps(&X[i])));
    }
    for (; i < N; i++)
-      X[i] = g * iy[i];
+      X[i] = g * X[i];
 #elif defined(ROPUS_NEON)
    {
       float32x4_t gv = vdupq_n_f32(g);
       for (; i + 4 <= N; i += 4)
          vst1q_f32(&X[i], vmulq_f32(gv,
-            vcvtq_f32_s32(vld1q_s32(&iy[i]))));
+            vld1q_f32(&X[i])));
    }
    for (; i < N; i++)
-      X[i] = g * iy[i];
+      X[i] = g * X[i];
 #else
    do
-      X[i] = g * iy[i];
+      X[i] = g * X[i];
    while (++i < N);
 #endif
 }
@@ -3244,26 +3244,27 @@ static void ropus_exp_rotation(float *X, int len, int dir, int stride,
    }
 }
 
-static unsigned ropus_extract_collapse_mask(const int *iy, int N, int B)
+/* Both band formats represent the signed 16-bit pulses exactly.
+ * Test for nonzero pulses before scaling or rotating the band in place. */
+static INLINE unsigned ropus_extract_collapse_mask(const float *f,
+      const int16_t *q, int N, int B)
 {
-   unsigned collapse_mask;
-   int N0, i;
+   unsigned mask = 0;
+   int i, width;
    if (B <= 1)
       return 1;
-   N0 = (int)((uint32_t)N / B);
-   collapse_mask = 0;
-   i = 0;
-   do
+   width = N / B;
+   for (i = 0; i < B; i++)
    {
       int j;
-      unsigned tmp = 0;
-      j = 0;
-      do
-         tmp |= iy[i * N0 + j];
-      while (++j < N0);
-      collapse_mask |= (tmp != 0) << i;
-   } while (++i < B);
-   return collapse_mask;
+      for (j = i * width; j < (i + 1) * width; j++)
+         if (f ? f[j] != 0.f : q[j] != 0)
+         {
+            mask |= 1U << i;
+            break;
+         }
+   }
+   return mask;
 }
 
 static void ropus_renormalise_vector(float *X, int N, float gain)
@@ -3287,11 +3288,10 @@ static unsigned ropus_alg_unquant(float *X, int N, int K, int spread,
 {
    float Ryy;
    unsigned collapse_mask;
-   int iy[176];
-   Ryy = ropus_decode_pulses(iy, N, K, dec);
-   ropus_normalise_residual(iy, X, N, Ryy, gain);
+   Ryy = ropus_decode_pulses(X, N, K, dec);
+   collapse_mask = ropus_extract_collapse_mask(X, NULL, N, B);
+   ropus_normalise_residual(X, N, Ryy, gain);
    ropus_exp_rotation(X, N, -1, B, K, spread);
-   collapse_mask = ropus_extract_collapse_mask(iy, N, B);
    return collapse_mask;
 }
 
@@ -5709,7 +5709,7 @@ static void ropus_unquant_energy_finalise_q(int start, int end,
 }
 
 /* Fixed-point PVQ + band shaping (vq.c / bands.c FIXED_POINT).         */
-static int32_t ropus_cwrsi_q(int n, int k, uint32_t i, int *y)
+static int32_t ropus_cwrsi_q(int n, int k, uint32_t i, ropus_norm *y)
 {
    uint32_t p;
    int s, k0;
@@ -5783,12 +5783,12 @@ static int32_t ropus_cwrsi_q(int n, int k, uint32_t i, int *y)
    return yy;
 }
 
-static int32_t ropus_decode_pulses_q(int *y, int n, int k, ropus_ec *dec)
+static int32_t ropus_decode_pulses_q(ropus_norm *y, int n, int k, ropus_ec *dec)
 {
    return ropus_cwrsi_q(n, k, ropus_ec_dec_uint(dec, ROPUS_PVQ_V(n, k)), y);
 }
 
-static void ropus_normalise_residual_q(const int *iy, ropus_norm *X,
+static void ropus_normalise_residual_q(ropus_norm *X,
       int N, int32_t Ryy, int16_t gain)
 {
    int i, k;
@@ -5799,7 +5799,7 @@ static void ropus_normalise_residual_q(const int *iy, ropus_norm *X,
    g = (int16_t)ROPUS_MULT16_16_P15(ropus_celt_rsqrt_norm_q(t), gain);
    i = 0;
    do
-      X[i] = (ropus_norm)ropus_pshr32(ROPUS_MULT16_16(g, iy[i]), k + 1);
+      X[i] = (ropus_norm)ropus_pshr32(ROPUS_MULT16_16(g, X[i]), k + 1);
    while (++i < N);
 }
 
@@ -5894,11 +5894,10 @@ static unsigned ropus_alg_unquant_q(ropus_norm *X, int N, int K,
 {
    int32_t Ryy;
    unsigned collapse_mask;
-   int iy[176];
-   Ryy = ropus_decode_pulses_q(iy, N, K, dec);
-   ropus_normalise_residual_q(iy, X, N, Ryy, gain);
+   Ryy = ropus_decode_pulses_q(X, N, K, dec);
+   collapse_mask = ropus_extract_collapse_mask(NULL, X, N, B);
+   ropus_normalise_residual_q(X, N, Ryy, gain);
    ropus_exp_rotation_q(X, N, -1, B, K, spread);
-   collapse_mask = ropus_extract_collapse_mask(iy, N, B);
    return collapse_mask;
 }
 
