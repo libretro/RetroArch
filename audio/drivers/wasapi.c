@@ -1334,12 +1334,13 @@ static bool wasapi_microphone_announce(wasapi_microphone_handle_t *mic,
       UINT32 frames, size_t want)
 {
    size_t avail = FIFO_READ_AVAIL(mic->buffer);
+   size_t room_frames = FIFO_WRITE_AVAIL(mic->buffer) / mic->frame_size;
    size_t bytes;
    if (!frames || frames > mic->engine_buffer_size / mic->frame_size)
       return false;
    bytes = (size_t)frames * mic->frame_size;
    if (avail > INT_MAX || bytes > INT_MAX - avail ||
-         (avail + bytes < want && bytes < FIFO_WRITE_AVAIL(mic->buffer)))
+         (avail + bytes < want && frames < room_frames))
       return false;
    mic->ready_bytes = bytes;
    return true;

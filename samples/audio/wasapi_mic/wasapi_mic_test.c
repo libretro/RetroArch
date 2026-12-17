@@ -224,6 +224,22 @@ int main(void)
    CloseHandle(mic.read_event);
    fifo_free(mic.buffer);
 
+   /* Byte-sized reads can leave less than a frame after the next packet. */
+   open_shared(&mic, PACKET_FRAMES + 1);
+   mic.read_event = CreateEventA(NULL, FALSE, TRUE, NULL);
+   fifo_write(mic.buffer, "x", 1);
+   g_acquired = 0;
+   g_packets = 1;
+   got = (int)wasapi_microphone_wait_readable(NULL, &mic, sizeof(out));
+   CHECK(got == sizeof(g_packet) + 1 && g_acquired == 0,
+         "sub-frame spare room leaves packet on endpoint", g_acquired, 0);
+   got = wasapi_microphone_read_buffered(&mic, out, sizeof(out), 0);
+   CHECK(got == sizeof(g_packet) + 1 && out[0] == 'x' &&
+         !memcmp(out + 1, g_packet, sizeof(g_packet)) && g_acquired == 1,
+         "unaligned prefix precedes direct packet", got, sizeof(g_packet) + 1);
+   CloseHandle(mic.read_event);
+   fifo_free(mic.buffer);
+
    /* A failed release must discard only the current packet's staged tail. */
    open_shared(&mic, 2 * PACKET_FRAMES);
    mic.device_name = "fake";
