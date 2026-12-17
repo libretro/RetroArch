@@ -168,6 +168,24 @@ static int shared_lend(IAudioRenderClient *renderer)
    return passed;
 }
 
+static int playback_lifecycle(bool exclusive)
+{
+   settings_t *settings = config_get_ptr();
+   unsigned rate = 0;
+   wasapi_t *w;
+   int passed;
+   settings->bools.audio_wasapi_exclusive_mode = exclusive;
+   settings->uints.audio_wasapi_sh_buffer_length = 256;
+   w = (wasapi_t*)audio_wasapi.init(NULL, 48000, 64, &rate);
+   if (!w)
+      return 0;
+   passed = rate == 48000 && audio_wasapi.alive(w) &&
+         !!(w->flags & WASAPI_FLG_EXCLUSIVE) == exclusive &&
+         (exclusive || w->ring.capacity == 256 * w->frame_size);
+   audio_wasapi.free(w);
+   return passed && !fake_com_refs();
+}
+
 int main(void)
 {
    static const IAudioRenderClientVtbl vtable = {NULL, NULL, NULL, get_period, release_period};
@@ -202,5 +220,6 @@ int main(void)
          retro_spsc_read(&w.ring, queued, 8) == 4 && !memcmp(queued, "uvwx", 4);
    CloseHandle(w.write_event);
    retro_spsc_free(&w.ring);
-   return passed && ac3_retry(&renderer) && shared_lend(&renderer) ? 0 : 1;
+   return passed && ac3_retry(&renderer) && shared_lend(&renderer) &&
+         playback_lifecycle(false) && playback_lifecycle(true) ? 0 : 1;
 }

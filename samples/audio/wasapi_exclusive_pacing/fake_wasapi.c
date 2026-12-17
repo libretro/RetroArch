@@ -33,6 +33,16 @@ HANDLE CreateEventA(void *sa, BOOL manual, BOOL initial, const char *name)
    e->signaled = initial ? 1 : 0;
    return e;
 }
+/* The simulated notification worker returns immediately. Represent its
+ * completed thread with a handle our wait and close functions own. */
+HANDLE CreateThread(void *sa, size_t stack, void (*entry)(void*),
+      void *data, DWORD flags, DWORD *id)
+{
+   (void)sa; (void)stack; (void)flags;
+   if (id) *id = 1;
+   entry(data);
+   return CreateEventA(NULL, FALSE, TRUE, NULL);
+}
 BOOL CloseHandle(HANDLE h)
 {
    fake_event_t *e = (fake_event_t*)h;
