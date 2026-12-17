@@ -11170,8 +11170,9 @@ static size_t audio_driver_multi_rewind(unsigned slot,
       const void *data, size_t frames, unsigned channels, unsigned layout,
       bool floating)
 {
-   size_t done = 0;
-   size_t sample = floating ? sizeof(float) : sizeof(int16_t);
+   bool output_float = audio_st->core_float && audio_st->rewind_buf_f;
+   size_t n;
+   void *dst;
    if ((AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_SUSPENDED)
          || (audio_st->float_gate && audio_st->float_gate()))
       return frames;
@@ -11179,28 +11180,15 @@ static size_t audio_driver_multi_rewind(unsigned slot,
       return floating
          ? audio_driver_sample_batch_float_inst(slot, (const float*)data, frames)
          : audio_driver_sample_batch_rewind((const int16_t*)data, frames);
-   while (done < frames && audio_st->rewind_ptr >= 2)
-   {
-      size_t n = frames - done;
-      if (n > audio_st->rewind_ptr / 2) n = audio_st->rewind_ptr / 2;
-      if (n > (AUDIO_CHUNK_SIZE_NONBLOCKING >> 1)) n = AUDIO_CHUNK_SIZE_NONBLOCKING >> 1;
-      if (!audio_driver_multi_fold_room(audio_st, n, sample))
-         return done;
-      if (floating)
-      {
-         audio_downmix_f32((float*)audio_st->multi_fold,
-               (const float*)data + done * channels, n, layout, channels);
-         audio_driver_sample_batch_float_inst(slot,
-               (const float*)audio_st->multi_fold, n);
-      }
-      else
-      {
-         audio_downmix_s16((int16_t*)audio_st->multi_fold,
-               (const int16_t*)data + done * channels, n, layout, channels);
-         audio_driver_sample_batch_rewind((const int16_t*)audio_st->multi_fold, n);
-      }
-      done += n;
-   }
+   n = MIN(frames, audio_st->rewind_ptr / 2);
+   if (!n)
+      return frames;
+   if (floating)
+      audio_driver_inline_settle(audio_st);
+   audio_st->rewind_ptr -= n * 2;
+   dst = output_float ? (void*)(audio_st->rewind_buf_f + audio_st->rewind_ptr)
+         : (void*)(audio_st->rewind_buf + audio_st->rewind_ptr);
+   audio_downmix_rewind(dst, output_float, data, floating, n, layout, channels);
    return frames;
 }
 #endif

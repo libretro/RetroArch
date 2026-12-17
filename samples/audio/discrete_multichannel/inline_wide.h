@@ -461,11 +461,12 @@ static void multi_rewind_cases(void)
    audio_driver_state_t *st = &audio_driver_st;
    settings_t *settings = config_get_ptr();
    recording_state_t *rs = recording_state_get_ptr();
-   unsigned native, mode, l, before = failures;
-   for (native = 0; native < 2; native++)
+   unsigned formats, mode, l, before = failures;
+   for (formats = 0; formats < 4; formats++)
       for (mode = 0; mode < 3; mode++)
          for (l = 0; l < 3; l++)
          {
+            unsigned native = formats & 1, source = formats >> 1;
             unsigned channels = audio_layout_channels(layouts[l]), c, allocations;
             size_t f, sample = native ? sizeof(float) : sizeof(int16_t);
             CHECK(mode == 2 ? pipe_up(native, native) : up(native, AUDIO_LAYOUT_7POINT1, native),
@@ -477,16 +478,28 @@ static void multi_rewind_cases(void)
                settings->bools.audio_time_stretch = true;
                CHECK(audio_driver_transport_configure(settings), "multi rewind prepare");
             }
-            CHECK(audio_driver_multi_fold_room(st, 1024, sample), "multi rewind fold reserve");
+            st->multi_fold_frames = 0; /* rewind writes directly into its own storage */
             for (f = 0; f < 1057; f++)
                for (c = 0; c < channels; c++)
                {
                   int16_t v = (int16_t)((int)((f * 127 + c * 733) % 10000) - 5000);
-                  if (native) input.f[f*channels+c] = v / 32768.0f + 0.000001f;
+                  if (source) input.f[f*channels+c] = v / 32768.0f + 0.000001f;
                   else input.i[f*channels+c] = v;
                }
-            if (native) audio_downmix_f32(folded.f, input.f, 1057, layouts[l], channels);
-            else audio_downmix_s16(folded.i, input.i, 1057, layouts[l], channels);
+            if (source)
+            {
+               float tmp[1057 * 2];
+               audio_downmix_f32(tmp, input.f, 1057, layouts[l], channels);
+               if (native) memcpy(folded.f, tmp, sizeof(tmp));
+               else convert_float_to_s16(folded.i, tmp, 1057 * 2);
+            }
+            else
+            {
+               int16_t tmp[1057 * 2];
+               audio_downmix_s16(tmp, input.i, 1057, layouts[l], channels);
+               if (native) convert_s16_to_float(folded.f, tmp, 1057 * 2, 1.0f);
+               else memcpy(folded.i, tmp, sizeof(tmp));
+            }
             for (f = 0; f < 1031; f++)
                memcpy((uint8_t*)&expected + f*2*sample,
                      (const uint8_t*)&folded + (1030-f)*2*sample, 2*sample);
@@ -501,14 +514,14 @@ static void multi_rewind_cases(void)
             test_frame_reversed = true;
             canonical_track = true; allocations = canonical_reallocations;
             AUDIO_FLAGS_SET(st, AUDIO_FLAG_SUSPENDED);
-            if (native) audio_driver_sample_batch_multi_float(input.f, 17, channels, layouts[l]);
+            if (source) audio_driver_sample_batch_multi_float(input.f, 17, channels, layouts[l]);
             else audio_driver_sample_batch_multi_int16(input.i, 17, channels, layouts[l]);
             CHECK(st->rewind_ptr == st->rewind_size, "suspended multi rewind retained input");
             AUDIO_FLAGS_CLEAR(st, AUDIO_FLAG_SUSPENDED);
-            CHECK((native ? audio_driver_sample_batch_multi_float(input.f, 113, channels, layouts[l])
+            CHECK((source ? audio_driver_sample_batch_multi_float(input.f, 113, channels, layouts[l])
                   : audio_driver_sample_batch_multi_int16(input.i, 113, channels, layouts[l])) == 113,
                   "multi rewind first batch accounting");
-            CHECK((native ? audio_driver_sample_batch_multi_float(input.f + 113*channels, 944, channels, layouts[l])
+            CHECK((source ? audio_driver_sample_batch_multi_float(input.f + 113*channels, 944, channels, layouts[l])
                   : audio_driver_sample_batch_multi_int16(input.i + 113*channels, 944, channels, layouts[l])) == 944,
                   "multi rewind clipped batch accounting");
             canonical_track = false;
@@ -529,7 +542,7 @@ static void multi_rewind_cases(void)
             audio_driver_deinit_internal(true);
             settings->bools.audio_time_stretch = false;
          }
-   printf("cached multichannel rewind: 18 cases, %u failures\n", failures - before);
+   printf("cached multichannel rewind: 36 cases, %u failures\n", failures - before);
 }
 
 static void rewind_bounds_cases(void)
