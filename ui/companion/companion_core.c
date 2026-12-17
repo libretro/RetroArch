@@ -3255,7 +3255,8 @@ size_t companion_core_entry_thumbnail_system(companion_core_t *core,
       size_t i, char *s, size_t len)
 {
    playlist_t *playlist               = NULL;
-   const char *db_name                = NULL;
+   const char *db_name;
+   size_t written;
    const struct playlist_entry *entry = NULL;
    size_t idx                         = i;
 
@@ -3276,16 +3277,16 @@ size_t companion_core_entry_thumbnail_system(companion_core_t *core,
    playlist_get_index(playlist, idx, &entry);
    if (!entry)
       return 0;
-   playlist_get_db_name(playlist, idx, &db_name);
-   if (gfx_thumbnail_system_name(s, len, db_name))
-      return strlen(s);
+   db_name = entry->db_name;
+   if (string_is_empty(db_name))
+      playlist_get_db_name(playlist, idx, &db_name);
+   written = gfx_thumbnail_system_name(s, len, db_name);
    /* History and favourites, a core naming no database: the content's
     * folder, as the menu and the thumbnail task have it */
-   if (     string_is_empty(entry->db_name)
-         && !string_is_empty(entry->path)
-         && fill_pathname_parent_dir_name(s, entry->path, len))
-      return strlen(s);
-   return 0;
+   if (!written && string_is_empty(entry->db_name) && !string_is_empty(entry->path))
+      written = fill_pathname_parent_dir_name(s, entry->path, len);
+   /* MAME normalization can report the untruncated source length. */
+   return written < len ? written : len - 1;
 }
 
 size_t companion_core_thumbnail_path(companion_core_t *core,
