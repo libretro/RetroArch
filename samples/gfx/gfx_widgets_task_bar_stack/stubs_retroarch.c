@@ -84,8 +84,14 @@ static char s_video_state[1 << 16];
 video_driver_state_t *video_state_get_ptr(void)
 { return (video_driver_state_t*)s_video_state; }
 
+static const char paused_label[] = "Paused";
+unsigned borrowed_pause_draws;
 const char *msg_hash_to_str(enum msg_hash_enums msg)
-{ return msg == MSG_ERROR ? "Long translated error" : "stub message"; }
+{
+   if (msg == MSG_PAUSED)
+      return paused_label;
+   return msg == MSG_ERROR ? "Long translated error" : "stub message";
+}
 
 unsigned *msg_hash_get_uint(enum msg_hash_action type)
 { static unsigned v; (void)type; return &v; }
@@ -194,6 +200,8 @@ void gfx_display_draw_text_len(
       float scale, bool shadows_enable, float shadow_offset,
       bool draw_outside)
 {
+   if (text == paused_label)
+      borrowed_pause_draws++;
    if (len != strlen(text))
       abort();
    gfx_display_draw_text(font, text, x, y, dims, color, text_align,

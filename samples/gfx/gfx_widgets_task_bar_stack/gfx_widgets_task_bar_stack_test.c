@@ -534,6 +534,7 @@ static void test_status_length(void)
 {
    video_frame_info_t info;
    dispgfx_widget_t *widgets;
+   extern unsigned borrowed_pause_draws;
    const char label[] = "60 FPS";
    if (!widgets_up())
    {
@@ -547,10 +548,13 @@ static void test_status_length(void)
    info.widgets_userdata = widgets;
    info.dims             = VIDEO_SCALE_PACK(1920, 1080);
    info.fps_show         = true;
+   info.video_st_flags   = VIDEO_FLAG_WIDGETS_PAUSED;
+   borrowed_pause_draws  = 0;
    memcpy(widgets->gfx_widgets_status_text, label, sizeof(label));
    widgets->gfx_widgets_status_text_len = sizeof(label) - 1;
    text_record_reset();
    gfx_widgets_frame(&info);
+   CHECK(borrowed_pause_draws == 1, "pause indicator borrows translation");
    CHECK(y_of(label) >= 0, "status panel draws cached label");
    widgets->gfx_widgets_status_text[0] = 0;
    widgets->gfx_widgets_status_text_len = 0;

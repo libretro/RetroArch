@@ -1510,6 +1510,17 @@ void gfx_widgets_iterate_main(void)
 }
 #endif
 
+static void gfx_widgets_draw_info_text(gfx_widget_font_data_t *font,
+      const char *text, size_t len, float x, float y, unsigned dims,
+      bool draw_outside)
+{
+   if (!len)
+      return;
+   gfx_display_draw_text_len(font->font, text, len, x, y, dims,
+         TEXT_COLOR_INFO, TEXT_ALIGN_LEFT, 1.0f, false, 0.0f, draw_outside);
+   font->usage_count++;
+}
+
 static int gfx_widgets_draw_indicator(
       dispgfx_widget_t *p_dispwidget,
       gfx_display_t            *p_disp,
@@ -1558,13 +1569,13 @@ static int gfx_widgets_draw_indicator(
    }
    else
    {
-      char txt[NAME_MAX_LENGTH];
+      const char *txt       = msg_hash_to_str(msg);
       unsigned height       = p_dispwidget->simple_widget_height;
-      size_t _len = strlcpy(txt, msg_hash_to_str(msg), sizeof(txt));
+      size_t len            = strlen(txt);
 
       width = font_driver_get_message_width(
             p_dispwidget->gfx_widget_fonts.regular.font,
-            txt, _len, 1.0f)
+            txt, len, 1.0f)
          + p_dispwidget->simple_widget_padding * 2;
 
       gfx_display_draw_quad(
@@ -1578,15 +1589,13 @@ static int gfx_widgets_draw_indicator(
             NULL
       );
 
-      gfx_widgets_draw_text(&p_dispwidget->gfx_widget_fonts.regular,
-            txt,
+      gfx_widgets_draw_info_text(&p_dispwidget->gfx_widget_fonts.regular,
+            txt, len,
             top_right_x_advance - width
             + p_dispwidget->simple_widget_padding,
             y + (height / 2.0f) +
             p_dispwidget->gfx_widget_fonts.regular.line_centre_offset,
-            video_dims,
-            TEXT_COLOR_INFO, TEXT_ALIGN_LEFT,
-            false);
+            video_dims, false);
    }
 
    return width;
@@ -2271,16 +2280,12 @@ static void gfx_widgets_frame_state(void *data)
             NULL
             );
 
-      gfx_display_draw_text_len(p_dispwidget->gfx_widget_fonts.regular.font,
+      gfx_widgets_draw_info_text(&p_dispwidget->gfx_widget_fonts.regular,
             txt, txt_len,
             status_txt_x,
             p_dispwidget->simple_widget_height / 2.0f
             + p_dispwidget->gfx_widget_fonts.regular.line_centre_offset,
-            video_info->dims,
-            TEXT_COLOR_INFO,
-            TEXT_ALIGN_LEFT,
-            1.0f, false, 0.0f, true);
-      p_dispwidget->gfx_widget_fonts.regular.usage_count++;
+            video_info->dims, true);
    }
 
    /* Indicators */
