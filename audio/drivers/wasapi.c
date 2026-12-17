@@ -160,11 +160,9 @@ typedef struct
    bool                mmcss;          /* the scheduler class took */
    /* Frames the device has consumed, kept by the pump alone (load
     * and store on the atomic; single writer):
-    * exclusive, the periods it released, each taken by the device a
-    * period after; shared, the frames released less the engine's
-    * padding. For the frontend's sink rate estimate. */
+    * exclusive counts successfully released periods, shared counts
+    * engine periods signalled. For the frontend's sink rate estimate. */
    retro_atomic_64_t   consumed;
-   retro_atomic_64_t   released;   /* shared: frames given to the engine */
    unsigned            sh_period_frames; /* shared: frames the engine takes per event */
    unsigned            rate;             /* the stream's, for the clock conversion */
    /* Read by the pump thread instead of the EXCLUSIVE bit in flags:
@@ -233,7 +231,6 @@ typedef struct
    double         clk_sx, clk_sy, clk_sxx, clk_sxy, clk_n;
    int            clk_ppm;
    int            clk_valid;
-#endif
    /* Whether the fifo has ever been fed: a period of silence before
     * the first audio is not an underrun. On the AC-3 path the first
     * burst is 32 ms of input and an encode away from the first write,
@@ -246,6 +243,11 @@ typedef struct
     * bool across two threads, which TSan flagged in the pacing
     * suite. An atomic now. */
    retro_atomic_int_t fed;
+   /* Captured at wasapi_init on the main thread: the pump thread's
+    * MMCSS/priority decisions read these, never the live settings. */
+   bool mmcss_enable;
+   bool thread_priority;
+#endif
    unsigned       ac3_frame_size;
    uint8_t       *ac3_frame;       /* Encoded output, allocated with ac3_in. */
    uint8_t flags;
@@ -253,10 +255,6 @@ typedef struct
     * mask (WAVEFORMATEXTENSIBLE's bits): what the device took, which
     * for a shared-mode stream is the engine's mix format's mask. */
    uint32_t layout;
-   /* Captured at wasapi_init on the main thread: the pump thread's
-    * MMCSS/priority decisions read these, never the live settings. */
-   bool mmcss_enable;
-   bool thread_priority;
 } wasapi_t;
 
 static void wasapi_imm_stop_thread(wasapi_t *w)
@@ -1853,8 +1851,6 @@ static void *wasapi_init(const char *dev_id, unsigned rate, unsigned latency,
          == AUDIO_FORMAT_NEGOTIATION_FLOAT);
    bool exclusive_mode       = settings->bools.audio_wasapi_exclusive_mode;
    bool audio_sync           = settings->bools.audio_sync;
-   bool mmcss_enable         = settings->bools.audio_wasapi_mmcss;
-   bool thread_priority      = settings->bools.audio_thread_priority;
    unsigned sh_buffer_length = settings->uints.audio_wasapi_sh_buffer_length;
    bool low_latency          = false;
    uint32_t layout           = AUDIO_LAYOUT_STEREO;
@@ -1865,10 +1861,10 @@ static void *wasapi_init(const char *dev_id, unsigned rate, unsigned latency,
       return NULL;
 
 #ifdef HAVE_THREADS
+   w->mmcss_enable    = settings->bools.audio_wasapi_mmcss;
+   w->thread_priority = settings->bools.audio_thread_priority;
    retro_atomic_size_init(&w->underruns, 0);
 #endif
-   w->mmcss_enable    = mmcss_enable;
-   w->thread_priority = thread_priority;
    if (mmdevice_com_init())
       w->flags              |= WASAPI_FLG_COM;
    w->device                 = (IMMDevice*)mmdevice_init_device(dev_id, 0 /* eRender */);
@@ -2144,7 +2140,6 @@ static void *wasapi_init(const char *dev_id, unsigned rate, unsigned latency,
    /* The ring is shared between the writer and the pump, in both
     * modes: lock-free, single producer, single consumer. */
    retro_atomic_64_init(&w->consumed, 0);
-   retro_atomic_64_init(&w->released, 0);
    retro_atomic_int_init(&w->ac3_inflight, 0);
    retro_atomic_int_init(&w->fed, 0);
    retro_atomic_size_init(&w->park_want, 0);
@@ -2768,12 +2763,6 @@ static bool wasapi_push_sh(wasapi_t *w, size_t *engine_room)
       }
 #ifdef WASAPI_PRESENTATION
       wasapi_presentation_commit(w, frame_count, (UINT32)(audio_bytes / w->frame_size));
-#endif
-#ifdef HAVE_THREADS
-      /* Single writer (the pump, in threaded builds): load and store. */
-      retro_atomic_store_release_64(&w->released,
-            retro_atomic_load_acquire_64(&w->released)
-                  + (int64_t)frame_count);
 #endif
    }
    if (engine_room)
