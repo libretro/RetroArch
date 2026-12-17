@@ -30,8 +30,7 @@ static bool gtm_want_of(struct gtm_want *w, struct gtm_parse *p,
    w->flags   = 0;
    if (!len || len >= GTM_NAME_MAX)
       return false;
-   gtm_scrub(p->stem, query, len);
-   gtm_parse_stem(p, p->stem, len);
+   gtm_parse_query(p, query, len);
    w->region = p->region;
    w->flags  = p->flags;
    return (w->flags & (GTM_WEST | GTM_EAST)) != 0;

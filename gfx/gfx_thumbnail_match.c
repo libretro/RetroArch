@@ -469,14 +469,15 @@ struct gtm_tag
 
 struct gtm_parse
 {
-   /* Keep size_t alignment for the same array following query parses. */
-   size_t tag_len;
+   /* Query only. Borrowed until the next reset, or points to stem. */
+   const char *query_stem;
    /* Folded lengths are bounded by the fixed buffers below. */
    uint16_t key_len;
    uint16_t loose_len;
    uint16_t ident_len;
    uint16_t tlen;
    uint16_t ltlen;
+   uint16_t tag_len;
    struct gtm_tag tags[GTM_MAX_TAGS];
    uint32_t region;
    unsigned rev;
@@ -951,7 +952,7 @@ static void gtm_identity(struct gtm_parse *p, const char *s, const char *e,
    p->tags[p->nident].offset = (uint16_t)p->tag_len;
    p->tags[p->nident].len    = (uint16_t)o.len;
    p->nident++;
-   p->tag_len += o.len + 1;
+   p->tag_len = (uint16_t)(p->tag_len + o.len + 1);
 }
 
 /* tosec: a '(' follows directly. Only a TOSEC date, before its publisher,
@@ -1238,12 +1239,20 @@ static bool gtm_scrub_equal(const char *query, const char *name, size_t len)
    return i == len;
 }
 
-static void gtm_scrub(char *dst, const char *src, size_t len)
+static void gtm_parse_query(struct gtm_parse *p, const char *src, size_t len)
 {
-   size_t i;
-   for (i = 0; i < len; i++)
-      dst[i] = gtm_scrub_char(src[i]);
-   dst[len] = '\0';
+   size_t i = strcspn(src, "&*/:`\"<>?\\|");
+   if (i < len)
+   {
+      memcpy(p->stem, src, i);
+      p->stem[i++] = '_';
+      for (; i < len; i++)
+         p->stem[i] = gtm_scrub_char(src[i]);
+      p->stem[len] = '\0';
+      src = p->stem;
+   }
+   p->query_stem = src;
+   gtm_parse_stem(p, src, len);
 }
 
 static int gtm_cmp_span(const char *a, size_t an, const char *b, size_t bn)
@@ -1657,7 +1666,7 @@ static const struct gtm_rec *gtm_find_exact(
          break;
       if (r == skip || !(GTM_TYPES(r) & types) || strcmp(r->key, q->key))
          continue;
-      if (r->stem_len == len && !memcmp(r->name, q->stem, len))
+      if (r->stem_len == len && !memcmp(r->name, q->query_stem, len))
       {
          *tier = GTM_T0;
          return r;
@@ -1665,7 +1674,7 @@ static const struct gtm_rec *gtm_find_exact(
       if (!key_hit)
          key_hit = r;
       if (     !case_hit && r->stem_len == len
-            && gtm_equal_nocase(r->name, q->stem, len))
+            && gtm_equal_nocase(r->name, q->query_stem, len))
          case_hit = r;
    }
    *tier = GTM_T2;
@@ -1988,8 +1997,7 @@ static enum gfx_thumbnail_match_status gtm_find(
       return st;
    if (!(q = (struct gtm_parse*)malloc(sizeof(*q))))
       return st;
-   gtm_scrub(q->stem, query, len);
-   gtm_parse_stem(q, q->stem, len);
+   gtm_parse_query(q, query, len);
    st = gtm_find_parsed(idx, q, query, len, GFX_THUMBNAIL_MATCH_ALL_TYPES,
          want, hit, tier, skip);
    free(q);
@@ -2118,7 +2126,7 @@ bool gfx_thumbnail_match_query_is_exact(gfx_thumbnail_match_query_t *q,
       if (!gtm_scrub_equal(q->queries[k], found, len))
          return false;
    }
-   else if (strncmp(found, q->parses[k].stem, len))
+   else if (strncmp(found, q->parses[k].query_stem, len))
       return false;
    return    found[len] == '.'
           && !strchr(found + len + 1, '.');
@@ -2131,8 +2139,7 @@ static const struct gtm_parse *gtm_query_parse(gfx_thumbnail_match_query_t *q,
    size_t k = q->same[i];
    if (q->state[k] == GTM_Q_UNPARSED)
    {
-      gtm_scrub(q->parses[k].stem, q->queries[k], q->lens[k]);
-      gtm_parse_stem(&q->parses[k], q->parses[k].stem, q->lens[k]);
+      gtm_parse_query(&q->parses[k], q->queries[k], q->lens[k]);
       q->state[k] = GTM_Q_PARSED;
    }
    return (q->state[k] == GTM_Q_PARSED) ? &q->parses[k] : NULL;

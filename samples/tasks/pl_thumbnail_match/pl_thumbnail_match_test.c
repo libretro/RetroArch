@@ -160,6 +160,15 @@ static void lane_names(void)
       s[1] = '\0';
       gfx_thumbnail_scrub_name_in_place(s);
       CHECK(gtm_scrub_char((char)i) == s[0], "matcher scrub byte %u", i);
+      if (i)
+      {
+         static struct gtm_parse parsed;
+         char query[] = "AxB?";
+         query[1] = (char)i;
+         gtm_parse_query(&parsed, query, 4);
+         CHECK(parsed.query_stem == parsed.stem && parsed.stem[1] == s[0]
+               && parsed.stem[3] == '_', "query scrub byte %u", i);
+      }
    }
 
    gfx_thumbnail_scrub_name(s, sizeof(s), "A&B*C/D:E`F\"G<H>I?J\\K|L");
@@ -3922,6 +3931,7 @@ static void lane_exact_queries(void)
          == GFX_THUMBNAIL_MATCH_FOUND
          && gfx_thumbnail_match_query_is_exact(q, 0, found),
          "reuse the first parsed stem");
+   CHECK(q->parses[0].query_stem == names[0], "borrow unchanged query");
    q->parses[1].stem[0] = '!';
    CHECK(gfx_thumbnail_match_query_is_exact(q, 2, "A_B.v1.png")
          && !gfx_thumbnail_match_query_is_exact(q, 1, "A")
@@ -3934,6 +3944,8 @@ static void lane_exact_queries(void)
          == GFX_THUMBNAIL_MATCH_FOUND
          && gfx_thumbnail_match_query_is_exact(q, 1, found),
          "parse the deferred stem for another artwork type");
+   CHECK(q->parses[1].query_stem == q->parses[1].stem
+         && !strcmp(q->parses[1].stem, "A_B.v1"), "own scrubbed query");
    CHECK(gfx_thumbnail_match_query_set(q, names, 1, true)
          && !gfx_thumbnail_match_query_is_exact(q, 1, "A_B.v1.png"),
          "reset discards old query slots");
