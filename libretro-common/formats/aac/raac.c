@@ -450,8 +450,9 @@ static INLINE uint32_t raac_getbits(raac_bits *b, int n)
 
 #define RAAC_HUFF_ROOT     9
 #define RAAC_HUFF_SUB      0x80000000u
-#define RAAC_HUFF_SPEC_CAP ((1 << RAAC_HUFF_ROOT) + 256)
-#define RAAC_HUFF_SF_CAP   ((1 << RAAC_HUFF_ROOT) + 1088)
+/* Nine-bit roots plus subtables for spectral books 1..11 and the
+ * scalefactor book. Pack them consecutively in the zeroed decoder. */
+#define RAAC_HUFF_CAP (536 + 512 + 670 + 542 + 564 + 524 + 542 + 516 + 696 + 584 + 658 + 1554)
 
 typedef struct
 {
@@ -506,7 +507,7 @@ static uint32_t raac_huff_payload(int cb, int i)
 }
 
 /* code[] as 16- or 32-bit codes, one of the two given; cb as for
- * raac_huff_payload */
+ * raac_huff_payload. Return entries used, or -1 if they do not fit. */
 static int raac_huff_build(raac_huff *h, uint32_t *lut, size_t cap,
       const uint16_t *code16, const uint32_t *code32,
       const uint8_t *bits, int n, int cb)
@@ -514,8 +515,9 @@ static int raac_huff_build(raac_huff *h, uint32_t *lut, size_t cap,
    size_t   used = (size_t)1 << RAAC_HUFF_ROOT;
    uint8_t  sub[1 << RAAC_HUFF_ROOT];
    int      i;
+   if (used > cap)
+      return -1;
    h->lut = lut;
-   memset(lut, 0, cap * sizeof(*lut));
    memset(sub, 0, sizeof(sub));
    /* the subtable each long-code prefix needs: its longest code */
    for (i = 0; i < n; i++)
@@ -559,7 +561,7 @@ static int raac_huff_build(raac_huff *h, uint32_t *lut, size_t cap,
             lut[off + (low << (sb - rest)) + k] = e;
       }
    }
-   return 0;
+   return (int)used;
 }
 
 static INLINE int raac_huff_decode(raac_bits *b, const raac_huff *h)
@@ -1460,7 +1462,7 @@ struct raac
    raac_sbr sbr[RAAC_MAX_SBR];
    raac_huff     spec[11];
    raac_huff     sfh;
-   uint32_t      huff_lut[11 * RAAC_HUFF_SPEC_CAP + RAAC_HUFF_SF_CAP];
+   uint32_t      huff_lut[RAAC_HUFF_CAP];
    float         iq43[8192];                   /* |q|^(4/3)              */
    float         iq43s[33];                    /* the same, signed, for
                                                 * q in -16..16          */
@@ -6286,12 +6288,27 @@ static raac_t *raac_open_parsed(const raac_config *config)
       }
    }
 
-   for (i = 0; i < 11; i++)
-      raac_huff_build(&a->spec[i], a->huff_lut + i * RAAC_HUFF_SPEC_CAP,
-            RAAC_HUFF_SPEC_CAP, raac_hcb_code[i], NULL, raac_hcb_bits[i],
-            raac_hcb_size[i], i + 1);
-   raac_huff_build(&a->sfh, a->huff_lut + 11 * RAAC_HUFF_SPEC_CAP,
-         RAAC_HUFF_SF_CAP, NULL, raac_sf_code, raac_sf_bits, 121, 0);
+   {
+      size_t used = 0;
+      for (i = 0; i < 11; i++)
+      {
+         int count = raac_huff_build(&a->spec[i], a->huff_lut + used,
+               RAAC_HUFF_CAP - used, raac_hcb_code[i], NULL,
+               raac_hcb_bits[i], raac_hcb_size[i], i + 1);
+         if (count < 0)
+         {
+            raac_close(a);
+            return NULL;
+         }
+         used += (size_t)count;
+      }
+      if (raac_huff_build(&a->sfh, a->huff_lut + used, RAAC_HUFF_CAP - used,
+               NULL, raac_sf_code, raac_sf_bits, 121, 0) < 0)
+      {
+         raac_close(a);
+         return NULL;
+      }
+   }
    raac_fft_tables(a);
    for (i = 0; i < 8192; i++)
       a->iq43[i] = (float)pow((double)i, 4.0 / 3.0);
