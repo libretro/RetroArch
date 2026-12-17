@@ -78,7 +78,8 @@ struct m_ctl_elem_value
 static char refine_why_buf[128];
 static ealsa_mock_caps_t caps;
 static int      fds, next_fd = 5, started, paused, prepares, xrun_pending, nonblock_open;
-static int      frozen;
+static int      frozen, fail_prepare;
+static size_t   xrun_at;
 static unsigned eintr_pending, ready_pending, polls;
 static unsigned took_rate, took_channels, took_period, took_buffer;
 static int      took_format = -1, committed;
@@ -103,7 +104,7 @@ void ealsa_mock_reset(ealsa_mock_caps_t *c)
 {
    if (c) caps = *c; else caps_default();
    fds = started = paused = prepares = xrun_pending = nonblock_open = 0;
-   frozen = 0; eintr_pending = 0; ready_pending = 0; polls = 0;
+   fail_prepare = 0; frozen = 0; eintr_pending = 0; ready_pending = 0; polls = 0;
    took_rate = took_channels = took_period = took_buffer = 0;
    took_format = -1; committed = 0; queued = written = 0;
    first_len = 0; chmap_reads = 0;
@@ -111,7 +112,12 @@ void ealsa_mock_reset(ealsa_mock_caps_t *c)
 }
 void ealsa_mock_drain(size_t frames) { queued = frames >= queued ? 0 : queued - frames; }
 void ealsa_mock_inject_ready(unsigned n) { ready_pending = n; }
-void ealsa_mock_inject_xrun(void) { xrun_pending = 1; }
+void ealsa_mock_inject_xruns(unsigned count, size_t after_frames)
+{
+   xrun_pending = count;
+   xrun_at = written + after_frames;
+}
+void ealsa_mock_fail_next_prepare(void) { fail_prepare = 1; }
 void ealsa_mock_freeze(int on) { frozen = on; }
 void ealsa_mock_inject_eintr(unsigned n) { eintr_pending = n; }
 unsigned ealsa_mock_polls(void) { return polls; }
@@ -299,6 +305,7 @@ int ealsa_mock_ioctl(int fd, unsigned long req, void *arg)
          *(m_sframes_t*)arg = (m_sframes_t)queued;
          return 0;
       case M_IOCTL_PREPARE:
+         if (fail_prepare) { fail_prepare = 0; errno = EIO; return -1; }
          prepares++; started = 0; queued = 0;
          return 0;
       case M_IOCTL_START:
@@ -317,12 +324,19 @@ int ealsa_mock_ioctl(int fd, unsigned long req, void *arg)
          struct m_xferi *x = (struct m_xferi*)arg;
          size_t room;
          if (!committed) { errno = EBADFD; return -1; }
-         if (xrun_pending) { xrun_pending = 0; errno = EPIPE; return -1; }
+         if (xrun_pending && written == xrun_at)
+         {
+            xrun_pending--;
+            errno = EPIPE;
+            return -1;
+         }
          if (paused || frozen) { errno = EAGAIN; return -1; }
          room = queued >= took_buffer ? 0 : took_buffer - queued;
          if (!room)        { errno = EAGAIN; return -1; }
          if (x->frames < room)
             room = x->frames;
+         if (xrun_pending && room > xrun_at - written)
+            room = xrun_at - written;
          if (caps.max_write_frames && room > caps.max_write_frames)
             room = caps.max_write_frames;
          if (first_len < sizeof(first_bytes))

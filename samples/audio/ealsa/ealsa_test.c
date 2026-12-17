@@ -346,13 +346,30 @@ int main(void)
          int before = ealsa_mock_prepares();
          size_t got;
          ealsa_mock_drain(ealsa_mock_queued());   /* it played everything */
-         ealsa_mock_inject_xrun();
+         ealsa_mock_inject_xruns(1, 0);
          got = ealsa_mock_written();
          drv->write(h, frame, chunk);
          printf("      prepares %d -> %d, %u frames written after\n",
                before, ealsa_mock_prepares(), (unsigned)(ealsa_mock_written() - got));
          CHECK(ealsa_mock_prepares() > before, "the device was not prepared after the underrun");
          CHECK(ealsa_mock_written() > got, "nothing reached the device after the underrun");
+      }
+
+      {
+         int before = ealsa_mock_prepares();
+         ealsa_mock_inject_xruns(16, 1);
+         CHECK(drv->write(h, frame, chunk) == (ssize_t)frame_bytes,
+               "repeated underruns lost the accepted frame");
+         CHECK(ealsa_mock_prepares() - before == 8,
+               "expected eight prepares without progress");
+         ealsa_mock_inject_xruns(1, 1);
+         ealsa_mock_fail_next_prepare();
+         CHECK(drv->write(h, frame, chunk) == (ssize_t)frame_bytes,
+               "failed recovery lost the accepted frame");
+         ealsa_mock_inject_xruns(1, 0);
+         ealsa_mock_fail_next_prepare();
+         CHECK(drv->write(h, frame, chunk) < 0,
+               "failed recovery before any transfer did not report an error");
       }
 
       printf("   stop pauses, start resumes\n");

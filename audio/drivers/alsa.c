@@ -1922,7 +1922,7 @@ static ssize_t tinyalsa_write(void *data, const void *buf, size_t len)
    size_t   frames  = len * 8 / ea->frame_bits;
    size_t   written = 0;
    size_t   staged  = 0;
-   unsigned waits   = 0;
+   unsigned retries = 0;
    const uint8_t *next_staged = NULL;
 
    while (frames)
@@ -1952,7 +1952,7 @@ static ssize_t tinyalsa_write(void *data, const void *buf, size_t len)
          {
             /* A ready or interrupted poll need not lead to a transfer.
              * Bound consecutive waits and renew the budget on progress. */
-            if (ea->nonblock || waits++ >= 8)
+            if (ea->nonblock || retries++ >= 8)
                break;
             {
                struct pollfd pfd;
@@ -1977,15 +1977,16 @@ static ssize_t tinyalsa_write(void *data, const void *buf, size_t len)
              * again and the frames go out on the next turn. */
             if (errno == EPIPE)
                retro_atomic_fetch_add_size(&ea->underruns, 1);
-            if (!ealsa_recover(ea))
-               return -1;
-            continue;
+            if (retries++ >= 8)
+               break;
+            if (ealsa_recover(ea))
+               continue;
          }
          return written ? (ssize_t)(written * ea->frame_bits / 8) : -1;
       }
       if (x.result <= 0)
          break;
-      waits = 0;
+      retries = 0;
       if (staged)
       {
          staged      -= x.result;
