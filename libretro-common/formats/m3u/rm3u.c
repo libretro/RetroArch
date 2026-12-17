@@ -430,7 +430,6 @@ char *rm3u_dump(rm3u_t *m3u,
 {
    size_t i;
    char base_dir[DIR_MAX_LENGTH];
-   char scratch[PATH_MAX_LENGTH + NAME_MAX_LENGTH + 16];
    char *out    = NULL;
    size_t _len  = 0;
    size_t cap   = 0;
@@ -483,61 +482,70 @@ char *rm3u_dump(rm3u_t *m3u,
       if (!*entry_path)
          continue;
 
-      /* Format this entry - the format strings are the ones the
-       * per-line writer used, unchanged.  The scratch buffer is
-       * sized for the largest possible line pair, so snprintf
-       * cannot truncate. */
-      if (entry->label && *entry->label)
+      /* Reserve once and append borrowed pieces directly. */
       {
-         switch (label_type)
-         {
-            case RM3U_LABEL_NONSTD:
-               line_len = (size_t)snprintf(
-                     scratch, sizeof(scratch), "%s%s\n%s\n",
-                     RM3U_NONSTD_LABEL, entry->label,
-                     entry_path);
-               break;
-            case RM3U_LABEL_EXTSTD:
-               line_len = (size_t)snprintf(
-                     scratch, sizeof(scratch), "%s%c%s\n%s\n",
-                     RM3U_EXTSTD_LABEL, RM3U_EXTSTD_LABEL_TOKEN, entry->label,
-                     entry_path);
-               break;
-            case RM3U_LABEL_RETRO:
-               line_len = (size_t)snprintf(
-                     scratch, sizeof(scratch), "%s%c%s\n",
-                     entry_path, RM3U_RETRO_LABEL_TOKEN, entry->label);
-               break;
-            case RM3U_LABEL_NONE:
-            default:
-               line_len = (size_t)snprintf(
-                     scratch, sizeof(scratch), "%s\n", entry_path);
-               break;
-         }
-      }
-      /* No label - just write entry path */
-      else
-         line_len = (size_t)snprintf(
-               scratch, sizeof(scratch), "%s\n", entry_path);
+         const char *label = entry->label;
+         const char *prefix = "";
+         size_t path_len = strlen(entry_path);
+         size_t label_len = 0, prefix_len, need;
+         char *dst;
 
-      /* Append to the output, growing by doubling */
-      if (_len + line_len + 1 > cap)
-      {
-         char *tmp;
-         size_t new_cap = (cap == 0) ? 512 : cap;
-         while (_len + line_len + 1 > new_cap)
-            new_cap <<= 1;
-         if (!(tmp = (char*)realloc(out, new_cap)))
+         if (label && *label)
          {
-            free(out);
-            return NULL;
+            if (label_type == RM3U_LABEL_NONSTD)
+               prefix = RM3U_NONSTD_LABEL;
+            else if (label_type == RM3U_LABEL_EXTSTD)
+               prefix = RM3U_EXTSTD_LABEL;
+            else if (label_type != RM3U_LABEL_RETRO)
+               label = NULL;
+            if (label)
+               label_len = strlen(label);
          }
-         out = tmp;
-         cap = new_cap;
+         prefix_len = strlen(prefix);
+         line_len = path_len + prefix_len + 1;
+         if (label_len)
+         {
+            if (label_len > (size_t)-1 - line_len - 2)
+               goto fail;
+            line_len += label_len + 1 + (label_type == RM3U_LABEL_EXTSTD);
+         }
+         if (line_len >= (size_t)-1 - _len)
+            goto fail;
+         need = _len + line_len + 1;
+         if (need > cap)
+         {
+            char *tmp;
+            size_t new_cap = cap ? cap : 512;
+            while (new_cap < need)
+               new_cap = new_cap > (size_t)-1 / 2 ? need : new_cap * 2;
+            if (!(tmp = (char*)realloc(out, new_cap)))
+               goto fail;
+            out = tmp;
+            cap = new_cap;
+         }
+         dst = out + _len;
+         if (prefix_len)
+         {
+            memcpy(dst, prefix, prefix_len);
+            dst += prefix_len;
+            if (label_type == RM3U_LABEL_EXTSTD)
+               *dst++ = RM3U_EXTSTD_LABEL_TOKEN;
+            memcpy(dst, label, label_len);
+            dst += label_len;
+            *dst++ = '\n';
+         }
+         memcpy(dst, entry_path, path_len);
+         dst += path_len;
+         if (label_len && !prefix_len)
+         {
+            *dst++ = RM3U_RETRO_LABEL_TOKEN;
+            memcpy(dst, label, label_len);
+            dst += label_len;
+         }
+         *dst++ = '\n';
+         *dst = '\0';
+         _len += line_len;
       }
-      memcpy(out + _len, scratch, line_len);
-      _len      += line_len;
-      out[_len]  = '\0';
    }
 
    if (!out)
@@ -546,6 +554,10 @@ char *rm3u_dump(rm3u_t *m3u,
    if (out_len)
       *out_len = _len;
    return out;
+
+fail:
+   free(out);
+   return NULL;
 }
 
 /* Utilities */
