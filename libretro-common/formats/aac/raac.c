@@ -1583,7 +1583,6 @@ static void raac_imdct(raac_t *a, const float *x, float *out,
    const float *pi_ = lng ? t->long_im : t->short_im;
    const float *qr  = pr + n4;
    const float *qi  = pi_ + n4;
-   float *v   = a->fft_input;
    int    k;
 
    if (!(n4 & 3))
@@ -1608,64 +1607,59 @@ static void raac_imdct(raac_t *a, const float *x, float *out,
       }
    /* Both destinations hold n2 floats. Use their first halves for
     * the FFT and their second halves for mixed-radix scratch. The
-    * post-twiddle consumes both results into v before the scatter. */
+    * post-twiddle returns its results to the consumed FFT input. */
    if ((n4 & (n4 - 1)) == 0)
       raac_fft(fre, fim, out, tail, n4);
    else
       raac_fft_mr(fre, fim, out, tail, n4, 1, raac_fft_re480,
             raac_fft_im480, RAAC_MR_ROOT, out + n4, tail + n4);
-   fre = out;
-   fim = tail;
-   if (!(n4 & 3))
+   /* All four FFT lengths (512, 480, 64, 60) are multiples of four. */
+   for (k = 0; k < n4; k += 4)
    {
-      /* post-twiddle in place, then v[2k] = yr[k] and
-       * v[2k + 1] = -yi[n4 - 1 - k] */
-      for (k = 0; k < n4; k += 4)
-      {
-         raac_v fr = RAAC_LD(fre + k), fi = RAAC_LD(fim + k);
-         raac_v wr = RAAC_LD(qr + k),  wi = RAAC_LD(qi + k);
-         RAAC_ST(fre + k, RAAC_SUB(RAAC_MUL(fr, wr), RAAC_MUL(fi, wi)));
-         RAAC_ST(fim + k, RAAC_ADD(RAAC_MUL(fr, wi), RAAC_MUL(fi, wr)));
-      }
-      for (k = 0; k < n4; k += 4)
-      {
-         raac_v yr = RAAC_LD(fre + k);
-         raac_v yi = RAAC_REV(RAAC_LD(fim + n4 - 4 - k));
-         yi = RAAC_SUB(RAAC_SET1(0.0f), yi);
-         RAAC_ST(v + 2 * k,     RAAC_ZIPLO(yr, yi));
-         RAAC_ST(v + 2 * k + 4, RAAC_ZIPHI(yr, yi));
-      }
+      raac_v fr = RAAC_LD(out + k), fi = RAAC_LD(tail + k);
+      raac_v wr = RAAC_LD(qr + k),  wi = RAAC_LD(qi + k);
+      RAAC_ST(fre + k, RAAC_SUB(RAAC_MUL(fr, wr), RAAC_MUL(fi, wi)));
+      RAAC_ST(fim + k, RAAC_ADD(RAAC_MUL(fr, wi), RAAC_MUL(fi, wr)));
    }
-   else
-      for (k = 0; k < n4; k++)
-      {
-         float yr = fre[k] * qr[k] - fim[k] * qi[k];
-         float yi = fre[k] * qi[k] + fim[k] * qr[k];
-         v[2 * k]           =  yr;
-         v[n2 - 1 - 2 * k]  = -yi;
-      }
-   if (!(n4 & 3))
+   /* Interleave real and reversed negative imaginary values directly
+    * into the two mirrored halves. The low end feeds tail and the
+    * high end feeds out. No intermediate DCT-IV array is needed. */
    {
-      /* the same scatter four at a time; reversed runs load the four
-       * below and turn them around */
       raac_v s  = RAAC_SET1(2.0f / n);
       raac_v ns = RAAC_SET1(-2.0f / n);
-      for (k = 0; k < n4; k += 4)
+      raac_v z  = RAAC_SET1(0.0f);
+      for (k = 0; k + 4 <= n4 / 2; k += 4)
       {
-         RAAC_ST(out + k,           RAAC_MUL(RAAC_LD(v + n4 + k), s));
-         RAAC_ST(out + n4 + k,      RAAC_MUL(RAAC_REV(RAAC_LD(v + n2 - 4 - k)), ns));
-         RAAC_ST(tail + k,          RAAC_MUL(RAAC_REV(RAAC_LD(v + n4 - 4 - k)), ns));
-         RAAC_ST(tail + n4 + k,     RAAC_MUL(RAAC_LD(v + k), ns));
+         int h = n4 - 4 - k;
+         raac_v tr = RAAC_LD(fre + k);
+         raac_v ti = RAAC_SUB(z, RAAC_REV(RAAC_LD(fim + h)));
+         raac_v or_ = RAAC_LD(fre + h);
+         raac_v oi = RAAC_SUB(z, RAAC_REV(RAAC_LD(fim + k)));
+         raac_v t0 = RAAC_MUL(RAAC_ZIPLO(tr, ti), ns);
+         raac_v t1 = RAAC_MUL(RAAC_ZIPHI(tr, ti), ns);
+         raac_v o0 = RAAC_ZIPLO(or_, oi);
+         raac_v o1 = RAAC_ZIPHI(or_, oi);
+         RAAC_ST(tail + n4 + 2 * k, t0);
+         RAAC_ST(tail + n4 + 2 * k + 4, t1);
+         RAAC_ST(tail + n4 - 2 * k - 4, RAAC_REV(t0));
+         RAAC_ST(tail + n4 - 2 * k - 8, RAAC_REV(t1));
+         RAAC_ST(out + n4 - 2 * k - 8, RAAC_MUL(o0, s));
+         RAAC_ST(out + n4 - 2 * k - 4, RAAC_MUL(o1, s));
+         RAAC_ST(out + n4 + 2 * k, RAAC_MUL(RAAC_REV(o1), ns));
+         RAAC_ST(out + n4 + 2 * k + 4, RAAC_MUL(RAAC_REV(o0), ns));
       }
-      return;
-   }
-   for (k = 0; k < n4; k++)
-   {
-      float s = 2.0f / n;
-      out[k]           =  v[n4 + k] * s;
-      out[n4 + k]      = -v[n2 - 1 - k] * s;
-      tail[k]          = -v[n4 - 1 - k] * s;
-      tail[n4 + k]     = -v[k] * s;
+      /* The 60-point FFT has one central group shared by both halves. */
+      if (k < n4 / 2)
+      {
+         raac_v r = RAAC_LD(fre + k);
+         raac_v i = RAAC_SUB(z, RAAC_REV(RAAC_LD(fim + k)));
+         raac_v t0 = RAAC_MUL(RAAC_ZIPLO(r, i), ns);
+         raac_v o0 = RAAC_ZIPHI(r, i);
+         RAAC_ST(tail + n2 - 4, t0);
+         RAAC_ST(tail, RAAC_REV(t0));
+         RAAC_ST(out, RAAC_MUL(o0, s));
+         RAAC_ST(out + n2 - 4, RAAC_MUL(RAAC_REV(o0), ns));
+      }
    }
 }
 
