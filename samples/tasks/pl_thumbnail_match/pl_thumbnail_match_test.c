@@ -3817,6 +3817,50 @@ static void lane_cache_lend(void)
 }
 
 #ifdef HAVE_LIBRETRODB
+static void lane_hit_ranges(void)
+{
+   pl_thumb_match_t m = {0};
+   pl_thumb_match_entry_t e = {0};
+   pl_thumb_match_anchor_t keys[3] = {0};
+   pl_thumb_match_hit_t hits[6];
+   size_t i;
+   keys[0].crc = 2;
+   keys[1].crc = 4;
+   keys[2].crc = 6;
+   hits[0].anchor = &keys[0];
+   hits[0].name = "Only";
+   for (i = 1; i < 5; i++)
+      hits[i].anchor = &keys[1];
+   hits[1].name = "A";
+   hits[2].name = hits[3].name = "B";
+   hits[4].name = "C";
+   hits[5].anchor = &keys[2];
+   hits[5].name = "D";
+   m.hits = hits;
+   m.hit_count = ARRAY_SIZE(hits);
+   for (i = 1; i <= 7; i += 2)
+   {
+      e.anchor.crc = (uint32_t)i;
+      CHECK(!pl_thumb_match_t1(&m, &e), "miss between or outside hit ranges");
+   }
+   e.anchor = keys[0];
+   CHECK(pl_thumb_match_t1(&m, &e) == hits[0].name, "unique first hit");
+   e.anchor = keys[2];
+   CHECK(pl_thumb_match_t1(&m, &e) == hits[5].name, "unique last hit");
+   e.anchor = keys[1];
+   for (i = 1; i < 5; i++)
+   {
+      e.label = hits[i].name;
+      CHECK(string_is_equal(pl_thumb_match_t1(&m, &e), e.label),
+            "match label inside duplicate range");
+   }
+   e.label = "D";
+   CHECK(!pl_thumb_match_t1(&m, &e), "exclude next anchor's title");
+   m.hit_count = 3;
+   hits[1].name = "B";
+   CHECK(string_is_equal(pl_thumb_match_t1(&m, &e), "B"), "two identical final hits");
+}
+
 static void lane_playlist_crc(void)
 {
    static const char *invalid[] = {
@@ -4569,6 +4613,7 @@ int main(void)
 #ifdef HAVE_LIBRETRODB
    lane_repeated_database();
    lane_playlist_crc();
+   lane_hit_ranges();
    lane_lazy_crc_sort();
    lane_borrow_hit_anchor();
    lane_cancel_hit_merge();

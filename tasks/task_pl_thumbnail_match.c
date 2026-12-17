@@ -1084,48 +1084,60 @@ static void pl_thumb_match_hit_sort(pl_thumb_match_t *m)
       m->status = PL_THUMB_MATCH_LIST;
 }
 
-/* The first hit not before @a (and @name, when given); with @after,
- * the first hit after @a. */
-static size_t pl_thumb_match_hit_find(const pl_thumb_match_t *m,
-      const pl_thumb_match_anchor_t *a, const char *name, bool after)
-{
-   size_t lo = 0;
-   size_t hi = m->hit_count;
-   while (lo < hi)
-   {
-      size_t mid = lo + (hi - lo) / 2;
-      int r      = pl_thumb_match_anchor_cmp(m->hits[mid].anchor, a);
-      if (!r && name)
-         r = strcmp(m->hits[mid].name, name);
-      if (r < 0 || (after && !r))
-         lo = mid + 1;
-      else
-         hi = mid;
-   }
-   return lo;
-}
-
 /* The one name the rdb gives the entry's anchor, or the one equal to
  * its label */
 static const char *pl_thumb_match_t1(const pl_thumb_match_t *m,
       const pl_thumb_match_entry_t *e)
 {
-   size_t lo, hi, k;
+   size_t lo = 0;
+   size_t hi = m->hit_count;
+   size_t first;
    if (!e->anchor.crc && !e->anchor.serial)
       return NULL;
-   lo = pl_thumb_match_hit_find(m, &e->anchor, NULL, false);
-   hi = pl_thumb_match_hit_find(m, &e->anchor, NULL, true);
+   while (lo < hi)
+   {
+      size_t mid = lo + (hi - lo) / 2;
+      if (pl_thumb_match_anchor_cmp(m->hits[mid].anchor, &e->anchor) < 0)
+         lo = mid + 1;
+      else
+         hi = mid;
+   }
    /* An unknown name, "", sorts first */
-   if (lo == hi || !*m->hits[lo].name)
+   if (lo == m->hit_count || !*m->hits[lo].name
+         || pl_thumb_match_anchor_cmp(m->hits[lo].anchor, &e->anchor))
       return NULL;
+   first = lo++;
+   if (lo == m->hit_count
+         || pl_thumb_match_anchor_cmp(m->hits[lo].anchor, &e->anchor))
+      return m->hits[first].name;
+   /* Only duplicate keys need an upper bound. */
+   lo++;
+   hi = m->hit_count;
+   while (lo < hi)
+   {
+      size_t mid = lo + (hi - lo) / 2;
+      if (pl_thumb_match_anchor_cmp(m->hits[mid].anchor, &e->anchor))
+         hi = mid;
+      else
+         lo = mid + 1;
+   }
    /* In name order: one name when the first and last agree */
-   if (string_is_equal(m->hits[lo].name, m->hits[hi - 1].name))
-      return m->hits[lo].name;
+   if (string_is_equal(m->hits[first].name, m->hits[hi - 1].name))
+      return m->hits[first].name;
    if (!e->label)
       return NULL;
-   k = pl_thumb_match_hit_find(m, &e->anchor, e->label, false);
-   if (k < hi && string_is_equal(m->hits[k].name, e->label))
-      return m->hits[k].name;
+   lo = first;
+   while (lo < hi)
+   {
+      size_t mid = lo + (hi - lo) / 2;
+      int r = strcmp(m->hits[mid].name, e->label);
+      if (!r)
+         return m->hits[mid].name;
+      if (r < 0)
+         lo = mid + 1;
+      else
+         hi = mid;
+   }
    return NULL;
 }
 #endif
