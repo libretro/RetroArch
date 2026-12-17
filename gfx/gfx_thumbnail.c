@@ -155,22 +155,21 @@ GFX_THUMB_STATUS_DIAG_POP
 typedef struct
 {
    struct texture_image img;
-   unsigned upscale_threshold;
+   struct gfx_thumbnail_tag *owner; /* owns the path until eviction */
    unsigned downscale_cap;
-   char path[PATH_MAX_LENGTH];
    uint8_t inflight;             /* uploads reading the pixels */
    bool dying;
 } gfx_thumbnail_parked_t;
 
 /* Utility structure, sent as userdata when pushing
  * an image load */
-typedef struct
+typedef struct gfx_thumbnail_tag
 {
    uint64_t list_id;
    gfx_thumbnail_t *thumbnail;
    gfx_thumbnail_parked_t *parked; /* landing from this slot */
-   unsigned upscale_threshold;
    const char *path;
+   unsigned upscale_threshold;
    bool park;                    /* land parked, not uploaded */
 } gfx_thumbnail_tag_t;
 
@@ -232,6 +231,9 @@ static void gfx_thumbnail_parked_drop(gfx_thumbnail_parked_t *p)
    if (!GFX_THUMB_PARKED_LIVE(p))
       return;
    gfx_thumb_parked_n--;
+   /* Pending uploads borrow only the pixels. */
+   free(p->owner);
+   p->owner = NULL;
    if (p->inflight)
    {
       p->dying = true;
@@ -252,17 +254,17 @@ static void gfx_thumbnail_parked_done(void *payload)
    p->dying      = false;
 }
 
-/* Takes @img, the struct included. A path already parked is replaced,
- * else a free slot is used, else the oldest. False, the image left
+/* Takes @tag and @img, the struct included. A path already parked is replaced,
+ * else a free slot is used, else the oldest. False, both left
  * with the caller, when the oldest is still being read. */
-static bool gfx_thumbnail_park_image(const gfx_thumbnail_tag_t *tag,
+static bool gfx_thumbnail_park_image(gfx_thumbnail_tag_t *tag,
       struct texture_image *img)
 {
    unsigned i;
    gfx_thumbnail_parked_t *p = NULL;
    for (i = 0; i < GFX_THUMB_PARKED_MAX; i++)
       if (     GFX_THUMB_PARKED_LIVE(&gfx_thumb_parked[i])
-            && string_is_equal(gfx_thumb_parked[i].path, tag->path))
+            && string_is_equal(gfx_thumb_parked[i].owner->path, tag->path))
          p = &gfx_thumb_parked[i];
    for (i = 0; !p && i < GFX_THUMB_PARKED_MAX; i++)
       if (!gfx_thumb_parked[i].img.pixels)
@@ -273,9 +275,8 @@ static bool gfx_thumbnail_park_image(const gfx_thumbnail_tag_t *tag,
    if (p->img.pixels)
       return false;
    p->img               = *img;
-   p->upscale_threshold = tag->upscale_threshold;
    p->downscale_cap     = gfx_thumbnail_downscale_cap();
-   strlcpy(p->path, tag->path, sizeof(p->path));
+   p->owner             = tag;
    gfx_thumb_parked_n++;
    free(img);
    return true;
@@ -1526,13 +1527,14 @@ static void gfx_thumbnail_still_landed(retro_task_t *task,
 
    /* Parked: kept decoded for the requests that show it, which
     * upload from it. The thumbnail asks again from UNKNOWN. */
-   if (     thumbnail_tag->park && img && img->pixels && !img->compressed
+   if (     !immediate && thumbnail_tag->park
+         && img && img->pixels && !img->compressed
          && gfx_thumbnail_park_image(thumbnail_tag, img))
    {
-      img = NULL;
       GFX_THUMB_STATUS_STORE(&thumbnail_tag->thumbnail->status,
             GFX_THUMBNAIL_STATUS_UNKNOWN);
-      goto end;
+      thumbnail_tag->thumbnail = NULL;
+      return;
    }
 
    /* The still goes to a surface the thumbnail owns, which takes the
@@ -1708,10 +1710,11 @@ static bool gfx_thumbnail_unpark(gfx_thumbnail_tag_t *tag)
    for (i = 0; i < GFX_THUMB_PARKED_MAX; i++)
    {
       gfx_thumbnail_parked_t *p = &gfx_thumb_parked[i];
-      if (!GFX_THUMB_PARKED_LIVE(p) || !string_is_equal(p->path, tag->path))
+      if (    !GFX_THUMB_PARKED_LIVE(p)
+            || !string_is_equal(p->owner->path, tag->path))
          continue;
       if (     p->img.supports_rgba    != gfx_thumbnail_use_rgba()
-            || p->upscale_threshold    != tag->upscale_threshold
+            || p->owner->upscale_threshold != tag->upscale_threshold
             || p->downscale_cap        != gfx_thumbnail_downscale_cap())
       {
          gfx_thumbnail_parked_drop(p);

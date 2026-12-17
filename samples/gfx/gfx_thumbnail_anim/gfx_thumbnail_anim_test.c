@@ -1204,7 +1204,10 @@ int main(void)
 
       /* parked: decoded, not uploaded */
       gfx_thumbnail_park_requests(true);
-      if (!gt_still_request(still, &th, 0x6000u, 0))
+      /* Replacing a parked path must release its previous owner and
+       * leave only the second image available for subsequent uploads. */
+      if (!gt_still_request(still, &th, 0x5000u, 0)
+            || !gt_still_request(still, &th, 0x6000u, 0))
          ok15 = 0;
       gfx_thumbnail_park_requests(false);
       if (     (int)th.status != GFX_THUMBNAIL_STATUS_UNKNOWN
@@ -1223,7 +1226,7 @@ int main(void)
       gt_still_cb = NULL;
       gfx_thumbnail_request_file(still, &th, 0);
       crc = gt_last_crc;
-      if (     gt_still_cb
+      if (     gt_still_cb || crc != 0x6000u
             || (int)th.status != GFX_THUMBNAIL_STATUS_AVAILABLE
             || !th.texture || gt_uploads != 1)
       {
