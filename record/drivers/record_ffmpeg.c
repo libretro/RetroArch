@@ -1906,10 +1906,17 @@ static void ffmpeg_video_fifo_write(ffmpeg_t *handle,
    unsigned y;
    size_t   span;
    unsigned direct;
-   bool packed = src_pitch >= 0 && (size_t)src_pitch == row_bytes;
 
    if (!rows || !row_bytes)
       return;
+
+   /* The caller checked room for the whole frame. A packed source is
+    * one ring write even when it crosses the end of a plain ring. */
+   if (src_pitch >= 0 && (size_t)src_pitch == row_bytes)
+   {
+      retro_spsc_write(&handle->video_fifo, src, (size_t)rows * row_bytes);
+      return;
+   }
 
    span   = retro_spsc_write_begin(&handle->video_fifo, &dst);
    direct = (unsigned)(span / row_bytes);
@@ -1918,19 +1925,12 @@ static void ffmpeg_video_fifo_write(ffmpeg_t *handle,
    if (direct)
    {
       uint8_t *d = (uint8_t*)dst;
-      if (packed)
+      for (y = 0; y < direct; y++, d += row_bytes)
       {
-         memcpy(d, src, (size_t)direct * row_bytes);
-         if (direct < rows)
-            src += (ptrdiff_t)direct * src_pitch;
+         memcpy(d, src, row_bytes);
+         if (y + 1 < rows)
+            src += src_pitch;
       }
-      else
-         for (y = 0; y < direct; y++, d += row_bytes)
-         {
-            memcpy(d, src, row_bytes);
-            if (y + 1 < rows)
-               src += src_pitch;
-         }
    }
    retro_spsc_write_end(&handle->video_fifo, (size_t)direct * row_bytes);
 
