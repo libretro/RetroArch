@@ -531,7 +531,7 @@ typedef struct
    enum pix16_hit_kind press_kind;
    size_t press_value;
    uint32_t pointer_pos;
-   enum menu_pointer_type pointer_type;
+   enum menu_pointer_type pointer_type, press_type;
    int pointer_x, pointer_y;
    bool mouse_cursor;
    pix16_rect_t empty_rect;  /* the no systems window, for clicks */
@@ -13755,6 +13755,7 @@ static void pix16_pointer_update(pix16_t *pix)
    /* Overlays replace the list hit map later in this frame. Stop any
     * underlying drag before applying this frame's pointer position. */
    if (keyboard || message || pointer.type == MENU_POINTER_DISABLED
+         || (pix->press_active && pointer.type != pix->press_type)
          || (pointer.flags & MENU_INP_PTR_FLG_RESET)
          || !(pointer.flags & MENU_INP_PTR_FLG_PRESSED))
    {
@@ -13811,11 +13812,12 @@ static int pix16_pointer_down(void *data, unsigned x, unsigned y,
       hit = pix16_hit_at(pix, (int)x + pix->view_x, (int)y + pix->view_y);
       /* The next frame rebuilds hits, so remember identity, not a pointer. */
       pix->press_active = true;
+      pix->press_type = menu_state_get_ptr()->input_state.pointer.type;
       pix->press_kind = hit ? hit->kind : PIX16_HIT_NONE;
       pix->press_value = hit ? hit->value : 0;
       if (hit && hit->kind != PIX16_HIT_SCROLL)
       {
-         pix->scroll_pan = menu_state_get_ptr()->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN
+         pix->scroll_pan = pix->press_type == MENU_POINTER_TOUCHSCREEN
                && pix->track_kind == hit->kind;
          /* A pan must start with the existing selection offset.
           * A tap focuses the touched row on release. */
@@ -13878,6 +13880,15 @@ static int pix16_pointer_up(void *data, unsigned x, unsigned y, unsigned ptr,
    const pix16_rect_t *r;
    const pix16_hit_t *hit;
    bool pressed = pix && pix->press_active;
+
+   /* Devices can switch between frames. Never release a captured
+    * press at the other device's coordinates. */
+   if (pressed && pix->press_type != menu_state_get_ptr()->input_state.pointer.type)
+   {
+      pix16_cancel_press(pix);
+      pix->scroll_swallow = false;
+      return 0;
+   }
 
    /* The shared driver supplies the last held position for drags, even
     * when the final movement never reached pix16_pointer_update. */

@@ -582,6 +582,31 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
                   render(menu_st);
                }
             }
+            {
+               unsigned redraw;
+               for (redraw = 0; redraw < 2; redraw++)
+               {
+                  pointer->type = kind ? MENU_POINTER_TOUCHSCREEN : MENU_POINTER_MOUSE;
+                  pointer->flags = MENU_INP_PTR_FLG_PRESSED;
+                  pix16_pointer_down(pix, x - pix->view_x, y - pix->view_y, 0, NULL, NULL, 0);
+                  CHECK("thumb captured before device switch", pix->scroll_drag);
+                  pointer->type = kind ? MENU_POINTER_MOUSE : MENU_POINTER_TOUCHSCREEN;
+                  pointer->flags |= MENU_INP_PTR_FLG_DRAGGED;
+                  pointer->pos = VIDEO_POS_PACK(0, 0);
+                  if (redraw)
+                  {
+                     render(menu_st);
+                     CHECK("device switch cancels the held drag", !pix->scroll_drag && !pix->press_active);
+                  }
+                  pointer->flags = MENU_INP_PTR_FLG_DRAGGED;
+                  pix16_pointer_up(pix, 0, 0, 0, MENU_INPUT_GESTURE_NONE, NULL, NULL, 0);
+                  CHECK("device switch cannot move the thumb on release",
+                        menu_st->entries.begin == 1000 - pix->scroll_rows && !pix->scroll_drag);
+                  pointer->type = kind ? MENU_POINTER_TOUCHSCREEN : MENU_POINTER_MOUSE;
+                  pointer->flags = 0;
+                  render(menu_st);
+               }
+            }
             /* No render between capture and the last sampled position. */
             pix16_pointer_down(pix, x - pix->view_x, y - pix->view_y, 0, NULL, NULL, 0);
             pointer->flags = MENU_INP_PTR_FLG_DRAGGED;
