@@ -2679,6 +2679,15 @@ static uintptr_t materialui_get_playlist_icon(
 
 /* Keep the exact row name, including any separators within the row.
  * An empty path has offset zero, including on first use. */
+/* The built-in viewer has its own Back action and transport. Browser
+ * destinations occupy no space while a media file is fullscreen. */
+static unsigned materialui_visible_nav_dims(const materialui_handle_t *mui)
+{
+   if (*mui->browser_path && (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS))
+      return 0;
+   return mui->nav_bar_layout_dims;
+}
+
 static const char *materialui_browser_name(const materialui_handle_t *mui)
 {
    return mui->browser_path + mui->browser_name_offset;
@@ -5527,8 +5536,8 @@ static void materialui_render(void *data,
       mui->media.settings_hide = materialui_media_settings_hide;
       mui->media.settings_show = materialui_media_settings_show;
       mui->media.picture_path  = mui->browser_path;
-      mui->media.statusbar_width = VIDEO_SCALE_W(mui->nav_bar_layout_dims);
-      mui->media.statusbar_height = VIDEO_SCALE_H(mui->nav_bar_layout_dims);
+      mui->media.statusbar_width = VIDEO_SCALE_W(materialui_visible_nav_dims(mui));
+      mui->media.statusbar_height = VIDEO_SCALE_H(materialui_visible_nav_dims(mui));
       if (mui->pointer_blocked)
       {
          /* Cancel before feeding the masked pointer to the transport.
@@ -8546,12 +8555,13 @@ MUI_NOINLINE static void materialui_render_header(
       math_matrix_4x4 *mymat)
 {
    unsigned video_width  = VIDEO_SCALE_W(video_dims);
+   unsigned rail_width   = VIDEO_SCALE_W(materialui_visible_nav_dims(mui));
    /* Both draws consume their text immediately. Only clipped or
     * scrolling titles need the shared ticker output buffer. */
    char ticker_buf[NAME_MAX_LENGTH];
    const char *draw_title;
    int menu_title_margin                 = 0;
-   int usable_sys_bar_width              = (int)video_width - (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims);
+   int usable_sys_bar_width              = (int)video_width - (int)rail_width;
    int title_bar_width                   = usable_sys_bar_width;
    int usable_title_bar_width;
    int title_width                       = 0;
@@ -8669,7 +8679,7 @@ MUI_NOINLINE static void materialui_render_header(
                      (int)mui->sys_bar_cache.battery_percent_width +
                      (int)mui->sys_bar_margin                      +
                      (int)mui->sys_bar_icon_size                   +
-                     (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims)),
+                     (int)rail_width),
                   0,
                   0,
                   1,
@@ -8679,7 +8689,7 @@ MUI_NOINLINE static void materialui_render_header(
             /* Draw percent text */
             gfx_display_draw_text(mui->font_data.hint.font,
                   mui->sys_bar_cache.battery_percent_str,
-                  (int)video_width - ((int)mui->sys_bar_cache.battery_percent_width + (int)mui->sys_bar_margin + (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims)),
+                  (int)video_width - ((int)mui->sys_bar_cache.battery_percent_width + (int)mui->sys_bar_margin + (int)rail_width),
                   sys_bar_text_y,
                   video_dims, mui->colors.sys_bar_text,
                   TEXT_ALIGN_LEFT, 1.0f, false, 0.0f, false);
@@ -8721,7 +8731,7 @@ MUI_NOINLINE static void materialui_render_header(
                (int)video_width - (
                     (int)sys_bar_clock_width
                   + (int)sys_bar_battery_width
-                  + (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims)),
+                  + (int)rail_width),
                sys_bar_text_y,
                video_dims, mui->colors.sys_bar_text,
                TEXT_ALIGN_LEFT, 1.0f, false, 0.0f, false);
@@ -9413,9 +9423,9 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
 
       /* Get dimensions of list view */
       view_width  = (int)video_width - (mui->media.view.statusbars_hidden
-            ? 0 : (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims));
+            ? 0 : (int)VIDEO_SCALE_W(materialui_visible_nav_dims(mui)));
       view_height = (int)video_height - (mui->media.view.statusbars_hidden
-            ? 0 : (int)VIDEO_SCALE_H(mui->nav_bar_layout_dims)) - (int)header_height;
+            ? 0 : (int)VIDEO_SCALE_H(materialui_visible_nav_dims(mui))) - (int)header_height;
 
       /* Sanity check: Return immediately if this is a view
        * mode without thumbnails
@@ -9574,7 +9584,7 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
       if (show_primary_thumbnail)
       {
          /* Background */
-         if (!mui->media.view.statusbars_hidden)
+         if (!*mui->browser_path && !mui->media.view.statusbars_hidden)
             gfx_display_draw_quad(
                   p_disp,
                   userdata,
@@ -9611,7 +9621,7 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
       if (show_secondary_thumbnail)
       {
          /* Background */
-         if (!mui->media.view.statusbars_hidden)
+         if (!*mui->browser_path && !mui->media.view.statusbars_hidden)
             gfx_display_draw_quad(
                   p_disp,
                   userdata,
@@ -10202,8 +10212,9 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
             video_info->dims, &mymat);
 
       /* Draw navigation bar */
-      materialui_render_nav_bar(mui, tex_list, p_disp, userdata,
-            video_info->dims, &mymat);
+      if (materialui_visible_nav_dims(mui))
+         materialui_render_nav_bar(mui, tex_list, p_disp, userdata,
+               video_info->dims, &mymat);
    }
 
    /* Flush second layer of text
