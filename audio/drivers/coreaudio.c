@@ -667,6 +667,7 @@ static OSStatus coreaudio_audio_write_cb(void *userdata,
 {
    size_t avail;
    float *outbuf;
+   uint64_t requested_samples;
    size_t frames_needed;
    size_t have_bytes;
    coreaudio_t *dev = (coreaudio_t*)userdata;
@@ -782,9 +783,9 @@ static OSStatus coreaudio_audio_write_cb(void *userdata,
     * to infer it, which happens to agree for the interleaved format
     * this driver sets up and is a different question - a buffer is
     * allowed to be larger than the request. */
-   frames_needed = (size_t)number_frames * dev->channels;
-   have_bytes    = io_data->mBuffers[0].mDataByteSize;
-   if (frames_needed * sizeof(float) > have_bytes)
+   requested_samples = (uint64_t)number_frames * dev->channels;
+   have_bytes        = io_data->mBuffers[0].mDataByteSize;
+   if (requested_samples > have_bytes / sizeof(float))
    {
       frames_needed = have_bytes / sizeof(float);
       frames_needed -= frames_needed % dev->channels;
@@ -795,7 +796,9 @@ static OSStatus coreaudio_audio_write_cb(void *userdata,
          *action_flags |= kAudioUnitRenderAction_OutputIsSilence;
       retro_atomic_fetch_add_size(&dev->format_errors, 1);
    }
-   avail         = retro_atomic_load_acquire_size(&dev->filled);
+   else
+      frames_needed = (size_t)requested_samples;
+   avail = retro_atomic_load_acquire_size(&dev->filled);
 
    if (avail < frames_needed)
    {
@@ -2119,6 +2122,7 @@ static OSStatus coreaudio_mic_input_cb(void *ref,
 {
    coreaudio_mic_t *mic = (coreaudio_mic_t*)ref;
    AudioBufferList list;
+   uint64_t requested_bytes;
    size_t bytes, got = 0;
    void *span = NULL;
 
@@ -2128,11 +2132,12 @@ static OSStatus coreaudio_mic_input_cb(void *ref,
    if (!mic || !retro_atomic_load_acquire_int(&mic->running))
       return noErr;
 
-   bytes = (size_t)frames * mic->format.mBytesPerFrame;
+   requested_bytes = (uint64_t)frames * mic->format.mBytesPerFrame;
    /* A slice larger than the buffer sized from MaximumFramesPerSlice
     * is dropped rather than allocated for on this thread. */
-   if (!bytes || bytes > mic->cb_buf_size)
+   if (!requested_bytes || requested_bytes > mic->cb_buf_size)
       return noErr;
+   bytes = (size_t)requested_bytes;
 
    /* The entire render must fit in free storage. Only the prefix
     * published below counts toward the configured latency limit. */
@@ -2660,6 +2665,9 @@ static void *coreaudio_mic_open(void *driver_context, const char *device,
     * slice, so the callback allocates nothing. */
    AudioUnitGetProperty(mic->unit, kAudioUnitProperty_MaximumFramesPerSlice,
          kAudioUnitScope_Global, 0, &max_frames, &max_frames_size);
+   /* AudioBuffer.mDataByteSize must represent a complete render. */
+   if ((uint64_t)max_frames * mic->format.mBytesPerFrame > UINT32_MAX)
+      goto error;
    mic->cb_buf_size = (size_t)max_frames * mic->format.mBytesPerFrame;
    fifo_size = (size_t)latency * mic->sample_rate * mic->format.mBytesPerFrame / 1000;
    if (!fifo_size)
