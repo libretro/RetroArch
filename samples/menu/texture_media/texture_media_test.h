@@ -203,6 +203,19 @@ static void test_render_row(materialui_handle_t *mui, void *userdata,
    (*count)++;
 }
 
+static void test_materialui_font_paths(void)
+{
+   materialui_font_paths_t paths;
+   const char *face = materialui_resolve_font_paths(&paths, "assets/", NULL);
+   CHECK("Font path borrows default face",
+         face == paths.fallback && !strcmp(face, "assets/glui/" FILE_PATH_TTF_FONT));
+   face = materialui_resolve_font_paths(&paths, "assets/", "example.ttf");
+   CHECK("Font path preserves fallback with language override",
+         face == paths.language && !strcmp(face, "assets/pkg/example.ttf")
+         && !strcmp(paths.pkg_dir, "assets/pkg")
+         && !strcmp(paths.fallback, "assets/glui/" FILE_PATH_TTF_FONT));
+}
+
 static int test_materialui_measure(void *data, const char *msg, size_t len, float scale)
 {
    (void)msg;
@@ -260,6 +273,7 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
          mui->flags = saved_flags;
          mui->entry_index_offset = saved_offset;
       }
+      test_materialui_font_paths();
       {
          font_data_t *saved_font = mui->font_data.list.font;
          const char *caption = "Missing";

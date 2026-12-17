@@ -4813,13 +4813,6 @@ static bool (*materialui_render_process_entry)(
  * materialui_render_process_entry() END
  * ============================== */
 
-static void materialui_init_font(
-   gfx_display_t *p_disp,
-   font_data_impl_t *font_data,
-   int font_size,
-   bool video_is_threaded,
-   const char *str_latin);
-
 static void materialui_update_list_view(materialui_handle_t *mui,
       struct menu_state *menu_st, settings_t *settings);
 
@@ -10763,35 +10756,37 @@ static void materialui_update_list_view(materialui_handle_t *mui,
    mui->flags       |=  MUI_FLAG_NEED_COMPUTE;
 }
 
-static void materialui_init_font(gfx_display_t *p_disp,
-   font_data_impl_t *font_data, int font_size,
-   bool video_is_threaded, const char *str_latin)
+typedef struct
 {
-   char tmp_dir[DIR_MAX_LENGTH];
    char pkg_dir[DIR_MAX_LENGTH];
-   char fontpath[PATH_MAX_LENGTH];
-   char default_fontpath[PATH_MAX_LENGTH];
-   const char *wideglyph_str = msg_hash_get_wideglyph_str();
-   settings_t *settings      = config_get_ptr();
-   const char *dir_assets    = settings->paths.directory_assets;
-   font_data_t *old_font     = font_data->font;
-   fontpath[0]               = '\0';
+   char fallback[PATH_MAX_LENGTH];
+   char language[PATH_MAX_LENGTH];
+} materialui_font_paths_t;
 
-   {
-      const char *lang_font = font_driver_language_font_file();
+/* The three font sizes share one face and fallback for this layout. */
+static const char *materialui_resolve_font_paths(materialui_font_paths_t *paths,
+      const char *assets, const char *language)
+{
+   fill_pathname_join_special(paths->pkg_dir, assets, "pkg", sizeof(paths->pkg_dir));
+   fill_pathname_join_special(paths->fallback, assets, "glui",
+         MIN(DIR_MAX_LENGTH, sizeof(paths->fallback)));
+   fill_pathname_join_special(paths->fallback, paths->fallback,
+         FILE_PATH_TTF_FONT, sizeof(paths->fallback));
+   if (!language)
+      return paths->fallback;
 
-      fill_pathname_join_special(pkg_dir,
-            settings->paths.directory_assets, "pkg", sizeof(pkg_dir));
-      fill_pathname_join_special(tmp_dir, dir_assets, "glui", sizeof(tmp_dir));
-      fill_pathname_join_special(default_fontpath, tmp_dir, FILE_PATH_TTF_FONT,
-            sizeof(default_fontpath));
+   fill_pathname_join_special(paths->language, paths->pkg_dir,
+         language, sizeof(paths->language));
+   return paths->language;
+}
 
-      if (lang_font)
-         fill_pathname_join_special(fontpath, pkg_dir, lang_font,
-               sizeof(fontpath));
-      else
-         strlcpy(fontpath, default_fontpath, sizeof(fontpath));
-   }
+static void materialui_init_font(gfx_display_t *p_disp,
+      font_data_impl_t *font_data, int font_size,
+      bool video_is_threaded, const char *str_latin,
+      const materialui_font_paths_t *paths, const char *fontpath,
+      const char *wideglyph_str)
+{
+   font_data_t *old_font = font_data->font;
 
    /* Nothing to do if this is already the font that was asked for.
     * materialui_layout() also runs on a nav bar toggle and a
@@ -10826,7 +10821,7 @@ static void materialui_init_font(gfx_display_t *p_disp,
 
    /* Follow the menu language, so a language change can rebuild this
     * where it stands instead of asking for a restart. */
-   font_driver_set_language_font(font_data->font, pkg_dir, default_fontpath);
+   font_driver_set_language_font(font_data->font, paths->pkg_dir, paths->fallback);
 
    if (font_data->font)
    {
@@ -10858,6 +10853,23 @@ static void materialui_init_font(gfx_display_t *p_disp,
       font_data->line_centre_offset = (int)roundf((font_data->font->metrics.ascender
             - font_data->font->metrics.descender) * 0.5f);
    }
+}
+
+MUI_NOINLINE static void materialui_init_fonts(materialui_handle_t *mui,
+      gfx_display_t *p_disp, const char *assets, bool video_is_threaded,
+      int title_size, int list_size, int hint_size)
+{
+   materialui_font_paths_t paths;
+   const char *wideglyph = msg_hash_get_wideglyph_str();
+   const char *face = materialui_resolve_font_paths(&paths, assets,
+         font_driver_language_font_file());
+
+   materialui_init_font(p_disp, &mui->font_data.title, title_size,
+         video_is_threaded, "a", &paths, face, wideglyph);
+   materialui_init_font(p_disp, &mui->font_data.list, list_size,
+         video_is_threaded, "a", &paths, face, wideglyph);
+   materialui_init_font(p_disp, &mui->font_data.hint, hint_size,
+         video_is_threaded, "t", &paths, face, wideglyph);
 }
 
 /* Compute the positions of the widgets */
@@ -10939,9 +10951,8 @@ static void materialui_layout(materialui_handle_t *mui,
 
    p_disp->header_height = new_header_height;
 
-   materialui_init_font(p_disp, &mui->font_data.title, title_font_size, video_is_threaded, "a");
-   materialui_init_font(p_disp, &mui->font_data.list, list_font_size, video_is_threaded, "a");
-   materialui_init_font(p_disp, &mui->font_data.hint, hint_font_size, video_is_threaded, "t");
+   materialui_init_fonts(mui, p_disp, settings->paths.directory_assets,
+         video_is_threaded, title_font_size, list_font_size, hint_font_size);
 
    mui->missing_caption = NULL;
    memset(mui->key_widths, 0, sizeof(mui->key_widths));
