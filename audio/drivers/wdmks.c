@@ -4119,16 +4119,20 @@ static size_t wdmks_write_begin(void *data, size_t len, void **region)
 #endif
 }
 
+/* write_begin lends only complete frames. */
+static size_t wdmks_commit_bytes(size_t len, size_t span, size_t frame_bytes)
+{
+   return len >= span ? span : len - len % frame_bytes;
+}
+
 static ssize_t wdmks_write_end(void *data, size_t len)
 {
    wdmks_t *w = (wdmks_t*)data;
    if (w->lend_packet_bytes)
    {
       wdmks_packet_t *p = &w->packets[w->next];
-      if (len > w->lend_packet_bytes)
-         len = w->lend_packet_bytes;
+      len = wdmks_commit_bytes(len, w->lend_packet_bytes, w->frame_bytes);
       w->lend_packet_bytes = 0;
-      len -= len % w->frame_bytes;
       if (!len)
          return 0;
       if (retro_atomic_load_acquire_int(&w->dead))
@@ -4145,9 +4149,7 @@ static ssize_t wdmks_write_end(void *data, size_t len)
    {
       size_t span = w->rt_lend_loop_bytes;
       w->rt_lend_loop_bytes = 0;
-      if (len > span)
-         len = span;
-      len -= len % w->frame_bytes;
+      len = wdmks_commit_bytes(len, span, w->frame_bytes);
       /* The device reads the mapped loop even beyond the committed
        * prefix. Restore silence wherever the caller discarded data. */
       if (len < span)
@@ -4162,9 +4164,7 @@ static ssize_t wdmks_write_end(void *data, size_t len)
 #ifdef HAVE_THREADS
    if (!w->rt_lend)
       return 0;
-   if (len > w->rt_lend_bytes)
-      len = w->rt_lend_bytes;
-   len -= len % w->frame_bytes;
+   len = wdmks_commit_bytes(len, w->rt_lend_bytes, w->frame_bytes);
    if (len && w->convert_to_s32)
       convert_float_to_s32((int32_t*)w->rt_lend, (const float*)w->rt_lend,
             len / sizeof(float), w->stream.fmt.bits);
