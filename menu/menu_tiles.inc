@@ -161,6 +161,19 @@ bool menu_tiles_scroll(int rows)
    return true;
 }
 
+/* Main-thread activation only. Native list geometry is frozen while
+ * the grid owns the viewport. Never accept a tile from a previous folder. */
+bool menu_tiles_activation_visible(size_t index, bool list_visible)
+{
+   file_list_t *list;
+   const char *path;
+   if (!tiles.grid)
+      return list_visible;
+   return index >= tiles.start && index - tiles.start < tiles.count
+         && menu_tiles_context(&list, &path) && (uintptr_t)path == tiles_path
+         && index < list->size;
+}
+
 bool menu_tiles_action(enum menu_action action)
 {
    struct menu_state *st = menu_state_get_ptr();

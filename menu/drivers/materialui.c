@@ -12836,7 +12836,8 @@ static enum menu_action materialui_parse_menu_entry_action(
    {
       /* Media activation runs before the normal list action checks.
        * Direct launches can precede the first browser layout. */
-      if (!materialui_entry_onscreen(mui, menu_st->selection_ptr)
+      if (!menu_tiles_activation_visible(menu_st->selection_ptr,
+               materialui_entry_onscreen(mui, menu_st->selection_ptr))
             && !menu_driver_media_startup_token())
          return MENU_ACTION_NOOP;
 
@@ -13147,7 +13148,8 @@ static enum menu_action materialui_parse_menu_entry_action(
       case MENU_ACTION_OK:
          /* An ignored activation must not arm the single-click
           * launch transition and consume the next navigation action. */
-         if (!materialui_entry_onscreen(mui, menu_st->selection_ptr))
+         if (!menu_tiles_activation_visible(menu_st->selection_ptr,
+                  materialui_entry_onscreen(mui, menu_st->selection_ptr)))
             return MENU_ACTION_NOOP;
 
          /* Make transition smoother for single-click playlist launching */

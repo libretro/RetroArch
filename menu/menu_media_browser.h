@@ -8,6 +8,7 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
       uintptr_t cursor, float cursor_size);
 void menu_tiles_button(video_frame_info_t *info);
 bool menu_tiles_action(enum menu_action action);
+bool menu_tiles_activation_visible(size_t index, bool list_visible);
 bool menu_tiles_scroll(int rows);
 bool menu_tiles_pointer(int x, int y, unsigned dims, bool down, int *result);
 void menu_tiles_reset(void);
