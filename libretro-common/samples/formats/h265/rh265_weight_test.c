@@ -41,8 +41,10 @@ static void full_depth_samples(void)
    assert(pixel == 65535);
    rh265_mc_write_16(&pixel, 1, &bright, &dark, 1, 1, 1, 0, 1, 0, 1, 0);
    assert(pixel == 32768);
-   rh265_tskip_rescale(coeff, 2, 16);
+   rh265_tskip_rescale(coeff, 2, 16, 15);
    assert(coeff[0] == 131072 && coeff[1] == -131072);
+   rh265_tskip_rescale(coeff, 2, 16, 22);
+   assert(coeff[0] == 8192 && coeff[1] == -8192);
 }
 
 int main(void)

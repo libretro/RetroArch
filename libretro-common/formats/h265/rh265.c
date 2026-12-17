@@ -343,6 +343,7 @@ typedef struct
    int width, height;                   /* pic_{width,height}_in_luma_samples */
    int crop_left, crop_right, crop_top, crop_bottom;  /* conformance window, luma */
    int bit_depth_luma, bit_depth_chroma;
+   int extended_precision;
    int log2_max_poc_lsb;
    int log2_min_cb;                     /* MinCbLog2SizeY */
    int log2_ctb;                        /* CtbLog2SizeY */
@@ -962,7 +963,12 @@ static int rh265_parse_sps(const uint8_t *rbsp, size_t size, int escaped, rh265_
    {
       int range = rh265_u1(&b);
       if (rh265_un(&b, 7)) return rh265_bits_overrun(&b) ? -1 : -2;
-      if (range && rh265_un(&b, 9)) return rh265_bits_overrun(&b) ? -1 : -2;
+      if (range)
+      {
+         if (rh265_un(&b, 4)) return -2;
+         s->extended_precision = rh265_u1(&b);
+         if (rh265_un(&b, 4)) return -2;
+      }
    }
    if (rh265_bits_overrun(&b)) return -1;
 
@@ -2233,7 +2239,7 @@ static const int8_t rh265_t32[32][32]={
 /* Inverse 4x4 DST-VII for intra luma (8.6.4.1), constants as used by the
  * two-pass butterfly in FFmpeg dsp_template.c. */
 static RH265_INLINE void rh265_idst4_pass(int32_t *dst, const int32_t *src,
-      int dstep, int sstep, int shift, int clip)
+      int dstep, int sstep, int shift, int clip_range)
 {
    int add = 1 << (shift - 1);
    int c0 = src[0 * sstep] + src[2 * sstep];
@@ -2242,33 +2248,33 @@ static RH265_INLINE void rh265_idst4_pass(int32_t *dst, const int32_t *src,
    int c3 = 74 * src[1 * sstep];
    int v;
    v = 74 * (src[0 * sstep] - src[2 * sstep] + src[3 * sstep]);
-   dst[2 * dstep] = clip ? rh265_clip_int16((v + add) >> shift) : (v + add) >> shift;
+   dst[2 * dstep] = clip_range ? rh265_clip3(-clip_range, clip_range - 1, (v + add) >> shift) : (v + add) >> shift;
    v = 29 * c0 + 55 * c1 + c3;
-   dst[0 * dstep] = clip ? rh265_clip_int16((v + add) >> shift) : (v + add) >> shift;
+   dst[0 * dstep] = clip_range ? rh265_clip3(-clip_range, clip_range - 1, (v + add) >> shift) : (v + add) >> shift;
    v = 55 * c2 - 29 * c1 + c3;
-   dst[1 * dstep] = clip ? rh265_clip_int16((v + add) >> shift) : (v + add) >> shift;
+   dst[1 * dstep] = clip_range ? rh265_clip3(-clip_range, clip_range - 1, (v + add) >> shift) : (v + add) >> shift;
    v = 55 * c0 + 29 * c2 - c3;
-   dst[3 * dstep] = clip ? rh265_clip_int16((v + add) >> shift) : (v + add) >> shift;
+   dst[3 * dstep] = clip_range ? rh265_clip3(-clip_range, clip_range - 1, (v + add) >> shift) : (v + add) >> shift;
 }
 
-static void rh265_idst4(int32_t *coeffs, int bd)
+static void rh265_idst4(int32_t *coeffs, int bd, int range)
 {
    int i;
    for (i = 0; i < 4; i++)
-      rh265_idst4_pass(coeffs + i, coeffs + i, 4, 4, 7, 1);
+      rh265_idst4_pass(coeffs + i, coeffs + i, 4, 4, 7, 1 << range);
    for (i = 0; i < 4; i++)
-      rh265_idst4_pass(coeffs + 4 * i, coeffs + 4 * i, 1, 1, 20 - bd, 0);
+      rh265_idst4_pass(coeffs + 4 * i, coeffs + 4 * i, 1, 1, 5 + range - bd, 0);
 }
 
 /* One inverse-DCT pass of length size: dst[n] = sum_k src[k]*T[k][n],
  * with TN[k][n] = T32[k*32/size][n] (8.6.4.2). */
 static void rh265_idct_pass(int32_t *dst, const int32_t *src,
-      int dstep, int sstep, int size, int shift, int clip)
+      int dstep, int sstep, int size, int shift, int clip_range)
 {
    int add = 1 << (shift - 1);
    int step = 32 / size;
    int k, n;
-   int32_t acc[32];
+   int64_t acc[32];
    for (n = 0; n < size; n++)
       acc[n] = 0;
    for (k = 0; k < size; k++)
@@ -2282,24 +2288,27 @@ static void rh265_idct_pass(int32_t *dst, const int32_t *src,
          acc[n] += c * row[n];
    }
    for (n = 0; n < size; n++)
-      dst[n * dstep] = clip ? rh265_clip_int16((acc[n] + add) >> shift) : (acc[n] + add) >> shift;
+   {
+      int value = (int)((acc[n] + add) >> shift);
+      dst[n * dstep] = clip_range ? rh265_clip3(-clip_range, clip_range - 1, value) : value;
+   }
 }
 
-static void rh265_idct(int32_t *coeffs, int log2_size, int bd)
+static void rh265_idct(int32_t *coeffs, int log2_size, int bd, int range)
 {
    int size = 1 << log2_size;
    int i;
    for (i = 0; i < size; i++)
-      rh265_idct_pass(coeffs + i, coeffs + i, size, size, size, 7, 1);
+      rh265_idct_pass(coeffs + i, coeffs + i, size, size, size, 7, 1 << range);
    for (i = 0; i < size; i++)
       rh265_idct_pass(coeffs + size * i, coeffs + size * i, 1, 1, size,
-            20 - bd, 0);
+            5 + range - bd, 0);
 }
 
-/* transform_skip rescale (FFmpeg FUNC(dequant)): shift = 15 - bd - log2 */
-static void rh265_tskip_rescale(int32_t *coeffs, int log2_size, int bd)
+/* Transform skip uses the active transform dynamic range (8.6.4). */
+static void rh265_tskip_rescale(int32_t *coeffs, int log2_size, int bd, int range)
 {
-   int shift = 15 - bd - log2_size;
+   int shift = range - bd - log2_size;
    int n = 1 << (2 * log2_size);
    int i;
    if (shift > 0)
@@ -2365,12 +2374,15 @@ static int rh265_last_sig_suffix(rh265_cabac *cb, int prefix)
 }
 
 /* coeff_abs_level_remaining: truncated-Rice prefix then EGk suffix */
-static int rh265_coeff_abs_remaining(rh265_cabac *cb, int rice)
+static int rh265_coeff_abs_remaining(rh265_cabac *cb, int rice, int limit_range)
 {
    int prefix = 0;
    int suffix = 0;
    int i;
-   while (prefix < 31 && rh265_cabac_bypass(cb))
+   /* Extended precision caps the unary prefix; its longest code has
+    * no terminating zero and uses a fixed-width suffix. */
+   int limit = limit_range ? 32 - limit_range : 31;
+   while (prefix < limit && rh265_cabac_bypass(cb))
       prefix++;
    if (prefix < 3)
    {
@@ -2380,7 +2392,7 @@ static int rh265_coeff_abs_remaining(rh265_cabac *cb, int rice)
    }
    else
    {
-      int k = prefix - 3 + rice;
+      int k = limit_range && prefix == limit ? limit_range : prefix - 3 + rice;
       if (prefix == 31 || k > 22)
          return 0;                       /* malformed; the terminate check
                                           * at slice end will catch it */
@@ -2408,6 +2420,8 @@ static int rh265_residual_coding(rh265_dec *d, int x0, int y0,
    uint8_t sig_cg[8][8];
    int32_t *coeffs = d->coeff_scratch;
    int qp, shift, add, scale;
+   int range = d->sps->extended_precision && d->bd > 9 ? d->bd + 6 : 15;
+   int coeff_limit = 1 << range;
    const uint8_t *sl_m;
    int sl_dc, sl_sub, sl_row;
    int i;
@@ -2425,7 +2439,7 @@ static int rh265_residual_coding(rh265_dec *d, int x0, int y0,
             : pps->cr_qp_offset + d->sh.cr_qp_offset;
       qp = rh265_chroma_qp(d->qp_y, off, d->bd, d->sps->chroma_format_idc) + 6 * (d->bd - 8);
    }
-   shift = d->bd + log2_size - 5;
+   shift = d->bd + log2_size + 10 - range;
    add   = 1 << (shift - 1);
    scale = rh265_level_scale[qp % 6] << (qp / 6);
 
@@ -2684,7 +2698,7 @@ static int rh265_residual_coding(rh265_dec *d, int x0, int y0,
                level = 1 + gt1[m];
                if (level == ((m == first_gt1_idx) ? 3 : 2))
                {
-                  int rem = rh265_coeff_abs_remaining(cb, rice);
+                  int rem = rh265_coeff_abs_remaining(cb, rice, d->sps->extended_precision ? range : 0);
                   level += rem;
                   if (level > (3 << rice))
                      rice = rh265_min(rice + 1, 4);
@@ -2692,7 +2706,7 @@ static int rh265_residual_coding(rh265_dec *d, int x0, int y0,
             }
             else
             {
-               int rem = rh265_coeff_abs_remaining(cb, rice);
+               int rem = rh265_coeff_abs_remaining(cb, rice, d->sps->extended_precision ? range : 0);
                level = 1 + rem;
                if (level > (3 << rice))
                   rice = rh265_min(rice + 1, 4);
@@ -2726,8 +2740,8 @@ static int rh265_residual_coding(rh265_dec *d, int x0, int y0,
                            + (x_c >> sl_sub)];
                }
                t = ((int64_t)level * scale * m + add) >> shift;
-               coeffs[y_c * trafo_size + x_c] = t < -32768 ? -32768 :
-                     (t > 32767 ? 32767 : (int)t);
+               coeffs[y_c * trafo_size + x_c] = t < -coeff_limit ? -coeff_limit :
+                     (t >= coeff_limit ? coeff_limit - 1 : (int)t);
             }
          }
       }
@@ -2736,11 +2750,11 @@ static int rh265_residual_coding(rh265_dec *d, int x0, int y0,
    if (d->cu_transquant_bypass)
       ;                                /* the levels are the residual */
    else if (transform_skip_flag)
-      rh265_tskip_rescale(coeffs, log2_size, d->bd);
+      rh265_tskip_rescale(coeffs, log2_size, d->bd, range);
    else if (c_idx == 0 && log2_size == 2 && intra_mode >= 0)
-      rh265_idst4(coeffs, d->bd);
+      rh265_idst4(coeffs, d->bd, range);
    else
-      rh265_idct(coeffs, log2_size, d->bd);
+      rh265_idct(coeffs, log2_size, d->bd, range);
 
    d->fns->add_residual(d, c_idx, x0 >> shiftc, y0 >> (shiftc && d->sps->chroma_format_idc != 2),
          coeffs, trafo_size);
@@ -6586,6 +6600,8 @@ int rh265_video_get_params(const rh265_video *v, unsigned pps_id,
    if (p->sps_id < 0 || p->sps_id >= RH265_MAX_SPS || !v->sps[p->sps_id].valid)
       return -1;
    s = &v->sps[p->sps_id];
+   /* The common hardware parameter snapshot represents Main/Main10. */
+   if (s->extended_precision) return -2;
    out->pps_id = (int)pps_id;
    out->sps_id = p->sps_id;
    out->chroma_format_idc = s->chroma_format_idc;
