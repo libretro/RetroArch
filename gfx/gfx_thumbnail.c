@@ -1997,6 +1997,7 @@ void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_data,
       playlist_t *playlist, size_t idx, gfx_thumbnail_t *thumbnail,
       unsigned upscale_threshold, unsigned *downscale_cap)
 {
+   const settings_t *settings;
    const char *path = NULL;
    enum gfx_thumbnail_lookup lookup = GFX_THUMB_PATH_UNCHECKED;
    enum image_type_enum type;
@@ -2007,13 +2008,25 @@ void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_data,
 
    if (!gfx_thumbnail_set_content_playlist(path_data, playlist, idx))
       return;
+   settings = config_get_ptr();
    path = gfx_thumbnail_update_path_values(path_data, GFX_THUMBNAIL_RIGHT,
-         NULL, config_get_ptr(), &lookup);
+         NULL, settings, &lookup);
    /* A local miss already ruled out this file. Archive members can
     * still be opened even when the filesystem cannot stat them. */
-   if (!path || (lookup == GFX_THUMB_PATH_MISSING
-            && !path_contains_compressed_file(path)))
+   if (!path)
       return;
+   if (lookup == GFX_THUMB_PATH_MISSING && !path_contains_compressed_file(path))
+   {
+      /* Leave the stream timer in charge of on-demand downloads.
+       * Otherwise finish the miss now so this frame does not probe twice. */
+      if (!settings->bools.network_on_demand_thumbnails)
+      {
+         gfx_thumbnail_reset(thumbnail);
+         GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_MISSING);
+         gfx_thumbnail_init_fade(&gfx_thumb_st, thumbnail);
+      }
+      return;
+   }
    type = image_texture_get_type(path);
    if (type != IMAGE_TYPE_PNG && type != IMAGE_TYPE_JPEG)
       return;
