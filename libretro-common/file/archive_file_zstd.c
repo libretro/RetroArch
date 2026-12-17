@@ -54,6 +54,9 @@ struct zstd_file_context
    file_archive_transfer_t *state;
    uint8_t *decompressed_data;
    rzstd_blocks_t *zs;      /* the frame going out a block at a time */
+   const uint8_t *view;     /* bytes still lent by the archive stream */
+   size_t view_left;
+   bool whole;
    uint8_t *in;             /* a block of it read, where it is not lent */
    int64_t in_at;           /* where the next is read from */
    char inner_filename[PATH_MAX_LENGTH];
@@ -74,27 +77,83 @@ static void zstd_derive_inner_filename(const char *path, char *s, size_t len)
       ((char*)ext)[0] = '\0';
 }
 
-/* The frame to be decoded a block at a time: from where the stream lends
- * it whole, or else read a block at a time into a buffer of one */
+/* Keep a partial view for the block decoder when the stream cannot
+ * lend the whole frame. Only this decoder uses the stream until end. */
 static bool zstd_src_begin(struct zstd_file_context *ctx)
 {
-   RFILE         *f   = ctx->state->archive_file;
-   const uint8_t *src = NULL;
+   RFILE *f = ctx->state->archive_file;
+   int64_t got;
 
    rzstd_blocks_free(ctx->zs);
    free(ctx->in);
-   ctx->zs    = NULL;
-   ctx->in    = NULL;
-   ctx->in_at = 0;
+   ctx->zs        = NULL;
+   ctx->in        = NULL;
+   ctx->in_at     = 0;
+   ctx->view      = NULL;
+   ctx->view_left = 0;
+   ctx->whole     = false;
    if ((uint64_t)ctx->archive_size <= (uint64_t)((size_t)-1))
    {
       filestream_seek(f, 0, RETRO_VFS_SEEK_POSITION_START);
-      if (filestream_view(f, ctx->archive_size, &src) == ctx->archive_size)
-         return (ctx->zs = rzstd_blocks_begin(src,
-                  (size_t)ctx->archive_size)) != NULL;
+      got = filestream_view(f, ctx->archive_size, &ctx->view);
+      if (got == ctx->archive_size)
+      {
+         ctx->whole = true;
+         return (ctx->zs = rzstd_blocks_begin(ctx->view, (size_t)got)) != NULL;
+      }
+      if (got > 0)
+         ctx->view_left = (size_t)got;
+      else
+         ctx->view = NULL;
    }
-   return    (ctx->in = (uint8_t*)malloc(RZSTD_WANT_MAX))
-          && (ctx->zs = rzstd_blocks_open());
+   return (ctx->zs = rzstd_blocks_open()) != NULL;
+}
+
+/* Return a complete decoder request. Consume each loan before the next
+ * stream call invalidates it. Only split requests need assembly. */
+static const uint8_t *zstd_src_input(struct zstd_file_context *ctx, size_t want)
+{
+   RFILE *f = ctx->state->archive_file;
+   size_t copied = 0;
+   int64_t got;
+   if (want > RZSTD_WANT_MAX || (int64_t)want > ctx->archive_size - ctx->in_at)
+      return NULL;
+   while (copied < want)
+   {
+      size_t need = want - copied;
+      if (ctx->view && !ctx->view_left)
+      {
+         got = filestream_view(f, (int64_t)need, &ctx->view);
+         if (got > 0)
+            ctx->view_left = (size_t)got;
+         else
+            ctx->view = NULL;
+      }
+      if (!copied && ctx->view_left >= want)
+      {
+         const uint8_t *src = ctx->view;
+         ctx->view += want;
+         ctx->view_left -= want;
+         return src;
+      }
+      if (!ctx->in && !(ctx->in = (uint8_t*)malloc(RZSTD_WANT_MAX)))
+         return NULL;
+      if (!ctx->view)
+      {
+         int64_t at = ctx->in_at + (int64_t)copied;
+         got = filestream_read_at(f, ctx->in + copied, (int64_t)need, at);
+         if (got < 0 && filestream_seek(f, at, RETRO_VFS_SEEK_POSITION_START) == 0)
+            got = filestream_read(f, ctx->in + copied, (int64_t)need);
+         return got == (int64_t)need ? ctx->in : NULL;
+      }
+      if (need > ctx->view_left)
+         need = ctx->view_left;
+      memcpy(ctx->in + copied, ctx->view, need);
+      ctx->view += need;
+      ctx->view_left -= need;
+      copied += need;
+   }
+   return ctx->in;
 }
 
 /* The frame's next decoded octets: RZSTD_PROCESS_NEXT with some, or
@@ -102,32 +161,22 @@ static bool zstd_src_begin(struct zstd_file_context *ctx)
 static int zstd_src_next(struct zstd_file_context *ctx,
       const uint8_t **data, size_t *len)
 {
-   RFILE *f = ctx->state->archive_file;
-
    *data = NULL;
    *len  = 0;
-   if (!ctx->in)
+   if (ctx->whole)
       return rzstd_blocks_step(ctx->zs, data, len);
    for (;;)
    {
-      int64_t got;
+      const uint8_t *src;
       size_t want = rzstd_blocks_want(ctx->zs);
       /* all of it out, and nothing after it */
       if (!want)
          return ctx->in_at == ctx->archive_size
             ? RZSTD_PROCESS_END : RZSTD_PROCESS_ERROR;
-      if (want > RZSTD_WANT_MAX)
-         return RZSTD_PROCESS_ERROR;
-      /* At the offset in one call; seek and read where there is none */
-      if ((got = filestream_read_at(f, ctx->in, (int64_t)want,
-                  ctx->in_at)) < 0
-            && filestream_seek(f, ctx->in_at,
-               RETRO_VFS_SEEK_POSITION_START) == 0)
-         got = filestream_read(f, ctx->in, (int64_t)want);
-      if (got != (int64_t)want)
+      if (!(src = zstd_src_input(ctx, want)))
          return RZSTD_PROCESS_ERROR;
       ctx->in_at += (int64_t)want;
-      if (rzstd_blocks_give(ctx->zs, ctx->in, want, data, len)
+      if (rzstd_blocks_give(ctx->zs, src, want, data, len)
             != RZSTD_PROCESS_NEXT)
          return RZSTD_PROCESS_ERROR;
       if (*len)

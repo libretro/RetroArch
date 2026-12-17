@@ -94,6 +94,31 @@ static int64_t count_read_at(struct retro_vfs_file_handle *h, void *s,
    return r;
 }
 
+/* Reuse one VFS buffer so the next view overwrites the previous one.
+ * A limit smaller than the frame switches to reads inside a block. */
+static size_t view_limit, view_bytes;
+
+static int64_t RETRO_CALLCONV lend_piece(struct retro_vfs_file_handle *h,
+      uint64_t len, const uint8_t **ptr)
+{
+   static uint8_t piece[4093];
+   libretro_vfs_implementation_file *f = (libretro_vfs_implementation_file*)h;
+   int64_t pos = retro_vfs_file_tell_impl(f);
+   if (pos < 0 || (uint64_t)pos >= view_limit)
+      return -1;
+   if (len > sizeof(piece))
+      len = sizeof(piece);
+   if (len > view_limit - (size_t)pos)
+      len = view_limit - (size_t)pos;
+   if (retro_vfs_file_seek_impl(f, (int64_t)len,
+            RETRO_VFS_SEEK_POSITION_CURRENT) < 0)
+      return -1;
+   memcpy(piece, frame + pos, (size_t)len);
+   view_bytes += (size_t)len;
+   *ptr = piece;
+   return (int64_t)len;
+}
+
 static void install_vfs(bool lend)
 {
    static struct retro_vfs_interface iface;
@@ -116,6 +141,12 @@ static void install_vfs(bool lend)
    {
       iface.read_at                   = count_read_at;
       info.required_interface_version = 6;
+   }
+   if (view_limit)
+   {
+      iface.view = lend_piece;
+      info.required_interface_version = 7;
+      view_bytes = 0;
    }
    info.iface                      = &iface;
    filestream_vfs_init(&info);
@@ -173,6 +204,13 @@ static void check_extract(const char *what, bool lend)
    while (file_archive_parse_file_iterate(&state, &returnerr, ZST_PATH,
             NULL, extract_cb, &userdata) == 0) { }
    archive_read = read_octets;
+   if (view_limit)
+   {
+      if (view_bytes != view_limit || archive_read > frame_len - view_limit + 32)
+         fail(what, "lent bytes skipped or reread");
+      view_limit = 0;
+      install_vfs(false);
+   }
 
    if (extracted != 1)
       fail(what, "not extracted");
@@ -305,6 +343,10 @@ int main(void)
    check_read("read, lent", true);
    check_extract("extract, plain file", false);
    check_extract("extract, lent", true);
+   view_limit = frame_len;
+   check_extract("extract, short views", false);
+   view_limit = 5003;
+   check_extract("extract, view then read", false);
    check_window();
    positional = true;
    check_read("read at offsets, plain file", false);
@@ -312,12 +354,23 @@ int main(void)
    if (!read_at_calls)
       fail("extract at offsets, plain file", "no read at an offset");
    check_window();
+   view_limit = 5003;
+   check_extract("extract, view then positional read", false);
    positional = false;
+   install_vfs(false);
+   if (file_archive_get_file_crc32(ZST_PATH "#archive_zst_test.bin")
+         != encoding_crc32(0, data, DATA_LEN))
+      fail("plain file CRC", "not the member's");
+   view_limit = frame_len;
    install_vfs(false);
    if (     file_archive_get_file_crc32(ZST_PATH "#archive_zst_test.bin")
          != encoding_crc32(0, data, DATA_LEN))
       fail("file_archive_get_file_crc32", "not the member's");
 
+   if (view_bytes != frame_len)
+      fail("file_archive_get_file_crc32", "did not use the lent frame");
+   view_limit = 0;
+   install_vfs(false);
    remove(ZST_PATH);
    free(frame);
    free(data);
