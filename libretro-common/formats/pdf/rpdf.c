@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <math.h>
 
 #define PDF_OBJECTS 65536
 struct rpdf_page
@@ -165,24 +166,64 @@ unsigned rpdf_pages(const rpdf_t *p)
    return p->pages;
 }
 
-/* Integer, origin-aligned media boxes and filled rectangles. */
+/* PDF numbers use a period regardless of the frontend locale. */
+static int rpdf_coordinate(const char **cursor, double *out)
+{
+   const char *s = rpdf_space(*cursor);
+   int negative = *s == '-';
+   int digits = 0;
+   double value = 0;
+   if (*s == '+' || negative)
+      s++;
+   while (*s >= '0' && *s <= '9')
+   {
+      value = value * 10 + (*s++ - '0');
+      if (value > 100000)
+         return 0;
+      digits = 1;
+   }
+   if (*s == '.')
+   {
+      double place = 0.1;
+      s++;
+      while (*s >= '0' && *s <= '9')
+      {
+         value += (*s++ - '0') * place;
+         place *= 0.1;
+         digits = 1;
+      }
+   }
+   if (!digits || value > 100000)
+      return 0;
+   *out = negative ? -value : value;
+   *cursor = s;
+   return 1;
+}
+
 uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
 {
    const char *obj, *s, *end;
-   unsigned id,x,y,w,h,length;
+   unsigned id,w,h,length;
+   double x_min, y_min, x_max, y_max;
    uint32_t *pixels, color = 0;
    double args[6];
    unsigned n = 0;
    char *decoded = NULL;
-   int text_x=0, text_y=0, font_size=12;
+   double text_x=0, text_y=0;
+   int font_size=12;
    int in_text=0;
    int left=0,right=0,bottom=0,top=0;
    if (page >= p->pages) return NULL;
    obj = rpdf_object(p,p->page[page].object);
    s = p->page[page].media_box;
-   if (!s || *s++ != '[' || !rpdf_number(&s,&x) || x || !rpdf_number(&s,&y) || y ||
-       !rpdf_number(&s,&w) || !rpdf_number(&s,&h) || !w || !h || w>4096 || h>4096 ||
-       *rpdf_space(s) != ']') return NULL;
+   if (!s || *s++ != '[' || !rpdf_coordinate(&s, &x_min) ||
+       !rpdf_coordinate(&s, &y_min) || !rpdf_coordinate(&s, &x_max) ||
+       !rpdf_coordinate(&s, &y_max) || *rpdf_space(s) != ']' ||
+       x_max <= x_min || y_max <= y_min ||
+       x_max - x_min > 4096 || y_max - y_min > 4096)
+      return NULL;
+   w = (unsigned)ceil(x_max - x_min);
+   h = (unsigned)ceil(y_max - y_min);
    s = rpdf_field(obj,"/Contents");
    if (!s || !rpdf_reference(&s,&id)) return NULL;
    obj = rpdf_object(p,id);
@@ -219,7 +260,8 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
       const char *token = s;
       if (*s == '(' && in_text)
       {
-         int pen=text_x;
+         double pen=text_x;
+         int baseline=(int)floor(text_y-y_min);
          s++;
          while (s < end && *s != ')')
          {
@@ -227,17 +269,17 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
             int dx,dy;
             if (ch=='\\' && s<end) ch=(unsigned char)*s++;
             if (ch<32 || ch>126 || ch=='(') goto fail;
-            if (pen < (int)w && pen+font_size>=0 && text_y+font_size>=0 && text_y-font_size<(int)h)
+            if (pen < x_max && pen+font_size>=x_min && baseline+font_size>=0 && baseline-font_size<(int)h)
             for (dy=0;dy<font_size;dy++)
                for (dx=0;dx<(font_size+1)/2;dx++)
                {
                   int bit=(dy*10/font_size)*5+(dx*10/font_size);
-                  int px=pen+dx, py=(int)h-text_y-font_size*8/10+dy;
+                  int px=(int)floor(pen-x_min)+dx, py=(int)h-baseline-font_size*8/10+dy;
                   if (px>=0 && px<(int)w && py>=0 && py<(int)h &&
                       (rpdf_font[ch-32][bit/8] & (1u<<(bit%8))))
                      pixels[py*w+px]=color;
                }
-            if (pen < (int)w) pen+=(font_size*6+5)/10;
+            if (pen < x_max) pen+=(font_size*6+5)/10;
          }
          if (s==end) goto fail;
          s=rpdf_space(s+1);
@@ -258,15 +300,15 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
                args[0]>=1 && args[0]<=128) font_size=(int)args[0];
       else if (in_text && s-token==2 && !memcmp(token,"Td",2) && n==2)
       {
-         if (abs(text_x)>100000 || abs(text_y)>100000) goto fail;
-         text_x+=(int)args[0];
-         text_y+=(int)args[1];
+         if (fabs(text_x)>100000 || fabs(text_y)>100000) goto fail;
+         text_x+=args[0];
+         text_y+=args[1];
       }
       else if (s-token==2 && !memcmp(token,"Tm",2) && n==6 &&
                args[0]==1 && args[1]==0 && args[2]==0 && args[3]==1)
       {
-         text_x=(int)args[4];
-         text_y=(int)args[5];
+         text_x=args[4];
+         text_y=args[5];
       }
       else if (s-token==1 && *token=='g' && n==1 && args[0]>=0 && args[0]<=1)
          color=(unsigned)(args[0]*255)*0x010101u;
@@ -277,8 +319,8 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
       }
       else if (s-token == 2 && !memcmp(token,"re",2) && n==4)
       {
-         left=(int)args[0]; bottom=(int)args[1];
-         right=(int)(args[0]+args[2]); top=(int)(args[1]+args[3]);
+         left=(int)floor(args[0]-x_min); bottom=(int)floor(args[1]-y_min);
+         right=(int)floor(args[0]+args[2]-x_min); top=(int)floor(args[1]+args[3]-y_min);
       }
       else if (s-token == 1 && *token=='f' && !n)
       {
@@ -290,9 +332,10 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
       }
       else
       {
-         char *after;
-         double value=strtod(token,&after);
-         if (after!=s || !(value>=-100000 && value<=100000) || n==6) goto fail;
+         const char *after = token;
+         double value;
+         if (n == 6 || !rpdf_coordinate(&after, &value) || after != s)
+            goto fail;
          args[n++]=value;
          continue;
       }
