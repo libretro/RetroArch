@@ -8243,7 +8243,10 @@ MUI_NOINLINE static void materialui_render_header(
       math_matrix_4x4 *mymat)
 {
    unsigned video_width  = VIDEO_SCALE_W(video_dims);
-   char menu_title_buf[NAME_MAX_LENGTH];
+   /* Both draws consume their text immediately. Only clipped or
+    * scrolling titles need the shared ticker output buffer. */
+   char ticker_buf[NAME_MAX_LENGTH];
+   const char *draw_title;
    int menu_title_margin                 = 0;
    int usable_sys_bar_width              = (int)video_width - (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims);
    int title_bar_width                   = usable_sys_bar_width;
@@ -8267,8 +8270,6 @@ MUI_NOINLINE static void materialui_render_header(
    unsigned menu_timedate_style          = video_info->menu.timedate_style;
    unsigned menu_timedate_date_separator = video_info->menu.timedate_date_separator;
    bool menu_core_enable                 = ((video_info->menu.flags & VIDEO_MENU_FLAG_CORE_ENABLE) ? true : false);
-
-   menu_title_buf[0]  = '\0';
 
    /* Draw background quads
     * > Title bar is underneath system bar
@@ -8448,10 +8449,8 @@ MUI_NOINLINE static void materialui_render_header(
    if (menu_core_enable)
    {
       char core_title[NAME_MAX_LENGTH];
-      char core_title_buf[NAME_MAX_LENGTH];
 
-      core_title[0]     = '\0';
-      core_title_buf[0] = '\0';
+      core_title[0] = '\0';
 
       menu_entries_get_core_title(core_title, sizeof(core_title));
 
@@ -8461,23 +8460,23 @@ MUI_NOINLINE static void materialui_render_header(
          mui->ticker_smooth.selected    = true;
          mui->ticker_smooth.field_width = (unsigned)usable_sys_bar_width;
          mui->ticker_smooth.src_str     = core_title;
-         mui->ticker_smooth.dst_str     = core_title_buf;
-         mui->ticker_smooth.dst_str_len = sizeof(core_title_buf);
+         mui->ticker_smooth.dst_str     = ticker_buf;
+         mui->ticker_smooth.dst_str_len = sizeof(ticker_buf);
 
-         gfx_animation_ticker_smooth(&mui->ticker_smooth);
+         gfx_animation_ticker_smooth_view(&mui->ticker_smooth, &draw_title);
       }
       else
       {
-         mui->ticker.s        = core_title_buf;
-         mui->ticker.s_len    = sizeof(core_title_buf);
+         mui->ticker.s        = ticker_buf;
+         mui->ticker.s_len    = sizeof(ticker_buf);
          mui->ticker.len      = (unsigned)(usable_sys_bar_width / mui->font_data.hint.glyph_width);
          mui->ticker.str      = core_title;
          mui->ticker.selected = true;
 
-         gfx_animation_ticker(&mui->ticker);
+         gfx_animation_ticker_view(&mui->ticker, &draw_title);
       }
 
-      gfx_display_draw_text(mui->font_data.hint.font, core_title_buf,
+      gfx_display_draw_text(mui->font_data.hint.font, draw_title,
             (int)mui->ticker_x_offset + (int)mui->sys_bar_margin,
             sys_bar_text_y,
             video_dims, mui->colors.sys_bar_text,
@@ -8543,10 +8542,10 @@ MUI_NOINLINE static void materialui_render_header(
       mui->ticker_smooth.selected    = true;
       mui->ticker_smooth.field_width = (unsigned)usable_title_bar_width;
       mui->ticker_smooth.src_str     = menu_title;
-      mui->ticker_smooth.dst_str     = menu_title_buf;
-      mui->ticker_smooth.dst_str_len = sizeof(menu_title_buf);
+      mui->ticker_smooth.dst_str     = ticker_buf;
+      mui->ticker_smooth.dst_str_len = sizeof(ticker_buf);
 
-      if (!gfx_animation_ticker_smooth(&mui->ticker_smooth))
+      if (!gfx_animation_ticker_smooth_view(&mui->ticker_smooth, &draw_title))
          title_width = (int)mui->ticker_str_width;
       else
          title_x = (int)mui->ticker_x_offset;
@@ -8555,15 +8554,15 @@ MUI_NOINLINE static void materialui_render_header(
    {
       unsigned columns = (unsigned)(usable_title_bar_width /
             mui->font_data.title.glyph_width);
-      mui->ticker.s        = menu_title_buf;
-      mui->ticker.s_len    = sizeof(menu_title_buf);
+      mui->ticker.s        = ticker_buf;
+      mui->ticker.s_len    = sizeof(ticker_buf);
       mui->ticker.len      = columns > 1 ? columns - 1 : 1;
       mui->ticker.str      = menu_title;
       mui->ticker.selected = true;
 
-      if (!gfx_animation_ticker(&mui->ticker) && use_landscape_layout)
+      if (!gfx_animation_ticker_view(&mui->ticker, &draw_title) && use_landscape_layout)
          title_width = font_driver_get_message_width(mui->font_data.title.font,
-               menu_title_buf, strlen(menu_title_buf), 1.0f);
+               draw_title, strlen(draw_title), 1.0f);
    }
 
    /* Centre on the bar, clamping to the space between visible actions.
@@ -8573,7 +8572,7 @@ MUI_NOINLINE static void materialui_render_header(
                usable_title_bar_width - title_width));
    title_x += menu_title_margin;
 
-   gfx_display_draw_text(mui->font_data.title.font, menu_title_buf,
+   gfx_display_draw_text(mui->font_data.title.font, draw_title,
          title_x,
          (int)(mui->sys_bar_height + (mui->title_bar_height / 2.0f) + mui->font_data.title.line_centre_offset),
          video_dims, mui->colors.header_text,

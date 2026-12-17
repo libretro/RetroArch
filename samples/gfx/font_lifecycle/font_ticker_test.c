@@ -277,6 +277,13 @@ static void run_case(const struct ticker_case *c, enum gfx_animation_ticker_type
          t.field_width = field;
          gfx_animation_ticker_smooth_view(&t, &text);
          CHECK(text == dst, "scrolling label uses scratch");
+         t.field_width = 100000;
+         t.src_str = "Menu";
+         CHECK(!gfx_animation_ticker_smooth_view(&t, &text)
+               && text == t.src_str && !x_offset && width == (unsigned)x_at(text, 4),
+               "short title after scrolling uses its own width and origin");
+         t.src_str = c->label;
+         t.field_width = field;
       }
       gfx_animation_ticker_smooth(&t);
 
