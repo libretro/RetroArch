@@ -415,6 +415,21 @@ struct rchd
    int                await_parent;
 };
 
+/* During open a complete borrow needs no staging allocation, even for
+ * a large map. Until a writable feed, the outstanding range is described
+ * by pending_size and pending_have alone. */
+static int rchd_reserve_input(rchd_t *chd, size_t len)
+{
+   uint8_t *buf = (uint8_t*)malloc(len);
+   if (!buf)
+      return 0;
+   free(chd->pending_owned);
+   chd->pending_owned = buf;
+   chd->pending_cap   = len;
+   chd->pending       = buf;
+   return 1;
+}
+
 /* Asks the caller for a range, and reports whether it has all arrived.
  * A step calls this each time it runs, so a short supply simply costs
  * another round rather than needing the step to be re-entrant. */
@@ -426,16 +441,10 @@ static int rchd_want(rchd_t *chd, uint64_t offset, size_t len, int source,
    {
       if (len == 0)
          return 1;
-      if (len > chd->pending_cap)
-      {
-         uint8_t *buf = (uint8_t*)malloc(len);
-         if (!buf)
-            return -1;
-         free(chd->pending_owned);
-         chd->pending_owned = buf;
-         chd->pending_cap   = len;
-      }
-      chd->pending          = chd->pending_owned;
+      if (len > chd->pending_cap && chd->state == RCHD_OPEN_DONE
+            && !rchd_reserve_input(chd, len))
+         return -1;
+      chd->pending = len <= chd->pending_cap ? chd->pending_owned : NULL;
       chd->pending_borrowed = 0;
       chd->pending_size = len;
       chd->pending_have = 0;
@@ -481,7 +490,7 @@ uint32_t rchd_read_pending(rchd_t *chd, rchd_request_t *out, uint32_t max)
       out[0].source = RCHD_SOURCE_PARENT;
       return 1;
    }
-   if (!chd->pending || chd->pending_have >= chd->pending_size)
+   if (chd->pending_have >= chd->pending_size)
       return 0;
 
    out[0].offset = chd->pending_off + chd->pending_have;
@@ -496,7 +505,7 @@ uint32_t rchd_read_pending(rchd_t *chd, rchd_request_t *out, uint32_t max)
 static int rchd_supply_matches(const rchd_t *chd, uint64_t offset,
       int source)
 {
-   if (!chd->pending || chd->pending_have >= chd->pending_size)
+   if (chd->pending_have >= chd->pending_size)
       return 0;
    if (source != chd->pending_src)
       return 0;
@@ -519,8 +528,8 @@ uint8_t *rchd_feed_buffer(rchd_t *chd, size_t *available)
       return NULL;
    if (chd->await_parent && chd->parent)
       return rchd_feed_buffer(chd->parent, available);
-   if (!chd->pending || chd->pending_borrowed ||
-         chd->pending_have >= chd->pending_size)
+   if (chd->pending_have >= chd->pending_size ||
+         (!chd->pending && !rchd_reserve_input(chd, chd->pending_size)))
       return NULL;
    *available = chd->pending_size - chd->pending_have;
    return chd->pending + chd->pending_have;
@@ -529,7 +538,10 @@ uint8_t *rchd_feed_buffer(rchd_t *chd, size_t *available)
 /* A direct fill only commits the bytes actually read. */
 static int rchd_feed_bytes(rchd_t *chd, const void *data, size_t len)
 {
-   uint8_t *dst = chd->pending + chd->pending_have;
+   uint8_t *dst;
+   if (!chd->pending && !rchd_reserve_input(chd, chd->pending_size))
+      return RCHD_ERROR_MEM;
+   dst = chd->pending + chd->pending_have;
    if (len > chd->pending_size - chd->pending_have)
       len = chd->pending_size - chd->pending_have;
    if (data != dst)
@@ -609,7 +621,7 @@ int rchd_feed(rchd_t *chd, const void *data, size_t len)
       return RCHD_ERROR_PARAM;
    if (chd->await_parent && chd->parent)
       return rchd_feed(chd->parent, data, len);
-   if (!chd->pending || chd->pending_have >= chd->pending_size)
+   if (chd->pending_have >= chd->pending_size)
       return RCHD_ERROR_STATE;
 
    return rchd_feed_bytes(chd, data, len);

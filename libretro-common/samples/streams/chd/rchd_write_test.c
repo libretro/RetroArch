@@ -527,7 +527,13 @@ static void test_open_ranges(image_t *im, size_t map, int borrow)
       CHECK(req.offset == next, "no repeated header");
       if (req.offset != next || !n || req.offset + n > im->size || n > sizeof(scratch))
          break;
-      if (borrow)
+      if (borrow == 2 && req.offset == map + 16 && n > 1)
+      {
+         n = 1;
+         CHECK(rchd_feed_borrow(chd, req.offset, req.source, im->data + req.offset, n)
+               == RCHD_OK, "stage partial map borrow");
+      }
+      else if (borrow == 1 || (borrow == 2 && req.offset <= map))
       {
          memcpy(scratch, im->data + req.offset, n);
          CHECK(rchd_feed_borrow(chd, req.offset, req.source, scratch, n)
@@ -597,6 +603,7 @@ static void test_map_batches(unsigned count, uint32_t expected_crc)
    }
    test_open_ranges(&im, 124 + count * HD_HUNK, 0);
    test_open_ranges(&im, 124 + count * HD_HUNK, 1);
+   test_open_ranges(&im, 124 + count * HD_HUNK, 2);
    /* Stored hunks start at byte 124. Flip the first map CRC byte. */
    if (im.size > 124 + count * HD_HUNK + 10)
    {

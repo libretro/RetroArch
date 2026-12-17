@@ -308,7 +308,8 @@ int rchd_open_step(rchd_t *chd, rchd_request_t *req);
 /**
  * rchd_feed_buffer:
  * For a pending open or read, lend the unfilled part of the decoder's
- * input buffer. Returns NULL and sets *available to zero if idle.
+ * input buffer. Returns NULL and sets *available to zero if idle or
+ * if input storage could not be allocated.
  * Write at most *available bytes and pass the returned pointer and the
  * actual count to rchd_feed() or rchd_feed_at() to commit without a copy.
  * The view expires on the next decoder operation. Obtain a fresh view
@@ -331,7 +332,7 @@ uint8_t *rchd_feed_buffer(rchd_t *chd, size_t *available);
  * instead, since order of arrival no longer identifies the request.
  *
  * Returns: RCHD_OK, or RCHD_ERROR_STATE if no request is outstanding,
- * or if more than one is.
+ * or RCHD_ERROR_MEM if staging the input failed.
  */
 int rchd_feed(rchd_t *chd, const void *data, size_t len);
 
@@ -583,7 +584,7 @@ uint32_t rchd_read_pending(rchd_t *chd, rchd_request_t *out, uint32_t max);
  * @data is copied into the staging ring and need not outlive the call.
  *
  * Returns: RCHD_OK, or RCHD_ERROR_STATE if no outstanding request
- * covers @offset in @source.
+ * covers @offset in @source, or RCHD_ERROR_MEM if staging failed.
  */
 int rchd_feed_at(rchd_t *chd, uint64_t offset, int source,
       const void *data, size_t len);
@@ -604,7 +605,7 @@ int rchd_feed_at(rchd_t *chd, uint64_t offset, int source,
  * memcpy the caller has already paid for once.
  *
  * @data must stay valid and unmoved until the decoder is done with
- * it: until a later rchd_read_step() either finishes the read (returns
+ * it: until rchd_open_step() or rchd_read_step() finishes (returns
  * something other than RCHD_PENDING) or asks for a different range. A
  * caller may therefore lend one staging buffer per request and refill
  * it for the next one. Lent bytes are used once; asking for the same
@@ -618,7 +619,7 @@ int rchd_feed_at(rchd_t *chd, uint64_t offset, int source,
  * applies. Mixing the two across different requests is fine.
  *
  * Returns: RCHD_OK, or RCHD_ERROR_STATE if no outstanding request
- * covers @offset in @source.
+ * covers @offset in @source, or RCHD_ERROR_MEM if staging failed.
  */
 int rchd_feed_borrow(rchd_t *chd, uint64_t offset, int source,
       const uint8_t *data, size_t len);
