@@ -98,6 +98,18 @@ int gt_thumbnail_lookup_test(void)
 
    if (!pd)
       return 1;
+   {
+      char name[16];
+      gfx_thumbnail_fill_content_img(name, sizeof(name), "A&B? (USA)", true);
+      if (strcmp(name, "A_B_.png"))
+         bad = 1;
+      gfx_thumbnail_fill_content_img(name, 5, "A&B?C (USA)", true);
+      if (strcmp(name, "A_B_"))
+         bad = 1;
+      gfx_thumbnail_fill_content_img(name, sizeof(name), "Tetris", true);
+      if (*name)
+         bad = 1;
+   }
    fill_pathname_join_special(lk_dir, LK_ROOT, LK_SYS, sizeof(lk_dir));
    fill_pathname_join_special(lk_dir, lk_dir, "Named_Boxarts", sizeof(lk_dir));
    path_mkdir(lk_dir);

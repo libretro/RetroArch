@@ -3164,36 +3164,38 @@ end:
    return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF);
 }
 
-/* Fills content_img field of path_data using existing
- * content_label field (for internal use only) */
-void gfx_thumbnail_fill_content_img(char *s,
-   size_t len, const char *src, bool shorten)
+/* Apply the thumbnail repository's filename rules to a bounded stem. */
+static void gfx_thumbnail_finish_content_img(char *s, size_t len, size_t stem_len)
 {
-   char *scrub_char_ptr = NULL;
-   /* Copy source label string */
-   size_t _len          = strlcpy(s, src, len);
+   char *c = s;
+   while ((c = strpbrk(c, "&*/:`\"<>?\\|")))
+      *c++ = '_';
+   strlcpy_lit(s + stem_len, ".png", len - stem_len);
+}
 
-   /* Shortening logic: up to first space + bracket */
+void gfx_thumbnail_fill_content_img(char *s,
+      size_t len, const char *src, bool shorten)
+{
+   size_t stem_len;
+   if (!len)
+      return;
    if (shorten)
    {
-      int bracketpos    = -1;
-      if ((bracketpos = string_find_index_substring_string(src, " (")) > 0)
-         _len = bracketpos;
-      /* Explicit zero if short name is same as standard name - saves some queries later. */
-      else
+      const char *suffix = strstr(src, " (");
+      if (!suffix || suffix == src)
       {
          s[0] = '\0';
          return;
       }
+      stem_len = (size_t)(suffix - src);
    }
-   /* Scrub characters that are not cross-platform and/or violate the
-    * No-Intro filename standard:
-    * https://datomatic.no-intro.org/stuff/The%20Official%20No-Intro%20Convention%20(20071030).pdf
-    * Replace these characters in the entry name with underscores */
-   while ((scrub_char_ptr = strpbrk(s, "&*/:`\"<>?\\|")))
-      *scrub_char_ptr = '_';
-   /* Add PNG extension */
-   strlcpy_lit(s + _len, ".png", len - _len);
+   else
+      stem_len = strlen(src);
+   if (stem_len >= len)
+      stem_len = len - 1;
+   memcpy(s, src, stem_len);
+   s[stem_len] = '\0';
+   gfx_thumbnail_finish_content_img(s, len, stem_len);
 }
 
 /* Resets thumbnail path data
@@ -3619,12 +3621,11 @@ bool gfx_thumbnail_set_content_playlist(
 
    /* Determine content image name */
    {
-      char tmp_buf[NAME_MAX_LENGTH];
-      fill_pathname(tmp_buf, path_basename(path_data->content_path),
-            "", sizeof(tmp_buf));
-
-      gfx_thumbnail_fill_content_img(path_data->content_img_full,
-         sizeof(path_data->content_img_full), tmp_buf, false);
+      size_t stem_len = fill_pathname(path_data->content_img_full,
+            path_basename(path_data->content_path), "",
+            MIN(NAME_MAX_LENGTH, sizeof(path_data->content_img_full)));
+      gfx_thumbnail_finish_content_img(path_data->content_img_full,
+            sizeof(path_data->content_img_full), stem_len);
       gfx_thumbnail_fill_content_img(path_data->content_img,
          sizeof(path_data->content_img), path_data->content_label, false);
 
