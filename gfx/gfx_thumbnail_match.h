@@ -113,6 +113,9 @@ bool gfx_thumbnail_match_single(const char *name, const char * const *queries,
 gfx_thumbnail_match_query_t *gfx_thumbnail_match_query_new(void);
 bool gfx_thumbnail_match_query_set(gfx_thumbnail_match_query_t *q,
       const char * const *queries, size_t num_queries, bool other_regions);
+/* Like _set when the caller has already removed duplicate strings. */
+bool gfx_thumbnail_match_query_set_unique(gfx_thumbnail_match_query_t *q,
+      const char * const *queries, size_t num_queries, bool other_regions);
 /* Whether an indexed filename matches the scrubbed query at @i
  * followed by a single extension. */
 bool gfx_thumbnail_match_query_is_exact(gfx_thumbnail_match_query_t *q,

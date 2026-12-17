@@ -4224,6 +4224,11 @@ static void lane_query_growth(void)
    CHECK(gfx_thumbnail_match_query_set(q, names, 3, false)
          && gfx_thumbnail_match_query_is_exact(q, 2, "Two.png"),
          "retry growth and reuse duplicate stem");
+   names[2] = "Six";
+   CHECK(gfx_thumbnail_match_query_set_unique(q, names, 3, false)
+         && q->same[2] == 2
+         && gfx_thumbnail_match_query_is_exact(q, 2, "Six.png"),
+         "distinct same-length stem clears previous duplicate slot");
    gfx_thumbnail_match_query_free(q);
 }
 

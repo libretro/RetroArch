@@ -2239,8 +2239,9 @@ static bool gtm_query_grow(gfx_thumbnail_match_query_t *q,
    return true;
 }
 
-bool gfx_thumbnail_match_query_set(gfx_thumbnail_match_query_t *q,
-      const char * const *queries, size_t num_queries, bool other_regions)
+static bool gtm_query_set(gfx_thumbnail_match_query_t *q,
+      const char * const *queries, size_t num_queries, bool other_regions,
+      bool unique)
 {
    size_t i, j;
    if (!q)
@@ -2261,7 +2262,7 @@ bool gfx_thumbnail_match_query_set(gfx_thumbnail_match_query_t *q,
       q->lens[i]  = len < GTM_NAME_MAX ? (uint16_t)len : 0;
       q->state[i] = q->lens[i] ? GTM_Q_UNPARSED : GTM_Q_INVALID;
       q->same[i]  = i;
-      if (q->state[i] == GTM_Q_INVALID)
+      if (unique || q->state[i] == GTM_Q_INVALID)
          continue;
       /* A label-less entry's label is its file name: parsed once */
       for (j = 0; j < i; j++)
@@ -2272,6 +2273,18 @@ bool gfx_thumbnail_match_query_set(gfx_thumbnail_match_query_t *q,
          }
    }
    return true;
+}
+
+bool gfx_thumbnail_match_query_set(gfx_thumbnail_match_query_t *q,
+      const char * const *queries, size_t num_queries, bool other_regions)
+{
+   return gtm_query_set(q, queries, num_queries, other_regions, false);
+}
+
+bool gfx_thumbnail_match_query_set_unique(gfx_thumbnail_match_query_t *q,
+      const char * const *queries, size_t num_queries, bool other_regions)
+{
+   return gtm_query_set(q, queries, num_queries, other_regions, true);
 }
 
 bool gfx_thumbnail_match_query_is_exact(gfx_thumbnail_match_query_t *q,

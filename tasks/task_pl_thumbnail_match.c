@@ -1431,7 +1431,7 @@ static void pl_thumb_match_resolve(pl_thumb_match_t *m)
       queries[query_count++] = m->stem;
    }
    if (     (!m->query && !(m->query = gfx_thumbnail_match_query_new()))
-         || !gfx_thumbnail_match_query_set(m->query, queries, query_count,
+         || !gfx_thumbnail_match_query_set_unique(m->query, queries, query_count,
                (m->flags & PL_THUMB_MATCH_FLAG_OTHER_REGIONS) != 0))
    {
       pl_thumb_match_fail(m);
