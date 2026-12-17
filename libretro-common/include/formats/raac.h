@@ -235,7 +235,7 @@ void raac_reset(raac_t *a);
 /* What the frames decoded so far leave the next ones, as bytes, for
  * a savestate: raac_state_size bytes out, and back into a decoder
  * opened with the same configuration, which then decodes on exactly
- * as the saved one. Load also accepts the two previous QMF state
+ * as the saved one. Load also accepts the three previous QMF state
  * layouts. Older builds cannot load compact QMF states. Other sizes
  * or configurations return -1 without changing the decoder. */
 size_t raac_state_size(const raac_t *a);

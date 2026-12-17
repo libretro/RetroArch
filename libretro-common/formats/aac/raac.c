@@ -1358,9 +1358,9 @@ typedef struct
    int   xring, vring;        /* slots since the last move           */
    float history[8][32][2];  /* final eight analysis slots (band, re/im) */
    float Y[38][64][2];        /* adjusted high band, including six tail slots */
-   float g_temp[42][48];      /* gain and noise-level histories for
-                               * the four-slot smoothing filter     */
-   float q_temp[42][48];
+   /* Four smoothing taps following any trailing border at 32..38. */
+   float g_temp[10][48];
+   float q_temp[10][48];
    float out[2 * RAAC_FRAME];
 } raac_qmf_ch;
 
@@ -4043,33 +4043,30 @@ static void raac_sbr_hf_assemble(raac_qmf_ch *q, raac_sbr *s,
    int indexnoise = c->f_indexnoise;
    int indexsine  = c->f_indexsine;
 
-   if (s->reset)
+   const float *gain[42], *noise[42];
+
+   /* Borrow envelope rows instead of expanding both matrices per slot.
+    * Keep the previous tail untouched until the filter has consumed it. */
+   for (i = 0; i < h_SL; i++)
    {
-      for (i = 0; i < h_SL; i++)
+      int slot = i + 2 * c->t_env[0];
+      int prev = 2 * c->t_env_num_env_old - 32;
+      if (s->reset || prev < 0 || prev > 6)
       {
-         memcpy(q->g_temp[i + 2 * c->t_env[0]], s->gain[0],
-               (size_t)m_max * sizeof(float));
-         memcpy(q->q_temp[i + 2 * c->t_env[0]], s->q_m[0],
-               (size_t)m_max * sizeof(float));
+         gain[slot]  = s->gain[0];
+         noise[slot] = s->q_m[0];
+      }
+      else
+      {
+         gain[slot]  = q->g_temp[prev + i];
+         noise[slot] = q->q_temp[prev + i];
       }
    }
-   else if (h_SL)
-   {
-      memcpy(q->g_temp[2 * c->t_env[0]],
-            q->g_temp[2 * c->t_env_num_env_old],
-            4 * sizeof(q->g_temp[0]));
-      memcpy(q->q_temp[2 * c->t_env[0]],
-            q->q_temp[2 * c->t_env_num_env_old],
-            4 * sizeof(q->q_temp[0]));
-   }
-
    for (e = 0; e < (int)c->bs_num_env; e++)
       for (i = 2 * c->t_env[e]; i < 2 * c->t_env[e + 1]; i++)
       {
-         memcpy(q->g_temp[h_SL + i], s->gain[e],
-               (size_t)m_max * sizeof(float));
-         memcpy(q->q_temp[h_SL + i], s->q_m[e],
-               (size_t)m_max * sizeof(float));
+         gain[h_SL + i]  = s->gain[e];
+         noise[h_SL + i] = s->q_m[e];
       }
 
    for (e = 0; e < (int)c->bs_num_env; e++)
@@ -4082,7 +4079,7 @@ static void raac_sbr_hf_assemble(raac_qmf_ch *q, raac_sbr *s,
                const int idx1 = i + h_SL;
                float g_filt   = 0.0f;
                for (j = 0; j <= h_SL; j++)
-                  g_filt += q->g_temp[idx1 - j][m] * h_smooth[j];
+                  g_filt += gain[idx1 - j][m] * h_smooth[j];
                q->Y[i][m + kx][0] =
                      sx->X_high[m + kx][i + 2][0] * g_filt;
                q->Y[i][m + kx][1] =
@@ -4091,7 +4088,7 @@ static void raac_sbr_hf_assemble(raac_qmf_ch *q, raac_sbr *s,
          else
             for (m = 0; m < m_max; m++)
             {
-               const float g_filt = q->g_temp[i + h_SL][m];
+               const float g_filt = s->gain[e][m];
                q->Y[i][m + kx][0] =
                      sx->X_high[m + kx][i + 2][0] * g_filt;
                q->Y[i][m + kx][1] =
@@ -4116,10 +4113,10 @@ static void raac_sbr_hf_assemble(raac_qmf_ch *q, raac_sbr *s,
                      const int idx1 = i + h_SL;
                      q_filt = 0.0f;
                      for (j = 0; j <= h_SL; j++)
-                        q_filt += q->q_temp[idx1 - j][m] * h_smooth[j];
+                        q_filt += noise[idx1 - j][m] * h_smooth[j];
                   }
                   else
-                     q_filt = q->q_temp[i][m];
+                     q_filt = s->q_m[e][m];
 /* the additive components enter negated: this decoder's QMF
                    * convention carries a global sign relative to the
                    * reference's internal planes, invisible to energies
@@ -4145,6 +4142,13 @@ static void raac_sbr_hf_assemble(raac_qmf_ch *q, raac_sbr *s,
          }
          indexsine = (indexsine + 1) & 3;
       }
+   /* Save only slots that can be referenced by the following frame.
+    * Preserve their positions even when smoothing changes between frames. */
+   for (i = 32; i < 2 * c->t_env[c->bs_num_env] + h_SL; i++)
+   {
+      memcpy(q->g_temp[i - 32], gain[i], (size_t)m_max * sizeof(float));
+      memcpy(q->q_temp[i - 32], noise[i], (size_t)m_max * sizeof(float));
+   }
    c->f_indexnoise = indexnoise;
    c->f_indexsine  = indexsine;
 }
@@ -7300,26 +7304,32 @@ int raac_load_state(raac_t *a, const void *data, size_t size)
 {
    uint32_t h[RAAC_STATE_HDR];
    const uint8_t *p = (const uint8_t*)data;
-   size_t skip_analysis = 0, skip_high = 0;
+   size_t skip_analysis = 0, skip_high = 0, skip_filter = 0;
    if (!a || !p)
       return -1;
    raac_state_hdr(a, h);
    if (size != raac_state_size(a))
    {
-      /* Both older layouts stored a redundant high-band bank before
-       * the current one. The oldest also stored 56 extra analysis slots. */
+      /* Older layouts stored all 42 rows for both filters. Earlier
+       * versions also retained extra high-band and analysis slots. */
       size_t expected;
       if (!a->qmf)
          return -1;
-      skip_high = sizeof(a->qmf[0].Y);
-      expected = raac_state_size(a) + skip_high * a->out_channels;
+      skip_filter = 32 * sizeof(a->qmf[0].g_temp[0]);
+      expected = raac_state_size(a) + 2 * skip_filter * a->out_channels;
       if (size != expected)
       {
-         skip_analysis = 56 * sizeof(a->qmf[0].history[0]);
-         if (size != expected + skip_analysis * a->out_channels)
-            return -1;
+         skip_high = sizeof(a->qmf[0].Y);
+         expected += skip_high * a->out_channels;
+         if (size != expected)
+         {
+            skip_analysis = 56 * sizeof(a->qmf[0].history[0]);
+            expected += skip_analysis * a->out_channels;
+            if (size != expected)
+               return -1;
+         }
       }
-      h[1] += (uint32_t)((skip_analysis + skip_high) * a->out_channels);
+      h[1] += (uint32_t)(size - raac_state_size(a));
    }
    if (memcmp(p, h, sizeof(h)))
       return -1;
@@ -7330,11 +7340,13 @@ int raac_load_state(raac_t *a, const void *data, size_t size)
    p += sizeof(a->cce);
    memcpy(a->sbr, p, sizeof(a->sbr));
    p += sizeof(a->sbr);
-   if (a->qmf && skip_high)
+   if (a->qmf && skip_filter)
    {
       unsigned ch;
       size_t prefix = offsetof(raac_qmf_ch, history);
       size_t high = offsetof(raac_qmf_ch, Y);
+      size_t gain = offsetof(raac_qmf_ch, g_temp);
+      size_t noise = offsetof(raac_qmf_ch, q_temp);
       for (ch = 0; ch < a->out_channels; ch++)
       {
          uint8_t *dst = (uint8_t*)&a->qmf[ch];
@@ -7342,7 +7354,11 @@ int raac_load_state(raac_t *a, const void *data, size_t size)
          p += skip_analysis;
          memcpy(dst + prefix, p + prefix, high - prefix);
          p += skip_high;
-         memcpy(dst + high, p + high, sizeof(raac_qmf_ch) - high);
+         memcpy(dst + high, p + high, gain - high);
+         p += skip_filter;
+         memcpy(dst + gain, p + gain, noise - gain);
+         p += skip_filter;
+         memcpy(dst + noise, p + noise, sizeof(raac_qmf_ch) - noise);
          p += sizeof(raac_qmf_ch);
       }
    }
