@@ -4605,33 +4605,34 @@ struct rh265_video
 
 /* A synchronous slice with no emulation prevention bytes already is
  * an RBSP. Its packet remains live until decoding returns. */
-static int rh265_has_escape(const uint8_t *p, size_t len)
+static const uint8_t *rh265_first_escape(const uint8_t *p, size_t len)
 {
    const uint8_t *end = p + len;
    const uint8_t *q = p + (len < 2 ? len : 2);
    while ((q = (const uint8_t*)memchr(q, 3, (size_t)(end - q))) != NULL)
    {
       if (!q[-1] && !q[-2])
-         return 1;
+         return q;
       q++;
    }
-   return 0;
+   return NULL;
 }
 
 /* Slices with entry points need escape positions to translate substream
  * offsets. For other slices the whole block holds RBSP bytes. */
 static uint8_t *rh265_unescape_scratch(struct rh265_video *v,
-      const uint8_t *nal, size_t len, size_t *out_size,
+      const uint8_t *nal, size_t len, const uint8_t *escape, size_t *out_size,
       uint32_t **esc_pos, int *esc_count, int want_esc)
 {
    /* escape list first, RBSP behind it on a 64-byte boundary */
-   size_t   o_rbsp = want_esc ? (((len / 3 + 1) * sizeof(uint32_t) + 63) & ~(size_t)63) : 0;
+   size_t   tail = len - (size_t)(escape - nal);
+   size_t   o_rbsp = want_esc ? (((tail / 3 + 1) * sizeof(uint32_t) + 63) & ~(size_t)63) : 0;
    size_t   need   = o_rbsp + len;
    uint8_t *rbsp;
    uint32_t *ep = NULL;
    int      ec  = 0;
-   size_t   i, j = 0;
-   int      zeros = 0;
+   const uint8_t *src = nal, *end = nal + len;
+   uint8_t *dst;
    if (need > v->nal_scratch_cap)
    {
       uint8_t *grown = (uint8_t*)realloc(v->nal_scratch, need);
@@ -4643,19 +4644,19 @@ static uint8_t *rh265_unescape_scratch(struct rh265_video *v,
    rbsp = v->nal_scratch + o_rbsp;
    if (want_esc)
       ep = (uint32_t*)v->nal_scratch;
-   for (i = 0; i < len; i++)
+   dst = rbsp;
+   do
    {
-      if (zeros >= 2 && nal[i] == 3)
-      {
-         if (ep)
-            ep[ec++] = (uint32_t)i;
-         zeros = 0;
-         continue;      /* emulation prevention byte */
-      }
-      if (nal[i] == 0) zeros++; else zeros = 0;
-      rbsp[j++] = nal[i];
-   }
-   *out_size  = j;
+      size_t run = (size_t)(escape - src);
+      memcpy(dst, src, run);
+      dst += run;
+      if (ep)
+         ep[ec++] = (uint32_t)(escape - nal);
+      src = escape + 1;
+      escape = rh265_first_escape(src, (size_t)(end - src));
+   } while (escape);
+   memcpy(dst, src, (size_t)(end - src));
+   *out_size = (size_t)(dst - rbsp) + (size_t)(end - src);
    *esc_pos   = ep;
    *esc_count = ec;
    return rbsp;
@@ -5911,10 +5912,12 @@ static int rh265_handle_nal(rh265_video *v, const uint8_t *nal, size_t len)
          rbsp_size -= b.bytepos;
          if (!(is_rasl && v->rasl_skip))
          {
+            const uint8_t *escape;
             if (!rbsp_size) return -1;
-            if (rh265_has_escape(rbsp, rbsp_size))
+            escape = rh265_first_escape(rbsp, rbsp_size);
+            if (escape)
             {
-               rbsp = rh265_unescape_scratch(v, rbsp, rbsp_size, &rbsp_size,
+               rbsp = rh265_unescape_scratch(v, rbsp, rbsp_size, escape, &rbsp_size,
                      &esc_pos, &esc_count, shp->num_entry_points != 0);
                if (!rbsp) return -1;
             }
