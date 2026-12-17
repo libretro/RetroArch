@@ -213,6 +213,51 @@ static int planar_growth(unsigned channels, bool floating)
    if (failed) fprintf(stderr, "planar growth/order channels=%u float=%d failed\n", channels, floating);
    return failed;
 }
+static void fill_three_channels(int16_t *dst, const void *source,
+      size_t first, size_t frames)
+{
+   memcpy(dst, (const int16_t*)source + first * 3, frames * 3 * sizeof(*dst));
+}
+
+static int converted_fifo_push(void)
+{
+   ffmpeg_t ff = {0};
+   int16_t input[30], output[30];
+   struct record_audio_data block;
+   int i, failed;
+   ff.params.channels = 3;
+   ff.config.audio_enable = true;
+   ff.allow_frame_drop = true;
+   retro_atomic_store_release_int(&ff.alive, 1);
+   if (!retro_spsc_init(&ff.audio_fifo, 64)) return 1;
+   if (!retro_eventcount_init(&ff.data))
+   {
+      retro_spsc_free(&ff.audio_fifo);
+      return 1;
+   }
+   for (i = 0; i < 30; i++) input[i] = (int16_t)(37 * i - 500);
+   failed = ffmpeg_push_audio_convert(&ff, 10, 3, fill_three_channels, input)
+         != RECORD_CONVERT_HANDLED;
+   /* Only four bytes remain. The fallback accounts for the dropped block. */
+   block.frames = 2;
+   block.data = input;
+   if (ffmpeg_push_audio_convert(&ff, 2, 3, fill_three_channels, input) != RECORD_CONVERT_FALLBACK
+         || !ffmpeg_push_audio_impl(&ff, &block) || ff.audio_frames_in != 12
+         || ff.audio_silence_pending != 12 || ff.audio_bytes_dropped != 12)
+      failed = 1;
+   if (retro_spsc_read(&ff.audio_fifo, output, sizeof(output)) != sizeof(output)
+         || memcmp(input, output, sizeof(output))) failed = 1;
+   /* The owed silence wraps inside a frame. It must precede the next PCM. */
+   if (ffmpeg_push_audio_convert(&ff, 2, 3, fill_three_channels, input) != RECORD_CONVERT_FALLBACK
+         || !ffmpeg_push_audio_impl(&ff, &block) || ff.audio_frames_in != 14
+         || ff.audio_silence_pending || retro_spsc_read(&ff.audio_fifo, output, 24) != 24
+         || memcmp(output + 6, input, 12)) failed = 1;
+   for (i = 0; i < 6; i++) if (output[i]) failed = 1;
+   retro_eventcount_free(&ff.data);
+   retro_spsc_free(&ff.audio_fifo);
+   return failed;
+}
+
 static int wrapped_float_tail(void)
 {
    ffmpeg_t ff = {0};
@@ -376,6 +421,7 @@ int record_audio_growth_test_run(void)
    failed |= silence_tail(0, false);
    failed |= wrapped_silence();
    failed |= wrapped_float_tail();
+   failed |= converted_fifo_push();
    failed |= silence_tail(1, false);
    failed |= silence_tail(0, true);
    failed |= direct_float_tail();

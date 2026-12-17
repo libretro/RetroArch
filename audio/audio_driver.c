@@ -10477,10 +10477,6 @@ static void audio_driver_record_push(audio_driver_state_t *audio_st,
    capacity = frames > (AUDIO_CHUNK_SIZE_NONBLOCKING >> 1)
       ? (AUDIO_CHUNK_SIZE_NONBLOCKING >> 1) : frames;
    need = capacity * (channels > rchannels ? channels : rchannels);
-   /* Init reserves one full-width slice in arena_int16. */
-   if (!record_st->driver->push_audio_convert &&
-         (!audio_st->record_remap || need > audio_st->record_remap_frames))
-      return;
    conversion.layout = layout;
    conversion.output_layout = rlayout;
    conversion.channels = channels;
@@ -10488,15 +10484,17 @@ static void audio_driver_record_push(audio_driver_state_t *audio_st,
    while (frames)
    {
       size_t n = frames > capacity ? capacity : frames;
+      enum record_audio_convert_result result = RECORD_CONVERT_FALLBACK;
       conversion.data = data;
       if (record_st->driver->push_audio_convert)
+         result = record_st->driver->push_audio_convert(record_st->data, n, rchannels,
+               audio_driver_record_convert, &conversion);
+      if (result == RECORD_CONVERT_FAILED)
+         return;
+      if (result == RECORD_CONVERT_FALLBACK)
       {
-         if (!record_st->driver->push_audio_convert(record_st->data, n, rchannels,
-                  audio_driver_record_convert, &conversion))
+         if (!audio_st->record_remap || need > audio_st->record_remap_frames)
             return;
-      }
-      else
-      {
          audio_driver_record_convert(audio_st->record_remap, &conversion, 0, n);
          ffemu_data.data   = audio_st->record_remap;
          ffemu_data.frames = n;

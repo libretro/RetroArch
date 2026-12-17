@@ -493,14 +493,15 @@ static bool record_pyrowave_audio(void *data, const struct record_audio_data *au
    return c->frontend || record_pyrowave_audio_blocks(c, audio, c->config.audio_channels, NULL);
 }
 
-static bool record_pyrowave_audio_convert(void *data, size_t frames, unsigned channels,
+static enum record_audio_convert_result record_pyrowave_audio_convert(void *data, size_t frames, unsigned channels,
       record_audio_fill_t fill, const void *source)
 {
    record_pyrowave_context_t *c = (record_pyrowave_context_t*)data;
    struct record_audio_data audio;
    audio.data = source;
    audio.frames = frames;
-   return c->frontend || record_pyrowave_audio_blocks(c, &audio, channels, fill);
+   return (c->frontend || record_pyrowave_audio_blocks(c, &audio, channels, fill))
+         ? RECORD_CONVERT_HANDLED : RECORD_CONVERT_FAILED;
 }
 static int record_pyrowave_mixed_audio(void *user, const void *data,
       size_t remaining, bool floating, uint64_t pts)

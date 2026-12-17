@@ -808,7 +808,7 @@ static bool record_capture(void *data, const struct record_audio_data *io)
    record_calls++;
    return true;
 }
-static bool record_capture_convert(void *data, size_t frames, unsigned channels,
+static enum record_audio_convert_result record_capture_convert(void *data, size_t frames, unsigned channels,
       record_audio_fill_t fill, const void *source)
 {
    int16_t span[29 * AUDIO_PIPE_CANON_CHANNELS];
@@ -823,7 +823,7 @@ static bool record_capture_convert(void *data, size_t frames, unsigned channels,
       record_capture(data, &block);
       first += block.frames;
    }
-   return true;
+   return RECORD_CONVERT_HANDLED;
 }
 
 static void check_record_chunks(void)

@@ -2167,6 +2167,35 @@ static bool ffmpeg_push_audio(void *data,
    return ret;
 }
 
+static enum record_audio_convert_result ffmpeg_push_audio_convert(void *data,
+      size_t frames, unsigned channels, record_audio_fill_t fill, const void *source)
+{
+   ffmpeg_t *handle = (ffmpeg_t*)data;
+   size_t bytes;
+   void *dst;
+   bool perf;
+   if (!handle->config.audio_enable)
+      return RECORD_CONVERT_HANDLED;
+   if (!channels || channels != handle->params.channels
+         || frames > SIZE_MAX / sizeof(int16_t) / channels
+         || !retro_atomic_load_acquire_int(&handle->alive))
+      return RECORD_CONVERT_FAILED;
+   bytes = frames * channels * sizeof(int16_t);
+   /* Pending silence must precede this chunk. The regular producer also
+    * handles partial room, physical wrap and the drop-mode accounting. */
+   if (handle->audio_silence_pending ||
+         !retro_spsc_write_reserve(&handle->audio_fifo, &dst, bytes))
+      return RECORD_CONVERT_FALLBACK;
+   perf = ffmpeg_perf_enabled();
+   performance_counter_start_plus(perf, ffmpeg_perf_push_audio);
+   fill((int16_t*)dst, source, 0, frames);
+   retro_spsc_write_end(&handle->audio_fifo, bytes);
+   handle->audio_frames_in += frames;
+   retro_eventcount_notify(&handle->data);
+   performance_counter_stop_plus(perf, ffmpeg_perf_push_audio);
+   return RECORD_CONVERT_HANDLED;
+}
+
 static bool encode_video(ffmpeg_t *handle, AVFrame *frame)
 {
    int ret;
@@ -3058,5 +3087,5 @@ const record_driver_t record_ffmpeg = {
    ffmpeg_push_video,
    ffmpeg_push_audio,
    ffmpeg_finalize,
-   "ffmpeg", NULL,
+   "ffmpeg", ffmpeg_push_audio_convert,
 };
