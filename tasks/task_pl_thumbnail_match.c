@@ -622,6 +622,27 @@ static int pl_thumb_match_anchor_cmp(const pl_thumb_match_anchor_t *a,
    return (a->serial_len > b->serial_len) - (a->serial_len < b->serial_len);
 }
 
+/* At most four borrowed pointers. Shift only strictly larger keys so
+ * equal anchors retain playlist order without a merge buffer. */
+static void pl_thumb_match_sort_inline(pl_thumb_match_t *m)
+{
+   size_t i;
+   for (i = 1; i < m->want_count; i++)
+   {
+      const pl_thumb_match_anchor_t *anchor = m->want[i];
+      size_t j = i;
+      while (j && pl_thumb_match_anchor_cmp(m->want[j - 1], anchor) > 0)
+      {
+         m->want[j] = m->want[j - 1];
+         j--;
+      }
+      if (j != i)
+         m->want[j] = anchor;
+   }
+   m->cur_rdb = 0;
+   m->status  = PL_THUMB_MATCH_RDB;
+}
+
 static int pl_thumb_match_want_cmp(const void *a, const void *b)
 {
    return pl_thumb_match_anchor_cmp(
@@ -1032,11 +1053,12 @@ static void pl_thumb_match_key(pl_thumb_match_t *m)
       m->cur_type   = 0;
       m->status     = PL_THUMB_MATCH_LIST;
 #ifdef HAVE_LIBRETRODB
-      if (m->want_count)
+      if (m->want == m->pending.anchors && m->want_count)
+         pl_thumb_match_sort_inline(m);
+      else if (m->want_count)
          /* The pointer array is mutable. Its borrowed anchors are const. */
          pl_thumb_match_sort_begin(m, (void*)m->want, m->want_count,
-               m->want == m->pending.anchors
-                  ? ARRAY_SIZE(m->pending.anchors) : m->lend->count,
+               m->lend->count,
                sizeof(*m->want), pl_thumb_match_want_cmp,
                PL_THUMB_MATCH_WANT_SORT);
       else

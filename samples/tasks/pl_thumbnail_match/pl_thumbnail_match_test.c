@@ -3889,13 +3889,25 @@ static void lane_repeated_database(void)
          "long first database keeps full path in owned storage");
    for (i = 0; i < 3; i++)
       CHECK(pl_thumb_match_anchor(m, &entries[i], long_name), "inline anchor");
+   entries[8].anchor.crc = 3;
+   entries[0].anchor.crc = 2;
+   entries[1].anchor.crc = 2;
+   entries[2].anchor.crc = 1;
    m->pos = lend.count;
-   pl_thumb_match_key(m);
-   CHECK(m->sort.base == (char*)m->pending.anchors && !m->sort.dst,
-         "full inline list has no spare merge capacity");
-   while (m->status == PL_THUMB_MATCH_WANT_SORT)
-      pl_thumb_match_want_sort(m);
-   CHECK(m->status == PL_THUMB_MATCH_RDB, "sort full inline anchor list");
+   for (i = 1; i <= 4; i++)
+   {
+      m->want_count = i;
+      oom_hits = 0;
+      oom_size = i * sizeof(*m->want);
+      pl_thumb_match_key(m);
+      CHECK(m->status == PL_THUMB_MATCH_RDB && !m->scratch && !oom_hits
+            && m->want[i - 1] == &entries[8].anchor,
+            "inline anchors sort in one step without allocation");
+      oom_size = 0;
+   }
+   CHECK(m->want[0] == &entries[2].anchor && m->want[1] == &entries[0].anchor
+         && m->want[2] == &entries[1].anchor,
+         "inline sort preserves equal CRC order");
    m->system_art = NULL;
    pl_thumb_match_drop_rdbs(m);
    free(m);
