@@ -13114,6 +13114,7 @@ static void video_driver_frame_present(const void *data, unsigned width,
       unsigned height, size_t pitch)
 {
    char status_text[256];
+   const char *status_line = status_text;
    unsigned dims        = VIDEO_SCALE_PACK(width, height);
    settings_t *settings = config_get_ptr();
    static char video_driver_msg[256];
@@ -13505,7 +13506,13 @@ static void video_driver_frame_present(const void *data, unsigned width,
             fps_len = strlen(fps_text);
             fps_text_val = last_fps;
          }
-         memcpy(status_text, fps_text, fps_len + 1);
+         /* Borrow cached single-field lines. Only compose into the
+          * scratch buffer when another field may follow. */
+         if (video_info.framecount_show || video_info.memory_show
+               || video_info.core_status_msg_show || video_info.time_show)
+            memcpy(status_text, fps_text, fps_len + 1);
+         else
+            status_line = fps_text;
          _len = fps_len;
       }
 
@@ -13561,8 +13568,14 @@ static void video_driver_frame_present(const void *data, unsigned width,
             last_memory_count = video_st->frame_count;
          }
 
-         _len = video_status_append(status_text, sizeof(status_text),
-               _len, mem_text, mem_len);
+         if (!_len && !video_info.core_status_msg_show && !video_info.time_show)
+         {
+            status_line = mem_text;
+            _len        = mem_len;
+         }
+         else
+            _len = video_status_append(status_text, sizeof(status_text),
+                  _len, mem_text, mem_len);
       }
 
       if ((video_st->frame_count - last_fps_count) >= fps_update_interval)
@@ -13583,7 +13596,7 @@ static void video_driver_frame_present(const void *data, unsigned width,
          memcpy(title, video_st->title_buf, __len + 1);
 
          __len = video_status_append(title, VIDEO_WINDOW_TITLE_LEN,
-               __len, status_text, _len);
+               __len, status_line, _len);
          video_title_publish(video_st, __len);
          VIDEO_TITLE_UNLOCK(video_st);
 
@@ -13682,8 +13695,14 @@ static void video_driver_frame_present(const void *data, unsigned width,
          next_time_update = new_time + time_update_interval;
       }
 
-      _len = video_status_append(status_text, sizeof(status_text),
-            _len, time_text, time_len);
+      if (!_len)
+      {
+         status_line = time_text;
+         _len        = time_len;
+      }
+      else
+         _len = video_status_append(status_text, sizeof(status_text),
+               _len, time_text, time_len);
    }
 
    /* Slightly messy code,
@@ -13852,7 +13871,11 @@ static void video_driver_frame_present(const void *data, unsigned width,
        * the frame */
       else if (widgets_active
             && retro_atomic_load_relaxed_int(&p_dispwidget->worker))
-         gfx_widgets_status_text_to_frame(&video_info, status_text, _len);
+      {
+         gfx_widgets_status_text_to_frame(&video_info, status_line, _len);
+         /* The worker owns this frame's copy. Skip direct delivery. */
+         _len = 0;
+      }
 #endif
 #ifdef HAVE_GFX_WIDGETS
       /* Under the wrapper the video thread answers this once it has
@@ -13925,7 +13948,7 @@ static void video_driver_frame_present(const void *data, unsigned width,
        && !((video_info.menu_st_flags & MENU_ST_FLAG_SCREENSAVER_ACTIVE))
 #endif
        && !video_info.notifications_hidden
-       && *status_text
+       && _len
       )
    {
 #if defined(HAVE_GFX_WIDGETS)
@@ -13938,7 +13961,7 @@ static void video_driver_frame_present(const void *data, unsigned width,
 #endif
          {
             p_dispwidget->gfx_widgets_status_text_len = gfx_widgets_copy_status(
-                  p_dispwidget->gfx_widgets_status_text, status_text, _len);
+                  p_dispwidget->gfx_widgets_status_text, status_line, _len);
          }
       }
       else
@@ -13946,7 +13969,7 @@ static void video_driver_frame_present(const void *data, unsigned width,
       {
          /* _len was tracked accurately through the status_text
           * build above — no strlen needed. */
-         runloop_msg_queue_push(status_text, _len, 2, 1, true, NULL,
+         runloop_msg_queue_push(status_line, _len, 2, 1, true, NULL,
                MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
       }
    }

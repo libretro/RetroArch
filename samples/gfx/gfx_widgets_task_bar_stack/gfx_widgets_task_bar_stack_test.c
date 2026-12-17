@@ -615,7 +615,7 @@ static void test_status_handoff(void)
       memset(line, 'x', len);
       line[len] = 0;
       gfx_widgets_status_text_to_frame(&info, line, len);
-      CHECK(!line[0], "worker takes the status line");
+      CHECK(line[0] == 'x', "worker preserves the borrowed status line");
       CHECK(stub_status_len == stored && strlen(stub_status) == stored,
             "worker status count matches bounded copy");
    }
@@ -623,7 +623,8 @@ static void test_status_handoff(void)
    stub_status_len = 0;
    strcpy(line, "hidden");
    gfx_widgets_status_text_to_frame(&info, line, 6);
-   CHECK(!line[0] && !stub_status_len, "hidden status stays off the worker");
+   CHECK(!strcmp(line, "hidden") && !stub_status_len,
+         "hidden status stays off the worker and remains intact");
 }
 
 static void test_status_length(void)
