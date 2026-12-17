@@ -48,6 +48,7 @@
 
 #include <boolean.h>
 #include <retro_inline.h>
+#include <retro_math.h>
 #include <gfx/video_defines.h>
 #include "gfx/bitmapfont.h"
 
@@ -164,6 +165,9 @@ struct rgui_tag
    frame_buf_t background_buf;
    frame_buf_t upscale_buf;
    thumbnail_t fs_thumbnail;
+   uint32_t thumbnail_queue_size;
+   char media_requested_path[PATH_MAX_LENGTH];
+   struct { unsigned status; } media_gpu;
    struct
    {
       bitmapfont_lut_t *regular;
@@ -184,6 +188,8 @@ struct rgui_tag
       struct
       {
          bool statusbars_hidden;
+         unsigned image_zoom;
+         float pan_x, pan_y;
       } controls;
    } media;
    unsigned upscale_line_width;
@@ -193,6 +199,15 @@ struct rgui_tag
 };
 
 #define MSG_NO_THUMBNAIL_AVAILABLE 0
+#define MSG_UNABLE_TO_DISPLAY_IMAGE 1
+#define GFX_THUMBNAIL_STATUS_MISSING 1
+struct menu_state;
+static struct menu_state *menu_state_get_ptr(void) { return NULL; }
+static bool menu_media_selected_is_image(const struct menu_state *menu)
+{
+   (void)menu;
+   return false;
+}
 static const char *msg_hash_to_str(int msg) { (void)msg; return ""; }
 static void rgui_render_messagebox(rgui_t *rgui, const char *message,
       bool heading, unsigned fb_dims)
@@ -424,6 +439,22 @@ int main(void)
          W * sizeof(uint16_t), RGUI_UPSCALE_NONE));
    CHECK(loans == before);
    rgui.frame_buf.width = W;
+
+   /* Zoom and pan a thumbnail directly into a padded loan. */
+   loan_offer = false;
+   rgui.media.controls.statusbars_hidden = true;
+   rgui.media.controls.image_zoom = 2;
+   rgui.media.controls.pan_x = 1.0f;
+   rgui.media.controls.pan_y = -1.0f;
+   compose(&rgui, "", true);
+   CHECK(published == own);
+   CHECK(shown[0] == thumb[3 * 16]);
+   memcpy(ref_a, shown, sizeof(ref_a));
+   loan_offer = true;
+   compose(&rgui, "", true);
+   CHECK(published == loan_mem && !memcmp(shown, ref_a, sizeof(ref_a)));
+   CHECK(canaries_intact());
+   CHECK(own_restored(&rgui, own));
 
    free(rgui.upscale_buf.data);
    free(rgui.upscale_line);
