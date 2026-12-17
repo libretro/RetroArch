@@ -13,7 +13,7 @@ SIMD_FILTERS := blargg_ntsc_snes dedither 2xbr pixel_art_aa 2xsai \
 C_TARGETS := $(addsuffix _c,$(addprefix golden_,$(SIMD_FILTERS)))
 TARGETS := $(addprefix golden_,$(FILTERS)) \
 	$(addprefix golden_blargg_ntsc_snes_,$(SNES_TV)) \
-	$(C_TARGETS) handheld_pitch_test
+	$(C_TARGETS) handheld_pitch_test filter_loan_test
 SNES_NTSC := $(wildcard ../../../gfx/video_filters/snes_ntsc/*)
 
 CFLAGS  += -Wall -std=gnu99 -O2 -I../../../libretro-common/include \
@@ -66,6 +66,9 @@ check: $(RUNS)
 
 $(RUNS): run_%: %
 	@$(RUNNER) ./$*
+
+filter_loan_test: filter_loan_test.c ../../../gfx/video_driver.h
+	$(CC) $(CFLAGS) -o $@ $< $(LDFLAGS)
 
 HANDHELD_SCALERS := picoscale_256x_320x240 upscale_256x_320x240 \
 	upscale_240x160_320x240 upscale_mix_240x160_320x240

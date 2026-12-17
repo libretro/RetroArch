@@ -3115,6 +3115,10 @@ static INLINE void *video_driver_filter_lend(
          || !(fb.memory_flags & RETRO_MEMORY_TYPE_CACHED)
          || fb.format != (bpp == sizeof(uint32_t)
             ? RETRO_PIXEL_FORMAT_XRGB8888 : RETRO_PIXEL_FORMAT_RGB565)
+         /* Filters step through uint16_t or uint32_t pixels. Both the
+          * first row and subsequent rows must start on a pixel boundary. */
+         || (((uintptr_t)fb.data | fb.pitch) & (bpp - 1))
+         || fb.pitch != (unsigned)fb.pitch
          || fb.pitch < (size_t)fb.width * bpp)
       return NULL;
    *pitch = (unsigned)fb.pitch;
