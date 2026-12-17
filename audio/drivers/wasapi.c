@@ -1349,7 +1349,20 @@ static int wasapi_microphone_fetch_fifo(wasapi_microphone_handle_t *mic)
       /* If the queue has room for the packets we just got,
        * then enqueue the bytes directly from the mic's buffer */
       if (FIFO_WRITE_AVAIL(mic->buffer) >= bytes_read && bytes_read > 0)
-         fifo_write(mic->buffer, mic_input, bytes_read);
+      {
+         if (buffer_status_flags & AUDCLNT_BUFFERFLAGS_SILENT)
+         {
+            static const uint8_t silence[1024] = {0};
+            while (bytes_read)
+            {
+               size_t chunk = MIN(bytes_read, sizeof(silence));
+               fifo_write(mic->buffer, silence, chunk);
+               bytes_read -= (UINT32)chunk;
+            }
+         }
+         else
+            fifo_write(mic->buffer, mic_input, bytes_read);
+      }
       else /* Not enough space for new frames, so we can't consume this packet right now */
          frames_read = 0;
       /* If there's insufficient room in the queue, then we can't read the packet.

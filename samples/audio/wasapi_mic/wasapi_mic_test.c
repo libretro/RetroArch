@@ -37,6 +37,7 @@ static unsigned failures = 0;
 #define PACKET_FRAMES  480u    /* what the engine hands over at a time */
 
 static BYTE     g_packet[PACKET_FRAMES * FRAME_BYTES];
+static DWORD g_flags;
 static unsigned g_acquired;
 static unsigned g_packets;      /* packets waiting */
 static unsigned g_taken;        /* packets the driver released whole */
@@ -48,7 +49,7 @@ static HRESULT cc_getbuffer(IAudioCaptureClient *t, BYTE **pp, UINT32 *n, DWORD 
 {
    (void)t; (void)p; (void)q;
    g_acquired++;
-   *flags = 0;
+   *flags = g_flags;
    *pp    = g_packets ? g_packet : NULL;
    *n     = g_packets ? PACKET_FRAMES : 0;
    return S_OK;
@@ -103,6 +104,24 @@ int main(void)
    got = wasapi_microphone_fetch_fifo(&mic);
    CHECK(got >= (int)(PACKET_FRAMES * FRAME_BYTES),
          "and the next one after it is read", got, PACKET_FRAMES * FRAME_BYTES);
+   fifo_free(mic.buffer);
+
+   /* A silent packet carries a frame count even if its payload is stale. */
+   open_shared(&mic, 64);
+   memset(g_packet, 0x7f, sizeof(g_packet));
+   memset(out, 0x7f, sizeof(g_packet));
+   g_flags = AUDCLNT_BUFFERFLAGS_SILENT;
+   g_packets = 1;
+   got = wasapi_microphone_fetch_fifo(&mic);
+   CHECK(got == sizeof(g_packet), "silent packet keeps its duration", got, sizeof(g_packet));
+   if (got == sizeof(g_packet))
+   {
+      static const BYTE zeros[sizeof(g_packet)] = {0};
+      fifo_read(mic.buffer, out, sizeof(g_packet));
+      CHECK(!memcmp(out, zeros, sizeof(zeros)), "silent packet reads as zero", out[0], 0);
+   }
+   CHECK(g_packets == 0, "silent packet released", g_packets, 0);
+   g_flags = 0;
    fifo_free(mic.buffer);
 
    /* A setting longer than the engine buffer is kept as set. */
