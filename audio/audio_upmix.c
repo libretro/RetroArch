@@ -552,7 +552,8 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
 {
    const unsigned oc = audio_layout_channels(out_layout);
    const unsigned ic = audio_layout_channels(in_layout);
-   int  dst[11];            /* per source slot: the destination slot, or -1 */
+   struct { unsigned src, dst; } direct[11];
+   unsigned fold[11], direct_count = 0, fold_count = 0;
    float gl[11], gr[11];    /* the fold of a source slot without a destination */
    int  ol = -1, orr = -1;
    unsigned bit, n = 0, k;
@@ -582,16 +583,23 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
       return;
    }
    downmix_gains(in_layout, gl, gr, &n);
+   if (out_layout & AUDIO_SPEAKER_FRONT_LEFT)  ol  = 0;
+   if (out_layout & AUDIO_SPEAKER_FRONT_RIGHT) orr = (int)audio_layout_channels(out_layout & (AUDIO_SPEAKER_FRONT_RIGHT - 1));
    n = 0;
    for (bit = 0; bit < 11; bit++)
    {
       uint32_t p = 1u << bit;
       if (!(in_layout & p))
          continue;
-      dst[n++] = (out_layout & p) ? (int)audio_layout_channels(out_layout & (p - 1)) : -1;
+      if (out_layout & p)
+      {
+         direct[direct_count].src = n;
+         direct[direct_count++].dst = audio_layout_channels(out_layout & (p - 1));
+      }
+      else if ((ol >= 0 && gl[n] != 0.0f) || (orr >= 0 && gr[n] != 0.0f))
+         fold[fold_count++] = n;
+      n++;
    }
-   if (out_layout & AUDIO_SPEAKER_FRONT_LEFT)  ol  = 0;
-   if (out_layout & AUDIO_SPEAKER_FRONT_RIGHT) orr = (int)audio_layout_channels(out_layout & (AUDIO_SPEAKER_FRONT_RIGHT - 1));
    for (f = 0; f < frames; f++)
    {
       int32_t l = 0, r = 0;
@@ -599,17 +607,18 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
        * slot before the folded contributions are added. */
       if (mapped != out_layout)
          memset(out, 0, oc * sizeof(int16_t));
-      for (k = 0; k < n; k++)
+      for (k = 0; k < direct_count; k++)
       {
-         int16_t sample = fin ? (int16_t)audio_float_to_s16_sat(fin[f * ic + k])
-               : in[f * ic + k];
-         if (dst[k] >= 0)
-            out[dst[k]] = sample;
-         else
-         {
-            l += (int32_t)(sample * gl[k]);
-            r += (int32_t)(sample * gr[k]);
-         }
+         size_t i = f * ic + direct[k].src;
+         out[direct[k].dst] = fin ? (int16_t)audio_float_to_s16_sat(fin[i]) : in[i];
+      }
+      for (k = 0; k < fold_count; k++)
+      {
+         unsigned slot = fold[k];
+         size_t i = f * ic + slot;
+         int16_t sample = fin ? (int16_t)audio_float_to_s16_sat(fin[i]) : in[i];
+         l += (int32_t)(sample * gl[slot]);
+         r += (int32_t)(sample * gr[slot]);
       }
       if (ol >= 0 && l)
       {
