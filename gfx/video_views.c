@@ -110,6 +110,7 @@ static bool video_views_screen_validate(
    unsigned no_input    = 0;
    unsigned viewless    = 0;
    unsigned image       = 0;
+   unsigned argb        = 0;
    unsigned image_out   = 0;   /* images not taken: no size kept */
    unsigned rules_out   = 0;
    unsigned layer       = 0;
@@ -218,6 +219,8 @@ static bool video_views_screen_validate(
             image_out |= 1u << i;
          image    |= 1u << i;
          no_input |= 1u << i;
+         if (is_layer && im->format == RETRO_VIDEO_SCREEN_FORMAT_ARGB8888)
+            argb |= 1u << i;
       }
       if (     s->show   > RETRO_VIDEO_SCREEN_SHOW_LAYER
             || s->state  > RETRO_VIDEO_SCREEN_STATE_ABSENT
@@ -253,9 +256,8 @@ static bool video_views_screen_validate(
          /* Written so NaN fails. */
          if (!(s->size >= 0.0f) || s->size > FLT_MAX)
             return false;
-         /* A base that is SHOWN or HIDDEN is not the screen itself. */
          if (     s->show == RETRO_VIDEO_SCREEN_SHOW_OVER
-               && (   scr[s->base].show > RETRO_VIDEO_SCREEN_SHOW_HIDDEN
+               && (   scr[s->base].show == RETRO_VIDEO_SCREEN_SHOW_OVER
                    || s->size > 1.0f))
             return false;
          /* order is 0 on every screen that is not a LAYER, or on none. */
@@ -318,6 +320,7 @@ static bool video_views_screen_validate(
       out->rules_out   = rules_out | image_out;
       out->layer       = layer;
       out->upright     = upright;
+      out->stack.argb  = argb;
       for (i = 0; i < num_scr; i++)
       {
          const struct retro_video_screen_image *im = scr[i].image;
@@ -383,6 +386,110 @@ bool video_views_validate_map(const struct retro_video_views *in,
             NULL, 0, out, screens);
    return video_views_screen_validate(in->views, in->num_views,
          in->screens, in->num_screens, out, screens);
+}
+
+/* Follow placement through insets and stack ownership, which can give
+ * different parents to a layer and its root. */
+static unsigned video_views_stack_base(const video_views_map_t *map,
+      const video_views_screens_t *screens, unsigned s, unsigned hidden)
+{
+   unsigned seen = 0;
+   while (s < map->num_screens)
+   {
+      unsigned bit = 1u << s;
+      if ((hidden | seen) & bit)
+         break;
+      seen |= bit;
+      if (map->layer & bit)
+         s = screens ? screens->screens[s].base : map->stack.layers[s].root;
+      else if (map->over & bit)
+         s = VIDEO_VIEWS_NIBBLE(map->base, s);
+      else
+         return s;
+   }
+   return RETRO_VIDEO_VIEWS_MAX;
+}
+
+void video_views_stack_resolve(video_views_map_t *map,
+      const video_views_screens_t *screens, unsigned caps)
+{
+   unsigned s;
+   video_views_stack_t *stack = &map->stack;
+   unsigned layers            = map->layer & ((1u << map->num_screens) - 1);
+   unsigned candidates        = 0;
+   unsigned layer_absent      = 0;
+   unsigned hidden;
+   stack->caps                = caps;
+   stack->bounds              = 0;
+   if (stack->count)
+   {
+      memset(stack->layers, 0, sizeof(stack->layers));
+      memset(stack->order, 0, sizeof(stack->order));
+      stack->count = 0;
+   }
+   if (!layers)
+      return;
+   if (caps && screens)
+   {
+      unsigned offered = layers & ~map->left_out;
+      for (s = 0; s < map->num_screens && s < screens->count; s++)
+      {
+         unsigned bit = 1u << s;
+         const video_views_screen_t *core;
+         if (!(offered & bit))
+            continue;
+         core = &screens->screens[s];
+         if (     core->base >= screens->count
+               || core->blend > RETRO_VIDEO_SCREEN_BLEND_NONE
+               || !(caps & (RETRO_VIDEO_VIEWS_STATUS_BLEND_ALPHA
+                     << core->blend)))
+            continue;
+         candidates |= bit;
+         if (core->state == RETRO_VIDEO_SCREEN_STATE_ABSENT)
+            layer_absent |= bit;
+      }
+   }
+   hidden = map->left_out | (map->viewless & ~layers)
+      | (layers & ~candidates) | layer_absent;
+   for (s = 0; s < map->num_screens; s++)
+   {
+      unsigned bit = 1u << s;
+      if (candidates & bit)
+      {
+         unsigned i;
+         const video_views_screen_t *core = &screens->screens[s];
+         video_views_layer_t *layer;
+         if (video_views_stack_base(map, screens, core->base, hidden)
+               == RETRO_VIDEO_VIEWS_MAX)
+            continue;
+         layer          = &stack->layers[s];
+         layer->root    = (uint8_t)core->base;
+         layer->blend   = (uint8_t)core->blend;
+         layer->opacity = core->opacity > 0.0f ? core->opacity : 1.0f;
+         layer->x       = core->x;
+         layer->y       = core->y;
+         layer->width   = core->width;
+         layer->height  = core->height;
+         stack->bounds |= bit;
+         /* Visiting screens in number order makes insertion stable on ties. */
+         i = stack->count++;
+         while (i && screens->screens[stack->order[i - 1]].z > core->z)
+         {
+            stack->order[i] = stack->order[i - 1];
+            i--;
+         }
+         stack->order[i] = (uint8_t)s;
+      }
+      else if (map->over & bit)
+      {
+         unsigned b = VIDEO_VIEWS_NIBBLE(map->base, s);
+         if (     (layers & (1u << b))
+               && video_views_stack_base(map, screens, b, hidden)
+                     == RETRO_VIDEO_VIEWS_MAX)
+            map->left_out |= bit;
+      }
+   }
+   map->left_out |= (layers & ~stack->bounds) | layer_absent;
 }
 
 void video_views_names_publish(video_views_names_box_t *box,
@@ -1147,19 +1254,28 @@ static void video_views_place(const video_views_rect_t *r,
 unsigned video_views_roots(const video_views_map_t *map)
 {
    return ((1u << map->num_screens) - 1)
-         & ~(map->viewless | map->left_out | map->over);
+         & ~(map->viewless | map->left_out | map->over | map->layer);
 }
 
 unsigned video_views_with_insets(const video_views_map_t *map,
       unsigned roots)
 {
    unsigned s;
-   unsigned out    = roots;
    unsigned insets = map->over & ~(map->viewless | map->left_out);
+   unsigned out    = roots & ~map->layer;
+   roots           = out;
    for (s = 0; s < map->num_screens; s++)
-      if (     (insets & (1u << s))
-            && (roots & (1u << VIDEO_VIEWS_NIBBLE(map->base, s))))
-         out |= 1u << s;
+      if (insets & (1u << s))
+      {
+         unsigned b = VIDEO_VIEWS_NIBBLE(map->base, s);
+         if (map->layer & (1u << b))
+         {
+            unsigned hidden = map->left_out | (map->layer & ~map->stack.bounds);
+            b = video_views_stack_base(map, NULL, b, hidden);
+         }
+         if (b < RETRO_VIDEO_VIEWS_MAX && (roots & (1u << b)))
+            out |= 1u << s;
+      }
    return out;
 }
 

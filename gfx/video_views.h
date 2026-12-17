@@ -186,6 +186,26 @@ typedef struct video_views_rect
 struct video_shader;
 struct video_screen_shaders_report;
 
+#define VIDEO_VIEWS_CAP_UPRIGHT (1u << 31)
+
+typedef struct video_views_layer
+{
+   float x, y, width, height;  /* root-relative; a zero side is unresolved */
+   float opacity;             /* full precision; 1 is solid */
+   uint8_t root;
+   uint8_t blend;
+} video_views_layer_t;
+
+typedef struct video_views_stack
+{
+   unsigned caps;
+   unsigned bounds;   /* eligible layers, including ABSENT */
+   unsigned argb;     /* ARGB8888 image layers, set by validation */
+   video_views_layer_t layers[RETRO_VIDEO_VIEWS_MAX];
+   uint8_t order[RETRO_VIDEO_VIEWS_MAX];  /* bounds, in drawing order */
+   uint8_t count;
+} video_views_stack_t;
+
 /* A validated copy of a core's view map. */
 typedef struct video_views_map
 {
@@ -218,6 +238,7 @@ typedef struct video_views_map
    /* Set by validation. */
    unsigned layer;       /* show LAYER */
    unsigned upright;     /* UPRIGHT where SET_ROTATION would turn it */
+   video_views_stack_t stack;
    /* The frontend's, set per frame; validation leaves them 0. */
    uintptr_t image_tex[RETRO_VIDEO_VIEWS_MAX];  /* 0 until a picture landed */
    uint8_t image_gen[RETRO_VIDEO_VIEWS_MAX];    /* moves when one lands */
@@ -328,6 +349,11 @@ bool video_views_validate(const struct retro_video_view *views,
  * when it returns true. */
 bool video_views_validate_map(const struct retro_video_views *in,
       video_views_map_t *out, video_views_screens_t *screens);
+
+/* Resolve layers after inset anchors are assigned. Extend left_out with
+ * layers and their dependent insets that cannot draw. */
+void video_views_stack_resolve(video_views_map_t *map,
+      const video_views_screens_t *screens, unsigned caps);
 
 bool video_views_fit_frame(const video_views_map_t *map,
       unsigned frame_dims);

@@ -167,6 +167,7 @@ unsigned video_screen_prefs_resolve(const video_screen_prefs_t *prefs,
 {
    unsigned p;
    const video_views_screen_t *core;
+   bool layer;
    unsigned set      = 0;
    unsigned defaults = 0;
 
@@ -188,10 +189,17 @@ unsigned video_screen_prefs_resolve(const video_screen_prefs_t *prefs,
    if (!screens || screen >= screens->count)
       return 0;
    core = &screens->screens[screen];
-   if (core->show == RETRO_VIDEO_SCREEN_SHOW_LAYER)
+   layer = core->show == RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   if (layer)
    {
-      /* Drawn with its base or not at all, wherever it was placed */
-      if (strcmp(out->display, VIDEO_WINDOW_DISPLAY_OFF))
+      if (     !(set & VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY))
+            && (core->flags & RETRO_VIDEO_SCREEN_FLAG_LAYER_OFF))
+      {
+         memcpy(out->display, VIDEO_WINDOW_DISPLAY_OFF,
+               sizeof(VIDEO_WINDOW_DISPLAY_OFF));
+         defaults |= VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY);
+      }
+      else if (strcmp(out->display, VIDEO_WINDOW_DISPLAY_OFF))
          out->display[0] = '\0';
    }
    else if (!(set & VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY)))
@@ -205,26 +213,29 @@ unsigned video_screen_prefs_resolve(const video_screen_prefs_t *prefs,
       if (core->show != RETRO_VIDEO_SCREEN_SHOW_SHOWN)
          defaults |= VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY);
    }
-   if (     !(set & VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_CORNER))
+   if (     !layer
+         && !(set & VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_CORNER))
          && core->anchor)
    {
       out->corner = core->anchor;
       defaults   |= VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_CORNER);
    }
-   if (     !(set & VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SIZE))
+   if (     !layer
+         && !(set & VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SIZE))
          && core->size > 0.0f)
    {
       out->size = video_screen_prefs_percent(core->size);
       defaults |= VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SIZE);
    }
-   if (     !(set & VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_OPACITY))
+   if (     !layer
+         && !(set & VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_OPACITY))
          && core->opacity > 0.0f)
    {
       out->opacity = video_screen_prefs_percent(core->opacity);
       defaults    |= VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_OPACITY);
    }
    if (     !(set & VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SHADER))
-         && (core->flags & RETRO_VIDEO_SCREEN_FLAG_NO_SHADER))
+         && (layer || (core->flags & RETRO_VIDEO_SCREEN_FLAG_NO_SHADER)))
    {
       out->shader = VIDEO_SCREEN_SHADER_NONE;
       defaults   |= VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SHADER);
@@ -235,7 +246,8 @@ unsigned video_screen_prefs_resolve(const video_screen_prefs_t *prefs,
       out->filter = VIDEO_SCREEN_FILTER_SHARP;
       defaults   |= VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_FILTER);
    }
-   if (     !(set & VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_INTEGER))
+   if (     !layer
+         && !(set & VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_INTEGER))
          && (core->flags & RETRO_VIDEO_SCREEN_FLAG_INTEGER))
    {
       out->integer = VIDEO_SCREEN_INTEGER_ON;
@@ -342,15 +354,15 @@ void video_screen_prefs_arrange(const video_screen_values_t *resolved,
    unsigned base[RETRO_VIDEO_VIEWS_MAX];
    unsigned user        = 0;   /* the user's insets */
    unsigned over        = 0;   /* the core's insets */
-   /* with ABSENT, Off and HIDDEN */
-   unsigned out         = map->rules_out | map->layer
-      | (turned ? map->upright : 0);
+   unsigned caps        = map->stack.caps;
+   unsigned upright_out = turned && !(caps & VIDEO_VIEWS_CAP_UPRIGHT)
+      ? map->upright : 0;
+   unsigned out         = map->rules_out;
    unsigned count       = screens ? screens->count : 0;
    unsigned num_screens = map->num_screens;
 
-   map->left_out = 0;
+   out |= upright_out & ~map->layer;
    map->blank    = 0;
-   map->over     = 0;
    map->base     = 0;
    map->anchor   = 0;
    map->integer  = 0;
@@ -365,15 +377,29 @@ void video_screen_prefs_arrange(const video_screen_values_t *resolved,
       /* Entries at or past count are stale */
       const video_views_screen_t *core = s < count
          ? &screens->screens[s] : NULL;
-      int b = video_screen_prefs_over_base(resolved[s].display);
+      unsigned bit = 1u << s;
+      int b;
       base[s] = s;
-      if (core && core->state == RETRO_VIDEO_SCREEN_STATE_ABSENT)
-         out |= 1u << s;
-      if (!images && (map->image & (1u << s)))
-         out |= 1u << s;
+      if (core && core->state == RETRO_VIDEO_SCREEN_STATE_BLANK)
+         map->blank |= bit;
+      if (!images && (map->image & bit))
+         out |= bit;
       if (!strcmp(resolved[s].display, VIDEO_WINDOW_DISPLAY_OFF))
-         out |= 1u << s;
-      else if (b >= 0)
+      {
+         out |= bit;
+         continue;
+      }
+      if (map->layer & bit)
+      {
+         if (     (upright_out & bit) && core && core->base < num_screens
+               && !((map->image | map->upright) & (1u << core->base)))
+            out |= bit;
+         continue;
+      }
+      if (core && core->state == RETRO_VIDEO_SCREEN_STATE_ABSENT)
+         out |= bit;
+      b = video_screen_prefs_over_base(resolved[s].display);
+      if (b >= 0)
       {
          /* The user's, naming another screen with a view and no LAYER;
           * else as on Auto, which the core's own Over is */
@@ -414,12 +440,16 @@ void video_screen_prefs_arrange(const video_screen_values_t *resolved,
                == s)
          fall |= 1u << s;
    insets = (over & ~fall) | user;
+   map->over = insets;
+   map->left_out = out & ((1u << num_screens) - 1);
 
    for (s = 0; s < num_screens; s++)
    {
       unsigned bit                     = 1u << s;
       const video_views_screen_t *core = s < count
          ? &screens->screens[s] : NULL;
+      if (map->layer & bit)
+         continue;
       if (insets & bit)
       {
          /* One level; left out with any base on the way */
@@ -427,7 +457,7 @@ void video_screen_prefs_arrange(const video_screen_values_t *resolved,
          for (i = 0; i < num_screens && (insets & (1u << t)); i++)
          {
             t = base[t];
-            if (out & (1u << t))
+            if (map->left_out & (1u << t))
                map->left_out |= bit;
          }
          map->base |= t << (s * 4);
@@ -438,19 +468,15 @@ void video_screen_prefs_arrange(const video_screen_values_t *resolved,
          map->base   |= core->base << (s * 4);
          map->size[s] = core->size;
       }
-      if (out & bit)
-         map->left_out |= bit;
       /* Without screen information an inset keeps its size */
       if (     resolved[s].integer == VIDEO_SCREEN_INTEGER_ON
             && (count || !(insets & bit)))
          map->integer |= bit;
       if (defaults[s] & VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_INTEGER))
          map->integer_core |= bit;
-      if (     core && core->state == RETRO_VIDEO_SCREEN_STATE_BLANK
-            && !(map->left_out & bit))
-         map->blank |= bit;
    }
-   map->over = insets;
+   video_views_stack_resolve(map, screens, caps);
+   map->blank &= ~map->left_out;
 }
 
 void video_screen_prefs_set(video_screen_prefs_t *prefs, unsigned screen,

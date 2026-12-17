@@ -2418,12 +2418,6 @@ static void t_layer_on_over(struct retro_video_views *in)
    t_dsl_screens[3].base = 2;
 }
 
-static void t_over_on_layer(struct retro_video_views *in)
-{
-   t_dsl_screens[2].show = RETRO_VIDEO_SCREEN_SHOW_OVER;
-   t_dsl_screens[2].base = 3;
-}
-
 static void t_layer_x(struct retro_video_views *in)
 {
    t_dsl_screens[3].x = 64.5f;
@@ -2489,7 +2483,6 @@ static void test_screens_layer_refused(void)
       { "self",           t_layer_self           },
       { "on-layer",       t_layer_on_layer       },
       { "on-over",        t_layer_on_over        },
-      { "over-on-layer",  t_over_on_layer        },
       { "x",              t_layer_x              },
       { "y",              t_layer_y              },
       { "width-nan",      t_layer_width_nan      },
@@ -5768,8 +5761,7 @@ static void test_arrange_rules_out(void)
    CHECK(!a.map.left_out && t_arrange_clear_past(&a.map, 2));
 }
 
-/* A LAYER is left out whatever the map's rules_out and with or without
- * images, and an inset over it with it. */
+/* Without compositor support a LAYER has no place of its own. */
 static void test_arrange_layer(void)
 {
    static t_arrange_t a;
@@ -5791,6 +5783,116 @@ static void test_arrange_layer(void)
    t_arrange_user(&a, 1, "over:4");
    t_arrange_run(&a);
    CHECK(!a.map.over && a.map.left_out == 0x8);
+
+   /* The core's OVER can name a layer; the user's picker cannot. */
+   t_dsl_screens[2].show = RETRO_VIDEO_SCREEN_SHOW_OVER;
+   t_dsl_screens[2].base = 3;
+   CHECK(video_views_validate_map(&in, &a.map, &a.scr));
+   t_arrange_run(&a);
+   CHECK(a.map.over == 0x4 && a.map.left_out == 0xc);
+   a.map.stack.caps = RETRO_VIDEO_VIEWS_STATUS_BLEND_MULTIPLY;
+   t_arrange_run(&a);
+   CHECK(a.map.stack.bounds == 0x8 && !a.map.left_out);
+   CHECK(a.map.over == 0x4 && VIDEO_VIEWS_NIBBLE(a.map.base, 2) == 3);
+   CHECK(video_views_roots(&a.map) == 0x3);
+   CHECK(video_views_with_insets(&a.map, 0x9) == 0x5);
+   CHECK(video_views_with_insets(&a.map, 0x8) == 0);
+
+   /* Top's stack follows it over Bottom; the inset on Gel follows too. */
+   t_arrange_user(&a, 1, "");
+   t_arrange_user(&a, 0, "over:2");
+   t_arrange_run(&a);
+   CHECK(a.map.stack.bounds == 0x8 && !a.map.left_out);
+   CHECK(a.map.stack.layers[3].root == 0
+         && a.map.over == 0x5 && VIDEO_VIEWS_NIBBLE(a.map.base, 2) == 3);
+   CHECK(video_views_roots(&a.map) == 0x2);
+   CHECK(video_views_with_insets(&a.map, 0x2) == 0x7);
+   t_arrange_user(&a, 1, VIDEO_WINDOW_DISPLAY_OFF);
+   t_arrange_run(&a);
+   CHECK(!a.map.stack.bounds && a.map.left_out == 0xf);
+   CHECK(!a.map.rules_out && !video_views_roots(&a.map));
+
+   t_arrange_user(&a, 1, "");
+   t_arrange_user(&a, 3, VIDEO_WINDOW_DISPLAY_OFF);
+   t_arrange_run(&a);
+   CHECK(!a.map.stack.bounds && a.map.left_out == 0xc);
+}
+
+static void test_arrange_layer_order(void)
+{
+   static t_arrange_t a;
+   struct retro_video_views in;
+   video_views_stack_t *stack = &a.map.stack;
+   unsigned caps = RETRO_VIDEO_VIEWS_STATUS_BLEND_ALPHA
+      | RETRO_VIDEO_VIEWS_STATUS_BLEND_MULTIPLY;
+
+   t_arrange_begin(&a, 4);
+   t_dsl(&in);
+   t_dsl_screens[1].show    = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   t_dsl_screens[1].z       = 9;
+   t_dsl_screens[1].opacity = 0.013f;
+   t_dsl_screens[1].x       = -0.25f;
+   t_dsl_screens[1].width   = 1.5f;
+   t_dsl_screens[1].height  = 1.0f;
+   t_dsl_screens[1].flags   = RETRO_VIDEO_SCREEN_FLAG_INTEGER
+      | RETRO_VIDEO_SCREEN_FLAG_LAYER_OFF;
+   t_dsl_screens[2].show    = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   t_dsl_screens[2].z       = 1;
+   t_dsl_screens[2].base    = 0;
+   t_dsl_image.format       = RETRO_VIDEO_SCREEN_FORMAT_ARGB8888;
+   CHECK(video_views_validate_map(&in, &a.map, &a.scr));
+   CHECK(stack->argb == 0x8 && !stack->caps);
+   stack->caps = caps;
+   t_arrange_run(&a);
+   CHECK(stack->bounds == 0xc && a.map.left_out == 0x2);
+   t_arrange_user(&a, 1, "");
+   a.global[1].integer = VIDEO_SCREEN_INTEGER_ON;
+   t_arrange_run(&a);
+   CHECK(stack->bounds == 0xe && !a.map.left_out);
+   CHECK(stack->count == 3 && stack->order[0] == 2
+         && stack->order[1] == 3 && stack->order[2] == 1);
+   CHECK(stack->layers[1].x == -0.25f && stack->layers[1].y == 0.0f
+         && stack->layers[1].width == 1.5f && stack->layers[1].height == 1.0f);
+   CHECK(stack->layers[1].root == 0
+         && stack->layers[1].blend == RETRO_VIDEO_SCREEN_BLEND_ALPHA
+         && stack->layers[1].opacity == 0.013f
+         && stack->layers[2].opacity == 1.0f);
+   CHECK(!(a.map.integer | a.map.integer_core | a.map.anchor)
+         && a.map.size[1] == 0.0f);
+
+   a.scr.screens[2].z = 65537;
+   t_arrange_run(&a);
+   CHECK(stack->count == 3 && stack->order[0] == 3
+         && stack->order[1] == 1 && stack->order[2] == 2);
+   a.scr.screens[2].state = RETRO_VIDEO_SCREEN_STATE_ABSENT;
+   a.scr.screens[3].state = RETRO_VIDEO_SCREEN_STATE_BLANK;
+   t_arrange_run(&a);
+   CHECK(stack->bounds == 0xe && a.map.left_out == 0x4 && a.map.blank == 0x8);
+   stack->caps = RETRO_VIDEO_VIEWS_STATUS_BLEND_ALPHA;
+   t_arrange_run(&a);
+   CHECK(stack->bounds == 0x6 && a.map.left_out == 0xc && !a.map.blank);
+   stack->caps = caps;
+   a.map.rules_out = 0x2;
+   t_arrange_run(&a);
+   CHECK(stack->bounds == 0xc && a.map.left_out == 0x6 && a.map.blank == 0x8);
+   a.map.rules_out = 0;
+   a.scr.screens[0].state = RETRO_VIDEO_SCREEN_STATE_ABSENT;
+   t_arrange_run(&a);
+   CHECK(!stack->bounds && !stack->count && a.map.left_out == 0xf);
+   CHECK(!a.map.rules_out && !a.map.blank);
+
+   a.scr.screens[0].state = RETRO_VIDEO_SCREEN_STATE_ACTIVE;
+   t_arrange_run(&a);
+   CHECK(stack->bounds == 0xe && stack->order[0] == 3);
+   a.map.num_screens = 3;
+   t_arrange_run(&a);
+   CHECK(stack->bounds == 0x6 && stack->count == 2
+         && stack->order[0] == 1 && stack->order[1] == 2
+         && !stack->order[2] && !stack->layers[3].opacity);
+   CHECK(t_arrange_clear_past(&a.map, 3));
+   stack->caps = 0;
+   t_arrange_run(&a);
+   CHECK(!stack->bounds && !stack->count && a.map.left_out == 0x6);
 }
 
 /* A LAYER's Display is Auto or Off whoever placed its screen, and the
@@ -5806,33 +5908,53 @@ static void test_resolve_layer(void)
    struct retro_video_views in;
    video_screen_values_t global, mine, out;
    unsigned i;
+   unsigned defaults;
+   bool default_off, explicit_auto_visible, saved_auto_visible;
 
    t_dsl(&in);
    CHECK(video_views_validate_map(&in, &map, &scr));
    CHECK(scr.screens[3].show == RETRO_VIDEO_SCREEN_SHOW_LAYER);
    t_prefs_values(&global);
    t_prefs_values(&mine);
-   /* Its show gives no default, with LAYER_OFF or without */
-   strcpy(out.display, "unset");
-   CHECK(video_screen_prefs_resolve(NULL, &scr, &global, 3, &out) == 0);
-   CHECK(!out.display[0]);
+   defaults = video_screen_prefs_resolve(NULL, &scr, &global, 3, &out);
+   CHECK(defaults == T_PREF(SHADER));
+   CHECK(!out.display[0] && out.shader == VIDEO_SCREEN_SHADER_NONE);
    t_dsl_screens[3].flags = RETRO_VIDEO_SCREEN_FLAG_LAYER_OFF;
+   t_dsl_screens[1].flags = RETRO_VIDEO_SCREEN_FLAG_LAYER_OFF;
    CHECK(video_views_validate_map(&in, &map, &scr));
-   CHECK(video_screen_prefs_resolve(NULL, &scr, &global, 3, &out) == 0);
+   defaults = video_screen_prefs_resolve(NULL, &scr, &global, 3, &out);
+   default_off = (defaults & T_PREF(DISPLAY))
+      && !strcmp(out.display, VIDEO_WINDOW_DISPLAY_OFF);
+   memset(&prefs, 0, sizeof(prefs));
+   video_screen_prefs_set(&prefs, 3, T_PREF(DISPLAY), &mine);
+   video_screen_prefs_resolve(&prefs, &scr, &global, 3, &out);
+   explicit_auto_visible = !out.display[0];
+   kept = prefs;
+   video_screen_prefs_resolve(&kept, &scr, &global, 3, &out);
+   saved_auto_visible = (kept.set[3] & T_PREF(DISPLAY)) && !out.display[0];
+   CHECK(default_off && explicit_auto_visible && saved_auto_visible);
+   CHECK(video_screen_prefs_resolve(NULL, &scr, &global, 1, &out) == 0);
    CHECK(!out.display[0]);
+   mine.shader = VIDEO_SCREEN_SHADER_GAME;
+   video_screen_prefs_set(&prefs, 3, T_PREF(SHADER), &mine);
+   CHECK(video_screen_prefs_resolve(&prefs, &scr, &global, 3, &out) == 0);
+   CHECK(out.shader == VIDEO_SCREEN_SHADER_GAME);
+   scr.screens[3].flags = 0;
    for (i = 0; i < sizeof(placed) / sizeof(placed[0]); i++)
    {
       memset(&prefs, 0, sizeof(prefs));
       strcpy(mine.display, placed[i]);
       video_screen_prefs_set(&prefs, 3, T_PREF(DISPLAY), &mine);
       memcpy(&kept, &prefs, sizeof(kept));
-      CHECK(video_screen_prefs_resolve(&prefs, &scr, &global, 3, &out) == 0);
+      CHECK(video_screen_prefs_resolve(&prefs, &scr, &global, 3, &out)
+            == T_PREF(SHADER));
       CHECK(!out.display[0]);
       CHECK(!memcmp(&prefs, &kept, sizeof(prefs)));
       CHECK(!strcmp(prefs.values[3].display, placed[i]));
       /* The global setting's */
       strcpy(global.display, placed[i]);
-      CHECK(video_screen_prefs_resolve(NULL, &scr, &global, 3, &out) == 0);
+      CHECK(video_screen_prefs_resolve(NULL, &scr, &global, 3, &out)
+            == T_PREF(SHADER));
       CHECK(!out.display[0]);
       global.display[0] = '\0';
    }
@@ -5840,15 +5962,18 @@ static void test_resolve_layer(void)
    memset(&prefs, 0, sizeof(prefs));
    strcpy(mine.display, VIDEO_WINDOW_DISPLAY_OFF);
    video_screen_prefs_set(&prefs, 3, T_PREF(DISPLAY), &mine);
-   CHECK(video_screen_prefs_resolve(&prefs, &scr, &global, 3, &out) == 0);
+   CHECK(video_screen_prefs_resolve(&prefs, &scr, &global, 3, &out)
+         == T_PREF(SHADER));
    CHECK(!strcmp(out.display, VIDEO_WINDOW_DISPLAY_OFF));
    strcpy(global.display, VIDEO_WINDOW_DISPLAY_OFF);
-   CHECK(video_screen_prefs_resolve(NULL, &scr, &global, 3, &out) == 0);
+   CHECK(video_screen_prefs_resolve(NULL, &scr, &global, 3, &out)
+         == T_PREF(SHADER));
    CHECK(!strcmp(out.display, VIDEO_WINDOW_DISPLAY_OFF));
    /* Auto chosen over a global Off */
    mine.display[0] = '\0';
    video_screen_prefs_set(&prefs, 3, T_PREF(DISPLAY), &mine);
-   CHECK(video_screen_prefs_resolve(&prefs, &scr, &global, 3, &out) == 0);
+   CHECK(video_screen_prefs_resolve(&prefs, &scr, &global, 3, &out)
+         == T_PREF(SHADER));
    CHECK(!out.display[0]);
    global.display[0] = '\0';
 
@@ -5867,6 +5992,7 @@ static void test_resolve_layer(void)
 static void test_arrange_upright(void)
 {
    static t_arrange_t a;
+   struct retro_video_views in;
 
    t_arrange_begin(&a, 3);
    map_dsi(&a.map);
@@ -5879,9 +6005,30 @@ static void test_arrange_upright(void)
    CHECK(a.map.over == 0x4 && a.map.left_out == 0x6);
    CHECK(a.map.upright == 0x2 && !a.map.rules_out);
    CHECK(t_arrange_clear_past(&a.map, 3));
+   a.map.stack.caps = VIDEO_VIEWS_CAP_UPRIGHT;
+   t_arrange_run(&a);
+   CHECK(a.map.over == 0x4 && !a.map.left_out);
+   a.map.stack.caps = 0;
    a.turned = false;
    t_arrange_run(&a);
    CHECK(!a.map.left_out);
+
+   t_arrange_begin(&a, 4);
+   t_dsl(&in);
+   t_dsl_screens[3].flags = RETRO_VIDEO_SCREEN_FLAG_UPRIGHT;
+   t_dsl_screens[3].base  = 2;
+   CHECK(video_views_validate_map(&in, &a.map, &a.scr));
+   a.map.stack.caps = RETRO_VIDEO_VIEWS_STATUS_BLEND_MULTIPLY;
+   a.turned = true;
+   t_arrange_run(&a);
+   CHECK(a.map.stack.bounds == 0x8 && !a.map.left_out);
+
+   a.scr.screens[3].base = 0;
+   t_arrange_run(&a);
+   CHECK(!a.map.stack.bounds && a.map.left_out == 0x8);
+   a.map.stack.caps |= VIDEO_VIEWS_CAP_UPRIGHT;
+   t_arrange_run(&a);
+   CHECK(a.map.stack.bounds == 0x8 && !a.map.left_out);
 }
 
 /* Each screen's Integer Scale, and which came from the core's INTEGER */
@@ -8497,6 +8644,7 @@ int main(void)
    test_arrange_images_off();
    test_arrange_rules_out();
    test_arrange_layer();
+   test_arrange_layer_order();
    test_resolve_layer();
    test_arrange_upright();
    test_arrange_integer();
