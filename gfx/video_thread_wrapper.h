@@ -698,14 +698,14 @@ typedef struct thread_video
    size_t status_text_len;
 #endif
 #ifdef HAVE_VIDEO_FILTER
-   /* Main thread: the next frame pushed is raw, for this thread to
+   /* The next frame from each caller is raw, for the worker to
     * filter; its bytes per pixel. Staged by video_thread_defer_filter() */
-   unsigned filter_next;
+   unsigned filter_next[2]; /* Producer push, worker replay. */
 #endif
-   /* Main thread: the next frame pushed is in a source pixel format the
+   /* The next frame from each caller is in a source pixel format the
     * driver does not take, for this thread to convert. One of
     * enum video_thread_convert. Staged by video_thread_defer_convert() */
-   unsigned convert_next;
+   unsigned convert_next[2]; /* Producer push, worker replay. */
    /* work: the video thread parks here between passes and is notified
     * by whoever gives it something to do - a frame published, a
     * command sent, an upload posted, a deferred packet queued, a repeat

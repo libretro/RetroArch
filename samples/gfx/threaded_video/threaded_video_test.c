@@ -14661,7 +14661,7 @@ static void pixlane_skip_conversion(bool threaded)
    CHECK(i == bytes, "conversion skip (%u-bit): discarded frame converted", bpp * 8);
    CHECK(video_st->swap_count == swaps, "conversion skip: discarded frame presented");
    if (threaded)
-      CHECK(!((thread_video_t*)video_st->data)->convert_next,
+      CHECK(!((thread_video_t*)video_st->data)->convert_next[0],
             "conversion skip: discarded frame staged worker conversion");
    video_driver_cached_frame_read(&cache_ok, pixlane_skip_cache);
    CHECK(cache_ok, "conversion skip: raw cached frame not updated");

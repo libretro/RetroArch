@@ -2537,7 +2537,7 @@ void video_thread_defer_convert(enum video_thread_convert kind)
       return;
    if (!(thr = (thread_video_t*)video_st->data))
       return;
-   thr->convert_next = (unsigned)kind;
+   thr->convert_next[video_thread_is_self(thr)] = (unsigned)kind;
 }
 
 #ifdef HAVE_VIDEO_FILTER
@@ -2591,7 +2591,7 @@ void video_thread_defer_filter(unsigned in_bpp)
       return;
    if (!(thr = (thread_video_t*)video_st->data))
       return;
-   thr->filter_next = in_bpp;
+   thr->filter_next[video_thread_is_self(thr)] = in_bpp;
 }
 #endif
 
@@ -4632,6 +4632,7 @@ static bool video_thread_frame(void *data, const void *frame_,
    unsigned filter_bpp = 0;
    unsigned convert;
    bool repeat;
+   bool worker;
    retro_time_t now;
    /* Handoff statistics, in cycles, only while the overlay shows them */
    bool         timed  = video_info && video_info->statistics_show;
@@ -4646,14 +4647,16 @@ static bool video_thread_frame(void *data, const void *frame_,
    if (!thr)
       return false;
 
+   worker = video_thread_is_self(thr);
+
    /* Taken once, so a push that goes no further leaves nothing staged
     * for the next frame */
 #ifdef HAVE_VIDEO_FILTER
-   filter_bpp          = thr->filter_next;
-   thr->filter_next    = 0;
+   filter_bpp          = thr->filter_next[worker];
+   thr->filter_next[worker]    = 0;
 #endif
-   convert             = thr->convert_next;
-   thr->convert_next   = 0;
+   convert             = thr->convert_next[worker];
+   thr->convert_next[worker]   = 0;
    /* Only a redraw of the cached frame repeats one the core made */
    repeat              = video_info && video_info->frame_repeat
       && !filter_bpp && !convert;
@@ -4668,7 +4671,7 @@ static bool video_thread_frame(void *data, const void *frame_,
     * inside this function at the same time, parked on the ring while
     * the video thread sits in a modal loop, and a flag one thread sets
     * is a flag the other can read. */
-   if (video_thread_is_self(thr))
+   if (worker)
       return video_thread_frame_replay(thr, frame_, dims, frame_count,
             pitch, msg, video_info, filter_bpp, convert);
 
