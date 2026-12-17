@@ -234,7 +234,7 @@ static int wrapped_silence(void)
    return failed;
 }
 
-static int silence_tail(unsigned whole_frames)
+static int silence_tail(unsigned whole_frames, bool oversized)
 {
    const char *path = "silence_tail.mkv";
    struct record_params params = {0};
@@ -246,8 +246,8 @@ static int silence_tail(unsigned whole_frames)
    AVFrame *frame = NULL;
    ffmpeg_t *ff;
    uint32_t pixels[16 * 16] = {0};
-   int16_t pcm[100 * 2];
-   unsigned expected, got = 0, i;
+   int16_t *pcm;
+   unsigned real_frames, expected, got = 0, i;
    int stream = -1, failed = 1;
    bool finalized;
 
@@ -266,9 +266,17 @@ static int silence_tail(unsigned whole_frames)
    remove(path);
    ff = (ffmpeg_t*)ffmpeg_new(&params);
    if (!ff) return 1;
-   for (i = 0; i < 200; i++) pcm[i] = (int16_t)(100 + i);
+   real_frames = oversized ? (unsigned)(ff->audio_fifo.capacity / (2 * sizeof(*pcm))) + 100 : 100;
+   pcm = (int16_t*)malloc(real_frames * 2 * sizeof(*pcm));
+   if (!pcm)
+   {
+      ffmpeg_finalize(ff);
+      ffmpeg_free(ff);
+      goto done;
+   }
+   for (i = 0; i < real_frames * 2; i++) pcm[i] = (int16_t)(100 + i);
    aud.data = pcm;
-   aud.frames = 100;
+   aud.frames = real_frames;
    vid.data = pixels;
    vid.dims = VIDEO_SCALE_PACK(16, 16);
    vid.pitch = 16 * sizeof(uint32_t);
@@ -278,9 +286,9 @@ static int silence_tail(unsigned whole_frames)
       ffmpeg_free(ff);
       goto done;
    }
-   expected = 100 + whole_frames * ff->audio.codec->frame_size + 123;
+   expected = real_frames + whole_frames * ff->audio.codec->frame_size + 123;
    /* Producer-owned debt follows the queued real samples. */
-   ff->audio_silence_pending = (expected - 100) * 2 * sizeof(int16_t);
+   ff->audio_silence_pending = (expected - real_frames) * 2 * sizeof(int16_t);
    finalized = ffmpeg_finalize(ff);
    ffmpeg_free(ff);
    if (!finalized) goto done;
@@ -314,7 +322,7 @@ static int silence_tail(unsigned whole_frames)
             if (got >= expected) goto done;
             for (ch = 0; ch < 2; ch++)
                if (((int16_t*)frame->data[0])[i * 2 + ch]
-                     != (got < 100 ? pcm[got * 2 + ch] : 0)) goto done;
+                     != (got < real_frames ? pcm[got * 2 + ch] : 0)) goto done;
             got++;
          }
          av_frame_unref(frame);
@@ -323,6 +331,7 @@ static int silence_tail(unsigned whole_frames)
    }
    failed = got != expected;
 done:
+   free(pcm);
    avcodec_free_context(&dec);
    avformat_close_input(&fmt);
    av_packet_free(&pkt);
@@ -336,9 +345,10 @@ int record_audio_growth_test_run(void)
 {
    unsigned stage;
    int failed = 0;
-   failed |= silence_tail(0);
+   failed |= silence_tail(0, false);
    failed |= wrapped_silence();
-   failed |= silence_tail(1);
+   failed |= silence_tail(1, false);
+   failed |= silence_tail(0, true);
    failed |= direct_float_tail();
    failed |= fixed_downsample_capacity();
    failed |= conversion_growth(1, 2, false);

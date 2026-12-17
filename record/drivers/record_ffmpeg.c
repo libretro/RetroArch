@@ -2075,7 +2075,8 @@ static bool ffmpeg_push_audio_impl(void *data,
       const struct record_audio_data *audio_data)
 {
    ffmpeg_t *handle = (ffmpeg_t*)data;
-   size_t need;
+   size_t frame_bytes, remaining;
+   const uint8_t *src;
 
    if (!handle || !audio_data)
       return false;
@@ -2083,20 +2084,21 @@ static bool ffmpeg_push_audio_impl(void *data,
    if (!handle->config.audio_enable)
       return true;
 
-   need = audio_data->frames * handle->params.channels * sizeof(int16_t);
+   frame_bytes = handle->params.channels * sizeof(int16_t);
+   remaining = audio_data->frames;
+   src = (const uint8_t*)audio_data->data;
    handle->audio_frames_in += audio_data->frames;
 
    if (handle->allow_frame_drop)
    {
+      size_t need = remaining * frame_bytes;
       if (!retro_atomic_load_acquire_int(&handle->alive))
          return false;
       /* A chunk that doesn't fit is owed as silence, not waited for. */
       if (handle->audio_silence_pending)
          ffmpeg_audio_write_silence(handle);
-      if (     !handle->audio_silence_pending
-            && retro_spsc_write_avail(&handle->audio_fifo) >= need)
-         retro_spsc_write(&handle->audio_fifo, audio_data->data, need);
-      else
+      if (handle->audio_silence_pending ||
+            retro_spsc_write_pair(&handle->audio_fifo, src, need, NULL, 0) != need)
       {
          handle->audio_silence_pending += need;
          handle->audio_bytes_dropped   += need;
@@ -2117,24 +2119,29 @@ static bool ffmpeg_push_audio_impl(void *data,
          ffmpeg_audio_write_silence(handle);
          retro_eventcount_notify(&handle->data);
       }
-      if (     !handle->audio_silence_pending
-            && retro_spsc_write_avail(&handle->audio_fifo) >= need)
-         break;
+      if (!handle->audio_silence_pending)
+      {
+         size_t written = retro_spsc_write_frames(&handle->audio_fifo, src,
+               remaining, frame_bytes);
+         if (written)
+         {
+            src += written * frame_bytes;
+            remaining -= written;
+            retro_eventcount_notify(&handle->data);
+         }
+         if (!remaining)
+            return true;
+      }
 
       key = retro_eventcount_prepare_wait(&handle->space);
       if (     !retro_atomic_load_acquire_int(&handle->alive)
-            || (  !handle->audio_silence_pending
-               && retro_spsc_write_avail(&handle->audio_fifo) >= need))
+            || retro_spsc_write_avail(&handle->audio_fifo) >= frame_bytes)
          retro_eventcount_cancel_wait(&handle->space);
       else
          retro_eventcount_commit_wait_timeout(&handle->space, key,
                FFMPEG_PUSH_WAIT_US);
    }
 
-   retro_spsc_write(&handle->audio_fifo, audio_data->data, need);
-   retro_eventcount_notify(&handle->data);
-
-   return true;
 }
 
 static bool ffmpeg_push_video(void *data,
