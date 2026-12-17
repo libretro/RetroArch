@@ -850,12 +850,56 @@ static void test_shortened_playlist_refresh(materialui_handle_t *mui)
    free(nodes);
 }
 
+#ifdef HAVE_THREADS
+/* The wrapper takes its own poke interface during initialization.
+ * Its uploads cannot use the main thread's memory_texture counters. */
+static retro_atomic_int_t worker_enabled, worker_uploads, worker_pixels;
+static video_poke_interface_t worker_poke;
+
+static uintptr_t worker_texture(void *video, void *data, bool threaded,
+      enum texture_filter_type filter)
+{
+   static uintptr_t handle;
+   const struct texture_image *img = (const struct texture_image*)data;
+   size_t i;
+   (void)video; (void)threaded; (void)filter;
+   if (!retro_atomic_load_acquire_int(&worker_enabled)
+         || !img || !img->pixels || !img->width || !img->height)
+      return 0;
+   for (i = 0; i < (size_t)img->width * img->height; i++)
+      if (img->pixels[i])
+      {
+         retro_atomic_store_release_int(&worker_pixels, 1);
+         break;
+      }
+   retro_atomic_fetch_add_int(&worker_uploads, 1);
+   return ++handle;
+}
+
+static void worker_get_poke(void *data, const video_poke_interface_t **poke)
+{
+   (void)data;
+   *poke = &worker_poke;
+}
+
+static void poll_texture_uploads(void)
+{
+   video_thread_async_poll();
+   uploads += retro_atomic_exchange_int(&worker_uploads, 0);
+   uploaded_pixels |= retro_atomic_exchange_int(&worker_pixels, 0);
+}
+#endif
+
 static void wait_playlist_artwork(materialui_playlist_icon_t *icon)
 {
    unsigned i;
-   for (i = 0; i < 2000 && icon->image && icon->image->decoding; i++)
+   for (i = 0; i < 2000 && icon->image &&
+         (icon->image->decoding || icon->image->inflight); i++)
    {
       task_queue_check();
+#ifdef HAVE_THREADS
+      poll_texture_uploads();
+#endif
       retro_sleep(1);
    }
 }
@@ -1240,6 +1284,10 @@ static void memory_unload(void *data, bool threaded, uintptr_t id)
 static void render(struct menu_state *menu_st)
 {
    unsigned dims=native_gpu?video_driver_get_ui_dims():VIDEO_SCALE_PACK(640,480);
+#if defined(TEST_MATERIALUI) && defined(HAVE_THREADS)
+   if (!native_gpu)
+      poll_texture_uploads();
+#endif
    if(native_gpu)menu_st->current_time_us=cpu_features_get_time_usec();
    else menu_st->current_time_us+=1000;
    if(native_gpu || getenv("MEDIA_TEST_MUSIC_ART"))
@@ -1492,6 +1540,17 @@ int main(int argc,char **argv)
    if (getenv("MEDIA_TEST_SILENT_AUDIO")) media_music_silent_sink();
 #endif
    native_gpu=getenv("MEDIA_TEST_GPU")!=NULL;
+#if defined(TEST_MATERIALUI) && defined(HAVE_THREADS)
+   if (!native_gpu && getenv("MEDIA_TEST_PLAYLIST_ICONS"))
+   {
+      const video_poke_interface_t *original = NULL;
+      video_null.poke_interface(NULL, &original);
+      worker_poke = *original;
+      worker_poke.load_texture = worker_texture;
+      worker_poke.unload_texture = memory_unload;
+      video_null.poke_interface = worker_get_poke;
+   }
+#endif
    config_file_set_io_default(config_file_io_filestream());rtime_init();retroarch_config_init();
    retroarch_ctl(RARCH_CTL_STATE_FREE,NULL);frontend_driver_init_first(NULL);
    rarch_argv[0]=(char*)"retroarch";rarch_argv[1]=getenv("MEDIA_TEST_EXTERNAL")?argv[1]:(char*)"--menu";
@@ -1553,8 +1612,17 @@ int main(int argc,char **argv)
 #endif
    CHECK("Plays As controller row has the pad icon",test_pad_icon(viewer,MENU_ENUM_LABEL_INPUT_PLAYS_AS,MENU_ENUM_LABEL_INPUT_PLAYS_AS_STR,MENU_SETTINGS_INPUT_PLAYS_AS_BEGIN));
    video=video_state_get_ptr();old_poke=video->poke;
-   if(!native_gpu)
-   { poke.load_texture=memory_texture;poke.unload_texture=memory_unload;video->poke=&poke; }
+   if (!native_gpu)
+   {
+      poke.load_texture = memory_texture;
+      poke.unload_texture = memory_unload;
+      video->poke = &poke;
+#if defined(TEST_MATERIALUI) && defined(HAVE_THREADS)
+      /* Exclude startup textures, just like the main-thread hook. */
+      if (video_driver_thread_wrapper_active())
+         retro_atomic_store_release_int(&worker_enabled, 1);
+#endif
+   }
    if (getenv("MEDIA_TEST_ARCHIVE_IMAGES"))
    {
 #if defined(TEST_OZONE)
