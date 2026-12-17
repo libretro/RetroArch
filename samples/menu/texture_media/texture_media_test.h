@@ -97,6 +97,44 @@ static uint32_t native_background[320 * 240];
    printf("%s: %s\n",passed?"ok":"FAIL",message); if(!passed)failures++; } while(0)
 
 #ifdef TEST_MATERIALUI
+static void test_shortened_playlist_refresh(materialui_handle_t *mui)
+{
+   file_list_t *rows = MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0);
+   file_list_t saved = *rows;
+   struct item_file items[2] = {{0}};
+   materialui_node_t *nodes = (materialui_node_t*)calloc(2, sizeof(*nodes));
+   size_t first = mui->first_onscreen_entry, last = mui->last_onscreen_entry;
+   enum materialui_list_view_type view = mui->list_view_type;
+   bool preserve = mui->preserve_scroll_on_compute;
+   CHECK("allocate thumbnail refresh rows", nodes);
+   if (!nodes)
+      return;
+   /* Keep a sentinel in the old second slot after shrinking the list. */
+   items[0].userdata = &nodes[0];
+   items[1].userdata = &nodes[1];
+   rows->list = items;
+   rows->size = 1;
+   mui->first_onscreen_entry = 0;
+   mui->last_onscreen_entry = 1;
+   mui->list_view_type = MUI_LIST_VIEW_PLAYLIST_THUMB_LIST_SMALL;
+   nodes[0].thumbnails.primary.file_hash = 1;
+   nodes[1].thumbnails.primary.file_hash = 2;
+   materialui_refresh_thumbnail_image(mui, 0);
+   CHECK("thumbnail refresh stops at the shortened playlist",
+         !nodes[0].thumbnails.primary.file_hash && nodes[1].thumbnails.primary.file_hash == 2);
+   mui->list_view_type = MUI_LIST_VIEW_PLAYLIST_THUMB_LIST_SMALL;
+   nodes[0].thumbnails.primary.file_hash = 3;
+   materialui_refresh_thumbnail_image(mui, 1);
+   CHECK("a removed row cannot refresh the surviving thumbnail",
+         nodes[0].thumbnails.primary.file_hash == 3);
+   *rows = saved;
+   mui->first_onscreen_entry = first;
+   mui->last_onscreen_entry = last;
+   mui->list_view_type = view;
+   mui->preserve_scroll_on_compute = preserve;
+   free(nodes);
+}
+
 static void wait_playlist_artwork(materialui_playlist_icon_t *icon)
 {
    unsigned i;
@@ -1411,6 +1449,7 @@ int main(int argc,char **argv)
             viewer->transition_alpha == 1.0f && !viewer->transition_alpha_lock
             && !viewer->draw_entry_hold_until);
       materialui_toggle(viewer, true);
+      test_shortened_playlist_refresh(viewer);
       test_playlist_icon_cache(viewer, getenv("MEDIA_TEST_PLAYLIST_ICONS"));
       CHECK("reopening discards a launch press released outside the menu",
             !viewer->ignore_launch_press);

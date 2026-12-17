@@ -14303,7 +14303,7 @@ static void materialui_refresh_thumbnail_image(void *userdata, size_t i)
    size_t selection                   = menu_st->selection_ptr;
    bool refresh_enabled               = false;
 
-   if (!mui)
+   if (!mui || !menu_list)
       return;
 
    /* Only refresh thumbnails if we are currently viewing
@@ -14325,13 +14325,16 @@ static void materialui_refresh_thumbnail_image(void *userdata, size_t i)
    {
       /* Must reset also partially visible items */
       size_t j                = (mui->first_onscreen_entry) ? mui->first_onscreen_entry - 1 : 0;
-      size_t j_max            = mui->last_onscreen_entry + 1;
+      size_t j_max;
       materialui_node_t *node = NULL;
       file_list_t *list       = MENU_LIST_GET_SELECTION(menu_list, 0);
       float stream_delay      = gfx_thumb_get_ptr()->stream_delay;
 
-      if (!list)
+      /* A download may finish after the list shrinks but before the
+       * next layout updates the visible range. */
+      if (!list || i >= list->size)
          return;
+      j_max = MIN(mui->last_onscreen_entry, list->size - 1) + 1;
 
       materialui_update_list_view(mui, menu_st, config_get_ptr());
 
