@@ -670,7 +670,8 @@ static OSStatus coreaudio_audio_write_cb(void *userdata,
    size_t avail;
    float *outbuf;
    uint64_t requested_samples;
-   size_t frames_needed;
+   size_t output_frames = number_frames;
+   size_t samples_needed;
    size_t have_bytes;
    coreaudio_t *dev = (coreaudio_t*)userdata;
 
@@ -793,61 +794,45 @@ static OSStatus coreaudio_audio_write_cb(void *userdata,
    have_bytes        = io_data->mBuffers[0].mDataByteSize;
    if (requested_samples > have_bytes / sizeof(float))
    {
-      frames_needed = have_bytes / sizeof(float);
-      frames_needed -= frames_needed % dev->channels;
+      output_frames = have_bytes / sizeof(float) / dev->channels;
+      samples_needed = output_frames * dev->channels;
       /* Never consume a partial frame or leave its bytes uninitialized. */
-      memset((uint8_t*)outbuf + frames_needed * sizeof(float), 0,
-            have_bytes - frames_needed * sizeof(float));
-      if (!frames_needed && action_flags)
+      memset((uint8_t*)outbuf + samples_needed * sizeof(float), 0,
+            have_bytes - samples_needed * sizeof(float));
+      if (!samples_needed && action_flags)
          *action_flags |= kAudioUnitRenderAction_OutputIsSilence;
       retro_atomic_fetch_add_size(&dev->format_errors, 1);
    }
    else
-      frames_needed = (size_t)requested_samples;
-   if (!frames_needed)
+      samples_needed = (size_t)requested_samples;
+   if (!samples_needed)
       return noErr;
 
    avail = retro_atomic_load_acquire_size(&dev->filled);
 
-   if (avail < frames_needed)
+   if (avail < samples_needed)
    {
-      /* Underrun: what there is, and silence after it.
-       *
-       * The silence flag says the buffer holds nothing but silence,
-       * and a unit is entitled to skip a buffer that says so. Setting
-       * it for a partial underrun therefore threw away the samples
-       * just read into the buffer: a period that should have been
-       * mostly audio became one of silence entirely, every time the
-       * ring ran a little short. It is set only when there was
-       * nothing at all.
-       *
-       * And ored in, not assigned: the flags are the unit's, and it
-       * may have set some of its own on the way in. */
-      /* And whole frames out, for the same reason: a short read that
-       * ends mid-frame leaves the ring's read cursor offset from its
-       * write cursor by a sample, which never comes back. */
-      avail -= avail % dev->channels;
-      memset(outbuf + avail, 0, (frames_needed - avail) * sizeof(float));
+      size_t have = avail / dev->channels;
+      size_t shortfall = output_frames - have;
+
+      /* Consume complete frames and silence the missing tail. Mark the
+       * entire buffer silent only if it contains no queued audio. */
+      avail = have * dev->channels;
+      memset(outbuf + avail, 0, (samples_needed - avail) * sizeof(float));
       if (!avail && action_flags)
          *action_flags |= kAudioUnitRenderAction_OutputIsSilence;
       retro_atomic_fetch_add_size(&dev->underruns, 1);
-      {
-         /* Whole frames both: avail was rounded down above, and
-          * frames_needed is a multiple of the channel count. */
-         size_t shortfall = (frames_needed - avail) / dev->channels;
-         size_t have      = avail / dev->channels;
-         if (shortfall > 0xFFFF)
-            shortfall = 0xFFFF;
-         if (have > 0xFFFF)
-            have = 0xFFFF;
-         if (shortfall > ((unsigned)retro_atomic_load_acquire_int(
-                     &dev->worst_short) >> 16))
-            retro_atomic_store_release_int(&dev->worst_short,
-                  (int)((shortfall << 16) | have));
-      }
+      if (shortfall > 0xFFFF)
+         shortfall = 0xFFFF;
+      if (have > 0xFFFF)
+         have = 0xFFFF;
+      if (shortfall > ((unsigned)retro_atomic_load_acquire_int(
+                  &dev->worst_short) >> 16))
+         retro_atomic_store_release_int(&dev->worst_short,
+               (int)((shortfall << 16) | have));
    }
    else
-      avail = frames_needed;
+      avail = samples_needed;
 
    if (avail)
    {

@@ -170,6 +170,9 @@ static void short_buffer(unsigned channels, bool underrun)
    coreaudio_audio_write_cb(&dev, &flags, NULL, 0, 2, &list);
    CHECK(coreaudio_frames_consumed_fallback(&dev) == 2,
          "device time advances by the requested period even with short output");
+   CHECK((unsigned)retro_atomic_load_acquire_int(&dev.worst_short) ==
+         (underrun ? 1u << 16 : 0u),
+         "underrun shortfall counts only frames that fit the output buffer");
    CHECK(dev.read_ptr == (underrun ? 0 : channels),
          "undersized output consumes whole frames only");
    CHECK(underrun || !memcmp(data, input, channels * sizeof(float)),
