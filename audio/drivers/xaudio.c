@@ -409,13 +409,16 @@ static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
             }
          }
 
-         /* Index was not found yet based on name string,
-          * just assume id is a one-character number index. */
-         if (idx_found == -1 && isdigit(dev_id[0]))
+         /* A missing display name may itself start with a number. */
+         if (idx_found == -1 && isdigit((unsigned char)dev_id[0]))
          {
-            idx_found = strtoul(dev_id, NULL, 0);
-            RARCH_LOG("[XAudio2] Fallback, device index is a single number index instead: %d.\n",
-                  idx_found);
+            char *end;
+            unsigned long index = strtoul(dev_id, &end, 0);
+            if (!*end && index < list->size && index <= INT32_MAX)
+            {
+               idx_found = (int32_t)index;
+               RARCH_LOG("[XAudio2] Using device index %d.\n", idx_found);
+            }
          }
       }
    }
@@ -440,14 +443,8 @@ static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
 #if (_WIN32_WINNT >= 0x0602 /*_WIN32_WINNT_WIN8*/)
    {
       wchar_t *temp = NULL;
-      /* Only dereference the enumeration list for a validated index.
-       * idx_found can come from the unclamped strtoul fallback (any
-       * number the user typed), and list can be NULL or empty while
-       * dev_id is set - either way the previous unconditional
-       * list->elems[idx_found] access read out of bounds or through
-       * NULL.  An unmatched name falls through with temp == NULL,
-       * which selects the default device. */
-      if (dev_id && list && idx_found >= 0 && (size_t)idx_found < list->size)
+      /* NULL selects the system default when no entry matched. */
+      if (idx_found >= 0)
          temp = utf8_to_utf16_string_alloc((const char*)list->elems[idx_found].userdata);
 
       hr = IXAudio2_CreateMasteringVoice(handle->pXAudio2,

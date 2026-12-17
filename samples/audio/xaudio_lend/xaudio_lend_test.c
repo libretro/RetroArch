@@ -346,9 +346,14 @@ int main(void)
             d->free(xa);
          }
 #if _WIN32_WINNT >= 0x0602
-         xa = d->init("RetroArch test missing endpoint", 32000, 33, &new_rate);
+         xa = d->init("0 - RetroArch test missing endpoint", 32000, 33, &new_rate);
          check(xa && last_open_used_default_endpoint(),
                "a missing endpoint name requests the system default");
+         if (xa)
+            d->free(xa);
+         xa = d->init("0", 32000, 33, &new_rate);
+         check(xa && !last_open_used_default_endpoint(),
+               "a numeric index requests the enumerated endpoint");
          if (xa)
             d->free(xa);
 #endif
