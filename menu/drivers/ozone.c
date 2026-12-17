@@ -13057,6 +13057,9 @@ static void ozone_update_covers(ozone_handle_t *ozone,
    {
       ozone_node_t *node = (ozone_node_t*)list->list[i].userdata;
       const struct playlist_entry *entry = NULL;
+      bool show_sublabel = ozone->cover_sublabels
+            && (!settings->bools.menu_show_sublabels_current_selection_only
+                  || (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR) && i == menu_st->selection_ptr));
       if (!node)
          continue;
       if (node->cover && refresh)
@@ -13068,8 +13071,9 @@ static void ozone_update_covers(ozone_handle_t *ozone,
             continue;
          gfx_thumbnail_init_blank(&node->cover->image);
       }
-      playlist_get_index(playlist, list->list[i].entry_idx, &entry);
-      ozone_cover_sublabel(node->cover, entry, ozone->cover_sublabels,
+      if (show_sublabel || active_content)
+         playlist_get_index(playlist, list->list[i].entry_idx, &entry);
+      ozone_cover_sublabel(node->cover, entry, show_sublabel,
             default_core, default_name);
       node->cover->current_content = ozone_cover_is_current(entry,
             active_content, active_core, default_core);
