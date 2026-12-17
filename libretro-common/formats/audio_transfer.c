@@ -1250,7 +1250,7 @@ struct audio_transfer_dts
    const uint32_t *pkt_sizes;
    const size_t *pkt_offsets;
    float *pending;
-   size_t num_packets, pkt_index;
+   size_t num_packets, pkt_index, pending_capacity;
    size_t size, avail, position, pending_frames, pending_offset, need;
    uint64_t total, frame_position, seek_target;
    uint32_t layout;
@@ -1267,6 +1267,22 @@ struct audio_transfer_dts
 #endif
    bool identity, seeking, demuxed, span_packets;
 };
+
+/* Full identity float reads need no staging. Grow only for frames
+ * that must survive a partial read, seek, trim or conversion. */
+static float *audio_transfer_dts_pending(struct audio_transfer_dts *a,
+      size_t frames)
+{
+   if (frames > a->pending_capacity)
+   {
+      float *p = (float*)realloc(a->pending,
+            frames * a->decoded_channels * sizeof(float));
+      if (!p) return NULL;
+      a->pending = p;
+      a->pending_capacity = frames;
+   }
+   return a->pending;
+}
 
 static size_t audio_transfer_dts_end(const struct audio_transfer_dts *a)
 {
@@ -1347,7 +1363,7 @@ static int audio_transfer_dts_movie_fill(struct audio_transfer_dts *a,
    int result;
    int64_t pad;
    size_t skip = 0, trim = 0, frames, got;
-   float *destination = a->pending;
+   float *destination;
    a->movie_lent = 0;
    if (a->pending_offset < a->pending_frames) return 1;
    result = audio_transfer_dts_packet(a);
@@ -1369,6 +1385,8 @@ static int audio_transfer_dts_movie_fill(struct audio_transfer_dts *a,
          && a->time.pending == a->time.position
          && (a->time.total < 0 || a->time.total - a->time.position >= (int64_t)frames))
    { destination = lend; a->movie_lent = 1; }
+   else if (!(destination = audio_transfer_dts_pending(a, info.samples)))
+      return -1;
    got = rdts_decode_frame(a->decoder, a->buf + a->packet_offset,
          a->packet_size, destination, &info);
    if (got != info.samples) return -1;
@@ -1470,10 +1488,12 @@ static bool audio_transfer_dts_eof(const struct audio_transfer_dts *a)
    return a->demuxed ? a->pkt_index >= a->num_packets : a->position >= a->size;
 }
 
-/* Positive PCM frame count, 0 at the wall/end, -1 bad input, or -2 when
- * the caller's output lend is smaller than the next coded frame. */
-static int audio_transfer_dts_frame(struct audio_transfer_dts *a, float *out, size_t capacity)
+/* Positive PCM frame count, 0 at the wall/end, -1 on error.
+ * Select the destination after parsing so short reads need no retry. */
+static int audio_transfer_dts_frame(struct audio_transfer_dts *a,
+      float *lend, size_t capacity, bool *lent)
 {
+   float *out;
    rdts_frame_info_t info;
    enum rdts_status status;
    size_t end = audio_transfer_dts_end(a), got;
@@ -1517,7 +1537,14 @@ static int audio_transfer_dts_frame(struct audio_transfer_dts *a, float *out, si
       a->need = a->position + info.frame_bytes;
       return 0;
    }
-   if (info.samples > capacity) return -2;
+   if (info.samples > 4096) return -1;
+   if (lend && a->identity && info.samples <= capacity)
+   {
+      out = lend;
+      *lent = true;
+   }
+   else if (!(out = audio_transfer_dts_pending(a, info.samples)))
+      return -1;
    got = rdts_decode_frame(a->decoder, a->buf + a->position, info.frame_bytes, out, &info);
    if (!got) return -1;
    a->position += info.frame_bytes;
@@ -1576,13 +1603,7 @@ static bool audio_transfer_dts_start(struct audio_transfer_dts *a)
    a->channels = audio_transfer_wave_map(info.layout, info.channels,
          a->map_a, a->map_b, a->map_g, &a->identity);
    a->decoder = rdts_decoder_new();
-   a->pending = (float*)malloc(4096 * a->decoded_channels * sizeof(float));
-   if (!a->decoder || !a->pending)
-   {
-      rdts_decoder_free(a->decoder); free(a->pending);
-      a->decoder = NULL; a->pending = NULL;
-      return false;
-   }
+   if (!a->decoder) return false;
    if (!a->demuxed
 #ifdef HAVE_RWEBM
          && !a->demux
@@ -1628,7 +1649,7 @@ static int audio_transfer_dts_seek_step(struct audio_transfer_dts *a)
    if (a->demux) return audio_transfer_dts_movie_seek_step(a);
 #endif
    if (a->frame_position == a->seek_target) { a->seeking = false; return 1; }
-   got = audio_transfer_dts_frame(a, a->pending, 4096);
+   got = audio_transfer_dts_frame(a, NULL, 0, NULL);
    if (got < 0) return -1;
    if (!got) return audio_transfer_dts_eof(a) ? -1 : 0;
    if (a->seek_target - a->frame_position < (unsigned)got)
@@ -1667,22 +1688,16 @@ static int audio_transfer_dts_read(struct audio_transfer_dts *a,
       unsigned ch;
       if (a->pending_offset == a->pending_frames)
       {
-         int got;
-         if (f32 && a->identity)
-         {
-            got = audio_transfer_dts_frame(a, f32 + done * a->channels, frames - done);
-            if (got == -1) { if (written) *written = done; return AUDIO_PROCESS_ERROR; }
-            if (!got) break;
-            if (got > 0)
-            {
-               done += (unsigned)got; a->frame_position += (unsigned)got;
-               continue;
-            }
-            /* Declined lend: retain the frame for partial pulls. */
-         }
-         got = audio_transfer_dts_frame(a, a->pending, 4096);
+         bool lent = false;
+         int got = audio_transfer_dts_frame(a,
+               f32 ? f32 + done * a->channels : NULL, frames - done, &lent);
          if (got < 0) { if (written) *written = done; return AUDIO_PROCESS_ERROR; }
          if (!got) break;
+         if (lent)
+         {
+            done += (unsigned)got; a->frame_position += (unsigned)got;
+            continue;
+         }
          a->pending_frames = (size_t)got; a->pending_offset = 0;
       }
       take = a->pending_frames - a->pending_offset;
