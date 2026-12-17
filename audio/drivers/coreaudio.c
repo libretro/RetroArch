@@ -915,15 +915,15 @@ static bool coreaudio_hal_device_string(AudioDeviceID id,
  * when the device is renamed. The UID does neither. A setting saved
  * before this carries a name, which is why the name is still tried;
  * one saved after carries the UID. */
-static void coreaudio_choose_output_device(coreaudio_t *dev, const char* device)
+static bool coreaudio_choose_output_device(coreaudio_t *dev, const char* device)
 {
    UInt32 i, device_count = 0, pass;
    AudioDeviceID *devices;
 
    if (string_is_empty(device))
-      return;
+      return false;
    if (!(devices = coreaudio_hal_devices(&device_count)))
-      return;
+      return false;
 
    for (pass = 0; pass < 3; pass++)
    {
@@ -943,12 +943,19 @@ static void coreaudio_choose_output_device(coreaudio_t *dev, const char* device)
 
          if (got && string_is_equal(s, device))
          {
-            AudioUnitSetProperty(dev->dev, kAudioOutputUnitProperty_CurrentDevice,
-                  kAudioUnitScope_Global, 0, &devices[i], sizeof(AudioDeviceID));
+            OSStatus status = AudioUnitSetProperty(dev->dev,
+                  kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global,
+                  0, &devices[i], sizeof(AudioDeviceID));
+            free(devices);
+            if (status != noErr)
+            {
+               RARCH_WARN("[CoreAudio] Could not select output device \"%s\"; using the default.\n",
+                     device);
+               return false;
+            }
             RARCH_LOG("[CoreAudio] Output device \"%s\" matched by %s.\n",
                   device, pass == 0 ? "UID" : "name");
-            free(devices);
-            return;
+            return true;
          }
       }
    }
@@ -956,6 +963,7 @@ static void coreaudio_choose_output_device(coreaudio_t *dev, const char* device)
    RARCH_WARN("[CoreAudio] No output device matches \"%s\"; using the default.\n",
          device);
    free(devices);
+   return false;
 }
 #endif
 
@@ -1053,12 +1061,7 @@ static void *coreaudio_init(const char *device,
       goto error;
 
 #if !TARGET_OS_IPHONE
-   if (device)
-      coreaudio_choose_output_device(dev, device);
-   /* No device named means this follows the system's default, and a
-    * default that moves while content runs leaves the frontend on
-    * hardware the user has just stopped using. */
-   dev->follows_default = string_is_empty(device);
+   dev->follows_default = !coreaudio_choose_output_device(dev, device);
    coreaudio_listen_default_output(dev, dev->follows_default);
 #endif
 
