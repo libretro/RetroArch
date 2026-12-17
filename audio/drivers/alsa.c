@@ -668,14 +668,14 @@ static ssize_t alsa_write(void *data, const void *buf_, size_t len)
             if (frames == -EPIPE)
                retro_atomic_fetch_add_size(&alsa->underruns, 1);
             if (alsa_recover(alsa, (int)frames) < 0)
-               return -1;
+               goto error;
 
             break;
          }
          else if (frames == -EAGAIN)
             break;
          else if (frames < 0)
-            return -1;
+            goto error;
 
          _len  += FRAMES_TO_BYTES(frames, alsa->stream_info.frame_bits);
          alsa->frames_written += (uint64_t)frames;
@@ -708,7 +708,7 @@ static ssize_t alsa_write(void *data, const void *buf_, size_t len)
             if (frames == -EPIPE)
                retro_atomic_fetch_add_size(&alsa->underruns, 1);
             if (alsa_recover(alsa, (int)frames) < 0)
-               return -1;
+               goto error;
             break;
          }
          else if (frames == -EAGAIN)
@@ -720,12 +720,14 @@ static ssize_t alsa_write(void *data, const void *buf_, size_t len)
             if (rc == -EPIPE || rc == -ESTRPIPE || rc == -EINTR)
             {
                if (alsa_recover(alsa, rc) < 0)
-                  return -1;
+                  goto error;
             }
+            else if (rc < 0)
+               goto error;
             continue;
          }
          else if (frames < 0)
-            return -1;
+            goto error;
 
          waits = 0;
          _len += FRAMES_TO_BYTES(frames, alsa->stream_info.frame_bits);
@@ -737,6 +739,10 @@ static ssize_t alsa_write(void *data, const void *buf_, size_t len)
    }
 
    return _len;
+
+error:
+   /* The PCM already owns the accepted prefix of this write. */
+   return _len ? _len : -1;
 }
 
 static bool alsa_alive(void *data)

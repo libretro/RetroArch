@@ -354,6 +354,34 @@ static void s_blocking_write(void)
    CHECK(w == 0 && !n_wait && n_writei == 1,
          "non-blocking zero progress: %ld bytes, %u waits, %u writes", (long)w, n_wait, n_writei);
 
+   {
+      unsigned mode;
+      ssize_t frame = audio_alsa.use_float(ctx) ? 8 : 4;
+      for (mode = 0; mode < 2; mode++)
+      {
+         audio_alsa.set_nonblock_state(ctx, mode != 0);
+         reset_counts();
+         scr_writei_seq[0] = 1;
+         scr_writei_seq[1] = -ENODEV;
+         scr_writei_n = 2;
+         w = audio_alsa.write(ctx, buf, sizeof(buf));
+         CHECK(w == frame, "write error lost the accepted frame: %ld bytes", (long)w);
+         reset_counts();
+         scr_writei_seq[0] = -ENODEV;
+         scr_writei_n = 1;
+         CHECK(audio_alsa.write(ctx, buf, sizeof(buf)) < 0,
+               "initial device removal did not fail the write");
+      }
+      audio_alsa.set_nonblock_state(ctx, false);
+      reset_counts();
+      scr_writei_seq[0] = 1;
+      scr_writei_seq[1] = -EAGAIN;
+      scr_writei_n = 2;
+      scr_wait_rc = -ENODEV;
+      w = audio_alsa.write(ctx, buf, sizeof(buf));
+      CHECK(w == frame && n_writei == 2 && n_wait == 1,
+            "device removal during wait: %ld bytes, %u writes, %u waits", (long)w, n_writei, n_wait);
+   }
    audio_alsa.free(ctx);
 }
 
