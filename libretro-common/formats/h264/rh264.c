@@ -11528,13 +11528,22 @@ static int rh264_decode_separate(rh264_video *v, const uint8_t *nal,
    unsigned plane, pps_id;
    rh264_video *component;
    int shown = 0, rc;
-   head = rh264_read_rbsp(v, nal + 1, nl - 1 < 32 ? nl - 1 : 32, &size);
-   if (!head) return -1;
-   rh264_bits_init(&bits, head, size);
-   rh264_ue(&bits);
-   rh264_ue(&bits);
-   pps_id = rh264_ue(&bits);
-   plane = rh264_un(&bits, 2);
+   /* An escape byte needs two preceding zero bytes. Most routing fields
+    * fit entirely in those first two bytes of the packet. */
+   head = nal + 1;
+   size = nl - 1 < 2 ? nl - 1 : 2;
+   for (;;)
+   {
+      rh264_bits_init(&bits, head, size);
+      rh264_ue(&bits);
+      rh264_ue(&bits);
+      pps_id = rh264_ue(&bits);
+      plane = rh264_un(&bits, 2);
+      if (bits.bitpos <= size * 8 || size != 2 || nl <= 3)
+         break;
+      head = rh264_read_rbsp(v, nal + 1, nl - 1 < 32 ? nl - 1 : 32, &size);
+      if (!head) return -1;
+   }
    if (plane > 2 || bits.bitpos > size * 8 || pps_id > 255 ||
        !v->plane_pps || !v->plane_pps[pps_id])
       return -1;
