@@ -2071,7 +2071,7 @@ typedef struct rh265_slice_job
    struct rh265_slice_job *next;
    uint8_t   *buf;
    size_t     cap;
-   size_t     rbsp_off, rbsp_size, data_bit;
+   size_t     rbsp_off, rbsp_size;
    int        esc_count;
    int        slice_seq;
    rh265_shdr sh;
@@ -5155,7 +5155,7 @@ static int rh265_filters_finish(rh265_dec *d)
 }
 
 static int rh265_decode_slice_data(rh265_video *v, rh265_dec *d, const uint8_t *rbsp,
-      size_t size, size_t data_bit, const uint32_t *esc_pos, int esc_count)
+      size_t size, const uint32_t *esc_pos, int esc_count)
 {
    const rh265_sps *sps = d->sps;
    int ctb_addr = d->sh.slice_segment_address;
@@ -5169,11 +5169,9 @@ static int rh265_decode_slice_data(rh265_video *v, rh265_dec *d, const uint8_t *
     * byte: entry-point offsets count escaped bytes, so each jump adds
     * the coded offset here and translates back by subtracting the
     * escapes before that point */
-   size_t esc_base;
+   size_t esc_base = 0;
    int    esc_idx = 0;
 
-   if ((data_bit & 7) || data_bit / 8 > size)
-      return -1;
    if (rh265_tile_layout(d->pps, sps, d->tile_col_bd,
          d->tile_row_bd) < 0)
       return -1;
@@ -5181,15 +5179,7 @@ static int rh265_decode_slice_data(rh265_video *v, rh265_dec *d, const uint8_t *
 
    if (ctb_ts != d->ctb_end) return -1;
 
-   /* escaped position of the first slice-data byte */
-   esc_base = data_bit / 8;
-   while (esc_idx < esc_count && esc_pos[esc_idx] <= esc_base)
-   {
-      esc_base++;                 /* removed byte sat at or before here */
-      esc_idx++;
-   }
-
-   rh265_cabac_init_engine(&d->cb, rbsp + data_bit / 8, rbsp + size);
+   rh265_cabac_init_engine(&d->cb, rbsp, rbsp + size);
    if (!d->sh.dependent_segment)
    {
       int init_type = 0;
@@ -5360,22 +5350,10 @@ static int rh265_decode_slice_data(rh265_video *v, rh265_dec *d, const uint8_t *
 /* Escaped slices transfer their scratch buffer to the worker. For a slice
  * parsed directly from the packet, retain its bytes only when queued. */
 static rh265_slice_job *rh265_ctx_queue_slice(rh265_video *v, rh265_dec *d,
-      const uint8_t *rbsp, size_t rbsp_size, size_t data_bit,
+      const uint8_t *rbsp, size_t rbsp_size,
       int esc_count, int in_scratch)
 {
-   rh265_slice_job *j;
-   if (!in_scratch)
-   {
-      /* The parsed header is already in d->sh. Entry-point offsets start
-       * at the first CABAC byte, so they also work with a payload-only job. */
-      size_t header_size = data_bit / 8;
-      if ((data_bit & 7) || header_size >= rbsp_size)
-         return NULL;
-      rbsp += header_size;
-      rbsp_size -= header_size;
-      data_bit = 0;
-   }
-   j = rh265_job_take(v);
+   rh265_slice_job *j = rh265_job_take(v);
    if (!j && !(j = (rh265_slice_job*)calloc(1, sizeof(*j))))
       return NULL;
    j->next = NULL;
@@ -5406,7 +5384,6 @@ static rh265_slice_job *rh265_ctx_queue_slice(rh265_video *v, rh265_dec *d,
       j->rbsp_off = 0;
    }
    j->rbsp_size = rbsp_size;
-   j->data_bit = data_bit;
    j->esc_count = esc_count;
    j->slice_seq = d->slice_seq;
    RH265_SHDR_COPY(&j->sh, &d->sh);
@@ -5479,7 +5456,7 @@ static void rh265_ctx_run_slices(rh265_video *v, rh265_dec *d)
          int r;
          rh265_ctx_restore_slice(d, j);
          r = rh265_decode_slice_data(v, d, j->buf + j->rbsp_off, j->rbsp_size,
-               j->data_bit, j->esc_count ? (const uint32_t*)j->buf : NULL,
+               j->esc_count ? (const uint32_t*)j->buf : NULL,
                j->esc_count);
          if (r < 0)
             d->job_rc = -1;
@@ -5927,13 +5904,20 @@ static int rh265_handle_nal(rh265_video *v, const uint8_t *nal, size_t len)
             ret = 0;                    /* a later slice of the same */
          else
          {
-         /* The header reader counts RBSP bits while walking the packet.
-          * Only CABAC needs contiguous unescaped bytes and entry offsets. */
-         if (!(is_rasl && v->rasl_skip) && rh265_has_escape(rbsp, rbsp_size))
+         /* byte_alignment() ends the header with a nonzero byte, so an
+          * escape sequence cannot straddle the start of the CABAC payload.
+          * bytepos includes any escape bytes consumed in the header. */
+         rbsp += b.bytepos;
+         rbsp_size -= b.bytepos;
+         if (!(is_rasl && v->rasl_skip))
          {
-            rbsp = rh265_unescape_scratch(v, rbsp, rbsp_size, &rbsp_size,
-                  &esc_pos, &esc_count, shp->num_entry_points != 0);
-            if (!rbsp) return -1;
+            if (!rbsp_size) return -1;
+            if (rh265_has_escape(rbsp, rbsp_size))
+            {
+               rbsp = rh265_unescape_scratch(v, rbsp, rbsp_size, &rbsp_size,
+                     &esc_pos, &esc_count, shp->num_entry_points != 0);
+               if (!rbsp) return -1;
+            }
          }
          v->skip_pic = 0;
          /* A new picture takes the next context round; the one it
@@ -6085,13 +6069,13 @@ static int rh265_handle_nal(rh265_video *v, const uint8_t *nal, size_t len)
                if (v->threaded)
                {
                   if (!rh265_ctx_queue_slice(v, v->cur, rbsp, rbsp_size,
-                           b.bitpos, esc_count, rbsp != nal + 2))
+                           esc_count, rbsp != nal + 2 + b.bytepos))
                      return -1;
                }
                else
                {
                   int end = rh265_decode_slice_data(v, v->cur, rbsp, rbsp_size,
-                        b.bitpos, esc_pos, esc_count);
+                        esc_pos, esc_count);
                   if (end < 0)
                      v->cur->job_rc = -1;
                   else
