@@ -696,6 +696,38 @@ static void pass_case(unsigned seconds)
 
 static void pass_case_3(void) { pass_case(3); }
 
+static void fallback_restart_case(void)
+{
+   settings_t *settings = config_get_ptr();
+   unsigned rate = 0, mode, i;
+   fake_device_configure(48000, 30000, 100000, false);
+   fake_device_configure_clock(0, 0);
+   fake_device_configure_engine(0, 0);
+   for (mode = 0; mode < 2; mode++)
+   {
+      void *ctx;
+      size_t stopped, resumed;
+      settings->bools.audio_wasapi_exclusive_mode = mode != 0;
+      ctx = audio_wasapi.init(NULL, 48000, 64, &rate);
+      CHECK(ctx != NULL, "fallback restart: mode %u init", mode);
+      if (!ctx)
+         continue;
+      for (i = 0; i < 500 && audio_wasapi.frames_consumed(ctx) < 4800; i++)
+         Sleep(2);
+      CHECK(audio_wasapi.stop(ctx), "fallback restart: mode %u stop", mode);
+      stopped = audio_wasapi.frames_consumed(ctx);
+      CHECK(stopped >= 4800, "fallback restart: mode %u initial progress", mode);
+      CHECK(audio_wasapi.start(ctx, false), "fallback restart: mode %u start", mode);
+      for (i = 0; i < 500 && audio_wasapi.frames_consumed(ctx) == stopped; i++)
+         Sleep(2);
+      resumed = audio_wasapi.frames_consumed(ctx);
+      CHECK(resumed > stopped, "fallback restart: mode %u moved from %zu to %zu",
+            mode, stopped, resumed);
+      audio_wasapi.free(ctx);
+   }
+   fake_device_configure_clock(1, 1);
+}
+
 int main(int argc, char **argv)
 {
    /* A device like the reporter's Topping: 3 ms minimum period, 10 ms
@@ -784,7 +816,7 @@ int main(int argc, char **argv)
       /* On the wall clock too, so the same three runs */
       static void (*const rest_cases[])(void) =
          { clock_vs_events_case, device_clock_case, ac3_bitstream_case,
-           pass_case_3 };
+           pass_case_3, fallback_restart_case };
       for (i = 0; i < sizeof(rest_cases) / sizeof(rest_cases[0]); i++)
       {
          unsigned attempt;
