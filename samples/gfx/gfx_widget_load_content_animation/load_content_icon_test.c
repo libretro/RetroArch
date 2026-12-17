@@ -131,10 +131,15 @@ void gfx_display_draw_quad(gfx_display_t *p, void *d, unsigned vd, int x,
 void gfx_widgets_draw_icon(void *u, void *d, unsigned vd, unsigned id,
       uintptr_t t, float x, float y, float r, float c, float s, float *col)
 { (void)u; (void)d; (void)vd; (void)id; (void)t; (void)x; (void)y; (void)r; (void)c; (void)s; (void)col; }
-void gfx_widgets_draw_text(gfx_widget_font_data_t *f, const char *t,
+static unsigned draws;
+void gfx_widgets_draw_text_len(gfx_widget_font_data_t *f, const char *t, size_t len,
       float x, float y, unsigned dims, uint32_t c,
       enum text_alignment a, bool o)
-{ (void)f; (void)t; (void)x; (void)y; (void)dims; (void)c; (void)a; (void)o; }
+{
+   (void)f; (void)x; (void)y; (void)dims; (void)c; (void)a; (void)o;
+   CHECK(len == strlen(t), "draw uses stored byte count");
+   draws++;
+}
 void gfx_widgets_flush_text(unsigned vd, gfx_widget_font_data_t *f)
 { (void)vd; (void)f; }
 
@@ -265,6 +270,32 @@ int main(void)
    CHECK(started && !state->has_icon && stills == 0,
          "with no icon the animation still starts, without one");
    gfx_widget_load_content_animation_reset();
+
+   /* A full base title still has room for the longest suffix. */
+   {
+      static gfx_display_t display;
+      static video_frame_info_t info;
+      char title[600];
+      memset(title, 'x', sizeof(title) - 1);
+      title[sizeof(title) - 1] = 0;
+      test_content = title;
+      start_and_apply();
+      state->p_disp = &display;
+      state->status = GFX_WIDGET_LOAD_CONTENT_WAIT;
+      info.dims = VIDEO_SCALE_PACK(1280, 720);
+      CHECK(state->content_name_len == 511, "base title is bounded");
+      gfx_widget_set_load_content_progress_state(100);
+      CHECK(!strcmp(state->content_name + 511, "  100%"), "full suffix");
+      gfx_widget_load_content_animation_frame(&info, &test_dispwidget);
+      gfx_widget_set_load_content_progress_state(7);
+      CHECK(!strcmp(state->content_name + 511, "  7%"), "shorter suffix");
+      gfx_widget_load_content_animation_frame(&info, &test_dispwidget);
+      gfx_widget_set_load_content_progress_state(-1);
+      CHECK(strlen(state->content_name) == 511, "hidden suffix restores title");
+      gfx_widget_load_content_animation_frame(&info, &test_dispwidget);
+      CHECK(draws == 6, "title and system drawn at all three stages");
+      gfx_widget_load_content_animation_reset();
+   }
 
    gfx_widget_set_load_content_progress(42);
    gfx_widget_load_content_animation.free();
