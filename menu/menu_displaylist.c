@@ -20472,6 +20472,9 @@ static bool menu_displaylist_ctl_internal(
                   case DISPLAYLIST_MENU_BOTTOM_SETTINGS_LIST:
 #endif
                   case DISPLAYLIST_ADD_CONTENT_LIST:
+                  case DISPLAYLIST_LOAD_CONTENT_LIST:
+                  case DISPLAYLIST_LOAD_CONTENT_SPECIAL:
+                  case DISPLAYLIST_MANUAL_CONTENT_SCAN_DIR_LIST:
                   case DISPLAYLIST_DROPDOWN_LIST_RESOLUTION:
                   case DISPLAYLIST_DROPDOWN_LIST_CRT_SUPER_RESOLUTION:
                   case DISPLAYLIST_DROPDOWN_LIST_HEADSET_REFRESH_RATE:
