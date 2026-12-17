@@ -12336,8 +12336,29 @@ static void ozone_cache_footer_labels(ozone_handle_t *ozone)
    };
    size_t i;
    uint32_t font_generation = font_driver_get_generation();
-   ozone->more_open = false;
-   ozone->more_count = 0;
+   /* Keep the panel focused when a resize rebuilds the fonts.
+    * The cached actions borrow strings from the current language. */
+   if (ozone->more_open && ozone->footer_labels_language ==
+         *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE))
+   {
+      ozone->more_label_width = 0;
+      for (i = 0; i < ozone->more_count; i++)
+      {
+         const char *label = ozone->more_items[i].label;
+         size_t len = strlen(label);
+         int width = font_driver_get_message_width(
+               ozone->fonts.footer.font, label, len, 1.0f);
+         if (width < 0)
+            width = (int)(len * ozone->fonts.footer.glyph_width);
+         if (width > ozone->more_label_width)
+            ozone->more_label_width = width;
+      }
+   }
+   else
+   {
+      ozone->more_open = false;
+      ozone->more_count = 0;
+   }
    ozone_cache_footer_label(ozone, &ozone->footer_labels.more, MSG_OZONE_FOOTER_MORE);
    ozone->footer_labels.ok.width = 0;
    for (i = 0; i < ARRAY_SIZE(confirm_labels); i++)
