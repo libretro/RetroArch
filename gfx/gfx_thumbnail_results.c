@@ -50,11 +50,12 @@ struct gfx_thumbnail_results
 {
    gfx_thumb_result_t *recs;
    gfx_thumb_results_block_t *blocks;
-   gfx_thumb_result_t *scratch; /* set while sorting */
+   gfx_thumb_result_t *scratch;
    gfx_thumbnail_match_sort_t sort;
    size_t count;
    size_t capacity;
    bool sorted;
+   bool sorting; /* Includes the ordered scan before scratch is needed. */
 };
 
 typedef struct gfx_thumb_results_slot
@@ -275,7 +276,7 @@ size_t gfx_thumbnail_results_add(gfx_thumbnail_results_t *t,
    gfx_thumb_result_t *rec;
    const gfx_thumb_result_t *prev;
 
-   if (     !t || t->sorted || t->scratch
+   if (     !t || t->sorted || t->sorting
          || !content_path || !label || !system)
       return (size_t)-1;
    if (t->count == t->capacity)
@@ -306,7 +307,7 @@ const char *gfx_thumbnail_results_keep(gfx_thumbnail_results_t *t,
       unsigned key, const char *s)
 {
    const gfx_thumb_result_t *prev;
-   if (!t || t->sorted || t->scratch || key >= 4 || !s)
+   if (!t || t->sorted || t->sorting || key >= 4 || !s)
       return NULL;
    prev = t->count ? &t->recs[t->count - 1] : NULL;
    /* A crc32 or system is mostly the last record's */
@@ -321,7 +322,7 @@ size_t gfx_thumbnail_results_add_kept(gfx_thumbnail_results_t *t,
    unsigned i;
    gfx_thumb_result_t *rec;
 
-   if (     !t || t->sorted || t->scratch
+   if (     !t || t->sorted || t->sorting
          || !key[0] || !key[1] || !key[2] || !key[3])
       return (size_t)-1;
    if (t->count == t->capacity)
@@ -345,7 +346,7 @@ size_t gfx_thumbnail_results_add_kept(gfx_thumbnail_results_t *t,
 bool gfx_thumbnail_results_set(gfx_thumbnail_results_t *t, size_t rec,
       unsigned type, const char *name)
 {
-   if (     !t || t->scratch || rec >= t->count || !name
+   if (     !t || t->sorting || rec >= t->count || !name
          || type >= GFX_THUMBNAIL_RESULT_TYPES)
       return false;
    return (t->recs[rec].names[type] = gfx_thumb_results_intern(t, name))
@@ -356,16 +357,29 @@ bool gfx_thumbnail_results_sort_step(gfx_thumbnail_results_t *t)
 {
    if (!t || t->sorted)
       return false;
-   if (!t->scratch && t->count > 1)
+   if (t->count > 1)
    {
-      if (!(t->scratch = (gfx_thumb_result_t*)malloc(
-            t->count * sizeof(*t->scratch))))
-         return false;
-      gfx_thumbnail_match_sort_begin(&t->sort, t->recs, t->scratch,
-            t->count, sizeof(*t->recs), gfx_thumb_results_cmp_rec);
+      if (!t->sorting)
+      {
+         gfx_thumbnail_match_sort_begin(&t->sort, t->recs, NULL,
+               t->count, sizeof(*t->recs), gfx_thumb_results_cmp_rec);
+         t->sorting = true;
+      }
+      if (t->sort.width == 1 && !t->sort.dst)
+      {
+         if (!(t->scratch = (gfx_thumb_result_t*)malloc(
+               t->count * sizeof(*t->scratch))))
+         {
+            /* No moves yet. Keep linear lookup available on failure. */
+            t->sorting = false;
+            return false;
+         }
+         t->sort.dst = (char*)t->scratch;
+      }
+      if (gfx_thumbnail_match_sort_step(&t->sort))
+         return true;
+      t->sorting = false;
    }
-   if (t->scratch && gfx_thumbnail_match_sort_step(&t->sort))
-      return true;
    free(t->scratch);
    t->scratch = NULL;
    t->sorted  = true;
@@ -386,7 +400,7 @@ void gfx_thumbnail_results_get(const gfx_thumbnail_results_t *t,
       size_t rec, const char **key, const char **names)
 {
    unsigned i;
-   const gfx_thumb_result_t *r = (t && !t->scratch && rec < t->count)
+   const gfx_thumb_result_t *r = (t && !t->sorting && rec < t->count)
       ? &t->recs[rec] : NULL;
    for (i = 0; i < 4; i++)
       key[i] = r ? r->key[i] : NULL;
@@ -401,7 +415,7 @@ const char *gfx_thumbnail_results_find(const gfx_thumbnail_results_t *t,
    const char *key[4];
    size_t i;
 
-   if (     !t || t->scratch || !content_path || !label || !system
+   if (     !t || t->sorting || !content_path || !label || !system
          || type >= GFX_THUMBNAIL_RESULT_TYPES)
       return NULL;
    key[0] = content_path;

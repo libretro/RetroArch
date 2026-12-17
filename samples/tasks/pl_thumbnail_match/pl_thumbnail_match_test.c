@@ -38,7 +38,6 @@
 #include "../../../core_info.h"
 #include "../../../file_path_special.h"
 #include "../../../playlist.h"
-#include "../../../gfx/gfx_thumbnail_results.c"
 #include "../../../libretro-db/libretrodb.h"
 #include "../../../tasks/tasks_internal.h"
 
@@ -55,6 +54,7 @@ static void *oom_malloc(size_t size)
    return malloc(size);
 }
 #define malloc oom_malloc
+#include "../../../gfx/gfx_thumbnail_results.c"
 #include "../../../gfx/gfx_thumbnail_match.c"
 #undef malloc
 
@@ -364,6 +364,45 @@ static gfx_thumbnail_results_t *stepped_table(size_t n)
                v % GFX_THUMBNAIL_RESULT_TYPES, name);
    }
    return t;
+}
+
+static void lane_lazy_results_sort(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      gfx_thumbnail_results_t *t = gfx_thumbnail_results_new();
+      const char *key[4], *names[GFX_THUMBNAIL_RESULT_TYPES];
+      unsigned i;
+      if (!t)
+      {
+         CHECK(false, "allocate lazy results table");
+         return;
+      }
+      for (i = 0; i < 32; i++)
+         CHECK(gfx_thumbnail_results_add(t, pass && i == 31 ? "a" : "b",
+                  "Game", "", "Sys") == i, "add lazy result %u", i);
+      CHECK(gfx_thumbnail_results_set(t, 0, 0, "first.png"), "set first result");
+      oom_hits = 0;
+      oom_size = 32 * sizeof(*t->recs);
+      CHECK(gfx_thumbnail_results_sort_step(t) && !t->scratch && !oom_hits,
+            "scan without merge allocation");
+      gfx_thumbnail_results_get(t, 0, key, names);
+      CHECK(!key[0] && !names[0]
+            && !gfx_thumbnail_results_find(t, "b", "Game", "Sys", 0)
+            && !gfx_thumbnail_results_set(t, 0, 0, "other.png")
+            && gfx_thumbnail_results_add(t, "c", "Game", "", "Sys") == (size_t)-1,
+            "hide records and reject changes during scan");
+      gfx_thumbnail_results_sort(t);
+      CHECK(oom_hits == pass && !t->sorting && !t->scratch && !t->sort.moved
+            && t->sorted == !pass && string_is_equal("first.png",
+               gfx_thumbnail_results_find(t, "b", "Game", "Sys", 0)),
+            "ordered completion or linear fallback after allocation failure");
+      oom_size = 0;
+      gfx_thumbnail_results_sort(t);
+      CHECK(t->sorted && (!pass || t->sort.moved), "retry deferred sort");
+      gfx_thumbnail_results_free(t);
+   }
 }
 
 static bool same_str(const char *a, const char *b)
@@ -4286,6 +4325,7 @@ int main(void)
    lane_exact_queries();
    lane_query_slots();
    lane_lazy_index();
+   lane_lazy_results_sort();
    lane_query_growth();
    lane_history_system();
    lane_cache_lend();
