@@ -2147,9 +2147,15 @@ static OSStatus coreaudio_mic_input_cb(void *ref,
       room   = retro_spsc_write_avail(&mic->ring);
       excess = mic->ring.capacity - mic->ring_size;
       room          = room > excess ? room - excess : 0;
-      if (room >= got)
+      if (got > room)
+         got = room;
+      /* Keep complete input frames when only part of the slice fits. */
+      got -= got % mic->format.mBytesPerFrame;
+      if (got)
+      {
          retro_spsc_write(&mic->ring, list.mBuffers[0].mData, got);
-      retro_eventcount_notify(&mic->park);
+         retro_eventcount_notify(&mic->park);
+      }
    }
    /* Always noErr: an error return can stop the callbacks for good. */
    return noErr;
