@@ -2381,10 +2381,8 @@ static void wdmks_rt_advance(wdmks_t *w, ULONG v)
        * started again from the top of the loop, and whatever the loop
        * held was for the cursor as it was. A start is not a gap in
        * the audio, so it is not counted as one below. */
-      w->rt_origin    = false;
       w->rt_have_last = false;
       w->rt_fed       = false;
-      lost            = true;
    }
 
    /* How long since the last read, against how long the ring takes to
@@ -2439,11 +2437,12 @@ static void wdmks_rt_advance(wdmks_t *w, ULONG v)
 
    /* Round more than once unobserved is an overrun whatever the loop
     * held, since it held less than one lap; the count says the rest. */
-   if (lost || w->rt_written_bytes < w->rt_played_bytes)
+   if (w->rt_origin || lost || w->rt_written_bytes < w->rt_played_bytes)
    {
       if (w->rt_fed)
          retro_atomic_fetch_add_size(&w->rt_underruns, 1);
       wdmks_rt_resync(w, v, lost);
+      w->rt_origin = false;
    }
 }
 
@@ -3542,6 +3541,14 @@ static size_t wdmks_buffer_size(void *data)
          ? w->rt_ahead : w->packet_bytes * WDMKS_PACKETS);
 }
 
+static void wdmks_rt_prepare_start(wdmks_t *w)
+{
+   memset(w->rt_buf, 0, w->rt_size);
+   if (w->rt_barrier)
+      MemoryBarrier();
+   w->rt_origin = true;
+}
+
 static bool wdmks_start(void *data, bool is_shutdown)
 {
    wdmks_t *w = (wdmks_t*)data;
@@ -3556,11 +3563,7 @@ static bool wdmks_start(void *data, bool is_shutdown)
    /* The device can read the mapped loop as soon as RUN succeeds,
     * before the first cursor sample or refill notification. */
    if (w->stream.looped)
-   {
-      memset(w->rt_buf, 0, w->rt_size);
-      if (w->rt_barrier)
-         MemoryBarrier();
-   }
+      wdmks_rt_prepare_start(w);
    if (!wdmks_pin_set_state(&w->stream, RA_KSSTATE_RUN))
       return false;
    /* Through ACQUIRE the pin is back at the top of its loop, so
@@ -3573,7 +3576,6 @@ static bool wdmks_start(void *data, bool is_shutdown)
    w->device_played = 0;
    if (w->stream.looped)
    {
-      w->rt_origin = true;
       if (!w->rt_clock_probed)
       {
          /* Select the clock while the pin runs, before the refill thread reads it. */

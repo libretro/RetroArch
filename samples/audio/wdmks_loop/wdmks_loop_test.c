@@ -501,7 +501,7 @@ static void run_contract(const char *name, put_fn put, bool pump)
     * got to. What the loop held was for the old cursor. */
    fill_tone(tone, sizeof(tone), 0x20);
    put(&w, tone, LOOP_BYTES / 4);
-   w.rt_origin = true;        /* as wdmks_start() leaves it */
+   wdmks_rt_prepare_start(&w);
    fake_pos    = 0;
    sample(&w, pump);
    check(region_is_silent(&w, 0, LOOP_BYTES),
@@ -1160,7 +1160,7 @@ static void run_lend(void)
    check(find_in_loop(&w, tone, got) < w.rt_size,
          "the pump moves it into the loop unchanged");
 
-   w.rt_origin = true;
+   wdmks_rt_prepare_start(&w);
    w.rt_barrier = true;
    fake_pos = (ULONG)(w.rt_size - w.rt_margin - FRAME);
    retro_spsc_write(&w.rt_ring, tone, 3 * FRAME);
