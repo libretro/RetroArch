@@ -5297,7 +5297,7 @@ static int menu_staged_rows_take(file_list_t *info_list, uint8_t kind)
 }
 
 static menu_staged_rows_t *menu_staged_rows_start(uint8_t kind,
-      const void *source, size_t size, const char *source_path,
+      const void *source, size_t size, size_t reserve, const char *source_path,
       const char *source_query)
 {
    menu_staged_rows_t *rows;
@@ -5324,7 +5324,7 @@ static menu_staged_rows_t *menu_staged_rows_start(uint8_t kind,
          || (top->path  && !rows->stack_path)
          || (top->label && !rows->stack_label)
          || (source_query && !rows->source_query)
-         || !file_list_reserve(&rows->list, size))
+         || (reserve && !file_list_reserve(&rows->list, reserve)))
    {
       menu_staged_rows_retire();
       return NULL;
@@ -5332,7 +5332,7 @@ static menu_staged_rows_t *menu_staged_rows_start(uint8_t kind,
    /* Rows' strings go into blocks the list owns, not a strdup() each
     * (and a free() each when it is cleared or retired): sized from the
     * row count, the store grows past it as needed */
-   file_list_set_strings(&rows->list, size * 64);
+   file_list_set_strings(&rows->list, reserve * 64);
    return rows;
 }
 
@@ -5342,7 +5342,8 @@ static unsigned menu_staged_rows_first_batch(menu_staged_rows_t *rows,
 {
    size_t i;
    unsigned count = 0;
-   file_list_reserve(info_list, MENU_FILEBROWSER_ROW_BATCH + 1);
+   if (!rows->search.size)
+      file_list_reserve(info_list, MENU_FILEBROWSER_ROW_BATCH + 1);
    for (i = 0; i < MENU_FILEBROWSER_ROW_BATCH; i++)
       if (menu_staged_rows_row(rows, info_list, i) > 0)
          count++;
@@ -5505,6 +5506,9 @@ static int menu_displaylist_parse_playlist(
       menu_playlist_row_ctx_t ctx;
       menu_staged_rows_t *rows;
       unsigned first_row = 0;
+      /* Filtered lists grow as matches arrive; the source size can be
+       * much larger than the number of rows that will be displayed. */
+      size_t reserve = search_terms ? 0 : list_size;
       const file_list_t *live    = menu_st->entries.list
          ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
       bool title_order = info_list == live && is_collection
@@ -5530,7 +5534,7 @@ static int menu_displaylist_parse_playlist(
       if (     info_list == live
             && list_size > MENU_FILEBROWSER_ROW_BATCH * 2
             && (rows = menu_staged_rows_start(MENU_STAGED_ROWS_PLAYLIST,
-                  playlist, list_size, path_playlist, NULL)))
+                  playlist, list_size, reserve, path_playlist, NULL)))
       {
          rows->ctx               = ctx;
          rows->ctx.path_playlist = rows->source_path;
@@ -5557,8 +5561,9 @@ static int menu_displaylist_parse_playlist(
       }
 
       /* Rows' strings go into blocks the list owns, not a strdup() each */
-      file_list_set_strings(info_list, list_size * 64);
-      file_list_reserve(info_list, list_size);
+      file_list_set_strings(info_list, reserve * 64);
+      if (reserve)
+         file_list_reserve(info_list, reserve);
       for (i = first_row; i < list_size; i++)
          if (menu_displaylist_playlist_row(info_list, playlist, i, &ctx) > 0)
             count++;
@@ -18800,7 +18805,7 @@ static bool menu_displaylist_ctl_internal(
                      && db_list->count > MENU_FILEBROWSER_ROW_BATCH * 2
                      && (rows = menu_staged_rows_start(
                            MENU_STAGED_ROWS_DATABASE, db_list,
-                           db_list->count, info->path, query)))
+                           db_list->count, db_list->count, info->path, query)))
                   count = menu_staged_rows_first_batch(rows, info->list);
                else if (db_list)
                {
