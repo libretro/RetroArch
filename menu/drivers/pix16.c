@@ -10938,6 +10938,20 @@ static uint16_t *pix16_launch_effect(pix16_t *pix, gfx_display_t *disp, float t)
    return own;
 }
 
+/* The run loop presents between render and set_texture. Retire the
+ * browser texture before publishing the first fullscreen image. */
+static void pix16_media_clear_browser(pix16_t *pix)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   static const uint32_t transparent = 0;
+   if (!pix->media_blank && video_st->poke && video_st->poke->set_texture_frame)
+   {
+      video_st->poke->set_texture_frame(video_st->data, &transparent, true,
+            VIDEO_SCALE_PACK(1, 1), 1.0f);
+      pix->media_blank = true;
+   }
+}
+
 /* The polling owner publishes values; the render thread never reads a
  * thumbnail session or a menu path while it can be replaced. */
 static void pix16_media_publish(pix16_t *pix)
@@ -10961,7 +10975,11 @@ static void pix16_media_publish(pix16_t *pix)
    if (pix->media_wait_image)
    {
       if (!view.active || view.missing || (view.available && view.texture))
+      {
+         if (view.active)
+            pix16_media_clear_browser(pix);
          pix->media_wait_image = false;
+      }
       else
          view.active = false;
    }
@@ -11789,15 +11807,8 @@ static void pix16_set_texture(void *data)
 
    if (pix->media_active)
    {
-      static const uint32_t transparent = 0;
-      /* Keep the browser texture until the first image view is published. */
-      if (pix->media_wait_image) return;
-      if (!pix->media_blank && video_st->poke && video_st->poke->set_texture_frame)
-      {
-         video_st->poke->set_texture_frame(video_st->data, &transparent, true,
-               VIDEO_SCALE_PACK(1, 1), 1.0f);
-         pix->media_blank = true;
-      }
+      if (!pix->media_wait_image)
+         pix16_media_clear_browser(pix);
       return;
    }
    pix->media_blank = false;
