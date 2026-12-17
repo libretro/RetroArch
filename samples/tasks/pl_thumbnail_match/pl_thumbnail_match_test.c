@@ -3922,10 +3922,14 @@ static void lane_exact_queries(void)
          == GFX_THUMBNAIL_MATCH_FOUND
          && gfx_thumbnail_match_query_is_exact(q, 0, found),
          "reuse the first parsed stem");
+   q->parses[1].stem[0] = '!';
    CHECK(gfx_thumbnail_match_query_is_exact(q, 2, "A_B.v1.png")
+         && !gfx_thumbnail_match_query_is_exact(q, 1, "A")
+         && !gfx_thumbnail_match_query_is_exact(q, 1, "A_")
          && !gfx_thumbnail_match_query_is_exact(q, 1, "A_B.v1.extra.png")
-         && !gfx_thumbnail_match_query_is_exact(q, 3, "First.png"),
-         "scrub a deferred duplicate without accepting extra extensions");
+         && !gfx_thumbnail_match_query_is_exact(q, 3, "First.png")
+         && q->state[1] == GTM_Q_UNPARSED && q->parses[1].stem[0] == '!',
+         "compare a deferred duplicate without writing its stem");
    CHECK(gfx_thumbnail_match_query_find(idx, q, 2, &found)
          == GFX_THUMBNAIL_MATCH_FOUND
          && gfx_thumbnail_match_query_is_exact(q, 1, found),

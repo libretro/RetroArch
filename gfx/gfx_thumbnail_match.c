@@ -1224,6 +1224,20 @@ static char gtm_scrub_char(char c)
    return (char)map[(unsigned char)c];
 }
 
+/* One input has at least len bytes. Stop at the first mismatch,
+ * including an early NUL in the other input. */
+static bool gtm_scrub_equal(const char *query, const char *name, size_t len)
+{
+   size_t i;
+   for (i = 0; i + 1 < len; i += 2)
+      if (gtm_scrub_char(query[i]) != name[i]
+            || gtm_scrub_char(query[i + 1]) != name[i + 1])
+         break;
+   if (i + 1 == len && gtm_scrub_char(query[i]) == name[i])
+      i++;
+   return i == len;
+}
+
 static void gtm_scrub(char *dst, const char *src, size_t len)
 {
    size_t i;
@@ -2015,7 +2029,6 @@ struct gfx_thumbnail_match_query
 #define GTM_Q_UNPARSED 0
 #define GTM_Q_PARSED   1
 #define GTM_Q_INVALID  2
-#define GTM_Q_SCRUBBED 3
 
 gfx_thumbnail_match_query_t *gfx_thumbnail_match_query_new(void)
 {
@@ -2099,14 +2112,15 @@ bool gfx_thumbnail_match_query_is_exact(gfx_thumbnail_match_query_t *q,
    if (q->state[k] == GTM_Q_INVALID)
       return false;
    len = q->lens[k];
-   /* An earlier query may have won before this one was parsed. */
+   /* An earlier query may have won. Leave the deferred stem untouched. */
    if (q->state[k] == GTM_Q_UNPARSED)
    {
-      gtm_scrub(q->parses[k].stem, q->queries[k], len);
-      q->state[k] = GTM_Q_SCRUBBED;
+      if (!gtm_scrub_equal(q->queries[k], found, len))
+         return false;
    }
-   return    !strncmp(found, q->parses[k].stem, len)
-          && found[len] == '.'
+   else if (strncmp(found, q->parses[k].stem, len))
+      return false;
+   return    found[len] == '.'
           && !strchr(found + len + 1, '.');
 }
 
@@ -2115,10 +2129,9 @@ static const struct gtm_parse *gtm_query_parse(gfx_thumbnail_match_query_t *q,
       size_t i)
 {
    size_t k = q->same[i];
-   if (q->state[k] == GTM_Q_UNPARSED || q->state[k] == GTM_Q_SCRUBBED)
+   if (q->state[k] == GTM_Q_UNPARSED)
    {
-      if (q->state[k] == GTM_Q_UNPARSED)
-         gtm_scrub(q->parses[k].stem, q->queries[k], q->lens[k]);
+      gtm_scrub(q->parses[k].stem, q->queries[k], q->lens[k]);
       gtm_parse_stem(&q->parses[k], q->parses[k].stem, q->lens[k]);
       q->state[k] = GTM_Q_PARSED;
    }
@@ -2227,17 +2240,7 @@ bool gfx_thumbnail_match_single(const char *name, const char * const *queries,
       for (j = 0; j < num_queries; j++)
       {
          const char *query = queries[j];
-         size_t i;
-         if (!query)
-            continue;
-         /* Short-circuit at the first mismatch, including an early NUL. */
-         for (i = 0; i + 1 < stem_len; i += 2)
-            if (gtm_scrub_char(query[i]) != name[i]
-                  || gtm_scrub_char(query[i + 1]) != name[i + 1])
-               break;
-         if (i + 1 == stem_len && gtm_scrub_char(query[i]) == name[i])
-            i++;
-         if (i == stem_len && !query[i])
+         if (query && gtm_scrub_equal(query, name, stem_len) && !query[stem_len])
             return true;
       }
    }
