@@ -4087,12 +4087,15 @@ static size_t wdmks_write_begin(void *data, size_t len, void **region)
    }
 #ifdef HAVE_THREADS
    if (     !w || !w->running || !w->stream.looped || !w->rt_thread
-         || w->ac3 || retro_atomic_load_acquire_int(&w->dead))
+         || w->ac3 || len < w->frame_bytes || retro_atomic_load_acquire_int(&w->dead))
       return 0;
    {
-      void  *ptr  = NULL;
+      void *ptr;
+      size_t span;
       size_t room = wdmks_rt_ring_room(w);
-      size_t span = retro_spsc_write_begin(&w->rt_ring, &ptr);
+      if (room < w->frame_bytes)
+         return 0;
+      span = retro_spsc_write_begin(&w->rt_ring, &ptr);
       if (span > room)
          span = room;
       if (span > len)

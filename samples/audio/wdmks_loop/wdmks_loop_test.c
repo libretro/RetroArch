@@ -1316,6 +1316,14 @@ static void run_lend(void)
    }
    check(!wdmks_write_begin(&w, 64, &region) && !region,
          "a full ring refuses");
+   retro_spsc_skip(&w.rt_ring, FRAME - 1);
+   check(!wdmks_write_begin(&w, FRAME, &region) && !region,
+         "less than one frame of room cannot be lent");
+   retro_spsc_skip(&w.rt_ring, 1);
+   check(!wdmks_write_begin(&w, FRAME - 1, &region) && !region
+         && wdmks_write_begin(&w, FRAME, &region) == FRAME,
+         "a subframe request leaves the available frame for the next lend");
+   wdmks_write_end(&w, 0);
    w.rt_thread = NULL;
    loop_teardown(&w);
 }
