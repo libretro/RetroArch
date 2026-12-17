@@ -25,6 +25,7 @@ static menu_tile_page_t tiles, tiles_pending, tiles_view;
 static retro_atomic_int_t tiles_lock, tiles_active;
 static gfx_thumbnail_t tiles_art[MENU_TILES_MAX];
 static bool tiles_initialized;
+#define MENU_TILES_EMPTY_PRESS (-4)
 static int tiles_press = -1, tiles_y;
 static uintptr_t tiles_path;
 static uintptr_t tiles_return_path;
@@ -258,12 +259,19 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down, int *result)
    *result = 0;
    if (down)
    {
+      /* Empty cells can start a scroll, but never activate an entry. */
+      if (tiles.grid && hit == -1 && y >= (int)tiles.header)
+         tiles_press = MENU_TILES_EMPTY_PRESS;
       tiles_y = y;
       return true;
    }
-   if (tiles.grid && pressed >= 0 && abs(y-tiles_y) > (int)tiles.height/2)
+   if (tiles.grid && (pressed >= 0 || pressed == MENU_TILES_EMPTY_PRESS)
+         && abs(y-tiles_y) > (int)tiles.height/2)
       return menu_tiles_scroll((tiles_y-y + (y < tiles_y ? 1 : -1)
                * (int)tiles.height/2) / (int)tiles.height);
+   /* A drag may finish inside the same wide tile it started on. */
+   if (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED)
+      return true;
    if (pressed != hit || hit == -1) return true;
    if (hit == -2) return menu_tiles_action(MENU_ACTION_START);
    if (hit >= 0)
