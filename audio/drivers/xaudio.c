@@ -648,15 +648,16 @@ static ssize_t xa_write_end(void *data, size_t len)
 
    while (done < len)
    {
-      size_t need = MIN(len - done, handle->bufsize - handle->bufptr);
-      handle->bufptr += (unsigned)need;
-      if (handle->bufptr == handle->bufsize && !xa_submit(handle))
+      size_t need = handle->bufsize - handle->bufptr;
+      if (len - done < need)
       {
-         /* Keep bytes staged by an earlier call. The caller still owns
-          * this slot's new bytes and can retry from the returned count. */
-         handle->bufptr -= (unsigned)need;
-         return done ? (ssize_t)done : -1;
+         handle->bufptr += (unsigned)(len - done);
+         return (ssize_t)len;
       }
+      /* xa_submit advances the head on success. Until then bufptr
+       * still describes the bytes accepted by earlier calls. */
+      if (!xa_submit(handle))
+         return done ? (ssize_t)done : -1;
       done += need;
    }
    return (ssize_t)done;
