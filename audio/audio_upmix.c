@@ -747,6 +747,23 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
          audio_layout_expand(out, oc, in, fin, 3, 3, frames, 0);
       return;
    }
+   if (in_layout == (AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_LOW_FREQUENCY) &&
+         mapped == AUDIO_LAYOUT_STEREO && oc > 2)
+   {
+      /* LFE has no stereo contribution. Only the front pair survives. */
+      for (f = 0; f < frames; f++, out += oc)
+      {
+         if (fin)
+         {
+            out[0] = (int16_t)audio_float_to_s16_sat(fin[3 * f]);
+            out[1] = (int16_t)audio_float_to_s16_sat(fin[3 * f + 1]);
+         }
+         else
+            memcpy(out, in + 3 * f, 2 * sizeof(*out));
+         memset(out + 2, 0, (oc - 2) * sizeof(*out));
+      }
+      return;
+   }
    /* FL, FR, FC and optional LFE are a contiguous prefix in speaker order. */
    if ((in_layout & ~AUDIO_SPEAKER_LOW_FREQUENCY) == (AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_FRONT_CENTER)
          && mapped == in_layout && oc > ic)
