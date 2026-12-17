@@ -1542,7 +1542,7 @@ void gfx_widgets_iterate_main(void)
 }
 #endif
 
-static void gfx_widgets_draw_text_len(gfx_widget_font_data_t *font,
+void gfx_widgets_draw_text_len(gfx_widget_font_data_t *font,
       const char *text, size_t len, float x, float y, unsigned dims,
       uint32_t color, enum text_alignment align, bool draw_outside)
 {

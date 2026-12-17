@@ -420,6 +420,11 @@ void gfx_widgets_draw_icon(
 
 /* @dims: the output size, both axes in one word,
  * VIDEO_SCALE_PACK's layout. */
+/* Draw a non-null string with a known byte count, excluding the NUL. */
+void gfx_widgets_draw_text_len(gfx_widget_font_data_t *font,
+      const char *text, size_t len, float x, float y, unsigned dims,
+      uint32_t color, enum text_alignment align, bool draw_outside);
+
 void gfx_widgets_draw_text(
       gfx_widget_font_data_t* font_data,
       const char *text,

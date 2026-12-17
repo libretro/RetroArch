@@ -98,6 +98,7 @@ struct gfx_widget_generic_message_state
    char progress[32];
    /* Own the last fixed command for progress updates and relayout. */
    struct generic_message_fixed_cmd *fixed;
+   uint8_t progress_len;
    bool message_updated;
 };
 
@@ -135,6 +136,7 @@ static gfx_widget_generic_message_state_t p_w_generic_message_st = {
    {'\0'},                             /* message */
    {'\0'},                             /* progress */
    NULL,                               /* fixed */
+   0,                                  /* progress_len */
    false                               /* message_updated */
 };
 
@@ -308,6 +310,7 @@ static void gfx_widget_set_generic_message_state(
    state->message_len      = len;
    state->message_duration = duration;
    state->progress[0]      = '\0';
+   state->progress_len     = 0;
    free(state->fixed);
    state->fixed            = NULL;
 
@@ -409,6 +412,7 @@ static void gfx_widget_set_generic_message_fixed_state(
    state->fixed            = cmd;
    state->message_duration = cmd->base.duration;
    state->progress[0]      = '\0';
+   state->progress_len     = 0;
 
    gfx_widget_generic_message_layout_fixed(state, dispwidget_get_ptr());
 
@@ -445,6 +449,7 @@ static void gfx_widget_set_generic_message_progress_state(
    if (state->fixed && *state->fixed->slot)
    {
       memcpy(state->progress, label, len + 1);
+      state->progress_len = (uint8_t)len;
 
       /* Restart the wait timer so the box stays up while loading;
        * a pending slide-in picks up the change by itself */
@@ -783,9 +788,9 @@ static void gfx_widget_generic_message_frame(void *data, void *user_data)
                NULL);
 
          /* Message */
-         gfx_widgets_draw_text(
+         gfx_widgets_draw_text_len(
                font_msg_queue,
-               state->message,
+               state->message, state->message_len,
                state->text_x,
                text_y,
                VIDEO_SCALE_PACK(video_width, video_height),
@@ -793,10 +798,10 @@ static void gfx_widget_generic_message_frame(void *data, void *user_data)
                TEXT_ALIGN_LEFT,
                true);
 
-         if (*state->progress)
-            gfx_widgets_draw_text(
+         if (state->progress_len)
+            gfx_widgets_draw_text_len(
                   font_msg_queue,
-                  state->progress,
+                  state->progress, state->progress_len,
                   state->bg_x + (float)state->bg_width
                         - (float)state->text_padding,
                   text_y,
