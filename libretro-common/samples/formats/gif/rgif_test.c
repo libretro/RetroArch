@@ -432,10 +432,16 @@ static void texture(rgif_t *g)
       unsigned order = le ? (rgba ? RGIF_RGBA : RGIF_BGRA)
                           : (rgba ? RGIF_ABGR : RGIF_ARGB);
       rgif_set_buf_ptr(g, o.p, o.n);
+      {
+         size_t i;
+         for (i = 0; i < o.n - 1; i++)
+         {
+            rgif_set_avail(g, i);
+            CHECK(rgif_process_image(g, &px, o.n, &w, &h, rgba != 0)
+                  == IMAGE_PROCESS_WAIT && !px, "wait for first image terminator");
+         }
+      }
       rgif_set_avail(g, o.n - 1);
-      CHECK(rgif_process_image(g, &px, o.n, &w, &h, rgba != 0)
-            == IMAGE_PROCESS_WAIT && !px, "a file not all in: wait");
-      rgif_set_avail(g, o.n);
       CHECK(rgif_process_image(g, &px, o.n, &w, &h, rgba != 0)
             == IMAGE_PROCESS_END && px && w == 13 && h == 9,
             "the texture");

@@ -50,8 +50,8 @@ bool image_texture_load_request_sink_probe(struct texture_image *out_img,
    if (png_probe)
       *png_probe = -1;
 
-#if defined(HAVE_RJPEG) || defined(HAVE_RPNG)
-   if (out_img && (type == IMAGE_TYPE_JPEG || type == IMAGE_TYPE_PNG)
+#ifdef IMAGE_LOADER_HAS_WINDOW
+   if (out_img && image_loader_window_supported(type)
          && data_transfer_reserve_supported())
    {
       data_transfer_t *window = data_transfer_open_window(path, 0);

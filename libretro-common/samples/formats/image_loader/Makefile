@@ -19,6 +19,8 @@ SOURCES := image_loader_test.c \
            $(LIBRETRO_COMM_DIR)/file/file_path.c \
            $(LIBRETRO_COMM_DIR)/file/file_path_io.c \
            $(LIBRETRO_COMM_DIR)/formats/data_transfer.c $(LIBRETRO_COMM_DIR)/streams/data_transfer_file.c \
+           $(LIBRETRO_COMM_DIR)/formats/bmp/rbmp.c $(LIBRETRO_COMM_DIR)/formats/tga/rtga.c \
+           $(LIBRETRO_COMM_DIR)/formats/gif/rgif.c \
            $(LIBRETRO_COMM_DIR)/formats/dds/rdds.c \
            $(LIBRETRO_COMM_DIR)/formats/jpeg/rjpeg.c \
            $(LIBRETRO_COMM_DIR)/formats/jpeg/rjpeg_encode.c \
@@ -49,7 +51,7 @@ SOURCES := image_loader_test.c \
 
 OBJS := $(call sample_objs,$(SOURCES:.c=.o))
 
-CFLAGS += -Wall -pedantic -std=gnu99 -g1 -O0 -DHAVE_RPNG -DHAVE_RDDS -DHAVE_RJPEG -DHAVE_RWEBP -DHAVE_THREADS \
+CFLAGS += -Wall -pedantic -std=gnu99 -g1 -O0 -DHAVE_RPNG -DHAVE_RDDS -DHAVE_RGIF -DHAVE_RBMP -DHAVE_RTGA -DHAVE_RJPEG -DHAVE_RWEBP -DHAVE_THREADS \
           -I$(LIBRETRO_COMM_DIR)/include
 
 ifneq ($(SANITIZER),)

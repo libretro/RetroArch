@@ -2887,6 +2887,40 @@ struct rwebp
    bool      rgba;
 };
 
+size_t rwebp_still_consumed(const rwebp_t *r)
+{
+   const uint8_t *next;
+   const alph_st *a;
+   int i;
+   if (!r || !r->buff_data || !r->buff_len || r->phase == RWEBP_PHASE_IDLE)
+      return 0;
+   if (r->phase == RWEBP_PHASE_L_XFORM)
+      return r->buff_len;
+   if (r->phase == RWEBP_PHASE_L_PIXELS || r->phase == RWEBP_PHASE_L_STREAM)
+      return (size_t)(r->u.l.br.buf - r->buff_data);
+
+   /* VP8 reads modes and token partitions concurrently. Once filtering
+    * starts, only an unmaterialized alpha plane can still borrow input. */
+   next = r->buff_data + r->buff_len;
+   if (r->phase == RWEBP_PHASE_ROWS || r->phase == RWEBP_PHASE_FUSED)
+   {
+      const rvp8_dec *d = &r->u.d;
+      next = d->br.buf;
+      for (i = 0; i < d->num_parts; i++)
+         if (d->tbr[i].buf < next)
+            next = d->tbr[i].buf;
+   }
+   a = &r->alph;
+   if (a->w && !a->plane && a->next < a->h)
+   {
+      const uint8_t *alpha = a->lb ? a->br.buf
+            : a->raw + (size_t)a->next * a->w;
+      if (alpha < next)
+         next = alpha;
+   }
+   return (size_t)(next - r->buff_data);
+}
+
 /* A row made for rwebp_set_rows's caller, in byte order */
 static void rwebp_row_out(void *user, unsigned y, uint32_t *row)
 {

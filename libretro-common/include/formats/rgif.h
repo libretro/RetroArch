@@ -92,8 +92,8 @@ bool rgif_decode(rgif_t *g, const uint8_t *data, size_t len,
  * ARGB32 or, with @supports_rgba, ABGR32, in native byte order.
  *
  * rgif_set_avail() says how much of the buffer is resident yet; until
- * the whole file is, rgif_process_image() returns IMAGE_PROCESS_WAIT and
- * takes nothing (a GIF decodes in one go). rgif_header_ready() says
+ * the first image is complete, rgif_process_image() returns
+ * IMAGE_PROCESS_WAIT. Keep the resident prefix. rgif_header_ready() says
  * whether @len bytes hold the header. */
 bool rgif_header_ready(const uint8_t *data, size_t len);
 bool rgif_set_buf_ptr(rgif_t *g, void *data, size_t len);

@@ -30,7 +30,7 @@
 #include "stb_image.h"
 #else
 #include <formats/image.h>
-#if defined(HAVE_RJPEG) || defined(HAVE_RPNG)
+#ifdef IMAGE_LOADER_HAS_WINDOW
 #include <formats/data_transfer.h>
 #include <streams/data_transfer_file.h>
 #endif
@@ -184,7 +184,7 @@ static void imageviewer_free_image(void)
 
 typedef struct
 {
-#if defined(HAVE_RJPEG) || defined(HAVE_RPNG)
+#ifdef IMAGE_LOADER_HAS_WINDOW
    data_transfer_t *window;
 #endif
    RFILE           *f;
@@ -241,7 +241,7 @@ static void imageviewer_pending_free(void)
 {
    if (iv_pend.l)
       image_loader_free(iv_pend.l);
-#if defined(HAVE_RJPEG) || defined(HAVE_RPNG)
+#ifdef IMAGE_LOADER_HAS_WINDOW
    if (iv_pend.window)
       data_transfer_free(iv_pend.window);
 #endif
@@ -367,8 +367,8 @@ static bool imageviewer_begin(const char *path)
    iv_pend.cap  = imageviewer_request(&req);
    iv_pend.rgba = req.rgba;
    iv_pend.type = image_texture_get_type(path);
-#if defined(HAVE_RJPEG) || defined(HAVE_RPNG)
-   if ((iv_pend.type == IMAGE_TYPE_JPEG || iv_pend.type == IMAGE_TYPE_PNG)
+#ifdef IMAGE_LOADER_HAS_WINDOW
+   if (image_loader_window_supported(iv_pend.type)
          && data_transfer_reserve_supported()
          && (iv_pend.window = data_transfer_open_window(path, 0)))
    {
@@ -431,7 +431,7 @@ static bool imageviewer_pump(void)
    if (!iv_pend.l)
       return true;
 
-#if defined(HAVE_RJPEG) || defined(HAVE_RPNG)
+#ifdef IMAGE_LOADER_HAS_WINDOW
    if (iv_pend.window)
    {
       unsigned reads = IV_READ_PER_FRAME / 65536;
@@ -490,7 +490,7 @@ static bool imageviewer_pump(void)
    if (st == IMAGE_LOADER_RUNNING || st == IMAGE_LOADER_WAIT)
       imageviewer_preview();
 #endif
-#if defined(HAVE_RJPEG) || defined(HAVE_RPNG)
+#ifdef IMAGE_LOADER_HAS_WINDOW
 result:
 #endif
    switch (st)

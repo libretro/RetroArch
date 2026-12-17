@@ -58,6 +58,8 @@ struct rgif
    const uint8_t *buf;
    size_t         len;
    size_t         avail;
+   size_t         scan;
+   bool           blocks, image;
 };
 
 /* The file, read as stb_image reads it: past the end, every byte is 0 */
@@ -456,6 +458,8 @@ bool rgif_set_buf_ptr(rgif_t *g, void *data, size_t len)
    g->buf   = (const uint8_t*)data;
    g->len   = len;
    g->avail = len;
+   g->scan = 0;
+   g->blocks = g->image = false;
    return true;
 }
 
@@ -463,6 +467,54 @@ void rgif_set_avail(rgif_t *g, size_t avail)
 {
    if (g)
       g->avail = avail < g->len ? avail : g->len;
+}
+
+/* Walk length bytes only, resuming at the next block on refill.
+ * Keep the prefix for the ordinary first-image decoder. A malformed
+ * layout falls back to its existing whole-file handling. */
+static bool rgif_first_ready(rgif_t *g)
+{
+   const uint8_t *p = g->buf;
+   if (!g->scan)
+   {
+      if (g->avail < 13) return false;
+      g->scan = 13;
+      if (p[10] & 128)
+         g->scan += 3u * (2u << (p[10] & 7));
+   }
+   while (g->scan < g->avail)
+   {
+      size_t at = g->scan;
+      size_t left = g->avail - at;
+      if (g->blocks)
+      {
+         if (!p[at] && g->image)
+            return true;
+         g->blocks = p[at] != 0;
+         if (p[at] >= g->len - at) return false;
+         g->scan += 1u + p[at];
+      }
+      else if (p[at] == 0x21)
+      {
+         if (left < 2) return false;
+         g->scan += 2;
+         g->blocks = true;
+      }
+      else if (p[at] == 0x2c)
+      {
+         unsigned flags, bytes = 11; /* descriptor and LZW code size */
+         if (left < 10) return false;
+         flags = p[at + 9];
+         if (flags & 128)
+            bytes += 3u * (2u << (flags & 7));
+         if (left < bytes) return false;
+         g->scan += bytes;
+         g->blocks = g->image = true;
+      }
+      else
+         return false;
+   }
+   return false;
 }
 
 int rgif_process_image(rgif_t *g, void **buf, size_t size,
@@ -476,7 +528,11 @@ int rgif_process_image(rgif_t *g, void **buf, size_t size,
       return IMAGE_PROCESS_ERROR;
    len = g->len ? g->len : size;
    if (g->avail < len)
-      return IMAGE_PROCESS_WAIT; /* nothing taken: the whole file first */
+   {
+      if (!rgif_first_ready(g))
+         return IMAGE_PROCESS_WAIT;
+      len = g->avail;
+   }
    if (!rgif_size(g->buf, len, &w, &h) || !w || !h)
       return IMAGE_PROCESS_ERROR;
    if (!(px = (uint8_t*)malloc((size_t)w * h * 4)))

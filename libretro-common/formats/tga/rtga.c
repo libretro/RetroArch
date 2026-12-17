@@ -949,6 +949,20 @@ void rtga_set_avail(rtga_t *rtga, size_t avail)
    }
 }
 
+size_t rtga_consumed(const rtga_t *tga, size_t *lo, size_t *hi)
+{
+   if (!lo || !hi) return 0;
+   *lo = *hi = 0;
+   if (!tga || tga->phase == RTGA_PHASE_IDLE)
+      return 0;
+   if (tga->indexed && tga->bits_per_pixel == 16)
+   {
+      *lo = (size_t)(tga->palette - tga->buff_data);
+      *hi = *lo + (size_t)tga->palette_len * ((tga->palette_bits + 7) / 8);
+   }
+   return (size_t)(tga->s.img_buffer - tga->buff_data);
+}
+
 bool rtga_need_more(rtga_t *rtga)
 {
    return rtga && rtga->need_more;

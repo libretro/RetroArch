@@ -375,8 +375,12 @@ void image_loader_set_abort(image_loader_t *l,
 enum image_loader_state image_loader_step(image_loader_t *l,
       int64_t (*now)(void), int64_t deadline);
 
-#if defined(HAVE_RJPEG) || defined(HAVE_RPNG)
-/* Drive a fresh JPEG or PNG loader over an exclusive zero-keep window.
+#if defined(HAVE_RJPEG) || defined(HAVE_RPNG) || defined(HAVE_RWEBP) \
+      || defined(HAVE_RBMP) || defined(HAVE_RTGA) || defined(HAVE_RGIF)
+#define IMAGE_LOADER_HAS_WINDOW 1
+bool image_loader_window_supported(enum image_type_enum type);
+
+/* Drive a fresh supported still loader over an exclusive zero-keep window.
  * Keep the same window alive through loader teardown. RUNNING includes
  * input waits, with one additional 64 KiB read per call at most
  * during normal iteration. */

@@ -126,6 +126,9 @@ void rbmp_set_avail(rbmp_t *rbmp, size_t avail);
 
 /** True when the last rbmp_process_image() stopped at the frontier
  * set by rbmp_set_avail() rather than finishing. */
+/* Bytes no longer needed until restart. */
+size_t rbmp_consumed(const rbmp_t *bmp);
+
 bool rbmp_need_more(rbmp_t *rbmp);
 
 int rbmp_process_image(rbmp_t *rbmp, void **buf,

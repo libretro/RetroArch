@@ -45,6 +45,10 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf,
  * byte beyond it. */
 bool rwebp_still_ready(const void *buf, size_t avail);
 
+/* After IMAGE_PROCESS_NEXT, bytes below this offset may be discarded
+ * until restart. The still chunk must be complete before decoding. */
+size_t rwebp_still_consumed(const rwebp_t *rwebp);
+
 /* Is this an animated WebP?  Decided from the file's first chunk: an
  * extended file (VP8X first) with the animation flag.  Needs the first
  * 30 bytes; 'need_more' (may be NULL) is set when fewer are given and

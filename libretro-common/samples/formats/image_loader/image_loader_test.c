@@ -692,6 +692,118 @@ static int64_t window_read(void *ud, uint64_t off, uint8_t *dst, size_t n)
    return (int64_t)n;
 }
 
+static void check_gif_window(void)
+{
+   static const uint8_t gif[] = {
+      'G','I','F','8','9','a', 1,0,1,0,128,0,0, 0,0,0,255,255,255,
+      44,0,0,0,0,1,0,1,0,0, 2,2,68,1,0,59
+   };
+   size_t len = 196608;
+   uint8_t *data = (uint8_t*)calloc(len, 1);
+   struct window_input input = {data, 0};
+   data_transfer_t *dt = data_transfer_open_window_reader(len, 0, window_read, &input);
+   image_loader_t *l = image_loader_new(IMAGE_TYPE_GIF, NULL);
+   struct texture_image img = {0};
+   if (!data) exit(2);
+   memcpy(data, gif, sizeof(gif));
+   CHECK(image_loader_step_window(l, dt, NULL, 0) == IMAGE_LOADER_DONE
+         && input.frontier < len && image_loader_finish(l, &img)
+         && img.width == 1 && img.height == 1, "GIF still skips the remaining file");
+   image_loader_free(l);
+   data_transfer_free(dt);
+   image_texture_free(&img);
+   free(data);
+}
+
+static void check_still_window(enum image_type_enum type, const uint8_t *data,
+      size_t len, const uint8_t *src, size_t size)
+{
+   unsigned steps = 0;
+   bool released = false;
+   struct window_input input = {data, 0};
+   data_transfer_t *dt = data_transfer_open_window_reader(len, 0, window_read, &input);
+   image_loader_t *l = image_loader_new(type, NULL);
+   struct image_row_sink sink = image_texture_downscale_sink;
+   struct texture_image img = {0}, ref = {0};
+   enum image_loader_state st;
+   CHECK(image_texture_load_buffer_request(&ref, type, src, size, NULL, NULL, NULL),
+         "whole still reference");
+   rows_declined = 0;
+   sink.finish = rows_decline;
+   image_loader_set_row_sink(l, 8, &sink);
+   do
+   {
+      st = image_loader_step_window(l, dt, fake_now, fake_now_v + 1);
+      if (!rows_declined && (type == IMAGE_TYPE_WEBP || input.frontier < len)
+            && data_transfer_window_resident(dt) < input.frontier)
+         released = true;
+   } while (st == IMAGE_LOADER_RUNNING && ++steps < 10000);
+   CHECK(!data_transfer_window_is_reserved(dt) || released,
+         "still releases input before sink replay");
+   CHECK(st == IMAGE_LOADER_DONE
+         && rows_declined == 1 && image_loader_finish(l, &img)
+         && img.width == ref.width && img.height == ref.height
+         && ref.pixels && img.pixels
+         && !memcmp(ref.pixels, img.pixels, (size_t)img.width * img.height * 4),
+         "window replay preserves still pixels");
+   image_loader_free(l);
+   data_transfer_free(dt);
+   image_texture_free(&ref);
+   image_texture_free(&img);
+}
+
+static void check_webp_window(const uint8_t *src, size_t size)
+{
+   /* Place the profile and image beyond two reclaimable pages. */
+   size_t pad = 131072, len = size + pad;
+   uint8_t *data = (uint8_t*)calloc(len, 1);
+   if (!data) exit(2);
+   memcpy(data, src, 30);
+   exif32(data + 4, (unsigned)len - 8, 1);
+   memcpy(data + 30, "JUNK", 4);
+   exif32(data + 34, (unsigned)pad - 8, 1);
+   memcpy(data + 30 + pad, src + 30, size - 30);
+   check_still_window(IMAGE_TYPE_WEBP, data, len, src, size);
+   free(data);
+}
+
+static void check_raster_window(bool bmp, bool indexed)
+{
+   size_t header = bmp ? 54 : indexed ? 18 + 3 * 32768 : 18;
+   size_t len = header + 512 * 384 * (indexed ? 2 : 3);
+   uint8_t *data = (uint8_t*)calloc(len, 1);
+   size_t i;
+   enum image_type_enum type = bmp ? IMAGE_TYPE_BMP : IMAGE_TYPE_TGA;
+   if (!data) exit(2);
+   if (bmp)
+   {
+      memcpy(data, "BM", 2);
+      exif32(data + 2, (unsigned)len, 1);
+      data[10] = 54;
+      data[14] = 40;
+      exif32(data + 18, 512, 1);
+      exif32(data + 22, 384, 1);
+      data[26] = 1;
+      data[28] = 24;
+   }
+   else
+   {
+      data[1] = indexed;
+      data[2] = indexed ? 1 : 2;
+      if (indexed)
+      {
+         data[6] = 128;
+         data[7] = 24;
+      }
+      exif32(data + 12, 512 + (384u << 16), 1);
+      data[16] = indexed ? 16 : 24;
+   }
+   for (i = indexed ? 18 : header; i < len; i++)
+      data[i] = (uint8_t)((i * 73 + i / 513) & (indexed ? 127 : 255));
+   check_still_window(type, data, len, data, len);
+   free(data);
+}
+
 static void check_png_window(bool apng)
 {
    size_t len;
@@ -880,6 +992,12 @@ int main(void)
    image_texture_request_t req;
    image_loader_t *l;
 
+   check_webp_window(webp_lossy_p3, sizeof(webp_lossy_p3));
+   check_webp_window(webp_lossless_p3, sizeof(webp_lossless_p3));
+   check_gif_window();
+   check_raster_window(true, false);
+   check_raster_window(false, false);
+   check_raster_window(false, true);
    check_png_window(false);
    check_png_window(true);
    check_jpeg_previews(false);

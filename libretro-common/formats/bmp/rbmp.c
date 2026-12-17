@@ -1826,6 +1826,14 @@ void rbmp_set_avail(rbmp_t *rbmp, size_t avail)
    }
 }
 
+size_t rbmp_consumed(const rbmp_t *bmp)
+{
+   /* Header retries and nested decoders can still read the prefix. */
+   if (!bmp || bmp->phase == RBMP_PHASE_IDLE || bmp->phase == RBMP_PHASE_EMBED)
+      return 0;
+   return (size_t)(bmp->s.img_buffer - bmp->buff_data);
+}
+
 bool rbmp_need_more(rbmp_t *rbmp)
 {
    return rbmp && rbmp->need_more;

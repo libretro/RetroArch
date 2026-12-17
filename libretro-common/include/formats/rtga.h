@@ -54,6 +54,9 @@ void rtga_set_avail(rtga_t *rtga, size_t avail);
 
 /** True when the last rtga_process_image() stopped at the frontier
  * set by rtga_set_avail() rather than finishing. */
+/* Discard bytes before the result except the borrowed palette [lo, hi). */
+size_t rtga_consumed(const rtga_t *tga, size_t *lo, size_t *hi);
+
 bool rtga_need_more(rtga_t *rtga);
 
 int rtga_process_image(rtga_t *rtga, void **buf,
