@@ -5806,7 +5806,12 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
              * input itself, narrowed where it lies */
             const float *mix = own;
             if (carry && carry_at)
-               memmove(own, own + carry_at * 2, carry * 2 * sizeof(float));
+            {
+               if (rest)
+                  memmove(own, own + carry_at * 2, carry * 2 * sizeof(float));
+               else
+                  mix = own + carry_at * 2;
+            }
             out = carry;
             if (rest)
             {
@@ -5834,7 +5839,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
                      true, true);
             /* a tail narrowed late is in output_samples_int16, where the
              * whole would have been */
-            audio_driver_retain_output(audio_st, dev_float ? (const void*)own
+            audio_driver_retain_output(audio_st, dev_float ? (const void*)mix
                   : (const void*)audio_st->output_samples_int16, out, w);
             audio_driver_flush_offered(audio_st, out, w, fb);
             break;
