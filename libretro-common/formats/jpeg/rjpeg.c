@@ -6088,19 +6088,46 @@ bool rjpeg_need_more(const rjpeg_t *rjpeg)
    return rjpeg ? rjpeg->need_more : false;
 }
 
-size_t rjpeg_consumed(const rjpeg_t *r)
+size_t rjpeg_consumed_pinned(const rjpeg_t *r, size_t *lo, size_t *hi)
 {
    const rjpeg_jpeg *j;
-   const uint8_t *at;
+   size_t at;
    unsigned i;
+   bool pin = lo && hi && !*hi;
    if (!r || !r->iter_started || !(j = r->iter_j) || !j->progressive)
       return 0;
-   at = j->img_buffer;
-   /* Profile assembly still borrows these segments until resampling. */
+   at = (size_t)(j->img_buffer - j->img_buffer_original);
+   if (r->iter_resample_ready)
+   {
+      /* The transform now owns all it needs from the profile. */
+      if (lo && hi) *lo = *hi = 0;
+      return at;
+   }
    for (i = 0; i < j->icc_count; i++)
-      if (j->icc_at[i] && j->icc_at[i] < at)
-         at = j->icc_at[i];
-   return (size_t)(at - j->img_buffer_original);
+   {
+      size_t start, end;
+      if (!j->icc_at[i]) continue;
+      start = (size_t)(j->icc_at[i] - j->img_buffer_original);
+      end = start + j->icc_len[i];
+      if (pin)
+      {
+         /* Sequence numbers need not follow file order. */
+         if (!*hi || start < *lo) *lo = start;
+         if (end > *hi) *hi = end;
+      }
+      else if (!lo || !hi || start < *lo || end > *hi)
+      {
+         /* Never grow a pin across pages already discarded. Keep
+          * later APP2 segments in the moving window instead. */
+         if (start < at) at = start;
+      }
+   }
+   return at;
+}
+
+size_t rjpeg_consumed(const rjpeg_t *r)
+{
+   return rjpeg_consumed_pinned(r, NULL, NULL);
 }
 
 bool rjpeg_preview(const rjpeg_t *r, uint32_t *dst, unsigned *w, unsigned *h)

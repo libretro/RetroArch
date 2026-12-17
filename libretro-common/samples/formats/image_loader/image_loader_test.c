@@ -618,9 +618,10 @@ static int64_t jpeg_read(void *ud, uint64_t off, uint8_t *dst, size_t n)
    return (int64_t)n;
 }
 
-static void check_progressive_window(void)
+static void check_progressive_window(bool profile)
 {
    enum { WIDTH = 513, HEIGHT = 385 };
+   size_t extra = profile ? sizeof(jpg_rgb_p3_split) - sizeof(jpg_rgb) : 0;
    size_t cap = rjpeg_encode_bound(WIDTH, HEIGHT), n, i;
    uint8_t *buf = (uint8_t*)malloc(cap);
    uint8_t *src = (uint8_t*)malloc(WIDTH * HEIGHT);
@@ -639,10 +640,25 @@ static void check_progressive_window(void)
       src[i] = seed >> 24;
    }
    rjpeg_encoder_init(&e, 92);
-   n = rjpeg_encode_progressive(&e, buf, cap, WIDTH, HEIGHT,
+   n = rjpeg_encode_progressive(&e, buf + extra, cap - extra, WIDTH, HEIGHT,
          RJPEG_ENCODE_420, src, WIDTH, src, WIDTH, src, WIDTH);
+   if (extra && n)
+   {
+      CHECK(image_texture_load_buffer(&out, IMAGE_TYPE_JPEG, buf + extra, n),
+            "untagged comparison image");
+      /* Insert the three out-of-order APP2 segments after SOI. */
+      memcpy(buf, jpg_rgb_p3_split, 2);
+      memcpy(buf + 2, jpg_rgb_p3_split + 20, extra);
+      n += extra;
+   }
    CHECK(n > 131072 && image_texture_load_buffer(&ref, IMAGE_TYPE_JPEG, buf, n),
          "progressive reference spans multiple refills");
+   if (extra)
+   {
+      CHECK(ref.pixels && out.pixels && memcmp(ref.pixels, out.pixels, WIDTH * HEIGHT * 4),
+            "split P3 profile changes the reference pixels");
+      image_texture_free(&out);
+   }
    dt = data_transfer_open_window_reader(n, 0, jpeg_read, buf);
    rows_declined = 0;
    sink.finish = rows_decline;
@@ -652,7 +668,8 @@ static void check_progressive_window(void)
       st = image_loader_step_jpeg_window(l, dt, fake_now, fake_now_v + 2000);
       if (!preview.pixels && st == IMAGE_LOADER_RUNNING)
          image_loader_jpeg_preview(l, &preview);
-      if (preview.pixels && data_transfer_window_resident(dt) < 65536)
+      if (preview.pixels && !rows_declined
+            && data_transfer_window_resident(dt) < 65536)
          released = true;
    } while (st == IMAGE_LOADER_RUNNING && ++steps < 10000);
    CHECK(preview.pixels && preview.width == 65 && preview.height == 49,
@@ -681,7 +698,8 @@ int main(void)
    image_texture_request_t req;
    image_loader_t *l;
 
-   check_progressive_window();
+   check_progressive_window(false);
+   check_progressive_window(true);
    check_compressed_source();
    check_capped(png, len);
 

@@ -171,6 +171,7 @@ struct image_loader
 #ifdef HAVE_RJPEG
    data_transfer_t *jpeg_window;
    size_t jpeg_header;
+   size_t jpeg_pin_lo, jpeg_pin_hi;
 #endif
    size_t orientation_at;
    unsigned orientation;
@@ -384,6 +385,8 @@ static enum image_loader_state image_loader_rows_finish(image_loader_t *l)
    if (l->jpeg_window)
    {
       /* Sink declined the result. Restore the header before replay. */
+      data_transfer_window_pin(l->jpeg_window, 0, 0);
+      l->jpeg_pin_lo = l->jpeg_pin_hi = 0;
       data_transfer_window_rewind(l->jpeg_window);
       if (!data_transfer_window_extend(l->jpeg_window, l->jpeg_header))
          return IMAGE_LOADER_ERROR;
@@ -626,7 +629,18 @@ enum image_loader_state image_loader_step_jpeg_window(image_loader_t *l,
       return (l->state = IMAGE_LOADER_ERROR);
    if ((st == IMAGE_LOADER_WAIT || st == IMAGE_LOADER_RUNNING)
          && l->orientation_ready && !l->phase)
-      data_transfer_window_advance(dt, rjpeg_consumed((const rjpeg_t*)l->xfer));
+   {
+      size_t at = rjpeg_consumed_pinned((const rjpeg_t*)l->xfer,
+            &l->jpeg_pin_lo, &l->jpeg_pin_hi);
+      if (!data_transfer_window_pin(dt, l->jpeg_pin_lo, l->jpeg_pin_hi))
+         return (l->state = IMAGE_LOADER_ERROR);
+      data_transfer_window_advance(dt, at);
+   }
+   else if (l->jpeg_pin_hi)
+   {
+      data_transfer_window_pin(dt, 0, 0);
+      l->jpeg_pin_lo = l->jpeg_pin_hi = 0;
+   }
    return st == IMAGE_LOADER_WAIT ? IMAGE_LOADER_RUNNING : st;
 }
 
@@ -707,6 +721,10 @@ void *image_loader_detach_anim_stream(image_loader_t *l)
 
 static void image_loader_release(image_loader_t *l)
 {
+#ifdef HAVE_RJPEG
+   if (l->jpeg_pin_hi)
+      data_transfer_window_pin(l->jpeg_window, 0, 0);
+#endif
    if (l->xfer)
       image_transfer_free(l->xfer, l->type);
    /* After the transfer: the decoder reads the hooks until it goes */

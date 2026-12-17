@@ -68,6 +68,11 @@ bool rjpeg_need_more(const rjpeg_t *rjpeg);
  * keeping the base address stable. Other modes return zero. */
 size_t rjpeg_consumed(const rjpeg_t *r);
 
+/* Like rjpeg_consumed, except the caller must retain [lo, hi) even
+ * below the returned offset. Start both at zero and pass them back
+ * unchanged on each call. Both clear once the profile is consumed. */
+size_t rjpeg_consumed_pinned(const rjpeg_t *r, size_t *lo, size_t *hi);
+
 /* Coarse DC preview during progressive scans, before colour management.
  * Query with NULL, then supply w*h pixels before resuming the decoder.
  * Both dimensions are at most 512. */
