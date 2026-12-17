@@ -256,6 +256,7 @@ enum stack_kind
    STACK_STEREO,
    STACK_PRESET,
    STACK_STATE,
+   STACK_GL_EDGE,
    STACK_REPEAT,
    STACK_SRGB,
    STACK_HDR_RAW,
@@ -473,7 +474,7 @@ static const char *const stack_names[] = {
    "stack_crop", "stack_derived", "stack_over_game", "stack_over_art",
    "stack_turn", "stack_turn_back", "stack_upright_root", "stack_image_root",
    "stack_turn_aim", "stack_stereo", "stack_preset", "stack_state",
-   "stack_repeat", "stack_srgb", "stack_hdr_raw", "stack_hdr"
+   "stack_gl_edge", "stack_repeat", "stack_srgb", "stack_hdr_raw", "stack_hdr"
 };
 static enum stack_kind stack_kind;
 static struct retro_video_screen_image stack_images[RETRO_VIDEO_SCREENS_MAX];
@@ -1613,8 +1614,8 @@ void retro_set_environment(retro_environment_t cb)
         "|stack_placement|stack_absent|stack_layer_off|stack_crop|stack_derived"
         "|stack_over_game|stack_over_art|stack_turn|stack_turn_back"
         "|stack_upright_root|stack_image_root|stack_turn_aim"
-        "|stack_stereo|stack_preset|stack_state|stack_repeat|stack_srgb"
-        "|stack_hdr_raw|stack_hdr" },
+        "|stack_stereo|stack_preset|stack_state|stack_gl_edge|stack_repeat"
+        "|stack_srgb|stack_hdr_raw|stack_hdr" },
       { "video_views_test_image",
         "Image screen pixels; lend|copy" },
       { "video_views_test_image_sharp",
@@ -3130,7 +3131,12 @@ static void stack_colours(struct retro_video_view *v, uint32_t *c, unsigned n,
    else
       c[0] = 0x646464;
    c[n - 1] = 0x2864DC;
-   if (stack_kind == STACK_HDR || stack_kind == STACK_HDR_RAW)
+   if (stack_kind == STACK_GL_EDGE)
+   {
+      c[0] = 0x141414;
+      c[n - 1] = 0x1414C8;
+   }
+   else if (stack_kind == STACK_HDR || stack_kind == STACK_HDR_RAW)
       c[0] = stack_kind == STACK_HDR && frames_run > SCR_SWITCH_FRAME
          && !(status & RETRO_VIDEO_VIEWS_STATUS_BLEND_MULTIPLY)
          ? 0x646464 : 0xC8C8C8;
@@ -3306,6 +3312,12 @@ static void stack_add(struct retro_video_views *in, unsigned status)
                0, 0, 0, 0);
          stack_solid(3, xrgb, 0x00F0C814);
          count = 4;
+         break;
+      case STACK_GL_EDGE:
+         stack_rect(1, alpha, 0, 0.5f, 0.0f, 0.5f, 1.0f);
+         stack_rect(2, alpha, 1, 0.25f, 0.25f, 0.5f, 0.5f);
+         stack_image(2, argb, 0x80F00000, 0x0000F000,
+               0x800000F0, 0xFF14F0F0);
          break;
       case STACK_REPEAT:
          stack_rect(2, multiply, 0, frames_run > SCR_SWITCH_FRAME ? 0.5f : 0.0f,
@@ -3773,6 +3785,13 @@ void retro_run(void)
       if (i == 0 && screens_kind == SCREENS_STACK && stack_kind == STACK_STYLES)
          rect(v[i].x, v[i].y + v[i].height / 2, v[i].width / 4,
                v[i].height / 2, fw, fh, 0xDCDCDC);
+      if (screens_kind == SCREENS_STACK && stack_kind == STACK_GL_EDGE)
+      {
+         rect(v[i].x, v[i].y, v[i].width, 1, fw, fh,
+               i == 0 ? 0xF00000 : 0xF0F000);
+         rect(v[i].x, v[i].y + v[i].height - 1, v[i].width, 1, fw, fh,
+               i == 0 ? 0x00F000 : 0xF000F0);
+      }
       rect(v[i].x, v[i].y, 8, 8, fw, fh, COL_WHITE);
       if (vr && v[i].eye != RETRO_VIDEO_VIEW_EYE_NONE)
          frame_tag(&v[i], fw, fh);
