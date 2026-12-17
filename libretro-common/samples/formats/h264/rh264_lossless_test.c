@@ -435,6 +435,8 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
    int mbaff = mbaff_mode != 0, field_pair = mbaff_mode >= 2 && mbaff_mode != 8;
    int predict_pair = mbaff_mode >= 3, filter_pair = mbaff_mode >= 4 && mbaff_mode <= 6;
    int two_slices = mbaff_mode >= 5, mixed_pairs = mbaff_mode >= 7;
+   int first_idc = mbaff_mode == 7 ? 2 : !filter_pair;
+   int second_idc = mbaff_mode == 7 ? 1 : (mbaff_mode == 5 ? 0 : 2);
    int ok = 1;
 
    bw_fixed(&w, 244, 8); bw_fixed(&w, 0, 8); bw_fixed(&w, 10, 8);
@@ -456,8 +458,8 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
    bw_fixed(&w, 0, 4); /* frame_num */
    if (mbaff) bw_bit(&w, 0); /* frame picture */
    bw_ue(&w, 0); bw_fixed(&w, 0, 2);
-   bw_se(&w, 0); bw_ue(&w, !filter_pair);
-   if (filter_pair) { bw_se(&w, 2); bw_se(&w, 2); }
+   bw_se(&w, 0); bw_ue(&w, first_idc);
+   if (first_idc != 1) { bw_se(&w, 2); bw_se(&w, 2); }
    if (mbaff) bw_bit(&w, field_pair); /* mb_field_decoding_flag */
    for (mb = 0; mb <= mbaff; mb++)
    {
@@ -488,8 +490,8 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
          n += finish_pcm_nal(&w, au + n, 0x65);
          bw_ue(&w, 1); bw_ue(&w, 2); bw_ue(&w, 0); /* second pair, I slice */
          bw_fixed(&w, 0, 5); bw_ue(&w, 0); bw_fixed(&w, 0, 2);
-         bw_se(&w, 0); bw_ue(&w, mixed_pairs ? 1 : (mbaff_mode == 5 ? 0 : 2));
-         if (filter_pair) { bw_se(&w, 5); bw_se(&w, 5); }
+         bw_se(&w, 0); bw_ue(&w, second_idc);
+         if (second_idc != 1) { bw_se(&w, 5); bw_se(&w, 5); }
       }
       bw_bit(&w, !mixed_pairs || !field_pair); /* second pair's coding mode */
       for (mb = 0; mb < 2; mb++)
