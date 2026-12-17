@@ -389,6 +389,7 @@ static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
       unsigned latency, bool float_fmt, const char *dev_id)
 {
    uint64_t slot_frames;
+   HRESULT hr;
    int32_t idx_found        = -1;
    WAVEFORMATEXTENSIBLE desired_wf;
    struct string_list *list = NULL;
@@ -494,25 +495,25 @@ static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
       if (dev_id && list && idx_found >= 0 && (size_t)idx_found < list->size)
          temp = utf8_to_utf16_string_alloc((const char*)list->elems[idx_found].userdata);
 
-      if (FAILED(IXAudio2_CreateMasteringVoice(handle->pXAudio2,
+      hr = IXAudio2_CreateMasteringVoice(handle->pXAudio2,
                   &handle->pMasterVoice, channels, *rate, 0,
-                  (LPCWSTR)(uintptr_t)temp, NULL, AudioCategory_GameEffects)))
-      {
-         free(temp);
-         goto error;
-      }
-      if (temp)
-         free(temp);
+                  (LPCWSTR)(uintptr_t)temp, NULL, AudioCategory_GameEffects);
+      free(temp);
    }
 #else
    if (idx_found == -1)
       idx_found = 0;
    /* FIXME 2.7: idx_found order depends on OS default device,
     * therefore index can be correct only by accident */
-   if (FAILED(IXAudio2_CreateMasteringVoice(handle->pXAudio2,
-               &handle->pMasterVoice, channels, *rate, 0, idx_found, NULL)))
-      goto error;
+   hr = IXAudio2_CreateMasteringVoice(handle->pXAudio2,
+               &handle->pMasterVoice, channels, *rate, 0, idx_found, NULL);
 #endif
+   if (FAILED(hr))
+   {
+      RARCH_ERR("[XAudio2] CreateMasteringVoice failed at %u Hz, %u channels (HRESULT 0x%08lx).\n",
+            *rate, channels, (unsigned long)hr);
+      goto error;
+   }
 
    if (FAILED(IXAudio2_CreateSourceVoice(handle->pXAudio2,
                &handle->pSourceVoice, &desired_wf.Format,

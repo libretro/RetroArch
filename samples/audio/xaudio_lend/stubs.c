@@ -1,5 +1,6 @@
 /* The parts of RetroArch audio/drivers/xaudio.c reaches for. */
 #include <stdarg.h>
+#include <stdio.h>
 #include <string.h>
 #include <windows.h>
 #include "configuration.h"
@@ -8,7 +9,13 @@
 
 void RARCH_LOG(const char *f, ...)  { (void)f; }
 void RARCH_WARN(const char *f, ...) { (void)f; }
-void RARCH_ERR(const char *f, ...)  { (void)f; }
+void RARCH_ERR(const char *f, ...)
+{
+   va_list args;
+   va_start(args, f);
+   vfprintf(stderr, f, args);
+   va_end(args);
+}
 void RARCH_DBG(const char *f, ...)  { (void)f; }
 
 static audio_driver_state_t audio_state;
