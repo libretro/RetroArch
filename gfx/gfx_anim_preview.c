@@ -546,17 +546,16 @@ bool gfx_anim_preview_feed(gfx_anim_preview_t *p)
       }
       if (anchor > floor_off && anchor - floor_off < margin)
          margin = anchor - floor_off;
-      /* Target the frame end even when it exceeds lookahead. WebP
-       * and movie decoders can wait between bounded refills. APNG
-       * still needs its whole frame before the next decode call. */
+      /* Target the frame end even when it exceeds lookahead. APNG,
+       * WebP and movie decoders can wait between bounded refills. */
       image_transfer_anim_stream_next_span(p->stream, p->type,
             &span_lo, &span_hi);
       if (span_hi > span_lo && span_hi > anchor && span_hi - anchor > ahead)
       {
          ahead  = span_hi - anchor;
-         /* Movie packets and WebP frames can wait for bounded reads. */
+         /* Movie packets, APNG and WebP frames can wait for bounded reads. */
          budget = (p->type == IMAGE_TYPE_WEBM || p->type == IMAGE_TYPE_MP4
-               || p->type == IMAGE_TYPE_WEBP)
+               || p->type == IMAGE_TYPE_WEBP || p->type == IMAGE_TYPE_PNG)
             ? GFX_ANIM_PREVIEW_FEED_BUDGET : 0;
       }
       /* The paced budget is sized for a decoder that takes one sample
@@ -597,7 +596,7 @@ bool gfx_anim_preview_feed(gfx_anim_preview_t *p)
          else if (p->feed_res_hi <= anchor)
             budget = 0;
       }
-      if (demand_jump || (p->type == IMAGE_TYPE_WEBP
+      if (demand_jump || ((p->type == IMAGE_TYPE_WEBP || p->type == IMAGE_TYPE_PNG)
                && image_transfer_anim_stream_waiting(p->stream, p->type)))
          budget = GFX_ANIM_PREVIEW_FEED_BUDGET;
       p->feed_tell = anchor;
@@ -635,7 +634,7 @@ const uint32_t *gfx_anim_preview_next(gfx_anim_preview_t *p,
    {
       size_t before;
       frame = image_transfer_anim_stream_next(p->stream, p->type, &d);
-      if (frame || !p->windowed || p->type != IMAGE_TYPE_WEBP
+      if (frame || !p->windowed || (p->type != IMAGE_TYPE_WEBP && p->type != IMAGE_TYPE_PNG)
             || !image_transfer_anim_stream_waiting(p->stream, p->type))
          break;
       before = p->feed_res_hi;

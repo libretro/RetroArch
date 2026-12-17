@@ -4826,6 +4826,43 @@ void rpng_free(rpng_t *rpng)
    free(rpng);
 }
 
+/* APNG supplies the chunk boundaries. Drain each borrowed slice before
+ * replacing its descriptor, preserving filter state and inflate history. */
+int rpng_process_slice(rpng_t *r, const uint8_t *base, size_t off,
+      uint32_t size, bool final, void **pixels, bool rgba)
+{
+   unsigned w, h;
+   if (r->pixels_done)
+      return IMAGE_PROCESS_END;
+   if (size)
+   {
+      r->idat_base  = base;
+      r->idat_buf.n = 0;
+      if (!rpng_idat_append_span(&r->idat_buf, off, size))
+         return IMAGE_PROCESS_ERROR;
+      if (r->process)
+      {
+         r->process->span_idx = r->process->span_pos = 0;
+         r->process->avail_in = size;
+      }
+   }
+   else if (!r->process)
+      return IMAGE_PROCESS_ERROR;
+
+   while (final || !r->process || r->process->avail_in ||
+         !r->process->avail_out ||
+         (r->process->flags & RPNG_PROCESS_FLAG_INFLATE_INITIALIZED))
+   {
+      int ret = rpng_process_image(r, pixels,
+            (size_t)(r->buff_end - r->buff_start) + 1, &w, &h, rgba);
+      if (ret == IMAGE_PROCESS_END)
+         r->pixels_done = true;
+      if (ret != IMAGE_PROCESS_NEXT)
+         return ret;
+   }
+   return IMAGE_PROCESS_WAIT;
+}
+
 /* The compressed image data, given as payload spans of another buffer
  * instead of IDAT chunks in this one.  For APNG: each frame is decoded
  * as a PNG made of the file's IHDR (with the frame's size), PLTE and

@@ -216,6 +216,105 @@ static void fallback(const unsigned char *blob, size_t len)
    for (i = 0; i < 3; i++) CHECK(rpng_apng_stream_next(s, &duration));
    rpng_apng_stream_close(s);
 }
+static void bytewise(const uint8_t *src, size_t len)
+{
+   uint8_t *buf = (uint8_t*)malloc(len);
+   rpng_apng_stream_t *ref = rpng_apng_stream_open(src, len);
+   rpng_apng_stream_t *s = NULL;
+   size_t avail, retired = 0;
+   int count = 0, waits = 0;
+   const uint32_t *shown = NULL;
+   uint32_t saved[16];
+   CHECK(buf && ref);
+   memset(buf, 0xa5, len);
+   for (avail = 1; avail <= len; avail++)
+   {
+      int da, db, need;
+      const uint32_t *a, *b;
+      size_t used;
+      buf[avail - 1] = src[avail - 1];
+      if (!s)
+         s = rpng_apng_stream_open_avail(buf, len, avail, &need);
+      if (!s)
+         continue;
+      rpng_apng_stream_set_avail(s, avail);
+      a = rpng_apng_stream_next(s, &da);
+      used = rpng_apng_stream_consumed(s);
+      CHECK(used >= retired && used <= avail);
+      if (!a)
+      {
+         CHECK(rpng_apng_stream_waiting(s) == (count < 3));
+         if (shown)
+            CHECK(!memcmp(saved, shown, sizeof(saved)));
+         if (count && used > retired)
+            waits++;
+      }
+      else
+      {
+         b = rpng_apng_stream_next(ref, &db);
+         CHECK(b && da == db && !memcmp(a, b, sizeof(saved)));
+         CHECK(!rpng_apng_stream_waiting(s));
+         shown = a;
+         memcpy(saved, a, sizeof(saved));
+         count++;
+      }
+      memset(buf + retired, 0xa5, used - retired);
+      retired = used;
+   }
+   CHECK(count == 3 && waits > 1);
+   rpng_apng_stream_close(s);
+   rpng_apng_stream_close(ref);
+   free(buf);
+}
+
+/* Split the last 58-byte compressed payload after one byte, inside
+ * the zlib header. The two fdAT chunks carry sequence numbers 4 and 5. */
+static void split_frame(void)
+{
+   static const uint8_t insert[] = {
+      0xd2, 0x00, 0x4a, 0xe7,
+      0, 0, 0, 61, 'f', 'd', 'A', 'T', 0, 0, 0, 5
+   };
+   static const uint8_t crc[] = { 0x4d, 0x7f, 0x79, 0x37 };
+   uint8_t buf[sizeof(rgba) + sizeof(insert)];
+   size_t at = sizeof(rgba) - 12 - 4 - 57;
+   memcpy(buf, rgba, at);
+   buf[at - 10] = 5;
+   memcpy(buf + at, insert, sizeof(insert));
+   memcpy(buf + at + sizeof(insert), rgba + at, sizeof(rgba) - at);
+   memcpy(buf + sizeof(buf) - 16, crc, sizeof(crc));
+   bytewise(buf, sizeof(buf));
+}
+
+static void resume_output(void)
+{
+   uint32_t out[32];
+   int d, expected;
+   unsigned y;
+   const uint32_t *frame;
+   rpng_apng_stream_t *s = rpng_apng_stream_open(rgba, sizeof(rgba));
+   rpng_apng_stream_t *ref = rpng_apng_stream_open(rgba, sizeof(rgba));
+   CHECK(s && ref);
+   rpng_apng_stream_set_avail(s, rpng_apng_stream_media_floor(s) + 20);
+   CHECK(!rpng_apng_stream_next(s, &d) && rpng_apng_stream_waiting(s));
+   rpng_apng_stream_rewind(s);
+   CHECK(!rpng_apng_stream_waiting(s));
+   CHECK(!rpng_apng_stream_next(s, &d) && rpng_apng_stream_waiting(s));
+   CHECK(rpng_apng_stream_set_argb(s, 1) && rpng_apng_stream_set_argb(ref, 1));
+   CHECK(rpng_apng_stream_set_output_stride(s, out, 8));
+   memset(out, 0xff, sizeof(out));
+   rpng_apng_stream_set_avail(s, sizeof(rgba));
+   frame = rpng_apng_stream_next(ref, &expected);
+   CHECK(frame && rpng_apng_stream_next(s, &d) == out && d == expected);
+   for (y = 0; y < 4; y++)
+   {
+      CHECK(!memcmp(out + 8*y, frame + 4*y, 4 * sizeof(*out)));
+      CHECK(out[8*y + 4] == 0xffffffffu);
+   }
+   rpng_apng_stream_close(s);
+   rpng_apng_stream_close(ref);
+}
+
 static void progressive(void)
 {
    uint32_t out[32];
@@ -300,6 +399,15 @@ int main(void)
    }
    fallback(over, sizeof(over)); fallback(previous, sizeof(previous));
    fallback(partial, sizeof(partial)); progressive();
+   resume_output();
+   split_frame();
+   bytewise(rgba, sizeof(rgba));
+   bytewise(adam7, sizeof(adam7));
+   bytewise(palette, sizeof(palette));
+   bytewise(over, sizeof(over));
+   bytewise(previous, sizeof(previous));
+   bytewise(partial, sizeof(partial));
+
 #ifdef HAVE_THREADS
    worker(rgba, sizeof(rgba), 1); worker(palette, sizeof(palette), 1);
    worker(over, sizeof(over), 0); worker(previous, sizeof(previous), 0);
