@@ -1922,6 +1922,7 @@ static ssize_t tinyalsa_write(void *data, const void *buf, size_t len)
    size_t   frames  = len * 8 / ea->frame_bits;
    size_t   written = 0;
    size_t   staged  = 0;
+   unsigned waits   = 0;
    const uint8_t *next_staged = NULL;
 
    while (frames)
@@ -1949,10 +1950,10 @@ static ssize_t tinyalsa_write(void *data, const void *buf, size_t len)
       {
          if (errno == EAGAIN)
          {
-            if (ea->nonblock)
+            /* A ready or interrupted poll need not lead to a transfer.
+             * Bound consecutive waits and renew the budget on progress. */
+            if (ea->nonblock || waits++ >= 8)
                break;
-            /* Blocking: wait for the device to free a period, and
-             * come back short rather than spinning if it does not. */
             {
                struct pollfd pfd;
                int           pr;
@@ -1984,6 +1985,7 @@ static ssize_t tinyalsa_write(void *data, const void *buf, size_t len)
       }
       if (x.result <= 0)
          break;
+      waits = 0;
       if (staged)
       {
          staged      -= x.result;

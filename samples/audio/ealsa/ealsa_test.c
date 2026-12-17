@@ -463,6 +463,17 @@ int main(void)
             "the write stopped at the first of three signals (%u poll(s))",
             ealsa_mock_polls() - before);
 
+      /* Only one frame fits. Repeated writable notifications for the
+       * now-full device must hand the accepted prefix back to the caller. */
+      ealsa_mock_freeze(0);
+      ealsa_mock_drain(1);
+      ealsa_mock_inject_ready(32);
+      before = ealsa_mock_polls();
+      w = drv->write(h, frame, chunk);
+      CHECK(w == (ssize_t)(2 * sizeof(float)), "stale readiness: %ld bytes", (long)w);
+      CHECK(ealsa_mock_polls() - before == 8,
+            "stale readiness: %u consecutive waits", ealsa_mock_polls() - before);
+
       /* The first write on a started device reports what it took, or
        * the caller sends the opening chunk twice. */
       ealsa_mock_reset(&c);
