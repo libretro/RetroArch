@@ -61,8 +61,12 @@ static int ac3_retry(IAudioRenderClient *renderer)
    SetEvent(w.write_event);
    passed = passed && wasapi_write(&w, input, w.ac3_frame_size) == 0 &&
          !memcmp(period, first, sizeof(period));
+   /* The ring has half a burst free, but the partial PCM block already
+    * accounts for all that room. Only another device period frees input. */
+   passed = passed && wasapi_write_avail(&w) == 0;
    SetEvent(w.write_event);
-   passed = passed && audio_wasapi.write_begin(&w, w.ac3_frame_size, &region) == w.ac3_frame_size &&
+   passed = passed && audio_wasapi.wait_writable(&w, w.ac3_frame_size) == w.ac3_frame_size &&
+         audio_wasapi.write_begin(&w, w.ac3_frame_size, &region) == w.ac3_frame_size &&
          region == accumulator + 1535 * 2;
    if (passed)
       memset(region, 0, w.ac3_frame_size);

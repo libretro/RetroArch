@@ -3284,7 +3284,6 @@ static size_t wasapi_write_avail(void *wh)
 
    if (w->flags & WASAPI_FLG_EXCLUSIVE)
    {
-      size_t room = wasapi_ring_room(w);
       if (w->ac3)
       {
          /* In the frontend's frames: the buffer's frames less those in
@@ -3298,6 +3297,7 @@ static size_t wasapi_write_avail(void *wh)
       }
       /* the fifo as rate control knows it: without the pass room */
       {
+         size_t room = wasapi_ring_room(w);
          size_t pass = (size_t)retro_atomic_load_acquire_size(&w->fifo_pass_room);
          return room > pass ? room - pass : 0;
       }
@@ -3439,23 +3439,27 @@ static size_t wasapi_wait_writable(void *wh, size_t len)
       return w->ac3 ? wasapi_write_avail(w) : room;
    }
 #else
-   while (!wasapi_ring_room(w))
+   if (w->flags & WASAPI_FLG_EXCLUSIVE)
    {
-      if (w->flags & WASAPI_FLG_EXCLUSIVE)
-      {
+      size_t room;
+      /* AC-3 input includes the partial encoder block. Carrier ring
+       * space alone can remain positive while input room is zero. */
+      while (!(room = wasapi_write_avail(w)))
          if (wasapi_drain_exclusive(w, WASAPI_TIMEOUT) != S_OK)
             return 0;
-      }
-      else
+      return room;
+   }
+   if (!wasapi_ring_room(w))
+   {
+      size_t engine_room, ring_room;
+      do
       {
-         size_t engine_room, ring_room;
          if (WaitForSingleObject(w->write_event, WASAPI_TIMEOUT) != WAIT_OBJECT_0 ||
                !wasapi_push_sh(w, &engine_room))
             return 0;
          ring_room = wasapi_ring_room(w);
-         if (ring_room)
-            return ring_room + engine_room;
-      }
+      } while (!ring_room);
+      return ring_room + engine_room;
    }
    (void)len;
    return wasapi_write_avail(w);
