@@ -3973,17 +3973,6 @@ static bool audio_driver_mixer_use_s16(bool is_float)
  * scratch, then fold onto the active buffer so nothing is ever dropped.  They
  * are gated by audio_mixer_has_{float,s16}_voices() so the common single-
  * format case skips them entirely. */
-static void audio_mixer_fold_s16_voices_into_float(float *dst,
-      int16_t *scratch, unsigned frames, float gain, bool override)
-{
-   unsigned k;
-   unsigned total = frames * 2;
-   memset(scratch, 0, total * sizeof(int16_t));
-   audio_mixer_mix_s16(scratch, frames, GAIN_TO_Q16(gain), override);
-   for (k = 0; k < total; k++)
-      dst[k] += (float)scratch[k] * (1.0f / 0x8000);
-}
-
 static void audio_mixer_fold_float_voices_into_s16(int16_t *dst,
       float *scratch, unsigned frames, float gain, bool override)
 {
@@ -4880,11 +4869,11 @@ static void audio_driver_flush_finish(audio_driver_state_t *audio_st,
        * the clamp inside audio_mixer_mix covers them.  output_samples_int16
        * is unused until the float->s16 driver conversion further on. */
       if (audio_mixer_has_s16_voices())
-         audio_mixer_fold_s16_voices_into_float(
+         audio_mixer_mix_s16_into_float(
                out_f,
                audio_st->output_samples_int16,
                (unsigned)frames,
-               mixer_gain, override);
+               GAIN_TO_Q16(mixer_gain), override);
       audio_mixer_mix(out_f, frames, mixer_gain, override);
    }
 #endif
@@ -5441,10 +5430,10 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
                 * covers them.  output_samples_int16 is free here -- the game
                 * s16 was already converted to float above. */
                if (audio_mixer_has_s16_voices())
-                  audio_mixer_fold_s16_voices_into_float(
+                  audio_mixer_mix_s16_into_float(
                         out_f,
                         audio_st->output_samples_int16, out_frames,
-                        mixer_gain, override);
+                        GAIN_TO_Q16(mixer_gain), override);
                audio_mixer_mix(out_f,
                      out_frames, mixer_gain, override);
             }

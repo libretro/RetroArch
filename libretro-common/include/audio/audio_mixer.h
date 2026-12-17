@@ -275,6 +275,11 @@ void audio_mixer_mix_s16(int16_t* buffer, size_t num_frames,
 void audio_mixer_mix_s16_over(int16_t *dst, const int16_t *base,
       size_t num_frames, int32_t gain_override, bool override);
 
+/* Mix the signed voices into frames * 2 caller-owned scratch samples,
+ * then add their saturated sum to the stereo float destination. */
+void audio_mixer_mix_s16_into_float(float *dst, int16_t *scratch,
+      unsigned frames, int32_t gain_override, bool override);
+
 bool audio_mixer_has_float_voices(void);
 
 bool audio_mixer_has_s16_voices(void);
