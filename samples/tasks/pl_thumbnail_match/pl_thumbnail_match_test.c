@@ -3903,6 +3903,13 @@ static void lane_repeated_database(void)
       pl_thumb_match_select_rdb(m);
       CHECK(m->want_begin == (i ? i + 4 : 0) && m->want_end == i + 5,
             "database %u has its own sorted range", (unsigned)i);
+      CHECK(m->want_crc == (i ? m->want_begin : 2),
+            "mixed and CRC-only ranges split at first CRC");
+      if (!i)
+         CHECK(pl_thumb_match_find_anchor(m, &entries[1].anchor) == &entries[1].anchor
+               && pl_thumb_match_find_anchor(m, &entries[3].anchor) == &entries[3].anchor
+               && pl_thumb_match_find_anchor(m, &entries[6].anchor) == &entries[6].anchor,
+               "prefix serials and last CRC remain searchable");
       CHECK(pl_thumb_match_find_anchor(m, &entries[0].anchor)
             == (i ? NULL : &entries[0].anchor),
             "only first database sees its CRC");
@@ -3917,10 +3924,11 @@ static void lane_repeated_database(void)
    pl_thumb_match_select_rdb(m);
    m->cur_rdb = 1;
    pl_thumb_match_rdb(m);
-   CHECK(m->cur_rdb == 2 && !m->scan && m->want_begin == 1 && m->want_end == 1,
+   CHECK(m->cur_rdb == 2 && !m->scan && m->want_begin == 1
+         && m->want_crc == 1 && m->want_end == 1,
          "skip an empty database range");
    pl_thumb_match_select_rdb(m);
-   CHECK(m->want_begin == 1 && m->want_end == 2
+   CHECK(m->want_begin == 1 && m->want_crc == 2 && m->want_end == 2
          && pl_thumb_match_find_anchor(m, &entries[3].anchor) == &entries[3].anchor,
          "serial-only range after an empty database");
    m->rdb_count = 4;

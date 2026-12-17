@@ -195,6 +195,7 @@ typedef struct pl_thumb_match
    gfx_thumbnail_match_sort_t sort;
    size_t want_count;
    size_t want_begin;
+   size_t want_crc; /* First CRC after the current database's serials. */
    size_t want_end;
    size_t hit_count;
    size_t hit_cap;
@@ -301,7 +302,7 @@ static void pl_thumb_match_drop_rdbs(pl_thumb_match_t *m)
       free((void*)m->want);
    m->want       = NULL;
    m->want_count = 0;
-   m->want_begin = m->want_end = 0;
+   m->want_begin = m->want_crc = m->want_end = 0;
    if (m->system_art != &m->first_art)
       free(m->system_art);
    m->system_art = NULL;
@@ -849,14 +850,52 @@ static void pl_thumb_match_select_rdb(pl_thumb_match_t *m)
             hi = mid;
       }
    m->want_end = hi;
+
+   /* Serials have CRC zero. Only mixed databases need a second search. */
+   lo = m->want_begin;
+   if (lo < hi && !m->want[lo]->crc)
+   {
+      if (!m->want[hi - 1]->crc)
+         lo = hi;
+      else
+         while (lo < hi)
+         {
+            size_t mid = lo + (hi - lo) / 2;
+            if (m->want[mid]->crc)
+               hi = mid;
+            else
+               lo = mid + 1;
+         }
+   }
+   m->want_crc = lo;
 }
 
 static const pl_thumb_match_anchor_t *pl_thumb_match_find_anchor(
       const pl_thumb_match_t *m,
       const pl_thumb_match_anchor_t *a)
 {
-   size_t lo = m->want_begin;
-   size_t hi = m->want_end;
+   size_t lo, hi;
+   if (a->rdb != m->cur_rdb)
+      return NULL;
+   if (a->crc)
+   {
+      lo = m->want_crc;
+      hi = m->want_end;
+      while (lo < hi)
+      {
+         size_t mid = lo + (hi - lo) / 2;
+         uint32_t crc = m->want[mid]->crc;
+         if (crc == a->crc)
+            return m->want[mid];
+         if (crc < a->crc)
+            lo = mid + 1;
+         else
+            hi = mid;
+      }
+      return NULL;
+   }
+   lo = m->want_begin;
+   hi = m->want_crc;
    while (lo < hi)
    {
       size_t mid = lo + (hi - lo) / 2;
@@ -992,10 +1031,9 @@ static void pl_thumb_match_rdb(pl_thumb_match_t *m)
       /* The scan reads through a stream of its own */
       if (db && libretrodb_open(m->rdbs[m->cur_rdb], db, false) == 0)
       {
-         /* Zero CRCs denote serials and sort before every CRC. */
          m->scan = libretrodb_scan_begin(db,
-               m->want[m->want_end - 1]->crc ? "crc" : NULL,
-               m->want[m->want_begin]->crc ? NULL : "serial", NULL, "name");
+               m->want_crc < m->want_end ? "crc" : NULL,
+               m->want_begin < m->want_crc ? "serial" : NULL, NULL, "name");
          libretrodb_close(db);
       }
       libretrodb_free(db);
