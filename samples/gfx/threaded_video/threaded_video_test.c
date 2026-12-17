@@ -9790,6 +9790,84 @@ static void pool_slots(thread_video_t *thr, int m, void *buffer)
    retro_atomic_store_release_int(&thr->frame.mem[other].busy, 1);
 }
 
+/* Capture the actual worker input for a crop that ends on the last
+ * byte of a host loan. The source pitch includes one skipped pixel. */
+static struct
+{
+   unsigned calls, bpp;
+   bool matched;
+} crop_tail;
+
+static bool crop_tail_frame(void *data, const void *frame,
+      unsigned dims, uint64_t count, unsigned pitch, const char *msg,
+      video_frame_info_t *info)
+{
+   unsigned i;
+   const uint8_t *pixels = (const uint8_t*)frame;
+   if (!pixels || count != 12345)
+      return true;
+   crop_tail.calls++;
+   crop_tail.matched = dims == VIDEO_SCALE_PACK(3, 4)
+      && pitch == 3 * crop_tail.bpp;
+   for (i = 0; crop_tail.matched && i < 4 * pitch; i++)
+      if (pixels[i] != (uint8_t)((i / pitch * 4 + 1) * crop_tail.bpp + i % pitch))
+         crop_tail.matched = false;
+   return true;
+}
+
+static void framebuffer_crop_tail(video_driver_state_t *video, thread_video_t *thr)
+{
+   const video_driver_t *saved = thr->driver;
+   video_driver_t probe = *saved;
+   video_frame_info_t info;
+   struct retro_framebuffer fb;
+   size_t size = thr->frame.buffer_size;
+   size_t capacity = thr->frame.pixel_capacity;
+   unsigned i, pass;
+   bool granted;
+
+   /* The null driver exercises host loans without device-specific maps. */
+   if (strcmp(saved->ident, "null") != 0)
+      return;
+   crop_tail.bpp = thr->info.source_fp16 ? 8 : (thr->info.rgb32 ? 4 : 2);
+   thr->frame.pixel_capacity = 16;
+   thr->frame.buffer_size = 16 * crop_tail.bpp;
+   memset(&fb, 0, sizeof(fb));
+   fb.width = fb.height = 4;
+   fb.access_flags = RETRO_MEMORY_ACCESS_WRITE;
+   granted = video->poke->get_current_software_framebuffer(thr, &fb);
+   CHECK(granted && fb.pitch == 4 * crop_tail.bpp,
+         "cropped host frame: 4x4 loan unavailable");
+   if (granted && fb.pitch == 4 * crop_tail.bpp)
+   {
+      uint8_t *loan = (uint8_t*)fb.data;
+      for (i = 0; i < thr->frame.buffer_size; i++)
+         loan[i] = (uint8_t)i;
+      probe.frame = crop_tail_frame;
+      set_driver(thr, &probe);
+      memset(&info, 0, sizeof(info));
+      video_driver_build_info(&info);
+      info.threaded_display_pacing = false;
+      for (pass = 0; pass < 2; pass++)
+      {
+         crop_tail.calls = 0;
+         crop_tail.matched = false;
+         info.frame_repeat = pass != 0;
+         harness_frame_stamp(&info);
+         video->current_video->frame(thr, loan + crop_tail.bpp,
+               VIDEO_SCALE_PACK(3, 4), 12345, (unsigned)fb.pitch, NULL, &info);
+         video_thread_wait_idle();
+         CHECK(crop_tail.calls && crop_tail.matched,
+               "cropped host frame: wrong worker pixels or layout on pass %u", pass);
+      }
+      for (i = 0; i < thr->frame.buffer_size; i++)
+         CHECK(loan[i] == (uint8_t)i, "cropped host frame: loan byte %u changed", i);
+      set_driver(thr, saved);
+   }
+   thr->frame.buffer_size = size;
+   thr->frame.pixel_capacity = capacity;
+}
+
 static void lane_cached_framebuffer(void)
 {
    video_driver_state_t *video_st = video_state_get_ptr();
@@ -9812,6 +9890,7 @@ static void lane_cached_framebuffer(void)
    CHECK(!thr->frame.mem_busy, "synthetic framebuffer pool needs an idle driver");
    if (thr->frame.mem_busy)
       return;
+   framebuffer_crop_tail(video_st, thr);
    memcpy(saved_mem, thr->frame.mem, sizeof(saved_mem));
    saved_spare = thr->frame.spare;
    saved_spare_mem = thr->frame.spare_mem;
