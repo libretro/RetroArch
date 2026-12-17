@@ -141,7 +141,7 @@ typedef struct
    uint64_t entry_offset;  /* local header of the entry in hand */
    uint64_t boffset, csize, usize;
    uint64_t out_off;       /* bytes of output produced so far */
-   size_t   win_len;       /* size of decompressed_data */
+   size_t   win_len;       /* output window or stored write limit */
    size_t   win_pos;       /* bytes of it filled (rinflate) */
    uint32_t entry_crc;     /* central-directory CRC of the entry in hand */
    uint32_t expect_crc;    /* CRC the member in progress has to match */
@@ -264,17 +264,23 @@ static void zip_context_reset_member(zip_context_t *zip_context)
    }
 }
 
+static bool zip_reserve_input(uint8_t **buf, size_t *capacity, size_t len)
+{
+   if (*capacity >= len)
+      return true;
+   free(*buf);
+   *capacity = 0;
+   if (!(*buf = (uint8_t*)malloc(len)))
+      return false;
+   *capacity = len;
+   return true;
+}
+
 static bool zip_context_reserve_tmpbuf(zip_context_t *zip_context,
       size_t len)
 {
-   if (zip_context->tmpbuf_len >= len)
-      return true;
-   free(zip_context->tmpbuf);
-   zip_context->tmpbuf_len = 0;
-   if (!(zip_context->tmpbuf = (uint8_t*)malloc(len)))
-      return false;
-   zip_context->tmpbuf_len = len;
-   return true;
+   return zip_reserve_input(&zip_context->tmpbuf,
+         &zip_context->tmpbuf_len, len);
 }
 
 #ifdef HAVE_RBZIP2
@@ -308,14 +314,22 @@ static bool zip_bzip2_fill(struct file_archive_transfer *state,
  * the next call on @f. Callers keep @len to a slice whose output is
  * still in cache for the CRC. */
 static int64_t zip_member_input(RFILE *f, int64_t off, int64_t len,
-      uint8_t *buf, const uint8_t **ptr)
+      uint8_t **buf, size_t *capacity, const uint8_t **ptr)
 {
    int64_t rd;
-   filestream_seek(f, off, RETRO_VFS_SEEK_POSITION_START);
+   if (!len)
+   {
+      *ptr = (const uint8_t*)"";
+      return 0;
+   }
+   if (filestream_seek(f, off, RETRO_VFS_SEEK_POSITION_START) < 0)
+      return -1;
    if ((rd = filestream_view(f, len, ptr)) > 0)
       return rd;
-   *ptr = buf;
-   return filestream_read(f, buf, len);
+   if (!zip_reserve_input(buf, capacity, (size_t)len))
+      return -1;
+   *ptr = *buf;
+   return filestream_read(f, *buf, len);
 }
 
 #if defined(ZIP_HAVE_ZSTD) || defined(HAVE_RBZIP2)
@@ -567,6 +581,11 @@ static bool zlib_stream_decompress_data_to_file_init(
    }
 #endif
 
+   /* Stored output goes straight from a view to the sink. Only a
+    * stream that cannot lend bytes needs scratch, allocated on read. */
+   if (cmode == ZIP_MODE_STORED && zip_context->streaming)
+      return true;
+
    /* NULL-check the decompressed_data malloc: the iterate step and
     * the inflate output binding below dereference it. */
    if (!(zip_context->decompressed_data = (uint8_t*)malloc(
@@ -587,14 +606,6 @@ static bool zlib_stream_decompress_data_to_file_init(
    }
    else if (cmode == ZIP_MODE_DEFLATED)
    {
-      /* A mapped archive is inflated straight out of the mapping. */
-      if (!mapped && !zip_context_reserve_tmpbuf(zip_context,
-               _READ_CHUNK_SIZE))
-      {
-         zip_context_reset_member(zip_context);
-         return false;
-      }
-
 #ifdef ARCHIVE_HAVE_ZLIB
       if (!zip_context->zstream)
       {
@@ -689,11 +700,15 @@ static int zlib_stream_decompress_data_to_file_iterate(
             + (size_t)(zip_context->fdoffset + zip_context->out_off);
       else
 #endif
-      if (zip_member_input(state->archive_file,
+      {
+         rd = zip_member_input(state->archive_file,
                (int64_t)(zip_context->fdoffset + zip_context->out_off),
-               (int64_t)n, zip_context->decompressed_data, &src)
-            != (int64_t)n)
-         return -1;
+               (int64_t)n, &zip_context->tmpbuf, &zip_context->tmpbuf_len, &src);
+         if (rd < 0 || (!rd && n) || rd > (int64_t)n)
+            return -1;
+         /* A view can end mid-window. Resume at the first unread byte. */
+         n = (size_t)rd;
+      }
       zip_context->crc      = encoding_crc32(zip_context->crc, src, n);
       if (filestream_write(state->pending_sink, src, n) != (int64_t)n)
          return -1;
@@ -754,7 +769,7 @@ static int zlib_stream_decompress_data_to_file_iterate(
       {
          rd = zip_member_input(state->archive_file,
                (int64_t)(zip_context->fdoffset + zip_context->boffset),
-               to_read, zip_context->tmpbuf, &dptr);
+               to_read, &zip_context->tmpbuf, &zip_context->tmpbuf_len, &dptr);
          /* Unexpected EOF before csize: returning 0 would spin forever
           * in file_archive_walk's tight iterate loop (seen with short
           * or stalled VFS backends such as SMB). */
@@ -1915,14 +1930,6 @@ file_archive_entry_source_t *file_archive_entry_source_open(
       if (!(s->z = rinflate_new(-15)))
          goto error_stop;
 #endif
-#ifdef VFS_HAVE_FILE_MAPPING
-      if (!s->state.archive_mmap_data)
-#endif
-      {
-         if (!(s->tmpbuf = (uint8_t*)malloc(_READ_CHUNK_SIZE)))
-            goto error_stop;
-         s->tmpbuf_len = _READ_CHUNK_SIZE;
-      }
    }
    else if (s->cmode != ZIP_MODE_STORED && !ZIP_MODE_WHOLE(s->cmode))
       goto error_stop;               /* unknown method */
@@ -2035,7 +2042,7 @@ int64_t file_archive_entry_source_read(file_archive_entry_source_t *s,
                   chunk = _READ_CHUNK_SIZE;
                rd = zip_member_input(s->state.archive_file,
                      (int64_t)(s->fdoffset + s->in_off), (int64_t)chunk,
-                     s->tmpbuf, &iptr);
+                     &s->tmpbuf, &s->tmpbuf_len, &iptr);
                if (rd <= 0)
                   return -1;
                z->next_in  = (Bytef*)iptr;
@@ -2096,7 +2103,7 @@ int64_t file_archive_entry_source_read(file_archive_entry_source_t *s,
                chunk = _READ_CHUNK_SIZE;
             rd = zip_member_input(s->state.archive_file,
                   (int64_t)(s->fdoffset + s->in_off), (int64_t)chunk,
-                  s->tmpbuf, &iptr);
+                  &s->tmpbuf, &s->tmpbuf_len, &iptr);
             if (rd <= 0)
                return -1;
             chunk = (uint64_t)rd;

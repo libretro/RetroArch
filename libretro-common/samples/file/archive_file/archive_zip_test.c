@@ -856,7 +856,7 @@ static void member_sequence(bool corrupt, bool lend)
 {
    static const unsigned methods[SEQ_MEMBERS] = { 8, 0, 8, SEQ_ZSTD, 8, 0, 8 };
    static const uint32_t sizes[SEQ_MEMBERS]   =
-      { 3000, 777, 512 * 1024, 20000, 5000, 1, 1 };
+      { 3000, 777, 512 * 1024, 20000, 5000, 777, 1 };
    const char *tmp_path = "rarch_zip_seq_test.zip";
    seq_member_t m[SEQ_MEMBERS];
    struct archive_extract_userdata userdata;
@@ -966,9 +966,10 @@ static void member_sequence(bool corrupt, bool lend)
       state.type       = ARCHIVE_TRANSFER_INIT;
       userdata.cb_data = &extracted;
 
-      /* lent up to the fifth member's header */
+      /* End the view inside a stored member so its remaining bytes
+       * must come from the read fallback. */
       if (lend)
-         lend_vfs(buf, (int64_t)offsets[4]);
+         lend_vfs(buf, (int64_t)offsets[6] - 123);
 
       while (file_archive_parse_file_iterate(&state, &returnerr, tmp_path,
                NULL, seq_extract_cb, &userdata) == 0) { }
@@ -984,7 +985,7 @@ static void member_sequence(bool corrupt, bool lend)
 
 
          /* the headers in the lent part are read, the members not */
-         if (iterate_read > len - offsets[4] + 4096)
+         if (iterate_read > len - offsets[6] + 123 + 4096)
          {
             printf("FAIL  lent members: %llu octets read, not lent\n",
                   (unsigned long long)iterate_read);
