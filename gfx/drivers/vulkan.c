@@ -2647,9 +2647,13 @@ static struct vk_texture vulkan_create_texture(vk_t *vk,
    info.pQueueFamilyIndices   = NULL;
    info.initialLayout         = VK_IMAGE_LAYOUT_UNDEFINED;
 
-   /* Align stride to 4 bytes to make sure we can use compute shader uploads without too many problems. */
+   /* A lent RGB565 staging buffer is addressed in pixels. Keep rows
+    * tight for the core, padding only the allocation's final word. */
    buffer_width                      = width * vulkan_format_to_bpp(format);
-   buffer_width                      = (buffer_width + 3u) & ~3u;
+   if (!(vk->flags & VK_FLAG_TEXTURE_FOR_LEND)
+         || format != VK_FORMAT_R5G6B5_UNORM_PACK16
+         || type != VULKAN_TEXTURE_STREAMED)
+      buffer_width                   = (buffer_width + 3u) & ~3u;
    /* Compute the buffer size in 64-bit. width*bpp*height as a 32-bit
     * unsigned would wrap for sufficiently large dimensions (e.g. an
     * upscaled shader render target chain), leaving the staging buffer
@@ -2661,7 +2665,7 @@ static struct vk_texture vulkan_create_texture(vk_t *vk,
    buffer_info.sType                 = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
    buffer_info.pNext                 = NULL;
    buffer_info.flags                 = 0;
-   buffer_info.size                  = buffer_size_64;
+   buffer_info.size                  = (buffer_size_64 + 3) & ~UINT64_C(3);
    buffer_info.usage                 = 0;
    buffer_info.sharingMode           = VK_SHARING_MODE_EXCLUSIVE;
    buffer_info.queueFamilyIndexCount = 0;
@@ -3423,9 +3427,8 @@ static void vulkan_copy_linear_to_dynamic(vk_t *vk, VkCommandBuffer cmd,
  *
  * True, with the window's texel origin, when @frame at @pitch with
  * the size @dims is such a window into @tex: inside its mapping, on
- * the mapping's pitch, whole, and starting on a word so the RGB565
- * compute upload can address it. Anything else is a frame of the
- * core's own, or of another texture, and is uploaded by copying. */
+ * the mapping's pitch, whole, and aligned for the upload. Frames outside this
+ * window use the upload copy path. */
 static bool vulkan_frame_window(const struct vk_texture *tex,
       const void *frame, unsigned dims, size_t pitch,
       unsigned *x, unsigned *y)
@@ -3442,7 +3445,10 @@ static bool vulkan_frame_window(const struct vk_texture *tex,
    bpp = vulkan_format_to_bpp(tex->format);
    off = (size_t)(p - base);
    row = off % tex->stride;
-   if ((row % bpp) || (off & 3))
+   if (row % bpp)
+      return false;
+   if ((off & 3) && (tex->type != VULKAN_TEXTURE_STAGING
+            || tex->format != VK_FORMAT_R5G6B5_UNORM_PACK16))
       return false;
    *y  = (unsigned)(off / tex->stride);
    *x  = (unsigned)(row / bpp);
@@ -19538,6 +19544,9 @@ static bool vulkan_get_current_sw_framebuffer(void *data,
    if (     VIDEO_SCALE_W(chain->texture.dims) != framebuffer->width
          || VIDEO_SCALE_H(chain->texture.dims) != framebuffer->height
          || chain->texture.format != vk->tex_fmt
+         || (chain->texture.type == VULKAN_TEXTURE_STAGING
+            && vk->tex_fmt == VK_FORMAT_R5G6B5_UNORM_PACK16
+            && chain->texture.stride != (size_t)framebuffer->width * 2)
          || (chain->texture.flags & VK_TEX_FLAG_BAR_MAPPED))
    {
       /* vulkan_create_texture() parks the old texture and its mapping
