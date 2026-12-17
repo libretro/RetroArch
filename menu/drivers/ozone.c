@@ -12770,6 +12770,7 @@ static void ozone_context_reset(void *data, bool is_threaded)
             settings->bools.ozone_collapse_sidebar, is_threaded);
 
       /* Textures init */
+      menu_media_icons_init(&ozone->media);
       gfx_surface_submit_named_now(ozone->textures, OZONE_TEXTURE_LAST,
             gfx_display_texture_filter(), ozone_texture_path, ozone,
             supports_rgba);
@@ -12910,6 +12911,7 @@ static void ozone_context_destroy(void *data)
    /* Signal the render path to stop using textures/fonts.
     * Under threaded video, ozone_frame() may be mid-render on
     * the video thread when this runs on the main thread. */
+   menu_media_icons_free(&ozone->media);
    menu_media_controls_context_reset(&ozone->media, true);
    gfx_thumbnail_reset(&ozone->thumbnails.previous_picture);
    ozone->context_generation++;

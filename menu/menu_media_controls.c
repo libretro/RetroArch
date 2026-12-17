@@ -19,6 +19,7 @@
 #include <string/stdstring.h>
 
 #include "menu_media_controls.h"
+#include "../gfx/gfx_surface.h"
 #include "../gfx/gfx_anim_preview.h"
 #include "menu_media_browser.h"
 #include "menu_dirwalk.h"
@@ -837,6 +838,131 @@ static float menu_media_fit_text(const font_data_t *font, const char *text,
    return measured > width ? scale * (float)width / measured : scale;
 }
 
+/* Bit zero is the left edge. RGUI reads these rows directly. */
+static const uint16_t media_masks[MEDIA_ICON_COUNT][16] = {
+   /* Play */
+   { 0x0000, 0x0000, 0x0010, 0x0030, 0x00f0, 0x03f0, 0x07f0, 0x1ff0,
+     0x1ff0, 0x07f0, 0x03f0, 0x00f0, 0x0030, 0x0010, 0x0000, 0x0000 },
+   /* Pause */
+   { 0x0000, 0x0000, 0x0c30, 0x0c30, 0x0c30, 0x0c30, 0x0c30, 0x0c30,
+     0x0c30, 0x0c30, 0x0c30, 0x0c30, 0x0c30, 0x0c30, 0x0000, 0x0000 },
+   /* Back */
+   { 0x0000, 0x0000, 0x0000, 0x4080, 0x70e0, 0x78f0, 0x7cf8, 0x7ffe,
+     0x7ffe, 0x7cf8, 0x78f0, 0x70e0, 0x4080, 0x0000, 0x0000, 0x0000 },
+   /* Forward */
+   { 0x0000, 0x0000, 0x0000, 0x0102, 0x070e, 0x0f1e, 0x1f3e, 0x7ffe,
+     0x7ffe, 0x1f3e, 0x0f1e, 0x070e, 0x0102, 0x0000, 0x0000, 0x0000 },
+   /* Stop */
+   { 0x0000, 0x0000, 0x0000, 0x1ff8, 0x1ff8, 0x1ff8, 0x1ff8, 0x1ff8,
+     0x1ff8, 0x1ff8, 0x1ff8, 0x1ff8, 0x1ff8, 0x0000, 0x0000, 0x0000 },
+   /* Previous */
+   { 0x0000, 0x0000, 0x100c, 0x180c, 0x1c0c, 0x1f0c, 0x1f8c, 0x1fec,
+     0x1fec, 0x1f8c, 0x1f0c, 0x1c0c, 0x180c, 0x100c, 0x0000, 0x0000 },
+   /* Next */
+   { 0x0000, 0x0000, 0x3008, 0x3018, 0x3038, 0x30f8, 0x31f8, 0x37f8,
+     0x37f8, 0x31f8, 0x30f8, 0x3038, 0x3018, 0x3008, 0x0000, 0x0000 },
+   /* Settings */
+   { 0x0000, 0x0000, 0x0070, 0x7ffe, 0x0070, 0x0000, 0x0000, 0x0e00,
+     0x7ffe, 0x0e00, 0x0000, 0x0000, 0x00e0, 0x7ffe, 0x00e0, 0x0000 },
+   /* Audio */
+   { 0x0000, 0x0000, 0x0080, 0x00c0, 0x06e0, 0x0cfe, 0x08fe, 0x08fe,
+     0x08fe, 0x08fe, 0x0cfe, 0x06e0, 0x00c0, 0x0080, 0x0000, 0x0000 },
+   /* CC */
+   { 0x0000, 0x0000, 0x7ffe, 0x7ffe, 0x6186, 0x6186, 0x79e6, 0x79e6,
+     0x79e6, 0x79e6, 0x6186, 0x6186, 0x7ffe, 0x7ffe, 0x0000, 0x0000 },
+   /* Shader */
+   { 0x0000, 0x0000, 0x0180, 0x03c0, 0x0ff0, 0x1c38, 0x399c, 0xfbdf,
+     0xfbdf, 0x399c, 0x1c38, 0x0ff0, 0x03c0, 0x0180, 0x0000, 0x0000 }
+};
+
+const uint16_t *menu_media_icon_rows(enum menu_media_icon icon)
+{
+   return media_masks[icon];
+}
+
+enum menu_media_icon menu_media_icon_for(const gfx_media_view_t *view, unsigned index)
+{
+   unsigned end = view->layout.button_count;
+   if (view->shaders && index == --end)
+      return MEDIA_ICON_SHADER;
+   if (view->subtitle_tracks && index == --end)
+      return MEDIA_ICON_CC;
+   if (view->audio_tracks && index == --end)
+      return MEDIA_ICON_AUDIO;
+   switch (index)
+   {
+      case 0: return view->playback.paused ? MEDIA_ICON_PLAY : MEDIA_ICON_PAUSE;
+      case 1: return MEDIA_ICON_BACK;
+      case 2: return MEDIA_ICON_FORWARD;
+      case 3: return view->dvd ? MEDIA_ICON_COUNT : MEDIA_ICON_STOP;
+      case 4: return MEDIA_ICON_PREVIOUS;
+      case 5: return MEDIA_ICON_NEXT;
+      default: return MEDIA_ICON_SETTINGS;
+   }
+}
+
+void menu_media_icons_init(menu_media_controls_t *media)
+{
+   unsigned i, x, y;
+   uint32_t pixels[16*16];
+   for (i = 0; i < MEDIA_ICON_COUNT; i++)
+   {
+      struct texture_image img = {0};
+      img.width = img.height = 16;
+      img.pixels = pixels;
+      for (y = 0; y < 16; y++)
+         for (x = 0; x < 16; x++)
+            pixels[y*16+x] = (media_masks[i][y] & (1u << x)) ? 0xffffffffU : 0xffffffU;
+      gfx_surface_submit_image_now_borrowed(gfx_surface_still(&media->icons[i],
+               gfx_display_texture_filter()), &img);
+   }
+}
+
+void menu_media_icons_free(menu_media_controls_t *media)
+{
+   unsigned i;
+   for (i = 0; i < MEDIA_ICON_COUNT; i++)
+   {
+      gfx_surface_free(media->icons[i]);
+      media->icons[i] = NULL;
+   }
+}
+
+static bool menu_media_draw_icon(menu_media_controls_t *media, gfx_display_t *display,
+      void *userdata, unsigned dims, const font_data_t *font, unsigned index,
+      bool enabled, const char *label)
+{
+   const gfx_media_view_t *view = &media->view;
+   const gfx_media_rect_t *button = &view->layout.buttons[index];
+   enum menu_media_icon icon = menu_media_icon_for(view,index);
+   int size = MIN(button->w,button->h);
+   int x = button->x + (button->w-size)/2;
+   int y = button->y + (button->h-size)/2;
+   uintptr_t texture;
+   float tint[16];
+   unsigned i;
+   if (icon == MEDIA_ICON_COUNT || !(texture = GFX_SURFACE_HANDLE(media->icons[icon])))
+      return false;
+   if (icon == MEDIA_ICON_BACK || icon == MEDIA_ICON_FORWARD || icon == MEDIA_ICON_AUDIO)
+   {
+      float scale = size*0.68f/font->size;
+      int gap = MAX(1,size/10);
+      int width = font_driver_get_message_width((void*)font,label+1,strlen(label+1),scale);
+      bool right = icon == MEDIA_ICON_FORWARD;
+      if (width + size + gap + 2 > button->w)
+         return false;
+      x = button->x + (button->w-size-width-gap)/2;
+      gfx_display_draw_text(font,label+1,right ? x : x+size+gap,y+size*0.76f,
+            dims,enabled ? 0xffffffffU : 0x808080ffU,TEXT_ALIGN_LEFT,scale,false,0.0f,false);
+      if (right)
+         x += width+gap;
+   }
+   for (i = 0; i < 16; i++)
+      tint[i] = enabled || (i%4 == 3) ? 1.0f : 0.5f;
+   gfx_display_draw_quad(display,userdata,dims,x,y,VIDEO_SCALE_PACK(size,size),dims,tint,&texture);
+   return true;
+}
+
 void menu_media_controls_draw(menu_media_controls_t *media,
       gfx_display_t *display, void *userdata, unsigned dims,
       const font_data_t *font)
@@ -931,9 +1057,13 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
             continue;
       }
       else
+      {
          menu_media_quad(display, userdata, dims, button,
                focused ? 0.05f : 0.16f, focused ? 0.45f : 0.16f,
                focused ? 0.45f : 0.16f, 1.0f);
+         if (menu_media_draw_icon(media,display,userdata,dims,font,i,enabled,labels[i]))
+            continue;
+      }
       if (button->w < 2 * button->h || strlen(labels[i]) > 2)
          label_scale = menu_media_fit_text(font, labels[i], scale, button->w - 4);
       gfx_display_draw_text(font, labels[i], button->x + button->w * 0.5f,

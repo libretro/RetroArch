@@ -6659,6 +6659,47 @@ RGUI_NOINLINE static void rgui_media_subtitle_draw(rgui_t *rgui, unsigned dims)
    }
 }
 
+static bool rgui_media_icon(rgui_t *rgui, unsigned dims, unsigned index,
+      const char *label, uint16_t color)
+{
+   const gfx_media_view_t *view = &rgui->media.view;
+   const gfx_media_rect_t *button = &view->layout.buttons[index];
+   enum menu_media_icon icon = menu_media_icon_for(view,index);
+   const uint16_t *rows;
+   int size = MIN(16, MIN(button->w,button->h));
+   int left = button->x + (button->w-size)/2;
+   int top = button->y + (button->h-size)/2;
+   int x, y;
+   if (icon == MEDIA_ICON_COUNT || size < 12)
+      return false;
+   if (icon == MEDIA_ICON_BACK || icon == MEDIA_ICON_FORWARD || icon == MEDIA_ICON_AUDIO)
+   {
+      int width = strlen(label+1)*rgui->font_width_stride;
+      bool right = icon == MEDIA_ICON_FORWARD;
+      if (width+size+2 > button->w)
+         return false;
+      left = button->x + (button->w-size-width-2)/2;
+      rgui_blit_line(rgui,right ? left : left+size+2,
+            button->y+(button->h-(int)VIDEO_SCALE_H(rgui->font_dims))/2,
+            label+1,color,rgui->colors.shadow_color);
+      if (right)
+         left += width+2;
+   }
+   if (left < 0 || top < 0 || left+size > (int)VIDEO_SCALE_W(dims) ||
+         top+size > (int)VIDEO_SCALE_H(dims))
+      return false;
+   rows = menu_media_icon_rows(icon);
+   for (y = 0; y < size; y++)
+   {
+      unsigned bits = rows[y*16/size];
+      uint16_t *row = rgui->frame_buf.data + (top+y)*rgui->frame_buf.stride;
+      for (x = 0; x < size; x++)
+         if (bits & (1u << (x*16/size)))
+            row[left+x] = color;
+   }
+   return true;
+}
+
 RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
 {
    gfx_media_view_t *view = &rgui->media.view;
@@ -6706,7 +6747,7 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
    labels[0] = view->playback.paused ? ">" : "||";
    snprintf(seek_back, sizeof(seek_back), "-%u", view->seek_seconds);
    snprintf(seek_forward, sizeof(seek_forward), "+%u", view->seek_seconds);
-   labels[1] = seek_back; labels[2] = seek_forward; labels[3] = "[]";
+   labels[1] = seek_back; labels[2] = seek_forward; labels[3] = view->dvd ? "DVD" : "[]";
    labels[4] = "|<";
    labels[5] = ">|";
    labels[6] = "...";
@@ -6732,7 +6773,7 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
             || (view->subtitle_tracks
                && i + 1 + (view->shaders ? 1 : 0) == view->layout.button_count)
             || (view->shaders && i + 1 == view->layout.button_count)
-            || i == 6 || (i >= 4
+            || i == 6 || (view->dvd && i == 3) || (i >= 4
             ? (view->directions & (i == 4 ? 1u : 2u)) != 0
             : !i || view->playback.seekable);
       size_t columns = rgui->font_width_stride
@@ -6748,6 +6789,9 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
       rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims, button->x, button->y,
             button->w, button->h, focused ? rgui->colors.border_light_color
                : rgui->colors.bg_dark_color);
+      if (rgui_media_icon(rgui,dims,i,labels[i],enabled
+               ? rgui->colors.normal_color : rgui->colors.disabled_color))
+         continue;
       rgui_blit_line(rgui, x, y, label, enabled
             ? rgui->colors.normal_color : rgui->colors.disabled_color,
             rgui->colors.shadow_color);

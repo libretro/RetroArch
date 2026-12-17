@@ -11025,8 +11025,11 @@ static void xmb_context_reset(void *data, bool is_threaded)
    xmb_handle_t *xmb = (xmb_handle_t*)data;
 
    if (xmb)
+   {
       xmb_context_reset_internal(xmb, is_threaded, true,
             config_get_ptr()->uints.menu_xmb_theme);
+      menu_media_icons_init(&xmb->media);
+   }
 
    video_driver_monitor_reset();
 }
@@ -11295,6 +11298,7 @@ static void xmb_context_destroy(void *data)
    /* Signal the render path to stop using textures/fonts.
     * Under threaded video, xmb_frame() may be mid-render on
     * the video thread when this runs on the main thread. */
+   menu_media_icons_free(&xmb->media);
    menu_media_controls_context_reset(&xmb->media, true);
    xmb->context_generation++;
 

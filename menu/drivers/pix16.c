@@ -12295,6 +12295,7 @@ static void pix16_context_reset(void *data, bool is_threaded)
 
    if (!p_disp->dispctx)
       gfx_display_init_first_driver(p_disp, is_threaded);
+   menu_media_icons_init(&pix->media);
    pix->media_font = gfx_display_font_file(p_disp, config_get_ptr()->paths.path_font,
          24.0f, is_threaded);
    if (pix->media_active) pix->media_reopen = true;
@@ -12312,6 +12313,7 @@ static void pix16_context_destroy(void *data)
 {
    pix16_t *pix = (pix16_t*)data;
    if (!pix) return;
+   menu_media_icons_free(&pix->media);
    pix16_media_close(pix, true);
    pix->media_blank = false;
    font_driver_free(pix->media_font);

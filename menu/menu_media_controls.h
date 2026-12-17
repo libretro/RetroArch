@@ -7,6 +7,14 @@
 #include "../gfx/gfx_display.h"
 
 struct menu_media_queue;
+struct gfx_surface;
+
+enum menu_media_icon
+{
+   MEDIA_ICON_PLAY, MEDIA_ICON_PAUSE, MEDIA_ICON_BACK, MEDIA_ICON_FORWARD,
+   MEDIA_ICON_STOP, MEDIA_ICON_PREVIOUS, MEDIA_ICON_NEXT, MEDIA_ICON_SETTINGS,
+   MEDIA_ICON_AUDIO, MEDIA_ICON_CC, MEDIA_ICON_SHADER, MEDIA_ICON_COUNT
+};
 
 typedef struct menu_media_controls
 {
@@ -26,6 +34,7 @@ typedef struct menu_media_controls
    gfx_media_controls_t controls; /* main thread */
    gfx_media_mailbox_t mailbox;
    gfx_media_view_t view; /* render thread */
+   struct gfx_surface *icons[MEDIA_ICON_COUNT];
    gfx_media_subtitle_mailbox_t subtitle_mailbox;
    gfx_media_subtitle_view_t subtitle_view; /* render thread */
    int64_t statusbars_activity; /* main-thread inactivity clock */
@@ -39,6 +48,11 @@ typedef struct menu_media_controls
 } menu_media_controls_t;
 
 RETRO_BEGIN_DECLS
+
+void menu_media_icons_init(menu_media_controls_t *media);
+void menu_media_icons_free(menu_media_controls_t *media);
+enum menu_media_icon menu_media_icon_for(const gfx_media_view_t *view, unsigned index);
+const uint16_t *menu_media_icon_rows(enum menu_media_icon icon);
 
 bool menu_media_controls_display(unsigned *dims, float *hz);
 void menu_media_controls_settings_iterate(menu_media_controls_t *media);
