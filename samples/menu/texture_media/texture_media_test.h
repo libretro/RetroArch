@@ -252,6 +252,25 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
             CHECK("desktop reverse wrap preserves the viewport",
                   mui->first_onscreen_entry == 0 && mui->last_onscreen_entry < 10
                   && nodes[24].thumbnails.primary.delay_timer == 1);
+            {
+               static const float offsets[] = { 2048.0f, 2015.5f, 64.25f, 0.0f };
+               size_t step;
+               for (step = 0; step < ARRAY_SIZE(offsets); step++)
+               {
+                  size_t top, bottom;
+                  mui->scroll_y = offsets[step];
+                  nodes[20].thumbnails.primary.delay_timer = 1;
+                  materialui_render(mui, mui->last_dims, false);
+                  top = mui->first_onscreen_entry;
+                  bottom = mui->last_onscreen_entry;
+                  CHECK("desktop scroll skips distant rows",
+                        nodes[20].thumbnails.primary.delay_timer == 1);
+                  mui->thumbnail_scan_size = 0;
+                  materialui_render(mui, mui->last_dims, false);
+                  CHECK("desktop scroll matches full scan bounds",
+                        top == mui->first_onscreen_entry && bottom == mui->last_onscreen_entry);
+               }
+            }
             menu_st->selection_ptr = saved_selection;
          }
          mui->desktop_thumbnail_last_selection = previous;

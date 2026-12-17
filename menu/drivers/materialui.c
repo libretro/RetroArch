@@ -5095,6 +5095,31 @@ static uint32_t materialui_pointer_target(const materialui_handle_t *mui)
    return mui->pointer.pos;
 }
 
+/* Desktop rows are ordered and have equal height. Use their stored
+ * coordinates to match the render loop's pixel rounding even after
+ * many fractional row heights have accumulated. */
+static size_t materialui_desktop_row_bound(const file_list_t *list,
+      float origin, int edge, bool use_bottom)
+{
+   size_t lo = 0;
+   size_t hi = list->size;
+   while (lo < hi)
+   {
+      size_t mid = lo + (hi - lo) / 2;
+      const materialui_node_t *node =
+            (const materialui_node_t*)list->list[mid].userdata;
+      int y;
+      if (!node)
+         return (size_t)-1;
+      y = (int)(origin + node->y);
+      if (use_bottom ? y + (int)node->entry_height <= edge : y < edge)
+         lo = mid + 1;
+      else
+         hi = mid;
+   }
+   return lo;
+}
+
 /* Called on each frame. We use this callback to:
  * - Determine current scroll position
  * - Determine index of first/last on-screen entries
@@ -5461,7 +5486,7 @@ static void materialui_render(void *data,
    scan_end = entries_end;
    if (stream_rows && mui->thumbnail_scan_size == entries_end
          && (!desktop_rows || mui->thumbnail_scan_selection < entries_end)
-         && mui->thumbnail_scan_scroll == mui->scroll_y
+         && (desktop_rows || mui->thumbnail_scan_scroll == mui->scroll_y)
          && mui->first_onscreen_entry <= mui->last_onscreen_entry
          && mui->last_onscreen_entry < entries_end)
    {
@@ -5474,6 +5499,22 @@ static void materialui_render(void *data,
          size_t old = mui->thumbnail_scan_selection;
          size_t preload_begin = selection ? selection - 1 : 0;
          size_t preload_end   = selection + 1 < entries_end ? selection + 2 : entries_end;
+
+         /* Only the sidebar and preloads own desktop thumbnails.
+          * Scrolling alone requires no cleanup of the old viewport. */
+         if (mui->thumbnail_scan_scroll != mui->scroll_y)
+         {
+            float origin = (float)header_height - mui->scroll_y;
+            int bottom = (int)dims_h - (int)VIDEO_SCALE_H(mui->nav_bar_layout_dims)
+                  - (int)mui->status_bar.height;
+            scan_begin = materialui_desktop_row_bound(list, origin, (int)header_height, true);
+            scan_end   = materialui_desktop_row_bound(list, origin, bottom, false);
+            if (scan_begin >= scan_end || scan_end > entries_end)
+            {
+               scan_begin = 0;
+               scan_end   = entries_end;
+            }
+         }
 
          /* A full pass already retired rows between the viewport
           * and the selection's preload range. */
