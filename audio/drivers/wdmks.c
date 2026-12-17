@@ -2040,7 +2040,6 @@ static bool wdmks_rt_get_buffer(wdmks_t *w, size_t wanted)
       return false;
    wdmks_rt_ahead_for_loop(w);
 
-   memset(w->rt_buf, 0, w->rt_size);
    w->rt_write    = 0;
    w->rt_played   = 0;
    w->rt_played_bytes  = 0;
@@ -3552,8 +3551,17 @@ static bool wdmks_start(void *data, bool is_shutdown)
    if (w->running)
       return true;
    if (     !wdmks_pin_set_state(&w->stream, RA_KSSTATE_ACQUIRE)
-         || !wdmks_pin_set_state(&w->stream, RA_KSSTATE_PAUSE)
-         || !wdmks_pin_set_state(&w->stream, RA_KSSTATE_RUN))
+         || !wdmks_pin_set_state(&w->stream, RA_KSSTATE_PAUSE))
+      return false;
+   /* The device can read the mapped loop as soon as RUN succeeds,
+    * before the first cursor sample or refill notification. */
+   if (w->stream.looped)
+   {
+      memset(w->rt_buf, 0, w->rt_size);
+      if (w->rt_barrier)
+         MemoryBarrier();
+   }
+   if (!wdmks_pin_set_state(&w->stream, RA_KSSTATE_RUN))
       return false;
    /* Through ACQUIRE the pin is back at the top of its loop, so
     * where the hardware is now has nothing to do with where the

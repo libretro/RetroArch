@@ -1612,6 +1612,8 @@ static void run_no_refill_queue(void)
          "WaveRT starts and writes directly without a refill queue");
    check(wdmks_stop(&w) && wdmks_start(&w, false) && !w.rt_thread,
          "WaveRT restarts without a refill queue");
+   check(region_is_silent(&w, 0, w.rt_size),
+         "restarted device loop is silent before its first cursor sample");
    loop_teardown(&w);
 }
 
