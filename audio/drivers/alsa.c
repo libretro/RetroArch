@@ -277,10 +277,12 @@ static void alsa_microphone_close_mic(void *driver_context, void *mic_context)
 static bool alsa_microphone_start_mic(void *driver_context, void *mic_context)
 {
    alsa_microphone_handle_t *mic = (alsa_microphone_handle_t*)mic_context;
+   bool started;
    if (!mic)
       return false;
-   retro_atomic_store_release_int(&mic->on, 1);
-   return alsa_start_pcm(mic->pcm);
+   started = alsa_start_pcm(mic->pcm);
+   retro_atomic_store_release_int(&mic->on, started);
+   return started;
 }
 
 static bool alsa_microphone_stop_mic(void *driver_context, void *mic_context)

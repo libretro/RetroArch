@@ -111,6 +111,7 @@ int __wrap_snd_pcm_wait(snd_pcm_t *pcm, int timeout)
 static int      scr_state = -1;
 static int      scr_resume_running;
 static unsigned n_start;
+static int fail_next_start;
 
 snd_pcm_state_t __real_snd_pcm_state(snd_pcm_t *pcm);
 snd_pcm_state_t __wrap_snd_pcm_state(snd_pcm_t *pcm)
@@ -124,6 +125,11 @@ int __real_snd_pcm_start(snd_pcm_t *pcm);
 int __wrap_snd_pcm_start(snd_pcm_t *pcm)
 {
    n_start++;
+   if (fail_next_start)
+   {
+      fail_next_start = 0;
+      return -EIO;
+   }
    if (scr_state < 0)
       return __real_snd_pcm_start(pcm);
    if (scr_state != SND_PCM_STATE_PREPARED)
@@ -421,7 +427,12 @@ static void s_blocking_read(void)
          "pause refusal did not stop capture with one drop");
    CHECK(microphone_alsa.stop_mic(drv, mic) && n_drop == 1,
          "repeated stop dropped the device again");
-   CHECK(microphone_alsa.start_mic(drv, mic) && n_prepare == 1 && n_start == 1
+   fail_next_start = 1;
+   CHECK(!microphone_alsa.start_mic(drv, mic), "failed start reported success");
+   got = microphone_alsa.read(drv, mic, buf, sizeof(buf));
+   CHECK(!got && !n_readi && n_start == 1 && !microphone_alsa.mic_alive(drv, mic),
+         "read retried a failed start: %d bytes, %u starts, %u reads", got, n_start, n_readi);
+   CHECK(microphone_alsa.start_mic(drv, mic) && n_prepare == 1 && n_start == 2
          && microphone_alsa.mic_alive(drv, mic), "dropped capture did not restart");
    scr_pause_rc = 0;
 
