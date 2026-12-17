@@ -507,6 +507,7 @@ typedef struct
    enum materialui_node_icon_type icon_type;
    float switch_progress; /* Negative until the first draw. */
    bool reserve_file_icon;
+   bool switch_changed[2]; /* Last observed baseline tint for off and on. */
 } materialui_node_t;
 
 /* This structure holds all runtime parameters
@@ -6101,11 +6102,12 @@ static void materialui_render_switch_icon(
       unsigned i;
       float ink = materialui_switch_ink(switch_color);
 
-      if (position > 0.0f && position < 1.0f)
+      node->switch_changed[on] = changed;
+      if (position != (on ? 1.0f : 0.0f))
       {
          float other_tinted[16];
          float *other = materialui_switch_tint(mui, on ? mui->colors.list_switch_off
-               : mui->colors.list_switch_on, changed, other_tinted);
+               : mui->colors.list_switch_on, node->switch_changed[!on], other_tinted);
          const float *off = on ? other : switch_color;
          const float *active = on ? switch_color : other;
          float off_ink = materialui_switch_ink(off);
