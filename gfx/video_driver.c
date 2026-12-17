@@ -13511,9 +13511,20 @@ static void video_driver_frame_present(const void *data, unsigned width,
 
       if (video_info.framecount_show)
       {
-         const char *label = msg_hash_to_str(MSG_FRAMES);
+         /* Borrow the translation table entry until the language changes. */
+         static const char *label;
+         static size_t label_len;
+         static unsigned label_generation;
+         unsigned generation = msg_hash_get_generation();
+
+         if (label_generation != generation)
+         {
+            label            = msg_hash_to_str(MSG_FRAMES);
+            label_len        = strlen(label);
+            label_generation = generation;
+         }
          _len = video_status_append(status_text, sizeof(status_text),
-               _len, label, strlen(label));
+               _len, label, label_len);
          if (sizeof(status_text) - _len > 3)
          {
             status_text[_len++] = ':';
