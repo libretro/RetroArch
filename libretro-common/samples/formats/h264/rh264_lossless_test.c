@@ -424,13 +424,13 @@ static size_t finish_pcm_nal(bw_t *w, uint8_t *nal, uint8_t header)
 
 /* A single PCM macroblock. Its ramp patterns expose swapped component
  * depths, bit packing and precision loss in the borrowed output. */
-static void mixed_depth_case(int ybits, int cbits, int format, int mb_type)
+static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int mbaff)
 {
-   uint8_t rbsp[2048] = {0}, au[4096];
+   uint8_t rbsp[4096] = {0}, au[8192];
    bw_t w = {rbsp, sizeof(rbsp), 0};
    rh264_video *v = rh264_video_open();
    size_t n;
-   int c, i, rc, depth = ybits > cbits ? ybits : cbits;
+   int c, i, mb, rc, depth = ybits > cbits ? ybits : cbits;
    int cw = format == 3 ? 16 : 8, ch = format == 1 ? 8 : 16;
    int ok = 1;
 
@@ -439,7 +439,9 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type)
    if (format == 3) bw_bit(&w, 0); /* jointly coded */
    bw_ue(&w, ybits - 8); bw_ue(&w, cbits - 8); bw_fixed(&w, 0, 2);
    bw_ue(&w, 0); bw_ue(&w, 2); bw_ue(&w, 1); bw_bit(&w, 0);
-   bw_ue(&w, 0); bw_ue(&w, 0); bw_fixed(&w, 12, 4);
+   bw_ue(&w, 0); bw_ue(&w, 0); bw_bit(&w, !mbaff);
+   if (mbaff) bw_bit(&w, 1); /* mb_adaptive_frame_field_flag */
+   bw_fixed(&w, 4, 3); /* direct inference, no crop or VUI */
    n = finish_pcm_nal(&w, au, 0x67);
 
    bw_ue(&w, 0); bw_ue(&w, 0); bw_fixed(&w, 0, 2); /* PPS 0, CAVLC */
@@ -448,20 +450,26 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type)
    n += finish_pcm_nal(&w, au + n, 0x68);
 
    bw_ue(&w, 0); bw_ue(&w, 2); bw_ue(&w, 0); /* first MB, I, PPS 0 */
-   bw_fixed(&w, 0, 4); bw_ue(&w, 0); bw_fixed(&w, 0, 2);
+   bw_fixed(&w, 0, 4); /* frame_num */
+   if (mbaff) bw_bit(&w, 0); /* frame picture */
+   bw_ue(&w, 0); bw_fixed(&w, 0, 2);
    bw_se(&w, 0); bw_ue(&w, 1); /* disable deblocking */
-   bw_ue(&w, mb_type);
-   if (mb_type == 3)
+   if (mbaff) bw_bit(&w, 0); /* frame-coded pair */
+   for (mb = 0; mb <= mbaff; mb++)
    {
-      if (format != 3) bw_ue(&w, 0); /* DC chroma prediction */
-      bw_se(&w, 0); /* mb_qp_delta */
-      bw_bit(&w, 1); /* zero luma DC coefficients */
-      if (format == 3) bw_fixed(&w, 3, 2); /* and Cb / Cr DC */
+      bw_ue(&w, mb_type);
+      if (mb_type == 3)
+      {
+         if (format != 3) bw_ue(&w, 0); /* DC chroma prediction */
+         bw_se(&w, 0); /* mb_qp_delta */
+         bw_bit(&w, 1); /* zero luma DC coefficients */
+         if (format == 3) bw_fixed(&w, 3, 2); /* and Cb / Cr DC */
+      }
+      else while (w.pos & 7) bw_bit(&w, 0);
+      for (c = 0; mb_type != 3 && c < 3; c++)
+         for (i = 0; i < (c ? cw * ch : 256); i++)
+            bw_fixed(&w, 17 * i + c, c ? cbits : ybits);
    }
-   else while (w.pos & 7) bw_bit(&w, 0);
-   for (c = 0; mb_type != 3 && c < 3; c++)
-      for (i = 0; i < (c ? cw * ch : 256); i++)
-         bw_fixed(&w, 17 * i + c, c ? cbits : ybits);
    n += finish_pcm_nal(&w, au + n, 0x65);
 
    rc = v ? rh264_video_decode(v, au, n) : -1;
@@ -482,11 +490,11 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type)
       int stride, width, height, bits = c ? cbits : ybits;
       const uint16_t *p = (const uint16_t *)rh264_video_plane(v, c,
             &stride, &width, &height);
-      if (!p || width != (c ? cw : 16) || height != (c ? ch : 16))
+      if (!p || width != (c ? cw : 16) || height != (c ? ch : 16) * (1 + mbaff))
          ok = 0;
       else for (i = 0; i < width * height; i++)
       {
-         int sample = (17 * i + c) & ((1 << bits) - 1);
+         int sample = (17 * (i % (c ? cw * ch : 256)) + c) & ((1 << bits) - 1);
          if (mb_type == 3) sample = 1 << (bits - 1);
          if (p[(i / width) * stride + i % width] != sample << (depth - bits))
             ok = 0;
@@ -509,9 +517,9 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type)
    }
    {
       char label[112];
-      snprintf(label, sizeof(label), "mixed-depth %dY/%dC %s %s",
+      snprintf(label, sizeof(label), "mixed-depth %dY/%dC %s %s%s",
             ybits, cbits, format == 3 ? "4:4:4" : format == 2 ? "4:2:2" : "4:2:0",
-            mb_type == 3 ? "Intra16 DC prediction" : "PCM with retained planes");
+            mb_type == 3 ? "Intra16 DC prediction" : "PCM with retained planes", mbaff ? " (MBAFF)" : "");
       check(label, ok);
    }
    if (v) rh264_video_close(v);
@@ -762,12 +770,13 @@ int main(void)
       int format;
       for (format = 1; format <= 3; format++)
       {
-         mixed_depth_case(8, 10, format, 25);
-         mixed_depth_case(10, 8, format, 25);
-         mixed_depth_case(8, 10, format, 3);
-         mixed_depth_case(10, 8, format, 3);
-         mixed_depth_case(10, 12, format, 3);
-         mixed_depth_case(14, 9, format, 25);
+         mixed_depth_case(8, 10, format, 25, 0);
+         mixed_depth_case(10, 8, format, 25, 0);
+         mixed_depth_case(8, 10, format, 3, 0);
+         mixed_depth_case(10, 8, format, 3, 0);
+         mixed_depth_case(10, 12, format, 3, 0);
+         mixed_depth_case(14, 9, format, 25, 0);
+         mixed_depth_case(10, 8, format, 25, 1);
       }
    }
    if (system("ffmpeg -version >/dev/null 2>&1") != 0)

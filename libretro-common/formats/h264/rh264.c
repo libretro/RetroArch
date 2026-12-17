@@ -69,11 +69,9 @@
  * with display-order output; Annex-B and length-prefixed AVCC input.
  * Frame-coded MBAFF pairs decode, as do CAVLC I/P field pictures.
  *
- * Progressive pictures support unequal component depths in all three
- * jointly coded chroma formats. Each separate colour plane uses the luma
- * depth. Interlaced mixed-depth pictures are unsupported. Other limits include SP/SI switching
- * slices; FMO/ASO
- * and redundant pictures; field-coded B and CABAC pictures and
+ * Jointly coded pictures support unequal component depths. Separate colour
+ * planes all use the luma depth. Unsupported syntax includes SP/SI switching
+ * slices, FMO/ASO, redundant pictures, field-coded B and CABAC pictures, and
  * field-coded macroblock pairs. Constrained Baseline encoding lives
  * in rh264_encode.c. Out-of-scope streams are
  * refused at the parameter-set or slice level rather than decoded
@@ -767,7 +765,8 @@ static int rh264_parse_slice_header_adv(rh264_bits *b,int nal_unit_type,int nal_
          sh->slice_beta_offset=rh264_se(b)*2; }
    }
    if (sps->chroma_format_idc && sps->bit_depth_luma != sps->bit_depth_chroma &&
-       !sps->frame_mbs_only_flag)
+       sh->field_pic_flag &&
+       (pps->entropy_coding_mode_flag || sh->slice_type == RH264_SLICE_B))
       return 0;
    return 1;
 }
@@ -5813,8 +5812,8 @@ static void rh264_frame_set_field(rh264_frame *f, int fl)
 
 static int rh264_frame_matches_sps(const rh264_frame *f, const rh264_sps *s)
 {
-   return f->mono == (s->chroma_format_idc == 0) &&
-          f->c444 == (s->chroma_format_idc == 3) &&
+   return f->mono == (unsigned)(s->chroma_format_idc == 0) &&
+          f->c444 == (unsigned)(s->chroma_format_idc == 3) &&
           f->cmbh == (s->chroma_format_idc >= 2 ? 16 : 8) &&
           f->bd - (int)f->expand_shift_y == s->bit_depth_luma &&
           (f->mono || f->bd - (int)f->expand_shift_c == s->bit_depth_chroma) &&

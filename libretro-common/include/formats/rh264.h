@@ -32,10 +32,9 @@
  * DC transforms; dequantisation with correct chroma-QP derivation; the
  * in-loop deblocking filter; and picture order count types 0, 1 and 2
  * with display-order output.  Reconstruction supports monochrome, 4:2:0, 4:2:2 and
- * 4:4:4 with joint or separate colour planes at matching depths of 8 to 14 bits,
- * including lossless transform bypass. Separate planes all use the signalled
- * luma depth. Monochrome output provides neutral U and V.
- * Progressive 4:2:0, 4:2:2 and jointly coded 4:4:4 also support unequal
+ * 4:4:4 at depths of 8 to 14 bits, including lossless transform bypass.
+ * Separate colour planes all use the signalled luma depth. Monochrome output
+ * provides neutral U and V. Jointly coded colour pictures also support unequal
  * component depths at 8 to 14 bits. rh264_video_native_plane
  * borrows the unscaled samples. rh264_video_plane expands a narrower plane
  * on demand to the common depth reported by rh264_video_bit_depth.
