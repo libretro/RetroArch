@@ -75,7 +75,7 @@ struct load_content_start_cmd
    bool   has_icon;
    char   content_name[LOAD_CONTENT_NAME_SIZE + sizeof("  100%") - 1];
    char   system_name[55]; /* 54 displayed bytes plus terminator */
-   char   icon_file[NAME_MAX_LENGTH];
+   size_t icon_file_offset;
    char   icon_path[PATH_MAX_LENGTH];
 };
 
@@ -397,11 +397,13 @@ static bool gfx_widget_start_load_content_animation_resolve(
 
    bool has_content                                 = false;
    char system_path[512];
+   char *icon_file;
+   size_t icon_room;
    const char *system_name                          = NULL;
    bool has_db_name                                 = false;
 
    state->content_name[0]   = '\0';
-   state->icon_file[0]      = '\0';
+   state->icon_file_offset  = 0;
    state->icon_path[0]      = '\0';
    state->content_name_len  = 0;
    state->has_icon          = false;
@@ -538,20 +540,21 @@ static bool gfx_widget_start_load_content_animation_resolve(
    if (!*icon_directory)
       goto icon_done;
 
+   /* All candidates share the directory. Write directly into the
+    * remaining path space, retaining the filename limit for resets. */
+   state->icon_file_offset = fill_pathname_join_special(state->icon_path,
+         icon_directory, "", sizeof(state->icon_path));
+   icon_file = state->icon_path + state->icon_file_offset;
+   icon_room = sizeof(state->icon_path) - state->icon_file_offset;
+   if (icon_room > NAME_MAX_LENGTH)
+      icon_room = NAME_MAX_LENGTH;
+
    /* Get icon filename
     * > Use db_name, if available */
    if (has_db_name)
    {
-      fill_pathname(state->icon_file,
-            system_name,
-            ".png",
-            sizeof(state->icon_file));
-
-      fill_pathname_join_special(state->icon_path,
-            icon_directory, state->icon_file,
-            sizeof(state->icon_path));
-
-      state->has_icon = path_is_valid(state->icon_path);
+      state->has_icon = fill_pathname(icon_file, system_name, ".png", icon_room)
+            < icon_room && path_is_valid(state->icon_path);
    }
 
    /* > If db_name is unavailable (or was extracted
@@ -573,16 +576,8 @@ static bool gfx_widget_start_load_content_animation_resolve(
       if (   (core_db_name && *core_db_name)
           && !string_is_equal(core_db_name, system_name))
       {
-         fill_pathname(state->icon_file,
-               core_db_name,
-               ".png",
-               sizeof(state->icon_file));
-
-         fill_pathname_join_special(state->icon_path,
-               icon_directory, state->icon_file,
-               sizeof(state->icon_path));
-
-         state->has_icon = path_is_valid(state->icon_path);
+         state->has_icon = fill_pathname(icon_file, core_db_name, ".png", icon_room)
+               < icon_room && path_is_valid(state->icon_path);
       }
    }
 
@@ -590,12 +585,8 @@ static bool gfx_widget_start_load_content_animation_resolve(
     *   use default 'retroarch' icon as a fallback */
    if (!state->has_icon)
    {
-      strlcpy_lit(state->icon_file, "retroarch.png", sizeof(state->icon_file));
-      fill_pathname_join_special(state->icon_path,
-            icon_directory, state->icon_file,
-            sizeof(state->icon_path));
-
-      state->has_icon = path_is_valid(state->icon_path);
+      state->has_icon = strlcpy_lit(icon_file, "retroarch.png", icon_room)
+            < icon_room && path_is_valid(state->icon_path);
    }
 
 icon_done:
@@ -1168,9 +1159,25 @@ static void gfx_widget_load_content_animation_context_reset(
 
    /* A context reset may select a different artwork directory. */
    if (state->current && state->current->has_icon)
-      fill_pathname_join_special(state->current->icon_path,
-            menu_png_path ? menu_png_path : "", state->current->icon_file,
-            sizeof(state->current->icon_path));
+   {
+      struct load_content_start_cmd *cmd = state->current;
+      char file[NAME_MAX_LENGTH];
+      size_t len = strlcpy(file, cmd->icon_path + cmd->icon_file_offset,
+            sizeof(file));
+      size_t joined = fill_pathname_join_special(cmd->icon_path,
+            menu_png_path ? menu_png_path : "", file, sizeof(cmd->icon_path));
+      if (joined >= sizeof(cmd->icon_path))
+      {
+         /* Keep the filename for the next reset, but never submit
+          * a truncated path to the loader. */
+         memcpy(cmd->icon_path, file, len + 1);
+         cmd->icon_file_offset = 0;
+         gfx_surface_free(state->icon_texture);
+         state->icon_texture = NULL;
+         return;
+      }
+      cmd->icon_file_offset = joined - len;
+   }
 
    /* Reload icon texture */
    gfx_widget_load_content_animation_load_icon();

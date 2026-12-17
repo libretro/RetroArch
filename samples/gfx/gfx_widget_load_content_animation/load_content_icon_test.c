@@ -281,6 +281,17 @@ int main(void)
    CHECK(state->icon_size == 72 && capped_at == 72 && capped_submits == 1
          && string_is_equal(submitted, want),
          "the icon is loaded at the size it is drawn");
+   /* A directory too long for the filename must not submit a partial
+    * path or lose the filename needed by the next valid reset. */
+   {
+      char oversized[PATH_MAX_LENGTH];
+      memset(oversized, 'x', sizeof(oversized) - 1);
+      oversized[sizeof(oversized) - 1] = 0;
+      gfx_widget_load_content_animation.context_reset(true, 0, false, "",
+            NULL, oversized, test_dispwidget.gfx_widgets_path);
+      CHECK(capped_submits == 1 && !state->icon_texture,
+            "oversized directory skips the truncated path");
+   }
    /* A reset changes the directory for this icon and later resizes. */
    gfx_widget_load_content_animation.context_reset(true, 0, false, "",
          NULL, root, test_dispwidget.gfx_widgets_path);
