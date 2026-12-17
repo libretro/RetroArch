@@ -184,6 +184,26 @@ int main(void)
    CloseHandle(mic.read_event);
    fifo_free(mic.buffer);
 
+   /* A large request cannot make the FIFO hold a prefix and a full packet. */
+   open_shared(&mic, PACKET_FRAMES);
+   fifo_write(mic.buffer, "head", 4);
+   mic.read_event = CreateEventA(NULL, FALSE, TRUE, NULL);
+   g_acquired = 0;
+   g_packets = 0;
+   got = (int)wasapi_microphone_wait_readable(NULL, &mic, sizeof(out));
+   CHECK(got == 4 && !g_acquired, "empty endpoint needs no acquisition", got, 4);
+   SetEvent(mic.read_event);
+   g_packets = 1;
+   got = (int)wasapi_microphone_wait_readable(NULL, &mic, sizeof(out));
+   CHECK(got == sizeof(g_packet) + 4 && !g_acquired, "oversized wait advertises prefix and packet",
+         got, sizeof(g_packet) + 4);
+   got = wasapi_microphone_read_buffered(&mic, out, got, 0);
+   CHECK(got == sizeof(g_packet) + 4 && g_acquired == 1 && !memcmp(out, "head", 4) &&
+         !memcmp(out + 4, g_packet, sizeof(g_packet)), "one acquisition for the short read",
+         got, sizeof(g_packet) + 4);
+   CloseHandle(mic.read_event);
+   fifo_free(mic.buffer);
+
    /* A failed release must discard only the current packet's staged tail. */
    open_shared(&mic, 2 * PACKET_FRAMES);
    mic.device_name = "fake";

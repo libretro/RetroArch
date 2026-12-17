@@ -1517,13 +1517,23 @@ static size_t wasapi_microphone_wait_readable(void *driver_context,
    if (!mic->exclusive)
    {
       UINT32 frames = 0;
-      if (SUCCEEDED(_IAudioCaptureClient_GetNextPacketSize(mic->capture, &frames))
-            && frames && frames <= mic->engine_buffer_size / mic->frame_size
-            && frames * mic->frame_size <= (size_t)(INT_MAX - avail)
-            && frames * mic->frame_size >= len - (size_t)avail)
+      if (SUCCEEDED(_IAudioCaptureClient_GetNextPacketSize(mic->capture, &frames)))
       {
-         mic->ready_bytes = frames * mic->frame_size;
-         return (size_t)avail + mic->ready_bytes;
+         size_t bytes;
+         if (!frames)
+            return (size_t)avail;
+         if (frames <= mic->engine_buffer_size / mic->frame_size)
+         {
+            bytes = frames * mic->frame_size;
+            /* If the packet fills the remaining FIFO room, prefetching
+             * cannot collect another packet. Read this one in place. */
+            if (bytes <= (size_t)(INT_MAX - avail) &&
+                  (bytes >= len - (size_t)avail || bytes >= FIFO_WRITE_AVAIL(mic->buffer)))
+            {
+               mic->ready_bytes = bytes;
+               return (size_t)avail + bytes;
+            }
+         }
       }
    }
 
