@@ -2769,7 +2769,7 @@ static bool task_database_expand_archive(manual_scan_handle_t *_db,
       return add_files_from_archive(_db, path);
 
    if (*_db->task_config->file_exts && !db_state->member_exts)
-      db_state->member_exts = string_split(_db->task_config->file_exts, "|");
+      db_state->member_exts = string_split_packed(_db->task_config->file_exts, "|");
 
    /* This is the last pass before cleanup. Keep matching members in
     * directory order at the front so skipped names cannot force an
@@ -3493,7 +3493,7 @@ static bool task_database_member_gate(manual_scan_handle_t *_db,
    {
       ext = path_get_extension(name);
       if (*_db->task_config->file_exts && !db_state->member_exts)
-         db_state->member_exts = string_split(
+         db_state->member_exts = string_split_packed(
                _db->task_config->file_exts, "|");
       /* Leave the result uncached if splitting failed so a later
        * database can retry, as before. */
@@ -6025,7 +6025,7 @@ static bool manual_scan_begin_setup(retro_task_t *task,
    {
       /* Get allowed file extensions list */
       if (*manual_scan->task_config->file_exts)
-         manual_scan->file_exts_list = string_split(
+         manual_scan->file_exts_list = string_split_packed(
                manual_scan->task_config->file_exts, "|");
 
       /* Start the incremental walk.  The same policy (extension
