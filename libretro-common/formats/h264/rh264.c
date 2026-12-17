@@ -75,8 +75,8 @@
  * field-coded macroblock pairs outside CAVLC I
  * pictures. Mixed pictures support deblocking within uniform-mode slices.
  * In an unfiltered mixed slice, prediction may cross a pair-mode switch
- * after an all-PCM prefix or a prefix of Intra16 macroblocks with zero AC coefficients
- * on every plane. Other prefixes require PCM after the switch.
+ * after an all-PCM prefix or a prefix of Intra16 macroblocks with the same AC count
+ * in every 4x4 block across all planes. Other prefixes require PCM after the switch.
  * Constrained Baseline encoding lives
  * in rh264_encode.c. Out-of-scope streams are
  * refused at the parameter-set or slice level rather than decoded
@@ -2478,8 +2478,7 @@ static void rh264_deblock(rh264_frame *f, const signed char *sidc,
    }
 }
 
-/* PCM and Intra16 without coded AC have a constant coefficient count
- * and use DC as the neighbour mode for intra prediction. */
+/* Restore a known uniform coefficient count and the PCM/Intra16 DC neighbour mode. */
 static void rh264_uniform_intra_context(rh264_frame *f, int mbx, int mby, int count)
 {
    int row;
@@ -4942,14 +4941,17 @@ static void rh264_frame_set_field(rh264_frame *f, int fl);
 enum { RH264_FRAME_PAIRS = 1, RH264_FIELD_PAIRS = 2 };
 
 /* Only AC TotalCoeff enters the neighbouring Intra16 block context.
- * A signalled residual block can still have a zero coeff_token. */
-static int rh264_intra16_zero_ac(const rh264_frame *f, int mbx, int mby,
+ * Return the common count, or -1 if a layout switch needs individual counts. */
+static int rh264_intra16_ac_count(const rh264_frame *f, int mbx, int mby,
       int mb_type)
 {
-   static const uint8_t zero[4] = {0};
+   int count;
+   uint8_t expected[4];
    int plane;
-   if (mb_type < 1 || mb_type > 24) return 0;
-   if (mb_type <= (f->mono || f->c444 ? 4 : 8)) return 1;
+   if (mb_type < 1 || mb_type > 24) return -1;
+   if (mb_type <= (f->mono || f->c444 ? 4 : 8)) return 0;
+   count = f->nzL[((size_t)mby * 4 * f->mbw + mbx) * 4];
+   memset(expected, count, sizeof(expected));
    for (plane = 0; plane < (f->mono ? 1 : 3); plane++)
    {
       int width = !plane || f->c444 ? 4 : 2;
@@ -4959,10 +4961,10 @@ static int rh264_intra16_zero_ac(const rh264_frame *f, int mbx, int mby,
       for (row = 0; row < height; row++)
       {
          size_t pos = ((size_t)(mby * height + row) * f->mbw + mbx) * width;
-         if (memcmp(nz + pos, zero, width)) return 0;
+         if (memcmp(nz + pos, expected, width)) return -1;
       }
    }
-   return 1;
+   return count;
 }
 
 static int rh264_decode_islice(rh264_bits *b,const rh264_sps *sps,
@@ -5069,10 +5071,8 @@ static int rh264_decode_islice(rh264_bits *b,const rh264_sps *sps,
       if (f->mbaff && sh->disable_deblocking_filter_idc == 1 && prefix_count >= 0)
       {
          const rh264_frame *view = field_pair ? &field_view : f;
-         int count = mb_type == 25 ? 16 : -1;
-         if (count < 0 && rh264_intra16_zero_ac(view, mbx,
-                  field_pair ? mby / 2 : mby, mb_type))
-            count = 0;
+         int count = mb_type == 25 ? 16 : rh264_intra16_ac_count(view,
+               mbx, field_pair ? mby / 2 : mby, mb_type);
          if (mbaddr == sh->first_mb_in_slice) prefix_count = count;
          else if (count != prefix_count) prefix_count = -1;
          context_end[field_pair] = mbaddr + 1;

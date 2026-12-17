@@ -424,6 +424,20 @@ static size_t finish_pcm_nal(bw_t *w, uint8_t *nal, uint8_t header)
 
 /* A single PCM macroblock. Its ramp patterns expose swapped component
  * depths, bit packing and precision loss in the borrowed output. */
+/* Two trailing ones in each AC block. At the top-left of each plane
+ * the first field MB has no neighbour; all subsequent neighbours have
+ * TotalCoeff=2, including the top MB of a frame-coded pair. */
+static void two_ac_blocks(bw_t *w, int blocks, int has_top, int signs)
+{
+   int i;
+   for (i = 0; i < blocks; i++)
+   {
+      bw_fixed(w, i || has_top ? 3 : 1, 3);
+      bw_fixed(w, signs, 2);
+      bw_fixed(w, 7, 3); /* total_zeros = 0 */
+   }
+}
+
 static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int mbaff_mode)
 {
    uint8_t rbsp[4096] = {0}, au[8192];
@@ -437,10 +451,11 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
    int dc_prefix = mbaff_mode == 13 || mbaff_mode == 14;
    int chroma_dc = mb_type == 7 || mb_type == 23;
    int empty_ac = mb_type == 15 || mb_type == 23;
+   int two_ac = mbaff_mode == 15 || mbaff_mode == 16;
    int mbaff = mbaff_mode != 0;
-   int field_pair = mbaff_mode >= 2 && mbaff_mode != 8 && mbaff_mode != 10 && mbaff_mode != 12 && mbaff_mode != 14;
+   int field_pair = mbaff_mode >= 2 && mbaff_mode != 8 && mbaff_mode != 10 && mbaff_mode != 12 && mbaff_mode != 14 && mbaff_mode != 16;
    int predict_pair = mbaff_mode >= 3, filter_pair = mbaff_mode >= 4 && mbaff_mode <= 6;
-   int two_slices = mbaff_mode >= 5 && !pcm_tail && !pcm_prefix && !dc_prefix, mixed_pairs = mbaff_mode >= 7;
+   int two_slices = mbaff_mode >= 5 && !pcm_tail && !pcm_prefix && !dc_prefix && !two_ac, mixed_pairs = mbaff_mode >= 7;
    int first_idc = mbaff_mode == 7 ? 2 : !filter_pair;
    int second_idc = mbaff_mode == 7 ? 1 : (mbaff_mode == 5 ? 0 : 2);
    int ok = 1;
@@ -469,6 +484,7 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
    if (mbaff) bw_bit(&w, field_pair); /* mb_field_decoding_flag */
    for (mb = 0; mb <= mbaff; mb++)
    {
+      int has_top = !field_pair && mb;
       bw_ue(&w, mb_type);
       if (mb_type != 25)
       {
@@ -480,8 +496,10 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
             bw_bit(&w, mb);     /* opposite signs in the two macroblocks */
             bw_bit(&w, 1);      /* total_zeros = 0 */
          }
+         else if (two_ac && has_top) bw_fixed(&w, 3, 2); /* zero DC, nC=2 */
          else bw_bit(&w, 1); /* zero luma DC coefficients */
-         if (empty_ac) bw_fixed(&w, 0xffff, 16); /* sixteen zero luma AC tokens */
+         if (two_ac) two_ac_blocks(&w, 16, has_top, 1 + mb);
+         else if (empty_ac) bw_fixed(&w, 0xffff, 16); /* sixteen zero luma AC tokens */
          if (chroma_dc)
          {
             for (c = 1; c < 3; c++)
@@ -495,8 +513,13 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
          {
             for (c = 1; c < 3; c++)
             {
-               if (format == 3) bw_bit(&w, 1); /* zero chroma DC */
-               for (i = 0; i < cw * ch / 16; i++) bw_bit(&w, 1);
+               if (format == 3)
+               {
+                  if (two_ac && has_top) bw_fixed(&w, 3, 2);
+                  else bw_bit(&w, 1); /* zero chroma DC */
+               }
+               if (two_ac) two_ac_blocks(&w, cw * ch / 16, has_top, c ^ mb);
+               else for (i = 0; i < cw * ch / 16; i++) bw_bit(&w, 1);
             }
          }
          else if (format == 3) bw_fixed(&w, 3, 2); /* and Cb / Cr DC */
@@ -541,6 +564,16 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
       bw_bit(&w, !mixed_pairs || !field_pair); /* second pair's coding mode */
       for (mb = 0; mb < 2; mb++)
       {
+         if (two_ac)
+         {
+            int nc = !field_pair || !mb ? 2 : 1;
+            bw_ue(&w, 2); /* horizontal Intra16 */
+            if (format != 3) bw_ue(&w, 1);
+            bw_se(&w, 0);
+            for (c = 0; c < (format == 3 ? 3 : 1); c++)
+               bw_fixed(&w, nc == 2 ? 3 : 1, nc == 2 ? 2 : 1);
+            continue;
+         }
          if (pcm_tail)
          {
             bw_ue(&w, 25);
@@ -590,6 +623,19 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
             &stride, &width, &height);
       if (!p || width != (c ? cw : 16) * (1 + predict_pair + dc_prefix) || height != (c ? ch : 16) * (1 + mbaff))
          ok = 0;
+      else if (two_ac)
+      {
+         /* JM 19 plane hashes by chroma format and starting pair mode. */
+         static const uint32_t expected[3][2][3] = {
+            {{0xc81675c5U, 0x52557385U, 0xe1aaa105U}, {0x2e64e6c5U, 0x1703c085U, 0xc0c44385U}},
+            {{0xc81675c5U, 0x05e80985U, 0x7b97d885U}, {0x2e64e6c5U, 0x98646545U, 0xba326745U}},
+            {{0xc81675c5U, 0x70e10dc5U, 0xf25336c5U}, {0x2e64e6c5U, 0xbb4ffdc5U, 0xca9a4dc5U}}
+         };
+         uint32_t hash = 2166136261U;
+         for (i = 0; i < width * height; i++)
+            hash = (hash ^ (p[i / width * stride + i % width] >> (depth - bits))) * 16777619U;
+         if (hash != expected[format-1][field_pair][c]) ok = 0;
+      }
       else if (dc_prefix)
       {
          for (i = 0; i < width * height; i++)
@@ -673,7 +719,7 @@ static void mixed_depth_case(int ybits, int cbits, int format, int mb_type, int 
       char label[112];
       snprintf(label, sizeof(label), "mixed-depth %dY/%dC %s %s%s",
             ybits, cbits, format == 3 ? "4:4:4" : format == 2 ? "4:2:2" : "4:2:0",
-            empty_ac ? "Intra16 zero AC tokens" : chroma_dc ? "Intra16 chroma DC" : mb_type == 3 ? "Intra16 DC prediction" : "PCM with retained planes", mixed_pairs ? (field_pair ? " (field to frame)" : " (frame to field)") : two_slices ? (mbaff_mode == 5 ? " (across slices)" : " (within slices)") : filter_pair ? " (field deblocking)" : predict_pair ? " (horizontal field prediction)" : field_pair ? " (field pair)" : mbaff ? " (frame pair)" : "");
+            two_ac ? "Intra16 two AC coefficients" : empty_ac ? "Intra16 zero AC tokens" : chroma_dc ? "Intra16 chroma DC" : mb_type == 3 ? "Intra16 DC prediction" : "PCM with retained planes", mixed_pairs ? (field_pair ? " (field to frame)" : " (frame to field)") : two_slices ? (mbaff_mode == 5 ? " (across slices)" : " (within slices)") : filter_pair ? " (field deblocking)" : predict_pair ? " (horizontal field prediction)" : field_pair ? " (field pair)" : mbaff ? " (frame pair)" : "");
       check(label, ok);
    }
    if (v) rh264_video_close(v);
@@ -942,6 +988,8 @@ int main(void)
          mixed_depth_case(10, 8, format, 3, 14);
          mixed_depth_case(8, 10, format, format == 3 ? 15 : 23, 13);
          mixed_depth_case(10, 8, format, format == 3 ? 15 : 23, 14);
+         mixed_depth_case(8, 10, format, format == 3 ? 15 : 23, 15);
+         mixed_depth_case(10, 8, format, format == 3 ? 15 : 23, 16);
          if (format != 3)
          {
             mixed_depth_case(8, 10, format, 7, 13);
