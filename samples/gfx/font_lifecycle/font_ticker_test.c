@@ -262,6 +262,22 @@ static void run_case(const struct ticker_case *c, enum gfx_animation_ticker_type
       t.dst_str_len   = sizeof(dst);
       t.x_offset      = &x_offset;
       t.dst_str_width = &width;
+      if (!idx)
+      {
+         const char *text = NULL;
+         t.field_width = 100000;
+         dst[0] = '!';
+         CHECK(!gfx_animation_ticker_smooth_view(&t, &text)
+               && text == t.src_str && dst[0] == '!' && !x_offset,
+               "fitting label borrows source without writing scratch");
+         t.dst_str_len = 2;
+         gfx_animation_ticker_smooth_view(&t, &text);
+         CHECK(text == dst && strlen(dst) < 2, "short scratch preserves truncation");
+         t.dst_str_len = sizeof(dst);
+         t.field_width = field;
+         gfx_animation_ticker_smooth_view(&t, &text);
+         CHECK(text == dst, "scrolling label uses scratch");
+      }
       gfx_animation_ticker_smooth(&t);
 
       draw(dst);

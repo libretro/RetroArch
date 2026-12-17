@@ -300,6 +300,12 @@ bool gfx_animation_ticker(gfx_animation_ctx_ticker_t *ticker);
 
 bool gfx_animation_ticker_smooth(gfx_animation_ctx_ticker_smooth_t *ticker);
 
+/* Same activity result as gfx_animation_ticker_smooth(). For immediate
+ * drawing, text may borrow src_str when it fits, leaving dst_str
+ * untouched. Otherwise it points to dst_str. */
+bool gfx_animation_ticker_smooth_view(gfx_animation_ctx_ticker_smooth_t *ticker,
+      const char **text);
+
 bool gfx_animation_line_ticker(gfx_animation_t *p_anim,
       gfx_animation_ctx_line_ticker_t *line_ticker);
 

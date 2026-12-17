@@ -6596,6 +6596,7 @@ static void materialui_render_menu_entry_playlist_list(
    if (entry_label && *entry_label)
    {
       char label_buf[NAME_MAX_LENGTH];
+      const char *draw_text = label_buf;
 
       label_buf[0] = '\0';
 
@@ -6610,7 +6611,7 @@ static void materialui_render_menu_entry_playlist_list(
             mui->ticker_smooth.dst_str     = label_buf;
             mui->ticker_smooth.dst_str_len = sizeof(label_buf);
 
-            gfx_animation_ticker_smooth(&mui->ticker_smooth);
+            gfx_animation_ticker_smooth_view(&mui->ticker_smooth, &draw_text);
          }
          else
          {
@@ -6624,7 +6625,7 @@ static void materialui_render_menu_entry_playlist_list(
          }
 
          /* Draw label string */
-         gfx_display_draw_text(mui->font_data.list.font, label_buf,
+         gfx_display_draw_text(mui->font_data.list.font, draw_text,
                (int)mui->ticker_x_offset + entry_x + entry_margin,
                label_y,
                video_dims,
@@ -6752,6 +6753,7 @@ static void materialui_render_menu_entry_playlist_dual_icon(
 
       bool draw_text_outside = (x_offset != 0);
       char label_buf[NAME_MAX_LENGTH];
+      const char *draw_text = label_buf;
 
       label_buf[0] = '\0';
 
@@ -6767,7 +6769,7 @@ static void materialui_render_menu_entry_playlist_dual_icon(
             mui->ticker_smooth.dst_str_len = sizeof(label_buf);
 
             /* If ticker is inactive, centre the text */
-            if (!gfx_animation_ticker_smooth(&mui->ticker_smooth))
+            if (!gfx_animation_ticker_smooth_view(&mui->ticker_smooth, &draw_text))
                label_x = (float)(usable_width - mui->ticker_str_width) / 2.0f;
          }
          else
@@ -6791,7 +6793,7 @@ static void materialui_render_menu_entry_playlist_dual_icon(
          label_x += (float)mui->ticker_x_offset + entry_x + (float)mui->margin;
 
          /* Draw label string */
-         gfx_display_draw_text(mui->font_data.list.font, label_buf,
+         gfx_display_draw_text(mui->font_data.list.font, draw_text,
                label_x,
                label_y,
                video_dims,
@@ -6852,6 +6854,7 @@ static void materialui_render_menu_entry_playlist_desktop(
       {
          int label_y;
          char label_buf[NAME_MAX_LENGTH];
+         const char *draw_text = label_buf;
          label_buf[0] = '\0';
 
          /* Entry label is drawn at the vertical centre
@@ -6869,7 +6872,7 @@ static void materialui_render_menu_entry_playlist_desktop(
             mui->ticker_smooth.dst_str     = label_buf;
             mui->ticker_smooth.dst_str_len = sizeof(label_buf);
 
-            gfx_animation_ticker_smooth(&mui->ticker_smooth);
+            gfx_animation_ticker_smooth_view(&mui->ticker_smooth, &draw_text);
          }
          else
          {
@@ -6883,7 +6886,7 @@ static void materialui_render_menu_entry_playlist_desktop(
          }
 
          /* Draw text */
-         gfx_display_draw_text(mui->font_data.list.font, label_buf,
+         gfx_display_draw_text(mui->font_data.list.font, draw_text,
                (int)mui->ticker_x_offset + entry_x + entry_margin,
                label_y,
                video_dims,
@@ -7160,6 +7163,7 @@ static void materialui_render_menu_entry_savestate_list(
    {
       int label_width = usable_width;
       char label_buf[NAME_MAX_LENGTH];
+      const char *draw_text = label_buf;
 
       label_buf[0] = '\0';
 
@@ -7178,7 +7182,7 @@ static void materialui_render_menu_entry_savestate_list(
             mui->ticker_smooth.dst_str     = label_buf;
             mui->ticker_smooth.dst_str_len = sizeof(label_buf);
 
-            gfx_animation_ticker_smooth(&mui->ticker_smooth);
+            gfx_animation_ticker_smooth_view(&mui->ticker_smooth, &draw_text);
          }
          else
          {
@@ -7192,7 +7196,7 @@ static void materialui_render_menu_entry_savestate_list(
          }
 
          /* Draw text */
-         gfx_display_draw_text(mui->font_data.list.font, label_buf,
+         gfx_display_draw_text(mui->font_data.list.font, draw_text,
                (int)mui->ticker_x_offset + entry_x + entry_margin,
                label_y,
                video_dims,
@@ -7432,6 +7436,7 @@ static void materialui_render_selected_entry_aux_playlist_desktop(
          uint32_t text_color    = mui->colors.status_bar_text;
          float text_x           = 0.0f;
          char metadata_buf[MENU_LABEL_MAX_LENGTH];
+         const char *draw_text = metadata_buf;
 
          metadata_buf[0] = '\0';
 
@@ -7449,10 +7454,8 @@ static void materialui_render_selected_entry_aux_playlist_desktop(
             mui->ticker_smooth.dst_str     = metadata_buf;
             mui->ticker_smooth.dst_str_len = sizeof(metadata_buf);
 
-            gfx_animation_ticker_smooth(&mui->ticker_smooth);
-
             /* If ticker is inactive, centre the text */
-            if (!gfx_animation_ticker_smooth(&mui->ticker_smooth))
+            if (!gfx_animation_ticker_smooth_view(&mui->ticker_smooth, &draw_text))
                text_x = (float)(text_width - mui->ticker_str_width) / 2.0f;
          }
          else
@@ -7476,7 +7479,7 @@ static void materialui_render_selected_entry_aux_playlist_desktop(
          text_x += (float)mui->ticker_x_offset + status_bar_x + (float)mui->margin;
 
          /* Draw metadata string */
-         gfx_display_draw_text(mui->font_data.hint.font, metadata_buf,
+         gfx_display_draw_text(mui->font_data.hint.font, draw_text,
                text_x,
                status_bar_y + ((float)mui->status_bar.height * 0.5f) +
                      (float)mui->font_data.hint.line_centre_offset,

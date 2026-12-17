@@ -2144,7 +2144,8 @@ end:
    return is_active;
 }
 
-bool gfx_animation_ticker_smooth(gfx_animation_ctx_ticker_smooth_t *ticker)
+bool gfx_animation_ticker_smooth_view(gfx_animation_ctx_ticker_smooth_t *ticker,
+      const char **text)
 {
    size_t src_str_len           = 0;
    size_t spacer_len            = 0;
@@ -2157,6 +2158,9 @@ bool gfx_animation_ticker_smooth(gfx_animation_ctx_ticker_smooth_t *ticker)
    bool success                 = false;
    bool is_active               = false;
    gfx_animation_t *p_anim      = &anim_st;
+
+   if (text)
+      *text = ticker->dst_str;
 
    /* Sanity check */
    if (    (!ticker->src_str || !*ticker->src_str)
@@ -2184,7 +2188,9 @@ bool gfx_animation_ticker_smooth(gfx_animation_ctx_ticker_smooth_t *ticker)
     * can just copy the entire string */
    if (src_str_width <= ticker->field_width)
    {
-      if (TICKER_WCACHE_IS_BYTES(src_entry))
+      if (text && src_entry->len < ticker->dst_str_len)
+         *text = ticker->src_str;
+      else if (TICKER_WCACHE_IS_BYTES(src_entry))
          ticker_cpy_bytes(ticker->dst_str, ticker->dst_str_len,
                ticker->src_str, src_entry->len);
       else
@@ -2373,6 +2379,11 @@ end:
    }
 
    return is_active;
+}
+
+bool gfx_animation_ticker_smooth(gfx_animation_ctx_ticker_smooth_t *ticker)
+{
+   return gfx_animation_ticker_smooth_view(ticker, NULL);
 }
 
 static bool gfx_animation_kill_by_tag_in(gfx_animation_t *p_anim,
