@@ -383,7 +383,10 @@ enum image_loader_state image_loader_step(image_loader_t *l,
 struct data_transfer;
 enum image_loader_state image_loader_step_jpeg_window(image_loader_t *l,
       struct data_transfer *dt, int64_t (*now)(void), int64_t deadline);
-/* Optional while loading. On success the caller owns the preview. */
+/* Let timed steps yield at progressive scan boundaries. Poll for
+ * previews after each step. Blocking loads continue uninterrupted. */
+void image_loader_enable_jpeg_previews(image_loader_t *l);
+/* At most once per stage. On success the caller owns the preview. */
 bool image_loader_jpeg_preview(image_loader_t *l, struct texture_image *img);
 #endif
 

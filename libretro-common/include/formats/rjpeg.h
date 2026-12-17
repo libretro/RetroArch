@@ -80,7 +80,12 @@ size_t rjpeg_consumed(const rjpeg_t *r);
  * unchanged on each call. Both clear once the profile is consumed. */
 size_t rjpeg_consumed_pinned(const rjpeg_t *r, size_t *lo, size_t *hi);
 
-/* Coarse DC preview during progressive scans, before colour management.
+/* Available preview quality, zero when unavailable. Compare with
+ * the highest stage already shown. AC stages are only available
+ * between scans, while the coefficients are stable. */
+unsigned rjpeg_preview_stage(const rjpeg_t *r);
+
+/* Reduced progressive preview before colour management.
  * Query with NULL, then supply w*h pixels before resuming the decoder.
  * Both dimensions are at most 512. */
 bool rjpeg_preview(const rjpeg_t *r, uint32_t *dst, unsigned *w, unsigned *h);

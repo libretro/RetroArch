@@ -612,6 +612,66 @@ static void test_animation_orientation(void)
    CHECK(!bad, "animated WebP orientation preserves canvas composition, frame delays, channel orders and rewind");
 }
 
+/* The ten-scan fixture has low luma, chroma and successive refinement
+ * scans. Rotate it to exercise the same orientation path as final output. */
+static void check_jpeg_previews(bool rgba)
+{
+   size_t len, avail;
+   unsigned count = 0, calls = 0;
+   bool valid = true;
+   uint8_t *buf = tag_orientation(jpg_prog_p3, sizeof(jpg_prog_p3),
+         1, 6, 0, 0, &len);
+   struct texture_image ref = {0}, out = {0}, prev = {0};
+   image_texture_request_t req = {0};
+   enum image_loader_state st = IMAGE_LOADER_ERROR;
+   image_loader_t *l;
+   req.rgba = rgba;
+   l = image_loader_new(IMAGE_TYPE_JPEG, &req);
+   image_loader_enable_jpeg_previews(l);
+   if (!buf || !l) abort();
+   CHECK(image_texture_load_buffer_request(&ref, IMAGE_TYPE_JPEG, buf, len,
+            &req, NULL, NULL), "progressive preview reference");
+   for (avail = 1; avail < len; avail++)
+      if (image_loader_ready(IMAGE_TYPE_JPEG, buf, avail)) break;
+   if (image_loader_start(l, buf, len, avail))
+      do
+      {
+         struct texture_image next = {0}, duplicate = {0};
+         st = image_loader_step(l, fake_now, fake_now_v + 100000);
+         if (image_loader_jpeg_preview(l, &next))
+         {
+            unsigned d = count == 0 ? 8 : count == 1 ? 4 : 2;
+            if (next.width != (ref.width + d - 1) / d
+                  || next.height != (ref.height + d - 1) / d
+                  || next.supports_rgba != rgba || count >= 4
+                  || image_loader_jpeg_preview(l, &duplicate))
+               valid = false;
+            if (count == 3 && next.width == prev.width && next.height == prev.height
+                  && !memcmp(next.pixels, prev.pixels, next.width * next.height * 4))
+               valid = false;
+            image_texture_free(&duplicate);
+            image_texture_free(&prev);
+            prev = next;
+            count++;
+         }
+         if (st == IMAGE_LOADER_WAIT && avail < len)
+            image_loader_set_avail(l, ++avail);
+         else if (st != IMAGE_LOADER_RUNNING)
+            break;
+      } while (++calls < len * 2);
+   CHECK(valid && count == 4, "distinct oriented DC, luma, colour and refinement previews");
+   CHECK(st == IMAGE_LOADER_DONE && image_loader_finish(l, &out)
+         && out.width == ref.width && out.height == ref.height
+         && out.pixels && ref.pixels && !memcmp(out.pixels, ref.pixels,
+            (size_t)out.width * out.height * 4),
+         "one-byte preview polling preserves final colour-managed pixels");
+   image_texture_free(&prev);
+   image_texture_free(&ref);
+   image_texture_free(&out);
+   image_loader_free(l);
+   free(buf);
+}
+
 struct jpeg_input
 {
    const uint8_t *bytes;
@@ -733,6 +793,31 @@ static void check_jpeg_window(enum jpeg_test_mode mode, bool profile)
          && ref.pixels && out.pixels && !memcmp(ref.pixels, out.pixels, JPEG_W * JPEG_H * 4),
          "window replay after sink decline matches full JPEG decode");
    image_loader_free(l);
+   if (mode == TEST_PROGRESSIVE && profile)
+   {
+      unsigned stages = 0;
+      image_texture_free(&out);
+      image_texture_free(&preview);
+      data_transfer_window_rewind(dt);
+      l = image_loader_new(IMAGE_TYPE_JPEG, NULL);
+      image_loader_enable_jpeg_previews(l);
+      steps = 0;
+      do
+      {
+         st = image_loader_step_jpeg_window(l, dt, fake_now, fake_now_v + 2000);
+         if (image_loader_jpeg_preview(l, &preview))
+         {
+            if (preview.width <= 512 && preview.height <= 512)
+               stages++;
+            image_texture_free(&preview);
+         }
+      } while (st == IMAGE_LOADER_RUNNING && ++steps < 10000);
+      CHECK(stages == 3 && st == IMAGE_LOADER_DONE && image_loader_finish(l, &out)
+            && out.width == JPEG_W && out.height == JPEG_H && out.pixels && ref.pixels
+            && !memcmp(out.pixels, ref.pixels, JPEG_W * JPEG_H * 4),
+            "windowed DC and AC previews preserve the final profiled image");
+      image_loader_free(l);
+   }
    data_transfer_free(dt);
    image_texture_free(&ref);
    image_texture_free(&out);
@@ -750,6 +835,8 @@ int main(void)
    image_texture_request_t req;
    image_loader_t *l;
 
+   check_jpeg_previews(false);
+   check_jpeg_previews(true);
    check_jpeg_window(TEST_PROGRESSIVE, false);
    check_jpeg_window(TEST_PROGRESSIVE, true);
    check_jpeg_window(TEST_BASELINE, true);

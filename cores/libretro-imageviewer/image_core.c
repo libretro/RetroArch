@@ -186,7 +186,6 @@ typedef struct
 {
 #ifdef HAVE_RJPEG
    data_transfer_t *window;
-   bool             previewed;
 #endif
    RFILE           *f;
    uint8_t         *buf;
@@ -379,6 +378,9 @@ static bool imageviewer_begin(const char *path)
          imageviewer_pending_free();
          return false;
       }
+      data_transfer_window_base(iv_pend.window, &iv_pend.len);
+      if (iv_pend.len > 65536)
+         image_loader_enable_jpeg_previews(iv_pend.l);
       iv_row_cost = 1;
       if (iv_pend.cap)
          image_loader_set_row_sink(iv_pend.l, iv_pend.cap, &iv_sink);
@@ -399,11 +401,26 @@ static bool imageviewer_begin(const char *path)
    }
    iv_pend.len  = (size_t)size;
    iv_pend.type = image_texture_get_type(path);
+#ifdef HAVE_RJPEG
+   if (iv_pend.len > 65536)
+      image_loader_enable_jpeg_previews(iv_pend.l);
+#endif
    iv_row_cost  = (iv_pend.type == IMAGE_TYPE_WEBP) ? 2 : 1;
    if (iv_pend.cap)
       image_loader_set_row_sink(iv_pend.l, iv_pend.cap, &iv_sink);
    return true;
 }
+
+#ifdef HAVE_RJPEG
+static bool imageviewer_preview(void)
+{
+   struct texture_image preview;
+   if (!image_loader_jpeg_preview(iv_pend.l, &preview))
+      return false;
+   imageviewer_take(&preview, iv_pend.cap);
+   return true;
+}
+#endif
 
 /* A frame's worth of the next image: false when it failed */
 static bool imageviewer_pump(void)
@@ -425,16 +442,8 @@ static bool imageviewer_pump(void)
                imageviewer_work_now, deadline);
          if (st != IMAGE_LOADER_RUNNING)
             goto result;
-         if (!iv_pend.previewed)
-         {
-            struct texture_image preview;
-            if (image_loader_jpeg_preview(iv_pend.l, &preview))
-            {
-               imageviewer_take(&preview, iv_pend.cap);
-               iv_pend.previewed = true;
-               return true;
-            }
-         }
+         if (imageviewer_preview())
+            return true;
       } while (--reads && imageviewer_work_now() < deadline);
       return true;
    }
@@ -476,6 +485,8 @@ static bool imageviewer_pump(void)
    deadline = iv_work + iv_steps * IV_ITER_PX + IV_PX_PER_FRAME;
    st       = image_loader_step(iv_pend.l, imageviewer_work_now, deadline);
 #ifdef HAVE_RJPEG
+   if (st == IMAGE_LOADER_RUNNING || st == IMAGE_LOADER_WAIT)
+      imageviewer_preview();
 result:
 #endif
    switch (st)

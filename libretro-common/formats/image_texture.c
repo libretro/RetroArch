@@ -172,6 +172,8 @@ struct image_loader
    data_transfer_t *jpeg_window;
    size_t jpeg_header;
    size_t jpeg_pin_lo, jpeg_pin_hi;
+   bool jpeg_previews;
+   unsigned jpeg_shown;
 #endif
    size_t orientation_at;
    unsigned orientation;
@@ -564,6 +566,11 @@ enum image_loader_state image_loader_step(image_loader_t *l,
          }
          if (l->should_abort && l->should_abort(l->abort_ud))
             return (l->state = IMAGE_LOADER_ERROR);
+#ifdef HAVE_RJPEG
+         if (now && l->jpeg_previews
+               && rjpeg_preview_stage((const rjpeg_t*)l->xfer) > l->jpeg_shown)
+            return IMAGE_LOADER_RUNNING;
+#endif
       } while (!now || now() < deadline);
       if (l->phase == 0)
          return IMAGE_LOADER_RUNNING;
@@ -655,15 +662,25 @@ enum image_loader_state image_loader_step_jpeg_window(image_loader_t *l,
    return st == IMAGE_LOADER_WAIT ? IMAGE_LOADER_RUNNING : st;
 }
 
+void image_loader_enable_jpeg_previews(image_loader_t *l)
+{
+   if (l && l->type == IMAGE_TYPE_JPEG)
+      l->jpeg_previews = true;
+}
+
 bool image_loader_jpeg_preview(image_loader_t *l, struct texture_image *img)
 {
    struct image_orientation_pixels orient;
-   unsigned w, h;
+   unsigned w, h, stage;
    uint32_t *pixels;
    int status;
-   if (!l || !img || l->type != IMAGE_TYPE_JPEG || !l->orientation_ready
-         || !rjpeg_preview((const rjpeg_t*)l->xfer, NULL, &w, &h))
+   if (!l || !img || l->type != IMAGE_TYPE_JPEG || !l->orientation_ready)
       return false;
+   stage = rjpeg_preview_stage((const rjpeg_t*)l->xfer);
+   if (stage <= l->jpeg_shown || !rjpeg_preview((const rjpeg_t*)l->xfer, NULL, &w, &h))
+      return false;
+   /* Do not keep yielding at the same stage on allocation failure. */
+   l->jpeg_shown = stage;
    pixels = (uint32_t*)malloc(w * h * sizeof(*pixels));
    if (!pixels || !rjpeg_preview((const rjpeg_t*)l->xfer, pixels, &w, &h))
    {

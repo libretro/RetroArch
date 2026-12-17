@@ -170,6 +170,8 @@ struct rjpeg
    /* Progressive finish-phase tracking (RJPEG_ITER_FINISH_PROG) */
    int                     prog_col, prog_component, prog_block;
    unsigned                prog_dc;
+   unsigned                prog_ac;
+   bool                    prog_refined;
    bool                    prog_ff;
    int                     iter_finish_comp;  /* current component index       */
    int                     iter_finish_row;   /* MCU rows inverse-transformed  */
@@ -4560,7 +4562,8 @@ static void rjpeg_iter_init(rjpeg_t *rjpeg, rjpeg_jpeg *j)
    rjpeg->iter_mcu_row  = 0;
    rjpeg->iter_marker   = 0;
    rjpeg->prog_ff = false;
-   rjpeg->prog_dc = 0;
+   rjpeg->prog_dc = rjpeg->prog_ac = 0;
+   rjpeg->prog_refined = false;
    rjpeg->iter_started  = true;
    rjpeg->iter_output   = NULL;
    rjpeg->iter_out_row  = 0;
@@ -5206,7 +5209,7 @@ static int rjpeg_compact_block(rjpeg_jpeg *j, int n, short *stored)
  * cosine at the output sample centre in Q12. JPEG scales the two
  * dimensional sum by 1/8 regardless of the output block size. */
 static void rjpeg_small_idct(uint8_t *dst, int stride, const short *src,
-      const uint8_t *quant, int side)
+      const uint8_t *quant, int side, int pitch)
 {
    static const int16_t basis[4][4] = {
       {4096, 5352, 4096, 2217}, {4096, 2217, -4096, -5352},
@@ -5226,7 +5229,7 @@ static void rjpeg_small_idct(uint8_t *dst, int stride, const short *src,
          for (k = 0; k < side; k++)
          {
             int b = side == 4 ? basis[x][k] : (x && k ? -4096 : 4096);
-            sum += (int64_t)b * src[y * side + k] * quant[8 * y + k];
+            sum += (int64_t)b * src[y * pitch + k] * quant[8 * y + k];
          }
          tmp[y][x] = sum;
       }
@@ -5285,6 +5288,12 @@ static bool rjpeg_progressive_step(rjpeg_t *r)
          if (!j->spec_start)
             for (k = 0; k < j->scan_n; k++)
                r->prog_dc |= 1u << j->order[k];
+         else if (j->spec_start <= 9)
+         {
+            r->prog_ac |= 1u << first;
+            if (!first && j->succ_high)
+               r->prog_refined = true;
+         }
          r->iter_state = RJPEG_ITER_PROG_SCAN;
          return true;
       }
@@ -5851,7 +5860,7 @@ prog_error:
                      for (i = 0; i < wb; ++i)
                         rjpeg_small_idct(dst + i * side, j->img_comp[n].w2,
                               src + j->coeff_stride * i,
-                              j->dequant[j->img_comp[n].tq], side);
+                              j->dequant[j->img_comp[n].tq], side, side);
                      continue;
                   }
                   for (i = 0; i < wb; ++i)
@@ -6272,38 +6281,69 @@ size_t rjpeg_consumed(const rjpeg_t *r)
    return rjpeg_consumed_pinned(r, NULL, NULL);
 }
 
-bool rjpeg_preview(const rjpeg_t *r, uint32_t *dst, unsigned *w, unsigned *h)
+unsigned rjpeg_preview_stage(const rjpeg_t *r)
 {
    const rjpeg_jpeg *j;
-   unsigned x, y, step = 1;
-   int rgb;
-   if (!r || !w || !h || !(j = r->iter_j)
+   if (!r || !(j = r->iter_j)
          || (r->iter_state != RJPEG_ITER_PROG_SCAN
             && r->iter_state != RJPEG_ITER_PROG_BLOCKS
             && r->iter_state != RJPEG_ITER_PROG_RESTART)
          || (j->img_n != 1 && j->img_n != 3)
          || r->prog_dc != (1u << j->img_n) - 1
-         || (!j->spec_start && r->iter_state != RJPEG_ITER_PROG_SCAN)
          || !rjpeg_has_quantization_tables(j))
-      return false;
-   while (j->img_x > 4096 * step || j->img_y > 4096 * step)
-      step *= 2;
-   *w = (j->img_x + 8 * step - 1) / (8 * step);
-   *h = (j->img_y + 8 * step - 1) / (8 * step);
+      return 0;
+   /* DC stays stable during AC scans. Never sample partially updated
+    * AC coefficients, or a DC scan still in progress. */
+   if (r->iter_state != RJPEG_ITER_PROG_SCAN)
+      return j->spec_start ? 1 : 0;
+   if (!(r->prog_ac & 1) || j->block_side == 1) return 1;
+   if (r->prog_refined) return 4;
+   if (j->img_n == 3 && r->prog_ac == 7) return 3;
+   return 2;
+}
+
+bool rjpeg_preview(const rjpeg_t *r, uint32_t *dst, unsigned *w, unsigned *h)
+{
+   const rjpeg_jpeg *j;
+   unsigned x, y, scale, side, stage = rjpeg_preview_stage(r);
+   int rgb;
+   if (!stage || !w || !h) return false;
+   j = r->iter_j;
+   side = stage == 1 ? 1 : stage == 2 ? 2 : 4;
+   if (side > (unsigned)j->block_side) side = j->block_side;
+   /* Avoid a 4x4 transform when at most two samples per block fit. */
+   if (side == 4 && (j->img_x > 2048 || j->img_y > 2048))
+      side = 2;
+   scale = 8 / side;
+   while (j->img_x > 512 * scale || j->img_y > 512 * scale)
+      scale++;
+   *w = (j->img_x + scale - 1) / scale;
+   *h = (j->img_y + scale - 1) / scale;
    if (!dst) return true;
    rgb = rjpeg_is_rgb(j);
    for (y = 0; y < *h; y++)
+   {
+      /* One transformed block per component, reused along the row.
+       * The full coefficient planes and final output remain untouched. */
+      uint8_t samples[3][16];
+      size_t last[3] = { (size_t)-1, (size_t)-1, (size_t)-1 };
       for (x = 0; x < *w; x++, dst++)
       {
          int n;
          uint8_t c[3];
          for (n = 0; n < j->img_n; n++)
          {
-            unsigned bx = x * step * j->img_comp[n].h / j->img_h_max;
-            unsigned by = y * step * j->img_comp[n].v / j->img_v_max;
-            size_t i = (size_t)by * j->img_comp[n].coeff_w + bx;
-            int dc = j->img_comp[n].coeff[j->coeff_stride * i];
-            c[n] = rjpeg_clamp(128 + ((dc * j->dequant[j->img_comp[n].tq][0] + 4) >> 3));
+            unsigned sx = x * scale * j->img_comp[n].h / j->img_h_max;
+            unsigned sy = y * scale * j->img_comp[n].v / j->img_v_max;
+            size_t i = (size_t)(sy / 8) * j->img_comp[n].coeff_w + sx / 8;
+            if (i != last[n])
+            {
+               const short *src = j->img_comp[n].coeff + j->coeff_stride * i;
+               rjpeg_small_idct(samples[n], side, src,
+                     j->dequant[j->img_comp[n].tq], side, j->block_side);
+               last[n] = i;
+            }
+            c[n] = samples[n][((sy % 8) * side / 8) * side + (sx % 8) * side / 8];
          }
          if (j->img_n == 1)
             *dst = 0xff000000u | c[0] * 0x010101u;
@@ -6313,6 +6353,7 @@ bool rjpeg_preview(const rjpeg_t *r, uint32_t *dst, unsigned *w, unsigned *h)
          else
             rjpeg_YCbCr_to_RGB_row((uint8_t*)dst, c, c+1, c+2, 1, 4, r->supports_rgba);
       }
+   }
    return true;
 }
 
