@@ -2757,7 +2757,7 @@ static bool task_database_expand_archive(manual_scan_handle_t *_db,
       database_state_handle_t *db_state, const char *path)
 {
    const scan_members_t *m = db_state->members;
-   const scan_member_t **first = NULL;
+   uint32_t *first = NULL;
    size_t split;
    size_t cursor = 0;
    size_t i;
@@ -2782,7 +2782,9 @@ static bool task_database_expand_archive(manual_scan_handle_t *_db,
          else
          {
             split = 0;
-            first = (const scan_member_t**)calloc(m->count, 2 * sizeof(*first));
+            /* RAR counts entries in 32 bits. Store one-based indices
+             * so zero marks an empty slot even for the first member. */
+            first = (uint32_t*)calloc(m->count, 2 * sizeof(*first));
             break;
          }
       }
@@ -2813,11 +2815,18 @@ static bool task_database_expand_archive(manual_scan_handle_t *_db,
       {
          size_t slots = 2 * m->count;
          size_t pos   = djb2_calculate(name) % slots;
-         while (first[pos] && strcmp(m->names + first[pos]->name, name))
+         while (first[pos])
+         {
+            member = &m->list[first[pos] - 1];
+            if (!strcmp(m->names + member->name, name))
+               break;
             pos = (pos + 1 == slots) ? 0 : pos + 1;
+         }
          if (!first[pos])
-            first[pos] = &m->list[i];
-         member = first[pos];
+         {
+            first[pos] = (uint32_t)(i + 1);
+            member = &m->list[i];
+         }
       }
       else if (i >= split)
       {
