@@ -3358,7 +3358,7 @@ static bool wdmks_device_clock_ppm(void *data, double *ppm)
 {
    wdmks_t *w = (wdmks_t*)data;
    int v;
-   if (!w)
+   if (!w || retro_atomic_load_acquire_int(&w->dead))
       return false;
 #ifdef HAVE_THREADS
    if (w->rt_thread)
