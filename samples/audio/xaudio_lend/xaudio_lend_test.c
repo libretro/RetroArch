@@ -29,6 +29,8 @@
 
 extern audio_driver_t audio_xa;
 extern void fail_nth_submit(unsigned n);
+extern void expect_submitted_audio(const unsigned char *bytes, size_t size);
+extern int submitted_audio_matches(void);
 #if _WIN32_WINNT >= 0x0602
 extern int last_open_used_default_endpoint(void);
 #endif
@@ -268,6 +270,12 @@ int main(void)
       size_t slot = d->buffer_size(xa) / 16;
       void *region = NULL;
       size_t got;
+      if (slot < 4 || slot > sizeof(block) / 3)
+         return 1;
+      /* Small signed PCM values with a different sequence in each slot. */
+      for (i = 0; i < 3 * slot; i++)
+         block[i] = (i & 1) ? 0 : (uint8_t)(i / 2);
+      expect_submitted_audio(block, 3 * slot);
       check(d->write(xa, block, 4) == 4, "stage a frame before a failed submit");
       fail_nth_submit(1);
       check(d->write(xa, block, slot - 4) == -1, "first submit failure accepts no new bytes");
@@ -275,7 +283,7 @@ int main(void)
       got = d->write_begin(xa, 2 * slot - 4, &region);
       if (region && got == 2 * slot - 4)
       {
-         memset(region, 0, got);
+         memcpy(region, block + 4, got);
          fail_nth_submit(2);
          check(d->write_end(xa, got) == (ssize_t)(slot - 4),
                "a failed lend reports just the newly submitted prefix");
@@ -287,9 +295,10 @@ int main(void)
             d->write_end(xa, 0);
       }
       fail_nth_submit(2);
-      check(d->write(xa, block, 2 * slot) == (ssize_t)slot,
+      check(d->write(xa, block + slot, 2 * slot) == (ssize_t)slot,
             "a staged write reports its prefix on a later submit failure");
-      check(d->write(xa, block, slot) == (ssize_t)slot, "retry the unsubmitted slot");
+      check(d->write(xa, block + 2 * slot, slot) == (ssize_t)slot, "retry the unsubmitted slot");
+      check(submitted_audio_matches(), "successful submissions contain the exact retry stream");
    }
    d->free(xa);
    {

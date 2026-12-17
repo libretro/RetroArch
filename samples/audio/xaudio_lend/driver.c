@@ -1,6 +1,7 @@
 /* Exercise submission errors while keeping successful submissions and
  * callbacks on the native voice. Only the producer calls this wrapper. */
 #include <windows.h>
+#include <string.h>
 #if _WIN32_WINNT >= 0x0602
 #include "../../../audio/drivers/xaudio29.h"
 static int used_default_endpoint;
@@ -19,14 +20,48 @@ int last_open_used_default_endpoint(void)
 #endif
 
 static unsigned until_failure;
+static const unsigned char *expected_audio;
+static size_t expected_bytes;
+
+void expect_submitted_audio(const unsigned char *bytes, size_t size)
+{
+   expected_audio = bytes;
+   expected_bytes = size;
+}
+
+int submitted_audio_matches(void)
+{
+   int matched = expected_audio && !expected_bytes;
+   expected_audio = NULL;
+   return matched;
+}
 
 void fail_nth_submit(unsigned n)
 {
    until_failure = n;
 }
 
+static HRESULT test_submit(IXAudio2SourceVoice *voice, const XAUDIO2_BUFFER *buffer,
+      const XAUDIO2_BUFFER_WMA *wma)
+{
+   HRESULT hr;
+   if (until_failure && --until_failure == 0)
+      return E_FAIL;
+   hr = voice->lpVtbl->SubmitSourceBuffer(voice, buffer, wma);
+   if (SUCCEEDED(hr) && expected_audio)
+   {
+      if (buffer->AudioBytes > expected_bytes ||
+            memcmp(buffer->pAudioData, expected_audio, buffer->AudioBytes))
+         expected_audio = NULL;
+      else
+      {
+         expected_audio += buffer->AudioBytes;
+         expected_bytes -= buffer->AudioBytes;
+      }
+   }
+   return hr;
+}
+
 #undef IXAudio2SourceVoice_SubmitSourceBuffer
-#define IXAudio2SourceVoice_SubmitSourceBuffer(voice, buffer, wma) \
-   ((until_failure && --until_failure == 0) ? E_FAIL : \
-      (voice)->lpVtbl->SubmitSourceBuffer(voice, buffer, wma))
+#define IXAudio2SourceVoice_SubmitSourceBuffer test_submit
 #include "../../../audio/drivers/xaudio.c"
