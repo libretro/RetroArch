@@ -22,11 +22,15 @@ int last_open_used_default_endpoint(void)
 static unsigned until_failure;
 static const unsigned char *expected_audio;
 static size_t expected_bytes;
+static size_t expected_slot_size;
 
-void expect_submitted_audio(const unsigned char *bytes, size_t size)
+/* A nonzero slot size checks each address and length in the lent ring.
+ * Otherwise compare the submitted contents with the reference stream. */
+void expect_submitted_audio(const unsigned char *bytes, size_t size, size_t slot_size)
 {
    expected_audio = bytes;
    expected_bytes = size;
+   expected_slot_size = slot_size;
 }
 
 int submitted_audio_matches(void)
@@ -51,7 +55,9 @@ static HRESULT test_submit(IXAudio2SourceVoice *voice, const XAUDIO2_BUFFER *buf
    if (SUCCEEDED(hr) && expected_audio)
    {
       if (buffer->AudioBytes > expected_bytes ||
-            memcmp(buffer->pAudioData, expected_audio, buffer->AudioBytes))
+            (expected_slot_size
+               ? buffer->AudioBytes != expected_slot_size || buffer->pAudioData != expected_audio
+               : memcmp(buffer->pAudioData, expected_audio, buffer->AudioBytes)))
          expected_audio = NULL;
       else
       {

@@ -29,7 +29,7 @@
 
 extern audio_driver_t audio_xa;
 extern void fail_nth_submit(unsigned n);
-extern void expect_submitted_audio(const unsigned char *bytes, size_t size);
+extern void expect_submitted_audio(const unsigned char *bytes, size_t size, size_t slot_size);
 extern int submitted_audio_matches(void);
 #if _WIN32_WINNT >= 0x0602
 extern int last_open_used_default_endpoint(void);
@@ -127,8 +127,10 @@ int main(void)
       if (region)
       {
          memset(region, 0, got);
+         expect_submitted_audio(region, total, total / 16);
          check(d->write_end(xa, got) == (ssize_t)got,
                "commit all sixteen voice buffers at once");
+         check(submitted_audio_matches(), "each voice buffer points directly into the lent ring");
       }
    }
 
@@ -275,7 +277,7 @@ int main(void)
       /* Small signed PCM values with a different sequence in each slot. */
       for (i = 0; i < 3 * slot; i++)
          block[i] = (i & 1) ? 0 : (uint8_t)(i / 2);
-      expect_submitted_audio(block, 3 * slot);
+      expect_submitted_audio(block, 3 * slot, 0);
       got = d->write_begin(xa, slot, &region);
       check(region && got == slot, "lend one slot for a partial commit");
       if (region && got == slot)
