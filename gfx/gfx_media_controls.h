@@ -63,6 +63,7 @@ typedef struct gfx_media_controls
    unsigned focus;
    unsigned seek_seconds, hide_seconds;
    bool configured, subtitle_requested, subtitle_active, mouse_tip;
+   bool suppress_hover;
    bool settings_preview, statusbars_hidden;
    bool visible, row_focus, held, dragging, release_inhibit;
 } gfx_media_controls_t;

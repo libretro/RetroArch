@@ -413,6 +413,8 @@ static bool gfx_media_refresh_playback(gfx_media_controls_t *c,
 static void gfx_media_update_hover(gfx_media_controls_t *c, int x, int y)
 {
    int i;
+   if (c->suppress_hover)
+      return;
    c->hover = gfx_media_inside(&c->layout.panel, x, y) ? (int)c->layout.button_count : -1;
    for (i = 0; i < (int)c->layout.button_count; i++)
       if (gfx_media_inside(&c->layout.buttons[i], x, y)) c->hover = i;
@@ -660,6 +662,15 @@ bool gfx_media_controls_action(gfx_media_controls_t *c,
          && action != GFX_MEDIA_UNFOCUS && action != GFX_MEDIA_ACTIVATE
          && action != GFX_MEDIA_PREVIOUS && action != GFX_MEDIA_NEXT)
       return false;
+   /* A parked pointer must not compete with directional focus or
+    * keep the toolbar visible after leaving the button row. */
+   if (!c->held && (action == GFX_MEDIA_FOCUS || action == GFX_MEDIA_UNFOCUS ||
+         action == GFX_MEDIA_PREVIOUS || action == GFX_MEDIA_NEXT))
+   {
+      c->suppress_hover = true;
+      c->hover = -1;
+      c->mouse_tip = false;
+   }
    switch (action)
    {
       case GFX_MEDIA_FOCUS: c->row_focus = true; return true;
@@ -719,6 +730,7 @@ void gfx_media_controls_pointer(gfx_media_controls_t *c, int x, int y,
    }
    if (x != c->last_x || y != c->last_y || pressed)
    {
+      c->suppress_hover = false;
       c->visible = true;
       c->last_activity = now;
    }
