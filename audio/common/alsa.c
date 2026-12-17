@@ -107,13 +107,7 @@ int alsa_init_pcm(snd_pcm_t **pcm,
       goto error;
    }
 
-   if ((errnum = snd_pcm_hw_params_malloc(&params)) < 0)
-   {
-      RARCH_ERR("[ALSA] Failed to allocate hardware parameters: %s.\n",
-            snd_strerror(errnum));
-
-      goto error;
-   }
+   snd_pcm_hw_params_alloca(&params);
 
    if ((errnum = snd_pcm_hw_params_any(*pcm, params)) < 0)
    {
@@ -390,13 +384,7 @@ int alsa_init_pcm(snd_pcm_t **pcm,
    if (stream_info->mmap)
       RARCH_LOG("[ALSA] Opened for mmap: the threaded pipeline writes into the device's buffer.\n");
 
-   if ((errnum = snd_pcm_sw_params_malloc(&sw_params)) < 0)
-   {
-      RARCH_ERR("[ALSA] Failed to allocate software parameters: %s.\n",
-            snd_strerror(errnum));
-
-      goto error;
-   }
+   snd_pcm_sw_params_alloca(&sw_params);
 
    if ((errnum = snd_pcm_sw_params_current(*pcm, sw_params)) < 0)
    {
@@ -431,8 +419,6 @@ int alsa_init_pcm(snd_pcm_t **pcm,
       goto error;
    }
 
-   snd_pcm_hw_params_free(params);
-   snd_pcm_sw_params_free(sw_params);
 
    RARCH_LOG("[ALSA] Initialized %s device \"%s\".\n",
          snd_pcm_stream_name(stream),
@@ -441,12 +427,6 @@ int alsa_init_pcm(snd_pcm_t **pcm,
    return 0;
 
 error:
-   if (params)
-      snd_pcm_hw_params_free(params);
-
-   if (sw_params)
-      snd_pcm_sw_params_free(sw_params);
-
    if (*pcm)
    {
       alsa_free_pcm(*pcm);
