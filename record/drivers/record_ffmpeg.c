@@ -2810,9 +2810,12 @@ static void ffmpeg_flush_buffers(ffmpeg_t *handle)
       (handle->audio.codec->frame_size *
        handle->params.channels * sizeof(int16_t)) : 0;
 
-   if (audio_buf_size)
+   /* The worker has joined. No new PCM can arrive during this drain. */
+   bool drain_pcm = audio_buf_size && (handle->audio_silence_pending ||
+         retro_spsc_read_avail(&handle->audio_fifo));
+   if (drain_pcm)
       audio_buf = av_malloc(audio_buf_size);
-   if ((audio_buf_size && !audio_buf)
+   if ((drain_pcm && !audio_buf)
          || (!handle->video_fifo.mirror && !video_buf))
       handle->encode_failed = true;
    /* Try pushing data in an interleaving pattern to
@@ -2866,7 +2869,7 @@ static void ffmpeg_flush_buffers(ffmpeg_t *handle)
    }
 
    /* Pay back silence still owed, so audio runs as long as video. */
-   if (handle->config.audio_enable && audio_buf)
+   if (audio_buf && handle->audio_silence_pending)
    {
       memset(audio_buf, 0, audio_buf_size);
       while (handle->audio_silence_pending)
@@ -2881,7 +2884,7 @@ static void ffmpeg_flush_buffers(ffmpeg_t *handle)
    }
 
    /* Flush out last audio: a short final frame, then the encoder. */
-   if (handle->config.audio_enable && audio_buf)
+   if (audio_buf_size && (!drain_pcm || audio_buf))
       ffmpeg_flush_audio(handle);
 
    /* Flush out last video. */
