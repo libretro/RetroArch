@@ -1809,6 +1809,27 @@ int generic_action_ok_displaylist_push(
          }
 #endif
 
+         /* Returning to the browser level we came from restores its
+          * cursor and avoids adding the same folder to the stack twice. */
+         if (parent_dir[0] && menu_stack && menu_stack->size >= 2)
+         {
+            const struct item_file *previous = &menu_stack->list[menu_stack->size - 2];
+            if (previous->path && *previous->path
+                  && string_is_equal(previous->label, menu_label))
+            {
+               size_t len = strlen(previous->path);
+               size_t parent_len = strlen(parent_dir);
+               if (string_is_equal(previous->path, parent_dir)
+                     || (parent_len == len + 1
+                        && PATH_CHAR_IS_SLASH(parent_dir[len])
+                        && !memcmp(previous->path, parent_dir, len)))
+               {
+                  menu_entries_pop_stack(&menu_st->selection_ptr, 0, true);
+                  return 0;
+               }
+            }
+         }
+
          info.type          = type;
          info.directory_ptr = idx;
          info_path          = parent_dir;
