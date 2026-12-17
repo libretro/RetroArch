@@ -712,6 +712,7 @@ typedef struct materialui_handle
       materialui_playlist_icons_t playlist;  /* ptr alignment */
       gfx_surface_t *bg;
       gfx_surface_t *selection;
+      gfx_surface_t *selection_large;
       gfx_surface_t *list[MUI_TEXTURE_LAST];
    } textures;
 
@@ -2804,29 +2805,32 @@ static void materialui_texture_file_path(unsigned i, void *ud, char *buf,
  * per context so themes only need to supply the tint. */
 #define MUI_CORNER 16
 #define MUI_MASK_SIZE (2 * MUI_CORNER + 2)
-static void materialui_init_selection_mask(materialui_handle_t *mui)
+#define MUI_LARGE_MASK_SCALE 4
+static void materialui_init_selection_mask(gfx_surface_t **slot, unsigned scale)
 {
    unsigned x, y;
+   unsigned size = MUI_MASK_SIZE * scale;
+   unsigned corner = MUI_CORNER * scale;
    struct texture_image *img = (struct texture_image*)calloc(1, sizeof(*img));
    if (!img)
       return;
-   img->width = img->height = MUI_MASK_SIZE;
-   img->pixels = (uint32_t*)malloc(MUI_MASK_SIZE * MUI_MASK_SIZE * sizeof(uint32_t));
+   img->width = img->height = size;
+   img->pixels = (uint32_t*)malloc(size * size * sizeof(uint32_t));
    if (!img->pixels)
    {
       free(img);
       return;
    }
-   for (y = 0; y < MUI_MASK_SIZE; y++)
-      for (x = 0; x < MUI_MASK_SIZE; x++)
+   for (y = 0; y < size; y++)
+      for (x = 0; x < size; x++)
       {
-         float dx = MUI_CORNER - MIN(x, MUI_MASK_SIZE - 1 - x) - 0.5f;
-         float dy = MUI_CORNER - MIN(y, MUI_MASK_SIZE - 1 - y) - 0.5f;
-         float coverage = MUI_CORNER + 0.5f - sqrtf(dx * dx + dy * dy);
+         float dx = MAX(0.0f, (float)corner - MIN(x, size - 1 - x) - 0.5f);
+         float dy = MAX(0.0f, (float)corner - MIN(y, size - 1 - y) - 0.5f);
+         float coverage = corner + 0.5f - sqrtf(dx * dx + dy * dy);
          unsigned alpha = (unsigned)(255.0f * MAX(0.0f, MIN(coverage, 1.0f)));
-         img->pixels[y * MUI_MASK_SIZE + x] = (alpha << 24) | 0xffffff;
+         img->pixels[y * size + x] = (alpha << 24) | 0xffffff;
       }
-   gfx_surface_submit_image(gfx_surface_still(&mui->textures.selection,
+   gfx_surface_submit_image(gfx_surface_still(slot,
             gfx_display_texture_filter()), img);
 }
 
@@ -2834,7 +2838,8 @@ static void materialui_context_reset_textures(materialui_handle_t *mui,
       const char *assets)
 {
    materialui_icon_prefix_t prefix;
-   materialui_init_selection_mask(mui);
+   materialui_init_selection_mask(&mui->textures.selection, 1);
+   materialui_init_selection_mask(&mui->textures.selection_large, MUI_LARGE_MASK_SCALE);
    /* submit_named resolves all paths synchronously before decoding. */
    materialui_icon_prefix(&prefix, assets);
    /* The set decoded across the cores, then up in order */
@@ -8026,7 +8031,14 @@ static void materialui_draw_indicator(materialui_handle_t *mui,
       int x, int y, unsigned width, unsigned height, unsigned radius, float *color)
 {
    uintptr_t texture = GFX_SURFACE_HANDLE(mui->textures.selection);
+   unsigned scale = 1;
    math_matrix_4x4 *mat;
+   /* Keep the native mask for small radii, even without mipmaps. */
+   if (radius >= 24 && GFX_SURFACE_HANDLE(mui->textures.selection_large))
+   {
+      texture = GFX_SURFACE_HANDLE(mui->textures.selection_large);
+      scale = MUI_LARGE_MASK_SCALE;
+   }
    if (!texture || !radius || !disp->dispctx
          || y + (int)radius > (int)VIDEO_SCALE_H(dims))
    {
@@ -8037,9 +8049,9 @@ static void materialui_draw_indicator(materialui_handle_t *mui,
    mat = materialui_icon_mvp(disp, userdata);
    gfx_display_blend_begin(disp->dispctx, userdata);
    gfx_display_draw_texture_slice(disp, userdata, dims, x, y + (int)radius,
-         VIDEO_SCALE_PACK(MUI_MASK_SIZE, MUI_MASK_SIZE),
-         VIDEO_SCALE_PACK(width, height), dims, color, MUI_CORNER,
-         (float)radius / MUI_CORNER, texture, mat);
+         VIDEO_SCALE_PACK(MUI_MASK_SIZE * scale, MUI_MASK_SIZE * scale),
+         VIDEO_SCALE_PACK(width, height), dims, color, MUI_CORNER * scale,
+         (float)radius / (MUI_CORNER * scale), texture, mat);
    gfx_display_blend_end(disp->dispctx, userdata);
 }
 
@@ -11187,6 +11199,8 @@ static void materialui_free_textures(materialui_handle_t *mui)
    size_t i;
    gfx_surface_free(mui->textures.selection);
    mui->textures.selection = NULL;
+   gfx_surface_free(mui->textures.selection_large);
+   mui->textures.selection_large = NULL;
    for (i = 0; i < MUI_TEXTURE_LAST; i++)
    {
       gfx_surface_free(mui->textures.list[i]);
