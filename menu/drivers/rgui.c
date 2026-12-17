@@ -6737,12 +6737,16 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
    position = view->dragging ? view->drag_us : view->playback.position_us;
    if (!view->image && view->playback.duration_us > 0)
    {
+      gfx_media_rect_t thumb;
       double fraction = (double)position / (double)view->playback.duration_us;
       if (fraction < 0.0) fraction = 0.0;
       if (fraction > 1.0) fraction = 1.0;
       bar.w = (int)(bar.w * fraction);
       rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims, bar.x, bar.y, bar.w, bar.h,
             rgui->colors.hover_color);
+      if (menu_media_timeline_thumb(view,bar.w,&thumb))
+         rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
+               thumb.x, thumb.y, thumb.w, thumb.h, rgui->colors.normal_color);
    }
    menu_media_controls_time(elapsed, sizeof(elapsed), position);
    menu_media_controls_time(duration, sizeof(duration), view->playback.duration_us);

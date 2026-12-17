@@ -88,6 +88,8 @@ void menu_media_controls_resume(menu_media_controls_t *media,
 int menu_media_ass_draw(menu_media_controls_t *media, rsubtitle_ass_target_t *target);
 void menu_media_controls_subtitle_caption(const gfx_media_subtitle_view_t *view,
       char *text, size_t size);
+bool menu_media_timeline_thumb(const gfx_media_view_t *view, int progress,
+      gfx_media_rect_t *thumb);
 void menu_media_controls_time(char *out, size_t size, int64_t us);
 /* Render-thread snapshot only: no session queries or commands. */
 void menu_media_controls_frame(menu_media_controls_t *media);

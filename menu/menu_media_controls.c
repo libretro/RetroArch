@@ -709,6 +709,25 @@ static void menu_media_quad(gfx_display_t *display, void *userdata,
          VIDEO_SCALE_PACK(rect->w, rect->h), dims, color, NULL);
 }
 
+/* Keep the handle inside the painted track even at either endpoint.
+ * The existing seek hit box and pointer-to-time mapping stay unchanged. */
+bool menu_media_timeline_thumb(const gfx_media_view_t *view, int progress,
+      gfx_media_rect_t *thumb)
+{
+   const gfx_media_rect_t *track = &view->layout.timeline;
+   int gap, overhang;
+   if (view->image || !view->playback.seekable || view->playback.duration_us <= 0 ||
+         track->w <= 0 || track->h <= 0)
+      return false;
+   gap = track->y - view->layout.panel.y - view->layout.unit;
+   overhang = MIN(MAX(0,gap-1),view->dragging ? track->h/2 : track->h/4);
+   thumb->w = MIN(track->w,view->dragging ? track->h : MAX(2,track->h/2));
+   thumb->h = track->h + 2*overhang;
+   thumb->x = track->x + MAX(0,MIN(progress-thumb->w/2,track->w-thumb->w));
+   thumb->y = track->y - overhang;
+   return true;
+}
+
 void menu_media_controls_time(char *out, size_t size, int64_t us)
 {
    uint64_t seconds = us > 0 ? (uint64_t)us / 1000000 : 0;
@@ -1079,9 +1098,12 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
       timeline(driver, display, userdata, dims, view, bar.w);
    else if (!view->image)
    {
+      gfx_media_rect_t thumb;
       menu_media_quad(display, userdata, dims, &view->layout.timeline, 0.3f, 0.3f, 0.3f, 1.0f);
       if (bar.w > 0)
          menu_media_quad(display, userdata, dims, &bar, 0.1f, 0.8f, 0.8f, 1.0f);
+      if (menu_media_timeline_thumb(view,bar.w,&thumb))
+         menu_media_quad(display,userdata,dims,&thumb,1.0f,1.0f,1.0f,1.0f);
    }
    if (!font || font->size <= 0.0f) return;
    scale = view->layout.unit * 0.75f / font->size;
