@@ -1484,30 +1484,71 @@ static void menu_tile_clip(const font_data_t *font, char *name, size_t capacity,
    }
 }
 
-/* Render-thread only. Keep the current folder hoverable without
- * making it a navigation target. */
-static struct
+/* Only the render thread reads or updates these two tooltip layouts. */
+typedef struct menu_tile_tip
 {
    int part, x, y, width, rows, line, pad;
    retro_time_t ready;
    char text[sizeof(tile_bar_view.part[0].name)+16];
-} tile_tip;
+} menu_tile_tip_t;
 
-static void menu_tiles_draw_path_tip(video_frame_info_t *info,
-      const font_data_t *font, float scale, unsigned color)
+static menu_tile_tip_t tile_tip, file_tip;
+
+static void menu_tiles_layout_tip(video_frame_info_t *info,
+      const font_data_t *font, float scale, menu_tile_tip_t *tip,
+      const char *src, int left, int top, int height, int pad)
 {
-   const char *text = tile_tip.text;
+   char *dst = tip->text;
+   int w = VIDEO_SCALE_W(info->dims), h = VIDEO_SCALE_H(info->dims);
+   int space = w-4*pad;
+   tip->ready = info->frame_time + 400000;
+   tip->pad = pad;
+   tip->line = MAX(1,height*2/3);
+   tip->y = top;
+   tip->width = 0;
+   while (*src && tip->rows < 16 &&
+         tip->y+(tip->rows+1)*tip->line+3*pad <= h)
+   {
+      size_t n = menu_tile_fit(font,src,strlen(src),space,scale);
+      int measured;
+      if (!n)
+         break;
+      if (src[n] && (tip->rows == 15 ||
+            tip->y+(tip->rows+2)*tip->line+3*pad > h))
+      {
+         strlcpy(dst,src,sizeof(tip->text)-(dst-tip->text));
+         menu_tile_clip(font,dst,sizeof(tip->text)-(dst-tip->text),space,scale);
+      }
+      else
+      {
+         memcpy(dst,src,n);
+         dst[n] = '\0';
+      }
+      measured = font_driver_get_message_width((void*)font,dst,strlen(dst),scale);
+      tip->width = MAX(tip->width,measured);
+      tip->rows++;
+      src += n;
+      dst += n+1;
+   }
+   tip->x = MAX(pad,MIN(left,w-tip->width-3*pad));
+}
+
+static void menu_tiles_draw_tip(video_frame_info_t *info,
+      const font_data_t *font, float scale, unsigned color,
+      const menu_tile_tip_t *tip)
+{
+   const char *text = tip->text;
    int row;
-   if (!tile_tip.rows || info->frame_time < tile_tip.ready)
+   if (!tip->rows || info->frame_time < tip->ready)
       return;
-   menu_tiles_surface(info,tile_tip.x,tile_tip.y,tile_tip.width+2*tile_tip.pad,
-         tile_tip.rows*tile_tip.line+2*tile_tip.pad,tile_tip.pad,color >> 8);
+   menu_tiles_surface(info,tip->x,tip->y,tip->width+2*tip->pad,
+         tip->rows*tip->line+2*tip->pad,tip->pad,color >> 8);
    if (!tiles_view.grid)
       gfx_display_blend_end(disp_get_ptr()->dispctx,info->userdata);
-   for (row = 0; row < tile_tip.rows; row++)
+   for (row = 0; row < tip->rows; row++)
    {
-      gfx_display_draw_text(font,text,tile_tip.x+tile_tip.pad,
-            tile_tip.y+tile_tip.pad+row*tile_tip.line+tile_tip.line*3/4,
+      gfx_display_draw_text(font,text,tip->x+tip->pad,
+            tip->y+tip->pad+row*tip->line+tip->line*3/4,
             info->dims,(tiles_theme->header << 8) | 255,TEXT_ALIGN_LEFT,
             scale,false,0.0f,false);
       text += strlen(text)+1;
@@ -1588,45 +1629,11 @@ bool menu_tiles_draw_path(const font_data_t *font, video_frame_info_t *info,
       tile_tip.part = tip;
       tile_tip.rows = 0;
       if (tip >= 0)
-      {
-         const char *src = bar->part[tip].name;
-         char *dst = tile_tip.text;
-         int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
-         int space = w-4*pad;
-         tile_tip.ready = info->frame_time + 400000;
-         tile_tip.pad = pad;
-         tile_tip.line = MAX(1,bar->height*2/3);
-         tile_tip.y = bar->y+bar->height+pad;
-         tile_tip.width = 0;
-         while (*src && tile_tip.rows < 16 &&
-               tile_tip.y+(tile_tip.rows+1)*tile_tip.line+3*pad <= h)
-         {
-            size_t n = menu_tile_fit(font,src,strlen(src),space,scale);
-            int measured;
-            if (!n)
-               break;
-            if (src[n] && (tile_tip.rows == 15 ||
-                  tile_tip.y+(tile_tip.rows+2)*tile_tip.line+3*pad > h))
-            {
-               strlcpy(dst,src,sizeof(tile_tip.text)-(dst-tile_tip.text));
-               menu_tile_clip(font,dst,sizeof(tile_tip.text)-(dst-tile_tip.text),space,scale);
-            }
-            else
-            {
-               memcpy(dst,src,n);
-               dst[n] = '\0';
-            }
-            measured = font_driver_get_message_width((void*)font,dst,strlen(dst),scale);
-            tile_tip.width = MAX(tile_tip.width,measured);
-            tile_tip.rows++;
-            src += n;
-            dst += n+1;
-         }
-         tile_tip.x = MAX(pad,MIN(bar->part[tip].left,w-tile_tip.width-3*pad));
-      }
+         menu_tiles_layout_tip(info,font,scale,&tile_tip,bar->part[tip].name,
+               bar->part[tip].left,bar->y+bar->height+pad,bar->height,pad);
    }
    if (!tiles_view.grid)
-      menu_tiles_draw_path_tip(info,font,scale,color);
+      menu_tiles_draw_tip(info,font,scale,color,&tile_tip);
    tile_bar_measure = false;
    last_font = font;
    last_scale = scale;
@@ -1910,6 +1917,7 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
    unsigned i;
    int w = VIDEO_SCALE_W(info->dims), h = VIDEO_SCALE_H(info->dims);
    int u, cw, rh, pad;
+   int hovered_file = -1;
    bool moving;
    float scale, header_scale;
    static char position[64], title[sizeof(tiles_view.title)+3];
@@ -2257,7 +2265,10 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
             {
                memcpy(text,name,line->keep);
                memcpy(text+line->keep,"...",4);
-               name = tiles_view.start+i == reveal_index && line->keep
+               if (use_hover && (int)i == tiles_view.hover && theme->chevron_icon &&
+                     !tiles_view.sort.open && !press && !moving)
+                  hovered_file = (int)i;
+               name = hovered_file != (int)i && tiles_view.start+i == reveal_index && line->keep
                      ? menu_tile_reveal(font,name,line->keep,tw,scale,
                            info->frame_time,&reveal_at) : text;
             }
@@ -2268,6 +2279,25 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
          if (tile->bytes && tw > 0)
             gfx_display_draw_text(font,line->detail,tx,baseline+2*pad,info->dims,
                   selected ? theme->selected_hint : theme->hint,align,scale*0.82f,false,0.0f,false);
+      }
+   }
+   if (measure || file_tip.part != hovered_file)
+   {
+      file_tip.part = hovered_file;
+      file_tip.rows = 0;
+      if (hovered_file >= 0)
+      {
+         unsigned slot = menu_tile_slot(&tiles_view,hovered_file);
+         int left = hovered_file%tiles_view.columns*cw;
+         int top = u+hovered_file/tiles_view.columns*rh;
+         int gap = u/6;
+         int below = top+rh+gap;
+         menu_tiles_layout_tip(info,font,header_scale,&file_tip,
+               tiles_view.items[slot].name,left,u+gap,u,gap);
+         if (below+file_tip.rows*file_tip.line+3*gap <= h)
+            file_tip.y = below;
+         else
+            file_tip.y = MAX(u+gap,top-file_tip.rows*file_tip.line-3*gap);
       }
    }
    measure = false;
@@ -2282,7 +2312,8 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
       menu_tile_rect(info,w-3,u+offset,3,height,theme->scrollbar);
    }
    menu_tiles_draw_transition(info,theme->background);
-   menu_tiles_draw_path_tip(info,font,header_scale,theme->header_text);
+   menu_tiles_draw_tip(info,font,header_scale,theme->header_text,&tile_tip);
+   menu_tiles_draw_tip(info,font,header_scale,theme->header_text,&file_tip);
    menu_tiles_draw_button(info);
    menu_tiles_draw_cursor(info,cursor,cursor_size);
    menu_tiles_viewport(info, false);
