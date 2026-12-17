@@ -685,6 +685,16 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
       }
       return;
    }
+   if ((out_layout == AUDIO_LAYOUT_5POINT1 || out_layout == AUDIO_LAYOUT_5POINT1_SURROUND ||
+            out_layout == AUDIO_LAYOUT_7POINT1) &&
+         in_layout == (out_layout & ~AUDIO_SPEAKER_LOW_FREQUENCY))
+   {
+      if (out_layout == AUDIO_LAYOUT_7POINT1)
+         audio_layout_expand(out, 8, in, fin, 7, 3, frames, 0);
+      else
+         audio_layout_expand(out, 6, in, fin, 5, 3, frames, 0);
+      return;
+   }
    if (out_layout == AUDIO_LAYOUT_STEREO && ic == 1 && !mapped &&
          (in_layout & AUDIO_KNOWN_POSITIONS))
    {
