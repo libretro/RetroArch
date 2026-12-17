@@ -474,7 +474,7 @@ typedef struct
    pix16_media_view_t media_views[3], media_view;
    retro_atomic_int_t media_states[3];
    unsigned media_dims;
-   bool media_active, media_reopen, media_blank;
+   bool media_active, media_reopen, media_blank, media_wait_image;
    char media_title[NAME_MAX_LENGTH];
    uint16_t *fb;              /* private frame or current drawing loan */
    size_t fb_stride;          /* pixels, including any driver padding */
@@ -10931,6 +10931,13 @@ static void pix16_media_publish(pix16_t *pix)
    for (slot = 0; slot < 3; slot++)
       if (retro_atomic_cas_int(&pix->media_states[slot], 0, 1)) break;
    if (slot == 3) return;
+   if (pix->media_wait_image)
+   {
+      if (!view.active || view.missing || (view.available && view.texture))
+         pix->media_wait_image = false;
+      else
+         view.active = false;
+   }
    pix->media_views[slot] = view;
    for (i = 0; i < 3; i++)
       if (i != slot) retro_atomic_cas_int(&pix->media_states[i], 2, 0);
@@ -10959,7 +10966,10 @@ static bool pix16_media_open(pix16_t *pix)
    if (!*pix->media_title && menu_st->thumbnail_path_data)
       strlcpy(pix->media_title, path_basename(menu_st->thumbnail_path_data->content_path), sizeof(pix->media_title));
    if (!pix->media_active)
+   {
+      pix->media_wait_image = menu_media_selected_is_image(menu_st);
       menu_media_viewer_begin(&pix->media, menu_st);
+   }
    pix->media_active = true;
    pix->media_reopen = false;
    pix->boot_active = false;
@@ -11207,6 +11217,7 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
    pix16_media_update(pix, dims);
    if (pix->media_active)
    {
+      if (pix->media_wait_image) return;
       pix16_apply_size(pix);
       pix->view_x = pix->view_y = 0;
       pix->view_w = PIX16_FB_WIDTH; pix->view_h = PIX16_FB_HEIGHT;
@@ -11752,6 +11763,8 @@ static void pix16_set_texture(void *data)
    if (pix->media_active)
    {
       static const uint32_t transparent = 0;
+      /* Keep the browser texture until the first image view is published. */
+      if (pix->media_wait_image) return;
       if (!pix->media_blank && video_st->poke && video_st->poke->set_texture_frame)
       {
          video_st->poke->set_texture_frame(video_st->data, &transparent, true,

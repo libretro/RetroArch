@@ -9124,6 +9124,19 @@ XMB_NOINLINE static void xmb_draw_fullscreen_thumbnails(
             (  left_thumbnail->status  == GFX_THUMBNAIL_STATUS_AVAILABLE
             || left_thumbnail->status  == GFX_THUMBNAIL_STATUS_PENDING);
 
+      /* A browser picture may still be decoding after the overlay fade
+       * starts. Bring its backdrop in with the picture itself. */
+      if (xmb->is_file_list && xmb->show_fullscreen_thumbnails
+            && (show_right_thumbnail || show_left_thumbnail)
+            && menu_media_selected_is_image(menu_state_get_ptr()))
+      {
+         gfx_thumbnail_t *picture = show_right_thumbnail
+               ? right_thumbnail : left_thumbnail;
+         if (picture->status == GFX_THUMBNAIL_STATUS_PENDING)
+            return;
+         background_alpha *= picture->alpha;
+      }
+
       if (     (xmb->is_quick_menu && *xmb->savestate_thumbnail_file_path)
             || (xmb->is_state_slot))
       {

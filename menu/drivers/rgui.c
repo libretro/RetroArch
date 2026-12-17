@@ -420,6 +420,7 @@ typedef struct
     * int16_t overflows on playlists past a few thousand entries. */
    int32_t scroll_y;
    int8_t gfx_thumbnails_prev;
+   bool opening_file_image;
 
    rgui_particle_t particles[RGUI_NUM_PARTICLES]; /* float alignment */
 
@@ -7039,6 +7040,15 @@ static void rgui_render(void *data, unsigned dims,
 
    rgui_media_update(rgui, p_disp->framebuf_dims);
    show_fs_thumbnail = (rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL);
+   /* Keep the browser visible during the first fullscreen decode. */
+   if (rgui->opening_file_image)
+   {
+      if (show_fs_thumbnail && rgui->thumbnail_queue_size
+            && !rgui->fs_thumbnail.is_valid)
+         show_fs_thumbnail = false;
+      else
+         rgui->opening_file_image = false;
+   }
    current_display_cb = menu_input_dialog_get_display_kb();
 
    if (!(rgui->flags & RGUI_FLAG_FORCE_REDRAW))
@@ -9334,6 +9344,10 @@ static void rgui_toggle_fs_thumbnail(rgui_t *rgui,
          rgui->fs_thumbnail.path[0] = '\0';
       rgui->flags |=  RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL;
    }
+
+   rgui->opening_file_image = (rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL)
+         && !*rgui->media_requested_path
+         && menu_media_selected_is_image(menu_state_get_ptr());
 
    /* It is possible that we are waiting for a 'right' thumbnail
     * image to load at this point. If so, and we are displaying

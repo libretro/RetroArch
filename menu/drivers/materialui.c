@@ -9383,6 +9383,10 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
    unsigned margin = (*mui->browser_path || mui->media.view.statusbars_hidden)
          ? 0 : mui->margin;
    bool viewer_open = (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS) != 0;
+   bool still_open = viewer_open && *mui->browser_path
+         && mui->browser_name_type != IMAGE_TYPE_NONE
+         && mui->browser_name_type != IMAGE_TYPE_MP4
+         && mui->browser_name_type != IMAGE_TYPE_WEBM;
    if (mui->media.view.statusbars_hidden) header_height = 0;
    if (startup_token
          && (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
@@ -9395,7 +9399,13 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
          && mui->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_MISSING)
       menu_driver_media_startup_ready(startup_token);
 
-   /* Cover the browser from the first frame, even while media loads. */
+   /* Keep the browser visible until a still image can replace it at
+    * full opacity, including transparent images on the viewer backdrop. */
+   if (still_open && mui->browser_thumbnail.status != GFX_THUMBNAIL_STATUS_MISSING
+         && (mui->browser_thumbnail.status != GFX_THUMBNAIL_STATUS_AVAILABLE
+               || !mui->browser_thumbnail.texture))
+      return;
+
    if (viewer_open || mui->fullscreen_thumbnail_alpha > 0.0f)
    {
       int view_width;
@@ -9606,18 +9616,24 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
                   NULL);
 
          /* Thumbnail */
-         gfx_thumbnail_draw_shader(
-               userdata,
-               video_dims,
-               primary_thumbnail,
-               primary_thumbnail_x,
-               primary_thumbnail_y,
-               VIDEO_SCALE_PACK((unsigned)thumbnail_box_width,
-                     (unsigned)thumbnail_box_height),
-               GFX_THUMBNAIL_ALIGN_CENTRE,
-               mui->fullscreen_thumbnail_alpha,
-               1.0f,
-               NULL);
+         if (still_open)
+            gfx_thumbnail_draw_shader_opaque(userdata, video_dims, primary_thumbnail,
+                  primary_thumbnail_x, primary_thumbnail_y,
+                  VIDEO_SCALE_PACK((unsigned)thumbnail_box_width, (unsigned)thumbnail_box_height),
+                  GFX_THUMBNAIL_ALIGN_CENTRE);
+         else
+            gfx_thumbnail_draw_shader(
+                  userdata,
+                  video_dims,
+                  primary_thumbnail,
+                  primary_thumbnail_x,
+                  primary_thumbnail_y,
+                  VIDEO_SCALE_PACK((unsigned)thumbnail_box_width,
+                        (unsigned)thumbnail_box_height),
+                  GFX_THUMBNAIL_ALIGN_CENTRE,
+                  mui->fullscreen_thumbnail_alpha,
+                  1.0f,
+                  NULL);
       }
 
       /* > Secondary */

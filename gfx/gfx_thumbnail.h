@@ -732,6 +732,11 @@ void gfx_thumbnail_draw_shader(
       float alpha, float scale_factor,
       gfx_thumbnail_shadow_t *shadow);
 
+/* Draw independently of the thumbnail fade animation. */
+void gfx_thumbnail_draw_shader_opaque(void *userdata, unsigned video_dims,
+      gfx_thumbnail_t *thumbnail, float x, float y, unsigned dims,
+      enum gfx_thumbnail_alignment alignment);
+
 gfx_thumbnail_state_t *gfx_thumb_get_ptr(void);
 
 RETRO_END_DECLS

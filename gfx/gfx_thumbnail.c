@@ -2868,7 +2868,7 @@ static void gfx_thumbnail_draw_internal(
       float x, float y, unsigned dims,
       enum gfx_thumbnail_alignment alignment,
       float alpha, float scale_factor,
-      gfx_thumbnail_shadow_t *shadow, bool shader)
+      gfx_thumbnail_shadow_t *shadow, bool shader, bool opaque)
 {
    unsigned video_width              = VIDEO_SCALE_W(video_dims);
    unsigned video_height             = VIDEO_SCALE_H(video_dims);
@@ -2910,7 +2910,7 @@ static void gfx_thumbnail_draw_internal(
       unsigned thumb_aspect = (unsigned)retro_atomic_load_acquire_int(
             &thumbnail->display_aspect);
       uint8_t thumb_flags = thumbnail->flags;
-      float thumbnail_alpha = thumbnail->alpha * alpha;
+      float thumbnail_alpha = opaque ? 1.0f : thumbnail->alpha * alpha;
       static const float white[16] = COLOR_HEX_TO_FLOAT(0xffffff, 1.0f);
       float tint[16];
 
@@ -3098,7 +3098,7 @@ void gfx_thumbnail_draw(void *userdata, unsigned video_dims,
       gfx_thumbnail_shadow_t *shadow)
 {
    gfx_thumbnail_draw_internal(userdata, video_dims, thumbnail, x, y, dims,
-         alignment, alpha, scale_factor, shadow, false);
+         alignment, alpha, scale_factor, shadow, false, false);
 }
 
 void gfx_thumbnail_draw_shader(void *userdata, unsigned video_dims,
@@ -3107,7 +3107,15 @@ void gfx_thumbnail_draw_shader(void *userdata, unsigned video_dims,
       gfx_thumbnail_shadow_t *shadow)
 {
    gfx_thumbnail_draw_internal(userdata, video_dims, thumbnail, x, y, dims,
-         alignment, alpha, scale_factor, shadow, true);
+         alignment, alpha, scale_factor, shadow, true, false);
+}
+
+void gfx_thumbnail_draw_shader_opaque(void *userdata, unsigned video_dims,
+      gfx_thumbnail_t *thumbnail, float x, float y, unsigned dims,
+      enum gfx_thumbnail_alignment alignment)
+{
+   gfx_thumbnail_draw_internal(userdata, video_dims, thumbnail, x, y, dims,
+         alignment, 1.0f, 1.0f, NULL, true, true);
 }
 
 /* Returns currently set thumbnail 'type' (Named_Snaps,
