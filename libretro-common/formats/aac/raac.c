@@ -1512,19 +1512,26 @@ struct raac
       float pcm[RAAC_MAX_CH][RAAC_FRAME];
       raac_ps_hybrid left;
    } core;
-   /* transform scratch, for the same reason: one channel is processed
-    * at a time and none of these outlive their call, but as locals
-    * they put multiple KiB on the stack, and the threads that run a
-    * decoder on PSP and GX get 8 KiB in total                        */
-   float    fb_win[2 * RAAC_FRAME];            /* filterbank: transform
-                                                * output, then windowed
-                                                * in place              */
-   float    fb_short[256];                     /* one short transform   */
-   float    qmf_z[320];                        /* QMF analysis fold     */
-   float    qmf_z64[64], qmf_m[64];            /* analysis transform    */
-   float    qmf_xim[64];                       /* synthesis transform   */
-   float    qmf_m0[64], qmf_m1[64];
-   int      quant[RAAC_FRAME];                 /* quantised spectrum    */
+   /* Spectral decoding finishes before the filterbank runs. QMF
+    * analysis and synthesis follow it and never run concurrently.
+    * Keep these per-call arrays off the stack on small-stack targets. */
+   union
+   {
+      int quant[RAAC_FRAME];
+      struct
+      {
+         float win[2 * RAAC_FRAME];
+         float short_block[256];
+      } filter;
+      struct
+      {
+         float z[64], z64[64], m[64];
+      } analysis;
+      struct
+      {
+         float xim[64], m0[64], m1[64];
+      } synthesis;
+   } stage;
    uint32_t noise_state;                        /* PNS LCG               */
 };
 
@@ -2551,7 +2558,7 @@ static void raac_filterbank(raac_t *a, raac_ch *c, float out[RAAC_FRAME])
    int   flat = (L - Ls) / 2;
    /* the transform output is windowed in place: every window store
     * below reads the same index it writes                          */
-   float *buf = a->fb_win;
+   float *buf = a->stage.filter.win;
    int   i;
 
    if (c->window_sequence != 2)
@@ -2601,9 +2608,9 @@ static void raac_filterbank(raac_t *a, raac_ch *c, float out[RAAC_FRAME])
       /* eight short windows, hop Ls, starting at the flat offset. The
        * spectral hop stays 128 for both frame lengths (960-frame short
        * windows carry 120 coefficients in 128-wide slots). */
-      float *sbuf = a->fb_short;
+      float *sbuf = a->stage.filter.short_block;
       int    w;
-      memset(buf, 0, sizeof(a->fb_win));
+      memset(buf, 0, sizeof(a->stage.filter.win));
       for (w = 0; w < 8; w++)
       {
          raac_imdct(a, c->coef + w * 128, sbuf, ns);
@@ -2629,7 +2636,7 @@ static void raac_filterbank(raac_t *a, raac_ch *c, float out[RAAC_FRAME])
 static int raac_decode_ics(raac_t *a, raac_bits *b, raac_ch *c,
       int common_window)
 {
-   int       *quant = a->quant;
+   int       *quant = a->stage.quant;
    raac_pulse pulse;
    int global_gain = (int)raac_getbits(b, 8);
    pulse.pulse_present = 0;
@@ -3514,7 +3521,6 @@ static void raac_imdct_half128(raac_t *a, const float in[64],
       float out[64], float scale)
 {
    float *fre = a->fft_input, *fim = fre + RAAC_FRAME / 2;
-   float  v[64], full[128];
    int    k;
    for (k = 0; k < 32; k++)
    {
@@ -3531,18 +3537,17 @@ static void raac_imdct_half128(raac_t *a, const float in[64],
       float qr = a->tw32_re[32 + k], qi = a->tw32_im[32 + k];
       float yr = fre[k] * qr - fim[k] * qi;
       float yi = fre[k] * qi + fim[k] * qr;
-      v[2 * k]      =  yr;
-      v[63 - 2 * k] = -yi;
+      /* The middle half is the negated, reversed DCT-IV result. */
+      out[2 * k]      =  yi * scale;
+      out[63 - 2 * k] = -yr * scale;
    }
-   for (k = 0; k < 32; k++)
-   {
-      full[k]      =  v[32 + k];
-      full[32 + k] = -v[63 - k];
-      full[64 + k] = -v[31 - k];
-      full[96 + k] = -v[k];
-   }
-   for (k = 0; k < 64; k++)
-      out[k] = full[32 + k] * scale;
+}
+
+static INLINE raac_v raac_qmf_window4(const float *x, int i)
+{
+   raac_v w = RAAC_EVEN(RAAC_LD(raac_qmf_window + 2 * i),
+         RAAC_LD(raac_qmf_window + 2 * i + 4));
+   return RAAC_MUL(w, RAAC_REV(RAAC_LD(x + 316 - i)));
 }
 
 /* one slot of the 32-band analysis QMF over the core signal
@@ -3551,10 +3556,10 @@ static void raac_imdct_half128(raac_t *a, const float in[64],
 static void raac_qmf_analysis_slot(raac_t *a, raac_qmf_ch *c,
       const float *in32, float Wr[32], float Wi[32])
 {
-   float *z   = a->qmf_z;
-   float *z64 = a->qmf_z64;
-   float *m   = a->qmf_m;
-   int    i, k;
+   float *z   = a->stage.analysis.z;
+   float *z64 = a->stage.analysis.z64;
+   float *m   = a->stage.analysis.m;
+   int    k;
    float *x;
    if (c->xring == RAAC_QMF_RING)
    {
@@ -3563,17 +3568,14 @@ static void raac_qmf_analysis_slot(raac_t *a, raac_qmf_ch *c,
    }
    x = c->x + 32 * c->xring++;
    memcpy(x + 288, in32, sizeof(float) * 32);
-   /* z[i] = window[2i] * x[319 - i], then the five 64-sample folds */
-   for (i = 0; i < 320; i += 4)
-   {
-      raac_v w = RAAC_EVEN(RAAC_LD(raac_qmf_window + 2 * i),
-            RAAC_LD(raac_qmf_window + 2 * i + 4));
-      RAAC_ST(z + i, RAAC_MUL(w, RAAC_REV(RAAC_LD(x + 316 - i))));
-   }
+   /* Fold the five windowed vectors directly, keeping the original
+    * addition order without materialising all 320 products. */
    for (k = 0; k < 64; k += 4)
-      RAAC_ST(z + k, RAAC_ADD(RAAC_ADD(RAAC_ADD(RAAC_LD(z + k),
-                  RAAC_LD(z + k + 64)), RAAC_ADD(RAAC_LD(z + k + 128),
-                  RAAC_LD(z + k + 192))), RAAC_LD(z + k + 256)));
+   {
+      raac_v lo = RAAC_ADD(raac_qmf_window4(x, k), raac_qmf_window4(x, k + 64));
+      raac_v hi = RAAC_ADD(raac_qmf_window4(x, k + 128), raac_qmf_window4(x, k + 192));
+      RAAC_ST(z + k, RAAC_ADD(RAAC_ADD(lo, hi), raac_qmf_window4(x, k + 256)));
+   }
    z64[0] = z[0];
    for (k = 1; k < 32; k++)
    {
@@ -3596,9 +3598,9 @@ static void raac_qmf_synthesis_slot(raac_t *a, raac_qmf_ch *c,
 {
    static const uint16_t vo[10] =
       { 0, 192, 256, 448, 512, 704, 768, 960, 1024, 1216 };
-   float *xim = a->qmf_xim;
-   float *m0  = a->qmf_m0;
-   float *m1  = a->qmf_m1;
+   float *xim = a->stage.synthesis.xim;
+   float *m0  = a->stage.synthesis.m0;
+   float *m1  = a->stage.synthesis.m1;
    int    n, j;
    float *v;
    if (c->vring == RAAC_QMF_RING)
