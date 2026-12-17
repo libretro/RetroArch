@@ -137,16 +137,12 @@ int video_screen_prefs_over_base(const char *display);
 /* Pure. The Over value naming @base into @s. */
 size_t video_screen_prefs_over_value(unsigned base, char *s, size_t len);
 
-/* Pure. @map's left_out, blank, over, base, anchor, opacity, size,
- * integer and integer_core for its num_screens screens, from each
- * screen's @resolved values, @defaults (resolve()'s return per screen)
- * and the core's @screens (NULL: none). Reads @map's num_screens,
- * viewless, image, and rules_out and layer, whose screens are left out,
- * as ABSENT.
- * @images: STATUS_IMAGES this frame. Without it every image screen is
- * left out, as ABSENT.
- * @turned: the core's rotation is not 0 this frame: upright is left out
- * then, as ABSENT, besides rules_out and layer. */
+/* Pure. Arrange @map's screens and stacks from @resolved, @defaults
+ * (resolve()'s return per screen) and the core's @screens (NULL: none).
+ * Reads validation's masks and map->stack.caps; keeps validation's
+ * exclusions. @images permits image screens this frame.
+ * @turned: the core's rotation is not 0. UPRIGHT then needs
+ * VIDEO_VIEWS_CAP_UPRIGHT, except on a layer whose root stays unturned. */
 void video_screen_prefs_arrange(const video_screen_values_t *resolved,
       const unsigned *defaults, const video_views_screens_t *screens,
       bool images, bool turned, video_views_map_t *map);

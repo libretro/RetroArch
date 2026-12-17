@@ -13367,6 +13367,7 @@ static bool screen_menu_layer_set(bool layer)
       screens[3].show  = RETRO_VIDEO_SCREEN_SHOW_LAYER;
       screens[3].blend = RETRO_VIDEO_SCREEN_BLEND_MULTIPLY;
       screens[3].z     = 1;
+      screens[3].flags = RETRO_VIDEO_SCREEN_FLAG_LAYER_OFF;
    }
    views[2]        = views[0];
    views[2].screen = 3;
@@ -13397,9 +13398,11 @@ static void test_screen_menu_layer_rows(void)
       VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY);
    config_file_t *conf;
    file_list_t list;
+   video_screen_values_t values;
    char path[PATH_MAX_LENGTH];
    char text[64];
    unsigned windows;
+   bool default_off, explicit_auto_visible, saved_auto_visible;
    load_fixture("");
    screens_file_begin("video_views layer", path, sizeof(path));
    screens_file_write(path, stored);
@@ -13459,9 +13462,24 @@ static void test_screen_menu_layer_rows(void)
       CHECK(string_is_equal(text, VIDEO_WINDOW_DISPLAY_OFF));
       config_file_free(conf);
    }
+   video_driver_screen_set(3, display, NULL);
+   video_driver_screen_get(3, &values);
+   default_off = !prefs->set[3]
+      && string_is_equal(values.display, VIDEO_WINDOW_DISPLAY_OFF);
+   strlcpy(values.display, VIDEO_WINDOW_DISPLAY_OFF, sizeof(values.display));
+   video_driver_screen_set(3, display, &values);
    menu_action("video_screen4_display", MENU_ACTION_LEFT);
    menu_value("video_screen4_display", "Auto");
-   CHECK(prefs->set[3] == display && !prefs->values[3].display[0]);
+   video_driver_screen_get(3, &values);
+   explicit_auto_visible = prefs->set[3] == display && !values.display[0];
+   CHECK(config_save_video_screen_prefs(prefs->library_name, prefs,
+         screens_shaders()));
+   video_driver_screen_set(3, display, NULL);
+   CHECK(config_load_video_screen_prefs("video_views layer", prefs,
+         screens_shaders()));
+   video_driver_screen_get(3, &values);
+   saved_auto_visible = prefs->set[3] == display && !values.display[0];
+   CHECK(default_off && explicit_auto_visible && saved_auto_visible);
    /* On Auto with the windows on: no window of its own to set up */
    window_test_run();
    memset(&list, 0, sizeof(list));
