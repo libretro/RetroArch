@@ -13372,16 +13372,20 @@ static int materialui_pointer_up(void *userdata,
       return 0;
    }
 
-   /* If fullscreen thumbnail view is enabled,
-    * all input will disable it and otherwise
-    * be ignored */
+   /* Browse playlist artwork with the same actions as controller Up/Down.
+    * Keep list inertia out of both paging and dismissal. */
    if (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
    {
-      /* Must reset scroll acceleration, in case
-       * user performed a swipe (don't want menu
-       * list to 'drift' after hiding fullscreen
-       * thumbnails...) */
       menu_input->pointer.y_accel = 0.0f;
+      if (had_press && (mui->flags & MUI_FLAG_IS_PLAYLIST)
+            && !*mui->browser_path && selection < entries_end
+            && (gesture == MENU_INPUT_GESTURE_SWIPE_LEFT
+               || gesture == MENU_INPUT_GESTURE_SWIPE_RIGHT)
+            && !materialui_outside_list(mui, VIDEO_POS_X(mui->pointer_start_pos),
+                  VIDEO_POS_Y(mui->pointer_start_pos)))
+         return materialui_menu_entry_action(mui, entry, selection,
+               gesture == MENU_INPUT_GESTURE_SWIPE_LEFT
+               ? MENU_ACTION_DOWN : MENU_ACTION_UP);
 
       materialui_hide_fullscreen_thumbnails(mui, true);
       return 0;
