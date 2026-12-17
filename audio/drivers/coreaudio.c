@@ -2212,33 +2212,39 @@ static AudioDeviceID coreaudio_mic_default_device(void)
  * tries the UID first and the name second. */
 static AudioDeviceID coreaudio_mic_find_device(const char *uid_or_name)
 {
-   UInt32 i, count = 0, pass;
+   UInt32 i, count = 0, inputs = 0;
    AudioDeviceID found = CA_OBJECT_UNKNOWN;
    AudioDeviceID *devices;
+   char value[256];
 
    if (string_is_empty(uid_or_name) || string_is_equal(uid_or_name, "default"))
       return CA_OBJECT_UNKNOWN;
    if (!(devices = coreaudio_hal_devices(&count)))
       return CA_OBJECT_UNKNOWN;
 
-   for (pass = 0; pass < 2 && found == CA_OBJECT_UNKNOWN; pass++)
+   for (i = 0; i < count; i++)
    {
-      for (i = 0; i < count; i++)
+      AudioDeviceID id = devices[i];
+      if (!coreaudio_mic_device_has_input(id))
+         continue;
+      if (coreaudio_mic_device_string(id, kAudioDevicePropertyDeviceUID,
+               value, sizeof(value)) && string_is_equal(value, uid_or_name))
       {
-         char s[256];
-         if (!coreaudio_mic_device_has_input(devices[i]))
-            continue;
-         if (     coreaudio_mic_device_string(devices[i],
-                  pass == 0 ? kAudioDevicePropertyDeviceUID
-                            : kAudioDevicePropertyDeviceNameCFString,
-                  s, sizeof(s))
-               && string_is_equal(s, uid_or_name))
+         found = id;
+         break;
+      }
+      /* Reuse the list for the name fallback; input capability was
+       * already checked while looking up UIDs. */
+      devices[inputs++] = id;
+   }
+   if (found == CA_OBJECT_UNKNOWN)
+      for (i = 0; i < inputs; i++)
+         if (coreaudio_mic_device_string(devices[i], kAudioDevicePropertyDeviceNameCFString,
+                  value, sizeof(value)) && string_is_equal(value, uid_or_name))
          {
             found = devices[i];
             break;
          }
-      }
-   }
 
    free(devices);
    if (found == CA_OBJECT_UNKNOWN)
