@@ -51,7 +51,7 @@ typedef struct coreaudio
 #define kAudioUnitRenderAction_OutputIsSilence 1
 
 static retro_time_t simulated_usec;
-static unsigned waits, signals, starts, failures, cases;
+static unsigned waits, signals, starts, running_queries, failures, cases;
 static bool stopped, frozen, start_fails, pause_on_wait;
 static size_t played;
 static float input[48000 * 6];
@@ -64,6 +64,7 @@ static OSStatus AudioUnitGetProperty(coreaudio_t *dev, unsigned prop,
       unsigned scope, unsigned bus, UInt32 *running, UInt32 *size)
 {
    (void)dev; (void)prop; (void)scope; (void)bus; (void)size;
+   running_queries++;
    *running = !stopped;
    return noErr;
 }
@@ -109,7 +110,7 @@ static int semaphore_timedwait(coreaudio_t *dev, mach_timespec_t ts)
 static void init(coreaudio_t *dev, unsigned ms, unsigned channels)
 {
    memset(dev, 0, sizeof(*dev));
-   simulated_usec = 0; waits = 0; starts = 0; played = 0;
+   simulated_usec = 0; waits = 0; starts = 0; running_queries = 0; played = 0;
    stopped = frozen = start_fails = pause_on_wait = false;
    dev->usable = ms * 48 * channels;
    dev->buffer = (float*)malloc(dev->usable * sizeof(float));
@@ -482,6 +483,7 @@ int main(int argc, char **argv)
    result = coreaudio_wait_writable(&dev, dev.usable * sizeof(float));
    CHECK(result == dev.usable * sizeof(float) && waits == 24,
          "small pulls keep a large writable wait progressing");
+   CHECK(running_queries == 1, "draining FIFO needs only the initial running check");
    free(dev.buffer);
 
    init(&dev, 8, 2);

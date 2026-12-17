@@ -1674,7 +1674,7 @@ static size_t coreaudio_wait_writable(void *data, size_t len)
 {
    coreaudio_t *dev = (coreaudio_t*)data;
    size_t want      = len / sizeof(float) + (len % sizeof(float) != 0);
-   size_t previous_avail = 0;
+   size_t previous_avail = SIZE_MAX;
    int    laps      = 8;
 
    if (!dev || !dev->channels)
@@ -1702,12 +1702,12 @@ static size_t coreaudio_wait_writable(void *data, size_t len)
       /* About to sleep on room that only the device can make, so it has
        * to be running by now whatever the ring holds. */
       coreaudio_run(dev, true);
-      if (coreaudio_unit_stalled(dev))
-         break;
-      /* Small device periods may take many pulls to free a large
-       * request. Bound consecutive waits without progress. */
+      /* A larger free span means the callback drained the FIFO.
+       * Query the unit on entry or when a wait makes no progress. */
       if (avail > previous_avail)
          laps = 8;
+      else if (coreaudio_unit_stalled(dev))
+         break;
       previous_avail = avail;
       if (--laps < 0)
          break;
