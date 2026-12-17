@@ -427,10 +427,16 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
          const char *op;
          double pen;
          int baseline;
-         while (closing < end && *closing != ')')
+         unsigned nesting = 1;
+         while (closing < end)
          {
-            if (*closing++ == '\\' && closing < end)
+            if (*closing == '\\' && closing + 1 < end)
                closing++;
+            else if (*closing == '(')
+               nesting++;
+            else if (*closing == ')' && !--nesting)
+               break;
+            closing++;
          }
          if (closing == end)
             goto fail;
@@ -463,8 +469,31 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
          {
             unsigned ch=(unsigned char)*s++;
             int dx,dy;
-            if (ch=='\\' && s<end) ch=(unsigned char)*s++;
-            if (ch<32 || ch>126 || ch=='(') goto fail;
+            if (ch == '\\')
+            {
+               if (s == closing) goto fail;
+               ch = (unsigned char)*s++;
+               if (ch == '\r' || ch == '\n')
+               {
+                  if (ch == '\r' && s < closing && *s == '\n') s++;
+                  continue;
+               }
+               if (ch >= '0' && ch <= '7')
+               {
+                  unsigned digits = 1;
+                  ch -= '0';
+                  while (digits < 3 && s < closing && *s >= '0' && *s <= '7')
+                  {
+                     ch = ch * 8 + (*s++ - '0');
+                     digits++;
+                  }
+                  ch &= 255;
+               }
+               else if (ch == 'n' || ch == 'r' || ch == 't' ||
+                        ch == 'b' || ch == 'f')
+                  goto fail; /* No glyph for these control bytes. */
+            }
+            if (ch < 32 || ch > 126) goto fail;
             if (pen < x_max && pen+state.font_size>=x_min && baseline+state.font_size>=0 && baseline-state.font_size<(int)h)
             for (dy=0;dy<state.font_size;dy++)
                for (dx=0;dx<(state.font_size+1)/2;dx++)
