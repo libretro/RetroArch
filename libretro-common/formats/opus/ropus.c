@@ -5060,46 +5060,41 @@ static void ropus_mdct_backward(const float *in, float *out,
    }
 }
 
-/* Frame-decode scratch, one per decoder context (embedded in ropus_t
- * below).  These lived on the decode-frame and CELT-decode stacks:
- * pcm_silk alone is 11.5 KB, the float CELT norm buffers another
- * 19.2 KB, stacking to a worst-case decode depth near 50 KB on the
- * audio/task thread.  Per context and not static for the same reason
- * as sub_q/sub_f: the mixer runs several voices at once.  One scratch
- * per context serves every substream and every (sequential) CELT
- * call, main and redundancy alike. */
+/* Per-context scratch shared by sequential substreams. Hybrid mixing
+ * and transitions need the SILK PCM and redundancy across CELT calls. */
 typedef struct
 {
    int16_t pcm_silk[2880 * 2];
-   int16_t bl[960];
-   int16_t br[960];
    union
    {
       float   f[240 * 2];
       int16_t q[240 * 2];
    } redundant;
-   /* CELT band coefficients (C*N plus last-band lowband scratch) and
-    * the quant_all_bands norm scratch; the q view is int16_t spelled
-    * out because the ropus_norm (Q14) typedef appears later in the
-    * file than this struct must. */
+   /* Band coefficients survive from quantization through synthesis. */
+   union
+   {
+      float   f[2 * 960 + 960];
+      int16_t q[2 * 960 + 960];
+   } bands;
+   /* SILK planes are interleaved before CELT starts. The norm and
+    * Hadamard buffers are dead when synthesis writes one spectrum. */
    union
    {
       struct
       {
-         float X[2 * 960 + 960];
-         float norm[2 * 960];
-         float freq[2 * 960];      /* IMDCT staging in celt_synthesis */
-         float had[1024];          /* quant_band hadamard interleave  */
+         int16_t bl[960], br[960];
+      } silk;
+      struct
+      {
+         float norm[2 * 960], had[1024];
       } f;
       struct
       {
-         int16_t X[2 * 960 + 960];
-         int16_t norm[2 * 960];
-         int32_t freq[2 * 960];    /* ropus_sig (Q12), typedef'd later
-                                    * in the file than this struct     */
-         int16_t had[1024];        /* quant_band hadamard interleave  */
+         int16_t norm[2 * 960], had[1024];
       } q;
-   } celt;
+      float freq_f[960];
+      int32_t freq_q[960];
+   } stage;
 } ropus_frame_scratch;
 
 static void ropus_celt_synthesis(const float *X, float *out_syn[],
@@ -5107,9 +5102,9 @@ static void ropus_celt_synthesis(const float *X, float *out_syn[],
       const float *oldBandE, int start, int effEnd, int C, int CC,
       int isTransient, int LM, int silence)
 {
-   int c, i, b;
+   int c, b;
    int M, B, N, NB, shift;
-   float *freq = scr->celt.f.freq;
+   float *freq = scr->stage.freq_f;
    N = ROPUS_SHORT_MDCT << LM;
    M = 1 << LM;
    if (isTransient)
@@ -5124,31 +5119,17 @@ static void ropus_celt_synthesis(const float *X, float *out_syn[],
       NB = ROPUS_SHORT_MDCT << LM;
       shift = ROPUS_MAXLM - LM;
    }
-   if (CC == 2 && C == 1)
+   /* Both inverse transforms read the same spectrum for mono input
+    * with stereo output. Only the synthesis histories differ. */
+   for (c = 0; c < CC; c++)
    {
-      float *freq2 = out_syn[1] + (ROPUS_OVERLAP / 2);
-      ropus_denormalise_bands(X, freq, oldBandE, start, effEnd, M, silence);
-      memcpy(freq2, freq, N * sizeof(float));
-      for (b = 0; b < B; b++)
-         ropus_mdct_backward(&freq2[b], out_syn[0] + NB * b,
-            ropus_window120, ROPUS_OVERLAP, shift, B);
-      for (b = 0; b < B; b++)
-         ropus_mdct_backward(&freq[b], out_syn[1] + NB * b,
-            ropus_window120, ROPUS_OVERLAP, shift, B);
-   }
-   else
-   {
-      c = 0;
-      do
-      {
+      if (c < C)
          ropus_denormalise_bands(X + c * N, freq,
-            oldBandE + c * ROPUS_NBANDS, start, effEnd, M, silence);
-         for (b = 0; b < B; b++)
-            ropus_mdct_backward(&freq[b], out_syn[c] + NB * b,
+               oldBandE + c * ROPUS_NBANDS, start, effEnd, M, silence);
+      for (b = 0; b < B; b++)
+         ropus_mdct_backward(&freq[b], out_syn[c] + NB * b,
                ropus_window120, ROPUS_OVERLAP, shift, B);
-      } while (++c < CC);
    }
-   (void)i;
 }
 
 static const float ropus_pf_gains[3][3] =
@@ -5278,8 +5259,8 @@ static int ropus_celt_decode(ropus_celt *st,
    float *oldBandE, *oldLogE, *oldLogE2, *backgroundLogE;
    uint8_t collapse_masks[2 * ROPUS_NBANDS];
    int anti_collapse_on = 0;
-   float *X       = scr->celt.f.X;
-   float *normbuf = scr->celt.f.norm;
+   float *X       = scr->bands.f;
+   float *normbuf = scr->stage.f.norm;
    float max_background_increase;
 
    (void)data;
@@ -5304,13 +5285,13 @@ static int ropus_celt_decode(ropus_celt *st,
          * sizeof(float));
    } while (++c < CC);
 
-   memset(X, 0, sizeof scr->celt.f.X);
+   memset(X, 0, sizeof scr->bands.f);
    ropus_quant_all_bands(start, end, X, C == 2 ? X + N : NULL,
       collapse_masks, f.pulses, f.shortBlocks, f.spread_decision,
       f.dual_stereo, f.intensity, f.tf_res,
       (int32_t)len * (8 << ROPUS_BITRES) - f.anti_collapse_rsv,
       f.balance, dec, f.LM, f.codedBands, &st->rng, 0, normbuf,
-      scr->celt.f.had);
+      scr->stage.f.had);
 
    if (f.anti_collapse_rsv > 0)
       anti_collapse_on = (int)ropus_ec_dec_bits(dec, 1);
@@ -6966,7 +6947,7 @@ static void ropus_celt_synthesis_q(const ropus_norm *X, ropus_sig *out_syn[],
 {
    int c, b;
    int M, B, N, NB, shift;
-   ropus_sig *freq = scr->celt.q.freq;
+   ropus_sig *freq = scr->stage.freq_q;
    int i;
    N = ROPUS_SHORT_MDCT << LM;
    M = 1 << LM;
@@ -6982,30 +6963,16 @@ static void ropus_celt_synthesis_q(const ropus_norm *X, ropus_sig *out_syn[],
       NB = ROPUS_SHORT_MDCT << LM;
       shift = ROPUS_MAXLM - LM;
    }
-   if (CC == 2 && C == 1)
+   /* Both inverse transforms read the same spectrum for mono input
+    * with stereo output. Only the synthesis histories differ. */
+   for (c = 0; c < CC; c++)
    {
-      ropus_sig *freq2 = out_syn[1] + (ROPUS_OVERLAP / 2);
-      ropus_denormalise_bands_q(X, freq, oldBandE, start, effEnd, M,
-         silence);
-      memcpy(freq2, freq, N * sizeof(ropus_sig));
-      for (b = 0; b < B; b++)
-         ropus_mdct_backward_q(&freq2[b], out_syn[0] + NB * b,
-            ropus_window120_q15, ROPUS_OVERLAP, shift, B);
-      for (b = 0; b < B; b++)
-         ropus_mdct_backward_q(&freq[b], out_syn[1] + NB * b,
-            ropus_window120_q15, ROPUS_OVERLAP, shift, B);
-   }
-   else
-   {
-      c = 0;
-      do
-      {
+      if (c < C)
          ropus_denormalise_bands_q(X + c * N, freq,
-            oldBandE + c * ROPUS_NBANDS, start, effEnd, M, silence);
-         for (b = 0; b < B; b++)
-            ropus_mdct_backward_q(&freq[b], out_syn[c] + NB * b,
+               oldBandE + c * ROPUS_NBANDS, start, effEnd, M, silence);
+      for (b = 0; b < B; b++)
+         ropus_mdct_backward_q(&freq[b], out_syn[c] + NB * b,
                ropus_window120_q15, ROPUS_OVERLAP, shift, B);
-      } while (++c < CC);
    }
    /* Saturate IMDCT output (fixed pipeline only). */
    c = 0;
@@ -7332,8 +7299,8 @@ static int ropus_celt_decode_q(ropus_celt_q *st,
    int16_t *oldBandE, *oldLogE, *oldLogE2, *backgroundLogE;
    uint8_t collapse_masks[2 * ROPUS_NBANDS];
    int anti_collapse_on = 0;
-   ropus_norm *X       = scr->celt.q.X;
-   ropus_norm *normbuf = scr->celt.q.norm;
+   ropus_norm *X       = scr->bands.q;
+   ropus_norm *normbuf = scr->stage.q.norm;
    int16_t max_background_increase;
 
    (void)data;
@@ -7357,13 +7324,13 @@ static int ropus_celt_decode_q(ropus_celt_q *st,
          * sizeof(ropus_sig));
    } while (++c < CC);
 
-   memset(X, 0, sizeof scr->celt.q.X);
+   memset(X, 0, sizeof scr->bands.q);
    ropus_quant_all_bands_q(start, end, X, C == 2 ? X + N : NULL,
       collapse_masks, f.pulses, f.shortBlocks, f.spread_decision,
       f.dual_stereo, f.intensity, f.tf_res,
       (int32_t)len * (8 << ROPUS_BITRES) - f.anti_collapse_rsv,
       f.balance, dec, f.LM, f.codedBands, &st->rng, 0, normbuf,
-      scr->celt.q.had);
+      scr->stage.q.had);
 
    if (f.anti_collapse_rsv > 0)
       anti_collapse_on = (int)ropus_ec_dec_bits(dec, 1);
@@ -10172,8 +10139,8 @@ static int ropus_decode_frame_q(ropus_dec_q *st,
                                          /* unsupported (never emitted)*/
       memset(pcm, 0, audiosize * st->channels * sizeof(int16_t));
       {
-         int16_t *bl = scr->bl;
-         int16_t *br = scr->br;
+         int16_t *bl = scr->stage.silk.bl;
+         int16_t *br = scr->stage.silk.br;
          int fr, done = 0;
          for (fr = 0; fr < nfp; fr++)
          {
@@ -10379,8 +10346,8 @@ static int ropus_decode_frame_f(ropus_dec_f *st,
    if (mode != ROPUS_MODE_CELT)
    {
       int fs_khz, nb_subfr;
-      int16_t *bl = scr->bl;
-      int16_t *br = scr->br;
+      int16_t *bl = scr->stage.silk.bl;
+      int16_t *br = scr->stage.silk.br;
       int fr;
       if (st->prev_mode == ROPUS_MODE_CELT)
          ropus_silk2_init(&st->silk);
