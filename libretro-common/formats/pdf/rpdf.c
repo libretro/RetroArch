@@ -937,7 +937,10 @@ uint32_t *rpdf_render(const rpdf_t *p,unsigned page,int *width,int *height)
          text_x=pen;
          continue;
       }
-      while (s < end && *s && *s != '%' && !isspace((unsigned char)*s)) s++;
+      /* A slash starts a name; all other delimiters end regular tokens. */
+      if (*s == '/') s++;
+      while (s < end && !rpdf_delimiter(*s)) s++;
+      if (s == token) goto fail;
       if (s-token == 1 && *token == 'q' && !n)
       {
          if (saved_count == sizeof(saved) / sizeof(saved[0]))

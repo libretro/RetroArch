@@ -49,8 +49,8 @@ static int write_document(const char *path)
       "[4 0 R 3 0 R]"
    };
    const char content[] =
-      "T /F1 10 Tf 2 12 Td% ignored: Q\n<4 1>% ignored: ET\rTj ET\n"
-      "q BT 3 Tr 0 24 Td (hidden) Tj ET Q q 0 0 0 1 k BT /F1 20 Tf 22 12 Td <4 1> Tj ET Q\n"
+      "T/F1 10 Tf 2 12 Td% ignored: Q\n<4 1>% ignored: ET\rTj ET\n"
+      "q BT 3 Tr 0 24 Td(hidden)Tj ET Q q 0 0 0 1 k BT /F1 20 Tf 22 12 Td<4 1>Tj ET Q\n"
       "BT 42 19 Td 3 Ts 10 TL (\\101) ' ET% trailing comment";
    enum { object_count = sizeof(objects) / sizeof(objects[0]) };
    long offsets[object_count], xref, revised_kids, revised_xref;
