@@ -1703,6 +1703,21 @@ static int audio_transfer_dts_read(struct audio_transfer_dts *a,
 }
 #endif
 
+#if defined(HAVE_RAC3) || defined(HAVE_RATRAC3) || defined(HAVE_RATRAC3P)
+/* Drain pending samples before decoding the next block. With an identity
+ * map the decoder output is already the pending block. Otherwise append
+ * a separate destination so remapping cannot overwrite unread channels.
+ * Only raw owns the allocation. */
+static float *audio_transfer_block_alloc(size_t frames, unsigned dec_channels,
+      unsigned channels, bool identity, float **pend)
+{
+   size_t offset = identity ? 0 : frames * dec_channels;
+   float *raw    = (float*)malloc((offset + frames * channels) * sizeof(float));
+   *pend         = raw ? raw + offset : NULL;
+   return raw;
+}
+#endif
+
 #ifdef HAVE_RAC3
 /* AC-3 or E-AC-3: a buffer of syncframes, walked with rac3_parse_frame_info and
  * decoded a frame at a time into a pending block of 1536 frames the
@@ -5827,15 +5842,10 @@ bool audio_transfer_start(void *data, enum audio_type_enum type)
          if (!a->plus && !(a->d3 = ratrac3_new(a->dec_channels, a->block_align, a->joint)))
             return false;
 #endif
-         a->raw  = (float*)malloc((size_t)a->spf * a->dec_channels * sizeof(float));
-         a->pend = (float*)malloc((size_t)a->spf * a->channels * sizeof(float));
-         if (!a->raw || !a->pend)
-         {
-            free(a->raw);
-            free(a->pend);
-            a->raw = a->pend = NULL;
+         a->raw = audio_transfer_block_alloc(a->spf, a->dec_channels,
+               a->channels, a->identity, &a->pend);
+         if (!a->raw)
             return false;
-         }
          a->total_frames = (uint64_t)((a->data_end - a->data) / a->block_align) * a->spf;
          a->pos          = a->data;
          a->pend_n       = a->pend_off = 0;
@@ -5902,13 +5912,12 @@ bool audio_transfer_start(void *data, enum audio_type_enum type)
          a->rate         = info.sample_rate;
          audio_transfer_ac3_map(a);
          a->total_frames = audio_transfer_ac3_count(a);
-         a->raw          = (float*)malloc(1536 * a->dec_channels * sizeof(float));
-         a->pend         = (float*)malloc(1536 * a->channels * sizeof(float));
-         a->dec          = rac3_decoder_new();
-         if (!a->raw || !a->pend || !a->dec)
+         a->raw = audio_transfer_block_alloc(1536, a->dec_channels,
+               a->channels, a->identity, &a->pend);
+         a->dec = rac3_decoder_new();
+         if (!a->raw || !a->dec)
          {
             free(a->raw);
-            free(a->pend);
             a->raw  = NULL;
             a->pend = NULL;
             rac3_decoder_free(a->dec);
@@ -9798,7 +9807,6 @@ void audio_transfer_free(void *data, enum audio_type_enum type)
             ratrac3_free(a->d3);
 #endif
             free(a->raw);
-            free(a->pend);
          }
          break;
       }
@@ -9810,7 +9818,6 @@ void audio_transfer_free(void *data, enum audio_type_enum type)
          if (a)
          {
             free(a->raw);
-            free(a->pend);
             rac3_decoder_free(a->dec);
 #ifdef HAVE_RMP4
             rmp4_close(a->demux);
