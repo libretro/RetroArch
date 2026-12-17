@@ -284,6 +284,7 @@ static size_t decode_windowed(const char *path, enum audio_type_enum ty,
    if (audio_transfer_seek(ctx, ty, 0))
    {
       size_t looped = 0, loop_limit = CHUNK * 16;
+      unsigned idle = 0;
       if (loop_limit > ref_frames) loop_limit = ref_frames;
       while (looped < loop_limit)
       {
@@ -296,7 +297,19 @@ static size_t decode_windowed(const char *path, enum audio_type_enum ty,
                   got * ch * sizeof(test_sample))) *mismatch = 1;
          looped += got;
          tell = audio_transfer_buffer_tell(ctx, ty);
-         if (!starve) data_transfer_window_feed(dt, tell, LOOKAHEAD, MARGIN);
+         /* A deferred seek resets the demuxer's available prefix on
+          * the first read. Publish the new wall after feeding it. */
+         if (!starve)
+         {
+            if (tell > flen || !data_transfer_window_feed(dt, tell, LOOKAHEAD, MARGIN))
+               break;
+            audio_transfer_set_avail(ctx, ty,
+                  flen - tell < LOOKAHEAD ? flen : tell + LOOKAHEAD);
+         }
+         if (got)
+            idle = 0;
+         else if (++idle > 4096)
+            break;
          if (!got && status != AUDIO_PROCESS_NEXT) break;
       }
       if (looped != loop_limit) *mismatch = 1;
