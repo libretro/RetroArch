@@ -916,7 +916,7 @@ struct ozone_handle
    enum ozone_confirm_action confirm_action;
    bool cover_sublabels;
    bool cover_list_enabled;
-   bool cover_list_repopulated;
+   bool cover_load_visible;
    bool cover_list;
    bool cover_details_open;
    unsigned cover_row_height;
@@ -12140,6 +12140,7 @@ static void ozone_refresh_thumbnail_image(void *data, size_t i)
             gfx_thumbnail_reset(&node->cover->image);
       }
    }
+   ozone->cover_load_visible = true;
 
    ozone->flags &= ~OZONE_FLAG_SKIP_THUMBNAIL_RESET;
    ozone_unload_thumbnail_textures(ozone);
@@ -13043,7 +13044,7 @@ static void ozone_update_covers(ozone_handle_t *ozone,
    size_t selection;
    unsigned downscale_cap = UINT_MAX;
    bool refresh;
-   bool initial_range = ozone->cover_list_repopulated
+   bool initial_range = ozone->cover_load_visible
          || ozone->cover_first == ozone->cover_end;
    bool requests_cancelled = false;
    size_t first = 0, end = 0;
@@ -13079,13 +13080,14 @@ static void ozone_update_covers(ozone_handle_t *ozone,
       ozone->cover_path = gfx_thumbnail_path_init();
    if (!ozone->cover_path)
       return;
-   ozone->cover_list_repopulated = false;
+   ozone->cover_load_visible = false;
    /* The stream API mutates content paths: keep selected-item metadata
     * on its own path container, borrowing only the system name here. */
    gfx_thumbnail_set_system(ozone->cover_path,
          menu_st->thumbnail_path_data->system, playlist);
-   refresh = ozone->cover_thumbnail_type != settings->uints.gfx_thumbnails
-         || ozone->cover_playlist_mode != ozone->cover_path->playlist_right_mode;
+   refresh = ozone->cover_playlist_mode != ozone->cover_path->playlist_right_mode
+         || (ozone->cover_path->playlist_right_mode == PLAYLIST_THUMBNAIL_MODE_DEFAULT
+               && ozone->cover_thumbnail_type != settings->uints.gfx_thumbnails);
    /* Cancel before queuing any replacement, including newly visible rows. */
    if (refresh && !requests_cancelled)
       for (i = first; i < end; i++)
@@ -13123,17 +13125,17 @@ static void ozone_update_covers(ozone_handle_t *ozone,
          if (!node->cover)
             continue;
          gfx_thumbnail_init_blank(&node->cover->image);
-         /* Start local artwork on entry. Keep the stream delay while scrolling. */
-         if (initial_range)
-         {
-            float y = top + node->position_y + ozone->animations.scroll_y;
-            if (!settings->bools.network_on_demand_thumbnails)
-               node->cover->image.delay_timer = ozone->thumbnails.stream_delay;
-            if (y < bottom && y + OZONE_NODE_HEIGHT(node) - ozone->dimensions.entry_spacing > top)
-               gfx_thumbnail_load_initial_cover(ozone->cover_path, playlist,
-                     list->list[i].entry_idx, &node->cover->image,
-                     settings->uints.gfx_thumbnail_upscale_threshold, &downscale_cap);
-         }
+      }
+      /* Load local covers before drawing a new or refreshed view. */
+      if ((initial_range || refresh) && node->cover->image.status == GFX_THUMBNAIL_STATUS_UNKNOWN)
+      {
+         float y = top + node->position_y + ozone->animations.scroll_y;
+         if (!settings->bools.network_on_demand_thumbnails)
+            node->cover->image.delay_timer = ozone->thumbnails.stream_delay;
+         if (y < bottom && y + OZONE_NODE_HEIGHT(node) - ozone->dimensions.entry_spacing > top)
+            gfx_thumbnail_load_initial_cover(ozone->cover_path, playlist,
+                  list->list[i].entry_idx, &node->cover->image,
+                  settings->uints.gfx_thumbnail_upscale_threshold, &downscale_cap);
       }
       if (show_sublabel || active_content)
          playlist_get_index(playlist, list->list[i].entry_idx, &entry);
@@ -16597,7 +16599,7 @@ static void ozone_populate_entries(
       return;
 
    /* A replacement list may have exactly the previous visible range. */
-   ozone->cover_list_repopulated = true;
+   ozone->cover_load_visible = true;
    ozone->more_open = false;
    ozone->more_count = 0;
 
