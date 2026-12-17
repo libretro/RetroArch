@@ -2683,16 +2683,9 @@ static bool ffmpeg_push_audio_thread(ffmpeg_t *handle,
 {
    size_t written_frames = 0;
 
-   if (handle->audio.use_float && !handle->audio.resampler
-         && !handle->audio.resampler_int16 && handle->audio.buffer
-         && !handle->audio.frames_in_buffer
-         && aud->frames <= (size_t)handle->audio.codec->frame_size)
-   {
-      convert_s16_to_float((float*)handle->audio.buffer,
-            (const int16_t*)aud->data, aud->frames * handle->params.channels, 1.0f);
-      aud->data = handle->audio.buffer;
-   }
-   else if (!ffmpeg_audio_resample(handle, aud))
+   bool direct_float = handle->audio.use_float && !handle->audio.resampler
+         && !handle->audio.resampler_int16 && handle->audio.buffer;
+   if (!direct_float && !ffmpeg_audio_resample(handle, aud))
    {
       handle->encode_failed = true;
       return false;
@@ -2711,7 +2704,11 @@ static bool ffmpeg_push_audio_thread(ffmpeg_t *handle,
       size_t written_bytes   = written_frames *
          handle->params.channels * handle->audio.sample_size;
 
-      if (handle->audio.buffer && aud->data != handle->audio.buffer)
+      if (direct_float)
+         convert_s16_to_float((float*)(handle->audio.buffer + bytes_in_buffer),
+               (const int16_t*)aud->data + written_frames * handle->params.channels,
+               write_frames * handle->params.channels, 1.0f);
+      else if (handle->audio.buffer && aud->data != handle->audio.buffer)
          memcpy(handle->audio.buffer + bytes_in_buffer,
                (const uint8_t*)aud->data + written_bytes,
                write_size);

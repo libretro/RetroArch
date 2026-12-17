@@ -102,9 +102,13 @@ static int direct_float_tail(void)
       ff->audio.sample_size = sizeof(float);
       ff->audio.codec->frame_size = 4;
       aud.data = input;
-      aud.frames = 2;
+      aud.frames = 1;
       failed = !ffmpeg_push_audio_thread(ff, &aud, true) || ff->audio.float_conv
-            || ff->audio.frames_in_buffer != 2 || aud.data != ff->audio.buffer;
+            || ff->audio.frames_in_buffer != 1;
+      aud.data = input + 2;
+      if (!ffmpeg_push_audio_thread(ff, &aud, true) || ff->audio.float_conv
+            || ff->audio.frames_in_buffer != 2)
+         failed = 1;
       for (i = 0; i < 4; i++)
          if (((float*)ff->audio.buffer)[i] != input[i] / 32768.0f)
             failed = 1;
