@@ -5548,8 +5548,11 @@ static size_t pix16_mg_rows(pix16_t *pix, int *act)
    bool hidden   = host && string_is_equal_noncase(host, "HIDDEN");
    bool merged   = host && !string_is_equal_noncase(host, "HOME")
                 && !string_is_equal_noncase(host, "ARCADE") && !hidden;
+   bool split = merged || hidden || pix16_groups_member_count(pix->mg_member) > 0;
+   if (!act)
+      return 4 + split + !hidden;
    act[n++] = PIX16_MG_MERGE;
-   if (merged || hidden || pix16_groups_member_count(pix->mg_member) > 0)
+   if (split)
       act[n++] = PIX16_MG_UNMERGE;
    act[n++] = PIX16_MG_RENAME;
    act[n++] = PIX16_MG_ICON;
@@ -5847,6 +5850,13 @@ static void pix16_mg_pick_apply(pix16_t *pix, size_t row)
 
 static void pix16_mg_input(pix16_t *pix, enum menu_action action)
 {
+   /* Actions and pickers share row IDs. Drop the old targets before
+    * a transition can give the same row a different meaning. */
+   if (action == MENU_ACTION_CANCEL || action == MENU_ACTION_OK || action == MENU_ACTION_START)
+   {
+      pix16_cancel_press(pix);
+      pix16_clear_hits(pix);
+   }
    if (pix->mg_pick)
    {
       switch (action)
@@ -11435,11 +11445,17 @@ static bool pix16_media_wheel(void *data, int notches)
             pix->arcade_sel, pix16_picker_count(pix), PIX16_PICK_ROWS, notches);
       return true;
    }
-   if (pix->order_open && (!pix->mg_open || pix->mg_pick) && !pix->media_active)
+   if (pix->order_open && !pix->media_active)
    {
       if (pix->mg_open)
+      {
+         int previous = pix->mg_sel;
+         size_t count = pix->mg_pick ? pix16_mg_pick_count(pix) : pix16_mg_rows(pix, NULL);
          pix->mg_sel = (int)pix16_list_wheel(pix, &pix->mg_begin,
-               (size_t)pix->mg_sel, pix16_mg_pick_count(pix), PIX16_MG_ROWS, notches);
+               (size_t)previous, count, PIX16_MG_ROWS, notches);
+         if (!pix->mg_pick && previous != pix->mg_sel)
+            pix16_sfx(notches < 0 ? PIX16_SFX_UP : PIX16_SFX_DOWN);
+      }
       else
       {
          size_t selected = (size_t)pix->order_sel;

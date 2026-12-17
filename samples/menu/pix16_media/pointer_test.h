@@ -829,8 +829,30 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
                   CHECK("merge track release preserves both windows", pix->mg_pick
                         && pix->order_open && !pix->order_sel && menu_st->selection_ptr == selected);
                }
+               pix16_pointer_down(pix, x - 20 - pix->view_x, first_y - pix->view_y, 0, NULL, NULL, 0);
+               CHECK("picker Back starts with a held row", pix->press_active
+                     && pix->press_kind == PIX16_HIT_MANAGE);
                pix16_mg_input(pix, MENU_ACTION_CANCEL);
-               pix->mg_open = false;
+               CHECK("picker Back discards old rows before redraw",
+                     !pix->press_active && !pix->hit_count && pix->track_kind == PIX16_HIT_NONE);
+               pix16_pointer_up(pix, x - 20 - pix->view_x, first_y - pix->view_y, 0,
+                     MENU_INPUT_GESTURE_NONE, NULL, NULL, 0);
+               pix16_draw_order(pix, kind == 0);
+               menu_st->driver_ctx->wheel_scroll(pix, 2);
+               CHECK("Actions wheel moves only the action selection",
+                     pix->mg_sel == 2 && !pix->order_sel && menu_st->selection_ptr == selected);
+               {
+                  int acts[8];
+                  size_t count = pix16_mg_rows(pix, acts);
+                  menu_st->driver_ctx->wheel_scroll(pix, 10);
+                  CHECK("Actions wheel stops at Back", (size_t)pix->mg_sel + 1 == count
+                        && acts[count - 1] == PIX16_MG_BACK);
+               }
+               menu_st->driver_ctx->wheel_scroll(pix, -10);
+               CHECK("Actions wheel stops at the first action", !pix->mg_sel && pix->mg_open);
+               pix16_draw_order(pix, kind == 0);
+               pix16_mg_input(pix, MENU_ACTION_CANCEL);
+               CHECK("Actions Back clears its targets", !pix->mg_open && !pix->hit_count);
             }
             pix->order_open = false;
             pix->order_n = 0;
