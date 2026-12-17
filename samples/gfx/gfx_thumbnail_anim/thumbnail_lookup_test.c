@@ -136,6 +136,22 @@ int gt_thumbnail_lookup_test(void)
    strlcpy(cfg.dir_thumbnails, LK_ROOT, sizeof(cfg.dir_thumbnails));
    cfg.gfx_thumbnails = 3; /* Named_Boxarts */
 
+   lk_file("Game.v2.jpeg", true);
+   lk_file("Game.v2.bmp", true);
+   lk_entry(pd, "Game.v2", "/roms/test.nes");
+   bad |= lk_case(pd, &cfg, "alternate formats stay opt-in", NULL);
+   cfg.playlist_allow_non_png = true;
+   bad |= lk_case(pd, &cfg, "dotted label prefers JPEG over BMP", "Game.v2.jpeg");
+   lk_entry(pd, "Other", "/roms/Game.v2.nes");
+   bad |= lk_case(pd, &cfg, "file name accepts JPEG", "Game.v2.jpeg");
+   lk_file("Game.v2.jpeg", false);
+   cfg.playlist_use_filename = true;
+   lk_entry(pd, "Other", "/roms/Game.v2 (USA).nes");
+   bad |= lk_case(pd, &cfg, "title falls back to BMP", "Game.v2.bmp");
+   lk_file("Game.v2.bmp", false);
+   cfg.playlist_allow_non_png = false;
+   cfg.playlist_use_filename = false;
+
    lk_entry(pd, "Tetris (USA) (Tengen) (Unl)", "/roms/Tetris (Tengen).nes");
    bad |= lk_case(pd, &cfg, "the Tengen entry gets no untagged box", NULL);
 

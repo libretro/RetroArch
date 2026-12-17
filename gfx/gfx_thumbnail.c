@@ -3701,6 +3701,35 @@ bool gfx_thumbnail_update_path(
    return gfx_thumbnail_update_path_cfg(path_data, thumbnail_id, &cfg);
 }
 
+/* Try the generated name first. On a miss, reuse the extension
+ * position for every alternate format in repository order. */
+static bool gfx_thumbnail_find_local(char *path, char *extension,
+      bool allow_non_png)
+{
+   size_t i, capacity;
+   if (path_is_valid(path))
+      return true;
+   if (!allow_non_png)
+      return false;
+   if (!extension)
+      extension = path_get_extension_mutable(path);
+   if (!extension)
+      return false;
+
+   capacity = PATH_MAX_LENGTH - (size_t)(extension - path);
+   for (i = 1; gfx_thumbnail_image_exts[i]; i++)
+   {
+      const char *suffix = gfx_thumbnail_image_exts[i];
+      size_t len = strlen(suffix);
+      if (len >= capacity)
+         continue;
+      memcpy(extension, suffix, len + 1);
+      if (path_is_valid(path))
+         return true;
+   }
+   return false;
+}
+
 bool gfx_thumbnail_update_path_cfg(
       gfx_thumbnail_path_data_t *path_data,
       enum gfx_thumbnail_id thumbnail_id,
@@ -3816,7 +3845,6 @@ bool gfx_thumbnail_update_path_cfg(
    }
    else
    {
-      int  i;
       char tmp_buf[DIR_MAX_LENGTH];
       const char *type = gfx_thumbnail_get_type(gfx_thumbnails,
             menu_left_thumbnails, menu_icon_thumbnails, path_data, thumbnail_id);
@@ -3837,20 +3865,8 @@ bool gfx_thumbnail_update_path_cfg(
       {
          fill_pathname_join_special(thumbnail_path, tmp_buf,
                path_data->content_img, PATH_MAX_LENGTH * sizeof(char));
-         thumbnail_found = path_is_valid(thumbnail_path);
-
-         if (playlist_allow_non_png && thumbnail_path && *thumbnail_path)
-         {
-            for (i = 1; gfx_thumbnail_image_exts[i] && !thumbnail_found; i++)
-            {
-               if (!path_get_extension_mutable(thumbnail_path))
-                  continue;
-
-               strlcpy(path_get_extension_mutable(thumbnail_path),
-                     gfx_thumbnail_image_exts[i], 6);
-               thumbnail_found = path_is_valid(thumbnail_path);
-            }
-         }
+         thumbnail_found = gfx_thumbnail_find_local(thumbnail_path, NULL,
+               playlist_allow_non_png);
       }
 
       /* >> Add content image - second try with full file name */
@@ -3860,20 +3876,8 @@ bool gfx_thumbnail_update_path_cfg(
          thumbnail_path[0] = '\0';
          fill_pathname_join_special(thumbnail_path, tmp_buf,
                path_data->content_img_full, PATH_MAX_LENGTH * sizeof(char));
-         thumbnail_found = path_is_valid(thumbnail_path);
-
-         if (playlist_allow_non_png && thumbnail_path && *thumbnail_path)
-         {
-            for (i = 1; gfx_thumbnail_image_exts[i] && !thumbnail_found; i++)
-            {
-               if (!path_get_extension_mutable(thumbnail_path))
-                  continue;
-
-               strlcpy(path_get_extension_mutable(thumbnail_path),
-                     gfx_thumbnail_image_exts[i], 6);
-               thumbnail_found = path_is_valid(thumbnail_path);
-            }
-         }
+         thumbnail_found = gfx_thumbnail_find_local(thumbnail_path, NULL,
+               playlist_allow_non_png);
       }
 
       /* Explicit filename matching also accepts a title-only local image. */
@@ -3893,17 +3897,8 @@ bool gfx_thumbnail_update_path_cfg(
             {
                memcpy(thumbnail_path + dir_len, filename, title_len);
                memcpy(thumbnail_path + dir_len + title_len, ".png", sizeof(".png"));
-               thumbnail_found = path_is_valid(thumbnail_path);
-               if (playlist_allow_non_png)
-                  for (i = 1; gfx_thumbnail_image_exts[i] && !thumbnail_found; i++)
-                  {
-                     char *extension = thumbnail_path + dir_len + title_len;
-                     size_t capacity = PATH_MAX_LENGTH - (extension - thumbnail_path);
-                     if (strlen(gfx_thumbnail_image_exts[i]) >= capacity)
-                        continue;
-                     strlcpy(extension, gfx_thumbnail_image_exts[i], capacity);
-                     thumbnail_found = path_is_valid(thumbnail_path);
-                  }
+               thumbnail_found = gfx_thumbnail_find_local(thumbnail_path,
+                     thumbnail_path + dir_len + title_len, playlist_allow_non_png);
             }
             else
                thumbnail_path[0] = '\0';
