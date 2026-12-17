@@ -104,21 +104,32 @@ static void test_sublabel_view(materialui_handle_t *mui)
    size_t (*saved_wrap)(char *, size_t, const char *, size_t, int, int, unsigned)
          = mui->word_wrap;
    char expected[32] = {0};
-   char scratch[32] = "untouched";
-   const char *view = materialui_sublabel_view(mui, text, 8, scratch, sizeof(scratch));
+   menu_entry_t entry;
+   const char *view;
+   MENU_ENTRY_INITIALIZE(entry);
+   strlcpy(entry.label, "untouched", sizeof(entry.label));
+   strlcpy(entry.rich_label, "Title", sizeof(entry.rich_label));
+   strlcpy(entry.path, "Path", sizeof(entry.path));
+   strlcpy(entry.sublabel, text, sizeof(entry.sublabel));
+   view = materialui_sublabel_view(mui, &entry, 8);
    CHECK("short sublabel borrows text and preserves explicit lines",
-         view == text && materialui_count_lines(view) == 2
-         && !strcmp(scratch, "untouched"));
-   view = materialui_sublabel_view(mui, "one two", 7, scratch, sizeof(scratch));
+         view == entry.sublabel && materialui_count_lines(view) == 2
+         && !strcmp(entry.label, "untouched"));
+   strlcpy(entry.sublabel, "one two", sizeof(entry.sublabel));
+   view = materialui_sublabel_view(mui, &entry, 7);
    CHECK("exact width sublabel still wraps",
-         view == scratch && !strcmp(view, "one\ntwo"));
+         view == entry.label && !strcmp(view, "one\ntwo"));
+   CHECK("wrapping preserves sublabel and both display title sources",
+         !strcmp(entry.sublabel, "one two") && !strcmp(entry.rich_label, "Title")
+         && !strcmp(entry.path, "Path"));
    mui->word_wrap = word_wrap_wideglyph;
-   view = materialui_sublabel_view(mui, wide, 7, scratch, sizeof(scratch));
-   CHECK("short wide sublabel borrows source", view == wide);
+   strlcpy(entry.sublabel, wide, sizeof(entry.sublabel));
+   view = materialui_sublabel_view(mui, &entry, 7);
+   CHECK("short wide sublabel borrows source", view == entry.sublabel);
    word_wrap_wideglyph(expected, sizeof(expected), wide, strlen(wide),
          3, mui->font_data.hint.wideglyph_width, 0);
-   view = materialui_sublabel_view(mui, wide, 3, scratch, sizeof(scratch));
-   CHECK("wide sublabel preserves wrapping", view == scratch && !strcmp(view, expected));
+   view = materialui_sublabel_view(mui, &entry, 3);
+   CHECK("wide sublabel preserves wrapping", view == entry.label && !strcmp(view, expected));
    mui->word_wrap = saved_wrap;
 }
 
