@@ -606,6 +606,8 @@ struct dir_list_iter
    bool                include_compressed;
    bool                recursive;
    bool                done;
+   bool                collect_stat;
+   bool                collect_mtime;
    bool                failed;
 };
 
@@ -689,6 +691,12 @@ dir_list_iter_t *dir_list_iter_new(const char *dir, const char *ext,
 error:
    dir_list_iter_free(iter);
    return NULL;
+}
+
+void dir_list_iter_collect_stat(dir_list_iter_t *iter, bool mtime)
+{
+   iter->collect_stat = true;
+   iter->collect_mtime = mtime;
 }
 
 int dir_list_iter_step(dir_list_iter_t *iter,
@@ -839,6 +847,19 @@ int dir_list_iter_step(dir_list_iter_t *iter,
 
       if (!string_list_append(iter->list, path, attr))
          goto fail;
+      if (iter->collect_stat && (iter->collect_mtime || attr.i != RARCH_DIRECTORY))
+      {
+         int64_t size, mtime;
+         if (retro_dirent_stat(entry, &size, &mtime))
+         {
+            int64_t *key = (int64_t*)malloc(sizeof(*key));
+            if (key)
+            {
+               *key = iter->collect_mtime ? mtime : size;
+               iter->list->elems[iter->list->size - 1].userdata = key;
+            }
+         }
+      }
    }
 
    iter->done = true;

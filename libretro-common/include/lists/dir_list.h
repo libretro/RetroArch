@@ -100,6 +100,10 @@ dir_list_iter_t *dir_list_iter_new(const char *dir, const char *ext,
       bool include_dirs, bool include_hidden, bool include_compressed,
       bool recursive, struct string_list *list);
 
+/* Optionally attach an owned int64_t to each entry's userdata during
+ * enumeration. Missing metadata leaves userdata NULL. */
+void dir_list_iter_collect_stat(dir_list_iter_t *iter, bool mtime);
+
 /**
  * dir_list_iter_step:
  * @iter          : iterator from dir_list_iter_new().

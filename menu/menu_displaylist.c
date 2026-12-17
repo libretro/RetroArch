@@ -233,6 +233,7 @@ typedef struct menu_filebrowser_rows
    unsigned type_default;
    unsigned type_data;
    unsigned extension_mode;
+   enum menu_dirwalk_sort sort_mode;
    unsigned count;
    unsigned smb_generation;
    enum filebrowser_enums browser_type;
@@ -912,6 +913,22 @@ static int filebrowser_append_row(file_list_t *info_list,
          enum_idx, file_type) ? 1 : -1;
 }
 
+static enum menu_dirwalk_sort menu_filebrowser_sort_mode(const settings_t *settings)
+{
+   bool desc = settings->bools.menu_file_browser_descending;
+   switch (settings->uints.menu_file_browser_sort)
+   {
+      case MENU_BROWSER_SORT_DATE:
+         return desc ? MENU_DIRWALK_SORT_DATE_DESC : MENU_DIRWALK_SORT_DATE;
+      case MENU_BROWSER_SORT_SIZE:
+         return desc ? MENU_DIRWALK_SORT_SIZE_DESC : MENU_DIRWALK_SORT_SIZE;
+      case MENU_BROWSER_SORT_TYPE:
+         return desc ? MENU_DIRWALK_SORT_TYPE_DESC : MENU_DIRWALK_SORT_TYPE;
+      default:
+         return desc ? MENU_DIRWALK_SORT_NAME_DESC : MENU_DIRWALK_SORT_DIR_FIRST;
+   }
+}
+
 static void menu_filebrowser_rows_free(menu_filebrowser_rows_t *rows)
 {
    free(rows->source.elems);
@@ -947,7 +964,10 @@ static void menu_filebrowser_rows_reap(void)
       if (!(n & 15) && CPU_FEATURES_MARK_TO_USEC(CPU_FEATURES_MARK() - mark) >= 1000)
          break;
       if (rows->index < rows->source.size)
+      {
+         free(rows->source.elems[rows->index].userdata);
          free(rows->source.elems[rows->index++].data);
+      }
       else if (rows->list.size)
          file_list_pop(&rows->list, NULL);
       else
@@ -1004,6 +1024,7 @@ static bool menu_filebrowser_rows_current(void)
          || !string_is_equal(stack->list[stack->size - 1].label, rows->label)
          || filebrowser_get_type() != rows->browser_type
          || settings->uints.menu_file_browser_extension_display != rows->extension_mode
+         || menu_filebrowser_sort_mode(settings) != rows->sort_mode
          || !menu_filebrowser_search_matches(&rows->search, menu_entries_search_get_terms()))
    {
       menu_displaylist_filebrowser_cancel();
@@ -1040,6 +1061,7 @@ static bool menu_filebrowser_rows_match(menu_filebrowser_rows_t *rows,
       && rows->images == images && rows->filter == filter
       && rows->browser_type == filebrowser_get_type()
       && rows->extension_mode == config_get_ptr()->uints.menu_file_browser_extension_display
+      && rows->sort_mode == menu_filebrowser_sort_mode(config_get_ptr())
       && menu_filebrowser_search_matches(&rows->search, search);
 }
 
@@ -1052,6 +1074,7 @@ static bool menu_filebrowser_cache_key_equal(const menu_filebrowser_rows_t *a,
       && string_is_equal(a->label, b->label)
       && a->type_default == b->type_default && a->type_data == b->type_data
       && a->browser_type == b->browser_type && a->extension_mode == b->extension_mode
+      && a->sort_mode == b->sort_mode
       && a->hidden == b->hidden && a->media == b->media
       && a->images == b->images && a->filter == b->filter
       && menu_filebrowser_search_matches(&a->search, &b->search);
@@ -1226,6 +1249,7 @@ static void menu_filebrowser_rows_remember(const char *path, const char *exts,
    rows->type_data = type_data;
    rows->browser_type = filebrowser_get_type();
    rows->extension_mode = config_get_ptr()->uints.menu_file_browser_extension_display;
+   rows->sort_mode = menu_filebrowser_sort_mode(config_get_ptr());
 #ifdef HAVE_SMBCLIENT
    if (string_starts_with(path, "smb://"))
       rows->smb_generation = smb_settings_generation();
@@ -1280,6 +1304,8 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
             rows->type_default, (enum menu_displaylist_ctl_state)rows->type_data,
             rows->browser_type, false, rows->media, rows->images, &rows->search);
       free(elem->data);
+      free(elem->userdata);
+      elem->userdata = NULL;
       elem->data = NULL;
       rows->index++;
       n++;
@@ -1336,6 +1362,13 @@ static int filebrowser_parse(
    unsigned walk_tag                            = MENU_DIRWALK_TAG_FILEBROWSER;
    enum menu_displaylist_ctl_state type         = (enum menu_displaylist_ctl_state)type_data;
    enum filebrowser_enums filebrowser_type      = filebrowser_get_type();
+   bool content_browser = (type == DISPLAYLIST_DEFAULT || type == DISPLAYLIST_CORES_DETECTED)
+         && filebrowser_type != FILEBROWSER_SELECT_OVERLAY
+         && filebrowser_type != FILEBROWSER_SELECT_IMAGE
+         && filebrowser_type != FILEBROWSER_SELECT_VIDEO_FONT
+         && filebrowser_type != FILEBROWSER_SELECT_COLLECTION;
+   enum menu_dirwalk_sort sort_mode = content_browser
+         ? menu_filebrowser_sort_mode(settings) : MENU_DIRWALK_SORT_DIR_FIRST;
    bool allow_parent_directory                  = true;
    bool path_is_compressed                      = path && *path
          && path_is_compressed_file(path);
@@ -1414,6 +1447,11 @@ static int filebrowser_parse(
           * not a walk - but a long listing's sort goes to the dirwalk
           * task, and this view shows a placeholder until it lands. */
          const char *archive_exts = filter_ext ? exts : NULL;
+         /* Archive member listings supply names but no size or timestamp. */
+         enum menu_dirwalk_sort archive_sort =
+               (sort_mode == MENU_DIRWALK_SORT_TYPE || sort_mode == MENU_DIRWALK_SORT_TYPE_DESC
+                || sort_mode == MENU_DIRWALK_SORT_NAME_DESC)
+               ? sort_mode : MENU_DIRWALK_SORT_DIR_FIRST;
          struct string_list *members = NULL;
          bool listed                 = true;
          if (filebrowser_type == FILEBROWSER_SELECT_FILE_SUBSYSTEM)
@@ -1430,7 +1468,7 @@ static int filebrowser_parse(
          {
             menu_dirwalk_set_refresh_cb(menu_displaylist_dirwalk_refresh);
             walk_status = menu_dirwalk_request_listing(path, archive_exts,
-                  MENU_DIRWALK_SORT_DIR_FIRST, MENU_DIRWALK_TAG_FILEBROWSER,
+                  archive_sort, MENU_DIRWALK_TAG_FILEBROWSER,
                   NULL, &walk_list);
             if (walk_status == MENU_DIRWALK_FAILED)
             {
@@ -1438,7 +1476,7 @@ static int filebrowser_parse(
                      && file_archive_get_file_list_noalloc(members, path,
                         archive_exts))
                   walk_status = menu_dirwalk_request_listing(path,
-                        archive_exts, MENU_DIRWALK_SORT_DIR_FIRST,
+                        archive_exts, archive_sort,
                         MENU_DIRWALK_TAG_FILEBROWSER, members, &walk_list);
                else if (members)
                {
@@ -1494,7 +1532,7 @@ static int filebrowser_parse(
             walk_status = menu_dirwalk_request(full_path,
                   filter_ext ? subsystem->roms[content_get_subsystem_rom_id()].valid_extensions : NULL,
                   true, show_hidden_files, true,
-                  MENU_DIRWALK_SORT_DIR_FIRST,
+                  sort_mode,
                   walk_tag, &walk_list);
       }
       else if (   type_default == FILE_TYPE_MANUAL_SCAN_DAT
@@ -1507,7 +1545,7 @@ static int filebrowser_parse(
          walk_status = menu_dirwalk_request(full_path,
                filter_ext ? exts : NULL,
                true, show_hidden_files, true,
-               MENU_DIRWALK_SORT_DIR_FIRST,
+               sort_mode,
                walk_tag, &walk_list);
 
       if (walk_status == MENU_DIRWALK_DONE && walk_list)
@@ -1651,11 +1689,7 @@ static int filebrowser_parse(
    {
       menu_filebrowser_rows_t *rows = menu_filebrowser_rows;
       rows->source = str_list;
-      rows->extensions = (type == DISPLAYLIST_DEFAULT || type == DISPLAYLIST_CORES_DETECTED)
-         && filebrowser_type != FILEBROWSER_SELECT_OVERLAY
-         && filebrowser_type != FILEBROWSER_SELECT_IMAGE
-         && filebrowser_type != FILEBROWSER_SELECT_VIDEO_FONT
-         && filebrowser_type != FILEBROWSER_SELECT_COLLECTION;
+      rows->extensions = content_browser;
       if (rows->extensions
             && rows->extension_mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY)
       {
@@ -1707,13 +1741,7 @@ static int filebrowser_parse(
     * overlays, configs, fonts, playlists...) keep full names,
     * since there the extension is what tells the files apart.
     * Duplicate hints apply only to entries in the filtered view. */
-   if (      settings && !cached
-         && (   type == DISPLAYLIST_DEFAULT
-             || type == DISPLAYLIST_CORES_DETECTED)
-         && filebrowser_type != FILEBROWSER_SELECT_OVERLAY
-         && filebrowser_type != FILEBROWSER_SELECT_IMAGE
-         && filebrowser_type != FILEBROWSER_SELECT_VIDEO_FONT
-         && filebrowser_type != FILEBROWSER_SELECT_COLLECTION)
+   if (settings && !cached && content_browser)
       menu_file_browser_prepare_extensions(info_list,
             settings->uints.menu_file_browser_extension_display);
 
@@ -15436,6 +15464,8 @@ unsigned menu_displaylist_build_list(
          {
             static const menu_displaylist_build_info_t build_list[] = {
                {MENU_ENUM_LABEL_MENU_FILE_BROWSER_VIEW,                                PARSE_ONLY_UINT},
+               {MENU_ENUM_LABEL_MENU_FILE_BROWSER_SORT,                                PARSE_ONLY_UINT},
+               {MENU_ENUM_LABEL_MENU_FILE_BROWSER_DESCENDING,                          PARSE_ONLY_BOOL},
                {MENU_ENUM_LABEL_MENU_FILE_BROWSER_TILE_DENSITY,                        PARSE_ONLY_UINT},
                {MENU_ENUM_LABEL_MENU_FILE_BROWSER_FOLDER_PREVIEWS,                     PARSE_ONLY_BOOL},
                {MENU_ENUM_LABEL_RGUI_BROWSER_DIRECTORY,                                PARSE_ONLY_DIR},

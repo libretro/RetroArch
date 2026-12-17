@@ -220,6 +220,15 @@ enum menu_remember_selection_type
    MENU_REMEMBER_SELECTION_LAST
 };
 
+enum menu_file_browser_sort
+{
+   MENU_BROWSER_SORT_NAME = 0,
+   MENU_BROWSER_SORT_DATE,
+   MENU_BROWSER_SORT_SIZE,
+   MENU_BROWSER_SORT_TYPE,
+   MENU_BROWSER_SORT_LAST
+};
+
 enum menu_file_browser_tile_density
 {
    MENU_TILE_DENSITY_COMPACT = 0,

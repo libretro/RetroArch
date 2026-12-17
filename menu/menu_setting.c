@@ -8593,6 +8593,19 @@ static size_t setting_get_string_representation_uint_playlist_inline_core_displa
    return 0;
 }
 
+static size_t setting_get_string_representation_uint_menu_file_browser_sort(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   static const enum msg_hash_enums labels[] = {
+      MENU_ENUM_LABEL_VALUE_MENU_BROWSER_SORT_NAME,
+      MENU_ENUM_LABEL_VALUE_MENU_BROWSER_SORT_DATE,
+      MENU_ENUM_LABEL_VALUE_MENU_BROWSER_SORT_SIZE,
+      MENU_ENUM_LABEL_VALUE_MENU_BROWSER_SORT_TYPE
+   };
+   unsigned value = setting ? *setting->value.target.unsigned_integer : 0;
+   return strlcpy(s, msg_hash_to_str(labels[value < MENU_BROWSER_SORT_LAST ? value : 0]), len);
+}
+
 static size_t setting_get_string_representation_uint_menu_file_browser_tile_density(
       rarch_setting_t *setting, char *s, size_t len)
 {

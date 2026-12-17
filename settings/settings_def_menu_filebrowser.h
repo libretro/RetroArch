@@ -10,6 +10,17 @@ S_UINT(menu_file_browser_view, MENU_FILE_BROWSER_VIEW,
       setting_action_ok_uint, setting_get_string_representation_uint_menu_file_browser_view,
       "View",
       "Show files as a list or as tiles with previews. The view button and Start update this setting in supported file browsers.")
+S_UINT(menu_file_browser_sort, MENU_FILE_BROWSER_SORT,
+      "menu_file_browser_sort",
+      MENU_BROWSER_SORT_NAME, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, MENU_BROWSER_SORT_LAST-1, 1, 0,
+      setting_action_ok_uint, setting_get_string_representation_uint_menu_file_browser_sort,
+      "Sort By",
+      "Order content by name, modification date, size or file extension. Folders stay first.")
+S_BOOL(menu_file_browser_descending, MENU_FILE_BROWSER_DESCENDING,
+      "menu_file_browser_descending",
+      false, SD_FLAG_NONE, 0, 0,
+      "Descending Order",
+      "Show Z to A, newest first or largest first, depending on the selected sort order.")
 S_UINT(menu_file_browser_tile_density, MENU_FILE_BROWSER_TILE_DENSITY,
       "menu_file_browser_tile_density",
       MENU_TILE_DENSITY_STANDARD, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, MENU_TILE_DENSITY_LAST-1, 1, 0,

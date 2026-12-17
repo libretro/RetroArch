@@ -18,9 +18,10 @@
 #include <retro_atomic.h>
 
 #include <compat/strl.h>
+#include <compat/posix_string.h>
+#include <file/file_path.h>
 #ifdef HAVE_SMBCLIENT
 #include <features/features_cpu.h>
-#include <file/file_path.h>
 #include "../libretro-common/vfs/vfs_implementation_smb.h"
 #endif
 #include <lists/dir_list.h>
@@ -146,6 +147,58 @@ static bool menu_dirwalk_ident_matches(const menu_dirwalk_ident_t *ident,
    return string_is_equal(ident->ext, ext);
 }
 
+static void menu_dirwalk_collect_stat(dir_list_iter_t *iter, unsigned mode)
+{
+   if (mode == MENU_DIRWALK_SORT_DATE || mode == MENU_DIRWALK_SORT_DATE_DESC)
+      dir_list_iter_collect_stat(iter, true);
+   else if (mode == MENU_DIRWALK_SORT_SIZE || mode == MENU_DIRWALK_SORT_SIZE_DESC)
+      dir_list_iter_collect_stat(iter, false);
+}
+
+/* The comparator travels with the walk. Never read live menu settings
+ * on a worker or issue filesystem requests from inside a comparison. */
+static int menu_dirwalk_compare(const struct string_list_elem *a,
+      const struct string_list_elem *b, bool metadata, bool extension, bool desc)
+{
+   bool folder = a->attr.i == RARCH_DIRECTORY;
+   int order = 0;
+   if (folder != (b->attr.i == RARCH_DIRECTORY))
+      return folder ? -1 : 1;
+   if (metadata)
+   {
+      if ((a->userdata == NULL) != (b->userdata == NULL))
+         return a->userdata ? -1 : 1;
+      if (a->userdata)
+      {
+         int64_t x = *(const int64_t*)a->userdata;
+         int64_t y = *(const int64_t*)b->userdata;
+         order = (x > y) - (x < y);
+      }
+   }
+   else if (extension && !folder)
+      order = strcasecmp(path_get_extension(a->data), path_get_extension(b->data));
+   if (!order)
+   {
+      if (!metadata && !extension && desc)
+         return dir_list_sort_cmp(false, false)(b, a);
+      return dir_list_sort_cmp(false, false)(a, b);
+   }
+   return desc ? (order > 0 ? -1 : 1) : order;
+}
+
+#define WALK_COMPARE(name, stat, ext, desc) \
+   static int menu_dirwalk_##name(const void *a, const void *b) \
+   { return menu_dirwalk_compare((const struct string_list_elem*)a, \
+         (const struct string_list_elem*)b, stat, ext, desc); }
+WALK_COMPARE(name_desc, false, false, true)
+WALK_COMPARE(stat_asc, true, false, false)
+WALK_COMPARE(stat_desc, true, false, true)
+WALK_COMPARE(type_asc, false, true, false)
+WALK_COMPARE(type_desc, false, true, true)
+#undef WALK_COMPARE
+
+static dir_list_sort_cmp_t menu_dirwalk_cmp(unsigned sort_mode);
+
 static void menu_dirwalk_sort(struct string_list *list, unsigned sort_mode)
 {
    switch (sort_mode)
@@ -157,7 +210,12 @@ static void menu_dirwalk_sort(struct string_list *list, unsigned sort_mode)
          dir_list_sort_ignore_ext(list, true);
          break;
       default:
+      {
+         dir_list_sort_cmp_t cmp = menu_dirwalk_cmp(sort_mode);
+         if (cmp && list->size > 1)
+            qsort(list->elems, list->size, sizeof(*list->elems), cmp);
          break;
+      }
    }
 }
 
@@ -169,6 +227,13 @@ static dir_list_sort_cmp_t menu_dirwalk_cmp(unsigned sort_mode)
          return dir_list_sort_cmp(true, false);
       case MENU_DIRWALK_SORT_IGNORE_EXT:
          return dir_list_sort_cmp(true, true);
+      case MENU_DIRWALK_SORT_NAME_DESC: return menu_dirwalk_name_desc;
+      case MENU_DIRWALK_SORT_SIZE:
+      case MENU_DIRWALK_SORT_DATE: return menu_dirwalk_stat_asc;
+      case MENU_DIRWALK_SORT_SIZE_DESC:
+      case MENU_DIRWALK_SORT_DATE_DESC: return menu_dirwalk_stat_desc;
+      case MENU_DIRWALK_SORT_TYPE: return menu_dirwalk_type_asc;
+      case MENU_DIRWALK_SORT_TYPE_DESC: return menu_dirwalk_type_desc;
       default:
          break;
    }
@@ -201,7 +266,8 @@ static bool menu_dirwalk_sort_begin(menu_dirwalk_task_state_t *state)
     * until the sort ends, and the rest is folded once into keys (made
     * by the first steps), not at every compare */
    state->sort_shift = dir_list_sort_shift(state->list);
-   state->sort_keys  = dir_list_sort_keys_new(state->list);
+   if (state->sort_mode <= MENU_DIRWALK_SORT_IGNORE_EXT)
+      state->sort_keys = dir_list_sort_keys_new(state->list);
    state->sort_keyed = !state->sort_keys;
 
    if (!(state->sort = retro_msort_new(state->list->elems, n,
@@ -314,6 +380,7 @@ static void menu_dirwalk_task_run(retro_task_t *task)
          task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
          return;
       }
+      menu_dirwalk_collect_stat(state->iter, state->sort_mode);
    }
    if (state->discover)
    {
@@ -716,6 +783,7 @@ enum menu_dirwalk_status menu_dirwalk_request(
       return MENU_DIRWALK_FAILED;
    }
 
+   menu_dirwalk_collect_stat(iter, sort_mode);
    /* Fast path: one budgeted pass, synchronously.  The iterator
     * consults the window between entries with a one-entry floor, so
     * this single call walks as much as the shared window allows -

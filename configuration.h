@@ -441,6 +441,7 @@ typedef struct settings
       unsigned menu_startup_page;
       unsigned menu_file_browser_view;
       unsigned menu_file_browser_tile_density;
+      unsigned menu_file_browser_sort;
       unsigned menu_file_browser_extension_display;
 
       unsigned playlist_entry_remove_enable;
@@ -967,6 +968,7 @@ typedef struct settings
       bool menu_pointer_enable;
       bool menu_navigation_wraparound_enable;
       bool menu_file_browser_folder_previews;
+      bool menu_file_browser_descending;
       bool menu_navigation_browser_filter_supported_extensions_enable;
       bool menu_show_advanced_settings;
       bool menu_linear_filter;

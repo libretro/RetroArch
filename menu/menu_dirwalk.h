@@ -87,7 +87,14 @@ enum menu_dirwalk_sort
 {
    MENU_DIRWALK_SORT_NONE = 0,
    MENU_DIRWALK_SORT_DIR_FIRST,    /* dir_list_sort(list, true) */
-   MENU_DIRWALK_SORT_IGNORE_EXT    /* dir_list_sort_ignore_ext(list, true) */
+   MENU_DIRWALK_SORT_IGNORE_EXT,   /* dir_list_sort_ignore_ext(list, true) */
+   MENU_DIRWALK_SORT_NAME_DESC,
+   MENU_DIRWALK_SORT_DATE,
+   MENU_DIRWALK_SORT_DATE_DESC,
+   MENU_DIRWALK_SORT_SIZE,
+   MENU_DIRWALK_SORT_SIZE_DESC,
+   MENU_DIRWALK_SORT_TYPE,
+   MENU_DIRWALK_SORT_TYPE_DESC
 };
 
 /**
