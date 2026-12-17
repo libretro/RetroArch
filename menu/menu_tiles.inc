@@ -970,7 +970,8 @@ bool menu_tiles_update(unsigned dims, bool blocked)
          tile->bytes = 0;
          tile->parent = type == FILE_TYPE_PARENT_DIRECTORY;
          tile->music = type == FILE_TYPE_MUSIC;
-         tile->archive = type == FILE_TYPE_CARCHIVE;
+         tile->archive = type == FILE_TYPE_CARCHIVE ||
+               (type == FILE_TYPE_PLAIN && path_extension_is_compressed(path_get_extension(name)));
          tile->folder = type == FILE_TYPE_DIRECTORY || tile->parent;
          format = tile->folder ? IMAGE_TYPE_NONE : image_texture_get_type(name);
          tile->movie = type == FILE_TYPE_MOVIE || format == IMAGE_TYPE_WEBM
@@ -1065,21 +1066,21 @@ static void menu_tiles_viewport(video_frame_info_t *info, bool begin)
 
 typedef struct menu_tile_icons
 {
-   unsigned tab, folder, archive, zipper, music, image_ink, image, file, file_ink;
+   unsigned tab, folder, archive, zipper, music, image_ink, image, file, file_ink, video;
 } menu_tile_icons_t;
 
 static const menu_tile_icons_t menu_tile_dark_ink = {
-   0x794500, 0xAC6900, 0xA74519, 0xFFFFFF, 0x6844A0, 0xFFFFFF, 0x266682, 0x526B78, 0xFFFFFF
+   0x794500, 0xAC6900, 0xA74519, 0xFFFFFF, 0x6844A0, 0xFFFFFF, 0x266682, 0x526B78, 0xFFFFFF, 0x00695C
 };
 static const menu_tile_icons_t menu_tile_light_ink = {
-   0xD89D26, 0xFFD570, 0xFFB478, 0x57331F, 0xC4B5FD, 0x183E58, 0x93D5F5, 0x8FAABA, 0x304655
+   0xD89D26, 0xFFD570, 0xFFB478, 0x57331F, 0xC4B5FD, 0x183E58, 0x93D5F5, 0x8FAABA, 0x304655, 0x7BDBCA
 };
 
 static const menu_tiles_theme_t menu_tiles_default_theme = {
    0x181A1E, 0x252A31, 0x284C60, 0x31383E, 0x79E1DB, 0x79E1DB,
    0x304655, 0x226E76, 0xFFFFFF,
    0xFFFFFFFF, 0xBFD5E6FF, 0xFFFFFFFF, 0xFFFFFFFF, 0xBFD5E6FF, 0xBFD5E6FF,
-   NULL, NULL, NULL, 0, 0
+   NULL, NULL, NULL, 0, 0, 0
 };
 
 /* The list button is drawn later in the same render pass. */
@@ -1594,9 +1595,12 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
       int tw = cw - (stacked ? 2*pad : size+3*pad);
       bool selected = tiles_view.start+i == tiles_view.selected;
       unsigned text_color = selected ? theme->selected_text : theme->text;
-      unsigned surface = selected ? theme->selection : theme->background;
+      unsigned surface = selected ? theme->selection :
+            (int)i == tiles_view.hover ? theme->hover : theme->background;
       uintptr_t texture = 0;
       bool preview = (tile->image || tile->movie) &&
+            retro_atomic_load_acquire_int(&tiles_art[slot].status) == GFX_THUMBNAIL_STATUS_AVAILABLE;
+      bool folder_preview = tiles_view.folder_previews && tile->folder && !tile->parent &&
             retro_atomic_load_acquire_int(&tiles_art[slot].status) == GFX_THUMBNAIL_STATUS_AVAILABLE;
       const menu_tile_icons_t *icons = (3 * (surface >> 16) +
             6 * ((surface >> 8) & 255) + (surface & 255) >= 1500)
@@ -1628,8 +1632,18 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
       {
          unsigned rgb = tile->parent ? theme->accent :
                tile->folder ? icons->folder : tile->archive ? icons->archive :
-               tile->music ? icons->music : tile->image ? icons->image : icons->file;
-         menu_tile_quad(info,x,top,size,size,rgb,1.0f,&texture);
+               tile->music ? icons->music : tile->movie ? icons->video :
+               tile->image ? icons->image : icons->file;
+         int inset = 0;
+         /* Reuse the rounded mask as a single tinted quad. Keep the
+          * full folder silhouette behind any embedded preview. */
+         if (theme->icon_backplate && !folder_preview && size >= 32)
+         {
+            uintptr_t mask = theme->icon_backplate;
+            inset = size/6;
+            menu_tile_quad(info,x,top,size,size,rgb,0.14f,&mask);
+         }
+         menu_tile_quad(info,x+inset,top+inset,size-2*inset,size-2*inset,rgb,1.0f,&texture);
       }
       else if (tile->parent)
       {
@@ -1693,8 +1707,7 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
          menu_tile_rect(info,x+size/3,top+size/3,size/3,2,icons->file_ink);
          menu_tile_rect(info,x+size/3,top+size/2,size/3,2,icons->file_ink);
       }
-      if (tiles_view.folder_previews && tile->folder && !tile->parent &&
-            retro_atomic_load_acquire_int(&tiles_art[slot].status) == GFX_THUMBNAIL_STATUS_AVAILABLE)
+      if (folder_preview)
          gfx_thumbnail_draw(info->userdata,info->dims,&tiles_art[slot],
                x+size/5,top+size/3,VIDEO_SCALE_PACK(size*3/5,size*5/12),
                GFX_THUMBNAIL_ALIGN_CENTRE,1,1,NULL);
