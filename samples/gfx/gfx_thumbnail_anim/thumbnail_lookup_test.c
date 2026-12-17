@@ -24,6 +24,7 @@
 #include <compat/strl.h>
 #include <file/file_path.h>
 #include <streams/file_stream.h>
+#include <queues/task_queue.h>
 #include <string/stdstring.h>
 
 #include "../../../configuration.h"
@@ -167,6 +168,33 @@ int gt_thumbnail_lookup_test(void)
          bad = 1;
       }
       gfx_thumbnail_reset(&th);
+      {
+         extern int gt_still_capture;
+         extern retro_task_callback_t gt_still_cb;
+         extern void *gt_still_ud;
+         extern const char *gt_still_path;
+         unsigned i;
+         settings.uints.menu_left_thumbnails = 3;
+         settings.uints.menu_icon_thumbnails = 3;
+         gt_still_capture = 1;
+         for (i = 0; i < 2; i++)
+         {
+            enum gfx_thumbnail_id id = i ? GFX_THUMBNAIL_ICON : GFX_THUMBNAIL_LEFT;
+            strlcpy(pd->right_path, "stale.png", sizeof(pd->right_path));
+            strlcpy(pd->left_path, "stale.png", sizeof(pd->left_path));
+            gt_still_cb = NULL;
+            gfx_thumbnail_request(pd, id, NULL, 0, &th, 0, false);
+            if (!gt_still_cb || !string_is_equal(path_basename(gt_still_path), "Tetris.png"))
+            {
+               printf("[FAIL] lookup: wrong thumbnail slot %u\n", (unsigned)id);
+               bad = 1;
+            }
+            if (gt_still_cb)
+               gt_still_cb(NULL, NULL, gt_still_ud, NULL);
+            gfx_thumbnail_reset(&th);
+         }
+         gt_still_capture = 0;
+      }
       lk_entry(pd, "Absent", "/roms/Absent.nes");
       lk_probes = 0;
       gfx_thumbnail_request(pd, GFX_THUMBNAIL_RIGHT, NULL, 0, &th, 0, false);

@@ -1907,48 +1907,6 @@ void gfx_thumbnail_cancel_pending_requests(void)
    task_queue_find(&find_data);
 }
 
-/* Fetches the current thumbnail file path of the
- * specified thumbnail 'type'.
- * Returns true if path is valid. */
-static bool gfx_thumbnail_get_path(
-      gfx_thumbnail_path_data_t *path_data,
-      enum gfx_thumbnail_id thumbnail_id,
-      const char **path)
-{
-   if (path_data && path)
-   {
-      switch (thumbnail_id)
-      {
-         case GFX_THUMBNAIL_RIGHT:
-            if (*path_data->right_path)
-            {
-               *path          = path_data->right_path;
-               return true;
-            }
-            break;
-         case GFX_THUMBNAIL_LEFT:
-            if (*path_data->left_path)
-            {
-               *path          = path_data->left_path;
-               return true;
-            }
-            break;
-         case GFX_THUMBNAIL_ICON:
-            if (*path_data->icon_path)
-            {
-               *path          = path_data->icon_path;
-               return true;
-            }
-            break;
-         default:
-            break;
-      }
-   }
-
-   return false;
-}
-
-
 /* Requests loading of the specified thumbnail
  * - If operation fails, 'thumbnail->status' will be set to
  *   GFX_THUMBNAIL_STATUS_MISSING
@@ -2017,6 +1975,23 @@ unsigned gfx_thumbnail_downscale_cap(void)
    return cap;
 }
 
+/* A generated name remains useful for downloads even on a local miss.
+ * Stored matches and media paths have not been checked by local lookup. */
+enum gfx_thumbnail_lookup
+{
+   GFX_THUMB_PATH_UNCHECKED,
+   GFX_THUMB_PATH_FOUND,
+   GFX_THUMB_PATH_MISSING
+};
+
+/* Borrow the selected path until the next update. Only local probes
+ * change the optional lookup status from UNCHECKED. */
+static const char *gfx_thumbnail_update_path_values(
+      gfx_thumbnail_path_data_t *path_data,
+      enum gfx_thumbnail_id thumbnail_id,
+      const gfx_thumbnail_dir_config_t *cfg, const settings_t *settings,
+      enum gfx_thumbnail_lookup *lookup);
+
 #ifdef HAVE_OZONE
 void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_data,
       playlist_t *playlist, size_t idx, gfx_thumbnail_t *thumbnail,
@@ -2029,10 +2004,11 @@ void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_data,
    image_texture_request_t req;
    int png_probe = -1;
 
-   if (!gfx_thumbnail_set_content_playlist(path_data, playlist, idx)
-         || !gfx_thumbnail_is_enabled(path_data, GFX_THUMBNAIL_RIGHT)
-         || !gfx_thumbnail_update_path(path_data, GFX_THUMBNAIL_RIGHT)
-         || !gfx_thumbnail_get_path(path_data, GFX_THUMBNAIL_RIGHT, &path))
+   if (!gfx_thumbnail_set_content_playlist(path_data, playlist, idx))
+      return;
+   path = gfx_thumbnail_update_path_values(path_data, GFX_THUMBNAIL_RIGHT,
+         NULL, config_get_ptr(), NULL);
+   if (!path)
       return;
    type = image_texture_get_type(path);
    if (type != IMAGE_TYPE_PNG && type != IMAGE_TYPE_JPEG)
@@ -2058,21 +2034,6 @@ void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_data,
 }
 #endif
 
-/* A generated name remains useful for downloads even on a local miss.
- * Stored matches and media paths have not been checked by local lookup. */
-enum gfx_thumbnail_lookup
-{
-   GFX_THUMB_PATH_EMPTY = 0,
-   GFX_THUMB_PATH_UNCHECKED,
-   GFX_THUMB_PATH_FOUND,
-   GFX_THUMB_PATH_MISSING
-};
-
-static enum gfx_thumbnail_lookup gfx_thumbnail_update_path_values(
-      gfx_thumbnail_path_data_t *path_data,
-      enum gfx_thumbnail_id thumbnail_id,
-      const gfx_thumbnail_dir_config_t *cfg, const settings_t *settings);
-
 void gfx_thumbnail_request(
       gfx_thumbnail_path_data_t *path_data,
       enum gfx_thumbnail_id thumbnail_id,
@@ -2083,7 +2044,7 @@ void gfx_thumbnail_request(
       bool network_on_demand_thumbnails)
 {
    gfx_thumbnail_state_t *p_gfx_thumb = &gfx_thumb_st;
-   enum gfx_thumbnail_lookup lookup;
+   enum gfx_thumbnail_lookup lookup = GFX_THUMB_PATH_UNCHECKED;
    const char *thumbnail_path = NULL;
 
    if (!path_data || !thumbnail)
@@ -2094,10 +2055,9 @@ void gfx_thumbnail_request(
    gfx_thumbnail_reset(thumbnail);
    GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_MISSING);
 
-   lookup = gfx_thumbnail_update_path_values(path_data, thumbnail_id,
-         NULL, config_get_ptr());
-   if (lookup == GFX_THUMB_PATH_EMPTY
-         || !gfx_thumbnail_get_path(path_data, thumbnail_id, &thumbnail_path))
+   thumbnail_path = gfx_thumbnail_update_path_values(path_data, thumbnail_id,
+         NULL, config_get_ptr(), &lookup);
+   if (!thumbnail_path)
       goto end;
 
    if (   lookup == GFX_THUMB_PATH_FOUND
@@ -3682,13 +3642,6 @@ bool gfx_thumbnail_set_content_playlist(
 
 /* Updaters */
 
-/* Updates path for specified thumbnail identifier (right, left).
- * Must be called after:
- * - gfx_thumbnail_set_system()
- * - gfx_thumbnail_set_content*()
- * ...and before:
- * - gfx_thumbnail_get_path()
- * Returns true if generated path is valid */
 void gfx_thumbnail_dir_config_capture(gfx_thumbnail_dir_config_t *cfg)
 {
    settings_t *settings        = config_get_ptr();
@@ -3733,10 +3686,11 @@ static bool gfx_thumbnail_find_local(char *path, char *extension,
    return false;
 }
 
-static enum gfx_thumbnail_lookup gfx_thumbnail_update_path_values(
+static const char *gfx_thumbnail_update_path_values(
       gfx_thumbnail_path_data_t *path_data,
       enum gfx_thumbnail_id thumbnail_id,
-      const gfx_thumbnail_dir_config_t *cfg, const settings_t *settings)
+      const gfx_thumbnail_dir_config_t *cfg, const settings_t *settings,
+      enum gfx_thumbnail_lookup *lookup)
 {
    /* Workers supply a snapshot. Only synchronous callers pass live settings. */
    const char *dir_thumbnails = cfg ? cfg->dir_thumbnails
@@ -3757,7 +3711,7 @@ static enum gfx_thumbnail_lookup gfx_thumbnail_update_path_values(
    char *thumbnail_path          = NULL;
 
    if (!path_data)
-      return GFX_THUMB_PATH_EMPTY;
+      return NULL;
 
    /* Determine which path we are updating... */
    switch (thumbnail_id)
@@ -3772,19 +3726,19 @@ static enum gfx_thumbnail_lookup gfx_thumbnail_update_path_values(
          thumbnail_path = path_data->icon_path;
          break;
       default:
-         return GFX_THUMB_PATH_EMPTY;
+         return NULL;
    }
 
    /* Sundry error checking */
    if ((!dir_thumbnails || !*dir_thumbnails)
          && !string_is_equal(path_data->content_core_name, "imageviewer")
          && !string_is_equal(path_data->content_core_name, "musicplayer"))
-      return GFX_THUMB_PATH_EMPTY;
+      return NULL;
 
    if (!gfx_thumbnail_is_enabled_values(path_data, thumbnail_id,
          gfx_thumbnails, menu_left_thumbnails,
          menu_icon_thumbnails))
-      return GFX_THUMB_PATH_EMPTY;
+      return NULL;
 
    /* Generate new path */
 
@@ -3793,7 +3747,7 @@ static enum gfx_thumbnail_lookup gfx_thumbnail_update_path_values(
        ||     (!*path_data->content_img)
        || (   (!*path_data->system)
            && (!*path_data->content_db_name)))
-      return GFX_THUMB_PATH_EMPTY;
+      return NULL;
 
    /* > Get current system */
    if (!*path_data->content_db_name)
@@ -3807,7 +3761,7 @@ static enum gfx_thumbnail_lookup gfx_thumbnail_update_path_values(
       {
          if (gfx_thumbnail_get_content_dir(
                path_data, content_dir, sizeof(content_dir)) == 0)
-            return GFX_THUMB_PATH_EMPTY;
+            return NULL;
 
          system_name = content_dir;
       }
@@ -3912,18 +3866,20 @@ static enum gfx_thumbnail_lookup gfx_thumbnail_update_path_values(
                   playlist_allow_non_png))
          {
             strlcpy(name, match, capacity);
-            return GFX_THUMB_PATH_UNCHECKED;
+            return thumbnail_path;
          }
       }
       if (!*name)
       {
          *thumbnail_path = '\0';
-         return GFX_THUMB_PATH_EMPTY;
+         return NULL;
       }
-      return thumbnail_found ? GFX_THUMB_PATH_FOUND : GFX_THUMB_PATH_MISSING;
+      if (lookup)
+         *lookup = thumbnail_found ? GFX_THUMB_PATH_FOUND : GFX_THUMB_PATH_MISSING;
+      return thumbnail_path;
    }
 
-   return *thumbnail_path ? GFX_THUMB_PATH_UNCHECKED : GFX_THUMB_PATH_EMPTY;
+   return *thumbnail_path ? thumbnail_path : NULL;
 }
 
 bool gfx_thumbnail_update_path_cfg(
@@ -3931,8 +3887,8 @@ bool gfx_thumbnail_update_path_cfg(
       enum gfx_thumbnail_id thumbnail_id,
       const gfx_thumbnail_dir_config_t *cfg)
 {
-   return gfx_thumbnail_update_path_values(path_data, thumbnail_id, cfg, NULL)
-         != GFX_THUMB_PATH_EMPTY;
+   return gfx_thumbnail_update_path_values(path_data, thumbnail_id, cfg, NULL, NULL)
+         != NULL;
 }
 
 bool gfx_thumbnail_update_path(
@@ -3940,7 +3896,7 @@ bool gfx_thumbnail_update_path(
       enum gfx_thumbnail_id thumbnail_id)
 {
    return gfx_thumbnail_update_path_values(path_data, thumbnail_id,
-         NULL, config_get_ptr()) != GFX_THUMB_PATH_EMPTY;
+         NULL, config_get_ptr(), NULL) != NULL;
 }
 
 /* Getters */

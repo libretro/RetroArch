@@ -141,13 +141,8 @@ bool gfx_thumbnail_set_content_playlist(gfx_thumbnail_path_data_t *path_data, pl
 
 /* Updaters */
 
-/* Updates path for specified thumbnail identifier (right, left).
- * Must be called after:
- * - gfx_thumbnail_set_system()
- * - gfx_thumbnail_set_content*()
- * ...and before:
- * - gfx_thumbnail_get_path()
- * Returns true if generated path is valid */
+/* After setting system and content, update the right, left or icon path.
+ * A generated path may refer to a missing file awaiting download. */
 bool gfx_thumbnail_update_path(gfx_thumbnail_path_data_t *path_data, enum gfx_thumbnail_id thumbnail_id);
 
 /* The settings gfx_thumbnail_update_path() consults, as a value: a
