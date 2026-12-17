@@ -1323,6 +1323,12 @@ static void run_render_position_wrap(void)
    device_position[0] += 2 * FRAME;
    check(wdmks_frames_consumed(&w) == 5 && ioctl_calls == calls + 4,
          "playback count advances with one property query per sample");
+   report_position = false;
+   check(wdmks_frames_consumed(&w) == 5, "missing position sample preserves the count");
+   report_position = true;
+   device_position[0] += 3 * FRAME;
+   check(wdmks_frames_consumed(&w) == 8,
+         "next valid position includes frames played across the missed sample");
    device_position[0] = 0;
    report_position = false;
    loop_teardown(&w);

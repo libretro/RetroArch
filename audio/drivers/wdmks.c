@@ -3278,7 +3278,11 @@ static size_t wdmks_frames_consumed(void *data)
          return (size_t)abs_frames;
       }
       if (!wdmks_rt_play_offset(w, &now))
-         return 0;
+      {
+         /* A missed loop sample leaves the accumulated count intact.
+          * An absolute presentation count has a different origin. */
+         return w->rt_presentation ? 0 : (size_t)w->rt_played;
+      }
       wdmks_clock_sample(w, w->rt_played);
       return (size_t)w->rt_played;
    }
