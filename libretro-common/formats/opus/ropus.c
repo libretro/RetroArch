@@ -5092,7 +5092,6 @@ static void ropus_mdct_backward(const float *in, float *out,
 typedef struct
 {
    int16_t buf[2][2 + ROPUS_SILK_MAX_FRAME_LEN];
-   int16_t pulses[ROPUS_SILK_MAX_FRAME_LEN + ROPUS_SILK_SHELL_LEN];
    int32_t sLTP_Q15[ROPUS_SILK_LTP_MEM_MS * 16 + ROPUS_SILK_MAX_FRAME_LEN];
 } ropus_silk_scratch;
 
@@ -8608,40 +8607,26 @@ static INLINE void ropus_silk_decode_split(int16_t *c1, int16_t *c2,
    }
 }
 
-static void ropus_silk_shell_decoder(int16_t *pulses0, ropus_ec *dec,
-      int pulses4)
+static void ropus_silk_shell_decoder(int16_t *p, ropus_ec *dec, int total)
 {
-   int16_t pulses3[2], pulses2[4], pulses1[8];
-   ropus_silk_decode_split(&pulses3[0], &pulses3[1], dec, pulses4,
-      ropus_shell_code_table3);
-   ropus_silk_decode_split(&pulses2[0], &pulses2[1], dec, pulses3[0],
-      ropus_shell_code_table2);
-   ropus_silk_decode_split(&pulses1[0], &pulses1[1], dec, pulses2[0],
-      ropus_shell_code_table1);
-   ropus_silk_decode_split(&pulses0[0], &pulses0[1], dec, pulses1[0],
-      ropus_shell_code_table0);
-   ropus_silk_decode_split(&pulses0[2], &pulses0[3], dec, pulses1[1],
-      ropus_shell_code_table0);
-   ropus_silk_decode_split(&pulses1[2], &pulses1[3], dec, pulses2[1],
-      ropus_shell_code_table1);
-   ropus_silk_decode_split(&pulses0[4], &pulses0[5], dec, pulses1[2],
-      ropus_shell_code_table0);
-   ropus_silk_decode_split(&pulses0[6], &pulses0[7], dec, pulses1[3],
-      ropus_shell_code_table0);
-   ropus_silk_decode_split(&pulses2[2], &pulses2[3], dec, pulses3[1],
-      ropus_shell_code_table2);
-   ropus_silk_decode_split(&pulses1[4], &pulses1[5], dec, pulses2[2],
-      ropus_shell_code_table1);
-   ropus_silk_decode_split(&pulses0[8], &pulses0[9], dec, pulses1[4],
-      ropus_shell_code_table0);
-   ropus_silk_decode_split(&pulses0[10], &pulses0[11], dec, pulses1[5],
-      ropus_shell_code_table0);
-   ropus_silk_decode_split(&pulses1[6], &pulses1[7], dec, pulses2[3],
-      ropus_shell_code_table1);
-   ropus_silk_decode_split(&pulses0[12], &pulses0[13], dec, pulses1[6],
-      ropus_shell_code_table0);
-   ropus_silk_decode_split(&pulses0[14], &pulses0[15], dec, pulses1[7],
-      ropus_shell_code_table0);
+   int i, j;
+   /* Each group stores its count in its first slot until split. Visit
+    * the left subtree first to preserve the entropy decoder order. */
+   ropus_silk_decode_split(p, p + 8, dec, total, ropus_shell_code_table3);
+   for (i = 0; i < 16; i += 8)
+   {
+      ropus_silk_decode_split(p + i, p + i + 4, dec, p[i],
+            ropus_shell_code_table2);
+      for (j = i; j < i + 8; j += 4)
+      {
+         ropus_silk_decode_split(p + j, p + j + 2, dec, p[j],
+               ropus_shell_code_table1);
+         ropus_silk_decode_split(p + j, p + j + 1, dec, p[j],
+               ropus_shell_code_table0);
+         ropus_silk_decode_split(p + j + 2, p + j + 3, dec, p[j + 2],
+               ropus_shell_code_table0);
+      }
+   }
 }
 
 static void ropus_silk_decode_pulses(ropus_ec *dec, int16_t *pulses,
@@ -9361,7 +9346,7 @@ static const int16_t ropus_quant_offsets_Q10[2][2] =
 
 /* silk_decode_core (decode_core.c), no-loss path.                      */
 static void ropus_silk_decode_core(ropus_silk_state *st, ropus_silk_ctrl *ctrl,
-      int16_t *xq, const int16_t *pulses, int32_t *prev_gain_Q16,
+      int16_t *xq, int32_t *prev_gain_Q16,
       int32_t *sLTP_Q15, int32_t *sLPC_Q14)
 {
    int i, k, lag = 0, sLTP_buf_idx;
@@ -9369,6 +9354,7 @@ static void ropus_silk_decode_core(ropus_silk_state *st, ropus_silk_ctrl *ctrl,
    const int16_t *A_Q12;
    int16_t *B_Q14;
    int16_t *pxq;
+   const int16_t *pulses = xq;
    int32_t *res_Q14 = sLPC_Q14 + ROPUS_SILK_MAX_LPC_ORDER;
    int32_t LTP_pred_Q13, LPC_pred_Q10, Gain_Q10;
    int32_t inv_gain_Q31, gain_adj_Q16, rand_seed, offset_Q10;
@@ -9849,14 +9835,16 @@ static void ropus_silk2_decode_frame_ch(ropus_silk2 *s,
    ropus_silk_state *st = &s->ch[n];
    ropus_silk_ctrl ctrl;
    ropus_silk_scratch *work = &scr->bands.silk;
-   int16_t *pulses = work->pulses;
    int mv_len;
    memset(&ctrl, 0, sizeof ctrl);
    ropus_silk_decode_indices(st, dec, st->nFramesDecoded, 0, condCoding);
-   ropus_silk_decode_pulses(dec, pulses, st->indices.signalType,
+   /* Excitation consumes all pulses before synthesis writes PCM. The
+    * 320-sample channel plane also fits the padded 120-sample frame
+    * at 12 kHz, whose final shell ends at sample 128. */
+   ropus_silk_decode_pulses(dec, pOut, st->indices.signalType,
       st->indices.quantOffsetType, st->frame_length);
    ropus_silk_decode_parameters(st, &ctrl, condCoding);
-   ropus_silk_decode_core(st, &ctrl, pOut, pulses, &s->prev_gain_Q16[n],
+   ropus_silk_decode_core(st, &ctrl, pOut, &s->prev_gain_Q16[n],
       work->sLTP_Q15, scr->stage.lpc_Q14);
    st->prevSignalType = st->indices.signalType;
    st->first_frame_after_reset = 0;
