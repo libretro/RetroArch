@@ -40,6 +40,7 @@ static BYTE     g_packet[PACKET_FRAMES * FRAME_BYTES];
 static DWORD g_flags;
 static bool g_fail_release;
 static unsigned g_acquired;
+static unsigned g_releases;
 static unsigned g_packets;      /* packets waiting */
 static unsigned g_taken;        /* packets the driver released whole */
 
@@ -59,6 +60,7 @@ static HRESULT cc_getbuffer(IAudioCaptureClient *t, BYTE **pp, UINT32 *n, DWORD 
 static HRESULT cc_releasebuffer(IAudioCaptureClient *t, UINT32 n)
 {
    (void)t;
+   g_releases++;
    if (g_fail_release)
       return E_FAIL;
    if (n == PACKET_FRAMES && g_packets)
@@ -176,6 +178,16 @@ int main(void)
    g_fail_release = false;
    got = wasapi_microphone_fetch(&mic, NULL, 0);
    CHECK(got == sizeof(g_packet) + 7, "retry queues the packet once", got, sizeof(g_packet) + 7);
+   fifo_free(mic.buffer);
+
+   /* An empty endpoint leaves queued bytes readable without a release. */
+   open_shared(&mic, PACKET_FRAMES);
+   fifo_write(mic.buffer, g_packet, FRAME_BYTES);
+   g_packets = 0;
+   g_releases = 0;
+   got = wasapi_microphone_fetch(&mic, NULL, 0);
+   CHECK(got == FRAME_BYTES, "empty fetch preserves queued bytes", got, FRAME_BYTES);
+   CHECK(!g_releases, "empty fetch skips release", g_releases, 0);
    fifo_free(mic.buffer);
 
    /* A setting longer than the engine buffer is kept as set. */

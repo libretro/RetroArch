@@ -1359,6 +1359,8 @@ static int wasapi_microphone_fetch(wasapi_microphone_handle_t *mic, uint8_t *dst
             mic->device_name, mmdevice_hresult_name(hr));
          return committed ? (int)committed : -1;
       }
+      if (!frames_read)
+         break;
       bytes_read = (UINT32)(frames_read * mic->frame_size);
 
       /* If the queue has room for the packets we just got,
@@ -1596,10 +1598,8 @@ static void *wasapi_microphone_open_mic(void *driver_context, const char *device
 {
    HRESULT hr;
    settings_t *settings            = config_get_ptr();
-   DWORD flags                     = 0;
    UINT32 frame_count              = 0;
    REFERENCE_TIME dev_period       = 0;
-   BYTE *dest                      = NULL;
    bool float_format               = settings->bools.microphone_wasapi_float_format;
    bool exclusive_mode             = settings->bools.microphone_wasapi_exclusive_mode;
    unsigned sh_buffer_length       = settings->uints.microphone_wasapi_sh_buffer_length;
@@ -1713,23 +1713,6 @@ static void *wasapi_microphone_open_mic(void *driver_context, const char *device
    if (FAILED(hr))
    {
       RARCH_ERR("[WASAPI mic] Failed to get capture device's IAudioCaptureClient service: %s.\n",
-            mmdevice_hresult_name(hr));
-      goto error;
-   }
-
-   /* Get and release the buffer, just to ensure that we can. */
-   hr = _IAudioCaptureClient_GetBuffer(mic->capture, &dest, &frame_count, &flags, NULL, NULL);
-   if (FAILED(hr))
-   {
-      RARCH_ERR("[WASAPI mic] Failed to get capture client buffer: %s.\n",
-            mmdevice_hresult_name(hr));
-      goto error;
-   }
-
-   hr = _IAudioCaptureClient_ReleaseBuffer(mic->capture, 0);
-   if (FAILED(hr))
-   {
-      RARCH_ERR("[WASAPI mic] Failed to release capture client buffer: %s.\n",
             mmdevice_hresult_name(hr));
       goto error;
    }
