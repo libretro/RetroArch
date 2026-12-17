@@ -447,131 +447,16 @@ static INLINE uint32_t raac_getbits(raac_bits *b, int n)
  * prefixes that start longer codes, a subtable indexed by the bits
  * after them. Entries: a symbol as (symbol << 8) | length; a subtable
  * as RAAC_HUFF_SUB | (offset << 5) | bits; 0 for a code that does not
- * exist. Built once at open. */
+ * exist. Book zero holds scalefactors. */
+#include "raac_huff.h"
 
-#define RAAC_HUFF_ROOT     9
-#define RAAC_HUFF_SUB      0x80000000u
-/* Nine-bit roots plus subtables for spectral books 1..11 and the
- * scalefactor book. Pack them consecutively in the zeroed decoder. */
-#define RAAC_HUFF_CAP (536 + 512 + 670 + 542 + 564 + 524 + 542 + 516 + 696 + 584 + 658 + 1554)
-
-typedef struct
-{
-   uint32_t *lut;
-} raac_huff;
-
-/* What a spectral codebook's symbol stands for, unpacked at build time
- * so the decode loop reads it straight from the table: quadruple books
- * (1..4) four 4-bit two's complement values from bit 12 down and the
- * count of nonzero ones at bit 16; pair books (5..11) two 6-bit values
- * at bits 6 and 0 and the count at bit 12. cb 0 (scalefactors) keeps
- * the symbol. */
-static uint32_t raac_huff_payload(int cb, int i)
-{
-   int      q[4], j, n, nz = 0;
-   uint32_t p = 0;
-   if (cb == 0)
-      return (uint32_t)i;
-   if (cb <= 4)
-   {
-      int off = cb <= 2 ? 1 : 0;
-      q[0] = i / 27 % 3 - off;
-      q[1] = i / 9  % 3 - off;
-      q[2] = i / 3  % 3 - off;
-      q[3] = i      % 3 - off;
-      n    = 4;
-   }
-   else if (cb <= 6)
-   {
-      q[0] = i / 9 - 4;
-      q[1] = i % 9 - 4;
-      n    = 2;
-   }
-   else
-   {
-      int lav = (cb <= 8) ? 8 : (cb <= 10 ? 13 : 17);
-      q[0] = i / lav;
-      q[1] = i % lav;
-      n    = 2;
-   }
-   for (j = 0; j < n; j++)
-      if (q[j])
-         nz++;
-   if (n == 4)
-   {
-      for (j = 0; j < 4; j++)
-         p |= ((uint32_t)q[j] & 15u) << (12 - 4 * j);
-      return p | ((uint32_t)nz << 16);
-   }
-   return (((uint32_t)q[0] & 63u) << 6) | ((uint32_t)q[1] & 63u)
-      | ((uint32_t)nz << 12);
-}
-
-/* code[] as 16- or 32-bit codes, one of the two given; cb as for
- * raac_huff_payload. Return entries used, or -1 if they do not fit. */
-static int raac_huff_build(raac_huff *h, uint32_t *lut, size_t cap,
-      const uint16_t *code16, const uint32_t *code32,
-      const uint8_t *bits, int n, int cb)
-{
-   size_t   used = (size_t)1 << RAAC_HUFF_ROOT;
-   uint8_t  sub[1 << RAAC_HUFF_ROOT];
-   int      i;
-   if (used > cap)
-      return -1;
-   h->lut = lut;
-   memset(sub, 0, sizeof(sub));
-   /* the subtable each long-code prefix needs: its longest code */
-   for (i = 0; i < n; i++)
-      if (bits[i] > RAAC_HUFF_ROOT)
-      {
-         uint32_t c   = code16 ? code16[i] : code32[i];
-         unsigned pre = (unsigned)(c >> (bits[i] - RAAC_HUFF_ROOT));
-         unsigned sb  = bits[i] - RAAC_HUFF_ROOT;
-         if (sb > sub[pre])
-            sub[pre] = sb;
-      }
-   for (i = 0; i < (1 << RAAC_HUFF_ROOT); i++)
-      if (sub[i])
-      {
-         if (used + ((size_t)1 << sub[i]) > cap)
-            return -1;
-         lut[i] = RAAC_HUFF_SUB | ((uint32_t)used << 5) | sub[i];
-         used  += (size_t)1 << sub[i];
-      }
-   for (i = 0; i < n; i++)
-   {
-      uint32_t c = code16 ? code16[i] : code32[i];
-      uint32_t e = (raac_huff_payload(cb, i) << 8) | bits[i];
-      uint32_t k, fill;
-      if (bits[i] <= RAAC_HUFF_ROOT)
-      {
-         uint32_t pre = c << (RAAC_HUFF_ROOT - bits[i]);
-         fill = 1u << (RAAC_HUFF_ROOT - bits[i]);
-         for (k = 0; k < fill; k++)
-            lut[pre + k] = e;
-      }
-      else
-      {
-         uint32_t root = lut[c >> (bits[i] - RAAC_HUFF_ROOT)];
-         uint32_t sb   = root & 31;
-         uint32_t off  = (root >> 5) & 0x3FFFFFF;
-         uint32_t rest = bits[i] - RAAC_HUFF_ROOT;
-         uint32_t low  = c & ((1u << rest) - 1);
-         fill = 1u << (sb - rest);
-         for (k = 0; k < fill; k++)
-            lut[off + (low << (sb - rest)) + k] = e;
-      }
-   }
-   return (int)used;
-}
-
-static INLINE int raac_huff_decode(raac_bits *b, const raac_huff *h)
+static INLINE int raac_huff_decode_sf(raac_bits *b)
 {
    uint32_t peek = raac_peek32(b);
-   uint32_t e    = h->lut[peek >> (32 - RAAC_HUFF_ROOT)];
+   uint32_t e    = raac_book0[peek >> (32 - RAAC_HUFF_ROOT)];
    uint32_t len;
    if (e & RAAC_HUFF_SUB)
-      e = h->lut[((e >> 5) & 0x3FFFFFF)
+      e = raac_book0[((e >> 5) & 0x3FFFFFF)
          + ((peek << RAAC_HUFF_ROOT) >> (32 - (e & 31)))];
    len = e & 0xFF;
    if (!len || b->pos + len > b->bits)
@@ -583,13 +468,11 @@ static INLINE int raac_huff_decode(raac_bits *b, const raac_huff *h)
    return (int)(e >> 8);
 }
 
-#define raac_huff_decode_sf(b, h) raac_huff_decode((b), (h))
-
 /* The entry for the code at the top of the 64-bit cc */
 #define RAAC_HUFF_LOOKUP(e, h, cc) do { \
-   (e) = (h)->lut[(cc) >> (64 - RAAC_HUFF_ROOT)]; \
+   (e) = (h)[(cc) >> (64 - RAAC_HUFF_ROOT)]; \
    if ((e) & RAAC_HUFF_SUB) \
-      (e) = (h)->lut[(((e) >> 5) & 0x3FFFFFF) \
+      (e) = (h)[(((e) >> 5) & 0x3FFFFFF) \
          + (uint32_t)(((cc) << RAAC_HUFF_ROOT) >> (64 - ((e) & 31)))]; \
 } while (0)
 
@@ -1462,13 +1345,6 @@ struct raac
    /* Allocate each bank on first use and reuse it across resets. */
    raac_cce *cce;
    raac_sbr *sbr;
-   raac_huff     spec[11];
-   raac_huff     sfh;
-   union
-   {
-      double kbd_kernel[RAAC_FRAME + 1];  /* before building codebooks */
-      uint32_t huff_lut[RAAC_HUFF_CAP];
-   } table;
    float         sf_gain[256];                 /* 2^((sf - 100) / 4)     */
    /* The falling halves mirror the stored rising halves. */
    float    kbd_long[RAAC_FRAME];
@@ -1476,8 +1352,15 @@ struct raac
    float    sine_long[RAAC_FRAME];
    float    sine_short[RAAC_FRAME / 8];
    /* FFT twiddles for the two IMDCT sizes (N/4-point complex FFT) */
-   float    tw512_re[1024], tw512_im[1024];    /* pre+post twiddles 2048 */
-   float    tw64_re[128],  tw64_im[128];       /* pre+post twiddles 256  */
+   union
+   {
+      double kbd_kernel[RAAC_FRAME + 1]; /* before twiddle generation */
+      struct
+      {
+         float long_re[1024], long_im[1024];
+         float short_re[128], short_im[128];
+      } tw;
+   } table;
    float    fft_input[RAAC_FRAME];            /* real then imaginary, reused for scatter */
    float    fft2_re[512], fft2_im[512];        /* FFT output             */
    uint8_t  fft_rev[128];  /* reversed base of each four-input butterfly */
@@ -1773,10 +1656,10 @@ static void raac_imdct(raac_t *a, const float *x, float *out,
    /* the twiddle arrays hold this instance's frame-length variant:
     * 512/64-point tables in 1024 mode, 480/60-point in 960 mode */
    int    lng = (n >= 1920);
-   const float *pr  = lng ? a->tw512_re : a->tw64_re;
-   const float *pi_ = lng ? a->tw512_im : a->tw64_im;
-   const float *qr  = lng ? a->tw512_re + n4 : a->tw64_re + n4;
-   const float *qi  = lng ? a->tw512_im + n4 : a->tw64_im + n4;
+   const float *pr  = lng ? a->table.tw.long_re : a->table.tw.short_re;
+   const float *pi_ = lng ? a->table.tw.long_im : a->table.tw.short_im;
+   const float *qr  = lng ? a->table.tw.long_re + n4 : a->table.tw.short_re + n4;
+   const float *qi  = lng ? a->table.tw.long_im + n4 : a->table.tw.short_im + n4;
    float *v   = a->fft_input;
    int    k;
 
@@ -1977,7 +1860,7 @@ static int raac_section_data(raac_t *a, raac_bits *b, raac_ch *c)
    return 0;
 }
 
-static int raac_scale_factor_data(raac_t *a, raac_bits *b, raac_ch *c,
+static int raac_scale_factor_data(raac_bits *b, raac_ch *c,
       int global_gain)
 {
    int sf = global_gain;
@@ -1996,7 +1879,7 @@ static int raac_scale_factor_data(raac_t *a, raac_bits *b, raac_ch *c,
          }
          if (cb == RAAC_CB_INTENSITY || cb == RAAC_CB_INTENSITY2)
          {
-            int d = raac_huff_decode_sf(b, &a->sfh);
+            int d = raac_huff_decode_sf(b);
             if (d < 0)
                return -1;
             is_pos     += d - 60;
@@ -2012,7 +1895,7 @@ static int raac_scale_factor_data(raac_t *a, raac_bits *b, raac_ch *c,
             }
             else
             {
-               int d = raac_huff_decode_sf(b, &a->sfh);
+               int d = raac_huff_decode_sf(b);
                if (d < 0)
                   return -1;
                noise += d - 60;
@@ -2023,7 +1906,7 @@ static int raac_scale_factor_data(raac_t *a, raac_bits *b, raac_ch *c,
             continue;
          }
          {
-            int d = raac_huff_decode_sf(b, &a->sfh);
+            int d = raac_huff_decode_sf(b);
             if (d < 0)
                return -1;
             sf += d - 60;
@@ -2149,7 +2032,7 @@ static int raac_spectral_data(raac_t *a, raac_bits *b, raac_ch *c,
             int lo = swb[k], hi = swb[k + 1];
             int base = win_base + w * 128;
             int i;
-            const raac_huff *h  = &a->spec[cb - 1];
+            const uint32_t  *h  = raac_spectral_books[cb - 1];
             int             *qo = quant + base;
             float           *co = coef ? coef + base : NULL;
             float            gn = coef ? raac_sf_gain(a, c->sf[g][k]) : 0.0f;
@@ -2649,7 +2532,7 @@ static int raac_decode_ics(raac_t *a, raac_bits *b, raac_ch *c,
          return -1;
    if (raac_section_data(a, b, c) < 0)
       return -1;
-   if (raac_scale_factor_data(a, b, c, global_gain) < 0)
+   if (raac_scale_factor_data(b, c, global_gain) < 0)
       return -1;
    if (raac_getbits(b, 1)) /* pulse_data_present */
    {
@@ -2805,7 +2688,7 @@ static int raac_decode_cce(raac_t *a, raac_bits *b, raac_cce *cc)
          cge = (cc->point == 3) ? 1 : (int)raac_getbits(b, 1);
          if (cge)
          {
-            gain = raac_huff_decode_sf(b, &a->sfh);
+            gain = raac_huff_decode_sf(b);
             if (gain < 0)
                return -1;
             gain -= 60;
@@ -2823,7 +2706,7 @@ static int raac_decode_cce(raac_t *a, raac_bits *b, raac_cce *cc)
                   continue;
                if (!cge)
                {
-                  int t = raac_huff_decode_sf(b, &a->sfh);
+                  int t = raac_huff_decode_sf(b);
                   if (t < 0)
                      return -1;
                   t -= 60;
@@ -6307,30 +6190,11 @@ static raac_t *raac_open_parsed(const raac_config *config)
       raac_kbd_window(a->kbd_short, ns, 6.0, a->table.kbd_kernel);
       raac_sine_window(a->sine_long, nl);
       raac_sine_window(a->sine_short, ns);
-      raac_make_twiddles(a->tw512_re, a->tw512_im, nl / 4, nl);
-      raac_make_twiddles(a->tw64_re, a->tw64_im, ns / 4, ns);
+      raac_make_twiddles(a->table.tw.long_re, a->table.tw.long_im,
+            nl / 4, nl);
+      raac_make_twiddles(a->table.tw.short_re, a->table.tw.short_im,
+            ns / 4, ns);
       raac_make_twiddles(a->tw32_re, a->tw32_im, 32, 128);
-   }
-   {
-      size_t used = 0;
-      for (i = 0; i < 11; i++)
-      {
-         int count = raac_huff_build(&a->spec[i], a->table.huff_lut + used,
-               RAAC_HUFF_CAP - used, raac_hcb_code[i], NULL,
-               raac_hcb_bits[i], raac_hcb_size[i], i + 1);
-         if (count < 0)
-         {
-            raac_close(a);
-            return NULL;
-         }
-         used += (size_t)count;
-      }
-      if (raac_huff_build(&a->sfh, a->table.huff_lut + used, RAAC_HUFF_CAP - used,
-               NULL, raac_sf_code, raac_sf_bits, 121, 0) < 0)
-      {
-         raac_close(a);
-         return NULL;
-      }
    }
    for (i = 0; i < 256; i++)
       a->sf_gain[i] = (float)pow(2.0, 0.25 * (i - 100));

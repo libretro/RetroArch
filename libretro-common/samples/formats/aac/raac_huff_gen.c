@@ -1,0 +1,174 @@
+/* Copyright  (C) 2010-2026 The RetroArch team
+ *
+ * ---------------------------------------------------------------------------------------
+ * The following license statement only applies to this file (raac_huff_gen.c).
+ * ---------------------------------------------------------------------------------------
+ *
+ * Permission is hereby granted, free of charge,
+ * to any person obtaining a copy of this software and associated documentation files (the "Software"),
+ * to deal in the Software without restriction, including without limitation the rights to
+ * use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software,
+ * and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all copies or substantial
+ * portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT
+ * LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+ * IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+ * WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+ * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ */
+
+/* From libretro-common:
+ * cc samples/formats/aac/raac_huff_gen.c -o raac_huff_gen
+ * ./raac_huff_gen > formats/aac/raac_huff.h */
+#include <stdio.h>
+#include <string.h>
+#include "../../../formats/aac/raac_tables.h"
+
+#define RAAC_HUFF_ROOT     9
+#define RAAC_HUFF_SUB      0x80000000u
+
+/* What a spectral codebook's symbol stands for, unpacked at build time
+ * so the decode loop reads it straight from the table: quadruple books
+ * (1..4) four 4-bit two's complement values from bit 12 down and the
+ * count of nonzero ones at bit 16; pair books (5..11) two 6-bit values
+ * at bits 6 and 0 and the count at bit 12. cb 0 (scalefactors) keeps
+ * the symbol. */
+static uint32_t raac_huff_payload(int cb, int i)
+{
+   int      q[4], j, n, nz = 0;
+   uint32_t p = 0;
+   if (cb == 0)
+      return (uint32_t)i;
+   if (cb <= 4)
+   {
+      int off = cb <= 2 ? 1 : 0;
+      q[0] = i / 27 % 3 - off;
+      q[1] = i / 9  % 3 - off;
+      q[2] = i / 3  % 3 - off;
+      q[3] = i      % 3 - off;
+      n    = 4;
+   }
+   else if (cb <= 6)
+   {
+      q[0] = i / 9 - 4;
+      q[1] = i % 9 - 4;
+      n    = 2;
+   }
+   else
+   {
+      int lav = (cb <= 8) ? 8 : (cb <= 10 ? 13 : 17);
+      q[0] = i / lav;
+      q[1] = i % lav;
+      n    = 2;
+   }
+   for (j = 0; j < n; j++)
+      if (q[j])
+         nz++;
+   if (n == 4)
+   {
+      for (j = 0; j < 4; j++)
+         p |= ((uint32_t)q[j] & 15u) << (12 - 4 * j);
+      return p | ((uint32_t)nz << 16);
+   }
+   return (((uint32_t)q[0] & 63u) << 6) | ((uint32_t)q[1] & 63u)
+      | ((uint32_t)nz << 12);
+}
+
+/* code[] as 16- or 32-bit codes, one of the two given; cb as for
+ * raac_huff_payload. Return entries used, or -1 if they do not fit. */
+static int raac_huff_build(uint32_t *lut, size_t cap,
+      const uint16_t *code16, const uint32_t *code32,
+      const uint8_t *bits, int n, int cb)
+{
+   size_t   used = (size_t)1 << RAAC_HUFF_ROOT;
+   uint8_t  sub[1 << RAAC_HUFF_ROOT];
+   int      i;
+   if (used > cap)
+      return -1;
+   memset(sub, 0, sizeof(sub));
+   /* the subtable each long-code prefix needs: its longest code */
+   for (i = 0; i < n; i++)
+      if (bits[i] > RAAC_HUFF_ROOT)
+      {
+         uint32_t c   = code16 ? code16[i] : code32[i];
+         unsigned pre = (unsigned)(c >> (bits[i] - RAAC_HUFF_ROOT));
+         unsigned sb  = bits[i] - RAAC_HUFF_ROOT;
+         if (sb > sub[pre])
+            sub[pre] = sb;
+      }
+   for (i = 0; i < (1 << RAAC_HUFF_ROOT); i++)
+      if (sub[i])
+      {
+         if (used + ((size_t)1 << sub[i]) > cap)
+            return -1;
+         lut[i] = RAAC_HUFF_SUB | ((uint32_t)used << 5) | sub[i];
+         used  += (size_t)1 << sub[i];
+      }
+   for (i = 0; i < n; i++)
+   {
+      uint32_t c = code16 ? code16[i] : code32[i];
+      uint32_t e = (raac_huff_payload(cb, i) << 8) | bits[i];
+      uint32_t k, fill;
+      if (bits[i] <= RAAC_HUFF_ROOT)
+      {
+         uint32_t pre = c << (RAAC_HUFF_ROOT - bits[i]);
+         fill = 1u << (RAAC_HUFF_ROOT - bits[i]);
+         for (k = 0; k < fill; k++)
+            lut[pre + k] = e;
+      }
+      else
+      {
+         uint32_t root = lut[c >> (bits[i] - RAAC_HUFF_ROOT)];
+         uint32_t sb   = root & 31;
+         uint32_t off  = (root >> 5) & 0x3FFFFFF;
+         uint32_t rest = bits[i] - RAAC_HUFF_ROOT;
+         uint32_t low  = c & ((1u << rest) - 1);
+         fill = 1u << (sb - rest);
+         for (k = 0; k < fill; k++)
+            lut[off + (low << (sb - rest)) + k] = e;
+      }
+   }
+   return (int)used;
+}
+
+int main(void)
+{
+   static uint32_t lut[2048];
+   int cb;
+   puts("/* Generated by samples/formats/aac/raac_huff_gen.c. */");
+   printf("#define RAAC_HUFF_ROOT %d\n", RAAC_HUFF_ROOT);
+   printf("#define RAAC_HUFF_SUB 0x%08lxu\n", (unsigned long)RAAC_HUFF_SUB);
+   for (cb = 0; cb <= 11; cb++)
+   {
+      int i, count;
+      size_t cap = sizeof(lut) / sizeof(lut[0]);
+      memset(lut, 0, sizeof(lut));
+      if (cb == 0)
+         count = raac_huff_build(lut, cap, NULL, raac_sf_code,
+               raac_sf_bits, 121, 0);
+      else
+         count = raac_huff_build(lut, cap, raac_hcb_code[cb - 1], NULL,
+               raac_hcb_bits[cb - 1], raac_hcb_size[cb - 1], cb);
+      if (count < 0)
+         return 1;
+      printf("\nstatic const uint32_t raac_book%d[] = {\n", cb);
+      for (i = 0; i < count; i++)
+      {
+         if (i % 6 == 0)
+            printf("   ");
+         printf("0x%08lx", (unsigned long)lut[i]);
+         if (i + 1 < count)
+            putchar(',');
+         putchar(i % 6 == 5 || i + 1 == count ? '\n' : ' ');
+      }
+      puts("};");
+   }
+   puts("\nstatic const uint32_t *const raac_spectral_books[] = {");
+   for (cb = 1; cb <= 11; cb++)
+      printf("   raac_book%d%s\n", cb, cb == 11 ? "" : ",");
+   puts("};");
+   return fflush(stdout) || ferror(stdout);
+}
