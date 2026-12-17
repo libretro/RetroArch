@@ -269,7 +269,7 @@ typedef struct
     * the decode, a frame ahead on a worker where there is one. */
    void *anim_player;
    struct rpdf *document;
-   unsigned document_page, document_zoom;
+   unsigned document_page;
    void *music_player; /* explicit fullscreen music only; never a preview */
    void *dvd_player; /* explicit fullscreen DVD viewer */
    void *music_gpu; /* main-owned hold on the displayed scene */
@@ -339,7 +339,7 @@ static INLINE void gfx_thumbnail_init_blank(gfx_thumbnail_t *t)
    t->anim_sess       = NULL;
    t->anim_player     = NULL;
    t->document = NULL;
-   t->document_page = t->document_zoom = 0;
+   t->document_page = 0;
    t->music_player    = NULL;
    t->dvd_player      = NULL;
    retro_atomic_int_init(&t->display_aspect, 0);
@@ -517,7 +517,6 @@ void gfx_thumbnail_request_poster(const char *path, gfx_thumbnail_t *thumbnail,
 
 bool gfx_thumbnail_document_chapter(void *thumbnail, bool next);
 bool gfx_thumbnail_document_step(void *thumbnail, bool next);
-bool gfx_thumbnail_document_zoom(void *thumbnail, bool increase);
 
 void gfx_thumbnail_request_file(
       const char *file_path, gfx_thumbnail_t *thumbnail,

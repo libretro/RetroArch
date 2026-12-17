@@ -167,12 +167,7 @@ void gfx_dvd_player_target(gfx_thumbnail_t *t, struct gfx_media_target *target)
 { (void)t; (void)target; abort(); }
 #endif
 
-static int pdf_zoom, pdf_page;
-bool gfx_thumbnail_document_zoom(void *user, bool increase)
-{
-   pdf_zoom += increase ? 1 : -1;
-   return true;
-}
+static int pdf_page;
 unsigned rpdf_chapters(const struct rpdf *pdf) { (void)pdf; return 0; }
 bool gfx_thumbnail_document_chapter(void *user, bool next)
 { (void)user; pdf_page += next ? 2 : -2; return true; }
@@ -2339,7 +2334,6 @@ static void image_navigation(void)
    media->controls.focus = 2;
    CHECK(menu_media_controls_action(media, MENU_ACTION_OK, 3));
    CHECK(opened == 1);
-   target.document_zoom = gfx_thumbnail_document_zoom;
    target.document_page = gfx_thumbnail_document_step;
    target.shaders = NULL;
    media->fullscreen = true;
@@ -2350,9 +2344,9 @@ static void image_navigation(void)
    CHECK(menu_media_controls_action(media,MENU_ACTION_RIGHT,5) && pdf_page == 1);
    CHECK(menu_media_controls_action(media,MENU_ACTION_DOWN,6));
    CHECK(menu_media_controls_action(media,MENU_ACTION_RIGHT,7) && pdf_page == 1);
-   CHECK(menu_media_controls_action(media,MENU_ACTION_OK,8) && pdf_zoom == 1);
+   CHECK(menu_media_controls_action(media,MENU_ACTION_OK,8) && media->controls.image_zoom == 1);
    CHECK(menu_media_controls_action(media,MENU_ACTION_LEFT,9));
-   CHECK(menu_media_controls_action(media,MENU_ACTION_OK,10) && pdf_zoom == 0);
+   CHECK(menu_media_controls_action(media,MENU_ACTION_OK,10) && media->controls.image_zoom == 0);
    CHECK(menu_media_controls_action(media,MENU_ACTION_UP,11));
    CHECK(menu_media_controls_action(media,MENU_ACTION_LEFT,12) && pdf_page == 0);
    target.chapter = gfx_thumbnail_document_chapter;

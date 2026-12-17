@@ -38,7 +38,6 @@ typedef struct gfx_media_target
    void *settings_user;
    bool (*settings)(void *user);
    bool (*shaders)(void *user);
-   bool (*document_zoom)(void *user, bool increase);
    bool (*chapter)(void *user, bool next);
    bool (*document_page)(void *user, bool next);
    bool image;
@@ -92,8 +91,7 @@ typedef struct gfx_media_view
    unsigned image_zoom;
    char audio_language[64];
 } gfx_media_view_t;
-/* The render-thread snapshot only carries magnification for still images.
- * Documents rerender their own viewport. */
+/* Magnify the complete image or page around the centre of its viewport. */
 static INLINE float gfx_media_image_scale(const gfx_media_view_t *view)
 {
    return 1.0f + 0.5f * view->image_zoom;

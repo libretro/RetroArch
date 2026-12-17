@@ -477,7 +477,6 @@ void menu_media_controls_thumbnail(menu_media_controls_t *media,
             target.identity = picture->document;
             if (rpdf_chapters(picture->document)) target.chapter = gfx_thumbnail_document_chapter;
             target.document_page = gfx_thumbnail_document_step;
-            target.document_zoom = gfx_thumbnail_document_zoom;
          }
       }
    }

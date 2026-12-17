@@ -329,7 +329,7 @@ typedef struct
    retro_time_t thumbnail_load_trigger_time; /* uint64_t */
    retro_time_t draw_entry_hold_until;
    rpdf_t *document;
-   unsigned document_page, document_zoom;
+   unsigned document_page;
    gfx_media_cpu_t *media_player;
    gfx_thumbnail_t media_gpu;
    /* Settings > Camera > Preview: each frame point-sampled into a
@@ -3379,12 +3379,12 @@ static bool rgui_media_present(void *user, const video_player_frame_t *frame)
       && (menu_media_music_supported(rgui->media_path) || rgui->mini_thumbnail.is_valid);
 }
 
-static bool rgui_document_page(rgui_t *rgui, unsigned page, unsigned zoom)
+static bool rgui_document_page(rgui_t *rgui, unsigned page)
 {
    video_player_frame_t frame = {0};
    int w, h;
    unsigned i;
-   uint32_t *pixels = rpdf_render_view(rgui->document, page, zoom, &w, &h);
+   uint32_t *pixels = rpdf_render_view(rgui->document, page, 0, &w, &h);
    if (!pixels) return false;
    for (i = 0; i < (unsigned)(w*h); i++) pixels[i] |= 0xff000000u;
    frame.native = true;
@@ -3395,7 +3395,6 @@ static bool rgui_document_page(rgui_t *rgui, unsigned page, unsigned zoom)
       RARCH_LOG("[PDF] Displaying page %u/%u (%dx%d).\n", page+1, rpdf_pages(rgui->document), w, h);
    free(pixels);
    rgui->document_page = page;
-   rgui->document_zoom = zoom;
    rgui->flags |= RGUI_FLAG_FORCE_REDRAW;
    return true;
 }
@@ -3413,7 +3412,7 @@ static bool rgui_document_chapter(void *user, bool next)
 {
    rgui_t *r = (rgui_t*)user;
    unsigned page = rpdf_chapter_step(r->document, r->document_page, next);
-   return page == r->document_page || rgui_document_page(r, page, r->document_zoom);
+   return page == r->document_page || rgui_document_page(r, page);
 }
 
 static bool rgui_document_step(void *user, bool next)
@@ -3422,17 +3421,9 @@ static bool rgui_document_step(void *user, bool next)
    unsigned page = rgui->document_page;
    if (next && page+1 < rpdf_pages(rgui->document)) page++;
    if (!next && page) page--;
-   return page == rgui->document_page || rgui_document_page(rgui,page,rgui->document_zoom);
+   return page == rgui->document_page || rgui_document_page(rgui,page);
 }
 
-static bool rgui_document_zoom(void *user, bool increase)
-{
-   rgui_t *rgui = (rgui_t*)user;
-   unsigned zoom = rgui->document_zoom;
-   if (increase && zoom < RPDF_MAX_ZOOM) zoom++;
-   if (!increase && zoom) zoom--;
-   return zoom == rgui->document_zoom || rgui_document_page(rgui,rgui->document_page,zoom);
-}
 
 static bool rgui_media_state(void *user, int64_t now, gfx_media_playback_state_t *state)
 {
@@ -3555,7 +3546,7 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
          {
             session = NULL;
             rgui->document = rpdf_open(rgui->media_path);
-            if (rgui->document) rgui_document_page(rgui, 0, 0);
+            if (rgui->document) rgui_document_page(rgui, 0);
          }
          else
 #ifdef HAVE_AUDIOMIXER
@@ -3683,7 +3674,6 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
       target.state = rgui_document_state;
       if (rpdf_chapters(rgui->document)) target.chapter = rgui_document_chapter;
       target.document_page = rgui_document_step;
-      target.document_zoom = rgui_document_zoom;
    }
    if (!target.user && (rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL)
          && rgui->fs_thumbnail.is_valid && !*rgui->media_requested_path
@@ -3956,15 +3946,21 @@ RGUI_NOINLINE static void rgui_render_fs_thumbnail(
          }
          if (rgui->media.controls.image_zoom || draw_w != fs_thumbnail_width || draw_h != fs_thumbnail_height)
          {
-            uint32_t step_x = (fs_thumbnail_width << 16) / draw_w;
-            uint32_t step_y = (fs_thumbnail_height << 16) / draw_h;
             unsigned factor = 2 + rgui->media.controls.image_zoom;
-            uint32_t start_x = ((fs_thumbnail_width - 2*fs_thumbnail_width/factor) / 2) << 16;
-            uint32_t sy = ((fs_thumbnail_height - 2*fs_thumbnail_height/factor) / 2) << 16;
-            unsigned left = (fb_width - draw_w) >> 1;
-            unsigned top = (fb_height - draw_h) >> 1;
-            step_x = 2*(uint64_t)step_x/factor;
-            step_y = 2*(uint64_t)step_y/factor;
+            unsigned scaled_w = draw_w * factor / 2;
+            unsigned scaled_h = draw_h * factor / 2;
+            uint32_t step_x = ((uint64_t)fs_thumbnail_width << 16) / scaled_w;
+            uint32_t step_y = ((uint64_t)fs_thumbnail_height << 16) / scaled_h;
+            uint32_t start_x, sy;
+            unsigned left, top;
+
+            /* Clip each axis independently once it reaches the screen edge. */
+            draw_w = MIN(scaled_w, fb_width);
+            draw_h = MIN(scaled_h, fb_height);
+            start_x = (scaled_w - draw_w) * (uint64_t)step_x / 2;
+            sy = (scaled_h - draw_h) * (uint64_t)step_y / 2;
+            left = (fb_width - draw_w) / 2;
+            top = (fb_height - draw_h) / 2;
             /* Sample the retained image directly into the menu's frame;
              * no resized image or intermediate buffer is needed. */
             for (y = 0; y < draw_h; y++, sy += step_y)
@@ -10726,7 +10722,10 @@ static enum menu_action rgui_parse_menu_entry_action(
 
    if (rgui->media.controls.target.image && (rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL)
          && menu_media_controls_action(&rgui->media, action, menu_driver_get_current_time()))
+   {
+      rgui->flags |= RGUI_FLAG_FORCE_REDRAW;
       return MENU_ACTION_NOOP;
+   }
    if (!(rgui->flags & (RGUI_FLAG_IS_PLAYLIST | RGUI_FLAG_IS_EXPLORE_LIST
                | RGUI_FLAG_IS_QUICK_MENU)) && menu_st->entries.list)
    {
