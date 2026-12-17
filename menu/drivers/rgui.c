@@ -48,6 +48,8 @@
 #include "../../camera/camera_driver.h"
 #include <formats/image_yuv_blit.h>
 #include "../menu_media_controls.h"
+#include "../menu_shader.h"
+#include "../../gfx/video_shader_parse.h"
 #include "../menu_media_browser.h"
 #include "../../gfx/gfx_media_cpu.h"
 #ifdef HAVE_AUDIOMIXER
@@ -335,6 +337,7 @@ typedef struct
    rgui_media_gpu_view_t media_gpu_view;
    menu_media_controls_t media;
    menu_input_pointer_t media_pointer;
+   bool media_shader_active;
    char media_path[PATH_MAX_LENGTH];
    char media_requested_path[PATH_MAX_LENGTH];
 
@@ -3616,6 +3619,17 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
    if (menu_media_controls_update(&rgui->media, &target, VIDEO_SCALE_W(dims),
             VIDEO_SCALE_H(dims), &rgui->media_pointer, now))
       rgui->flags |= RGUI_FLAG_FORCE_REDRAW;
+#if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
+   /* RGUI paints on the main thread, before the video frame callback. */
+   if (controls->visible && controls->target.shaders)
+   {
+      const struct video_shader *shader = menu_shader_get();
+      bool active = shader && shader->passes && !(shader->flags & SHDR_FLAG_DISABLED);
+      if (active != rgui->media_shader_active)
+         rgui->flags |= RGUI_FLAG_FORCE_REDRAW;
+      rgui->media_shader_active = active;
+   }
+#endif
    {
       rgui_media_gpu_view_t draw;
       memset(&draw, 0, sizeof(draw));
@@ -6660,11 +6674,10 @@ RGUI_NOINLINE static void rgui_media_subtitle_draw(rgui_t *rgui, unsigned dims)
 }
 
 static bool rgui_media_icon(rgui_t *rgui, unsigned dims, unsigned index,
-      const char *label, uint16_t color)
+      enum menu_media_icon icon, const char *label, uint16_t color)
 {
    const gfx_media_view_t *view = &rgui->media.view;
    const gfx_media_rect_t *button = &view->layout.buttons[index];
-   enum menu_media_icon icon = menu_media_icon_for(view,index);
    const uint16_t *rows;
    int size = MIN(16, MIN(button->w,button->h));
    int left = button->x + (button->w-size)/2;
@@ -6778,6 +6791,11 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
             : !i || view->playback.seekable);
       size_t columns = rgui->font_width_stride
          ? (size_t)button->w / rgui->font_width_stride : 0;
+      enum menu_media_icon icon = menu_media_icon_for(view,i);
+      bool active = enabled && ((icon == MEDIA_ICON_CC && view->subtitle_active) ||
+            (icon == MEDIA_ICON_SHADER && rgui->media_shader_active));
+      uint16_t ink = active ? rgui->colors.bg_dark_color :
+            enabled ? rgui->colors.normal_color : rgui->colors.disabled_color;
       int x, y;
       /* Cut to the button, in characters, not bytes */
       strlcpy(label, labels[i], sizeof(label));
@@ -6787,14 +6805,12 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
             - (int)(utf8len(label) * rgui->font_width_stride)) / 2;
       y = button->y + (button->h - (int)VIDEO_SCALE_H(rgui->font_dims)) / 2;
       rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims, button->x, button->y,
-            button->w, button->h, focused ? rgui->colors.border_light_color
+            button->w, button->h, active ? (focused ? rgui->colors.normal_color :
+               rgui->colors.hover_color) : focused ? rgui->colors.border_light_color
                : rgui->colors.bg_dark_color);
-      if (rgui_media_icon(rgui,dims,i,labels[i],enabled
-               ? rgui->colors.normal_color : rgui->colors.disabled_color))
+      if (rgui_media_icon(rgui,dims,i,icon,labels[i],ink))
          continue;
-      rgui_blit_line(rgui, x, y, label, enabled
-            ? rgui->colors.normal_color : rgui->colors.disabled_color,
-            rgui->colors.shadow_color);
+      rgui_blit_line(rgui, x, y, label, ink, active ? 0 : rgui->colors.shadow_color);
    }
    if (view->subtitle_tracks)
    {

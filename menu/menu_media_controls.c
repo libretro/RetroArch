@@ -955,11 +955,10 @@ void menu_media_icons_free(menu_media_controls_t *media)
 
 static bool menu_media_draw_icon(menu_media_controls_t *media, gfx_display_t *display,
       void *userdata, unsigned dims, const font_data_t *font, unsigned index,
-      bool enabled, const char *label)
+      enum menu_media_icon icon, bool enabled, bool active, const char *label)
 {
    const gfx_media_view_t *view = &media->view;
    const gfx_media_rect_t *button = &view->layout.buttons[index];
-   enum menu_media_icon icon = menu_media_icon_for(view,index);
    int size = MIN(button->w,button->h);
    int x = button->x + (button->w-size)/2;
    int y = button->y + (button->h-size)/2;
@@ -983,7 +982,7 @@ static bool menu_media_draw_icon(menu_media_controls_t *media, gfx_display_t *di
          x += width+gap;
    }
    for (i = 0; i < 16; i++)
-      tint[i] = enabled || (i%4 == 3) ? 1.0f : 0.5f;
+      tint[i] = i%4 == 3 ? 1.0f : active ? 0.10f : enabled ? 1.0f : 0.5f;
    gfx_display_draw_quad(display,userdata,dims,x,y,VIDEO_SCALE_PACK(size,size),dims,tint,&texture);
    return true;
 }
@@ -1125,6 +1124,7 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
             ? (view->directions & (i == 4 ? 1u : 2u)) != 0
             : !i || view->playback.seekable);
       bool focused = (view->row_focus && view->focus == i) || view->hover == (int)i;
+      bool active = false;
       float label_scale = scale;
       if (button->w <= 4)
          continue;
@@ -1137,17 +1137,25 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
       }
       else
       {
-         menu_media_quad(display, userdata, dims, button,
-               focused ? 0.05f : 0.16f, focused ? 0.45f : 0.16f,
-               focused ? 0.45f : 0.16f, 1.0f);
-         if (menu_media_draw_icon(media,display,userdata,dims,font,i,enabled,labels[i]))
+         enum menu_media_icon icon = menu_media_icon_for(view,i);
+         active = enabled && ((icon == MEDIA_ICON_CC && view->subtitle_active) ||
+               (icon == MEDIA_ICON_SHADER && display->media_shader_active));
+         if (active)
+            menu_media_quad(display, userdata, dims, button,
+                  focused ? 1.0f : 0.65f, focused ? 1.0f : 0.94f,
+                  focused ? 1.0f : 0.92f, 1.0f);
+         else
+            menu_media_quad(display, userdata, dims, button,
+                  focused ? 0.05f : 0.16f, focused ? 0.45f : 0.16f,
+                  focused ? 0.45f : 0.16f, 1.0f);
+         if (menu_media_draw_icon(media,display,userdata,dims,font,i,icon,enabled,active,labels[i]))
             continue;
       }
       if (button->w < 2 * button->h || strlen(labels[i]) > 2)
          label_scale = menu_media_fit_text(font, labels[i], scale, button->w - 4);
       gfx_display_draw_text(font, labels[i], button->x + button->w * 0.5f,
             button->y + button->h * 0.5f + font->size * label_scale * 0.4f, dims,
-            enabled ? 0xffffffffU : 0x808080ffU, TEXT_ALIGN_CENTER,
+            active ? 0x191919ffU : enabled ? 0xffffffffU : 0x808080ffU, TEXT_ALIGN_CENTER,
             label_scale, false, 0.0f, false);
    }
    if (view->subtitle_tracks && !view->compact_captions && view->layout.timeline.w > 0)
