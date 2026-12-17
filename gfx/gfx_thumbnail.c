@@ -2812,6 +2812,16 @@ void gfx_thumbnail_get_draw_dimensions(
    *draw_height = dh * scale_factor;
 }
 
+/* Only plain quads need the driver MVP. Borrow it for the thumbnail
+ * and its shadow, leaving turned strips and shader draws independent. */
+static INLINE void *gfx_thumbnail_quad_mvp(
+      gfx_display_ctx_driver_t *ctx, void *userdata)
+{
+   if (!ctx->handles_transform && ctx->get_default_mvp)
+      return ctx->get_default_mvp(userdata);
+   return NULL;
+}
+
 /* Draws specified thumbnail with specified alignment
  * (and aspect correct scaling) within a rectangle of
  * (width x height).
@@ -2857,7 +2867,6 @@ static void gfx_thumbnail_draw_internal(
    {
       gfx_display_ctx_draw_t draw;
       struct video_coords coords;
-      math_matrix_4x4 mymat;
       float draw_width;
       float draw_height;
       float draw_x;
@@ -2913,23 +2922,6 @@ static void gfx_thumbnail_draw_internal(
 
       gfx_display_blend_begin(dispctx, userdata);
 
-      if (!dispctx->handles_transform)
-      {
-         /* Perform 'rotation' step
-          * > Note that rotation does not actually work...
-          * > It rotates the image all right, but distorts it
-          *   to fit the aspect of the bounding box while clipping
-          *   off any 'corners' that extend beyond the bounding box
-          * > Since the result is visual garbage, we disable
-          *   rotation entirely
-          * > But we still have to call gfx_display_rotate_z(),
-          *   or nothing will be drawn...
-          */
-         float cosine             = 1.0f; /* cos(rad)  = cos(0)  = 1.0f */
-         float sine               = 0.0f; /* sine(rad) = sine(0) = 0.0f */
-         gfx_display_rotate_z(p_disp, &mymat, cosine, sine, userdata);
-      }
-
       /* Configure draw object
        * > Note: Colour, width/height and position must
        *   be set *after* drawing any shadow effects */
@@ -2941,7 +2933,7 @@ static void gfx_thumbnail_draw_internal(
       draw.scale_factor    = 1.0f;
       draw.rotation        = 0.0f;
       draw.coords          = &coords;
-      draw.matrix_data     = &mymat;
+      draw.matrix_data     = NULL;
       draw.texture         = thumb_texture;
       draw.pipeline_id     = 0;
       draw.effect          = NULL;
@@ -3033,8 +3025,10 @@ static void gfx_thumbnail_draw_internal(
 
             /* Draw shadow */
             if (VIDEO_SCALE_H(draw.dims) > 0 && VIDEO_SCALE_W(draw.dims) > 0)
-               gfx_display_draw(dispctx, &draw, userdata,
-                        VIDEO_SCALE_PACK(video_width, video_height));
+            {
+               draw.matrix_data = gfx_thumbnail_quad_mvp(dispctx, userdata);
+               gfx_display_draw(dispctx, &draw, userdata, video_dims);
+            }
          }
       }
 
@@ -3086,7 +3080,11 @@ static void gfx_thumbnail_draw_internal(
                && gfx_display_draw_media_shader(dispctx, userdata, thumb_texture,
                   VIDEO_SCALE_PACK(thumb_width, thumb_height), video_dims,
                   draw.pos, draw.dims)))
+      {
+         if (!draw.matrix_data)
+            draw.matrix_data = gfx_thumbnail_quad_mvp(dispctx, userdata);
          gfx_display_draw(dispctx, &draw, userdata, video_dims);
+      }
 
       gfx_display_blend_end(dispctx, userdata);
    }

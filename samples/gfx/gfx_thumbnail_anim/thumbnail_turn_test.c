@@ -34,6 +34,15 @@ extern void (*gt_draw_hook)(void *dispctx, void *draw, void *data,
 #define TURN_VW 400
 #define TURN_VH 200
 
+static math_matrix_4x4 turn_mvp;
+static unsigned turn_lookups, turn_borrows;
+static void *turn_get_mvp(void *data)
+{
+   (void)data;
+   turn_lookups++;
+   return &turn_mvp;
+}
+
 static int   turn_draws;
 static bool  turn_has_vertex;
 static float turn_vertex[8];
@@ -47,6 +56,8 @@ static void turn_hook(void *dispctx, void *draw, void *data,
    const gfx_display_ctx_draw_t *d = (const gfx_display_ctx_draw_t*)draw;
    (void)dispctx; (void)data; (void)video_dims;
    turn_draws++;
+   if (d->matrix_data == &turn_mvp)
+      turn_borrows++;
    turn_pos        = d->pos;
    turn_dims       = d->dims;
    turn_has_vertex = d->coords->vertex && d->coords->tex_coord
@@ -194,6 +205,35 @@ int gt_thumbnail_turn_test(void)
    {
       printf("[FAIL] turn: a display without strips was handed one\n");
       bad = 1;
+   }
+
+   {
+      gfx_thumbnail_shadow_t shadow;
+      memset(&shadow, 0, sizeof(shadow));
+      shadow.type = GFX_THUMBNAIL_SHADOW_DROP;
+      shadow.alpha = 0.5f;
+      ctx.handles_transform = false;
+      ctx.get_default_mvp = turn_get_mvp;
+      turn_lookups = turn_borrows = 0;
+      turn_draws = 0;
+      gfx_thumbnail_draw(NULL, VIDEO_SCALE_PACK(TURN_VW, TURN_VH), &th,
+            100.0f, 0.0f, VIDEO_SCALE_PACK(100, 100),
+            GFX_THUMBNAIL_ALIGN_CENTRE, 1.0f, 1.0f, &shadow);
+      if (turn_draws != 2 || turn_lookups != 1 || turn_borrows != 2)
+      {
+         printf("[FAIL] thumbnail and shadow must borrow the same MVP\n");
+         bad = 1;
+      }
+      ctx.handles_vertex_strip = true;
+      turn_draws = 0;
+      gfx_thumbnail_draw(NULL, VIDEO_SCALE_PACK(TURN_VW, TURN_VH), &th,
+            100.0f, 0.0f, VIDEO_SCALE_PACK(100, 100),
+            GFX_THUMBNAIL_ALIGN_CENTRE, 1.0f, 1.0f, NULL);
+      if (turn_draws != 1 || turn_lookups != 1 || turn_borrows != 2)
+      {
+         printf("[FAIL] turned strip requested a matrix\n");
+         bad = 1;
+      }
    }
 
    gt_draw_hook = NULL;

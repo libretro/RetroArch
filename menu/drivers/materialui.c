@@ -464,6 +464,7 @@ typedef struct
    float list_switch_off_background[16];
    /* Navigation bar icon colours */
    float nav_bar_icon_active[16];
+   float nav_bar_indicator[16];
    float nav_bar_icon_passive[16];
    float nav_bar_icon_disabled[16];
    /* Misc. colours */
@@ -1324,20 +1325,20 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
       0x6200ee, /* title_bar_background */
       0xF5F5F6, /* list_background */
       0xEADDFF, /* list_highlighted_background */
-      0xE1E2E1, /* nav_bar_background */
+      0xF3EDF7, /* nav_bar_background */
       0xFFFFFF, /* surface_background */
       0x242424, /* thumbnail_background */
       0xEADDFF, /* side_bar_background */
       0x9F9FA0, /* status_bar_background */
       /* List icon colours */
       0x3700B3, /* list_icon */
-      0x008577, /* list_switch_on */
-      0x018786, /* list_switch_on_background */
-      0x625D69, /* list_switch_off */
-      0x79747E, /* list_switch_off_background */
+      0x6750A4, /* list_switch_on */
+      0x6750A4, /* list_switch_on_background */
+      0x79747E, /* list_switch_off */
+      0xE6E0E9, /* list_switch_off_background */
       /* Navigation bar icon colours */
-      0x67508C, /* nav_bar_icon_active */
-      0x757575, /* nav_bar_icon_passive */
+      0x1D192B, /* nav_bar_icon_active */
+      0x49454F, /* nav_bar_icon_passive */
       0xffffff, /* nav_bar_icon_disabled */
       /* Screensaver */
       0xF5F5F6, /* screensaver_tint */
@@ -2194,6 +2195,11 @@ static void materialui_prepare_colors(
             (float*)((char*)&mui->colors + m->dst),
             (float)m->alpha);
    }
+
+   /* M3 pairs a secondary container with its own foreground colour. */
+   hex32_to_rgba_normalized(color_theme == MATERIALUI_THEME_MATERIALUI
+         ? 0xE8DEF8 : current_theme->nav_bar_icon_active,
+         mui->colors.nav_bar_indicator, 1.0f);
 
    /* Have to record nominal screen fade opacity,
     * since the actual value is set dynamically
@@ -6026,7 +6032,8 @@ static void materialui_render_switch_icon(
       if (!on)
          materialui_draw_indicator(mui, p_disp, userdata, video_dims,
                x + stroke, top + stroke, w - 2 * stroke, h - 2 * stroke,
-               (h - 2 * stroke) * MUI_CORNER / MUI_MASK_SIZE, contrast);
+               (h - 2 * stroke) * MUI_CORNER / MUI_MASK_SIZE,
+               mui->color_theme == MATERIALUI_THEME_MATERIALUI ? bg_color : contrast);
       materialui_draw_indicator(mui, p_disp, userdata, video_dims,
             x + (on ? (int)(w - thumb) - inset : inset), top + inset,
             thumb, thumb, thumb * MUI_CORNER / MUI_MASK_SIZE,
@@ -8663,19 +8670,21 @@ static void materialui_draw_destination(materialui_handle_t *mui,
       unsigned width, unsigned height, math_matrix_4x4 *mat)
 {
    unsigned size = MIN(mui->icon_size, MIN(width, height));
+   float *icon_color = mui->colors.nav_bar_icon_passive;
    if (active)
    {
       unsigned w = MIN(size * 4 / 3, width * 9 / 10);
       unsigned h = size * 3 / 4;
+      icon_color = mui->color_theme == MATERIALUI_THEME_MATERIALUI
+            ? mui->colors.nav_bar_icon_active : mui->colors.nav_bar_background;
       materialui_draw_indicator(mui, disp, userdata, dims,
             (int)(cx - w * 0.5f), (int)(cy - h * 0.5f), w, h,
-            h * MUI_CORNER / MUI_MASK_SIZE, mui->colors.nav_bar_icon_active);
+            h * MUI_CORNER / MUI_MASK_SIZE, mui->colors.nav_bar_indicator);
    }
    size = size * 5 / 6;
    materialui_draw_icon(userdata, disp, dims, size, texture,
          cx - size * 0.5f, cy - size * 0.5f, 0, 1,
-         active ? mui->colors.nav_bar_background : mui->colors.nav_bar_icon_passive,
-         mat);
+         icon_color, mat);
 }
 
 /* Use separate functions for bottom/right navigation
