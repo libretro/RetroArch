@@ -3166,15 +3166,28 @@ size_t companion_core_thumbnail_dir(companion_core_t *core,
    return fill_pathname_join_special(s, s, subdir, len);
 }
 
-/* @s holds a thumbnail folder of @dir_len: @name with the first image
- * extension that exists. Returns its length, else 0. */
-static size_t companion_core_thumbnail_probe(char *s, size_t len,
-      size_t dir_len, const char *name)
+/* Keep the directory and its separator in place across probes. */
+static size_t companion_core_thumbnail_png(char *s, size_t len,
+      size_t dir_len, const char *name, size_t name_len)
 {
-   size_t i, _len;
+   if (dir_len >= len || name_len + sizeof(FILE_PATH_PNG_EXTENSION) > len - dir_len)
+   {
+      s[0] = '\0';
+      return 0;
+   }
+   memcpy(s + dir_len, name, name_len);
+   memcpy(s + dir_len + name_len, FILE_PATH_PNG_EXTENSION,
+         sizeof(FILE_PATH_PNG_EXTENSION));
+   return dir_len + name_len + sizeof(FILE_PATH_PNG_EXTENSION) - 1;
+}
 
-   s[dir_len] = '\0';
-   _len       = fill_pathname_join_special(s, s, name, len);
+static size_t companion_core_thumbnail_probe(char *s, size_t len,
+      size_t dir_len, const char *name, size_t name_len)
+{
+   size_t i, _len = dir_len + name_len;
+   if (_len >= len)
+      return 0;
+   memcpy(s + dir_len, name, name_len);
    for (i = 0; gfx_thumbnail_image_exts[i].len; i++)
    {
       size_t suffix_len = gfx_thumbnail_image_exts[i].len;
@@ -3216,7 +3229,7 @@ size_t companion_core_thumbnail_save_path(companion_core_t *core,
    char name[NAME_MAX_LENGTH];
    char stem[NAME_MAX_LENGTH];
    const char *key;
-   size_t _len;
+   size_t dir_len, name_len;
 
    if (!s || !len)
       return 0;
@@ -3226,17 +3239,10 @@ size_t companion_core_thumbnail_save_path(companion_core_t *core,
 
    key = companion_core_thumbnail_key(label, content_path,
          key_label, sizeof(key_label), stem, sizeof(stem));
-   gfx_thumbnail_scrub_name(name, sizeof(name), key);
+   name_len = gfx_thumbnail_scrub_name(name, sizeof(name), key);
    companion_core_thumbnail_dir(core, db_name, subdir, s, len);
-   _len = fill_pathname_join_special(s, s, name, len);
-   /* No room for the whole ".png": no path */
-   if (_len + STRLEN_CONST(FILE_PATH_PNG_EXTENSION) >= len)
-   {
-      s[0] = '\0';
-      return 0;
-   }
-   strlcpy(s + _len, FILE_PATH_PNG_EXTENSION, len - _len);
-   return strlen(s);
+   dir_len = *s ? fill_pathname_slash(s, len) : 0;
+   return companion_core_thumbnail_png(s, len, dir_len, name, name_len);
 }
 
 size_t companion_core_entry_thumbnail_system(companion_core_t *core,
@@ -3285,7 +3291,7 @@ size_t companion_core_thumbnail_path(companion_core_t *core,
    char stem[NAME_MAX_LENGTH];
    const char *key;
    const char *match;
-   size_t _len, dir_len;
+   size_t _len, dir_len, name_len;
    bool allow_non_png;
 
    if (!s || !len)
@@ -3309,16 +3315,18 @@ size_t companion_core_thumbnail_path(companion_core_t *core,
       s[0] = '\0';
       return 0;
    }
-   gfx_thumbnail_scrub_name(name, sizeof(name), key);
-   if ((_len = companion_core_thumbnail_probe(s, len, dir_len, name)))
+   if (dir_len)
+      dir_len = fill_pathname_slash(s, len);
+   name_len = gfx_thumbnail_scrub_name(name, sizeof(name), key);
+   if ((_len = companion_core_thumbnail_probe(s, len, dir_len, name, name_len)))
       return _len;
-   if (*stem)
+   if (*stem && key != stem)
    {
       char stem_name[NAME_MAX_LENGTH];
-      gfx_thumbnail_scrub_name(stem_name, sizeof(stem_name), stem);
+      size_t stem_len = gfx_thumbnail_scrub_name(stem_name, sizeof(stem_name), stem);
       if (     !string_is_equal(stem_name, name)
             && (_len = companion_core_thumbnail_probe(s, len, dir_len,
-                  stem_name)))
+                  stem_name, stem_len)))
          return _len;
    }
    allow_non_png = config_get_ptr()->bools.playlist_allow_non_png;
@@ -3327,14 +3335,12 @@ size_t companion_core_thumbnail_path(companion_core_t *core,
                gfx_thumbnail_result_type_of(subdir), allow_non_png))
          && gfx_thumbnail_name_allowed(match, allow_non_png))
    {
-      s[dir_len] = '\0';
-      _len       = fill_pathname_join_special(s, s, match, len);
+      _len = dir_len + strlcpy(s + dir_len, match, len - dir_len);
       if (_len < len && path_is_valid(s))
          return _len;
    }
 
-   return companion_core_thumbnail_save_path(core, db_name, subdir,
-         label, content_path, s, len);
+   return companion_core_thumbnail_png(s, len, dir_len, name, name_len);
 }
 
 /* --- Running core ------------------------------------------------------ */
