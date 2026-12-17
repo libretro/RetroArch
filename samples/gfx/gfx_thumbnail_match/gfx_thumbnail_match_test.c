@@ -20,7 +20,7 @@
 
 /* The region find_first keeps a strict query to, as the engine takes
  * it from the first query with one. */
-static bool gtm_want_of(struct gtm_want *w, struct gtm_parse *p,
+static bool gtm_want_of(struct gtm_want *w, struct gtm_query_slot *p,
       const char *query)
 {
    size_t len = strlen(query);
@@ -31,8 +31,8 @@ static bool gtm_want_of(struct gtm_want *w, struct gtm_parse *p,
    if (!len || len >= GTM_NAME_MAX)
       return false;
    gtm_parse_query(p, query, len);
-   w->region = p->region;
-   w->flags  = p->flags;
+   w->region = p->parsed.region;
+   w->flags  = p->parsed.flags;
    return (w->flags & (GTM_WEST | GTM_EAST)) != 0;
 }
 
@@ -673,7 +673,7 @@ static void run_case(const char *dir, char **f, size_t nf, bool strict)
 {
    struct names base;
    struct gtm_want want;
-   struct gtm_parse *p = NULL;
+   struct gtm_query_slot *p = NULL;
    gfx_thumbnail_match_index_t *idx;
    const struct gtm_rec *hit = NULL;
    enum gfx_thumbnail_match_status st;
@@ -735,7 +735,7 @@ static void run_case(const char *dir, char **f, size_t nf, bool strict)
       return;
    }
    gfx_thumbnail_match_index_finalize(idx);
-   if (strict && !(p = (struct gtm_parse*)malloc(sizeof(*p))))
+   if (strict && !(p = (struct gtm_query_slot*)malloc(sizeof(*p))))
    {
       printf("[FAIL] %s: out of memory\n", f[1]);
       failures++;
@@ -853,10 +853,10 @@ static void print_pair(const char *label, const struct gtm_rec *a,
 static int measure(const char *dir, int count, char **systems, bool strict)
 {
    struct gtm_want want;
-   struct gtm_parse *p = NULL;
+   struct gtm_query_slot *p = NULL;
    int s;
    int bad = 0;
-   if (strict && !(p = (struct gtm_parse*)malloc(sizeof(*p))))
+   if (strict && !(p = (struct gtm_query_slot*)malloc(sizeof(*p))))
       return 1;
    for (s = 0; s < count; s++)
    {

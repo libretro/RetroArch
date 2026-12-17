@@ -486,11 +486,17 @@ struct gtm_parse
    uint8_t nident; /* At most GTM_MAX_TAGS (16). */
    bool reordered;
    unsigned flags;
-   char stem[GTM_NAME_MAX];
    char key[GTM_NAME_MAX + 8];
    char loose[GTM_NAME_MAX + 8];
    char ident[GTM_NAME_MAX * 2];
    char tagbuf[GTM_NAME_MAX * 2];
+};
+
+/* Candidates already have a filename. Only queries need scrub storage. */
+struct gtm_query_slot
+{
+   struct gtm_parse parsed;
+   char stem[GTM_NAME_MAX];
 };
 
 /* The region an entry is kept to; src is the name it came from. */
@@ -1239,7 +1245,7 @@ static bool gtm_scrub_equal(const char *query, const char *name, size_t len)
    return i == len;
 }
 
-static void gtm_parse_query(struct gtm_parse *p, const char *src, size_t len)
+static void gtm_parse_query(struct gtm_query_slot *p, const char *src, size_t len)
 {
    size_t i = strcspn(src, "&*/:`\"<>?\\|");
    if (i < len)
@@ -1251,8 +1257,8 @@ static void gtm_parse_query(struct gtm_parse *p, const char *src, size_t len)
       p->stem[len] = '\0';
       src = p->stem;
    }
-   p->query_stem = src;
-   gtm_parse_stem(p, src, len);
+   p->parsed.query_stem = src;
+   gtm_parse_stem(&p->parsed, src, len);
 }
 
 static int gtm_cmp_span(const char *a, size_t an, const char *b, size_t bn)
@@ -1984,7 +1990,7 @@ static enum gfx_thumbnail_match_status gtm_find(
       const struct gtm_want *want, const struct gtm_rec **hit,
       unsigned *tier, const struct gtm_rec *skip)
 {
-   struct gtm_parse *q;
+   struct gtm_query_slot *q;
    enum gfx_thumbnail_match_status st = GFX_THUMBNAIL_MATCH_NONE;
    size_t len;
    *hit = NULL;
@@ -1995,10 +2001,10 @@ static enum gfx_thumbnail_match_status gtm_find(
    len = strlen(query);
    if (!len || len >= GTM_NAME_MAX)
       return st;
-   if (!(q = (struct gtm_parse*)malloc(sizeof(*q))))
+   if (!(q = (struct gtm_query_slot*)malloc(sizeof(*q))))
       return st;
    gtm_parse_query(q, query, len);
-   st = gtm_find_parsed(idx, q, query, len, GFX_THUMBNAIL_MATCH_ALL_TYPES,
+   st = gtm_find_parsed(idx, &q->parsed, query, len, GFX_THUMBNAIL_MATCH_ALL_TYPES,
          want, hit, tier, skip);
    free(q);
    return st;
@@ -2021,7 +2027,7 @@ enum gfx_thumbnail_match_status gfx_thumbnail_match_find(
 struct gfx_thumbnail_match_query
 {
    const char * const *queries;
-   struct gtm_parse *parses;
+   struct gtm_query_slot *parses;
    uint16_t *lens;    /* valid stem lengths, zero for invalid queries */
    size_t *same;      /* the first query equal to this one */
    uint8_t *state;    /* GTM_Q_* */
@@ -2060,14 +2066,14 @@ static bool gtm_query_grow(gfx_thumbnail_match_query_t *q,
 {
    const size_t bytes = sizeof(*q->parses) + sizeof(*q->lens)
          + sizeof(*q->same) + sizeof(*q->state) + sizeof(*q->last);
-   const size_t extra = candidate ? sizeof(*q->parses) : 0;
-   struct gtm_parse *parses;
+   const size_t extra = candidate ? sizeof(struct gtm_parse) : 0;
+   struct gtm_query_slot *parses;
    if (count > ((size_t)-1 - extra) / bytes
-         || !(parses = (struct gtm_parse*)malloc(count * bytes + extra)))
+         || !(parses = (struct gtm_query_slot*)malloc(count * bytes + extra)))
       return false;
    free(q->parses);
    q->parses = parses;
-   q->same   = (size_t*)(parses + count + (candidate ? 1 : 0));
+   q->same   = (size_t*)((char*)(parses + count) + extra);
    q->lens   = (uint16_t*)(q->same + count);
    q->state  = (uint8_t*)(q->lens + count);
    q->last   = q->state + count;
@@ -2126,7 +2132,7 @@ bool gfx_thumbnail_match_query_is_exact(gfx_thumbnail_match_query_t *q,
       if (!gtm_scrub_equal(q->queries[k], found, len))
          return false;
    }
-   else if (strncmp(found, q->parses[k].query_stem, len))
+   else if (strncmp(found, q->parses[k].parsed.query_stem, len))
       return false;
    return    found[len] == '.'
           && !strchr(found + len + 1, '.');
@@ -2142,7 +2148,7 @@ static const struct gtm_parse *gtm_query_parse(gfx_thumbnail_match_query_t *q,
       gtm_parse_query(&q->parses[k], q->queries[k], q->lens[k]);
       q->state[k] = GTM_Q_PARSED;
    }
-   return (q->state[k] == GTM_Q_PARSED) ? &q->parses[k] : NULL;
+   return (q->state[k] == GTM_Q_PARSED) ? &q->parses[k].parsed : NULL;
 }
 
 /* The strict rule's region: that of the first query with one, Unknown
@@ -2256,7 +2262,7 @@ bool gfx_thumbnail_match_single(const char *name, const char * const *queries,
 
    /* Both sort orders contain just this record. Borrow its strings
     * until the synchronous lookup returns. */
-   p = q.parses + num_queries;
+   p = (struct gtm_parse*)(q.parses + num_queries);
    gtm_parse_stem(p, name, stem_len);
    gtm_record_metadata(&rec, p, stem_len, ext, 1);
    rec.name      = name;

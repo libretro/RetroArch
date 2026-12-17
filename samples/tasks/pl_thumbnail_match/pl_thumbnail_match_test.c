@@ -162,12 +162,12 @@ static void lane_names(void)
       CHECK(gtm_scrub_char((char)i) == s[0], "matcher scrub byte %u", i);
       if (i)
       {
-         static struct gtm_parse parsed;
+         static struct gtm_query_slot slot;
          char query[] = "AxB?";
          query[1] = (char)i;
-         gtm_parse_query(&parsed, query, 4);
-         CHECK(parsed.query_stem == parsed.stem && parsed.stem[1] == s[0]
-               && parsed.stem[3] == '_', "query scrub byte %u", i);
+         gtm_parse_query(&slot, query, 4);
+         CHECK(slot.parsed.query_stem == slot.stem && slot.stem[1] == s[0]
+               && slot.stem[3] == '_', "query scrub byte %u", i);
       }
    }
 
@@ -1825,7 +1825,8 @@ static void lane_download_note(void)
    /* A missing label must not reserve a second parse for the same stem. */
    oom_hits = 0;
    oom_size = sizeof(struct gtm_parse)
-         + 2 * (sizeof(struct gtm_parse) + 2 * sizeof(size_t) + 2);
+         + 2 * (sizeof(struct gtm_query_slot) + sizeof(size_t)
+               + sizeof(uint16_t) + 2);
    CHECK(task_pl_thumbnail_match_note_download("/p/dl.lpl",
          "/roms/Tetris (Japan).nes", "", SYS, GFX_THUMBNAIL_RESULT_BOXARTS,
          "Tetris.png", false, true), "no label: the file name fits");
@@ -3811,7 +3812,7 @@ static void lane_query_growth(void)
 {
    const char *names[] = { "One", "Two", "Two" };
    gfx_thumbnail_match_query_t *q = gfx_thumbnail_match_query_new();
-   size_t bytes = sizeof(struct gtm_parse) + sizeof(size_t)
+   size_t bytes = sizeof(struct gtm_query_slot) + sizeof(size_t)
          + sizeof(uint16_t) + 2;
    CHECK(q != NULL, "allocate query for growth");
    if (!q)
@@ -3931,7 +3932,7 @@ static void lane_exact_queries(void)
          == GFX_THUMBNAIL_MATCH_FOUND
          && gfx_thumbnail_match_query_is_exact(q, 0, found),
          "reuse the first parsed stem");
-   CHECK(q->parses[0].query_stem == names[0], "borrow unchanged query");
+   CHECK(q->parses[0].parsed.query_stem == names[0], "borrow unchanged query");
    q->parses[1].stem[0] = '!';
    CHECK(gfx_thumbnail_match_query_is_exact(q, 2, "A_B.v1.png")
          && !gfx_thumbnail_match_query_is_exact(q, 1, "A")
@@ -3944,7 +3945,7 @@ static void lane_exact_queries(void)
          == GFX_THUMBNAIL_MATCH_FOUND
          && gfx_thumbnail_match_query_is_exact(q, 1, found),
          "parse the deferred stem for another artwork type");
-   CHECK(q->parses[1].query_stem == q->parses[1].stem
+   CHECK(q->parses[1].parsed.query_stem == q->parses[1].stem
          && !strcmp(q->parses[1].stem, "A_B.v1"), "own scrubbed query");
    CHECK(gfx_thumbnail_match_query_set(q, names, 1, true)
          && !gfx_thumbnail_match_query_is_exact(q, 1, "A_B.v1.png"),
