@@ -498,12 +498,31 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
                CHECK("moved row does not receive a stale tap", pix->order_sel == 5);
                pix->order_begin = pix->order_sel = 0;
                pix16_draw_order(pix, kind == 0);
+               pix->order_sel = 7;
+               menu_st->driver_ctx->wheel_scroll(pix, -1);
+               CHECK("wheel navigates rows at the top", !pix->order_begin && pix->order_sel == 6);
+               pix->order_sel = 7;
+               menu_st->driver_ctx->wheel_scroll(pix, 2);
+               CHECK("wheel keeps the chosen system visible", pix->order_begin == 2 && pix->order_sel == 7);
+               menu_st->driver_ctx->wheel_scroll(pix, -2);
+               pix16_draw_order(pix, kind == 0);
+               y = pix->scroll_thumb_y + 1;
+               pix16_pointer_down(pix, x - pix->view_x, y - pix->view_y, 0, NULL, NULL, 0);
+               pix16_scroll_drag_to(pix, y + 6);
+               CHECK("thumb keeps the chosen system", pix->order_begin > 0 && pix->order_sel == 7);
+               pix16_scroll_drag_to(pix, y + pix->scroll_track);
+               CHECK("scrolling past selection picks nearest row", (size_t)pix->order_sel == pix->order_begin);
+               pix16_scroll_drag_to(pix, y);
+               CHECK("reversing the thumb restores chosen system", !pix->order_begin && pix->order_sel == 7);
+               pix16_pointer_up(pix, x - pix->view_x, y - pix->view_y, 0, MENU_INPUT_GESTURE_NONE, NULL, NULL, 0);
+               pix16_draw_order(pix, kind == 0);
                y = first_y + 5 * PIX16_ORDER_ROW_H;
                pix16_pointer_down(pix, left - pix->view_x, y - pix->view_y, 0, NULL, NULL, 0);
                pointer->flags = MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED;
                pointer->pos = VIDEO_POS_PACK(left - pix->view_x,
                      y - 3 * PIX16_ORDER_ROW_H - pix->view_y);
                pix16_pointer_update(pix);
+               CHECK("touch pan keeps the chosen system", !kind || pix->order_sel == 7);
                CHECK("touch pans rows while mouse drag leaves them in place",
                      pix->order_begin == (kind ? 3 : 0));
                pix16_draw_order(pix, kind == 0);

@@ -11156,6 +11156,17 @@ static bool pix16_media_frame(pix16_t *pix, video_frame_info_t *info)
 static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
       size_t i, enum menu_action action);
 
+/* Move and Actions operate on this system. Keep it selected while
+ * scrolling, falling back to the closest visible row. */
+static int pix16_order_visible(size_t selection, size_t begin, size_t rows)
+{
+   if (selection < begin)
+      return (int)begin;
+   if (selection >= begin + rows)
+      return (int)(begin + rows - 1);
+   return (int)selection;
+}
+
 /* Move the viewport with the selection until the list reaches an edge. */
 static size_t pix16_list_wheel(pix16_t *pix, size_t *begin, size_t selection,
       size_t count, size_t rows, int notches)
@@ -11207,8 +11218,22 @@ static bool pix16_media_wheel(void *data, int notches)
          pix->mg_sel = (int)pix16_list_wheel(pix, &pix->mg_begin,
                (size_t)pix->mg_sel, pix16_mg_pick_count(pix), PIX16_MG_ROWS, notches);
       else
-         pix->order_sel = (int)pix16_list_wheel(pix, &pix->order_begin,
-               (size_t)pix->order_sel, pix->order_n, PIX16_ORDER_ROWS, notches);
+      {
+         size_t selected = (size_t)pix->order_sel;
+         int64_t requested = (int64_t)pix->order_begin + notches;
+         size_t row = pix16_list_wheel(pix, &pix->order_begin, selected,
+               pix->order_n, PIX16_ORDER_ROWS, notches);
+         /* Once the viewport stops, remaining notches navigate rows. */
+         if (pix->order_n > (size_t)PIX16_ORDER_ROWS)
+         {
+            int64_t visible = pix16_order_visible(selected, pix->order_begin, PIX16_ORDER_ROWS);
+            visible += requested - (int64_t)pix->order_begin;
+            row = visible < 0 ? 0 : (size_t)visible;
+            if (row >= pix->order_n)
+               row = pix->order_n - 1;
+         }
+         pix->order_sel = (int)row;
+      }
       return true;
    }
    if (!pix->media_active && !pix->opt_back && !MENU_ENTRIES_NEEDS_REFRESH(menu_st)
@@ -13456,7 +13481,8 @@ static void pix16_scroll_drag_to(pix16_t *pix, int y)
    else if (pix->scroll_target == PIX16_HIT_ORDER_ROW)
    {
       pix->order_begin = begin;
-      pix->order_sel = (int)(begin + pix->scroll_offset);
+      pix->order_sel = pix16_order_visible(pix->scroll_origin + pix->scroll_offset,
+            begin, pix->scroll_rows);
    }
    else
    {
@@ -13518,7 +13544,7 @@ static void pix16_pointer_update(pix16_t *pix)
             && (hit = pix16_hit_at(pix, pix->pointer_x, pix->pointer_y))
             /* System Order acts on the selected row from the footer.
              * Crossing other rows to get there must not change it.
-             * A click or touch selects the row in pix16_pointer_down. */
+             * Select on mouse press or touch tap. */
             && hit->kind != PIX16_HIT_ORDER_ROW
             && (!keyboard || hit->kind == PIX16_HIT_OSK))
          pix16_pointer_focus(pix, hit);
@@ -13551,9 +13577,11 @@ static int pix16_pointer_down(void *data, unsigned x, unsigned y,
       pix->press_value = hit ? hit->value : 0;
       if (hit && hit->kind != PIX16_HIT_SCROLL)
       {
-         pix16_pointer_focus(pix, hit);
          pix->scroll_pan = menu_state_get_ptr()->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN
                && pix->track_kind == hit->kind;
+         /* A touch on an order row may start a pan. Select on tap. */
+         if (!pix->scroll_pan || hit->kind != PIX16_HIT_ORDER_ROW)
+            pix16_pointer_focus(pix, hit);
       }
       if (hit && (hit->kind == PIX16_HIT_SCROLL || pix->scroll_pan))
       {
