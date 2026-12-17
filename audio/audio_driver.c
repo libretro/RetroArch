@@ -392,8 +392,10 @@ enum
 
 /* A stage that makes the device's frames one at a time, its state
  * carried from one call to the next: frames [@first, @first + @n) of
- * the flush into @dst. */
-typedef void (*audio_stage_t)(audio_driver_state_t *audio_st, void *dst,
+ * the flush into @dst. A stage ending in float-to-s16 conversion returns
+ * the converted span's float source, valid through write_end and until
+ * the next stage call. Other stages return NULL. */
+typedef const float *(*audio_stage_t)(audio_driver_state_t *audio_st, void *dst,
       size_t first, size_t n, const void *src);
 
 /* What an upmix stage reads: the stereo, and whether the core's own
@@ -4166,11 +4168,12 @@ static ssize_t audio_driver_dev_write(audio_driver_state_t *audio_st,
 }
 
 /* a float stereo mix narrowed for an int16 stereo device */
-static void audio_stage_narrow(audio_driver_state_t *audio_st, void *dst,
+static const float *audio_stage_narrow(audio_driver_state_t *audio_st, void *dst,
       size_t first, size_t n, const void *src)
 {
    (void)audio_st;
    convert_float_to_s16((int16_t*)dst, (const float*)src + first * 2, n * 2);
+   return (const float*)src + first * 2;
 }
 
 /* @frames of @stage into the driver's own buffer, in as many spans as
@@ -4202,6 +4205,7 @@ static size_t audio_driver_stage_spans(audio_driver_state_t *audio_st,
       size_t got    = audio->write_begin(audio_st->context_audio_data,
             (frames - done) * fb, &region);
       size_t n      = got / fb;
+      const float *narrow_src;
       ssize_t written;
       if (!region || !n)
       {
@@ -4209,18 +4213,19 @@ static size_t audio_driver_stage_spans(audio_driver_state_t *audio_st,
             audio->write_end(audio_st->context_audio_data, 0);
          break;
       }
-      stage(audio_st, region, done, n, src);
+      narrow_src = stage(audio_st, region, done, n, src);
       /* A short commit releases the entire lend. Preserve the stage's
        * output before committing so a retry never advances it twice. */
-      if (!audio->lend_complete && stage != audio_stage_narrow)
+      if (!audio->lend_complete && !narrow_src)
          memcpy(own + done * fb, region, n * fb);
       written = audio->write_end(audio_st->context_audio_data, n * fb);
       if (written != (ssize_t)(n * fb))
       {
          /* Narrowing reads stable float input and has no filter state.
           * Reproduce the original span only when a retry needs it. */
-         if (stage == audio_stage_narrow)
-            stage(audio_st, own + done * fb, done, n, src);
+         if (narrow_src)
+            convert_float_to_s16((int16_t*)(own + done * fb), narrow_src,
+                  n * fb / sizeof(int16_t));
          *staged = done + n;
          return done * fb + (written > 0 ? (size_t)written : 0);
       }
@@ -4255,7 +4260,7 @@ static ssize_t audio_driver_stage_write(audio_driver_state_t *audio_st,
 }
 
 /* The stages. @src is the stereo, or what the stage reads in its place. */
-static void audio_stage_upmix_s16(audio_driver_state_t *audio_st, void *dst,
+static const float *audio_stage_upmix_s16(audio_driver_state_t *audio_st, void *dst,
       size_t first, size_t n, const void *src)
 {
    const audio_stage_upmix_src_t *u = (const audio_stage_upmix_src_t*)src;
@@ -4263,9 +4268,10 @@ static void audio_stage_upmix_s16(audio_driver_state_t *audio_st, void *dst,
          (const int16_t*)u->in + first * 2, n);
    if (u->merge)
       audio_driver_extra_merge_s16(audio_st, (int16_t*)dst, first, n);
+   return NULL;
 }
 
-static void audio_stage_upmix_f32(audio_driver_state_t *audio_st, void *dst,
+static const float *audio_stage_upmix_f32(audio_driver_state_t *audio_st, void *dst,
       size_t first, size_t n, const void *src)
 {
    const audio_stage_upmix_src_t *u = (const audio_stage_upmix_src_t*)src;
@@ -4273,32 +4279,36 @@ static void audio_stage_upmix_f32(audio_driver_state_t *audio_st, void *dst,
          (const float*)u->in + first * 2, n);
    if (u->merge)
       audio_driver_extra_merge_f32(audio_st, (float*)dst, first, n);
+   return NULL;
 }
 
 /* a float mix into an int16 device: upmixed in upmix_buf, narrowed */
-static void audio_stage_upmix_f32_s16(audio_driver_state_t *audio_st,
+static const float *audio_stage_upmix_f32_s16(audio_driver_state_t *audio_st,
       void *dst, size_t first, size_t n, const void *src)
 {
    float *wide = audio_st->upmix_buf + first * audio_st->out_channels;
    audio_stage_upmix_f32(audio_st, wide, first, n, src);
    convert_float_to_s16((int16_t*)dst, wide, n * audio_st->out_channels);
+   return wide;
 }
 
 /* @src the virtual 5.1 */
-static void audio_stage_binaural_f32(audio_driver_state_t *audio_st,
+static const float *audio_stage_binaural_f32(audio_driver_state_t *audio_st,
       void *dst, size_t first, size_t n, const void *src)
 {
    audio_binaural_process(&audio_st->binaural, (float*)dst,
          (const float*)src + first * 6, n);
+   return NULL;
 }
 
-static void audio_stage_binaural_s16(audio_driver_state_t *audio_st,
+static const float *audio_stage_binaural_s16(audio_driver_state_t *audio_st,
       void *dst, size_t first, size_t n, const void *src)
 {
    float *ears = audio_st->upmix_buf + first * 2;
    audio_binaural_process(&audio_st->binaural, ears,
          (const float*)src + first * 6, n);
    convert_float_to_s16((int16_t*)dst, ears, n * 2);
+   return ears;
 }
 
 static ssize_t audio_driver_write_frames(audio_driver_state_t *audio_st,

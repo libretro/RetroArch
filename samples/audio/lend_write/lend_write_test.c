@@ -486,6 +486,14 @@ int main(void)
       compare_case(what, false, 48000, 0, false);
       snprintf(what, sizeof(what), "%s5.1 device, short spans", threaded ? "" : "inline, ");
       compare_case(what, true,  32000, 64, true);
+      core_float = true;
+      commit_limit = 24;
+      compare_case("5.1 float mix to s16, partially committed span",
+            false, 32000, 480, true);
+      if (!write_calls || !end_calls)
+         failures++;
+      commit_limit = 0;
+      core_float = false;
       dev_layout = AUDIO_LAYOUT_STEREO;
       virtual_surround = true;
       snprintf(what, sizeof(what), "%sheadphone surround, float", threaded ? "" : "inline, ");
