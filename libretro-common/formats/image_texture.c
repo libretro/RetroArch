@@ -816,13 +816,10 @@ void image_texture_narrow_10bit(struct texture_image *img)
    img->pix10 = false;
 }
 
-/* See image.h. The scratch is four source rows, not the image: the rows a tile
- * band overwrites are copied out before it is written, which is what
- * makes it safe to source from the destination. The source pitch is
- * taken from the unmasked width and the tile width from the masked
- * one, so where the width is not a multiple of four the writes trail
- * the reads rather than running ahead of them. False, with @img
- * untouched, when the scratch cannot be had. */
+/* Save the first three rows, then tile the fourth in place first.
+ * After k tiles we wrote at most 32*k halfwords. The next fourth-row
+ * input starts at or beyond 24*tiles + 8*k, so no later tile is hit.
+ * Rounding the width down only increases this separation. */
 bool image_texture_tile_gx(struct texture_image *img)
 {
    unsigned src_pitch, width2, i;
@@ -834,7 +831,7 @@ bool image_texture_tile_gx(struct texture_image *img)
       return false;
 
    src_pitch = (unsigned)(((size_t)img->width * sizeof(uint32_t)) >> 1);
-   bandsz    = (size_t)src_pitch * 4 * sizeof(uint16_t);
+   bandsz    = (size_t)src_pitch * 3 * sizeof(uint16_t);
    if (!(band = (uint16_t*)malloc(bandsz)))
       return false;
 
@@ -845,28 +842,29 @@ bool image_texture_tile_gx(struct texture_image *img)
 
    for (i = 0; i < img->height; i += 4, dst += 4 * width2)
    {
-      const uint16_t *src = band;
+      const uint16_t *src = (const uint16_t*)img->pixels + (size_t)i * src_pitch;
       unsigned row;
 
-      memcpy(band, (const uint16_t*)img->pixels + (size_t)i * src_pitch,
-            bandsz);
-
-      for (row = 0; row < 4; row++, src += src_pitch)
+      memcpy(band, src, bandsz);
+      for (row = 4; row-- > 0; )
       {
          unsigned x;
-         unsigned off           = row * 4;
-         const uint16_t *s      = src;
-         uint16_t       *d      = dst;
+         unsigned off      = row * 4;
+         const uint16_t *s = (row == 3 ? src : band) + (size_t)row * src_pitch;
+         uint16_t *d       = dst;
          for (x = 0; x < width2 >> 3; x++, s += 8, d += 32)
          {
-            d[ 0 + off] = s[0];
-            d[16 + off] = s[1];
-            d[ 1 + off] = s[2];
-            d[17 + off] = s[3];
-            d[ 2 + off] = s[4];
-            d[18 + off] = s[5];
-            d[ 3 + off] = s[6];
-            d[19 + off] = s[7];
+            /* The last tile can overlap its own input. Load it first. */
+            uint16_t ar0 = s[0], gb0 = s[1], ar1 = s[2], gb1 = s[3];
+            uint16_t ar2 = s[4], gb2 = s[5], ar3 = s[6], gb3 = s[7];
+            d[ 0 + off] = ar0;
+            d[16 + off] = gb0;
+            d[ 1 + off] = ar1;
+            d[17 + off] = gb1;
+            d[ 2 + off] = ar2;
+            d[18 + off] = gb2;
+            d[ 3 + off] = ar3;
+            d[19 + off] = gb3;
          }
       }
    }
