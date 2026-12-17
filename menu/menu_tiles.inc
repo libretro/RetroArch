@@ -1080,7 +1080,7 @@ static const menu_tiles_theme_t menu_tiles_default_theme = {
    0x181A1E, 0x252A31, 0x284C60, 0x31383E, 0x79E1DB, 0x79E1DB,
    0x304655, 0x226E76, 0xFFFFFF,
    0xFFFFFFFF, 0xBFD5E6FF, 0xFFFFFFFF, 0xFFFFFFFF, 0xBFD5E6FF, 0xBFD5E6FF,
-   NULL, NULL, NULL, 0, 0, 0
+   NULL, NULL, NULL, 0, 0, 0, 0
 };
 
 /* The list button is drawn later in the same render pass. */
@@ -1711,7 +1711,28 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
          gfx_thumbnail_draw(info->userdata,info->dims,&tiles_art[slot],
                x+size/5,top+size/3,VIDEO_SCALE_PACK(size*3/5,size*5/12),
                GFX_THUMBNAIL_ALIGN_CENTRE,1,1,NULL);
-      if (tile->movie && !texture)
+      if (tile->movie && preview && theme->play_icon && theme->icon_backplate)
+      {
+         /* Anchor to the fitted poster, including portrait and letterboxed
+          * videos. The play icon has a transparent triangle at its centre. */
+         uintptr_t mask = theme->icon_backplate, play = theme->play_icon;
+         int width = stacked ? tw : size;
+         int left = stacked ? tx : x;
+         int diameter, margin;
+         float pw, ph;
+         int bx, by;
+         gfx_thumbnail_get_draw_dimensions(&tiles_art[slot],
+               VIDEO_SCALE_PACK(width,size),1.0f,&pw,&ph);
+         diameter = MAX(14, MIN(unit/2, (int)MIN(pw,ph)*2/3));
+         margin = MAX(1, diameter/10);
+         bx = left + (width+(int)pw)/2 - diameter - margin;
+         by = top + (size+(int)ph)/2 - diameter - margin;
+         bx = MAX(left,bx);
+         by = MAX(top,by);
+         menu_tile_quad(info,bx,by,diameter,diameter,0x101418,0.90f,&mask);
+         menu_tile_quad(info,bx,by,diameter,diameter,0xFFFFFF,1.0f,&play);
+      }
+      else if (tile->movie && !texture)
       {
          /* Mark videos even while a poster is pending or unavailable. */
          int d = MAX(1, MIN(size/3, unit/2)/10);

@@ -16,6 +16,7 @@ typedef struct menu_tiles_theme
    uintptr_t search_icon;
    uintptr_t clear_icon;
    uintptr_t icon_backplate;
+   uintptr_t play_icon;
 } menu_tiles_theme_t;
 
 void menu_tiles_list_header(int x, int y, int width, int height);
