@@ -3548,6 +3548,8 @@ static bool wdmks_start(void *data, bool is_shutdown)
 #ifdef HAVE_THREADS
    if (w->stream.looped && !w->rt_thread)
    {
+      if (w->rt_presentation)
+         retro_atomic_store_release_64(&w->rt_frames_pub, 0);
       retro_atomic_store_release_int(&w->rt_run, 1);
       if (!(w->rt_thread = sthread_create(wdmks_rt_refill_thread, w)))
          retro_atomic_store_release_int(&w->rt_run, 0);

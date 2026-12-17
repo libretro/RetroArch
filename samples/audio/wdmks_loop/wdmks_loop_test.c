@@ -1365,6 +1365,21 @@ static void run_presentation_gap(bool threaded)
    device_position[0] = device_position[1] = 0;
    report_position = false;
    w.rt_thread = NULL;
+   if (threaded)
+   {
+      w.rt_clock_probed = true;
+      w.rt_event = CreateEvent(NULL, FALSE, FALSE, NULL);
+      check(w.rt_event != NULL, "restart notification event created");
+      if (w.rt_event)
+      {
+         check(wdmks_stop(&w) && wdmks_start(&w, false) && w.rt_thread,
+               "presentation stream restarts with a refill thread");
+         check(wdmks_frames_consumed(&w) == 0,
+               "restarted thread holds zero until its first valid presentation sample");
+         wdmks_stop(&w);
+         CloseHandle(w.rt_event);
+      }
+   }
    loop_teardown(&w);
 }
 
