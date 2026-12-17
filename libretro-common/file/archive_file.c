@@ -273,6 +273,7 @@ int file_archive_parse_file_iterate(
    if (!state)
       return -1;
 
+   state->borrowed_name = NULL;
    switch (state->type)
    {
       case ARCHIVE_TRANSFER_NONE:

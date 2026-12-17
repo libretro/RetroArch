@@ -312,7 +312,10 @@ static int rar_parse_file_iterate_step(void *context,
       /* The member reader consumes the archive-owned name directly.
        * Listings still publish the current path to callers. */
       const char *name = entry->name;
-      if (file_cb != rar_file_decompressed)
+      if (!file_cb && ctx->state->borrow_name
+            && strlen(name) < sizeof(userdata->current_file_path))
+         ctx->state->borrowed_name = name;
+      else if (file_cb != rar_file_decompressed)
       {
          strlcpy(userdata->current_file_path, name,
                sizeof(userdata->current_file_path));

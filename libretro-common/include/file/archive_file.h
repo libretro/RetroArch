@@ -117,6 +117,10 @@ typedef struct file_archive_transfer
    /* The zip's end record carries a TorrentZip comment.  Set by the zip
     * reader when it opens the archive, false for any other. */
    bool     torrentzip;
+   /* Opt in for callback-free iteration. Use current_file_path when
+    * borrowed_name is NULL. Consume the name before advancing or closing. */
+   bool     borrow_name;
+   const char *borrowed_name;
 } file_archive_transfer_t;
 
 typedef struct

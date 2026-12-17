@@ -62,6 +62,31 @@ static void archive_path(char *s, size_t len, const char *dir,
    }
 }
 
+static void check_borrowed_name(const char *dir)
+{
+   char path[2048];
+   struct archive_extract_userdata userdata;
+   file_archive_transfer_t state;
+   bool returnerr = false;
+   memset(&state, 0, sizeof(state));
+   memset(&userdata, 0, sizeof(userdata));
+   archive_path(path, sizeof(path), dir, "rar5_compressed.rar", NULL);
+   state.type        = ARCHIVE_TRANSFER_INIT;
+   state.borrow_name = true;
+   file_archive_parse_file_iterate(&state, &returnerr, path, NULL,
+         NULL, &userdata);
+   file_archive_parse_file_iterate(&state, &returnerr, path, NULL,
+         NULL, &userdata);
+   if (!state.borrowed_name || strcmp(state.borrowed_name, "test.bin")
+         || userdata.current_file_path[0])
+      fail("borrowed member name", path);
+   file_archive_parse_file_iterate(&state, &returnerr, path, NULL,
+         NULL, &userdata);
+   if (state.borrowed_name)
+      fail("stale member name", path);
+   file_archive_parse_file_iterate_stop(&state);
+}
+
 static void check_paths(void)
 {
    const char *p = "roms/set.rar#dir/game.bin";
@@ -269,6 +294,7 @@ int main(int argc, char *argv[])
 
    check_paths();
    check_list(dir);
+   check_borrowed_name(dir);
    check_read(dir, "compress_best.rar", "testdir/test.txt", 20, 0xbec8a242u);
    check_read(dir, "compress_best.rar", "LibarchiveAddingTest.html", 20111, 0x5e05a663u);
    check_read(dir, "rar5_compressed.rar", "test.bin", 1200, 0x7cca70cdu);

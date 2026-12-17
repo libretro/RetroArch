@@ -1498,6 +1498,7 @@ static scan_members_t *task_database_members_read(const char *path)
       m->names = m->first_name;
       w->state.type      = ARCHIVE_TRANSFER_INIT;
       w->state.name_dirs = true;
+      w->state.borrow_name = true;
       file_archive_parse_file_iterate(&w->state, &returnerr, path, NULL,
             NULL, &w->userdata);
       ok = (w->state.type == ARCHIVE_TRANSFER_ITERATE);
@@ -1525,6 +1526,8 @@ static scan_members_t *task_database_members_read(const char *path)
          ok = (w->state.type != ARCHIVE_TRANSFER_DEINIT_ERROR);
          break;
       }
+      if (w->state.borrowed_name)
+         name = w->state.borrowed_name;
       len = strlen(name);
       /* With name_dirs a folder ends in '/'; rar leaves a member it
        * cannot unpack unnamed: the set may not be all here. */
