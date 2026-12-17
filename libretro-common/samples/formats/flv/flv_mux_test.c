@@ -440,6 +440,127 @@ static size_t hevc_test_sets(unsigned char *data, unsigned layers, unsigned dept
    return used + 6;
 }
 
+static void single_annexb(bool hevc_codec, unsigned prefix, bool composition)
+{
+   unsigned char sets[256], packet[32], original[32], lengths[16];
+   unsigned char actual[64], expected[64];
+   rflv_config_t c = config(), ref_config;
+   rflv_mux_t *m, *ref;
+   rflv_tag_t tag, again;
+   const rflv_span_t *spans;
+   size_t count, i, used, body, a, b;
+   unsigned round, limit, codec_header = hevc_codec && composition ? 8 : 5;
+   static const unsigned char avc_sets[] =
+      { 0, 0, 0, 1, 103, 66, 0, 30, 0, 0, 1, 104 };
+   c.asc = NULL; c.asc_size = c.audio_timescale = 0;
+   c.avcc = hevc_codec ? sets : avc_sets;
+   c.avcc_size = hevc_codec ? hevc_test_sets(sets, 0, 0) : sizeof(avc_sets);
+   m = hevc_codec ? rflv_mux_new_hevc_annexb(&c) : rflv_mux_new_annexb(&c);
+   assert(m && rflv_mux_release(m) && rflv_mux_get_tag(m, &tag));
+   ref_config = c; ref_config.avcc = tag.spans[1].data;
+   ref_config.avcc_size = tag.spans[1].size;
+   ref = hevc_codec ? rflv_mux_new_hevc(&ref_config) : rflv_mux_new(&ref_config);
+   assert(ref && rflv_mux_release(ref) && rflv_mux_release(ref));
+   assert(rflv_mux_release(m));
+   /* Switch single -> multiple -> single without retaining stale spans. */
+   for (round = 0; round < 3; round++)
+   {
+      uint64_t dts = (uint64_t)round * 9000;
+      uint64_t pts = dts + (composition ? 90 : 0);
+      memset(packet, 0, sizeof(packet));
+      packet[prefix - 1] = 1;
+      packet[prefix] = hevc_codec ? 38 : 101;
+      packet[prefix + 1] = hevc_codec ? 1 : 136;
+      packet[prefix + 2] = 153;
+      memcpy(lengths, "\0\0\0\3", 4);
+      memcpy(lengths + 4, packet + prefix, 3);
+      used = prefix + 3; body = 7;
+      if (round == 1)
+      {
+         packet[used + prefix - 1] = 1;
+         packet[used + prefix] = hevc_codec ? 78 : 6;
+         packet[used + prefix + 1] = 1;
+         memcpy(lengths + body, "\0\0\0\2", 4);
+         memcpy(lengths + body + 4, packet + used + prefix, 2);
+         used += prefix + 2; body += 6;
+      }
+      used += 2; /* trailing Annex B zero bytes do not belong to a NAL */
+      memcpy(original, packet, sizeof(packet));
+      assert(rflv_mux_push_annexb(m, packet, used, dts, pts, true) == RFLV_PROGRESS);
+      assert(rflv_mux_push(ref, 1, lengths, body, dts, pts, true) == RFLV_PROGRESS);
+      for (i = 0; i < (round == 1 ? 2u : 1u); i++)
+      {
+         assert(rflv_mux_step(m) == RFLV_PROGRESS);
+         assert(rflv_mux_step(ref) == RFLV_PROGRESS);
+      }
+      assert(rflv_mux_step(m) == RFLV_PACKET && rflv_mux_step(ref) == RFLV_PACKET);
+      assert(rflv_mux_get_tag(m, &tag));
+      if (round != 1)
+      {
+         assert(tag.spans[1].data == packet + prefix && tag.spans[1].size == 3);
+         assert(tag.spans[0].size == codec_header + 4);
+         assert(be((const unsigned char*)tag.spans[0].data + codec_header, 4) == 3);
+      }
+      else
+      {
+         assert(tag.spans[1].data != packet + prefix && tag.spans[1].size == body);
+         assert(tag.spans[0].size == codec_header);
+      }
+      assert(rflv_mux_get_tag(m, &again) && again.spans[1].data == tag.spans[1].data);
+      assert(rflv_mux_push_annexb(m, packet, used, dts, pts, true) == RFLV_BUSY);
+      assert(!memcmp(packet, original, sizeof(packet)));
+      a = b = 0;
+      assert(rflv_mux_get(m, &spans, &count) && count == 3);
+      for (i = 0; i < count; i++)
+      {
+         assert(a + spans[i].size <= sizeof(actual));
+         memcpy(actual + a, spans[i].data, spans[i].size); a += spans[i].size;
+      }
+      assert(rflv_mux_get(ref, &spans, &count) && count == 3);
+      for (i = 0; i < count; i++)
+      {
+         assert(b + spans[i].size <= sizeof(expected));
+         memcpy(expected + b, spans[i].data, spans[i].size); b += spans[i].size;
+      }
+      assert(a == b && !memcmp(actual, expected, a));
+      assert(rflv_mux_release(m) && rflv_mux_release(ref));
+      assert(!rflv_mux_get_tag(m, &tag));
+   }
+   packet[prefix] |= 0x80;
+   assert(rflv_mux_push_annexb(m, packet, prefix + 3, 27000, 27000, true) == RFLV_PROGRESS);
+   assert(rflv_mux_step(m) == RFLV_ERROR && rflv_mux_step(m) == RFLV_ERROR);
+   assert(!rflv_mux_get_tag(m, &tag));
+   packet[prefix] &= 0x7f;
+   rflv_mux_free(m); rflv_mux_free(ref);
+   /* Three-byte input can fit while its four-byte length cannot. */
+   for (limit = 6; limit <= 7; limit++)
+   {
+      c.max_packet_size = limit;
+      m = hevc_codec ? rflv_mux_new_hevc_annexb(&c) : rflv_mux_new_annexb(&c);
+      assert(m && rflv_mux_release(m) && rflv_mux_release(m));
+      if (prefix + 3 > limit)
+         assert(rflv_mux_push_annexb(m, packet, prefix + 3, 0, 0, true) == RFLV_ERROR);
+      else
+      {
+         assert(rflv_mux_push_annexb(m, packet, prefix + 3, 0, 0, true) == RFLV_PROGRESS);
+         if (limit == 6) assert(rflv_mux_step(m) == RFLV_ERROR);
+         else
+         {
+            assert(rflv_mux_step(m) == RFLV_PROGRESS && rflv_mux_step(m) == RFLV_PACKET);
+            assert(rflv_mux_get_tag(m, &tag) && tag.spans[1].data == packet + prefix);
+            if (hevc_codec)
+            {
+               assert(rflv_mux_release(m)); packet[prefix + 1] = 0;
+               assert(rflv_mux_push_annexb(m, packet, prefix + 3, 9000, 9000, true) == RFLV_PROGRESS);
+               assert(rflv_mux_step(m) == RFLV_ERROR && !rflv_mux_get_tag(m, &tag));
+               packet[prefix + 1] = 1;
+            }
+         }
+      }
+      rflv_mux_free(m);
+   }
+}
+
 static void hevc_annexb(void)
 {
    unsigned char sets[256];
@@ -579,6 +700,8 @@ int main(void)
    annexb();
    hevc();
    hevc_annexb();
+   single_annexb(false, 3, false); single_annexb(false, 4, true);
+   single_annexb(true, 3, false); single_annexb(true, 4, true);
    av1();
    puts("PASS: FLV framing, borrowed packets, clocks, admission and teardown");
    return 0;

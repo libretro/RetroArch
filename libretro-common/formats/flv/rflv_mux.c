@@ -49,6 +49,7 @@ struct rflv_mux
    rav1_sequence_t *av1_sequence;
    rav1_config_t av1_config;
    const uint8_t *input;
+   const uint8_t *single_nal; /* aliases input until output release */
    size_t avcc_size, asc_size, limit, size, offset, span_count;
    size_t converted_size;
    size_t metadata_size;
@@ -56,7 +57,7 @@ struct rflv_mux
    int32_t composition;
    unsigned timescale[2], track;
    enum flv_output output;
-   uint8_t prefix[19], suffix[4];
+   uint8_t prefix[23], suffix[4];
    bool pending, scanning, failed, finished, seen[2], keyframe, vcl, idr;
    bool annexb, hevc, av1;
 };
@@ -798,6 +799,7 @@ int rflv_mux_push(rflv_mux_t *m, unsigned track, const void *data,
       return RFLV_ERROR;
    m->track = track;
    m->input = (const uint8_t*)data;
+   m->single_nal = NULL;
    m->size = size;
    m->offset = 0;
    m->input_dts = dts;
@@ -848,6 +850,16 @@ int rflv_mux_step(rflv_mux_t *m)
       flv_tag(m, 1, m->annexb ? m->converted : m->input,
             m->annexb ? m->converted_size : m->size,
             m->timestamp, m->composition, m->keyframe, false);
+      if (m->single_nal)
+      {
+         /* One NAL needs only a synthesized length, not a payload copy.
+          * The input owner already retains these bytes until release. */
+         flv_uint(m->prefix + m->spans[0].size,
+               (uint32_t)(m->converted_size - 4), 4);
+         m->spans[0].size += 4;
+         m->spans[1].data = m->single_nal;
+         m->spans[1].size -= 4;
+      }
       return RFLV_PACKET;
    }
    if (m->av1)
@@ -876,8 +888,13 @@ int rflv_mux_step(rflv_mux_t *m)
             || m->limit - m->converted_size < 4
             || size > m->limit - m->converted_size - 4)
          goto failed;
-      flv_uint(m->converted + m->converted_size, (uint32_t)size, 4);
-      memcpy(m->converted + m->converted_size + 4, nal, size);
+      if (!m->converted_size && m->offset == m->size)
+         m->single_nal = nal;
+      else
+      {
+         flv_uint(m->converted + m->converted_size, (uint32_t)size, 4);
+         memcpy(m->converted + m->converted_size + 4, nal, size);
+      }
       m->converted_size += size + 4;
    }
    else
@@ -969,6 +986,7 @@ bool rflv_mux_release(rflv_mux_t *m)
       }
       m->output = FLV_IDLE;
       m->input = NULL;
+      m->single_nal = NULL;
       m->span_count = 0;
    }
    return true;

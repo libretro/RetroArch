@@ -91,8 +91,9 @@ rflv_mux_t *rflv_mux_new_hevc_annexb(const rflv_config_t *config);
 int rflv_mux_push(rflv_mux_t *mux, unsigned track,
       const void *data, size_t size, uint64_t dts, uint64_t pts, bool keyframe);
 /* Video only, on a mux created by new_annexb/new_hevc_annexb. Native output stays
- * borrowed until release/error/free. Each step adapts one NAL into reserved
- * storage: format conversion requires a copy; ordinary push still borrows. */
+ * borrowed until release/error/free. Each step validates one NAL. A single
+ * NAL payload remains borrowed, with its length placed in the header span;
+ * multiple NALs use reserved conversion storage. Input is never modified. */
 int rflv_mux_push_annexb(rflv_mux_t *mux, const void *data, size_t size,
       uint64_t dts, uint64_t pts, bool keyframe);
 /* One NAL validation step. PACKET repeats until release; BUSY needs input. */
@@ -102,7 +103,9 @@ bool rflv_mux_get(rflv_mux_t *mux,
       const rflv_span_t **spans, size_t *count);
 /* Ready codec payload for streaming, without the file tag header/trailer.
  * False for the initial file header. Borrows last until mux output release.
- * A streaming consumer must return its borrow before releasing mux output. */
+ * A streaming consumer must return its borrow before releasing mux output.
+ * Span boundaries are not codec boundaries: the first may also contain a
+ * NAL length; consume both spans in order as one codec payload. */
 bool rflv_mux_get_tag(rflv_mux_t *mux, rflv_tag_t *tag);
 bool rflv_mux_release(rflv_mux_t *mux);
 /* Requires acknowledged output. No seek or file trailer. */
