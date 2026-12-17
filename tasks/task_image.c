@@ -597,7 +597,6 @@ static void task_image_set_free(task_image_set_t *set)
       if (!set->borrow_paths)
          free((void*)set->items[i].path);
    }
-   free(set->items);
    free(set);
 }
 
@@ -615,17 +614,16 @@ bool task_push_image_load_set(const char *const *paths,
    task_image_set_t *set;
    retro_task_t *t;
    unsigned i;
+   size_t count = n;
 
-   if (!paths || !n || !cb)
+   /* The items share the set's lifetime, including partial setup. */
+   if (!paths || !n || !cb
+         || count > ((size_t)-1 - sizeof(*set)) / sizeof(*set->items))
       return false;
-   if (!(set = (task_image_set_t*)calloc(1, sizeof(*set))))
+   if (!(set = (task_image_set_t*)calloc(1,
+               sizeof(*set) + count * sizeof(*set->items))))
       return false;
-   if (!(set->items = (task_image_set_item_t*)calloc(n,
-               sizeof(*set->items))))
-   {
-      free(set);
-      return false;
-   }
+   set->items = (task_image_set_item_t*)(set + 1);
    set->n = n;
    set->borrow_paths = (load_flags & TASK_IMAGE_LOAD_BORROW_PATHS) != 0;
    for (i = 0; i < n; i++)
