@@ -371,6 +371,18 @@ void image_loader_set_abort(image_loader_t *l,
 enum image_loader_state image_loader_step(image_loader_t *l,
       int64_t (*now)(void), int64_t deadline);
 
+#ifdef HAVE_RJPEG
+/* Drive a fresh JPEG loader over an exclusive zero-keep window.
+ * Keep the same window alive through loader teardown. RUNNING includes
+ * input waits, with one additional 64 KiB read per call at most
+ * during normal iteration. */
+struct data_transfer;
+enum image_loader_state image_loader_step_jpeg_window(image_loader_t *l,
+      struct data_transfer *dt, int64_t (*now)(void), int64_t deadline);
+/* Optional while loading. On success the caller owns the preview. */
+bool image_loader_jpeg_preview(image_loader_t *l, struct texture_image *img);
+#endif
+
 /* The decoded image, the loader's no more: @img's pixels or compressed
  * payload are the caller's to free with image_texture_free(). Only
  * after IMAGE_LOADER_DONE. */

@@ -55,7 +55,7 @@ void rjpeg_set_out_rgba(rjpeg_t *rjpeg, bool rgba);
 /* Prefix decoding support (mirrors rpng): rjpeg_set_avail declares how
  * many bytes from the buffer start are resident (monotonic, clamped to
  * the full length).  While the frontier is below the full length the
- * baseline entropy row driver yields at the frontier with
+ * entropy decoder yields at the frontier with
  * rjpeg_need_more() true instead of decoding past it, so a caller
  * feeding a growing read can raise avail and iterate again.
  * rjpeg_header_ready reports whether the resident bytes already contain
@@ -63,6 +63,15 @@ void rjpeg_set_out_rgba(rjpeg_t *rjpeg, bool rgba);
  * Never calling rjpeg_set_avail leaves the whole buffer resident. */
 void rjpeg_set_avail(rjpeg_t *rjpeg, size_t avail);
 bool rjpeg_need_more(const rjpeg_t *rjpeg);
+
+/* Progressive iteration may discard bytes below this offset while
+ * keeping the base address stable. Other modes return zero. */
+size_t rjpeg_consumed(const rjpeg_t *r);
+
+/* Coarse DC preview during progressive scans, before colour management.
+ * Query with NULL, then supply w*h pixels before resuming the decoder.
+ * Both dimensions are at most 512. */
+bool rjpeg_preview(const rjpeg_t *r, uint32_t *dst, unsigned *w, unsigned *h);
 bool rjpeg_header_ready(const uint8_t *data, size_t len);
 
 /* An image decoded straight to where its rows go, in one call, with

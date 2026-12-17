@@ -109,7 +109,9 @@ enum rjpeg_iter_state
 {
    RJPEG_ITER_PARSE_HEADER = 0,  /* SOI + markers before first SOS       */
    RJPEG_ITER_ENTROPY_ROWS,      /* MCU-row-at-a-time entropy decode      */
-   RJPEG_ITER_PROG_SCAN,         /* progressive: one scan per iteration   */
+   RJPEG_ITER_PROG_SCAN,         /* progressive: next marker or scan      */
+   RJPEG_ITER_PROG_BLOCKS,
+   RJPEG_ITER_PROG_RESTART,
    RJPEG_ITER_FINISH_PROG,       /* progressive: dequant+IDCT after scans */
    RJPEG_ITER_DONE,              /* all decoding finished                 */
    RJPEG_ITER_ERROR               /* unrecoverable error                   */
@@ -166,6 +168,9 @@ struct rjpeg
    bool                    iter_started;   /* rjpeg_start() was called        */
 
    /* Progressive finish-phase tracking (RJPEG_ITER_FINISH_PROG) */
+   int                     prog_col, prog_component, prog_block;
+   unsigned                prog_dc;
+   bool                    prog_ff;
    int                     iter_finish_comp;  /* current component index       */
    int                     iter_finish_row;   /* MCU rows inverse-transformed  */
 
@@ -943,7 +948,10 @@ static INLINE int rjpeg_extend_receive(rjpeg_jpeg *j, int n)
    rjpeg_bitbuf k;
    int sgn;
    if (j->code_bits < n)
+   {
       rjpeg_grow_buffer_unsafe(j);
+      if (j->hit_wall) return 0;
+   }
 
    /* 0 or -1 taken from the top bit, without depending on the
     * implementation-defined result of right-shifting a signed value. */
@@ -960,7 +968,10 @@ static INLINE int rjpeg_jpeg_get_bits(rjpeg_jpeg *j, int n)
 {
    rjpeg_bitbuf k;
    if (j->code_bits < n)
+   {
       rjpeg_grow_buffer_unsafe(j);
+      if (j->hit_wall) return 0;
+   }
    k              = RJPEG_LROT(j->code_buffer, n);
    j->code_buffer = k & ~(rjpeg_bitbuf)rjpeg_bmask[n];
    k             &= rjpeg_bmask[n];
@@ -972,7 +983,10 @@ static INLINE int rjpeg_jpeg_get_bit(rjpeg_jpeg *j)
 {
    rjpeg_bitbuf k;
    if (j->code_bits < 1)
+   {
       rjpeg_grow_buffer_unsafe(j);
+      if (j->hit_wall) return 0;
+   }
 
    k                = j->code_buffer;
    j->code_buffer <<= 1;
@@ -1184,6 +1198,7 @@ static int rjpeg_jpeg_decode_block_prog_ac(
          int c,r,s;
          if (j->code_bits < 16)
             rjpeg_grow_buffer_unsafe(j);
+         if (j->hit_wall) return 0;
          c = (j->code_buffer >> (RJPEG_BITBUF_BITS - FAST_BITS)) & ((1 << FAST_BITS)-1);
          r = fac[c];
          if (r)
@@ -4415,11 +4430,7 @@ static void rjpeg_process_free(struct rjpeg_process *proc)
  * For a 1920×1080 4:2:0 image that's ~120 MCU-rows, each taking
  * ~40-80 µs, well within any per-frame time budget.
  *
- * Progressive images and single-scan non-interleaved images still
- * complete in one iteration (the per-block granularity doesn't map
- * to a sensible yield point without major restructuring of the
- * coefficient storage walk).  This is acceptable because progressive
- * JPEGs are rare in RetroArch assets.
+ * Progressive scans yield at block row boundaries or after 128 blocks.
  * ----------------------------------------------------------------------- */
 
 /* Decode one MCU-row (j=mcu_row) of an interleaved baseline scan.
@@ -4535,6 +4546,8 @@ static void rjpeg_iter_init(rjpeg_t *rjpeg, rjpeg_jpeg *j)
    rjpeg->iter_state    = RJPEG_ITER_PARSE_HEADER;
    rjpeg->iter_mcu_row  = 0;
    rjpeg->iter_marker   = 0;
+   rjpeg->prog_ff = false;
+   rjpeg->prog_dc = 0;
    rjpeg->iter_started  = true;
    rjpeg->iter_output   = NULL;
    rjpeg->iter_out_row  = 0;
@@ -4592,11 +4605,16 @@ bool rjpeg_is_valid(rjpeg_t *rjpeg)
  * (BGRA, or RGBA when supports_rgba is set).
  * ----------------------------------------------------------------------- */
 
-/* Set up per-component resample state after the frame header has been
- * parsed.  hs/vs are the horizontal/vertical subsample factors relative
- * to the largest component (1 or 2 for all common JPEGs; anything else
- * falls back to the generic box resampler).  Returns 0 on allocation
- * failure. */
+static int rjpeg_is_rgb(const rjpeg_jpeg *j)
+{
+   if (j->img_n != 3 || j->jfif)
+      return 0;
+   if (j->app14_transform >= 0)
+      return !j->app14_transform;
+   return j->img_comp[0].id == 'R' && j->img_comp[1].id == 'G'
+         && j->img_comp[2].id == 'B';
+}
+
 /* The APP2 profile to sRGB, NULL when it changes nothing or cannot be
  * used.  One chunk, nearly every file, is read where it lies; more
  * are joined once, in order, and let go once the tables are made. */
@@ -4638,6 +4656,11 @@ static void rjpeg_cms_begin(rjpeg_jpeg *j)
    free(own);
 }
 
+/* Set up per-component resample state after the frame header has been
+ * parsed.  hs/vs are the horizontal/vertical subsample factors relative
+ * to the largest component (1 or 2 for all common JPEGs; anything else
+ * falls back to the generic box resampler).  Returns 0 on allocation
+ * failure. */
 static int rjpeg_resample_setup(rjpeg_jpeg *j, rjpeg_resample *res)
 {
    int k;
@@ -4646,16 +4669,7 @@ static int rjpeg_resample_setup(rjpeg_jpeg *j, rjpeg_resample *res)
     * factors and must be upsampled like any other). */
    int decode_n = j->img_n;
 
-   j->rgb = 0;
-   if (j->img_n == 3 && !j->jfif)
-   {
-      if (j->app14_transform >= 0)
-         j->rgb = (j->app14_transform == 0);
-      else
-         j->rgb =  j->img_comp[0].id == 'R'
-               &&  j->img_comp[1].id == 'G'
-               &&  j->img_comp[2].id == 'B';
-   }
+   j->rgb = rjpeg_is_rgb(j);
    rjpeg_cms_begin(j);
 
    for (k = 0; k < decode_n; ++k)
@@ -5093,6 +5107,135 @@ static int rjpeg_iterate_init_resample(rjpeg_t *rjpeg)
                             && (j)->img_comp[0].h == 1 \
                             && (j)->img_comp[0].v == 1)
 
+/* A refinement can touch all 63 AC coefficients. Checkpoint only the
+ * current block near a partial frontier, never a row or the whole scan.
+ * Even 64 pairs of 16 Huffman and 15 magnitude bits, all byte-stuffed,
+ * plus bit-reader lookahead fit inside 512 bytes. */
+static int rjpeg_prog_block(rjpeg_jpeg *j, int n, short *block)
+{
+   int ac = j->spec_start != 0;
+   int ha = j->img_comp[n].ha;
+   if (j->img_buffer_end == j->img_buffer_true_end
+         || j->img_buffer_end - j->img_buffer >= 512)
+      return ac ? rjpeg_jpeg_decode_block_prog_ac(j, block, &j->huff_ac[ha], j->fast_ac[ha])
+         : rjpeg_jpeg_decode_block_prog_dc(j, block, &j->huff_dc[j->img_comp[n].hd], n);
+   else
+   {
+      short saved[64];
+      uint8_t *at = j->img_buffer;
+      rjpeg_bitbuf bits = j->code_buffer;
+      int count = j->code_bits, eob = j->eob_run, dc = j->img_comp[n].dc_pred;
+      int nomore = j->nomore, marker = j->marker, ok;
+      size_t bytes = ac ? sizeof(saved) : sizeof(short);
+      memcpy(saved, block, bytes);
+      ok = ac ? rjpeg_jpeg_decode_block_prog_ac(j, block, &j->huff_ac[ha], j->fast_ac[ha])
+         : rjpeg_jpeg_decode_block_prog_dc(j, block, &j->huff_dc[j->img_comp[n].hd], n);
+      if (!j->hit_wall) return ok;
+      memcpy(block, saved, bytes);
+      j->img_buffer = at;
+      j->code_buffer = bits;
+      j->code_bits = count;
+      j->eob_run = eob;
+      j->img_comp[n].dc_pred = dc;
+      j->nomore = nomore;
+      j->marker = (unsigned char)marker;
+      return 0;
+   }
+}
+
+/* One block row or 128 blocks, whichever comes first. The cursor always
+ * names the next uncommitted block, including inside an interleaved MCU. */
+static bool rjpeg_progressive_step(rjpeg_t *r)
+{
+   rjpeg_jpeg *j = r->iter_j;
+   int single = j->scan_n == 1;
+   int first = j->order[0];
+   int cols = single ? (j->img_comp[first].x + 7) >> 3 : j->img_mcu_x;
+   int rows = single ? (j->img_comp[first].y + 7) >> 3 : j->img_mcu_y;
+   int budget = 128;
+   j->hit_wall = 0;
+   while (budget--)
+   {
+      int n = j->order[r->prog_component];
+      int h = single ? 1 : j->img_comp[n].h;
+      int v = single ? 1 : j->img_comp[n].v;
+      int x = r->prog_col * h + r->prog_block % h;
+      int y = r->iter_mcu_row * v + r->prog_block / h;
+      short *block = j->img_comp[n].coeff
+         + 64 * ((size_t)y * j->img_comp[n].coeff_w + x);
+      if (!rjpeg_prog_block(j, n, block))
+      {
+         if (j->hit_wall) r->need_more = true;
+         else r->iter_state = RJPEG_ITER_ERROR;
+         return false;
+      }
+      if (++r->prog_block < h*v) continue;
+      r->prog_block = 0;
+      if (++r->prog_component < j->scan_n) continue;
+      r->prog_component = 0;
+      if (++r->prog_col == cols)
+      {
+         r->prog_col = 0;
+         r->iter_mcu_row++;
+      }
+      if (r->iter_mcu_row == rows)
+      {
+         int k;
+         if (!j->spec_start)
+            for (k = 0; k < j->scan_n; k++)
+               r->prog_dc |= 1u << j->order[k];
+         r->iter_state = RJPEG_ITER_PROG_SCAN;
+         return true;
+      }
+      if (--j->todo == 0)
+      {
+         r->iter_state = RJPEG_ITER_PROG_RESTART;
+         return true;
+      }
+      if (!r->prog_col) break;
+   }
+   return true;
+}
+
+/* A marker can straddle deliveries. Keep a pending FF separately and
+ * never hand a partial length-prefixed segment to a mutating parser. */
+static int rjpeg_prog_marker(rjpeg_t *r)
+{
+   rjpeg_jpeg *j = r->iter_j;
+   unsigned budget = 4096;
+   if (j->marker != RJPEG_MARKER_NONE)
+      r->iter_marker = rjpeg_get_marker(j);
+   while (r->iter_marker == RJPEG_MARKER_NONE)
+   {
+      unsigned c;
+      if (!budget--) return 0;
+      if (RJPEG_AT_EOF(j)) goto wait;
+      c = *j->img_buffer++;
+      if (c == 255) r->prog_ff = true;
+      else if (!c) r->prog_ff = false;
+      else if (r->prog_ff)
+      {
+         r->iter_marker = c;
+         r->prog_ff = false;
+      }
+      else return -1;
+   }
+   if (r->iter_marker != JPEG_MARKER_EOI && !RJPEG_RESTART(r->iter_marker))
+   {
+      size_t left = (size_t)(j->img_buffer_end - j->img_buffer);
+      unsigned len;
+      if (left < 2) goto wait;
+      len = (j->img_buffer[0] << 8) | j->img_buffer[1];
+      if (len < 2) return -1;
+      if (len > left) goto wait;
+   }
+   return 1;
+wait:
+   if (j->img_buffer_end == j->img_buffer_true_end) return -1;
+   r->need_more = true;
+   return 0;
+}
+
 bool rjpeg_iterate_image(rjpeg_t *rjpeg)
 {
    rjpeg_jpeg *j;
@@ -5136,11 +5279,6 @@ bool rjpeg_iterate_image(rjpeg_t *rjpeg)
          /* Get the first marker after the header */
          rjpeg->iter_marker = rjpeg_get_marker(j);
 
-         /* For progressive: transition to per-scan iterative decode.
-          * Each call to rjpeg_iterate_image in RJPEG_ITER_PROG_SCAN
-          * processes one SOS scan, yielding between scans.  After all
-          * scans complete, RJPEG_ITER_FINISH_PROG runs the fused
-          * dequant+IDCT one component-row at a time. */
          if (j->progressive)
          {
             rjpeg->iter_state  = RJPEG_ITER_PROG_SCAN;
@@ -5174,7 +5312,7 @@ bool rjpeg_iterate_image(rjpeg_t *rjpeg)
          rjpeg->iter_mcu_row = 0;
 
          /* For non-interleaved single-component scans, fall back
-          * to the monolithic path (same rationale as progressive): a
+          * to the monolithic path. A
           * single-component scan uses the non-interleaved MCU geometry
           * (one block per MCU) that the per-MCU-row driver does not
           * speak.  The monolithic parser writes whole-plane addresses,
@@ -5490,37 +5628,24 @@ bool rjpeg_iterate_image(rjpeg_t *rjpeg)
          return true; /* more MCU rows remain */
       }
 
-      /* -----------------------------------------------------------
-       * Progressive scan-at-a-time iteration
-       *
-       * Each call processes markers until the next SOS, runs one
-       * complete entropy scan, then yields.  A typical progressive
-       * JPEG has 6-10 scans; each scan at 1080p takes ~0.5-2 ms,
-       * giving the task scheduler regular yield points.
-       *
-       * After the last scan (EOI reached), we transition to
-       * RJPEG_ITER_FINISH_PROG for the dequant+IDCT phase.
-       * ----------------------------------------------------------- */
+      case RJPEG_ITER_PROG_BLOCKS:
+         return rjpeg_progressive_step(rjpeg);
+
+      case RJPEG_ITER_PROG_RESTART:
       case RJPEG_ITER_PROG_SCAN:
       {
+         int status = rjpeg_prog_marker(rjpeg);
          int m = rjpeg->iter_marker;
-
-         /* Consume non-SOS markers (DHT, DQT, etc. between scans) */
-         while (m != JPEG_MARKER_SOS && m != JPEG_MARKER_EOI)
+         if (!status) return !rjpeg->need_more;
+         if (status < 0) goto prog_error;
+         rjpeg->iter_marker = RJPEG_MARKER_NONE;
+         if (rjpeg->iter_state == RJPEG_ITER_PROG_RESTART)
          {
-            if (RJPEG_AT_EOF(j))
-            {
-               rjpeg->iter_state = RJPEG_ITER_ERROR;
-               return false;
-            }
-            if (!rjpeg_process_marker(j, m))
-            {
-               rjpeg->iter_state = RJPEG_ITER_ERROR;
-               return false;
-            }
-            m = rjpeg_get_marker(j);
+            if (!RJPEG_RESTART(m)) goto prog_error;
+            rjpeg_jpeg_reset(j);
+            rjpeg->iter_state = RJPEG_ITER_PROG_BLOCKS;
+            return true;
          }
-
          if (m == JPEG_MARKER_EOI)
          {
             if (!rjpeg_has_quantization_tables(j))
@@ -5544,59 +5669,21 @@ bool rjpeg_iterate_image(rjpeg_t *rjpeg)
             return true;
          }
 
-         /* Safety net: this path decodes a whole scan in one pass with
-          * no resident-frontier awareness, so it must never run over a
-          * partial buffer.  rjpeg_header_ready already declines
-          * progressive files from early start, so a caller feeding a
-          * prefix does not get here; if one ever does, fail the load
-          * rather than decode un-arrived bytes.  (The state is not
-          * re-entrant mid-setup, so yielding for more would resume on
-          * an already-consumed marker - erroring is the honest
-          * outcome.) */
-         if (j->img_buffer_end < j->img_buffer_true_end)
+         if (m != JPEG_MARKER_SOS)
          {
-            rjpeg->iter_state = RJPEG_ITER_ERROR;
-            return false;
+            if (!rjpeg_process_marker(j, m)) goto prog_error;
+            return true;
          }
-
-         /* Process this SOS scan */
-         if (!rjpeg_process_scan_header(j))
-         {
-            rjpeg->iter_state = RJPEG_ITER_ERROR;
-            return false;
-         }
-         if (!rjpeg_parse_entropy_coded_data(j))
-         {
-            rjpeg->iter_state = RJPEG_ITER_ERROR;
-            return false;
-         }
-
-         /* Handle trailing padding/junk after entropy data */
-         if (j->marker == RJPEG_MARKER_NONE)
-         {
-            uint8_t *p   = j->img_buffer;
-            uint8_t *end = j->img_buffer_end;
-            while (p < end)
-            {
-               uint8_t x = *p++;
-               if (x == 0xFF && p < end)
-               {
-                  uint8_t c = *p++;
-                  if (c != 0) { j->marker = c; break; }
-               }
-               else if (x != 0)
-               {
-                  j->img_buffer = p;
-                  rjpeg->iter_state = RJPEG_ITER_ERROR;
-                  return false;
-               }
-            }
-            j->img_buffer = p;
-         }
-
-         /* Fetch the next marker for the next iteration */
-         rjpeg->iter_marker = rjpeg_get_marker(j);
-         return true; /* more scans may follow */
+         if (!rjpeg_process_scan_header(j) || (j->scan_n > 1 && j->spec_start))
+            goto prog_error;
+         rjpeg_jpeg_reset(j);
+         rjpeg->iter_mcu_row = 0;
+         rjpeg->prog_col = rjpeg->prog_component = rjpeg->prog_block = 0;
+         rjpeg->iter_state = RJPEG_ITER_PROG_BLOCKS;
+         return true;
+prog_error:
+         rjpeg->iter_state = RJPEG_ITER_ERROR;
+         return false;
       }
 
       /* -----------------------------------------------------------
@@ -5971,7 +6058,7 @@ bool rjpeg_set_buf_ptr(rjpeg_t *rjpeg, void *data, size_t len)
 
 /* Prefix decoding: declare how many bytes from buff_data are resident.
  * Monotonic, clamped to buff_len.  While the resident frontier is below
- * buff_len, the baseline entropy row driver yields at the frontier with
+ * buff_len, the entropy decoder yields at the frontier with
  * rjpeg_need_more() true instead of decoding past it; raise avail and
  * iterate again.  Never calling this leaves the whole buffer resident
  * (classic behaviour). */
@@ -6001,6 +6088,65 @@ bool rjpeg_need_more(const rjpeg_t *rjpeg)
    return rjpeg ? rjpeg->need_more : false;
 }
 
+size_t rjpeg_consumed(const rjpeg_t *r)
+{
+   const rjpeg_jpeg *j;
+   const uint8_t *at;
+   unsigned i;
+   if (!r || !r->iter_started || !(j = r->iter_j) || !j->progressive)
+      return 0;
+   at = j->img_buffer;
+   /* Profile assembly still borrows these segments until resampling. */
+   for (i = 0; i < j->icc_count; i++)
+      if (j->icc_at[i] && j->icc_at[i] < at)
+         at = j->icc_at[i];
+   return (size_t)(at - j->img_buffer_original);
+}
+
+bool rjpeg_preview(const rjpeg_t *r, uint32_t *dst, unsigned *w, unsigned *h)
+{
+   const rjpeg_jpeg *j;
+   unsigned x, y, step = 1;
+   int rgb;
+   if (!r || !w || !h || !(j = r->iter_j)
+         || (r->iter_state != RJPEG_ITER_PROG_SCAN
+            && r->iter_state != RJPEG_ITER_PROG_BLOCKS
+            && r->iter_state != RJPEG_ITER_PROG_RESTART)
+         || (j->img_n != 1 && j->img_n != 3)
+         || r->prog_dc != (1u << j->img_n) - 1
+         || (!j->spec_start && r->iter_state != RJPEG_ITER_PROG_SCAN)
+         || !rjpeg_has_quantization_tables(j))
+      return false;
+   while (j->img_x > 4096 * step || j->img_y > 4096 * step)
+      step *= 2;
+   *w = (j->img_x + 8 * step - 1) / (8 * step);
+   *h = (j->img_y + 8 * step - 1) / (8 * step);
+   if (!dst) return true;
+   rgb = rjpeg_is_rgb(j);
+   for (y = 0; y < *h; y++)
+      for (x = 0; x < *w; x++, dst++)
+      {
+         int n;
+         uint8_t c[3];
+         for (n = 0; n < j->img_n; n++)
+         {
+            unsigned bx = x * step * j->img_comp[n].h / j->img_h_max;
+            unsigned by = y * step * j->img_comp[n].v / j->img_v_max;
+            size_t i = (size_t)by * j->img_comp[n].coeff_w + bx;
+            int dc = j->img_comp[n].coeff[64 * i];
+            c[n] = rjpeg_clamp(128 + ((dc * j->dequant[j->img_comp[n].tq][0] + 4) >> 3));
+         }
+         if (j->img_n == 1)
+            *dst = 0xff000000u | c[0] * 0x010101u;
+         else if (rgb)
+            *dst = 0xff000000u | c[r->supports_rgba ? 0 : 2]
+                  | (c[1] << 8) | (c[r->supports_rgba ? 2 : 0] << 16);
+         else
+            rjpeg_YCbCr_to_RGB_row((uint8_t*)dst, c, c+1, c+2, 1, 4, r->supports_rgba);
+      }
+   return true;
+}
+
 /* Prefix early-start gate: return true once the resident bytes contain
  * the whole JPEG header - SOI through the SOS marker and its segment -
  * so the one-shot header parse in rjpeg_start/iterate can run without
@@ -6010,6 +6156,7 @@ bool rjpeg_need_more(const rjpeg_t *rjpeg)
  * growing frontier.  Cheap scan, no allocation, no decode. */
 bool rjpeg_header_ready(const uint8_t *data, size_t len)
 {
+   bool progressive = false;
    size_t p = 0;
    if (!data || len < 2)
       return false;
@@ -6031,16 +6178,7 @@ bool rjpeg_header_ready(const uint8_t *data, size_t len)
       if (p >= len)
          return false;
       marker = data[p++];
-      /* SOF2 is a progressive frame.  Its scans are decoded whole by
-       * rjpeg_parse_entropy_coded_data, which has no resident-frontier
-       * awareness, and the surrounding marker walk is not re-entrant -
-       * yielding mid-setup leaves iter_marker on an already-consumed
-       * segment.  Decline the early start so a progressive file loads
-       * whole-buffer, exactly as it did before prefix decoding existed.
-       * Baseline (SOF0/SOF1) is unaffected: its MCU-row driver
-       * checkpoints and rolls back at the wall. */
-      if (marker == 0xC2)
-         return false;
+      if (marker == 0xC2) progressive = true;
       if (marker == JPEG_MARKER_SOS)
       {
          /* SOS: the scan header (its 2-byte length plus that many
@@ -6058,14 +6196,8 @@ bool rjpeg_header_ready(const uint8_t *data, size_t len)
             return false;
          if (p + sos_len > len)          /* whole scan header resident? */
             return false;
-         /* Prefix decoding only supports interleaved multi-component
-          * scans, which decode one MCU row per iterate call with
-          * checkpoint/rollback.  Single-component (e.g. grayscale)
-          * scans go through the monolithic entropy path, which has no
-          * resident-frontier awareness: decline the early start so they
-          * load whole-buffer as before.  The SOS component count is the
-          * byte right after the 2-byte length. */
-         if (p + 2 < len && data[p + 2] <= 1)
+         /* Progressive single-component scans have a block cursor. */
+         if (!progressive && p + 2 < len && data[p + 2] <= 1)
             return false;
          return true;
       }

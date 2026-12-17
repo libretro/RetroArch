@@ -570,6 +570,15 @@ static void test_frontier_sweep(void)
          if (!(pok && got == ref && pw == w && ph == h))
             bad++;
       }
+      if (fx[i].jpg == rows_prog)
+      {
+         unsigned pw = 0, ph = 0;
+         int pok = 0;
+         uint64_t got = decode_prefix(rows_prog, sizeof(rows_prog), 1, &pw, &ph, &pok);
+         check(rjpeg_header_ready(rows_prog, sizeof(rows_prog) - 1)
+               && pok && pw == w && ph == h && got == ref,
+               "progressive scans resume one byte at a time");
+      }
       sprintf(msg, "%s: every frontier reproduces the whole-buffer output",
             fx[i].name);
       check(ok && !bad, msg);

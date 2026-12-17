@@ -21,6 +21,7 @@ SOURCES := image_loader_test.c \
            $(LIBRETRO_COMM_DIR)/formats/data_transfer.c $(LIBRETRO_COMM_DIR)/streams/data_transfer_file.c \
            $(LIBRETRO_COMM_DIR)/formats/dds/rdds.c \
            $(LIBRETRO_COMM_DIR)/formats/jpeg/rjpeg.c \
+           $(LIBRETRO_COMM_DIR)/formats/jpeg/rjpeg_encode.c \
            $(LIBRETRO_COMM_DIR)/formats/webp/rwebp.c \
            $(LIBRETRO_COMM_DIR)/formats/vp8/rvp8.c \
            $(LIBRETRO_COMM_DIR)/formats/image_texture.c $(LIBRETRO_COMM_DIR)/streams/image_texture_file.c \

@@ -27,6 +27,8 @@
 #include <boolean.h>
 #include <encodings/crc32.h>
 #include <formats/image.h>
+#include <formats/data_transfer.h>
+#include <formats/rjpeg_encode.h>
 #include <formats/image_orientation.h>
 #include <formats/rwebp.h>
 #include "../image_cms/jpeg_fixtures.h"
@@ -610,6 +612,66 @@ static void test_animation_orientation(void)
    CHECK(!bad, "animated WebP orientation preserves canvas composition, frame delays, channel orders and rewind");
 }
 
+static int64_t jpeg_read(void *ud, uint64_t off, uint8_t *dst, size_t n)
+{
+   memcpy(dst, (const uint8_t*)ud + off, n);
+   return (int64_t)n;
+}
+
+static void check_progressive_window(void)
+{
+   enum { WIDTH = 513, HEIGHT = 385 };
+   size_t cap = rjpeg_encode_bound(WIDTH, HEIGHT), n, i;
+   uint8_t *buf = (uint8_t*)malloc(cap);
+   uint8_t *src = (uint8_t*)malloc(WIDTH * HEIGHT);
+   rjpeg_encoder_t e;
+   unsigned seed = 1, steps = 0;
+   struct texture_image ref = {0}, out = {0}, preview = {0};
+   struct image_row_sink sink = image_texture_downscale_sink;
+   image_loader_t *l = image_loader_new(IMAGE_TYPE_JPEG, NULL);
+   enum image_loader_state st;
+   data_transfer_t *dt;
+   bool released = false;
+   if (!src || !buf) abort();
+   for (i = 0; i < WIDTH * HEIGHT; i++)
+   {
+      seed = seed * 1664525u + 1013904223u;
+      src[i] = seed >> 24;
+   }
+   rjpeg_encoder_init(&e, 92);
+   n = rjpeg_encode_progressive(&e, buf, cap, WIDTH, HEIGHT,
+         RJPEG_ENCODE_420, src, WIDTH, src, WIDTH, src, WIDTH);
+   CHECK(n > 131072 && image_texture_load_buffer(&ref, IMAGE_TYPE_JPEG, buf, n),
+         "progressive reference spans multiple refills");
+   dt = data_transfer_open_window_reader(n, 0, jpeg_read, buf);
+   rows_declined = 0;
+   sink.finish = rows_decline;
+   image_loader_set_row_sink(l, 32, &sink);
+   do
+   {
+      st = image_loader_step_jpeg_window(l, dt, fake_now, fake_now_v + 2000);
+      if (!preview.pixels && st == IMAGE_LOADER_RUNNING)
+         image_loader_jpeg_preview(l, &preview);
+      if (preview.pixels && data_transfer_window_resident(dt) < 65536)
+         released = true;
+   } while (st == IMAGE_LOADER_RUNNING && ++steps < 10000);
+   CHECK(preview.pixels && preview.width == 65 && preview.height == 49,
+         "DC preview before final output");
+   CHECK(!data_transfer_window_is_reserved(dt) || released,
+         "progressive scan releases consumed input pages");
+   CHECK(st == IMAGE_LOADER_DONE && image_loader_finish(l, &out)
+         && rows_declined == 1 && out.width == WIDTH && out.height == HEIGHT
+         && ref.pixels && out.pixels && !memcmp(ref.pixels, out.pixels, WIDTH * HEIGHT * 4),
+         "window replay after sink decline matches full progressive decode");
+   image_loader_free(l);
+   data_transfer_free(dt);
+   image_texture_free(&ref);
+   image_texture_free(&out);
+   image_texture_free(&preview);
+   free(src);
+   free(buf);
+}
+
 int main(void)
 {
    size_t len = 0, apng_len = 0;
@@ -619,6 +681,7 @@ int main(void)
    image_texture_request_t req;
    image_loader_t *l;
 
+   check_progressive_window();
    check_compressed_source();
    check_capped(png, len);
 

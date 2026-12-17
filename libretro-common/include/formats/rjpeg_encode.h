@@ -23,7 +23,7 @@
 #ifndef __LIBRETRO_SDK_FORMAT_RJPEG_ENCODE_H__
 #define __LIBRETRO_SDK_FORMAT_RJPEG_ENCODE_H__
 
-/* Baseline JPEG encoder (ITU-T T.81): the frames of motion JPEG, and
+/* Baseline and progressive JPEG encoder (ITU-T T.81): the frames of motion JPEG, and
  * still pictures.
  *
  * Takes 4:2:0 or 4:2:2 planes in JFIF's full-range BT.601 YCbCr, read
@@ -122,6 +122,17 @@ struct rjpeg_encode_source
  */
 size_t rjpeg_encode_blocks(const rjpeg_encoder_t *e, uint8_t *dst, size_t cap,
       unsigned width, unsigned height, const struct rjpeg_encode_source *src);
+
+/* SOF2 spectral selection. Same limits and output contract as the
+ * baseline calls. The block callback must supply identical samples
+ * when revisited for the AC scan. No frame-sized scratch is needed. */
+size_t rjpeg_encode_progressive_blocks(const rjpeg_encoder_t *e,
+      uint8_t *dst, size_t cap, unsigned width, unsigned height,
+      const struct rjpeg_encode_source *src);
+size_t rjpeg_encode_progressive(const rjpeg_encoder_t *e, uint8_t *dst,
+      size_t cap, unsigned width, unsigned height, enum rjpeg_encode_sampling sampling,
+      const uint8_t *y, size_t y_stride, const uint8_t *cb, size_t cb_stride,
+      const uint8_t *cr, size_t cr_stride);
 
 RETRO_END_DECLS
 

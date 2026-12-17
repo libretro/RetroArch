@@ -289,7 +289,7 @@ static void test_blocks(unsigned w, unsigned h, bool c422, unsigned quality,
    static rjpeg_encoder_t e;
    picture_t      p;
    struct rjpeg_encode_source src;
-   size_t         cap = rjpeg_encode_bound(w, h), n, nb, nr, ng;
+   size_t         cap = rjpeg_encode_bound(w, h), n, nb, nr, ng, np;
    unsigned char *out = (unsigned char*)malloc(cap);
    unsigned char *blk = (unsigned char*)malloc(cap);
    unsigned char *rst = (unsigned char*)malloc(cap + 4096);
@@ -317,6 +317,18 @@ static void test_blocks(unsigned w, unsigned h, bool c422, unsigned quality,
    a = decode_all(out, n, &aw, &ah);
    b = nr ? decode_all(rst, nr, &bw, &bh) : NULL;
    CHECK(a && b && aw == bw && ah == bh && !memcmp(a, b, (size_t)aw * ah * 4));
+   free(b);
+
+   src.restart_interval = 0;
+   ng = rjpeg_encode_progressive(&e, blk, cap, w, h, src.sampling,
+         p.y, w, p.cb, p.cw, p.cr, p.cw);
+   CHECK(ng && rjpeg_encode_progressive_blocks(&e, rst, cap, w, h, &src) == ng
+         && !memcmp(blk, rst, ng));
+   CHECK(ng && !rjpeg_encode_progressive_blocks(&e, rst, ng - 1, w, h, &src));
+   src.restart_interval = 3;
+   ng = rjpeg_encode_progressive_blocks(&e, rst, cap + 4096, w, h, &src);
+   b = ng ? decode_all(rst, ng, &bw, &bh) : NULL;
+   CHECK(a && b && aw == bw && ah == bh && !memcmp(a, b, (size_t)aw * ah * 4));
    free(a);
    free(b);
 
@@ -337,6 +349,10 @@ static void test_blocks(unsigned w, unsigned h, bool c422, unsigned quality,
       se /= (double)w * h;
       psnr = se > 0 ? 10 * log10(255.0 * 255.0 / se) : 99;
    }
+   np = rjpeg_encode_progressive_blocks(&e, blk, cap, w, h, &src);
+   b = np ? decode_all(blk, np, &bw, &bh) : NULL;
+   CHECK(a && b && aw == bw && ah == bh && !memcmp(a, b, (size_t)aw * ah * 4));
+   free(b);
    free(a);
    printf("%ux%u %s q%u blocks: same bytes %s, restart %lu bytes, grey %lu bytes PSNR %.2f\n",
          w, h, c422 ? "4:2:2" : "4:2:0", quality, nb == n ? "yes" : "no",

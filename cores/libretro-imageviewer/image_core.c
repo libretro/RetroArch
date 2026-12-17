@@ -30,6 +30,10 @@
 #include "stb_image.h"
 #else
 #include <formats/image.h>
+#ifdef HAVE_RJPEG
+#include <formats/data_transfer.h>
+#include <streams/data_transfer_file.h>
+#endif
 #include <streams/image_texture_file.h>
 #endif
 
@@ -180,6 +184,10 @@ static void imageviewer_free_image(void)
 
 typedef struct
 {
+#ifdef HAVE_RJPEG
+   data_transfer_t *window;
+   bool             previewed;
+#endif
    RFILE           *f;
    uint8_t         *buf;
    image_loader_t  *l;
@@ -234,6 +242,10 @@ static void imageviewer_pending_free(void)
 {
    if (iv_pend.l)
       image_loader_free(iv_pend.l);
+#ifdef HAVE_RJPEG
+   if (iv_pend.window)
+      data_transfer_free(iv_pend.window);
+#endif
    if (iv_pend.f)
       filestream_close(iv_pend.f);
    free(iv_pend.buf);
@@ -354,6 +366,24 @@ static bool imageviewer_begin(const char *path)
    imageviewer_pending_free();
    iv_pend.cap  = imageviewer_request(&req);
    iv_pend.rgba = req.rgba;
+#ifdef HAVE_RJPEG
+   if (image_texture_get_type(path) == IMAGE_TYPE_JPEG
+         && data_transfer_reserve_supported()
+         && (iv_pend.window = data_transfer_open_window(path, 0)))
+   {
+      iv_pend.type = IMAGE_TYPE_JPEG;
+      iv_pend.l = image_loader_new(iv_pend.type, &req);
+      if (!iv_pend.l)
+      {
+         imageviewer_pending_free();
+         return false;
+      }
+      iv_row_cost = 1;
+      if (iv_pend.cap)
+         image_loader_set_row_sink(iv_pend.l, iv_pend.cap, &iv_sink);
+      return true;
+   }
+#endif
    if (!(iv_pend.f = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
                RETRO_VFS_FILE_ACCESS_HINT_NONE)))
       return false;
@@ -383,6 +413,31 @@ static bool imageviewer_pump(void)
    if (!iv_pend.l)
       return true;
 
+#ifdef HAVE_RJPEG
+   if (iv_pend.window)
+   {
+      unsigned reads = IV_READ_PER_FRAME / 65536;
+      deadline = iv_work + iv_steps * IV_ITER_PX + IV_PX_PER_FRAME;
+      do
+      {
+         st = image_loader_step_jpeg_window(iv_pend.l, iv_pend.window,
+               imageviewer_work_now, deadline);
+         if (st != IMAGE_LOADER_RUNNING)
+            goto result;
+         if (!iv_pend.previewed)
+         {
+            struct texture_image preview;
+            if (image_loader_jpeg_preview(iv_pend.l, &preview))
+            {
+               imageviewer_take(&preview, iv_pend.cap);
+               iv_pend.previewed = true;
+               return true;
+            }
+         }
+      } while (--reads && imageviewer_work_now() < deadline);
+      return true;
+   }
+#endif
    if (iv_pend.f)
    {
       size_t  want = iv_pend.len - iv_pend.avail;
@@ -419,6 +474,9 @@ static bool imageviewer_pump(void)
 
    deadline = iv_work + iv_steps * IV_ITER_PX + IV_PX_PER_FRAME;
    st       = image_loader_step(iv_pend.l, imageviewer_work_now, deadline);
+#ifdef HAVE_RJPEG
+result:
+#endif
    switch (st)
    {
       case IMAGE_LOADER_RUNNING:

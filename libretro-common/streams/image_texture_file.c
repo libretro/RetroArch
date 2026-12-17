@@ -50,6 +50,28 @@ bool image_texture_load_request_sink_probe(struct texture_image *out_img,
    if (png_probe)
       *png_probe = -1;
 
+#ifdef HAVE_RJPEG
+   if (out_img && type == IMAGE_TYPE_JPEG && data_transfer_reserve_supported())
+   {
+      data_transfer_t *window = data_transfer_open_window(path, 0);
+      if (window)
+      {
+         image_loader_t *l = image_loader_new(type, req);
+         enum image_loader_state st;
+         bool loaded;
+         image_loader_set_abort(l, should_abort, ud);
+         image_loader_set_row_sink(l, cap, sink);
+         do
+            st = image_loader_step_jpeg_window(l, window, NULL, 0);
+         while (st == IMAGE_LOADER_RUNNING);
+         loaded = st == IMAGE_LOADER_DONE && image_loader_finish(l, out_img);
+         image_loader_free(l);
+         data_transfer_free(window);
+         if (loaded) return true;
+         type = IMAGE_TYPE_NONE;
+      }
+   }
+#endif
    if (type != IMAGE_TYPE_NONE)
    {
       /* A zero budget fills to completion in one blocking call, which

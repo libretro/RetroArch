@@ -168,6 +168,10 @@ struct image_loader
    void *abort_ud;
    size_t len;
    size_t avail;
+#ifdef HAVE_RJPEG
+   data_transfer_t *jpeg_window;
+   size_t jpeg_header;
+#endif
    size_t orientation_at;
    unsigned orientation;
    bool orientation_ready;
@@ -376,6 +380,16 @@ static enum image_loader_state image_loader_rows_finish(image_loader_t *l)
    image_transfer_free(l->xfer, l->type);
    l->xfer  = NULL;
    l->phase = 0;
+#ifdef HAVE_RJPEG
+   if (l->jpeg_window)
+   {
+      /* Sink declined the result. Restore the header before replay. */
+      data_transfer_window_rewind(l->jpeg_window);
+      if (!data_transfer_window_extend(l->jpeg_window, l->jpeg_header))
+         return IMAGE_LOADER_ERROR;
+      l->avail = l->jpeg_header;
+   }
+#endif
    if (!image_loader_open(l, false))
       return IMAGE_LOADER_ERROR;
    return IMAGE_LOADER_RUNNING;
@@ -572,6 +586,83 @@ enum image_loader_state image_loader_step(image_loader_t *l,
    } while (!now || now() < deadline);
    return IMAGE_LOADER_RUNNING;
 }
+
+#ifdef HAVE_RJPEG
+enum image_loader_state image_loader_step_jpeg_window(image_loader_t *l,
+      data_transfer_t *dt, int64_t (*now)(void), int64_t deadline)
+{
+   enum image_loader_state st;
+   if (!l || !dt || l->type != IMAGE_TYPE_JPEG
+         || ((l->xfer || l->jpeg_window) && dt != l->jpeg_window))
+      return IMAGE_LOADER_ERROR;
+   if (l->state == IMAGE_LOADER_DONE || l->state == IMAGE_LOADER_ERROR)
+      return l->state;
+   l->jpeg_window = dt;
+   if (!l->xfer || l->state == IMAGE_LOADER_WAIT)
+   {
+      size_t len, end;
+      const uint8_t *base = data_transfer_window_base(dt, &len);
+      if (!base || l->avail >= len || (l->should_abort && l->should_abort(l->abort_ud)))
+         return (l->state = IMAGE_LOADER_ERROR);
+      end = len - l->avail > 65536 ? l->avail + 65536 : len;
+      if (!data_transfer_window_extend(dt, end))
+         return (l->state = IMAGE_LOADER_ERROR);
+      if (!l->xfer)
+      {
+         if (end < len && !rjpeg_header_ready(base, end))
+         {
+            l->avail = end;
+            return IMAGE_LOADER_RUNNING;
+         }
+         if (!image_loader_start(l, base, len, end))
+            return (l->state = IMAGE_LOADER_ERROR);
+         l->jpeg_header = end;
+      }
+      else
+         image_loader_set_avail(l, end);
+   }
+   st = image_loader_step(l, now, deadline);
+   if (st == IMAGE_LOADER_WAIT && l->avail == l->len)
+      return (l->state = IMAGE_LOADER_ERROR);
+   if ((st == IMAGE_LOADER_WAIT || st == IMAGE_LOADER_RUNNING)
+         && l->orientation_ready && !l->phase)
+      data_transfer_window_advance(dt, rjpeg_consumed((const rjpeg_t*)l->xfer));
+   return st == IMAGE_LOADER_WAIT ? IMAGE_LOADER_RUNNING : st;
+}
+
+bool image_loader_jpeg_preview(image_loader_t *l, struct texture_image *img)
+{
+   struct image_orientation_pixels orient;
+   unsigned w, h;
+   uint32_t *pixels;
+   int status;
+   if (!l || !img || l->type != IMAGE_TYPE_JPEG || !l->orientation_ready
+         || !rjpeg_preview((const rjpeg_t*)l->xfer, NULL, &w, &h))
+      return false;
+   pixels = (uint32_t*)malloc(w * h * sizeof(*pixels));
+   if (!pixels || !rjpeg_preview((const rjpeg_t*)l->xfer, pixels, &w, &h))
+   {
+      free(pixels);
+      return false;
+   }
+   memset(&orient, 0, sizeof(orient));
+   do
+      status = image_orientation_pixels_step(&orient, pixels, &w, &h, l->orientation);
+   while (!status);
+   free(orient.seen);
+   if (status < 0)
+   {
+      free(pixels);
+      return false;
+   }
+   memset(img, 0, sizeof(*img));
+   img->pixels = pixels;
+   img->width = w;
+   img->height = h;
+   img->supports_rgba = l->req.rgba;
+   return true;
+}
+#endif
 
 bool image_loader_finish(image_loader_t *l, struct texture_image *img)
 {
