@@ -263,6 +263,9 @@ struct rrar_archive
    uint32_t       cap_entries;
    size_t         names_len;
    size_t         names_cap;
+   /* Most ROM archives fit without a separate directory or name block. */
+   rrar_entry_t   first_entry;
+   char           first_names[128];
 };
 
 static INLINE uint32_t rd16(const uint8_t *p)
@@ -2186,7 +2189,7 @@ static int add_name(rrar_archive_t *a, const uint8_t *name, size_t name_len,
 
    if (need > a->names_cap - a->names_len)
    {
-      size_t cap = a->names_cap ? a->names_cap * 2 : 1024;
+      size_t cap = a->names ? a->names_cap * 2 : 1024;
       rrar_names_t *block;
       if (cap > 16384)
          cap = 16384;
@@ -2199,7 +2202,8 @@ static int add_name(rrar_archive_t *a, const uint8_t *name, size_t name_len,
       a->names_cap = cap;
       a->names_len = 0;
    }
-   dst = (char *)(a->names + 1) + a->names_len;
+   dst = (a->names ? (char *)(a->names + 1) : a->first_names)
+         + a->names_len;
 
    if (unicode)
    {
@@ -2236,10 +2240,17 @@ static rrar_entry_t *rrar_new_entry(rrar_archive_t *a)
    rrar_entry_t *e;
    if (a->num_entries == a->cap_entries)
    {
-      uint32_t cap = a->cap_entries ? a->cap_entries * 2 : 16;
+      uint32_t cap = a->cap_entries == 1 ? 16 : a->cap_entries * 2;
       if (cap <= a->cap_entries || (size_t)-1 / cap < sizeof(*e))
          return NULL;
-      e = (rrar_entry_t *)realloc(a->entries, cap * sizeof(*e));
+      if (a->entries == &a->first_entry)
+      {
+         e = (rrar_entry_t *)malloc(cap * sizeof(*e));
+         if (e)
+            e[0] = a->first_entry;
+      }
+      else
+         e = (rrar_entry_t *)realloc(a->entries, cap * sizeof(*e));
       if (!e)
          return NULL;
       a->entries = e;
@@ -2675,6 +2686,9 @@ static int rrar_open(rrar_archive_t **out, const uint8_t *data, size_t len,
 
    if (!(a = (rrar_archive_t *)calloc(1, sizeof(*a))))
       return RRAR_ERROR_MEM;
+   a->entries     = &a->first_entry;
+   a->cap_entries = 1;
+   a->names_cap   = sizeof(a->first_names);
    a->data    = data;
    a->len     = len;
    a->read_cb = read_cb;
@@ -2716,7 +2730,8 @@ void rrar_archive_close(rrar_archive_t *a)
 {
    if (!a)
       return;
-   free(a->entries);
+   if (a->entries != &a->first_entry)
+      free(a->entries);
    while (a->names)
    {
       rrar_names_t *prev = a->names->prev;
