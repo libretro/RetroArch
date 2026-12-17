@@ -2452,7 +2452,8 @@ static size_t wdmks_rt_room(const wdmks_t *w)
       limit = w->rt_size - w->frame_bytes;
    if (queued >= limit)
       return 0;
-   return (size_t)(limit - queued);
+   limit -= (size_t)queued;
+   return limit - limit % w->frame_bytes;
 }
 
 static size_t wdmks_rt_free(wdmks_t *w)
@@ -2556,6 +2557,7 @@ static ssize_t wdmks_rt_write(wdmks_t *w, const unsigned char *src,
     * was taken is returned instead, which is a short write. */
    unsigned laps = WDMKS_WAIT_LAPS;
 
+   size -= size % w->frame_bytes;
    while (done < size)
    {
       size_t chunk;

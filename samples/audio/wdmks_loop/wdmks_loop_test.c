@@ -1305,6 +1305,15 @@ static void run_stalled_loop_write(void)
             && ioctl_calls - calls == 1 + WDMKS_WAIT_LAPS,
             "stalled write samples position once initially and once per wake");
       report_zero_position = false;
+      w.rt_pos = &fake_pos;
+      fake_pos = FRAME - 1;
+      check(wdmks_write_avail(&w) == 0 && w.rt_played_bytes == FRAME - 1,
+            "a sub-frame advance counts as played but offers no writable frame");
+      fake_pos++;
+      check(wdmks_write_avail(&w) == FRAME
+            && wdmks_write(&w, frame, FRAME) == FRAME
+            && wdmks_write_avail(&w) == 0,
+            "the last byte frees exactly one writable frame");
       CloseHandle(w.rt_event);
       w.rt_event = NULL;
    }
