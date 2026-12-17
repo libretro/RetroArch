@@ -123,6 +123,13 @@ static void check_crc_metadata(const char *dir)
          || size != 814 || !entries || strcmp(ext, "txt"))
       fail("named member CRC metadata", path);
 
+   archive_path(path, sizeof(path), dir, "compress_best.rar",
+         "LibarchiveAddingTest.html");
+   if (file_archive_get_file_crc32_size_and_ext(path, &size,
+            ext, sizeof(ext), &entries) != 0x5e05a663u
+         || size != 20111 || entries < 2 || strcmp(ext, "html"))
+      fail("multi-member CRC metadata", path);
+
    archive_path(path, sizeof(path), dir, "rar5_blake2.rar", "missing.txt");
    if (file_archive_get_file_crc32_size_and_ext(path, &size,
             ext, sizeof(ext), &entries) || size || entries || *ext)

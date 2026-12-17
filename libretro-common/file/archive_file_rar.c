@@ -304,6 +304,26 @@ static int rar_parse_file_iterate_step(void *context,
 
    entry = rrar_archive_entry(ctx->archive, ctx->parse_index);
 
+   /* A named CRC lookup only consumes the requested file. Search the
+    * open directory here instead of returning each preceding member to
+    * the generic iterator. Leave long names to its truncation rules. */
+   if (   !file_cb && ctx->state->borrow_name && userdata->crc_wanted
+       && ctx->state->crc_target && *ctx->state->crc_target)
+   {
+      const char *target = ctx->state->crc_target;
+      size_t len         = strlen(target);
+      while (entry)
+      {
+         if (   entry->supported && !entry->is_dir
+             && (   entry->name_len >= sizeof(userdata->current_file_path)
+                 || (entry->name_len == len && !memcmp(entry->name, target, len))))
+            break;
+         entry = rrar_archive_entry(ctx->archive, ++ctx->parse_index);
+      }
+      if (!entry)
+         return 0;
+   }
+
    /* Directories and members this reader cannot unpack (solid,
     * encrypted, an older packer) are passed over: the rest of the
     * archive stays usable. */
