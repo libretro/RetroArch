@@ -1353,6 +1353,7 @@ static int wasapi_microphone_fetch(wasapi_microphone_handle_t *mic, uint8_t *dst
    size_t delivered = 0;
    size_t committed = 0;
    size_t room = FIFO_WRITE_AVAIL(mic->buffer);
+   size_t prefetch_budget = room;
    UINT32 next_packet_size = 0;
    /* Shared-mode capture streams split their input buffer into multiple packets,
     * while exclusive-mode capture streams just use the one.
@@ -1385,7 +1386,7 @@ static int wasapi_microphone_fetch(wasapi_microphone_handle_t *mic, uint8_t *dst
       if (room >= bytes_read && bytes_read > 0)
       {
          size_t direct = dst ? MIN(len - delivered, bytes_read) : 0;
-         room -= bytes_read;
+         prefetch_budget -= MIN(prefetch_budget, bytes_read);
          if (direct)
          {
             if (buffer_status_flags & AUDCLNT_BUFFERFLAGS_SILENT)
@@ -1421,6 +1422,10 @@ static int wasapi_microphone_fetch(wasapi_microphone_handle_t *mic, uint8_t *dst
       }
 
       committed = delivered;
+      /* While the caller still needs bytes, direct delivery leaves the
+       * FIFO available for a packet tail. Once the read is satisfied,
+       * retain the original limit on speculative packet acquisition. */
+      room = dst && delivered < len ? FIFO_WRITE_AVAIL(mic->buffer) : prefetch_budget;
 
       /* If this is a shared-mode stream and
        * we didn't run out of room in the sample queue... */

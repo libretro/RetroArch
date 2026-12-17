@@ -132,9 +132,9 @@ int main(void)
    g_flags = 0;
    fifo_free(mic.buffer);
 
-   /* A read spanning two packets queues just the unread tail. */
-   open_shared(&mic, 2 * PACKET_FRAMES);
-   g_packets = 2;
+   /* A read larger than the FIFO takes two packets and leaves the third. */
+   open_shared(&mic, PACKET_FRAMES);
+   g_packets = 3;
    {
       size_t i;
       size_t direct = sizeof(g_packet) + 7;
@@ -142,6 +142,7 @@ int main(void)
          g_packet[i] = (BYTE)i;
       got = wasapi_microphone_fetch(&mic, out, direct);
       CHECK(got == (int)direct, "direct read count", got, direct);
+      CHECK(g_packets == 1, "no extra prefetch after oversized read", g_packets, 1);
       CHECK(!memcmp(out, g_packet, sizeof(g_packet)) &&
             !memcmp(out + sizeof(g_packet), g_packet, 7), "direct packet order", got, direct);
       got = wasapi_microphone_read_buffered(&mic, out, sizeof(out), 0);
