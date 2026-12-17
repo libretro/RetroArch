@@ -79,6 +79,12 @@ bool image_texture_load_request_sink_ex(struct texture_image *img,
       bool (*should_abort)(void *ud), void *ud,
       unsigned cap, const struct image_row_sink *sink);
 
+/* As above, also returning the PNG animation verdict from the decoded bytes. */
+bool image_texture_load_request_sink_probe(struct texture_image *out_img,
+      const char *path, const image_texture_request_t *req,
+      bool (*should_abort)(void *ud), void *ud, int *png_probe,
+      unsigned cap, const struct image_row_sink *sink);
+
 RETRO_END_DECLS
 
 #endif

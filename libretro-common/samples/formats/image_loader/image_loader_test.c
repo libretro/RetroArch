@@ -733,6 +733,15 @@ int main(void)
                NULL, &probe_anim) && probe_anim == 1,
             "an APNG file decodes its first frame and says it is animated");
       image_texture_free(&img);
+      probe_still = probe_anim = -2;
+      CHECK(image_texture_load_request_sink_probe(&img, still_name, &req,
+               NULL, NULL, &probe_still, 2, &image_texture_downscale_sink)
+            && probe_still == 0, "row sink identifies a still PNG");
+      image_texture_free(&img);
+      CHECK(image_texture_load_request_sink_probe(&img, anim_name, &req,
+               NULL, NULL, &probe_anim, 2, &image_texture_downscale_sink)
+            && probe_anim == 1, "row sink identifies an animated PNG");
+      image_texture_free(&img);
       remove(still_name);
       remove(anim_name);
    }

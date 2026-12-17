@@ -1996,6 +1996,7 @@ void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_data,
    struct texture_image img = {0};
    gfx_thumbnail_tag_t tag = {0};
    image_texture_request_t req;
+   int png_probe = -1;
 
    if (!gfx_thumbnail_set_content_playlist(path_data, playlist, idx)
          || !gfx_thumbnail_is_enabled(path_data, GFX_THUMBNAIL_RIGHT)
@@ -2008,8 +2009,8 @@ void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_data,
    gfx_surface_image_request(&req, gfx_thumbnail_use_rgba(), GFX_SURFACE_REQ_HDR);
    if (*downscale_cap == UINT_MAX)
       *downscale_cap = gfx_thumbnail_downscale_cap();
-   if (!image_texture_load_request_sink(&img, path, &req, *downscale_cap,
-            &image_texture_downscale_sink))
+   if (!image_texture_load_request_sink_probe(&img, path, &req, NULL, NULL,
+            &png_probe, *downscale_cap, &image_texture_downscale_sink))
    {
       image_texture_free(&img);
       return;
@@ -2021,7 +2022,7 @@ void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_data,
    thumbnail->list_id = tag.list_id;
    thumbnail->file_hash = gfx_thumbnail_file_hash(path);
    GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_PENDING);
-   gfx_thumbnail_still_landed(NULL, &img, &tag, -1, true);
+   gfx_thumbnail_still_landed(NULL, &img, &tag, png_probe, true);
    image_texture_free(&img);
    if (GFX_THUMB_STATUS_LOAD(&thumbnail->status) == GFX_THUMBNAIL_STATUS_AVAILABLE)
    {
