@@ -158,6 +158,17 @@ static void test_sublabel_view(materialui_handle_t *mui)
    mui->word_wrap = saved_wrap;
 }
 
+static int test_stale_row_ok(const char *path, const char *label, unsigned type,
+      size_t idx, size_t entry_idx)
+{
+   (void)path;
+   (void)label;
+   (void)type;
+   (void)idx;
+   (void)entry_idx;
+   return 1;
+}
+
 static unsigned sublabel_calls[2];
 
 static int test_row_sublabel(file_list_t *list, unsigned type, unsigned i,
@@ -252,6 +263,33 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
             mui->browser_path[0] = path_start;
             strlcpy(mui->fullscreen_thumbnail_label, title, sizeof(title));
 #if defined(HAVE_LIBRETRODB)
+            {
+               bool single = config_get_ptr()->bools.input_menu_singleclick_playlists;
+               config_get_ptr()->bools.input_menu_singleclick_playlists = true;
+               mui->flags = MUI_FLAG_IS_EXPLORE_LIST;
+               mui->first_onscreen_entry = 0;
+               mui->last_onscreen_entry = rows->size;
+               menu_st->selection_ptr = 0;
+               items[0].type = FILE_TYPE_RDB;
+               CHECK("Explore database row keeps OK without a launch transition",
+                     test_action(mui, MENU_ACTION_OK) == MENU_ACTION_OK
+                     && !mui->transition_alpha_lock);
+               items[0].type = FILE_TYPE_PLAIN;
+               CHECK("Explore plain row keeps Select without a launch transition",
+                     test_action(mui, MENU_ACTION_SELECT) == MENU_ACTION_SELECT
+                     && !mui->transition_alpha_lock);
+               menu_st->selection_ptr = rows->size;
+               CHECK("Explore ignores stale selection inside cached viewport",
+                     test_action(mui, MENU_ACTION_OK) == MENU_ACTION_NOOP
+                     && test_action(mui, MENU_ACTION_SELECT) == MENU_ACTION_NOOP
+                     && !mui->transition_alpha_lock);
+               config_get_ptr()->bools.input_menu_singleclick_playlists = single;
+               items[0].type = 0;
+               menu_st->selection_ptr = selected;
+               mui->flags = flags;
+               mui->first_onscreen_entry = first;
+               mui->last_onscreen_entry = last;
+            }
             items[0].label = (char*)MENU_ENUM_LABEL_RUN_STR;
             CHECK("Explore distinguishes Quick Menu and empty lists",
                   !materialui_is_explore_list(MENU_ENUM_LABEL_EXPLORE_TAB_STR, items)
@@ -260,6 +298,21 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
             CHECK("Explore accepts unlabeled entries",
                   materialui_is_explore_list(MENU_ENUM_LABEL_DEFERRED_EXPLORE_LIST_STR, items));
 #endif
+         }
+         {
+            menu_entry_t entry;
+            unsigned refresh = menu_st->flags & MENU_ST_FLAG_ENTRIES_NONBLOCKING_REFRESH;
+            MENU_ENTRY_INITIALIZE(entry);
+            /* Keep pending menu rebuilds away from the synthetic rows. */
+            menu_st->flags |= MENU_ST_FLAG_ENTRIES_NONBLOCKING_REFRESH;
+            cbs.action_ok = test_stale_row_ok;
+            items[rows->size].actiondata = &cbs;
+            CHECK("generic dispatch ignores a stale row callback",
+                  !generic_menu_entry_action(mui, &entry, rows->size, MENU_ACTION_OK));
+            items[rows->size].actiondata = NULL;
+            cbs.action_ok = NULL;
+            if (!refresh)
+               menu_st->flags &= ~MENU_ST_FLAG_ENTRIES_NONBLOCKING_REFRESH;
          }
          items[0].label = (char*)"unused";
          items[1].label = (char*)"core-id";

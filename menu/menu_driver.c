@@ -9416,9 +9416,8 @@ int generic_menu_entry_action(
    menu_list_t *menu_list         = menu_st->entries.list;
    file_list_t *selection_buf     = menu_list ? MENU_LIST_GET_SELECTION(menu_list, (unsigned)0) : NULL;
    file_list_t *menu_stack        = menu_list ? MENU_LIST_GET(menu_list, (unsigned)0) : NULL;
-   size_t entries_size            = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0)->size : 0;
    size_t selection_buf_size      = selection_buf ? selection_buf->size : 0;
-   menu_file_list_cbs_t *cbs      = selection_buf && selection_buf->size ?
+   menu_file_list_cbs_t *cbs      = i < selection_buf_size ?
       (menu_file_list_cbs_t*)selection_buf->list[i].actiondata : NULL;
 #ifdef HAVE_ACCESSIBILITY
    bool accessibility_enable      = settings->bools.accessibility_enable;
@@ -9455,7 +9454,7 @@ int generic_menu_entry_action(
                if (menu_driver_ctx->navigation_decrement)
                   menu_driver_ctx->navigation_decrement(menu_userdata);
 #ifdef HAVE_AUDIOMIXER
-               if (entries_size != 1)
+               if (selection_buf_size != 1)
                   audio_driver_mixer_play_scroll_sound(true);
 #endif
             }
@@ -9501,7 +9500,7 @@ int generic_menu_entry_action(
                if (menu_driver_ctx->navigation_increment)
                   menu_driver_ctx->navigation_increment(menu_userdata);
 #ifdef HAVE_AUDIOMIXER
-               if (entries_size != 1)
+               if (selection_buf_size != 1)
                   audio_driver_mixer_play_scroll_sound(false);
 #endif
             }
@@ -9569,7 +9568,7 @@ int generic_menu_entry_action(
             {
                unsigned scroll_speed  = (unsigned)((MAX(scroll_accel, 2) - 2) / 4 + 10);
 #ifdef HAVE_AUDIOMIXER
-               if (menu_st->selection_ptr != entries_size - 1)
+               if (menu_st->selection_ptr != selection_buf_size - 1)
                   audio_driver_mixer_play_scroll_sound(false);
 #endif
                if (!(menu_st->selection_ptr >= selection_buf_size - 1
@@ -9649,7 +9648,7 @@ int generic_menu_entry_action(
 #ifdef HAVE_AUDIOMIXER
          size_t selection_old   = menu_st->selection_ptr;
 #endif
-         menu_st->selection_ptr = entries_size ? entries_size - 1 : 0;
+         menu_st->selection_ptr = selection_buf_size ? selection_buf_size - 1 : 0;
          if (menu_st->driver_ctx->navigation_set)
             menu_st->driver_ctx->navigation_set(menu_st->userdata, true);
 
