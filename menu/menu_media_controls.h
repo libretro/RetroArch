@@ -31,6 +31,7 @@ typedef struct menu_media_controls
    int64_t statusbars_activity; /* main-thread inactivity clock */
    unsigned statusbars_pointer;
    unsigned statusbar_width, statusbar_height; /* reserved only while shown */
+   bool dock_video_controls;
    bool fullscreen, statusbars_active, statusbars_pointer_valid;
    unsigned resume_audio_track; /* demux index + 1; zero automatic */
    bool subtitle_seeking, context_reset; /* main thread */
@@ -70,14 +71,15 @@ void menu_media_controls_subtitle_caption(const gfx_media_subtitle_view_t *view,
 void menu_media_controls_time(char *out, size_t size, int64_t us);
 /* Render-thread snapshot only: no session queries or commands. */
 void menu_media_controls_frame(menu_media_controls_t *media);
-typedef void (*menu_media_play_button_t)(void *driver, gfx_display_t *display,
+/* Return true when the driver supplied the icon in place of the label. */
+typedef bool (*menu_media_button_t)(void *driver, gfx_display_t *display,
       void *userdata, unsigned dims, const gfx_media_rect_t *button,
-      bool paused, bool focused);
+      bool primary, bool paused, bool focused);
 typedef void (*menu_media_timeline_t)(void *driver, gfx_display_t *display,
       void *userdata, unsigned dims, const gfx_media_view_t *view, int progress);
 void menu_media_controls_draw_custom(menu_media_controls_t *media,
       gfx_display_t *display, void *userdata, unsigned dims,
-      const font_data_t *font, menu_media_play_button_t play_button,
+      const font_data_t *font, menu_media_button_t draw_button,
       menu_media_timeline_t timeline, void *driver);
 void menu_media_controls_draw(menu_media_controls_t *media,
       gfx_display_t *display, void *userdata, unsigned dims,

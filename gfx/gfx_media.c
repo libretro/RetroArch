@@ -502,7 +502,7 @@ bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t
    /* Even at the minimum unit, leave most of the width for buttons. */
    if (gap > (int)width / (4 * (count + 3)))
       gap = (int)width / (4 * (count + 3));
-   outer = bars_hidden ? 0 : gap;
+   outer = (bars_hidden || target->docked) ? 0 : gap;
    /* A resize can move the timeline or put a new button under a
     * held pointer. Cancel before replacing the original hit boxes. */
    layout_changed = c->layout.panel.x != outer
@@ -510,6 +510,7 @@ bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t
          || c->layout.panel.y + c->layout.panel.h != (int)height - outer
          || c->layout.button_count != (unsigned)count
          || c->target.subtitle_tracks != target->subtitle_tracks
+         || c->target.compact_captions != target->compact_captions
          || !!c->target.shaders != !!target->shaders
          || gfx_media_base_buttons(&c->target) != gfx_media_base_buttons(target);
    if (layout_changed)
@@ -521,7 +522,7 @@ bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t
    c->layout.panel.x = outer;
    c->layout.panel.w = (int)width - 2 * outer;
    c->layout.panel.h = target->image ? unit + 2 * gap
-      : (target->subtitle_tracks ? 4 : 3) * unit + 3 * gap;
+      : (target->subtitle_tracks && !target->compact_captions ? 4 : 3) * unit + 3 * gap;
    c->layout.panel.y = (int)height - c->layout.panel.h - outer;
    c->layout.timeline.x = 2 * gap;
    c->layout.timeline.y = c->layout.panel.y + unit + gap;
@@ -847,6 +848,7 @@ void gfx_media_controls_publish(const gfx_media_controls_t *c, gfx_media_mailbox
       v->seek_seconds = c->seek_seconds ? c->seek_seconds : 5;
       v->directions = c->target.directions;
       v->subtitle_tracks = c->target.subtitle_tracks;
+      v->compact_captions = c->target.compact_captions;
       v->shaders = c->target.shaders != NULL;
       v->image = c->target.image;
       v->dvd = c->target.dvd_command != NULL;

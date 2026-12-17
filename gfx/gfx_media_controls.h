@@ -47,6 +47,7 @@ typedef struct gfx_media_target
    int audio_track_index;
    unsigned directions;
    bool subtitle_tracks;
+   bool docked, compact_captions;
    bool (*dvd_command)(void *user, unsigned buttons);
 } gfx_media_target_t;
 
@@ -78,6 +79,7 @@ typedef struct gfx_media_view
    unsigned audio_track_number;
    int hover;
    bool visible, row_focus, dragging, subtitle_tracks;
+   bool compact_captions;
    bool settings_preview, audio_tracks, shaders, image, statusbars_hidden;
    bool dvd;
    char audio_language[64];

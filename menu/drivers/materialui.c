@@ -5569,6 +5569,7 @@ static void materialui_render(void *data,
       mui->media.settings_hide = materialui_media_settings_hide;
       mui->media.settings_show = materialui_media_settings_show;
       mui->media.picture_path  = mui->browser_path;
+      mui->media.dock_video_controls = true;
       mui->media.statusbar_width = VIDEO_SCALE_W(materialui_visible_nav_dims(mui));
       mui->media.statusbar_height = VIDEO_SCALE_H(materialui_visible_nav_dims(mui));
       if (mui->pointer_blocked)
@@ -10054,15 +10055,22 @@ static void materialui_draw_media_timeline(void *driver, gfx_display_t *disp,
    }
 }
 
-static void materialui_draw_play_button(void *driver, gfx_display_t *disp,
+static bool materialui_draw_media_button(void *driver, gfx_display_t *disp,
       void *userdata, unsigned dims, const gfx_media_rect_t *button,
-      bool paused, bool focused)
+      bool primary, bool paused, bool focused)
 {
    materialui_handle_t *mui = (materialui_handle_t*)driver;
    int size = MIN(button->w, button->h);
    int cx = button->x + button->w / 2;
    int cy = button->y + button->h / 2;
    float fill[16], ink[16];
+   if (!primary || (paused && !mui->textures.list[MUI_TEXTURE_RESUME]))
+   {
+      hex32_to_rgba_normalized(focused ? 0x0D7373 : 0x292929, fill, 1.0f);
+      materialui_draw_indicator(mui, disp, userdata, dims, button->x, button->y,
+            button->w, button->h, size * MUI_CORNER / MUI_MASK_SIZE, fill);
+      return false;
+   }
    hex32_to_rgba_normalized(focused ? 0xFFFFFF : 0x69E1DD, fill, 1.0f);
    hex32_to_rgba_normalized(0x003735, ink, 1.0f);
    materialui_draw_indicator(mui, disp, userdata, dims, button->x, button->y,
@@ -10080,6 +10088,7 @@ static void materialui_draw_play_button(void *driver, gfx_display_t *disp,
       gfx_display_draw_quad(disp, userdata, dims, cx + bar, cy - size / 4,
             bar_dims, dims, ink, NULL);
    }
+   return true;
 }
 
 /* Main function of the menu driver
@@ -10297,7 +10306,7 @@ draw_viewer:
          video_info->dims, header_height, selection);
    menu_media_controls_draw_custom(&mui->media, p_disp, userdata,
          video_info->dims, mui->font_data.hint.font,
-         tex_list[MUI_TEXTURE_RESUME] ? materialui_draw_play_button : NULL,
+         materialui_draw_media_button,
          materialui_draw_media_timeline, mui);
    if (mui->media.view.settings_preview)
    {

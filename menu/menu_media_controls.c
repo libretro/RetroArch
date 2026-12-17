@@ -309,6 +309,13 @@ bool menu_media_controls_update(menu_media_controls_t *media,
       type = target->source_path ? image_texture_get_type(target->source_path) : IMAGE_TYPE_NONE;
       active.subtitle_tracks = settings->bools.media_player_subtitles
          && (active.dvd_command || type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM);
+      active.docked = media->dock_video_controls && !active.image;
+      if (active.docked && active.subtitle_tracks)
+      {
+         const gfx_media_subtitle_view_t *sub = gfx_media_subtitle_view(media->subtitle);
+         /* Keep CC accessible without reserving a blank track label. */
+         active.compact_captions = !sub || !sub->track_count;
+      }
       active.settings_user = media;
       active.settings = active.user ? menu_media_controls_settings : NULL;
       active.shaders = active.user && disp_get_ptr()->dispctx
@@ -836,7 +843,7 @@ void menu_media_controls_draw(menu_media_controls_t *media,
 
 void menu_media_controls_draw_custom(menu_media_controls_t *media,
       gfx_display_t *display, void *userdata, unsigned dims,
-      const font_data_t *font, menu_media_play_button_t play_button,
+      const font_data_t *font, menu_media_button_t draw_button,
       menu_media_timeline_t timeline, void *driver)
 {
    const gfx_media_view_t *view;
@@ -913,22 +920,24 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
       float label_scale = scale;
       if (button->w <= 4)
          continue;
-      if (!i && !view->image && play_button)
+      if (draw_button && !view->image)
       {
-         play_button(driver, display, userdata, dims, button, view->playback.paused, focused);
-         continue;
+         if (draw_button(driver, display, userdata, dims, button,
+                  !i, view->playback.paused, focused))
+            continue;
       }
+      else
+         menu_media_quad(display, userdata, dims, button,
+               focused ? 0.05f : 0.16f, focused ? 0.45f : 0.16f,
+               focused ? 0.45f : 0.16f, 1.0f);
       if (button->w < 2 * button->h || strlen(labels[i]) > 2)
          label_scale = menu_media_fit_text(font, labels[i], scale, button->w - 4);
-      menu_media_quad(display, userdata, dims, button,
-            focused ? 0.05f : 0.16f, focused ? 0.45f : 0.16f,
-            focused ? 0.45f : 0.16f, 1.0f);
       gfx_display_draw_text(font, labels[i], button->x + button->w * 0.5f,
             button->y + button->h * 0.5f + font->size * label_scale * 0.4f, dims,
             enabled ? 0xffffffffU : 0x808080ffU, TEXT_ALIGN_CENTER,
             label_scale, false, 0.0f, false);
    }
-   if (view->subtitle_tracks && view->layout.timeline.w > 0)
+   if (view->subtitle_tracks && !view->compact_captions && view->layout.timeline.w > 0)
    {
       char track[160];
       float track_scale;
