@@ -2724,12 +2724,13 @@ static bool ffmpeg_push_audio_thread(ffmpeg_t *handle,
    return true;
 }
 
-/* Read an unconverted full block straight into the empty encoder frame.
+/* Read up to one unconverted block straight into the empty encoder frame.
  * The FIFO space is released before resampling or encoding can block. */
 static bool ffmpeg_audio_fifo_take(ffmpeg_t *handle, void **scratch,
-      size_t bytes, bool notify_space)
+      size_t frames, bool notify_space)
 {
    struct record_audio_data aud = {0};
+   size_t bytes = frames * handle->params.channels * sizeof(int16_t);
    void *dst;
    if (!handle->audio.use_float && !handle->audio.resampler
          && !handle->audio.resampler_int16 && !handle->audio.frames_in_buffer
@@ -2744,7 +2745,7 @@ static bool ffmpeg_audio_fifo_take(ffmpeg_t *handle, void **scratch,
    retro_spsc_read(&handle->audio_fifo, dst, bytes);
    if (notify_space)
       retro_eventcount_notify(&handle->space);
-   aud.frames = handle->audio.codec->frame_size;
+   aud.frames = frames;
    aud.data   = dst;
    ffmpeg_push_audio_thread(handle, &aud, true);
    return true;
@@ -2835,7 +2836,7 @@ static void ffmpeg_flush_buffers(ffmpeg_t *handle)
       {
          if (retro_spsc_read_avail(&handle->audio_fifo) >= audio_buf_size)
          {
-            ffmpeg_audio_fifo_take(handle, &audio_buf, audio_buf_size, false);
+            ffmpeg_audio_fifo_take(handle, &audio_buf, handle->audio.codec->frame_size, false);
 
             did_work = true;
          }
@@ -2859,13 +2860,8 @@ static void ffmpeg_flush_buffers(ffmpeg_t *handle)
    {
       size_t avail = retro_spsc_read_avail(&handle->audio_fifo);
       if (avail)
-      {
-         struct record_audio_data aud = {0};
-         retro_spsc_read(&handle->audio_fifo, audio_buf, avail);
-         aud.frames = avail / (sizeof(int16_t) * handle->params.channels);
-         aud.data   = audio_buf;
-         ffmpeg_push_audio_thread(handle, &aud, true);
-      }
+         ffmpeg_audio_fifo_take(handle, &audio_buf,
+               avail / (sizeof(int16_t) * handle->params.channels), false);
    }
 
    /* Pay back silence still owed, so audio runs as long as video. */
@@ -2978,7 +2974,7 @@ static void ffmpeg_thread(void *data)
       }
 
       if (avail_audio && audio_buf_size &&
-            !ffmpeg_audio_fifo_take(ff, &audio_buf, audio_buf_size, true))
+            !ffmpeg_audio_fifo_take(ff, &audio_buf, ff->audio.codec->frame_size, true))
       {
          ff->encode_failed = true;
          retro_atomic_store_release_int(&ff->alive, 0);
