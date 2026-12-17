@@ -306,6 +306,7 @@ typedef struct scan_members
    uint32_t       set_fp;     /* 0: none */
    char           first_ext[16];
    bool           torrentzip; /* a zip TorrentZip wrote */
+   bool           rar_listing; /* directory matches the RAR file list */
    bool           first_ext_used;
    uint32_t       first_ext_or_filtered; /* members checked and either
                                           * filtered out or of first_ext */
@@ -1518,6 +1519,9 @@ static scan_members_t *task_database_members_read(const char *path)
          m->file_size = (uint64_t)w->state.archive_size;
       if (ok)
          m->torrentzip = w->state.torrentzip;
+#ifdef HAVE_RRAR
+      m->rar_listing = ok && w->state.backend == &rar_backend;
+#endif
    }
    while (ok)
    {
@@ -1550,7 +1554,11 @@ static scan_members_t *task_database_members_read(const char *path)
       if (!len)
          blank = true;
       if (!len || name[len - 1] == '/' || name[len - 1] == '\\')
+      {
+         /* A plain listing can handle skipped names differently. */
+         m->rar_listing = false;
          continue;
+      }
       if (first)
       {
          m->first_crc  = w->userdata.crc;
@@ -2676,48 +2684,68 @@ static int task_database_iterate_playlist(
    return 1;
 }
 #endif
+static void append_archive_member(manual_scan_handle_t *_db,
+      const char *path, size_t len, const char *name)
+{
+   union string_list_elem_attr attr;
+   size_t name_len = strlen(name);
+   attr.i = RARCH_COMPRESSED_FILE_IN_ARCHIVE;
+   if (len + name_len + 1 < PATH_MAX_LENGTH)
+   {
+      char new_path[PATH_MAX_LENGTH];
+      memcpy(new_path, path, len);
+      new_path[len] = '#';
+      memcpy(new_path + len + 1, name, name_len + 1);
+      string_list_append(_db->content_list, new_path, attr);
+   }
+   else
+      string_list_append(_db->content_list, path, attr);
+}
+
 static bool add_files_from_archive(manual_scan_handle_t *_db,
       const char *path)
 {
-   bool archive_added = false;
-   struct string_list *archive_list =
-      file_archive_get_file_list(path, 
-         (*_db->task_config->file_exts) ? _db->task_config->file_exts : NULL);
+   size_t i;
+   size_t len = strlen(path);
+   struct string_list *list = file_archive_get_file_list(path,
+         *_db->task_config->file_exts ? _db->task_config->file_exts : NULL);
 
-   if (archive_list && archive_list->size > 0)
-   {
-      unsigned i;
-      size_t _len  = strlen(path);
-
-      for (i = 0; i < archive_list->size; i++)
-      {
-         archive_added = true;
-         if (_len + strlen(archive_list->elems[i].data)
-                  + 1 < PATH_MAX_LENGTH)
-         {
-            char new_path[PATH_MAX_LENGTH];
-            strlcpy(new_path, path, sizeof(new_path));
-            new_path[_len] = '#';
-            /* The copy starts at _len + 1, so the space left is
-             * sizeof(new_path) - _len - 1.  The bound said - _len,
-             * which permits one byte past the end.  The enclosing
-             * length test happens to keep that unreachable today;
-             * the two must agree regardless. */
-            strlcpy(new_path + _len + 1,
-                  archive_list->elems[i].data,
-                  sizeof(new_path) - _len - 1);
-            string_list_append(_db->content_list, new_path,
-                  archive_list->elems[i].attr);
-         }
-         else
-            string_list_append(_db->content_list, path,
-                  archive_list->elems[i].attr);
-      }
-      string_list_free(archive_list);
-   }
-   return archive_added;
+   if (!list)
+      return false;
+   for (i = 0; i < list->size; i++)
+      append_archive_member(_db, path, len, list->elems[i].data);
+   string_list_free(list);
+   return i != 0;
 }
 #ifdef HAVE_LIBRETRODB
+/* The RAR reader already supplied the supported files in listing
+ * order. Borrow their names until the content list owns each path. */
+static bool task_database_expand_archive(manual_scan_handle_t *_db,
+      database_state_handle_t *db_state, const char *path)
+{
+   const scan_members_t *m = db_state->members;
+   size_t i;
+   size_t len;
+   bool added = false;
+
+   if (!m || !m->rar_listing)
+      return add_files_from_archive(_db, path);
+
+   if (*_db->task_config->file_exts && !db_state->member_exts)
+      db_state->member_exts = string_split(_db->task_config->file_exts, "|");
+   len = strlen(path);
+   for (i = 0; i < m->count; i++)
+   {
+      const char *name = m->names + m->list[i].name;
+      if (db_state->member_exts && !string_list_find_elem_prefix(
+               db_state->member_exts, ".", path_get_extension(name)))
+         continue;
+      append_archive_member(_db, path, len, name);
+      added = true;
+   }
+   return added;
+}
+
 /* A member stores no CRC: only the expansion, which unpacks it for
  * one, can look it up. */
 static bool task_database_members_crc0(const scan_members_t *m)
@@ -2748,7 +2776,7 @@ static enum scan_verdict database_info_list_iterate_end_no_match(
            || task_database_members_crc0(db_state->members)
            || _db->task_config->db_usage == MANUAL_CONTENT_SCAN_USE_DB_LOOSE))
    {
-      archive_added=add_files_from_archive(_db, path);
+      archive_added = task_database_expand_archive(_db, db_state, path);
    }
    else
       RARCH_LOG("[Scanner] No match for: \"%s\" (%s %08X).\n", path,
