@@ -13396,6 +13396,8 @@ static void pix16_pointer_update(pix16_t *pix)
    menu_input_pointer_t pointer;
    const pix16_hit_t *hit;
    bool moved;
+   bool keyboard = (menu_state_get_ptr()->flags & MENU_ST_FLAG_INP_DLG_KB_DISPLAY) != 0;
+   bool message = !string_is_empty(pix->msg);
    menu_input_get_pointer_state(&pointer);
    moved = pointer.pos != pix->pointer_pos || pointer.type != pix->pointer_type;
    pix->pointer_pos = pointer.pos;
@@ -13408,7 +13410,10 @@ static void pix16_pointer_update(pix16_t *pix)
       pix->mouse_cursor = true;
    else if (pointer.type == MENU_POINTER_TOUCHSCREEN)
       pix->mouse_cursor = false;
-   if (pointer.type == MENU_POINTER_DISABLED || (pointer.flags & MENU_INP_PTR_FLG_RESET)
+   /* Overlays replace the list hit map later in this frame. Stop any
+    * underlying drag before applying this frame's pointer position. */
+   if (keyboard || message || pointer.type == MENU_POINTER_DISABLED
+         || (pointer.flags & MENU_INP_PTR_FLG_RESET)
          || !(pointer.flags & MENU_INP_PTR_FLG_PRESSED))
    {
       pix16_cancel_press(pix);
@@ -13430,9 +13435,10 @@ static void pix16_pointer_update(pix16_t *pix)
    if (moved || (pointer.flags & MENU_INP_PTR_FLG_PRESSED))
    {
       pix->flags |= PIX16_FLAG_FORCE_REDRAW;
-      if (!(pointer.flags & MENU_INP_PTR_FLG_DRAGGED)
+      if (!message && !(pointer.flags & MENU_INP_PTR_FLG_DRAGGED)
             && (pix->mouse_cursor || (pointer.flags & MENU_INP_PTR_FLG_PRESSED))
-            && (hit = pix16_hit_at(pix, pix->pointer_x, pix->pointer_y)))
+            && (hit = pix16_hit_at(pix, pix->pointer_x, pix->pointer_y))
+            && (!keyboard || hit->kind == PIX16_HIT_OSK))
          pix16_pointer_focus(pix, hit);
    }
 }

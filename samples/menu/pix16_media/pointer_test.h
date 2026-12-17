@@ -347,6 +347,31 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
             CHECK("held drag cannot scroll reopened menu", menu_st->entries.begin == 1000 - pix->scroll_rows);
             pointer->flags = 0;
             render(menu_st);
+            {
+               unsigned keyboard;
+               for (keyboard = 0; keyboard < 2; keyboard++)
+               {
+                  menu_input_ctx_line_t dialog = {0};
+                  pix16_pointer_down(pix, x - pix->view_x, y - pix->view_y, 0, NULL, NULL, 0);
+                  CHECK("thumb captured before overlay", pix->scroll_drag);
+                  pointer->flags = MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED;
+                  if (keyboard)
+                  {
+                     dialog.label = "Name";
+                     CHECK("open keyboard over list", menu_input_dialog_start(&dialog));
+                  }
+                  else
+                     pix16_render_messagebox(pix, "Message");
+                  render(menu_st);
+                  CHECK("overlay stops drag before moving the list", !pix->scroll_drag
+                        && !pix->press_active && menu_st->entries.begin == 1000 - pix->scroll_rows);
+                  if (keyboard)
+                     menu_input_dialog_end();
+                  pointer->flags = 0;
+                  pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+                  render(menu_st);
+               }
+            }
             /* No render between capture and the last sampled position. */
             pix16_pointer_down(pix, x - pix->view_x, y - pix->view_y, 0, NULL, NULL, 0);
             pointer->flags = MENU_INP_PTR_FLG_DRAGGED;
