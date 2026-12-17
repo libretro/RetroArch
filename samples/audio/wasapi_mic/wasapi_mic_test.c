@@ -87,7 +87,7 @@ static void open_shared(wasapi_microphone_handle_t *mic, unsigned sh_frames)
    mic->capture            = &g_capture;
    mic->frame_size         = FRAME_BYTES;
    mic->engine_buffer_size = ENGINE_FRAMES * FRAME_BYTES;
-   mic->buffer             = fifo_new(wasapi_microphone_fifo_bytes(
+   fifo_initialize(&mic->fifo, wasapi_microphone_fifo_bytes(
             sh_frames, mic->frame_size, mic->engine_buffer_size));
 }
 
@@ -106,19 +106,19 @@ int main(void)
    CHECK(got >= (int)(PACKET_FRAMES * FRAME_BYTES),
          "a packet longer than the setting is fetched", got, PACKET_FRAMES * FRAME_BYTES);
    CHECK(g_taken >= 1, "the packet was released whole", g_taken, 1);
-   fifo_read(mic.buffer, out, (size_t)got);
+   fifo_read(&mic.fifo, out, (size_t)got);
    got = wasapi_microphone_fetch(&mic, NULL, 0);
    CHECK(got >= (int)(PACKET_FRAMES * FRAME_BYTES),
          "and the next one after it is read", got, PACKET_FRAMES * FRAME_BYTES);
-   fifo_free(mic.buffer);
+   fifo_deinitialize(&mic.fifo);
 
    /* A silent packet carries a frame count even if its payload is stale. */
    open_shared(&mic, 64);
    memset(g_packet, 0x7f, sizeof(g_packet));
    memset(out, 0x7f, sizeof(g_packet));
    /* Leave the cursor near the ring end and dirty the destination. */
-   fifo_write(mic.buffer, g_packet, sizeof(g_packet));
-   fifo_read(mic.buffer, out, sizeof(g_packet));
+   fifo_write(&mic.fifo, g_packet, sizeof(g_packet));
+   fifo_read(&mic.fifo, out, sizeof(g_packet));
    g_flags = AUDCLNT_BUFFERFLAGS_SILENT;
    g_packets = 1;
    got = wasapi_microphone_fetch(&mic, NULL, 0);
@@ -126,12 +126,12 @@ int main(void)
    if (got == sizeof(g_packet))
    {
       static const BYTE zeros[sizeof(g_packet)] = {0};
-      fifo_read(mic.buffer, out, sizeof(g_packet));
+      fifo_read(&mic.fifo, out, sizeof(g_packet));
       CHECK(!memcmp(out, zeros, sizeof(zeros)), "silent packet reads as zero", out[0], 0);
    }
    CHECK(g_packets == 0, "silent packet released", g_packets, 0);
    g_flags = 0;
-   fifo_free(mic.buffer);
+   fifo_deinitialize(&mic.fifo);
 
    /* A read larger than the FIFO takes two packets and leaves the third. */
    open_shared(&mic, PACKET_FRAMES);
@@ -150,7 +150,7 @@ int main(void)
       CHECK(got == (int)sizeof(g_packet) - 7 &&
             !memcmp(out, g_packet + 7, sizeof(g_packet) - 7), "queued packet tail", got, sizeof(g_packet) - 7);
    }
-   fifo_free(mic.buffer);
+   fifo_deinitialize(&mic.fifo);
 
    /* One event covers both the readiness query and the subsequent read. */
    open_shared(&mic, PACKET_FRAMES);
@@ -166,7 +166,7 @@ int main(void)
          "read consumes announced packet without second event", got, sizeof(g_packet));
    CHECK(!mic.ready_bytes && g_acquired == 1, "read clears readiness", g_acquired, 1);
    CloseHandle(mic.read_event);
-   fifo_free(mic.buffer);
+   fifo_deinitialize(&mic.fifo);
 
    /* Only the prefix of a multi-packet wait needs staging. */
    open_shared(&mic, 3 * PACKET_FRAMES);
@@ -181,14 +181,14 @@ int main(void)
    CHECK(got == sizeof(g_packet) + 7 && g_acquired == 2 &&
          !memcmp(out, g_packet, sizeof(g_packet)) &&
          !memcmp(out + sizeof(g_packet), g_packet, 7) &&
-         FIFO_READ_AVAIL(mic.buffer) == sizeof(g_packet) - 7,
+         FIFO_READ_AVAIL(&mic.fifo) == sizeof(g_packet) - 7,
          "read combines staged prefix and device packet", got, sizeof(g_packet) + 7);
    CloseHandle(mic.read_event);
-   fifo_free(mic.buffer);
+   fifo_deinitialize(&mic.fifo);
 
    /* The announced packet fits only after the queued prefix is read. */
    open_shared(&mic, PACKET_FRAMES);
-   fifo_write(mic.buffer, "head", 4);
+   fifo_write(&mic.fifo, "head", 4);
    mic.read_event = CreateEventA(NULL, FALSE, TRUE, NULL);
    g_acquired = 0;
    g_packets = 1;
@@ -202,11 +202,11 @@ int main(void)
    CHECK(got == 4 && !memcmp(out, g_packet + sizeof(g_packet) - 4, 4) &&
          g_acquired == 1, "one acquisition preserves the tail", got, 4);
    CloseHandle(mic.read_event);
-   fifo_free(mic.buffer);
+   fifo_deinitialize(&mic.fifo);
 
    /* A large request cannot make the FIFO hold a prefix and a full packet. */
    open_shared(&mic, PACKET_FRAMES);
-   fifo_write(mic.buffer, "head", 4);
+   fifo_write(&mic.fifo, "head", 4);
    mic.read_event = CreateEventA(NULL, FALSE, TRUE, NULL);
    g_acquired = 0;
    g_packets = 0;
@@ -222,12 +222,12 @@ int main(void)
          !memcmp(out + 4, g_packet, sizeof(g_packet)), "one acquisition for the short read",
          got, sizeof(g_packet) + 4);
    CloseHandle(mic.read_event);
-   fifo_free(mic.buffer);
+   fifo_deinitialize(&mic.fifo);
 
    /* Byte-sized reads can leave less than a frame after the next packet. */
    open_shared(&mic, PACKET_FRAMES + 1);
    mic.read_event = CreateEventA(NULL, FALSE, TRUE, NULL);
-   fifo_write(mic.buffer, "x", 1);
+   fifo_write(&mic.fifo, "x", 1);
    g_acquired = 0;
    g_packets = 1;
    got = (int)wasapi_microphone_wait_readable(NULL, &mic, sizeof(out));
@@ -238,21 +238,21 @@ int main(void)
          !memcmp(out + 1, g_packet, sizeof(g_packet)) && g_acquired == 1,
          "unaligned prefix precedes direct packet", got, sizeof(g_packet) + 1);
    CloseHandle(mic.read_event);
-   fifo_free(mic.buffer);
+   fifo_deinitialize(&mic.fifo);
 
    /* A failed release must discard only the current packet's staged tail. */
    open_shared(&mic, 2 * PACKET_FRAMES);
    mic.device_name = "fake";
    g_packets = 1;
-   fifo_write(mic.buffer, g_packet, 7);
+   fifo_write(&mic.fifo, g_packet, 7);
    g_fail_release = true;
    got = wasapi_microphone_fetch(&mic, NULL, 0);
-   CHECK(got < 0 && FIFO_READ_AVAIL(mic.buffer) == 7,
+   CHECK(got < 0 && FIFO_READ_AVAIL(&mic.fifo) == 7,
          "failed release keeps the earlier bytes", got, -1);
    g_fail_release = false;
    got = wasapi_microphone_fetch(&mic, NULL, 0);
    CHECK(got == sizeof(g_packet) + 7, "retry queues the packet once", got, sizeof(g_packet) + 7);
-   fifo_free(mic.buffer);
+   fifo_deinitialize(&mic.fifo);
 
    /* A later packet error must not hide a successful prefetch. */
    open_shared(&mic, 3 * PACKET_FRAMES);
@@ -269,17 +269,17 @@ int main(void)
          "committed packet reads without another capture event", got, sizeof(g_packet));
    g_fail_release_number = 0;
    CloseHandle(mic.read_event);
-   fifo_free(mic.buffer);
+   fifo_deinitialize(&mic.fifo);
 
    /* An empty endpoint leaves queued bytes readable without a release. */
    open_shared(&mic, PACKET_FRAMES);
-   fifo_write(mic.buffer, g_packet, FRAME_BYTES);
+   fifo_write(&mic.fifo, g_packet, FRAME_BYTES);
    g_packets = 0;
    g_releases = 0;
    got = wasapi_microphone_fetch(&mic, NULL, 0);
    CHECK(got == FRAME_BYTES, "empty fetch preserves queued bytes", got, FRAME_BYTES);
    CHECK(!g_releases, "empty fetch skips release", g_releases, 0);
-   fifo_free(mic.buffer);
+   fifo_deinitialize(&mic.fifo);
 
    /* A setting longer than the engine buffer is kept as set. */
    CHECK(wasapi_microphone_fifo_bytes(2048, FRAME_BYTES, ENGINE_FRAMES * FRAME_BYTES)
@@ -298,11 +298,11 @@ int main(void)
    CHECK(g_packets > 0, "a packet with no room waits", g_packets, 1);
    {
       unsigned waiting = g_packets;
-      fifo_read(mic.buffer, out, FIFO_READ_AVAIL(mic.buffer));
+      fifo_read(&mic.fifo, out, FIFO_READ_AVAIL(&mic.fifo));
       wasapi_microphone_fetch(&mic, NULL, 0);
       CHECK(g_packets < waiting, "and goes in once there is room", g_packets, waiting);
    }
-   fifo_free(mic.buffer);
+   fifo_deinitialize(&mic.fifo);
 
    /* An endpoint whose mix format is stereo: the engine has no mono
     * shared stream to offer, only its converter. The microphone opens
