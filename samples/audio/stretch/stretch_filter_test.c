@@ -173,6 +173,50 @@ static void discard_filter(bool floating)
    audio_pipeline_stretch_free(s); retro_spsc_free(&ring);
 }
 
+static void fade_to_borrow(void)
+{
+   retro_spsc_t ring;
+   audio_pipeline_layout_t q;
+   audio_pipeline_stretch_t *s;
+   struct audio_pipeline_stretch_block block;
+   static int16_t input[832], output[512], reference[832];
+   audio_speed_lpf_t filter;
+   unsigned i;
+   for (i = 0; i < 832; i++)
+      input[i] = (int16_t)((int)(i * 193 % 32768) - 16384);
+   memcpy(reference, input, sizeof(input));
+   CHECK(audio_speed_lpf_init(&filter, 8000, 1, false));
+   CHECK(audio_speed_lpf_set(&filter, true, 1000));
+   CHECK(audio_speed_lpf_process(&filter, reference, 400));
+   CHECK(audio_speed_lpf_set(&filter, false, 1000));
+   CHECK(audio_speed_lpf_process(&filter, reference + 400, 432));
+
+   CHECK(retro_spsc_init(&ring, 2048));
+   audio_pipeline_layout_init(&q, 1);
+   CHECK(audio_pipeline_layout_publish_cutoff(&q, 0, 1000));
+   CHECK(audio_pipeline_layout_publish_cutoff(&q, 400 * sizeof(int16_t), 0));
+   s = audio_pipeline_stretch_new(8000, 1, false, 1, &ring, &q, output, 512);
+   if (!s) abort();
+   CHECK(retro_spsc_write_frames(&ring, input, 832, sizeof(int16_t)) == 832);
+   CHECK(audio_pipeline_stretch_next(s, 832, 512, &block));
+   CHECK(block.frames == 400 && !memcmp(block.data, reference, 400 * sizeof(int16_t)));
+   CHECK(audio_pipeline_stretch_consume(s, 400));
+   CHECK(audio_pipeline_stretch_next(s, 432, 512, &block));
+   CHECK(block.frames == 400 && block.input_used == 400 && !block.passthrough);
+   CHECK(!memcmp(block.data, reference + 400, 400 * sizeof(int16_t)));
+   CHECK(audio_pipeline_stretch_consume(s, 399));
+   CHECK(audio_pipeline_stretch_next(s, 32, 512, &block));
+   CHECK(block.frames == 1 && !block.input_used && !block.passthrough);
+   CHECK(audio_pipeline_stretch_consume(s, 1));
+   CHECK(audio_pipeline_stretch_next(s, 32, 512, &block));
+   CHECK(block.frames == 32 && !block.input_used && block.passthrough);
+   CHECK(!memcmp(block.data, reference + 800, 32 * sizeof(int16_t)));
+   CHECK(audio_pipeline_stretch_consume(s, 32));
+   CHECK(!retro_spsc_read_avail(&ring));
+   audio_pipeline_stretch_free(s);
+   retro_spsc_free(&ring);
+}
+
 static void readiness_controls(void)
 {
    retro_spsc_t ring;
@@ -209,6 +253,7 @@ int main(void)
    unsigned channels, mode, active, reset, capacity, j, cases = 0;
    metadata_contracts();
    readiness_controls();
+   fade_to_borrow();
    discard_filter(false); discard_filter(true);
    for (channels = 2; channels <= 11; channels += 9)
    {

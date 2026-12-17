@@ -901,6 +901,14 @@ static bool audio_pipeline_stretch_next(audio_pipeline_stretch_t *s,
       s->direct_source = true;
       if (frames && !audio_speed_lpf_quiescent(&s->lpf))
       {
+         /* A fading filter needs owned output only through its ramp.
+          * Leave the dry suffix in the ring for the next direct offer. */
+         if (!s->lpf.wet_target)
+         {
+            size_t remaining = s->lpf.ramp_frames - s->lpf.wet_progress;
+            if (frames > remaining)
+               frames = remaining;
+         }
          if (frames > s->output_frames)
             frames = s->output_frames;
          if (!audio_speed_lpf_process_into(&s->lpf, data, s->output, frames))
