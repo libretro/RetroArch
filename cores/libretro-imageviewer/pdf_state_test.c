@@ -63,7 +63,7 @@ static int write_document(const char *path)
    for (i = 0; i < object_count; i++)
    {
       offsets[i] = ftell(f);
-      fprintf(f, "%u 0 obj\n", i+1);
+      fprintf(f, "%u%% object number\n0%% generation\robj%% value\n", i+1);
       if (objects[i])
          fputs(objects[i], f);
       else

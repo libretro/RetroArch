@@ -45,17 +45,6 @@ static int rpdf_number(const char **cursor, unsigned *out)
    return 1;
 }
 
-static const char *rpdf_object(const rpdf_t *p, unsigned id)
-{
-   unsigned n, gen;
-   const char *s;
-   if (!id || id >= p->objects || !p->offset[id]) return NULL;
-   s = p->data + p->offset[id];
-   if (!rpdf_number(&s,&n) || n != id || !rpdf_number(&s,&gen) || gen) return NULL;
-   s = rpdf_space(s);
-   return strncmp(s,"obj",3) ? NULL : rpdf_space(s+3);
-}
-
 static const char *rpdf_dict_space(const char *s)
 {
    for (;;)
@@ -71,6 +60,20 @@ static const char *rpdf_dict_space(const char *s)
 static int rpdf_delimiter(char ch)
 {
    return !ch || isspace((unsigned char)ch) || strchr("()<>[]{}/%", ch);
+}
+
+static const char *rpdf_object(const rpdf_t *p, unsigned id)
+{
+   unsigned n, gen;
+   const char *s;
+   if (!id || id >= p->objects || !p->offset[id]) return NULL;
+   s = p->data + p->offset[id];
+   if (!rpdf_number(&s, &n) || n != id) return NULL;
+   s = rpdf_dict_space(s);
+   if (!rpdf_number(&s, &gen) || gen) return NULL;
+   s = rpdf_dict_space(s);
+   if (strncmp(s, "obj", 3) || !rpdf_delimiter(s[3])) return NULL;
+   return rpdf_dict_space(s + 3);
 }
 
 static int rpdf_reference(const char **cursor, unsigned *id)
