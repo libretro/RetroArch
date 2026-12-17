@@ -3896,14 +3896,12 @@ static void ropus_special_hybrid_folding(float *norm, float *norm2,
 
 /* quant_all_bands, decode specialization (encode=0, resynth=1).
  * X_ and Y_ are the per-channel normalized spectra (M*eBands[end] each).
- * _norm needs C * (M*eBands[nbEBands-1] - norm_offset) floats; caller
- * provides a buffer big enough for the worst case.                     */
+ * Both folding planes are available even for mono. */
 static void ropus_quant_all_bands(int start, int end, float *X_, float *Y_,
       uint8_t *collapse_masks, const int *pulses, int shortBlocks,
       int spread, int dual_stereo, int intensity, const int *tf_res,
       int32_t total_bits, int32_t balance, ropus_ec *ec, int LM,
-      int codedBands, uint32_t *seed, int disable_inv, float *_norm,
-      float *_had)
+      int codedBands, uint32_t *seed, int disable_inv, float *_norm)
 {
    int i;
    int32_t remaining_bits;
@@ -3930,7 +3928,6 @@ static void ropus_quant_all_bands(int start, int end, float *X_, float *Y_,
    ctx.seed = *seed;
    ctx.spread = spread;
    ctx.disable_inv = disable_inv;
-   ctx.had_f = _had;
    ctx.had_q = NULL;
    ctx.avoid_split_noise = B > 1;
    for (i = start; i < end; i++)
@@ -4008,6 +4005,11 @@ static void ropus_quant_all_bands(int start, int end, float *X_, float *Y_,
          for (j = 0; j < M * eBands[i] - norm_offset; j++)
             norm[j] = .5f * (norm[j] + norm2[j]);
       }
+      /* Deinterleaving consumes lowband_scratch before partitioning.
+       * On the last band, dual stereo consumes the first plane before
+       * writing it and then reads only the second. Joint stereo may
+       * decode the side first, so keep the mid plane intact. */
+      ctx.had_f = last ? (dual_stereo ? norm : norm2) : lowband_scratch;
       if (dual_stereo)
       {
          x_cm = ropus_quant_band(&ctx, X, N, b / 2, B,
@@ -5079,7 +5081,6 @@ static void ropus_mdct_backward(const float *in, float *out,
  * expands the coded spectrum to the full 120 bins per short block. */
 #define ROPUS_MAX_CODED (ROPUS_CODED_BINS << ROPUS_MAXLM)
 #define ROPUS_MAX_NORM  (ROPUS_LAST_BAND_START << ROPUS_MAXLM)
-#define ROPUS_MAX_BAND  (ROPUS_MAX_CODED - ROPUS_MAX_NORM)
 
 #define ROPUS_RESAMPLER_ORDER_FIR_12   8
 #define ROPUS_SILK_MAX_FRAME_LEN   320   /* 20 ms at 16 kHz             */
@@ -5113,18 +5114,11 @@ typedef struct
       int16_t q[2 * ROPUS_MAX_CODED];
    } bands;
    /* SILK finishes LPC synthesis before resampling, then CELT starts. The
-    * norm and Hadamard buffers are dead when synthesis writes one
-    * spectrum. */
+    * folding planes are dead when synthesis writes one spectrum. */
    union
    {
-      struct
-      {
-         float norm[2 * ROPUS_MAX_NORM], had[ROPUS_MAX_BAND];
-      } f;
-      struct
-      {
-         int16_t norm[2 * ROPUS_MAX_NORM], had[ROPUS_MAX_BAND];
-      } q;
+      float norm_f[2 * ROPUS_MAX_NORM];
+      int16_t norm_q[2 * ROPUS_MAX_NORM];
       /* History followed by excitation, replaced in place by LPC output. */
       int32_t lpc_Q14[ROPUS_SILK_MAX_LPC_ORDER + ROPUS_SILK_MAX_FRAME_LEN];
       int16_t up2[2 * ROPUS_SILK_MAX_FRAME_LEN + ROPUS_RESAMPLER_ORDER_FIR_12];
@@ -5318,7 +5312,7 @@ static int ropus_celt_decode(ropus_celt *st,
    uint8_t collapse_masks[2 * ROPUS_NBANDS];
    int anti_collapse_on = 0;
    float *X       = scr->bands.f;
-   float *normbuf = scr->stage.f.norm;
+   float *normbuf = scr->stage.norm_f;
    float max_background_increase;
 
    (void)data;
@@ -5345,8 +5339,7 @@ static int ropus_celt_decode(ropus_celt *st,
       collapse_masks, f.pulses, f.shortBlocks, f.spread_decision,
       f.dual_stereo, f.intensity, f.tf_res,
       (int32_t)len * (8 << ROPUS_BITRES) - f.anti_collapse_rsv,
-      f.balance, dec, f.LM, f.codedBands, &st->rng, 0, normbuf,
-      scr->stage.f.had);
+      f.balance, dec, f.LM, f.codedBands, &st->rng, 0, normbuf);
 
    if (f.anti_collapse_rsv > 0)
       anti_collapse_on = (int)ropus_ec_dec_bits(dec, 1);
@@ -6375,7 +6368,7 @@ static void ropus_quant_all_bands_q(int start, int end, ropus_norm *X_,
       int shortBlocks, int spread, int dual_stereo, int intensity,
       const int *tf_res, int32_t total_bits, int32_t balance,
       ropus_ec *ec, int LM, int codedBands, uint32_t *seed,
-      int disable_inv, ropus_norm *_norm, ropus_norm *_had)
+      int disable_inv, ropus_norm *_norm)
 {
    int i;
    int32_t remaining_bits;
@@ -6402,7 +6395,6 @@ static void ropus_quant_all_bands_q(int start, int end, ropus_norm *X_,
    ctx.spread = spread;
    ctx.disable_inv = disable_inv;
    ctx.had_f = NULL;
-   ctx.had_q = _had;
    ctx.avoid_split_noise = B > 1;
    for (i = start; i < end; i++)
    {
@@ -6480,6 +6472,8 @@ static void ropus_quant_all_bands_q(int start, int end, ropus_norm *X_,
          for (j = 0; j < M * eBands[i] - norm_offset; j++)
             norm[j] = (ropus_norm)((norm[j] + norm2[j]) >> 1);
       }
+      /* Same folding and partition lifetimes as the float path. */
+      ctx.had_q = last ? (dual_stereo ? norm : norm2) : lowband_scratch;
       if (dual_stereo)
       {
          x_cm = ropus_quant_band_q(&ctx, X, N, b / 2, B,
@@ -7359,7 +7353,7 @@ static int ropus_celt_decode_q(ropus_celt_q *st,
    uint8_t collapse_masks[2 * ROPUS_NBANDS];
    int anti_collapse_on = 0;
    ropus_norm *X       = scr->bands.q;
-   ropus_norm *normbuf = scr->stage.q.norm;
+   ropus_norm *normbuf = scr->stage.norm_q;
    int16_t max_background_increase;
 
    (void)data;
@@ -7386,8 +7380,7 @@ static int ropus_celt_decode_q(ropus_celt_q *st,
       collapse_masks, f.pulses, f.shortBlocks, f.spread_decision,
       f.dual_stereo, f.intensity, f.tf_res,
       (int32_t)len * (8 << ROPUS_BITRES) - f.anti_collapse_rsv,
-      f.balance, dec, f.LM, f.codedBands, &st->rng, 0, normbuf,
-      scr->stage.q.had);
+      f.balance, dec, f.LM, f.codedBands, &st->rng, 0, normbuf);
 
    if (f.anti_collapse_rsv > 0)
       anti_collapse_on = (int)ropus_ec_dec_bits(dec, 1);
