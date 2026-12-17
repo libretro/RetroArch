@@ -2934,6 +2934,7 @@ static bool wdmks_packet_done(wdmks_t *w, wdmks_packet_t *p)
 static bool wdmks_packet_submit(wdmks_t *w, wdmks_packet_t *p, size_t bytes)
 {
    DWORD written = 0;
+   DWORD error;
 
    p->header.Size                         = sizeof(p->header);
    p->header.Data                         = p->data;
@@ -2959,11 +2960,14 @@ static bool wdmks_packet_submit(wdmks_t *w, wdmks_packet_t *p, size_t bytes)
       p->pending = false;
       return true;
    }
-   if (GetLastError() == ERROR_IO_PENDING)
+   error = GetLastError();
+   if (error == ERROR_IO_PENDING)
    {
       p->pending = true;
       return true;
    }
+   if (error == ERROR_DEVICE_NOT_CONNECTED)
+      retro_atomic_store_release_int(&w->dead, 1);
    return false;
 }
 

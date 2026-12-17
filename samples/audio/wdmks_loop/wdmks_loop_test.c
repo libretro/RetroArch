@@ -2037,6 +2037,26 @@ static void run_packet_wait_wrap(void)
    CloseHandle(event);
 }
 
+static void run_pcm_submit_disconnect(void)
+{
+   wdmks_t w = {0};
+   uint8_t input[8] = {0};
+   uint8_t packets[2][4];
+   unsigned calls;
+   w.running = true;
+   w.frame_bytes = w.packet_bytes = 4;
+   w.packets[0].data = packets[0];
+   w.packets[1].data = packets[1];
+   rejected_submission = &w.packets[1].overlapped;
+   check(wdmks_write(&w, input, sizeof(input)) == 4 && w.next == 1
+         && !w.packets[1].pending, "disconnect returns only the submitted PCM prefix");
+   rejected_submission = NULL;
+   calls = ioctl_calls;
+   check(!wdmks_alive(&w) && !wdmks_write_avail(&w)
+         && wdmks_write(&w, input, 4) == -1 && ioctl_calls == calls,
+         "disconnected packet stream offers no room or further submissions");
+}
+
 static void run_render_packet_sizes(void)
 {
    /* Four packets at 48 kHz reach one 1536-frame burst at 128 ms. */
@@ -2355,6 +2375,7 @@ int main(void)
    run_buffered_capture_error();
    run_packet_release();
    run_packet_wait_wrap();
+   run_pcm_submit_disconnect();
    run_render_packet_sizes();
    run_ac3_packets();
    run_ac3_multiblock_write(false);
