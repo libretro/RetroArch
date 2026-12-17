@@ -255,6 +255,9 @@ int main(void)
       xa = d->init(NULL, RATE, 33, &new_rate);
       if (!xa)
          break;
+      if (i & 1)
+         check(d->write(xa, block, BLOCK) == (ssize_t)BLOCK,
+               "queue audio immediately before close");
       d->free(xa);
    }
    check(i == 8, "eight streams reopen and close immediately");

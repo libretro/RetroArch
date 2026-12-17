@@ -286,11 +286,9 @@ static void xaudio2_free(xaudio2_t *handle)
       return;
 
    if (handle->pSourceVoice)
-   {
-      IXAudio2SourceVoice_Stop(handle->pSourceVoice,
-            0, XAUDIO2_COMMIT_NOW);
+      /* DestroyVoice stops playback and waits for callbacks and buffer
+       * reads to finish before the ring and eventcount are freed. */
       IXAudio2SourceVoice_DestroyVoice(handle->pSourceVoice);
-   }
 
    if (handle->pMasterVoice)
    {
