@@ -461,7 +461,7 @@ rpdf_t *rpdf_open(const char *path)
    const char *s;
    const char *trailer, *field;
    const char *catalog = NULL;
-   unsigned offset, root, revision;
+   unsigned offset, root, revision, visited[255];
    unsigned char *seen = NULL;
    if (!p || size < 20 || size > 128*1024*1024) goto fail;
    p->size = (size_t)size;
@@ -495,7 +495,8 @@ rpdf_t *rpdf_open(const char *path)
    if (!p->offset || !p->page || !seen) goto fail;
    for (revision = 1; revision <= 255; revision++)
    {
-      unsigned previous;
+      unsigned previous, i;
+      visited[revision - 1] = offset;
       trailer = rpdf_xref_entries(p, s, seen, revision);
       if (!trailer || rpdf_field(trailer, "/Encrypt") ||
           rpdf_field(trailer, "/XRefStm")) goto fail;
@@ -503,7 +504,9 @@ rpdf_t *rpdf_open(const char *path)
          catalog = rpdf_field(trailer, "/Root");
       field = rpdf_field(trailer, "/Prev");
       if (!field) break;
-      if (!rpdf_number(&field, &previous) || previous >= offset) goto fail;
+      if (!rpdf_number(&field, &previous) || previous >= p->size) goto fail;
+      for (i = 0; i < revision; i++)
+         if (visited[i] == previous) goto fail;
       offset = previous;
       s = p->data + offset;
       if (strncmp(s, "xref", 4)) goto fail;
