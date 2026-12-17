@@ -646,6 +646,13 @@ static void audio_layout_remap_to_s16(int16_t *out, uint32_t out_layout,
       memcpy(out, in, frames * ic * sizeof(int16_t));
       return;
    }
+   if (in_layout == AUDIO_SPEAKER_FRONT_CENTER && out_layout == AUDIO_LAYOUT_STEREO)
+   {
+      /* A lone center folds into both fronts at unity. */
+      for (f = 0; f < frames; f++, out += 2)
+         out[0] = out[1] = fin ? (int16_t)audio_float_to_s16_sat(fin[f]) : in[f];
+      return;
+   }
    /* FL and FR are the first two slots in every layout containing both.
     * A stereo recording expanded to that layout has nothing to fold. */
    if (in_layout == AUDIO_LAYOUT_STEREO && mapped == AUDIO_LAYOUT_STEREO && oc > 2)
