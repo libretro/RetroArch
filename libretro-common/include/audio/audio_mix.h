@@ -38,6 +38,9 @@ RETRO_BEGIN_DECLS
 #define AUDIO_MIX_HAVE_SSE2 1
 #define audio_mix_volume           audio_mix_volume_SSE2
 
+void audio_mix_add_s16_SSE2(int16_t *dst, const int16_t *base,
+      const int16_t *pcm, size_t samples);
+
 void audio_mix_volume_SSE2(float *out,
       const float *in, float vol, size_t samples);
 #elif !defined(AUDIO_MIX_NO_SIMD) && (defined(__ARM_NEON) \
@@ -54,6 +57,9 @@ void audio_mix_volume_NEON(float *out,
 #if defined(AUDIO_MIX_HAVE_SSE2) && (defined(__clang__) || \
       (defined(__GNUC__) && __GNUC__ >= 5))
 #define AUDIO_MIX_HAVE_AVX_TARGET 1
+void audio_mix_add_s16_AVX2(int16_t *dst, const int16_t *base,
+      const int16_t *pcm, size_t samples);
+
 void audio_mix_volume_AVX(float *dst, const float *src, float vol, size_t samples);
 #endif
 

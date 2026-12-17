@@ -808,8 +808,13 @@ static bool one_shot_resample(const float* in, size_t samples_in,
 #endif
 
 #ifdef AUDIO_MIX_HAVE_AVX_TARGET
+static void (*mix_unity_s16)(int16_t *, const int16_t *, const int16_t *, size_t)
+      = audio_mix_add_s16_SSE2;
 static void (*mix_volume)(float *, const float *, float, size_t) = audio_mix_volume;
 #else
+#ifdef AUDIO_MIX_HAVE_SSE2
+#define mix_unity_s16 audio_mix_add_s16_SSE2
+#endif
 #define mix_volume audio_mix_volume
 #endif
 
@@ -818,7 +823,10 @@ void audio_mixer_init(unsigned rate)
    unsigned i;
 
 #ifdef AUDIO_MIX_HAVE_AVX_TARGET
-   mix_volume = (cpu_features_get() & RETRO_SIMD_AVX)
+   uint64_t features = cpu_features_get();
+   mix_unity_s16 = (features & RETRO_SIMD_AVX2)
+      ? audio_mix_add_s16_AVX2 : audio_mix_add_s16_SSE2;
+   mix_volume = (features & RETRO_SIMD_AVX)
       ? audio_mix_volume_AVX : audio_mix_volume;
 #endif
    s_rate = rate;
@@ -3019,8 +3027,12 @@ static void audio_mixer_add_s16(int16_t *dst, const int16_t *pcm,
    size_t i;
    if (gain_q16 == AUDIO_MIXER_GAIN_UNITY)
    {
+#ifdef AUDIO_MIX_HAVE_SSE2
+      mix_unity_s16(dst, base, pcm, samples);
+#else
       for (i = 0; i < samples; i++)
          dst[i] = audio_mixer_sat_s16((int32_t)base[i] + pcm[i]);
+#endif
    }
    else
    {

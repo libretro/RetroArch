@@ -107,3 +107,47 @@ void audio_mix_volume_AVX(float *dst, const float *src, float vol, size_t sample
       dst[i] += src[i] * vol;
 }
 #endif
+
+#ifdef AUDIO_MIX_HAVE_SSE2
+static void audio_mix_add_s16_tail(int16_t *dst, const int16_t *base,
+      const int16_t *pcm, size_t samples)
+{
+   size_t i;
+   for (i = 0; i < samples; i++)
+   {
+      int32_t sum = (int32_t)base[i] + pcm[i];
+      dst[i] = sum > INT16_MAX ? INT16_MAX :
+            (sum < INT16_MIN ? INT16_MIN : (int16_t)sum);
+   }
+}
+
+void audio_mix_add_s16_SSE2(int16_t *dst, const int16_t *base,
+      const int16_t *pcm, size_t samples)
+{
+   size_t i = 0;
+   for (; samples - i >= 8; i += 8)
+   {
+      __m128i a = _mm_loadu_si128((const __m128i *)(base + i));
+      __m128i b = _mm_loadu_si128((const __m128i *)(pcm + i));
+      _mm_storeu_si128((__m128i *)(dst + i), _mm_adds_epi16(a, b));
+   }
+   if (i < samples)
+      audio_mix_add_s16_tail(dst + i, base + i, pcm + i, samples - i);
+}
+#ifdef AUDIO_MIX_HAVE_AVX_TARGET
+__attribute__((target("avx2")))
+void audio_mix_add_s16_AVX2(int16_t *dst, const int16_t *base,
+      const int16_t *pcm, size_t samples)
+{
+   size_t i = 0;
+   for (; samples - i >= 16; i += 16)
+   {
+      __m256i a = _mm256_loadu_si256((const __m256i *)(base + i));
+      __m256i b = _mm256_loadu_si256((const __m256i *)(pcm + i));
+      _mm256_storeu_si256((__m256i *)(dst + i), _mm256_adds_epi16(a, b));
+   }
+   if (i < samples)
+      audio_mix_add_s16_tail(dst + i, base + i, pcm + i, samples - i);
+}
+#endif
+#endif
