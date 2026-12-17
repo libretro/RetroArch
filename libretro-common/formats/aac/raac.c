@@ -4874,8 +4874,9 @@ typedef struct raac_ps_state
    int    is34, is34_old;
    /* processing state */
    float  in_buf[5][44][2];
-   float  delay[RAAC_PS_MAX_SSB][32 + RAAC_PS_MAX_DELAY][2];
-   float  ap_delay[RAAC_PS_MAX_AP][RAAC_PS_LINKS][32 + RAAC_PS_AP_DELAY][2];
+   float  delay[RAAC_PS_MAX_SSB][RAAC_PS_MAX_DELAY][2];
+   float  ap_delay[RAAC_PS_MAX_AP][RAAC_PS_LINKS][RAAC_PS_AP_DELAY][2];
+   unsigned ap_head; /* oldest slot, shared by all bands and links */
    float  peak_decay_nrg[RAAC_PS_MAX_PAR];
    float  power_smooth[RAAC_PS_MAX_PAR];
    float  peak_decay_diff_smooth[RAAC_PS_MAX_PAR];
@@ -5424,19 +5425,14 @@ static void raac_ps_decorrelate(raac_ps *ps, const raac_ps_tables *t,
                         ? ps->power_smooth[i] / denom : 1.0f;
       }
 
-   for (k = 0; k < raac_ps_nr_bands[is34]; k++)
-   {
-      float (*d)[2] = ps->delay[k];
-      memmove(d, d + 32, RAAC_PS_MAX_DELAY * sizeof(d[0]));
-      memcpy(d + RAAC_PS_MAX_DELAY, s[k], 32 * sizeof(d[0]));
-   }
-
+   /* Read the current frame directly from the hybrid analysis.
+    * Only the first lag samples come from the previous frame. */
    for (k = 0; k < raac_ps_nr_ap_bands[is34]; k++)
    {
       const float *gain = work[k_to_i[k]];
       const float *phi  = t->phi_fract[is34][k];
       const float (*q)[2] = (const float (*)[2])t->q_fract[is34][k];
-      float (*d)[2]       = ps->delay[k] + RAAC_PS_MAX_DELAY - 2;
+      unsigned head = ps->ap_head % RAAC_PS_AP_DELAY;
       float slope = 1.0f - 0.05f * (float)(k - raac_ps_decay_cutoff[is34]);
       float ag[RAAC_PS_LINKS];
       if (slope < 0.0f)
@@ -5444,40 +5440,44 @@ static void raac_ps_decorrelate(raac_ps *ps, const raac_ps_tables *t,
       if (slope > 1.0f)
          slope = 1.0f;
       for (m = 0; m < RAAC_PS_LINKS; m++)
-      {
          ag[m] = a[m] * slope;
-         memmove(ps->ap_delay[k][m], ps->ap_delay[k][m] + 32,
-               RAAC_PS_AP_DELAY * sizeof(ps->ap_delay[k][m][0]));
-      }
       for (n = 0; n < 32; n++)
       {
-         float in_re = d[n][0] * phi[0] - d[n][1] * phi[1];
-         float in_im = d[n][0] * phi[1] + d[n][1] * phi[0];
+         const float *d = n < 2 ? ps->delay[k][n] : s[k][n - 2];
+         float in_re = d[0] * phi[0] - d[1] * phi[1];
+         float in_im = d[0] * phi[1] + d[1] * phi[0];
          for (m = 0; m < RAAC_PS_LINKS; m++)
          {
             float (*ap)[2] = ps->ap_delay[k][m];
-            float lre = ap[n + 2 - m][0], lim = ap[n + 2 - m][1];
+            /* The three links read three, four and five slots back. */
+            unsigned tap = (head + 2 - m) % RAAC_PS_AP_DELAY;
+            float lre = ap[tap][0], lim = ap[tap][1];
             float apd_re = in_re, apd_im = in_im;
             float a_re = ag[m] * in_re, a_im = ag[m] * in_im;
             in_re = lre * q[m][0] - lim * q[m][1] - a_re;
             in_im = lre * q[m][1] + lim * q[m][0] - a_im;
-            ap[n + 5][0] = apd_re + ag[m] * in_re;
-            ap[n + 5][1] = apd_im + ag[m] * in_im;
+            ap[head][0] = apd_re + ag[m] * in_re;
+            ap[head][1] = apd_im + ag[m] * in_im;
          }
+         if (++head == RAAC_PS_AP_DELAY)
+            head = 0;
          out[k][n][0] = gain[n] * in_re;
          out[k][n][1] = gain[n] * in_im;
       }
+      memcpy(ps->delay[k], s[k] + 30, 2 * sizeof(s[k][0]));
    }
+   ps->ap_head = (ps->ap_head + 32) % RAAC_PS_AP_DELAY;
    for (; k < raac_ps_nr_bands[is34]; k++)
    {
       const float *gain = work[k_to_i[k]];
       int          lag  = k < raac_ps_short_delay[is34] ? 14 : 1;
-      float (*d)[2]     = ps->delay[k] + RAAC_PS_MAX_DELAY - lag;
       for (n = 0; n < 32; n++)
       {
-         out[k][n][0] = gain[n] * d[n][0];
-         out[k][n][1] = gain[n] * d[n][1];
+         const float *d = n < lag ? ps->delay[k][n] : s[k][n - lag];
+         out[k][n][0] = gain[n] * d[0];
+         out[k][n][1] = gain[n] * d[1];
       }
+      memcpy(ps->delay[k], s[k] + 32 - lag, lag * sizeof(s[k][0]));
    }
 }
 
@@ -7305,18 +7305,27 @@ int raac_load_state(raac_t *a, const void *data, size_t size)
    uint32_t h[RAAC_STATE_HDR];
    const uint8_t *p = (const uint8_t*)data;
    size_t skip_analysis = 0, skip_high = 0, skip_filter = 0;
+   size_t expected;
+   int old_ps = 0;
    if (!a || !p)
       return -1;
    raac_state_hdr(a, h);
-   if (size != raac_state_size(a))
+   expected = raac_state_size(a);
+   if (a->ps && size != expected)
+   {
+      /* Older delay lines each included the full 32-slot input. */
+      old_ps = 1;
+      expected += (RAAC_PS_MAX_SSB + RAAC_PS_MAX_AP * RAAC_PS_LINKS)
+            * 32 * sizeof(a->ps->delay[0][0]) - sizeof(a->ps->ap_head);
+   }
+   if (size != expected)
    {
       /* Older layouts stored all 42 rows for both filters. Earlier
        * versions also retained extra high-band and analysis slots. */
-      size_t expected;
       if (!a->qmf)
          return -1;
       skip_filter = 32 * sizeof(a->qmf[0].g_temp[0]);
-      expected = raac_state_size(a) + 2 * skip_filter * a->out_channels;
+      expected += 2 * skip_filter * a->out_channels;
       if (size != expected)
       {
          skip_high = sizeof(a->qmf[0].Y);
@@ -7329,8 +7338,8 @@ int raac_load_state(raac_t *a, const void *data, size_t size)
                return -1;
          }
       }
-      h[1] += (uint32_t)(size - raac_state_size(a));
    }
+   h[1] += (uint32_t)(size - raac_state_size(a));
    if (memcmp(p, h, sizeof(h)))
       return -1;
    p += sizeof(h);
@@ -7367,7 +7376,36 @@ int raac_load_state(raac_t *a, const void *data, size_t size)
       memcpy(a->qmf, p, sizeof(raac_qmf_ch) * a->out_channels);
       p += sizeof(raac_qmf_ch) * a->out_channels;
    }
-   if (a->ps)
+   if (old_ps)
+   {
+      raac_ps *ps = a->ps;
+      size_t prefix = offsetof(raac_ps, delay);
+      size_t tail = offsetof(raac_ps, peak_decay_nrg);
+      int k, m;
+      memcpy(ps, p, prefix);
+      p += prefix;
+      memset(ps->delay, 0, sizeof(ps->delay));
+      for (k = 0; k < RAAC_PS_MAX_SSB; k++)
+      {
+         unsigned mode = ps->is34 != 0;
+         unsigned lag = k < raac_ps_nr_ap_bands[mode] ? 2 :
+               (k < raac_ps_short_delay[mode] ? 14 : 1);
+         p += (32 + RAAC_PS_MAX_DELAY) * sizeof(ps->delay[k][0]);
+         memcpy(ps->delay[k], p - lag * sizeof(ps->delay[k][0]),
+               lag * sizeof(ps->delay[k][0]));
+      }
+      for (k = 0; k < RAAC_PS_MAX_AP; k++)
+         for (m = 0; m < RAAC_PS_LINKS; m++)
+         {
+            p += 32 * sizeof(ps->ap_delay[k][m][0]);
+            memcpy(ps->ap_delay[k][m], p, sizeof(ps->ap_delay[k][m]));
+            p += sizeof(ps->ap_delay[k][m]);
+         }
+      ps->ap_head = 0;
+      memcpy((uint8_t*)ps + tail, p, sizeof(*ps) - tail);
+      p += sizeof(*ps) - tail;
+   }
+   else if (a->ps)
    {
       memcpy(a->ps, p, sizeof(*a->ps));
       p += sizeof(*a->ps);

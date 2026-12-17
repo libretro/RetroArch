@@ -177,7 +177,6 @@ static const uint8_t stream[] = {
 };
 
 #define FRAMES 12
-#define SPLIT  6
 
 static int fails;
 
@@ -245,7 +244,7 @@ int main(void)
    size_t      n, n1, n2, i, from;
    double      sll = 0, srr = 0, slr = 0;
    void       *state;
-   unsigned shift;
+   unsigned shift, split;
 
    if (raac_adts_parse(stream, sizeof(stream), &h) < 0
          || !(dec = raac_open(h.asc, sizeof(h.asc))))
@@ -281,19 +280,22 @@ int main(void)
    CHECK(decode(dec, 0, FRAMES, b) == n && !memcmp(a, b, n * 4),
          "the same again after raac_reset");
 
-   raac_reset(dec);
-   n1    = decode(dec, 0, SPLIT, b);
+   /* Exercise every phase of the five-slot all-pass ring. */
    state = malloc(raac_state_size(dec));
-   raac_save_state(dec, state);
-   dec2  = raac_open(h.asc, sizeof(h.asc));
-   CHECK(dec2 && raac_load_state(dec2, state, raac_state_size(dec)) == 0,
-         "savestate loads");
-   n2 = dec2 ? decode(dec2, SPLIT, FRAMES, b + n1 * 2) : 0;
-   CHECK(n1 + n2 == n && !memcmp(a, b, n * 4),
-         "the same from a savestate taken partway");
-
+   for (split = 1; split < FRAMES; split++)
+   {
+      raac_reset(dec);
+      n1 = decode(dec, 0, split, b);
+      raac_save_state(dec, state);
+      dec2 = raac_open(h.asc, sizeof(h.asc));
+      CHECK(dec2 && raac_load_state(dec2, state, raac_state_size(dec)) == 0,
+            "savestate loads");
+      n2 = dec2 ? decode(dec2, split, FRAMES, b + n1 * 2) : 0;
+      CHECK(n1 + n2 == n && !memcmp(a, b, n * 4),
+            "the same from a savestate taken partway");
+      raac_close(dec2);
+   }
    free(state);
-   raac_close(dec2);
    raac_close(dec);
    printf("raac_ps_test: %s (%d failures)\n", fails ? "FAIL" : "PASS", fails);
    return fails ? 1 : 0;
