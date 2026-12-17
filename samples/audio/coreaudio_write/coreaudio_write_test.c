@@ -29,7 +29,7 @@ typedef struct { unsigned mNumberBuffers; AudioBuffer mBuffers[2]; } AudioBuffer
 typedef struct coreaudio
 {
    float *buffer;
-   size_t capacity, usable, read_ptr, write_ptr, period_pull, max_pull_frames;
+   size_t usable, read_ptr, write_ptr, period_pull, max_pull_frames;
    unsigned channels, output_rate;
    retro_atomic_size_t filled, consumed, underruns, max_pull_observed;
    retro_atomic_size_t oversized_pulls, format_errors;
@@ -112,10 +112,7 @@ static void init(coreaudio_t *dev, unsigned ms, unsigned channels)
    simulated_usec = 0; waits = 0; played = 0;
    stopped = frozen = start_fails = pause_on_wait = false;
    dev->usable = ms * 48 * channels;
-   dev->capacity = 1;
-   while (dev->capacity < dev->usable)
-      dev->capacity <<= 1;
-   dev->buffer = (float*)calloc(dev->capacity, sizeof(float));
+   dev->buffer = (float*)calloc(dev->usable, sizeof(float));
    if (!dev->buffer) exit(2);
    dev->channels = channels;
    dev->period_pull = ms * 48 / 4;
@@ -293,7 +290,7 @@ static void lend(unsigned ms, unsigned channels, unsigned frames)
       done += (size_t)coreaudio_write_end(&dev, got);
       lent++;
    }
-   CHECK(lent > fallbacks, "the lend carries the stream, write() only the straddles");
+   CHECK(lent && !fallbacks, "every writable frame can be lent across repeated wraps");
    sprintf(label, "%u ms / %u channels / %u frames: all of it lent", ms, channels, frames);
    CHECK(done == total, label);
    CHECK(aligned, "every lent span is whole frames within what was asked");

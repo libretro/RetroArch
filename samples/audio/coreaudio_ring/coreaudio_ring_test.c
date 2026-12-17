@@ -5,7 +5,7 @@
  * disproved it instead, so what it establishes is worth stating
  * exactly.
  *
- * The capacity is the sample count rounded up to a power of two, which
+ * The historical ring used the sample count rounded up to a power of two, which
  * for six channels is not a whole number of frames - 4096 samples is
  * 682 frames and four over - so the cursors wrap four samples into a
  * frame. I had that noted as channel rotation for 5.1. It is not. The
@@ -25,7 +25,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The ring's arithmetic, as audio/drivers/coreaudio.c has it. */
+/* Historical power-of-two ring model. coreaudio_write tests the shipping driver. */
 static size_t ring_capacity(size_t frames_wanted, unsigned channels)
 {
    size_t samples = frames_wanted * (size_t)channels;

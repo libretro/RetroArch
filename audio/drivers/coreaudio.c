@@ -313,11 +313,7 @@ typedef struct coreaudio
 
    /* Lock-free ring buffer */
    float *buffer;
-   size_t capacity;           /* Power of 2 for fast masking */
-   /* Samples the ring is allowed to hold: the setting, which the
-    * power-of-two capacity is only the container for. Free space,
-    * buffer_size() and the wait are counted against this. */
-   size_t usable;
+   size_t usable;             /* Allocated samples, in complete frames */
    size_t write_ptr;          /* Only touched by main thread */
    size_t read_ptr;           /* Only touched by audio callback */
    retro_atomic_size_t filled; /* Samples currently in buffer */
@@ -464,6 +460,12 @@ static void coreaudio_wait_free(coreaudio_t *dev)
 
 /* Lock-free ring buffer operations */
 
+static INLINE size_t rb_advance(size_t cursor, size_t count, size_t capacity)
+{
+   size_t next = cursor + count;
+   return next >= capacity ? next - capacity : next;
+}
+
 static INLINE size_t rb_write_avail(coreaudio_t *dev)
 {
    size_t filled = retro_atomic_load_acquire_size(&dev->filled);
@@ -472,7 +474,7 @@ static INLINE size_t rb_write_avail(coreaudio_t *dev)
 
 static void rb_write(coreaudio_t *dev, const float *data, size_t count)
 {
-   size_t first = dev->capacity - dev->write_ptr;
+   size_t first = dev->usable - dev->write_ptr;
    if (first > count)
       first = count;
 
@@ -480,13 +482,13 @@ static void rb_write(coreaudio_t *dev, const float *data, size_t count)
    if (count > first)
       memcpy(dev->buffer, data + first, (count - first) * sizeof(float));
 
-   dev->write_ptr = (dev->write_ptr + count) & (dev->capacity - 1);
+   dev->write_ptr = rb_advance(dev->write_ptr, count, dev->usable);
    retro_atomic_fetch_add_size(&dev->filled, count);
 }
 
 static void rb_read(coreaudio_t *dev, float *data, size_t count)
 {
-   size_t first = dev->capacity - dev->read_ptr;
+   size_t first = dev->usable - dev->read_ptr;
    if (first > count)
       first = count;
 
@@ -494,7 +496,7 @@ static void rb_read(coreaudio_t *dev, float *data, size_t count)
    if (count > first)
       memcpy(data + first, dev->buffer, (count - first) * sizeof(float));
 
-   dev->read_ptr = (dev->read_ptr + count) & (dev->capacity - 1);
+   dev->read_ptr = rb_advance(dev->read_ptr, count, dev->usable);
    retro_atomic_fetch_sub_size(&dev->filled, count);
 }
 
@@ -1363,16 +1365,10 @@ static void *coreaudio_init(const char *device,
       goto error;
    buffer_samples = (size_t)buffer_frames * dev->channels;
 
-   /* Round up to next power of 2 for fast modulo via masking; the ring
-    * holds the setting, not the container. */
-   dev->capacity = 1;
-   while (dev->capacity < buffer_samples)
-      dev->capacity <<= 1;
-   if (dev->capacity > SIZE_MAX / sizeof(float))
-      goto error;
+   /* End the ring on a frame boundary so every writable frame can be
+    * lent, including the final frame before the cursor wraps. */
    dev->usable = buffer_samples;
-
-   dev->buffer = (float *)calloc(dev->capacity, sizeof(float));
+   dev->buffer = (float *)calloc(buffer_samples ? buffer_samples : 1, sizeof(float));
    if (!dev->buffer)
       goto error;
 
@@ -1889,7 +1885,7 @@ static size_t coreaudio_write_begin(void *data, size_t len, void **region)
    *region = NULL;
    if (!dev || dev->is_paused || !dev->channels)
       return 0;
-   span = dev->capacity - dev->write_ptr;
+   span = dev->usable - dev->write_ptr;
    room = rb_write_avail(dev);
    if (span > room)
       span = room;
@@ -1909,7 +1905,7 @@ static ssize_t coreaudio_write_end(void *data, size_t len)
    samples         -= samples % dev->channels;
    if (samples)
    {
-      dev->write_ptr = (dev->write_ptr + samples) & (dev->capacity - 1);
+      dev->write_ptr = rb_advance(dev->write_ptr, samples, dev->usable);
       retro_atomic_fetch_add_size(&dev->filled, samples);
       coreaudio_run(dev, false);
    }
