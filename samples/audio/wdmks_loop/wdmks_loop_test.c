@@ -289,6 +289,10 @@ static void run_fragment_wait(void)
             n = sizeof(tone);
          retro_spsc_write(&w.rt_ring, tone, n);
       }
+      check(wdmks_set_pass_bytes(&w, FRAME) == FRAME
+            && wdmks_rt_ring_room(&w) == FRAME && !wdmks_write_avail(&w),
+            "reserved frame is writable but excluded from rate-control room");
+      wdmks_set_pass_bytes(&w, 0);
       retro_atomic_store_release_int(&w.rt_run, 1);
       wait_model = &w;
       wait_elapsed = 0;

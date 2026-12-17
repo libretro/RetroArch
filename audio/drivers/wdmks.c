@@ -2848,12 +2848,17 @@ static void wdmks_rt_refill_thread(void *data)
 
 /* Producer-side ring room, capped to the size that was asked for
  * (retro_spsc rounds capacity up to a power of two). */
-static size_t wdmks_rt_ring_room(wdmks_t *w)
+static size_t wdmks_rt_ring_room_for(wdmks_t *w, size_t limit)
 {
-   size_t excess = w->rt_ring.capacity - w->rt_ring_size
-         - (size_t)retro_atomic_load_acquire_size(&w->rt_pass_room);
+   size_t excess = w->rt_ring.capacity - limit;
    size_t room   = retro_spsc_write_avail(&w->rt_ring);
    return room > excess ? room - excess : 0;
+}
+
+static size_t wdmks_rt_ring_room(wdmks_t *w)
+{
+   return wdmks_rt_ring_room_for(w, w->rt_ring_size
+         + retro_atomic_load_acquire_size(&w->rt_pass_room));
 }
 #endif
 
@@ -3408,9 +3413,7 @@ static size_t wdmks_write_avail(void *data)
    if (w->stream.looped && w->rt_thread)
    {
       /* the ring as rate control knows it: without the pass room */
-      size_t room = wdmks_rt_ring_room(w);
-      size_t pass = (size_t)retro_atomic_load_acquire_size(&w->rt_pass_room);
-      return wdmks_caller_bytes(w, room > pass ? room - pass : 0);
+      return wdmks_rt_ring_room_for(w, w->rt_ring_size);
    }
 #endif
    return wdmks_caller_bytes(w, w->stream.looped
