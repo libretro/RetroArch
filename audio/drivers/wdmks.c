@@ -3867,6 +3867,10 @@ static void *wdmks_init(const char *device, unsigned rate,
       each -= each % w->frame_bytes;
       if (!each)
          each = w->frame_bytes;
+      /* Each AC-3 burst is submitted separately. A larger packet
+       * allocates and reports space the encoder can never fill. */
+      if (w->ac3 && each > IEC61937_AC3_BURST_BYTES)
+         each = IEC61937_AC3_BURST_BYTES;
       w->packet_bytes = each;
    }
 
