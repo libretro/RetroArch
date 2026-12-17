@@ -9152,6 +9152,7 @@ static void rgui_set_texture(void *data)
          unsigned x_dst, y_dst;
          size_t out_pitch;
          uint16_t *cols, *line;
+         bool owned_output;
          uint16_t *out_frame      = NULL;
          frame_buf_t *frame_buf   = &rgui->frame_buf;
          frame_buf_t *upscale_buf = &rgui->upscale_buf;
@@ -9184,7 +9185,8 @@ static void rgui_set_texture(void *data)
             out_frame = (uint16_t*)video_driver_get_menu_framebuffer(
                   VIDEO_SCALE_PACK(out_width, out_height), false, &out_pitch);
          /* Allocate upscaling buffer, if required */
-         if (!out_frame && ((upscale_buf->width  != out_width)
+         owned_output = !out_frame;
+         if (owned_output && ((upscale_buf->width  != out_width)
                || (upscale_buf->height != out_height)
                || !upscale_buf->data))
          {
@@ -9202,7 +9204,7 @@ static void rgui_set_texture(void *data)
                goto upscale_failed;
          }
 
-         if (!out_frame)
+         if (owned_output)
          {
             out_frame = upscale_buf->data;
             out_pitch = (size_t)out_width * sizeof(uint16_t);
@@ -9224,15 +9226,20 @@ static void rgui_set_texture(void *data)
 
          for (y_dst = 0, y_src = 0, rem = 0; y_dst < out_height; y_dst++)
          {
+            uint8_t *dst = (uint8_t*)out_frame + y_dst * out_pitch;
             if (y_src != prev_y_src)
             {
                const uint16_t *src = frame_buf->data + (y_src * fb_width);
+               /* Reuse the first expanded host row for its repeats. A
+                * driver loan may be write-combined, so keep its source in RAM. */
+               if (owned_output)
+                  line = (uint16_t*)dst;
                for (x_dst = 0; x_dst < out_width; x_dst++)
                   line[x_dst] = src[cols[x_dst]];
                prev_y_src = y_src;
             }
-            memcpy((uint8_t*)out_frame + y_dst * out_pitch, line,
-                  out_width * sizeof(uint16_t));
+            if (dst != (uint8_t*)line)
+               memcpy(dst, line, out_width * sizeof(uint16_t));
             for (rem += fb_height; rem >= out_height; rem -= out_height)
                y_src++;
          }
