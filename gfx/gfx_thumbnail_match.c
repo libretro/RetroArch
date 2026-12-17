@@ -2241,7 +2241,7 @@ static bool gtm_query_grow(gfx_thumbnail_match_query_t *q,
 
 static bool gtm_query_set(gfx_thumbnail_match_query_t *q,
       const char * const *queries, size_t num_queries, bool other_regions,
-      bool unique)
+      bool unique, const size_t *lengths)
 {
    size_t i, j;
    if (!q)
@@ -2258,7 +2258,7 @@ static bool gtm_query_set(gfx_thumbnail_match_query_t *q,
    q->want_next     = 0;
    for (i = 0; i < num_queries; i++)
    {
-      size_t len = queries[i] ? strlen(queries[i]) : 0;
+      size_t len = lengths ? lengths[i] : (queries[i] ? strlen(queries[i]) : 0);
       q->lens[i]  = len < GTM_NAME_MAX ? (uint16_t)len : 0;
       q->state[i] = q->lens[i] ? GTM_Q_UNPARSED : GTM_Q_INVALID;
       q->same[i]  = i;
@@ -2278,13 +2278,13 @@ static bool gtm_query_set(gfx_thumbnail_match_query_t *q,
 bool gfx_thumbnail_match_query_set(gfx_thumbnail_match_query_t *q,
       const char * const *queries, size_t num_queries, bool other_regions)
 {
-   return gtm_query_set(q, queries, num_queries, other_regions, false);
+   return gtm_query_set(q, queries, num_queries, other_regions, false, NULL);
 }
 
 bool gfx_thumbnail_match_query_set_unique(gfx_thumbnail_match_query_t *q,
       const char * const *queries, size_t num_queries, bool other_regions)
 {
-   return gtm_query_set(q, queries, num_queries, other_regions, true);
+   return gtm_query_set(q, queries, num_queries, other_regions, true, NULL);
 }
 
 bool gfx_thumbnail_match_query_is_exact(gfx_thumbnail_match_query_t *q,
@@ -2408,7 +2408,33 @@ static bool gtm_single_fuzzy(const char *name, size_t stem_len, int ext,
    gfx_thumbnail_match_query_t q = {0};
    struct gtm_rec *rec = &idx.work.first;
    struct gtm_parse *p;
+   size_t lengths[2];
    bool matched;
+   /* Reject invalid label and fallback lengths before reserving parses.
+    * Reuse the lengths for duplicate detection and query setup. */
+   if (num_queries <= 2)
+   {
+      size_t i;
+      for (i = 0; i < num_queries; i++)
+      {
+         size_t len = queries[i] ? strlen(queries[i]) : 0;
+         lengths[i] = len < GTM_NAME_MAX ? len : 0;
+      }
+      if (num_queries == 2)
+      {
+         if (!lengths[0])
+         {
+            queries++;
+            lengths[0] = lengths[1];
+            num_queries = 1;
+         }
+         else if (!lengths[1] || (lengths[0] == lengths[1]
+                  && !memcmp(queries[0], queries[1], lengths[0])))
+            num_queries = 1;
+      }
+      if (!lengths[0])
+         return false;
+   }
    if (!gtm_query_grow(&q, num_queries, true))
       return false;
 
@@ -2425,7 +2451,8 @@ static bool gtm_single_fuzzy(const char *name, size_t stem_len, int ext,
    idx.count     = 1;
    idx.types     = 1;
    gtm_finalize_single(&idx);
-   matched = gtm_query_set(&q, queries, num_queries, other_regions, num_queries <= 2)
+   matched = gtm_query_set(&q, queries, num_queries, other_regions,
+               num_queries <= 2, num_queries <= 2 ? lengths : NULL)
          && gfx_thumbnail_match_query_find(&idx, &q,
                GFX_THUMBNAIL_MATCH_ALL_TYPES, NULL) == GFX_THUMBNAIL_MATCH_FOUND;
    free(q.parses);
@@ -2454,20 +2481,6 @@ bool gfx_thumbnail_match_single(const char *name, const char * const *queries,
          if (query && gtm_scrub_equal(query, name, stem_len) && !query[stem_len])
             return true;
       }
-      /* Keep the exact path above comparison-free between queries.
-       * Reserve parser storage only for distinct, nonempty names. */
-      if (num_queries == 2)
-      {
-         if (!queries[0] || !*queries[0])
-         {
-            queries++;
-            num_queries = 1;
-         }
-         else if (!queries[1] || !*queries[1] || !strcmp(queries[0], queries[1]))
-            num_queries = 1;
-      }
-      if (!queries[0] || !*queries[0])
-         return false;
    }
    return gtm_single_fuzzy(name, stem_len, ext, queries, num_queries, other_regions);
 }

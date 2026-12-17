@@ -4172,6 +4172,7 @@ static void lane_query_growth(void)
 {
    const char *names[] = { "One", "Two", "Two" };
    char label[] = "Game";
+   char oversized[GTM_NAME_MAX + 1];
    gfx_thumbnail_match_query_t *q = gfx_thumbnail_match_query_new();
    size_t bytes = sizeof(struct gtm_query_slot) + sizeof(size_t)
          + sizeof(uint16_t) + 2;
@@ -4208,6 +4209,18 @@ static void lane_query_growth(void)
    names[1] = "";
    CHECK(gfx_thumbnail_match_single("Game (USA).png", names, 2, true)
          && !oom_hits, "empty fallback reserves only the label parse");
+   memset(oversized, 'x', GTM_NAME_MAX);
+   oversized[GTM_NAME_MAX] = '\0';
+   names[1] = oversized;
+   CHECK(gfx_thumbnail_match_single("Game (USA).png", names, 2, true)
+         && !oom_hits, "oversized fallback reserves only the label parse");
+   names[0] = oversized;
+   names[1] = label;
+   CHECK(gfx_thumbnail_match_single("Game (USA).png", names, 2, true)
+         && !oom_hits, "oversized label keeps the valid fallback");
+   oom_size = sizeof(struct gtm_parse) + bytes;
+   CHECK(!gfx_thumbnail_match_single("Game.png", names, 1, true)
+         && !oom_hits, "oversized query skips allocation");
    names[0] = "One";
    names[1] = "Two";
    oom_size = sizeof(struct gtm_parse) + 3 * bytes;
