@@ -9236,8 +9236,14 @@ static void rh264_frame_copy_planes(rh264_frame *dst, const rh264_frame *src)
    if (rh264_frame_own_planes(dst, dst->plane_len) < 0)
       return;
    memcpy(dst->Yb, src->Yb, RH264_OFF(src, (size_t)src->ysb * src->mbh_frame * 16));
-   memcpy(dst->Ub, src->Ub, RH264_OFF(src, (size_t)src->csb * src->mbh_frame * src->cmbh));
-   memcpy(dst->Vb, src->Vb, RH264_OFF(src, (size_t)src->csb * src->mbh_frame * src->cmbh));
+   /* Monochrome blocks already have neutral chroma from allocation,
+    * including a fresh destination made above for a retained picture. */
+   if (!src->mono)
+   {
+      size_t bytes = RH264_OFF(src, (size_t)src->csb * src->mbh_frame * src->cmbh);
+      memcpy(dst->Ub, src->Ub, bytes);
+      memcpy(dst->Vb, src->Vb, bytes);
+   }
    dst->qp = src->qp;
    dst->chroma_qp_offset = src->chroma_qp_offset;
    dst->chroma_qp_offset2 = src->chroma_qp_offset2;
