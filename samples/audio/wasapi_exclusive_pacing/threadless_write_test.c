@@ -2,6 +2,7 @@
 #undef HAVE_THREADS
 #include "wasapi_sim.c"
 
+static bool reject_release;
 static BYTE period[IEC61937_AC3_BURST_BYTES / 2];
 
 static HRESULT get_period(IAudioRenderClient *client, UINT32 frames, BYTE **dest)
@@ -14,7 +15,7 @@ static HRESULT get_period(IAudioRenderClient *client, UINT32 frames, BYTE **dest
 static HRESULT release_period(IAudioRenderClient *client, UINT32 frames, DWORD flags)
 {
    (void)client;
-   return (frames == 2 || frames == 768) && !flags ? S_OK : E_FAIL;
+   return !reject_release && (frames == 2 || frames == 768) && !flags ? S_OK : E_FAIL;
 }
 
 static int ac3_retry(IAudioRenderClient *renderer)
@@ -110,6 +111,16 @@ static int shared_lend(IAudioRenderClient *renderer)
       memcpy(region, "ijkl", 4);
    passed = passed && audio_wasapi.write_end(&w, 4) == 4 &&
          !memcmp(period, "ijkl", 4) && !retro_spsc_read_avail(&w.ring);
+   /* With an empty queue, four bytes go straight to the endpoint and
+    * the odd byte waits for the rest of its frame. */
+   passed = passed && wasapi_write(&w, "mnopq", 5) == 5 &&
+         !memcmp(period, "mnop", 4) && retro_spsc_read_avail(&w.ring) == 1;
+   passed = passed && wasapi_write(&w, "rst", 3) == 3 &&
+         !memcmp(period, "qrst", 4) && !retro_spsc_read_avail(&w.ring);
+   reject_release = true;
+   passed = passed && wasapi_write(&w, "uvwx", 4) < 0 && !retro_spsc_read_avail(&w.ring);
+   reject_release = false;
+   passed = passed && wasapi_write(&w, "uvwx", 4) == 4 && !memcmp(period, "uvwx", 4);
    retro_spsc_free(&w.ring);
    return passed;
 }

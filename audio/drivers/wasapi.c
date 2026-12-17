@@ -2701,6 +2701,12 @@ static void wasapi_pump_stop(wasapi_t *w)
 }
 #endif
 
+static bool wasapi_shared_padding(wasapi_t *w, UINT32 *padding)
+{
+   return SUCCEEDED(_IAudioClient_GetCurrentPadding(w->client, padding)) &&
+         *padding <= w->engine_buffer_size / w->frame_size;
+}
+
 /* Shared mode: move what the engine has room for from the fifo into
  * it. The writer used to do this only when the fifo was full, so a
  * fifo bigger than the writer's burst - the latency setting, against
@@ -2712,8 +2718,7 @@ static bool wasapi_push_sh(wasapi_t *w)
 {
    UINT32 padding    = 0;
    size_t read_avail, engine_free, n, audio_bytes;
-   if (FAILED(_IAudioClient_GetCurrentPadding(w->client, &padding))
-         || padding > w->engine_buffer_size / w->frame_size)
+   if (!wasapi_shared_padding(w, &padding))
    {
 #ifdef WASAPI_PRESENTATION
       if (w->presentation) wasapi_presentation_fail(w);
@@ -2966,15 +2971,40 @@ static ssize_t wasapi_write_raw(wasapi_t *w, const void *data, size_t len)
       if (flg & WASAPI_FLG_NONBLOCK)
       {
          size_t write_avail;
+         if (!retro_spsc_read_avail(&w->ring))
+         {
+            UINT32 padding, frames;
+            size_t direct;
+            BYTE *dest;
+            if (!wasapi_shared_padding(w, &padding))
+               return -1;
+            /* Keep the same per-call acceptance limit as the queued write.
+             * Only whole frames can go directly into the endpoint. */
+            write_avail = wasapi_ring_room(w);
+            _len = MIN(len, write_avail);
+            frames = (UINT32)MIN(_len / w->frame_size,
+                  w->engine_buffer_size / w->frame_size - padding);
+            direct = (size_t)frames * w->frame_size;
+            if (frames)
+            {
+               if (FAILED(_IAudioRenderClient_GetBuffer(w->renderer, frames, &dest)))
+                  return -1;
+               memcpy(dest, data, direct);
+               if (FAILED(_IAudioRenderClient_ReleaseBuffer(w->renderer, frames, 0)))
+                  return -1;
+            }
+            if (_len > direct)
+               retro_spsc_write(&w->ring, (const uint8_t*)data + direct, _len - direct);
+            return (ssize_t)_len;
+         }
          if (!wasapi_push_sh(w))
             return -1;
          write_avail = wasapi_ring_room(w);
          _len = len < write_avail ? len : write_avail;
          if (_len)
             retro_spsc_write(&w->ring, data, _len);
-         /* The room the write made use of may let more reach the
-          * engine now, so it does not wait for the next call. */
-         if (!wasapi_push_sh(w))
+         /* Accepted bytes stay queued if the endpoint rejects this release. */
+         if (!wasapi_push_sh(w) && !_len)
             return -1;
       }
       else
