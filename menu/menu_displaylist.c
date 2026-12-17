@@ -5504,6 +5504,7 @@ static int menu_displaylist_parse_playlist(
    {
       menu_playlist_row_ctx_t ctx;
       menu_staged_rows_t *rows;
+      unsigned first_row = 0;
       const file_list_t *live    = menu_st->entries.list
          ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
       bool title_order = info_list == live && is_collection
@@ -5540,15 +5541,24 @@ static int menu_displaylist_parse_playlist(
          }
          /* The first batch now, the rest a budget a frame. */
          count = menu_staged_rows_first_batch(rows, info_list);
-         if (title_order)
-            menu_displaylist_playlist_view_sort(info_list, 0, true);
-         return count;
+         /* Ozone shows the first batch without a loading row. A saved
+          * position outside it would be clamped on refresh. Complete
+          * this view in place before restoring that position. */
+         if (!menu_st->selection_ptr || menu_st->selection_ptr < count
+               || !string_is_equal(menu_driver, "ozone"))
+         {
+            if (title_order)
+               menu_displaylist_playlist_view_sort(info_list, 0, true);
+            return count;
+         }
+         menu_staged_rows_retire();
+         first_row = MENU_FILEBROWSER_ROW_BATCH;
       }
 
       /* Rows' strings go into blocks the list owns, not a strdup() each */
       file_list_set_strings(info_list, list_size * 64);
       file_list_reserve(info_list, list_size);
-      for (i = 0; i < list_size; i++)
+      for (i = first_row; i < list_size; i++)
          if (menu_displaylist_playlist_row(info_list, playlist, i, &ctx) > 0)
             count++;
       if (title_order)
