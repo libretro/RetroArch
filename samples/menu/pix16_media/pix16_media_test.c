@@ -47,6 +47,7 @@ static void render(struct menu_state *menu_st)
       menu_media_controls_frame(&((pix16_t*)menu_st->userdata)->media);
    if (config_get_ptr()->bools.audio_enable) audio_driver_menu_sample(false);
 }
+#include "framebuffer_test.h"
 #include "pointer_test.h"
 #include "keyboard_hotkeys_test.h"
 #include "../texture_media/native_media_capture.h"
@@ -144,6 +145,8 @@ int main(int argc, char **argv)
    if (getenv("MEDIA_TEST_PIX16_POINTER"))
    {
       pix16_pointer_test(menu_st, argv[1]);
+      if (!native_gpu)
+         pix16_test_pause_loan(pix);
       goto done;
    }
    if (getenv("MEDIA_TEST_ARCHIVE_IMAGES"))

@@ -475,7 +475,10 @@ typedef struct
    unsigned media_dims;
    bool media_active, media_reopen, media_blank;
    char media_title[NAME_MAX_LENGTH];
-   uint16_t *fb;              /* PIX16_FB_WIDTH * PIX16_FB_HEIGHT */
+   uint16_t *fb;              /* private frame or current drawing loan */
+   size_t fb_stride;          /* pixels, including any driver padding */
+   int fb_x, fb_y;            /* logical origin of the drawing surface */
+   bool frame_published;      /* private frame is not the displayed one */
    uint16_t *slide_old;       /* the tab being left */
    uint16_t *upload;          /* packed view when it is narrower; the
                                * launch effects' output */
@@ -1118,18 +1121,19 @@ static void pix16_prepare_colors(pix16_t *pix)
 
 static void pix16_clip_reset(pix16_t *pix)
 {
-   pix->clip_x0 = 0;
-   pix->clip_y0 = 0;
-   pix->clip_x1 = PIX16_FB_WIDTH;
-   pix->clip_y1 = PIX16_FB_HEIGHT;
+   pix->clip_x0 = pix->fb_x;
+   pix->clip_y0 = pix->fb_y;
+   pix->clip_x1 = PIX16_FB_WIDTH  - pix->fb_x;
+   pix->clip_y1 = PIX16_FB_HEIGHT - pix->fb_y;
 }
 
 static void pix16_clip_set(pix16_t *pix, int x0, int y0, int x1, int y1)
 {
-   pix->clip_x0 = x0 < 0 ? 0 : x0;
-   pix->clip_y0 = y0 < 0 ? 0 : y0;
-   pix->clip_x1 = x1 > PIX16_FB_WIDTH  ? PIX16_FB_WIDTH  : x1;
-   pix->clip_y1 = y1 > PIX16_FB_HEIGHT ? PIX16_FB_HEIGHT : y1;
+   pix16_clip_reset(pix);
+   if (x0 > pix->clip_x0) pix->clip_x0 = x0;
+   if (y0 > pix->clip_y0) pix->clip_y0 = y0;
+   if (x1 < pix->clip_x1) pix->clip_x1 = x1;
+   if (y1 < pix->clip_y1) pix->clip_y1 = y1;
 }
 
 static void pix16_fill(pix16_t *pix, int x, int y, int w, int h,
@@ -1143,9 +1147,9 @@ static void pix16_fill(pix16_t *pix, int x, int y, int w, int h,
 
    for (j = y0; j < y1; j++)
    {
-      uint16_t *row = pix->fb + j * PIX16_FB_WIDTH;
+      uint16_t *row = pix->fb + (size_t)(j - pix->fb_y) * pix->fb_stride;
       for (i = x0; i < x1; i++)
-         row[i] = color;
+         row[i - pix->fb_x] = color;
    }
 }
 
@@ -2097,7 +2101,8 @@ static void pix16_vgradient(pix16_t *pix, int x, int y, int w, int h,
          r = r < 0 ? 0 : r > 255 ? 255 : r;
          g = g < 0 ? 0 : g > 255 ? 255 : g;
          b = b < 0 ? 0 : b > 255 ? 255 : b;
-         pix->fb[py * PIX16_FB_WIDTH + px] = pix->conv(
+         pix->fb[(size_t)(py - pix->fb_y) * pix->fb_stride
+               + (px - pix->fb_x)] = pix->conv(
                0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b);
       }
    }
@@ -2337,7 +2342,7 @@ static void pix16_checkerboard(pix16_t *pix)
    uint16_t b = pix->colors[PIX16_C_BG_B];
    for (y = 0; y < PIX16_FB_HEIGHT; y++)
    {
-      uint16_t *row = pix->fb + y * PIX16_FB_WIDTH;
+      uint16_t *row = pix->fb + y * pix->fb_stride;
       for (x = 0; x < PIX16_FB_WIDTH; x++)
          row[x] = (((x >> 4) ^ (y >> 4)) & 1) ? b : a;
    }
@@ -3303,7 +3308,8 @@ static void pix16_art_draw(pix16_t *pix, const struct pix16_art *art,
          int px      = ox + x;
          if (px < pix->clip_x0 || px >= pix->clip_x1 || !art->mask[si])
             continue;
-         pix->fb[py * PIX16_FB_WIDTH + px] = art->px[si];
+         pix->fb[(size_t)(py - pix->fb_y) * pix->fb_stride
+               + (px - pix->fb_x)] = art->px[si];
       }
    }
 }
@@ -6806,7 +6812,7 @@ static void pix16_bg_plot(pix16_t *pix, int x, int y, uint16_t c,
       int x0, int y0, int x1, int y1)
 {
    if (x >= x0 && x < x1 && y >= y0 && y < y1)
-      pix->fb[(size_t)y * PIX16_FB_WIDTH + x] = c;
+      pix->fb[(size_t)y * pix->fb_stride + x] = c;
 }
 
 /* Soft dithered diamonds (Bayer 4x4, like the window gradients);
@@ -6820,7 +6826,7 @@ static void pix16_bg_diamonds(pix16_t *pix, int x0, int y0, int w, int h,
    int x, y;
    for (y = y0; y < y0 + h; y++)
    {
-      uint16_t *row = pix->fb + (size_t)y * PIX16_FB_WIDTH;
+      uint16_t *row = pix->fb + (size_t)y * pix->fb_stride;
       int v  = ((y + off / 2) & 31) - 16;
       int av = v < 0 ? -v : v;
       int sx = off;
@@ -6846,7 +6852,7 @@ static void pix16_bg_mode7(pix16_t *pix, int x0, int y0, int w, int h, int t)
    int x, y;
    for (y = y0; y < y0 + h; y++)
    {
-      uint16_t *row = pix->fb + (size_t)y * PIX16_FB_WIDTH;
+      uint16_t *row = pix->fb + (size_t)y * pix->fb_stride;
       if (y < hz)
       {
          int v = 4 + y * 36 / hz;
@@ -6875,7 +6881,7 @@ static void pix16_bg_gradient(pix16_t *pix, int x0, int y0, int w, int h,
    int x, y;
    for (y = y0; y < y0 + h; y++)
    {
-      uint16_t *row = pix->fb + (size_t)y * PIX16_FB_WIDTH;
+      uint16_t *row = pix->fb + (size_t)y * pix->fb_stride;
       int v = top + (bot - top) * y / PIX16_FB_HEIGHT;
       for (x = x0; x < x0 + w; x++)
          row[x] = pix16_bg_level(pix, v, x, y);
@@ -6919,7 +6925,7 @@ static void pix16_bg_water(pix16_t *pix, int x0, int y0, int w, int h, int t)
    int x, y;
    for (y = y0; y < y0 + h; y++)
    {
-      uint16_t *row = pix->fb + (size_t)y * PIX16_FB_WIDTH;
+      uint16_t *row = pix->fb + (size_t)y * pix->fb_stride;
       int wy = pix16_sin64[(y >> 1) & 63] >> 5;
       for (x = x0; x < x0 + w; x++)
       {
@@ -6941,7 +6947,7 @@ static void pix16_bg_clouds(pix16_t *pix, int x0, int y0, int w, int h, int t)
    int x, y, b;
    for (y = y0; y < y0 + h; y++)
    {
-      uint16_t *row = pix->fb + (size_t)y * PIX16_FB_WIDTH;
+      uint16_t *row = pix->fb + (size_t)y * pix->fb_stride;
       int sky = 6 + y * 24 / fh;
       for (x = x0; x < x0 + w; x++)
       {
@@ -6974,7 +6980,7 @@ static void pix16_bg_plasma(pix16_t *pix, int x0, int y0, int w, int h, int t)
    int x, y;
    for (y = y0; y < y0 + h; y++)
    {
-      uint16_t *row = pix->fb + (size_t)y * PIX16_FB_WIDTH;
+      uint16_t *row = pix->fb + (size_t)y * pix->fb_stride;
       int ry = pix16_sin64[(y / 4 - t / 70) & 63];
       for (x = x0; x < x0 + w; x++)
       {
@@ -7037,7 +7043,7 @@ static void pix16_bg_copper(pix16_t *pix, int x0, int y0, int w, int h, int t)
    int x, y, b;
    for (y = y0; y < y0 + h; y++)
    {
-      uint16_t *row = pix->fb + (size_t)y * PIX16_FB_WIDTH;
+      uint16_t *row = pix->fb + (size_t)y * pix->fb_stride;
       int v = 4;
       for (b = 0; b < 5; b++)
       {
@@ -7424,6 +7430,7 @@ static void pix16_apply_size(pix16_t *pix)
    if (w == pix16_fb_w && h == pix16_fb_h)
       return;
 
+   pix->fb_stride  = w;
    pix16_fb_w      = w;
    pix16_fb_h      = h;
    pix16_tile_gap  = wide ? 6 : 4;
@@ -10106,13 +10113,6 @@ static INLINE uint16_t pix16_lift_px(const pix16_lift_t *l, uint16_t c)
 }
 
 /* Fills the whole framebuffer with one colour */
-static void pix16_fill_flat(pix16_t *pix, uint16_t c)
-{
-   size_t i, n = (size_t)PIX16_FB_WIDTH * (size_t)PIX16_FB_HEIGHT;
-   for (i = 0; i < n; i++)
-      pix->fb[i] = c;
-}
-
 /* The swirl is over and the core is loading: hold the flash, fade it out,
  * then stay black until the game has a frame. Nothing else is drawn, so
  * the menu cannot flash up between the two. */
@@ -10129,7 +10129,8 @@ static void pix16_draw_handover(pix16_t *pix)
          t = 300;
       f = (unsigned)(255 - (t * 255) / 300);
    }
-   pix16_fill_flat(pix, pix16_toward_white(0, f, pix->fmt_565));
+   pix16_fill(pix, 0, 0, PIX16_FB_WIDTH, PIX16_FB_HEIGHT,
+         pix16_toward_white(0, f, pix->fmt_565));
 }
 
 /* Spins the finished frame into a vortex. A pixel at distance r turns
@@ -10144,7 +10145,7 @@ static void pix16_draw_handover(pix16_t *pix)
             ? empty : src[(size_t)sy_ * (size_t)w + sx_]; \
       if (flash) \
          c_ = pix16_lift_px(&lift, c_); \
-      dst[(size_t)(py) * (size_t)w + (px)] = c_; \
+      dst[(size_t)(py) * pix->fb_stride + (px)] = c_; \
    } while (0)
 static void pix16_battle_swirl(pix16_t *pix, float t)
 {
@@ -10250,7 +10251,7 @@ static void pix16_launch_mosaic(pix16_t *pix, float t)
             c = pix16_toward_black(c, dim, pix->fmt_565);
          for (by = y; by < y + block && by < h; by++)
          {
-            uint16_t *row = pix->fb + (size_t)by * (size_t)w;
+            uint16_t *row = pix->fb + (size_t)by * pix->fb_stride;
             for (bx = x; bx < x + block && bx < w; bx++)
                row[bx] = c;
          }
@@ -10266,7 +10267,6 @@ static void pix16_launch_crt(pix16_t *pix, float t)
    float nh = (t < 0.5f) ? (1.0f - t / 0.5f) : 0.0f;
    float nw = (t < 0.5f) ? 1.0f : (1.0f - (t - 0.5f) / 0.35f);
    int hb, wb, y0, x0, x, y;
-   size_t i, n = (size_t)w * (size_t)h;
    uint16_t black = pix->conv(0xFF000000);
 
    if (nw < 0.0f)
@@ -10280,13 +10280,12 @@ static void pix16_launch_crt(pix16_t *pix, float t)
    y0 = (h - hb) / 2;
    x0 = (w - wb) / 2;
 
-   for (i = 0; i < n; i++)
-      pix->fb[i] = black;
+   pix16_fill(pix, 0, 0, w, h, black);
 
    for (y = 0; y < hb; y++)
    {
       const uint16_t *srow = pix->upload + (size_t)(y * h / hb) * (size_t)w;
-      uint16_t *drow = pix->fb + (size_t)(y0 + y) * (size_t)w;
+      uint16_t *drow = pix->fb + (size_t)(y0 + y) * pix->fb_stride;
       for (x = 0; x < wb; x++)
          drow[x0 + x] = srow[x * w / wb];
    }
@@ -10299,7 +10298,7 @@ static void pix16_launch_crt(pix16_t *pix, float t)
             (unsigned)((t - 0.55f) / 0.45f * 255.0f), pix->fmt_565);
       for (y = 0; y < hb; y++)
       {
-         uint16_t *row = pix->fb + (size_t)(y0 + y) * (size_t)w;
+         uint16_t *row = pix->fb + (size_t)(y0 + y) * pix->fb_stride;
          for (x = 0; x < wb; x++)
             row[x0 + x] = pix16_lift_px(&lift, row[x0 + x]);
       }
@@ -10324,7 +10323,7 @@ static void pix16_launch_zoom(pix16_t *pix, float t)
       pix16_lift_init(&lift, flash, pix->fmt_565);
    for (y = 0; y < h; y++)
    {
-      uint16_t *drow = pix->fb + (size_t)y * (size_t)w;
+      uint16_t *drow = pix->fb + (size_t)y * pix->fb_stride;
       int sy = cy + (int)((float)(y - cy) / s);
       for (x = 0; x < w; x++)
       {
@@ -10345,7 +10344,7 @@ static void pix16_launch_zoom(pix16_t *pix, float t)
  * flash does not cut in */
 static void pix16_launch_flashout(pix16_t *pix, float t)
 {
-   size_t i, n = (size_t)PIX16_FB_WIDTH * (size_t)PIX16_FB_HEIGHT;
+   int x, y;
    unsigned f;
    pix16_lift_t lift;
    if (t <= 0.85f)
@@ -10354,8 +10353,12 @@ static void pix16_launch_flashout(pix16_t *pix, float t)
    if (f > 255)
       f = 255;
    pix16_lift_init(&lift, f, pix->fmt_565);
-   for (i = 0; i < n; i++)
-      pix->fb[i] = pix16_lift_px(&lift, pix->fb[i]);
+   for (y = 0; y < PIX16_FB_HEIGHT; y++)
+   {
+      uint16_t *row = pix->fb + (size_t)y * pix->fb_stride;
+      for (x = 0; x < PIX16_FB_WIDTH; x++)
+         row[x] = pix16_lift_px(&lift, row[x]);
+   }
 }
 
 /* The picture closes down to a point behind a bright iris */
@@ -10374,7 +10377,7 @@ static void pix16_launch_iris(pix16_t *pix, float t)
    for (y = 0; y < h; y++)
    {
       float dy = (float)(y - cy);
-      uint16_t *row = pix->fb + (size_t)y * (size_t)w;
+      uint16_t *row = pix->fb + (size_t)y * pix->fb_stride;
       for (x = 0; x < w; x++)
       {
          float dx = (float)(x - cx);
@@ -10402,7 +10405,7 @@ static void pix16_launch_wipe(pix16_t *pix, float t)
    for (y = 0; y < h; y++)
    {
       float d = line - (float)y;
-      uint16_t *row       = pix->fb + (size_t)y * (size_t)w;
+      uint16_t *row       = pix->fb + (size_t)y * pix->fb_stride;
       const uint16_t *src = pix->upload + (size_t)y * (size_t)w;
       if (d > 8.0f)                    /* behind the line */
       {
@@ -10434,7 +10437,7 @@ static void pix16_launch_dissolve(pix16_t *pix, float t)
 
    for (y = 0; y < h; y++)
    {
-      uint16_t *row = pix->fb + (size_t)y * (size_t)w;
+      uint16_t *row = pix->fb + (size_t)y * pix->fb_stride;
       for (x = 0; x < w; x++)
       {
          unsigned n = pix16_hash((uint32_t)(y * w + x) * 2654435761u);
@@ -10457,7 +10460,7 @@ static void pix16_launch_split(pix16_t *pix, float t)
 
    for (y = 0; y < h; y++)
    {
-      uint16_t *row = pix->fb + (size_t)y * (size_t)w;
+      uint16_t *row = pix->fb + (size_t)y * pix->fb_stride;
       for (x = 0; x < w; x++)
       {
          if (x < w / 2)
@@ -10498,7 +10501,7 @@ static void pix16_launch_blast(pix16_t *pix, float t)
    for (y = 0; y < h; y++)
    {
       float dy = (float)(y - cy);
-      uint16_t *row = pix->fb + (size_t)y * (size_t)w;
+      uint16_t *row = pix->fb + (size_t)y * pix->fb_stride;
       for (x = 0; x < w; x++)
       {
          float dx = (float)(x - cx);
@@ -10526,7 +10529,7 @@ static void pix16_launch_roll(pix16_t *pix, float t)
    for (y = 0; y < h; y++)
    {
       int sy = (y + shift) % h;
-      uint16_t *row = pix->fb + (size_t)y * (size_t)w;
+      uint16_t *row = pix->fb + (size_t)y * pix->fb_stride;
       if (sy < band)
       {
          for (x = 0; x < w; x++)
@@ -10552,7 +10555,7 @@ static void pix16_launch_static(pix16_t *pix, float t)
 
    for (y = 0; y < h; y++)
    {
-      uint16_t *row = pix->fb + (size_t)y * (size_t)w;
+      uint16_t *row = pix->fb + (size_t)y * pix->fb_stride;
       for (x = 0; x < w; x++)
       {
          unsigned n = pix16_hash((uint32_t)(y * w + x) ^ seed);
@@ -10571,28 +10574,91 @@ static bool pix16_ensure_buffer(uint16_t **buffer)
    return *buffer != NULL;
 }
 
-static void pix16_launch_effect(pix16_t *pix, float t)
+/* A driver loan must be submitted before another driver call. Only
+ * borrow for self-contained draws that overwrite the whole target.
+ * The pause window and handover use clipped primitives exclusively,
+ * so they can also draw straight into a centred CRT crop. */
+static uint16_t *pix16_begin_view(pix16_t *pix, gfx_display_t *disp)
 {
-   uint16_t *drawn;
+   video_driver_state_t *video = video_state_get_ptr();
+   size_t row = (size_t)pix->view_w * sizeof(uint16_t);
+   size_t pitch = row;
+   uint16_t *own = pix->fb;
+   uint16_t *target;
 
-   /* dissolve and static only overwrite pixels: in place */
-   if (     pix->launch_kind == PIX16_TRANSITION_DISSOLVE
-         || pix->launch_kind == PIX16_TRANSITION_STATIC)
+   if (!video->poke || !video->poke->set_texture_frame
+         || pix->view_w <= 0 || pix->view_h <= 0
+         || menu_driver_media_startup_token()
+         || disp->framebuf_dims != VIDEO_SCALE_PACK(pix->view_w, pix->view_h))
+      return NULL;
+   target = (uint16_t*)video_driver_get_menu_framebuffer(
+         disp->framebuf_dims, false, &pitch);
+   if (!target || pitch < row || (pitch & 1)
+         || pitch > (size_t)-1 / (size_t)pix->view_h)
    {
-      if (pix->launch_kind == PIX16_TRANSITION_DISSOLVE)
-         pix16_launch_dissolve(pix, t);
-      else
-         pix16_launch_static(pix, t);
-      return;
+      /* With no loan, a narrow view can still be drawn tightly into
+       * private storage, eliminating the intermediate packing pass. */
+      if (pix->view_w == PIX16_FB_WIDTH)
+         return NULL;
+      target = own;
+      pitch  = row;
    }
-   if (!pix16_ensure_buffer(&pix->upload))
-      return;
+   pix->fb        = target;
+   pix->fb_stride = pitch / sizeof(uint16_t);
+   pix->fb_x      = pix->view_x;
+   pix->fb_y      = pix->view_y;
+   pix16_clip_reset(pix);
+   return own;
+}
 
-   /* the others move pixels: they read the frame just drawn from upload
-    * and write the result to fb, so the buffers trade places around the
-    * effect, the result is sent from upload and fb keeps the frame */
-   drawn       = pix->fb;
-   pix->fb     = pix->upload;
+static void pix16_finish_view(pix16_t *pix, gfx_display_t *disp, uint16_t *own)
+{
+   pix->frame_published = own != NULL;
+   if (own)
+   {
+      video_driver_state_t *video = video_state_get_ptr();
+      const uint16_t *frame = pix->fb;
+      pix->fb        = own;
+      pix->fb_stride = PIX16_FB_WIDTH;
+      pix->fb_x      = 0;
+      pix->fb_y      = 0;
+      pix16_clip_reset(pix);
+      disp->flags &= ~GFX_DISP_FLAG_FB_DIRTY;
+      video->poke->set_texture_frame(video->data, frame, false,
+            disp->framebuf_dims, 1.0f);
+   }
+   else
+      disp->flags |= GFX_DISP_FLAG_FB_DIRTY;
+}
+
+/* For effects that sample the original image, keep that image in
+ * private storage and render the result straight into a full-size loan.
+ * Return the private buffer for pix16_finish_view to restore. */
+static uint16_t *pix16_launch_effect(pix16_t *pix, gfx_display_t *disp, float t)
+{
+   uint16_t *scratch = pix->upload;
+   uint16_t *drawn   = pix->fb;
+   uint16_t *own     = NULL;
+
+   if (pix->launch_kind == PIX16_TRANSITION_DISSOLVE)
+   {
+      pix16_launch_dissolve(pix, t);
+      return NULL;
+   }
+   if (pix->launch_kind == PIX16_TRANSITION_STATIC)
+   {
+      pix16_launch_static(pix, t);
+      return NULL;
+   }
+
+   if (pix->view_w == PIX16_FB_WIDTH && pix->view_h == PIX16_FB_HEIGHT)
+      own = pix16_begin_view(pix, disp);
+   if (!own)
+   {
+      if (!pix16_ensure_buffer(&scratch))
+         return NULL;
+      pix->fb = scratch;
+   }
    pix->upload = drawn;
 
    switch (pix->launch_kind)
@@ -10626,9 +10692,13 @@ static void pix16_launch_effect(pix16_t *pix, float t)
          break;
    }
 
-   pix->upload              = pix->fb;
-   pix->fb                  = drawn;
-   pix->launch_fx_in_upload = true;
+   pix->upload = scratch;
+   if (!own)
+   {
+      pix->fb = drawn;
+      pix->launch_fx_in_upload = true;
+   }
+   return own;
 }
 
 /* The polling owner publishes values; the render thread never reads a
@@ -10846,6 +10916,7 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
    size_t depth;
    int tab;
    bool quick, at_root;
+   uint16_t *own = NULL;
 
    if (!pix || !pix->fb)
       return;
@@ -10907,6 +10978,8 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
          pix16_update_view(pix, false);
          pix16_clip_reset(pix);
          pix->hit_count = 0;
+         pix->frame_published = false;
+         pix->launch_fx_in_upload = false;
          pix16_draw_boot(pix);
          if (pix->screen_prompt)
             pix16_draw_screen_prompt(pix, pix->theme == PIX16_THEME_JRPG);
@@ -10966,10 +11039,12 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
          pix16_apply_size(pix);
          pix16_update_view(pix, false);
          pix16_clip_reset(pix);
+         pix->launch_fx_in_upload = false;
+         own = pix16_begin_view(pix, p_disp);
          pix16_draw_handover(pix);
          pix16_mouse_draw(pix);
-         pix->flags    |= PIX16_FLAG_FORCE_REDRAW;
-         p_disp->flags |= GFX_DISP_FLAG_FB_DIRTY;
+         pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+         pix16_finish_view(pix, p_disp, own);
          GFX_ANIMATION_CLEAR_ACTIVE(p_anim);
          return;
       }
@@ -11118,7 +11193,7 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
       bool grid_now    = !quick && depth <= 1 && tab == PIX16_TAB_LISTS
             && pix16_is_grid_view();
       if (     pix->scr_key_valid && key != pix->scr_key
-            && jrpg
+            && jrpg && !pix->frame_published
             && !pix->reduced_motion
             && (  (opt_now && pix->prev_opt && tab != pix->prev_tab)
                || grid_now)
@@ -11179,6 +11254,15 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
    }
 
    pix16_update_view(pix, quick && !pix->qm_full);
+
+   /* Animated grids keep their last frame for tab slides. List entry
+    * callbacks and the setup wizard can call the video driver. */
+   if (!pix->swirl_active && !pix->slide_active && !pix->game_menu_open
+         && ((quick && !pix->qm_full)
+            || (at_root && !quick && tab == PIX16_TAB_LISTS
+               && pix->reduced_motion && !pix->wiz.open && !pix->wiz.resume
+               && pix->view_h == PIX16_FB_HEIGHT)))
+      own = pix16_begin_view(pix, p_disp);
 
    if (quick && !pix->qm_full)
       pix16_draw_pause(pix, pix->theme == PIX16_THEME_JRPG);
@@ -11351,11 +11435,13 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
       if (t >= 1.0f)
          pix->swirl_active = false;   /* the launch takes over next tick */
       else
-         pix16_launch_effect(pix, t);
+         own = pix16_launch_effect(pix, p_disp, t);
    }
 
-   pix16_mouse_draw(pix);
-   p_disp->flags |= GFX_DISP_FLAG_FB_DIRTY;
+   /* The sampled launch image, unlike the menu, excludes the cursor. */
+   if (!pix->swirl_active || (!own && !pix->launch_fx_in_upload))
+      pix16_mouse_draw(pix);
+   pix16_finish_view(pix, p_disp, own);
    GFX_ANIMATION_CLEAR_ACTIVE(p_anim);
 }
 
@@ -11393,10 +11479,11 @@ static void pix16_set_texture(void *data)
    if (menu_driver_media_startup_token())
    {
       memset(pix->fb, 0, PIX16_FB_WIDTH * PIX16_FB_HEIGHT * sizeof(uint16_t));
+      pix->frame_published = false;
       pix->launch_fx_in_upload = false;   /* the blank frame is sent */
       p_disp->flags |= GFX_DISP_FLAG_FB_DIRTY;
    }
-   else if (!(p_disp->flags & GFX_DISP_FLAG_FB_DIRTY))
+   else if (pix->frame_published || !(p_disp->flags & GFX_DISP_FLAG_FB_DIRTY))
       return;
    else
       p_disp->flags &= ~GFX_DISP_FLAG_FB_DIRTY;
@@ -11485,6 +11572,7 @@ static void *pix16_init(void **userdata, bool video_is_threaded)
          sizeof(uint16_t));
    if (!pix->fb)
       goto error;
+   pix->fb_stride = PIX16_FB_WIDTH;
    pix->rec    = pix->rects[0];
    pix->last   = pix->rects[1];
    pix->tr_old = pix->rects[2];
