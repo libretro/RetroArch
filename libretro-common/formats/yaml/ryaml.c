@@ -28,6 +28,7 @@
  * document streams or multiline flow collections; these are rejected.
  */
 
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -173,6 +174,8 @@ static char *ryaml_arena_alloc(ryaml_t *y, size_t n)
    if (want < n)
       want = n;
 
+   if (want > (size_t)-1 - sizeof(struct ryaml_chunk))
+      return NULL;
    c = (struct ryaml_chunk*)malloc(sizeof(struct ryaml_chunk) + want);
    if (!c)
       return NULL;
@@ -195,10 +198,23 @@ static int32_t ryaml_node_new(struct ryaml_parser *ps, int32_t parent, int type,
    struct ryaml_node *n;
    int32_t            idx;
 
+   /* Handles and links must remain nonnegative signed 32-bit indices. */
+   if (y->count >= INT32_MAX)
+   {
+      ps->err = 1;
+      return RYAML_NONE;
+   }
    if (y->count == y->cap)
    {
-      size_t             ncap = y->cap ? (y->cap * 2) : RYAML_NODES_MIN;
-      struct ryaml_node *tmp  = (struct ryaml_node*)realloc(y->nodes,
+      size_t             ncap;
+      struct ryaml_node *tmp;
+      if (y->cap > (size_t)-1 / sizeof(*tmp) / 2)
+      {
+         ps->err = 1;
+         return RYAML_NONE;
+      }
+      ncap = y->cap ? (y->cap * 2) : RYAML_NODES_MIN;
+      tmp  = (struct ryaml_node*)realloc(y->nodes,
             ncap * sizeof(struct ryaml_node));
       if (!tmp)
       {
@@ -241,8 +257,16 @@ static int ryaml_push(struct ryaml_parser *ps, int32_t node, int32_t indent)
 {
    if (ps->sp + 1 >= ps->stk_cap)
    {
-      int                 ncap = ps->stk_cap ? (ps->stk_cap * 2) : RYAML_STACK_MIN;
-      struct ryaml_frame *tmp  = (struct ryaml_frame*)realloc(ps->stk,
+      int                 ncap;
+      struct ryaml_frame *tmp;
+      if (ps->stk_cap > INT_MAX / 2 ||
+          (size_t)ps->stk_cap > (size_t)-1 / sizeof(*tmp) / 2)
+      {
+         ps->err = 1;
+         return 0;
+      }
+      ncap = ps->stk_cap ? (ps->stk_cap * 2) : RYAML_STACK_MIN;
+      tmp  = (struct ryaml_frame*)realloc(ps->stk,
             (size_t)ncap * sizeof(struct ryaml_frame));
       if (!tmp)
       {
@@ -545,7 +569,15 @@ static int ryaml_block_scalar(struct ryaml_parser *ps, const char *hdr,
       else if (*q == '+')
          chomp = 1;
       else if (RYAML_IS_DIGIT(*q))
-         explicit_ind = explicit_ind * 10 + (*q - '0');
+      {
+         /* YAML indentation indicators are one digit, from 1 to 9. */
+         if (explicit_ind || *q == '0')
+         {
+            ps->err = 1;
+            return 0;
+         }
+         explicit_ind = *q - '0';
+      }
       else if (*q == '#' || RYAML_IS_SPACE(*q))
          break;
       else
@@ -559,7 +591,14 @@ static int ryaml_block_scalar(struct ryaml_parser *ps, const char *hdr,
    body = ryaml_next_line(le, ps->end);
 
    if (explicit_ind > 0)
+   {
+      if (key_indent > INT_MAX - explicit_ind)
+      {
+         ps->err = 1;
+         return 0;
+      }
       content_indent = key_indent + explicit_ind;
+   }
 
    /* pass one: find the block's indentation and its total size */
    scan = body;
@@ -727,8 +766,16 @@ static const char *ryaml_anchor(struct ryaml_parser *ps, int32_t node,
    }
    if (ps->anc_count == ps->anc_cap)
    {
-      int                  ncap = ps->anc_cap ? (ps->anc_cap * 2) : 16;
-      struct ryaml_anchor *tmp  = (struct ryaml_anchor*)realloc(ps->anc,
+      int                  ncap;
+      struct ryaml_anchor *tmp;
+      if (ps->anc_cap > INT_MAX / 2 ||
+          (size_t)ps->anc_cap > (size_t)-1 / sizeof(*tmp) / 2)
+      {
+         ps->err = 1;
+         return NULL;
+      }
+      ncap = ps->anc_cap ? (ps->anc_cap * 2) : 16;
+      tmp  = (struct ryaml_anchor*)realloc(ps->anc,
             (size_t)ncap * sizeof(struct ryaml_anchor));
       if (!tmp)
       {
@@ -1325,7 +1372,8 @@ ryaml_t *ryaml_parse_ex(const char *buf, size_t len,
    struct ryaml_parser ps;
    ryaml_t            *y;
 
-   if (!buf)
+   /* Indentation is signed 32-bit; scanners subtract document pointers. */
+   if (!buf || len > INT32_MAX || len > PTRDIFF_MAX)
       return NULL;
 
    y = (ryaml_t*)calloc(1, sizeof(*y));

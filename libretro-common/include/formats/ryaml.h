@@ -105,7 +105,9 @@ typedef struct ryaml ryaml_t;
  * line endings.
  *
  * Returns: the tree, or NULL if the document could not be read or the
- * allocation failed. Use ryaml_parse_ex() to find out which.
+ * allocation failed. Lengths above INT32_MAX or PTRDIFF_MAX are rejected
+ * before reading @buf, since indentation and pointer differences must fit.
+ * Node counts are limited to INT32_MAX; handles are signed 32-bit indices.
  */
 ryaml_t *ryaml_parse(const char *buf, size_t len);
 
@@ -117,7 +119,8 @@ ryaml_t *ryaml_parse(const char *buf, size_t len);
  * @err_col                : filled with the 1-based column of the fault
  *
  * As ryaml_parse(), and on failure reports where the reader stopped.
- * Either pointer may be NULL. On success both are left alone.
+ * Either pointer may be NULL. On success both are left alone. Rejected
+ * lengths and allocation failures may also leave them unchanged.
  *
  * Returns: the tree, or NULL.
  */

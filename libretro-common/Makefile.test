@@ -491,6 +491,8 @@ unit-tests:
 	test/formats/rxml_oom_test
 	$(CC) $(TEST_UNIT_CFLAGS) test/formats/rxml_write_test.c -o test/formats/rxml_write_test
 	test/formats/rxml_write_test
+	$(CC) $(TEST_UNIT_CFLAGS) test/formats/ryaml_oom_test.c -o test/formats/ryaml_oom_test
+	test/formats/ryaml_oom_test
 	$(CC) $(TEST_UNIT_CFLAGS) $(RJSON_OOM_TEST_SRC) -o test/formats/rjson_oom_test
 	test/formats/rjson_oom_test
 	$(CC) $(TEST_UNIT_CFLAGS) $(RJSON_LENT_TEST_SRC) -o test/formats/rjson_lent_test
@@ -729,8 +731,12 @@ win32-wine-check:
 	   -o test/formats/rxml_write_test_win32.exe || exit 1; \
 	$(WINE) test/formats/rxml_write_test_win32.exe || exit 1; \
 	echo "ok:   rxml writer as a Windows binary under Wine"; \
+	$(MINGW_CC) -static -O2 -Iinclude -Wall test/formats/ryaml_oom_test.c \
+	   -o test/formats/ryaml_oom_test_win32.exe || exit 1; \
+	$(WINE) test/formats/ryaml_oom_test_win32.exe || exit 1; \
+	echo "ok:   ryaml allocation failures as a Windows binary under Wine"; \
 	rm -f test/crypto/test_crypto_win32.exe test/file/test_keychain_win32.exe \
-	   test/formats/rxml_write_test_win32.exe
+	   test/formats/rxml_write_test_win32.exe test/formats/ryaml_oom_test_win32.exe
 
 # The Windows wait paths under Wine, which no Linux build takes: the
 # eventcount on each of its sleep tiers, then the eventcount's condition
