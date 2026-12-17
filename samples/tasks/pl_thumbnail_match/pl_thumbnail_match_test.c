@@ -3295,7 +3295,8 @@ static void lane_engine_oom(void)
    notified  = 0;
    oom_hits  = 0;
    leftovers = 0;
-   oom_size  = FX_ART * sizeof(struct gtm_rec);
+   /* The small fixture reuses parser storage for the merge buffer. */
+   oom_size  = FX_ART * sizeof(const struct gtm_rec*);
    task_queue_set_slow_handler_cb(count_leftovers, 1);
    push("");
    run(ONE_ITEM);
@@ -3811,6 +3812,9 @@ static void lane_repeated_database(void)
 static void lane_lazy_index(void)
 {
    gfx_thumbnail_match_index_t *idx;
+   void *parser;
+   unsigned i;
+   const unsigned limit = sizeof(struct gtm_parse) / sizeof(struct gtm_rec);
    oom_hits = 0;
    oom_size = sizeof(struct gtm_parse);
    idx = gfx_thumbnail_match_index_new();
@@ -3825,10 +3829,32 @@ static void lane_lazy_index(void)
          && oom_hits == 1 && !idx->count, "first parser allocation fails");
    oom_size = 0;
    CHECK(idx && gfx_thumbnail_match_index_add(idx, "One.png")
-         && gfx_thumbnail_match_index_add(idx, "Two.png")
-         && gfx_thumbnail_match_index_finalize_step(idx)
+         && gfx_thumbnail_match_index_add(idx, "Two.png"),
+         "retry parser allocation");
+   parser = idx ? idx->parse : NULL;
+   oom_hits = 0;
+   oom_size = 2 * sizeof(struct gtm_rec);
+   CHECK(idx && gfx_thumbnail_match_index_finalize_step(idx)
+         && !oom_hits && !idx->parse && idx->scratch == parser
          && !gfx_thumbnail_match_index_add(idx, "Three.png"),
-         "retry parser allocation and reject additions during sorting");
+         "reuse parser storage and reject additions during sorting");
+   oom_size = 0;
+   gfx_thumbnail_match_index_free(idx);
+
+   idx = gfx_thumbnail_match_index_new();
+   for (i = 0; idx && i <= limit; i++)
+   {
+      char name[32];
+      snprintf(name, sizeof(name), "Item%u.png", i);
+      CHECK(gfx_thumbnail_match_index_add(idx, name), "add record %u", i);
+   }
+   oom_hits = 0;
+   oom_size = (limit + 1) * sizeof(struct gtm_rec);
+   CHECK(idx && !gfx_thumbnail_match_index_finalize_step(idx)
+         && oom_hits == 1 && idx->finalized && !idx->count
+         && !idx->parse && !idx->scratch,
+         "failed sort allocation just beyond parser capacity");
+   oom_size = 0;
    gfx_thumbnail_match_index_free(idx);
 }
 

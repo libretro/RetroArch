@@ -1550,7 +1550,13 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
     * have allocated a parser. */
    if (!idx->scratch)
    {
-      free(idx->parse);
+      /* Both merge passes can reuse the parser's allocation when
+       * the larger record array fits. Transfer ownership to scratch. */
+      if (idx->count > 1
+            && idx->count <= sizeof(*idx->parse) / sizeof(*idx->recs))
+         idx->scratch = idx->parse;
+      else
+         free(idx->parse);
       free(idx->names);
       idx->parse     = NULL;
       idx->names     = NULL;
@@ -1560,11 +1566,14 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
          gtm_finalize_single(idx);
          return false;
       }
-      if (     idx->count
-            && (  !(idx->scratch  = malloc(idx->count * sizeof(*idx->recs)))
-               || !(idx->by_loose = (const struct gtm_rec**)malloc(
-                     idx->count * sizeof(*idx->by_loose)))))
-         idx->count = 0;
+      if (idx->count)
+      {
+         if (!idx->scratch)
+            idx->scratch = malloc(idx->count * sizeof(*idx->recs));
+         if (!idx->scratch || !(idx->by_loose = (const struct gtm_rec**)malloc(
+                     idx->count * sizeof(*idx->by_loose))))
+            idx->count = 0;
+      }
       if (!idx->count)
       {
          free(idx->scratch);
