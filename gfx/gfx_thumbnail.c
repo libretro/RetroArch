@@ -1466,7 +1466,8 @@ void gfx_thumbnail_animate(gfx_thumbnail_t *thumbnail,
 }
 
 /* A still's decode has come back, the image (NULL: nothing) the
- * thumbnail's to upload or free, the tag to free. @task is the image
+ * thumbnail's to upload or free, the tag to free. Immediate uploads
+ * borrow both from the caller until this function returns. @task is the image
  * task it came from, NULL for a set's, which holds no stream to adopt;
  * @png_probe is its verdict on an animated PNG (-1: unknown). */
 static void gfx_thumbnail_still_landed(retro_task_t *task,
@@ -1558,7 +1559,7 @@ static void gfx_thumbnail_still_landed(retro_task_t *task,
          }
       }
       else if (s)
-         up = immediate ? gfx_surface_submit_image_now(s, img)
+         up = immediate ? gfx_surface_submit_image_now_borrowed(s, img)
                         : gfx_surface_submit_image(s, img);
 
       if (up)
@@ -1573,7 +1574,7 @@ static void gfx_thumbnail_still_landed(retro_task_t *task,
          goto open_anim;
       }
       if (s)
-         img = NULL;    /* refused: freed by the surface */
+         img = NULL;    /* the owning submit has already consumed it */
       /* No surface, or the driver refused the upload: the thumbnail
        * has nothing to show, and the fade below reports that. */
       GFX_THUMB_STATUS_STORE(&thumbnail_tag->thumbnail->status,
@@ -1638,7 +1639,7 @@ open_anim:
 
 end:
    /* Clean up */
-   if (img)
+   if (img && !immediate)
    {
       image_texture_free(img);
       free(img);
@@ -1992,7 +1993,7 @@ void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_data,
 {
    const char *path = NULL;
    enum image_type_enum type;
-   struct texture_image *img;
+   struct texture_image img = {0};
    gfx_thumbnail_tag_t tag = {0};
    image_texture_request_t req;
 
@@ -2004,26 +2005,24 @@ void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_data,
    type = image_texture_get_type(path);
    if (type != IMAGE_TYPE_PNG && type != IMAGE_TYPE_JPEG)
       return;
-   if (!(img = (struct texture_image*)calloc(1, sizeof(*img))))
-      return;
    gfx_surface_image_request(&req, gfx_thumbnail_use_rgba(), GFX_SURFACE_REQ_HDR);
    if (*downscale_cap == UINT_MAX)
       *downscale_cap = gfx_thumbnail_downscale_cap();
-   if (!image_texture_load_request_sink(img, path, &req, *downscale_cap,
+   if (!image_texture_load_request_sink(&img, path, &req, *downscale_cap,
             &image_texture_downscale_sink))
    {
-      image_texture_free(img);
-      free(img);
+      image_texture_free(&img);
       return;
    }
-   image_texture_scale(img, upscale_threshold, *downscale_cap);
+   image_texture_scale(&img, upscale_threshold, *downscale_cap);
    tag.thumbnail = thumbnail;
    tag.list_id = gfx_thumb_st.list_id;
    tag.path = path;
    thumbnail->list_id = tag.list_id;
    thumbnail->file_hash = gfx_thumbnail_file_hash(path);
    GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_PENDING);
-   gfx_thumbnail_still_landed(NULL, img, &tag, -1, true);
+   gfx_thumbnail_still_landed(NULL, &img, &tag, -1, true);
+   image_texture_free(&img);
    if (GFX_THUMB_STATUS_LOAD(&thumbnail->status) == GFX_THUMBNAIL_STATUS_AVAILABLE)
    {
       uintptr_t alpha_tag = (uintptr_t)&thumbnail->alpha;

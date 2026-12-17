@@ -997,6 +997,23 @@ int main(void)
    st_canvas_lease();
    st_still_recovery();
 
+   /* The immediate caller owns the descriptor and pixels on both paths. */
+   {
+      uint32_t pixels[4] = {0};
+      struct texture_image img = {0};
+      gfx_surface_t *s = gfx_surface_new_still(TEXTURE_FILTER_LINEAR);
+      img.width = img.height = 2;
+      img.pixels = pixels;
+      CHECK(gfx_surface_submit_image_now_borrowed(s, &img)
+            && s->handle && !s->inflight && img.pixels == pixels,
+            "immediate upload did not finish with caller-owned pixels");
+      st_load_fail = 1;
+      CHECK(!gfx_surface_submit_image_now_borrowed(s, &img)
+            && !s->inflight && img.pixels == pixels,
+            "failed immediate upload took the caller's image");
+      gfx_surface_free(s);
+   }
+
    /* 1. threaded: a same-size image updates the texture up in place
     *    once landed, another size replaces it, and one given while
     *    the first is in flight goes up after it */

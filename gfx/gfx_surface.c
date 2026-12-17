@@ -1308,7 +1308,7 @@ enum gfx_surface_submit_result gfx_surface_submit_import(gfx_surface_t *s,
 }
 
 static bool gfx_surface_submit_image_internal(gfx_surface_t *s,
-      struct texture_image *img, bool immediate)
+      struct texture_image *img, bool borrow_now)
 {
    bool ok;
    uintptr_t tex = 0;
@@ -1318,16 +1318,14 @@ static bool gfx_surface_submit_image_internal(gfx_surface_t *s,
    if (     !s || !img->width || !img->height
          || (!img->pixels && !img->compressed))
    {
-      gfx_surface_image_free(img);
+      if (!borrow_now)
+         gfx_surface_image_free(img);
       return false;
    }
    if (s->inflight)
    {
-      if (immediate)
-      {
-         gfx_surface_image_free(img);
+      if (borrow_now)
          return false;
-      }
       if (s->next_img)
          gfx_surface_image_free(s->next_img);
       s->next_img = img;
@@ -1341,14 +1339,15 @@ static bool gfx_surface_submit_image_internal(gfx_surface_t *s,
    /* Fitted here, where the image is ours to rewrite */
    if (!video_driver_texture_fit(img))
    {
-      gfx_surface_image_free(img);
+      if (!borrow_now)
+         gfx_surface_image_free(img);
       return false;
    }
 
 #ifdef HAVE_THREADS
    /* A payload the driver samples: posted, the image the surface's
     * until the completion */
-   if (     !immediate && img->compressed && !img->pixels
+   if (     !borrow_now && img->compressed && !img->pixels
          && video_driver_thread_wrapper_active()
          && task_is_on_main_thread()
          && video_driver_supports_texture_format(img->compressed->format))
@@ -1360,7 +1359,7 @@ static bool gfx_surface_submit_image_internal(gfx_surface_t *s,
       s->payload      = NULL;
       s->payload_free = NULL;
    }
-   if (     !immediate && img->pixels && !img->compressed
+   if (     !borrow_now && img->pixels && !img->compressed
          && VIDEO_SCALE_FITS(img->width, img->height)
          && video_driver_thread_wrapper_active()
          && task_is_on_main_thread())
@@ -1387,7 +1386,8 @@ static bool gfx_surface_submit_image_internal(gfx_surface_t *s,
    }
 #endif
    ok = video_driver_texture_load(img, s->filter, &tex);
-   gfx_surface_image_free(img);
+   if (!borrow_now)
+      gfx_surface_image_free(img);
    if (!ok || !tex)
       return false;
    if (s->handle)
@@ -1406,6 +1406,14 @@ bool gfx_surface_submit_image(gfx_surface_t *s, struct texture_image *img)
 }
 
 bool gfx_surface_submit_image_now(gfx_surface_t *s, struct texture_image *img)
+{
+   bool ok = gfx_surface_submit_image_now_borrowed(s, img);
+   if (img)
+      gfx_surface_image_free(img);
+   return ok;
+}
+
+bool gfx_surface_submit_image_now_borrowed(gfx_surface_t *s, struct texture_image *img)
 {
    return gfx_surface_submit_image_internal(s, img, true);
 }

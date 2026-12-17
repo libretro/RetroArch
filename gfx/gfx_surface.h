@@ -348,6 +348,9 @@ gfx_surface_t *gfx_surface_still(gfx_surface_t **slot,
 bool gfx_surface_submit_image(gfx_surface_t *s, struct texture_image *img);
 /* Consume the image and finish the upload before returning. Requires an idle surface. */
 bool gfx_surface_submit_image_now(gfx_surface_t *s, struct texture_image *img);
+/* Upload before returning. The caller retains the image, including on failure.
+ * Fitting it to the driver may change its pixel format in place. */
+bool gfx_surface_submit_image_now_borrowed(gfx_surface_t *s, struct texture_image *img);
 
 /* gfx_surface_submit_image for an image the caller keeps: the pixels
  * move to the surface and @img is left without them, for the caller
