@@ -5771,6 +5771,7 @@ XMB_NOINLINE static int xmb_draw_item(
    gfx_animation_ctx_ticker_t ticker;
    gfx_animation_ctx_ticker_smooth_t ticker_smooth;
    char tmp[NAME_MAX_LENGTH];
+   const char *draw_text = tmp;
    unsigned ticker_x_offset            = 0;
    const char *ticker_str              = NULL;
    unsigned entry_type                 = 0;
@@ -5971,7 +5972,7 @@ XMB_NOINLINE static int xmb_draw_item(
       ticker_smooth.dst_str_len = sizeof(tmp);
 
       if (ticker_smooth.src_str)
-         gfx_animation_ticker_smooth(&ticker_smooth);
+         gfx_animation_ticker_smooth_view(&ticker_smooth, &draw_text);
    }
    else
    {
@@ -5982,7 +5983,7 @@ XMB_NOINLINE static int xmb_draw_item(
       ticker.s_len              = sizeof(tmp);
 
       if (ticker.str)
-         gfx_animation_ticker(&ticker);
+         gfx_animation_ticker_view(&ticker, &draw_text);
    }
 
    if (vertical_fade_factor && i != current)
@@ -6036,7 +6037,7 @@ XMB_NOINLINE static int xmb_draw_item(
    }
 
    /* Entry label */
-   xmb_draw_text(shadows_enable, xmb, video_info, tmp,
+   xmb_draw_text(shadows_enable, xmb, video_info, draw_text,
          (float)ticker_x_offset
                + node->x
                + xmb->margins_screen_left
@@ -6053,6 +6054,7 @@ XMB_NOINLINE static int xmb_draw_item(
    if (draw_text_value)
    {
       tmp[0]                       = '\0';
+      draw_text = tmp;
 
       if (use_smooth_ticker)
       {
@@ -6063,7 +6065,7 @@ XMB_NOINLINE static int xmb_draw_item(
          ticker_smooth.dst_str_len = sizeof(tmp);
 
          if (*entry->value)
-            gfx_animation_ticker_smooth(&ticker_smooth);
+            gfx_animation_ticker_smooth_view(&ticker_smooth, &draw_text);
       }
       else
       {
@@ -6074,9 +6076,9 @@ XMB_NOINLINE static int xmb_draw_item(
          ticker.str                = entry->value;
 
          if (*entry->value)
-            gfx_animation_ticker(&ticker);
+            gfx_animation_ticker_view(&ticker, &draw_text);
       }
-      xmb_draw_text_internal(shadows_enable, xmb, video_info, tmp,
+      xmb_draw_text_internal(shadows_enable, xmb, video_info, draw_text,
             (float)ticker_x_offset
                   + node->x
                   + xmb->margins_screen_left
@@ -8087,6 +8089,7 @@ static void xmb_draw_action_bar(xmb_handle_t *xmb,
    for (i = 0; i < bar.count; i++)
    {
       char text[NAME_MAX_LENGTH];
+      const char *draw_text = text;
       gfx_animation_ctx_ticker_smooth_t ticker;
       unsigned offset = 0;
       int left = width * i / bar.count;
@@ -8134,9 +8137,9 @@ static void xmb_draw_action_bar(xmb_handle_t *xmb,
       ticker.src_str = msg_hash_to_str(bar.labels[i]);
       ticker.dst_str = text;
       ticker.dst_str_len = sizeof(text);
-      gfx_animation_ticker_smooth(&ticker);
+      gfx_animation_ticker_smooth_view(&ticker, &draw_text);
       xmb_draw_text(video_info->xmb_shadows_enable, xmb, video_info,
-            text, left + 6 + offset,
+            draw_text, left + 6 + offset,
             bar.y + (bar.height + xmb->font_size * scale) / 2.0f,
             scale, xmb->alpha, TEXT_ALIGN_LEFT, video_info->dims, xmb->font);
    }
@@ -9259,6 +9262,7 @@ XMB_NOINLINE static void xmb_draw_fullscreen_thumbnails(
          if (menu_ticker_smooth)
          {
             char title_buf[NAME_MAX_LENGTH];
+            const char *draw_title = title_buf;
             gfx_animation_ctx_ticker_smooth_t ticker_smooth;
             int title_x                 = 0;
             unsigned ticker_x_offset    = 0;
@@ -9280,14 +9284,14 @@ XMB_NOINLINE static void xmb_draw_fullscreen_thumbnails(
             ticker_smooth.dst_str_len   = sizeof(title_buf);
 
             /* If ticker is not active, centre the title text */
-            if (!gfx_animation_ticker_smooth(&ticker_smooth))
+            if (!gfx_animation_ticker_smooth_view(&ticker_smooth, &draw_title))
                title_x = (view_width - (int)ticker_str_width) >> 1;
 
             title_x += (int)ticker_x_offset;
 
             gfx_display_draw_text(
                   xmb->font,
-                  title_buf,
+                  draw_title,
                   title_x,
                   xmb->font_size * 1.33f,
                   VIDEO_SCALE_PACK(view_width, view_height),
@@ -10431,6 +10435,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
                                         - xmb->icon_size
                                         - icon_len
                                          - title_header_max_width);
+         const char *draw_title = tmp;
          unsigned ticker_x_offset       = 0;
          bool use_smooth_ticker         = ((video_info->menu.flags & VIDEO_MENU_FLAG_TICKER_SMOOTH) ? true : false);
          enum gfx_animation_ticker_type menu_ticker_type
@@ -10466,7 +10471,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
             ticker_smooth.dst_str_len = sizeof(tmp);
 
             if (ticker_smooth.src_str)
-               gfx_animation_ticker_smooth(&ticker_smooth);
+               gfx_animation_ticker_smooth_view(&ticker_smooth, &draw_title);
          }
          else
          {
@@ -10476,11 +10481,11 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
             ticker.len                = (unsigned)(tmp_len / MAX(1.0f, xmb->font_glyph_width));
 
             if (ticker.str)
-               gfx_animation_ticker(&ticker);
+               gfx_animation_ticker_view(&ticker, &draw_title);
          }
 
          xmb_draw_text(shadows_enable, xmb, video_info,
-               tmp,
+               draw_title,
                (float)ticker_x_offset + xmb->margins_title_left + icon_len,
                xmb->margins_title_top,
                1, 1, TEXT_ALIGN_LEFT,

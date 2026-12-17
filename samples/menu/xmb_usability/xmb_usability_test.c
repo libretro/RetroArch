@@ -1,11 +1,15 @@
 /* Exercise XMB's shipping layout, rendering and input paths with a
  * deterministic font and recording ticker. No window or wall clock. */
+#define gfx_animation_ticker_smooth_view xmb_test_ticker_view
+#define gfx_animation_ticker_view xmb_test_basic_ticker_view
 #define gfx_animation_ticker_smooth xmb_test_ticker
 #define gfx_animation_ticker xmb_test_basic_ticker
 #define font_driver_get_message_width xmb_test_text_width
 #define gfx_display_draw_text_hp xmb_test_draw_text
 #define gfx_display_draw_quad xmb_test_draw_quad
 #include "../../../menu/drivers/xmb.c"
+#undef gfx_animation_ticker_smooth_view
+#undef gfx_animation_ticker_view
 #undef gfx_animation_ticker_smooth
 #undef gfx_animation_ticker
 #undef font_driver_get_message_width
@@ -28,6 +32,10 @@ static unsigned reset_calls;
 static float measured_alpha;
 static unsigned quad_calls;
 static unsigned invalid_quads;
+static const char *expected_label_source;
+static const char *expected_value_source;
+static bool label_borrowed;
+static bool value_borrowed;
 
 #define CHECK(condition, message) do { \
    if (!(condition)) { fprintf(stderr, "FAIL: %s\n", message); failures++; } \
@@ -80,11 +88,41 @@ bool xmb_test_basic_ticker(gfx_animation_ctx_ticker_t *ticker)
    return true;
 }
 
+bool xmb_test_ticker_view(gfx_animation_ctx_ticker_smooth_t *ticker, const char **text)
+{
+   bool active = xmb_test_ticker(ticker);
+   *text = ticker->dst_str;
+   if (strlen(ticker->src_str) * 12 * ticker->font_scale <= ticker->field_width)
+   {
+      *text = ticker->src_str;
+      strlcpy(ticker->dst_str, "unused-scratch", ticker->dst_str_len);
+      active = false;
+   }
+   return active;
+}
+
+bool xmb_test_basic_ticker_view(gfx_animation_ctx_ticker_t *ticker, const char **text)
+{
+   bool active = xmb_test_basic_ticker(ticker);
+   *text = ticker->s;
+   if (utf8len(ticker->str) <= ticker->len)
+   {
+      *text = ticker->str;
+      strlcpy(ticker->s, "unused-scratch", ticker->s_len);
+      active = false;
+   }
+   return active;
+}
+
 void xmb_test_draw_text(const font_data_t *font, const char *text,
       float x, float y, unsigned dims, uint32_t color, const float *rgba,
       enum text_alignment align, float scale, bool shadows,
       float shadow_offset, bool outside)
 {
+   if (string_is_equal(text, "selected-title"))
+      label_borrowed = text == expected_label_source;
+   if (string_is_equal(text, "setting-value"))
+      value_borrowed = text == expected_value_source;
    (void)font;
    (void)x;
    (void)y;
@@ -251,6 +289,8 @@ static void xmb_test_render(xmb_handle_t *xmb, file_list_t *list)
    list->list[1].actiondata = &cbs;
    cbs.action_get_value = xmb_test_value;
    file_list_set_label_at_offset(list, 1, "internal-render-label");
+   expected_label_source = xmb->draw_entry.path;
+   expected_value_source = xmb->draw_entry.value;
    ctx.xmb = xmb;
    ctx.list = list;
    ctx.menu_st = menu_state_get_ptr();
@@ -274,7 +314,9 @@ static void xmb_test_render(xmb_handle_t *xmb, file_list_t *list)
    video.menu.flags = VIDEO_MENU_FLAG_TICKER_SMOOTH;
    video.menu.xmb_vertical_fade_factor = 100;
    ctx.video_dims = VIDEO_SCALE_PACK(400, 240);
+   label_borrowed = value_borrowed = false;
    xmb_draw_item(&ctx, 1, 0);
+   CHECK(label_borrowed, "fitting smooth labels must draw borrowed row storage");
    CHECK(!*xmb->draw_entry.label, "rendering must not copy the list-owned icon identifier into entry scratch");
    CHECK(node.alpha == 0.6f && node.label_alpha == 0.8f,
          "drawing must not write animation subjects");
@@ -284,9 +326,12 @@ static void xmb_test_render(xmb_handle_t *xmb, file_list_t *list)
    CHECK(value_pixels == 112, "value must fit remaining screen width");
    narrow = value_pixels;
    ctx.video_dims = VIDEO_SCALE_PACK(640, 240);
+   label_borrowed = value_borrowed = false;
    xmb_draw_item(&ctx, 1, 0);
+   CHECK(value_borrowed, "fitting smooth values must draw borrowed row storage");
    CHECK(value_pixels == narrow + 240, "wider viewport must expand the value field");
    xmb->margins_setting_left = 600;
+   label_borrowed = value_borrowed = false;
    xmb_draw_item(&ctx, 1, 0);
    CHECK(value_pixels == 0, "offscreen value width must clamp without wrapping");
    ctx.content_height = 200;
@@ -295,19 +340,25 @@ static void xmb_test_render(xmb_handle_t *xmb, file_list_t *list)
    ctx.video_dims = VIDEO_SCALE_PACK(400, 240);
    xmb->margins_setting_left = 200;
    video.menu.flags = 0;
+   label_borrowed = value_borrowed = false;
    xmb_draw_item(&ctx, 1, 0);
+   CHECK(label_borrowed, "fitting basic labels must draw borrowed row storage");
    CHECK(label_characters == 17 && value_characters == 9,
          "basic ticker must derive its character budget from pixel bounds");
    xmb->font_glyph_width = 24;
+   label_borrowed = value_borrowed = false;
    xmb_draw_item(&ctx, 1, 0);
+   CHECK(!label_borrowed, "overflowing basic labels must draw generated scratch text");
    CHECK(label_characters == 8 && value_characters == 4,
          "wide glyphs must receive a conservative basic ticker budget");
    test_value = "(DIR)";
    video.menu.flags = VIDEO_MENU_FLAG_TICKER_SMOOTH;
    value_ticker_calls = 0;
+   label_borrowed = value_borrowed = false;
    xmb_draw_item(&ctx, 1, 0);
    CHECK(value_ticker_calls == 0, "icon-only values must not produce intermediate smooth ticker text");
    video.menu.flags = 0;
+   label_borrowed = value_borrowed = false;
    xmb_draw_item(&ctx, 1, 0);
    CHECK(value_ticker_calls == 0, "icon-only values must not produce intermediate basic ticker text");
    test_value = "setting-value";
