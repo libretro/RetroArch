@@ -7672,8 +7672,6 @@ MUI_NOINLINE static void materialui_render_menu_list(
       int x_offset)
 {
    size_t i;
-   size_t last_entry;
-   size_t first_entry;
    struct menu_state *menu_st  = menu_state_get_ptr();
    menu_list_t *menu_list      = menu_st->entries.list;
    menu_input_t *menu_input    = &menu_st->input_state;
@@ -7694,11 +7692,8 @@ MUI_NOINLINE static void materialui_render_menu_list(
    if (!list)
       return;
 
-   /* Unnecessary sanity check... */
-   first_entry = (mui->first_onscreen_entry < entries_end) ? mui->first_onscreen_entry : entries_end;
-   last_entry  = (mui->last_onscreen_entry  < entries_end) ? mui->last_onscreen_entry  : entries_end;
-
-   for (i = first_entry; i <= last_entry; i++)
+   /* The list can shrink after the visible range was computed. */
+   for (i = mui->first_onscreen_entry; i < entries_end && i <= mui->last_onscreen_entry; i++)
    {
       bool entry_selected        = (selection == i);
       bool touch_feedback_active = touch_feedback_enabled && (mui->touch_feedback_selection == i);
@@ -7712,8 +7707,11 @@ MUI_NOINLINE static void materialui_render_menu_list(
       /* Get current entry */
       MENU_ENTRY_INITIALIZE(entry);
 
-      entry.flags    |= MENU_ENTRY_FLAG_LABEL_ENABLED
-                      | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+      /* Titles use the rich label or path. Only contentless core
+       * icons need a copy of the internal ID. */
+      entry.flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+      if (node->icon_type == MUI_ICON_TYPE_MENU_CONTENTLESS_CORE)
+         entry.flags |= MENU_ENTRY_FLAG_LABEL_ENABLED;
       if (entry_value_enabled)
          entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED
                       | MENU_ENTRY_FLAG_BASELINE_ENABLED;

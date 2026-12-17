@@ -158,6 +158,26 @@ static void test_sublabel_view(materialui_handle_t *mui)
    mui->word_wrap = saved_wrap;
 }
 
+static void test_render_row(materialui_handle_t *mui, void *userdata,
+      unsigned dims, materialui_node_t *node, menu_entry_t *entry,
+      bool selected, bool feedback, unsigned header, int offset)
+{
+   unsigned *count = (unsigned*)userdata;
+   (void)mui;
+   (void)dims;
+   (void)node;
+   (void)selected;
+   (void)feedback;
+   (void)header;
+   (void)offset;
+   if (*count == 0)
+      CHECK("render row skips unused internal label",
+            !*entry->label && (entry->flags & MENU_ENTRY_FLAG_RICH_LABEL_ENABLED));
+   else if (*count == 1)
+      CHECK("render row retains contentless core ID", !strcmp(entry->label, "core-id"));
+   (*count)++;
+}
+
 static void test_idle_playlist_stream(materialui_handle_t *mui)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
@@ -185,6 +205,31 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
          nodes[i].entry_height = 64;
          gfx_thumbnail_init_blank(&nodes[i].thumbnails.primary);
          gfx_thumbnail_init_blank(&nodes[i].thumbnails.secondary);
+      }
+      {
+         void (*render)(materialui_handle_t*, void*, unsigned, materialui_node_t*,
+               menu_entry_t*, bool, bool, unsigned, int) = materialui_render_menu_entry;
+         unsigned count = 0;
+         /* Keep a third allocated row as a sentinel outside the live list. */
+         rows->size = 2;
+         items[0].label = (char*)"unused";
+         items[1].label = (char*)"core-id";
+         nodes[0].icon_type = MUI_ICON_TYPE_INTERNAL;
+         nodes[1].icon_type = MUI_ICON_TYPE_MENU_CONTENTLESS_CORE;
+         materialui_render_menu_entry = test_render_row;
+         mui->flags &= ~MUI_FLAG_SCROLLBAR_ACTIVE;
+         mui->first_onscreen_entry = 0;
+         mui->last_onscreen_entry = 2;
+         materialui_render_menu_list(mui, disp_get_ptr(), &count, (size_t)-1, mui->last_dims, 0);
+         CHECK("render row range stops at the live list size", count == 2);
+         count = 0;
+         rows->size = 0;
+         materialui_render_menu_list(mui, disp_get_ptr(), &count, (size_t)-1, mui->last_dims, 0);
+         CHECK("empty list has no render rows", !count);
+         materialui_render_menu_entry = render;
+         items[0].label = items[1].label = NULL;
+         rows->size = 64;
+         mui->flags = flags;
       }
       mui->flags &= ~(MUI_FLAG_IS_FILE_LIST | MUI_FLAG_NEED_COMPUTE);
       mui->playlist = NULL;
