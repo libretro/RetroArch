@@ -6042,10 +6042,14 @@ static float *materialui_switch_tint(materialui_handle_t *mui, float *color,
    return tinted;
 }
 
+static float materialui_switch_luma(const float *color)
+{
+   return color[0] * 0.299f + color[1] * 0.587f + color[2] * 0.114f;
+}
+
 static float materialui_switch_ink(const float *color)
 {
-   return color[0] * 0.299f + color[1] * 0.587f + color[2] * 0.114f > 0.5f
-         ? 0.0f : 1.0f;
+   return materialui_switch_luma(color) > 0.5f ? 0.0f : 1.0f;
 }
 
 static void materialui_render_switch_icon(
@@ -6086,6 +6090,10 @@ static void materialui_render_switch_icon(
       int inset = (h - thumb) / 2;
       int stroke = MAX(1U, w * 2 / 52);
       int top = (int)(y + (w - h) * 0.5f);
+      int thumb_x = x + inset + (int)((w - thumb - 2 * inset) * position + 0.5f);
+      int thumb_y = top + inset;
+      float rim_strength = 0.0f;
+      float rim_ink = 0.0f;
       float contrast[16], track_mix[16], thumb_mix[16], inner_mix[16];
       float *track = switch_color;
       float *inner = mui->color_theme == MATERIALUI_THEME_MATERIALUI ? bg_color : contrast;
@@ -6115,6 +6123,11 @@ static void materialui_render_switch_icon(
          track = track_mix;
          handle = thumb_mix;
          inner = inner_mix;
+         /* The fill and thumb can cross in brightness during a fade.
+          * Give the moving thumb an edge only around that crossing. */
+         rim_strength = 1.0f - 4.0f * fabsf(materialui_switch_luma(inner)
+               - materialui_switch_luma(handle));
+         rim_ink = materialui_switch_ink(inner);
       }
       else
          for (i = 0; i < 16; i += 4)
@@ -6130,8 +6143,20 @@ static void materialui_render_switch_icon(
                x + stroke, top + stroke, w - 2 * stroke, h - 2 * stroke,
                (h - 2 * stroke) * MUI_CORNER / MUI_MASK_SIZE,
                inner);
+      if (rim_strength > 0.0f && thumb > 2U * stroke)
+      {
+         float rim[16];
+         for (i = 0; i < 16; i++)
+            rim[i] = (i & 3) == 3 ? handle[i]
+                  : handle[i] + rim_strength * (rim_ink - handle[i]);
+         materialui_draw_indicator(mui, p_disp, userdata, video_dims,
+               thumb_x, thumb_y, thumb, thumb, thumb * MUI_CORNER / MUI_MASK_SIZE, rim);
+         thumb_x += stroke;
+         thumb_y += stroke;
+         thumb -= 2 * stroke;
+      }
       materialui_draw_indicator(mui, p_disp, userdata, video_dims,
-            x + inset + (int)((w - thumb - 2 * inset) * position + 0.5f), top + inset,
+            thumb_x, thumb_y,
             thumb, thumb, thumb * MUI_CORNER / MUI_MASK_SIZE,
             handle);
       return;
